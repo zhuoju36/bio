@@ -1,0 +1,89 @@
+name: Publish npm (Pilot)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run only (do not actually upload to npm)'
+        type: boolean
+        default: true
+      dist_tag:
+        description: 'npm dist-tag (e.g. latest, alpha, next)'
+        type: string
+        default: 'latest'
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, verify & publish public packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm run build
+
+      - name: Copy root license & notice files into publishable packages
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const legalFiles = ["LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"];
+            for (const dir of fs.readdirSync("packages")) {
+              const pkgPath = path.join("packages", dir, "package.json");
+              if (!fs.existsSync(pkgPath)) continue;
+              const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+              if (pkg.private === true) continue;
+              console.log("Preparing publishable package:", pkg.name + "@" + pkg.version);
+              for (const file of legalFiles) {
+                fs.copyFileSync(file, path.join("packages", dir, file));
+              }
+            }
+          '
+
+      - name: Verify legal & license compliance
+        run: pnpm run check:legal
+
+      - name: Verify package tarballs (dry run)
+        if: ${{ inputs.dry_run }}
+        run: |
+          pnpm -r publish \
+            --access public \
+            --tag "${{ inputs.dist_tag }}" \
+            --dry-run \
+            --no-git-checks
+
+      - name: Publish packages to npm
+        if: ${{ !inputs.dry_run }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "ERROR: secrets.NPM_TOKEN is empty."
+            exit 1
+          fi
+          pnpm -r publish \
+            --access public \
+            --tag "${{ inputs.dist_tag }}" \
+            --provenance \
+            --no-git-checks
