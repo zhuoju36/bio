@@ -1,8 +1,8 @@
-# P189 客户端 AI 工具注册 真机验收（2026-11-30T23:24:21.856Z）
+# P189 客户端 AI 工具注册 真机验收（2026-12-01T02:40:20.118Z）
 
 端口 5257；DATA_DIR /tmp/p189-acc-data；BIO_PROFILE=arch-scheme
 
-演示服务 PID=619616（端口 5257，数据 /tmp/p189-acc-data）
+演示服务 PID=642424（端口 5257，数据 /tmp/p189-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5257
 PASS 演示服务已启动且 /api/geo/state 可读：200
 页面已加载：三维视口 + 几何面板 + 几何会话
@@ -24,7 +24,7 @@ PASS delete_objects required[ids]
 PASS run_script required[actions]
 PASS create_point.point 是 ParamShape 数组（items=number）：{"type":"array","items":{"type":"number"},"description":"[x, y, z]（米）","required":true}
 PASS cad.get_state 经注册表调用成功
-FAIL get_state 返回 units=m / version=2：{"units":"m","version":4}
+PASS get_state 返回 units=m / version=4（v4 坐标曲线文档）：{"units":"m","version":4}
 PASS get_state 返回图层数组：[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"order":0}]
 PASS get_state 返回选中 id 与对象计数：{"selectedIds":[],"objectCount":0}
 PASS list_objects 空文档 count=0
@@ -34,20 +34,72 @@ PASS create_point 返回 1 个 id：["pt-1"]
 PASS create_point 后文档里存在该点：pt-1
 PASS create_point 只产生一条 undo：depth=1
 PASS cad.create_line → ok
-FAIL create_line 返回 3 个 id（2 点 + 1 线）：["cv-1"]
-FAIL create_line 线长 = 5：NaN
-PASS create_line 只产生一条 undo（端点与线同一批）：depth=2
+PASS create_line 返回 1 个 id（v4 直线自带端点坐标）：["cv-1"]
+PASS create_line 返回的 id 就是文档里的直线：{"id":"cv-1","ids":["cv-1"]}
+PASS create_line 线长 = 5（start/end 坐标计算）：5
+PASS create_line 只产生一条 undo（一条直线对象）：depth=2
 PASS cad.create_circle → ok
-FAIL create_circle 返回 2 个 id（圆心 + 圆）：["cv-2"]
+PASS create_circle 返回 1 个 id（v4 圆心自带坐标）：["cv-2"]
 PASS create_circle 圆的半径 = 2：{"radius":2,"ids":["cv-2"]}
-FAIL create_circle 自动创建的圆心 = [20,0,0]
+PASS create_circle 圆心坐标 = [20,0,0]：[20,0,0]
 PASS cad.create_spline → ok
-PASS create_spline 引用 3 个拟合点：[[30,0,0],[31,1,0],[32,0,0]]
+PASS create_spline 拟合点坐标 = 3（v4 样条自带坐标）：[[30,0,0],[31,1,0],[32,0,0]]
 PASS AI 建 4 个轮廓点：["pt-2","pt-3","pt-4","pt-5"]
 PASS cad.create_extrude_surface → ok
-PASS 拉伸面 profile 引用 4 个点："cv-4"
-FATAL TypeError: ((intermediate value) ?? []).map is not a function
-    at file:///home/zhuoju36/software-automation/bio-wt/p298/docs/ui-mockups/real/p189-acceptance.mjs:417:53
-断言：40 个，PASS 35，FAIL 5
-结果：失败（((intermediate value) ?? []).map is not a function；FAIL 5）
+PASS create_extrude_surface 返回 1 个曲面 id：["sf-1"]
+PASS 拉伸面 profile 指向同批生成的轮廓折线曲线：{"profile":"cv-4","kind":"polyline"}
+PASS 轮廓折线是闭合的 4 点曲线：{"closed":true,"points":[[0,10,0],[2,10,0],[2,13,0],[0,13,0]]}
+PASS 拉伸轮廓周长 = 10：10
+PASS 拉伸侧面积 = 40：40
+截图 /tmp/p189-01-geometry.png
+PASS delete_objects 未确认 → 注册表拒绝
+PASS 未确认删除返回 requiresConfirmation=true：{"ok":false,"error":"cad.delete_objects: 这个操作不可恢复，需要用户确认后才能执行","requiresConfirmation":true,"impact":"irreversible"}
+PASS 未确认删除标记 impact=irreversible：irreversible
+PASS 未确认时对象仍在文档中：["cv-2"]
+PASS 未确认删除不写历史：depth=9
+PASS 确认后 delete_objects → ok
+PASS 确认删除返回 deleted 列表：["cv-2"]
+PASS 确认后对象已从文档移除
+PASS 确认删除只增加一条 undo：depth=10
+PASS get_selection 读到当前选中的点：["pt-1"]
+PASS get_selection 返回对象摘要（kind=point）：{"id":"pt-1","kind":"point","layerId":"ly-1"}
+PASS cad.run_script → ok
+PASS run_script 返回 2 个新建 id：["pt-6","pt-7"]
+PASS run_script 后对象数 +2：11
+PASS run_script 只产生一条 undo：depth=11
+PASS run_script 后可以一条 undo 还原
+PASS undo 后对象数回到脚本前：9
+PASS 未知工具返回可读错误（不抛异常）：客户端工具不存在：cad.nope。可用：cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.create_nurbs_surface、cad.edit_surface_poles、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.mesh_measure、cad.mesh_boolean、cad.mesh_simplify、cad.mesh_repair、cad.mesh_remesh、cad.mesh_quadremesh、cad.mesh_export、cad.mesh_import、cad.mesh_weld、cad.mesh_unweld、cad.mesh_cleanup、cad.mesh_normals、cad.mesh_fill_holes、cad.mesh_smooth、cad.mesh_split、cad.mesh_trim、cad.mesh_join、cad.mesh_extract_edges、cad.mesh_boundary、cad.mesh_curvature、cad.mesh_draft、cad.mesh_stats、cad.mesh_analysis、cad.export_3dm、cad.import_3dm、cad.export_dxf、cad.import_dxf、cad.sdf_get_state、cad.sdf_create_primitive、cad.sdf_combine、cad.sdf_transform、cad.sdf_set_resolution、cad.sdf_set_bounds、cad.sdf_select、cad.sdf_delete、cad.sdf_preview、cad.sdf_to_mesh
+PASS 非法坐标返回可操作参数错误：point 应为 [x, y, z] 三个数字，收到 [0,0]。
+PASS AI 面板显示「可调用工具」：本轮上下文
+工作区
+—
+当前选择
+无
+单位
+m · kN
+派生
+—
+最近结果
+—
+分析禁令
+—
+模型锁
+—
+可调用工具（客户端 102 · 服务端 0）
+cad.get_state
+cad.list_objects
+cad.create_point
+cad.create_line
+cad.create_circle
+c
+PASS AI 合并层看到客户端工具数 ≥10：102
+PASS AI 面板工具 chip 含 cad.* 工具：cad.get_state,cad.list_objects,cad.create_point,cad.create_line,cad.create_circle,cad.create_spline,cad.create_extrude_surface,cad.delete_objects,cad.run_script,cad.get_selection,cad.create_arc,cad.create_ellipse,cad.offset_curve,cad.trim_curve,cad.split_curve,cad.join_curves,cad.project_point,cad.intersect_curves,cad.move_objects,cad.rotate_objects,cad.scale_objects,cad.copy_objects,cad.list_layers,cad.create_layer,cad.update_layer,cad.set_current_layer,cad.assign_layer,cad.delete_layer,cad.select_objects,cad.create_planar_surface,cad.create_revolve_surface,cad.create_loft_surface,cad.create_sweep_surface,cad.create_patch_surface,cad.create_nurbs_surface,cad.edit_surface_poles,cad.sew_surfaces,cad.trim_surface,cad.join_surfaces,cad.trim_surface_by_curve,cad.untrim_surface,cad.offset_surface,cad.shell_surface,cad.network_surface,cad.fillet_polysurface_edges,cad.fillet_body,cad.chamfer_body,cad.shell_body,cad.offset_body,cad.thicken_body,cad.section_bodies,cad.list_bodies,cad.get_polysurface,cad.capture_polysurface,cad.extract_polysurface_faces,cad.explode_polysurface,cad.split_polysurface,cad.rebuild_polysurface,cad.list_blocks,cad.create_block,cad.insert_block,cad.explode_block,cad.open_block_definition,cad.save_block_edit,cad.cancel_block_edit,cad.mesh_measure,cad.mesh_boolean,cad.mesh_simplify,cad.mesh_repair,cad.mesh_remesh,cad.mesh_quadremesh,cad.mesh_export,cad.mesh_import,cad.mesh_weld,cad.mesh_unweld,cad.mesh_cleanup,cad.mesh_normals,cad.mesh_fill_holes,cad.mesh_smooth,cad.mesh_split,cad.mesh_trim,cad.mesh_join,cad.mesh_extract_edges,cad.mesh_boundary,cad.mesh_curvature,cad.mesh_draft,cad.mesh_stats,cad.mesh_analysis,cad.export_3dm,cad.import_3dm,cad.export_dxf,cad.import_dxf,cad.sdf_get_state,cad.sdf_create_primitive,cad.sdf_combine,cad.sdf_transform,cad.sdf_set_resolution,cad.sdf_set_bounds,cad.sdf_select,cad.sdf_delete,cad.sdf_preview,cad.sdf_to_mesh
+PASS AI 面板工具 chip 数 ≥10：102
+PASS AI 抽屉已展开
+截图 /tmp/p189-02-ai-panel.png
+控制台 error 1 条（预期 1）：[{"text":"Failed to load resource: the server responded with a status of 503 (Service Unavailable)","url":"http://127.0.0.1:5257/api/struct/state"}]
+PASS 控制台 0 非预期 error / 0 pageerror：{"console":[],"page":[]}
+断言：70 个，PASS 70，FAIL 0
+结果：通过
 服务端日志：7 行
