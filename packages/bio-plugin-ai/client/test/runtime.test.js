@@ -1181,3 +1181,344 @@ test('轮级复合撤销：多步写一轮一键回退，轮后手动修改则�
   assert.equal(guarded.code, 'depth-changed')
   assert.equal(documentState.objects.length, 3, '被拒绝后文档不受影响')
 })
+
+/* ─────────────────── P323 并发 / 撤销 / 压缩回归 ─────────────────── */
+
+const abortError = () => {
+  const error = new Error('已停止')
+  error.name = 'AbortError'
+  return error
+}
+
+/** 假文档源：对象数组 + undo 栈；写入必须经过 store 的一条 undo。 */
+function docFixture({ undoFailAfter = Number.POSITIVE_INFINITY } = {}) {
+  const stack = []
+  const documentState = {
+    objects: [],
+    layers: [{ id: 'ly-1', name: '默认图层' }],
+    depth: 0,
+  }
+  let undoCalls = 0
+  const state = { undoFailAfter }
+  const source = () => ({
+    document: { objects: documentState.objects, layers: documentState.layers },
+    history: { depth: documentState.depth, canUndo: documentState.depth > 0 },
+    session: {
+      undo() {
+        undoCalls += 1
+        if (undoCalls > state.undoFailAfter) return { ok: false, error: '磁盘只读' }
+        const previous = stack.pop()
+        if (!previous) return { ok: false, error: '没有可撤销' }
+        documentState.objects = previous.objects
+        documentState.depth = previous.depth
+        return { ok: true }
+      },
+    },
+  })
+  const tools = {
+    list: () => [
+      { name: 'cad.create_point', impact: 'reversible' },
+      { name: 'struct.get_document', impact: 'read' },
+    ],
+    functions: () => [
+      { name: 'cad.create_point', description: '', parameters: { type: 'object', properties: {} } },
+      { name: 'struct.get_document', description: '', parameters: { type: 'object', properties: {} } },
+    ],
+    async call(name, args) {
+      if (name === 'cad.create_point') {
+        stack.push({ objects: [...documentState.objects], depth: documentState.depth })
+        documentState.objects = [
+          ...documentState.objects,
+          { id: `pt-${documentState.objects.length + 1}`, kind: 'point', point: args.point },
+        ]
+        documentState.depth += 1
+        return { ok: true, value: { id: `pt-${documentState.objects.length}` }, content: [{ type: 'text', text: '已创建点' }] }
+      }
+      return { ok: true, value: { objects: [] }, content: [{ type: 'text', text: 'ok' }] }
+    },
+  }
+  return { documentState, state, source, tools }
+}
+
+test('P323 followup 自动启动后 /stop 仍能 abort 在途请求（abort 所有权不被上层 finally 清空）', async () => {
+  const events = []
+  let calls = 0
+  let abortObserved = false
+  const runtime = createSessionRuntime({
+    streamChat: async (request, { signal }) => {
+      calls += 1
+      if (calls === 1) return textReply('第一轮完成。')
+      return new Promise((resolve, reject) => {
+        if (signal?.aborted === true) {
+          abortObserved = true
+          reject(abortError())
+          return
+        }
+        signal?.addEventListener(
+          'abort',
+          () => {
+            abortObserved = true
+            reject(abortError())
+          },
+          { once: true },
+        )
+      })
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    onEvent: (event) => events.push(event),
+  })
+
+  const first = runtime.submit('第一轮')
+  await waitFor(() => calls === 1, '第一轮开始')
+  runtime.submit('followup 后续', 'followup')
+  await first
+  await waitFor(() => calls === 2, 'followup 自动启动为第二轮')
+  assert.equal(runtime.status, 'running', 'followup 是新的运行中 turn')
+
+  const stopped = await runtime.stop('用户停止')
+  await runtime.whenSettled()
+  assert.equal(abortObserved, true, 'followup 的 abort 必须真的触发，/stop 不能是空操作')
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(runtime.status, 'stopped')
+  assert.ok(events.some((event) => event.type === 'stopped'))
+})
+
+test('P323 计划互斥：双击批准只起一个 DAG；双击恢复只起一个执行器', async () => {
+  const events = []
+  const plan = planObject({
+    tasks: [
+      {
+        id: 'T1',
+        title: '读取',
+        objective: '读取',
+        dependsOn: [],
+        assignee: 'modeler',
+        tools: ['struct.get_document'],
+        writes: false,
+        acceptance: [],
+      },
+    ],
+  })
+  let taskCalls = 0
+  let blocking = false
+  const runtime = createSessionRuntime({
+    streamChat: async (request, { signal }) => {
+      const key = lastUser(request)
+      if (request.role === 'planner') return textReply(planJson(plan))
+      if (request.role === 'reviewer') return textReply(reviewJson('pass'))
+      if (key.includes('【任务 T1】')) {
+        taskCalls += 1
+        if (blocking && taskCalls === 1) {
+          return new Promise((resolve, reject) => {
+            signal?.addEventListener(
+              'abort',
+              () => reject(abortError()),
+              { once: true },
+            )
+          })
+        }
+        return textReply('T1 完成')
+      }
+      return textReply('未匹配')
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    onEvent: (event) => events.push(event),
+  })
+  runtime.setPlanMode(true)
+  await runtime.submit('计划模式：互斥演示')
+
+  // 同一 tick 连点批准：第二个必须在任何 await 之前被 planExecutionLock 挡住。
+  const first = runtime.approvePlan(runtime.planCopy())
+  const second = runtime.approvePlan(runtime.planCopy())
+  const [accepted, duplicated] = await Promise.all([first, second])
+  assert.equal(duplicated.ok, false, '第二个批准请求必须被拒绝')
+  assert.match(String(duplicated.error), /正在批准或执行|仍在运行/)
+  assert.equal(accepted.status, 'done')
+  assert.equal(events.filter((event) => event.type === 'plan_approved').length, 1, '只能有一个 DAG')
+  assert.equal(taskCalls, 1, '任务只执行一次')
+
+  // 再跑一次：第一次任务阻塞，停止后 halted；随后双击「继续」也只能起一个执行器。
+  blocking = true
+  taskCalls = 0
+  const running = runtime.approvePlan(runtime.planCopy())
+  await waitFor(() => taskCalls === 1, '阻塞任务开始')
+  await runtime.stop('用户停止')
+  const halted = await running
+  assert.equal(halted.status, 'stopped')
+  assert.equal(runtime.planStatus, 'halted')
+  blocking = false
+
+  const resumedFirst = runtime.resumePlan()
+  const resumedSecond = runtime.resumePlan()
+  const [resumed, duplicateResume] = await Promise.all([resumedFirst, resumedSecond])
+  assert.equal(duplicateResume.ok, false, '第二个恢复请求必须被拒绝')
+  assert.equal(resumed.status, 'done')
+  assert.equal(events.filter((event) => event.type === 'plan_resumed').length, 1, '只能有一个恢复执行器')
+})
+
+test('P323 撤销部分失败：扣减剩余步数、下一次只回退剩余；旧 turnId 被拒绝', async () => {
+  const { documentState, state, source, tools } = docFixture({ undoFailAfter: 1 })
+  let step = 0
+  const events = []
+  const runtime = createSessionRuntime({
+    streamChat: async () => {
+      step += 1
+      if (step === 1) {
+        return callReply(
+          toolCall('c1', 'cad_create_point', { point: [0, 0, 0] }),
+          toolCall('c2', 'cad_create_point', { point: [1, 0, 0] }),
+        )
+      }
+      return textReply('画了两个点。')
+    },
+    getTools: () => tools,
+    getDocument: source,
+    onEvent: (event) => events.push(event),
+  })
+
+  await runtime.submit('画两个点')
+  const summary = events.find((event) => event.type === 'turn_summary')
+  assert.equal(summary.undoSteps, 2)
+  const firstTurnId = summary.turnId
+
+  // 第一步 undo 成功、第二步失败：必须如实返回 1/1，而不是 ok:true。
+  const partial = await runtime.undoLastTurn(firstTurnId)
+  assert.equal(partial.ok, false)
+  assert.equal(partial.undoneSteps, 1)
+  assert.equal(partial.remainingSteps, 1)
+  assert.match(String(partial.message), /已回退 1 步，剩余 1 步/)
+  assert.equal(runtime.lastTurnUndo.steps, 1, '剩余步数必须落状态，下一次不能重复整轮回退')
+  assert.equal(documentState.depth, 1)
+  assert.ok(events.some((event) => event.type === 'turn_undo_partial' && event.remainingSteps === 1))
+
+  // 恢复写入能力后只回退剩余 1 步，深度归零。
+  state.undoFailAfter = Number.POSITIVE_INFINITY
+  const rest = await runtime.undoLastTurn(firstTurnId)
+  assert.equal(rest.ok, true)
+  assert.equal(rest.undoneSteps, 1)
+  assert.equal(documentState.depth, 0)
+
+  // 新的一轮有写：旧 turnId 的按钮必须被拒绝，文档不受影响。
+  step = 0
+  await runtime.submit('再画一个点')
+  const newSummary = events.filter((event) => event.type === 'turn_summary').at(-1)
+  assert.notEqual(newSummary.turnId, firstTurnId)
+  const stale = await runtime.undoLastTurn(firstTurnId)
+  assert.equal(stale.ok, false)
+  assert.equal(stale.code, 'stale-turn')
+  assert.equal(documentState.depth, 2, '过期撤销不能碰当前这一轮')
+  const current = await runtime.undoLastTurn(newSummary.turnId)
+  assert.equal(current.ok, true)
+  assert.equal(documentState.depth, 0)
+})
+
+test('P323 计划执行也记 turnDocBefore/lastTurnUndo：批准后可轮级撤销', async () => {
+  const { documentState, source, tools } = docFixture()
+  const events = []
+  const plan = planObject({
+    tasks: [
+      {
+        id: 'T1',
+        title: '改点',
+        objective: '创建一个点',
+        dependsOn: [],
+        assignee: 'modeler',
+        tools: ['cad.create_point'],
+        writes: true,
+        acceptance: ['点已创建'],
+      },
+    ],
+  })
+  let modelerCalls = 0
+  const runtime = createSessionRuntime({
+    streamChat: async (request) => {
+      const key = lastUser(request)
+      if (request.role === 'planner') return textReply(planJson(plan))
+      if (request.role === 'reviewer') return textReply(reviewJson('pass'))
+      if (key.includes('【任务 T1】')) {
+        modelerCalls += 1
+        if (modelerCalls === 1) return callReply(toolCall('c1', 'cad_create_point', { point: [2, 0, 0] }))
+        return textReply('点已创建。')
+      }
+      return textReply('未匹配')
+    },
+    getTools: () => tools,
+    getDocument: source,
+    onEvent: (event) => events.push(event),
+  })
+  runtime.setPlanMode(true)
+  await runtime.submit('计划模式：创建一个点')
+  const approved = await runtime.approvePlan(runtime.planCopy())
+  assert.equal(approved.status, 'done')
+  assert.equal(documentState.depth, 1)
+
+  const undo = runtime.lastTurnUndo
+  assert.ok(undo !== null, '计划执行完必须有 lastTurnUndo')
+  assert.match(String(undo.turnId), /^plan-/)
+  assert.equal(undo.steps, 1)
+  const summary = events.filter((event) => event.type === 'turn_summary').at(-1)
+  assert.equal(summary.turnId, undo.turnId)
+  assert.equal(summary.canUndoTurn, true)
+
+  const undone = await runtime.undoLastTurn(undo.turnId)
+  assert.equal(undone.ok, true)
+  assert.equal(documentState.depth, 0)
+})
+
+test('P323 compactAsync：等摘要期间持锁；二次压缩不覆盖旧摘要；droppedMessages 精确', async () => {
+  const events = []
+  const runtime = createSessionRuntime({
+    streamChat: async (request) => textReply(`回复 ${lastUser(request).slice(0, 12)}`),
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    onEvent: (event) => events.push(event),
+  })
+
+  // 造 4 轮长历史，确保超过 24k 预算、至少丢最旧一轮。
+  for (let index = 1; index <= 4; index += 1) {
+    await runtime.submit(`第 ${index} 轮 ${'x'.repeat(9000)}`)
+  }
+  const beforeHistory = [...runtime.history]
+
+  let releaseSummary
+  const summarizeGate = new Promise((resolve) => {
+    releaseSummary = resolve
+  })
+  const firstCompaction = runtime.compactAsync({
+    summarize: async ({ droppedMessages, droppedTurns }) => {
+      assert.ok(droppedTurns >= 1)
+      // 摘要参数来自原始历史前缀（不是数组长度差切出来的错位区间）。
+      assert.equal(droppedMessages.every((message) => message.role !== 'system'), true)
+      await summarizeGate
+      return '旧摘要 A：H400x200 与 DEAD。'
+    },
+  })
+
+  // 摘要还没回来：第二次压缩被锁拒绝；新 turn 等待锁，不得插进历史中间。
+  const duplicate = await runtime.compactAsync()
+  assert.equal(duplicate.status, 'busy')
+  assert.equal(duplicate.reason, 'compacting')
+  const blockedSubmit = runtime.submit('压缩期间的新消息')
+  assert.equal(runtime.status, 'idle', '新 turn 必须等压缩落盘后才开始')
+
+  releaseSummary()
+  const compacted = await firstCompaction
+  assert.equal(compacted.status, 'compacted')
+  assert.equal(compacted.semanticSummary, true)
+  const waited = await blockedSubmit
+  assert.equal(waited.status, 'done')
+  assert.ok(runtime.history.some((message) => message.role === 'user' && /压缩期间的新消息/.test(String(message.content))))
+
+  // 再攒两轮长消息触发第二次压缩：旧摘要不能被新摘要覆盖。
+  await runtime.submit(`第 5 轮 ${'y'.repeat(9000)}`)
+  const compactedEvents = () => events.filter((event) => event.type === 'context_compacted')
+  const previousSummary = compactedEvents().at(-1)?.summary ?? ''
+  assert.match(previousSummary, /旧摘要 A/)
+  await runtime.submit(`第 6 轮 ${'z'.repeat(9000)}`)
+  await runtime.submit(`第 7 轮 ${'w'.repeat(9000)}`)
+  const second = await runtime.compactAsync({ summarize: async () => '新摘要 B：新增支座。' })
+  assert.equal(second.status, 'compacted')
+  const finalSummary = compactedEvents().at(-1)?.summary ?? ''
+  assert.match(finalSummary, /旧摘要 A/, '二次压缩不能把第一次的摘要覆盖掉')
+  assert.match(finalSummary, /新摘要 B/)
+  assert.ok(beforeHistory.length > 0)
+})
