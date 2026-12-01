@@ -188,7 +188,12 @@ try {
   const tabs = await page.locator('.bio-shell-ribbon-tab').allTextContents()
   expect(tabs.includes('钢结构'), 'M0 独立 Ribbon「钢结构」存在', tabs.join(' / '))
   const steelTabIndex = tabs.indexOf('钢结构')
-  expect(steelTabIndex > tabs.indexOf('视图') && steelTabIndex < tabs.indexOf('工具'), 'M0 页签顺序：视图 < 钢结构 < 工具')
+  // P313：平台「工具」页签删除，钢结构页签排到所有页签最后。
+  expect(
+    steelTabIndex === tabs.length - 1 && !tabs.includes('工具'),
+    'M0/P313 页签顺序：钢结构排在最后且没有「工具」页',
+    tabs.join(' / '),
+  )
 
   await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
   await wait(300)
@@ -388,6 +393,13 @@ try {
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.limits"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog .bio-steel-panel').count()) === 1, '体系/限制对话框')
+  // 面板节点先出现、内容随后渲染；等文案真正出现再断言，避免时序抖动。
+  await waitUntil(
+    async () =>
+      (await page.locator('.bio-steel-dialog .bio-steel-panel').innerText()).includes('层间位移'),
+    '体系/限制页层间位移文案',
+    15000,
+  )
   expect((await page.locator('.bio-steel-dialog .bio-steel-panel').innerText()).includes('层间位移'), 'M4 体系/限制页显示层间位移提示')
   await page.locator('.bio-steel-dialog .bio-steel-foot').getByRole('button', { name: '关闭', exact: true }).click()
   await wait(200)
