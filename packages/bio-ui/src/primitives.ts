@@ -29,10 +29,14 @@
  * "先跑通最小实现"的约定（AGENTS.md §0）。
  */
 import type { ColorPalette, ColorSwatch } from './color-swatch.ts'
+import type { CommandDock } from './command-dock.ts'
 import type { EmptyState } from './empty-state.ts'
 import type { createMenu } from './menu.ts'
 import type { createPopover } from './popover.ts'
 import type { attachTooltip } from './tooltip.ts'
+import type { PropertyInspector } from './property-inspector.ts'
+import type { Table } from './table.ts'
+import type { Tree } from './tree.ts'
 import { t } from './i18n.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import type { StylesDisposer } from './inject-styles.ts'
@@ -81,6 +85,14 @@ export interface UiPrimitives {
   readonly Menu: typeof createMenu
   /** 建浮层：`Popover({ anchor, content })`。 */
   readonly Popover: typeof createPopover
+  /** 树：展开/折叠、单选/多选、键盘、行内重命名。 */
+  readonly Tree: typeof Tree
+  /** 表格：列定义、排序、行选择、空/加载/错误态。 */
+  readonly Table: typeof Table
+  /** 命令坞壳：历史/提示/chips/补全。 */
+  readonly CommandDock: typeof CommandDock
+  /** 属性检查器：分组/行/只读/可编辑/单位/错误。 */
+  readonly PropertyInspector: typeof PropertyInspector
 }
 
 /* ── 运行时与 DOM 小工具 ───────────────────────────────────── */
