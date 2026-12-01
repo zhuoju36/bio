@@ -647,6 +647,17 @@ export const workbenchMessages = {
     'workbench.properties.loads.strain': 'ε0 {value}',
     'workbench.properties.loads.pattern-label': '样式 #{id}',
     'workbench.properties.loads.default-pattern': '未指定样式',
+    // ── P330：检查器内联编辑（β / 偏心 / 面行为）与荷载表「编辑」──────
+    'workbench.properties.loads.edit': '编辑',
+    'workbench.properties.loads.edit-title': '打开荷载编辑器修改这一条（一条编辑一条撤销）',
+    'workbench.properties.loads.edit-failed': '荷载编辑器打不开：{message}',
+    'workbench.properties.offsets.title': '端部偏心（局部坐标）',
+    'workbench.properties.offsets.end.i': 'i 端',
+    'workbench.properties.offsets.end.j': 'j 端',
+    'workbench.properties.offsets.axis-x': 'x 沿轴',
+    'workbench.properties.offsets.axis-y': 'y 横向',
+    'workbench.properties.offsets.axis-z': 'z 竖向',
+    'workbench.properties.inspector.save-failed': '保存失败，但服务端没有给出可读原因。',
     'workbench.properties.table.field': '属性',
     'workbench.properties.table.value': '值',
     'workbench.properties.multi-value': '多种',
@@ -3410,6 +3421,16 @@ export const workbenchMessages = {
     'workbench.properties.loads.strain': 'ε0 {value}', // needs-review
     'workbench.properties.loads.pattern-label': 'Pattern #{id}', // needs-review
     'workbench.properties.loads.default-pattern': 'Unspecified pattern', // needs-review
+    'workbench.properties.loads.edit': 'Edit', // needs-review
+    'workbench.properties.loads.edit-title': 'Open the load editor for this entry (one edit, one undo)', // needs-review
+    'workbench.properties.loads.edit-failed': 'The load editor could not open: {message}', // needs-review
+    'workbench.properties.offsets.title': 'End offsets (local axes)', // needs-review
+    'workbench.properties.offsets.end.i': 'end i', // needs-review
+    'workbench.properties.offsets.end.j': 'end j', // needs-review
+    'workbench.properties.offsets.axis-x': 'x axial', // needs-review
+    'workbench.properties.offsets.axis-y': 'y transverse', // needs-review
+    'workbench.properties.offsets.axis-z': 'z vertical', // needs-review
+    'workbench.properties.inspector.save-failed': 'Saving failed and the server gave no readable reason.', // needs-review
     'workbench.properties.table.field': 'Property', // needs-review
     'workbench.properties.table.value': 'Value', // needs-review
     'workbench.properties.multi-value': 'Multiple', // needs-review

@@ -253,15 +253,23 @@ export type {
   CommandMessageKind,
   CommandPrompt,
 } from './command-dock.ts'
-export { PropertyInspector } from './property-inspector.ts'
+export {
+  PROPERTY_INSPECTOR_CAPABILITIES,
+  PropertyInspector,
+} from './property-inspector.ts'
 export type {
   PropertyGroup,
+  PropertyInspectorCapabilities,
+  PropertyInspectorFactory,
   PropertyInspectorHandle,
   PropertyInspectorProps,
   PropertyInspectorUpdate,
   PropertyRow,
+  PropertyRowAction,
   PropertyRowKind,
+  PropertyRowValidate,
   PropertySelectOption,
+  PropertySubgroup,
   PropertyValue,
 } from './property-inspector.ts'
 export { renderConfigForm } from './config-form.ts'

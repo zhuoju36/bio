@@ -77,6 +77,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 | 任务 | 内容 | 结果 |
 |---|---|---|
+| [P330](docs/design-system-p330-editable-inspector.md) | 可编辑 `PropertyInspector`（unit/step/min-max/校验/脏值/提交取消/跨列分组/焦点滚动保持）与结构属性面板 β / 偏心 / 面行为 / 荷载表迁移；一次编辑一条 undo、校验失败零写入、旧宿主退回只读 | 84/84（`p330-acceptance.mjs`，三段 0 非预期 pageerror） |
 | [P319](docs/design-system-p319-patterns.md) | 统一 UI 模式组件（`Tree` / `Table` / `CommandDock` / `PropertyInspector`）与结构材料树 / 结果表 / 属性表 / 二维命令坞壳迁移 | 60/60（`p319-acceptance.mjs`，三段 0 非预期 pageerror） |
 | [P318](docs/design-system-p318-primitives.md) | 统一 UI 基础原语与桌面对话框壳（`DialogShell` / `NumberInput` / `Field` / `Toast` / `ColorSwatch`）+ 跨插件迁移 | 50/50（`p318-acceptance.mjs`，三段 profile 0 pageerror） |
 | [P315](docs/ui-mockups/real/p315-acceptance.mjs) | 反应谱库 CRUD、全局显示单位系统实时换算（`inputHash` 不变）与框架/面/体块类别可见性同步；工具手册同步至 254 条（P315+P317） | 72/72（`p315-acceptance.mjs`；`check:ai-tools` 254 工具 / 15 主题） |
