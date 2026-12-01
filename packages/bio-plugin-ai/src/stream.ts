@@ -1,3 +1,5 @@
+import { assertAiRequestBaseUrl } from './base-url.ts'
+import type { LookupLike } from './base-url.ts'
 import { normalizeProviderUsage } from './index.ts'
 import type { ChatMessage, ChatReply, ProviderUsage, ToolCall } from './index.ts'
 
@@ -39,6 +41,8 @@ export type StreamFetchLike = (
     headers: Record<string, string>
     body?: string
     signal?: AbortSignal
+    /** 安全边界：真实 `fetch` 必须 `'manual'`，3xx 直接拒绝、不跟随。 */
+    redirect?: 'manual' | 'follow' | 'error'
   },
 ) => Promise<StreamResponse>
 
@@ -240,6 +244,10 @@ export interface StreamCompletionOptions {
    */
   readonly jsonMode?: boolean
   readonly fetchImpl?: StreamFetchLike
+  /** 本地开发显式放行回环 http；默认 `false`。 */
+  readonly allowLocalInsecure?: boolean
+  /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
+  readonly lookup?: LookupLike
 }
 
 export async function requestChatCompletionStream(
@@ -254,6 +262,16 @@ export async function requestChatCompletionStream(
   throwIfAborted(signal)
   const fetchImpl = options.fetchImpl ?? (fetch as unknown as StreamFetchLike)
   const baseUrl = options.baseUrl.replace(/\/+$/, '')
+
+  // baseUrl 安全校验：与一次性请求同一口径（https / 拒私网 / 发请求前 DNS）。
+  // 校验失败抛 AiBaseUrlError，调用方在发请求前就能看到可操作原因。
+  await assertAiRequestBaseUrl(baseUrl, {
+    resolveDns: options.fetchImpl === undefined,
+    ...(options.allowLocalInsecure === undefined
+      ? {}
+      : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+  })
 
   const body: Record<string, unknown> = {
     model,
@@ -284,12 +302,20 @@ export async function requestChatCompletionStream(
       headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(body),
       signal: combined,
+      // 不跟随 3xx：重定向目标不会经过下一跳校验，必须直接拒绝。
+      redirect: 'manual',
     })
   } catch (error) {
     if (signal?.aborted === true) throw abortError()
     throw error
   }
 
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(
+      `模型接口返回重定向（HTTP ${response.status}）；为避免绕过接口地址安全校验，不会跟随重定向。` +
+        '请把「接口地址」填成最终可访问的地址。',
+    )
+  }
   if (!response.ok) {
     const detail = (await response.text().catch(() => '')).slice(0, 400)
     throw new Error(`模型接口返回 ${response.status}：${detail}`)

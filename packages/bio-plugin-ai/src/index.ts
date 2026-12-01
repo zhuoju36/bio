@@ -2,6 +2,15 @@ import { Service } from '@building-in-one/bio-sdk'
 import type { Context } from '@building-in-one/bio-sdk'
 import { defineConfig } from '@building-in-one/bio-core'
 
+import {
+  ALLOW_INSECURE_BASE_URL_ENV,
+  AiBaseUrlError,
+  allowsInsecureBaseUrl,
+  checkAiBaseUrl,
+  checkAiBaseUrlSync,
+  systemLookup,
+} from './base-url.ts'
+import type { LookupLike } from './base-url.ts'
 import { createFakeProvider, loadFakeScriptFromFile } from './fake-provider.ts'
 import type { FakeProvider } from './fake-provider.ts'
 import { requestChatCompletionStream } from './stream.ts'
@@ -39,8 +48,13 @@ export const AI_CONFIG = defineConfig({
       kind: 'string',
       label: '接口地址',
       default: '',
+      // 只收 https://；本地开发要 http://127.0.0.1 时应通过环境变量显式放行，
+      // 这里仍给出可保存的形状（空串 = 按服务商预设）。
+      pattern:
+        '^(?:https://[^\\s]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?(?:/[^\\s]*)?)?$',
       description:
-        '留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（OpenAI 兼容）。路径会自动补 /chat/completions',
+        '留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（OpenAI 兼容）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 ' +
+        `${ALLOW_INSECURE_BASE_URL_ENV}=1。换成非预设主机时必须重新填写 API Key（不会继承旧配置或环境变量）。路径会自动补 /chat/completions`,
     },
     model: {
       kind: 'string',
@@ -130,6 +144,23 @@ export interface ResolvedAiConnection {
   readonly baseUrl: string
   readonly model: string
   readonly apiKey: string | undefined
+  /**
+   * `baseUrl` 未通过安全校验时的可操作原因；`undefined` = 通过。
+   *
+   * 校验失败不抛异常：插件构造不能因为一条坏配置就让整个 profile 装配失败。
+   * 真正发请求的入口（`chat` / `chatStream` / `verify`）会先看这个字段并
+   * 拒绝发请求，因此坏配置不会带着密钥打出去。
+   */
+  readonly baseUrlError: string | undefined
+}
+
+/** 两个 URL 的主机（host + 端口）是否相同；解析失败视为不同。 */
+function sameHost(left: string, right: string): boolean {
+  try {
+    return new URL(left).host === new URL(right).host
+  } catch {
+    return false
+  }
 }
 
 /** 去掉尾部的 `/`，避免拼出 `//chat/completions`。 */
@@ -143,7 +174,12 @@ function trimTrailingSlashes(value: string): string {
  * 规则（显式永远优先）：
  * 1. `provider` 只认 `kimi`，其余一律按 `deepseek`（未配置时保持旧行为）；
  * 2. `baseUrl` / `model` 留空才用服务商预设；
- * 3. `apiKey` 显式值 → 服务商环境变量（按预设顺序）→ `BIO_AI_API_KEY`。
+ * 3. `apiKey` 显式值 → 服务商环境变量（按预设顺序）→ `BIO_AI_API_KEY`；
+ * 4. **`baseUrl` 偏离预设主机时，不继承配置里旧 key 或环境变量 key**：显式
+ *    `apiKey` 才带走，否则视为未配置，强制用户重新输入。这是防"只改地址、
+ *    把服务端密钥带去攻击者主机"的关键一步；
+ * 5. `baseUrl` 只接受 https（本地开发显式放行回环 http），私网 / 回环 /
+ *    链路本地 / 元数据地址一律拒绝，原因写进 `baseUrlError`。
  *
  * 抽成纯函数是为了能直接测"默认值/覆盖/回退"这些决策点，不必起服务。
  */
@@ -159,9 +195,27 @@ export function resolveAiConnection(
   const configuredBaseUrl = config.baseUrl?.trim() ?? ''
   const configuredModel = config.model?.trim() ?? ''
   const explicitApiKey = config.apiKey === undefined ? '' : config.apiKey
+  const effectiveBaseUrl = trimTrailingSlashes(
+    configuredBaseUrl !== '' ? configuredBaseUrl : preset.baseUrl,
+  )
+
+  const baseUrlError =
+    provider === 'fake'
+      ? undefined
+      : (() => {
+          const checked = checkAiBaseUrlSync(effectiveBaseUrl, {
+            allowLocalInsecure: allowsInsecureBaseUrl(env),
+          })
+          return checked.ok ? undefined : checked.reason
+        })()
+
+  // 从预设 host 改到别的 host：旧/环境密钥不能跟着走。自定义地址是否可信
+  // 由显式输入决定——用户重新填了 key，才认为他确实要用这个端点。
+  const customHost =
+    configuredBaseUrl !== '' && !sameHost(effectiveBaseUrl, preset.baseUrl)
 
   let apiKey = explicitApiKey !== '' ? explicitApiKey : undefined
-  if (apiKey === undefined) {
+  if (apiKey === undefined && !customHost) {
     for (const name of preset.apiKeyEnv) {
       const value = env[name]
       if (value !== undefined && value !== '') {
@@ -169,20 +223,21 @@ export function resolveAiConnection(
         break
       }
     }
+    if (apiKey === undefined) {
+      const fallback = env['BIO_AI_API_KEY']
+      if (fallback !== undefined && fallback !== '') apiKey = fallback
+    }
   }
-  if (apiKey === undefined) {
-    const fallback = env['BIO_AI_API_KEY']
-    if (fallback !== undefined && fallback !== '') apiKey = fallback
-  }
+  // 坏地址永远不携带密钥：即便解析出 key，也不给任何发送路径使用。
+  if (baseUrlError !== undefined) apiKey = undefined
 
   return {
     provider,
     providerLabel: preset.label,
-    baseUrl: trimTrailingSlashes(
-      configuredBaseUrl !== '' ? configuredBaseUrl : preset.baseUrl,
-    ),
+    baseUrl: effectiveBaseUrl,
     model: configuredModel !== '' ? configuredModel : preset.model,
     apiKey,
+    baseUrlError,
   }
 }
 
@@ -317,6 +372,12 @@ export interface AiService {
   readonly model: string
   /** 是否配了可用的密钥。 */
   readonly configured: boolean
+  /**
+   * `baseUrl` 未通过安全校验时的可操作原因；正常为 `undefined`。
+   *
+   * 面板 / 设置页据此直接显示“地址不安全”，而不是等到测试连接才失败。
+   */
+  readonly baseUrlError: string | undefined
   /** 转发一轮对话（非流式）。 */
   chat(request: ChatRequest, options?: ChatOptions): Promise<ChatReply>
   /**
@@ -381,6 +442,11 @@ export type FetchLike = (
     headers: Record<string, string>
     body?: string
     signal?: AbortSignal
+    /**
+     * 安全边界：真实 `fetch` 必须用 `'manual'`，3xx 一律拒绝而不是跟随。
+     * 假实现可以忽略；类型上收窄成这三个值，避免调用方写成 `'follow'`。
+     */
+    redirect?: 'manual' | 'follow' | 'error'
   },
 ) => Promise<{
   readonly ok: boolean
@@ -400,6 +466,39 @@ export interface CompletionOptions {
   readonly request: ChatRequest
   /** 测试注入用；缺省用全局 `fetch`。 */
   readonly fetchImpl?: FetchLike
+  /** 本地开发显式放行回环 http；默认 `false`。 */
+  readonly allowLocalInsecure?: boolean
+  /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
+  readonly lookup?: LookupLike
+}
+
+/** 3xx 重定向的拒绝原因（不跟随 Location，避免绕过 SSRF 校验）。 */
+function redirectRejected(status: number): Error {
+  return new Error(
+    `模型接口返回重定向（HTTP ${status}）；为避免绕过接口地址安全校验，不会跟随重定向。` +
+      '请把「接口地址」填成最终可访问的地址。',
+  )
+}
+
+/** 发请求前校验 baseUrl；注入式 transport 跳过 DNS（仍校验协议与字面量）。 */
+async function guardBaseUrl(options: {
+  baseUrl: string
+  resolveDns: boolean
+  allowLocalInsecure?: boolean
+  lookup?: LookupLike
+}): Promise<void> {
+  const checked = await checkAiBaseUrl(options.baseUrl, {
+    ...(options.allowLocalInsecure === undefined
+      ? {}
+      : { allowLocalInsecure: options.allowLocalInsecure }),
+    // 生产（真实 fetch）必须解析 DNS；单测注入 fetch 时不联网。
+    ...(options.lookup !== undefined
+      ? { lookup: options.lookup }
+      : options.resolveDns
+        ? { lookup: systemLookup }
+        : {}),
+  })
+  if (!checked.ok) throw new AiBaseUrlError(checked.reason)
 }
 
 /**
@@ -418,6 +517,14 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
   }
   const fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike)
   const baseUrl = options.baseUrl.replace(/\/+$/, '')
+  await guardBaseUrl({
+    baseUrl,
+    resolveDns: options.fetchImpl === undefined,
+    ...(options.allowLocalInsecure === undefined
+      ? {}
+      : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+  })
 
   const body: Record<string, unknown> = { model, messages: request.messages }
   if (request.tools !== undefined && request.tools.length > 0) {
@@ -430,8 +537,13 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
     headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS),
+    // 不跟随 3xx：否则可能先通过校验、再被重定向到内网。
+    redirect: 'manual',
   })
 
+  if (response.status >= 300 && response.status < 400) {
+    throw redirectRejected(response.status)
+  }
   if (!response.ok) {
     const detail = (await response.text()).slice(0, 400)
     throw new Error(`模型接口返回 ${response.status}：${detail}`)
@@ -466,6 +578,10 @@ export interface VerifyOptions {
   readonly provider?: AiProvider
   /** 测试注入用；缺省用全局 `fetch`。 */
   readonly fetchImpl?: FetchLike
+  /** 本地开发显式放行回环 http；默认 `false`。 */
+  readonly allowLocalInsecure?: boolean
+  /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
+  readonly lookup?: LookupLike
 }
 
 /** 从 `GET /models` 的返回体里取模型 id；形状不认识时返回 `undefined`（不猜）。 */
@@ -502,6 +618,28 @@ function isTimeoutError(error: unknown): boolean {
  */
 export async function verifyAiConnection(options: VerifyOptions): Promise<AiVerifyResult> {
   const { apiKey, model } = options
+  const baseUrl = trimTrailingSlashes(options.baseUrl)
+  const url = `${baseUrl}/models`
+  const started = Date.now()
+
+  // 安全校验先于缺 key 判定：坏地址的原因比"缺 key"更接近用户实际要改的东西。
+  try {
+    await guardBaseUrl({
+      baseUrl,
+      resolveDns: options.fetchImpl === undefined,
+      ...(options.allowLocalInsecure === undefined
+        ? {}
+        : { allowLocalInsecure: options.allowLocalInsecure }),
+      ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+
   if (apiKey === undefined) {
     const preset = PROVIDER_PRESETS[options.provider ?? 'deepseek']
     return {
@@ -512,18 +650,23 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
   }
 
   const fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike)
-  const baseUrl = trimTrailingSlashes(options.baseUrl)
-  const url = `${baseUrl}/models`
-  const started = Date.now()
-
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
       headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
       signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
+      // 不跟随 3xx：重定向目标不经过下一跳校验，必须直接拒绝。
+      redirect: 'manual',
     })
     const latencyMs = Date.now() - started
 
+    if (response.status >= 300 && response.status < 400) {
+      return {
+        ok: false,
+        latencyMs,
+        error: `模型列表接口返回重定向（HTTP ${response.status}，GET ${url}）；为避免绕过接口地址安全校验，不会跟随重定向。请把「接口地址」填成最终地址。`,
+      }
+    }
     if (!response.ok) {
       const detail = (await response.text().catch(() => '')).slice(0, 300)
       const suffix = detail === '' ? '' : ` 服务端说明：${detail}`
@@ -581,6 +724,10 @@ export default class AiPlugin extends Service implements AiService {
   readonly model: string
   private readonly baseUrl: string
   private readonly apiKey: string | undefined
+  /** baseUrl 安全校验失败的原因；非空时一律拒绝发请求（也下发到状态接口）。 */
+  readonly baseUrlError: string | undefined
+  /** 本地开发是否显式允许回环 http。 */
+  private readonly allowLocalInsecure: boolean
   /** 假 provider 的脚本路径；`undefined` = 不是 fake 模式。 */
   private readonly fakeScriptPath: string | undefined
   /** 懒加载的假 provider（读脚本是异步的，构造器不能 await）。 */
@@ -596,13 +743,16 @@ export default class AiPlugin extends Service implements AiService {
     this.baseUrl = connection.baseUrl
     this.model = connection.model
     this.apiKey = connection.apiKey
+    this.baseUrlError = connection.baseUrlError
+    this.allowLocalInsecure = allowsInsecureBaseUrl(process.env)
     this.fakeScriptPath =
       connection.provider === 'fake' ? process.env['AI_FAKE_SCRIPT'] : undefined
   }
 
   get configured(): boolean {
     // fake 不需要密钥：状态接口必须说"可用"，否则面板会在发送前拦下测试。
-    return this.provider === 'fake' || this.apiKey !== undefined
+    // 坏 baseUrl 不算"可用"：否则面板会放行发送，直到请求时才报错。
+    return this.provider === 'fake' || (this.apiKey !== undefined && this.baseUrlError === undefined)
   }
 
   /** 懒加载假 provider；脚本读失败会在第一次调用时报出可操作错误。 */
@@ -615,6 +765,13 @@ export default class AiPlugin extends Service implements AiService {
     return this.fakeProvider
   }
 
+  /** 坏 baseUrl 在发请求前就拒绝（不把密钥带到不可信地址）。 */
+  private assertUsableBaseUrl(): void {
+    if (this.baseUrlError !== undefined) {
+      throw new AiBaseUrlError(this.baseUrlError)
+    }
+  }
+
   async chat(request: ChatRequest, options: ChatOptions = {}): Promise<ChatReply> {
     if (this.provider === 'fake') {
       const provider = await this.fake()
@@ -623,12 +780,14 @@ export default class AiPlugin extends Service implements AiService {
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
     }
+    this.assertUsableBaseUrl()
     return requestChatCompletion({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
       model: this.model,
       provider: this.provider,
       request,
+      allowLocalInsecure: this.allowLocalInsecure,
     })
   }
 
@@ -641,6 +800,7 @@ export default class AiPlugin extends Service implements AiService {
         ...(options.onDelta === undefined ? {} : { onDelta: options.onDelta }),
       })
     }
+    this.assertUsableBaseUrl()
     return requestChatCompletionStream({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
@@ -652,6 +812,7 @@ export default class AiPlugin extends Service implements AiService {
       ...(jsonModeForRole(options.role) ? { jsonMode: true } : {}),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.onDelta === undefined ? {} : { onDelta: options.onDelta }),
+      allowLocalInsecure: this.allowLocalInsecure,
     })
   }
 
@@ -659,11 +820,15 @@ export default class AiPlugin extends Service implements AiService {
     if (this.provider === 'fake') {
       return { ok: true, latencyMs: 0, models: [this.model], modelFound: true }
     }
+    if (this.baseUrlError !== undefined) {
+      return { ok: false, latencyMs: 0, error: new AiBaseUrlError(this.baseUrlError).message }
+    }
     return verifyAiConnection({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
       model: this.model,
       provider: this.provider,
+      allowLocalInsecure: this.allowLocalInsecure,
     })
   }
 }
