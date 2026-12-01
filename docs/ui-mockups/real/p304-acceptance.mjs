@@ -387,6 +387,7 @@ try {
           showUndeformed: store.showUndeformed,
           loadDirectionFilter: store.loadDirectionFilter,
           caseName: store.caseName,
+          previewCaseName: store.previewCaseName,
           displayCase: store.loadDisplayCaseName?.() ?? null,
           hidden: [...(store.hiddenMemberIds ?? [])],
           selectedMembers: [...(store.selectedMembers ?? [])],
@@ -528,7 +529,8 @@ try {
 
   await chooseDropdown('struct.load.display.case', '风载')
   view = await readView()
-  expect(view.store.caseName === '风载', '工况下拉写入 caseName=风载')
+  expect(view.store.previewCaseName === '风载', '荷载工况下拉写入 previewCaseName=风载')
+  expect(view.store.caseName === null, '荷载工况下拉不改结果 caseName（P308 两个状态独立）')
   expect(view.load.expandedEntries === 3, '风载展开 3 条荷载', String(view.load.expandedEntries))
   expect(view.load.shown.point === 0 && view.load.shown.frame === 0 && view.load.shown.surface === 0, '风载在重力过滤下一条都不画（方向真的变了）', JSON.stringify(view.load.shown))
 
@@ -563,6 +565,8 @@ try {
     JSON.stringify([view.store.showPointLoads, view.store.showFrameLoads, view.store.showSurfaceLoads]),
   )
   expect(view.store.loadDirectionFilter === 'all', '刷新后方向过滤不丢')
+  expect(view.store.previewCaseName === '风载', '刷新后荷载预览工况不丢（previewCaseName）', String(view.store.previewCaseName))
+  expect(view.store.caseName === null, '结果工况没有被荷载预览带走（caseName 仍空）', String(view.store.caseName))
 
   /* ─────────────── 8. 实体模式：真实截面几何 ─────────────── */
   await setSolid('solid')

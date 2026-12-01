@@ -7270,6 +7270,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       document: undefined,
       solution: undefined,
       caseName: undefined,
+      loadDisplayCase: undefined,
       scale: undefined,
       deformationScaleMode: undefined,
       surfaceDisplayMode: undefined,
@@ -7331,6 +7332,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hiddenChanged = hiddenSignature !== last.hidden
       const solutionChanged = store.solution !== last.solution
       const caseChanged = store.caseName !== last.caseName
+      // 荷载显示工况（P308）：与结果 `caseName` 是两个独立选择。荷载层只看
+      // `loadDisplayCaseName()`（预览优先）；换预览必须重建荷载箭头，否则
+      // 画布停在上一工况的符号上（`loadDiagnostics.caseName` 却已是新值）。
+      const loadDisplayCase =
+        typeof store.loadDisplayCaseName === 'function'
+          ? store.loadDisplayCaseName()
+          : store.caseName
+      const loadCaseChanged = loadDisplayCase !== last.loadDisplayCase
       // 放大：用户指定倍数或模式（auto ⇄ custom）变了都要重画；自适应模式下
       // 几何/工况变化本身已由 geometryChanged/caseChanged 触发。
       const scaleChanged =
@@ -7389,6 +7398,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         document: store.document,
         solution: store.solution,
         caseName: store.caseName,
+        loadDisplayCase,
         scale: store.scale,
         deformationScaleMode: store.deformationScaleMode,
         surfaceDisplayMode: store.surfaceDisplayMode,
@@ -7495,6 +7505,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if (
             solutionChanged ||
             caseChanged ||
+            loadCaseChanged ||
             loadToggles ||
             loadDirectionChanged ||
             gravityToggle ||

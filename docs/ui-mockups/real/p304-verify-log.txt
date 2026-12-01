@@ -1,4 +1,4 @@
-演示服务 PID=705305（端口 5450，数据 /tmp/p304-struct-data）
+演示服务 PID=754412（端口 5450，数据 /tmp/p304-struct-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5450
 演示服务已启动：http://127.0.0.1:5450/
 PASS 演示服务启动
@@ -34,7 +34,8 @@ PASS 打开信息标签后有荷载数值标签：3
 PASS 方向下拉写入 gravity
 PASS 重力过滤：只剩框架 / 面重力荷载（结点力含水平分量被排除）：{"point":0,"frame":1,"surface":1}
 PASS 方向分布口径：重力 2 / 全局 1：{"gravity":2,"global":1,"local":0,"unknown":0}
-PASS 工况下拉写入 caseName=风载
+PASS 荷载工况下拉写入 previewCaseName=风载
+PASS 荷载工况下拉不改结果 caseName（P308 两个状态独立）
 PASS 风载展开 3 条荷载：3
 PASS 风载在重力过滤下一条都不画（方向真的变了）：{"point":0,"frame":0,"surface":0}
 PASS 方向下拉写入 local
@@ -45,6 +46,8 @@ PASS 方向下拉可回到全部方向
 PASS 全部方向：三类都在：{"point":1,"frame":1,"surface":1}
 PASS 刷新后三个荷载开关不丢：[true,true,true]
 PASS 刷新后方向过滤不丢
+PASS 刷新后荷载预览工况不丢（previewCaseName）：风载
+PASS 结果工况没有被荷载预览带走（caseName 仍空）：null
 PASS H 型钢实体 1 根：{"h":1,"box":1,"circle":1,"rect":1}
 PASS 箱形实体 1 根：{"h":1,"box":1,"circle":1,"rect":1}
 PASS 圆截面实体 1 根：{"h":1,"box":1,"circle":1,"rect":1}
@@ -66,7 +69,7 @@ PASS j 端偏移：实体端点 = 节点 + [0,0.2,0]：[8,0.2,4]
 PASS 派生 sectionId 失效时回退文档 sectionId：H 仍是 12 点轮廓：{"shape":"h","xy":12}
 PASS 文档 sectionId 也失效时回退**截面名**：H 仍是 12 点轮廓（不是外接盒）：{"shape":"h","xy":12}
 PASS 回退路径不产生"截面非法"降级：0
-PASS 实体截面截图已生成（>50 KB）：205222
+PASS 实体截面截图已生成（>50 KB）：170007
 PASS 脏视图：变形 + 荷载 + 隐藏 + 附加信息齐全
 PASS 脏视图：1 根构件被隐藏
 PASS 点「还原视图」回到原始模型（resultView=none）
@@ -96,4 +99,4 @@ PASS 520px：滚到最右后「工具」页签完整可见：{"text":"工具","r
 PASS 0 pageerror：[]
 PASS 0 console error：[]
 
-P304 真机验收：94/94 PASS
+P304 真机验收：97/97 PASS
