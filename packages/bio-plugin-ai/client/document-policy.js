@@ -56,6 +56,12 @@ const REJECT_NAME_PATTERNS = [
 /**
  * 只活在会话里的 cad 工具：它们不写文档（或结果不落 store），所以没有
  * “一条 undo”可对账。宁可拒绝，也不让模型以为自己改了文档。
+ *
+ * SDF 树只活在当前页面会话（不进几何文档、没有 undo），块定义编辑是
+ * “进入 / 取消一个会话模式”，同样不产生 undo——这两组必须在这里拦住，
+ * 否则 `write_undo_missing` 会在运行时报“写了但没有撤销点”。
+ * `cad.sdf_to_mesh` 是例外：它把结果写成文档网格，确实有一条 undo，
+ * 因此继续按普通文档写放行。
  */
 const SESSION_ONLY_TOOLS = new Set([
   'cad.sew_surfaces',
@@ -76,6 +82,18 @@ const SESSION_ONLY_TOOLS = new Set([
   'cad.import_3dm',
   'cad.run_script',
   'cad.select_objects',
+  // SDF 树：会话态，没有 undo；只有 sdf_to_mesh 落文档（见上）。
+  'cad.sdf_create_primitive',
+  'cad.sdf_combine',
+  'cad.sdf_transform',
+  'cad.sdf_set_resolution',
+  'cad.sdf_set_bounds',
+  'cad.sdf_select',
+  'cad.sdf_delete',
+  // 块定义编辑：打开 / 取消是会话模式切换，不写文档、不产生 undo。
+  // `cad.save_block_edit` 写回真实文档（一条 undo），不在本表。
+  'cad.open_block_definition',
+  'cad.cancel_block_edit',
 ])
 
 /**
@@ -106,6 +124,14 @@ function reject(name, reason) {
 /**
  * 判定一次工具调用允不允许执行。
  *
+ * **顺序是安全边界的一部分，不能调换**：
+ * 1. 求解（用户动作）先拒绝；
+ * 2. 名字黑名单（导出 / 导入 / 存盘 / 脚本 …）先拒绝——即使声明成 `read`
+ *    的 `cad.export_dxf` 也不能借“只读”绕过导出拦截；
+ * 3. 会话态工具（SDF / 块编辑 / 网格 …）先拒绝——它们没有 undo；
+ * 4. 只有通过上面三道闸门后，`impact === 'read'` 才放行；
+ * 5. `impact` 缺失 / 未知一律拒绝（fail-closed），绝不按可写放行。
+ *
  * @param {string} name 真实工具名
  * @param {'read'|'reversible'|'irreversible'|undefined} impact 声明的影响面
  * @returns {{access:'read'}|{access:'write'}|{access:'reject',reason:string}}
@@ -114,19 +140,29 @@ export function classifyToolAccess(name, impact) {
   const toolName = typeof name === 'string' ? name : ''
   if (toolName === '') return reject(toolName, '工具名为空')
   // 求解是**用户动作**，不是 AI 动作：即使工具声明成 read（不改文档），
-  // 也必须在这里拒绝，且要排在 `impact === 'read'` 之前——否则最常见的
-  // `struct.run`（read）会直接放行。工具表里已经不暴露它，这一层是
-  // defense in depth：旧对话 / 脚本 / 被改过的客户端拿真实名直调也过不去。
+  // 也必须在这里拒绝，且要排在最前面——否则最常见的 `struct.run`（read）
+  // 会直接放行。工具表里已经不暴露它，这一层是 defense in depth：旧对话 /
+  // 脚本 / 被改过的客户端拿真实名直调也过不去。
   if (isAiSolveTool(toolName)) return reject(toolName, AI_SOLVE_BLOCKED_REASON)
-  if (impact === 'read') return { access: 'read' }
+  // 名字黑名单排在 read 之前：`cad.export_dxf` 声明为 read，但它仍然是导出，
+  // 不能因为“不写文档”就允许模型/只读角色把整份图纸下载走。
   for (const pattern of REJECT_NAME_PATTERNS) {
     if (pattern.test(toolName)) {
       return reject(toolName, `${toolName} 是导出/导入/存盘/会话态操作，不属于可撤销的文档层写；请改用文档编辑工具`)
     }
   }
+  // 会话态工具同样排在 read 之前：即使声明 read，也没有 undo 可对账。
   if (SESSION_ONLY_TOOLS.has(toolName)) {
     return reject(toolName, `${toolName} 只改会话内核/选择/视图，不写文档 store，没有可对账的 undo；请改用文档编辑工具`)
   }
+  // 影响面缺失 / 未知：fail-closed。不能把“没声明”当成“可写”。
+  if (impact !== 'read' && impact !== 'reversible' && impact !== 'irreversible') {
+    return reject(
+      toolName,
+      `${toolName} 没有声明可识别的影响面（impact=${String(impact)}）；无法确认可撤销性，已拒绝`,
+    )
+  }
+  if (impact === 'read') return { access: 'read' }
   if (impact === 'irreversible' && !UNDOABLE_IRREVERSIBLE.has(toolName)) {
     return reject(toolName, `${toolName} 声明为不可恢复操作；模型只能修改可 undo 的文档层`)
   }
