@@ -1,8 +1,8 @@
-# P189 客户端 AI 工具注册 真机验收（2026-12-01T02:40:20.118Z）
+# P189 客户端 AI 工具注册 真机验收（2026-12-01T03:05:13.806Z）
 
 端口 5257；DATA_DIR /tmp/p189-acc-data；BIO_PROFILE=arch-scheme
 
-演示服务 PID=642424（端口 5257，数据 /tmp/p189-acc-data）
+演示服务 PID=658079（端口 5257，数据 /tmp/p189-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5257
 PASS 演示服务已启动且 /api/geo/state 可读：200
 页面已加载：三维视口 + 几何面板 + 几何会话
