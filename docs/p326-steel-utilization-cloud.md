@@ -153,3 +153,22 @@ provider 契约：
 - D/C 云图不参与**面/体块**（钢结构设计只验算一维框架构件）。
 - 没有做"按站渐变"：`values` 是构件级标量，首版按构件着色。
 - 禁用插件后视图回到原始模型（不保留一个没有数据源的空云图）。
+
+## 7. 回归结果（本分支真机）
+
+| 回归 | 结果 | 说明 |
+|---|---|---|
+| p235 | 73/73 PASS | 底栏 dock / 命令 / AI 自动应用（arch-scheme，假模型） |
+| p273 | 91/92（1 FAIL） | 唯一失败是既有「KV-Cache 优化」断言，与本功能无关（未改 AI 上下文） |
+| p313 | 71/71 PASS | 结构设计 12 项 Ribbon / 视口 / 右栏改进 |
+| p296 | 原始脚本在「首选项对话框」超时 | **既有测试漂移**：P318（`fafdd71c`，早于 main `e812d8e1`）已把钢插件对话框迁到平台 `.bio-dialog` 壳，脚本仍在等 `.bio-steel-dialog/.bio-steel-foot/.bio-steel-close`；按 P318 选择器打补丁后 **114/114 PASS** |
+| p315 | 原始脚本在「运行后结果对话框」超时 | 同一原因（等 `.bio-steel-mask/.bio-steel-close`）；按 P318 选择器打补丁后 **72/72 PASS** |
+
+p296/p315 的既有 verify-log 提交于 21:23，P318 对话框壳迁移提交于 21:33，本分支
+未改 `bio-plugin-steel-design/client/ui.js` / `dialogs.js` / `bio-ui/dialog-shell.ts`，
+因此这两个失败与 P326 无关。本报告不修改它们的验收脚本（避免把既有漂移混进本
+功能提交）。
+
+另外：本分支 `pnpm run build`、`pnpm run typecheck`、`pnpm run check:styles`
+均为 0（typecheck 里含 brand / 节点措辞 / 测试 tsconfig / 原生打包 / 设计 token
+自检）。
