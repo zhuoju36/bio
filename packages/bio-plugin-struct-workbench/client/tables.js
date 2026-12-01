@@ -995,26 +995,13 @@ const TABLES_STYLES = `
   flex: 1 1 auto;
 }
 .bio-tables-tabbar.bio-ui-toolbar {
-  flex: 0 0 30px;
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
+  flex: 0 0 29px;
   padding: 0 var(--bio-space-3);
   border-bottom: 1px solid var(--bio-line);
   background: var(--bio-panel);
 }
-.bio-tables-tab.bio-ui-btn {
-  height: 26px;
-  border-radius: var(--bio-radius-md) var(--bio-radius-md) 0 0;
-  color: var(--bio-muted);
-}
-.bio-tables-tab.is-active.bio-ui-btn {
-  margin-bottom: -1px;
-  border-color: var(--bio-line);
-  border-bottom-color: var(--bio-bg);
-  background: var(--bio-bg);
-  color: var(--bio-text);
-}
+/* 标签按钮的度量/激活态由 bio-ui 的共享 .bio-tab 给；原语 Button 的
+ * .bio-ui-btn 外观由 button.bio-tab 的更高优先级覆盖，这里不再复制。 */
 .bio-tables-note {
   margin: 0;
   padding: var(--bio-space-2) var(--bio-space-4);
@@ -1077,7 +1064,7 @@ function buildTabBar(ui, doc, view, activeTab) {
         label: tab.label,
         variant: 'ghost',
         size: 'sm',
-        className: active ? 'bio-table-tab bio-tables-tab is-active' : 'bio-table-tab bio-tables-tab',
+        className: active ? 'bio-tab bio-table-tab bio-tables-tab is-active' : 'bio-tab bio-table-tab bio-tables-tab',
         onClick: () => view?.ui?.setActiveTab?.(tab.id),
       },
       { doc },
@@ -1088,7 +1075,7 @@ function buildTabBar(ui, doc, view, activeTab) {
   const bar = ui.Toolbar(
     {
       ariaLabel: t('workbench.table'),
-      className: 'bio-tables-tabbar',
+      className: 'bio-tab-bar bio-tables-tabbar',
       children: buttons.map((button) => button.element),
     },
     { doc },

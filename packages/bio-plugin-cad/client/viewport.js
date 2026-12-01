@@ -82,7 +82,7 @@ export const draftViewportPanel = {
 
     // ── 布局页签条（P314）：模型 / 各布局 / 新建布局 ────────────
     const layoutStrip = document.createElement('div')
-    layoutStrip.className = 'bio-cad-space-strip'
+    layoutStrip.className = 'bio-tab-bar bio-cad-space-strip'
     layoutStrip.dataset.role = 'cad-space-strip'
     wrapper.append(layoutStrip)
 
@@ -126,6 +126,12 @@ export const draftViewportPanel = {
 
     /** 图层表：[{name}]；隐藏集合仍在 editor.hiddenLayers（单一真相）。 */
     let layerNames = []
+    /**
+     * P316：图层显示色（会话级）。图纸契约的图层表只有名字（DXF 后端不保留
+     * 图层色），所以颜色是**显示覆盖**：只影响本会话的绘制，不写文档/文件；
+     * 没有覆盖时仍用 paint.js 的默认色板。
+     */
+    const layerColors = new Map()
     /** 当前图层：新图元落到这里（editor.inkLayer 的同一次写入）。 */
     let currentLayer = '梁'
     /** 布局页（DXF LAYOUT；随保存写出，见 layouts.js）。 */
@@ -575,6 +581,8 @@ export const draftViewportPanel = {
         context, width, height, scale: view.scale, error, drawing, editor, session,
         hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
         snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
+        // P316：图层显示色（会话级覆盖；缺省由 paint.js 的色板决定）
+        layerColors: Object.fromEntries(layerColors),
         // P314：布局空间、外部参照与视口
         space,
         layouts,
@@ -1371,6 +1379,8 @@ export const draftViewportPanel = {
         layers: layerNames.map((name) => ({
           name,
           visible: !editor.hiddenLayers.has(name),
+          current: name === currentLayer,
+          color: layerColors.get(name) ?? '',
           count: counts.get(name) ?? 0,
         })),
       }
@@ -1424,6 +1434,62 @@ export const draftViewportPanel = {
       emitMessage('info', `当前图层：${name}`)
       refresh()
       return { ok: true, message: `当前图层：${name}` }
+    }
+
+    /**
+     * P316：重命名图层（左栏行内编辑的唯一写入入口）。
+     *
+     * 图层名是图元归属的键：一次改名要同步图元、隐藏集合、当前层、显示色
+     * 与图纸图层表。校验失败时**零写入**；成功返回 `{ok,message}`，调用方
+     * 用 message 做原地提示。
+     */
+    function renameLayer(from, to) {
+      syncLayerNames()
+      const previous = typeof from === 'string' ? from.trim() : ''
+      if (!layerNames.includes(previous)) {
+        return { ok: false, message: `图层「${previous}」不存在` }
+      }
+      const next = typeof to === 'string' ? to.trim() : ''
+      if (next === previous) return { ok: true, message: `图层名未变：「${previous}」` }
+      const checked = validateLayerName(next)
+      if (checked.ok !== true) return checked
+      const named = checked.name
+      layerNames = layerNames.map((name) => (name === previous ? named : name))
+      for (const entity of editor.entities) {
+        if (entity.layer === previous) entity.layer = named
+      }
+      if (editor.hiddenLayers.has(previous)) {
+        editor.hiddenLayers.delete(previous)
+        editor.hiddenLayers.add(named)
+      }
+      if (currentLayer === previous) {
+        currentLayer = named
+        editor.inkLayer = named
+      }
+      if (layerColors.has(previous)) {
+        const color = layerColors.get(previous)
+        layerColors.delete(previous)
+        layerColors.set(named, color)
+      }
+      if (drawing !== null && Array.isArray(drawing.layers)) {
+        drawing.layers = [...layerNames]
+      }
+      emitMessage('info', `图层「${previous}」已重命名为「${named}」`)
+      refresh()
+      return { ok: true, message: `图层「${previous}」已重命名为「${named}」` }
+    }
+
+    /** P316：设置图层显示色；只写会话级显示覆盖，不写文档。 */
+    function setLayerColor(name, color) {
+      syncLayerNames()
+      if (!layerNames.includes(name)) return { ok: false, message: `图层「${name}」不存在` }
+      const value = typeof color === 'string' ? color.trim() : ''
+      if (!/^#[0-9a-fA-F]{6}$/.test(value)) {
+        return { ok: false, message: '图层颜色需要 #rrggbb 格式' }
+      }
+      layerColors.set(name, value.toLowerCase())
+      refresh()
+      return { ok: true, message: `图层「${name}」颜色：${value.toLowerCase()}` }
     }
 
     function setSelectedLayer(layer) {
@@ -2377,6 +2443,7 @@ export const draftViewportPanel = {
 
       editor.load({ ...payload, entities: model })
       editor.hiddenLayers.clear()
+      layerColors.clear()
       layerNames = []
       // Node 测试桩没有 location：裁掉这一层而不是让整次打开失败。
       let hideParam = null
@@ -2551,7 +2618,7 @@ export const draftViewportPanel = {
       layoutStrip.textContent = ''
       const modelTab = document.createElement('button')
       modelTab.type = 'button'
-      modelTab.className = `bio-cad-space-tab${space === 'model' ? ' is-active' : ''}`
+      modelTab.className = `bio-tab bio-cad-space-tab${space === 'model' ? ' is-active' : ''}`
       modelTab.dataset.role = 'cad-space-tab'
       modelTab.dataset.space = 'model'
       modelTab.textContent = '模型'
@@ -2561,7 +2628,7 @@ export const draftViewportPanel = {
       for (const layout of layouts) {
         const tab = document.createElement('button')
         tab.type = 'button'
-        tab.className = `bio-cad-space-tab${space === layout.id ? ' is-active' : ''}`
+        tab.className = `bio-tab bio-cad-space-tab${space === layout.id ? ' is-active' : ''}`
         tab.dataset.role = 'cad-space-tab'
         tab.dataset.space = layout.id
         tab.textContent = layout.name
@@ -2571,7 +2638,7 @@ export const draftViewportPanel = {
       }
       const add = document.createElement('button')
       add.type = 'button'
-      add.className = 'bio-cad-space-tab is-add'
+      add.className = 'bio-tab bio-cad-space-tab is-add'
       add.dataset.role = 'cad-space-add'
       add.textContent = '+'
       add.title = '新建布局'
@@ -2665,6 +2732,8 @@ export const draftViewportPanel = {
       createLayer,
       setLayerVisible,
       setCurrentLayer,
+      renameLayer,
+      setLayerColor,
       setSelectedLayer,
       toggleSelectedLayers,
       /** 读取当前选中图元的属性（右栏面板 + AI 工具）。 */

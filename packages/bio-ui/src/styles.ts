@@ -407,40 +407,12 @@ export const SHELL_STYLES = `${themeCss()}
   border-color: var(--bio-accent);
 }
 
-/* 左栏活动栏：同一时刻只显示一个左栏面板，图标+标题切换 */
+/* 左栏活动栏：同一时刻只显示一个左栏面板，图标+标题切换。
+ * 标签自身的度量/激活态由 .bio-tab 统一给；这里只保留条本身的布局。 */
 .bio-left-activity {
   flex: none;
-  display: flex;
-  gap: 2px;
-  padding: 0 8px 6px;
+  padding: 0 var(--bio-space-2) var(--bio-space-1);
   overflow-x: auto;
-}
-
-.bio-left-tab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--bio-muted);
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.bio-left-tab:hover {
-  background: var(--bio-control-bg);
-  border-color: var(--bio-line);
-  color: var(--bio-text);
-}
-
-.bio-left-tab.is-active {
-  background: var(--bio-accent-dim);
-  border-color: var(--bio-accent-border);
-  color: var(--bio-accent-text-strong);
 }
 
 .bio-left-tab-icon {
@@ -460,9 +432,6 @@ export const SHELL_STYLES = `${themeCss()}
 }
 
 .bio-slot-tabs {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -478,59 +447,69 @@ export const SHELL_STYLES = `${themeCss()}
 }
 
 /*
- * P312：左栏（.bio-browser-tab）、右栏（.bio-tab）、底栏（.bio-dock-tab）与
- * 功能区（.bio-shell-ribbon-tab）**共用一份标签页度量**：字号/横向内边距/
- * 圆角/激活态颜色只在这里定义一次，各模块的样式只保留自己的布局（高度、
- * 底色、徽标）。值全部取既有 token，不新增第二套变量。
+ * ── 统一标签页（P316） ─────────────────────────────────────────
+ *
+ * 全应用**只有这一份**标签按钮度量：功能区、左栏活动栏、右栏槽位、底栏、
+ * 三维项目浏览器、二维布局页签、结构属性页签、结果表页签、钢结构页签都
+ * 用 .bio-tab；标签条本身用 .bio-tab-bar，只描述底色/边框/滚动。
+ *
+ * 因此任何模块都不再写标签的 height/font/padding/border-radius/激活色——
+ * 要改标签视觉，只改这里。值全部取既有 token，不新增第二套变量；深浅色
+ * 由 token 自动一致。
  */
-.bio-tab-base,
-.bio-browser-tab,
-.bio-dock-tab,
-.bio-shell-ribbon-tab {
-  font: inherit;
-  font-size: var(--bio-font-md);
-  line-height: 1;
+.bio-tab-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bio-tab,
+button.bio-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--bio-space-1);
+  height: 28px;
   padding: 0 var(--bio-space-3);
   border: 0;
   border-bottom: 2px solid transparent;
-  border-radius: var(--bio-radius-sm);
+  border-radius: 0;
   background: transparent;
   color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-md);
+  line-height: 1;
+  letter-spacing: normal;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    color var(--bio-dur-fast) ease,
+    border-color var(--bio-dur-fast) ease;
 }
 
-.bio-tab-base.is-active,
-.bio-browser-tab.is-active,
-.bio-dock-tab.is-active,
-.bio-shell-ribbon-tab.is-active {
+button.bio-tab:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--bio-text);
+}
+
+.bio-tab.is-active,
+button.bio-tab.is-active,
+button.bio-tab.is-active:hover:not(:disabled) {
+  background: transparent;
   color: var(--bio-accent-text-strong);
   border-bottom-color: var(--bio-accent);
 }
 
-.bio-tab {
-  padding: 5px 11px;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 6px 6px 0 0;
-  background: transparent;
-  color: var(--bio-muted);
-  font: inherit;
-  font-size: 11.5px;
-  letter-spacing: 0.2px;
-  cursor: pointer;
-  white-space: nowrap;
+button.bio-tab:focus-visible {
+  outline: 1px solid var(--bio-accent);
+  outline-offset: -2px;
 }
 
-.bio-tab:hover {
-  color: var(--bio-text);
-}
-
-.bio-tab.is-active {
-  background: var(--bio-bg);
-  border-color: var(--bio-line);
-  color: var(--bio-text);
-  margin-bottom: -1px;
+button.bio-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .bio-tab.is-flash {

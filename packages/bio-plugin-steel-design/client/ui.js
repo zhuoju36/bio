@@ -53,9 +53,8 @@ export const STEEL_STYLES = `
 .bio-steel-panel{display:flex;flex-direction:column;height:100%;min-height:0;color:var(--bio-text);font:var(--bio-font-xs)/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .bio-steel-panel-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--bio-space-2);padding:var(--bio-space-2) var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
 .bio-steel-panel-body{flex:1 1 auto;overflow:auto;min-height:0;padding:var(--bio-space-2) var(--bio-space-3)}
-.bio-steel-tabs{display:flex;gap:var(--bio-space-1);flex:none;padding:var(--bio-space-1) var(--bio-space-3) 0;border-bottom:1px solid var(--bio-line)}
-.bio-steel-tab{border:1px solid transparent;border-bottom:0;background:transparent;color:var(--bio-muted);font:inherit;padding:var(--bio-space-1) var(--bio-space-2);cursor:pointer;border-radius:var(--bio-radius-sm) var(--bio-radius-sm) 0 0}
-.bio-steel-tab.is-active{color:var(--bio-text);background:var(--bio-surface);border-color:var(--bio-line)}
+.bio-steel-tabs{flex:none;padding:0 var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
+/* 标签按钮的度量/激活态由 bio-ui 的共享 .bio-tab 给。 */
 .bio-steel-legend{display:flex;gap:var(--bio-space-3);align-items:center;color:var(--bio-muted);font-size:var(--bio-font-xs);margin-bottom:var(--bio-space-2)}
 .bio-steel-legend i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:var(--bio-space-1);vertical-align:middle}
 .bio-steel-cloud{width:100%;height:auto;background:var(--bio-surface);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm)}
