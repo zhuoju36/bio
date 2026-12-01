@@ -7,11 +7,11 @@
  *     （工程模型 → 派生 → femrs WASM → 带溯源的结果）；
  *  3. 前端只负责画和点，不做任何结构计算。
  */
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { dirname, extname, join, normalize, resolve } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
@@ -496,6 +496,33 @@ if (geomPath) {
   console.warn(
     '未找到 draft-geom 的 WASM 产物——「交点打断」将不可用（其余功能不受影响）',
   )
+}
+
+/**
+ * 图纸目录（P314）：打开 / 保存 / 另存为 / 外部参照的真实文件都放在这里。
+ *
+ * 只接受**纯文件名**（不含路径分隔符、不以 . 开头、不带 ..）：把任意路径
+ * 暴露成 HTTP 文件读写接口不是演示服务该做的事；需要跨目录时先把文件拷进来。
+ */
+const DRAFT_DIR = join(DATA_DIR, 'drafts')
+
+/** 校验并补全图纸文件名；返回可操作错误而不是抛异常。 */
+function resolveDraftFileName(raw: unknown): { ok: true; name: string } | { ok: false; message: string } {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return { ok: false, message: '文件名不能为空' }
+  }
+  const value = raw.trim()
+  if (value.includes('/') || value.includes('\\') || value.includes('..') || value.startsWith('.')) {
+    return {
+      ok: false,
+      message: `文件名非法：${value}（只允许图纸目录内的文件名，不能带路径或以 . 开头）`,
+    }
+  }
+  const base = basename(value)
+  if (base !== value) {
+    return { ok: false, message: `文件名非法：${value}（只允许纯文件名）` }
+  }
+  return { ok: true, name: /\.dxf$/i.test(base) ? base : `${base}.dxf` }
 }
 
 /** 可打开的图纸。真实产品里来自用户选文件，这里先固定两张夹具。 */
@@ -2981,6 +3008,219 @@ async function handleRequest(
         available: capabilities.cad,
         drafts: Object.entries(DRAFT_FIXTURES).map(([id, spec]) => ({ id, title: spec.title })),
       })
+      return
+    }
+
+    /* ── P314：图纸目录（真实文件读写）与外部参照 ───────────────
+     *
+     * 图纸目录 `<DATA_DIR>/drafts`：打开/保存/另存为与外部参照都只认这个
+     * 目录里的文件名（不接受路径，避免把任意文件读写暴露成 HTTP 接口）。
+     * 目录不存在时按需创建；列表接口让「打开」对话框能选真实文件。
+     */
+    if (url.pathname === '/api/draft/files' && request.method === 'GET') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        return
+      }
+      try {
+        mkdirSync(DRAFT_DIR, { recursive: true })
+        const files = readdirSync(DRAFT_DIR, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && /\.dxf$/i.test(entry.name))
+          .map((entry) => {
+            const path = join(DRAFT_DIR, entry.name)
+            const stats = statSync(path)
+            return {
+              name: entry.name,
+              path,
+              bytes: stats.size,
+              mtime: stats.mtime.toISOString(),
+            }
+          })
+          .sort((left, right) => left.name.localeCompare(right.name))
+        json(response, 200, { dir: DRAFT_DIR, files })
+      } catch (error) {
+        json(response, 500, {
+          error: `读取图纸目录失败：${DRAFT_DIR}；原始错误：${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+      return
+    }
+
+    if (url.pathname === '/api/draft/open' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法打开图纸。` })
+        return
+      }
+      const body = await readBody(request)
+      let payload: { name?: unknown } = {}
+      try {
+        payload = body ? (JSON.parse(body) as { name?: unknown }) : {}
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON；打开图纸需要 {"name":"<文件名>"}。' })
+        return
+      }
+      const name = resolveDraftFileName(payload.name)
+      if (name.ok !== true) {
+        json(response, 400, { error: name.message })
+        return
+      }
+      const filePath = join(DRAFT_DIR, name.name)
+      if (!existsSync(filePath)) {
+        json(response, 404, {
+          error:
+            `图纸不存在：${filePath}。请把 DXF 放进图纸目录（${DRAFT_DIR}），` +
+            '或先用「另存为」保存一张。',
+        })
+        return
+      }
+      try {
+        const bytes = await readFile(filePath)
+        const started = Date.now()
+        const document = await host.ctx.cad.open(bytes)
+        const stats = statSync(filePath)
+        json(response, 200, {
+          name: name.name,
+          title: name.name,
+          path: filePath,
+          mtime: stats.mtime.toISOString(),
+          backend: host.ctx.cad.backend,
+          version: host.ctx.cad.version,
+          elapsedMs: Date.now() - started,
+          format: document.format,
+          layers: document.layers,
+          bbox: document.bbox,
+          skipped: document.skipped,
+          entities: document.entities(),
+        })
+      } catch (error) {
+        json(response, 422, {
+          error: `打开图纸失败：${filePath}；原始错误：${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+      return
+    }
+
+    if (
+      (url.pathname === '/api/draft/save-as' || url.pathname === '/api/draft/save-to') &&
+      request.method === 'POST'
+    ) {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法保存图纸。` })
+        return
+      }
+      const body = await readBody(request)
+      let payload: { name?: unknown; layers?: unknown; entities?: unknown } = {}
+      try {
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON；保存需要 {"name":"<文件名>","layers":[…],"entities":[…]}。' })
+        return
+      }
+      const name = resolveDraftFileName(payload.name)
+      if (name.ok !== true) {
+        json(response, 400, { error: name.message })
+        return
+      }
+      if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
+        json(response, 400, { error: '没有可写出的图元' })
+        return
+      }
+      const started = Date.now()
+      let bytes: Uint8Array
+      try {
+        bytes = await host.ctx.cad.save({
+          layers: Array.isArray(payload.layers) ? (payload.layers as string[]) : [],
+          entities: payload.entities as never,
+        })
+      } catch (error) {
+        // 未支持的图元类型必须把错误透出去，不能假装保存成功
+        json(response, 422, {
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
+      const targetPath = join(DRAFT_DIR, name.name)
+      try {
+        mkdirSync(DRAFT_DIR, { recursive: true })
+        // 同目录临时文件 + rename：写入一半被杀不会留下半个 DXF。
+        const tempPath = `${targetPath}.${process.pid}-${Date.now()}.tmp`
+        try {
+          writeFileSync(tempPath, bytes)
+          renameSync(tempPath, targetPath)
+        } catch (error) {
+          try {
+            unlinkSync(tempPath)
+          } catch {
+            // 临时文件可能根本没创建
+          }
+          throw error
+        }
+        json(response, 200, {
+          name: name.name,
+          path: targetPath,
+          bytes: bytes.length,
+          elapsedMs: Date.now() - started,
+        })
+      } catch (error) {
+        json(response, 422, {
+          error:
+            `保存图纸失败：${targetPath}；原始错误：` +
+            `${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+      return
+    }
+
+    // 外部参照：真实读取磁盘上的 DXF，返回图元让客户端只读渲染。
+    // 缺失时给"文件在哪、怎么办"的可操作错误（不伪造参照）。
+    if (url.pathname === '/api/draft/xref' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法附着外部参照。` })
+        return
+      }
+      const body = await readBody(request)
+      let payload: { name?: unknown } = {}
+      try {
+        payload = body ? (JSON.parse(body) as { name?: unknown }) : {}
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON；外部参照需要 {"name":"<文件名>"}。' })
+        return
+      }
+      const name = resolveDraftFileName(payload.name)
+      if (name.ok !== true) {
+        json(response, 400, { error: name.message })
+        return
+      }
+      const filePath = join(DRAFT_DIR, name.name)
+      if (!existsSync(filePath)) {
+        json(response, 404, {
+          error:
+            `外部参照不存在：${filePath}。请确认文件未被移动/删除，` +
+            `或把参照 DXF 放进图纸目录（${DRAFT_DIR}）后重新附着。`,
+        })
+        return
+      }
+      try {
+        const bytes = await readFile(filePath)
+        const document = await host.ctx.cad.open(bytes)
+        const stats = statSync(filePath)
+        json(response, 200, {
+          name: name.name,
+          path: filePath,
+          mtime: stats.mtime.toISOString(),
+          backend: host.ctx.cad.backend,
+          version: host.ctx.cad.version,
+          layers: document.layers,
+          skipped: document.skipped,
+          entities: document.entities(),
+        })
+      } catch (error) {
+        json(response, 422, {
+          error:
+            `读取外部参照失败：${filePath}；原始错误：` +
+            `${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
       return
     }
 
