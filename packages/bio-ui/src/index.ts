@@ -95,6 +95,8 @@ export {
   Field,
   FormRow,
   IconButton,
+  NumberInput,
+  SearchBox,
   Section,
   Select,
   Spacer,
@@ -125,8 +127,14 @@ export type {
   IconButtonHandle,
   IconButtonProps,
   IconButtonUpdate,
+  NumberInputHandle,
+  NumberInputProps,
+  NumberInputUpdate,
   PrimitiveHandle,
   PrimitiveOptions,
+  SearchBoxHandle,
+  SearchBoxProps,
+  SearchBoxUpdate,
   SectionHandle,
   SectionProps,
   SectionUpdate,
@@ -152,6 +160,67 @@ export type {
   ToolbarUpdate,
   UiPrimitives,
 } from './primitives.ts'
+export {
+  TOAST_FADE_MS,
+  TOAST_HOLD_MS,
+  TOAST_MAX_VISIBLE,
+  TOAST_POSITIONS,
+  TOAST_STYLES,
+  TOAST_TONES,
+  createToastHost,
+  normalizeToastPosition,
+  normalizeToastTone,
+} from './toast.ts'
+export type {
+  ToastHost,
+  ToastHostOptions,
+  ToastItemHandle,
+  ToastOptions,
+  ToastPosition,
+  ToastTimers,
+  ToastTone,
+} from './toast.ts'
+export { DIALOG_SHELL_STYLES, closeAllDialogShells, openDialogShell } from './dialog-shell.ts'
+export type {
+  DialogShellAction,
+  DialogShellHandle,
+  DialogShellOptions,
+} from './dialog-shell.ts'
+export { POPOVER_STYLES, createPopover, placeFloating } from './popover.ts'
+export type {
+  FloatingPlacement,
+  PopoverHandle,
+  PopoverOptions,
+  PopoverPlacement,
+  PopoverRect,
+  PopoverSize,
+  PopoverViewport,
+} from './popover.ts'
+export { TOOLTIP_STYLES, attachTooltip } from './tooltip.ts'
+export type { TooltipHandle, TooltipOptions } from './tooltip.ts'
+export { MENU_STYLES, createMenu } from './menu.ts'
+export type { MenuHandle, MenuItem, MenuItemType, MenuOptions } from './menu.ts'
+export { EMPTY_STATE_STYLES, EmptyState } from './empty-state.ts'
+export type { EmptyStateHandle, EmptyStateProps, EmptyStateUpdate } from './empty-state.ts'
+export {
+  COLOR_SWATCH_STYLES,
+  ColorPalette,
+  ColorSwatch,
+  createColorPopover,
+} from './color-swatch.ts'
+export type {
+  ColorOption,
+  ColorPaletteHandle,
+  ColorPaletteProps,
+  ColorPaletteUpdate,
+  ColorPopoverHandle,
+  ColorPopoverOptions,
+  ColorSwatchHandle,
+  ColorSwatchProps,
+  ColorSwatchSize,
+  ColorSwatchTone,
+  ColorSwatchUpdate,
+} from './color-swatch.ts'
 export { renderConfigForm } from './config-form.ts'
 export type { ConfigFormHandle, ConfigFormOptions } from './config-form.ts'
 export type { SettingsSectionContext, SettingsUi } from './types.ts'

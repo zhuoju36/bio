@@ -736,4 +736,210 @@ export const PRIMITIVES_STYLES = `
   flex: 1 1 auto;
   min-width: var(--bio-space-2);
 }
+
+/* ── NumberInput（步进 / 单位后缀 / 校验） ─────────────────── */
+
+.bio-ui-number {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+
+.bio-ui-number-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+
+.bio-ui-number-control {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: var(--bio-control-md);
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.bio-ui-number-control::placeholder {
+  color: var(--bio-muted);
+}
+
+.bio-ui-number-control:hover:not(:disabled) {
+  border-color: var(--bio-line-hover);
+}
+
+.bio-ui-number-control:focus-visible {
+  outline: none;
+  border-color: var(--bio-accent-border);
+  box-shadow: 0 0 0 1px var(--bio-focus-ring-soft);
+}
+
+.bio-ui-number.is-invalid .bio-ui-number-control {
+  border-color: var(--bio-error);
+}
+
+.bio-ui-number.is-invalid .bio-ui-number-control:focus-visible {
+  border-color: var(--bio-error-text);
+  box-shadow: 0 0 0 1px var(--bio-focus-ring-soft);
+}
+
+.bio-ui-number.is-disabled .bio-ui-number-row {
+  opacity: 0.45;
+}
+
+.bio-ui-number-unit {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  white-space: nowrap;
+}
+
+.bio-ui-number-unit[hidden] {
+  display: none;
+}
+
+.bio-ui-number-steppers {
+  flex: none;
+  display: flex;
+}
+
+.bio-ui-number-steppers[hidden] {
+  display: none;
+}
+
+.bio-ui-number-step {
+  box-sizing: border-box;
+  width: var(--bio-control-md);
+  height: var(--bio-control-md);
+  padding: 0;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-sm);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bio-ui-number-step + .bio-ui-number-step {
+  margin-left: calc(-1 * var(--bio-space-1) / 2);
+}
+
+.bio-ui-number-step:hover:not(:disabled) {
+  border-color: var(--bio-line-hover);
+  background: var(--bio-row);
+}
+
+.bio-ui-number-step:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
+}
+
+.bio-ui-number-step:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.bio-ui-number-error {
+  margin: 0;
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+}
+
+.bio-ui-number-error[hidden] {
+  display: none;
+}
+
+/* ── SearchBox ───────────────────────────────────────────── */
+
+.bio-ui-search {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-width: 0;
+  height: var(--bio-control-md);
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-field);
+  color: var(--bio-text);
+}
+
+.bio-ui-search:focus-within {
+  border-color: var(--bio-accent-border);
+  box-shadow: 0 0 0 1px var(--bio-focus-ring-soft);
+}
+
+.bio-ui-search-icon {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-md);
+  line-height: 1;
+}
+
+.bio-ui-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--bio-font-sm);
+  outline: none;
+}
+
+.bio-ui-search-input::placeholder {
+  color: var(--bio-muted);
+}
+
+.bio-ui-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.bio-ui-search-clear {
+  flex: none;
+  width: var(--bio-control-sm);
+  height: var(--bio-control-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bio-ui-search-clear:hover {
+  background: var(--bio-hover);
+  color: var(--bio-text);
+}
+
+.bio-ui-search-clear:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
+}
+
+.bio-ui-search-clear[hidden] {
+  display: none;
+}
+
+.bio-ui-search.is-disabled {
+  opacity: 0.45;
+}
 `
