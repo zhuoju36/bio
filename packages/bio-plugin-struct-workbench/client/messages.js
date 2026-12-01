@@ -1404,7 +1404,8 @@ export const workbenchMessages = {
     'workbench.loads.no-patterns': '文档里还没有荷载样式：先到功能区「定义」页新建样式。',
 
     // ── 工况树（右栏「分析」组） ──────────────────────────────────────
-    'workbench.case-tree.title': '工况树',
+    // 右栏标签页用「分析」：内容仍是工况树 + 状态表，但标签名与分组/其它定义列一致。
+    'workbench.case-tree.title': '分析',
     'workbench.case-tree.status.finished': '已完成',
     'workbench.case-tree.status.not-run': '未运行',
     'workbench.case-tree.status.could-not-start': '无法启动',
@@ -2035,6 +2036,11 @@ export const workbenchMessages = {
     'workbench.case.dialog.save-failed': "保存失败，但服务端没有给出原因。",
     'workbench.case.dialog.saved': "已保存荷载工况「{name}」（Ctrl+Z 撤销）",
     'workbench.case.dialog.saved-mark': "已保存（未关闭）",
+    'workbench.case.dialog.delete': "删除工况",
+    'workbench.case.dialog.delete-confirm': "确定删除荷载工况「{name}」？",
+    'workbench.case.dialog.delete-title': "删除荷载工况",
+    'workbench.case.dialog.delete-detail': "可以用撤销恢复；仍被组合或续算链引用时服务端会拒绝并说明位置。",
+    'workbench.case.dialog.deleted': "已删除荷载工况「{name}」（Ctrl+Z 撤销）",
     'workbench.case.dialog.no-facade': "openCaseDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。",
     'workbench.case.dialog.no-source': "工况：数据源没有工况编辑接口（缺 saveCase），请确认宿主已升级 /api/struct/load-cases。",
 
@@ -2064,6 +2070,15 @@ export const workbenchMessages = {
     'workbench.combination.srss-nonmodal': "srss（平方和开方）只能引用模态 / 反应谱工况，{case} 是{type}工况；静力结果取平方和没有物理意义。请改用 linear-add / envelope，或改引用模态 / 反应谱工况。",
     'workbench.combination.dialog.new-title': "新建荷载组合",
     'workbench.combination.dialog.edit-title': "编辑荷载组合 · {name}",
+    'workbench.combination.dialog.title': "定义荷载组合",
+    'workbench.combination.dialog.list-title': "荷载组合（{count}）",
+    'workbench.combination.dialog.list-empty': "还没有荷载组合：先在左侧「+ 新建」，或回到「定义」页生成组合。",
+    'workbench.combination.dialog.delete': "删除",
+    'workbench.combination.dialog.delete-confirm': "确定删除荷载组合「{name}」？",
+    'workbench.combination.dialog.delete-title': "删除荷载组合",
+    'workbench.combination.dialog.delete-detail': "可以用撤销恢复；仍被其他对象引用时服务端会拒绝并说明位置。",
+    'workbench.combination.dialog.deleted': "已删除荷载组合「{name}」（Ctrl+Z 撤销）",
+    'workbench.combination.dialog.discard': "当前组合的修改还没保存，切换会丢失。继续？",
     'workbench.combination.dialog.kind': "叠加方式",
     'workbench.combination.dialog.category': "规范类别",
     'workbench.combination.dialog.factors': "工况分项（系数）",
@@ -4073,7 +4088,7 @@ export const workbenchMessages = {
     'workbench.loads.delete-pattern': 'Delete pattern', // needs-review
     'workbench.loads.no-patterns': 'No load patterns yet: create one on the ribbon Definitions tab.', // needs-review
 
-    'workbench.case-tree.title': 'Case tree', // needs-review
+    'workbench.case-tree.title': 'Analysis', // needs-review
     'workbench.case-tree.status.finished': 'Finished', // needs-review
     'workbench.case-tree.status.not-run': 'Not run', // needs-review
     'workbench.case-tree.status.could-not-start': 'Cannot start', // needs-review
@@ -4699,6 +4714,16 @@ export const workbenchMessages = {
     'workbench.case.dialog.save-failed': "Save failed, but the server gave no reason.", // needs-review
     'workbench.case.dialog.saved': "Saved load case \"{name}\" (Ctrl+Z to undo)", // needs-review
     'workbench.case.dialog.saved-mark': "Saved (not closed)", // needs-review
+    'workbench.case.dialog.delete': "删除工况",
+    'workbench.case.dialog.delete-confirm': "确定删除荷载工况「{name}」？",
+    'workbench.case.dialog.delete-title': "删除荷载工况",
+    'workbench.case.dialog.delete-detail': "可以用撤销恢复；仍被组合或续算链引用时服务端会拒绝并说明位置。",
+    'workbench.case.dialog.deleted': "已删除荷载工况「{name}」（Ctrl+Z 撤销）",
+    'workbench.case.dialog.delete': "Delete case", // needs-review
+    'workbench.case.dialog.delete-confirm': "Delete load case \"{name}\"?", // needs-review
+    'workbench.case.dialog.delete-title': "Delete load case", // needs-review
+    'workbench.case.dialog.delete-detail': "Undo can restore it; the server rejects deletion while combinations or continuation chains reference it.", // needs-review
+    'workbench.case.dialog.deleted': "Deleted load case \"{name}\" (Ctrl+Z to undo)", // needs-review
     'workbench.case.dialog.no-facade': "openCaseDialog needs api.openDialog: forward the platform dialog capability on the client plugin facade.", // needs-review
     'workbench.case.dialog.no-source': "Case: the data source has no case-edit interface (saveCase missing); make sure the host upgraded /api/struct/load-cases.", // needs-review
 
@@ -4727,6 +4752,15 @@ export const workbenchMessages = {
     'workbench.combination.srss-nonmodal': "srss (square root of sum of squares) can only reference modal / response-spectrum cases; {case} is a {type} case, and a square root of sums of static results has no physical meaning. Use linear-add / envelope, or reference modal / response-spectrum cases.", // needs-review
     'workbench.combination.dialog.new-title': "New load combination", // needs-review
     'workbench.combination.dialog.edit-title': "Edit load combination · {name}", // needs-review
+    'workbench.combination.dialog.title': "Define load combination", // needs-review
+    'workbench.combination.dialog.list-title': "Load combinations ({count})", // needs-review
+    'workbench.combination.dialog.list-empty': "No load combinations yet: use \"+ New\" on the left, or generate them from the Define tab.", // needs-review
+    'workbench.combination.dialog.delete': "Delete", // needs-review
+    'workbench.combination.dialog.delete-confirm': "Delete load combination \"{name}\"?", // needs-review
+    'workbench.combination.dialog.delete-title': "Delete load combination", // needs-review
+    'workbench.combination.dialog.delete-detail': "Undo can restore it; the server rejects deletion while references remain and names the location.", // needs-review
+    'workbench.combination.dialog.deleted': "Deleted load combination \"{name}\" (Ctrl+Z to undo)", // needs-review
+    'workbench.combination.dialog.discard': "This combination has unsaved changes; switching discards them. Continue?", // needs-review
     'workbench.combination.dialog.kind': "Combination kind", // needs-review
     'workbench.combination.dialog.category': "Code category", // needs-review
     'workbench.combination.dialog.factors': "Case factors (factor)", // needs-review
