@@ -15,10 +15,62 @@ import {
   rejectionMessage,
 } from '../document-policy.js'
 
-test('只读：任何命名空间都直接执行（不修改文档）', () => {
+test('只读：文档层的纯读工具直接执行（不修改文档）', () => {
   assert.deepEqual(classifyToolAccess('cad.get_state', 'read'), { access: 'read' })
   assert.deepEqual(classifyToolAccess('struct.query_result', 'read'), { access: 'read' })
-  assert.deepEqual(classifyToolAccess('files.read', 'read'), { access: 'read' })
+  assert.deepEqual(classifyToolAccess('cad.list_layers', 'read'), { access: 'read' })
+})
+
+test('只读不是绕过闸门：声明 read 的导出 / 导入 / 会话态工具仍必须拒绝', () => {
+  for (const name of [
+    // 导出：P273 之后最容易漏的一类——它们声明 read，但会把整份文档带走。
+    'cad.export_dxf',
+    'cad.export_3dm',
+    'cad.mesh_export',
+    'struct.export_s2k',
+    // 导入 / 存盘 / 脚本名字黑名单。
+    'cad.import_dxf',
+    'cad.save_dxf',
+    'files.read',
+    'cad.run_script',
+    // 会话态工具：没有 undo。
+    'cad.mesh_measure',
+    'cad.list_bodies',
+    'cad.sdf_select',
+    'cad.select_objects',
+  ]) {
+    const decision = classifyToolAccess(name, 'read')
+    assert.equal(decision.access, 'reject', `${name}/read 必须被拒绝`)
+    assert.ok(decision.reason.length > 0)
+  }
+})
+
+test('影响面缺失 / 未知：fail-closed，不按可写放行', () => {
+  for (const impact of [undefined, null, '', 'unknown', 'READ', 'write', 0]) {
+    for (const name of ['cad.create_line', 'struct.update_member', 'cad.delete_objects']) {
+      const decision = classifyToolAccess(name, impact)
+      assert.equal(decision.access, 'reject', `${name}/${String(impact)} 必须被拒绝`)
+      assert.match(decision.reason, /影响面/)
+    }
+  }
+})
+
+test('会话态：SDF 编辑与块编辑模式不写文档 store → 拒绝', () => {
+  for (const name of [
+    'cad.sdf_create_primitive',
+    'cad.sdf_combine',
+    'cad.sdf_transform',
+    'cad.sdf_set_resolution',
+    'cad.sdf_set_bounds',
+    'cad.sdf_select',
+    'cad.sdf_delete',
+    'cad.open_block_definition',
+    'cad.cancel_block_edit',
+  ]) {
+    assert.equal(classifyToolAccess(name, 'reversible').access, 'reject', name)
+  }
+  // sdf_to_mesh 真正写文档（一条 undo），仍按文档写放行。
+  assert.deepEqual(classifyToolAccess('cad.sdf_to_mesh', 'reversible'), { access: 'write' })
 })
 
 test('文档写：cad / struct 的可撤销写放行', () => {
@@ -56,6 +108,7 @@ test('拒绝：导出 / 导入 / 存盘 / 删除文档 / 会话态 / 脚本 / �
     ['cad.select_objects', 'reversible'],
     ['cad.sew_surfaces', 'reversible'],
     ['cad.mesh_measure', 'read'],
+    ['cad.export_dxf', 'read'],
     ['file.write', 'reversible'],
     ['workspace.save', 'reversible'],
     ['settings.update', 'reversible'],
@@ -64,8 +117,6 @@ test('拒绝：导出 / 导入 / 存盘 / 删除文档 / 会话态 / 脚本 / �
   ]
   for (const [name, impact] of rejected) {
     const decision = classifyToolAccess(name, impact)
-    // mesh_measure / files.read 之类是 read：只读放行是刻意的（不改文档）。
-    if (impact === 'read') continue
     assert.equal(decision.access, 'reject', `${name} 必须被拒绝`)
     assert.equal(typeof decision.reason, 'string')
     assert.ok(decision.reason.length > 0)

@@ -162,18 +162,23 @@ test('agent：求解工具不在 function schema；旧对话直调真实名被�
   }
 })
 
-test('角色工具视图：planner/reviewer 的只读清单里也没有求解工具', async () => {
+test('角色工具视图：planner/reviewer 的只读清单里没有求解、导出与会话态工具', async () => {
   const raw = fakeTools([
     { name: 'struct.query_result', impact: 'read' },
     { name: 'struct.run', impact: 'read' },
+    // 声明 read，但导出会带走整份文档：只读角色也不许调。
+    { name: 'cad.export_dxf', impact: 'read' },
+    { name: 'cad.mesh_measure', impact: 'read' },
   ])
   const planner = createRoleTools('planner', raw)
   assert.deepEqual(planner.list().map((entry) => entry.name), ['struct.query_result'])
   assert.deepEqual(planner.functions().map((entry) => entry.name), ['struct.query_result'])
 
-  const outcome = await planner.call('struct.run', {})
-  assert.equal(outcome.ok, false)
-  assert.match(outcome.error, /只能调用只读工具/)
+  for (const name of ['struct.run', 'cad.export_dxf', 'cad.mesh_measure']) {
+    const outcome = await planner.call(name, {})
+    assert.equal(outcome.ok, false, `${name} 不得执行`)
+    assert.match(outcome.error, /只能调用只读工具/)
+  }
   assert.deepEqual(raw.calls, [])
 })
 
