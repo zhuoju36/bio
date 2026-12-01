@@ -3,6 +3,9 @@ import type { Context } from '@building-in-one/bio-sdk'
 import type {
   AnalysisModel,
   AnalysisType,
+  CaseOutcome,
+  ChainSolveInput,
+  ChainSolveResult,
   SolveOptions,
   SolveResult,
   StagedSolveInput,
@@ -157,6 +160,37 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
 
   solve(model: AnalysisModel, options?: SolveOptions): Promise<SolveResult> {
     return this.solver.solve(model, options)
+  }
+
+  /**
+   * **单工况求解**（ADR-0024 §2）：转发给适配层的 `solveCase`。
+   *
+   * 注册进 `ctx.structSolvers` 的是插件实例，编排层（`runAnalysis`）只认实例上
+   * 声明的方法。漏转发时编排层会以 `case-solver-capability-missing` 失败；
+   * 而所有"直接 new FemrsSolver"的测试仍会通过——与 `solveStaged` /
+   * `supportedAnalysisTypes` 曾经漏转发是同一类坑。
+   *
+   * 适配层已经做了全部入口守卫（工况不存在 / 未实现类型 / 带 `continuesFrom`
+   * 的单工况 / 时程能力边界 / 预检），插件**不再重复实现**，否则两套文案与
+   * 判定顺序必然分叉。
+   */
+  solveCase(
+    model: AnalysisModel,
+    caseName: string,
+    options?: SolveOptions,
+  ): Promise<CaseOutcome> {
+    return this.solver.solveCase(model, caseName, options)
+  }
+
+  /**
+   * **续算链**（ADR-0024 §5）：转发给适配层的 `solveChain`。
+   *
+   * 链必须整条交给求解器（状态在链的推进过程里），编排层只对链头调
+   * `solveCase`；漏转发会让所有续算链 `continuation-unsupported`，且**绝不**
+   * 退回逐工况从零算——那正是契约禁止的静默降级。
+   */
+  solveChain(input: ChainSolveInput, options?: SolveOptions): Promise<ChainSolveResult> {
+    return this.solver.solveChain(input, options)
   }
 
   /**
