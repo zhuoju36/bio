@@ -26,6 +26,7 @@
  * （含 Esc）不写任何东西。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
 import { selectionTargets } from './transform-dialog.js'
@@ -171,7 +172,7 @@ export function describeMirrorPreview(result) {
  * @returns {{ close: () => void } | undefined}
  */
 export function openMirrorDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     api?.notify?.(t('workbench.mirror.dialog-unavailable'), 'error')
     return undefined
   }
@@ -221,7 +222,7 @@ export function openMirrorDialog(api, options = {}) {
   let applying = false
   let previewTimer = null
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: MIRROR_DIALOG_ID,
       title: t('workbench.mirror.title'),
       description: t('workbench.mirror.dialog-hint'),

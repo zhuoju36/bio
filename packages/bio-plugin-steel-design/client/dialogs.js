@@ -21,6 +21,7 @@ import {
   field,
   numberInput,
   openDialog,
+  useDialogError,
   selectInput,
 } from './ui.js'
 import { forceUnit, lengthUnit } from '../bio-plugin-struct/units.js'
@@ -103,6 +104,7 @@ export async function openPreferencesDialog(api) {
     error.node,
   ])
   const dialog = openDialog(api, { title: '钢结构设计首选项', content })
+  useDialogError(dialog, error)
   // 数值控件两种形态：原语句柄（`value` 是 number|null）与旧宿主的原生
   // input（`value` 是字符串，空串表示未填）。统一成一个判空口径。
   const numberOrNull = (control) => {
@@ -310,6 +312,7 @@ export async function openGroupsDialog(api) {
     error.node,
   ])
   const dialog = openDialog(api, { title: '钢结构设计组', content, wide: true })
+  useDialogError(dialog, error)
   addButton(api, dialog.footer, '关闭', () => dialog.close())
   addButton(
     api,
@@ -511,6 +514,7 @@ export async function openMemberDesignDialog(api, options) {
     error.node,
   ])
   const dialog = openDialog(api, { title: options.mode === 'group' ? '设计组覆盖项' : '构件设计覆盖项', content, wide: true })
+  useDialogError(dialog, error)
   addButton(api, dialog.footer, '关闭', () => dialog.close())
   addButton(
     api,
@@ -592,6 +596,7 @@ export async function openExportDialog(api) {
     error.node,
   ])
   const dialog = openDialog(api, { title: '导出钢结构设计报告', content })
+  useDialogError(dialog, error)
   addButton(api, dialog.footer, '关闭', () => dialog.close())
   for (const [format, label] of [['markdown', 'Markdown'], ['csv', 'CSV'], ['html', 'HTML']]) {
     addButton(
@@ -646,6 +651,7 @@ export async function openMemberPickerDialog(api) {
     error.node,
   ])
   const dialog = openDialog(api, { title: '构件设计覆盖项', content })
+  useDialogError(dialog, error)
   addButton(api, dialog.footer, '取消', () => dialog.close())
   addButton(
     api,

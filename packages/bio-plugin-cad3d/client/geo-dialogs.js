@@ -544,6 +544,55 @@ function formatPlainNumber(value) {
 }
 
 /**
+ * 旧宿主的**内联错误条**（没有平台壳时用）。
+ *
+ * 保持 `.bio-geo-inline-error` 类名：旧版验收脚本与样式仍按它定位；有平台壳
+ * 时根本不会创建这个元素（见 {@link createPlatformErrorStrip}）。
+ */
+function createInlineError(doc) {
+  const node = doc.createElement('p')
+  node.className = 'bio-geo-inline-error'
+  node.setAttribute('role', 'alert')
+  node.hidden = true
+  return node
+}
+
+/**
+ * 平台错误条适配器：把 `error.textContent / error.hidden` 的旧写法映射到
+ * `handle.setError()`（平台窗口的 `role="alert"` 条）。
+ *
+ * 为什么保留旧写法而不是把 20 多个调用点改成 `handle.setError`：错误显示是
+ * **呈现**，`textContent`/`hidden` 已经是最小接口；适配器让迁移只发生在壳层，
+ * 业务校验/提示文案一行不改，也不会漏掉某个调用点。
+ */
+function createPlatformErrorStrip(handle) {
+  let text = ''
+  const apply = () => {
+    handle.setError?.(text === '' ? null : text)
+  }
+  return {
+    get textContent() {
+      return text
+    },
+    set textContent(value) {
+      text = typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
+      apply()
+    },
+    get hidden() {
+      return text === ''
+    },
+    set hidden(value) {
+      // `hidden = false` 只是"显示当前文案"，不清空；只有 true 表示收起。
+      if (value === true) {
+        text = ''
+        apply()
+      }
+    },
+    setAttribute() {},
+  }
+}
+
+/**
  * 打开一个几何对话框的外壳：单实例检查、标题/描述、正文/页脚容器。
  *
  * @returns {{failure:object}|{focused:object}|{
@@ -713,11 +762,11 @@ export function openDialogShell(api, config) {
     form.append(wrapper)
   }
 
-  const error = doc.createElement('p')
-  error.className = 'bio-geo-inline-error'
-  error.setAttribute('role', 'alert')
-  error.hidden = true
-  form.append(error)
+  // P325：错误条走平台窗口的 `role="alert"` 条，CAD3D 不再自建一行内联红字
+  // （位置/配色/读屏顺序与其它插件的对话框分叉）。旧宿主没有壳时保留本文件的
+  // 内联条——`wireForm` 的写法（`error.textContent` / `error.hidden`）两边一致。
+  const error = usePlatformShell ? createPlatformErrorStrip(handle) : createInlineError(doc)
+  if (!usePlatformShell) form.append(error)
 
   const footer = doc.createElement('div')
   footer.className = 'bio-geo-dialog-footer'
@@ -756,8 +805,10 @@ export function openDialogShell(api, config) {
  * @param {Array<{key:string, label:string, parse?:(text:string)=>number|undefined}>} config.fields
  * @param {(values:object)=>string|null} [config.validate] 返回错误文案（null 表示通过）
  * @param {(values:object)=>Promise<object>} config.perform
- * @param {boolean} [config.inlineFailure] 服务端失败原文写进表单内联错误条
- *   （默认走宿主的窗口错误条；「删除图层」要同时保留用户已选的目标层，用内联）。
+ * @param {boolean} [config.inlineFailure] 服务端失败原文写进表单错误条
+ *   （默认走宿主的窗口错误条；「删除图层」要同时保留用户已选的目标层，用内联。
+ *   P325 起有平台壳时两条路径都落到平台的 `role="alert"` 条，差别只是
+ *   表单输入框是否标 `aria-invalid`）。
  */
 export function wireForm(api, shell, config) {
   const { handle, error, submitButton, cancelButton, inputs } = shell

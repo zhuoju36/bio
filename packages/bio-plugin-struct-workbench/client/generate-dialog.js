@@ -33,6 +33,7 @@
  * 由 `handle.close()` 正常关闭——否则用户点了生成还要再点一次确认。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 
 import { createDialogKit } from './load-editor-dialog.js'
@@ -312,7 +313,7 @@ function renderPreviewSvg(svg, preview) {
  * }} [options]
  */
 export function openGenerateDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     throw new Error(t('workbench.generate.no-facade'))
   }
 
@@ -368,7 +369,7 @@ export function openGenerateDialog(api, options = {}) {
   let previewToken = 0
   let timer = null
 
-  const handle = api.openDialog({
+  const handle = openWorkbenchDialog(api, {
     id: DIALOG_ID,
     title: t('workbench.generate.title'),
     size: 'wide',
