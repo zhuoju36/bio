@@ -14,7 +14,9 @@
  *    tessellate（positions/normals/indices + edges），同样半透明 + 边界线，
  *    与平面面共用拾取优先级；内核还没就绪时**不画**，状态由面板显示；
  *  - 拾取：Raycaster 命中后整理成 `{id, kind, distance}`，交给 `pickByPriority`
- *    统一执行「点 > 线 > 面 > 网格」；阈值按相机距离换算成屏幕像素；
+ *    统一执行「点 > 线 > 面 > 网格」；子对象命令可用 `pickAt(x, y, {kinds})`
+ *    只接受允许的对象 kind 并穿透不可用的历史曲面（P310）；阈值按相机距离
+ *    换算成屏幕像素；
  *  - 空白点击：`onPick(null)`，由命令层决定清空选择；
  *  - 工作平面（M7）：独立于文档层的 CPlane 网格 + 拾取/网格吸附口径；切换由
  *    命令层调 `setCPlane`，网格随平面立起来（Front/Right），不重建场景。
@@ -40,7 +42,7 @@ import {
   isObjectVisible,
   objectCenter,
   objectOutline,
-  pickByPriority,
+  pickAllowedKinds,
   projectPointToScreen,
 } from './geo-model.js'
 import {
@@ -5435,8 +5437,21 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
-  /** 屏幕坐标拾取；返回 `{id, kind, distance}` 或 null。 */
-  function pickAt(clientX, clientY) {
+  /**
+   * 屏幕坐标拾取；返回 `{id, kind, distance}`（锁定命中带 `locked:true`）或 null。
+   *
+   * P310：`options.kinds` 是**允许的对象 kind**（子对象命令用）。命中对象 kind
+   * 不在集合里时跳过它、继续看下一个交点（穿透），而不是让“最近但用不了”的
+   * 历史曲面（offset-surface / shell-surface 引用者）终止拾取；允许集合内多个
+   * 对象按距离近者优先。不传 `options` / 空集合沿用原来的优先级语义
+   * （点 > 线 > 面 > 网格），对象级选择行为不变。
+   *
+   * @param {number} clientX
+   * @param {number} clientY
+   * @param {{kinds?: string[]|null}} [options]
+   * @returns {{id:string, kind:string, distance:number, locked?:boolean}|null}
+   */
+  function pickAt(clientX, clientY, options = null) {
     const rect = element.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return null
     pointerNdc.set(
@@ -5456,20 +5471,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         ? [...pickables, ...sdfTargets]
         : [...pickables, ...curveBatch.built.pickables, ...sdfTargets]
     const intersections = raycaster.intersectObjects(targetObjects, false)
-    const unlocked = []
-    const locked = []
+    // `intersections` 已按距离由近到远排序；锁定对象就地打标，由
+    // `pickAllowedKinds` 与无过滤时同一份规则处理（跳过 + 兜底提示）。
+    const hits = []
     for (const intersection of intersections) {
       const hit = resolveBatchIntersection(intersection)
       if (hit === null) continue
-      if (lockedIds.has(hit.id)) locked.push(hit)
-      else unlocked.push(hit)
+      hits.push(lockedIds.has(hit.id) ? { ...hit, locked: true } : hit)
     }
-    // 锁定对象不参与选择；但如果鼠标底下只有锁定对象，返回它并带 `locked:true`，
-    // 让命令层给出「图层已锁定」提示，而不是像点到空白一样静默清空选择。
-    const best = pickByPriority(unlocked)
-    if (best !== null) return best
-    const lockedBest = pickByPriority(locked)
-    return lockedBest === null ? null : { ...lockedBest, locked: true }
+    return pickAllowedKinds(hits, options?.kinds ?? null)
   }
 
   /**
