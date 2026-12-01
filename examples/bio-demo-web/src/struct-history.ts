@@ -598,6 +598,18 @@ export function describeOperation(
         '时程函数',
         textOf(asRecord(record?.['timeFunction'])?.['name']),
       )
+    case '/api/struct/definitions/mass-source':
+      return namedDefinitionLabel(
+        action,
+        '质量源',
+        textOf(asRecord(record?.['massSource'])?.['name']),
+      )
+    case '/api/struct/definitions/response-spectrum':
+      return namedDefinitionLabel(
+        action,
+        '反应谱',
+        textOf(asRecord(record?.['responseSpectrum'])?.['name']),
+      )
     case '/api/struct/definitions/import': {
       const kind = textOf(record?.['kind'])
       return `导入${kind === 'section' ? '截面' : '材料'}定义`

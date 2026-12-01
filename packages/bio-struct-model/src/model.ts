@@ -35,6 +35,7 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
+  ResponseSpectrumDef,
   FrameSectionDef,
   Support,
   SurfaceSectionDef,
@@ -120,6 +121,13 @@ export interface StructModel {
    * 可选：缺省 = 只有材料密度质量，旧文档的派生结果与输入哈希逐位不变。
    */
   readonly massSources?: readonly MassSourceDef[]
+  /**
+   * 命名反应谱库（工况按 `spec.spectrumId` 引用）。
+   *
+   * 可选：缺省 = 没有命名谱；legacy 内联谱不依赖本字段，旧文档照常派生 /
+   * 求解，打开路径会把内联谱迁移成命名谱。
+   */
+  readonly responseSpectra?: readonly ResponseSpectrumDef[]
   readonly loadCases?: readonly DocumentLoadCase[]
   readonly loadCombinations?: readonly DocumentLoadCombination[]
   readonly analysisConfig?: AnalysisConfig

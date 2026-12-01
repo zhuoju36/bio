@@ -12,7 +12,7 @@
 | [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 38 |
 | [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 14 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料/截面定义、frame 构件与面构件（三角面 / 四角面）；体块仍需在工作台或导入。 | 18 |
-| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 22 |
+| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 26 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 支座锚在构件端，Link 是两点弹簧，刚性连接是两点 MPC；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 18 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。 | 16 |
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 13 |
@@ -24,7 +24,7 @@
 | [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 57 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（245 个）
+## 工具 → 主题（249 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -85,6 +85,10 @@
 | `struct.add_combination` | reversible | 新建一条**荷载组合**（按名字识别；工况引用与系数在写入前校验） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.update_combination` | reversible | 修改一条**荷载组合**（补丁语义：缺键保持原值；给 factors 时是完整替换） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.delete_combination` | reversible | 删除一条**荷载组合**（没有别的实体引用组合，因此无删除守卫） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
+| `struct.list_response_spectra` | read | 列出文档的**命名反应谱库**：id / 名称 / 单位 / 阻尼 / 点列，以及被哪些反应谱工况引用 | [loads-cases-combinations](loads-cases-combinations.md) |
+| `struct.add_response_spectrum` | reversible | 新建一条**命名反应谱**，返回 id | [loads-cases-combinations](loads-cases-combinations.md) |
+| `struct.update_response_spectrum` | reversible | 修改一条命名反应谱（补丁语义：缺键保持原值；给 points 时是**完整替换**） | [loads-cases-combinations](loads-cases-combinations.md) |
+| `struct.delete_response_spectrum` | reversible | 删除一条命名反应谱 | [loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.list_groups` | read | 列出当前文档的**显式编组**（id / 名称 / membership / 父组 / 三类成员计数与节点坐标）与**施工阶段计划**（每条 staged-construct… | [groups-stages](groups-stages.md) |
 | `struct.add_group` | reversible | 新建一个**显式编组**（membership: explicit，用户显式选择集） | [groups-stages](groups-stages.md) |
 | `struct.update_group` | reversible | **补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / nodeRefs） | [groups-stages](groups-stages.md) |

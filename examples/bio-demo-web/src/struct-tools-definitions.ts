@@ -61,6 +61,7 @@ import {
   sectionDefinitionRequest,
 } from './definitions.ts'
 import { describeOperation } from './struct-history.ts'
+import { structResponseSpectrumTools } from './struct-tools-response-spectra.ts'
 import {
   LOAD_PARAM,
   ToolDomainError,
@@ -129,7 +130,7 @@ function failureText(
  * 与编辑类工具的 `summarize` 同一口径，但不报"构件总数"（定义编辑与构件数
  * 无关，硬塞一个数只会让模型以为定义动了构件）。
  */
-function mutationNote(
+export function mutationNote(
   session: DocumentSession,
   base: string,
   recorded: boolean,
@@ -1836,6 +1837,7 @@ export function structDefinitionTools(
     addCombinationTool(deps),
     updateCombinationTool(deps),
     deleteCombinationTool(deps),
+    ...structResponseSpectrumTools(deps),
   ]
 }
 
@@ -1857,4 +1859,8 @@ export const STRUCT_DEFINITION_TOOL_NAMES = [
   'struct.add_combination',
   'struct.update_combination',
   'struct.delete_combination',
+  'struct.list_response_spectra',
+  'struct.add_response_spectrum',
+  'struct.update_response_spectrum',
+  'struct.delete_response_spectrum',
 ] as const
