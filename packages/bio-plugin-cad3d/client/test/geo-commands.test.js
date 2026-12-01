@@ -2181,6 +2181,95 @@ test('连接闭环：三条线围成三角形 → closed=true 且不重复首点
   assert.deepEqual(joined.pointIds, ['pt-1', 'pt-2', 'pt-3'])
 })
 
+test('连接排链（v4 坐标曲线）：直线/折线自带坐标，不再要求点引用', () => {
+  // v4 文档：line.start/end 与 polyline.points 都是 [x,y,z]。
+  const document = {
+    format: 'bio-arch',
+    version: 4,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 0, curve: 6, surface: 0 },
+    objects: [
+      { kind: 'line', id: 'ln-1', start: [0, 0, 0], end: [5, 0, 0] },
+      { kind: 'line', id: 'ln-2', start: [5, 0, 0], end: [5, 5, 0] },
+      { kind: 'polyline', id: 'pl-1', points: [[5, 5, 0], [0, 5, 0]], closed: false },
+    ],
+  }
+  const line = (id) => document.objects.find((object) => object.id === id)
+
+  const open = joinPolylines([line('ln-1'), line('ln-2')], document.objects)
+  assert.equal(open.ok, true)
+  assert.deepEqual(open.points, [
+    [0, 0, 0],
+    [5, 0, 0],
+    [5, 5, 0],
+  ])
+  assert.equal(open.closed, false)
+  assert.equal(open.pointIds.length, 3)
+  // 坐标顶点的标签不是文档 id；不能拿去当点引用。
+  assert.equal(open.pointIds.some((id) => id.startsWith('pt-')), false)
+
+  // 折线 + 直线混排：内部顶点按链顺序保留。
+  const mixed = joinPolylines([line('ln-2'), line('pl-1')], document.objects)
+  assert.equal(mixed.ok, true)
+  assert.deepEqual(mixed.points, [
+    [5, 0, 0],
+    [5, 5, 0],
+    [0, 5, 0],
+  ])
+
+  // 坐标闭环：三条线首尾相接 → closed=true 且不重复首点。
+  const triangle = [
+    { kind: 'line', id: 'a', start: [0, 0, 0], end: [5, 0, 0] },
+    { kind: 'line', id: 'b', start: [5, 0, 0], end: [5, 5, 0] },
+    { kind: 'line', id: 'c', start: [5, 5, 0], end: [0, 0, 0] },
+  ]
+  const closed = joinPolylines(triangle, document.objects)
+  assert.equal(closed.ok, true)
+  assert.equal(closed.closed, true)
+  assert.equal(closed.points.length, 3)
+
+  // 坐标分叉：三条线共用 [0,0,0] → 与点引用同一条可读错误。
+  const branch = joinPolylines(
+    [
+      { kind: 'line', id: 'a', start: [0, 0, 0], end: [5, 0, 0] },
+      { kind: 'line', id: 'b', start: [0, 0, 0], end: [5, 5, 0] },
+      { kind: 'line', id: 'c', start: [0, 0, 0], end: [0, 5, 0] },
+    ],
+    document.objects,
+  )
+  assert.equal(branch.ok, false)
+  assert.equal(branch.code, 'join-branch')
+  assert.match(branch.message, /有 3 条线相连（分叉）/)
+
+  // 拓扑成立后，事务动作写的是坐标（v4 新折线自带坐标）。
+  const built = buildJoinScriptActions(open, ['ln-1', 'ln-2'])
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.actions[0].objects[0], {
+    kind: 'polyline',
+    points: [
+      [0, 0, 0],
+      [5, 0, 0],
+      [5, 5, 0],
+    ],
+    closed: false,
+  })
+})
+
+test('连接错误：坐标顶点非法时给可操作原因（v4）', () => {
+  const invalid = joinPolylines(
+    [
+      { kind: 'line', id: 'ln-a', start: [0, 0, 0], end: [Number.NaN, 0, 0] },
+      { kind: 'line', id: 'ln-b', start: [5, 0, 0], end: [5, 5, 0] },
+    ],
+    [],
+  )
+  assert.equal(invalid.ok, false)
+  assert.equal(invalid.code, 'join-missing-point')
+  assert.match(invalid.message, /ln-a 的顶点/)
+  assert.match(invalid.message, /不存在或坐标非法/)
+})
+
 test('连接容差：共端点不同点 id（≤1e-6）合并后取代表点', () => {
   const points = [
     { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
