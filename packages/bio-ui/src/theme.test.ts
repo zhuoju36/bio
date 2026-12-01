@@ -3,7 +3,7 @@
  *
  * 这里钉住的是**契约**而不是浏览器观感：
  *
- *  - 偏好持久化（dark/light/system，非法值回退 dark）；
+ *  - 偏好持久化（dark/light/system，非法值回退 system = 跟随系统）；
  *  - 切换时 `data-theme` 同时写到文档根与外壳根；
  *  - `system` 跟随 `prefers-color-scheme`，并且**运行时**媒体变化会立即生效；
  *  - 同一偏好重复设置不写存储、不通知（设置页失焦不会制造噪音）；
@@ -79,17 +79,17 @@ test('isThemePreference：只接受 dark/light/system', () => {
   assert.equal(isThemePreference(undefined), false)
 })
 
-test('readStoredTheme：缺失/非法/存储抛错一律回退 dark（保持历史观感）', () => {
-  assert.equal(readStoredTheme(memoryStore()), 'dark')
+test('readStoredTheme：缺失/非法/存储抛错一律回退 system（P312 默认跟随系统）', () => {
+  assert.equal(readStoredTheme(memoryStore()), 'system')
   assert.equal(readStoredTheme(memoryStore(new Map([[THEME_STORAGE_KEY, 'light']]))), 'light')
-  assert.equal(readStoredTheme(memoryStore(new Map([[THEME_STORAGE_KEY, 'blue']]))), 'dark')
+  assert.equal(readStoredTheme(memoryStore(new Map([[THEME_STORAGE_KEY, 'blue']]))), 'system')
   const broken = {
     getItem(): string | null {
       throw new Error('privacy mode')
     },
     setItem(): void {},
   }
-  assert.equal(readStoredTheme(broken), 'dark')
+  assert.equal(readStoredTheme(broken), 'system')
 })
 
 test('writeStoredTheme：写入同一 key；非法值抛 TypeError', () => {
@@ -120,10 +120,11 @@ test('createThemeService：启动即把 data-theme 写到文档根与外壳根�
     root: root as unknown as HTMLElement,
     media: new FakeMedia(false) as unknown as MediaQueryList,
   })
-  assert.equal(service.preference, 'dark')
-  assert.equal(service.resolved, 'dark')
-  assert.equal(documentElement.dataset['theme'], 'dark')
-  assert.equal(root.dataset['theme'], 'dark')
+  // 没有持久化偏好 → system；FakeMedia(false) → light。
+  assert.equal(service.preference, 'system')
+  assert.equal(service.resolved, 'light')
+  assert.equal(documentElement.dataset['theme'], 'light')
+  assert.equal(root.dataset['theme'], 'light')
 
   const seen: string[] = []
   const unsubscribe = service.subscribe((state) => seen.push(state.resolved))
