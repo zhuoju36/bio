@@ -260,3 +260,76 @@ test('导入 STEP：把响应里的 bodyId/bodyIds/bodies 收集并网格化', a
   const importCall = calls.find((call) => call.path === SOLID_ENDPOINTS.importStep)
   assert.deepEqual(importCall.body, { format: 'step', dataBase64: 'QUJD' })
 })
+
+test('P312：树里的眼睛只改显示状态（隐藏体不删、仍上报真实体数）', async () => {
+  const { fetchImpl } = mockFetch({
+    [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: [{ bodyId: 'b-1' }] }),
+    [SOLID_ENDPOINTS.create]: () => response(200, { ok: true, bodyId: 'b-1', mass: 1 }),
+    [SOLID_ENDPOINTS.tessellate]: () => response(200, { ok: true, mesh: MESH }),
+  })
+  const session = createSolidSession({ fetchImpl })
+  await session.refreshStatus()
+  await session.create('box')
+  assert.equal(session.getState().bodies[0].visible, true)
+
+  const hidden = session.setBodyVisible('b-1', false)
+  assert.deepEqual(hidden, { ok: true, bodyId: 'b-1', visible: false })
+  assert.equal(session.getState().bodies[0].visible, false)
+  assert.equal(session.getState().bodies.length, 1, '隐藏不是删除')
+  assert.equal(session.setBodyVisible('missing', false).ok, false)
+
+  session.setBodyVisible('b-1', true)
+  assert.equal(session.getState().bodies[0].visible, true)
+})
+
+test('P312：删除单个实体走 dispose，只移除该体且保留其它选择', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: [] }),
+    [SOLID_ENDPOINTS.create]: () => response(200, { ok: true, bodyId: 1, mass: 1 }),
+    [SOLID_ENDPOINTS.tessellate]: () => response(200, { ok: true, mesh: MESH }),
+    [SOLID_ENDPOINTS.dispose]: () => response(200, { ok: true }),
+  })
+  const session = createSolidSession({ fetchImpl })
+  await session.refreshStatus()
+  await session.create('box')
+  session.selectBody(1)
+  const disposed = await session.disposeBody(1)
+  assert.equal(disposed.ok, true)
+  assert.equal(session.getState().bodies.length, 0)
+  assert.deepEqual(session.getState().selectedBodyIds, [], '删掉主选中体后选择清空')
+  assert.equal(calls.filter((call) => call.path === SOLID_ENDPOINTS.dispose).length, 1)
+  assert.equal((await session.disposeBody(404)).ok, false)
+})
+
+test('P312：实体变换后重新 tessellate，网格引用换新（视口不会画旧网格）', async () => {
+  let tessellateCount = 0
+  const transformedMesh = {
+    ...MESH,
+    positions: [10, 0, 0, 11, 0, 0, 10, 1, 0],
+  }
+  const { fetchImpl, calls } = mockFetch({
+    [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: [] }),
+    [SOLID_ENDPOINTS.create]: () => response(200, { ok: true, bodyId: 9, mass: 1 }),
+    [SOLID_ENDPOINTS.transform]: () => response(200, { ok: true, bodyId: 9, mass: 1 }),
+    [SOLID_ENDPOINTS.tessellate]: () => {
+      tessellateCount += 1
+      return response(200, {
+        ok: true,
+        mesh: tessellateCount === 1 ? MESH : transformedMesh,
+        triangleCount: 1,
+      })
+    },
+  })
+  const session = createSolidSession({ fetchImpl })
+  await session.refreshStatus()
+  await session.create('box')
+  const before = session.getState().bodies[0].mesh
+  const result = await session.transformBody(9, { translate: [10, 0, 0] })
+  assert.equal(result.ok, true)
+  const after = session.getState().bodies[0].mesh
+  assert.notEqual(after, before, '变换必须换一份网格引用')
+  assert.equal(after.positions[0], 10)
+  const transformCall = calls.find((call) => call.path === SOLID_ENDPOINTS.transform)
+  assert.deepEqual(transformCall.body, { bodyId: 9, translate: [10, 0, 0] })
+  assert.equal(await session.transformBody(9, {}).then((value) => value.ok), false, '空变换被拒绝')
+})

@@ -35,7 +35,7 @@ export const DOCK_MIN_HEIGHT = 120
 /** 收起后只留标签条的高度。 */
 export const DOCK_COLLAPSED_HEIGHT = 34
 
-/** 标签条高度（`isMaximized` 时仍保留）。 */
+/** 标签条高度（收起/展开时都保留）。 */
 export const DOCK_HEAD_HEIGHT = 34
 
 /** 每标签宽度（右侧栏）的范围。 */
@@ -306,8 +306,6 @@ export interface DockHandle {
   toggleCollapsed(): boolean
   setCollapsed(collapsed: boolean): void
   isCollapsed(): boolean
-  toggleMaximized(): boolean
-  isMaximized(): boolean
   isEmpty(): boolean
   /** 状态栏汇总：文字与 tone；空闲时文字为空（状态项 CSS 隐藏空按钮）。 */
   status(): { text: string; tone: 'warn' | 'muted' }
@@ -354,7 +352,6 @@ export function createDock(options: CreateDockOptions): DockHandle {
   const saved = parseDockState(store.get(key), warn, viewportHeight())
   let activeKey = saved.active
   let collapsed = saved.collapsed
-  let maximized = false
   /** 用户是否手动切过标签：没切过时新注册的更靠前标签会自动成为默认。 */
   let userChose = false
   const heights = new Map<string, number>(Object.entries(saved.heights))
@@ -412,11 +409,8 @@ export function createDock(options: CreateDockOptions): DockHandle {
   const stateLabel = h('span', 'bio-dock-state')
   stateLabel.dataset['role'] = 'dock-status'
   const spacer = h('span', 'bio-dock-spacer')
-  const collapseButton = h('button', 'bio-dock-action', '收起')
-  collapseButton.type = 'button'
-  collapseButton.dataset['role'] = 'dock-collapse'
-  collapseButton.title = '收起底部面板（高度会记住）'
-  head.append(tabsHost, stateLabel, spacer, collapseButton)
+  // P312 用户要求：底栏不再有「收起」按钮，收起/展开只由状态栏开关控制。
+  head.append(tabsHost, stateLabel, spacer)
 
   const body = h('div', 'bio-dock-body')
   body.dataset['role'] = 'dock-content'
@@ -571,8 +565,6 @@ export function createDock(options: CreateDockOptions): DockHandle {
     root.style.setProperty('flex', `0 0 ${height}px`)
     root.classList.toggle('is-collapsed', collapsed)
     splitter.hidden = collapsed || entries.length === 0
-    collapseButton.textContent = collapsed ? '展开' : '收起'
-    collapseButton.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
   }
 
   /* ── 渲染 ─────────────────────────────────────────────────── */
@@ -678,8 +670,6 @@ export function createDock(options: CreateDockOptions): DockHandle {
       persist()
       options.onChange?.()
     },
-    isMaximized: () => maximized,
-    toggleMaximized: () => toggleMaximized(),
   })
 
   function updateBadges(): void {
@@ -701,7 +691,7 @@ export function createDock(options: CreateDockOptions): DockHandle {
       throw new Error(`dock 标签 key 重复：${tab.key}`)
     }
 
-    const button = h('button', 'bio-dock-tab')
+    const button = h('button', 'bio-tab-base bio-dock-tab')
     button.type = 'button'
     button.dataset['role'] = 'dock-tab'
     button.dataset['dockTab'] = tab.key
@@ -825,28 +815,6 @@ export function createDock(options: CreateDockOptions): DockHandle {
     return collapsed
   }
 
-  let preMaxHeight: number | null = null
-  function toggleMaximized(): boolean {
-    if (entries.length === 0) return false
-    const entry = entries.find((candidate) => candidate.key === activeKey)
-    if (!maximized) {
-      preMaxHeight = heightOf(activeKey)
-      const large = Math.max(320, Math.round(viewportHeight() * 0.55))
-      setAllHeights(clampDockHeight(large, viewportHeight()))
-      maximized = true
-    } else {
-      setAllHeights(preMaxHeight ?? defaultDockTabHeight('command'))
-      preMaxHeight = null
-      maximized = false
-    }
-    void entry
-    collapsed = false
-    persist()
-    render()
-    options.onChange?.()
-    return maximized
-  }
-
   function handleTyping(char: string): boolean {
     if (entries.length === 0) return false
     const target = ordered().find((entry) => entry.tab.focusOnTyping === true)
@@ -897,8 +865,6 @@ export function createDock(options: CreateDockOptions): DockHandle {
     doc.addEventListener('mouseup', onSplitterUp)
   })
 
-  collapseButton.addEventListener('click', () => toggleCollapsed())
-
   // 初始（没有标签时）也保持隐藏；第一个标签注册后才出现。
   render()
 
@@ -920,8 +886,6 @@ export function createDock(options: CreateDockOptions): DockHandle {
     toggleCollapsed,
     setCollapsed,
     isCollapsed: () => collapsed,
-    toggleMaximized,
-    isMaximized: () => maximized,
     isEmpty: () => entries.length === 0,
     status,
     updateBadges,
@@ -1028,16 +992,8 @@ export const DOCK_STYLES = `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 12px;
   max-width: 260px;
-  border: none;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--bio-muted);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  white-space: nowrap;
+  border-radius: 0;
 }
 .bio-dock-tab:hover {
   background: var(--bio-hover);

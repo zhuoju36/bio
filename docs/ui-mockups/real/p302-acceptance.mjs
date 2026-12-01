@@ -563,6 +563,12 @@ async function main() {
     expect((await page.locator('.bio-dialog').count()) === 0, '另存为成功后对话框关闭')
 
     /* ── 8. 专业切换四按钮 ───────────────────────────────── */
+    // P312 起没有持久化偏好时跟随系统（headless Chromium 默认浅色）；本节
+    // 断言的是深色强调色，先显式落一个 dark 偏好再重载，不依赖机器默认。
+    await page.evaluate(() => localStorage.setItem('bio-ui.theme.v1', 'dark'))
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '深色主题装配')
+    await wait(1200)
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.locator('.bio-shell-ribbon-button', { hasText: '切换专业' }).click()
     await wait(500)

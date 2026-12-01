@@ -67,18 +67,23 @@ function resolveThemeStore(store?: ThemeStore): ThemeStore | undefined {
   }
 }
 
-/** 读持久化偏好；缺失 / 非法 / 读失败一律回退 `dark`（保持历史观感）。 */
+/**
+ * 读持久化偏好；缺失 / 非法 / 读失败一律回退 `system`。
+ *
+ * P312 用户要求「主题默认跟随系统」：新用户第一次打开时按
+ * `prefers-color-scheme` 解析，而不是写死深色；显式选过的偏好仍原样生效。
+ */
 export function readStoredTheme(
   store?: ThemeStore,
   storageKey = THEME_STORAGE_KEY,
 ): ThemePreference {
   const target = resolveThemeStore(store)
-  if (target === undefined) return 'dark'
+  if (target === undefined) return 'system'
   try {
     const raw = target.getItem(storageKey)
-    return isThemePreference(raw) ? raw : 'dark'
+    return isThemePreference(raw) ? raw : 'system'
   } catch {
-    return 'dark'
+    return 'system'
   }
 }
 

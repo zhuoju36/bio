@@ -29,14 +29,14 @@ export const ANNOTATION_LABELS = Object.freeze({
   level: '标高',
 })
 
-/** 左栏六个页签（顺序即渲染顺序）。 */
+/** 左栏六个页签（顺序即渲染顺序；P312 用户要求「图层」第一、「模型」最后）。 */
 export const BROWSER_TABS = Object.freeze([
-  { key: 'model', title: '模型' },
   { key: 'layers', title: '图层' },
   { key: 'groups', title: '组' },
   { key: 'blocks', title: '块' },
   { key: 'annotations', title: '注释' },
   { key: 'views', title: '视图' },
+  { key: 'model', title: '模型' },
 ])
 
 /** 模型树一页最多渲染多少行（≥500 对象时用「显示更多」翻页）。 */

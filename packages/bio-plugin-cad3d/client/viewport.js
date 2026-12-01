@@ -476,6 +476,9 @@ export function createSolidViewportPanel(session, options = {}) {
         )
         const ghost = bodiesGhosted()
         for (const [key, entry] of entries) {
+          // P312：树里的眼睛 = 客户端显示状态；隐藏的体不画也不参与拾取
+          // （pickBodyAt 只对 entry.object.visible === true 的体做射线）。
+          entry.object.visible = entry.body.visible !== false
           const isSelected = selected.has(key)
           // 结果模式下源体退成中性参考色：选中色（橙）若铺满半透明体，
           // 会把截面交线/结果轮廓盖住，只剩一团色块。
@@ -623,10 +626,21 @@ export function createSolidViewportPanel(session, options = {}) {
         for (const [index, body] of bodies.entries()) {
           const key = String(body.bodyId)
           seen.add(key)
-          if (!entries.has(key)) {
+          const existing = entries.get(key)
+          if (existing === undefined) {
             const entry = createEntry(body, index)
             entries.set(key, entry)
             bodiesGroup.add(entry.object)
+          } else if (existing.body?.mesh !== body.mesh) {
+            // P312：transform/tessellate 后同一个 bodyId 的网格引用会换新；
+            // 只更新 body 元数据会让视口继续画旧网格（“数值变了画面没变”）。
+            disposeEntry(existing)
+            const entry = createEntry(body, index)
+            entries.set(key, entry)
+            bodiesGroup.add(entry.object)
+          } else {
+            // 同网格：同步可见性/质量等元数据（不重建 three 对象）。
+            existing.body = body
           }
         }
         for (const [key, entry] of entries) {
@@ -812,6 +826,22 @@ export function createSolidViewportPanel(session, options = {}) {
         }
       }
 
+      /** 实体包围盒中心/范围（P312：Gumball 外部目标与框选用世界坐标）。 */
+      function bodyInfo(bodyId) {
+        const entry = entries.get(String(bodyId))
+        if (entry === undefined) return null
+        const bounds = entry.geometry.boundingBox
+        if (bounds === null) return null
+        const center = bounds.getCenter(new THREE.Vector3())
+        return {
+          bodyId: entry.body.bodyId,
+          visible: entry.body.visible !== false,
+          center: center.toArray(),
+          min: bounds.min.toArray(),
+          max: bounds.max.toArray(),
+        }
+      }
+
       let pointerDown = null
       const onPointerDown = (event) => {
         if (event.button !== 0) {
@@ -831,6 +861,10 @@ export function createSolidViewportPanel(session, options = {}) {
         options.onBodyPick?.(hit, {
           additive: event.ctrlKey === true || event.metaKey === true,
           facePick: event.altKey === true,
+          // P312：同一屏幕点可能既有实体又有 SDF 预览；命令层用坐标判断
+          // 谁在视觉前面，避免“点 SDF 却选中后面的实体”。
+          clientX: event.clientX,
+          clientY: event.clientY,
         })
       }
       const onKeyDown = (event) => {
@@ -883,6 +917,14 @@ export function createSolidViewportPanel(session, options = {}) {
         pickBody: pickBodyAt,
         /** 实体包围盒中心 → 页面 CSS 坐标（验收脚本用）。 */
         projectBody,
+        /** 实体世界包围盒（Gumball 中心/框选；没有该体返回 null）。 */
+        bodyInfo,
+        /** 指定体的 three 对象（Gumball 外部目标预览用；未知 id 跳过）。 */
+        bodyObjects: (ids) =>
+          (Array.isArray(ids) ? ids : []).flatMap((id) => {
+            const entry = entries.get(String(id))
+            return entry === undefined ? [] : [entry.object]
+          }),
         /** 当前画出来的 B-rep 结果 overlay 数量（验收断言"结果真画了"）。 */
         brepObjectCount: () => resultEntries.size,
         // M7 显示分析：剖切裁剪与显示模式（状态在 index.js，视口只应用）。
@@ -900,10 +942,33 @@ export function createSolidViewportPanel(session, options = {}) {
         viewportDiagnostics: () => {
           const width = renderer.domElement.clientWidth || root.clientWidth || 0
           const height = renderer.domElement.clientHeight || root.clientHeight || 0
+          // P312：坐标轴字母的“底透明”只能从贴图像素证明；把每个标签的
+          // 左上角 alpha 与材质 alphaTest 一起给出（不读画面，读同一张贴图）。
+          const gizmoLabels = []
+          for (const child of gizmo.scene.children) {
+            const text = child?.userData?.label
+            const canvas = child?.material?.map?.image
+            if (typeof text !== 'string' || canvas === undefined || canvas === null) continue
+            let cornerAlpha = null
+            try {
+              const context = canvas.getContext?.('2d')
+              if (context !== null && context !== undefined) {
+                cornerAlpha = context.getImageData(0, 0, 1, 1).data[3]
+              }
+            } catch {
+              cornerAlpha = null
+            }
+            gizmoLabels.push({
+              text,
+              cornerAlpha,
+              alphaTest: typeof child.material.alphaTest === 'number' ? child.material.alphaTest : 0,
+            })
+          }
           return {
             width,
             height,
             gizmo: gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN }),
+            gizmoLabels,
           }
         },
         // 几何覆盖层需要的句柄（scene/camera/renderer/DOM/按需渲染）。

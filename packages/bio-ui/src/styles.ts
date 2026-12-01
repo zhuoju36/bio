@@ -477,6 +477,37 @@ export const SHELL_STYLES = `${themeCss()}
   height: 100%;
 }
 
+/*
+ * P312：左栏（.bio-browser-tab）、右栏（.bio-tab）、底栏（.bio-dock-tab）与
+ * 功能区（.bio-shell-ribbon-tab）**共用一份标签页度量**：字号/横向内边距/
+ * 圆角/激活态颜色只在这里定义一次，各模块的样式只保留自己的布局（高度、
+ * 底色、徽标）。值全部取既有 token，不新增第二套变量。
+ */
+.bio-tab-base,
+.bio-browser-tab,
+.bio-dock-tab,
+.bio-shell-ribbon-tab {
+  font: inherit;
+  font-size: var(--bio-font-md);
+  line-height: 1;
+  padding: 0 var(--bio-space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bio-tab-base.is-active,
+.bio-browser-tab.is-active,
+.bio-dock-tab.is-active,
+.bio-shell-ribbon-tab.is-active {
+  color: var(--bio-accent-text-strong);
+  border-bottom-color: var(--bio-accent);
+}
+
 .bio-tab {
   padding: 5px 11px;
   border: 1px solid transparent;
@@ -912,12 +943,19 @@ export const SHELL_STYLES = `${themeCss()}
 /* ── 提示 ────────────────────────────────────────────── */
 
 .bio-toasts {
+  /* P312：短提示统一到三维视图顶部中间（原来在右下角，容易被右栏/状态栏吃掉）。
+   * 固定定位挂在外壳根上；水平居中 + 功能区下方 10px，落在主画布上沿。 */
   position: fixed;
-  right: 16px;
-  bottom: 40px;
+  top: 142px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
+  max-width: min(560px, calc(100vw - 48px));
   z-index: 40;
   pointer-events: none;
 }
@@ -950,7 +988,7 @@ export const SHELL_STYLES = `${themeCss()}
 
 .bio-toast.is-leaving {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(-4px);
 }
 
 /* ── 画布顶部居中短回声（结构视口 .bio-vtoast） ─────────── */

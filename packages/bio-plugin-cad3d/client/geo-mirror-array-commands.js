@@ -105,7 +105,8 @@ export function createGeoMirrorArrayCommands({
       action: () => actions.mirror(),
       selection: transformSelectionSpec('镜像'),
       hint:
-        '关于当前 CPlane 或世界 XY/YZ/ZX 平面反射；复制保留源对象并选中副本，' +
+        '选取要镜像的对象：预选直接执行，否则先进入选择；' +
+        '再选择镜像平面（当前 CPlane 或世界 XY/YZ/ZX）：复制保留源对象并选中副本，' +
         '移动直接反射原对象；两种模式都是一条 undo',
     }),
     command({
@@ -116,7 +117,8 @@ export function createGeoMirrorArrayCommands({
       action: () => actions.array(),
       selection: transformSelectionSpec('阵列'),
       hint:
-        '矩形（X/Y/Z 数量 1–50、总数 ≤500）或环形（2–200 份、0–360°）复制阵列；' +
+        '选取要阵列的对象：预选直接执行，否则先进入选择；' +
+        '再选择矩形（X/Y/Z 数量 1–50、总数 ≤500）或环形（2–200 份、0–360°）复制阵列；' +
         '源保留、副本选中，一次批量创建 = 一条 undo',
     }),
   ]

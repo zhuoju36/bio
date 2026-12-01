@@ -7,7 +7,7 @@
  *  - 当前提示/选项行可点击（chips），并给 P236 的交互命令预留
  *    `setPrompt({ text, options })` / `clearPrompt()`；
  *  - 键盘沿用 Rhino 习惯：↑/↓ 历史、Tab 补全、Enter 执行、空输入 Space
- *    重复、Esc 取消/清空、Ctrl+L 清屏、F2 展开；
+ *    重复、Esc 取消/清空、Ctrl+L 清屏；
  *  - 运行中/错误徽标上报给 dock，由 dock 汇总到状态栏。
  *
  * 纯逻辑（消息环形缓冲、徽标映射）导出可单测；DOM 部分只依赖 dock 给的
@@ -787,10 +787,6 @@ export function createCommandDockTab(doc, options = {}) {
       clearMessages()
       return
     }
-    if (key === 'F2') {
-      event.preventDefault()
-      context?.toggleMaximized?.()
-    }
   }
 
   const onInput = () => {
@@ -945,7 +941,7 @@ export function createCommandDockTab(doc, options = {}) {
 
       renderMessages()
       renderPrompt()
-      pushMessage('hint', '底部共享命令栏已就绪：输入 ? 查看命令；Enter 执行，空格重复，Ctrl+L 清屏，F2 展开。')
+      pushMessage('hint', '底部共享命令栏已就绪：输入 ? 查看命令；Enter 执行，空格重复，Ctrl+L 清屏。')
 
       return () => {
         input?.removeEventListener('keydown', onInputKeyDown)

@@ -172,7 +172,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑，P267 移除点选创建）', () => {
+test('命令表：建模页「几何」组，32 个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑，P267 移除点选创建）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -202,7 +202,6 @@ test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序
       ['cad3d.geo.loft-surface', '放样面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.sweep-surface', '扫掠面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.patch-surface', '四边补面…', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.move', '移动点…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.delete', '删除', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.undo', '撤销', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.redo', '重做', 'model', 'cad3d-geo', '几何'],
@@ -221,7 +220,7 @@ test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序
   assert.deepEqual(
     commands.map((command) => command.order),
     [
-      71, 71.6, 71.7, 72, 73, 74, 74.5, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87, 88, 89, 90,
+      71, 71.6, 71.7, 72, 73, 74, 74.5, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87, 88, 89,
       100, 110, 120, 130, 135, 140, 150, 160, 170, 172, 174, 175, 180,
     ],
   )
@@ -275,9 +274,9 @@ test('点数为 0：保存/打开/新建/3dm 交换可用；按点创建的曲�
     assert.equal(byId(id).enabled(), false, id)
     assert.match(byId(id).disabledReason(), reason, id)
   }
-  // P242：移动/删除不再因“无选择”禁用；没有选择时命令进入选择阶段。
-  assert.equal(byId('cad3d.geo.move').enabled(), true)
-  assert.equal(byId('cad3d.geo.move').disabledReason(), '')
+  // P242：删除不再因“无选择”禁用；没有选择时命令进入选择阶段。
+  // P312：独立「移动点」命令已移除（由「移动…」批量变换覆盖）。
+  assert.equal(byId('cad3d.geo.move'), undefined)
   assert.equal(byId('cad3d.geo.delete').enabled(), true)
   assert.equal(byId('cad3d.geo.delete').disabledReason(), '')
   assert.equal(byId('cad3d.geo.undo').enabled(), false)
@@ -307,29 +306,9 @@ test('点数门槛：曲面仍按点对象数量禁用；曲线创建已改为�
   assert.equal(byId('cad3d.geo.revolve-surface').enabled(), true)
 })
 
-test('移动点：selection 元数据锁定“恰 1 个点”，启用态不再随选择变化（P242）', () => {
-  const document = makeMixedDocument()
-  const { byId, setState } = harness({ document, objectCount: document.objects.length })
-  const move = byId('cad3d.geo.move')
-
-  assert.deepEqual(move.selection, {
-    label: '点',
-    kinds: ['point'],
-    min: 1,
-    max: 1,
-    action: '移动',
-  })
-  // 空选择、选线、选面、选点都只影响“直接执行还是进入选择阶段”，不影响 enabled。
-  for (const selectedId of [null, 'cv-1', 'sf-1', 'pt-2']) {
-    setState({ selectedId, selectedIds: selectedId === null ? [] : [selectedId] })
-    assert.equal(move.enabled(), true, String(selectedId))
-    assert.equal(move.disabledReason(), '', String(selectedId))
-  }
-
-  const state = makeState({ document, selectedId: 'cv-1', selectedIds: ['cv-1'] })
-  assert.match(selectionSpecReason(state, ['cv-1'], move.selection), /不是点/)
-  assert.equal(selectionSpecReason(state, ['pt-2'], move.selection), null)
-  assert.match(selectionSpecReason(state, ['pt-2', 'pt-3'], move.selection), /最多选择 1 个/)
+test('P312：独立「移动点」命令已移除（由「移动…」覆盖）', () => {
+  const { byId } = harness({ document: makeMixedDocument() })
+  assert.equal(byId('cad3d.geo.move'), undefined)
 })
 
 test('选择与历史：决定删除/撤销/重做是否可用', () => {
@@ -852,12 +831,7 @@ test('锁定层：点数量不计入；移动/删除仍可进入选择，锁定�
   })
   const byId = (id) => commands.find((command) => command.id === id)
   // P242：命令本身可用；锁定对象由选择阶段拒绝并说明原因（不会静默写入）。
-  assert.equal(byId('cad3d.geo.move').enabled(), true)
   assert.equal(byId('cad3d.geo.delete').enabled(), true)
-  assert.match(
-    selectionSpecReason(state, ['pt-2'], byId('cad3d.geo.move').selection),
-    /锁定图层/,
-  )
   assert.match(
     selectionSpecReason(state, ['pt-2'], byId('cad3d.geo.delete').selection),
     /锁定图层/,

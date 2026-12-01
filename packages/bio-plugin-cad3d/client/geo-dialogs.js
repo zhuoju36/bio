@@ -112,8 +112,6 @@ export const GEO_ANNOTATION_DIALOG_IDS = Object.freeze({
   level: 'bio-plugin-cad3d.geo.annotation-level',
 })
 
-/** 移动点对话框稳定 id。 */
-export const GEO_MOVE_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.move-point'
 
 /** 偏移曲线对话框稳定 id（P174）。 */
 export const GEO_CURVE_OFFSET_DIALOG_ID = 'bio-plugin-cad3d.geo.curve-offset'
@@ -3533,77 +3531,6 @@ export function openSurfaceCreateDialog(api, options = {}) {
     submitText: '创建',
     busyText: '创建中…',
     inlineFailure: true,
-  })
-  return { ok: true, opened: true }
-}
-
-/**
- * 打开「移动点」对话框：输入 X/Y/Z **绝对坐标**（m），提交
- * `POST /api/geo/update {id, patch:{point}}`。
- *
- * 坐标与当前值完全相同时关闭窗口且**不发请求**（零写入）。
- *
- * @param {object} api
- * @param {{ session: object, id: string }} options
- */
-export function openMovePointDialog(api, options = {}) {
-  const session = options.session
-  const id = typeof options.id === 'string' ? options.id : ''
-  if (id === '') {
-    const message = '移动点需要先选中一个点对象。'
-    api?.notify?.(message, 'error')
-    return { ok: false, message }
-  }
-  const document = session?.getState?.()?.document
-  const target = document?.objects?.find?.((object) => object?.id === id)
-  if (target === undefined || target.kind !== 'point') {
-    const message = `对象 ${id} 不是点，无法移动。`
-    api?.notify?.(message, 'error')
-    return { ok: false, message }
-  }
-  const current = Array.isArray(target.point) ? target.point : [0, 0, 0]
-
-  const shell = openDialogShell(api, {
-    id: GEO_MOVE_POINT_DIALOG_ID,
-    title: '移动点',
-    description: `对象 ${id}：输入移动后的绝对坐标，单位米（m）。`,
-    dialogKind: 'move-point',
-    actionText: '移动点',
-    hintText: `对象 ${id}；输入绝对坐标（m），引用该点的线/曲线会自动跟随。坐标未变时不会发请求。`,
-    fields: AXES.map((axis, index) => ({
-      key: axis.key,
-      label: axis.label,
-      axis: axis.key,
-      value: formatPlainNumber(current[index]),
-    })),
-    submitText: '移动',
-    busyText: '移动中…',
-    session,
-    requireMethod: 'update',
-  })
-  if (shell.failure !== undefined) return shell.failure
-  if (shell.focused !== undefined) return shell.focused
-
-  wireForm(api, shell, {
-    fields: AXES.map((axis) => ({ key: axis.key, label: axis.label })),
-    perform: async (values) => {
-      const next = [values.x, values.y, values.z]
-      const unchanged =
-        current[0] === next[0] && current[1] === next[1] && current[2] === next[2]
-      if (unchanged) return { ok: true, unchanged: true, id }
-      return session.update(id, { point: next })
-    },
-    onSuccess: (result) => {
-      if (result.unchanged === true) {
-        api.notify?.('坐标未变化，未发送请求。', 'info')
-        return
-      }
-      const moved = typeof result.id === 'string' && result.id !== '' ? result.id : id
-      api.notify?.(`已移动点 ${moved}。`, 'info')
-    },
-    actionText: '移动点',
-    submitText: '移动',
-    busyText: '移动中…',
   })
   return { ok: true, opened: true }
 }

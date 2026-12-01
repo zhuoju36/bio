@@ -2099,7 +2099,6 @@ export function joinUnavailableReason(state) {
  *   nurbsRemoveKnot: () => Promise<object>,
  *   join: () => Promise<object>,
  *   projectToCurve: () => Promise<object>,
- *   movePoint: () => Promise<object>,
  *   deleteSelected: () => Promise<object>,
  *   undo: () => Promise<object>,
  *   redo: () => Promise<object>,
@@ -2379,10 +2378,6 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
     ),
     // P242：移动/删除不再因“没选对象”禁用。命令先启动，再进入选择阶段；
     // 预选已满足时直接执行（语义不变），因此这里只保留 selection 元数据。
-    command('cad3d.geo.move', '移动点…', 90, 'move', () => actions.movePoint(), {
-      selection: { label: '点', kinds: ['point'], min: 1, max: 1, action: '移动' },
-      hint: '选中点后输入移动后的绝对坐标（m）；无选择时进入选择（Enter 完成 / Esc 取消）',
-    }),
     command('cad3d.geo.delete', '删除', 100, 'delete', () => actions.deleteSelected(), {
       selection: {
         label: '几何对象',
