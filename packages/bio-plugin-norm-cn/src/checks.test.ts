@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
-import { FORMAT_VERSION, runChecks } from '@zhuoju36/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-sdk'
+import { FORMAT_VERSION, runChecks } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CheckContext,
@@ -11,7 +11,7 @@ import type {
   MetricValue,
   ProjectDocument,
   SolveResult,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import {
   FRAME_DRIFT_RATIO_CHECK_ID,

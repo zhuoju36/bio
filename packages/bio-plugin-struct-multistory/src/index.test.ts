@@ -3,10 +3,10 @@ import { test } from 'node:test'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisModel, DocumentMember, Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+import { newGuid } from '@building-in-one/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, DocumentMember, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import { MULTISTORY_SPECIALIZATION, MultistoryPlugin } from './index.ts'
 import { storeyKind } from './storey.ts'

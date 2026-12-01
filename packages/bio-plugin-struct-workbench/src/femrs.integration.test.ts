@@ -6,13 +6,13 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
+import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   caseResultOf,
   firstOutcomeOfKind,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
@@ -21,8 +21,8 @@ import type {
   FrameSectionDef,
   SolveResult,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
-import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
+} from '@building-in-one/bio-struct-analysis'
+import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 
 import structWorkbenchPlugin from './index.ts'
 

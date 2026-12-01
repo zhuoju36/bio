@@ -43,7 +43,7 @@ import type {
   FrameAxes,
   LineLoad,
   ProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 /** 端力 12 元组换成的截面内力（N / N·m）。 */
 export interface SectionEndForces {

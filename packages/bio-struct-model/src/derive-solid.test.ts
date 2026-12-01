@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { LoadPattern, MaterialDef } from '@zhuoju36/bio-struct-analysis'
+import type { LoadPattern, MaterialDef } from '@building-in-one/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { DerivationRules } from './derive.ts'

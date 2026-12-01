@@ -9,7 +9,7 @@
  * 字段，不复制整份 v6 schema（那会让夹具随 schema 升版漂移，且与设计逻辑无关）。
  */
 
-import { FORMAT_VERSION, CONVENTIONS } from '@zhuoju36/bio-struct-analysis'
+import { FORMAT_VERSION, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -20,7 +20,7 @@ import type {
   MaterialDef,
   ProjectDocument,
   SolveResult,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import type { SteelAnalysisPort, SteelAnalysisRun, SteelDerivedModel } from './design.ts'
 

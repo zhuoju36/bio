@@ -30,7 +30,7 @@
  * {@link RegionContribution} 往里挂贡献，外壳负责时序与卸载。
  */
 
-import type { ConfigDescribe } from '@zhuoju36/bio-core'
+import type { ConfigDescribe } from '@building-in-one/bio-core'
 
 import type { ConfigFormHandle, ConfigFormOptions } from './config-form.ts'
 import type { LocaleStore } from './i18n.ts'

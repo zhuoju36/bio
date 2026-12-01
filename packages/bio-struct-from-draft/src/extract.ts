@@ -1,5 +1,5 @@
-import type { DraftDocument, DraftEntity } from '@zhuoju36/bio-draft'
-import type { StructMember } from '@zhuoju36/bio-struct-model'
+import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
+import type { StructMember } from '@building-in-one/bio-struct-model'
 
 import { entityLineSegments } from './segments.ts'
 import type { FlatSegment } from './segments.ts'

@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-struct-orchestrator",
+  "name": "@building-in-one/bio-struct-orchestrator",
   "version": "0.1.0",
   "private": true,
   "description": "结构专业：按工况依赖图执行求解（ADR-0024 编排层）",
@@ -24,6 +24,6 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-struct-analysis": "workspace:*"
+    "@building-in-one/bio-struct-analysis": "workspace:*"
   }
 }

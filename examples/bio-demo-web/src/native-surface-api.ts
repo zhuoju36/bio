@@ -35,7 +35,7 @@ import {
   errorFromUnknown,
   httpStatusOf,
   isSolidKernelError,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   GeoBsplineSurfaceSpec,
   GeoSurfaceControlNet,
@@ -45,7 +45,7 @@ import type {
   KernelCapabilities,
   SolidKernelError,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   NativeBrepFilletResult,
   NativeBrepFilletSpec,
@@ -53,9 +53,9 @@ import type {
   NativeMeshBrepSpec,
   NativeNetworkSurfaceResult,
   NativeNetworkSurfaceSpec,
-} from '@zhuoju36/bio-occt-native'
-import { NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS } from '@zhuoju36/bio-occt-native'
-import { encodeMesh } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-occt-native'
+import { NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS } from '@building-in-one/bio-occt-native'
+import { encodeMesh } from '@building-in-one/bio-geo'
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'

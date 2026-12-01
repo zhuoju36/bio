@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@zhuoju36/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   StagedConstructionStage,
@@ -18,10 +18,10 @@ import type {
   FrameSectionDef,
   SurfaceSectionDef,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
-import { deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
-import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
-import type { ElementLocalEndForces } from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
+import { deriveAnalysisModel } from '@building-in-one/bio-struct-model'
+import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
+import type { ElementLocalEndForces } from '@building-in-one/bio-struct-analysis'
 
 import structWorkbenchPlugin from './index.ts'
 import type { StagedStageResult } from './services.ts'

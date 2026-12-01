@@ -3,7 +3,7 @@
  * 品牌回归检查（P275）：对外名称统一为 **BiO**（B 大写、i 小写、O 大写）。
  *
  * 只钉**人类可读的品牌出现处**，不碰技术标识。允许保留小写 `bio` 的形态：
- *   - npm 包名 / 目录名 / import specifier：`@zhuoju36/bio-*`、`packages/bio-*`；
+ *   - npm 包名 / 目录名 / import specifier：`@building-in-one/bio-*`、`packages/bio-*`；
  *   - 文件名 / URL / API 路由 / localStorage key / CSS 类 / data 属性 / 命令 id
  *     （`bio.legal.notice`）/ 事件名（`bio:*`）/ 文件后缀（`.bio.json`）；
  *   - 环境变量 `BIO_*`、代码标识符（`bioUi`、`createBio...`）；

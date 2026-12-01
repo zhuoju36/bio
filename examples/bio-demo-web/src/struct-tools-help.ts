@@ -33,8 +33,8 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 
 /* ────────────────────────────── 常量与依赖 ────────────────────────────── */
 

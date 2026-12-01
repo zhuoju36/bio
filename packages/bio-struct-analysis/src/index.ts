@@ -1,8 +1,8 @@
 /**
- * `@zhuoju36/bio-struct-analysis` —— 结构域契约包（**文档层 + 分析层**）。
+ * `@building-in-one/bio-struct-analysis` —— 结构域契约包（**文档层 + 分析层**）。
  *
  * 这是**结构域的契约包**，不是平台核心：
- * 平台核心（`@zhuoju36/bio-core`）不认识结点、单元、约束是什么，
+ * 平台核心（`@building-in-one/bio-core`）不认识结点、单元、约束是什么，
  * 那是结构专业的事（[ADR-0001](../../../docs/adr/0001-federated-discipline-models.md)）。
  *
  * 包名带 `analysis`，但按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md)

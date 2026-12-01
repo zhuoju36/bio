@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { STANDARD_GRAVITY } from '@zhuoju36/bio-struct-analysis'
-import type { Load, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { STANDARD_GRAVITY } from '@building-in-one/bio-struct-analysis'
+import type { Load, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'

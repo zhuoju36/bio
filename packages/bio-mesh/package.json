@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-mesh",
+  "name": "@building-in-one/bio-mesh",
   "version": "0.1.0",
   "private": true,
   "description": "网格内核契约与纯函数（L2 基础专业）：MeshData / MeshKernel SPI、OBJ/STL/PLY IO、焊接 / 去退化 / 流形校验，零运行时依赖",

@@ -58,7 +58,7 @@ interface StructStoreView {
   openWorkspace(workspaceId: string): Promise<void>
 }
 
-const storeModule = await import('@zhuoju36/bio-plugin-struct/client/store.js')
+const storeModule = await import('@building-in-one/bio-plugin-struct/client/store.js')
 const store = storeModule.store as unknown as StructStoreView
 const reloadAfterDocumentReplaced = storeModule.reloadAfterDocumentReplaced as () => Promise<boolean>
 

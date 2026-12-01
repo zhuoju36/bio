@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-plugin-ai",
+  "name": "@building-in-one/bio-plugin-ai",
   "version": "0.1.0",
   "private": true,
   "description": "AI 助手：把工具表交给模型，驱动图纸编辑（ADR-0016）",
@@ -37,9 +37,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-core": "workspace:*",
-    "@zhuoju36/bio-i18n": "workspace:*",
-    "@zhuoju36/bio-sdk": "workspace:*"
+    "@building-in-one/bio-core": "workspace:*",
+    "@building-in-one/bio-i18n": "workspace:*",
+    "@building-in-one/bio-sdk": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

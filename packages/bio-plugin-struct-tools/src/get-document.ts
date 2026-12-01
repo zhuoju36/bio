@@ -17,10 +17,10 @@
  *    也会把真正有用的 id 埋掉。
  */
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import { MEMBER_KINDS } from '@zhuoju36/bio-struct-analysis'
-import type { MemberKind, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
+import { MEMBER_KINDS } from '@building-in-one/bio-struct-analysis'
+import type { MemberKind, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import type { StructToolDeps } from './tools.ts'
 

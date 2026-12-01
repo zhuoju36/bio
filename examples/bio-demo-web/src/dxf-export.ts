@@ -34,10 +34,10 @@
  * 受内存约束——这与现有 CSV 导出的口径一致。
  */
 
-import { createDraftNodeBackend } from '@zhuoju36/bio-draft'
-import type { DraftBackend } from '@zhuoju36/bio-draft'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { documentToDraftJson, toDraftWriteJson } from '@zhuoju36/bio-struct-from-draft'
+import { createDraftNodeBackend } from '@building-in-one/bio-draft'
+import type { DraftBackend } from '@building-in-one/bio-draft'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { documentToDraftJson, toDraftWriteJson } from '@building-in-one/bio-struct-from-draft'
 import type {
   DxfExportBBox,
   DxfExportLayerInfo,
@@ -47,7 +47,7 @@ import type {
   DxfExportSkipped,
   DxfExportStats,
   DxfExportUnit,
-} from '@zhuoju36/bio-struct-from-draft'
+} from '@building-in-one/bio-struct-from-draft'
 
 import { resolveDxfModule } from './dxf-module.ts'
 import { safeFileName } from './export-csv.ts'

@@ -7,11 +7,11 @@ import { fileURLToPath } from 'node:url'
 import {
   FORMAT_VERSION,
   hashAnalysisModel,
-} from '@zhuoju36/bio-struct-analysis'
-import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisModel, SolveResult } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
-import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
+} from '@building-in-one/bio-struct-analysis'
+import { caseResultOf } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, SolveResult } from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
 
 import { loadProjectDocument } from './document.ts'
 import { buildWorkspace } from './model.ts'

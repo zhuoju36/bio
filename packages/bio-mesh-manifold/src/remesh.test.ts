@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { after, describe, test } from 'node:test'
 
-import { countBoundaryEdges, isMeshKernelError } from '@zhuoju36/bio-mesh'
-import type { MeshErrorCode, MeshKernel, MeshKernelError } from '@zhuoju36/bio-mesh'
+import { countBoundaryEdges, isMeshKernelError } from '@building-in-one/bio-mesh'
+import type { MeshErrorCode, MeshKernel, MeshKernelError } from '@building-in-one/bio-mesh'
 
 import { createManifoldMeshKernel } from './index.ts'
 import {

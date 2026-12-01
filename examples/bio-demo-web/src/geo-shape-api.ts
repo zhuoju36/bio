@@ -29,7 +29,7 @@ import {
   httpStatusOf,
   isVec3,
   parseGeoShapeSpec,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   GeoShapeKernel,
   GeoShapeRayHit,
@@ -38,7 +38,7 @@ import type {
   SolidRay,
   TessellationLod,
   TessellationOptions,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 /** 一次路由判定的结果：`server.ts` 只把它写进 `json(response, status, body)`。 */
 export interface GeoShapeApiResponse {

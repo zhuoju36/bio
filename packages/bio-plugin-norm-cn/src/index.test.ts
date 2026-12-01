@@ -3,12 +3,12 @@ import { test } from 'node:test'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
+import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   runChecks,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
@@ -18,9 +18,9 @@ import type {
   FrameSectionDef,
   SolveResult,
   StructSolverService,
-} from '@zhuoju36/bio-struct-analysis'
-import { MultistoryPlugin, STOREY_DRIFT_RATIO_METRIC_ID as MULTISTORY_DRIFT_METRIC_ID } from '@zhuoju36/bio-plugin-struct-multistory'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-struct-analysis'
+import { MultistoryPlugin, STOREY_DRIFT_RATIO_METRIC_ID as MULTISTORY_DRIFT_METRIC_ID } from '@building-in-one/bio-plugin-struct-multistory'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   BENDING_STRENGTH_CHECK_ID,

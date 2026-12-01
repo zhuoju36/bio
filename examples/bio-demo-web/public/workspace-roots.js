@@ -25,7 +25,7 @@
  * `createWorkspaceRootsSection()` 只负责把状态画成 DOM。
  */
 
-import { registerCatalog, subscribeLocale, t } from '@zhuoju36/bio-i18n'
+import { registerCatalog, subscribeLocale, t } from '@building-in-one/bio-i18n'
 
 /** 根目录端点（GET 读快照 / POST add·update·remove）。 */
 export const WORKSPACE_ROOTS_ENDPOINT = '/api/workspace/roots'

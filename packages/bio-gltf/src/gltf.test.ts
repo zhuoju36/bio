@@ -21,8 +21,8 @@ import {
   hasGeoErrors,
   meshVolume,
   validateArchDocument,
-} from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import { BioGltfError, exportGltf, importGltf } from './index.ts'
 

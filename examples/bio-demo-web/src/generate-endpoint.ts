@@ -6,7 +6,7 @@
  *
  * ## 为什么生成要放在服务端
  *
- * 轴网 → 节点的公式只有一份，住在 `@zhuoju36/bio-struct-model` 的
+ * 轴网 → 节点的公式只有一份，住在 `@building-in-one/bio-struct-model` 的
  * `generate-frame.ts`。浏览器如果自己再算一遍数量与坐标，迟早与生成器分叉：
  * 对话框说"将生成 48 节点"，真生成出来却是 47——这类错误用户无法自查。
  * 所以对话框的统计/预览与最终生成**都请求这两个端点**，前端不复制公式。
@@ -46,13 +46,13 @@ import type {
   FrameGenerationOptions,
   FrameGenerationPreview,
   FrameGenerationReport,
-} from '@zhuoju36/bio-struct-model'
-import { generateFrame, previewFrameGeneration, StructModelStore } from '@zhuoju36/bio-struct-model'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-model'
+import { generateFrame, previewFrameGeneration, StructModelStore } from '@building-in-one/bio-struct-model'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import {
   StructSpecializationRegistry,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { loadProjectDocument } from './document.ts'
 

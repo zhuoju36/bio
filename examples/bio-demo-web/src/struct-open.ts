@@ -32,14 +32,14 @@
  * 而不是从错误消息里解析——消息格式一改，解析就静默失配。
  */
 
-import type { DocumentIssue, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentIssue, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import {
   StructSpecializationRegistry,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 // 编排服务面的类型住在 workbench；`import type` 运行时被擦除，
 // 与 solve.ts 同一条约定：只表达"我要的是编排服务"，不引入运行时依赖。
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { loadProjectDocument } from './document.ts'
 import { serializeDocumentIssues } from './struct-events.ts'

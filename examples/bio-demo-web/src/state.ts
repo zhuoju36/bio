@@ -42,7 +42,7 @@
  * 只做版本门 + 派生一次（显示用 IR），打开动作由调用方按用户操作触发。
  */
 
-import type { AnalysisModel, AnalysisNode, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisModel, AnalysisNode, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import type {
   DocumentOrigin,

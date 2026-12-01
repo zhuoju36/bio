@@ -13,8 +13,8 @@
  *    被工况引用的未实现荷载种类——文档能打开、能改，但求解会被派生层拒绝）。
  */
 
-import { validateValue } from '@zhuoju36/bio-core'
-import type { ValueSpec } from '@zhuoju36/bio-core'
+import { validateValue } from '@building-in-one/bio-core'
+import type { ValueSpec } from '@building-in-one/bio-core'
 
 import { CASE_TYPE_LABELS } from './case-graph.ts'
 // 工况类型 → 求解能力类型（`solution: 'p-delta'` 与共旋路径的区分只此一份）。

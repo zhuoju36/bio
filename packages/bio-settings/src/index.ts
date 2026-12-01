@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-settings` —— 设置服务。
+ * `@building-in-one/bio-settings` —— 设置服务。
  *
  * 设置页从插件声明的 `Config` schema 派生（ADR-0013），
  * 三层合并：`schema default → profile 基线 → 用户层`。

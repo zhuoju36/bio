@@ -1,7 +1,7 @@
 /**
  * **结构编辑类 AI 工具**（构件 / 荷载 / 撤销 / 重做）——服务端执行。
  *
- * ## 为什么这组工具不放进 `@zhuoju36/bio-plugin-struct-tools`
+ * ## 为什么这组工具不放进 `@building-in-one/bio-plugin-struct-tools`
  *
  * 该包只依赖编排服务面（`ctx.structAnalysis`），刻意不持有文档历史；而本组工具
  * 必须与**应用内撤销/重做共享同一份历史**，那份历史在应用宿主（本目录
@@ -44,15 +44,15 @@
  * 只读工具不受影响。它目前不是界面锁的自动镜像——报告里如实说明。
  */
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import { LOAD_DIRECTIONS, SUPPORT_PRESETS } from '@zhuoju36/bio-struct-analysis'
-import type { Load, Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
+import { LOAD_DIRECTIONS, SUPPORT_PRESETS } from '@building-in-one/bio-struct-analysis'
+import type { Load, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import {
   loadsRequest,
   loadsSnapshot,
-} from '@zhuoju36/bio-plugin-struct-workbench'
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DocumentSession } from './current-document.ts'
 import {
@@ -78,7 +78,7 @@ import {
   previewMirrorCopy,
   previewTransform,
   transformCommandLabel,
-} from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-model'
 import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
 import {

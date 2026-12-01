@@ -6,8 +6,8 @@
  * 让宿主到处判空。宿主要显示诊断时用 `composeBundles` 拿原始结果。
  */
 
-import { composeBundles } from '@zhuoju36/bio-bundle'
-import type { BioProfile } from '@zhuoju36/bio-bundle'
+import { composeBundles } from '@building-in-one/bio-bundle'
+import type { BioProfile } from '@building-in-one/bio-bundle'
 
 import { ARCH_SCHEME_BUNDLE } from './manifest.ts'
 

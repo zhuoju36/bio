@@ -13,10 +13,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSectionDef } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import { newGuid } from '@building-in-one/bio-core'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest, nodesRequest } from './struct-edit.ts'
 import type { StructEditResult, StructEditService } from './struct-edit.ts'

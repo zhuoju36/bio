@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { isSolidKernelError } from '@zhuoju36/bio-solid'
+import { isSolidKernelError } from '@building-in-one/bio-solid'
 
 import { SolidKernelClientFactory } from './solid-kernel.ts'
 import { NATIVE_BIN_ENV, NativeOcctKernelFactory } from './solid-native.ts'

@@ -55,15 +55,15 @@ ctx.on('element.changed', (payload) => {
 ```
 
 跨专业模型之间的"谁变了"就是靠平台事件传递的。
-事件载荷类型来自 `@zhuoju36/bio-core` 的 `PlatformEvents`，在 Cordis 里获得完整类型检查。
+事件载荷类型来自 `@building-in-one/bio-core` 的 `PlatformEvents`，在 Cordis 里获得完整类型检查。
 
 ## 插件怎么写
 
-插件**只依赖 `@zhuoju36/bio-sdk`**：
+插件**只依赖 `@building-in-one/bio-sdk`**：
 
 ```ts
-import { Service } from '@zhuoju36/bio-sdk'
-import type { ChangePayload, PluginContext } from '@zhuoju36/bio-sdk'
+import { Service } from '@building-in-one/bio-sdk'
+import type { ChangePayload, PluginContext } from '@building-in-one/bio-sdk'
 ```
 
 不要直接依赖 `cordis`——那样插件会被 Cordis 的 API 变动击穿，
@@ -72,7 +72,7 @@ import type { ChangePayload, PluginContext } from '@zhuoju36/bio-sdk'
 ### 扩展自己的服务槽位类型
 
 ```ts
-declare module '@zhuoju36/bio-sdk' {
+declare module '@building-in-one/bio-sdk' {
   interface PluginContext {
     hello?: HelloService
   }
@@ -82,7 +82,7 @@ declare module '@zhuoju36/bio-sdk' {
 **插件外面**访问该槽位时，用 `pluginContext()` 收窄：
 
 ```ts
-import { pluginContext } from '@zhuoju36/bio-sdk'
+import { pluginContext } from '@building-in-one/bio-sdk'
 const hello = pluginContext(host.ctx).hello
 ```
 
@@ -92,7 +92,7 @@ const hello = pluginContext(host.ctx).hello
 const outcomes = await host.load([
   {
     id: 'hello',
-    entry: '@zhuoju36/bio-example-hello-plugin',
+    entry: '@building-in-one/bio-example-hello-plugin',
     trustLevel: 'official',
     capabilities: ['demo.greet'],
     sdkRange: '^0.1.0',

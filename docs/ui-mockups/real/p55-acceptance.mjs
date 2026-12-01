@@ -14,7 +14,7 @@
  *
  * ## 数值对拍
  *
- * 同一进程里直接 import `section-outline.js` 与 `@zhuoju36/bio-struct-analysis`
+ * 同一进程里直接 import `section-outline.js` 与 `@building-in-one/bio-struct-analysis`
  * 注册表：每个形状用 `defaultValue` 算轮廓，shoelace 外轮廓减空腔，与
  * `registry.compute(params).A` 比相对误差（要求 < 0.5%），把实测值写进日志
  * 与 `p55-acceptance.md`。这样"截图上画得对"与"面积算得对"是同一份证据。

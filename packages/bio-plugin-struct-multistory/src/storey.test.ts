@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { DocumentMember, Group, Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, Group, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import {
   PROPOSED_STOREY_ID,

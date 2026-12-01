@@ -23,7 +23,7 @@ import type {
   MaterialDef,
   Point3,
   SurfaceSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult } from './derive.ts'

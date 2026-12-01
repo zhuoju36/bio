@@ -99,8 +99,8 @@
  * 取惯性矩（`beta = principalAngle = 0` 时不写这组键，旧 IR 逐位不变）。
  */
 
-import { createDisposable } from '@zhuoju36/bio-core'
-import type { Disposable } from '@zhuoju36/bio-core'
+import { createDisposable } from '@building-in-one/bio-core'
+import type { Disposable } from '@building-in-one/bio-core'
 
 import type { CompositePart, CompositePartRole, MaterialDef, SectionShape } from './document.ts'
 

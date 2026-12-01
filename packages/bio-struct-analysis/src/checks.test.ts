@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { encodeIfcGuid } from '@zhuoju36/bio-core'
+import { encodeIfcGuid } from '@building-in-one/bio-core'
 
 import { CheckRegistry, runChecks, summarizeChecks } from './checks.ts'
 import type { CheckContext, CheckResult, CheckSpec } from './checks.ts'
@@ -19,7 +19,7 @@ import type { SolveResult } from './solver.ts'
  *  - `CheckRegistry` 与 `MetricRegistry` 同构（重名抛错、可注销、list 按注册顺序）。
  *
  * 这里不验证任何真实条文（核心不含条文，见 ADR-0018 §三）；
- * 真实判据的样板见 `@zhuoju36/bio-plugin-norm-cn`。
+ * 真实判据的样板见 `@building-in-one/bio-plugin-norm-cn`。
  */
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */

@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-plugin-cad3d` —— 三维 CAD 插件的**服务端半边**。
+ * `@building-in-one/bio-plugin-cad3d` —— 三维 CAD 插件的**服务端半边**。
  *
  * 按 ADR-0012，profile 决定装哪些插件；按 ADR-0054，**三维内核（OCCT wasm）
  * 跑在服务端，浏览器只收网格/边线**。本插件负责的是浏览器的三维视口与命令，

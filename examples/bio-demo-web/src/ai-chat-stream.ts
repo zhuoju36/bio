@@ -5,7 +5,7 @@ import type {
   ChatReply,
   ChatRequest,
   ToolSchema,
-} from '@zhuoju36/bio-plugin-ai'
+} from '@building-in-one/bio-plugin-ai'
 
 import { isValidSessionId } from './ai-sessions.ts'
 

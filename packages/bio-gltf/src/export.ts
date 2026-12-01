@@ -15,8 +15,8 @@
  *  - 生成曲面、trimmed/offset 等未覆盖类型逐条写 warning，绝不伪造几何。
  */
 
-import { decodeMeshDef, sampleCurve, validateArchDocument } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef, LayerDef, Vec3 } from '@zhuoju36/bio-geo'
+import { decodeMeshDef, sampleCurve, validateArchDocument } from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoObjectDef, LayerDef, Vec3 } from '@building-in-one/bio-geo'
 
 import { hexToLinearRgba } from './color.ts'
 import { BioGltfError } from './types.ts'

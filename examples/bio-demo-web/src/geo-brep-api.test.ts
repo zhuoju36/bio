@@ -42,7 +42,7 @@ import type {
   SolidBBox,
   SolidKernelError,
   TessellationOptions,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import {
   createGeoBrepService,

@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { memberAnchorPoints as contractAnchorPoints } from '@zhuoju36/bio-struct-analysis'
+import { memberAnchorPoints as contractAnchorPoints } from '@building-in-one/bio-struct-analysis'
 
 import { endpointAnchorsAt, endpointPointOf } from '../load-target.js'
 import { deriveNodes, memberAnchorPoints, memberPoints } from '../nodes.js'

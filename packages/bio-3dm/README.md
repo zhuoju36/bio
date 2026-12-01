@@ -1,10 +1,10 @@
-# @zhuoju36/bio-3dm
+# @building-in-one/bio-3dm
 
 3dm（Rhino / OpenNURBS）交换格式：**导入为 `ArchDocument` v2、导出为 3dm 字节**。
 只做格式转换，不碰 UI / HTTP；上层（cad3d、服务层）拿同一对同步函数。
 
 ```ts
-import { import3dm, export3dm } from '@zhuoju36/bio-3dm'
+import { import3dm, export3dm } from '@building-in-one/bio-3dm'
 
 const { document, warnings } = import3dm(bytes)   // Uint8Array → ArchDocument v2
 const { bytes: out, warnings: exportWarnings } = export3dm(document)

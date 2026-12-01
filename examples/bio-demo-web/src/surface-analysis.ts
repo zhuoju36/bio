@@ -10,7 +10,7 @@
  *
  * ## 口径唯一
  *
- * 所有公式来自 `@zhuoju36/bio-mesh`（曲率/拔模/统计）与 `sectionMeshByPlane`
+ * 所有公式来自 `@building-in-one/bio-mesh`（曲率/拔模/统计）与 `sectionMeshByPlane`
  * （断面）；本模块只做请求校验 + JSON 序列化，不写第二套数值公式。因此曲面
  * 分析的数字与网格分析（`/api/mesh/analyze`）在**同一份网格**上必然一致。
  *
@@ -33,15 +33,15 @@ import {
   httpStatusOf as meshHttpStatusOf,
   messageOf,
   sectionMeshByPlane,
-} from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
 import type {
   MeshAnalysisInput,
   MeshCurvatureKind,
   MeshKernelError,
   MeshSectionPlane,
   Vec3,
-} from '@zhuoju36/bio-mesh'
-import { DEFAULT_DRAFT_TOLERANCE_DEG, MESH_CURVATURE_KINDS } from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
+import { DEFAULT_DRAFT_TOLERANCE_DEG, MESH_CURVATURE_KINDS } from '@building-in-one/bio-mesh'
 
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
 

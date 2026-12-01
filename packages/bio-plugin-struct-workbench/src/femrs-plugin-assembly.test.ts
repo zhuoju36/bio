@@ -3,18 +3,18 @@ import { test } from 'node:test'
 
 import { Context } from 'cordis'
 
-import { StructSolverRegistryImpl } from '@zhuoju36/bio-struct-analysis'
+import { StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisModel,
   AnalysisType,
   StructSolverService,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import {
   FEMRS_SUPPORTED_ANALYSIS_TYPES,
   FEMRS_SUPPORTED_TYPES,
   FemrsSolverPlugin,
-} from '@zhuoju36/bio-struct-solver-femrs'
+} from '@building-in-one/bio-struct-solver-femrs'
 
 /**
  * 求解器**插件装配**测试（不是适配层测试，也不是真机求解测试）。

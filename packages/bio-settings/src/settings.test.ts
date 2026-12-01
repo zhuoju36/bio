@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { defineConfig } from '@zhuoju36/bio-core'
+import { defineConfig } from '@building-in-one/bio-core'
 
 import { createMemoryStore, createSettingsService } from './service.ts'
 import type { SettingsSourceEntry } from './types.ts'

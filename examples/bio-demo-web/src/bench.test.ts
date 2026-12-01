@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
   BENCH_PRESETS,

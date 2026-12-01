@@ -1,7 +1,7 @@
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 
-import { defineConfig } from '@zhuoju36/bio-core'
+import { defineConfig } from '@building-in-one/bio-core'
 
 /**
  * 测试夹具：声明了 Config schema 的插件。

@@ -9,9 +9,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { encodeIfcGuid } from '@zhuoju36/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { encodeIfcGuid } from '@building-in-one/bio-sdk'
 
 import {
   contentDisposition,

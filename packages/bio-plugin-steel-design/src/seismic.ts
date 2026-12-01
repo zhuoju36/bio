@@ -20,7 +20,7 @@
  * kind 改掉或关闭首选项「考虑抗震调整」。这是首版可解释的取舍，不是静默猜测。
  */
 
-import type { DocumentLoadCombination, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentLoadCombination, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 /** 识别结果。 */
 export interface SeismicDetection {

@@ -62,7 +62,7 @@ import {
   writeObj,
   writePly,
   writeStlAscii,
-} from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
 import type {
   FillHolesOptions,
   MeshBooleanOp,
@@ -97,7 +97,7 @@ import type {
   SmoothOptions,
   UnweldOptions,
   WeldOptions,
-} from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
 
 /** 实现标识（写进溯源；版本与 package.json 的精确锁定一致）。 */
 const KERNEL_VERSION = 'manifold-3d@3.5.5 + meshoptimizer@1.3.0'

@@ -41,8 +41,8 @@
  *    锁定态根本不会产生撤销请求。
  */
 
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 import type { HistoryScope } from './struct-history.ts'

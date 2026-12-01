@@ -39,13 +39,13 @@ import {
   errorFromUnknown,
   httpStatusOf,
   parseGeoSurfaceSpec,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   GeoSurfaceKernel,
   GeoSurfaceSpec,
   TessellationLod,
   TessellationOptions,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'

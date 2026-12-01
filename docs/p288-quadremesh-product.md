@@ -40,7 +40,7 @@
 
 ## 2. 实现范围
 
-### 2.1 后端（`@zhuoju36/bio-mesh`）
+### 2.1 后端（`@building-in-one/bio-mesh`）
 
 | 文件 | 内容 |
 |---|---|
@@ -86,7 +86,7 @@
 - 未找到/装载失败 → `503 mesh-unavailable`，message 带构建方法；
 - 只在**校验通过后**才装载 wasm；失败不缓存，补构建后无需重启。
 
-### 2.3 文档层（`@zhuoju36/bio-geo` / `@zhuoju36/bio-geo-model`）
+### 2.3 文档层（`@building-in-one/bio-geo` / `@building-in-one/bio-geo-model`）
 
 `GeoMeshDef.quad?: GeoMeshQuadDef`（P288）：
 
@@ -206,7 +206,7 @@ p288 断言覆盖：API 真实 wasm（立方体 + 墙板）、quad 布局自洽�
 - AutoRemesher 1.2.0（pinned commit `4a49f82`，MIT）wasm；自建 binding（MIT）
   与 `tbb_shim`/`patches` 来自 P260 目录（liriliri/wasm-builds，MIT）。
 - wasm 产物（745 KB）**不提交**；本机 sha256 见 §3，仅用于复现/比对。
-- 新增运行期依赖：无（`@zhuoju36/bio-mesh` 仍零依赖；wasm 由部署侧注入）。
+- 新增运行期依赖：无（`@building-in-one/bio-mesh` 仍零依赖；wasm 由部署侧注入）。
 
 ## 7. 本期提交
 

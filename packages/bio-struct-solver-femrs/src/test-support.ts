@@ -18,8 +18,8 @@
  * 迁移只改"工况怎么构造"，不改"钉住什么"；保留一份纯投影能让断言行逐字不变，
  * 从而让 `git diff` 里"数值期望没有被改动"是可机械核对的。
  */
-import type { CaseOutcome, CaseResult, SolveResult } from '@zhuoju36/bio-struct-analysis'
-import { firstOutcomeOfKind, staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import type { CaseOutcome, CaseResult, SolveResult } from '@building-in-one/bio-struct-analysis'
+import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-analysis'
 
 /** 旧式结果视图（测试断言按它读）。 */
 export interface LegacySolveResult {

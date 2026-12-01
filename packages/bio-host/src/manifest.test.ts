@@ -247,8 +247,8 @@ test('两锚点解析：全部失败时列出试过的每个锚点', () => {
 })
 
 test('两锚点解析：包名解析也按锚点顺序尝试', () => {
-  // @zhuoju36/bio-core 装在仓库根，从宿主包目录应能沿两锚点解析到
-  const resolved = resolvePluginEntry('@zhuoju36/bio-core', [PLUGIN_ROOT])
+  // @building-in-one/bio-core 装在仓库根，从宿主包目录应能沿两锚点解析到
+  const resolved = resolvePluginEntry('@building-in-one/bio-core', [PLUGIN_ROOT])
   assert.match(resolved, /^file:/)
 })
 

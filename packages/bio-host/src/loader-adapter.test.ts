@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { BioProfile, ProfileLayer } from '@zhuoju36/bio-core'
-import { defineConfig } from '@zhuoju36/bio-core'
+import type { BioProfile, ProfileLayer } from '@building-in-one/bio-core'
+import { defineConfig } from '@building-in-one/bio-core'
 import type FixturePlugin from './fixtures/plugin.ts'
 import type FixturePluginB from './fixtures/plugin-b.ts'
 import { createHost } from './host.ts'

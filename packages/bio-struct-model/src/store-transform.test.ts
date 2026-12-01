@@ -17,8 +17,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-core'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
   DocumentRigidLink,
@@ -26,7 +26,7 @@ import type {
   Group,
   ProjectDocument,
   SurfaceCorners,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
 import {

@@ -493,7 +493,7 @@ test('截面对话框：参数行完全由 spec.params 生成——矩形 2 行�
 })
 
 test('截面对话框：新建时按 defaultValue 预填，切形状后仍预填（真注册表）', async () => {
-  const { createBuiltinSectionShapeRegistry } = await import('@zhuoju36/bio-struct-analysis')
+  const { createBuiltinSectionShapeRegistry } = await import('@building-in-one/bio-struct-analysis')
   const doc = createStubDocument()
   const store = createDefinitionsStore()
   // 清空已有截面：走「空库新建」路径，blankSectionDraft 的预填才会显示出来。
@@ -533,7 +533,7 @@ test('截面对话框：新建时按 defaultValue 预填，切形状后仍预填
 })
 
 test('截面对话框：参数不全时显示「参数不全，暂不预览」占位，不崩也不画错形状', async () => {
-  const { createBuiltinSectionShapeRegistry } = await import('@zhuoju36/bio-struct-analysis')
+  const { createBuiltinSectionShapeRegistry } = await import('@building-in-one/bio-struct-analysis')
   const doc = createStubDocument()
   const store = createDefinitionsStore()
   store.state.frameSections = []

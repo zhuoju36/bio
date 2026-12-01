@@ -5,8 +5,8 @@
  * 判断是"输入不对"还是"内核不对"。
  */
 
-import { buildMeshData } from '@zhuoju36/bio-mesh'
-import type { MeshData } from '@zhuoju36/bio-mesh'
+import { buildMeshData } from '@building-in-one/bio-mesh'
+import type { MeshData } from '@building-in-one/bio-mesh'
 
 /** 单位立方体 `[0,1]³`（8 顶点 / 12 三角形，外向）。 */
 export function unitCube(offset: readonly [number, number, number] = [0, 0, 0]): MeshData {

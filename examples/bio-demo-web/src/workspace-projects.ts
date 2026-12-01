@@ -49,8 +49,8 @@ import type {
   FrameSectionDef,
   MaterialDef,
   ProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 /** 项目文件固定名（在目录里就是"这是一个工作区"的标记）。 */
 export const PROJECT_FILE_NAME = 'project.json'

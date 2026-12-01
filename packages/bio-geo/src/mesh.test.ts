@@ -27,8 +27,8 @@ import {
   serializeArchDocument,
   validateArchDocument,
   visibleDocumentBounds,
-} from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoMeshDef } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoMeshDef } from '@building-in-one/bio-geo'
 
 /** 单位立方体：8 顶点、12 三角，朝向一致且全部朝外（体积 = 1）。 */
 function cubeMesh(): { positions: Float32Array; indices: Uint32Array } {

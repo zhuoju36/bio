@@ -86,7 +86,7 @@ import {
   releaseMechanismIssues,
   supportAxesResiduals,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
   DocumentLink,
@@ -110,7 +110,7 @@ import type {
   SurfaceBehavior,
   SurfaceCorners,
   TaperStation,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import {
   SURFACE_MODELING_PLANARITY_TOLERANCE,
   collectMemberReferences,
@@ -121,7 +121,7 @@ import {
   previewMirrorCopy,
   previewTransform,
   surfacePlanarityExceedsModelingTolerance,
-} from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-model'
 import type {
   ArrayCommand,
   ArrayCounts,
@@ -144,7 +144,7 @@ import type {
   TransformCounts,
   TransformPreview,
   TransformResult,
-} from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-model'
 
 import type { DerivedWarning } from './derived-warnings.ts'
 import { defaultDerivationCache } from './derived-warnings.ts'
@@ -1263,7 +1263,7 @@ function parseReleasesField(
  *
  *  1. 必须是 3 / 4 个 `[x, y, z]` 有限数；
  *  2. 病态几何：重复点、零面积 / 共线、自交（蝴蝶结）——判据与阈值来自
- *     `@zhuoju36/bio-struct-model` 透出的 `surface-quality.ts`（单一实现）；
+ *     `@building-in-one/bio-struct-model` 透出的 `surface-quality.ts`（单一实现）；
  *  3. 四角面平面度 `|e1·e3| ≤ 5e-10`（**建模**阈值，方向余弦 + 距离换算）。
  *
  * 5e-10 比派生 / 内核的 1e-9 更严，保证"建模接受的四边形一定通过派生与内核"。
@@ -1309,7 +1309,7 @@ function parseSurfaceCorners(
   if (corners.length !== raw.length) return undefined
 
   // 病态几何（重复点 / 零面积 / 自交）与平面度都来自
-  // `@zhuoju36/bio-struct-model` 透出的 `surface-quality.ts` 单一实现。
+  // `@building-in-one/bio-struct-model` 透出的 `surface-quality.ts` 单一实现。
   // 本入口只拦 `error` 级病态与**建模**平面度 5e-10：
   //  - 建模接受的四边形一定通过派生（1e-9）与内核（1e-9）；
   //  - 提示级（极端内角 / 边长比）不在这里拒绝，写入后由文档校验给出 warning；

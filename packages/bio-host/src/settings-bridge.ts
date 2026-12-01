@@ -1,6 +1,6 @@
-import type { BioConfigSchema } from '@zhuoju36/bio-core'
-import { createSettingsService } from '@zhuoju36/bio-settings'
-import type { Json, SettingsService, SettingsStore } from '@zhuoju36/bio-settings'
+import type { BioConfigSchema } from '@building-in-one/bio-core'
+import { createSettingsService } from '@building-in-one/bio-settings'
+import type { Json, SettingsService, SettingsStore } from '@building-in-one/bio-settings'
 
 import type { ProfileRuntime } from './loader-adapter.ts'
 
@@ -15,7 +15,7 @@ import type { ProfileRuntime } from './loader-adapter.ts'
  * 写入 → loader.entry.update()    → 插件原地重挂，不重启
  * ```
  *
- * 来源与生效方式都在这里绑定，`@zhuoju36/bio-settings` 本身不依赖 cordis。
+ * 来源与生效方式都在这里绑定，`@building-in-one/bio-settings` 本身不依赖 cordis。
  */
 export function createSettingsFromRuntime(
   runtime: ProfileRuntime,

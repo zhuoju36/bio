@@ -14,8 +14,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createDraftService, createMemoryBackend } from '@zhuoju36/bio-draft'
-import type { DraftEntity, DraftLoop } from '@zhuoju36/bio-draft'
+import { createDraftService, createMemoryBackend } from '@building-in-one/bio-draft'
+import type { DraftEntity, DraftLoop } from '@building-in-one/bio-draft'
 
 import { DxfRulesError, planDxfImport } from './plan-dxf.ts'
 import type { DxfImportRules } from './plan-dxf.ts'

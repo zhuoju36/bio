@@ -23,7 +23,7 @@
 
 import assert from 'node:assert/strict'
 
-import { setLocale } from '@zhuoju36/bio-i18n'
+import { setLocale } from '@building-in-one/bio-i18n'
 import { test } from 'node:test'
 
 import type { StructSnapshot } from './struct-snapshot.ts'

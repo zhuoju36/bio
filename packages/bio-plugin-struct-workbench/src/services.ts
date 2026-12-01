@@ -15,14 +15,14 @@ import type {
   SolveResult,
   StructSolverRegistry,
   StructSpecializationRegistry,
-} from '@zhuoju36/bio-struct-analysis'
-import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import type { StructModelStore } from '@building-in-one/bio-struct-model'
 import type {
   FrameGenerationOptions,
   FrameGenerationReport,
-} from '@zhuoju36/bio-struct-model'
-import { createDisposable } from '@zhuoju36/bio-sdk'
-import type { Disposable } from '@zhuoju36/bio-sdk'
+} from '@building-in-one/bio-struct-model'
+import { createDisposable } from '@building-in-one/bio-sdk'
+import type { Disposable } from '@building-in-one/bio-sdk'
 
 /**
  * 生成器的选项与报告类型**转出**服务面。
@@ -35,7 +35,7 @@ export type {
   FrameGenerationOptions,
   FrameGenerationPreview,
   FrameGenerationReport,
-} from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-model'
 
 /**
  * `ctx.structSolvers` 的服务面。

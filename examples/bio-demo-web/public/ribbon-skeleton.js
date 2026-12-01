@@ -30,11 +30,11 @@
  *
  * 这个文件是**浏览器原生 ES 模块**（和 `app.js` 一样不经 TS 编译），所以只
  * 依赖 facade 传进来的 `api`，不 import `bio-ui`。词条从 importmap 里的
- * `@zhuoju36/bio-i18n` 取：分组标题必须在切换语言后能重新求值，字符串在
+ * `@building-in-one/bio-i18n` 取：分组标题必须在切换语言后能重新求值，字符串在
  * 模块加载时写死会把语言冻结在启动那一刻。
  */
 
-import { registerCatalog, t } from '@zhuoju36/bio-i18n'
+import { registerCatalog, t } from '@building-in-one/bio-i18n'
 
 /**
  * 骨架占位自己的词条（命名空间 `demo-skeleton`）。

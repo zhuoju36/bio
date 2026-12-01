@@ -22,14 +22,14 @@ import type {
   CaseStatus,
   DocumentIssue,
   ModalOutcome,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
   StructDocumentChangedPayload,
   StructResultChangedPayload,
-} from '@zhuoju36/bio-plugin-struct-workbench'
-import { readEndForceTable, summarizeMemberForces } from '@zhuoju36/bio-plugin-struct-workbench/client/tables.js'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-plugin-struct-workbench'
+import { readEndForceTable, summarizeMemberForces } from '@building-in-one/bio-plugin-struct-workbench/client/tables.js'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import type { StructEventSource } from './struct-events.ts'
 import { createDerivationCache } from './derived-warnings.ts'

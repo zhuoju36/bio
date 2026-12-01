@@ -1,7 +1,7 @@
 /**
  * AutoRemesher wasm 的**部署侧装载器**（P288 / M4c）。
  *
- * 为什么不在 `@zhuoju36/bio-mesh` 里直接 `require`/`fs`：网格包要保持零运行时
+ * 为什么不在 `@building-in-one/bio-mesh` 里直接 `require`/`fs`：网格包要保持零运行时
  * 依赖、浏览器可用；wasm 产物也**不入库**。所以装载与路径发现放在 demo 服务端，
  * 由 `server.ts` 注入 `/api/mesh/quadremesh`。
  *
@@ -33,11 +33,11 @@ import { dirname, join, resolve } from 'node:path'
 import {
   AUTOREMESHER_WASM_BACKEND,
   createAutoRemesherQuadBackend,
-} from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
 import type {
   AutoRemesherQuadRemeshBackend,
   AutoRemesherWasmModule,
-} from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
 
 /** 一个 wasm 产物目录（两个文件都在才算完整）。 */
 export interface QuadRemeshWasmArtifact {

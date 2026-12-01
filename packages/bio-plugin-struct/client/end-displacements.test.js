@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { frameAxes as serverFrameAxes } from '@zhuoju36/bio-struct-analysis'
+import { frameAxes as serverFrameAxes } from '@building-in-one/bio-struct-analysis'
 
 import {
   buildEndDisplacementIndex,

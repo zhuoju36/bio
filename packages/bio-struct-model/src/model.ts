@@ -21,7 +21,7 @@
  * 构件 `member`（梁 beam / 柱 column / 板 slab / 墙 wall）、节点 `joint`、结点 `node`。
  */
 
-import type { Guid } from '@zhuoju36/bio-core'
+import type { Guid } from '@building-in-one/bio-core'
 import type {
   AnalysisConfig,
   DocumentLink,
@@ -39,9 +39,9 @@ import type {
   Support,
   SurfaceSectionDef,
   TimeFunction,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
-export type { MemberKind } from '@zhuoju36/bio-struct-analysis'
+export type { MemberKind } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 一个结构构件。

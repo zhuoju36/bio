@@ -31,7 +31,7 @@ import {
   isNotImplementedCaseType,
   planRun,
   staticResultOf,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseOutcome,
@@ -43,7 +43,7 @@ import type {
   SolveOptions,
   SolveResult,
   StructSolverService,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 /** 编排一次运行的选项。 */
 export interface RunAnalysisOptions extends SolveOptions {

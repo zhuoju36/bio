@@ -1,6 +1,6 @@
-# @zhuoju36/bio-mesh-manifold
+# @building-in-one/bio-mesh-manifold
 
-`@zhuoju36/bio-mesh` 的 **manifold-3d wasm** 适配（M5a / P173）。
+`@building-in-one/bio-mesh` 的 **manifold-3d wasm** 适配（M5a / P173）。
 
 ## 依赖与许可
 
@@ -35,7 +35,7 @@ meshoptimizer 的网格简化结果都和版本强相关，锁死便于复现验
 - `join`：多网格拼接（不是布尔），按容差焊接；共享面会暴露成非流形边。
 - `extractEdges`：只读提取边界/特征边线，不产生新网格。
 - `repair`：焊接 / 去退化 / 统一朝向，统计边界边与非流形边；v1 **不补洞**。
-- `remesh`：先 `repair` 再调用 `@zhuoju36/bio-mesh` 的 `remeshMesh`（各向同性
+- `remesh`：先 `repair` 再调用 `@building-in-one/bio-mesh` 的 `remeshMesh`（各向同性
   三角重网格：目标边长 / 迭代 / 边界保留 / 投影 / 三角数上限）；结果产生新 id，
   输入保留；参数、非流形与安全上限分别报 `mesh-invalid-parameter` /
   `mesh-not-manifold` / `mesh-operation-failed`。

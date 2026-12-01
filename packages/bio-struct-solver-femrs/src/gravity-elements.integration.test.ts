@@ -4,9 +4,9 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import type { AnalysisModel, CaseResult } from '@zhuoju36/bio-struct-analysis'
-import { deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
-import type { StructModel } from '@zhuoju36/bio-struct-model'
+import type { AnalysisModel, CaseResult } from '@building-in-one/bio-struct-analysis'
+import { deriveAnalysisModel } from '@building-in-one/bio-struct-model'
+import type { StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid, runTool, validateValue } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@zhuoju36/bio-sdk'
+import { newGuid, runTool, validateValue } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
@@ -11,7 +11,7 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   ArcLengthOutcome,
@@ -33,11 +33,11 @@ import type {
   SpectrumOutcome,
   StructSolverService,
   TimeHistoryOutcome,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import {
   PlasticHingeCapacityRegistryImpl,
   StructWorkbench,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 import type {
   AnalysisRun,
   PlasticHingeCapacityProposal,
@@ -45,7 +45,7 @@ import type {
   StagedAnalysisRun,
   StagedStageResult,
   StructAnalysisService,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 
 import { structTools } from './tools.ts'
 

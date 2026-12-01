@@ -53,8 +53,8 @@
  * 同输入两次调用 `JSON.stringify` 逐位相同（单测钉住）。
  */
 
-import type { DocumentMember, Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { memberAnchorPoints, nodeKey } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentMember, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { memberAnchorPoints, nodeKey } from '@building-in-one/bio-struct-analysis'
 
 /* ───────────────────────────── 选项 ───────────────────────────── */
 

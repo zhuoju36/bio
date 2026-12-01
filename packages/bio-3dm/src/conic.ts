@@ -15,7 +15,7 @@
 
 import type { NurbsCurve } from 'rhino3dm'
 
-import type { Vec3 } from '@zhuoju36/bio-geo'
+import type { Vec3 } from '@building-in-one/bio-geo'
 import {
   addVec,
   crossVec,

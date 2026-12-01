@@ -250,4 +250,4 @@ relink 机制。
    第三方版本，所以这一步只能靠人（脚本的局限已写在脚本头注释里）；
 6. 改动 `bio-sdf/vendor/libfive` 的 wasm、补丁或构建 flags 时，同步更新
    `wasm-manifest.json`、`SOURCE_OFFER.md` 与 `WRAPPER_VERSION`（缓存键），并
-   跑 `pnpm --filter @zhuoju36/bio-sdf run check:wasm`。
+   跑 `pnpm --filter @building-in-one/bio-sdf run check:wasm`。

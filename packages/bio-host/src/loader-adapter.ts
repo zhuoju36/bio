@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url'
 
-import type { BioConfigSchema, BioProfile, PluginManifest } from '@zhuoju36/bio-core'
-import { composeProfile } from '@zhuoju36/bio-core'
+import type { BioConfigSchema, BioProfile, PluginManifest } from '@building-in-one/bio-core'
+import { composeProfile } from '@building-in-one/bio-core'
 import Loader from '@cordisjs/plugin-loader'
 
 import type { Host } from './host.ts'

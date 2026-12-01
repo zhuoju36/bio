@@ -28,7 +28,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { SolveBackendError, nextSolveJobId } from './solve-backend.ts'
 import type { SolveBackendHooks, SolveBackendJob } from './solve-backend.ts'

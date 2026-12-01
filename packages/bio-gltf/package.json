@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-gltf",
+  "name": "@building-in-one/bio-gltf",
   "version": "0.1.0",
   "private": true,
   "description": "glTF 2.0 / GLB 交换格式：导入为 ArchDocument v2、导出为 GLB 字节（纯手写 JSON + 二进制）",
@@ -33,6 +33,6 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-geo": "workspace:*"
+    "@building-in-one/bio-geo": "workspace:*"
   }
 }

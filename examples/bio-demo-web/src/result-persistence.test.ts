@@ -20,9 +20,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisModel, CaseOutcome, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, CaseOutcome, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { createResultPersistence } from './result-persistence.ts'
 import { loadRun, saveRunFragment } from './result-store.ts'

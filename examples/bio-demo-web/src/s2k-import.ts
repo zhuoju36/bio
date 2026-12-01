@@ -46,7 +46,7 @@
  * 告诉用户"将替换当前模型"。
  */
 
-import { newGuid } from '@zhuoju36/bio-core'
+import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
@@ -55,7 +55,7 @@ import {
   frameAxes,
   nodeKey,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
   DocumentMember,
@@ -77,7 +77,7 @@ import type {
   SurfaceSectionDef,
   SurfaceLoad,
   Vector3,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 /* ─────────────────────────── 常量与错误 ─────────────────────────── */
 

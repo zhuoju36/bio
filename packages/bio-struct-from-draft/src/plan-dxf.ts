@@ -1,4 +1,4 @@
-import type { DraftDocument, DraftEntity } from '@zhuoju36/bio-draft'
+import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 
 import { entityLineSegments3d, entityPolygonVertices } from './segments.ts'
 import { triangulatePolygon, validatePlanarPolygon } from './triangulate.ts'

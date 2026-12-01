@@ -12,7 +12,7 @@
  * 失败口径：坏文件只影响它自己（进 `errors`，其他包照常可用）；目录读不到
  * 返回空规则 + 一条可读错误，**不让 AI 面板整体不可用**。
  *
- * 解析/选择逻辑在 `@zhuoju36/bio-plugin-ai/client/rules.js`，浏览器与服务端
+ * 解析/选择逻辑在 `@building-in-one/bio-plugin-ai/client/rules.js`，浏览器与服务端
  * 共用同一份，避免“服务端选中 A、客户端又按另一套规则筛一遍”。
  */
 
@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { parseRulePack, selectRulePacks } from '@zhuoju36/bio-plugin-ai/client/rules.js'
+import { parseRulePack, selectRulePacks } from '@building-in-one/bio-plugin-ai/client/rules.js'
 
 /** 一条规则包（服务端内部形状；下发时保留 body 供客户端拼 system）。 */
 export interface AiRulePack {

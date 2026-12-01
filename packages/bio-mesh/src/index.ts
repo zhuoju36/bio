@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-mesh` —— 网格内核契约与纯函数（M5a / P173）。
+ * `@building-in-one/bio-mesh` —— 网格内核契约与纯函数（M5a / P173）。
  *
  * 与 `bio-solid` 同一定位：**零运行时依赖**，只有类型、纯函数与 SPI；具体内核
  * （manifold-3d wasm / 原生布尔库）通过 {@link MeshKernel} 注入，换后端不改上层。

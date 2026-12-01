@@ -35,7 +35,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 **联邦合作路线**：
 
-同一平台上，跨越不同专业、不同设计习惯，核心是**契约**，不是某个具体实现——插件只依赖 `@zhuoju36/bio-core`。
+同一平台上，跨越不同专业、不同设计习惯，核心是**契约**，不是某个具体实现——插件只依赖 `@building-in-one/bio-core`。
 
 新增一个专业插件，它**立刻**参与跨专业协调，不需要任何中心化集成。
 
@@ -165,11 +165,11 @@ bio/
 │   ├── ids/                     ← 各专业的 IDS 声明
 │   └── pset/                    ← 平台扩展属性集的 JSON Schema
 ├── packages/
-│   ├── bio-core/                  ← @zhuoju36/bio-core：纯契约，零运行时依赖
-│   ├── bio-host/                  ← @zhuoju36/bio-host：Cordis 适配层 + 清单装载
-│   ├── bio-sdk/                   ← @zhuoju36/bio-sdk：插件唯一需要依赖的包
-│   ├── bio-ui/                    ← @zhuoju36/bio-ui：UI 外壳（左栏/槽位/设置）
-│   ├── bio-draft/                 ← @zhuoju36/bio-draft：图纸契约（L2 基础专业）
+│   ├── bio-core/                  ← @building-in-one/bio-core：纯契约，零运行时依赖
+│   ├── bio-host/                  ← @building-in-one/bio-host：Cordis 适配层 + 清单装载
+│   ├── bio-sdk/                   ← @building-in-one/bio-sdk：插件唯一需要依赖的包
+│   ├── bio-ui/                    ← @building-in-one/bio-ui：UI 外壳（左栏/槽位/设置）
+│   ├── bio-draft/                 ← @building-in-one/bio-draft：图纸契约（L2 基础专业）
 │   ├── bio-plugin-cad/            ← CAD 基础专业：图纸编辑 + 工具表
 │   ├── bio-plugin-ai/             ← AI 助手：把工具表交给模型（消费方，不是层）
 │   ├── bio-struct-analysis/       ← IR 契约 + 单元类型注册表 + 求解器契约

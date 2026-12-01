@@ -21,8 +21,8 @@
  * 主轴投影不在首版范围。
  */
 
-import { createBuiltinSectionShapeRegistry } from '@zhuoju36/bio-struct-analysis'
-import type { FrameSectionDef } from '@zhuoju36/bio-struct-analysis'
+import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
+import type { FrameSectionDef } from '@building-in-one/bio-struct-analysis'
 
 import type { DesignSectionShape, SteelSectionSpec } from './types.ts'
 

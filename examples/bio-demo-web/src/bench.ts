@@ -54,8 +54,8 @@
  * 浏览器一次 `fetch` + `Float32Array` 视图即可直接上传 GPU。格式见该函数注释，
  * 客户端解析在 `public/bench.js`，两边共用同一份布局说明。
  */
-import { newGuid } from '@zhuoju36/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, NODE_SNAP_TOLERANCE, nodeKey } from '@zhuoju36/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-core'
+import { CONVENTIONS, FORMAT_VERSION, NODE_SNAP_TOLERANCE, nodeKey } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentMember,
@@ -66,7 +66,7 @@ import type {
   ProjectDocument,
   FrameSectionDef,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 /** 生成器参数。 */
 export interface BenchModelOptions {

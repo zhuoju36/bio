@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { newGuid } from '@zhuoju36/bio-core'
+import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   DEFAULT_ARCLENGTH,
@@ -20,7 +20,7 @@ import {
   staticResultOf,
   validateAnalysisModel,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   CaseType,
   NonlinearStaticCaseSpec,
@@ -39,7 +39,7 @@ import type {
   SupportAxes,
   SurfaceLoad,
   TimeHistorySettings,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import {
   DEFAULT_RULES,
@@ -2343,7 +2343,7 @@ const E2E_SKIP =
 
 /** 适配层的最小结构类型：只声明本文件用到的导出。 */
 interface E2ESolver {
-  solve(model: AnalysisModel): Promise<import('@zhuoju36/bio-struct-analysis').SolveResult>
+  solve(model: AnalysisModel): Promise<import('@building-in-one/bio-struct-analysis').SolveResult>
 }
 
 interface E2ESolverModule {

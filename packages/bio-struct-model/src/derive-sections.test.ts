@@ -5,7 +5,7 @@ import { deriveAnalysisModel } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
 
 import { DEFAULT_RULES } from './derive.ts'
-import type { MaterialDef, FrameSectionDef, SurfaceSectionDef } from '@zhuoju36/bio-struct-analysis'
+import type { MaterialDef, FrameSectionDef, SurfaceSectionDef } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 派生层的截面路径：形状公式、主轴转角、形心偏移、properties 优先级。

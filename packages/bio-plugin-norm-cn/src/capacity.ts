@@ -30,13 +30,13 @@
  * 重算 `Wu/Wv/Asu/Asv`，只在 `properties` 里缺 `WplU/WplV` 时明确说"给不出"。
  */
 
-import { createBuiltinSectionShapeRegistry } from '@zhuoju36/bio-struct-analysis'
+import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
 import type {
   ComputedSection,
   MaterialDef,
   FrameSectionDef,
   SectionProperties,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import {
   listSteelGrades,

@@ -27,7 +27,7 @@
  * struct profile 不注册 CAD 页签：那时主面板是结构工作台，CAD 视口不是
  * 主工作区（见 `cadRibbonAllowed`）。cad-only 下它是唯一的专业页签。
  */
-import { t } from '@zhuoju36/bio-i18n'
+import { t } from '@building-in-one/bio-i18n'
 
 import { draftLayersPanel } from './layers.js'
 import {

@@ -1,4 +1,4 @@
-import type { BioConfigSchema, ConfigDescribe } from '@zhuoju36/bio-core'
+import type { BioConfigSchema, ConfigDescribe } from '@building-in-one/bio-core'
 import type { Json } from './json.ts'
 
 /**

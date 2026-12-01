@@ -15,7 +15,7 @@
  * 修复任务也派给 modeler（见 runtime.js）。
  */
 
-import { isAiSolveTool } from '@zhuoju36/bio-core'
+import { isAiSolveTool } from '@building-in-one/bio-core'
 
 import { classifyImpact } from './agent.js'
 

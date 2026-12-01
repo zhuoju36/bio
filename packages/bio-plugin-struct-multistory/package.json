@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-plugin-struct-multistory",
+  "name": "@building-in-one/bio-plugin-struct-multistory",
   "version": "0.1.0",
   "private": true,
   "description": "多高层特化：storey 分组种类与层指标（ADR-0017 §三§四）",
@@ -33,11 +33,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-sdk": "workspace:*",
-    "@zhuoju36/bio-struct-analysis": "workspace:*"
+    "@building-in-one/bio-sdk": "workspace:*",
+    "@building-in-one/bio-struct-analysis": "workspace:*"
   },
   "devDependencies": {
-    "@zhuoju36/bio-plugin-struct-workbench": "workspace:*"
+    "@building-in-one/bio-plugin-struct-workbench": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

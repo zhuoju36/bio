@@ -98,20 +98,20 @@ IFC 是专业模型的**有损投影**，随时可重新生成。
 分层在代码上落成三个包，依赖方向严格单向：
 
 ```
-@zhuoju36/bio-sdk      ← 插件唯一需要依赖的包（再导出 runtime + core）
+@building-in-one/bio-sdk      ← 插件唯一需要依赖的包（再导出 runtime + core）
         │
-@zhuoju36/bio-host     ← Cordis 适配层：门面服务、事件桥接、插件装载
+@building-in-one/bio-host     ← Cordis 适配层：门面服务、事件桥接、插件装载
         │
-@zhuoju36/bio-core     ← 纯契约：标识 / 空间 / 模型 / 协调 / profile / 插件清单
+@building-in-one/bio-core     ← 纯契约：标识 / 空间 / 模型 / 协调 / profile / 插件清单
 ```
 
 | 包 | 依赖 | 职责 |
 |---|---|---|
-| `@zhuoju36/bio-core` | 无 | 纯契约 + 纯内存实现，**零运行时依赖**，浏览器可用 |
-| `@zhuoju36/bio-host` | core + cordis | Cordis 适配层：`ctx.bio` 门面、事件表合并、清单装载 |
-| `@zhuoju36/bio-sdk` | host + core | 插件面向的单一依赖面；`PluginContext` 扩展点 |
+| `@building-in-one/bio-core` | 无 | 纯契约 + 纯内存实现，**零运行时依赖**，浏览器可用 |
+| `@building-in-one/bio-host` | core + cordis | Cordis 适配层：`ctx.bio` 门面、事件表合并、清单装载 |
+| `@building-in-one/bio-sdk` | host + core | 插件面向的单一依赖面；`PluginContext` 扩展点 |
 
-> **为什么插件不直接依赖 `@zhuoju36/bio-host`？**
+> **为什么插件不直接依赖 `@building-in-one/bio-host`？**
 > 因为 host 是 Cordis 的适配层——它的 API 会随 Cordis 升级而变。
 > SDK 是插件与运行时之间**唯一**的缓冲带，见
 > [ADR-0002](adr/0002-cordis-adapter-layer.md)。

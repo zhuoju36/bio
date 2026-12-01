@@ -7,7 +7,7 @@
  * 编辑模型只处理**几何**，不知道梁、墙、管。把哪些线解读成构件，
  * 是专业插件的事（见 ADR-0011 §7）。
  */
-import { CommandStack, defineCommand } from '@zhuoju36/bio-core'
+import { CommandStack, defineCommand } from '@building-in-one/bio-core'
 
 import {
   chamferLines,

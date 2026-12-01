@@ -1,7 +1,7 @@
 /**
  * wasm 原始三角形 → `bio-mesh` 的 `MeshData`。
  *
- * 为什么法线不直接 import `@zhuoju36/bio-mesh` 的 `computeVertexNormals`：
+ * 为什么法线不直接 import `@building-in-one/bio-mesh` 的 `computeVertexNormals`：
  *
  *  - 本包的运行时代码只依赖 `bio-mesh` 的**类型**（`import type`），这样 worker
  *    启动时不需要把 `bio-mesh` 的整条 ESM 依赖图拉起来，启动路径更短；
@@ -11,7 +11,7 @@
  * 测试里交叉校验过；数值精度是 float32，与 libfive 内部一致。
  */
 
-import type { MeshData } from '@zhuoju36/bio-mesh'
+import type { MeshData } from '@building-in-one/bio-mesh'
 
 import { sdfError } from './types.ts'
 

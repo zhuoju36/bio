@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-bundle-arch-scheme",
+  "name": "@building-in-one/bio-bundle-arch-scheme",
   "version": "0.1.0",
   "private": true,
   "description": "官方 base bundle：建筑方案（三维 CAD + AI 助手）的清单单一事实来源",
@@ -30,9 +30,9 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@zhuoju36/bio-bundle": "workspace:*",
-    "@zhuoju36/bio-plugin-ai": "workspace:*",
-    "@zhuoju36/bio-plugin-cad3d": "workspace:*"
+    "@building-in-one/bio-bundle": "workspace:*",
+    "@building-in-one/bio-plugin-ai": "workspace:*",
+    "@building-in-one/bio-plugin-cad3d": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

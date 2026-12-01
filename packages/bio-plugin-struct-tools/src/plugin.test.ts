@@ -3,8 +3,8 @@ import { test } from 'node:test'
 
 import { Context } from 'cordis'
 
-import { BioService } from '@zhuoju36/bio-sdk'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+import { BioService } from '@building-in-one/bio-sdk'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import StructToolsPlugin from './index.ts'
 

@@ -22,8 +22,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import type { BioProfile, PluginManifest } from '@zhuoju36/bio-core'
-import type { ApplyReport } from '@zhuoju36/bio-host'
+import type { BioProfile, PluginManifest } from '@building-in-one/bio-core'
+import type { ApplyReport } from '@building-in-one/bio-host'
 
 import {
   ACTIVE_PROFILE_FILE,
@@ -500,13 +500,13 @@ test('profile 清单：arch-scheme 装 AI + 三维 CAD 两个插件', () => {
   )
   const ai = manifests[0]
   assert.ok(ai !== undefined)
-  assert.equal(ai.entry, '@zhuoju36/bio-plugin-ai')
+  assert.equal(ai.entry, '@building-in-one/bio-plugin-ai')
   assert.equal(ai.client, './client/index.js')
   assert.deepEqual(ai.provides, ['ai'])
   assert.deepEqual(ai.capabilities, ['ai.chat'])
   const cad3d = manifests[1]
   assert.ok(cad3d !== undefined)
-  assert.equal(cad3d.entry, '@zhuoju36/bio-plugin-cad3d')
+  assert.equal(cad3d.entry, '@building-in-one/bio-plugin-cad3d')
   assert.equal(cad3d.client, './client/index.js')
   assert.deepEqual(cad3d.provides, ['cad3d'])
   assert.deepEqual(cad3d.capabilities, ['cad3d'])

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { ToolRegistryImpl, runTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor, ToolExecution } from '@zhuoju36/bio-sdk'
-import type { DraftDocument, DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
+import { ToolRegistryImpl, runTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor, ToolExecution } from '@building-in-one/bio-sdk'
+import type { DraftDocument, DraftEntity, DraftGeometryEntity } from '@building-in-one/bio-draft'
 
 import { DrawingStore } from './drawings.ts'
 import { cadTools } from './tools.ts'
@@ -179,7 +179,7 @@ test('工具名全部点分小写、实现位置在服务端、顺序稳定', ()
 
 test('每个工具都能投影成模型的 function schema', async () => {
   const { registry } = makeRegistry({ files: true })
-  const { argsJsonSchema } = await import('@zhuoju36/bio-sdk')
+  const { argsJsonSchema } = await import('@building-in-one/bio-sdk')
   for (const tool of registry.list()) {
     const schema = argsJsonSchema(tool.parameters)
     assert.equal(schema['type'], 'object')

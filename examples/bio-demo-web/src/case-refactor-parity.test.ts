@@ -28,7 +28,7 @@ import {
   caseResultOf,
   combineCaseResults,
   firstOutcomeOfKind,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   BucklingOutcome,
@@ -38,10 +38,10 @@ import type {
   ProjectDocument,
   SolveResult,
   StructSolverService,
-} from '@zhuoju36/bio-struct-analysis'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import { FemrsSolver } from '@zhuoju36/bio-struct-solver-femrs'
-import { createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
+} from '@building-in-one/bio-struct-analysis'
+import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import { FemrsSolver } from '@building-in-one/bio-struct-solver-femrs'
+import { createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
 
 import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench, portalFrameDocument } from './struct-wiring-test-helpers.ts'
 

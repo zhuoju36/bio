@@ -9,13 +9,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-core'
+import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   StructSpecializationRegistry,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
   DocumentLoadCase,
@@ -24,7 +24,7 @@ import type {
   ProjectDocument,
   FrameSectionDef,
   SurfaceSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 const FRAME_SECTION: FrameSectionDef = {
   id: 1,

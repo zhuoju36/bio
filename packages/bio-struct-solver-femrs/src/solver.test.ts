@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { caseResultOf, combineCaseResults, frameAxes, staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { caseResultOf, combineCaseResults, frameAxes, staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisElement,
@@ -19,9 +19,9 @@ import type {
   SpectrumDirectionInput,
   SpectrumOutcome,
   SurfaceLoad,
-} from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
-import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { StructModelStore, rectanglePrincipalMoments } from '@building-in-one/bio-struct-model'
+import type { StructMember, StructModel } from '@building-in-one/bio-struct-model'
 
 import type {
   FemrsArcLengthResult,

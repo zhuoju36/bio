@@ -15,7 +15,7 @@
  * 不能假设整表同一口径。
  */
 
-import type { ElementEndDisplacements } from '@zhuoju36/bio-struct-analysis'
+import type { ElementEndDisplacements } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 端位移表的 JSON 形状。

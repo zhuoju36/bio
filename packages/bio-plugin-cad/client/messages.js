@@ -9,7 +9,7 @@
  * key。CAD 界面目前只交付中文，等界面文案稳定后再补机翻。
  */
 
-import { registerCatalog } from '@zhuoju36/bio-i18n'
+import { registerCatalog } from '@building-in-one/bio-i18n'
 
 /** CAD 客户端词条：locale → key → 文案。 */
 export const cadMessages = {

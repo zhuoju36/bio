@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-draft",
+  "name": "@building-in-one/bio-draft",
   "version": "0.1.0",
   "private": true,
   "description": "图纸契约（L2 基础专业）：扁平图元、只读文档、读取后端 SPI",

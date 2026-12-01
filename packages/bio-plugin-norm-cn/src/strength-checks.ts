@@ -98,7 +98,7 @@ import {
   TAPER_MAX_SEGMENTS,
   TAPER_MIN_SEGMENTS,
   TAPER_TOTAL_SEGMENTS_MAX,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseOutcome,
@@ -113,7 +113,7 @@ import type {
   MetricTarget,
   ProjectDocument,
   FrameSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { elasticMomentCapacityOutcome, plasticMomentCapacityOutcome } from './capacity.ts'
 import type { MomentCapacity } from './capacity.ts'

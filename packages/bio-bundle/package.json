@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-bundle",
+  "name": "@building-in-one/bio-bundle",
   "version": "0.1.0",
   "private": true,
   "description": "bundle 组合契约：清单校验、base + addon 组合、lock 解析（P230 第一步）",
@@ -29,7 +29,7 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@zhuoju36/bio-core": "workspace:*"
+    "@building-in-one/bio-core": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

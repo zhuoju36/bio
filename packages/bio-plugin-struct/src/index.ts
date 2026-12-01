@@ -1,24 +1,24 @@
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context } from '@zhuoju36/bio-sdk'
-import { defineConfig } from '@zhuoju36/bio-core'
-import type { DraftDocument } from '@zhuoju36/bio-draft'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context } from '@building-in-one/bio-sdk'
+import { defineConfig } from '@building-in-one/bio-core'
+import type { DraftDocument } from '@building-in-one/bio-draft'
 import type {
   FrameSectionDef,
   MaterialDef,
   SurfaceSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
-import { extractMembers } from '@zhuoju36/bio-struct-from-draft'
-import type { ExtractionResult } from '@zhuoju36/bio-struct-from-draft'
-import { parseSection } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { extractMembers } from '@building-in-one/bio-struct-from-draft'
+import type { ExtractionResult } from '@building-in-one/bio-struct-from-draft'
+import { parseSection } from '@building-in-one/bio-struct-model'
 
 /**
  * 结构专业的**图纸提取**插件。
  *
  * 本插件的职责只有一件：把 Draft 图元按规则转成构件定义
  * （`extract()` 负责构件，配置负责它引用的截面/材料）。
- * **派生与求解都不属于它**：派生归 `@zhuoju36/bio-struct-model` 的
+ * **派生与求解都不属于它**：派生归 `@building-in-one/bio-struct-model` 的
  * `StructModelStore`（纯函数 `(doc) => IR`），求解归
- * `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis`
+ * `@building-in-one/bio-plugin-struct-workbench` 的 `ctx.structAnalysis`
  * （ADR-0017 §一§四§十）。
  *
  * 包名 `bio-plugin-struct` 是**历史遗留**：ADR-0017 §四 曾计划把它更名为
@@ -113,8 +113,8 @@ export interface ExtractOptions {
  * `ctx.struct` 的服务面。
  *
  * **只有提取**。派生与求解不在本服务上（ADR-0017 §一§四§十）：
- * 前者用 `@zhuoju36/bio-struct-model` 的 `StructModelStore.derive()`，
- * 后者用 `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis`。
+ * 前者用 `@building-in-one/bio-struct-model` 的 `StructModelStore.derive()`，
+ * 后者用 `@building-in-one/bio-plugin-struct-workbench` 的 `ctx.structAnalysis`。
  */
 export interface StructService {
   /** 从图纸提取构件（行内规则来自本插件配置）。 */

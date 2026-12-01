@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-struct-model` —— 结构专业模型（L2）。
+ * `@building-in-one/bio-struct-model` —— 结构专业模型（L2）。
  *
  * 持有**工程模型**（构件）并派生**分析模型 IR**。
  * 两者是两个层次，永不合并（[ADR-0007](../../../docs/adr/0007-engineering-model-vs-analysis-model.md)）。

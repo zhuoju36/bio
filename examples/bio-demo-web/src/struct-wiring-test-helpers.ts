@@ -18,15 +18,15 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-} from '@zhuoju36/bio-struct-analysis'
-import type { CheckResult, CheckSpec, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
+import type { CheckResult, CheckSpec, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
   StructAnalysisService,
   StructDocumentChangedPayload,
-} from '@zhuoju36/bio-plugin-struct-workbench'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
+} from '@building-in-one/bio-plugin-struct-workbench'
+import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
 
 import { buildWorkspace } from './model.ts'
 

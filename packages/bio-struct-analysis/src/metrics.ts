@@ -11,8 +11,8 @@
  * 把"没算"显示成"通过"是这类软件最危险的一类错误。
  */
 
-import { createDisposable } from '@zhuoju36/bio-core'
-import type { Disposable } from '@zhuoju36/bio-core'
+import { createDisposable } from '@building-in-one/bio-core'
+import type { Disposable } from '@building-in-one/bio-core'
 
 import type { ProjectDocument } from './document.ts'
 import type { AnalysisModel } from './model.ts'

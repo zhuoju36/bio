@@ -1,4 +1,4 @@
-# @zhuoju36/bio-plugin-ai
+# @building-in-one/bio-plugin-ai
 
 AI 助手：把工具表交给模型，驱动图纸编辑。按
 [ADR-0016](../../docs/adr/0016-llm-as-caller.md)，模型是**一等调用方，不是一等层**——

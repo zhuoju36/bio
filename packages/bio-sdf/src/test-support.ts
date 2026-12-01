@@ -1,14 +1,14 @@
 /**
  * `bio-sdf` 测试辅助：断言内核错误、量体积/面积、检查流形。
  *
- * 度量一律用 `@zhuoju36/bio-mesh` 的纯函数（与生产下游同一套公式），避免测试
+ * 度量一律用 `@building-in-one/bio-mesh` 的纯函数（与生产下游同一套公式），避免测试
  * 自己重写体积/边计数后"测试通过但产品算错"。
  */
 
 import assert from 'node:assert/strict'
 
-import { computeVolume, countBoundaryEdges, countNonManifoldEdges } from '@zhuoju36/bio-mesh'
-import type { MeshData } from '@zhuoju36/bio-mesh'
+import { computeVolume, countBoundaryEdges, countNonManifoldEdges } from '@building-in-one/bio-mesh'
+import type { MeshData } from '@building-in-one/bio-mesh'
 
 import { isSdfKernelError } from './types.ts'
 import type {

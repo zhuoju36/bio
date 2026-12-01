@@ -92,7 +92,7 @@ import {
   NODE_SNAP_TOLERANCE,
   SHELL_THICKNESS_PARAM,
   nodeKey,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -105,7 +105,7 @@ import type {
   SurfaceSectionDef,
   Support,
   SurfaceLoad,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import type { StructModelStore } from './store.ts'
 

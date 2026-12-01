@@ -18,11 +18,11 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-} from '@zhuoju36/bio-struct-analysis'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { DocumentSession, readWorkbenchDocument } from './current-document.ts'
 import { membersRequest } from './struct-edit.ts'

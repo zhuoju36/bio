@@ -31,7 +31,7 @@
  * `ModalOutcome.modes` 契约保证，本模块只做数组转换、不重排。
  */
 
-import type { BucklingOutcome, ModalOutcome } from '@zhuoju36/bio-struct-analysis'
+import type { BucklingOutcome, ModalOutcome } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 随响应传输的振型标量总量上限（`Σ modes[k].length`，即"阶数 × 总自由度数"）。

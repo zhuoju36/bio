@@ -21,7 +21,7 @@ import {
   nextGeoObjectId,
   validateArchDocument,
   withCounterBumped,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
   GeoBlockDefinitionDef,
@@ -33,7 +33,7 @@ import type {
   GeoStyle,
   LayerDef,
   Vec3,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 import type {
   Arc,
   Circle,

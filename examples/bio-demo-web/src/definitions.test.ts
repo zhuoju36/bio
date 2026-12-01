@@ -25,14 +25,14 @@ import {
   StructSpecializationRegistry,
   materialFromLibrary,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   LibrarySpec,
   MaterialLibraryEntry,
   ProjectDocument,
   FrameSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
   definitionsSnapshot,
@@ -528,9 +528,9 @@ test('从库导入的条目确实能写进文档（materialFromLibrary 与端点
  * 真公式改动时只有这一条会响。
  */
 test('对话框模型：真矩形 400×400 的预览与解析值对拍', async () => {
-  const { createBuiltinSectionShapeRegistry } = await import('@zhuoju36/bio-struct-analysis')
+  const { createBuiltinSectionShapeRegistry } = await import('@building-in-one/bio-struct-analysis')
   const { validateSectionDraft, paramRows, findShapeSpec } = await import(
-    '@zhuoju36/bio-plugin-struct-workbench/client/definitions-model.js'
+    '@building-in-one/bio-plugin-struct-workbench/client/definitions-model.js'
   )
   const shapes = createBuiltinSectionShapeRegistry().list()
 

@@ -31,8 +31,8 @@ BioProfile + lock + diagnostics
 
 | 包 | 职责 |
 |---|---|
-| `@zhuoju36/bio-bundle` | 类型、`validateBioBundle`、`composeBundles`、semver 判定。不碰文件系统/网络/UI。 |
-| `@zhuoju36/bio-bundle-arch-scheme` | 官方 base：`ARCH_SCHEME_BUNDLE` + `createArchSchemeProfile()` + 分发用 `bundle.json`。 |
+| `@building-in-one/bio-bundle` | 类型、`validateBioBundle`、`composeBundles`、semver 判定。不碰文件系统/网络/UI。 |
+| `@building-in-one/bio-bundle-arch-scheme` | 官方 base：`ARCH_SCHEME_BUNDLE` + `createArchSchemeProfile()` + 分发用 `bundle.json`。 |
 
 `bundle.json` 不是第二份事实来源：`src/manifest.ts` 是唯一来源，根目录 json 由
 `src/manifest.test.ts` 同源校验（不一致即失败）。
@@ -113,10 +113,10 @@ const addon: BioBundleManifest = {
   publisher: { id: 'acme' }, // 第三方：规则与官方完全相同
   extends: { bundle: 'arch-scheme', range: '^0.1.0' },
   permissions: ['ui.ribbon', 'profile.override'],
-  overrides: ['@zhuoju36/bio-bundle-ai'],
+  overrides: ['@building-in-one/bio-bundle-ai'],
   layers: [
     {
-      bundle: '@zhuoju36/bio-bundle-ai',
+      bundle: '@building-in-one/bio-bundle-ai',
       manifests: [{ id: 'bio-plugin-ai-office', entry: '...', client: './client/index.js' }],
     },
   ],

@@ -15,16 +15,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-core'
+import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   SUPPORT_PRESET_FIXED,
   TAPER_MAX_SEGMENTS,
   TAPER_STATION_MAX,
-} from '@zhuoju36/bio-struct-analysis'
-import type { Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import type { Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
   memberReferencesRequest,

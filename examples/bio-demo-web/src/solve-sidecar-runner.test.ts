@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { staticResultOf } from '@building-in-one/bio-struct-analysis'
 
 import { buildWorkspace } from './model.ts'
 import { SolveBackendError } from './solve-backend.ts'

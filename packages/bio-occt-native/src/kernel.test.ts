@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { NATIVE_ONLY_FEATURES, isSolidKernelError, validateMesh } from '@zhuoju36/bio-solid'
+import { NATIVE_ONLY_FEATURES, isSolidKernelError, validateMesh } from '@building-in-one/bio-solid'
 import type {
   CreateBodySpec,
   MassProperties,
@@ -17,7 +17,7 @@ import type {
   SolidQuery,
   TransformSpec,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import { NativeOcctSidecarError } from './errors.ts'
 import { NativeOcctKernel } from './kernel.ts'

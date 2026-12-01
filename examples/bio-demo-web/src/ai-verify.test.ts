@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { aiVerifyResponse } from './ai-verify.ts'
-import type { AiVerifyResult } from '@zhuoju36/bio-plugin-ai'
+import type { AiVerifyResult } from '@building-in-one/bio-plugin-ai'
 
 function fakeService(
   result: AiVerifyResult | Error,

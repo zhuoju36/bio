@@ -21,12 +21,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
-import type { Group, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { CheckRegistry, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@zhuoju36/bio-struct-analysis'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
-import { MULTISTORY_SPECIALIZATION } from '@zhuoju36/bio-plugin-struct-multistory'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+import type { Group, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CheckRegistry, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
+import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
+import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 
 import { buildWorkspace } from './model.ts'
 import {

@@ -8,8 +8,8 @@
  *
  * 层与插件的现状（不改插件业务代码，只做装配数据）：
  *
- *  - `@zhuoju36/bio-bundle-ai`：AI 助手层（P167 起与 CAD 并列装配）；
- *  - `@zhuoju36/bio-bundle-arch`：三维 CAD 层（ADR-0054 / P8.0 内核）。
+ *  - `@building-in-one/bio-bundle-ai`：AI 助手层（P167 起与 CAD 并列装配）；
+ *  - `@building-in-one/bio-bundle-arch`：三维 CAD 层（ADR-0054 / P8.0 内核）。
  *
  * 两个 layer id 是**既有标签**（P167 起写进 `ARCH_SCHEME_PROFILE.layers`），
  * 本包不改名：改名会同时动到装配报告顺序之外的既有断言与文档，而 bundle
@@ -20,7 +20,7 @@
  * 制造空层。
  */
 
-import type { BioBundleManifest } from '@zhuoju36/bio-bundle'
+import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
 /** 官方 base bundle：建筑方案（三维 CAD + AI 助手）。 */
 export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
@@ -37,11 +37,11 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
   },
   layers: [
     {
-      bundle: '@zhuoju36/bio-bundle-ai',
+      bundle: '@building-in-one/bio-bundle-ai',
       manifests: [
         {
           id: 'bio-plugin-ai',
-          entry: '@zhuoju36/bio-plugin-ai',
+          entry: '@building-in-one/bio-plugin-ai',
           name: 'AI 助手',
           trustLevel: 'official',
           provides: ['ai'],
@@ -51,11 +51,11 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
       ],
     },
     {
-      bundle: '@zhuoju36/bio-bundle-arch',
+      bundle: '@building-in-one/bio-bundle-arch',
       manifests: [
         {
           id: 'bio-plugin-cad3d',
-          entry: '@zhuoju36/bio-plugin-cad3d',
+          entry: '@building-in-one/bio-plugin-cad3d',
           name: '三维 CAD',
           trustLevel: 'official',
           provides: ['cad3d'],

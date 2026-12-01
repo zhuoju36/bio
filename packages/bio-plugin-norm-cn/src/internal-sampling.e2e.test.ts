@@ -6,13 +6,13 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
+import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   caseResultOf,
   runChecks,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisModel,
@@ -29,9 +29,9 @@ import type {
   SolveResult,
   StructSolverService,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
-import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-struct-analysis'
+import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   BENDING_STRENGTH_CHECK_ID,
@@ -173,7 +173,7 @@ function simplySupportedDocument(options: {
 async function solveAndCheck(
   ctx: Context,
   document: ProjectDocument,
-): Promise<readonly import('@zhuoju36/bio-struct-analysis').CheckResult[]> {
+): Promise<readonly import('@building-in-one/bio-struct-analysis').CheckResult[]> {
   ctx.structAnalysis.open(document)
   const check = ctx.structAnalysis.check()
   assert.equal(check.ok, true, `文档不应有 error：${JSON.stringify(check.issues)}`)
@@ -316,7 +316,7 @@ test('真机：门式刚架梁跨中极值（segments=1 与 4 一致），柱无
   try {
     const single = await solveAndCheck(ctx, portalFrameDocument(1))
     const four = await solveAndCheck(ctx, portalFrameDocument(4))
-    const beamOf = (results: readonly import('@zhuoju36/bio-struct-analysis').CheckResult[]) =>
+    const beamOf = (results: readonly import('@building-in-one/bio-struct-analysis').CheckResult[]) =>
       results.find((result) => result.target?.kind === 'member' && result.target.id === 3)
     const beamSingle = beamOf(single)
     const beamFour = beamOf(four)

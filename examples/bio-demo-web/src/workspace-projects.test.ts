@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { loadProjectDocument } from './document.ts'
 import { DocumentSession, currentDocument, resolveCurrentDocument } from './current-document.ts'

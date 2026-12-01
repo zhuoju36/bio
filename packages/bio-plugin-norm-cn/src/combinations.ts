@@ -56,9 +56,9 @@
  * 许可证：本文件只写常用系数与组合口径，不抄规范表格正文（ADR-0004）。
  */
 
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context } from '@zhuoju36/bio-sdk'
-import { findSinglePatternCase } from '@zhuoju36/bio-struct-analysis'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context } from '@building-in-one/bio-sdk'
+import { findSinglePatternCase } from '@building-in-one/bio-struct-analysis'
 import type {
   CombinationGeneration,
   CombinationGeneratorSpec,
@@ -67,11 +67,11 @@ import type {
   LoadCaseKind,
   LoadPattern,
   ProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 // 空类型导入：`ctx.structCombinationGenerators` 的类型由 workbench 的
 // `declare module 'cordis'` 提供。`import type` 在运行时被擦除，所以本插件
 // **不**在运行时依赖 workbench——装配时槽位由装配根创建，本插件只 inject 名字。
-import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+import type {} from '@building-in-one/bio-plugin-struct-workbench'
 
 /** 生成器 id（调用方 `generateCombinations('gb50068-auto')`）。 */
 export const GB50068_AUTO_GENERATOR_ID = 'gb50068-auto'

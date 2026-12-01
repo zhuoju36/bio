@@ -35,10 +35,10 @@ import type {
   ProjectDocument,
   FrameSectionDef,
   SurfaceSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
-import { nodeKey } from '@zhuoju36/bio-struct-analysis'
-import type { DerivationResult } from '@zhuoju36/bio-struct-model'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { nodeKey } from '@building-in-one/bio-struct-analysis'
+import type { DerivationResult } from '@building-in-one/bio-struct-model'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 /* ─────────────────────────── 对外错误形状 ─────────────────────────── */
 

@@ -22,8 +22,8 @@ import { test } from 'node:test'
 import {
   StructSpecializationRegistry,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 

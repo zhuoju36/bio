@@ -24,8 +24,8 @@ import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { serialize } from 'node:v8'
 
-import type { CaseOutcome, CaseStatus } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { CaseOutcome, CaseStatus } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   DEFAULT_KEEP_HASHES_PER_GUID,

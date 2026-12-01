@@ -30,7 +30,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { solidError } from '@zhuoju36/bio-solid'
+import { solidError } from '@building-in-one/bio-solid'
 
 /** embind 对象的最小公共面：所有句柄都能 delete。 */
 export interface OcctDeletable {

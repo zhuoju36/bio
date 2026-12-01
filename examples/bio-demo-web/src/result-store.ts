@@ -71,7 +71,7 @@ import { promisify } from 'node:util'
 import { gunzip, gzip } from 'node:zlib'
 import { deserialize, serialize } from 'node:v8'
 
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 /** 文件魔数（第一行）。改格式时必须换它，旧读取方会明确拒绝而不是误读。 */
 export const RESULT_STORE_MAGIC = 'BIORS1'

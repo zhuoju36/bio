@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-plugin-steel-design",
+  "name": "@building-in-one/bio-plugin-steel-design",
   "version": "0.1.0",
   "private": true,
   "description": "钢结构设计插件（GB 50017-2017 压弯/拉弯）：首选项 + 设计组 + 构件覆盖项，独立 Ribbon「钢结构」",
@@ -36,8 +36,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-sdk": "workspace:*",
-    "@zhuoju36/bio-struct-analysis": "workspace:*"
+    "@building-in-one/bio-sdk": "workspace:*",
+    "@building-in-one/bio-struct-analysis": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

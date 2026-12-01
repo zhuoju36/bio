@@ -1,6 +1,6 @@
 # libfive wasm 源码获取与重建说明（MPL-2.0）
 
-> 本文件是 `@zhuoju36/bio-sdf` 随包分发的 **MPL-2.0 Source Code Form 指引**。
+> 本文件是 `@building-in-one/bio-sdf` 随包分发的 **MPL-2.0 Source Code Form 指引**。
 > 适用对象：收到本包（含 `dist/libfive_sdf.wasm`）的人、想重建 wasm 的人、
 > 以及做开源合规审计的人。
 

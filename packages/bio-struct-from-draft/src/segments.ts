@@ -1,4 +1,4 @@
-import type { DraftEntity } from '@zhuoju36/bio-draft'
+import type { DraftEntity } from '@building-in-one/bio-draft'
 
 /**
  * 把图纸图元拆成**直线段**（原始图纸单位，未换算、未抬标高）。

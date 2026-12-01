@@ -20,13 +20,13 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisElement,
   AnalysisModel,
   Restraint,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'

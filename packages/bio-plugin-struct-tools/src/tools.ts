@@ -72,15 +72,15 @@
  *    摘要只是如实读结果里的数组，不会自己按系数缩放。
  */
 
-import { defineTool } from '@zhuoju36/bio-sdk'
+import { defineTool } from '@building-in-one/bio-sdk'
 import { getDocumentTool } from './get-document.ts'
-import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   firstOutcomeOfKind,
   localBasisEndForces,
   staticResultOf,
   summarizeChecks,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   CheckResult,
   CheckSummary,
@@ -88,13 +88,13 @@ import type {
   DocumentIssue,
   ElementLocalEndForces,
   SolveResult,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
   StagedAnalysisRun,
   StagedStageResult,
   StructAnalysisService,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 
 /* ────────────────────────────── 依赖 ────────────────────────────── */
 
@@ -1178,7 +1178,7 @@ function describeCheckSummary(
     if (registered === 0) {
       return (
         '未配置规范验算：当前 profile 没有登记任何验算规格（0 条），' +
-        '因此不能得出"通过"结论。请装配规范插件（如 @zhuoju36/bio-plugin-norm-cn）后重试。'
+        '因此不能得出"通过"结论。请装配规范插件（如 @building-in-one/bio-plugin-norm-cn）后重试。'
       )
     }
     return (
@@ -3006,8 +3006,8 @@ function capacityTool(deps: StructToolDeps): ToolDescriptor {
       if (analysis.plasticHingeProposals === undefined) {
         throw new Error(
           '本次装配的编排服务没有提供塑性铰容量提案能力（plasticHingeProposals）：' +
-            '请装配提供它的工作台与规范插件（如 @zhuoju36/bio-plugin-struct-workbench + ' +
-            '@zhuoju36/bio-plugin-norm-cn），或不要调用本工具。',
+            '请装配提供它的工作台与规范插件（如 @building-in-one/bio-plugin-struct-workbench + ' +
+            '@building-in-one/bio-plugin-norm-cn），或不要调用本工具。',
         )
       }
 
@@ -3032,7 +3032,7 @@ function capacityTool(deps: StructToolDeps): ToolDescriptor {
         // 直接失败并给出修法，绝不返回"0 条提案"让调用方以为模型不需要设铰。
         throw new Error(
           `无法得到塑性铰容量提案：${result.notes.join('；') || '没有装配任何容量提案提供者。'}` +
-            '请装配提供它的规范插件（如 @zhuoju36/bio-plugin-norm-cn），' +
+            '请装配提供它的规范插件（如 @building-in-one/bio-plugin-norm-cn），' +
             '或用 providerId 指定已有的提供者。',
         )
       }
@@ -3307,7 +3307,7 @@ function runStagedTool(deps: StructToolDeps): ToolDescriptor {
       if (runStaged === undefined) {
         throw new Error(
           `本次装配没有阶段化求解能力（上下文服务没有 ${RUN_STAGED_TOOL} 需要的 runStaged）：` +
-            '请装配 @zhuoju36/bio-plugin-struct-workbench 的工作台服务。' +
+            '请装配 @building-in-one/bio-plugin-struct-workbench 的工作台服务。' +
             '不会用一次性结果冒充阶段结果。',
         )
       }

@@ -1,4 +1,4 @@
-# @zhuoju36/bio-plugin-cad
+# @building-in-one/bio-plugin-cad
 
 CAD 基础专业插件（**基线 bundle**，每个专业 profile 都含它）。
 

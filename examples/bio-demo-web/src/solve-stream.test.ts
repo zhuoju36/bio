@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { RunOptions } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { RunOptions } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   isSolveInProgressMessage,

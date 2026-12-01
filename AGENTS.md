@@ -175,7 +175,7 @@ export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/fem-wt/<task>/target
 **若被合并的分支新增了 workspace 依赖**，合并后必须先在集成分支跑一次
 `pnpm install --offline`（约 10 秒）——否则 `node_modules` 里没有那个包，
 `tsc -b` 会以 `TS2307` 失败。本次 `bio-struct-solver-femrs` 新增
-`@zhuoju36/bio-sdk` 依赖时踩过一次。
+`@building-in-one/bio-sdk` 依赖时踩过一次。
 
 ---
 

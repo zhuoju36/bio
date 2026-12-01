@@ -27,7 +27,7 @@
  * 契约本身来自 `bio-core` 的 `defineTool`——与服务端同一份，不是平行实现。
  */
 
-import { defineTool } from '@zhuoju36/bio-core'
+import { defineTool } from '@building-in-one/bio-core'
 
 import { entityBounds } from './geometry.js'
 

@@ -4,10 +4,10 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
-import type { StructModel } from '@zhuoju36/bio-struct-model'
-import { createNodeLoader, FemrsSolver } from '@zhuoju36/bio-struct-solver-femrs'
+import { caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+import type { StructModel } from '@building-in-one/bio-struct-model'
+import { createNodeLoader, FemrsSolver } from '@building-in-one/bio-struct-solver-femrs'
 
 /**
  * 端到端：门式刚架的柱改用 **T 形**截面（只给 params，特性由形状公式算），

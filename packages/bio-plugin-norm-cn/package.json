@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-plugin-norm-cn",
+  "name": "@building-in-one/bio-plugin-norm-cn",
   "version": "0.1.0",
   "private": true,
   "description": "中国建筑规范验算（样板）：GB 50011-2010 多高层层间位移角限值（ADR-0018）",
@@ -33,13 +33,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-sdk": "workspace:*",
-    "@zhuoju36/bio-struct-analysis": "workspace:*"
+    "@building-in-one/bio-sdk": "workspace:*",
+    "@building-in-one/bio-struct-analysis": "workspace:*"
   },
   "devDependencies": {
-    "@zhuoju36/bio-plugin-struct-multistory": "workspace:*",
-    "@zhuoju36/bio-plugin-struct-workbench": "workspace:*",
-    "@zhuoju36/bio-struct-solver-femrs": "workspace:*"
+    "@building-in-one/bio-plugin-struct-multistory": "workspace:*",
+    "@building-in-one/bio-plugin-struct-workbench": "workspace:*",
+    "@building-in-one/bio-struct-solver-femrs": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

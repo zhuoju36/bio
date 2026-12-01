@@ -27,7 +27,7 @@
  * `shell4` 段是全局 24 元组（`global`）。**禁止**假设整表都是局部 12 元组。
  */
 
-import type { ElementLocalEndForces } from '@zhuoju36/bio-struct-analysis'
+import type { ElementLocalEndForces } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 逐单元端力表（CSR 切段）的 JSON 形状。

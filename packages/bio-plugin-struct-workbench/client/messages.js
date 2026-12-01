@@ -9,7 +9,7 @@
  * 结果表标签、错误说明）留给后续按面板接线。
  */
 
-import { registerCatalog } from '@zhuoju36/bio-i18n'
+import { registerCatalog } from '@building-in-one/bio-i18n'
 
 /** 工作台词条：locale → key → 文案。 */
 export const workbenchMessages = {

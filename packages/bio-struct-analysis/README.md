@@ -1,4 +1,4 @@
-# @zhuoju36/bio-struct-analysis
+# @building-in-one/bio-struct-analysis
 
 结构域的**分析模型 IR 契约**。
 

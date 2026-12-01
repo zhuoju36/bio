@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-plugin-struct",
+  "name": "@building-in-one/bio-plugin-struct",
   "version": "0.1.0",
   "private": true,
   "description": "结构专业插件：从图纸提取构件（派生与求解属于 bio-struct-model / workbench）",
@@ -36,13 +36,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-core": "workspace:*",
-    "@zhuoju36/bio-draft": "workspace:*",
-    "@zhuoju36/bio-i18n": "workspace:*",
-    "@zhuoju36/bio-sdk": "workspace:*",
-    "@zhuoju36/bio-struct-analysis": "workspace:*",
-    "@zhuoju36/bio-struct-from-draft": "workspace:*",
-    "@zhuoju36/bio-struct-model": "workspace:*"
+    "@building-in-one/bio-core": "workspace:*",
+    "@building-in-one/bio-draft": "workspace:*",
+    "@building-in-one/bio-i18n": "workspace:*",
+    "@building-in-one/bio-sdk": "workspace:*",
+    "@building-in-one/bio-struct-analysis": "workspace:*",
+    "@building-in-one/bio-struct-from-draft": "workspace:*",
+    "@building-in-one/bio-struct-model": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

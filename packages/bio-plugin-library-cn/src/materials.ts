@@ -34,7 +34,7 @@
  * 而不是把两者揉进 `name`。
  */
 
-import type { LibrarySpec, MaterialLibraryEntry } from '@zhuoju36/bio-struct-analysis'
+import type { LibrarySpec, MaterialLibraryEntry } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 混凝土常用物理量。

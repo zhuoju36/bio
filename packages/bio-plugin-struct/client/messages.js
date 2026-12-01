@@ -31,7 +31,7 @@
  *   后续按面板逐个接线，避免这一轮把 1500 条文案一次性搬进来。
  */
 
-import { registerCatalog } from '@zhuoju36/bio-i18n'
+import { registerCatalog } from '@building-in-one/bio-i18n'
 
 /** 结构插件词条：locale → key → 文案。 */
 export const structMessages = {

@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-ui",
+  "name": "@building-in-one/bio-ui",
   "version": "0.1.0",
   "private": true,
   "description": "UI 外壳（L5 机制层）：工作区左栏、面板槽位、设置、状态栏",
@@ -33,7 +33,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-core": "workspace:*",
-    "@zhuoju36/bio-i18n": "workspace:*"
+    "@building-in-one/bio-core": "workspace:*",
+    "@building-in-one/bio-i18n": "workspace:*"
   }
 }

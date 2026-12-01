@@ -27,8 +27,8 @@ import {
   serializeArchDocument,
   splineFitPoints,
   validateArchDocument,
-} from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef, GeoSurfaceOptions } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoObjectDef, GeoSurfaceOptions } from '@building-in-one/bio-geo'
 
 import { GeoStore, GeoStoreError } from './store.ts'
 import type {

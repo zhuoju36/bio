@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createBuiltinSectionShapeRegistry } from '@zhuoju36/bio-struct-analysis'
+import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
 
 import { sectionOutline, sectionOutlineReason } from '../section-outline.js'
 

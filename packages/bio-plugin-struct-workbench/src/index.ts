@@ -1,5 +1,5 @@
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context, Disposable } from '@zhuoju36/bio-sdk'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context, Disposable } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CombinationGeneratorRegistryImpl,
@@ -7,7 +7,7 @@ import {
   MetricRegistry,
   StructSolverRegistryImpl,
   StructSpecializationRegistry,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CheckResult,
@@ -22,8 +22,8 @@ import type {
   ProjectDocument,
   StructSolverRegistry,
   StructSolverService,
-} from '@zhuoju36/bio-struct-analysis'
-import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import type { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { STRUCT_EVENTS } from './services.ts'
 import type {

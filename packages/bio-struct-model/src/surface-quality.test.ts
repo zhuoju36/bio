@@ -16,8 +16,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { MaterialDef, Point3, SurfaceSectionDef } from '@zhuoju36/bio-struct-analysis'
-import { inspectSurface as inspectFromAnalysis } from '@zhuoju36/bio-struct-analysis'
+import type { MaterialDef, Point3, SurfaceSectionDef } from '@building-in-one/bio-struct-analysis'
+import { inspectSurface as inspectFromAnalysis } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import {

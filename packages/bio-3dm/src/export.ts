@@ -24,7 +24,7 @@ import {
   decodeMeshDef,
   hasGeoErrors,
   validateArchDocument,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
   GeoBlockDefinitionDef,
@@ -32,7 +32,7 @@ import type {
   GeoLayerId,
   GeoObjectDef,
   Vec3,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 import type {
   File3dm,
   GeometryBase,

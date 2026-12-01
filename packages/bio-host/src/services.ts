@@ -7,7 +7,7 @@ import {
   IfcIfcProfileRegistryImpl,
   SpatialIndexImpl,
   ToolRegistryImpl,
-} from '@zhuoju36/bio-core'
+} from '@building-in-one/bio-core'
 import type {
   CoordinationService,
   MutableSpatialIndex,
@@ -15,7 +15,7 @@ import type {
   IfcProfileRegistry,
   SpatialNode,
   ToolRegistry,
-} from '@zhuoju36/bio-core'
+} from '@building-in-one/bio-core'
 
 /** 宿主实现版本。 */
 export const HOST_VERSION = '0.1.0'

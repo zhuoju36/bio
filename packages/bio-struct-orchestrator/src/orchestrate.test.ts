@@ -18,7 +18,7 @@ import type {
   SolveOptions,
   SolveResult,
   StructSolverService,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import {
   CONTINUATION_UNSUPPORTED_MESSAGE,

@@ -16,7 +16,7 @@ import {
   validateCombinationGeneration,
   validateForAnalysis,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisModel,
@@ -48,14 +48,14 @@ import type {
   StructSolverRegistry,
   StructSolverService,
   StructSpecializationRegistry,
-} from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore, deriveAnalysisModel, generateFrame } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { StructModelStore, deriveAnalysisModel, generateFrame } from '@building-in-one/bio-struct-model'
 import type {
   DerivationResult,
   DerivedStage,
   FrameGenerationOptions,
   FrameGenerationReport,
-} from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-model'
 
 import type {
   AnalysisRun,
@@ -950,7 +950,7 @@ export class StructWorkbench implements StructAnalysisService {
     if (unknown.length > 0) {
       const available =
         registered.length === 0
-          ? '当前 profile 没有登记任何验算规格；请装配规范插件（如 @zhuoju36/bio-plugin-norm-cn）。'
+          ? '当前 profile 没有登记任何验算规格；请装配规范插件（如 @building-in-one/bio-plugin-norm-cn）。'
           : `已登记的验算：${registered.join('、')}；请检查拼写，或装配提供该条文的规范插件。`
       throw new Error(
         `checkIds 里有未登记的验算 id：${unknown.map((id) => JSON.stringify(id)).join('、')}。` +
@@ -1304,7 +1304,7 @@ export class StructWorkbench implements StructAnalysisService {
     if (providers.length === 0) {
       notes.push(
         '没有装配任何塑性铰容量提供者（ctx.structPlasticHingeCapacities）：' +
-          '因此给不出 M_pl 提案。请装配提供它的规范插件（如 @zhuoju36/bio-plugin-norm-cn）。',
+          '因此给不出 M_pl 提案。请装配提供它的规范插件（如 @building-in-one/bio-plugin-norm-cn）。',
       )
       return undefined
     }
@@ -1325,7 +1325,7 @@ export class StructWorkbench implements StructAnalysisService {
       throw new Error(
         '本次装配没有提供塑性铰容量注册表（ctx.structPlasticHingeCapacities）：' +
           'fillPlasticHinges() 无处取提案。请通过 workbench 装配根装载，并装配一个' +
-          '提供容量提案的规范插件（如 @zhuoju36/bio-plugin-norm-cn）。',
+          '提供容量提案的规范插件（如 @building-in-one/bio-plugin-norm-cn）。',
       )
     }
     const providers = registry.list()
@@ -1338,14 +1338,14 @@ export class StructWorkbench implements StructAnalysisService {
           : `已登记的提供者：${providers.map(describeCapacityProvider).join('、')}。`
       throw new Error(
         `塑性铰容量提供者 ${JSON.stringify(providerId)} 未登记。${available}` +
-          '请检查 id 是否拼错；若确实需要该提供者，请装配提供它的规范插件（如 @zhuoju36/bio-plugin-norm-cn）。',
+          '请检查 id 是否拼错；若确实需要该提供者，请装配提供它的规范插件（如 @building-in-one/bio-plugin-norm-cn）。',
       )
     }
     if (providers.length === 0) {
       throw new Error(
         '没有装配任何塑性铰容量提供者（ctx.structPlasticHingeCapacities）：' +
           'fillPlasticHinges() 没有可用的规范提案可写。请装配提供它的规范插件' +
-          '（如 @zhuoju36/bio-plugin-norm-cn）；不会凭空写一个"看起来算过"的容量。',
+          '（如 @building-in-one/bio-plugin-norm-cn）；不会凭空写一个"看起来算过"的容量。',
       )
     }
     if (providers.length === 1) {
@@ -1402,7 +1402,7 @@ export class StructWorkbench implements StructAnalysisService {
       throw new Error(
         '本次装配没有提供自动组合生成器注册表（ctx.structCombinationGenerators）：' +
           'generateCombinations() 无处取生成器。请通过 workbench 装配根装载，并装配一个' +
-          '规范插件（如 @zhuoju36/bio-plugin-norm-cn）来登记生成器。',
+          '规范插件（如 @building-in-one/bio-plugin-norm-cn）来登记生成器。',
       )
     }
     const spec = registry.get(generatorId)
@@ -1416,7 +1416,7 @@ export class StructWorkbench implements StructAnalysisService {
     throw new Error(
       `组合生成器 ${JSON.stringify(generatorId)} 未登记。${availableText}` +
         '请检查 id 是否拼错；若确实需要该生成器，请装配提供它的规范插件' +
-        '（如 @zhuoju36/bio-plugin-norm-cn）。',
+        '（如 @building-in-one/bio-plugin-norm-cn）。',
     )
   }
 
@@ -1441,7 +1441,7 @@ export class StructWorkbench implements StructAnalysisService {
     const availableText =
       available.length === 0
         ? `当前 profile 没有登记任何${kindLabel}库；请装配提供该库的插件` +
-          '（如 @zhuoju36/bio-plugin-library-cn）'
+          '（如 @building-in-one/bio-plugin-library-cn）'
         : `已登记的${kindLabel}库：${available.map(describeLibrary).join('、')}`
     const otherKind: LibraryKind = kind === 'material' ? 'section' : 'material'
     const kindHint = this.#deps.libraries.has(libraryId, otherKind)

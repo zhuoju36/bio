@@ -101,7 +101,7 @@ P0 交付四件事：
 ### 2.1 API
 
 ```ts
-import { injectStylesOnce } from '@zhuoju36/bio-ui'
+import { injectStylesOnce } from '@building-in-one/bio-ui'
 
 const dispose = injectStylesOnce(
   'bio-ui.shell',          // 文档内唯一 id（建议带命名空间）
@@ -136,7 +136,7 @@ dispose?.()
 | `packages/bio-plugin-files/client/file-panel.js` | `bio-plugin-files.workspace` | 同上 |
 | `examples/bio-demo-web/public/workspace-roots.js` | `bio-demo.workspace-roots` | 由 `app.js` 传 `injectStylesOnce`（模块被 Node 测试直接 import，不能写浏览器绝对路径） |
 
-客户端插件不直接 `import '@zhuoju36/bio-ui'`（浏览器模块只认相对路径 + facade，
+客户端插件不直接 `import '@building-in-one/bio-ui'`（浏览器模块只认相对路径 + facade，
 见 `client/index.js` 注释）。因此 `examples/bio-demo-web/public/app.js` 的 facade
 上新增了 `injectStylesOnce`，插件通过 `api.injectStylesOnce` 使用。
 

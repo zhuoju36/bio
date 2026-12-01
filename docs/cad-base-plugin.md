@@ -94,7 +94,7 @@ ADR-0001 说"核心不持领域模型、各专业模型独立"。CAD 文档不�
 ```jsonc
 {
   "id": "struct-model",
-  "entry": "@zhuoju36/bio-struct-model",
+  "entry": "@building-in-one/bio-struct-model",
   "requires": [],                    // 硬依赖：没有就不装载
   "recommends": ["bio-cad"]          // 软依赖：有则增强，无则降级
 }

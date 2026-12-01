@@ -20,7 +20,7 @@ import {
   GEO_MESH_MAX_BYTES,
   encodeMesh,
   validateArchDocument,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
   GeoCounters,
@@ -31,7 +31,7 @@ import type {
   GeoStyle,
   LayerDef,
   Vec3,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 
 import { decodeBase64 } from './base64.ts'
 import { linearRgbaToHex } from './color.ts'

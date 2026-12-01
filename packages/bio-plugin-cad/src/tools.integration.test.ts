@@ -4,9 +4,9 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { ToolRegistryImpl, runTool } from '@zhuoju36/bio-sdk'
-import type { ToolExecution } from '@zhuoju36/bio-sdk'
-import { createGeomNodeBackend } from '@zhuoju36/bio-draft'
+import { ToolRegistryImpl, runTool } from '@building-in-one/bio-sdk'
+import type { ToolExecution } from '@building-in-one/bio-sdk'
+import { createGeomNodeBackend } from '@building-in-one/bio-draft'
 
 import { DrawingStore } from './drawings.ts'
 import { cadTools } from './tools.ts'

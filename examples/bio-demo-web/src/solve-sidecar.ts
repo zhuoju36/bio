@@ -33,7 +33,7 @@
  * 终止路径都先 `await writeMessage()`（写回调 = 数据已交给内核），再退出。
  */
 
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   SOLVE_SIDECAR_MAX_LINE_CHARS,

@@ -63,7 +63,7 @@ import {
   subtractVec3,
   validateMesh,
   writeStlAscii,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   BooleanOp,
   GeoBrepChainStep,
@@ -107,7 +107,7 @@ import type {
   SolidKernelError,
   TessellationOptions,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import {
   OCCT_INSTALL_HINT,

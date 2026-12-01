@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ConfigDescribe } from '@zhuoju36/bio-core'
+import type { ConfigDescribe } from '@building-in-one/bio-core'
 
 import { renderConfigForm } from './config-form.ts'
 

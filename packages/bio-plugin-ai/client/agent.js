@@ -50,7 +50,7 @@
  *    **仍合法的 JSON**，不把原始大 JSON 全塞进历史。
  */
 
-import { isAiSolveTool } from '@zhuoju36/bio-core'
+import { isAiSolveTool } from '@building-in-one/bio-core'
 
 import { t } from './i18n.js'
 import {

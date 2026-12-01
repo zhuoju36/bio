@@ -22,7 +22,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { hashAnalysisModel, modalOf, staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { hashAnalysisModel, modalOf, staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisElement,
@@ -30,7 +30,7 @@ import type {
   AnalysisNode,
   ElementLoad,
   Restraint,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'

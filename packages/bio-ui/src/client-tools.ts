@@ -29,10 +29,10 @@
  *  3. 抛错 → 变成 `{ ok: false, error }`，不把异常抛给模型循环。
  */
 
-import { argsJsonSchema } from '@zhuoju36/bio-core'
+import { argsJsonSchema } from '@building-in-one/bio-core'
 
 import { t } from './i18n.ts'
-import type { ParamShape, ToolContent, ToolImpact } from '@zhuoju36/bio-core'
+import type { ParamShape, ToolContent, ToolImpact } from '@building-in-one/bio-core'
 
 /** 插件注册的一条客户端工具。 */
 export interface ClientToolDescriptor {

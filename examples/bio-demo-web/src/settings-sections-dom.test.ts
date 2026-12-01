@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import '@zhuoju36/bio-plugin-ai/client/messages.js'
+import '@building-in-one/bio-plugin-ai/client/messages.js'
 
 import { createPluginSettingsSections } from '../public/settings-sections.js'
 import { createSettingsTestUi, TestElement } from './settings-test-ui.js'

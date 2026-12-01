@@ -3,20 +3,20 @@ import { test } from 'node:test'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
+import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   createBuiltinSectionShapeRegistry,
   materialFromLibrary,
   sectionFromLibrary,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   LibrarySpec,
   ProjectDocument,
   SectionLibraryEntry,
-} from '@zhuoju36/bio-struct-analysis'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-struct-analysis'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   CN_LIBRARIES,

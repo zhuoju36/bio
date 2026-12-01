@@ -12,7 +12,7 @@
  * 把这一步放在适配层，是为了避免"看起来算对了、其实局部轴反了"的静默错误。
  */
 
-import { projectMomentOnAxis } from '@zhuoju36/bio-struct-analysis'
+import { projectMomentOnAxis } from '@building-in-one/bio-struct-analysis'
 
 /** 截面尺寸：宽 b、高 h（截面自身的两个方向，与全局坐标无关）。 */
 export interface SectionDimensions {
@@ -109,7 +109,7 @@ export function rectanglePrincipalMoments(dimensions: SectionDimensions): Princi
  * 这让适配层可以把自己的局部轴约定与截面的主轴**解耦**——
  * 换求解器只需要换投影，截面数据不变。
  *
- * **实现已迁到 `@zhuoju36/bio-struct-analysis` 的 `geometry.ts`**（ADR-0021 §5.4）：
+ * **实现已迁到 `@building-in-one/bio-struct-analysis` 的 `geometry.ts`**（ADR-0021 §5.4）：
  * 公式原先在本文件与 `stress.ts` 各有一份复制，改一处时另一处没有测试会失败。
  * 这里保留同名导出只是为了不破坏已有调用方（`derive.test.ts` / `model.test.ts`
  * 仍按"单轴、返回 number"调用）；**新代码请直接用 geometry.ts 的

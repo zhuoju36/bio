@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-sdk",
+  "name": "@building-in-one/bio-sdk",
   "version": "0.1.0",
   "private": true,
   "description": "BiO 插件 SDK：插件唯一需要依赖的包",
@@ -28,8 +28,8 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@zhuoju36/bio-core": "workspace:*",
-    "@zhuoju36/bio-host": "workspace:*",
+    "@building-in-one/bio-core": "workspace:*",
+    "@building-in-one/bio-host": "workspace:*",
     "cordis": "4.0.0-rc.13"
   },
   "scripts": {

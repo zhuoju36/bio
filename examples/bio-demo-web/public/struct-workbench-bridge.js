@@ -34,7 +34,7 @@
  * 工作台面板通过 SSE 自己刷新，但 3D 视口的几何来自 `/api/state`——两条通道。
  * 生成/撤销都**整份替换**了工作台文档，视口必须重拉 `/api/state` 并重新求解，
  * 否则就是这次要修的"树 105 构件、画布还是旧门式刚架"。用一条窗口事件通知，
- * 不新增轮询：监听方见 `@zhuoju36/bio-plugin-struct` 的 `client/store.js`。
+ * 不新增轮询：监听方见 `@building-in-one/bio-plugin-struct` 的 `client/store.js`。
  *
  * ## 宿主主动刷新：`reload()` 与 `reset()`
  *
@@ -566,7 +566,7 @@ export const HISTORY_ENDPOINTS = {
  * 它不订阅工作台事件，也没有理由知道"轴网生成对话框"存在。用一条平台级
  * 窗口事件把两件事接起来，**不加轮询**——生成/撤销各只发生一次。
  *
- * 监听方是 `@zhuoju36/bio-plugin-struct` 的 `client/store.js`：收到后重新
+ * 监听方是 `@building-in-one/bio-plugin-struct` 的 `client/store.js`：收到后重新
  * `openWorkspace(当前工作区)`（重拉 `/api/state` + 重新求解）。
  */
 export const DOCUMENT_REPLACED_EVENT = 'bio:document-replaced'

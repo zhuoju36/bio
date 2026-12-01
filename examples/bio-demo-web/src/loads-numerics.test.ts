@@ -34,7 +34,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
+import { caseResultOf } from '@building-in-one/bio-struct-analysis'
 import { test } from 'node:test'
 
 import type {
@@ -44,12 +44,12 @@ import type {
   ProjectDocument,
   FrameSectionDef,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
-import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
-import { loadsRequest, loadsSnapshot } from '@zhuoju36/bio-plugin-struct-workbench'
-import type { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+import { loadsRequest, loadsSnapshot } from '@building-in-one/bio-plugin-struct-workbench'
+import type { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { buildStructSnapshot } from './struct-snapshot.ts'
 import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench } from './struct-wiring-test-helpers.ts'

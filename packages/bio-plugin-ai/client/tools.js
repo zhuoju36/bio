@@ -17,7 +17,7 @@
  * ## 求解不进 AI 表
  *
  * `struct.run` / `struct.run_staged` 即使出现在任一侧清单里也会被过滤掉：
- * 求解只能由用户点击/命令触发（见 `@zhuoju36/bio-core` 的 `ai-policy`）。
+ * 求解只能由用户点击/命令触发（见 `@building-in-one/bio-core` 的 `ai-policy`）。
  * `call()` 仍按真实名兜底拒绝，避免旧对话/脚本绕过工具表直调。
  *
  * ## 降级必须说清楚
@@ -37,7 +37,7 @@ import {
   AI_SOLVE_BLOCKED_REASON,
   argsJsonSchema,
   isAiSolveTool,
-} from '@zhuoju36/bio-core'
+} from '@building-in-one/bio-core'
 
 import { t } from './i18n.js'
 

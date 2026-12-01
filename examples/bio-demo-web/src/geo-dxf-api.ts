@@ -21,8 +21,8 @@
  * 一次提交；解析失败、单位不支持、没有可导入曲线时**一个对象都不写**。
  */
 
-import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
-import type { DraftBackend, DraftService } from '@zhuoju36/bio-draft'
+import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
+import type { DraftBackend, DraftService } from '@building-in-one/bio-draft'
 
 import { resolveDxfModule } from './dxf-module.ts'
 import { documentToDxf, draftToImportInputs, toDraftWriteJson } from './geo-dxf.ts'

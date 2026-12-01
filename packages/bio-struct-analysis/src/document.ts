@@ -23,7 +23,7 @@
  *  - 自由文本 `assumptions`（数据清单 §2⑨）：延后到 T9/T10。
  */
 
-import type { Guid } from '@zhuoju36/bio-core'
+import type { Guid } from '@building-in-one/bio-core'
 
 import type { Vector3 } from './geometry.ts'
 import type { ReleaseDof } from './model.ts'
@@ -800,7 +800,7 @@ export interface DocumentMemberSurface {
  * 文档层的构件。
  *
  * 字段与 `bio-struct-model` 的 `StructMember` 同形，但这里必须独立声明：
- * 契约包只能依赖 `@zhuoju36/bio-core`，不能反向依赖实现包。
+ * 契约包只能依赖 `@building-in-one/bio-core`，不能反向依赖实现包。
  * **合并后 `bio-struct-model` 的 `StructMember` 应废弃、改用本类型**——
  * 否则将来一定会出现两份构件定义，改一处漏一处。
  *

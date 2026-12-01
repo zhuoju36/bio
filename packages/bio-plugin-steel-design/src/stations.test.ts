@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { frameAxes } from '@zhuoju36/bio-struct-analysis'
+import { frameAxes } from '@building-in-one/bio-struct-analysis'
 
 import {
   emptyDistributedLoad,

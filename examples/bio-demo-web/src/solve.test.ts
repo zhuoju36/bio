@@ -13,7 +13,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
+import { caseResultOf } from '@building-in-one/bio-struct-analysis'
 import { test } from 'node:test'
 
 import {
@@ -22,10 +22,10 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-} from '@zhuoju36/bio-struct-analysis'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import { summarizeMemberForcesAcrossCases } from '@zhuoju36/bio-plugin-struct-workbench/client/tables.js'
+} from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import { summarizeMemberForcesAcrossCases } from '@building-in-one/bio-plugin-struct-workbench/client/tables.js'
 
 import { buildWorkspace } from './model.ts'
 import { solveRequest } from './solve.ts'

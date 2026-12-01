@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-plugin-struct-workbench",
+  "name": "@building-in-one/bio-plugin-struct-workbench",
   "version": "0.1.0",
   "private": true,
   "description": "结构工作台：编排（文档打开 / 模型检查 / 派生 / 选求解器 / 求解 / 结果缓存）+ 只读客户端面板",
@@ -37,13 +37,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-i18n": "workspace:*",
-    "@zhuoju36/bio-sdk": "workspace:*",
-    "@zhuoju36/bio-struct-analysis": "workspace:*",
-    "@zhuoju36/bio-struct-model": "workspace:*"
+    "@building-in-one/bio-i18n": "workspace:*",
+    "@building-in-one/bio-sdk": "workspace:*",
+    "@building-in-one/bio-struct-analysis": "workspace:*",
+    "@building-in-one/bio-struct-model": "workspace:*"
   },
   "devDependencies": {
-    "@zhuoju36/bio-struct-solver-femrs": "workspace:*"
+    "@building-in-one/bio-struct-solver-femrs": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

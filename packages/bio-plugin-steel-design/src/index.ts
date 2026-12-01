@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-plugin-steel-design` —— 钢结构设计插件（服务端入口）。
+ * `@building-in-one/bio-plugin-steel-design` —— 钢结构设计插件（服务端入口）。
  *
  * ## 职责
  *
@@ -24,8 +24,8 @@
  * 后者面向机器发现。
  */
 
-import { Service, defineConfig } from '@zhuoju36/bio-sdk'
-import type { Context, Disposable, ToolDescriptor } from '@zhuoju36/bio-sdk'
+import { Service, defineConfig } from '@building-in-one/bio-sdk'
+import type { Context, Disposable, ToolDescriptor } from '@building-in-one/bio-sdk'
 
 import { SteelDesignService } from './service.ts'
 import type { SteelAnalysisPort } from './design.ts'

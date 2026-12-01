@@ -7,4 +7,4 @@
 
 import './messages.js'
 
-export { getLocale, registerCatalog, setLocale, subscribeLocale, t, translate } from '@zhuoju36/bio-i18n'
+export { getLocale, registerCatalog, setLocale, subscribeLocale, t, translate } from '@building-in-one/bio-i18n'

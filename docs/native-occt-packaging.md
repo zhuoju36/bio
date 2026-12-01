@@ -174,7 +174,7 @@ printf '%s\n' '{"id":1,"method":"handshake","params":{}}' | ./bin/bio-occt-sidec
 
 ### 4.1 发现顺序
 
-`@zhuoju36/bio-occt-native` 的 `NativeOcctSidecar` 现在可以不传 `binPath`，
+`@building-in-one/bio-occt-native` 的 `NativeOcctSidecar` 现在可以不传 `binPath`，
 由 `resolveNativeSidecarBinary()` 按以下顺序查找：
 
 | 顺序 | 来源 | 路径 |
@@ -190,7 +190,7 @@ printf '%s\n' '{"id":1,"method":"handshake","params":{}}' | ./bin/bio-occt-sidec
 不会悄悄换用随包路径——否则"我配了"和"实际跑了另一个 binary"会同时成立。
 
 > 本仓库 demo 的 `NativeOcctKernelFactory` 仍以 `BIO_OCCT_NATIVE_BIN` 为准
-> （K1 行为，未改）；随包发现由 `@zhuoju36/bio-occt-native` 的客户端提供，
+> （K1 行为，未改）；随包发现由 `@building-in-one/bio-occt-native` 的客户端提供，
 > 接入方**不传 `binPath`** 即生效。demo 服务层是否改走发现不在本轮范围。
 
 失败时返回可读多行原因（示例，节选）：
@@ -213,7 +213,7 @@ linux-x64"，但仍允许用 `BIO_OCCT_NATIVE_BIN` 指定用户自建二进制�
 ### 4.2 版本/协议检查
 
 ```ts
-import { NativeOcctSidecar } from '@zhuoju36/bio-occt-native'
+import { NativeOcctSidecar } from '@building-in-one/bio-occt-native'
 
 const client = new NativeOcctSidecar({ expectedOcctVersion: '7.9' }) // binPath 可省略
 const handshake = await client.start()

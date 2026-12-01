@@ -25,7 +25,7 @@
  * 形状，`/api/solve/cancel` 与流式端点就要写两份。
  */
 
-import type { AnalysisRun, SolveLogEntry } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { SolveWorkerInput } from './solve-worker-protocol.ts'
 

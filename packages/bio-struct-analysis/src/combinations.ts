@@ -48,8 +48,8 @@
  * `DocumentLoadCombination`。抗震组合需要地震作用本身，本期不在生成范围内。
  */
 
-import { createDisposable } from '@zhuoju36/bio-core'
-import type { Disposable } from '@zhuoju36/bio-core'
+import { createDisposable } from '@building-in-one/bio-core'
+import type { Disposable } from '@building-in-one/bio-core'
 
 import { COMBINATION_KINDS } from './document.ts'
 import type {

@@ -15,7 +15,7 @@
  *  5. **确定性**。lock 不含时间戳，层/清单按装配顺序记录，capabilities 排序。
  */
 
-import type { BioProfile, ProfileLayer } from '@zhuoju36/bio-core'
+import type { BioProfile, ProfileLayer } from '@building-in-one/bio-core'
 
 import type {
   BioBundleComposeInput,

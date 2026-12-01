@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createWorkbenchStore } from '@zhuoju36/bio-plugin-struct-workbench/client/store.js'
+import { createWorkbenchStore } from '@building-in-one/bio-plugin-struct-workbench/client/store.js'
 
 import {
   STRUCT_EVENT_NAMES,

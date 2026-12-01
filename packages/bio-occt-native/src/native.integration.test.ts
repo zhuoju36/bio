@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { after, before, describe, test } from 'node:test'
 
-import { validateMesh } from '@zhuoju36/bio-solid'
+import { validateMesh } from '@building-in-one/bio-solid'
 
 import { NativeOcctSidecar, isNativeOcctSidecarError } from './index.ts'
 

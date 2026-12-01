@@ -10,8 +10,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { StructSpecializationRegistry, validateProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import type { DocumentMember, Point3, ProjectDocument, Support } from '@zhuoju36/bio-struct-analysis'
+import { StructSpecializationRegistry, validateProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, Point3, ProjectDocument, Support } from '@building-in-one/bio-struct-analysis'
 
 import type { FrameGenerationOptions } from './generate-frame.ts'
 import { generateFrame, previewFrameGeneration } from './generate-frame.ts'

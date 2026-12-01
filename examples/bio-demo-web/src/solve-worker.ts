@@ -30,7 +30,7 @@
 
 import { parentPort, workerData } from 'node:worker_threads'
 
-import type { AnalysisRun, SolveLogEntry } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { assertSolveSpecializations, createSolveService } from './solve-service.ts'
 import type { SolveService } from './solve-service.ts'

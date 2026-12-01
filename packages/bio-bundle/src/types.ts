@@ -14,7 +14,7 @@
  * 不需要在两套条目模型之间转换。
  */
 
-import type { BioProfile, PluginManifest, ProfileLayer } from '@zhuoju36/bio-core'
+import type { BioProfile, PluginManifest, ProfileLayer } from '@building-in-one/bio-core'
 
 export type { BioProfile, PluginManifest, ProfileLayer }
 

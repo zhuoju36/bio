@@ -6,7 +6,7 @@
 
 ## 1. 契约
 
-`@zhuoju36/bio-solid` 新增 `GeoBrepKernel`：
+`@building-in-one/bio-solid` 新增 `GeoBrepKernel`：
 ```ts
 applyGeoBrep(op)        // fillet/chamfer/shell/offset/thicken/section
 tessellateGeoBrep(id)   // 与 surface 同构 MeshData

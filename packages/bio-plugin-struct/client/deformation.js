@@ -239,7 +239,7 @@ const FRAME_AXIS_VERTICAL_TOLERANCE = 1e-12
  * 单元局部轴（`e1` 沿 i→j，`e2` 在全局 XY 面内，`e3 = e1 × e2`）。
  *
  * **为什么这里有一份而不是直接 import**：视口是服务端原样下发的浏览器 ESM，
- * 只 import 相对路径，import 不了 `@zhuoju36/bio-struct-analysis` 的
+ * 只 import 相对路径，import 不了 `@building-in-one/bio-struct-analysis` 的
  * `geometry.frameAxes`（TS 包）。这里是它的公式镜像，与内核
  * `frame3d.rs` 的 `transform` 逐位同式；`end-displacements.test.js` 直接拿
  * 服务端的 `frameAxes` 交叉比对，镜像一旦漂移那条测试先失败。

@@ -3,7 +3,7 @@
  *
  * 这是纯模块：不碰 DOM、不碰 three、不做力学计算。它**只**回答
  * "这个形状在截面平面里长什么样"，`A/Iu/Iv/J` 仍由
- * `@zhuoju36/bio-struct-analysis` 的 `SectionShapeSpec.compute()` 唯一给出
+ * `@building-in-one/bio-struct-analysis` 的 `SectionShapeSpec.compute()` 唯一给出
  * （对话框的数值预览直接调它）。轮廓面积与 `compute().A` 的一致性由
  * `test/section-outline.test.js` 用注册表对拍，防止两份几何漂移成
  * "画的是 300×600、算的是 300×500"。

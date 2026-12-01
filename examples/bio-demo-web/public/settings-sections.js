@@ -22,7 +22,7 @@
  * P1b：卡片/表单/按钮/状态 chip 全部使用设置分区上下文注入的 `bio-ui`
  * 原语；本文件不再自己拼 `.bio-settings-card*` DOM，也不写内联样式。
  */
-import { registerCatalog, subscribeLocale, t } from '@zhuoju36/bio-i18n'
+import { registerCatalog, subscribeLocale, t } from '@building-in-one/bio-i18n'
 
 
 // 应用级设置页自己的卡片标题（插件配置卡片用）。

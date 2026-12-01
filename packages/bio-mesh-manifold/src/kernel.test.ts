@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { after, describe, test } from 'node:test'
 
-import { computeBounds, isMeshKernelError } from '@zhuoju36/bio-mesh'
-import type { MeshKernelError, MeshErrorCode, MeshKernel } from '@zhuoju36/bio-mesh'
+import { computeBounds, isMeshKernelError } from '@building-in-one/bio-mesh'
+import type { MeshKernelError, MeshErrorCode, MeshKernel } from '@building-in-one/bio-mesh'
 
 import { createManifoldMeshKernel } from './index.ts'
 import { cylinderMesh, expandedCube, openCube, unitCube } from './test-support.ts'

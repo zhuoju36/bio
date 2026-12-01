@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-core",
+  "name": "@building-in-one/bio-core",
   "version": "0.1.0",
   "private": true,
   "description": "BiO 平台契约：标识体系、空间索引、专业模型、协调服务、IFC profile",

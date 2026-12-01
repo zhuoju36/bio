@@ -88,7 +88,7 @@ import {
   surfacePlanarity,
   surfacePlanarityExceedsSolverTolerance,
   STANDARD_GRAVITY,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisElement,
@@ -147,7 +147,7 @@ import type {
   GroundMotionFunctionRef,
   TimeSeriesLoad,
   TimeSeriesPoint,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import type { MemberKind, StructMember, StructModel } from './model.ts'
 

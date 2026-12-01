@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { after, before, describe, test } from 'node:test'
 
-import { isSolidKernelError, validateMesh } from '@zhuoju36/bio-solid'
+import { isSolidKernelError, validateMesh } from '@building-in-one/bio-solid'
 
 import { NativeOcctSidecar } from './client.ts'
 import { NativeOcctKernel } from './kernel.ts'

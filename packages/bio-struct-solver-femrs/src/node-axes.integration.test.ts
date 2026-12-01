@@ -9,7 +9,7 @@ import {
   FORMAT_VERSION,
   StructSpecializationRegistry,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisModel,
@@ -17,8 +17,8 @@ import type {
   ProjectDocument,
   Restraint,
   SupportAxes,
-} from '@zhuoju36/bio-struct-analysis'
-import { deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { deriveAnalysisModel } from '@building-in-one/bio-struct-model'
 
 import type { FemrsModel } from './module.ts'
 import type { FemrsModule } from './module.ts'

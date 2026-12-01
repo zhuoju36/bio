@@ -10,12 +10,12 @@
  * 检查项：
  *  1. `native/occt-sidecar` 的**已跟踪文件**里没有二进制/归档/构建产物；
  *  2. 打包脚本存在且可执行；打包文档存在（CI workflow 可选）；
- *  3. npm 客户端包（`@zhuoju36/bio-occt-native`）的 `files` 不含原生目录/
+ *  3. npm 客户端包（`@building-in-one/bio-occt-native`）的 `files` 不含原生目录/
  *     二进制/归档（npm 只发布 JS 客户端，二进制走 release 附件）；
  *  4. `THIRD_PARTY_LICENSES.md` 记录 OCCT 7.9.1 与 nlohmann/json，并链接
  *     打包文档；`NOTICE` 提到原生 sidecar；
  *  5. `.gitignore` 忽略 tar.gz/zip 归档；
- *  6. 发布意图清单包含 `@zhuoju36/bio-occt-native`（发布边界写在案）；
+ *  6. 发布意图清单包含 `@building-in-one/bio-occt-native`（发布边界写在案）；
  *  7. 若提供 workflow：只能手动触发（`workflow_dispatch`），不得在 push/PR 上自动
  *     下载 OCCT 源码构建（网络行为必须显式）；
  *  8. 打包文档覆盖关键事实：MANIFEST.json、SHA256SUMS、BIO_OCCT_NATIVE_BIN、
@@ -178,9 +178,9 @@ const intent = readText('docs/legal/publish-intent.json')
 if (intent !== null) {
   try {
     const parsed = JSON.parse(intent)
-    if (!Array.isArray(parsed.packages) || !parsed.packages.includes('@zhuoju36/bio-occt-native')) {
+    if (!Array.isArray(parsed.packages) || !parsed.packages.includes('@building-in-one/bio-occt-native')) {
       problems.push(
-        'docs/legal/publish-intent.json 没有列 @zhuoju36/bio-occt-native：' +
+        'docs/legal/publish-intent.json 没有列 @building-in-one/bio-occt-native：' +
           '"npm 只发 JS 客户端"的发布边界没有写进案。',
       )
     }

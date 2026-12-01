@@ -16,7 +16,7 @@
  * - verify 自身抛异常（真正的实现缺陷）→ 502，并原样带回原因。
  */
 
-import type { AiVerifyResult } from '@zhuoju36/bio-plugin-ai'
+import type { AiVerifyResult } from '@building-in-one/bio-plugin-ai'
 
 /** 端点需要的服务面。 */
 export interface AiVerifyService {

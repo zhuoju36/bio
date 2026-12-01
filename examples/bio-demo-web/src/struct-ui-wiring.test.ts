@@ -18,9 +18,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { renderResults } from '@zhuoju36/bio-plugin-struct-workbench/client/results.js'
-import { buildSelectedResult } from '@zhuoju36/bio-plugin-struct-workbench/client/selected-result.js'
-import { createWorkbenchStore, STRUCT_EVENTS } from '@zhuoju36/bio-plugin-struct-workbench/client/store.js'
+import { renderResults } from '@building-in-one/bio-plugin-struct-workbench/client/results.js'
+import { buildSelectedResult } from '@building-in-one/bio-plugin-struct-workbench/client/selected-result.js'
+import { createWorkbenchStore, STRUCT_EVENTS } from '@building-in-one/bio-plugin-struct-workbench/client/store.js'
 
 import { STRUCT_EVENT_NAMES, createStructWorkbenchSource } from '../public/struct-workbench-bridge.js'
 import { buildStructSnapshot } from './struct-snapshot.ts'

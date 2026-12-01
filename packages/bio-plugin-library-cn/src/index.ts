@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-plugin-library-cn` —— 内置 GB 常用材料/截面库（样板）。
+ * `@building-in-one/bio-plugin-library-cn` —— 内置 GB 常用材料/截面库（样板）。
  *
  * 按 [ADR-0019](../../../docs/adr/0019-material-and-section-libraries.md)：
  *
@@ -25,13 +25,13 @@
  * 本包只写常用数值与按名义尺寸计算的几何特性，不抄规范表格正文（ADR-0004）。
  */
 
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context, Disposable } from '@zhuoju36/bio-sdk'
-import type { LibrarySpec } from '@zhuoju36/bio-struct-analysis'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context, Disposable } from '@building-in-one/bio-sdk'
+import type { LibrarySpec } from '@building-in-one/bio-struct-analysis'
 // 空类型导入：`ctx.structLibraries` 的类型由 workbench 的 `declare module 'cordis'` 提供。
 // `import type` 在运行时被擦除，所以本插件**不**在运行时依赖 workbench——
 // 装配时槽位由装配根创建，本插件只 inject 名字（cordis 的字符串依赖）。
-import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+import type {} from '@building-in-one/bio-plugin-struct-workbench'
 
 import { GB_CN_MATERIALS } from './materials.ts'
 import { GB_CN_SECTIONS } from './sections.ts'
