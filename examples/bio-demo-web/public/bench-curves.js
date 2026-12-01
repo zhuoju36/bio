@@ -413,6 +413,8 @@ async function runScenario(options) {
     pickBlockParam === null ? {} : { pickBlockSegments: Number(pickBlockParam) },
   )
   const rebuildMs = performance.now() - buildStart
+  // 诊断入口：基准页专属（不是产品 API），用来确认框选走的是索引路径。
+  window.__benchOverlay = overlay
   const heapAfterBuild = readHeapMB()
 
   // 首帧：这里才发生 shader 编译 + 上传。
@@ -579,6 +581,147 @@ async function runScenario(options) {
   }
   const selectionMs = median(selectionSamples)
 
+  /**
+   * P301 交互基准：选择/取消/框选/删除。
+   *
+   * 与上面的一次选中不同，这里测的是产品里真正会发生的大规模交互：
+   *  - `selectOne/clearOne`：选中 1 个对象再取消（`session.notify` 驱动覆盖层）；
+   *  - `selectAll/clearAll`：全选后再清空（框选全屏后按 Esc 的实际路径）；
+   *  - `boxSmall/boxHalf/boxFull`：屏幕局部/半屏/全屏框选，`onBoxSelect`
+   *    像产品一样把命中 id 写回会话，因此测整条“框选 → 选择 → 重绘”链路；
+   *  - `deleteOne/restoreOne`：删除 1 个对象（文档引用变化）到覆盖层稳定。
+   *
+   * 计时口径是同步墙钟：产品在这些路径上也是同步刷新覆盖层，所以差值就是
+   * 用户能感知的那一段；不测渲染/GPU。
+   */
+  async function measureInteractions() {
+    const ids = fixture.document.objects.map((object) => object.id)
+    const allIds = ids.filter((id) => typeof id === 'string')
+    const firstId = allIds[0] ?? null
+    const rect = renderer.domElement.getBoundingClientRect()
+    const fullDrag = { start: { x: rect.left + rect.width - 2, y: rect.top + 2 }, end: { x: rect.left + 2, y: rect.top + rect.height - 2 } }
+    const halfDrag = { start: { x: rect.left + rect.width - 2, y: rect.top + 2 }, end: { x: rect.left + rect.width / 2, y: rect.top + rect.height - 2 } }
+    /**
+     * 局部框选：找一个**投影在屏幕中央区域**的对象，±24 px 的交叉选择矩形。
+     * 不能随便取第 200 个对象——透视下它的投影可能落在地平线附近，48 px 的
+     * 框会命中 97% 的对象，测出来的是“全选”而不是“局部框选”。
+     */
+    let probeScreen = null
+    for (const object of fixture.document.objects) {
+      const anchor = anchorPointOf(object)
+      const projected = anchor === null ? null : overlay.projectPoint(anchor)
+      if (projected === null) continue
+      // 左下前景：透视下曲线最稀疏，48 px 框才是真正的“局部框选”。
+      if (
+        projected.x > rect.left + rect.width * 0.1 &&
+        projected.x < rect.left + rect.width * 0.4 &&
+        projected.y > rect.top + rect.height * 0.72 &&
+        projected.y < rect.top + rect.height * 0.94
+      ) {
+        probeScreen = projected
+        break
+      }
+    }
+    if (probeScreen === null) {
+      probeScreen = {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      }
+    }
+    const smallDrag = {
+      start: { x: probeScreen.x + 24, y: probeScreen.y + 24 },
+      end: { x: probeScreen.x - 24, y: probeScreen.y - 24 },
+    }
+    const measurements = {}
+    const measure = (name, run, repeats) => {
+      const samples = []
+      for (let repeat = 0; repeat < repeats; repeat += 1) {
+        const started = performance.now()
+        run()
+        samples.push(performance.now() - started)
+      }
+      measurements[name] = median(samples)
+      measurements[`${name}Samples`] = samples.length
+      return measurements[name]
+    }
+    const clear = () => session.setSelected([])
+    /** 像产品一样：框选命中后把 id 写回会话（选择变化也只改颜色）。 */
+    const applySelection = (hitIds) => session.setSelected(Array.isArray(hitIds) ? hitIds : [])
+    const boxMs = (drag) => {
+      const started = performance.now()
+      const result = overlay.selectByRect(drag, {})
+      const idsHit = Array.isArray(result?.ids) ? result.ids : []
+      applySelection(idsHit)
+      return performance.now() - started
+    }
+    if (firstId !== null) {
+      measure('selectOne', () => session.setSelected([firstId]), 5)
+      measure('clearOne', clear, 5)
+      measure('selectAll', () => session.setSelected(allIds), 2)
+      measure('clearAll', clear, 2)
+    }
+    /** 每次框选单独记录“命中了几个 id / 是否走索引”，不能被后一次覆盖。 */
+    const boxDiagnostics = {}
+    const recordBox = (name, result) => {
+      boxDiagnostics[name] = {
+        ids: Array.isArray(result?.ids) ? result.ids.length : 0,
+        rect: result?.rect ?? null,
+        mode: result?.mode ?? null,
+        indexed: overlay.batchInfo?.()?.lastBoxSelect?.indexed === true,
+        indexSize: overlay.batchInfo?.()?.lastBoxSelect?.entries ?? 0,
+      }
+    }
+    // 只测“命中哪些 id”（不写回选择），把框选检测与选择更新分开报。
+    const detect = (name, drag) => {
+      const started = performance.now()
+      const result = overlay.selectByRect(drag, {})
+      recordBox(`detect-${name}`, result)
+      return performance.now() - started
+    }
+    measure('boxDetectSmall', () => detect('small', smallDrag), 3)
+    measure('boxSmall', () => boxMs(smallDrag), 3)
+    clear()
+    measure('boxDetectHalf', () => detect('half', halfDrag), 2)
+    measure('boxHalf', () => boxMs(halfDrag), 2)
+    clear()
+    measure('boxDetectFull', () => detect('full', fullDrag), 2)
+    measure('boxFull', () => boxMs(fullDrag), 2)
+    clear()
+    // 删除：服务端返回的新文档没有要删的对象；覆盖层必须把这一条从几何里拿掉。
+    const deleteId = allIds[Math.floor(allIds.length / 2)] ?? null
+    if (deleteId !== null) {
+      const withoutOne = {
+        ...fixture.document,
+        objects: fixture.document.objects.filter((object) => object.id !== deleteId),
+      }
+      measure(
+        'deleteOne',
+        () => session.notify({
+          document: withoutOne,
+          lastMutation: { kind: 'delete', ids: [deleteId] },
+        }),
+        2,
+      )
+      if (session.getState().document !== fixture.document) {
+        measure(
+          'restoreOne',
+          () => session.notify({ document: fixture.document, lastMutation: null }),
+          2,
+        )
+      }
+    }
+    const info = typeof overlay.batchInfo === 'function' ? overlay.batchInfo() : null
+    return {
+      ...measurements,
+      boxDiagnostics,
+      probeScreen,
+      smallDrag,
+      fullDrag,
+      batchAfter: info,
+      
+    }
+  }
+
   const curveBatchProbe = typeof overlay.batchInfo === 'function' ? overlay.batchInfo() : null
   // 合批几何自检：把 fixture 里的锚点坐标和场景里实际顶点对照（验收/诊断用）。
   const geometryChecks = []
@@ -630,6 +773,11 @@ async function runScenario(options) {
   camera.lookAt(controls.target)
   camera.updateMatrixWorld()
 
+  let interactions = null
+  if (params.get('interaction') === '1') {
+    interactions = await measureInteractions()
+  }
+
   const batchInfo =
     typeof overlay.batchInfo === 'function'
       ? overlay.batchInfo()
@@ -667,6 +815,7 @@ async function runScenario(options) {
     pickIdMismatches,
     selectionMs,
     selectionSamples: selectionSamples.length,
+    interactions,
     cameraFrameMs,
     cameraGeometryDelta: geometryAfterCamera - geometryBeforeCamera,
     // 相机变化前后"场景里可绘制对象数"必须一致：几何数差可能来自视锥剔除
