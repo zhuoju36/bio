@@ -1,0 +1,63 @@
+演示服务 PID=859424（端口 5397，数据 /tmp/p311-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5397
+PASS 演示服务就绪（arch-scheme）
+PASS 无 drawer head（整行移除）
+PASS 无「● 写操作自动应用…」说明行
+PASS 无「清空」「收起」按钮
+PASS 对话区不含旧的「会话」标题
+PASS 输入行没有发送/停止/模式按钮
+PASS 输入框前有 AI 四角星 ✦ 前缀：✦
+PASS ✦ 前缀在输入框左侧（与命令输入框 `>` 同款）
+PASS 模型信息 = DeepSeek · fake-model：DeepSeek · fake-model
+PASS 模型信息在同一行右侧（x 大于输入框）
+PASS 模型信息与输入框同一行（top 接近）：924.546875 vs 919.75
+PASS 模型与输入框同在 .bio-ai-form 里
+PASS 法律说明改为一句话（/ 前缀）：/显示斜杠命令，AI输出可能错误，需人工复核；对话会发送给模型提供方
+PASS 法律说明以 /显示斜杠命令 开头
+PASS 输入框下方有上下文占用
+PASS 占用在脚注右端（legal 左 / meter 右）
+PASS 占用贴近输入行右端
+PASS 占用格式 `12.3k / 24k · 51%`：3.1k / 24k · 13%
+PASS 初始占用百分比在 0–100% 内：13
+PASS 未超阈值时不用错误色：bio-ai-context-meter
+PASS 占用在输入框下方：951.75 vs 919.75+28
+PASS AI 输入行与命令输入行等高：37 vs 37
+PASS 两个输入框可见高度都是 28px：28 / 28
+PASS /compact 在斜杠菜单可见：/plan,/steer,/stop,/clear,/compact,/help
+PASS /compact 选项可定位
+PASS /compact 无历史时说明 0 轮
+PASS /compact 不调用模型（本地命令）
+截图 /tmp/p311-01-input-row.png
+PASS 发送后占用百分比不下降（刷新自真实字符数）：3.1k / 24k · 13% → 10.7k / 24k · 45%
+PASS 压缩前占用达到/超过 100%（超过 24k 预算）：64.7k / 24k · 270%
+PASS 超阈值时占用变色（is-danger）：bio-ai-context-meter is-danger
+PASS 超阈值时文字颜色真的变化（不是只有 class）：rgb(125, 139, 154) → rgb(255, 107, 107)
+PASS /compact 输出保留轮次（2 轮）
+PASS /compact 输出压缩条数（轮数）：压缩 2 轮
+PASS /compact 输出估算 tokens 的前后值
+PASS /compact 说明会话快照同步
+PASS /compact 后占用百分比下降：64.7k / 24k · 270% → 46.7k / 24k · 195%
+PASS /compact 不调用模型、不写文档
+截图 /tmp/p311-02-context-compacted.png
+PASS 刷新后恢复第 2 轮（乙）
+PASS 刷新后恢复第 3 轮（丙）
+PASS 被压缩的最旧一轮（甲）不再恢复
+PASS 刷新后仍无 drawer head
+PASS 运行中提示下一步（/stop）
+PASS 运行中 /compact 没有额外模型请求：5
+PASS /clear 后状态行显示已清空会话
+PASS /clear 后对话区清空
+PASS /clear 后占用回落到 100% 以下：10.7k / 24k · 45%
+PASS /clear 后 /compact 明确提示没有历史
+截图 /tmp/p311-03-after-clear.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+断言：50/50 通过
+
+# P311 验收日志（AI 输入区：无 head / ✦ 前缀 / 模型右置 / 法律说明 / 上下文占用 / compact）
+- 时间：2026-12-01T11:17:28.104Z
+- 端口：5397（BIO_PROFILE=arch-scheme，假模型）
+- 占用口径：字符（Unicode code point）估算，system + 保存中的历史 / 24k；token 按 4 字符 ≈ 1 token 粗估，不是 tokenizer
+- 结论：PASS（50/50，失败 0）

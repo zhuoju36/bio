@@ -291,10 +291,14 @@ try {
       text: form.textContent ?? '',
     }
   })
+  // P311：输入行 = ✦ 前缀 + 输入框 + 右侧模型信息（仍没有任何按钮/chip）。
   const visibleChildren = formLayout.children.filter((child) => child.hidden !== true)
   expect(
-    visibleChildren.length === 1 && visibleChildren[0]?.tag === 'INPUT',
-    '输入条可见内容只有输入框',
+    visibleChildren.length === 3 &&
+      String(visibleChildren[0]?.cls ?? '').includes('bio-ai-sign') &&
+      visibleChildren[1]?.tag === 'INPUT' &&
+      String(visibleChildren[2]?.cls ?? '').includes('bio-ai-model'),
+    '输入行可见内容：✦ 前缀 + 输入框 + 模型信息',
     JSON.stringify(visibleChildren),
   )
   expect(formLayout.buttons === 0, '没有发送/停止/计划模式/队列模式/状态按钮', String(formLayout.buttons))
@@ -316,7 +320,7 @@ try {
 
   /* ───────── ② `/` 触发 / 过滤 / 键盘选择 ───────── */
   await fillAi('/')
-  await waitUntil(async () => (await page.locator('.bio-ai-slash-option').count()) === 5, '下拉打开')
+  await waitUntil(async () => (await page.locator('.bio-ai-slash-option').count()) === 6, '下拉打开')
   expect(await page.locator('.bio-ai-slash-menu').isVisible(), '首字符 / 立即打开下拉')
   expect((await aiInput().getAttribute('aria-expanded')) === 'true', '/ 打开时 aria-expanded=true')
   const commands = await page.evaluate(() =>
@@ -324,8 +328,8 @@ try {
   )
   expect(
     JSON.stringify(commands) ===
-      JSON.stringify(['/plan', '/steer', '/stop', '/clear', '/help']),
-    '至少 /plan /steer /stop /clear /help 五条命令',
+      JSON.stringify(['/plan', '/steer', '/stop', '/clear', '/compact', '/help']),
+    '六条命令（P311 加 /compact）',
     JSON.stringify(commands),
   )
   const optionRoles = await page.evaluate(() =>
@@ -390,7 +394,7 @@ try {
   await pressEnter()
   const helpText = await chatText()
   expect(
-    ['/plan 计划模式', '/steer 入队模式', '/stop 停止', '/clear 清空', '/help 帮助'].every((line) =>
+    ['/plan 计划模式', '/steer 入队模式', '/stop 停止', '/clear 清空', '/compact 压缩上下文', '/help 帮助'].every((line) =>
       helpText.includes(line),
     ),
     '/help 列出全部命令',

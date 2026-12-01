@@ -126,7 +126,21 @@ test('只读工具：直接执行；事件 step → tool_started → tool(ok, �
   assert.equal(result.text, '基本组合跨中挠度 4.111e-4 m。')
   assert.equal(tools.calls.length, 1, '只读工具应立即执行')
   assert.equal(tools.calls[0].options, undefined)
-  assert.deepEqual(typesOf(events), ['step', 'tool_started', 'tool', 'step', 'assistant'])
+  // P311：每个 step 在发请求前上报一次上下文占用（真实 system + 历史字符数）。
+  assert.deepEqual(typesOf(events), [
+    'step',
+    'context_usage',
+    'tool_started',
+    'tool',
+    'step',
+    'context_usage',
+    'assistant',
+  ])
+  const usage = events.find((event) => event.type === 'context_usage')
+  assert.equal(usage.available, true)
+  assert.equal(usage.budgetChars, 24000)
+  assert.ok(usage.systemChars > 0)
+  assert.ok(usage.chars >= usage.systemChars + usage.historyChars)
   const tool = events.find((event) => event.type === 'tool')
   assert.equal(tool.readOnly, true)
   assert.equal(tool.ok, true)
@@ -178,7 +192,21 @@ test('变更工具：自动应用（no proposal/no confirm），工具带 confir
   ])
   assert.equal(events.some((event) => event.type === 'proposal'), false, '没有提案事件')
   assert.equal(events.some((event) => event.type === 'confirm'), false, '没有确认事件')
-  assert.deepEqual(typesOf(events), ['step', 'tool_started', 'tool', 'step', 'assistant'])
+  // P311：每个 step 在发请求前上报一次上下文占用（真实 system + 历史字符数）。
+  assert.deepEqual(typesOf(events), [
+    'step',
+    'context_usage',
+    'tool_started',
+    'tool',
+    'step',
+    'context_usage',
+    'assistant',
+  ])
+  const usage = events.find((event) => event.type === 'context_usage')
+  assert.equal(usage.available, true)
+  assert.equal(usage.budgetChars, 24000)
+  assert.ok(usage.systemChars > 0)
+  assert.ok(usage.chars >= usage.systemChars + usage.historyChars)
   // 工具调用与结果必须配对写回历史，否则下一轮供应商判非法
   const assistant = result.messages.find((message) => message.role === 'assistant')
   assert.deepEqual(assistant.tool_calls, [

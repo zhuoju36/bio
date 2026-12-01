@@ -43,7 +43,15 @@
  */
 
 import { DEFAULT_SYSTEM_PROMPT, NO_TOOLS_TEXT, createAgent } from './agent.js'
-import { modelHistoryOf } from './context-budget.js'
+import {
+  HISTORY_BUDGET,
+  TOOL_RESULT_BUDGET,
+  codePointLength,
+  compactHistory,
+  contextUsageOf,
+  messagesChars,
+  modelHistoryOf,
+} from './context-budget.js'
 import {
   diffDocumentSnapshots,
   formatDiffSummary,
@@ -183,6 +191,12 @@ export function createSessionRuntime(options = {}) {
     lastTurn: null,
     /** 最近一次 turn 实际生效的规则包记录（P291，调试/快照可读）。 */
     lastRules: null,
+    /**
+     * P311：被省略历史留给模型的摘要（`/compact` 写入、下一次 turn 传给 agent）。
+     * 与 agent 内部每步重算的摘要互补：这里保存的是“用户主动压缩后仍要告诉
+     * 模型前情”的那一段。
+     */
+    historySummary: '',
     interrupted: false,
     sessionAvailable: session !== null,
   }
@@ -303,16 +317,12 @@ export function createSessionRuntime(options = {}) {
 
 
   /**
-   * 每个 turn 开始时解析一次规则包。
+   * 按当前 profile 读规则包并拼成规则段（**只读**，不写 state）。
    *
-   * 快照可能来自 `/api/ai/rules`（`{packs:[...]}`）或旧宿主直接给数组；两种
-   * 形状都接。profile 从同一份上下文快照里读，避免“规则按 A 专业选、领域段
-   * 按 B 专业选”。没有 `getRules` 时返回 null，不进 turn 记录（与改造前等价）。
+   * `/compact` 的占用估算与真正发出去的 turn 共用它：如果估算用一份规则、
+   * 请求用另一份，百分比就会“看起来对、其实不对”。
    */
-  const rulesForTurn = () => {
-    // 每 turn 先清空上一轮的记录：规则源消失/读不到时不能把旧 turn 的记录
-    // 当成这一轮的。
-    state.lastRules = null
+  const resolveRulesForProfile = () => {
     if (getRules === undefined) return null
     const provided = readProvidedContext()
     const profile =
@@ -331,8 +341,18 @@ export function createSessionRuntime(options = {}) {
         ? snapshot
         : []
     const built = buildRulesPrompt({ packs, budget: options.rulesBudget })
-    // 返回的规则段由本 turn 闭包持有（角色 turn 可能并发，不能用模块级变量）。
+    // 返回的规则段由调用方闭包持有（角色 turn 可能并发，不能用模块级变量）。
     return { ...built, profile }
+  }
+
+  /**
+   * 每个 turn 开始时解析一次规则包。
+   */
+  const rulesForTurn = () => {
+    // 每 turn 先清空上一轮的记录：规则源消失/读不到时不能把旧 turn 的记录
+    // 当成这一轮的。
+    state.lastRules = null
+    return resolveRulesForProfile()
   }
 
   /**
@@ -453,6 +473,45 @@ export function createSessionRuntime(options = {}) {
   }
 
   /**
+   * 当前上下文占用估算（P311）：system 提示 + **保存中的**模型历史。
+   *
+   * 这里刻意用未裁剪的历史：P273 的自动裁剪只在请求时发生，用户看到的是
+   * “现在存了多少上下文”，超过 24k 字符预算时请求会按轮裁剪（工具提示里
+   * 写明这一点），/compact 则把它真正降下来。
+   *
+   * 数字是**字符口径**（Unicode code point），不是 tokenizer：界面只显示
+   * “Xk / 24k · N%”，/compact 输出里的 token 数按 4 字符 ≈ 1 token 粗估。
+   * 估算失败（宿主上下文 getter 抛错等）返回 `available:false`，界面显示 `—`，
+   * 不拿 0 冒充“没有占用”。
+   */
+  const contextUsageNow = () => {
+    const historyChars = messagesChars(state.history)
+    try {
+      const fresh = contextSnapshotFor(toolsNow())
+      const rules = resolveRulesForProfile()
+      const systemChars = codePointLength(
+        systemPromptFor(
+          {
+            basePrompt: DEFAULT_SYSTEM_PROMPT,
+            dynamicContext: fresh.dynamicContext,
+            profile: fresh.profile,
+            profileCapabilities: fresh.profileCapabilities,
+          },
+          {},
+          rules,
+        ),
+      )
+      return contextUsageOf({ systemChars, historyChars, budgetChars: HISTORY_BUDGET.maxChars })
+    } catch {
+      return contextUsageOf({
+        historyChars,
+        budgetChars: HISTORY_BUDGET.maxChars,
+        available: false,
+      })
+    }
+  }
+
+  /**
    * 跑一个角色 turn：独立系统提示 + 白名单工具 + 独立循环。
    *
    * @returns agent 的 `{status, text, messages}`；被停止时 `status:'stopped'`
@@ -547,6 +606,9 @@ export function createSessionRuntime(options = {}) {
     try {
       const result = await agent.run(text, {
         history: state.history,
+        // P311：`/compact` 留下的“哪些旧轮被省略”摘要必须交给下一个 turn，
+        // 否则模型会以为对话就是从保留的那几轮开始的。
+        ...(state.historySummary === '' ? {} : { historySummary: state.historySummary }),
         signal: abort?.signal,
         role: undefined,
         onEvent: (event) => handleAgentEvent(event, { turnId }),
@@ -711,6 +773,8 @@ export function createSessionRuntime(options = {}) {
       ])
     }
     syncMessages()
+    // P311：历史变了，输入框下方的占用百分比随发送刷新（真实字符数，非猜测）。
+    emit({ type: 'context_usage', ...contextUsageNow() })
     setStatus(stopped ? 'stopped' : 'idle')
     emit({
       type: 'turn_finished',
@@ -1395,6 +1459,9 @@ export function createSessionRuntime(options = {}) {
     if (snapshot === null || typeof snapshot !== 'object') return
     state.interrupted = snapshot.interrupted === true
     state.history = conversationOf(snapshot.messages)
+    // 恢复的是服务端完整对话：上一页里的 `/compact` 摘要没有随快照保存，
+    // 不能把旧摘要套到新历史上。
+    state.historySummary = ''
     if (snapshot.plan !== null && typeof snapshot.plan === 'object') {
       const plan = normalizePlan(snapshot.plan)
       state.plan = plan
@@ -1416,6 +1483,8 @@ export function createSessionRuntime(options = {}) {
     if (state.interrupted) {
       emit({ type: 'interrupted', lastTurn: snapshot.lastTurn })
     }
+    // P311：恢复后先给出上下文占用（没有历史时也从 system 估算）。
+    emit({ type: 'context_usage', ...contextUsageNow() })
   }
 
   /** 卸载：只中止本地在途请求，不发服务端 stop（刷新要能标"被中断"）。 */
@@ -1458,6 +1527,7 @@ export function createSessionRuntime(options = {}) {
   const clearConversation = () => {
     if (state.status === 'running') return false
     state.history = []
+    state.historySummary = ''
     state.plan = null
     state.planStatus = null
     state.planReason = undefined
@@ -1476,7 +1546,55 @@ export function createSessionRuntime(options = {}) {
     queue.clear()
     syncMessages([])
     emit({ type: 'conversation_cleared' })
+    emit({ type: 'context_usage', ...contextUsageNow() })
     return true
+  }
+
+  /**
+   * 用户主动压缩上下文（P311 `/compact`）。
+   *
+   * 复用 P273 的同一组预算与算法（`compactHistory` → 工具结果 8192 头/尾、
+   * 历史 24k 字符、至少保留最近 2 轮），但由用户显式触发：
+   *
+   * - running 中拒绝（在途 turn 还会往历史里写，压缩会被冲掉）；
+   * - 空历史 / 未超预算 / 压缩失败都给明确结果，**不改任何状态**；
+   * - 只有 `status === 'compacted'` 才写回 `state.history` 并把压缩后的
+   *   纯对话同步给会话快照（刷新后模型看到的就是压缩后的上下文）；
+   * - 全流程不碰文档、不调模型，失败时零写入。
+   *
+   * @returns {{status:string, beforeChars?:number, afterChars?:number, ...}}
+   */
+  const compact = () => {
+    if (state.status === 'running') return { status: 'busy' }
+    const result = compactHistory(state.history, {
+      toolBudget: TOOL_RESULT_BUDGET,
+      historyBudget: HISTORY_BUDGET,
+    })
+    if (result.status !== 'compacted') {
+      // 失败 / 未超预算都保持原样：不写 history、不写会话快照。
+      return result
+    }
+    state.history = result.messages
+    if (typeof result.summary === 'string' && result.summary !== '') {
+      state.historySummary = result.summary
+    }
+    // 会话快照跟着压缩：否则刷新后又会把完整对话恢复回来，等于没压。
+    syncMessages()
+    const usage = contextUsageNow()
+    const { messages: _compactedMessages, ...summary } = result
+    emit({ type: 'context_compacted', ...summary, usage })
+    emit({ type: 'context_usage', ...usage })
+    append([
+      {
+        type: 'session_note',
+        data: {
+          text:
+            `用户手动压缩上下文（P273 预算）：${result.beforeChars} → ${result.afterChars} 字符，` +
+            `保留最近 ${result.keptTurns} 轮、压缩 ${result.droppedTurns} 轮。`,
+        },
+      },
+    ])
+    return { ...result, usage }
   }
 
   const whenSettled = async () => {
@@ -1497,6 +1615,10 @@ export function createSessionRuntime(options = {}) {
     dispose,
     dismissPlan,
     clearConversation,
+    /** P311：用户主动压缩上下文（`/compact`）。同步返回结果，失败零写入。 */
+    compact,
+    /** P311：当前上下文占用估算（system + 保存中的历史，字符口径）。 */
+    contextUsage: contextUsageNow,
     setPlanMode,
     requestPlan,
     revisePlan,
