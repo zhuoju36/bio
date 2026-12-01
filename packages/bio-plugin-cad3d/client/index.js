@@ -278,6 +278,7 @@ import {
   formatSubSelectionState,
   meshFaceFromTriangle,
   normalizeSubMode,
+  subSelectionObjectKinds,
 } from './geo-subobject.js'
 import {
   applyFaceColors,
@@ -2924,18 +2925,64 @@ export default {
     }
 
     /**
+     * 命令选择阶段的**子对象穿透拾取**（P310）。
+     *
+     * 子对象通道只接受特定对象 kind（`poly-face` / `poly-edge` → `polysurface`，
+     * `mesh-*` → `mesh`）。鼠标底下最近的对象可能是提供不了该子对象的历史曲面
+     * （P266 的删除保护会保留 `offset-surface` 引用者，它正好盖住基准面），
+     * 默认 `pickAt` 会把它判给用户，命令只能按对象候选拒绝、`subCount = 0`。
+     * 这里用命令声明的 kind 重取一次：不允许的命中被穿透，落到后面真正能提供
+     * 子对象的对象上；没有允许对象时返回 null（与点空白同义：清空候选）。
+     *
+     * 只在**命令选择阶段 + 子对象模式 + 命令“只接受子对象”（`required`）**时
+     * 过滤：`required` 命令（Split / Untrim 面 / ExtractSrf / 网格拆分…）的对象
+     * 候选本来就会被拒绝，过滤只会把“点不中的对象”换成“能提供子对象的对象”。
+     * 双通道命令（例如删除：对象或网格子对象都行）不过滤，仍保留“点其它对象
+     * 切回对象候选”的既有语义；普通对象选择不传过滤参数，“最近者优先”不变。
+     *
+     * @returns {object|null} 过滤后的命中（可能为 null = 鼠标下没有允许对象）
+     */
+    function filteredSubObjectPick(hit, pointer, sessionState) {
+      const subSnapshot = subSelection.snapshot()
+      if (subSnapshot.mode !== true) return hit
+      if (sessionState?.subRequired !== true) return hit
+      const kinds = subSelectionObjectKinds(sessionState?.subKinds ?? null, subSnapshot.subMode)
+      if (kinds.length === 0) return hit
+      // 命中已经是允许对象：不用重取（保留 snap/locked 等命中附带信息）。
+      if (hit !== null && hit !== undefined && kinds.includes(hit.kind)) return hit
+      if (pointer === null || pointer === undefined) return hit
+      // 空白点击（hit=null/undefined）不用重取：视口这次射线没有命中任何对象，
+      // 重取也是空。
+      if (hit === null || hit === undefined) return hit
+      return (
+        geoOverlay?.pickAt?.(
+          pointer?.clientX ?? Number.NaN,
+          pointer?.clientY ?? Number.NaN,
+          { kinds },
+        ) ?? null
+      )
+    }
+
+    /**
      * 命令选择阶段（P242/C3）的单击：与普通选择共用“编组展开 + 过滤器 + 只让
      * 可见未锁定对象进入候选”的口径；命令声明了子对象能力且当前在子对象模式时，
      * 网格命中先走子对象通道（顶点/边/面），否则仍按对象候选。
      *
+     * P310：子对象通道按命令允许的对象 kind 过滤射线命中并穿透（见
+     * {@link filteredSubObjectPick}），被 offset/shell 引用者遮挡时能直接点中
+     * 底下的多重曲面，不再要求用户先隐藏引用者。
+     *
      * 所有失败都只更新提示行，不改文档、不清空已有候选——用户重选即可。
      */
     function handleCommandSelectionPick(hit, modifiers = {}, pointer = null) {
+      const state = geoSession.getState()
+      const sessionState = selectionController.state()
+      const subEnabled = sessionState?.active === true && sessionState.subLabel !== null
+      if (subEnabled) hit = filteredSubObjectPick(hit, pointer, sessionState)
       if (hit !== null && hit !== undefined && hit.locked === true) {
         selectionController.handlePick(hit, modifiers, [])
         return
       }
-      const state = geoSession.getState()
       // P261：边档位允许“射线没命中面、但屏幕落在边折线上”的选取（剪影边）。
       const subSnapshot = subSelection.snapshot()
       if (
@@ -2959,8 +3006,6 @@ export default {
         return
       }
       const picked = findObject(state.document, hit.id)
-      const sessionState = selectionController.state()
-      const subEnabled = sessionState?.active === true && sessionState.subLabel !== null
       const subModeState = subSelection.snapshot()
       if (picked !== undefined && !objectMatchesFilter(picked, selectionFilters.get())) {
         notify('被选择过滤器排除。', 'warn')
@@ -12224,8 +12269,12 @@ export default {
       // P261：多重曲面面/边拾取（验收直接驱动，与鼠标同一份实现）。
       pickPolySurfaceSubObjectAt: (x, y, kind, objectId) =>
         geoOverlay?.pickPolySurfaceSubObjectAt?.(x, y, kind, objectId) ?? null,
-      /** 普通对象拾取（诊断用）：返回 {id,kind,distance,locked?}。 */
-      pickAt: (x, y) => geoOverlay?.pickAt?.(x, y) ?? null,
+      /**
+       * 普通对象拾取（诊断/验收用）：返回 {id,kind,distance,locked?}。
+       * P310：可传第三个参数 `{kinds}` 只接受这些对象 kind（子对象命令用，
+       * 不允许的命中被穿透）。
+       */
+      pickAt: (x, y, options) => geoOverlay?.pickAt?.(x, y, options) ?? null,
       subObjectBoxSelect: (drag, kind, modifiers) =>
         geoOverlay?.subObjectBoxSelect?.(drag, kind, modifiers) ?? null,
       highlightMeshEdges: (objectId, kind) => selectActions.meshEdgeHighlight(objectId, kind),

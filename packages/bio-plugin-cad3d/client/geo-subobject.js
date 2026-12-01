@@ -51,6 +51,45 @@ export const SUB_SELECTION_KINDS = Object.freeze([
   POLY_EDGE_SUB_SELECTION,
 ])
 
+/**
+ * 子对象 kind → 它可能来自的**对象** kind（P310 穿透拾取）。
+ *
+ * 两类子对象住两种对象里：`mesh-*` 在三角网格上，`poly-face` / `poly-edge`
+ * 只在多重曲面上。命令选择阶段据此把“最近但提供不了这个子对象”的对象
+ * （offset-surface / shell-surface 历史曲面）过滤掉。
+ */
+export const SUB_SELECTION_OBJECT_KINDS = Object.freeze({
+  [MESH_VERTEX_SUB_SELECTION]: 'mesh',
+  [MESH_EDGE_SUB_SELECTION]: 'mesh',
+  [MESH_FACE_SUB_SELECTION]: 'mesh',
+  [POLY_FACE_SUB_SELECTION]: 'polysurface',
+  [POLY_EDGE_SUB_SELECTION]: 'polysurface',
+})
+
+/**
+ * 某一档位下，命令的子对象通道允许命中哪些对象 kind（P310）。
+ *
+ * - `kinds` 为空/非法 → 返回空数组 = **不做过滤**（对象级“最近者优先”不变）；
+ * - `subMode` 给了就只算这一档的 kind（面档不会把 `poly-edge` 算进来）；
+ * - 同一个对象 kind 只出现一次（Split 的面/边两档都是 `polysurface`）。
+ *
+ * @param {string[]|null|undefined} kinds 命令声明的子对象 kind
+ * @param {'vertex'|'edge'|'face'|null} [subMode]
+ * @returns {string[]} 允许的对象 kind（可能是 `['polysurface']` / `['mesh']`）
+ */
+export function subSelectionObjectKinds(kinds, subMode) {
+  if (!Array.isArray(kinds)) return []
+  const mode = subMode === undefined || subMode === null ? null : normalizeSubMode(subMode)
+  const result = []
+  for (const kind of kinds) {
+    const objectKind = SUB_SELECTION_OBJECT_KINDS[kind]
+    if (objectKind === undefined) continue
+    if (mode !== null && meshSubModeOfKind(kind) !== mode) continue
+    if (!result.includes(objectKind)) result.push(objectKind)
+  }
+  return result
+}
+
 /** 模式 → 中文名。 */
 export const MESH_SUB_MODE_LABELS = Object.freeze({
   vertex: '顶点',

@@ -58,6 +58,7 @@ import {
   objectCenter,
   objectCount,
   objectOutline,
+  pickAllowedKinds,
   pickByPriority,
   pickInScreenSpace,
   polylineLength,
@@ -356,6 +357,75 @@ test('拾取优先级：点 > 线 > 面，同优先级按距离', () => {
   assert.deepEqual(pickByPriority([farLine, nearLine]), nearLine)
   // 非法命中被跳过，不会把 id 变成 undefined。
   assert.deepEqual(pickByPriority([null, { kind: 'point' }, point]), point)
+})
+
+test('P310 穿透拾取：不允许的 kind 继续看下一个命中，允许集合内按距离', () => {
+  // 射线顺序（由近到远）：offset-surface 在最前，多重曲面在它后面。
+  const offset = { id: 'sf-9', kind: 'offset-surface', distance: 0.5 }
+  const poly = { id: 'sf-1', kind: 'polysurface', distance: 1 }
+  const mesh = { id: 'ms-1', kind: 'mesh', distance: 2 }
+  // 无过滤：优先级语义（面比网格高，同级按距离）——offset 最近，赢。
+  assert.deepEqual(pickAllowedKinds([offset, poly, mesh], null), {
+    id: 'sf-9',
+    kind: 'offset-surface',
+    distance: 0.5,
+  })
+  // 面/边子对象命令只允许 polysurface：跳过遮挡者，命中后面的多重曲面。
+  assert.deepEqual(pickAllowedKinds([offset, poly, mesh], ['polysurface']), {
+    id: 'sf-1',
+    kind: 'polysurface',
+    distance: 1,
+  })
+  // 网格子对象命令只允许 mesh：同样穿透曲面族。
+  assert.deepEqual(pickAllowedKinds([offset, poly, mesh], ['mesh']), {
+    id: 'ms-1',
+    kind: 'mesh',
+    distance: 2,
+  })
+  // 多个允许对象按距离近者优先（不套用“面压网格”的优先级）：网格更近就选网格。
+  const nearMesh = { id: 'ms-1', kind: 'mesh', distance: 1 }
+  const farPoly = { id: 'sf-1', kind: 'polysurface', distance: 2 }
+  assert.deepEqual(pickAllowedKinds([nearMesh, farPoly], ['polysurface', 'mesh']), {
+    id: 'ms-1',
+    kind: 'mesh',
+    distance: 1,
+  })
+  // 一个允许对象都没有 = 空（与点空白同义，命令层清空候选）。
+  assert.equal(pickAllowedKinds([offset, mesh], ['polysurface']), null)
+  // 空 kinds / 非法 kinds 按“无过滤”处理，不改变对象级拾取。
+  const point = { id: 'pt-1', kind: 'point', distance: 9 }
+  assert.deepEqual(pickAllowedKinds([offset, point], []), point)
+  assert.deepEqual(pickAllowedKinds([offset, point], ['', null]), point)
+  assert.deepEqual(pickAllowedKinds([offset, point], 'polysurface'), point)
+  assert.equal(pickAllowedKinds(null, ['polysurface']), null)
+})
+
+test('P310 穿透拾取：锁定对象先跳过，只有没有可选项时才给 locked 提示', () => {
+  const lockedPoly = { id: 'sf-1', kind: 'polysurface', distance: 0.5, locked: true }
+  const freePoly = { id: 'sf-2', kind: 'polysurface', distance: 1 }
+  const offset = { id: 'sf-9', kind: 'offset-surface', distance: 0.2 }
+  // 锁定的允许对象不挡住后面未锁定的同类对象。
+  assert.deepEqual(pickAllowedKinds([offset, lockedPoly, freePoly], ['polysurface']), {
+    id: 'sf-2',
+    kind: 'polysurface',
+    distance: 1,
+  })
+  // 底下再没有可选项：回退成带 locked:true 的命中，命令层能提示“图层已锁定”。
+  assert.deepEqual(pickAllowedKinds([offset, lockedPoly], ['polysurface']), {
+    id: 'sf-1',
+    kind: 'polysurface',
+    distance: 0.5,
+    locked: true,
+  })
+  // 无过滤时锁定对象同样不能压过未锁定的点/线。
+  const freePoint = { id: 'pt-1', kind: 'point', distance: 9 }
+  assert.deepEqual(pickAllowedKinds([lockedPoly, freePoint], null), freePoint)
+  assert.deepEqual(pickAllowedKinds([lockedPoly], null), {
+    id: 'sf-1',
+    kind: 'polysurface',
+    distance: 0.5,
+    locked: true,
+  })
 })
 
 test('屏幕投影：列主序矩阵、屏幕中心与相机后方', () => {

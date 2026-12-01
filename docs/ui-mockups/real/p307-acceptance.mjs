@@ -285,6 +285,8 @@ let browser = null
 let page = null
 let server = null
 let polysurfaceId = null
+// P310：native kernel 直调阶段可能在中途抛错，句柄要留到 finally 统一关闭。
+let nativeKernel = null
 
 try {
   rmSync(DATA_DIR, { recursive: true, force: true })
@@ -558,6 +560,7 @@ try {
     startupTimeoutMs: 15000,
   })
   const kernel = await NativeOcctKernel.open(kernelTransport)
+  nativeKernel = kernel
   expect(
     kernel.capabilities.brepUntrim === true,
     '能力表：native handshake 后 KernelCapabilities.brepUntrim = true',
@@ -573,6 +576,7 @@ try {
     `${String(direct.faceCount)} / ${String(direct.newFaceArea)}`,
   )
   await kernel.close()
+  nativeKernel = null
 
   /* ── 写文档：polysurface（带逐面颜色 + 样式，验证不被破坏） ── */
   const created = await postJson('/api/geo/objects', {
@@ -822,6 +826,12 @@ try {
   checks.push({ label: '验收脚本未抛异常', pass: false, detail: String(error) })
 } finally {
   if (browser !== null) await browser.close().catch(() => undefined)
+  // P310：native 直调/演示服务的 sidecar 句柄会拖住事件循环（旧脚本只设
+  // exitCode，进程实际不退）。先显式关句柄、停子进程，再按结果退出。
+  if (nativeKernel !== null) {
+    await nativeKernel.close().catch(() => undefined)
+    nativeKernel = null
+  }
   await stopServer(server)
   const passed = checks.filter((check) => check.pass).length
   const failed = checks.length - passed
@@ -831,5 +841,5 @@ try {
     `${log.join('\n')}\n`,
     'utf8',
   )
-  if (failed > 0) process.exitCode = 1
+  process.exit(failed > 0 ? 1 : 0)
 }
