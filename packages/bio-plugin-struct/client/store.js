@@ -38,6 +38,11 @@ import {
 import { createDefaultDisplayPersistence } from './persist.js'
 import { isColorMode } from './model-color.js'
 import { isPointerProfile } from './pointer-profile.js'
+import {
+  getResultColorProvider,
+  listResultColorProviders,
+  resolveResultColorPayload,
+} from './result-color.js'
 import { isSolidDisplayMode } from './solid-display.js'
 import { isSurfaceDisplayMode } from './surface-display.js'
 import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibility.js'
@@ -431,6 +436,15 @@ export const store = {
    * 却被勾选的变形视图），与「尚未求解」的事实矛盾。
    */
   resultView: 'none',
+  /**
+   * 通用结果云图（`resultView === 'resultColor'`）当前选中的 provider id。
+   *
+   * `null` = 没选（视口显示"未选择提供者"）；provider 由其它专业插件经
+   * `result-color.js` 注册，基础包**不知道**它是什么（钢结构 D/C、混凝土
+   * 利用率…）。切到 `resultColor` 而尚未选过时，`setResultView` 自动挑
+   * 第一个已注册的 provider，避免用户点进一个空视图。
+   */
+  resultColorProviderId: null,
   /**
    * 框架应力云图的服务端 payload（`GET /api/struct/frame-stress` 的 200 响应）。
    *
@@ -1461,6 +1475,13 @@ export const store = {
    */
   setResultView(view) {
     if (!VIEWS.has(view)) return
+    // 通用结果云图：没选过 provider 时自动挑第一个已注册的（注册表顺序），
+    // 否则用户会点进一个"未选择提供者"的空视图。没有任何 provider 时保持
+    // null——视口据此显示可操作提示（去启用对应插件）。
+    if (view === 'resultColor' && this.resultColorProviderId === null) {
+      const first = listResultColorProviders()[0]
+      if (first !== undefined) this.resultColorProviderId = first.id
+    }
     this.resultView = view
     // 框架应力按工况现取（读 `/api/struct/frame-stress`）。请求在后台跑，
     // 失败写 `frameStressError`；视图切换本身仍然同步生效（与其它视图一致）。
@@ -1474,6 +1495,68 @@ export const store = {
       }
     }
     this.emit()
+  },
+
+  /**
+   * 通用结果云图的基础输入上下文（交给 provider 判定结果是否过期）。
+   *
+   * `documentGuid` 优先取工作台文档（`/api/struct/state`），退化到本次求解响应
+   * 自带的文档摘要；`inputHash` 只用**求解结果**的哈希（钢结果就是按它绑定）。
+   * 两者任一缺失时不猜：provider 拿到的是 `null`，按"无法判定"返回 null，
+   * 不拿旧值着色。
+   *
+   * @returns {{documentGuid:string|null, inputHash:string|null, caseName:string|null}}
+   */
+  resultColorContext() {
+    const documentGuid =
+      typeof this.document?.guid === 'string' && this.document.guid !== ''
+        ? this.document.guid
+        : typeof this.solution?.document?.guid === 'string' && this.solution.document.guid !== ''
+          ? this.solution.document.guid
+          : null
+    const inputHash =
+      typeof this.solution?.inputHash === 'string' && this.solution.inputHash !== ''
+        ? this.solution.inputHash
+        : null
+    return {
+      documentGuid,
+      inputHash,
+      caseName: typeof this.caseName === 'string' ? this.caseName : null,
+    }
+  },
+
+  /**
+   * 当前 provider 的归一化云图数据；没有 provider / 无结果 / 已过期 → `null`。
+   *
+   * 只读：不请求、不缓存（provider 自己缓存异步数据）。视口每次 `sync` 问一次。
+   *
+   * @returns {ReturnType<typeof resolveResultColorPayload>}
+   */
+  resultColorPayload() {
+    const provider = getResultColorProvider(this.resultColorProviderId)
+    if (provider === null) return null
+    return resolveResultColorPayload(provider, this.resultColorContext())
+  },
+
+  /**
+   * 选中通用结果云图的 provider。
+   *
+   * - `null` = 取消选择；若当前正看 `resultColor` 则同时回到原始模型视图
+   *   （没有 provider 的云图没有可画的东西）；
+   * - 未注册的 id 直接忽略（返回 false）：跨插件调用不信任输入，也不落到
+   *   一个"看起来切了、其实没有数据源"的状态。
+   *
+   * @param {string|null} id
+   * @returns {boolean} 是否真的改了状态（没改不 emit，不白重建一帧）
+   */
+  setResultColorProvider(id) {
+    const next = typeof id === 'string' && id !== '' ? id : null
+    if (next !== null && getResultColorProvider(next) === null) return false
+    if (this.resultColorProviderId === next) return false
+    this.resultColorProviderId = next
+    if (next === null && this.resultView === 'resultColor') this.resultView = 'none'
+    this.emit()
+    return true
   },
 
   /**
@@ -1500,6 +1583,7 @@ export const store = {
       this.hiddenMemberIds instanceof Set ? this.hiddenMemberIds.size > 0 : false
     const changed =
       this.resultView !== 'none' ||
+      this.resultColorProviderId !== null ||
       this.showPointLoads === true ||
       this.showFrameLoads === true ||
       this.showSurfaceLoads === true ||
@@ -1512,6 +1596,7 @@ export const store = {
       this.resultStep !== 1 ||
       hadHidden
     this.resultView = 'none'
+    this.resultColorProviderId = null
     this.showPointLoads = false
     this.showFrameLoads = false
     this.showSurfaceLoads = false
@@ -1546,6 +1631,11 @@ export const store = {
   hasAvailableResult(view = this.resultView) {
     if (view === 'none') return true
     if (view === 'mode') return modeCount(this.modal) > 0
+    if (view === 'resultColor') {
+      // 有 provider 且它**当前**给得出与本次求解匹配的数据才算可用；过期 /
+      // 未验算 / 没有 provider 都算不可用（提示通道据此指路，不画假云图）。
+      return this.resultColorPayload() !== null
+    }
     if (view === 'frameStress') {
       // 与 deformation 同判据的**静力部分**：框架应力只来自 `cases` 里的
       // 静力结果/组合；时程（`timeHistories`）与模态没有端力，不能算"可用"。
@@ -2120,6 +2210,9 @@ export function applyResultsCleared(detail) {
   store.resultStep = 1
   store.clearFrameStress()
   store.resultView = 'none'
+  // 通用结果云图的选择也清掉：provider 的数据以 inputHash 绑定，结果没了
+  // 就只剩一个贴不上任何数的旧入口。
+  store.resultColorProviderId = null
   store.setStatus(cleared > 0 ? `结果已清空（${cleared} 条工况）：尚未求解` : '结果已清空：尚未求解')
   store.emit()
   return true

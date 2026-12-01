@@ -1,0 +1,106 @@
+演示服务 PID=1212315（端口 5480，数据 /tmp/p326-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5480
+演示服务已启动：http://127.0.0.1:5480/
+PASS 演示服务启动（BIO_PROFILE=struct）
+PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS portal-frame 工作区打开（结构 + 工作台 + 钢结构客户端装配完成）
+PASS P326-01 基础 6 包 grep 无 steel-design import
+PASS P326-01 钢插件注册了 steel-utilization provider：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"}]
+PASS P326-01 provider label：钢结构 D/C 利用率
+PASS P326-01 provider 单位是 D/C：D/C
+PASS P326-02 结果页出现「结果云图 · 钢结构 D/C 利用率」按钮
+PASS P326-02 结果页新增「结果云图」组：变形与模态 / 内力 / 应力 / 框架应力 / 结果云图 / 输出 / 工况
+▶ 打开 steel-frame 夹具
+PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+▶ 未验算态检查完成
+PASS P326-03 云图视图选中钢 provider
+PASS P326-03 未验算时没有可着色构件：0
+PASS P326-03 左下角给出可操作提示（先运行验算）：钢结构 D/C 云图：暂无可用结果。请先在「钢结构」页点「运行验算」（结果必须对应当前求解）。
+PASS P326-03 无结果时不显示色条
+PASS P326-03 无结果时构件保持默认色（不拿旧值/中性色冒充云图）
+▶ 开始真机求解
+▶ 求解完成，开始钢验算
+PASS 钢结构运行验算 200：{"ok":true,"result":{"documentGuid":"37Hv3s0Ev1Gwy1o17gmqyf","inputHash":"25c9c6ee","generatedAt":"2026-12-01T16:46:58.752Z","preferences":{"codeVersion":"GB 50
+▶ 钢验算完成，等待 provider 数据到达视口
+PASS P326-04 真机钢验算给出最大 D/C：0.8672043268061204
+▶ 求解后工作台已自动切到变形视图，重新点「结果云图」
+PASS P326-04 当前视图是结果云图：resultColor
+PASS P326-04 provider id 正确：steel-utilization
+PASS P326-04 云图覆盖 3 根钢构件：3
+PASS P326-04 色阶上界 = 验算最大 D/C：0.8672043268061204 vs 0.8672043268061204
+PASS P326-04 色阶下界 = 0（D/C 非负）：0
+PASS P326-04 线框仍只有 1 个构件批次（不是逐构件重建）：1
+PASS P326-04 读到 ≥3 根构件的真实顶点色：3
+PASS P326-04 构件颜色按 D/C 分层（不是同一个色）：2
+PASS P326-04 云图颜色已覆盖默认构件色
+PASS P326-04 右缘色条可见
+PASS P326-04 色条标题 = provider label：钢结构 D/C 利用率
+0.8672
+0.4336
+0.0000
+按构件包络最大 D/C，不按站/单元
+PASS P326-04 色条刻度写最大 D/C（4 位小数）：钢结构 D/C 利用率
+0.8672
+0.4336
+0.0000
+按构件包络最大 D/C，不按站/单元
+PASS P326-04 图例数据来自 provider
+PASS P326-05 屏幕上拾取到一根构件
+PASS P326-05 悬停命中同一根构件：4 vs 4
+PASS P326-05 悬停读数含构件号：构件 #4 · 钢结构 D/C 利用率 0.2044 · 基本组合 · 站 3.00 · gb50017-2017.8.2.5-2 · GB 50017-2017 8.2.5-2
+PASS P326-05 悬停读数含 D/C 数值：构件 #4 · 钢结构 D/C 利用率 0.2044 · 基本组合 · 站 3.00 · gb50017-2017.8.2.5-2 · GB 50017-2017 8.2.5-2
+PASS P326-05 选中构件的 D/C 可读出
+PASS P326-05 左下角显示选中构件值：⚠ 选中构件 #4 · 钢结构 D/C 利用率 0.2044 · 基本组合 · 站 3.00 · gb50017-2017.8.2.5-2 · GB 50017-2017 8.2.5-2
+PASS P326-06 结果视图互斥：云图 → 变形
+PASS P326-06 变形视图的色条换成了位移色条：位移矢量长度 |u| (m)
+6.61129e-5
+3.30564e-5
+0
+PASS P326-06 切回云图仍取到 3 根构件 D/C：3
+PASS P326-06 还原后仍读到构件批次颜色：3
+PASS P326-06 退出云图后顶点色恢复默认构件色：[{"id":3,"rgb":[0.2750000059604645,0.4790000021457672,0.6869999766349792]},{"id":4,"rgb":[0.2750000059604645,0.4790000021457672,0.6869999766349792]}]
+PASS P326-06 退出云图后色条消失
+PASS P326-07 读到钢材料定义
+PASS P326-07 改材料 E（改变求解输入哈希）：{"kind":"material","action":"update","id":1}
+PASS P326-07 第二次真机求解 200：{"workspaceId":"steel-frame","origin":"fixture","document":{"formatVersion":6,"guid":"37Hv3s0Ev1Gwy1o17gmqyf","name":"钢结构门式刚架"},"dofs":6,"nodes":[{"id":1,"coord
+PASS P326-07 输入哈希真的变了：25c9c6ee → 3adb58dc
+PASS P326-07 服务端把旧钢结果判为过期
+PASS P326-07 resultStale = true
+PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS P326-07 过期后不再有可着色构件：0
+PASS P326-07 过期态给出可读提示：钢结构 D/C 云图：暂无可用结果。请先在「钢结构」页点「运行验算」（结果必须对应当前求解）。
+PASS P326-07 过期态不显示旧色条
+PASS P326-07 过期后不拿旧 D/C 着色（顶点色恢复默认）
+PASS 钢结构运行验算 200：{"ok":true,"result":{"documentGuid":"37Hv3s0Ev1Gwy1o17gmqyf","inputHash":"3adb58dc","generatedAt":"2026-12-01T16:47:06.283Z","preferences":{"codeVersion":"GB 50
+▶ 重新验算完成，等待云图恢复
+PASS P326-07 重新运行验算后云图恢复 3 根
+PASS P326-07 恢复后色条回来
+PASS P326-08 禁用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS P326-08 禁用后 /api/steel 503（无残留路由）
+PASS P326-08 禁用后 Ribbon 无「钢结构」残留：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图
+PASS P326-08 禁用后 provider 从基础注册表注销：[]
+PASS P326-08 禁用后结果页云图命令消失
+PASS P326-08 禁用后「结果云图」组消失：变形与模态 / 内力 / 应力 / 框架应力 / 输出 / 工况
+PASS P326-08 禁用后基础视口正常挂载
+PASS P326-08 重新启用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
+PASS P326-08 插件重新启用
+PASS P326-09 生成 20×20 轴网大模型：{"document":{"formatVersion":6,"guid":"0eQzL$_Dr3Lv$99alUXlMI","name":"新工程","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId":2128,"m
+PASS P326-09 框架构件 ≥1000（性能目标）：1281
+PASS P326-09 打开大模型（strict）
+PASS P326-09 大模型求解 200：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"0eQzL$_Dr3Lv$99alUXlMI","name":
+PASS P326-09 大模型运行验算 200：{"ok":true,"result":{"documentGuid":"0eQzL$_Dr3Lv$99alUXlMI","inputHash":"2f681dba","generatedAt":"2026-12-01T16:47:14.538Z","preferences":{"codeVersion":"GB 50
+PASS P326-09 验算覆盖 ≥1000 根钢构件：1281
+PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS P326-09 大模型云图在 8 s 内出来：689 ms
+PASS P326-09 云图覆盖 ≥1000 根构件：1281
+PASS P326-09 1000+ 构件仍只有 1 个线框批次（复用 batch）：1
+PASS P326-09 线框批次含 ≥1000 段构件：1281
+PASS P326-09 大模型颜色按 D/C 分层（≥5 种）：8
+PASS P326-09 高/低 D/C 分别落在色阶两端：warm=45 cool=83
+PASS P326-09 大模型色条可见
+PASS P326-09 大模型色阶上界有限正数：0.5452405286133388
+PASS P326-10 真机 0 pageerror
+PASS P326-10 真机 0 console error
+PASS 断言数 ≥30（实际 82）
+
+P326 真机验收：83/83 PASS
