@@ -28,6 +28,7 @@ playwright-report/
 
 # 演示工作区实例（脚本生成；样本 JSON 才入库）
 bio-workspaces/
+examples/bio-demo-web/assets/
 
 # SAP2000 样例模型（用户提供，勿入库）
 samples/
