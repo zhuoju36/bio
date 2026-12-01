@@ -257,6 +257,30 @@ TopoDS_Shape& requireBodyShape(Session& session, const std::string& bodyId) {
   return found->second;
 }
 
+/**
+ * 解码 BRep 的 base64 文本，并在**解码前**先按编码长度判上限（P322）。
+ *
+ * base64 的 4→3 展开意味着先解码再判上限已经付过最多 3/4 编码长度的内存；
+ * 这里用 `(len + 3) / 4 * 3` 的上界提前拒绝，解码后再复核一次真实长度（防止
+ * 调用方/客户端估算分歧）。所有 BRep 入参共用同一口径（kMaxBrepEditBytes）。
+ */
+std::string decodeBrepBase64(const std::string& bytesBase64, const std::string& what) {
+  const std::size_t encodedUpper = (bytesBase64.size() + 3U) / 4U * 3U;
+  if (encodedUpper > kMaxBrepEditBytes) {
+    fail("sidecar-limit-exceeded",
+         what + " 的 base64 有 " + std::to_string(bytesBase64.size()) + " 字符（解码上界 " +
+             std::to_string(encodedUpper) + " B），超过上限 " + std::to_string(kMaxBrepEditBytes) +
+             " B；请在发送前先简化/分块形状。");
+  }
+  std::string text = base64Decode(bytesBase64);
+  if (text.size() > kMaxBrepEditBytes) {
+    fail("sidecar-limit-exceeded",
+         what + " 解码后 " + std::to_string(text.size()) + " B 超过上限 " +
+             std::to_string(kMaxBrepEditBytes) + " B；请在发送前先简化/分块形状。");
+  }
+  return text;
+}
+
 std::vector<double> requireSizeArray(const json& params) {
   if (!params.contains("size") || !params["size"].is_array()) {
     fail("sidecar-invalid-parameter", "缺少 size（数值数组，单位米）。");
@@ -325,6 +349,10 @@ json Sidecar::handshakeJson() const {
       {"bodyTessellate", true},
       {"bodyQuery", true},
       {"bodyDispose", true},
+      // P322：单句柄回收。旧 sidecar 不报这两项时客户端只把 dispose 当可选
+      // housekeeping（缺失不阻塞编辑），因此仍是加法能力项。
+      {"disposeSurface", true},
+      {"disposeShape", true},
       {"solidKernel", true},
   };
   const json limits = {
@@ -332,6 +360,8 @@ json Sidecar::handshakeJson() const {
       {"maxShapesPerSession", kMaxShapesPerSession},
       {"maxLineChars", kMaxLineChars},
       {"maxTriangles", kMaxTriangles},
+      // P322：STL 导出受单行 64 MiB（base64 4/3）约束，比网格化上限更小。
+      {"maxStlExportTriangles", kMaxStlExportTriangles},
   };
   return {
       {"protocolVersion", 1},
@@ -564,12 +594,7 @@ json Sidecar::meshToBrep(const json& params) {
 json Sidecar::filletBrepEdges(const json& params) {
   Session& session = requireSession(params);
   const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
-  const std::string text = base64Decode(bytesBase64);
-  if (text.size() > kMaxBrepEditBytes) {
-    fail("sidecar-limit-exceeded",
-         "BRep 字节 " + std::to_string(text.size()) + " B 超过边圆角上限 " +
-             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
-  }
+  const std::string text = decodeBrepBase64(bytesBase64, "边圆角 BRep");
   if (!params.contains("radius")) {
     fail("sidecar-invalid-parameter", "缺少 radius（正数，单位米）。");
   }
@@ -634,12 +659,7 @@ json Sidecar::filletBrepEdges(const json& params) {
 json Sidecar::untrimBrepFace(const json& params) {
   Session& session = requireSession(params);
   const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
-  const std::string text = base64Decode(bytesBase64);
-  if (text.size() > kMaxBrepEditBytes) {
-    fail("sidecar-limit-exceeded",
-         "BRep 字节 " + std::to_string(text.size()) + " B 超过面级反修剪上限 " +
-             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
-  }
+  const std::string text = decodeBrepBase64(bytesBase64, "面级反修剪 BRep");
   const int faceId = requireIndex(params, "faceId");
   const double tolerance = optionalNumber(params, "tolerance", 1.0e-4);
   if (!(tolerance > 0) || tolerance > 1.0) {
@@ -662,12 +682,7 @@ json Sidecar::untrimBrepFace(const json& params) {
 json Sidecar::blendBrepEdges(const json& params) {
   Session& session = requireSession(params);
   const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
-  const std::string text = base64Decode(bytesBase64);
-  if (text.size() > kMaxBrepEditBytes) {
-    fail("sidecar-limit-exceeded",
-         "BRep 字节 " + std::to_string(text.size()) + " B 超过边混接上限 " +
-             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
-  }
+  const std::string text = decodeBrepBase64(bytesBase64, "边混接 BRep");
   const BlendRadiusSpec radii = parseBlendRadiusSpec(params);
   std::string continuity = "G1";
   if (params.contains("continuity") && !params["continuity"].is_null()) {
@@ -694,12 +709,7 @@ json Sidecar::blendBrepEdges(const json& params) {
 json Sidecar::blendBrepSurfaces(const json& params) {
   Session& session = requireSession(params);
   const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
-  const std::string text = base64Decode(bytesBase64);
-  if (text.size() > kMaxBrepEditBytes) {
-    fail("sidecar-limit-exceeded",
-         "BRep 字节 " + std::to_string(text.size()) + " B 超过面混接上限 " +
-             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
-  }
+  const std::string text = decodeBrepBase64(bytesBase64, "面混接 BRep");
   std::string continuity = "G0";
   if (params.contains("continuity") && !params["continuity"].is_null()) {
     continuity = requireString(params, "continuity", "continuity");
@@ -923,6 +933,26 @@ json Sidecar::disposeBody(const json& params) {
   return {{"disposed", session.bodies.erase(bodyId) > 0}};
 }
 
+/*
+ * P322：单句柄回收。
+ *
+ * 形状/曲面在 session 内各有 kMaxShapesPerSession / kMaxSurfacesPerSession
+ * 上限；此前只有 disposeSession 能释放，长编辑会话（每次 rebuildFace 都新增
+ * 一个 face-N shape）会在 256 次后永久拒绝，只能整会话丢弃。这里补上按句柄
+ * 释放：不存在的句柄返回 false（幂等，与 disposeBody 同口径）。
+ */
+json Sidecar::disposeSurface(const json& params) {
+  Session& session = requireSession(params);
+  const std::string surfaceId = requireString(params, "surfaceId", "surfaceId");
+  return {{"disposed", session.surfaces.erase(surfaceId) > 0}};
+}
+
+json Sidecar::disposeShape(const json& params) {
+  Session& session = requireSession(params);
+  const std::string shapeId = requireString(params, "shapeId", "shapeId");
+  return {{"disposed", session.shapes.erase(shapeId) > 0}};
+}
+
 json Sidecar::importBody(const json& params) {
   Session& session = requireSession(params);
   requireBodyCapacity(session);
@@ -935,7 +965,7 @@ json Sidecar::importBody(const json& params) {
              " 导入；只支持 brep（BRepTools 文本）。");
   }
   const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
-  const std::string text = base64Decode(bytesBase64);
+  const std::string text = decodeBrepBase64(bytesBase64, "导入 BRep");
   const TopoDS_Shape shape = importBrepText(text);
   ++session.bodySequence;
   const std::string bodyId = "body-" + std::to_string(session.bodySequence);
@@ -956,7 +986,15 @@ json Sidecar::exportBody(const json& params) {
   } else if (format == "stl") {
     const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
     const double angle = optionalNumber(params, "angle", 0.5);
-    bytes = exportStlBinary(shape, deflection, angle, kMaxTriangles);
+    // 调用方可以要求**更低**的三角预算（例如 UI 想先把过大的导出挡在
+    // 30 s/64 Mi 单行之前）；不能高于协议上限，否则会绕过单行预算。
+    const int maxTriangles = optionalInt(params, "maxTriangles", kMaxStlExportTriangles);
+    if (maxTriangles < 1 || maxTriangles > kMaxStlExportTriangles) {
+      fail("sidecar-invalid-parameter",
+           "exportBody.maxTriangles 必须在 1.." + std::to_string(kMaxStlExportTriangles) +
+               "（协议单行上限）；收到 " + std::to_string(maxTriangles) + "。");
+    }
+    bytes = exportStlBinary(shape, deflection, angle, maxTriangles);
     extension = "stl";
   } else if (format == "step" || format == "iges") {
     fail("sidecar-unsupported-format",
@@ -1007,6 +1045,8 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "tessellateBody") return tessellateBody(params);
   if (method == "queryBody") return queryBody(params);
   if (method == "disposeBody") return disposeBody(params);
+  if (method == "disposeSurface") return disposeSurface(params);
+  if (method == "disposeShape") return disposeShape(params);
   if (method == "importBody") return importBody(params);
   if (method == "exportBody") return exportBody(params);
   fail("sidecar-invalid-parameter", "未知方法 " + method + "。");
@@ -1015,6 +1055,50 @@ json Sidecar::handle(const std::string& method, const json& params) {
 /* ─────────────────────────── 协议主循环 ─────────────────────────── */
 
 namespace {
+
+/**
+ * 有界行读取器（P322）。
+ *
+ * `std::getline` 在遇到换行前会把整行读进 `std::string`：客户端只要发一条
+ * "没有换行的 100 GB"，进程就会在事后判 64 Mi 上限之前先被读爆。这里逐字节
+ * 从 `std::cin` 取（`sync_with_stdio(false)` 之后底层 filebuf 自带缓冲），
+ * 只在 `kMaxLineChars` 以内累积；超限后把剩余字节丢弃到行尾再报错，单行内存
+ * 占用有硬上界。
+ *
+ * 不能用 `std::istream::read(buf, 64K)`：那是**阻塞**读满或 EOF，管道里不足
+ * 64K 时握手会一直等下去（会表现为真机 handshake 超时）。
+ */
+class BoundedLineReader {
+ public:
+  enum class Result { Line, TooLong, End };
+
+  explicit BoundedLineReader(std::istream& input) : input_(input) {}
+
+  Result next(std::string& line) {
+    line.clear();
+    bool tooLong = false;
+    bool consumed = false;
+    int ch = 0;
+    while ((ch = input_.get()) != std::char_traits<char>::eof()) {
+      if (ch == '\n') return tooLong ? Result::TooLong : Result::Line;
+      consumed = true;
+      if (tooLong) continue;
+      if (line.size() >= kMaxLineChars) {
+        // 丢弃当前行余下字节；清空已读部分，内存回到常量级。
+        tooLong = true;
+        line.clear();
+        line.shrink_to_fit();
+        continue;
+      }
+      line.push_back(static_cast<char>(ch));
+    }
+    if (tooLong) return Result::TooLong;
+    return consumed ? Result::Line : Result::End;
+  }
+
+ private:
+  std::istream& input_;
+};
 
 void writeLine(const json& value) {
   std::cout << value.dump() << '\n' << std::flush;
@@ -1040,9 +1124,12 @@ int runSidecar() {
   std::cin.tie(nullptr);
 
   Sidecar sidecar;
+  BoundedLineReader reader(std::cin);
   std::string line;
-  while (std::getline(std::cin, line)) {
-    if (line.size() > kMaxLineChars) {
+  while (true) {
+    const BoundedLineReader::Result read = reader.next(line);
+    if (read == BoundedLineReader::Result::End) break;
+    if (read == BoundedLineReader::Result::TooLong) {
       writeError(0, "sidecar-limit-exceeded",
                  "请求行超过 " + std::to_string(kMaxLineChars) + " 字符上限。");
       continue;
