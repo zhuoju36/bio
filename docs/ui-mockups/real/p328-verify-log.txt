@@ -1,0 +1,101 @@
+演示服务 PID=1249920（端口 5293，数据 /tmp/p328-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5293
+PASS 演示服务就绪（arch-scheme）
+PASS bio-ui dist 含 P328 富候选渲染
+── ① 壳结构 ──
+PASS 命令坞根仍是 .bio-cmd-dock[data-role=command-dock]
+PASS 命令坞走 bio-ui CommandDock 壳（.bio-ui-command-dock）
+PASS 历史区 role=log：log
+PASS 历史区 aria-live=polite：polite
+PASS 输入框是 combobox（补全由壳声明）：combobox
+PASS 补全初始收起（aria-expanded=false）
+PASS 命令输入框仍是 28px（P285 口径）：28
+PASS P302：输入框上方不再有 [data-role=command-prompt]：0
+PASS P302：没有 .bio-cmd-dock-prompt：0
+PASS 输入框下方说明行仍是 command-input-hint
+PASS 右侧执行器/提示栏 [data-role=command-proposals] 保留
+PASS 侧栏标题保留「提示 / 选项」：提示 / 选项
+PASS 侧栏竖分隔条 [data-role=command-vsplit] 保留
+PASS 运行中/错误徽标仍在输入行
+PASS 侧栏有可点击 chips：10
+PASS 候选列表 role=listbox：listbox
+── ② 富候选 ──
+PASS 输入 cp 弹出候选列表（边打边列）
+PASS 候选 1–8 条：8
+PASS 精确别名 cp 排第一：cad3d.cplane.status
+PASS 富行显示别名 + 命令 id + 标题：cp cplane cad3d.cplane.status 工作平面
+PASS data-alias/data-value 是稳定别名
+PASS 富行主标签 slot：cp
+PASS 富行别名段（同命令其它别名）：cplane
+PASS 富行命令 id 段：cad3d.cplane.status
+PASS 富行标题段：工作平面
+PASS 富行图标 slot 存在（本轮无图标数据，留空槽位）
+PASS 包含匹配：oly → cad3d.draw.polyline：["cad3d.draw.polyline","cad3d.surface.polysurface","cad3d.surface.polysurface-rebuild"]
+PASS 别名匹配：cplane → 工作平面命令排第一：cad3d.cplane.status
+PASS 标题仍可搜（壳不按 title 二次过滤掉排序器给出的行）：["cad3d.cplane.status","cad3d.cplane.list","cad3d.cplane.set","cad3d.cplane.save"]
+PASS 无匹配时候选列表收起
+PASS 无匹配时候选行为 0
+── ③ 键盘 ──
+PASS ↓ 移动活动项并同步 aria-activedescendant：{"activeDescendant":"bio-ui-command-list-1-option-1","selected":["bio-ui-command-list-1-option-1"]}
+PASS End 跳到最后一个候选：bio-ui-command-list-1-option-7
+PASS Home 回到第一个候选：bio-ui-command-list-1-option-0
+PASS Tab 回填稳定 value（不是命令 id/标题）：cpm vs cpm
+PASS Tab 回填后候选收起
+PASS 边打边列时 Enter 提交当前文本（回显 > cp）：["echo:cp","result:工作平面：World XY"]
+PASS 提交文本后命令真的执行（cp 结果进历史）
+PASS ↑/↓ 选中后 Enter 执行该候选（回显候选别名）：["result:工作平面：World XY","echo:cpm","error:先打开控制点（命令「打开控制点」）。"]
+PASS Esc 用例：候选列表已打开
+PASS Esc 只收起候选列表
+PASS Esc 收列表不丢输入
+PASS 第二次 Esc 清空输入
+PASS 鼠标点击候选立即执行并写结果：["error:先打开控制点（命令「打开控制点」）。","echo:cp","result:工作平面：World XY"]
+── ④ 历史 / 执行 / 徽标 ──
+PASS 命令回显进历史区
+PASS ? 帮助列出全部命令
+PASS 未知命令错误进历史区
+PASS 错误徽标显示在命令标签
+PASS session.create 创建一个点（夹具）
+PASS 创建后对象数 +1：0→1
+PASS 命令 u 撤销一条写入：0
+PASS 命令 r 重做一条写入：1
+PASS 空输入 Space 重复上一命令（历史新增）
+PASS ↑ 回看历史命令
+PASS Ctrl+L 后历史只剩提示行
+PASS Ctrl+L 提示写进历史
+PASS Ctrl+L 同步业务消息缓冲
+── ⑤ chips / setPrompt / 侧栏 ──
+PASS 默认提示/选项 chips 可点：10
+PASS 点击 chip 写入输入框
+PASS setPrompt 改写输入框下方说明（壳渲染提示文本）：P328 预留：选择起点方式（选项：端点 · 中点）
+PASS setPrompt 选项成为可点击 chips
+PASS 点击 P328 选项 chip 写入输入框
+PASS clearPrompt 恢复默认 chips
+PASS 竖分隔条拖动把侧栏拉宽：237→298
+PASS 侧栏宽度写进 dock 持久化（每标签宽度）：{"command":281}
+截图 /tmp/p328-01-command-dock.png
+── ⑥ 选择阶段 ──
+PASS 创建一条直线（选择阶段夹具）
+PASS 选择阶段已激活（commandSession.active）
+PASS 选择阶段自动切到「命令」标签
+PASS 选择阶段提示写进输入框下方说明：定数等分：请选择曲线（需 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消（选项：完成 Enter · 取消 Esc）
+PASS 选择阶段带「完成 / 取消」chips：2
+PASS 空 Enter 被选择会话接管（未结束）
+PASS 选择阶段 Enter 零写入
+PASS 选择阶段 Enter 在历史留下记录
+PASS Esc 取消选择阶段
+PASS 取消选择阶段零写入（对象数不变）
+PASS 取消写进命令历史
+PASS 选择阶段有「取消」chip
+PASS 点「取消」chip 退出选择阶段
+PASS 点「取消」chip 零写入
+── ⑦ 收尾 ──
+截图 /tmp/p328-02-history.png
+截图 /tmp/p328-03-rich-candidates.png
+截图 /tmp/p328-04-dock-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+断言：84/84 通过
+
+结果：PASS
