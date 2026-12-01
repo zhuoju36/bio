@@ -272,10 +272,15 @@ function blankParams() {
     solution: 'standard',
     /** 非线性类型（P5.2b）：geometric（缺省）/ material（实体 J2）。 */
     nonlinearity: 'geometric',
-    spectrumKind: 'acceleration',
-    spectrumInterpolation: 'linear',
-    spectrumText: '',
-    spectrumName: '',
+    /**
+     * 命名反应谱引用（新文档的唯一谱输入方式）。
+     *
+     * legacy 内联谱不再在界面里编辑：打开旧文档时 store 打开路径会把内联谱
+     * 迁移成命名谱，因此这里看到的永远是 id。空串 = 还没选。
+     */
+    spectrumId: '',
+    /** 打开时发现 legacy 内联谱但迁移未生效时的只读提示（保存前必须选谱）。 */
+    legacySpectrumNote: '',
     damping: '0.05',
     combination: 'cqc',
     /**
@@ -715,18 +720,14 @@ export function draftFromCase(loadCase) {
       typeof spec.loadApplication === 'string' ? spec.loadApplication : defaults.loadApplication,
     solution: typeof spec.solution === 'string' ? spec.solution : defaults.solution,
     nonlinearity: spec.nonlinearity === 'material' ? 'material' : defaults.nonlinearity,
-    spectrumKind:
-      spectrum?.kind === 'reference'
-        ? 'reference'
-        : typeof spectrum?.valueKind === 'string'
-          ? spectrum.valueKind
-          : defaults.spectrumKind,
-    spectrumInterpolation:
-      typeof spectrum?.interpolation === 'string'
-        ? spectrum.interpolation
-        : defaults.spectrumInterpolation,
-    spectrumName: typeof spectrum?.name === 'string' ? spectrum.name : '',
-    spectrumText: spectrum?.kind === 'inline' ? formatSpectrumPoints(spectrum.points) : '',
+    spectrumId:
+      typeof spec.spectrumId === 'number' && Number.isInteger(spec.spectrumId) && spec.spectrumId > 0
+        ? String(spec.spectrumId)
+        : '',
+    legacySpectrumNote:
+      spec.spectrumId === undefined && spectrum !== undefined
+        ? t('workbench.case.dialog.spectrum-legacy')
+        : '',
     damping: textOf(spec.damping, defaults.damping),
     combination: typeof spec.combination === 'string' ? spec.combination : defaults.combination,
     stagesText: JSON.stringify(Array.isArray(spec.stages) ? spec.stages : [], null, 2),
@@ -1147,23 +1148,6 @@ export function parseStages(text, document) {
   return { stages: parsed }
 }
 
-/** 从谱参数构造 `SpectrumInput`（假定已通过校验）。 */
-function spectrumFromDraft(params) {
-  if (params.spectrumKind === 'reference') {
-    return { kind: 'reference', name: String(params.spectrumName ?? '').trim() }
-  }
-  const parsed = parseSpectrumPoints(params.spectrumText)
-  if (parsed.error !== undefined) {
-    throw new Error(`buildCaseDefinition：${parsed.error}`)
-  }
-  return {
-    kind: 'inline',
-    points: parsed.points,
-    interpolation: params.spectrumInterpolation === 'log-log' ? 'log-log' : 'linear',
-    valueKind: params.spectrumKind === 'displacement' ? 'displacement' : 'acceleration',
-  }
-}
-
 /**
  * 地面运动草稿 → 文档的 `spec.groundMotion`（假定已通过校验）。
  *
@@ -1451,7 +1435,8 @@ function specFromDraft(draft, document) {
         type: 'response-spectrum',
         ...massSourceSpecFields(params),
         modalCase: String(params.modalCase ?? '').trim(),
-        spectrum: spectrumFromDraft(params),
+        // 新文档只写命名谱引用：点列在内核里由派生层按 id 解析，工况不再内联。
+        spectrumId: Number(params.spectrumId),
         combination:
           params.combination === 'srss' || params.combination === 'abs'
             ? params.combination
@@ -1877,13 +1862,33 @@ export function caseDraftErrors(draft, document, options = {}) {
       if (damping === undefined || damping < 0 || damping >= 1) {
         push('spec.damping', t('workbench.case.spec.damping'))
       }
-      if (params.spectrumKind === 'reference') {
-        if (String(params.spectrumName ?? '').trim() === '') {
-          push('spec.spectrumName', t('workbench.case.spec.spectrum-name'))
+      // 谱输入：新文档只接受命名谱引用（`spec.spectrumId`）。legacy 内联谱在
+      // 打开路径已迁移成命名谱；仍没有 id 的工况必须先选一条谱才能保存——
+      // 静默保留内联点列会让"这条工况用哪条谱"继续不可追踪。
+      {
+        const spectra = Array.isArray(document?.responseSpectra) ? document.responseSpectra : []
+        const rawId = String(params.spectrumId ?? '').trim()
+        const spectrumId = numberFromText(rawId)
+        if (
+          spectrumId === undefined ||
+          !Number.isInteger(spectrumId) ||
+          spectrumId <= 0
+        ) {
+          push(
+            'spec.spectrumId',
+            spectra.length === 0
+              ? t('workbench.case.spec.spectrum-none-defined')
+              : t('workbench.case.spec.spectrum-required'),
+          )
+        } else if (!spectra.some((entry) => entry?.id === spectrumId)) {
+          push(
+            'spec.spectrumId',
+            t('workbench.case.spec.spectrum-not-found', {
+              id: spectrumId,
+              available: spectra.map((entry) => entry?.name).filter(Boolean).join('、') || '—',
+            }),
+          )
         }
-      } else {
-        const parsed = parseSpectrumPoints(params.spectrumText)
-        if (parsed.error !== undefined) push('spec.spectrumText', parsed.error)
       }
       break
     }
@@ -3187,37 +3192,40 @@ export function openCaseDialog(api, options = {}) {
           draft.params.combination,
         )
         addNumber('spec.damping', t('workbench.case.dialog.damping'), draft.params.damping)
-        addSelect(
-          'spec.spectrumKind',
-          t('workbench.case.dialog.spectrum-data'),
-          [
-            ...SPECTRUM_KIND_OPTIONS,
-            { value: 'reference', label: t('workbench.case.dialog.spectrum-reference') },
-          ],
-          draft.params.spectrumKind,
-        )
-        if (draft.params.spectrumKind === 'reference') {
-          addText(
-            'spec.spectrumName',
-            t('workbench.case.dialog.spectrum-name'),
-            draft.params.spectrumName,
-          )
-        } else {
+        // 谱数据只在「定义 → 反应谱」里编辑；工况按 spectrumId 引用。
+        // 下拉里没有"内联点列"这一项：新文档不再内联谱。
+        {
+          const spectra = Array.isArray(currentDocument?.responseSpectra)
+            ? currentDocument.responseSpectra
+            : []
+          const choices = [
+            {
+              value: '',
+              label:
+                spectra.length === 0
+                  ? t('workbench.case.dialog.spectrum-none')
+                  : t('workbench.case.dialog.spectrum-choose'),
+            },
+            ...spectra.map((entry) => ({
+              value: String(entry?.id ?? ''),
+              label: `${String(entry?.name ?? '')}（${entry?.unit === 'm' ? 'm' : 'm/s²'}，` +
+                `${Array.isArray(entry?.points) ? entry.points.length : 0} 点）`,
+            })),
+          ]
+          // legayc 内联谱：迁移未生效时显示只读提示，不提供一个"按内联谱保存"的出口。
+          if (draft.params.legacySpectrumNote !== '') {
+            paramsNote.textContent = draft.params.legacySpectrumNote
+          }
           addSelect(
-            'spec.spectrumInterpolation',
-            t('workbench.case.dialog.interpolation'),
-            SPECTRUM_INTERPOLATION_OPTIONS,
-            draft.params.spectrumInterpolation,
-          )
-          addTextArea(
-            'spec.spectrumText',
-            t('workbench.case.dialog.spectrum-points'),
-            draft.params.spectrumText,
-            4,
-            '0.1 2.5\n0.5 1.2\n1.0 0.6',
+            'spec.spectrumId',
+            t('workbench.case.dialog.spectrum-data'),
+            choices,
+            draft.params.spectrumId,
           )
         }
-        paramsNote.textContent = t('workbench.case.dialog.spectrum-note')
+        if (draft.params.legacySpectrumNote === '') {
+          paramsNote.textContent = t('workbench.case.dialog.spectrum-note')
+        }
         break
       case 'staged-construction': {
         renderStagedParams()

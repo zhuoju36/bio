@@ -42,6 +42,7 @@ import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { openMassSourceDialog } from './mass-source-dialog.js'
+import { openResponseSpectrumDialog } from './response-spectrum-dialog.js'
 import { openTimeFunctionDialog } from './time-function-dialog.js'
 import { createFileCommands } from './file-commands.js'
 import { createHistoryCommands } from './history-commands.js'
@@ -173,14 +174,13 @@ function registerDefinitionCommands(api, source, disposers) {
     '当前宿主没有提供时程函数编辑接口（缺 /api/struct/definitions/time-function），请在宿主桥接该端点。'
   const missingMassSourceReason =
     '当前宿主没有提供质量源编辑接口（缺 /api/struct/definitions/mass-source），请在宿主桥接该端点。'
-  // 反应谱没有独立的"命名谱定义"端点：谱数据与组合方式写在反应谱工况里。
-  // 因此入口是工况对话框（`defaultType` 预设），需要的是工况编辑能力。
+  // 命名反应谱库（左列表右参数 CRUD）：需要定义快照 + 专用保存端点。
   const canEditResponseSpectrum = () =>
     source !== undefined &&
-    typeof source.document === 'function' &&
-    typeof source.saveCase === 'function'
+    typeof source.definitions === 'function' &&
+    typeof source.saveResponseSpectrum === 'function'
   const missingResponseSpectrumReason =
-    '当前宿主没有提供工况编辑接口（缺 /api/struct/load-cases）；反应谱定义写在反应谱工况里，无法打开编辑器。'
+    '当前宿主没有提供反应谱库编辑接口（缺 /api/struct/definitions/response-spectrum），请在宿主桥接该端点。'
 
   const commands = [
     {
@@ -256,10 +256,10 @@ function registerDefinitionCommands(api, source, disposers) {
       },
     },
     {
-      // P313：定义页独立「反应谱」分组，位置在质量源（25）与时程函数（30）
-      // 之间（order 27）。平台没有命名谱库；按钮打开**反应谱工况**编辑器
-      // （类型预设 response-spectrum），谱点列 / 模态工况 / 组合方式都在那里。
-      // 宿主缺工况保存端点时禁用并给出可操作原因，不弹一个保存必失败的窗口。
+      // P315：定义页独立「反应谱」分组，位置在质量源（25）与时程函数（30）
+      // 之间（order 27）。按钮打开**命名反应谱库**（左列表右参数 CRUD）；
+      // 谱数据只在这里定义，反应谱工况按 `spec.spectrumId` 引用。
+      // 宿主缺定义端点时禁用并给出可操作原因，不弹一个保存必失败的窗口。
       id: 'struct.define.response-spectrum',
       title: definitionTitle('workbench.define.response-spectrum'),
       tab: 'define',
@@ -275,17 +275,10 @@ function registerDefinitionCommands(api, source, disposers) {
           return
         }
         try {
-          openCaseDialog(api, {
-            source,
-            defaultType: 'response-spectrum',
-            onSaved: () => store.refresh(),
-            selectedMemberIds: Array.isArray(store.state.selectionSet?.members)
-              ? store.state.selectionSet.members
-              : [],
-          })
+          openResponseSpectrumDialog(api, { source, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
-            `反应谱工况窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            `反应谱库窗口打不开：${error instanceof Error ? error.message : String(error)}`,
             'error',
           )
         }

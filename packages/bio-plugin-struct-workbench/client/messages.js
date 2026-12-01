@@ -1788,6 +1788,56 @@ export const workbenchMessages = {
     'workbench.mass-source.delete-failed': '删除质量源失败。',
     'workbench.mass-source.saved': '已保存质量源「{name}」（id {id}）。',
     'workbench.mass-source.no-source': '质量源：数据源没有定义编辑能力（缺 definitions / saveMassSource），请确认宿主已升级 /api/struct/definitions/mass-source。',
+    // ── 命名反应谱库（定义页「反应谱」）────────────────────────────────
+    'workbench.case.dialog.spectrum-legacy': '该工况使用旧版内联谱：打开文档时应已自动迁移为命名谱。请到「定义 → 反应谱」确认谱库，再在这里选择一条谱。',
+    'workbench.case.dialog.spectrum-none': '（尚未定义反应谱）',
+    'workbench.case.dialog.spectrum-choose': '（选择一条谱）',
+    'workbench.case.spec.spectrum-required': '请选择一条命名反应谱：谱数据在「定义 → 反应谱」里维护，工况只引用 spectrumId。',
+    'workbench.case.spec.spectrum-none-defined': '当前文档还没有命名反应谱：请先到「定义 → 反应谱」新建一条，再回到这里选择。',
+    'workbench.case.spec.spectrum-not-found': '反应谱 id {id} 已不存在；现有谱：{available}。请重新选择。',
+    'workbench.response-spectrum.no-source': '反应谱：数据源没有定义编辑能力（缺 definitions / saveResponseSpectrum），请确认宿主已升级 /api/struct/definitions/response-spectrum。',
+    'workbench.response-spectrum.dialog-title': '反应谱库',
+    'workbench.response-spectrum.list-title': '已定义的谱',
+    'workbench.response-spectrum.new': '新建',
+    'workbench.response-spectrum.empty': '还没有反应谱。点「新建」建一条，再在反应谱工况里按 spectrumId 引用。',
+    'workbench.response-spectrum.new-note': '新建谱：填名称、单位、阻尼与周期-谱值点列。',
+    'workbench.response-spectrum.usage': '被 {count} 个反应谱工况引用。',
+    'workbench.response-spectrum.name': '名称',
+    'workbench.response-spectrum.name-placeholder': '如「GB 50011 中震 阻尼 5%」',
+    'workbench.response-spectrum.name-required': '反应谱名称不能为空。',
+    'workbench.response-spectrum.name-duplicate': '反应谱名称「{name}」已存在，请换一个（谱名是列表 / 报告里唯一的可读标识）。',
+    'workbench.response-spectrum.unit': '谱值单位',
+    'workbench.response-spectrum.unit.acceleration': '加速度谱（m/s²）',
+    'workbench.response-spectrum.unit.displacement': '位移谱（m）',
+    'workbench.response-spectrum.unit-invalid': '谱值单位只能是 m/s² 或 m。',
+    'workbench.response-spectrum.damping': '阻尼比 ζ',
+    'workbench.response-spectrum.damping-invalid': '阻尼比必须是 0 ≤ ζ < 1 的有限数（新的反应谱工况会用它预填）。',
+    'workbench.response-spectrum.interpolation': '插值方式',
+    'workbench.response-spectrum.interpolation.linear': '线性（缺省）',
+    'workbench.response-spectrum.interpolation.log-log': '对数-对数（要求周期与谱值全为正）',
+    'workbench.response-spectrum.description': '备注',
+    'workbench.response-spectrum.description-placeholder': '只做标注，不参与计算',
+    'workbench.response-spectrum.points-title': '周期 - 谱值点列（周期严格升序）',
+    'workbench.response-spectrum.add-point': '添加点',
+    'workbench.response-spectrum.remove-point': '删除第 {index} 个点',
+    'workbench.response-spectrum.points-empty': '至少要有一个谱点。',
+    'workbench.response-spectrum.period-invalid': '第 {index} 个点的周期必须是 ≥ 0 的有限数（s）。',
+    'workbench.response-spectrum.period-order': '第 {index} 个点的周期必须大于前一个（{previous}），点列按周期严格升序。',
+    'workbench.response-spectrum.value-invalid': '第 {index} 个点的谱值必须是有限非负数。',
+    'workbench.response-spectrum.log-log-positive': 'log-log 插值要求周期与谱值都 > 0；若谱在 T=0 处有值，请改用线性插值。',
+    'workbench.response-spectrum.discard': '修改尚未应用，确定放弃？',
+    'workbench.response-spectrum.discard-title': '未应用的修改',
+    'workbench.response-spectrum.discard-detail': '继续会丢弃当前表单里的改动。',
+    'workbench.response-spectrum.discard-confirm': '丢弃修改',
+    'workbench.response-spectrum.save-failed': '保存反应谱失败。',
+    'workbench.response-spectrum.saved': '已保存反应谱「{name}」（id {id}）。',
+    'workbench.response-spectrum.delete-confirm': '删除反应谱「{name}」？被工况引用时服务端会拒绝并点名工况。',
+    'workbench.response-spectrum.delete-title': '删除反应谱',
+    'workbench.response-spectrum.delete-detail': '可以用撤销恢复。',
+    'workbench.response-spectrum.delete-confirm-label': '删除',
+    'workbench.response-spectrum.delete-failed': '删除反应谱失败。',
+    'workbench.response-spectrum.deleted': '已删除反应谱「{name}」。',
+    'workbench.response-spectrum.load-failed': '读取反应谱失败：{message}',
     'workbench.mass-source.tree-empty': '还没有质量源',
     'workbench.mass-source.tree-empty-hint': '模态 / 时程 / 反应谱的「质量从哪来」在这里定义；点此新建',
     'workbench.mass-source.tree-usage': '被 {count} 个工况引用',
@@ -4471,6 +4521,56 @@ export const workbenchMessages = {
     'workbench.mass-source.delete-failed': 'Failed to delete the mass source.',
     'workbench.mass-source.saved': 'Saved mass source "{name}" (id {id}).',
     'workbench.mass-source.no-source': 'Mass sources: the data source lacks definition editing (missing definitions / saveMassSource); make sure the host upgraded /api/struct/definitions/mass-source.',
+    // ── Named response spectrum library ──────────────────────────────
+    'workbench.case.dialog.spectrum-legacy': 'This case uses a legacy inline spectrum; opening the document should have migrated it to a named spectrum. Check the response spectrum library, then select one here.', // needs-review
+    'workbench.case.dialog.spectrum-none': '(no response spectrum defined)', // needs-review
+    'workbench.case.dialog.spectrum-choose': '(select a spectrum)', // needs-review
+    'workbench.case.spec.spectrum-required': 'Select a named response spectrum: spectral data lives in the response spectrum library and cases only reference spectrumId.', // needs-review
+    'workbench.case.spec.spectrum-none-defined': 'The document has no named response spectrum yet: create one in the response spectrum library first, then select it here.', // needs-review
+    'workbench.case.spec.spectrum-not-found': 'Response spectrum id {id} no longer exists; existing spectra: {available}. Select again.', // needs-review
+    'workbench.response-spectrum.no-source': 'Response spectra: the data source lacks definition editing (missing definitions / saveResponseSpectrum); make sure the host upgraded /api/struct/definitions/response-spectrum.', // needs-review
+    'workbench.response-spectrum.dialog-title': 'Response spectrum library', // needs-review
+    'workbench.response-spectrum.list-title': 'Defined spectra', // needs-review
+    'workbench.response-spectrum.new': 'New', // needs-review
+    'workbench.response-spectrum.empty': 'No response spectra yet. Click New to add one, then reference it by spectrumId in a response-spectrum case.', // needs-review
+    'workbench.response-spectrum.new-note': 'New spectrum: enter a name, unit, damping and period-value points.', // needs-review
+    'workbench.response-spectrum.usage': 'Referenced by {count} response-spectrum cases.', // needs-review
+    'workbench.response-spectrum.name': 'Name', // needs-review
+    'workbench.response-spectrum.name-placeholder': 'e.g. GB 50011 design earthquake, 5% damping', // needs-review
+    'workbench.response-spectrum.name-required': 'The response spectrum name is required.', // needs-review
+    'workbench.response-spectrum.name-duplicate': 'The response spectrum name "{name}" already exists; choose another (the name is the readable identifier in lists and reports).', // needs-review
+    'workbench.response-spectrum.unit': 'Spectral value unit', // needs-review
+    'workbench.response-spectrum.unit.acceleration': 'Acceleration spectrum (m/s²)', // needs-review
+    'workbench.response-spectrum.unit.displacement': 'Displacement spectrum (m)', // needs-review
+    'workbench.response-spectrum.unit-invalid': 'The spectral value unit must be m/s² or m.', // needs-review
+    'workbench.response-spectrum.damping': 'Damping ratio ζ', // needs-review
+    'workbench.response-spectrum.damping-invalid': 'The damping ratio must be a finite number with 0 ≤ ζ < 1 (new response-spectrum cases prefill it).', // needs-review
+    'workbench.response-spectrum.interpolation': 'Interpolation', // needs-review
+    'workbench.response-spectrum.interpolation.linear': 'Linear (default)', // needs-review
+    'workbench.response-spectrum.interpolation.log-log': 'Log-log (periods and values must be positive)', // needs-review
+    'workbench.response-spectrum.description': 'Note', // needs-review
+    'workbench.response-spectrum.description-placeholder': 'Annotation only; not used in analysis', // needs-review
+    'workbench.response-spectrum.points-title': 'Period - value points (periods strictly increasing)', // needs-review
+    'workbench.response-spectrum.add-point': 'Add point', // needs-review
+    'workbench.response-spectrum.remove-point': 'Delete point {index}', // needs-review
+    'workbench.response-spectrum.points-empty': 'At least one spectral point is required.', // needs-review
+    'workbench.response-spectrum.period-invalid': 'Point {index}: the period must be a finite number ≥ 0 (s).', // needs-review
+    'workbench.response-spectrum.period-order': 'Point {index}: the period must be greater than the previous one ({previous}); points are sorted by strictly increasing period.', // needs-review
+    'workbench.response-spectrum.value-invalid': 'Point {index}: the spectral value must be a finite non-negative number.', // needs-review
+    'workbench.response-spectrum.log-log-positive': 'Log-log interpolation requires periods and values > 0; if the spectrum has a value at T=0, use linear interpolation.', // needs-review
+    'workbench.response-spectrum.discard': 'Discard the unapplied changes?', // needs-review
+    'workbench.response-spectrum.discard-title': 'Unapplied changes', // needs-review
+    'workbench.response-spectrum.discard-detail': 'Continuing discards the edits in the current form.', // needs-review
+    'workbench.response-spectrum.discard-confirm': 'Discard changes', // needs-review
+    'workbench.response-spectrum.save-failed': 'Failed to save the response spectrum.', // needs-review
+    'workbench.response-spectrum.saved': 'Saved response spectrum "{name}" (id {id}).', // needs-review
+    'workbench.response-spectrum.delete-confirm': 'Delete the response spectrum "{name}"? The server refuses while cases reference it and names those cases.', // needs-review
+    'workbench.response-spectrum.delete-title': 'Delete response spectrum', // needs-review
+    'workbench.response-spectrum.delete-detail': 'You can undo this.', // needs-review
+    'workbench.response-spectrum.delete-confirm-label': 'Delete', // needs-review
+    'workbench.response-spectrum.delete-failed': 'Failed to delete the response spectrum.', // needs-review
+    'workbench.response-spectrum.deleted': 'Deleted response spectrum "{name}".', // needs-review
+    'workbench.response-spectrum.load-failed': 'Failed to load response spectra: {message}', // needs-review
     'workbench.mass-source.tree-empty': 'No mass sources yet',
     'workbench.mass-source.tree-empty-hint': 'Define where modal / time-history / response-spectrum mass comes from; click to create',
     'workbench.mass-source.tree-usage': 'Referenced by {count} cases',
