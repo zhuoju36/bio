@@ -1,10 +1,10 @@
-PASS 演示服务就绪（自动空闲端口）：port=36351
+PASS 演示服务就绪（自动空闲端口）：port=46545
 PASS profile = arch-scheme
 PASS 能力 cad3d = true
 PASS API 造 3 条小文档直线：["cv-1","cv-2","cv-3"]
 CONSOLE Failed to load resource: the server responded with a status of 503 (Service Unavailable)
 PASS 页面读到 3 条小文档直线：true
-PASS 小文档（3 条）仍走逐对象路径：{"batched":false,"chunks":0,"segmentCount":0,"pointCount":0,"pickProxies":0,"segmentObjects":0,"pointObjects":0,"curveCount":0,"curveObjects":0,"planReused":false,"fullRebuildCount":5,"selectionRefreshCount":1,"lastSelectionUpdates":0}
+PASS 小文档（3 条）仍走逐对象路径：{"batched":false,"chunks":0,"segmentCount":0,"pointCount":0,"pickProxies":0,"segmentObjects":0,"pointObjects":0,"curveCount":0,"curveObjects":0,"planReused":false,"fullRebuildCount":5,"selectionRefreshCount":1,"lastSelectionUpdates":0,"dirtyUpdateCount":0,"boxIndexSize":0,"lastBoxSelect":{"indexed":false,"entries":0}}
 PASS 逐对象路径不误报合批曲线
 PASS 脚本事务创建 1000 条曲线 → 200：200
 PASS 脚本返回 1000 个新 id：1000

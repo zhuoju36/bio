@@ -1,0 +1,601 @@
+{
+  "label": "after",
+  "generatedAt": "2026-12-01T05:02:46.386Z",
+  "node": "v24.19.0",
+  "scenarios": [
+    {
+      "done": true,
+      "skipped": null,
+      "error": null,
+      "results": [
+        {
+          "label": "interaction-1000",
+          "ok": true,
+          "count": 1000,
+          "mix": "line-polyline",
+          "totalSegments": 2940,
+          "documentObjects": 1000,
+          "rebuildMs": 39,
+          "firstFrameMs": 621.1999999284744,
+          "drawCalls": 6,
+          "triangles": 0,
+          "lines": 2982,
+          "points": 0,
+          "geometries": 6,
+          "sceneObjects": {
+            "LineSegments": 6
+          },
+          "frameCpuMs": 0.30000001192092896,
+          "frameCpuAvgMs": 0.3100000023841858,
+          "frameCpuSamples": 30,
+          "fps": null,
+          "fpsFrames": 0,
+          "fpsElapsedMs": 0,
+          "pickMs": 0.5499999523162842,
+          "pickAvgMs": 1.2124999910593033,
+          "pickSamples": 8,
+          "pickHitRate": 1,
+          "pickIdHitRate": 1,
+          "pickIdChecks": 1,
+          "pickIdMismatches": [],
+          "selectionMs": null,
+          "selectionSamples": 0,
+          "interactions": {
+            "selectOne": 0.10000002384185791,
+            "selectOneSamples": 5,
+            "clearOne": 0.09999990463256836,
+            "clearOneSamples": 5,
+            "selectAll": 1.600000023841858,
+            "selectAllSamples": 2,
+            "clearAll": 0.75,
+            "clearAllSamples": 2,
+            "boxDetectSmall": 9.200000047683716,
+            "boxDetectSmallSamples": 3,
+            "boxSmall": 6.600000023841858,
+            "boxSmallSamples": 3,
+            "boxDetectHalf": 1.5499999523162842,
+            "boxDetectHalfSamples": 2,
+            "boxHalf": 1.5,
+            "boxHalfSamples": 2,
+            "boxDetectFull": 0.44999998807907104,
+            "boxDetectFullSamples": 2,
+            "boxFull": 0.8499999642372131,
+            "boxFullSamples": 2,
+            "deleteOne": 0.75,
+            "deleteOneSamples": 2,
+            "restoreOne": 9.199999988079071,
+            "restoreOneSamples": 2,
+            "boxDiagnostics": {
+              "detect-small": {
+                "ids": 3,
+                "rect": {
+                  "left": 180.02463895133502,
+                  "right": 228.02463895133502,
+                  "top": 554.5399344603093,
+                  "bottom": 602.5399344603093,
+                  "width": 48,
+                  "height": 48,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 1000
+              },
+              "detect-half": {
+                "ids": 472,
+                "rect": {
+                  "left": 640,
+                  "right": 1278,
+                  "top": 2,
+                  "bottom": 798,
+                  "width": 638,
+                  "height": 796,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 1000
+              },
+              "detect-full": {
+                "ids": 972,
+                "rect": {
+                  "left": 2,
+                  "right": 1278,
+                  "top": 2,
+                  "bottom": 798,
+                  "width": 1276,
+                  "height": 796,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 1000
+              }
+            },
+            "probeScreen": {
+              "x": 204.02463895133502,
+              "y": 578.5399344603093
+            },
+            "smallDrag": {
+              "start": {
+                "x": 228.02463895133502,
+                "y": 602.5399344603093
+              },
+              "end": {
+                "x": 180.02463895133502,
+                "y": 554.5399344603093
+              }
+            },
+            "fullDrag": {
+              "start": {
+                "x": 1278,
+                "y": 2
+              },
+              "end": {
+                "x": 2,
+                "y": 798
+              }
+            },
+            "batchAfter": {
+              "batched": true,
+              "chunks": 4,
+              "segmentCount": 2940,
+              "pointCount": 0,
+              "pickProxies": 48,
+              "segmentObjects": 4,
+              "pointObjects": 0,
+              "removedCount": 0,
+              "curveCount": 1000,
+              "curveObjects": 485,
+              "planReused": false,
+              "fullRebuildCount": 2,
+              "selectionRefreshCount": 26,
+              "lastSelectionUpdates": 972,
+              "dirtyUpdateCount": 1,
+              "boxIndexSize": 1000,
+              "lastBoxSelect": {
+                "indexed": true,
+                "entries": 1000
+              }
+            }
+          },
+          "cameraFrameMs": 0.2999999523162842,
+          "cameraGeometryDelta": 0,
+          "cameraObjectDelta": 0,
+          "heapBeforeMB": 6.53433895111084,
+          "heapAfterBuildMB": 8.909428596496582,
+          "heapAfterFirstFrameMB": 9.846803665161133,
+          "heapDeltaMB": 3.312464714050293,
+          "geometryChecks": [
+            {
+              "probed": 24,
+              "found": 24
+            }
+          ],
+          "batchInfo": {
+            "batched": true,
+            "chunks": 4,
+            "segmentCount": 2940,
+            "pointCount": 0,
+            "pickProxies": 48,
+            "segmentObjects": 4,
+            "pointObjects": 0,
+            "removedCount": 0,
+            "curveCount": 1000,
+            "curveObjects": 485,
+            "planReused": false,
+            "fullRebuildCount": 2,
+            "selectionRefreshCount": 26,
+            "lastSelectionUpdates": 972,
+            "dirtyUpdateCount": 1,
+            "boxIndexSize": 1000,
+            "lastBoxSelect": {
+              "indexed": true,
+              "entries": 1000
+            }
+          },
+          "env": {
+            "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36",
+            "renderer": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+          }
+        }
+      ]
+    },
+    {
+      "done": true,
+      "skipped": null,
+      "error": null,
+      "results": [
+        {
+          "label": "interaction-10000",
+          "ok": true,
+          "count": 10000,
+          "mix": "line-polyline",
+          "totalSegments": 28280,
+          "documentObjects": 10000,
+          "rebuildMs": 218.5,
+          "firstFrameMs": 110.10000002384186,
+          "drawCalls": 10,
+          "triangles": 0,
+          "lines": 28322,
+          "points": 0,
+          "geometries": 10,
+          "sceneObjects": {
+            "LineSegments": 10
+          },
+          "frameCpuMs": 0.3500000238418579,
+          "frameCpuAvgMs": 0.34333333174387615,
+          "frameCpuSamples": 30,
+          "fps": null,
+          "fpsFrames": 0,
+          "fpsElapsedMs": 0,
+          "pickMs": 0.8999999761581421,
+          "pickAvgMs": 1.1499999910593033,
+          "pickSamples": 8,
+          "pickHitRate": 1,
+          "pickIdHitRate": 1,
+          "pickIdChecks": 1,
+          "pickIdMismatches": [],
+          "selectionMs": null,
+          "selectionSamples": 0,
+          "interactions": {
+            "selectOne": 0,
+            "selectOneSamples": 5,
+            "clearOne": 0,
+            "clearOneSamples": 5,
+            "selectAll": 15.350000023841858,
+            "selectAllSamples": 2,
+            "clearAll": 5.300000011920929,
+            "clearAllSamples": 2,
+            "boxDetectSmall": 26.399999976158142,
+            "boxDetectSmallSamples": 3,
+            "boxSmall": 21.100000023841858,
+            "boxSmallSamples": 3,
+            "boxDetectHalf": 13,
+            "boxDetectHalfSamples": 2,
+            "boxHalf": 12.100000023841858,
+            "boxHalfSamples": 2,
+            "boxDetectFull": 3.75,
+            "boxDetectFullSamples": 2,
+            "boxFull": 8.25,
+            "boxFullSamples": 2,
+            "deleteOne": 2.25,
+            "deleteOneSamples": 2,
+            "restoreOne": 71.19999998807907,
+            "restoreOneSamples": 2,
+            "boxDiagnostics": {
+              "detect-small": {
+                "ids": 23,
+                "rect": {
+                  "left": 171.93480822200206,
+                  "right": 219.93480822200206,
+                  "top": 555.8524134881587,
+                  "bottom": 603.8524134881587,
+                  "width": 48,
+                  "height": 48,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 10000
+              },
+              "detect-half": {
+                "ids": 4796,
+                "rect": {
+                  "left": 640,
+                  "right": 1278,
+                  "top": 2,
+                  "bottom": 798,
+                  "width": 638,
+                  "height": 796,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 10000
+              },
+              "detect-full": {
+                "ids": 9731,
+                "rect": {
+                  "left": 2,
+                  "right": 1278,
+                  "top": 2,
+                  "bottom": 798,
+                  "width": 1276,
+                  "height": 796,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 10000
+              }
+            },
+            "probeScreen": {
+              "x": 195.93480822200206,
+              "y": 579.8524134881587
+            },
+            "smallDrag": {
+              "start": {
+                "x": 219.93480822200206,
+                "y": 603.8524134881587
+              },
+              "end": {
+                "x": 171.93480822200206,
+                "y": 555.8524134881587
+              }
+            },
+            "fullDrag": {
+              "start": {
+                "x": 1278,
+                "y": 2
+              },
+              "end": {
+                "x": 2,
+                "y": 798
+              }
+            },
+            "batchAfter": {
+              "batched": true,
+              "chunks": 8,
+              "segmentCount": 28280,
+              "pointCount": 0,
+              "pickProxies": 446,
+              "segmentObjects": 8,
+              "pointObjects": 0,
+              "removedCount": 0,
+              "curveCount": 10000,
+              "curveObjects": 4570,
+              "planReused": false,
+              "fullRebuildCount": 2,
+              "selectionRefreshCount": 26,
+              "lastSelectionUpdates": 9731,
+              "dirtyUpdateCount": 1,
+              "boxIndexSize": 10000,
+              "lastBoxSelect": {
+                "indexed": true,
+                "entries": 10000
+              }
+            }
+          },
+          "cameraFrameMs": 0.5,
+          "cameraGeometryDelta": 0,
+          "cameraObjectDelta": 0,
+          "heapBeforeMB": 15.346007347106934,
+          "heapAfterBuildMB": 29.670329093933105,
+          "heapAfterFirstFrameMB": 30.581786155700684,
+          "heapDeltaMB": 15.23577880859375,
+          "geometryChecks": [
+            {
+              "probed": 24,
+              "found": 24
+            }
+          ],
+          "batchInfo": {
+            "batched": true,
+            "chunks": 8,
+            "segmentCount": 28280,
+            "pointCount": 0,
+            "pickProxies": 446,
+            "segmentObjects": 8,
+            "pointObjects": 0,
+            "removedCount": 0,
+            "curveCount": 10000,
+            "curveObjects": 4570,
+            "planReused": false,
+            "fullRebuildCount": 2,
+            "selectionRefreshCount": 26,
+            "lastSelectionUpdates": 9731,
+            "dirtyUpdateCount": 1,
+            "boxIndexSize": 10000,
+            "lastBoxSelect": {
+              "indexed": true,
+              "entries": 10000
+            }
+          },
+          "env": {
+            "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36",
+            "renderer": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+          }
+        }
+      ]
+    },
+    {
+      "done": true,
+      "skipped": null,
+      "error": null,
+      "results": [
+        {
+          "label": "interaction-100000",
+          "ok": true,
+          "count": 100000,
+          "mix": "line-polyline",
+          "totalSegments": 280748,
+          "documentObjects": 100000,
+          "rebuildMs": 1111.3999999761581,
+          "firstFrameMs": 89,
+          "drawCalls": 10,
+          "triangles": 0,
+          "lines": 280790,
+          "points": 0,
+          "geometries": 10,
+          "sceneObjects": {
+            "LineSegments": 10
+          },
+          "frameCpuMs": 0.20000004768371582,
+          "frameCpuAvgMs": 0.846666669845581,
+          "frameCpuSamples": 30,
+          "fps": null,
+          "fpsFrames": 0,
+          "fpsElapsedMs": 0,
+          "pickMs": 9.799999952316284,
+          "pickAvgMs": 12.024999991059303,
+          "pickSamples": 8,
+          "pickHitRate": 1,
+          "pickIdHitRate": 1,
+          "pickIdChecks": 1,
+          "pickIdMismatches": [],
+          "selectionMs": null,
+          "selectionSamples": 0,
+          "interactions": {
+            "selectOne": 0,
+            "selectOneSamples": 5,
+            "clearOne": 0,
+            "clearOneSamples": 5,
+            "selectAll": 144.05000001192093,
+            "selectAllSamples": 2,
+            "clearAll": 70.5,
+            "clearAllSamples": 2,
+            "boxDetectSmall": 239,
+            "boxDetectSmallSamples": 3,
+            "boxSmall": 185.39999997615814,
+            "boxSmallSamples": 3,
+            "boxDetectHalf": 194.80000001192093,
+            "boxDetectHalfSamples": 2,
+            "boxHalf": 218.94999998807907,
+            "boxHalfSamples": 2,
+            "boxDetectFull": 27.100000023841858,
+            "boxDetectFullSamples": 2,
+            "boxFull": 119.60000002384186,
+            "boxFullSamples": 2,
+            "deleteOne": 27.850000023841858,
+            "deleteOneSamples": 2,
+            "restoreOne": 708.4499999880791,
+            "restoreOneSamples": 2,
+            "boxDiagnostics": {
+              "detect-small": {
+                "ids": 186,
+                "rect": {
+                  "left": 166.8141357720803,
+                  "right": 214.8141357720803,
+                  "top": 552.6177430938128,
+                  "bottom": 600.6177430938128,
+                  "width": 48,
+                  "height": 48,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 100000
+              },
+              "detect-half": {
+                "ids": 47750,
+                "rect": {
+                  "left": 640,
+                  "right": 1278,
+                  "top": 2,
+                  "bottom": 798,
+                  "width": 638,
+                  "height": 796,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 100000
+              },
+              "detect-full": {
+                "ids": 97346,
+                "rect": {
+                  "left": 2,
+                  "right": 1278,
+                  "top": 2,
+                  "bottom": 798,
+                  "width": 1276,
+                  "height": 796,
+                  "crossing": true
+                },
+                "mode": "crossing",
+                "indexed": true,
+                "indexSize": 100000
+              }
+            },
+            "probeScreen": {
+              "x": 190.8141357720803,
+              "y": 576.6177430938128
+            },
+            "smallDrag": {
+              "start": {
+                "x": 214.8141357720803,
+                "y": 600.6177430938128
+              },
+              "end": {
+                "x": 166.8141357720803,
+                "y": 552.6177430938128
+              }
+            },
+            "fullDrag": {
+              "start": {
+                "x": 1278,
+                "y": 2
+              },
+              "end": {
+                "x": 2,
+                "y": 798
+              }
+            },
+            "batchAfter": {
+              "batched": true,
+              "chunks": 8,
+              "segmentCount": 280748,
+              "pointCount": 0,
+              "pickProxies": 4390,
+              "segmentObjects": 8,
+              "pointObjects": 0,
+              "removedCount": 0,
+              "curveCount": 100000,
+              "curveObjects": 45187,
+              "planReused": false,
+              "fullRebuildCount": 2,
+              "selectionRefreshCount": 26,
+              "lastSelectionUpdates": 97346,
+              "dirtyUpdateCount": 1,
+              "boxIndexSize": 100000,
+              "lastBoxSelect": {
+                "indexed": true,
+                "entries": 100000
+              }
+            }
+          },
+          "cameraFrameMs": 0.2999999523162842,
+          "cameraGeometryDelta": 0,
+          "cameraObjectDelta": 0,
+          "heapBeforeMB": 68.94106769561768,
+          "heapAfterBuildMB": 185.46924304962158,
+          "heapAfterFirstFrameMB": 186.940655708313,
+          "heapDeltaMB": 117.99958801269531,
+          "geometryChecks": [
+            {
+              "probed": 24,
+              "found": 24
+            }
+          ],
+          "batchInfo": {
+            "batched": true,
+            "chunks": 8,
+            "segmentCount": 280748,
+            "pointCount": 0,
+            "pickProxies": 4390,
+            "segmentObjects": 8,
+            "pointObjects": 0,
+            "removedCount": 0,
+            "curveCount": 100000,
+            "curveObjects": 45187,
+            "planReused": false,
+            "fullRebuildCount": 2,
+            "selectionRefreshCount": 26,
+            "lastSelectionUpdates": 97346,
+            "dirtyUpdateCount": 1,
+            "boxIndexSize": 100000,
+            "lastBoxSelect": {
+              "indexed": true,
+              "entries": 100000
+            }
+          },
+          "env": {
+            "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36",
+            "renderer": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+          }
+        }
+      ]
+    }
+  ]
+}
