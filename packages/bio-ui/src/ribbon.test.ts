@@ -1273,6 +1273,27 @@ test('功能区：内容区横向滚动样式与分组留白（组内换列、�
     /\.bio-shell-ribbon-group:first-child \{[^}]*border-left:\s*1px solid var\(--bio-ribbon-line\)/,
   )
   assert.doesNotMatch(RIBBON_STYLES, /\.bio-shell-ribbon-group:last-child \{[^}]*border-right:\s*none/)
+
+test('功能区：窄屏下选项卡条自己横滚，折叠按钮钉在右缘（页签不被裁掉）', () => {
+  // 旧实现 \`overflow: hidden\`：560px 实测「工具」被裁到视口外、折叠按钮出屏。
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-tabs \{[^}]*overflow-x:\s*auto/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-tabs \{[^}]*overflow-y:\s*hidden/)
+  assert.match(RIBBON_STYLES, /scrollbar-width:\s*thin/)
+  // 折叠按钮是常驻控件：sticky 贴右缘 + 不透明底色（不是绝对定位盖住页签）。
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-collapse \{[^}]*position:\s*sticky/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-collapse \{[^}]*right:\s*0/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-collapse \{[^}]*z-index:\s*1/)
+  assert.doesNotMatch(
+    RIBBON_STYLES,
+    /\.bio-shell-ribbon-collapse \{[^}]*position:\s*absolute/,
+    "绝对定位会让折叠按钮脱离 flex 流、在窄屏盖住最后一个页签",
+  )
+})
+
+test('功能区：触屏长按/滚动不被按钮拦截（touch-action: manipulation）', () => {
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-button \{[^}]*touch-action:\s*manipulation/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-button \{[^}]*-webkit-touch-callout:\s*none/)
+})
   // 组名与按钮之间 4–6px
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*gap:\s*4px/)
   // 94px 内容区仍算得下：3（上边距）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 4（下留白）+ 1（线）

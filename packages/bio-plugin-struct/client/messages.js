@@ -107,6 +107,34 @@ export const structMessages = {
     'struct.view.noun.grid': '网格',
     'struct.view.noun.gravity': '自重',
     'struct.view.noun.undeformed': '原始',
+    // P304：视图页大按钮「还原视图」（F4）——清附加显示、fit all、回原始结构。
+    'struct.view.reset': '还原视图',
+    'struct.view.reset.hint': '清除荷载 / 变形 / 内力图 / 云图 / 振型 / 屈曲 / 时程，回到原始结构（F4）',
+    'struct.view.reset.done': '已还原视图：只剩原始结构',
+    'struct.view.reset.no-model': '没有可还原的模型',
+    // ── 荷载页「显示荷载」组（P304）─────────────────────────────────
+    // 三个独立开关 + 工况 / 方向下拉；视图页不再有总开关。
+    'struct.load.display.group': '显示荷载',
+    'struct.load.display.point': '显示点荷载',
+    'struct.load.display.frame': '显示框架荷载',
+    'struct.load.display.surface': '显示面荷载',
+    'struct.load.display.noun.point': '点荷载',
+    'struct.load.display.noun.frame': '框架荷载',
+    'struct.load.display.noun.surface': '面荷载',
+    'struct.load.display.case': '选择工况：{case}',
+    'struct.load.display.case-none': '（无工况）',
+    'struct.load.display.case.toast': '荷载工况：{case}',
+    'struct.load.display.case.no-document': '尚未读取结构工作台文档',
+    'struct.load.display.case.empty': '文档里没有荷载工况',
+    'struct.load.display.case-kind.case': '工况',
+    'struct.load.display.case-kind.combination': '组合',
+    'struct.load.display.direction': '方向：{direction}',
+    'struct.load.display.direction.toast': '荷载方向过滤：{direction}',
+    'struct.load.display.direction.all': '全部方向（当前荷载方向）',
+    'struct.load.display.direction.gravity': '重力',
+    'struct.load.display.direction.global': '全局轴',
+    'struct.load.display.direction.local': '局部轴',
+
     // 显示/隐藏选中构件（瞬态视图状态；命令、HUD、快捷键共用这批文案）
     'struct.view.hideSelected': '隐藏选中',
     'struct.view.showSelected': '显示选中',
@@ -543,6 +571,31 @@ export const structMessages = {
     'struct.view.noun.grid': 'grid', // needs-review
     'struct.view.noun.gravity': 'self-weight', // needs-review
     'struct.view.noun.undeformed': 'original', // needs-review
+    'struct.view.reset': 'Reset view', // needs-review
+    'struct.view.reset.hint': 'Clear loads, deformation, force diagrams, contours, modes, buckling and time history; back to the original structure (F4)', // needs-review
+    'struct.view.reset.done': 'View reset: original structure only', // needs-review
+    'struct.view.reset.no-model': 'No model to reset', // needs-review
+    // ── Loads page "Show loads" group (P304) ─────────────────────
+    'struct.load.display.group': 'Show loads', // needs-review
+    'struct.load.display.point': 'Show point loads', // needs-review
+    'struct.load.display.frame': 'Show frame loads', // needs-review
+    'struct.load.display.surface': 'Show surface loads', // needs-review
+    'struct.load.display.noun.point': 'point loads', // needs-review
+    'struct.load.display.noun.frame': 'frame loads', // needs-review
+    'struct.load.display.noun.surface': 'surface loads', // needs-review
+    'struct.load.display.case': 'Load case: {case}', // needs-review
+    'struct.load.display.case-none': '(no case)', // needs-review
+    'struct.load.display.case.toast': 'Load case: {case}', // needs-review
+    'struct.load.display.case.no-document': 'Structural workbench document not loaded', // needs-review
+    'struct.load.display.case.empty': 'The document has no load cases', // needs-review
+    'struct.load.display.case-kind.case': 'case', // needs-review
+    'struct.load.display.case-kind.combination': 'combination', // needs-review
+    'struct.load.display.direction': 'Direction: {direction}', // needs-review
+    'struct.load.display.direction.toast': 'Load direction filter: {direction}', // needs-review
+    'struct.load.display.direction.all': 'All directions (current load direction)', // needs-review
+    'struct.load.display.direction.gravity': 'Gravity', // needs-review
+    'struct.load.display.direction.global': 'Global axes', // needs-review
+    'struct.load.display.direction.local': 'Local axes', // needs-review
     'struct.view.hideSelected': 'Hide selected', // needs-review
     'struct.view.showSelected': 'Show selected', // needs-review
     'struct.view.showAll': 'Show all', // needs-review

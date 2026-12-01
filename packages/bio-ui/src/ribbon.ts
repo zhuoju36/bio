@@ -2222,7 +2222,14 @@ export const RIBBON_STYLES = `
   box-sizing: border-box;
   border-bottom: 1px solid var(--bio-ribbon-line);
   background: var(--bio-ribbon-panel-bg);
-  overflow: hidden;
+  /* 窄屏（≤ ~560px）时 8–10 个选项卡放不下：**选项卡条自己横滚**，而不是
+   * 把后面的页签裁掉。旧实现是 \`overflow: hidden\`，实测 560px 下「工具」
+   * 被裁到视口外、无法点击（折叠按钮也被挤出屏幕）——"看不见 = 不存在"。
+   * 与内容区的 \`.bio-scroll-x\` 同一套口径：细滚动条、只在真的溢出时出现。 */
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
 }
 
 .bio-shell-ribbon-tab {
@@ -2285,6 +2292,14 @@ export const RIBBON_STYLES = `
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
+  /* 选项卡条横滚时把折叠按钮**钉在右缘**：它是常驻控件，不能随着页签滚走。
+   * 用 sticky 而不是绝对定位——绝对定位会脱离 flex 流、在窄屏盖住最后一个
+   * 页签；sticky 仍占位，滚动时只做"贴边"。底色必须不透明，否则页签会从
+   * 按钮底下透出来。 */
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--bio-ribbon-panel-bg);
 }
 
 .bio-shell-ribbon-collapse:hover {
@@ -2452,6 +2467,11 @@ export const RIBBON_STYLES = `
   font: inherit;
   cursor: pointer;
   white-space: nowrap;
+  /* 触屏 / 长按：按钮要能被"按住拖动 ≠ 双击放大"，同时不阻断横向滚动。
+   * \`manipulation\` = 允许 pan/scroll、去掉双击缩放；\`callout: none\` 关掉
+   * iOS 长按弹出的链接/文本菜单（功能区没有可选的文字，弹菜单只会打断操作）。 */
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
   /* 22 / 70 是**含边框**的外沿高度，也是列布局的排版单位：content-box 会把
    * 小按钮变成 24、三个一列的 22 × 3 + 2 × 2 = 70 就不再成立。Chromium 的
    * 表单控件默认就是 border-box，这里写死是为了别的浏览器也一致。 */

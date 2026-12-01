@@ -440,6 +440,26 @@ export const viewportCommands = {
     return activeViewportCommands?.solidDiagnostics?.() ?? null
   },
   /**
+   * 荷载符号的只读诊断快照（P304 真机验收用）。
+   *
+   * 返回**过滤后真正画出来的符号数**（按点 / 框架 / 面分类）+ 工况展开后的
+   * 可用条目数 + 方向分布，而不是只回读 store 字段：验收要证明三个开关
+   * 独立生效、工况/方向过滤真的作用到画面。未挂载视口时返回 `null`。
+   *
+   * @returns {object|null}
+   */
+  loadDiagnostics() {
+    return activeViewportCommands?.loadDiagnostics?.() ?? null
+  },
+  /**
+   * 「还原视图」（P304，视图页大按钮 / F4）：清附加显示并 fit all。
+   *
+   * @returns {{changed:boolean, fitted:boolean}} 未挂载视口时 `{changed:false, fitted:false}`
+   */
+  resetView() {
+    return activeViewportCommands?.resetView?.() ?? { changed: false, fitted: false }
+  },
+  /**
    * 视口布局只读快照（P160 真机验收用）。
    *
    * 用 `gizmoLayout` 的纯函数结果而不是让验收脚本猜 WebGL 视口：CSS 左上角
@@ -483,6 +503,34 @@ const DASH = '—'
 
 function vec3(vector) {
   return new THREE.Vector3(vector[0], vector[1], vector[2])
+}
+
+/**
+ * 几何顶点在截面平面（局部 x/y）上的**去重点集**（P304 验收探针）。
+ *
+ * 实体网格是"轮廓点 + 挤出侧壁"的展开数组：同一截面点在挤出两端、以及
+ * 侧壁分段里会重复出现。验收要断言"画出来的是 H/箱/圆，而不是外接矩形"，
+ * 最直接的证据就是这份点集的数量与坐标——外接矩形只有 4 个点，H 是 12 个，
+ * 圆是 32 个，箱形是外/内矩形各 4 个（8 个）。
+ *
+ * 去重键按 1e-6 m 取整（远小于任何工程截面尺寸，又足以抹掉浮点噪声）。
+ *
+ * @param {THREE.BufferAttribute|null|undefined} position
+ * @returns {[number, number][]}
+ */
+function uniqueXYPoints(position) {
+  if (position === null || position === undefined) return []
+  const array = position.array
+  const count = Number.isInteger(position.count) ? position.count : 0
+  const seen = new Map()
+  for (let index = 0; index < count; index += 1) {
+    const x = Math.round(array[index * 3] * 1e6) / 1e6
+    const y = Math.round(array[index * 3 + 1] * 1e6) / 1e6
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    const key = `${x},${y}`
+    if (!seen.has(key)) seen.set(key, [x, y])
+  }
+  return [...seen.values()]
 }
 
 /**
@@ -1088,6 +1136,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let plateCornerCache = new Map()
     let loadEntries = []
     /**
+     * 荷载符号的**只读统计**（P304 真机验收探针）。
+     *
+     * 每轮 `rebuildLoads` 清零。`available` 是工况展开后、过滤前的条目数，
+     * `shown` 是真正通过「分类开关 + 方向过滤」的条目数，`drawn` 是按类别
+     * 实际加进 `groups.loads` 的符号数——验收据此证明三个开关**独立**、
+     * 工况/方向过滤真的作用到画面，而不是只改了 store 字段。
+     */
+    const emptyLoadStats = () => ({
+      available: { point: 0, frame: 0, surface: 0 },
+      shown: { point: 0, frame: 0, surface: 0 },
+      drawn: { point: 0, frame: 0, surface: 0, gravity: 0 },
+      directions: { gravity: 0, global: 0, local: 0, unknown: 0 },
+      expandedEntries: 0,
+      labels: 0,
+      notes: [],
+    })
+    let loadStats = emptyLoadStats()
+    /**
      * 画布左下角的问题清单：只留**真实数据问题**（模型几何、荷载数据）。
      *
      * 结果视图的描述/警告按用户要求不再上界面（画布左下角只报数据问题）；
@@ -1448,11 +1514,47 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         )
         if (tapered !== null) return { section: tapered, taper: true }
       }
-      const id =
-        Number.isInteger(member?.sectionId) && member.sectionId > 0
-          ? member.sectionId
-          : documentMember?.sectionId
-      return { section: frameSectionById(id) ?? null, taper: hasTaper }
+      /**
+       * 截面解析按可信度逐级回退（P304 加固）：
+       *
+       *  1. 派生单元自己的 `sectionId`（`/api/state` 的传输投影，最贴近视口）；
+       *  2. 文档构件的 `sectionId`（派生投影没带 / 带了旧 id 时的权威来源）；
+       *  3. **截面名**（`member.section` / 文档构件的 `section`）：旧文档、
+       *     手改快照或只带名字的传输投影可能只按名字引用截面，`sectionId`
+       *     缺失/失效时若直接放弃就会把 H/箱/圆截面画成外接矩形——这正是
+       *     P290 之后仍可能出现的"实体模式看不出形状"的来源之一；
+       *  4. 都没有 → `null`，由调用方降级成矩形并提示。
+       *
+       * 第 3 级只在名字**唯一命中**时采用：同名多条截面时不能猜（猜错比
+       * 降级更危险），继续走降级并报告。
+       */
+      const ids = [
+        Number.isInteger(member?.sectionId) && member.sectionId > 0 ? member.sectionId : undefined,
+        Number.isInteger(documentMember?.sectionId) && documentMember.sectionId > 0
+          ? documentMember.sectionId
+          : undefined,
+      ]
+      for (const id of ids) {
+        const section = frameSectionById(id)
+        if (section !== undefined) return { section, taper: hasTaper }
+      }
+      const name =
+        typeof member?.section === 'string' && member.section !== ''
+          ? member.section
+          : typeof documentMember?.section === 'string' && documentMember.section !== ''
+            ? documentMember.section
+            : null
+      if (name !== null) {
+        const sections = store.document?.frameSections
+        const matches = Array.isArray(sections)
+          ? sections.filter(
+              (section) =>
+                section !== null && typeof section === 'object' && section.name === name,
+            )
+          : []
+        if (matches.length === 1) return { section: matches[0], taper: hasTaper }
+      }
+      return { section: null, taper: hasTaper }
     }
 
     /**
@@ -1762,6 +1864,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         solidStats.shapes.set(shape, (solidStats.shapes.get(shape) ?? 0) + 1)
         if (solidStats.records.length < SOLID_RECORD_LIMIT) {
           const position = mesh.geometry.getAttribute('position')
+          const box = mesh.geometry.boundingBox
           solidStats.records.push({
             id: visual.member.id,
             elementId: visual.member.elementId,
@@ -1781,6 +1884,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             geometry: {
               positionCount: position?.count ?? 0,
               indexCount: mesh.geometry.index?.count ?? 0,
+              // 真实几何的截面平面点集 / 包围盒：验收用它证明"不是外接矩形"。
+              xyPoints: uniqueXYPoints(position),
+              bounds:
+                box === null || box === undefined
+                  ? null
+                  : {
+                      min: [box.min.x, box.min.y, box.min.z],
+                      max: [box.max.x, box.max.y, box.max.z],
+                    },
             },
             frame: {
               from: [...solid.frame.from],
@@ -2540,22 +2652,47 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       clearGroup(groups.labels)
       notes.loads = []
       loadEntries = []
+      loadStats = emptyLoadStats()
 
-      // 荷载与信息标签是两个开关：只勾"显示信息标签"时仍有标签可看（数值本身
-      // 就是信息），所以这里不能再用 `showLoads` 一票否决。
-      const showArrows = store.showLoads
-      if (!showArrows && !store.showLabels) return
+      /**
+       * 当前的荷载显示过滤（P304）：点 / 框架 / 面三个独立开关 + 方向。
+       *
+       * 三个开关是**同一层**的并列开关（视图页的总开关已移除）；标签属于
+       * 荷载符号的一部分，所以某一类被关掉时它的数值标签也一起隐藏——
+       * 否则画布上会出现"没有箭头、只剩一串数字"的半截状态。
+       */
+      const filters = {
+        point: store.showPointLoads === true,
+        frame: store.showFrameLoads === true,
+        surface: store.showSurfaceLoads === true,
+        direction: L.isLoadDirectionFilter(store.loadDirectionFilter)
+          ? store.loadDirectionFilter
+          : 'all',
+      }
+      const anyCategory = filters.point || filters.frame || filters.surface
+      if (!anyCategory) return
       if (store.document === null) {
         if (store.documentError !== null) {
           notes.loads.push(`荷载不可用：${store.documentError}`)
         } else {
           notes.loads.push('荷载不可用：尚未读取结构工作台文档（/api/struct/state）')
         }
+        loadStats.notes = [...notes.loads]
         return
       }
 
-      const expanded = L.expandCaseLoads(store.document, store.caseName)
+      /**
+       * 荷载显示用的当前工况：显式选中的 `caseName` 优先，否则回落到文档
+       * 第一条工况（未求解时 `caseName` 是 null）。结果层仍按 `caseName`
+       * 判断"有没有结果"，两条语义不混——见 store 的 `loadDisplayCaseName`。
+       */
+      const loadCaseName =
+        typeof store.loadDisplayCaseName === 'function'
+          ? store.loadDisplayCaseName()
+          : store.caseName
+      const expanded = L.expandCaseLoads(store.document, loadCaseName)
       loadEntries = expanded.entries
+      loadStats.expandedEntries = expanded.entries.length
       if (expanded.error !== null) {
         // "还没选工况"不是"当前结果缺引用"：文档里一条工况/组合都没有时，
         // 只给一句中性的下一步；有结果、有候选却选不中时才显示错误原文。
@@ -2576,7 +2713,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           notes.loads.push(expanded.error)
         }
       }
-      if (expanded.entries.length === 0) return
+      if (expanded.entries.length === 0) {
+        loadStats.notes = [...notes.loads]
+        return
+      }
 
       const maxima = L.maxLoadMagnitudes(expanded.entries)
       const maxArrow = Math.max(0.22, extent * 0.09)
@@ -2598,10 +2738,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const entry of expanded.entries) {
         const load = entry.load
         const scale = entry.factor
+        const category = L.loadDisplayCategory(load)
+        const directionClass = L.loadDisplayDirectionClass(load) ?? 'unknown'
+        if (category !== null) {
+          loadStats.available[category] += 1
+          loadStats.directions[directionClass] += 1
+        }
         if (load.kind === 'temperature') {
-          if (showArrows) notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
+          notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
           continue
         }
+        // 分类开关 / 方向过滤：不画的荷载连标签一起跳过（见上面的 filters 注释）。
+        if (!L.loadDisplayAllowed(load, filters)) continue
+        if (category !== null) loadStats.shown[category] += 1
         // 荷载挂在哪根构件上：结点荷载是 `load.member` 的端部，线/面荷载就是
         // `load.member` 本身。构件隐藏后它们没有可见的依附对象。
         if (hidden.has(load.member)) continue
@@ -2640,7 +2789,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             }
             const arrow = buildNodalArrow(tip, direction, length, palette.loadNodal, palette)
             if (arrow !== null) {
-              if (showArrows) groups.loads.add(arrow)
+              loadStats.drawn.point += 1
+              groups.loads.add(arrow)
               if (label !== null) {
                 // 标签贴在箭头尾部（离开节点，不压住构件上的其他标注）。
                 addLabel(label, G.sub(tip, G.mul(direction, length)), labelHeight)
@@ -2696,7 +2846,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             length,
             tipOffset,
           })
-          if (showArrows) groups.loads.add(buildArrowRow(arrows, palette.loadLine, palette))
+          loadStats.drawn.frame += 1
+          groups.loads.add(buildArrowRow(arrows, palette.loadLine, palette))
           const label = L.loadLabel(load, scale)
           if (label !== null && arrows.length > 0) {
             const middle = arrows[Math.floor(arrows.length / 2)]
@@ -2743,7 +2894,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             length,
             thickness,
           })
-          if (showArrows) groups.loads.add(buildArrowRow(arrows, palette.loadSurface, palette))
+          loadStats.drawn.surface += 1
+          groups.loads.add(buildArrowRow(arrows, palette.loadSurface, palette))
           const label = L.loadLabel(load, scale)
           if (label !== null) {
             const centroid = G.quadPoint(corners, 0.5, 0.5)
@@ -2753,10 +2905,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
-      // 自重/体积力：默认关（一上来满屏箭头没有信息量）；箭头总开关关掉时
-      // 也不画（它是"荷载箭头"的一种），只勾标签时同理。
-      if (showArrows && store.showGravity) {
-        const selfWeight = L.selfWeightEntries(store.document, store.caseName, documentMembers)
+      // 自重/体积力：默认关（一上来满屏箭头没有信息量）；它属于**框架层**
+      // 荷载（沿构件分布），所以框架开关关掉时不画；方向过滤指定非重力时
+      // 也不画，避免"只看局部轴荷载"时混进一组向下箭头。
+      const gravityDirectionAllowed =
+        filters.direction === 'all' || filters.direction === 'gravity'
+      if (filters.frame && store.showGravity && gravityDirectionAllowed) {
+        const selfWeight = L.selfWeightEntries(store.document, loadCaseName, documentMembers)
         if (selfWeight.multiplier > 0) {
           const maxWeight = Math.max(...selfWeight.entries.map((item) => item.weight), 0)
           for (const item of selfWeight.entries) {
@@ -2769,6 +2924,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             const tip = G.add(G.lerp(member.from, member.to, 0.5), [0, 0, size.h / 2])
             const arrow = G.forceArrow({ point: tip, dir: [0, 0, -1], length })
             if (arrow === null) continue
+            loadStats.drawn.gravity += 1
             groups.loads.add(buildNodalArrow(tip, [0, 0, -1], length, palette.loadGravity, palette))
           }
           if (selfWeight.entries.some((item) => !item.densityKnown)) {
@@ -2778,6 +2934,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           notes.loads.push('当前工况没有自重系数（selfWeightMultiplier），未绘制自重箭头')
         }
       }
+      // 诊断收尾：标签数与提示快照（验收读，不改任何显示状态）。
+      loadStats.labels = groups.labels.children.length
+      loadStats.notes = [...notes.loads]
     }
 
     /**
@@ -6978,6 +7137,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         cycleWorkplane()
         return
       }
+      // F4：还原视图（P304）。与 F（缩放到全部）、M/W/1/2/3 不冲突；
+      // 清附加显示 + fit all，回执与功能区大按钮同一句词条。
+      if (event.key === 'F4') {
+        event.preventDefault()
+        const result = resetView()
+        toastView.show(
+          result.fitted ? t('struct.view.reset.done') : t('struct.view.reset.no-model'),
+          result.fitted ? 'info' : 'warn',
+        )
+        return
+      }
       if (event.key === 'f' || event.key === 'F') {
         event.preventDefault()
         fitToView('all', true)
@@ -7105,7 +7275,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       surfaceDisplayMode: undefined,
       selectionKey: undefined,
       showUndeformed: undefined,
-      showLoads: undefined,
+      displayMode: undefined,
+      showPointLoads: undefined,
+      showFrameLoads: undefined,
+      showSurfaceLoads: undefined,
+      loadDirectionFilter: undefined,
       showGravity: undefined,
       colorMode: undefined,
       resultView: undefined,
@@ -7189,7 +7363,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const resultStepChanged = store.resultStep !== last.resultStep
       const timeHistoriesChanged = store.timeHistories !== last.timeHistories
       const selectionChanged = selectionKeyOf() !== last.selectionKey
-      const loadsToggle = store.showLoads !== last.showLoads
+      // 荷载显示（P304）：三个分类开关 + 方向过滤各算一个变化源；任一变化
+      // 都只重建荷载层（不重建模型，10 万构件重建是秒级）。
+      const loadToggles =
+        store.showPointLoads !== last.showPointLoads ||
+        store.showFrameLoads !== last.showFrameLoads ||
+        store.showSurfaceLoads !== last.showSurfaceLoads
+      const loadDirectionChanged = store.loadDirectionFilter !== last.loadDirectionFilter
       const gravityToggle = store.showGravity !== last.showGravity
       const ghostToggle = store.showUndeformed !== last.showUndeformed
       const modeChanged = store.displayMode !== last.displayMode
@@ -7214,9 +7394,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         surfaceDisplayMode: store.surfaceDisplayMode,
         selectionKey: selectionKeyOf(),
         showUndeformed: store.showUndeformed,
-        showLoads: store.showLoads,
-        showGravity: store.showGravity,
         displayMode: store.displayMode,
+        showPointLoads: store.showPointLoads,
+        showFrameLoads: store.showFrameLoads,
+        showSurfaceLoads: store.showSurfaceLoads,
+        loadDirectionFilter: store.loadDirectionFilter,
+        showGravity: store.showGravity,
         showLabels: store.showLabels,
         showSupports: store.showSupports,
         showGrid: store.showGrid,
@@ -7309,7 +7492,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if ((cloudChanged || needsCloudRepaint) && store.displayMode === 'wire') {
             repaintWireCloud()
           }
-          if (solutionChanged || caseChanged || loadsToggle || gravityToggle || labelsToggle)
+          if (
+            solutionChanged ||
+            caseChanged ||
+            loadToggles ||
+            loadDirectionChanged ||
+            gravityToggle ||
+            labelsToggle
+          )
             rebuildLoads()
           // 支座/网格不重建模型：勾一下开关不该重算 10 万构件的线框几何。
           if (supportsToggle) rebuildRestraints()
@@ -7487,12 +7677,61 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return {
         width,
         height,
+        // 相机（P304「还原视图」验收用）：fit all 之后 target 应落在包围盒中心。
+        camera: {
+          position: [camera.position.x, camera.position.y, camera.position.z],
+          target: [controls.target.x, controls.target.y, controls.target.z],
+          distance: camera.position.distanceTo(controls.target),
+        },
         gizmo: gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN }),
         toast: {
           tone: toastHost.dataset?.tone ?? null,
           visible: toastView.visible,
         },
       }
+    }
+
+    /**
+     * 荷载显示的只读诊断快照（P304 真机验收用）。
+     *
+     * 读的是 `rebuildLoads` 本轮算出来的统计（不是从 store 反推），
+     * 因此能证明"开关/工况/方向过滤真的改了画面"。
+     */
+    const loadDiagnosticsSnapshot = () => ({
+      displayMode: store.displayMode,
+      showPointLoads: store.showPointLoads === true,
+      showFrameLoads: store.showFrameLoads === true,
+      showSurfaceLoads: store.showSurfaceLoads === true,
+      showLoads: store.showLoads === true,
+      caseName:
+        typeof store.loadDisplayCaseName === 'function'
+          ? store.loadDisplayCaseName()
+          : typeof store.caseName === 'string'
+            ? store.caseName
+            : null,
+      loadDirectionFilter: L.isLoadDirectionFilter(store.loadDirectionFilter)
+        ? store.loadDirectionFilter
+        : 'all',
+      available: { ...loadStats.available },
+      shown: { ...loadStats.shown },
+      drawn: { ...loadStats.drawn },
+      directions: { ...loadStats.directions },
+      expandedEntries: loadStats.expandedEntries,
+      labels: loadStats.labels,
+      objectCount: groups.loads.children.length,
+      notes: [...loadStats.notes],
+    })
+
+    /**
+     * 「还原视图」：清掉所有附加显示并把相机 fit all（P304）。
+     *
+     * store 负责"清哪些状态"（`resetViewExtras`，一次 emit）；视口只补最后
+     * 一步相机。选择不动——只还原画面，不改变"我选了谁"。
+     */
+    const resetView = () => {
+      const changed = store.resetViewExtras?.() === true
+      const fitted = fitToView('all', true)
+      return { changed, fitted }
     }
 
     // 把当前实例的命令入口交给功能区（见文件顶部的 `viewportCommands`）。
@@ -7515,6 +7754,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       surfaceDiagnostics: surfaceDiagnosticsSnapshot,
       viewportDiagnostics: viewportDiagnosticsSnapshot,
       solidDiagnostics: solidDiagnosticsSnapshot,
+      loadDiagnostics: loadDiagnosticsSnapshot,
+      resetView,
     })
 
     const unsubscribe = store.subscribe(sync)

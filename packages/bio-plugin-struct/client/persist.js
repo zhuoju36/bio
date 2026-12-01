@@ -15,6 +15,7 @@
  * 标签、不显示支座；网格保留），所以集中写在这里而不是各调用点。
  */
 /** 结构化模型着色方式的白名单来自纯函数模块，避免设置 / store 各写一份。 */
+import { isLoadDirectionFilter } from './loads.js'
 import { isColorMode } from './model-color.js'
 import { DEFAULT_POINTER_PROFILE, isPointerProfile } from './pointer-profile.js'
 import { DEFAULT_SURFACE_DISPLAY_MODE, isSurfaceDisplayMode } from './surface-display.js'
@@ -30,7 +31,19 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
    * `filled` 填充 / `hidden` 隐藏。与 `displayMode` 互不影响。
    */
   surfaceDisplayMode: DEFAULT_SURFACE_DISPLAY_MODE,
-  showLoads: false,
+  /**
+   * 荷载显示（P304）：点荷载 / 框架荷载 / 面荷载**三个独立开关**。
+   * 视图页不再有「显示荷载」总开关，荷载页「显示荷载」组分别控制。
+   * 默认全关（用户裁决：打开工作区不画荷载符号）。
+   */
+  showPointLoads: false,
+  showFrameLoads: false,
+  showSurfaceLoads: false,
+  /**
+   * 荷载方向过滤（P304）：`all` = 当前荷载方向（不过滤）/ `gravity` /
+   * `global` / `local`。与三个分类开关一起进 localStorage，刷新不丢。
+   */
+  loadDirectionFilter: 'all',
   showGravity: false,
   showLabels: false,
   showSupports: false,
@@ -52,7 +65,10 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   scale: 1,
 })
 
-const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 'showGrid']
+const BOOLEAN_KEYS = ['showGravity', 'showLabels', 'showSupports', 'showGrid']
+
+/** 荷载显示的三个独立开关（P304）；旧偏好只有总开关 `showLoads`。 */
+const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads']
 
 /**
  * 任意输入 → 合法的显示偏好（不抛异常）。
@@ -64,7 +80,9 @@ const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 
  *
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
  * @returns {{displayMode:'wire'|'solid', surfaceDisplayMode:'wire'|'filled'|'hidden',
- *            showLoads:boolean, showGravity:boolean,
+ *            showPointLoads:boolean, showFrameLoads:boolean, showSurfaceLoads:boolean,
+ *            loadDirectionFilter:'all'|'gravity'|'global'|'local',
+ *            showGravity:boolean,
  *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
  *            colorMode:'default'|'material'|'section'|'type'|'group',
  *            pointerProfile:'rhino'|'sap',
@@ -83,6 +101,18 @@ export function normalizeDisplaySettings(raw) {
   }
   for (const key of BOOLEAN_KEYS) {
     if (typeof source[key] === 'boolean') settings[key] = source[key]
+  }
+  // 荷载显示（P304）：新偏好写三个独立开关；**旧偏好只有总开关** `showLoads`，
+  // 读到时把它迁移成"三个都跟着总开关"，不丢用户上次的显示意图。
+  const hasLoadToggles = LOAD_TOGGLE_KEYS.some((key) => typeof source[key] === 'boolean')
+  for (const key of LOAD_TOGGLE_KEYS) {
+    if (typeof source[key] === 'boolean') settings[key] = source[key]
+  }
+  if (!hasLoadToggles && typeof source.showLoads === 'boolean') {
+    for (const key of LOAD_TOGGLE_KEYS) settings[key] = source.showLoads
+  }
+  if (isLoadDirectionFilter(source.loadDirectionFilter)) {
+    settings.loadDirectionFilter = source.loadDirectionFilter
   }
   // 新字段优先；旧布尔字段只在"没有新的合法 colorMode"时迁移，避免双来源。
   if (isColorMode(source.colorMode)) {

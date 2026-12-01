@@ -22,7 +22,12 @@ import {
 import { isDeformationScaleMode } from './deformation-scale.js'
 import { installDerivedWarnings } from './link.js'
 import { installLockMirror } from './lock-guard.js'
-import { RESULT_VIEWS } from './loads.js'
+import {
+  RESULT_VIEWS,
+  isLoadDirectionFilter,
+  loadCaseNames,
+  loadCombinationNames,
+} from './loads.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import {
   normalizeTimeHistories,
@@ -331,8 +336,33 @@ export const store = {
    * 与 P157 之前的面外观一致。
    */
   surfaceDisplayMode: storedDisplay.surfaceDisplayMode,
-  /** 荷载箭头（集中力/线荷载/面荷载）总开关；默认关（用户裁决）。 */
-  showLoads: storedDisplay.showLoads,
+  /**
+   * 荷载显示（P304）：**点 / 框架 / 面三个独立开关**。
+   *
+   * 视图页的「显示荷载」总开关已按用户裁决移除；三个开关从荷载页
+   * 「显示荷载」组各自读写。`showLoads` 保留为**只读聚合视图**
+   * （任一分类开启 = true），旧命令 / 设置页的总开关仍能工作。
+   */
+  showPointLoads: storedDisplay.showPointLoads,
+  showFrameLoads: storedDisplay.showFrameLoads,
+  showSurfaceLoads: storedDisplay.showSurfaceLoads,
+  /**
+   * 荷载方向过滤（P304）：`all` / `gravity` / `global` / `local`。
+   * 与三个分类开关一起进 localStorage。
+   */
+  loadDirectionFilter: storedDisplay.loadDirectionFilter,
+  /**
+   * 「显示荷载」的只读聚合视图：任一分类开启即为 true。
+   *
+   * 不存独立字段（否则总开关与三个分类开关会成为两个真相源）。
+   */
+  get showLoads() {
+    return (
+      this.showPointLoads === true ||
+      this.showFrameLoads === true ||
+      this.showSurfaceLoads === true
+    )
+  },
   /** 信息标签（集中力数值等 Sprite）开关；默认关（用户裁决）。 */
   showLabels: storedDisplay.showLabels,
   /** 支座符号开关；默认关（用户裁决），点线模式与实体模式共用这个开关。 */
@@ -1139,10 +1169,90 @@ export const store = {
     this.emit()
   },
 
-  setShowLoads(value) {
-    this.showLoads = Boolean(value)
+  /**
+   * 写一组荷载分类开关（P304）。
+   *
+   * 三个分类是**独立**的：只改传入的键，其余保持原值；同一个值重复写不
+   * emit（视图开关与刷新路径都会调它，白重建一次荷载不划算）。
+   *
+   * @param {{point?:boolean, frame?:boolean, surface?:boolean}} patch
+   * @returns {boolean} 是否真的改了（调用方据此决定要不要重画）
+   */
+  setLoadVisibility(patch) {
+    const next = {
+      point: typeof patch?.point === 'boolean' ? patch.point : this.showPointLoads,
+      frame: typeof patch?.frame === 'boolean' ? patch.frame : this.showFrameLoads,
+      surface: typeof patch?.surface === 'boolean' ? patch.surface : this.showSurfaceLoads,
+    }
+    if (
+      next.point === this.showPointLoads &&
+      next.frame === this.showFrameLoads &&
+      next.surface === this.showSurfaceLoads
+    ) {
+      return false
+    }
+    this.showPointLoads = next.point
+    this.showFrameLoads = next.frame
+    this.showSurfaceLoads = next.surface
     this.persistDisplay()
     this.emit()
+    return true
+  },
+
+  /** 点荷载开关（`kind: 'nodal'`）。 */
+  setShowPointLoads(value) {
+    return this.setLoadVisibility({ point: Boolean(value) })
+  },
+
+  /** 框架荷载开关（`kind: 'line'`；自重箭头也属于框架层）。 */
+  setShowFrameLoads(value) {
+    return this.setLoadVisibility({ frame: Boolean(value) })
+  },
+
+  /** 面荷载开关（`kind: 'surface'`）。 */
+  setShowSurfaceLoads(value) {
+    return this.setLoadVisibility({ surface: Boolean(value) })
+  },
+
+  /**
+   * 荷载箭头总开关的**兼容入口**（设置页仍用它）。
+   *
+   * P304 起真正的状态是三个分类开关；这里一次写三个，保证"总开关打开 =
+   * 三类都画、关掉 = 三类都不画"，不会留下"总开关开着但某一类被别处关掉"
+   * 的半开状态。
+   */
+  setShowLoads(value) {
+    const on = Boolean(value)
+    return this.setLoadVisibility({ point: on, frame: on, surface: on })
+  },
+
+  /**
+   * 荷载显示用的**当前工况名**：显式选中优先，否则回落到文档第一条工况。
+   *
+   * 为什么需要回退：未求解时 `caseName` 是 `null`（结果侧没有可选项），但
+   * 荷载符号不依赖求解——用户打开荷载开关就该看到第一条工况的荷载。这里
+   * **不写回** `caseName`：回退是显示层的默认值，不是"用户选了工况"，
+   * 结果视图仍按"未选工况 / 无结果"处理，两者语义不能混。
+   *
+   * @returns {string|null}
+   */
+  loadDisplayCaseName() {
+    if (typeof this.caseName === 'string' && this.caseName !== '') return this.caseName
+    const document = this.document
+    const cases = loadCaseNames(document)
+    if (cases.length > 0) return cases[0]
+    const combinations = loadCombinationNames(document)
+    return combinations.length > 0 ? combinations[0] : null
+  },
+
+  /** 荷载方向过滤（P304）：白名单外的值忽略，同值不 emit。 */
+  setLoadDirectionFilter(value) {
+    if (!isLoadDirectionFilter(value)) return false
+    if (this.loadDirectionFilter === value) return false
+    this.loadDirectionFilter = value
+    this.persistDisplay()
+    this.emit()
+    return true
   },
 
   setShowLabels(value) {
@@ -1212,7 +1322,10 @@ export const store = {
     displayPersistence.save({
       displayMode: this.displayMode,
       surfaceDisplayMode: this.surfaceDisplayMode,
-      showLoads: this.showLoads,
+      showPointLoads: this.showPointLoads,
+      showFrameLoads: this.showFrameLoads,
+      showSurfaceLoads: this.showSurfaceLoads,
+      loadDirectionFilter: this.loadDirectionFilter,
       showGravity: this.showGravity,
       showLabels: this.showLabels,
       showSupports: this.showSupports,
@@ -1253,6 +1366,59 @@ export const store = {
       }
     }
     this.emit()
+  },
+
+  /**
+   * 「还原视图」（P304，视图页大按钮 / F4）：清掉**所有附加信息**，只留原始结构。
+   *
+   * 清什么：
+   *  - 结果视图 → `none`（变形 / 内力图 / 云图 / 振型 / 屈曲 / 时程一起离场）；
+   *  - 荷载显示 → 点 / 框架 / 面三个开关全关（自重箭头也关）；
+   *  - 附加叠加 → 信息标签 / 原始构形关、变形着色回 `|u|`、框架应力分量回默认；
+   *  - 视口过滤 → 隐藏构件集合清空（回到"整栋结构都可见"）；
+   *  - 步/阶 → 第 1 步 / 第 1 阶。
+   *
+   * **不清什么**：求解结果本身（`solution` / `modal` / `buckling` /
+   * `timeHistories`）是模型数据，不是"附加显示"；选择（`selection` /
+   * `selectedMembers`）也不动——"还原视图"只还原画面，不改变"我选了谁"。
+   * 相机由视口在命令里 fit all（见 `viewportCommands.resetView`）。
+   *
+   * 一次 emit：逐项调用 setter 会触发多次重画（10 万构件场景下是秒级 × N）。
+   *
+   * @returns {boolean} 是否真的改了状态（没改就不 emit，不白重建一帧）
+   */
+  resetViewExtras() {
+    const hadHidden =
+      this.hiddenMemberIds instanceof Set ? this.hiddenMemberIds.size > 0 : false
+    const changed =
+      this.resultView !== 'none' ||
+      this.showPointLoads === true ||
+      this.showFrameLoads === true ||
+      this.showSurfaceLoads === true ||
+      this.showGravity === true ||
+      this.showLabels === true ||
+      this.showUndeformed === true ||
+      this.deformationContour !== 'magnitude' ||
+      this.frameStressComponent !== DEFAULT_FRAME_STRESS_COMPONENT ||
+      this.modeOrder !== 1 ||
+      this.resultStep !== 1 ||
+      hadHidden
+    this.resultView = 'none'
+    this.showPointLoads = false
+    this.showFrameLoads = false
+    this.showSurfaceLoads = false
+    this.showGravity = false
+    this.showLabels = false
+    this.showUndeformed = false
+    this.deformationContour = 'magnitude'
+    this.frameStressComponent = DEFAULT_FRAME_STRESS_COMPONENT
+    this.modeOrder = 1
+    this.resultStep = 1
+    if (hadHidden) this.hiddenMemberIds = new Set()
+    if (!changed) return false
+    this.persistDisplay()
+    this.emit()
+    return true
   },
 
   /**

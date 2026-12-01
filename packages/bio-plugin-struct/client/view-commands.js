@@ -1,9 +1,9 @@
 /**
- * 「视图」选项卡的 **13 条真命令** 与「结果」选项卡的 **12 条真命令（9 视图 + 2 下拉 + 结果表）+ 1 个占位**。
+ * 「视图」选项卡的 **16 条真命令** 与「结果」选项卡的 **12 条真命令（9 视图 + 2 下拉 + 结果表）+ 1 个占位**。
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×13 | 显示模式 / 4 个图层开关 / 显示·隐藏选中构件 3 条 / 3 个相机预设 / 缩放 / 工作平面 |
+ * | 视图 | `struct.view.*` ×16 | 显示模式 / 3 个图层开关 / 显示·隐藏选中构件 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 3 条；工作平面在「建模」页 3 条 |
  * | 结果 | `struct.result.none|deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选；`none` = 只看原始模型 |
  * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
  * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
@@ -28,7 +28,8 @@
  * 勾选只换槽内文字，按钮宽度不变。所以本模块的命令都写成"纯标题 + checked"：
  *
  *  - `display-mode`：标题直接写当前状态 `显示模式：点线` / `显示模式：实体`；
- *  - 4 个图层开关：标题是纯名称 `显示荷载`，勾选态由 `checked: () => store.show*`；
+ *  - 3 个图层开关：标题是纯名称 `显示标签`，勾选态由 `checked: () => store.show*`
+ *    （「显示荷载」总开关已按 P304 移到荷载页，拆成点/框架/面三个独立开关）；
  *  - 显示/隐藏选中构件：**动作**命令，没有勾选态；`enabled` 表达"现在能不能
  *    点"（没选中/已全部隐藏时禁用），`disabledReason` 写原因；
  *  - 结果视图：标题是纯名称 `弯矩 M_z`，勾选态由 `checked: () => store.resultView === view`；
@@ -113,7 +114,6 @@ const svg = (body) =>
  */
 const ICONS = {
   display: svg('<path d="M12 5l8 7-8 7-8-7zM4 12h16"/>'),
-  loads: svg('<path d="M4 18h16M6 4h12M9 6l3 3 3-3"/>'),
   labels: svg('<path d="M4 6h10l6 6-6 6H4z"/><circle cx="8" cy="12" r="1"/>'),
   supports: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
   grid: svg('<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/>'),
@@ -142,6 +142,11 @@ const ICONS = {
   elevation: svg('<path d="M4 20V6h16v14M4 12h16"/>'),
   plan: svg('<path d="M4 4h16v16H4zM9 9h6v6H9z"/>'),
   zoom: svg('<circle cx="10" cy="10" r="5"/><path d="M14 14l6 6M8 10h4M10 8v4"/>'),
+  // 「还原视图」：一个"回到原始盒子"的箭头 + 复位点，与「缩放到全部」区分。
+  reset: svg(
+    '<path d="M4 4h16v16H4z"/><path d="M4 12h16M12 4v16"/>' +
+      '<path d="M9 9l-2 3 2 3M15 9l2 3-2 3"/>',
+  ),
   plane: svg('<path d="M3 9l9-5 9 5-9 5zM3 9v6l9 5 9-5V9"/>'),
   // 「结果」页图标：沿用骨架占位的同形画法，删占位后按钮外观不跳变。
   deformation: svg('<path d="M3 17c4-10 14-10 18 0"/>'),
@@ -202,13 +207,15 @@ export function workplaneTitle(label) {
 }
 
 /**
- * 生成 13 条视图命令（10 条原有 + 显示/隐藏选中构件 3 条）。
+ * 生成 16 条视图命令（显示模式 / 3 个图层开关 / 显示·隐藏 3 条 / 按组着色 /
+ * 3 个相机预设 / 缩放 / **还原视图** / 面显示 3 条）。
  *
  * @param {{
  *   store: object,
  *   viewport: {
  *     preset: (n: number) => boolean,
  *     fit: () => boolean,
+ *     resetView?: () => {changed: boolean, fitted: boolean},
  *     cycleWorkplane: () => string|null,
  *     workplaneLabel: () => string|null,
  *   },
@@ -281,16 +288,6 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
         }),
       )
     },
-  })
-
-  const loads = toggle({
-    id: 'struct.view.loads',
-    labelKey: 'struct.view.showLoads',
-    nounKey: 'struct.view.noun.loads',
-    icon: ICONS.loads,
-    order: 11,
-    read: () => store.showLoads,
-    write: (value) => store.setShowLoads(value),
   })
 
   const labels = toggle({
@@ -499,6 +496,36 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   }
 
   /**
+   * 「还原视图」（P304）：**大按钮**，快捷键 F4。
+   *
+   * 语义是"回到原始结构"：清掉荷载、变形、内力图、云图、振型、屈曲、时程
+   * 等所有附加显示，并 fit all。它**不改变选择**（只还原画面）；求解结果本身
+   * 也不删——用户再切回结果视图仍能看到同一份结果。
+   *
+   * 为什么是大按钮：它不是普通图层开关，而是"我迷路了，回到起点"的退出
+   * 动作，视觉层级应当最高（与「缩放到全部」等价的一键复位，但清更多东西）。
+   */
+  const resetView = {
+    id: 'struct.view.reset',
+    title: () => t('struct.view.reset'),
+    tab: VIEW_TAB,
+    group: 'view',
+    groupLabel: () => t('struct.group.view'),
+    // 24：「视图」组（20 透视 / 21 立面 / 22 平面 / 23 缩放）之后的复位入口。
+    order: 24,
+    size: 'large',
+    icon: ICONS.reset,
+    shortcut: 'F4',
+    run() {
+      // 视口未挂载时 resetView() 返回 {changed:false,fitted:false}：此时只报
+      // "没有可显示的模型"的警告，不假装已经还原。
+      const result = viewport.resetView?.() ?? { changed: false, fitted: false }
+      const done = result !== null && typeof result === 'object' && result.fitted === true
+      return say(done ? t('struct.view.reset.done') : t('struct.view.reset.no-model'), done ? 'info' : 'warn')
+    },
+  }
+
+  /**
    * 工作平面（P163）：建模页独立「工作平面」组，三个小按钮直接选 XY / YZ / ZX。
    *
    * 从「视图」页移出：工作平面决定建模落点，不属于"看模型"的显示偏好。
@@ -614,7 +641,6 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 
   return [
     displayMode,
-    loads,
     labels,
     supports,
     grid,
@@ -628,6 +654,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     elevation,
     plan,
     zoomFit,
+    resetView,
     workplaneXy,
     workplaneYz,
     workplaneZx,
