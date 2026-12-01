@@ -553,7 +553,15 @@ function formatPlainNumber(value) {
  * }}
  */
 export function openDialogShell(api, config) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  // P318：优先平台统一对话框壳（标题/说明/正文/页脚/错误条/尺寸/关闭/焦点）；
+  // 旧宿主退回本文件原来的 openDialog 路径，返回结构完全一致。
+  const usePlatformShell =
+    api !== null && typeof api === 'object' && typeof api.openDialogShell === 'function'
+  if (
+    api === null ||
+    typeof api !== 'object' ||
+    (typeof api.openDialog !== 'function' && !usePlatformShell)
+  ) {
     const message = `当前宿主没有对话框能力（openDialog），无法${config.actionText}。`
     api?.notify?.(message, 'error')
     return { failure: { ok: false, message } }
@@ -570,7 +578,8 @@ export function openDialogShell(api, config) {
   }
   if (openDialogIds.has(config.id)) {
     try {
-      api.openDialog({ id: config.id, title: config.title })
+      const raise = typeof api.openDialog === 'function' ? api.openDialog : api.openDialogShell
+      raise({ id: config.id, title: config.title })
     } catch {
       // 已存在但被宿主拒绝提层：忽略，用户可直接点窗口。
     }
@@ -579,12 +588,14 @@ export function openDialogShell(api, config) {
 
   let handle
   try {
-    handle = api.openDialog({
+    const open = usePlatformShell ? api.openDialogShell : api.openDialog
+    handle = open({
       id: config.id,
       title: config.title,
       description: config.description,
       size: config.size ?? 'compact',
       initialFocus: 'first-field',
+      ...(usePlatformShell ? { className: 'bio-geo-dialog' } : {}),
       onClose: () => {
         openDialogIds.delete(config.id)
       },

@@ -466,7 +466,7 @@ export function openSteelResultsDialog(api, options = {}) {
     onClose: () => view.dispose(),
   })
   if (options.tab !== undefined) view.setTab(options.tab)
-  addButton(dialog.footer, '刷新', () => view.reload())
-  addButton(dialog.footer, '关闭', () => dialog.close(), { primary: true })
+  addButton(api, dialog.footer, '刷新', () => view.reload())
+  addButton(api, dialog.footer, '关闭', () => dialog.close(), { primary: true })
   return dialog
 }

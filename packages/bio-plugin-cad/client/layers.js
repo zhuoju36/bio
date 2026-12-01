@@ -263,6 +263,30 @@ export const DRAFT_LAYERS_STYLES = `
 `
 
 /** 图层颜色序号：按图层在列表里的位置循环取 token 色板（不硬编码色值）。 */
+/** 图层色块语义色（与旧 `is-color-0..5` 的六个 token 一一对应）。 */
+const LAYER_SWATCH_TONES = ['muted', 'accent', 'ok', 'warn', 'error', 'text-dim']
+
+/**
+ * 图层色块：有 `api.ui.ColorSwatch` 时用统一原语（语义色走 `--bio-*` token），
+ * 旧宿主退回原来的 class 色块。色块是**装饰**，可读名称由 aria-label 给出。
+ */
+function createLayerSwatch(api, layer, index, doc = document) {
+  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
+  if (ui !== null && typeof ui === 'object' && typeof ui.ColorSwatch === 'function') {
+    const tone = LAYER_SWATCH_TONES[layerColorIndex(index) % LAYER_SWATCH_TONES.length]
+    const swatch = ui.ColorSwatch({
+      tone,
+      size: 'sm',
+      label: `${layer.name} 图层颜色`,
+      title: '图层颜色（按图层序号着色）',
+    })
+    return swatch.element
+  }
+  const span = doc.createElement('span')
+  span.className = `bio-cad-layer-swatch is-color-${layerColorIndex(index)}`
+  return span
+}
+
 export function layerColorIndex(index) {
   return ((index % 6) + 6) % 6
 }
