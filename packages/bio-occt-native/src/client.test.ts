@@ -180,6 +180,49 @@ describe('session 与最小几何调用', () => {
     }
   })
 
+  test('P322 disposeSurface / disposeShape：单句柄回收、幂等、旧句柄失效', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const created = await client.createBsplineSurface(sessionId, {
+        poles: [
+          [
+            [0, 0, 0],
+            [0, 1, 0],
+          ],
+          [
+            [1, 0, 0],
+            [1, 1, 1],
+          ],
+        ],
+      })
+      assert.equal(await client.disposeSurface(sessionId, created.surfaceId), true)
+      assert.equal(await client.disposeSurface(sessionId, created.surfaceId), false)
+      await assert.rejects(
+        client.readSurfaceControlNet(sessionId, created.surfaceId),
+        (error: unknown) => codeOf(error) === 'sidecar-shape-not-found',
+      )
+
+      const surface = await client.createBsplineSurface(sessionId, {
+        poles: [
+          [
+            [0, 0, 0],
+            [0, 1, 0],
+          ],
+          [
+            [1, 0, 0],
+            [1, 1, 1],
+          ],
+        ],
+      })
+      const face = await client.rebuildFace(sessionId, surface.surfaceId)
+      assert.equal(await client.disposeShape(sessionId, face.shapeId), true)
+      assert.equal(await client.disposeShape(sessionId, face.shapeId), false)
+    } finally {
+      await client.close()
+    }
+  })
+
   test('客户端参数校验：错误 promise 拒绝（不把 NaN/空 id 写进管道）', async () => {
     const client = createClient()
     try {
@@ -289,6 +332,81 @@ describe('超时 / 崩溃 / 协议错误', () => {
   })
 })
 
+
+describe('P322 生命周期竞态（close / restart 与握手）', () => {
+  async function pidGone(pid: number, timeoutMs = 2_000): Promise<boolean> {
+    const started = Date.now()
+    while (Date.now() - started < timeoutMs) {
+      try {
+        process.kill(pid, 0)
+      } catch {
+        return true
+      }
+      await delay(20)
+    }
+    return false
+  }
+
+  test('握手中 close：进程被回收（无孤儿），start 以可读错误结束', async () => {
+    const client = createClient('slow-start')
+    const starting = client.start()
+    await delay(80)
+    const pid = client.pid
+    assert.ok(pid !== undefined, '慢启动模式下握手期间应已有子进程')
+    const closing = client.close()
+    await assert.rejects(
+      starting,
+      (error: unknown) => codeOf(error) === 'sidecar-start-failed',
+    )
+    await closing
+    assert.equal(client.state, 'closed')
+    assert.equal(client.started, false)
+    assert.equal(client.pid, undefined)
+    assert.equal(await pidGone(pid), true, `sidecar pid ${pid} 应在 close 后退出`)
+  })
+
+  test('握手中 restart：取消启动、旧进程退出、新进程可用', async () => {
+    const client = createClient('slow-start')
+    try {
+      const starting = client.start()
+      await delay(80)
+      const oldPid = client.pid
+      assert.ok(oldPid !== undefined)
+      const restarted = client.restart()
+      await assert.rejects(
+        starting,
+        (error: unknown) => codeOf(error) === 'sidecar-start-failed',
+      )
+      const handshake = await restarted
+      assert.equal(handshake.protocolVersion, 1)
+      assert.notEqual(client.pid, oldPid)
+      assert.equal(client.state, 'running')
+      assert.equal(await pidGone(oldPid), true, `旧 sidecar pid ${oldPid} 应在 restart 后退出`)
+      const status = await client.status()
+      assert.equal(status.sessions, 0)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('restart 与 close 并发：串行化后终态为 closed，不遗留进程', async () => {
+    const client = createClient()
+    await client.start()
+    const pid = client.pid
+    assert.ok(pid !== undefined)
+    const restarting = client.restart()
+    const closing = client.close()
+    await assert.rejects(
+      restarting,
+      (error: unknown) => codeOf(error) === 'sidecar-start-failed',
+    )
+    await closing
+    assert.equal(client.state, 'closed')
+    assert.equal(client.started, false)
+    assert.equal(client.pid, undefined)
+    assert.equal(await pidGone(pid), true)
+  })
+})
 
 describe('MeshToNURBS（P262）', () => {
   const triangle = {

@@ -65,6 +65,8 @@ export const NATIVE_SIDECAR_METHODS = [
   'shutdown',
   'createSession',
   'disposeSession',
+  'disposeShape',
+  'disposeSurface',
   'status',
   'tessellateBox',
   'tessellateSphere',
@@ -118,6 +120,15 @@ export const NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS = 5000
  * 8 MB 上限更严，两者不要混为一谈。
  */
 export const NATIVE_MESH_BREP_MAX_BYTES = 32 * 1024 * 1024
+
+/**
+ * STL 导出三角形上限（P322）：与 sidecar 的 `kMaxStlExportTriangles` 同值。
+ *
+ * 二进制 STL 每三角 50 B，base64 后约 4/3；900,000 三角 ≈ 60 M 字符，给 64 Mi
+ * 协议单行留出 7 M 字符余量。`exportBody(..., 'stl')` 可以传更低的
+ * `maxTriangles`（例如 UI 想更早挡住大导出），但不能高于本值。
+ */
+export const NATIVE_SIDECAR_MAX_STL_EXPORT_TRIANGLES = 900_000
 
 /**
  * body 导入字节上限（32 MiB，编码成 base64 约 43 MiB 字符）。
