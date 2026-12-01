@@ -8,13 +8,13 @@
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
-| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 45 |
-| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 35 |
+| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 48 |
+| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 38 |
 | [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 14 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料/截面定义、frame 构件与面构件（三角面 / 四角面）；体块仍需在工作台或导入。 | 18 |
-| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 19 |
+| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 22 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 支座锚在构件端，Link 是两点弹簧，刚性连接是两点 MPC；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 18 |
-| [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。 | 13 |
+| [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。 | 16 |
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 13 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 15 |
@@ -23,11 +23,14 @@
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（185 个）
+## 工具 → 主题（188 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
 | `struct.get_document` | read | 读当前结构文档的摘要：名称/版本/单位、构件数量按种类、分页构件清单（id/kind/name/section/material/points）、荷载样式、工况与组合清单 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[analysis-results](analysis-results.md)、[groups-stages](groups-stages.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
+| `struct.get_document_sample` | read | 看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、构件/样式/工况/组合样本、字段特征、荷载与组合规模 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
+| `struct.get_document_stats` | read | 按类型统计当前文档：构件 byKind / 长度范围 / 包围盒 / 缺截面材料、荷载 byKind/方向/样式与 q 范围、工况按类型与缺失引用、组合按种类与缺失工况、材料… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
+| `struct.query_document` | read | 按集合筛选/排序/分页读取少量对象：collection = members / loads / patterns / cases / combinations / mate… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [members-sections-materials](members-sections-materials.md)、[steel-design](steel-design.md) |
 | `struct.check` | read | 对最近一次成功求解结果跑规范验算，返回三态结论（通过/不通过/跳过）与逐条判据的作用/抗力/单位/工况 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.query_result` | read | 查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑（analysisBlocked + error 数）、inputHash/耗时/求解器 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |

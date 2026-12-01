@@ -10,8 +10,9 @@
 
 ## 1. 读摘要（必须先做）
 
-- `struct.get_document` 给构件 id/kind/sectionId/materialId/points、荷载样式、工况与组合清单、各类计数。
-- 大数据集用 `limit` + `offset` 分页；`kind` 只看一类；需要节点/支座/荷载汇总时用 `include`。
+- **先判断规模**：`struct.get_document_sample` 给计数、前 N 个样本与字段特征；`struct.get_document_stats` 给分组/范围/异常。大文档不要一上来 `struct.get_document`：超过 **500 构件或 1000 条荷载**会被拒绝。
+- 定位具体对象用 `struct.query_document`：`collection` + `where`（kind/sectionId/materialId/patternId…）+ `sortBy`/`order` + 分页；只回一页与总数。让用户给出“按什么特征/分组看”，不要用循环翻页把整份文档拉进上下文。
+- 小文档才用 `struct.get_document`：构件 id/kind/sectionId/materialId/points、荷载样式、工况与组合清单、各类计数；`kind` 只看一类，需要节点/支座/荷载汇总时用 `include`。
 - 不要凭“用户说有一根 3 号梁”直接写；以真实 id 与坐标为唯一依据。
 
 ## 2. 校验文档（`struct.validate`）
@@ -76,4 +77,4 @@
 
 ## 相关工具（真实名）
 
-`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.list_definitions`、`struct.add_support`、`struct.update_support`、`struct.delete_support`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`
+`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_support`、`struct.update_support`、`struct.delete_support`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`
