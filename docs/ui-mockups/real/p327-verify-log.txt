@@ -1,0 +1,245 @@
+PASS M0 独立 Ribbon「混凝土」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
+PASS M0 页签顺序：钢结构 → 混凝土（混凝土最后）：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
+PASS M0 独立页签 8 条命令：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export,concrete.limits
+PASS M0 命令存在：concrete.preferences
+PASS M0 命令存在：concrete.groups
+PASS M0 命令存在：concrete.overrides
+PASS M0 命令存在：concrete.run
+PASS M0 命令存在：concrete.results
+PASS M0 命令存在：concrete.cloud
+PASS M0 命令存在：concrete.export
+PASS M0 命令存在：concrete.limits
+PASS M5 命令表没有 struct.run_concrete_design
+PASS P308 右栏没有混凝土设计标签：属性 / 分析 / 结果 / 工作区 / 几何 / 物理 / 荷载
+PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
+PASS M0 客户端纯函数模块可加载：200
+PASS M2 打开 concrete-frame 夹具（3 根矩形构件）
+PASS M1 GET /api/concrete/state 200
+PASS M1 state 返回 3 根框架构件：3
+PASS M1 规范版本固定 GB 50010-2010（2015年版）
+PASS M1 默认抗震等级 = 非抗震（不误套构造限值）
+PASS M1 默认混凝土 C30
+PASS M1 默认箍筋配筋率 0.30%
+PASS M1 首选项表单字段 ≥14
+PASS M1 首选项保存后 API 读回覆盖层 30：30
+PASS M1 sidecar 文件落盘且人可读
+PASS M1 非法首选项 400（dcLimit 不得比规范更松）：{"ok":false,"error":{"code":"concrete-design-error","message":"首选项校验失败：首选项.dcLimit = 2 大于上限 1，已用默认值 1"}}
+PASS M1 设计组保存
+PASS M1 设计组包含 1 根构件：1
+PASS M1 覆盖项表含 默认/组/覆盖/生效/来源 五列：字段|默认|设计组|构件覆盖|生效|来源|
+PASS M1 覆盖字段行 ≥9
+PASS M1 构件继承解析 200
+PASS M1 构件覆盖 as 生效
+PASS M1 覆盖来源 = override
+PASS M1 未覆盖字段仍继承设计组
+PASS M1 恢复继承（只清 as）
+PASS M1 恢复后 as 回到首选项 40
+PASS M2 真机 femrs 求解完成
+PASS M4 结果对话框显示 3 根构件
+PASS P308 右栏无混凝土标签（结果不占右栏）
+PASS M2 验算结果已缓存
+PASS M2 3 根构件全部进入设计站
+PASS M2 每根 7 站 × 3 = 21：21
+PASS M2 组合包络 2 条组合
+PASS M2 二级抗震下 378 条判据全部通过：0
+PASS M2 判据条数 378（3×7×2×9）：378
+PASS M2 最大 D/C≈0.3560（真实求解）：0.356042979339996
+PASS M2 构件角色：柱/梁识别正确
+PASS M2 二级抗震 HRB400 柱 ρmin=0.85%：0.8500000000000001
+PASS M2 二级抗震梁支座 ρmin=0.3%：0.3
+PASS M2 抗震梁 ρmax=2.5%：2.5
+PASS M2 抗震柱 ρmax=5%：5
+PASS M3 柱由 GB 50010-2010 6.2.17 控制：gb50010-2010.6.2.17
+PASS M3 梁由 GB 50010-2010 6.2.10 控制：gb50010-2010.6.2.10
+PASS M3 控制项带条文号：GB 50010-2010 6.2.17（对称配筋近似式 6.2.17-7/-8）
+PASS M3 输出推荐纵筋/箍筋
+PASS M3 判据存在：gb50010-2010.6.2.10
+PASS M3 判据存在：gb50010-2010.6.2.17
+PASS M3 判据存在：gb50010-2010.6.3.4-shear
+PASS M3 判据存在：gb50010-2010.6.3.12-shear
+PASS M3 判据存在：gb50011-2010.6.3.3-xi
+PASS M3 判据存在：gb50011-2010.6.3.6-axial
+PASS M3 判据存在：gb50011-2010.6.3.9-volume
+PASS M3 识别地震组合
+PASS M3 柱偏压 γRE=0.75（轴压比<0.15）：0.75
+PASS M3 报告限制含 GB 55008 强制底线
+PASS M3 报告限制说明 D/C 口径
+PASS M3 报告限制含二阶效应未实现
+PASS M3 二阶效应明确 skipped
+PASS M4 控制项表 3 行：3
+PASS M4 控制项显示 6.2.17
+PASS M4 控制项显示 6.2.10
+PASS M4 控制项显示推荐纵筋
+PASS M4 结果表 3×7×2=42 行
+PASS M4 构件筛选后 14 行（7 站×2 组合）
+PASS M4 状态筛选 fail = 0 行（全部通过）
+PASS M4 D/C 云图 3 条构件线
+PASS M4 导出支持 Markdown
+PASS M4 导出 CSV 文件下载：concrete-design-39Hz94YR.csv
+PASS M4 体系/限制页显示二阶效应提示
+PASS M4 体系/限制页列出裂缝/节点等未验算项
+PASS M4 体系/限制页列出依据与限制
+PASS M4 报告 CSV API 200
+PASS M4 CSV 含构件编号/D-C 列
+PASS M4 CSV 含 As/Asv-s 列
+PASS M4 CSV 含控制判据条文
+PASS M4 Markdown 含依据与限制
+PASS M4 HTML 报告可打印
+PASS M5 AI 工具表 11 条 concrete.*：11
+PASS M5 AI 工具表没有 run_concrete_design
+PASS M5 AI 工具表没有运行验算
+PASS M5 工具存在：concrete.get_state
+PASS M5 工具存在：concrete.query_results
+PASS M5 工具存在：concrete.get_report
+PASS M5 工具存在：concrete.update_preferences
+PASS M5 工具存在：concrete.list_design_groups
+PASS M5 工具存在：concrete.save_design_group
+PASS M5 工具存在：concrete.delete_design_group
+PASS M5 工具存在：concrete.get_member_design
+PASS M5 工具存在：concrete.set_member_override
+PASS M5 工具存在：concrete.clear_member_override
+PASS M5 工具存在：concrete.list_supported
+PASS M5 AI concrete.get_state 可读状态
+PASS M5 AI concrete.query_results 读到已运行结果
+PASS M5 AI 结果摘要 3 根构件
+PASS M5 AI concrete.get_report 返回 Markdown
+PASS M5 写盘工具未确认 → 403（确认闸门）：{"error":{"code":"tool-confirmation-required","message":"工具 concrete.update_preferences 会写盘 / 覆盖文件（i
+PASS M5 写盘工具确认后可改首选项
+PASS M0/M5 基础结构包无 concrete-design import
+PASS M5 基础文档 schema 仍在（无 concrete 必填字段）
+PASS M5 基础文档未被写入 concreteDesign 参数
+PASS M0 插件管理里出现 concrete-design
+PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS M5 禁用后 /api/concrete/state 503（无残留路由）
+PASS M5 禁用后基础结构 /api/struct/state 仍正常
+PASS M5 禁用后 Ribbon 无「混凝土」残留
+PASS M5 禁用后右栏无混凝土残留
+PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
+PASS M5 重新启用后 Ribbon 恢复
+PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
+PASS M2 重新启用后无结果时给出可操作状态（不是 500）：409
+PASS 真机 0 pageerror
+
+合计：121/121 通过
+
+PASS M0 独立 Ribbon「混凝土」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
+PASS M0 页签顺序：钢结构 → 混凝土（混凝土最后）：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
+PASS M0 独立页签 8 条命令：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export,concrete.limits
+PASS M0 命令存在：concrete.preferences
+PASS M0 命令存在：concrete.groups
+PASS M0 命令存在：concrete.overrides
+PASS M0 命令存在：concrete.run
+PASS M0 命令存在：concrete.results
+PASS M0 命令存在：concrete.cloud
+PASS M0 命令存在：concrete.export
+PASS M0 命令存在：concrete.limits
+PASS M5 命令表没有 struct.run_concrete_design
+PASS P308 右栏没有混凝土设计标签：属性 / 分析 / 结果 / 工作区 / 几何 / 物理 / 荷载
+PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
+PASS M0 客户端纯函数模块可加载：200
+PASS M2 打开 concrete-frame 夹具（3 根矩形构件）
+PASS M1 GET /api/concrete/state 200
+PASS M1 state 返回 3 根框架构件：3
+PASS M1 规范版本固定 GB 50010-2010（2015年版）
+PASS M1 默认抗震等级 = 非抗震（不误套构造限值）
+PASS M1 默认混凝土 C30
+PASS M1 默认箍筋配筋率 0.30%
+PASS M1 首选项表单字段 ≥14
+PASS M1 首选项保存后 API 读回覆盖层 30：30
+PASS M1 sidecar 文件落盘且人可读
+PASS M1 非法首选项 400（dcLimit 不得比规范更松）：{"ok":false,"error":{"code":"concrete-design-error","message":"首选项校验失败：首选项.dcLimit = 2 大于上限 1，已用默认值 1"}}
+PASS M1 设计组保存
+PASS M1 设计组包含 1 根构件：1
+PASS M1 覆盖项表含 默认/组/覆盖/生效/来源 五列：字段|默认|设计组|构件覆盖|生效|来源|
+PASS M1 覆盖字段行 ≥9
+PASS M1 构件继承解析 200
+PASS M1 构件覆盖 as 生效
+PASS M1 覆盖来源 = override
+PASS M1 未覆盖字段仍继承设计组
+PASS M1 恢复继承（只清 as）
+PASS M1 恢复后 as 回到首选项 40
+PASS M2 真机 femrs 求解完成
+PASS M4 结果对话框显示 3 根构件
+PASS P308 右栏无混凝土标签（结果不占右栏）
+PASS M2 验算结果已缓存
+PASS M2 3 根构件全部进入设计站
+PASS M2 每根 7 站 × 3 = 21：21
+PASS M2 组合包络 2 条组合
+PASS M2 二级抗震下 378 条判据全部通过：0
+PASS M2 判据条数 378（3×7×2×9）：378
+PASS M2 最大 D/C≈0.3560（真实求解）：0.356042979339996
+PASS M2 构件角色：柱/梁识别正确
+PASS M2 二级抗震 HRB400 柱 ρmin=0.85%：0.8500000000000001
+PASS M2 二级抗震梁支座 ρmin=0.3%：0.3
+PASS M2 抗震梁 ρmax=2.5%：2.5
+PASS M2 抗震柱 ρmax=5%：5
+PASS M3 柱由 GB 50010-2010 6.2.17 控制：gb50010-2010.6.2.17
+PASS M3 梁由 GB 50010-2010 6.2.10 控制：gb50010-2010.6.2.10
+PASS M3 控制项带条文号：GB 50010-2010 6.2.17（对称配筋近似式 6.2.17-7/-8）
+PASS M3 输出推荐纵筋/箍筋
+PASS M3 判据存在：gb50010-2010.6.2.10
+PASS M3 判据存在：gb50010-2010.6.2.17
+PASS M3 判据存在：gb50010-2010.6.3.4-shear
+PASS M3 判据存在：gb50010-2010.6.3.12-shear
+PASS M3 判据存在：gb50011-2010.6.3.3-xi
+PASS M3 判据存在：gb50011-2010.6.3.6-axial
+PASS M3 判据存在：gb50011-2010.6.3.9-volume
+PASS M3 识别地震组合
+PASS M3 柱偏压 γRE=0.75（轴压比<0.15）：0.75
+PASS M3 报告限制含 GB 55008 强制底线
+PASS M3 报告限制说明 D/C 口径
+PASS M3 报告限制含二阶效应未实现
+PASS M3 二阶效应明确 skipped
+PASS M4 控制项表 3 行：3
+PASS M4 控制项显示 6.2.17
+PASS M4 控制项显示 6.2.10
+PASS M4 控制项显示推荐纵筋
+PASS M4 结果表 3×7×2=42 行
+PASS M4 构件筛选后 14 行（7 站×2 组合）
+PASS M4 状态筛选 fail = 0 行（全部通过）
+PASS M4 D/C 云图 3 条构件线
+PASS M4 导出支持 Markdown
+PASS M4 导出 CSV 文件下载：concrete-design-39Hz94YR.csv
+PASS M4 体系/限制页显示二阶效应提示
+PASS M4 体系/限制页列出裂缝/节点等未验算项
+PASS M4 体系/限制页列出依据与限制
+PASS M4 报告 CSV API 200
+PASS M4 CSV 含构件编号/D-C 列
+PASS M4 CSV 含 As/Asv-s 列
+PASS M4 CSV 含控制判据条文
+PASS M4 Markdown 含依据与限制
+PASS M4 HTML 报告可打印
+PASS M5 AI 工具表 11 条 concrete.*：11
+PASS M5 AI 工具表没有 run_concrete_design
+PASS M5 AI 工具表没有运行验算
+PASS M5 工具存在：concrete.get_state
+PASS M5 工具存在：concrete.query_results
+PASS M5 工具存在：concrete.get_report
+PASS M5 工具存在：concrete.update_preferences
+PASS M5 工具存在：concrete.list_design_groups
+PASS M5 工具存在：concrete.save_design_group
+PASS M5 工具存在：concrete.delete_design_group
+PASS M5 工具存在：concrete.get_member_design
+PASS M5 工具存在：concrete.set_member_override
+PASS M5 工具存在：concrete.clear_member_override
+PASS M5 工具存在：concrete.list_supported
+PASS M5 AI concrete.get_state 可读状态
+PASS M5 AI concrete.query_results 读到已运行结果
+PASS M5 AI 结果摘要 3 根构件
+PASS M5 AI concrete.get_report 返回 Markdown
+PASS M5 写盘工具未确认 → 403（确认闸门）：{"error":{"code":"tool-confirmation-required","message":"工具 concrete.update_preferences 会写盘 / 覆盖文件（i
+PASS M5 写盘工具确认后可改首选项
+PASS M0/M5 基础结构包无 concrete-design import
+PASS M5 基础文档 schema 仍在（无 concrete 必填字段）
+PASS M5 基础文档未被写入 concreteDesign 参数
+PASS M0 插件管理里出现 concrete-design
+PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS M5 禁用后 /api/concrete/state 503（无残留路由）
+PASS M5 禁用后基础结构 /api/struct/state 仍正常
+PASS M5 禁用后 Ribbon 无「混凝土」残留
+PASS M5 禁用后右栏无混凝土残留
+PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
+PASS M5 重新启用后 Ribbon 恢复
+PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
+PASS M2 重新启用后无结果时给出可操作状态（不是 500）：409
+PASS 真机 0 pageerror
