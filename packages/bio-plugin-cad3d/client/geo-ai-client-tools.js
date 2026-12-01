@@ -244,6 +244,7 @@ import {
   surfacePolyFilletReason,
   surfacePolyRebuildReason,
   surfacePolySurfaceReason,
+  surfacePolyUntrimReason,
   surfaceSplitReason,
   trimPlaneOf,
 } from './geo-surface-commands.js'
@@ -2898,6 +2899,69 @@ async function filletPolysurfaceEdges(session, brepSession, getKernelState, args
   )
 }
 
+/**
+ * 面级反修剪（P307）：对 1 个多重曲面的 1 张面恢复自然参数域。
+ *
+ * 与命令层同一判据（`surfacePolyUntrimReason`：文档后端 + 原生 `brepUntrim`）
+ * 和同一条写回路径（`recapturePolySurface`，一条 undo）。只支持 B 样条面：
+ * 解析面由 sidecar 明确拒绝；结果壳开放是几何事实，原样返回 `closed`/
+ * `freeEdgeCount`，不伪造"已恢复"。
+ */
+async function untrimPolysurfaceFace(session, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requirePolysurfaceObject(document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const faceCount = Array.isArray(object.topology?.faces) ? object.topology.faces.length : 0
+  if (faceCount === 0) {
+    return fail(`多重曲面 ${object.id} 没有面拓扑，无法反修剪；请先 cad.rebuild_polysurface。`)
+  }
+  if (!Number.isInteger(args.faceIndex) || args.faceIndex < 0 || args.faceIndex >= faceCount) {
+    return fail(
+      `faceIndex 必须是 0..${faceCount - 1} 的整数（${object.id} 共 ${faceCount} 张面，0 基；` +
+        '见 cad.get_polysurface）。',
+      [`faceIndex：应为 0..${faceCount - 1} 的整数`],
+    )
+  }
+  if (brepSession === null || typeof brepSession.untrimFace !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  // 能力判据与命令层同一句：wasm 恒不支持，只有 native sidecar 声明 untrimBrepFace 才可用。
+  const capability = surfacePolyUntrimReason(
+    surfaceSelectionState(document, [object.id]),
+    kernelStateOf(getKernelState),
+    nativeBrepStateOf(brepSession),
+  )
+  if (capability !== null) return fail(capability)
+
+  const computed = await brepSession.untrimFace(object.brepBase64, args.faceIndex)
+  if (computed?.ok !== true) return passthrough(computed ?? {})
+  const snapshot = computed.snapshot
+  const checked = checkPolySurfaceRebuild(object, snapshot)
+  if (checked.ok !== true) return fail(checked.message)
+  const rebuilt = await session.recapturePolySurface(object.id, snapshot)
+  if (rebuilt?.ok !== true) return passthrough(rebuilt ?? {})
+  const extra = {
+    objectId: object.id,
+    faceIndex: args.faceIndex,
+    faceCount: checked.nextFaceCount,
+    area: checked.nextArea,
+    faceCountChanged: checked.faceCountChanged,
+    closed: snapshot.closed === true,
+  }
+  if (Number.isFinite(snapshot.previousFaceArea)) extra.previousFaceArea = snapshot.previousFaceArea
+  if (Number.isFinite(snapshot.newFaceArea)) extra.newFaceArea = snapshot.newFaceArea
+  if (Number.isFinite(snapshot.freeEdgeCount)) extra.freeEdgeCount = snapshot.freeEdgeCount
+  return ok(
+    changeValue(rebuilt.document, rebuilt.history, [object.id], {
+      id: object.id,
+      ...extra,
+    }),
+  )
+}
+
 /* ── 多重曲面（读 / 捕获 / 提取面 / 炸开 / 分割 / 重建） ── */
 
 function getPolysurface(session, args) {
@@ -5352,6 +5416,22 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'reversible',
       execute: (args) => filletPolysurfaceEdges(session, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.untrim_surface_face',
+      title: '多重曲面面反修剪（原生）',
+      description:
+        '对 1 个多重曲面的 1 张面做 Untrim：原生 sidecar 取该面底层 B 样条曲面，按自然参数域重建未修剪面并替换，其它面/逐面颜色不变；写回同一个对象（一条 undo），失败保留原对象。只支持 B 样条面（平面/圆柱/球面等解析面会被拒绝，不伪造"已恢复"）；自然域超出相邻面时壳会开放，返回 closed/freeEdgeCount。能力 brepUntrim 未握手时返回原文原因。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '多重曲面 id（polysurface）' },
+        faceIndex: {
+          type: 'number',
+          required: true,
+          description: '要反修剪的面号（0 基，见 cad.get_polysurface）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => untrimPolysurfaceFace(session, brepSession, getKernelState, args),
     }),
     /* ── 阶段 2：B-rep 编辑（P202） ── */
     define({

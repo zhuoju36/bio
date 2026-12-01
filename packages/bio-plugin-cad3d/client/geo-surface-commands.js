@@ -344,6 +344,26 @@ export const SURFACE_POLY_FILLET_SELECTION = Object.freeze({
   }),
 })
 
+/**
+ * 面级反修剪的选择计划（P307）：多重曲面的**面**，恰好 1 张。
+ *
+ * `required: true` 让命令一进入就切到子对象档（只给「面」chip）：反修剪必须
+ * 知道"去哪个面的修剪边界"，预选整对象没有意义。动作层再判"恰好 1 张面、
+ * 同一个多重曲面"，多张面/多对象给可操作错误（一次一条 undo）。
+ */
+export const SURFACE_POLY_UNTRI_M_SELECTION = Object.freeze({
+  label: '多重曲面面',
+  min: 1,
+  action: '反修剪',
+  subObjects: Object.freeze({
+    kinds: Object.freeze(['poly-face']),
+    min: 1,
+    label: '多重曲面面',
+    action: '反修剪',
+    required: true,
+  }),
+})
+
 /** 重建多重曲面的对象选择计划：≥1 个多重曲面。 */
 export const SURFACE_POLY_REBUILD_SELECTION = Object.freeze({
   label: '多重曲面',
@@ -461,6 +481,39 @@ export function surfacePolyFilletReason(geoState, kernelState, nativeState) {
     return (
       '边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，' +
       `只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：${detail}`
+    )
+  }
+  return null
+}
+
+/**
+ * 面级反修剪为什么不可用（P307）；可用时返回 null。
+ *
+ * 与边圆角同一判据：文档可编辑 + **原生能力** `brepUntrim`（由 sidecar 握手
+ * `untrimBrepFace` 推导）。wasm 后端恒为 false；`nativeState` 为 null 表示
+ * 能力还没查完——禁用并说"正在读取"，不假装可用。选择是否恰好是 1 张面由
+ * 动作层复核（选择计划只允许 poly-face）。
+ */
+export function surfacePolyUntrimReason(geoState, kernelState, nativeState) {
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  const native = nativeState?.nativeStatus ?? nativeState ?? null
+  if (native === null || native === undefined) {
+    return '正在读取原生 B-rep 面级反修剪能力（brepUntrim；首次查询可能启动 sidecar）…'
+  }
+  if (native.available !== true || native.brepUntrim !== true) {
+    const detail =
+      typeof native.reason === 'string' && native.reason.trim() !== ''
+        ? native.reason.trim()
+        : '原生 sidecar 不可用（原因未知）。'
+    return (
+      '面级反修剪（Untrim 面）需要原生 OCCT 能力 brepUntrim（wasm 后端恒为 false，' +
+      `只有 sidecar 握手声明 untrimBrepFace 才可用）；当前不可用：${detail}`
     )
   }
   return null
@@ -1528,19 +1581,37 @@ export function createGeoSurfaceCommands({
       ),
       'BlendEdge：能力表 brepBlend 为 native-only 且当前构建未绑定；不伪造结果',
     ),
-    blockedCommand(
-      SURFACE_UNTRI_M_FACE_COMMAND_ID,
-      '反修剪面…',
-      452.99,
-      'untrim-face',
-      surfaceNativeBrepBlockedReason(
-        'brepUntrim',
-        '面反修剪（Untrim 面）',
-        '阻塞点：面级反修剪要"取 B-Rep 面的底层曲面 + 重建未修剪边界"，属 native B-rep 编辑；' +
-          'K3 的 untrim 是控制网语义（rebuildFace），不是 B-Rep 面的反修剪。',
+    {
+      ...command(
+        SURFACE_UNTRI_M_FACE_COMMAND_ID,
+        '反修剪面…',
+        452.99,
+        'untrim-face',
+        () =>
+          surfacePolyUntrimReason(
+            getGeoState(),
+            getKernelState(),
+            nativeBrepStateOf(),
+          ),
+        () => actions.untrimPolySurfaceFace(),
+        'Untrim（面级）：选中多重曲面的 1 张面 → 原生 sidecar 取该面底层 B 样条曲面，' +
+          '按自然参数域重建未修剪面并替换（尽量缝合相邻面）；其它面/逐面颜色不变，' +
+          '一条 undo，失败保留原对象（wasm 无此能力，只有原生 sidecar 声明 untrimBrepFace 时启用）',
       ),
-      'Untrim（面级）：能力表 brepUntrim 为 native-only 且当前构建未绑定；曲面级恢复修剪请用「恢复修剪…」',
-    ),
+      selection: SURFACE_POLY_UNTRI_M_SELECTION,
+      enabled: () =>
+        surfacePolyUntrimReason(
+          getGeoState(),
+          getKernelState(),
+          nativeBrepStateOf(),
+        ) === null,
+      disabledReason: () =>
+        surfacePolyUntrimReason(
+          getGeoState(),
+          getKernelState(),
+          nativeBrepStateOf(),
+        ) ?? '',
+    },
     blockedCommand(
       'cad3d.surface.blend',
       '混接曲面…',

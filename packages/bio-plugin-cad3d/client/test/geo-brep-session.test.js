@@ -882,6 +882,7 @@ test('refreshNativeStatus：网络失败也记成不可用 + 原文，命令应�
   assert.equal(result.ok, false)
   assert.equal(session.state().nativeStatus.available, false)
   assert.equal(session.state().nativeStatus.brepFillet, false)
+  assert.equal(session.state().nativeStatus.brepUntrim, false)
   assert.ok(session.state().nativeError.length > 0)
   session.release()
 })
@@ -907,6 +908,65 @@ test('filletEdges：POST brepBase64/edgeIndices/radius，返回与 snapshot 同�
     edgeIndices: [0, 2],
     radius: 0.1,
   })
+  session.release()
+})
+
+test('untrimFace：POST brepBase64/faceId，返回与 snapshot 同形', async () => {
+  const snapshot = {
+    brepBase64: 'Q0FTQ0FERQ==',
+    topology: { solid: false, faces: [{ area: 1.5, triangleCount: 2 }], edges: [] },
+    mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: 2, vertexCount: 3 },
+    area: 1.5,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    valid: true,
+    faceId: 0,
+    previousFaceArea: 0.5,
+    newFaceArea: 1.5,
+    closed: false,
+    freeEdgeCount: 4,
+    sewApplied: true,
+  }
+  const { fetchImpl, calls } = mockFetch({
+    '/api/native/brep/untrim-face': () => response(200, { ok: true, snapshot }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const result = await session.untrimFace('Q0FTQ0FERQ==', 0, { tolerance: 1e-4 })
+  assert.equal(result.ok, true)
+  assert.equal(result.snapshot.brepBase64, snapshot.brepBase64)
+  assert.deepEqual(calls[0].body, {
+    bytesBase64: 'Q0FTQ0FERQ==',
+    faceId: 0,
+    tolerance: 1e-4,
+  })
+  session.release()
+})
+
+test('untrimFace：非法输入本地拒绝（零请求）；内核失败原文透出', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    '/api/native/brep/untrim-face': () =>
+      response(422, {
+        ok: false,
+        error: {
+          code: 'solid-operation-failed',
+          message: '第 0 张面已经是自然参数域，无需反修剪',
+        },
+      }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  for (const [brep, faceId] of [
+    ['', 0],
+    ['Q0FTQ0FERQ==', -1],
+    ['Q0FTQ0FERQ==', 1.5],
+    ['Q0FTQ0FERQ==', Number.NaN],
+  ]) {
+    const rejected = await session.untrimFace(brep, faceId)
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.code, 'brep-invalid-parameter')
+  }
+  assert.equal(calls.length, 0, '本地拒绝不发请求')
+  const failed = await session.untrimFace('Q0FTQ0FERQ==', 0)
+  assert.equal(failed.ok, false)
+  assert.match(failed.message, /自然参数域/)
   session.release()
 })
 
