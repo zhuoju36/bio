@@ -11,6 +11,8 @@ PASS 第二段 split..j：从 2.4 m 起：[[2.4000000000000004,0,0],[6,0,0]]
 PASS 第二段止于 6 m
 PASS 荷载锚在打断点（构件 #1 j 端）：{"kind":"nodal","member":1,"end":"j","components":{"fz":-20000}}
 截图 p136-02-split.png
+PASS 新段已进入实体视口拾取记录：500
+PASS 点击第二段可被选中：[500]
 ── ④⑤⑥ 引用迁移 ──
 PASS 原 j 端支座改锚第二段 j 端：{"kind":"member-end","member":500,"end":"j"}
 PASS i 端支座不动
@@ -49,4 +51,4 @@ PASS 页面无未捕获异常
 PASS 控制台 0 条非预期 error
 PASS 服务端日志无未处理异常
 
-P136 验收：37/37 PASS
+P136 验收：39/39 PASS

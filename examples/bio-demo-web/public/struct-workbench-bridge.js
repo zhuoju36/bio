@@ -1098,7 +1098,21 @@ export function attachLoadCommands(source, options = {}) {
    */
   async function applyLoad(payload) {
     const result = await postJson('/api/struct/loads', { action: 'apply', ...payload })
-    return result
+    if (!result.ok) return result
+    // 服务端载荷是扁平的 applied/replaced/skipped/notes；postJson 把它放在
+    // payload 里。对话框直接读 result.applied，这里必须摊平，否则状态永远显示 0。
+    return { ok: true, ...(result.payload ?? {}) }
+  }
+
+  /** 通知 3D 视口重拉 /api/state：打断改变了构件集合，不广播画布会停在旧几何。 */
+  function notifyGeometryChanged() {
+    if (typeof options.notifyGeometryChanged === 'function') {
+      options.notifyGeometryChanged()
+      return
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event('bio:struct-geometry-changed'))
+    }
   }
 
   /**
@@ -1109,7 +1123,17 @@ export function attachLoadCommands(source, options = {}) {
    */
   async function applySpanPointLoad(payload) {
     const result = await postJson('/api/struct/loads', { action: 'apply-span-point', ...payload })
-    return result
+    if (!result.ok) return result
+    const data = result.payload ?? {}
+    // 打断后新段是新的文档构件，但它的网格来自 /api/state；只发文档事件不会
+    // 让视口重建，于是"树里两段、画布只有旧的一段"，新段点不中。这里广播
+    // 几何变化，由 struct 客户端重拉几何后再重建 pickables。
+    const split = Number(data.counts?.split ?? 0)
+    // 延迟一帧再广播：打断响应返回时，视口可能还有一个**打断前**发出的
+    // /api/state 在读（首屏/上一次编辑），立即重拉会拿到旧几何；等宿主
+    // 完成这一轮快照后再刷新，避免“只重拉一次仍然没有新段”。
+    if (split > 0) setTimeout(notifyGeometryChanged, 80)
+    return { ok: true, ...data }
   }
 
   /**
