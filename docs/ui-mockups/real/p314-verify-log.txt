@@ -1,0 +1,146 @@
+PASS 服务端 profile = cad-only：cad-only
+PASS 图纸视口就绪且有图元：63
+PASS 左栏存在图层面板：{"hasLeft":true,"hasRight":false,"parent":"bio-slot-body"}
+PASS 图层面板在左栏（不是右栏）：{"hasLeft":true,"hasRight":false,"parent":"bio-slot-body"}
+PASS 右栏存在图元属性面板
+PASS 图元属性在右栏：{"hasLeft":false,"hasRight":true,"parent":"bio-slot-body"}
+PASS 图层面板列出图纸图层：5
+PASS 新建图层出现在列表：["0","轴网","柱","梁","标注","墙"]
+PASS 新建图层自动设为当前层：墙
+PASS 点击图层名切换当前图层
+PASS 开始页有分组「绘图」：绘图/修改/图层/块/组/特性/剪贴板/视图
+PASS 开始页有分组「修改」：绘图/修改/图层/块/组/特性/剪贴板/视图
+PASS 开始页有分组「图层」：绘图/修改/图层/块/组/特性/剪贴板/视图
+PASS 开始页有分组「块」：绘图/修改/图层/块/组/特性/剪贴板/视图
+PASS 开始页有分组「组」：绘图/修改/图层/块/组/特性/剪贴板/视图
+PASS 开始页有分组「特性」：绘图/修改/图层/块/组/特性/剪贴板/视图
+PASS 开始页有分组「剪贴板」：绘图/修改/图层/块/组/特性/剪贴板/视图
+PASS 块分组有按钮（不藏起来）
+PASS 块按钮全部置灰（draft-rs 无 BLOCK/INSERT）：["创建块","插入块"]
+PASS 块按钮 tooltip 给出后端限制原因：draft-rs 没有读写 DXF BLOCK/INSERT 表的能力：不能创建或插入块（不伪造块定义）。可用「编组」把图元作为选择集。 | draft-rs 没有读写 DXF BLOCK/INSERT 表的能力：不能创建或插入块（不伪造块定义）。可用「编组」把图元作为选择集。
+PASS 功能区有「注释」页签：文件/开始/布局/注释/工具
+PASS 功能区有「布局」页签：文件/开始/布局/注释/工具
+PASS 注释页有分组「标注」：标注/文字/引线
+PASS 注释页有分组「文字」：标注/文字/引线
+PASS 注释页有分组「引线」：标注/文字/引线
+PASS 注释页有 cad.tool.dimLinear：cad.tool.dimLinear,cad.tool.dimAligned,cad.tool.dimRadius,cad.tool.dimDiameter,cad.tool.dimAngular,cad.tool.text,cad.tool.leader
+PASS 注释页有 cad.tool.dimAligned：cad.tool.dimLinear,cad.tool.dimAligned,cad.tool.dimRadius,cad.tool.dimDiameter,cad.tool.dimAngular,cad.tool.text,cad.tool.leader
+PASS 注释页有 cad.tool.dimRadius：cad.tool.dimLinear,cad.tool.dimAligned,cad.tool.dimRadius,cad.tool.dimDiameter,cad.tool.dimAngular,cad.tool.text,cad.tool.leader
+PASS 注释页有 cad.tool.dimDiameter：cad.tool.dimLinear,cad.tool.dimAligned,cad.tool.dimRadius,cad.tool.dimDiameter,cad.tool.dimAngular,cad.tool.text,cad.tool.leader
+PASS 注释页有 cad.tool.dimAngular：cad.tool.dimLinear,cad.tool.dimAligned,cad.tool.dimRadius,cad.tool.dimDiameter,cad.tool.dimAngular,cad.tool.text,cad.tool.leader
+PASS 注释页有 cad.tool.text：cad.tool.dimLinear,cad.tool.dimAligned,cad.tool.dimRadius,cad.tool.dimDiameter,cad.tool.dimAngular,cad.tool.text,cad.tool.leader
+PASS 注释页有 cad.tool.leader：cad.tool.dimLinear,cad.tool.dimAligned,cad.tool.dimRadius,cad.tool.dimDiameter,cad.tool.dimAngular,cad.tool.text,cad.tool.leader
+PASS 状态栏有「捕捉」按钮
+PASS 点捕捉按钮弹出捕捉项
+PASS 捕捉项 = 总开关 + 8 项：9
+PASS 取消「中点」捕捉后状态立即生效
+PASS 状态栏打开正交
+PASS 正交模式仍能落线：[-5000,-5000,11558.071305172205,-5000]
+PASS 正交约束：终点 y = 起点 y（只走水平）：[-5000,-5000,11558.071305172205,-5000]
+PASS 正交画线生成 1 个图元
+PASS 状态栏关闭正交
+PASS 线性标注创建多个真实图元：8
+PASS 线性标注文字 = 测量值 1000：A,B,C,结构平面图  1:100,梁 KL 300x600   柱 400x400   混凝土 C30,1000
+PASS 标注落到「标注」图层
+PASS 对齐标注文字 = 500（斜边长度）
+PASS 半径标注文字 R225.6：结构平面图  1:100,梁 KL 300x600   柱 400x400   混凝土 C30,1000,500,R225.6,Ø451.2
+PASS 直径标注文字 Ø451.2：结构平面图  1:100,梁 KL 300x600   柱 400x400   混凝土 C30,1000,500,R225.6,Ø451.2
+PASS 文字点击后进入"等输入"提示
+PASS 命令栏输入的文字落成图元
+PASS 角度标注文字带 °
+PASS 引线标注文字落成图元
+PASS 底部 dock 有「命令」标签：✦AI>_命令/✦AI/✦/AI//>_命令/>_/命令/
+PASS 底部 dock 与「AI」标签平行：✦AI>_命令/✦AI/✦/AI//>_命令/>_/命令/
+PASS 视口敲字自动切到命令标签：>_命令
+PASS 敲下的字符写入命令输入框：l
+PASS line 命令进入逐步提示：{"text":"线段：指定起点","active":true,"tool":"line","step":0,"placed":0}
+PASS 第一步提示"指定起点"：线段：指定起点
+PASS 坐标输入后提示推进到"指定下一点"：线段：指定下一点
+PASS 坐标逐步输入落成一条线
+PASS 未知命令在历史里报错：已创建 8 个图元 | > 命令: 引线标注 | · 请输入引线文字，回车确认 | ✦ 已创建 5 个引线标注图元 | > 命令: 线段 | > 命令: 线段 | ✦ 线段：已创建 1 个图元 | ✕ 未知命令：not-a-command（可输入 line / circle / dimlinear，或按 Tab 补全）
+PASS 另存为打开平台对话框
+PASS 另存为非法文件名在窗口内报错：文件名非法：../escape（只允许图纸目录内的文件名，不能带路径或以 . 开头）
+PASS 另存为写出真实 DXF 文件：/tmp/p314-acc-data/drafts/p314-plan.dxf
+PASS 落盘 DXF 非空：65134 bytes
+PASS 另存为后当前文件路径更新：p314-plan.dxf
+PASS 另存为成功后对话框关闭
+PASS 保存写回当前真实文件：1796126004431.5713 → 1796126004805.5742
+PASS 保存后路径不变
+PASS 打开对话框列出图纸目录里的 DXF：1
+PASS 打开成功后对话框关闭
+PASS 打开后当前文件 = 选中文件
+PASS 打开后图纸有图元：106
+PASS 打开缺失文件给出可操作错误：图纸不存在：/tmp/p314-acc-data/drafts/missing-file.dxf。请把 DXF 放进图纸目录（/tmp/p314-acc-data/drafts），或先用「另存为」保存一张。
+PASS 附着参照对话框列出图纸目录文件：1
+PASS 外部参照真实附着成功：[{"id":"xref-1","name":"p314-plan.dxf","path":"/tmp/p314-acc-data/drafts/p314-plan.dxf","mtime":"2026-12-01T11:53:24.806Z","missing":false,"visible":true,"entityCount":106}]
+PASS 外部参照读到真实图元：106
+PASS 外部参照路径是真实文件：/tmp/p314-acc-data/drafts/p314-plan.dxf
+PASS 卸载参照（只隐藏）
+PASS 重新启用参照
+PASS 绑定后参照记录移除
+PASS 绑定后参照图元变成普通图元
+PASS 缺失参照给出可操作错误：外部参照不存在：/tmp/p314-acc-data/drafts/missing-xref.dxf。请确认文件未被移动/删除，或把参照 DXF 放进图纸目录（/tmp/p314-acc-data/drafts）后重新附着。
+PASS 缺失参照错误里带处理建议（重新附着）
+PASS 布局页有分组「布局」：布局/视口/空间
+PASS 布局页有分组「视口」：布局/视口/空间
+PASS 布局页有分组「空间」：布局/视口/空间
+PASS 「导出布局」按后端能力置灰
+PASS 导出布局 tooltip 说明 draft-rs 无 LAYOUT 表：draft-rs 没有读写 DXF LAYOUT/VIEWPORT 表的能力：布局只存在于当前会话，无法导出布局（不伪造布局）。
+PASS 视口底部有模型/布局页签：1
+PASS 点「+」新建布局并切换过去
+PASS 新布局自带一个视口：1
+PASS 命令状态同步布局空间：layout
+PASS 状态栏切到模型空间
+PASS 状态栏文字显示模型空间
+PASS 状态栏再切回布局空间
+PASS 布局空间里绘图命令置灰
+PASS 置灰原因说明布局空间只读：布局空间只读模型几何：请先切到模型空间（状态栏或布局标签）
+PASS 新建视口后布局有 2 个视口：2
+PASS 选中视口进入状态
+PASS 属性面板改视口宽度生效：150
+PASS 属性面板改视口比例生效：1:50
+PASS 布局里拖拽移动视口：42 → 91.99998897449288
+PASS 删除视口生效
+PASS 布局管理器列出模型空间 + 布局：2
+PASS 删除布局生效
+PASS 删除当前布局后回到模型空间：model
+PASS 属性面板显示图层下拉
+PASS 属性面板改图层生效：墙
+PASS 属性面板改文字内容生效
+PASS CAD 客户端 AI 工具 = 57 个：57
+PASS AI 工具有 cad.create_entities
+PASS AI 工具有 cad.annotate
+PASS AI 工具有 cad.layers
+PASS AI 工具有 cad.set_layer
+PASS AI 工具有 cad.set_snap
+PASS AI 工具有 cad.layouts
+PASS AI 工具有 cad.create_layout
+PASS AI 工具有 cad.create_viewport
+PASS AI 工具有 cad.set_space
+PASS AI 工具有 cad.xref_attach
+PASS AI 工具有 cad.xref_reload
+PASS AI 工具有 cad.file_open
+PASS AI 工具有 cad.file_save
+PASS AI 工具有 cad.file_save_as
+PASS 只读工具集合正确（查询类 impact = read）：cad.get_state,cad.intersections,cad.layers,cad.layouts,cad.query_entities,cad.xref_list,cad.xref_reload
+PASS 文件类工具 impact = irreversible：cad.file_open,cad.file_save,cad.file_save_as
+PASS AI cad.layers 真实可调用
+PASS AI cad.annotate 真实创建标注
+PASS AI 另存为未确认被拦下
+PASS AI 另存为确认后真实写盘
+PASS AI 另存为落盘真实文件
+PASS AI 打开未确认被拦下
+PASS AI 打开确认后真实读文件
+PASS Ctrl+A 全选仍可用
+PASS 删除 + 撤销回到原图元数
+PASS 右键菜单仍可用：3
+PASS 0 pageerror
+PASS 0 非预期 HTTP 失败响应
+PASS 含失败提示的另存为确实得到 400（真实验证失败路径）
+PASS 打开缺失文件确实得到 404（真实验证失败路径）
+PASS 缺失参照确实得到 404（真实验证失败路径）
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+截图 p314-01-start.png / p314-02-annotate.png / p314-03-layout.png / p314-04-file.png
+
+P314 真机验收：143/143 PASS
