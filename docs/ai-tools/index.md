@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（14 篇）
+## 主题（15 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -21,9 +21,10 @@
 | [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 73 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
+| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 57 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（192 个）
+## 工具 → 主题（245 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -102,10 +103,10 @@
 | `struct.unlock_model` | irreversible | **解锁**当前模型（与界面「模型 → 解锁模型」同一条语义，`POST /api/struct/lock {"locked":false}`）：有**可用结果**时先删除全… | [overview](overview.md)、[analysis-results](analysis-results.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `help.list` | read | 列出可用的 AI 工具使用手册主题（id / 标题 / 一句话） | [overview](overview.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `help.get` | read | 读取一篇 AI 工具使用手册（markdown）：何时用哪个工具、怎么组合、坑在哪、失败怎么修 | [overview](overview.md)、[errors-troubleshooting](errors-troubleshooting.md) |
-| `cad.get_state` | read | 读取当前几何文档摘要：版本、单位、对象总数与各类型计数、图层、当前选中 id、撤销历史 | [cad-geometry](cad-geometry.md) |
+| `cad.get_state` | read | 读取当前几何文档摘要：版本、单位、对象总数与各类型计数、图层、当前选中 id、撤销历史 | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.list_objects` | read | 列出当前文档里的几何对象摘要（id/kind/layerId/名称），可按 kind 过滤（如 point/line/circle/extrude-surface） | [cad-geometry](cad-geometry.md)、[cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
 | `cad.create_point` | reversible | 按坐标创建一个点对象（单位米） | [cad-geometry](cad-geometry.md) |
-| `cad.create_line` | reversible | 创建直线：start/end 都传 [x,y,z] 时同时创建两个端点；都传已有点 id 时只建线 | [cad-geometry](cad-geometry.md) |
+| `cad.create_line` | reversible | 创建直线：start/end 都传 [x,y,z] 时同时创建两个端点；都传已有点 id 时只建线 | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.create_circle` | reversible | 创建圆：圆心坐标 + 半径（米）；normal 缺省 [0,0,1] | [cad-geometry](cad-geometry.md) |
 | `cad.create_spline` | reversible | 过拟合点创建样条：fitPoints 是 [[x,y,z], ...] 坐标数组，closed 表示首尾闭合 | [cad-geometry](cad-geometry.md) |
 | `cad.create_extrude_surface` | reversible | 把闭合轮廓曲线沿 vector 拉伸成曲面 | [cad-geometry](cad-geometry.md) |
@@ -125,9 +126,9 @@
 | `cad.scale_objects` | reversible | 以 center（缺省为对象包围盒中心）为中心等比缩放指定对象，scale 必须 > 0 | [cad-geometry](cad-geometry.md) |
 | `cad.copy_objects` | reversible | 复制指定对象并偏移 delta [dx,dy,dz]（米）；被引用的点和 trimmed/offset 来源链一起复制 | [cad-geometry](cad-geometry.md) |
 | `cad.list_layers` | read | 列出全部图层：id、名称、颜色、可见/锁定、对象数、是否当前层，以及当前图层 id | [cad-geometry](cad-geometry.md) |
-| `cad.create_layer` | reversible | 新建图层（name 必填，可带 color/visible/locked） | [cad-geometry](cad-geometry.md) |
+| `cad.create_layer` | reversible | 新建图层（name 必填，可带 color/visible/locked） | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.update_layer` | reversible | 修改图层字段：patch 只接受 name/color/visible/locked 中的项（至少一项） | [cad-geometry](cad-geometry.md) |
-| `cad.set_current_layer` | reversible | 把指定图层设为当前图层；之后新建的对象进入该层 | [cad-geometry](cad-geometry.md) |
+| `cad.set_current_layer` | reversible | 把指定图层设为当前图层；之后新建的对象进入该层 | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.assign_layer` | reversible | 把一批对象移到指定图层，一次批量写入、一条 undo | [cad-geometry](cad-geometry.md) |
 | `cad.delete_layer` | reversible | 删除图层（可 undo，与删除对象不同） | [cad-geometry](cad-geometry.md) |
 | `cad.select_objects` | reversible | 把指定对象设为当前选择（只改选择、不改文档、不入 undo） | [cad-geometry](cad-geometry.md) |
@@ -208,6 +209,59 @@
 | `cad.sdf_delete` | irreversible | 从当前页面 SDF 会话里删除一个对象 | [cad-sdf](cad-sdf.md) |
 | `cad.sdf_preview` | read | 对当前选中（或给定 id）的 SDF 对象做 Dual Contouring 预览，返回顶点/三角/分辨率/cells/耗时；**近似网格，不是 B-rep** | [cad-sdf](cad-sdf.md) |
 | `cad.sdf_to_mesh` | reversible | 把当前选中（或给定 id）的 SDF 对象转成**文档网格对象**：先按需复用/生成预览，再一次性写入文档（一条 undo，可撤销） | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
+| `cad.query_entities` | read | 按图层 / 种类 / 包围盒筛图元，分页返回 id 与坐标 | [cad-2d](cad-2d.md) |
+| `cad.select` | reversible | 选中图元：按 ids 选，或按图层 / 种类筛，或 all 全选；additive 表示追加 | [cad-2d](cad-2d.md) |
+| `cad.move` | reversible | 平移图元（相对位移，不新建对象） | [cad-2d](cad-2d.md) |
+| `cad.copy` | reversible | 按位移复制图元（原对象保留） | [cad-2d](cad-2d.md) |
+| `cad.rotate` | reversible | 绕基点旋转图元（原地旋转，不新建对象） | [cad-2d](cad-2d.md) |
+| `cad.scale` | reversible | 以基点为心缩放图元（原地缩放） | [cad-2d](cad-2d.md) |
+| `cad.mirror` | reversible | 以两点连线为轴生成**镜像副本**，原对象保留 | [cad-2d](cad-2d.md) |
+| `cad.delete` | reversible | 删除图元（可撤销） | [cad-2d](cad-2d.md) |
+| `cad.array_rect` | reversible | 矩形阵列：按行列与间距生成副本（原对象保留；第 1 行第 1 列就是原对象本身，所以副本数是 rows×cols−1） | [cad-2d](cad-2d.md) |
+| `cad.array_polar` | reversible | 环形阵列：绕 (cx,cy) 均布生成副本（原对象保留） | [cad-2d](cad-2d.md) |
+| `cad.undo` | reversible | 撤销一步 | [cad-2d](cad-2d.md) |
+| `cad.redo` | reversible | 重做一步（撤销的反向操作） | [cad-2d](cad-2d.md) |
+| `cad.fit_view` | reversible | 把所有可见图元缩放到视口里（相当于"缩放到全图"） | [cad-2d](cad-2d.md) |
+| `cad.create_entities` | reversible | 按世界坐标创建图元：line=[x0,y0,x1,y1]；circle=[cx,cy,r]；arc=[cx,cy,r,起始弧度,结束弧度]；polyline=顶点序列；poi… | [cad-2d](cad-2d.md) |
+| `cad.break` | reversible | 打断一个图元：给 at=[x,y] 在点处打断（含该点的那一段被切开）；给 between=[[x1,y1],[x2,y2]] 删掉两点之间的部分 | [cad-2d](cad-2d.md) |
+| `cad.trim` | reversible | 修剪：删除 id 图元上包含 [x,y] 的那一段；边界默认取其余可见图元，也可用 boundaryIds 指定 | [cad-2d](cad-2d.md) |
+| `cad.extend` | reversible | 延伸：把 id 图元靠近 [x,y] 的那一端延伸到最近的边界；边界规则同 cad.trim | [cad-2d](cad-2d.md) |
+| `cad.fillet` | reversible | 两条线的圆角；半径取参数（0 = 只收角） | [cad-2d](cad-2d.md) |
+| `cad.chamfer` | reversible | 两条线的倒角；距离取参数 | [cad-2d](cad-2d.md) |
+| `cad.explode` | reversible | 把选中（或 ids 指定）的多段线炸成线段；返回生成的段数 | [cad-2d](cad-2d.md) |
+| `cad.divide` | reversible | 定数等分：在 id 图元上按 segments 段放等分点 | [cad-2d](cad-2d.md) |
+| `cad.measure` | reversible | 定距等分：在 id 图元上按 distance 放等分点 | [cad-2d](cad-2d.md) |
+| `cad.intersections` | read | 求选中（或 ids 指定）图元两两之间的交点；只读，不改图 | [cad-2d](cad-2d.md) |
+| `cad.break_at_intersections` | reversible | 在全部交点处打断（走 draft-geom 内核）；不给 ids 时处理可见图元，给了就只处理这些 | [cad-2d](cad-2d.md) |
+| `cad.batch_trim` | reversible | 批量修剪：选中（或 ids）是目标，其余可见图元是边界；走 draft-geom 内核 | [cad-2d](cad-2d.md) |
+| `cad.batch_extend` | reversible | 批量延伸：把选中（或 ids）图元的两端延伸到最近边界；走 draft-geom 内核 | [cad-2d](cad-2d.md) |
+| `cad.layers` | read | 读图层：名称、图元数、可见性、当前图层 | [cad-2d](cad-2d.md) |
+| `cad.set_layer` | reversible | 把选中（或 ids）图元改到指定图层；一次撤销可还原 | [cad-2d](cad-2d.md) |
+| `cad.set_layer_visibility` | reversible | 显示/隐藏一个图层（隐藏的层不参与绘制、选择与捕捉） | [cad-2d](cad-2d.md) |
+| `cad.set_snap` | reversible | 设置对象捕捉：enabled 是总开关；其余键（endpoint/midpoint/intersection/center/quadrant/perpendicular/ta… | [cad-2d](cad-2d.md) |
+| `cad.set_ortho` | reversible | 正交模式（F8）：打开后从上一个点起只走水平/垂直 | [cad-2d](cad-2d.md) |
+| `cad.set_grid` | reversible | 栅格显示（F7） | [cad-2d](cad-2d.md) |
+| `cad.annotate` | reversible | 创建标注：text(文字)、linear(线性)、aligned(对齐)、radius(半径)、diameter(直径)、angular(角度)、leader(引线) | [cad-2d](cad-2d.md) |
+| `cad.update_text` | reversible | 修改一个文字图元的内容（一次撤销可还原） | [cad-2d](cad-2d.md) |
+| `cad.clipboard` | reversible | 剪贴板：copy 复制选中、cut 剪切选中、paste 偏移粘贴 | [cad-2d](cad-2d.md) |
+| `cad.group` | reversible | 编组（当前会话的选择集）：create 从选中创建、select 选中整组、ungroup 解除 | [cad-2d](cad-2d.md) |
+| `cad.layouts` | read | 读布局与视口：当前空间、布局页、每个视口的矩形/比例/选中项 | [cad-2d](cad-2d.md) |
+| `cad.create_layout` | reversible | 新建布局页（自动带一个铺满纸面的视口）并切换过去 | [cad-2d](cad-2d.md) |
+| `cad.rename_layout` | reversible | 重命名布局；id 省略时改当前布局 | [cad-2d](cad-2d.md) |
+| `cad.delete_layout` | reversible | 删除布局（不可恢复；布局只在当前会话） | [cad-2d](cad-2d.md) |
+| `cad.create_viewport` | reversible | 在当前布局新建视口（默认铺满纸面、按模型范围自动定比例） | [cad-2d](cad-2d.md) |
+| `cad.update_viewport` | reversible | 改视口矩形/比例（图纸单位）：x/y/width/height/scale（如 "1:100" 或 0.01） | [cad-2d](cad-2d.md) |
+| `cad.delete_viewport` | reversible | 删除视口；id 省略时删选中视口 | [cad-2d](cad-2d.md) |
+| `cad.set_space` | reversible | 切换模型空间 / 布局空间 | [cad-2d](cad-2d.md) |
+| `cad.xref_attach` | reversible | 附着外部参照：从图纸目录读一张真实 DXF，只读显示并参与捕捉 | [cad-2d](cad-2d.md) |
+| `cad.xref_list` | read | 列出已附着的外部参照（路径/图元数/是否缺失/是否卸载） | [cad-2d](cad-2d.md) |
+| `cad.xref_reload` | read | 重载外部参照（重新读磁盘文件）；name 省略时重载全部 | [cad-2d](cad-2d.md) |
+| `cad.xref_unload` | reversible | 卸载外部参照（只隐藏，不删文件/记录）；name 省略时卸载全部 | [cad-2d](cad-2d.md) |
+| `cad.xref_detach` | reversible | 移除外部参照记录（不删磁盘文件） | [cad-2d](cad-2d.md) |
+| `cad.xref_bind` | reversible | 绑定外部参照：把参照图元变成普通图元（可编辑、可保存），参照记录移除；一次撤销可还原 | [cad-2d](cad-2d.md) |
+| `cad.file_open` | irreversible | 从图纸目录打开一张 DXF，替换当前图纸（未保存改动会丢失，没有撤销） | [cad-2d](cad-2d.md) |
+| `cad.file_save` | irreversible | 保存到当前文件（真实 DXF 路径） | [cad-2d](cad-2d.md) |
+| `cad.file_save_as` | irreversible | 另存为：写入图纸目录（真实绝对路径），同名覆盖 | [cad-2d](cad-2d.md) |
 | `steel.get_state` | read | 读取钢结构设计的当前状态：首选项、设计组、构件覆盖项、构件清单、最近一次验算结果（若有）与 sidecar 校验问题 | [steel-design](steel-design.md) |
 | `steel.query_results` | read | 查询最近一次**用户已运行**的钢结构验算结果摘要：构件控制 D/C、控制组合/判据/条文、失败与跳过项 | [steel-design](steel-design.md) |
 | `steel.get_report` | read | 读取最近一次用户已运行验算的 Markdown 报告全文（含依据、限制、逐站结果） | [steel-design](steel-design.md) |

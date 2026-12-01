@@ -1,31 +1,90 @@
 /**
- * 命令注册表：**一处**定义命令的显示、交互模型与执行入口。
+ * 命令注册表：**一处**定义命令的显示、交互模型、所属页签与执行入口。
  *
- * 新增一个命令 = 加一个条目（+ 必要时 editor 加方法），ribbon 自动出现；
+ * 新增一个命令 = 加一个条目（+ 必要时 editor/视口加方法），功能区自动出现；
  * 执行统一走 `run(ctx, payload)` 并返回 `Result`，面板只负责显示文案。
  *
- * `kind` 的四种交互模型：
+ * P314 按 AutoCAD 重组了页签与分组：
+ *
+ * | 页签 | 分组 | 内容 |
+ * |---|---|---|
+ * | 开始 | 绘图 · 修改 · 图层 · 块 · 组 · 特性 · 剪贴板 · 视图 | 绘图与编辑 |
+ * | 注释 | 标注 · 文字 · 引线 | 全部标注（尺寸/文字/引线） |
+ * | 布局 | 布局 · 视口 · 空间 | 布局与视口的增删查改、模型/布局切换 |
+ * | 文件 | 图纸 · 外部参照 | 打开/保存/另存为、外部参照 |
+ *
+ * 捕捉与正交从功能区移到**状态栏**（AutoCAD 的 F3/F8 位置）：开关不是命令，
+ * 放在状态栏才能一眼看到当前状态。注册表里仍保留这些条目（右键菜单、
+ * 命令栏、AI 工具都走同一条路），只是不再渲染成功能区按钮（`hidden`）。
+ *
+ * `kind` 的六种交互模型：
  *
  * | kind | 交互 | 例子 |
  * |---|---|---|
  * | `select` | 默认工具 | 选择 |
- * | `session` | 收集点 → 构造图元 | 线、圆、多段线 |
+ * | `session` | 收集点 → 构造图元 | 线、圆、多段线、标注 |
  * | `points` | 收集点 → 执行命令 | 打断、移动、镜像 |
  * | `pointer` | 点一次立即作用 | 修剪、延伸、等分 |
  * | `immediate` | 点按钮立即执行 | 阵列、撤销、批量操作 |
- * | `toggle` | 开关 | 捕捉 |
+ * | `toggle` | 开关 | 捕捉、正交、栅格 |
+ *
+ * `unavailable` 表示**后端能力不足**的命令：功能区置灰并给出原因，
+ * 命令栏调用返回同一句原因——不伪造能力（draft-rs 没有 BLOCK/INSERT 表）。
  */
-/** ribbon 分组的顺序。 */
-export const RIBBON_GROUPS = [
-  { id: 'draw', label: '绘制' },
-  { id: 'snap', label: '捕捉' },
-  { id: 'edit', label: '编辑' },
-  { id: 'transform', label: '变换' },
-  { id: 'divide', label: '等分' },
-  { id: 'batch', label: '批量' },
-  { id: 'view', label: '视图' },
-  { id: 'file', label: '文件' },
+import { buildDiameterDimension, buildRadiusDimension } from './annotate.js'
+
+/** 页签定义（顺序即功能区顺序；`file` 是平台文件页，插件只往里加按钮）。 */
+export const RIBBON_TABS = [
+  {
+    id: 'home',
+    label: '开始',
+    order: 10,
+    groups: [
+      { id: 'draw', label: '绘图' },
+      { id: 'modify', label: '修改' },
+      { id: 'layer', label: '图层' },
+      { id: 'block', label: '块' },
+      { id: 'group', label: '组' },
+      { id: 'property', label: '特性' },
+      { id: 'clipboard', label: '剪贴板' },
+      { id: 'view', label: '视图' },
+    ],
+  },
+  {
+    id: 'layout',
+    label: '布局',
+    order: 18,
+    groups: [
+      { id: 'layout', label: '布局' },
+      { id: 'viewport', label: '视口' },
+      { id: 'space', label: '空间' },
+    ],
+  },
+  {
+    id: 'annotate',
+    label: '注释',
+    order: 19,
+    groups: [
+      { id: 'dim', label: '标注' },
+      { id: 'text', label: '文字' },
+      { id: 'leader', label: '引线' },
+    ],
+  },
+  {
+    id: 'file',
+    label: '文件',
+    order: 5,
+    groups: [
+      { id: 'file', label: '图纸' },
+      { id: 'xref', label: '外部参照' },
+    ],
+  },
 ]
+
+/** 扁平分组清单（测试/旧消费者按 id 查 label；含所属页签）。 */
+export const RIBBON_GROUPS = RIBBON_TABS.flatMap((tab) =>
+  tab.groups.map((group) => ({ ...group, tab: tab.id })),
+)
 
 /** 成功改动。 */
 export const ok = (message, extra = {}) => ({ changed: true, message, ...extra })
@@ -65,16 +124,25 @@ function batchScope(ctx) {
 const sceneKey = (ctx) =>
   `${ctx.editor.version}:${[...ctx.editor.hiddenLayers].sort().join(',')}`
 
+/** 后端能力不足的统一原因（块：draft-rs 没有 BLOCK/INSERT 表）。 */
+export const BLOCK_UNAVAILABLE_REASON =
+  'draft-rs 没有读写 DXF BLOCK/INSERT 表的能力：不能创建或插入块（不伪造块定义）。可用「编组」把图元作为选择集。'
+
+/** 布局不写 DXF 的统一原因（导出布局按钮用）。 */
+export const LAYOUT_UNAVAILABLE_REASON =
+  'draft-rs 没有读写 DXF LAYOUT/VIEWPORT 表的能力：布局只存在于当前会话，无法导出布局（不伪造布局）。'
+
 export const COMMANDS = {
   // ── 绘制（会话型：点序在 tools.js） ─────────────────────────
-  'tool:point': { label: '点', hint: '指定点位置', icon: 'point', group: 'draw', kind: 'session' },
-  'tool:line': { label: '线段', hint: '指定起点与终点', icon: 'line', group: 'draw', kind: 'session' },
-  'tool:circle': { label: '圆', hint: '指定圆心与半径', icon: 'circle', group: 'draw', kind: 'session' },
-  'tool:arc': { label: '圆弧', hint: '起点 → 弧上一点 → 终点', icon: 'arc', group: 'draw', kind: 'session' },
+  'tool:point': { label: '点', hint: '指定点位置', icon: 'point', tab: 'home', group: 'draw', kind: 'session' },
+  'tool:line': { label: '线段', hint: '指定起点与终点', icon: 'line', tab: 'home', group: 'draw', kind: 'session' },
+  'tool:circle': { label: '圆', hint: '指定圆心与半径', icon: 'circle', tab: 'home', group: 'draw', kind: 'session' },
+  'tool:arc': { label: '圆弧', hint: '起点 → 弧上一点 → 终点', icon: 'arc', tab: 'home', group: 'draw', kind: 'session' },
   'tool:rectangle': {
     label: '矩形',
     hint: '指定对角两点',
     icon: 'rectangle',
+    tab: 'home',
     group: 'draw',
     kind: 'session',
   },
@@ -82,129 +150,19 @@ export const COMMANDS = {
     label: '多段线',
     hint: '连续点击，回车结束',
     icon: 'polyline',
+    tab: 'home',
     group: 'draw',
     kind: 'session',
   },
 
-  // ── 捕捉开关 ───────────────────────────────────────────────
-  'cmd:osnap': {
-    label: '对象捕捉',
-    hint: 'F3：打开/关闭全部捕捉',
-    icon: 'osnap',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapEnabled,
-    set: (ctx, value) => {
-      ctx.snapEnabled = value
-    },
-  },
-  'snap:endpoint': {
-    label: '端点',
-    hint: '捕捉线段端点、顶点',
-    icon: 'snapEndpoint',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapOptions.endpoint,
-    set: (ctx, value) => {
-      ctx.snapOptions.endpoint = value
-    },
-  },
-  'snap:midpoint': {
-    label: '中点',
-    hint: '捕捉线段与多段线中点',
-    icon: 'snapMidpoint',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapOptions.midpoint,
-    set: (ctx, value) => {
-      ctx.snapOptions.midpoint = value
-    },
-  },
-  'snap:intersection': {
-    label: '交点',
-    hint: '捕捉两图元的交点',
-    icon: 'snapIntersection',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapOptions.intersection,
-    set: (ctx, value) => {
-      ctx.snapOptions.intersection = value
-    },
-  },
-  'snap:center': {
-    label: '圆心',
-    hint: '捕捉圆/弧的圆心',
-    icon: 'snapCenter',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapOptions.center,
-    set: (ctx, value) => {
-      ctx.snapOptions.center = value
-    },
-  },
-  'snap:quadrant': {
-    label: '象限点',
-    hint: '捕捉圆/弧的 0/90/180/270°',
-    icon: 'snapQuadrant',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapOptions.quadrant,
-    set: (ctx, value) => {
-      ctx.snapOptions.quadrant = value
-    },
-  },
-  'snap:perpendicular': {
-    label: '垂足',
-    hint: '从上一个点作垂线（需先有一个点）',
-    icon: 'snapPerpendicular',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapOptions.perpendicular,
-    set: (ctx, value) => {
-      ctx.snapOptions.perpendicular = value
-    },
-  },
-  'snap:tangent': {
-    label: '切点',
-    hint: '从上一个点作切线（圆外一点）',
-    icon: 'snapTangent',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapOptions.tangent,
-    set: (ctx, value) => {
-      ctx.snapOptions.tangent = value
-    },
-  },
-  'snap:nearest': {
-    label: '最近点',
-    hint: '捕捉图元上离光标最近的点（默认关）',
-    icon: 'snapNearest',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.snapOptions.nearest,
-    set: (ctx, value) => {
-      ctx.snapOptions.nearest = value
-    },
-  },
-  'cmd:ortho': {
-    label: '正交',
-    hint: 'F8：从上一个点起只走水平/垂直',
-    icon: 'ortho',
-    group: 'snap',
-    kind: 'toggle',
-    get: (ctx) => ctx.orthoEnabled,
-    set: (ctx, value) => {
-      ctx.orthoEnabled = value
-    },
-  },
-
-  // ── 编辑 ───────────────────────────────────────────────────
-  'tool:select': { label: '选择', hint: '点击或框选图元', icon: 'select', group: 'edit', kind: 'select' },
+  // ── 编辑 / 修改（AutoCAD 的「修改」组） ─────────────────────
+  'tool:select': { label: '选择', hint: '点击或框选图元', icon: 'select', tab: 'home', group: 'modify', kind: 'select' },
   'tool:break': {
     label: '打断',
     hint: '两点打断：同一点只断不删',
     icon: 'break',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
@@ -237,7 +195,8 @@ export const COMMANDS = {
     label: '修剪',
     hint: '点击要删掉的那一段',
     icon: 'trim',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
@@ -250,7 +209,8 @@ export const COMMANDS = {
     label: '延伸',
     hint: '点靠近要延长的那一端',
     icon: 'extend',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
@@ -263,7 +223,8 @@ export const COMMANDS = {
     label: '圆角',
     hint: '依次点两条线（半径来自设置）',
     icon: 'fillet',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
@@ -283,7 +244,8 @@ export const COMMANDS = {
     label: '倒角',
     hint: '依次点两条线（距离来自设置）',
     icon: 'chamfer',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
@@ -303,7 +265,8 @@ export const COMMANDS = {
     label: '删除',
     hint: '删除选中（Delete）',
     icon: 'delete',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'immediate',
     run(ctx) {
       const count = ctx.editor.deleteSelected()
@@ -314,7 +277,8 @@ export const COMMANDS = {
     label: '炸开',
     hint: '把选中多段线炸成线段',
     icon: 'explode',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'immediate',
     run(ctx) {
       const targets = ctx.editor.entities.filter(
@@ -329,7 +293,8 @@ export const COMMANDS = {
     label: '撤销',
     hint: '撤销（Ctrl+Z）',
     icon: 'undo',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'immediate',
     run(ctx) {
       return ctx.editor.undo() ? ok('已撤销') : noChange('没有可撤销的操作')
@@ -339,19 +304,21 @@ export const COMMANDS = {
     label: '重做',
     hint: '重做（Ctrl+Shift+Z）',
     icon: 'redo',
-    group: 'edit',
+    tab: 'home',
+    group: 'modify',
     kind: 'immediate',
     run(ctx) {
       return ctx.editor.redo() ? ok('已重做') : noChange('没有可重做的操作')
     },
   },
 
-  // ── 变换 ───────────────────────────────────────────────────
+  // ── 变换（仍在「修改」组：AutoCAD 的移动/复制/旋转都在这里） ──
   'tool:move': {
     label: '移动',
     hint: '基点 → 目标点（先选中）',
     icon: 'move',
-    group: 'transform',
+    tab: 'home',
+    group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
@@ -365,7 +332,8 @@ export const COMMANDS = {
     label: '复制',
     hint: '基点 → 目标点（先选中）',
     icon: 'copy',
-    group: 'transform',
+    tab: 'home',
+    group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
@@ -379,7 +347,8 @@ export const COMMANDS = {
     label: '镜像',
     hint: '点镜像轴的两点（先选中）',
     icon: 'mirror',
-    group: 'transform',
+    tab: 'home',
+    group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
@@ -393,7 +362,8 @@ export const COMMANDS = {
     label: '旋转',
     hint: '点基点 → 点方向（先选中）',
     icon: 'rotate',
-    group: 'transform',
+    tab: 'home',
+    group: 'modify',
     kind: 'points',
     points: 2,
     run(ctx, points) {
@@ -410,7 +380,8 @@ export const COMMANDS = {
     label: '缩放',
     hint: '点基点（比例来自设置）',
     icon: 'scale',
-    group: 'transform',
+    tab: 'home',
+    group: 'modify',
     kind: 'points',
     points: 1,
     run(ctx, points) {
@@ -426,7 +397,8 @@ export const COMMANDS = {
     label: '环形阵列',
     hint: '点圆心（数量与张角来自设置）',
     icon: 'arrayPolar',
-    group: 'transform',
+    tab: 'home',
+    group: 'modify',
     kind: 'points',
     points: 1,
     run(ctx, points) {
@@ -447,7 +419,8 @@ export const COMMANDS = {
     label: '阵列',
     hint: '按设置的行列与间距阵列（先选中）',
     icon: 'array',
-    group: 'transform',
+    tab: 'home',
+    group: 'modify',
     kind: 'immediate',
     run(ctx) {
       if (ctx.editor.selection.size === 0) return noChange('请先选中要阵列的对象')
@@ -462,13 +435,12 @@ export const COMMANDS = {
         : noChange('阵列参数没有产生副本（行列都是 1）')
     },
   },
-
-  // ── 等分 ───────────────────────────────────────────────────
   'tool:divide': {
     label: '定数等分',
     hint: '按设置段数放等分点',
     icon: 'divide',
-    group: 'divide',
+    tab: 'home',
+    group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
@@ -481,7 +453,8 @@ export const COMMANDS = {
     label: '定距等分',
     hint: '按设置距离放等分点',
     icon: 'measure',
-    group: 'divide',
+    tab: 'home',
+    group: 'modify',
     kind: 'pointer',
     run(ctx, world) {
       const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
@@ -496,7 +469,8 @@ export const COMMANDS = {
     label: '交点打断',
     hint: '在全部交点处打断（先选中则只处理选中）',
     icon: 'intersectBreak',
-    group: 'batch',
+    tab: 'home',
+    group: 'modify',
     kind: 'immediate',
     async run(ctx) {
       const scope =
@@ -528,7 +502,6 @@ export const COMMANDS = {
         ctx.resyncScene(result)
         return outcome
       } catch {
-        // 宿主不支持场景时回退无状态通道
         try {
           const handleless = await ctx.postJson('/api/draft/break-at-intersections', { entities })
           return apply(handleless)
@@ -542,7 +515,8 @@ export const COMMANDS = {
     label: '批量修剪',
     hint: '剪掉选中图元两端伸出边界的部分',
     icon: 'batchTrim',
-    group: 'batch',
+    tab: 'home',
+    group: 'modify',
     kind: 'immediate',
     async run(ctx) {
       return batchEdit(ctx, 'trim')
@@ -552,18 +526,279 @@ export const COMMANDS = {
     label: '批量延伸',
     hint: '把选中图元的两端延伸到最近的边界',
     icon: 'batchExtend',
-    group: 'batch',
+    tab: 'home',
+    group: 'modify',
     kind: 'immediate',
     async run(ctx) {
       return batchEdit(ctx, 'extend')
     },
   },
 
-  // ── 视图 / 文件 ────────────────────────────────────────────
+  // ── 图层 ───────────────────────────────────────────────────
+  'cmd:layerManager': {
+    label: '图层管理器',
+    hint: '打开左栏图层面板（可见性/当前层/新建）',
+    icon: 'layers',
+    tab: 'home',
+    group: 'layer',
+    kind: 'immediate',
+    run(ctx) {
+      const opened = ctx.ui?.openPanel?.('bio-plugin-cad.layers')
+      return opened === false
+        ? noChange('当前宿主没有面板切换能力；图层在左栏「图层」面板')
+        : ok('已打开图层面板')
+    },
+  },
+  'cmd:layerNew': {
+    label: '新建图层',
+    hint: '输入名称创建图层并设为当前层',
+    icon: 'layerNew',
+    tab: 'home',
+    group: 'layer',
+    kind: 'immediate',
+    async run(ctx) {
+      if (typeof ctx.ui?.prompt !== 'function') return noChange('当前宿主没有输入对话框，无法新建图层')
+      const name = await ctx.ui.prompt({ title: '新建图层', label: '图层名' })
+      if (name === null) return noChange('已取消')
+      const result = ctx.api?.createLayer?.(name)
+      if (result?.ok !== true) return noChange(result?.message ?? '新建图层失败')
+      ctx.flashStatus(result.message ?? `已新建图层「${name}」`)
+      return ok(result.message ?? `已新建图层「${name}」`)
+    },
+  },
+  'cmd:layerCurrent': {
+    label: '当前图层',
+    hint: '切换新图元所在的图层',
+    icon: 'layerCurrent',
+    tab: 'home',
+    group: 'layer',
+    kind: 'immediate',
+    async run(ctx) {
+      if (typeof ctx.ui?.prompt !== 'function') {
+        return noChange('当前宿主没有输入对话框；可在左栏图层名上点击切换当前层')
+      }
+      const name = await ctx.ui.prompt({ title: '当前图层', label: '图层名' })
+      if (name === null) return noChange('已取消')
+      const result = ctx.api?.setCurrentLayer?.(name)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换当前图层失败')
+    },
+  },
+  'cmd:layerAssign': {
+    label: '更改图层',
+    hint: '把选中图元移到当前图层',
+    icon: 'layerAssign',
+    tab: 'home',
+    group: 'layer',
+    kind: 'immediate',
+    run(ctx) {
+      const layer = ctx.api?.layers?.()?.currentLayer
+      if (typeof layer !== 'string' || layer === '') return noChange('没有当前图层')
+      const result = ctx.api?.setSelectedLayer?.(layer)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '更改图层失败')
+    },
+  },
+  'cmd:layerVisibility': {
+    label: '显示/隐藏',
+    hint: '切换选中图元所在图层的可见性（未选中则全部显示）',
+    icon: 'layerVisibility',
+    tab: 'home',
+    group: 'layer',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.toggleSelectedLayers?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换图层可见性失败')
+    },
+  },
+
+  // ── 块（后端能力不足：明确禁用） ───────────────────────────
+  'cmd:blockCreate': {
+    label: '创建块',
+    hint: '把选中图元定义成块',
+    icon: 'blockCreate',
+    tab: 'home',
+    group: 'block',
+    kind: 'immediate',
+    unavailable: BLOCK_UNAVAILABLE_REASON,
+    run() {
+      return noChange(BLOCK_UNAVAILABLE_REASON)
+    },
+  },
+  'cmd:blockInsert': {
+    label: '插入块',
+    hint: '插入块定义',
+    icon: 'blockInsert',
+    tab: 'home',
+    group: 'block',
+    kind: 'immediate',
+    unavailable: BLOCK_UNAVAILABLE_REASON,
+    run() {
+      return noChange(BLOCK_UNAVAILABLE_REASON)
+    },
+  },
+
+  // ── 编组（当前会话的选择集） ───────────────────────────────
+  'cmd:groupCreate': {
+    label: '创建编组',
+    hint: '把选中图元设为一个编组',
+    icon: 'groupCreate',
+    tab: 'home',
+    group: 'group',
+    kind: 'immediate',
+    async run(ctx) {
+      if (ctx.editor.selection.size === 0) return noChange('请先选中要编组的图元')
+      let name = null
+      if (typeof ctx.ui?.prompt === 'function') {
+        name = await ctx.ui.prompt({
+          title: '创建编组',
+          label: '编组名',
+          value: `编组${(ctx.api?.groups?.() ?? []).length + 1}`,
+        })
+        if (name === null) return noChange('已取消')
+      }
+      const result = ctx.api?.createGroup?.(name)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '创建编组失败')
+    },
+  },
+  'cmd:groupSelect': {
+    label: '选择编组',
+    hint: '按名称选择整个编组',
+    icon: 'groupSelect',
+    tab: 'home',
+    group: 'group',
+    kind: 'immediate',
+    async run(ctx) {
+      const groups = ctx.api?.groups?.() ?? []
+      if (groups.length === 0) return noChange('还没有编组；先选中图元再创建编组')
+      let name = groups[0].name
+      if (typeof ctx.ui?.prompt === 'function') {
+        const value = await ctx.ui.prompt({
+          title: '选择编组',
+          label: '编组名',
+          message: `已有：${groups.map((group) => group.name).join('、')}`,
+          value: name,
+        })
+        if (value === null) return noChange('已取消')
+        name = value
+      }
+      const result = ctx.api?.selectGroup?.(name)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '选择编组失败')
+    },
+  },
+  'cmd:groupUngroup': {
+    label: '解除编组',
+    hint: '删除编组（图元不变）',
+    icon: 'groupUngroup',
+    tab: 'home',
+    group: 'group',
+    kind: 'immediate',
+    async run(ctx) {
+      const groups = ctx.api?.groups?.() ?? []
+      if (groups.length === 0) return noChange('还没有编组')
+      let name = groups[0].name
+      if (typeof ctx.ui?.prompt === 'function') {
+        const value = await ctx.ui.prompt({
+          title: '解除编组',
+          label: '编组名',
+          message: `已有：${groups.map((group) => group.name).join('、')}`,
+          value: name,
+        })
+        if (value === null) return noChange('已取消')
+        name = value
+      }
+      const result = ctx.api?.ungroup?.(name)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '解除编组失败')
+    },
+  },
+  'cmd:groupManager': {
+    label: '编组管理器',
+    hint: '列出编组并选择/解除',
+    icon: 'groupManager',
+    tab: 'home',
+    group: 'group',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openGroupManager?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开编组管理器')
+    },
+  },
+
+  // ── 特性 ───────────────────────────────────────────────────
+  'cmd:properties': {
+    label: '特性面板',
+    hint: '打开右栏图元属性',
+    icon: 'properties',
+    tab: 'home',
+    group: 'property',
+    kind: 'immediate',
+    run(ctx) {
+      const opened = ctx.ui?.openPanel?.('bio-plugin-cad.properties')
+      return opened === false
+        ? noChange('当前宿主没有面板切换能力；属性在右栏「图元属性」面板')
+        : ok('已打开特性面板')
+    },
+  },
+  'cmd:matchProperties': {
+    label: '特性匹配',
+    hint: '把第一个选中图元的图层复制给其余选中',
+    icon: 'matchProperties',
+    tab: 'home',
+    group: 'property',
+    kind: 'immediate',
+    run(ctx) {
+      const selected = ctx.editor.selectedEntities()
+      if (selected.length < 2) return noChange('请至少选中两个图元（第一个是源）')
+      const layer = selected[0]?.layer
+      if (typeof layer !== 'string') return noChange('源图元没有图层')
+      const result = ctx.api?.setSelectedLayer?.(layer)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '特性匹配失败')
+    },
+  },
+
+  // ── 剪贴板（当前会话的内存剪贴板） ─────────────────────────
+  'cmd:clipboardCopy': {
+    label: '复制',
+    hint: '复制选中图元（Ctrl+C）',
+    icon: 'copy',
+    tab: 'home',
+    group: 'clipboard',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.clipboardCopy?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '没有可复制的图元')
+    },
+  },
+  'cmd:clipboardCut': {
+    label: '剪切',
+    hint: '剪切选中图元（Ctrl+X）',
+    icon: 'clone',
+    tab: 'home',
+    group: 'clipboard',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.clipboardCut?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '没有可剪切的图元')
+    },
+  },
+  'cmd:clipboardPaste': {
+    label: '粘贴',
+    hint: '以偏移粘贴剪贴板内容（Ctrl+V）',
+    icon: 'paste',
+    tab: 'home',
+    group: 'clipboard',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.clipboardPaste?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '剪贴板为空')
+    },
+  },
+
+  // ── 视图 ───────────────────────────────────────────────────
   'cmd:grid': {
     label: '栅格',
     hint: 'F7：显示/隐藏栅格',
     icon: 'grid',
+    tab: 'home',
     group: 'view',
     kind: 'toggle',
     get: (ctx) => ctx.gridEnabled,
@@ -575,6 +810,7 @@ export const COMMANDS = {
     label: '适应窗口',
     hint: '缩放到全图',
     icon: 'fit',
+    tab: 'home',
     group: 'view',
     kind: 'immediate',
     run(ctx) {
@@ -582,16 +818,508 @@ export const COMMANDS = {
       return ok('已适应窗口')
     },
   },
-  'cmd:export': {
-    label: '导出',
-    hint: '存回 DXF（经服务端）',
+
+  // ── 注释：标注 / 文字 / 引线 ───────────────────────────────
+  'tool:dimLinear': {
+    label: '线性标注',
+    hint: '两条尺寸界线原点 → 尺寸线位置',
+    icon: 'dimLinear',
+    tab: 'annotate',
+    group: 'dim',
+    kind: 'session',
+  },
+  'tool:dimAligned': {
+    label: '对齐标注',
+    hint: '两条尺寸界线原点 → 尺寸线位置（平行于两点连线）',
+    icon: 'dimAligned',
+    tab: 'annotate',
+    group: 'dim',
+    kind: 'session',
+  },
+  'tool:dimRadius': {
+    label: '半径标注',
+    hint: '点击圆或圆弧',
+    icon: 'dimRadius',
+    tab: 'annotate',
+    group: 'dim',
+    kind: 'pointer',
+    run(ctx, world) {
+      const entity = entityUnder(ctx, world)
+      if (entity === null) return noChange('没点到圆或圆弧')
+      if (entity.kind !== 'circle' && entity.kind !== 'arc') {
+        return noChange('半径标注只支持圆/圆弧；请点击圆或圆弧')
+      }
+      const [cx, cy, radius] = entity.points
+      const entities = buildRadiusDimension({
+        center: [cx, cy],
+        radius,
+        point: [world.x, world.y],
+        layer: annotationLayerOf(ctx),
+      })
+      const ids = ctx.editor.addEntities(entities, '半径标注')
+      return ids.length > 0 ? ok(`已标注半径 R${Math.round(radius)}`) : noChange('无法生成半径标注')
+    },
+  },
+  'tool:dimDiameter': {
+    label: '直径标注',
+    hint: '点击圆或圆弧',
+    icon: 'dimDiameter',
+    tab: 'annotate',
+    group: 'dim',
+    kind: 'pointer',
+    run(ctx, world) {
+      const entity = entityUnder(ctx, world)
+      if (entity === null) return noChange('没点到圆或圆弧')
+      if (entity.kind !== 'circle' && entity.kind !== 'arc') {
+        return noChange('直径标注只支持圆/圆弧；请点击圆或圆弧')
+      }
+      const [cx, cy, radius] = entity.points
+      const entities = buildDiameterDimension({
+        center: [cx, cy],
+        radius,
+        point: [world.x, world.y],
+        layer: annotationLayerOf(ctx),
+      })
+      const ids = ctx.editor.addEntities(entities, '直径标注')
+      return ids.length > 0 ? ok(`已标注直径 Ø${Math.round(radius * 2)}`) : noChange('无法生成直径标注')
+    },
+  },
+  'tool:dimAngular': {
+    label: '角度标注',
+    hint: '顶点 → 两条边的方向点',
+    icon: 'dimAngular',
+    tab: 'annotate',
+    group: 'dim',
+    kind: 'session',
+  },
+  'tool:text': {
+    label: '单行文字',
+    hint: '点插入点 → 输入文字 → 回车',
+    icon: 'text',
+    tab: 'annotate',
+    group: 'text',
+    kind: 'session',
+  },
+  'tool:leader': {
+    label: '引线标注',
+    hint: '起点 → 转折点 → 文字位置 → 输入文字',
+    icon: 'leader',
+    tab: 'annotate',
+    group: 'leader',
+    kind: 'session',
+  },
+
+  // ── 布局 / 视口 / 空间 ─────────────────────────────────────
+  'cmd:layoutNew': {
+    label: '新建布局',
+    hint: '创建布局页并切换过去',
+    icon: 'layoutNew',
+    tab: 'layout',
+    group: 'layout',
+    kind: 'immediate',
+    async run(ctx) {
+      let name = null
+      if (typeof ctx.ui?.prompt === 'function') {
+        name = await ctx.ui.prompt({ title: '新建布局', label: '布局名' })
+        if (name === null) return noChange('已取消')
+      }
+      const result = ctx.api?.createLayout?.(name)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '新建布局失败')
+    },
+  },
+  'cmd:layoutRename': {
+    label: '重命名布局',
+    hint: '重命名当前布局',
+    icon: 'layoutRename',
+    tab: 'layout',
+    group: 'layout',
+    kind: 'immediate',
+    async run(ctx) {
+      const state = ctx.api?.layoutState?.()
+      if (state?.layout === null || state?.layout === undefined) return noChange('当前不在布局空间')
+      if (typeof ctx.ui?.prompt !== 'function') return noChange('当前宿主没有输入对话框')
+      const value = await ctx.ui.prompt({
+        title: '重命名布局',
+        label: '布局名',
+        value: state.layout.name,
+      })
+      if (value === null) return noChange('已取消')
+      const result = ctx.api?.renameLayout?.(state.layout.id, value)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '重命名失败')
+    },
+  },
+  'cmd:layoutDelete': {
+    label: '删除布局',
+    hint: '删除当前布局（不可撤销）',
+    icon: 'layoutDelete',
+    tab: 'layout',
+    group: 'layout',
+    kind: 'immediate',
+    run(ctx) {
+      const state = ctx.api?.layoutState?.()
+      if (state?.layout === null || state?.layout === undefined) return noChange('当前不在布局空间')
+      const result = ctx.api?.deleteLayout?.(state.layout.id)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '删除布局失败')
+    },
+  },
+  'cmd:layoutManager': {
+    label: '布局管理器',
+    hint: '布局与视口的增删查改',
+    icon: 'layoutManager',
+    tab: 'layout',
+    group: 'layout',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openLayoutManager?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开布局管理器')
+    },
+  },
+  'cmd:layoutExport': {
+    label: '导出布局',
+    hint: '把布局写入 DXF',
     icon: 'export',
+    tab: 'layout',
+    group: 'layout',
+    kind: 'immediate',
+    unavailable: LAYOUT_UNAVAILABLE_REASON,
+    run() {
+      return noChange(LAYOUT_UNAVAILABLE_REASON)
+    },
+  },
+  'cmd:viewportNew': {
+    label: '新建视口',
+    hint: '在当前布局新建一个视口',
+    icon: 'viewportNew',
+    tab: 'layout',
+    group: 'viewport',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.createViewport?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '新建视口失败')
+    },
+  },
+  'cmd:viewportDelete': {
+    label: '删除视口',
+    hint: '删除选中的视口',
+    icon: 'viewportDelete',
+    tab: 'layout',
+    group: 'viewport',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.deleteViewport?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '删除视口失败')
+    },
+  },
+  'cmd:viewportScale': {
+    label: '视口比例',
+    hint: '设置选中视口的比例（1:100 或 0.01）',
+    icon: 'viewportScale',
+    tab: 'layout',
+    group: 'viewport',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.ui?.promptViewportScale?.()
+      return result === false
+        ? noChange('当前宿主没有输入对话框')
+        : ok('已打开视口比例设置')
+    },
+  },
+  'cmd:viewportFit': {
+    label: '视口适应',
+    hint: '按模型范围重新计算选中视口的比例与中心',
+    icon: 'viewportFit',
+    tab: 'layout',
+    group: 'viewport',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.fitViewport?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '视口适应失败')
+    },
+  },
+  'cmd:spaceModel': {
+    label: '模型空间',
+    hint: '切换到模型空间编辑几何',
+    icon: 'spaceModel',
+    tab: 'layout',
+    group: 'space',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.setSpace?.('model')
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换空间失败')
+    },
+  },
+  'cmd:spaceLayout': {
+    label: '布局空间',
+    hint: '切换到当前布局页（只读模型几何）',
+    icon: 'spaceLayout',
+    tab: 'layout',
+    group: 'space',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.toggleSpace?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换空间失败')
+    },
+  },
+  'cmd:spaceToggle': {
+    label: '空间切换',
+    hint: '在模型空间与布局空间之间切换',
+    icon: 'spaceToggle',
+    tab: 'layout',
+    group: 'space',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.toggleSpace?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '切换空间失败')
+    },
+  },
+
+  // ── 文件 / 外部参照 ────────────────────────────────────────
+  'cmd:fileOpen': {
+    label: '打开',
+    hint: '从图纸目录打开 DXF（替换当前图纸）',
+    icon: 'open',
+    tab: 'file',
+    group: 'file',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openFileOpen?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开「打开图纸」窗口')
+    },
+  },
+  'cmd:fileSave': {
+    label: '保存',
+    hint: '保存到当前文件（Ctrl+S）',
+    icon: 'save',
+    tab: 'file',
+    group: 'file',
+    kind: 'immediate',
+    async run(ctx) {
+      const result = await ctx.api?.saveFile?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '保存失败')
+    },
+  },
+  'cmd:fileSaveAs': {
+    label: '另存为',
+    hint: '保存为新文件并返回真实路径',
+    icon: 'saveAs',
+    tab: 'file',
+    group: 'file',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openSaveAs?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开「另存为」窗口')
+    },
+  },
+  'cmd:export': {
+    label: '导出 DXF',
+    hint: '下载当前图纸为 DXF 文件',
+    icon: 'export',
+    tab: 'file',
     group: 'file',
     kind: 'immediate',
     async run(ctx) {
       return ctx.exportDxf()
     },
   },
+  'cmd:xrefAttach': {
+    label: '附着参照',
+    hint: '把一张 DXF 作为外部参照读入',
+    icon: 'xrefAttach',
+    tab: 'file',
+    group: 'xref',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openXrefAttach?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开「附着外部参照」窗口')
+    },
+  },
+  'cmd:xrefManage': {
+    label: '参照管理',
+    hint: '重载/卸载/绑定/移除外部参照',
+    icon: 'xrefManage',
+    tab: 'file',
+    group: 'xref',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openXrefManager?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开外部参照管理器')
+    },
+  },
+  'cmd:xrefReload': {
+    label: '重载参照',
+    hint: '重新读取全部外部参照文件',
+    icon: 'xrefReload',
+    tab: 'file',
+    group: 'xref',
+    kind: 'immediate',
+    async run(ctx) {
+      const result = await ctx.api?.reloadAllXrefs?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '重载参照失败')
+    },
+  },
+  'cmd:xrefUnload': {
+    label: '卸载参照',
+    hint: '隐藏全部外部参照（不删文件）',
+    icon: 'xrefUnload',
+    tab: 'file',
+    group: 'xref',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.setAllXrefsVisible?.(false)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '卸载参照失败')
+    },
+  },
+
+  // ── 捕捉 / 正交（状态栏开关；保留注册表供右键菜单、命令栏、AI 工具） ──
+  'cmd:osnap': {
+    label: '对象捕捉',
+    hint: 'F3：打开/关闭全部捕捉',
+    icon: 'osnap',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapEnabled,
+    set: (ctx, value) => {
+      ctx.snapEnabled = value
+    },
+  },
+  'snap:endpoint': {
+    label: '端点',
+    hint: '捕捉线段端点、顶点',
+    icon: 'snapEndpoint',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapOptions.endpoint,
+    set: (ctx, value) => {
+      ctx.snapOptions.endpoint = value
+    },
+  },
+  'snap:midpoint': {
+    label: '中点',
+    hint: '捕捉线段与多段线中点',
+    icon: 'snapMidpoint',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapOptions.midpoint,
+    set: (ctx, value) => {
+      ctx.snapOptions.midpoint = value
+    },
+  },
+  'snap:intersection': {
+    label: '交点',
+    hint: '捕捉两图元的交点',
+    icon: 'snapIntersection',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapOptions.intersection,
+    set: (ctx, value) => {
+      ctx.snapOptions.intersection = value
+    },
+  },
+  'snap:center': {
+    label: '圆心',
+    hint: '捕捉圆/弧的圆心',
+    icon: 'snapCenter',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapOptions.center,
+    set: (ctx, value) => {
+      ctx.snapOptions.center = value
+    },
+  },
+  'snap:quadrant': {
+    label: '象限点',
+    hint: '捕捉圆/弧的 0/90/180/270°',
+    icon: 'snapQuadrant',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapOptions.quadrant,
+    set: (ctx, value) => {
+      ctx.snapOptions.quadrant = value
+    },
+  },
+  'snap:perpendicular': {
+    label: '垂足',
+    hint: '从上一个点作垂线（需先有一个点）',
+    icon: 'snapPerpendicular',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapOptions.perpendicular,
+    set: (ctx, value) => {
+      ctx.snapOptions.perpendicular = value
+    },
+  },
+  'snap:tangent': {
+    label: '切点',
+    hint: '从上一个点作切线（圆外一点）',
+    icon: 'snapTangent',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapOptions.tangent,
+    set: (ctx, value) => {
+      ctx.snapOptions.tangent = value
+    },
+  },
+  'snap:nearest': {
+    label: '最近点',
+    hint: '捕捉图元上离光标最近的点（默认关）',
+    icon: 'snapNearest',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.snapOptions.nearest,
+    set: (ctx, value) => {
+      ctx.snapOptions.nearest = value
+    },
+  },
+  'cmd:ortho': {
+    label: '正交',
+    hint: 'F8：从上一个点起只走水平/垂直',
+    icon: 'ortho',
+    tab: 'home',
+    group: 'snap',
+    kind: 'toggle',
+    hidden: true,
+    get: (ctx) => ctx.orthoEnabled,
+    set: (ctx, value) => {
+      ctx.orthoEnabled = value
+    },
+  },
+}
+
+/** 图元命中（返回实体而不是 id；标注命令要看 kind）。 */
+function entityUnder(ctx, world) {
+  const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
+  if (id === null) return null
+  return ctx.editor.entities.find((entity) => entity.id === id) ?? null
+}
+
+/** 标注图层：优先用「标注」层，没有就退回当前层（不偷偷新建层）。 */
+function annotationLayerOf(ctx) {
+  return ctx.api?.layers?.()?.layers?.some((layer) => layer.name === '标注')
+    ? '标注'
+    : ctx.editor.inkLayer
 }
 
 /** 批量修剪 / 延伸：目标与边界都由选中决定。 */
@@ -644,27 +1372,36 @@ async function batchEdit(ctx, kind) {
   }
 }
 
-/** 由注册表派生 ribbon 的标签页与分组。 */
+/**
+ * 由注册表派生功能区页签与分组。
+ *
+ * 返回数组顺序 = 页签顺序；每个按钮带 `id`（原命令 id）。`hidden` 条目
+ * （捕捉/正交）不出现在按钮里，但仍然在注册表里。
+ */
 export function buildRibbonTabs() {
-  return [
-    {
-      id: 'home',
-      label: '开始',
-      groups: RIBBON_GROUPS.map((group) => ({
+  const tabs = [...RIBBON_TABS].sort((left, right) => left.order - right.order)
+  return tabs.map((tab) => ({
+    id: tab.id,
+    label: tab.label,
+    order: tab.order,
+    groups: tab.groups
+      .map((group) => ({
         id: group.id,
         label: group.label,
         buttons: Object.entries(COMMANDS)
-          .filter(([, entry]) => entry.group === group.id)
+          .filter(([, entry]) => entry.tab === tab.id && entry.group === group.id)
+          .filter(([, entry]) => entry.hidden !== true)
           .map(([id, entry]) => ({
             id,
             label: entry.label,
             icon: entry.icon,
             hint: entry.hint,
             ...(entry.kind === 'toggle' ? { toggle: true } : {}),
+            ...(entry.unavailable !== undefined ? { unavailable: entry.unavailable } : {}),
           })),
-      })).filter((group) => group.buttons.length > 0),
-    },
-  ]
+      }))
+      .filter((group) => group.buttons.length > 0),
+  }))
 }
 
 /** 注册表里 `points` 型命令需要几个点（供工具会话查询）。 */
@@ -678,3 +1415,15 @@ export function needsPointSession(commandId) {
   return kind === 'session' || kind === 'points'
 }
 
+// 标注构造器在这里 re-export：命令层与 AI 工具层共用同一份几何，
+// 避免"界面标注"与"AI 标注"各写一套导致结果不同。
+export {
+  ANNOTATION_LAYER,
+  buildAngularDimension,
+  buildDiameterDimension,
+  buildLeader,
+  buildLinearDimension,
+  buildRadiusDimension,
+  buildText,
+  formatMeasurement,
+} from './annotate.js'

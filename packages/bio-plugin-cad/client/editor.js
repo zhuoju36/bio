@@ -580,6 +580,62 @@ export class DraftEditor {
   }
 
   /**
+   * 把选中图元改到指定图层（P314 右栏属性面板 / 「更改图层」命令）。
+   *
+   * 一次调用 = 一条撤销命令；已经在目标层的图元不产生空操作。
+   */
+  setLayerForSelected(layer) {
+    if (typeof layer !== 'string' || layer.trim() === '') {
+      return { changed: false, reason: '图层名无效' }
+    }
+    const targets = this.selectedEntities()
+    if (targets.length === 0) return { changed: false, reason: '没有选中图元' }
+    if (targets.every((entity) => entity.layer === layer)) {
+      return { changed: false, reason: `选中图元已经在图层「${layer}」` }
+    }
+    const previous = targets.map((entity) => ({ entity, layer: entity.layer }))
+    this.stack.run(
+      defineCommand(`更改图层 ${layer}`, () => {
+        for (const entity of targets) entity.layer = layer
+        this.#changed()
+        return () => {
+          for (const item of previous) item.entity.layer = item.layer
+          this.#changed()
+        }
+      }),
+    )
+    return { changed: true, touched: targets.length }
+  }
+
+  /**
+   * 修改单行文字内容（P314 属性面板；一次撤销可还原）。
+   *
+   * 空文字被拒绝而不是写成空串：空文字图元在画布上不可见、也不可再选中，
+   * 等于把图元弄丢。要删除请用 Delete。
+   */
+  setTextContent(id, text) {
+    const entity = this.entities.find((candidate) => candidate.id === id)
+    if (entity === undefined) return { changed: false, reason: `图元 ${id} 不存在` }
+    if (entity.kind !== 'text') return { changed: false, reason: '选中的图元不是文字' }
+    if (typeof text !== 'string' || text.trim() === '') {
+      return { changed: false, reason: '文字内容不能为空（要删除请用 Delete）' }
+    }
+    const previous = entity.text ?? ''
+    if (previous === text) return { changed: false, reason: '文字内容没有变化' }
+    this.stack.run(
+      defineCommand('修改文字', () => {
+        entity.text = text
+        this.#changed()
+        return () => {
+          entity.text = previous
+          this.#changed()
+        }
+      }),
+    )
+    return { changed: true, reason: '已修改文字' }
+  }
+
+  /**
    * 炸开一个多段线：相邻顶点之间各生成一条独立线段。
    *
    * 与 AutoCAD 的 EXPLODE 一致——原多段线被替换成线段，**一次撤销可还原**。

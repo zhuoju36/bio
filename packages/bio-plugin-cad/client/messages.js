@@ -16,6 +16,8 @@ export const cadMessages = {
   'zh-CN': {
     // 功能区页签
     'cad.ribbon.tab.start': '开始',
+    'cad.ribbon.tab.annotate': '注释',
+    'cad.ribbon.tab.layout': '布局',
     // 视口未挂载 / 命令不可用
     'cad.ribbon.viewport-not-ready': '图纸视口尚未就绪：请先打开一张图纸再使用 CAD 命令',
     'cad.ribbon.need-selection': '请先选中对象',
