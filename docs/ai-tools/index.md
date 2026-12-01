@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（15 篇）
+## 主题（16 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -23,8 +23,9 @@
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 | [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 62 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
+| [混凝土设计：首选项、设计组、构件覆盖项与查结果](concrete-design.md) | 混凝土设计插件（`bio-plugin-concrete-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「混凝土 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（254 个）
+## 工具 → 主题（265 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -32,7 +33,7 @@
 | `struct.get_document_sample` | read | 看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、构件/样式/工况/组合样本、字段特征、荷载与组合规模 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.get_document_stats` | read | 按类型统计当前文档：构件 byKind / 长度范围 / 包围盒 / 缺截面材料、荷载 byKind/方向/样式与 q 范围、工况按类型与缺失引用、组合按种类与缺失工况、材料… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.query_document` | read | 按集合筛选/排序/分页读取少量对象：collection = members / loads / patterns / cases / combinations / mate… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
-| `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [members-sections-materials](members-sections-materials.md)、[steel-design](steel-design.md) |
+| `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [members-sections-materials](members-sections-materials.md)、[steel-design](steel-design.md)、[concrete-design](concrete-design.md) |
 | `struct.check` | read | 对最近一次成功求解结果跑规范验算，返回三态结论（通过/不通过/跳过）与逐条判据的作用/抗力/单位/工况 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.query_result` | read | 查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑（analysisBlocked + error 数）、inputHash/耗时/求解器 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.capacity` | read | 只读：返回规范插件给每根梁/柱算出的塑性铰容量提案（两端 my/mz，N·m）与与文档已有容量的一致性（unset/differs/consistent），以及拿不到提案的原因 | [overview](overview.md)、[analysis-results](analysis-results.md) |
@@ -282,5 +283,16 @@
 | `steel.set_member_override` | irreversible | 设置一个构件的设计覆盖项（K/L、Cb/Cm、β、截面分类、设计截面、抗震等级、D/C 限值） | [steel-design](steel-design.md) |
 | `steel.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | [steel-design](steel-design.md) |
 | `steel.list_supported` | read | 列出首版支持的钢材牌号、截面形状、截面分类与不适用项（节点/连接、抗剪/抗扭/疲劳/冷弯/二阶/性能化、圆管双向压弯、单轴对称、变截面、S5） | [steel-design](steel-design.md) |
+| `concrete.get_state` | read | 读取混凝土设计的当前状态：首选项、设计组、构件覆盖项、构件清单、最近一次验算结果（若有）与 sidecar 校验问题 | [concrete-design](concrete-design.md) |
+| `concrete.query_results` | read | 查询最近一次**用户已运行**的混凝土验算结果摘要：构件控制 D/C、控制组合/判据/条文、所需 As/Asv-s、失败与跳过项 | [concrete-design](concrete-design.md) |
+| `concrete.get_report` | read | 读取最近一次用户已运行验算的 Markdown 报告全文（含依据、限制、逐站结果） | [concrete-design](concrete-design.md) |
+| `concrete.update_preferences` | irreversible | 更新混凝土设计首选项（规范版本固定 GB 50010-2010（2015年版）；可改结构体系/抗震设防类别/抗震等级/混凝土等级/纵筋牌号/箍筋牌号/保护层/as/默认纵筋配… | [concrete-design](concrete-design.md) |
+| `concrete.list_design_groups` | read | 列出混凝土设计组（组名、构件集合、组覆盖项）与每个构件所属的组 | [concrete-design](concrete-design.md) |
+| `concrete.save_design_group` | irreversible | 新建或更新一个设计组（按 id） | [concrete-design](concrete-design.md) |
+| `concrete.delete_design_group` | irreversible | 删除一个设计组（组内覆盖项一并消失；构件级覆盖项不受影响） | [concrete-design](concrete-design.md) |
+| `concrete.get_member_design` | read | 查看一个构件的设计参数三层继承（默认/设计组/构件覆盖 + 生效值 + 来源），用于解释“这个 b/h 或抗震等级是从哪来的” | [concrete-design](concrete-design.md) |
+| `concrete.set_member_override` | irreversible | 设置一个构件的设计覆盖项（b/h、as、保护层、混凝土/纵筋/箍筋等级、抗震等级、D/C 限值） | [concrete-design](concrete-design.md) |
+| `concrete.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | [concrete-design](concrete-design.md) |
+| `concrete.list_supported` | read | 列出首版支持的矩形梁/柱、混凝土等级、钢筋牌号、抗震等级与不适用项（圆形/型钢混凝土/预应力/节点/抗扭/疲劳/非线性/双向偏心/二阶效应等） | [concrete-design](concrete-design.md) |
 
 > `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。
