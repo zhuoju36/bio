@@ -23,6 +23,8 @@ import {
   migrateProjectDocument,
   nodeKey,
   normalizeNodeRefs,
+  responseSpectrumDefinitionIssues,
+  responseSpectrumReferenceNames,
   rigidLinkDofList,
   supportAxesResiduals,
   sectionCategoryOfMemberKind,
@@ -47,6 +49,7 @@ import type {
   MemberTaper,
   Point3,
   ProjectDocument,
+  ResponseSpectrumDef,
   FrameSectionDef,
   SectionCategory,
   SixDof,
@@ -1171,6 +1174,10 @@ function maxEntityId(model: StructModel): number {
     model.massSources === undefined
       ? []
       : requireCollection(model.massSources, 'massSources'),
+    // 命名反应谱定义与质量源同样共用文档级 nextId：漏掉它会分配出已用的编号。
+    model.responseSpectra === undefined
+      ? []
+      : requireCollection(model.responseSpectra, 'responseSpectra'),
     // 工况与组合在 v4 里**没有实体 id**（ADR-0024 §1/§4）：名字就是身份键，
     // 不参与 nextId 高水位，也不参与 id 查重。
   ] as readonly (readonly { readonly id: number }[])[]
@@ -1239,6 +1246,10 @@ function normalizeDocument(model: StructModel): ProjectDocument {
     ...(model.massSources === undefined
       ? {}
       : { massSources: requireCollection(model.massSources, 'massSources') }),
+    // 可选字段：缺省 = 没有命名反应谱（legacy 内联谱仍可读）。
+    ...(model.responseSpectra === undefined
+      ? {}
+      : { responseSpectra: requireCollection(model.responseSpectra, 'responseSpectra') }),
     loadCases:
       model.loadCases === undefined ? [] : requireCollection(model.loadCases, 'loadCases'),
     loadCombinations:
@@ -7820,6 +7831,140 @@ export class StructModelStore {
       `质量源 ${JSON.stringify(name)}`,
       'massSource',
       { patternByName, memberIds },
+    )
+    const first = issues[0]
+    if (first !== undefined) throw new Error(`${first.code}: ${first.message}`)
+  }
+
+  /* ─────────────────────────── 反应谱 CRUD ─────────────────────────── */
+
+  /** 当前文档的命名反应谱（只读；缺省 = 空数组）。 */
+  responseSpectra(): readonly ResponseSpectrumDef[] {
+    return this.#doc.responseSpectra ?? []
+  }
+
+  /** 按 id 取命名反应谱；不存在返回 `undefined`。 */
+  getResponseSpectrum(id: number): ResponseSpectrumDef | undefined {
+    return (this.#doc.responseSpectra ?? []).find((entry) => entry.id === id)
+  }
+
+  /**
+   * 新建命名反应谱，返回分配到的 id。
+   *
+   * 名字唯一（列表与报告的可读标识）；定义内容走
+   * {@link responseSpectrumDefinitionIssues}——与文档校验器、编辑端点
+   * **同一份实现**，不会"界面能存、打开才报坏"。
+   */
+  addResponseSpectrum(definition: Omit<ResponseSpectrumDef, 'id'>): number {
+    this.#assertResponseSpectrumDefinition(definition, undefined)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.#runCommand(
+      defineCommand(`新建反应谱 ${definition.name}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const responseSpectrum: ResponseSpectrumDef = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          responseSpectra: [...(before.responseSpectra ?? []), responseSpectrum],
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            responseSpectra: removeById(this.#doc.responseSpectra ?? [], allocation.id),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /**
+   * 整体替换一条命名反应谱——可撤销。
+   *
+   * 改名**安全**：工况按 id 引用，`spectrumId` 不会因改名悬空。这也是谱库与
+   * 按名字引用的质量源 / 时程函数的关键差别。
+   */
+  updateResponseSpectrum(id: number, definition: Omit<ResponseSpectrumDef, 'id'>): void {
+    const previous = this.getResponseSpectrum(id)
+    if (previous === undefined) throw new Error(`未知反应谱: ${id}`)
+    this.#assertResponseSpectrumDefinition(definition, id)
+    const next: ResponseSpectrumDef = { ...definition, id }
+    const before = this.#doc.responseSpectra ?? []
+    this.#runCommand(
+      defineCommand(`改反应谱 ${id}`, () => {
+        this.#doc = { ...this.#doc, responseSpectra: replaceById(before, next) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            responseSpectra: replaceById(this.#doc.responseSpectra ?? [], previous),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 删除命名反应谱——可撤销；仍被反应谱工况引用时拒绝并点名工况名。
+   *
+   * 级联清空 `spectrumId` 会让工况退回 legacy 内联谱路径（然后因缺谱在求解时
+   * 才失败）——不如在这里就拦住，并告诉用户是哪些工况在用。
+   */
+  removeResponseSpectrum(id: number): void {
+    const responseSpectrum = this.getResponseSpectrum(id)
+    if (responseSpectrum === undefined) throw new Error(`未知反应谱: ${id}`)
+    const references = responseSpectrumReferenceNames(this.#doc.loadCases, id)
+    if (references.length > 0) {
+      throw new Error(
+        `反应谱 ${responseSpectrum.name}（id ${id}）仍被 ${references.length} 个工况引用：` +
+          `${references.map((name) => JSON.stringify(name)).join('、')}。` +
+          '请先把这些工况改到别的谱（或删除工况），再删除它。',
+      )
+    }
+    const before = this.#doc.responseSpectra ?? []
+    this.#runCommand(
+      defineCommand(`删反应谱 ${id}`, () => {
+        this.#doc = { ...this.#doc, responseSpectra: removeById(before, id) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, responseSpectra: before }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /** 反应谱定义守卫（名字非空 / 唯一 + 点列 / 阻尼 / 单位）。 */
+  #assertResponseSpectrumDefinition(
+    definition: Omit<ResponseSpectrumDef, 'id'>,
+    selfId: number | undefined,
+  ): void {
+    const name = definition.name
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error(
+        `反应谱缺少名字（name 必须是非空字符串，实际 ${String(name)}）：` +
+          '谱名是列表与报告里唯一的可读标识。',
+      )
+    }
+    const duplicate = (this.#doc.responseSpectra ?? []).some(
+      (entry) => entry.id !== selfId && entry.name.trim() === name.trim(),
+    )
+    if (duplicate) {
+      throw new Error(
+        `反应谱名 ${JSON.stringify(name)} 已存在：谱名必须唯一，否则报告无法指认是哪一条。请换一个名字。`,
+      )
+    }
+    const issues = responseSpectrumDefinitionIssues(
+      { ...definition, id: selfId ?? 0 },
+      `反应谱 ${JSON.stringify(name)}`,
+      'responseSpectrum',
     )
     const first = issues[0]
     if (first !== undefined) throw new Error(`${first.code}: ${first.message}`)

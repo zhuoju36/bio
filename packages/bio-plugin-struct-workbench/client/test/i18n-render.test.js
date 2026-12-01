@@ -127,7 +127,7 @@ test('英文渲染：结果表概览表头（单位 / 结点编号不翻译）',
         en('workbench.support-reactions'),
       ],
     )
-    assert.match(table.rows[0].cells[1].text, /mm$/, '位移单位 mm 不翻译')
+    assert.match(table.rows[0].cells[1].text, /m$/, '位移单位 m 不翻译')
     assert.match(table.rows[0].cells[3].text, /kN·m$/, '弯矩单位 kN·m 不翻译')
   })
 })

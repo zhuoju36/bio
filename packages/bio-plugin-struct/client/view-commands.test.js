@@ -1,5 +1,5 @@
 /**
- * 「视图」页 23 条 + 「建模」页 3 条工作平面命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
+ * 「视图」页 25 条 + 「建模」页 3 条工作平面命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
  *
  * 这里钉住四个决策点：
  *
@@ -55,6 +55,7 @@ function createStore(initial = {}) {
   const values = {
     displayMode: 'wire',
     surfaceDisplayMode: 'wire',
+    solidDisplayMode: 'show',
     showLabels: false,
     showSupports: false,
     showGrid: true,
@@ -74,6 +75,13 @@ function createStore(initial = {}) {
     },
     get surfaceDisplayMode() {
       return values.surfaceDisplayMode
+    },
+    get solidDisplayMode() {
+      return values.solidDisplayMode
+    },
+    setSolidDisplayMode(mode) {
+      calls.push(['setSolidDisplayMode', mode])
+      values.solidDisplayMode = mode
     },
     get showLabels() {
       return values.showLabels
@@ -279,6 +287,7 @@ const GROUP_LABEL_KEYS = {
   frame: 'struct.group.frame',
   view: 'struct.group.view',
   [SURFACE_GROUP]: 'struct.group.surface',
+  solid: 'struct.group.solid',
   workplane: 'struct.group.workplane',
 }
 
@@ -311,6 +320,9 @@ const EXPECTED = [
   ['struct.view.surface.wire', 'surface', 50],
   ['struct.view.surface.filled', 'surface', 51],
   ['struct.view.surface.hidden', 'surface', 52],
+  // 体块显示（P315）：显示 / 隐藏体块与其结果。
+  ['struct.view.solid.show', 'solid', 60],
+  ['struct.view.solid.hidden', 'solid', 61],
 ]
 
 /** 大按钮（P304「还原视图」）：56×70，不参与"全是 small"的断言。 */
@@ -323,10 +335,10 @@ const ACTION_COMMAND_IDS = new Set([
   'struct.view.show-all',
 ])
 
-test('16 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
+test('25 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
   const { commands } = build()
   const viewCommands = commands.filter((command) => command.tab === 'view')
-  assert.equal(viewCommands.length, 23)
+  assert.equal(viewCommands.length, 25)
   assert.deepEqual(
     viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -380,7 +392,7 @@ test('16 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约'
   }
   assert.deepEqual(
     [...groupRank.entries()].sort((left, right) => left[1] - right[1]).map(([group]) => group),
-    ['display', 'color', 'view', 'points', 'frame', 'surface'],
+    ['display', 'color', 'view', 'points', 'frame', 'surface', 'solid'],
   )
 })
 
@@ -763,7 +775,7 @@ test('createViewCommands：缺 store / 视口直接给出可操作错误（装�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 26 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 28 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -773,11 +785,11 @@ test('注册器：首次 sync 注册 26 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 26)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 26)
+  assert.equal(api.registered.size, 28)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 28)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 26, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 28, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -815,11 +827,11 @@ test('注册器：勾选态变化只 refresh（不重注册），按钮集合不
   store.setShowLabels(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(26), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(28), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.labels').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
-  assert.equal(api.registered.size, 26)
+  assert.equal(api.registered.size, 28)
 
   registrar.dispose()
 })
@@ -835,7 +847,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(26), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(28), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -860,7 +872,7 @@ test('注册器：工作平面变化只 refresh 勾选态，不重建三个按�
   // 模拟 W / 相机预设 / 换工作区后 index 重跑 sync：轴变了，checked 变化只 refresh。
   viewport.setWorkplane('yz')
   registrar.sync()
-  assert.deepEqual(api.calls.slice(26), [])
+  assert.deepEqual(api.calls.slice(28), [])
   assert.ok(api.refreshes.length >= 1)
   assert.equal(api.registered.get('struct.model.workplane.xy').checked(), false)
   assert.equal(api.registered.get('struct.model.workplane.yz').checked(), true)
@@ -879,20 +891,20 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '23 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /23 条/)
+  assert.equal(warnings.length, 1, '25 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /25 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 26, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 28, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.reset').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 23, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 25, 'dispose 不能误删骨架占位的命令')
 })
 
-test('注册器：只冲突一部分时，其余 25 条照常注册（失败不拖垮整体）', () => {
+test('注册器：只冲突一部分时，其余 27 条照常注册（失败不拖垮整体）', () => {
   const api = createApi([{ id: 'struct.view.labels', title: '规划中' }])
   const warnings = []
   const registrar = createViewCommandRegistrar({
@@ -904,7 +916,7 @@ test('注册器：只冲突一部分时，其余 25 条照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 26)
+  assert.equal(api.registered.size, 28)
   assert.equal(api.registered.get('struct.view.labels').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.grid')), zh('struct.view.grid'))
   registrar.dispose()

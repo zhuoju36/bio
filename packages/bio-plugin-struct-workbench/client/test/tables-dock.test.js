@@ -104,7 +104,7 @@ test('dock 标签：结果表内容复用现有表格，且不画内部标签条
   try {
     assert.equal(tableRoot(container).dataset.tab, 'results')
     assert.match(container.textContent, /恒载/)
-    assert.match(container.textContent, /0\.075 mm/)
+    assert.match(container.textContent, /7\.5e-5 m/)
     assert.match(container.textContent, /48\.19 kN·m/)
     // P272 的关键：面板内部不再有"结果表/校验问题/消息"小标签条。
     assert.equal(

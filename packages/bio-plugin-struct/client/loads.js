@@ -20,6 +20,12 @@
  * 不画假图。
  */
 import { dot, isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
+import {
+  toDisplayForce,
+  toDisplayLineLoad,
+  toDisplayMoment,
+  toDisplaySurfaceLoad,
+} from './units.js'
 
 /**
  * 全局方向名 → 单位向量（方向名来自 `LOAD_DIRECTIONS`）。
@@ -452,17 +458,20 @@ export function resolveNodalPoint(load, members) {
  */
 export function formatMagnitude(value, unit) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-  const sign = value < 0 ? '-' : ''
-  const magnitude = Math.abs(value)
-  if (magnitude >= 1000) {
-    const scaled = magnitude / 1000
-    // kN 级保留一位小数就够读；上百 kN 时不显示小数，避免标签过宽。
-    const decimals = scaled >= 100 ? 0 : 1
-    return `${sign}${scaled.toFixed(decimals)} k${unit}`
+  // 单位换算**只**走 `units.js`（当前 SAP2000 式单位系统组合）：
+  // 标签的数值与单位必须与结果表 / 色标同源，不能在这里按"≥1000 换 kN"再写一套。
+  switch (unit) {
+    case 'N':
+      return toDisplayForce(value)
+    case 'N·m':
+      return toDisplayMoment(value)
+    case 'N/m':
+      return toDisplayLineLoad(value)
+    case 'N/m²':
+      return toDisplaySurfaceLoad(value)
+    default:
+      return '—'
   }
-  // 0.5 之类的零碎值不该被四舍五入成 1，保留一位小数。
-  if (magnitude > 0 && magnitude < 10) return `${sign}${magnitude.toFixed(1)} ${unit}`
-  return `${sign}${Math.round(magnitude)} ${unit}`
 }
 
 /**

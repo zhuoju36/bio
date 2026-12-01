@@ -24,7 +24,16 @@ test('单位状态项：id 稳定、中英文案是函数（切语言即变）�
   assert.equal(item.tone(), 'muted')
 
   assert.equal(item.text(), '单位：m · kN')
-  assert.equal(item.title(), translate('zh-CN', 'workbench.units.status-title'))
+  // 缺省单位系统 kN-m：力 kN、长度 m（旧文案相同，但现在是**派生**的）
+  assert.equal(
+    item.title(),
+    translate('zh-CN', 'workbench.units.status-title', {
+      length: 'm',
+      force: 'kN',
+      moment: 'kN·m',
+      stress: 'kPa',
+    }),
+  )
   assert.match(item.title(), /SI/)
   assert.match(item.title(), /kN·m/)
 

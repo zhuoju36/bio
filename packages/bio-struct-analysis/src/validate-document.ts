@@ -99,6 +99,7 @@ import type {
   LoadPattern,
   MaterialDef,
   MassSourceDef,
+  ResponseSpectrumDef,
   MemberEnd,
   NotImplementedPatternKind,
   Point3,
@@ -120,6 +121,9 @@ import { inspectTimeFunctionWaveform } from './time-functions.ts'
 // 质量源的单条定义校验必须与 store 写入口**同一份实现**：两处各写一遍必然
 // 漂移成"界面能存、打开文档才报坏"。
 import { massSourceDefinitionIssues } from './mass-sources.ts'
+// 命名反应谱的单条定义校验 / 引用解析必须与派生层、编辑端点**同一份实现**：
+// 三处各写一遍必然漂移成"界面能存、打开说坏、派生按另一套算"。
+import { responseSpectrumDefinitionIssues } from './response-spectra.ts'
 // 端部释放的写法/机构规则必须与 IR 校验、派生**同一份实现**：
 // 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
 import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
@@ -2784,6 +2788,12 @@ export function validateProjectDocument(
     doc.massSources === undefined
       ? []
       : arrayOf<MassSourceDef>(doc.massSources, 'massSources', add)
+  // `responseSpectra` 同样是**可选**字段：旧文档没有它，缺省 = 没有命名谱；
+  // 这类文档的 legacy 内联谱由打开路径迁移成命名谱（见 migrate-document.ts）。
+  const responseSpectra =
+    doc.responseSpectra === undefined
+      ? []
+      : arrayOf<ResponseSpectrumDef>(doc.responseSpectra, 'responseSpectra', add)
   const loadCases = arrayOf<DocumentLoadCase>(doc.loadCases, 'loadCases', add)
   const loadCombinations = arrayOf<DocumentLoadCombination>(
     doc.loadCombinations,
@@ -2897,6 +2907,7 @@ export function validateProjectDocument(
     patterns,
     timeFunctions,
     massSources,
+    responseSpectra,
   ])
   if (!Number.isInteger(doc.nextId) || doc.nextId < 1) {
     add(
@@ -2997,6 +3008,17 @@ export function validateProjectDocument(
     '质量源',
     add,
   )
+  // ── 命名反应谱：id / 名字唯一 + 点列 / 阻尼 / 单位 ─────────────────
+  // id 与其它实体共用 nextId（工况按 id 引用）；名字只用于列表与报告，
+  // 但重名会让"用户说的是哪条谱"变成不确定，同样按 error 报。
+  collectIds<ResponseSpectrumDef>(
+    responseSpectra,
+    'response-spectrum-duplicate',
+    'response-spectrum-id-invalid',
+    '反应谱',
+    add,
+  )
+  checkResponseSpectrumDefinitions(responseSpectra, add)
   // ── 工况 / 组合的**名字**唯一（v4 没有实体 id，名字就是身份键） ────
   // 重名会让"组合引用哪条工况""改哪条工况的结果要失效谁"变成不确定；
   // 两种情况都必须是 error，不能靠"后写覆盖"。
@@ -3186,6 +3208,13 @@ export function validateProjectDocument(
   for (const massSource of massSources) {
     const name: unknown = massSource['name']
     if (typeof name === 'string' && name.length > 0) massSourceNames.add(name)
+  }
+  // 命名反应谱的 id → 定义（工况引用检查用；非法 id 已在 collectIds 报过）。
+  const responseSpectrumById = new Map<number, ResponseSpectrumDef>()
+  for (const spectrum of responseSpectra) {
+    const id: unknown = spectrum['id']
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
+    if (!responseSpectrumById.has(id)) responseSpectrumById.set(id, spectrum)
   }
   const referencedPatternIds = new Set<number>()
   /** 只被使用阶段工况引用的样式 id（全模型自重口径）。 */
@@ -5240,7 +5269,16 @@ export function validateProjectDocument(
         subject,
       )
     } else {
-      checkCaseSpec(loadCase, rawSpec, caseLabel, subject, caseByName, massSourceNames, add)
+      checkCaseSpec(
+        loadCase,
+        rawSpec,
+        caseLabel,
+        subject,
+        caseByName,
+        massSourceNames,
+        responseSpectrumById,
+        add,
+      )
     }
 
     // ── 荷载样式引用（名字） ───────────────────────────────────────
@@ -6142,6 +6180,7 @@ function checkCaseSpec(
   subject: string,
   caseByName: ReadonlyMap<string, DocumentLoadCase>,
   massSourceNames: ReadonlySet<string>,
+  responseSpectrumById: ReadonlyMap<number, ResponseSpectrumDef>,
   add: AddIssue,
 ): void {
   /**
@@ -6363,12 +6402,53 @@ function checkCaseSpec(
           subject,
         )
       }
+      // 谱输入有两种形态（互斥）：
+      //  - 新式 `spec.spectrumId`：引用文档 responseSpectra 里的一条命名谱；
+      //  - legacy `spec.spectrum`：内联点列 / 具名谱函数引用（旧文档，打开时迁移）。
+      const spectrumId: unknown = spec['spectrumId']
       const spectrum: unknown = spec['spectrum']
-      if (!isRecord(spectrum)) {
+      if (spectrumId !== undefined && spectrum !== undefined) {
+        add(
+          'case-spectrum-conflict',
+          `${caseLabel} 同时给了 spec.spectrumId（命名谱引用）与 spec.spectrum（legacy 内联谱）；` +
+            '两者互斥，无法判断按哪条谱计算。请删除 spec.spectrum，只保留 spectrumId。',
+          'error',
+          subject,
+        )
+      } else if (spectrumId !== undefined) {
+        if (
+          typeof spectrumId !== 'number' ||
+          !Number.isInteger(spectrumId) ||
+          spectrumId <= 0
+        ) {
+          add(
+            'case-spectrum-id-invalid',
+            `${caseLabel} 的 spec.spectrumId=${describeValue(spectrumId)} 非法：` +
+              '必须是正整数（命名谱定义里的 id）。',
+            'error',
+            subject,
+          )
+        } else if (!responseSpectrumById.has(spectrumId)) {
+          const available = [...responseSpectrumById.values()]
+            .map((item) => `「${String(item['name'] ?? '')}」（id ${String(item['id'])}）`)
+            .join('、')
+          add(
+            'case-spectrum-not-found',
+            `${caseLabel} 引用的命名反应谱 id ${spectrumId} 不存在；` +
+              (available === ''
+                ? '文档里还没有任何命名谱（请在「定义 → 反应谱」里新建）。'
+                : `现有谱：${available}。`) +
+              '求解不会按空谱 / 默认谱继续——缺谱必须显式修正。',
+            'error',
+            subject,
+          )
+        }
+      } else if (!isRecord(spectrum)) {
         add(
           'case-spectrum-missing',
-          `${caseLabel} 缺少 spec.spectrum：必须给内联谱点列（kind: 'inline'）或具名谱函数引用（kind: 'reference'）。` +
-            '平台不内置任何规范谱，不会替你挑一条后继续算。',
+          `${caseLabel} 缺少 spec.spectrumId（命名谱引用）：请到「定义 → 反应谱」新建一条谱，` +
+            '再在工况里选择它。平台不内置任何规范谱，不会替你挑一条后继续算。' +
+            '（legacy 内联 spec.spectrum 仍可读，打开时会被迁移为命名谱。）',
           'error',
           subject,
         )
@@ -8038,6 +8118,48 @@ function checkTimeFunctionDefinitions(functions: readonly TimeFunction[], add: A
       `timeFunctions[${index}]`,
     )
     for (const issue of inspected.issues) {
+      add(issue.code, issue.message, 'error', subject)
+    }
+  })
+}
+
+/**
+ * 命名反应谱定义：名字唯一 + 单条内容（点列 / 阻尼 / 单位 / 插值）。
+ *
+ * 引用（工况的 `spec.spectrumId`）不在这里查：调用方持有 id → 定义表，
+ * 在工况循环里报 `case-spectrum-not-found` / `case-spectrum-id-invalid`。
+ */
+function checkResponseSpectrumDefinitions(
+  spectra: readonly ResponseSpectrumDef[],
+  add: AddIssue,
+): void {
+  const names = new Set<string>()
+  spectra.forEach((spectrum, index) => {
+    const rawName: unknown = spectrum['name']
+    const name = typeof rawName === 'string' ? rawName : ''
+    const label =
+      name === ''
+        ? `反应谱 responseSpectra[${index}]`
+        : `反应谱 ${JSON.stringify(name)}`
+    const subject = name === '' ? `responseSpectra[${index}]` : name
+    if (name.trim() !== '') {
+      if (names.has(name)) {
+        add(
+          'response-spectrum-name-duplicate',
+          `反应谱名 ${JSON.stringify(name)} 重复；谱名是列表与报告里唯一的可读标识，` +
+            '重名会让用户与报告无法指认是哪一条。请改名。',
+          'error',
+          subject,
+        )
+      } else {
+        names.add(name)
+      }
+    }
+    for (const issue of responseSpectrumDefinitionIssues(
+      spectrum,
+      label,
+      `responseSpectra[${index}]`,
+    )) {
       add(issue.code, issue.message, 'error', subject)
     }
   })

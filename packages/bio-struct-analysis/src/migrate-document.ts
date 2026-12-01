@@ -597,6 +597,117 @@ function migrateV4ToV5(raw: Record<string, unknown>): {
 }
 
 /**
+ * **语义迁移**：把工况里 legacy 内联的反应谱点列提升为 `responseSpectra[]` 定义。
+ *
+ * 与格式版本无关（v6 文档也可能带 legacy 内联谱）：它不改变 `formatVersion`，
+ * 只把"谱数据内联在工况里"改成"定义 + `spec.spectrumId` 引用"。迁移后派生层
+ * 解析出的谱点列与内联时**逐位一致**（点列 / 插值 / 量纲原样保留），所以
+ * `inputHash` 不变、旧结果继续有效。
+ *
+ * 幂等：已有 `spectrumId` 的工况不动；多跑几次不会重复建定义。
+ *
+ * 不迁移的情况（保持 legacy 可读，由校验器按旧规则报告）：
+ *  - 谱是 `kind: 'reference'`（具名谱函数注册表不存在，无法造定义）；
+ *  - `points` 不是非空数组 / `valueKind` 非法（畸形数据不该被"修好"）。
+ *
+ * @returns 新文档 + 一条 `document-migrated` warning（有迁移时）。
+ */
+export function migrateLegacyResponseSpectra(document: ProjectDocument): {
+  readonly document: ProjectDocument
+  readonly issues: readonly DocumentIssue[]
+} {
+  const raw = document as unknown as Record<string, unknown>
+  const rawCases: unknown = raw['loadCases']
+  if (!Array.isArray(rawCases)) return { document, issues: [] }
+  const existing = Array.isArray(raw['responseSpectra'])
+    ? (raw['responseSpectra'] as readonly Record<string, unknown>[])
+    : []
+  let nextId = typeof raw['nextId'] === 'number' && Number.isInteger(raw['nextId']) ? raw['nextId'] : 1
+  const usedIds = new Set<number>()
+  const usedNames = new Set<string>()
+  for (const entry of existing) {
+    if (!isRecord(entry)) continue
+    const id: unknown = entry['id']
+    if (typeof id === 'number' && Number.isInteger(id)) {
+      usedIds.add(id)
+      if (id >= nextId) nextId = id + 1
+    }
+    const name: unknown = entry['name']
+    if (typeof name === 'string') usedNames.add(name)
+  }
+
+  const added: Record<string, unknown>[] = []
+  const migratedCaseNames: string[] = []
+  let changed = false
+  const nextCases = rawCases.map((rawCase) => {
+    if (!isRecord(rawCase) || rawCase['type'] !== 'response-spectrum') return rawCase
+    const spec: unknown = rawCase['spec']
+    if (!isRecord(spec)) return rawCase
+    if (spec['spectrumId'] !== undefined) return rawCase
+    const spectrum: unknown = spec['spectrum']
+    if (!isRecord(spectrum) || spectrum['kind'] !== 'inline') return rawCase
+    const points: unknown = spectrum['points']
+    const valueKind: unknown = spectrum['valueKind']
+    if (!Array.isArray(points) || points.length === 0) return rawCase
+    if (valueKind !== 'acceleration' && valueKind !== 'displacement') return rawCase
+
+    const caseName = typeof rawCase['name'] === 'string' ? rawCase['name'] : '反应谱工况'
+    let name = `${caseName} 谱`
+    let suffix = 2
+    while (usedNames.has(name)) {
+      name = `${caseName} 谱 ${suffix}`
+      suffix += 1
+    }
+    usedNames.add(name)
+    const id = nextId
+    nextId += 1
+    usedIds.add(id)
+    const damping: unknown = spec['damping']
+    const interpolation: unknown = spectrum['interpolation']
+    added.push({
+      id,
+      name,
+      points: points.map((point) => ({ ...(isRecord(point) ? point : {}) })),
+      damping:
+        typeof damping === 'number' && Number.isFinite(damping) && damping >= 0 && damping < 1
+          ? damping
+          : 0.05,
+      unit: valueKind === 'displacement' ? 'm' : 'm/s²',
+      ...(interpolation === 'log-log' ? { interpolation: 'log-log' as const } : {}),
+      description: '由旧版工况内联谱自动迁移（点列与量纲原样保留）',
+    })
+    const { spectrum: _legacy, ...restSpec } = spec
+    void _legacy
+    changed = true
+    migratedCaseNames.push(caseName)
+    return { ...rawCase, spec: { ...restSpec, spectrumId: id } }
+  })
+
+  if (!changed) return { document, issues: [] }
+  const nextDocument = {
+    ...raw,
+    responseSpectra: [...existing, ...added],
+    loadCases: nextCases,
+    nextId,
+  } as unknown as ProjectDocument
+  return {
+    document: nextDocument,
+    issues: [
+      {
+        code: 'document-migrated',
+        severity: 'warning',
+        subject: 'responseSpectra',
+        message:
+          `已把 ${migratedCaseNames.length} 条工况的内联反应谱迁移为命名谱库定义` +
+          `（${migratedCaseNames.map((name) => JSON.stringify(name)).join('、')}）。` +
+          '谱点列、插值方式与量纲逐位保留，派生结果与迁移前一致；' +
+          '此后可在「定义 → 反应谱」里统一编辑，工况按 spectrumId 引用。',
+      },
+    ],
+  }
+}
+
+/**
  * 把 v4 / v5 文档迁移到 v6（链式：v4→v5→v6）。
  *
  * - 读 `4 | 5 | 6`；其它版本抛 `format-version-unsupported`；
@@ -622,12 +733,14 @@ export function migrateProjectDocument(raw: unknown): MigratedDocument {
   }
 
   if (version === FORMAT_VERSION) {
-    // 幂等：v6 原样返回。断言说明：版本号已是当前版本，形状由调用方的校验器负责；
-    // 迁移函数不假装已经校验过其它字段。
+    // 幂等：v6 的结构迁移原样返回；但**语义迁移**（legacy 内联谱 → 命名谱库）
+    // 仍要跑一次：它不改变格式版本，只把"工况里内联的谱点列"提升为定义。
+    // 幂等性由 `migrateLegacyResponseSpectra` 自己保证（已有 spectrumId 不重做）。
+    const spectra = migrateLegacyResponseSpectra(raw as unknown as ProjectDocument)
     return {
-      document: raw as unknown as ProjectDocument,
+      document: spectra.document,
       from: FORMAT_VERSION,
-      issues: [],
+      issues: spectra.issues,
     }
   }
 
@@ -649,6 +762,14 @@ export function migrateProjectDocument(raw: unknown): MigratedDocument {
   } as unknown as ProjectDocument
   issues.push(...split.issues)
 
+  // ── 语义迁移：legacy 内联谱 → 命名反应谱库（与格式版本无关）────────
+  // 放在截面拆分之后：它只读 loadCases / responseSpectra，与 v4/v5 的字段
+  // 改写互不影响。迁移后的工况只保留 spectrumId，IR 解析出的点列与内联时
+  // 逐位一致，因此旧结果不会被无谓判成过期。
+  const spectra = migrateLegacyResponseSpectra(document)
+  issues.push(...spectra.issues)
+  const migratedDocument = spectra.document
+
   // v4 链式迁移会产生**两条** `document-migrated`（v4→v5 的构件改名、v5→v6 的
   // 截面拆分）。问题面板与调用方按 code 取值时只能看到最后一条，所以合并成
   // 一条汇总：两段说明都保留，顺序是先构件、后截面。
@@ -667,5 +788,5 @@ export function migrateProjectDocument(raw: unknown): MigratedDocument {
     }
   }
 
-  return { document, from, issues: merged }
+  return { document: migratedDocument, from, issues: merged }
 }

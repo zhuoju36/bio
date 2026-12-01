@@ -25,6 +25,7 @@ import { COLOR_MODES } from './model-color.js'
 import { POINTER_PROFILES } from './pointer-profile.js'
 import { SURFACE_DISPLAY_MODES, surfaceDisplayPath } from './surface-display.js'
 import { store } from './store.js'
+import { UNIT_SYSTEMS, setUnitSystem, unitSystem } from './units.js'
 import { displayModeLabel, surfaceDisplayModeLabel } from './view-commands.js'
 
 /**
@@ -124,6 +125,35 @@ export const displaySettings = {
       label: t('struct.settings.surfaceMode'),
       hint: t('struct.settings.surfaceModeHelp'),
       control: surfaceSelect.element,
+    })
+
+    // ── 结果显示单位系统（P315 用户裁决：SAP2000 式组合）────────────
+    // 一个组合同时决定力 / 长度 / 温度；应力 = 力/长度²、弯矩 = 力×长度、
+    // 线/面荷载自动派生。改这里的**只影响显示**，文档仍 SI、不重新求解。
+    const unitSelect = Select({
+      id: 'bio-struct-unit-system',
+      options: UNIT_SYSTEMS.map((system) => ({
+        value: system.id,
+        label: `${system.label}（力 ${system.force}，长度 ${system.length}，应力 ${system.stress}）`,
+      })),
+      value: unitSystem().id,
+      onChange: (value) => {
+        if (!setUnitSystem(value)) return
+        const system = unitSystem()
+        notifyInfo(
+          `结果显示单位：${system.label}（力 ${system.force}，长度 ${system.length}，` +
+            `应力 ${system.stress}，弯矩 ${system.force}·${system.length}）`,
+        )
+      },
+    })
+    unitSelect.element.title =
+      'SAP2000 式单位系统组合：力 / 长度 / 温度一起切换；应力、弯矩、线荷载、面荷载自动派生。' +
+      '只改显示，不改文档（文档固定 SI），也不需要重新求解。'
+    handles.push(unitSelect)
+    const unitSystemRow = FormRow({
+      label: '结果显示单位',
+      hint: '所有结果表 / 内力图与变形 / 云图色标 / 荷载数值 / 钢结构结果都按这个组合换算。',
+      control: unitSelect.element,
     })
 
     // ── 鼠标交互 profile ─────────────────────────────────
@@ -253,6 +283,7 @@ export const displaySettings = {
     const rows = [
       mode,
       surface,
+      unitSystemRow,
       pointer,
       ...toggles.map((entry) => entry.row),
       colorMode,

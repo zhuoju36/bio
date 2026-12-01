@@ -28,6 +28,7 @@
  */
 import { colorScale } from './geometry.js'
 import { t } from './i18n.js'
+import { formatNumber, lengthFactor, lengthUnit } from './units.js'
 
 /** 每个结点前 3 个自由度是平动；转动不参与位移幅值/分量。 */
 const TRANSLATION_DOFS = 3
@@ -395,7 +396,11 @@ export function vertexColorsForValues(values, range, options = {}) {
  * @returns {string}
  */
 export function formatContourValue(value) {
-  return isFiniteNumber(value) ? (value * MM_PER_METRE).toFixed(3) : '—'
+  if (!isFiniteNumber(value)) return '—'
+  const shown = value * lengthFactor()
+  // mm 系统保留 3 位小数（位移常在 1e-3 量级，固定小数位便于抄读）；
+  // m 系统用紧凑有效数字，否则 1.074 mm 会显示成 0.001。
+  return lengthUnit() === 'mm' ? shown.toFixed(3) : formatNumber(shown)
 }
 
 /**
@@ -452,7 +457,7 @@ export function formatContourLegend(range, options = {}) {
       : t('struct.contour.degenerate.magnitude')
 
   return {
-    title: t(spec.titleKey),
+    title: component ? t(spec.titleKey) : t(spec.titleKey, { unit: lengthUnit() }),
     minText: format(low),
     midText: symmetric ? format(0) : null,
     // 分量模式显式带 `+`：`-2.000 / 0.000 / +2.000` 一眼是双向色标。

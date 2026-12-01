@@ -23,6 +23,7 @@ import {
   openDialog,
   selectInput,
 } from './ui.js'
+import { forceUnit, lengthUnit } from '../bio-plugin-struct/units.js'
 
 const LENGTH_HINT = '留空 = 取构件几何长度；单位 m'
 
@@ -581,7 +582,11 @@ export async function openExportDialog(api) {
       async () => {
         error.clear()
         try {
-          const report = await steelApi.report(format)
+          // 报告按当前显示单位系统导出（力 + 长度；应力/弯矩派生）。
+          const report = await steelApi.report(format, {
+            force: forceUnit(),
+            length: lengthUnit(),
+          })
           download(report.filename, report.content, report.mime)
           api.notify?.(`已导出 ${report.filename}`, 'info')
         } catch (failure) {

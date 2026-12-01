@@ -70,6 +70,7 @@ import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
 import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
+import { solidDisplayPath } from './solid-display.js'
 import { surfaceDisplayPath } from './surface-display.js'
 import {
   hideMembers,
@@ -89,6 +90,9 @@ export const VIEW_TAB = 'view'
  * 用户一眼看到"面现在是线框 / 填充 / 隐藏"。
  */
 export const SURFACE_GROUP = 'surface'
+
+/** 体块显示命令的分组 id（P315）：与框架 / 面显示并排的第三组。 */
+export const SOLID_GROUP = 'solid'
 
 /**
  * 点画命令提示条的暂停回执时长（ms）。
@@ -126,6 +130,9 @@ const ICONS = {
   colorMaterial: svg('<path d="M12 3l7 4v8l-7 4-7-4V7z"/><path d="M5 7l7 4 7-4M12 11v8"/>'),
   colorSection: svg('<path d="M4 5h16v14H4zM4 12h16M12 5v14"/>'),
   colorType: svg('<path d="M3 17h6v3H3zM10 12h5v8h-5zM16 4h5v16h-5z"/>'),
+  // 「体块显示」：显示 = 立方体，隐藏 = 划线立方体。
+  solidShow: svg('<path d="M12 3l8 4v8l-8 4-8-4V7z"/><path d="M4 7l8 4 8-4M12 11v8"/>'),
+  solidHidden: svg('<path d="M12 3l8 4v8l-8 4-8-4V7z"/><path d="M4 20L20 4" opacity=".8"/>'),
   // 「点显示」：结点圆点 / 划掉的圆点。
   pointShow: svg('<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/>'),
   pointHide: svg('<circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/>'),
@@ -602,6 +609,31 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   )
 
   /**
+   * P315：「体块显示」组（显示 / 隐藏体块）。
+   *
+   * 体块（`kind: 'solid'`）是三维实体，与框架线 / 面填充是三件事。隐藏时
+   * **体块本身与它的结果（应力 / 云图 / 变形线）一起不画**；结点是否显示仍由
+   * 「点显示」独立决定。只改显示，不重新求解。
+   */
+  const solidMode = (mode, labelKey, order, icon) => ({
+    id: `struct.view.solid.${mode}`,
+    title: () => t(labelKey),
+    checked: () => solidDisplayPath(store.solidDisplayMode) === mode,
+    tab: VIEW_TAB,
+    group: SOLID_GROUP,
+    groupLabel: () => t('struct.group.solid'),
+    order,
+    size: 'small',
+    icon,
+    run() {
+      store.setSolidDisplayMode?.(mode)
+      return say(t('struct.view.solidMode.toast', { mode: t(labelKey) }))
+    },
+  })
+  const solidShow = solidMode('show', 'struct.solid.show', 60, ICONS.solidShow)
+  const solidHidden = solidMode('hidden', 'struct.solid.hidden', 61, ICONS.solidHidden)
+
+  /**
    * P313：「点显示」组（显示 / 隐藏结点）。
    *
    * 结点在图元里是独立的 Points 批次，与框架线段共用 `groups.members`。
@@ -709,6 +741,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     surfaceWire,
     surfaceFilled,
     surfaceHidden,
+    // 体块显示（P315，组 `solid`，order 60–61）：显示 / 隐藏体块与其结果。
+    solidShow,
+    solidHidden,
   ]
 }
 

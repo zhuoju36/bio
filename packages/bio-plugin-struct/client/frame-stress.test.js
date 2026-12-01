@@ -5,6 +5,11 @@
  * 从 0 起）、色标单位（Pa→MPa、3 位有效数字）。视口本身依赖 three，Node 测
  * 不了；范围与图例抽在这里正是为了不用启动浏览器也能验证它们。
  */
+import { setUnitSystem } from './units.js'
+
+// 本文件按 N-mm 组合（应力 MPa）钉住色标文字；换算因子本身在 units.test.js。
+setUnitSystem('N-mm')
+
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
