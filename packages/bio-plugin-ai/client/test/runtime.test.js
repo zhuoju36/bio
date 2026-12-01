@@ -806,29 +806,37 @@ test('系统提示分层：planner / modeler / reviewer 都带结构领域段与
   await runtime.approvePlan(runtime.planCopy())
   assert.equal(runtime.planStatus, 'done')
 
+  const tailOf = (request) =>
+    (request.messages ?? []).find(
+      (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
+    )?.content ?? ''
   const calls = requests.map((entry) => entry.request)
   const systems = calls.map((request) => request.messages?.[0]?.content ?? '')
   assert.ok(systems.length >= 3, '至少 planner / reviewer / modeler 各一次')
-  for (const system of systems) {
+  for (const request of calls) {
+    const system = request.messages?.[0]?.content ?? ''
+    const tail = tailOf(request)
     assert.match(system, /节点 joint/, '每个角色都要有结构领域段')
-    assert.match(system, /【动态上下文】/)
-    assert.match(system, /工作区：portal-frame/)
+    assert.equal(system.includes('工作区：portal-frame'), false, '默认 tail 模式静态 system 不含动态字段')
+    assert.match(tail, /【动态上下文】/)
+    assert.match(tail, /工作区：portal-frame/)
   }
   const planner = calls.find((request) => request.role === 'planner')
   assert.ok(planner)
   const plannerSystem = planner.messages[0].content
+  const plannerTail = tailOf(planner)
   assert.match(plannerSystem, /规划者/)
-  assert.match(plannerSystem, /struct\.get_document（read）/, '动态上下文列出实际工具')
+  assert.match(plannerTail, /struct\.get_document（read）/, '动态上下文列出实际工具')
   assert.doesNotMatch(
-    plannerSystem,
+    plannerTail,
     /WRONG\.not_the_runtime_table/,
     '动态工具目录必须按角色过滤后的工具表取，不能用调用方乱传的清单',
   )
-  assert.doesNotMatch(plannerSystem, /struct\.update_member（reversible）/, 'planner 只拿到只读工具')
+  assert.doesNotMatch(plannerTail, /struct\.update_member（reversible）/, 'planner 只拿到只读工具')
   const modeler = calls.find((request) => request.role === 'modeler')
   assert.ok(modeler)
   assert.match(modeler.messages[0].content, /建模者/)
-  assert.match(modeler.messages[0].content, /struct\.update_member（reversible）/)
+  assert.match(tailOf(modeler), /struct\.update_member（reversible）/)
 })
 
 test('系统提示按 profile 选择：arch-scheme 队长用建筑方案段，每步重读动态上下文', async () => {
@@ -851,11 +859,15 @@ test('系统提示按 profile 选择：arch-scheme 队长用建筑方案段，�
 
   assert.ok(reads >= 1, '每一步读一次 getContext（P273 动态上下文按步刷新）')
   const system = requests[0].request.messages[0].content
+  const tail =
+    requests[0].request.messages.find(
+      (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
+    )?.content ?? ''
   assert.match(system, /建筑方案三维设计助手/)
   assert.doesNotMatch(system, /结构建模与分析助手/)
-  assert.match(system, /当前 profile：arch-scheme（能力：cad3d、ai）/)
-  assert.match(system, /struct\.get_document（read）/, '动态上下文列出运行时真实工具')
-  assert.match(system, /【动态上下文】/)
+  assert.match(tail, /当前 profile：arch-scheme（能力：cad3d、ai）/)
+  assert.match(tail, /struct\.get_document（read）/, '动态上下文列出运行时真实工具')
+  assert.match(tail, /【动态上下文】/)
 })
 
 test('系统提示按 profile 选择：arch-scheme 计划里 planner / modeler / reviewer 都带建筑方案段', async () => {
@@ -878,13 +890,17 @@ test('系统提示按 profile 选择：arch-scheme 计划里 planner / modeler /
   assert.equal(runtime.planStatus, 'done')
 
   const calls = requests.map((entry) => entry.request)
-  const systems = calls.map((request) => request.messages?.[0]?.content ?? '')
-  assert.ok(systems.length >= 3, '至少 planner / reviewer / modeler 各一次')
-  for (const system of systems) {
+  assert.ok(calls.length >= 3, '至少 planner / reviewer / modeler 各一次')
+  for (const request of calls) {
+    const system = request.messages?.[0]?.content ?? ''
+    const tail =
+      request.messages?.find(
+        (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
+      )?.content ?? ''
     assert.match(system, /建筑方案三维设计助手/, '每个角色都要有建筑方案领域段')
     assert.doesNotMatch(system, /结构建模与分析助手/)
-    assert.match(system, /当前 profile：arch-scheme/)
-    assert.match(system, /【动态上下文】/)
+    assert.match(tail, /当前 profile：arch-scheme/)
+    assert.match(tail, /【动态上下文】/)
   }
   const plannerSystem = calls.find((request) => request.role === 'planner')?.messages[0].content ?? ''
   assert.match(plannerSystem, /规划者/)
@@ -1035,9 +1051,13 @@ test('DSH runtime：tail 动静分离、实测 token/缓存透传与 compactAsyn
 
   const sys0 = requests[0].request.messages[0].content
   const sys1 = requests[1].request.messages[0].content
-  assert.equal(sys0, sys1, 'contextPlacement=tail 下静态 system 在多轮之间保持逐字一致')
+  assert.equal(sys0, sys1, '默认 tail 模式下静态 system 在多轮之间保持逐字一致')
   assert.equal(sys0.includes('【动态上下文】\n<untrusted_context>'), false)
-  assert.match(requests[1].request.messages.at(-1).content, /【动态上下文】\n<untrusted_context>/)
+  assert.ok(
+    requests[1].request.messages.some(
+      (message) => message.role === 'user' && /【动态上下文】\n<untrusted_context>/.test(String(message.content)),
+    ),
+  )
 
   const usage = runtime.contextUsage()
   assert.equal(usage.measuredPromptTokens, 1000)
@@ -1058,6 +1078,106 @@ test('DSH runtime：tail 动静分离、实测 token/缓存透传与 compactAsyn
     summarize: async () => '已建 H400x200 截面与 DEAD 恒载。',
   })
   assert.equal(compacted.status, 'compacted')
+  assert.equal(compacted.semanticSummary, true)
   assert.match(compacted.summary, /已建 H400x200 截面/)
   assert.ok(events.some((e) => e.type === 'context_compacted'))
+})
+
+test('显式 contextPlacement=system 保留兼容（动态上下文写入 system）；默认已切到 tail', async () => {
+  const { runtime, requests } = harness({
+    handler: () => textReply('好'),
+    runtimeOptions: {
+      contextPlacement: 'system',
+      getContext: () => ({ workspaceName: 'legacy-ws' }),
+    },
+  })
+  await runtime.submit('兼容检查')
+  const system = requests[0].request.messages[0].content
+  assert.match(system, /【动态上下文】/)
+  assert.match(system, /工作区：legacy-ws/)
+})
+
+test('轮级复合撤销：多步写一轮一键回退，轮后手动修改则拒绝误撤销', async () => {
+  const stack = []
+  const documentState = {
+    objects: [],
+    layers: [{ id: 'ly-1', name: '默认图层' }],
+    depth: 0,
+  }
+  const source = () => ({
+    document: { objects: documentState.objects, layers: documentState.layers },
+    history: { depth: documentState.depth, canUndo: documentState.depth > 0 },
+    session: {
+      undo() {
+        const prev = stack.pop()
+        if (!prev) return { ok: false, error: '没有可撤销' }
+        documentState.objects = prev.objects
+        documentState.depth = prev.depth
+        return { ok: true }
+      },
+    },
+  })
+  const tools = {
+    list: () => [{ name: 'cad.create_point', impact: 'reversible' }],
+    functions: () => [{ name: 'cad.create_point', description: '', parameters: { type: 'object', properties: {} } }],
+    async call(name, args) {
+      if (name === 'cad.create_point') {
+        stack.push({ objects: [...documentState.objects], depth: documentState.depth })
+        documentState.objects = [
+          ...documentState.objects,
+          { id: `pt-${documentState.objects.length + 1}`, kind: 'point', point: args.point },
+        ]
+        documentState.depth += 1
+        return { ok: true, value: { id: `pt-${documentState.objects.length}` }, content: [{ type: 'text', text: '已创建点' }] }
+      }
+      return { ok: false, error: '未知工具' }
+    },
+  }
+  let step = 0
+  const events = []
+  const runtime = createSessionRuntime({
+    streamChat: async () => {
+      step += 1
+      if (step === 1) {
+        return callReply(
+          toolCall('c1', 'cad_create_point', { point: [0, 0, 0] }),
+          toolCall('c2', 'cad_create_point', { point: [1, 0, 0] }),
+        )
+      }
+      return textReply('画了两个点。')
+    },
+    getTools: () => tools,
+    getDocument: source,
+    onEvent: (event) => events.push(event),
+  })
+
+  await runtime.submit('画两个点')
+  const summary = events.find((event) => event.type === 'turn_summary')
+  assert.equal(summary.undoSteps, 2)
+  assert.equal(summary.canUndoTurn, true)
+  assert.equal(documentState.objects.length, 2)
+  assert.equal(documentState.depth, 2)
+
+  const undone = await runtime.undoLastTurn()
+  assert.equal(undone.ok, true)
+  assert.equal(undone.undoneSteps, 2)
+  assert.equal(documentState.objects.length, 0)
+  assert.equal(documentState.depth, 0)
+  assert.ok(events.some((event) => event.type === 'turn_undone' && event.steps === 2))
+
+  // 重复撤销被拒绝
+  const second = await runtime.undoLastTurn()
+  assert.equal(second.ok, false)
+  assert.equal(second.code, 'already-undone')
+
+  // 下一轮写入后用户又手动改了一步 → 拒绝误撤销
+  step = 0
+  await runtime.submit('再画两个点')
+  stack.push({ objects: [...documentState.objects], depth: documentState.depth })
+  documentState.objects = [...documentState.objects, { id: 'manual-1', kind: 'point', point: [9, 9, 9] }]
+  documentState.depth += 1
+  const guarded = await runtime.undoLastTurn()
+  assert.equal(guarded.ok, false)
+  assert.equal(guarded.code, 'depth-changed')
+  assert.equal(documentState.objects.length, 3, '被拒绝后文档不受影响')
 })

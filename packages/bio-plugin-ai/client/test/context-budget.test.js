@@ -15,6 +15,7 @@ import {
   TOOL_PRUNE_MARKER,
   TOOL_RESULT_BUDGET,
   boundedToolPayload,
+  budgetWithMeasuredUsage,
   codePointLength,
   compactHistory,
   contextUsageOf,
@@ -266,4 +267,20 @@ test('DSH：isContextOverflowError 与实测 token/KV-Cache 用量统计', () =>
   assert.equal(usage.measuredPromptTokens, 2000)
   assert.equal(usage.cacheHitTokens, 1500)
   assert.equal(usage.cacheHitPercent, 75)
+  assert.equal(usage.recommendCompact, false)
+
+  const tightBudget = budgetWithMeasuredUsage(
+    { maxChars: 24000, minRecentTurns: 2, maxPromptTokens: 12000 },
+    { promptTokens: 24000, completionTokens: 10 },
+    18000,
+  )
+  assert.equal(tightBudget.maxChars, 9000, '实测 token 超限两倍时按比例收紧字符预算')
+
+  const highTokenUsage = contextUsageOf({
+    systemChars: 6000,
+    historyChars: 6000,
+    budgetChars: 24000,
+    measured: { promptTokens: 12500, completionTokens: 50 },
+  })
+  assert.equal(highTokenUsage.recommendCompact, true, '实测 promptTokens 达软上限时建议 /compact')
 })

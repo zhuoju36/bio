@@ -54,9 +54,11 @@ import {
   normalizeUsageSnapshot,
 } from './context-budget.js'
 import {
+  canUndoDocument,
   diffDocumentSnapshots,
   formatDiffSummary,
   readDocumentSnapshot,
+  undoDocumentSteps,
 } from './document.js'
 import { createCommandQueue, isControlCommand } from './queue.js'
 import { buildRulesPrompt, normalizeRuleProfile, rulesRecordOf } from './rules.js'
@@ -159,7 +161,7 @@ export function createSessionRuntime(options = {}) {
       ? options.roleMaxSteps
       : DEFAULT_ROLE_MAX_STEPS
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
-  const contextPlacement = options.contextPlacement === 'tail' ? 'tail' : 'system'
+  const contextPlacement = options.contextPlacement === 'system' ? 'system' : 'tail'
 
   const queue = createCommandQueue({
     onChange: (items) => {
@@ -192,6 +194,10 @@ export function createSessionRuntime(options = {}) {
     lastDiff: null,
     /** 本轮写操作 undo 对账：{ checked, missing }。 */
     undoAudit: { checked: 0, missing: 0 },
+    /** 本轮经过 write_audit 验证的新增 undo 步数。 */
+    turnAuditUndoSteps: 0,
+    /** 最近一轮可复合撤销的记录：{ turnId, beforeDepth, afterDepth, steps, undone }。 */
+    lastTurnUndo: null,
     /** 当前在途写的 undo 深度基线（tool_started 记、tool 对账）。 */
     pendingWriteAudit: null,
     lastTurn: null,
@@ -411,15 +417,20 @@ export function createSessionRuntime(options = {}) {
     }
   }
 
-  /** 取一份只读文档快照；没有源 / 读不到时返回 null（不编造数量）。 */
-  const documentSnapshotNow = () => {
+  /** 取文档源（可能带 `session.undo` / `undo`）；读不到或抛错返回 null。 */
+  const documentSourceNow = () => {
     if (getDocument === undefined) return null
-    let source
     try {
-      source = getDocument()
+      return getDocument() ?? null
     } catch {
       return null
     }
+  }
+
+  /** 取一份只读文档快照；没有源 / 读不到时返回 null（不编造数量）。 */
+  const documentSnapshotNow = () => {
+    const source = documentSourceNow()
+    if (source === null) return null
     return readDocumentSnapshot(source)
   }
 
@@ -439,6 +450,7 @@ export function createSessionRuntime(options = {}) {
     const delta = after.history.depth - pending.depth
     state.undoAudit.checked += 1
     if (delta === 1) {
+      state.turnAuditUndoSteps += 1
       emit({
         type: 'write_audit',
         name: event.name,
@@ -466,8 +478,8 @@ export function createSessionRuntime(options = {}) {
   }
 
   /**
-   * 拼系统提示词：支持 `system`（默认，动态段拼在 system 末尾）与 `tail`（DSH KV-Cache 优化，
-   * 静态规则冻结在 system，动态上下文与历史摘要以独立尾随上下文发送）。
+   * 拼系统提示词：支持 `tail`（默认，DSH KV-Cache 优化，静态规则冻结在 system，
+   * 动态上下文与历史摘要以独立尾随上下文发送）与 `system`（动态段拼在 system 末尾）。
    */
   const systemPromptFor = (parts, info = {}, rules = null) => {
     const summary = typeof info.summary === 'string' ? info.summary : ''
@@ -620,6 +632,7 @@ export function createSessionRuntime(options = {}) {
     // 轮前快照：轮末 diff 的唯一基线（读不到就是 null，摘要退化为“未修改”）。
     state.turnDocBefore = documentSnapshotNow()
     state.undoAudit = { checked: 0, missing: 0 }
+    state.turnAuditUndoSteps = 0
     state.lastTurn = { id: turnId, status: 'running', startedAt: now() }
     // 用户消息先同步到快照：刷新/关页面时，服务端至少要能恢复
     // "用户说了什么、turn 停在哪里"，而不是只剩一个空的 interrupted 标记。
@@ -798,10 +811,29 @@ export function createSessionRuntime(options = {}) {
       }
     }
     // 轮末 diff：只按对象类型给数量，不贴工具 JSON、不贴坐标。
-    const diff = diffDocumentSnapshots(state.turnDocBefore, documentSnapshotNow())
+    const docAfter = documentSnapshotNow()
+    const diff = diffDocumentSnapshots(state.turnDocBefore, docAfter)
     state.lastDiff = diff
     const summary = formatDiffSummary(diff)
     const changed = diff?.changed ?? 0
+    const beforeDepth = state.turnDocBefore?.history?.depth ?? null
+    const afterDepth = docAfter?.history?.depth ?? null
+    const depthDelta =
+      beforeDepth !== null && afterDepth !== null && afterDepth > beforeDepth
+        ? afterDepth - beforeDepth
+        : 0
+    const undoSteps = depthDelta > 0 ? depthDelta : state.turnAuditUndoSteps
+    const canUndoTurn = undoSteps > 0 && canUndoDocument(documentSourceNow(), toolsNow())
+    state.lastTurnUndo =
+      undoSteps > 0
+        ? {
+            turnId,
+            beforeDepth,
+            afterDepth,
+            steps: undoSteps,
+            undone: false,
+          }
+        : null
     if (changed > 0) {
       emit({
         type: 'turn_summary',
@@ -809,6 +841,8 @@ export function createSessionRuntime(options = {}) {
         text: summary,
         changed,
         counts: countsOfDiff(diff),
+        undoSteps,
+        canUndoTurn,
       })
     }
     if (result?.usage !== undefined) {
@@ -851,6 +885,8 @@ export function createSessionRuntime(options = {}) {
       writesApplied: state.turnWrites,
       changed,
       summary,
+      undoSteps,
+      canUndoTurn,
       undoAudit: { ...state.undoAudit },
       rules: state.lastRules?.applied ?? [],
       ...(state.lastUsage === null ? {} : { usage: state.lastUsage }),
@@ -1611,6 +1647,8 @@ export function createSessionRuntime(options = {}) {
     state.turnDocBefore = null
     state.lastDiff = null
     state.undoAudit = { checked: 0, missing: 0 }
+    state.turnAuditUndoSteps = 0
+    state.lastTurnUndo = null
     state.mode = 'chat'
     queue.clear()
     syncMessages([])
@@ -1708,7 +1746,68 @@ export function createSessionRuntime(options = {}) {
         // 摘要模型调用失败时静默退回确定性摘要，保证 /compact 本身成功
       }
     }
-    return applyCompactedResult(result, semanticSummary)
+    return {
+      ...applyCompactedResult(result, semanticSummary),
+      semanticSummary: semanticSummary !== '',
+    }
+  }
+
+  /**
+   * 轮级复合撤销：一次性回退最近一轮 AI 修改产生的所有 undo 步。
+   *
+   * 会校验当前历史深度是否与本轮结束时一致（避免误回退用户随后的手动编辑）。
+   */
+  const undoLastTurn = async () => {
+    if (state.status === 'running') {
+      return {
+        ok: false,
+        code: 'busy',
+        message: '运行中不能撤销本轮修改；先停止当前任务。',
+        undoneSteps: 0,
+      }
+    }
+    const target = state.lastTurnUndo
+    if (target === null || target.steps <= 0) {
+      return {
+        ok: false,
+        code: 'nothing-to-undo',
+        message: '上一轮没有可撤销的修改。',
+        undoneSteps: 0,
+      }
+    }
+    if (target.undone === true) {
+      return {
+        ok: false,
+        code: 'already-undone',
+        message: '上一轮修改已撤销。',
+        undoneSteps: 0,
+      }
+    }
+    const result = await undoDocumentSteps({
+      getSource: documentSourceNow,
+      getSnapshot: documentSnapshotNow,
+      tools: toolsNow(),
+      steps: target.steps,
+      expectedDepth: target.afterDepth,
+      expectedBeforeDepth: target.beforeDepth,
+    })
+    if (result.ok !== true) return result
+    state.lastTurnUndo = { ...target, undone: true }
+    emit({
+      type: 'turn_undone',
+      turnId: target.turnId,
+      steps: result.undoneSteps,
+      beforeDepth: result.beforeDepth,
+      afterDepth: result.afterDepth,
+    })
+    append([
+      {
+        type: 'session_note',
+        data: { text: `已撤销本轮 AI 修改（${result.undoneSteps} 步）`, turnId: target.turnId },
+      },
+    ])
+    emit({ type: 'context_usage', ...contextUsageNow() })
+    return result
   }
 
   const whenSettled = async () => {
@@ -1733,6 +1832,8 @@ export function createSessionRuntime(options = {}) {
     compact,
     /** DSH：支持异步语义摘要回调的上下文压缩（失败自动回退确定性摘要）。 */
     compactAsync,
+    /** 轮级复合撤销：一次性回退上一轮 AI 写入的所有 undo 步。 */
+    undoLastTurn,
     /** P311：当前上下文占用估算（system + 保存中的历史，含可选实测 token/缓存命中）。 */
     contextUsage: contextUsageNow,
     setPlanMode,
@@ -1779,6 +1880,10 @@ export function createSessionRuntime(options = {}) {
     },
     get lastTurn() {
       return state.lastTurn
+    },
+    /** 最近一轮可复合撤销的记录（无写操作时为 null）。 */
+    get lastTurnUndo() {
+      return state.lastTurnUndo === null ? null : { ...state.lastTurnUndo }
     },
     /** 最近一次 turn 生效的规则包记录（P291；会话快照另有服务端投影）。 */
     get lastRules() {

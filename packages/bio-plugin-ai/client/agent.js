@@ -57,6 +57,7 @@ import {
   HISTORY_BUDGET,
   TOOL_RESULT_BUDGET,
   boundedToolPayload,
+  budgetWithMeasuredUsage,
   codePointLength,
   compactHistory,
   contextUsageOf,
@@ -802,7 +803,13 @@ export function createAgent(options) {
    * @returns 本次请求的消息数组（system + 裁剪后的历史 [+ 可选尾随上下文]）
    */
   const refreshPrompt = (state, budgetOverride) => {
-    const activeBudget = budgetOverride ?? state.effectiveHistoryBudget ?? historyBudget
+    const activeBudget =
+      budgetOverride ??
+      budgetWithMeasuredUsage(
+        state.effectiveHistoryBudget ?? historyBudget,
+        state.lastUsage,
+        (state.lastSystemChars ?? 0) + (state.lastSentHistoryChars ?? 0),
+      )
     const trimmed = trimHistory(state.messages.slice(1), activeBudget)
     if (trimmed.summary !== '') state.historySummary = trimmed.summary
     const historyChars = messagesChars(trimmed.messages)
@@ -829,7 +836,23 @@ export function createAgent(options) {
     state.lastSentHistoryChars = historyChars
     emitContextUsage(state, systemChars, historyChars)
     if (cleanTail !== '') {
-      return [state.messages[0], ...trimmed.messages, { role: 'user', content: cleanTail }]
+      const tailMessage = { role: 'user', content: cleanTail }
+      let lastUserIndex = -1
+      for (let index = trimmed.messages.length - 1; index >= 0; index -= 1) {
+        if (trimmed.messages[index]?.role === 'user') {
+          lastUserIndex = index
+          break
+        }
+      }
+      if (lastUserIndex >= 0) {
+        return [
+          state.messages[0],
+          ...trimmed.messages.slice(0, lastUserIndex),
+          tailMessage,
+          ...trimmed.messages.slice(lastUserIndex),
+        ]
+      }
+      return [state.messages[0], ...trimmed.messages, tailMessage]
     }
     return [state.messages[0], ...trimmed.messages]
   }

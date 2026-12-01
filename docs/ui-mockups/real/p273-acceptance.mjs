@@ -460,16 +460,31 @@ try {
   modelState.finalText = '好的。'
   await askAi('现在文档里有多少对象？')
   const contextRequest = modelState.requests.at(-1)
+  const previousRequest = modelState.requests.at(-2)
   const systemText = String(contextRequest?.messages?.[0]?.content ?? '')
-  expect(systemText.includes('【动态上下文】'), '系统提示带【动态上下文】段')
-  expect(/对象 \d+/.test(systemText), '动态上下文按当前文档给对象数量', systemText.match(/对象 \d+[^\n]*/)?.[0] ?? '')
+  const tailMessage = (contextRequest?.messages ?? []).find(
+    (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
+  )
+  const tailText = String(tailMessage?.content ?? '')
   expect(
-    systemText.includes(`对象 ${doc.objects.length}`),
+    !systemText.includes('【动态上下文】'),
+    'KV-Cache 优化：动态上下文不写进静态系统提示前缀',
+  )
+  if (previousRequest) {
+    expect(
+      systemText === String(previousRequest?.messages?.[0]?.content ?? ''),
+      'KV-Cache 优化：相邻请求的系统提示前缀逐字一致',
+    )
+  }
+  expect(tailText.includes('【动态上下文】'), '尾随上下文带【动态上下文】段')
+  expect(/对象 \d+/.test(tailText), '动态上下文按当前文档给对象数量', tailText.match(/对象 \d+[^\n]*/)?.[0] ?? '')
+  expect(
+    tailText.includes(`对象 ${doc.objects.length}`),
     '动态上下文与轮末文档一致（每步刷新，不是旧快照）',
     `期望 对象 ${doc.objects.length}`,
   )
   expect(
-    systemText.includes('图层'),
+    tailText.includes('图层'),
     '动态上下文包含图层摘要',
   )
   expect(
@@ -529,17 +544,24 @@ try {
   await askAi('再说一句')
   const trimmedRequest = modelState.requests.at(-1)
   const trimmedSystem = String(trimmedRequest?.messages?.[0]?.content ?? '')
-  const nonSystem = (trimmedRequest?.messages ?? []).filter((message) => message.role !== 'system')
+  const tailContextMessage =
+    (trimmedRequest?.messages ?? []).find(
+      (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
+    ) ?? null
+  const nonSystem = (trimmedRequest?.messages ?? []).filter(
+    (message) => message.role !== 'system' && message !== tailContextMessage,
+  )
+  const summaryHost = String(tailContextMessage?.content ?? trimmedSystem)
   const chars = nonSystem.reduce((sum, message) => {
     const content = typeof message.content === 'string' ? message.content : ''
     return sum + content.length
   }, 0)
-  expect(trimmedSystem.includes('【历史压缩】'), '长历史被省略并在系统提示留【历史压缩】')
+  expect(summaryHost.includes('【历史压缩】'), '长历史被省略并在尾随上下文留【历史压缩】')
   expect(chars <= 24000, '裁剪后的历史不超过预算（24000 字符）', String(chars))
   expect(
-    /较早的 \d+ 轮对话已按上下文预算省略/.test(trimmedSystem),
+    /较早的 \d+ 轮对话已按上下文预算省略/.test(summaryHost),
     '历史摘要说明省略了多少轮',
-    trimmedSystem.match(/【历史压缩】[^\n]*/)?.[0] ?? '',
+    summaryHost.match(/【历史压缩】[^\n]*/)?.[0] ?? '',
   )
   expect(
     nonSystem.length > 0 && nonSystem[0].role === 'user',

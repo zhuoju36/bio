@@ -342,3 +342,174 @@ export function formatDocumentBrief(snapshot) {
   const layers = snapshot.layers.size
   return `对象 ${snapshot.count}${details} · 图层 ${layers}`
 }
+
+/**
+ * 从文档源或工具表解析单步 undo 执行器。
+ *
+ * 优先级：
+ *  1. `source.session.undo()`（cad3d geoSession 等调试/宿主入口）
+ *  2. `source.undo()`（测试假源或直接暴露 undo 的文档门面）
+ *  3. 工具表里已注册的 `cad.undo` / `struct.undo`
+ *
+ * @param {unknown} source
+ * @param {{list?:Function, call?:Function}|null} [tools]
+ * @returns {(() => Promise<unknown>)|null}
+ */
+export function resolveUndoExecutor(source, tools = null) {
+  if (source !== null && source !== undefined) {
+    if (typeof source.session?.undo === 'function') {
+      return async () => source.session.undo()
+    }
+    if (typeof source.undo === 'function') {
+      return async () => source.undo()
+    }
+  }
+  if (tools !== null && tools !== undefined && typeof tools.call === 'function') {
+    let entries = []
+    try {
+      entries = typeof tools.list === 'function' ? tools.list() : []
+    } catch {
+      entries = []
+    }
+    const names = new Set(
+      Array.isArray(entries) ? entries.map((entry) => entry?.name).filter((name) => typeof name === 'string') : [],
+    )
+    if (names.has('cad.undo')) {
+      return async () => tools.call('cad.undo', {}, { confirmed: true })
+    }
+    if (names.has('struct.undo')) {
+      return async () => tools.call('struct.undo', { direction: 'undo' }, { confirmed: true })
+    }
+  }
+  return null
+}
+
+/**
+ * 判断当前是否能通过文档门面或工具执行本轮复合撤销。
+ *
+ * @param {unknown} source
+ * @param {{list?:Function, call?:Function}|null} [tools]
+ * @returns {boolean}
+ */
+export function canUndoDocument(source, tools = null) {
+  return resolveUndoExecutor(source, tools) !== null
+}
+
+/**
+ * 轮级复合撤销（Turn-level Compound Undo）：
+ * 顺序执行 `steps` 次单步 undo，并在开始/结束时校验文档历史深度，
+ * 防止本轮之后已有用户手动操作时误回滚。
+ *
+ * @param {object} options
+ * @param {unknown} [options.source]
+ * @param {Function} [options.getSource]
+ * @param {{list?:Function, call?:Function}|null} [options.tools]
+ * @param {number} options.steps
+ * @param {number|null} [options.expectedDepth]
+ * @param {number|null} [options.expectedBeforeDepth]
+ * @param {() => ReturnType<typeof readDocumentSnapshot>} [options.getSnapshot]
+ * @returns {Promise<{ok:boolean, code?:string, message?:string, undoneSteps:number, beforeDepth:number|null, afterDepth:number|null}>}
+ */
+export async function undoDocumentSteps(options = {}) {
+  const steps = Number.isInteger(options.steps) && options.steps > 0 ? options.steps : 0
+  if (steps <= 0) {
+    return {
+      ok: false,
+      code: 'nothing-to-undo',
+      message: '上一轮没有可撤销的修改。',
+      undoneSteps: 0,
+      beforeDepth: null,
+      afterDepth: null,
+    }
+  }
+  const source = typeof options.getSource === 'function' ? options.getSource() : options.source
+  const snapshotNow = () =>
+    typeof options.getSnapshot === 'function'
+      ? options.getSnapshot()
+      : readDocumentSnapshot(typeof options.getSource === 'function' ? options.getSource() : source)
+  const expectedDepth =
+    Number.isInteger(options.expectedDepth) && options.expectedDepth >= 0 ? options.expectedDepth : null
+  const expectedBeforeDepth =
+    Number.isInteger(options.expectedBeforeDepth) && options.expectedBeforeDepth >= 0
+      ? options.expectedBeforeDepth
+      : null
+
+  const current = snapshotNow()
+  const currentDepth = current?.history?.depth ?? null
+  if (expectedDepth !== null && currentDepth !== null && currentDepth !== expectedDepth) {
+    return {
+      ok: false,
+      code: 'depth-changed',
+      message: '本轮之后文档历史已发生变化，请使用 Ctrl+Z 手动撤销。',
+      undoneSteps: 0,
+      beforeDepth: currentDepth,
+      afterDepth: currentDepth,
+    }
+  }
+
+  const executor = resolveUndoExecutor(source, options.tools ?? null)
+  if (executor === null) {
+    return {
+      ok: false,
+      code: 'no-undo-executor',
+      message: '当前文档未暴露 undo 入口，请按 Ctrl+Z 手动撤销。',
+      undoneSteps: 0,
+      beforeDepth: currentDepth,
+      afterDepth: currentDepth,
+    }
+  }
+
+  let undoneSteps = 0
+  for (let index = 0; index < steps; index += 1) {
+    let reply
+    try {
+      reply = await executor()
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'undo-failed',
+        message: error instanceof Error ? error.message : String(error),
+        undoneSteps,
+        beforeDepth: currentDepth,
+        afterDepth: snapshotNow()?.history?.depth ?? null,
+      }
+    }
+    if (reply !== null && typeof reply === 'object' && reply.ok === false) {
+      const msg =
+        typeof reply.error === 'string'
+          ? reply.error
+          : typeof reply.error?.message === 'string'
+            ? reply.error.message
+            : typeof reply.message === 'string'
+              ? reply.message
+              : '撤销失败'
+      return {
+        ok: false,
+        code: 'undo-failed',
+        message: msg,
+        undoneSteps,
+        beforeDepth: currentDepth,
+        afterDepth: snapshotNow()?.history?.depth ?? null,
+      }
+    }
+    undoneSteps += 1
+  }
+
+  const afterDepth = snapshotNow()?.history?.depth ?? null
+  if (expectedBeforeDepth !== null && afterDepth !== null && afterDepth !== expectedBeforeDepth) {
+    return {
+      ok: false,
+      code: 'depth-mismatch',
+      message: `预期回退到历史深度 ${expectedBeforeDepth}，实际为 ${afterDepth}；请检查文档状态。`,
+      undoneSteps,
+      beforeDepth: currentDepth,
+      afterDepth,
+    }
+  }
+  return {
+    ok: true,
+    undoneSteps,
+    beforeDepth: currentDepth,
+    afterDepth,
+  }
+}

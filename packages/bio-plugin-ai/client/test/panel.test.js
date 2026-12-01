@@ -700,9 +700,13 @@ test('profile：面板把宿主 api.profile 带进系统提示，arch-scheme 选
   await sendCommand(form, input, '你是谁？能做什么？')
 
   const system = scripted.requests[0].messages[0].content
+  const tail =
+    scripted.requests[0].messages.find(
+      (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
+    )?.content ?? ''
   assert.ok(system.includes(ARCH_DOMAIN_PROMPT), 'arch-scheme 必须注入建筑方案领域段')
   assert.doesNotMatch(system, /结构建模与分析助手/)
-  assert.match(system, /当前 profile：arch-scheme（能力：cad3d、ai）/)
+  assert.match(tail, /当前 profile：arch-scheme（能力：cad3d、ai）/)
 })
 
 test('规则包：发送前拉 /api/ai/rules，按 profile 注入 system（P291）', async () => {
@@ -1390,4 +1394,94 @@ test('P311 /compact：空历史明确提示；超预算后压缩并刷新占用�
   assert.match(container.textContent, /估算 \d+ → \d+ tokens/, '输出估算 tokens 的前后值')
   assert.match(container.textContent, /会话快照已同步/)
   assert.ok(percentOf() < before, `压缩后百分比必须下降：${meter.textContent}`)
+})
+
+test('轮级复合撤销按钮：多步写入后点「撤销本轮」一次性回退并保留摘要原句', async () => {
+  const stack = []
+  const documentState = {
+    objects: [],
+    layers: [{ id: 'ly-1', name: '默认图层' }],
+    depth: 0,
+  }
+  const source = () => ({
+    document: { objects: documentState.objects, layers: documentState.layers },
+    history: { depth: documentState.depth, canUndo: documentState.depth > 0 },
+    session: {
+      undo() {
+        const prev = stack.pop()
+        if (!prev) return { ok: false }
+        documentState.objects = prev.objects
+        documentState.depth = prev.depth
+        return { ok: true }
+      },
+    },
+  })
+  const tools = fakeTools([{ name: 'cad.create_point', impact: 'reversible' }], (name, args) => {
+    stack.push({ objects: [...documentState.objects], depth: documentState.depth })
+    documentState.objects = [
+      ...documentState.objects,
+      { id: `pt-${documentState.objects.length + 1}`, kind: 'point', point: args.point },
+    ]
+    documentState.depth += 1
+    return { ok: true, value: { id: `pt-${documentState.objects.length}` }, content: [{ type: 'text', text: '已创建点' }] }
+  })
+  const chat = scriptedChat([
+    callReply(
+      toolCall('c1', 'cad_create_point', { point: [0, 0, 0] }),
+      toolCall('c2', 'cad_create_point', { point: [2, 0, 0] }),
+    ),
+    textReply('已创建两个点。'),
+  ])
+  const { container } = mountPanel({
+    chat: chat.chat,
+    getTools: () => tools,
+    getDocument: source,
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '画两个点')
+
+  const summary = findByClass(container, 'bio-ai-msg').find((row) =>
+    row.className.split(/\s+/).includes('is-summary'),
+  )
+  assert.equal(summary.textContent.replace(/^✦/, '').trim(), '已创建：点 2；可用 undo 撤销。')
+  const actionRow = findByClass(container, 'bio-ai-turn-actions')[0]
+  assert.ok(actionRow, '摘要下方应渲染轮级复合撤销条')
+  const undoBtn = findByTag(actionRow, 'button')[0]
+  assert.equal(undoBtn.textContent, '撤销本轮 (2 步)')
+
+  click(undoBtn)
+  await flush()
+  assert.equal(documentState.objects.length, 0, '点击一次应回退本轮全部 2 步写入')
+  assert.equal(documentState.depth, 0)
+  assert.match(container.textContent, /已撤销本轮 2 步修改/)
+})
+
+test('/compact 接入模型语义摘要（失败自动回退，成功附语义标注）', async () => {
+  const summarizeRequests = []
+  const chat = async (request) => {
+    const sys = request.messages?.[0]?.content ?? ''
+    if (sys.includes('工程对话上下文压缩助手')) {
+      summarizeRequests.push(request)
+      return textReply('已完成截面 H400x200 建库与恒载工况 DEAD 分配。')
+    }
+    return textReply('好')
+  }
+  const { container } = mountPanel({
+    chat,
+    getTools: () => null,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  for (const prefix of ['p', 'q', 'r']) {
+    await sendCommand(form, input, `${prefix}${'x'.repeat(9000)}`)
+  }
+  typeInto(input, '/compact')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.equal(summarizeRequests.length, 1)
+  assert.match(container.textContent, /（已生成语义摘要）/)
 })

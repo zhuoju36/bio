@@ -722,5 +722,9 @@ test('DSH：contextPlacement=tail 保持静态 system 前缀恒定，并在超�
   assert.ok(events.some((e) => e.type === 'context_overflow_recovery' && e.attempt === 1))
   assert.equal(requests[0].messages[0].content, 'STATIC-SYSTEM-PREFIX')
   assert.equal(requests[1].messages[0].content, 'STATIC-SYSTEM-PREFIX')
-  assert.equal(requests[1].messages.at(-1).content, '【动态上下文】对象 1')
+  assert.equal(
+    requests[1].messages.find((m) => m.role === 'user' && String(m.content).includes('【动态上下文】'))?.content,
+    '【动态上下文】对象 1',
+  )
+  assert.equal(requests[1].messages.at(-1).content, '当前请求', '真实用户消息仍位于最后一条 user')
 })
