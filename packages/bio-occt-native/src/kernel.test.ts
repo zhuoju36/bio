@@ -26,6 +26,7 @@ import type {
   NativeBodyInfo,
   NativeBodyTessellation,
   NativeBrepFilletResult,
+  NativeBrepUntrimResult,
   NativeControlNet,
   NativeFaceResult,
   NativeMeshBrepResult,
@@ -47,6 +48,7 @@ const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   rebuildFace: true,
   meshToBrep: true,
   filletBrepEdges: true,
+  untrimBrepFace: true,
   networkSurface: true,
   brepImport: true,
   brepExport: true,
@@ -319,6 +321,8 @@ describe('NativeOcctKernel 能力表', () => {
       assert.equal(caps.untrim, true)
       // P269：边圆角能力由握手 filletBrepEdges 推导（true when handshake）。
       assert.equal(caps.brepFillet, true)
+      // P307：面级反修剪由握手 untrimBrepFace 推导。
+      assert.equal(caps.brepUntrim, true)
       assert.equal(caps.curve, false)
       assert.equal(caps.surface, false)
       assert.equal(caps.brep, false)
@@ -367,6 +371,22 @@ describe('NativeOcctKernel 能力表', () => {
     const kernel = await NativeOcctKernel.open(degraded)
     try {
       assert.equal(kernel.capabilities.brepFillet, false)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('握手未声明 untrimBrepFace：brepUntrim=false（不猜）', async () => {
+    const { transport } = makeTransport({})
+    const degraded: NativeOcctKernelTransport = {
+      ...transport,
+      async start() {
+        return handshake({ untrimBrepFace: false })
+      },
+    }
+    const kernel = await NativeOcctKernel.open(degraded)
+    try {
+      assert.equal(kernel.capabilities.brepUntrim, false)
     } finally {
       await kernel.close()
     }
@@ -963,6 +983,96 @@ describe('NativeOcctKernel 边圆角（P269）', () => {
       try {
         await assert.rejects(
           kernel.filletBrepEdges({ bytes: Uint8Array.from([1]), radius: 0.1, selectAll: true }),
+          expectKernelError('solid-kernel-unavailable'),
+        )
+      } finally {
+        await kernel.close()
+      }
+    }
+  })
+})
+
+describe('NativeOcctKernel 面级反修剪（P307 brepUntrim）', () => {
+  const untrimResult: NativeBrepUntrimResult = {
+    shapeId: 'shape-untrim-1',
+    bytes: Uint8Array.from([1, 2, 3]),
+    byteLength: 3,
+    faceCount: 2,
+    edgeCount: 2,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 2,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array(12),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 1]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1, 1],
+      faceTriangleCounts: [1, 1],
+      edges: [
+        { points: new Float32Array([0, 0, 0, 1, 0, 0]), faceIndices: Uint32Array.from([0, 1]) },
+        { points: new Float32Array([1, 0, 0, 1, 1, 0]), faceIndices: Uint32Array.from([0, 1]) },
+      ],
+    },
+    faceId: 0,
+    previousFaceArea: 0.5,
+    newFaceArea: 1,
+    naturalBounds: { u: [0, 1], v: [0, 1] },
+    surfaceType: 'bspline',
+    degreeU: 3,
+    degreeV: 3,
+    closed: false,
+    freeEdgeCount: 2,
+    nonManifoldEdgeCount: 0,
+    sewTolerance: 1e-4,
+    sewApplied: true,
+  }
+
+  test('握手声明 untrimBrepFace：委托传输层并原样返回快照', async () => {
+    const { transport } = makeTransport()
+    let calls = 0
+    const extended: NativeOcctKernelTransport = {
+      ...transport,
+      async untrimBrepFace(_sessionId, spec) {
+        calls += 1
+        assert.equal(spec.faceId, 0)
+        assert.deepEqual(spec.bytes, Uint8Array.from([1]))
+        return untrimResult
+      },
+    }
+    const kernel = await NativeOcctKernel.open(extended)
+    try {
+      assert.equal(kernel.capabilities.brepUntrim, true)
+      const result = await kernel.untrimBrepFace({ bytes: Uint8Array.from([1]), faceId: 0 })
+      assert.equal(result.faceCount, 2)
+      assert.equal(result.newFaceArea, 1)
+      assert.equal(calls, 1)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('握手未声明 untrimBrepFace / 传输层缺失：solid-kernel-unavailable 且不调用', async () => {
+    const { transport } = makeTransport()
+    for (const degraded of [
+      {
+        ...transport,
+        async start() {
+          return handshake({ untrimBrepFace: false })
+        },
+      },
+      { ...transport, untrimBrepFace: undefined },
+    ] as NativeOcctKernelTransport[]) {
+      const kernel = await NativeOcctKernel.open(degraded)
+      try {
+        await assert.rejects(
+          kernel.untrimBrepFace({ bytes: Uint8Array.from([1]), faceId: 0 }),
           expectKernelError('solid-kernel-unavailable'),
         )
       } finally {

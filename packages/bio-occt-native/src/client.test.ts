@@ -425,6 +425,75 @@ describe('边圆角 filletBrepEdges（P269）', () => {
   })
 })
 
+describe('面级反修剪 untrimBrepFace（P307）', () => {
+  const brep = Uint8Array.from(Buffer.from('CASCADE Topology V1\nfake\n', 'utf8'))
+
+  test('faceId + 可选容差 → 解码自然域/目标面面积/开闭状态', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const result = await client.untrimBrepFace(sessionId, {
+        bytes: brep,
+        faceId: 0,
+        tolerance: 1e-4,
+      })
+      assert.equal(result.faceId, 0)
+      assert.equal(result.previousFaceArea, 0.5)
+      assert.equal(result.newFaceArea, 1)
+      assert.deepEqual(result.naturalBounds.u, [0, 1])
+      assert.equal(result.surfaceType, 'bspline')
+      assert.equal(result.closed, false)
+      assert.equal(result.freeEdgeCount, 4)
+      assert.equal(result.sewApplied, true)
+      assert.ok(result.bytes instanceof Uint8Array)
+      assert.equal(result.topology.faceTriangleCounts.length, result.faceCount)
+      assert.equal(result.topology.faceTriangleCounts.reduce((sum, n) => sum + n, 0), 2)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('旧 sidecar 未声明能力：调用前报 sidecar-capability-missing（含能力名）', async () => {
+    const client = createClient('old-capabilities')
+    try {
+      const sessionId = await client.createSession()
+      await assert.rejects(
+        client.untrimBrepFace(sessionId, { bytes: brep, faceId: 0 }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'sidecar-capability-missing')
+          assert.match(String((error as Error).message), /untrimBrepFace/)
+          return true
+        },
+      )
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('非法输入在发请求前拒绝：空字节 / 负/非整数面号 / 坏容差', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      for (const spec of [
+        { bytes: new Uint8Array(), faceId: 0 },
+        { bytes: brep, faceId: -1 },
+        { bytes: brep, faceId: 1.5 },
+        { bytes: brep, faceId: Number.NaN },
+        { bytes: brep, faceId: 0, tolerance: 0 },
+        { bytes: brep, faceId: 0, tolerance: 2 },
+      ]) {
+        await assert.rejects(
+          client.untrimBrepFace(sessionId, spec),
+          (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+          JSON.stringify(spec),
+        )
+      }
+    } finally {
+      await client.close()
+    }
+  })
+})
+
 describe('曲线网建面 networkSurface（P274）', () => {
   const square: [number, number, number][][] = [
     [[0, 0, 0], [1, 0, 0]],

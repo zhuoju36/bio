@@ -70,6 +70,7 @@ import type {
   CreateBsplineSurfaceSpec,
   NativeBodyTessellationOptions,
   NativeBrepFilletSpec,
+  NativeBrepUntrimSpec,
   NativeMeshBrepSpec,
   NativeNetworkSurfaceSpec,
 } from './client.ts'
@@ -78,6 +79,7 @@ import type {
   NativeBodyQueryResult,
   NativeBodyTessellation,
   NativeBrepFilletResult,
+  NativeBrepUntrimResult,
   NativeControlNet,
   NativeExportResult,
   NativeFaceResult,
@@ -131,6 +133,14 @@ export interface NativeOcctKernelTransport {
     sessionId: string,
     spec: NativeBrepFilletSpec,
   ): Promise<NativeBrepFilletResult>
+  /**
+   * B-Rep 单张面的反修剪（P307 Untrim 面）。可选：旧传输替身没有它时，内核
+   * 按能力缺失明确拒绝，而不是把未知方法发出去。
+   */
+  untrimBrepFace?(
+    sessionId: string,
+    spec: NativeBrepUntrimSpec,
+  ): Promise<NativeBrepUntrimResult>
   /**
    * 曲线网建面（P274 NetworkSrf）。可选：旧传输替身没有它时，内核按能力
    * 缺失明确拒绝，而不是把未知方法发出去。
@@ -447,6 +457,29 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
         )
       }
       return transport.filletBrepEdges(this.#sessionId, spec)
+    })
+  }
+
+  /**
+   * B-Rep 单张面的反修剪（P307，native-only 扩展）。
+   *
+   * 与 `filletBrepEdges` 同属"传输层扩展"：调用方先查
+   * `capabilities.brepUntrim`（本类从握手 `untrimBrepFace` 推导）。旧 sidecar
+   * 或缺传输替身时以 `solid-kernel-unavailable` 明确拒绝，不返回未改动的
+   * BRep（不伪造"已恢复"）。
+   */
+  async untrimBrepFace(spec: NativeBrepUntrimSpec): Promise<NativeBrepUntrimResult> {
+    return this.#call(async () => {
+      const transport = this.#transport
+      if (transport.untrimBrepFace === undefined || !this.#nativeCapabilities.untrimBrepFace) {
+        throw solidError(
+          'solid-kernel-unavailable',
+          '该 sidecar 构建未绑定面级反修剪（untrimBrepFace / brepUntrim）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+          'brepUntrim',
+        )
+      }
+      return transport.untrimBrepFace(this.#sessionId, spec)
     })
   }
 
@@ -877,6 +910,8 @@ function capabilitiesFromHandshake(handshake: NativeSidecarHandshake): KernelCap
     brepFillet: caps.filletBrepEdges === true,
     // P274：曲线网建面（surfaceNetwork）只在 sidecar 真的声明 networkSurface 时绑定。
     surfaceNetwork: caps.networkSurface === true,
+    // P307：面级反修剪（brepUntrim）只在 sidecar 真的声明 untrimBrepFace 时绑定。
+    brepUntrim: caps.untrimBrepFace === true,
   })
 }
 

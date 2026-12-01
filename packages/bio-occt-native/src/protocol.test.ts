@@ -16,6 +16,7 @@ import {
   parseBodyQueryResult,
   parseBodyTessellationResult,
   parseBrepFilletResult,
+  parseBrepUntrimResult,
   parseControlNet,
   parseExportResult,
   parseHandshakeResult,
@@ -591,6 +592,101 @@ describe('边圆角结果校验（P269）', () => {
     for (const value of cases) {
       assert.throws(
         () => parseBrepFilletResult(value),
+        (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+        JSON.stringify(value).slice(0, 160),
+      )
+    }
+  })
+})
+
+describe('面级反修剪结果校验（P307）', () => {
+  const BREP = Buffer.from('CASCADE Topology V1\nfake-untrim\n', 'utf8')
+
+  function untrimResult(overrides = {}) {
+    return {
+      shapeId: 'shape-untrim-1',
+      brepBase64: BREP.toString('base64'),
+      byteLength: BREP.length,
+      faceCount: 2,
+      edgeCount: 2,
+      vertexCount: 4,
+      solid: false,
+      valid: true,
+      area: 2,
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+      mesh: {
+        positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+        normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+        indices: [0, 1, 2, 0, 2, 3],
+        faceOfTriangle: [0, 1],
+      },
+      topology: {
+        solid: false,
+        faceAreas: [1, 1],
+        faceTriangleCounts: [1, 1],
+        edges: [
+          { points: [0, 0, 0, 1, 0, 0], faceIndices: [0] },
+          { points: [1, 0, 0, 1, 1, 0], faceIndices: [0, 1] },
+        ],
+      },
+      faceId: 0,
+      previousFaceArea: 0.5,
+      newFaceArea: 1,
+      naturalBounds: { u: [0, 1], v: [-2, 3] },
+      surfaceType: 'bspline',
+      degreeU: 3,
+      degreeV: 3,
+      closed: false,
+      freeEdgeCount: 2,
+      nonManifoldEdgeCount: 0,
+      sewTolerance: 1e-4,
+      sewApplied: true,
+      ...overrides,
+    }
+  }
+
+  test('合法结果：面号/目标面面积/自然域/开闭状态原样解码', () => {
+    const result = parseBrepUntrimResult(untrimResult())
+    assert.equal(result.shapeId, 'shape-untrim-1')
+    assert.equal(result.faceId, 0)
+    assert.equal(result.previousFaceArea, 0.5)
+    assert.equal(result.newFaceArea, 1)
+    assert.deepEqual(result.naturalBounds.u, [0, 1])
+    assert.deepEqual(result.naturalBounds.v, [-2, 3])
+    assert.equal(result.surfaceType, 'bspline')
+    assert.equal(result.closed, false)
+    assert.equal(result.freeEdgeCount, 2)
+    assert.equal(result.sewApplied, true)
+    assert.equal(result.topology.edges.length, 2)
+  })
+
+  test('封闭壳结果：closed=true 且无自由边', () => {
+    const closed = parseBrepUntrimResult(
+      untrimResult({ closed: true, freeEdgeCount: 0, nonManifoldEdgeCount: 0 }),
+    )
+    assert.equal(closed.closed, true)
+  })
+
+  test('畸形结果全部按协议错误拒绝（不返回半截快照）', () => {
+    const base = untrimResult()
+    const cases = [
+      { ...base, faceId: -1 },
+      { ...base, previousFaceArea: -0.5 },
+      { ...base, newFaceArea: 0 },
+      { ...base, naturalBounds: { u: [1, 0], v: [0, 1] } },
+      { ...base, naturalBounds: { u: [0, 1], v: [0] } },
+      { ...base, surfaceType: 'plane' },
+      { ...base, degreeU: 0 },
+      { ...base, closed: true },
+      { ...base, freeEdgeCount: -1 },
+      { ...base, sewTolerance: 0 },
+      { ...base, topology: { ...base.topology, faceTriangleCounts: [3, 0] } },
+      { ...base, byteLength: base.byteLength + 1 },
+      { ...base, brepBase64: '***' },
+    ]
+    for (const value of cases) {
+      assert.throws(
+        () => parseBrepUntrimResult(value),
         (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
         JSON.stringify(value).slice(0, 160),
       )

@@ -53,6 +53,7 @@ function fakeTransport(): NativeOcctKernelTransport {
       rebuildFace: true,
       meshToBrep: true,
       filletBrepEdges: true,
+      untrimBrepFace: true,
       networkSurface: true,
       brepImport: false,
       brepExport: false,

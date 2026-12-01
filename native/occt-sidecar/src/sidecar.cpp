@@ -171,6 +171,10 @@ json Sidecar::handshakeJson() const {
       // 是两件事：filletBox 只接受尺寸、对 12 条箱棱统一切；本项接受 BRep
       // 字节 + 边号/全选，是 polysurface 面级编辑要用的能力。
       {"filletBrepEdges", true},
+      // P307：B-Rep 单张面的反修剪（Untrim 面）。与 K3 的 `rebuildFace`（控制网
+      // 语义"从未修剪曲面重建面"）是两件事：本项接受 BRep 字节 + 面号，取该面
+      // 底层 B 样条曲面按自然参数域重建并替换，结果返回完整新快照。
+      {"untrimBrepFace", true},
       // P274：2–4 条曲线的曲线网建面（NetworkSrf）。wasm 内核没有这条能力；
       // 只有 sidecar 声明 `networkSurface` 时，`surfaceNetwork` 才在能力表为 true。
       {"networkSurface", true},
@@ -495,6 +499,34 @@ json Sidecar::filletBrepEdges(const json& params) {
   return std::move(result.payload);
 }
 
+/* ─────────────── 面级反修剪（P307：B-Rep 单面 Untrim） ─────────────── */
+
+json Sidecar::untrimBrepFace(const json& params) {
+  Session& session = requireSession(params);
+  const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
+  const std::string text = base64Decode(bytesBase64);
+  if (text.size() > kMaxBrepEditBytes) {
+    fail("sidecar-limit-exceeded",
+         "BRep 字节 " + std::to_string(text.size()) + " B 超过面级反修剪上限 " +
+             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
+  }
+  const int faceId = requireIndex(params, "faceId");
+  const double tolerance = optionalNumber(params, "tolerance", 1.0e-4);
+  if (!(tolerance > 0) || tolerance > 1.0) {
+    fail("sidecar-invalid-parameter", "tolerance 必须在 (0, 1] 米内（缝合容差）。");
+  }
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+
+  const TopoDS_Shape shape = importBrepText(text);
+  ++session.shapeSequence;
+  const std::string shapeId = "shape-" + std::to_string(session.shapeSequence);
+  // 不登记结果到 shapes：本方法返回完整 BRep 字节，结果由调用方持久化；
+  // 登记一份只会白占会话形状配额（与 filletBrepEdges 同口径）。
+  UntrimFaceResult result = bio::occt::untrimBrepFace(shape, faceId, tolerance, deflection,
+                                                      kMaxTriangles, shapeId);
+  return std::move(result.payload);
+}
+
 /* ─────────────────────── 曲线网建面（P274 NetworkSrf） ─────────────────────── */
 
 json Sidecar::networkSurface(const json& params) {
@@ -727,6 +759,7 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "rebuildFace") return rebuildFace(params);
   if (method == "meshToBrep") return meshToBrep(params);
   if (method == "filletBrepEdges") return filletBrepEdges(params);
+  if (method == "untrimBrepFace") return untrimBrepFace(params);
   if (method == "networkSurface") return networkSurface(params);
   if (method == "createBody") return createBody(params);
   if (method == "booleanBody") return booleanBody(params);

@@ -3694,7 +3694,9 @@ async function handleRequest(
           ? 'meshToBrep'
           : url.pathname === `${NATIVE_BREP_PATH}/fillet-edges`
             ? 'filletEdges'
-            : null
+            : url.pathname === `${NATIVE_BREP_PATH}/untrim-face`
+              ? 'untrimFace'
+              : null
       if (request.method !== 'POST' || brepAction === null) {
         json(response, 404, {
           ok: false,
@@ -3703,7 +3705,8 @@ async function handleRequest(
             message:
               `接口不存在：${request.method} ${url.pathname}。` +
               '原生 B-rep 只提供 GET /api/native/brep/status、' +
-              'POST /api/native/brep/mesh-to-nurbs、POST /api/native/brep/fillet-edges。',
+              'POST /api/native/brep/mesh-to-nurbs、POST /api/native/brep/fillet-edges、' +
+              'POST /api/native/brep/untrim-face。',
           },
         })
         return
@@ -3726,7 +3729,9 @@ async function handleRequest(
       const nativeResult =
         brepAction === 'meshToBrep'
           ? await nativeSurfaceService.meshToBrep(nativeBody)
-          : await nativeSurfaceService.filletEdges(nativeBody)
+          : brepAction === 'filletEdges'
+            ? await nativeSurfaceService.filletEdges(nativeBody)
+            : await nativeSurfaceService.untrimFace(nativeBody)
       json(response, nativeResult.status, nativeResult.body)
       return
     }
