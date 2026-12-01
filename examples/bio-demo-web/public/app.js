@@ -76,6 +76,11 @@ const shell = createShell({
   root: document.getElementById('root'),
   title: 'BiO',
   subtitle: 'Building-in-One',
+  // 右栏四个定义/结果窗口（属性 / 分析 / 结果 / 工作区）做成**标签页**：
+  // 同屏堆叠会把画布挤窄，而且"改参数 → 求解 → 看结果"在窄屏下互相遮挡。
+  // 切换标签保留槽位滚动位置（外壳负责），选择与面板内状态由各面板的 store/
+  // ui 保持；窄屏仍可折叠整列（F11 / 状态栏开关）。
+  slotLayout: { right: 'tabs' },
 })
 
 /* ── 免责声明与法律声明入口（P224；P264 移除常驻条）─────────────
