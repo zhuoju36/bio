@@ -141,26 +141,41 @@ export const CAD_DIALOG_STYLES = `
 }
 `
 
-/** 打开平台对话框；宿主没有 openDialog 时给出可读错误而不是静默失败。 */
+/** 平台窗口尺寸档；旧调用点的 `medium` 等历史值一律落回 standard。 */
+const CAD_DIALOG_SIZES = new Set(['compact', 'standard', 'wide', 'xwide'])
+
+/**
+ * 打开平台对话框；宿主没有对话框能力时给出可读错误而不是静默失败。
+ *
+ * P318：优先 `api.openDialogShell`（统一标题/说明/正文/页脚/错误条/焦点），
+ * 旧宿主退回 `api.openDialog`。两个句柄的 `body/footer/setError` 同形，
+ * scaffold 不需要区分。
+ */
 function openCadDialog(api, options) {
-  if (api === null || typeof api.openDialog !== 'function') {
+  const canShell = api !== null && typeof api.openDialogShell === 'function'
+  const canDialog = api !== null && typeof api.openDialog === 'function'
+  if (!canShell && !canDialog) {
     api?.notify?.('当前宿主没有对话框能力（openDialog），无法打开该窗口。', 'error')
     return null
   }
+  const size = CAD_DIALOG_SIZES.has(options.size) ? options.size : 'standard'
+  const shared = {
+    id: options.id,
+    title: options.title,
+    ...(options.description === undefined ? {} : { description: options.description }),
+    size,
+    ...(options.width === undefined ? {} : { width: options.width }),
+    initialFocus: 'first-field',
+    ...(options.onClose === undefined ? {} : { onClose: options.onClose }),
+  }
   try {
-    const handle = api.openDialog({
-      id: options.id,
-      title: options.title,
-      ...(options.description === undefined ? {} : { description: options.description }),
-      size: options.size ?? 'compact',
-      ...(options.width === undefined ? {} : { width: options.width }),
-      initialFocus: 'first-field',
-      onClose: options.onClose,
-    })
+    const handle = canShell
+      ? api.openDialogShell({ ...shared, className: 'bio-cad-dialog' })
+      : api.openDialog(shared)
     handle.root.classList.add('bio-cad-dialog')
     return handle
   } catch (error) {
-    api.notify?.(
+    api?.notify?.(
       `无法打开「${options.title}」：${error instanceof Error ? error.message : String(error)}`,
       'error',
     )
@@ -193,8 +208,18 @@ function scaffold(api, options) {
   footer.className = 'bio-cad-dialog-footer'
   handle.footer.append(footer)
   const showError = (message) => {
-    error.hidden = message === null || message === undefined
-    error.textContent = message ?? ''
+    const text = message === null || message === undefined ? '' : String(message)
+    // 平台壳有自己的错误条（标题栏下方、正文不滚），统一走它；旧宿主仍用
+    // 表单里的内联错误行。`[data-role="cad-dialog-error"]` 节点保留并同步
+    // 文本（隐藏），既是旧宿主的 DOM 契约，也让按 data-role 定位的验收脚本
+    // 读到同一句错误，而不是"统一后错误读不到了"。
+    error.textContent = text
+    if (typeof handle.setError === 'function') {
+      handle.setError(text === '' ? null : text)
+      error.hidden = true
+    } else {
+      error.hidden = text === ''
+    }
   }
   const button = (text, primary, onClick) => {
     const element = doc.createElement('button')
@@ -208,8 +233,24 @@ function scaffold(api, options) {
   return { handle, doc, form, error, footer, showError, button, options }
 }
 
-/** 字段行：单行文本/数字输入。 */
-function fieldRow(doc, label, input, hintText = undefined) {
+/**
+ * 字段行：单行文本/数字输入。
+ *
+ * P318：有 `api.ui.Field` 时用统一字段排版（label/控件/hint 的间距与字号
+ * 只在一处定义，`label[for]`/`aria-describedby` 也由原语关联）；旧宿主退回
+ * 本文件的 label 结构。
+ */
+function fieldRow(api, doc, label, input, hintText = undefined) {
+  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
+  if (ui !== null && typeof ui === 'object' && typeof ui.Field === 'function') {
+    const field = ui.Field({
+      label,
+      control: input,
+      ...(hintText === undefined ? {} : { hint: hintText }),
+    })
+    field.element.classList.add('bio-cad-dialog-field')
+    return field.element
+  }
   const row = doc.createElement('label')
   row.className = 'bio-cad-dialog-field'
   const text = doc.createElement('span')
@@ -314,7 +355,7 @@ export async function openFileOpenDialog(api, viewport) {
   if (shell === null) return
   const { doc, form, showError, button, handle } = shell
   const input = textInput(doc, '', 'plan.dxf', 'cad-file-open-name')
-  form.append(fieldRow(doc, '文件名', input))
+  form.append(fieldRow(api, doc, '文件名', input))
   const list = doc.createElement('div')
   list.className = 'bio-cad-dialog-list'
   list.dataset.role = 'cad-file-open-list'
@@ -369,7 +410,7 @@ export function openSaveAsDialog(api, viewport) {
   const current = viewport?.commandState?.()?.fileName
   const suggested = `${String(current ?? 'drawing').replace(/\.dxf$/i, '')}-copy.dxf`
   const input = textInput(doc, suggested, 'drawing.dxf', 'cad-save-as-name')
-  form.append(fieldRow(doc, '文件名', input))
+  form.append(fieldRow(api, doc, '文件名', input))
   form.append(shell.error)
 
   const submit = async () => {
@@ -410,7 +451,7 @@ export async function openXrefAttachDialog(api, viewport) {
   if (shell === null) return
   const { doc, form, showError, button, handle } = shell
   const input = textInput(doc, '', 'xref.dxf', 'cad-xref-attach-name')
-  form.append(fieldRow(doc, '参照文件', input))
+  form.append(fieldRow(api, doc, '参照文件', input))
   const list = doc.createElement('div')
   list.className = 'bio-cad-dialog-list'
   list.dataset.role = 'cad-xref-attach-list'
@@ -816,25 +857,98 @@ export function openGroupManagerDialog(api, viewport) {
   return undefined
 }
 
-/** 视口比例输入（功能区「视口比例」用；与属性面板同一解析）。 */
+/** 把 `1:100` 或 `0.01` 形式的比例解析成十进制倍数；非法返回 null。 */
+export function parseViewportScaleText(text) {
+  if (typeof text !== 'string') return null
+  const trimmed = text.trim()
+  if (trimmed === '') return null
+  const colon = trimmed.indexOf(':')
+  const value = colon >= 0 ? Number(trimmed.slice(colon + 1)) : Number(trimmed)
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
+/**
+ * 视口比例输入（功能区「视口比例」用；与属性面板同一解析）。
+ *
+ * P318：从单行 `api.ui.prompt` 改成统一壳对话框 + `NumberInput`：
+ * 步进按钮让 1:50 / 1:100 / 1:200 之间来回调不用重开窗口，非法值就地标红
+ * （不再是一次性 prompt 的"输了才知道错"）。旧宿主仍退回 prompt。
+ */
 export async function promptViewportScale(api, viewport) {
-  if (typeof api?.ui?.prompt !== 'function') {
-    api?.notify?.('当前宿主没有输入对话框，无法设置视口比例', 'error')
-    return
-  }
   const state = viewport?.layoutState?.()
   const selected = state?.selectedViewport
   if (selected === null || selected === undefined) {
     api?.notify?.('请先在布局空间选中一个视口', 'error')
     return
   }
-  const value = await api.ui.prompt({
+  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
+  if (
+    typeof api?.openDialogShell !== 'function' ||
+    ui === null ||
+    typeof ui !== 'object' ||
+    typeof ui.NumberInput !== 'function'
+  ) {
+    if (typeof api?.ui?.prompt !== 'function') {
+      api?.notify?.('当前宿主没有输入对话框，无法设置视口比例', 'error')
+      return
+    }
+    const value = await api.ui.prompt({
+      title: '视口比例',
+      label: '比例',
+      message: '输入 1:100 或 0.01（图纸单位 / 模型单位）',
+      value: state.scaleLabel,
+    })
+    if (value === null) return
+    const result = viewport?.updateViewport?.(selected.id, { scaleText: value })
+    if (result?.ok !== true) api?.notify?.(result?.message ?? '设置视口比例失败', 'error')
+    return
+  }
+
+  const initial = parseViewportScaleText(state.scaleLabel) ?? 0.01
+  const handle = api.openDialogShell({
+    id: 'bio-plugin-cad.viewport-scale',
     title: '视口比例',
-    label: '比例',
-    message: '输入 1:100 或 0.01（图纸单位 / 模型单位）',
-    value: state.scaleLabel,
+    description: '图纸单位 / 模型单位；1:100 填 0.01，1:50 填 0.02。',
+    size: 'compact',
+    className: 'bio-cad-dialog',
   })
-  if (value === null) return
-  const result = viewport?.updateViewport?.(selected.id, { scaleText: value })
-  if (result?.ok !== true) api?.notify?.(result?.message ?? '设置视口比例失败', 'error')
+  const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  const form = doc.createElement('div')
+  form.className = 'bio-cad-dialog-form'
+  const control = ui.NumberInput({
+    value: initial,
+    min: 0.001,
+    step: 0.01,
+    precision: 4,
+    unit: '图纸/模型',
+    ariaLabel: '视口比例',
+  })
+  const field = ui.Field({
+    label: '比例',
+    control: control.element,
+    hint: '点「−」「＋」按 0.01 步进；输入 1:100 时填 0.01。',
+  })
+  form.append(field.element)
+  handle.body.append(form)
+
+  const submit = () => {
+    const value = control.value
+    if (value === null || !(value > 0)) {
+      handle.setError('比例必须大于 0')
+      control.setError('比例必须大于 0')
+      return
+    }
+    const result = viewport?.updateViewport?.(selected.id, { scaleText: String(value) })
+    if (result?.ok !== true) {
+      handle.setError(result?.message ?? '设置视口比例失败')
+      return
+    }
+    handle.close()
+  }
+  handle.setActions([
+    { label: '取消', closeOnClick: true },
+    { label: '应用', variant: 'primary', onClick: submit },
+  ])
+  handle.setOnSubmit(submit)
+  handle.focusInitial()
 }

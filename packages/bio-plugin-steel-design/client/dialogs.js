@@ -26,9 +26,9 @@ import {
 
 const LENGTH_HINT = '留空 = 取构件几何长度；单位 m'
 
-function boolField(label, checked) {
+function boolField(api, label, checked) {
   const input = el('input', { type: 'checkbox', checked })
-  return field(label, el('label', { class: 'bio-steel-check' }, [input, el('span', { text: '打开' })]))
+  return field(api, label, el('label', { class: 'bio-steel-check' }, [input, el('span', { text: '打开' })]))
 }
 
 function readCheckbox(node) {
@@ -45,16 +45,16 @@ export async function openPreferencesDialog(api) {
     structuralSystem: selectInput(preferences.structuralSystem, STRUCTURAL_SYSTEMS.map((value) => ({ value, label: value }))),
     seismicCategory: selectInput(preferences.seismicCategory, SEISMIC_CATEGORIES.map((value) => ({ value, label: value }))),
     seismicGrade: selectInput(preferences.seismicGrade, SEISMIC_GRADES.map((value) => ({ value, label: value }))),
-    defaultKx: numberInput(preferences.defaultKx, { min: 0.1, max: 10, step: 0.05 }),
-    defaultKy: numberInput(preferences.defaultKy, { min: 0.1, max: 10, step: 0.05 }),
-    defaultKz: numberInput(preferences.defaultKz, { min: 0.1, max: 10, step: 0.05 }),
-    defaultLx: numberInput(preferences.defaultLx, { min: 0, step: 0.1 }),
-    defaultLy: numberInput(preferences.defaultLy, { min: 0, step: 0.1 }),
-    defaultLz: numberInput(preferences.defaultLz, { min: 0, step: 0.1 }),
-    defaultCb: numberInput(preferences.defaultCb, { min: 0.1, max: 10, step: 0.05 }),
-    defaultBetaMx: numberInput(preferences.defaultBetaMx, { min: 0.1, step: 0.05 }),
-    defaultBetaMy: numberInput(preferences.defaultBetaMy, { min: 0.1, step: 0.05 }),
-    defaultBetaT: numberInput(preferences.defaultBetaT, { min: 0.1, step: 0.05 }),
+    defaultKx: numberInput(api, preferences.defaultKx, { min: 0.1, max: 10, step: 0.05, ariaLabel: '默认 Kx' }),
+    defaultKy: numberInput(api, preferences.defaultKy, { min: 0.1, max: 10, step: 0.05, ariaLabel: '默认 Ky' }),
+    defaultKz: numberInput(api, preferences.defaultKz, { min: 0.1, max: 10, step: 0.05, ariaLabel: '默认 Kz' }),
+    defaultLx: numberInput(api, preferences.defaultLx, { min: 0, step: 0.1, unit: 'm', ariaLabel: '默认 Lx' }),
+    defaultLy: numberInput(api, preferences.defaultLy, { min: 0, step: 0.1, unit: 'm', ariaLabel: '默认 Ly' }),
+    defaultLz: numberInput(api, preferences.defaultLz, { min: 0, step: 0.1, unit: 'm', ariaLabel: '默认 Lz' }),
+    defaultCb: numberInput(api, preferences.defaultCb, { min: 0.1, max: 10, step: 0.05, ariaLabel: '默认 Cb' }),
+    defaultBetaMx: numberInput(api, preferences.defaultBetaMx, { min: 0.1, step: 0.05, ariaLabel: '默认 βmx' }),
+    defaultBetaMy: numberInput(api, preferences.defaultBetaMy, { min: 0.1, step: 0.05, ariaLabel: '默认 βmy' }),
+    defaultBetaT: numberInput(api, preferences.defaultBetaT, { min: 0.1, step: 0.05, ariaLabel: '默认 βt' }),
     sectionClass: selectInput(preferences.sectionClass, [
       { value: 'auto', label: 'auto（按表 3.5.1 自动判定）' },
       ...SECTION_CLASSES.map((value) => ({ value, label: value })),
@@ -67,7 +67,7 @@ export async function openPreferencesDialog(api) {
       { value: 'auto', label: 'auto（按截面形式给保守默认）' },
       ...STABILITY_CURVES.map((value) => ({ value, label: `${value} 类` })),
     ]),
-    dcLimit: numberInput(preferences.dcLimit, { min: 0.5, max: 1, step: 0.01 }),
+    dcLimit: numberInput(api, preferences.dcLimit, { min: 0.5, max: 1, step: 0.01, precision: 2, ariaLabel: 'D/C 限值' }),
   }
   const considerSeismic = el('input', { type: 'checkbox', checked: preferences.considerSeismic })
   const highRise = el('input', { type: 'checkbox', checked: preferences.highRise })
@@ -79,55 +79,69 @@ export async function openPreferencesDialog(api) {
         'β 留空 = 按端弯矩自动（8.2.1-5 / -12）；截面分类 auto = 按表 3.5.1；稳定曲线 auto = 按截面形式给保守默认。',
     }),
     el('div', { class: 'bio-steel-grid' }, [
-      field('结构体系', controls.structuralSystem),
-      field('抗震设防类别', controls.seismicCategory),
-      field('抗震等级', controls.seismicGrade),
-      field('默认 Kx（强轴）', controls.defaultKx),
-      field('默认 Ky（弱轴）', controls.defaultKy),
-      field('默认 Kz（扭转，首版仅记录）', controls.defaultKz),
-      field('默认 Lx（m）', controls.defaultLx, LENGTH_HINT),
-      field('默认 Ly（m）', controls.defaultLy, LENGTH_HINT),
-      field('默认 Lz（m）', controls.defaultLz, LENGTH_HINT),
-      field('默认 Cb', controls.defaultCb, '乘在 φb 上；默认 1.0'),
-      field('默认 βmx', controls.defaultBetaMx, '留空 = 自动'),
-      field('默认 βmy', controls.defaultBetaMy, '留空 = 自动'),
-      field('默认 βt', controls.defaultBetaT, '留空 = 自动'),
-      field('默认截面分类', controls.sectionClass),
-      field('默认稳定曲线（强轴）', controls.stabilityCurveX),
-      field('默认稳定曲线（弱轴）', controls.stabilityCurveY),
-      field('D/C 限值', controls.dcLimit, '0.5–1.0；用户可比规范更严，不能更松'),
-      field('考虑抗震调整 γRE', el('label', { class: 'bio-steel-check' }, [considerSeismic, el('span', { text: '地震组合乘 γRE（稳定 0.80 / 强度 0.75）' })])),
-      field('高层（JGJ 99 限值）', el('label', { class: 'bio-steel-check' }, [highRise, el('span', { text: '追加柱长细比 7.3.9 与层间位移提示' })])),
+      field(api, '结构体系', controls.structuralSystem),
+      field(api, '抗震设防类别', controls.seismicCategory),
+      field(api, '抗震等级', controls.seismicGrade),
+      field(api, '默认 Kx（强轴）', controls.defaultKx),
+      field(api, '默认 Ky（弱轴）', controls.defaultKy),
+      field(api, '默认 Kz（扭转，首版仅记录）', controls.defaultKz),
+      field(api, '默认 Lx', controls.defaultLx, LENGTH_HINT),
+      field(api, '默认 Ly', controls.defaultLy, LENGTH_HINT),
+      field(api, '默认 Lz', controls.defaultLz, LENGTH_HINT),
+      field(api, '默认 Cb', controls.defaultCb, '乘在 φb 上；默认 1.0'),
+      field(api, '默认 βmx', controls.defaultBetaMx, '留空 = 自动'),
+      field(api, '默认 βmy', controls.defaultBetaMy, '留空 = 自动'),
+      field(api, '默认 βt', controls.defaultBetaT, '留空 = 自动'),
+      field(api, '默认截面分类', controls.sectionClass),
+      field(api, '默认稳定曲线（强轴）', controls.stabilityCurveX),
+      field(api, '默认稳定曲线（弱轴）', controls.stabilityCurveY),
+      field(api, 'D/C 限值', controls.dcLimit, '0.5–1.0；用户可比规范更严，不能更松'),
+      field(api, '考虑抗震调整 γRE', el('label', { class: 'bio-steel-check' }, [considerSeismic, el('span', { text: '地震组合乘 γRE（稳定 0.80 / 强度 0.75）' })])),
+      field(api, '高层（JGJ 99 限值）', el('label', { class: 'bio-steel-check' }, [highRise, el('span', { text: '追加柱长细比 7.3.9 与层间位移提示' })])),
     ]),
     error.node,
   ])
   const dialog = openDialog(api, { title: '钢结构设计首选项', content })
+  // 数值控件两种形态：原语句柄（`value` 是 number|null）与旧宿主的原生
+  // input（`value` 是字符串，空串表示未填）。统一成一个判空口径。
+  const numberOrNull = (control) => {
+    if (typeof control.value === 'number') return control.value
+    const text = String(control.value ?? '').trim()
+    if (text === '') return null
+    const parsed = Number(text)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  const numberOf = (control) => {
+    const value = numberOrNull(control)
+    return value === null ? 0 : value
+  }
   const collect = () => {
     const patch = {
       structuralSystem: controls.structuralSystem.value,
       seismicCategory: controls.seismicCategory.value,
       seismicGrade: controls.seismicGrade.value,
-      defaultKx: Number(controls.defaultKx.value),
-      defaultKy: Number(controls.defaultKy.value),
-      defaultKz: Number(controls.defaultKz.value),
-      defaultLx: controls.defaultLx.value === '' ? null : Number(controls.defaultLx.value),
-      defaultLy: controls.defaultLy.value === '' ? null : Number(controls.defaultLy.value),
-      defaultLz: controls.defaultLz.value === '' ? null : Number(controls.defaultLz.value),
-      defaultCb: Number(controls.defaultCb.value),
-      defaultBetaMx: controls.defaultBetaMx.value === '' ? null : Number(controls.defaultBetaMx.value),
-      defaultBetaMy: controls.defaultBetaMy.value === '' ? null : Number(controls.defaultBetaMy.value),
-      defaultBetaT: controls.defaultBetaT.value === '' ? null : Number(controls.defaultBetaT.value),
+      defaultKx: numberOf(controls.defaultKx),
+      defaultKy: numberOf(controls.defaultKy),
+      defaultKz: numberOf(controls.defaultKz),
+      defaultLx: numberOrNull(controls.defaultLx),
+      defaultLy: numberOrNull(controls.defaultLy),
+      defaultLz: numberOrNull(controls.defaultLz),
+      defaultCb: numberOf(controls.defaultCb),
+      defaultBetaMx: numberOrNull(controls.defaultBetaMx),
+      defaultBetaMy: numberOrNull(controls.defaultBetaMy),
+      defaultBetaT: numberOrNull(controls.defaultBetaT),
       sectionClass: controls.sectionClass.value,
       stabilityCurveX: controls.stabilityCurveX.value,
       stabilityCurveY: controls.stabilityCurveY.value,
-      dcLimit: Number(controls.dcLimit.value),
+      dcLimit: numberOf(controls.dcLimit),
       considerSeismic: considerSeismic.checked,
       highRise: highRise.checked,
     }
     return patch
   }
-  addButton(dialog.footer, '取消', () => dialog.close())
+  addButton(api, dialog.footer, '取消', () => dialog.close())
   addButton(
+    api,
     dialog.footer,
     '恢复默认',
     async () => {
@@ -140,6 +154,7 @@ export async function openPreferencesDialog(api) {
     { danger: true, onError: (message) => error.show(message) },
   )
   addButton(
+    api,
     dialog.footer,
     '保存',
     async () => {
@@ -286,16 +301,17 @@ export async function openGroupsDialog(api) {
         '一个构件只允许属于一个设计组；保存时会从其它组移除重复构件。',
     }),
     el('div', { class: 'bio-steel-grid' }, [
-      field('设计组 id', idInput, '稳定标识；新建时自己起一个，例如 group-1'),
-      field('设计组名', nameInput),
+      field(api, '设计组 id', idInput, '稳定标识；新建时自己起一个，例如 group-1'),
+      field(api, '设计组名', nameInput),
     ]),
     groupTable,
     memberList,
     error.node,
   ])
   const dialog = openDialog(api, { title: '钢结构设计组', content, wide: true })
-  addButton(dialog.footer, '关闭', () => dialog.close())
+  addButton(api, dialog.footer, '关闭', () => dialog.close())
   addButton(
+    api,
     dialog.footer,
     '保存设计组',
     async () => {
@@ -444,7 +460,7 @@ export async function openMemberDesignDialog(api, options) {
       })
       input.classList.add('bio-steel-input-wide')
     } else {
-      input = numberInput(initial, { min: def.min, max: def.max })
+      input = numberInput(api, initial, { min: def.min, max: def.max, ariaLabel: def.label })
     }
     const restore = el('button', { class: 'bio-steel-btn', type: 'button', text: '恢复' })
     restore.addEventListener('click', async () => {
@@ -494,8 +510,9 @@ export async function openMemberDesignDialog(api, options) {
     error.node,
   ])
   const dialog = openDialog(api, { title: options.mode === 'group' ? '设计组覆盖项' : '构件设计覆盖项', content, wide: true })
-  addButton(dialog.footer, '关闭', () => dialog.close())
+  addButton(api, dialog.footer, '关闭', () => dialog.close())
   addButton(
+    api,
     dialog.footer,
     '保存',
     async () => {
@@ -525,6 +542,7 @@ export async function openMemberDesignDialog(api, options) {
     { primary: true, onError: (message) => error.show(message) },
   )
   addButton(
+    api,
     dialog.footer,
     options.mode === 'group' ? '清除该构件组覆盖' : '清除全部覆盖',
     async () => {
@@ -573,9 +591,10 @@ export async function openExportDialog(api) {
     error.node,
   ])
   const dialog = openDialog(api, { title: '导出钢结构设计报告', content })
-  addButton(dialog.footer, '关闭', () => dialog.close())
+  addButton(api, dialog.footer, '关闭', () => dialog.close())
   for (const [format, label] of [['markdown', 'Markdown'], ['csv', 'CSV'], ['html', 'HTML']]) {
     addButton(
+      api,
       dialog.footer,
       `导出 ${label}`,
       async () => {
@@ -618,12 +637,13 @@ export async function openMemberPickerDialog(api) {
         '构件覆盖项优先于设计组与首选项。留空 = 继承；每行可单独恢复。' +
         '需要编辑设计组覆盖项时，请先从「设计组」对话框进入组覆盖。',
     }),
-    el('div', { class: 'bio-steel-grid' }, [field('构件', select)]),
+    el('div', { class: 'bio-steel-grid' }, [field(api, '构件', select)]),
     error.node,
   ])
   const dialog = openDialog(api, { title: '构件设计覆盖项', content })
-  addButton(dialog.footer, '取消', () => dialog.close())
+  addButton(api, dialog.footer, '取消', () => dialog.close())
   addButton(
+    api,
     dialog.footer,
     '编辑覆盖…',
     async () => {
