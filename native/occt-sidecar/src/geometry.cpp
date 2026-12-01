@@ -1266,8 +1266,13 @@ std::string exportStlBinary(const TopoDS_Shape& shape,
     }
     triangleCount += triangulation->NbTriangles();
     if (triangleCount > maxTriangles) {
+      // P322：STL 每三角固定 50 B，再按 base64 的 4/3 放进协议单行；上限由
+      // 单行 64 Mi 字符反推（见 sidecar.hpp 的 kMaxStlExportTriangles），
+      // 不是网格化响应的 kMaxTriangles。明确告诉调用方为什么被拒。
       fail("sidecar-limit-exceeded",
-           "STL 三角形数超过上限 " + std::to_string(maxTriangles) + "；请降低细分。");
+           "STL 三角形数超过导出上限 " + std::to_string(maxTriangles) +
+               "（二进制 STL 每三角 50 B，base64 后需放进 64 Mi 字符的协议单行）；" +
+               "请增大 deflection/降低细分，或分块导出。");
     }
     faces.push_back(face);
     locations.push_back(location);

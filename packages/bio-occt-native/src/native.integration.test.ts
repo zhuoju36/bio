@@ -808,6 +808,75 @@ describe('原生 OCCT sidecar 真机', () => {
     }
   })
 
+  test('P322 disposeSurface / disposeShape：真实句柄回收（幂等）', async () => {
+    const created = await client.createBsplineSurface(sessionId, {
+      poles: [
+        [
+          [0, 0, 0],
+          [0, 1, 0],
+        ],
+        [
+          [1, 0, 0],
+          [1, 1, 1],
+        ],
+      ],
+    })
+    const face = await client.rebuildFace(sessionId, created.surfaceId)
+    const before = await client.status()
+
+    assert.equal(await client.disposeShape(sessionId, face.shapeId), true)
+    assert.equal(await client.disposeShape(sessionId, face.shapeId), false)
+    assert.equal(await client.disposeSurface(sessionId, created.surfaceId), true)
+    assert.equal(await client.disposeSurface(sessionId, created.surfaceId), false)
+    await assert.rejects(
+      client.readSurfaceControlNet(sessionId, created.surfaceId),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) && error.code === 'sidecar-shape-not-found',
+    )
+
+    const after = await client.status()
+    assert.equal(after.shapes, before.shapes - 1)
+  })
+
+  test('P322 importBody：超过 16 MiB 的 base64 在解码/进 OCCT 前拒绝', async () => {
+    const oversized = new Uint8Array(16 * 1024 * 1024 + 1)
+    await assert.rejects(
+      client.importBody(sessionId, 'brep', oversized),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) &&
+        error.code === 'sidecar-limit-exceeded' &&
+        error.message.includes('导入 BRep'),
+    )
+
+    // 正常 BREP 导入不受影响（导出 → 导入同一 body）。
+    const body = await client.createBody(sessionId, { kind: 'box', size: [1, 1, 1] })
+    const exported = await client.exportBody(sessionId, body.bodyId, 'brep')
+    const imported = await client.importBody(sessionId, 'brep', exported.bytes)
+    assert.equal(imported.faceCount, 6)
+    assert.ok(Math.abs(imported.mass.volume - 1) < 1e-9)
+  })
+
+  test('P322 STL 三角上限：超限明确报错；默认导出正常；不能高于协议上限', async () => {
+    const body = await client.createBody(sessionId, { kind: 'box', size: [1, 1, 1] })
+    const normal = await client.exportBody(sessionId, body.bodyId, 'stl')
+    assert.equal((normal.bytes.length - 84) / 50, 12, '箱体默认 12 个三角')
+    assert.equal(normal.filename.endsWith('.stl'), true)
+
+    await assert.rejects(
+      client.exportBody(sessionId, body.bodyId, 'stl', 6),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) &&
+        error.code === 'sidecar-limit-exceeded' &&
+        error.message.includes('导出上限 6'),
+    )
+    // 客户端先按协议上限拒绝，不会发出超过单行预算的请求。
+    await assert.rejects(
+      client.exportBody(sessionId, body.bodyId, 'stl', 900_001),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) && error.code === 'sidecar-invalid-parameter',
+    )
+  })
+
   test('disposeSession 幂等：第二次返回 false', async () => {
     const temp = await client.createSession()
     assert.equal(await client.disposeSession(temp), true)

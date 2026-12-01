@@ -376,6 +376,17 @@ interface PlyHeader {
   readonly dataOffset: number
 }
 
+/*
+ * PLY 头可以声明任意大的 element count（`element custom 1000000000`），而
+ * 数据区完全为空。若不设上限：
+ *  - 0 属性的 element 每行不消费任何字节，循环会空转到十亿次（纯 CPU DoS）；
+ *  - vertex/face 声明过大时，即使数据很快 EOF，先分配的数组也按声明值放大。
+ * 这里给出显式的行数上限；0 属性 element 在数据区循环里直接跳过。
+ */
+const PLY_MAX_VERTICES = 5_000_000
+const PLY_MAX_FACES = 5_000_000
+const PLY_MAX_ELEMENT_ROWS = 20_000_000
+
 const PLY_SCALAR_TYPES = new Set<string>([
   'char',
   'uchar',
@@ -458,9 +469,10 @@ export function parsePly(bytes: Uint8Array): MeshData {
         }
         faceIndices.push(list.map((value) => Math.trunc(value)))
       }
-    } else {
+    } else if (element.properties.length > 0) {
       for (let row = 0; row < element.count; row += 1) readPlyRow(reader, element)
     }
+    // 0 属性 element 不消费数据区：跳过即可（不能按 count 空转）。
   }
 
   if (positions.length / 3 !== vertexElement.count) {
@@ -527,6 +539,19 @@ function parsePlyHeader(bytes: Uint8Array): PlyHeader {
       const count = Number(tokens[2])
       if (name === undefined || !Number.isInteger(count) || count < 0) {
         throw meshError('mesh-operation-failed', `PLY element 行不合法：${raw}`, 'bytes')
+      }
+      const limit =
+        name === 'vertex'
+          ? PLY_MAX_VERTICES
+          : name === 'face'
+            ? PLY_MAX_FACES
+            : PLY_MAX_ELEMENT_ROWS
+      if (count > limit) {
+        throw meshError(
+          'mesh-operation-failed',
+          `PLY element ${name} 声明 ${count} 行，超过上限 ${limit}；请先抽稀/分割网格`,
+          'bytes',
+        )
       }
       current = { name, count, properties: [] }
       elements.push(current)
