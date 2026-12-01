@@ -513,7 +513,6 @@ interface DialogRecord {
    * 窗口"的位置，焦点不回去键盘用户就得从头 Tab 过来。窗口从别处被打开时
    * 这里是 null（不抢焦点）。
    */
-  readonly opener: HTMLElement | null
   readonly resizeTarget: DialogResizeTarget | null
   /** 窗口壳自己创建的原语句柄（关闭时释放 DOM/监听/样式引用计数）。 */
   readonly primitives: readonly PrimitiveHandle[]
@@ -794,7 +793,6 @@ export function openDialog(options: DialogOptions): DialogHandle {
     description,
     errorStrip,
     statusStrip,
-    opener,
     resizeTarget,
     primitives: [closeButton],
     restoreFocus,
