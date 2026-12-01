@@ -1,12 +1,18 @@
 import { DRAFT_ENTITY_KINDS } from './types.ts'
 import type {
+  DraftAttribute,
   DraftBackend,
   DraftBBox,
+  DraftBlock,
+  DraftDimensionType,
   DraftDocument,
   DraftEntity,
+  DraftGroup,
+  DraftLayout,
   DraftLoop,
   DraftQuery,
   DraftService,
+  DraftXref,
 } from './types.ts'
 
 /** 后端返回的原始 JSON 形状（本契约的一部分，Rust 侧按此输出）。 */
@@ -17,6 +23,10 @@ interface RawDrawing {
   readonly bbox: readonly [number, number, number, number] | null
   readonly skipped: number
   readonly insunits?: number
+  readonly blocks?: readonly RawBlock[]
+  readonly layouts?: readonly RawLayout[]
+  readonly xrefs?: readonly RawXref[]
+  readonly groups?: readonly RawGroup[]
 }
 
 interface RawEntity {
@@ -32,6 +42,62 @@ interface RawEntity {
   readonly bulges?: readonly number[]
   readonly normal?: readonly number[]
   readonly arcApprox?: boolean
+  /** P317：所属布局（仅图纸空间图元） */
+  readonly layout?: string
+  readonly blockName?: string
+  readonly scale?: readonly number[]
+  readonly rotation?: number
+  readonly attributes?: readonly { readonly tag?: unknown; readonly value?: unknown }[]
+  readonly dimType?: string
+  readonly textPoint?: readonly number[]
+  readonly measurement?: number
+  readonly style?: string
+  readonly attachment?: number
+  readonly textRotation?: number
+  readonly width?: number
+  readonly height?: number
+  readonly viewCenter?: readonly number[]
+  readonly viewHeight?: number
+  readonly viewportId?: number
+  readonly locked?: boolean
+}
+
+/** 后端返回的块定义。 */
+interface RawBlock {
+  readonly name?: unknown
+  readonly basePoint?: readonly number[]
+  readonly description?: unknown
+  readonly anonymous?: unknown
+  readonly entities?: readonly unknown[]
+}
+
+/** 后端返回的布局。 */
+interface RawLayout {
+  readonly name?: unknown
+  readonly tabOrder?: unknown
+  readonly paperWidth?: unknown
+  readonly paperHeight?: unknown
+  readonly flags?: unknown
+  readonly plotRotation?: unknown
+}
+
+/** 后端返回的外部参照。 */
+interface RawXref {
+  readonly name?: unknown
+  readonly path?: unknown
+  readonly insertPoint?: readonly number[]
+  readonly scale?: readonly number[]
+  readonly rotation?: unknown
+  readonly overlay?: unknown
+  readonly unloaded?: unknown
+}
+
+/** 后端返回的编组。 */
+interface RawGroup {
+  readonly name?: unknown
+  readonly description?: unknown
+  readonly unselectable?: unknown
+  readonly entities?: readonly unknown[]
 }
 
 /* ───────────────────────────── 畸形输入降级 ───────────────────────────── */
@@ -116,6 +182,26 @@ function optionalFields(raw: RawEntity): Partial<DraftEntity> {
   const bulges = finiteNumbers(raw.bulges)
   const normal = isFiniteTriple(raw.normal) ? raw.normal : undefined
   const loops = sanitizeLoops(raw.loops)
+  const layout = typeof raw.layout === 'string' && raw.layout !== '' ? raw.layout : undefined
+  const blockName =
+    typeof raw.blockName === 'string' && raw.blockName !== '' ? raw.blockName : undefined
+  const scale = isFiniteTuple(raw.scale, 3) ? (raw.scale as readonly [number, number, number]) : undefined
+  const rotation = finiteNumber(raw.rotation)
+  const attributes = sanitizeAttributes(raw.attributes)
+  const dimType = asDimensionType(raw.dimType)
+  const textPoint = isFiniteTriple(raw.textPoint) ? raw.textPoint : undefined
+  const measurement = finiteNumber(raw.measurement)
+  const style = typeof raw.style === 'string' && raw.style !== '' ? raw.style : undefined
+  const attachment = integerInRange(raw.attachment, 1, 9)
+  const textRotation = finiteNumber(raw.textRotation)
+  const width = finiteNumber(raw.width)
+  const height = finiteNumber(raw.height)
+  const viewCenter = isFiniteTuple(raw.viewCenter, 2)
+    ? (raw.viewCenter as readonly [number, number])
+    : undefined
+  const viewHeight = finiteNumber(raw.viewHeight)
+  const viewportId = integerInRange(raw.viewportId, 2, 32767)
+  const locked = raw.locked === true ? true : undefined
   return {
     ...(points3d === undefined || points3d.length === 0 ? {} : { points3d }),
     ...(closed === undefined ? {} : { closed }),
@@ -124,7 +210,63 @@ function optionalFields(raw: RawEntity): Partial<DraftEntity> {
     ...(normal === undefined ? {} : { normal }),
     ...(loops === undefined ? {} : { loops }),
     ...(raw.arcApprox === true ? { arcApprox: true as const } : {}),
+    ...(layout === undefined ? {} : { layout }),
+    ...(blockName === undefined ? {} : { blockName }),
+    ...(scale === undefined ? {} : { scale }),
+    ...(rotation === undefined ? {} : { rotation }),
+    ...(attributes === undefined ? {} : { attributes }),
+    ...(dimType === undefined ? {} : { dimType }),
+    ...(textPoint === undefined ? {} : { textPoint }),
+    ...(measurement === undefined ? {} : { measurement }),
+    ...(style === undefined ? {} : { style }),
+    ...(attachment === undefined ? {} : { attachment }),
+    ...(textRotation === undefined ? {} : { textRotation }),
+    ...(width === undefined ? {} : { width }),
+    ...(height === undefined ? {} : { height }),
+    ...(viewCenter === undefined ? {} : { viewCenter }),
+    ...(viewHeight === undefined ? {} : { viewHeight }),
+    ...(viewportId === undefined ? {} : { viewportId }),
+    ...(locked === undefined ? {} : { locked }),
   }
+}
+
+/** 有限数；非数字 / NaN / Infinity → `undefined`。 */
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** 整数且落在 [min, max]。 */
+function integerInRange(value: unknown, min: number, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return undefined
+  return value >= min && value <= max ? value : undefined
+}
+
+/** 恰好 `length` 个有限数的元组。 */
+function isFiniteTuple(value: unknown, length: number): value is readonly number[] {
+  return (
+    Array.isArray(value) &&
+    value.length === length &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+/** 块属性：逐条降级，坏的丢掉（不丢整个 INSERT）。 */
+function sanitizeAttributes(value: unknown): readonly DraftAttribute[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const attributes: DraftAttribute[] = []
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const tag = (entry as { tag?: unknown }).tag
+    const text = (entry as { value?: unknown }).value
+    if (typeof tag !== 'string' || typeof text !== 'string') continue
+    attributes.push({ tag, value: text })
+  }
+  return attributes.length === 0 ? undefined : attributes
+}
+
+/** DIMENSION 子类型白名单（其余归 other 的阶段由后端负责）。 */
+function asDimensionType(value: unknown): DraftDimensionType | undefined {
+  return value === 'linear' || value === 'aligned' ? value : undefined
 }
 
 /** 后端实体 → 契约实体（畸形字段降级，不抛）。 */
@@ -227,6 +369,110 @@ function intersects(a: DraftBBox, b: DraftBBox): boolean {
   return !(a.maxX < b.minX || a.minX > b.maxX || a.maxY < b.minY || a.minY > b.maxY)
 }
 
+/** 块定义：坏块单丢，块内图元逐条降级。 */
+function toBlocks(value: unknown): readonly DraftBlock[] {
+  if (!Array.isArray(value)) return []
+  const blocks: DraftBlock[] = []
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const raw = entry as RawBlock
+    if (typeof raw.name !== 'string' || raw.name === '') continue
+    const basePoint = isFiniteTuple(raw.basePoint, 3)
+      ? (raw.basePoint as readonly [number, number, number])
+      : ([0, 0, 0] as const)
+    const rawEntities: readonly unknown[] = Array.isArray(raw.entities) ? raw.entities : []
+    const entities = rawEntities
+      .filter((item): item is RawEntity => item !== null && typeof item === 'object')
+      .map(toEntity)
+    blocks.push({
+      name: raw.name,
+      basePoint,
+      ...(typeof raw.description === 'string' && raw.description !== ''
+        ? { description: raw.description }
+        : {}),
+      ...(raw.anonymous === true ? { anonymous: true } : {}),
+      entities,
+    })
+  }
+  return blocks
+}
+
+/** 布局：坏项单丢；纸张尺寸缺失时如实给 0（不猜）。 */
+function toLayouts(value: unknown): readonly DraftLayout[] {
+  if (!Array.isArray(value)) return []
+  const layouts: DraftLayout[] = []
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const raw = entry as RawLayout
+    if (typeof raw.name !== 'string' || raw.name === '') continue
+    layouts.push({
+      name: raw.name,
+      tabOrder: typeof raw.tabOrder === 'number' && Number.isFinite(raw.tabOrder) ? raw.tabOrder : 0,
+      paperWidth: finiteNumber(raw.paperWidth) ?? 0,
+      paperHeight: finiteNumber(raw.paperHeight) ?? 0,
+      ...(finiteNumber(raw.flags) === undefined ? {} : { flags: raw.flags as number }),
+      ...(finiteNumber(raw.plotRotation) === undefined
+        ? {}
+        : { plotRotation: raw.plotRotation as number }),
+    })
+  }
+  return layouts
+}
+
+/** 外部参照：名字/路径是硬字段，缺一个就丢该项。 */
+function toXrefs(value: unknown): readonly DraftXref[] {
+  if (!Array.isArray(value)) return []
+  const xrefs: DraftXref[] = []
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const raw = entry as RawXref
+    if (typeof raw.name !== 'string' || raw.name === '') continue
+    const path = typeof raw.path === 'string' ? raw.path : ''
+    xrefs.push({
+      name: raw.name,
+      path,
+      ...(isFiniteTuple(raw.insertPoint, 3)
+        ? { insertPoint: raw.insertPoint as readonly [number, number, number] }
+        : {}),
+      ...(isFiniteTuple(raw.scale, 3)
+        ? { scale: raw.scale as readonly [number, number, number] }
+        : {}),
+      ...(finiteNumber(raw.rotation) === undefined ? {} : { rotation: raw.rotation as number }),
+      ...(raw.overlay === true ? { overlay: true } : {}),
+      ...(raw.unloaded === true ? { unloaded: true } : {}),
+    })
+  }
+  return xrefs
+}
+
+/** 编组：成员下标越界就丢该成员（保组不保坏成员）。 */
+function toGroups(value: unknown, entityCount: number): readonly DraftGroup[] {
+  if (!Array.isArray(value)) return []
+  const groups: DraftGroup[] = []
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const raw = entry as RawGroup
+    if (typeof raw.name !== 'string' || raw.name === '') continue
+    const members: number[] = []
+    if (Array.isArray(raw.entities)) {
+      for (const member of raw.entities) {
+        if (typeof member !== 'number' || !Number.isInteger(member)) continue
+        if (member < 0 || member >= entityCount) continue
+        if (!members.includes(member)) members.push(member)
+      }
+    }
+    groups.push({
+      name: raw.name,
+      ...(typeof raw.description === 'string' && raw.description !== ''
+        ? { description: raw.description }
+        : {}),
+      ...(raw.unselectable === true ? { unselectable: true } : {}),
+      entities: members,
+    })
+  }
+  return groups
+}
+
 /**
  * 把后端的扁平 JSON 包成只读文档，并实现查询过滤。
  *
@@ -256,6 +502,10 @@ export function createDocumentFromJson(json: string): DraftDocument {
     bbox: toBBox(raw?.bbox ?? null),
     skipped: typeof raw?.skipped === 'number' && Number.isFinite(raw.skipped) ? raw.skipped : 0,
     ...(insunits === undefined ? {} : { insunits }),
+    blocks: toBlocks(raw?.blocks),
+    layouts: toLayouts(raw?.layouts),
+    xrefs: toXrefs(raw?.xrefs),
+    groups: toGroups(raw?.groups, entities.length),
     entities(query?: DraftQuery) {
       if (!query) return entities
       const layerSet = query.layers ? new Set(query.layers) : null
@@ -273,6 +523,54 @@ export function createDocumentFromJson(json: string): DraftDocument {
         return true
       })
     },
+  }
+}
+
+/** 图元 → 后端 JSON（可选字段原样转出）。 */
+function entityToJson(entity: DraftEntity): Record<string, unknown> {
+  return {
+    kind: entity.kind,
+    layer: entity.layer,
+    points: entity.points,
+    ...(entity.text !== undefined ? { text: entity.text } : {}),
+    // P6.2 的可选字段原样转出：draft-io 的 write_dxf 消费它们，
+    // 丢掉会让"读出 HATCH → 存回"变成一张只剩填充名的图纸。
+    ...(entity.points3d === undefined ? {} : { points3d: entity.points3d }),
+    ...(entity.loops === undefined ? {} : { loops: entity.loops }),
+    ...(entity.closed === undefined ? {} : { closed: entity.closed }),
+    ...(entity.elevation === undefined ? {} : { elevation: entity.elevation }),
+    ...(entity.bulges === undefined ? {} : { bulges: entity.bulges }),
+    ...(entity.normal === undefined ? {} : { normal: entity.normal }),
+    ...(entity.arcApprox === undefined ? {} : { arcApprox: entity.arcApprox }),
+    // P317：块 / 布局 / 标注 / 视口
+    ...(entity.layout === undefined ? {} : { layout: entity.layout }),
+    ...(entity.blockName === undefined ? {} : { blockName: entity.blockName }),
+    ...(entity.scale === undefined ? {} : { scale: entity.scale }),
+    ...(entity.rotation === undefined ? {} : { rotation: entity.rotation }),
+    ...(entity.attributes === undefined ? {} : { attributes: entity.attributes }),
+    ...(entity.dimType === undefined ? {} : { dimType: entity.dimType }),
+    ...(entity.textPoint === undefined ? {} : { textPoint: entity.textPoint }),
+    ...(entity.measurement === undefined ? {} : { measurement: entity.measurement }),
+    ...(entity.style === undefined ? {} : { style: entity.style }),
+    ...(entity.attachment === undefined ? {} : { attachment: entity.attachment }),
+    ...(entity.textRotation === undefined ? {} : { textRotation: entity.textRotation }),
+    ...(entity.width === undefined ? {} : { width: entity.width }),
+    ...(entity.height === undefined ? {} : { height: entity.height }),
+    ...(entity.viewCenter === undefined ? {} : { viewCenter: entity.viewCenter }),
+    ...(entity.viewHeight === undefined ? {} : { viewHeight: entity.viewHeight }),
+    ...(entity.viewportId === undefined ? {} : { viewportId: entity.viewportId }),
+    ...(entity.locked === undefined ? {} : { locked: entity.locked }),
+  }
+}
+
+/** 块定义 → 后端 JSON。 */
+function blockToJson(block: DraftBlock): Record<string, unknown> {
+  return {
+    name: block.name,
+    basePoint: block.basePoint,
+    ...(block.description === undefined ? {} : { description: block.description }),
+    ...(block.anonymous === undefined ? {} : { anonymous: block.anonymous }),
+    entities: block.entities.map(entityToJson),
   }
 }
 
@@ -296,21 +594,11 @@ export function createDraftService(backend: DraftBackend): DraftService {
       if (input.entities.length === 0) throw new Error('没有可写出的图元')
       const json = JSON.stringify({
         layers: input.layers,
-        entities: input.entities.map((entity) => ({
-          kind: entity.kind,
-          layer: entity.layer,
-          points: entity.points,
-          ...(entity.text !== undefined ? { text: entity.text } : {}),
-          // P6.2 的可选字段原样转出：draft-io 的 write_dxf 消费它们，
-          // 丢掉会让"读出 HATCH → 存回"变成一张只剩填充名的图纸。
-          ...(entity.points3d === undefined ? {} : { points3d: entity.points3d }),
-          ...(entity.loops === undefined ? {} : { loops: entity.loops }),
-          ...(entity.closed === undefined ? {} : { closed: entity.closed }),
-          ...(entity.elevation === undefined ? {} : { elevation: entity.elevation }),
-          ...(entity.bulges === undefined ? {} : { bulges: entity.bulges }),
-          ...(entity.normal === undefined ? {} : { normal: entity.normal }),
-          ...(entity.arcApprox === undefined ? {} : { arcApprox: entity.arcApprox }),
-        })),
+        entities: input.entities.map(entityToJson),
+        ...(input.blocks === undefined ? {} : { blocks: input.blocks.map(blockToJson) }),
+        ...(input.layouts === undefined ? {} : { layouts: input.layouts }),
+        ...(input.xrefs === undefined ? {} : { xrefs: input.xrefs }),
+        ...(input.groups === undefined ? {} : { groups: input.groups }),
       })
       return backend.write(json, 'dxf')
     },
@@ -329,29 +617,30 @@ export function createMemoryBackend(drawing: {
   layers?: readonly string[]
   entities: readonly DraftEntity[]
   insunits?: number
+  blocks?: readonly DraftBlock[]
+  layouts?: readonly DraftLayout[]
+  xrefs?: readonly DraftXref[]
+  groups?: readonly DraftGroup[]
 }): DraftBackend {
-  const entities = drawing.entities.map((entity) => ({
-    kind: entity.kind,
-    raw_type: entity.rawType,
-    layer: entity.layer,
-    points: entity.points,
-    ...(entity.text !== undefined ? { text: entity.text } : {}),
-    ...(entity.points3d === undefined ? {} : { points3d: entity.points3d }),
-    ...(entity.loops === undefined ? {} : { loops: entity.loops }),
-    ...(entity.closed === undefined ? {} : { closed: entity.closed }),
-    ...(entity.elevation === undefined ? {} : { elevation: entity.elevation }),
-    ...(entity.bulges === undefined ? {} : { bulges: entity.bulges }),
-    ...(entity.normal === undefined ? {} : { normal: entity.normal }),
-    ...(entity.arcApprox === undefined ? {} : { arcApprox: entity.arcApprox }),
-  }))
+  const entities: RawEntity[] = drawing.entities.map((entity) => {
+    // `entityToJson` 的返回是给后端的宽 Record；这里补回读取侧的形状。
+    const raw = entityToJson(entity) as unknown as RawEntity
+    return { ...raw, raw_type: entity.rawType }
+  })
 
   const payload: RawDrawing = {
     format: drawing.format ?? 'dxf',
     layers: drawing.layers ?? [...new Set(entities.map((e) => e.layer))],
     entities,
-    bbox: computeBBox(entities),
+    // `RawEntity` 的 loops 是后端宽类型（内层是 number[]），computeBBox 只读
+    // 前两个分量；形状在运行时校验，这里用收窄断言而不是复制一份类型。
+    bbox: computeBBox(entities as unknown as Parameters<typeof computeBBox>[0]),
     skipped: entities.filter((e) => e.kind === 'other').length,
     ...(drawing.insunits === undefined ? {} : { insunits: drawing.insunits }),
+    ...(drawing.blocks === undefined ? {} : { blocks: drawing.blocks.map(blockToJson) }),
+    ...(drawing.layouts === undefined ? {} : { layouts: drawing.layouts }),
+    ...(drawing.xrefs === undefined ? {} : { xrefs: drawing.xrefs }),
+    ...(drawing.groups === undefined ? {} : { groups: drawing.groups }),
   }
   const json = JSON.stringify(payload)
 
@@ -370,15 +659,16 @@ export function createMemoryBackend(drawing: {
 
 function computeBBox(
   entities: readonly {
-    points: readonly number[]
+    points?: readonly number[]
     points3d?: readonly number[]
     loops?: readonly DraftLoop[]
   }[],
 ): [number, number, number, number] | null {
   const extent = emptyExtent()
   for (const entity of entities) {
-    for (let i = 0; i + 1 < entity.points.length; i += 2) {
-      include(extent, entity.points[i]!, entity.points[i + 1]!)
+    const points = entity.points ?? []
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      include(extent, points[i]!, points[i + 1]!)
     }
     const points3d = entity.points3d ?? []
     for (let i = 0; i + 2 < points3d.length; i += 3) {
