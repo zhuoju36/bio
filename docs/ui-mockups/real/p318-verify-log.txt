@@ -1,0 +1,52 @@
+PASS 演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:34025/
+PASS 外壳 + struct profile 插件加载完成
+PASS 平台短提示宿主存在（.bio-toasts）
+PASS 短提示默认顶部居中（与 P312 位置一致）：bio-toasts bio-toasts--top-center
+PASS 钢结构首选项走统一对话框壳（.bio-dialog-shell）
+PASS 壳标题由平台统一渲染：钢结构设计首选项
+PASS 钢结构的模态对话框 aria-modal=true
+PASS 对话框有 aria-labelledby 指向标题
+PASS 首选项数值字段全部走 NumberInput：11
+PASS 长度字段显示单位后缀 m（Kx/Ky/Kz 无单位）
+PASS NumberInput 渲染 −/＋ 两个步进按钮
+PASS NumberInput 输入框有可读名称
+PASS 页脚主操作是统一的 Button 原语（primary）
+PASS 页脚主按钮文案为「保存」
+PASS 页脚按钮全部走 Button 原语（取消/恢复默认/保存）
+PASS NumberInput 步进按 0.05 增加：1 → 1.05
+PASS NumberInput 低于下限时 aria-invalid=true
+PASS NumberInput 就地显示校验原因：不能小于 0
+PASS 改正后 aria-invalid 清除
+PASS 统一壳支持 Esc 关闭
+PASS 保存成功回执走统一短提示：钢结构设计首选项已保存
+PASS toast 语义色为 info/success 档：bio-toast bio-toast-info
+PASS toast 位置在画布顶部居中（不是右下角）：671,142
+PASS 视图命令回执出现在统一 toast 中：已隐藏网格
+PASS 没落到视口自建的 .bio-vtoast（统一到平台宿主）：正在加载模型…
+PASS 工况对话框走统一壳（case-dialog 迁移）
+PASS 工况对话框标题非空：新建荷载工况
+PASS 工况对话框使用 wide 尺寸档（不再手写 760/900）：bio-dialog bio-dialog--wide bio-dialog-shell
+PASS 工况页脚按钮是原语按钮（取消/确定）
+PASS 工况两栏业务内容保留（左列表 + 右表单）
+PASS 工况对话框 Esc 关闭
+PASS 编组对话框走统一壳（group-dialog 迁移）
+PASS 编组业务内容（.group-dialog-root）保留
+PASS struct 阶段无 pageerror
+PASS 演示服务启动（BIO_PROFILE=cad-only）：http://127.0.0.1:42697/
+PASS CAD2D 打开图纸对话框走统一壳（scaffold 迁移）
+PASS CAD2D 对话框标题统一渲染
+PASS CAD2D 表单字段走 Field 原语（label/hint/关联）
+PASS CAD2D 对话框有页脚按钮
+PASS CAD2D 布局管理器走统一壳
+PASS 布局管理器业务内容保留（布局列表）
+PASS cad-only 阶段无 pageerror
+PASS 演示服务启动（BIO_PROFILE=arch-scheme）：http://127.0.0.1:44717/
+PASS 外壳 + arch-scheme 三维浏览器加载完成
+PASS 三维图层色块走 ColorSwatch 原语（.bio-ui-swatch）
+PASS 三维图层不再自建 .bio-browser-layer-swatch
+PASS 三维项目浏览器搜索框走 SearchBox 原语（.bio-ui-search）
+PASS SearchBox 保留 data-role 与可读名称
+PASS SearchBox 输入触发搜索过滤（空态提示按搜索口径）：没有匹配的对象。清空搜索或放宽筛选后再看。
+PASS arch-scheme 阶段无 pageerror
+
+P318 真机验收：50 / 50 通过
