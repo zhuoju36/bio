@@ -120,8 +120,8 @@ PASS 二维：再次 eye 恢复显示
 PASS 二维：设为当前图层：梁
 PASS 二维：改名后滚动位置保持：[{"top":160,"max":622},160]
 SHOT p316-2d-layers.png
-PASS 结构·功能区：存在标签：8
-PASS 结构·功能区：全部使用 .bio-tab 共享组件类：[true,true,true,true,true,true,true,true]
+PASS 结构·功能区：存在标签：7
+PASS 结构·功能区：全部使用 .bio-tab 共享组件类：[true,true,true,true,true,true,true]
 PASS 结构·功能区：标签高度统一 28px：["28px"]
 PASS 结构·功能区：字号统一 12.5px：["12.5px"]
 PASS 结构·功能区：横向内边距统一 0 12px：["0px 12px"]
