@@ -53,6 +53,15 @@ import {
   resolveToolCall,
   toGatewayResponse,
 } from './src/tool-gateway.ts'
+import { withForcedKeyReentry } from './src/ai-settings.ts'
+import {
+  InvalidJsonBodyError,
+  RequestBodyTooLargeError,
+  readJsonBody,
+  readRequestBody,
+} from './src/body-limit.ts'
+import { checkLocalMutationRequest } from './src/local-request-guard.ts'
+import { finishResponseQuietly, writeJsonResponse } from './src/http-reply.ts'
 
 import { caseResultsSuccess, parseCaseResultsRequest } from './src/case-results.ts'
 import { createResultPersistence } from './src/result-persistence.ts'
@@ -1096,8 +1105,17 @@ const MIME: Record<string, string> = {
   '.wasm': 'application/wasm',
 }
 
-async function readBody(request: import('node:http').IncomingMessage): Promise<string> {
-  return (await readBodyBytes(request)).toString('utf8')
+/**
+ * 读文本请求体（默认 32 MiB 流式上限）。
+ *
+ * `limit` 给本来就允许大载荷的路由（DXF / S2K）传自己的上限；上限逐块累计，
+ * **不依赖 Content-Length**——chunked 请求同样会被截住。
+ */
+async function readBody(
+  request: import('node:http').IncomingMessage,
+  limit?: number,
+): Promise<string> {
+  return (await readBodyBytes(request, limit)).toString('utf8')
 }
 
 /** 普通对象守卫（排除 null / 数组）；路由层解析请求体后判 action 用。 */
@@ -1105,22 +1123,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** 原始字节：列式二进制通道用。 */
-async function readBodyBytes(request: import('node:http').IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = []
-  for await (const chunk of request) chunks.push(chunk as Buffer)
-  return Buffer.concat(chunks)
+/** 原始字节：列式二进制通道用；默认 32 MiB 流式上限。 */
+async function readBodyBytes(
+  request: import('node:http').IncomingMessage,
+  limit?: number,
+): Promise<Buffer> {
+  return readRequestBody(request, limit === undefined ? {} : { limit })
 }
 
 function json(response: import('node:http').ServerResponse, status: number, payload: unknown): void {
   // 能力缺失类 503 统一追加"怎么换专业"的下一步指引（见 src/profile-switch.ts）；
   // 其它 503（求解器缺内核、切换中）原样透出，不改写服务端原文。
   const body = status === 503 ? appendProfileSwitchHint(payload) : payload
-  response.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  })
-  response.end(JSON.stringify(body))
+  if (!writeJsonResponse(response, status, body)) {
+    // 流式接口已经写出 200 后异常：不再写第二个状态行，只记录并收尾。
+    console.warn('[bio-demo] 响应头已发送，忽略后续 JSON 写入')
+  }
 }
 
 /** `/api/geo/*` 的响应帧：判定与响应体在 `src/geo-api.ts`（可单测），这里只写 HTTP。 */
@@ -1961,7 +1979,31 @@ async function handleRequest(
   request: import('node:http').IncomingMessage,
   response: import('node:http').ServerResponse,
 ): Promise<void> {
-  const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
+  // URL 构造也放在 try 里：畸形 Host（DNS rebinding 的第一跳）或坏 URL 不能
+  // 抛到 createServer 的回调之外变成未处理拒绝。
+  let url: URL
+  try {
+    url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
+  } catch {
+    json(response, 400, {
+      error: { code: 'invalid-request-url', message: '请求 URL / Host 不合法。' },
+    })
+    return
+  }
+
+  // 本地变更接口的来源守卫：Host / Origin / Sec-Fetch-Site / Content-Type。
+  // 只对变更类 /api/* 生效；GET 与 curl（不带 Origin/Sec-Fetch）保持可用。
+  const localGuard = checkLocalMutationRequest({
+    method: request.method,
+    pathname: url.pathname,
+    headers: request.headers,
+  })
+  if (!localGuard.ok) {
+    json(response, localGuard.status, {
+      error: { code: localGuard.code, message: localGuard.message },
+    })
+    return
+  }
 
   try {
     // ── 健康检查与系统更新端点（供 CLI / 桌面端 / 设置页调用）────
@@ -3372,17 +3414,14 @@ async function handleRequest(
         json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法写出图纸。` })
         return
       }
-      const body = await readBody(request)
-      const payload = body
-        ? (JSON.parse(body) as {
-            layers?: string[]
-            entities?: unknown[]
-            blocks?: unknown[]
-            layouts?: unknown[]
-            xrefs?: unknown[]
-            groups?: unknown[]
-          })
-        : {}
+      const payload = (await readJsonBody(request)) as {
+        layers?: string[]
+        entities?: unknown[]
+        blocks?: unknown[]
+        layouts?: unknown[]
+        xrefs?: unknown[]
+        groups?: unknown[]
+      }
       if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
         json(response, 400, { error: '没有可写出的图元' })
         return
@@ -3459,8 +3498,7 @@ async function handleRequest(
         json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
-      const body = await readBody(request)
-      const payload = body ? (JSON.parse(body) as { handle?: number }) : {}
+      const payload = (await readJsonBody(request)) as { handle?: number }
       if (typeof payload.handle !== 'number') {
         json(response, 400, { error: '缺少 handle' })
         return
@@ -3474,8 +3512,7 @@ async function handleRequest(
         json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
-      const body = await readBody(request)
-      const payload = body ? (JSON.parse(body) as { handle?: number }) : {}
+      const payload = (await readJsonBody(request)) as { handle?: number }
       if (typeof payload.handle !== 'number') {
         json(response, 400, { error: '缺少 handle' })
         return
@@ -3504,10 +3541,11 @@ async function handleRequest(
         json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
-      const body = await readBody(request)
-      const payload = body
-        ? (JSON.parse(body) as { handle?: number; targets?: number[]; boundaries?: number[] })
-        : {}
+      const payload = (await readJsonBody(request)) as {
+        handle?: number
+        targets?: number[]
+        boundaries?: number[]
+      }
       if (typeof payload.handle !== 'number') {
         json(response, 400, { error: '缺少 handle' })
         return
@@ -3544,8 +3582,7 @@ async function handleRequest(
         json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
-      const body = await readBody(request)
-      const payload = body ? (JSON.parse(body) as { entities?: unknown[] }) : {}
+      const payload = (await readJsonBody(request)) as { entities?: unknown[] }
       if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
         json(response, 400, { error: '没有可求交的图元' })
         return
@@ -3577,6 +3614,10 @@ async function handleRequest(
         provider: host.ctx.ai.provider,
         providerLabel: host.ctx.ai.providerLabel,
         model: host.ctx.ai.model,
+        // 坏 baseUrl 的原因直接下发（不含密钥）：面板不用等“测试连接”才提示。
+        ...(host.ctx.ai.baseUrlError === undefined
+          ? {}
+          : { baseUrlError: host.ctx.ai.baseUrlError }),
         // 手册篇数：面板把它塞进动态上下文（“手册主题：N 个”），不写死静态提示词。
         manualTopics: manualTopicCount(),
       })
@@ -3912,14 +3953,11 @@ async function handleRequest(
     }
 
     if (url.pathname === '/api/settings/update' && request.method === 'POST') {
-      const body = await readBody(request)
-      const payload = body
-        ? (JSON.parse(body) as {
-            ns?: string
-            patch?: Record<string, unknown>
-            expectedRevision?: number
-          })
-        : {}
+      const payload = (await readJsonBody(request)) as {
+        ns?: string
+        patch?: Record<string, unknown>
+        expectedRevision?: number
+      }
       if (typeof payload.ns !== 'string') {
         json(response, 400, { error: '缺少 ns' })
         return
@@ -3927,7 +3965,7 @@ async function handleRequest(
       try {
         await settings.update(
           payload.ns,
-          (payload.patch ?? {}) as never,
+          withForcedKeyReentry(payload.ns, payload.patch) as never,
           payload.expectedRevision,
         )
         json(response, 200, { entries: await settings.describe() })
@@ -3939,8 +3977,7 @@ async function handleRequest(
     }
 
     if (url.pathname === '/api/settings/reset' && request.method === 'POST') {
-      const body = await readBody(request)
-      const payload = body ? (JSON.parse(body) as { ns?: string }) : {}
+      const payload = (await readJsonBody(request)) as { ns?: string }
       if (typeof payload.ns !== 'string') {
         json(response, 400, { error: '缺少 ns' })
         return
@@ -3960,10 +3997,10 @@ async function handleRequest(
         json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
-      const body = await readBody(request)
-      const payload = body
-        ? (JSON.parse(body) as { targets?: unknown[]; boundaries?: unknown[] })
-        : {}
+      const payload = (await readJsonBody(request)) as {
+        targets?: unknown[]
+        boundaries?: unknown[]
+      }
       if (!Array.isArray(payload.targets) || payload.targets.length === 0) {
         json(response, 400, { error: `没有要${label}的图元（请先选中）` })
         return
@@ -4004,8 +4041,7 @@ async function handleRequest(
         })
         return
       }
-      const body = await readBody(request)
-      const payload = body ? (JSON.parse(body) as { name?: string }) : {}
+      const payload = (await readJsonBody(request)) as { name?: string }
       const fixture = DRAFT_FIXTURES[(payload.name ?? 'plan') as keyof typeof DRAFT_FIXTURES]
       if (!fixture) {
         json(response, 404, { error: `未知图纸：${payload.name}` })
@@ -4992,7 +5028,7 @@ async function handleRequest(
         })
         return
       }
-      const body = await readBody(request)
+      const body = await readBody(request, maxBodyBytes)
       let payload: unknown
       try {
         payload = body ? JSON.parse(body) : {}
@@ -5087,7 +5123,7 @@ async function handleRequest(
         })
         return
       }
-      const body = await readBody(request)
+      const body = await readBody(request, maxBodyBytes)
       let payload: unknown
       try {
         payload = body ? JSON.parse(body) : {}
@@ -5191,7 +5227,7 @@ async function handleRequest(
         })
         return
       }
-      const body = await readBody(request)
+      const body = await readBody(request, maxBodyBytes)
       let payload: unknown
       try {
         payload = body ? JSON.parse(body) : {}
@@ -5258,7 +5294,7 @@ async function handleRequest(
         })
         return
       }
-      const body = await readBody(request)
+      const body = await readBody(request, maxBodyBytes)
       let payload: unknown
       try {
         payload = body ? JSON.parse(body) : {}
@@ -6442,6 +6478,20 @@ async function handleRequest(
     })
     response.end(content)
   } catch (error) {
+    // 请求体超限：流式读 body 时抛出的可判定错误 → 413，不是 500。
+    if (error instanceof RequestBodyTooLargeError) {
+      json(response, 413, {
+        error: { code: error.code, message: error.message, field: 'body' },
+      })
+      return
+    }
+    // 请求体不是 JSON：11 处路由共用同一入口后，统一 400（不再漏成 500）。
+    if (error instanceof InvalidJsonBodyError) {
+      json(response, 400, {
+        error: { code: error.code, message: error.message, field: 'body' },
+      })
+      return
+    }
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       // API 路由未命中：返回可读 JSON，而不是纯文本 'not found'。
       // 典型场景：服务端进程跑的是旧版本（新接口尚未加载），客户端只能显示
@@ -6461,7 +6511,14 @@ async function handleRequest(
       response.writeHead(404).end('not found')
       return
     }
-    console.error('[bio-demo]', error)
+    // 只记录错误消息，不打印请求头 / body：避免 Authorization、API Key、
+    // 密码类字段随日志落盘。
+    console.error('[bio-demo]', error instanceof Error ? error.message : String(error))
+    if (response.headersSent) {
+      // SSE / NDJSON 已经写出 200：再 writeHead(500) 会抛 ERR_HTTP_HEADERS_SENT。
+      finishResponseQuietly(response)
+      return
+    }
     json(response, 500, { error: error instanceof Error ? error.message : String(error) })
   }
 }

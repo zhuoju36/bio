@@ -18,11 +18,12 @@ import type { AiVerifyResult } from '@building-in-one/bio-plugin-ai'
 
 function fakeService(
   result: AiVerifyResult | Error,
-  options: { configured?: boolean } = {},
+  options: { configured?: boolean; baseUrlError?: string } = {},
 ) {
   let calls = 0
   return {
     configured: options.configured ?? true,
+    ...(options.baseUrlError === undefined ? {} : { baseUrlError: options.baseUrlError }),
     calls: () => calls,
     async verify(): Promise<AiVerifyResult> {
       calls += 1
@@ -42,6 +43,20 @@ test('测试连接：未配置 key → 400，并给出可操作的环境变量�
   assert.match(response.body.error ?? '', /DEEPSEEK_API_KEY/)
   assert.match(response.body.error ?? '', /MOONSHOT_API_KEY/)
   assert.equal(service.calls(), 0, '没 key 时不该发网络请求')
+})
+
+test('测试连接：坏 baseUrl 优先报地址问题，不发请求、不误报“未配置 key”', async () => {
+  const service = fakeService(
+    { ok: true, latencyMs: 1 },
+    { baseUrlError: '默认拒绝回环地址（127.0.0.1）' },
+  )
+  const response = await aiVerifyResponse(service)
+
+  assert.equal(response.status, 400)
+  assert.equal(response.body.ok, false)
+  assert.match(response.body.error ?? '', /接口地址不可用/)
+  assert.match(response.body.error ?? '', /回环/)
+  assert.equal(service.calls(), 0, '坏地址不该发网络请求')
 })
 
 test('测试连接：成功 → 200，带回耗时、模型列表与 modelFound', async () => {

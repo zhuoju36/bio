@@ -267,8 +267,7 @@ try {
   const groupState = await steelState()
   expect(groupState.groups.length === 1, 'M1 设计组保存')
   expect(groupState.groups[0].memberIds.length === 1, 'M1 设计组包含 1 根构件', String(groupState.groups[0].memberIds.length))
-  await page.keyboard.press('Escape')
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 0, '关闭设计组对话框')
+  await groupDialog.getByRole('button', { name: '关闭', exact: true }).click()
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.overrides"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '覆盖项选择对话框')
@@ -373,14 +372,14 @@ try {
   await statusFilter.selectOption('fail')
   await wait(300)
   expect((await page.locator('.bio-steel-dialog-shell .bio-steel-panel tbody tr').count()) === 0, 'M4 状态筛选 fail = 0 行（全部通过）')
-  await page.keyboard.press('Escape')
+  await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
   await wait(200)
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.cloud"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell svg.bio-steel-cloud').count()) === 1, 'D/C 云图对话框')
   expect((await page.locator('.bio-steel-dialog-shell svg.bio-steel-cloud path').count()) === 3, 'M4 D/C 云图 3 条构件线')
   await page.screenshot({ path: resolve(HERE, 'p296-cloud.png') })
-  await page.keyboard.press('Escape')
+  await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
   await wait(200)
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.export"]').click()
@@ -390,7 +389,7 @@ try {
   await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '导出 CSV' }).click()
   const download = await downloadPromise
   expect(download.suggestedFilename().endsWith('.csv'), 'M4 导出 CSV 文件下载', download.suggestedFilename())
-  await page.keyboard.press('Escape')
+  await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.limits"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell .bio-steel-panel').count()) === 1, '体系/限制对话框')
@@ -402,7 +401,7 @@ try {
     15000,
   )
   expect((await page.locator('.bio-steel-dialog-shell .bio-steel-panel').innerText()).includes('层间位移'), 'M4 体系/限制页显示层间位移提示')
-  await page.keyboard.press('Escape')
+  await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
   await wait(200)
 
   /* ── M4/M5：API 报告 / AI 工具 ───────────────────────────── */
