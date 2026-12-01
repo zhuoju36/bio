@@ -172,7 +172,10 @@ async function openGroupDialog(api, options) {
   })
   let handle
   try {
-    handle = api.openDialog({
+    // P318：优先平台统一对话框壳（标题/说明/正文/页脚/错误条/尺寸/关闭/焦点）；
+    // 单测替身只实现 openDialog 时退回它，两者句柄成员同形。
+    const open = typeof api.openDialogShell === 'function' ? api.openDialogShell : api.openDialog
+    handle = open({
       id: GROUP_DIALOG_IDS[options.mode],
       title: options.title,
       size: DIALOG_SIZE,
