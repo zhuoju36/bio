@@ -49,6 +49,8 @@ export const structMessages = {
     'struct.group.internal-force': '内力',
     'struct.group.stress': '应力',
     'struct.group.frameStress': '框架应力',
+    // P326 跨包结果云图：组名由基础侧统一写，provider 只提供 label。
+    'struct.group.resultColor': '结果云图',
     'struct.group.output': '输出',
     'struct.group.display': '显示',
     // P313：视图页新增三组；顺序为 显示 → 着色 → 点显示 → 框架显示 → 面显示。
@@ -259,9 +261,12 @@ export const structMessages = {
     'struct.result.shearZ': '剪力 V_z',
     'struct.result.axial': '轴力 N',
     'struct.result.torsion': '扭矩 T',
+    'struct.result.color.toast': '结果云图：{label}',
     // 设置分区「结果视图」下拉的选项文案（与功能区按钮不同：多一句解释）
     'struct.settings.resultView.none': '原始（不显示结果）',
     'struct.settings.resultView.frameStress': '框架应力（按截面应力分量着色）',
+    // P326 跨包结果云图：可用的提供者由其它插件注册（例如钢结构 D/C）。
+    'struct.settings.resultView.resultColor': '结果云图（按插件提供的构件结果着色）',
     // 设置行说明：只解释这一项影响什么，不重复标题
     'struct.settings.modeHelp': '点线更轻；实体按真实截面尺寸绘制。',
     'struct.settings.surfaceMode': '面显示',
@@ -492,6 +497,16 @@ export const structMessages = {
     'struct.viewport.frameStress.error': '框架应力：{message}',
     'struct.viewport.frameStress.no-members':
       '框架应力：模型里没有可着色的框架构件（跳过 {skipped} 个单元）',
+    // ── 通用结果云图（P326；由其它插件注册 provider）──────────────────
+    'struct.viewport.resultColor.no-provider':
+      '结果云图：没有已注册的结果提供者（启用对应插件后这里会出现按钮）',
+    'struct.viewport.resultColor.empty': '结果云图：{label} 暂无可用的结果',
+    'struct.viewport.resultColor.degenerate': '当前结果没有可着色的范围（所有构件为同一数值）',
+    'struct.viewport.resultColor.surfaces': '面 / 体块不参与按构件的结果云图（只按框架构件着色）',
+    'struct.viewport.resultColor.hover': '构件 #{member} · {label} {value}{detail}',
+    'struct.viewport.resultColor.hover-none': '构件 #{member}：该构件没有结果值',
+    'struct.viewport.resultColor.selected': '选中构件 #{member} · {label} {value}{detail}',
+    'struct.viewport.resultColor.station': '站 {station}',
     'struct.viewport.mode.legend-title': '振型（归一化）· 按 {symbol} 着色',
     'struct.viewport.mode.positive': '正',
     'struct.viewport.mode.negative': '负',
@@ -548,6 +563,7 @@ export const structMessages = {
     'struct.group.internal-force': 'Internal Forces', // needs-review
     'struct.group.stress': 'Stress', // needs-review
     'struct.group.frameStress': 'Frame stress', // needs-review
+    'struct.group.resultColor': 'Result contour', // needs-review
     'struct.group.output': 'Output', // needs-review
     'struct.group.display': 'Display', // needs-review
     'struct.group.color': 'Coloring', // needs-review
@@ -737,6 +753,9 @@ export const structMessages = {
     'struct.result.torsion': 'Torsion T', // needs-review
     'struct.settings.resultView.none': 'Original (no results)', // needs-review
     'struct.settings.resultView.frameStress': 'Frame stress (coloured by section stress component)', // needs-review
+    'struct.result.color.toast': 'Result contour: {label}', // needs-review
+    'struct.settings.resultView.resultColor':
+      'Result contour (coloured by a plugin-provided member result)', // needs-review
     'struct.settings.modeHelp': 'Wireframe is lighter; solid draws real section sizes.', // needs-review
     'struct.settings.surfaceMode': 'Surface display', // needs-review
     'struct.settings.surfaceModeHelp': 'Wireframe draws outlines only; filled draws faces (displacement-coloured in deformation views); hidden draws nothing while keeping the data and model tree.', // needs-review
@@ -947,6 +966,17 @@ export const structMessages = {
     'struct.viewport.frameStress.empty': 'Frame stress: no frame-stress data for the current case', // needs-review
     'struct.viewport.frameStress.error': 'Frame stress: {message}', // needs-review
     'struct.viewport.frameStress.no-members': 'Frame stress: no colour-able frame members in the model ({skipped} elements skipped)', // needs-review
+    'struct.viewport.resultColor.no-provider':
+      'Result contour: no result provider is registered (enable the matching plugin)', // needs-review
+    'struct.viewport.resultColor.empty': 'Result contour: {label} has no available result', // needs-review
+    'struct.viewport.resultColor.degenerate':
+      'The current result has no colour range (every member has the same value)', // needs-review
+    'struct.viewport.resultColor.surfaces':
+      'Surfaces and solids are not part of a per-member result contour (frame members only)', // needs-review
+    'struct.viewport.resultColor.hover': 'Member #{member} · {label} {value}{detail}', // needs-review
+    'struct.viewport.resultColor.hover-none': 'Member #{member}: no result value', // needs-review
+    'struct.viewport.resultColor.selected': 'Selected member #{member} · {label} {value}{detail}', // needs-review
+    'struct.viewport.resultColor.station': 'station {station}', // needs-review
     'struct.viewport.mode.legend-title': 'Mode shape (normalized) · coloured by {symbol}', // needs-review
     'struct.viewport.mode.positive': 'Positive', // needs-review
     'struct.viewport.mode.negative': 'Negative', // needs-review

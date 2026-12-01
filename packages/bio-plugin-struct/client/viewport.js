@@ -172,6 +172,13 @@ import {
 import { createViewportPanel } from './panel-meta.js'
 import { boxMode, isDrag, mouseButtonsFor, selectionModeFor } from './pointer-profile.js'
 import { createPromptBar } from './prompt.js'
+import {
+  getResultColorProvider,
+  labelOfResultColorProvider,
+  resolveResultColorPayload,
+  resultColorRevision,
+  subscribeResultColorProviders,
+} from './result-color.js'
 import { createToast } from './toast.js'
 import {
   buildArrowLineRow,
@@ -476,6 +483,31 @@ export const viewportCommands = {
    */
   linkDiagnostics() {
     return activeViewportCommands?.linkDiagnostics?.() ?? null
+  },
+  /**
+   * 通用结果云图的只读诊断快照（P326 真机验收用）。
+   *
+   * 返回**批次顶点色**、色条文字、悬停读数与选中值——不是 store 字段。验收
+   * 据此证明"按 D/C 真的着了色、色条真的显示了、切走后恢复默认色"。未挂载
+   * 视口时返回 `null`。
+   *
+   * @returns {object|null}
+   */
+  resultColorDiagnostics() {
+    return activeViewportCommands?.resultColorDiagnostics?.() ?? null
+  },
+  /**
+   * 画布内坐标（CSS px）→ 拾取到的构件 id（P326 真机验收用）。
+   *
+   * 只读探针：只跑一次射线求交，不改选中、不改视图。验收用它找到"屏幕上的
+   * 某根构件"的坐标，再把真实鼠标移过去验证悬停读数（而不是猜像素）。
+   *
+   * @param {number} x 画布内 x（相对 canvas 左上角）
+   * @param {number} y 画布内 y
+   * @returns {number|null}
+   */
+  pickMemberAt(x, y) {
+    return activeViewportCommands?.pickMemberAt?.(x, y) ?? null
   },
   /**
    * 「还原视图」（P304，视图页大按钮 / F4）：清附加显示并 fit all。
@@ -1883,7 +1915,198 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return { map, min, max }
     }
 
-    const cloudWanted = () => store.resultView === 'stress' && readCloudValues() !== null
+    /**
+     * 通用结果云图（P326）的当前解析结果：
+     * `{ provider, payload, cloud, message }`。
+     *
+     * - `provider`：注册表里的插件对象；`null` = 当前没选/没有提供者；
+     * - `payload`：provider 归一化后的 `{min,max,values,legend,visible,...}`；
+     * - `cloud`：视口真正要烘焙的 `{map,min,max}`（`visible === false` 或没有
+     *   值时是 `null`）；
+     * - `message`：画布左下角要说明的**一行**（未选提供者 / 无结果 / 过期）。
+     *
+     * 每个 `sync` 只解析一次：provider 的 `get()` 是同步读缓存，但 10000 构件
+     * 时 `normalizeResultColorPayload` 也不该在 `renderLegend` / 悬停 / 诊断里
+     * 各跑一遍。
+     */
+    const emptyResultColorState = () => ({
+      provider: null,
+      payload: null,
+      cloud: null,
+      message: null,
+    })
+    let resultColorState = emptyResultColorState()
+    /** 本次云图的色条（标题/刻度/脚注由 provider 决定，范围由基础侧管）。 */
+    let resultColorLegend = null
+    /** 悬停命中的构件 id（只用于左下角读数；`null` = 没有命中）。 */
+    let hoverMemberId = null
+    /** 悬停拾取的节流时间戳（pointermove 每个事件都射线求交太贵）。 */
+    let hoverPickAt = 0
+
+    const resultColorContext = () =>
+      typeof store.resultColorContext === 'function'
+        ? store.resultColorContext()
+        : { documentGuid: null, inputHash: null, caseName: null }
+
+    /** 解析一次当前 provider；没有 provider / 结果过期 / 无值时写可读提示。 */
+    const refreshResultColorState = () => {
+      const provider = getResultColorProvider(store.resultColorProviderId)
+      if (provider === null) {
+        resultColorState = {
+          ...emptyResultColorState(),
+          message: t('struct.viewport.resultColor.no-provider'),
+        }
+        return
+      }
+      const payload = resolveResultColorPayload(provider, resultColorContext())
+      if (payload === null) {
+        resultColorState = {
+          provider,
+          payload: null,
+          cloud: null,
+          message:
+            typeof provider.emptyHint === 'string' && provider.emptyHint !== ''
+              ? provider.emptyHint
+              : t('struct.viewport.resultColor.empty', {
+                  label: labelOfResultColorProvider(provider),
+                }),
+        }
+        return
+      }
+      // `visible: false` = provider 明确说"这次不画"；退化范围（所有构件同值）
+      // 也没有可区分的颜色——两种情况都清空云图，但保留视图，并在左下角说明
+      // 原因，绝不用中性色糊一层冒充"按值着色"。
+      let cloud = null
+      let message = null
+      if (payload.visible === false || payload.values.size === 0) {
+        message =
+          payload.legend.note !== ''
+            ? payload.legend.note
+            : t('struct.viewport.resultColor.empty', {
+                label: labelOfResultColorProvider(provider),
+              })
+      } else if (payload.degenerate === true) {
+        message = [payload.legend.note, t('struct.viewport.resultColor.degenerate')]
+          .filter((text) => text !== '')
+          .join(' · ')
+      } else {
+        cloud = { map: payload.values, min: payload.min, max: payload.max }
+      }
+      resultColorState = { provider, payload, cloud, message }
+    }
+
+    const clearResultColorState = () => {
+      if (resultColorState.provider === null && resultColorState.message === null) return
+      resultColorState = emptyResultColorState()
+    }
+
+    /** 当前视图的构件云图数据（应力视图的旧字段 / 通用 provider）。 */
+    const readCloudData = () => {
+      if (store.resultView === 'stress') return readCloudValues()
+      if (store.resultView === 'resultColor') return resultColorState.cloud
+      return null
+    }
+
+    const cloudWanted = () => readCloudData() !== null
+
+    /**
+     * 云图**签名**：值 + 来源 + 结果版本 + 提供者数据版本。
+     *
+     * 为什么不能只比布尔 `cloud !== null`：provider 数据换了（钢验算重跑）而
+     * 视图仍是 `resultColor` 时布尔值不变——不重写顶点色就会拿旧 D/C 着色。
+     * 签名里放 `resultColorRevision`（注册表在 provider 通知数据变化时 +1），
+     * 静态数据下签名稳定，不会每次 sync 都白重画 10000 根构件。
+     */
+    const cloudSignatureOf = (data) => {
+      if (data === null) return ''
+      const providerId =
+        typeof store.resultColorProviderId === 'string' ? store.resultColorProviderId : ''
+      const revision =
+        store.resultView === 'resultColor' ? resultColorRevision(store.resultColorProviderId) : ''
+      return [
+        store.resultView,
+        providerId,
+        revision,
+        data.map.size,
+        data.min,
+        data.max,
+        typeof store.solution?.inputHash === 'string' ? store.solution.inputHash : '',
+        typeof store.caseName === 'string' ? store.caseName : '',
+      ].join(':')
+    }
+
+    /**
+     * 构件 id → `{ value, detail }`（当前 provider 的云图数据）。
+     *
+     * 面/体块不在 `values` 里：返回 `null` 表示"这个构件没有可显示的云图值"，
+     * 调用方据此既不显示数字、也不把 0 当成结果。
+     */
+    const resultColorValueOf = (memberId) => {
+      const payload = resultColorState.payload
+      if (payload === null) return null
+      const value = payload.values.get(memberId)
+      if (value === undefined) return null
+      const detail = payload.details === null ? null : (payload.details.get(memberId) ?? null)
+      return { value, detail }
+    }
+
+    /**
+     * 数值的显示文本：provider 可以给 `formatValue`（它知道 D/C 要 4 位小数），
+     * 缺省用视口通用的 3 位有效小数。
+     */
+    const formatResultColorValue = (value) => {
+      const provider = resultColorState.provider
+      if (provider !== null && typeof provider.formatValue === 'function') {
+        try {
+          const text = provider.formatValue(value)
+          if (typeof text === 'string' && text !== '') return text
+        } catch {
+          // 落到通用格式：显示层坏插件不能把视口弄崩。
+        }
+      }
+      return formatReadout(value, { digits: 3 })
+    }
+
+    /** 控制组合 / 控制站 / 条文 → 一行附加说明（字段缺失时跳过，不硬编造）。 */
+    const resultColorDetailText = (detail) => {
+      if (detail === null || typeof detail !== 'object') return ''
+      const parts = []
+      if (typeof detail.combination === 'string' && detail.combination !== '') {
+        parts.push(detail.combination)
+      }
+      if (Number.isFinite(detail.station)) {
+        parts.push(t('struct.viewport.resultColor.station', { station: formatReadout(detail.station, { digits: 2 }) }))
+      }
+      if (typeof detail.checkId === 'string' && detail.checkId !== '') parts.push(detail.checkId)
+      if (typeof detail.provision === 'string' && detail.provision !== '') parts.push(detail.provision)
+      return parts.join(' · ')
+    }
+
+    const resultColorLabel = () =>
+      resultColorState.provider === null
+        ? ''
+        : labelOfResultColorProvider(resultColorState.provider)
+
+    /**
+     * 左下角读数第二行：悬停构件的云图值。
+     *
+     * 复用坐标读数那块 DOM（`readoutHint`）而不是新建浮动元素：不增加内联
+     * 样式，也避免两个浮层在窄画布上互相遮挡。没有悬停/没有值时返回 `null`，
+     * 调用方回落到原来的工作平面提示。
+     */
+    const resultColorHoverText = () => {
+      if (store.resultView !== 'resultColor') return null
+      if (hoverMemberId === null) return null
+      const entry = resultColorValueOf(hoverMemberId)
+      if (entry === null) return t('struct.viewport.resultColor.hover-none', { member: hoverMemberId })
+      const detail = resultColorDetailText(entry.detail)
+      return t('struct.viewport.resultColor.hover', {
+        member: hoverMemberId,
+        label: resultColorLabel(),
+        value: formatResultColorValue(entry.value),
+        detail: detail === '' ? '' : ` · ${detail}`,
+      })
+    }
 
     const paintCloud = (mesh, memberId) => {
       if (cloudValues === null) return
@@ -2252,7 +2475,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       surfaceInactiveExtras = []
       notes.model = []
       solidStats = emptySolidStats()
-      cloudValues = cloudWanted() ? readCloudValues() : null
+      cloudValues = readCloudData()
       // 模型着色只在原始模型视图生效；结果视图保留自己的色阶。
       const colorMode = store.colorMode
       modelColoring =
@@ -3946,10 +4169,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const repaintWireCloud = () => {
       if (wireObjects.members === null) {
-        cloudValues = cloudWanted() ? readCloudValues() : null
+        cloudValues = readCloudData()
         return
       }
-      const cloud = cloudWanted() ? readCloudValues() : null
+      const cloud = readCloudData()
       cloudValues = cloud
       const batch = wireObjects.members
       batch.options = { ...batch.options, cloud }
@@ -3973,6 +4196,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       modeLegend = null
       frameStressLegend = null
       frameStressMessage = null
+      resultColorLegend = null
       const caseResult = store.activeCase()
       // 时程工况没有 `cases` 条目：它的位移在 `timeHistories[工况]` 的第
       // `resultStep` 帧。合成一个只带 displacements 的临时对象给变形图用，
@@ -4003,6 +4227,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 保持可见（它只会在变形/振型视图里被隐藏），选择/拾取/树联动走几何，
         // 与本分支无关。
         cloudValues = null
+      } else if (store.resultView === 'resultColor') {
+        // 通用结果云图（P326）：数据由 provider 提供，**不**依赖 `caseResult`
+        // 的位移/内力字段。放在 `store.solution === null` 之前，是为了让
+        // "没有求解 / provider 结果已过期"也走同一段——提示由 provider 的
+        // emptyHint 或基础侧文案给出，绝不把上一份云图留到这一帧。
+        cloudValues = resultColorState.cloud
+        if (resultColorState.payload !== null) {
+          const { payload } = resultColorState
+          resultColorLegend = {
+            range: { min: payload.min, max: payload.max, degenerate: payload.degenerate },
+            title: payload.legend.title,
+            ticks: payload.legend.ticks,
+            note: payload.legend.note,
+          }
+        }
       } else if (store.solution === null) {
         // 无结果也允许切视图（Ribbon 不禁用）：不画空场景，也不再显示
         // 「暂无结果」提示（用户要求结果视图的黄色说明全部移出界面）。
@@ -4171,7 +4410,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       const selectedIds = selectedMemberSet()
-      const cloudActive = cloudValues !== null && store.resultView === 'stress'
+      // 云图已经把颜色用掉：实体模式不换选中材质（选中反馈由发光胖线承担），
+      // 否则"点中的构件"会变成纯青，看不出它的云图值。通用结果云图同理。
+      const cloudActive =
+        cloudValues !== null &&
+        (store.resultView === 'stress' || store.resultView === 'resultColor')
       for (const mesh of pickables) {
         if (cloudActive) continue
         const selected = selectedIds.has(mesh.userData.memberId)
@@ -4388,6 +4631,33 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           gradient: legendGradientCss(range),
           note: range.degenerate ? t('struct.viewport.frameStress.degenerate') : '',
         })
+      } else if (
+        store.resultView === 'resultColor' &&
+        resultColorLegend !== null &&
+        resultColorState.cloud !== null
+      ) {
+        // 通用结果云图：标题/刻度/脚注由 provider 决定（它知道 D/C 要几位小数、
+        // 控制组合是什么），基础侧只保证**同一份 range** 同时用于渐变与顶点色。
+        // provider 没给 ticks 时按 3 档有效数字现算，颜色与刻度不会各写一套。
+        const { range, title, ticks, note } = resultColorLegend
+        const fallbackTicks = [
+          formatReadout(range.max),
+          formatReadout((range.min + range.max) / 2),
+          formatReadout(range.min),
+        ]
+        paintColorbar({
+          title,
+          ticks:
+            Array.isArray(ticks) && ticks.length > 0
+              ? // 声明了刻度的 provider 按**由小到大**给，色条是从下往上；
+                // paintColorbar 的数组是上→下，所以这里翻转。
+                [...ticks].reverse()
+              : fallbackTicks,
+          gradient: legendGradientCss(range),
+          note: range.degenerate
+            ? `${note === '' ? '' : `${note} · `}${t('struct.viewport.resultColor.degenerate')}`
+            : note,
+        })
       } else if (store.resultView === 'none' && loadArrowLegend !== null && store.showLoads) {
         // P313：荷载箭头按量值着色，右缘同时给色条。三类量纲不同（N / N/m /
         // N/m²），不能共用绝对刻度；色条刻度是**各类分别归一后的相对量值**
@@ -4428,6 +4698,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const lines = []
       if (store.documentError !== null && store.showLoads) lines.push(`荷载/截面数据：${store.documentError}`)
       if (frameStressMessage !== null) lines.push(frameStressMessage)
+      if (store.resultView === 'resultColor') {
+        // 通用结果云图：无结果/过期/未选提供者的原因由 provider 或基础侧给出；
+        // 选中构件的值单独一行（用户要求"悬停/选中显示构件值"）。
+        if (resultColorState.message !== null) lines.push(resultColorState.message)
+        const selected = selectedMemberIds()
+        for (const id of selected) {
+          const entry = resultColorValueOf(id)
+          if (entry === null) continue
+          const detail = resultColorDetailText(entry.detail)
+          lines.push(
+            t('struct.viewport.resultColor.selected', {
+              member: id,
+              label: resultColorLabel(),
+              value: formatResultColorValue(entry.value),
+              detail: detail === '' ? '' : ` · ${detail}`,
+            }),
+          )
+          break
+        }
+        // 面/体块不参与按**构件**的云图：几何里确实有这类构件时才提一句，
+        // 避免空模型上凭空出现一条"功能限制"提示。
+        if (
+          resultColorState.cloud !== null &&
+          (store.geometry?.members ?? []).some((member) => isPlateMember(member) || memberKindOf(member) === 'solid')
+        ) {
+          lines.push(t('struct.viewport.resultColor.surfaces'))
+        }
+      }
       for (const line of notes.model) lines.push(String(line))
       for (const line of notes.loads) lines.push(String(line))
       for (const line of notes.force) lines.push(String(line))
@@ -4809,14 +5107,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * Rhino 里 CPlane 侧对视线时用户看到的也是这个状态。
      */
     const updateCursorReadout = () => {
+      // 通用结果云图视图下第二行优先显示**悬停构件的值**（用户要求）；
+      // 没有命中时回落到原来的工作平面提示。
+      const hoverText = resultColorHoverText()
       const point = pointerOnPlane()
       if (point === undefined) {
         for (const axis of ['X', 'Y', 'Z']) readoutValues[axis].textContent = DASH
         readoutHint.textContent =
-          lastPointer === null ? '' : t('struct.viewport.cursor.parallel')
+          hoverText ?? (lastPointer === null ? '' : t('struct.viewport.cursor.parallel'))
         return
       }
-      readoutHint.textContent = ''
+      readoutHint.textContent = hoverText ?? ''
       const axes = ['X', 'Y', 'Z']
       for (let index = 0; index < axes.length; index += 1) {
         // 定宽格式化：1 位小数 / 超 10 m 用科学计数法，避免浮层随位数跳宽。
@@ -7037,6 +7338,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         if (boxSelection.dragging) renderBoxOverlay()
       }
+      // 通用结果云图的悬停读数：射线求交有成本，按 80ms 节流；只在这个视图
+      // 里做（其它视图不需要逐事件拾取，不能让鼠标移动变卡）。
+      if (drawState.mode === null && store.resultView === 'resultColor') {
+        const now = globalThis.performance?.now?.() ?? Date.now()
+        if (now - hoverPickAt >= 80) {
+          hoverPickAt = now
+          hoverMemberId = pickAt(event)
+        }
+      } else {
+        hoverMemberId = null
+      }
       updateCursorReadout()
       // 绘制态：每个 pointermove 都重算吸附并更新橡皮筋（状态机在 draw.js）。
       if (drawState.mode !== null) drawPointerMove()
@@ -7044,6 +7356,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const onPointerLeave = () => {
       lastPointer = null
       lastClientPointer = null
+      hoverMemberId = null
       updateCursorReadout()
       if (drawState.mode !== null) {
         const snap = drawState.cursor
@@ -7457,7 +7770,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       timeHistories: undefined,
       inactive: '',
       hidden: '',
-      cloud: false,
+      // 云图签名是字符串（`''` = 没有云图）；不是布尔。
+      cloud: '',
     }
 
     let syncCount = 0
@@ -7474,7 +7788,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingSurface = null
         applyDrawState(exitDrawMode())
       }
-      const cloud = cloudWanted()
+      // 通用结果云图：provider 的数据变化**不改 store**（注册表通知会直接调
+      // `sync`，见 mount 末尾的订阅），所以必须在这里先解析一次，下游所有
+      // "有没有云图"的判断才读到同一份数据。切走时清掉，避免悬停/诊断读到
+      // 上一份 payload。
+      if (store.resultView === 'resultColor') refreshResultColorState()
+      else {
+        clearResultColorState()
+        hoverMemberId = null
+      }
+      const cloudData = readCloudData()
+      const cloud = cloudData !== null
       const geometryChanged = store.geometry !== last.geometry
       const documentChanged = store.document !== last.document
       // 工作平面是会话态：换工作区必须回到世界 XY @ 0，不能沿用上一个模型
@@ -7554,10 +7878,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const labelsToggle = store.showLabels !== last.showLabels
       const supportsToggle = store.showSupports !== last.showSupports
       const gridToggle = store.showGrid !== last.showGrid
-      const cloudChanged = cloud !== last.cloud
+      // 云图签名（值 + 来源 + 结果/提供者版本）：provider 重跑后数据变了但
+      // "有没有云图"仍为真，只比布尔会拿旧值着色。静态数据下签名稳定。
+      const cloudKeyNow = cloudSignatureOf(cloudData)
+      const cloudChanged = cloudKeyNow !== last.cloud
       // 云图值必须在下游任何重绘之前更新：否则分批次的 options.cloud 还是上一份。
       if (cloudChanged || (cloud && (solutionChanged || caseChanged))) {
-        cloudValues = cloud ? readCloudValues() : null
+        cloudValues = cloudData
       }
 
       last = {
@@ -7596,7 +7923,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         timeHistories: store.timeHistories,
         inactive: inactiveKey,
         hidden: hiddenSignature,
-        cloud,
+        // 云图签名（不是布尔）：provider 重跑后数据变了也要触发重画。
+        cloud: cloudKeyNow,
         unitSystemRevision,
       }
 
@@ -7660,7 +7988,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             modeOrderChanged ||
             resultStepChanged ||
             timeHistoriesChanged ||
-            unitsChanged
+            unitsChanged ||
+            // 通用结果云图：provider 数据换了（验算重跑 / 结果作废 / 换提供者）
+            // 要重算色条标题与提示；顶点色由随后的 `repaintWireCloud` 重写。
+            (cloudChanged && store.resultView === 'resultColor')
           if (resultsRebuilt) rebuildResults()
           if (surfaceModeChanged) {
             // 面层用上一次整模型重建的视觉行重画：框架/节点/支座一条都不重建
@@ -7907,6 +8238,83 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     })
 
     /**
+     * 通用结果云图的只读诊断快照（P326 真机验收用）。
+     *
+     * 读的是**批次里真实的顶点色**（`wireObjects.members` 的颜色 attribute）
+     * 与 `renderLegend` 写进色条的文字，不是 store 字段：验收要证明"画面真的
+     * 按 D/C 着色、色条真的显示"，而不是某个状态位被写了。
+     *
+     * `memberColors` 是**等距抽样**（至多 128 根）的第一个顶点色：大型规则
+     * 模型的前几十根往往同属一类构件（D/C 完全相同），取前 N 根会把"颜色分层"
+     * 误判成单色。等距抽样仍让 10000 构件的快照保持小对象。
+     *
+     * @returns {object|null}
+     */
+    const resultColorDiagnosticsSnapshot = () => {
+      const batch = wireObjects.members
+      const memberColors = []
+      if (batch !== null) {
+        const attribute = batch.object?.geometry?.getAttribute?.('color')
+        const array = attribute?.array
+        const seen = new Set()
+        if (array instanceof Float32Array) {
+          // **等距抽样**而不是取前 64 根：大型规则模型的前几十根往往是同一类
+          // 构件（同截面柱的构造限值 D/C 完全相同），取样全落在同一档会让
+          // "颜色是否分层"的验收误判。步长保证首、中、尾都覆盖到。
+          const step = Math.max(1, Math.floor(batch.count / 128))
+          for (let index = 0; index < batch.count && memberColors.length < 128; index += step) {
+            const id = batch.ids[index]
+            if (!Number.isFinite(id) || seen.has(id)) continue
+            seen.add(id)
+            const offset = index * 6
+            memberColors.push({
+              id,
+              rgb: [array[offset], array[offset + 1], array[offset + 2]],
+            })
+          }
+        }
+      }
+      const payload = resultColorState.payload
+      const cloud = resultColorState.cloud
+      const selected = selectedMemberIds()
+      let selectedValue = null
+      for (const id of selected) {
+        const entry = resultColorValueOf(id)
+        if (entry === null) continue
+        selectedValue = { memberId: id, value: entry.value }
+        break
+      }
+      return {
+        view: store.resultView,
+        providerId:
+          typeof store.resultColorProviderId === 'string' ? store.resultColorProviderId : null,
+        providerLabel: resultColorLabel() === '' ? null : resultColorLabel(),
+        valueCount: payload === null ? 0 : payload.values.size,
+        detailCount: payload?.details?.size ?? 0,
+        visible: payload === null ? false : payload.visible,
+        range: cloud === null ? null : { min: cloud.min, max: cloud.max },
+        message: resultColorState.message,
+        legend:
+          resultColorLegend === null
+            ? null
+            : {
+                title: resultColorLegend.title,
+                ticks:
+                  resultColorLegend.ticks === null ? null : [...resultColorLegend.ticks],
+                note: resultColorLegend.note,
+              },
+        colorbarVisible: colorbar.style.display !== 'none',
+        colorbarText: colorbar.innerText,
+        hoverText: readoutHint.textContent,
+        hoverMemberId,
+        wireBatchCount: batch === null ? 0 : 1,
+        wireMemberCount: batch === null ? 0 : batch.count,
+        memberColors,
+        selectedValue,
+      }
+    }
+
+    /**
      * 荷载显示的只读诊断快照（P304 真机验收用）。
      *
      * 读的是 `rebuildLoads` 本轮算出来的统计（不是从 store 反推），
@@ -7978,10 +8386,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       solidDiagnostics: solidDiagnosticsSnapshot,
       loadDiagnostics: loadDiagnosticsSnapshot,
       linkDiagnostics: linkDiagnosticsSnapshot,
+      resultColorDiagnostics: resultColorDiagnosticsSnapshot,
+      pickMemberAt: (x, y) => {
+        const rect = canvas.getBoundingClientRect()
+        if (!(rect.width > 0) || !(rect.height > 0)) return null
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+        return pickAt({ clientX: rect.left + x, clientY: rect.top + y })
+      },
       resetView,
     })
 
     const unsubscribe = store.subscribe(sync)
+    /**
+     * 跨包结果云图注册表（P326）：provider 注册/注销/数据变化都**不改 store**，
+     * 必须单独订阅并重跑 `sync`。这是"禁用钢插件后云图消失、重新启用后
+     * 出现"的唯一通道；`sync` 里的云图签名保证只有数据真的变了才重写顶点色。
+     */
+    const unsubscribeResultColors = subscribeResultColorProviders(() => sync())
     /**
      * 语言切换：**只重画文本层**（画布图例 + 左下角提示）。
      *
@@ -8030,6 +8451,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       gridTween = null
       lastPointer = null
       unsubscribe()
+      unsubscribeResultColors()
       unsubscribeUnits()
       unsubscribeLocale()
       controls.removeEventListener('change', onControlsChange)
