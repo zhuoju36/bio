@@ -1,0 +1,49 @@
+— 服务 struct 已启动：http://127.0.0.1:35321
+PASS struct：健康检查 200
+PASS struct：profile 身份正确：struct
+PASS AI 状态 200
+PASS AI：环境变量密钥被读到（configured=true）
+PASS AI 状态不回显密钥 / 不返回 apiKey 字段：{"configured":true,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash","manualTopics":15}
+PASS DNS rebinding：Host=evil.example 的变更请求 403：{"error":{"code":"invalid-host","message":"只接受来自本机回环地址的变更请求（Host 必须是 127.0.0.1 / localhost / [::1]）。"}}
+PASS 跨站 Origin 的变更请求 403：{"error":{"code":"cross-origin-blocked","message":"拒绝跨站变更请求（Origin: http://evil.example）；只允许本机同源。"}}
+PASS Origin: null 的变更请求 403
+PASS Sec-Fetch-Site: cross-site 的变更请求 403
+PASS 本机同源浏览器请求通过来源守卫
+PASS 浏览器请求带 text/plain body → 415（跨站 no-cors 的简单类型）
+PASS curl 风格（无 Origin）的表单 Content-Type 不拦（保持命令行可用）
+PASS 坏 JSON settings/update → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS 坏 JSON settings/reset → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS 坏 JSON tools/call → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON；需要 {\"name\":\"struct.run\",\"arguments\":{}}。","field":"body"}}
+PASS 坏 JSON workspace/roots → 400（不是 500）：400 {"error":{"code":"workspace-root-invalid","message":"请求体不是合法 JSON；需要 {\"action\":\"add|update|remove\", ...}。","field":"
+PASS 坏 JSON profile/switch → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON；需要 {\"profileId\":\"…\",\"confirm\":true}。","field":"body"}}
+PASS 坏 JSON ai/chat → 400（不是 500）：400 {"error":"请求体不是合法 JSON"}
+PASS 坏 JSON struct/import-dxf → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS 坏 JSON struct/import-s2k → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS Content-Length 声明超限 → 413（不读 body）：413
+PASS 无 Content-Length 的 chunked 超限 → 413（流式字节上限）：413
+PASS 畸形 Host → 400 invalid-request-url（不是进程崩溃）：400
+PASS 畸形 Host 之后服务仍健康
+PASS 跨站 POST /api/system/update/restart → 403
+PASS 被拒绝的重启没有真的重启服务
+PASS 设置服务接受 https 形状的 baseUrl（安全判定在其后）
+PASS AI 状态：回环 baseUrl 被拒并给出原因：默认拒绝回环地址（127.0.0.1）；本地开发请显式设置 BIO_AI_ALLOW_INSECURE_BASE_URL=1
+PASS 回环 baseUrl 时 configured=false（状态如实）
+PASS 坏 baseUrl 的测试连接返回 400 + 可操作原因：{"ok":false,"latencyMs":0,"error":"接口地址不可用：默认拒绝回环地址（127.0.0.1）；本地开发请显式设置 BIO_AI_ALLOW_INSECURE_BASE_URL=1"}
+PASS 保存自定义 https baseUrl 成功
+PASS 自定义 baseUrl 不继承环境密钥（configured=false，强制重输）：{"configured":false,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash","manualTopics":15}
+PASS 显式重新输入 key 后 configured=true
+PASS 改到另一个 host 且未重输 key：旧显式 key 不跟随（configured=false）：{"configured":false,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash","manualTopics":15}
+PASS 恢复预设 host 后重新继承环境密钥
+PASS AI 状态（恢复后）仍不回显任何密钥
+PASS GET /api/ai/status 不因 Host 被变更守卫拦截（只读）
+— 服务 cad-only 已启动：http://127.0.0.1:45011
+PASS cad-only 坏 JSON /api/draft/save → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS cad-only 坏 JSON /api/draft/scene/drop → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS cad-only 坏 JSON /api/draft/scene/break → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS cad-only 坏 JSON /api/draft/scene/trim → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS cad-only 坏 JSON /api/draft/break-at-intersections → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS cad-only 坏 JSON /api/draft/trim → 400（不是 500）：400 {"error":{"code":"invalid-json","message":"请求体不是合法 JSON","field":"body"}}
+PASS cad 二进制通道 chunked 超限 → 413：413
+PASS 空 JSON 走业务校验（不是 413/500）
+
+== P320 安全验收：45/45 通过
