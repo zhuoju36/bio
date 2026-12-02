@@ -1,0 +1,89 @@
+/**
+ * 钢结构客户端查询 URL 拼装的单测（P333）。
+ *
+ * 钉住六维筛选 + 分页都真的进到了 `/api/steel/query`，以及详情路径带
+ * memberId；避免"界面上选了但请求里没带"的静默退化。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { steelApi } from './api.js'
+
+function stubFetch() {
+  const calls = []
+  const original = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init })
+    return new Response(JSON.stringify({ ok: true, query: { view: 'filters' }, detail: { memberId: 1 } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  return {
+    calls,
+    restore() {
+      globalThis.fetch = original
+    },
+  }
+}
+
+test('filters：只请求 view=filters（打开对话框不拉结果行）', async () => {
+  const stub = stubFetch()
+  try {
+    await steelApi.filters()
+    assert.equal(stub.calls.length, 1)
+    assert.equal(stub.calls[0].url, '/api/steel/query?view=filters')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('query：六维筛选 + 搜索 + 分页全部进入查询串', async () => {
+  const stub = stubFetch()
+  try {
+    await steelApi.query({
+      view: 'stations',
+      scope: 'selected',
+      memberIds: [3, 1],
+      material: 'Q355',
+      section: 'H400',
+      group: '首层柱',
+      status: 'fail',
+      combination: 'C2',
+      q: ' 8.2.5 ',
+      offset: 200,
+      limit: 200,
+    })
+    const url = new URL(stub.calls[0].url, 'http://x')
+    assert.equal(url.pathname, '/api/steel/query')
+    assert.equal(url.searchParams.get('view'), 'stations')
+    assert.equal(url.searchParams.get('scope'), 'selected')
+    assert.equal(url.searchParams.get('memberIds'), '3,1')
+    assert.equal(url.searchParams.get('material'), 'Q355')
+    assert.equal(url.searchParams.get('section'), 'H400')
+    assert.equal(url.searchParams.get('group'), '首层柱')
+    assert.equal(url.searchParams.get('status'), 'fail')
+    assert.equal(url.searchParams.get('combination'), 'C2')
+    assert.equal(url.searchParams.get('q'), '8.2.5')
+    assert.equal(url.searchParams.get('offset'), '200')
+    assert.equal(url.searchParams.get('limit'), '200')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('query：空筛选不发空参数；detail 带 memberId', async () => {
+  const stub = stubFetch()
+  try {
+    await steelApi.query({ view: 'governing', scope: 'all', memberIds: [], material: '', q: '   ' })
+    const url = new URL(stub.calls[0].url, 'http://x')
+    assert.equal(url.searchParams.get('scope'), null)
+    assert.equal(url.searchParams.get('memberIds'), null)
+    assert.equal(url.searchParams.get('material'), null)
+    assert.equal(url.searchParams.get('q'), null)
+    await steelApi.detail(7)
+    assert.equal(stub.calls[1].url, '/api/steel/detail?memberId=7')
+  } finally {
+    stub.restore()
+  }
+})

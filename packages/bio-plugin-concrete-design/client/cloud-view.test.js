@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { notifyShort, switchToCloudView } from './cloud-view.js'
+import { notifyShort, switchToCloudView, waitForCloudReady } from './cloud-view.js'
 
 test('切换成功：返回 true 并给 toast（带 provider id）', () => {
   const calls = []
@@ -60,4 +60,42 @@ test('旧宿主提示：没有 ui.toast 时退回 api.notify', () => {
     '提示',
   )
   assert.deepEqual(both, ['toast:提示'])
+})
+
+
+test('waitForCloudReady：ready 变 true 返回；旧宿主/永不就绪/抛错返回 false', async () => {
+  let polls = 0
+  const api = {
+    structResultView: {
+      ready: () => {
+        polls += 1
+        return polls >= 3
+      },
+    },
+  }
+  assert.equal(await waitForCloudReady(api, 'id', { timeoutMs: 200, intervalMs: 5 }), true)
+  assert.equal(polls >= 3, true)
+  assert.equal(await waitForCloudReady({}, 'id', { timeoutMs: 20 }), false)
+  assert.equal(
+    await waitForCloudReady({ structResultView: {} }, 'id', { timeoutMs: 20 }),
+    false,
+  )
+  assert.equal(
+    await waitForCloudReady({ structResultView: { ready: () => false } }, 'id', { timeoutMs: 20, intervalMs: 5 }),
+    false,
+  )
+  assert.equal(
+    await waitForCloudReady(
+      {
+        structResultView: {
+          ready() {
+            throw new Error('boom')
+          },
+        },
+      },
+      'id',
+      { timeoutMs: 20, intervalMs: 5 },
+    ),
+    false,
+  )
 })
