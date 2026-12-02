@@ -12,6 +12,8 @@
  * 已经按这里的语义跑通，Phase 1 只替换实现、不重写测试口径。
  */
 
+import type { ProviderOwnership } from './provider-ownership.ts'
+
 /** 不透明句柄：Phase 0 不把 three 类型带进公开 API。 */
 export type ViewportScene = unknown
 export type ViewportCamera = unknown
@@ -112,6 +114,17 @@ export interface SelectionChange {
 export interface SceneProviderContext {
   readonly scene: ViewportScene
   readonly units: ViewportUnits
+  /**
+   * **对象所有权作用域**（Phase 5）：provider 把自己建的组/几何/材质/贴图
+   * 登记进来，宿主在移除该 provider 或销毁时按登记倒序统一释放。
+   *
+   * 与 `provider.dispose()` 的分工：`dispose()` 负责领域语义上的清理
+   * （摘组、停观察者、清缓存），`ownership` 负责"释放资源"的兜底。
+   * 同一对象重复登记只算一次，避免宿主与 provider 双释放同一份几何。
+   */
+  readonly ownership: ProviderOwnership
+  /** 声明下一帧需要绘制（幂等；与 `RealViewportHost.requestRender()` 同语义）。 */
+  requestRender(): void
 }
 
 /** 场景变更通知：`kind` 由内核定义，`detail` 由领域层解释。 */
@@ -138,11 +151,19 @@ export interface SceneProvider {
  *
  * 结构（对象级）与 CAD（对象 + 子对象）语义不同，所以内核逐个 provider
  * 询问，而不是做一个跨专业的通用 resolve。
+ *
+ * 生命周期（Phase 5）：`pickables()` 每次拾取时实时调用，provider 不应缓存
+ * 失效引用；`update()` 是可选的变更通知（避免 provider 自己订阅领域 store）；
+ * `dispose()` 可选，宿主移除/销毁时调用一次（内核不假设拾取没有资源）。
  */
 export interface PickProvider {
   readonly id: string
   pickables(): readonly ViewportObject[]
   resolve(hit: PickHit): ViewportSelectionItem | null
+  /** 场景变更广播（与 `SceneProvider.update` 同一个 `SceneChange`）。 */
+  update?(change: SceneChange): void
+  /** 可选释放；宿主保证最多调用一次。 */
+  dispose?(): void
 }
 
 /** Overlay provider 每次渲染拿到的只读上下文。 */
@@ -155,9 +176,29 @@ export interface OverlayRenderContext {
   readonly interactionMode: ViewportInteractionMode
 }
 
-/** 覆盖层 provider（色条 / HUD / 绘制预览 / 捕捉提示）。 */
+/** Overlay provider 注册（attach）时拿到的上下文。 */
+export interface OverlayProviderContext {
+  readonly scene: ViewportScene
+  readonly camera: ViewportCamera
+  readonly units: ViewportUnits
+  /** 与 `SceneProviderContext.ownership` 同一语义：自有 DOM/资源的兜底释放。 */
+  readonly ownership: ProviderOwnership
+  /** 声明下一帧需要绘制。 */
+  requestRender(): void
+}
+
+/**
+ * 覆盖层 provider（色条 / HUD / 绘制预览 / 捕捉提示）。
+ *
+ * 生命周期：`attach()`（可选）在注册时调用一次，用来建 DOM/资源并登记到
+ * `ownership`；`render()` 在**真正 draw 之后**按帧调用；`update()`（可选）
+ * 接收场景变更（例如结果数据变了 → 让色条下次 render 重画）；`dispose()`
+ * 在移除或宿主销毁时调用一次（宿主保证不重复调用）。
+ */
 export interface OverlayProvider {
   readonly id: string
+  attach?(context: OverlayProviderContext): void
+  update?(change: SceneChange): void
   render(context: OverlayRenderContext): void
   dispose(): void
 }
@@ -191,12 +232,24 @@ export interface ViewportHostOptions extends ViewportHostOptionBase {
 /**
  * 视口宿主：renderer / scene / camera / controls / 渲染循环 / dispose 的唯一
  * 拥有者。领域层只通过 provider 注册与这个接口交互。
+ *
+ * Phase 5 起宿主还负责：
+ *  - 为每个 provider 建独立的**所有权作用域**，移除/销毁时按倒序释放；
+ *  - `dispatchSceneChange()` 按**注册顺序**把一次场景变更广播给所有 provider
+ *    （同一 change 只广播一次，provider 自己决定要不要合并重建）；
+ *  - 暴露三类 provider 的 id 快照，供诊断/验收证明"领域内容真的注册进来了"。
  */
 export interface ViewportHost {
   readonly scene: ViewportScene
   readonly camera: ViewportCamera
   readonly controls: ViewportControls
   readonly interactionMode: ViewportInteractionMode
+  /** 已注册场景 provider 的 id，按注册顺序。 */
+  readonly sceneProviderIds: readonly string[]
+  /** 已注册拾取 provider 的 id，按注册顺序。 */
+  readonly pickProviderIds: readonly string[]
+  /** 已注册覆盖层 provider 的 id，按注册顺序。 */
+  readonly overlayProviderIds: readonly string[]
   addSceneProvider(provider: SceneProvider): void
   /** 未注册过的 id 是 no-op（与"重复注册抛错"不对称，见 README）。 */
   removeSceneProvider(id: string): void
@@ -204,6 +257,11 @@ export interface ViewportHost {
   removePickProvider(id: string): void
   addOverlayProvider(provider: OverlayProvider): void
   removeOverlayProvider(id: string): void
+  /**
+   * 广播一次场景变更：按注册顺序调用 scene/overlay/pick provider 的 `update?()`，
+   * 然后请求下一帧。没有 `update` 的 provider 不会被调用。
+   */
+  dispatchSceneChange(change: SceneChange): void
   setInteractionMode(mode: ViewportInteractionMode): void
   /** 缩放到全部可见对象（Phase 1 由 camera/fit 实现）。 */
   fit(): void

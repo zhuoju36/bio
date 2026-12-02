@@ -2,13 +2,16 @@
 
 BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起提供拾取与
 选择内核，Phase 3 起提供相机预设 / 网格 / 剖切 / 变换手柄，Phase 4 起提供
-色条与浮层宿主：
+色条与浮层宿主，Phase 5 起提供 provider 生命周期 / 对象所有权 / 变更广播：
 
 - `renderer` / `scene` / `PerspectiveCamera` / `OrbitControls`
 - 按需渲染循环（空闲不占 `requestAnimationFrame`）/ `resize` / DPR / `dispose`
 - `fit()` / `zoomExtents()` / `flyTo()`
 - `resize` / `frame` / `dispose` 事件，以及 `addFrameHandler` / `addAfterRenderHandler`
 - 基线契约：`SceneProvider` / `PickProvider` / `OverlayProvider` / `SelectionChange`
+- **provider v2**（Phase 5）：`ProviderOwnership` 对象所有权（倒序/幂等/防双释放）、
+  `dispatchSceneChange()` 按注册顺序广播、`attach/update` 生命周期、三类 provider
+  id 快照
 - **拾取**：`Picker`（`THREE.Raycaster` 的唯一封装）/ 屏幕空间 AABB 索引
   （`buildScreenPointIndex` / `buildScreenSegmentIndex`）/ 框选二维几何
   （`selectInBox` / `pickScreenBox`）/ provider `pickables()` + `resolve()`
@@ -31,13 +34,17 @@ BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起�
   生命周期；toast 时序 3600 + 250ms，颜色全部走 CSS 变量
 
 结构视口已默认接入 host + picker + selection + gate + 相机预设/`fit` + 网格 +
-色条 + toast/菜单槽；旧路径（`?bioViewportHost=legacy`）整段保留回退。CAD3D
-已接入**剖切**与**工作平面网格**；CAD3D 自身没有相机视图预设入口、`Gumball`
-仍由领域层持有，因此 camera-presets / gizmo 未接入 CAD3D；CAD3D 三维视口也
-没有色条/HUD，Phase 4 因此只交付内核模块与契约（见路线图 Phase 3/4 结果）。
-路线图、Phase 1–4 执行结果与验收矩阵见
+色条 + toast/菜单槽，Phase 5 起再以 4 个 provider 注册域内容
+（`struct-model` / `struct-results` / `struct-pick` / `struct-overlay`）；
+旧路径（`?bioViewportHost=legacy`）整段保留回退。CAD3D 已接入**剖切**与
+**工作平面网格**；CAD3D 自身没有相机视图预设入口、`Gumball` 仍由领域层持有，
+因此 camera-presets / gizmo 未接入 CAD3D；CAD3D 三维视口也没有色条/HUD，
+Phase 4 因此只交付内核模块与契约。Phase 5 的 CAD3D Host/provider 接入
+**明确后置**（自建 renderer/loop + B-rep 子对象拾取风险面大，见
+[`docs/viewport-provider-architecture.md`](../../docs/viewport-provider-architecture.md) §6）。
+路线图、Phase 1–5 执行结果与验收矩阵见
 [`docs/viewport-core-migration.md`](../../docs/viewport-core-migration.md)，
-Phase 1–4 性能对比见
+Phase 1–5 性能对比见
 [`docs/ui-mockups/real/p345-perf-comparison.json`](../../docs/ui-mockups/real/p345-perf-comparison.json)、
 [`docs/ui-mockups/real/p347-perf.json`](../../docs/ui-mockups/real/p347-perf.json)、
 [`docs/ui-mockups/real/p348-perf.json`](../../docs/ui-mockups/real/p348-perf.json)、
@@ -147,12 +154,69 @@ host.dispose()              // 幂等：取消帧、释放 provider、controls�
 ### 生命周期语义
 
 - 同 kind 重复 id → `ProviderRegistrationError`；跨 kind 同 id 允许；
-- `addSceneProvider` 注册时立刻 `build({ scene, units })`；
+- `addSceneProvider` 注册时立刻 `build({ scene, units, ownership, requestRender })`；
+  `addOverlayProvider` 注册时先调 `attach?.(context)`（建 DOM/资源）；
+- 每个 provider 有独立 **`ProviderOwnership`**：移除/销毁时先
+  `provider.dispose()`，再按登记倒序释放 `ownership` 里的资源；重复登记
+  同一对象只释放一次；`build/attach` 抛错时已登记资源立即释放且不进入注册表；
+- `dispatchSceneChange(change)` 按**全局注册顺序**调用所有 provider 的
+  `update?()`（同一 change 只广播一次），最后 `requestRender()`；
+- 三类 provider id 快照：`sceneProviderIds` / `pickProviderIds` /
+  `overlayProviderIds`；
 - 移除不存在的 id 是 no-op；移除已注册 provider 会调用 `dispose()`；
+  单个 provider 抛错不阻断其余 provider 与 renderer/DOM 清理；
 - `dispose()` 按全局注册顺序**倒序**释放 provider，只执行一次；
-- 销毁后再注册 / 改交互模式 / `fit()` / `flyTo()` / `on()` 抛
-  `ViewportDisposedError`；`requestRender()` 是 no-op；
+- 销毁后再注册 / 改交互模式 / `fit()` / `flyTo()` / `on()` / `dispatchSceneChange()`
+  抛 `ViewportDisposedError`；`requestRender()` 是 no-op；
 - `resize` / `frame` / `dispose` 事件是唯一的观察面，宿主不暴露内部生命周期数组。
+
+## Phase 5 内核用法（provider v2）
+
+```ts
+import { createViewportHost, createProviderOwnership } from '@building-in-one/bio-viewport'
+
+const host = createViewportHost({ container, units: { length: 'm' } })
+
+// 1) 场景 provider：build 里把自有组挂进宿主；资源登记到 ownership
+host.addSceneProvider({
+  id: 'struct-model',
+  build({ scene, ownership }) {
+    ownership.add({ dispose: () => group.clear() })
+    scene.add(group)
+  },
+  update(change) {
+    if (change.kind === 'rebuild') rebuild(change.detail) // 一次 dispatch 合并重建
+  },
+  dispose() {
+    /* 领域清理（摘组/停观察者）；资源由 ownership 兜底 */
+  },
+})
+
+// 2) 拾取 provider：pickables 每次实时读；resolve 只返回领域标签
+host.addPickProvider({
+  id: 'struct-pick',
+  pickables: () => currentMeshes(),
+  resolve: (hit) => ({ kind: 'member', id: hit.object.userData.memberId }),
+})
+
+// 3) 覆盖层 provider：attach 建 DOM，render 在真实 draw 之后按帧调用
+host.addOverlayProvider({
+  id: 'struct-overlay',
+  attach({ ownership }) {
+    const bar = createColorbar({ parent: wrapper })
+    ownership.add({ dispose: () => bar.destroy() })
+  },
+  update() { legendDirty = true },
+  render() { if (legendDirty) { bar.render(spec); legendDirty = false } },
+  dispose() {},
+})
+
+// 4) 一次广播：注册顺序执行，最后请求一帧
+host.dispatchSceneChange({ kind: 'rebuild', detail: plan })
+```
+
+契约完整说明、所有权释放顺序与领域 provider 映射见
+[`docs/viewport-provider-architecture.md`](../../docs/viewport-provider-architecture.md)。
 
 ## Phase 3 内核用法
 
