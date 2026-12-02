@@ -79,7 +79,7 @@ test('模型树：首次打开只显示组头行（全部折叠，含施工阶�
   unmount()
 })
 
-test('模型树：标题行右侧有「全部展开 / 全部折叠」两个按钮（文本 + aria + title）', () => {
+test('模型树：标题行右侧是 + / − 两个符号按钮（aria + title 说明全部展开/折叠）', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocument())
   const { container, unmount } = mountTree(store)
@@ -97,8 +97,8 @@ test('模型树：标题行右侧有「全部展开 / 全部折叠」两个按�
   assert.ok(collapse, '应有「全部折叠」按钮')
   assert.equal(expand.tagName, 'BUTTON')
   assert.equal(expand.type, 'button')
-  assert.equal(expand.textContent, t('workbench.tree.expand-all'))
-  assert.equal(collapse.textContent, t('workbench.tree.collapse-all'))
+  assert.equal(expand.textContent, '+')
+  assert.equal(collapse.textContent, '−')
   assert.equal(expand.getAttribute('aria-label'), t('workbench.tree.expand-all-title'))
   assert.equal(collapse.getAttribute('aria-label'), t('workbench.tree.collapse-all-title'))
   assert.equal(expand.title, t('workbench.tree.expand-all-title'))

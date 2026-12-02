@@ -127,7 +127,7 @@ test('方向过滤：白名单 all/gravity/global/local，坏值不改状态、�
   }
 })
 
-test('loadDisplayCaseName：预览工况优先，其次结果工况，最后文档第一条（不写回）', () => {
+test('loadDisplayCaseName：只认荷载工况，预览优先、其次结果工况、最后第一条（不写回）', () => {
   const saved = snapshot()
   try {
     store.caseName = '风载'
@@ -152,8 +152,9 @@ test('loadDisplayCaseName：预览工况优先，其次结果工况，最后文�
     assert.equal(store.loadDisplayCaseName(), '恒载', '未求解时用第一条工况画荷载')
     assert.equal(store.caseName, null, '回退是显示层默认值，不冒充用户选择')
 
+    // P339：荷载组合不出现在「显示荷载」口径里；只有组合时没有可显示工况。
     store.document = { loadCases: [], loadCombinations: [{ name: '基本组合' }] }
-    assert.equal(store.loadDisplayCaseName(), '基本组合')
+    assert.equal(store.loadDisplayCaseName(), null)
 
     store.document = { loadCases: [], loadCombinations: [] }
     assert.equal(store.loadDisplayCaseName(), null)

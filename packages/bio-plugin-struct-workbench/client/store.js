@@ -579,6 +579,14 @@ export function createWorkbenchStore(options = {}) {
      */
     selectionSet: { members: [], nodes: [] },
     /**
+     * 视口发来的**可见性镜像**（P339）：`{ hiddenMembers, showNodes }`。
+     *
+     * 隐藏集合与整类显示模式只存在于视口 store；模型树 / 表格 / 命令这里是
+     * 第二份消费者。没有这条镜像时，树里仍能选中"画布上已隐藏"的对象，删除 /
+     * 指定命令就会作用到看不见的构件上。只读；写入口只有视口广播。
+     */
+    viewportVisibility: { hiddenMembers: [], showNodes: true },
+    /**
      * 当前选中的**工况名**（工况树与「运行选中工况」共用），`null` = 未选中。
      *
      * 放在 store 而不是工况树面板自己的界面状态里：功能区命令与工况树是两个
@@ -1412,8 +1420,75 @@ export function createWorkbenchStore(options = {}) {
     emit()
   }
 
+  /** 当前隐藏构件 id 集合（视口镜像的本地投影）。 */
+  function hiddenMemberSet() {
+    return new Set(state.viewportVisibility.hiddenMembers)
+  }
+
+  /** 选择目标是否被隐藏（结点：点显示关闭即整类不可选）。 */
+  function selectionHidden(selection) {
+    const kind = typeof selection?.kind === 'string' ? selection.kind : ''
+    if (kind === 'node' || kind === 'isolated-node') {
+      return state.viewportVisibility.showNodes === false
+    }
+    if (kind !== 'member') return false
+    const id = positiveId(selection?.id)
+    return id === undefined ? false : hiddenMemberSet().has(id)
+  }
+
+  /** 过滤掉隐藏构件（模型树/表格/编组都可能持有隐藏前的 id）。 */
+  function visibleMembers(ids) {
+    const hidden = hiddenMemberSet()
+    return ids.filter((id) => !hidden.has(id))
+  }
+
+  function visibleNodes(ids) {
+    return state.viewportVisibility.showNodes === false ? [] : ids
+  }
+
+  /**
+   * 接收视口可见性广播（P339）。
+   *
+   * 先裁剪选择集合，再 emit：树/表在收到这一帧时看到的已经是"不可见对象
+   * 不在选中里"，不会先亮一下再消失。
+   */
+  function applyViewportVisibility(detail) {
+    const source = detail !== null && typeof detail === 'object' ? detail : {}
+    const hiddenMembers = normalizeSelectionIds(source.hiddenMembers)
+    const showNodes = source.showNodes !== false
+    const previous = state.viewportVisibility
+    const sameHidden =
+      previous.hiddenMembers.length === hiddenMembers.length &&
+      previous.hiddenMembers.every((id, index) => id === hiddenMembers[index])
+    if (sameHidden && previous.showNodes === showNodes) return false
+    state.viewportVisibility = { hiddenMembers, showNodes }
+    const hidden = new Set(hiddenMembers)
+    const members = state.selectionSet.members.filter((id) => !hidden.has(id))
+    const nodes = showNodes ? state.selectionSet.nodes : []
+    const changed =
+      members.length !== state.selectionSet.members.length ||
+      nodes.length !== state.selectionSet.nodes.length
+    if (changed) {
+      state.selectionSet = { members, nodes }
+      if (state.selection?.kind === 'member') {
+        const id = positiveId(state.selection.id)
+        if (id !== undefined && hidden.has(id)) {
+          state.selection =
+            members.length > 0 ? { kind: 'member', id: members.at(-1) } : null
+        }
+      } else if (state.selection?.kind === 'node') {
+        if (!showNodes) state.selection = null
+      }
+    }
+    emit()
+    return true
+  }
+
   /** 选择实体（界面状态，不是文档编辑；不会触发 document-changed）。 */
   function select(selection) {
+    // P339：隐藏对象不可选中——模型树/表格点它等于没点，而不是"选中一个
+    // 看不见的构件"再让删除/指定作用上去。
+    if (selectionHidden(selection)) return false
     state.selection = selection ?? null
     // 树/表点击是单选：同步集合，避免还显示上一次框选的规模。
     state.selectionSet = selectionSetOf(state.selection)
@@ -1428,6 +1503,7 @@ export function createWorkbenchStore(options = {}) {
     // 离开编组选中：清掉画布上的编组高亮（连接线 / 节点标记），否则会一直亮。
     if (state.selection?.kind !== 'group') requestGroupHighlight(null)
     emit()
+    return true
   }
 
   /**
@@ -1443,8 +1519,10 @@ export function createWorkbenchStore(options = {}) {
    */
   function setViewportSelection(detail) {
     const source = detail !== null && typeof detail === 'object' ? detail : {}
-    const members = normalizeSelectionIds(source.members)
-    const nodes = normalizeSelectionIds(source.nodes)
+    // 视口在隐藏后会立即广播"选择已裁剪"；这里是跨包边界的第二道保险：
+    // 旧版本视口 / 迟到的事件不能把隐藏 id 写回工作台选择。
+    const members = visibleMembers(normalizeSelectionIds(source.members))
+    const nodes = visibleNodes(normalizeSelectionIds(source.nodes))
     // 以下三个是视口新增的可选字段：旧版视口的广播没有它们，按"没有"处理。
     const links = normalizeSelectionIds(source.links)
     const supports = normalizeSelectionIds(source.supports)
@@ -1602,7 +1680,7 @@ export function createWorkbenchStore(options = {}) {
     if (kind !== 'section' && kind !== 'material') return { ok: false, count: 0 }
     const wanted = positiveId(id)
     if (wanted === undefined) return { ok: false, count: 0 }
-    const members = definitionMembers(kind, wanted)
+    const members = visibleMembers(definitionMembers(kind, wanted))
     if (members.length === 0) {
       api?.notify?.(
         t(
@@ -1755,7 +1833,7 @@ export function createWorkbenchStore(options = {}) {
     }
     const wanted = positiveId(group.id)
     if (wanted === undefined) return { ok: false, count: 0 }
-    const members = groupMembers(wanted)
+    const members = visibleMembers(groupMembers(wanted))
     state.selection = { kind: 'group', id: wanted }
     state.selectionSet = { members, nodes: [] }
     state.groupFilter = { id: wanted }
@@ -2047,6 +2125,11 @@ export function createWorkbenchStore(options = {}) {
     targetWindow?.addEventListener?.(eventName, handleDocumentReplaced)
   }
 
+  // P339：视口隐藏集合 / 整类显示模式变化时同步镜像，并裁剪已选中的隐藏对象。
+  targetWindow?.addEventListener?.('bio:struct-visibility-changed', (event) => {
+    applyViewportVisibility(event?.detail)
+  })
+
   /** 记一条事件到消息表（只保留最近 `MAX_EVENTS` 条）。 */
   function recordEvent(event, extra = {}) {
     state.events = [
@@ -2235,6 +2318,8 @@ export function createWorkbenchStore(options = {}) {
     resetAnalysisStatus,
     select,
     setViewportSelection,
+    /** 视口可见性广播的接收器（窗口事件或宿主直接调用）。 */
+    applyViewportVisibility,
     /** 点截面/材料定义行：选中引用它的构件 + 设置构件表过滤（见 selectDefinition）。 */
     selectDefinition,
     clearDefinitionFilter,

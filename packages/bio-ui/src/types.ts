@@ -531,6 +531,13 @@ export interface Shell {
   /** 切换到指定工作区（活动面板会重挂，区域贡献随之重建）。 */
   selectWorkspace(id: string): void
   /**
+   * 把工作区（项目）选择器挂到 `container`，返回归还函数。
+   *
+   * P339：选择器从左边栏移到右栏「工作区」面板顶部。外壳仍持有同一个
+   * `<select>`（选项/当前值/切换语义只有一份），面板只提供挂载容器。
+   */
+  mountWorkspaceSelect(container: HTMLElement): () => void
+  /**
    * 订阅工作区切换，返回注销函数。
    *
    * 插件用它拿到"用户换项目了"的通知，不必占用 `createShell` 的选项。

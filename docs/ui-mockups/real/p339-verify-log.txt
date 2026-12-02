@@ -1,0 +1,87 @@
+P339 真机验收日志
+运行：node docs/ui-mockups/real/p339-acceptance.mjs
+端口：5239（BIO_P339_PORT 可覆盖）
+夹具：演示夹具 portal-frame / plate / solid-block
+覆盖：荷载下拉即时刷新与只列工况、实体轮廓随截面更新、节点/框架/面/体块
+      隐藏不可选中、状态栏分类计数、面显示实体模式、全局线荷载对话框、
+      +/− 按钮、项目选择在右栏「工作区」面板。
+服务 PID=1456839 端口 5239
+PASS 页面加载：门式刚架进入工作台（画布/树就绪）
+PASS 左栏不再显示项目选择：0
+PASS 右栏「工作区」面板顶部有项目选择：1
+PASS 右栏面板标题是「工作区」：工作区
+PASS 项目下拉包含夹具工作区：["portal-frame","cantilever","plate","solid-block","two-story-staged","space-truss","steel-frame","concrete-frame"]
+PASS 切换项目行为不变（视口打开 plate）
+PASS 切回项目行为不变（视口打开 portal-frame）
+PASS 全部展开按钮只显示 +
+PASS 全部折叠按钮只显示 −
+PASS aria-label 保留展开说明：{"aria":"展开全部分组（含施工阶段等动态分组）","title":"展开全部分组（含施工阶段等动态分组）"}
+PASS title 保留折叠说明：{"aria":"折叠全部分组，只保留组头与计数","title":"折叠全部分组，只保留组头与计数"}
+PASS 点 + 后展开 4 根构件：4
+PASS 点 − 后回到组头：0
+PASS 状态栏有选中计数项
+PASS 计数项与锁定按钮同处 leading 区
+PASS 初始节点 0：选中：节点 0 · 框架 0 · 面 0 · 体块 0
+PASS 初始框架 0：选中：节点 0 · 框架 0 · 面 0 · 体块 0
+PASS 初始面 0：选中：节点 0 · 框架 0 · 面 0 · 体块 0
+PASS 初始体块 0：选中：节点 0 · 框架 0 · 面 0 · 体块 0
+PASS 选中 3 根框架 → 框架 3：选中：节点 0 · 框架 3 · 面 0 · 体块 0
+PASS 选中 1 个节点 → 节点 1：选中：节点 1 · 框架 0 · 面 0 · 体块 0
+PASS 清空选择 → 计数归零
+PASS 选中后「隐藏选中」可用
+PASS 隐藏集合写入构件 #1：[1]
+PASS 隐藏后取消已选：[]
+PASS 隐藏后状态栏计数为 0
+PASS 模型树点隐藏构件不再选中
+PASS 「显示全部」可用
+PASS 显示全部清空隐藏集合
+PASS 显示全后模型树可重新选中
+PASS 结点隐藏后模型树点结点不选中
+PASS 结点隐藏后计数仍为 0
+PASS 显示点后模型树可重新选中结点
+PASS 下拉列出恒载：["恒载 · 工况","风载 · 工况"]
+PASS 下拉列出风载：["恒载 · 工况","风载 · 工况"]
+PASS 下拉不列荷载组合 基本组合：["恒载 · 工况","风载 · 工况"]
+PASS 下拉没有组合类型后缀：["恒载 · 工况","风载 · 工况"]
+PASS AI/脚本新增工况成功：{"status":200,"body":{"ok":true,"action":"create","caseName":"P339新增"}}
+PASS 新增工况后下拉立即出现（无需刷新页面）：["恒载 · 工况","风载 · 工况","P339新增 · 工况"]
+PASS 刷新后仍不列组合
+PASS AI/脚本修改工况定义成功：{"status":200,"body":{"ok":true,"action":"update","caseName":"P339新增"}}
+PASS 修改工况后下拉仍立即列出该工况：["恒载 · 工况","风载 · 工况","P339新增 · 工况"]
+PASS 修改后仍不列组合
+PASS AI/脚本删除工况成功：{"status":200,"body":{"ok":true,"action":"remove","caseName":"P339新增"}}
+PASS 删除后下拉立即移除该工况：["恒载 · 工况","风载 · 工况"]
+PASS 删除后原有工况仍在
+PASS 默认面显示 = 线框
+PASS 填充命令写入 filled
+PASS 填充命令勾选
+PASS 实体命令写入 solid
+PASS 实体命令勾选且互斥
+PASS 实体与填充画面不同（厚度可见）
+PASS 隐藏命令写入 hidden
+PASS 面隐藏后模型树点面不选中
+PASS 面恢复线框后模型树可重新选中面
+PASS 线框命令恢复 wire
+PASS 面显示组有 4 个命令：4
+PASS 体块隐藏命令写入 hidden
+PASS 体块隐藏后模型树点体块不选中
+PASS 体块恢复显示后模型树可重新选中
+PASS 框架切到实体模式
+PASS 文档里有可编辑截面：["截面 400×400","截面 300×600"]
+PASS AI/脚本修改截面尺寸成功：{"status":200,"body":{"kind":"section","action":"update","id":6}}
+PASS 视口文档快照立即采用新截面（P339 origin 修复）：{"b":0.7,"h":1.1}
+PASS 实体轮廓画面随截面更新（不是旧轮廓）
+PASS 选中框架后「框架荷载」可用
+PASS 线荷载坐标系含局部：["local","global","gravity"]
+PASS 线荷载坐标系含整体：["local","global","gravity"]
+PASS 线荷载坐标系含重力：["local","global","gravity"]
+PASS 整体轴含 X/Y/Z：["z","y","x"]
+PASS 局部轴仍只有 y/z：["z","y"]
+PASS API 写入 global-X 框架线荷载：{"status":200,"body":{"ok":true,"action":"add","patternId":10,"loadIndex":1}}
+PASS 文档保留 global-X 线荷载：{"kind":"line","member":1,"direction":"global-X","q":5000}
+PASS 已有局部/全局荷载默认字段不变（q2 不伪造）
+PASS 浏览器 console / pageerror 0 error
+
+汇总：75/75 PASS
+
+结果：75/75 PASS

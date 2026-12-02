@@ -222,6 +222,7 @@ export const bioUiMessages = {
     'bio-ui.shell.33': "状态项 {p0} 缺少 text()：状态栏没有可显示的文案",
     'bio-ui.shell.34': "状态项 id 重复：{p0}",
     'bio-ui.shell.35': "[bio-ui] 状态项 {p0} 的 onClick 抛错：{p1}",
+    'bio-ui.shell.36': "mountWorkspaceSelect 需要一个可挂载的容器元素",
     // 客户端工具注册表（bio-ui/src/client-tools.ts）的契约错误。
     // 这些消息会直接进 AI 面板/控制台，必须能跟着界面语言切换。
     'bio-ui.tools.1': "客户端工具必须是一个对象",

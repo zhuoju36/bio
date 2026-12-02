@@ -85,11 +85,11 @@ function createStore(initial = {}) {
       return values.showPointLoads || values.showFrameLoads || values.showSurfaceLoads
     },
     loadDisplayCaseName() {
-      if (typeof values.previewCaseName === 'string' && values.previewCaseName !== '') {
-        return values.previewCaseName
-      }
-      if (typeof values.caseName === 'string' && values.caseName !== '') return values.caseName
-      return '恒载'
+      // P339：与真实 store 同口径——只认荷载工况；组合不借结果工况混进来。
+      const names = loadCaseNames(values.document)
+      if (names.includes(values.previewCaseName)) return values.previewCaseName
+      if (names.includes(values.caseName)) return values.caseName
+      return names[0] ?? null
     },
     setLoadVisibility(patch) {
       const before = `${values.showPointLoads},${values.showFrameLoads},${values.showSurfaceLoads}`
@@ -217,12 +217,13 @@ test('loadCaseNames / loadCombinationNames：文档顺序、去重、坏条目�
   }
 })
 
-test('loadCaseChoices：工况在前、组合在后，标签带类型后缀', () => {
+test('loadCaseChoices：只列荷载工况，不列荷载组合（P339 用户裁决）', () => {
   assert.deepEqual(loadCaseChoices(DOCUMENT), [
     { value: '恒载', label: `恒载 · ${zh('struct.load.display.case-kind.case')}` },
     { value: '风载', label: `风载 · ${zh('struct.load.display.case-kind.case')}` },
-    { value: '基本组合', label: `基本组合 · ${zh('struct.load.display.case-kind.combination')}` },
   ])
+  // 组合仍可用于结果 / 结果筛选，但不出现在「显示荷载」的工况下拉。
+  assert.equal(loadCaseChoices(DOCUMENT).some((choice) => choice.value === '基本组合'), false)
   assert.deepEqual(loadCaseChoices(null), [])
 })
 
@@ -305,10 +306,10 @@ test('打开某一类荷载不写任何工况：画布由 loadDisplayCaseName �
 test('荷载工况下拉：只写 previewCaseName，结果 caseName 不变', () => {
   const { store, commands, reports } = build({ caseName: '基本组合', previewCaseName: null })
   const command = byId(commands, 'struct.load.display.case')
-  assert.equal(command.options().length, 3)
-  assert.equal(command.selected(), '基本组合', '没有预览选择时回落到结果当前工况')
+  assert.equal(command.options().length, 2, '只列两条荷载工况')
+  assert.equal(command.selected(), '恒载', '结果当前工况是组合时回落到第一条荷载工况')
   assert.equal(command.enabled(), true)
-  assert.equal(titleOf(command), zh('struct.load.display.case', { case: '基本组合' }))
+  assert.equal(titleOf(command), zh('struct.load.display.case', { case: '恒载' }))
 
   command.select('风载')
   assert.equal(store.previewCaseName, '风载')

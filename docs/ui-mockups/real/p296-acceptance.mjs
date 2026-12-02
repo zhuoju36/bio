@@ -183,7 +183,7 @@ try {
 
   /* ── M0：独立 Ribbon + 客户端模块 ─────────────────────────── */
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '外壳就绪')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon').count()) === 1, '外壳就绪')
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), '钢结构页签加载', 30000)
   const tabs = await page.locator('.bio-shell-ribbon-tab').allTextContents()
   expect(tabs.includes('钢结构'), 'M0 独立 Ribbon「钢结构」存在', tabs.join(' / '))
@@ -297,7 +297,11 @@ try {
   await postJson('/api/steel/groups/delete', { id: 'g-ui' })
 
   /* ── M2/M3：打开钢框架夹具 + 求解 + 运行验算 ─────────────── */
+  // P339：项目选择在右栏「工作区」标签面板里，先切到该标签。
+  await page.locator('[data-panel="bio-plugin-files.workspace"]').first().click()
+  await page.waitForSelector('select.bio-workspace-select', { timeout: 30_000 })
   await page.locator('select.bio-workspace-select').selectOption('steel-frame')
+  await page.locator('[data-panel="struct-workbench.properties"]').first().click()
   await waitUntil(async () => {
     const state = await steelState()
     return state?.documentName === '钢结构门式刚架' && state.members.length === 3
@@ -545,7 +549,7 @@ try {
   expect((await getJson('/api/steel/state')).status === 503, 'M5 禁用后 /api/steel/state 503（无残留路由）')
   expect((await structState()) !== null, 'M5 禁用后基础结构 /api/struct/state 仍正常')
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '禁用后页面加载')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon').count()) === 1, '禁用后页面加载')
   const tabsAfterDisable = await page.locator('.bio-shell-ribbon-tab').allTextContents()
   expect(!tabsAfterDisable.includes('钢结构'), 'M5 禁用后 Ribbon 无「钢结构」残留')
   const rightTabsAfterDisable = await page.locator('.bio-slot-right .bio-tab').allTextContents()
@@ -569,7 +573,7 @@ try {
     return response.status === 200 && response.json.plugins.some((plugin) => plugin.id === 'bio-plugin-steel-design' && plugin.enabled === true)
   }, '插件重新启用')
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '重新启用后页面加载')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon').count()) === 1, '重新启用后页面加载')
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), '重新启用后页签恢复')
   expect((await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), 'M5 重新启用后 Ribbon 恢复')
   const sidecarText = readFileSync(sidecarFile, 'utf8')

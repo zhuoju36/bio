@@ -62,9 +62,13 @@
   - 三角形：`q: 0, q2: q`（i 端为零）或 `q: q, q2: 0`（j 端为零）；
   - 梯形：`q ≠ q2`。
 - 派生把 `q` 写进 IR `components`、`q2` 写进 `ramp`，适配层调用内核
-  `setFrameLoad(id, axis, q1, q2)`；方向支持 `local-y` / `local-z` / `gravity`
-  （`gravity` 逐单元完整分解：横向 qy/qz 进 `ElementLoad`；轴向按等效端节点力，
-  见 §3）。
+  `setFrameLoad(id, axis, q1, q2)`；方向支持 `local-y` / `local-z` /
+  `global-X` / `global-Y` / `global-Z` / `gravity`。全局方向（含 `gravity`）逐单元
+  投影到构件局部轴：横向 qy/qz 进 `ElementLoad`，轴向分量按**等效端节点力**
+  （IR `equivalentLoads` + `forces`）施加，结果标签会注明"等效"。
+- `global-Z` 的正方向是 **+Z**（向下要写负 q）；`gravity` 是"q > 0 向下"的历史
+  特例，两者不是别名。局部轴仍只支持 y/z（`local-x` 是轴向均布，femrs frame3d
+  没有 qx 入口，派生层会显式失败并给出路）。
 - 两端都是 0 会以 `line-load-empty` 显式失败（不造一条全零荷载）。
 - 合力 `L(q1+q2)/2`，别把 `q` 当成“整根构件的总力”。
 

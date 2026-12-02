@@ -135,6 +135,12 @@ export const workbenchMessages = {
       '模型内部按 SI 存储（长度 m、力 N、力矩 N·m）；界面按当前单位系统显示：' +
       '长度 {length}、力 {force}、弯矩 {moment}、应力 {stress}。' +
       '在「设置 → 显示 → 结果显示单位」切换；只改显示，不改文档、不重新求解。',
+    // P339：状态栏锁定按钮右侧的选择分类计数。无选中时显示 0，不隐藏按钮
+    // （隐藏会让状态栏左右跳动，用户也看不出"计数还在，只是没有选中"）。
+    'workbench.selection.status': '选中：节点 {nodes} · 框架 {frames} · 面 {surfaces} · 体块 {solids}',
+    'workbench.selection.status-title':
+      '当前选择的分类计数（节点 / 框架 / 面 / 体块）。隐藏的对象会被移出选择，' +
+      '因此这里的数字就是"现在还能操作的对象数"。',
     'workbench.lock.action.edit': '修改模型',
     'workbench.lock.action.property-apply': '应用属性修改',
     'workbench.lock.action.table-edit': '编辑表格数据',
@@ -3121,6 +3127,9 @@ export const workbenchMessages = {
       'The model is stored in SI (length m, force N, moment N·m); the UI shows length in {length}, force in {force}, ' +
       'moment in {moment} and stress in {stress}. Switch it in Settings → Display → Result units; ' +
       'this only changes the display, not the document, and does not re-solve.', // needs-review
+    'workbench.selection.status': 'Selected: nodes {nodes} · frames {frames} · surfaces {surfaces} · solids {solids}', // needs-review
+    'workbench.selection.status-title':
+      'Counts of the current selection by category (nodes / frames / surfaces / solids). Hidden objects are removed from the selection, so these are the objects you can still act on.', // needs-review
     'workbench.lock.action.edit': 'modify the model', // needs-review
     'workbench.lock.action.property-apply': 'apply property changes', // needs-review
     'workbench.lock.action.table-edit': 'edit table data', // needs-review
