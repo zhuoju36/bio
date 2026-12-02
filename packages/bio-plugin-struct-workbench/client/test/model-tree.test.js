@@ -477,27 +477,27 @@ test('面板：点击构件行 → store.select(member)；点节点 → store.se
   unmount()
 })
 
-test('面板：分组可折叠（▸/▾），折叠后内容收起、计数仍在', () => {
+test('面板：分组可折叠（+/−），折叠后内容收起、计数仍在', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocument())
   const { container, unmount } = mountTree(store)
 
   // P7.7：默认全部折叠。点一次展开构件组。
-  assert.equal(findElement(container, 'groupHeader', 'members').children[0].textContent, '▸')
+  assert.equal(findElement(container, 'groupHeader', 'members').children[0].textContent, '+')
   assert.doesNotMatch(container.textContent, /框架 #1/)
   const header = findElement(container, 'groupHeader', 'members')
   click(header)
   assert.match(container.textContent, /框架 #1/)
   assert.equal(
     findElement(container, 'groupHeader', 'members').children[0].textContent,
-    '▾',
+    '−',
     '展开态箭头',
   )
 
   click(findElement(container, 'groupHeader', 'members'))
   assert.doesNotMatch(container.textContent, /框架 #1/, '折叠后不再列出构件')
   assert.match(container.textContent, /框架/, '分组标题与计数始终可见')
-  assert.equal(findElement(container, 'groupHeader', 'members').children[0].textContent, '▸')
+  assert.equal(findElement(container, 'groupHeader', 'members').children[0].textContent, '+')
 
   click(findElement(container, 'groupHeader', 'members'))
   assert.match(container.textContent, /框架 #1/, '再点一次展开')
@@ -1107,7 +1107,7 @@ test('P2b 模型树：组头/行内动作结构可断言，虚拟列表复用不
     container,
     (element) => element.dataset.groupHeader === 'members',
   )[0]
-  assert.equal(collapsedHeader.children[0].textContent, '▸', '默认折叠箭头')
+  assert.equal(collapsedHeader.children[0].textContent, '+', '默认折叠箭头')
 
   click(findElement(container, 'action', 'expand-all'))
 
@@ -1117,7 +1117,7 @@ test('P2b 模型树：组头/行内动作结构可断言，虚拟列表复用不
   )[0]
   assert.ok(groupHeader, '组头应存在')
   assert.match(groupHeader.className, /bio-tree-group-header/)
-  assert.equal(groupHeader.children[0].textContent, '▾', '展开态箭头')
+  assert.equal(groupHeader.children[0].textContent, '−', '展开态箭头')
   assert.equal(groupHeader.style.fontSize, undefined, '组头不写内联字号')
 
   const rows = collectElements(container, (element) => element.dataset.index !== undefined)

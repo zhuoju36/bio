@@ -1,15 +1,19 @@
-演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:40197/
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:44225/
 PASS ① 服务端 profile = struct：struct
 PASS ① 门式刚架打开（模型树 / 画布就绪）
-PASS ① 材料分区走统一 Tree（.bio-tree-definitions [role=tree]）
-PASS ① 材料 Tree 开启虚拟窗口（.bio-ui-tree--virtual）
-PASS ① 材料 Tree 只挂可见窗口行：1
-PASS ① 材料组头保留 data-group-header 定位器
+PASS ① 模型树有统一滚动 body（.bio-tree-scroll）
+PASS ① 虚拟列表只挂可见窗口行：16
+PASS ① 模型树容器内没有 thead（材料组不在表头行）：0
+PASS ① 材料组头在树 body 内（data-group-header 定位器）
+PASS ① 材料是树 body 的第 1 组：materials
+PASS ① 折叠态只显示 + 符号：+
 PASS ① 材料组默认折叠（aria-expanded=false）：false
-PASS ① 组头 aria-level=1：1
-PASS ① 键盘 → 展开材料组：true
-PASS ① 展开后焦点仍在组头（虚拟窗口重绘不丢焦点）：materials
-PASS ① 键盘 ← 折叠材料组
+PASS ① 组头 role=button（键盘可达）：button
+PASS ① 组头 tabindex=0：0
+PASS ① 键盘 Enter 展开材料组：true
+PASS ① 展开态只显示 − 符号：−
+PASS ① 展开后焦点仍在组头（虚拟列表重绘不丢焦点）
+PASS ① 键盘 Space 折叠材料组
 PASS ① 属性面板走 PropertyInspector（.bio-ui-inspector）
 PASS ① 属性表有数据行：8
 PASS ① 求解返回 200
@@ -23,7 +27,7 @@ PASS ① 底栏表渲染数据行：3
 PASS ① 底栏表只挂可见窗口行：3
 PASS ① 底栏表初始有一个 roving tab stop：1
 PASS ① struct 阶段 0 pageerror / console error
-演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:36871/
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:34713/
 PASS ② Table 10k 行 aria-rowcount：10001
 PASS ② Table 只挂可见窗口行：20
 PASS ② Table DOM 节点常数级：78
@@ -84,4 +88,4 @@ PASS ② SearchBox 另一个实例仍有样式高度：18px
 PASS ② 最后一个 SearchBox 销毁移除样式
 PASS ② harness 阶段 0 pageerror / console error
 
-P324 真机验收：83 / 83 通过
+P324 真机验收：87 / 87 通过

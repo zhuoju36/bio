@@ -1,4 +1,4 @@
-演示服务 PID=1338890（端口 5470，数据 /tmp/p313-acc-data）
+演示服务 PID=1369281（端口 5470，数据 /tmp/p313-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5470
 演示服务已启动：http://127.0.0.1:5470/
 PASS 演示服务启动（BIO_PROFILE=struct）
@@ -64,7 +64,7 @@ PASS P313-10 分析页没有标题
 PASS P313-10 分析页没有统计说明
 PASS P313-10 分析页没有右键操作说明
 PASS P313-09 动作按钮不折叠（没有展开行）
-PASS P313-09 动作按钮常显在工况行内：3
+PASS P313-09 动作按钮常显在工况行内：2
 PASS P313-09 没有删除工况按钮
 PASS P313-09 运行此工况 / 删除结果合并为同一按钮：bio-case-action bio-case-run
 PASS P313-08 测试连接创建成功：200
@@ -83,7 +83,7 @@ PASS P313-11 视图右侧显示荷载颜色条：荷载量值（各类归一）
 PASS P313-11 色条是渐变（按量值着色）：<div style="width:200px;margin-left:-116px;text-align:right;min-height:26px;marg
 PASS portal-frame 真机 femrs 求解完成
 PASS P313-09 有结果的工况显示「删除结果」而非「运行」：2
-PASS P313-09 组合行保留「删除组合」动作
+PASS P313-09 工况树不再列组合行（P334 起组合由定义/结果页管理）：0
 PASS P313-09 动作按钮位于工况名同一行（不是独立菜单行）
 PASS P313-12 Ribbon 按钮文字不以省略号结尾
 PASS P313-12 Ribbon 按钮文字不显示数量
