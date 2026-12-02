@@ -5,6 +5,14 @@
 > （`geo-commandline-dock.js`）把历史/提示/chips/输入/补全迁到壳，执行器侧栏
 > 保留。**不改命令/状态语义**；颜色、字号、间距全部走 `--bio-*` token。
 
+> **P344 后续（命令运行时 Phase 3）**：本文描述的「3D 命令坞保留执行器侧栏
+> 与命令语义」继续成立，但**注册/渲染权已移交** `bio-plugin-command`：3D 改为
+> 注册 `CommandProvider`（`client/command-provider.js`），薄插件按
+> `layout: 'split'` 搭建 `.bio-cmd-dock` 骨架 + 右侧 `command-proposals` +
+> `command-vsplit` + `command-input-hint` + 徽标；3D 不再注册
+> `bio-plugin-cad3d.commandline`。本文的定位器/键盘/文案契约由
+> `p344-acceptance.mjs`（arch-scheme，76/76）继续钉住。
+
 ## 0. 结论
 
 1. **A 完成**：`CommandDock` 的候选从"字符串数组"扩展成字符串或富候选
@@ -121,7 +129,8 @@
   的断言继续成立。
 - **token**：新增 CSS 全部 `var(--bio-*)`；`check:styles` 新增 0，基线未放宽。
 - **旧宿主退化**：`typeof api.ui.CommandDock === 'function'` 才走壳；缺失时
-  自建实现原样可用（`geo-commandline-dock-mount.test.js` 用替身 DOM 覆盖）。
+  自建实现原样可用（P328 用 `geo-commandline-dock-mount.test.js` 的替身 DOM 覆盖；
+  P344 起该路径已被 provider + 薄插件取代，测试改为 `command-provider.test.js`）。
 
 ## 4. 未迁移 / 限制（如实）
 
@@ -139,9 +148,11 @@
 5. **`Enter` 的两态语义**：边打边列且未移动活动项时 Enter 提交文本（P235 语义）；
    移动过之后 Enter 选中并执行。与旧实现一致；与 2D `P324 A3` 的"Enter 只选
    不执行"不同——因为 3D 传了 `onPick`（点候选即执行），2D 不传。
-6. **旧宿主路径未在真机页面覆盖**：演示宿主总提供 `api.ui.CommandDock`；旧实现
+6. **旧宿主路径未在真机页面覆盖**：演示宿主总提供 `api.ui.CommandDock`；P328
    用 `client/test/geo-commandline-dock-mount.test.js` 的替身 DOM 验收挂载、
-   定位器、Tab/Enter/Esc/chips/setPrompt 与卸载。
+   定位器、Tab/Enter/Esc/chips/setPrompt 与卸载。P344 删除自建 mount 路径后，
+   该测试由 `client/test/command-provider.test.js`（provider 语义 + 薄插件
+   split 骨架）接替。
 7. **历史回看去重**：旧实现用 `createCommandHistory`（连续重复去重）；壳的
    ↑ 回看取 `echo` 历史，连续执行同一命令会出现两条。行为差异仅在"重复同一个
    命令后连按 ↑"的条数，不影响执行。
@@ -187,7 +198,7 @@
 | 包 | 结果 |
 |---|---|
 | bio-ui | 428 / 428（`command-dock.test.ts` +7：富候选渲染/稳定值/键盘/边打边列/过滤/宿主布局/Backspace-CtrlL-submit） |
-| bio-plugin-cad3d client | 1154 / 1154（`geo-commandline-dock-mount.test.js` +2：旧宿主自建实现、壳实现） |
+| bio-plugin-cad3d client | 1154 / 1154（P328 时；`geo-commandline-dock-mount.test.js` +2。P344 改为 `command-provider.test.js` 10 条） |
 | bio-plugin-cad client | 33 / 33（4 跳过） |
 | demo-web | 1587 / 1587（14 跳过） |
 
@@ -200,5 +211,5 @@
 | `packages/bio-ui/src/test-dom.ts` | 替身补 `children` / `replaceChildren`（命令坞按它裁历史、重置容器） |
 | `packages/bio-plugin-cad3d/client/geo-commandline-dock.js` | 拆成"共享命令语义 + 壳实现 + 旧实现"，保留全部业务定位器/键盘 |
 | `packages/bio-plugin-cad3d/client/index.js` | 把 `api.ui` 传给命令坞标签（有 `CommandDock` 才走壳） |
-| `packages/bio-plugin-cad3d/client/test/geo-commandline-dock-mount.test.js` | 两条挂载路径的单测 |
+| ~~`packages/bio-plugin-cad3d/client/test/geo-commandline-dock-mount.test.js`~~ | P344 删除（自建 mount 路径退场），由 `command-provider.test.js` 接替 |
 | `docs/ui-mockups/real/p328-acceptance.mjs` | 真机验收（84 断言） |

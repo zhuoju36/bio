@@ -140,7 +140,11 @@ import {
   formatCommandHelp,
   rankCommandCandidates,
 } from './geo-commandline.js'
-import { COMMAND_DOCK_STYLES, createCommandDockTab } from './geo-commandline-dock.js'
+import { COMMAND_DOCK_STYLES } from './geo-commandline-dock.js'
+import {
+  CAD3D_COMMAND_PROVIDER_ID,
+  createCad3dCommandProvider,
+} from './command-provider.js'
 import {
   deleteCommandAlias,
   listCommandAliases,
@@ -3564,64 +3568,84 @@ export default {
     let curvePromptSession = null
     /** P297：最近一次网格导出的结果（验收/调试确认字节真的来自内核）。 */
     let lastMeshExport = null
-    const dockSupported = typeof api.registerDockTab === 'function'
-    const commandDockTab =
-      doc === null || !dockSupported
-        ? null
-        : createCommandDockTab(doc, {
-            run: (text) => submitCommandLine(text),
-            complete: (text) => commandLineCompletion(text),
-            cancel: () => cancelActiveCommand(),
-            // P328：宿主提供统一命令坞壳时走 bio-ui CommandDock（历史/提示/
-            // chips/输入/补全），命令执行仍由本文件的 run/cancel 负责。
-            ui: api.ui,
-            // P236/P242：绘制与命令选择会话接管输入/空 Enter/Backspace/Esc；
-            // 都未激活时回调返回 null/false，dock 继续走普通命令语义。
-            // P242 的选择阶段优先：Enter 完成选择、Esc 取消且零写入。
-            beforeSubmit: (text) => {
-              const selected = selectionController?.submitInput?.(text)
-              if (selected !== null && selected !== undefined) return selected
-              const drawn = drawController?.submitInput?.(text)
-              if (drawn !== null && drawn !== undefined) return drawn
-              // P289：曲面命令的参数/选项提示（Enter 接受默认、Esc 取消）。
-              const prompted = surfacePromptSession?.submitInput?.(text)
-              if (prompted !== null && prompted !== undefined) return prompted
-              // P297：网格命令的参数/选项提示（与曲面会话同一套 Enter/Esc）。
-              const meshPrompted = meshPromptSession?.submitInput?.(text)
-              if (meshPrompted !== null && meshPrompted !== undefined) return meshPrompted
-              // P298：曲线编辑命令的参数/选项提示（同上）。
-              const curvePrompted = curvePromptSession?.submitInput?.(text)
-              if (curvePrompted !== null && curvePrompted !== undefined) return curvePrompted
-              // P292：控制点「移动」命令的坐标输入（dx,dy,dz / @dx,dy / w x,y,z）。
-              return submitControlPointMoveInput(text)
-            },
-            beforeEscape: () =>
-              selectionController?.cancel?.({ silent: true }) === true ||
-              drawController?.cancel?.({ silent: true }) === true ||
-              surfacePromptSession?.cancel?.({ silent: true }) === true ||
-              meshPromptSession?.cancel?.({ silent: true }) === true ||
-              curvePromptSession?.cancel?.({ silent: true }) === true ||
-              cancelControlPointMovePrompt(),
-            // P256/C4：选择阶段空输入 Backspace = 撤回最后一个候选（对象/子对象
-            // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”，
-            // P289 曲面提示会话则回退一个参数步骤。
-            onBackspace: () =>
-              selectionController?.backspace?.() === true ||
-              drawController?.backspace?.() === true ||
-              surfacePromptSession?.backspace?.() === true ||
-              meshPromptSession?.backspace?.() === true ||
-              curvePromptSession?.backspace?.() === true,
-            // P289/P297/P298：输入框逐字符预览（键入数值时实时刷新内核预览）。
-            onInput: (text) =>
-              surfacePromptSession?.inputPreview?.(text) === true ||
-              meshPromptSession?.inputPreview?.(text) === true ||
-              curvePromptSession?.inputPreview?.(text) === true,
-          })
-    let disposeCommandDock = null
-    if (commandDockTab !== null) disposeCommandDock = api.registerDockTab(commandDockTab)
+    /**
+     * P344：命令坞的注册权归 `bio-plugin-command`。本插件**不再**注册
+     * `bio-plugin-cad3d.commandline` dock 标签，只注册一个 `CommandProvider`；
+     * 薄插件按 provider 的 dock 声明画 split 骨架（壳 + 右侧执行器栏）。
+     *
+     * 执行/取消/会话拦截仍由本文件负责：provider 的 `execute` 复刻旧 dock 的
+     * `submitCore` 顺序，`beforeSubmit`/`beforeEscape`/`onBackspace`/`onInput`
+     * 原样接回既有绘制/选择/曲面/网格/曲线提示会话、写事务闸门与徽标。
+     */
+    const commandSupported =
+      api.commands !== undefined &&
+      api.commands !== null &&
+      typeof api.commands.registerProvider === 'function'
+    const { provider: commandProvider, controller: commandDock } = createCad3dCommandProvider({
+      getCatalog: () => commandLineCatalog(),
+      getAliases: () => commandLineAliases(),
+      // 补全/执行/取消沿用既有入口，不改命令语义。
+      complete: (text) => commandLineCompletion(text),
+      run: (text) => submitCommandLine(text),
+      cancel: () => cancelActiveCommand(),
+      // P236/P242：绘制与命令选择会话接管输入/空 Enter/Backspace/Esc；
+      // 都未激活时回调返回 null/false，继续走普通命令语义。
+      // P242 的选择阶段优先：Enter 完成选择、Esc 取消且零写入。
+      beforeSubmit: (text) => {
+        const selected = selectionController?.submitInput?.(text)
+        if (selected !== null && selected !== undefined) return selected
+        const drawn = drawController?.submitInput?.(text)
+        if (drawn !== null && drawn !== undefined) return drawn
+        // P289：曲面命令的参数/选项提示（Enter 接受默认、Esc 取消）。
+        const prompted = surfacePromptSession?.submitInput?.(text)
+        if (prompted !== null && prompted !== undefined) return prompted
+        // P297：网格命令的参数/选项提示（与曲面会话同一套 Enter/Esc）。
+        const meshPrompted = meshPromptSession?.submitInput?.(text)
+        if (meshPrompted !== null && meshPrompted !== undefined) return meshPrompted
+        // P298：曲线编辑命令的参数/选项提示（同上）。
+        const curvePrompted = curvePromptSession?.submitInput?.(text)
+        if (curvePrompted !== null && curvePrompted !== undefined) return curvePrompted
+        // P292：控制点「移动」命令的坐标输入（dx,dy,dz / @dx,dy / w x,y,z）。
+        return submitControlPointMoveInput(text)
+      },
+      beforeEscape: () =>
+        selectionController?.cancel?.({ silent: true }) === true ||
+        drawController?.cancel?.({ silent: true }) === true ||
+        surfacePromptSession?.cancel?.({ silent: true }) === true ||
+        meshPromptSession?.cancel?.({ silent: true }) === true ||
+        curvePromptSession?.cancel?.({ silent: true }) === true ||
+        cancelControlPointMovePrompt(),
+      // P256/C4：选择阶段空输入 Backspace = 撤回最后一个候选（对象/子对象
+      // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”，
+      // P289 曲面提示会话则回退一个参数步骤。
+      onBackspace: () =>
+        selectionController?.backspace?.() === true ||
+        drawController?.backspace?.() === true ||
+        surfacePromptSession?.backspace?.() === true ||
+        meshPromptSession?.backspace?.() === true ||
+        curvePromptSession?.backspace?.() === true,
+      // P289/P297/P298：输入框逐字符预览（键入数值时实时刷新内核预览）。
+      onInput: (text) =>
+        surfacePromptSession?.inputPreview?.(text) === true ||
+        meshPromptSession?.inputPreview?.(text) === true ||
+        curvePromptSession?.inputPreview?.(text) === true,
+    })
+    /**
+     * provider 的注册推迟到 apply() 末尾：`commands()` 要读本文件后段才建立的
+     * 命令表/别名表，在这里注册会踩 `const commands` 的 TDZ。
+     */
+    let disposeCommandProvider = null
+    if (!commandSupported) {
+      // 缺少宿主命令服务时**不**偷偷回退到自注册标签：那会重新引入重复 tab
+      // 的所有权问题。明确说明缺哪个插件；旧宿主仍可用视口浮层命令行。
+      console.warn(
+        '[bio-plugin-cad3d] 宿主没有 api.commands（bio-plugin-command 未装配）：' +
+          '三维命令坞不可用；命令仍可用视口浮层命令行/功能区。',
+      )
+    }
 
     const commandLine =
-      doc === null || dockSupported
+      doc === null || commandSupported
         ? null
         : createGeoCommandLine(doc, {
             run: (text) => submitCommandLine(text),
@@ -4187,8 +4211,8 @@ export default {
       session: geoSession,
       getViewport: () => geoOverlay,
       getCPlane: () => activeCPlane,
-      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
-      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
     })
@@ -4215,17 +4239,17 @@ export default {
         subSelection.setSubMode(mode)
       },
       setSubObjectMode: (on) => subSelection.setMode(on === true),
-      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
-      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
       // P302/P309：选择阶段也把底部 dock 切到「命令」标签——提示/选项/输入都在
       // 里面，否则从功能区启动的选择命令会把提示写进看不见的 AI 标签。与
       // P289 曲面命令启动自动切标签同一口径。
-      openDock: () => commandDockTab?.open?.() ?? false,
+      openDock: () => commandDock?.open?.() ?? false,
       getViewport: () => geoOverlay,
       notify,
       // P256/C4：选择阶段的推进/回退/忽略/重选/撤回都进命令历史（dock 消息区），
       // 状态栏的「选择」项同时刷新成「选择中：<命令>（第 x/y 组，已选 n）」。
-      record: (kind, text) => commandDockTab?.appendMessage?.(kind, text) === true,
+      record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
       refresh: () => {
         api.refreshRibbon?.()
         selectionStatusHandle?.update?.()
@@ -4898,10 +4922,10 @@ export default {
       getGeoState: () => geoSession.getState(),
       resolveTarget: (kind, state) => resolveMeshPromptTarget(kind, state),
       getContext: (kind) => meshPromptContext(kind),
-      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
-      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
       notify,
-      record: (kind, text) => commandDockTab?.appendMessage?.(kind, text) === true,
+      record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
       setPreview: (preview) => meshPromptSetPreview(preview),
       previewEdit: (objectId, op, request) =>
         meshSession.previewEdit(objectId, op, request),
@@ -5095,10 +5119,10 @@ export default {
       clearPreview: () => {
         geoOverlay?.setDrawPreview?.(null)
       },
-      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
-      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
       notify,
-      record: (kind, text) => commandDockTab?.appendMessage?.(kind, text) === true,
+      record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
       refreshRibbon: () => api.refreshRibbon?.(),
       subscribeGeo: (listener) => geoSession.subscribe(listener),
       isCommandToken: (text) => {
@@ -7507,10 +7531,10 @@ export default {
     surfacePromptSession = createGeoSurfacePromptSession({
       getGeoState: () => geoSession.getState(),
       getCPlane: () => activeCPlane,
-      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
-      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
       notify,
-      record: (kind, text) => commandDockTab?.appendMessage?.(kind, text) === true,
+      record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
       setPreview: (preview) => geoOverlay?.setSurfacePreview?.(preview) ?? null,
       previewSpec: (spec) => surfaceSession.preview(spec),
       createSurface: async (payload) => {
@@ -8311,15 +8335,15 @@ export default {
     function hideMeshSelectModePrompt() {
       if (!meshSelectModePromptActive) return
       meshSelectModePromptActive = false
-      commandDockTab?.clearPrompt?.()
+      commandDock?.clearPrompt?.()
     }
 
     function showMeshSelectModePrompt() {
-      if (commandDockTab === null) return null
+      if (commandDock === null) return null
       const snapshot = subSelection.snapshot()
       const current = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? '面'
       meshSelectModePromptActive = true
-      commandDockTab.setPrompt({
+      commandDock.setPrompt({
         text: `网格子对象模式：${current}（v / e / f 或点选项，Enter 执行；Esc 清空选择）`,
         options: MESH_SUB_MODES.map((mode) => ({
           label: MESH_SUB_MODE_LABELS[mode],
@@ -8328,7 +8352,7 @@ export default {
           active: snapshot.subMode === mode,
         })),
       })
-      return commandDockTab.prompt()
+      return commandDock.prompt()
     }
 
     /**
@@ -8438,7 +8462,7 @@ export default {
     function hideMeshEditPrompt() {
       if (!meshEditPromptActive) return
       meshEditPromptActive = false
-      commandDockTab?.clearPrompt?.()
+      commandDock?.clearPrompt?.()
     }
 
     /** 编辑预览的可读摘要（dock 提示 / 通知共用一份文案）。 */
@@ -8864,9 +8888,9 @@ export default {
     }
 
     function showMeshEditPrompt(op, result, options) {
-      if (commandDockTab === null) return
+      if (commandDock === null) return
       meshEditPromptActive = true
-      commandDockTab.setPrompt({
+      commandDock.setPrompt({
         text: formatMeshEditPreview(op, result, options),
         options: meshEditPromptOptions(op).map((option) => ({
           ...option,
@@ -9268,14 +9292,14 @@ export default {
     function hideMeshAnalysisPrompt() {
       if (!meshAnalysisPromptActive) return
       meshAnalysisPromptActive = false
-      commandDockTab?.clearPrompt?.()
+      commandDock?.clearPrompt?.()
     }
 
     /** dock 提示行：分析摘要 + 可点击的切换项（与编辑预览同一套 dock 契约）。 */
     function showMeshAnalysisPrompt(text, options) {
-      if (commandDockTab === null) return
+      if (commandDock === null) return
       meshAnalysisPromptActive = true
-      commandDockTab.setPrompt({
+      commandDock.setPrompt({
         text,
         options: (options ?? []).map((option) => ({
           ...option,
@@ -10367,11 +10391,11 @@ export default {
       '移动控制点：输入 dx,dy,dz / @dx,dy / w x,y,z（绝对坐标）；Esc 取消'
 
     function showControlPointMovePrompt(text) {
-      commandDockTab?.setPrompt?.({
+      commandDock?.setPrompt?.({
         text: typeof text === 'string' && text !== '' ? text : CONTROL_POINT_MOVE_PROMPT,
         options: [],
       })
-      commandDockTab?.focus?.()
+      commandDock?.focus?.()
     }
 
     /** 启动移动输入（命令 `cad3d.controlpoints.move`）：零写入，等坐标。 */
@@ -10397,7 +10421,7 @@ export default {
     function endControlPointMovePrompt() {
       if (controlPointMovePrompt === null) return false
       controlPointMovePrompt = null
-      commandDockTab?.clearPrompt?.()
+      commandDock?.clearPrompt?.()
       return true
     }
 
@@ -10709,15 +10733,15 @@ export default {
           // 标签（AI 面板会 activate 自己），先把「命令」标签打开再启动，否则
           // 用户点了按钮却看不到提示。只对六条曲面创建命令生效，不改其它命令。
           if (Object.values(SURFACE_CREATE_COMMAND_IDS).includes(command.id)) {
-            commandDockTab?.open?.()
+            commandDock?.open?.()
           }
           // P297：网格命令的提示/选择也写在命令栏里，先切到「命令」标签。
           if (Object.values(MESH_PROMPT_COMMAND_IDS).includes(command.id)) {
-            commandDockTab?.open?.()
+            commandDock?.open?.()
           }
           // P298：曲线编辑命令的提示也写在命令栏里。
           if (Object.values(CURVE_PROMPT_COMMAND_IDS).includes(command.id)) {
-            commandDockTab?.open?.()
+            commandDock?.open?.()
           }
           if (spec === undefined) {
             if (selectionController?.isActive?.() === true) {
@@ -11469,7 +11493,7 @@ export default {
      */
     function rememberCommand(commandId) {
       if (typeof commandId !== 'string' || commandId === '') return
-      commandDockTab?.markLastCommand?.(commandId)
+      commandDock?.markLastCommand?.(commandId)
       commandLine?.markLastCommand?.(commandId)
     }
 
@@ -11481,7 +11505,7 @@ export default {
      * 直接 `submitCommandLine`，宿主再老也能重复。
      */
     function repeatLastCommand() {
-      const last = commandDockTab?.lastCommand?.() ?? commandLine?.lastCommand?.() ?? null
+      const last = commandDock?.lastCommand?.() ?? commandLine?.lastCommand?.() ?? null
       if (typeof last !== 'string' || last === '') {
         notify(COMMANDLINE_REPEAT_EMPTY_HINT, 'info')
         return {
@@ -11491,7 +11515,7 @@ export default {
           executed: false,
         }
       }
-      const docked = commandDockTab?.repeatLastCommand?.()
+      const docked = commandDock?.repeatLastCommand?.()
       if (docked !== undefined && docked !== null && docked.ok !== false) return docked
       const floated = commandLine?.repeatLastCommand?.()
       if (floated !== undefined && floated !== null && floated.ok !== false) return floated
@@ -12166,7 +12190,7 @@ export default {
         lastDocumentRef = nextDocument
         // 首屏加载不算用户写；之后的引用变化（命令 / AI / undo / 外部刷新）
         // 都让 dock 的共享版本 +1，AI 提案应用前据此发现"文档已被改过"。
-        if (!first && nextDocument !== null) commandDockTab?.noteDocumentChange?.()
+        if (!first && nextDocument !== null) commandDock?.noteDocumentChange?.()
       }
       // P293：文档变化（拖极点写入/撤销/重开）→ 编辑中的控制网覆盖层跟随文档。
       if (nurbsSurfaceEditTarget !== null) {
@@ -12310,8 +12334,8 @@ export default {
      */
     /** 命令标签 / 浮层命令行的下拉快照统一形状（P199 验收脚本继续可用）。 */
     function commandLineDropdownSnapshot() {
-      if (commandDockTab !== null) {
-        const snapshot = commandDockTab.dropdown()
+      if (commandDock !== null) {
+        const snapshot = commandDock.dropdown()
         const rows = Array.isArray(snapshot?.rows) ? snapshot.rows : []
         const index = Number.isInteger(snapshot?.index) ? snapshot.index : 0
         return {
@@ -12483,7 +12507,7 @@ export default {
       commandSessionIgnoreInvalid: (options) =>
         selectionController?.ignoreInvalid?.(options) ?? null,
       repeatLastCommand: () => repeatLastCommand(),
-      lastCommand: () => commandDockTab?.lastCommand?.() ?? commandLine?.lastCommand?.() ?? null,
+      lastCommand: () => commandDock?.lastCommand?.() ?? commandLine?.lastCommand?.() ?? null,
       selectAll: () => editActions.selectAll(),
       selectInvert: () => editActions.selectInvert(),
       selectNone: () => editActions.selectNone(),
@@ -12907,7 +12931,7 @@ export default {
         overlay: geoOverlay?.meshAnalysisInfo?.() ?? null,
         display: geoOverlay?.meshDisplayInfo?.() ?? null,
         last: meshAnalysisLast,
-        prompt: commandDockTab?.prompt?.() ?? null,
+        prompt: commandDock?.prompt?.() ?? null,
       }),
       /**
        * S5/P258 曲面只读分析：命令/面板/视口三层状态 + 最近一次结果。
@@ -12993,23 +13017,33 @@ export default {
       setZebra: (enabled) => setZebraEnabled(enabled === true),
       toggleZebra: () => toggleZebra(),
       commandLine: {
-        open: () => commandLine?.open?.() ?? commandDockTab?.open?.() ?? false,
-        close: () => commandLine?.close?.() ?? commandDockTab?.close?.() ?? false,
-        isOpen: () => commandLine?.isOpen?.() ?? commandDockTab?.isOpen?.() ?? false,
+        open: () => commandLine?.open?.() ?? commandDock?.open?.() ?? false,
+        close: () => commandLine?.close?.() ?? commandDock?.close?.() ?? false,
+        isOpen: () => commandLine?.isOpen?.() ?? commandDock?.isOpen?.() ?? false,
         run: (text) => submitCommandLine(text),
-        history: () => commandLine?.history?.() ?? commandDockTab?.history?.() ?? [],
+        history: () => {
+          const service = api.commands
+          if (service !== undefined && service !== null && typeof service.history === 'function') {
+            try {
+              return service.history(CAD3D_COMMAND_PROVIDER_ID)?.texts?.() ?? []
+            } catch {
+              return []
+            }
+          }
+          return commandLine?.history?.() ?? []
+        },
         /** 补全下拉快照（P199）：{open,count,index,selected,items}。 */
         dropdown: () => commandLineDropdownSnapshot(),
         /** 上一次成功执行、空 Enter 会重复的命令文本（P199）。 */
-        lastCommand: () => commandLine?.lastCommand?.() ?? commandDockTab?.lastCommand?.() ?? null,
+        lastCommand: () => commandLine?.lastCommand?.() ?? commandDock?.lastCommand?.() ?? null,
         /** P236 预留：设置命令标签的当前提示行与可点击选项。 */
-        setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt) ?? false,
-        clearPrompt: () => commandDockTab?.clearPrompt?.() ?? false,
+        setPrompt: (prompt) => commandDock?.setPrompt?.(prompt) ?? false,
+        clearPrompt: () => commandDock?.clearPrompt?.() ?? false,
         /** 当前提示行/选项快照（P236/P240 验收：{custom,text,options}）。 */
-        prompt: () => commandDockTab?.prompt?.() ?? null,
+        prompt: () => commandDock?.prompt?.() ?? null,
         /** 命令历史消息（验收：命令回显/提示/错误/结果，最近 100 条）。 */
-        messages: () => commandDockTab?.messages?.() ?? [],
-        clearMessages: () => commandDockTab?.clearMessages?.() ?? false,
+        messages: () => commandDock?.messages?.() ?? [],
+        clearMessages: () => commandDock?.clearMessages?.() ?? false,
         /**
          * 自定义别名列表（P199）：`[{name, commandId, title}]`，按名称排序。
          * 损坏/不可用存储返回空数组（命令行 `alias list` 会显示可读原因）。
@@ -13162,6 +13196,19 @@ export default {
      */
     void brepSession.refreshNativeStatus()
 
+    // 命令表/别名表/会话已就绪：现在把 3D provider 交给宿主命令服务。
+    // 薄插件订阅到 provider 后才会注册「命令」标签（无 provider 不留空 tab）。
+    if (commandSupported) {
+      try {
+        disposeCommandProvider = api.commands.registerProvider(commandProvider)
+      } catch (error) {
+        console.warn(
+          '[bio-plugin-cad3d] 命令 provider 注册失败：' +
+            `${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+
     return () => {
       unsubscribe()
       unsubscribeGeo()
@@ -13193,8 +13240,10 @@ export default {
       drawController?.dispose?.()
       selectionController?.dispose?.()
       commandLine?.dispose?.()
-      commandDockTab?.dispose?.()
-      if (typeof disposeCommandDock === 'function') disposeCommandDock()
+      // P344：先撤 provider（薄插件据此撤「命令」标签），再释放控制器计时器。
+      if (typeof disposeCommandProvider === 'function') disposeCommandProvider()
+      disposeCommandProvider = null
+      commandDock?.dispose?.()
       // 卸载/热重载：先摘工具，避免注册表里留着指向已释放会话的 handler。
       for (const dispose of aiToolDisposers) dispose()
       // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
