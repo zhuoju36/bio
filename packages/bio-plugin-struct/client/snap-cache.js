@@ -16,7 +16,7 @@
  * ## 与屏幕索引的分工
  *
  * 本模块只负责"候选列表本身"；候选的屏幕坐标索引由
- * `spatial-index.js` 的 `buildScreenPointIndex` 建立，视口在相机变化时重建。
+ * `bio-viewport` 的 `buildScreenPointIndex` 建立，视口在相机变化时重建。
  * 两者分开是因为失效条件不同：候选只随几何/文档变，屏幕索引还随相机变。
  */
 import { collectSnapCandidates } from './draw.js'

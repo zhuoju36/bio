@@ -21,6 +21,15 @@ import {
 } from './frame-stress.js'
 import { isDeformationScaleMode } from './deformation-scale.js'
 import { combinedHiddenMemberIds } from './hidden-members.js'
+// Phase 2：选择集合的规范化/合并与可见性判定唯一实现在 `bio-viewport`
+// （`selection.ts` / `hidden-filter.ts`）。store 继续导出同名函数，
+// 调用方（树/表/命令/反向事件）不受影响，但语义只有一份。
+import {
+  isSelectionHidden,
+  mergeSelectionIds,
+  normalizeSelectionIds,
+  sameIdList,
+} from '@building-in-one/bio-viewport'
 import { installDerivedWarnings } from './link.js'
 import { installLockMirror } from './lock-guard.js'
 import {
@@ -109,84 +118,13 @@ function boundingDiagonal(geometry) {
 }
 
 /**
- * 任意输入 → 干净的 id 数组（正整数、去重、保持顺序）。
+ * 正整数 id 规范化（**实现在 `bio-viewport`**，这里只做转出）。
  *
  * 选择集合来自三条通道（点击 / 框选 / 外部脚本），任何一条都可能带 `NaN`、
  * 0、负 id 或重复项。**坏 id 一律丢弃**而不是留在集合里：集合会被直接
  * 拿去高亮与批量删除，留一个不存在的 id 只会让"删除 N 个"的计数对不上。
- *
- * @param {unknown} value
- * @returns {number[]}
  */
-export function normalizeSelectionIds(value) {
-  /** @type {number[]} */
-  const ids = []
-  if (value === null || value === undefined || typeof value !== 'object') return ids
-  if (!(Symbol.iterator in value)) return ids
-  const seen = new Set()
-  for (const item of value) {
-    const id = Number(item)
-    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue
-    seen.add(id)
-    ids.push(id)
-  }
-  return ids
-}
-
-/**
- * 按选择模式合并两个 id 数组（纯函数，供 `selectMany` 与测试共用）。
- *
- * `replace` 直接用新集合；`add` 保留旧集合并追加新 id；`toggle` 逐项翻转。
- * 未知模式按 `replace` 处理（宁可替换，也不让一个坏参数把选择弄成不可预期）。
- *
- * @param {readonly number[]} base 现有集合
- * @param {readonly number[]} incoming 本次输入
- * @param {unknown} mode `'replace' | 'add' | 'toggle'`
- * @returns {number[]}
- */
-export function mergeSelectionIds(base, incoming, mode) {
-  const previous = normalizeSelectionIds(base)
-  const next = normalizeSelectionIds(incoming)
-  if (mode === 'add') {
-    const seen = new Set(previous)
-    const merged = [...previous]
-    for (const id of next) {
-      if (seen.has(id)) continue
-      seen.add(id)
-      merged.push(id)
-    }
-    return merged
-  }
-  if (mode === 'toggle') {
-    const merged = [...previous]
-    const index = new Map(merged.map((id, position) => [id, position]))
-    for (const id of next) {
-      const position = index.get(id)
-      if (position === undefined) {
-        index.set(id, merged.length)
-        merged.push(id)
-      } else {
-        merged.splice(position, 1)
-        // 删除后右侧下标整体左移：重建索引，否则后续 toggle 会翻错项。
-        index.clear()
-        merged.forEach((item, itemIndex) => index.set(item, itemIndex))
-      }
-    }
-    return merged
-  }
-  return next
-}
-
-/** 两个 id 数组是否逐项相等（选择没变就别广播，见 `selectMany` 的注释）。 */
-function sameIdList(left, right) {
-  if (left === right) return true
-  if (!Array.isArray(left) || !Array.isArray(right)) return false
-  if (left.length !== right.length) return false
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false
-  }
-  return true
-}
+export { normalizeSelectionIds, mergeSelectionIds }
 
 /**
  * 同一工作区正在打开的去重表：`workspaceId → 那次加载的 promise`。
@@ -2164,8 +2102,15 @@ export function applySelectRequest(detail) {
     detail.handled = true
     return true
   }
-  if (kind === 'member' && store.hiddenMembersForView().has(id)) return false
-  if (kind === 'node' && store.showNodes === false) return false
+  // 隐藏/整类隐藏的判定与视口点选/框选共用内核同一份口径。
+  if (
+    isSelectionHidden(
+      { kind, id },
+      { hiddenMembers: store.hiddenMembersForView(), showNodes: store.showNodes !== false },
+    )
+  ) {
+    return false
+  }
   store.selectMany(
     kind === 'node' ? { members: [], nodes: [id] } : { members: [id], nodes: [] },
     { mode: 'replace' },
