@@ -236,6 +236,10 @@ export const DIALOG_STYLES = `
   flex-direction: column;
   min-width: 200px;
   min-height: 160px;
+  /* P333：每个窗口自成一个层叠上下文。窗口内容里任何 sticky/定位元素
+     （例如结果表粘性表头）都不可能越过**后打开**的另一个窗口；窗口之间
+     仍按 DOM 顺序叠放（后开的在上）。 */
+  z-index: 1;
   /* 窄屏兜底：尺寸档位给的是"想要的宽度"，视口不够时封在 92vw / 88vh，
      否则 900px 的宽表对话框在 1280 屏幕上会顶到画布两侧。 */
   max-width: 92vw;

@@ -22,6 +22,13 @@ import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runSteelDesign, SteelDesignError } from './design.ts'
 import type { RunDesignOptions, SteelAnalysisPort } from './design.ts'
+import {
+  buildSteelQuery,
+  normalizeLimit,
+  normalizeOffset,
+  normalizeView,
+} from './query.ts'
+import type { SteelMemberDetail, SteelQueryOptions, SteelQueryResult } from './query.ts'
 import { DEFAULT_REPORT_UNITS, buildReport } from './report.ts'
 import type { ReportUnits } from './report.ts'
 import type { ReportFormat } from './report.ts'
@@ -199,6 +206,65 @@ export class SteelDesignService {
       return null
     }
     return cached.result
+  }
+
+  /**
+   * 结果对话框的**轻量查询**（P333）。
+   *
+   * 只在用户点「查询」后由 HTTP 调用；不返回整份 `result`，只返回一页行 +
+   * 聚合/候选值。默认 `view=filters` 只给元数据，不加载任何构件/结果表行。
+   */
+  query(options: SteelQueryOptions = {}): SteelQueryResult {
+    const snapshot = this.snapshot()
+    const view = normalizeView(options.view)
+    return buildSteelQuery({
+      view,
+      documentGuid: snapshot.documentGuid,
+      documentName: snapshot.documentName,
+      result: snapshot.result,
+      resultStale: snapshot.resultStale,
+      members: snapshot.members,
+      issues: snapshot.issues,
+      filters: {
+        ...(options.memberScope === undefined ? {} : { memberScope: options.memberScope }),
+        ...(options.memberIds === undefined ? {} : { memberIds: options.memberIds }),
+        ...(options.material === undefined ? {} : { material: options.material }),
+        ...(options.section === undefined ? {} : { section: options.section }),
+        ...(options.group === undefined ? {} : { group: options.group }),
+        ...(options.status === undefined ? {} : { status: options.status }),
+        ...(options.combination === undefined ? {} : { combination: options.combination }),
+        ...(options.query === undefined ? {} : { query: options.query }),
+      },
+      ...(options.memberIds === undefined ? {} : { memberIds: options.memberIds }),
+      offset: normalizeOffset(options.offset),
+      limit: normalizeLimit(options.limit),
+    })
+  }
+
+  /**
+   * 单个构件的**计算过程详情**（行点击）。
+   *
+   * 只返回一根构件：三层继承后的设计参数 + 结果里的站/组合/判据。数据不足
+   * （没跑验算、整根跳过）时如实返回 `member=null` 与原因，不编造步骤。
+   */
+  detail(memberId: number): SteelMemberDetail {
+    const snapshot = this.snapshot()
+    const design = this.resolveMember(memberId)
+    const result = snapshot.result
+    const member = result?.members.find((candidate) => candidate.memberId === memberId) ?? null
+    const skipped = result?.skippedMembers.find((candidate) => candidate.memberId === memberId) ?? null
+    return {
+      documentGuid: snapshot.documentGuid,
+      documentName: snapshot.documentName,
+      memberId,
+      resultReady: result !== null,
+      resultStale: snapshot.resultStale,
+      generatedAt: result === null ? null : result.generatedAt,
+      summary: result === null ? null : result.summary,
+      design,
+      member,
+      skipped,
+    }
   }
 
   /** 更新首选项（整份或部分字段；合并后校验）。 */

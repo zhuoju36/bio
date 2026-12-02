@@ -26,6 +26,38 @@ export function switchToCloudView(api, providerId) {
   return false
 }
 
+/**
+ * 等 provider 的异步数据刷新到"当前求解上下文可用"（P333）。
+ *
+ * 运行验算完成后 `bio:steel-changed` 会触发 provider 重新拉 state；如果立刻
+ * `open`，视口可能先看到旧/空 payload，闪一条"暂无结果"。这里轮询基础包
+ * 公开的 `ready(providerId)`（provider 自己判定数据是否匹配当前求解），
+ * 最多等 `timeoutMs`；超时或旧宿主没有该能力时返回 false，调用方仍按原逻辑
+ * 尝试 `open`（失败再回退提示）。
+ *
+ * @param {object} api 宿主 facade
+ * @param {string} providerId provider id
+ * @param {{timeoutMs?: number, intervalMs?: number}} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function waitForCloudReady(api, providerId, options = {}) {
+  const viewApi = api?.structResultView
+  if (viewApi === null || typeof viewApi !== 'object' || typeof viewApi.ready !== 'function') return false
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs >= 0 ? options.timeoutMs : 2000
+  const intervalMs = typeof options.intervalMs === 'number' && options.intervalMs >= 1 ? options.intervalMs : 25
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() <= deadline) {
+    try {
+      if (viewApi.ready(providerId) === true) return true
+    } catch {
+      // ready 是增强通道：坏掉按"未就绪"继续等/超时，不影响后续 open。
+    }
+    if (Date.now() >= deadline) break
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+  }
+  return false
+}
+
 /** 短回执：优先平台统一 toast，旧宿主退回 notify（与基础插件同一口径）。 */
 export function notifyShort(api, message) {
   const toast = api?.ui?.toast

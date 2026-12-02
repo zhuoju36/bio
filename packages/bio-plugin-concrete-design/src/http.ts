@@ -12,6 +12,7 @@
  */
 
 import { ConcreteDesignError } from './design.ts'
+import { normalizeView } from './query.ts'
 import type { ConcreteDesignService } from './service.ts'
 import type { ReportFormat } from './report.ts'
 
@@ -59,6 +60,31 @@ function readRecord(value: unknown, field: string): Record<string, unknown> {
     throw new ConcreteDesignError(`${field} 必须是对象，实际 ${JSON.stringify(value)}`)
   }
   return value as Record<string, unknown>
+}
+
+/** 解析 `memberIds=1,2,3`；非法项忽略（只读筛选，不因一个坏 id 整单 400）。 */
+function readIdList(raw: string | null): number[] {
+  if (raw === null || raw.trim() === '') return []
+  const ids: number[] = []
+  for (const part of raw.split(',')) {
+    const id = Number(part.trim())
+    if (Number.isInteger(id) && id >= 1 && !ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
+
+/** 空串 = 未筛选。 */
+function textParam(raw: string | null): string | undefined {
+  if (raw === null) return undefined
+  const text = raw.trim()
+  return text === '' ? undefined : text
+}
+
+/** 非负整数查询参数；非法返回 undefined 交给 normalize。 */
+function readCount(raw: string | null): number | undefined {
+  if (raw === null || raw.trim() === '') return undefined
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
 /**
@@ -155,6 +181,41 @@ export function handleConcreteApi(
       }
       return ok({ member: service.resolveMember(memberId) })
     }
+    if (pathname === '/api/concrete/query') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/concrete/query 只接受 GET', 'method')
+      const material = textParam(search.get('material'))
+      const section = textParam(search.get('section'))
+      const group = textParam(search.get('group'))
+      const status = textParam(search.get('status'))
+      const combination = textParam(search.get('combination'))
+      const text = textParam(search.get('q'))
+      const offset = readCount(search.get('offset'))
+      const limit = readCount(search.get('limit'))
+      return ok({
+        query: service.query({
+          view: normalizeView(search.get('view')),
+          ...(search.get('scope') === 'selected' ? { memberScope: 'selected' as const } : {}),
+          memberIds: readIdList(search.get('memberIds')),
+          ...(material === undefined ? {} : { material }),
+          ...(section === undefined ? {} : { section }),
+          ...(group === undefined ? {} : { group }),
+          ...(status === undefined ? {} : { status }),
+          ...(combination === undefined ? {} : { combination }),
+          ...(text === undefined ? {} : { query: text }),
+          ...(offset === undefined ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
+        }),
+      })
+    }
+    if (pathname === '/api/concrete/detail') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/concrete/detail 只接受 GET', 'method')
+      const raw = search.get('memberId')
+      const memberId = raw === null ? Number.NaN : Number(raw)
+      if (!Number.isInteger(memberId) || memberId < 1) {
+        return failure(400, 'concrete-member-id-invalid', 'detail 需要 ?memberId=<正整数>', 'memberId')
+      }
+      return ok({ detail: service.detail(memberId) })
+    }
     if (pathname === '/api/concrete/run') {
       if (method !== 'POST') return failure(405, 'method-not-allowed', '/api/concrete/run 只接受 POST', 'method')
       const record = body === undefined || body === null ? {} : readRecord(body, 'body')
@@ -195,7 +256,7 @@ export function handleConcreteApi(
     return failure(
       404,
       'concrete-unknown-route',
-      `接口不存在：${pathname}。支持：state、result、preferences、preferences/reset、groups、groups/delete、` +
+      `接口不存在：${pathname}。支持：state、result、query、detail、preferences、preferences/reset、groups、groups/delete、` +
         'overrides/set、overrides/clear、member、run、report。',
     )
   } catch (error) {

@@ -121,3 +121,69 @@ test('未运行验算时 /result 与 /report 给 409/400 可操作原因（不�
     assert.match((report.json as any).error.message, /没有可导出的验算结果/)
   })
 })
+
+test('GET /api/steel/query：默认只给筛选元数据；governing/stats 按请求取数', () => {
+  withService((service) => {
+    // 没验算时也不能 500：resultReady=false，行空，候选值空。
+    const before = get(service, '/api/steel/query')
+    assert.equal(before.status, 200)
+    const empty = (before.json as any).query
+    assert.equal(empty.view, 'filters')
+    assert.equal(empty.resultReady, false)
+    assert.equal(empty.resultStale, false)
+    assert.deepEqual(empty.rows, [])
+    assert.equal(empty.memberCount, 2)
+
+    post(service, '/api/steel/run', {})
+    const filters = (get(service, '/api/steel/query', 'view=filters').json as any).query
+    assert.deepEqual(filters.rows, [], 'filters 视图不返回行')
+    assert.equal(filters.resultReady, true)
+    assert.ok(filters.facets.combinations.includes('C1'))
+
+    const governing = (get(service, '/api/steel/query', 'view=governing&limit=1').json as any).query
+    assert.equal(governing.rows.length, 1)
+    assert.equal(governing.total, 2)
+
+    const filtered = (
+      get(service, '/api/steel/query', 'view=governing&material=Q355&status=pass&q=%E6%9F%B1').json as any
+    ).query
+    assert.equal(filtered.total, 1, '材料+状态+搜索取交集')
+    assert.equal(filtered.rows[0].memberId, 1)
+
+    const stats = (get(service, '/api/steel/query', 'view=stats').json as any).query
+    assert.equal(stats.view, 'stats')
+    assert.equal(stats.rows.length, 0)
+    assert.equal(stats.stats.checkedCount, 2)
+    assert.ok(stats.stats.max >= stats.stats.min)
+
+    // 未选构件时「当前选中构件」如实为空，而不是悄悄退回全部。
+    const selectedEmpty = (get(service, '/api/steel/query', 'view=governing&scope=selected').json as any).query
+    assert.equal(selectedEmpty.total, 0)
+    const selected = (
+      get(service, '/api/steel/query', 'view=governing&scope=selected&memberIds=2').json as any
+    ).query
+    assert.equal(selected.total, 1)
+    assert.equal(selected.rows[0].memberId, 2)
+
+    const system = (get(service, '/api/steel/query', 'view=system').json as any).query
+    assert.ok(Array.isArray(system.notes))
+    assert.ok(Array.isArray(system.systemChecks))
+  })
+})
+
+test('GET /api/steel/detail：一根构件的设计参数 + 计算过程；错误 id 400', () => {
+  withService((service) => {
+    post(service, '/api/steel/run', {})
+    const detail = get(service, '/api/steel/detail', 'memberId=1')
+    assert.equal(detail.status, 200)
+    const body = (detail.json as any).detail
+    assert.equal(body.memberId, 1)
+    assert.equal(body.resultReady, true)
+    assert.equal(body.member.memberId, 1)
+    assert.equal(body.design.memberId, 1)
+    assert.ok(body.member.stations.length > 0)
+    assert.equal(typeof body.member.stations[0].combinations[0].checks[0].provision, 'string')
+    assert.equal(get(service, '/api/steel/detail', 'memberId=0').status, 400)
+    assert.equal(get(service, '/api/steel/detail').status, 400)
+  })
+})
