@@ -571,11 +571,21 @@ try {
     JSON.stringify(providersAfterDisable),
   )
   expect((await command(STEEL_CLOUD_COMMAND).count()) === 0, 'P326-08 禁用后结果页云图命令消失')
+  // P331 起混凝土插件也注册了 `concrete.dc` provider：禁用钢插件后「结果云图」
+  // 组仍应存在（混凝土按钮在），但钢结构那一条必须消失。
+  expect(
+    (await command('struct.result.color.concrete.dc').count()) === 1,
+    'P326-08 禁用钢后混凝土结果云图命令仍在',
+  )
   await selectTab('result')
   const resultGroupsAfterDisable = await page
     .locator('.bio-shell-ribbon-panel[data-tab="result"] .bio-shell-ribbon-group-label')
     .allTextContents()
-  expect(!resultGroupsAfterDisable.includes('结果云图'), 'P326-08 禁用后「结果云图」组消失', resultGroupsAfterDisable.join(' / '))
+  expect(
+    resultGroupsAfterDisable.includes('结果云图'),
+    'P326-08 禁用钢后「结果云图」组仍存在（混凝土 provider 仍在）',
+    resultGroupsAfterDisable.join(' / '),
+  )
   const viewportAfterDisable = await viewportDiagnostics()
   expect(viewportAfterDisable !== null && viewportAfterDisable.width > 0, 'P326-08 禁用后基础视口正常挂载')
   await page.screenshot({ path: resolve(SCREENSHOT_DIR, 'p326-04-plugin-disabled.png') })
