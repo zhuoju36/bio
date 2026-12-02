@@ -239,16 +239,16 @@ try {
   const panel = await box(page.locator('.bio-settings-panel'))
   expect(
     Math.round(panel?.width ?? 0) === 1080 &&
-      (panel?.height ?? 0) >= 744 &&
+      (panel?.height ?? 0) >= 560 &&
       (panel?.height ?? 0) <= 760,
-    '设置面板 1440 下 1080 宽、744–760 高（P95 尺寸不回退）',
+    '设置面板 1440 下 1080 宽、560–760 高（Option B 紧凑尺寸）',
     JSON.stringify(panel),
   )
-  expect(Math.round((await box(page.locator('.bio-settings-header')))?.height ?? 0) === 58, 'header 58px')
-  expect(Math.round((await box(page.locator('.bio-settings-footer')))?.height ?? 0) === 56, 'footer 56px')
+  expect(Math.round((await box(page.locator('.bio-settings-header')))?.height ?? 0) === 44, 'header 44px')
+  expect(Math.round((await box(page.locator('.bio-settings-footer')))?.height ?? 0) === 44, 'footer 44px')
   expect(
-    Math.round((await box(page.locator('.bio-settings-nav')))?.width ?? 0) === 216,
-    '导航 216px',
+    Math.round((await box(page.locator('.bio-settings-nav')))?.width ?? 0) === 208,
+    '导航 208px',
   )
   const navSections = await page
     .locator('.bio-settings-nav-item')
@@ -269,11 +269,11 @@ try {
   const rowHeights = await page
     .locator('.bio-settings-content .bio-ui-form-row')
     .evaluateAll((rows) => rows.map((row) => Math.round(row.getBoundingClientRect().height)))
-  expect(rowHeights.every((height) => height >= 38 && height <= 48), '行高 38–48px（P95 38 基线）', rowHeights.join(','))
+  expect(rowHeights.every((height) => height >= 32 && height <= 48), '行高 32–48px（Option B 32 基线）', rowHeights.join(','))
   const selectHeights = await page
     .locator('.bio-settings-content .bio-ui-form-row select')
     .evaluateAll((selects) => selects.map((select) => Math.round(select.getBoundingClientRect().height)))
-  expect(selectHeights.every((height) => height === 32), '下拉高 32px（token --bio-control-lg）', selectHeights.join(','))
+  expect(selectHeights.every((height) => height === 28), '下拉高 28px（token --bio-control-ui）', selectHeights.join(','))
   const checkboxes = await page
     .locator('.bio-settings-content .bio-ui-form-row .bio-ui-checkbox-input')
     .count()
