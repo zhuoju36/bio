@@ -30,6 +30,10 @@ import type {} from '@building-in-one/bio-plugin-steel-design'
 import { handleConcreteApi } from '@building-in-one/bio-plugin-concrete-design'
 import type { ConcreteDesignService } from '@building-in-one/bio-plugin-concrete-design'
 import type {} from '@building-in-one/bio-plugin-concrete-design'
+import PythonSandboxPlugin from '@building-in-one/bio-plugin-python-sandbox'
+import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sandbox'
+import type {} from '@building-in-one/bio-plugin-python-sandbox'
+import { pluginContext } from '@building-in-one/bio-sdk'
 import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import {
   caseRequest,
@@ -60,6 +64,12 @@ import {
   resolveToolCall,
   toGatewayResponse,
 } from './src/tool-gateway.ts'
+import {
+  createBuiltinPythonSandboxCoordinator,
+  createWorkbenchPythonContextProvider,
+  pythonSandboxStatusResponse,
+  runWithPythonSelection,
+} from './src/python-context.ts'
 import { withForcedKeyReentry } from './src/ai-settings.ts'
 import {
   InvalidJsonBodyError,
@@ -159,7 +169,11 @@ import {
   profileUnavailableResponse,
   resolveStartupProfile,
 } from './src/profile-switch.ts'
-import type { ProfileCapabilities, ProfileEnvironment } from './src/profile-switch.ts'
+import type {
+  ProfileCapabilities,
+  ProfileEnvironment,
+  ProfileSwitchRuntime,
+} from './src/profile-switch.ts'
 import { PROFILES } from './src/profiles.ts'
 import {
   EMPTY_PLUGIN_OVERRIDES,
@@ -927,6 +941,35 @@ function currentStructAnalysis(): StructAnalysisService | undefined {
   }
 }
 
+function currentPythonSandbox(): PythonSandboxService | undefined {
+  try {
+    return pluginContext(host.ctx).pythonSandbox
+  } catch {
+    return undefined
+  }
+}
+
+const workbenchPythonContextProvider = createWorkbenchPythonContextProvider({
+  analysis: currentStructAnalysis,
+  session: () => documentSession,
+  profileId: () => profileId,
+})
+
+const pythonSandboxCoordinator = createBuiltinPythonSandboxCoordinator({
+  mount: async () => await host.use(PythonSandboxPlugin),
+  getService: currentPythonSandbox,
+  contextProvider: workbenchPythonContextProvider,
+})
+
+const coordinatedRuntime: ProfileSwitchRuntime = {
+  async apply(targetProfile) {
+    // 若目标 profile 已启用同 id 外部插件，先卸载内置句柄避免工具名冲突。
+    await pythonSandboxCoordinator.prepareForTarget(targetProfile)
+    return await runtime.apply(targetProfile)
+  },
+  dispose: () => runtime.dispose(),
+}
+
 /**
  * 编辑类 AI 工具（构件 / 荷载 / 撤销 / 重做）**在宿主登记**。
  *
@@ -1030,6 +1073,12 @@ function applyEnvironment(environment: ProfileEnvironment | null): void {
   if (environment?.active.capabilities.structAnalysis === true) {
     detachStructEvents = bridgeStructEvents(host.ctx, structEvents)
   }
+  const pythonSandbox = currentPythonSandbox()
+  if (pythonSandbox !== undefined) {
+    pythonSandbox.setContextProvider(
+      environment !== null ? workbenchPythonContextProvider : undefined,
+    )
+  }
 }
 
 /**
@@ -1039,7 +1088,7 @@ function applyEnvironment(environment: ProfileEnvironment | null): void {
  * 求解缓存属于工作台插件，`runtime.dispose()` 会连同插件一起销毁。
  */
 const switchController = new ProfileSwitchController({
-  runtime,
+  runtime: coordinatedRuntime,
   store: activeProfileStore,
   resolveClientDir: (manifest) => {
     try {
@@ -1080,6 +1129,7 @@ const switchController = new ProfileSwitchController({
 // 首次装配：把启动 profile 的完整环境发布给路由（与切换成功走同一条路径，
 // 避免"启动时一套变量、切换后另一套"的双轨状态）。
 switchController.initialize(startupProfile, bootReport)
+await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
 
 /* ────────────────── 插件管理（P154）辅助函数 ────────────────── */
 
@@ -1160,6 +1210,8 @@ function shutdown(): void {
     void solveBackend.cancel('服务正在关闭，终止在途求解任务。').catch(() => {})
   }
   void nativeSurfaceService.close().catch(() => {})
+  void pythonSandboxCoordinator.dispose().catch(() => {})
+  void currentPythonSandbox()?.dispose().catch(() => {})
   server.close()
   server.closeAllConnections?.()
 }
@@ -2078,7 +2130,12 @@ async function applyUserPluginChange(event: UserPluginAppliedEvent): Promise<Use
     return { reload: false, restartRequired: true }
   }
   const filtered = applyOverrides(base, disabledIdsForProfile(pluginOverrides, base.id))
-  const reconfig = await switchController.reconfigure(filtered.profile, { confirm: true })
+  let reconfig
+  try {
+    reconfig = await switchController.reconfigure(filtered.profile, { confirm: true })
+  } finally {
+    await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
+  }
   if (!reconfig.ok) {
     if (reconfig.status === 500) {
       userPluginState = previousUserPluginState
@@ -2369,9 +2426,14 @@ async function handleRequest(
         })
         return
       }
-      const result = await switchController.switchTo(fields.profileId, {
-        ...(fields.confirm === true ? { confirm: true } : {}),
-      })
+      let result
+      try {
+        result = await switchController.switchTo(fields.profileId, {
+          ...(fields.confirm === true ? { confirm: true } : {}),
+        })
+      } finally {
+        await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
+      }
       json(response, result.status, result.body)
       return
     }
@@ -2664,7 +2726,12 @@ async function handleRequest(
       // 先算目标环境、再动运行时；失败时 overrides 不落盘，旧环境由控制器回滚。
       const filtered = applyOverrides(base, newDisabled)
       const previousProfile = environment.active.profile
-      const result = await switchController.reconfigure(filtered.profile, { confirm: true })
+      let result
+      try {
+        result = await switchController.reconfigure(filtered.profile, { confirm: true })
+      } finally {
+        await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
+      }
       if (!result.ok) {
         json(response, result.status, result.body)
         return
@@ -2676,7 +2743,12 @@ async function handleRequest(
       try {
         writePluginOverrides(DATA_DIR, next.overrides)
       } catch (error) {
-        const rollback = await switchController.reconfigure(previousProfile, { confirm: true })
+        let rollback
+        try {
+          rollback = await switchController.reconfigure(previousProfile, { confirm: true })
+        } finally {
+          await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
+        }
         if (!rollback.ok) {
           // 回滚也失败：控制器已经发布 unavailable / 最坏状态，按它的语义回答。
           json(response, rollback.status, rollback.body)
@@ -2958,15 +3030,45 @@ async function handleRequest(
         })
         return
       }
-      const outcome = await runTool(resolved.tool, resolved.args, {
-        callId: `http-tool-${++toolCallSequence}`,
-        caller: 'agent',
-        // 确认是**请求体顶层的事实**（用户点过提案），由网关校验后原样带给
-        // 执行层；它不会从 `arguments` 里读，模型无法自己放行（ADR-0016 §二）。
-        confirmed: resolved.confirmed,
-      })
+      const executeTool = () =>
+        runTool(resolved.tool, resolved.args, {
+          callId: `http-tool-${++toolCallSequence}`,
+          caller: 'agent',
+          // 确认是**请求体顶层的事实**（用户点过提案），由网关校验后原样带给
+          // 执行层；它不会从 `arguments` 里读，模型无法自己放行（ADR-0016 §二）。
+          confirmed: resolved.confirmed,
+        })
+      const transientSelection =
+        resolved.name.startsWith('python.') &&
+        isRecord(payload) &&
+        payload['selection'] !== undefined
+          ? payload['selection']
+          : undefined
+      const outcome =
+        transientSelection !== undefined
+          ? await runWithPythonSelection(transientSelection, executeTool)
+          : await executeTool()
       // 领域失败（参数问题 / 未求解 / 结果过期）走 200：AI 循环要读 issues 自修正。
       json(response, 200, toGatewayResponse(resolved.name, outcome))
+      return
+    }
+
+    if (url.pathname === '/api/python-sandbox/status') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/python-sandbox/status 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const result = pythonSandboxStatusResponse(currentPythonSandbox(), {
+        aiEnabled: capabilities.ai,
+        profileId,
+      })
+      json(response, result.status, result.body)
       return
     }
 

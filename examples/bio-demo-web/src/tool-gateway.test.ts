@@ -379,6 +379,60 @@ test('结果映射：成功带规范值与内容，失败带 code/message/issues
   }
 })
 
+test('过滤：python.* 工具随 ai 能力暴露；ai:false 时隐藏并 403 tool-not-in-profile', () => {
+  const PYTHON_RUN_ANALYSIS = defineTool({
+    name: 'python.run_analysis',
+    description: '在 Pyodide WASM 沙箱执行只读 Python 计算',
+    impact: 'read',
+    parameters: {},
+    execute: () => ({ ok: true }),
+  })
+  const tools = [...TOOLS, PYTHON_RUN_ANALYSIS]
+
+  const listedWithAi = listServerTools(tools, CAPS_STRUCT)
+  const pythonTool = listedWithAi.find((tool) => tool.name === 'python.run_analysis')
+  assert.ok(pythonTool !== undefined, 'ai: true 时应暴露 python.run_analysis')
+  assert.equal(pythonTool.owner, 'python')
+  assert.equal(pythonTool.source, 'server')
+  assert.equal(pythonTool.impact, 'read')
+
+  const listedInCadWithAi = listServerTools(tools, CAPS_CAD_ONLY)
+  assert.ok(
+    listedInCadWithAi.some((tool) => tool.name === 'python.run_analysis'),
+    'cad-only 下只要 ai: true 也可调用 python.run_analysis',
+  )
+
+  const allowed = resolveToolCall(
+    { name: 'python.run_analysis', arguments: { code: 'RESULT = 1' } },
+    tools,
+    CAPS_STRUCT,
+  )
+  assert.equal(allowed.ok, true)
+  if (allowed.ok) {
+    assert.equal(allowed.name, 'python.run_analysis')
+    assert.equal(allowed.confirmed, false)
+  }
+
+  const capsNoAi: ProfileCapabilities = { ...CAPS_STRUCT, ai: false }
+  assert.equal(toolAvailableInProfile(PYTHON_RUN_ANALYSIS, capsNoAi), false)
+  assert.equal(
+    listServerTools(tools, capsNoAi).some((tool) => tool.name === 'python.run_analysis'),
+    false,
+    'ai: false 时工具列表应隐藏 python.run_analysis',
+  )
+  const denied = resolveToolCall(
+    { name: 'python.run_analysis', arguments: { code: 'RESULT = 1' } },
+    tools,
+    capsNoAi,
+  )
+  assert.equal(denied.ok, false)
+  if (!denied.ok) {
+    assert.equal(denied.status, 403)
+    assert.equal(denied.code, 'tool-not-in-profile')
+    assert.equal(denied.field, 'name')
+  }
+})
+
 test('归属：从点分名字派生 owner；坏名字不抛错', () => {
   assert.equal(toolOwner('struct.get_document'), 'struct')
   assert.equal(toolOwner('cad.move'), 'cad')
