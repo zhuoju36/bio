@@ -16,6 +16,7 @@
 
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
+import { createSection, sectionPlaneFromDirection } from '@building-in-one/bio-viewport'
 
 import { faceIdOfTriangle, trianglesOfFaces } from './geo-brep-session.js'
 import { createGizmo } from './geo-gizmo.js'
@@ -147,43 +148,32 @@ export function createSolidViewportPanel(session, options = {}) {
 
       /* ── 显示分析（M7）：剖切裁剪 / 显示模式 ─────────────────── */
 
-      /** 当前剖切面（THREE.Plane）；为空 = 不裁切。 */
-      let clippingPlanes = []
       /** 着色 / 线框 / 半透明；只作用于面材质（body、结果、面高亮）。 */
       let displayMode = 'shaded'
 
       /**
-       * 给一个材质挂当前剖切面。
+       * 给一个材质挂当前剖切面（内核 `Section.attach`）。
        *
-       * 体网格与 B-rep 结果都走这里；`needsUpdate` 只在平面**数量**变化时置位
-       * （0→1/1→0 会改变着色器里的 NUM_CLIPPING_PLANES，必须重编译）。
+       * 体网格与 B-rep 结果都走这里；`needsUpdate` 只在平面**数量**变化或新建
+       * 材质时置位（0→1/1→0 会改变着色器里的 NUM_CLIPPING_PLANES，必须重编译）。
        */
       function attachClipping(material, force) {
         if (material === null || material === undefined) return
-        material.clippingPlanes = clippingPlanes.length > 0 ? clippingPlanes : null
+        section.attach(material)
         if (force === true) material.needsUpdate = true
-      }
-
-      /** 把剖切面重挂到所有已创建材质（body / 结果 / 面高亮）。 */
-      function applyClippingToMaterials(force) {
-        for (const entry of entries.values()) {
-          attachClipping(entry.material, force)
-          attachClipping(entry.edgeMaterial, force)
-        }
-        for (const entry of resultEntries.values()) {
-          attachClipping(entry.material, force)
-          attachClipping(entry.edgeMaterial, force)
-        }
-        if (faceHighlight !== null) attachClipping(faceHighlight.material, force)
       }
 
       /**
        * 设置剖切面（纯描述 `{normal:[x,y,z], constant}`；空数组 = 关闭）。
        *
+       * Phase 3 起裁剪平面与材质挂载归 `bio-viewport` 的 `createSection`：
+       * 这里只把描述换成"方向 + 平面上一点"的状态。CAD3D 当前只使用一个
+       * 剖切面（来自工作平面），传入多个时只取第一个。
+       *
        * 返回当前状态供命令层/验收脚本读取；畸形平面直接忽略，不把渲染弄崩。
        */
       function setClippingPlanes(descriptors) {
-        const next = []
+        let next = null
         if (Array.isArray(descriptors)) {
           for (const descriptor of descriptors) {
             const normal = descriptor?.normal
@@ -191,38 +181,32 @@ export function createSolidViewportPanel(session, options = {}) {
             if (!Array.isArray(normal) || normal.length < 3) continue
             if (!normal.every((component) => Number.isFinite(component))) continue
             if (!Number.isFinite(constant)) continue
-            next.push(new THREE.Plane(new THREE.Vector3(normal[0], normal[1], normal[2]), constant))
+            const direction = new THREE.Vector3(normal[0], normal[1], normal[2])
+            if (direction.lengthSq() < 1e-12) continue
+            direction.normalize()
+            // `constant = -(normal · origin)` → 平面上一点 origin = -constant·normal。
+            const origin = direction.clone().multiplyScalar(-constant)
+            next = sectionPlaneFromDirection(
+              [direction.x, direction.y, direction.z],
+              [origin.x, origin.y, origin.z],
+              { enabled: true },
+            )
+            break
           }
         }
-        const countChanged = next.length !== clippingPlanes.length
-        clippingPlanes = next
-        applyClippingToMaterials(countChanged)
+        section.apply(next)
         scheduleRender()
         return clippingInfo()
       }
 
       /** 剖切状态（验收脚本断言“体/结果材质真的挂了裁剪平面”）。 */
       function clippingInfo() {
-        let materialCount = 0
-        const countMaterial = (material) => {
-          if (Array.isArray(material?.clippingPlanes) && material.clippingPlanes.length > 0) {
-            materialCount += 1
-          }
-        }
-        for (const entry of entries.values()) {
-          countMaterial(entry.material)
-          countMaterial(entry.edgeMaterial)
-        }
-        for (const entry of resultEntries.values()) {
-          countMaterial(entry.material)
-          countMaterial(entry.edgeMaterial)
-        }
-        if (faceHighlight !== null) countMaterial(faceHighlight.material)
+        const info = section.info()
         return {
           localClippingEnabled: renderer.localClippingEnabled === true,
-          planeCount: clippingPlanes.length,
-          materialCount,
-          planes: clippingPlanes.map((plane) => ({
+          planeCount: info.planeCount,
+          materialCount: info.clippedMaterialCount,
+          planes: section.planes.map((plane) => ({
             normal: plane.normal.toArray(),
             constant: plane.constant,
           })),
@@ -412,6 +396,27 @@ export function createSolidViewportPanel(session, options = {}) {
 
       /** 选中面高亮：按 faceOfTriangle 把主选中体的面三角形单独画一层。 */
       let faceHighlight = null
+
+      /**
+       * 实体 / B-rep 材质的剖切句柄（Phase 3：`bio-viewport` 的 `createSection`）。
+       *
+       * 不画示意面（`helper:false`）：示意面由几何覆盖层按工作平面统一画一份，
+       * 这里只负责给体/结果/面高亮材质挂裁剪平面。
+       */
+      const section = createSection({
+        helper: false,
+        materials: () => {
+          const materials = []
+          for (const entry of entries.values()) {
+            materials.push(entry.material, entry.edgeMaterial)
+          }
+          for (const entry of resultEntries.values()) {
+            materials.push(entry.material, entry.edgeMaterial)
+          }
+          if (faceHighlight !== null) materials.push(faceHighlight.material)
+          return materials
+        },
+      })
       function clearFaceHighlight() {
         if (faceHighlight === null) return
         bodiesGroup.remove(faceHighlight.object)
@@ -1014,6 +1019,7 @@ export function createSolidViewportPanel(session, options = {}) {
         scene.remove(resultsGroup)
         boundsProviders.clear()
         gizmo.dispose()
+        section.dispose()
         renderer.dispose()
         root.remove()
         options.onViewChange?.(null)
