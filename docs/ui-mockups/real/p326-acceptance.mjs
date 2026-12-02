@@ -302,10 +302,12 @@ try {
   /** 等页面外壳 + 指定插件客户端加载完。 */
   const bootPage = async (workspace, expectsSteel = true) => {
     await page.goto(`${BASE}?workspace=${workspace}`, { waitUntil: 'domcontentloaded' })
+    // P339 起工作区下拉挂在文件面板顶部，默认右栏未展开时不在 DOM 里；
+    // 壳就绪改判功能区页签（后续仍会等具体页签文案）。
     await waitUntil(
-      async () => (await page.locator('.bio-workspace-select').count()) === 1,
+      async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0,
       '外壳就绪',
-      40000,
+      60000,
     )
     const tabs = await waitUntil(async () => {
       const texts = await page.locator('.bio-shell-ribbon-tab').allTextContents()
