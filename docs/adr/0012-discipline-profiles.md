@@ -174,7 +174,7 @@ profile 一旦可以放在仓库外（一个设计院自己的目录），就必
 
 ## 关联
 
-- [ADR-0005](0005-platform-facade-and-manifest.md)（清单层）· [ADR-0001](0001-federated-discipline-models.md)（联邦式）· [ADR-0006](0006-vertical-recompute-horizontal-reconciliation.md)（纵向/横向）· [ADR-0011](0011-cad-editing-as-base-profession.md)（基础专业）
+- [ADR-0005](0005-platform-facade-and-manifest.md)（清单层）· [ADR-0001](0001-federated-discipline-models.md)（组合式）· [ADR-0006](0006-vertical-recompute-horizontal-reconciliation.md)（纵向/横向）· [ADR-0011](0011-cad-editing-as-base-profession.md)（基础专业）
 - 实现：`packages/bio-core/src/profile.ts`（`composeProfile`）
 - §六 两锚点解析已兑现：`resolvePluginEntry(entry, [profileDir, appRoot])`
 - **完整闭环已落地**：demo 从 profile 装配（`BIO_PROFILE=struct` / `cad-only` 两套），

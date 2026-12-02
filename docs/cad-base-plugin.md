@@ -2,7 +2,7 @@
 
 > 状态：**方案草案**（2026-11-18）
 > 依据：[ADR-0010](adr/0010-dwg-as-exchange-layer.md)（DWG/DXF 是交换层）·
-> [ADR-0001](adr/0001-federated-discipline-models.md)（联邦式专业模型）
+> [ADR-0001](adr/0001-federated-discipline-models.md)（组合式专业模型）
 > 结论：**可以实现**；但 CAD 编辑**不是**交换层，它是**基础专业**。
 
 ---
