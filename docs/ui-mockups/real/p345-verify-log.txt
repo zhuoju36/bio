@@ -1,0 +1,151 @@
+# P345 验收日志（ViewportHost 真实宿主管线 + 结构视口接入 + 截图对比）
+
+服务就绪 http://127.0.0.1:5345/
+PASS 宿主创建：容器里恰好一个画布：1
+PASS 宿主创建：画布已挂进容器
+PASS 宿主创建：按容器尺寸 setSize：320×240
+PASS 宿主创建：camera.aspect = 容器宽高比：1.3333333333333333
+PASS 宿主创建：renderer.domElement 即宿主画布
+PASS 宿主创建：OrbitControls target 生效：[0,0,0]
+PASS 宿主创建：DPR = min(devicePixelRatio, 2)：1
+PASS 渲染循环：首帧已绘制：2
+PASS 渲染循环：frame 事件在真实 render 后发出：2
+PASS fit()：有包围盒时返回 true
+PASS fit()：target 落在包围盒中心：[0,0,0]
+PASS fit()：相机到目标有正距离：10.862560504577822
+PASS fit()：near/far 已更新
+PASS fit()：控制器 min/maxDistance 已更新
+PASS resize：state 与 camera.aspect 同步：200×150 @ 1.3333333333333333
+PASS resize：画布绘制缓冲同步（DPR=1）：200×150
+PASS resize：广播 resize 事件：[{"width":200,"height":150,"pixelRatio":1}]
+PASS 按需渲染：空闲帧不涨：4 → 4
+PASS 按需渲染：requestRender 后画一帧：4 → 5
+PASS dispose：state.disposed=true
+PASS dispose：画布已从容器移除
+PASS dispose：画布脱离文档
+PASS dispose：dispose 事件只发一次
+PASS dispose：重复 dispose 安全
+PASS dispose：销毁后不再绘制
+PASS dispose：销毁后注册 provider 抛 ViewportDisposedError：ViewportDisposedError
+PASS 结构加载：三层框架 75 根构件：75
+PASS 结构视口默认走 host 路径
+PASS 诊断标明 mode=host
+PASS 结构视口使用宿主的 renderer（唯一实例）
+PASS 结构视口使用宿主的 camera（唯一实例）
+PASS 结构视口使用宿主的 controls（唯一实例）
+PASS 宿主画布在文档里
+PASS 宿主渲染循环在跑：17
+PASS 相机读数可读：到 target 有正距离：31.538860486077148
+PASS 相机 fit：target 落在模型包围盒中心：{"target":[6,6,5.400000095367432],"center":[6,6,5.400000095367432]}
+PASS 坐标轴 gizmo 在左上角（top 10–14）：14
+PASS 坐标轴 gizmo 在左上角（left 10–14）：14
+PASS 坐标轴 gizmo 尺寸 92px：92
+PASS 滚轮缩放：相机距离变小：31.539 → 20.816
+PASS 缩放到全部：target 回到包围盒中心
+PASS 缩放后宿主渲染循环继续出帧：17 → 26
+PASS 截图：host 路径画布已生成（>50 KB）：72951
+PASS legacy 开关：诊断确认没有宿主（回退路径可用）
+PASS 截图对比：host 与 legacy 画布逐像素一致：{"width":1002,"height":605,"diffPixels":0,"maxChannel":0}
+PASS legacy 路径 console 0 error
+PASS 选择：取到一根真实可画构件 id：5
+PASS 选择：store 选中真实构件：{"selected":[5],"id":5}
+PASS 选择：选中语义仍是对象级 member：{"kind":"member","id":5}
+PASS 选择：画布出现高亮变化：{"width":1002,"height":605,"diffPixels":1911,"maxChannel":239}
+PASS 隐藏：取到一根真实构件 id：5
+PASS 隐藏：真实构件进入隐藏集合：[5]
+PASS 隐藏：建模路径排除隐藏构件：{"total":75,"hidden":1,"visible":74}
+PASS 隐藏：hiddenMembersForView 排除隐藏构件
+PASS 还原：隐藏集合清空
+PASS 结果：求解成功（/api/solve 200）：HTTP 200
+PASS 结果：求解响应带 cases：10
+PASS 结果：切到变形云图
+PASS 结果：右缘色标可见
+PASS 结果：云图改变画布：{"width":1002,"height":605,"diffPixels":28284,"maxChannel":235}
+PASS 还原：结果视图关闭
+PASS 还原：结果色标隐藏
+PASS 窗口 resize：宿主 state 与画布 CSS 尺寸一致：{"state":[602,405],"canvas":{"width":602,"height":405}}
+PASS 窗口 resize：画布变窄：1002 → 602
+PASS 窗口 resize：相机 / DPR 读数可读
+PASS 窗口 resize 后画布仍在文档里
+PASS 销毁：结构视口暴露 __bioViewportDispose
+PASS 销毁：画布已移除：0
+PASS 销毁：视口 DOM 壳已移除：0
+PASS 销毁：命令入口仍可安全持有（不抛错）
+PASS 结构视口 console / pageerror 0 error
+PASS 宿主契约页 console / pageerror 0 error
+
+P345 验收：72/72 通过
+
+## 检查清单
+- [x] 宿主创建：容器里恰好一个画布：1
+- [x] 宿主创建：画布已挂进容器
+- [x] 宿主创建：按容器尺寸 setSize：320×240
+- [x] 宿主创建：camera.aspect = 容器宽高比：1.3333333333333333
+- [x] 宿主创建：renderer.domElement 即宿主画布
+- [x] 宿主创建：OrbitControls target 生效：[0,0,0]
+- [x] 宿主创建：DPR = min(devicePixelRatio, 2)：1
+- [x] 渲染循环：首帧已绘制：2
+- [x] 渲染循环：frame 事件在真实 render 后发出：2
+- [x] fit()：有包围盒时返回 true
+- [x] fit()：target 落在包围盒中心：[0,0,0]
+- [x] fit()：相机到目标有正距离：10.862560504577822
+- [x] fit()：near/far 已更新
+- [x] fit()：控制器 min/maxDistance 已更新
+- [x] resize：state 与 camera.aspect 同步：200×150 @ 1.3333333333333333
+- [x] resize：画布绘制缓冲同步（DPR=1）：200×150
+- [x] resize：广播 resize 事件：[{"width":200,"height":150,"pixelRatio":1}]
+- [x] 按需渲染：空闲帧不涨：4 → 4
+- [x] 按需渲染：requestRender 后画一帧：4 → 5
+- [x] dispose：state.disposed=true
+- [x] dispose：画布已从容器移除
+- [x] dispose：画布脱离文档
+- [x] dispose：dispose 事件只发一次
+- [x] dispose：重复 dispose 安全
+- [x] dispose：销毁后不再绘制
+- [x] dispose：销毁后注册 provider 抛 ViewportDisposedError：ViewportDisposedError
+- [x] 结构加载：三层框架 75 根构件：75
+- [x] 结构视口默认走 host 路径
+- [x] 诊断标明 mode=host
+- [x] 结构视口使用宿主的 renderer（唯一实例）
+- [x] 结构视口使用宿主的 camera（唯一实例）
+- [x] 结构视口使用宿主的 controls（唯一实例）
+- [x] 宿主画布在文档里
+- [x] 宿主渲染循环在跑：17
+- [x] 相机读数可读：到 target 有正距离：31.538860486077148
+- [x] 相机 fit：target 落在模型包围盒中心：{"target":[6,6,5.400000095367432],"center":[6,6,5.400000095367432]}
+- [x] 坐标轴 gizmo 在左上角（top 10–14）：14
+- [x] 坐标轴 gizmo 在左上角（left 10–14）：14
+- [x] 坐标轴 gizmo 尺寸 92px：92
+- [x] 滚轮缩放：相机距离变小：31.539 → 20.816
+- [x] 缩放到全部：target 回到包围盒中心
+- [x] 缩放后宿主渲染循环继续出帧：17 → 26
+- [x] 截图：host 路径画布已生成（>50 KB）：72951
+- [x] legacy 开关：诊断确认没有宿主（回退路径可用）
+- [x] 截图对比：host 与 legacy 画布逐像素一致：{"width":1002,"height":605,"diffPixels":0,"maxChannel":0}
+- [x] legacy 路径 console 0 error
+- [x] 选择：取到一根真实可画构件 id：5
+- [x] 选择：store 选中真实构件：{"selected":[5],"id":5}
+- [x] 选择：选中语义仍是对象级 member：{"kind":"member","id":5}
+- [x] 选择：画布出现高亮变化：{"width":1002,"height":605,"diffPixels":1911,"maxChannel":239}
+- [x] 隐藏：取到一根真实构件 id：5
+- [x] 隐藏：真实构件进入隐藏集合：[5]
+- [x] 隐藏：建模路径排除隐藏构件：{"total":75,"hidden":1,"visible":74}
+- [x] 隐藏：hiddenMembersForView 排除隐藏构件
+- [x] 还原：隐藏集合清空
+- [x] 结果：求解成功（/api/solve 200）：HTTP 200
+- [x] 结果：求解响应带 cases：10
+- [x] 结果：切到变形云图
+- [x] 结果：右缘色标可见
+- [x] 结果：云图改变画布：{"width":1002,"height":605,"diffPixels":28284,"maxChannel":235}
+- [x] 还原：结果视图关闭
+- [x] 还原：结果色标隐藏
+- [x] 窗口 resize：宿主 state 与画布 CSS 尺寸一致：{"state":[602,405],"canvas":{"width":602,"height":405}}
+- [x] 窗口 resize：画布变窄：1002 → 602
+- [x] 窗口 resize：相机 / DPR 读数可读
+- [x] 窗口 resize 后画布仍在文档里
+- [x] 销毁：结构视口暴露 __bioViewportDispose
+- [x] 销毁：画布已移除：0
+- [x] 销毁：视口 DOM 壳已移除：0
+- [x] 销毁：命令入口仍可安全持有（不抛错）
+- [x] 结构视口 console / pageerror 0 error
+- [x] 宿主契约页 console / pageerror 0 error
