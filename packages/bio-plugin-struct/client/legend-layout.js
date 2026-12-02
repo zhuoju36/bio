@@ -16,10 +16,10 @@
  *
  * ## 位置约定
  *
- * 返回值里的 `left` / `top` 是**整个色标块**（标题 + 竖条 + 刻度 + 脚注）的
+ * 返回值里的 `left` / `top` 是**整个色标块**（标题 + 刻度 + 竖条 + 脚注）的
  * 左上角，供 `position:absolute` 直接使用。竖条本身在标题下方：
- * `barTop = top + titleHeight + titleGap`。刻度固定在竖条**右侧**
- * （`tickSide: 'right'`），所以横向预算 = 条宽 + 间隙 + 刻度列宽。
+ * `barTop = top + titleHeight + titleGap`。P340 起刻度固定在竖条**左侧**
+ * （`tickSide: 'left'`、颜色条在右），横向预算 = 刻度列宽 + 间隙 + 条宽。
  *
  * ## 竖直方向：为什么"大值在上"
  *
@@ -41,10 +41,10 @@ import { UTILIZATION_PALETTE, utilizationColor } from './result-color.js'
 export const LEGEND_BAR_WIDTH = 20
 /** 窄窗口 / 退化画布下的条宽（仍落在 18–22px 内）。 */
 export const LEGEND_BAR_WIDTH_NARROW = 18
-/** 正常画布下的竖条高度（需求 140–180px）。 */
-export const LEGEND_BAR_HEIGHT = 164
-/** 窄窗口下的竖条高度：整体缩小，避免贴到右上/右下。 */
-export const LEGEND_BAR_HEIGHT_NARROW = 120
+/** 正常画布下的竖条高度（P340：在 164 基础上翻倍，需求「高度增加一倍」）。 */
+export const LEGEND_BAR_HEIGHT = 328
+/** 窄窗口下的竖条高度：整体缩小，但仍保持翻倍后的比例。 */
+export const LEGEND_BAR_HEIGHT_NARROW = 240
 /** 画布宽度低于此值就缩短色标（用户裁决：< 1200px 不与右栏重叠）。 */
 export const LEGEND_NARROW_WIDTH = 1200
 /** 画布小于此宽度按"极小画布"降级（仍返回非负坐标）。 */
@@ -98,13 +98,14 @@ function nonNegative(value) {
  *   缺字段/坏值按默认值与 0 处理，不抛异常（布局函数被 resize 每帧调用）。
  * @returns {{
  *   left: number, top: number,
- *   barWidth: number, barHeight: number, tickSide: 'right',
+ *   barWidth: number, barHeight: number, tickSide: 'left', barLeft: number,
  *   tickWidth: number, tickGap: number,
  *   titleWidth: number, labelWidth: number,
  *   titleHeight: number, titleGap: number, noteHeight: number,
  *   barTop: number, barBottom: number, degraded: boolean,
  * }} 全部为 CSS 像素；`left` / `top` / `barTop` / `barBottom` / 尺寸均 ≥ 0。
  *   `degraded` 表示画布过小或竖条被压缩（调用方可据此进一步简化刻度）。
+ *   P340：刻度在左、颜色条在右；`barLeft` 是颜色条左缘（块内先刻度后条）。
  */
 export function legendLayout(input) {
   const source = input !== null && typeof input === 'object' ? input : {}
@@ -119,14 +120,17 @@ export function legendLayout(input) {
   // 条宽：窄屏/退化用 18px，正常 20px（都在 18–22 范围内）。
   const barWidth = narrow || degraded ? LEGEND_BAR_WIDTH_NARROW : LEGEND_BAR_WIDTH
 
-  // 横向预算。极小画布先把刻度列收窄，宁可变窄也不越界/出负坐标。
+  // 横向预算：刻度列在左、颜色条在右。极小画布先把刻度列收窄，宁可变窄也
+  // 不越界/出负坐标。
   const tickWidth = Math.round(
     nonNegative(
       Math.min(LAYOUT.tickWidth, width - LAYOUT.right - LAYOUT.tickGap - barWidth),
     ),
   )
-  const totalWidth = barWidth + LAYOUT.tickGap + tickWidth
+  const totalWidth = tickWidth + LAYOUT.tickGap + barWidth
   const left = Math.round(nonNegative(width - LAYOUT.right - totalWidth))
+  // 颜色条左缘 = 刻度列 + 间隙（整个块右对齐到画布右缘）。
+  const barLeft = left + tickWidth + LAYOUT.tickGap
   // 标题与竖条同宽起排：能放下时正好是整块宽度，放不下时截到画布右缘。
   const titleWidth = Math.round(Math.max(barWidth, width - left - LAYOUT.right))
   // 标题/脚注允许**向左伸展**（右对齐到块右缘）：不越过右栏、也不出画布左缘。
@@ -151,7 +155,8 @@ export function legendLayout(input) {
     top,
     barWidth,
     barHeight,
-    tickSide: 'right',
+    tickSide: 'left',
+    barLeft,
     tickWidth,
     tickGap: LAYOUT.tickGap,
     titleWidth,
