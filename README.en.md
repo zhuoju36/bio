@@ -1,89 +1,30 @@
 # BiO —— Building in One
 
-> An AI-driven, **composable plugin-based engineering design platform**.
-> The core provides only the runtime, shared contracts, and coordination layer; each discipline supplies its own models and capabilities via hot-pluggable plugins, using BIM (IFC) strictly as an exchange view.
+> **An open-source, AI-driven composable engineering design platform** — combining **3D NURBS/B-Rep modeling, 2D CAD drafting, Rust/WASM structural FEA, and a 266-tool native AI copilot** in one hot-pluggable workbench.
 
 [中文](README.md) | **English**
 
 [![npm](https://img.shields.io/npm/v/@building-in-one/bio?color=cb3837&label=npm)](https://www.npmjs.com/package/@building-in-one/bio)
-[![status](https://img.shields.io/badge/status-v0.2%20alpha-orange)]()
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D24%20LTS-brightgreen)]()
 [![ai-tools](https://img.shields.io/badge/AI%20tools-266%20registered-informational)](docs/ai-tools/index.md)
 [![coverage](https://img.shields.io/badge/coverage-90.3%25-yellowgreen)](docs/coverage.md)
 
----
-
-> ⚠️ **Engineering Disclaimer: Design-aid software only — NOT certified for permit review, engineering stamp/sign-off, or as-built acceptance.**
-> Structural calculations, code checks, AI outputs, and exported files **must be independently verified by a licensed professional engineer**. Provided "as is" without warranty of any kind; AI may hallucinate or err, and high-risk actions remain gated behind deterministic checks and explicit human triggers.
-> Full text: **[DISCLAIMER.md](DISCLAIMER.md)** ([English summary](DISCLAIMER.md#english-summary-non-binding)).
+<p align="center">
+  <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-portal-frame.png" alt="BiO Structural Engineering Workbench" width="100%" />
+</p>
 
 ---
 
-## Overview
+## ⚡ Try in 10 Seconds (Node.js ≥ 24 LTS)
 
-**BiO (Building in One)** brings open-source collaboration, modern web UI engineering, and a first-class AI harness to AEC and engineering design tools:
-
-- **AI-Native with Hard Engineering Boundaries**: AI operates as a first-class caller over **266 registered tools (16 manual topics)** and discipline-scoped rule packs. Document writes are audited against the real undo stack (`+1` per call), protected by `read` / `write` / `reject` policies, KV-Cache `tail` prefix freezing, `<untrusted_context>` isolation, safe Markdown rendering, `/compact` semantic summarization, `/plan` 3-role DAG review, and one-click turn-level compound undo.
-- **Human-AI Collaborative Editing**: Direct manipulation via 3D viewport tools, snaps, Gumball, and desktop-grade inspectors stays fast for fine edits. Both UI commands and AI writes share the same `Ctrl+Z` / `Ctrl+Y` command history.
-- **Composable Plugin Architecture**: Built on **Cordis** and the strict unidirectional `@building-in-one/bio-sdk` boundary (`sdk → host → core`). Hot-swap workbenches between 2D Drafting, 3D Modeling, Architectural Scheme, and Structural Design without modifying platform core.
-- **Deterministic Numerical Discipline**: Finite element analysis (`femrs` Rust/WASM) and geometry kernels (OCCT WASM / optional native sidecar, Manifold, libfive) are verified against analytical solutions and independent paths. Missing inputs or unsupported capabilities fail explicitly — never silent zeros.
-- **Modern Workbench UX**: Powered by `@building-in-one/bio-ui` primitives and patterns (`DialogShell`, `Tree`, `Table`, `CommandDock`, `PropertyInspector`), with dark/light themes, dockable 3-pane layout, wireframe/solid displays, and virtualized inspection.
-
----
-
-## Current Status
-
-**v0.2 alpha.** Structural modeling/FEA, steel & concrete code design checks with 3D D/C contours, 2D DXF drafting, 3D NURBS/B-Rep/Mesh/SDF modeling, and the AI assistant harness run end-to-end with headless Chromium acceptance suites; P3 (IFC exchange) and P4 (spatial coordination checkers) are planned next.
-
-| Phase | Scope | Status |
-|---|---|---|
-| **P0** | Monorepo skeleton & zero-dep contracts (identity, spatial, model, coordination, profiles, events, manifests) | ✅ |
-| **P1** | Cordis host adapter, plugin loader/hot-reload, event bridge, and SDK boundary | ✅ |
-| **P2 / P2.5** | Structural model derivation/undo, `femrs` WASM solver, 3D UI, and linear/nonlinear staged construction | ✅ |
-| **P3** | IFC exchange framework: profiles, IDS declarations, projectors, and CI validation | ⬜ |
-| **P4** | Coordination layer: spatial index and cross-discipline consistency checkers | ⬜ |
-| **P5** | Drawing production, AI calculation reports & E2E workflows | 🟡 Partial (AI workbench, KV-Cache harness, safe Markdown & compound undo landed; report drafting ongoing) |
-| **P6–P10+** | DXF / `.s2k` / `.3dm` / glTF / STEP exchange, steel & concrete design plugins (3D D/C contours), 3D CAD (OCCT WASM + native sidecar), `bio-ui` primitives & patterns, 266 AI tools | ✅ Delivered (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) & [`docs/ui-mockups/real/`](docs/ui-mockups/real/)) |
-
-### Delivered Capabilities
-
-| Area | Highlights |
-|---|---|
-| **Structural Modeling & FEA** | Linear static, gravity, modal, buckling, time-history, geometric nonlinear, arc-length, P-Δ, and linear/nonlinear staged construction; truss, frame (with tapered sections), shell, cable, and solid elements; response spectrum library, unit switching, analytical span moment/shear diagrams, and gzip-backed result persistence |
-| **Code Design Plugins** | **Steel Design** (`bio-plugin-steel-design`, GB 50017 / JGJ 99) and **Concrete Design** (`bio-plugin-concrete-design`, GB 50010 / GB 55008 / GB/T 50011 / JGJ 3): preferences, design groups, member overrides, 3D D/C utilization contours, and CSV/Markdown/HTML reports |
-| **2D Drafting** | `bio-draft` + `bio-plugin-cad` + `draft-rs` (WASM): curves, circles, arcs, polylines, hatches, Osnap, intersection splitting, window/crossing selection, inline layer editing, dockable `CommandDock`, DXF round-trip |
-| **3D CAD / Mesh / SDF** | `bio-geo` / `bio-geo-model` + OCCT WASM (+ optional native OCCT 7.9.1 sidecar): NURBS surfaces, B-Rep polysurface split/extract/offset/shell/rebuild/blend/match/untrim, Gumball, `manifold-3d` mesh booleans & QuadRemesh, `libfive` SDF modeling, `STEP/IGES/BREP/.3dm/glTF` exchange |
-| **AI Assistant & Harness** | **266 tools across 16 manual topics**; profile-scoped rule packs; DeepSeek & Kimi streaming adapters; KV-Cache `tail` ordering; `<untrusted_context>` injection fencing; undo-depth auditing & turn-level compound undo; safe Markdown renderer & `/compact` semantic compression |
-| **Workbench UI Kit** | `@building-in-one/bio-ui`: design tokens, dark/light theme service, dockable shell, `DialogShell`, `Tree`, `Table` (resizable/toggleable/multi-level columns), `CommandDock`, and `PropertyInspector` |
-
-### Recent Verification Milestones
-
-| Milestone | Highlights | Result |
-|---|---|---|
-| [P332](docs/ui-mockups/real/p332-acceptance.mjs) | Safe Markdown renderer in AI bubbles (zero `innerHTML`, fenced code blocks, link sanitization, streaming updates) | 64/64 (0 pageerror) |
-| [P331](docs/p331-result-color-3d-cloud.md) | 3D D/C utilization contours for steel & concrete design with result-view switching & stale detection | 80/80 (`p331-acceptance.mjs`) |
-| [P328–P330](docs/ui-mockups/real/p329-acceptance.mjs) | Rich `CommandDock` completion & CAD3D migration, `Table` column resize/visibility/multi-headers, editable `PropertyInspector` | 84/84 · 75/75 · 84/84 |
-| [P327](docs/p327-concrete-design.md) | Standalone concrete design plugin (`bio-plugin-concrete-design`) | 121/121 |
-| [P318–P319](docs/design-system-p319-patterns.md) | Unified `DialogShell` primitives and 4 core UI patterns (`Tree` / `Table` / `CommandDock` / `PropertyInspector`) | 50/50 · 60/60 |
-| [P315](docs/ui-mockups/real/p315-acceptance.mjs) | Response spectra CRUD, live display-unit switching (`inputHash` invariant), category visibility, and 266-tool AI manual sync | 72/72 |
-| [P296](docs/p296-steel-design.md) | Standalone steel design plugin (`bio-plugin-steel-design`) with GB 50017 checks, 3D D/C contours & reports | 111/111 |
-
-> See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/ui-mockups/real/`](docs/ui-mockups/real/) for detailed delivery specs and Chromium verification logs.
-
----
-
-## Quick Start
-
-### Try in One Command (Recommended, Node.js ≥ 24 LTS)
-
-Published on npm ([`@building-in-one/bio`](https://www.npmjs.com/package/@building-in-one/bio)) — launch the local workbench without cloning the repo:
+No repo cloning or complex build setup — launch the full local workbench in one command:
 
 ```bash
-# Try immediately with npx (defaults to 3D modeling suite)
+# Try immediately via npx (defaults to 3D modeling suite, opens browser automatically)
 npx @building-in-one/bio
 
-# Launch a specific discipline suite: structural | cad | arch | modeling
+# Choose a discipline suite: structural | cad | arch | modeling
 npx @building-in-one/bio --profile structural
 ```
 
@@ -92,44 +33,112 @@ Or install globally for daily use and external plugin management:
 ```bash
 npm install -g @building-in-one/bio
 
-bio --profile structural          # Start structural workbench → http://127.0.0.1:5199
+bio --profile structural          # Start local workbench → http://127.0.0.1:5199
 bio plugin list                   # List installed external user plugins
-bio plugin install <npm-package>  # Install an external plugin
+bio plugin install <npm-package>  # Install an external plugin from npm
 ```
 
-> Companion Rust/WASM engines are also published on npm as [`@building-in-one/fem-wasm`](https://www.npmjs.com/package/@building-in-one/fem-wasm) and [`@building-in-one/draft-wasm`](https://www.npmjs.com/package/@building-in-one/draft-wasm).
-
-### Develop from Source
-
-- **Node.js ≥ 24 LTS**
-- **pnpm ≥ 11** (`pnpm-workspace.yaml`)
-
-```bash
-git clone https://github.com/zhuoju36/bio.git && cd bio
-pnpm install
-
-pnpm run build          # Build all TypeScript packages & demo server bundle
-pnpm run typecheck      # Strict tsc + brand/wording/token/packaging checks
-pnpm test               # Run all unit tests (contracts + host + AI + struct + CAD + UI)
-pnpm run check:ai-tools # Validate AI tool manual parity (266 tools / 16 topics)
-pnpm run check:legal    # Verify dual-license, NOTICE, DISCLAIMER & publish boundaries
-```
-
-### Launch Workbench from Source
-
-```bash
-pnpm run demo:plugin    # Minimal SDK plugin example
-pnpm run demo:web       # Start interactive web workbench → http://127.0.0.1:5199
-
-# Or launch via CLI (defaults to 3D modeling; supports --profile structural|cad|arch|modeling)
-node packages/bio-cli/dist/cli.js --profile structural
-```
-
-> Zero runtime dependencies in core contracts (`bio-core`, `bio-geo`, `bio-draft`, `bio-solid`, `bio-mesh`). Structural FEM WASM and 2D drafting WASM live in companion repositories [`fem-rs`](https://github.com/zhuoju36/fem-rs) and [`draft-rs`](https://github.com/zhuoju36/draft-rs).
+> ⚠️ **Engineering Disclaimer**: Design-aid software only — **NOT certified for permit review, engineering sign-off, or as-built acceptance**. All calculations, code checks, and AI outputs must be independently verified by a licensed engineer (see **[DISCLAIMER.md](DISCLAIMER.md)**).
 
 ---
 
-## Repository Structure (37 Packages under `packages/`)
+## Why BiO?
+
+| Dimension | Traditional AEC Software | BiO (Building in One) |
+|---|---|---|
+| **License & Ecosystem** | Proprietary, expensive seats, closed APIs | **MIT OR Apache-2.0** dual-licensed open source on npm |
+| **Multi-Discipline** | Bloated monoliths or brittle file hand-offs | **Composable plugin architecture** (Cordis + `bio-sdk`), hot-swappable profiles |
+| **AI Integration** | Bolted-on chat sidebar, hallucination-prone | **266 registered tools** sharing the exact same `Ctrl+Z` undo stack + one-click turn undo |
+| **Numerical Rigor** | Black-box solvers or ad-hoc scripts | **Deterministic Rust/WASM kernels** (`fem-rs` / `draft-rs` / OCCT) with `inputHash` provenance |
+| **Delivery & Updates** | Multi-GB platform-locked installers | **10-second `npx` launch**, cross-platform web workbench, self-update & snapshot rollback |
+
+---
+
+## Four Official Workbench Suites
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="3D Modeling Suite" />
+      <br /><strong>3D Modeling (<code>--profile modeling</code>)</strong><br />
+      NURBS surfaces, B-Rep solids (OCCT WASM + optional native sidecar), Manifold mesh booleans, libfive SDF, with <code>STEP / .3dm / glTF</code> exchange.
+    </td>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-members.png" alt="Structural Design Suite" />
+      <br /><strong>Structural Design (<code>--profile structural</code>)</strong><br />
+      Static, modal, buckling, time-history, and nonlinear staged FEA (<code>fem-rs</code>), plus GB 50017 steel &amp; GB 50010 concrete 3D D/C contours.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="2D Drafting Suite" />
+      <br /><strong>2D Drafting (<code>--profile cad</code>)</strong><br />
+      Powered by <code>draft-rs</code> WASM: Osnap, inline layer editing, dockable <code>CommandDock</code>, DXF round-trip, and structural member extraction.
+    </td>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="Architectural Scheme Suite" />
+      <br /><strong>Architectural Scheme (<code>--profile arch</code>)</strong><br />
+      Lightweight conceptual design workbench uniting massing geometry, spatial inspection, and conversational AI assistance.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Core Capabilities
+
+| Area | Highlights |
+|---|---|
+| **Structural Modeling & FEA** | Linear static, gravity, modal, buckling, time-history, geometric nonlinear, arc-length, P-Δ, linear/nonlinear staged construction; truss/frame/shell/cable/solid elements; response spectra, live unit switching, analytical diagrams & result persistence |
+| **Code Design Plugins** | **Steel** (`bio-plugin-steel-design`, GB 50017 / JGJ 99) and **Concrete** (`bio-plugin-concrete-design`, GB 50010 / GB 55008 / GB/T 50011 / JGJ 3): design groups, member overrides, 3D D/C utilization contours, and CSV/Markdown/HTML reports |
+| **2D CAD Drafting** | `bio-draft` + `draft-rs` (WASM): curves, circles, arcs, polylines, hatches, Osnap, intersection splitting, window/crossing selection, inline layers, DXF I/O |
+| **3D CAD / Mesh / SDF** | OCCT WASM (+ optional native OCCT 7.9.1 sidecar), NURBS/B-Rep booleans, shell/blend/offset, Gumball, `manifold-3d` booleans & QuadRemesh, `libfive` SDF, `STEP / IGES / .3dm / glTF` exchange |
+| **Native AI Assistant** | **266 tools across 16 manual topics**; profile-scoped rule packs; DeepSeek / Kimi streaming; KV-Cache prefix freezing, `<untrusted_context>` fencing, `/compact` summarization, `/plan` review & one-click turn undo |
+| **Plugins & Self-Update** | Built-in version checks, one-click upgrade & snapshot rollback, external user plugin install/update/remove, `bio plugin` CLI & on-demand catalog discovery UI |
+
+---
+
+## Architecture at a Glance
+
+Dependencies stay strictly unidirectional (`sdk → host → core`), keeping AI and discipline plugins cleanly decoupled:
+
+```mermaid
+flowchart TB
+  UI["Workbench UI (@building-in-one/bio-ui)"] --> Host
+  AI["Native AI Copilot (266 Tools · Undo Audit)"] --> SDK
+  Plugins["Discipline & External Plugins (CAD / 3D / Struct / Steel / Concrete / Community)"] --> SDK["@building-in-one/bio-sdk"]
+  SDK --> Host["Cordis Host & Runtime (bio-host · bio-settings · bio-updater)"]
+  Host --> Core["Zero-Dep Contracts (bio-core · bio-geo · bio-draft · bio-struct-analysis)"]
+  Plugins --> Kernels["Deterministic Kernels (fem-rs WASM · draft-rs WASM · OCCT · Manifold · libfive)"]
+```
+
+**Six Architecture Principles** (each with an explicit rejection boundary):
+1. **Composition over Unification** — Reject a single universal domain model trying to serve every discipline.
+2. **Share Services, Not Models** — Unify identity, spatial placement, units, and undo history while keeping discipline semantics independent.
+3. **Exchange Views, Not Truth** — IFC and display meshes are regenerable projections, not the source of truth.
+4. **Contracts over Implementations** — Commit to stable interfaces rather than binding plugins to a specific library.
+5. **Determinism over Heuristics** — Every engineering number must come from deterministic solvers with `inputHash` provenance.
+6. **Explicit Failure over Silent Degradation** — Surface missing data or unsupported features explicitly rather than silently falling back to zeros.
+
+---
+
+## Develop from Source
+
+```bash
+git clone https://github.com/zhuoju36/bio.git && cd bio
+pnpm install            # Requires Node.js ≥ 24 LTS and pnpm ≥ 11
+
+pnpm run build          # Build all TypeScript packages & demo server bundle
+pnpm run typecheck      # Strict tsc + brand/wording/token/packaging checks
+pnpm test               # Run all unit tests
+pnpm run check:ai-tools # Validate AI tool manual parity (266 tools / 16 topics)
+pnpm run check:legal    # Verify dual-license, NOTICE, DISCLAIMER & publish boundaries
+
+pnpm run demo:web       # Start interactive web workbench → http://127.0.0.1:5199
+```
+
+<details>
+<summary><strong>📦 Repository Structure (37 Packages under packages/)</strong></summary>
 
 ```text
 bio/
@@ -147,60 +156,58 @@ bio/
     │   ├── bio-core               ← @building-in-one/bio-core: pure shared contracts (zero deps)
     │   ├── bio-host               ← Cordis host adapter, manifest loader & lifecycle manager
     │   ├── bio-sdk                ← @building-in-one/bio-sdk: sole dependency surface for plugins
-    │   ├── bio-bundle             ← Bundle manifest validator, base+addon composition & lockfile
-    │   ├── bio-bundle-arch-scheme ← Official architectural scheme bundle manifest
-    │   ├── bio-cli                ← @building-in-one/bio CLI launcher & graceful restart supervisor
-    │   ├── bio-updater            ← Controlled update checker & snapshot rollback service
-    │   ├── bio-settings           ← Schema-driven settings store with 3-tier merge
-    │   ├── bio-i18n               ← Localization catalogs, safe formatters & missing-key audit
-    │   └── bio-ui                 ← Workbench shell, design tokens, primitives & patterns
+    │   ├── bio-bundle / bio-bundle-arch-scheme ← Bundle validator, composition & official arch bundle
+    │   ├── bio-cli                ← @building-in-one/bio CLI launcher, supervisor & plugin commands
+    │   ├── bio-updater            ← Update checker, snapshot rollback & external plugin manager
+    │   ├── bio-settings / bio-i18n / bio-ui ← 3-tier settings, localization & workbench UI kit
     ├── 2D, 3D Geometry & Physics Kernels
     │   ├── bio-draft              ← 2D drafting contracts & backend SPI
-    │   ├── bio-geo                ← 3D ArchDocument v2 contracts, validation & geometry helpers
-    │   ├── bio-geo-model          ← Geometry document store: atomic transactions & undo snapshots
-    │   ├── bio-solid              ← 3D B-Rep SolidKernel SPI & OCCT WASM adapter
-    │   ├── bio-occt-native        ← Native OCCT sidecar client, line protocol & kernel adapter
-    │   ├── bio-mesh / bio-mesh-manifold ← Triangle mesh SPI, OBJ/STL/PLY IO & Manifold booleans
-    │   ├── bio-sdf                ← libfive WASM implicit SDF tree & Dual Contouring mesher
+    │   ├── bio-geo / bio-geo-model← 3D ArchDocument v2 contracts & transactional geometry store
+    │   ├── bio-solid / bio-occt-native ← B-Rep SolidKernel SPI, OCCT WASM & native sidecar
+    │   ├── bio-mesh / bio-mesh-manifold ← Mesh IO & Manifold booleans
+    │   ├── bio-sdf                ← libfive WASM implicit SDF & Dual Contouring mesher
     │   └── bio-3dm / bio-gltf     ← Rhino OpenNURBS (.3dm) & glTF/GLB exchange
     ├── Structural Modeling & Solvers
-    │   ├── bio-struct-analysis    ← Analysis IR contracts, cross-sections & element registry
-    │   ├── bio-struct-model       ← Structural engineering model, derivation, dependency graph & undo
+    │   ├── bio-struct-analysis / bio-struct-model ← Analysis IR, derivation & undo stack
     │   ├── bio-struct-from-draft  ← 2D drafting → structural member extractor
-    │   ├── bio-struct-orchestrator← Case dependency graph execution & staged orchestration
-    │   └── bio-struct-solver-femrs← femrs Rust/WASM solver adapter with provenance tracking
+    │   ├── bio-struct-orchestrator← Case dependency orchestration (static / nonlinear / staged)
+    │   └── bio-struct-solver-femrs← fem-rs Rust/WASM solver adapter with provenance tracking
     └── Discipline & Feature Plugins
-        ├── bio-plugin-cad / bio-plugin-cad3d       ← 2D CAD & 3D CAD viewport/command plugins
-        ├── bio-plugin-struct / workbench / tools   ← Structural 3D viewport, panels & AI tools
-        ├── bio-plugin-struct-multistory            ← Storey grouping & inter-storey drift checks
+        ├── bio-plugin-cad / bio-plugin-cad3d         ← 2D CAD & 3D CAD viewport plugins
+        ├── bio-plugin-struct / workbench / tools     ← Structural 3D viewport, panels & AI tools
+        ├── bio-plugin-struct-multistory              ← Storey grouping & inter-storey drift checks
         ├── bio-plugin-steel-design / concrete-design ← Steel & concrete code checks + 3D D/C contours
-        ├── bio-plugin-library-cn / norm-cn         ← Material/section libraries & code check rules
-        ├── bio-plugin-files                        ← Read-only workspace directory explorer
-        └── bio-plugin-ai                           ← Native AI assistant (266 tools, rules, KV-Cache harness)
+        ├── bio-plugin-library-cn / norm-cn           ← Material/section libraries & seismic checks
+        ├── bio-plugin-files                          ← Read-only workspace directory explorer
+        └── bio-plugin-ai                             ← Native AI assistant (266 tools & KV-Cache harness)
 ```
 
-Dependencies remain strictly unidirectional (`sdk → host → core` and `struct-analysis → core`), keeping `bio-plugin-ai` cleanly decoupled as a contract consumer.
+</details>
 
----
+<details>
+<summary><strong>🗺️ Roadmap & Verification Milestones (P0–P10+)</strong></summary>
 
-## Architecture Principles
+| Phase | Scope | Status |
+|---|---|---|
+| **P0** | Monorepo skeleton & zero-dep contracts (identity, spatial, model, coordination, profiles, events) | ✅ |
+| **P1** | Cordis host adapter, plugin loader/hot-reload, event bridge, and SDK boundary | ✅ |
+| **P2 / P2.5** | Structural model derivation/undo, `femrs` WASM solver, 3D UI, linear/nonlinear staged construction | ✅ |
+| **P3** | IFC exchange framework: profiles, IDS declarations, projectors, and CI validation | ⬜ |
+| **P4** | Coordination layer: spatial index and cross-discipline consistency checkers | ⬜ |
+| **P5** | Drawing production, AI calculation reports & E2E workflows | 🟡 In Progress |
+| **P6–P10+** | DXF / `.s2k` / `.3dm` / glTF / STEP exchange, steel & concrete plugins, 3D CAD (OCCT WASM + sidecar), `bio-ui`, 266 AI tools, self-update & plugin ecosystem | ✅ Delivered |
 
-Every principle carries an explicit rejection rule — a principle that cannot reject a design is merely a slogan:
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/ui-mockups/real/`](docs/ui-mockups/real/) for detailed delivery specs and Chromium verification logs.
 
-1. **Composition over Unification** — Reject a single universal domain model trying to serve every discipline.
-2. **Share Services, Not Models** — Unify identity, spatial placement, units, and materials; keep discipline semantics independent.
-3. **Exchange Views, Not Truth** — IFC and display meshes are regenerable projections, not the source of truth.
-4. **Contracts over Implementations** — Commit to stable interfaces and semantics rather than binding callers to a specific library.
-5. **Determinism over Heuristics** — Every engineering number in reports or design checks must come from deterministic solvers with `inputHash` provenance.
-6. **Explicit Failure over Silent Degradation** — Surface missing data, version mismatches, or unsupported kernel features explicitly rather than falling back silently to zeros.
+</details>
 
 ---
 
 ## Companion Projects
 
-- [`fem-rs`](https://github.com/zhuoju36/fem-rs) — Rust structural finite element solver compiled to WASM/TS
-- [`draft-rs`](https://github.com/zhuoju36/draft-rs) — Rust 2D DXF/DWG I/O and geometry kernel compiled to WASM
-- [`bio-site`](https://github.com/zhuoju36/bio-site) — Official website and bilingual documentation site for BiO
+- [`fem-rs`](https://github.com/zhuoju36/fem-rs) ([`@building-in-one/fem-wasm`](https://www.npmjs.com/package/@building-in-one/fem-wasm)) — Rust structural finite element solver compiled to WASM / Native
+- [`draft-rs`](https://github.com/zhuoju36/draft-rs) ([`@building-in-one/draft-wasm`](https://www.npmjs.com/package/@building-in-one/draft-wasm)) — Rust 2D DXF/DWG I/O and geometry kernel compiled to WASM
+- [`bio-site`](https://github.com/zhuoju36/bio-site) — Official website, bilingual documentation & static plugin catalog
 
 ---
 
@@ -208,19 +215,6 @@ Every principle carries an explicit rejection rule — a principle that cannot r
 
 **BiO** is dual-licensed under **MIT OR Apache-2.0** (`MIT OR Apache-2.0`); choose either license:
 
-| File | Purpose |
-|---|---|
-| [LICENSE](LICENSE) | Dual-license terms & MIT full text |
-| [LICENSE-MIT](LICENSE-MIT) | Verbatim MIT copy |
-| [LICENSE-APACHE](LICENSE-APACHE) | Verbatim Apache License 2.0 text |
-| [NOTICE](NOTICE) | Copyright holders, third-party notices, standards & trademark statements |
+- [LICENSE](LICENSE) · [LICENSE-MIT](LICENSE-MIT) · [LICENSE-APACHE](LICENSE-APACHE) · [NOTICE](NOTICE) · [DISCLAIMER.md](DISCLAIMER.md) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
 
-Choose **MIT** (preserve copyright & permission notice) or **Apache-2.0** (include full license, preserve `NOTICE` attributions, and mark modified files). Neither grants any warranty (see [DISCLAIMER.md](DISCLAIMER.md)).
-
-Third-party obligations (including **LGPL-2.1** OCCT / opencascade.js wasm, Apache-2.0 `manifold-3d`, and MIT `three` / `rhino3dm` / `meshoptimizer` / `cordis`) are documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), with contributor DCO & release policies in [docs/legal/license-decision.md](docs/legal/license-decision.md).
-
-[`packages/bio-sdf`](packages/bio-sdf) bundles prebuilt libfive / Eigen (**MPL-2.0**) WASM and Boost headers (BSL-1.0); source retrieval, single-thread patches, SHA-256 digests, and rebuild instructions live in [THIRD_PARTY_LICENSES.md §8](THIRD_PARTY_LICENSES.md) and [`packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md`](packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md). This repository contains **no verbatim building code standards** (see [docs/legal/standards-data.md](docs/legal/standards-data.md)).
-
-Additional governance docs: [DISCLAIMER.md](DISCLAIMER.md), [PRIVACY.md](PRIVACY.md) (local-first, zero telemetry), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md) (DCO required), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-
-> Legal check: `pnpm run check:legal` (`node scripts/check-legal.mjs`)
+Third-party obligations (including LGPL-2.1 OCCT / opencascade.js, Apache-2.0 `manifold-3d`, MPL-2.0 `libfive`, etc.) are documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [`packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md`](packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md). This repository contains no verbatim building code standards (see [docs/legal/standards-data.md](docs/legal/standards-data.md)).
