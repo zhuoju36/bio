@@ -15,7 +15,7 @@
  *  - 基础视口只认这里的**通用契约**（`{min, max, values, legend, visible}`），
  *    不知道"D/C"是什么，也不 import 钢插件；
  *  - provider **只产数据**：不碰 three、不碰 DOM、不自己画色条。颜色映射
- *    （`colorScale`）、色条布局（`legend-layout.js`）、顶点色与材质全部留在
+ *    （`colorScale`）、色条布局（`bio-viewport` 的 `legend.ts`）、顶点色与材质全部留在
  *    基础视口——否则每个专业插件都要自己实现一遍三维着色与图例。
  *
  * ## provider 契约
