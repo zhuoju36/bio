@@ -48,8 +48,9 @@ import { createSdfKernel } from '@building-in-one/bio-sdf'
 import { createHost } from '@building-in-one/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@building-in-one/bio-host'
 import { createSettingsFromRuntime } from '@building-in-one/bio-host'
-import { RESTART_EXIT_CODE, checkForUpdates } from '@building-in-one/bio-updater'
-import type { UpdateStatus } from '@building-in-one/bio-updater'
+import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
+import type { PackageUpdateSpec } from '@building-in-one/bio-updater'
+import { SystemUpdateController } from './src/system-update.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
   listServerTools,
@@ -1966,21 +1967,19 @@ const BIO_SERVER_VERSION = (() => {
 })()
 
 const AUTO_UPDATE_CHECK_ENABLED = process.env['BIO_AUTO_UPDATE_CHECK'] !== '0'
-let cachedUpdateStatus: UpdateStatus | undefined
+const UPDATE_TARGET_DIR = process.env['BIO_UPDATE_TARGET_DIR']?.trim() || process.cwd()
 
-function runUpdateCheck(force: boolean): Promise<UpdateStatus> {
-  return checkForUpdates({
-    packageName: '@building-in-one/bio',
-    currentVersion: BIO_SERVER_VERSION,
-    enabled: force ? true : AUTO_UPDATE_CHECK_ENABLED,
-    cachePath: join(DATA_DIR, 'update-cache.json'),
-    ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
-    force,
-  }).then((status) => {
-    cachedUpdateStatus = status
-    return status
-  })
-}
+const systemUpdater = new SystemUpdateController({
+  packageName: '@building-in-one/bio',
+  currentVersion: BIO_SERVER_VERSION,
+  dataDir: DATA_DIR,
+  targetDir: UPDATE_TARGET_DIR,
+  defaultAutoCheck: AUTO_UPDATE_CHECK_ENABLED,
+  ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
+  isBusy: () => solveBackend.isRunning() || host.ctx.structAnalysis?.solving === true,
+  hasUnsavedChanges: () =>
+    documentSession.active !== undefined && documentSession.historyState().canUndo,
+})
 
 async function handleRequest(
   request: import('node:http').IncomingMessage,
@@ -2030,7 +2029,7 @@ async function handleRequest(
         })
         return
       }
-      const status = cachedUpdateStatus ?? (await runUpdateCheck(false))
+      const status = await systemUpdater.getStatus(false)
       json(response, 200, status)
       return
     }
@@ -2042,8 +2041,133 @@ async function handleRequest(
         })
         return
       }
-      const status = await runUpdateCheck(true)
+      const status = await systemUpdater.getStatus(true)
       json(response, 200, status)
+      return
+    }
+
+    if (url.pathname === '/api/system/update/preferences') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/system/update/preferences 只接受 POST。',
+          },
+        })
+        return
+      }
+      const raw = await readBody(request)
+      let body: Record<string, unknown>
+      try {
+        body = (raw.trim() === '' ? {} : JSON.parse(raw)) as Record<string, unknown>
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON。' },
+        })
+        return
+      }
+      if (typeof body['autoCheckEnabled'] !== 'boolean') {
+        json(response, 400, {
+          error: {
+            code: 'invalid-parameter',
+            message: 'autoCheckEnabled 必须是布尔值。',
+            field: 'autoCheckEnabled',
+          },
+        })
+        return
+      }
+      const status = await systemUpdater.setAutoCheck(body['autoCheckEnabled'])
+      json(response, 200, status)
+      return
+    }
+
+    if (url.pathname === '/api/system/update/apply') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: '/api/system/update/apply 只接受 POST。' },
+        })
+        return
+      }
+      const raw = await readBody(request)
+      let body: Record<string, unknown>
+      try {
+        body = (raw.trim() === '' ? {} : JSON.parse(raw)) as Record<string, unknown>
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON。' },
+        })
+        return
+      }
+      const rawPackages = Array.isArray(body['packages']) ? body['packages'] : undefined
+      const packages: PackageUpdateSpec[] | undefined = rawPackages
+        ?.filter(
+          (item): item is Record<string, unknown> =>
+            typeof item === 'object' &&
+            item !== null &&
+            typeof (item as Record<string, unknown>)['name'] === 'string' &&
+            typeof (item as Record<string, unknown>)['version'] === 'string',
+        )
+        .map((item) => ({ name: String(item['name']), version: String(item['version']) }))
+      const confirm = body['confirm'] === true
+
+      const precheck = systemUpdater.validateApply({
+        ...(packages !== undefined ? { packages } : {}),
+        confirm,
+      })
+      if (!precheck.ok) {
+        json(response, precheck.status, {
+          error: { code: precheck.code, message: precheck.message },
+        })
+        return
+      }
+
+      // 通过前置守卫后进入 SSE 进度流，实时推送 backup / install / rollback / done 事件。
+      response.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+      })
+      const sendEvent = (event: string, data: unknown): void => {
+        if (response.writableEnded || response.destroyed) return
+        response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+      }
+      sendEvent('progress', { stage: 'start', detail: '已通过前置检查，准备执行更新…' })
+      const attempt = await systemUpdater.apply({
+        packages: precheck.packages,
+        confirm,
+        onProgress: (stage, detail) => sendEvent('progress', { stage, detail }),
+      })
+      if (!attempt.ok) {
+        sendEvent('error', { code: attempt.code, message: attempt.message })
+      } else {
+        sendEvent('result', attempt.result)
+      }
+      if (!response.writableEnded) response.end()
+      return
+    }
+
+    if (url.pathname === '/api/system/update/rollback') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/system/update/rollback 只接受 POST。',
+          },
+        })
+        return
+      }
+      const attempt = systemUpdater.rollback()
+      if (!attempt.ok) {
+        json(response, attempt.status, {
+          error: { code: attempt.code, message: attempt.message },
+        })
+        return
+      }
+      json(response, 200, {
+        ok: attempt.rolledBack,
+        rolledBack: attempt.rolledBack,
+        message: attempt.message,
+      })
       return
     }
 

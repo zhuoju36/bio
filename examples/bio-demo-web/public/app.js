@@ -57,6 +57,7 @@ import {
   modelSettings,
   createPluginManagerSection,
   createPluginSettingsSections,
+  createUpdatesSection,
 } from './settings-sections.js'
 import { createWorkspaceRootsSection } from './workspace-roots.js'
 import {
@@ -451,6 +452,40 @@ shell.registerSettingsSection(
 // 插件管理：宿主级能力（看清单 + 启用/禁用），与下面按插件 schema 派生的
 // 「插件配置」分区是两件事——配置改参数，管理改**装不装**。
 shell.registerSettingsSection(createPluginManagerSection())
+
+// 版本与更新（Phase 1）：只在检测到新版本时在状态栏显示轻量入口，无更新时不占状态栏。
+let updateBadgeHandle = null
+const syncUpdateBadge = (data) => {
+  const available = data?.hasUpdate === true && typeof data?.latestVersion === 'string'
+  if (available) {
+    if (updateBadgeHandle !== null) {
+      updateBadgeHandle()
+      updateBadgeHandle = null
+    }
+    const latest = data.latestVersion
+    updateBadgeHandle = shell.registerStatusItem({
+      id: 'bio.system.update-badge',
+      commandId: 'bio.system.updates',
+      text: () => `可更新 v${latest}`,
+      title: () => `发现 BiO 新版本 v${latest}，点击打开「设置 → 版本与更新」`,
+      order: 890,
+      onClick: () => shell.openSettings('bio.system.updates'),
+    })
+  } else if (updateBadgeHandle !== null) {
+    updateBadgeHandle()
+    updateBadgeHandle = null
+  }
+}
+
+shell.registerSettingsSection(createUpdatesSection({ onStatusChange: syncUpdateBadge }))
+fetch('/api/system/update')
+  .then((res) => (res.ok ? res.json() : null))
+  .then((data) => {
+    if (data) syncUpdateBadge(data)
+  })
+  .catch(() => {
+    // 离线或禁用检查时静默忽略，不影响工作台主流程。
+  })
 createPluginSettingsSections()
   .load()
   .then((sections) => {
