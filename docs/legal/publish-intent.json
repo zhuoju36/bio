@@ -1,6 +1,6 @@
 {
   "$comment": "发布意图清单（P223）：check-legal.mjs 用它判断哪些包将来要发布到 npm，从而要求 files 里包含 LICENSE / LICENSE-MIT / LICENSE-APACHE / NOTICE、且 repository/homepage/bugs 齐备。examples/* 是仓库内的示例应用（private，不发布），不在清单里。新增可发布包时把它加进 packages 数组；只写包名，不写路径。",
-  "updated": "2026-12-01",
+  "updated": "2026-12-02",
   "packages": [
     "@building-in-one/bio",
     "@building-in-one/bio-3dm",
@@ -40,6 +40,7 @@
     "@building-in-one/bio-struct-orchestrator",
     "@building-in-one/bio-struct-solver-femrs",
     "@building-in-one/bio-ui",
-    "@building-in-one/bio-updater"
+    "@building-in-one/bio-updater",
+    "@building-in-one/bio-viewport"
   ]
 }
