@@ -1,0 +1,149 @@
+# P348 验收日志（Phase 3：camera presets / grid / section / gizmo + 结构视口接入 + CAD3D section/grid + 性能 A/B）
+
+服务就绪（BIO_PROFILE=struct）：http://127.0.0.1:5348/
+PASS 内核：1/2/3 → 透视/立面/平面，未知值 null
+PASS 内核：预设方向/up 语义（俯视 up=+Y）
+PASS 内核：预设摆放目标=球心、near/far 口径
+PASS 内核：applyCameraPreset 写 up/near/far/相机位置
+PASS 内核：applyCameraPreset 过渡走 flyTo
+PASS 内核：fit 外扩/控制器距离限制
+PASS 内核：gridLayout 1→2→5→10 加粗
+PASS 内核：网格一张顶点色 LineSegments（轴线色正确）
+PASS 内核：网格显隐不重建/换布局重建/释放幂等
+PASS 内核：世界坐标轴三轴 + 轴色
+PASS 内核：剖切 offset/flip/constant 数学
+PASS 内核：剖切启用/换向/偏移/翻转/关闭/材质/示意面
+PASS 内核：Gizmo 三类手柄 + 中心方块（22 个拾取对象）
+PASS 内核：手柄优先级 缩放 > 平移 > 旋转 > 中心
+PASS 内核：Gizmo 屏幕恒定大小（80px）
+PASS 内核：Gizmo 拾取命中 translate/rotate/scale/中心 + onPick 回调
+PASS 内核：Gizmo 局部/全局坐标系
+PASS 内核：Gizmo 释放摘场景且幂等
+PASS 内核契约页 console / pageerror 0 error
+PASS 结构：三层框架夹具进入 store（75 构件）：75
+PASS 结构：renderer/camera/controls 由宿主同一实例持有：{"mode":"host","frameCount":16,"width":1002,"height":806,"pixelRatio":1,"disposed":false,"canvasConnected":true,"rendererMatches":true,"cameraMatches":true,"controlsMatches":true}
+PASS 结构：预设 1 透视方向 = 西南等轴：[0.5847608816890879,-0.6627289992476327,0.46780870535127034]
+PASS 结构：预设 1 up = +Z：[0,0,1]
+PASS 结构：预设 2 立面方向 = (0,-1,0)：[0,-0.9999999999995,0.0000010000444491405007]
+PASS 结构：预设 2 联动工作平面 XZ：xz
+PASS 结构：预设 3 平面方向 = (0,0,1)：[0,5.4069885200102505e-17,1]
+PASS 结构：预设 3 up = +Y（俯视不退化）：[0,1,0]
+PASS 结构：预设 3 联动工作平面 XY：xy
+PASS 结构：fit 幂等（同一模型两次 fit 相机不动）
+PASS 结构：fit 目标仍在模型包围球心附近：{"before":[6,6,5.400000095367432],"after":[6,6,5.400000095367432]}
+PASS 结构：工作平面网格由内核创建且可见：{"present":true,"visible":true,"generation":5,"cell":1,"half":10,"divisions":10,"segmentCount":42,"axes":false,"objectCount":1,"name":"bio-struct-workplane-grid","position":[6,6,0],"quaternion":[0,0,0,1],"disposed":false}
+PASS 结构：网格尺寸（1 m 格距、段数 > 0）：{"cell":1,"segments":42}
+PASS 结构：网格开关隐藏生效（几何被释放，诊断为空）：null
+PASS 结构：重新显示后网格尺寸不变（与隐藏前同布局）：{"before":5,"after":1,"segments":42}
+PASS 结构：切工作平面后网格朝向改变：{"before":[0,0,0,1],"xz":[0,0.7071067811865475,0.7071067811865476,0]}
+PASS 结构：切回 XY 后网格朝向回到世界平面：[0,0,0,1]
+PASS 结构：无 Gumball（不引入变换手柄）：{"hasGumballMethod":false,"hasGizmoDiagnostics":false}
+PASS 结构：选择回归（真实点击仍走内核 picker/选择）：{"picked":1,"id":5,"selected":[5]}
+PASS 结构视口 console / pageerror 0 error
+A/B 基线 worktree 已存在：/tmp/p348-baseline（8d4015b2）
+PASS A/B：两页画布尺寸一致（同一相机/投影）：1002x806 / 1002x806
+PASS A/B 基线页：Phase 2 源码加载同一夹具：75
+PASS A/B：预设 1 相机位置/目标与 Phase 2 一致：{"host":{"position":[25.21113735969542,-15.772622340988153,20.768909983123766],"target":[6,6,5.400000095367432],"up":[0,0,1],"distance":32.85297967299703},"baseline":{"position":[25.21113735969543,-15.772622340988146,20.768909983123777],"target":[6,6,5.400000095367432],"distance":32.85297967299704}}
+PASS A/B：预设 1 画布截图逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+PASS A/B：预设 2 相机位置/目标与 Phase 2 一致：{"host":{"position":[6,-26.852979672980602,5.400032949807391],"target":[6,6,5.400000095367432],"up":[0,0,1],"distance":32.85297967299703},"baseline":{"position":[6,-26.852979672980602,5.400032949807391],"target":[6,6,5.400000095367432],"distance":32.85297967299703}}
+PASS A/B：预设 2 画布截图逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+PASS A/B：预设 3 相机位置/目标与 Phase 2 一致：{"host":{"position":[6,6.000000000000002,38.25297976836446],"target":[6,6,5.400000095367432],"up":[0,1,0],"distance":32.85297967299703},"baseline":{"position":[6,6.000000000000002,38.25297976836446],"target":[6,6,5.400000095367432],"distance":32.85297967299703}}
+PASS A/B：预设 3 画布截图逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+PASS A/B：三个预设相机全部一致
+PASS A/B：网格显示时画布逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+PASS A/B：网格隐藏时画布逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+PASS 截图：网格显示/隐藏画面确有差异（网格真的画了）：{"width":1002,"height":806,"diffPixels":30724,"maxChannel":169,"bbox":[104,365,880,805]}
+PASS 性能：相机预设过渡不慢于 Phase 2 源码 >10%：{"host":309,"baseline":325.39999997615814,"deltaPct":-5.04}
+PASS 性能：fit 过渡不慢于 Phase 2 源码 >10%：{"host":330.5,"baseline":331,"deltaPct":-0.15}
+PASS 性能：网格重建不慢于 Phase 2 源码 >10%：{"host":3.9,"baseline":4,"deltaPct":-2.5}
+PASS A/B 基线页 console / pageerror 0 error
+PASS legacy 路径：诊断确认没有宿主（回退路径可用）
+PASS legacy 路径：预设 1 仍走内核相机数学：[0.5847608816890881,-0.6627289992476326,0.4678087053512702]
+PASS legacy 路径：网格仍由内核创建：{"present":true,"visible":true,"generation":2,"cell":1,"half":10,"divisions":10,"segmentCount":42,"axes":false,"objectCount":1,"name":"bio-struct-workplane-grid","position":[6,6,0],"quaternion":[0,0,0,1],"disposed":false}
+PASS legacy 路径：预设 1 截图与 host 逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+PASS legacy 路径 console / pageerror 0 error
+服务就绪（BIO_PROFILE=arch-scheme）：http://127.0.0.1:5349/
+PASS CAD3D：CPlane 网格由内核创建（20 m / 1 m 格 / 42 段）：{"present":true,"visible":true,"generation":1,"objectCount":1,"segmentCount":42,"name":"bio-cplane-grid","position":[0,0,0],"quaternion":[0,0,0,1]}
+PASS CAD3D：网格显隐只改 visible（不重建几何）：{"before":1,"hidden":1,"shown":1}
+PASS CAD3D：切工作平面后网格朝向改变（重建一次几何）：{"generation":"1 → 2","quaternion":[0.7071067811865475,0,0,0.7071067811865476]}
+PASS CAD3D：剖切启用（1 个裁剪平面 + 示意面）：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,1],"constant":-0.5,"offset":0.5,"flipped":false,"planeCount":1,"clippedMaterialCount":0,"helperVisible":true,"disposed":false}
+PASS CAD3D：实体视口材质裁剪平面已挂（localClippingEnabled）：{"localClippingEnabled":true,"planeCount":1,"materialCount":0,"planes":[{"normal":[0,0,1],"constant":-0.5}]}
+PASS CAD3D：剖切翻转只改保留侧：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,-1],"constant":0.5,"offset":0.5,"flipped":true,"planeCount":1,"clippedMaterialCount":0,"helperVisible":true,"disposed":false}
+PASS CAD3D：关闭剖切后裁剪平面/示意面清理干净：{"section":{"enabled":false,"origin":[0,0,0],"normal":[0,0,1],"constant":0,"offset":0,"flipped":false,"planeCount":0,"clippedMaterialCount":0,"helperVisible":false,"disposed":false},"clipping":{"localClippingEnabled":true,"planeCount":0,"materialCount":0,"planes":[]}}
+PASS CAD3D：Gumball 开关行为保持（未接入内核 gizmo）：{"before":true,"off":false,"on":true,"text":{"enabled":true,"text":"Gumball：开"}}
+PASS CAD3D 页 console 无非预期 error（允许 sidecar 503）
+PASS 环境：WebGL 2 上下文可用：{"version":"WebGL 2.0 (OpenGL ES 3.0 Chromium)"}
+
+P348 验收：70/70 通过
+
+## 检查清单
+- [x] 内核：1/2/3 → 透视/立面/平面，未知值 null
+- [x] 内核：预设方向/up 语义（俯视 up=+Y）
+- [x] 内核：预设摆放目标=球心、near/far 口径
+- [x] 内核：applyCameraPreset 写 up/near/far/相机位置
+- [x] 内核：applyCameraPreset 过渡走 flyTo
+- [x] 内核：fit 外扩/控制器距离限制
+- [x] 内核：gridLayout 1→2→5→10 加粗
+- [x] 内核：网格一张顶点色 LineSegments（轴线色正确）
+- [x] 内核：网格显隐不重建/换布局重建/释放幂等
+- [x] 内核：世界坐标轴三轴 + 轴色
+- [x] 内核：剖切 offset/flip/constant 数学
+- [x] 内核：剖切启用/换向/偏移/翻转/关闭/材质/示意面
+- [x] 内核：Gizmo 三类手柄 + 中心方块（22 个拾取对象）
+- [x] 内核：手柄优先级 缩放 > 平移 > 旋转 > 中心
+- [x] 内核：Gizmo 屏幕恒定大小（80px）
+- [x] 内核：Gizmo 拾取命中 translate/rotate/scale/中心 + onPick 回调
+- [x] 内核：Gizmo 局部/全局坐标系
+- [x] 内核：Gizmo 释放摘场景且幂等
+- [x] 内核契约页 console / pageerror 0 error
+- [x] 结构：三层框架夹具进入 store（75 构件）：75
+- [x] 结构：renderer/camera/controls 由宿主同一实例持有：{"mode":"host","frameCount":16,"width":1002,"height":806,"pixelRatio":1,"disposed":false,"canvasConnected":true,"rendererMatches":true,"cameraMatches":true,"controlsMatches":true}
+- [x] 结构：预设 1 透视方向 = 西南等轴：[0.5847608816890879,-0.6627289992476327,0.46780870535127034]
+- [x] 结构：预设 1 up = +Z：[0,0,1]
+- [x] 结构：预设 2 立面方向 = (0,-1,0)：[0,-0.9999999999995,0.0000010000444491405007]
+- [x] 结构：预设 2 联动工作平面 XZ：xz
+- [x] 结构：预设 3 平面方向 = (0,0,1)：[0,5.4069885200102505e-17,1]
+- [x] 结构：预设 3 up = +Y（俯视不退化）：[0,1,0]
+- [x] 结构：预设 3 联动工作平面 XY：xy
+- [x] 结构：fit 幂等（同一模型两次 fit 相机不动）
+- [x] 结构：fit 目标仍在模型包围球心附近：{"before":[6,6,5.400000095367432],"after":[6,6,5.400000095367432]}
+- [x] 结构：工作平面网格由内核创建且可见：{"present":true,"visible":true,"generation":5,"cell":1,"half":10,"divisions":10,"segmentCount":42,"axes":false,"objectCount":1,"name":"bio-struct-workplane-grid","position":[6,6,0],"quaternion":[0,0,0,1],"disposed":false}
+- [x] 结构：网格尺寸（1 m 格距、段数 > 0）：{"cell":1,"segments":42}
+- [x] 结构：网格开关隐藏生效（几何被释放，诊断为空）：null
+- [x] 结构：重新显示后网格尺寸不变（与隐藏前同布局）：{"before":5,"after":1,"segments":42}
+- [x] 结构：切工作平面后网格朝向改变：{"before":[0,0,0,1],"xz":[0,0.7071067811865475,0.7071067811865476,0]}
+- [x] 结构：切回 XY 后网格朝向回到世界平面：[0,0,0,1]
+- [x] 结构：无 Gumball（不引入变换手柄）：{"hasGumballMethod":false,"hasGizmoDiagnostics":false}
+- [x] 结构：选择回归（真实点击仍走内核 picker/选择）：{"picked":1,"id":5,"selected":[5]}
+- [x] 结构视口 console / pageerror 0 error
+- [x] A/B：两页画布尺寸一致（同一相机/投影）：1002x806 / 1002x806
+- [x] A/B 基线页：Phase 2 源码加载同一夹具：75
+- [x] A/B：预设 1 相机位置/目标与 Phase 2 一致：{"host":{"position":[25.21113735969542,-15.772622340988153,20.768909983123766],"target":[6,6,5.400000095367432],"up":[0,0,1],"distance":32.85297967299703},"baseline":{"position":[25.21113735969543,-15.772622340988146,20.768909983123777],"target":[6,6,5.400000095367432],"distance":32.85297967299704}}
+- [x] A/B：预设 1 画布截图逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+- [x] A/B：预设 2 相机位置/目标与 Phase 2 一致：{"host":{"position":[6,-26.852979672980602,5.400032949807391],"target":[6,6,5.400000095367432],"up":[0,0,1],"distance":32.85297967299703},"baseline":{"position":[6,-26.852979672980602,5.400032949807391],"target":[6,6,5.400000095367432],"distance":32.85297967299703}}
+- [x] A/B：预设 2 画布截图逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+- [x] A/B：预设 3 相机位置/目标与 Phase 2 一致：{"host":{"position":[6,6.000000000000002,38.25297976836446],"target":[6,6,5.400000095367432],"up":[0,1,0],"distance":32.85297967299703},"baseline":{"position":[6,6.000000000000002,38.25297976836446],"target":[6,6,5.400000095367432],"distance":32.85297967299703}}
+- [x] A/B：预设 3 画布截图逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+- [x] A/B：三个预设相机全部一致
+- [x] A/B：网格显示时画布逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+- [x] A/B：网格隐藏时画布逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+- [x] 截图：网格显示/隐藏画面确有差异（网格真的画了）：{"width":1002,"height":806,"diffPixels":30724,"maxChannel":169,"bbox":[104,365,880,805]}
+- [x] 性能：相机预设过渡不慢于 Phase 2 源码 >10%：{"host":309,"baseline":325.39999997615814,"deltaPct":-5.04}
+- [x] 性能：fit 过渡不慢于 Phase 2 源码 >10%：{"host":330.5,"baseline":331,"deltaPct":-0.15}
+- [x] 性能：网格重建不慢于 Phase 2 源码 >10%：{"host":3.9,"baseline":4,"deltaPct":-2.5}
+- [x] A/B 基线页 console / pageerror 0 error
+- [x] legacy 路径：诊断确认没有宿主（回退路径可用）
+- [x] legacy 路径：预设 1 仍走内核相机数学：[0.5847608816890881,-0.6627289992476326,0.4678087053512702]
+- [x] legacy 路径：网格仍由内核创建：{"present":true,"visible":true,"generation":2,"cell":1,"half":10,"divisions":10,"segmentCount":42,"axes":false,"objectCount":1,"name":"bio-struct-workplane-grid","position":[6,6,0],"quaternion":[0,0,0,1],"disposed":false}
+- [x] legacy 路径：预设 1 截图与 host 逐像素一致：{"width":1002,"height":806,"diffPixels":0,"maxChannel":0,"bbox":null}
+- [x] legacy 路径 console / pageerror 0 error
+- [x] CAD3D：CPlane 网格由内核创建（20 m / 1 m 格 / 42 段）：{"present":true,"visible":true,"generation":1,"objectCount":1,"segmentCount":42,"name":"bio-cplane-grid","position":[0,0,0],"quaternion":[0,0,0,1]}
+- [x] CAD3D：网格显隐只改 visible（不重建几何）：{"before":1,"hidden":1,"shown":1}
+- [x] CAD3D：切工作平面后网格朝向改变（重建一次几何）：{"generation":"1 → 2","quaternion":[0.7071067811865475,0,0,0.7071067811865476]}
+- [x] CAD3D：剖切启用（1 个裁剪平面 + 示意面）：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,1],"constant":-0.5,"offset":0.5,"flipped":false,"planeCount":1,"clippedMaterialCount":0,"helperVisible":true,"disposed":false}
+- [x] CAD3D：实体视口材质裁剪平面已挂（localClippingEnabled）：{"localClippingEnabled":true,"planeCount":1,"materialCount":0,"planes":[{"normal":[0,0,1],"constant":-0.5}]}
+- [x] CAD3D：剖切翻转只改保留侧：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,-1],"constant":0.5,"offset":0.5,"flipped":true,"planeCount":1,"clippedMaterialCount":0,"helperVisible":true,"disposed":false}
+- [x] CAD3D：关闭剖切后裁剪平面/示意面清理干净：{"section":{"enabled":false,"origin":[0,0,0],"normal":[0,0,1],"constant":0,"offset":0,"flipped":false,"planeCount":0,"clippedMaterialCount":0,"helperVisible":false,"disposed":false},"clipping":{"localClippingEnabled":true,"planeCount":0,"materialCount":0,"planes":[]}}
+- [x] CAD3D：Gumball 开关行为保持（未接入内核 gizmo）：{"before":true,"off":false,"on":true,"text":{"enabled":true,"text":"Gumball：开"}}
+- [x] CAD3D 页 console 无非预期 error（允许 sidecar 503）
+- [x] 环境：WebGL 2 上下文可用：{"version":"WebGL 2.0 (OpenGL ES 3.0 Chromium)"}
