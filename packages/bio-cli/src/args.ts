@@ -142,6 +142,7 @@ export function formatHelpText(version: string): string {
     '',
     '用法:',
     '  bio [选项]',
+    '  bio plugin <list|install|update|remove> [选项]',
     '',
     '选项:',
     `  -p, --profile <id>   启动套件（默认：${DEFAULT_CLI_PROFILE}；可选：${SUPPORTED_PROFILES.join(' / ')}）`,
@@ -150,5 +151,8 @@ export function formatHelpText(version: string): string {
     '      --no-open        启动后不自动打开浏览器',
     '  -v, --version        显示版本号',
     '  -h, --help           显示帮助信息',
+    '',
+    '插件管理:',
+    '  `bio plugin --help`  查看外部插件安装、更新、列表与卸载用法',
   ].join('\n')
 }

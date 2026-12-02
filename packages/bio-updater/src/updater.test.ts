@@ -10,7 +10,9 @@ import {
   compareSemver,
   isAllowedPackageName,
   isBreakingUpgrade,
+  isValidNpmPackageSpec,
   rollbackSnapshot,
+  validateRegistryUrl,
 } from './index.ts'
 
 test('semver 比较与破坏性升级判定', () => {
@@ -124,4 +126,16 @@ test('applyPackageUpdates：拒绝非法包名并在安装失败时自动回滚�
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('第三方插件包说明与 registry 地址校验', () => {
+  assert.equal(isValidNpmPackageSpec('bio-plugin-beam'), true)
+  assert.equal(isValidNpmPackageSpec('@acme/bio-plugin-beam'), true)
+  assert.equal(isValidNpmPackageSpec('@acme/bio-plugin-beam@1.2.3'), true)
+  assert.equal(isValidNpmPackageSpec('bio-plugin-beam@latest'), true)
+  assert.equal(isValidNpmPackageSpec('--registry=https://evil.test'), false)
+  assert.equal(isValidNpmPackageSpec('foo@^1.0.0'), false)
+  assert.equal(isValidNpmPackageSpec('foo;rm -rf /'), false)
+  assert.equal(validateRegistryUrl('https://registry.npmmirror.com/'), 'https://registry.npmmirror.com')
+  assert.equal(validateRegistryUrl('file:///etc/passwd'), null)
 })

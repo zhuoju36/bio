@@ -14,3 +14,18 @@ export {
   resolveOptionalNpmEntry,
   resolveServerEntry,
 } from './paths.ts'
+export {
+  formatPluginHelpText,
+  installUserPlugin,
+  parsePluginArgs,
+  removeUserPlugin,
+  runPluginCommand,
+  updateUserPlugins,
+} from './plugin-commands.ts'
+export type {
+  ParsePluginResult,
+  ParsedPluginArgs,
+  PluginAction,
+  PluginCommandDeps,
+  PluginOperationResult,
+} from './plugin-commands.ts'

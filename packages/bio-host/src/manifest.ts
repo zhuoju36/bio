@@ -102,6 +102,11 @@ export function validateManifest(input: unknown): ManifestValidation {
     return { ok: false, reason: `插件 ${id} 的 config 必须是对象` }
   }
 
+  const client = input['client']
+  if (client !== undefined && (typeof client !== 'string' || client.trim() === '')) {
+    return { ok: false, reason: `插件 ${id} 的 client 必须是非空字符串` }
+  }
+
   const manifest: PluginManifest = {
     id,
     entry,
@@ -112,6 +117,7 @@ export function validateManifest(input: unknown): ManifestValidation {
     ...(provides !== undefined ? { provides: provides as string[] } : {}),
     ...(requires !== undefined ? { requires: requires as string[] } : {}),
     ...(recommends !== undefined ? { recommends: recommends as string[] } : {}),
+    ...(typeof client === 'string' ? { client } : {}),
     ...(config !== undefined ? { config: config as Record<string, unknown> } : {}),
     ...(input['disabled'] === true ? { disabled: true } : {}),
   }
@@ -349,7 +355,10 @@ export function resolvePluginClient(
   let current = dirname(fileURLToPath(entryUrl))
   // 向上找包根（最多 6 层，避免异常目录结构下无限上溯）
   for (let depth = 0; depth < 6; depth++) {
-    if (existsSync(join(current, 'package.json'))) {
+    if (
+      existsSync(join(current, 'package.json')) ||
+      existsSync(join(current, 'bio.plugin.json'))
+    ) {
       return resolvePath(current, manifest.client)
     }
     const parent = dirname(current)
