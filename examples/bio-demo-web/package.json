@@ -47,6 +47,7 @@
     "@building-in-one/bio-plugin-cad3d": "workspace:*",
     "@building-in-one/bio-plugin-concrete-design": "workspace:*",
     "@building-in-one/bio-plugin-files": "workspace:*",
+    "@building-in-one/bio-plugin-python-sandbox": "workspace:*",
     "@building-in-one/bio-plugin-steel-design": "workspace:*",
     "@building-in-one/bio-plugin-struct": "workspace:*",
     "@building-in-one/bio-plugin-struct-multistory": "workspace:*",
