@@ -156,7 +156,8 @@ export const STEEL_STYLES = `
 .bio-steel-section > h4{margin:0 0 var(--bio-space-2);font-size:var(--bio-font-sm);color:var(--bio-text)}
 .bio-steel-panel{display:flex;flex-direction:column;height:100%;min-height:0;color:var(--bio-text);font:var(--bio-font-xs)/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .bio-steel-panel-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--bio-space-2);padding:var(--bio-space-2) var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
-.bio-steel-panel-body{flex:1 1 auto;overflow:auto;min-height:0;padding:var(--bio-space-2) var(--bio-space-3)}
+.bio-steel-panel-body{flex:1 1 auto;overflow:auto;min-height:0;padding:var(--bio-space-2) var(--bio-space-3);display:flex;flex-direction:column}
+.bio-steel-fill-table{flex:1 1 auto;min-height:0}
 .bio-steel-tabs{flex:none;padding:0 var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
 /* 标签按钮的度量/激活态由 bio-ui 的共享 .bio-tab 给。 */
 .bio-steel-legend{display:flex;gap:var(--bio-space-3);align-items:center;color:var(--bio-muted);font-size:var(--bio-font-xs);margin-bottom:var(--bio-space-2)}
@@ -200,10 +201,18 @@ export const STEEL_STYLES = `
 .bio-steel-panel .is-dc.is-error,.bio-steel-detail .is-dc.is-error{color:var(--bio-error);font-weight:600}
 .bio-steel-panel .is-dc.is-muted,.bio-steel-detail .is-dc.is-muted{color:var(--bio-muted)}
 
+.bio-steel-detail{display:flex;flex-direction:column;height:100%;min-height:0}
 .bio-steel-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--bio-space-2) var(--bio-space-4);margin-bottom:var(--bio-space-3)}
 .bio-steel-detail-kv{display:flex;justify-content:space-between;gap:var(--bio-space-2);border-bottom:1px dashed var(--bio-line);padding:2px 0;font-size:var(--bio-font-xs)}
 .bio-steel-detail-kv span:first-child{color:var(--bio-muted)}
 .bio-steel-detail-kv span:last-child{font-variant-numeric:tabular-nums;text-align:right}
+/* P340：设计输入/截面/流程图/表格作为平行标签页；表格页签在弹窗可视高度内
+   内部滚动（.is-table 不再让外层 pane 滚动），设计输入等长内容仍可滚动。 */
+.bio-steel-detail-pane{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.bio-steel-detail-pane.is-table{overflow:hidden}
+.bio-steel-detail-pane > .bio-steel-fill-table{flex:1 1 auto;min-height:0}
+.bio-steel-detail-pane.is-table > .bio-steel-note{flex:none}
+.bio-steel-detail-input-table td:last-child{font-variant-numeric:tabular-nums}
 .bio-design-flow{overflow-x:auto;overflow-y:hidden;border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);background:var(--bio-surface);padding:var(--bio-space-2);margin-bottom:var(--bio-space-2)}
 .bio-design-flow-svg{display:block}
 .bio-design-flow-edge{stroke:var(--bio-line);stroke-width:1.4;fill:none}
