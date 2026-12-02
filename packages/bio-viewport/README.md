@@ -1,7 +1,8 @@
 # `@building-in-one/bio-viewport`
 
 BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起提供拾取与
-选择内核，Phase 3 起提供相机预设 / 网格 / 剖切 / 变换手柄：
+选择内核，Phase 3 起提供相机预设 / 网格 / 剖切 / 变换手柄，Phase 4 起提供
+色条与浮层宿主：
 
 - `renderer` / `scene` / `PerspectiveCamera` / `OrbitControls`
 - 按需渲染循环（空闲不占 `requestAnimationFrame`）/ `resize` / DPR / `dispose`
@@ -24,19 +25,26 @@ BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起�
   逐材质挂载、剖切面示意与清理（`createSection`）
 - **手柄**：`gizmo.ts` —— translate / rotate / scale + 中心方块、局部/全局坐标系、
   屏幕恒定大小、按类型优先级的拾取与 `onPick` / `onHover` 回调
+- **色条**：`legend.ts`（P340 布局数学：刻度左/条右、328/240、格式 hook、
+  `to top` 渐变）+ `colorbar.ts`（DOM 渲染、dataset 定位器、增量写入）
+- **浮层**：`overlay.ts` —— HUD 槽、顶部 toast 槽、右键菜单槽的通用宿主与
+  生命周期；toast 时序 3600 + 250ms，颜色全部走 CSS 变量
 
-结构视口已默认接入 host + picker + selection + gate + 相机预设/`fit` + 网格；
-旧路径（`?bioViewportHost=legacy`）整段保留回退。CAD3D 已接入**剖切**与
-**工作平面网格**；CAD3D 自身没有相机视图预设入口、`Gumball` 仍由领域层持有，
-因此 camera-presets / gizmo 未接入 CAD3D（见路线图 Phase 3 结果的风险清单）。
-路线图、Phase 1–3 执行结果与验收矩阵见
+结构视口已默认接入 host + picker + selection + gate + 相机预设/`fit` + 网格 +
+色条 + toast/菜单槽；旧路径（`?bioViewportHost=legacy`）整段保留回退。CAD3D
+已接入**剖切**与**工作平面网格**；CAD3D 自身没有相机视图预设入口、`Gumball`
+仍由领域层持有，因此 camera-presets / gizmo 未接入 CAD3D；CAD3D 三维视口也
+没有色条/HUD，Phase 4 因此只交付内核模块与契约（见路线图 Phase 3/4 结果）。
+路线图、Phase 1–4 执行结果与验收矩阵见
 [`docs/viewport-core-migration.md`](../../docs/viewport-core-migration.md)，
-Phase 1–3 性能对比见
+Phase 1–4 性能对比见
 [`docs/ui-mockups/real/p345-perf-comparison.json`](../../docs/ui-mockups/real/p345-perf-comparison.json)、
 [`docs/ui-mockups/real/p347-perf.json`](../../docs/ui-mockups/real/p347-perf.json)、
-[`docs/ui-mockups/real/p348-perf.json`](../../docs/ui-mockups/real/p348-perf.json)，
-Phase 2/3 验收见 [`p347-acceptance.md`](../../docs/ui-mockups/real/p347-acceptance.md)、
-[`p348-acceptance.md`](../../docs/ui-mockups/real/p348-acceptance.md)。
+[`docs/ui-mockups/real/p348-perf.json`](../../docs/ui-mockups/real/p348-perf.json)、
+[`docs/ui-mockups/real/p350-perf.json`](../../docs/ui-mockups/real/p350-perf.json)，
+Phase 2–4 验收见 [`p347-acceptance.md`](../../docs/ui-mockups/real/p347-acceptance.md)、
+[`p348-acceptance.md`](../../docs/ui-mockups/real/p348-acceptance.md)、
+[`p350-verify-log.txt`](../../docs/ui-mockups/real/p350-verify-log.txt)。
 
 ## Phase 2 内核用法
 
@@ -198,6 +206,45 @@ gizmo.setOrientation({ mode: 'local', quaternion: objectWorldQuaternion })
 gizmo.updateScreenSize(camera, canvasHeight) // 每帧/相机变化后调用
 gizmo.pick(picker.raycaster) // 命中 translate/rotate/scale/screen
 ```
+
+## Phase 4 内核用法
+
+```ts
+import {
+  createColorbar,
+  createOverlayHost,
+  legendLayout,
+  legendGradientCss,
+} from '@building-in-one/bio-viewport'
+
+// 1) 布局 + 渐变：颜色/文字由领域层给，内核只排竖条方向与尺寸
+const layout = legendLayout({ width: 1600, height: 900, windowWidth: 1600 })
+// → { barHeight: 328, tickSide: 'left', barLeft, labelWidth, … }
+
+// 2) 色条 DOM：标题 / 刻度列（左）/ 条（右）/ 可选脚注；dataset 供验收读取
+const colorbar = createColorbar({ parent: wrapper })
+colorbar.render(
+  {
+    title: '位移 (mm)',
+    ticks: ['2.000', '1.000', '0.000'], // 上 → 下
+    gradient: legendGradientCss(range, {
+      colorAt: (value) => contourColor(value, range),
+    }),
+    note: '', // D/C 云图不渲染脚注
+  },
+  { width: wrapper.clientWidth, height: wrapper.clientHeight, windowWidth: innerWidth },
+)
+
+// 3) 浮层宿主：HUD（默认不建）/ 顶部 toast / 右键菜单槽
+const overlay = createOverlayHost({ parent: wrapper, hud: false })
+overlay.toast.controller.show('结果视图：弯矩 M_z', 'info')
+overlay.menu.showAt(x, y) // 菜单项由领域层建在 overlay.menu.element 里
+overlay.destroy() // 释放 toast 计时器 + 移除 root
+```
+
+颜色全部由 CSS 变量给（`--bio-viewport-legend-*` / `--bio-viewport-menu-*`），
+内核不写死色值；深/浅色值由 `bio-ui` 的 token 两套定义。`legendLayout` 的
+P340 规则：常规高度 328、窄窗口 240、刻度在左、颜色条在右、大值在上。
 
 ## 契约测试
 
