@@ -452,6 +452,18 @@ const BIO_I18N_DIST = resolvePackageDistDir(
   resolve(HERE, '../../packages/bio-i18n'),
 )
 /**
+ * 命令运行时包：`bio-ui` 的 CommandService 按裸模块名
+ * `@building-in-one/bio-command` import（`rewriteRelativeImportExtensions` 只
+ * 重写相对路径，裸名保持原样）。页面 importmap 把它映射到
+ * `/vendor/bio-command/index.js`，与 bio-ui 用同一份构建产物——浏览器里只有
+ * 一个命令注册表实例。
+ */
+const BIO_COMMAND_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-command',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-command'),
+)
+/**
  * 结构分析包：截面形状注册表（`SectionShapeSpec.params` + `compute()`）的**唯一来源**。
  *
  * 定义对话框要按 schema 生成参数行、并在每次输入后即时算特性，因此浏览器必须
@@ -476,6 +488,7 @@ const FEMRS_CANDIDATES = [
 for (const [label, path] of [
   ['three 的浏览器构建', join(THREE_BUILD, 'three.module.js')],
   ['UI 外壳构建产物', join(BIO_UI_DIST, 'index.js')],
+  ['命令运行时构建产物', join(BIO_COMMAND_DIST, 'index.js')],
   ['结构分析构建产物', join(BIO_STRUCT_ANALYSIS_DIST, 'index.js')],
   ['国际化构建产物', join(BIO_I18N_DIST, 'index.js')],
 ] as const) {
@@ -6979,6 +6992,10 @@ async function handleRequest(
       if (pathname.startsWith('/vendor/bio-i18n/')) {
         const name = safe(pathname.slice('/vendor/bio-i18n/'.length))
         return name === null ? null : join(BIO_I18N_DIST, name)
+      }
+      if (pathname.startsWith('/vendor/bio-command/')) {
+        const name = safe(pathname.slice('/vendor/bio-command/'.length))
+        return name === null ? null : join(BIO_COMMAND_DIST, name)
       }
       if (pathname.startsWith('/vendor/bio-struct-analysis/')) {
         const name = safe(pathname.slice('/vendor/bio-struct-analysis/'.length))

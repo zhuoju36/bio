@@ -28,18 +28,21 @@
  * 捕捉/正交/栅格/空间改到**状态栏**（AutoCAD 的 F3/F7/F8 位置）：
  * 点「捕捉」弹出捕捉项清单，点开关即生效。
  *
- * ## 底部命令标签（P314）
+ * ## 底部命令标签（P314 → P342）
  *
- * 复用 3D 已经验证过的 dock 模式：`api.registerDockTab` 往 AI 标签旁边加一个
- * 「命令」标签，历史/逐步提示/坐标输入都在里面；视口敲普通字符自动切过去。
- * 没有 dock API 的老宿主仍然可用快捷键 + 右键菜单。
+ * 2D **不再自己注册** dock tab：P342 起注册权收归 `bio-plugin-command`，
+ * 本插件只向 `api.commands` 注册 `CommandProvider`（见
+ * `client/command-provider.js`）。这样 2D/3D 不会争同一个 `command` key，
+ * 也保证没有 provider 时不会留下空标签。历史/逐步提示/坐标输入仍由视口
+ * 事件桥驱动，视口敲普通字符仍自动切到命令标签；没有命令服务的旧宿主
+ * 退化为功能区/快捷键，不再画一条假命令栏。
  */
 import { t } from '@building-in-one/bio-i18n'
 
 import {
   CAD_COMMAND_DOCK_STYLES,
-  createCadCommandDock,
-} from './command-dock.js'
+  createCadCommandProvider,
+} from './command-provider.js'
 import {
   CAD_DIALOG_STYLES,
   openFileOpenDialog,
@@ -171,24 +174,24 @@ export default {
       })
     }
 
-    // ── 底部命令标签（与 AI 标签平行）─────────────────────────
-    const commandDock = createCadCommandDock({
+    // ── 命令运行时：只注册 provider；「命令」标签由 bio-plugin-command 注册 ──
+    //
+    // P342：注册权收归薄插件，2D 不再自己 registerDockTab（否则与 3D 的
+    // command key 冲突）。provider 只暴露命令表/解析/执行/取消/补全与 dock
+    // 呈现元数据，真正的执行仍是 `viewport.runCommandLine`。
+    const commandProvider = createCadCommandProvider({
       viewportOf: () => window.__draftViewportApi ?? null,
       notify: (message) => api.notify(message, 'error'),
-      // P319：宿主提供统一命令坞壳（api.ui.CommandDock）时先走壳。
-      ui: api.ui,
     })
-    const onTyping = (event) => {
-      const text = event.detail?.text
-      if (typeof text === 'string' && text !== '') commandDock.activateText(text)
-    }
-    if (typeof api.registerDockTab === 'function') {
-      disposers.push(api.registerDockTab(commandDock))
-      window.addEventListener('bio:draft-typing', onTyping)
-      disposers.push(() => window.removeEventListener('bio:draft-typing', onTyping))
+    if (api.commands !== undefined && typeof api.commands.registerProvider === 'function') {
+      disposers.push(api.commands.registerProvider(commandProvider))
     } else {
-      // 老宿主：命令栏退化为快捷键 + 右键菜单（不假装有 dock）。
-      console.warn('[cad] 当前宿主没有底部 dock API（registerDockTab），命令栏不可用')
+      // 缺少宿主命令服务时**不**偷偷回退到自注册标签：那会重新引入重复 tab
+      // 的所有权问题。明确说明缺哪个插件，命令仍可用视口快捷键/右键菜单。
+      console.warn(
+        '[cad] 宿主没有 api.commands（bio-plugin-command 未装配）：二维命令坞不可用；' +
+          '绘图命令仍可用功能区/快捷键。',
+      )
     }
 
     // ── 对话框 / 面板入口（命令注册表通过 window.__draftCadUi 调用）──
