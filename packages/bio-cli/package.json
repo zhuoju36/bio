@@ -37,7 +37,9 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@building-in-one/bio-server": "workspace:*"
+    "@building-in-one/bio-host": "workspace:*",
+    "@building-in-one/bio-server": "workspace:*",
+    "@building-in-one/bio-updater": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

@@ -174,6 +174,11 @@ import {
 } from './src/plugin-overrides.ts'
 import type { PluginOverrides } from './src/plugin-overrides.ts'
 import {
+  composeProfileWithUserPlugins,
+  loadExternalUserPlugins,
+  resolveSafePluginStaticFile,
+} from './src/user-plugins.ts'
+import {
   resolveBundledOrDocsDir,
   resolveDraftFixturesDir,
   resolveOptionalPackageEntry,
@@ -698,15 +703,30 @@ const profile = startup.profile
 // CAD。用户可以在 cad-only 里关掉 CAD——此时再拿基础 profile 做预检会要求
 // 一个根本不会被装配的内核，服务就白起不来。
 const pluginOverrideWarnings: string[] = []
+const warnPluginOverride = (message: string): void => {
+  if (!pluginOverrideWarnings.includes(message)) {
+    pluginOverrideWarnings.push(message)
+  }
+  console.warn(`[bio-demo] ${message}`)
+}
+
+// ── 外部用户插件目录扫描（Phase 2）────────────────────────────
+const userPluginState = loadExternalUserPlugins({ warn: warnPluginOverride })
+const userPluginIds = new Set(userPluginState.plugins.map((entry) => entry.manifest.id))
+const withUserPlugins = (base: BioProfile): BioProfile =>
+  composeProfileWithUserPlugins(base, userPluginState.plugins, warnPluginOverride)
+if (userPluginState.plugins.length > 0 || userPluginState.errors.length > 0) {
+  console.log(
+    `[bio-demo] 外部插件扫描（${userPluginState.pluginsDir}）：发现 ${userPluginState.plugins.length} 个` +
+      `（跳过异常 ${userPluginState.errors.length} 个）`,
+  )
+}
+
 /** 当前生效的插件开关（内存镜像；成功写入磁盘后才替换）。 */
 let pluginOverrides: PluginOverrides = EMPTY_PLUGIN_OVERRIDES
 {
-  const warnPluginOverride = (message: string): void => {
-    pluginOverrideWarnings.push(message)
-    console.warn(`[bio-demo] ${message}`)
-  }
   const loaded = readPluginOverrides(DATA_DIR, { warn: warnPluginOverride })
-  const normalized = normalizeOverrides(loaded, PROFILES)
+  const normalized = normalizeOverrides(loaded, PROFILES.map(withUserPlugins))
   for (const message of normalized.warnings) warnPluginOverride(message)
   pluginOverrides = normalized.overrides
   const disabled = disabledIdsForProfile(pluginOverrides, profile.id)
@@ -718,14 +738,14 @@ let pluginOverrides: PluginOverrides = EMPTY_PLUGIN_OVERRIDES
   }
 }
 /**
- * 启动实际装配的 profile：基础 profile 过滤掉用户关掉的插件。
+ * 启动实际装配的 profile：基础 profile 合入外部用户插件并过滤掉用户关掉的插件。
  *
  * 后续所有"从命名组合取 profile"的地方（切专业 / 开关）都必须从 `PROFILES`
- * 里的**基础**对象重新过滤，不能在已过滤的 profile 上再删/加——被删掉的
+ * 里的**基础**对象重新组合并过滤，不能在已过滤的 profile 上再删/加——被删掉的
  * manifest 拿不回来。
  */
 const startupProfile = applyOverrides(
-  profile,
+  withUserPlugins(profile),
   disabledIdsForProfile(pluginOverrides, profile.id),
 ).profile
 
@@ -1020,7 +1040,7 @@ const switchController = new ProfileSwitchController({
   // struct 上次关掉的插件不能因为换了一次专业就复活。永远从 `PROFILES` 里的
   // 基础对象过滤，不能在已经过滤过的 active.profile 上再删/加。
   resolveProfile: (base) =>
-    applyOverrides(base, disabledIdsForProfile(pluginOverrides, base.id)).profile,
+    applyOverrides(withUserPlugins(base), disabledIdsForProfile(pluginOverrides, base.id)).profile,
   // 切换前预检：目标 profile 需要 CAD 时先校验 DRAFT_MODULE，失败直接 4xx。
   // 这里**在 dispose 之前**返回，控制器的状态机不会 publish null；成功时把
   // 解析到的路径写回 DRAFT_MODULE（别名场景），再交给 apply。
@@ -1050,7 +1070,8 @@ switchController.initialize(startupProfile, bootReport)
 function activeBaseProfile(): BioProfile | undefined {
   const id = switchController.active?.active.profile.id
   if (id === undefined) return undefined
-  return PROFILES.find((candidate) => candidate.id === id)
+  const base = PROFILES.find((candidate) => candidate.id === id)
+  return base === undefined ? undefined : withUserPlugins(base)
 }
 
 /** 清单里的显示名（未知 id 原样返回；只用于错误/确认文案）。 */
@@ -1079,7 +1100,11 @@ function pluginManagerPayload(base: BioProfile, environment: ProfileEnvironment)
       name: base.name,
       ...(base.description === undefined ? {} : { description: base.description }),
     },
-    plugins: pluginList(base, disabled, environment.active.bootReport),
+    plugins: pluginList(base, disabled, environment.active.bootReport).map((entry) => ({
+      ...entry,
+      source: userPluginIds.has(entry.id) ? ('user' as const) : ('built-in' as const),
+    })),
+    userPluginsDir: userPluginState.pluginsDir,
     disabled,
     warnings: [...pluginOverrideWarnings],
   }
@@ -6634,13 +6659,18 @@ async function handleRequest(
         return name === null ? null : join(BIO_STRUCT_ANALYSIS_DIST, name)
       }
       if (pathname.startsWith('/plugins/')) {
-        // /plugins/<id>/<任意相对路径> → 该插件客户端目录下的文件
+        // /plugins/<id>/<任意相对路径> → 该插件客户端目录下的文件（含软链越界检查）
         const match = /^\/plugins\/([^/]+)\/(.+)$/.exec(pathname)
         if (match === null) return null
-        const dir = clientDirs.get(decodeURIComponent(match[1]!))
+        let decodedId: string
+        try {
+          decodedId = decodeURIComponent(match[1]!)
+        } catch {
+          return null
+        }
+        const dir = clientDirs.get(decodedId)
         if (dir === undefined) return null
-        const relative = safe(decodeURIComponent(match[2]!))
-        return relative === null ? null : join(dir, relative)
+        return resolveSafePluginStaticFile(dir, match[2]!)
       }
       if (pathname.startsWith('/vendor/bio-core/')) {
         const name = safe(pathname.slice('/vendor/bio-core/'.length))

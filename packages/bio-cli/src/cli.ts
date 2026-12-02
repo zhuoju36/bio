@@ -25,6 +25,7 @@ import {
   resolveDefaultDataDir,
   resolveServerEntry,
 } from './paths.ts'
+import { runPluginCommand } from './plugin-commands.ts'
 
 function readCliVersion(): string {
   const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../package.json')
@@ -64,7 +65,14 @@ function openBrowser(url: string): void {
 
 async function main(): Promise<void> {
   const version = readCliVersion()
-  const parsed = parseCliArgs(process.argv.slice(2))
+  const rawArgs = process.argv.slice(2)
+  if (rawArgs[0] === 'plugin') {
+    const code = await runPluginCommand(rawArgs.slice(1), version)
+    if (code !== 0) process.exit(code)
+    return
+  }
+
+  const parsed = parseCliArgs(rawArgs)
   if (!parsed.ok) {
     console.error(`[bio] ${parsed.error}`)
     process.exit(2)

@@ -2,6 +2,8 @@ export {
   compareSemver,
   isAllowedPackageName,
   isBreakingUpgrade,
+  isValidNpmPackageName,
+  isValidNpmPackageSpec,
   parseSemver,
 } from './semver.ts'
 export type { ParsedSemver } from './semver.ts'
@@ -12,11 +14,16 @@ export {
   applyPackageUpdates,
   checkForUpdates,
   rollbackSnapshot,
+  runNpmCommand,
+  saveSnapshot,
+  validateRegistryUrl,
 } from './updater.ts'
 export type {
   ApplyUpdateOptions,
   ApplyUpdateResult,
   CheckUpdateOptions,
   PackageUpdateSpec,
+  RunNpmCommandOptions,
+  RunNpmCommandResult,
   UpdateStatus,
 } from './updater.ts'

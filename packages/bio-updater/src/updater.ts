@@ -260,7 +260,8 @@ export interface ApplyUpdateResult {
 const BACKUP_DIR_NAME = '.bio-update-backup'
 const SNAPSHOT_FILES = ['package.json', 'package-lock.json'] as const
 
-function saveSnapshot(targetDir: string): void {
+/** 对 `targetDir` 的 `package.json`（及锁文件）保存回滚快照。 */
+export function saveSnapshot(targetDir: string): void {
   const backupDir = join(targetDir, BACKUP_DIR_NAME)
   mkdirSync(backupDir, { recursive: true })
   for (const file of SNAPSHOT_FILES) {
@@ -269,6 +270,55 @@ function saveSnapshot(targetDir: string): void {
       copyFileSync(src, join(backupDir, file))
     }
   }
+}
+
+export interface RunNpmCommandOptions {
+  readonly cwd: string
+  readonly args: readonly string[]
+  readonly npmBin?: string
+  readonly timeoutMs?: number
+}
+
+export interface RunNpmCommandResult {
+  readonly code: number
+  readonly stdout: string
+  readonly stderr: string
+}
+
+/**
+ * 以受控参数数组执行 `npm` 子进程（带超时、缓冲上限与 Windows `.cmd` 兼容）。
+ * 调用方须先对所有参数与 registry URL 做白名单校验。
+ */
+export function runNpmCommand(options: RunNpmCommandOptions): Promise<RunNpmCommandResult> {
+  const npmBin = options.npmBin ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm')
+  // Node >=20.12.2 在 Windows 下以 shell:false 直接 execFile('npm.cmd') 会触发 EINVAL；
+  // 参数须事先通过白名单校验，仅针对 .cmd/.bat 启用 shell:true。
+  const needsShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(npmBin)
+  return new Promise((resolve) => {
+    execFile(
+      npmBin,
+      [...options.args],
+      {
+        cwd: options.cwd,
+        windowsHide: true,
+        shell: needsShell,
+        timeout: options.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS,
+        maxBuffer: DEFAULT_INSTALL_MAX_BUFFER,
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolve({ code: 0, stdout: stdout ?? '', stderr: stderr ?? '' })
+        } else {
+          const numericCode = typeof error.code === 'number' ? error.code : 1
+          resolve({
+            code: numericCode,
+            stdout: stdout ?? '',
+            stderr: stderr || error.message,
+          })
+        }
+      },
+    )
+  })
 }
 
 /** 将最近一次更新前备份的 `package.json`（及锁文件）恢复到 `targetDir`。 */
@@ -310,7 +360,6 @@ export async function applyPackageUpdates(
   options.onProgress?.('backup', '正在备份当前版本清单...')
   saveSnapshot(options.targetDir)
 
-  const npmBin = options.npmBin ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm')
   const args = ['install', '--no-audit', '--no-fund', '--save-exact']
   if (options.registry) {
     const validatedRegistry = validateRegistryUrl(options.registry)
@@ -327,29 +376,10 @@ export async function applyPackageUpdates(
 
   options.onProgress?.('install', `正在安装 ${specs.join(', ')}...`)
 
-  // Node >=20.12.2 在 Windows 下以 shell:false 直接 execFile('npm.cmd') 会触发 EINVAL；
-  // 所有 specs 与 registry 均已通过严格白名单校验，仅针对 .cmd/.bat 启用 shell:true。
-  const needsShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(npmBin)
-  const result = await new Promise<{ readonly code: number; readonly stderr: string }>((resolve) => {
-    execFile(
-      npmBin,
-      args,
-      {
-        cwd: options.targetDir,
-        windowsHide: true,
-        shell: needsShell,
-        timeout: DEFAULT_INSTALL_TIMEOUT_MS,
-        maxBuffer: DEFAULT_INSTALL_MAX_BUFFER,
-      },
-      (error, _stdout, stderr) => {
-        if (!error) {
-          resolve({ code: 0, stderr: stderr ?? '' })
-        } else {
-          const numericCode = typeof error.code === 'number' ? error.code : 1
-          resolve({ code: numericCode, stderr: stderr || error.message })
-        }
-      },
-    )
+  const result = await runNpmCommand({
+    cwd: options.targetDir,
+    args,
+    ...(options.npmBin !== undefined ? { npmBin: options.npmBin } : {}),
   })
 
   if (result.code === 0) {

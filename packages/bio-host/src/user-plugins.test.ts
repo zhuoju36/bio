@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import type { BioProfile } from '@building-in-one/bio-core'
+
+import { createHost } from './host.ts'
+import { createProfileRuntime, installLoader } from './loader-adapter.ts'
+import { resolvePluginClient } from './manifest.ts'
+import {
+  mergeUserPluginsIntoProfile,
+  resolveDefaultPluginsDir,
+  scanUserPlugins,
+} from './user-plugins.ts'
+
+test('resolveDefaultPluginsDir: supports env override and OS defaults', () => {
+  assert.equal(
+    resolveDefaultPluginsDir('linux', { BIO_PLUGINS_DIR: ' /tmp/custom-bio-plugins ' }, '/home/alice'),
+    '/tmp/custom-bio-plugins',
+  )
+  assert.equal(resolveDefaultPluginsDir('linux', {}, '/home/alice'), '/home/alice/.bio/plugins')
+  assert.equal(resolveDefaultPluginsDir('darwin', {}, '/Users/alice'), '/Users/alice/.bio/plugins')
+  assert.equal(
+    resolveDefaultPluginsDir('win32', { APPDATA: 'C:\\Users\\Alice\\AppData\\Roaming' }, 'C:\\Users\\Alice'),
+    join('C:\\Users\\Alice\\AppData\\Roaming', 'BiO', 'plugins'),
+  )
+})
+
+test('scanUserPlugins: nonexistent dir returns empty without error', () => {
+  const dir = join(tmpdir(), `bio-nonexistent-plugins-${Date.now()}`)
+  const result = scanUserPlugins(dir)
+  assert.equal(result.exists, false)
+  assert.deepEqual(result.plugins, [])
+  assert.deepEqual(result.errors, [])
+})
+
+test('scanUserPlugins: discovers drop-in and node_modules plugins, isolates malformed and escaping entries', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-user-plugins-'))
+  try {
+    // 1. npm installed package with package.json#bioPlugin
+    const npmPkgDir = join(root, 'node_modules', '@acme', 'bio-plugin-beam')
+    mkdirSync(join(npmPkgDir, 'dist', 'client'), { recursive: true })
+    writeFileSync(
+      join(npmPkgDir, 'dist', 'index.js'),
+      'export default function apply() {}\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(npmPkgDir, 'dist', 'client', 'index.js'),
+      'export function activate() {}\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(npmPkgDir, 'package.json'),
+      JSON.stringify({
+        name: '@acme/bio-plugin-beam',
+        version: '1.2.3',
+        description: 'Custom beam checks',
+        type: 'module',
+        exports: { '.': './dist/index.js' },
+        bioPlugin: {
+          id: 'acme-beam',
+          name: 'Beam Check',
+          client: './dist/client/index.js',
+          sdkRange: '^0.1.0',
+        },
+      }),
+      'utf8',
+    )
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'bio-user-plugins',
+        private: true,
+        dependencies: { '@acme/bio-plugin-beam': '^1.2.3' },
+      }),
+      'utf8',
+    )
+
+    // Non-plugin transitive dependency should be silently ignored
+    const transitiveDir = join(root, 'node_modules', 'some-utility')
+    mkdirSync(transitiveDir, { recursive: true })
+    writeFileSync(
+      join(transitiveDir, 'package.json'),
+      JSON.stringify({ name: 'some-utility', version: '1.0.0' }),
+      'utf8',
+    )
+
+    // 2. Drop-in folder with bio.plugin.json (no package.json)
+    const dropinDir = join(root, 'my-dropin')
+    mkdirSync(join(dropinDir, 'web'), { recursive: true })
+    writeFileSync(join(dropinDir, 'index.js'), 'export default function apply() {}\n', 'utf8')
+    writeFileSync(join(dropinDir, 'web', 'panel.js'), 'export const panel = true\n', 'utf8')
+    writeFileSync(
+      join(dropinDir, 'bio.plugin.json'),
+      JSON.stringify({
+        id: 'my-dropin',
+        name: 'My Drop-In',
+        entry: './index.js',
+        client: './web/panel.js',
+      }),
+      'utf8',
+    )
+
+    // 3. Path traversal entry should be isolated into errors
+    const evilDir = join(root, 'evil-escape')
+    mkdirSync(evilDir, { recursive: true })
+    writeFileSync(
+      join(evilDir, 'bio.plugin.json'),
+      JSON.stringify({
+        id: 'evil-escape',
+        entry: '../../outside.js',
+      }),
+      'utf8',
+    )
+
+    // 4. Incompatible sdkRange should be isolated into errors
+    const incompatibleDir = join(root, 'future-plugin')
+    mkdirSync(incompatibleDir, { recursive: true })
+    writeFileSync(join(incompatibleDir, 'index.js'), 'export default function apply() {}\n', 'utf8')
+    writeFileSync(
+      join(incompatibleDir, 'bio.plugin.json'),
+      JSON.stringify({
+        id: 'future-plugin',
+        entry: './index.js',
+        sdkRange: '^99.0.0',
+      }),
+      'utf8',
+    )
+
+    const scan = scanUserPlugins(root)
+    assert.equal(scan.exists, true)
+    assert.deepEqual(
+      scan.plugins.map((p) => p.manifest.id),
+      ['acme-beam', 'my-dropin'],
+    )
+    assert.equal(scan.plugins[0]!.source, 'user-package')
+    assert.equal(scan.plugins[0]!.version, '1.2.3')
+    assert.equal(scan.plugins[0]!.manifest.trustLevel, 'community')
+    assert.equal(scan.plugins[1]!.source, 'user-dropin')
+
+    // resolvePluginClient works for both npm package and bio.plugin.json drop-in
+    assert.equal(
+      resolvePluginClient(scan.plugins[0]!.manifest, '/unrelated/app/root'),
+      join(npmPkgDir, 'dist', 'client', 'index.js'),
+    )
+    assert.equal(
+      resolvePluginClient(scan.plugins[1]!.manifest, '/unrelated/app/root'),
+      join(dropinDir, 'web', 'panel.js'),
+    )
+
+    assert.equal(scan.errors.length, 2)
+    assert.ok(scan.errors.some((e) => e.id === 'evil-escape'))
+    assert.ok(scan.errors.some((e) => e.id === 'future-plugin'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('scanUserPlugins: symlinked entry pointing outside plugin root is rejected', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-symlink-test-'))
+  const outsideFile = join(root, 'secret.js')
+  const pluginsDir = join(root, 'plugins')
+  const pluginDir = join(pluginsDir, 'bad-link')
+  mkdirSync(pluginDir, { recursive: true })
+  writeFileSync(outsideFile, 'export default function() {}\n', 'utf8')
+  symlinkSync(outsideFile, join(pluginDir, 'index.js'))
+  writeFileSync(
+    join(pluginDir, 'bio.plugin.json'),
+    JSON.stringify({ id: 'bad-link', entry: './index.js' }),
+    'utf8',
+  )
+  try {
+    const scan = scanUserPlugins(pluginsDir)
+    assert.equal(scan.plugins.length, 0)
+    assert.equal(scan.errors.length, 1)
+    assert.match(scan.errors[0]!.reason, /越界/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('mergeUserPluginsIntoProfile + createProfileRuntime: loads external plugin alongside built-in without shadowing', async () => {
+  const pluginsDir = mkdtempSync(join(tmpdir(), 'bio-runtime-user-plugin-'))
+  try {
+    const pluginDir = join(pluginsDir, 'ext-greet')
+    mkdirSync(pluginDir, { recursive: true })
+    writeFileSync(
+      join(pluginDir, 'index.js'),
+      `export const name = 'ext-greet'
+export const inject = ['bio']
+export function apply(ctx) {
+  const dispose = ctx.bio.tools.register({
+    name: 'ext.greet',
+    description: 'External greet tool',
+    parameters: {},
+    execution: 'server',
+    impact: 'reversible',
+    execute: (args) => ({ greeting: 'hi ' + String(args?.name ?? 'BiO') }),
+  })
+  ctx.effect(() => dispose)
+}
+`,
+      'utf8',
+    )
+    writeFileSync(
+      join(pluginDir, 'bio.plugin.json'),
+      JSON.stringify({ id: 'ext-greet', name: 'Ext Greet', entry: './index.js' }),
+      'utf8',
+    )
+
+    // Duplicate of built-in id "fixture" must be skipped with warning
+    const dupDir = join(pluginsDir, 'fixture')
+    mkdirSync(dupDir, { recursive: true })
+    writeFileSync(join(dupDir, 'index.js'), 'export default function () {}\n', 'utf8')
+    writeFileSync(
+      join(dupDir, 'bio.plugin.json'),
+      JSON.stringify({ id: 'fixture', entry: './index.js' }),
+      'utf8',
+    )
+
+    const scan = scanUserPlugins(pluginsDir)
+    const baseProfile: BioProfile = {
+      id: 'test-profile',
+      name: 'Test',
+      layers: [
+        {
+          bundle: 'base',
+          manifests: [{ id: 'fixture', entry: './fixtures/plugin.ts' }],
+        },
+      ],
+    }
+
+    const merged = mergeUserPluginsIntoProfile(baseProfile, scan.plugins)
+    assert.deepEqual(merged.addedIds, ['ext-greet'])
+    assert.equal(merged.warnings.length, 1)
+
+    const host = createHost()
+    await host.start()
+    installLoader(host, { root: import.meta.dirname })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const runtime = createProfileRuntime(host, { root: import.meta.dirname })
+
+    const report = await runtime.apply(merged.profile)
+    assert.equal(report.failed.length, 0, `unexpected failures: ${JSON.stringify(report.failed)}`)
+    assert.deepEqual(
+      report.applied.map((a) => a.pluginId),
+      ['fixture', 'ext-greet'],
+    )
+    const registered = host.bio.tools.get('ext.greet')
+    assert.ok(registered, 'external plugin tool should be registered on ctx.bio.tools')
+    assert.deepEqual(await registered.execute({ name: 'BiO' }, {} as never), { greeting: 'hi BiO' })
+
+    await runtime.dispose()
+    assert.equal(host.bio.tools.get('ext.greet'), undefined)
+    await host.stop()
+  } finally {
+    rmSync(pluginsDir, { recursive: true, force: true })
+  }
+})
