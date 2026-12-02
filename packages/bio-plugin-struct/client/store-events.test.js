@@ -1,3 +1,37 @@
+test('refreshGeometry：磁盘项目（origin=workspace）也采用新的 projectDocument（P339）', async () => {
+  // 旧逻辑只在 origin==='workbench' 时更新文档；磁盘项目的 AI/脚本改截面后
+  // 视口文档停在旧快照，实体模式画旧轮廓。这里钉住"状态响应里的 projectDocument
+  // 就是画布几何的来源文档"，无论 origin 是什么。
+  resetStore()
+  const originalFetch = globalThis.fetch
+  const originalWorkspace = store.workspaceId
+  const originalDocument = store.document
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      workspace: { id: 'disk-proj' },
+      origin: 'workspace',
+      projectDocument: {
+        guid: 'g1',
+        frameSections: [{ id: 5, shape: 'rect', params: { b: 0.3, h: 0.7 } }],
+        members: [{ id: 1, kind: 'frame' }],
+      },
+      members: [{ id: 1, type: 'frame3d', from: [0, 0, 0], to: [1, 0, 0] }],
+    }),
+  })
+  try {
+    store.workspaceId = 'disk-proj'
+    store.document = { guid: 'old', frameSections: [], members: [] }
+    assert.equal(await store.refreshGeometry(), true)
+    assert.equal(store.document.guid, 'g1', '磁盘项目的文档快照必须更新')
+    assert.deepEqual(store.document.frameSections[0].params, { b: 0.3, h: 0.7 })
+  } finally {
+    store.workspaceId = originalWorkspace
+    store.document = originalDocument
+    globalThis.fetch = originalFetch
+  }
+})
+
 /**
  * 视口 store 的**跨包事件**测试：
  *

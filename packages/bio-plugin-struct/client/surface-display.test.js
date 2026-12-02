@@ -55,19 +55,37 @@ const uniqueColorCount = (colors) => {
   return seen.size
 }
 
-test('三种面显示模式：线框在前（默认），填充/隐藏各一种；坏值一律回落线框', () => {
-  assert.deepEqual([...SURFACE_DISPLAY_MODES], ['wire', 'filled', 'hidden'])
+test('四种面显示模式：线框在前（默认），填充 / 实体 / 隐藏；坏值一律回落线框', () => {
+  assert.deepEqual([...SURFACE_DISPLAY_MODES], ['wire', 'filled', 'solid', 'hidden'])
   assert.equal(DEFAULT_SURFACE_DISPLAY_MODE, 'wire')
   assert.equal(isSurfaceDisplayMode('wire'), true)
   assert.equal(isSurfaceDisplayMode('filled'), true)
+  assert.equal(isSurfaceDisplayMode('solid'), true)
   assert.equal(isSurfaceDisplayMode('hidden'), true)
-  for (const bad of ['', 'WIRE', 'solid', null, undefined, 0, {}, ['filled']]) {
+  for (const bad of ['', 'WIRE', 'SOLID', null, undefined, 0, {}, ['filled']]) {
     assert.equal(isSurfaceDisplayMode(bad), false)
-    // 坏偏好不能凭空建填充面，也不能把面"变没"。
+    // 坏偏好不能凭空建填充面/实体面，也不能把面"变没"。
     assert.equal(surfaceDisplayPath(bad), 'wire')
   }
   assert.equal(surfaceDisplayPath('filled'), 'filled')
+  assert.equal(surfaceDisplayPath('solid'), 'solid')
   assert.equal(surfaceDisplayPath('hidden'), 'hidden')
+})
+
+test('surfaceMeshData：给定 thickness 时按板厚向两侧挤出（填充 = 0 = 平面）', () => {
+  const flat = surfaceMeshData(DISPLACED_QUAD, [0, 1, 2, 3], null)
+  assert.equal(flat.positions.length, 12, '零厚度仍是 4 顶点平面')
+  const solid = surfaceMeshData(DISPLACED_QUAD, [0, 1, 2, 3], null, { thickness: 0.2 })
+  assert.notEqual(solid, null)
+  assert.equal(solid.count, 4)
+  assert.equal(solid.positions.length, 24, '实体面 = 上下两层共 8 个顶点')
+  // 底面/顶面各偏移 0.1；角点略翘，法向不是严格的 +Z，只看法向
+  // 方向的偏移量（z 分量为 2.9 / 3.1）。
+  assert.ok(Math.abs(solid.positions[2] - 2.9) < 1e-6)
+  assert.ok(Math.abs(solid.positions[14] - 3.1) < 1e-6)
+  // 上下各 2 个三角形 + 4 个侧面 × 2 = 12 个三角形。
+  assert.equal(solid.indices.length, 36)
+  assert.equal(solid.colors.length, 24)
 })
 
 test('surfaceMeshData(四边形)：4 个位移后角点原样进几何，两个三角形 6 个索引', () => {

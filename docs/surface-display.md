@@ -1,6 +1,6 @@
 # 面显示模式（P157）
 
-Ribbon「视图」页新增**面显示**独立分组：线框 / 填充 / 隐藏。它只管板、墙、壳
+Ribbon「视图」页新增**面显示**独立分组：线框 / 填充 / 实体 / 隐藏。它只管板、墙、壳
 （下称“面”），与框架/节点的显示模式（点线 ⇄ 实体）**互不影响**。默认线框，
 保持 P157 之前的外观。
 
@@ -11,15 +11,16 @@ Ribbon「视图」页新增**面显示**独立分组：线框 / 填充 / 隐藏�
 板轮廓”无法表达。因此新增独立字段 `surfaceDisplayMode`（`store` / `localStorage`
 偏好 / 设置下拉同源），切换它**不重建框架、不重新求解**。
 
-## 三种模式
+## 四种模式
 
 | 模式 | 非变形视图 | 变形视图（位移 / 振型） | 可拾取 |
 |---|---|---|---|
 | `wire`（默认） | 面只画轮廓（一个带索引 `LineSegments` 批次） | 画位移后的板边轮廓 | 轮廓可拾取 |
-| `filled` | 面画填充面（`Mesh`，中性板色；应力视图沿用既有实体板云图条件） | 画**位移后的填充面 + 板边轮廓**，顶点按 `\|u\|` 着色 | 填充面可拾取 |
+| `filled` | 面画**零厚度**填充平面（`Mesh`，中性板色） | 画位移后的零厚度填充面 + 板边轮廓，顶点按 `\|u\|` 着色 | 填充面可拾取 |
+| `solid`（P339） | 面按实际板厚挤出棱柱（顶/底 + 侧面） | 位移后的角点按板厚挤出，顶点色与框架同源 | 实体面可拾取 |
 | `hidden` | 不画任何面图元 | 不画变形轮廓、不画填充面 | 不可拾取 |
 
-- 隐藏只影响**绘制与拾取**：面构件、板厚、模型树、几何数据都不动。
+- P339 用户裁决：**填充不显示厚度**，只有「实体」按板厚挤出；隐藏仍只影响**绘制与拾取**，面构件、板厚、模型树、几何数据都不动。
 - 未激活（施工阶段幽灵）面在填充模式下仍是半透明幽灵 + 虚线边，不参与填充色。
 
 ### 行为变化：实体框架 + 默认线框面
@@ -80,7 +81,7 @@ Ribbon「视图」页新增**面显示**独立分组：线框 / 填充 / 隐藏�
 
 ## 设置与持久化
 
-- `store.surfaceDisplayMode`，默认 `wire`；`setSurfaceDisplayMode(mode)` 只认三态，
+- `store.surfaceDisplayMode`，默认 `wire`；`setSurfaceDisplayMode(mode)` 只认四态，
   非法值忽略、同值不 emit。
 - `persist.js` 的 `DEFAULT_DISPLAY_SETTINGS` / `normalizeDisplaySettings` 覆盖该字段；
   旧偏好（P157 之前没有这个字段）与坏值一律回落 `wire`。
@@ -93,7 +94,7 @@ Ribbon「视图」页新增**面显示**独立分组：线框 / 填充 / 隐藏�
 
 | 文件 | 职责 |
 |---|---|
-| `packages/bio-plugin-struct/client/surface-display.js` | 三态白名单 / `surfaceDisplayPath` / 变形填充面纯函数 `surfaceMeshData` |
+| `packages/bio-plugin-struct/client/surface-display.js` | 四态白名单 / `surfaceDisplayPath` / 变形填充面纯函数 `surfaceMeshData` |
 | `client/display.js` | `buildSurfaceDisplay`（面单独的构建决策点）与 `buildModelDisplay` 的框架/面分流 |
 | `client/viewport.js` | 仅面重建、变形填充面几何、拾取回退、可见性与只读诊断快照 |
 | `client/scene.js` | `palette.deformedSurface` 材质 |
@@ -103,7 +104,7 @@ Ribbon「视图」页新增**面显示**独立分组：线框 / 填充 / 隐藏�
 
 单元测试（`node --test packages/bio-plugin-struct/client/*.test.js`）：
 
-- `surface-display.test.js`：三态/默认/坏值、3 与 4 角点、位移后位置原样进几何、
+- `surface-display.test.js`：四态/默认/坏值、3 与 4 角点、位移后位置原样进几何、
   顶点色与 `vertexColorsForValues` 逐值一致、分量色阶、异常输入返回 `null`；
 - `display.test.js`：面的三种构建路径、`wire` 框架不建实体构件、框架/面独立、
   默认值与偏好往返；

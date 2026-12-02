@@ -651,15 +651,18 @@ test('两个样式撞在同一结点：冲突消息能看出各自由哪个样�
   )
 })
 
-test('线荷载：全局方向显式失败（派生层拿不到单元局部轴）', () => {
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        frame(
-          single(10, '恒载', [{ kind: 'line', member: 3, direction: 'global-Z', q: -8000 }]),
-        ),
-      ),
-    /line-load-direction-unsupported[\s\S]*全局方向[\s\S]*local-y \/ local-z/,
+test('线荷载：global-Z 投影到构件局部轴（P339：不再拒绝全局方向）', () => {
+  // 构件 3 沿全局 +X；global-Z 的方向向量是 (0,0,1)，q=-8000 即沿 -Z。
+  // 派生层按 frameAxes 投到局部轴：横向进 ElementLoad 的 qz，轴向为 0。
+  const derived = deriveAnalysisModel(
+    frame(single(10, '恒载', [{ kind: 'line', member: 3, direction: 'global-Z', q: -8000 }])),
+  )
+  assert.deepEqual(
+    Array.from(derived.model.cases?.[0]?.elementLoads?.[0]?.components ?? [], (value) =>
+      Math.abs(value) < 1e-9 ? 0 : value,
+    ),
+    [0, 0, -8000, 0, 0, 0],
+    'global-Z 落到局部 z 分量',
   )
 })
 

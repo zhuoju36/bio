@@ -85,6 +85,7 @@ export const structMessages = {
     // ── 面显示模式（P157；与框架的显示模式互不影响）──────────────
     'struct.surface.wire': '线框',
     'struct.surface.filled': '填充',
+    'struct.surface.solid': '实体',
     'struct.surface.hidden': '隐藏',
     'struct.surface.title': '面显示：{mode}',
 
@@ -270,7 +271,7 @@ export const structMessages = {
     // 设置行说明：只解释这一项影响什么，不重复标题
     'struct.settings.modeHelp': '点线更轻；实体按真实截面尺寸绘制。',
     'struct.settings.surfaceMode': '面显示',
-    'struct.settings.surfaceModeHelp': '线框只画轮廓；填充画面（变形图按位移着色）；隐藏不画面，数据与模型树保留。',
+    'struct.settings.surfaceModeHelp': '线框只画轮廓；填充画平面（不显示厚度，变形图按位移着色）；实体按板厚挤出；隐藏不画面，数据与模型树保留。',
     'struct.settings.pointerHelp': '左键拖拽与右键菜单的手感，切换立即生效。',
     'struct.settings.gridHelp': '在工作平面上显示网格，便于点画时捕捉。',
     'struct.settings.undeformedHelp': '把原始叠在变形图上，便于比较。',
@@ -595,6 +596,7 @@ export const structMessages = {
 
     'struct.surface.wire': 'Wireframe', // needs-review
     'struct.surface.filled': 'Filled', // needs-review
+    'struct.surface.solid': 'Solid', // needs-review
     'struct.surface.hidden': 'Hidden', // needs-review
     'struct.surface.title': 'Surface display: {mode}', // needs-review
 
@@ -761,7 +763,7 @@ export const structMessages = {
       'Result contour (coloured by a plugin-provided member result)', // needs-review
     'struct.settings.modeHelp': 'Wireframe is lighter; solid draws real section sizes.', // needs-review
     'struct.settings.surfaceMode': 'Surface display', // needs-review
-    'struct.settings.surfaceModeHelp': 'Wireframe draws outlines only; filled draws faces (displacement-coloured in deformation views); hidden draws nothing while keeping the data and model tree.', // needs-review
+    'struct.settings.surfaceModeHelp': 'Wireframe draws outlines only; filled draws flat faces (no thickness, displacement-coloured in deformation views); solid extrudes the slab thickness; hidden draws nothing while keeping the data and model tree.', // needs-review
     'struct.settings.pointerHelp': 'Left-drag and right-menu feel; applies immediately.', // needs-review
     'struct.settings.gridHelp': 'Show the work-plane grid for picking and snapping.', // needs-review
     'struct.settings.undeformedHelp': 'Overlay the original on the deformation plot.', // needs-review

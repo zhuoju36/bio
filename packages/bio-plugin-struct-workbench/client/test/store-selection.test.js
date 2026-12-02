@@ -213,3 +213,47 @@ test('setViewportSelection：支座/孤立节点广播落地为主选中（含�
   store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [-1, 0.5] })
   assert.equal(store.state.selection, null)
 })
+
+test('applyViewportVisibility：隐藏后裁剪选择、拒绝再选中隐藏对象（P339）', () => {
+  const store = createWorkbenchStore()
+  store.setViewportSelection({ members: [1, 2, 3], nodes: [9] })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
+
+  const changed = store.applyViewportVisibility({ hiddenMembers: [2], showNodes: true })
+  assert.equal(changed, true)
+  assert.deepEqual(store.state.selectionSet, { members: [1, 3], nodes: [9] })
+  assert.deepEqual(store.state.viewportVisibility, { hiddenMembers: [2], showNodes: true })
+
+  // 模型树/表格再点隐藏的 #2：等于没点（不能把隐藏对象写回选择）。
+  assert.equal(store.select({ kind: 'member', id: 2 }), false)
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
+
+  // 视口迟到/旧版广播里仍带隐藏 id：跨包边界再过滤一次。
+  store.setViewportSelection({ members: [2, 1], nodes: [] })
+  assert.deepEqual(store.state.selectionSet, { members: [1], nodes: [] })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
+
+  // 点显示关闭：结点选择清空且不能再选；构件不受影响。
+  store.applyViewportVisibility({ hiddenMembers: [2], showNodes: false })
+  assert.deepEqual(store.state.selectionSet, { members: [1], nodes: [] })
+  assert.equal(store.select({ kind: 'node', id: 9 }), false)
+
+  // 取消隐藏后可以重新选中。
+  store.applyViewportVisibility({ hiddenMembers: [], showNodes: true })
+  assert.equal(store.select({ kind: 'member', id: 2 }), true)
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 2 })
+})
+
+test('applyViewportVisibility：相同快照不 emit（每条文档事件都重放会刷屏）', () => {
+  const store = createWorkbenchStore()
+  let notifications = 0
+  store.subscribe(() => {
+    notifications += 1
+  })
+  assert.equal(store.applyViewportVisibility({ hiddenMembers: [], showNodes: true }), false)
+  assert.equal(notifications, 0)
+  assert.equal(store.applyViewportVisibility({ hiddenMembers: [2], showNodes: true }), true)
+  assert.equal(notifications, 1)
+  assert.equal(store.applyViewportVisibility({ hiddenMembers: [2], showNodes: true }), false)
+  assert.equal(notifications, 1)
+})

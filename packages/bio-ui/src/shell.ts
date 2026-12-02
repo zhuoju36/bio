@@ -359,15 +359,17 @@ export function createShell(options: ShellOptions): Shell {
   const leftRoot = h('aside', 'bio-slot bio-slot-left')
   leftRoot.dataset['slot'] = 'left'
 
+  // P339 用户裁决：**项目（工作区）选择从左边栏移到右边栏「工作区」面板**
+  // 顶部，左栏顶部不再占一行。选择器仍由外壳持有（选项/当前值/切换语义只有
+  // 一份），面板通过 `mountWorkspaceSelect(container)` 把它挂到自己的头部；
+  // 面板卸载时归还，不复制第二份 DOM（两份 select 必然漂移）。
   const railTop = h('div', 'bio-rail-top')
   const workspaceSelect = h('select', 'bio-workspace-select')
   workspaceSelect.addEventListener('change', () => selectWorkspace(workspaceSelect.value))
-  // 左栏不再提供“收起左栏”按钮：收起走状态栏/右栏按钮，顶行只留工作区选择。
-  railTop.append(workspaceSelect)
 
   const leftActivity = h('nav', 'bio-tab-bar bio-left-activity')
   const leftBody = h('div', 'bio-slot-body')
-  leftRoot.append(railTop, leftActivity, leftBody)
+  leftRoot.append(leftActivity, leftBody)
 
   // ── 其它槽位 ────────────────────────────────────────────────
   /**
@@ -1011,15 +1013,13 @@ export function createShell(options: ShellOptions): Shell {
       option.value = ''
       workspaceSelect.append(option)
       workspaceSelect.disabled = true
-      // P302：顶行现在只有工作区下拉（设置/收起按钮已在功能区/右栏），
-      // 没有工作区时整行一起隐藏，避免左栏顶部留下 16px 空带。
+      // 没有工作区时选择器本身隐藏；它现在挂在右栏「工作区」面板顶部，
+      // 面板行仍保留（文件区照常可看），不留空的下拉框。
       workspaceSelect.style.display = 'none'
-      railTop.hidden = true
       return
     }
     workspaceSelect.style.display = ''
     workspaceSelect.disabled = false
-    railTop.hidden = false
     for (const workspace of workspaces) {
       const option = h('option', '', workspace.name)
       option.value = workspace.id
@@ -2139,6 +2139,22 @@ export function createShell(options: ShellOptions): Shell {
     },
 
     selectWorkspace,
+
+    /**
+     * 把工作区（项目）选择器挂到 `container`，返回归还函数。
+     *
+     * 同一个 `<select>` 在任意时刻只属于一个容器：右栏「工作区」面板 mount
+     * 时调用它，卸载时调用返回的函数。外壳仍负责选项、当前值与 change 语义。
+     */
+    mountWorkspaceSelect(container) {
+      if (container === null || typeof container !== 'object') {
+        throw new Error(t('bio-ui.shell.36'))
+      }
+      container.append(workspaceSelect)
+      return () => {
+        workspaceSelect.remove()
+      }
+    },
 
     onWorkspaceChange(handler) {
       workspaceHandlers.add(handler)

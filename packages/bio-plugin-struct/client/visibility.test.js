@@ -37,6 +37,14 @@ function resetStore() {
   store.selectedNodes = []
   store.selection = null
   store.hiddenMemberIds = new Set()
+  store.displayMode = 'wire'
+  store.surfaceDisplayMode = 'wire'
+  store.solidDisplayMode = 'show'
+  store.showNodes = true
+  store.selectionRef = null
+  store.selectedLink = null
+  store.selectedSupport = null
+  store.selectedIsolatedNode = null
   store.status = '就绪'
 }
 

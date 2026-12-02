@@ -31,6 +31,7 @@ import {
   parseSectionNotation,
   perpendicular,
   plateAxes,
+  plateFlat,
   plateSolid,
   plateThickness,
   rotateAroundAxis,
@@ -846,4 +847,28 @@ test('arrowLineSegments：坏输入返回空数组，不抛异常', () => {
   for (const bad of [null, {}, { origin: [0, 0, 0], direction: [0, 0, 0], length: 1 }]) {
     assert.deepEqual(arrowLineSegments(bad), [])
   }
+})
+
+
+test('plateFlat / plateSolid：三角面（3 角点）也能画平面与有厚度的棱柱（P339 面实体）', () => {
+  const triangle = [
+    [0, 0, 0],
+    [2, 0, 0],
+    [0, 2, 0],
+  ]
+  const axes = plateAxes(triangle)
+  closeVec(axes.e3, [0, 0, 1])
+
+  const flat = plateFlat(triangle)
+  assert.notEqual(flat, null)
+  assert.equal(flat.positions.length, 9, '3 个角点原样进平面')
+  assert.equal(flat.indices.length, 3, '一个三角形')
+  assert.equal(flat.thickness, 0, '填充面零厚度')
+  close(flat.area, 2)
+
+  const solid = plateSolid(triangle, 0.3)
+  assert.notEqual(solid, null)
+  assert.equal(solid.positions.length, 18, '上下两层共 6 个顶点')
+  assert.equal(solid.indices.length, 24, '上下各 1 + 3 个侧面 × 2 = 8 个三角形')
+  for (const index of solid.indices) assert.ok(index < 6)
 })

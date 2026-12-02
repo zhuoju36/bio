@@ -401,7 +401,9 @@ export const LOAD_PARAM = {
     'gravity 面荷载按壳局部系**完整投影**（q1/q2/q3）：水平板是法向压力，竖墙是面内牵引；' +
     'plate 仍拒绝面内、membrane 仍拒绝法向（显式失败，不静默丢分量）。' +
     '线荷载的 q 是 **i 端**集度（N/m），可选的 q2 是 j 端集度：缺省 = 均布，' +
-    'q2=0 是三角形，q≠q2 是梯形（方向支持 local-y / local-z / gravity）。' +
+    'q2=0 是三角形，q≠q2 是梯形。方向支持 local-y / local-z / global-X / global-Y / ' +
+    'global-Z / gravity：global-* 会按构件局部轴完整投影，横向分量进 qy/qz，' +
+    '轴向分量折算成等效端节点力（IR equivalentLoads；与 gravity 同一套静力等效）。' +
     '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000,"q2":-20000}。' +
     '校验失败会返回可操作的字段级原因。',
 }

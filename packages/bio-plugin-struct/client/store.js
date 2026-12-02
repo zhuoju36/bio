@@ -20,13 +20,13 @@ import {
   isFrameStressComponent,
 } from './frame-stress.js'
 import { isDeformationScaleMode } from './deformation-scale.js'
+import { combinedHiddenMemberIds } from './hidden-members.js'
 import { installDerivedWarnings } from './link.js'
 import { installLockMirror } from './lock-guard.js'
 import {
   RESULT_VIEWS,
   isLoadDirectionFilter,
   loadCaseNames,
-  loadCombinationNames,
 } from './loads.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import {
@@ -686,6 +686,8 @@ export const store = {
     // 文档快照（截面/荷载样式）与几何是两条通道：读不到不影响画布，读到后由
     // `refreshDocument` 自己 emit。求解后 `bio:struct-solved` 会再读一次。
     await this.refreshDocument()
+    // 换模型后可见性口径变了（构件 id 全换）：把工作台镜像一起校准。
+    broadcastVisibilityChanged(this.visibilitySnapshot())
   },
 
   /**
@@ -760,6 +762,9 @@ export const store = {
       installDerivedWarnings(undefined)
     }
     this.emit()
+    // 文档换了，构件分类（框架 / 面 / 体块）可能变；隐藏集合与工作台镜像
+    // 必须在同一拍更新，否则树/命令会按旧分类放行。
+    broadcastVisibilityChanged(this.visibilitySnapshot())
   },
 
   /**
@@ -793,8 +798,13 @@ export const store = {
       this.geometry = payload
       this.workspace = payload.workspace ?? this.workspace
       this.documentOrigin = typeof payload.origin === 'string' ? payload.origin : this.documentOrigin
-      // 只有"工作台里的文档"才可作为面板/画布的文档真相；夹具正文不覆盖它。
-      if (payload.origin === 'workbench' && isRecord(payload.projectDocument)) {
+      // P339：`/api/state` 的 `projectDocument` 就是**画布这份几何的来源文档**，
+      // 无论 origin 是 workbench 还是 workspace（磁盘项目）/ fixture，都必须
+      // 采用它。旧逻辑只在 `origin === 'workbench'` 时更新，磁盘项目里 AI /
+      // 脚本改完截面后视口文档一直停在旧快照，实体模式就画旧轮廓；而"夹具正文
+      // 覆盖工作台文档"的担心不成立——`projectDocument` 与几何同源，工作台文档
+      // 打开时 current-document 返回的正是工作台文档。
+      if (isRecord(payload.projectDocument)) {
         this.document = payload.projectDocument
         this.documentError = null
       }
@@ -824,6 +834,7 @@ export const store = {
           : '模型已修改：尚未求解，按 F5 求解',
       )
       this.emit()
+      broadcastVisibilityChanged(this.visibilitySnapshot())
       return true
     } catch (error) {
       console.warn('[bio-demo] 编辑后重拉几何失败', error)
@@ -1073,7 +1084,9 @@ export const store = {
     if (typeof name !== 'string' || name === '') return false
     const document = this.document
     if (document === null || typeof document !== 'object') return false
-    const names = new Set([...loadCaseNames(document), ...loadCombinationNames(document)])
+    // 荷载显示只认工况：预览若指向一条组合（旧版本 / 结果页写入过），
+    // 新口径下它已经不在下拉里，清掉才能让标题回落到第一条工况。
+    const names = new Set(loadCaseNames(document))
     if (names.has(name)) return false
     this.previewCaseName = null
     this.persistDisplay()
@@ -1236,7 +1249,7 @@ export const store = {
     if (this.displayMode === mode) return
     this.displayMode = mode
     this.persistDisplay()
-    this.emit()
+    this.afterVisibilityChange()
   },
 
   /**
@@ -1253,11 +1266,11 @@ export const store = {
     if (this.showNodes === next) return
     this.showNodes = next
     this.persistDisplay()
-    this.emit()
+    this.afterVisibilityChange()
   },
 
   /**
-   * 切面的显示模式（线框 / 填充 / 隐藏）。非法值直接忽略，同一值不 emit。
+   * 切面的显示模式（线框 / 填充 / 实体 / 隐藏）。非法值直接忽略，同一值不 emit。
    *
    * 与 `setDisplayMode` 同一条纪律：切换面模式**不重建框架、不求解**，
    * 只重画面层（视口按 `surfaceModeChanged` 走仅面的重建路径）。
@@ -1267,7 +1280,7 @@ export const store = {
     if (this.surfaceDisplayMode === mode) return
     this.surfaceDisplayMode = mode
     this.persistDisplay()
-    this.emit()
+    this.afterVisibilityChange()
   },
 
   /**
@@ -1281,7 +1294,7 @@ export const store = {
     if (this.solidDisplayMode === mode) return
     this.solidDisplayMode = mode
     this.persistDisplay()
-    this.emit()
+    this.afterVisibilityChange()
   },
 
   /**
@@ -1345,23 +1358,25 @@ export const store = {
    * 荷载显示用的**当前工况名**：预览工况优先，其次结果工况，最后文档第一条。
    *
    * P308 起荷载页读写独立的 `previewCaseName`；`caseName` 只作为"没有预览
-   * 选择时的兼容回落"（老工作区 / 刚打开尚未点过荷载工况下拉）。都没有时
-   * 回落到文档第一条工况——荷载符号不依赖求解，用户打开开关就该看到东西。
+   * 选择时的兼容回落"（老工作区 / 刚打开尚未点过荷载工况下拉）。两者都必须
+   * **是文档里的荷载工况**（P339 用户裁决：荷载组合不出现在「显示荷载」的
+   * 工况下拉）；组合是结果 / 结果筛选的口径，不能借 `caseName` 混进荷载层。
+   * 都不命中时回落到文档第一条工况——荷载符号不依赖求解，用户打开开关就该
+   * 看到东西。
    *
    * 这里**不写回**任何字段：回退是显示层的默认值，不是"用户选了工况"。
    *
    * @returns {string|null}
    */
   loadDisplayCaseName() {
-    if (typeof this.previewCaseName === 'string' && this.previewCaseName !== '') {
+    const cases = loadCaseNames(this.document)
+    if (typeof this.previewCaseName === 'string' && cases.includes(this.previewCaseName)) {
       return this.previewCaseName
     }
-    if (typeof this.caseName === 'string' && this.caseName !== '') return this.caseName
-    const document = this.document
-    const cases = loadCaseNames(document)
-    if (cases.length > 0) return cases[0]
-    const combinations = loadCombinationNames(document)
-    return combinations.length > 0 ? combinations[0] : null
+    if (typeof this.caseName === 'string' && cases.includes(this.caseName)) {
+      return this.caseName
+    }
+    return cases.length > 0 ? cases[0] : null
   },
 
   /** 荷载方向过滤（P304）：白名单外的值忽略，同值不 emit。 */
@@ -1759,8 +1774,84 @@ export const store = {
     const next = normalizeMemberIds(ids)
     if (sameMemberIds(this.hiddenMemberIds, next)) return false
     this.hiddenMemberIds = next
-    this.emit()
+    this.afterVisibilityChange()
     return true
+  },
+
+  /**
+   * 当前**不可见**的构件 id（显式隐藏 ∪ 整类显示模式隐藏）。
+   *
+   * 点选 / 框选 / 模型树 / 命令选择都读这一份；不要各自按模式再算一遍。
+   */
+  hiddenMembersForView() {
+    return combinedHiddenMemberIds(this.hiddenMemberIds, {
+      document: this.document,
+      geometry: this.geometry,
+      displayMode: this.displayMode,
+      surfaceDisplayMode: this.surfaceDisplayMode,
+      solidDisplayMode: this.solidDisplayMode,
+    })
+  },
+
+  /** 视口可见性快照（跨包广播 / 选择过滤用）。 */
+  visibilitySnapshot() {
+    return {
+      hiddenMembers: [...this.hiddenMembersForView()],
+      showNodes: this.showNodes !== false,
+      displayMode: this.displayMode,
+      surfaceDisplayMode: this.surfaceDisplayMode,
+      solidDisplayMode: this.solidDisplayMode,
+    }
+  },
+
+  /**
+   * 把已经不可见的对象**移出选择**（P339 用户裁决：隐藏后取消已选）。
+   *
+   * 只改选择集合，不 emit / 不广播（调用方 `afterVisibilityChange` 统一做一次，
+   * 避免隐藏一次触发两条选择事件）。连接 / 支座 / 孤立节点不是"画出来的
+   * 构件"，保持原样。
+   *
+   * @returns {boolean} 选择是否真的被裁剪
+   */
+  pruneSelectionForVisibility() {
+    const hidden = this.hiddenMembersForView()
+    const members = this.selectedMembers.filter((id) => !hidden.has(id))
+    const nodes = this.showNodes === false ? [] : this.selectedNodes
+    if (sameIdList(this.selectedMembers, members) && sameIdList(this.selectedNodes, nodes)) {
+      return false
+    }
+    this.selectedMembers = members
+    this.selectedNodes = nodes
+    const primaryMember = members.at(-1)
+    const primaryNode = nodes.at(-1)
+    if (primaryMember !== undefined) {
+      this.selection = primaryMember
+      this.selectionRef = { kind: 'member', id: primaryMember }
+    } else if (primaryNode !== undefined) {
+      this.selection = primaryNode
+      this.selectionRef = { kind: 'node', id: primaryNode }
+    } else if (
+      this.selectionRef?.kind === 'member' ||
+      this.selectionRef?.kind === 'node'
+    ) {
+      this.selection = null
+      this.selectionRef = null
+    }
+    return true
+  },
+
+  /**
+   * 可见性变化后的统一收尾：裁剪选择 → emit → 广播可见性 → 选择真的变了再
+   * 广播一次选择。
+   *
+   * "先裁剪再广播"保证工作台/树/表收到可见性时，选择集合已经不含隐藏对象，
+   * 不会出现"树里先看到选中、下一帧又消失"的闪动。
+   */
+  afterVisibilityChange() {
+    const pruned = this.pruneSelectionForVisibility()
+    this.emit()
+    broadcastVisibilityChanged(this.visibilitySnapshot())
+    if (pruned) broadcastSelectionChanged()
   },
 
   setStatus(text) {
@@ -1968,6 +2059,33 @@ export function broadcastSelectionChanged(targetWindow = globalThis.window) {
 }
 
 /**
+ * 视口可见性变化广播（P339，`detail = visibilitySnapshot()`）。
+ *
+ * 工作台（模型树 / 表格 / 命令）与视口是两个互不依赖的客户端插件；隐藏集合
+ * 与整类显示模式只存在于视口 store，但"隐藏对象不可选中 / 隐藏后取消已选"
+ * 必须在工作台侧也成立。载荷只放规范化后的 id 数组与布尔，不传 set/模式对象：
+ * 接收方不需要知道视口内部实现。
+ */
+export const VISIBILITY_CHANGED_EVENT = 'bio:struct-visibility-changed'
+
+/** 广播一次可见性快照；没有 window（Node 测试）时静默返回 false。 */
+export function broadcastVisibilityChanged(
+  snapshot = store.visibilitySnapshot(),
+  targetWindow = globalThis.window,
+) {
+  if (targetWindow === null || targetWindow === undefined) return false
+  if (typeof targetWindow.dispatchEvent !== 'function') return false
+  if (typeof CustomEvent !== 'function') return false
+  try {
+    targetWindow.dispatchEvent(new CustomEvent(VISIBILITY_CHANGED_EVENT, { detail: snapshot }))
+    return true
+  } catch (error) {
+    console.warn('[bio-demo] 可见性广播失败', error)
+    return false
+  }
+}
+
+/**
  * 视口确认选择变化（`detail = { members, nodes, primary }`）。
  *
  * 接收方是 `bio-plugin-struct-workbench` 的 store（属性/树/表据此显示
@@ -2011,8 +2129,11 @@ export function applySelectRequest(detail) {
   // `members`/`nodes` 同时给时按 replace 一次落地；主选中 = `id`（若给且
   // 在集合里，排到最后）否则 = 最后一个。
   if (Array.isArray(detail.members) || Array.isArray(detail.nodes)) {
-    const members = normalizeSelectionIds(detail.members)
-    const nodes = normalizeSelectionIds(detail.nodes)
+    // P339：模型树/表格可能持有隐藏前的 id；视口只接受当前可见对象。
+    const hidden = store.hiddenMembersForView()
+    const members = normalizeSelectionIds(detail.members).filter((id) => !hidden.has(id))
+    const nodes =
+      store.showNodes === false ? [] : normalizeSelectionIds(detail.nodes)
     const id = Number(detail.id)
     const ordered =
       Number.isInteger(id) && members.includes(id)
@@ -2043,6 +2164,8 @@ export function applySelectRequest(detail) {
     detail.handled = true
     return true
   }
+  if (kind === 'member' && store.hiddenMembersForView().has(id)) return false
+  if (kind === 'node' && store.showNodes === false) return false
   store.selectMany(
     kind === 'node' ? { members: [], nodes: [id] } : { members: [id], nodes: [] },
     { mode: 'replace' },
