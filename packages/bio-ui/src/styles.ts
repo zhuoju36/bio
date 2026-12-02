@@ -950,6 +950,31 @@ ${TOAST_STYLES}
   color: var(--bio-error-text);
 }
 
+/* ── 画布左下问题清单（结构视口 .bio-viewport-notices） ───── */
+/*
+ * Phase 5：DOM 由结构视口的 OverlayProvider 创建/增量更新；这里只给
+ * 几何与语义色，颜色全部走 token，插件不再内联 rgba/#hex。
+ */
+.bio-viewport-notices {
+  position: absolute;
+  left: 12px;
+  bottom: 46px;
+  max-width: min(560px, calc(100% - 150px));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+  font: 11px/1.55 ui-sans-serif, system-ui, sans-serif;
+}
+
+.bio-viewport-notice-item {
+  padding: 4px 8px;
+  border-radius: 3px;
+  background: var(--bio-viewport-notice-bg);
+  border: 1px solid var(--bio-viewport-notice-border);
+  color: var(--bio-viewport-notice-text);
+}
+
 /* ── 表格（底栏面板复用；行高 26px、数字等宽） ───────────── */
 
 /*
