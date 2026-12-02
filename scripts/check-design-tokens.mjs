@@ -107,6 +107,10 @@ const COLOR_WHITELIST = new Set([
  * **不**在这里——它们进基线，由 P1 原语清理。
  */
 const INLINE_STYLE_WHITELIST = new Map([
+  [
+    'packages/bio-viewport/src/host/viewport-host.ts',
+    'WebGL 画布元素本身的 display/尺寸/触控行为（renderer 挂载，不是主题样式）',
+  ],
   ['packages/bio-plugin-cad/client/viewport.js', 'CAD 画布/HUD 的尺寸与绝对定位'],
   ['packages/bio-plugin-cad/client/context-menu.js', '右键菜单弹层坐标'],
   [

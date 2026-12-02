@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "BiO 三维视口内核（Phase 0 契约骨架：ViewportHost / SceneProvider / PickProvider / OverlayProvider 类型；暂不含 three 实现）",
+  "description": "BiO 三维视口内核：真实 three 宿主（renderer / camera / OrbitControls / 渲染循环 / resize / DPR / dispose / fit），领域插件通过 provider 契约接入",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -37,5 +37,12 @@
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "peerDependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0"
   }
 }

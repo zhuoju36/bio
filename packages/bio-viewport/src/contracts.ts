@@ -105,11 +105,15 @@ export interface OverlayProvider {
   dispose(): void
 }
 
-/** 创建视口宿主的选项（Phase 1 的实现入口；Phase 0 只用于假 host）。 */
-export interface ViewportHostOptions {
-  /** DOM 容器；用 `unknown` 避免把 DOM lib 拖进纯 TS 内核。 */
+/**
+ * 宿主选项里与**领域回调 / 渲染器参数**相关的公共部分（真实 host 与假 host 共用）。
+ *
+ * Phase 1 的真实 host 只保存这些回调，拾取（Phase 2）才会真正调用；
+ * 把它们留在契约里是为了让两代宿主对同一个配置对象有相同理解。
+ */
+export interface ViewportHostOptionBase {
+  /** DOM 容器；契约层用 `unknown`，真实 host 会解析成 `HTMLElement`。 */
   readonly container: unknown
-  readonly units: ViewportUnits
   readonly rendererOptions?: Readonly<Record<string, unknown>>
   /** 点选/取消点选回调；`selection` 为解析结果，未命中为 `null`。 */
   readonly onPick?: (
@@ -120,6 +124,11 @@ export interface ViewportHostOptions {
   readonly onSelectionChange?: (
     selection: readonly ViewportSelectionItem[],
   ) => void
+}
+
+/** 创建视口宿主的选项（Phase 1 的实现入口；Phase 0 只用于假 host）。 */
+export interface ViewportHostOptions extends ViewportHostOptionBase {
+  readonly units: ViewportUnits
 }
 
 /**
