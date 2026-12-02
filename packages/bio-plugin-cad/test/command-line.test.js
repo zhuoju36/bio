@@ -5,14 +5,17 @@
  *  - 坐标支持绝对 `x,y` 与相对 `@dx,dy`（AutoCAD 习惯），中文标点也接受；
  *  - 别名覆盖常用英文/中文命令；未知命令不猜、返回 unknown 让 UI 报错；
  *  - "等文字"状态下整行都是内容（文字里的逗号/数字不能被当成坐标）。
+ *
+ * P346：补全/历史已收敛到 `bio-command`（注册表补全 + History），本文件不再
+ * 测试第二套 `completionCandidates`/环形历史；契约测试见
+ * `packages/bio-command/src/help.test.ts`、`packages/bio-ui/src/command-service.test.ts`
+ * 与 `p346-acceptance.mjs`。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
   COMMAND_ALIASES,
-  completionCandidates,
-  createCommandHistory,
   parsePointInput,
   resolveCommandInput,
 } from '../client/command-line.js'
@@ -61,26 +64,4 @@ test('一行输入：空/文字/坐标/命令/未知', () => {
     kind: 'unknown',
     text: 'not-a-command',
   })
-})
-
-test('Tab 补全：按前缀给候选；空前缀不猜', () => {
-  assert.deepEqual(completionCandidates(''), [])
-  assert.ok(completionCandidates('line').includes('line'))
-  assert.ok(completionCandidates('di').some((alias) => alias.startsWith('dim')))
-  assert.deepEqual(completionCandidates('zzzz'), [])
-})
-
-test('历史：环形缓冲只留最近 N 条，空文本不入历史', () => {
-  const history = createCommandHistory(3)
-  history.push('echo', 'line')
-  history.push('result', '  ')
-  history.push('result', '已创建 1 个图元')
-  history.push('error', '未知命令')
-  history.push('info', '第四条')
-  assert.deepEqual(
-    history.entries().map((entry) => entry.text),
-    ['已创建 1 个图元', '未知命令', '第四条'],
-  )
-  history.clear()
-  assert.equal(history.size, 0)
 })
