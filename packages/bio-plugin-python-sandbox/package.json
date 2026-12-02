@@ -5,6 +5,17 @@
     "access": "public"
   },
   "description": "BiO AI 助手内置轻量 Python 沙箱运行时（基于 Pyodide WASM 隔离 Worker）",
+  "bioPlugin": {
+    "id": "bio-plugin-python-sandbox",
+    "name": "Python 沙箱",
+    "sdkRange": "^0.1.0",
+    "capabilities": [
+      "ai.python"
+    ],
+    "provides": [
+      "pythonSandbox"
+    ]
+  },
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
