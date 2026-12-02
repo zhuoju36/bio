@@ -58,6 +58,34 @@ const COMMAND_LAYER = {
 }
 
 /**
+ * 三维视口薄插件（Phase 6）：**需要三维视口的 profile 显式声明**。
+ *
+ * 它只声明 `viewport3d` 能力并提供 `ctx.viewport3d`（默认 DPR/循环策略、
+ * host 工厂、provider 注册入口）；不注册 Ribbon/面板，视口实现仍在
+ * `@building-in-one/bio-viewport` 库。
+ *
+ * 为什么是可选层而不是专业插件的硬依赖：struct / CAD3D 继续直接 import
+ * 内核库，薄插件缺席时视口照常工作（"库可用即可"的回退）。禁用本插件时，
+ * 装配不失败，只是 `viewport3d` 能力变为 false，专业客户端会给降级提示。
+ *
+ * 不放进 `cad-only`：二维图纸不需要三维视口；能力表应如实反映装配。
+ */
+const VIEWPORT_LAYER = {
+  bundle: '@building-in-one/bio-bundle-viewport',
+  manifests: [
+    {
+      id: 'bio-plugin-viewport',
+      entry: '@building-in-one/bio-plugin-viewport',
+      name: '三维视口',
+      trustLevel: 'official' as const,
+      provides: ['viewport3d'],
+      capabilities: ['viewport3d'],
+      client: './client/index.js',
+    },
+  ],
+}
+
+/**
  * AI 助手：与 CAD / 结构平行的一层插件。
  *
  * 对 CAD 只有**软依赖**（ADR-0016 §六）：没有图纸能力时 AI 插件照常加载，
@@ -217,8 +245,10 @@ const STRUCT_LAYER = {
 export const STRUCT_PROFILE: BioProfile = {
   id: 'struct',
   name: '结构设计',
-  description: '结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件',
-  layers: [AI_LAYER, STRUCT_LAYER],
+  description: '结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件',
+  // 视口薄插件在结构层之前：装配报告先看到 viewport3d 能力，再看到消费视口的
+  // 结构插件。顺序不是硬依赖（结构插件直接依赖内核库），只是让能力声明可审计。
+  layers: [AI_LAYER, VIEWPORT_LAYER, STRUCT_LAYER],
 }
 
 /** 只装 CAD，不装任何专业。 */

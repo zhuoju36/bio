@@ -1080,6 +1080,15 @@ function createGeoCommandLine(doc, options = {}) {
 export default {
   id: 'bio-plugin-cad3d',
   apply(api) {
+    // Phase 6：三维视口薄插件是**可选**能力声明。CAD3D 本轮仍自建视口并直接
+    // import 内核库（见 docs/viewport-provider-architecture.md §6），所以薄插件
+    // 缺席不影响视口；只明确提示 profile 没有声明 viewport3d，不静默降级。
+    if (Array.isArray(api?.profile?.plugins) && !api.profile.plugins.includes('bio-plugin-viewport')) {
+      const message =
+        '未装配三维视口薄插件（bio-plugin-viewport）：CAD3D 视口使用库直连回退，viewport3d 能力未声明。'
+      console.warn(`[bio-plugin-cad3d] ${message}`)
+      api.notify?.(message, 'warn')
+    }
     // 客户端模块只在浏览器里装载；`document` 仍用 typeof 判一次，避免 SSR /
     // 单测误 import 时在顶层ReferenceError。
     const doc = typeof globalThis.document === 'undefined' ? null : globalThis.document

@@ -93,6 +93,7 @@ const CAPS_STRUCT: ProfileCapabilities = {
   struct: true,
   structAnalysis: true,
   ai: true,
+  viewport3d: true,
 }
 
 const CAPS_CAD_ONLY: ProfileCapabilities = {
@@ -101,6 +102,7 @@ const CAPS_CAD_ONLY: ProfileCapabilities = {
   struct: false,
   structAnalysis: false,
   ai: true,
+  viewport3d: false,
 }
 
 const TOOLS: readonly ToolDescriptor[] = [
