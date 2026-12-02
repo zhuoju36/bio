@@ -21,6 +21,7 @@ import {
 } from '@building-in-one/bio-plugin-python-sandbox'
 import type {
   PyodideRuntimeStatus,
+  PythonBatchExecutor,
   PythonContextProvider,
   PythonContextScope,
   PythonContextSnapshot,
@@ -358,8 +359,12 @@ export interface BuiltinPythonSandboxHandle {
 /** {@link createBuiltinPythonSandboxCoordinator} 的协作者依赖。 */
 export interface BuiltinPythonSandboxCoordinatorDeps {
   readonly mount: () => Promise<BuiltinPythonSandboxHandle>
-  readonly getService: () => Pick<PythonSandboxService, 'setContextProvider'> | undefined
+  readonly getService: () =>
+    | (Pick<PythonSandboxService, 'setContextProvider'> &
+        Partial<Pick<PythonSandboxService, 'setBatchExecutor'>>)
+    | undefined
   readonly contextProvider: PythonContextProvider
+  readonly batchExecutor?: PythonBatchExecutor
   readonly pluginId?: string
 }
 
@@ -402,7 +407,9 @@ export function createBuiltinPythonSandboxCoordinator(
 
     async reconcile(activeProfile) {
       if (activeProfile === undefined) {
-        deps.getService()?.setContextProvider(undefined)
+        const service = deps.getService()
+        service?.setContextProvider(undefined)
+        service?.setBatchExecutor?.(undefined)
         await disposeBuiltin()
         return
       }
@@ -411,11 +418,15 @@ export function createBuiltinPythonSandboxCoordinator(
       } else if (builtinHandle === undefined) {
         builtinHandle = await deps.mount()
       }
-      deps.getService()?.setContextProvider(deps.contextProvider)
+      const service = deps.getService()
+      service?.setContextProvider(deps.contextProvider)
+      service?.setBatchExecutor?.(deps.batchExecutor)
     },
 
     async dispose() {
-      deps.getService()?.setContextProvider(undefined)
+      const service = deps.getService()
+      service?.setContextProvider(undefined)
+      service?.setBatchExecutor?.(undefined)
       await disposeBuiltin()
     },
   }

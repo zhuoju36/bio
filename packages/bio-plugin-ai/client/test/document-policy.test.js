@@ -132,3 +132,13 @@ test('rejectionMessage / WRITE_CONFIRM_OPTION：错误可操作，确认标志�
   assert.deepEqual(WRITE_CONFIRM_OPTION, { confirmed: true })
   assert.equal(Object.isFrozen(WRITE_CONFIRM_OPTION), true)
 })
+
+test('M3 Python 沙箱策略：仅放行 reversible 的 python.run_batch_ops 与 read 的 python.run_analysis', () => {
+  assert.deepEqual(classifyToolAccess('python.run_batch_ops', 'reversible'), { access: 'write' })
+  assert.equal(classifyToolAccess('python.run_batch_ops', 'read').access, 'reject')
+  assert.equal(classifyToolAccess('python.run_batch_ops', 'irreversible').access, 'reject')
+  assert.equal(classifyToolAccess('python.run_batch_ops', undefined).access, 'reject')
+  assert.equal(classifyToolAccess('python.arbitrary_write', 'reversible').access, 'reject')
+  assert.equal(classifyToolAccess('python.mutate_model', 'reversible').access, 'reject')
+  assert.deepEqual(classifyToolAccess('python.run_analysis', 'read'), { access: 'read' })
+})

@@ -21,11 +21,17 @@ import {
 import type {
   PyodideRuntimeStatus,
   PythonAllowedPackage,
+  PythonBatchExecutor,
+  PythonBatchOp,
   PythonContextProvider,
   PythonContextScope,
   PythonContextSnapshot,
   PythonRunAnalysisInput,
   PythonRunAnalysisOutput,
+  PythonRunBatchOpsInput,
+  PythonRunBatchOpsOutput,
+  PythonRunBatchScriptOutput,
+  PythonSandboxError,
   PythonSandboxErrorCode,
 } from './types.ts'
 import { PYODIDE_WORKER_SOURCE } from './worker-source.ts'
@@ -40,6 +46,7 @@ export interface PythonSandboxRunnerOptions {
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly allowPackageFallback?: boolean
   readonly contextProvider?: PythonContextProvider
+  readonly batchExecutor?: PythonBatchExecutor
   /** 仅用于单元测试注入自定义 Worker 脚本（验证超时强杀、崩溃恢复、内存上限等）。 */
   readonly workerScript?: string
 }
@@ -49,6 +56,7 @@ interface WorkerPayload {
   readonly stdout?: string
   readonly stderr?: string
   readonly result?: unknown
+  readonly ops?: readonly PythonBatchOp[]
   readonly truncated?: boolean
   readonly error?: {
     readonly code?: PythonSandboxErrorCode
@@ -85,9 +93,59 @@ function isOutOfMemoryError(err: unknown): boolean {
   return /ERR_WORKER_OUT_OF_MEMORY|out of memory|heap limit/i.test(msg)
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function validateBatchOps(
+  rawOps: unknown,
+): { readonly ok: true; readonly ops: readonly PythonBatchOp[] } | { readonly ok: false; readonly error: PythonSandboxError } {
+  if (!Array.isArray(rawOps)) {
+    return {
+      ok: false,
+      error: {
+        code: 'runtime-error',
+        message: '批量脚本返回的 ops 必须是数组。',
+      },
+    }
+  }
+  if (rawOps.length > SANDBOX_LIMITS.maxBatchOps) {
+    return {
+      ok: false,
+      error: {
+        code: 'output-too-large',
+        message: `批量操作条数超过上限（${rawOps.length} > ${SANDBOX_LIMITS.maxBatchOps}）。`,
+      },
+    }
+  }
+  const ops: PythonBatchOp[] = []
+  for (let i = 0; i < rawOps.length; i += 1) {
+    const raw = rawOps[i]
+    if (!isPlainObject(raw) || typeof raw.tool !== 'string' || raw.tool.trim().length === 0 || !isPlainObject(raw.args)) {
+      return {
+        ok: false,
+        error: {
+          code: 'invalid-input',
+          message: `第 ${i} 条批量操作格式无效：tool 必须为非空字符串且 args 必须为普通对象。`,
+        },
+      }
+    }
+    ops.push({
+      tool: raw.tool.trim(),
+      args: raw.args,
+    })
+  }
+  return { ok: true, ops }
+}
+
 export class PythonSandboxRunner {
   private readonly options: PythonSandboxRunnerOptions
   private contextProvider: PythonContextProvider | undefined
+  private batchExecutor: PythonBatchExecutor | undefined
   private worker: Worker | null = null
   private pending: PendingJob | null = null
   private nextJobId = 1
@@ -97,11 +155,17 @@ export class PythonSandboxRunner {
   constructor(options: PythonSandboxRunnerOptions = {}) {
     this.options = options
     this.contextProvider = options.contextProvider
+    this.batchExecutor = options.batchExecutor
   }
 
   /** 更新或注入只读上下文快照提供方。 */
   setContextProvider(provider: PythonContextProvider | undefined): void {
     this.contextProvider = provider
+  }
+
+  /** 更新或注入批量写操作执行器。 */
+  setBatchExecutor(executor: PythonBatchExecutor | undefined): void {
+    this.batchExecutor = executor
   }
 
   /** 查询当前本地 Pyodide 运行时可用状态。 */
@@ -117,79 +181,153 @@ export class PythonSandboxRunner {
   }
 
   /** 执行只读 Python 分析脚本（`python.run_analysis` 核心入口）。 */
-  async runAnalysis(input: PythonRunAnalysisInput): Promise<PythonRunAnalysisOutput> {
+  runAnalysis(input: PythonRunAnalysisInput): Promise<PythonRunAnalysisOutput> {
+    return this.executeSandboxed(input, 'analysis')
+  }
+
+  /** 在隔离沙箱中运行批量脚本并仅收集 `bio.emit()` 提案（不触碰宿主状态）。 */
+  runBatchScript(input: PythonRunBatchOpsInput): Promise<PythonRunBatchScriptOutput> {
+    return this.executeSandboxed(input, 'batch')
+  }
+
+  /** 执行 `python.run_batch_ops`：先在沙箱收集提案，再委派给宿主事务执行器。 */
+  async runBatchOps(
+    input: PythonRunBatchOpsInput,
+    executor?: PythonBatchExecutor,
+  ): Promise<PythonRunBatchOpsOutput> {
     const startedAt = Date.now()
-    if (this.disposed) {
+    const scriptRes = await this.runBatchScript(input)
+    const buildFailure = (
+      ops: readonly PythonBatchOp[],
+      error: PythonRunBatchOpsOutput['error'],
+    ): PythonRunBatchOpsOutput => ({
+      ok: false,
+      source: 'python-sandbox',
+      durationMs: Date.now() - startedAt,
+      stdout: scriptRes.stdout,
+      stderr: scriptRes.stderr,
+      ...(scriptRes.result === undefined ? {} : { result: scriptRes.result }),
+      ...(scriptRes.truncated ? { truncated: true } : {}),
+      ops,
+      appliedCount: 0,
+      recorded: false,
+      canUndo: false,
+      ...(error === undefined ? {} : { error }),
+    })
+
+    if (!scriptRes.ok) {
+      return buildFailure([], scriptRes.error)
+    }
+
+    const validation = validateBatchOps(scriptRes.ops)
+    if (!validation.ok) {
+      return buildFailure([], validation.error)
+    }
+
+    const activeExecutor = executor ?? this.batchExecutor
+    if (activeExecutor === undefined) {
+      return buildFailure(validation.ops, {
+        code: 'batch-unavailable',
+        message: '未配置批量写操作执行器（batchExecutor），无法提交模型修改。',
+      })
+    }
+
+    try {
+      const applyRes = await activeExecutor({
+        ops: validation.ops,
+        ...(input.label ? { label: input.label } : {}),
+      })
+      const finalError =
+        applyRes.error ??
+        (applyRes.ok ? undefined : { code: 'batch-failed', message: '批量写操作执行失败。' })
       return {
+        ok: applyRes.ok,
+        source: 'python-sandbox',
+        durationMs: Date.now() - startedAt,
+        stdout: scriptRes.stdout,
+        stderr: scriptRes.stderr,
+        ...(scriptRes.result === undefined ? {} : { result: scriptRes.result }),
+        ...(scriptRes.truncated ? { truncated: true } : {}),
+        ops: applyRes.ops ?? validation.ops,
+        appliedCount: applyRes.appliedCount,
+        recorded: applyRes.recorded,
+        canUndo: applyRes.canUndo,
+        ...(applyRes.rolledBack === undefined ? {} : { rolledBack: applyRes.rolledBack }),
+        ...(applyRes.rejectedOps === undefined ? {} : { rejectedOps: applyRes.rejectedOps }),
+        ...(finalError === undefined ? {} : { error: finalError }),
+      }
+    } catch (err) {
+      return buildFailure(validation.ops, {
+        code: 'batch-failed',
+        message: `批量写操作执行异常：${err instanceof Error ? err.message : String(err)}`,
+      })
+    }
+  }
+
+  private executeSandboxed(
+    input: PythonRunAnalysisInput,
+    mode: 'analysis',
+  ): Promise<PythonRunAnalysisOutput>
+  private executeSandboxed(
+    input: PythonRunAnalysisInput,
+    mode: 'batch',
+  ): Promise<PythonRunBatchScriptOutput>
+  private async executeSandboxed(
+    input: PythonRunAnalysisInput,
+    mode: 'analysis' | 'batch',
+  ): Promise<PythonRunAnalysisOutput | PythonRunBatchScriptOutput> {
+    const startedAt = Date.now()
+    const fail = (
+      durationMs: number,
+      error: PythonSandboxError,
+    ): PythonRunAnalysisOutput | PythonRunBatchScriptOutput => {
+      const base: PythonRunAnalysisOutput = {
         ok: false,
         source: 'python-sandbox',
-        durationMs: 0,
+        durationMs,
         stdout: '',
         stderr: '',
-        error: {
-          code: 'runtime-unavailable',
-          message: 'Python 沙箱已释放，无法继续执行。',
-        },
+        error,
       }
+      return mode === 'batch' ? { ...base, ops: [] } : base
+    }
+
+    if (this.disposed) {
+      return fail(0, {
+        code: 'runtime-unavailable',
+        message: 'Python 沙箱已释放，无法继续执行。',
+      })
     }
 
     // 1. 输入校验
     if (typeof input.code !== 'string' || input.code.trim().length === 0) {
-      return {
-        ok: false,
-        source: 'python-sandbox',
-        durationMs: 0,
-        stdout: '',
-        stderr: '',
-        error: {
-          code: 'invalid-input',
-          message: 'code 必须是非空 Python 源码字符串。',
-        },
-      }
+      return fail(0, {
+        code: 'invalid-input',
+        message: 'code 必须是非空 Python 源码字符串。',
+      })
     }
     const codeBytes = Buffer.byteLength(input.code, 'utf8')
     if (codeBytes > SANDBOX_LIMITS.maxCodeBytes) {
-      return {
-        ok: false,
-        source: 'python-sandbox',
-        durationMs: 0,
-        stdout: '',
-        stderr: '',
-        error: {
-          code: 'invalid-input',
-          message: `Python 源码超过长度上限（${codeBytes} > ${SANDBOX_LIMITS.maxCodeBytes} 字节）。`,
-        },
-      }
+      return fail(0, {
+        code: 'invalid-input',
+        message: `Python 源码超过长度上限（${codeBytes} > ${SANDBOX_LIMITS.maxCodeBytes} 字节）。`,
+      })
     }
 
     const packages: PythonAllowedPackage[] = []
     if (input.packages !== undefined) {
       for (const pkg of input.packages) {
         if (!ALLOWED_PACKAGES.includes(pkg)) {
-          return {
-            ok: false,
-            source: 'python-sandbox',
-            durationMs: 0,
-            stdout: '',
-            stderr: '',
-            error: {
-              code: 'invalid-input',
-              message: `不允许加载非白名单包 "${String(pkg)}"；当前仅允许：${ALLOWED_PACKAGES.join(', ')}。`,
-            },
-          }
+          return fail(0, {
+            code: 'invalid-input',
+            message: `不允许加载非白名单包 "${String(pkg)}"；当前仅允许：${ALLOWED_PACKAGES.join(', ')}。`,
+          })
         }
         if (pkg === 'numpy' && this.options.enableNumpy === false) {
-          return {
-            ok: false,
-            source: 'python-sandbox',
-            durationMs: 0,
-            stdout: '',
-            stderr: '',
-            error: {
-              code: 'invalid-input',
-              message: '当前配置已禁用 numpy；请在「设置 → Python 沙箱」开启 enableNumpy。',
-            },
-          }
+          return fail(0, {
+            code: 'invalid-input',
+            message: '当前配置已禁用 numpy；请在「设置 → Python 沙箱」开启 enableNumpy。',
+          })
         }
         if (!packages.includes(pkg)) packages.push(pkg)
       }
@@ -206,19 +344,12 @@ export class PythonSandboxRunner {
     if (this.options.workerScript === undefined) {
       const status = this.getRuntimeStatus()
       if (!status.ready) {
-        return {
-          ok: false,
-          source: 'python-sandbox',
-          durationMs: Date.now() - startedAt,
-          stdout: '',
-          stderr: '',
-          error: {
-            code: 'runtime-unavailable',
-            message:
-              status.actionableHint ??
-              'Pyodide 运行时未就绪，请在「设置 → Python 沙箱」下载或配置 BIO_PYODIDE_DIR。',
-          },
-        }
+        return fail(Date.now() - startedAt, {
+          code: 'runtime-unavailable',
+          message:
+            status.actionableHint ??
+            'Pyodide 运行时未就绪，请在「设置 → Python 沙箱」下载或配置 BIO_PYODIDE_DIR。',
+        })
       }
       runtimeDir = status.runtimeDir
     }
@@ -231,17 +362,10 @@ export class PythonSandboxRunner {
       try {
         snapshot = await this.contextProvider(scopes)
       } catch (err) {
-        return {
-          ok: false,
-          source: 'python-sandbox',
-          durationMs: Date.now() - startedAt,
-          stdout: '',
-          stderr: '',
-          error: {
-            code: 'runtime-error',
-            message: `获取只读上下文快照失败：${err instanceof Error ? err.message : String(err)}`,
-          },
-        }
+        return fail(Date.now() - startedAt, {
+          code: 'runtime-error',
+          message: `获取只读上下文快照失败：${err instanceof Error ? err.message : String(err)}`,
+        })
       }
     }
 
@@ -249,17 +373,10 @@ export class PythonSandboxRunner {
     try {
       contextJson = JSON.stringify(snapshot ?? {})
     } catch (err) {
-      return {
-        ok: false,
-        source: 'python-sandbox',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        error: {
-          code: 'runtime-error',
-          message: `上下文快照无法序列化为 JSON：${err instanceof Error ? err.message : String(err)}`,
-        },
-      }
+      return fail(Date.now() - startedAt, {
+        code: 'runtime-error',
+        message: `上下文快照无法序列化为 JSON：${err instanceof Error ? err.message : String(err)}`,
+      })
     }
 
     // 4. 串行排队进入隔离 Worker 执行
@@ -270,10 +387,10 @@ export class PythonSandboxRunner {
         code: input.code,
         contextJson,
         packages,
-        mode: 'analysis',
+        mode,
         timeoutMs,
       })
-      return this.normalizeOutput(payload, Date.now() - execStart)
+      return this.normalizeOutput(payload, Date.now() - execStart, mode)
     })
   }
 
@@ -431,10 +548,17 @@ export class PythonSandboxRunner {
     })
   }
 
-  private normalizeOutput(payload: WorkerPayload, durationMs: number): PythonRunAnalysisOutput {
+  private normalizeOutput(
+    payload: WorkerPayload,
+    durationMs: number,
+    mode: 'analysis' | 'batch',
+  ): PythonRunAnalysisOutput | PythonRunBatchScriptOutput {
     const stdoutCap = truncateUtf8(typeof payload.stdout === 'string' ? payload.stdout : '', SANDBOX_LIMITS.maxStdoutBytes)
     const stderrCap = truncateUtf8(typeof payload.stderr === 'string' ? payload.stderr : '', SANDBOX_LIMITS.maxStderrBytes)
     const truncated = Boolean(payload.truncated) || stdoutCap.truncated || stderrCap.truncated
+
+    const wrap = (base: PythonRunAnalysisOutput, ops?: readonly PythonBatchOp[]): PythonRunAnalysisOutput | PythonRunBatchScriptOutput =>
+      mode === 'batch' ? { ...base, ops: ops ?? [] } : base
 
     // 宿主侧二次校验 result JSON 体积上限
     if (payload.ok === true && payload.result !== undefined) {
@@ -442,7 +566,7 @@ export class PythonSandboxRunner {
       try {
         serialized = JSON.stringify(payload.result)
       } catch {
-        return {
+        return wrap({
           ok: false,
           source: 'python-sandbox',
           durationMs,
@@ -453,10 +577,10 @@ export class PythonSandboxRunner {
             code: 'runtime-error',
             message: '脚本返回的 RESULT 无法序列化为 JSON。',
           },
-        }
+        })
       }
       if (Buffer.byteLength(serialized, 'utf8') > SANDBOX_LIMITS.maxResultJsonBytes) {
-        return {
+        return wrap({
           ok: false,
           source: 'python-sandbox',
           durationMs,
@@ -467,12 +591,37 @@ export class PythonSandboxRunner {
             code: 'output-too-large',
             message: `结构化 result 超过大小上限（${SANDBOX_LIMITS.maxResultJsonBytes} 字节）。`,
           },
-        }
+        })
       }
     }
 
-    const ok = payload.ok === true
-    if (ok) {
+    if (payload.ok === true) {
+      if (mode === 'batch') {
+        const opsValidation = validateBatchOps(payload.ops === undefined ? [] : payload.ops)
+        if (!opsValidation.ok) {
+          return wrap({
+            ok: false,
+            source: 'python-sandbox',
+            durationMs,
+            stdout: stdoutCap.value,
+            stderr: stderrCap.value,
+            ...(truncated ? { truncated: true } : {}),
+            error: opsValidation.error,
+          })
+        }
+        return wrap(
+          {
+            ok: true,
+            source: 'python-sandbox',
+            durationMs,
+            stdout: stdoutCap.value,
+            stderr: stderrCap.value,
+            ...(payload.result === undefined ? {} : { result: payload.result }),
+            ...(truncated ? { truncated: true } : {}),
+          },
+          opsValidation.ops,
+        )
+      }
       return {
         ok: true,
         source: 'python-sandbox',
@@ -487,7 +636,7 @@ export class PythonSandboxRunner {
     const errCode: PythonSandboxErrorCode = payload.error?.code ?? 'runtime-error'
     const errMsg = payload.error?.message ?? 'Python 沙箱执行失败。'
     const tb = payload.error?.traceback
-    return {
+    return wrap({
       ok: false,
       source: 'python-sandbox',
       durationMs,
@@ -499,6 +648,6 @@ export class PythonSandboxRunner {
         message: errMsg,
         ...(tb === undefined ? {} : { traceback: tb }),
       },
-    }
+    })
   }
 }
