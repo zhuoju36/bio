@@ -77,6 +77,42 @@ registerCatalog('demo-settings-sections', {
       '禁用「{name}」（{id}）会重建运行时并整页刷新；当前打开的项目会关闭，' +
       '未保存的修改会丢失。{cascade}\n\n确定继续吗？',
     'demo.settings.plugins.cascade': '\n\n会按 requires 级联禁用：{list}。',
+    // ── 版本与更新（系统级分区） ──
+    'demo.settings.updates.title': '版本与更新',
+    'demo.settings.updates.description':
+      '查看当前 BiO 版本、检查 npm 最新发布、安全安装更新或在必要时回滚与平滑重启。',
+    'demo.settings.updates.current': '当前版本',
+    'demo.settings.updates.latest': '最新版本',
+    'demo.settings.updates.checkedAt': '上次检查',
+    'demo.settings.updates.autoCheck': '启动时自动检查更新（仅匿名请求 npm 版本号，零遥测）',
+    'demo.settings.updates.checkBtn': '检查更新',
+    'demo.settings.updates.applyBtn': '立即更新',
+    'demo.settings.updates.rollbackBtn': '回滚到上一版本',
+    'demo.settings.updates.restartBtn': '立即重启生效',
+    'demo.settings.updates.loading': '正在读取版本状态…',
+    'demo.settings.updates.checking': '正在检查最新版本…',
+    'demo.settings.updates.upToDate': '当前已是最新版本（v{version}）。',
+    'demo.settings.updates.available': '发现新版本 v{latest}（当前 v{current}）。',
+    'demo.settings.updates.availableBreaking':
+      '发现跨主版本更新 v{latest}（当前 v{current}），建议先备份工程再升级。',
+    'demo.settings.updates.disabled': '自动检查已关闭；可随时点击「检查更新」手动查询。',
+    'demo.settings.updates.checkError': '检查失败：{message}',
+    'demo.settings.updates.confirmApplyTitle': '安装版本更新',
+    'demo.settings.updates.confirmApply':
+      '即将把 BiO 从 v{current} 更新到 v{latest}。安装前会自动备份旧清单；安装失败时自动回滚，完成后需重启服务生效。确定继续吗？',
+    'demo.settings.updates.confirmApplyOk': '开始更新',
+    'demo.settings.updates.confirmCancel': '取消',
+    'demo.settings.updates.confirmRollbackTitle': '回滚到上一版本',
+    'demo.settings.updates.confirmRollback':
+      '即将恢复上一次更新前备份的包清单，重启服务后生效。确定回滚吗？',
+    'demo.settings.updates.confirmRollbackOk': '确认回滚',
+    'demo.settings.updates.applying': '正在安装更新…',
+    'demo.settings.updates.applied': '更新安装完成，请点击「立即重启生效」。',
+    'demo.settings.updates.rolledBack': '已回滚清单快照，请点击「立即重启生效」。',
+    'demo.settings.updates.restarting': '正在平滑重启并等待服务恢复…',
+    'demo.settings.updates.reconnected': '服务已恢复，正在刷新页面…',
+    'demo.settings.updates.restartTimeout': '等待服务恢复超时，请检查本地终端或手动刷新页面。',
+    'demo.settings.updates.none': '—',
   },
   'en-US': {
     'demo.settings.connection': 'Connection',
@@ -129,6 +165,44 @@ registerCatalog('demo-settings-sections', {
       'Disabling {name} ({id}) rebuilds the runtime and reloads the page; the open project ' +
       'is closed and unsaved changes are lost.{cascade}\n\nContinue?',
     'demo.settings.plugins.cascade': '\n\nThese plugins will be disabled recursively: {list}.',
+    'demo.settings.updates.title': 'Version & Updates',
+    'demo.settings.updates.description':
+      'Inspect the installed BiO version, check npm releases, install updates safely, or roll back and restart.',
+    'demo.settings.updates.current': 'Current version',
+    'demo.settings.updates.latest': 'Latest version',
+    'demo.settings.updates.checkedAt': 'Last checked',
+    'demo.settings.updates.autoCheck':
+      'Check for updates automatically on startup (anonymous npm version check, zero telemetry)',
+    'demo.settings.updates.checkBtn': 'Check for updates',
+    'demo.settings.updates.applyBtn': 'Update now',
+    'demo.settings.updates.rollbackBtn': 'Roll back',
+    'demo.settings.updates.restartBtn': 'Restart to apply',
+    'demo.settings.updates.loading': 'Loading version status…',
+    'demo.settings.updates.checking': 'Checking for updates…',
+    'demo.settings.updates.upToDate': 'You are up to date (v{version}).',
+    'demo.settings.updates.available': 'Update available: v{latest} (current v{current}).',
+    'demo.settings.updates.availableBreaking':
+      'Major update available: v{latest} (current v{current}). Back up projects before upgrading.',
+    'demo.settings.updates.disabled':
+      'Automatic update check is disabled. Click "Check for updates" anytime.',
+    'demo.settings.updates.checkError': 'Update check failed: {message}',
+    'demo.settings.updates.confirmApplyTitle': 'Install update',
+    'demo.settings.updates.confirmApply':
+      'Update BiO from v{current} to v{latest}? A backup snapshot is saved automatically and restored on failure. Restart is required afterwards.',
+    'demo.settings.updates.confirmApplyOk': 'Install update',
+    'demo.settings.updates.confirmCancel': 'Cancel',
+    'demo.settings.updates.confirmRollbackTitle': 'Roll back update',
+    'demo.settings.updates.confirmRollback':
+      'Restore the previous package snapshot? Restart is required for rollback to take effect.',
+    'demo.settings.updates.confirmRollbackOk': 'Roll back',
+    'demo.settings.updates.applying': 'Installing update…',
+    'demo.settings.updates.applied': 'Update installed. Click "Restart to apply".',
+    'demo.settings.updates.rolledBack': 'Snapshot restored. Click "Restart to apply".',
+    'demo.settings.updates.restarting': 'Restarting server and waiting for reconnection…',
+    'demo.settings.updates.reconnected': 'Server is back online. Reloading page…',
+    'demo.settings.updates.restartTimeout':
+      'Timed out waiting for server restart. Check your terminal or refresh manually.',
+    'demo.settings.updates.none': '—',
   },
 })
 
@@ -867,6 +941,450 @@ export function createPluginManagerSection() {
         status.destroy()
         statusLine.remove()
         tableHost.remove()
+        card.destroy()
+      }
+    },
+  }
+}
+
+/**
+ * 系统级「版本与更新」设置分区（Phase 1）：
+ * 展示当前版本 vs 最新版本、自动检查开关、手动检查、SSE 进度安装、回滚与平滑重启。
+ */
+export function createUpdatesSection(options = {}) {
+  const onStatusChange = typeof options.onStatusChange === 'function' ? options.onStatusChange : null
+  return {
+    id: 'bio.system.updates',
+    title: t('demo.settings.updates.title'),
+    description: t('demo.settings.updates.description'),
+    order: 95,
+    group: 'project',
+    icon: '↻',
+    render(container, context) {
+      const { Button, Card, StatusChip, Switch } = context.ui
+      const doc = container.ownerDocument ?? globalThis.document
+      const card = Card({})
+      container.append(card.element)
+
+      const table = doc.createElement('table')
+      table.className = 'bio-table'
+      table.dataset.role = 'updates-info-table'
+      const tbody = doc.createElement('tbody')
+      table.append(tbody)
+
+      const makeRow = (labelKey) => {
+        const tr = doc.createElement('tr')
+        const th = doc.createElement('th')
+        th.textContent = t(labelKey)
+        const td = doc.createElement('td')
+        td.textContent = t('demo.settings.updates.none')
+        tr.append(th, td)
+        tbody.append(tr)
+        return td
+      }
+
+      const currentCell = makeRow('demo.settings.updates.current')
+      const latestCell = makeRow('demo.settings.updates.latest')
+      const checkedCell = makeRow('demo.settings.updates.checkedAt')
+
+      const prefRow = doc.createElement('div')
+      prefRow.className = 'bio-settings-statusline'
+      const autoLabel = doc.createElement('span')
+      autoLabel.className = 'bio-muted'
+      autoLabel.textContent = t('demo.settings.updates.autoCheck')
+      const autoSwitch = Switch({
+        checked: true,
+        ariaLabel: t('demo.settings.updates.autoCheck'),
+        onChange: (checked) => {
+          void toggleAutoCheck(checked)
+        },
+      })
+      autoSwitch.element.dataset.role = 'updates-auto-check'
+      prefRow.append(autoSwitch.element, autoLabel)
+
+      const status = StatusChip({ text: t('demo.settings.updates.loading'), tone: 'muted' })
+      status.element.dataset.role = 'updates-status'
+
+      const checkBtn = Button({
+        label: t('demo.settings.updates.checkBtn'),
+        variant: 'secondary',
+        onClick: () => {
+          void runCheck()
+        },
+      })
+      checkBtn.element.dataset.role = 'updates-check-btn'
+
+      const applyBtn = Button({
+        label: t('demo.settings.updates.applyBtn'),
+        variant: 'primary',
+        onClick: () => {
+          void runApply()
+        },
+      })
+      applyBtn.element.dataset.role = 'updates-apply-btn'
+      applyBtn.element.hidden = true
+
+      const rollbackBtn = Button({
+        label: t('demo.settings.updates.rollbackBtn'),
+        variant: 'secondary',
+        onClick: () => {
+          void runRollback()
+        },
+      })
+      rollbackBtn.element.dataset.role = 'updates-rollback-btn'
+      rollbackBtn.element.hidden = true
+
+      const restartBtn = Button({
+        label: t('demo.settings.updates.restartBtn'),
+        variant: 'primary',
+        onClick: () => {
+          void runRestart()
+        },
+      })
+      restartBtn.element.dataset.role = 'updates-restart-btn'
+      restartBtn.element.hidden = true
+
+      const actions = doc.createElement('div')
+      actions.className = 'bio-settings-statusline'
+      actions.append(checkBtn.element, applyBtn.element, rollbackBtn.element, restartBtn.element)
+
+      const statusLine = doc.createElement('div')
+      statusLine.className = 'bio-settings-statusline'
+      statusLine.append(status.element)
+
+      card.body.append(table, prefRow, actions, statusLine)
+
+      let disposed = false
+      let busy = false
+      let currentState = null
+      let needsRestart = false
+
+      const setStatus = (text, tone = 'muted') => status.update({ text, tone })
+
+      const setBusy = (next) => {
+        busy = next
+        checkBtn.update({ disabled: next })
+        applyBtn.update({ disabled: next })
+        rollbackBtn.update({ disabled: next })
+        restartBtn.update({ disabled: next })
+        autoSwitch.update({ disabled: next })
+      }
+
+      const renderState = (data) => {
+        currentState = data
+        onStatusChange?.(data)
+        currentCell.textContent = data?.currentVersion ? `v${data.currentVersion}` : t('demo.settings.updates.none')
+        latestCell.textContent = data?.latestVersion ? `v${data.latestVersion}` : t('demo.settings.updates.none')
+        checkedCell.textContent = data?.checkedAt ? String(data.checkedAt) : t('demo.settings.updates.none')
+        if (typeof data?.autoCheckEnabled === 'boolean') {
+          autoSwitch.update({ checked: data.autoCheckEnabled })
+        }
+        applyBtn.element.hidden = !(data?.hasUpdate === true && typeof data?.latestVersion === 'string')
+        rollbackBtn.element.hidden = data?.hasRollbackSnapshot !== true
+        restartBtn.element.hidden = !needsRestart
+
+        if (needsRestart) return
+        if (data?.error) {
+          setStatus(t('demo.settings.updates.checkError', { message: data.error }), 'error')
+        } else if (data?.hasUpdate === true && data?.latestVersion) {
+          setStatus(
+            t(
+              data.isBreaking
+                ? 'demo.settings.updates.availableBreaking'
+                : 'demo.settings.updates.available',
+              { latest: data.latestVersion, current: data.currentVersion },
+            ),
+            data.isBreaking ? 'warn' : 'ok',
+          )
+        } else if (data?.enabled === false) {
+          setStatus(t('demo.settings.updates.disabled'), 'muted')
+        } else if (data?.currentVersion) {
+          setStatus(t('demo.settings.updates.upToDate', { version: data.currentVersion }), 'ok')
+        }
+      }
+
+      const load = async () => {
+        try {
+          const res = await fetch('/api/system/update')
+          const data = await res.json()
+          if (disposed) return
+          if (!res.ok) {
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: data?.error?.message ?? `HTTP ${res.status}`,
+              }),
+              'error',
+            )
+            return
+          }
+          renderState(data)
+        } catch (error) {
+          if (!disposed) {
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+              'error',
+            )
+          }
+        }
+      }
+
+      const runCheck = async () => {
+        if (busy) return
+        setBusy(true)
+        setStatus(t('demo.settings.updates.checking'), 'muted')
+        try {
+          const res = await fetch('/api/system/update/check', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          })
+          const data = await res.json()
+          if (disposed) return
+          if (!res.ok) {
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: data?.error?.message ?? `HTTP ${res.status}`,
+              }),
+              'error',
+            )
+            return
+          }
+          renderState(data)
+        } catch (error) {
+          if (!disposed) {
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      const toggleAutoCheck = async (enabled) => {
+        if (busy) return
+        setBusy(true)
+        try {
+          const res = await fetch('/api/system/update/preferences', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ autoCheckEnabled: enabled }),
+          })
+          const data = await res.json()
+          if (disposed) return
+          if (res.ok) {
+            renderState(data)
+          } else {
+            autoSwitch.update({ checked: !enabled })
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: data?.error?.message ?? `HTTP ${res.status}`,
+              }),
+              'error',
+            )
+          }
+        } catch (error) {
+          if (!disposed) {
+            autoSwitch.update({ checked: !enabled })
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      const runApply = async () => {
+        if (busy || !currentState?.latestVersion) return
+        const confirmFn = context.ui?.confirm
+        if (typeof confirmFn === 'function') {
+          const ok = await confirmFn({
+            title: t('demo.settings.updates.confirmApplyTitle'),
+            message: t('demo.settings.updates.confirmApply', {
+              current: currentState.currentVersion,
+              latest: currentState.latestVersion,
+            }),
+            confirmLabel: t('demo.settings.updates.confirmApplyOk'),
+            cancelLabel: t('demo.settings.updates.confirmCancel'),
+          })
+          if (!ok) return
+        }
+
+        setBusy(true)
+        setStatus(t('demo.settings.updates.applying'), 'muted')
+        try {
+          const res = await fetch('/api/system/update/apply', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ confirm: true }),
+          })
+          const ct = res.headers.get('content-type') ?? ''
+          if (!res.ok || !ct.includes('text/event-stream')) {
+            const data = await res.json().catch(() => null)
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: data?.error?.message ?? `HTTP ${res.status}`,
+              }),
+              'error',
+            )
+            return
+          }
+          const reader = res.body?.getReader?.()
+          if (!reader) return
+          const decoder = new TextDecoder()
+          let buffer = ''
+          let currentEvent = 'message'
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            const lines = buffer.split('\n')
+            buffer = lines.pop() ?? ''
+            for (const rawLine of lines) {
+              const line = rawLine.trim()
+              if (line.startsWith('event:')) {
+                currentEvent = line.slice(6).trim()
+              } else if (line.startsWith('data:')) {
+                const payload = JSON.parse(line.slice(5).trim())
+                if (disposed) return
+                if (currentEvent === 'progress' && typeof payload?.detail === 'string') {
+                  setStatus(payload.detail, 'muted')
+                } else if (currentEvent === 'result') {
+                  if (payload?.ok === true) {
+                    needsRestart = true
+                    restartBtn.element.hidden = false
+                    setStatus(t('demo.settings.updates.applied'), 'ok')
+                  } else {
+                    setStatus(payload?.message ?? t('demo.settings.updates.checkError', { message: 'failed' }), 'error')
+                  }
+                } else if (currentEvent === 'error') {
+                  setStatus(
+                    t('demo.settings.updates.checkError', { message: payload?.message ?? 'error' }),
+                    'error',
+                  )
+                }
+              }
+            }
+          }
+        } catch (error) {
+          if (!disposed) {
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      const runRollback = async () => {
+        if (busy) return
+        const confirmFn = context.ui?.confirm
+        if (typeof confirmFn === 'function') {
+          const ok = await confirmFn({
+            title: t('demo.settings.updates.confirmRollbackTitle'),
+            message: t('demo.settings.updates.confirmRollback'),
+            confirmLabel: t('demo.settings.updates.confirmRollbackOk'),
+            cancelLabel: t('demo.settings.updates.confirmCancel'),
+            tone: 'danger',
+          })
+          if (!ok) return
+        }
+        setBusy(true)
+        try {
+          const res = await fetch('/api/system/update/rollback', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          })
+          const data = await res.json()
+          if (disposed) return
+          if (!res.ok) {
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: data?.error?.message ?? `HTTP ${res.status}`,
+              }),
+              'error',
+            )
+            return
+          }
+          needsRestart = true
+          restartBtn.element.hidden = false
+          setStatus(data?.message ?? t('demo.settings.updates.rolledBack'), 'ok')
+        } catch (error) {
+          if (!disposed) {
+            setStatus(
+              t('demo.settings.updates.checkError', {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      const runRestart = async () => {
+        if (busy) return
+        setBusy(true)
+        setStatus(t('demo.settings.updates.restarting'), 'muted')
+        try {
+          await fetch('/api/system/update/restart', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          })
+        } catch {
+          // 服务端正在优雅退出，连接断开属于预期
+        }
+        const deadline = Date.now() + 30000
+        while (Date.now() < deadline) {
+          if (disposed) return
+          await new Promise((r) => setTimeout(r, 600))
+          try {
+            const res = await fetch('/api/health', { cache: 'no-store' })
+            if (res.ok) {
+              setStatus(t('demo.settings.updates.reconnected'), 'ok')
+              globalThis.location?.reload?.()
+              return
+            }
+          } catch {
+            // 等待新进程就绪
+          }
+        }
+        if (!disposed) {
+          setBusy(false)
+          setStatus(t('demo.settings.updates.restartTimeout'), 'warn')
+        }
+      }
+
+      void load()
+
+      return () => {
+        disposed = true
+        checkBtn.destroy()
+        applyBtn.destroy()
+        rollbackBtn.destroy()
+        restartBtn.destroy()
+        autoSwitch.destroy()
+        status.destroy()
+        statusLine.remove()
+        actions.remove()
+        prefRow.remove()
+        table.remove()
         card.destroy()
       }
     },
