@@ -22,6 +22,13 @@ import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runConcreteDesign, ConcreteDesignError } from './design.ts'
 import type { ConcreteAnalysisPort, RunDesignOptions } from './design.ts'
+import {
+  buildConcreteQuery,
+  normalizeLimit,
+  normalizeOffset,
+  normalizeView,
+} from './query.ts'
+import type { ConcreteMemberDetail, ConcreteQueryOptions, ConcreteQueryResult } from './query.ts'
 import { buildReport } from './report.ts'
 import type { ReportFormat, ReportFile } from './report.ts'
 import { readSidecar, writeSidecar } from './sidecar.ts'
@@ -203,6 +210,60 @@ export class ConcreteDesignService {
       return null
     }
     return cached.result
+  }
+
+  /**
+   * 结果对话框的**轻量查询**（P333）：只在用户点「查询」后调用，
+   * 默认 `view=filters` 只给候选值/规模，不返回构件/结果表行。
+   */
+  query(options: ConcreteQueryOptions = {}): ConcreteQueryResult {
+    const snapshot = this.snapshot()
+    return buildConcreteQuery({
+      view: normalizeView(options.view),
+      documentGuid: snapshot.documentGuid,
+      documentName: snapshot.documentName,
+      result: snapshot.result,
+      resultStale: snapshot.resultStale,
+      members: snapshot.members,
+      issues: snapshot.issues,
+      filters: {
+        ...(options.memberScope === undefined ? {} : { memberScope: options.memberScope }),
+        ...(options.memberIds === undefined ? {} : { memberIds: options.memberIds }),
+        ...(options.material === undefined ? {} : { material: options.material }),
+        ...(options.section === undefined ? {} : { section: options.section }),
+        ...(options.group === undefined ? {} : { group: options.group }),
+        ...(options.status === undefined ? {} : { status: options.status }),
+        ...(options.combination === undefined ? {} : { combination: options.combination }),
+        ...(options.query === undefined ? {} : { query: options.query }),
+      },
+      ...(options.memberIds === undefined ? {} : { memberIds: options.memberIds }),
+      offset: normalizeOffset(options.offset),
+      limit: normalizeLimit(options.limit),
+    })
+  }
+
+  /**
+   * 单个构件的计算过程详情。数据不足时如实返回 `member=null` 与原因，
+   * 由客户端明确说明"算不了/未参与"，不编造步骤。
+   */
+  detail(memberId: number): ConcreteMemberDetail {
+    const snapshot = this.snapshot()
+    const design = this.resolveMember(memberId)
+    const result = snapshot.result
+    const member = result?.members.find((candidate) => candidate.memberId === memberId) ?? null
+    const skipped = result?.skippedMembers.find((candidate) => candidate.memberId === memberId) ?? null
+    return {
+      documentGuid: snapshot.documentGuid,
+      documentName: snapshot.documentName,
+      memberId,
+      resultReady: result !== null,
+      resultStale: snapshot.resultStale,
+      generatedAt: result === null ? null : result.generatedAt,
+      summary: result === null ? null : result.summary,
+      design,
+      member,
+      skipped,
+    }
   }
 
   /** 更新首选项（整份或部分字段；合并后校验）。 */
