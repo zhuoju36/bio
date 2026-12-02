@@ -1,6 +1,6 @@
 # 三维视口内核迁移路线图
 
-- 状态：Phase 1 已执行（真实 `ViewportHost` + 结构视口默认接入；CAD3D 尚未接入）
+- 状态：Phase 2 已执行（picker / selection / hidden filter 抽入内核 + 结构视口接入；CAD3D 尚未接入）
 - 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
@@ -401,6 +401,123 @@ Phase 1 未做 / 风险（如实）：
 - 框选/点选性能不低于基线
 - 结构对象级与 CAD 子对象语义均保留
 
+#### Phase 2 执行结果（2026-12-02，分支 `feat-p347`，基线 `f42513fb`）
+
+范围与边界：
+
+- ✅ 新增内核模块：`picker.ts`（`THREE.Raycaster` 唯一封装 + provider pickables +
+  屏幕空间拾取）/ `screen-index.ts`（屏幕空间 AABB BVH，从结构插件移入）/
+  `box-select.ts`（窗口/交叉二维几何，从结构插件移入）/ `selection.ts`
+  （选择集合、多选、全选、清空、变化事件、主选中）/ `hidden-filter.ts`
+  （统一可见/锁定闸门 + 模型树隐藏判定）；
+- ✅ 契约扩展：`SelectionChange` / `SelectionMode` / `SelectionSource`（`PickHit` /
+  `PickProvider` 沿用 Phase 0 契约，`PickProvider.pickables()/resolve()` 在
+  `Picker.pickProviders()` 里真正落地）；
+- ✅ **结构视口接入**：点选 / 框选 / hover 全部走内核 picker；隐藏/未激活/锁定
+  过滤统一到 `SelectionGate`；选择集合合并/主选中/变化来源统一到
+  `SelectionStore`；`store` 仍是领域真相（内核永不反向调用 store）；
+- ✅ **保留 P301 性能实现**：屏幕空间索引、批次下标反查、框选二维判定都在，
+  只是搬到内核；
+- ✅ **保留 P295/P312 选择语义**：对象级 `{ kind:'member', id }`、Shift 追加、
+  Ctrl 翻转、Esc/点空白清空、隐藏不可选；
+- ⛔ **不改 CAD3D**：`bio-plugin-cad3d` 一行未动；
+- ⛔ 不改结果/荷载/命令语义；不重建视口。
+
+交付物：
+
+| 交付 | 路径 | 状态 |
+|---|---|---|
+| 拾取内核 | `packages/bio-viewport/src/picker.ts` | ✅ Raycaster 封装 / provider / 屏幕点与线段拾取 / 框选入口 / 投影签名 |
+| 屏幕空间索引 | `packages/bio-viewport/src/screen-index.ts` | ✅ 从 `bio-plugin-struct/client/spatial-index.js` 移入（纯逻辑，无 three） |
+| 框选几何 | `packages/bio-viewport/src/box-select.ts` | ✅ 从 `bio-plugin-struct/client/box-select.js` 移入（纯逻辑） |
+| 选择集 | `packages/bio-viewport/src/selection.ts` | ✅ `SelectionStore` + `normalizeSelectionIds` / `mergeSelectionIds`（store 复用同一实现） |
+| 可见/锁定过滤 | `packages/bio-viewport/src/hidden-filter.ts` | ✅ `SelectionGate`（隐藏/整类隐藏/未激活/逐对象锁/模型锁）+ `isSelectionHidden` |
+| 契约 | `packages/bio-viewport/src/contracts.ts` | ✅ `SelectionChange` / `SelectionMode` / `SelectionSource` |
+| 内核单测 | `packages/bio-viewport/src/*.test.ts` | ✅ **74 项**（宿主 31 + Phase 2 43） |
+| 结构接线 | `packages/bio-plugin-struct/client/viewport.js` | ✅ 删除自建 Raycaster / 索引 / 框选几何 import；新增 `selectionDiagnostics()`、`memberScreenPoint()` 只读探针 |
+| 结构选择/隐藏口径 | `packages/bio-plugin-struct/client/store.js`、`hidden-members.js` | ✅ 委托内核 `mergeSelectionIds` / `normalizeSelectionIds` / `isSelectionHidden` / `combineIdSets` |
+| 旧模块下线 | `bio-plugin-struct/client/spatial-index.js`、`box-select.js`（含测试） | ✅ 删除（实现与测试搬到内核） |
+| 真机验收 | `docs/ui-mockups/real/p347-acceptance.mjs`、`p347-verify-log.txt` | ✅ 60/60 PASS（见下） |
+| 性能对比 | `docs/ui-mockups/real/p347-perf.json` | ✅ 同机 A/B（Phase 1 客户端源码） |
+| 浏览器下发 | `examples/bio-demo-web/server.ts` | ✅ 未改：`/vendor/bio-viewport/` 已下发 dist（新增模块随 `index.js` 导出） |
+
+结构接入映射（行为逐项对齐）：
+
+| 旧结构视口 | 新内核 |
+|---|---|
+| `new THREE.Raycaster()`（line 4905） | `new Picker({ camera, domElement })`（内核，唯一 Raycaster） |
+| `cameraProjectionKey()` 闭包 | `cameraProjectionKey(camera, w, h)`（内核，量化 1e-6） |
+| `ensureWirePickIndex` 的投影 + BVH | `buildScreenPointIndex` / `buildScreenSegmentIndex`（内核） |
+| `pickWire` 的逐候选射线距离 + 沿射线排序 | `nearestScreenPoint` / `nearestScreenSegment`（内核：粗筛 + 世界阈值 + 可选性） |
+| `memberAtNode` 的隐藏/未激活排除 | `SelectionGate.isSelectableId('member', …)` |
+| `pickFilledSurface` / 实体 `pickAt` 的 `intersectObjects` | `Picker.nearestObject` + 统一闸门 |
+| `screenActors` 的隐藏/未激活跳过 | `SelectionGate.isSelectableId`（同一份并集） |
+| `selectInBox(...)` | `pickScreenBox(..., isSelectable)` |
+| `store.selectMany(..., {mode})` | `SelectionStore.apply(...)` → 写回 `store.selectMany(..., 'replace')` |
+| `store.select(null)` / Esc | `SelectionStore.clear(source)` + `store.select(null)` |
+| `hidden-members.js` 的 `combinedHiddenMemberIds` | `combineIdSets`（内核）；类别规则仍留在领域 |
+| `store.applySelectRequest` 的隐藏判断 | `isSelectionHidden`（内核，与点选/框选同口径） |
+
+验收与回归（全部在本 worktree 真机跑过，host 为默认路径）：
+
+- `p347-acceptance.mjs`：**64/64**（内核浏览器契约 15 项 + 结构接入 38 项 +
+  性能/环境 11 项）；
+- 回归（本 worktree 真机跑过，全部 PASS）：`p235` 73/73、`p295` 54/54、
+  `p296` 131/131、`p301` 65/65、`p312` 68/68、`p313` 71/71、`p315` 73/73、
+  `p324` 87/87、`p331` 80/80、`p338` 38/38；
+- `pnpm run build` / `pnpm run typecheck` / `pnpm run check:styles` 全 0；
+- `bio-viewport` 74 项（Phase 1 31 + 新增 43）、`bio-plugin-struct` client 797 项
+  全过（框选 10 项、屏幕索引 7 项测试随实现搬进内核）。
+
+性能（同机、同 flags、headless Chromium + SwiftShader；**同进程 A/B**：
+基线页把 `/plugins/bio-plugin-struct/**` 路由到 Phase 1 提交 `f42513fb` 的
+worktree，其余完全相同；详见 `p347-perf.json`）：
+
+| 指标 | Phase 1 源码（A/B 基线） | Phase 2（host） | 变化 |
+|---|---:|---:|---:|
+| 3 层夹具点选（1000 次/轮，9 轮最小） | 0.014 ms | 0.015 ms | +7.1% |
+| 10k 框选（端到端脚本，9 轮最小） | 13.14 ms | 11.98 ms | −8.8% |
+| 10k 选中 1 根 viewportOnly | 13.20 ms | 13.60 ms | +3.0% |
+| 10k 选中 50 根 viewportOnly | 13.86 ms | 14.24 ms | +2.7% |
+| 10k 选中 1 根 frameViewport | 13.09 ms | 13.76 ms | +5.1% |
+| 10k 选中 50 根 frameViewport | 14.48 ms | 14.26 ms | −1.5% |
+
+> 门禁是**同机 A/B ≤ +10%**（点选 / 框选 / 10k 选择）。Phase 1 已提交数字
+> （`p345-baseline.json`）在同一张表里只作趋势参考：跨运行交叉采样波动 ±20%，
+> p345 文档已声明不拿个位数 ms 当绝对门禁。本轮 host 的 10k 选中
+> one/fifty viewportOnly 为 13.60 / 14.24 ms（Phase 1 提交值 14.66 / 13.47 ms），
+> 同一量级。
+
+Phase 2 未做 / 风险（如实）：
+
+- **CAD3D 未接入**：`geo-viewport.js` 仍自建 Raycaster 与选择；内核已满足
+  对象 + 子对象拾取的条件（`PickHit` / `viewSelectionItem.subId`），但按任务
+  边界不动它；
+- **结构尚未 provider 化**：`PickProvider` 的 provider 路径已在内核落地并有
+  契约测试，但结构视口仍是"直接拿内核低层 API"的适配层（Phase 5 才拆
+  Scene/Pick/Overlay provider）；
+- **选中高亮仍在领域层**：胖线/发光层仍在 `bio-plugin-struct`（Phase 3/4 才
+  决定是否抽 `selection/` 的高亮渲染）；
+- **锁是模型级**：结构 v1 只有整模型锁，没有逐对象锁；内核 `SelectionGate`
+  已支持逐对象锁（CAD 图层会用），结构侧 `locked` 集合恒为空；
+- **Esc 会触发演示外壳布局变化**：画布高度 605→806 px 后投影改变，验收脚本
+  因此在 Esc 后重新 fit + 重新投影（这不是内核/视口行为，是外壳既有行为）；
+- **框选性能含选择高亮**：10k 框选的 A/B 是端到端（拾取 + 写回 + 高亮重建），
+  不单独拆高亮成本；Phase 1 基线没有该指标，A/B 用同代码同夹具互比；
+- **A/B 依赖 git worktree**：首次运行会 `git worktree add /tmp/p347-baseline
+  f42513fb`（只读客户端源码，不构建）；离线/裸仓环境需设
+  `P347_BASELINE_REPO` 指向已有 Phase 1 checkout；
+- **CI 仍未接 Playwright**：沿用 Phase 0/1 的"本机 Playwright"约定，缺依赖时
+  脚本以退出码 2 明确失败。
+
+复现：
+
+```bash
+pnpm run build
+node docs/ui-mockups/real/p347-acceptance.mjs
+BIO_P347_SKIP_PERF=1 node docs/ui-mockups/real/p347-acceptance.mjs   # 跳性能 A/B
+```
+
 ### Phase 3：gizmo / camera presets / grid / section（1–2 周）
 
 抽取：
@@ -466,7 +583,7 @@ CAD3D：
 - 契约测试
 - 结构与 CAD3D 真机
 - 截图对比
-- 性能对比
+- 性能对比（Phase 2 起含同机 A/B 基线）
 - 全仓 build/typecheck
 - 相关专业回归：
   - p235
@@ -550,5 +667,7 @@ bio-viewport/
 2. ✅ 补 Phase 0 基线脚本与数据（Phase 0，见 §5 Phase 0 执行结果）
 3. ✅ Phase 1：真实 `createViewportHost` + 结构视口默认接入 + 旧路径回退
    （见 §5 Phase 1 执行结果）
-4. Phase 2：picker / selection / hidden filter 抽取；结构先接，CAD3D 跟进
-5. CAD3D 接 host；每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中
+4. ✅ Phase 2：picker / selection / hidden filter 抽取；结构接入（见 §5 Phase 2
+   执行结果）
+5. Phase 3：gizmo / 相机预设 / 网格 / 剖切；结构先接，CAD3D 再接 host
+6. 每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中

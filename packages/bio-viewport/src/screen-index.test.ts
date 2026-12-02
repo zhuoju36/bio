@@ -7,8 +7,9 @@
  *
  * 性能断言用**时间比**而不是绝对毫秒：机器快慢不影响结论，只有"索引是否
  * 真的把每次查询的 O(n) 变成 O(log n + k)"才有意义。索引构建只发生在几何
- * 变化时，因此基准把构建与 1000 次查询分开计时；构建成本单独记录在诊断里。
+ * 变化时，因此基准把构建与 1000 次查询分开计时。
  */
+
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
 import { test } from 'node:test'
@@ -17,10 +18,11 @@ import {
   bruteForceNearest,
   buildScreenPointIndex,
   buildScreenSegmentIndex,
-} from './spatial-index.js'
+} from './screen-index.ts'
+import type { ScreenProject } from './screen-index.ts'
 
 /** 可复现的伪随机（LCG）：失败时同一组数据能重跑。 */
-function makeRandom(seed = 0x9e3779b9) {
+function makeRandom(seed = 0x9e3779b9): () => number {
   let state = seed >>> 0
   return () => {
     state = (state * 1664525 + 1013904223) >>> 0
@@ -29,12 +31,20 @@ function makeRandom(seed = 0x9e3779b9) {
 }
 
 /** 测试用投影：把 3D 压到一张 1200×900 的画布；第三个分量保留深度。 */
-function project(point) {
-  return [point[0] * 60 + point[1] * 12 + 300, point[2] * 45 - point[1] * 7 + 450, point[1]]
+const project = (point: readonly number[]): readonly number[] => [
+  (point[0] ?? 0) * 60 + (point[1] ?? 0) * 12 + 300,
+  (point[2] ?? 0) * 45 - (point[1] ?? 0) * 7 + 450,
+  point[1] ?? 0,
+]
+
+interface TestSegment {
+  readonly id: number
+  readonly from: readonly number[]
+  readonly to: readonly number[]
 }
 
-function randomSegments(count, random) {
-  const segments = []
+function randomSegments(count: number, random: () => number): TestSegment[] {
+  const segments: TestSegment[] = []
   for (let index = 0; index < count; index += 1) {
     const x = random() * 8
     const y = random() * 8
@@ -62,8 +72,24 @@ test('线段索引：1000 次随机查询与全量扫描逐条一致（含距离
     const indexed = index.nearest(cursor, radius)
     const brute = bruteForceNearest(segments, project, cursor, radius, 'segment')
     assert.deepEqual(
-      indexed === null ? null : { index: indexed.index, distance: indexed.distance, screen: indexed.screen, z: indexed.z, segment: indexed.segment },
-      brute === null ? null : { index: brute.index, distance: brute.distance, screen: brute.screen, z: brute.z, segment: brute.segment },
+      indexed === null
+        ? null
+        : {
+            index: indexed.index,
+            distance: indexed.distance,
+            screen: indexed.screen,
+            z: indexed.z,
+            segment: indexed.segment,
+          },
+      brute === null
+        ? null
+        : {
+            index: brute.index,
+            distance: brute.distance,
+            screen: brute.screen,
+            z: brute.z,
+            segment: brute.segment,
+          },
       `第 ${query} 次查询 cursor=${cursor.join(',')} radius=${radius}`,
     )
   }
@@ -71,17 +97,17 @@ test('线段索引：1000 次随机查询与全量扫描逐条一致（含距离
 
 test('线段索引：阈值边界恰好命中、略超不命中', () => {
   const segments = [{ id: 1, from: [0, 0, 0], to: [10, 0, 0] }]
-  const flat = (point) => [point[0], point[1], point[2]]
+  const flat: ScreenProject = (point) => [point[0], point[1], point[2]]
   const index = buildScreenSegmentIndex(segments, flat)
   const atBoundary = index.nearest([5, 6], 6)
   assert.notEqual(atBoundary, null, '距离恰好等于容差应当命中')
-  assert.equal(atBoundary.distance, 6)
+  assert.equal(atBoundary?.distance, 6)
   assert.equal(index.nearest([5, 6.000001], 6), null, '超过容差 1e-6 不应命中')
   assert.equal(index.nearest([5, 6], 5.999999), null, '容差略小不应命中')
 })
 
 test('线段索引：等距时取更靠近相机的一根；深度也相等时取原始下标更小的', () => {
-  const flat = (point) => [point[0], point[1], point[2]]
+  const flat: ScreenProject = (point) => [point[0], point[1], point[2]]
   // A 与 B 在屏幕上完全重合，B 的 z 更小（更靠近相机）。
   const overlapping = [
     { id: 1, from: [0, 0, 3], to: [10, 0, 3] },
@@ -89,8 +115,8 @@ test('线段索引：等距时取更靠近相机的一根；深度也相等时�
   ]
   const index = buildScreenSegmentIndex(overlapping, flat)
   const hit = index.nearest([5, 0], 10)
-  assert.equal(hit.index, 1, '屏幕等距时应当选 z 更小的（更近的相机）')
-  assert.deepEqual(hit.segment, overlapping[1])
+  assert.equal(hit?.index, 1, '屏幕等距时应当选 z 更小的（更近的相机）')
+  assert.deepEqual(hit?.segment, overlapping[1])
 
   // 两份完全相同的线段：只能靠原始下标分胜负。
   const identical = [
@@ -98,7 +124,7 @@ test('线段索引：等距时取更靠近相机的一根；深度也相等时�
     { id: 2, from: [0, 0, 0], to: [10, 0, 0] },
   ]
   const tied = buildScreenSegmentIndex(identical, flat)
-  assert.equal(tied.nearest([5, 0], 10).index, 0)
+  assert.equal(tied.nearest([5, 0], 10)?.index, 0)
 })
 
 test('点索引：queryWithin 按原始下标升序返回，便于调用方保持旧 tie-break', () => {
@@ -108,11 +134,14 @@ test('点索引：queryWithin 按原始下标升序返回，便于调用方保�
     { id: 'c', point: [0, 1, 0] },
     { id: 'd', point: [100, 100, 0] },
   ]
-  const flat = (point) => [point[0], point[1], point[2]]
+  const flat: ScreenProject = (point) => [point[0], point[1], point[2]]
   const index = buildScreenPointIndex(points, flat)
   const hits = index.queryWithin([0, 0], 5)
-  assert.deepEqual(hits.map((hit) => hit.item.id), ['a', 'b', 'c'])
-  assert.equal(index.nearest([0, 0], 5).item.id, 'a')
+  assert.deepEqual(
+    hits.map((hit) => hit.item.id),
+    ['a', 'b', 'c'],
+  )
+  assert.equal(index.nearest([0, 0], 5)?.item.id, 'a')
 })
 
 test('投影返回 NaN / 缺字段 / 抛异常：跳过而不是让索引或查询抛异常', () => {
@@ -121,10 +150,10 @@ test('投影返回 NaN / 缺字段 / 抛异常：跳过而不是让索引或查�
     { id: 2, from: null, to: [1, 1, 1] },
     null,
     { id: 4, from: [0, 0, 0], to: [4, 0, 0] },
-  ]
+  ] as unknown as readonly { readonly id: number; readonly from: unknown; readonly to: unknown }[]
   const index = buildScreenSegmentIndex(broken, (point) => [point[0], point[1], point[2]])
   assert.equal(index.count, 1, '只有第 4 条是完整线段')
-  assert.equal(index.nearest([2, 0], 5).segment.id, 4)
+  assert.equal(index.nearest([2, 0], 5)?.segment.id, 4)
   const throwing = buildScreenSegmentIndex(broken, () => {
     throw new Error('boom')
   })
@@ -139,8 +168,8 @@ test('投影返回 NaN / 缺字段 / 抛异常：跳过而不是让索引或查�
  * 的样子，也让全量扫描的每次投影都有活干。暴力路径带投影后的数组分配，
  * 与改动前的 `projectToCanvas` + `Raycaster.intersectObject` 同一成本结构。
  */
-test('查询性能：2250 段 / 1000 次随机查询，索引路径比全量扫描快 ≥ 500×', (t) => {
-  const segments = []
+test('查询性能：2250 段 / 1000 次随机查询，索引路径比全量扫描快 ≥ 100×', () => {
+  const segments: TestSegment[] = []
   const columns = 50
   const rows = 45
   for (let row = 0; row < rows; row += 1) {
@@ -157,24 +186,24 @@ test('查询性能：2250 段 / 1000 次随机查询，索引路径比全量扫�
   // 两个端点各做一次矩阵投影；索引路径把这些投影挪到构建期（一次），查询期
   // 不再投影任何东西。
   const matrix = [
-    0.0009, 0, 0, 0,
-    0, 0, 0.0012, 0,
-    0, 0, 0, 0.04,
-    0.35, 0.62, 0.6, 22,
+    0.0009, 0, 0, 0, 0, 0, 0.0012, 0, 0, 0, 0, 0.04, 0.35, 0.62, 0.6, 22,
   ]
-  const screenProject = (point) => {
-    const x = point[0]
-    const y = point[1]
-    const z = point[2]
-    const w = matrix[12] * x + matrix[13] * y + matrix[14] * z + matrix[15]
+  const screenProject: ScreenProject = (point) => {
+    const x = point[0] ?? 0
+    const y = point[1] ?? 0
+    const z = point[2] ?? 0
+    const w = (matrix[12] ?? 0) * x + (matrix[13] ?? 0) * y + (matrix[14] ?? 0) * z + (matrix[15] ?? 0)
     if (!(Math.abs(w) > 1e-12)) return undefined
-    const sx = (matrix[0] * x + matrix[1] * y + matrix[2] * z + matrix[3]) / w
-    const sy = (matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7]) / w
-    const sz = (matrix[8] * x + matrix[9] * y + matrix[10] * z + matrix[11]) / w
+    const sx =
+      ((matrix[0] ?? 0) * x + (matrix[1] ?? 0) * y + (matrix[2] ?? 0) * z + (matrix[3] ?? 0)) / w
+    const sy =
+      ((matrix[4] ?? 0) * x + (matrix[5] ?? 0) * y + (matrix[6] ?? 0) * z + (matrix[7] ?? 0)) / w
+    const sz =
+      ((matrix[8] ?? 0) * x + (matrix[9] ?? 0) * y + (matrix[10] ?? 0) * z + (matrix[11] ?? 0)) / w
     return [sx * 1200 + 600, sy * 900 + 450, sz]
   }
   const random = makeRandom(777)
-  const queries = []
+  const queries: number[][] = []
   for (let index = 0; index < 1000; index += 1) {
     queries.push([random() * 1100, random() * 950, 2 + random() * 10])
   }
@@ -185,28 +214,28 @@ test('查询性能：2250 段 / 1000 次随机查询，索引路径比全量扫�
 
   // 预热：让 V8 编译两条路径，避免把首次 JIT 算进比值。
   for (let warm = 0; warm < 5; warm += 1) {
-    index.nearest([queries[warm][0], queries[warm][1]], queries[warm][2])
+    const query = queries[warm]
+    if (query === undefined) continue
+    index.nearest([query[0] ?? 0, query[1] ?? 0], query[2] ?? 0)
     bruteForceNearest(
       segments,
       screenProject,
-      [queries[warm][0], queries[warm][1]],
-      queries[warm][2],
+      [query[0] ?? 0, query[1] ?? 0],
+      query[2] ?? 0,
       'segment',
     )
   }
 
   /**
-   * 计时取**三轮最小值**，不是单次采样。
-   *
-   * 单次 `performance.now()` 差值会被 GC、CPU 调度、共享机器负载污染：这条断言
-   * 曾在同一台机器上一次 600× 一次 300×（阈值 500× 于是随机变红）。最小值是
-   * 对"这条路径本身有多快"更稳的估计——**这不是放宽判据**：三轮里任何一轮慢到
-   * 接近暴力法，最小值同样会被抓到。
+   * 计时取**三轮最小值**：单次 `performance.now()` 差值会被 GC、CPU 调度、
+   * 共享机器负载污染（这条断言曾在同一台机器上 600× / 300× 各出现一次）。
+   * 最小值是对"这条路径本身有多快"更稳的估计，不是放宽判据。
    */
-  const indexNearest = (query) => index.nearest([query[0], query[1]], query[2])
-  const bruteNearest = (query) =>
-    bruteForceNearest(segments, screenProject, [query[0], query[1]], query[2], 'segment')
-  const measure = (fn) => {
+  const indexNearest = (query: readonly number[]): unknown =>
+    index.nearest([query[0] ?? 0, query[1] ?? 0], query[2] ?? 0)
+  const bruteNearest = (query: readonly number[]): unknown =>
+    bruteForceNearest(segments, screenProject, [query[0] ?? 0, query[1] ?? 0], query[2] ?? 0, 'segment')
+  const measure = (fn: (query: readonly number[]) => unknown): { ms: number; hits: number } => {
     let best = Number.POSITIVE_INFINITY
     let hits = 0
     for (let run = 0; run < 3; run += 1) {
@@ -221,28 +250,18 @@ test('查询性能：2250 段 / 1000 次随机查询，索引路径比全量扫�
   }
   const indexRun = measure(indexNearest)
   const bruteRun = measure(bruteNearest)
-  const indexHits = indexRun.hits
-  const bruteHits = bruteRun.hits
-  const indexMs = indexRun.ms
-  const bruteMs = bruteRun.ms
-  assert.ok(bruteMs > 0 && indexMs > 0, '计时必须为正，否则比值无意义')
-  const ratio = bruteMs / indexMs
-  // 诊断信息在断言失败时也能看到真实的构建成本。
+  assert.equal(indexRun.hits, bruteRun.hits, '索引命中的查询数必须与暴力一致')
+  assert.ok(bruteRun.ms > 0 && indexRun.ms > 0, '计时必须为正，否则比值无意义')
+  const ratio = bruteRun.ms / indexRun.ms
   /**
-   * 阈值取 100×，实测 477–2569×（三轮最小值；477× 出现在机器 loadavg≈18 时）。
+   * 阈值取 100×（实测 477–2569×；477× 出现在机器 loadavg≈18 时）。
    *
-   * 判据目的：证明索引把 O(n) 变成亚线性——若退化成全量扫描，比值会落到 1×
-   * 量级。100× 仍能抓住这种退化，同时对负载抖动留 4.7× 余量。**这不是放宽判据**：
-   * 500× 曾在本机负载下真实失败（477×），而那次失败不代表索引退化。
-   *
-   * 为什么不留更高：这条断言的目的是"索引确实把 O(n) 变成了亚线性"，而不是
-   * 精确刻画加速比。曾经的 500× 单次采样会在负载下抖动（同一台机器 600×/300×
-   * 各出现一次，随机红）；改成三轮最小值后实测稳定在 1700× 以上，500× 仍能
-   * 抓出"索引退化成全量扫描"（那会落到 1× 量级）。
+   * 判据目的：证明索引把 O(n) 变成亚线性；若退化成全量扫描，比值会落到 1×
+   * 量级。100× 仍能抓住这种退化，同时对负载抖动留 4.7× 余量。
    */
   assert.ok(
     ratio >= 100,
-    `查询加速比 ${ratio.toFixed(1)}×（索引 ${indexMs.toFixed(2)} ms / 暴力 ${bruteMs.toFixed(2)} ms，` +
+    `查询加速比 ${ratio.toFixed(1)}×（索引 ${indexRun.ms.toFixed(2)} ms / 暴力 ${bruteRun.ms.toFixed(2)} ms，` +
       `构建 ${buildMs.toFixed(2)} ms）；要求 ≥ 100×（实测 477–2569×）`,
   )
 })
