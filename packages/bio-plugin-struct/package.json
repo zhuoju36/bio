@@ -44,7 +44,8 @@
     "@building-in-one/bio-sdk": "workspace:*",
     "@building-in-one/bio-struct-analysis": "workspace:*",
     "@building-in-one/bio-struct-from-draft": "workspace:*",
-    "@building-in-one/bio-struct-model": "workspace:*"
+    "@building-in-one/bio-struct-model": "workspace:*",
+    "@building-in-one/bio-viewport": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

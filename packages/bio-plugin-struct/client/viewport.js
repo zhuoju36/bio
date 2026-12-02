@@ -54,9 +54,11 @@
  */
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
+import { createViewportHost } from '@building-in-one/bio-viewport'
 
 import { normalizeBox, selectInBox } from './box-select.js'
 import { createViewportControlsOptions } from './controls.js'
+import { resolveViewportHostModeFromWindow } from './viewport-host-mode.js'
 import {
   buildEndDisplacementIndex,
   createWarnOnce,
@@ -614,11 +616,35 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     wrapper.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden;background:#0b1015;'
     container.append(wrapper)
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true })
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-    renderer.domElement.tabIndex = 0
-    renderer.domElement.style.cssText = 'display:block;width:100%;height:100%;outline:none;touch-action:none;'
-    wrapper.append(renderer.domElement)
+    // ── 视口宿主（Phase 1）─────────────────────────────────
+    //
+    // 新路径：renderer / scene / camera / OrbitControls / 渲染循环 / resize /
+    // DPR / dispose 全部归 `@building-in-one/bio-viewport` 的
+    // `createViewportHost`。结构视口只保留自己的场景内容、灯光、结果、选择、
+    // 材质、相机预设、raycast 与 HUD。
+    //
+    // 旧路径保留到 Phase 1 验收通过：`?bioViewportHost=legacy` 或
+    // `localStorage['bio.struct.viewportHost.v1'] = 'legacy'` 整段回退
+    // （默认新路径）。两条路径共用同一个 DOM 壳、同一套相机/控制器参数。
+    const viewportHostMode = resolveViewportHostModeFromWindow()
+    const viewportHost =
+      viewportHostMode === 'host'
+        ? createViewportHost({
+            container: wrapper,
+            units: { length: 'm', force: 'kN' },
+            rendererOptions: { antialias: true },
+            // 相机与控制器参数在下方按旧路径同一份赋值设置（见
+            // 「渲染器 / 相机 / 控制器」段），这里只给宿主通用的默认值。
+            autoStart: true,
+          })
+        : null
+    const renderer = viewportHost?.renderer ?? new THREE.WebGLRenderer({ antialias: true })
+    if (viewportHost === null) {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+      renderer.domElement.tabIndex = 0
+      renderer.domElement.style.cssText = 'display:block;width:100%;height:100%;outline:none;touch-action:none;'
+      wrapper.append(renderer.domElement)
+    }
 
     /**
      * 画布顶部的 **32px 状态提示条**。
@@ -883,12 +909,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 渲染器 / 相机 / 控制器 ──────────────────────────────
-    const scene = new THREE.Scene()
+    // 新路径下这三样由 `viewportHost` 创建并持有；这里只取同一实例继续配置，
+    // 保证两条路径的相机/控制器参数与初始化顺序完全一致。
+    const scene = viewportHost?.scene ?? new THREE.Scene()
     const background = gradientTexture('#0d1218', '#0b1015')
     if (background !== null) scene.background = background
 
     // 平台约定 Z 轴向上；three.js / OrbitControls 默认 Y 向上，必须显式指定。
-    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500)
+    const camera = viewportHost?.camera ?? new THREE.PerspectiveCamera(45, 1, 0.1, 500)
     camera.up.set(0, 0, 1)
     camera.position.set(13, -10, 9)
 
@@ -935,7 +963,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     window.addEventListener('pointerdown', onWindowPointerDown, true)
     window.addEventListener('pointerup', onWindowPointerUp, true)
 
-    const controls = new OrbitControls(camera, renderer.domElement)
+    // 新路径：控制器由宿主创建，这里取同一实例；旧路径照旧自建。
+    const controls = viewportHost?.controls ?? new OrbitControls(camera, renderer.domElement)
     controls.mouseButtons = mouseButtons
     controls.target.set(3, 0, 2)
     // 参数本身在 `controls.js`（纯函数，可单测）：用户裁决"三维鼠标操作不要
@@ -1365,11 +1394,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     })
 
     // ── 渲染循环（按需）────────────────────────────────────
+    //
+    // Phase 1：新路径由 `viewportHost` 拥有 rAF / `controls.update()` / render；
+    // 这里只保留结构自己的每帧逻辑（网格过渡、坐标读数、gizmo 额外 pass），
+    // 通过 `addFrameHandler` / `addAfterRenderHandler` 接入。旧路径整段保留，
+    // 可用 `?bioViewportHost=legacy` 或 localStorage 回退。
     const schedule = () => {
       if (rafId !== 0 || disposed) return
       rafId = requestAnimationFrame(frame)
     }
     const requestRender = () => {
+      if (viewportHost !== null) {
+        viewportHost.requestRender()
+        return
+      }
       dirty = true
       schedule()
     }
@@ -1430,15 +1468,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 增量，等下一帧视口再调 `update()` 时已经返回 false——只信返回值的话，
      * 拖拽过程中画面会停在旧帧，松手也未必补画。`change` 事件是唯一可靠的
      * "相机真的动了"信号（缩放、平移、旋转、键盘、fit 都会发），由它置脏。
+     *
+     * 新路径（`viewportHost !== null`）由宿主持有同一个监听并把它折进
+     * `moved`；这里不能再挂一份，否则每次 change 会多一次 `requestRender`。
      */
     let controlsChanged = false
     const onControlsChange = () => {
       controlsChanged = true
       requestRender()
     }
-    controls.addEventListener('change', onControlsChange)
+    if (viewportHost === null) controls.addEventListener('change', onControlsChange)
 
     function frame() {
+      // 新路径的 rAF 由宿主拥有；这个函数只在旧路径被 `schedule()` 排到。
+      if (viewportHost !== null) return
       rafId = 0
       if (disposed) return
       const updated = controls.update()
@@ -1458,8 +1501,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (moved || tweening || gridMoving) schedule()
     }
 
+    if (viewportHost !== null) {
+      /**
+       * 结构自己的每帧逻辑（在宿主 render 之前）：
+       *  - `stepGridTween()`：工作平面网格 200ms 过渡；
+       *  - 相机在动（含宿主相机过渡）时刷新左下角坐标读数；
+       *  - `render: gridMoving` 保证"网格在动但相机没动"也会重绘。
+       */
+      viewportHost.addFrameHandler(({ moved }) => {
+        const gridMoving = stepGridTween()
+        if (lastPointer !== null && (moved || gridMoving)) updateCursorReadout()
+        return { render: gridMoving, continue: gridMoving }
+      })
+      // 坐标轴 gizmo 是额外 pass（独立 scene + 小视口），必须在主场景之后画。
+      viewportHost.addAfterRenderHandler(renderGizmo)
+    }
+
     /** 相机过渡（120–200ms）：预设视图与 fit 共用。 */
     const animateCamera = (position, target, duration = 200) => {
+      if (viewportHost !== null) {
+        viewportHost.flyTo(position, target, duration)
+        return
+      }
       tween = {
         start: performance.now(),
         duration,
@@ -1775,6 +1838,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const applyFit = (box, animate) => {
       if (box === null) return false
+      // 新路径：包围盒 → 相机 / 裁剪面 / 距离限制的数学归宿主（与旧路径
+      // 同一套公式：1.2 外扩、near=radius*0.01、min=radius*0.15、max=radius*40）。
+      if (viewportHost !== null) {
+        return viewportHost.fit(box, {
+          animate,
+          duration: 200,
+          margin: 1.2,
+          nearFactor: 0.01,
+          minDistanceFactor: 0.15,
+          maxDistanceFactor: 40,
+        })
+      }
       const sphere = box.getBoundingSphere(new THREE.Sphere())
       const radius = Math.max(sphere.radius, 0.5)
       const distance = G.fitDistance(radius, camera.fov, camera.aspect, 1.2)
@@ -7762,12 +7837,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 尺寸 ───────────────────────────────────────────────
-    const resize = () => {
-      const width = wrapper.clientWidth || 1
-      const height = wrapper.clientHeight || 1
-      renderer.setSize(width, height, false)
-      camera.aspect = width / height
-      camera.updateProjectionMatrix()
+    /**
+     * 尺寸变化里**属于结构视口**的部分（胖线分辨率、吸附屏幕索引、色标重排）。
+     *
+     * 新路径下 `renderer.setSize` / `camera.aspect` / DPR 由宿主负责，宿主
+     * resize 后发 `resize` 事件；旧路径仍由本地 `resize()` 完成全部步骤。
+     */
+    const applyViewportSize = (width, height) => {
       // 胖线的 linewidth 口径是 CSS px，`LineMaterial` 靠 resolution 把它
       // 换算到裁剪空间；窗口/面板尺寸一变必须同步，否则发光粗细会错乱。
       palette.setLineResolution(width, height)
@@ -7777,11 +7853,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 色标是绝对定位的 HTML：画布/窗口尺寸变了必须按新尺寸重排，
       // 否则变窄时它还停在旧位置（越出画布右缘）。
       if (store.geometry !== null) renderLegend()
+    }
+    const resize = () => {
+      const width = wrapper.clientWidth || 1
+      const height = wrapper.clientHeight || 1
+      renderer.setSize(width, height, false)
+      camera.aspect = width / height
+      camera.updateProjectionMatrix()
+      applyViewportSize(width, height)
       requestRender()
     }
-    const observer = new ResizeObserver(resize)
-    observer.observe(wrapper)
-    window.addEventListener('resize', resize)
+    let observer = null
+    let disconnectHostResize = null
+    if (viewportHost !== null) {
+      disconnectHostResize = viewportHost.on('resize', ({ width, height }) => {
+        applyViewportSize(width, height)
+      })
+    } else {
+      observer = new ResizeObserver(resize)
+      observer.observe(wrapper)
+      window.addEventListener('resize', resize)
+    }
 
     canvas.addEventListener('pointerdown', onPointerDown)
     canvas.addEventListener('pointerup', onPointerUp)
@@ -7824,7 +7916,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       `${store.selection ?? ''}|${selectedMemberIds().join(',')}|${selectedNodeIdList().join(',')}` +
       `|link:${Number.isFinite(store.selectedLink) ? store.selectedLink : ''}`
 
-    resize()
+    // 新路径由宿主重算尺寸并广播 resize（结构侧在事件里更新胖线/色标/吸附索引）；
+    // 旧路径仍走本地 `resize()`。
+    if (viewportHost !== null) viewportHost.resize()
+    else resize()
     // 首帧先给一个"看得到东西"的相机；几何到达后会 fit。
     controls.update()
     requestRender()
@@ -8307,6 +8402,39 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           target: [controls.target.x, controls.target.y, controls.target.z],
           distance: camera.position.distanceTo(controls.target),
         },
+        // 隐藏过滤的只读证据：与 `rebuildModel` 用的是同一个
+        // `hiddenMemberSet()`（显式隐藏 ∪ 整类显示模式隐藏），
+        // 验收据此证明"隐藏真的进了建模路径"，不依赖 headless 截图时序。
+        model: (() => {
+          const ids =
+            typeof store.hiddenMembersForView === 'function'
+              ? store.hiddenMembersForView()
+              : store.hiddenMemberIds
+          const hidden = ids instanceof Set ? ids : normalizeMemberIds(ids)
+          const members = store.geometry?.members ?? []
+          return {
+            total: members.length,
+            hidden: members.filter((member) => hidden.has(member.id)).length,
+            visible: members.filter((member) => !hidden.has(member.id)).length,
+          }
+        })(),
+        // Phase 1 验收：证明 renderer / camera / controls / loop 确实由
+        // `bio-viewport` 宿主持有（同一实例），而不是两套各建一份。
+        viewportHost:
+          viewportHost === null
+            ? null
+            : {
+                mode: 'host',
+                frameCount: viewportHost.state.frameCount,
+                width: viewportHost.state.width,
+                height: viewportHost.state.height,
+                pixelRatio: viewportHost.state.pixelRatio,
+                disposed: viewportHost.state.disposed,
+                canvasConnected: viewportHost.domElement.isConnected === true,
+                rendererMatches: viewportHost.renderer === renderer,
+                cameraMatches: viewportHost.camera === camera,
+                controlsMatches: viewportHost.controls === controls,
+              },
         gizmo: gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN }),
         toast: {
           tone: toastHost.dataset?.tone ?? null,
@@ -8531,9 +8659,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
       disposeColorMaterials()
       disposeDraw()
-      if (rafId !== 0) cancelAnimationFrame(rafId)
-      observer.disconnect()
-      window.removeEventListener('resize', resize)
+      if (viewportHost === null) {
+        if (rafId !== 0) cancelAnimationFrame(rafId)
+        if (observer !== null) observer.disconnect()
+        window.removeEventListener('resize', resize)
+      } else if (disconnectHostResize !== null) {
+        disconnectHostResize()
+        disconnectHostResize = null
+      }
       window.removeEventListener('pointerdown', onWindowPointerDown, true)
       window.removeEventListener('pointerup', onWindowPointerUp, true)
       window.removeEventListener('pointerdown', onWindowPointerDownHide, true)
@@ -8553,8 +8686,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       unsubscribeResultColors()
       unsubscribeUnits()
       unsubscribeLocale()
-      controls.removeEventListener('change', onControlsChange)
-      controls.dispose()
+      if (viewportHost === null) {
+        controls.removeEventListener('change', onControlsChange)
+        controls.dispose()
+      }
       // 发光层不挂 groups（clearAll 碰不到它）：必须自己释放两层几何，
       // 材质是共享的 palette 材质，随后 `palette.dispose()` 统一释放。
       selectionGlowLayer.dispose()
@@ -8565,13 +8700,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       palette.dispose()
       gizmo.dispose()
       if (background !== null) background.dispose()
-      renderer.dispose()
-      // `dispose()` 只释放 GPU 资源，**不释放 WebGL 上下文**：浏览器每页有
-      // 上下文数量上限（常见 16 个），反复切工作区/重挂面板时上下文会累积，
-      // 到顶后浏览器丢弃最老的上下文——表现为画布突然变白、控制台
-      // `Too many active WebGL contexts`。显式丢失上下文才会真正回收。
-      renderer.forceContextLoss()
-      renderer.domElement.remove()
+      if (viewportHost !== null) {
+        // 宿主拥有 renderer / controls / DOM 与 WebGL 上下文：dispose 内部
+        // 会摘帧、摘 controls 监听、`renderer.dispose()`、`forceContextLoss()`
+        // 并移除画布；这里不再重复调用。
+        viewportHost.dispose()
+      } else {
+        renderer.dispose()
+        // `dispose()` 只释放 GPU 资源，**不释放 WebGL 上下文**：浏览器每页有
+        // 上下文数量上限（常见 16 个），反复切工作区/重挂面板时上下文会累积，
+        // 到顶后浏览器丢弃最老的上下文——表现为画布突然变白、控制台
+        // `Too many active WebGL contexts`。显式丢失上下文才会真正回收。
+        renderer.forceContextLoss()
+        renderer.domElement.remove()
+      }
       wrapper.remove()
     }
 })
