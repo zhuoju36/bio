@@ -4,7 +4,7 @@
  * 色标从"右下角横向条"改成"右边缘竖直条"后，"条放哪儿、多大、会不会压住
  * 别的浮动元素"就变成了必须被测试钉住的决策点：画布尺寸、窗口宽度（窄屏要
  * 缩短）任一变化都会改答案。把这些算术留在这里，`viewport.js` 只负责把
- * 返回值写进 inline style —— 和 `box-select.js`、`pointer-profile.js` 同一
+ * 返回值写进 inline style —— 和 `pointer-profile.js` 同一
  * 分层理由：视口依赖 three / 浏览器 API，Node 测试 import 不了，而"负坐标"
  * "越出画布""窄屏和右栏重叠"恰恰是用户验收项。
  *

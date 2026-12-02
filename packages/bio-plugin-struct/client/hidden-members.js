@@ -11,19 +11,14 @@
  * 视口画什么、点选/框选能碰到什么、模型树能否选中、命令选择是否作用，都必须
  * 读同一份并集；否则就会出现"看不见但能选中 / 看不见却被删除"。
  *
- * 本模块不 import three / DOM / i18n：`node --test` 可直接测。
+ * 本模块不直接 import three / DOM / i18n：`node --test` 可直接测（id 集合的
+ * 规范化/并集与模型树隐藏判定复用 `bio-viewport` 的纯逻辑）。
  */
 
-/** 只保留正整数 id。 */
-function positiveIds(values) {
-  const result = new Set()
-  if (values === null || values === undefined) return result
-  if (typeof values !== 'object' || !(Symbol.iterator in values)) return result
-  for (const value of values) {
-    if (typeof value === 'number' && Number.isInteger(value) && value > 0) result.add(value)
-  }
-  return result
-}
+// Phase 2：id 集合的规范化与"并集"唯一实现在 `bio-viewport` 的
+// `hidden-filter`（`normalizeIdSet` / `combineIdSets`）；领域侧只保留
+// "哪些构件属于被隐藏的类别"这条领域规则。
+import { combineIdSets, isSelectionHidden } from '@building-in-one/bio-viewport'
 
 /** 文档构件 → 分类（`surface` / `solid` / `frame`）。 */
 export function memberCategoryOfRecord(member, documentMember) {
@@ -91,9 +86,7 @@ export function hiddenCategoryMemberIds(state = {}) {
  * @returns {Set<number>}
  */
 export function combinedHiddenMemberIds(hidden, state = {}) {
-  const result = positiveIds(hidden)
-  for (const id of hiddenCategoryMemberIds(state)) result.add(id)
-  return result
+  return combineIdSets(hidden, hiddenCategoryMemberIds(state))
 }
 
 /**
@@ -106,10 +99,6 @@ export function combinedHiddenMemberIds(hidden, state = {}) {
  * @param {{hiddenMembers?: unknown, showNodes?: unknown}} visibility
  */
 export function selectionTargetHidden(selection, visibility = {}) {
-  const kind = typeof selection?.kind === 'string' ? selection.kind : ''
-  const id = typeof selection?.id === 'number' ? selection.id : Number(selection?.id)
-  if (kind === 'node' || kind === 'isolated-node') return visibility.showNodes === false
-  if (kind !== 'member') return false
-  if (!Number.isInteger(id) || id <= 0) return false
-  return positiveIds(visibility.hiddenMembers).has(id)
+  // 判定口径在内核（与点选/框选共用同一个 `isSelectionHidden`）。
+  return isSelectionHidden(selection, visibility)
 }

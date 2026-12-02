@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { collectSnapCandidates, snapDrawPoint } from './draw.js'
-import { buildScreenPointIndex } from './spatial-index.js'
+import { buildScreenPointIndex } from '@building-in-one/bio-viewport'
 
 /** 可复现的伪随机（LCG）。 */
 function makeRandom(seed = 0x1234abcd) {
