@@ -1,4 +1,4 @@
-演示服务 PID=1516556（端口 5293，数据 /tmp/p328-arch-data）
+演示服务 PID=1566705（端口 5293，数据 /tmp/p328-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5293
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P328 富候选渲染
