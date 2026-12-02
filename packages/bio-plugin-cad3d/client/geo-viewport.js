@@ -60,9 +60,10 @@ import {
   sameControlPointSelection,
 } from './geo-controlpoint-edit.js'
 import { ANNOTATION_LABEL_MIN_PIXELS, isAnnotationKind } from './geo-annotation.js'
+import { createGrid, createSection } from '@building-in-one/bio-viewport'
+
 import {
   WORLD_CPLANE,
-  cplaneGridSegments,
   cplaneToWorld,
   normalizeCPlane,
   pickRayToCPlane,
@@ -2620,86 +2621,101 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * 网格尺寸/颜色沿用原世界网格（20 m 见方、1 m 格距、两级颜色），只是改为
    * 按 CPlane 的 u/v 映射——切到 Front/Right 时网格跟着竖起来，用户看到的是
    * 当前工作平面，而不是永远躺着的世界 XY。
+   *
+   * Phase 3 起几何/生命周期归 `bio-viewport` 的 `createGrid`：局部 XY 平面建线、
+   * 顶点色（普通线 / 原点中线两色）、显隐只改 `visible`、换平面只换布局 + 摆位。
    */
   const GRID_SPACING = 1
   const GRID_COUNT = 20
   const GRID_COLORS = Object.freeze({ line: 0x22303c, center: 0x35506a })
+  /** 20 m 见方 / 1 m 格距 / 半边长 10 格（与旧 `cplaneGridSegments(1,20)` 同口径）。 */
+  const CPLANE_GRID_LAYOUT = Object.freeze({
+    cell: GRID_SPACING,
+    half: (GRID_COUNT / 2) * GRID_SPACING,
+    divisions: GRID_COUNT / 2,
+  })
 
   /** 当前工作平面：默认 World XY，命令层通过 `setCPlane` 切换。 */
   let cplane = normalizeCPlane(options.cplane ?? WORLD_CPLANE)
   /** CPlane 网格不进 `root`：`clearOverlay` 会清空 root，而网格只随平面切换重建。 */
   let cplaneGrid = null
+  /** 网格材质（顶点色；内核按"外部材质"处理，不随几何重建释放）。 */
+  const cplaneGridMaterial = new THREE.LineBasicMaterial({ vertexColors: true })
   /**
    * 网格是否可见（P271）。只控制 `group.visible`：关掉不重建/不移除几何，
    * 工作平面拾取与捕捉都不读这个值。
    */
   let gridVisible = options.gridEnabled !== false
-  /** 网格几何的代数：只在 `rebuildCPlaneGrid` 递增，验收据此断言开关没有重建。 */
-  let cplaneGridGeneration = 0
+
+  /** CPlane 的局部 XY → 世界：位置 + 由 xAxis/yAxis/normal 组成的右手基。 */
+  function applyCPlaneGridTransform() {
+    if (cplaneGrid === null) return
+    const basis = new THREE.Matrix4().makeBasis(
+      new THREE.Vector3(...cplane.xAxis),
+      new THREE.Vector3(...cplane.yAxis),
+      new THREE.Vector3(...cplane.normal),
+    )
+    const quaternion = new THREE.Quaternion().setFromRotationMatrix(basis)
+    cplaneGrid.setTransform(
+      [...cplane.origin],
+      [quaternion.x, quaternion.y, quaternion.z, quaternion.w],
+    )
+  }
 
   function disposeCPlaneGrid() {
     if (cplaneGrid === null) return
-    scene.remove(cplaneGrid)
-    cplaneGrid.traverse((object) => {
-      object.geometry?.dispose?.()
-      object.material?.dispose?.()
-    })
+    cplaneGrid.dispose()
     cplaneGrid = null
+    cplaneGridMaterial.dispose()
   }
 
-  /** 按当前 CPlane 重建网格线：普通线与两条中线分成两个 LineSegments。 */
+  /** 按当前 CPlane 重建网格线（几何重建，位置/朝向跟着平面）。 */
   function rebuildCPlaneGrid() {
-    disposeCPlaneGrid()
-    const segments = cplaneGridSegments(GRID_SPACING, GRID_COUNT)
-    const regular = []
-    const center = []
-    for (const segment of segments) {
-      const a = cplaneToWorld(cplane, segment.a[0], segment.a[1])
-      const b = cplaneToWorld(cplane, segment.b[0], segment.b[1])
-      if (a === null || b === null) continue
-      const target = segment.center ? center : regular
-      target.push(...a, ...b)
+    if (cplaneGrid === null) {
+      cplaneGrid = createGrid({
+        scene,
+        layout: CPLANE_GRID_LAYOUT,
+        material: cplaneGridMaterial,
+        // 普通线与原点中线两色：次格/主格同色（旧网格没有主格分级），
+        // u/v 轴即过原点的两条中线。
+        colors: {
+          minor: GRID_COLORS.line,
+          major: GRID_COLORS.line,
+          axisU: GRID_COLORS.center,
+          axisV: GRID_COLORS.center,
+        },
+        majorEvery: 0,
+        visible: gridVisible,
+        name: 'bio-cplane-grid',
+      })
+    } else {
+      cplaneGrid.setLayout(CPLANE_GRID_LAYOUT)
+      cplaneGrid.setVisible(gridVisible)
     }
-    const group = new THREE.Group()
-    group.name = 'bio-cplane-grid'
-    const addLines = (positions, color) => {
-      if (positions.length === 0) return
-      const geometry = new THREE.BufferGeometry()
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-      const material = new THREE.LineBasicMaterial({ color })
-      group.add(new THREE.LineSegments(geometry, material))
-    }
-    addLines(regular, GRID_COLORS.line)
-    addLines(center, GRID_COLORS.center)
-    group.visible = gridVisible
-    cplaneGrid = group
-    cplaneGridGeneration += 1
-    scene.add(group)
+    applyCPlaneGridTransform()
   }
 
   /** 显示/隐藏网格：只改可见性，不重建几何（P271）。 */
   function setGridVisible(enabled) {
     gridVisible = enabled !== false
-    if (cplaneGrid !== null) cplaneGrid.visible = gridVisible
+    cplaneGrid?.setVisible(gridVisible)
     view.requestRender?.()
     return gridVisible
   }
 
   /** 网格状态快照（验收/调试）：present/visible/代数/子物体数。 */
   function cplaneGridInfo() {
+    const info = cplaneGrid === null ? null : cplaneGrid.info()
     return {
-      present: cplaneGrid !== null,
-      visible: cplaneGrid !== null && cplaneGrid.visible === true,
-      generation: cplaneGridGeneration,
-      objectCount: cplaneGrid === null ? 0 : cplaneGrid.children.length,
-      segmentCount:
-        cplaneGrid === null
-          ? 0
-          : cplaneGrid.children.reduce(
-              (total, child) => total + Math.floor((child.geometry?.attributes?.position?.count ?? 0) / 2),
-              0,
-            ),
-      name: cplaneGrid?.name ?? null,
+      present: info === null ? false : info.present,
+      visible: info === null ? false : info.visible,
+      generation: info === null ? 0 : info.generation,
+      objectCount: info === null ? 0 : info.objectCount,
+      segmentCount: info === null ? 0 : info.segmentCount,
+      name: info === null ? null : info.name,
+      // Phase 3：网格摆位（验收断言切平面后朝向真的变了）。
+      position: info === null ? null : info.position,
+      quaternion: info === null ? null : info.quaternion,
     }
   }
 
@@ -2819,14 +2835,28 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /* ── 显示分析（M7）：剖切 / 斑马线 / 显示模式 ───────────────── */
 
   /**
-   * 当前剖切面（`null` = 关闭）。只保存一份 `{normal, constant}` 口径的三维
-   * 平面；`clippingPlanes` 是给材质用的 THREE.Plane 数组，与它同步。
+   * 剖切句柄（Phase 3：`bio-viewport` 的 `createSection`）。
+   *
+   * 内核负责：状态 → `THREE.Plane[]`、逐材质挂 `clippingPlanes`、剖切面示意
+   * （半透明矩形 + 边框）的增删与释放。本层只提供"哪些材质该被裁"和
+   * "示意面用什么颜色"，不再自己算平面/建示意几何。
    */
-  let sectionState = null
-  /** 给覆盖层材质用的裁剪平面；关闭时为空数组（材质上写 null）。 */
-  let clippingPlanes = []
-  /** 覆盖层的半透明矩形 + 边框（剖切面可视化）；关闭时移除。 */
-  let sectionHelper = null
+  const section = createSection({
+    scene,
+    helperSize: 20,
+    colors: { surface: colors.surface, border: colors.selected },
+    materials: () => {
+      const materials = []
+      root.traverse((object) => {
+        // Gumball 手柄永远不被剖切（否则用户看不到自己正在拖的轴）。
+        if (object.userData?.gumballAxis !== undefined) return
+        const material = object.material
+        if (Array.isArray(material)) materials.push(...material)
+        else if (material !== undefined) materials.push(material)
+      })
+      return materials
+    },
+  })
   /** 当前显示模式（着色/线框/半透明）；新面材质创建时立即继承。 */
   let displayMode = 'shaded'
   /** 斑马线开关；只影响面材质。 */
@@ -2976,7 +3006,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /* ── 材质状态：剖切 / 显示模式 / 斑马线（M7） ───────────────── */
 
   /**
-   * 给材质挂当前剖切面。
+   * 给材质挂当前剖切面（内核 `Section.attach`）。
    *
    * 用**逐材质** `clippingPlanes` 而不是 `renderer.clippingPlanes`：视口里还有
    * 工作平面网格、Gumball、剖切面示意等辅助物，它们不该被剖切（否则用户连
@@ -2984,8 +3014,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    */
   function attachClipping(material) {
     if (material === null || material === undefined) return
-    material.clippingPlanes = clippingPlanes.length > 0 ? clippingPlanes : null
-    material.needsUpdate = true
+    section.attach(material)
   }
 
   function registerPointMaterial(material) {
@@ -3049,128 +3078,25 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
-  /** 剖切面示意：半透明矩形 + 边框，放在场景里但不参与拾取、不被剖切。 */
-  function disposeSectionHelper() {
-    if (sectionHelper === null) return
-    scene.remove(sectionHelper)
-    sectionHelper.traverse((object) => {
-      object.geometry?.dispose?.()
-      object.material?.dispose?.()
-    })
-    sectionHelper = null
-  }
-
   /**
-   * 重建剖切面示意。
-   *
-   * 尺寸沿用工作平面网格的 20 m 见方，视觉上“这一刀就切在网格附近”；矩形与
-   * 边框用 token 色 + 低透明度，不遮住被剖对象。辅助物不挂 clippingPlanes，
-   * 否则它会被自己裁掉。
-   */
-  function rebuildSectionHelper() {
-    disposeSectionHelper()
-    if (sectionState === null) return
-    const size = 20
-    const geometry = new THREE.PlaneGeometry(size, size)
-    const material = new THREE.MeshBasicMaterial({
-      color: colors.surface,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.07,
-      depthWrite: false,
-    })
-    const mesh = new THREE.Mesh(geometry, material)
-    const borderGeometry = new THREE.EdgesGeometry(geometry)
-    const borderMaterial = new THREE.LineBasicMaterial({
-      color: colors.selected,
-      transparent: true,
-      opacity: 0.55,
-    })
-    const border = new THREE.LineSegments(borderGeometry, borderMaterial)
-    const group = new THREE.Group()
-    group.name = 'bio-section-plane'
-    group.renderOrder = 10
-    group.add(mesh, border)
-    group.position.set(
-      sectionState.origin[0],
-      sectionState.origin[1],
-      sectionState.origin[2],
-    )
-    group.quaternion.setFromUnitVectors(
-      new THREE.Vector3(0, 0, 1),
-      new THREE.Vector3(...sectionState.normal).normalize(),
-    )
-    scene.add(group)
-    sectionHelper = group
-  }
-
-  /** 当前剖切面 → 材质裁剪平面数组；畸形状态按关闭处理。 */
-  function makeSectionPlanes(state) {
-    if (state === null || typeof state !== 'object' || state.enabled !== true) return []
-    const normal = state.normal
-    const constant = state.constant
-    if (!Array.isArray(normal) || normal.length < 3) return []
-    if (!normal.every((component) => Number.isFinite(component))) return []
-    if (!Number.isFinite(constant)) return []
-    return [new THREE.Plane(new THREE.Vector3(normal[0], normal[1], normal[2]), constant)]
-  }
-
-  /**
-   * 应用剖切状态：给已有材质换 clippingPlanes、重建示意、请求重绘。
+   * 应用剖切状态：内核 `Section.apply` 一次完成平面重算、材质挂载、示意面重建。
    *
    * @param {unknown} state `geo-section.js` 的 SectionState；关闭时 `enabled:false`
    */
   function setSection(state) {
     const enabled = state !== null && typeof state === 'object' && state.enabled === true
-    const planes = makeSectionPlanes(state)
-    sectionState =
-      enabled && planes.length > 0
-        ? {
-            enabled: true,
-            origin: Array.isArray(state.origin) ? [...state.origin] : [0, 0, 0],
-            normal: [...state.normal],
-            constant: state.constant,
-            offset: Number.isFinite(state.offset) ? state.offset : 0,
-            flipped: state.flipped === true,
-          }
-        : null
-    clippingPlanes = planes
-    // 材质数量固定、对象数量小：直接全层刷一遍最稳（新建对象在创建时已挂）。
-    root.traverse((object) => {
-      if (object.userData?.gumballAxis !== undefined) return
-      const material = object.material
-      if (Array.isArray(material)) for (const item of material) attachClipping(item)
-      else if (material !== undefined) attachClipping(material)
+    // 关闭时也把 origin/normal/offset/flip 传下去：再次打开能接着上次参数。
+    section.apply({
+      ...(state !== null && typeof state === 'object' ? state : {}),
+      enabled,
     })
-    rebuildSectionHelper()
     view.requestRender?.()
     return sectionInfo()
   }
 
   /** 剖切状态（验收脚本断言“材质真的挂了裁剪平面”）。 */
   function sectionInfo() {
-    let clippedMaterialCount = 0
-    root.traverse((object) => {
-      if (object.userData?.gumballAxis !== undefined) return
-      const material = object.material
-      const list = Array.isArray(material) ? material : material === undefined ? [] : [material]
-      for (const item of list) {
-        if (Array.isArray(item?.clippingPlanes) && item.clippingPlanes.length > 0) {
-          clippedMaterialCount += 1
-        }
-      }
-    })
-    return {
-      enabled: sectionState !== null,
-      origin: sectionState === null ? [0, 0, 0] : [...sectionState.origin],
-      normal: sectionState === null ? [0, 0, 1] : [...sectionState.normal],
-      constant: sectionState === null ? 0 : sectionState.constant,
-      offset: sectionState === null ? 0 : sectionState.offset,
-      flipped: sectionState === null ? false : sectionState.flipped,
-      planeCount: clippingPlanes.length,
-      clippedMaterialCount,
-      helperVisible: sectionHelper !== null,
-    }
+    return section.info()
   }
 
   /** 切换显示模式；返回生效的模式。 */
@@ -7779,7 +7705,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       for (const entry of labelTextureCache.values()) entry.texture?.dispose?.()
       labelTextureCache.clear()
       disposeCPlaneGrid()
-      disposeSectionHelper()
+      section.dispose()
       disposeSubHighlight()
       disposeDrawPreviewObjects()
       scene.remove(drawPreviewGroup)
