@@ -6,11 +6,10 @@
  * | `concrete.preferences` | 首选项对话框（规范版本固定、混凝土/钢筋、保护层、默认配筋率、D/C） |
  * | `concrete.groups` | 设计组（组名 + 构件集合） |
  * | `concrete.overrides` | 构件覆盖项（三层继承表 + 恢复） |
- * | `concrete.run` | **运行验算**（只由用户点击；AI 工具不暴露） |
- * | `concrete.results` | 打开结果对话框（结果表页签） |
- * | `concrete.cloud` | 三维视口 D/C 云图（P331；旧宿主退回结果对话框的云图页签） |
+ * | `concrete.run` | **运行验算**（只由用户点击；进度对话框 + 完成后自动 D/C 云图） |
+ * | `concrete.results` | 打开结果对话框（默认控制项；点「查询」才取数） |
+ * | `concrete.cloud` | 三维视口 D/C 云图（P331；无 provider/旧宿主给回退提示） |
  * | `concrete.export` | 导出 CSV / Markdown / HTML |
- * | `concrete.limits` | 范围与限制 |
  *
  * **不注册右栏面板**：结果只在对话框里看，右栏不出现「混凝土设计」标签。
  * 禁用插件后这些命令、对话框与 Ribbon 标签一起消失（客户端模块不加载），
@@ -61,9 +60,6 @@ const ICON_CLOUD =
 const ICON_EXPORT =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>'
-const ICON_LIMITS =
-  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>'
 
 function showResults(api, tab) {
   try {
@@ -171,23 +167,26 @@ export default {
       // P331：只在**有未过期求解结果**时可点；没有就禁用并说明先去分析页求解。
       enabled: () => runDisabledReasonOf(designState.get()) === null,
       disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
-      // P331 用户裁决：运行验算**直接开始**，不再自动弹结果对话框。成功/失败
-      // 都由 `runConcreteDesign` 给 toast 摘要；要看明细再点「结果表」。
+      // P333：点击后先弹**进度反馈对话框**（不确定进度 + 已用时间 + 构件数），
+      // 完成自动关闭并 toast；成功后自动切到三维 D/C 云图（无 provider/旧宿主
+      // 退回提示）。不再自动弹结果对话框。
       run: async () => {
-        await runConcreteDesign(api)
+        await runConcreteDesign(api, {
+          memberCount: Array.isArray(designState.get()?.members) ? designState.get().members.length : null,
+        })
         void designState.refresh()
       },
     })
     command({
       id: 'concrete.results',
-      title: '结果表',
+      title: '结果',
       group: 'concrete-results',
       groupLabel: '结果',
       order: 50,
       size: 'large',
       icon: ICON_RESULT,
-      hint: '构件/站/组合/N/M/V/As/Asv-s/ρ/D-C/控制判据/条文',
-      run: () => showResults(api, 'table'),
+      hint: '控制项/结果表/D-C 统计/体系限制；打开不取数，点「查询」后才加载',
+      run: () => showResults(api),
     })
     command({
       id: 'concrete.cloud',
@@ -199,11 +198,16 @@ export default {
       // P331：没有未过期的验算结果时禁用（"请先运行验算" / "结果已过期"）。
       enabled: () => cloudDisabledReasonOf(designState.get()) === null,
       disabledReason: () => cloudDisabledReasonOf(designState.get()) ?? '',
-      // P331：优先在三维视口里按控制 D/C 着色（与位移结果同一套色阶/色条）；
-      // 旧宿主没有 `api.structResultView` 时退回宽对话框的 D/C 云图页签。
-      hint: '在三维视图中按构件控制 D/C 着色（带色条）；旧宿主退回立面/平面投影',
+      // P331：优先在三维视口里按控制 D/C 着色（与位移结果同一套色阶/色条）。
+      // P333：结果对话框不再有 D/C 云图页签；旧宿主/无 provider 时只给提示。
+      hint: '在三维视图中按构件控制 D/C 着色（带色条）；旧宿主提示不支持',
       run: () => {
-        if (!switchToCloudView(api, CONCRETE_DC_PROVIDER_ID)) showResults(api, 'cloud')
+        if (!switchToCloudView(api, CONCRETE_DC_PROVIDER_ID)) {
+          api.notify?.(
+            '当前宿主不支持三维 D/C 云图（缺 api.structResultView）；请在结果对话框「D/C 统计」查看分布。',
+            'warn',
+          )
+        }
       },
     })
     command({
@@ -219,16 +223,6 @@ export default {
           api.notify?.(`打开导出失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
         )
       },
-    })
-    command({
-      id: 'concrete.limits',
-      title: '范围与限制',
-      group: 'concrete-results',
-      order: 53,
-      size: 'small',
-      icon: ICON_LIMITS,
-      hint: '首版支持/不适用清单；运行验算后也可在结果对话框「体系/限制」查看',
-      run: () => showResults(api, 'system'),
     })
     return () => {
       for (const dispose of disposers.reverse()) {
