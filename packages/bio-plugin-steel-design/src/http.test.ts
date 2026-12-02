@@ -34,6 +34,7 @@ test('GET /api/steel/state：返回首选项/构件/空结果与 sidecar 状态'
     assert.equal(json.ok, true)
     assert.equal(json.documentGuid, 'test-steel-doc')
     assert.equal(json.members.length, 2)
+    assert.equal(json.analysisReady, true)
     assert.equal(json.result, null)
     assert.equal(json.resultStale, false)
     assert.equal(json.preferences.codeVersion, 'GB 50017-2017')
@@ -88,6 +89,7 @@ test('POST /api/steel/run：用户触发验算，返回结果与状态；report 
     const ranBody = ran.json as any
     assert.equal(ranBody.ok, true)
     assert.equal(ranBody.result.members.length, 2)
+    assert.equal(ranBody.state.analysisReady, true)
     assert.equal(ranBody.state.resultStale, false)
     assert.equal(get(service, '/api/steel/result').status, 200)
     const md = get(service, '/api/steel/report', 'format=markdown')

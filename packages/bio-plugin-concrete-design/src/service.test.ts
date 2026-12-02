@@ -37,6 +37,7 @@ test('service：snapshot 返回构件清单 + 默认首选项 + 无结果', () =
     assert.equal(snapshot.documentGuid, 'test-concrete-doc')
     assert.equal(snapshot.members.length, 2)
     assert.equal(snapshot.preferences.concreteGrade, 'C30')
+    assert.equal(snapshot.analysisReady, true)
     assert.equal(snapshot.result, null)
     assert.equal(snapshot.resultStale, false)
   } finally {
@@ -104,9 +105,28 @@ test('service：run 读求解结果并缓存；换 inputHash 后过期', () => {
   }
 })
 
+test('service：设计参数变化让旧验算结果过期（不只盯 inputHash）', () => {
+  const { service, cleanup } = serviceWith()
+  try {
+    service.run()
+    assert.notEqual(service.result(), null)
+    service.updatePreferences({ coverMm: 30 })
+    assert.equal(service.result(), null)
+    const snapshot = service.snapshot()
+    assert.equal(snapshot.result, null)
+    assert.equal(snapshot.resultStale, true)
+    // 重新运行后恢复（参数已经落在新结果里）。
+    assert.notEqual(service.run(), null)
+    assert.equal(service.snapshot().resultStale, false)
+  } finally {
+    cleanup()
+  }
+})
+
 test('service：没有求解结果时 run 抛可操作错误', () => {
   const { service, cleanup } = serviceWith({ run: undefined })
   try {
+    assert.equal(service.snapshot().analysisReady, false)
     assert.throws(
       () => service.run(),
       (error: unknown) => error instanceof ConcreteDesignError && /求解/.test(error.message),

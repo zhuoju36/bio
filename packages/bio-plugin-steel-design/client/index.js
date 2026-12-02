@@ -10,7 +10,7 @@
  * | `steel.overrides` | 构件覆盖项（三层继承表 + 恢复） |
  * | `steel.run` | **运行验算**（只由用户点击；AI 工具不暴露） |
  * | `steel.results` | 打开结果对话框（结果表页签） |
- * | `steel.cloud` | 打开同一结果对话框的 D/C 云图页签 |
+ * | `steel.cloud` | 三维视口 D/C 云图（P331；旧宿主退回结果对话框的云图页签） |
  * | `steel.export` | 导出 CSV / Markdown / HTML |
  *
  * **不注册右栏面板**（P308 用户裁决）：结果只在对话框里看，右栏不出现
@@ -18,9 +18,16 @@
  * （客户端模块不加载），基础结构插件完全不受影响。
  */
 
+import { steelApi } from './api.js'
+import { switchToCloudView } from './cloud-view.js'
+import {
+  cloudDisabledReasonOf,
+  createDesignStateCache,
+  runDisabledReasonOf,
+} from './command-state.js'
 import { openExportDialog, openGroupsDialog, openMemberPickerDialog, openPreferencesDialog } from './dialogs.js'
 import { openSteelResultsDialog, runSteelDesign } from './panel.js'
-import { registerSteelUtilizationProvider } from './result-color.js'
+import { STEEL_UTILIZATION_PROVIDER_ID, registerSteelUtilizationProvider } from './result-color.js'
 import { ensureStyles } from './ui.js'
 
 export const PLUGIN_ID = 'bio-plugin-steel-design'
@@ -95,6 +102,29 @@ export default {
     const command = (spec) => {
       disposers.push(api.shell.registerRibbonCommand({ tab: STEEL_TAB_ID, ...spec }))
     }
+
+    /**
+     * 命令可用性缓存（P331）：「运行验算」要求有未过期的结构求解结果，
+     * 「D/C 云图」要求有未过期的验算结果。
+     *
+     * 状态来自服务端权威的 `GET /api/steel/state`（`analysisReady` /
+     * `result` / `resultStale`）。求解完成、文档替换、验算结束、设计参数
+     * 变化都会重拉，并 `ribbon.refresh()` 让禁用态实时更新——不能等下一次
+     * 别的事件顺带刷新。
+     */
+    const designState = createDesignStateCache({
+      load: () => steelApi.state(),
+      targetWindow: typeof window === 'undefined' ? null : window,
+      events: [
+        'bio:steel-changed',
+        'bio:struct-solved',
+        'bio:struct-set-case',
+        'bio:document-replaced',
+      ],
+      onChange: () => api.shell?.ribbon?.refresh?.(),
+    })
+    disposers.push(() => designState.dispose())
+    void designState.refresh()
     command({
       id: 'steel.preferences',
       title: '首选项',
@@ -149,10 +179,16 @@ export default {
       size: 'large',
       icon: ICON_RUN,
       hint: '用户点击触发；读最近一次成功求解结果，不做求解',
+      // P331：只在**有未过期求解结果**时可点；没有就禁用并说明先去分析页求解。
+      enabled: () => runDisabledReasonOf(designState.get()) === null,
+      disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
+      // P331 用户裁决：运行验算**直接开始**，不再自动弹结果对话框。成功/失败
+      // 都由 `runSteelDesign` 给 toast 摘要（失败原因是可操作的）；要看明细再点
+      // 「结果表」，避免每次运行都挡一层对话框。
       run: async () => {
         await runSteelDesign(api)
-        // 失败也打开对话框：错误原因写在对话框里，比只看一条 toast 更容易排查。
-        showResults(api, 'governing')
+        // 验算结束立刻刷新禁用态（成功事件也会触发一次；在飞去重）。
+        void designState.refresh()
       },
     })
     command({
@@ -173,8 +209,15 @@ export default {
       order: 51,
       size: 'large',
       icon: ICON_CLOUD,
-      hint: '按构件控制 D/C 着色的立面/平面投影（宽对话框）',
-      run: () => showResults(api, 'cloud'),
+      // P331：没有未过期的验算结果时禁用（"请先运行验算" / "结果已过期"）。
+      enabled: () => cloudDisabledReasonOf(designState.get()) === null,
+      disabledReason: () => cloudDisabledReasonOf(designState.get()) ?? '',
+      // P331：优先在三维视口里按 D/C 着色（与位移结果同一套色阶/色条）；
+      // 旧宿主没有 `api.structResultView` 时退回宽对话框的 D/C 云图页签。
+      hint: '在三维视图中按构件控制 D/C 着色（带色条）；旧宿主退回立面/平面投影',
+      run: () => {
+        if (!switchToCloudView(api, STEEL_UTILIZATION_PROVIDER_ID)) showResults(api, 'cloud')
+      },
     })
     command({
       id: 'steel.export',
