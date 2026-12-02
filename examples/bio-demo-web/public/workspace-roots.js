@@ -737,6 +737,7 @@ export function createWorkspaceRootsSection(options = {}) {
           Button({
             label: busy ? t('roots.adding') : t('roots.add'),
             variant: 'primary',
+            size: 'sm',
             disabled: busy,
             onClick: () => {
               void submitAdd()
