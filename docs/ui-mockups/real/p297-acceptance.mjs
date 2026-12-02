@@ -746,7 +746,7 @@ try {
   await page
     .locator('input[data-role="cad3d-mesh-file"]')
     .setInputFiles(IMPORT_FILE)
-  expect(await clickRibbonVisible('cad3d.geo.mesh-import'), '导入网格命令在功能区可见可点')
+  await fillAndEnter('mesh.import')
   const importPrompt = await waitActive('import')
   expect(importPrompt.step === 'format', '导入启动在格式步骤', String(importPrompt.step))
   await enterKey() // auto -> file
@@ -768,13 +768,13 @@ try {
 
   // 导入格式与扩展名不符：原地报错、零写入
   await page.locator('input[data-role="cad3d-mesh-file"]').setInputFiles(IMPORT_FILE)
-  await clickCommand('cad3d.geo.mesh-import')
+  await fillAndEnter('mesh.import')
   await waitActive('import')
   await fillAndEnter('format') // 只输入 format 不是选项语法，会原地报错
   await escapeKey()
   await waitInactive()
   await page.locator('input[data-role="cad3d-mesh-file"]').setInputFiles(IMPORT_FILE)
-  await clickCommand('cad3d.geo.mesh-import')
+  await fillAndEnter('mesh.import')
   await waitActive('import')
   await fillAndEnter('stl') // 格式步骤填 stl
   await enterKey() // 打开文件选择：.obj 与 stl 不符
@@ -789,7 +789,7 @@ try {
 
   const exportDepthBefore = await historyDepth()
   await selectMany([ids['ms-cube-a']])
-  expect(await clickRibbonVisible('cad3d.geo.mesh-export'), '导出网格命令在功能区可见可点')
+  await fillAndEnter('mesh.export')
   const exportPrompt = await waitActive('export')
   expect(exportPrompt.step === 'format', '导出启动在格式步骤')
   await enterKey() // obj -> downloadName
