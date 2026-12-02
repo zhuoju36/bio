@@ -35,6 +35,9 @@
       "path": "packages/bio-i18n"
     },
     {
+      "path": "packages/bio-command"
+    },
+    {
       "path": "packages/bio-ui"
     },
     {
@@ -87,6 +90,9 @@
     },
     {
       "path": "packages/bio-plugin-cad3d"
+    },
+    {
+      "path": "packages/bio-plugin-command"
     },
     {
       "path": "packages/bio-geo"
