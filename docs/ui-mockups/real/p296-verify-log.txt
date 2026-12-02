@@ -1,5 +1,7 @@
-PASS M0 独立 Ribbon「钢结构」存在：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
-PASS M0/P313 页签顺序：钢结构排在最后且没有「工具」页：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
+PASS M0 独立 Ribbon「钢结构」存在：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
+PASS M0/P313 页签顺序：钢结构排在最后且没有「工具」页：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
+PASS P349 对象页签位于定义与荷载之间：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
+PASS P349 空「指定」页签已消失：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
 PASS M0 独立页签 7 条命令（P334 移除「范围与限制」）：steel.preferences,steel.groups,steel.overrides,steel.run,steel.results,steel.cloud,steel.export
 PASS P333「范围与限制」命令已移除
 PASS M0 命令存在：steel.preferences
@@ -84,7 +86,7 @@ PASS P331 「D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 steel-utilization provider：steel-utilization
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T12-59-21-906Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T14-45-34-758Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -130,10 +132,12 @@ PASS M2 无结果/无文档时给出可操作失败（不是 500）：400
 PASS M2 错误消息说明先求解/打开文档
 PASS 真机 0 pageerror
 
-合计：131/131 通过
+合计：133/133 通过
 
-PASS M0 独立 Ribbon「钢结构」存在：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
-PASS M0/P313 页签顺序：钢结构排在最后且没有「工具」页：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
+PASS M0 独立 Ribbon「钢结构」存在：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
+PASS M0/P313 页签顺序：钢结构排在最后且没有「工具」页：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
+PASS P349 对象页签位于定义与荷载之间：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
+PASS P349 空「指定」页签已消失：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
 PASS M0 独立页签 7 条命令（P334 移除「范围与限制」）：steel.preferences,steel.groups,steel.overrides,steel.run,steel.results,steel.cloud,steel.export
 PASS P333「范围与限制」命令已移除
 PASS M0 命令存在：steel.preferences
@@ -218,7 +222,7 @@ PASS P331 「D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 steel-utilization provider：steel-utilization
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T12-59-21-906Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T14-45-34-758Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列

@@ -11,7 +11,7 @@
  *  ③ 功能区「面构件」组：三角形面 / 四边形面两个命令；
  *  ④ 视口连续点 3 / 4 个角点、实时预览；Esc 取消零写入；3 点自动成三角、
  *     4 点成四边、Enter 完成；完成后选中新面构件；
- *  ⑤ 属性面板显示面截面 / 材料 / 角点 / 面积 / 法向，指定页可改面截面 / 材料；
+ *  ⑤ 属性面板显示面截面 / 材料 / 角点 / 面积 / 法向，面页签可改面截面 / 材料；
  *     表格选中后 Delete 删除、translate 随角点移动；
  *  ⑥ AI 工具 struct.add_surface_member / update_surface_member / delete_members /
  *     get_member / get_document（面字段）；每次写一条 undo、失败零写入；
@@ -436,7 +436,7 @@ try {
   const quadId = Number(quad?.id)
   expect(Number.isInteger(quadId), '四角面拿到构件 id', String(quadId))
 
-  /* ─────────────── 5. 属性面板 / 指定页 / 选择删除 / 移动 ─────────────── */
+  /* ─────────────── 5. 属性面板 / 面页签 / 选择删除 / 移动 ─────────────── */
   // 选择入口：左侧模型树「面」组里的面构件行（P272 起结果表 dock 不再有构件表）。
   const expandTreeGroup = async (key) => {
     const header = page.locator(`[data-group-header="${key}"]`).first()
@@ -472,20 +472,20 @@ try {
   expect(/厚度/.test(propertyText), '属性面板显示面厚度（物理块，与几何同时可见）', propertyText.slice(0, 160))
   expect(/面行为/.test(propertyText), '属性面板显示面行为（物理块，与几何同时可见）', propertyText.slice(0, 160))
 
-  // 5.1 指定页改面截面 / 材料（面构件可用）。
-  await activateTab('assign')
+  // 5.1 面页签改面截面 / 材料（面构件可用）。
+  await activateTab('surfaces')
   await clickCommand('struct.assign.surface-section')
   await page.locator('.assign-section-select').first().waitFor({ state: 'visible', timeout: 15000 })
   await page.locator('.assign-section-select').first().selectOption('12')
   await page.locator('.assign-confirm').first().click()
   await wait(900)
-  expect((await waitMember(quadId))?.sectionId === 12, '指定页可改面截面（#12）')
+  expect((await waitMember(quadId))?.sectionId === 12, '面页签可改面截面（#12）')
   await clickCommand('struct.assign.surface-material')
   await page.locator('.assign-material-select').first().waitFor({ state: 'visible', timeout: 15000 })
   await page.locator('.assign-material-select').first().selectOption('2')
   await page.locator('.assign-confirm').first().click()
   await wait(900)
-  expect((await waitMember(quadId))?.materialId === 2, '指定页可改材料（#2）')
+  expect((await waitMember(quadId))?.materialId === 2, '面页签可改材料（#2）')
 
   // 5.2 移动：面构件随角点整体平移。
   const beforeMove = await waitMember(quadId)
