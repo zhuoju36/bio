@@ -260,8 +260,11 @@ try {
   const groupDialog = page.locator('.bio-steel-dialog-shell')
   await groupDialog.locator('input[placeholder="group-1"]').fill('g-ui')
   await groupDialog.locator('input[placeholder="例如：首层框架柱"]').fill('首层柱')
-  const memberRow = groupDialog.locator('tbody tr').first()
-  await memberRow.locator('input[type=checkbox]').check()
+  // P340：设计组构件改为按需查询（打开时不渲染全量构件），先查询再勾选。
+  await groupDialog.getByRole('button', { name: '查询', exact: true }).click()
+  await waitUntil(async () => (await groupDialog.locator('.bio-steel-section tbody input[type=checkbox]').count()) > 0, '设计组构件查询')
+  const memberRow = groupDialog.locator('.bio-steel-section tbody input[type=checkbox]').first()
+  await memberRow.check()
   await groupDialog.getByRole('button', { name: '保存设计组' }).click()
   await waitUntil(async () => ((await steelState()).groups ?? []).some((group) => group.id === 'g-ui'), '设计组保存')
   const groupState = await steelState()

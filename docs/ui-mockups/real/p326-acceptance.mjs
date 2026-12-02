@@ -447,7 +447,8 @@ try {
     'P337-04 色条刻度固定 0 / 0.5 / 1.0',
     colorbarText.slice(0, 100),
   )
-  expect(colorbarText.includes(`最大 D/C ${maxDc.toFixed(4)}`), 'P337-04 色条脚注保留真实最大 D/C', colorbarText.slice(0, 120))
+  // P340：D/C 云图色条下方不再显示 provider 脚注（数值仍在 provider payload/读数里）。
+  expect(!colorbarText.includes(`最大 D/C ${maxDc.toFixed(4)}`), 'P340 色条不显示 provider 脚注', colorbarText.slice(0, 160))
   expect(cloud?.legend?.title === '钢结构 D/C 利用率', 'P326-04 图例数据来自 provider')
   await page.screenshot({ path: resolve(SCREENSHOT_DIR, 'p326-01-cloud.png') })
 

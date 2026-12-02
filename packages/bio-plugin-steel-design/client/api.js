@@ -77,6 +77,33 @@ export const steelApi = {
   filters() {
     return steelApi.query({ view: 'filters' })
   },
+  /**
+   * 设计组构件选择器的轻量查询（P340）。
+   *
+   * `view='filters'` 只返回材料/截面/编组候选值与构件总数（打开设计组对话框
+   * 用）；`view='rows'` 才分页取构件行。响应里没有验算结果，不含每构件
+   * 站/组合/判据——上万构件也不会把对话框卡住。
+   *
+   * @param {{
+   *   view?: 'filters'|'rows',
+   *   material?: string, section?: string, group?: string,
+   *   q?: string, ids?: readonly number[],
+   *   offset?: number, limit?: number,
+   * }} [params]
+   */
+  members(params = {}) {
+    const search = new URLSearchParams()
+    search.set('view', params.view === 'rows' ? 'rows' : 'filters')
+    for (const key of ['material', 'section', 'group']) {
+      const value = params[key]
+      if (typeof value === 'string' && value !== '') search.set(key, value)
+    }
+    if (typeof params.q === 'string' && params.q.trim() !== '') search.set('q', params.q.trim())
+    if (Array.isArray(params.ids) && params.ids.length > 0) search.set('ids', params.ids.join(','))
+    if (typeof params.offset === 'number' && params.offset > 0) search.set('offset', String(params.offset))
+    if (typeof params.limit === 'number' && params.limit > 0) search.set('limit', String(params.limit))
+    return request(`/members?${search.toString()}`)
+  },
   /** 单根构件的计算过程（行点击）。 */
   detail(memberId) {
     return request(`/detail?memberId=${encodeURIComponent(String(memberId))}`)

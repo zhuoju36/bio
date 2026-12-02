@@ -25,7 +25,7 @@ import {
   useDialogError,
   selectInput,
 } from './ui.js'
-import { forceUnit, lengthUnit } from '../bio-plugin-struct/units.js'
+import { forceUnit, formatNumber, lengthUnit } from '../bio-plugin-struct/units.js'
 
 const LENGTH_HINT = '留空 = 取构件几何长度；单位 m'
 
@@ -182,59 +182,87 @@ export async function openPreferencesDialog(api) {
 /* ───────────────────────────── 设计组 ───────────────────────────── */
 
 export async function openGroupsDialog(api) {
-  const state = await steelApi.state()
   const error = errorBox()
   const nameInput = el('input', { class: 'bio-steel-input', type: 'text', placeholder: '例如：首层框架柱' })
   const idInput = el('input', { class: 'bio-steel-input', type: 'text', placeholder: 'group-1' })
-  const memberList = el('div', { class: 'bio-steel-section' }, [])
-  const selected = new Set()
   const groupTable = el('div', {})
+  const memberList = el('div', { class: 'bio-steel-section' })
+  /** 已选构件：id → 摘要（null = 还没有该行摘要，仍显示 #id）。 */
+  const selected = new Map()
+  let meta = null
+  let groups = []
+  let rows = []
+  let total = 0
+  let offset = 0
+  let queried = false
+  let loading = false
+  let draft = { material: '', section: '', group: '', query: '' }
+  let applied = { ...draft }
 
-  const renderMembers = () => {
-    memberList.replaceChildren()
-    memberList.append(el('h4', { text: '构件集合' }))
-    if (state.members.length === 0) {
-      memberList.append(el('div', { class: 'bio-steel-note', text: '当前文档没有框架构件。' }))
-      return
-    }
-    const table = el('table', { class: 'bio-steel-table' }, [
-      el('thead', {}, [
-        el('tr', {}, [
-          el('th', { text: '选' }),
-          el('th', { text: '构件' }),
-          el('th', { text: '截面' }),
-          el('th', { text: '材料' }),
-          el('th', { text: '长度(m)' }),
-          el('th', { text: '当前设计组' }),
-        ]),
-      ]),
-    ])
-    const body = el('tbody', {})
-    for (const member of state.members) {
-      const checkbox = el('input', { type: 'checkbox', checked: selected.has(member.id) })
-      checkbox.addEventListener('change', () => {
-        if (checkbox.checked) selected.add(member.id)
-        else selected.delete(member.id)
+  const selectionCount = () => selected.size
+
+  const loadMeta = async () => {
+    const response = await steelApi.members({ view: 'filters' })
+    meta = response.members ?? null
+    groups = Array.isArray(meta?.groups) ? meta.groups : []
+    render()
+  }
+
+  const runQuery = async (nextOffset = 0) => {
+    if (loading || meta === null) return
+    loading = true
+    error.clear()
+    render()
+    try {
+      const response = await steelApi.members({
+        view: 'rows',
+        material: applied.material,
+        section: applied.section,
+        group: applied.group,
+        q: applied.query,
+        offset: nextOffset,
+        limit: 200,
       })
-      body.append(
-        el('tr', {}, [
-          el('td', {}, [checkbox]),
-          el('td', { text: `${member.id} ${member.name}` }),
-          el('td', { text: member.sectionName ?? '—' }),
-          el('td', { text: member.materialName ?? '—' }),
-          el('td', { class: 'num', text: member.length.toFixed(3) }),
-          el('td', { text: member.groupName ?? '—' }),
-        ]),
-      )
+      const page = response.members ?? null
+      rows = Array.isArray(page?.rows) ? page.rows : []
+      total = Number(page?.total) || 0
+      offset = Number(page?.offset) || 0
+      queried = true
+      if (Array.isArray(page?.groups)) groups = page.groups
+    } catch (failure) {
+      rows = []
+      total = 0
+      offset = 0
+      queried = true
+      error.show(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      loading = false
+      render()
     }
-    table.append(body)
-    memberList.append(table)
+  }
+
+  /** 载入已有组：先把 id 放进已选集合，再补摘要让名称/截面可见。 */
+  const loadSelected = async (memberIds) => {
+    selected.clear()
+    for (const memberId of memberIds) selected.set(memberId, null)
+    render()
+    if (memberIds.length === 0) return
+    try {
+      const response = await steelApi.members({ view: 'rows', ids: memberIds, limit: 500 })
+      const list = response.members?.rows
+      if (Array.isArray(list)) {
+        for (const row of list) selected.set(row.id, row)
+      }
+    } catch {
+      // 摘要取不到不影响已选 id：界面仍显示 #id 并可保存。
+    }
+    render()
   }
 
   const renderGroups = () => {
     groupTable.replaceChildren()
     groupTable.append(el('h4', { text: '已有设计组' }))
-    if (state.groups.length === 0) {
+    if (groups.length === 0) {
       groupTable.append(el('div', { class: 'bio-steel-note', text: '还没有设计组。一个构件只能属于一个组；组内可设组级覆盖项。' }))
       return
     }
@@ -250,14 +278,12 @@ export async function openGroupsDialog(api) {
       ]),
     ])
     const body = el('tbody', {})
-    for (const group of state.groups) {
+    for (const group of groups) {
       const edit = el('button', { class: 'bio-steel-btn', type: 'button', text: '载入编辑' })
       edit.addEventListener('click', () => {
         idInput.value = group.id
         nameInput.value = group.name
-        selected.clear()
-        for (const memberId of group.memberIds) selected.add(memberId)
-        renderMembers()
+        void loadSelected(group.memberIds)
       })
       const overridesButton = el('button', { class: 'bio-steel-btn', type: 'button', text: '组覆盖…' })
       overridesButton.addEventListener('click', () => {
@@ -275,10 +301,10 @@ export async function openGroupsDialog(api) {
         error.clear()
         try {
           await steelApi.deleteGroup(group.id)
-          state.groups = state.groups.filter((candidate) => candidate.id !== group.id)
-          renderGroups()
+          groups = groups.filter((candidate) => candidate.id !== group.id)
           api.notify?.(`设计组「${group.name}」已删除`, 'info')
           window.dispatchEvent(new CustomEvent('bio:steel-changed'))
+          await loadMeta()
         } catch (failure) {
           error.show(failure instanceof Error ? failure.message : String(failure))
         }
@@ -297,8 +323,215 @@ export async function openGroupsDialog(api) {
     groupTable.append(table)
   }
 
-  renderMembers()
-  renderGroups()
+  const renderSelected = () => {
+    const panel = el('div', { class: 'bio-steel-selected' })
+    panel.append(el('h4', { text: `已选构件（${selectionCount()} 根，不随筛选/分页隐藏）` }))
+    if (selectionCount() === 0) {
+      panel.append(el('div', { class: 'bio-steel-note', text: '还没有选择构件：在下方筛选并查询后勾选。' }))
+      return panel
+    }
+    const current = new Set(rows.map((row) => row.id))
+    const hidden = [...selected.entries()].filter(([memberId]) => !current.has(memberId))
+    if (hidden.length === 0) {
+      panel.append(el('div', { class: 'bio-steel-note', text: '当前页已包含全部已选构件。' }))
+      return panel
+    }
+    const table = el('table', { class: 'bio-steel-table' }, [
+      el('thead', {}, [
+        el('tr', {}, [
+          el('th', { text: '构件' }),
+          el('th', { text: '截面' }),
+          el('th', { text: '材料' }),
+          el('th', { text: '当前设计组' }),
+          el('th', { text: '' }),
+        ]),
+      ]),
+    ])
+    const body = el('tbody', {})
+    for (const [memberId, info] of hidden) {
+      const remove = el('button', { class: 'bio-steel-btn danger', type: 'button', text: '移出' })
+      remove.addEventListener('click', () => {
+        selected.delete(memberId)
+        render()
+      })
+      body.append(
+        el('tr', {}, [
+          el('td', { text: info === null ? `#${memberId}（摘要未载入）` : `#${info.id} ${info.name}` }),
+          el('td', { text: info?.section ?? '—' }),
+          el('td', { text: info?.material ?? '—' }),
+          el('td', { text: info?.group ?? '—' }),
+          el('td', {}, [remove]),
+        ]),
+      )
+    }
+    table.append(body)
+    panel.append(table)
+    return panel
+  }
+
+  const optionsOf = (values, label) => [['', label], ...(Array.isArray(values) ? values : []).map((value) => [value, value])]
+  const selectField = (label, options, value, onChange) => {
+    const select = selectInput(value, options.map(([optionValue, optionLabel]) => ({ value: optionValue, label: optionLabel })))
+    select.className = 'bio-steel-select'
+    select.setAttribute('aria-label', label)
+    select.addEventListener('change', () => onChange(select.value))
+    return select
+  }
+  const labeled = (label, control) =>
+    el('label', { class: 'bio-steel-field', style: 'flex:0 0 auto' }, [
+      el('span', { class: 'bio-steel-label', text: label }),
+      control,
+    ])
+
+  const renderToolbar = () => {
+    const facets = meta?.facets ?? { materials: [], sections: [], groups: [] }
+    const toolbar = el('div', { class: 'bio-steel-toolbar' })
+    const material = selectField('材料', optionsOf(facets.materials, '全部材料'), draft.material, (value) => {
+      draft = { ...draft, material: value }
+    })
+    const section = selectField('截面', optionsOf(facets.sections, '全部截面'), draft.section, (value) => {
+      draft = { ...draft, section: value }
+    })
+    const group = selectField('编组', optionsOf(facets.groups, '全部编组'), draft.group, (value) => {
+      draft = { ...draft, group: value }
+    })
+    const query = el('input', {
+      class: 'bio-steel-input',
+      type: 'search',
+      placeholder: '搜构件号/名称/截面/材料',
+      value: draft.query,
+      'aria-label': '搜索构件号、名称、截面或材料',
+    })
+    query.addEventListener('input', () => {
+      draft = { ...draft, query: query.value }
+    })
+    query.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return
+      event.preventDefault()
+      applied = { ...draft }
+      void runQuery(0)
+    })
+    const run = el('button', { class: 'bio-steel-btn primary', type: 'button', text: loading ? '查询中…' : '查询' })
+    if (loading) run.disabled = true
+    run.addEventListener('click', () => {
+      applied = { ...draft }
+      void runQuery(0)
+    })
+    const clear = el('button', { class: 'bio-steel-btn', type: 'button', text: '清除筛选' })
+    clear.addEventListener('click', () => {
+      draft = { material: '', section: '', group: '', query: '' }
+      applied = { ...draft }
+      queried = false
+      rows = []
+      total = 0
+      offset = 0
+      render()
+    })
+    toolbar.append(
+      labeled('材料', material),
+      labeled('截面', section),
+      labeled('编组', group),
+      labeled('搜索', query),
+      run,
+      clear,
+    )
+    return toolbar
+  }
+
+  const pager = () => {
+    if (!queried) return null
+    const shown = rows.length
+    const node = el('div', { class: 'bio-steel-pager' }, [
+      el('span', { text: `共 ${total} 根 · 当前 ${shown === 0 ? 0 : offset + 1}–${offset + shown}` }),
+    ])
+    const previous = el('button', { class: 'bio-steel-btn', type: 'button', text: '上一页' })
+    previous.disabled = loading || offset <= 0
+    previous.addEventListener('click', () => {
+      if (offset <= 0 || loading) return
+      void runQuery(Math.max(0, offset - 200))
+    })
+    const next = el('button', { class: 'bio-steel-btn', type: 'button', text: '下一页' })
+    next.disabled = loading || offset + shown >= total
+    next.addEventListener('click', () => {
+      if (offset + shown >= total || loading) return
+      void runQuery(offset + 200)
+    })
+    node.append(previous, next)
+    return node
+  }
+
+  const renderMembers = () => {
+    memberList.replaceChildren()
+    memberList.append(el('h4', { text: '构件集合（按需查询，不加载全量）' }))
+    if (meta === null) {
+      memberList.append(el('div', { class: 'bio-steel-note', text: loading ? '读取构件候选值…' : '构件候选值不可用。' }))
+      return
+    }
+    if (meta.memberCount === 0) {
+      memberList.append(el('div', { class: 'bio-steel-note', text: '当前文档没有框架构件。' }))
+      return
+    }
+    memberList.append(
+      el('div', {
+        class: 'bio-steel-note',
+        text: `文档共 ${meta.memberCount} 根构件；打开对话框只取候选值，选择筛选后点「查询」才按每页 200 根取数。`,
+      }),
+      renderToolbar(),
+      renderSelected(),
+    )
+    if (!queried) {
+      memberList.append(el('div', { class: 'bio-steel-empty', text: '设置材料/截面/编组/搜索后点「查询」加载构件。' }))
+      return
+    }
+    if (loading && rows.length === 0) {
+      memberList.append(el('div', { class: 'bio-steel-empty', text: '查询中…' }))
+      return
+    }
+    if (rows.length === 0) {
+      memberList.append(el('div', { class: 'bio-steel-empty', text: '筛选条件下没有构件。放宽条件或清除筛选后重试。' }))
+      return
+    }
+    const table = el('table', { class: 'bio-steel-table' }, [
+      el('thead', {}, [
+        el('tr', {}, [
+          el('th', { text: '选' }),
+          el('th', { text: '构件' }),
+          el('th', { text: '截面' }),
+          el('th', { text: '材料' }),
+          el('th', { text: '长度(m)' }),
+          el('th', { text: '当前设计组' }),
+        ]),
+      ]),
+    ])
+    const body = el('tbody', {})
+    for (const member of rows) {
+      const checkbox = el('input', { type: 'checkbox', checked: selected.has(member.id) })
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) selected.set(member.id, member)
+        else selected.delete(member.id)
+        render()
+      })
+      body.append(
+        el('tr', {}, [
+          el('td', {}, [checkbox]),
+          el('td', { text: `${member.id} ${member.name}` }),
+          el('td', { text: member.section }),
+          el('td', { text: member.material }),
+          el('td', { class: 'num', text: formatNumber(member.length, 3) }),
+          el('td', { text: member.group }),
+        ]),
+      )
+    }
+    table.append(body)
+    memberList.append(table)
+    const pageNode = pager()
+    if (pageNode !== null) memberList.append(pageNode)
+  }
+
+  const render = () => {
+    renderGroups()
+    renderMembers()
+  }
   const content = el('div', {}, [
     el('p', {
       class: 'bio-steel-note',
@@ -328,26 +561,26 @@ export async function openGroupsDialog(api) {
       if (id === '') throw new Error('设计组 id 不能为空')
       if (name === '') throw new Error('设计组名不能为空')
       if (selected.size === 0) throw new Error('至少选择一个构件')
-      const existing = state.groups.find((group) => group.id === id)
+      const existing = groups.find((group) => group.id === id)
       const overrides = { ...(existing?.overrides ?? {}) }
       // 被移出组的构件，其组覆盖项一并移除（避免看不见的悬空覆盖）。
       for (const key of Object.keys(overrides)) {
         if (!selected.has(Number(key))) delete overrides[key]
       }
-      const saved = await steelApi.saveGroup({
+      await steelApi.saveGroup({
         id,
         name,
-        memberIds: [...selected].sort((a, b) => a - b),
+        memberIds: [...selected.keys()].sort((a, b) => a - b),
         overrides,
       })
-      state.groups = saved.state.groups
-      renderGroups()
-      renderMembers()
       api.notify?.(`设计组「${name}」已保存`, 'info')
       window.dispatchEvent(new CustomEvent('bio:steel-changed'))
+      await loadMeta()
+      if (queried) await runQuery(offset)
     },
     { primary: true, onError: (message) => error.show(message) },
   )
+  loadMeta().catch((failure) => error.show(failure instanceof Error ? failure.message : String(failure)))
   return dialog
 }
 

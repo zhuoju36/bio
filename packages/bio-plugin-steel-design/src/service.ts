@@ -24,12 +24,19 @@ import { memberSummaries, runSteelDesign, SteelDesignError } from './design.ts'
 import { buildSteelVerificationFlow } from './flow.ts'
 import type { RunDesignOptions, SteelAnalysisPort } from './design.ts'
 import {
+  buildSteelMemberQuery,
   buildSteelQuery,
   normalizeLimit,
   normalizeOffset,
   normalizeView,
 } from './query.ts'
-import type { SteelMemberDetail, SteelQueryOptions, SteelQueryResult } from './query.ts'
+import type {
+  SteelMemberDetail,
+  SteelMemberQueryFilters,
+  SteelMemberQueryResult,
+  SteelQueryOptions,
+  SteelQueryResult,
+} from './query.ts'
 import { DEFAULT_REPORT_UNITS, buildReport } from './report.ts'
 import type { ReportUnits } from './report.ts'
 import type { ReportFormat } from './report.ts'
@@ -243,6 +250,37 @@ export class SteelDesignService {
   }
 
   /**
+   * 设计组构件选择器的**轻量查询**（P340）。
+   *
+   * 与结果查询分开：`view=filters` 只返回候选值/构件总数（打开设计组对话框
+   * 用），`view=rows` 才按材料/截面/编组/搜索分页返回构件行。响应里没有
+   * `result`、没有每构件站/组合/判据，避免上万构件时把对话框灌满。
+   */
+  members(options: SteelMemberQueryFilters & {
+    readonly view?: 'filters' | 'rows'
+    readonly offset?: number
+    readonly limit?: number
+  } = {}): SteelMemberQueryResult {
+    const snapshot = this.snapshot()
+    return buildSteelMemberQuery({
+      documentGuid: snapshot.documentGuid,
+      documentName: snapshot.documentName,
+      members: snapshot.members,
+      groups: snapshot.groups,
+      view: options.view === 'rows' ? 'rows' : 'filters',
+      filters: {
+        ...(options.material === undefined ? {} : { material: options.material }),
+        ...(options.section === undefined ? {} : { section: options.section }),
+        ...(options.group === undefined ? {} : { group: options.group }),
+        ...(options.query === undefined ? {} : { query: options.query }),
+        ...(options.ids === undefined ? {} : { ids: options.ids }),
+      },
+      offset: normalizeOffset(options.offset),
+      limit: normalizeLimit(options.limit),
+    })
+  }
+
+  /**
    * 单个构件的**计算过程详情**（行点击）。
    *
    * 只返回一根构件：三层继承后的设计参数 + 结果里的站/组合/判据。数据不足
@@ -253,6 +291,7 @@ export class SteelDesignService {
     const design = this.resolveMember(memberId)
     const result = snapshot.result
     const member = result?.members.find((candidate) => candidate.memberId === memberId) ?? null
+    const summary = snapshot.members.find((candidate) => candidate.id === memberId) ?? null
     const skipped = result?.skippedMembers.find((candidate) => candidate.memberId === memberId) ?? null
     return {
       documentGuid: snapshot.documentGuid,
@@ -264,6 +303,7 @@ export class SteelDesignService {
       summary: result === null ? null : result.summary,
       design,
       member,
+      memberSummary: summary,
       skipped,
       flow: member === null ? null : buildSteelVerificationFlow(member, design, member.length),
     }
