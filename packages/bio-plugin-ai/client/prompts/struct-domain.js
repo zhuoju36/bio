@@ -419,13 +419,15 @@ export const UNTRUSTED_DATA_RULE = [
 ].join('\n')
 
 /**
- * Python 沙箱工具使用指引（M2）：仅在当前工具表包含 `python.run_analysis` 时注入静态系统提示。
+ * Python 沙箱工具使用指引（M2 / M3）：仅在当前工具表包含 `python.run_analysis` 或
+ * `python.run_batch_ops` 时注入静态系统提示。
  */
 export const PYTHON_SANDBOX_RULE = [
-  '【Python 只读计算沙箱（python.run_analysis）】',
+  '【Python 计算与批量建模沙箱（python.run_analysis / python.run_batch_ops）】',
   '- 涉及工程量统计、截面特性估算、荷载导算、求解结果自定义后处理或批量数学计算时，优先调用 `python.run_analysis`，避免心算数值出错。',
+  "- 参数化批量生成构件或荷载（如多跨刚架、桁架阵列或批量工况荷载）时，若工具表包含 `python.run_batch_ops`，优先在脚本内通过 `bio.emit('struct.add_member', ...)` 等可撤销文档写工具生成操作列表，并在单条 undo 事务中原子落库；**严禁** emit `export_*` 或 `struct.run`。",
   '- 脚本运行在隔离 Pyodide WASM 沙箱中（无本地文件与网络权限），通过 `import bio` 读取只读上下文（`bio.get_document()` / `bio.get_results()` / `bio.get_selection()` / `bio.get_summary()` / `bio.get_units()`），并通过 `bio.set_result(obj)` 或全局变量 `RESULT` 返回严格 JSON 结果。',
-  '- Python 沙箱仅做前后处理与辅助计算，**不可替代** `femrs` 有限元求解或规范验算；若返回 `runtime-unavailable`，如实转述「设置 → Python 沙箱」或 `BIO_PYODIDE_DIR` 指引，绝不编造计算结果。',
+  '- Python 沙箱仅做前后处理与辅助计算/批量建模，**不可替代** `femrs` 有限元求解或规范验算；若返回 `runtime-unavailable`，如实转述「设置 → Python 沙箱」或 `BIO_PYODIDE_DIR` 指引，绝不编造计算结果。',
 ].join('\n')
 
 /**

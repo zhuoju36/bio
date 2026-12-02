@@ -55,6 +55,7 @@ import {
   DEFAULT_HISTORY_BYTES,
   DEFAULT_HISTORY_STEPS,
   documentBytes,
+  sameDocument,
 } from './struct-history.ts'
 import type { HistoryEntry, HistoryScope, HistoryState } from './struct-history.ts'
 import { WorkspaceProjectError } from './workspace-projects.ts'
@@ -294,6 +295,9 @@ export class DocumentSession {
   /** 因步数 / 内存上限被淘汰的步数（只给诊断，界面不报错）。 */
   #dropped = 0
 
+  /** 批量事务嵌套深度；> 0 时抑制单步 `recordStep`，由最外层事务统一记一步。 */
+  #batchDepth = 0
+
   readonly #maxSteps: number
   readonly #maxBytes: number
 
@@ -514,6 +518,7 @@ export class DocumentSession {
     previous: ProjectDocument,
     options: { readonly scope?: HistoryScope; readonly group?: string; readonly coalesceLabel?: string } = {},
   ): void {
+    if (this.#batchDepth > 0) return
     const group = options.group
     if (group !== undefined) {
       const top = this.#undoStack[this.#undoStack.length - 1]
@@ -549,6 +554,79 @@ export class DocumentSession {
    */
   captureEdit(previous: ProjectDocument, label = '编辑模型'): void {
     this.recordStep(label, previous, { scope: 'edit' })
+  }
+
+  /**
+   * 在原子批量事务中执行多条文档写操作，最终在最外层合并为**恰好 1 步**撤销记录。
+   *
+   * - 执行期间抑制内部各条编辑的 `recordStep`（`#batchDepth > 0`）；
+   * - 若 `fn()` 返回 `false` 或抛错，使用 `analysis.open(beforeDoc, { mode: 'editable', preserveResults: true })`
+   *   回滚到事务前文档，不触碰 `#undoStack` / `#redoStack`；
+   * - 若 `fn()` 成功且文档发生语义变化，压入 1 步 `{ scope: 'edit' }` 并清空重做栈；
+   *   若文档无变化，两栈均保持原样。
+   */
+  async runBatchTransaction(
+    analysis: {
+      document(): ProjectDocument
+      open(
+        doc: ProjectDocument,
+        options?: { readonly mode?: 'strict' | 'editable'; readonly preserveResults?: boolean },
+      ): void
+    },
+    label: string,
+    fn: () => Promise<boolean | void>,
+  ): Promise<{ readonly changed: boolean; readonly recorded: boolean; readonly canUndo: boolean }> {
+    const beforeDoc = analysis.document()
+    let succeeded = false
+    this.#batchDepth += 1
+    try {
+      const result = await fn()
+      succeeded = result !== false
+    } catch (error) {
+      try {
+        analysis.open(beforeDoc, { mode: 'editable', preserveResults: true })
+      } catch {
+        // 保留原始异常，不让回滚二次异常掩盖根因
+      }
+      throw error
+    } finally {
+      this.#batchDepth = Math.max(0, this.#batchDepth - 1)
+    }
+
+    if (!succeeded) {
+      analysis.open(beforeDoc, { mode: 'editable', preserveResults: true })
+      return {
+        changed: false,
+        recorded: false,
+        canUndo: this.undoAvailable,
+      }
+    }
+
+    let afterDoc: ProjectDocument | undefined
+    try {
+      afterDoc = analysis.document()
+    } catch {
+      afterDoc = undefined
+    }
+
+    const changed = afterDoc === undefined || !sameDocument(beforeDoc, afterDoc)
+    if (!changed) {
+      return {
+        changed: false,
+        recorded: false,
+        canUndo: this.undoAvailable,
+      }
+    }
+
+    const seqBefore = this.#historySeq
+    const resolvedLabel = label.trim() === '' ? '批量编辑' : label.trim()
+    this.recordStep(resolvedLabel, beforeDoc, { scope: 'edit' })
+    const recorded = this.#historySeq > seqBefore
+    return {
+      changed: true,
+      recorded,
+      canUndo: this.undoAvailable,
+    }
   }
 
   /** 是否有可撤销的一步。 */

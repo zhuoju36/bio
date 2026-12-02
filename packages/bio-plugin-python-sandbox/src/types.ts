@@ -88,6 +88,9 @@ export type PythonSandboxErrorCode =
   | 'output-too-large'
   | 'runtime-unavailable'
   | 'invalid-input'
+  | 'policy-rejected'
+  | 'batch-failed'
+  | 'batch-unavailable'
 
 /** 结构化错误信息。 */
 export interface PythonSandboxError {
@@ -109,10 +112,75 @@ export interface PythonRunAnalysisOutput {
   readonly error?: PythonSandboxError
 }
 
-/** Phase B 预留：单条由 `bio.emit(tool, args)` 收集的提案写操作。 */
+/** 单条由 `bio.emit(tool, args)` 收集的提案写操作。 */
 export interface PythonBatchOp {
   readonly tool: string
   readonly args: Record<string, unknown>
+}
+
+/** `python.run_batch_ops` 输入参数。 */
+export interface PythonRunBatchOpsInput extends PythonRunAnalysisInput {
+  /** 可选：本次批量编辑在撤销历史中的操作标签。 */
+  readonly label?: string
+}
+
+/** `runBatchScript`（沙箱侧仅收集 `ops` 而不直接触碰宿主状态）的返回结构。 */
+export interface PythonRunBatchScriptOutput extends PythonRunAnalysisOutput {
+  readonly ops: readonly PythonBatchOp[]
+}
+
+/** 单条被宿主策略或执行器拒绝的提案写操作。 */
+export interface PythonBatchOpRejection {
+  readonly index: number
+  readonly tool: string
+  readonly reason: string
+}
+
+/** 宿主批量执行器返回结果。 */
+export interface PythonBatchApplyResult {
+  readonly ok: boolean
+  readonly appliedCount: number
+  readonly recorded: boolean
+  readonly canUndo: boolean
+  readonly ops?: readonly PythonBatchOp[]
+  readonly rejectedOps?: readonly PythonBatchOpRejection[]
+  readonly error?: {
+    readonly code: string
+    readonly message: string
+    readonly failedAtIndex?: number
+    readonly tool?: string
+  }
+  readonly rolledBack?: boolean
+}
+
+/** 宿主注入的批量写操作事务执行回调。 */
+export type PythonBatchExecutor = (input: {
+  readonly ops: readonly PythonBatchOp[]
+  readonly label?: string
+}) => Promise<PythonBatchApplyResult>
+
+/** `python.run_batch_ops` 返回结构。 */
+export interface PythonRunBatchOpsOutput {
+  readonly ok: boolean
+  readonly source: 'python-sandbox'
+  readonly durationMs: number
+  readonly stdout: string
+  readonly stderr: string
+  readonly result?: unknown
+  readonly truncated?: boolean
+  readonly ops: readonly PythonBatchOp[]
+  readonly appliedCount: number
+  readonly recorded: boolean
+  readonly canUndo: boolean
+  readonly rolledBack?: boolean
+  readonly rejectedOps?: readonly PythonBatchOpRejection[]
+  readonly error?: {
+    readonly code: string
+    readonly message: string
+    readonly traceback?: string
+    readonly failedAtIndex?: number
+    readonly tool?: string
+  }
 }
 
 /** 本地 Pyodide 运行时资产状态。 */

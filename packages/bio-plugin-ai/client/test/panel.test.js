@@ -1767,3 +1767,117 @@ test('M2：python.run_analysis 渲染可复核源码卡（含结果、stdout、�
   assert.match(pyCards[1].textContent, /ZeroDivisionError: division by zero/)
   assert.match(pyCards[1].textContent, /查看异常堆栈/)
 })
+
+test('M3：python.run_batch_ops 走可撤销写链路并复用可复核源码卡（含 appliedCount / rejectedOps / 提示词指引）', async () => {
+  const { buildSplitSystemPrompt, PYTHON_SANDBOX_RULE } = await import(
+    '../prompts/struct-domain.js'
+  )
+  const withPy = buildSplitSystemPrompt({ profile: 'struct', hasPythonSandbox: true })
+  assert.equal(withPy.staticSystemPrompt.includes(PYTHON_SANDBOX_RULE), true)
+  assert.match(withPy.staticSystemPrompt, /python\.run_batch_ops/)
+  assert.match(withPy.staticSystemPrompt, /bio\.emit\('struct\.add_member'/)
+  assert.match(withPy.staticSystemPrompt, /struct\.run/)
+
+  const docState = { depth: 0 }
+  const tools = fakeTools([{ name: 'python.run_batch_ops', impact: 'reversible' }], async (_name, args) => {
+    if (args.code.includes('bad_call')) {
+      return {
+        ok: true,
+        value: {
+          ok: false,
+          source: 'python-sandbox',
+          durationMs: 11,
+          stdout: '',
+          stderr: '',
+          appliedCount: 0,
+          recorded: false,
+          rolledBack: true,
+          rejectedOps: [{ index: 0, tool: 'struct.run', reason: 'AI 禁止调用求解工具' }],
+          error: {
+            code: 'runtime-error',
+            message: '批量操作校验失败',
+            traceback: 'Traceback (most recent call last):\n  File "<bio>", line 2\nValueError: rejected',
+          },
+        },
+      }
+    }
+    docState.depth += 1
+    return {
+      ok: true,
+      value: {
+        ok: true,
+        source: 'python-sandbox',
+        durationMs: 24,
+        stdout: 'emitted 6 members\n',
+        stderr: '',
+        appliedCount: 6,
+        recorded: true,
+        ops: Array.from({ length: 7 }, (_, i) => ({ tool: 'struct.add_member', args: { id: i } })),
+        rejectedOps: [{ index: 6, tool: 'cad.export_dxf', reason: '导出操作禁止' }],
+        result: { addedMembers: 6 },
+      },
+    }
+  })
+
+  let step = 0
+  const { container } = mountPanel({
+    chat: async () => {
+      step += 1
+      if (step === 1) {
+        return callReply(
+          toolCall('batch-1', 'python_run_batch_ops', {
+            code: "import bio\nfor i in range(6):\n  bio.emit('struct.add_member', {'id': i})\nprint('emitted 6 members')",
+          }),
+          toolCall('batch-2', 'python_run_batch_ops', {
+            code: "import bio\n# bad_call\nbio.emit('struct.run', {})",
+          }),
+        )
+      }
+      return textReply('已完成批量生成构件。')
+    },
+    getTools: () => tools,
+    getDocument: () => ({ document: { objects: [], layers: [] }, history: docState }),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '批量生成 6 根杆件')
+
+  // 失败/回滚的 batch-2 不会误触发 write_undo_missing 错误气泡。
+  const errorBubbles = findByClass(container, 'bio-ai-msg').filter((row) =>
+    row.className.split(/\s+/).includes('is-error'),
+  )
+  assert.equal(errorBubbles.length, 0, '批量失败/回滚不能误报 write_undo_missing 错误气泡')
+
+  // 验证写策略放行：工具调用已实际执行且自动注入 confirmed=true。
+  assert.equal(tools.calls.length, 2, '两次 python.run_batch_ops 均应走写链路执行')
+  assert.deepEqual(tools.calls[0].options, { confirmed: true })
+  assert.deepEqual(tools.calls[1].options, { confirmed: true })
+
+  const pyCards = findByClass(container, 'bio-ai-py-card')
+  assert.equal(pyCards.length, 2, '应渲染 2 张 Python 批量建模可复核卡片')
+  assert.equal(findByClass(container, 'bio-ai-tool').length, 0, '不回归普通 .bio-ai-tool 卡')
+
+  // 成功卡：标题、appliedCount/emittedCount 摘要、rejectedOps、结果、stdout、源码、复制按钮
+  assert.equal(pyCards[0].className.split(/\s+/).includes('is-error'), false)
+  assert.match(pyCards[0].textContent, /Python 批量建模 · 24 ms/)
+  assert.match(pyCards[0].textContent, /批量建模：已应用 6 \/ 7 条写操作 · 被拒绝 1 条/)
+  assert.match(pyCards[0].textContent, /查看被拒绝操作（1）/)
+  assert.match(pyCards[0].textContent, /cad\.export_dxf/)
+  assert.match(pyCards[0].textContent, /"addedMembers": 6/)
+  assert.match(pyCards[0].textContent, /emitted 6 members/)
+  assert.match(pyCards[0].textContent, /查看源码/)
+  assert.match(pyCards[0].textContent, /bio\.emit\('struct\.add_member'/)
+  assert.equal(findByTag(pyCards[0], 'button').length, 1, '应提供复制脚本按钮')
+
+  // 失败卡：is-error、appliedCount=0 摘要、rejectedOps、错误信息、异常堆栈
+  assert.equal(pyCards[1].className.split(/\s+/).includes('is-error'), true)
+  assert.match(pyCards[1].textContent, /Python 批量建模失败 · 11 ms/)
+  assert.match(pyCards[1].textContent, /批量建模：已应用 0 条写操作 · 被拒绝 1 条 · 已回滚/)
+  assert.match(pyCards[1].textContent, /批量操作校验失败/)
+  assert.match(pyCards[1].textContent, /查看异常堆栈/)
+  assert.match(pyCards[1].textContent, /查看被拒绝操作（1）/)
+  assert.match(pyCards[1].textContent, /struct\.run/)
+})

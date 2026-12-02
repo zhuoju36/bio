@@ -103,6 +103,16 @@ const SESSION_ONLY_TOOLS = new Set([
  */
 const UNDOABLE_IRREVERSIBLE = new Set(['cad.delete_objects'])
 
+/**
+ * 在沙箱内收集批量写操作、并由宿主在单条文档 store undo 事务中原子落库的
+ * 批量写工具正清单。
+ *
+ * 绝不把 `'python'` 加入 `DOCUMENT_NAMESPACES`：其它任意或未知 `python.*`
+ * 写工具仍必须被严格拒绝，仅当工具声明 `impact === 'reversible'` 且在
+ * 此正面清单内才放行。
+ */
+const UNDOABLE_BATCH_TOOLS = new Set(['python.run_batch_ops'])
+
 /** 工具名 → 命名空间（`cad.create_line` → `cad`）。 */
 function namespaceOf(name) {
   const text = typeof name === 'string' ? name : ''
@@ -160,6 +170,17 @@ export function classifyToolAccess(name, impact) {
       toolName,
       `${toolName} 没有声明可识别的影响面（impact=${String(impact)}）；无法确认可撤销性，已拒绝`,
     )
+  }
+  // 批量沙箱写工具必须在 `impact === 'read'` 之前拦截校验：即使错误声明为 `read`，
+  // 也绝不能放行给只读角色（planner/reviewer），必须显式声明 `impact === 'reversible'`。
+  if (UNDOABLE_BATCH_TOOLS.has(toolName)) {
+    if (impact !== 'reversible') {
+      return reject(
+        toolName,
+        `${toolName} 是批量写工具，必须声明 impact='reversible' 才允许在单条 undo 事务中执行`,
+      )
+    }
+    return { access: 'write' }
   }
   if (impact === 'read') return { access: 'read' }
   if (impact === 'irreversible' && !UNDOABLE_IRREVERSIBLE.has(toolName)) {

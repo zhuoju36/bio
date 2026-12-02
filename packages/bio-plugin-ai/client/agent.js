@@ -390,6 +390,8 @@ function logToolNameMapping(mapping) {
  */
 const IRREVERSIBLE_NAME =
   /(?:^|[._])(?:save|write|export|download|delete|remove|drop|clear|reset|purge|import|upload|publish|commit)(?:$|[._])/i
+const BATCH_WRITE_NAME =
+  /(?:^|[._])(?:run_batch_ops|batch_ops)(?:$|[._])/i
 const READ_NAME =
   /(?:^|[._])(?:get|query|list|read|check|status|state|describe|find|search|inspect|preview|validate|measure|capacity|run)(?:$|[._])/i
 
@@ -412,6 +414,8 @@ export function classifyImpact(name, declarations) {
     if (isImpact(declaration.impact)) return { impact: declaration.impact, source: 'declared' }
   }
   if (IRREVERSIBLE_NAME.test(toolName)) return { impact: 'irreversible', source: 'name' }
+  // 批量写工具名带 `run`（如 `python.run_batch_ops`），绝不能落入 `READ_NAME` 变成只读。
+  if (BATCH_WRITE_NAME.test(toolName)) return { impact: 'reversible', source: 'name' }
   if (READ_NAME.test(toolName)) return { impact: 'read', source: 'name' }
   // 认不出来的名字按可逆变更处理：至少会经过提案；如果其实是不可撤回的，
   // 工具层还会返回 requiresConfirmation，那时再问一次（fail-safe 且不重复问）。
@@ -482,7 +486,18 @@ function readFunctions(tools) {
 
 /** 规范值 → 回给模型的 JSON。 */
 function toModelPayload(outcome) {
-  if (outcome.ok) return { ok: true, result: outcome.value }
+  if (outcome.ok) {
+    if (outcome.value?.ok === false) {
+      return {
+        ok: false,
+        ...(typeof outcome.value?.error?.message === 'string' && outcome.value.error.message !== ''
+          ? { error: outcome.value.error.message }
+          : {}),
+        result: outcome.value,
+      }
+    }
+    return { ok: true, result: outcome.value }
+  }
   return {
     ok: false,
     error: outcome.error,
@@ -511,7 +526,11 @@ function boundedModelContent(outcome, budget) {
 function toHumanText(outcome) {
   if (!outcome.ok) return outcome.error
   const first = Array.isArray(outcome.content) ? outcome.content[0] : undefined
-  return first?.text ?? '已完成'
+  if (typeof first?.text === 'string' && first.text !== '') return first.text
+  if (outcome.value?.ok === false && typeof outcome.value?.error?.message === 'string') {
+    return outcome.value.error.message
+  }
+  return '已完成'
 }
 
 /** 异常 → 一行可显示的文本。 */
@@ -675,15 +694,17 @@ export function createAgent(options) {
         rejected: true,
       }
     }
-    if (outcome.ok === true) state.writesApplied += 1
+    const domainOk = outcome.ok === true && outcome.value?.ok !== false
+    if (domainOk) state.writesApplied += 1
     state.onEvent({
       type: 'tool',
       name,
-      ok: outcome.ok === true,
+      ok: domainOk,
       message: toHumanText(outcome),
       arguments: args,
       impact: isImpact(outcome.impact) ? outcome.impact : impact,
       readOnly: false,
+      ...(outcome?.value !== undefined ? { value: outcome.value } : {}),
       ...(outcome.cancelled === true ? { cancelled: true } : {}),
     })
     return outcome
