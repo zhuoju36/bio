@@ -1,4 +1,4 @@
-演示服务 PID=1264375（端口 5397，数据 /tmp/p311-arch-data）
+演示服务 PID=1301639（端口 5397，数据 /tmp/p311-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5397
 PASS 演示服务就绪（arch-scheme）
 PASS 无 drawer head（整行移除）
@@ -58,7 +58,7 @@ PASS 0 原生 dialog
 断言：51/51 通过
 
 # P311 验收日志（AI 输入区：无 head / ✦ 前缀 / 模型右置 / 法律说明 / 上下文占用 / compact）
-- 时间：2026-12-01T23:48:08.338Z
+- 时间：2026-12-02T01:12:07.210Z
 - 端口：5397（BIO_PROFILE=arch-scheme，假模型）
 - 占用口径：字符（Unicode code point）估算，system + 保存中的历史 / 24k；token 按 4 字符 ≈ 1 token 粗估，不是 tokenizer
 - 结论：PASS（51/51，失败 0）
