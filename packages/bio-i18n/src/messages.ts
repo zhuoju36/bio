@@ -41,6 +41,12 @@ export const PLATFORM_MESSAGES = {
     'ribbon.tab.file': '文件',
     'ribbon.tab.model': '建模',
     'ribbon.tab.define': '定义',
+    // P349：按对象拆出的五个页签（旧「指定」页的命令迁入）。
+    'ribbon.tab.nodes': '节点',
+    'ribbon.tab.frames': '框架',
+    'ribbon.tab.surfaces': '面',
+    'ribbon.tab.solids': '体块',
+    'ribbon.tab.links': '连接',
     'ribbon.tab.assign': '指定',
     'ribbon.tab.load': '荷载',
     'ribbon.tab.analyze': '分析',
@@ -126,6 +132,12 @@ export const PLATFORM_MESSAGES = {
     'ribbon.tab.file': 'File', // needs-review
     'ribbon.tab.model': 'Model', // needs-review
     'ribbon.tab.define': 'Define', // needs-review
+    // P349：按对象拆出的五个页签。
+    'ribbon.tab.nodes': 'Nodes', // needs-review
+    'ribbon.tab.frames': 'Frames', // needs-review
+    'ribbon.tab.surfaces': 'Surfaces', // needs-review
+    'ribbon.tab.solids': 'Solids', // needs-review
+    'ribbon.tab.links': 'Links', // needs-review
     'ribbon.tab.assign': 'Assign', // needs-review
     'ribbon.tab.load': 'Loads', // needs-review
     'ribbon.tab.analyze': 'Analysis', // needs-review
