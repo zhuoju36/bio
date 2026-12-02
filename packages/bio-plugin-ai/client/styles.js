@@ -378,6 +378,254 @@ export const ASSISTANT_STYLES = `
   color: var(--bio-error, #ff6b6b);
 }
 
+/* ── Markdown 正文（P332） ─────────────────────────────────────
+ *
+ * 助手最终回复 / 轮末摘要按 Markdown 渲染；流式期间仍是纯文本，轮末在
+ * 同一个气泡里重画，所以这里只负责“富文本长什么样”。尺寸沿用 11.5px 的
+ * --bio-font-ui，颜色全部读外壳 token：深色/浅色自动跟随，不引入第三套色。
+ *
+ * 代码块与表格各自横向滚动（overflow-x: auto），不让长行把整个对话区撑宽。
+ */
+.bio-ai-bubble.is-md {
+  /* 块级元素自带 margin；继承 pre-wrap 会把源码换行渲染成双倍空行 */
+  white-space: normal;
+}
+
+.bio-ai-md {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bio-ai-md > :first-child {
+  margin-top: 0;
+}
+
+.bio-ai-md > :last-child {
+  margin-bottom: 0;
+}
+
+.bio-ai-md-p {
+  margin: 0 0 6px;
+}
+
+.bio-ai-md-heading {
+  margin: 9px 0 4px;
+  color: var(--bio-text);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.bio-ai-md h1 {
+  font-size: calc(var(--bio-font-ui) * 1.35);
+}
+
+.bio-ai-md h2 {
+  font-size: calc(var(--bio-font-ui) * 1.25);
+}
+
+.bio-ai-md h3 {
+  font-size: calc(var(--bio-font-ui) * 1.16);
+}
+
+.bio-ai-md h4,
+.bio-ai-md h5,
+.bio-ai-md h6 {
+  font-size: var(--bio-font-ui);
+}
+
+.bio-ai-md-list {
+  margin: 0 0 6px;
+  padding-left: 18px;
+}
+
+.bio-ai-md-item + .bio-ai-md-item {
+  margin-top: 2px;
+}
+
+.bio-ai-md-list.is-loose > .bio-ai-md-item + .bio-ai-md-item {
+  margin-top: 4px;
+}
+
+.bio-ai-md-item > .bio-ai-md-list {
+  margin: 2px 0 0;
+}
+
+.bio-ai-md-item.is-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-left: -16px;
+  list-style: none;
+}
+
+.bio-ai-md-task {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--bio-accent);
+}
+
+.bio-ai-md-task-body {
+  min-width: 0;
+}
+
+.bio-ai-md-quote {
+  margin: 0 0 6px;
+  padding: 1px 0 1px 9px;
+  border-left: 2px solid var(--bio-line);
+  color: var(--bio-text-dim);
+}
+
+.bio-ai-md-quote > :last-child {
+  margin-bottom: 0;
+}
+
+.bio-ai-md-hr {
+  margin: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--bio-line);
+}
+
+.bio-ai-md-inline-code {
+  padding: 0 3px;
+  border: 1px solid var(--bio-line);
+  border-radius: 3px;
+  background: var(--bio-chip-bg);
+  color: var(--bio-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.95em;
+}
+
+.bio-ai-md-code {
+  margin: 6px 0 8px;
+  overflow: hidden;
+  border: 1px solid var(--bio-line);
+  border-radius: 6px;
+  background: var(--bio-field);
+}
+
+.bio-ai-md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 1px 4px 1px 8px;
+  border-bottom: 1px solid var(--bio-line);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-ui);
+  line-height: 1.5;
+}
+
+.bio-ai-md-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.bio-ai-md-copy {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-ui);
+  cursor: pointer;
+}
+
+.bio-ai-md-copy:hover {
+  background: var(--bio-hover);
+  color: var(--bio-text);
+}
+
+.bio-ai-md-copy:focus-visible {
+  outline: 2px solid var(--bio-accent-border);
+  outline-offset: 1px;
+}
+
+.bio-ai-md-pre {
+  margin: 0;
+  padding: 8px;
+  overflow-x: auto;
+}
+
+.bio-ai-md-pre code {
+  display: block;
+  min-width: max-content;
+  color: var(--bio-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--bio-font-ui);
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.bio-ai-md-table-wrap {
+  max-width: 100%;
+  margin: 6px 0 8px;
+  overflow-x: auto;
+  border: 1px solid var(--bio-line);
+  border-radius: 6px;
+}
+
+.bio-ai-md-table {
+  min-width: 100%;
+  border-collapse: collapse;
+  color: var(--bio-text);
+  font-size: var(--bio-font-ui);
+  line-height: 1.5;
+}
+
+.bio-ai-md-th,
+.bio-ai-md-td {
+  padding: 3px 8px;
+  border-right: 1px solid var(--bio-line);
+  border-bottom: 1px solid var(--bio-line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.bio-ai-md-th:last-child,
+.bio-ai-md-td:last-child {
+  border-right: 0;
+}
+
+.bio-ai-md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.bio-ai-md-th {
+  background: var(--bio-chip-bg);
+  font-weight: 600;
+}
+
+.bio-ai-md-th.is-center,
+.bio-ai-md-td.is-center {
+  text-align: center;
+}
+
+.bio-ai-md-th.is-right,
+.bio-ai-md-td.is-right {
+  text-align: right;
+}
+
+.bio-ai-md-link {
+  color: var(--bio-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bio-ai-md-link:hover {
+  color: var(--bio-accent-text-strong);
+}
+
+.bio-ai-md-del {
+  color: var(--bio-text-dim);
+}
+
+
 /* 右侧：本轮上下文 / 可调用工具 */
 
 .bio-ai-ctx {

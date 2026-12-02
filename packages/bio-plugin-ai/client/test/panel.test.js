@@ -1618,3 +1618,69 @@ test('P323 撤销按钮绑定 turnId：新 turn 开始后旧按钮禁用为「�
   const fresh = undoButtons.filter((node) => node.disabled !== true)
   assert.equal(fresh.length, 1, '新轮次有自己的撤销按钮')
 })
+
+/* ────────────────────── P332：助手气泡按 Markdown 渲染 ────────────────────── */
+
+test('P332：流式期间纯文本，轮末在同一个气泡按 Markdown 重画', async () => {
+  const pending = deferredReply()
+  const markdown = '## 读取完成\n\n- **4 个**构件\n- `H400`\n\n[报告](https://example.com)'
+  let streamed = false
+  const { container } = mountPanel({
+    streamChat: async (_request, { onDelta }) => {
+      onDelta(markdown)
+      streamed = true
+      return pending.promise
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  input.value = '读一下文档'
+  form.dispatch('submit')
+  await flushUntil(() => streamed, '流式开始')
+
+  const streaming = findByClass(container, 'bio-ai-bubble').at(-1)
+  assert.equal(findByTag(streaming, 'h2').length, 0, '流式期间不渲染半截 Markdown')
+  assert.match(streaming.textContent, /## 读取完成/, '流式期间是纯文本')
+
+  pending.resolve(textReply(markdown))
+  await flush()
+  const bubble = findByClass(container, 'bio-ai-bubble').at(-1)
+  assert.equal(findByTag(bubble, 'h2').length, 1, '完成后 h2 出现')
+  assert.equal(findByTag(bubble, 'strong').length, 1, '完成后粗体生效')
+  assert.equal(findByTag(bubble, 'code').length, 1, '行内代码生效')
+  assert.equal(findByTag(bubble, 'a').length, 1, '链接生成锚点')
+  assert.equal(bubble.className.split(/\s+/).includes('is-md'), true)
+})
+
+test('P332：用户消息 / 错误气泡保持纯文本，不执行 Markdown 语法', async () => {
+  const { container } = mountPanel({
+    chat: async () => {
+      throw new Error('**错误**：模型不可用')
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '**用户粗体** ~~删除~~ `code`')
+
+  const userRow = findByClass(container, 'bio-ai-msg').find((row) =>
+    row.textContent.includes('用户粗体'),
+  )
+  assert.ok(userRow, '用户消息必须显示')
+  assert.equal(findByTag(userRow, 'strong').length, 0, '用户输入不渲染粗体')
+  assert.equal(findByTag(userRow, 'del').length, 0, '用户输入不渲染删除线')
+  assert.equal(findByTag(userRow, 'code').length, 0, '用户输入不渲染行内代码')
+  assert.match(userRow.textContent, /\*\*用户粗体\*\*/, '用户原文按字面显示')
+
+  const errorRow = findByClass(container, 'bio-ai-msg').find((row) =>
+    row.className.split(/\s+/).includes('is-error'),
+  )
+  assert.ok(errorRow, '错误气泡必须存在')
+  assert.equal(findByTag(errorRow, 'strong').length, 0, '错误文本不渲染 Markdown')
+  assert.match(errorRow.textContent, /\*\*错误\*\*：模型不可用/, '错误原文不能被当成语法')
+})
