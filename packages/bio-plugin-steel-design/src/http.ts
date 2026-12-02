@@ -12,6 +12,7 @@
  */
 
 import { SteelDesignError } from './design.ts'
+import { normalizeView } from './query.ts'
 import type { SteelDesignService } from './service.ts'
 import type { ReportFormat } from './report.ts'
 
@@ -59,6 +60,37 @@ function readRecord(value: unknown, field: string): Record<string, unknown> {
     throw new SteelDesignError(`${field} 必须是对象，实际 ${JSON.stringify(value)}`)
   }
   return value as Record<string, unknown>
+}
+
+/**
+ * 解析 CSR 风格的 id 列表（`memberIds=1,2,3`）。
+ *
+ * 非法项**忽略**而不是整单 400：筛选是只读查询，少一个坏 id 至多让结果偏窄；
+ * 把整页打成错误反而让用户不知道哪一项坏了。`memberScope='selected'` 且
+ * 一个合法 id 都没有时，服务端如实返回空结果（客户端会提示"没有选中构件"）。
+ */
+function readIdList(raw: string | null): number[] {
+  if (raw === null || raw.trim() === '') return []
+  const ids: number[] = []
+  for (const part of raw.split(',')) {
+    const id = Number(part.trim())
+    if (Number.isInteger(id) && id >= 1 && !ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
+
+/** 空串 = 未筛选；其余原样（服务端逐字段等值匹配）。 */
+function textParam(raw: string | null): string | undefined {
+  if (raw === null) return undefined
+  const text = raw.trim()
+  return text === '' ? undefined : text
+}
+
+/** 非负整数查询参数；非法返回 undefined 交给 normalize。 */
+function readCount(raw: string | null): number | undefined {
+  if (raw === null || raw.trim() === '') return undefined
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
 /**
@@ -155,6 +187,41 @@ export function handleSteelApi(
       }
       return ok({ member: service.resolveMember(memberId) })
     }
+    if (pathname === '/api/steel/query') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/query 只接受 GET', 'method')
+      const material = textParam(search.get('material'))
+      const section = textParam(search.get('section'))
+      const group = textParam(search.get('group'))
+      const status = textParam(search.get('status'))
+      const combination = textParam(search.get('combination'))
+      const text = textParam(search.get('q'))
+      const offset = readCount(search.get('offset'))
+      const limit = readCount(search.get('limit'))
+      return ok({
+        query: service.query({
+          view: normalizeView(search.get('view')),
+          ...(search.get('scope') === 'selected' ? { memberScope: 'selected' as const } : {}),
+          memberIds: readIdList(search.get('memberIds')),
+          ...(material === undefined ? {} : { material }),
+          ...(section === undefined ? {} : { section }),
+          ...(group === undefined ? {} : { group }),
+          ...(status === undefined ? {} : { status }),
+          ...(combination === undefined ? {} : { combination }),
+          ...(text === undefined ? {} : { query: text }),
+          ...(offset === undefined ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
+        }),
+      })
+    }
+    if (pathname === '/api/steel/detail') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/detail 只接受 GET', 'method')
+      const raw = search.get('memberId')
+      const memberId = raw === null ? Number.NaN : Number(raw)
+      if (!Number.isInteger(memberId) || memberId < 1) {
+        return failure(400, 'steel-member-id-invalid', 'detail 需要 ?memberId=<正整数>', 'memberId')
+      }
+      return ok({ detail: service.detail(memberId) })
+    }
     if (pathname === '/api/steel/run') {
       if (method !== 'POST') return failure(405, 'method-not-allowed', '/api/steel/run 只接受 POST', 'method')
       const record = body === undefined || body === null ? {} : readRecord(body, 'body')
@@ -204,7 +271,7 @@ export function handleSteelApi(
     return failure(
       404,
       'steel-unknown-route',
-      `接口不存在：${pathname}。支持：state、result、preferences、preferences/reset、groups、groups/delete、` +
+      `接口不存在：${pathname}。支持：state、result、query、detail、preferences、preferences/reset、groups、groups/delete、` +
         'overrides/set、overrides/clear、member、run、report。',
     )
   } catch (error) {
