@@ -129,6 +129,7 @@ import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import {
   buildSectionProfile,
+  clearSectionProfileCaches,
   rectProfile,
   taperSectionAt,
 } from './section-profile.js'
@@ -186,6 +187,7 @@ import {
   buildContourPoints,
   buildDeformedLine,
   buildFatLineSelection,
+  buildFlatPlateMesh,
   buildForceFlag,
   buildLabel,
   buildMemberMesh,
@@ -1729,7 +1731,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 每次重建都从 store 现读，不在视口里另存一份：命令、快捷键、刷新几何都
      * 走 store 的 `setHiddenMembers()` 一个写入口，视口只消费。
      */
-    const hiddenMemberSet = () => normalizeMemberIds(store.hiddenMemberIds)
+    const hiddenMemberSet = () => {
+      // P339：拾取 / 框选 / 绘制都读**同一份**"不可见"并集（显式隐藏 ∪
+      // 整类显示模式隐藏）。只读 `hiddenMemberIds` 会把「框架已隐藏」的
+      // 构件留在框选/结点拾取里，出现"看不见但能选中"。
+      if (typeof store.hiddenMembersForView === 'function') {
+        const ids = store.hiddenMembersForView()
+        if (ids instanceof Set) return ids
+      }
+      return normalizeMemberIds(store.hiddenMemberIds)
+    }
 
     // ── 包围盒 / 相机适配 ──────────────────────────────────
     const selectedMeshes = () => {
@@ -2202,6 +2213,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         return mesh
       },
+      /**
+       * `filled`（P339）：零厚度填充面，不显示板厚。
+       *
+       * 材质与实体框架下的板同一份 `palette.plate`；应力视图仍只在实体
+       * **框架**路径上给板烘焙云图（保持既有行为）。
+       */
+      filledPlate: (visual) => {
+        const mesh = buildFlatPlateMesh(visual.corners, palette.plate, visual.member.id)
+        if (mesh === null) return null
+        mesh.userData.plate = true
+        mesh.userData.kind = 'surface'
+        mesh.material = baseMaterialFor(mesh)
+        if (displayPath(store.displayMode) === 'solid') paintCloud(mesh, visual.member.id)
+        return mesh
+      },
+      /**
+       * `solid`（P339）：按实际板厚挤出棱柱，能看到厚度与侧面。
+       *
+       * 与填充共用「实体框架 + 应力视图」的板云图条件：线框框架下保持
+       * 中性色，不拿构件利用率冒充面的应力。
+       */
       solidPlate: (visual) => {
         const mesh = buildPlateMesh(
           visual.corners,
@@ -2213,8 +2245,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         mesh.userData.plate = true
         mesh.userData.kind = 'surface'
         mesh.material = baseMaterialFor(mesh)
-        // 应力视图的板云图是既有行为（实体框架路径）；线框框架路径下的
-        // 填充面保持中性色，不拿构件利用率冒充面的应力。
         if (displayPath(store.displayMode) === 'solid') paintCloud(mesh, visual.member.id)
         return mesh
       },
@@ -2468,7 +2498,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return ids
     }
 
-    const rebuildModel = ({ fit = false } = {}) => {
+    const rebuildModel = ({ fit = false, documentChanged = false } = {}) => {
       clearGroup(groups.members)
       clearGroup(groups.plates)
       clearGroup(groups.inactive)
@@ -2482,6 +2512,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       surfacePickables = []
       surfaceInactiveObjects = []
       surfaceInactiveExtras = []
+      // P339：文档变更后实体轮廓缓存必须失效。
+      //
+      // 截面轮廓/挤出几何的 key 是「形状 + 参数 + outline」（`section-profile.js`
+      // 的 `sectionProfileKey` / `scene.js` 的 `profile.key`），内容变了 key 本来
+      // 就会变；但 AI / 宿主若**原地改写**同一个截面对象，按对象身份命中的
+      // WeakMap 会返回旧轮廓。这里在文档真的换了一份时显式清空，保证"改了截面
+      // 尺寸 → 实体模式立即画新截面"。只在文档变化时付这份代价，切显示模式/
+      // 选择不会清缓存。
+      if (documentChanged) {
+        clearSectionProfileCaches()
+        sectionGeometries.clear()
+      }
       notes.model = []
       solidStats = emptySolidStats()
       cloudValues = readCloudData()
@@ -3484,8 +3526,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             range === null ? null : [0, 1, 2, 3].map((index) => values[nodeIds[index] - 1])
           // 填充模式：按**位移后的角点**建面，顶点色与框架变形线同源。
           // 不在这里乘 `scale`——`displacedPoint` 已经乘过，再乘会双重放大。
-          if (surfacePath === 'filled') {
-            const data = surfaceMeshData(points, cornerValues, range, { mode })
+          if (surfacePath === 'filled' || surfacePath === 'solid') {
+            // 实体面：按该块面的实际板厚向两侧挤出；填充面保持零厚度。
+            const thickness =
+              surfacePath === 'solid' ? thicknessOf(member).thickness : 0
+            const data = surfaceMeshData(points, cornerValues, range, { mode, thickness })
             if (data !== null) {
               const mesh = buildDeformedSurfaceMesh(data, member.id)
               groups.deformed.add(mesh)
@@ -7228,11 +7273,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
 
       const nodes = []
-      for (const node of store.geometry?.nodes ?? []) {
-        if (node === null || typeof node !== 'object') continue
-        if (!Number.isInteger(node.id) || node.id <= 0) continue
-        const point = project(node.coords)
-        if (point !== null) nodes.push({ id: node.id, point })
+      // 点显示=隐藏时结点不可框选（P339：隐藏对象不可选中）；构件仍按线段
+      // 框选，因为"隐藏结点"不等于隐藏构件。
+      if (store.showNodes !== false) {
+        for (const node of store.geometry?.nodes ?? []) {
+          if (node === null || typeof node !== 'object') continue
+          if (!Number.isInteger(node.id) || node.id <= 0) continue
+          const point = project(node.coords)
+          if (point !== null) nodes.push({ id: node.id, point })
+        }
       }
 
       const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
@@ -8002,7 +8051,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // `docMemberOf()` 永远查不到板构件，板厚/角点都退回默认——这正是
           // "16 块板按 0.2 m 显示"的直接原因。
           if (geometryChanged || documentChanged) indexNodes()
-          rebuildModel()
+          rebuildModel({ documentChanged: geometryChanged || documentChanged })
           rebuildLoads()
           rebuildResults()
           updateSelection()

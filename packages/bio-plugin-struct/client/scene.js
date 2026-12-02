@@ -24,6 +24,7 @@ import {
   forceArrow,
   helixPoints,
   normalize,
+  plateFlat,
   plateSolid,
   supportAxesTriad,
 } from './geometry.js'
@@ -440,6 +441,17 @@ export function createSectionGeometryCache(options = {}) {
       return geometry
     },
     size: () => entries.size,
+    /**
+     * 清空缓存并释放几何（P339：文档/截面变化后实体轮廓必须重建）。
+     *
+     * 与 `dispose()` 的区别只在语义：调用方仍会继续用这个缓存实例重建，
+     * 不是卸载视口。调用时机必须在旧 Mesh 已经移出场景之后（否则会先释放
+     * 仍在渲染的几何）。
+     */
+    clear() {
+      for (const geometry of entries.values()) geometry.dispose()
+      entries.clear()
+    },
     dispose() {
       for (const geometry of entries.values()) geometry.dispose()
       entries.clear()
@@ -498,6 +510,32 @@ export function buildPlateMesh(corners, thickness, material, memberId) {
   geometry.setAttribute('position', new THREE.BufferAttribute(solid.positions, 3))
   geometry.setIndex(new THREE.BufferAttribute(solid.indices, 1))
   geometry.computeVertexNormals()
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.userData.memberId = memberId
+  mesh.userData.plate = true
+  return mesh
+}
+
+/**
+ * 板 / 墙的**零厚度**平面（P339「填充」显示模式）。
+ *
+ * 和 {@link buildPlateMesh} 的区别只有一个：不挤出板厚。用户裁决
+ * "填充不显示厚度、实体才按厚度挤出"，所以填充模式不能再复用棱柱几何。
+ *
+ * @param {number[][]} corners 3 或 4 个角点
+ * @param {THREE.Material} material 双面材质
+ * @param {number} memberId 文档构件 id
+ * @returns {THREE.Mesh|null}
+ */
+export function buildFlatPlateMesh(corners, material, memberId) {
+  const flat = plateFlat(corners)
+  if (flat === null) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(flat.positions, 3))
+  geometry.setIndex(new THREE.BufferAttribute(flat.indices, 1))
+  geometry.computeVertexNormals()
+  geometry.computeBoundingBox()
+  geometry.computeBoundingSphere()
   const mesh = new THREE.Mesh(geometry, material)
   mesh.userData.memberId = memberId
   mesh.userData.plate = true

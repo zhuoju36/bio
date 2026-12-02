@@ -59,7 +59,7 @@ const profileCache = new Map()
  * 每次都拼一遍参数文本。变截面插值出来的截面是每段新对象，WeakMap 不拦，
  * 走下面的字符串缓存；对象被回收时条目自动消失，不会留下旧文档的轮廓。
  */
-const profileBySection = new WeakMap()
+let profileBySection = new WeakMap()
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -557,6 +557,21 @@ function rawProfile(section, shape) {
         error: { code: 'unsupported-shape', shape, detail: '没有内置的截面轮廓构造' },
       }
   }
+}
+
+/**
+ * 清空截面轮廓缓存（P339）。
+ *
+ * 正常编辑会换掉整份文档快照（新对象、新参数 → 新 key），缓存自然命中新值。
+ * 但宿主 / AI 改写时若**原地修改**了同一个截面对象，`profileBySection` 的
+ * WeakMap 会一直返回旧轮廓。文档变更时显式清一次，保证实体模式不会画出
+ * 旧截面；代价只是下一帧按截面重新算一次点列（唯一截面数量远小于构件数）。
+ */
+export function clearSectionProfileCaches() {
+  profileCache.clear()
+  // WeakMap 不能 clear；把"按对象身份"的命中表换成新的即可（模块级变量）。
+  // eslint-disable-next-line no-global-assign
+  profileBySection = new WeakMap()
 }
 
 /**
