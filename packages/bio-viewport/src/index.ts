@@ -1,5 +1,6 @@
 /**
- * `@building-in-one/bio-viewport` —— 三维视口内核（Phase 2：宿主 + 拾取/选择）。
+ * `@building-in-one/bio-viewport` —— 三维视口内核（Phase 3：宿主 + 拾取/选择 +
+ * 相机预设/网格/剖切/变换手柄）。
  *
  * 主入口导出：
  *  - `createViewportHost` 与真实宿主类型（renderer / camera / controls /
@@ -8,6 +9,8 @@
  *    `OverlayProvider` / `SelectionChange`）；
  *  - Phase 2 拾取内核（`Picker` / 屏幕空间索引 / 框选几何）；
  *  - Phase 2 选择集与可见/锁定过滤（`SelectionStore` / `SelectionGate`）；
+ *  - Phase 3 相机预设/方向/fit（`camera-presets.ts`）、网格/坐标轴
+ *    （`grid.ts`）、剖切/裁剪（`section.ts`）、变换手柄（`gizmo.ts`）；
  *  - 契约错误类（重复 provider id、已销毁、非法交互模式）。
  *
  * 边界：本包是内核，不 import `bio-ui`、任何 `bio-plugin-*` 或领域模型；
@@ -164,6 +167,119 @@ export {
   sameIdList,
   selectionItemKey,
 } from './selection.ts'
+
+/* ── Phase 3：camera presets / grid / section / gizmo ──────────────────── */
+
+export type {
+  ApplyCameraOptions,
+  CameraFitOptions,
+  CameraFitPose,
+  CameraPose,
+  CameraPreset,
+  CameraPresetName,
+  CameraPresetPoseOptions,
+  CameraPresetRef,
+  CameraRig,
+  CameraView,
+} from './camera-presets.ts'
+
+export {
+  CAMERA_PRESETS,
+  CAMERA_PRESET_BY_INDEX,
+  CAMERA_PRESET_DISTANCE_FACTOR,
+  CAMERA_PRESET_NAMES,
+  applyCameraFit,
+  applyCameraPreset,
+  cameraPresetDirection,
+  cameraPresetPose,
+  cameraPresetUp,
+  fitCameraPose,
+  normalizeCameraPreset,
+  resolveCameraPreset,
+} from './camera-presets.ts'
+
+export type {
+  AxesBuildOptions,
+  AxesColors,
+  GridBuildOptions,
+  GridBuildResult,
+  GridColors,
+  GridLayout,
+  GridQuaternion,
+  GridVector3,
+  ViewportGrid,
+  ViewportGridInfo,
+  ViewportGridOptions,
+} from './grid.ts'
+
+export {
+  DEFAULT_AXES_COLORS,
+  DEFAULT_GRID_COLORS,
+  buildAxes,
+  buildGrid,
+  createGrid,
+  gridLayout,
+} from './grid.ts'
+
+export type {
+  SectionColors,
+  SectionInfo,
+  SectionOptions,
+  SectionPlaneSource,
+  SectionState,
+  SectionVector3,
+  ViewportSection,
+} from './section.ts'
+
+export {
+  DEFAULT_SECTION_COLORS,
+  SECTION_OFFSET_LIMIT,
+  createSection,
+  createSectionState,
+  normalizeSectionState,
+  sectionOffsetLimits,
+  sectionPlaneDescriptor,
+  sectionPlaneFromDirection,
+  sectionPlaneFromPlane,
+  sectionPlanes,
+} from './section.ts'
+
+export type {
+  GizmoAxis,
+  GizmoColors,
+  GizmoGeometryScale,
+  GizmoHandle,
+  GizmoHandleAxis,
+  GizmoHandleHit,
+  GizmoInfo,
+  GizmoKind,
+  GizmoMode,
+  GizmoOptions,
+  GizmoOrientation,
+  GizmoOrientationMode,
+  GizmoPickHit,
+  GizmoQuaternion,
+  GizmoVector3,
+  ViewportGizmo,
+  WorldPerPixelInput,
+} from './gizmo.ts'
+
+export {
+  DEFAULT_GIZMO_COLORS,
+  DEFAULT_GIZMO_GEOMETRY,
+  GIZMO_AXES,
+  GIZMO_DEFAULT_SIZE_PX,
+  GIZMO_HANDLE_PRIORITY,
+  GIZMO_KINDS,
+  GIZMO_MODES,
+  GIZMO_ORIENTATION_MODES,
+  chooseGizmoHandle,
+  createGizmo,
+  gizmoAxisVector,
+  gizmoHandlePriority,
+  gizmoWorldSize,
+  worldPerPixel,
+} from './gizmo.ts'
 
 /** 包版本锚点；`src/boundary.test.ts` 钉住它与 `package.json` 一致。 */
 export const BIO_VIEWPORT_VERSION = '0.1.1'
