@@ -15,7 +15,7 @@
  * ## 工况 / 方向过滤
  *
  * - 工况下拉（P308）：**只读写荷载预览工况 `store.previewCaseName`**，不写
- *   结果页的 `caseName`。选项来自文档 `loadCases`（组合随后），当前值优先
+ *   结果页的 `caseName`。选项只来自文档 `loadCases`（P339：组合不进这个下拉），当前值优先
  *   预览选择，没有时回落到 `caseName` / 第一条工况（与 `loadDisplayCaseName()`
  *   同口径）。结果页的工况下拉有自己的状态——切荷载显示工况不会改变结果
  *   当前工况，反之亦然。
@@ -34,7 +34,6 @@ import {
   LOAD_DIRECTION_FILTERS,
   isLoadDirectionFilter,
   loadCaseNames,
-  loadCombinationNames,
 } from './loads.js'
 
 /** 荷载页页签 id（bio-ui 内置页签）。 */
@@ -92,27 +91,22 @@ export function loadDirectionFilterLabel(value) {
 }
 
 /**
- * 工况下拉的候选项：文档工况在前、组合在后。
+ * 工况下拉的候选项：**只列荷载工况，不列荷载组合**。
  *
- * 标签带类型后缀（`恒载 · 工况` / `基本组合 · 组合`），因为两者在荷载展开里
- * 都能当"当前工况"，只写名字无法区分。坏文档返回空数组（按钮禁用）。
+ * 用户裁决（P339）：荷载组合是结果 / 结果筛选的口径，不是"显示荷载"的
+ * 工况；把它放进这个下拉会让"荷载显示看哪条"和"结果看哪条"混成同一个
+ * 问题。组合仍可用于结果页与结果筛选，只是不出现在这里。
+ *
+ * 坏文档返回空数组（按钮禁用）。
  *
  * @param {unknown} document
  * @returns {{value: string, label: string}[]}
  */
 export function loadCaseChoices(document) {
-  const choices = []
-  for (const name of loadCaseNames(document)) {
-    choices.push({ value: name, label: `${name} · ${t('struct.load.display.case-kind.case')}` })
-  }
-  for (const name of loadCombinationNames(document)) {
-    if (choices.some((choice) => choice.value === name)) continue
-    choices.push({
-      value: name,
-      label: `${name} · ${t('struct.load.display.case-kind.combination')}`,
-    })
-  }
-  return choices
+  return loadCaseNames(document).map((name) => ({
+    value: name,
+    label: `${name} · ${t('struct.load.display.case-kind.case')}`,
+  }))
 }
 
 /** 24×24 Inline SVG（与视图页同一套画法：`currentColor` 描边）。 */

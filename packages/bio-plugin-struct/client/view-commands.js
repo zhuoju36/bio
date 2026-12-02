@@ -3,7 +3,7 @@
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×23 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 3 条；工作平面在「建模」页 3 条 |
+ * | 视图 | `struct.view.*` ×26 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 4 条；工作平面在「建模」页 3 条 |
  * | 结果 | `struct.result.deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选 |
  * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
  * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
@@ -86,8 +86,8 @@ export const VIEW_TAB = 'view'
 /**
  * 面显示命令的分组 id（P157）：与「显示」组邻居但独立成组。
  *
- * 用户裁决是"渲染/面显示在视图页有自己的一组"：三个互斥模式放同一组，
- * 用户一眼看到"面现在是线框 / 填充 / 隐藏"。
+ * 用户裁决是"渲染/面显示在视图页有自己的一组"：四个互斥模式放同一组，
+ * 用户一眼看到"面现在是线框 / 填充 / 实体 / 隐藏"。
  */
 export const SURFACE_GROUP = 'surface'
 
@@ -121,9 +121,11 @@ const ICONS = {
   labels: svg('<path d="M4 6h10l6 6-6 6H4z"/><circle cx="8" cy="12" r="1"/>'),
   supports: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
   grid: svg('<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/>'),
-  // 「面显示」三条：线框 = 空心四边形，填充 = 实心四边形，隐藏 = 划线四边形。
+  // 「面显示」四条：线框 = 空心四边形，填充 = 实心四边形，实体 = 有厚度的棱柱，隐藏 = 划线四边形。
   surfaceWire: svg('<path d="M4 5h16v14H4zM9 10h6v4H9z"/>'),
   surfaceFilled: svg('<path d="M4 5h16v14H4z"/><path d="M8 9h8v6H8z" fill="currentColor"/>'),
+  // P339：实体面 = 有厚度的棱柱（顶面 + 侧面），与填充的扁平块区分。
+  surfaceSolid: svg('<path d="M4 6h16v12H4z"/><path d="M4 9h16M4 15h16M8 6v12M16 6v12"/>'),
   surfaceHidden: svg('<path d="M4 5h16v14H4zM4 20L20 4"/>'),
   // P313：「着色」组四个按钮。用"色块 + 不同标记"区分维度，全部 currentColor。
   colorByGroup: svg('<path d="M4 5h6v6H4zM14 5h6v6h-6zM9 13h6v6H9z"/>'),
@@ -227,7 +229,7 @@ export function workplaneTitle(label) {
 
 /**
  * 生成视图命令（3 个图层开关 / 显示·隐藏 3 条 / 着色 4 条 / 点显示 2 条 /
- * 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 3 条）。
+ * 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 4 条）。
  *
  * @param {{
  *   store: object,
@@ -564,11 +566,13 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: 'struct.model.workplane.zx',
   }
   /**
-   * 面的三种显示模式（P157）：线框 / 填充 / 隐藏，互斥勾选。
+   * 面的四种显示模式（P339）：线框 / 填充 / 实体 / 隐藏，互斥勾选。
    *
-   * 与 `display-mode` 的区别：那条管**框架与节点**（点线 ⇄ 实体），这三条
+   * 与 `display-mode` 的区别：那条管**框架与节点**（点线 ⇄ 实体），这四条
    * 只管**面**。两者独立，所以命令不调用 `toggleDisplayMode`，也不改
    * `displayMode` 字段——切换面模式时框架一条线都不重建。
+   *
+   * 填充与实体的区别是**厚度**：填充是零厚度平面，实体按实际板厚挤出。
    */
   const surfaceModeOf = () => surfaceDisplayPath(store.surfaceDisplayMode)
 
@@ -601,10 +605,16 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     51,
     ICONS.surfaceFilled,
   )
+  const surfaceSolid = surfaceMode(
+    'solid',
+    'struct.surface.solid',
+    52,
+    ICONS.surfaceSolid,
+  )
   const surfaceHidden = surfaceMode(
     'hidden',
     'struct.surface.hidden',
-    52,
+    53,
     ICONS.surfaceHidden,
   )
 
@@ -742,9 +752,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     workplaneXy,
     workplaneYz,
     workplaneZx,
-    // 面显示（P157，组 `surface`，order 50–52）：互斥勾选，独立于框架显示模式。
+    // 面显示（P339，组 `surface`，order 50–53）：互斥勾选，独立于框架显示模式。
     surfaceWire,
     surfaceFilled,
+    surfaceSolid,
     surfaceHidden,
     // 体块显示（P315，组 `solid`，order 60–61）：显示 / 隐藏体块与其结果。
     solidShow,
@@ -1272,6 +1283,18 @@ export function createRibbonCommandRegistrar({
   const checkedStates = new Map()
   /** id → 最近一次看到的可用性签名（'none' / '1' / '0'）。 */
   const enabledStates = new Map()
+  /**
+   * id → 最近一次看到的下拉候选项签名。
+   *
+   * 下拉按钮的文字是**当前选中值**，只比较标题会漏掉一种最常见的失效：
+   * 文档里新增/改名/删除工况后，当前值可能没变（例如当前仍是「恒载」），
+   * `options()` 却已经多/少了一项。P339 的 bug 就是 AI 改文档后功能区
+   * 收到 `struct/document-changed` 并 `refresh()`，但注册器以为"标题没变"
+   * 直接跳过，菜单停在旧文档的工况列表。
+   *
+   * 只对 `kind: 'dropdown'` 求值；求值抛错按空签名处理（不拖垮其它命令）。
+   */
+  const optionStates = new Map()
   /** 因同 id 占位而注册失败的 id；不再重试，避免无意义地反复抛错。 */
   const blocked = new Set()
 
@@ -1323,6 +1346,30 @@ export function createRibbonCommandRegistrar({
     }
   }
 
+  /**
+   * 下拉候选项签名：选中值 + 每个候选项的 value/label。
+   *
+   * 标题函数通常已经包含选中值，但候选集合变化不会改标题；把两者一起比较，
+   * 菜单内容才能在 `sync()` 时被发现"该 refresh 了"。
+   */
+  const optionKeyOf = (command) => {
+    if (command.kind !== 'dropdown') return 'none'
+    try {
+      const list = typeof command.options === 'function' ? command.options() : []
+      const options = Array.isArray(list) ? list : []
+      const selected = typeof command.selected === 'function' ? command.selected() : undefined
+      return JSON.stringify({
+        selected: selected === undefined ? null : selected,
+        values: options.map((choice) => [
+          choice?.value ?? null,
+          choice?.label ?? null,
+        ]),
+      })
+    } catch {
+      return '[]'
+    }
+  }
+
   /** 勾选态变了但标题没变：让功能区就地改勾选槽，绝不重建按钮。 */
   const refreshRibbon = () => {
     try {
@@ -1344,16 +1391,21 @@ export function createRibbonCommandRegistrar({
       const title = titleOf(command)
       const checked = checkedKeyOf(command)
       const enabled = enabledKeyOf(command)
+      const options = optionKeyOf(command)
 
-      // 标题没变：按钮不能重建。只有勾选态/可用性变化时标记 refresh，让功能区
-      // 就地换槽内文字（槽宽恒定）并重算 aria-disabled/tooltip。
+      // 标题没变：按钮不能重建。只有勾选态/可用性/下拉候选项变化时标记
+      // refresh，让功能区就地换槽内文字（槽宽恒定）、重算 aria-disabled/tooltip，
+      // 并重新求值 `options()` 更新菜单（P339：AI 改工况后立即反映）。
       if (disposers.has(command.id) && titles.get(command.id) === title) {
         const previousChecked = checkedStates.get(command.id)
         const previousEnabled = enabledStates.get(command.id)
+        const previousOptions = optionStates.get(command.id)
         checkedStates.set(command.id, checked)
         enabledStates.set(command.id, enabled)
+        optionStates.set(command.id, options)
         if (previousChecked !== undefined && previousChecked !== checked) stateChanged = true
         if (previousEnabled !== undefined && previousEnabled !== enabled) stateChanged = true
+        if (previousOptions !== undefined && previousOptions !== options) stateChanged = true
         continue
       }
 
@@ -1366,11 +1418,13 @@ export function createRibbonCommandRegistrar({
         titles.set(command.id, title)
         checkedStates.set(command.id, checked)
         enabledStates.set(command.id, enabled)
+        optionStates.set(command.id, options)
       } catch (error) {
         blocked.add(command.id)
         titles.delete(command.id)
         checkedStates.delete(command.id)
         enabledStates.delete(command.id)
+        optionStates.delete(command.id)
         failed.push({ id: command.id, error })
       }
     }
@@ -1395,6 +1449,7 @@ export function createRibbonCommandRegistrar({
     titles.clear()
     checkedStates.clear()
     enabledStates.clear()
+    optionStates.clear()
     blocked.clear()
   }
 
