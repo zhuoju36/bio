@@ -20,10 +20,13 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
   },
   "files": [
     "dist",
+    "client",
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",
@@ -31,7 +34,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test src/*.test.ts",
+    "test": "node --test src/*.test.ts client/test/*.test.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "peerDependencies": {

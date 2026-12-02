@@ -126,6 +126,18 @@ export interface CommandCompletionState {
   readonly candidates: readonly CommandCandidate[]
 }
 
+/** P342：命令历史回看适配器（`@building-in-one/bio-command` 的 History 同形）。 */
+export interface CommandRecallAdapter {
+  /** ↑：上一条；没有历史返回 null。 */
+  previous(): string | null
+  /** ↓：下一条；越过最后一条返回 null。 */
+  next(): string | null
+  /** 游标回到末尾（提交/取消/程序写入后调用）。 */
+  reset(): void
+  /** 清空历史（Ctrl+L 时与展示历史一起清）。 */
+  clear?(): void
+}
+
 /** {@link CommandDock} 的创建参数。 */
 export interface CommandDockProps {
   /** 无障碍名（必填：命令坞可能没有可见标题）。 */
@@ -138,6 +150,15 @@ export interface CommandDockProps {
   readonly historyLimit?: number
   /** ↑/↓ 回看哪些类别；默认只回看 echo。 */
   readonly recallKinds?: readonly CommandMessageKind[]
+  /**
+   * 历史回看的**外部实现**（P342）。
+   *
+   * 给定时 ↑/↓ 不再从本组件的展示历史里取 `echo`，而是调用这个适配器——
+   * 命令坞迁移到 `@building-in-one/bio-command` 的 History 后，回看的是
+   * **用户提交过的命令文本**（去重/容量/持久化都由库负责），展示历史仍然
+   * 是 `appendHistory` 喂进来的业务日志。不传时保持 P319/P328 的旧行为。
+   */
+  readonly recall?: CommandRecallAdapter
   /** 空输入按空格等同 Enter（AutoCAD 习惯）。 */
   readonly submitOnSpace?: boolean
   /** 每条历史记录追加的业务类名（既有定位器，如 `bio-cad-cmd-entry`）。 */
@@ -542,6 +563,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   let placeholder = props.placeholder ?? ''
   const historyLimit = props.historyLimit ?? 100
   const recallKinds = new Set<CommandMessageKind>(props.recallKinds ?? ['echo'])
+  const recallAdapter = props.recall ?? null
   let submitOnSpace = props.submitOnSpace === true
   let entryClassName = props.entryClassName ?? ''
   let completion = props.completion
@@ -822,6 +844,15 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
       .map((entry) => entry.text)
 
   const recall = (direction: 1 | -1): void => {
+    // P342：外部历史优先。库的 History 回看的是用户提交过的命令文本；
+    // 展示历史只作为回退（旧宿主没有命令服务时行为不变）。
+    if (recallAdapter !== null) {
+      const text = direction > 0 ? recallAdapter.previous() : recallAdapter.next()
+      if (text === null) return
+      input.value = text
+      onInput?.(text)
+      return
+    }
     const entries = recallEntries()
     if (entries.length === 0) return
     if (direction > 0) {
@@ -840,6 +871,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     const value = input.value
     input.value = ''
     historyCursor = -1
+    recallAdapter?.reset()
     draftInput = ''
     closeCompletions()
     onInput?.('')
@@ -849,6 +881,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   const cancel = (): void => {
     input.value = ''
     historyCursor = -1
+    recallAdapter?.reset()
     draftInput = ''
     closeCompletions()
     onInput?.('')
@@ -964,6 +997,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   })
   input.addEventListener('input', () => {
     historyCursor = -1
+    recallAdapter?.reset()
     // 用户继续打字后旧候选已过期：收起列表，Enter 回到"提交当前文本"。
     if (!completionList.hidden) closeCompletions()
     onInput?.(input.value)
@@ -981,6 +1015,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   function clearHistory(): void {
     historyEntries.length = 0
     clearChildren(historyElement)
+    recallAdapter?.clear?.()
   }
 
   let destroyed = false
@@ -1026,6 +1061,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
       closeCompletions()
       syncValue(text)
       historyCursor = -1
+      recallAdapter?.reset()
     },
     get value(): string {
       return input.value

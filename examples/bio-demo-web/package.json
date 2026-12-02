@@ -45,6 +45,7 @@
     "@building-in-one/bio-plugin-ai": "workspace:*",
     "@building-in-one/bio-plugin-cad": "workspace:*",
     "@building-in-one/bio-plugin-cad3d": "workspace:*",
+    "@building-in-one/bio-plugin-command": "workspace:*",
     "@building-in-one/bio-plugin-concrete-design": "workspace:*",
     "@building-in-one/bio-plugin-files": "workspace:*",
     "@building-in-one/bio-plugin-steel-design": "workspace:*",
