@@ -144,9 +144,27 @@ interface RankedRow {
  * 输入含空白时返回空数组（已经在写选项，不该再弹命令列表）；空输入默认
  * 返回空，`all: true` 才返回全量。不可用命令默认仍列出并带原因，由展示层
  * 决定置灰；`availableOnly` 可只在可执行时过滤。
+ *
+ * 宿主若有多个 provider 共用一个注册表（例如 2D/3D profile 组合），应先按
+ * provider 筛出条目再调 {@link completeCommandEntries}，避免把别的 provider
+ * 的命令补进当前命令坞。
  */
 export function completeCommands(
   registry: CommandRegistry,
+  query: string,
+  options: CommandCompletionOptions = {},
+): readonly CommandCompletionItem[] {
+  return completeCommandEntries(registry.list(), query, options)
+}
+
+/**
+ * 与 {@link completeCommands} 相同，但直接接收条目数组。
+ *
+ * 这是宿主的 per-provider 补全入口：条目通常来自 `registry.list()` 的过滤结果，
+ * 排序/回填规则与全局补全完全一致（不会为某个 provider 复制一份打分逻辑）。
+ */
+export function completeCommandEntries(
+  entries: readonly CommandListEntry[],
   query: string,
   options: CommandCompletionOptions = {},
 ): readonly CommandCompletionItem[] {
@@ -164,7 +182,7 @@ export function completeCommands(
   const availableOnly = options.availableOnly === true
   const rows: RankedRow[] = []
 
-  const catalog = registry.list()
+  const catalog = Array.isArray(entries) ? entries : []
   for (let position = 0; position < catalog.length; position += 1) {
     const entry = catalog[position]
     if (entry === undefined) continue

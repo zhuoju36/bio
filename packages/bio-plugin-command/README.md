@@ -5,7 +5,7 @@
 `createCommandService()`（`bio-ui`）提供，呈现继续由
 [`bio-ui` 的 CommandDock](../bio-ui/src/command-dock.ts) 负责。
 
-## 当前状态（Phase 3 / P344）
+## 当前状态（Phase 5 / P346）
 
 - 服务端 `src/index.ts`：稳定 id / capability / 空 `apply`（profile 清单的
   `entry` 要求一个合法 cordis 组件；命令运行时全在浏览器侧）；
@@ -16,7 +16,10 @@
   - provider 注销后撤掉标签；没有 provider / 没有 `api.commands` 时不注册，
     不留空 tab；
   - 把 provider 的 `data-role`/类名/chips 落到 `api.ui.CommandDock` 壳上，
-    输入/取消/补全/↑↓ 历史全部转发宿主命令服务；
+    输入/取消/补全/↑↓ 历史全部转发宿主命令服务；`?` 帮助由服务按
+    `bio-command` 注册表渲染；
+  - 缺省键位文案来自 `service.keymap()`（2D/3D 同一份，provider 只声明差异）；
+  - P346：帮助/补全不再由专业插件自带命令表——注册表条目是唯一数据源；
   - P344：按 provider 声明搭两种骨架——`layout: 'inline'`（2D，缺省）与
     `layout: 'split'`（3D：壳 + 右侧执行器栏 + 竖分隔条 + 说明行 + 徽标）；
     split 的侧栏宽度写回宿主 `setTabWidth`，沿用 P328 的持久化；

@@ -222,10 +222,14 @@ function createCommandTab(service, provider, api) {
       const props = {
         ariaLabel: typeof dock.ariaLabel === 'string' ? dock.ariaLabel : '命令输入',
         label: typeof dock.label === 'string' ? dock.label : '命令:',
+        // P346：公共键位文案由命令服务统一提供（2D/3D 同一份），provider
+        // 只在 dock.hint 里追加自己的差异；显式空串表示“输入行不显示说明”。
         hint:
           typeof dock.hint === 'string'
             ? dock.hint
-            : 'Enter 执行 · Esc 取消 · ↑ 历史 · Tab 补全',
+            : typeof service.keymap === 'function'
+              ? service.keymap()
+              : 'Enter 执行 · Esc 取消 · ↑ 历史 · Tab 补全',
         placeholder: typeof dock.placeholder === 'string' ? dock.placeholder : '',
         submitOnSpace: true,
         className: typeof dock.className === 'string' ? dock.className : '',
