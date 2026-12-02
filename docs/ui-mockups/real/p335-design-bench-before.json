@@ -1,0 +1,23 @@
+{
+  "generatedAt": "2026-12-02T04:56:00.000Z",
+  "source": "git 9f1faab9 的 design.ts 临时还原为 design-baseline.tmp.ts 后，用与 p335-design-bench.mjs 相同的合成夹具测得；临时文件未提交。",
+  "environment": {
+    "node": "v24.19.0",
+    "platform": "linux/x64",
+    "cpuModel": "Intel(R) Xeon(R) E5-2620 v4 @ 2.10GHz",
+    "cpuCount": 16
+  },
+  "steel": {
+    "1000x10": { "wallMs": 6348, "cpuMs": 7581, "rssMB": 343, "members": 1000, "checkCount": 140000 },
+    "10000x10": { "wallMs": 623843, "cpuMs": 630096, "rssMB": 1226, "members": 10000, "checkCount": 1400000 },
+    "1000x100": { "wallMs": 51541, "cpuMs": 56465, "rssMB": 1180, "members": 1000, "checkCount": 1400000 }
+  },
+  "concrete": {
+    "1000x10": { "wallMs": 5536, "cpuMs": 7326, "rssMB": 497, "members": 1000, "checkCount": 630000 },
+    "10000x10": { "wallMs": 578190, "cpuMs": 597908, "rssMB": 2894, "members": 10000, "checkCount": 6300000 },
+    "1000x100": { "wallMs": 52887, "cpuMs": 65296, "rssMB": 2889, "members": 1000, "checkCount": 6300000 }
+  },
+  "notMeasured": {
+    "10000x100": "钢结果对象在约 15.3 GB 时 OOM（--max-old-space-size=24576 也失败）；混凝土按每构件外推约 23.8 GB JSON，未跑。"
+  }
+}
