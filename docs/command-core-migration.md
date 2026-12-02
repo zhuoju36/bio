@@ -1,7 +1,8 @@
 # 命令运行时迁移路线图（命令库 + 薄插件）
 
-- 状态：Phase 0/1/2 已完成（Phase 2 = P342，二维试点）；Phase 3 起待排期
-- 基线：`main@3bc4e66d`（Phase 0/1）、`main@40488106`（Phase 2 起点）
+- 状态：Phase 0/1/2/3 已完成（Phase 2 = P342 二维试点；Phase 3 = P344 三维接入）
+- 基线：`main@3bc4e66d`（Phase 0/1）、`main@40488106`（Phase 2 起点）、
+  `main@481a97b3`（Phase 3 起点）
 - 目标：把 2D 图纸、3D 建模与未来专业命令共用的**文本命令语义**抽成
   `@building-in-one/bio-command` 纯 TypeScript 库，再用 `bio-plugin-command`
   薄插件把能力接进宿主；`bio-ui` 的 `CommandDock` 继续只做**呈现与输入**。
@@ -17,7 +18,8 @@
 | `packages/bio-ui/src/command-dock.ts` | 1104 | 共享命令坞壳：历史流、提示/chips、输入行、补全列表、键位 |
 | `packages/bio-ui/src/command-service.ts` | 441（P342 新增） | 宿主命令服务：provider 生命周期 + 注册表/解析/补全/历史/会话 |
 | ~~`packages/bio-plugin-cad/client/command-dock.js`~~ | 575 | 2D 旧 dock 标签；**Phase 2 已删除**，改为 `command-provider.js` + 薄插件注册 |
-| `packages/bio-plugin-cad3d/client/geo-commandline-dock.js` | 1544 | 3D 的 dock 标签：执行、会话拦截、写事务闸门、右侧提示栏 |
+| `packages/bio-plugin-cad3d/client/geo-commandline-dock.js` | 330（P344 后） | 3D 命令坞纯状态：消息缓冲、徽标映射、默认选项、样式 |
+| `packages/bio-plugin-cad3d/client/command-provider.js` | 新增（P344） | 3D `CommandProvider`：命令表/解析/执行/取消/补全/重复状态/侧栏提示 |
 | `packages/bio-plugin-cad3d/client/geo-commandline.js` | 499 | 3D 纯逻辑：别名、解析、历史、补全打分、重复命令 |
 | `packages/bio-plugin-cad3d/client/geo-commandoptions.js` | 1395 | 3D 选项族：`cplane top`、`snap radius 12` 等 |
 | `packages/bio-plugin-cad3d/client/geo-commandaliases.js` | 307 | 3D 自定义别名的本机存储 |
@@ -66,6 +68,12 @@ provider。3D 的 `geo-commandline-dock.js` 在 P328 也已完成壳迁移。
 历史/会话状态；坐标、子对象、预览、侧栏布局、写事务与执行器留给 provider
 和宿主。把执行硬塞进库会重演 3D dock 与视口双重状态源的问题。
 
+P344（Phase 3）之后：3D 的「执行归属」仍是 provider（`submitCommandLine`），
+「侧栏布局」由薄插件按 provider 的 `layout: 'split'` 声明搭建，provider 只通过
+`dock.subscribe(sink, context)` 推提示/chips/徽标。上表的**能力归属不变**，
+变的只是注册权与渲染者——这也验证了「壳 → 命令服务 → provider」的分层没有
+把领域语义吸进 `bio-command`。
+
 ## 3. 目标架构
 
 ```text
@@ -90,8 +98,9 @@ bio-plugin-cad                     （Phase 2 二维试点）
   只实现 CommandProvider（命令表/解析扩展/执行/取消/补全/dock 事件桥）
   不再自己注册 command dock tab
 
-bio-plugin-cad3d                    （Phase 3）
-  继续持有自己的 geo-commandline-dock；provider 适配留到 Phase 3
+bio-plugin-cad3d                    （Phase 3 已完成）
+  只实现 CommandProvider（命令表/解析扩展/执行/取消/补全/dock 声明）
+  不再自己注册 command dock tab；也不再渲染命令坞骨架
 ```
 
 依赖方向：
@@ -174,8 +183,21 @@ interface CommandServiceProvider extends CommandProvider {
 ```
 
 `dock` 只描述 tab 外观、`data-role`/类名、chips 与
-`subscribe(sink)`/`initialPrompt()`；DOM 由薄插件建。命令库不知道这些字段，
-因此 3D/未来 provider 仍可按自己的布局接线。
+`subscribe(sink, context)`/`initialPrompt()`；DOM 由薄插件建。命令库不知道
+这些字段，因此 3D/未来 provider 仍可按自己的布局接线。
+
+P344 在**同一契约**上补齐 3D 需要的宿主接线（仍然不进 `bio-command`）：
+
+- `dock.layout: 'inline' | 'split'`：split 时薄插件搭「壳 + 右侧执行器栏 +
+  竖分隔条 + 说明行 + 徽标」，侧栏宽度走宿主的 `setTabWidth`；
+- `dock.onInput/onBackspace/onClearHistory`：接回既有会话的逐字符预览、
+  空 Backspace 回退与 Ctrl+L 消息缓冲同步；
+- `dock.pick: 'execute'`：确认候选后立即执行（3D 旧行为）；缺省只回填；
+- `sink.setPrompt(prompt)`：动态提示 + chips（chips 的 `onClick` 由 provider
+  绑定，薄插件不解释领域动作）；
+- `sink.setBadge/open/close/isOpen/focus/setValue/value/insertText/submit/
+  clearHistory/completionState`：把 `CommandDock` 的公开句柄映射成窄接口，
+  供 3D 的 `window.__cad3dGeo.commandLine` 调试/验收面继续可用。
 
 `ExecuteResult` 字段与 3D dock 的既有语义一一对应：
 
@@ -417,19 +439,43 @@ AI 面板的 `/plan`、`/stop`、`/compact` 是**会话控制命令**，不是�
 2D 现有行为与定位器不变；p342 真机 51/51 + p235/p289/p294/p295/p301/
 p314/p319/p328 回归全绿。
 
-### Phase 3：3D provider 接入（独立批次）
+### Phase 3：3D provider 接入（P344，已完成）
 
-- `bio-plugin-cad3d` 实现 `CommandProvider`：命令表由既有 commands 描述符
-  适配，别名/自定义别名合并，执行仍走既有 `run`；
-- parser extension：选项族（`cplane`/`snap`/`section`/`layer`/`alias`）——
-  **先只包一层**，不重写选项语义；
-- 会话：选择/子对象、`beforeSubmit`/`beforeEscape`/`onBackspace` 仍然由
-  现有 `geo-command-session.js` 负责，只把“状态快照”映射到新状态机；
-- 补全/历史切到库，保留 `data-role`/类名/键位语义；
-- 侧栏仍由 dock 布局负责（`promptTarget`/`chipsHost`）。
+- `bio-plugin-cad3d` 新增 `client/command-provider.js`，实现 `CommandProvider`：
+  - `commands()`：既有命令描述符 + 只读状态命令，按命令 id 归并内置/自定义
+    别名，派生命令定义（补全/注册表/会话用）；
+  - `parse()`：复用 `parseCommandInput`（选项族/别名/`?`），输出
+    `extensions.cad3d`，**不执行**；
+  - `execute()`：复刻旧 dock 的 `submitCore` 顺序——交互会话拦截（选择/绘制/
+    曲面/网格/曲线提示）→ 空输入重复上一命令 → `?` 帮助 → 写事务闸门 →
+    既有 `submitCommandLine` → 历史回显/徽标/重复状态；
+  - `cancel()`：旧 Esc 语义（先取消交互会话，再取消运行中命令）；
+  - `completion()`：既有富候选（别名 + 命令 id + 标题，最多 8 条）；
+  - `historyContext = 'cad3d'`，↑/↓ 回看改走 `bio-command` History（与 2D
+    同一口径）；展示历史仍由 provider 的 sink 写进命令坞；
+  - `dock` 只声明 split 骨架：壳 + 右侧执行器栏（`command-proposals`）+ 竖
+    分隔条 + 输入框下方说明行 + 运行中/错误徽标 + 动态 chips；
+- `bio-plugin-command` 渲染 split 骨架：`layout: 'split'` 时建
+  `.bio-cmd-dock` 根、右侧栏、分隔条与说明行，把 `promptTarget`/`chipsHost`
+  接到 `CommandDock` 壳；侧栏宽度写回 `setTabWidth`（沿用 P328 持久化）；
+- **删除** 3D 自注册的 `bio-plugin-cad3d.commandline` dock 标签与
+  `createCommandDockTab`；`geo-commandline-dock.js` 收成纯状态/样式（330 行）；
+- profile：`arch-scheme` base bundle 增加 `bio-plugin-command` 层（在三维
+  CAD 之前），`modeling` 复用同一组合；`cad-only` 仍只有 2D provider，
+  `struct` 无命令 provider——三个 profile 都不存在 2D/3D 共存；
+- 保留（实现边界）：执行/取消/选择/子对象/预览/写事务仍在 provider 与既有
+  会话，命令库不解释几何；`data-role`/类名/键位/文案不变。
 
-退出条件：p235/p289/p296/p297/p298/p301/p328 回归全绿；补全排序与
-`?` 帮助输出与现状一致；写事务拒绝仍还草稿。
+**实现边界（有意不做）**：
+
+- 没有把 3D 的几何语义搬进 `bio-command`：provider 只做适配；
+- 没有把「命令坞骨架」抽成 `bio-ui` 新原语：split 布局目前由薄插件按
+  provider 声明搭建，侧栏定位器/类名仍归 3D 业务；
+- 没有改选择/绘制会话的写事务与零写入语义，只把 `beforeSubmit`/
+  `beforeEscape`/`onBackspace`/`onInput` 原样接回。
+
+退出条件满：p344 真机 76/76；p235/p289/p297/p298/p301/p319/p324/p328 回归
+全绿；补全排序与 `?` 帮助输出与现状一致；写事务拒绝仍还草稿。
 
 ### Phase 4：2D provider 接入（已由 Phase 2 试点完成）
 
@@ -463,7 +509,8 @@ p314/p319/p328 回归全绿。
 - `node --test packages/bio-command/src/*.test.ts`；
 - 相关包测试（Phase 3/4 起）：`bio-plugin-cad3d`、`bio-plugin-cad`、
   `bio-ui`；
-- 2D/3D 真机验收与既有 `p*-acceptance.mjs` 回归；
+- 2D/3D 真机验收与既有 `p*-acceptance.mjs` 回归；Phase 3 起为
+  `docs/ui-mockups/real/p344-acceptance.mjs`（3D），Phase 2 为 `p342-acceptance.mjs`（2D）；
 - 定位器保持：`data-role="command-*"`、`cad-command-*`、
   `cad3d-commandline-choice`、`.bio-cmd-dock-*` 不得无故改名；
 - 补全/历史/键位行为对照表（Tab 唯一候选、多候选列表、Enter 语义、
