@@ -95,20 +95,23 @@ function fakeTarget() {
   }
 }
 
-test('数据：复用 memberGoverningRows，范围 0–max，控制信息进 details', () => {
+test('数据：复用 memberGoverningRows，色阶固定 0–1，控制信息进 details', () => {
   const payload = buildConcreteDcPayload(stateOf())
   assert.notEqual(payload, null)
   assert.equal(payload.min, 0)
-  assert.equal(payload.max, 0.356043)
+  assert.equal(payload.max, 1)
+  assert.equal(payload.palette, 'utilization')
+  assert.equal(payload.degenerate, false)
   assert.equal(payload.visible, true)
   assert.deepEqual([...payload.values.keys()], [1, 3])
   assert.equal(payload.values.get(1), 0.356043)
   // 被整根跳过的构件不在 values 里（面/体块不参与按构件云图）。
   assert.equal(payload.values.has(9), false)
   assert.equal(payload.legend.title, CONCRETE_DC_LABEL)
-  assert.deepEqual(payload.legend.ticks, ['0.0000', '0.1780', '0.3560'])
+  assert.deepEqual(payload.legend.ticks, ['0.0000', '0.5000', '1.0000'])
   assert.match(payload.legend.note, /1 根构件未参与/)
   assert.match(payload.legend.note, /按构件控制 D\/C/)
+  assert.match(payload.legend.note, /最大 D\/C 0\.3560/)
   const detail = payload.details.get(1)
   assert.equal(detail.combination, '基本组合')
   assert.equal(detail.station, 0)
@@ -117,7 +120,7 @@ test('数据：复用 memberGoverningRows，范围 0–max，控制信息进 det
   assert.equal(detail.provision, 'GB 50010-2010 6.2.17')
 })
 
-test('数据：D/C 全是 0 也画（退化范围由基础侧画中性色）', () => {
+test('数据：D/C 全是 0 也画（固定 0–1 色阶不退化）', () => {
   const state = stateOf()
   state.result.members = [
     {
@@ -135,8 +138,8 @@ test('数据：D/C 全是 0 也画（退化范围由基础侧画中性色）', (
     },
   ]
   const payload = buildConcreteDcPayload(state)
-  assert.equal(payload.max, 0)
-  assert.equal(payload.degenerate, true)
+  assert.equal(payload.max, 1)
+  assert.equal(payload.degenerate, false)
   assert.equal(payload.values.get(1), 0)
 })
 
@@ -182,7 +185,7 @@ test('provider.get：文档 / 求解哈希必须逐项匹配，否则返回 null
   // 还没拉数据：null（不猜）。
   assert.equal(handle.provider.get({ documentGuid: 'doc-1', inputHash: 'hash-1' }), null)
   await handle.refresh()
-  assert.equal(handle.provider.get({ documentGuid: 'doc-1', inputHash: 'hash-1' })?.max, 0.356043)
+  assert.equal(handle.provider.get({ documentGuid: 'doc-1', inputHash: 'hash-1' })?.max, 1)
   // 换文档：旧结果不能贴到新文档上。
   assert.equal(handle.provider.get({ documentGuid: 'doc-2', inputHash: 'hash-1' }), null)
   // 重新求解（输入哈希变）：混凝土结果过期。

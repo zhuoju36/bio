@@ -28,6 +28,7 @@ import {
   normalizeOffset,
   normalizeView,
 } from './query.ts'
+import { buildConcreteVerificationFlow } from './flow.ts'
 import type { ConcreteMemberDetail, ConcreteQueryOptions, ConcreteQueryResult } from './query.ts'
 import { buildReport } from './report.ts'
 import type { ReportFormat, ReportFile } from './report.ts'
@@ -263,6 +264,7 @@ export class ConcreteDesignService {
       design,
       member,
       skipped,
+      flow: member === null ? null : buildConcreteVerificationFlow(member, design),
     }
   }
 

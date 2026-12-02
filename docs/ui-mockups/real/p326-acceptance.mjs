@@ -427,12 +427,9 @@ try {
   expect(cloud?.view === 'resultColor', 'P326-04 当前视图是结果云图', String(cloud?.view))
   expect(cloud?.providerId === 'steel-utilization', 'P326-04 provider id 正确', String(cloud?.providerId))
   expect(cloud?.valueCount === 3, 'P326-04 云图覆盖 3 根钢构件', String(cloud?.valueCount))
-  expect(
-    Math.abs((cloud?.range?.max ?? 0) - maxDc) < 1e-6,
-    'P326-04 色阶上界 = 验算最大 D/C',
-    `${cloud?.range?.max} vs ${maxDc}`,
-  )
-  expect(cloud?.range?.min === 0, 'P326-04 色阶下界 = 0（D/C 非负）', String(cloud?.range?.min))
+  // P337：D/C 云图统一固定 0–1（不再按本次最大 D/C 自适应），>1 clamp 到红。
+  expect(cloud?.range?.max === 1, 'P337-04 色阶上界固定 1（不再按最大 D/C 自适应）', String(cloud?.range?.max))
+  expect(cloud?.range?.min === 0, 'P337-04 色阶下界固定 0（D/C 非负）', String(cloud?.range?.min))
   expect(cloud?.wireBatchCount === 1, 'P326-04 线框仍只有 1 个构件批次（不是逐构件重建）', String(cloud?.wireBatchCount))
   const colors = memberColors(cloud)
   expect(colors.size >= 3, 'P326-04 读到 ≥3 根构件的真实顶点色', String(colors.size))
@@ -445,7 +442,12 @@ try {
   const colorbarText = cloud?.colorbarText ?? ''
   expect(colorbarVisible, 'P326-04 右缘色条可见')
   expect(colorbarText.includes('钢结构 D/C 利用率'), 'P326-04 色条标题 = provider label', colorbarText.slice(0, 60))
-  expect(colorbarText.includes(maxDc.toFixed(4)), 'P326-04 色条刻度写最大 D/C（4 位小数）', colorbarText.slice(0, 80))
+  expect(
+    colorbarText.includes('1.0000') && colorbarText.includes('0.5000'),
+    'P337-04 色条刻度固定 0 / 0.5 / 1.0',
+    colorbarText.slice(0, 100),
+  )
+  expect(colorbarText.includes(`最大 D/C ${maxDc.toFixed(4)}`), 'P337-04 色条脚注保留真实最大 D/C', colorbarText.slice(0, 120))
   expect(cloud?.legend?.title === '钢结构 D/C 利用率', 'P326-04 图例数据来自 provider')
   await page.screenshot({ path: resolve(SCREENSHOT_DIR, 'p326-01-cloud.png') })
 
@@ -504,10 +506,31 @@ try {
   const resetDiagnostics = await resultColorDiagnostics()
   const resetColors = resetDiagnostics?.memberColors ?? []
   expect(resetColors.length >= 3, 'P326-06 还原后仍读到构件批次颜色', String(resetColors.length))
+  // P334 起「原始结构」视图按类型上色（不再是单一默认灰蓝）；退出云图
+  // 必须恢复成**按类型的默认色**，而不是继续停留在 D/C 云图颜色上。
+  const typeColors = await page.evaluate(async () => {
+    const { store } = await import('/plugins/bio-plugin-struct/store.js')
+    const { defaultTypeColorMap } = await import('/plugins/bio-plugin-struct/model-color.js')
+    const map = defaultTypeColorMap(store.document, store.geometry)
+    return [...map.colors.entries()]
+  })
+  const expectedTypeColors = new Map(typeColors)
+  const isTypeColor = (entry) => {
+    const expected = expectedTypeColors.get(entry.id)
+    return (
+      Array.isArray(entry.rgb) &&
+      Array.isArray(expected) &&
+      entry.rgb.every((value, index) => Math.abs(value - expected[index]) < 1e-3)
+    )
+  }
   expect(
-    resetColors.every((entry) => isDefaultColor(entry.rgb)),
-    'P326-06 退出云图后顶点色恢复默认构件色',
+    resetColors.every((entry) => isTypeColor(entry)),
+    'P337-06 退出云图后顶点色恢复按类型默认色',
     JSON.stringify(resetColors.slice(0, 2)),
+  )
+  expect(
+    resetColors.some((entry) => !isDefaultColor(entry.rgb)),
+    'P337-06 恢复的是类型色而非云图色',
   )
   expect(resetDiagnostics?.colorbarVisible === false, 'P326-06 退出云图后色条消失')
 
@@ -698,9 +721,10 @@ try {
   // 该例 D/C 是双峰（柱 ~0.545 / 梁 ~0）：颜色必须同时出现"高值暖端"和
   // "低值冷端"，否则"分层"可能只是同色抖动。
   const bigSample = bigCloud?.memberColors ?? []
-  const warm = bigSample.filter((entry) => entry.rgb[0] > entry.rgb[2]).length
-  const cool = bigSample.filter((entry) => entry.rgb[2] > entry.rgb[0]).length
-  expect(warm > 0 && cool > 0, 'P326-09 高/低 D/C 分别落在色阶两端', `warm=${warm} cool=${cool}`)
+  // P337：D/C 色阶是绿→黄→红；低 D/C 绿（G 最大）、高 D/C 红（R 最大）。
+  const red = bigSample.filter((entry) => entry.rgb[0] > entry.rgb[1] && entry.rgb[0] > entry.rgb[2]).length
+  const green = bigSample.filter((entry) => entry.rgb[1] > entry.rgb[0] && entry.rgb[1] > entry.rgb[2]).length
+  expect(red > 0 && green > 0, 'P337-09 高/低 D/C 分别落在红/绿色阶两端', `red=${red} green=${green}`)
   expect(bigCloud?.colorbarVisible === true, 'P326-09 大模型色条可见')
   expect(typeof bigCloud?.range?.max === 'number' && bigCloud.range.max > 0, 'P326-09 大模型色阶上界有限正数', String(bigCloud?.range?.max))
   await page.screenshot({ path: resolve(SCREENSHOT_DIR, 'p326-05-1000-cloud.png') })

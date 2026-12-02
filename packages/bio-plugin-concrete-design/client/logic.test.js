@@ -107,10 +107,11 @@ test('formatDc/formatAreaM2/formatAsv/statusLabel：NaN 不写成 0', () => {
   assert.equal(statusLabel('skipped'), '跳过')
 })
 
-test('dcTone：≤0.8 绿、≤1 黄、>1 红、null 灰', () => {
-  assert.equal(dcTone(0.8), 'ok')
+test('dcTone：<0.8 绿、0.8–<1 黄、>=1 红、null 灰（与云图 0–1 口径一致）', () => {
+  assert.equal(dcTone(0.79), 'ok')
+  assert.equal(dcTone(0.8), 'warn')
   assert.equal(dcTone(0.81), 'warn')
-  assert.equal(dcTone(1), 'warn')
+  assert.equal(dcTone(1), 'error')
   assert.equal(dcTone(1.01), 'error')
   assert.equal(dcTone(null), 'muted')
 })

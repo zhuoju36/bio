@@ -262,6 +262,8 @@ export interface StationCombinationResult {
   readonly My: number
   readonly Vy: number
   readonly Vz: number
+  /** 扭矩（N·m；首版无分布扭矩，两端线性插值）。 */
+  readonly T: number
   readonly checks: readonly SteelCheckResult[]
   /** 本组合所有判据的最大 D/C；全 skipped 时为 null。 */
   readonly dc: number | null

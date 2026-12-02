@@ -5,6 +5,8 @@
  * `node --test client/*.test.js` 里直接测。
  */
 
+import { utilizationTone } from '../bio-plugin-struct/result-color.js'
+
 /** 数字格式化；非有限数写 `—`（不把 NaN 当 0 展示）。 */
 export function formatNumber(value, digits = 3) {
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '—'
@@ -29,12 +31,14 @@ export function statusLabel(status) {
   }
 }
 
-/** D/C 的语义色：≤0.8 绿、≤1.0 黄、>1.0 红、null 灰。 */
+/**
+ * D/C 的语义色：`>=1` 红、`>=0.8` 黄、其余绿、null 灰。
+ *
+ * 阈值与云图的固定 0–1 色阶共用基础插件的 `utilizationTone`（P337）：
+ * 两处各写一套会出现"云图 1.0 是红、表格 1.0 却是黄"的口径分裂。
+ */
 export function dcTone(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 'muted'
-  if (value > 1) return 'error'
-  if (value > 0.8) return 'warn'
-  return 'ok'
+  return utilizationTone(value)
 }
 
 /** 控制判据（每个站/组合 D/C 最大）。 */

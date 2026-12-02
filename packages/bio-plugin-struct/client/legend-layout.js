@@ -35,6 +35,7 @@
  * 但绝不返回负坐标（负坐标会把色标画到画布外，看起来像"色标消失了"）。
  */
 import { contourColor } from './deformation-contour.js'
+import { UTILIZATION_PALETTE, utilizationColor } from './result-color.js'
 
 /** 正常画布下的竖条宽度（需求 18–22px，取值居中）。 */
 export const LEGEND_BAR_WIDTH = 20
@@ -178,9 +179,14 @@ export function legendGradientCss(range) {
   const low = finiteOr(range?.min, 0)
   const high = finiteOr(range?.max, 1)
   const mode = range?.mode
+  const valueAt = (t) => {
+    const value = low + t * (high - low)
+    // D/C 固定 0–1 绿→黄→红；其余视图仍用位移/应力的蓝→绿→黄→红。
+    return range?.palette === UTILIZATION_PALETTE ? utilizationColor(value) : contourColor(value, range, { mode })
+  }
   const stops = [0, 0.25, 0.5, 0.75, 1]
     .map((t) => {
-      const [r, g, b] = contourColor(low + t * (high - low), range, { mode })
+      const [r, g, b] = valueAt(t)
       return `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`
     })
     .join(',')
