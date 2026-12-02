@@ -5976,6 +5976,30 @@ test('local-y / local-z 线荷载照常派生（守卫只挡轴向分量，不�
   )
 })
 
+test('global-X / global-Y 线荷载：横向投影进 ElementLoad，轴向分量折算等效端节点力（P339）', () => {
+  // 水平梁沿 +X：global-X 是纯轴向，不产生 ElementLoad，必须走 equivalentLoads
+  // （静默丢掉轴向分量会让结果偏小且不报错）。
+  const axial = deriveAnalysisModel(lineLoadOnBeam('global-X'))
+  const axialCase = axial.model.cases?.[0]
+  assert.deepEqual(axialCase?.elementLoads ?? [], [], '纯轴向没有横向 ElementLoad')
+  assert.ok((axialCase?.equivalentLoads?.length ?? 0) > 0, '轴向必须有等效端力记录')
+  assert.ok((axialCase?.forces?.length ?? 0) > 0, '等效端力必须真的写进 forces')
+  assert.ok(
+    axial.warnings.some((warning) => warning.code === 'line-load-global-axial-equivalent'),
+    '必须留一条"等效"说明',
+  )
+
+  // global-Y 对水平梁仍是横向（局部 y 方向），直接进 ElementLoad。
+  const lateral = deriveAnalysisModel(lineLoadOnBeam('global-Y'))
+  assert.deepEqual(
+    Array.from(lateral.model.cases?.[0]?.elementLoads?.[0]?.components ?? [], (value) =>
+      Math.abs(value) < 1e-9 ? 0 : value,
+    ),
+    [0, -8000, 0, 0, 0, 0],
+    'global-Y 落到局部 y 分量',
+  )
+})
+
 /* ─────── β 与 principalAngle 同向：两个来源加在同一个 sectionAngle 上（ADR-0021 §5.5） ─────── */
 
 /**
