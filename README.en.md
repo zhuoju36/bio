@@ -102,7 +102,7 @@ pnpm run demo:web       # Start interactive web workbench → http://127.0.0.1:5
 node packages/bio-cli/dist/cli.js --profile structural
 ```
 
-> Zero runtime dependencies in core contracts (`bio-core`, `bio-geo`, `bio-draft`, `bio-solid`, `bio-mesh`). Structural FEM WASM and 2D drafting WASM live in companion repositories [`fem-rs`](../fem-rs) and [`draft-rs`](../draft-rs).
+> Zero runtime dependencies in core contracts (`bio-core`, `bio-geo`, `bio-draft`, `bio-solid`, `bio-mesh`). Structural FEM WASM and 2D drafting WASM live in companion repositories [`fem-rs`](https://github.com/zhuoju36/fem-rs) and [`draft-rs`](https://github.com/zhuoju36/draft-rs).
 
 ---
 
@@ -175,9 +175,9 @@ Every principle carries an explicit rejection rule — a principle that cannot r
 
 ## Companion Projects
 
-- [`fem-rs`](../fem-rs) — Rust structural finite element solver compiled to WASM/TS
-- [`draft-rs`](../draft-rs) — Rust 2D DXF/DWG I/O and geometry kernel compiled to WASM
-- [`bio-site`](../bio-site) — Official website and bilingual documentation site for BiO
+- [`fem-rs`](https://github.com/zhuoju36/fem-rs) — Rust structural finite element solver compiled to WASM/TS
+- [`draft-rs`](https://github.com/zhuoju36/draft-rs) — Rust 2D DXF/DWG I/O and geometry kernel compiled to WASM
+- [`bio-site`](https://github.com/zhuoju36/bio-site) — Official website and bilingual documentation site for BiO
 
 ---
 
