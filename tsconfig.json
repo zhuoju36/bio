@@ -120,6 +120,9 @@
     },
     {
       "path": "packages/bio-updater"
+    },
+    {
+      "path": "packages/bio-plugin-python-sandbox"
     }
   ]
 }
