@@ -1,5 +1,7 @@
 /**
- * P166 真机验收：「指定」页的节点坐标（绝对米）与变截面（两端桩号）。
+ * P166 真机验收：对象页签的节点坐标（绝对米）与变截面（两端桩号）。
+ *
+ * P349 起命令从「指定」页迁到「节点」「框架」页签；本脚本切页签后按原命令 id 操作。
  *
  * 夹具 `examples/bio-demo-web/examples/three-story-frame.project.json`（三层框架，
  * 75 根框架构件 + 2 个框架截面），按真实命令操作：
@@ -299,7 +301,7 @@ try {
     return ((await page.locator('.bio-properties').first().innerText()) ?? '').replace(/\s+/g, ' ')
   }
 
-  await activateTab('assign')
+  await activateTab('nodes')
 
   /* ═══════════ ① 节点坐标：多选禁用、单选启用 ═══════════ */
   await select({ members: [], nodes: [targetNode.id, otherNode.id], links: [], supports: [] })
@@ -382,7 +384,7 @@ try {
     '② 一次撤销同时恢复相连构件 #14 的端点',
     JSON.stringify(restoredMember14.points),
   )
-  await activateTab('assign')
+  await activateTab('frames')
 
   /* ═══════════ ③ 变截面：2 根框架、i/j 不同截面、linear、4 段 ═══════════ */
   await select({ members: [5, 6], nodes: [], links: [], supports: [] })
@@ -466,7 +468,7 @@ try {
     afterTaperUndo.members.find((member) => Number(member.id) === 5)?.taperSegments === undefined,
     '⑤ 一次撤销同时清除 taperSegments',
   )
-  await activateTab('assign')
+  await activateTab('frames')
 
   await select({ members: [5, 6], nodes: [], links: [], supports: [] })
   await clickCommand('struct.assign.frame-taper')

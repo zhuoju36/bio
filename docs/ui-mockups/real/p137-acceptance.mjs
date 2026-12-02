@@ -1,16 +1,18 @@
 /**
- * P7.3.2「指定」页与属性面板只读化的**真机验收**。
+ * P7.3.2「指定」页与属性面板只读化的**真机验收**（P349 起按对象页签更新）。
  *
  * 一个真实浏览器 + 真实演示服务，覆盖任务书 §5：
  *
- *  ① 「指定」页位于「定义」与「荷载」之间；五组（节点 / 框架 / 连接 / 面 / 体块）
- *    全部可见；空选时每条命令禁用且 tooltip 是可读原因；
+ *  ① 「指定」页已拆成 节点 / 框架 / 面 / 体块 / 连接 五个对象页签，顺序在
+ *    「定义」与「荷载」之间；空「指定」页不存在；空选时每条指定命令禁用且
+ *    tooltip 是可读原因；
  *  ② 选 2 根框架 → 端部释放对话框批量设 i 端 rz / j 端 ry → 文档写入 →
  *    属性面板只读值更新 → **一次撤销**整批回退；
  *  ③ 局部轴（β + 端部偏心）按每根构件自己的局部系换算；
  *  ④ 细分段数、面行为、面厚度（截面定义）、支座局部轴 / 约束、连接刚度各自
  *    跑一条真实命令；
- *  ⑤ 属性面板只读：没有输入框 / 保存按钮，值仍可见，有「去『指定』修改」；
+ *  ⑤ 属性面板（P338 起为可编辑检视器）：β 输入框存在且回显 15°；P313 起不再有
+ *    「去『指定』修改」；
  *  ⑥ 锁定时所有写命令禁用并给出解锁路径；
  *  ⑦ 0 个非预期 console error。
  *
@@ -346,38 +348,57 @@ try {
   await page.locator('.bio-shell-ribbon-tabs').waitFor({ state: 'visible', timeout: 120_000 })
   await page.waitForTimeout(1200)
 
-  /* ═══════════ ① 选项卡顺序 + 五组可见 ═══════════ */
+  /* ═══════════ ① 选项卡顺序 + 五个对象页签 ═══════════ */
   const tabTitles = await page
     .locator('.bio-shell-ribbon-tab')
     .evaluateAll((tabs) => tabs.map((tab) => tab.textContent ?? ''))
   const defineIndex = tabTitles.indexOf('定义')
-  const assignIndex = tabTitles.indexOf('指定')
   const loadIndex = tabTitles.indexOf('荷载')
-  expect(assignIndex >= 0, '① 「指定」选项卡存在', tabTitles.join(' / '))
+  const objectTitles = ['节点', '框架', '面', '体块', '连接']
+  const objectIndexes = objectTitles.map((title) => tabTitles.indexOf(title))
   expect(
-    defineIndex >= 0 && assignIndex === defineIndex + 1 && loadIndex === assignIndex + 1,
-    '① 「指定」位于「定义」与「荷载」之间',
-    `${defineIndex} / ${assignIndex} / ${loadIndex}`,
+    objectIndexes.every((index) => index >= 0),
+    '① 五个对象页签存在',
+    tabTitles.join(' / '),
   )
-
-  await activateTab('assign')
-  const groupLabels = await page
-    .locator('.bio-shell-ribbon-panel[data-tab="assign"] .bio-shell-ribbon-group-label')
-    .evaluateAll((labels) => labels.map((label) => label.textContent ?? ''))
   expect(
-    ['节点', '框架', '连接', '面', '体块'].every((label) => groupLabels.includes(label)),
-    '① 「指定」页五组全部可见',
-    groupLabels.join(' / '),
+    defineIndex >= 0 &&
+      loadIndex >= 0 &&
+      objectIndexes.every((index, offset) => index === defineIndex + 1 + offset) &&
+      loadIndex === objectIndexes.at(-1) + 1,
+    '① 对象页签顺序：节点 → 框架 → 面 → 体块 → 连接，位于定义与荷载之间',
+    `${defineIndex} / ${objectIndexes.join(',')} / ${loadIndex}`,
+  )
+  expect(!tabTitles.includes('指定'), '① 空「指定」页签已从 DOM 消失', tabTitles.join(' / '))
+
+  const objectLabels = {}
+  for (const tabId of ['nodes', 'frames', 'surfaces', 'solids', 'links']) {
+    await activateTab(tabId)
+    objectLabels[tabId] = await page
+      .locator(`.bio-shell-ribbon-panel[data-tab="${tabId}"] .bio-shell-ribbon-group-label`)
+      .evaluateAll((labels) => labels.map((label) => label.textContent ?? ''))
+  }
+  expect(
+    JSON.stringify(objectLabels.nodes) === JSON.stringify(['节点']) &&
+      JSON.stringify(objectLabels.frames) === JSON.stringify(['框架', '截面']) &&
+      JSON.stringify(objectLabels.surfaces) === JSON.stringify(['面', '截面']) &&
+      JSON.stringify(objectLabels.solids) === JSON.stringify(['体块']) &&
+      JSON.stringify(objectLabels.links) === JSON.stringify(['连接']),
+    '① 五个对象页签只显示对应分组（框架/面页签的「截面」组是定义入口）',
+    JSON.stringify(objectLabels),
   )
 
   /* ═══════════ ② 空选：全部禁用 + 可读原因 ═══════════ */
   await select({ members: [], nodes: [], links: [], supports: [] })
+  const objectCommandSelector = ['nodes', 'frames', 'surfaces', 'solids', 'links']
+    .map((tabId) => `.bio-shell-ribbon-panel[data-tab="${tabId}"] [data-command^="struct.assign."]`)
+    .join(', ')
   const assignCommands = (
     await page
-      .locator('.bio-shell-ribbon-panel[data-tab="assign"] [data-command]')
+      .locator(objectCommandSelector)
       .evaluateAll((buttons) => buttons.map((button) => button.dataset.command))
   ).filter(Boolean)
-  expect(assignCommands.length >= 16, '② 「指定」页至少 16 条命令', String(assignCommands.length))
+  expect(assignCommands.length === 16, '② 五个对象页签共 16 条指定命令', String(assignCommands.length))
   let emptyOk = true
   const emptyDetail = []
   for (const commandId of assignCommands) {
@@ -390,6 +411,7 @@ try {
   expect(emptyOk, '② 空选时每条命令禁用且 tooltip 给出可读原因', emptyDetail.join(' | '))
 
   /* ═══════════ ③ 端部释放批量 + 属性只读 + 一步撤销 ═══════════ */
+  await activateTab('frames')
   await select({ members: [1, 2], nodes: [], links: [], supports: [] })
   const releaseState = await commandState('struct.assign.frame-releases')
   expect(releaseState.disabled === false, '③ 选中 2 根框架后「端部释放…」启用')
@@ -433,7 +455,7 @@ try {
       .every((member) => member.releases === undefined),
     '③ **一次撤销**把 2 根框架的释放整批回退',
   )
-  await activateTab('assign')
+  await activateTab('frames')
 
   /* ═══════════ ④ 局部轴（β + 偏心）═══════════ */
   await select({ members: [1], nodes: [], links: [], supports: [] })
@@ -464,6 +486,7 @@ try {
   expect((await memberNow(3))?.segments === 4, '⑤ 细分段数 = 4')
 
   /* ═══════════ ⑥ 面行为 + 面厚度 ═══════════ */
+  await activateTab('surfaces')
   await select({ members: [5], nodes: [], links: [], supports: [] })
   await clickCommand('struct.assign.surface-behavior')
   const behaviorDialog = await dialog()
@@ -485,6 +508,7 @@ try {
   )
 
   /* ═══════════ ⑦ 支座局部轴 + 约束 ═══════════ */
+  await activateTab('nodes')
   await select({ members: [], nodes: [1], links: [], supports: [] })
   const axesState = await commandState('struct.assign.node-axes')
   expect(axesState.disabled === false, '⑦ 选中节点解析到支座后「节点局部轴…」启用')
@@ -520,6 +544,7 @@ try {
   )
 
   /* ═══════════ ⑧ 连接刚度 ═══════════ */
+  await activateTab('links')
   await page.evaluate(() => {
     window.dispatchEvent(
       new CustomEvent('bio:struct-selection-changed', { detail: { links: [12], members: [], nodes: [] } }),
@@ -537,6 +562,7 @@ try {
   expect(link?.stiffness?.[2] === 3_000_000, '⑧ 连接刚度 k3 = 3e6 N/m 写入', JSON.stringify(link?.stiffness))
 
   /* ═══════════ ⑨ 体块材料（第二材料）═══════════ */
+  await activateTab('solids')
   await select({ members: [6], nodes: [], links: [], supports: [] })
   await clickCommand('struct.assign.solid-material')
   const materialDialog = await dialog()
@@ -544,33 +570,20 @@ try {
   await confirmDialog()
   expect((await memberNow(6))?.materialId === 2, '⑨ 体块材料 = #2')
 
-  /* ═══════════ ⑩ 属性面板只读 ═══════════ */
+  /* ═══════════ ⑩ 属性面板：β 值可见（P338 起可编辑） ═══════════ */
   await select({ members: [1], nodes: [], links: [], supports: [] })
   await page.waitForTimeout(500)
   const readOnlyPanel = page.locator('.bio-properties').first()
-  // P165 的当前标签跨选中保留：③ 已经停在「物理」，先切回「几何」再核对 β。
-  const geometryTab = readOnlyPanel.locator('[role="tab"][data-tab="geometry"]').first()
-  if ((await geometryTab.count()) > 0) {
-    await geometryTab.click()
-    await page.waitForTimeout(300)
-  }
-  const editableControls = await readOnlyPanel
-    .locator('input, select, textarea, [data-action="save-member-orientation"]')
-    .count()
-  expect(editableControls === 0, '⑩ 属性面板没有输入框 / 保存按钮', String(editableControls))
+  const betaInput = readOnlyPanel.locator('.bio-properties-beta-input').first()
+  expect((await betaInput.count()) === 1, '⑩ P338 起 β 是属性面板输入框')
+  expect(
+    Math.abs(Number(await betaInput.inputValue()) - 15) < 1e-9,
+    '⑩ 属性面板回显 β = 15°',
+    await betaInput.inputValue(),
+  )
   const gotoButton = readOnlyPanel.locator('[data-action="goto-assign"]').first()
-  expect((await gotoButton.count()) === 1, '⑩ 属性面板有「去『指定』修改」入口')
-  const gotoText = await propertiesText()
-  expect(/去「指定」修改/.test(gotoText), '⑩ 引导文案可见', gotoText.slice(0, 160))
-  expect(/β/.test(gotoText) && /\d+°/.test(gotoText), '⑩ 只读值仍然显示（β）', gotoText.slice(0, 220))
+  expect((await gotoButton.count()) === 0, '⑩ P313 起没有「去『指定』修改」入口')
   await screenshot('p137-06-properties-readonly.png')
-  await gotoButton.click()
-  await page.waitForTimeout(400)
-  const activeTab = await page
-    .locator('.bio-shell-ribbon-tab.is-active')
-    .first()
-    .getAttribute('data-tab')
-  expect(activeTab === 'assign', '⑩ 点「去『指定』修改」切到指定页', String(activeTab))
 
   /* ═══════════ ⑪ 锁定：命令禁用 + 解锁路径 ═══════════ */
   const lockButton = page.locator('.bio-status-leading [data-command="struct.model.toggle-lock"]').first()
@@ -596,7 +609,7 @@ try {
   for (const commandId of assignCommands) {
     if (!(await commandState(commandId)).disabled) allDisabled = false
   }
-  expect(allDisabled, '⑪ 锁定时「指定」页全部命令禁用')
+  expect(allDisabled, '⑪ 锁定时五个对象页签的指定命令全部禁用')
   await lockButton.click()
   await waitUntil(async () => (await getJson('/api/struct/lock')).locked === false, '解锁')
 

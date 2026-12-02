@@ -8,6 +8,7 @@
  *
  *  ① 结果页不再有「原始」按钮；
  *  ② 钢结构页签排在最后；三组顺序 设计参数 → 设计 → 结果；
+ *     平台页签含 P349 的五个对象页签（节点/框架/面/体块/连接），空指定页消失；
  *  ③ 定义页「反应谱」组插在质量源与时程函数之间，按钮打开反应谱工况编辑器；
  *  ④ 视图页「点显示」「框架显示」在「面显示」之前；点显示真正改 showNodes、
  *     框架显示真正改 displayMode（hidden 时框架线不建）；
@@ -227,6 +228,19 @@ try {
   expect(!tabs.includes('工具'), 'P313-06 平台「工具」页签已移除', tabs.join(' / '))
   expect(tabs.at(-1) === '钢结构', 'P313-02 钢结构页签排在最后', tabs.join(' / '))
   expect(tabs.indexOf('视图') < tabs.indexOf('钢结构'), '视图页在钢结构之前')
+  // P349：定义之后、荷载之前是五个对象页签；空「指定」页不挂 DOM。
+  const objectTitles = ['节点', '框架', '面', '体块', '连接']
+  const defineAt = tabs.indexOf('定义')
+  const loadAt = tabs.indexOf('荷载')
+  expect(
+    defineAt >= 0 &&
+      loadAt > defineAt &&
+      JSON.stringify(tabs.slice(defineAt + 1, loadAt)) === JSON.stringify(objectTitles),
+    'P349 五个对象页签位于定义与荷载之间且顺序固定',
+    tabs.join(' / '),
+  )
+  expect(!tabs.includes('指定'), 'P349 空「指定」页签已消失', tabs.join(' / '))
+  expect(new Set(tabs).size === tabs.length, 'P349 页签标题无重复', tabs.join(' / '))
 
   await selectTab('steel')
   const steelGroups = await groupLabels('steel')
