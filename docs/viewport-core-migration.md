@@ -1,6 +1,6 @@
 # 三维视口内核迁移路线图
 
-- 状态：Phase 3 已执行（camera presets / grid / section / gizmo 抽入内核；结构视口接入相机与网格，CAD3D 接入剖切与工作平面网格；Gizmo 只有内核契约，CAD3D 未接入）
+- 状态：Phase 4 已执行（legend / colorbar / overlay 抽入内核；结构视口接入，P340 色条规则保留；CAD3D 视口本来没有色条/HUD，本轮只交付内核模块与契约）
 - 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
@@ -675,6 +675,111 @@ BIO_P348_SKIP_SCREENSHOT=1 node docs/ui-mockups/real/p348-acceptance.mjs  # 跳�
 - 无脚注/重复说明
 - 深浅色一致
 
+#### Phase 4 执行结果（2026-12-02，分支 `feat-p350`，基线 `07a60f73`）
+
+范围与边界：
+
+- ✅ 新增内核模块：`legend.ts`（P340 色条布局数学：刻度左/条右、328/240、
+  label 对齐、数值格式 hook、渐变方向）、`colorbar.ts`（DOM 渲染 + 稳定
+  dataset 定位器，不 import bio-ui / 领域）、`overlay.ts`（HUD 槽、顶部 toast
+  槽、右键菜单槽的通用宿主/生命周期、toast 时序与 tone 归一化）；
+- ✅ **结构视口接入**：色条 DOM/定位/渐变方向改走内核；顶部 toast 与右键
+  菜单改用内核 overlay 槽；HUD 槽显式关闭（保留 P160「画布上不再有左上角
+  HUD 图例」的裁决）；
+- ✅ **保留 P340 色条规则**：刻度在左、颜色条在右；高度 328 / 窄屏 240；
+  D/C 云图无 provider 脚注；钢/混凝土 D/C 与结构变形共用同一布局函数；
+- ✅ 深浅色：色条/菜单颜色全部走 CSS 变量（`bio-ui` 的 `tokens.ts` 新增
+  `viewportLegend*` / `viewportMenu*` token，dark/light 两套）；内核不写死色值；
+- ⛔ **CAD3D 视口未接入**：`bio-plugin-cad3d` 的三维视口本来**没有色条/HUD**，
+  只有模型树侧栏的右键菜单与外壳平台 toast；本轮按任务允许的边界只交付
+  内核模块 + 契约 + 结构试点，不动 CAD3D 一行行为（详见风险清单）；
+- ⛔ 不改结果/荷载/选择/命令语义；旧路径 `?bioViewportHost=legacy` 整段保留。
+
+交付物：
+
+| 交付 | 路径 | 状态 |
+|---|---|---|
+| 色条布局内核 | `packages/bio-viewport/src/legend.ts` | ✅ 布局常量/`legendLayout`/`legendTicks`/`formatLegendValue`/`legendGradientCss`；单条 memo 缓存 |
+| 色条 DOM 渲染 | `packages/bio-viewport/src/colorbar.ts` | ✅ 标题 → 刻度列（左）→ 条（右）→ 可选脚注；`data-tick-side`/`data-bar-height`/`data-bar-width`/`data-has-note`；DOM 写入增量更新 |
+| 浮层宿主 | `packages/bio-viewport/src/overlay.ts` | ✅ `createOverlayHost` / `createToastSlot` / `createMenuSlot` / `createHudSlot` / `createToast` / `createResultToast` |
+| 深浅色 token | `packages/bio-ui/src/tokens.ts` | ✅ `viewportLegend*` 8 个 + `viewportMenu*` 6 个，dark/light 两套；深色值逐字沿用 P340 |
+| 公开入口 | `packages/bio-viewport/src/index.ts`、`src/testing/index.ts` | ✅ 导出新模块；testing 增加无 jsdom 的 DOM 替身 |
+| 内核单测 | `packages/bio-viewport/src/{legend,colorbar,overlay}.test.ts` | ✅ 35 项（内核合计 139 项） |
+| 结构接入 | `packages/bio-plugin-struct/client/viewport.js`、`index.js` | ✅ 色条/toast/菜单走内核；`legend-layout.js`、`toast.js` 及测试删除（实现与测试搬进内核） |
+| 样式门禁 | `scripts/check-design-tokens.mjs` | ✅ 只把 `colorbar.ts` / `overlay.ts` 列入 inlineStyle 白名单（运行时坐标/显隐），颜色仍全部变量 |
+| 真机验收 | `docs/ui-mockups/real/p350-acceptance.mjs`、`p350-verify-log.txt` | ✅ **49/49 PASS** |
+| 性能对比 | `docs/ui-mockups/real/p350-perf.json` | ✅ 同机 A/B（Phase 3 `legend-layout.js` + 旧 paintColorbar 同构实现） |
+
+结构接入映射（行为逐项对齐）：
+
+| 旧结构视口 | 新内核 |
+|---|---|
+| `legend-layout.js` 的 `legendLayout` / `legendGradientCss` | `legend.ts` 同名函数；渐变颜色由 `colorAt` hook 传 `contourColor` / `utilizationColor` |
+| `paintColorbar` 的内联 `innerHTML` 拼接 | `createColorbar().render(spec, input)`（DOM 只建一次，textContent 写文字） |
+| `toast.js` 的 `createToast` / `createResultToast` | `overlay.ts` 同名导出（时序 3600 + 250ms、tone、`visible` 语义不变） |
+| `.bio-vtoast` / `.bio-vcontext-menu` 节点创建 | `createOverlayHost({ parent, hud:false })` 的 toast/menu 槽 |
+| `menu.style.left/top/display` | `overlay.menu.showAt(x,y)` / `hide()`；定位夹取仍留在结构层 |
+| `.bio-viewport-hud`（P160 已删） | HUD 槽默认不建；结构显式 `hud:false`，p160/p153 断言继续成立 |
+
+验收与回归（全部在本 worktree 真机跑过，host 为默认路径）：
+
+- `p350-acceptance.mjs`：**49/49**（内核浏览器契约 21 + 结构接入 12 +
+  钢/混凝土 8 + legacy 2 + 性能 3 + 环境 2 + 服务 1）；
+- 回归（本 worktree 真机跑过，全部 PASS）：`p235` 73/73、`p296` 131/131、
+  `p326` 91/91、`p327` 126/126、`p331` 80/80、`p337` 142/142、`p340` 70/70；
+- `pnpm run build` / `pnpm run typecheck` / `pnpm run check:styles` 全 0；
+- `bio-viewport` 139 项、`bio-plugin-struct` client 770 项、
+  `bio-plugin-cad3d` client 1165 项、`bio-ui` token/theme 17 项全过。
+
+性能（同机、同 flags、headless Chromium + SwiftShader；详见 `p350-perf.json`）：
+
+| 指标 | Phase 3 源码（A/B 基线） | Phase 4（内核） | 变化 |
+|---|---:|---:|---:|
+| 色条布局（12000 次中位数） | 2.3 ms | 0.7 ms | −69.6% |
+| 色条渲染（2000 次，交替两种内容） | 31.7 ms | 21.7 ms | −31.5% |
+
+> 门禁是**同机 A/B ≤ +10%**。布局是纯函数，内核加了一条"最后一次输入尺寸"
+> 缓存（resize 之间重复 `renderLegend` 直接命中）；渲染改为复用刻度 span、
+> 样式/文字/dataset 只在变化时写，并短路完全相同的签名。基线用 Phase 3
+> 提交的 `legend-layout.js` + `viewport.js` 里旧 `paintColorbar` 的同构
+> innerHTML 实现，同一进程/同一夹具比较。
+
+Phase 4 未做 / 风险（如实）：
+
+- **CAD3D 没有色条/HUD 可接**：CAD3D 三维视口（`geo-viewport.js`）没有
+  色条、HUD 或视口 toast；`geo-browser.js` 的右键菜单是**模型树侧栏**菜单、
+  toast 走外壳平台通道，迁到视口 overlay 会改变侧栏交互语义，按任务边界
+  本轮不动 CAD3D。内核 `overlay.ts` / `colorbar.ts` 契约与测试已就绪，未来
+  CAD3D 有色条/HUD 需求可直接接入；
+- **HUD 槽是契约不是产品入口**：结构视口按 P160 继续不建 `.bio-viewport-hud`；
+  HUD 槽只有显隐/纯文本，不实现领域内容（图例/计数由领域层自己填）；
+- **P340/P326/P327/P337 回归脚本的就绪判定打了补丁**：P339 起工作区下拉挂在
+  文件面板顶部，默认右栏未展开时不在 DOM 里；这些旧脚本仍等
+  `.bio-workspace-select`，在**基线 `07a60f73` 上同样超时**（已用主仓 base
+  复现 p340 同样失败）。本轮把它们改判功能区页签就绪；p327 原来用下拉切
+  workspace，改成 URL `?workspace=concrete-frame`（与下拉最终触发的
+  `selectWorkspace` 同一条宿主路径）后重选混凝土页签；
+- **色条默认渐变与领域色阶分离**：内核 `legendGradientCss` 无 `colorAt` 时
+  只用主题变量（`--bio-viewport-legend-ramp-*`）；结构生产路径始终传
+  `contourColor` / `utilizationColor`，所以结构/钢/混凝土的实际色阶逐字不变；
+- **性能微基准只测布局+渲染**：不覆盖"切结果视图"的全链路（几何/顶点色/
+  材质重建），后者由 p326/p331/p337 的行为回归覆盖；A/B 数字只认同机趋势；
+- **截图仍不入库**：`p350-01..04` 截图本地生成；仓库策略 `.png` 不入库，
+  真机外观由脚本几何/文字断言 + 截图人工复核；
+- **CI 仍未接 Playwright**：沿用 Phase 0–3 的"本机 Playwright"约定；
+- **legacy 路径只验证宿主回退**：legacy 页只断言 `viewportHost===null`、
+  色条元素仍存在、HUD 不存在；不重复跑一遍钢/混凝土云图（同一套内核色条
+  已在 host 路径验证）。
+
+复现：
+
+```bash
+pnpm run build
+node docs/ui-mockups/real/p350-acceptance.mjs
+BIO_P350_SKIP_PERF=1 node docs/ui-mockups/real/p350-acceptance.mjs   # 跳性能 A/B
+P350_BASELINE_REPO=/tmp/p350-baseline node ...                      # 复用已有基线 worktree
+```
+
 ### Phase 5：领域 provider 化（2–3 周）
 
 结构：
@@ -797,5 +902,7 @@ bio-viewport/
    执行结果）
 5. ✅ Phase 3：相机预设 / 网格 / 剖切 / 手柄抽入内核；结构接入相机与网格，
    CAD3D 接入剖切与工作平面网格，Gizmo 只落内核契约（见 §5 Phase 3 执行结果）
-6. Phase 4：colorbar / HUD / toast / overlay 抽取
-7. 每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中
+6. ✅ Phase 4：colorbar / HUD / toast / overlay 抽取；结构接入，CAD3D 无色条/HUD
+   可接（见 §5 Phase 4 执行结果）
+7. Phase 5：领域 provider 化（Scene/Pick/Overlay）
+8. 每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中
