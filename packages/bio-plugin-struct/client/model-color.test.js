@@ -11,6 +11,7 @@ import { test } from 'node:test'
 import { hexToLinearRgb } from './group-color.js'
 import {
   COLOR_MODES,
+  defaultTypeColorMap,
   isColorMode,
   modelColorMap,
   paletteForKey,
@@ -257,4 +258,69 @@ test('畸形输入：不抛异常，空结果', () => {
   )
   assert.equal(malformed.colors.size, 0)
   assert.equal(malformed.unmatchedMemberCount, 1)
+})
+
+/* ─────────────── P334：原始结构视图的默认类型色 ─────────────── */
+
+
+function typeFixture() {
+  return {
+    members: [
+      // 竖向 → 柱
+      { id: 1, kind: 'frame', points: [[0, 0, 0], [0, 0, 4]] },
+      // 水平 → 梁
+      { id: 2, kind: 'frame', points: [[0, 0, 4], [6, 0, 4]] },
+      // 斜向 → 支撑
+      { id: 3, kind: 'frame', points: [[0, 0, 0], [3, 0, 3]] },
+      // 面 / 体块
+      { id: 10, kind: 'surface' },
+      { id: 11, kind: 'solid' },
+      // 零长构件：不猜角色，退回 frame
+      { id: 12, kind: 'frame', points: [[0, 0, 0], [0, 0, 0]] },
+    ],
+    links: [{ id: 70 }],
+  }
+}
+
+test('defaultTypeColorMap：柱/梁/支撑/面/体块各有类型色，且不共用同一颜色', () => {
+  const map = defaultTypeColorMap(typeFixture())
+  assert.equal(map.mode, 'default')
+  const legendKeys = map.legend.map((entry) => entry.key)
+  assert.deepEqual(legendKeys, [
+    'default-type:column',
+    'default-type:beam',
+    'default-type:brace',
+    'default-type:frame',
+    'default-type:surface',
+    'default-type:solid',
+    'default-type:link',
+  ])
+  const colors = [1, 2, 3, 10, 11, 12].map((id) => map.colors.get(id))
+  assert.ok(colors.every((rgb) => Array.isArray(rgb) && rgb.length === 3))
+  assert.notDeepEqual(map.colors.get(1), map.colors.get(2), '柱与梁不能同色')
+  assert.notDeepEqual(map.colors.get(2), map.colors.get(3), '梁与支撑不能同色')
+  assert.notDeepEqual(map.colors.get(1), map.colors.get(3), '柱与支撑不能同色')
+  assert.notDeepEqual(map.colors.get(10), map.colors.get(11), '面与体块不能同色')
+  assert.equal(map.linkColors.size, 1, '连接也按类型色上色')
+})
+
+test('defaultTypeColorMap：按真实几何过滤；空文档返回空映射', () => {
+  const filtered = defaultTypeColorMap(typeFixture(), { members: [{ id: 2 }] })
+  assert.deepEqual([...filtered.colors.keys()], [2], '只给几何里真实存在的构件上色')
+  assert.deepEqual(
+    filtered.legend.map((entry) => entry.key),
+    ['default-type:beam', 'default-type:link'],
+    '图例只保留有构件的类型；连接按文档里真实存在的 links',
+  )
+
+  const empty = defaultTypeColorMap(null)
+  assert.equal(empty.colors.size, 0)
+  assert.equal(empty.linkColors.size, 0)
+  assert.deepEqual(empty.legend, [])
+})
+
+test('modelColorMap 的 default 模式仍是空映射：默认类型色只由视口在无结果时兜底', () => {
+  const map = modelColorMap(typeFixture(), 'default')
+  assert.equal(map.colors.size, 0, '着色开关语义不变，不把默认色偷换成按类型')
+  assert.deepEqual([...map.legend], [])
 })

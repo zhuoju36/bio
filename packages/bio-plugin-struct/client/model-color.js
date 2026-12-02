@@ -62,6 +62,38 @@ const TYPE_STYLES = Object.freeze({
 })
 
 /**
+ * **无结果视图的默认类型色**（P334）。
+ *
+ * 与「按类型」着色开关（`TYPE_STYLES`，只分 frame/surface/solid/link）不同：
+ * 这里把一维构件按几何方向再细分柱 / 梁 / 支撑，用户打开原始结构就能一眼
+ * 分清竖向、水平和斜向构件。它**不是**一个新增的着色开关，只在
+ * `colorMode === 'default'` 且结果视图为 `none`（原始结构/无结果）时兜底；
+ * 用户显式选了材料/截面/类型/组，或切到任何结果视图，都不使用这套颜色。
+ *
+ * 颜色仍是固定 HSL（check:styles 视作运行时数据），转成线性 RGB 后进顶点色。
+ */
+const DEFAULT_TYPE_STYLES = Object.freeze({
+  column: Object.freeze([205, 62, 58]),
+  beam: Object.freeze([25, 68, 60]),
+  brace: Object.freeze([330, 58, 64]),
+  frame: Object.freeze([272, 42, 64]),
+  surface: Object.freeze([150, 45, 50]),
+  solid: Object.freeze([36, 62, 58]),
+  link: Object.freeze([190, 45, 62]),
+})
+
+/** 默认类型色的显示顺序（测试/诊断用；界面不画图例）。 */
+const DEFAULT_TYPE_KEYS = Object.freeze([
+  'column',
+  'beam',
+  'brace',
+  'frame',
+  'surface',
+  'solid',
+  'link',
+])
+
+/**
  * 固定 HSL 调色板（12 格）。色相分散、饱和度/亮度都落在深色画布上可辨的
  * 区间；**不要**改成随机色或随时间变化。
  */
@@ -466,6 +498,119 @@ function groupMap(document, visible) {
     linkColors: map.linkColors,
     legend,
     unmatchedMemberCount: Math.max(0, visible.members.length - map.colors.size),
+  }
+}
+
+
+/** 默认类型色的颜色对象。 */
+function defaultTypeColor(kind) {
+  const style = DEFAULT_TYPE_STYLES[kind] ?? DEFAULT_TYPE_STYLES.frame
+  const color = hslToHex(style[0], style[1], style[2])
+  return { color, rgb: hexToLinearRgb(color) ?? [0, 0, 0] }
+}
+
+/** 构件的两端（文档 `points` 优先，缺省退回几何派的 `from`/`to`）。 */
+function memberEndsOf(member) {
+  if (Array.isArray(member?.points) && member.points.length >= 2) {
+    const [a, b] = member.points
+    if (Array.isArray(a) && Array.isArray(b) && a.length >= 3 && b.length >= 3) return [a, b]
+  }
+  if (Array.isArray(member?.from) && Array.isArray(member?.to)) {
+    if (member.from.length >= 3 && member.to.length >= 3) return [member.from, member.to]
+  }
+  return null
+}
+
+/**
+ * 一维构件在默认类型色里的类别。
+ *
+ * 判据只看几何方向（不猜结构角色）：|Δz|/L ≥ 0.8 为柱、≤ 0.2 为梁，
+ * 其余为支撑。零长/坏坐标退回 `frame`，不抛异常。
+ */
+function defaultFrameKind(member) {
+  const ends = memberEndsOf(member)
+  if (ends === null) return 'frame'
+  const [a, b] = ends
+  const dx = Number(b[0]) - Number(a[0])
+  const dy = Number(b[1]) - Number(a[1])
+  const dz = Number(b[2]) - Number(a[2])
+  const length = Math.hypot(dx, dy, dz)
+  if (!Number.isFinite(length) || length <= 1e-9) return 'frame'
+  const verticalRatio = Math.abs(dz) / length
+  if (verticalRatio >= 0.8) return 'column'
+  if (verticalRatio <= 0.2) return 'beam'
+  return 'brace'
+}
+
+/** 构件→默认类型色类别（面/体块按 kind，一维再按方向细分）。 */
+function defaultTypeKeyOf(member) {
+  if (member?.kind === 'surface') return 'surface'
+  if (member?.kind === 'solid') return 'solid'
+  if (member?.kind === 'frame') return defaultFrameKind(member)
+  return 'frame'
+}
+
+/**
+ * 无结果（原始结构）视图的默认类型着色（P334）。
+ *
+ * 只在 `colorMode === 'default'` 且 `resultView === 'none'` 时由视口调用；
+ * 显式着色开关与结果视图优先，不会与「按材料/截面/类型/组」冲突。
+ *
+ * @param {object|null|undefined} document 结构文档
+ * @param {object|null} [geometry] `/api/state` 的几何快照；null = 不做真实对象过滤
+ * @returns {{colors: Map<number, number[]>, linkColors: Map<number, number[]>,
+ *            legend: {key:string,name:string,color:string,rgb:number[],memberCount:number,
+ *                     linkCount?:number}[], mode:string, label:string,
+ *            unmatchedMemberCount:number}}
+ */
+export function defaultTypeColorMap(document, geometry = null) {
+  const visible = visibleMembersOf(document, geometry)
+  const links = visibleLinksOf(document)
+  const counts = new Map(DEFAULT_TYPE_KEYS.map((key) => [key, 0]))
+  const colors = new Map()
+  let unmatched = 0
+  for (const member of visible.members) {
+    const kind = defaultTypeKeyOf(member)
+    if (kind === 'frame' && member.kind !== undefined && member.kind !== 'frame') {
+      // 未知 kind（例如未来新增构件类型）：不上色，交给视口默认材质。
+      unmatched += 1
+      continue
+    }
+    colors.set(member.id, defaultTypeColor(kind).rgb)
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  const linkColors = new Map()
+  for (const link of links) {
+    linkColors.set(link.id, defaultTypeColor('link').rgb)
+    counts.set('link', (counts.get('link') ?? 0) + 1)
+  }
+  const legend = []
+  for (const key of DEFAULT_TYPE_KEYS) {
+    const count = counts.get(key) ?? 0
+    if (count === 0) continue
+    const color = defaultTypeColor(key)
+    // 显示名用「竖向/水平/斜向构件」而不是梁/柱/支撑：基础结构包是通用层，
+    // 角色词属于多高层等特化包（i18n 目录测试会拦截）。
+    const labelKey =
+      key === 'column' ? 'vertical' : key === 'beam' ? 'horizontal' : key === 'brace' ? 'diagonal' : key
+    legend.push(
+      legendEntry(
+        `default-type:${key}`,
+        t(`struct.color.type.${labelKey}`),
+        color.color,
+        color.rgb,
+        key === 'link' ? 0 : count,
+        key === 'link' ? count : 0,
+      ),
+    )
+  }
+  return {
+    colors,
+    linkColors,
+    legend,
+    mode: 'default',
+    label: t('struct.view.colorMode.default'),
+    unmatchedMemberCount: unmatched,
   }
 }
 
