@@ -1,14 +1,16 @@
 /**
- * 二维图纸的 `CommandProvider`（P342）。
+ * 二维图纸的 `CommandProvider`（P342 / P346）。
  *
  * 迁移边界：**执行、取消、坐标/文字解析仍由视口负责**（视口是唯一状态源），
  * provider 只把既有能力按 `bio-command` 的契约暴露给宿主命令服务：
  *
- *  - `commands()`：从既有别名表派生命令定义（补全/会话/未来的 `?` 帮助用）；
+ *  - `commands()`：从既有别名表派生命令定义（注册表/补全/`?` 帮助的唯一来源）；
  *  - `parse()`：复用 `resolveCommandInput`，输出 `extensions.cad2d`；
- *  - `execute()`：原样调用 `viewport.runCommandLine(text)`（不改命令语义）；
+ *  - `execute()`：`?` 帮助交给宿主命令服务（注册表渲染），其余原样调用
+ *    `viewport.runCommandLine(text)`（不改命令语义）；
  *  - `cancel()`：原样调用 `viewport.cancelCommand()`；
- *  - `completion()`：既有 `completionCandidates`（别名前缀，行为不变）；
+ *  - 补全：数据源是命令服务按注册表条目算好的候选；provider 只保留 2D 旧口径
+ *    （别名前缀、返回短名），不再自带 `completionCandidates` 扫描别名表；
  *  - `historyContext`: `cad2d`——命令文本历史由命令服务的 `bio-command`
  *    History 持有（↑/↓ 回看），展示历史仍由视口事件流进 dock；
  *  - `dock`：只声明定位器/文案/事件桥，DOM 由 `bio-plugin-command` 建。
@@ -21,7 +23,7 @@
  *  `.bio-cad-cmd`、`.bio-cad-cmd-entry`、`.bio-cad-cmd-history|prompt|input`。
  */
 
-import { COMMAND_ALIASES, completionCandidates, resolveCommandInput } from './command-line.js'
+import { COMMAND_ALIASES, resolveCommandInput } from './command-line.js'
 
 /** provider 的稳定 id（也是历史 context 的来源之一）。 */
 export const CAD_COMMAND_PROVIDER_ID = 'bio-plugin-cad'
@@ -147,7 +149,8 @@ function titleOf(aliases) {
  * 从既有别名表派生命令定义。
  *
  * 只做**shape 适配**，不新增/改名命令：别名表仍是单一事实来源，派生结果
- * 按首次出现顺序稳定排序，供命令注册表与补全兜底使用。
+ * 按首次出现顺序稳定排序，供命令注册表与补全/`?` 帮助使用。分组标签放在
+ * `meta.groupLabel`，由命令库渲染成帮助小标题（不新增领域命令表）。
  */
 export function buildCadCommandDefinitions() {
   const groups = new Map()
@@ -156,19 +159,23 @@ export function buildCadCommandDefinitions() {
     entry.aliases.push(alias)
     groups.set(commandId, entry)
   }
-  return [...groups.values()].map((entry, index) => ({
-    id: entry.commandId,
-    title: titleOf(entry.aliases) ?? entry.commandId,
-    aliases: entry.aliases,
-    group: entry.commandId.startsWith('tool:')
+  return [...groups.values()].map((entry, index) => {
+    const group = entry.commandId.startsWith('tool:')
       ? 'cad2d.tool'
       : entry.commandId.startsWith('snap:')
         ? 'cad2d.snap'
-        : 'cad2d.command',
-    order: index,
-    description: `二维命令：${entry.commandId}`,
-    meta: { kind: 'cad2d' },
-  }))
+        : 'cad2d.command'
+    const groupLabel =
+      group === 'cad2d.tool' ? '二维工具' : group === 'cad2d.snap' ? '二维捕捉' : '二维命令'
+    return {
+      id: entry.commandId,
+      title: titleOf(entry.aliases) ?? entry.commandId,
+      aliases: entry.aliases,
+      group,
+      order: index,
+      meta: { kind: 'cad2d', groupLabel },
+    }
+  })
 }
 
 const DEFINITIONS = Object.freeze(buildCadCommandDefinitions())
@@ -179,9 +186,31 @@ const DEFINITIONS = Object.freeze(buildCadCommandDefinitions())
  * @param {object} options
  * @param {() => object | null} options.viewportOf 当前视口（换工作区会重挂）
  * @param {(message: string, kind?: string) => void} [options.notify] 视口不在时的出口
+ * @param {(query: string) => string | null} [options.help] 宿主命令服务的帮助入口
+ *   （内容来自 registry；旧宿主没有时退回视口的未知命令提示）
+ * @param {string} [options.keymapText] 公共键位说明（命令服务统一提供）
  */
-export function createCadCommandProvider({ viewportOf, notify = () => {} }) {
+export function createCadCommandProvider({ viewportOf, notify = () => {}, help = null, keymapText = '' }) {
   const viewport = () => (typeof viewportOf === 'function' ? viewportOf() : null)
+  const helpOf = typeof help === 'function' ? help : null
+
+  /**
+   * 帮助/提示走既有视口事件桥写进 dock 的展示历史：2D 的正常回显/结果都由
+   * 视口 `emitMessage` 派发，帮助没有理由另开一条写历史的口子。
+   */
+  const emitMessage = (kind, text) => {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+    const detail = { kind, text: typeof text === 'string' ? text : '' }
+    try {
+      const event =
+        typeof CustomEvent === 'function'
+          ? new CustomEvent('bio:draft-command-message', { detail })
+          : { type: 'bio:draft-command-message', detail }
+      window.dispatchEvent(event)
+    } catch {
+      // 老宿主/测试桩没有 CustomEvent：帮助文本仍会作为 execute 的 output 返回。
+    }
+  }
 
   const promptOf = () => {
     const target = viewport()
@@ -214,6 +243,21 @@ export function createCadCommandProvider({ viewportOf, notify = () => {} }) {
     execute(request) {
       const target = viewport()
       const text = typeof request.text === 'string' ? request.text : ''
+      const trimmed = text.trim()
+      // P346：`?` 帮助内容来自命令注册表（宿主命令服务渲染），不再往视口
+      // 发一条“未知命令”；旧宿主没有帮助入口时保持原行为（交给视口）。
+      if (trimmed.startsWith('?') && helpOf !== null) {
+        let output = null
+        try {
+          output = helpOf(trimmed.slice(1).trim())
+        } catch {
+          output = null
+        }
+        if (typeof output === 'string' && output.trim() !== '') {
+          emitMessage('info', output)
+          return { ok: true, output, executed: false }
+        }
+      }
       if (target === null || typeof target.runCommandLine !== 'function') {
         const message = '图纸视口尚未就绪：请先打开一张图纸再输入命令'
         notify(message, 'error')
@@ -246,9 +290,23 @@ export function createCadCommandProvider({ viewportOf, notify = () => {} }) {
       return { ok: true }
     },
 
-    /** 补全数据源与旧实现完全一致（别名前缀、大小写不敏感）。 */
-    completion(text) {
-      return completionCandidates(text)
+    /**
+     * 补全：数据源是命令服务按注册表算好的候选（P346），provider 只保留
+     * 2D 迁移前的**别名前缀**口径——Tab 补的是命令短名，不是 id/标题，也不
+     * 把 id 包含匹配（`li` 不会冒出 `polyline`）当候选。
+     */
+    completion(text, items) {
+      const prefix = typeof text === 'string' ? text.trim().toLowerCase() : ''
+      if (prefix === '') return []
+      return (Array.isArray(items) ? items : [])
+        .filter((item) =>
+          Array.isArray(item?.aliases)
+            ? item.aliases.some(
+                (alias) => typeof alias === 'string' && alias.toLowerCase().startsWith(prefix),
+              )
+            : false,
+        )
+        .map((item) => item.value)
     },
 
     dock: {
@@ -261,7 +319,11 @@ export function createCadCommandProvider({ viewportOf, notify = () => {} }) {
       },
       ariaLabel: '命令输入',
       label: '命令:',
-      hint: 'Enter 执行 · Esc 取消 · ↑ 历史 · Tab 补全',
+      // P346：公共键位由命令服务统一提供；2D 只补自己的差异（坐标输入）。
+      hint:
+        typeof keymapText === 'string' && keymapText !== ''
+          ? `${keymapText} · 坐标 x,y / @dx,dy`
+          : '',
       className: 'bio-cad-cmd',
       entryClassName: 'bio-cad-cmd-entry',
       classNames: {

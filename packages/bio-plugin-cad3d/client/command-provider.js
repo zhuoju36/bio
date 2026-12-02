@@ -5,15 +5,18 @@
  * `cancelActiveCommand`、`selectionController`/`drawController`/曲面/网格/曲线
  * 提示会话），provider 只把既有能力按 `bio-command` 的契约暴露给宿主命令服务：
  *
- *  - `commands()`：从既有命令表 + 别名表派生定义（补全/注册表/会话用）；
+ *  - `commands()`：从既有命令表 + 别名表派生定义（注册表/补全/帮助的唯一来源）；
  *  - `parse()`：复用 `parseCommandInput`（选项族/别名/`?`），输出
  *    `extensions.cad3d`；**不执行**；
  *  - `execute()`：复刻旧 dock 的 `submitCore` 顺序——交互会话拦截 → 空输入
  *    重复上一命令 → `?` 帮助 → 写事务闸门 → 执行 → 徽标/回显/重复状态；
  *  - `cancel()`：旧 Esc 语义（先取消交互会话，再取消运行中命令）；
- *  - `completion()`：既有富候选（别名 + 命令 id + 标题，最多 8 条）；
- *  - `historyContext`: `cad3d`——↑/↓ 回看改走 `bio-command` History（与 2D 的
- *    `cad2d` 同一口径）；展示历史仍由本 provider 的 sink 写进命令坞；
+ *  - `help()`：P346 起帮助内容来自命令注册表（服务传入条目与格式化函数）；
+ *    provider 只保留领域顺序：选项族帮助优先，其余按 id/别名精确详情或搜索；
+ *  - 补全：P346 起不再自带 `rankCommandCandidates`，由命令服务按注册表条目
+ *    输出（同一套打分/回填规则；别名仍来自 provider 的命令元数据）；
+ *  - `historyContext`: `cad3d`——↑/↓ 回看由 `bio-command` History 持有（与 2D
+ *    的 `cad2d` 同一口径）；展示历史仍由本 provider 的 sink 写进命令坞；
  *  - `dock`：只声明 split 骨架（壳 + 右侧执行器栏 + 说明行 + 徽标）与事件，
  *    DOM 由 `bio-plugin-command` 建。
  *
@@ -32,7 +35,6 @@
  */
 
 import {
-  COMMANDLINE_COMPLETION_LIMIT,
   COMMANDLINE_REPEAT_EMPTY_HINT,
   createRepeatState,
 } from './geo-commandline.js'
@@ -43,7 +45,12 @@ import {
   commandBadgeState,
   createCommandMessages,
 } from './geo-commandline-dock.js'
-import { parseCommandInput } from './geo-commandoptions.js'
+import {
+  commandFamilyOf,
+  formatOptionFamilyHelp,
+  formatOptionsIndex,
+  parseCommandInput,
+} from './geo-commandoptions.js'
 
 /** provider 的稳定 id（命令服务的 provider 键）。 */
 export const CAD3D_COMMAND_PROVIDER_ID = 'bio-plugin-cad3d'
@@ -59,21 +66,49 @@ function warn(message, error) {
   console.warn(`[bio-plugin-cad3d] ${message}`, error)
 }
 
-/** 交互会话的默认提示（旧 dock 原样保留）。 */
-const DEFAULT_INPUT_HINT =
-  '输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令'
+/** 交互会话的默认提示（旧 dock 原样保留；P346 追加统一键位说明）。 */
+const DEFAULT_INPUT_HINT_PREFIX = '输入命令 / 别名 / 坐标'
+/** 3D 自身差异（2D 没有选择/绘制会话的 Backspace 回退）。 */
+const DEFAULT_INPUT_HINT_SUFFIX = '空输入 Backspace 撤回/选择阶段'
 
 function chipLabel(chip) {
   return typeof chip?.label === 'string' ? chip.label : String(chip?.value ?? '')
+}
+
+/** 从既有命令描述符映射可用性；不抛错（抛错由注册表兜底成不可用）。 */
+function availabilityOf(enabled, disabledReason) {
+  return () => {
+    let available = true
+    if (typeof enabled === 'function') {
+      try {
+        available = enabled() === true
+      } catch {
+        return false
+      }
+    } else if (enabled === false) {
+      available = false
+    }
+    if (available) return true
+    let reason = ''
+    try {
+      reason = typeof disabledReason === 'function' ? disabledReason() : ''
+    } catch {
+      reason = ''
+    }
+    return typeof reason === 'string' && reason.trim() !== ''
+      ? { available: false, reason: reason.trim() }
+      : false
+  }
 }
 
 /**
  * 建立 3D 命令 provider。
  *
  * @param {object} options
- * @param {() => Array<{id:string,title?:string}>} options.getCatalog 已注册命令表
+ * @param {() => Array<{id:string,title?:string,enabled?:unknown,disabledReason?:unknown}>} options.getCatalog 已注册命令表
  * @param {() => Record<string,string>} options.getAliases 内置 + 自定义别名
- * @param {(text:string) => Array<object>} options.complete 既有富补全
+ * @param {(query: string) => string | null} [options.help] 宿主命令服务的帮助入口
+ * @param {string} [options.keymapText] 公共键位说明（命令服务统一提供）
  * @param {(text:string) => object} options.run 既有 `submitCommandLine`
  * @param {() => boolean} options.cancel 既有 `cancelActiveCommand`
  * @param {(text:string) => object|null} options.beforeSubmit 交互会话拦截
@@ -84,7 +119,8 @@ function chipLabel(chip) {
 export function createCad3dCommandProvider(options = {}) {
   const getCatalog = typeof options.getCatalog === 'function' ? options.getCatalog : () => []
   const getAliases = typeof options.getAliases === 'function' ? options.getAliases : () => ({})
-  const complete = typeof options.complete === 'function' ? options.complete : () => []
+  const helpOf = typeof options.help === 'function' ? options.help : null
+  const keymapText = typeof options.keymapText === 'string' ? options.keymapText : ''
   const run = typeof options.run === 'function' ? options.run : () => ({ ok: true })
   const cancelActive = typeof options.cancel === 'function' ? options.cancel : () => false
   const beforeSubmit = typeof options.beforeSubmit === 'function' ? options.beforeSubmit : null
@@ -194,6 +230,18 @@ export function createCad3dCommandProvider(options = {}) {
     }
   }
 
+  /**
+   * 默认说明行：公共键位（命令服务提供）+ 3D 差异（Backspace 会话回退）。
+   * 2D 的说明行沿用同一份公共键位，因此两专业的 Enter/Esc/Tab/↑↓/Ctrl+L/?
+   * 文案一致，差异只追加各自领域说明。
+   */
+  function defaultInputHint() {
+    const parts = [DEFAULT_INPUT_HINT_PREFIX]
+    if (keymapText !== '') parts.push(keymapText)
+    parts.push(DEFAULT_INPUT_HINT_SUFFIX)
+    return parts.join('；')
+  }
+
   function defaultPrompt() {
     const state = completionState()
     if (state?.open === true && Array.isArray(state.candidates) && state.candidates.length > 0) {
@@ -204,7 +252,7 @@ export function createCad3dCommandProvider(options = {}) {
       }
     }
     const value = inputValue().trim()
-    if (value === '') return DEFAULT_INPUT_HINT
+    if (value === '') return defaultInputHint()
     return `当前输入：${value}（Enter 执行，Esc 清空）`
   }
 
@@ -369,6 +417,20 @@ export function createCad3dCommandProvider(options = {}) {
       return finish(result, value)
     }
     echo(value)
+    // P346：帮助内容来自命令注册表（服务传入条目/格式化）；旧宿主没有
+    // help 入口时退回 `submitCommandLine` 里既有的 `?` 帮助实现。
+    if (helpOf !== null) {
+      let output = null
+      try {
+        output = helpOf(value.slice(1).trim())
+      } catch (error) {
+        warn('命令帮助渲染失败', error)
+        output = null
+      }
+      if (typeof output === 'string' && output.trim() !== '') {
+        return finish({ ok: true, output, executed: false }, value)
+      }
+    }
     return runAndFinish(value)
   }
 
@@ -443,8 +505,9 @@ export function createCad3dCommandProvider(options = {}) {
         aliases: byId.get(entry.id) ?? [],
         group: 'cad3d.command',
         order: definitions.length,
-        description: `三维命令：${entry.id}`,
-        meta: { kind: 'cad3d' },
+        // P346：可用性也来自既有命令描述符；补全/帮助共用一个判断，避免两处口径。
+        availability: availabilityOf(entry.enabled, entry.disabledReason),
+        meta: { kind: 'cad3d', groupLabel: '建模命令' },
       })
     }
     return definitions
@@ -460,9 +523,20 @@ export function createCad3dCommandProvider(options = {}) {
     /** 只解析，不执行：选项族/别名/`?` 的既有语义全部复用。 */
     parse(context) {
       const raw = typeof context?.raw === 'string' ? context.raw : ''
+      // P346：命令服务已经用库的 tokenizer 切好 token（引号规则只有一份）；
+      // 领域解析直接用这份 token，不再自己再写一遍词法。旧调用方只给 raw
+      // 时仍退回 provider 自己的 tokenizer（旧宿主回退路径）。
+      const tokens = Array.isArray(context?.tokens)
+        ? context.tokens
+            .map((token) => (typeof token === 'string' ? token : token?.value))
+            .filter((value) => typeof value === 'string')
+        : null
       let parsed = null
       try {
-        parsed = parseCommandInput(raw, { aliases: getAliases() })
+        parsed = parseCommandInput(raw, {
+          aliases: getAliases(),
+          ...(tokens === null ? {} : { tokens }),
+        })
       } catch (error) {
         warn('命令解析失败', error)
         parsed = { kind: 'invalid', message: '命令解析失败。', hint: '请检查输入后重试。' }
@@ -477,31 +551,34 @@ export function createCad3dCommandProvider(options = {}) {
 
     cancel,
 
-    /** 补全数据源与旧实现完全一致（别名/id/标题，最多 8 条）。 */
-    completion(text) {
-      let rows = []
-      try {
-        rows = complete(typeof text === 'string' ? text : '')
-      } catch (error) {
-        warn('命令补全失败', error)
-        rows = []
+    /**
+     * `?` 帮助：内容一律来自服务传入的注册表条目（P346）。
+     *
+     * 领域顺序仍归 provider：选项族（`?cplane` / `?mesh.weld`）先于同名命令，
+     * 精确 id/别名给单条详情，其余查询走注册表搜索列表。这样 `?cplane` 的
+     * 选项说明、`?line` 的“标题 + id + 别名”文案都与迁移前一致，但命令表
+     * 不再由本文件维护。
+     */
+    help(context) {
+      const entries = Array.isArray(context?.entries) ? context.entries : []
+      const format = context?.format
+      if (format === null || typeof format !== 'object') return null
+      const query = typeof context?.query === 'string' ? context.query.trim() : ''
+      const keymap = typeof context?.keymap === 'string' ? context.keymap : ''
+      const footer = keymap === '' ? null : `键位：${keymap}`
+      if (query === '') {
+        return `${formatOptionsIndex()}\n\n${format.list(entries, { footer })}`
       }
-      return (Array.isArray(rows) ? rows : [])
-        .slice(0, COMMANDLINE_COMPLETION_LIMIT)
-        .map((row) => ({
-          id: typeof row?.id === 'string' ? row.id : '',
-          title: typeof row?.title === 'string' ? row.title : '',
-          aliases: Array.isArray(row?.aliases) ? row.aliases : [],
-          label: typeof row?.label === 'string' ? row.label : '',
-          value:
-            typeof row?.label === 'string' && row.label !== ''
-              ? row.label
-              : typeof row?.id === 'string'
-                ? row.id
-                : '',
-          score: Number.isFinite(row?.score) ? row.score : 0,
-          kind: 'command',
-        }))
+      const family = commandFamilyOf(query)
+      if (family !== null) return formatOptionFamilyHelp(family)
+      const token = query.split(/\s+/u)[0] ?? ''
+      const exact = format.resolve(entries, token)
+      if (exact !== null) return format.detail(exact)
+      const matches = format.search(entries, query)
+      if (matches.length === 0) {
+        return `没有命令或选项「${query}」。输入 ? 查看全部命令与选项。`
+      }
+      return format.list(matches, { groups: false })
     },
 
     dock: {
