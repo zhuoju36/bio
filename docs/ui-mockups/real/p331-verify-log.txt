@@ -1,10 +1,10 @@
-演示服务 PID=1375866（端口 5491，数据 /tmp/p331-acc-data）
+演示服务 PID=1454437（端口 5491，数据 /tmp/p331-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5491
 演示服务已启动：http://127.0.0.1:5491/
 PASS 演示服务启动（BIO_PROFILE=struct）
 PASS steel-frame 工作区打开（结构 + 工作台 + 钢/混凝土客户端装配完成）
-PASS 钢结构页签存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
-PASS 混凝土页签存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
+PASS 钢结构页签存在：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS 混凝土页签存在：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
 PASS P331-01 基础包（含 client）无 steel-design import
 PASS P331-01 基础包（含 client）无 concrete-design import
 PASS provider 注册：steel-utilization：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"},{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
@@ -36,7 +36,7 @@ PASS P331-05 色条标题 = 钢结构 D/C 利用率：钢结构 D/C 利用率
 按构件包络最大 D/C，不按站/单元 · 最大 D/C 0.8672 · 色阶固定 0–1（0
 PASS P331-05 色阶上界有限正数：1
 PASS P331-05 线框仍只有 1 个构件批次：1
-PASS P331-06 改钢设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/steel-design/2y_LBXQf52au_N9RgcBsBj.json","state":{"documentGuid":"2y_LBXQf52au$N9
+PASS P331-06 改钢设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/steel-design/3MonR9YfPA396UpnIgM6iO.json","state":{"documentGuid":"3MonR9YfPA396Up
 PASS P331-06 参数变化后「D/C 云图」禁用并提示过期
 PASS P331-06 服务端把旧钢结果判为过期
 PASS P331-06 重新验算后云图恢复 3 根
@@ -64,13 +64,13 @@ PASS P331-10 色条标题 = 混凝土 D/C：混凝土 D/C
 0.0000
 按构件控制 D/C，不按站/单元 · 最大 D/C 0.3560 · 色阶固定 0–1（0 绿 / 0
 PASS P331-10 混凝土色阶上界有限正数：1
-PASS P331-11 改混凝土设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/concrete-design/2afZMFQr1Dtgz5B33QTxmV.json","state":{"documentGuid":"2afZMFQr1Dtg
+PASS P331-11 改混凝土设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/concrete-design/3FNjp_HU12RAJFIC5Tm4nR.json","state":{"documentGuid":"3FNjp$HU12RA
 PASS P331-11 参数变化后混凝土「D/C 云图」禁用并提示过期
 PASS P331-11 服务端把旧混凝土结果判为过期
 PASS P331-11 混凝土重新验算后云图恢复 3 根
 PASS P331-12 禁用混凝土插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
 PASS P331-12 禁用后 /api/concrete 503（无残留路由）
-PASS P331-12 禁用后 Ribbon 无「混凝土」页签：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS P331-12 禁用后 Ribbon 无「混凝土」页签：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
 PASS P331-12 禁用后 concrete.dc 从基础注册表注销：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"}]
 PASS P331-12 禁用混凝土不影响钢 provider
 PASS P331-12 禁用后混凝土命令消失
@@ -79,7 +79,7 @@ PASS P331-12 禁用后基础三维视口正常挂载
 PASS P331-12 重新启用混凝土插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
 PASS P331-13 禁用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
 PASS P331-13 禁用后 /api/steel 503（无残留路由）
-PASS P331-13 禁用后 Ribbon 无「钢结构」页签：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 混凝土
+PASS P331-13 禁用后 Ribbon 无「钢结构」页签：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 混凝土
 PASS P331-13 禁用后 steel-utilization 从基础注册表注销：[{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
 PASS P331-13 禁用钢不影响混凝土 provider
 PASS P331-13 禁用后钢结构命令消失

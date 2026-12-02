@@ -338,6 +338,7 @@ function createHarness(
     themeStore?: ThemeStore
     title?: string
     subtitle?: string
+    workspaces?: readonly { id: string; name: string; description?: string }[]
     slotLayout?: Partial<Record<SlotId, SlotLayout>>
   } = {},
 ): Harness {
@@ -354,6 +355,7 @@ function createHarness(
     ...(options.themeStore !== undefined ? { themeStore: options.themeStore } : {}),
     title: options.title ?? 'BiO',
     ...(options.subtitle !== undefined ? { subtitle: options.subtitle } : {}),
+    ...(options.workspaces !== undefined ? { workspaces: options.workspaces } : {}),
     ...(options.slotLayout !== undefined ? { slotLayout: options.slotLayout } : {}),
   })
   return { doc, root, shell, store }
@@ -2064,14 +2066,33 @@ test('品牌：title 画在功能区选项卡条最左，副标题只做 tooltip
   assert.equal(brand.title, 'Building-in-One', '副标题不占版面，只做 tooltip')
   assert.equal(tabBar.childNodes[0], brand, '品牌字标在选项卡条最左侧')
 
-  // 左栏顶部只剩工作区行；旧标题/副标题/收起按钮都不再渲染。
+  // 左栏顶部不再有项目/工作区选择行（P339 移到右栏「工作区」面板）；
+  // 旧标题/副标题/收起按钮也都不再渲染。
   // 设置入口已迁到 Ribbon「文件」选项卡（见 app.js 的 bio.file.settings）。
   const leftSlot = slotRoot(root, 'left')
   assert.equal(byClass(leftSlot, 'bio-rail-title').length, 0)
   assert.equal(byClass(leftSlot, 'bio-rail-subtitle').length, 0)
-  assert.equal(byClass(leftSlot, 'bio-rail-top').length, 1)
-  assert.equal(byClass(leftSlot, 'bio-workspace-select').length, 1)
+  assert.equal(byClass(leftSlot, 'bio-rail-top').length, 0)
+  assert.equal(byClass(leftSlot, 'bio-workspace-select').length, 0, '项目选择不再在左栏')
   assert.equal(byClass(leftSlot, 'bio-icon-button').length, 0, '左栏顶行不再有收起/设置按钮')
+})
+
+test('项目选择：mountWorkspaceSelect 把唯一的工作区下拉挂到给定容器，归还后移除', () => {
+  const { root, shell } = createHarness({
+    workspaces: [
+      { id: 'ws-a', name: '项目 A' },
+      { id: 'ws-b', name: '项目 B' },
+    ],
+  })
+  const container = root.ownerDocument.createElement('div')
+  root.append(container)
+  const detach = shell.mountWorkspaceSelect(container as unknown as HTMLElement)
+  const select = byClassOne(container, 'bio-workspace-select')
+  assert.ok(select, '容器里应出现工作区下拉')
+  assert.equal(byClass(root, 'bio-workspace-select').length, 1, '全页仍然只有一份下拉')
+  assert.equal(select.childNodes.length, 2)
+  detach()
+  assert.equal(byClass(root, 'bio-workspace-select').length, 0, '归还后从页面移除')
 })
 
 test('品牌：宿主没传 title 时功能区左侧不显示占位块', () => {

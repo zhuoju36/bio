@@ -1933,16 +1933,11 @@ function renderTreeHeading(view, state) {
     h(
       'span',
       { class: 'bio-model-tree-actions' },
-      button(
-        'expand-all',
-        t('workbench.tree.expand-all'),
-        t('workbench.tree.expand-all-title'),
-      ),
-      button(
-        'collapse-all',
-        t('workbench.tree.collapse-all'),
-        t('workbench.tree.collapse-all-title'),
-      ),
+      // P339 用户裁决：按钮**只显示符号**（+ / −），不再渲染「全部展开 /
+      // 全部折叠」文字——标题行右侧留给操作本身，文字说明放进 title 与
+      // aria-label（读屏与 hover 仍能知道它是"全部展开"）。
+      button('expand-all', '+', t('workbench.tree.expand-all-title')),
+      button('collapse-all', '−', t('workbench.tree.collapse-all-title')),
     ),
   )
 }
