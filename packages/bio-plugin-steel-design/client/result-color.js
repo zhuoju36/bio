@@ -40,6 +40,9 @@ import {
   createResultColorPayload,
   notifyResultColorProvidersChanged,
   registerResultColorProvider,
+  UTILIZATION_COLOR_NOTE,
+  UTILIZATION_PALETTE,
+  utilizationTicks,
 } from '../bio-plugin-struct/result-color.js'
 
 import { steelApi } from './api.js'
@@ -126,16 +129,21 @@ export function buildSteelUtilizationPayload(state) {
   // "面/体块不参与"由基础侧按几何判断后再补一句；这里只说钢结构自己的口径。
   notes.push('按构件包络最大 D/C，不按站/单元')
 
+  // 最大 D/C 只进脚注（让用户知道真实最大值），**不再**决定色阶上限：
+  // 色阶固定 0–1，D/C>1 夹到红端；数字仍显示真实值。
+  notes.push(`最大 D/C ${formatDc(maxDc)}`)
+  notes.push(UTILIZATION_COLOR_NOTE)
   return createResultColorPayload({
     min: 0,
-    max: maxDc,
+    max: 1,
+    palette: UTILIZATION_PALETTE,
     values,
     details,
-    // ticks 由**小到大**给（基础侧会翻成从上到下）；D/C 统一 4 位小数，
-    // 与钢结构结果对话框同一口径（`logic.js` 的 `formatDc`）。
+    // ticks 由**小到大**给（基础侧会翻成从上到下）；固定 0 / 0.5 / 1.0，
+    // 与 0–1 色阶一一对应（不再按本次最大值取中点）。
     legend: {
       title: STEEL_UTILIZATION_LABEL,
-      ticks: ['0.0000', formatDc(maxDc / 2), formatDc(maxDc)],
+      ticks: utilizationTicks(),
       note: notes.join(' · '),
     },
     visible: true,

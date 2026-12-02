@@ -36,6 +36,9 @@ import {
   createResultColorPayload,
   notifyResultColorProvidersChanged,
   registerResultColorProvider,
+  UTILIZATION_COLOR_NOTE,
+  UTILIZATION_PALETTE,
+  utilizationTicks,
 } from '../bio-plugin-struct/result-color.js'
 
 import { concreteApi } from './api.js'
@@ -107,15 +110,20 @@ export function buildConcreteDcPayload(state) {
   if (skipped > 0) notes.push(`${skipped} 根构件未参与（不适用或数据不完整）`)
   notes.push('按构件控制 D/C，不按站/单元')
 
+  // 最大 D/C 只进脚注（让用户知道真实最大值），**不再**决定色阶上限：
+  // 色阶固定 0–1，D/C>1 夹到红端；数字仍显示真实值。
+  notes.push(`最大 D/C ${formatDc(maxDc)}`)
+  notes.push(UTILIZATION_COLOR_NOTE)
   return createResultColorPayload({
     min: 0,
-    max: maxDc,
+    max: 1,
+    palette: UTILIZATION_PALETTE,
     values,
     details,
-    // ticks 由小到大（基础侧翻成从上到下）；D/C 4 位小数。
+    // ticks 由小到大（基础侧翻成从上到下）；固定 0 / 0.5 / 1.0。
     legend: {
       title: CONCRETE_DC_LABEL,
-      ticks: ['0.0000', formatDc(maxDc / 2), formatDc(maxDc)],
+      ticks: utilizationTicks(),
       note: notes.join(' · '),
     },
     visible: true,

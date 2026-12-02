@@ -143,6 +143,7 @@ test('格式化：非有限数不冒充 0；D/C 4 位；状态中文', () => {
   assert.equal(dcTone(0.5), 'ok')
   assert.equal(dcTone(0.9), 'warn')
   assert.equal(dcTone(1.2), 'error')
+  assert.equal(dcTone(1), 'error')
   assert.equal(dcTone(null), 'muted')
   assert.equal(dcColor(0.5), 'var(--bio-ok)')
 })
