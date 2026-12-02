@@ -5,6 +5,7 @@
 
 [中文](README.md) | **English**
 
+[![npm](https://img.shields.io/npm/v/@building-in-one/bio?color=cb3837&label=npm)](https://www.npmjs.com/package/@building-in-one/bio)
 [![status](https://img.shields.io/badge/status-v0.2%20alpha-orange)]()
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D24%20LTS-brightgreen)]()
@@ -74,12 +75,34 @@
 
 ## Quick Start
 
-### Prerequisites
+### Try in One Command (Recommended, Node.js ≥ 24 LTS)
+
+Published on npm ([`@building-in-one/bio`](https://www.npmjs.com/package/@building-in-one/bio)) — launch the local workbench without cloning the repo:
+
+```bash
+# Try immediately with npx (defaults to 3D modeling suite)
+npx @building-in-one/bio
+
+# Launch a specific discipline suite: structural | cad | arch | modeling
+npx @building-in-one/bio --profile structural
+```
+
+Or install globally for daily use and external plugin management:
+
+```bash
+npm install -g @building-in-one/bio
+
+bio --profile structural          # Start structural workbench → http://127.0.0.1:5199
+bio plugin list                   # List installed external user plugins
+bio plugin install <npm-package>  # Install an external plugin
+```
+
+> Companion Rust/WASM engines are also published on npm as [`@building-in-one/fem-wasm`](https://www.npmjs.com/package/@building-in-one/fem-wasm) and [`@building-in-one/draft-wasm`](https://www.npmjs.com/package/@building-in-one/draft-wasm).
+
+### Develop from Source
 
 - **Node.js ≥ 24 LTS**
 - **pnpm ≥ 11** (`pnpm-workspace.yaml`)
-
-### Build, Typecheck & Test
 
 ```bash
 git clone https://github.com/zhuoju36/bio.git && cd bio
@@ -92,7 +115,7 @@ pnpm run check:ai-tools # Validate AI tool manual parity (266 tools / 16 topics)
 pnpm run check:legal    # Verify dual-license, NOTICE, DISCLAIMER & publish boundaries
 ```
 
-### Launch Workbench
+### Launch Workbench from Source
 
 ```bash
 pnpm run demo:plugin    # Minimal SDK plugin example
