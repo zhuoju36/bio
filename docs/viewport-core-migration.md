@@ -1,6 +1,6 @@
 # 三维视口内核迁移路线图
 
-- 状态：Phase 2 已执行（picker / selection / hidden filter 抽入内核 + 结构视口接入；CAD3D 尚未接入）
+- 状态：Phase 3 已执行（camera presets / grid / section / gizmo 抽入内核；结构视口接入相机与网格，CAD3D 接入剖切与工作平面网格；Gizmo 只有内核契约，CAD3D 未接入）
 - 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
@@ -534,6 +534,132 @@ BIO_P347_SKIP_PERF=1 node docs/ui-mockups/real/p347-acceptance.mjs   # 跳性能
 - 相机预设有截图对比
 - 剖切不破坏结果云图
 
+#### Phase 3 执行结果（2026-12-02，分支 `feat-p348`，基线 `8d4015b2`）
+
+范围与边界：
+
+- ✅ 新增内核模块：`camera-presets.ts`（透视/立面/平面/六向/`fit` 的纯相机数学 +
+  机架适配）/ `grid.ts`（布局、顶点色网格、世界坐标轴、场景对象生命周期）/
+  `section.ts`（剖切状态数学、裁剪平面、逐材质挂载、示意面与清理）/
+  `gizmo.ts`（translate/rotate/scale + 中心方块、局部/全局坐标系、屏幕恒定大小、
+  按类型优先级的拾取与 `onPick`/`onHover` 回调）；
+- ✅ `fitDistance` 从宿主搬到 `camera-presets.ts` 成为**唯一实现**；宿主 `fit()` /
+  结构视口预设与 fit 全部走同一个公式；
+- ✅ **结构视口接入**：`1/2/3` 相机预设与 `fit` 走内核（方向/up/距离/near-far/
+  控制器距离限制），工作平面网格走内核（保留显示/隐藏、1 m 格距与 200ms 平面
+  过渡），`applyPreset` 的"预设 2/3 联动工作平面"仍留在领域层；
+- ✅ **CAD3D 接入**：剖切走内核（`geo-section.js` 数学改为转出内核；
+  几何覆盖层与 B-rep 实体视口都用 `createSection` 挂裁剪平面/画示意面）；
+  CPlane 工作平面网格走内核 `createGrid`（显隐不重建、切平面换朝向）；
+- ⛔ **Gizmo 未接入 CAD3D**：CAD3D 的 `Gumball` 绑定拖拽/控制点/外部目标
+  （实体/SDF）/数值输入与提交撤销，行为面远大于"画三根轴+拾取"。本阶段只交付
+  内核契约与测试，不改 CAD3D Gumball 一行行为（选择/拖拽/提交保持原样）；
+- ⛔ **CAD3D 没有接入 camera-presets**：CAD3D 现有的是**工作平面（CPlane）预设**，
+  不是相机视图预设；新增相机预设入口会改变命令/交互语义，按任务边界不做；
+- ⛔ 结构没有剖切功能，因此结构侧没有 `section` 接线（保持"无"）；
+- ⛔ 不改命令/结果/加载语义；不重建视口；旧路径
+  `?bioViewportHost=legacy` 整段保留。
+
+交付物：
+
+| 交付 | 路径 | 状态 |
+|---|---|---|
+| 相机预设内核 | `packages/bio-viewport/src/camera-presets.ts` | ✅ 预设/方向/up、预设与 fit 摆放、机架适配、`fitDistance` 唯一实现 |
+| 网格内核 | `packages/bio-viewport/src/grid.ts` | ✅ `gridLayout` / `buildGrid` / `buildAxes` / `createGrid`（显隐/布局/摆位/释放） |
+| 剖切内核 | `packages/bio-viewport/src/section.ts` | ✅ 状态数学 + `THREE.Plane[]` + 逐材质挂载 + 示意面 + 清理 |
+| 手柄内核 | `packages/bio-viewport/src/gizmo.ts` | ✅ 三类手柄 + 中心方块、局部/全局、80px 屏幕恒定大小、优先级拾取/回调 |
+| 内核单测 | `packages/bio-viewport/src/*.test.ts` | ✅ **104 项**（Phase 1 31 + Phase 2 43 + Phase 3 30） |
+| 宿主去重 | `packages/bio-viewport/src/host/viewport-host.ts` | ✅ `fitDistance` 改为转出 `camera-presets.ts` |
+| 结构接入 | `packages/bio-plugin-struct/client/viewport.js`、`workplane.js` | ✅ 预设/fit/网格走内核；`workplaneGridLayout` 转出内核；诊断增加 `camera.up` 与 `grid` |
+| CAD3D 剖切 | `packages/bio-plugin-cad3d/client/geo-section.js`、`geo-viewport.js`、`viewport.js` | ✅ 状态数学/裁剪平面/示意面走内核 |
+| CAD3D 网格 | `packages/bio-plugin-cad3d/client/geo-viewport.js` | ✅ CPlane 网格走内核；诊断透出 position/quaternion |
+| 依赖 | `packages/bio-plugin-cad3d/package.json`、`pnpm-lock.yaml` | ✅ CAD3D 声明 `@building-in-one/bio-viewport` |
+| 真机验收 | `docs/ui-mockups/real/p348-acceptance.mjs`、`p348-verify-log.txt` | ✅ **70/70 PASS** |
+| 性能对比 | `docs/ui-mockups/real/p348-perf.json` | ✅ 同机 A/B（Phase 2 客户端源码） |
+| 浏览器下发 | `examples/bio-demo-web/server.ts` | ✅ 未改：`/vendor/bio-viewport/` 已按 dist 文件下发，新模块随 `index.js` 导出 |
+
+结构接入映射（行为逐项对齐）：
+
+| 旧结构视口 | 新内核 |
+|---|---|
+| `applyPreset` 的 `directions` / `ups` / `G.fitDistance(radius, fov, aspect, 1.25)` | `applyCameraPreset(rig, 1/2/3, box)`（`camera-presets.ts`） |
+| `applyFit` 的 1.2 外扩 / near / far / min-maxDistance | `applyCameraFit(rig, box, { margin:1.2, … })` |
+| `buildWorkplaneGrid(layout, palette.workplaneGrid)` | `createGrid({ layout, material: palette.workplaneGrid })` |
+| `workplaneGridLayout(span, spacing)` | `gridLayout(span, spacing)`（结构侧只保留同名转出） |
+| `grid.position/quaternion` + 200ms tween | `grid.setTransform(...)` / `grid.object.position.quaternion` + 同一 tween |
+| `disposeObject(grid)` | `grid.dispose()`（共享 palette 材质标记为外部材质，不回收） |
+| 预设 2/3 的 `applyWorkplane({ axis })` | 留在结构视口（领域语义） |
+
+CAD3D 接入映射：
+
+| 旧 CAD3D | 新内核 |
+|---|---|
+| `geo-section.js` 的 `sectionPlaneFromCPlane` / `sectionOffsetLimits` / `createSectionState` | 转出 `section.ts` 的同名数学（`constant` 口径不变） |
+| `geo-viewport.setSection` 的 `makeSectionPlanes` + 材质遍历 + 示意面重建/释放 | `createSection({ scene, materials })` + `apply()` / `attach()` / `dispose()` |
+| `viewport.setClippingPlanes` 的 `THREE.Plane` 数组 + `applyClippingToMaterials` | `createSection({ helper:false, materials })`（描述 → 方向+平面上一点 → 状态） |
+| `cplaneGridSegments` + 两段 `LineSegments` + `disposeCPlaneGrid` | `createGrid({ layout, colors, majorEvery:0 })` + `setLayout` / `setVisible` / `setTransform` |
+
+验收与回归（全部在本 worktree 真机跑过，host 为默认路径）：
+
+- `p348-acceptance.mjs`：**70/70**（内核浏览器契约 19 项 + 结构接入 20 项 +
+  同机 A/B 行为/截图 13 项 + 性能门禁 3 项 + legacy 旧路径 5 项 + CAD3D 9 项 +
+  环境 1 项；明细见 `p348-verify-log.txt`）；
+- 回归（本 worktree 真机跑过，全部 PASS）：`p235` 73/73、`p289` 105/105、
+  `p295` 54/54、`p296` 131/131、`p301` 65/65、`p312` 68/68、`p313` 71/71、
+  `p315` 73/73、`p324` 87/87、`p331` 80/80、`p338` 38/38；
+- `pnpm run build` / `pnpm run typecheck` / `pnpm run check:styles` 全 0；
+- `bio-viewport` 104 项、`bio-plugin-struct` client 797 项、`bio-plugin-cad3d`
+  client 1165 项 Node 测试全过。
+
+性能（同机、同 flags、headless Chromium + SwiftShader；**同进程 A/B**：
+基线页把 `/plugins/bio-plugin-struct/**` 路由到 Phase 2 提交 `8d4015b2` 的
+worktree，其余完全相同；详见 `p348-perf.json`）：
+
+| 指标 | Phase 2 源码（A/B 基线） | Phase 3（host） | 变化 |
+|---|---:|---:|---:|
+| 相机预设过渡（端到端，5 轮中位数） | 325.4 ms | 309.0 ms | −5.0% |
+| fit 过渡（端到端，5 轮中位数） | 331.0 ms | 330.5 ms | −0.2% |
+| 网格重建（15 轮最小） | 4.0 ms | 3.9 ms | −2.5% |
+
+> 门禁是**同机 A/B ≤ +10%**。预设/fit 过渡由 200ms 动画主导，端到端差异主要来自
+> 帧调度噪声；网格重建走最小轮（与 p347 微基准同一口径）。
+
+Phase 3 未做 / 风险（如实）：
+
+- **CAD3D Gumball 未接入内核 gizmo**：内核 `gizmo.ts` 已实现契约/生命周期/屏幕
+  恒定大小/拾取回调/局部全局坐标系，但 CAD3D 的 Gumball 还绑定拖拽预览、
+  控制点变换、外部目标（实体/SDF）提交、Tab 轴锁与数值输入。把这套行为迁进
+  内核远超 1–2 周且会直接改变既有拖拽/撤销语义；本阶段按任务允许的边界只交付
+  内核契约与测试；
+- **CAD3D 无相机视图预设**：只有工作平面（CPlane）预设；新增"前/后/左/右/俯/
+  仰"按钮属于新增命令与交互，Phase 3 不做（内核已具备 `applyCameraPreset`，
+  未来 CAD3D 接宿主时可直接用）；
+- **结构无剖切**：结构视口本来没有裁剪/剖切入口，本阶段没有凭空新增；
+- **结构网格"隐藏"仍释放几何**：与旧行为一致（`store.showGrid=false` 时几何
+  被释放，重新显示重建，generation 重置）；CAD3D 的 P271 语义是"只改 visible
+  不重建"，两者各自保留原语义，内核 `setVisible` / `setLayout` 都覆盖；
+- **CAD3D 实体视口只支持一个剖切面**：旧接口传数组、实际命令层只传 1 个；
+  内核 `section` 状态也是单平面。多平面剖切需要扩契约，不在本阶段伪装支持；
+- **CAD3D B-rep 材质裁剪在空文档下计数为 0**：内核会正确给已存在材质挂裁剪，
+  但验收页没有实体时 `clippedMaterialCount=0`；验收只断言"裁剪开关 + 平面数量"
+  与状态清理，不伪造材质计数；
+- **截图口径**：`.bio-viewport` 的 DOM 浮层（坐标读数/提示条）会被 element
+  screenshot 一并截入；验收截图前 `visibility:hidden` 这些浮层，只比较 WebGL
+  画面。浮层自身由 p295/p296 等 DOM 验收覆盖；
+- **A/B 依赖 git worktree**：首次运行会 `git worktree add /tmp/p348-baseline
+  8d4015b2`（只读客户端源码，不构建）；离线/裸仓环境需设 `P348_BASELINE_REPO`；
+- **CI 仍未接 Playwright**：沿用 Phase 0–2 的"本机 Playwright"约定，缺依赖时
+  脚本以退出码 2 明确失败（本脚本未单独实现，按运行环境报错失败）。
+
+复现：
+
+```bash
+pnpm run build
+node docs/ui-mockups/real/p348-acceptance.mjs
+BIO_P348_SKIP_PERF=1 node docs/ui-mockups/real/p348-acceptance.mjs        # 跳性能 A/B
+BIO_P348_SKIP_SCREENSHOT=1 node docs/ui-mockups/real/p348-acceptance.mjs  # 跳截图对比
+```
+
 ### Phase 4：colorbar / HUD / toast / overlay（1 周）
 
 抽取：
@@ -669,5 +795,7 @@ bio-viewport/
    （见 §5 Phase 1 执行结果）
 4. ✅ Phase 2：picker / selection / hidden filter 抽取；结构接入（见 §5 Phase 2
    执行结果）
-5. Phase 3：gizmo / 相机预设 / 网格 / 剖切；结构先接，CAD3D 再接 host
-6. 每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中
+5. ✅ Phase 3：相机预设 / 网格 / 剖切 / 手柄抽入内核；结构接入相机与网格，
+   CAD3D 接入剖切与工作平面网格，Gizmo 只落内核契约（见 §5 Phase 3 执行结果）
+6. Phase 4：colorbar / HUD / toast / overlay 抽取
+7. 每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中
