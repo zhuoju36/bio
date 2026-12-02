@@ -157,14 +157,38 @@ function defaultCurves(
   return { x: 'b', y: 'c' }
 }
 
-function findFrameSection(document: ProjectDocument, member: DocumentMember): FrameSectionDef | undefined {
-  if (member.sectionId === undefined) return undefined
-  return document.frameSections.find((candidate) => candidate.id === member.sectionId)
+/**
+ * 文档级索引：截面 / 材料按 id 只建一次。
+ *
+ * 验算入口原先是「每构件 `document.frameSections.find` / `materials.find`」，
+ * 10k 构件时是 10⁸ 次比较的 O(N²) 扫描——与内力/判据无关的纯查找开销。
+ * 重复 id 时保留**第一个**，与 `Array.prototype.find` 的语义逐位一致。
+ */
+interface DocumentIndex {
+  readonly sectionById: ReadonlyMap<number, FrameSectionDef>
+  readonly materialById: ReadonlyMap<number, MaterialDef>
 }
 
-function findMaterial(document: ProjectDocument, member: DocumentMember): MaterialDef | undefined {
+function indexDocument(document: ProjectDocument): DocumentIndex {
+  const sectionById = new Map<number, FrameSectionDef>()
+  for (const section of document.frameSections) {
+    if (!sectionById.has(section.id)) sectionById.set(section.id, section)
+  }
+  const materialById = new Map<number, MaterialDef>()
+  for (const material of document.materials) {
+    if (!materialById.has(material.id)) materialById.set(material.id, material)
+  }
+  return { sectionById, materialById }
+}
+
+function findFrameSection(index: DocumentIndex, member: DocumentMember): FrameSectionDef | undefined {
+  if (member.sectionId === undefined) return undefined
+  return index.sectionById.get(member.sectionId)
+}
+
+function findMaterial(index: DocumentIndex, member: DocumentMember): MaterialDef | undefined {
   if (member.materialId === undefined) return undefined
-  return document.materials.find((candidate) => candidate.id === member.materialId)
+  return index.materialById.get(member.materialId)
 }
 
 function lengthOf(member: DocumentMember): number | undefined {
@@ -182,13 +206,36 @@ function roleOf(member: DocumentMember): 'column' | 'beam' {
   return length > 0 && dz / length >= 0.9 ? 'column' : 'beam'
 }
 
-/** 由文档截面 / 覆盖截面解析设计截面。 */
+/** 截面解析结果（缓存里也只存这一份只读数据）。 */
+type SectionResolution =
+  | { readonly ok: true; readonly section: DesignSectionGeometry }
+  | { readonly ok: false; readonly reason: string }
+
+/**
+ * 设计截面缓存：同一 `{shape, params}` 只算一次几何特性。
+ *
+ * `computeDesignSection` 对 H 型钢要按 2000 条切片算塑性模量
+ * （`section-shapes.ts` 的 `plasticModulusBySlices`）——同一份截面被 10k 根
+ * 构件复用时，逐构件重算会占掉将近一半的验算时间。键由 `shape + 全参数`
+ * 规范化得到，返回的对象只读且不随构件变化。
+ */
+type SectionCache = Map<string, SectionResolution>
+
+function sectionSpecKey(spec: { readonly shape: string; readonly params: Readonly<Record<string, number>> }): string {
+  const params = Object.entries(spec.params)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, value]) => `${key}=${String(value)}`)
+    .join('&')
+  return `${spec.shape}|${params}`
+}
+
+/** 由文档截面 / 覆盖截面解析设计截面（带缓存）。 */
 function resolveSection(
   documentSection: FrameSectionDef | undefined,
   override: { readonly shape: 'h' | 'box' | 'ring'; readonly params: Readonly<Record<string, number>> } | null,
-): { readonly ok: true; readonly section: DesignSectionGeometry } | { readonly ok: false; readonly reason: string } {
-  const spec = override ?? (documentSection === undefined ? undefined : sectionSpecOfDocument(documentSection))
-  if (spec === undefined) {
+  cache: SectionCache,
+): SectionResolution {
+  if (override === null && documentSection === undefined) {
     return {
       ok: false,
       reason:
@@ -196,10 +243,17 @@ function resolveSection(
         '请先指定截面，或在钢结构设计组的「设计截面」覆盖项里给出。',
     }
   }
+  const spec = override ?? sectionSpecOfDocument(documentSection!)
   if (isSectionFailure(spec)) return { ok: false, reason: spec.reason }
+  const key = sectionSpecKey(spec)
+  const cached = cache.get(key)
+  if (cached !== undefined) return cached
   const computed = computeDesignSection(spec)
-  if (!computed.ok) return { ok: false, reason: computed.reason }
-  return { ok: true, section: computed }
+  const resolution: SectionResolution = computed.ok
+    ? { ok: true, section: computed }
+    : { ok: false, reason: computed.reason }
+  cache.set(key, resolution)
+  return resolution
 }
 
 /** 解析材料 → 牌号、fy/f、E。 */
@@ -262,12 +316,42 @@ function endForcesOf(caseResult: CaseResult): { readonly table?: EndForceTable; 
   return { table }
 }
 
-/** 元素长度与局部轴。 */
-function elementGeometry(
-  model: AnalysisModel,
+type ElementGeometryOutcome =
+  | { readonly ok: true; readonly axes: ReturnType<typeof frameAxes>; readonly length: number }
+  | { readonly ok: false; readonly reason: string }
+
+/**
+ * 端力单元几何缓存：`elementId → {axes, length}`。
+ *
+ * 原实现每次取端力都用 `model.elements.find` + 两次 `model.nodes.find`，并且
+ * `frameAxes` 也每组合重算一遍——同一根构件、同一单元在不同组合下几何完全
+ * 相同。按单元 id 建映射（重复 id 保留第一个，同 `Array.find`）后只算一次。
+ */
+function elementGeometryIndex(model: AnalysisModel): (elementId: number) => ElementGeometryOutcome {
+  const elementById = new Map<number, AnalysisModel['elements'][number]>()
+  for (const element of model.elements) {
+    if (!elementById.has(element.id)) elementById.set(element.id, element)
+  }
+  const nodeById = new Map<number, AnalysisModel['nodes'][number]>()
+  for (const node of model.nodes) {
+    if (!nodeById.has(node.id)) nodeById.set(node.id, node)
+  }
+  const cache = new Map<number, ElementGeometryOutcome>()
+  return (elementId: number): ElementGeometryOutcome => {
+    const cached = cache.get(elementId)
+    if (cached !== undefined) return cached
+    const computed = elementGeometryOf(elementId, elementById, nodeById)
+    cache.set(elementId, computed)
+    return computed
+  }
+}
+
+function elementGeometryOf(
   elementId: number,
-): { readonly ok: true; readonly axes: ReturnType<typeof frameAxes>; readonly length: number } | { readonly ok: false; readonly reason: string } {
-  const element = model.elements.find((candidate) => candidate.id === elementId)
+  elementById: ReadonlyMap<number, AnalysisModel['elements'][number]>,
+  nodeById: ReadonlyMap<number, AnalysisModel['nodes'][number]>,
+): ElementGeometryOutcome {
+  const element = elementById.get(elementId)
   if (element === undefined) {
     return { ok: false, reason: `派生模型里找不到单元 ${elementId}` }
   }
@@ -278,8 +362,11 @@ function elementGeometry(
     }
   }
   const [ni, nj] = element.nodes
-  const nodeI = model.nodes.find((candidate) => candidate.id === ni)
-  const nodeJ = model.nodes.find((candidate) => candidate.id === nj)
+  if (ni === undefined || nj === undefined) {
+    return { ok: false, reason: `单元 ${elementId} 的结点编号不完整` }
+  }
+  const nodeI = nodeById.get(ni)
+  const nodeJ = nodeById.get(nj)
   if (nodeI === undefined || nodeJ === undefined) {
     return { ok: false, reason: `单元 ${elementId} 引用的结点不在派生模型里` }
   }
@@ -367,11 +454,12 @@ function checkMemberAt(
 
 /** 单构件入口检查：任何不满足范围的项都返回原因（整根跳过）。 */
 function prepareMember(
-  document: ProjectDocument,
+  index: DocumentIndex,
   member: DocumentMember,
   state: SteelSidecar,
   warnings: string[],
   highRise: boolean,
+  sectionCache: SectionCache,
 ): { readonly ok: true; readonly context: MemberContext } | { readonly ok: false; readonly reason: string } {
   if (member.kind !== 'frame') {
     return { ok: false, reason: `构件 ${member.id} 不是框架构件（kind=${member.kind}），钢结构设计只做一维框架构件` }
@@ -398,10 +486,10 @@ function prepareMember(
     return { ok: false, reason: `构件 ${member.id} 的几何长度非法（两端重合或坐标非有限）` }
   }
   const resolved = resolveMemberDesign(member.id, state.preferences, state.groups, state.memberOverrides)
-  const documentSection = findFrameSection(document, member)
-  const sectionResult = resolveSection(documentSection, resolved.designSection)
+  const documentSection = findFrameSection(index, member)
+  const sectionResult = resolveSection(documentSection, resolved.designSection, sectionCache)
   if (!sectionResult.ok) return { ok: false, reason: `构件 ${member.id}：${sectionResult.reason}` }
-  const material = findMaterial(document, member)
+  const material = findMaterial(index, member)
   const steel = resolveSteel(material)
   if (!steel.ok) return { ok: false, reason: `构件 ${member.id}：${steel.reason}` }
   warnings.push(...steel.warnings)
@@ -606,11 +694,35 @@ export function runSteelDesign(
     )
   }
   const highRise = state.preferences.highRise
+  const documentIndex = indexDocument(document)
+  // 端力表按组合只建一次（原先每构件每组合都重建一张全模型 Map，10k 构件
+  // × 100 组合是 10⁹ 级插入）。这里不改变表的语义与顺序，只把重复工作提到
+  // 构件循环外；同一组合的失败原因也只解析一次。
+  const combinationTables = new Map<string, { readonly table?: EndForceTable; readonly reason?: string }>()
+  for (const combinationName of requested) {
+    const caseResult = run.result.combinations[combinationName]
+    if (caseResult === undefined) {
+      combinationTables.set(combinationName, {
+        reason: `组合 ${combinationName} 没有求解结果（可能被跳过）`,
+      })
+      continue
+    }
+    const forcesResult = endForcesOf(caseResult)
+    combinationTables.set(
+      combinationName,
+      forcesResult.table === undefined
+        ? { reason: `组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}` }
+        : { table: forcesResult.table },
+    )
+  }
+  // 单元几何（长度 + 局部轴）只算一次；同一单元在不同组合下完全相同。
+  const geometryOf = elementGeometryIndex(derived.model)
+  const sectionCache: SectionCache = new Map()
   const skippedMembers: SkippedMember[] = []
   const members: SteelMemberResult[] = []
   for (const member of frameMembers) {
     const memberWarnings: string[] = []
-    const prepared = prepareMember(document, member, state, memberWarnings, highRise)
+    const prepared = prepareMember(documentIndex, member, state, memberWarnings, highRise, sectionCache)
     if (!prepared.ok) {
       skippedMembers.push({ memberId: member.id, name: member.name ?? `构件 ${member.id}`, reason: prepared.reason })
       continue
@@ -625,18 +737,15 @@ export function runSteelDesign(
       })
       continue
     }
+    const memberLength = lengthOf(member)
     const stationRecords = new Map<string, StationRecord>()
     const comboContexts = new Map<string, CombinationContext>()
     const comboFailures: string[] = []
     for (const combinationName of requested) {
-      const caseResult = run.result.combinations[combinationName]
-      if (caseResult === undefined) {
-        comboFailures.push(`组合 ${combinationName} 没有求解结果（可能被跳过）`)
-        continue
-      }
-      const forcesResult = endForcesOf(caseResult)
-      if (forcesResult.table === undefined) {
-        comboFailures.push(`组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}`)
+      // 表与失败原因在构件循环外已按组合解析一次（见 combinationTables）。
+      const forces = combinationTables.get(combinationName)
+      if (forces?.table === undefined) {
+        comboFailures.push(forces?.reason ?? `组合 ${combinationName}：没有局部端力`)
         continue
       }
       const elementSamples: {
@@ -647,7 +756,7 @@ export function runSteelDesign(
       }[] = []
       let failure: string | undefined
       for (const elementId of elementIds) {
-        const tuple = forcesResult.table.get(elementId)
+        const tuple = forces.table.get(elementId)
         if (tuple === undefined) {
           failure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
           break
@@ -659,7 +768,7 @@ export function runSteelDesign(
           failure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
           break
         }
-        const geometry = elementGeometry(derived.model, elementId)
+        const geometry = geometryOf(elementId)
         if (!geometry.ok) {
           failure = geometry.reason
           break
@@ -719,7 +828,7 @@ export function runSteelDesign(
       for (const entry of elementSamples) {
         for (const stationForces of entry.sample.stations) {
           const absolute = offset + stationForces.station
-          const ratio = absolute / (lengthOf(member) ?? absolute)
+          const ratio = absolute / (memberLength ?? absolute)
           const key = absolute.toFixed(6)
           let record = stationRecords.get(key)
           if (record === undefined) {
@@ -909,7 +1018,7 @@ export function runSteelDesign(
       Wy: context.section.Wy,
       ix: context.section.ix,
       iy: context.section.iy,
-      length: lengthOf(member) ?? 0,
+      length: memberLength ?? 0,
       lambdaX: context.lambdaX,
       lambdaY: context.lambdaY,
       l0x: context.l0x,
@@ -967,11 +1076,12 @@ export function memberSummaries(
   state: SteelSidecar,
 ): readonly import('./types.ts').SteelMemberSummary[] {
   const result: import('./types.ts').SteelMemberSummary[] = []
+  const index = indexDocument(document)
   for (const member of document.members) {
     if (member.kind !== 'frame') continue
     const resolved = resolveMemberDesign(member.id, state.preferences, state.groups, state.memberOverrides)
-    const section = findFrameSection(document, member)
-    const material = findMaterial(document, member)
+    const section = findFrameSection(index, member)
+    const material = findMaterial(index, member)
     const length = lengthOf(member) ?? 0
     result.push({
       id: member.id,
