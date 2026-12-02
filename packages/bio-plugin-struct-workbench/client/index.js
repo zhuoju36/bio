@@ -51,6 +51,7 @@ import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
 import { createModelLockStatusItem, guardModelEdit, withModelLock } from './model-lock.js'
+import { createSelectionStatusItem } from './selection-status.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
 import { createUnitsStatusItem } from './units-status.js'
 import {
@@ -961,6 +962,11 @@ export const workbenchClient = {
         disposers,
       }),
       registerStatusItem(api, createUnitsStatusItem(), { label: '单位', disposers }),
+      // P339：锁定按钮右侧的选择分类计数（节点 / 框架 / 面 / 体块）。
+      registerStatusItem(api, createSelectionStatusItem({ store }), {
+        label: '选中数量',
+        disposers,
+      }),
     ].filter((handle) => handle !== null)
     if (statusHandles.length > 0 && typeof store?.subscribe === 'function') {
       disposers.push(
