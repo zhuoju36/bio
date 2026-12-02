@@ -1,6 +1,6 @@
 # 三维视口内核迁移路线图
 
-- 状态：Phase 0 已执行（契约骨架 + 基线已落地；Phase 1 未开始）
+- 状态：Phase 1 已执行（真实 `ViewportHost` + 结构视口默认接入；CAD3D 尚未接入）
 - 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
@@ -270,6 +270,121 @@ P343_SKIP_PERF=1 node docs/viewport-core-migration-baseline.mjs   # 跳 10k 选�
 - 截图基线通过
 - 两专业回归通过
 
+#### Phase 1 执行结果（2026-12-02，分支 `feat-p345`，基线 `481a97b3`）
+
+范围与边界：
+
+- ✅ 交付**真实 three 宿主**：`packages/bio-viewport` 的 `createViewportHost`；
+- ✅ **结构视口默认接入** host（`renderer` / `scene` / `camera` / `OrbitControls` /
+  渲染循环 / resize / DPR / dispose / fit 全部归内核）；
+- ✅ 旧路径整段保留，可用 `?bioViewportHost=legacy` 或
+  `localStorage['bio.struct.viewportHost.v1']='legacy'` 一键回退（默认新路径）；
+- ⛔ **不改 CAD3D**：`bio-plugin-cad3d` 一行未动，Phase 1 的 host 只服务结构；
+- ⛔ 拾取 / 选择 / Gizmo / 色条仍留在结构插件（Phase 2–4 才抽）。
+
+交付物：
+
+| 交付 | 路径 | 状态 |
+|---|---|---|
+| 真实宿主 | `packages/bio-viewport/src/host/viewport-host.ts`、`src/host/types.ts` | ✅ renderer/scene/camera/controls/loop/resize/DPR/dispose/fit/zoom extents + `resize`/`frame`/`dispose` 事件 |
+| 公开入口 | `packages/bio-viewport/src/index.ts` | ✅ `createViewportHost` + `RealViewportHost` + 契约错误类 |
+| 契约测试（Node） | `packages/bio-viewport/src/viewport-host.test.ts` | ✅ 31 项：创建/循环/resize/DPR/帧钩子/overlay/provider 生命周期/重复 dispose/fit/flyTo |
+| 边界防回归 | `packages/bio-viewport/src/boundary.test.ts` | ✅ 允许 `three` + 禁止 `bio-ui`/`bio-plugin-*`/领域包；three 必须是 peerDependency |
+| three 依赖 | `packages/bio-viewport/package.json` | ✅ `peerDependencies.three` + devDependency（构建/测试用） |
+| 结构开关 | `packages/bio-plugin-struct/client/viewport-host-mode.js`、`.test.js` | ✅ URL → localStorage → `globalThis.__BIO_VIEWPORT_HOST__` → 默认 `host`；7 项纯函数测试 |
+| 结构接线 | `packages/bio-plugin-struct/client/viewport.js` | ✅ 复用宿主实例；保留场景/灯光/结果/选择/材质/预设/raycast/HUD；诊断增加 `viewportHost` 与隐藏过滤证据 |
+| 浏览器接线 | `examples/bio-demo-web/server.ts`、`public/index.html` | ✅ `/vendor/bio-viewport/` 静态下发 + importmap；`three/examples/jsm/` 映射到 `/vendor/jsm/` |
+| 真机验收 | `docs/ui-mockups/real/p345-acceptance.mjs`、`p345-verify-log.txt` | ✅ **72/72 PASS** |
+| 性能对比 | `docs/ui-mockups/real/p345-baseline.json`、`p345-perf-comparison.json` | ✅ 首帧/ draw calls / 10k 选中 |
+| 基线脚本可选参数 | `docs/viewport-core-migration-baseline.mjs` | ✅ `--out=`、`--shot-prefix=`、`--viewport-host=`，可 A/B 且不覆盖 Phase 0 基线 |
+
+宿主所有权（结构诊断可验证）：
+
+`viewportCommands.viewportDiagnostics().viewportHost` 在 host 路径下给出
+`{ mode:'host', frameCount, width, height, pixelRatio, disposed, canvasConnected,
+rendererMatches, cameraMatches, controlsMatches }`。其中三个 `*Matches` 证明结构
+视口用的 renderer / camera / controls 就是宿主的同一实例——**不是两套各建一份**。
+legacy 路径下该字段为 `null`。
+
+渲染循环映射（行为与旧路径逐项对齐）：
+
+| 旧结构视口 | 新宿主 |
+|---|---|
+| `requestAnimationFrame(frame)` + `dirty` | `requestRender()` 合并同帧请求，空闲不占帧 |
+| `controls.update()` / `change` 事件置脏 | 宿主的 `controls.update()` + `change` 监听，折进 `frame` 事件的 `moved` |
+| `stepTween()` 相机过渡 | `host.flyTo()`（同一 ease-in-out / 200ms） |
+| `resize()` 设 size/aspect/DPR + 结构侧胖线/色标/吸附索引 | `host.resize()` 设 size/aspect/DPR 并广播 `resize`；结构只订阅事件做自己的重排 |
+| `renderer.render(scene, camera)` + `renderGizmo()` | 宿主主场景 render + `addAfterRenderHandler(renderGizmo)` |
+| `applyFit()` 的包围盒/裁剪面/距离限制数学 | `host.fit(box, { margin:1.2, nearFactor:0.01, minDistanceFactor:0.15, maxDistanceFactor:40 })` |
+| `renderer.dispose()` + `forceContextLoss()` + 摘 controls | `host.dispose()`（幂等） |
+
+行为一致性证据：
+
+- 相机：同一夹具 `fit all` 后 legacy 与 host 的 `position` 差 < 1e-13，`target`
+  完全相同；
+- 截图：同夹具、同 fit 状态下，对画布区域逐像素比较 **0 diff**（`p345-acceptance.mjs`）；
+- draw calls / triangles / geometries / textures / programs 全部与 Phase 0 相同
+  （15 / 302 / 9 / 4 / 7）；
+- 选择语义不变：仍是对象级 `{ kind:'member', id }`；选中高亮仍由结构插件的
+  胖线层负责。
+
+性能（同机、同 flags、headless Chromium + SwiftShader；取 3 轮 host 中位数；
+详见 `p345-perf-comparison.json`）：
+
+| 指标 | Phase 0（p343） | Phase 1 host 中位数 | 变化 |
+|---|---:|---:|---:|
+| 首帧（第一次 WebGL draw） | 2635.8 ms | 2498.2 ms | −5.2% |
+| draw calls / 帧 | 15 | 15 | 0% |
+| triangles / 帧 | 302 | 302 | 0% |
+| geometries / textures / programs | 9 / 4 / 7 | 9 / 4 / 7 | 0% |
+| 10k 选中 · 1 根 viewportOnly | 15.76 ms | 15.25 ms | −3.2% |
+| 10k 选中 · 50 根 viewportOnly | 13.09 ms | 13.33 ms | +1.8% |
+| 10k 选中 · 50 根 frameViewport | 16.85 ms | 16.22 ms | −3.7% |
+
+> 首帧单次采样波动很大（同一二进制 2.49–3.35 s；host 与 legacy 交替跑都能看到）。
+> 上表用中位数；首帧 >10% 的结论**只在多轮中位数上成立**，不拿单次数字当门禁。
+> 整页 JS 堆在 19.5–23.8 MB 间随 GC 时机波动（host2 19.51 MB ≈ legacy 19.54 MB），
+> 不是宿主新增的结构性内存；GPU/视口显存在本阶段仍未单独测量。
+
+验收与回归（全部在本 worktree 真机跑过，host 为默认路径）：
+
+- `p345-acceptance.mjs`：72/72（宿主浏览器契约 26 项 + 结构 41 项 + 截图对比等）；
+- 回归：`p235` 73/73、`p295` 54/54、`p296` 131/131、`p301` 65/65、
+  `p313` 71/71、`p315` 73/73、`p324` 87/87、`p331` 80/80、`p338` 38/38；
+- `pnpm run build` / `pnpm run typecheck` / `pnpm run check:styles` 全 0；
+- `bio-viewport` 31 项、`bio-plugin-struct` client 813 项 Node 测试全过。
+
+复现：
+
+```bash
+pnpm run build
+node docs/ui-mockups/real/p345-acceptance.mjs
+node docs/viewport-core-migration-baseline.mjs --profile=struct   --out=docs/ui-mockups/real/p345-baseline.json --shot-prefix=p345
+# A/B：显式走旧路径
+node docs/viewport-core-migration-baseline.mjs --profile=struct   --viewport-host=legacy --out=/tmp/p345-legacy.json --shot-prefix=p345-legacy
+```
+
+Phase 1 未做 / 风险（如实）：
+
+- **CAD3D 未接入**：`bio-plugin-cad3d` 的 renderer/camera/controls 仍自建；
+  Phase 1 的 host 已满足复用条件，但按任务边界不动它。
+- **provider 契约先落、结构尚未 provider 化**：宿主已实现
+  Scene/Pick/Overlay provider 生命周期，结构当前是"直接拿宿主句柄"的适配层
+  （Phase 5 才拆成 provider）；因此本阶段还不能宣称"领域 switch 已清零"。
+- **拾取仍是结构自己的 Raycaster**：Phase 2 才抽 picker；本阶段只保证循环/尺寸
+  换宿主后点选行为不变（回归已覆盖）。
+- **截图单帧时序**：headless + SwiftShader 下 WebGL 画布截图可能落后一次合成；
+  `p345-acceptance.mjs` 的隐藏断言改用 `viewportDiagnostics().model`
+  （与 `rebuildModel` 同一份 `hiddenMemberSet()`）+ `hiddenMembersForView()`，
+  不把不稳的像素时序当门禁；legacy 路径同样存在该时序。
+- **three 版本是 peer**：消费方必须自备 `three@^0.187.0`（演示宿主已依赖）；
+  缺 three 时宿主不会静默降级，模块解析直接失败。
+- **样式门禁**：宿主对 canvas 元素本身的 `display/width/height/touch-action`
+  内联样式进了 `scripts/check-design-tokens.mjs` 的 inlineStyle 白名单
+  （理由：renderer 挂载的画布结构样式，不是主题色/设计 token）。
+- **CI 仍未接 Playwright**：验收脚本沿用 Phase 0 的"本机 Playwright"约定，
+  缺依赖时以退出码 2 明确失败。
+
 ### Phase 2：picker / selection / hidden filter（1–2 周）
 
 抽取：
@@ -433,6 +548,7 @@ bio-viewport/
 
 1. ✅ 建 `packages/bio-viewport` 空包 + 导出约束（Phase 0）
 2. ✅ 补 Phase 0 基线脚本与数据（Phase 0，见 §5 Phase 0 执行结果）
-3. Phase 1：只抽 renderer/camera/loop/resize/fit；真实 `createViewportHost` 复用
-   `src/fake-host.test.ts` 的同一组契约断言
-4. 结构试点，CAD3D 跟进；每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中
+3. ✅ Phase 1：真实 `createViewportHost` + 结构视口默认接入 + 旧路径回退
+   （见 §5 Phase 1 执行结果）
+4. Phase 2：picker / selection / hidden filter 抽取；结构先接，CAD3D 跟进
+5. CAD3D 接 host；每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中

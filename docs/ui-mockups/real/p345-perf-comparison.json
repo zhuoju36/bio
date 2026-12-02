@@ -1,0 +1,207 @@
+{
+  "title": "P345 视口内核 Phase 1 性能对比（headless Chromium + SwiftShader）",
+  "generatedAt": "2026-12-02",
+  "method": {
+    "environment": "Linux x64 headless Chromium 1234（Playwright 1.64），1600x1000，SwiftShader 软件光栅；首帧=页面内第一次 WebGL draw，draw calls/triangles=GL 层一帧全部 draw。",
+    "selection": "10x10 跨 x 30 层 = 10230 根构件；CDP Performance.getMetrics().ScriptDuration 差值，5 轮热身后取中位数；这里只列 viewportOnly / withWorkbench / frameViewport 的 scriptDuration 中位数。",
+    "note": "单次采集受宿主负载影响明显（同一二进制首帧在 2.49–3.35 s 波动）；门禁看同机多轮趋势与中位数，不拿个位数 ms 当绝对门禁。p343 是 Phase 0 单次基线。"
+  },
+  "runs": {
+    "phase0 (legacy, committed)": {
+      "source": "docs/ui-mockups/real/p343-baseline.json",
+      "generatedAt": "2026-12-02T12:07:53.930Z",
+      "commit": "9978dcd7b5e0e9f224fca2d277300321d86d6013",
+      "metrics": {
+        "firstDrawMs": 2635.8,
+        "fcpMs": 412,
+        "drawCalls": 15,
+        "triangles": 302,
+        "geometries": 9,
+        "textures": 4,
+        "programs": 7,
+        "jsHeapUsedBytes": 20609487
+      },
+      "selection10kViewportScriptMedianMs": {
+        "one.viewportOnly": 15.76,
+        "one.withWorkbench": 78.95,
+        "one.frameViewport": 12.67,
+        "fifty.viewportOnly": 13.09,
+        "fifty.withWorkbench": 80.21,
+        "fifty.frameViewport": 16.85
+      }
+    },
+    "host run2": {
+      "source": "/tmp/p345-full-host2.json",
+      "generatedAt": "2026-12-02T12:38:42.671Z",
+      "commit": "481a97b3f95e99487940baaf6ddf815889b2897b",
+      "metrics": {
+        "firstDrawMs": 2498.2,
+        "fcpMs": 392,
+        "drawCalls": 15,
+        "triangles": 302,
+        "geometries": 9,
+        "textures": 4,
+        "programs": 7,
+        "jsHeapUsedBytes": 20459684
+      },
+      "selection10kViewportScriptMedianMs": {
+        "one.viewportOnly": 15.25,
+        "one.withWorkbench": 70.64,
+        "one.frameViewport": 12.41,
+        "fifty.viewportOnly": 13.33,
+        "fifty.withWorkbench": 83.17,
+        "fifty.frameViewport": 15.83
+      }
+    },
+    "host run3": {
+      "source": "/tmp/p345-full-host3.json",
+      "generatedAt": "2026-12-02T12:39:11.908Z",
+      "commit": "481a97b3f95e99487940baaf6ddf815889b2897b",
+      "metrics": {
+        "firstDrawMs": 2492,
+        "fcpMs": 392,
+        "drawCalls": 15,
+        "triangles": 302,
+        "geometries": 9,
+        "textures": 4,
+        "programs": 7,
+        "jsHeapUsedBytes": 24936775
+      },
+      "selection10kViewportScriptMedianMs": {
+        "one.viewportOnly": 20.45,
+        "one.withWorkbench": 75.86,
+        "one.frameViewport": 12.49,
+        "fifty.viewportOnly": 13.29,
+        "fifty.withWorkbench": 79.64,
+        "fifty.frameViewport": 16.22
+      }
+    },
+    "host run4 (committed p345-baseline)": {
+      "source": "docs/ui-mockups/real/p345-baseline.json",
+      "generatedAt": "2026-12-02T12:40:19.944Z",
+      "commit": "481a97b3f95e99487940baaf6ddf815889b2897b",
+      "metrics": {
+        "firstDrawMs": 2818.4,
+        "fcpMs": 464,
+        "drawCalls": 15,
+        "triangles": 302,
+        "geometries": 9,
+        "textures": 4,
+        "programs": 7,
+        "jsHeapUsedBytes": 24989582
+      },
+      "selection10kViewportScriptMedianMs": {
+        "one.viewportOnly": 14.66,
+        "one.withWorkbench": 73.84,
+        "one.frameViewport": 14.1,
+        "fifty.viewportOnly": 13.47,
+        "fifty.withWorkbench": 76.7,
+        "fifty.frameViewport": 16.23
+      }
+    },
+    "legacy run1 (A/B)": {
+      "source": "/tmp/p345-full-legacy1.json",
+      "generatedAt": "2026-12-02T12:39:40.365Z",
+      "commit": "481a97b3f95e99487940baaf6ddf815889b2897b",
+      "metrics": {
+        "firstDrawMs": 2626.4,
+        "fcpMs": 432,
+        "drawCalls": 15,
+        "triangles": 302,
+        "geometries": 9,
+        "textures": 4,
+        "programs": 7,
+        "jsHeapUsedBytes": 20489238
+      },
+      "selection10kViewportScriptMedianMs": {
+        "one.viewportOnly": 14.79,
+        "one.withWorkbench": 69.82,
+        "one.frameViewport": 12.72,
+        "fifty.viewportOnly": 13.13,
+        "fifty.withWorkbench": 83.37,
+        "fifty.frameViewport": 15.76
+      }
+    }
+  },
+  "summary": {
+    "hostRuns": [
+      "host run2",
+      "host run3",
+      "host run4 (committed p345-baseline)"
+    ],
+    "metrics": {
+      "firstDrawMs": {
+        "phase0": 2635.8,
+        "hostMedian": 2498.2,
+        "deltaPct": -5.22
+      },
+      "fcpMs": {
+        "phase0": 412,
+        "hostMedian": 392,
+        "deltaPct": -4.85
+      },
+      "drawCalls": {
+        "phase0": 15,
+        "hostMedian": 15,
+        "deltaPct": 0.0
+      },
+      "triangles": {
+        "phase0": 302,
+        "hostMedian": 302,
+        "deltaPct": 0.0
+      },
+      "geometries": {
+        "phase0": 9,
+        "hostMedian": 9,
+        "deltaPct": 0.0
+      },
+      "textures": {
+        "phase0": 4,
+        "hostMedian": 4,
+        "deltaPct": 0.0
+      },
+      "programs": {
+        "phase0": 7,
+        "hostMedian": 7,
+        "deltaPct": 0.0
+      },
+      "jsHeapUsedBytes": {
+        "phase0": 20609487,
+        "hostMedian": 24936775,
+        "deltaPct": 21.0
+      }
+    },
+    "selection10k": {
+      "one.viewportOnly": {
+        "phase0": 15.76,
+        "hostMedian": 15.25,
+        "deltaPct": -3.24
+      },
+      "one.withWorkbench": {
+        "phase0": 78.95,
+        "hostMedian": 73.84,
+        "deltaPct": -6.47
+      },
+      "one.frameViewport": {
+        "phase0": 12.67,
+        "hostMedian": 12.49,
+        "deltaPct": -1.42
+      },
+      "fifty.viewportOnly": {
+        "phase0": 13.09,
+        "hostMedian": 13.33,
+        "deltaPct": 1.83
+      },
+      "fifty.withWorkbench": {
+        "phase0": 80.21,
+        "hostMedian": 79.64,
+        "deltaPct": -0.71
+      },
+      "fifty.frameViewport": {
+        "phase0": 16.85,
+        "hostMedian": 16.22,
+        "deltaPct": -3.74
+      }
+    }
+  }
+}
