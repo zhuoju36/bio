@@ -51,6 +51,63 @@ export interface PickHit {
   readonly distance?: number
 }
 
+/**
+ * 选择集合并方式（Phase 2）：与结构/ CAD 现有修饰键语义一一对应。
+ *
+ *  - `replace`：无修饰键——新集合就是本次候选；
+ *  - `add`：Shift——保留旧集合并追加；
+ *  - `toggle`：Ctrl/Meta——逐项翻转。
+ */
+export type SelectionMode = 'replace' | 'add' | 'toggle'
+
+/** `SELECTION_MODES` 的运行时镜像（假 host / 契约测试做穷举校验）。 */
+export const SELECTION_MODES: readonly SelectionMode[] = ['replace', 'add', 'toggle']
+
+/**
+ * 选择变化的**来源**（Phase 2）：内核只做标签，不解释语义。
+ *
+ * 诊断/验收据此证明"点选、框选、模型树、命令、清空"走的是同一条选择管线。
+ */
+export type SelectionSource =
+  | 'pointer'
+  | 'box'
+  | 'tree'
+  | 'command'
+  | 'keyboard'
+  | 'api'
+  | 'store'
+
+/** `SELECTION_SOURCES` 的运行时镜像。 */
+export const SELECTION_SOURCES: readonly SelectionSource[] = [
+  'pointer',
+  'box',
+  'tree',
+  'command',
+  'keyboard',
+  'api',
+  'store',
+]
+
+/**
+ * 一次选择变化（Phase 2 契约）。
+ *
+ * `selected` 是变化后的完整集合（顺序 = 加入顺序，主选中见 `primary`）；
+ * `added` / `removed` 是相对上一次的差集；`filtered` 是因隐藏/不可用被丢弃的
+ * 候选数量（>0 时说明"点了但选不上"，验收据此证明隐藏过滤真的生效）。
+ */
+export interface SelectionChange {
+  readonly selected: readonly ViewportSelectionItem[]
+  readonly added: readonly ViewportSelectionItem[]
+  readonly removed: readonly ViewportSelectionItem[]
+  readonly primary: ViewportSelectionItem | null
+  readonly mode: SelectionMode
+  readonly source: SelectionSource
+  /** 被可选性过滤丢弃的候选数量。 */
+  readonly filtered: number
+  /** 单调递增；只有集合真的变了才 +1。 */
+  readonly revision: number
+}
+
 /** 场景 provider 每次 build 拿到的上下文。 */
 export interface SceneProviderContext {
   readonly scene: ViewportScene

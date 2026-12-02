@@ -5,19 +5,24 @@
  * 以及退化情况（零面积矩形、退化成点的线段、完全在外、端点恰在边界）。
  * 这些错误在截图里看不出来（只是"多选了一根"），只能靠单测。
  */
-import assert from 'node:assert/strict'
-import test from 'node:test'
 
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { pickScreenBox } from './picker.ts'
 import {
   normalizeBox,
   pointInBox,
   segmentInsideBox,
   segmentIntersectsBox,
   selectInBox,
-} from './box-select.js'
+} from './box-select.ts'
+import type { BoxActors } from './box-select.ts'
 
 /** 100×100 的参考矩形。 */
 const BOX = { left: 0, top: 0, right: 100, bottom: 100 }
+
+const asActors = (value: unknown): BoxActors<number> => value as unknown as BoxActors<number>
 
 test('normalizeBox：反向拖拽也得到同一个闭区间矩形', () => {
   assert.deepEqual(normalizeBox({ x: 10, y: 20 }, { x: 30, y: 50 }), {
@@ -87,7 +92,7 @@ test('退化：零面积矩形（只横向拖 / 只点一下）', () => {
 })
 
 test('selectInBox：窗口要完全包含，交叉碰到就选', () => {
-  const actors = {
+  const actors: BoxActors<number> = {
     nodes: [
       { id: 1, point: [50, 50] },
       { id: 2, point: [150, 50] },
@@ -99,16 +104,16 @@ test('selectInBox：窗口要完全包含，交叉碰到就选', () => {
     ],
   }
   const windowed = selectInBox(actors, BOX, 'window')
-  assert.deepEqual(windowed.members, [10], '窗口选择不选部分跨越的构件')
-  assert.deepEqual(windowed.nodes, [1, 3], '结点只看投影点，边界点算内')
+  assert.deepEqual(windowed.segments, [10], '窗口选择不选部分跨越的构件')
+  assert.deepEqual(windowed.points, [1, 3], '结点只看投影点，边界点算内')
 
   const crossing = selectInBox(actors, BOX, 'crossing')
-  assert.deepEqual(crossing.members, [10, 11], '交叉会选择碰到的构件')
-  assert.deepEqual(crossing.nodes, [1, 3], '结点两模式一致')
+  assert.deepEqual(crossing.segments, [10, 11], '交叉会选择碰到的构件')
+  assert.deepEqual(crossing.points, [1, 3], '结点两模式一致')
 })
 
 test('selectInBox：板的多条边必须一起判定（窗口要求全部在内）', () => {
-  const actors = {
+  const actors: BoxActors<number> = {
     segments: [
       { id: 20, a: [10, 10], b: [90, 10] },
       { id: 20, a: [90, 10], b: [90, 90] },
@@ -121,12 +126,12 @@ test('selectInBox：板的多条边必须一起判定（窗口要求全部在内
       { id: 21, a: [50, 90], b: [50, 10] },
     ],
   }
-  assert.deepEqual(selectInBox(actors, BOX, 'window').members, [20])
-  assert.deepEqual(selectInBox(actors, BOX, 'crossing').members, [20, 21])
+  assert.deepEqual(selectInBox(actors, BOX, 'window').segments, [20])
+  assert.deepEqual(selectInBox(actors, BOX, 'crossing').segments, [20, 21])
 })
 
 test('selectInBox：非法 id 忽略、结果去重且保持输入顺序', () => {
-  const actors = {
+  const actors = asActors({
     nodes: [
       { id: Number.NaN, point: [50, 50] },
       { id: 5, point: [50, 50] },
@@ -141,28 +146,48 @@ test('selectInBox：非法 id 忽略、结果去重且保持输入顺序', () =>
       { id: 1.5, a: [10, 10], b: [20, 20] },
       { id: 9, a: [10, 10], b: [20, 20] },
     ],
-  }
+  })
   const result = selectInBox(actors, BOX, 'crossing')
-  assert.deepEqual(result.nodes, [5, 7])
-  assert.deepEqual(result.members, [2, 9])
+  assert.deepEqual(result.points, [5, 7])
+  assert.deepEqual(result.segments, [2, 9])
 })
 
 test('selectInBox：畸形输入不抛异常，返回空结果', () => {
-  assert.deepEqual(selectInBox(null, BOX, 'window'), { members: [], nodes: [] })
-  assert.deepEqual(selectInBox({ nodes: 'nope', segments: 42 }, BOX, 'crossing'), {
-    members: [],
-    nodes: [],
+  assert.deepEqual(selectInBox(null, BOX, 'window'), { points: [], segments: [] })
+  assert.deepEqual(selectInBox(asActors({ nodes: 'nope', segments: 42 }), BOX, 'crossing'), {
+    points: [],
+    segments: [],
   })
-  const actors = {
-    nodes: [{ id: 1, point: null }, { id: 2, point: [Number.Infinity, 0] }],
+  const actors = asActors({
+    nodes: [{ id: 1, point: null }, { id: 2, point: [Number.POSITIVE_INFINITY, 0] }],
+    segments: [{ id: 3, a: null, b: [10, 10] }, { id: 4, a: [1, 2], b: ['x', 4] }, null],
+  })
+  assert.deepEqual(selectInBox(actors, BOX, 'window'), { points: [], segments: [] })
+  assert.deepEqual(selectInBox(actors, BOX, 'crossing'), { points: [], segments: [] })
+  // 坏矩形（normalizeBox 返回 null）不选任何东西。
+  assert.deepEqual(selectInBox(actors, null, 'window'), { points: [], segments: [] })
+})
+
+test('pickScreenBox：框中的候选再过一道统一可选性过滤', () => {
+  const actors: BoxActors<number> = {
+    nodes: [
+      { id: 1, point: [50, 50] },
+      { id: 2, point: [60, 60] },
+    ],
     segments: [
-      { id: 3, a: null, b: [10, 10] },
-      { id: 4, a: [1, 2], b: ['x', 4] },
-      null,
+      { id: 10, a: [10, 10], b: [90, 90] },
+      { id: 11, a: [10, 20], b: [90, 20] },
     ],
   }
-  assert.deepEqual(selectInBox(actors, BOX, 'window'), { members: [], nodes: [] })
-  assert.deepEqual(selectInBox(actors, BOX, 'crossing'), { members: [], nodes: [] })
-  // 坏矩形（normalizeBox 返回 null）不选任何东西。
-  assert.deepEqual(selectInBox(actors, null, 'window'), { members: [], nodes: [] })
+  const hiddenSegments = new Set([11])
+  const hiddenPoints = new Set([2])
+  const filtered = pickScreenBox(actors, BOX, 'window', (id, role) =>
+    role === 'segment' ? !hiddenSegments.has(id) : !hiddenPoints.has(id),
+  )
+  assert.deepEqual(filtered, { points: [1], segments: [10] }, '隐藏的结点/构件被框选过滤掉')
+  // 不传过滤回调 = 不过滤（内核不替领域层猜隐藏口径）。
+  assert.deepEqual(pickScreenBox(actors, BOX, 'window'), {
+    points: [1, 2],
+    segments: [10, 11],
+  })
 })

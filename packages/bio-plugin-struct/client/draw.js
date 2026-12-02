@@ -238,7 +238,7 @@ export function snapToScreen({ cursor, candidates, project, tolerancePx = DRAW_P
 /**
  * 同 {@link snapToScreen}，但先用**屏幕索引**粗筛。
  *
- * 索引由 `spatial-index.js` 的 `buildScreenPointIndex` 建立：它把候选点投影到
+ * 索引由 `bio-viewport` 的 `buildScreenPointIndex`（屏幕空间 AABB BVH） 建立：它把候选点投影到
  * 画布像素并建二维 AABB 树，`queryWithin` 只返回容差附近的候选（按下标升序）。
  * 这里对返回的少量候选重新投影并做与全量扫描**完全相同**的"优先级 → 距离"
  * 比较——排序键、严格 `<`、容差边界都复用同一套逻辑，因此结果与

@@ -54,9 +54,20 @@
  */
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
-import { createViewportHost } from '@building-in-one/bio-viewport'
+import {
+  Picker,
+  SelectionGate,
+  SelectionStore,
+  buildScreenPointIndex,
+  buildScreenSegmentIndex,
+  cameraProjectionKey as hostCameraProjectionKey,
+  nearestScreenPoint,
+  nearestScreenSegment,
+  normalizeBox,
+  pickScreenBox,
+  createViewportHost,
+} from '@building-in-one/bio-viewport'
 
-import { normalizeBox, selectInBox } from './box-select.js'
 import { createViewportControlsOptions } from './controls.js'
 import { resolveViewportHostModeFromWindow } from './viewport-host-mode.js'
 import {
@@ -226,7 +237,6 @@ import { createReusableResultBatch } from './result-reuse.js'
 import { solidDisplayPath } from './solid-display.js'
 import { surfaceDisplayPath, surfaceMeshData } from './surface-display.js'
 import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire.js'
-import { buildScreenPointIndex, buildScreenSegmentIndex } from './spatial-index.js'
 import { createSnapCandidateCache } from './snap-cache.js'
 import {
   hiddenKey,
@@ -515,12 +525,36 @@ export const viewportCommands = {
     return activeViewportCommands?.pickMemberAt?.(x, y) ?? null
   },
   /**
+   * 构件中心在画布内的 CSS 像素坐标（p347 验收探针，只读）。
+   *
+   * 线框批次不可逐根拾取，验收要"点到屏幕上那根构件"只能由视口自己投影。
+   * 与 `pickMemberAt` 同一套相机/画布口径；未挂载/找不到构件返回 `null`。
+   *
+   * @param {number|string} id 构件 id
+   * @returns {{x:number, y:number}|null}
+   */
+  memberScreenPoint(id) {
+    return activeViewportCommands?.memberScreenPoint?.(id) ?? null
+  },
+  /**
    * 「还原视图」（P304，视图页大按钮 / F4）：清附加显示并 fit all。
    *
    * @returns {{changed:boolean, fitted:boolean}} 未挂载视口时 `{changed:false, fitted:false}`
    */
   resetView() {
     return activeViewportCommands?.resetView?.() ?? { changed: false, fitted: false }
+  },
+  /**
+   * Phase 2 拾取/选择的只读诊断快照（p347 真机验收用）。
+   *
+   * 返回拾取管线（内核 picker / 屏幕索引构建与复用计数）、选择状态机（成员/
+   * 结点数、主选中、最近一次变化的来源与过滤计数）、统一过滤闸门（隐藏/
+   * 未激活/锁定）与最近一次框选结果。未挂载视口时返回 `null`。
+   *
+   * @returns {object|null}
+   */
+  selectionDiagnostics() {
+    return activeViewportCommands?.selectionDiagnostics?.() ?? null
   },
   /**
    * 视口布局只读快照（P160 真机验收用）。
@@ -1803,6 +1837,80 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (ids instanceof Set) return ids
       }
       return normalizeMemberIds(store.hiddenMemberIds)
+    }
+
+    /** 未激活构件（施工阶段幽灵）：不可拾取，但不是"隐藏"。 */
+    const inactiveMemberSet = () =>
+      new Set((store.inactiveMemberIds ?? []).map(Number))
+
+    // ── 交互：统一的可见 / 锁定过滤 + 选择状态机（Phase 2 内核）────────
+    //
+    // 点选、框选、hover、模型树（`store`）、命令选择都读**同一个** `SelectionGate`：
+    // 隐藏/整类隐藏/未激活 → 不可选；模型锁 → 仍可选、只禁写。选择集合的合并
+    // （replace/add/toggle）、主选中、变化事件由内核 `SelectionStore` 负责，
+    // 视口只把结果写回 `store`（领域真相仍在 store）。
+    const selectionGate = new SelectionGate()
+
+    /**
+     * 过滤闸门的失效纪元：只在 store 真的 emit 过之后重建集合。
+     *
+     * 隐藏、整类显示、未激活、模型锁全部经由 store（`setHiddenMembers` /
+     * `setDisplayMode` / `applyLockChanged` 都会 emit），所以"store 自增一次"
+     * 就足以让闸门失效；拾取/框选的热路径只做一次整数比较，不再每次点击都
+     * 重新分配几个 Set（10k 模型上那是可测量的成本）。
+     */
+    let storeEpoch = 0
+    let gateEpoch = -1
+
+    /** 拾取前刷新过滤闸门；返回同一个实例（避免调用方到处传）。 */
+    const refreshSelectionGate = () => {
+      if (gateEpoch === storeEpoch) return selectionGate
+      gateEpoch = storeEpoch
+      selectionGate.setHidden('member', hiddenMemberSet())
+      selectionGate.setUnavailable('member', inactiveMemberSet())
+      selectionGate.setKindHidden('node', store.showNodes === false)
+      selectionGate.setModelLocked(store.locked === true)
+      return selectionGate
+    }
+
+    const viewportSelection = new SelectionStore({
+      primaryKindOrder: ['member', 'node', 'link', 'support', 'isolated-node'],
+      isSelectable: (item) => selectionGate.isSelectable(item),
+    })
+
+    /** store 的选择快照 → 内核选择项（反向同步用）。 */
+    const selectionItemsOfStore = () => {
+      const items = []
+      for (const id of selectedMemberIds()) items.push({ kind: 'member', id })
+      for (const id of selectedNodeIdList()) items.push({ kind: 'node', id })
+      if (Number.isFinite(store.selectedLink)) items.push({ kind: 'link', id: store.selectedLink })
+      else if (Number.isFinite(store.selectedSupport)) {
+        items.push({ kind: 'support', id: store.selectedSupport })
+      } else if (Number.isFinite(store.selectedIsolatedNode)) {
+        items.push({ kind: 'isolated-node', id: store.selectedIsolatedNode })
+      }
+      return items
+    }
+
+    /**
+     * 模型树 / 命令 / 快捷键写 store 之后，把内核选择状态同步成同一份。
+     *
+     * 内核**永不**反向调用 store（写回只发生在指针/框选路径），所以这里不会
+     * 形成回环；`SelectionStore` 对"集合没变"直接返回，开销是一次数组比较。
+     */
+    const syncSelectionMirror = () => {
+      viewportSelection.replace(selectionItemsOfStore(), { source: 'store' })
+    }
+
+    /** 内核选择项 → `store.selectMany` 载荷（只处理构件/结点；其余由 store 管）。 */
+    const writeSelectionToStore = (items) => {
+      const members = []
+      const nodes = []
+      for (const item of items) {
+        if (item.kind === 'member' && Number.isInteger(item.id)) members.push(item.id)
+        else if (item.kind === 'node' && Number.isInteger(item.id)) nodes.push(item.id)
+      }
+      store.selectMany({ members, nodes }, { mode: 'replace' })
     }
 
     // ── 包围盒 / 相机适配 ──────────────────────────────────
@@ -4902,27 +5010,38 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 交互：拾取 ─────────────────────────────────────────
-    const raycaster = new THREE.Raycaster()
-    const pointer = new THREE.Vector2()
+    //
+    // Phase 2：Raycaster 与屏幕空间索引都归内核（`bio-viewport` 的 `Picker`）。
+    // 视口只保留"结构语义"——结点 → 构件、线框批次下标的反查、框选后写回
+    // `store`。这里不再 `new THREE.Raycaster()`（p347 验收与边界测试都钉这一点）。
     const canvas = renderer.domElement
+    const picker = new Picker({ camera, domElement: canvas })
+    const pointer = new THREE.Vector2()
 
     /**
-     * 相机 + 画布的投影签名。
+     * Phase 2 诊断：屏幕索引构建/复用次数、最近一次拾取的类型与耗时。
+     *
+     * `lastPickMs` 默认**不测**：逐次 `performance.now()` 在 headless Chromium
+     * 下实测约 1–2 µs/次（两次约 2 µs），相对一次 15 µs 级的单击是可见成本，
+     * 会污染 A/B。需要时在页面加载前设
+     * `globalThis.__BIO_VIEWPORT_PICK_TIMING__ = true`。
+     */
+    const pickTimingEnabled = globalThis.__BIO_VIEWPORT_PICK_TIMING__ === true
+    let pickIndexBuilds = 0
+    let pickIndexReuses = 0
+    let lastPickKind = null
+    let lastPickMs = 0
+    let lastBoxSelection = null
+
+    /**
+     * 相机 + 画布的投影签名（内核实现）。
      *
      * 屏幕空间索引在相机一转动就失效；用 32 个矩阵元素 + 画布 CSS 尺寸做键，
-     * 比"每帧重建"便宜得多，也不会漏掉仅平移/缩放的变化。
+     * 比"每帧重建"便宜得多，也不会漏掉仅平移/缩放的变化。量化到 1e-6 的
+     * 理由见内核 `cameraProjectionKey`。
      */
-    const cameraProjectionKey = () => {
-      camera.updateMatrixWorld()
-      // 量化到 1e-6：相机矩阵在交互/过渡后总会带最后几位的舍入噪声，不量化
-      // 就会每次单击都判定"相机变了"、把索引重建一遍（实测 47 ms/次）。
-      const quantize = (value) => Math.round(value * 1e6) / 1e6
-      return (
-        `${canvas.clientWidth}x${canvas.clientHeight}|` +
-        `${camera.matrixWorld.elements.map(quantize).join(',')}|` +
-        `${camera.projectionMatrix.elements.map(quantize).join(',')}`
-      )
-    }
+    const cameraProjectionKey = () =>
+      hostCameraProjectionKey(camera, canvas.clientWidth, canvas.clientHeight)
 
     /** 构建（或复用）线框拾取索引：构件线段、节点、板轮廓三棵树。 */
     const ensureWirePickIndex = () => {
@@ -4938,6 +5057,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         cache.plateObject === plateObject &&
         cache.cameraKey === cameraKey
       ) {
+        pickIndexReuses += 1
         return cache.index
       }
 
@@ -4979,7 +5099,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           const to = [positions[offset + 3], positions[offset + 4], positions[offset + 5]]
           trackDepth(from)
           trackDepth(to)
-          memberSegments.push({ memberId: ids[index], from, to })
+          memberSegments.push({ id: ids[index], from, to })
         }
       }
 
@@ -5006,7 +5126,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             const a = indices[index] * 3
             const b = indices[index + 1] * 3
             plateSegments.push({
-              memberId: wireObjects.plates.segmentIds[Math.floor(index / 2)],
+              id: wireObjects.plates.segmentIds[Math.floor(index / 2)],
               from: [positions[a], positions[a + 1], positions[a + 2]],
               to: [positions[b], positions[b + 1], positions[b + 2]],
             })
@@ -5031,6 +5151,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           : 120,
       }
       Object.assign(cache, { index, memberObject, nodeObject, plateObject, cameraKey })
+      pickIndexBuilds += 1
       return index
     }
 
@@ -5043,13 +5164,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       ]
     }
 
-    /** 拾取复用的临时向量：每次单击只做几次候选判定，不分配新对象。 */
-    const pickPoint = new THREE.Vector3()
-    const pickFrom = new THREE.Vector3()
-    const pickTo = new THREE.Vector3()
-    const pickInterSegment = new THREE.Vector3()
-    const pickInterRay = new THREE.Vector3()
-
     /**
      * 线框模式拾取。
      *
@@ -5057,19 +5171,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 线更难，所以节点容差（9px）比构件（6px）大；点中节点时选**连在它
      * 上面的构件**（store 的选中量是构件 id，节点没有独立选中态）。
      *
-     * ## 为什么不再用 `Raycaster.intersectObject`
+     * ## 内核边界（Phase 2）
      *
-     * 那会把**全部线段/节点**逐个做 3D 距离测试：2250 构件一次单击脚本
-     * 100 ms 量级。现在投影到屏幕建一次 AABB BVH（相机不变就复用），单击
-     * 只访问鼠标附近几个叶子。容差仍用 `WIRE_LINE_PICK_PIXELS` /
-     * `WIRE_NODE_PICK_PIXELS` 两个常量，语义按 CSS 像素——与点画的 10px
-     * 同一口径。
+     * 屏幕空间 BVH 与射线距离判定都在 `bio-viewport`：`nearestScreenPoint` /
+     * `nearestScreenSegment` 做"粗筛 + 世界容差 + 沿射线最近"。视口只保留
+     * 结构语义：结点 → 构件的解析、批次下标反查、过滤闸门（`SelectionGate`）。
+     *
+     * 结点**不**按 `kind:'node'` 过滤：结构的选择单位是构件，点结点只是
+     * "选上面连着的构件"的入口；结点显示隐藏时这个入口仍然存在（旧行为）。
+     * 隐藏/未激活的构件在 `memberAtNode` 里被过滤。
      */
-    const pickWire = () => {
-      // 未激活构件（施工阶段幽灵）在实体模式不可拾取，线框模式也必须一致：
-      // 点到一根压暗的线不该选中它。
-      const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
-      const hidden = hiddenMemberSet()
+    const pickWire = (gate) => {
       const index = ensureWirePickIndex()
       if (index === null) return null
       const cursor = cursorOnCanvas()
@@ -5078,83 +5190,50 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         fovDeg: camera.fov,
         viewportHeightPixels: canvas.clientHeight,
       })
-      const lineThresholdSq = thresholds.line * thresholds.line
-      const nodeThresholdSq = thresholds.node * thresholds.node
 
-      // 粗筛只负责"可能命中"，最终判定仍是旧实现那套**射线与世界距离 +
-      // 沿射线距离排序**：容差是世界长度（UI 层的 6/9 px 在目标距离处折算），
-      // 所以远处/近处构件不会因为固定屏幕容差被误选。
-      let bestNode = null
-      let bestNodeDistance = Infinity
-      for (const hit of index.nodes.queryWithin(cursor, index.coarseRadius)) {
-        pickPoint.fromArray(hit.item.point)
-        if (raycaster.ray.distanceSqToPoint(pickPoint) > nodeThresholdSq) continue
-        const distance = raycaster.ray.origin.distanceTo(pickPoint)
-        if (distance < bestNodeDistance) {
-          bestNodeDistance = distance
-          bestNode = hit.item
-        }
-      }
-      if (bestNode !== null) {
-        // 结点 → 构件也要排除隐藏构件：结点本身还在（隐藏只作用于构件），
-        // 但点到隐藏构件的端点不应该把它"选中"。未激活 + 已隐藏合成同一个
-        // 不可拾取集合（`memberAtNode` 只认一个排除集合）。
-        const memberId = memberAtNode(bestNode.id, new Set([...inactive, ...hidden]))
+      // 粗筛只负责"可能命中"，最终判定是**射线与世界距离 + 沿射线距离排序**：
+      // 容差是世界长度（UI 层的 6/9 px 在目标距离处折算），所以远处/近处
+      // 构件不会因为固定屏幕容差被误选。
+      const nodeHit = nearestScreenPoint(index.nodes, cursor, {
+        radiusPx: index.coarseRadius,
+        ray: picker.ray,
+        threshold: thresholds.node,
+      })
+      if (nodeHit !== null) {
+        const memberId = memberAtNode(nodeHit.id, gate)
         if (memberId !== null) return memberId
       }
 
-      let bestMemberId = null
-      let bestMemberDistance = Infinity
-      for (const hit of index.members.queryWithin(cursor, index.coarseRadius)) {
-        pickFrom.fromArray(hit.segment.from)
-        pickTo.fromArray(hit.segment.to)
-        const distanceSq = raycaster.ray.distanceSqToSegment(
-          pickFrom,
-          pickTo,
-          pickInterSegment,
-          pickInterRay,
-        )
-        if (distanceSq > lineThresholdSq) continue
-        const distance = raycaster.ray.origin.distanceTo(pickInterRay)
-        if (distance < bestMemberDistance) {
-          bestMemberDistance = distance
-          bestMemberId = hit.segment.memberId
-        }
-      }
+      // 隐藏/未激活构件在重建时已从批次里排除，正常情况下索引里根本没有它们；
+      // 这里的闸门是"过期一帧"的防御（与旧实现同语义：命中的是隐藏对象时
+      // 不选它，继续看板轮廓）。**不逐候选过滤**：粗筛候选可能几十上百个，
+      // 每个都做一次闸门查询会把单击成本抬起来（p347 A/B 实测约 +30%）。
+      const memberHit = nearestScreenSegment(index.members, cursor, {
+        radiusPx: index.coarseRadius,
+        ray: picker.ray,
+        threshold: thresholds.line,
+      })
       if (
-        Number.isFinite(bestMemberId) &&
-        bestMemberId > 0 &&
-        !inactive.has(bestMemberId) &&
-        !hidden.has(bestMemberId)
+        memberHit !== null &&
+        Number.isFinite(memberHit.id) &&
+        memberHit.id > 0 &&
+        gate.isSelectableId('member', memberHit.id)
       ) {
-        return bestMemberId
+        return memberHit.id
       }
 
-      let bestPlateId = null
-      let bestPlateDistance = Infinity
-      for (const hit of index.plates.queryWithin(cursor, index.coarseRadius)) {
-        pickFrom.fromArray(hit.segment.from)
-        pickTo.fromArray(hit.segment.to)
-        const distanceSq = raycaster.ray.distanceSqToSegment(
-          pickFrom,
-          pickTo,
-          pickInterSegment,
-          pickInterRay,
-        )
-        if (distanceSq > lineThresholdSq) continue
-        const distance = raycaster.ray.origin.distanceTo(pickInterRay)
-        if (distance < bestPlateDistance) {
-          bestPlateDistance = distance
-          bestPlateId = hit.segment.memberId
-        }
-      }
+      const plateHit = nearestScreenSegment(index.plates, cursor, {
+        radiusPx: index.coarseRadius,
+        ray: picker.ray,
+        threshold: thresholds.line,
+      })
       if (
-        Number.isFinite(bestPlateId) &&
-        bestPlateId > 0 &&
-        !inactive.has(bestPlateId) &&
-        !hidden.has(bestPlateId)
+        plateHit !== null &&
+        Number.isFinite(plateHit.id) &&
+        plateHit.id > 0 &&
+        gate.isSelectableId('member', plateHit.id)
       ) {
-        return bestPlateId
+        return plateHit.id
       }
       return null
     }
@@ -5166,16 +5245,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 想要的是鼠标下方、从节点伸出去的那根，而不是碰巧穿过节点的别的线。
      *
      * @param {number} nodeId
-     * @param {Set<number>} excluded 不可拾取的构件（未激活 + 已隐藏）
+     * @param {import('@building-in-one/bio-viewport').SelectionGate} gate
+     *   统一可选性闸门（隐藏/未激活构件在这里被排除）
      */
-    const memberAtNode = (nodeId, excluded) => {
+    const memberAtNode = (nodeId, gate) => {
       if (!Number.isFinite(nodeId) || nodeId <= 0) return null
       const incident = (store.geometry?.members ?? []).filter(
         (member) =>
           member !== null &&
           typeof member === 'object' &&
           !isPlateMember(member) &&
-          !excluded.has(member.id) &&
+          gate.isSelectableId('member', member.id) &&
           Array.isArray(member.nodeIds) &&
           member.nodeIds.includes(nodeId),
       )
@@ -5185,7 +5265,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       let bestDistance = Infinity
       for (const member of incident) {
         if (!Array.isArray(member.from) || !Array.isArray(member.to)) continue
-        const distanceSq = raycaster.ray.distanceSqToSegment(vec3(member.from), vec3(member.to))
+        const distanceSq = picker.rayDistanceSqToSegment(member.from, member.to)
         if (distanceSq < bestDistance) {
           bestDistance = distanceSq
           best = member.id
@@ -5199,18 +5279,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * 填充面是 `Mesh`，不进线框拾取索引（那里只有线段/点/轮廓）；不补这一步
      * "线框框架 + 面填充"时点板面什么都选不中。隐藏模式没有面对象，自然
-     * 返回 null——与"隐藏的面不可拾取"一致。
+     * 返回 null——与"隐藏的面不可拾取"一致（这里再经统一闸门确认一次）。
      */
-    const pickFilledSurface = () => {
-      const visible = surfacePickables.filter(
-        (object) =>
-          Number.isFinite(object.userData?.memberId) &&
-          object.visible &&
-          (object.parent === null || object.parent.visible),
-      )
+    const pickFilledSurface = (gate) => {
+      const visible = surfacePickables.filter((object) => {
+        const memberId = object.userData?.memberId
+        if (!Number.isFinite(memberId)) return false
+        if (!object.visible) return false
+        if (object.parent !== null && object.parent.visible !== true) return false
+        return gate.isSelectableId('member', memberId)
+      })
       if (visible.length === 0) return null
-      const hits = raycaster.intersectObjects(visible, false)
-      return hits.length > 0 ? hits[0].object.userData.memberId ?? null : null
+      const hit = picker.nearestObject(visible, false)
+      return hit === null ? null : hit.object.userData.memberId ?? null
     }
 
     const pickAt = (event) => {
@@ -5218,26 +5299,71 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (rect.width <= 0 || rect.height <= 0) return null
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
-      raycaster.setFromCamera(pointer, camera)
+      const pickStarted = pickTimingEnabled ? performance.now() : 0
+      const gate = refreshSelectionGate()
+      picker.setFromNdc(pointer.x, pointer.y)
       if (displayPath(store.displayMode) !== 'solid') {
-        const picked = pickWire()
+        lastPickKind = 'screen'
+        const picked = pickWire(gate)
         // 轮廓/构件都没命中时再试填充面：板内部没有线，只能靠面本身。
-        return picked !== null ? picked : pickFilledSurface()
+        const result = picked !== null ? picked : pickFilledSurface(gate)
+        if (pickTimingEnabled) lastPickMs = performance.now() - pickStarted
+        return result
       }
-      const visiblePickables = pickables.filter(
-        (mesh) => mesh.visible && (mesh.parent === null || mesh.parent.visible),
-      )
-      const hits = raycaster.intersectObjects(visiblePickables, false)
-      return hits.length > 0 ? hits[0].object.userData.memberId ?? null : null
+      lastPickKind = 'object'
+      const visiblePickables = pickables.filter((mesh) => {
+        if (!mesh.visible || (mesh.parent !== null && mesh.parent.visible !== true)) return false
+        const memberId = mesh.userData?.memberId
+        return Number.isFinite(memberId) ? gate.isSelectableId('member', memberId) : true
+      })
+      const hit = picker.nearestObject(visiblePickables, false)
+      if (pickTimingEnabled) lastPickMs = performance.now() - pickStarted
+      return hit === null ? null : hit.object.userData.memberId ?? null
+    }
+
+    /**
+     * 构件中心 → 画布 CSS 像素（p347 验收探针，只读）。
+     *
+     * 验收要"点一下屏幕上的这根构件"，而线框批次没有可逐根拾取的 three
+     * 对象（只有一个 LineSegments 批次）。这里用视口自己的相机把构件中心
+     * 投影出来，与 `pickAt` 同一套坐标口径；不改选择、不改相机。
+     *
+     * @param {number|string} id
+     * @returns {{x:number, y:number}|null} 画布内 CSS 像素；找不到/不可投影返回 null
+     */
+    const memberScreenPointOf = (id) => {
+      const wanted = Number(id)
+      if (!Number.isInteger(wanted) || wanted <= 0) return null
+      const member = (store.geometry?.members ?? []).find((entry) => entry?.id === wanted)
+      if (member === undefined || member === null) return null
+      let point = null
+      if (isPlateMember(member)) {
+        const corners = cornersOf(member)
+        if (corners === null || corners.length === 0) return null
+        point = [0, 1, 2].map(
+          (axis) => corners.reduce((sum, corner) => sum + corner[axis], 0) / corners.length,
+        )
+      } else if (Array.isArray(member.from) && Array.isArray(member.to)) {
+        point = [0, 1, 2].map((axis) => (member.from[axis] + member.to[axis]) / 2)
+      }
+      if (point === null || !point.every(Number.isFinite)) return null
+      camera.updateMatrixWorld()
+      const projected = vec3(point).project(camera)
+      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return null
+      return {
+        x: ((projected.x + 1) / 2) * canvas.clientWidth,
+        y: ((1 - projected.y) / 2) * canvas.clientHeight,
+      }
     }
 
     // ── 交互：工作平面落点读数（本阶段只显示，不绘制）──────────
     /** NDC → 工作平面上的世界点（场景米）；视线与平面平行时返回 undefined。 */
     const rayHitOnPlane = (ndc, plane) => {
-      raycaster.setFromCamera(ndc, camera)
+      picker.setFromNdc(ndc.x, ndc.y)
+      const ray = picker.ray
       const hit = intersectRay(
-        [raycaster.ray.origin.x, raycaster.ray.origin.y, raycaster.ray.origin.z],
-        [raycaster.ray.direction.x, raycaster.ray.direction.y, raycaster.ray.direction.z],
+        [ray.origin.x, ray.origin.y, ray.origin.z],
+        [ray.direction.x, ray.direction.y, ray.direction.z],
         plane,
       )
       return hit?.point
@@ -7352,6 +7478,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return [(nx * 0.5 + 0.5) * rect.width, (-ny * 0.5 + 0.5) * rect.height]
       }
 
+      // Phase 2：框选与点选读**同一个**过滤闸门（隐藏 ∪ 整类隐藏 ∪ 未激活）。
+      // 这里先跳过不可选对象只是省投影成本；最终结果在 `pickScreenBox` 里
+      // 再过一遍闸门，两条路径不可能给出不同口径。
+      const gate = refreshSelectionGate()
       const nodes = []
       // 点显示=隐藏时结点不可框选（P339：隐藏对象不可选中）；构件仍按线段
       // 框选，因为"隐藏结点"不等于隐藏构件。
@@ -7359,24 +7489,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         for (const node of store.geometry?.nodes ?? []) {
           if (node === null || typeof node !== 'object') continue
           if (!Number.isInteger(node.id) || node.id <= 0) continue
+          if (!gate.isSelectableId('node', node.id)) continue
           const point = project(node.coords)
           if (point !== null) nodes.push({ id: node.id, point })
         }
       }
 
-      const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
-      // 隐藏构件不参与框选：框选按屏幕几何判定，不经过 `pickables`，所以这里
-      // 必须显式跳过，否则"看不见的构件"仍能被框选中（点击拾取则因为批次里
-      // 根本没有它们而天然选不到——两条路径口径必须一致）。
-      const hidden = hiddenMemberSet()
       /** @type {Map<number, {a:number[], b:number[]}[]>} */
       const byMember = new Map()
       const order = []
       for (const member of store.geometry?.members ?? []) {
         if (member === null || typeof member !== 'object') continue
         if (!Number.isInteger(member.id) || member.id <= 0) continue
-        if (inactive.has(member.id)) continue
-        if (hidden.has(member.id)) continue
+        if (!gate.isSelectableId('member', member.id)) continue
         let edges = byMember.get(member.id)
         if (edges === undefined) {
           edges = []
@@ -7462,16 +7587,33 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         { x: box.x, y: box.y },
       )
       if (normalized === null) return
+      const started = performance.now()
       const mode = boxMode(box.startX, box.x)
-      const picked = selectInBox(screenActors(rect), normalized, mode)
-      const selectionMode = selectionModeFor(event)
-      store.selectMany(
-        { members: picked.members, nodes: picked.nodes },
-        { mode: selectionMode },
+      const gate = refreshSelectionGate()
+      const picked = pickScreenBox(screenActors(rect), normalized, mode, (id, role) =>
+        gate.isSelectable({ kind: role === 'point' ? 'node' : 'member', id }),
       )
-      const parts = [t('struct.viewport.selection.members', { count: picked.members.length })]
-      if (picked.nodes.length > 0) {
-        parts.push(t('struct.viewport.selection.nodes', { count: picked.nodes.length }))
+      const selectionMode = selectionModeFor(event)
+      const candidates = [
+        ...picked.segments.map((id) => ({ kind: 'member', id })),
+        ...picked.points.map((id) => ({ kind: 'node', id })),
+      ]
+      const change = viewportSelection.apply(candidates, {
+        mode: selectionMode,
+        source: 'box',
+      })
+      writeSelectionToStore(change.selected)
+      lastBoxSelection = {
+        mode,
+        selectionMode,
+        members: picked.segments.length,
+        nodes: picked.points.length,
+        filtered: change.filtered,
+        ms: Math.round((performance.now() - started) * 100) / 100,
+      }
+      const parts = [t('struct.viewport.selection.members', { count: picked.segments.length })]
+      if (picked.points.length > 0) {
+        parts.push(t('struct.viewport.selection.nodes', { count: picked.points.length }))
       }
       flashSelection(
         t('struct.viewport.box.selected', {
@@ -7598,10 +7740,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       clearSelectionFlash()
       if (id === null) {
         // 点空白 = 清空；带修饰键时保留选择（Rhino 里 Shift 点空白不清选择）。
-        if (selectionModeFor(event) === 'replace') store.select(null)
+        if (selectionModeFor(event) === 'replace') {
+          refreshSelectionGate()
+          viewportSelection.clear('pointer')
+          store.select(null)
+        }
         return
       }
-      store.selectMany({ members: [id], nodes: [] }, { mode: selectionModeFor(event) })
+      refreshSelectionGate()
+      const change = viewportSelection.apply(
+        [{ kind: 'member', id }],
+        { mode: selectionModeFor(event), source: 'pointer' },
+      )
+      writeSelectionToStore(change.selected)
     }
     const onDoubleClick = (event) => {
       // 绘制态双击不改变选中 / 不缩放到选中：两次点击应该是"起点 + 终点"。
@@ -7832,6 +7983,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         hideMenu()
         clearSelectionFlash()
+        refreshSelectionGate()
+        viewportSelection.clear('keyboard')
         store.select(null)
       }
     }
@@ -7963,6 +8116,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let syncCount = 0
     const sync = () => {
       syncCount += 1
+      // 任何 store 变化都可能改可见性/锁定：让过滤闸门在下次拾取时重建。
+      storeEpoch += 1
       if (disposed) return
       // 锁定后立刻退出绘制态：已经进入的绘制会话不能再落点（落点的保存也有
       // 守卫，这里是让界面先回到"看得懂"的状态）。
@@ -8043,6 +8198,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 时程步：换帧与换一份时程历史都必须重建变形图（同一个下拉驱动）。
       const resultStepChanged = store.resultStep !== last.resultStep
       const timeHistoriesChanged = store.timeHistories !== last.timeHistories
+      // Phase 2：把 store 的选择同步进内核状态机。点选/框选走
+      // `viewportSelection.apply()` 后写回 store；模型树/命令/快捷键直接写
+      // store，所以这里反向同步成同一份（内核永不反向调用 store，不会成环）。
+      refreshSelectionGate()
+      syncSelectionMirror()
       const selectionChanged = selectionKeyOf() !== last.selectionKey
       // 荷载显示（P304）：三个分类开关 + 方向过滤各算一个变化源；任一变化
       // 都只重建荷载层（不重建模型，10 万构件重建是秒级）。
@@ -8384,6 +8544,47 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * Phase 2 拾取/选择的只读诊断快照（p347 真机验收用）。
+     *
+     * 只读：不改选择、不动相机。验收据此证明
+     *  - 拾取走内核（`picker.mode === 'host'`，屏幕索引构建/复用计数在涨）；
+     *  - 隐藏/未激活/锁定过滤来自**同一个** `SelectionGate`；
+     *  - 选择集合由内核选择状态机维护（含最近一次变化的来源与过滤计数）；
+     *  - 框选的规模与耗时（性能对比用）。
+     */
+    const selectionDiagnosticsSnapshot = () => {
+      const change = viewportSelection.lastChange
+      return {
+        picker: {
+          mode: 'host',
+          screenIndexBuilds: pickIndexBuilds,
+          screenIndexReuses: pickIndexReuses,
+          lastPickKind,
+          lastPickMs: Math.round(lastPickMs * 100) / 100,
+        },
+        selection: {
+          members: selectedMemberIds().length,
+          nodes: selectedNodeIdList().length,
+          primary: store.selectionRef ?? null,
+          revision: viewportSelection.revision,
+          lastChange:
+            change === null
+              ? null
+              : {
+                  source: change.source,
+                  mode: change.mode,
+                  selected: change.selected.length,
+                  added: change.added.length,
+                  removed: change.removed.length,
+                  filtered: change.filtered,
+                },
+        },
+        filter: selectionGate.snapshot(),
+        box: lastBoxSelection,
+      }
+    }
+
+    /**
      * 视口布局只读快照（P160 真机验收用）。
      *
      * 坐标轴 gizmo 是 WebGL 的小视口，DOM 里没有对应元素；验收要断言它在
@@ -8610,10 +8811,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       drawState: () => drawState,
       surfaceDiagnostics: surfaceDiagnosticsSnapshot,
       viewportDiagnostics: viewportDiagnosticsSnapshot,
+      selectionDiagnostics: selectionDiagnosticsSnapshot,
       solidDiagnostics: solidDiagnosticsSnapshot,
       loadDiagnostics: loadDiagnosticsSnapshot,
       linkDiagnostics: linkDiagnosticsSnapshot,
       resultColorDiagnostics: resultColorDiagnosticsSnapshot,
+      memberScreenPoint: (id) => memberScreenPointOf(id),
       pickMemberAt: (x, y) => {
         const rect = canvas.getBoundingClientRect()
         if (!(rect.width > 0) || !(rect.height > 0)) return null
