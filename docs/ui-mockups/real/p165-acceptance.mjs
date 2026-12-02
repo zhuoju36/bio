@@ -1,20 +1,21 @@
 /**
- * P165 真机验收：右栏属性面板三标签（几何 / 物理 / 荷载）+ 表格 + 多选交集。
+ * P165 / P338 真机验收：右栏属性面板的几何 / 物理 / 荷载三块（同时可见）+ 表格 + 多选交集。
  *
  * 夹具 `examples/bio-demo-web/examples/three-story-frame.project.json`（三层框架；
  * 构件 #5 的 j 端在风X/风Y/温度样式里各有真实荷载）。
  *
- * 覆盖：
- *  ① 三标签存在且顺序固定，默认「几何」；内容为语义表格（表头「属性 / 值」）；
- *  ② 构件 #5：几何显示截面尺寸；物理显示材料 E；荷载显示风X/风Y/温度的**真实**
- *     荷载（带端部），不是空态；
- *  ③ 选中结点：标签仍在，荷载页按结点坐标锚点更新；
- *  ④ 先切到物理 / 荷载再换选中：当前标签保持；
- *  ⑤ Left / Right 方向键切换标签；
- *  ⑥ 截面 / 材料 / 分组没有荷载目标时显示明确空态，不捏造行；
- *  ⑦ 多选构件 [5, 6]：几何 / 物理严格取交集，值不同显示「多种」；荷载页是并集
+ * P338 起不再有「几何 / 物理 / 荷载」标签页：三块从上到下同时渲染，某块为空也
+ * 保留块标题 + 空态。本脚本覆盖：
+ *  ① 无 tablist / role=tab；三块（数据块名 geometry/physical/loads）同时出现；
+ *  ② 构件 #5：几何块显示截面尺寸、物理块显示材料 E、荷载块显示风X/风Y/温度的
+ *     **真实**荷载（带端部）——三份内容同时可读；
+ *  ③ 选中结点：三块仍在，荷载块按结点坐标锚点更新；
+ *  ④ 换选中后三块仍同时可见，不回到某一“标签”；
+ *  ⑤ 属性面板内 0 个 role=tab / tablist（标签机制整体移除）；
+ *  ⑥ 截面 / 材料 / 分组没有荷载目标时荷载块给明确空态，不捏造行；
+ *  ⑦ 多选构件 [5, 6]：几何 / 物理严格取交集，值不同显示「多种」；荷载块是并集
  *     并带构件号；
- *  ⑧ 四张截图（p165-01-geometry / 02-physical / 03-loads / 04-multi-selection）；
+ *  ⑧ 截图（p165-01-three-blocks / p165-02-multi-selection）；
  *  ⑨ 浏览器 console / pageerror 0 error。
  *
  * 端口 5227（`BIO_P165_PORT` 可覆盖），数据 / 工作区在 `/tmp/p165-*`。
@@ -132,32 +133,25 @@ async function waitUntil(predicate, label, timeout = 30_000) {
 
 /* ─────────────────────────── 浏览器辅助 ─────────────────────────── */
 
-const TAB = (page, name) =>
-  page.locator(`.bio-properties [role="tab"][data-tab="${name}"]`).first()
+const panelText = (page) => page.locator('.bio-properties').first().innerText()
 
-async function tabLabels(page) {
-  return page.locator('.bio-properties [role="tab"]').evaluateAll((nodes) =>
-    nodes.map((node) => ({
-      tab: node.dataset.tab ?? '',
-      label: (node.textContent ?? '').trim(),
-      selected: node.getAttribute('aria-selected') === 'true',
-    })),
+function tableTexts(page) {
+  return page.locator('.bio-properties-table').evaluateAll((nodes) =>
+    nodes.map((node) => (node.textContent ?? '').replace(/\s+/g, ' ').trim()),
   )
 }
 
-async function activeTab(page) {
-  return page
-    .locator('.bio-properties [role="tab"][aria-selected="true"]')
-    .first()
-    .getAttribute('data-tab')
+/** 三个属性块的数据块名（从上到下）。 */
+function blockNames(page) {
+  return page.locator('.bio-properties section[data-block]').evaluateAll((nodes) =>
+    nodes.map((node) => node.dataset.block ?? ''),
+  )
 }
 
-const panelText = (page) => page.locator('.bio-properties').first().innerText()
-
-async function clickTab(page, name) {
-  await TAB(page, name).click()
-  await waitUntil(async () => (await activeTab(page)) === name, `切到 ${name} 标签`, 10_000)
-  await wait(150)
+function blockTexts(page) {
+  return page.locator('.bio-properties section[data-block]').evaluateAll((nodes) =>
+    nodes.map((node) => (node.textContent ?? '').replace(/\s+/g, ' ').trim()),
+  )
 }
 
 async function select(page, detail) {
@@ -174,12 +168,6 @@ async function selectEntity(page, selection) {
     store.select(value)
   }, selection)
   await wait(350)
-}
-
-function tableTexts(page) {
-  return page.locator('.bio-properties-table').evaluateAll((nodes) =>
-    nodes.map((node) => (node.textContent ?? '').replace(/\s+/g, ' ').trim()),
-  )
 }
 
 /* ─────────────────────────── 主流程 ─────────────────────────── */
@@ -245,67 +233,78 @@ try {
   await wait(3000)
   await page.waitForSelector('.bio-properties', { timeout: 60_000 })
 
-  /* ── ① 三标签 + 默认几何 + 表格 ── */
-  const labels = await tabLabels(page)
+  /* ── ① 无标签页；三块同时可见 ── */
+  const blockOrder = await blockNames(page)
   expect(
-    labels.length === 3 &&
-      labels.map((item) => item.tab).join(',') === 'geometry,physical,loads' &&
-      labels.map((item) => item.label).join(',') === '几何,物理,荷载',
-    '顶部恰好三个标签，顺序几何 / 物理 / 荷载',
-    JSON.stringify(labels),
+    blockOrder.join(',') === 'geometry,physical,loads',
+    '属性面板从上到下固定三块：几何 / 物理 / 荷载',
+    JSON.stringify(blockOrder),
   )
-  expect(labels[0]?.selected === true, '默认选中「几何」', JSON.stringify(labels))
+  expect(
+    (await page.locator('.bio-properties-tab').count()) === 0,
+    '没有 .bio-properties-tab（标签机制已删除）',
+  )
+  expect(
+    (await page.locator('.bio-properties [role="tablist"]').count()) === 0 &&
+      (await page.locator('.bio-properties [role="tab"]').count()) === 0 &&
+      (await page.locator('.bio-properties [role="tabpanel"]').count()) === 0,
+    '属性面板内 0 个 tablist / tab / tabpanel',
+  )
+  const headings = await page
+    .locator('.bio-properties .bio-properties-block-title')
+    .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? '').trim()))
+  expect(
+    headings.join(',') === '几何,物理,荷载',
+    '三块小标题依次是几何 / 物理 / 荷载',
+    JSON.stringify(headings),
+  )
 
-  /* ── ② 构件 #5：几何 / 物理 / 荷载 ── */
+  /* ── ② 构件 #5：三块内容同时可读 ── */
   await select(page, { members: [5], nodes: [], links: [], supports: [] })
   await waitUntil(async () => (await panelText(page)).includes('构件 #5'), '属性面板切到构件 #5')
-  const geometryText = await panelText(page)
-  const geometryTables = await tableTexts(page)
+  const panelText5 = await panelText(page)
+  const blocks5 = await blockTexts(page)
+  expect(blocks5.length === 3, '构件 #5 三块同时存在', String(blocks5.length))
   expect(
-    geometryTables.length > 0 && geometryTables[0].includes('属性') && geometryTables[0].includes('值'),
-    '几何页是语义表格，表头「属性 / 值」',
-    geometryTables[0]?.slice(0, 120) ?? '',
+    blocks5[0].includes('竖向框架 500×500') && blocks5[0].includes('宽 500 mm × 高 500 mm'),
+    '几何块显示构件 #5 的截面与尺寸',
+    blocks5[0]?.slice(0, 180) ?? '',
   )
   expect(
-    geometryText.includes('竖向框架 500×500') && geometryText.includes('宽 500 mm × 高 500 mm'),
-    '几何页显示构件 #5 的截面与尺寸',
-    geometryText.replace(/\s+/g, ' ').slice(0, 180),
+    blocks5[1].includes('C30') && blocks5[1].includes('弹性模量') && blocks5[1].includes('3e7 kPa'),
+    '物理块显示材料与弹性模量 E（与几何同时可见）',
+    blocks5[1]?.slice(0, 180) ?? '',
   )
+  expect(
+    blocks5[2].includes('风X') &&
+      blocks5[2].includes('FX 4 kN') &&
+      blocks5[2].includes('终点 j'),
+    '荷载块显示构件 #5 的真实节点荷载（风X · j 端）',
+    blocks5[2]?.slice(0, 220) ?? '',
+  )
+  expect(
+    blocks5[2].includes('风Y') &&
+      blocks5[2].includes('温度荷载') &&
+      blocks5[2].includes('均匀 ΔT 20 °C'),
+    '荷载块同时显示风Y 与温度荷载',
+    blocks5[2]?.slice(0, 260) ?? '',
+  )
+  const tables5 = await tableTexts(page)
+  expect(tables5.length === 3, '三块各一张属性表（同一时刻可见）', String(tables5.length))
+  for (const table of tables5) {
+    expect(
+      table.includes('属性') && table.includes('值'),
+      '每张表表头仍是「属性 / 值」',
+      table.slice(0, 100),
+    )
+  }
+  expect(panelText5.includes('竖向框架 500×500'), '整面板同时包含几何内容')
   await page.locator('.bio-properties').first().screenshot({
-    path: resolve(HERE, 'p165-01-geometry.png'),
+    path: resolve(HERE, 'p165-01-three-blocks.png'),
   })
-  note('截图 p165-01-geometry.png')
+  note('截图 p165-01-three-blocks.png')
 
-  await clickTab(page, 'physical')
-  const physicalText = await panelText(page)
-  expect(
-    physicalText.includes('C30') && physicalText.includes('弹性模量') && physicalText.includes('3e7 kN/m²'),
-    '物理页显示材料与弹性模量 E',
-    physicalText.replace(/\s+/g, ' ').slice(0, 180),
-  )
-  await page.locator('.bio-properties').first().screenshot({
-    path: resolve(HERE, 'p165-02-physical.png'),
-  })
-  note('截图 p165-02-physical.png')
-
-  await clickTab(page, 'loads')
-  const loadsText = await panelText(page)
-  expect(
-    loadsText.includes('风X') && loadsText.includes('FX 4 kN') && loadsText.includes('终点 j'),
-    '荷载页显示构件 #5 的真实节点荷载（风X · j 端）',
-    loadsText.replace(/\s+/g, ' ').slice(0, 220),
-  )
-  expect(
-    loadsText.includes('风Y') && loadsText.includes('温度荷载') && loadsText.includes('均匀 ΔT 20 °C'),
-    '荷载页同时显示风Y 与温度荷载',
-    loadsText.replace(/\s+/g, ' ').slice(0, 260),
-  )
-  await page.locator('.bio-properties').first().screenshot({
-    path: resolve(HERE, 'p165-03-loads.png'),
-  })
-  note('截图 p165-03-loads.png')
-
-  /* ── ③ 结点：标签仍在，荷载按坐标锚点更新 ── */
+  /* ── ③ 结点：三块仍在，荷载块按坐标锚点更新 ── */
   const project = JSON.parse(readFileSync(PROJECT_SRC, 'utf8'))
   const member5 = project.members.find((member) => member.id === 5)
   const anchor = member5.points[member5.points.length - 1]
@@ -315,81 +314,74 @@ try {
   expect(node !== undefined, '夹具里能找到构件 #5 j 端的派生结点', JSON.stringify(anchor))
   await select(page, { members: [], nodes: [node.id], links: [], supports: [] })
   await waitUntil(async () => (await panelText(page)).includes(`节点 #${node.id}`), '属性面板切到结点')
-  expect((await tabLabels(page)).length === 3, '结点选中后三标签仍在')
-  await clickTab(page, 'loads')
-  const nodeLoads = await panelText(page)
+  const nodeBlocks = await blockTexts(page)
+  expect(nodeBlocks.length === 3, '结点选中后三块仍在', String(nodeBlocks.length))
   expect(
-    nodeLoads.includes('风X') &&
-      nodeLoads.includes('FX 4 kN') &&
-      nodeLoads.includes('构件 #5') &&
-      nodeLoads.includes('终点 j'),
-    '结点荷载页显示锚在该结点的荷载（构件 #5 · j 端）',
-    nodeLoads.replace(/\s+/g, ' ').slice(0, 220),
+    nodeBlocks[2].includes('风X') &&
+      nodeBlocks[2].includes('FX 4 kN') &&
+      nodeBlocks[2].includes('构件 #5') &&
+      nodeBlocks[2].includes('终点 j'),
+    '结点荷载块显示锚在该结点的荷载（构件 #5 · j 端）',
+    nodeBlocks[2]?.slice(0, 220) ?? '',
   )
 
-  /* ── ④ 切标签后换选中：标签保持 ── */
-  await clickTab(page, 'physical')
+  /* ── ④ 换选中：三块仍同时可见（不再有“当前标签”可保留） ── */
   await select(page, { members: [6], nodes: [], links: [], supports: [] })
   await waitUntil(async () => (await panelText(page)).includes('构件 #6'), '属性面板切到构件 #6')
-  expect((await activeTab(page)) === 'physical', '换选中后仍停在「物理」')
-  await clickTab(page, 'loads')
+  expect((await blockNames(page)).join(',') === 'geometry,physical,loads', '换选中后仍是三块')
+  expect((await blockTexts(page)).length === 3, '换选中后三块内容都在')
   await select(page, { members: [7], nodes: [], links: [], supports: [] })
   await waitUntil(async () => (await panelText(page)).includes('构件 #7'), '属性面板切到构件 #7')
-  expect((await activeTab(page)) === 'loads', '换选中后仍停在「荷载」')
+  expect((await blockNames(page)).join(',') === 'geometry,physical,loads', '再换选中仍是三块')
 
-  /* ── ⑤ 方向键 ── */
-  await clickTab(page, 'geometry')
-  await TAB(page, 'geometry').focus()
-  await page.keyboard.press('ArrowRight')
-  await waitUntil(async () => (await activeTab(page)) === 'physical', 'ArrowRight 切到物理')
-  await page.keyboard.press('ArrowLeft')
-  await waitUntil(async () => (await activeTab(page)) === 'geometry', 'ArrowLeft 切回几何')
-  expect(true, 'Left / Right 方向键切换标签')
+  /* ── ⑤ 属性面板内没有标签控件 ── */
+  expect(
+    (await page.locator('.bio-properties [role="tab"], .bio-properties [role="tablist"]').count()) === 0,
+    '属性面板内没有标签控件（方向键切标签的历史行为已移除）',
+  )
 
-  /* ── ⑥ 截面 / 材料 / 分组：明确空态，不编造荷载 ── */
+  /* ── ⑥ 截面 / 材料 / 分组：荷载块明确空态，不编造荷载 ── */
   for (const [name, selection] of [
     ['截面', { kind: 'section', id: 1 }],
     ['材料', { kind: 'material', id: 3 }],
     ['分组', { kind: 'group', id: 90 }],
   ]) {
     await selectEntity(page, selection)
-    await clickTab(page, 'loads')
     const text = await panelText(page)
+    const blocks = await blockTexts(page)
+    expect(blocks.length === 3, `${name}选中时三块仍在（空块不隐藏）`, String(blocks.length))
     expect(
-      text.includes('当前选择没有可显示的荷载') &&
-        text.includes('荷载在「荷载」页编辑') &&
+      blocks[2].includes('当前选择没有可显示的荷载') &&
+        blocks[2].includes('荷载在「荷载」页编辑') &&
         !text.includes('FX 4 kN'),
-      `${name}选中时荷载页是明确空态，不显示别的构件的荷载`,
-      text.replace(/\s+/g, ' ').slice(0, 180),
+      `${name}选中时荷载块是明确空态，不显示别的构件的荷载`,
+      blocks[2]?.slice(0, 180) ?? '',
     )
   }
 
-  /* ── ⑦ 多选：交集 + 「多种」；荷载并集带构件号 ── */
-  await clickTab(page, 'geometry')
+  /* ── ⑦ 多选：几何 / 物理取交集 + 「多种」；荷载块并集带构件号 ── */
   await select(page, { members: [5, 6], nodes: [], links: [], supports: [] })
   await waitUntil(async () => (await panelText(page)).includes('已选 2 个'), '属性面板切到多选摘要')
-  const multiText = await panelText(page)
+  const multiBlocks = await blockTexts(page)
+  expect(multiBlocks.length === 3, '多选时三块仍在')
   expect(
-    multiText.includes('多种'),
+    multiBlocks[0].includes('多种'),
     '多选几何表取交集，值不同显示「多种」',
-    multiText.replace(/\s+/g, ' ').slice(0, 220),
+    multiBlocks[0]?.slice(0, 220) ?? '',
   )
   expect(
-    !multiText.includes('单元类型') && !multiText.includes('顶点'),
+    !multiBlocks[0].includes('单元类型') && !multiBlocks[0].includes('顶点'),
     '多选几何表不出现某个实体独有的属性',
   )
-  await page.locator('.bio-properties').first().screenshot({
-    path: resolve(HERE, 'p165-04-multi-selection.png'),
-  })
-  note('截图 p165-04-multi-selection.png')
-
-  await clickTab(page, 'loads')
-  const multiLoads = await panelText(page)
   expect(
-    multiLoads.includes('构件 #5') && multiLoads.includes('构件 #6'),
-    '多选荷载页是并集，每行带构件号',
-    multiLoads.replace(/\s+/g, ' ').slice(0, 260),
+    multiBlocks[2].includes('构件 #5') && multiBlocks[2].includes('构件 #6'),
+    '多选荷载块是并集，每行带构件号',
+    multiBlocks[2]?.slice(0, 260) ?? '',
   )
+  await page.locator('.bio-properties').first().screenshot({
+    path: resolve(HERE, 'p165-02-multi-selection.png'),
+  })
+  note('截图 p165-02-multi-selection.png')
 
   /* ── ⑧ 控制台 0 非预期 error ── */
   expect(errors.length === 0, '浏览器 console / pageerror 0 error', errors.slice(0, 3).join(' | '))
@@ -418,7 +410,7 @@ note(`\nP165 验收：${passed}/${checks.length} 通过${failed === 0 ? '' : `�
 writeFileSync(
   LOG_PATH,
   [
-    '# P165 验收日志（属性面板三标签 + 表格 + 多选交集）',
+    '# P165 验收日志（属性面板三块同时可见 + 表格 + 多选交集）',
     '',
     ...log,
     '',

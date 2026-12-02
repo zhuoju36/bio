@@ -625,27 +625,54 @@ try {
   server = await startProfile('struct')
   const page3 = await openPage(browser, server.base, async (target) => {
     await waitUntil(async () => (await target.locator('.bio-shell-ribbon-tab').count()) > 0, '结构功能区装配')
-    await waitUntil(async () => (await target.locator('.bio-properties-tab').count()) >= 3, '结构属性页签装配')
+    await waitUntil(
+      async () => (await target.locator('.bio-properties section[data-block]').count()) >= 3,
+      '结构属性三块装配',
+    )
     await wait(600)
   })
   const structRibbon = await tabMetrics(page3, '.bio-shell-ribbon-tab')
   const structRight = await tabMetrics(page3, '[data-slot="right"] .bio-slot-tabs .bio-tab')
-  const structProperties = await tabMetrics(page3, '.bio-properties-tab')
   const structDock = await tabMetrics(page3, '.bio-dock-tab')
   assertTabSet('结构·功能区', structRibbon)
   assertTabSet('结构·右栏', structRight)
-  assertTabSet('结构·属性子页签', structProperties)
   assertTabSet('结构·底栏', structDock)
-  expect(structProperties.length === 3, '结构：属性子页签三个（几何/物理/荷载）', String(structProperties.length))
-  await page3.locator('.bio-properties-tab', { hasText: '物理' }).click()
-  await wait(300)
-  const structActive = await page3.evaluate(() => {
-    const active = document.querySelector('.bio-properties-tab.is-active')
-    return active === null ? '' : (active.textContent ?? '').trim()
-  })
-  expect(structActive === '物理', '结构：属性子页签点击切换激活态', structActive)
-  await page3.screenshot({ path: resolve(SCREENSHOT_DIR, 'p316-struct-tabs.png') })
-  note('SHOT p316-struct-tabs.png')
+
+  // P338：属性面板不再有分类子标签；几何 / 物理 / 荷载三块同时可见。
+  expect(
+    (await page3.locator('.bio-properties-tab').count()) === 0,
+    '结构：属性面板没有分类标签页（.bio-properties-tab）',
+  )
+  expect(
+    (await page3.locator('.bio-properties [role="tablist"]').count()) === 0,
+    '结构：属性面板没有 tablist',
+  )
+  const structBlocks = await page3
+    .locator('.bio-properties section[data-block]')
+    .evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        block: node.dataset.block ?? '',
+        heading: (node.querySelector('.bio-properties-block-title')?.textContent ?? '').trim(),
+        height: Math.round(node.getBoundingClientRect().height),
+      })),
+    )
+  expect(
+    structBlocks.map((item) => item.block).join(',') === 'geometry,physical,loads',
+    '结构：属性三块从上到下是几何 / 物理 / 荷载',
+    JSON.stringify(structBlocks.map((item) => item.block)),
+  )
+  expect(
+    structBlocks.map((item) => item.heading).join(',') === '几何,物理,荷载',
+    '结构：三块小标题正确',
+    JSON.stringify(structBlocks.map((item) => item.heading)),
+  )
+  expect(
+    structBlocks.every((item) => item.height > 0),
+    '结构：三块同时可见（高度 > 0）',
+    JSON.stringify(structBlocks.map((item) => item.height)),
+  )
+  await page3.screenshot({ path: resolve(SCREENSHOT_DIR, 'p316-struct-properties.png') })
+  note('SHOT p316-struct-properties.png')
   await page3.close()
   await server.stop()
   server = null

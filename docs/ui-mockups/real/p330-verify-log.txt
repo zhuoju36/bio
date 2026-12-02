@@ -1,4 +1,4 @@
-演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:38147/
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:43395/
 PASS ① 服务端 profile = struct：struct
 PASS ① 宿主检查器声明可编辑/校验能力：{"editable":true,"validate":true,"dirty":true,"subgroups":true,"actions":true,"preserveFocus":true}
 PASS ① 属性面板仍走 PropertyInspector
@@ -15,7 +15,7 @@ PASS ① 一次 β 编辑只发一个请求（Enter 后的 change 不重复提�
 PASS ① β 以弧度写入（90° = π/2）：{"action":"update","id":2,"member":{"beta":1.5707963267948966}}
 PASS ① 文档里 β = π/2
 PASS ① 提交成功后焦点回到 β 行（重绘不丢焦点）：{"row":"beta","cls":"bio-ui-inspector-input bio-properties-beta-input"}
-PASS ① 一次撤销成功：{"ok":true,"direction":"undo","label":"修改构件 B1（#2）的方位角","origin":"fixture","document":{"guid":"3rr7Bj8Wb3Tw$J3nv9xmsq","
+PASS ① 一次撤销成功：{"ok":true,"direction":"undo","label":"修改构件 B1（#2）的方位角","origin":"fixture","document":{"guid":"12A2RLJpnEOg3LY0NTSSr4","
 PASS ① 一次 undo 就把 β 撤回（无多余历史步）
 PASS ① 空 β 被行级校验拒绝（is-invalid）
 PASS ① 行内错误 role=alert 且给出原因：β 必须是度数（有限数值）；空值不会当作 0。
@@ -32,7 +32,8 @@ PASS ① 偏心一次撤销成功
 PASS ① 一次 undo 撤回偏心
 PASS ① 面板重绘（外部刷新）后焦点仍在 β 行：{"row":"beta","cls":"bio-ui-inspector-input bio-properties-beta-input"}
 PASS ① 几何页 0 非预期 pageerror / console error
-演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:33775/
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:38941/
+PASS ② 属性面板没有分类标签页：0
 PASS ② 荷载页仍走 PropertyInspector
 PASS ② 样式是跨列分组行：恒载样式
 PASS ② 分组行保留 data-role="load-group" 定位器：load-group
@@ -57,7 +58,7 @@ PASS ② 「确定」保存后关闭对话框
 PASS ② 一次撤销成功
 PASS ② 一次 undo 把荷载撤回 -60 kN
 PASS ② 荷载页 0 非预期 pageerror / console error
-演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:41279/
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:35217/
 PASS ③ 能力标记：可编辑：{"editable":true,"validate":true,"dirty":true,"subgroups":true,"actions":true,"preserveFocus":true}
 PASS ③ 能力标记：分组行 / 动作
 PASS ③ 200 行大表全部渲染（198 + β + 荷载）：200
@@ -86,4 +87,4 @@ PASS ③ update 后草稿仍标脏
 PASS ③ readonly 行是文本、没有输入框
 PASS ③ harness 阶段 0 pageerror / console error
 
-P330 真机验收：84 / 84 通过
+P330 真机验收：85 / 85 通过
