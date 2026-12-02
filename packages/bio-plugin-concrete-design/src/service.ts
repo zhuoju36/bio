@@ -13,9 +13,11 @@
  * AI 工具只读（`tools.ts`），运行验算只能由用户界面触发。
  */
 
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runConcreteDesign, ConcreteDesignError } from './design.ts'
@@ -55,7 +57,32 @@ export interface ConcreteDesignServiceOptions {
 interface CachedResult {
   readonly documentGuid: string
   readonly inputHash: string
+  /**
+   * 设计输入指纹（sidecar 三层参数 + 文档里的牌号/截面/构件）。
+   *
+   * 与钢结构同口径：设计参数（混凝土/钢筋强度、保护层、配筋率、D/C 限值、
+   * 设计组、构件覆盖项）不进求解 `inputHash`，但会改变验算结论。只看
+   * `inputHash` 会让"改了参数后的旧结果"继续被当成有效——D/C 云图与入口
+   * 禁用态都必须以这份指纹为准。
+   */
+  readonly designKey: string
   readonly result: ConcreteDesignResult
+}
+
+/** 设计输入指纹：sidecar 三层参数 + 文档里影响验算的牌号/截面/构件定义。 */
+function designKeyOf(document: ProjectDocument, state: ConcreteSidecar): string {
+  return createHash('sha256')
+    .update(
+      canonicalizeIr({
+        preferences: state.preferences,
+        groups: state.groups,
+        memberOverrides: state.memberOverrides,
+        materials: document.materials,
+        frameSections: document.frameSections,
+        members: document.members,
+      }),
+    )
+    .digest('hex')
 }
 
 /** 一次参数写入的返回。 */
@@ -133,10 +160,17 @@ export class ConcreteDesignService {
   snapshot(): ConcreteStateSnapshot {
     const document = this.#document()
     const { state, issues } = this.#state()
-    const currentHash = this.#analysis.result()?.inputHash
+    // `analysis.result()` 在工作台里已经做了过期判定：文档/荷载/组合一变就
+    // 返回 undefined。所以“有没有可验算的求解结果”就是这一个判断（P331）。
+    const analysis = this.#analysis.result()
+    const currentHash = analysis?.inputHash
+    const currentDesignKey = designKeyOf(document, state)
     const cached = this.#cachedResult
     const result =
-      cached !== undefined && cached.documentGuid === document.guid && currentHash === cached.inputHash
+      cached !== undefined &&
+      cached.documentGuid === document.guid &&
+      currentHash === cached.inputHash &&
+      cached.designKey === currentDesignKey
         ? cached.result
         : null
     return {
@@ -147,6 +181,7 @@ export class ConcreteDesignService {
       groups: state.groups,
       memberOverrides: state.memberOverrides,
       members: memberSummaries(document, state),
+      analysisReady: analysis !== undefined,
       result,
       resultStale: cached !== undefined && result === null,
       issues,
@@ -156,9 +191,15 @@ export class ConcreteDesignService {
   /** 最近一次成功验算（未过期时）。 */
   result(): ConcreteDesignResult | null {
     const document = this.#document()
+    const { state } = this.#state()
     const currentHash = this.#analysis.result()?.inputHash
     const cached = this.#cachedResult
-    if (cached === undefined || cached.documentGuid !== document.guid || cached.inputHash !== currentHash) {
+    if (
+      cached === undefined ||
+      cached.documentGuid !== document.guid ||
+      cached.inputHash !== currentHash ||
+      cached.designKey !== designKeyOf(document, state)
+    ) {
       return null
     }
     return cached.result
@@ -317,6 +358,7 @@ export class ConcreteDesignService {
     this.#cachedResult = {
       documentGuid: document.guid,
       inputHash: result.inputHash,
+      designKey: designKeyOf(document, state),
       result,
     }
     return result
