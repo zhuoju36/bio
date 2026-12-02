@@ -123,10 +123,13 @@ function normalizeRequestedPath(raw: unknown): string {
   return normalized === '.' ? '' : normalized.replace(/\/+$/, '')
 }
 
-/** 目标是否真的在（**已 realpath** 的）根目录之内。 */
+/** 目标是否真的在（**已 realpath** 的）根目录之内（精确路径段判定，不误拒 `..foo` 合法文件名）。 */
 function isInsideRoot(realRoot: string, realTarget: string): boolean {
   const rest = relative(realRoot, realTarget)
-  return rest === '' || (!rest.startsWith('..') && !isAbsolute(rest))
+  return (
+    rest === '' ||
+    (rest !== '..' && !rest.startsWith('../') && !rest.startsWith('..\\') && !isAbsolute(rest))
+  )
 }
 
 /** `node` 的 errno → 可读原因；不是已知 errno 时保留原始 message。 */

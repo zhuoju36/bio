@@ -194,7 +194,7 @@ export function undoRequest(
   session: DocumentSession,
   options: HistoryRequestOptions = {},
 ): HistoryAttempt {
-  if (options.locked === true) return lockedFailure('undo', session)
+  if ((options.locked ?? session.locked) === true) return lockedFailure('undo', session)
 
   const step = session.takeUndo()
   if (step === undefined) return emptyFailure('undo', session)
@@ -245,7 +245,7 @@ export function redoRequest(
   session: DocumentSession,
   options: HistoryRequestOptions = {},
 ): HistoryAttempt {
-  if (options.locked === true) return lockedFailure('redo', session)
+  if ((options.locked ?? session.locked) === true) return lockedFailure('redo', session)
 
   const step = session.takeRedo()
   if (step === undefined) return emptyFailure('redo', session)

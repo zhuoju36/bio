@@ -168,10 +168,13 @@ function realRootOf(root: string): string {
   }
 }
 
-/** 目标是否真的在（**已 realpath** 的）根目录之内。 */
+/** 目标是否真的在（**已 realpath** 的）根目录之内（精确路径段判定，不误拒 `..foo`）。 */
 function isInsideRoot(realRoot: string, realTarget: string): boolean {
   const rest = relative(realRoot, realTarget)
-  return rest === '' || (!rest.startsWith('..') && !isAbsolute(rest))
+  return (
+    rest === '' ||
+    (rest !== '..' && !rest.startsWith('../') && !rest.startsWith('..\\') && !isAbsolute(rest))
+  )
 }
 
 /**

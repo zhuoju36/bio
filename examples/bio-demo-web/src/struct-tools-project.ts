@@ -194,10 +194,13 @@ function requireDiskProject(deps: StructProjectToolDeps): {
   return { access, projectId }
 }
 
-/** 路径 `candidate` 是否在 `root` 之内（两者都应是 realpath 过的绝对路径）。 */
+/** 路径 `candidate` 是否在 `root` 之内（两者都应是 realpath 过的绝对路径；精确路径段判定）。 */
 function isInside(root: string, candidate: string): boolean {
   const rest = relative(root, candidate)
-  return rest === '' || (!rest.startsWith('..') && !isAbsolute(rest))
+  return (
+    rest === '' ||
+    (rest !== '..' && !rest.startsWith('../') && !rest.startsWith('..\\') && !isAbsolute(rest))
+  )
 }
 
 /** `WorkspaceProjectError` / `WorkspaceRootError` → 可操作文本；其它异常原样。 */

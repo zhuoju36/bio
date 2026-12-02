@@ -264,9 +264,15 @@ function resultFilePath(resultsRoot: string, guid: string, inputHash: string): s
   const guidSegment = guidSegmentOf(guid)
   const hash = hashSegmentOf(inputHash)
   const guidDir = resolve(root, guidSegment)
-  // 不用 startsWith：`/a/bc` 会误判 `/a/b` 的子路径。`relative` 是路径感知的。
+  // 不用 startsWith：`/a/bc` 会误判 `/a/b` 的子路径；同时精确按路径段判 `..` 以不误拒 `..foo`。
   const rel = relative(root, guidDir)
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+  if (
+    rel === '' ||
+    rel === '..' ||
+    rel.startsWith('../') ||
+    rel.startsWith('..\\') ||
+    isAbsolute(rel)
+  ) {
     throw new ResultStoreError(
       `拒绝访问结果缓存：guid（${JSON.stringify(guid)}）解析后不在 resultsRoot 内。`,
     )
