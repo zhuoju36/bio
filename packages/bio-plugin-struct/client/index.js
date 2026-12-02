@@ -79,6 +79,7 @@ import { listenResultView } from './result-view.js'
 import { createLoadDisplayCommands } from './load-display-commands.js'
 import { getResultColorProvider, subscribeResultColorProviders } from './result-color.js'
 import { createStructResultViewApi, installStructResultViewApi } from './result-view-api.js'
+import { createStructSelectionApi, installStructSelectionApi } from './selection-api.js'
 import { installResultNotice, store } from './store.js'
 import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
@@ -199,13 +200,22 @@ export default {
       installStructResultViewApi(api, createStructResultViewApi({ store })),
     )
     /**
+     * 「当前选择」只读 API（P333）：专业插件结果对话框的筛选有一维是
+     * 「当前选中构件」。只暴露 `{ members() }`（正整数 id 数组），不暴露
+     * store/写入口；旧宿主没有这个键时专业插件退回「全部构件」。
+     */
+    disposers.push(
+      installStructSelectionApi(api, createStructSelectionApi({ store })),
+    )
+    /**
      * 跨包结果云图注册表（P326）：provider 由别的插件注册/注销，**不会**
-     * 改 store 状态，所以这里单独订阅：
+     * 改 store 状态，所以这里单独订阅。
      *
-     *  - 注册表变了 → `resultCommands.sync()` 让「结果」页的云图按钮跟着
-     *    增删（注册时出现、插件禁用后消失）；
-     *  - 当前选中的 provider 被注销（插件热卸载/重载）→ 清掉选择，视图回到
-     *    原始模型；否则工具栏会留一个"勾着但永远没有数据"的按钮。
+     * P333 用户裁决：**「结果」页不再由注册表动态生成「结果云图」组**，
+     * 云图入口只放在钢/混凝土各自的 Ribbon。因此这里不再 `sync()` 结果页
+     * 命令（注册表变化不再改变任何静态按钮）。保留的唯一职责是：当前选中的
+     * provider 被注销（插件热卸载/重载）时清掉选择，视图回到原始模型，
+     * 否则工具栏会留一个"勾着但永远没有数据"的状态。
      */
     disposers.push(
       subscribeResultColorProviders(() => {
@@ -215,7 +225,6 @@ export default {
         ) {
           store.setResultColorProvider(null)
         }
-        resultCommands.sync()
       }),
     )
     disposers.push(() => {

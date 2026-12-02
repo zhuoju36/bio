@@ -137,3 +137,36 @@ test('install：挂到 facade，卸载只删自己那个键', () => {
   oldDispose()
   assert.equal(api[STRUCT_RESULT_VIEW_API_KEY], newApi)
 })
+
+test('ready：provider 对当前上下文给出非空数据才为 true，坏 store/抛错为 false', () => {
+  const store = {
+    resultColorContext: () => ({ documentGuid: 'doc', inputHash: 'h' }),
+  }
+  let value = null
+  const providers = {
+    get: (id) => (id === 'steel-utilization' ? { id: 'steel-utilization', label: 'x', get: () => value } : null),
+    list: () => [],
+  }
+  const api = createStructResultViewApi({ store, providers })
+  assert.equal(api.ready('steel-utilization'), false, 'null = 未就绪')
+  value = { values: new Map() }
+  assert.equal(api.ready('steel-utilization'), true)
+  assert.equal(api.ready(''), false)
+  assert.equal(api.ready('missing'), false)
+  assert.equal(api.ready(42), false)
+
+  const noContext = createStructResultViewApi({
+    store: {},
+    providers: { get: () => ({ id: 'x', label: 'x', get: () => ({}) }), list: () => [] },
+  })
+  assert.equal(noContext.ready('x'), false, '没有 resultColorContext 时不能猜')
+  const throwing = createStructResultViewApi({
+    store: {
+      resultColorContext() {
+        throw new Error('boom')
+      },
+    },
+    providers: { get: () => ({ id: 'x', label: 'x', get: () => ({}) }), list: () => [] },
+  })
+  assert.equal(throwing.ready('x'), false)
+})
