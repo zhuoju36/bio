@@ -170,12 +170,11 @@ export async function consumeChatStream(response, options = {}) {
       for (const event of ndjson.push(decoder.decode(value, { stream: true }))) handle(event)
       if (failure !== null) throw failure
     }
-    for (const event of ndjson.finish()) handle(event)
     const tail = decoder.decode()
     if (tail !== '') {
       for (const event of ndjson.push(tail)) handle(event)
-      for (const event of ndjson.finish()) handle(event)
     }
+    for (const event of ndjson.finish()) handle(event)
     if (failure !== null) throw failure
     if (reply === null) throw new Error('AI 流结束了但没有 done 事件：无法判断这一步是否完成。')
     return reply

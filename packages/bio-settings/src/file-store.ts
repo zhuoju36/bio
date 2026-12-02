@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -41,9 +42,14 @@ export function createFileStore(dataDir: string): SettingsStore {
     async write(ns, value) {
       await mkdir(dir, { recursive: true })
       const target = pathOf(ns)
-      const temporary = `${target}.tmp`
-      await writeFile(temporary, JSON.stringify(value, null, 2), 'utf8')
-      await rename(temporary, target)
+      const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`
+      try {
+        await writeFile(temporary, JSON.stringify(value, null, 2), 'utf8')
+        await rename(temporary, target)
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => {})
+        throw error
+      }
     },
 
     async remove(ns) {

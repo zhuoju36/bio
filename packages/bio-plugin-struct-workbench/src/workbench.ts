@@ -659,9 +659,10 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
     // 与 `#execute` 的缓存段同形：只写结果槽，不发 document-changed。
-    // `#lastRunModel` 刻意不动：`deleteCaseResults()` 用 `?? 当前派生模型` 兜底，
-    // 这里再派生一次只会多一次无谓的计算。
+    // 同时清空可能残留的旧 `#lastRunModel`，确保 `deleteCaseResults()`
+    // 总是回退到当前文档的新派生模型，而不是误用上一份工程的过期模型。
     this.#lastRun = run
+    this.#lastRunModel = undefined
     this.#requireStore().clearInvalidation()
     // 先缓存再通知：订阅方在事件里调用 `result()` 时不应看到 undefined。
     this.#deps.emitResultChanged(run)
@@ -699,6 +700,7 @@ export class StructWorkbench implements StructAnalysisService {
    * @throws 结果不存在 / 已过期 / 工况不存在 / 该工况没有结果时抛出可操作错误。
    */
   deleteCaseResults(caseNames: readonly string[]): AnalysisRun {
+    this.#assertNotRunning('删除工况结果')
     this.#requireStore()
     const run = this.result()
     if (run === undefined) {

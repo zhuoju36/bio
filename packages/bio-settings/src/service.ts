@@ -206,29 +206,62 @@ export function createSettingsService(options: CreateSettingsOptions): SettingsS
     }
   }
 
+  const locks = new Map<string, Promise<void>>()
+
+  const withNamespaceLock = async <T>(ns: string, task: () => Promise<T>): Promise<T> => {
+    const previous = locks.get(ns) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const chained = previous.then(() => current)
+    locks.set(ns, chained)
+    await previous
+    try {
+      return await task()
+    } finally {
+      release()
+      if (locks.get(ns) === chained) locks.delete(ns)
+    }
+  }
+
   const write = async (
     ns: string,
     change: (user: Record<string, Json>) => Record<string, Json>,
     expected?: number,
-  ): Promise<void> => {
-    const entry = findEntry(ns)
-    const current = (await store.read(ns)) ?? {}
-    const currentRevision = revisionOf(entry, await store.read(ns))
+  ): Promise<void> =>
+    withNamespaceLock(ns, async () => {
+      const entry = findEntry(ns)
+      const previousStored = await store.read(ns)
+      const current = previousStored ?? {}
+      const currentRevision = revisionOf(entry, previousStored)
 
-    if (expected !== undefined && expected !== currentRevision) {
-      throw new SettingsConflictError(ns, expected, currentRevision)
-    }
+      if (expected !== undefined && expected !== currentRevision) {
+        throw new SettingsConflictError(ns, expected, currentRevision)
+      }
 
-    const next = toJson(change(current)) as Record<string, Json>
+      const next = toJson(change(current)) as Record<string, Json>
 
-    // **先校验，再落盘。** 顺序反过来会让非法配置留在磁盘上，
-    // 下次启动时插件带着坏配置起来——而用户以为那次修改被拒绝了。
-    const { value } = resolveValue(entry, next)
+      // **先校验，再落盘。** 顺序反过来会让非法配置留在磁盘上，
+      // 下次启动时插件带着坏配置起来——而用户以为那次修改被拒绝了。
+      const { value } = resolveValue(entry, next)
 
-    await store.write(ns, next)
+      await store.write(ns, next)
 
-    if (apply !== undefined) await apply(ns, value)
-  }
+      if (apply !== undefined) {
+        try {
+          await apply(ns, value)
+        } catch (error) {
+          // apply 失败时回滚磁盘，防止内存运行态与磁盘持久化分叉。
+          if (previousStored === undefined) {
+            await store.remove(ns).catch(() => {})
+          } else {
+            await store.write(ns, previousStored).catch(() => {})
+          }
+          throw error
+        }
+      }
+    })
 
   return {
     async describe() {

@@ -77,13 +77,31 @@ function writeCache(cachePath: string | undefined, record: CachedRecord): void {
   }
 }
 
+const DEFAULT_INSTALL_TIMEOUT_MS = 5 * 60 * 1000
+const DEFAULT_INSTALL_MAX_BUFFER = 10 * 1024 * 1024
+
+/** 校验自定义 npm registry 地址仅允许 http: 或 https: 协议。 */
+export function validateRegistryUrl(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (trimmed === '') return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+    return trimmed
+  } catch {
+    return null
+  }
+}
+
 /**
  * 检查指定 `@building-in-one/*` 包的最新版本。
  * 离线或超时时返回带 `error` 说明的状态对象，绝不抛异常影响主程序运行。
  */
 export async function checkForUpdates(options: CheckUpdateOptions): Promise<UpdateStatus> {
   const enabled = options.enabled ?? true
-  const registry = (options.registry || DEFAULT_NPM_REGISTRY).replace(/\/+$/, '')
+  const rawRegistry = options.registry || DEFAULT_NPM_REGISTRY
+  const validatedRegistry = validateRegistryUrl(rawRegistry)
+  const registry = validatedRegistry ?? DEFAULT_NPM_REGISTRY
   const ttlMs = options.ttlMs ?? DEFAULT_CACHE_TTL_MS
 
   if (!enabled) {
@@ -98,6 +116,21 @@ export async function checkForUpdates(options: CheckUpdateOptions): Promise<Upda
       fromCache: false,
       registry,
       error: undefined,
+    }
+  }
+
+  if (validatedRegistry === null) {
+    return {
+      enabled: true,
+      packageName: options.packageName,
+      currentVersion: options.currentVersion,
+      latestVersion: null,
+      hasUpdate: false,
+      isBreaking: false,
+      checkedAt: null,
+      fromCache: false,
+      registry: rawRegistry,
+      error: `非法 registry 地址（仅允许 http/https）：${rawRegistry}`,
     }
   }
 
@@ -280,21 +313,43 @@ export async function applyPackageUpdates(
   const npmBin = options.npmBin ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm')
   const args = ['install', '--no-audit', '--no-fund', '--save-exact']
   if (options.registry) {
-    args.push('--registry', options.registry)
+    const validatedRegistry = validateRegistryUrl(options.registry)
+    if (validatedRegistry === null) {
+      return {
+        ok: false,
+        rolledBack: false,
+        message: `非法 registry 地址（仅允许 http/https）：${options.registry}`,
+      }
+    }
+    args.push('--registry', validatedRegistry)
   }
   args.push(...specs)
 
   options.onProgress?.('install', `正在安装 ${specs.join(', ')}...`)
 
+  // Node >=20.12.2 在 Windows 下以 shell:false 直接 execFile('npm.cmd') 会触发 EINVAL；
+  // 所有 specs 与 registry 均已通过严格白名单校验，仅针对 .cmd/.bat 启用 shell:true。
+  const needsShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(npmBin)
   const result = await new Promise<{ readonly code: number; readonly stderr: string }>((resolve) => {
-    execFile(npmBin, args, { cwd: options.targetDir, windowsHide: true }, (error, _stdout, stderr) => {
-      if (!error) {
-        resolve({ code: 0, stderr: stderr ?? '' })
-      } else {
-        const numericCode = typeof error.code === 'number' ? error.code : 1
-        resolve({ code: numericCode, stderr: stderr || error.message })
-      }
-    })
+    execFile(
+      npmBin,
+      args,
+      {
+        cwd: options.targetDir,
+        windowsHide: true,
+        shell: needsShell,
+        timeout: DEFAULT_INSTALL_TIMEOUT_MS,
+        maxBuffer: DEFAULT_INSTALL_MAX_BUFFER,
+      },
+      (error, _stdout, stderr) => {
+        if (!error) {
+          resolve({ code: 0, stderr: stderr ?? '' })
+        } else {
+          const numericCode = typeof error.code === 'number' ? error.code : 1
+          resolve({ code: numericCode, stderr: stderr || error.message })
+        }
+      },
+    )
   })
 
   if (result.code === 0) {
