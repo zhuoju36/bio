@@ -8,7 +8,7 @@
  * | `concrete.overrides` | 构件覆盖项（三层继承表 + 恢复） |
  * | `concrete.run` | **运行验算**（只由用户点击；AI 工具不暴露） |
  * | `concrete.results` | 打开结果对话框（结果表页签） |
- * | `concrete.cloud` | 打开同一结果对话框的 D/C 云图页签 |
+ * | `concrete.cloud` | 三维视口 D/C 云图（P331；旧宿主退回结果对话框的云图页签） |
  * | `concrete.export` | 导出 CSV / Markdown / HTML |
  * | `concrete.limits` | 范围与限制 |
  *
@@ -16,34 +16,29 @@
  * 禁用插件后这些命令、对话框与 Ribbon 标签一起消失（客户端模块不加载），
  * 基础结构插件完全不受影响。
  *
- * ## P326 resultColorProvider（预留）
+ * ## P326/P331 resultColorProvider
  *
- * 任务要求「结果可注册 P326 的 resultColorProvider（如果该 API 已合并；
- * 没有就预留）」。本模块导出 {@link CONCRETE_RESULT_COLOR_PROVIDER} 并在
- * `apply` 时探测宿主是否提供 `resultColorProviders.register`；没有就静默跳过，
- * 等 P326 合并后无需改本插件的数据结构，只需宿主接上注册表。
+ * 本插件向基础结构插件的**公开注册表**注册 `concrete.dc` provider（见
+ * `result-color.js`）：每根构件的控制 D/C 进三维视口，与位移结果共用同一套
+ * 着色/色条/切换。基础包不 import 本插件；禁用本插件后 provider 自动消失。
+ * 「D/C 云图」按钮优先通过 facade 的 `api.structResultView` 切到三维视图，
+ * 旧宿主没有该 API 时退回原来的二维投影对话框。
  */
 
+import { concreteApi } from './api.js'
+import { switchToCloudView } from './cloud-view.js'
+import {
+  cloudDisabledReasonOf,
+  createDesignStateCache,
+  runDisabledReasonOf,
+} from './command-state.js'
 import { openExportDialog, openGroupsDialog, openMemberPickerDialog, openPreferencesDialog } from './dialogs.js'
 import { openConcreteResultsDialog, runConcreteDesign } from './panel.js'
+import { CONCRETE_DC_PROVIDER_ID, registerConcreteDcProvider } from './result-color.js'
 import { ensureStyles } from './ui.js'
 
 export const PLUGIN_ID = 'bio-plugin-concrete-design'
 export const CONCRETE_TAB_ID = 'concrete'
-
-/** P326 结果着色提供者（预留形状；宿主没有注册表时本对象不被使用）。 */
-export const CONCRETE_RESULT_COLOR_PROVIDER = Object.freeze({
-  id: 'concrete.dc',
-  label: '混凝土 D/C',
-  /** 结果对话框里云图的着色口径：按构件控制 D/C。 */
-  valueKind: 'member-governing-dc',
-  /** 阈值与 UI 的 D/C 语义色一致。 */
-  thresholds: Object.freeze([
-    { max: 0.8, color: 'var(--bio-ok)' },
-    { max: 1.0, color: 'var(--bio-warn)' },
-    { max: Number.POSITIVE_INFINITY, color: 'var(--bio-error)' },
-  ]),
-})
 
 const ICON_PREFERENCES =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -78,14 +73,6 @@ function showResults(api, tab) {
   }
 }
 
-/** 预留 P326 注册：宿主有 `resultColorProviders.register` 才注册，否则静默跳过。 */
-function reserveResultColorProvider(api, disposers) {
-  const registry = api?.resultColorProviders ?? api?.shell?.resultColorProviders
-  if (registry !== null && typeof registry === 'object' && typeof registry.register === 'function') {
-    disposers.push(registry.register(CONCRETE_RESULT_COLOR_PROVIDER))
-  }
-}
-
 export default {
   id: PLUGIN_ID,
   apply(api) {
@@ -94,7 +81,9 @@ export default {
     }
     ensureStyles(api)
     const disposers = []
-    reserveResultColorProvider(api, disposers)
+    // P331：真正注册 `concrete.dc` provider（不再是探测/预留）。注册在前：
+    // 基础功能区下一次 sync 就会出现「结果云图 · 混凝土 D/C」按钮。
+    disposers.push(registerConcreteDcProvider())
     disposers.push(
       api.shell.registerRibbonTab({
         id: CONCRETE_TAB_ID,
@@ -110,6 +99,23 @@ export default {
     const command = (spec) => {
       disposers.push(api.shell.registerRibbonCommand({ tab: CONCRETE_TAB_ID, ...spec }))
     }
+
+    /**
+     * 命令可用性缓存（P331）：「运行验算」要求有未过期的结构求解结果，
+     * 「D/C 云图」要求有未过期的验算结果。
+     *
+     * 状态来自服务端权威的 `GET /api/concrete/state`（`analysisReady` /
+     * `result` / `resultStale`）。求解完成、文档替换、验算结束、设计参数
+     * 变化都会重拉，并 `ribbon.refresh()` 让禁用态实时更新。
+     */
+    const designState = createDesignStateCache({
+      load: () => concreteApi.state(),
+      targetWindow: typeof window === 'undefined' ? null : window,
+      events: ['bio:concrete-changed', 'bio:struct-solved', 'bio:document-replaced'],
+      onChange: () => api.shell?.ribbon?.refresh?.(),
+    })
+    disposers.push(() => designState.dispose())
+    void designState.refresh()
     command({
       id: 'concrete.preferences',
       title: '首选项',
@@ -162,10 +168,14 @@ export default {
       size: 'large',
       icon: ICON_RUN,
       hint: '用户点击触发；读最近一次成功求解结果，不做求解',
+      // P331：只在**有未过期求解结果**时可点；没有就禁用并说明先去分析页求解。
+      enabled: () => runDisabledReasonOf(designState.get()) === null,
+      disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
+      // P331 用户裁决：运行验算**直接开始**，不再自动弹结果对话框。成功/失败
+      // 都由 `runConcreteDesign` 给 toast 摘要；要看明细再点「结果表」。
       run: async () => {
         await runConcreteDesign(api)
-        // 失败也打开对话框：错误原因写在对话框里，比只看一条 toast 更容易排查。
-        showResults(api, 'governing')
+        void designState.refresh()
       },
     })
     command({
@@ -186,8 +196,15 @@ export default {
       order: 51,
       size: 'large',
       icon: ICON_CLOUD,
-      hint: '按构件控制 D/C 着色的立面/平面投影（宽对话框）',
-      run: () => showResults(api, 'cloud'),
+      // P331：没有未过期的验算结果时禁用（"请先运行验算" / "结果已过期"）。
+      enabled: () => cloudDisabledReasonOf(designState.get()) === null,
+      disabledReason: () => cloudDisabledReasonOf(designState.get()) ?? '',
+      // P331：优先在三维视口里按控制 D/C 着色（与位移结果同一套色阶/色条）；
+      // 旧宿主没有 `api.structResultView` 时退回宽对话框的 D/C 云图页签。
+      hint: '在三维视图中按构件控制 D/C 着色（带色条）；旧宿主退回立面/平面投影',
+      run: () => {
+        if (!switchToCloudView(api, CONCRETE_DC_PROVIDER_ID)) showResults(api, 'cloud')
+      },
     })
     command({
       id: 'concrete.export',

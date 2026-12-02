@@ -1,0 +1,63 @@
+/**
+ * 「D/C 云图」切换/回退分支的单测（P331）。
+ *
+ * 旧宿主没有 `api.structResultView`、provider 没注册（open 返回 false）、
+ * 跨插件调用抛错——三种都要返回 false，让 Ribbon 走原来的结果对话框；
+ * 只有 open 成功才提示"已切换三维 D/C 云图"。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { notifyShort, switchToCloudView } from './cloud-view.js'
+
+test('切换成功：返回 true 并给 toast（带 provider id）', () => {
+  const calls = []
+  const api = {
+    structResultView: {
+      open(providerId) {
+        calls.push(providerId)
+        return true
+      },
+    },
+    ui: { toast: (message) => calls.push(message) },
+  }
+  assert.equal(switchToCloudView(api, 'concrete.dc'), true)
+  assert.deepEqual(calls, ['concrete.dc', '已切换三维 D/C 云图'])
+})
+
+test('旧宿主 / provider 不可用 / open 抛错：返回 false 交给调用方回退', () => {
+  assert.equal(switchToCloudView({}, 'concrete.dc'), false)
+  assert.equal(
+    switchToCloudView({ structResultView: { open: () => false } }, 'concrete.dc'),
+    false,
+  )
+  assert.equal(
+    switchToCloudView(
+      {
+        structResultView: {
+          open() {
+            throw new Error('boom')
+          },
+        },
+      },
+      'concrete.dc',
+    ),
+    false,
+  )
+})
+
+test('旧宿主提示：没有 ui.toast 时退回 api.notify', () => {
+  const messages = []
+  notifyShort({ notify: (message) => messages.push(message) }, '提示')
+  assert.deepEqual(messages, ['提示'])
+  // toast 承接了就不再重复 notify。
+  const both = []
+  notifyShort(
+    {
+      ui: { toast: (message) => (both.push(`toast:${message}`), true) },
+      notify: (message) => both.push(`notify:${message}`),
+    },
+    '提示',
+  )
+  assert.deepEqual(both, ['toast:提示'])
+})
