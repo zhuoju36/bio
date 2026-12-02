@@ -32,10 +32,15 @@ import type {
   OverlayProvider,
   PickProvider,
   ProviderKind,
+  SceneChange,
   SceneProvider,
   ViewportInteractionMode,
   ViewportUnits,
 } from '../contracts.ts'
+import {
+  createProviderOwnership,
+  type ProviderOwnership,
+} from '../provider-ownership.ts'
 import { fitDistance } from '../camera-presets.ts'
 import type {
   CreateViewportHostOptions,
@@ -95,6 +100,8 @@ export interface ViewportHostInternals {
 interface RegisteredProvider {
   readonly kind: ProviderKind
   readonly provider: SceneProvider | PickProvider | OverlayProvider
+  /** 该 provider 的对象所有权作用域；移除/销毁时在 `provider.dispose()` 之后释放。 */
+  readonly ownership: ProviderOwnership
 }
 
 interface CameraTween {
@@ -520,6 +527,23 @@ export function createViewportHost(
     }
   }
 
+  /**
+   * 释放一个 provider。
+   *
+   * 顺序是**先领域、后资源**：`provider.dispose()` 里可能还要读自己的 three
+   * 对象/缓存放引用，先跑 `ownership.dispose()` 会让领域清理碰到已释放对象。
+   * 用 `finally` 保证领域清理抛错时资源仍被释放（否则一次异常就泄漏显存）。
+   */
+  function disposeProviderEntry(entry: RegisteredProvider): void {
+    try {
+      if ('dispose' in entry.provider && typeof entry.provider.dispose === 'function') {
+        entry.provider.dispose()
+      }
+    } finally {
+      entry.ownership.dispose()
+    }
+  }
+
   function removeProvider(
     id: string,
     list: (SceneProvider | PickProvider | OverlayProvider)[],
@@ -530,26 +554,52 @@ export function createViewportHost(
     const [removed] = list.splice(index, 1)
     if (removed === undefined) return
     const orderIndex = registrationOrder.findIndex((entry) => entry.provider === removed)
-    if (orderIndex !== -1) registrationOrder.splice(orderIndex, 1)
-    // PickProvider 不持有可释放资源（Phase 2 也只保存对象引用）。
-    if ('dispose' in removed && typeof removed.dispose === 'function') {
-      removed.dispose()
-    }
+    if (orderIndex === -1) return
+    const [entry] = registrationOrder.splice(orderIndex, 1)
+    if (entry !== undefined) disposeProviderEntry(entry)
   }
 
-  function removeAllProviders(): void {
-    // 后进先出：后注册的 provider 先释放，避免共享资源被先拆掉。
+  /**
+   * 按**全局注册顺序倒序**释放全部 provider。
+   *
+   * 单个 provider 抛错不阻断其余 provider 的释放（收集第一个错误，交给
+   * `dispose()` 在 renderer/DOM 清理完成后再抛）。
+   */
+  function removeAllProviders(): unknown {
+    let firstError: unknown = null
     for (let index = registrationOrder.length - 1; index >= 0; index -= 1) {
       const entry = registrationOrder[index]
       if (entry === undefined) continue
-      if ('dispose' in entry.provider && typeof entry.provider.dispose === 'function') {
-        entry.provider.dispose()
+      try {
+        disposeProviderEntry(entry)
+      } catch (error) {
+        if (firstError === null) firstError = error
       }
     }
     registrationOrder.length = 0
     sceneProviders.length = 0
     pickProviders.length = 0
     overlayProviders.length = 0
+    return firstError
+  }
+
+  /**
+   * 广播一次场景变更。
+   *
+   * 顺序 = 全局注册顺序（scene / pick / overlay 混排），每个 provider 的
+   * `update?()` 最多调用一次：一次 sync 触发的"模型+荷载+结果"变更可以只
+   * `dispatch` 一次，领域 provider 在 update 里自行合并重建。最后请求一帧，
+   * 保证"数据变了但相机没动"也会重画。
+   */
+  function broadcastSceneChange(change: SceneChange): void {
+    assertAlive()
+    for (const entry of [...registrationOrder]) {
+      const provider = entry.provider
+      if ('update' in provider && typeof provider.update === 'function') {
+        provider.update(change)
+      }
+    }
+    requestRender()
   }
 
   function dispose(): void {
@@ -570,7 +620,7 @@ export function createViewportHost(
     controls.removeEventListener('change', onControlsChange)
     tween = null
     tweenActive = false
-    removeAllProviders()
+    const providerError = removeAllProviders()
     emit('dispose', {})
     eventListeners.clear()
     frameHandlers.length = 0
@@ -583,6 +633,9 @@ export function createViewportHost(
       renderer.forceContextLoss()
     }
     if (typeof domElement.remove === 'function') domElement.remove()
+    // renderer / DOM 清理完成后再把 provider 的清理异常交给调用方：
+    // 不让一次 provider 异常留下未释放的 WebGL 上下文。
+    if (providerError !== null) throw providerError
   }
 
   const state: ViewportHostState = {
@@ -617,12 +670,29 @@ export function createViewportHost(
     get disposed() {
       return disposed
     },
+    get sceneProviderIds() {
+      return sceneProviders.map((provider) => provider.id)
+    },
+    get pickProviderIds() {
+      return pickProviders.map((provider) => provider.id)
+    },
+    get overlayProviderIds() {
+      return overlayProviders.map((provider) => provider.id)
+    },
     addSceneProvider(provider) {
       assertAlive()
       assertNoDuplicate('scene', provider, sceneProviders)
-      provider.build({ scene, units })
+      const ownership = createProviderOwnership()
+      try {
+        provider.build({ scene, units, ownership, requestRender })
+      } catch (error) {
+        // build 失败：provider 不进入注册表，但已经登记的资源必须释放，
+        // 否则"注册失败一次"= 泄漏一份几何。
+        ownership.dispose()
+        throw error
+      }
       sceneProviders.push(provider)
-      registrationOrder.push({ kind: 'scene', provider })
+      registrationOrder.push({ kind: 'scene', provider, ownership })
     },
     removeSceneProvider(id) {
       removeProvider(id, sceneProviders)
@@ -630,8 +700,9 @@ export function createViewportHost(
     addPickProvider(provider) {
       assertAlive()
       assertNoDuplicate('pick', provider, pickProviders)
+      const ownership = createProviderOwnership()
       pickProviders.push(provider)
-      registrationOrder.push({ kind: 'pick', provider })
+      registrationOrder.push({ kind: 'pick', provider, ownership })
     },
     removePickProvider(id) {
       removeProvider(id, pickProviders)
@@ -639,11 +710,21 @@ export function createViewportHost(
     addOverlayProvider(provider) {
       assertAlive()
       assertNoDuplicate('overlay', provider, overlayProviders)
+      const ownership = createProviderOwnership()
+      try {
+        provider.attach?.({ scene, camera, units, ownership, requestRender })
+      } catch (error) {
+        ownership.dispose()
+        throw error
+      }
       overlayProviders.push(provider)
-      registrationOrder.push({ kind: 'overlay', provider })
+      registrationOrder.push({ kind: 'overlay', provider, ownership })
     },
     removeOverlayProvider(id) {
       removeProvider(id, overlayProviders)
+    },
+    dispatchSceneChange(change) {
+      broadcastSceneChange(change)
     },
     setInteractionMode(mode) {
       assertAlive()
