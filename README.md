@@ -5,6 +5,7 @@
 
 **中文** | [English](README.en.md)
 
+[![npm](https://img.shields.io/npm/v/@building-in-one/bio?color=cb3837&label=npm)](https://www.npmjs.com/package/@building-in-one/bio)
 [![status](https://img.shields.io/badge/status-v0.2%20alpha-orange)]()
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D24%20LTS-brightgreen)]()
@@ -74,12 +75,34 @@
 
 ## 快速开始
 
-### 环境要求
+### 一行命令体验（推荐，需要 Node.js ≥ 24 LTS）
+
+已发布至 npm（[`@building-in-one/bio`](https://www.npmjs.com/package/@building-in-one/bio)），无需克隆源码即可本地启动工作台：
+
+```bash
+# 免安装直接体验（默认三维建模套件，自动打开浏览器）
+npx @building-in-one/bio
+
+# 按专业套件启动：structural（结构设计）| cad（二维制图）| arch（建筑方案）| modeling（三维建模）
+npx @building-in-one/bio --profile structural
+```
+
+如需长期使用，可全局安装并管理外部插件：
+
+```bash
+npm install -g @building-in-one/bio
+
+bio --profile structural          # 启动结构设计工作台 → http://127.0.0.1:5199
+bio plugin list                   # 查看已安装的外部用户插件
+bio plugin install <npm-package>  # 安装外部插件
+```
+
+> 底层 Rust/WASM 引擎已同步发布为 [`@building-in-one/fem-wasm`](https://www.npmjs.com/package/@building-in-one/fem-wasm) 与 [`@building-in-one/draft-wasm`](https://www.npmjs.com/package/@building-in-one/draft-wasm)，均可通过 npm 独立安装使用。
+
+### 从源码本地开发与测试
 
 - **Node.js ≥ 24 LTS**
 - **pnpm ≥ 11**（本仓使用 `pnpm workspace`）
-
-### 本地开发与测试
 
 ```bash
 git clone https://github.com/zhuoju36/bio.git && cd bio
@@ -92,7 +115,7 @@ pnpm run check:ai-tools # 校验 AI 工具手册与注册表（266 工具 / 16 �
 pnpm run check:legal   # 校验开源许可、第三方声明与发布边界
 ```
 
-### 启动工作台
+### 从源码启动工作台
 
 ```bash
 pnpm run demo:plugin   # 最小插件加载示例
