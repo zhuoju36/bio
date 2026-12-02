@@ -82,7 +82,7 @@ const STRUCT_REPORT = report([
 const CAD_REPORT = report(['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-ai'])
 
 /** arch-scheme 的完整装配：**AI 助手 + 三维 CAD**（按 layers 顺序）。 */
-const ARCH_REPORT = report(['bio-plugin-ai', 'bio-plugin-cad3d'])
+const ARCH_REPORT = report(['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-cad3d'])
 
 /** 内存 store：记录每次写，用来断言"失败切换不持久化"。 */
 interface MemoryStore extends ActiveProfileStore {
@@ -444,7 +444,7 @@ test('切到当前 profile：200 + unchanged，不 dispose/apply/持久化', asy
   assert.deepEqual(store.writes, [])
 })
 
-test('切到 arch-scheme：dispose 旧 struct → 装配 AI 与三维 CAD，能力表含 cad3d / ai', async () => {
+test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三维 CAD，能力表含 cad3d / ai', async () => {
   const { controller, events, store, changes } = harness()
   const result = await controller.switchTo('arch-scheme')
 
@@ -456,7 +456,7 @@ test('切到 arch-scheme：dispose 旧 struct → 装配 AI 与三维 CAD，能�
   assert.equal(result.body.profile.name, '建筑方案')
   assert.deepEqual(
     result.body.clientModules.map((item) => item.id),
-    ['bio-plugin-ai', 'bio-plugin-cad3d'],
+    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-cad3d'],
   )
   assert.deepEqual(controller.active?.active.capabilities, {
     cad: false,
@@ -500,12 +500,12 @@ test('clientModules 只下发装配成功的插件；failed 的不下发', () =>
   assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-command', 'bio-plugin-cad'])
 })
 
-test('profile 清单：arch-scheme 装 AI + 三维 CAD 两个插件', () => {
+test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维 CAD 三个插件', () => {
   const manifests = ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests)
   assert.deepEqual(
     manifests.map((manifest) => manifest.id),
-    ['bio-plugin-ai', 'bio-plugin-cad3d'],
-    '建筑方案 = AI + 三维 CAD（不混结构/CAD2D），顺序与 layers 一致',
+    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-cad3d'],
+    '建筑方案 = AI + 命令运行时 + 三维 CAD（不混结构/CAD2D），顺序与 layers 一致',
   )
   const ai = manifests[0]
   assert.ok(ai !== undefined)
@@ -513,7 +513,12 @@ test('profile 清单：arch-scheme 装 AI + 三维 CAD 两个插件', () => {
   assert.equal(ai.client, './client/index.js')
   assert.deepEqual(ai.provides, ['ai'])
   assert.deepEqual(ai.capabilities, ['ai.chat'])
-  const cad3d = manifests[1]
+  const command = manifests[1]
+  assert.ok(command !== undefined)
+  assert.equal(command.entry, '@building-in-one/bio-plugin-command')
+  assert.equal(command.client, './client/index.js')
+  assert.deepEqual(command.capabilities, ['bio.command.dock'])
+  const cad3d = manifests[2]
   assert.ok(cad3d !== undefined)
   assert.equal(cad3d.entry, '@building-in-one/bio-plugin-cad3d')
   assert.equal(cad3d.client, './client/index.js')
