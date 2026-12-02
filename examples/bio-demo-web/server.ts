@@ -52,6 +52,7 @@ import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
 import type { PackageUpdateSpec } from '@building-in-one/bio-updater'
 import { SystemUpdateController } from './src/system-update.ts'
 import { UserPluginManagerController } from './src/user-plugin-controller.ts'
+import { PluginCatalogClient } from './src/plugin-catalog.ts'
 import type { UserPluginAppliedEvent, UserPluginAppliedOutcome } from './src/user-plugin-controller.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
@@ -2086,6 +2087,12 @@ const userPluginController = new UserPluginManagerController({
   onApplied: (event) => applyUserPluginChange(event),
 })
 
+const pluginCatalogClient = new PluginCatalogClient({
+  ...(process.env['BIO_PLUGIN_CATALOG_URL']?.trim()
+    ? { defaultUrl: process.env['BIO_PLUGIN_CATALOG_URL'].trim() }
+    : {}),
+})
+
 async function handleRequest(
   request: import('node:http').IncomingMessage,
   response: import('node:http').ServerResponse,
@@ -2416,6 +2423,65 @@ async function handleRequest(
         return
       }
       json(response, 200, pluginManagerPayload(base, environment))
+      return
+    }
+
+    if (url.pathname === '/api/plugins/catalog') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/plugins/catalog 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const catalogUrl = url.searchParams.get('url') ?? undefined
+      const forceRefresh = url.searchParams.get('refresh') === '1'
+      const catalog = await pluginCatalogClient.fetchCatalog({
+        ...(catalogUrl !== undefined && catalogUrl.trim() !== '' ? { url: catalogUrl } : {}),
+        forceRefresh,
+      })
+
+      const installedById = new Map<
+        string,
+        {
+          readonly source: 'builtin' | 'user-package' | 'user-dropin'
+          readonly version?: string
+          readonly enabled: boolean
+        }
+      >()
+      const environment = switchController.active
+      const base = activeBaseProfile()
+      if (environment !== null && base !== undefined) {
+        const snapshot = pluginManagerPayload(base, environment)
+        for (const item of snapshot.plugins) {
+          installedById.set(item.id, {
+            source: item.source === 'user' ? (item.pluginSource ?? 'user-package') : 'builtin',
+            ...(item.version !== undefined ? { version: item.version } : {}),
+            enabled: item.enabled,
+          })
+        }
+      }
+
+      json(response, 200, {
+        ...catalog,
+        plugins: catalog.plugins.map((entry) => {
+          const match = installedById.get(entry.id)
+          return {
+            ...entry,
+            installed: match !== undefined,
+            ...(match !== undefined
+              ? {
+                  installedSource: match.source,
+                  ...(match.version !== undefined ? { installedVersion: match.version } : {}),
+                  enabled: match.enabled,
+                }
+              : {}),
+          }
+        }),
+      })
       return
     }
 
@@ -7017,6 +7083,7 @@ const server = createServer(async (request, response) => {
     // 插件开关端点本身会调用 `reconfigure`；若把它也算进进行中请求，
     // `isBusy()` 会一直看到"自己"，开关永远 409。与切换端点同一口径。
     pathname !== '/api/plugins/toggle' &&
+    pathname !== '/api/plugins/catalog' &&
     pathname !== '/api/plugins/check-updates' &&
     pathname !== '/api/plugins/install' &&
     pathname !== '/api/plugins/update' &&

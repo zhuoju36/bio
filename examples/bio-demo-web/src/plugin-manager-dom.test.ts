@@ -328,6 +328,7 @@ function renderExternalHarness(options: {
     state: { plugins: Record<string, unknown>[] },
   ) => Response
   readonly onHealth?: () => Response
+  readonly onCatalog?: (url: string) => Response
 }): ExternalHarness {
   const { doc, ui, dialogs } = createSettingsTestUi({ answer: options.confirmAnswer ?? true })
   const globals = globalThis as unknown as {
@@ -373,6 +374,11 @@ function renderExternalHarness(options: {
     if (url === '/api/health' && method === 'GET') {
       calls.push({ url, method })
       return options.onHealth ? options.onHealth() : json({ ok: true })
+    }
+    if (url.startsWith('/api/plugins/catalog') && method === 'GET') {
+      calls.push({ url, method })
+      if (options.onCatalog) return options.onCatalog(url)
+      throw new Error(`未提供 onCatalog mock：${url}`)
     }
     const parsedBody =
       typeof init?.body === 'string' && init.body !== ''
@@ -786,6 +792,139 @@ test('check-updates 后：已禁用项优先显示「已禁用」，user-dropin 
       byAction(harness.container, 'update-user-plugin', 'ext-dropin')?.disabled,
       true,
       'user-dropin 不支持 npm 更新按钮',
+    )
+  } finally {
+    harness.unmount()
+  }
+})
+
+test('发现插件目录：按需加载、实时搜索筛选与一键安装外部插件', async () => {
+  const harness = renderExternalHarness({
+    plugins: [
+      {
+        id: 'bio-plugin-ai',
+        name: 'AI 助手',
+        category: 'feature',
+        dependsOn: [],
+        server: true,
+        enabled: true,
+        source: 'builtin',
+      },
+    ],
+    onCatalog: () =>
+      json({
+        ok: true,
+        source: 'https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/plugins.json',
+        cached: false,
+        stale: false,
+        offline: false,
+        plugins: [
+          {
+            id: 'bio-plugin-ai',
+            packageName: '@building-in-one/bio-plugin-ai',
+            name: 'AI 助手',
+            description: '对话式工程副驾驶',
+            category: 'ai',
+            tags: ['ai'],
+            official: true,
+            status: 'available',
+            installed: true,
+            installedSource: 'builtin',
+          },
+          {
+            id: 'bio-plugin-extra',
+            packageName: '@acme/bio-plugin-extra',
+            name: '扩展工具集',
+            description: '外部社区插件示例',
+            category: 'utility',
+            tags: ['community', 'extra'],
+            official: false,
+            status: 'available',
+            installed: false,
+          },
+          {
+            id: 'bio-plugin-python-sandbox',
+            packageName: '@building-in-one/bio-plugin-python-sandbox',
+            name: 'Python 沙箱计算',
+            description: 'Pyodide WASM 运行时',
+            category: 'ai',
+            tags: ['python'],
+            official: true,
+            status: 'coming-soon',
+            installed: false,
+          },
+        ],
+      }),
+    onPost: (url, body, state) => {
+      if (url === '/api/plugins/install') {
+        assert.equal(body['target'], '@acme/bio-plugin-extra')
+        state.plugins.push({
+          id: 'bio-plugin-extra',
+          name: '扩展工具集',
+          category: 'feature',
+          dependsOn: [],
+          server: false,
+          enabled: true,
+          source: 'user',
+          pluginSource: 'user-package',
+          packageName: '@acme/bio-plugin-extra',
+          version: '1.0.0',
+        })
+        return sse([
+          'event: progress\ndata: {"stage":"install","detail":"正在安装 @acme/bio-plugin-extra…"}\n\n',
+          'event: result\ndata: {"ok":true,"reload":false,"restartRequired":false}\n\n',
+        ])
+      }
+      throw new Error(`未预期的 POST：${url}`)
+    },
+  })
+
+  try {
+    const loadBtn = byRole(harness.container, 'plugin-catalog-load-btn')!
+    const searchInput = byRole(harness.container, 'plugin-catalog-search')!
+    const catalogStatus = byRole(harness.container, 'plugin-catalog-status')!
+
+    await waitFor(() => !loadBtn.disabled, '等待初始加载完成')
+
+    // 默认不发网络请求
+    assert.equal(
+      harness.calls.some((c) => c.url.startsWith('/api/plugins/catalog')),
+      false,
+      '挂载阶段不应自动拉取外部插件目录',
+    )
+
+    loadBtn.dispatch('click')
+    await waitFor(() => catalogStatus.textContent.includes('3 个目录插件'), '目录加载完成')
+
+    const catalogTable = all(harness.container).find(
+      (element) => element.tagName === 'TABLE' && data(element, 'role') === 'plugin-catalog-table',
+    )!
+    const rows = () =>
+      all(catalogTable).filter(
+        (element) => element.tagName === 'TR' && data(element, 'catalogPluginId') !== undefined,
+      )
+    assert.equal(rows().length, 3, '应渲染 3 个目录插件')
+    assert.ok(rows()[0]!.textContent.includes('已内置'), '内置插件应显示「已内置」')
+    assert.ok(rows()[2]!.textContent.includes('即将推出'), 'coming-soon 插件应显示「即将推出」')
+
+    // 搜索筛选
+    searchInput.value = 'community'
+    searchInput.dispatch('input')
+    assert.equal(rows().length, 1, '按标签筛选后应仅剩 1 条匹配插件')
+    assert.equal(data(rows()[0]!, 'catalogPluginId'), 'bio-plugin-extra')
+
+    // 一键安装
+    const installBtn = all(rows()[0]!).find(
+      (element) => element.tagName === 'BUTTON' && data(element, 'action') === 'install-catalog-plugin',
+    )!
+    installBtn.dispatch('click')
+    await waitFor(
+      () => rows()[0]!.textContent.includes('已安装'),
+      '安装并刷新后目录行应切换为「已安装」',
+    )
+    assert.ok(
+      harness.calls.some((c) => c.url === '/api/plugins/install' && c.method === 'POST'),
+      '应通过 /api/plugins/install 安装所选目录插件',
     )
   } finally {
     harness.unmount()

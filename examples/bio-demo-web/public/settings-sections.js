@@ -22,7 +22,7 @@
  * P1b：卡片/表单/按钮/状态 chip 全部使用设置分区上下文注入的 `bio-ui`
  * 原语；本文件不再自己拼 `.bio-settings-card*` DOM，也不写内联样式。
  */
-import { registerCatalog, subscribeLocale, t } from '@building-in-one/bio-i18n'
+import { getLocale, registerCatalog, subscribeLocale, t } from '@building-in-one/bio-i18n'
 
 
 // 应用级设置页自己的卡片标题（插件配置卡片用）。
@@ -129,6 +129,25 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.plugins.ext.updateAvailable': '可更新 → v{latest}',
     'demo.settings.plugins.ext.upToDate': '最新',
     'demo.settings.plugins.ext.localDropin': '本地目录',
+    'demo.settings.plugins.catalog.title': '发现插件',
+    'demo.settings.plugins.catalog.description':
+      '按需拉取 BiO 官方插件目录，按名称、说明或标签筛选，并一键通过 npm 安装外部插件。',
+    'demo.settings.plugins.catalog.searchPlaceholder': '筛选插件名称、包名或标签…',
+    'demo.settings.plugins.catalog.loadBtn': '加载目录',
+    'demo.settings.plugins.catalog.refreshBtn': '刷新目录',
+    'demo.settings.plugins.catalog.idle': '尚未加载目录（离线时不会自动发起网络请求）。',
+    'demo.settings.plugins.catalog.loading': '正在拉取插件目录…',
+    'demo.settings.plugins.catalog.loaded': '已加载 {count} 个目录插件。',
+    'demo.settings.plugins.catalog.loadedStale': '网络不可达，已展示缓存目录（{count} 个插件）。',
+    'demo.settings.plugins.catalog.emptyMatch': '没有匹配当前筛选条件的插件。',
+    'demo.settings.plugins.catalog.col.plugin': '插件',
+    'demo.settings.plugins.catalog.col.description': '说明',
+    'demo.settings.plugins.catalog.col.action': '状态 / 操作',
+    'demo.settings.plugins.catalog.official': '官方',
+    'demo.settings.plugins.catalog.installedBuiltin': '已内置',
+    'demo.settings.plugins.catalog.installedUser': '已安装',
+    'demo.settings.plugins.catalog.comingSoon': '即将推出',
+    'demo.settings.plugins.catalog.installBtn': '安装',
     // ── 版本与更新（系统级分区） ──
     'demo.settings.updates.title': '版本与更新',
     'demo.settings.updates.description':
@@ -269,6 +288,25 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.plugins.ext.updateAvailable': 'Update → v{latest}',
     'demo.settings.plugins.ext.upToDate': 'Up to date',
     'demo.settings.plugins.ext.localDropin': 'Local directory',
+    'demo.settings.plugins.catalog.title': 'Discover Plugins',
+    'demo.settings.plugins.catalog.description':
+      'Fetch the official BiO plugin catalog on demand, filter by name or tags, and install via npm.',
+    'demo.settings.plugins.catalog.searchPlaceholder': 'Filter by name, package, or tag…',
+    'demo.settings.plugins.catalog.loadBtn': 'Load catalog',
+    'demo.settings.plugins.catalog.refreshBtn': 'Refresh catalog',
+    'demo.settings.plugins.catalog.idle': 'Catalog not loaded yet (no background requests are made offline).',
+    'demo.settings.plugins.catalog.loading': 'Fetching plugin catalog…',
+    'demo.settings.plugins.catalog.loaded': '{count} catalog plugin(s) loaded.',
+    'demo.settings.plugins.catalog.loadedStale': 'Offline; showing cached catalog ({count} plugin(s)).',
+    'demo.settings.plugins.catalog.emptyMatch': 'No catalog plugins match the current filter.',
+    'demo.settings.plugins.catalog.col.plugin': 'Plugin',
+    'demo.settings.plugins.catalog.col.description': 'Description',
+    'demo.settings.plugins.catalog.col.action': 'Status / Action',
+    'demo.settings.plugins.catalog.official': 'Official',
+    'demo.settings.plugins.catalog.installedBuiltin': 'Built-in',
+    'demo.settings.plugins.catalog.installedUser': 'Installed',
+    'demo.settings.plugins.catalog.comingSoon': 'Coming soon',
+    'demo.settings.plugins.catalog.installBtn': 'Install',
     'demo.settings.updates.title': 'Version & Updates',
     'demo.settings.updates.description':
       'Inspect the installed BiO version, check npm releases, install updates safely, or roll back and restart.',
@@ -991,7 +1029,68 @@ export function createPluginManagerSection() {
       extStatusLine.append(extStatus.element)
 
       extCard.body.append(dirHint, extToolbar.element, extTableHost, extStatusLine)
-      container.append(card.element, extCard.element)
+
+      const catalogCard = Card({
+        title: t('demo.settings.plugins.catalog.title'),
+        description: t('demo.settings.plugins.catalog.description'),
+      })
+      catalogCard.element.dataset.role = 'plugin-catalog-card'
+
+      let catalogQuery = ''
+      const catalogSearchInput = TextInput({
+        value: '',
+        placeholder: t('demo.settings.plugins.catalog.searchPlaceholder'),
+        ariaLabel: t('demo.settings.plugins.catalog.searchPlaceholder'),
+        onInput: (value) => {
+          catalogQuery = value
+          if (catalogLoaded) renderCatalog()
+        },
+      })
+      catalogSearchInput.input.dataset.role = 'plugin-catalog-search'
+
+      const catalogLoadBtn = Button({
+        label: t('demo.settings.plugins.catalog.loadBtn'),
+        variant: 'secondary',
+        onClick: () => {
+          void loadCatalog(catalogLoaded)
+        },
+      })
+      catalogLoadBtn.element.dataset.role = 'plugin-catalog-load-btn'
+
+      const catalogSpacer = Spacer()
+      const catalogToolbar = Toolbar({
+        children: [catalogSearchInput.element, catalogSpacer.element, catalogLoadBtn.element],
+      })
+
+      const catalogTableHost = doc.createElement('div')
+      catalogTableHost.className = 'bio-scroll-x'
+      catalogTableHost.hidden = true
+      const catalogTable = doc.createElement('table')
+      catalogTable.className = 'bio-table'
+      catalogTable.dataset.role = 'plugin-catalog-table'
+      const catalogThead = doc.createElement('thead')
+      const catalogHeadRow = doc.createElement('tr')
+      for (const key of ['plugin', 'description', 'action']) {
+        const th = doc.createElement('th')
+        th.textContent = t(`demo.settings.plugins.catalog.col.${key}`)
+        catalogHeadRow.append(th)
+      }
+      catalogThead.append(catalogHeadRow)
+      const catalogTbody = doc.createElement('tbody')
+      catalogTable.append(catalogThead, catalogTbody)
+      catalogTableHost.append(catalogTable)
+
+      const catalogStatus = StatusChip({
+        text: t('demo.settings.plugins.catalog.idle'),
+        tone: 'muted',
+      })
+      catalogStatus.element.dataset.role = 'plugin-catalog-status'
+      const catalogStatusLine = doc.createElement('div')
+      catalogStatusLine.className = 'bio-settings-statusline'
+      catalogStatusLine.append(catalogStatus.element)
+
+      catalogCard.body.append(catalogToolbar.element, catalogTableHost, catalogStatusLine)
+      container.append(card.element, extCard.element, catalogCard.element)
 
       /** 服务端返回的插件清单（含禁用项）；只在这里改，不自行推导 enabled。 */
       let entries = []
@@ -999,17 +1098,25 @@ export function createPluginManagerSection() {
       let userPluginErrors = []
       /** 最近一次 check-updates 返回的更新清单（按 id / packageName 匹配）。 */
       let checkedUpdates = []
+      /** 按需拉取的官方插件目录条目。 */
+      let catalogEntries = []
+      let catalogLoaded = false
+      let catalogLoading = false
       /** 当前表格里的 Switch 句柄（卸载/重绘时销毁，失败时回写 checked）。 */
       let switches = []
       /** 外部插件子表里的原语句柄（卸载/重绘时销毁）。 */
       let extRowHandles = []
       let extRowButtons = []
+      /** 发现目录表格里的原语句柄（卸载/重绘时销毁）。 */
+      let catalogRowHandles = []
+      let catalogInstallButtons = []
       let restartRequired = false
       let busy = false
       let disposed = false
 
       const setStatus = (text, tone = 'muted') => status.update({ text, tone })
       const setExtStatus = (text, tone = 'muted') => extStatus.update({ text, tone })
+      const setCatalogStatus = (text, tone = 'muted') => catalogStatus.update({ text, tone })
 
       const setBusy = (next) => {
         busy = next
@@ -1020,8 +1127,12 @@ export function createPluginManagerSection() {
         checkUpdatesBtn.update({ disabled: next })
         updateAllBtn.update({ disabled: next })
         restartBtn.update({ disabled: next })
+        catalogLoadBtn.update({ disabled: next || catalogLoading })
         for (const item of extRowButtons) {
           item.handle.update({ disabled: next || item.locked })
+        }
+        for (const handle of catalogInstallButtons) {
+          handle.update({ disabled: next })
         }
       }
 
@@ -1036,6 +1147,166 @@ export function createPluginManagerSection() {
         extRowHandles = []
         extRowButtons = []
         extTbody.textContent = ''
+      }
+
+      const clearCatalogRows = () => {
+        for (const handle of catalogRowHandles) handle.destroy()
+        catalogRowHandles = []
+        catalogInstallButtons = []
+        catalogTbody.textContent = ''
+      }
+
+      const renderCatalog = () => {
+        clearCatalogRows()
+        if (!catalogLoaded) {
+          catalogTableHost.hidden = true
+          return
+        }
+        const isEn = typeof getLocale === 'function' && String(getLocale()).toLowerCase().startsWith('en')
+        const query = (catalogSearchInput.input?.value ?? catalogQuery ?? '').trim().toLowerCase()
+        const installedById = new Map()
+        for (const entry of entries) {
+          installedById.set(entry.id, entry.source === 'user' ? 'user' : 'builtin')
+        }
+
+        const filtered = catalogEntries.filter((item) => {
+          if (query === '') return true
+          const haystack = [
+            item.id,
+            item.packageName,
+            item.name,
+            item.nameEn ?? '',
+            item.description,
+            item.descriptionEn ?? '',
+            item.category ?? '',
+            ...(Array.isArray(item.tags) ? item.tags : []),
+          ]
+            .join(' ')
+            .toLowerCase()
+          return haystack.includes(query)
+        })
+
+        catalogTableHost.hidden = false
+        if (filtered.length === 0) {
+          const row = doc.createElement('tr')
+          const cell = doc.createElement('td')
+          cell.colSpan = 3
+          cell.textContent = t('demo.settings.plugins.catalog.emptyMatch')
+          row.append(cell)
+          catalogTbody.append(row)
+          return
+        }
+
+        for (const item of filtered) {
+          const row = doc.createElement('tr')
+          row.dataset.catalogPluginId = item.id
+
+          const nameCell = doc.createElement('td')
+          const titleLine = doc.createElement('div')
+          titleLine.textContent = isEn && item.nameEn ? item.nameEn : item.name
+          const metaLine = doc.createElement('div')
+          metaLine.className = 'bio-muted'
+          metaLine.textContent = item.official
+            ? `${item.packageName} · ${t('demo.settings.plugins.catalog.official')}`
+            : item.packageName
+          nameCell.append(titleLine, metaLine)
+
+          const descCell = doc.createElement('td')
+          descCell.textContent = isEn && item.descriptionEn ? item.descriptionEn : item.description
+
+          const actionCell = doc.createElement('td')
+          const localSource =
+            installedById.get(item.id) ??
+            (item.installed === true
+              ? item.installedSource === 'builtin'
+                ? 'builtin'
+                : 'user'
+              : null)
+          if (localSource !== null) {
+            const chip = StatusChip({
+              text:
+                localSource === 'builtin'
+                  ? t('demo.settings.plugins.catalog.installedBuiltin')
+                  : t('demo.settings.plugins.catalog.installedUser'),
+              tone: 'ok',
+            })
+            catalogRowHandles.push(chip)
+            actionCell.append(chip.element)
+          } else if (item.status === 'coming-soon') {
+            const chip = StatusChip({
+              text: t('demo.settings.plugins.catalog.comingSoon'),
+              tone: 'muted',
+            })
+            catalogRowHandles.push(chip)
+            actionCell.append(chip.element)
+          } else {
+            const btn = Button({
+              label: t('demo.settings.plugins.catalog.installBtn'),
+              variant: 'primary',
+              size: 'sm',
+              disabled: busy,
+              onClick: () => {
+                void runInstall(item.packageName)
+              },
+            })
+            btn.element.dataset.action = 'install-catalog-plugin'
+            btn.element.dataset.packageName = item.packageName
+            catalogRowHandles.push(btn)
+            catalogInstallButtons.push(btn)
+            actionCell.append(btn.element)
+          }
+
+          row.append(nameCell, descCell, actionCell)
+          catalogTbody.append(row)
+        }
+      }
+
+      const loadCatalog = async (forceRefresh = false) => {
+        if (disposed || catalogLoading) return
+        catalogLoading = true
+        catalogLoadBtn.update({ disabled: true })
+        setCatalogStatus(t('demo.settings.plugins.catalog.loading'), 'muted')
+        try {
+          const endpoint = forceRefresh ? '/api/plugins/catalog?refresh=1' : '/api/plugins/catalog'
+          const response = await fetch(endpoint)
+          const payload = await response.json().catch(() => null)
+          if (disposed) return
+          if (!response.ok || payload?.ok === false) {
+            setCatalogStatus(
+              payload?.message ??
+                t('demo.settings.plugins.failed', {
+                  message: extractErrorMessage(payload, response.status),
+                }),
+              payload?.offline === true ? 'warn' : 'error',
+            )
+            return
+          }
+          catalogEntries = Array.isArray(payload?.plugins) ? payload.plugins : []
+          catalogLoaded = true
+          catalogLoadBtn.update({ label: t('demo.settings.plugins.catalog.refreshBtn') })
+          renderCatalog()
+          if (payload?.stale === true) {
+            setCatalogStatus(
+              t('demo.settings.plugins.catalog.loadedStale', { count: catalogEntries.length }),
+              'warn',
+            )
+          } else {
+            setCatalogStatus(
+              t('demo.settings.plugins.catalog.loaded', { count: catalogEntries.length }),
+              'ok',
+            )
+          }
+        } catch (error) {
+          if (!disposed) {
+            setCatalogStatus(
+              t('demo.settings.plugins.network', { message: messageOf(error) }),
+              'error',
+            )
+          }
+        } finally {
+          catalogLoading = false
+          if (!disposed) catalogLoadBtn.update({ disabled: busy })
+        }
       }
 
       const findSwitch = (id) =>
@@ -1346,6 +1617,7 @@ export function createPluginManagerSection() {
           }
           renderRows()
           renderUserPlugins()
+          if (catalogLoaded) renderCatalog()
           retry.element.hidden = true
           const warnings = Array.isArray(payload.warnings)
             ? payload.warnings.filter((item) => typeof item === 'string' && item !== '')
@@ -1632,9 +1904,13 @@ export function createPluginManagerSection() {
         return { ok: false }
       }
 
-      const runInstall = async () => {
+      const runInstall = async (overrideTarget) => {
         if (disposed || busy) return
-        const target = (installInput.input?.value ?? installTarget ?? '').trim()
+        const target = (
+          typeof overrideTarget === 'string'
+            ? overrideTarget
+            : (installInput.input?.value ?? installTarget ?? '')
+        ).trim()
         if (target === '') {
           setExtStatus(t('demo.settings.plugins.ext.emptyTarget'), 'warn')
           return
@@ -1651,8 +1927,10 @@ export function createPluginManagerSection() {
           })
           if (disposed) return
           if (outcome.ok) {
-            installTarget = ''
-            installInput.update({ value: '' })
+            if (typeof overrideTarget !== 'string') {
+              installTarget = ''
+              installInput.update({ value: '' })
+            }
             shouldRefresh = outcome.reload !== true
           }
         } catch (error) {
@@ -1895,6 +2173,7 @@ export function createPluginManagerSection() {
         disposed = true
         clearRows()
         clearUserPluginRows()
+        clearCatalogRows()
         retry.destroy()
         status.destroy()
         installInput.destroy()
@@ -1905,13 +2184,21 @@ export function createPluginManagerSection() {
         extSpacer.destroy()
         extToolbar.destroy()
         extStatus.destroy()
+        catalogSearchInput.destroy()
+        catalogLoadBtn.destroy()
+        catalogSpacer.destroy()
+        catalogToolbar.destroy()
+        catalogStatus.destroy()
         statusLine.remove()
         tableHost.remove()
         dirHint.remove()
         extTableHost.remove()
         extStatusLine.remove()
+        catalogTableHost.remove()
+        catalogStatusLine.remove()
         card.destroy()
         extCard.destroy()
+        catalogCard.destroy()
       }
     },
   }
