@@ -4260,24 +4260,6 @@ function renderPropertiesWithPrimitives(view, ui, host) {
   // 选中实体"只是重复；空态原因仍由下面的 message / Card 承担。
   const children = [renderTabStrip(view)]
 
-  // 只读引导：有可指定的对象时给出唯一的编辑入口（切到「指定」页）。
-  if (properties.guidance === true) {
-    children.push(
-      cachedSlot(
-        host,
-        'goto-assign',
-        (doc) =>
-          createActionButton(ui, doc, {
-            label: t('workbench.properties.goto-assign'),
-            action: 'goto-assign',
-            variant: 'secondary',
-            onClick: () => {},
-          }),
-        (entry) => entry.update({ onClick: () => gotoAssignTab(view) }),
-      ),
-    )
-  }
-
   // 空态：Card（标题 + 因原因）；不再是一行灰色说明。
   if (properties.rows.length === 0 && properties.message !== '') {
     children.push(
@@ -4461,21 +4443,6 @@ export function renderProperties(view) {
   // P313：去掉面板标题 / 副标题（理由同原语路径）。
   const children = [
     renderTabStrip(view),
-    // 只读引导：属性面板不再有输入框，唯一的编辑入口是「指定」页。
-    properties.guidance === true
-      ? h(
-          'button',
-          {
-            type: 'button',
-            class: 'bio-properties-goto-assign',
-            dataset: { action: 'goto-assign' },
-            style: EDIT_LINK_STYLE,
-            title: t('workbench.properties.goto-assign-hint'),
-            onClick: () => gotoAssignTab(view),
-          },
-          t('workbench.properties.goto-assign'),
-        )
-      : null,
     properties.message === ''
       ? null
       : h(

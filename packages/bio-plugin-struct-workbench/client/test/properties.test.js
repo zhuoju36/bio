@@ -266,7 +266,7 @@ test('属性：快照不含 warning 时不显示告警——即使文档几何�
   assert.deepEqual(buildProperties(view).warnings, [])
   const text = vnodeText(renderProperties(view))
   assert.doesNotMatch(text, /link-dangling-endpoint|MATRIX_SINGULAR/)
-  assert.match(text, /去「指定」修改/, '没有告警也保留只读引导入口')
+  assert.doesNotMatch(text, /去「指定」修改/, '属性面板不再有去指定入口')
 })
 
 test('属性：warnings 读不到 / 属于别的 Link 时都不显示告警', () => {
@@ -292,28 +292,25 @@ test('属性：连接只读——没有「编辑刚度…」按钮，只有「�
     '连接刚度编辑已迁到「指定」页，属性面板不得再留按钮',
   )
   assert.equal(editControls(root).length, 0, '面板里不得有任何输入控件或保存按钮')
-  assert.ok(
-    collectElements(root, (element) => element.className === 'bio-properties-goto-assign').length === 1,
-    '应有「去『指定』修改」引导',
+  assert.equal(
+    collectElements(root, (element) => element.className === 'bio-properties-goto-assign').length,
+    0,
+    '属性面板不再有「去『指定』修改」按钮',
   )
 })
 
-test('属性：「去『指定』修改」切到 assign 选项卡（面板自己不写文档）', () => {
-  const switched = []
+test('属性：不再提供「去『指定』修改」入口（面板自己不写文档）', () => {
   const view = {
     document: sampleDocument(),
     selection: { kind: 'member', id: 1 },
-    api: { shell: { ribbon: { setActiveTab: (tab) => switched.push(tab) } } },
   }
   const root = renderDom(renderProperties(view), createStubDocument())
-  const button = collectElements(
-    root,
-    (element) => element.dataset?.action === 'goto-assign',
-  )[0]
-  assert.ok(button, '应有去指定入口')
-  button.dispatch('click')
-  assert.deepEqual(switched, ['assign'])
-  assert.equal(editControls(root).length, 0, '切换选项卡不是写文档：面板仍不得有编辑控件')
+  assert.equal(
+    collectElements(root, (element) => element.dataset?.action === 'goto-assign').length,
+    0,
+    '属性面板不再有去指定入口',
+  )
+  assert.equal(editControls(root).length, 0, '面板仍不得有编辑控件')
 })
 
 /* ───────────── 构件 β / 偏心：只读回显（编辑在「指定」页） ───────────── */

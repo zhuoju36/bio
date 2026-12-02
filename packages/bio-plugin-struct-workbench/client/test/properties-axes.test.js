@@ -260,7 +260,7 @@ test('属性：支座面板没有任何输入控件 / 保存按钮（编辑在�
       return /^save-|^apply-|^clear-/.test(element.dataset?.action ?? '')
     })
     assert.equal(controls.length, 0, '支座面板不得有写控件')
-    assert.match(vnodeText(renderProperties(view)), /去「指定」修改/)
+    assert.doesNotMatch(vnodeText(renderProperties(view)), /去「指定」修改/)
   }
 })
 

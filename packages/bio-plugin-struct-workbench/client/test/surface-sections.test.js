@@ -320,7 +320,7 @@ test('属性面板渲染：厚度只读——没有 mm 输入，只有「去指�
   assert.equal(findByClass(root, 'bio-surface-thickness-input').length, 0)
   assert.equal(
     findByClass(root, 'bio-properties-goto-assign').length,
-    1,
-    '面属性的编辑入口是「指定」页',
+    0,
+    '属性面板不再有去指定按钮',
   )
 })

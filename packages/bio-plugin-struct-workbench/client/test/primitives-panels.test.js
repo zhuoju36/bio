@@ -377,8 +377,8 @@ test('属性（原语路径）：内容用语义表格，表头「属性 / 值�
   assert.equal(collectElements(root, (element) => element.tagName === 'INPUT').length, 0)
   assert.equal(
     collectElements(root, (element) => element.dataset?.action === 'goto-assign').length,
-    1,
-    '只读面板必须给「去指定」引导',
+    0,
+    '属性面板不再有去指定按钮',
   )
 })
 
