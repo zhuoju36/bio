@@ -171,10 +171,13 @@ function rootInvalid(message: string, field = 'path'): WorkspaceRootError {
   return new WorkspaceRootError('workspace-root-invalid', message, 400, field)
 }
 
-/** 路径是否在（已 realpath 的）目录内（含目录本身）。 */
+/** 路径是否在（已 realpath 的）目录内（含目录本身；精确路径段判定，不误拒 `..foo`）。 */
 function isInside(realParent: string, candidate: string): boolean {
   const rest = relative(realParent, candidate)
-  return rest === '' || (!rest.startsWith('..') && !isAbsolute(rest))
+  return (
+    rest === '' ||
+    (rest !== '..' && !rest.startsWith('../') && !rest.startsWith('..\\') && !isAbsolute(rest))
+  )
 }
 
 /** 目录/文件当前是否可写（用 `access` 而不是尝试写文件：只读挂载上写测试会有副作用）。 */

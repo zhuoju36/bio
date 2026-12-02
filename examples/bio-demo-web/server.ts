@@ -1084,7 +1084,7 @@ function pluginManagerPayload(base: BioProfile, environment: ProfileEnvironment)
   }
 }
 
-/** 进程退出时解除事件订阅（对长时间运行的演示进程是整洁，对测试是防泄漏）。 */
+/** 进程退出时解除事件订阅、取消在途求解并释放原生子进程（防孤儿进程与测试泄漏）。 */
 function shutdown(): void {
   detachStructEvents?.()
   structEvents.close()
@@ -1093,9 +1093,13 @@ function shutdown(): void {
   for (const handle of structGroupStageToolHandles) handle()
   for (const handle of structProjectToolHandles) handle()
   for (const handle of structSessionToolHandles) handle()
-  // 原生控制网 sidecar 是长驻子进程：先释放 session 再关进程，避免留下孤儿。
+  // 在途求解 worker / sidecar 与原生控制网 sidecar 必须在退出前显式取消与关闭，避免留下孤儿进程。
+  if (solveBackend.isRunning()) {
+    void solveBackend.cancel('服务正在关闭，终止在途求解任务。').catch(() => {})
+  }
   void nativeSurfaceService.close().catch(() => {})
   server.close()
+  server.closeAllConnections?.()
 }
 process.once('SIGINT', shutdown)
 process.once('SIGTERM', shutdown)
@@ -2052,7 +2056,11 @@ async function handleRequest(
       }
       json(response, 202, { ok: true, restarting: true, exitCode: RESTART_EXIT_CODE })
       setTimeout(() => {
-        server.close(() => process.exit(RESTART_EXIT_CODE))
+        // 统一走 shutdown() 释放 SSE、在途求解与原生 sidecar；3 秒兜底防长连接阻塞重启。
+        const forceExit = setTimeout(() => process.exit(RESTART_EXIT_CODE), 3000)
+        forceExit.unref()
+        shutdown()
+        server.once('close', () => process.exit(RESTART_EXIT_CODE))
       }, 100)
       return
     }
