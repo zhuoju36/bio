@@ -62,6 +62,14 @@ export interface ParseResult {
 /** 领域解析扩展拿到的上下文：只有纯 token，不含执行器/文档状态。 */
 export interface CommandParseContext {
   readonly raw: string
+  /**
+   * 已切好的 token（含命令名，`value` 已去引号）。
+   *
+   * 领域 parser（例如 3D 的选项族）可以直接复用这份 token，不必自己再写
+   * 一遍“空白/单双引号”的词法；`positionals`/`options` 是核心的选项分类，
+   * 领域若用不同的选项语法（如 `cplane top`）可以只看 `tokens`。
+   */
+  readonly tokens: readonly CommandToken[]
   readonly command: CommandToken | null
   readonly positionals: readonly CommandArgument[]
   readonly options: readonly CommandArgument[]

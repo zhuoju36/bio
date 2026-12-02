@@ -177,14 +177,25 @@ export default {
     // ── 命令运行时：只注册 provider；「命令」标签由 bio-plugin-command 注册 ──
     //
     // P342：注册权收归薄插件，2D 不再自己 registerDockTab（否则与 3D 的
-    // command key 冲突）。provider 只暴露命令表/解析/执行/取消/补全与 dock
+    // command key 冲突）。provider 只暴露命令表/解析/执行/取消与 dock
     // 呈现元数据，真正的执行仍是 `viewport.runCommandLine`。
+    //
+    // P346：`?` 帮助与 Tab 补全都走宿主命令服务（内容来自 bio-command 注册表），
+    // provider 只提供命令元数据；键位说明也由服务统一提供。
+    const commandService =
+      api.commands !== undefined && api.commands !== null ? api.commands : null
     const commandProvider = createCadCommandProvider({
       viewportOf: () => window.__draftViewportApi ?? null,
       notify: (message) => api.notify(message, 'error'),
+      help: (query) =>
+        typeof commandService?.help === 'function'
+          ? commandService.help('bio-plugin-cad', query)
+          : null,
+      keymapText:
+        typeof commandService?.keymap === 'function' ? commandService.keymap() : '',
     })
-    if (api.commands !== undefined && typeof api.commands.registerProvider === 'function') {
-      disposers.push(api.commands.registerProvider(commandProvider))
+    if (commandService !== null && typeof commandService.registerProvider === 'function') {
+      disposers.push(commandService.registerProvider(commandProvider))
     } else {
       // 缺少宿主命令服务时**不**偷偷回退到自注册标签：那会重新引入重复 tab
       // 的所有权问题。明确说明缺哪个插件，命令仍可用视口快捷键/右键菜单。

@@ -1,4 +1,4 @@
-演示服务 PID=1517243（端口 5344，数据 /tmp/p344-command-data）
+演示服务 PID=1550743（端口 5344，数据 /tmp/p344-command-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5344
 PASS 演示服务就绪（arch-scheme）
 ── ① 装配 ──

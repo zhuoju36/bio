@@ -1,8 +1,9 @@
 # 命令运行时迁移路线图（命令库 + 薄插件）
 
-- 状态：Phase 0/1/2/3 已完成（Phase 2 = P342 二维试点；Phase 3 = P344 三维接入）
+- 状态：Phase 0/1/2/3/4/5 已完成（Phase 2 = P342 二维试点；Phase 3 = P344
+  三维接入；Phase 4/5 = P346 统一帮助/键位 + 清理重复历史/补全/parser 适配）
 - 基线：`main@3bc4e66d`（Phase 0/1）、`main@40488106`（Phase 2 起点）、
-  `main@481a97b3`（Phase 3 起点）
+  `main@481a97b3`（Phase 3 起点）、`main@5fcef740`（Phase 4/5 起点）
 - 目标：把 2D 图纸、3D 建模与未来专业命令共用的**文本命令语义**抽成
   `@building-in-one/bio-command` 纯 TypeScript 库，再用 `bio-plugin-command`
   薄插件把能力接进宿主；`bio-ui` 的 `CommandDock` 继续只做**呈现与输入**。
@@ -11,20 +12,24 @@
 
 ## 1. 现状基线
 
-命令相关实现分散在三个包。行数按 `main@3bc4e66d` 统计（`wc -l`）：
+命令相关实现分散在三个包。下表行数为 P346 收口后的 `wc -l`（迁移前基线见
+`main@3bc4e66d`；标注“P346 后”的是本批变化最大的文件）：
 
 | 文件 | 行数 | 角色 |
 |---|---:|---|
-| `packages/bio-ui/src/command-dock.ts` | 1104 | 共享命令坞壳：历史流、提示/chips、输入行、补全列表、键位 |
-| `packages/bio-ui/src/command-service.ts` | 441（P342 新增） | 宿主命令服务：provider 生命周期 + 注册表/解析/补全/历史/会话 |
+| `packages/bio-ui/src/command-dock.ts` | 1140 | 共享命令坞壳：历史流、提示/chips、输入行、补全列表、键位 |
+| `packages/bio-ui/src/command-service.ts` | 751（P346 后） | 宿主命令服务：provider 生命周期 + 注册表/解析/补全/历史/帮助/keymap |
+| `packages/bio-command/src/help.ts` | 197（P346 新增） | 注册表帮助列表、搜索、详情与公共键位表（纯文本） |
 | ~~`packages/bio-plugin-cad/client/command-dock.js`~~ | 575 | 2D 旧 dock 标签；**Phase 2 已删除**，改为 `command-provider.js` + 薄插件注册 |
 | `packages/bio-plugin-cad3d/client/geo-commandline-dock.js` | 330（P344 后） | 3D 命令坞纯状态：消息缓冲、徽标映射、默认选项、样式 |
-| `packages/bio-plugin-cad3d/client/command-provider.js` | 新增（P344） | 3D `CommandProvider`：命令表/解析/执行/取消/补全/重复状态/侧栏提示 |
-| `packages/bio-plugin-cad3d/client/geo-commandline.js` | 499 | 3D 纯逻辑：别名、解析、历史、补全打分、重复命令 |
+| `packages/bio-plugin-cad3d/client/command-provider.js` | 882（P346 后） | 3D `CommandProvider`：命令表/解析/执行/取消/帮助/重复状态/侧栏提示 |
+| `packages/bio-plugin-cad3d/client/geo-commandline.js` | 499 | 3D 纯逻辑：别名、解析、历史、补全打分、重复命令（旧宿主回退路径） |
 | `packages/bio-plugin-cad3d/client/geo-commandoptions.js` | 1395 | 3D 选项族：`cplane top`、`snap radius 12` 等 |
 | `packages/bio-plugin-cad3d/client/geo-commandaliases.js` | 307 | 3D 自定义别名的本机存储 |
 | `packages/bio-plugin-cad3d/client/geo-command-session.js` | 1950 | 3D 选择/子对象会话与写事务语义 |
-| `packages/bio-plugin-cad/client/command-line.js` | 253 | 2D 纯逻辑：别名、点坐标、文字、补全、历史 |
+| `packages/bio-plugin-cad/client/command-line.js` | 218（P346 后） | 2D 纯逻辑：别名、点坐标、文字（补全/历史已移出） |
+| `packages/bio-plugin-cad/client/command-provider.js` | 382（P346 后） | 2D `CommandProvider`：命令元数据/解析/执行/取消/别名前缀补全/帮助桥 |
+| `packages/bio-plugin-command/client/index.js` | 647（P346 后） | 薄插件：tab 注册、CommandDock 接线、统一键位默认文案 |
 
 已有单测：`bio-ui/src/command-dock.test.ts`（545 行）、
 `bio-plugin-cad3d/client/test/geo-commandline*.test.js`、
@@ -55,7 +60,9 @@ provider。3D 的 `geo-commandline-dock.js` 在 P328 也已完成壳迁移。
 | 执行归属 | 视口是唯一状态源：`viewport.runCommandLine`；dock 只转发 | dock 内 `submitCore` 统一编排；`run(text)` 调已注册命令描述符 |
 | 解析 | 别名（含中文）+ `x,y` / `@dx,dy` 点坐标 + 整行文字 | 别名/命令 id + `?` 帮助 + 选项族（`cplane top`、`snap radius 12`） |
 | 会话 | 点序在视口里；通过 `bio:draft-command-*` window 事件同步 | 交互命令接管 `beforeSubmit` / `beforeEscape` / `onBackspace` / `onInput` |
-| 补全 | 前缀匹配别名，返回字符串；多候选打印一行 | 别名/id/标题按 prefix+contains 打分，富候选（别名/id/标题） |
+| 补全 | 注册表候选按**别名前缀**收窄，返回字符串；多候选仍列成列表 | 直接用注册表富候选（别名/id/标题按 prefix+contains 打分） |
+| 帮助 / 键位 | `?` 注册表列表 + 精确命令详情；说明行 = 公共键位 + 坐标差异 | `?` 选项族优先 + 注册表列表；默认提示 = 公共键位 + Backspace 差异 |
+| 历史 | `bio-command` History（context `cad2d`） | `bio-command` History（context `cad3d`）；旧宿主浮层回退仍用本地环形缓冲 |
 | 子对象 | 无 | 面/边/控制点选择、过滤、逐组分配、重选 |
 | 预览 | 无逐字符预览 | `onInput` 驱动曲面拉伸等实时预览 |
 | 侧栏 | 无 | 右侧「提示 / 选项」栏 + 可拖动分隔条（`promptTarget` / `chipsHost`） |
@@ -74,32 +81,41 @@ P344（Phase 3）之后：3D 的「执行归属」仍是 provider（`submitComma
 变的只是注册权与渲染者——这也验证了「壳 → 命令服务 → provider」的分层没有
 把领域语义吸进 `bio-command`。
 
+P346（Phase 4/5）之后：帮助/键位/补全/历史也完成收敛——`?` 的内容来自
+`registry.list()`，公共键位只存在于 `help.ts`；2D 的 Tab 仍按别名前缀收窄
+（领域差异），3D 直接用注册表富候选；历史只有 `bio-command` History 一份。
+parser 侧，3D 领域解析优先复用服务切好的 `CommandParseContext.tokens`，
+自己的 tokenizer 只服务旧宿主回退路径。**没有**把坐标/选项族/子对象逻辑
+搬进库。
+
 ## 3. 目标架构
 
 ```text
 @building-in-one/bio-command        （纯 TS：无 DOM、无 three、无领域 import）
   registry.ts    命令注册/注销、别名、分组、可用性与禁用原因
   parser.ts      tokenizer（引号/空格/选项）+ 领域扩展点
-  completion.ts  前缀/别名/id/标题匹配、稳定排序、富候选
+  completion.ts  前缀/别名/id/标题匹配、稳定排序、富候选（可按 provider 条目）
+  help.ts        （Phase 4 新增）注册表帮助/搜索/详情 + 公共键位表
   history.ts     per-context 历史、容量、去重策略、持久化接口
   session.ts     idle/prompt/select/execute/cancel 纯状态机
   providers.ts   CommandDefinition / CommandProvider / ParseResult / ExecuteResult
   index.ts
 
 bio-ui/src/command-dock.ts          （保留）统一呈现与输入，不执行命令
-bio-ui/src/command-service.ts       （Phase 2 新增）宿主命令服务：
-  注册表/补全/历史/会话 + provider 生命周期，接 bio-command
+bio-ui/src/command-service.ts       （Phase 2 新增，Phase 4/5 扩展）宿主命令服务：
+  注册表/解析/补全/历史/会话/help/keymap/refreshProvider + provider 生命周期
 
 bio-plugin-command                  （Phase 2 起可用薄插件）
   声明 bio.command.dock；只在有 provider 时注册「命令」dock tab；
-  apply/卸载负责 tab 与 provider 订阅的完整生命周期
+  apply/卸载负责 tab 与 provider 订阅的完整生命周期；缺省键位文案读服务
 
-bio-plugin-cad                     （Phase 2 二维试点）
-  只实现 CommandProvider（命令表/解析扩展/执行/取消/补全/dock 事件桥）
-  不再自己注册 command dock tab
+bio-plugin-cad                     （Phase 2 二维试点，Phase 5 收口）
+  只实现 CommandProvider（命令表/解析扩展/执行/取消/别名前缀补全/帮助桥/
+  dock 事件桥）；不再自己注册 command dock tab
 
-bio-plugin-cad3d                    （Phase 3 已完成）
-  只实现 CommandProvider（命令表/解析扩展/执行/取消/补全/dock 声明）
+bio-plugin-cad3d                    （Phase 3 接入，Phase 4/5 收口）
+  只实现 CommandProvider（命令表/解析扩展/执行/取消/帮助/补全/dock 声明）
+  帮助只决定“选项族优先”，列表/详情/搜索/键位来自命令库
   不再自己注册 command dock tab；也不再渲染命令坞骨架
 ```
 
@@ -176,10 +192,28 @@ P342 的宿主命令服务在**不改变库契约**的前提下，额外接受�
 ```ts
 interface CommandServiceProvider extends CommandProvider {
   cancel?(request): ExecuteResult | void | Promise<ExecuteResult | void>
-  completion?(text: string): readonly (CommandCompletionItem | string)[]
+  completion?(text: string, items?: readonly CommandCompletionItem[]): readonly (CommandCompletionItem | string)[]
+  help?(context: CommandHelpContext): string | null | undefined  // P346
   historyContext?: string                       // 如 'cad2d'
   dock?: CommandProviderDock                    // 呈现元数据 + 事件订阅
 }
+```
+
+`completion` 的 `items` 是命令服务按注册表算好的候选（P346）：provider 只能
+收窄/映射（2D 只留别名前缀、返回字符串），不能另建一张命令表；没有该钩子
+时服务直接返回富候选（3D）。
+
+`help(context)` 拿到 `{ entries, query, keymap, format }`：`entries` 是本
+provider 的注册表条目，`format` 是命令库的 `detail/list/search/resolve`。
+3D 用它把选项族放在同名命令之前；2D 不实现，直接走默认渲染。`query` 与
+`keymap` 已 trim/生成，provider 不再自己拼命令表或键位文案。
+
+`CommandService` 在 P346 新增：
+
+```ts
+help(providerId: string, query?: string): string   // ? / ?命令
+keymap(): string                                   // 公共键位文案
+refreshProvider(providerId: string): boolean       // 别名等运行期元数据刷新
 ```
 
 `dock` 只描述 tab 外观、`data-role`/类名、chips 与
@@ -286,6 +320,16 @@ interface CommandCompletionItem {
 命令 id → 最短别名 → 命令 id。因此 `cp` + Tab 回填 `cp`，而
 `cad3d.geo.poi` + Tab 不会退化成 `p`。
 
+P346 的宿主适配：
+
+- `completeCommandEntries(entries, query)` 与 `completeCommands(registry, …)`
+  共用同一套打分/排序/回填；命令服务先按 provider 过滤条目，避免 2D/3D
+  共用注册表时互相补出对方的命令；
+- `CommandServiceProvider.completion(text, items)` 只允许**收窄/映射**：
+  2D 保留迁移前的“别名前缀、返回短名”口径（`li` 只回填 `line`，不会因为
+  `tool:polyline` 的 id 包含 `li` 冒出来），3D 不实现钩子、直接用富候选；
+- 富候选字段（id/标题/别名）仍来自 provider 的 `commands()`，库不保存命令表。
+
 ### 4.5 History
 
 ```ts
@@ -351,21 +395,56 @@ interface CommandSessionSnapshot {
 `expects` 取 `text | number | point | option | selection`，`preview` 是
 provider 提供的回调，宿主在键入时调用；**状态机只透传、不调用**。
 
+### 4.7 Help / Keymap（P346）
+
+帮助是**注册表的渲染**，不是第四张命令表：
+
+```ts
+interface CommandHelpFormatOptions {
+  title?: string                 // 缺省「命令（共 N 条，输入别名后回车）：」
+  groups?: boolean               // 缺省 true；搜索结果传 false 保持相关度排序
+  footer?: string | null         // 例如「键位：Enter 执行 · …」
+}
+
+searchCommandEntries(entries, query): readonly CommandListEntry[]
+resolveCommandEntry(entries, token): CommandListEntry | null   // 完整 id / 别名精确
+formatCommandDetail(entry): string                            // 标题 + id + 别名 + 不可用原因
+formatCommandHelp(entries, options?): string
+formatCommandKeymap(options?): string
+COMMAND_KEYMAP: readonly { keys: string; action: string }[]
+```
+
+- `?` → `formatCommandHelp(registry.list())`：首行保持「命令（共 N 条…）」，
+  按 `group` 分段；分组标签取服务声明的 `options.groups`，否则用 provider
+  的 `meta.groupLabel`，再否则回退分组 id；不可用命令追加「（不可用：原因）」；
+- `?<查询>` → `searchCommandEntries`（与补全同一套精确/前缀/包含等级）；
+  查询恰好是完整 id/别名时给单条详情（兼容旧 `?line` / `?myline` 文案）；
+- 3D 的 `?cplane`/`?mesh.weld` 仍是选项族说明：provider 的 `help()` 只把
+  “选项族优先”这一条领域顺序放在注册表列表之前，列表/详情/搜索/键位全部
+  由库产生；
+- 键位只有一份常量表：Enter 执行、Esc 取消、Tab 补全、↑/↓ 历史、Ctrl/⌘+L
+  清屏、? 帮助、空输入 Space/Enter 重复上一命令。2D 说明行追加坐标差异，
+  3D 默认提示追加 Backspace 会话回退差异；
+- 不新增命令面板/帮助浮层入口：仍然复用命令行的 `?`（键盘可达）与既有
+  dock 输入框；帮助结果写进历史流，和普通命令输出同一位置。
+
 ## 5. 差异如何被契约覆盖（本批不实现领域 provider）
 
 | 现有差异 | 契约落点 | Phase |
 |---|---|---|
 | 2D 点坐标 `x,y` / `@dx,dy` | parser extension → `ParseResult.extensions.cad2d`；`prompt.expects='point'` | 2（已完成，执行仍交视口） |
 | 2D 整行文字（含空格） | parser 引号规则 + 会话 `expects='text'` | 2（已完成，执行仍交视口） |
-| 3D 选项族 `cplane top` | `positionals/options` + provider 自己的族表 | 3 |
+| 3D 选项族 `cplane top` | `positionals/options` + provider 自己的族表；`?` 帮助的“族优先”顺序也在 provider | 3/4 |
 | 3D 子对象选择 | `selection.kind='subobject'`、`CommandSelectionItem.subId` | 3 |
 | 3D 实时预览 | `CommandPromptStep.preview`（透传回调） | 3 |
 | 3D 右侧提示/选项栏 | `prompt.options`（富 chips）+ 宿主布局；**不进核心** | 3 |
 | 3D 写事务闸门 | 执行前在 provider/dock 做；`ExecuteResult.restoreDraft` 回草稿 | 3 |
 | 运行中徽标 / 最短显示 | dock 呈现层，核心不感知 | 3 |
-| 3D 自定义别名持久化 | `history` 的持久化接口只解决历史；别名存储仍归插件 | 3 |
+| 3D 自定义别名持久化 | 存储仍归插件；注册表用 `refreshProvider` 重读 `commands()` | 5 |
 | 2D 视口事件桥 | provider 的 execute/`CommandDock` 回调，不进核心 | 2（已完成） |
-| 可用性与禁用原因 | `CommandDefinition.availability` + completion item 字段 | 1（已具备） |
+| 2D 别名前缀补全 | provider `completion(text, items)` 收窄注册表候选 | 5 |
+| `?` 帮助 / 键位 | `help.ts` + `CommandService.help/keymap`；provider 只给元数据/领域顺序 | 4 |
+| 可用性与禁用原因 | `CommandDefinition.availability` + completion/help 字段 | 1（已具备） |
 
 原则：坐标/子对象/预览/写事务都是**领域能力**，核心只规定它们出现在
 哪一层、以什么类型出现在快照里；任何领域 switch 不得出现在 `bio-command`。
@@ -477,28 +556,68 @@ p314/p319/p328 回归全绿。
 退出条件满：p344 真机 76/76；p235/p289/p297/p298/p301/p319/p324/p328 回归
 全绿；补全排序与 `?` 帮助输出与现状一致；写事务拒绝仍还草稿。
 
-### Phase 4：2D provider 接入（已由 Phase 2 试点完成）
+### Phase 4：统一帮助 / 键位（P346，已完成）
 
-- ~~`bio-plugin-cad` 实现 `CommandProvider`~~（Phase 2 已完成）；
-- ~~历史/补全切库；`bio:draft-command-*` 事件桥保留（视口仍是状态源）~~
-  （Phase 2 已完成：文本历史走库，展示历史仍走事件桥）；
-- 几何点序仍留在视口，不迁进状态机（保持不变）。
+- `bio-command` 新增 `help.ts`：`searchCommandEntries` / `resolveCommandEntry` /
+  `formatCommandDetail` / `formatCommandHelp` / `COMMAND_KEYMAP` /
+  `formatCommandKeymap`，帮助内容只读 `CommandListEntry[]`；
+- `bio-ui` 命令服务新增 `help(providerId, query)`、`keymap()`、
+  `refreshProvider(providerId)`；默认帮助按注册表渲染，provider 可给
+  `help(context)` 只调整领域顺序；
+- 3D provider 实现 `help(context)`：`?` = 选项索引 + 注册表列表；
+  `?cplane`/`?mesh.weld` 仍是选项族说明；`?line` 给 id/别名详情；其余查询
+  走注册表搜索；列表页脚统一追加键位；
+- 2D provider 把 `?` 交给服务（内容来自注册表），并新增 `?line` 详情与
+  `?li` 搜索；帮助结果经既有 `bio:draft-command-message` 事件桥进历史流；
+- 键位文案收敛为一份：2D 说明行 = 公共键位 + `坐标 x,y / @dx,dy`；
+  3D 默认提示 = 公共键位 + `空输入 Backspace 撤回/选择阶段`；
+- **没有**新增命令面板/帮助浮层入口：仍是命令行的 `?` 与既有输入框，
+  键盘可达性依赖 `CommandDock` 的输入焦点。
 
-剩余：把 2D 的别名/补全重复逻辑真正收敛到库（Phase 5 清理），以及工具
-可用性映射（当前 provider 的 `commands()` 只做 shape 适配，可用性仍由
-视口在 `runCommandLine` 里判断，行为与迁移前一致）。
+**实现边界（有意不做）**：
 
-退出条件：p314 及图纸命令回归全绿（P342 已满足）；坐标/文字/别名行为
-不变；`fill + press('Enter')` 验收脚本不改（P342 已满足）。
+- 没有把 3D 选项族表搬进库：`formatOptionsIndex`/`formatOptionFamilyHelp`
+  仍是领域 provider 的元数据；
+- 没有引入帮助对话框/新标签：帮助结果就是一条历史记录；
+- 2D 可用性仍由视口在 `runCommandLine` 里判断，help 只显示注册表提供的
+  availability（2D 目前恒为可用）。
 
-### Phase 5：清理与性能收口
+退出条件：p346 真机 ≥30 通过（帮助/搜索/键位、历史统一、补全、2D/3D
+切换）；`?` 列表首行仍含「命令（共」；`?line`/`?myline` 的 id/别名详情
+保持旧文案；两专业键位文案一致且差异有说明。
 
-- 删除 2D/3D 中与新库重复的纯逻辑（`geo-commandline.js` 中可替代部分、
-  `command-line.js` 的别名/补全/历史）；
-- 保留并更新旧测试为契约测试；
-- 性能/包体基线对比；更新文档与本路线图状态。
+### Phase 5：清理重复 history / completion / parser（P346，已完成）
 
-退出条件：重复实现为 0；两专业回归 + 性能门禁通过；无旧路径残留。
+- 历史：2D/3D provider 都不再持有自己的 History；↑/↓、Ctrl+L 统一走
+  `bio-command` History（context `cad2d`/`cad3d`）。删除 2D
+  `command-line.js` 中已无调用的 `createCommandHistory`；
+- 补全：2D/3D provider 删除自带的 `completionCandidates`/`rankCommandCandidates`
+  路径；服务先算注册表候选，2D 用 `completion(text, items)` 只保留别名前缀
+  口径，3D 直接消费富候选。富字段（id/标题/别名）仍来自 provider
+  `commands()`，库不保存命令表；
+- 运行期别名：3D `alias set/del` 后调用 `CommandService.refreshProvider`，
+  让补全/帮助与解析/执行看到同一份别名；注册表失败时恢复旧快照；
+- parser：`CommandParseContext` 增加已切好的 `tokens`；3D 领域解析优先复用
+  这份 token（引号/空白规则只有库一份），`parseCommandInput` 只在旧调用方
+  没给 token 时才自己分词；
+- 删除重复代码：2D `command-line.js` 的补全/历史（253→218 行）；3D
+  provider 的 completion 映射；`CommandService` 不再用全局注册表补全；
+- **保留旧宿主回退路径**：3D `createGeoCommandLine` 在宿主没有
+  `api.commands` 时仍用本地 `createCommandHistory`/`rankCommandCandidates`/
+  `tokenizeCommandLine`；2D 没有命令服务时不注册假命令栏（P342 起既定行为）。
+
+**实现边界（有意不做）**：
+
+- 没有删除 3D 旧回退路径的 `rankCommandCandidates`/`createCommandHistory`/
+  `tokenizeCommandLine`：它们只在旧宿主生效，属于兼容层而非第二事实源；
+- 没有给 `bio-command` 增加性能基准脚本/包体对比数据；本批只跑单测、
+  typecheck 与真机验收（见 §7/§10 的未做项）；
+- 没有把 2D 的别名表改成注册表生成：`COMMAND_ALIASES` 仍是 2D 命令元数据的
+  唯一来源，`commands()` 只做 shape 适配（避免在库里硬编码领域命令）。
+
+退出条件：p346 真机全绿；p342/p344 的两个 profile 命令坞回归全绿；
+`bio-command` 单测全绿；四类仓库门禁（build/typecheck/check:styles/
+check:ai-tools）为 0。
 
 ## 7. 验收
 
@@ -509,8 +628,13 @@ p314/p319/p328 回归全绿。
 - `node --test packages/bio-command/src/*.test.ts`；
 - 相关包测试（Phase 3/4 起）：`bio-plugin-cad3d`、`bio-plugin-cad`、
   `bio-ui`；
-- 2D/3D 真机验收与既有 `p*-acceptance.mjs` 回归；Phase 3 起为
-  `docs/ui-mockups/real/p344-acceptance.mjs`（3D），Phase 2 为 `p342-acceptance.mjs`（2D）；
+- 2D/3D 真机验收与既有 `p*-acceptance.mjs` 回归；Phase 2 为
+  `p342-acceptance.mjs`（2D），Phase 3 为 `p344-acceptance.mjs`（3D），
+  Phase 4/5 为 `p346-acceptance.mjs`（帮助/键位/历史/补全 + 2D/3D 切换）；
+- P346 起新增的契约测试：`bio-command/src/help.test.ts`、
+  `bio-command/src/completion.test.ts`（按条目补全）、
+  `bio-ui/src/command-service.test.ts`（help/keymap/refreshProvider）、
+  2D/3D provider 的帮助/补全/parse-token 用例；
 - 定位器保持：`data-role="command-*"`、`cad-command-*`、
   `cad3d-commandline-choice`、`.bio-cmd-dock-*` 不得无故改名；
 - 补全/历史/键位行为对照表（Tab 唯一候选、多候选列表、Enter 语义、
@@ -541,15 +665,72 @@ p314/p319/p328 回归全绿。
 | AI 面板被误并入几何命令 | 文档明确边界（§5.1）；AI 只复用展示层 |
 | 领域类型渗入库 | 包级约束 + review checklist；parser extension 返回 `unknown` |
 | 历史持久化破坏隐私/配额 | 库只接受注入接口；宿主决定存不存、存哪、怎么清 |
+| 帮助出现第二张命令表 | `formatCommandHelp/formatCommandDetail/searchCommandEntries` 只接收 `CommandListEntry[]`；provider 的 `help()` 不持有命令数组 |
+| 2D 补全被注册表“包含匹配”放大 | provider 用 `completion(text, items)` 收窄为别名前缀；p342 的 `li` 唯一回填作为门禁 |
+| 帮助/补全在自定义别名后过期 | 3D `alias set/del` 调 `refreshProvider`；失败恢复旧快照；p346 验收覆盖新增/删除别名 |
+| 两专业键位文案再次分叉 | 公共表只在 `help.ts`；`service.keymap()` 是唯一出口，p346 对比两个 profile 的文本完全相等 |
 
-## 10. 本批交付清单
+## 10. 交付清单 / 执行记录
+
+### 10.1 全路线图累计交付
 
 - `packages/bio-command`：`registry.ts`、`parser.ts`、`completion.ts`、
-  `history.ts`、`session.ts`、`providers.ts`、`index.ts`、单测；
-- `packages/bio-plugin-command`：manifest/id/apply 骨架 + README，
-  **未加入任何 profile**；
-- 根 `tsconfig.json` references、根 `typecheck`、发布意图清单接线；
+  `help.ts`、`history.ts`、`session.ts`、`providers.ts`、`index.ts`、单测；
+- `packages/bio-ui`：`command-service.ts`（provider 生命周期 +
+  注册表/解析/补全/历史/帮助/keymap/refreshProvider）；
+- `packages/bio-plugin-command`：薄插件（tab 注册、CommandDock 接线、缺省
+  键位文案）；Phase 0–3 进入各专业 profile；
+- `packages/bio-plugin-cad` / `bio-plugin-cad3d`：`CommandProvider` 适配层；
 - 本文件。
 
-未做（明确留到后续 Phase）：二维/三维 provider、坐标/子对象/预览语义、
-dock tab 注册、profile 装配、删除旧实现。
+### 10.2 P346（Phase 4/5）交付
+
+- 新增 `bio-command/src/help.ts` + `help.test.ts`；`completion.ts` 抽出
+  `completeCommandEntries`；`parser.ts` 的 `CommandParseContext.tokens`；
+- `command-service.ts` 新增 `help/keymap/refreshProvider`、per-provider
+  条目过滤与 provider 收窄补全；`command-service.test.ts` 覆盖帮助/键位/
+  别名刷新；
+- 2D/3D provider：`?` 帮助、补全收窄/富候选、可用性映射、groupLabel、
+  parse token 复用；删除 2D 无用补全/历史代码；
+- `bio-plugin-command` 缺省键位文案读取服务；
+- `docs/ui-mockups/real/p346-acceptance.mjs` + `p346-verify-log.txt`。
+
+### 10.3 验证结果（P346）
+
+- `./node_modules/.bin/tsc -b`：0；
+- `pnpm run typecheck`：0（含 `help.test.ts`、`command-service.test.ts`）；
+- `pnpm run check:styles` / `pnpm run check:ai-tools`：0；
+- `node --test packages/bio-command/src/*.test.ts`：56/56；
+- `packages/bio-ui` 命令服务/命令坞测试：31/31；
+- 2D/3D provider + 命令栏纯逻辑测试：全部通过（见各包 `node --test`）；
+- 真机：p346 76/76；p342 51/51；p344 76/76；其余回归见 §10.4。
+
+### 10.4 回归记录
+
+| 脚本 | 结果 | 日志 |
+|---|---|---|
+| p342（2D 命令坞） | 51/51 PASS | `p342-verify-log.txt` |
+| p344（3D 命令坞） | 76/76 PASS | `p344-verify-log.txt` |
+| p235（dock 标签/快捷键） | 73/73 PASS | `p235-verify-log.txt` |
+| p289（曲面提示会话） | 105/105 PASS | `p289-verify-log.txt` |
+| p298（曲线编辑提示会话） | 84/84 PASS | `p298-verify-log.txt` |
+| p319（设计系统原语/命令坞） | 70/70 PASS | `p319-verify-log.txt` |
+| p328（3D 命令坞 P328） | 84/84 PASS | `p328-verify-log.txt` |
+| p346（帮助/键位/历史/补全） | 76/76 PASS | `p346-verify-log.txt` |
+| p297（网格提示会话） | 124/124 PASS | `p297-verify-log.txt` |
+| p301（3D 曲线/实体/SDF/捕捉） | 65/65 PASS | `p301-verify-log.txt` |
+
+### 10.5 明确未做 / 风险
+
+- 没有新增性能基准脚本或包体测量数据：本批只保证单测/真机不回归，§8 的
+  数字仍是设计目标，不是本批实测值；
+- 3D 旧宿主回退路径仍保留 `rankCommandCandidates`/`createCommandHistory`/
+  `tokenizeCommandLine`；它们不在新宿主执行路径上，但仍是重复词法/排序代码，
+  删除需要先确认没有旧宿主 profile；
+- 2D 的可用性仍由视口在 `runCommandLine` 判断，帮助里 2D 命令恒显示可用；
+  若要显示“当前工具不可用”，需要 provider 映射 `commandState()`（会改变
+  help/completion 字段，留待后续）；
+- 键位表是中文文案常量，未接 `bio-i18n`；多语言化需要把 `COMMAND_KEYMAP`
+  改成 i18n key（本批不改，避免影响既有文案断言）；
+- 自定义别名刷新只对 3D 的 `alias set/del` 接线；其它运行期元数据变化
+  （如动态命令表）仍需要调用方显式 `refreshProvider`。

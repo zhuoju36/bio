@@ -999,8 +999,11 @@ function parseFamily(family, rest) {
  * 解析一行命令行输入。
  *
  * @param {unknown} input
- * @param {{aliases?: Record<string,string>}} [options]
+ * @param {{aliases?: Record<string,string>, tokens?: readonly unknown[]}} [options]
  *   `aliases` 是内置 + 自定义合并后的别名表（默认只用内置）。
+ *   `tokens` 是命令服务已经切好的 token（P346）：领域解析直接复用库的
+ *   tokenizer（引号/空白规则只有一份），不再自己分词；缺省时退回本文件的
+ *   `tokenizeCommandLine`（旧宿主回退路径）。
  * @returns {
  *   | {kind:'empty'}
  *   | {kind:'help', target:string}
@@ -1011,7 +1014,17 @@ function parseFamily(family, rest) {
  * }
  */
 export function parseCommandInput(input, options = {}) {
-  const tokenized = tokenizeCommandLine(input)
+  const provided =
+    options !== null && typeof options === 'object' && Array.isArray(options.tokens)
+      ? options.tokens
+      : null
+  const tokenized =
+    provided === null
+      ? tokenizeCommandLine(input)
+      : {
+          ok: true,
+          tokens: provided.filter((token) => typeof token === 'string'),
+        }
   if (!tokenized.ok) {
     return {
       kind: 'invalid',

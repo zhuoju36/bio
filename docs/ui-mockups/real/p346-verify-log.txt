@@ -1,0 +1,86 @@
+演示服务 PID=1558776（cad-only，端口 5346）
+── 2D：cad-only（端口 5346） ──
+PASS 2D profile = cad-only：cad-only
+PASS 2D dock 只有一条「命令」标签：1
+PASS 2D 命令标签 id 属于薄插件：bio-plugin-command.command
+PASS 2D 命令标签 key = command：command
+PASS 2D 声明 bio.command.dock：bio.command.dock
+PASS 2D 只注册自己的 provider：["bio-plugin-cad"]
+PASS 2D 历史 context = cad2d：cad2d
+PASS 2D provider 不再持有自己的 History：undefined
+PASS 2D 公共键位含 Enter：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 2D 公共键位含 Esc：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 2D 公共键位含 Tab：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 2D 公共键位含 ↑/↓：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 2D 公共键位含 Ctrl/⌘+L：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 2D 公共键位含 ?：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 2D 说明行展示公共键位：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令 · 坐标 x,y / @dx,dy
+PASS 2D 说明行追加坐标差异：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令 · 坐标 x,y / @dx,dy
+PASS 2D `?` 从注册表列出全部命令：✦ 命令（共 47 条，输入别名后回车）：
+PASS 2D 帮助显示分组标签
+PASS 2D 帮助含命令 id/别名
+PASS 2D 帮助含统一键位页脚
+PASS 2D 帮助不落成未知命令
+PASS 2D `?li` 搜索命中 line
+PASS 2D `?l` 精确详情含 id
+PASS 2D `li` + Tab 唯一回填 line：line
+PASS 2D `l` + Tab 列出多个别名候选：4
+PASS 2D 候选来自注册表别名：["l","layout","la","le"]
+PASS 2D Esc 取消绘制提示
+PASS 2D 提交文本进入 bio-command History：["?","?li","?l","line"]
+PASS 2D ↑ 从 bio-command History 回看：line
+PASS 2D Ctrl+L 清空库历史
+PASS 2D Ctrl+L 清空展示历史
+截图 /tmp/p346-cad2d.png
+PASS 2D 0 pageerror
+PASS 2D 0 非预期 console error
+演示服务 PID=1558951（arch-scheme，端口 5347）
+── 3D：arch-scheme（端口 5347） ──
+PASS 3D profile = arch-scheme：arch-scheme
+PASS 3D dock 只有一条「命令」标签：1
+PASS 3D 命令标签 id 属于薄插件：bio-plugin-command.command
+PASS 3D 命令标签 key = command：command
+PASS 3D 声明 bio.command.dock：bio.command.dock
+PASS 3D 只注册自己的 provider：["bio-plugin-cad3d"]
+PASS 3D 历史 context = cad3d：cad3d
+PASS 3D provider 不再持有自己的 History：undefined
+PASS 3D 公共键位含 Enter：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 3D 公共键位含 Esc：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 3D 公共键位含 Tab：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 3D 公共键位含 ↑/↓：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 3D 公共键位含 Ctrl/⌘+L：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 3D 公共键位含 ?：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 3D 默认提示展示公共键位：输入命令 / 别名 / 坐标；Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令；空输入 Backspace 撤回/选择阶段
+PASS 3D 默认提示保留 Backspace 差异：输入命令 / 别名 / 坐标；Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令；空输入 Backspace 撤回/选择阶段
+PASS 3D `?` 从注册表列出全部命令：· 底部共享命令栏已就绪：输入 ? 查看命令；Enter 执行，空格重复，Ctrl+L 清屏。
+PASS 3D 帮助显示分组标签
+PASS 3D 帮助含命令 id/别名
+PASS 3D 帮助保留选项索引
+PASS 3D 帮助含统一键位页脚
+PASS 3D `?line` 详情含 id/别名：直线（cad3d.draw.line）；别名：l / line
+PASS 3D `?cplane` 保留命令族选项说明
+PASS 3D `?oly` 搜索命中 polyline
+PASS 3D 未知帮助目标给可读文案
+PASS 3D `cp` 弹出富候选：8
+PASS 3D `cp` 精确别名排第一：cad3d.cplane.status
+PASS 3D 候选同时带 id/别名/回填值
+PASS 3D Tab 回填 cp：cp
+PASS 3D `oly` 包含匹配 polyline：["cad3d.draw.polyline","cad3d.surface.polysurface","cad3d.surface.polysurface-rebuild"]
+PASS 3D 提交文本进入 bio-command History：["?","?line","?cplane","?oly","?zzz-not-a-command","cp"]
+PASS 3D ↑ 从 bio-command History 回看：cp
+PASS 3D Ctrl+L 清空库历史
+PASS 3D 新增别名后 `?myline` 立即命中：直线（cad3d.draw.line）；别名：l / line / myline
+PASS 3D 新增别名后补全立即命中：myline
+PASS 3D 删除别名后帮助不再命中
+截图 /tmp/p346-cad3d.png
+PASS 3D 0 pageerror
+PASS 3D 0 非预期 console error
+PASS 2D/3D 共用同一份键位文案：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令
+PASS 2D/3D 两个 profile 在同一脚本内切换完成
+PASS 2D 无 provider help 钩子，帮助走注册表默认渲染
+PASS 3D help 钩子只决定领域顺序（选项族优先）
+PASS 2D 只收窄注册表候选，3D 直接用注册表候选
+
+断言：76/76 通过
+结果：PASS
+日志：/home/zhuoju36/software-automation/bio-wt/p346/docs/ui-mockups/real/p346-verify-log.txt

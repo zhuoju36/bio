@@ -154,22 +154,15 @@ function fakeContext(activity = fakeActivity()) {
 }
 
 function buildProvider(overrides = {}) {
-  const state = { runs: [], cancels: [], previews: [], backspaces: 0 }
+  const state = { runs: [], cancels: [], previews: [], backspaces: 0, helps: [] }
   const { provider, controller } = createCad3dCommandProvider({
     getCatalog: () => CATALOG,
     getAliases: () => ALIASES,
-    complete: (text) =>
-      text === ''
-        ? []
-        : [
-            {
-              id: 'cad3d.cplane.status',
-              title: '工作平面',
-              aliases: ['cp', 'cplane'],
-              label: 'cp',
-              score: 0,
-            },
-          ],
+    help: (query) => {
+      state.helps.push(query)
+      return `帮助（${query}）`
+    },
+    keymapText: 'Enter 执行 · Esc 取消',
     run: (text) => {
       state.runs.push(text)
       if (text === 'bad') return { ok: false, output: '参数非法', executed: false }
@@ -251,16 +244,101 @@ test('3D provider：parse 复用选项族/别名/帮助语法，只产出扩展�
   assert.deepEqual(state.runs, [])
 })
 
-test('3D provider：补全是既有富候选（别名/id/标题），最多 8 条', () => {
+test('3D provider：补全/可用性数据来自注册表，provider 不再自带第二张命令表', () => {
+  const { provider } = buildProvider({
+    getCatalog: () => [
+      {
+        id: 'cad3d.draw.line',
+        title: '直线',
+        enabled: () => false,
+        disabledReason: () => '内核未就绪',
+      },
+      { id: 'cad3d.cplane.status', title: '工作平面' },
+    ],
+  })
+  // P346：补全改由命令服务按注册表条目输出；provider 只提供元数据。
+  assert.equal(provider.completion, undefined)
+  const definitions = provider.commands()
+  const line = definitions[0]
+  assert.equal(line.id, 'cad3d.draw.line')
+  assert.equal(line.title, '直线')
+  assert.deepEqual(line.aliases.toSorted(), ['l', 'line'])
+  assert.deepEqual(line.availability(), { available: false, reason: '内核未就绪' })
+  assert.equal(definitions[1].availability(), true)
+})
+
+test('3D provider：help 用服务传入的注册表条目，选项族/详情/搜索顺序不变', () => {
   const { provider } = buildProvider()
-  const rows = provider.completion('cp')
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0].value, 'cp')
-  assert.equal(rows[0].label, 'cp')
-  assert.equal(rows[0].id, 'cad3d.cplane.status')
-  assert.deepEqual(rows[0].aliases, ['cp', 'cplane'])
-  assert.equal(rows[0].kind, 'command')
-  assert.deepEqual(provider.completion(''), [])
+  const entries = [
+    {
+      id: 'cad3d.draw.line',
+      title: '直线',
+      aliases: ['l', 'line'],
+      group: 'cad3d.command',
+      groupLabel: '建模命令',
+      available: true,
+      disabledReason: null,
+    },
+  ]
+  const calls = []
+  const format = {
+    detail: (entry) => `详情:${entry.id}`,
+    list: (list, options) => {
+      calls.push(['list', list.length, options])
+      return `列表:${list.length}`
+    },
+    search: (list, query) => (query === 'oly' ? list : []),
+    resolve: (list, token) =>
+      list.find((entry) => entry.id === token || entry.aliases.includes(token)) ?? null,
+  }
+  // 空查询：选项索引 + 注册表列表 + 统一键位页脚。
+  const all = provider.help({ entries, query: '', keymap: 'Enter 执行', format })
+  assert.match(all, /命令选项/u)
+  assert.match(all, /列表:1/u)
+  assert.deepEqual(calls.at(-1)[2], { footer: '键位：Enter 执行' })
+  // 选项族优先于同名命令（`?cplane` 仍是族选项说明）。
+  assert.match(provider.help({ entries, query: 'cplane', keymap: '', format }), /世界 XY/u)
+  // 精确 id/别名：单条详情。
+  assert.equal(provider.help({ entries, query: 'line', keymap: '', format }), '详情:cad3d.draw.line')
+  // 搜索命中：返回注册表搜索结果（按相关度排序，不再分组）。
+  assert.match(provider.help({ entries, query: 'oly', keymap: '', format }), /列表:1/u)
+  assert.equal(calls.at(-1)[2].groups, false)
+  // 无命中：保留旧文案。
+  assert.match(provider.help({ entries, query: 'zzz', keymap: '', format }), /没有命令或选项/u)
+})
+
+test('3D provider：parse 复用命令服务的 tokenizer token', () => {
+  const { provider } = buildProvider()
+  // 故意让 raw 与 token 不一致：证明用的是服务切好的 token，而不是再分词。
+  assert.deepEqual(provider.parse({ raw: 'zzz', tokens: ['line'] }).cad3d, {
+    kind: 'command',
+    commandId: 'cad3d.draw.line',
+    viaAlias: true,
+    token: 'line',
+  })
+  // 引号内空格由库 tokenizer 保留，选项族照常解析。
+  const quoted = provider.parse({
+    raw: 'layer new "屋面 层"',
+    tokens: ['layer', 'new', '屋面 层'],
+  }).cad3d
+  assert.equal(quoted.kind, 'option')
+  assert.equal(quoted.family, 'layer')
+})
+
+test('3D provider：execute 的 ? 帮助走命令服务，不落旧 run/重复状态', () => {
+  const { provider, controller, state } = buildProvider()
+  const sink = fakeSink()
+  const { context } = fakeContext()
+  provider.dock.subscribe(sink, context)
+
+  const result = provider.execute({ text: '?line' })
+  assert.equal(result.ok, true)
+  assert.equal(result.executed, false)
+  assert.equal(result.output, '帮助（line）')
+  assert.deepEqual(state.helps, ['line'])
+  assert.deepEqual(state.runs, [], '帮助不能落成一条普通命令执行')
+  assert.equal(sink.state.history.at(-1).kind, 'result')
+  assert.equal(controller.lastCommand(), null, '帮助不更新“重复上一命令”')
 })
 
 test('3D provider：execute 走旧 run，回显/结果/重复状态/写事务闸门都保留', async () => {

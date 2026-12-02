@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   COMMAND_COMPLETION_LIMIT,
+  completeCommandEntries,
   completeCommands,
   completionScore,
   completionValue,
@@ -194,4 +195,18 @@ test('回填值：最短匹配别名优先，其次 id 前缀，最后最短别�
   assert.equal(completionValue(point, 'cad3d.geo.poi'), 'cad3d.geo.point')
   assert.equal(completionValue(cplane, 'zzz'), 'cp')
   assert.equal(completionValue(point, ''), 'p')
+})
+
+test('按条目补全：宿主按 provider 过滤后仍走同一套排序/回填', () => {
+  const registry = fixture()
+  const entries = registry.list().filter((entry) => entry.group === 'draw')
+  const rows = completeCommandEntries(entries, 'c')
+  // 只应返回 draw 组里匹配的命令；排序/回填与全局补全一致。
+  assert.ok(rows.length > 0)
+  assert.ok(rows.every((row) => row.group === 'draw'))
+  const first = rows[0]
+  assert.ok(first !== undefined)
+  assert.equal(first.value, 'c')
+  assert.equal(completeCommandEntries(entries, '').length, 0)
+  assert.equal(completeCommandEntries([], 'c').length, 0)
 })

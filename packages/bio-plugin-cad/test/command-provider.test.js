@@ -122,10 +122,78 @@ test('2D provider：视口未就绪时 execute 给可操作错误并通知宿主
   assert.deepEqual(provider.cancel(), { ok: true })
 })
 
-test('2D provider：补全沿用既有别名前缀；dock 订阅桥转发历史/提示/键入', () => {
+test('2D provider：帮助/补全走命令服务，provider 只提供命令元数据', () => {
+  const viewport = fakeViewport()
+  const calls = []
+  const provider = createCadCommandProvider({
+    viewportOf: () => viewport,
+    help: (query) => {
+      calls.push(query)
+      return `帮助（${query}）`
+    },
+  })
+  // P346：候选数据源是命令服务按注册表算好的 items；provider 只保留 2D 的
+  // “别名前缀、返回短名”口径（`li` 不会因为 id 包含命中冒出 polyline）。
+  const items = [
+    { value: 'line', id: 'tool:line', aliases: ['l', 'line'] },
+    { value: 'pl', id: 'tool:polyline', aliases: ['pl', 'polyline'] },
+    { value: 'la', id: 'cmd:layerManager', aliases: ['la', 'layer'] },
+  ]
+  assert.deepEqual(provider.completion('li', items), ['line'])
+  assert.deepEqual(provider.completion('l', items), ['line', 'la'])
+  assert.deepEqual(provider.completion('', items), [])
+  assert.deepEqual(provider.completion('zzz', items), [])
+  const line = provider.commands().find((definition) => definition.id === 'tool:line')
+  assert.ok(line.aliases.includes('l'))
+  assert.equal(line.meta.groupLabel, '二维工具')
+
+  // `?` 不经过视口：帮助文本来自命令服务，事件桥把它写进展示历史。
+  const dispatched = []
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent(event) {
+      dispatched.push(event)
+      return true
+    },
+  }
+  globalThis.CustomEvent = class CustomEvent {
+    constructor(type, init) {
+      this.type = type
+      this.detail = init?.detail
+    }
+  }
+  try {
+    const result = provider.execute({ text: '?line' })
+    assert.equal(result.ok, true)
+    assert.equal(result.executed, false)
+    assert.equal(result.output, '帮助（line）')
+    assert.deepEqual(calls, ['line'])
+    assert.deepEqual(viewport.state.run, [], '帮助不能落到视口变成“未知命令”')
+    assert.equal(dispatched.length, 1)
+    assert.deepEqual(dispatched[0].detail, { kind: 'info', text: '帮助（line）' })
+  } finally {
+    delete globalThis.window
+    delete globalThis.CustomEvent
+  }
+
+  // 没有帮助入口（旧宿主）：`?` 保持原样交给视口，行为不回退成静默。
+  const legacy = createCadCommandProvider({ viewportOf: () => viewport })
+  assert.equal(legacy.execute({ text: '?' }).ok, true)
+  assert.deepEqual(viewport.state.run, ['?'])
+})
+
+test('2D provider：键位说明由命令服务统一提供，2D 只追加坐标差异', () => {
+  const provider = createCadCommandProvider({
+    viewportOf: () => fakeViewport(),
+    keymapText: 'Enter 执行 · Esc 取消 · Tab 补全',
+  })
+  assert.match(provider.dock.hint, /Enter 执行/u)
+  assert.match(provider.dock.hint, /坐标 x,y/u)
+})
+
+test('2D provider：dock 订阅桥转发历史/提示/键入', () => {
   const provider = createCadCommandProvider({ viewportOf: () => fakeViewport() })
-  assert.deepEqual(provider.completion('li'), ['line'])
-  assert.deepEqual(provider.completion(''), [])
 
   const listeners = new Map()
   globalThis.window = {

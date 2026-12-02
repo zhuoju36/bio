@@ -3584,8 +3584,20 @@ export default {
     const { provider: commandProvider, controller: commandDock } = createCad3dCommandProvider({
       getCatalog: () => commandLineCatalog(),
       getAliases: () => commandLineAliases(),
-      // 补全/执行/取消沿用既有入口，不改命令语义。
-      complete: (text) => commandLineCompletion(text),
+      // P346：帮助走宿主命令服务（内容来自注册表）；旧宿主没有时 provider 退回
+      // `submitCommandLine` 的既有帮助实现。执行/取消仍沿用既有入口。
+      help: (query) => {
+        try {
+          return typeof api.commands?.help === 'function'
+            ? api.commands.help('bio-plugin-cad3d', query)
+            : null
+        } catch (error) {
+          console.warn('[bio-plugin-cad3d] 命令帮助失败', error)
+          return null
+        }
+      },
+      keymapText:
+        typeof api.commands?.keymap === 'function' ? api.commands.keymap() : '',
       run: (text) => submitCommandLine(text),
       cancel: () => cancelActiveCommand(),
       // P236/P242：绘制与命令选择会话接管输入/空 Enter/Backspace/Esc；
@@ -10896,9 +10908,26 @@ export default {
           typeof command.title === 'string' && command.title !== ''
             ? command.title.replace(/…+$/, '')
             : command.id,
+        // P346：把既有 enabled/disabledReason 一并交给命令注册表，补全/帮助
+        // 的“可用性”与功能区按钮同一份判断；注册表会兜住回调抛错。
+        enabled: command.enabled,
+        disabledReason: command.disabledReason,
       }))
       rows.push({ id: 'cad3d.cplane.status', title: '工作平面' })
       return rows
+    }
+
+    /**
+     * 自定义别名是运行期数据（`alias set/del`）：命令注册表在 provider 注册时
+     * 抓了一份别名快照，增删后必须刷新，否则补全/`?` 帮助会落后于解析/执行。
+     * 旧宿主没有这个服务方法时静默跳过（解析仍读实时别名表）。
+     */
+    function refreshCommandRegistry() {
+      try {
+        api.commands?.refreshProvider?.('bio-plugin-cad3d')
+      } catch (error) {
+        console.warn('[bio-plugin-cad3d] 命令注册表刷新失败', error)
+      }
     }
 
     /** 自动补全候选（最多 8 条）：别名/命令 id/标题按前缀/包含匹配。 */
@@ -11228,6 +11257,7 @@ export default {
         })
         if (result.ok !== true) return commandError(result.message)
         customAliases = loadCustomAliases()
+        refreshCommandRegistry()
         const title = commandTitle(result.commandId) ?? result.commandId
         const suffix = result.overwritten ? '，已覆盖旧定义' : ''
         const recovered = result.recovered ? '；损坏的旧数据已重建' : ''
@@ -11239,6 +11269,7 @@ export default {
         const result = deleteCommandAlias(aliasStorage, values.name)
         if (result.ok !== true) return commandError(result.message)
         customAliases = loadCustomAliases()
+        refreshCommandRegistry()
         const message = result.removed
           ? `已删除别名「${result.name}」。`
           : `没有自定义别名「${result.name}」，无需删除。`
