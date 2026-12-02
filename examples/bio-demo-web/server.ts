@@ -67,6 +67,7 @@ import {
 import {
   createBuiltinPythonSandboxCoordinator,
   createWorkbenchPythonContextProvider,
+  pythonSandboxClearCacheResponse,
   pythonSandboxStatusResponse,
   runWithPythonSelection,
 } from './src/python-context.ts'
@@ -3065,6 +3066,25 @@ async function handleRequest(
         return
       }
       const result = pythonSandboxStatusResponse(currentPythonSandbox(), {
+        aiEnabled: capabilities.ai,
+        profileId,
+      })
+      json(response, result.status, result.body)
+      return
+    }
+
+    if (url.pathname === '/api/python-sandbox/clear-cache') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/python-sandbox/clear-cache 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const result = pythonSandboxClearCacheResponse(currentPythonSandbox(), {
         aiEnabled: capabilities.ai,
         profileId,
       })

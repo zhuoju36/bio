@@ -1127,4 +1127,77 @@ export const ASSISTANT_STYLES = `
   opacity: 0.55;
   cursor: not-allowed;
 }
+.bio-ai-py-card {
+  border: 1px solid var(--bio-line);
+  border-radius: 8px;
+  background: var(--bio-panel);
+  padding: 8px 10px;
+  margin: 6px 0;
+  font-size: var(--bio-font-ui);
+}
+.bio-ai-py-card.is-error {
+  border-color: var(--bio-warn-border);
+}
+.bio-ai-py-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bio-ai-py-title {
+  font-weight: 600;
+  color: var(--bio-text);
+}
+.bio-ai-py-card.is-error .bio-ai-py-title {
+  color: var(--bio-warn);
+}
+.bio-ai-py-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bio-ai-py-copy {
+  padding: 2px 8px;
+  border: 1px solid var(--bio-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-ui);
+  cursor: pointer;
+}
+.bio-ai-py-copy:hover {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-text);
+}
+.bio-ai-py-err {
+  margin: 6px 0 0;
+  color: var(--bio-warn);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bio-ai-py-pre {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border: 1px solid var(--bio-line);
+  border-radius: 6px;
+  background: var(--bio-chip-bg);
+  color: var(--bio-text);
+  font: var(--bio-font-ui) / 1.45 ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-x: auto;
+  max-height: 220px;
+}
+.bio-ai-py-details {
+  margin-top: 6px;
+}
+.bio-ai-py-details > summary {
+  cursor: pointer;
+  color: var(--bio-muted);
+  user-select: none;
+}
+.bio-ai-py-note {
+  margin: 4px 0 0;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-ui);
+}
 `
