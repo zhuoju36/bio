@@ -388,6 +388,11 @@ export interface Ribbon {
   registerTab(tab: RibbonTabSpec): () => void
   /** 切换选项卡；未知 id 告警并忽略。 */
   setActiveTab(id: string): void
+  /**
+   * 调整选项卡顺序（专业 profile 可按需把「视图」提前）。
+   * 只改这一个 tab 的 order，随后按 order/注册序重排；未知 id 返回 false。
+   */
+  setTabOrder(id: string, order: number): boolean
   /** 折叠/展开内容区。 */
   setCollapsed(collapsed: boolean): void
   /** 当前选项卡 id（没有选项卡时为空串）。 */
@@ -476,7 +481,8 @@ interface TabEntry {
   title: string
   /** 标题来源：函数在 `refresh()` 时重新求值；字符串保持不变。 */
   readonly titleSource: RibbonTabTitle
-  readonly order: number
+  /** 可由 `setTabOrder()` 调整（仅当前 profile 的显示顺序）。 */
+  order: number
   readonly seq: number
   /** 见 {@link RibbonTabSpec.keepEmpty}：命令清空后仍然显示。 */
   readonly keepEmpty: boolean
@@ -1866,6 +1872,16 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     emitState()
   }
 
+  const setTabOrder = (id: string, order: number): boolean => {
+    if (destroyed || !Number.isFinite(order)) return false
+    const target = tabs.find((tab) => tab.id === id)
+    if (target === undefined) return false
+    target.order = order
+    tabs.sort((a, b) => a.order - b.order || a.seq - b.seq)
+    syncTabBar()
+    return true
+  }
+
   const setCollapsed = (next: boolean): void => {
     if (destroyed) return
     const value = next === true
@@ -2182,6 +2198,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     registerCommand,
     registerTab,
     setActiveTab,
+    setTabOrder,
     setCollapsed,
     get activeTab() {
       return activeTab
