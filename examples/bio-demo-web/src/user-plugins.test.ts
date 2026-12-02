@@ -12,6 +12,7 @@ import {
   composeProfileWithUserPlugins,
   loadExternalUserPlugins,
   resolveSafePluginStaticFile,
+  userPluginIdsInProfile,
 } from './user-plugins.ts'
 
 test('loadExternalUserPlugins + composeProfileWithUserPlugins：合入 profile、支持插件开关与客户端目录解析', () => {
@@ -84,4 +85,30 @@ test('resolveSafePluginStaticFile：拒绝指向插件目录之外的符号链�
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('userPluginIdsInProfile：与内置插件 id 冲突被跳过的外部插件不会标为 user 来源', () => {
+  const builtInId = CAD_ONLY_PROFILE.layers[0]!.manifests[0]!.id
+  const warnings: string[] = []
+  const composed = composeProfileWithUserPlugins(
+    CAD_ONLY_PROFILE,
+    [
+      {
+        manifest: { id: builtInId, entry: 'file:///tmp/shadow/index.js', trustLevel: 'community' },
+        source: 'user-dropin',
+        rootDir: '/tmp/shadow',
+      },
+      {
+        manifest: { id: 'ext-valid', entry: 'file:///tmp/ext-valid/index.js', trustLevel: 'community' },
+        source: 'user-dropin',
+        rootDir: '/tmp/ext-valid',
+      },
+    ],
+    (msg) => warnings.push(msg),
+  )
+
+  const activeUserIds = userPluginIdsInProfile(composed)
+  assert.equal(activeUserIds.has(builtInId), false)
+  assert.equal(activeUserIds.has('ext-valid'), true)
+  assert.equal(warnings.length, 1)
 })

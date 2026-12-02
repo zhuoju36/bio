@@ -3,7 +3,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import {
@@ -80,10 +80,12 @@ function writeCache(cachePath: string | undefined, record: CachedRecord): void {
 const DEFAULT_INSTALL_TIMEOUT_MS = 5 * 60 * 1000
 const DEFAULT_INSTALL_MAX_BUFFER = 10 * 1024 * 1024
 
-/** 校验自定义 npm registry 地址仅允许 http: 或 https: 协议。 */
+const UNSAFE_REGISTRY_CHARS_RE = /[&|<>^%;\s"'$\x60!\\]/
+
+/** 校验自定义 npm registry 地址仅允许 http: 或 https: 协议，并拒绝空白与 shell 元字符。 */
 export function validateRegistryUrl(raw: string): string | null {
   const trimmed = raw.trim().replace(/\/+$/, '')
-  if (trimmed === '') return null
+  if (trimmed === '' || UNSAFE_REGISTRY_CHARS_RE.test(trimmed)) return null
   try {
     const parsed = new URL(trimmed)
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
@@ -263,6 +265,7 @@ const SNAPSHOT_FILES = ['package.json', 'package-lock.json'] as const
 /** 对 `targetDir` 的 `package.json`（及锁文件）保存回滚快照。 */
 export function saveSnapshot(targetDir: string): void {
   const backupDir = join(targetDir, BACKUP_DIR_NAME)
+  rmSync(backupDir, { recursive: true, force: true })
   mkdirSync(backupDir, { recursive: true })
   for (const file of SNAPSHOT_FILES) {
     const src = join(targetDir, file)
@@ -285,23 +288,104 @@ export interface RunNpmCommandResult {
   readonly stderr: string
 }
 
+const CMD_META_CHARS_RE = /[&|<>^%;\r\n"!\s()]/
+
 /**
- * 以受控参数数组执行 `npm` 子进程（带超时、缓冲上限与 Windows `.cmd` 兼容）。
+ * 解析当前 Node 环境配套的 `npm-cli.js` 路径，用于在 Windows 上以 `shell: false`
+ * 直接通过 `process.execPath` 执行 npm，避免 `cmd.exe` 注入与带空格路径问题。
+ */
+export function resolveNpmCliScript(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  execPath: string = process.execPath,
+  existsFn: (path: string) => boolean = existsSync,
+): string | null {
+  const execPathEnv = env['npm_execpath']?.trim()
+  if (execPathEnv && /(?:^|[\\/])npm-cli\.js$/i.test(execPathEnv) && existsFn(execPathEnv)) {
+    return execPathEnv
+  }
+  const companion = join(dirname(execPath), 'node_modules/npm/bin/npm-cli.js')
+  if (existsFn(companion)) {
+    return companion
+  }
+  return null
+}
+
+export type NpmInvocation =
+  | {
+      readonly ok: true
+      readonly command: string
+      readonly args: readonly string[]
+      readonly shell: boolean
+    }
+  | { readonly ok: false; readonly reason: string }
+
+/**
+ * 计算 `runNpmCommand` 实际执行的命令与参数：
+ * - 默认在 Windows 上优先解析 `npm-cli.js` 并以 `process.execPath` + `shell: false` 启动；
+ * - 若显式传入自定义 `.cmd`/`.bat` 或无法定位 `npm-cli.js` 而必须使用 `shell: true`，
+ *   则严格拒绝包含 `cmd.exe` 元字符的参数，防止命令注入。
+ */
+export function resolveNpmInvocation(
+  options: Pick<RunNpmCommandOptions, 'args' | 'npmBin'>,
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  execPath: string = process.execPath,
+  existsFn: (path: string) => boolean = existsSync,
+): NpmInvocation {
+  if (options.npmBin === undefined && platform === 'win32') {
+    const npmCliPath = resolveNpmCliScript(env, execPath, existsFn)
+    if (npmCliPath !== null) {
+      return {
+        ok: true,
+        command: execPath,
+        args: [npmCliPath, ...options.args],
+        shell: false,
+      }
+    }
+  }
+
+  const npmBin = options.npmBin ?? (platform === 'win32' ? 'npm.cmd' : 'npm')
+  const needsShell = platform === 'win32' && /\.(cmd|bat)$/i.test(npmBin)
+  if (needsShell) {
+    if (CMD_META_CHARS_RE.test(npmBin)) {
+      return { ok: false, reason: `拒绝通过 cmd.exe 执行含不安全字符的 npmBin：${npmBin}` }
+    }
+    for (const arg of options.args) {
+      if (CMD_META_CHARS_RE.test(arg)) {
+        return { ok: false, reason: `拒绝向 cmd.exe 传递含不安全元字符的参数：${arg}` }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    command: npmBin,
+    args: [...options.args],
+    shell: needsShell,
+  }
+}
+
+/**
+ * 以受控参数数组执行 `npm` 子进程（带超时、缓冲上限与 Windows `npm-cli.js` 直调兼容）。
  * 调用方须先对所有参数与 registry URL 做白名单校验。
  */
 export function runNpmCommand(options: RunNpmCommandOptions): Promise<RunNpmCommandResult> {
-  const npmBin = options.npmBin ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm')
-  // Node >=20.12.2 在 Windows 下以 shell:false 直接 execFile('npm.cmd') 会触发 EINVAL；
-  // 参数须事先通过白名单校验，仅针对 .cmd/.bat 启用 shell:true。
-  const needsShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(npmBin)
+  const invocation = resolveNpmInvocation(options)
+  if (!invocation.ok) {
+    return Promise.resolve({
+      code: 1,
+      stdout: '',
+      stderr: invocation.reason,
+    })
+  }
   return new Promise((resolve) => {
     execFile(
-      npmBin,
-      [...options.args],
+      invocation.command,
+      [...invocation.args],
       {
         cwd: options.cwd,
         windowsHide: true,
-        shell: needsShell,
+        shell: invocation.shell,
         timeout: options.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS,
         maxBuffer: DEFAULT_INSTALL_MAX_BUFFER,
       },
@@ -328,8 +412,11 @@ export function rollbackSnapshot(targetDir: string): boolean {
   if (!existsSync(pkgBackup)) return false
   for (const file of SNAPSHOT_FILES) {
     const src = join(backupDir, file)
+    const dest = join(targetDir, file)
     if (existsSync(src)) {
-      copyFileSync(src, join(targetDir, file))
+      copyFileSync(src, dest)
+    } else if (file === 'package-lock.json' && existsSync(dest)) {
+      rmSync(dest, { force: true })
     }
   }
   return true

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -10,8 +10,13 @@ import {
   compareSemver,
   isAllowedPackageName,
   isBreakingUpgrade,
+  isValidNpmPackageName,
   isValidNpmPackageSpec,
+  resolveNpmCliScript,
+  resolveNpmInvocation,
   rollbackSnapshot,
+  runNpmCommand,
+  saveSnapshot,
   validateRegistryUrl,
 } from './index.ts'
 
@@ -129,6 +134,8 @@ test('applyPackageUpdates：拒绝非法包名并在安装失败时自动回滚�
 })
 
 test('第三方插件包说明与 registry 地址校验', () => {
+  assert.equal(isValidNpmPackageName('bio-plugin-beam'), true)
+  assert.equal(isValidNpmPackageName('../evil'), false)
   assert.equal(isValidNpmPackageSpec('bio-plugin-beam'), true)
   assert.equal(isValidNpmPackageSpec('@acme/bio-plugin-beam'), true)
   assert.equal(isValidNpmPackageSpec('@acme/bio-plugin-beam@1.2.3'), true)
@@ -137,5 +144,130 @@ test('第三方插件包说明与 registry 地址校验', () => {
   assert.equal(isValidNpmPackageSpec('foo@^1.0.0'), false)
   assert.equal(isValidNpmPackageSpec('foo;rm -rf /'), false)
   assert.equal(validateRegistryUrl('https://registry.npmmirror.com/'), 'https://registry.npmmirror.com')
+  assert.equal(validateRegistryUrl('http://localhost:4873/npm/'), 'http://localhost:4873/npm')
   assert.equal(validateRegistryUrl('file:///etc/passwd'), null)
+  // 禁止空白与 shell / cmd.exe 元字符
+  assert.equal(validateRegistryUrl('https://evil.test/a b'), null)
+  assert.equal(validateRegistryUrl('https://evil.test/&calc'), null)
+  assert.equal(validateRegistryUrl('https://evil.test/|dir'), null)
+  assert.equal(validateRegistryUrl('https://evil.test/;id'), null)
+  assert.equal(validateRegistryUrl('https://evil.test/%PATH%'), null)
+  assert.equal(validateRegistryUrl('https://evil.test/"x"'), null)
+  assert.equal(validateRegistryUrl('https://evil.test/$HOME'), null)
+  assert.equal(validateRegistryUrl('https://evil.test/`id`'), null)
+  assert.equal(validateRegistryUrl('https://evil.test/\\share'), null)
+})
+
+test('Windows npm-cli.js 直调解析与自定义 .cmd 参数元字符拦截', async () => {
+  const execPath = 'C:\\Program Files\\nodejs\\node.exe'
+  const companionCli = join(dirname(execPath), 'node_modules/npm/bin/npm-cli.js')
+  const envCli = 'C:\\Users\\Alice Smith\\npm\\npm-cli.js'
+
+  // 1. npm_execpath 指向 npm-cli.js 且存在时优先使用且 shell: false
+  assert.equal(
+    resolveNpmCliScript({ npm_execpath: envCli }, execPath, (p) => p === envCli),
+    envCli,
+  )
+  // 2. npm_execpath 为 pnpm.cjs 等非 npm-cli.js 时回落到伴随 npm-cli.js
+  assert.equal(
+    resolveNpmCliScript({ npm_execpath: '/opt/pnpm.cjs' }, execPath, (p) => p === companionCli),
+    companionCli,
+  )
+
+  const winInvocation = resolveNpmInvocation(
+    { args: ['install', '--prefix', 'C:\\Users\\Alice Smith\\plugins', 'pkg'] },
+    'win32',
+    { npm_execpath: envCli },
+    execPath,
+    (p) => p === envCli,
+  )
+  assert.equal(winInvocation.ok, true)
+  if (winInvocation.ok) {
+    assert.equal(winInvocation.command, execPath)
+    assert.equal(winInvocation.shell, false)
+    assert.deepEqual(winInvocation.args, [
+      envCli,
+      'install',
+      '--prefix',
+      'C:\\Users\\Alice Smith\\plugins',
+      'pkg',
+    ])
+  }
+
+  // 3. 自定义 .cmd/.bat 且需要 shell: true 时拦截 cmd.exe 元字符
+  for (const badArg of [
+    'foo&calc',
+    'foo|dir',
+    'foo>out',
+    'foo^bar',
+    'foo%OS%',
+    'foo"bar',
+    'a\nb',
+    'foo bar',
+    'foo!VAR!',
+    '(calc)',
+  ]) {
+    const blocked = resolveNpmInvocation(
+      { npmBin: 'C:\\tools\\custom-npm.cmd', args: ['install', badArg] },
+      'win32',
+      {},
+      execPath,
+      () => false,
+    )
+    assert.equal(blocked.ok, false, `expected ${badArg} to be rejected`)
+  }
+
+  const safeCmd = resolveNpmInvocation(
+    { npmBin: 'C:\\tools\\custom-npm.cmd', args: ['install', 'clean-pkg'] },
+    'win32',
+    {},
+    execPath,
+    () => false,
+  )
+  assert.equal(safeCmd.ok, true)
+  if (safeCmd.ok) {
+    assert.equal(safeCmd.shell, true)
+  }
+
+  // 非 Windows 平台默认也保持 shell: false
+  const runBadOnPosix = await runNpmCommand({
+    cwd: tmpdir(),
+    npmBin: '__nonexistent_npm_binary__',
+    args: ['--version'],
+  })
+  assert.notEqual(runBadOnPosix.code, 0)
+})
+
+test('saveSnapshot 与 rollbackSnapshot：清理旧锁文件并在回滚时移除新生成的 package-lock.json', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-updater-snapshot-'))
+  try {
+    writeFileSync(join(dir, 'package.json'), '{"name":"app","version":"1.0.0"}', 'utf8')
+    writeFileSync(join(dir, 'package-lock.json'), '{"lockfileVersion":3}', 'utf8')
+    saveSnapshot(dir)
+
+    // 下一次安装前已无 package-lock.json：saveSnapshot 必须清掉旧备份中的锁文件
+    rmSync(join(dir, 'package-lock.json'))
+    writeFileSync(join(dir, 'package.json'), '{"name":"app","version":"1.1.0"}', 'utf8')
+    saveSnapshot(dir)
+
+    // 模拟失败的 npm install 改写了 package.json 并新生成了 package-lock.json
+    writeFileSync(join(dir, 'package.json'), '{"name":"app","version":"9.9.9"}', 'utf8')
+    writeFileSync(join(dir, 'package-lock.json'), '{"corrupt":true}', 'utf8')
+
+    assert.equal(rollbackSnapshot(dir), true)
+    assert.equal(readFileSync(join(dir, 'package.json'), 'utf8'), '{"name":"app","version":"1.1.0"}')
+    assert.equal(existsSync(join(dir, 'package-lock.json')), false)
+
+    // 若快照中原本存在 package-lock.json，回滚后应恢复之
+    writeFileSync(join(dir, 'package-lock.json'), '{"lockfileVersion":3,"good":true}', 'utf8')
+    saveSnapshot(dir)
+    writeFileSync(join(dir, 'package-lock.json'), '{"lockfileVersion":3,"good":false}', 'utf8')
+    assert.equal(rollbackSnapshot(dir), true)
+    assert.equal(
+      readFileSync(join(dir, 'package-lock.json'), 'utf8'),
+      '{"lockfileVersion":3,"good":true}',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

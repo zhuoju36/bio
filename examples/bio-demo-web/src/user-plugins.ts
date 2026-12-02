@@ -55,6 +55,18 @@ export function composeProfileWithUserPlugins(
   return mergeUserPluginsIntoProfile(baseProfile, discovered, warn ? { warn } : {}).profile
 }
 
+/** 提取合并后实际位于 `user-plugins` 层的外部插件 id 集合（排除与内置冲突被跳过者）。 */
+export function userPluginIdsInProfile(profile: BioProfile): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const layer of profile.layers) {
+    if (layer.bundle !== 'user-plugins') continue
+    for (const manifest of layer.manifests) {
+      ids.add(manifest.id)
+    }
+  }
+  return ids
+}
+
 /**
  * 解析 `/plugins/<id>/<path>` 客户端静态文件，拒绝 `..` 与越出 `clientDir` 的软链接。
  */

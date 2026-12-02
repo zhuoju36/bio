@@ -14,7 +14,7 @@
  * `"bioPlugin"` 字段中声明 `PluginManifest`（若省略 `entry`，默认取 `"."`）。
  */
 
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
@@ -100,6 +100,14 @@ export function resolveDefaultPluginsDir(
   return join(home, '.bio', 'plugins')
 }
 
+function isExistingFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
 /** 判断规范化后的目标路径是否严格位于基准目录之内。 */
 function isPathInside(baseRealPath: string, targetRealPath: string): boolean {
   const rel = relative(baseRealPath, targetRealPath)
@@ -130,7 +138,7 @@ function parsePackageJsonMeta(dir: string): {
   error?: string
 } {
   const pkgPath = join(dir, 'package.json')
-  if (!existsSync(pkgPath)) return {}
+  if (!isExistingFile(pkgPath)) return {}
   const parsed = readJsonFile(pkgPath)
   if (!parsed.ok) {
     return { error: `解析 package.json 失败：${parsed.error}` }
@@ -177,7 +185,7 @@ function resolvePackageDefaultEntry(realRoot: string): string | undefined {
     return resolvePath(realRoot, obj['main'].trim())
   }
   const indexJs = join(realRoot, 'index.js')
-  if (existsSync(indexJs)) return indexJs
+  if (isExistingFile(indexJs)) return indexJs
   return undefined
 }
 
@@ -216,8 +224,8 @@ function resolveContainedEntry(
     )
   }
 
-  if (!existsSync(resolvedPath)) {
-    throw new Error(`插件入口文件不存在：${resolvedPath}`)
+  if (!isExistingFile(resolvedPath)) {
+    throw new Error(`插件入口文件不存在或不是文件：${resolvedPath}`)
   }
   const realEntry = realpathSync(resolvedPath)
   if (!isPathInside(realRoot, realEntry)) {
@@ -245,7 +253,7 @@ function inspectPluginDirectory(
   }
 
   const standalonePath = join(realRoot, USER_PLUGIN_MANIFEST_FILE)
-  const hasStandalone = existsSync(standalonePath)
+  const hasStandalone = isExistingFile(standalonePath)
   const pkgResult = parsePackageJsonMeta(realRoot)
 
   if (!hasStandalone && pkgResult.meta?.bioPlugin === undefined) {
@@ -286,18 +294,28 @@ function inspectPluginDirectory(
   }
 
   const rawId = rawManifestUnknown['id']
-  if (typeof rawId !== 'string' || !SAFE_PLUGIN_ID_RE.test(rawId)) {
+  if (typeof rawId !== 'string' || !SAFE_PLUGIN_ID_RE.test(rawId) || rawId.includes('..')) {
     return {
       error: {
         location: realRoot,
         ...(typeof rawId === 'string' ? { id: rawId } : {}),
-        reason: `插件 id 不合法（仅允许小写字母、数字、点、下划线、连字符，实际：${JSON.stringify(rawId)}）`,
+        reason: `插件 id 不合法（仅允许小写字母、数字、点、下划线、连字符且禁止 ".."，实际：${JSON.stringify(rawId)}）`,
+      },
+    }
+  }
+
+  if (rawManifestUnknown['trustLevel'] === 'official') {
+    return {
+      error: {
+        location: realRoot,
+        id: rawId,
+        reason: '外部插件不允许自声明 trustLevel: "official"',
       },
     }
   }
 
   const pkgMeta = pkgResult.meta
-  const hasPackageJson = existsSync(join(realRoot, 'package.json'))
+  const hasPackageJson = isExistingFile(join(realRoot, 'package.json'))
   const rawEntry =
     typeof rawManifestUnknown['entry'] === 'string' && rawManifestUnknown['entry'].trim() !== ''
       ? rawManifestUnknown['entry'].trim()
@@ -366,12 +384,12 @@ function inspectPluginDirectory(
 
   if (validated.client !== undefined) {
     const clientTarget = resolvePath(realRoot, validated.client)
-    if (!existsSync(clientTarget)) {
+    if (!isExistingFile(clientTarget)) {
       return {
         error: {
           location: realRoot,
           id: rawId,
-          reason: `插件客户端模块不存在：${validated.client}`,
+          reason: `插件客户端模块不存在或不是文件：${validated.client}`,
         },
       }
     }
@@ -436,13 +454,31 @@ function collectNodeModulesCandidates(pluginsDir: string): readonly string[] {
 
   // 1. 先按 pluginsDir/package.json#dependencies 顺序收集显式安装的插件包
   const rootPkgPath = join(pluginsDir, 'package.json')
-  if (existsSync(rootPkgPath)) {
+  const resolvedNodeModulesDir = resolvePath(nodeModulesDir)
+  if (isExistingFile(rootPkgPath)) {
     const parsed = readJsonFile(rootPkgPath)
     if (parsed.ok && isRecord(parsed.value) && isRecord(parsed.value['dependencies'])) {
       for (const depName of Object.keys(parsed.value['dependencies']).sort((a, b) =>
         a.localeCompare(b),
       )) {
-        const depDir = join(nodeModulesDir, depName)
+        if (
+          depName === '' ||
+          depName.startsWith('/') ||
+          depName.includes('..') ||
+          depName.includes('\\') ||
+          isAbsolute(depName)
+        ) {
+          continue
+        }
+        const depDir = join(nodeModulesDir, ...depName.split('/'))
+        const relToNodeModules = relative(resolvedNodeModulesDir, resolvePath(depDir))
+        if (
+          relToNodeModules === '' ||
+          relToNodeModules.startsWith('..') ||
+          isAbsolute(relToNodeModules)
+        ) {
+          continue
+        }
         if (existsSync(depDir)) {
           addCandidate(depDir)
         } else {
@@ -544,8 +580,10 @@ export function scanUserPlugins(
 /**
  * 把外部发现的插件合并到基础 profile 末尾（作为独立的 `user-plugins` 层）。
  *
- * 不变式：外部插件绝不允许覆盖或顶替同 id 的内置插件；若发生 id 冲突，
- * 记录告警并跳过该外部插件。
+ * 不变式：
+ * - 外部插件绝不允许覆盖或顶替同 id 的内置插件；
+ * - 对外部插件做传递 `requires` 可满足性与无环校验（固定点收敛），
+ *   任何缺少依赖或构成依赖环的外部插件都会被跳过并告警，绝不破坏内置插件装配。
  */
 export function mergeUserPluginsIntoProfile(
   baseProfile: BioProfile,
@@ -557,27 +595,117 @@ export function mergeUserPluginsIntoProfile(
   }
 
   const builtInIds = new Set<string>()
+  const builtInManifests = new Map<string, PluginManifest>()
   for (const layer of baseProfile.layers) {
     for (const manifest of layer.manifests) {
       builtInIds.add(manifest.id)
+      builtInManifests.set(manifest.id, manifest)
     }
   }
 
   const warnings: string[] = []
-  const userManifests: PluginManifest[] = []
-  const addedIds: string[] = []
+  const emitWarn = (message: string): void => {
+    warnings.push(message)
+    options.warn?.(message)
+  }
 
+  const candidates = new Map<string, DiscoveredUserPlugin>()
   for (const entry of discovered) {
     if (builtInIds.has(entry.manifest.id)) {
-      const message = `外部插件 ${entry.manifest.id}（${entry.rootDir}）与当前 profile 内置插件 id 冲突，已跳过。`
-      warnings.push(message)
-      options.warn?.(message)
+      emitWarn(
+        `外部插件 ${entry.manifest.id}（${entry.rootDir}）与当前 profile 内置插件 id 冲突，已跳过。`,
+      )
       continue
     }
-    builtInIds.add(entry.manifest.id)
-    userManifests.push(entry.manifest)
-    addedIds.push(entry.manifest.id)
+    if (candidates.has(entry.manifest.id)) {
+      emitWarn(`外部插件 ${entry.manifest.id}（${entry.rootDir}）与已发现外部插件重复，已跳过。`)
+      continue
+    }
+    candidates.set(entry.manifest.id, entry)
   }
+
+  let changed = true
+  while (changed) {
+    changed = false
+
+    for (const [id, entry] of candidates) {
+      const missingDep = (entry.manifest.requires ?? []).find(
+        (dep) => !builtInIds.has(dep) && !candidates.has(dep),
+      )
+      if (missingDep !== undefined) {
+        candidates.delete(id)
+        emitWarn(
+          `外部插件 ${id}（${entry.rootDir}）依赖的 "${missingDep}" 不在当前 profile 中，已跳过。`,
+        )
+        changed = true
+      }
+    }
+    if (changed) continue
+
+    const allManifests = new Map<string, PluginManifest>(builtInManifests)
+    for (const [id, entry] of candidates) {
+      allManifests.set(id, entry.manifest)
+    }
+
+    const visited = new Set<string>()
+    const visiting = new Set<string>()
+    const trail: string[] = []
+    let cycleRemoval: { readonly id: string; readonly cycle: readonly string[] } | undefined
+
+    const dfs = (nodeId: string): void => {
+      if (cycleRemoval !== undefined || visited.has(nodeId)) return
+      if (visiting.has(nodeId)) {
+        const startIdx = trail.indexOf(nodeId)
+        const cycleSlice = startIdx >= 0 ? trail.slice(startIdx) : [...trail]
+        const targetId = candidates.has(nodeId)
+          ? nodeId
+          : [...cycleSlice].reverse().find((item) => candidates.has(item))
+        if (targetId !== undefined) {
+          cycleRemoval = { id: targetId, cycle: [...cycleSlice, nodeId] }
+        }
+        return
+      }
+      const manifest = allManifests.get(nodeId)
+      if (manifest === undefined) return
+      visiting.add(nodeId)
+      trail.push(nodeId)
+      for (const dep of manifest.requires ?? []) {
+        dfs(dep)
+        if (cycleRemoval !== undefined) return
+      }
+      for (const rec of manifest.recommends ?? []) {
+        if (!allManifests.has(rec)) continue
+        dfs(rec)
+        if (cycleRemoval !== undefined) return
+      }
+      trail.pop()
+      visiting.delete(nodeId)
+      visited.add(nodeId)
+    }
+
+    for (const id of candidates.keys()) {
+      dfs(id)
+      if (cycleRemoval !== undefined) break
+    }
+    if (cycleRemoval === undefined) {
+      for (const id of builtInManifests.keys()) {
+        dfs(id)
+        if (cycleRemoval !== undefined) break
+      }
+    }
+
+    if (cycleRemoval !== undefined) {
+      const removed = candidates.get(cycleRemoval.id)!
+      candidates.delete(cycleRemoval.id)
+      emitWarn(
+        `外部插件 ${cycleRemoval.id}（${removed.rootDir}）存在依赖环（${cycleRemoval.cycle.join(' → ')}），已跳过。`,
+      )
+      changed = true
+    }
+  }
+
+  const userManifests = [...candidates.values()].map((entry) => entry.manifest)
+  const addedIds = userManifests.map((manifest) => manifest.id)
 
   if (userManifests.length === 0) {
     return { profile: baseProfile, addedIds: [], warnings }
