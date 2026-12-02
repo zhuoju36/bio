@@ -183,7 +183,7 @@ try {
 
   /* ── M0：独立 Ribbon + 客户端模块 ─────────────────────────── */
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '外壳就绪')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '外壳就绪')
   await waitUntil(
     async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('混凝土'),
     '混凝土页签加载',
@@ -231,7 +231,17 @@ try {
   expect(logicRaw.status === 200, 'M0 客户端纯函数模块可加载', String(logicRaw.status))
 
   /* ── M2：打开混凝土夹具 ───────────────────────────────────── */
-  await page.locator('select.bio-workspace-select').selectOption('concrete-frame')
+  // P339 起工作区下拉只在文件面板展开时挂载；验收直接用 URL 参数切夹具，
+  // 与下拉最终触发的 selectWorkspace 是同一条宿主路径。
+  await page.goto(`${BASE}?workspace=concrete-frame`, { waitUntil: 'domcontentloaded' })
+  await waitUntil(
+    async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('混凝土'),
+    '切到混凝土夹具后页签恢复',
+    60000,
+  )
+  // URL 切换会整页重载（与下拉的 selectWorkspace 不同），重新选中混凝土页签。
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '混凝土' }).click()
+  await wait(300)
   await waitUntil(async () => {
     const state = await concreteState()
     return state?.documentName === '混凝土门式刚架' && state.members.length === 3
@@ -563,7 +573,7 @@ try {
   expect((await getJson('/api/concrete/state')).status === 503, 'M5 禁用后 /api/concrete/state 503（无残留路由）')
   expect((await structState()) !== null, 'M5 禁用后基础结构 /api/struct/state 仍正常')
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '禁用后页面加载')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '禁用后页面加载')
   const tabsAfterDisable = await page.locator('.bio-shell-ribbon-tab').allTextContents()
   expect(!tabsAfterDisable.includes('混凝土'), 'M5 禁用后 Ribbon 无「混凝土」残留')
   const rightTabsAfterDisable = await page.locator('.bio-slot-right .bio-tab').allTextContents()
@@ -590,7 +600,7 @@ try {
     )
   }, '插件重新启用')
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '重新启用后页面加载')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '重新启用后页面加载')
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('混凝土'), '重新启用后页签恢复')
   expect((await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('混凝土'), 'M5 重新启用后 Ribbon 恢复')
   const sidecarText = readFileSync(sidecarFile, 'utf8')

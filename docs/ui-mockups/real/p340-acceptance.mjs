@@ -236,7 +236,13 @@ try {
 
   const bootPage = async (workspace, { expectSteel = true, expectConcrete = true } = {}) => {
     await page.goto(`${BASE}?workspace=${workspace}`, { waitUntil: 'domcontentloaded' })
-    await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '外壳就绪', 40000)
+    // 外壳就绪的判定：功能区页签装配完成（P339 起工作区下拉挂在文件面板
+    // 顶部，默认右栏未展开时不在 DOM 里，不能再用它当壳就绪信号）。
+    await waitUntil(
+      async () => (await page.locator('.bio-shell-ribbon-tab').count()) >= 7,
+      '外壳就绪',
+      60000,
+    )
     const texts = await waitUntil(async () => {
       const list = await page.locator('.bio-shell-ribbon-tab').allTextContents()
       if (list.length < 7) return false
