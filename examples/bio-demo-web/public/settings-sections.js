@@ -184,6 +184,33 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.updates.reconnected': '服务已恢复，正在刷新页面…',
     'demo.settings.updates.restartTimeout': '等待服务恢复超时，请检查本地终端或手动刷新页面。',
     'demo.settings.updates.none': '—',
+    // ── Python 沙箱运行时（M2） ──
+    'demo.settings.python.title': 'Python 沙箱',
+    'demo.settings.python.description':
+      '查看 AI 助手内置 Pyodide WASM 运行时的本地缓存状态、磁盘占用与离线路径。',
+    'demo.settings.python.loading': '正在检查 Python 沙箱运行时…',
+    'demo.settings.python.ready': 'Pyodide v{version} 已就绪（来源：{source}）',
+    'demo.settings.python.missing': '运行时未就绪（缺少核心资产）',
+    'demo.settings.python.unavailable': '当前环境未启用 Python 沙箱：{message}',
+    'demo.settings.python.error': '检查失败：{message}',
+    'demo.settings.python.version': '运行时版本',
+    'demo.settings.python.source': '加载来源',
+    'demo.settings.python.dir': '运行时目录',
+    'demo.settings.python.size': '磁盘占用',
+    'demo.settings.python.numpy': 'numpy 科学计算',
+    'demo.settings.python.numpyYes': '已就绪',
+    'demo.settings.python.numpyNo': '未检测到',
+    'demo.settings.python.refreshBtn': '刷新状态',
+    'demo.settings.python.clearCacheBtn': '清理默认缓存',
+    'demo.settings.python.clearing': '正在清理默认缓存…',
+    'demo.settings.python.cleared': '已清理默认缓存目录（{dir}）。',
+    'demo.settings.python.clearNothing': '默认缓存目录为空，无需清理。',
+    'demo.settings.python.clearFailed': '清理失败：{message}',
+    'demo.settings.python.source.env': '环境变量（BIO_PYODIDE_DIR）',
+    'demo.settings.python.source.config': '插件配置目录',
+    'demo.settings.python.source.cache': '本地缓存目录',
+    'demo.settings.python.source.package': '本地 npm 包（pyodide）',
+    'demo.settings.python.source.missing': '未安装',
   },
   'en-US': {
     'demo.settings.connection': 'Connection',
@@ -345,6 +372,33 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.updates.restartTimeout':
       'Timed out waiting for server restart. Check your terminal or refresh manually.',
     'demo.settings.updates.none': '—',
+    // ── Python sandbox runtime (M2) ──
+    'demo.settings.python.title': 'Python Sandbox',
+    'demo.settings.python.description':
+      'Inspect local Pyodide WASM runtime availability, cache disk usage, and offline directory path for the AI assistant.',
+    'demo.settings.python.loading': 'Checking Python sandbox runtime…',
+    'demo.settings.python.ready': 'Pyodide v{version} ready (source: {source})',
+    'demo.settings.python.missing': 'Runtime not ready (missing core assets)',
+    'demo.settings.python.unavailable': 'Python sandbox unavailable: {message}',
+    'demo.settings.python.error': 'Check failed: {message}',
+    'demo.settings.python.version': 'Runtime version',
+    'demo.settings.python.source': 'Source',
+    'demo.settings.python.dir': 'Runtime directory',
+    'demo.settings.python.size': 'Disk usage',
+    'demo.settings.python.numpy': 'numpy package',
+    'demo.settings.python.numpyYes': 'Available',
+    'demo.settings.python.numpyNo': 'Not detected',
+    'demo.settings.python.refreshBtn': 'Refresh status',
+    'demo.settings.python.clearCacheBtn': 'Clear default cache',
+    'demo.settings.python.clearing': 'Clearing default cache…',
+    'demo.settings.python.cleared': 'Cleared default cache directory ({dir}).',
+    'demo.settings.python.clearNothing': 'Default cache directory is already empty.',
+    'demo.settings.python.clearFailed': 'Clear failed: {message}',
+    'demo.settings.python.source.env': 'Environment (BIO_PYODIDE_DIR)',
+    'demo.settings.python.source.config': 'Plugin config path',
+    'demo.settings.python.source.cache': 'Local cache directory',
+    'demo.settings.python.source.package': 'Local npm package (pyodide)',
+    'demo.settings.python.source.missing': 'Not installed',
   },
 })
 
@@ -2611,6 +2665,219 @@ export function createUpdatesSection(options = {}) {
         statusLine.remove()
         actions.remove()
         prefRow.remove()
+        table.remove()
+        card.destroy()
+      }
+    },
+  }
+}
+
+function formatBytesHuman(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/**
+ * Python 沙箱运行时管理分区（M2）：
+ * 展示本地 Pyodide WASM 运行时就绪状态、目录、磁盘占用与 numpy 可用性，
+ * 支持手动刷新与安全清理默认缓存目录。
+ */
+export function createPythonSandboxSection() {
+  return {
+    id: 'bio.python.sandbox',
+    title: t('demo.settings.python.title'),
+    description: t('demo.settings.python.description'),
+    order: 92,
+    group: 'project',
+    icon: '🐍',
+    render(container, context) {
+      const { Button, Card, StatusChip } = context.ui
+      const doc = container.ownerDocument ?? globalThis.document
+      const card = Card({})
+      container.append(card.element)
+
+      const table = doc.createElement('table')
+      table.className = 'bio-table'
+      table.dataset.role = 'python-sandbox-info-table'
+      const tbody = doc.createElement('tbody')
+      table.append(tbody)
+
+      const makeRow = (labelKey) => {
+        const tr = doc.createElement('tr')
+        const th = doc.createElement('th')
+        th.textContent = t(labelKey)
+        const td = doc.createElement('td')
+        td.textContent = t('demo.settings.updates.none')
+        tr.append(th, td)
+        tbody.append(tr)
+        return td
+      }
+
+      const versionCell = makeRow('demo.settings.python.version')
+      const sourceCell = makeRow('demo.settings.python.source')
+      const dirCell = makeRow('demo.settings.python.dir')
+      const sizeCell = makeRow('demo.settings.python.size')
+      const numpyCell = makeRow('demo.settings.python.numpy')
+
+      const status = StatusChip({ text: t('demo.settings.python.loading'), tone: 'muted' })
+      status.element.dataset.role = 'python-sandbox-status'
+
+      const hint = doc.createElement('p')
+      hint.className = 'bio-muted'
+      hint.dataset.role = 'python-sandbox-hint'
+      hint.hidden = true
+
+      const statusLine = doc.createElement('div')
+      statusLine.className = 'bio-settings-statusline'
+      statusLine.append(status.element)
+
+      let disposed = false
+      let busy = false
+
+      const refreshBtn = Button({
+        label: t('demo.settings.python.refreshBtn'),
+        variant: 'secondary',
+        onClick: () => {
+          void load()
+        },
+      })
+      refreshBtn.element.dataset.role = 'python-sandbox-refresh'
+
+      const clearBtn = Button({
+        label: t('demo.settings.python.clearCacheBtn'),
+        variant: 'secondary',
+        onClick: () => {
+          void clearCache()
+        },
+      })
+      clearBtn.element.dataset.role = 'python-sandbox-clear-cache'
+
+      const actions = doc.createElement('div')
+      actions.className = 'bio-settings-statusline'
+      actions.append(refreshBtn.element, clearBtn.element)
+
+      card.body.append(table, statusLine, hint, actions)
+
+      const setBusy = (next) => {
+        busy = next
+        refreshBtn.setDisabled(busy)
+        clearBtn.setDisabled(busy)
+      }
+
+      const sourceLabel = (source) => {
+        const key = `demo.settings.python.source.${source}`
+        const translated = t(key)
+        return translated === key ? String(source ?? '—') : translated
+      }
+
+      const renderStatus = (data) => {
+        versionCell.textContent = data.version ? `v${data.version}` : t('demo.settings.updates.none')
+        sourceCell.textContent = sourceLabel(data.source)
+        dirCell.textContent = data.runtimeDir || t('demo.settings.updates.none')
+        sizeCell.textContent = formatBytesHuman(data.totalBytes)
+        numpyCell.textContent = data.numpyAvailable
+          ? t('demo.settings.python.numpyYes')
+          : t('demo.settings.python.numpyNo')
+
+        if (data.ready) {
+          status.set({
+            text: t('demo.settings.python.ready', {
+              version: data.version ?? '',
+              source: sourceLabel(data.source),
+            }),
+            tone: 'ok',
+          })
+          hint.hidden = true
+          hint.textContent = ''
+        } else {
+          status.set({
+            text: t('demo.settings.python.missing'),
+            tone: 'warn',
+          })
+          if (typeof data.actionableHint === 'string' && data.actionableHint !== '') {
+            hint.textContent = data.actionableHint
+            hint.hidden = false
+          } else {
+            hint.hidden = true
+          }
+        }
+      }
+
+      const load = async () => {
+        if (busy || disposed) return
+        setBusy(true)
+        status.set({ text: t('demo.settings.python.loading'), tone: 'muted' })
+        try {
+          const response = await fetch('/api/python-sandbox/status')
+          const payload = await response.json().catch(() => null)
+          if (disposed) return
+          if (!response.ok) {
+            const msg = payload?.error?.message ?? `HTTP ${response.status}`
+            status.set({
+              text: t('demo.settings.python.unavailable', { message: msg }),
+              tone: 'warn',
+            })
+            hint.hidden = true
+            return
+          }
+          if (payload?.status) renderStatus(payload.status)
+        } catch (error) {
+          if (disposed) return
+          status.set({
+            text: t('demo.settings.python.error', { message: messageOf(error) }),
+            tone: 'warn',
+          })
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      const clearCache = async () => {
+        if (busy || disposed) return
+        setBusy(true)
+        status.set({ text: t('demo.settings.python.clearing'), tone: 'muted' })
+        try {
+          const response = await fetch('/api/python-sandbox/clear-cache', { method: 'POST' })
+          const payload = await response.json().catch(() => null)
+          if (disposed) return
+          if (!response.ok) {
+            const msg = payload?.error?.message ?? `HTTP ${response.status}`
+            status.set({
+              text: t('demo.settings.python.clearFailed', { message: msg }),
+              tone: 'warn',
+            })
+            return
+          }
+          if (payload?.status) renderStatus(payload.status)
+          status.set({
+            text: payload?.removed
+              ? t('demo.settings.python.cleared', { dir: payload.cacheDir ?? '' })
+              : t('demo.settings.python.clearNothing'),
+            tone: 'ok',
+          })
+        } catch (error) {
+          if (disposed) return
+          status.set({
+            text: t('demo.settings.python.clearFailed', { message: messageOf(error) }),
+            tone: 'warn',
+          })
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      void load()
+
+      return () => {
+        disposed = true
+        refreshBtn.destroy()
+        clearBtn.destroy()
+        status.destroy()
+        statusLine.remove()
+        hint.remove()
+        actions.remove()
         table.remove()
         card.destroy()
       }

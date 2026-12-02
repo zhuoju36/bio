@@ -511,16 +511,29 @@ export function createSessionRuntime(options = {}) {
     })
   }
 
+  /** 判断当前工具源是否暴露了 `python.run_analysis`（支持数组或 `list()` 对象）。 */
+  const hasPythonSandboxTool = (toolSource) => {
+    const list =
+      typeof toolSource?.list === 'function'
+        ? toolSource.list()
+        : Array.isArray(toolSource)
+          ? toolSource
+          : []
+    return Array.isArray(list) && list.some((item) => item?.name === 'python.run_analysis')
+  }
+
   /** 角色与队长共用的 agent 提示配置（避免两处各自拼 `contextPlacement`）。 */
   const buildAgentPromptConfig = ({ getToolsForTurn, basePrompt, rolePrompt, turnRules }) => ({
     contextPlacement,
     buildSystemPrompt: (info) => {
-      const fresh = contextSnapshotFor(getToolsForTurn())
+      const turnTools = getToolsForTurn()
+      const fresh = contextSnapshotFor(turnTools)
       const parts = {
         ...(basePrompt === undefined ? {} : { basePrompt }),
         ...(rolePrompt === undefined ? {} : { rolePrompt }),
         ...(turnRules !== null && turnRules.text !== '' ? { rulesPrompt: turnRules.text } : {}),
         ...(typeof info.summary === 'string' && info.summary !== '' ? { historyNote: info.summary } : {}),
+        ...(hasPythonSandboxTool(turnTools) ? { hasPythonSandbox: true } : {}),
         dynamicContext: fresh.dynamicContext,
         profile: fresh.profile,
         profileCapabilities: fresh.profileCapabilities,

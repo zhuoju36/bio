@@ -15,6 +15,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import type { BioProfile } from '@building-in-one/bio-core'
+import {
+  clearPyodideCache,
+  resolveDefaultPyodideCacheDir,
+} from '@building-in-one/bio-plugin-python-sandbox'
 import type {
   PyodideRuntimeStatus,
   PythonContextProvider,
@@ -479,6 +483,72 @@ export function pythonSandboxStatusResponse(
         error: {
           code: 'python-sandbox-unavailable',
           message: `读取 Python 沙箱状态失败：${error instanceof Error ? error.message : String(error)}`,
+        },
+      },
+    }
+  }
+}
+
+/** `POST /api/python-sandbox/clear-cache` 的端点响应结构。 */
+export type PythonSandboxClearCacheHttpResponse =
+  | {
+      readonly status: 200
+      readonly body: {
+        readonly ok: true
+        readonly removed: boolean
+        readonly cacheDir: string
+        readonly status: PyodideRuntimeStatus
+      }
+    }
+  | {
+      readonly status: 503
+      readonly body: {
+        readonly error: {
+          readonly code: 'capability-missing' | 'python-sandbox-unavailable'
+          readonly message: string
+        }
+      }
+    }
+
+/**
+ * 清理默认缓存目录中的 Pyodide 运行时资产。
+ *
+ * 安全边界：只清理平台默认缓存目录（`~/.bio/runtime/pyodide/<version>` 或
+ * `%APPDATA%\BiO\runtime\pyodide\<version>`），绝不删除外部 `BIO_PYODIDE_DIR`、
+ * 自定义配置目录或 `node_modules/pyodide`。
+ */
+export function pythonSandboxClearCacheResponse(
+  service: { getRuntimeStatus(): PyodideRuntimeStatus } | undefined,
+  options: {
+    readonly aiEnabled?: boolean
+    readonly profileId?: string
+    readonly cacheDirOverride?: string
+  } = {},
+): PythonSandboxClearCacheHttpResponse {
+  const before = pythonSandboxStatusResponse(service, options)
+  if (before.status !== 200) return before
+  const cacheDir =
+    options.cacheDirOverride ??
+    resolveDefaultPyodideCacheDir({ version: before.body.status.version })
+  try {
+    const { removed } = clearPyodideCache(cacheDir)
+    const after = service!.getRuntimeStatus()
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        removed,
+        cacheDir,
+        status: after,
+      },
+    }
+  } catch (error) {
+    return {
+      status: 503,
+      body: {
+        error: {
+          code: 'python-sandbox-unavailable',
+          message: `清理 Python 沙箱缓存失败：${error instanceof Error ? error.message : String(error)}`,
         },
       },
     }

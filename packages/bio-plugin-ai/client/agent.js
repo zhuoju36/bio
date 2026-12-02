@@ -642,6 +642,7 @@ export function createAgent(options) {
       arguments: args,
       impact,
       readOnly: true,
+      ...(outcome?.value !== undefined ? { value: outcome.value } : {}),
     })
     return outcome
   }
