@@ -441,8 +441,8 @@ try {
   const expandTreeGroup = async (key) => {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) return false
-    const text = (await header.textContent()) ?? ''
-    if (text.trim().startsWith('▸')) {
+    // P336 起组头用 +/− 符号；aria-expanded 是稳定的展开态判据。
+    if ((await header.getAttribute('aria-expanded')) === 'false') {
       await header.click({ force: true })
       await wait(350)
     }
@@ -458,13 +458,19 @@ try {
   expect(/面积：\d+\.\d{3} m²/.test(propertyText), '属性面板显示面积', propertyText.slice(0, 160))
   expect(/法向：\(/.test(propertyText), '属性面板显示法向', propertyText.slice(0, 160))
   expect(/个角点/.test(propertyText), '属性面板显示角点个数', propertyText.slice(0, 160))
-  // 材料 / 厚度 / 面行为是「物理」页的行（属性面板按几何 / 物理 / 荷载分页）。
-  await page.locator('.bio-properties-tab[data-tab="physical"]').first().click()
-  await wait(500)
-  const physicalText = ((await page.locator('.bio-slot-right').first().innerText()) ?? '').replace(/\s+/g, ' ')
-  expect(/材料/.test(physicalText), '属性面板显示材料行（物理页）', physicalText.slice(0, 160))
-  expect(/厚度/.test(physicalText), '属性面板显示面厚度（物理页）', physicalText.slice(0, 160))
-  expect(/面行为/.test(physicalText), '属性面板显示面行为（物理页）', physicalText.slice(0, 160))
+  // P338：几何 / 物理 / 荷载三块同时可见；材料 / 厚度 / 面行为就在同一面板里，
+  // 不再点「物理」标签页。
+  expect(
+    (await page.locator('.bio-properties-tab').count()) === 0,
+    '属性面板不再有分类标签页',
+  )
+  expect(
+    (await page.locator('.bio-properties section[data-block]').count()) === 3,
+    '属性面板同时显示几何 / 物理 / 荷载三块',
+  )
+  expect(/材料/.test(propertyText), '属性面板显示材料行（物理块，与几何同时可见）', propertyText.slice(0, 160))
+  expect(/厚度/.test(propertyText), '属性面板显示面厚度（物理块，与几何同时可见）', propertyText.slice(0, 160))
+  expect(/面行为/.test(propertyText), '属性面板显示面行为（物理块，与几何同时可见）', propertyText.slice(0, 160))
 
   // 5.1 指定页改面截面 / 材料（面构件可用）。
   await activateTab('assign')

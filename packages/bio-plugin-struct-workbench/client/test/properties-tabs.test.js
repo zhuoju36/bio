@@ -1,16 +1,18 @@
 /**
- * P165：属性面板三标签（几何 / 物理 / 荷载）。
+ * P165 / P338：属性面板的几何 / 物理 / 荷载分类。
  *
  * 这些用例锁的是**决策点**，不是“渲染成功”：
- *  - 每一行恰好属于一个标签（不允许同一字段同时出现在几何与物理）；
+ *  - 每一行恰好属于一个分类（不允许同一字段同时出现在几何与物理）；
  *  - 荷载只按文档锚定展示：构件 / 结点 / 支座有目标，截面 / 材料 / 分组明确空态；
  *  - 多选取并集并按 `pattern + 下标` 去重，超过 20 条只报剩余数量；
- *  - 标签是面板会话状态：切选中不回到几何，方向键可切换；
+ *  - 三个分类块**同时**纵向渲染（P338 删除标签页），某块为空也保留标题 + 空态；
  *  - 旧“更多属性…”折叠已移除，不再有 toggle-more 入口。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { PropertyInspector } from '../../../bio-ui/src/property-inspector.ts'
+import { StubDocument, allElements } from '../../../bio-ui/src/test-dom.ts'
 import { t } from '../i18n.js'
 import {
   PROPERTY_LOAD_LIMIT,
@@ -29,18 +31,20 @@ function labelsOf(rows) {
   return rows.map((row) => row.label)
 }
 
-function tabButton(root, tab) {
+function blocksOf(root) {
   return collectElements(
     root,
-    (element) => element.tagName === 'BUTTON' && element.dataset?.tab === tab,
-  )[0]
+    (element) => element.tagName === 'SECTION' && element.dataset?.block !== undefined,
+  )
 }
 
-function tabOf(root, tab) {
+function tablesOf(root) {
   return collectElements(
     root,
-    (element) => element.getAttribute('role') === 'tab' && element.dataset?.tab === tab,
-  )[0]
+    (element) =>
+      typeof element.className === 'string' &&
+      element.className.split(/\s+/).includes('bio-properties-table'),
+  )
 }
 
 /** 结点 id 是派生产物：用同一份 `deriveNodes` 找坐标对应的结点。 */
@@ -52,7 +56,7 @@ function nodeIdAt(document, point) {
   return node.id
 }
 
-test('标签：顺序固定为 几何 / 物理 / 荷载，默认几何', () => {
+test('分类：顺序固定为 几何 / 物理 / 荷载；activeTab 只是兼容状态', () => {
   assert.deepEqual([...PROPERTY_TABS], ['geometry', 'physical', 'loads'])
   assert.equal(propertyTabLabel('geometry'), t('workbench.properties.tab.geometry'))
   assert.equal(propertyTabLabel('physical'), t('workbench.properties.tab.physical'))
@@ -215,63 +219,126 @@ test('荷载：超过上限只显示前 20 条并给出“还有 N 条”', () =
   assert.match(text, /还有 5 条未显示/)
 })
 
-test('渲染（旧 DOM 路径）：默认几何，点击物理 / 荷载切换；无“更多属性”', () => {
+test('渲染（旧 DOM 路径）：几何 / 物理 / 荷载三块同时可见，无标签页', () => {
   const view = {
     document: sampleDocument(),
     selection: { kind: 'member', id: 1 },
     ui: createPropertiesUi(() => {}),
   }
-  let root = renderDom(renderProperties(view), createStubDocument())
+  const root = renderDom(renderProperties(view), createStubDocument())
   assert.equal(root.textContent.includes('更多属性'), false, '旧的更多属性折叠必须移除')
   assert.equal(collectElements(root, (element) => element.dataset?.action === 'toggle-more').length, 0)
-  const strip = collectElements(root, (element) => element.getAttribute('role') === 'tablist')[0]
-  assert.ok(strip, '应有 role=tablist')
-  assert.equal(tabOf(root, 'geometry').getAttribute('aria-selected'), 'true')
-  assert.equal(tabOf(root, 'physical').getAttribute('aria-selected'), 'false')
-  assert.match(root.textContent, /KL-1 300×600 #10/)
-  assert.doesNotMatch(root.textContent, /3e7 kPa/)
+  // P338：tablist / tab / tabpanel 机制整体删除。
+  assert.equal(
+    collectElements(
+      root,
+      (element) =>
+        typeof element.className === 'string' &&
+        element.className.split(/\s+/).includes('bio-properties-tab'),
+    ).length,
+    0,
+    '不再有 .bio-properties-tab',
+  )
+  assert.equal(collectElements(root, (element) => element.getAttribute('role') === 'tablist').length, 0)
+  assert.equal(collectElements(root, (element) => element.getAttribute('role') === 'tab').length, 0)
+  assert.equal(collectElements(root, (element) => element.getAttribute('role') === 'tabpanel').length, 0)
 
-  tabButton(root, 'physical').dispatch('click')
-  assert.equal(view.ui.activeTab, 'physical')
-  root = renderDom(renderProperties(view), createStubDocument())
-  assert.equal(tabOf(root, 'physical').getAttribute('aria-selected'), 'true')
-  assert.match(root.textContent, /3e7 kPa/)
-  assert.doesNotMatch(root.textContent, /KL-1 300×600 #10/, '物理标签不重复几何行')
+  const blocks = blocksOf(root)
+  assert.deepEqual(
+    blocks.map((block) => block.dataset.block),
+    ['geometry', 'physical', 'loads'],
+    '三块从上到下固定为几何 / 物理 / 荷载',
+  )
+  for (const block of blocks) {
+    assert.ok(
+      collectElements(block, (element) => element.tagName === 'H4').length === 1,
+      `${block.dataset.block} 块有小标题`,
+    )
+  }
 
-  tabButton(root, 'loads').dispatch('click')
-  root = renderDom(renderProperties(view), createStubDocument())
-  assert.equal(tabOf(root, 'loads').getAttribute('aria-selected'), 'true')
-  assert.match(root.textContent, /风载样式/)
-  assert.match(root.textContent, /FX 30 kN/)
+  const tables = tablesOf(root)
+  assert.equal(tables.length, 3, '同时出现三张属性表（几何 / 物理 / 荷载）')
+  for (const table of tables) {
+    assert.match(table.textContent, /属性/)
+    assert.match(table.textContent, /值/)
+  }
+  const geometryText = blocks[0].textContent
+  const physicalText = blocks[1].textContent
+  const loadsText = blocks[2].textContent
+  assert.match(geometryText, /KL-1 300×600 #10/)
+  assert.match(geometryText, /β/)
+  assert.doesNotMatch(geometryText, /C30 #20/, '物理行不混进几何块')
+  assert.match(physicalText, /C30 #20/)
+  assert.match(physicalText, /3e7 kPa/)
+  assert.doesNotMatch(physicalText, /KL-1 300×600 #10/, '几何行不混进物理块')
+  assert.match(loadsText, /风载样式/)
+  assert.match(loadsText, /FX 30 kN/)
 })
 
-test('渲染（旧 DOM 路径）：切换选中保留当前标签；方向键循环', () => {
+test('渲染（旧 DOM 路径）：空块也保留标题 + 空态，不隐藏整块', () => {
+  const view = {
+    document: sampleDocument(),
+    selection: { kind: 'section', id: 10 },
+    ui: createPropertiesUi(() => {}),
+  }
+  const root = renderDom(renderProperties(view), createStubDocument())
+  const blocks = blocksOf(root)
+  assert.deepEqual(
+    blocks.map((block) => block.dataset.block),
+    ['geometry', 'physical', 'loads'],
+  )
+  const loadsBlock = blocks[2]
+  assert.match(loadsBlock.textContent, /荷载/)
+  assert.match(loadsBlock.textContent, /当前选择没有可显示的荷载/)
+  assert.match(loadsBlock.textContent, /荷载在「荷载」页编辑/)
+  assert.equal(
+    collectElements(loadsBlock, (element) =>
+      typeof element.className === 'string' && element.className.includes('bio-properties-loads-table'),
+    ).length,
+    0,
+    '空荷载不渲染空表',
+  )
+
+  // 分组没有物理属性：物理块同样保留标题 + 空态。
+  const groupRoot = renderDom(
+    renderProperties({
+      document: sampleDocument(),
+      selection: { kind: 'group', id: 30 },
+      ui: createPropertiesUi(() => {}),
+    }),
+    createStubDocument(),
+  );
+  const physicalBlock = blocksOf(groupRoot).find((block) => block.dataset.block === 'physical')
+  assert.match(physicalBlock.textContent, /物理/)
+  assert.match(physicalBlock.textContent, /没有可显示的物理属性/)
+})
+
+test('渲染（旧 DOM 路径）：setActiveTab 只更新兼容状态，不改变渲染', () => {
   const document = sampleDocument()
   const ui = createPropertiesUi(() => {})
-  ui.setActiveTab('physical')
   const view = { document, selection: { kind: 'member', id: 1 }, ui }
-  let root = renderDom(renderProperties(view), createStubDocument())
-  assert.equal(tabOf(root, 'physical').getAttribute('aria-selected'), 'true')
-
-  const materialView = { document, selection: { kind: 'material', id: 20 }, ui }
-  root = renderDom(renderProperties(materialView), createStubDocument())
-  assert.equal(tabOf(root, 'physical').getAttribute('aria-selected'), 'true')
-  assert.match(root.textContent, /3e7 kPa/)
-
-  tabButton(root, 'physical').dispatch('keydown', { key: 'ArrowRight' })
-  assert.equal(ui.activeTab, 'loads')
-  root = renderDom(renderProperties(materialView), createStubDocument())
-  assert.equal(tabOf(root, 'loads').getAttribute('aria-selected'), 'true')
-  tabButton(root, 'loads').dispatch('keydown', { key: 'ArrowRight' })
-  assert.equal(ui.activeTab, 'geometry')
-  tabButton(renderDom(renderProperties(materialView), createStubDocument()), 'geometry').dispatch(
-    'keydown',
-    { key: 'ArrowLeft' },
+  const before = renderDom(renderProperties(view), createStubDocument())
+  const beforeText = before.textContent
+  ui.setActiveTab('loads')
+  assert.equal(ui.activeTab, 'loads', '兼容状态仍可读写')
+  const after = renderDom(renderProperties(view), createStubDocument())
+  assert.equal(after.textContent, beforeText, '写 activeTab 不再切走几何 / 物理')
+  assert.equal(
+    collectElements(after, (element) => element.getAttribute('role') === 'tablist').length,
+    0,
   )
-  assert.equal(ui.activeTab, 'loads')
+
+  // 换选中仍是三块同时可见（不再有“当前标签”被保留的行为）。
+  const materialView = { document, selection: { kind: 'material', id: 20 }, ui }
+  const materialRoot = renderDom(renderProperties(materialView), createStubDocument())
+  assert.deepEqual(
+    blocksOf(materialRoot).map((block) => block.dataset.block),
+    ['geometry', 'physical', 'loads'],
+  )
+  assert.match(materialRoot.textContent, /3e7 kPa/)
 })
 
-test('无障碍：标签有 role/aria-selected/roving tabindex，内容区是 tabpanel', () => {
+test('无障碍：三块标题 id 唯一，section 用 aria-labelledby 指向自己的标题', () => {
   const root = renderDom(
     renderProperties({
       document: sampleDocument(),
@@ -280,17 +347,98 @@ test('无障碍：标签有 role/aria-selected/roving tabindex，内容区是 ta
     }),
     createStubDocument(),
   )
-  const active = tabOf(root, 'geometry')
-  const inactive = tabOf(root, 'physical')
-  assert.equal(active.getAttribute('role'), 'tab')
-  assert.equal(active.getAttribute('aria-selected'), 'true')
-  assert.equal(active.getAttribute('tabindex'), '0')
-  assert.equal(inactive.getAttribute('tabindex'), '-1')
-  assert.equal(active.getAttribute('aria-controls'), 'bio-properties-panel-geometry')
-  const panel = collectElements(root, (element) => element.getAttribute('role') === 'tabpanel')[0]
-  assert.ok(panel)
-  assert.equal(panel.getAttribute('tabindex'), '0', 'Tab 应能从标签条进入内容区')
-  assert.equal(panel.getAttribute('id'), 'bio-properties-panel-geometry')
+  const ids = collectElements(root, (element) => element.id !== '' && element.id !== undefined).map(
+    (element) => element.id,
+  )
+  assert.equal(new Set(ids).size, ids.length, `三块同时可见时不得出现重复 id：${ids.join(', ')}`)
+  for (const block of blocksOf(root)) {
+    const heading = collectElements(block, (element) => element.tagName === 'H4')[0]
+    assert.ok(heading, `${block.dataset.block} 有小标题`)
+    assert.equal(heading.getAttribute('id'), `bio-properties-block-${block.dataset.block}-heading`)
+    assert.equal(block.getAttribute('aria-labelledby'), heading.getAttribute('id'))
+    assert.match(heading.textContent, /几何|物理|荷载/)
+  }
+  assert.equal(collectElements(root, (element) => element.getAttribute('role') === 'tablist').length, 0)
+})
+
+/**
+ * 真实 `bio-ui` 检查器（不是替身）：三块同时挂载后，几何块仍可编辑、行内错误
+ * 与焦点在重绘后仍工作——标签页删除不能把 P330 的交互一起删掉。
+ */
+function primitiveUi() {
+  const unexpected = () => {
+    throw new Error('本用例只应使用 PropertyInspector')
+  }
+  return {
+    PropertyInspector,
+    Button: unexpected,
+    Card: unexpected,
+    Checkbox: unexpected,
+    Field: unexpected,
+    FormRow: unexpected,
+    Section: unexpected,
+    Select: unexpected,
+    StatusChip: unexpected,
+    TextInput: unexpected,
+    Toolbar: unexpected,
+  }
+}
+
+test('原语路径（真实检查器）：三块同时挂载，几何可编辑、错误与焦点仍工作', () => {
+  const doc = new StubDocument()
+  const ui = createPropertiesUi(() => {})
+  const view = {
+    document: sampleDocument(),
+    selection: { kind: 'member', id: 1 },
+    ui,
+    api: { ui: primitiveUi() },
+  }
+  const root = renderDom(renderProperties(view), doc)
+  doc.body.append(root)
+
+  let elements = allElements(root)
+  assert.deepEqual(
+    elements.filter((element) => element.dataset.block !== undefined).map((element) => element.dataset.block),
+    ['geometry', 'physical', 'loads'],
+  )
+  assert.equal(
+    elements.filter((element) => element.classList.contains('bio-ui-inspector')).length,
+    3,
+    '三块各一个检查器（同时挂载，不需要切标签）',
+  )
+  const physical = elements.find((element) => element.dataset.block === 'physical')
+  assert.equal(
+    allElements(physical).filter((element) => element.tagName === 'INPUT').length,
+    0,
+    '物理块只读',
+  )
+
+  // 编辑：β 输入产生脏标记（不提交网络；提交语义由 properties-inspector 覆盖）。
+  const beta = elements.find((element) => element.classList.contains('bio-properties-beta-input'))
+  assert.ok(beta, '几何块有 β 输入')
+  beta.value = '15'
+  beta.dispatch('input')
+  const betaRow = beta.parentNode?.parentNode
+  assert.match(betaRow.className, /is-dirty/)
+  beta.focus()
+  assert.equal(doc.activeElement, beta)
+
+  // 错误：行内错误经 view.ui.inspectorErrors 回填，重绘后仍显示并可读。
+  ui.inspectorErrors.set('beta', '测试错误')
+  const second = renderDom(renderProperties(view), doc)
+  doc.body.append(second)
+  elements = allElements(second)
+  const betaAgain = elements.find((element) =>
+    element.classList.contains('bio-properties-beta-input'),
+  )
+  assert.equal(betaAgain.value, '15', '重绘保留未提交草稿')
+  assert.equal(doc.activeElement, betaAgain, '重绘后焦点仍在 β 行')
+  const error = elements.find(
+    (element) => element.classList.contains('bio-ui-inspector-error') && element.hidden === false,
+  )
+  assert.equal(error.textContent, '测试错误')
+  assert.equal(error.getAttribute('role'), 'alert')
+  assert.equal(betaAgain.getAttribute('aria-invalid'), 'true')
 })
 
 function activeUi(tab) {

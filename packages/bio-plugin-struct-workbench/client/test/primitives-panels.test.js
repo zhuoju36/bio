@@ -339,7 +339,7 @@ function propertyView(overrides = {}) {
 
 /* ── 属性面板 ─────────────────────────────────────────────── */
 
-test('属性（原语路径）：内容用语义表格，表头「属性 / 值」，只读无编辑块', () => {
+test('属性（原语路径）：几何 / 物理 / 荷载三块同时可见，表格语义不变', () => {
   const { fakeUi, view } = propertyView()
   const root = renderDom(renderProperties(view), createStubDocument())
 
@@ -347,33 +347,50 @@ test('属性（原语路径）：内容用语义表格，表头「属性 / 值�
   assert.equal(fakeUi.calls.includes('Section'), false, '不再渲染面板头 Section')
   assert.equal(fakeUi.calls.includes('Field'), false, '只读面板不再有 Field 编辑块')
   assert.equal(collectElements(root, (element) => element.className === 'bio-kv').length, 0)
-  const table = collectElements(
+  // P338：不再有标签页；三块同时可见。
+  assert.equal(
+    collectElements(
+      root,
+      (element) =>
+        typeof element.className === 'string' &&
+        element.className.split(/\s+/).includes('bio-properties-tab'),
+    ).length,
+    0,
+  )
+  assert.equal(collectElements(root, (element) => element.getAttribute('role') === 'tablist').length, 0)
+  const blocks = collectElements(
     root,
-    (element) => typeof element.className === 'string' && element.className.includes('bio-properties-table'),
-  )[0]
-  assert.ok(table, '属性内容应是 table')
-  assert.equal(table.tagName, 'TABLE')
-  assert.match(table.textContent, /属性/)
-  assert.match(table.textContent, /值/)
-  const rows = collectElements(table, (element) => element.tagName === 'TR')
+    (element) => element.tagName === 'SECTION' && element.dataset?.block !== undefined,
+  )
+  assert.deepEqual(
+    blocks.map((block) => block.dataset.block),
+    ['geometry', 'physical', 'loads'],
+  )
+  const tables = collectElements(
+    root,
+    (element) =>
+      typeof element.className === 'string' &&
+      element.className.split(/\s+/).includes('bio-properties-table'),
+  )
+  assert.equal(tables.length, 3, '三块各一张属性表')
+  for (const table of tables) {
+    assert.equal(table.tagName, 'TABLE')
+    assert.match(table.textContent, /属性/)
+    assert.match(table.textContent, /值/)
+  }
+  const geometryTable = tables[0]
+  const rows = collectElements(geometryTable, (element) => element.tagName === 'TR')
   assert.ok(rows.length >= 4, `表头 + 至少 3 行，实际 ${rows.length}`)
   assert.match(root.textContent, new RegExp(t('workbench.section')))
   assert.match(root.textContent, /KL-1 300×600 #10/)
-  // P165：默认「几何」；材料 / E 归「物理」，切标签后才出现。
-  assert.doesNotMatch(root.textContent, /C30 #20/)
-  const physical = collectElements(
-    root,
-    (element) => element.dataset?.tab === 'physical' && element.tagName === 'BUTTON',
-  )[0]
-  assert.ok(physical, '应有「物理」标签')
-  physical.dispatch('click')
-  const physicalRoot = renderDom(renderProperties(view), createStubDocument())
-  assert.match(physicalRoot.textContent, /C30 #20/)
-  // β / 偏心的值仍然可见，但只是文本（没有输入框）——它们归「几何」。
-  view.ui.setActiveTab('geometry')
-  const geometryRoot = renderDom(renderProperties(view), createStubDocument())
-  assert.match(geometryRoot.textContent, /β/)
-  assert.match(geometryRoot.textContent, /\d+°/)
+  // 物理 / 荷载的内容与几何同时可见（不需要切标签）。
+  assert.match(root.textContent, /C30 #20/)
+  assert.match(root.textContent, /3e7 kPa/)
+  assert.match(root.textContent, /风载样式/)
+  assert.match(root.textContent, /FX 30 kN/)
+  // β / 偏心的值仍然可见，但只是文本（没有输入框）。
+  assert.match(root.textContent, /β/)
+  assert.match(root.textContent, /\d+°/)
   assert.equal(collectElements(root, (element) => element.tagName === 'INPUT').length, 0)
   assert.equal(
     collectElements(root, (element) => element.dataset?.action === 'goto-assign').length,

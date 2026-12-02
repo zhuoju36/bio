@@ -635,6 +635,8 @@ export const workbenchMessages = {
     'workbench.properties.tab.geometry': '几何',
     'workbench.properties.tab.physical': '物理',
     'workbench.properties.tab.loads': '荷载',
+    'workbench.properties.block.geometry-empty': '没有可显示的几何属性',
+    'workbench.properties.block.physical-empty': '没有可显示的物理属性',
     'workbench.properties.loads.empty': '当前选择没有可显示的荷载',
     'workbench.properties.loads.hint': '荷载在「荷载」页编辑；这里只读显示作用于当前选择的荷载。',
     'workbench.properties.loads.cases': '工况：{cases}',
@@ -3416,6 +3418,8 @@ export const workbenchMessages = {
     'workbench.properties.tab.geometry': 'Geometry', // needs-review
     'workbench.properties.tab.physical': 'Physical', // needs-review
     'workbench.properties.tab.loads': 'Loads', // needs-review
+    'workbench.properties.block.geometry-empty': 'No geometry properties to show', // needs-review
+    'workbench.properties.block.physical-empty': 'No physical properties to show', // needs-review
     'workbench.properties.loads.empty': 'No loads to show for the current selection', // needs-review
     'workbench.properties.loads.hint': 'Edit loads on the Loads tab; this panel only shows the loads acting on the current selection.', // needs-review
     'workbench.properties.loads.cases': 'Load cases: {cases}', // needs-review

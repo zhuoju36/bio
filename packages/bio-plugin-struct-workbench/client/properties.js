@@ -1364,13 +1364,69 @@ export function buildMemberOrientation(view, member) {
   }
 }
 
+/* ───────────────── 属性面板的纵向三块（几何 / 物理 / 荷载） ───────────────── */
+
+/**
+ * 区块标题的 `id`：三块同时可见，每块用一个**唯一**标题 id 做 `aria-labelledby`。
+ *
+ * 之前标签页的 `bio-properties-tab-*` / `bio-properties-panel-*` id 已随标签机制
+ * 删除——三块同时渲染时那些 id 只有当前标签那一份，留着会让引用了不存在节点的
+ * `aria-labelledby` 变成坏引用。
+ */
+function propertyBlockHeadingId(block) {
+  return `bio-properties-block-${normalizePropertyTab(block)}-heading`
+}
+
+/**
+ * 一块属性区：小标题 + 该块的全部内容（表 / 只读块 / 提示 / 动作）。
+ *
+ * 即使块内没有行也**不隐藏整块**：标题 + 块内空态让用户知道“这一类的字段确实
+ * 没有”，而不是以为面板少画了一块。块的视觉分隔（分隔线 / 间距）在
+ * `PROPERTIES_STYLES` 里，用 token 表达。
+ */
+function renderPropertiesBlock(block, children) {
+  const id = normalizePropertyTab(block)
+  return h(
+    'section',
+    {
+      class: `bio-properties-block bio-properties-block-${id}`,
+      dataset: { block: id },
+      ariaLabelledby: propertyBlockHeadingId(id),
+    },
+    h(
+      'h4',
+      { class: 'bio-properties-block-title', id: propertyBlockHeadingId(id) },
+      propertyTabLabel(id),
+    ),
+    ...children,
+  )
+}
+
+/**
+ * 块内空态。
+ *
+ * 多选交集为空时，几何块沿用既有的「所选实体没有共同的属性项」文案；其余情况
+ * 用各块自己的“没有可显示的…”文案。空态是块内容，不替代块标题。
+ */
+function renderPropertiesBlockEmpty(block, properties) {
+  const id = normalizePropertyTab(block)
+  const key =
+    id === 'geometry' && properties?.multiEmpty === true
+      ? 'workbench.properties.multi-empty'
+      : `workbench.properties.block.${id}-empty`
+  return h(
+    'p',
+    { class: `bio-properties-message bio-properties-block-empty bio-properties-block-${id}-empty` },
+    t(key),
+  )
+}
+
 /**
  * 属性表格：语义 `<table>`，表头「属性 / 值」。
  *
- * 为什么不用 `dl` / 一行一个 FormRow：属性面板现在按标签分页，用户读的是
- * “这一页有哪些字段、每项值是多少”，表格的表头与列对齐正好表达这个语义；
- * 读屏也能按行列读出“属性 = 值”。第二列用固定布局 + anywhere 换行，
- * 长来源串不会把右栏撑出宽度。
+ * 为什么不用 `dl` / 一行一个 FormRow：属性面板要回答“这一类有哪些字段、每项值是
+ * 多少”，表格的表头与列对齐正好表达这个语义；读屏也能按行列读出“属性 = 值”。
+ * 第二列用固定布局 + anywhere 换行，长来源串不会把右栏撑出宽度。
  */
 function renderPropertiesTable(rows, className) {
   return h(
@@ -3633,7 +3689,7 @@ export function buildInspectorGroups(view, ui, tab, rows, member) {
   return [group]
 }
 
-/** 荷载标签：样式 = 跨列分组行，工况 = 跨列备注行，条目 = 带「编辑」动作的行。 */
+/** 荷载块：样式 = 跨列分组行，工况 = 跨列备注行，条目 = 带「编辑」动作的行。 */
 export function buildLoadInspectorGroups(view, ui, loadTab) {
   const groups = (Array.isArray(loadTab?.groups) ? loadTab.groups : []).map((group) => {
     const cases = Array.isArray(group.cases) ? group.cases : []
@@ -3734,7 +3790,8 @@ function inspectorSlot(host, ui, tab, rows, view) {
       ui.PropertyInspector(
         {
           groups,
-          ariaLabel: t('workbench.properties'),
+          // 三块同时可见：aria 名带上块名，避免三个 role=group 读屏同名。
+          ariaLabel: `${t('workbench.properties')} · ${propertyTabLabel(tab)}`,
           fieldLabel: t('workbench.properties.table.field'),
           valueLabel: t('workbench.properties.table.value'),
           tableClassName: 'bio-properties-table',
@@ -3749,7 +3806,7 @@ function inspectorSlot(host, ui, tab, rows, view) {
 }
 
 /**
- * 荷载标签内容：有跨列分组能力的检查器时走检查器（样式行 / 工况备注 / 条目行，
+ * 荷载块内容：有跨列分组能力的检查器时走检查器（样式行 / 工况备注 / 条目行，
  * 条目行带「编辑」动作）；旧宿主退回原来的 vnode 表。空态与"还有 N 条"两个
  * 收尾段落两条路径共用。
  */
@@ -3767,7 +3824,7 @@ function renderLoadTabContent(view, host, ui, loadTab) {
         ui.PropertyInspector(
           {
             groups: buildLoadInspectorGroups(view, ui, loadTab),
-            ariaLabel: t('workbench.properties'),
+            ariaLabel: `${t('workbench.properties')} · ${propertyTabLabel('loads')}`,
             fieldLabel: t('workbench.properties.table.field'),
             valueLabel: t('workbench.properties.table.value'),
             tableClassName: 'bio-properties-table bio-properties-loads-table',
@@ -3795,24 +3852,40 @@ function renderLoadTabContent(view, host, ui, loadTab) {
 /** 面板自己的少量样式（全部 token；不含裸色值、不新增 CSS 文件）。 */
 const PROPERTIES_STYLES_ID = 'bio-workbench.properties'
 const PROPERTIES_STYLES = `
-.bio-properties .bio-ui-slot { min-width: 0; }
-/* 顶部三分类标签：标签按钮的度量/激活态由 bio-ui 的共享 .bio-tab 给；
- * 这里只保留"等宽三段"和与下文的间距。 */
-.bio-properties-tabs {
-  margin: var(--bio-space-1) 0 var(--bio-space-2);
-  border-bottom: 1px solid var(--bio-line);
-}
-.bio-properties-tab {
-  flex: 1 1 0;
+/* 纵向三块（几何 / 物理 / 荷载）：同时可见，用分隔线 + 间距分段。
+ * 块标题用 token 字号/颜色，三块表统一 width:100%（长串在右栏内换行）。 */
+.bio-properties {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-3);
   min-width: 0;
 }
-.bio-properties-tabpanel {
+.bio-properties .bio-ui-slot { min-width: 0; }
+.bio-properties-block {
   display: flex;
   flex-direction: column;
   gap: var(--bio-space-1);
   min-width: 0;
+  padding-top: var(--bio-space-2);
+  border-top: 1px solid var(--bio-line);
 }
-.bio-properties-tabpanel:focus-visible { outline: 2px solid var(--bio-focus-ring); outline-offset: 2px; }
+.bio-properties-block:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+.bio-properties-block-title {
+  margin: 0;
+  color: var(--bio-text);
+  font-size: var(--bio-font-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.bio-properties-block-empty { margin: 0; }
+.bio-properties-block .bio-properties-table,
+.bio-properties-block .bio-ui-inspector-table {
+  width: 100%;
+  table-layout: fixed;
+}
 /* 属性表：语义表格，表头「属性 / 值」；固定布局让长来源串在右栏内换行。 */
 .bio-properties-table {
   width: 100%;
@@ -4137,128 +4210,20 @@ export function gotoAssignTab(view) {
 
 /* ── 组合：原语版属性面板 ─────────────────────────────────── */
 
-function activePropertyTab(view) {
-  return normalizePropertyTab(view?.ui?.activeTab)
-}
-
-/**
- * 键盘 / 点击切标签后，把焦点交给新的激活标签。
- *
- * 面板每次重绘都 `replaceChildren`，旧按钮节点被替换；不转移焦点的话，
- * 第二次按方向键会落到 `<body>` 上，左右键就“只灵一次”。标志只在本次
- * `setActiveTab` 的同步重绘期间为 true，选择变化触发的重绘不会抢焦点。
+/*
+ * 顶部三分类标签（tablist → tab → tabpanel）已经删除：几何 / 物理 / 荷载三块
+ * 现在**同时**可见，纵向排列。`view.ui.activeTab` 不再参与渲染，只保留为兼容
+ * 旧调用方的会话状态（见 `createPropertiesUi` 的注释）。
  */
-let pendingPropertyTabFocus = false
-
-function setPropertyTab(view, tab) {
-  const next = normalizePropertyTab(tab)
-  if (next === activePropertyTab(view)) return
-  if (typeof view?.ui?.setActiveTab !== 'function') return
-  pendingPropertyTabFocus = true
-  try {
-    view.ui.setActiveTab(next)
-  } finally {
-    pendingPropertyTabFocus = false
-  }
-}
-
-/**
- * 左右方向键在三个标签之间循环；Home / End 跳到首尾。
- *
- * 使用 roving tabindex（只有当前标签 tabindex=0），所以按 Tab 会离开标签条、
- * 进入 tabpanel（面板内容 tabindex=0）。这与 ARIA Authoring Practices 的
- * Tabs 模式一致，也避免三个按钮都占 Tab 键序列。
- */
-function handlePropertyTabKey(view, event) {
-  const key = event?.key
-  if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return
-  event?.preventDefault?.()
-  const current = activePropertyTab(view)
-  const index = PROPERTY_TABS.indexOf(current)
-  const nextIndex =
-    key === 'Home'
-      ? 0
-      : key === 'End'
-        ? PROPERTY_TABS.length - 1
-        : (index + (key === 'ArrowRight' ? 1 : -1) + PROPERTY_TABS.length) % PROPERTY_TABS.length
-  setPropertyTab(view, PROPERTY_TABS[nextIndex])
-}
-
-function propertyTabId(tab) {
-  return `bio-properties-tab-${normalizePropertyTab(tab)}`
-}
-
-function propertyPanelId(tab) {
-  return `bio-properties-panel-${normalizePropertyTab(tab)}`
-}
-
-/** 顶部三标签条：两个渲染路径共用同一份语义与状态。 */
-function renderTabStrip(view) {
-  const active = activePropertyTab(view)
-  return h(
-    'div',
-    {
-      class: 'bio-tab-bar bio-properties-tabs',
-      role: 'tablist',
-      ariaLabel: t('workbench.properties.tabs-label'),
-    },
-    ...PROPERTY_TABS.map((tab) =>
-      h(
-        'button',
-        {
-          type: 'button',
-          class: `bio-tab bio-properties-tab${tab === active ? ' is-active' : ''}`,
-          id: propertyTabId(tab),
-          role: 'tab',
-          ariaSelected: tab === active ? 'true' : 'false',
-          ariaControls: propertyPanelId(tab),
-          tabIndex: tab === active ? 0 : -1,
-          dataset: { tab, action: 'properties-tab' },
-          onClick: () => setPropertyTab(view, tab),
-          onKeyDown: (event) => handlePropertyTabKey(view, event),
-          ref:
-            pendingPropertyTabFocus && tab === active
-              ? (element) => {
-                  // ref 触发时按钮还挂在临时树上、尚未 append 到面板 body；
-                  // 此刻 focus() 不生效。排到微任务，等 paint 的 replaceChildren
-                  // 完成后再把焦点交给新标签。
-                  if (typeof element.focus !== 'function') return
-                  const focus = () => element.focus()
-                  if (typeof queueMicrotask === 'function') queueMicrotask(focus)
-                  else focus()
-                }
-              : undefined,
-        },
-        propertyTabLabel(tab),
-      ),
-    ),
-  )
-}
-
-function renderTabPanel(active, children) {
-  return h(
-    'div',
-    {
-      class: 'bio-properties-tabpanel',
-      role: 'tabpanel',
-      id: propertyPanelId(active),
-      ariaLabelledby: propertyTabId(active),
-      tabIndex: 0,
-      dataset: { tab: active },
-    },
-    ...children,
-  )
-}
 
 function renderPropertiesWithPrimitives(view, ui, host) {
   host.beginPaint()
   syncInspectorErrors(view, inspectorSelectionKey(view))
   const properties = buildProperties(view)
-  const active = activePropertyTab(view)
   const tabs = properties.tabs ?? { geometry: properties.rows ?? [], physical: [], loads: buildLoadTab(view) }
   // P313：去掉面板标题 / 副标题。右栏标签已经是「属性」，再写一遍"属性 +
   // 选中实体"只是重复；空态原因仍由下面的 message / Card 承担。
-  const children = [renderTabStrip(view)]
+  const children = []
 
   // 空态：Card（标题 + 因原因）；不再是一行灰色说明。
   if (properties.rows.length === 0 && properties.message !== '') {
@@ -4292,124 +4257,121 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     )
   }
 
-  const panelChildren = []
-  if (active === 'geometry') {
-    if ((tabs.geometry ?? []).length > 0) {
-      panelChildren.push(inspectorSlot(host, ui, 'geometry', tabs.geometry ?? [], view))
-    } else if (properties.multiEmpty === true) {
-      panelChildren.push(
-        h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
-      )
-    }
-    // 三角面的角点坐标只读块：几何页。
-    if (properties.surfaceGeometry !== undefined) {
-      panelChildren.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
-    }
-    // 分组动作（颜色 / 按组赋值）：属于“这个组是什么”的几何身份页。
-    if (properties.groupActions !== undefined) {
-      const actions = properties.groupActions
-      panelChildren.push(
-        cachedSlot(
-          host,
-          `group-actions:${String(actions.group?.id ?? '')}`,
-          (doc) => {
-            const wrapper = doc.createElement('div')
-            wrapper.className = 'bio-properties-group-actions'
-            const colorButton = createActionButton(ui, doc, {
-              label: t('workbench.group.color-action'),
-              action: 'group-color',
-              className: 'bio-properties-group-color',
-              onClick: () => {},
-            })
-            const batchButton = createActionButton(ui, doc, {
-              label: t('workbench.group.batch-action'),
-              action: 'group-batch-assign',
-              className: 'bio-properties-group-batch',
-              onClick: () => {},
-            })
-            wrapper.append(colorButton.element, batchButton.element)
-            return {
-              element: wrapper,
-              update(onClick) {
-                colorButton.update({ onClick: onClick.color })
-                batchButton.update({ onClick: onClick.batch })
-              },
-              destroy() {
-                colorButton.destroy()
-                batchButton.destroy()
-              },
-            }
-          },
-          (entry) =>
-            entry.update({
-              color: () => requestGroupColor(view, actions.group),
-              batch: () => requestGroupBatchAssign(view, actions.group),
-            }),
-        ),
-      )
-    }
-  } else if (active === 'physical') {
-    if ((tabs.physical ?? []).length > 0) {
-      panelChildren.push(inspectorSlot(host, ui, 'physical', tabs.physical ?? [], view))
-    } else if (properties.multiEmpty === true) {
-      panelChildren.push(
-        h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
-      )
-    }
-    // 体块的连接假定 / 能力边界：纯文本提示（token 类，不占 Card 的整块高度）。
-    for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
-      panelChildren.push(h('p', { class: 'bio-properties-hint' }, note))
-    }
-    // 体块诊断：`code · 人话名` + 服务端原文逐字；code 也可点击跳转到构件。
-    for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
-      const error = issue?.severity === 'error'
-      panelChildren.push(
-        h(
-          'p',
-          {
-            class: error
-              ? 'bio-properties-warning-text is-error'
-              : 'bio-properties-warning-text',
-            dataset: { code: String(issue?.code ?? '') },
-          },
-          `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
-        ),
-      )
-    }
-    for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
-      panelChildren.push(h('p', { class: 'bio-properties-hint' }, note))
-    }
-    if (properties.editRigidLink !== undefined) {
-      const rigidLink = properties.editRigidLink
-      panelChildren.push(
-        cachedSlot(
-          host,
-          'edit-rigid-link',
-          (doc) => {
-            const button = createActionButton(ui, doc, {
-              label: t('workbench.rigid-link.edit'),
-              action: 'edit-rigid-link',
-              className: 'bio-properties-edit-rigid-link',
-              onClick: () => {},
-            })
-            return {
-              element: button.element,
-              update(onClick) {
-                button.update({ onClick })
-              },
-              destroy() {
-                button.destroy()
-              },
-            }
-          },
-          (entry) => entry.update(() => requestRigidLinkEdit(view, rigidLink)),
-        ),
-      )
-    }
+  const geometryChildren = []
+  if ((tabs.geometry ?? []).length > 0) {
+    geometryChildren.push(inspectorSlot(host, ui, 'geometry', tabs.geometry ?? [], view))
   } else {
-    panelChildren.push(...renderLoadTabContent(view, host, ui, tabs.loads))
+    geometryChildren.push(renderPropertiesBlockEmpty('geometry', properties))
   }
-  children.push(renderTabPanel(active, panelChildren))
+  // 三角面的角点坐标只读块：几何块内。
+  if (properties.surfaceGeometry !== undefined) {
+    geometryChildren.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
+  }
+  // 分组动作（颜色 / 按组赋值）：属于“这个组是什么”的几何身份。
+  if (properties.groupActions !== undefined) {
+    const actions = properties.groupActions
+    geometryChildren.push(
+      cachedSlot(
+        host,
+        `group-actions:${String(actions.group?.id ?? '')}`,
+        (doc) => {
+          const wrapper = doc.createElement('div')
+          wrapper.className = 'bio-properties-group-actions'
+          const colorButton = createActionButton(ui, doc, {
+            label: t('workbench.group.color-action'),
+            action: 'group-color',
+            className: 'bio-properties-group-color',
+            onClick: () => {},
+          })
+          const batchButton = createActionButton(ui, doc, {
+            label: t('workbench.group.batch-action'),
+            action: 'group-batch-assign',
+            className: 'bio-properties-group-batch',
+            onClick: () => {},
+          })
+          wrapper.append(colorButton.element, batchButton.element)
+          return {
+            element: wrapper,
+            update(onClick) {
+              colorButton.update({ onClick: onClick.color })
+              batchButton.update({ onClick: onClick.batch })
+            },
+            destroy() {
+              colorButton.destroy()
+              batchButton.destroy()
+            },
+          }
+        },
+        (entry) =>
+          entry.update({
+            color: () => requestGroupColor(view, actions.group),
+            batch: () => requestGroupBatchAssign(view, actions.group),
+          }),
+      ),
+    )
+  }
+  children.push(renderPropertiesBlock('geometry', geometryChildren))
+
+  const physicalChildren = []
+  if ((tabs.physical ?? []).length > 0) {
+    physicalChildren.push(inspectorSlot(host, ui, 'physical', tabs.physical ?? [], view))
+  } else {
+    physicalChildren.push(renderPropertiesBlockEmpty('physical', properties))
+  }
+  // 体块的连接假定 / 能力边界：纯文本提示（token 类，不占 Card 的整块高度）。
+  for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
+    physicalChildren.push(h('p', { class: 'bio-properties-hint' }, note))
+  }
+  // 体块诊断：`code · 人话名` + 服务端原文逐字；code 也可点击跳转到构件。
+  for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
+    const error = issue?.severity === 'error'
+    physicalChildren.push(
+      h(
+        'p',
+        {
+          class: error
+            ? 'bio-properties-warning-text is-error'
+            : 'bio-properties-warning-text',
+          dataset: { code: String(issue?.code ?? '') },
+        },
+        `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
+      ),
+    )
+  }
+  for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
+    physicalChildren.push(h('p', { class: 'bio-properties-hint' }, note))
+  }
+  if (properties.editRigidLink !== undefined) {
+    const rigidLink = properties.editRigidLink
+    physicalChildren.push(
+      cachedSlot(
+        host,
+        'edit-rigid-link',
+        (doc) => {
+          const button = createActionButton(ui, doc, {
+            label: t('workbench.rigid-link.edit'),
+            action: 'edit-rigid-link',
+            className: 'bio-properties-edit-rigid-link',
+            onClick: () => {},
+          })
+          return {
+            element: button.element,
+            update(onClick) {
+              button.update({ onClick })
+            },
+            destroy() {
+              button.destroy()
+            },
+          }
+        },
+        (entry) => entry.update(() => requestRigidLinkEdit(view, rigidLink)),
+      ),
+    )
+  }
+  children.push(renderPropertiesBlock('physical', physicalChildren))
+
+  // 荷载块：空态 / 分组表 / “还有 N 条”由既有 renderLoadTabContent 负责。
+  children.push(renderPropertiesBlock('loads', renderLoadTabContent(view, host, ui, tabs.loads)))
 
   return h(
     'section',
@@ -4424,9 +4386,9 @@ function renderPropertiesWithPrimitives(view, ui, host) {
 /**
  * 纯函数：视图状态 → 属性面板 vnode。
  *
- * 顶部三个分类标签（几何 / 物理 / 荷载）取代了旧的“更多属性…”全局折叠：
- * 每个标签展示自己那一类的**全部**行，不再有“默认 5 项 + 展开其余”的二段式。
- * 当前标签是面板自己的界面状态（`view.ui.activeTab`），不进文档、不触发别的面板。
+ * 几何 / 物理 / 荷载三块**同时**纵向排列（不再有顶部标签页）：每块自带小标题，
+ * 块内是该类的属性/值表与相关只读块；某块没有内容时也保留标题 + 块内空态。
+ * `view.ui.activeTab` 不参与渲染（变量保留只为兼容旧调用方）。
  */
 export function renderProperties(view) {
   // 宿主提供 `api.ui`（P1a 原语）时走原语渲染；旧宿主保持在下面的 vnode 分支。
@@ -4438,11 +4400,9 @@ export function renderProperties(view) {
   }
 
   const properties = buildProperties(view)
-  const active = activePropertyTab(view)
   const tabs = properties.tabs ?? { geometry: properties.rows ?? [], physical: [], loads: buildLoadTab(view) }
   // P313：去掉面板标题 / 副标题（理由同原语路径）。
   const children = [
-    renderTabStrip(view),
     properties.message === ''
       ? null
       : h(
@@ -4464,94 +4424,89 @@ export function renderProperties(view) {
     )
   }
 
-  const panelChildren = []
-  if (active === 'geometry') {
-    if ((tabs.geometry ?? []).length > 0) {
-      panelChildren.push(renderPropertiesTable(tabs.geometry ?? []))
-    } else if (properties.multiEmpty === true) {
-      panelChildren.push(
-        h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
-      )
-    }
-    if (properties.surfaceGeometry !== undefined) {
-      panelChildren.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
-    }
-    if (properties.groupActions === undefined) {
-      // 分组没有动作时什么都不加。
-    } else {
-      panelChildren.push(
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'bio-properties-group-color',
-            dataset: { action: 'group-color' },
-            style: EDIT_LINK_STYLE,
-            onClick: () => requestGroupColor(view, properties.groupActions.group),
-          },
-          t('workbench.group.color-action'),
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'bio-properties-group-batch',
-            dataset: { action: 'group-batch-assign' },
-            style: EDIT_LINK_STYLE,
-            onClick: () => requestGroupBatchAssign(view, properties.groupActions.group),
-          },
-          t('workbench.group.batch-action'),
-        ),
-      )
-    }
-  } else if (active === 'physical') {
-    if ((tabs.physical ?? []).length > 0) {
-      panelChildren.push(renderPropertiesTable(tabs.physical ?? []))
-    } else if (properties.multiEmpty === true) {
-      panelChildren.push(
-        h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
-      )
-    }
-    for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
-      panelChildren.push(h('p', { class: 'bio-properties-hint' }, note))
-    }
-    for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
-      panelChildren.push(
-        h(
-          'p',
-          {
-            class:
-              issue?.severity === 'error'
-                ? 'bio-properties-warning-text is-error'
-                : 'bio-properties-warning-text',
-            dataset: { code: String(issue?.code ?? '') },
-          },
-          `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
-        ),
-      )
-    }
-    for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
-      panelChildren.push(h('p', { class: 'bio-properties-hint' }, note))
-    }
-    if (properties.editRigidLink !== undefined) {
-      panelChildren.push(
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'bio-rigid-link-edit',
-            dataset: { action: 'edit-rigid-link' },
-            style: EDIT_LINK_STYLE,
-            onClick: () => requestRigidLinkEdit(view, properties.editRigidLink),
-          },
-          t('workbench.rigid-link.edit'),
-        ),
-      )
-    }
+  const geometryChildren = []
+  if ((tabs.geometry ?? []).length > 0) {
+    geometryChildren.push(renderPropertiesTable(tabs.geometry ?? []))
   } else {
-    panelChildren.push(...renderLoadTable(tabs.loads))
+    geometryChildren.push(renderPropertiesBlockEmpty('geometry', properties))
   }
-  children.push(renderTabPanel(active, panelChildren))
+  if (properties.surfaceGeometry !== undefined) {
+    geometryChildren.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
+  }
+  if (properties.groupActions !== undefined) {
+    geometryChildren.push(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'bio-properties-group-color',
+          dataset: { action: 'group-color' },
+          style: EDIT_LINK_STYLE,
+          onClick: () => requestGroupColor(view, properties.groupActions.group),
+        },
+        t('workbench.group.color-action'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'bio-properties-group-batch',
+          dataset: { action: 'group-batch-assign' },
+          style: EDIT_LINK_STYLE,
+          onClick: () => requestGroupBatchAssign(view, properties.groupActions.group),
+        },
+        t('workbench.group.batch-action'),
+      ),
+    )
+  }
+  children.push(renderPropertiesBlock('geometry', geometryChildren))
+
+  const physicalChildren = []
+  if ((tabs.physical ?? []).length > 0) {
+    physicalChildren.push(renderPropertiesTable(tabs.physical ?? []))
+  } else {
+    physicalChildren.push(renderPropertiesBlockEmpty('physical', properties))
+  }
+  for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
+    physicalChildren.push(h('p', { class: 'bio-properties-hint' }, note))
+  }
+  for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
+    physicalChildren.push(
+      h(
+        'p',
+        {
+          class:
+            issue?.severity === 'error'
+              ? 'bio-properties-warning-text is-error'
+              : 'bio-properties-warning-text',
+          dataset: { code: String(issue?.code ?? '') },
+        },
+        `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
+      ),
+    )
+  }
+  for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
+    physicalChildren.push(h('p', { class: 'bio-properties-hint' }, note))
+  }
+  if (properties.editRigidLink !== undefined) {
+    physicalChildren.push(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'bio-rigid-link-edit',
+          dataset: { action: 'edit-rigid-link' },
+          style: EDIT_LINK_STYLE,
+          onClick: () => requestRigidLinkEdit(view, properties.editRigidLink),
+        },
+        t('workbench.rigid-link.edit'),
+      ),
+    )
+  }
+  children.push(renderPropertiesBlock('physical', physicalChildren))
+
+  // 荷载块：空态 / 分组表 / “还有 N 条”由既有 renderLoadTable 负责。
+  children.push(renderPropertiesBlock('loads', renderLoadTable(tabs.loads)))
 
   return h(
     'section',
@@ -4568,12 +4523,12 @@ export function renderProperties(view) {
 /** 偏心局部值变化超过这个量（米）就算"按新的局部轴重新解释"（1 nm）。 */
 const ORIENTATION_RECORD_TOLERANCE = 1e-9
 
-/** 属性面板的界面状态：当前分类标签 + 上次提交的局部偏心（会话内）。 */
+/** 属性面板的界面状态：旧标签状态（兼容保留）+ 上次提交的局部偏心（会话内）。 */
 export function createPropertiesUi(repaint) {
   /**
-   * 当前标签。刻意放在 `view.ui` 而不是 store：
-   *  - 切标签只重画属性面板，不该让模型树 / 视口跟着刷新；
-   *  - 它不是项目数据，不进文档、不持久化；只在面板生命周期内记住。
+   * 旧「当前标签」状态。标签机制已删除，`activeTab` 不再影响渲染；保留
+   * getter / setter 只为兼容外部调用方与历史验收脚本（它们仍可能读取或写入）。
+   * 它不是项目数据，不进文档、不持久化。
    */
   let activeTab = 'geometry'
   /**
@@ -4605,7 +4560,7 @@ export function createPropertiesUi(repaint) {
   let editQueue = Promise.resolve()
 
   return {
-    /** 面板自己的界面状态（当前标签）与 P2 原语句柄宿主。 */
+    /** P2 原语句柄宿主（旧 activeTab 的兼容 getter/setter 见下）。 */
     primitives,
     /** 检查器行内错误（按行 id）；渲染层读它填 `row.error`。 */
     inspectorErrors,
@@ -4644,12 +4599,9 @@ export function createPropertiesUi(repaint) {
     get activeTab() {
       return activeTab
     },
-    /** 切标签；非法值回几何。同一个标签不触发重画（避免无谓刷新）。 */
+    /** 只更新兼容状态；标签不再驱动渲染（write-only 兼容，非法值回几何）。 */
     setActiveTab(tab) {
-      const next = normalizePropertyTab(tab)
-      if (next === activeTab) return
-      activeTab = next
-      repaint()
+      activeTab = normalizePropertyTab(tab)
     },
     rememberOrientation(memberId, local, documentGuid) {
       if (local === null || typeof local !== 'object') return
