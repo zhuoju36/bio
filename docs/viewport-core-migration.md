@@ -1,6 +1,6 @@
 # 三维视口内核迁移路线图
 
-- 状态：规划中（不启动实现，等当前专业套件任务完成）
+- 状态：Phase 0 已执行（契约骨架 + 基线已落地；Phase 1 未开始）
 - 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
@@ -165,6 +165,87 @@ host.dispose()
 
 - 基线可在 CI/脚本复现
 - 两个专业都有回归入口
+
+### Phase 0 执行结果（2026-12-02，基线提交 `40488106`）
+
+交付物：
+
+| 交付 | 路径 | 状态 |
+|---|---|---|
+| 新包空骨架 | [`packages/bio-viewport`](../packages/bio-viewport/README.md) | ✅ 只导出类型 + 版本，无 three 依赖/peerDependency |
+| 契约类型 | `packages/bio-viewport/src/contracts.ts` | ✅ `ViewportHost` / `SceneProvider` / `PickProvider` / `OverlayProvider` |
+| 假宿主 + 契约测试 | `packages/bio-viewport/src/testing/fake-host.ts`、`src/fake-host.test.ts` | ✅ 生命周期 / 销毁幂等 / 重复注册 / 非法模式，11 项通过 |
+| 边界防回归 | `packages/bio-viewport/src/boundary.test.ts` | ✅ 禁 three / bio-ui / bio-plugin-* / 领域包；exports 只留 `.` 与 `./testing` |
+| 基线脚本 | [`docs/viewport-core-migration-baseline.mjs`](viewport-core-migration-baseline.mjs) | ✅ 自起 struct / arch-scheme 演示、采集、截图、写 JSON |
+| 基线数据 | [`docs/ui-mockups/real/p343-baseline.json`](ui-mockups/real/p343-baseline.json) | ✅ 两侧 renderer / 首帧 / 帧计数 / 尺寸 / 10k 选中 |
+| 截图 | `docs/ui-mockups/real/p343-struct.png`、`p343-cad3d.png` | ✅ 本地生成；按仓库策略 `.png` 不入库（见 `.gitignore` 第 13 行） |
+
+接线：根 `tsconfig.json` references、`package.json` 的 `typecheck`、发布意图清单
+（`docs/legal/publish-intent.json`）与 `pnpm-lock.yaml` 已按 `bio-command` 的方式接好；
+本阶段**不修改** struct / cad3d 现有视口实现。
+
+#### 采集环境
+
+- 采集机：Linux x64，Node v24.19.0，headless Chromium（Playwright 1.64，本机路径）
+- 渲染后端：ANGLE + **SwiftShader 软件光栅**（`unmaskedRenderer` 见 JSON），
+  因此首帧 / draw calls / triangles 是软件光栅下的数字，不代表真实 GPU 机器
+- 页面视口 1600×1000，画布 1002×605 CSS px，DPR = 1（renderer pixelRatio 1）
+
+#### 基线数据
+
+`draw calls` / `triangles` 是 GL 层一个动画帧内的全部 draw（含 gizmo 等额外 pass）；
+`geometries` / `textures` 取 three `renderer.info.memory`；首帧 = 页面内第一次
+WebGL draw 相对 navigationStart 的时间。
+
+| 指标 | struct（三层框架，75 构件） | CAD3D（5 直线 + 1 圆 + 立方体 + 圆柱） |
+|---|---:|---:|
+| 首帧（第一次 WebGL draw） | 2635.8 ms | 3469.4 ms |
+| First Contentful Paint（参照） | 412 ms | 376 ms |
+| 每帧 draw calls | 15 | 20 |
+| 每帧 triangles | 302 | 436 |
+| geometries | 9 | 14 |
+| textures | 4 | 4 |
+| programs | 7 | 6 |
+| 整页 JS 堆 | 20.6 MB | 20.5 MB |
+| WebGL | WebGL 2.0 / SwiftShader | WebGL 2.0 / SwiftShader |
+| console error | 0 | 1（原生 OCCT sidecar 未设置的 503，属预期） |
+
+10k 选中（struct，10×10 跨 × 30 层 = **10230 根构件**；CDP `ScriptDuration` 差值，
+5 轮中位数 / p90，单位 ms；单次采集，宿主负载会让数字上下浮动，Phase 1 对比
+只认同机/同 flags 的趋势，不把个位数 ms 当门禁）：
+
+| 口径 | 选中 1 根 | 选中 50 根 |
+|---|---:|---:|
+| viewportOnly（只到视口 sync） | 15.76 / 15.90 | 13.09 / 13.52 |
+| withWorkbench（整页含模型树/属性） | 78.95 / 91.78 | 80.21 / 109.77 |
+| frameViewport（选择 + 下一帧） | 12.67 / 16.23 | 16.85 / 19.79 |
+
+配套的 10k 模型耗时：生成 213 ms、`/api/struct/open` 响应 1532 ms、客户端进入
+store 并稳定 4025 ms；10k 模型每帧仍是 14 draw calls / 302 triangles（批处理生效，
+但本阶段不做门禁）。
+
+#### Phase 0 未测 / 限制
+
+- **未测 100k 曲线/构件的 draw calls**：本阶段没有可复现的 100k 夹具；不伪造数字。
+- **未单独产出「相机/选择/Gizmo/色条行为清单」**：Phase 0 只交付契约类型 + 截图
+  + 数值基线；逐项行为对比留到 Phase 1–4 的验收矩阵，随抽取补齐，不在本阶段
+  伪造一份没验证过的清单。
+- **回归入口是"可复现采集"而非自动断言**：脚本用 `--profile` 分别采 struct /
+  cad3d 并写同一份 JSON，但没有阈值断言；快照对比/门禁在 Phase 1 接入。
+- 截图为 headless 软件光栅，天然与真机 GPU 有差异；Phase 1 起截图回归应在同一
+  环境（同 Chrome/同 flags）比较。
+- 脚本依赖本机 Playwright（不在仓库依赖里）。缺 Playwright 时以退出码 2 **明确
+  失败**并打印提供方式；CI 尚**未**接入该脚本，"基线可在 CI 复现"这一条只完成了
+  本地/脚本可复现。
+
+复现：
+
+```bash
+pnpm run build
+node docs/viewport-core-migration-baseline.mjs            # 两侧都采
+node docs/viewport-core-migration-baseline.mjs --profile=struct
+P343_SKIP_PERF=1 node docs/viewport-core-migration-baseline.mjs   # 跳 10k 选中
+```
 
 ### Phase 1：renderer / camera / loop / resize / fit（1–2 周）
 
@@ -350,9 +431,8 @@ bio-viewport/
 
 ## 11. 下一步
 
-等当前专业套件任务完成：
-
-1. 建 `packages/bio-viewport` 空包 + 导出约束
-2. 补 Phase 0 基线脚本
-3. 从 Phase 1 开始，只抽 renderer/camera/loop/resize/fit
-4. 结构试点，CAD3D 跟进
+1. ✅ 建 `packages/bio-viewport` 空包 + 导出约束（Phase 0）
+2. ✅ 补 Phase 0 基线脚本与数据（Phase 0，见 §5 Phase 0 执行结果）
+3. Phase 1：只抽 renderer/camera/loop/resize/fit；真实 `createViewportHost` 复用
+   `src/fake-host.test.ts` 的同一组契约断言
+4. 结构试点，CAD3D 跟进；每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中
