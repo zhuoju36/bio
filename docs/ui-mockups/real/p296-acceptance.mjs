@@ -201,7 +201,7 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="steel."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 8, 'M0 独立页签 8 条命令', commandIds.join(','))
+  expect(commandIds.length === 7, 'M0 独立页签 7 条命令（P334 移除「范围与限制」）', commandIds.join(','))
   for (const id of [
     'steel.preferences',
     'steel.groups',
@@ -210,7 +210,6 @@ try {
     'steel.results',
     'steel.cloud',
     'steel.export',
-    'steel.limits',
   ]) {
     expect(commandIds.includes(id), `M0 命令存在：${id}`)
   }
@@ -445,8 +444,10 @@ try {
   expect(download.suggestedFilename().endsWith('.csv'), 'M4 导出 CSV 文件下载', download.suggestedFilename())
   await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
 
-  await page.locator('.bio-shell-ribbon-button[data-command="steel.limits"]').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell .bio-steel-panel').count()) === 1, '体系/限制对话框')
+  // P334：Ribbon 不再有「范围与限制」按钮；体系/限制仍在结果对话框页签里。
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.results"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell .bio-steel-tab').count()) >= 4, '结果对话框页签')
+  await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: '体系/限制' }).click()
   // 面板节点先出现、内容随后渲染；等文案真正出现再断言，避免时序抖动。
   await waitUntil(
     async () =>

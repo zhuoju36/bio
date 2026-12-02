@@ -205,7 +205,7 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="concrete."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 8, 'M0 独立页签 8 条命令', commandIds.join(','))
+  expect(commandIds.length === 7, 'M0 独立页签 7 条命令（P334 移除「范围与限制」）', commandIds.join(','))
   for (const id of [
     'concrete.preferences',
     'concrete.groups',
@@ -214,7 +214,6 @@ try {
     'concrete.results',
     'concrete.cloud',
     'concrete.export',
-    'concrete.limits',
   ]) {
     expect(commandIds.includes(id), `M0 命令存在：${id}`)
   }
@@ -473,8 +472,9 @@ try {
   expect(download.suggestedFilename().endsWith('.csv'), 'M4 导出 CSV 文件下载', download.suggestedFilename())
   await page.locator('.bio-concrete-dialog').getByRole('button', { name: '关闭', exact: true }).last().click()
 
-  await page.locator('.bio-shell-ribbon-button[data-command="concrete.limits"]').click()
-  await waitUntil(async () => (await page.locator('.bio-concrete-dialog .bio-concrete-panel').count()) >= 1, '体系/限制对话框')
+  // P334：Ribbon 不再有「范围与限制」按钮；体系/限制仍在结果对话框页签里。
+  await page.locator('.bio-shell-ribbon-button[data-command="concrete.results"]').click()
+  await waitUntil(async () => (await page.locator('.bio-concrete-dialog .bio-concrete-tab').count()) >= 4, '结果对话框页签')
   await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: '体系/限制' }).click()
   await wait(400)
   // 结果视图根节点与「体系/限制」内容都带 .bio-concrete-panel，取最后一个避免

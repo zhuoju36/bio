@@ -10,7 +10,6 @@
  * | `concrete.results` | 打开结果对话框（结果表页签） |
  * | `concrete.cloud` | 三维视口 D/C 云图（P331；旧宿主退回结果对话框的云图页签） |
  * | `concrete.export` | 导出 CSV / Markdown / HTML |
- * | `concrete.limits` | 范围与限制 |
  *
  * **不注册右栏面板**：结果只在对话框里看，右栏不出现「混凝土设计」标签。
  * 禁用插件后这些命令、对话框与 Ribbon 标签一起消失（客户端模块不加载），
@@ -61,9 +60,6 @@ const ICON_CLOUD =
 const ICON_EXPORT =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>'
-const ICON_LIMITS =
-  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>'
 
 function showResults(api, tab) {
   try {
@@ -219,16 +215,6 @@ export default {
           api.notify?.(`打开导出失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
         )
       },
-    })
-    command({
-      id: 'concrete.limits',
-      title: '范围与限制',
-      group: 'concrete-results',
-      order: 53,
-      size: 'small',
-      icon: ICON_LIMITS,
-      hint: '首版支持/不适用清单；运行验算后也可在结果对话框「体系/限制」查看',
-      run: () => showResults(api, 'system'),
     })
     return () => {
       for (const dispose of disposers.reverse()) {

@@ -6,10 +6,12 @@
  *  1. **状态徽标映射**：`finished` 绿「已完成」、`not-run` 灰「未运行」、
  *     `could-not-start` 黄「无法启动」、`not-finished` 红「未完成」；
  *     tooltip 用 `problems[name].message`（用户要看到"为什么起不来"）；
- *  2. **依赖边**：`continuesFrom` / `modalCase` / `referenceCase` / 组合分项
- *     各渲染成一行，缺失的前置显式标「不存在」（不静默丢弃）；
- *  3. **点击节点 → 打开对应对话框**（工况 → 工况对话框，组合 → 组合对话框）；
- *  4. **行内动作（P313）**：「运行此工况 / 删除结果」合并为同一按钮常显最右；
+ *  2. **依赖边**：`continuesFrom` / `modalCase` / `referenceCase` 各渲染成一行，
+ *     缺失的前置显式标「不存在」（不静默丢弃）；
+ *  3. **组合不进入工况树**（P334）：组合是分析之后的处理对象，由定义页与结果
+ *     筛选消费；树只画工况之间的依赖；
+ *  4. **点击工况节点 → 打开工况对话框**；
+ *  5. **行内动作（P313）**：「运行此工况 / 删除结果」合并为同一按钮常显最右；
  *     删工况不再从树行入口。
  */
 
@@ -94,6 +96,23 @@ function makeApi() {
   return { api, opened, notifications, statuses }
 }
 
+/**
+ * 一份带工况依赖的文档：反应谱工况以模态工况为前置。
+ *
+ * 组合已从树中移除（P334），依赖测试改用真正的工况→工况边，不再依赖
+ * `loadCombinations.factors`。
+ */
+function documentWithSpectrum() {
+  const document = v4Document()
+  document.loadCases.push({
+    name: '反应谱',
+    type: 'response-spectrum',
+    loads: [],
+    spec: { type: 'response-spectrum', modalCase: '模态' },
+  })
+  return document
+}
+
 async function mountTree({ document = v4Document(), run = v4Run(), source } = {}) {
   const store = createWorkbenchStore()
   const fakeSource = source ?? createSource(document, run)
@@ -125,14 +144,14 @@ afterEach(() => {
 
 /* ─────────────────────────── 纯函数 ─────────────────────────── */
 
-test('状态徽标：四态映射到固定文案/颜色（finished 绿、not-run 灰、could-not-start 黄、not-finished 红）', () => {
-  assert.deepEqual(CASE_STATUS_BADGES.finished, { label: t('workbench.case-tree.status.finished'), color: '#3f9d5a' })
-  assert.deepEqual(CASE_STATUS_BADGES['not-run'], { label: t('workbench.case-tree.status.not-run'), color: '#7d8b9a' })
+test('状态徽标：四态映射到固定文案/语义 token（finished 绿、not-run 灰、could-not-start 黄、not-finished 红）', () => {
+  assert.deepEqual(CASE_STATUS_BADGES.finished, { label: t('workbench.case-tree.status.finished'), color: 'var(--bio-ok)' })
+  assert.deepEqual(CASE_STATUS_BADGES['not-run'], { label: t('workbench.case-tree.status.not-run'), color: 'var(--bio-muted)' })
   assert.deepEqual(CASE_STATUS_BADGES['could-not-start'], {
     label: t('workbench.case-tree.status.could-not-start'),
-    color: '#e0a23c',
+    color: 'var(--bio-warn)',
   })
-  assert.deepEqual(CASE_STATUS_BADGES['not-finished'], { label: t('workbench.incomplete'), color: '#e0584c' })
+  assert.deepEqual(CASE_STATUS_BADGES['not-finished'], { label: t('workbench.incomplete'), color: 'var(--bio-error)' })
 
   assert.equal(statusBadge('finished').label, t('workbench.case-tree.status.finished'))
   assert.match(statusBadge('not-run').title, /未运行/)
@@ -141,7 +160,7 @@ test('状态徽标：四态映射到固定文案/颜色（finished 绿、not-run
   assert.equal(blocked.title, '前置 恒载 未完成', 'tooltip 用 problems[name].message')
 })
 
-test('依赖边：continuesFrom / modalCase / referenceCase / 组合分项都读出来', () => {
+test('依赖边：continuesFrom / modalCase / referenceCase 都读出来', () => {
   assert.deepEqual(
     caseDependencies({
       name: 'B',
@@ -172,26 +191,34 @@ test('依赖边：continuesFrom / modalCase / referenceCase / 组合分项都读
   assert.deepEqual(caseDependencies(null), [])
 })
 
-test('buildCaseTree：状态表 + 问题表 → 节点状态与 tooltip；组合按"有没有结果"判断', () => {
+test('buildCaseTree：状态表 + 问题表 → 节点状态与 tooltip；组合不进入树', () => {
   const tree = buildCaseTree({ document: v4Document(), run: v4Run(), stale: false })
-  assert.equal(tree.nodes.length, 5)
+  assert.equal(tree.nodes.length, 3, '只有三条工况，组合不再是树节点')
   const byName = new Map(tree.nodes.map((node) => [node.name, node]))
   assert.equal(byName.get(t('workbench.dead')).status, 'finished')
   assert.equal(byName.get(t('workbench.case.type.modal')).status, 'could-not-start')
   assert.match(byName.get(t('workbench.case.type.modal')).badge.title, /前置没有完成/)
-  assert.equal(byName.get(t('workbench.fundamental')).status, 'finished')
-  assert.equal(byName.get(t('workbench.characteristic')).status, 'not-run')
-
-  const combination = byName.get(t('workbench.characteristic'))
-  assert.deepEqual(
-    combination.dependencies.map((dependency) => dependency.name),
-    [t('workbench.dead'), t('workbench.wind')],
+  assert.equal(byName.has(t('workbench.fundamental')), false, '组合不在工况树里')
+  assert.equal(
+    tree.nodes.some((node) => node.kind === 'combination'),
+    false,
+    '没有任何组合节点',
   )
-  assert.equal(combination.dependencies[0].reasonLabel, t('workbench.case-tree.dep.combination'))
 
   assert.match(tree.summary, /3 条工况/)
   assert.match(tree.summary, /已完成 2/)
+  assert.doesNotMatch(tree.summary, /组合/, '摘要不再统计组合')
   assert.equal(tree.counts.total, 3)
+})
+
+test('buildCaseTree：工况之间的依赖仍然画出来（反应谱 ← 模态）', () => {
+  const tree = buildCaseTree({ document: documentWithSpectrum(), run: v4Run(), stale: false })
+  const spectrum = tree.nodes.find((node) => node.name === '反应谱')
+  assert.deepEqual(
+    spectrum.dependencies.map((dependency) => dependency.name),
+    ['模态'],
+  )
+  assert.equal(spectrum.dependencies[0].reasonLabel, t('workbench.case-tree.dep.modalCase'))
 })
 
 test('buildCaseTree：stale 结果不参与状态判断（不显示旧结论）', () => {
@@ -202,31 +229,30 @@ test('buildCaseTree：stale 结果不参与状态判断（不显示旧结论）'
 
 /* ─────────────────────────── 面板渲染 / 交互 ─────────────────────────── */
 
-test('面板：初态全折叠，节点本身（名称/类型/状态徽标）仍可见', async () => {
+test('面板：初态全折叠，节点本身（名称/类型/状态徽标）仍可见；组合不出现', async () => {
   const { container, unmount } = await mountTree()
   const finished = nodeRow(container, t('workbench.dead'))
   assert.match(finished.textContent, /恒载/)
   assert.match(finished.textContent, /线性静力/)
   assert.match(finished.textContent, /已完成/)
 
-  const combination = nodeRow(container, t('workbench.fundamental'))
-  assert.match(combination.textContent, /组合/)
-  assert.match(combination.textContent, /已完成/)
+  assert.equal(
+    findByClass(container, 'bio-case-node-combination').length,
+    0,
+    '工况树不渲染组合节点',
+  )
+  assert.equal(findByClass(container, 'bio-combination-delete').length, 0, '没有删除组合按钮')
 
   assert.equal(
     findByClass(container, 'bio-case-dependency').length,
     0,
     '初态所有节点的依赖行都应折叠（不渲染）',
   )
-  // 只有有依赖的节点才有箭头；两个组合各引用两条工况。
+  // v4 夹具的三条工况都没有前置：没有任何展开箭头。
   const toggles = findByClass(container, 'bio-case-toggle').filter(
     (element) => element.dataset.action === 'toggle',
   )
-  assert.deepEqual(
-    toggles.map((element) => element.dataset.caseName),
-    [t('workbench.fundamental'), t('workbench.characteristic')],
-  )
-  for (const toggle of toggles) assert.equal(toggle.textContent, '▸', '折叠箭头朝右')
+  assert.deepEqual(toggles, [])
   unmount()
 })
 
@@ -237,46 +263,38 @@ test('面板：P313 不再渲染标题 / 统计说明 / 右键操作说明', asy
   assert.equal(findByClass(container, 'bio-case-summary-status').length, 0, '没有脚注说明')
 })
 
-test('面板：点箭头只展开该节点的依赖行，且不会打开对话框', async () => {
-  const { container, opened, unmount } = await mountTree()
+test('面板：点箭头只展开该工况的依赖行，且不会打开对话框', async () => {
+  const document = documentWithSpectrum()
+  const { container, opened, unmount } = await mountTree({ document })
   const toggle = findByClass(container, 'bio-case-toggle').find(
-    (element) =>
-      element.dataset.action === 'toggle' && element.dataset.caseName === t('workbench.fundamental'),
+    (element) => element.dataset.action === 'toggle' && element.dataset.caseName === '反应谱',
   )
   assert.ok(toggle !== undefined)
   toggle.dispatch('click')
 
   const dependencies = findByClass(container, 'bio-case-dependency').map((row) => row.textContent)
+  assert.equal(dependencies.length, 1, '只展开被点的那一条工况的依赖')
   assert.ok(
-    dependencies.some((text) => /引用：恒载/.test(text)),
-    `依赖行应包含「引用：恒载」，实际：${dependencies.join(' | ')}`,
+    dependencies.some((text) => /模态工况/.test(text) && /模态/.test(text)),
+    `依赖行应包含「模态工况：模态」，实际：${dependencies.join(' | ')}`,
   )
-  assert.ok(
-    dependencies.some((text) => /引用：风载/.test(text)),
-    `依赖行应包含「引用：风载」，实际：${dependencies.join(' | ')}`,
-  )
-  assert.equal(dependencies.length, 2, '只展开被点的那一个组合，另一组合仍折叠')
   assert.equal(opened.length, 0, '点箭头是界面动作，不该打开编辑对话框')
 
   // 再点一次收起：箭头回到 ▸、依赖行消失。
   findByClass(container, 'bio-case-toggle')
-    .find(
-      (element) =>
-        element.dataset.action === 'toggle' &&
-        element.dataset.caseName === t('workbench.fundamental'),
-    )
+    .find((element) => element.dataset.action === 'toggle' && element.dataset.caseName === '反应谱')
     .dispatch('click')
   assert.equal(findByClass(container, 'bio-case-dependency').length, 0)
   unmount()
 })
 
 test('面板：选中工况不自动展开（折叠只在用户点箭头时改变）', async () => {
-  const { container, store, unmount } = await mountTree()
-  store.selectCase(t('workbench.fundamental'))
+  const { container, store, unmount } = await mountTree({ document: documentWithSpectrum() })
+  store.selectCase('反应谱')
   assert.equal(findByClass(container, 'bio-case-dependency').length, 0)
   assert.equal(
     findByClass(container, 'bio-case-toggle').find(
-      (element) => element.dataset.caseName === t('workbench.fundamental'),
+      (element) => element.dataset.caseName === '反应谱',
     ).textContent,
     '▸',
   )
@@ -284,7 +302,7 @@ test('面板：选中工况不自动展开（折叠只在用户点箭头时改�
 })
 
 test('面板：同一文档的快照刷新保留展开状态；换文档（guid 变）回到全折叠', async () => {
-  let current = v4Document()
+  let current = documentWithSpectrum()
   const source = createSource(current, v4Run())
   source.document = () => current
   const { container, store, unmount } = await mountTree({ source })
@@ -294,26 +312,27 @@ test('面板：同一文档的快照刷新保留展开状态；换文档（guid 
       (element) => element.dataset.action === 'toggle' && element.dataset.caseName === name,
     )
 
-  toggleOf(t('workbench.fundamental')).dispatch('click')
-  assert.equal(findByClass(container, 'bio-case-dependency').length, 2)
+  toggleOf('反应谱').dispatch('click')
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 1)
 
   // 同 guid 的新快照（document-changed / refresh 的典型形态）：保留用户展开。
-  current = v4Document()
+  current = documentWithSpectrum()
   store.refresh()
   store.repaint()
   assert.equal(
     findByClass(container, 'bio-case-dependency').length,
-    2,
+    1,
     '同一份文档刷新快照不该自动折叠',
   )
-  assert.equal(toggleOf(t('workbench.fundamental')).textContent, '▾')
+  assert.equal(toggleOf('反应谱').textContent, '▾')
 
   // 换文档（guid 变）：展开状态属于旧文档，必须重置为全折叠。
-  current = v4Document({ guid: 'other-guid' })
+  current = documentWithSpectrum()
+  current.guid = 'other-guid'
   store.refresh()
   store.repaint()
   assert.equal(findByClass(container, 'bio-case-dependency').length, 0)
-  assert.equal(toggleOf(t('workbench.fundamental')).textContent, '▸')
+  assert.equal(toggleOf('反应谱').textContent, '▸')
   unmount()
 })
 
@@ -334,11 +353,11 @@ test('面板：重新打开/导入文档（bio:document-opened）即使 guid 不
     },
   }
   globalThis.window = windowStub
-  const { container, unmount } = await mountTree()
+  const { container, unmount } = await mountTree({ document: documentWithSpectrum() })
   findByClass(container, 'bio-case-toggle')
     .find((element) => element.dataset.action === 'toggle')
     .dispatch('click')
-  assert.equal(findByClass(container, 'bio-case-dependency').length, 2)
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 1)
 
   // guid 仍相同：只有"用户重开/导入文档"这个动作能把展开折回去。
   windowStub.dispatchEvent({ type: 'bio:document-opened', detail: { guid: 'v4-test-guid' } })
@@ -360,15 +379,11 @@ test('面板：重新打开/导入文档（bio:document-opened）即使 guid 不
   )
 })
 
-test('面板：点击工况节点打开工况对话框，点击组合节点打开组合对话框', async () => {
+test('面板：点击工况节点打开工况对话框', async () => {
   const { container, opened } = await mountTree()
   nodeRow(container, t('workbench.dead')).dispatch('click')
   assert.equal(opened.length, 1)
   assert.match(opened[0].options.title, /编辑荷载工况 · 恒载/)
-
-  nodeRow(container, t('workbench.fundamental')).dispatch('click')
-  assert.equal(opened.length, 2)
-  assert.match(opened[1].options.title, /编辑荷载组合 · 基本组合/)
 })
 
 test('面板：动作按钮常显在工况名同行最右；有结果的工况给「删除结果」', async () => {
@@ -422,13 +437,11 @@ test('面板：行内「运行此工况」派发 bio:struct-run-case（由分析
   assert.deepEqual(notifications, [], '有人接管时不该报"没有处理方"')
 })
 
-test('面板：组合行仍保留「删除组合」按钮（唯一入口）', async () => {
-  const { container, source } = await mountTree()
-  const row = nodeRow(container, t('workbench.fundamental'))
-  const buttons = findByClass(row, 'bio-case-action')
-  assert.equal(buttons.length, 1)
-  assert.match(buttons[0].className, /bio-combination-delete/)
-  assert.equal(buttons[0].textContent, t('workbench.case-tree.delete-combination'))
+test('面板：组合从工况树移除，没有组合节点/删除组合按钮', async () => {
+  const { container } = await mountTree()
+  assert.equal(findByClass(container, 'bio-case-node-combination').length, 0)
+  assert.equal(findByClass(container, 'bio-combination-delete').length, 0)
+  assert.equal(container.textContent.includes(t('workbench.fundamental')), false)
 })
 
 test('面板：没有删除结果的宿主接口时显式提示缺端点，不静默失败', async () => {

@@ -639,6 +639,11 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
    *
    * 结点在图元里是独立的 Points 批次，与框架线段共用 `groups.members`。
    * 隐藏只影响绘制与拾取，不删数据、不进撤销。默认**显示**，与旧行为一致。
+   *
+   * P334：隐藏时**点结果也一起隐藏**——位移/振型云图的结点彩点与点几何
+   * 由同一个 `showNodes` 控制；框架/面的变形线、内力图与它们的色标不受
+   * 影响（色标跟随仍在画的那一类结果）。反力是结果表/选中结果面板的数值，
+   * 视口本来就不画反力点，因此没有额外开关。
    */
   const pointMode = (visible, labelKey, order, icon) => ({
     id: visible ? 'struct.view.points.show' : 'struct.view.points.hide',
