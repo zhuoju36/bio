@@ -1,0 +1,93 @@
+演示服务 PID=1289654（端口 5491，数据 /tmp/p331-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5491
+演示服务已启动：http://127.0.0.1:5491/
+PASS 演示服务启动（BIO_PROFILE=struct）
+PASS steel-frame 工作区打开（结构 + 工作台 + 钢/混凝土客户端装配完成）
+PASS 钢结构页签存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
+PASS 混凝土页签存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
+PASS P331-01 基础包（含 client）无 steel-design import
+PASS P331-01 基础包（含 client）无 concrete-design import
+PASS provider 注册：steel-utilization：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"},{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
+PASS provider label：steel-utilization：钢结构 D/C 利用率
+PASS provider 注册：concrete.dc：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"},{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
+PASS provider label：concrete.dc：混凝土 D/C
+PASS GET /api/steel/state 200：200
+PASS P331-02 未求解时服务端 analysisReady=false：false
+PASS P331-02 未验算时 result=null
+PASS P331-02 未求解时「运行验算」禁用
+PASS P331-02 未验算时「D/C 云图」禁用
+PASS P331-03 真机 femrs 求解完成
+PASS P331-03 求解后 analysisReady=true：true
+PASS P331-03 求解但未验算时云图仍禁用
+PASS P331-03 云图禁用原因=请先运行验算
+PASS P331-04 运行验算不再自动弹结果对话框
+PASS P331-04 运行成功 toast 摘要：求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最大 D/C 0.8672
+PASS P331-04 验算结果未过期
+PASS P331-04 验算给出最大 D/C：0.8672043268061204
+PASS P331-05 「D/C 云图」切到三维 resultColor 视图：resultColor
+PASS P331-05 选中 steel-utilization provider：steel-utilization
+PASS P331-05 三维云图不弹结果对话框
+PASS P331-05 云图覆盖 3 根钢构件：3
+PASS P331-05 右缘色条可见
+PASS P331-05 色条标题 = 钢结构 D/C 利用率：钢结构 D/C 利用率
+0.8672
+0.4336
+0.0000
+按构件包络最大 D/C，不按站/单元
+PASS P331-05 色阶上界有限正数：0.8672043268061204
+PASS P331-05 线框仍只有 1 个构件批次：1
+PASS P331-06 改钢设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/steel-design/386yt5u59E_eD0naiI6W9O.json","state":{"documentGuid":"386yt5u59E$eD0n
+PASS P331-06 参数变化后「D/C 云图」禁用并提示过期
+PASS P331-06 服务端把旧钢结果判为过期
+PASS P331-06 重新验算后云图恢复 3 根
+PASS P331-07 concrete-frame 工作区打开（3 根矩形构件）
+PASS provider 注册：concrete.dc：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"},{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
+PASS provider label：concrete.dc：混凝土 D/C
+PASS P331-07 未求解时混凝土 analysisReady=false：false
+PASS P331-07 未验算时混凝土 result=null
+PASS P331-07 未求解时混凝土「运行验算」禁用
+PASS P331-07 未验算时混凝土「D/C 云图」禁用
+PASS P331-08 concrete-frame 真机求解完成
+PASS P331-08 求解后混凝土 analysisReady=true
+PASS P331-08 求解但未验算时混凝土云图仍禁用
+PASS P331-08 混凝土云图禁用原因=请先运行验算
+PASS P331-09 混凝土运行验算不再自动弹结果对话框
+PASS P331-09 混凝土运行成功 toast 摘要：求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 308 / 失败 0 / 跳过 70 · 最大 D/C 0.3560
+PASS P331-10 混凝土「D/C 云图」切到三维 resultColor 视图：resultColor
+PASS P331-10 选中 concrete.dc provider：concrete.dc
+PASS P331-10 混凝土三维云图不弹结果对话框
+PASS P331-10 混凝土云图覆盖 3 根构件：3
+PASS P331-10 混凝土云图色条可见
+PASS P331-10 色条标题 = 混凝土 D/C：混凝土 D/C
+0.3560
+0.1780
+0.0000
+按构件控制 D/C，不按站/单元
+PASS P331-10 混凝土色阶上界有限正数：0.356042979339996
+PASS P331-11 改混凝土设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/concrete-design/2u9Ooukx56fhoj2ohZIQUA.json","state":{"documentGuid":"2u9Ooukx56fh
+PASS P331-11 参数变化后混凝土「D/C 云图」禁用并提示过期
+PASS P331-11 服务端把旧混凝土结果判为过期
+PASS P331-11 混凝土重新验算后云图恢复 3 根
+PASS P331-12 禁用混凝土插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS P331-12 禁用后 /api/concrete 503（无残留路由）
+PASS P331-12 禁用后 Ribbon 无「混凝土」页签：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS P331-12 禁用后 concrete.dc 从基础注册表注销：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"}]
+PASS P331-12 禁用混凝土不影响钢 provider
+PASS P331-12 禁用后混凝土命令消失
+PASS P331-12 禁用后「结果云图 · 混凝土」按钮消失
+PASS P331-12 禁用后基础三维视口正常挂载
+PASS P331-12 重新启用混凝土插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS P331-13 禁用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS P331-13 禁用后 /api/steel 503（无残留路由）
+PASS P331-13 禁用后 Ribbon 无「钢结构」页签：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 混凝土
+PASS P331-13 禁用后 steel-utilization 从基础注册表注销：[{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
+PASS P331-13 禁用钢不影响混凝土 provider
+PASS P331-13 禁用后钢结构命令消失
+PASS P331-13 禁用后「结果云图 · 钢结构」按钮消失
+PASS P331-13 禁用后基础三维视口正常挂载
+PASS P331-13 重新启用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS P331-14 真机 0 pageerror
+PASS P331-14 真机 0 console error
+PASS 断言数 ≥30（实际 79）
+
+P331 真机验收：80/80 PASS
