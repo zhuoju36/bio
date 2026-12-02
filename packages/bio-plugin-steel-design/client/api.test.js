@@ -92,7 +92,7 @@ test('P340 members：filters 不带行，rows 带筛选/分页/ids', async () =>
   const stub = stubFetch()
   try {
     await steelApi.members({ view: 'filters' })
-    assert.equal(stub.calls[0].url, '/api/steel/members?')
+    assert.equal(stub.calls[0].url, '/api/steel/members?view=filters')
     await steelApi.members({ view: 'rows', material: 'Q355', section: 'H400', group: '首层', q: ' 柱 ', ids: [2, 1], offset: 200, limit: 200 })
     const url = new URL(stub.calls[1].url, 'http://x')
     assert.equal(url.pathname, '/api/steel/members')
