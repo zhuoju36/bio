@@ -19,6 +19,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { runSteelDesign, SteelDesignError } from './design.ts'
+import { computeDesignSection } from './sections.ts'
 import { emptySidecar } from './sidecar.ts'
 import { fakeAnalysis, testDocument } from './test-support.ts'
 
@@ -180,4 +181,33 @@ test('组合语义：envelope 组合不能沿杆长还原线荷载 → 显式跳
       return true
     },
   )
+})
+
+test('截面几何缓存：同一运行里不同设计截面不串用（key = shape + 全参数）', () => {
+  const base = testDocument()
+  const document = {
+    ...base,
+    frameSections: [
+      ...base.frameSections,
+      { id: 11, name: '箱形 400×300×12', shape: 'box' as const, params: { b: 0.3, h: 0.4, t: 0.012 } },
+    ],
+    members: base.members.map((member) =>
+      member.id === 2 ? { ...member, sectionId: 11 } : member,
+    ),
+  } as typeof base
+  const expected = computeDesignSection({
+    shape: 'box',
+    params: { b: 0.3, h: 0.4, t: 0.012 },
+  })
+  assert.ok(expected.ok, '箱形截面夹具必须可计算')
+  const result = runSteelDesign(fakeAnalysis({ document }), STATE)
+  const steelH = result.members.find((member) => member.memberId === 1)
+  const steelBox = result.members.find((member) => member.memberId === 2)
+  assert.ok(steelH !== undefined && steelBox !== undefined)
+  assert.equal(steelH.shape, 'h')
+  assert.equal(steelBox.shape, 'box')
+  // 缓存按 shape+参数分键；若把 H 的几何串给箱形，这两个值会对不上。
+  assert.ok(Math.abs(steelBox.A - expected.A) < 1e-12)
+  assert.ok(Math.abs(steelBox.Wx - expected.Wx) < 1e-12)
+  assert.ok(Math.abs(steelBox.A - steelH.A) > 1e-6)
 })

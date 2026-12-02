@@ -66,7 +66,7 @@ import {
   resolveMemberDesign,
 } from './preferences.ts'
 import { recommendLongitudinalBars, recommendStirrups } from './recommend.ts'
-import { findFrameSection, resolveRectSection, withEffectiveDepth } from './sections.ts'
+import { resolveRectSection, withEffectiveDepth } from './sections.ts'
 import type { RectSection, SectionOutcome } from './sections.ts'
 import { detectSeismicCombination } from './seismic.ts'
 import {
@@ -166,9 +166,37 @@ function roleOf(member: DocumentMember): 'column' | 'beam' {
   return length > 0 && dz / length >= 0.9 ? 'column' : 'beam'
 }
 
-function findMaterial(document: ProjectDocument, member: DocumentMember): MaterialDef | undefined {
+/**
+ * 文档级索引：截面 / 材料按 id 只建一次。
+ *
+ * 原实现逐构件 `frameSections.find` / `materials.find`，10k 构件时是 10⁸ 次
+ * 比较的 O(N²) 扫描。重复 id 保留**第一个**，与 `Array.prototype.find` 一致。
+ */
+interface DocumentIndex {
+  readonly sectionById: ReadonlyMap<number, FrameSectionDef>
+  readonly materialById: ReadonlyMap<number, MaterialDef>
+}
+
+function indexDocument(document: ProjectDocument): DocumentIndex {
+  const sectionById = new Map<number, FrameSectionDef>()
+  for (const section of document.frameSections) {
+    if (!sectionById.has(section.id)) sectionById.set(section.id, section)
+  }
+  const materialById = new Map<number, MaterialDef>()
+  for (const material of document.materials) {
+    if (!materialById.has(material.id)) materialById.set(material.id, material)
+  }
+  return { sectionById, materialById }
+}
+
+function findFrameSection(index: DocumentIndex, member: DocumentMember): FrameSectionDef | undefined {
+  if (member.sectionId === undefined) return undefined
+  return index.sectionById.get(member.sectionId)
+}
+
+function findMaterial(index: DocumentIndex, member: DocumentMember): MaterialDef | undefined {
   if (member.materialId === undefined) return undefined
-  return document.materials.find((candidate) => candidate.id === member.materialId)
+  return index.materialById.get(member.materialId)
 }
 
 /** 从结果里取逐单元局部端力表。 */
@@ -188,12 +216,42 @@ function endForcesOf(caseResult: CaseResult): { readonly table?: EndForceTable; 
   return { table }
 }
 
-/** 元素长度与局部轴。 */
-function elementGeometry(
-  model: AnalysisModel,
+type ElementGeometryOutcome =
+  | { readonly ok: true; readonly axes: ReturnType<typeof frameAxes>; readonly length: number }
+  | { readonly ok: false; readonly reason: string }
+
+/**
+ * 端力单元几何缓存：`elementId → {axes, length}`。
+ *
+ * 同一单元在不同组合下几何完全相同；原实现每组合都做 `elements.find` +
+ * 两次 `nodes.find` 并重算 `frameAxes`。按 id 建映射（重复 id 保留第一个，
+ * 同 `Array.find`）后只算一次。
+ */
+function elementGeometryIndex(model: AnalysisModel): (elementId: number) => ElementGeometryOutcome {
+  const elementById = new Map<number, AnalysisModel['elements'][number]>()
+  for (const element of model.elements) {
+    if (!elementById.has(element.id)) elementById.set(element.id, element)
+  }
+  const nodeById = new Map<number, AnalysisModel['nodes'][number]>()
+  for (const node of model.nodes) {
+    if (!nodeById.has(node.id)) nodeById.set(node.id, node)
+  }
+  const cache = new Map<number, ElementGeometryOutcome>()
+  return (elementId: number): ElementGeometryOutcome => {
+    const cached = cache.get(elementId)
+    if (cached !== undefined) return cached
+    const computed = elementGeometryOf(elementId, elementById, nodeById)
+    cache.set(elementId, computed)
+    return computed
+  }
+}
+
+function elementGeometryOf(
   elementId: number,
-): { readonly ok: true; readonly axes: ReturnType<typeof frameAxes>; readonly length: number } | { readonly ok: false; readonly reason: string } {
-  const element = model.elements.find((candidate) => candidate.id === elementId)
+  elementById: ReadonlyMap<number, AnalysisModel['elements'][number]>,
+  nodeById: ReadonlyMap<number, AnalysisModel['nodes'][number]>,
+): ElementGeometryOutcome {
+  const element = elementById.get(elementId)
   if (element === undefined) {
     return { ok: false, reason: `派生模型里找不到单元 ${elementId}` }
   }
@@ -204,8 +262,11 @@ function elementGeometry(
     }
   }
   const [ni, nj] = element.nodes
-  const nodeI = model.nodes.find((candidate) => candidate.id === ni)
-  const nodeJ = model.nodes.find((candidate) => candidate.id === nj)
+  if (ni === undefined || nj === undefined) {
+    return { ok: false, reason: `单元 ${elementId} 的结点编号不完整` }
+  }
+  const nodeI = nodeById.get(ni)
+  const nodeJ = nodeById.get(nj)
   if (nodeI === undefined || nodeJ === undefined) {
     return { ok: false, reason: `单元 ${elementId} 引用的结点不在派生模型里` }
   }
@@ -241,7 +302,7 @@ function resolveSection(
 
 /** 单构件入口检查：任何不满足范围的项都返回原因（整根跳过）。 */
 function prepareMember(
-  document: ProjectDocument,
+  index: DocumentIndex,
   member: DocumentMember,
   state: ConcreteSidecar,
 ): { readonly ok: true; readonly context: MemberContext } | { readonly ok: false; readonly reason: string } {
@@ -266,7 +327,7 @@ function prepareMember(
   if (length === undefined) {
     return { ok: false, reason: `构件 ${member.id} 的几何长度非法（两端重合或坐标非有限）` }
   }
-  const documentSection = findFrameSection(document, member)
+  const documentSection = findFrameSection(index, member)
   const documentRect = rectSpecOfDocumentParams(documentSection?.shape, documentSection?.params)
   const resolved = resolveMemberDesign(
     member.id,
@@ -287,7 +348,7 @@ function prepareMember(
   if (!sectionOutcome.ok) return { ok: false, reason: `构件 ${member.id}：${sectionOutcome.reason}` }
   const withDepth = withEffectiveDepth(sectionOutcome.section, resolved.asMm)
   if (!withDepth.ok) return { ok: false, reason: `构件 ${member.id}：${withDepth.reason}` }
-  const material = findMaterial(document, member)
+  const material = findMaterial(index, member)
   if (material === undefined) {
     return {
       ok: false,
@@ -580,10 +641,31 @@ export function runConcreteDesign(
         '面/体块构件请用对应规范或后续版本。',
     )
   }
+  const documentIndex = indexDocument(document)
+  // 端力表按组合只建一次（原先每构件每组合都重建一张全模型 Map）。
+  const combinationTables = new Map<string, { readonly table?: EndForceTable; readonly reason?: string }>()
+  for (const combinationName of requested) {
+    const caseResult = run.result.combinations[combinationName]
+    if (caseResult === undefined) {
+      combinationTables.set(combinationName, {
+        reason: `组合 ${combinationName} 没有求解结果（可能被跳过）`,
+      })
+      continue
+    }
+    const forcesResult = endForcesOf(caseResult)
+    combinationTables.set(
+      combinationName,
+      forcesResult.table === undefined
+        ? { reason: `组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}` }
+        : { table: forcesResult.table },
+    )
+  }
+  // 单元几何（长度 + 局部轴）只算一次；同一单元在不同组合下完全相同。
+  const geometryOf = elementGeometryIndex(derived.model)
   const skippedMembers: SkippedMember[] = []
   const members: ConcreteMemberResult[] = []
   for (const member of frameMembers) {
-    const prepared = prepareMember(document, member, state)
+    const prepared = prepareMember(documentIndex, member, state)
     if (!prepared.ok) {
       skippedMembers.push({ memberId: member.id, name: member.name ?? `构件 ${member.id}`, reason: prepared.reason })
       continue
@@ -598,19 +680,16 @@ export function runConcreteDesign(
       })
       continue
     }
+    const memberLength = lengthOf(member)
     const stationRecords = new Map<string, StationRecord>()
     const comboContexts = new Map<string, CombinationContext>()
     const comboFailures: string[] = []
     const slendernessSkips: string[] = []
     for (const combinationName of requested) {
-      const caseResult = run.result.combinations[combinationName]
-      if (caseResult === undefined) {
-        comboFailures.push(`组合 ${combinationName} 没有求解结果（可能被跳过）`)
-        continue
-      }
-      const forcesResult = endForcesOf(caseResult)
-      if (forcesResult.table === undefined) {
-        comboFailures.push(`组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}`)
+      // 表与失败原因在构件循环外已按组合解析一次（见 combinationTables）。
+      const forces = combinationTables.get(combinationName)
+      if (forces?.table === undefined) {
+        comboFailures.push(forces?.reason ?? `组合 ${combinationName}：没有局部端力`)
         continue
       }
       const elementSamples: {
@@ -621,7 +700,7 @@ export function runConcreteDesign(
       }[] = []
       let failure: string | undefined
       for (const elementId of elementIds) {
-        const tuple = forcesResult.table.get(elementId)
+        const tuple = forces.table.get(elementId)
         if (tuple === undefined) {
           failure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
           break
@@ -633,7 +712,7 @@ export function runConcreteDesign(
           failure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
           break
         }
-        const geometry = elementGeometry(derived.model, elementId)
+        const geometry = geometryOf(elementId)
         if (!geometry.ok) {
           failure = geometry.reason
           break
@@ -666,7 +745,7 @@ export function runConcreteDesign(
       // 时需按 6.2.4 计算 Cm-ηns，首版未实现，显式跳过该组合。
       if (context.role === 'column') {
         const iRadius = context.section.h / Math.sqrt(12)
-        const lambda = lengthOf(member)! / iRadius
+        const lambda = (memberLength ?? 0) / iRadius
         const mI = Math.abs(first.end.i.My)
         const mJ = Math.abs(last.end.j.My)
         const larger = Math.max(mI, mJ)
@@ -699,7 +778,7 @@ export function runConcreteDesign(
       for (const entry of elementSamples) {
         for (const stationForces of entry.sample.stations) {
           const absolute = offset + stationForces.station
-          const ratio = absolute / (lengthOf(member) ?? absolute)
+          const ratio = absolute / (memberLength ?? absolute)
           const key = absolute.toFixed(6)
           let record = stationRecords.get(key)
           if (record === undefined) {
@@ -937,9 +1016,10 @@ export function memberSummaries(
   state: ConcreteSidecar,
 ): readonly ConcreteMemberSummary[] {
   const result: ConcreteMemberSummary[] = []
+  const index = indexDocument(document)
   for (const member of document.members) {
     if (member.kind !== 'frame') continue
-    const documentSection = findFrameSection(document, member)
+    const documentSection = findFrameSection(index, member)
     const documentRect = rectSpecOfDocumentParams(documentSection?.shape, documentSection?.params)
     const resolved = resolveMemberDesign(
       member.id,
@@ -948,7 +1028,7 @@ export function memberSummaries(
       state.memberOverrides,
       documentRect,
     )
-    const material = findMaterial(document, member)
+    const material = findMaterial(index, member)
     result.push({
       id: member.id,
       name: member.name ?? `构件 ${member.id}`,
