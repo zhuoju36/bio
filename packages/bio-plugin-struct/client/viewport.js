@@ -176,6 +176,7 @@ import {
   getResultColorProvider,
   labelOfResultColorProvider,
   resolveResultColorPayload,
+  resultColorColor,
   resultColorRevision,
   subscribeResultColorProviders,
 } from './result-color.js'
@@ -1990,7 +1991,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           .filter((text) => text !== '')
           .join(' · ')
       } else {
-        cloud = { map: payload.values, min: payload.min, max: payload.max }
+        cloud = {
+          map: payload.values,
+          min: payload.min,
+          max: payload.max,
+          palette: payload.palette,
+        }
       }
       resultColorState = { provider, payload, cloud, message }
     }
@@ -2030,6 +2036,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         data.map.size,
         data.min,
         data.max,
+        typeof data.palette === 'string' ? data.palette : '',
         typeof store.solution?.inputHash === 'string' ? store.solution.inputHash : '',
         typeof store.caseName === 'string' ? store.caseName : '',
       ].join(':')
@@ -2112,7 +2119,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (cloudValues === null) return
       const value = cloudValues.map.get(memberId)
       if (value === undefined) return
-      paintUtilization(mesh, G.colorScale(value, cloudValues.min, cloudValues.max), palette.cloud)
+      // 同一份 `resultColorColor` 同时服务实体顶点色与线框；D/C 的固定
+      // 0–1 绿→黄→红色阶由 payload.palette 决定，不在这里各写一套。
+      paintUtilization(mesh, resultColorColor(value, cloudValues), palette.cloud)
     }
 
     /**
@@ -4259,7 +4268,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (resultColorState.payload !== null) {
           const { payload } = resultColorState
           resultColorLegend = {
-            range: { min: payload.min, max: payload.max, degenerate: payload.degenerate },
+            range: {
+              min: payload.min,
+              max: payload.max,
+              degenerate: payload.degenerate,
+              palette: payload.palette,
+            },
             title: payload.legend.title,
             ticks: payload.legend.ticks,
             note: payload.legend.note,

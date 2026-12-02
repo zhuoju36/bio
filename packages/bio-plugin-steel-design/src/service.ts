@@ -21,6 +21,7 @@ import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runSteelDesign, SteelDesignError } from './design.ts'
+import { buildSteelVerificationFlow } from './flow.ts'
 import type { RunDesignOptions, SteelAnalysisPort } from './design.ts'
 import {
   buildSteelQuery,
@@ -264,6 +265,7 @@ export class SteelDesignService {
       design,
       member,
       skipped,
+      flow: member === null ? null : buildSteelVerificationFlow(member, design, member.length),
     }
   }
 

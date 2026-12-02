@@ -91,21 +91,25 @@ function fakeTarget() {
   }
 }
 
-test('数据：每根构件取包络最大 D/C，范围 0–max，控制信息进 details', () => {
+test('数据：每根构件取包络最大 D/C，色阶固定 0–1，控制信息进 details', () => {
   const payload = buildSteelUtilizationPayload(stateOf())
   assert.notEqual(payload, null)
   assert.equal(payload.min, 0)
-  assert.equal(payload.max, 0.8672)
+  assert.equal(payload.max, 1)
+  assert.equal(payload.palette, 'utilization')
+  assert.equal(payload.degenerate, false)
   assert.equal(payload.visible, true)
   assert.deepEqual([...payload.values.keys()], [3, 4])
   assert.equal(payload.values.get(3), 0.8672)
   // 被整根跳过的面构件不在 values 里（"面/体块返回空"）。
   assert.equal(payload.values.has(9), false)
   assert.equal(payload.legend.title, STEEL_UTILIZATION_LABEL)
-  // ticks 由小到大（基础侧翻成从上到下）。
-  assert.deepEqual(payload.legend.ticks, ['0.0000', '0.4336', '0.8672'])
+  // ticks 由小到大（基础侧翻成从上到下）：固定 0 / 0.5 / 1.0。
+  assert.deepEqual(payload.legend.ticks, ['0.0000', '0.5000', '1.0000'])
   assert.match(payload.legend.note, /1 根构件未参与/)
   assert.match(payload.legend.note, /不按站/)
+  assert.match(payload.legend.note, /最大 D\/C 0\.8672/)
+  assert.match(payload.legend.note, /D\/C>1/)
   const detail = payload.details.get(3)
   assert.equal(detail.combination, '基本组合')
   assert.equal(detail.station, 0)
@@ -113,14 +117,15 @@ test('数据：每根构件取包络最大 D/C，范围 0–max，控制信息�
   assert.equal(detail.provision, 'GB 50017-2017 8.2.5-2')
 })
 
-test('数据：D/C 全是 0 也画（退化范围由基础侧画中性色）', () => {
+test('数据：D/C 全是 0 也画（固定 0–1 色阶不退化）', () => {
   const state = stateOf()
   state.result.members = [
     { memberId: 1, governing: { dc: 0, station: 0, combination: 'C', checkId: 'x', provision: 'p' } },
   ]
   const payload = buildSteelUtilizationPayload(state)
-  assert.equal(payload.max, 0)
-  assert.equal(payload.degenerate, true)
+  assert.equal(payload.min, 0)
+  assert.equal(payload.max, 1)
+  assert.equal(payload.degenerate, false)
   assert.equal(payload.values.get(1), 0)
 })
 
@@ -166,7 +171,8 @@ test('provider.get：文档 / 求解哈希必须逐项匹配，否则返回 null
   // 还没拉数据：null（不猜）。
   assert.equal(handle.provider.get({ documentGuid: 'doc-1', inputHash: 'hash-1' }), null)
   await handle.refresh()
-  assert.equal(handle.provider.get({ documentGuid: 'doc-1', inputHash: 'hash-1' })?.max, 0.8672)
+  assert.equal(handle.provider.get({ documentGuid: 'doc-1', inputHash: 'hash-1' })?.max, 1)
+  assert.equal(handle.provider.get({ documentGuid: 'doc-1', inputHash: 'hash-1' })?.palette, 'utilization')
   // 换文档：旧结果不能贴到新文档上。
   assert.equal(handle.provider.get({ documentGuid: 'doc-2', inputHash: 'hash-1' }), null)
   // 重新求解（输入哈希变）：钢结果过期。

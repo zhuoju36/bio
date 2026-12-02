@@ -37,6 +37,7 @@ import type {
   SteelMemberSummary,
   SkippedMember,
 } from './types.ts'
+import type { SteelVerificationFlow } from './flow.ts'
 
 /** 查询视图。 */
 export const STEEL_QUERY_VIEWS = ['filters', 'governing', 'stations', 'stats', 'system'] as const
@@ -111,6 +112,8 @@ export interface SteelStationRow {
   readonly My: number
   readonly Vy: number
   readonly Vz: number
+  /** 扭矩（N·m；首版无分布扭矩）。 */
+  readonly T: number
   readonly dc: number | null
   readonly checkId: string | null
   readonly checkLabel: string | null
@@ -204,6 +207,8 @@ export interface SteelMemberDetail {
   /** 验算结果里的构件；没有结果/被整根跳过时为 null。 */
   readonly member: SteelMemberResult | null
   readonly skipped: SkippedMember | null
+  /** 完整验算流程图 + 实际路径；没有构件结果时为 null。 */
+  readonly flow: SteelVerificationFlow | null
 }
 
 /** 视图归一化：未知值按 `filters`（只给元数据，绝不默认拉全量行）。 */
@@ -274,6 +279,7 @@ export function stationRowsOf(member: SteelMemberResult): SteelStationRow[] {
         My: combination.My,
         Vy: combination.Vy,
         Vz: combination.Vz,
+        T: combination.T,
         dc: governing === null ? null : finiteOrNull(governing.dc),
         checkId: governing === null ? null : governing.id,
         checkLabel: governing === null ? null : governing.label,

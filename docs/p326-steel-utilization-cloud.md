@@ -42,7 +42,8 @@ bio-plugin-struct/client/viewport.js     ← 顶点色 / 色条 / 悬停 / 选�
 | `resultColorRevision(id)` | provider 数据版本（视口云图签名用，避免每次 sync 重画） |
 | `resolveResultColorPayload(provider, context)` | `provider.get(context)` → 归一化 payload；异常按 null |
 | `normalizeResultColorPayload(raw)` / `createResultColorPayload(input)` | 归一化 / provider 一次建好后原样复用 |
-| `resultColorColor(value, payload)` | 数值 → 线性 RGB（与位移/内力同一套顺序色阶） |
+| `resultColorColor(value, payload)` | 数值 → 线性 RGB（通用视图沿用位移/内力色阶；`palette: 'utilization'` 走固定 0–1 绿→黄→红色阶） |
+| `utilizationColor(value)` / `utilizationTone(value)` / `utilizationTicks()` | **D/C 统一工程口径**（P337）：0 绿、0.5 黄、1 红、>1 夹到红；表格/图表三态；固定刻度 0/0.5/1 |
 
 provider 契约：
 
@@ -56,9 +57,10 @@ provider 契约：
   emptyHint: '…',                   // 可选，没有结果时的可操作提示
   get(context) {                    // 同步；context = {documentGuid, inputHash, caseName}
     return {
-      min: 0, max: 0.8672,
+      // P337：D/C 固定 0–1（>1 只夹颜色，数值仍真实）；palette 选专用色阶。
+      min: 0, max: 1, palette: 'utilization',
       values: new Map([[3, 0.8672], [4, 0.2044]]),
-      legend: { title: '…', ticks: ['0.0000', '0.4336', '0.8672'], note: '…' },
+      legend: { title: '…', ticks: ['0.0000', '0.5000', '1.0000'], note: '…' },
       visible: true,
       details: new Map([[3, { combination: '基本组合', station: 0, checkId: '…' }]]),
     } // 或 null（没有结果 / 已过期）
@@ -69,8 +71,10 @@ provider 契约：
 
 归一化口径：`values` 接受 Map / 普通对象 / `{memberId,value}[]`；非有限值、
 非正整数 id 跳过（**不当 0**）；空结果 → `null`；`min/max` 有限则采用（反了
-交换），否则按 values 自适应；`max <= min` → `degenerate`；`legend.ticks`
-由 provider 按**小到大**给（基础侧翻成色条的上→下），缺省按 3 档现算。
+交换），否则按 values 自适应；`max <= min` → `degenerate`；`palette` 只认
+`'utilization'`（未知值回落通用色阶）；`legend.ticks` 由 provider 按**小到大**
+给（基础侧翻成色条的上→下），缺省按 3 档现算。D/C provider 必须给
+`min:0,max:1,palette:'utilization'`——P337 起不允许再按本次最大 D/C 自适应。
 
 ## 3. 基础侧：视口叠加
 
@@ -80,7 +84,9 @@ provider 契约：
 
 - **着色**：把 provider 的 `values` 当作构件级标量，复用既有 `wire.js` 的云图
   顶点色通道（一个 `LineSegments` 批次）与实体模式的 `paintUtilization`；
-  色阶范围就是 payload 的 `min/max`（与位移/内力同一套蓝→红顺序色阶）。
+  色阶范围就是 payload 的 `min/max`；D/C provider 传 `palette:'utilization'`
+  时走**固定 0–1 绿→黄→红**色阶（通用视图仍是蓝→绿→黄→红），`>1` 由
+  `utilizationColor` 夹到红端。
 - **色条**：provider 的 `legend.title/ticks/note` 进右缘竖直色条；缺少 ticks
   时用 `formatReadout` 现算 3 档。退化范围不画云图、给出说明，不用中性色
   冒充"按值着色"。
@@ -110,8 +116,9 @@ provider 契约：
   **清空**缓存而不是保留旧值。
 - 首版**按构件、不按站/单元**；面/体块不在一维框架验算范围内，没有值，
   基础视口保留原色并提示「面/体块不参与按构件的结果云图」。
-- 色阶固定 `[0, maxDc]`（D/C 非负，绝对位置比 min–max 拉伸更有工程意义），
-  刻度 4 位小数，与结果对话框同一 `formatDc` 口径。
+- 色阶固定 `[0, 1]`（P337 用户口径：0 绿 / 0.5 黄 / 1 红，>1 夹到红；绝对
+  位置比 min–max 拉伸更有工程意义）；刻度固定 0/0.5/1，真实最大 D/C 只进
+  脚注与数值显示，不参与色阶范围。
 
 ## 5. 测试与验收
 
@@ -134,7 +141,8 @@ provider 契约：
 2. 结果页动态出现「结果云图」组与钢 D/C 按钮；未验算不画假云图；
 3. 求解 + 验算后 3 根构件按 D/C 着色（顶点色互不相同）、色条标题/最大 D/C、
    1 个线框批次、悬停读数、选中值；
-4. 与位移视图互斥切换；「还原视图」后顶点色恢复默认；
+4. 与位移视图互斥切换；「还原视图」后顶点色恢复**按类型默认色**（P334 起
+   原始结构视图按类型上色，不再是单一灰蓝）；
 5. 改材料 E → 第二次求解 → 钢结果过期 → 不拿旧值着色；重新验算恢复；
 6. 禁用钢插件 → 页签/命令/provider 全部消失、基础视口正常；重新启用恢复；
 7. 1281 根钢构件：753 ms 出云图、1 个批次、颜色分层、色条可见；0 pageerror /
