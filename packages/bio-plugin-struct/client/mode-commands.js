@@ -78,7 +78,7 @@ const MODE_ICON =
  * 振型切换成功的 **toast 短文案**（`第 1 阶振型：f = 8.200 Hz`）。
  *
  * 为什么不再把 `modePromptText()` 的完整说明写进回声：结果页回声已经改走
- * 顶部居中的单行 pill（`toast.js`，最宽 360px），完整说明会被省略号截掉，
+ * 顶部居中的单行 pill（`bio-viewport` 的 `overlay.ts`，最宽 360px），完整说明会被省略号截掉，
  * 反而看不到阶次与频率。归一化说明仍由画布图例（`struct.viewport.legend.mode`）
  * 与色标标题承担；未收敛警告由工作台结果面板的
  * `workbench.results.modal-unconverged` 承担，信息没有丢。

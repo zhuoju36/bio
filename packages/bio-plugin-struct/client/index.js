@@ -45,7 +45,7 @@
  * 三条通道，按"回声需不需要取消 / 是不是错误"分工：
  *
  *  - **不需要下一步的信息回执** → 与 HUD 同一行、水平居中的短回声 toast
- *    （`toast.js`，1200ms 保持 + 200ms 淡出）：视图页命令（显示模式 / 图层 /
+ *    （`bio-viewport` 的 `overlay.ts`，3600ms 保持 + 250ms 淡出）：视图页命令（显示模式 / 图层 /
  *    预设 / 缩放 / 工作平面）、结果视图 / 振型 / 阶次、模型锁切换、显示开关。
  *    它们只是"刚才那一下生效了"，不需要撤销/取消。
  *  - **需要下一步的命令** → 画布顶部 32px 提示条（`prompt.js`）：建模点画
@@ -81,7 +81,7 @@ import { getResultColorProvider, subscribeResultColorProviders } from './result-
 import { createStructResultViewApi, installStructResultViewApi } from './result-view-api.js'
 import { createStructSelectionApi, installStructSelectionApi } from './selection-api.js'
 import { installResultNotice, store } from './store.js'
-import { createResultToast } from './toast.js'
+import { createResultToast } from '@building-in-one/bio-viewport'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
 import { viewportCommands, viewportPanel } from './viewport.js'
 

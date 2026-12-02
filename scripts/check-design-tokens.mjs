@@ -111,6 +111,14 @@ const INLINE_STYLE_WHITELIST = new Map([
     'packages/bio-viewport/src/host/viewport-host.ts',
     'WebGL 画布元素本身的 display/尺寸/触控行为（renderer 挂载，不是主题样式）',
   ],
+  [
+    'packages/bio-viewport/src/colorbar.ts',
+    '色条绝对定位/宽高来自 legendLayout 的运行时尺寸（不是主题样式）；颜色/描边全部走 CSS 变量',
+  ],
+  [
+    'packages/bio-viewport/src/overlay.ts',
+    '浮层槽位的显隐/坐标/toast 透明度是运行时生命周期（不是主题样式）；颜色全部走 CSS 变量',
+  ],
   ['packages/bio-plugin-cad/client/viewport.js', 'CAD 画布/HUD 的尺寸与绝对定位'],
   ['packages/bio-plugin-cad/client/context-menu.js', '右键菜单弹层坐标'],
   [

@@ -94,6 +94,35 @@ export const COLOR_TOKEN_NAMES = [
   'shadow',
   /** 强投影（对话框/设置面板）。 */
   'shadowStrong',
+  // ── 三维视口浮层（Phase 4 色条 / 右键菜单） ──────────────────
+  /** 竖直色条标题文字。 */
+  'viewportLegendTitle',
+  /** 竖直色条刻度文字（等宽数字）。 */
+  'viewportLegendTick',
+  /** 竖直色条脚注文字。 */
+  'viewportLegendNote',
+  /** 竖直色条描边。 */
+  'viewportLegendBorder',
+  /** 色条文字在三维画面上的描边阴影（深浅色不同）。 */
+  'viewportLegendShadow',
+  /** 默认顺序色阶低端（调用方未给 colorAt 时的兜底）。 */
+  'viewportLegendRampLow',
+  /** 默认顺序色阶中段。 */
+  'viewportLegendRampMid',
+  /** 默认顺序色阶高端。 */
+  'viewportLegendRampHigh',
+  /** 画布右键菜单底色。 */
+  'viewportMenuBg',
+  /** 画布右键菜单描边。 */
+  'viewportMenuBorder',
+  /** 画布右键菜单投影。 */
+  'viewportMenuShadow',
+  /** 画布右键菜单可用项文字。 */
+  'viewportMenuItem',
+  /** 画布右键菜单不可用项文字。 */
+  'viewportMenuItemDisabled',
+  /** 画布右键菜单悬停底色。 */
+  'viewportMenuItemHover',
 ] as const
 
 /** 语义色 token 名。 */
@@ -179,6 +208,23 @@ const DARK_COLORS: Readonly<Record<ColorTokenName, string>> = Object.freeze({
   statusBg: '#0c1117',
   shadow: 'rgba(0, 0, 0, 0.35)',
   shadowStrong: 'rgba(0, 0, 0, 0.5)',
+
+  // Phase 4：三维视口浮层。深色值逐字沿用 P340 色条/右键菜单，
+  // 保证抽入内核后视觉效果不漂移。
+  viewportLegendTitle: '#8d9aa7',
+  viewportLegendTick: '#d8e2ec',
+  viewportLegendNote: '#6f7d8a',
+  viewportLegendBorder: '#26313d',
+  viewportLegendShadow: '0 1px 2px rgba(0, 0, 0, 0.75)',
+  viewportLegendRampLow: '#3a7ca5',
+  viewportLegendRampMid: '#4a9e6e',
+  viewportLegendRampHigh: '#b35a4a',
+  viewportMenuBg: 'rgba(13, 18, 24, 0.97)',
+  viewportMenuBorder: '#33414e',
+  viewportMenuShadow: 'rgba(0, 0, 0, 0.45)',
+  viewportMenuItem: '#c8d6e2',
+  viewportMenuItemDisabled: '#7d8b9a',
+  viewportMenuItemHover: '#1d2a35',
 })
 
 /**
@@ -238,6 +284,23 @@ const LIGHT_COLORS: Readonly<Record<ColorTokenName, string>> = Object.freeze({
   statusBg: '#e6edf4',
   shadow: 'rgba(15, 23, 32, 0.14)',
   shadowStrong: 'rgba(15, 23, 32, 0.26)',
+
+  // Phase 4：三维视口浮层的浅色值。浅色画布上文字要取深一档，
+  // 阴影从"黑色描边"改为白色柔光，保证浮层在浅底上仍然可读。
+  viewportLegendTitle: '#5d6f80',
+  viewportLegendTick: '#1c2733',
+  viewportLegendNote: '#5d6f80',
+  viewportLegendBorder: '#c8d3dd',
+  viewportLegendShadow: '0 1px 2px rgba(255, 255, 255, 0.9)',
+  viewportLegendRampLow: '#1f5f8a',
+  viewportLegendRampMid: '#2f7d52',
+  viewportLegendRampHigh: '#93372c',
+  viewportMenuBg: 'rgba(255, 255, 255, 0.98)',
+  viewportMenuBorder: '#c8d3dd',
+  viewportMenuShadow: 'rgba(15, 23, 32, 0.18)',
+  viewportMenuItem: '#1c2733',
+  viewportMenuItemDisabled: '#9aa7b4',
+  viewportMenuItemHover: '#eef4f9',
 })
 
 /** 已解析的主题名（`system` 在服务层解析成这两个之一）。 */

@@ -1,0 +1,68 @@
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5611
+演示服务已启动：http://127.0.0.1:5611/
+PASS P350-00 演示服务启动（BIO_PROFILE=struct）
+▶ A. 内核 legend / colorbar / overlay 浏览器契约
+PASS P350-A01 常规画布条高 328：328
+PASS P350-A02 刻度在左、颜色条在右
+PASS P350-A03 颜色条左缘在刻度列右侧：1504/1568
+PASS P350-A04 常规布局不出画布/不为负：{"left":1504,"top":277,"barBottom":643}
+PASS P350-A05 窄屏 (<1200) 条高 240：240
+PASS P350-A06 极小画布所有坐标有限且非负：{"left":226,"top":12,"barWidth":18,"barHeight":110,"tickSide":"left","barLeft":290,"tickWidth":56,"tickGap":8,"titleWidth":82,"labelWidth":200,"titleHeight":32,"titleGap":6,"noteHeight":28,"barTop":50,"barBottom":160,"degraded":true}
+PASS P350-A07 NaN/Infinity 输入兜底为有限非负数：{"left":0,"top":12}
+PASS P350-A08 刻度格式 hook 生效（上→下 max→min）：["2.00","1.00","0.00"]
+PASS P350-A09 渐变方向 to top（大值在上）：linear-gradient(to top, rgb(0,0,0),rgb(64,64,64),rgb(128,128,128),rgb(191,191,19
+PASS P350-A10 默认渐变只用主题变量：linear-gradient(to top, var(--bio-viewport-legend-ramp-low),var(--bio-viewport-legend-ramp-mid),var(--bio-viewport-legend-ramp-high))
+PASS P350-A11 色条 DOM：标题 / 一行（刻度+条）/ 脚注：{"children":3,"rowChildren":2,"tickSide":"left","barHeight":328,"barWidth":20,"tickCount":3,"hasNote":"false","visible":true,"tickText":"2.0001.0000.000"}
+PASS P350-A12 colorbar dataset 定位器（tickSide/barHeight/barWidth）：{"children":3,"rowChildren":2,"tickSide":"left","barHeight":328,"barWidth":20,"tickCount":3,"hasNote":"false","visible":true,"tickText":"2.0001.0000.000"}
+PASS P350-A13 刻度 3 档、空脚注不渲染
+PASS P350-A14 show/hide 状态正确
+PASS P350-A15 destroy 从 DOM 移除
+PASS P350-A16 深浅色 token：改 CSS 变量即改计算色：rgb(1, 2, 3) → rgb(4, 5, 6)
+PASS P350-A17 刻度颜色也来自 CSS 变量：rgb(10, 20, 30)
+PASS P350-A18 空/NaN 输入不抛异常且不写 NaN
+PASS P350-A19 overlay host：root + toast + menu，默认不建 HUD：{"rootClass":"bio-viewport-overlays","rootRole":"overlay","toastClass":"bio-vtoast","menuRole":"context-menu","hudNull":true}
+PASS P350-A20 toast 控制器：文案/tone/显示/隐藏：{"shown":true,"text":"P350 内核实机 toast","tone":"warn","display":"block"}
+PASS P350-A21 overlay destroy 幂等且 hud:true 才建 HUD
+▶ B. 结构视口：色条 / 窄屏 / HUD / toast / 菜单
+PASS P350-B01 steel-frame 打开并完成真机求解：3
+PASS P350-B02 结构变形色条 328 / 刻度在左：{"tickSide":"left","barHeight":328,"barWidth":20,"hasNote":"false","viewportRight":1185,"tickRect":{"left":1089,"right":1145},"barRect":{"left":1153,"right":1173,"top":269,"bottom":597},"text":"位移矢量长度 |u| (m)\n6.61129e-5\n3.30564e-5\n0"}
+PASS P350-B03 颜色条在刻度右侧：{"tick":{"left":1089,"right":1145},"bar":{"left":1153,"right":1173,"top":269,"bottom":597}}
+PASS P350-B04 色条不越出画布右缘：{"bar":{"left":1153,"right":1173,"top":269,"bottom":597},"viewportRight":1185}
+PASS P350-B05 结构色条无多余脚注：false
+PASS P350-B06 窄屏 (<1200) 结构色条降为 240
+PASS P350-B07 恢复宽屏后色条回到 328
+PASS P350-B08 P160：左上角 .bio-viewport-hud 不存在
+PASS P350-B09 顶部 toast 文案/tone/唯一容器：{"text":"P350 结构视口 toast","tone":"warn","display":"block","rootClass":"bio-viewport-overlays","rootRole":"overlay","count":1}
+PASS P350-B10 toast 挂在 overlay root 下（Phase 4 接入证据）：{"rootClass":"bio-viewport-overlays","rootRole":"overlay"}
+PASS P350-B11 右键菜单槽可打开且按选择建项：{"role":"context-menu","items":1,"left":"451px","top":"278px"}
+PASS P350-B12 点击画布外关闭右键菜单
+▶ C. 钢 / 混凝土 D/C 3D 云图色条
+PASS P350-C01 钢 D/C 色条 328 / 刻度在左：{"tickSide":"left","barHeight":328,"barWidth":20,"hasNote":"false","viewportRight":1185,"tickRect":{"left":1089,"right":1145},"barRect":{"left":1153,"right":1173,"top":269,"bottom":597},"text":"钢结构 D/C 利用率\n1.0000\n0.5000\n0.0000"}
+PASS P350-C02 钢颜色条在刻度右侧
+PASS P350-C03 钢 D/C 色条无 provider 脚注：钢结构 D/C 利用率
+1.0000
+0.5000
+0.0000
+PASS P350-C04 钢 D/C 刻度 0/0.5/1：钢结构 D/C 利用率
+1.0000
+0.5000
+0.0000
+PASS P350-C05 混凝土工作区真机求解完成
+PASS P350-C06 混凝土 D/C 色条 328 / 刻度在左：{"tickSide":"left","barHeight":328,"barWidth":20,"hasNote":"false","viewportRight":1185,"tickRect":{"left":1089,"right":1145},"barRect":{"left":1153,"right":1173,"top":269,"bottom":597},"text":"混凝土 D/C\n1.0000\n0.5000\n0.0000"}
+PASS P350-C07 混凝土颜色条在刻度右侧
+PASS P350-C08 混凝土 D/C 色条无 provider 脚注：混凝土 D/C
+1.0000
+0.5000
+0.0000
+▶ D. ?bioViewportHost=legacy 旧宿主回退
+PASS P350-D01 legacy 路径不建 ViewportHost（旧路径仍可用）：{"viewportHost":null,"colorbarCount":1,"hudCount":0}
+PASS P350-D02 legacy 路径色条仍走内核模块、HUD 仍不存在：{"viewportHost":null,"colorbarCount":1,"hudCount":0}
+▶ E. 同机 A/B 性能（色条布局 + 渲染）
+PASS P350-E01 色条布局耗时 A/B ≤ +10%：{"baselineMs":2.3,"currentMs":0.7,"changePct":-69.6}
+PASS P350-E02 色条渲染耗时 A/B ≤ +10%：{"baselineMs":31.7,"currentMs":21.7,"changePct":-31.5}
+PASS P350-E03 性能采样有效（非空循环）
+▶ F. 环境
+PASS P350-F01 0 pageerror
+PASS P350-F02 0 console error
+
+P350 真机验收：49/49 PASS

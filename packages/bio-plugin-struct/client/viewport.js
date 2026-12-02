@@ -24,7 +24,7 @@
  *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 + 右侧建模提示条
  *    （`.bio-vhint`，另一个 `prompt.js` 实例）。**点画**的下一步/长度/取消
  *    只写这里（离鼠标近、不挡左上角坐标轴）；顶部那条不被点画覆盖。
- *  - 与顶部提示条错开、水平居中的短回声 toast（`.bio-vtoast`，`toast.js`）：
+ *  - 与顶部提示条错开、水平居中的短回声 toast（`.bio-vtoast`，`bio-viewport` 的 `overlay.ts`）：
  *    结果视图 / 振型切换 / 删除 / 锁回执这类**不需要取消**的回声，3600ms
  *    保持 + 250ms 淡出；`info/warn/error` 对应绿/黄/红 token。
  *  - 对外命令入口：`viewportCommands`（模块级注册表）。功能区「视图」命令在
@@ -63,9 +63,12 @@ import {
   buildScreenPointIndex,
   buildScreenSegmentIndex,
   cameraProjectionKey as hostCameraProjectionKey,
+  createColorbar,
   createGrid,
+  createOverlayHost,
   createViewportHost,
   gridLayout,
+  legendGradientCss,
   nearestScreenPoint,
   nearestScreenSegment,
   normalizeBox,
@@ -161,7 +164,6 @@ import {
   supportPresetMask,
 } from './support-dofs.js'
 import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from './gizmo-layout.js'
-import { legendGradientCss, legendLayout } from './legend-layout.js'
 import { blockedViewportNotice, canEditViewport } from './lock-guard.js'
 import {
   LINK_AXES,
@@ -192,14 +194,15 @@ import { createViewportPanel } from './panel-meta.js'
 import { boxMode, isDrag, mouseButtonsFor, selectionModeFor } from './pointer-profile.js'
 import { createPromptBar } from './prompt.js'
 import {
+  UTILIZATION_PALETTE,
   getResultColorProvider,
   labelOfResultColorProvider,
   resolveResultColorPayload,
   resultColorColor,
   resultColorRevision,
   subscribeResultColorProviders,
+  utilizationColor,
 } from './result-color.js'
-import { createToast } from './toast.js'
 import {
   buildArrowLineRow,
   buildContourPoints,
@@ -807,65 +810,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     bottomRow.append(cursorReadout, hintHost)
 
     /**
-     * 右边缘**竖直**色标（HTML 图例；模型本身仍是三维）。
+     * 右边缘**竖直**色标（Phase 4 起 DOM/布局归 `bio-viewport`）。
      *
-     * 位置/尺寸不写死：`legendLayout` 按画布尺寸与窗口宽度算出
+     * `createColorbar` 内部用 `legendLayout` 按画布尺寸与窗口宽度算
      * `{left, top, barWidth, barHeight}`（含窄窗口缩短、极小画布降级），
-     * `renderLegend` 每次写进 inline style。这里只保留不随尺寸变化的基础排版。
+     * `renderLegend` 只把标题/刻度/渐变/脚注交给它。稳定类名
+     * `.bio-viewport-colorbar` 与 `data-tick-side` / `data-bar-height` /
+     * `data-bar-width` 定位器保持不变，旧验收脚本继续可读。
      * `pointer-events:none`：色标是读数，不能挡住画布拾取/轨道操作。
      */
-    const colorbar = document.createElement('div')
-    colorbar.className = 'bio-viewport-colorbar'
-    colorbar.style.cssText =
-      'position:absolute;display:none;color:#7d8b9a;pointer-events:none;' +
-      'font:11px/1.4 ui-sans-serif,system-ui,sans-serif;' +
-      'text-shadow:0 1px 2px rgba(0,0,0,.75);'
-    wrapper.append(colorbar)
+    const colorbar = createColorbar({ parent: wrapper })
 
     /**
-     * 顶部居中**短回声 toast**（画布上唯一的浮动文字，左上角不再有 HUD）。
+     * 通用浮层宿主（Phase 4）：顶部居中 `.bio-vtoast` 槽 + 右键
+     * `.bio-vcontext-menu` 槽。时序（3600ms 保持 + 250ms 淡出）、tone
+     * 归一化与菜单定位/显隐都在内核 `overlay.ts`。
      *
-     * 结果视图 / 振型 / 切换成功这类回声不需要取消或撤销，不该占用
-     * `prompt.js` 的 32px 满宽提示条（提示条留给绘制命令、求解进度和错误）。
-     * 位置：`top:10px`、水平居中、`max-width` 同时封顶 360px 与画布宽度的
-     * 40%，长文本单行省略。时序由 `toast.js` 管：3600ms 保持 + 250ms 淡出；
-     * 这里只给外观（定位/尺寸/字体）。
+     * **HUD 槽显式关闭**：P160 用户裁决删除左上角 `.bio-viewport-hud`
+     * 图例，p160/p153 验收断言它不存在；这里不能因为"内核有槽"就建出来。
      *
-     * **颜色不在内联样式里**：`toast.js` 只写 `dataset.tone`，绿/黄/红由
+     * 颜色不在内联样式里：toast 的 `dataset.tone` 由
      * `bio-ui/src/styles.ts` 的 `.bio-vtoast[data-tone=…]` 用 `--bio-ok` /
-     * `--bio-warn` / `--bio-error-text` 三个 token 给出（UI 规范禁止硬编码色值）。
-     *
-     * 稳定类名：验收脚本要读它，按内联样式猜 DOM 太脆。
-     * `box-sizing:border-box` 让 `max-width` 含 padding/border（实测宽 ≤ 360）。
-     * `display:none` 是初始态；淡入淡出只靠 opacity 过渡，不再改 display。
+     * `--bio-warn` / `--bio-error-text` 三个 token 给；菜单用
+     * `--bio-viewport-menu-*` token。稳定类名/`data-role` 保留给验收脚本。
      */
-    const toastHost = document.createElement('div')
-    toastHost.className = 'bio-vtoast'
-    toastHost.style.cssText =
-      'position:absolute;top:10px;left:50%;transform:translateX(-50%);' +
-      'max-width:min(360px,40%);padding:4px 12px;border-radius:999px;' +
-      'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:nowrap;' +
-      'overflow:hidden;text-overflow:ellipsis;pointer-events:none;opacity:0;' +
-      'display:none;transition:opacity 250ms ease;box-sizing:border-box;z-index:16;'
-    wrapper.append(toastHost)
-    /** toast 实例：时序在纯模块里，视口只把 `.bio-vtoast` 交给它。 */
-    const toastView = createToast(toastHost)
-
-    /**
-     * 右键上下文菜单。
-     *
-     * 菜单项**每次打开按当前选择重建**（见 `buildMenu`），没有固定项；DOM
-     * 节点只建一次，这样定位/样式不用每帧分配。`class`/`data-role` 是给
-     * 验收脚本的稳定入口（不靠 inline style 猜哪个浮层是菜单）。
-     */
-    const menu = document.createElement('div')
-    menu.className = 'bio-vcontext-menu'
-    menu.dataset.role = 'context-menu'
-    menu.style.cssText =
-      'position:absolute;z-index:20;display:none;min-width:158px;padding:4px;' +
-      'background:rgba(13,18,24,.97);border:1px solid #33414e;border-radius:5px;' +
-      'box-shadow:0 8px 24px rgba(0,0,0,.45);font:12px ui-sans-serif,system-ui,sans-serif;'
-    wrapper.append(menu)
+    const overlay = createOverlayHost({ parent: wrapper, hud: false })
+    const toastHost = overlay.toast.element
+    const toastView = overlay.toast.controller
+    const menu = overlay.menu.element
 
     /**
      * 框选矩形（DOM overlay）。
@@ -891,7 +863,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 视口自己的临时回执（删除/释放/模型锁等）。
      *
      * 走同一个 `.bio-vtoast`：视口里不再有第二种"浮动提示"，位置与时序只有
-     * 一份实现。连续调用由 `toast.js` 重置计时并替换文本。
+     * 一份实现。连续调用由 `bio-viewport` 的 `overlay.ts` 重置计时并替换文本。
      *
      * @param {string} text
      * @param {'info'|'warn'|'error'} [tone] 绿/黄/红语义；缺省 info
@@ -927,7 +899,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let selectionFlash = null
     let selectionFlashTimer = 0
 
-    /** 显示一次框选回执（4 秒后清字段；toast 自己的时长由 `toast.js` 管）。 */
+    /** 显示一次框选回执（4 秒后清字段；toast 自己的时长由 `bio-viewport` 的 `overlay.ts` 管）。 */
     const flashSelection = (text) => {
       selectionFlash = text
       window.clearTimeout(selectionFlashTimer)
@@ -4766,10 +4738,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 图例 / 色标 / 提示 ─────────────────────────────────
     /**
-     * 把"标题 + 竖直条 + 右侧刻度 + 脚注"写进色标块。
+     * 领域色阶 hook：内核 `legendGradientCss` 只负责把颜色排成 `to top`
+     * 渐变，具体色阶仍由结构自己的 `contourColor` / `utilizationColor` 给。
      *
-     * 尺寸与落点全部来自 `legendLayout`（纯函数，单测覆盖常见/窄屏/极小画布）；
-     * 这里只拼 DOM。刻度从**上到下**传：竖直条是 `linear-gradient(to top, …)`，
+     * D/C 用固定 0–1 的绿→黄→红（`UTILIZATION_PALETTE`），其余视图用
+     * 位移/内力的蓝→绿→黄→红；两套色阶不能互相替代。
+     *
+     * @param {object|null|undefined} range
+     * @returns {string} 可直接写进 `background` 的 CSS 渐变
+     */
+    const legendGradientFor = (range) =>
+      legendGradientCss(range, {
+        colorAt: (value, source) =>
+          source?.palette === UTILIZATION_PALETTE
+            ? utilizationColor(value)
+            : contourColor(value, source, { mode: source?.mode }),
+      })
+
+    /**
+     * 把"标题 + 刻度列（左）+ 颜色条（右）+ 脚注"写进色标块。
+     *
+     * Phase 4 起 DOM/布局归内核 `bio-viewport` 的 `createColorbar`：尺寸与落点
+     * 来自 `legendLayout`（纯函数，单测覆盖常见/窄屏/极小画布），这里只传
+     * 文字与渐变。刻度从**上到下**传：竖直条是 `linear-gradient(to top, …)`，
      * 顶端对应最大值，所以调用方必须把 `maxText` 放数组首位。
      *
      * 标题与脚注可以向左伸展（右对齐到块右缘），这样"振型（归一化）· 按 |u| 着色"
@@ -4778,46 +4769,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * @param {{title: string, ticks: string[], gradient: string, note?: string}} spec
      */
     const paintColorbar = ({ title, ticks, gradient, note = '' }) => {
-      const layout = legendLayout({
-        width: wrapper.clientWidth || 0,
-        height: wrapper.clientHeight || 0,
-        windowWidth: window.innerWidth || 0,
-      })
-      const extend = layout.labelWidth - layout.titleWidth
-      // 标题/脚注：宽度可向左伸展，右缘对齐色标块；`box-sizing` 不影响绝对定位。
-      const labelStyle =
-        `width:${layout.labelWidth}px;margin-left:${-extend}px;text-align:right;`
-      const titleStyle =
-        labelStyle +
-        `min-height:${layout.titleHeight - layout.titleGap}px;margin-bottom:${layout.titleGap}px;` +
-        'font-size:10px;line-height:1.3;color:#8d9aa7;word-break:break-word;'
-      const noteStyle =
-        labelStyle +
-        'margin-top:4px;font-size:10px;line-height:1.25;color:#6f7d8a;word-break:break-word;'
-      const tickHtml = ticks
-        .map((text) => `<span style="white-space:nowrap">${text}</span>`)
-        .join('')
-      // P340：刻度列在左、颜色条在右（用户裁决）。块仍右对齐画布右缘，
-      // 标题/脚注可向左伸展。方向与 `legendLayout` 的 tickSide='left' 一致。
-      colorbar.innerHTML =
-        `<div style="${titleStyle}">${title}</div>` +
-        `<div style="display:flex;align-items:stretch;gap:${layout.tickGap}px">` +
-        `<div style="display:flex;flex-direction:column;justify-content:space-between;` +
-        `width:${layout.tickWidth}px;height:${layout.barHeight}px;overflow:hidden;` +
-        'font-size:10px;line-height:1.15;color:#d8e2ec;font-variant-numeric:tabular-nums">' +
-        `${tickHtml}</div>` +
-        `<div style="box-sizing:border-box;flex:none;width:${layout.barWidth}px;` +
-        `height:${layout.barHeight}px;border:1px solid #26313d;border-radius:2px;` +
-        `background:${gradient}"></div>` +
-        '</div>' +
-        (note === '' ? '' : `<div style="${noteStyle}">${note}</div>`)
-      colorbar.style.left = `${layout.left}px`
-      colorbar.style.top = `${layout.top}px`
-      colorbar.style.width = `${layout.titleWidth}px`
-      colorbar.style.display = 'block'
-      colorbar.dataset.tickSide = layout.tickSide
-      colorbar.dataset.barHeight = String(layout.barHeight)
-      colorbar.dataset.barWidth = String(layout.barWidth)
+      colorbar.render(
+        { title, ticks, gradient, note },
+        {
+          width: wrapper.clientWidth || 0,
+          height: wrapper.clientHeight || 0,
+          windowWidth: window.innerWidth || 0,
+        },
+      )
     }
 
     /**
@@ -4841,7 +4800,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const renderLegend = () => {
       if (store.geometry === null) {
-        colorbar.style.display = 'none'
+        colorbar.hide()
         notices.textContent = ''
         const status = store.status || t('struct.viewport.loading')
         if (status !== lastLoadingStatus) {
@@ -4870,7 +4829,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         paintColorbar({
           title: legend.title,
           ticks,
-          gradient: legendGradientCss(range),
+          gradient: legendGradientFor(range),
           // 非退化时最大/最小值已在刻度里，脚注只留给退化说明。
           note: legend.degenerate ? legend.rightText : '',
         })
@@ -4898,7 +4857,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         paintColorbar({
           title: t('struct.viewport.mode.legend-title', { symbol: modeInfo.symbol }),
           ticks,
-          gradient: legendGradientCss(modeLegend.range),
+          gradient: legendGradientFor(modeLegend.range),
           note: t('struct.viewport.mode.note', { order: modeLegend.order, hz }),
         })
       } else if (store.resultView === 'stress' && cloudValues !== null && anyResultCategoryVisible()) {
@@ -4910,7 +4869,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             formatReadout(mid),
             formatReadout(cloudValues.min),
           ],
-          gradient: legendGradientCss({ min: cloudValues.min, max: cloudValues.max }),
+          gradient: legendGradientFor({ min: cloudValues.min, max: cloudValues.max }),
         })
       } else if (store.resultView === 'frameStress' && frameStressLegend !== null) {
         // 色标标题写明**当前分量**与单位（按当前单位系统；payload 是 Pa）。
@@ -4922,7 +4881,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             unit: stressUnit(),
           }),
           ticks: frameStressLegendTicks(range, component),
-          gradient: legendGradientCss(range),
+          gradient: legendGradientFor(range),
           note: range.degenerate ? t('struct.viewport.frameStress.degenerate') : '',
         })
       } else if (
@@ -4947,7 +4906,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                 // paintColorbar 的数组是上→下，所以这里翻转。
                 [...ticks].reverse()
               : fallbackTicks,
-          gradient: legendGradientCss(range),
+          gradient: legendGradientFor(range),
           // P340：D/C 云图色条下方不再显示 provider 脚注（用户裁决）。
           // provider 仍可把 note 写进 payload（诊断/报告用），但视口不渲染。
           note: '',
@@ -4979,11 +4938,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         paintColorbar({
           title: t('struct.viewport.loadLegend.title'),
           ticks: ['1.0', '0.5', '0'],
-          gradient: legendGradientCss({ min: 0, max: 1 }),
+          gradient: legendGradientFor({ min: 0, max: 1 }),
           note: parts.join(' · '),
         })
       } else {
-        colorbar.style.display = 'none'
+        colorbar.hide()
       }
     }
 
@@ -7789,7 +7748,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 交互：右键菜单 ─────────────────────────────────────
     const hideMenu = () => {
-      menu.style.display = 'none'
+      overlay.menu.hide()
     }
     /**
      * 按**当前选择**生成菜单项（纯函数在 `selection-actions.js`）。
@@ -7797,6 +7756,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 每次打开都重建 DOM：菜单项集合随选择类型变（构件 / 板墙 / 连接 / 支座 /
      * 孤立节点），缓存一份"固定三项"正是旧实现会给板右键「删除构件」的原因。
      * 文案在渲染时取词条，切语言后下一次打开就是新语言。
+     *
+     * 菜单项配色走 `--bio-viewport-menu-item*` token（Phase 4 从内联色值
+     * 迁出）：深色值逐字沿用旧色，浅色主题自动换成深字/浅底。
      */
     const buildMenu = () => {
       const items = contextMenuFor(summarizeSelection(readSelection(store), store.document))
@@ -7805,14 +7767,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const button = document.createElement('div')
         button.textContent = t(item.labelKey)
         button.dataset.action = item.action
+        const color = item.enabled
+          ? 'var(--bio-viewport-menu-item,var(--bio-text))'
+          : 'var(--bio-viewport-menu-item-disabled,var(--bio-muted))'
         button.style.cssText =
-          'padding:7px 10px;border-radius:3px;cursor:' +
-          (item.enabled ? 'pointer' : 'default') +
-          ';color:' +
-          (item.enabled ? '#c8d6e2' : '#7d8b9a') +
-          ';'
+          `padding:7px 10px;border-radius:3px;cursor:${item.enabled ? 'pointer' : 'default'};` +
+          `color:${color};`
         button.addEventListener('mouseenter', () => {
-          if (item.enabled) button.style.background = '#1d2a35'
+          if (item.enabled) {
+            button.style.background = 'var(--bio-viewport-menu-item-hover,var(--bio-hover))'
+          }
         })
         button.addEventListener('mouseleave', () => {
           button.style.background = 'transparent'
@@ -7831,9 +7795,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const rect = wrapper.getBoundingClientRect()
       const x = G.clamp(event.clientX - rect.left, 4, Math.max(4, rect.width - 172))
       const y = G.clamp(event.clientY - rect.top, 4, Math.max(4, rect.height - 120))
-      menu.style.left = `${x}px`
-      menu.style.top = `${y}px`
-      menu.style.display = 'block'
+      overlay.menu.showAt(x, y)
     }
     const onContextMenu = (event) => {
       // 菜单由 pointerup 决定（区分点击与拖拽）；这里只抑制浏览器原生菜单。
@@ -8503,11 +8465,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         deformedNodes: legend === null ? 0 : (legend.nodes ?? 0),
         internalForceObjects: groups.internalForces.children.length,
         frameStressLegendVisible: frameStressLegend !== null,
-        colorbarVisible: colorbar.style.display !== 'none',
+        colorbarVisible: colorbar.visible,
         colorbarLayout: {
-          tickSide: colorbar.dataset.tickSide ?? null,
-          barHeight: Number(colorbar.dataset.barHeight) || 0,
-          barWidth: Number(colorbar.dataset.barWidth) || 0,
+          tickSide: colorbar.element.dataset.tickSide ?? null,
+          barHeight: Number(colorbar.element.dataset.barHeight) || 0,
+          barWidth: Number(colorbar.element.dataset.barWidth) || 0,
         },
         frameBatchPoints:
           wireObjects.members?.object?.geometry?.getAttribute?.('position')?.count ?? 0,
@@ -8753,13 +8715,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                   resultColorLegend.ticks === null ? null : [...resultColorLegend.ticks],
                 note: resultColorLegend.note,
               },
-        colorbarVisible: colorbar.style.display !== 'none',
+        colorbarVisible: colorbar.visible,
         colorbarLayout: {
-          tickSide: colorbar.dataset.tickSide ?? null,
-          barHeight: Number(colorbar.dataset.barHeight) || 0,
-          barWidth: Number(colorbar.dataset.barWidth) || 0,
+          tickSide: colorbar.element.dataset.tickSide ?? null,
+          barHeight: Number(colorbar.element.dataset.barHeight) || 0,
+          barWidth: Number(colorbar.element.dataset.barWidth) || 0,
         },
-        colorbarText: colorbar.innerText,
+        colorbarText: colorbar.element.innerText,
         hoverText: readoutHint.textContent,
         hoverMemberId,
         wireBatchCount: batch === null ? 0 : 1,
@@ -8884,7 +8846,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       detachViewportCommands()
       prompt.destroy()
       drawPromptBar.destroy()
-      toastView.destroy()
+      // Phase 4：toast 时序/菜单槽/色条 DOM 都归内核，卸载时一并释放。
+      overlay.destroy()
+      colorbar.destroy()
       // 点画资源（共享材质/几何）与对话框 DOM 必须在 clearAll 之前释放：
       // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
       disposeColorMaterials()

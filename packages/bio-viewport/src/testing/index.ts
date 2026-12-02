@@ -8,6 +8,15 @@
 export { createFakeViewportHost, EMPTY_SELECTION } from './fake-host.ts'
 export type { FakeViewportHost } from './fake-host.ts'
 
+/** Phase 4：色条/浮层单测用的最小 DOM 替身（无 jsdom 依赖）。 */
+export {
+  FakeDocument,
+  FakeElement,
+  FakeStyle,
+  createFakeDocument,
+  fakeStyleValue,
+} from './fake-dom.ts'
+
 export {
   INTERACTION_MODES,
   ProviderRegistrationError,
