@@ -28,6 +28,7 @@ import {
   VIEW_COMMAND_FEEDBACK_MS,
   VIEW_TAB,
   createResultCommands,
+  createRibbonCommandRegistrar,
   createViewCommandRegistrar,
   SURFACE_GROUP,
   createViewCommands,
@@ -140,7 +141,7 @@ function createStore(initial = {}) {
     setSurfaceDisplayMode(mode) {
       calls.push(`setSurfaceDisplayMode:${String(mode)}`)
       // 与真实 store 一样：三种合法值之外一律忽略（不回写、不 emit）。
-      if (mode === 'wire' || mode === 'filled' || mode === 'hidden') {
+      if (mode === 'wire' || mode === 'filled' || mode === 'solid' || mode === 'hidden') {
         values.surfaceDisplayMode = mode
       }
     },
@@ -316,10 +317,11 @@ const EXPECTED = [
   ['struct.view.zoom-fit', 'view', 33],
   // P304：「还原视图」大按钮（F4），排在视图组最后。
   ['struct.view.reset', 'display', 16],
-  // 面显示（P157）：独立分组三个互斥模式，默认线框。
+  // 面显示（P339）：独立分组四个互斥模式，默认线框；填充零厚度、实体挤出。
   ['struct.view.surface.wire', 'surface', 50],
   ['struct.view.surface.filled', 'surface', 51],
-  ['struct.view.surface.hidden', 'surface', 52],
+  ['struct.view.surface.solid', 'surface', 52],
+  ['struct.view.surface.hidden', 'surface', 53],
   // 体块显示（P315）：显示 / 隐藏体块与其结果。
   ['struct.view.solid.show', 'solid', 60],
   ['struct.view.solid.hidden', 'solid', 61],
@@ -335,10 +337,10 @@ const ACTION_COMMAND_IDS = new Set([
   'struct.view.show-all',
 ])
 
-test('25 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
+test('26 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
   const { commands } = build()
   const viewCommands = commands.filter((command) => command.tab === 'view')
-  assert.equal(viewCommands.length, 25)
+  assert.equal(viewCommands.length, 26)
   assert.deepEqual(
     viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -425,6 +427,7 @@ test('displayModeTitle / workplaneTitle：文案是本插件唯一来源', () =>
   // 面显示：与框架显示是两套文案（标题写名字，不写勾选态）。
   assert.equal(surfaceDisplayModeLabel('wire'), '线框')
   assert.equal(surfaceDisplayModeLabel('filled'), '填充')
+  assert.equal(surfaceDisplayModeLabel('solid'), '实体')
   assert.equal(surfaceDisplayModeLabel('hidden'), '隐藏')
   assert.equal(surfaceDisplayModeLabel('bogus'), '线框', '坏值回落默认线框')
   assert.equal(surfaceDisplayModeTitle('filled'), '面显示：填充')
@@ -508,17 +511,20 @@ test('着色（P313）：按材料 / 按截面 / 按类型 / 按组互斥，写 
   assert.deepEqual(store.calls, ['setColorMode:group', 'refreshDocument'])
 })
 
-test('面显示三态：写 surfaceDisplayMode、互斥勾选、不碰框架 displayMode', () => {
+test('面显示四态：写 surfaceDisplayMode、互斥勾选、不碰框架 displayMode', () => {
   const { store, reports, commands } = build()
   const wire = byId(commands, 'struct.view.surface.wire')
   const filled = byId(commands, 'struct.view.surface.filled')
+  const solid = byId(commands, 'struct.view.surface.solid')
   const hidden = byId(commands, 'struct.view.surface.hidden')
   // 标题是纯名称；当前状态只由勾选槽表达。
   assert.equal(titleOf(wire), '线框')
   assert.equal(titleOf(filled), '填充')
+  assert.equal(titleOf(solid), '实体')
   assert.equal(titleOf(hidden), '隐藏')
   assert.equal(checkedOf(wire), true, '默认线框')
   assert.equal(checkedOf(filled), false)
+  assert.equal(checkedOf(solid), false)
   assert.equal(checkedOf(hidden), false)
 
   assert.equal(filled.run(), '面显示：填充')
@@ -529,9 +535,14 @@ test('面显示三态：写 surfaceDisplayMode、互斥勾选、不碰框架 dis
   assert.deepEqual(store.calls, ['setSurfaceDisplayMode:filled'])
   assert.deepEqual(reports, ['面显示：填充'])
 
+  assert.equal(solid.run(), '面显示：实体')
+  assert.equal(store.surfaceDisplayMode, 'solid')
+  assert.equal(checkedOf(filled), false)
+  assert.equal(checkedOf(solid), true)
+
   assert.equal(hidden.run(), '面显示：隐藏')
   assert.equal(store.surfaceDisplayMode, 'hidden')
-  assert.equal(checkedOf(filled), false)
+  assert.equal(checkedOf(solid), false)
   assert.equal(checkedOf(hidden), true)
 
   assert.equal(wire.run(), '面显示：线框')
@@ -775,7 +786,7 @@ test('createViewCommands：缺 store / 视口直接给出可操作错误（装�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 28 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 29 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -785,11 +796,11 @@ test('注册器：首次 sync 注册 28 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 28)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 28)
+  assert.equal(api.registered.size, 29)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 29)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 28, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 29, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -827,11 +838,11 @@ test('注册器：勾选态变化只 refresh（不重注册），按钮集合不
   store.setShowLabels(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(28), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(29), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.labels').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
-  assert.equal(api.registered.size, 28)
+  assert.equal(api.registered.size, 29)
 
   registrar.dispose()
 })
@@ -847,7 +858,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(28), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(29), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -872,7 +883,7 @@ test('注册器：工作平面变化只 refresh 勾选态，不重建三个按�
   // 模拟 W / 相机预设 / 换工作区后 index 重跑 sync：轴变了，checked 变化只 refresh。
   viewport.setWorkplane('yz')
   registrar.sync()
-  assert.deepEqual(api.calls.slice(28), [])
+  assert.deepEqual(api.calls.slice(29), [])
   assert.ok(api.refreshes.length >= 1)
   assert.equal(api.registered.get('struct.model.workplane.xy').checked(), false)
   assert.equal(api.registered.get('struct.model.workplane.yz').checked(), true)
@@ -891,20 +902,20 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '25 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /25 条/)
+  assert.equal(warnings.length, 1, '26 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /26 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 28, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 29, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.reset').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 25, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 26, 'dispose 不能误删骨架占位的命令')
 })
 
-test('注册器：只冲突一部分时，其余 27 条照常注册（失败不拖垮整体）', () => {
+test('注册器：只冲突一部分时，其余 28 条照常注册（失败不拖垮整体）', () => {
   const api = createApi([{ id: 'struct.view.labels', title: '规划中' }])
   const warnings = []
   const registrar = createViewCommandRegistrar({
@@ -916,7 +927,7 @@ test('注册器：只冲突一部分时，其余 27 条照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 28)
+  assert.equal(api.registered.size, 29)
   assert.equal(api.registered.get('struct.view.labels').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.grid')), zh('struct.view.grid'))
   registrar.dispose()
@@ -1155,4 +1166,43 @@ test('着色按钮：没有旧的 color-by-group 命令，勾选态统一读 sto
   assert.equal(checkedOf(group), false, '默认 default 不勾选')
   group.run()
   assert.equal(checkedOf(group), true)
+})
+
+
+test('注册器：下拉 options 内容变化时只 refresh（不重注册），菜单立即更新', () => {
+  const api = createApi()
+  let choices = [
+    { value: '恒载', label: '恒载 · 工况' },
+    { value: '活载', label: '活载 · 工况' },
+  ]
+  const command = {
+    id: 'struct.test.case-dropdown',
+    kind: 'dropdown',
+    title: () => `工况：${choices[0]?.value ?? '无'}`,
+    tab: 'load',
+    group: 'test',
+    options: () => choices,
+    selected: () => choices[0]?.value,
+    select() {},
+  }
+  const registrar = createRibbonCommandRegistrar({
+    api,
+    commands: () => [command],
+    label: '测试下拉',
+  })
+  registrar.sync()
+  const registeredBefore = api.registered.get(command.id)
+  assert.equal(api.refreshes.length, 0)
+
+  // AI/脚本新增一条工况：标题里的当前值不变，只有 options 变了。
+  choices = [...choices, { value: '风载', label: '风载 · 工况' }]
+  registrar.sync()
+  assert.equal(api.registered.get(command.id), registeredBefore, '不能为菜单变化重建按钮')
+  assert.equal(api.refreshes.length, 1, '选项变化必须让功能区重新求值 options()')
+  assert.deepEqual(api.registered.get(command.id).options().map((item) => item.value), [
+    '恒载',
+    '活载',
+    '风载',
+  ])
+  registrar.dispose()
 })

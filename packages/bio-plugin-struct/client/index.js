@@ -189,6 +189,30 @@ export default {
     modelCommands.sync()
 
     /**
+     * P339：AI / 脚本改文档后，荷载页「显示荷载」的工况下拉必须**即时**反映
+     * 新增 / 改名 / 删除的工况。
+     *
+     * 宿主（`app.js`）在 `struct/document-changed` 上统一 `ribbon.refresh()`，
+     * 但那一刻视口的文档快照还是旧的：快照由 `bio:struct-geometry-changed`
+     * 另走一次异步 `/api/state`。注册器即使 `refresh()`，`options()` 读到的
+     * 仍是旧 `store.document`。所以这里显式订阅同一事件，先重读**文档快照**
+     * （`/api/struct/state`，与画布几何是两条通道），再让注册器 sync；注册器
+     * 的候选项签名比较保证只有内容真变了才 refresh，不会每次文档事件都重建。
+     */
+    const documentEvents = api?.structWorkbench
+    if (documentEvents !== null && typeof documentEvents === 'object' && typeof documentEvents.on === 'function') {
+      const off = documentEvents.on('struct/document-changed', () => {
+        const refresh = typeof store.refreshDocument === 'function' ? store.refreshDocument() : null
+        Promise.resolve(refresh)
+          .catch((error) => {
+            console.warn('[bio-plugin-struct] 文档变更后重读快照失败', error)
+          })
+          .finally(() => loadDisplayCommands.sync())
+      })
+      if (typeof off === 'function') disposers.push(off)
+    }
+
+    /**
      * 结果视图切换 API（P331）：专业插件（钢结构 / 混凝土）的「D/C 云图」
      * 按钮在三维视口里打开结果云图，而不是再弹一个二维投影对话框。
      *
