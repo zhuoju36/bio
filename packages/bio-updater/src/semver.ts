@@ -3,6 +3,9 @@
  */
 
 const OFFICIAL_PKG_RE = /^@building-in-one\/[a-z0-9][a-z0-9._-]{0,63}$/
+const NPM_PKG_NAME_RE =
+  /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/
+const NPM_DIST_OR_VER_RE = /^[0-9A-Za-z._~-]{1,64}$/
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/
 
 export interface ParsedSemver {
@@ -14,6 +17,31 @@ export interface ParsedSemver {
 
 export function isAllowedPackageName(name: string): boolean {
   return OFFICIAL_PKG_RE.test(name)
+}
+
+/**
+ * 校验第三方 npm 插件包名是否合法（支持 scoped 与非 scoped，拒绝路径穿越与选项注入）。
+ */
+export function isValidNpmPackageName(name: string): boolean {
+  if (!NPM_PKG_NAME_RE.test(name)) return false
+  return !name.includes('..')
+}
+
+/**
+ * 校验第三方 npm 插件安装说明（`<pkg>` 或 `<pkg>@<version|tag>`），
+ * 禁止 shell/cmd.exe 元字符及 `-` 开头选项注入。
+ */
+export function isValidNpmPackageSpec(spec: string): boolean {
+  if (spec === '' || spec.startsWith('-')) return false
+  const atIndex = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  if (atIndex === -1) {
+    return isValidNpmPackageName(spec)
+  }
+  const name = spec.slice(0, atIndex)
+  const tagOrVer = spec.slice(atIndex + 1)
+  if (!isValidNpmPackageName(name)) return false
+  if (!NPM_DIST_OR_VER_RE.test(tagOrVer) || tagOrVer.includes('..')) return false
+  return true
 }
 
 export function parseSemver(raw: string): ParsedSemver | null {
