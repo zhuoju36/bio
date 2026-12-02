@@ -161,6 +161,9 @@ importers:
       '@building-in-one/bio-plugin-cad3d':
         specifier: workspace:*
         version: link:../bio-plugin-cad3d
+      '@building-in-one/bio-plugin-command':
+        specifier: workspace:*
+        version: link:../bio-plugin-command
 
   packages/bio-cli:
     dependencies:

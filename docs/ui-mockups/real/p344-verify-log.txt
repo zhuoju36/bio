@@ -1,0 +1,95 @@
+演示服务 PID=1517243（端口 5344，数据 /tmp/p344-command-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5344
+PASS 演示服务就绪（arch-scheme）
+── ① 装配 ──
+PASS 服务端 profile = arch-scheme：arch-scheme
+PASS arch-scheme 装配命令运行时插件：bio-plugin-ai,bio-plugin-command,bio-plugin-cad3d
+PASS arch-scheme 仍装配三维 CAD：bio-plugin-ai,bio-plugin-command,bio-plugin-cad3d
+PASS 宿主暴露 window.__bioCommands 命令服务
+PASS 客户端 apply 已声明 bio.command.dock 能力：["bio.command.dock"]
+PASS 3D provider 已注册到命令服务：["bio-plugin-cad3d"]
+PASS 3D 历史 context = cad3d：cad3d
+── ② 标签所有权 ──
+PASS dock 只有一条「命令」标签：1
+PASS 命令标签 id 属于薄插件：bio-plugin-command.command
+PASS 命令标签 key = command：command
+PASS 3D 不再注册自己的命令标签
+PASS 命令标签仍与 AI 标签平行：✦AI/>命令
+── ③ split 骨架 ──
+PASS 命令坞根仍是 .bio-cmd-dock[data-role=command-dock]
+PASS 命令坞走 bio-ui CommandDock 壳（.bio-ui-command-dock）
+PASS 历史区 role=log：log
+PASS 历史区 aria-live=polite：polite
+PASS 输入框是 combobox：combobox
+PASS 命令输入框仍是 28px（P285 口径）：28
+PASS P302：输入框上方无 [data-role=command-prompt]：0
+PASS 说明行仍是 command-input-hint
+PASS 右侧执行器/提示栏 [data-role=command-proposals] 保留
+PASS 侧栏标题保留「提示 / 选项」：提示 / 选项
+PASS 侧栏竖分隔条 [data-role=command-vsplit] 保留
+PASS 运行中/错误徽标仍在输入行
+PASS 侧栏有可点击 chips：10
+PASS 候选列表 role=listbox：listbox
+── ④ 富候选 / 别名 / 选项 ──
+PASS 输入 cp 边打边列候选
+PASS 候选 1–8 条：8
+PASS 精确别名 cp 排第一：cad3d.cplane.status
+PASS 富行显示别名 + 命令 id + 标题：cp cplane cad3d.cplane.status 工作平面
+PASS data-alias/data-value 是稳定别名
+PASS 包含匹配：oly → cad3d.draw.polyline
+PASS 标题仍可搜（壳不按 title 二次过滤）
+PASS 无匹配时候选列表收起
+PASS Tab 回填稳定别名：cp
+── ⑤ 执行 / 选项 / 选择阶段 ──
+PASS 命令回显进历史区
+PASS 命令结果进历史区
+PASS bio-command History 记录了提交的 cp
+PASS 选项族 snap radius 12 执行并写结果
+PASS ? 帮助列出全部命令
+PASS 未知命令错误进历史区
+PASS 错误徽标显示在命令标签：错误
+PASS 创建一条直线（选择阶段夹具）
+PASS 选择阶段已激活（commandSession.active）
+PASS 选择阶段自动切到「命令」标签
+PASS 选择阶段提示写进说明行：定数等分：请选择曲线（需 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消（选项：完成 Enter · 取消 Esc）
+PASS 选择阶段带「完成 / 取消」chips：2
+PASS 空 Enter 被选择会话接管（未结束）
+PASS 选择阶段 Enter 零写入
+PASS Esc 取消选择阶段
+PASS 取消选择阶段零写入
+PASS 取消写进命令历史
+PASS 选择阶段有「取消」chip
+PASS 点「取消」chip 退出选择阶段
+PASS 点「取消」chip 零写入
+── ⑥ 历史回看 / 清屏 ──
+PASS ↑ 回看最近提交文本（cad3d History）
+PASS Ctrl+L 后历史只剩提示行
+PASS Ctrl+L 提示写进历史
+PASS Ctrl+L 同时清空 bio-command History
+PASS Ctrl+L 同步业务消息缓冲
+── ⑦ chips / setPrompt / 侧栏 ──
+PASS 默认提示/选项 chips 可点：10
+PASS 点击 chip 写入输入框
+PASS setPrompt 改写输入框下方说明：P344 预留：选择起点方式（选项：端点 · 中点）
+PASS setPrompt 选项成为可点击 chips
+PASS 点击 P344 选项 chip 写入输入框
+PASS clearPrompt 恢复默认 chips
+PASS 竖分隔条拖动把侧栏拉宽：237→298
+PASS 侧栏宽度写进 dock 持久化（每标签宽度）：{"command":281}
+截图 /tmp/p344-01-command-dock.png
+── ⑧ provider 生命周期 ──
+PASS 无 dock 的 provider 不新增空标签：1
+PASS 第二个 dock provider 不产生重复命令标签：1
+PASS 临时 provider 注销后原命令标签仍在：1
+PASS 3D provider 未被临时注册影响：bio-plugin-cad3d
+── ⑨ 稳定性 / 截图 ──
+截图 /tmp/p344-02-history.png
+截图 /tmp/p344-03-rich-candidates.png
+截图 /tmp/p344-04-dock-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+断言：76/76 通过
+
+结果：PASS

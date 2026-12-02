@@ -9,7 +9,12 @@
  * 层与插件的现状（不改插件业务代码，只做装配数据）：
  *
  *  - `@building-in-one/bio-bundle-ai`：AI 助手层（P167 起与 CAD 并列装配）；
+ *  - `@building-in-one/bio-bundle-command`：命令运行时层（P344 起）；
  *  - `@building-in-one/bio-bundle-arch`：三维 CAD 层（ADR-0054 / P8.0 内核）。
+ *
+ * 命令运行时放在三维 CAD **之前**：`bio-plugin-command` 先声明能力并订阅
+ * provider，`bio-plugin-cad3d` 后装时注册 3D `CommandProvider` 即出现「命令」
+ * 标签。两个插件不再各自抢同一个 dock key——注册权只在薄插件。
  *
  * 两个 layer id 是**既有标签**（P167 起写进 `ARCH_SCHEME_PROFILE.layers`），
  * 本包不改名：改名会同时动到装配报告顺序之外的既有断言与文档，而 bundle
@@ -51,6 +56,19 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
       ],
     },
     {
+      bundle: '@building-in-one/bio-bundle-command',
+      manifests: [
+        {
+          id: 'bio-plugin-command',
+          entry: '@building-in-one/bio-plugin-command',
+          name: '命令运行时',
+          trustLevel: 'official',
+          capabilities: ['bio.command.dock'],
+          client: './client/index.js',
+        },
+      ],
+    },
+    {
       bundle: '@building-in-one/bio-bundle-arch',
       manifests: [
         {
@@ -66,7 +84,7 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
     },
   ],
   // 面向人/索引的能力标签；lock 里会排序去重。
-  capabilities: ['cad3d', 'ai.chat'],
+  capabilities: ['cad3d', 'ai.chat', 'bio.command.dock'],
   // 声明权限（第一版只校验 overrides 需要 profile.override，不做运行时授权）。
   permissions: ['ui.ribbon', 'cad.read', 'cad.write', 'ai.tools'],
   engines: {
