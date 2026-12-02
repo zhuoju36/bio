@@ -71,9 +71,13 @@ empty: {
 
 ### 2.3 页签顺序（bio-ui）
 
-`PLATFORM_RIBBON_TABS` 补固定 `order` 槽位：文件 10、建模 20、定义 30、指定 40、
-荷载 50、分析 60、结果 70、视图 80、工具 1000；初始页签读取 `rawTab.order`
-（此前被忽略）。struct profile 的页签相对顺序不变。
+`PLATFORM_RIBBON_TABS` 补固定 `order` 槽位：文件 10、建模 20、定义 30、
+节点 31、框架 32、面 33、体块 34、连接 35、指定 40、荷载 50、分析 60、
+结果 70、视图 80、工具 1000；初始页签读取 `rawTab.order`（此前被忽略）。
+P349 起「指定」页的按钮拆到五个对象页签，`assign` 的 40 槽位保留为空页签
+（struct profile 下无命令、不挂 DOM）。CAD / arch profile 没有对象页签命令，
+同样不会多出五格；CAD 自己的 `surface` / `solid`（单数）与对象页签
+`surfaces` / `solids`（复数）id 不冲突。
 
 ## 3. 测试与验证
 
