@@ -1,0 +1,264 @@
+{
+  "title": "P347 视口内核 Phase 2 性能对比（headless Chromium + SwiftShader）",
+  "generatedAt": "2026-12-02T13:45:53.178Z",
+  "baselineRef": "f42513fb",
+  "baselineRepo": "/tmp/p347-baseline",
+  "method": {
+    "environment": "Linux x64 headless Chromium 1234（Playwright），1600x1000，SwiftShader 软件光栅",
+    "ab": "同一进程、同一服务、同一夹具；基线页把 /plugins/bio-plugin-struct/** 路由到 Phase 1 提交的 git worktree（客户端源码），其余（宿主/three/服务）完全相同。",
+    "pointPick": "3 层夹具，pickMemberAt 50 次/轮，页面内 performance.now 中位数（5 轮）。",
+    "selection10k": "10×10 跨 × 30 层 = 10230 根构件；CDP Performance.getMetrics().ScriptDuration 差值；选中走 bio:struct-select-request；5 轮热身后中位数。",
+    "boxSelect10k": "10k 模型，从空白处右→左拖 80×80 px 交叉框选（端到端：pointerdown/up + 选择写回 + 下一帧）；CDP ScriptDuration 差值，5 轮中位数。",
+    "phase1": "p345-baseline.json 是 Phase 1（host，提交 481a97b3）单次采集；跨运行首帧/选择都有 ±20% 级波动，Phase 2 只把同机 A/B 当门禁，Phase 1 数字作趋势参考。"
+  },
+  "struct3": {
+    "pointPickMs": {
+      "host": {
+        "rounds": [
+          0.032,
+          0.017,
+          0.022,
+          0.015,
+          0.016,
+          0.016,
+          0.024,
+          0.018,
+          0.021
+        ],
+        "median": 0.018,
+        "min": 0.015
+      },
+      "baseline": {
+        "rounds": [
+          0.024,
+          0.017,
+          0.015,
+          0.018,
+          0.015,
+          0.014,
+          0.017,
+          0.021,
+          0.015
+        ],
+        "median": 0.017,
+        "min": 0.014
+      },
+      "deltaPct": 7.14,
+      "deltaMedianPct": 5.88
+    }
+  },
+  "selection10k": {
+    "host": {
+      "one": {
+        "count": 1,
+        "viewportOnly": 13.6,
+        "frameViewport": 13.76
+      },
+      "fifty": {
+        "count": 50,
+        "viewportOnly": 14.24,
+        "frameViewport": 14.26
+      }
+    },
+    "baseline": {
+      "one": {
+        "count": 1,
+        "viewportOnly": 13.2,
+        "frameViewport": 13.09
+      },
+      "fifty": {
+        "count": 50,
+        "viewportOnly": 13.86,
+        "frameViewport": 14.48
+      }
+    },
+    "deltaPct": {
+      "oneViewportOnly": 3.03,
+      "fiftyViewportOnly": 2.74,
+      "oneFrameViewport": 5.12,
+      "fiftyFrameViewport": -1.52
+    },
+    "rounds": {
+      "host": {
+        "one": {
+          "viewportOnly": [
+            16.09,
+            12.87,
+            17.26,
+            13.6,
+            12.87
+          ],
+          "frameViewport": [
+            13.76,
+            13.81,
+            13.43,
+            14.1,
+            13.43
+          ]
+        },
+        "fifty": {
+          "viewportOnly": [
+            13.87,
+            15.48,
+            14.24,
+            20.73,
+            13.94
+          ],
+          "frameViewport": [
+            14.26,
+            18.91,
+            13.43,
+            21.56,
+            13.99
+          ]
+        }
+      },
+      "baseline": {
+        "one": {
+          "viewportOnly": [
+            13.51,
+            12.85,
+            12.76,
+            13.38,
+            13.2
+          ],
+          "frameViewport": [
+            13.39,
+            13.09,
+            13.01,
+            13.08,
+            13.72
+          ]
+        },
+        "fifty": {
+          "viewportOnly": [
+            13.7,
+            17.45,
+            13.46,
+            13.86,
+            20.96
+          ],
+          "frameViewport": [
+            18.02,
+            14.9,
+            14.48,
+            14.27,
+            13.83
+          ]
+        }
+      }
+    }
+  },
+  "boxSelect10k": {
+    "host": {
+      "rounds": [
+        {
+          "scriptMs": 44.22,
+          "wallMs": 251
+        },
+        {
+          "scriptMs": 32.36,
+          "wallMs": 250
+        },
+        {
+          "scriptMs": 15.34,
+          "wallMs": 234
+        },
+        {
+          "scriptMs": 18.72,
+          "wallMs": 234
+        },
+        {
+          "scriptMs": 13.4,
+          "wallMs": 233
+        },
+        {
+          "scriptMs": 14.56,
+          "wallMs": 233
+        },
+        {
+          "scriptMs": 11.98,
+          "wallMs": 234
+        },
+        {
+          "scriptMs": 12.13,
+          "wallMs": 232
+        },
+        {
+          "scriptMs": 13.36,
+          "wallMs": 1087
+        }
+      ],
+      "median": 14.56,
+      "min": 11.98
+    },
+    "baseline": {
+      "rounds": [
+        {
+          "scriptMs": 69.28,
+          "wallMs": 283
+        },
+        {
+          "scriptMs": 20.22,
+          "wallMs": 251
+        },
+        {
+          "scriptMs": 19.32,
+          "wallMs": 233
+        },
+        {
+          "scriptMs": 13.99,
+          "wallMs": 234
+        },
+        {
+          "scriptMs": 13.95,
+          "wallMs": 235
+        },
+        {
+          "scriptMs": 14.77,
+          "wallMs": 234
+        },
+        {
+          "scriptMs": 14.4,
+          "wallMs": 234
+        },
+        {
+          "scriptMs": 14.79,
+          "wallMs": 252
+        },
+        {
+          "scriptMs": 13.14,
+          "wallMs": 233
+        }
+      ],
+      "median": 14.77,
+      "min": 13.14
+    },
+    "deltaPct": -8.83,
+    "deltaMedianPct": -1.42
+  },
+  "phase1": {
+    "source": "docs/ui-mockups/real/p345-baseline.json",
+    "committedHostMedian": {
+      "oneViewportOnly": 15.25,
+      "fiftyViewportOnly": 13.33
+    },
+    "committedRun": {
+      "oneViewportOnly": 14.66,
+      "fiftyViewportOnly": 13.47
+    },
+    "hostThisRun": {
+      "oneViewportOnly": 13.6,
+      "fiftyViewportOnly": 14.24
+    },
+    "deltaPct": {
+      "oneViewportOnly": -7.23,
+      "fiftyViewportOnly": 5.72
+    }
+  },
+  "gates": {
+    "pointPickWithin10Pct": true,
+    "boxSelectWithin10Pct": true,
+    "selection10kWithin10Pct": true
+  }
+}
