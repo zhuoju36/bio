@@ -35,6 +35,19 @@ const EXPECTED_PROFILE: BioProfile = {
       ],
     },
     {
+      bundle: '@building-in-one/bio-bundle-command',
+      manifests: [
+        {
+          id: 'bio-plugin-command',
+          entry: '@building-in-one/bio-plugin-command',
+          name: '命令运行时',
+          trustLevel: 'official',
+          capabilities: ['bio.command.dock'],
+          client: './client/index.js',
+        },
+      ],
+    },
+    {
       bundle: '@building-in-one/bio-bundle-arch',
       manifests: [
         {
@@ -62,7 +75,7 @@ test('arch base：清单是合法的 base bundle', () => {
 
 test('arch base：发布者与面向宿主的元数据', () => {
   assert.deepEqual(ARCH_SCHEME_BUNDLE.publisher, { id: 'bio', official: true, verified: true })
-  assert.deepEqual(ARCH_SCHEME_BUNDLE.capabilities, ['cad3d', 'ai.chat'])
+  assert.deepEqual(ARCH_SCHEME_BUNDLE.capabilities, ['cad3d', 'ai.chat', 'bio.command.dock'])
   assert.deepEqual(ARCH_SCHEME_BUNDLE.permissions, [
     'ui.ribbon',
     'cad.read',
@@ -72,14 +85,19 @@ test('arch base：发布者与面向宿主的元数据', () => {
   assert.deepEqual(ARCH_SCHEME_BUNDLE.engines, { bio: '>=0.1.0' })
 })
 
-test('arch base：层顺序是 AI → 三维 CAD，且沿用既有 layer 标签', () => {
+test('arch base：层顺序是 AI → 命令运行时 → 三维 CAD，且沿用既有 layer 标签', () => {
   assert.deepEqual(
     ARCH_SCHEME_BUNDLE.layers.map((layer) => layer.bundle),
-    ['@building-in-one/bio-bundle-ai', '@building-in-one/bio-bundle-arch'],
-    '与 P167 的 layers 顺序一致：AI 在前，装配报告也是这个顺序',
+    [
+      '@building-in-one/bio-bundle-ai',
+      '@building-in-one/bio-bundle-command',
+      '@building-in-one/bio-bundle-arch',
+    ],
+    'P344：命令运行时在三维 CAD 之前，保证 provider 注册时订阅者已就位',
   )
   assert.deepEqual(ARCH_SCHEME_BUNDLE.layers.flatMap((layer) => layer.manifests.map((m) => m.id)), [
     'bio-plugin-ai',
+    'bio-plugin-command',
     'bio-plugin-cad3d',
   ])
 })
@@ -95,12 +113,17 @@ test('arch base：base 单独组合出 profile / lock', () => {
   assert.deepEqual(composition.diagnostics, [])
   assert.deepEqual(composition.profile, EXPECTED_PROFILE)
   assert.deepEqual(composition.applied, ['arch-scheme'])
-  assert.deepEqual(composition.lock?.capabilities, ['ai.chat', 'cad3d'])
+  assert.deepEqual(composition.lock?.capabilities, ['ai.chat', 'bio.command.dock', 'cad3d'])
   assert.deepEqual(composition.lock?.layers, [
     {
       id: '@building-in-one/bio-bundle-ai',
       bundle: 'arch-scheme',
       manifests: ['bio-plugin-ai'],
+    },
+    {
+      id: '@building-in-one/bio-bundle-command',
+      bundle: 'arch-scheme',
+      manifests: ['bio-plugin-command'],
     },
     {
       id: '@building-in-one/bio-bundle-arch',

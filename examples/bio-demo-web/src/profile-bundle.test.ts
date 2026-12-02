@@ -36,6 +36,19 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
       ],
     },
     {
+      bundle: '@building-in-one/bio-bundle-command',
+      manifests: [
+        {
+          id: 'bio-plugin-command',
+          entry: '@building-in-one/bio-plugin-command',
+          name: '命令运行时',
+          trustLevel: 'official',
+          capabilities: ['bio.command.dock'],
+          client: './client/index.js',
+        },
+      ],
+    },
+    {
       bundle: '@building-in-one/bio-bundle-arch',
       manifests: [
         {
@@ -62,14 +75,18 @@ test('demo：arch-scheme 由 base bundle 组合，与旧手写 profile 逐字段
   assert.deepEqual(createArchSchemeProfile(), LEGACY_ARCH_SCHEME_PROFILE)
 })
 
-test('demo：arch-scheme 的层顺序仍是 AI → 三维 CAD（装配报告顺序）', () => {
+test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维 CAD（装配报告顺序）', () => {
   assert.deepEqual(
     ARCH_SCHEME_PROFILE.layers.map((layer) => layer.bundle),
-    ['@building-in-one/bio-bundle-ai', '@building-in-one/bio-bundle-arch'],
+    [
+      '@building-in-one/bio-bundle-ai',
+      '@building-in-one/bio-bundle-command',
+      '@building-in-one/bio-bundle-arch',
+    ],
   )
   assert.deepEqual(
     ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
-    ['bio-plugin-ai', 'bio-plugin-cad3d'],
+    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-cad3d'],
   )
 })
 
@@ -84,7 +101,7 @@ test('demo：PROFILES 顺序与 findProfile 不变', () => {
 
 test('demo：arch-scheme 的 capability 集合仍能从 bundle lock 读到', () => {
   const lock = composeBundles({ base: ARCH_SCHEME_BUNDLE }).lock
-  assert.deepEqual(lock?.capabilities, ['ai.chat', 'cad3d'])
+  assert.deepEqual(lock?.capabilities, ['ai.chat', 'bio.command.dock', 'cad3d'])
   assert.equal(lock?.generatedAt, undefined, 'lock 不写时间戳，保证可比较')
   assert.deepEqual(lock?.bundles, [
     { id: 'arch-scheme', version: '0.1.0', publisherId: 'bio', kind: 'base' },

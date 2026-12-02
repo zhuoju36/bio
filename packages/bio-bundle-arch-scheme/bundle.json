@@ -30,6 +30,21 @@
       ]
     },
     {
+      "bundle": "@building-in-one/bio-bundle-command",
+      "manifests": [
+        {
+          "id": "bio-plugin-command",
+          "entry": "@building-in-one/bio-plugin-command",
+          "name": "命令运行时",
+          "trustLevel": "official",
+          "capabilities": [
+            "bio.command.dock"
+          ],
+          "client": "./client/index.js"
+        }
+      ]
+    },
+    {
       "bundle": "@building-in-one/bio-bundle-arch",
       "manifests": [
         {
@@ -50,7 +65,8 @@
   ],
   "capabilities": [
     "cad3d",
-    "ai.chat"
+    "ai.chat",
+    "bio.command.dock"
   ],
   "permissions": [
     "ui.ribbon",
