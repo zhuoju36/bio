@@ -38,6 +38,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
+    "@building-in-one/bio-sdk": "workspace:*",
     "@building-in-one/bio-viewport": "workspace:*"
   },
   "peerDependencies": {
@@ -46,7 +47,6 @@
   },
   "devDependencies": {
     "@building-in-one/bio-host": "workspace:*",
-    "@building-in-one/bio-sdk": "workspace:*",
     "@types/three": "^0.187.0",
     "three": "^0.187.0"
   }
