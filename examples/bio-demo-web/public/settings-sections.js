@@ -472,6 +472,7 @@ function createAiFeedback(ui) {
   const testButton = Button({
     label: t('ai.settings.test'),
     variant: 'primary',
+    size: 'sm',
     title: t('ai.settings.test-disabled'),
     disabled: true,
   })
@@ -695,6 +696,7 @@ export function createPluginSettingsSections() {
         note.textContent = '改动即时生效，不需要重启'
         const resetButton = Button({
           label: '恢复默认',
+          size: 'sm',
           onClick: async () => {
             form.setStatus('恢复中…')
             try {
@@ -980,6 +982,7 @@ export function createPluginManagerSection() {
       const retry = Button({
         label: t('demo.settings.plugins.retry'),
         variant: 'secondary',
+        size: 'sm',
         onClick: () => {
           void refresh()
         },
@@ -1012,6 +1015,7 @@ export function createPluginManagerSection() {
       const installBtn = Button({
         label: t('demo.settings.plugins.ext.installBtn'),
         variant: 'primary',
+        size: 'sm',
         onClick: () => {
           void runInstall()
         },
@@ -1021,6 +1025,7 @@ export function createPluginManagerSection() {
       const checkUpdatesBtn = Button({
         label: t('demo.settings.plugins.ext.checkUpdatesBtn'),
         variant: 'secondary',
+        size: 'sm',
         onClick: () => {
           void runCheckUpdates()
         },
@@ -1030,6 +1035,7 @@ export function createPluginManagerSection() {
       const updateAllBtn = Button({
         label: t('demo.settings.plugins.ext.updateAllBtn'),
         variant: 'secondary',
+        size: 'sm',
         onClick: () => {
           void runUpdateAll()
         },
@@ -1039,6 +1045,7 @@ export function createPluginManagerSection() {
       const restartBtn = Button({
         label: t('demo.settings.plugins.ext.restartBtn'),
         variant: 'primary',
+        size: 'sm',
         onClick: () => {
           void runRestart()
         },
@@ -1105,6 +1112,7 @@ export function createPluginManagerSection() {
       const catalogLoadBtn = Button({
         label: t('demo.settings.plugins.catalog.loadBtn'),
         variant: 'secondary',
+        size: 'sm',
         onClick: () => {
           void loadCatalog(catalogLoaded)
         },
@@ -2319,6 +2327,7 @@ export function createUpdatesSection(options = {}) {
       const checkBtn = Button({
         label: t('demo.settings.updates.checkBtn'),
         variant: 'secondary',
+        size: 'sm',
         onClick: () => {
           void runCheck()
         },
@@ -2328,6 +2337,7 @@ export function createUpdatesSection(options = {}) {
       const applyBtn = Button({
         label: t('demo.settings.updates.applyBtn'),
         variant: 'primary',
+        size: 'sm',
         onClick: () => {
           void runApply()
         },
@@ -2338,6 +2348,7 @@ export function createUpdatesSection(options = {}) {
       const rollbackBtn = Button({
         label: t('demo.settings.updates.rollbackBtn'),
         variant: 'secondary',
+        size: 'sm',
         onClick: () => {
           void runRollback()
         },
@@ -2348,6 +2359,7 @@ export function createUpdatesSection(options = {}) {
       const restartBtn = Button({
         label: t('demo.settings.updates.restartBtn'),
         variant: 'primary',
+        size: 'sm',
         onClick: () => {
           void runRestart()
         },
@@ -2739,6 +2751,7 @@ export function createPythonSandboxSection() {
       const refreshBtn = Button({
         label: t('demo.settings.python.refreshBtn'),
         variant: 'secondary',
+        size: 'sm',
         onClick: () => {
           void load()
         },
@@ -2748,6 +2761,7 @@ export function createPythonSandboxSection() {
       const clearBtn = Button({
         label: t('demo.settings.python.clearCacheBtn'),
         variant: 'secondary',
+        size: 'sm',
         onClick: () => {
           void clearCache()
         },
