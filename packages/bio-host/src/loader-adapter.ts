@@ -226,6 +226,11 @@ export function createProfileRuntime(
           continue
         }
         tracked.delete(entry.pluginId)
+        try {
+          await runtime.loader.remove(entry.entryId)
+        } catch {
+          // 清理失败不覆盖真实诊断信息
+        }
         failed.push({
           id: entry.pluginId,
           reason: '插件已装载但构造失败（fiber 未进入 ACTIVE）。请查看 Host 日志。',
