@@ -1,4 +1,4 @@
-演示服务 PID=1454437（端口 5491，数据 /tmp/p331-acc-data）
+演示服务 PID=1547529（端口 5491，数据 /tmp/p331-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5491
 演示服务已启动：http://127.0.0.1:5491/
 PASS 演示服务启动（BIO_PROFILE=struct）
@@ -21,7 +21,7 @@ PASS P331-03 求解后 analysisReady=true：true
 PASS P331-03 求解但未验算时云图仍禁用
 PASS P331-03 云图禁用原因=请先运行验算
 PASS P331-04 运行验算不再自动弹结果对话框
-PASS P331-04 运行成功 toast 摘要：求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最大 D/C 0.8672
+PASS P331-04 运行成功 toast 摘要：钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最大 D/C 0.8672
 PASS P331-04 验算结果未过期
 PASS P331-04 验算给出最大 D/C：0.8672043268061204
 PASS P331-05 「D/C 云图」切到三维 resultColor 视图：resultColor
@@ -33,10 +33,9 @@ PASS P331-05 色条标题 = 钢结构 D/C 利用率：钢结构 D/C 利用率
 1.0000
 0.5000
 0.0000
-按构件包络最大 D/C，不按站/单元 · 最大 D/C 0.8672 · 色阶固定 0–1（0
 PASS P331-05 色阶上界有限正数：1
 PASS P331-05 线框仍只有 1 个构件批次：1
-PASS P331-06 改钢设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/steel-design/3MonR9YfPA396UpnIgM6iO.json","state":{"documentGuid":"3MonR9YfPA396Up
+PASS P331-06 改钢设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/steel-design/1Lg6icQrbAT97wxVcwKH_M.json","state":{"documentGuid":"1Lg6icQrbAT97wx
 PASS P331-06 参数变化后「D/C 云图」禁用并提示过期
 PASS P331-06 服务端把旧钢结果判为过期
 PASS P331-06 重新验算后云图恢复 3 根
@@ -62,9 +61,8 @@ PASS P331-10 色条标题 = 混凝土 D/C：混凝土 D/C
 1.0000
 0.5000
 0.0000
-按构件控制 D/C，不按站/单元 · 最大 D/C 0.3560 · 色阶固定 0–1（0 绿 / 0
 PASS P331-10 混凝土色阶上界有限正数：1
-PASS P331-11 改混凝土设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/concrete-design/3FNjp_HU12RAJFIC5Tm4nR.json","state":{"documentGuid":"3FNjp$HU12RA
+PASS P331-11 改混凝土设计参数 200：{"ok":true,"path":"/tmp/p331-acc-data/concrete-design/2JuFQZmN96ZAFxnRLAmzM1.json","state":{"documentGuid":"2JuFQZmN96ZA
 PASS P331-11 参数变化后混凝土「D/C 云图」禁用并提示过期
 PASS P331-11 服务端把旧混凝土结果判为过期
 PASS P331-11 混凝土重新验算后云图恢复 3 根

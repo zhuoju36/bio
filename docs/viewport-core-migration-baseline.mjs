@@ -43,9 +43,31 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
 const DEMO_DIR = resolve(REPO, 'examples/bio-demo-web')
 const OUT_DIR = resolve(REPO, 'docs/ui-mockups/real')
-const JSON_PATH = resolve(OUT_DIR, 'p343-baseline.json')
-const STRUCT_SHOT = resolve(OUT_DIR, 'p343-struct.png')
-const CAD3D_SHOT = resolve(OUT_DIR, 'p343-cad3d.png')
+/**
+ * 输出路径 / 截图前缀可覆盖：
+ *  - Phase 0 复现默认写 `p343-baseline.json` / `p343-*.png`；
+ *  - Phase 1 对比写 `p345-baseline.json` / `p345-*.png`，不覆盖 Phase 0 基线。
+ *
+ *   node docs/viewport-core-migration-baseline.mjs --profile=struct \
+ *     --out=docs/ui-mockups/real/p345-baseline.json --shot-prefix=p345
+ */
+function cliValue(name) {
+  const prefix = `--${name}=`
+  const match = process.argv.find((argument) => argument.startsWith(prefix))
+  return match === undefined ? null : match.slice(prefix.length)
+}
+const SHOT_PREFIX = cliValue('shot-prefix') ?? 'p343'
+/**
+ * 可选：结构视口的宿主路径（`host` / `legacy`）。缺省不拼查询参数，
+ * 即由业务默认值（Phase 1 起为 host）决定；A/B 时显式传 `--viewport-host=legacy`。
+ */
+const VIEWPORT_HOST_MODE = cliValue('viewport-host')
+const JSON_PATH = resolve(
+  REPO,
+  cliValue('out') ?? 'docs/ui-mockups/real/p343-baseline.json',
+)
+const STRUCT_SHOT = resolve(OUT_DIR, `${SHOT_PREFIX}-struct.png`)
+const CAD3D_SHOT = resolve(OUT_DIR, `${SHOT_PREFIX}-cad3d.png`)
 const STRUCT_FIXTURE = resolve(DEMO_DIR, 'examples/three-story-frame.project.json')
 
 const STRUCT_PORT = Number(process.env.BIO_P343_STRUCT_PORT ?? 5310)
@@ -594,7 +616,12 @@ async function runStruct(chromium, chromePath) {
     const consoleErrors = collectConsoleErrors(page)
     const probeState = await installProbes(page)
 
-    await page.goto(STRUCT_BASE, { waitUntil: 'domcontentloaded', timeout: 120_000 })
+    await page.goto(
+      VIEWPORT_HOST_MODE === null
+        ? STRUCT_BASE
+        : `${STRUCT_BASE}?bioViewportHost=${VIEWPORT_HOST_MODE}`,
+      { waitUntil: 'domcontentloaded', timeout: 120_000 },
+    )
     await page.waitForSelector('.bio-viewport canvas', { timeout: 120_000 })
     const threeProbeAvailable = await waitForThreeProbe(page)
     note('[struct] 视口已挂载')
