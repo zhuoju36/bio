@@ -35,6 +35,7 @@ import {
   Toolbar,
   Tree,
   attachTooltip,
+  createCommandService,
   createMenu,
   createPopover,
   createShell,
@@ -237,9 +238,24 @@ const clientTools = createClientToolRegistry({
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
 
+/**
+ * 命令运行时（P342）。
+ *
+ * 宿主在装配客户端插件**之前**建立服务：`bio-plugin-command` 订阅 provider
+ * 列表并负责 dock 标签，专业插件（cad）向同一服务注册 provider。顺序无关，
+ * 因此插件 apply 顺序变化不会导致标签晚出现或重复注册。
+ *
+ * 历史持久化/容量、注册表、解析、补全、会话都由 `@building-in-one/bio-command`
+ * 提供；这里只建实例，不写命令语义。
+ */
+const commandService = createCommandService()
+// 调试/验收钩子：与 `window.__draftViewportApi` 同一约定，不给插件 API 增加私有入口。
+window.__bioCommands = commandService
+
 const api = {
   shell,
   tools: clientTools,
+  commands: commandService,
   // 统一的 `<style>` 注入（P0）。客户端插件是服务端原样下发的浏览器模块，
   // 不能 import bio-ui；注入器因此经由 facade 暴露，插件只管传稳定 id + CSS，
   // 由 bio-ui 保证同一文档只插一次、卸载语义一致。

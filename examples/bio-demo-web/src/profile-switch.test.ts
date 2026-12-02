@@ -79,7 +79,7 @@ const STRUCT_REPORT = report([
   'bio-plugin-files',
 ])
 
-const CAD_REPORT = report(['bio-plugin-cad', 'bio-plugin-ai'])
+const CAD_REPORT = report(['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-ai'])
 
 /** arch-scheme 的完整装配：**AI 助手 + 三维 CAD**（按 layers 顺序）。 */
 const ARCH_REPORT = report(['bio-plugin-ai', 'bio-plugin-cad3d'])
@@ -229,9 +229,17 @@ test('切换成功：dispose → resetSession → apply(target)，active/能力/
   })
   assert.deepEqual(
     active.active.clientModules.map((item) => item.id),
-    ['bio-plugin-cad', 'bio-plugin-ai'],
+    ['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-ai'],
   )
-  assert.equal(active.active.clientModules[0]?.client, '/plugins/bio-plugin-cad/index.js')
+  assert.equal(
+    active.active.clientModules[0]?.client,
+    '/plugins/bio-plugin-command/index.js',
+    '命令运行时先于 CAD 下发，保证 CAD 注册 provider 时命令服务已存在',
+  )
+  assert.equal(
+    active.active.clientModules.find((item) => item.id === 'bio-plugin-cad')?.client,
+    '/plugins/bio-plugin-cad/index.js',
+  )
   assert.equal(active.clientDirs.get('bio-plugin-cad'), '/fake/bio-plugin-cad')
 
   assert.equal(store.read(), 'cad-only', '成功切换必须持久化选择')
@@ -486,10 +494,10 @@ test('arch-scheme 可被启动选择读回（env 与持久化）', () => {
 })
 
 test('clientModules 只下发装配成功的插件；failed 的不下发', () => {
-  const modules = clientModulesOf(CAD_ONLY_PROFILE, report(['bio-plugin-cad'], [
+  const modules = clientModulesOf(CAD_ONLY_PROFILE, report(['bio-plugin-command', 'bio-plugin-cad'], [
     { id: 'bio-plugin-ai', reason: '构造失败' },
   ]))
-  assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-cad'])
+  assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-command', 'bio-plugin-cad'])
 })
 
 test('profile 清单：arch-scheme 装 AI + 三维 CAD 两个插件', () => {
@@ -545,7 +553,11 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
     )
   }
   const cadIds = manifestsOf(CAD_ONLY_PROFILE).map((manifest) => manifest.id)
-  assert.deepEqual(cadIds, ['bio-plugin-cad', 'bio-plugin-ai'], 'cad-only 行为不变')
+  assert.deepEqual(
+    cadIds,
+    ['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-ai'],
+    'cad-only = 命令运行时 + CAD + AI（P342 起命令坞由薄插件注册）',
+  )
 })
 
 test('能力由装配报告推导，不访问运行时', () => {

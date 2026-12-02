@@ -31,6 +31,33 @@ const CAD_BASELINE = {
 }
 
 /**
+ * 命令运行时（P342）：**只有 cad-only 装配**。
+ *
+ * 薄插件只负责 capability + 「命令」dock 标签的生命周期；命令语义在
+ * `@building-in-one/bio-command`，执行在 CAD 的 `CommandProvider`。放在
+ * CAD 之前，客户端模块先装出 `api.commands` 的消费方，CAD 后装时注册
+ * provider 即出现标签——顺序反过来也能工作（服务在 app.js 建立），但先装
+ * 命令插件让「没有 provider 就没有空 tab」在首屏最直观。
+ *
+ * 不放进 struct / arch-scheme：这两个 profile 没有二维命令 provider，
+ * 装上也只会得到一个空命令坞（arch-scheme 的 3D 命令栏仍在 Phase 3 之前
+ * 由 `bio-plugin-cad3d` 自己持有）。
+ */
+const COMMAND_LAYER = {
+  bundle: '@building-in-one/bio-bundle-command',
+  manifests: [
+    {
+      id: 'bio-plugin-command',
+      entry: '@building-in-one/bio-plugin-command',
+      name: '命令运行时',
+      trustLevel: 'official' as const,
+      capabilities: ['bio.command.dock'],
+      client: './client/index.js',
+    },
+  ],
+}
+
+/**
  * AI 助手：与 CAD / 结构平行的一层插件。
  *
  * 对 CAD 只有**软依赖**（ADR-0016 §六）：没有图纸能力时 AI 插件照常加载，
@@ -195,11 +222,12 @@ export const STRUCT_PROFILE: BioProfile = {
 }
 
 /** 只装 CAD，不装任何专业。 */
+/** 只装 CAD、命令运行时与 AI。 */
 export const CAD_ONLY_PROFILE: BioProfile = {
   id: 'cad-only',
   name: '二维绘图',
   description: '不装专业插件时的 2D 图纸编辑器',
-  layers: [CAD_BASELINE, AI_LAYER],
+  layers: [COMMAND_LAYER, CAD_BASELINE, AI_LAYER],
 }
 
 /**

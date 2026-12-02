@@ -19,6 +19,9 @@
   ],
   "references": [
     {
+      "path": "../bio-command"
+    },
+    {
       "path": "../bio-i18n"
     }
   ]

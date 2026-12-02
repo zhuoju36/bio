@@ -1,4 +1,5 @@
 import type { ClientToolRegistry } from './client-tools.ts'
+import type { CommandService } from './command-service.ts'
 import type { MessageDialogApi } from './message-dialogs.ts'
 import type { UiPrimitives } from './primitives.ts'
 import type {
@@ -90,6 +91,14 @@ export interface ClientPluginApi {
    * 两者在 AI 侧合并。
    */
   readonly tools: ClientToolRegistry
+  /**
+   * 命令运行时服务（P342）。
+   *
+   * 由宿主在装配前建立并挂到 facade 上；`bio-plugin-command` 注册 dock 标签，
+   * 专业插件注册自己的 `CommandProvider`。旧宿主可以没有它——命令插件应
+   * 按 `api.commands !== undefined` 判断并给出可诊断的降级，而不是假装可用。
+   */
+  readonly commands?: CommandService
 }
 
 /**
