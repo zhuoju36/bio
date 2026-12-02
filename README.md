@@ -102,7 +102,7 @@ pnpm run demo:web      # 启动本地工作台服务 → http://127.0.0.1:5199
 node packages/bio-cli/dist/cli.js --profile structural
 ```
 
-> 零运行时核心依赖：契约包（`bio-core`、`bio-geo`、`bio-draft`、`bio-solid`、`bio-mesh`）只使用标准 JS/Web API；结构有限元与二维几何 WASM 分别来自姊妹仓 [`fem-rs`](../fem-rs) 与 [`draft-rs`](../draft-rs)。
+> 零运行时核心依赖：契约包（`bio-core`、`bio-geo`、`bio-draft`、`bio-solid`、`bio-mesh`）只使用标准 JS/Web API；结构有限元与二维几何 WASM 分别来自姊妹仓 [`fem-rs`](https://github.com/zhuoju36/fem-rs) 与 [`draft-rs`](https://github.com/zhuoju36/draft-rs)。
 
 ---
 
@@ -175,9 +175,9 @@ bio/
 
 ## 相关项目
 
-- [`fem-rs`](../fem-rs) —— Rust 结构有限元内核 → WASM → TS
-- [`draft-rs`](../draft-rs) —— Rust 二维 DXF/DWG I/O 与几何内核 → WASM
-- [`bio-site`](../bio-site) —— BiO 官方网站与双语手册站点
+- [`fem-rs`](https://github.com/zhuoju36/fem-rs) —— Rust 结构有限元内核 → WASM → TS
+- [`draft-rs`](https://github.com/zhuoju36/draft-rs) —— Rust 二维 DXF/DWG I/O 与几何内核 → WASM
+- [`bio-site`](https://github.com/zhuoju36/bio-site) —— BiO 官方网站与双语手册站点
 
 ---
 
