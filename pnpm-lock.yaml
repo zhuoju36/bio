@@ -522,6 +522,8 @@ importers:
 
   packages/bio-updater: {}
 
+  packages/bio-viewport: {}
+
 packages:
 
   '@bcoe/v8-coverage@1.0.2':
