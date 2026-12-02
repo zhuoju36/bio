@@ -113,16 +113,25 @@ export interface RibbonTabSpec {
 export type RibbonGroupLabel = string | (() => string)
 
 /**
- * 平台默认的七个选项卡。
+ * 平台默认的选项卡。
  *
- * 顺序即显示顺序：文件 → 建模 → 定义 → 指定 → 荷载 → 分析 → 结果 → 视图 → 工具。
+ * 顺序即显示顺序：文件 → 建模 → 定义 → 节点 → 框架 → 面 → 体块 → 连接 →
+ * 荷载 → 分析 → 结果 → 视图。
  * 这是国内结构软件（SAP2000 中文版 / MIDAS / YJK / PKPM）共同的阅读顺序：
- * 先"画"，再"定义"，再"加荷载"，然后"算"和"看"，工具类放最后。
+ * 先"画"，再"定义"，再按对象指定，然后"加荷载"，最后"算"和"看"。
+ *
+ * P349：原「指定」（assign）页的按钮按对象拆到节点 / 框架 / 面 / 体块 / 连接
+ * 五个页签。五个页签保留在平台默认表里，其它 profile 没有对应命令时由
+ * `syncTabVisibility()` 判定为空并**不挂进 DOM**（空页签在界面上不存在），
+ * 所以 cad / arch 等 profile 的页签条不会多出五格。
+ * 旧 `assign` 页签仍留在表里（别的宿主仍可能注册 assign 命令）；struct
+ * profile 不再注册任何 assign 命令，它同样按空页签规则自动消失。
  *
  * 每页的 `order` 是**固定槽位**（10/20/…/80），插件页签用槽位之间的空隙
  * 插入自己的页签——CAD 的「编辑」在 15、「曲线」在 85…「变换」在 90，
  * 于是 cad-only / arch-scheme 下的阅读顺序是文件 → 编辑 → 视图 → 曲线 → …
- * 而 struct profile 仍只有平台页签、顺序与从前完全一致。
+ * 对象页签取 31–35，正好落在「定义」30 与「荷载」50 之间；`assign` 的 40
+ * 空槽位保留给仍注册 assign 命令的宿主。
  */
 export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   /**
@@ -141,11 +150,31 @@ export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   { id: 'model', title: () => t('ribbon.tab.model'), order: 20 },
   { id: 'define', title: () => t('ribbon.tab.define'), order: 30 },
   /**
-   * 「指定」（Assign）：按对象分组集中放置**属性指定**命令（节点 / 框架 /
-   * 连接 / 面 / 体块）。放在「定义」与「荷载」之间：定义 = 建"可被引用的东西"
-   * （截面 / 材料 / 工况），指定 = 把已有定义赋给选中对象，荷载 = 施加外因。
-   * 这条顺序与 SAP2000 的 Define → Assign → Loads 一致（见
-   * `docs/ribbon-assign-tab.md`）。
+   * 对象页签（P349）：按对象种类集中放置**定义 + 指定**命令，取代原来
+   * 「定义」页的截面按钮与整个「指定」页。
+   *
+   * 顺序与 SAP2000 / MIDAS 的"按对象找命令"一致：节点 → 框架 → 面 → 体块 →
+   * 连接。`order` 用 31–35 的连续槽位，保证它们严格落在「定义」30 与
+   * 「荷载」50 之间；不占用 `assign` 的 40，是因为旧宿主/其它 profile 仍可能
+   * 注册 assign 命令（空 assign 页签在 struct profile 下自动隐藏）。
+   *
+   * `id` 用复数（`frames` / `surfaces` / `solids` / `links`）避免与 CAD 插件的
+   * `surface` / `solid` 页签 id 冲突：同一个 shell 可能同时装配结构工作台与
+   * CAD3D 插件，重复页签 id 会让功能区直接抛错。
+   */
+  { id: 'nodes', title: () => t('ribbon.tab.nodes'), order: 31 },
+  { id: 'frames', title: () => t('ribbon.tab.frames'), order: 32 },
+  { id: 'surfaces', title: () => t('ribbon.tab.surfaces'), order: 33 },
+  { id: 'solids', title: () => t('ribbon.tab.solids'), order: 34 },
+  { id: 'links', title: () => t('ribbon.tab.links'), order: 35 },
+  /**
+   * 「指定」（Assign）：保留空页签给仍使用它的宿主/profile。
+   *
+   * P349 起 struct profile 的两组命令（定义页截面、指定页五组属性）都迁到
+   * 上面的对象页签，这里不再注册任何命令；`bio-ui` 的可见性规则是"没有命令
+   * 的页签不挂进 DOM"，所以用户看不到空「指定」页。
+   * 不删这个槽位是刻意的：删掉平台页签会让**别的 profile** 注册的 assign
+   * 命令落空（`registerCommand` 对未知 tab 会退回最后一个页签并告警）。
    */
   { id: 'assign', title: () => t('ribbon.tab.assign'), order: 40 },
   { id: 'load', title: () => t('ribbon.tab.load'), order: 50 },

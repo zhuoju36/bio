@@ -1389,7 +1389,7 @@ export function flattenModelTree(model, options = {}) {
         groupKey: group.key,
         text: group.empty,
         depth: 1,
-        // 空定义组可以点进「定义 → 截面/材料…」新建（动作是可选元数据，
+        // 空定义组可以点进「框架/面 → 截面…」或「定义 → 材料…」新建（动作是可选元数据，
         // 渲染时仍按普通说明行显示，只是光标变成可点）。
         action: group.emptyAction,
       })
@@ -1505,7 +1505,7 @@ function clearRowDataset(element) {
   for (const key of TREE_DATASET_KEYS) delete element.dataset[key]
 }
 
-/** 打开「定义 → 截面…/材料…」（树的空组提示用；编辑入口不在这里新建）。 */
+/** 打开「框架/面 → 截面…」或「定义 → 材料…」（树的空组提示用；编辑入口不在这里新建）。 */
 function openDefinitionDialog(kind, view) {
   const api = view?.api
   if (!canOpenDialog(api)) {
@@ -1634,7 +1634,7 @@ function handleTreeRowClick(row, view) {
   }
   if (item.kind === 'section' || item.kind === 'material') {
     // 只读定义行：点击不打开编辑窗口，而是选中引用它的构件并过滤构件表
-    // （编辑仍在「定义 → 截面…/材料…」）。
+    // （编辑仍在「框架/面 → 截面…」或「定义 → 材料…」）。
     view?.onDefinitionSelect?.({ kind: item.kind, id: item.id })
     return
   }

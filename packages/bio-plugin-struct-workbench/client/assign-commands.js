@@ -1,5 +1,9 @@
 /**
- * 「指定」页（Assign）的五组命令：节点 / 框架 / 连接 / 面 / 体块。
+ * P349：对象页签（节点 / 框架 / 面 / 体块 / 连接）的**指定命令**。
+ *
+ * 这些命令原来集中在「指定」（assign）页的五组里。P349 把「指定」页拆成五个
+ * 对象页签：每组命令保持自己的稳定 id、组标题、可用性、选择过滤、run、图标与
+ * 大小，只改 `tab` 与同页内 `order`（面 30–33，体块 40–41，连接 50）。
  *
  * ## 为什么单独一个模块
  *
@@ -42,16 +46,32 @@ import {
 import { blockedNotice, blockedSolvingNotice, canEditModel, guardModelEdit } from './model-lock.js'
 import { deriveNodes } from './nodes.js'
 
-/** 「指定」页的选项卡 id（与 `docs/ribbon-assign-tab.md` 一致）。 */
-export const ASSIGN_TAB = 'assign'
+/**
+ * 对象页签 id（P349）：与 `bio-ui` 的 `PLATFORM_RIBBON_TABS` 一一对应。
+ *
+ * 用复数 `frames` / `surfaces` / `solids` / `links` 是为了不与 CAD 插件的
+ * `surface` / `solid` 页签 id 冲突（同一个 shell 可能同时装配两套插件）。
+ */
+export const OBJECT_TABS = Object.freeze({
+  nodes: 'nodes',
+  frames: 'frames',
+  surfaces: 'surfaces',
+  solids: 'solids',
+  links: 'links',
+})
 
-/** 组顺序：节点 → 框架 → 连接 → 面 → 体块（按对象由点到体）。 */
+/**
+ * 组顺序：节点 → 框架 → 面 → 体块 → 连接（按对象由点到体）。
+ *
+ * 每个组现在独占一个页签，`order` 只用于命令在页签内的先后；组 id（`assign.*`）
+ * 保持稳定，避免切语言/改布局时把命令拆错组。
+ */
 const GROUPS = Object.freeze({
-  nodes: { id: 'assign.nodes', order: 10 },
-  frames: { id: 'assign.frames', order: 20 },
-  links: { id: 'assign.links', order: 30 },
-  surfaces: { id: 'assign.surfaces', order: 40 },
-  solids: { id: 'assign.solids', order: 50 },
+  nodes: { id: 'assign.nodes', tab: OBJECT_TABS.nodes, order: 10 },
+  frames: { id: 'assign.frames', tab: OBJECT_TABS.frames, order: 20 },
+  surfaces: { id: 'assign.surfaces', tab: OBJECT_TABS.surfaces, order: 30 },
+  solids: { id: 'assign.solids', tab: OBJECT_TABS.solids, order: 40 },
+  links: { id: 'assign.links', tab: OBJECT_TABS.links, order: 50 },
 })
 
 function groupLabelOf(group) {
@@ -235,13 +255,14 @@ export function createAssignCommands({ api, source, store }) {
     commands.push({
       id: spec.id,
       title: () => t(spec.titleKey),
-      tab: ASSIGN_TAB,
+      // P349：每组独占一个对象页签（组里带上 tab，避免 16 条命令各写一次）。
+      tab: spec.group.tab,
       group: spec.group.id,
       groupLabel: groupLabelOf(spec.groupKey),
       order: spec.order,
-      // 指定页的命令名较长（端部释放/面截面/节点约束…）；small 按钮会把
-      // 标签截成“端部释…”并只剩一个汉字图标（P137 视觉复核）。large 让
-      // 图标+完整标签都可见，16 条命令在 1600px 内仍能排下。
+      // 命令名较长（端部释放/面截面/节点约束…）；small 按钮会把标签截成
+      // “端部释…”并只剩一个汉字图标（P137 视觉复核）。small 让 16 条命令在
+      // 原指定页 1600px 内排下；P349 拆页后仍保持同一大小，不改变按钮外观。
       size: 'small',
       icon: spec.icon,
       enabled: enabledFor(store, spec.kind),
@@ -345,25 +366,13 @@ export function createAssignCommands({ api, source, store }) {
     open: (options) => openFrameTaperAssignDialog(api, options),
   })
 
-  /* ── 连接 ─────────────────────────────────────────────────────── */
-  add({
-    id: 'struct.assign.link-stiffness',
-    titleKey: 'workbench.assign.command.link-stiffness',
-    group: GROUPS.links,
-    groupKey: 'links',
-    order: 30,
-    icon: ASSIGN_ICONS.linkStiffness,
-    kind: 'link',
-    open: (options) => openLinkStiffnessAssignDialog(api, options),
-  })
-
   /* ── 面 ───────────────────────────────────────────────────────── */
   add({
     id: 'struct.assign.surface-section',
     titleKey: 'workbench.assign.command.surface-section',
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
-    order: 40,
+    order: 30,
     icon: ASSIGN_ICONS.surfaceSection,
     kind: 'surface',
     open: (options) => openSurfaceSectionAssignDialog(api, options),
@@ -373,7 +382,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.thickness',
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
-    order: 41,
+    order: 31,
     icon: ASSIGN_ICONS.thickness,
     kind: 'surface',
     open: (options) => openSurfaceThicknessAssignDialog(api, options),
@@ -383,7 +392,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.surface-behavior',
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
-    order: 42,
+    order: 32,
     icon: ASSIGN_ICONS.surfaceBehavior,
     kind: 'surface',
     open: (options) => openSurfaceBehaviorAssignDialog(api, options),
@@ -393,7 +402,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.material',
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
-    order: 43,
+    order: 33,
     icon: ASSIGN_ICONS.material,
     kind: 'surface',
     open: (options) =>
@@ -406,7 +415,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.material',
     group: GROUPS.solids,
     groupKey: 'solids',
-    order: 50,
+    order: 40,
     icon: ASSIGN_ICONS.material,
     kind: 'solid',
     open: (options) =>
@@ -417,12 +426,24 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.solid-hint',
     group: GROUPS.solids,
     groupKey: 'solids',
-    order: 51,
+    order: 41,
     icon: ASSIGN_ICONS.solidHint,
     kind: 'solid',
     open: (options) => {
       void openSolidAnalysisHint(api, options)
     },
+  })
+
+  /* ── 连接 ─────────────────────────────────────────────────────── */
+  add({
+    id: 'struct.assign.link-stiffness',
+    titleKey: 'workbench.assign.command.link-stiffness',
+    group: GROUPS.links,
+    groupKey: 'links',
+    order: 50,
+    icon: ASSIGN_ICONS.linkStiffness,
+    kind: 'link',
+    open: (options) => openLinkStiffnessAssignDialog(api, options),
   })
 
   /**
