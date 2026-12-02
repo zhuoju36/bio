@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { Table } from './table.ts'
+import { Table, TABLE_STYLES } from './table.ts'
 import type { TableColumn } from './table.ts'
 import { StubDocument, allElements, byClass, stub } from './test-dom.ts'
 
@@ -473,4 +473,26 @@ test('Table（B3）：惰性行源只构造可见行，onRowClick 不触发内�
   assert.equal(rowsOf(view.element).at(-1)?.dataset.rowKey, 'r99999')
   assert.ok(built < 60, `滚动到底后仍只构造窗口行，实际 ${built}`)
   view.destroy()
+})
+
+/**
+ * P333：粘性表头的层叠契约（真机上表现为"滚动时内容透出表头"与
+ * "打开组覆盖对话框时表头压在新窗口上"）。
+ *
+ * 这两条都只能由 CSS 修：滚动容器必须 `isolation: isolate` 形成自己的
+ * 层叠上下文，表头必须有不透明背景且 z-index 高于表体。测试直接钉住
+ * `TABLE_STYLES` 的声明（StubDocument 不解析样式，跑不起真实像素）。
+ */
+test('Table（P333）：粘性表头隔离在滚动容器内，背景不透明、z-index 高于表体', () => {
+  const scrollRule = TABLE_STYLES.match(/\.bio-ui-table-scroll\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(scrollRule, /overflow:\s*auto/, '滚动容器保留 overflow:auto')
+  assert.match(scrollRule, /isolation:\s*isolate/, '滚动容器必须形成独立层叠上下文')
+  assert.match(scrollRule, /position:\s*relative/, '相对定位给粘性表头提供包含块')
+
+  const stickyRule = TABLE_STYLES.match(/\.bio-ui-table--sticky thead th\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(stickyRule, /position:\s*sticky/)
+  assert.match(stickyRule, /background-color:\s*var\(--bio-panel\)/, '表头背景不透明（不依赖继承）')
+  assert.match(stickyRule, /background-image:\s*none/, '清掉可能透视的背景图')
+  const zIndex = Number(stickyRule.match(/z-index:\s*(\d+)/)?.[1] ?? '0')
+  assert.ok(zIndex >= 2, `表头 z-index 必须高于表内其余定位元素，实际 ${zIndex}`)
 })

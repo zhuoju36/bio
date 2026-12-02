@@ -28,6 +28,9 @@
  * - `list()`：当前已注册 provider 的只读摘要（`{id, label, group, unit}`），
  *   按功能区的显示顺序（`order` + 注册顺序）。专业插件可以据此判断自己的
  *   provider 是否真的可用，而不是只看到 API 存在就切。
+ * - `ready(providerId)`（P333）：provider 当前是否能对**当前求解上下文**给出
+ *   非空数据。专业插件运行验算后可以等它变 true 再 `open`，避免"视图切过去
+ *   但 provider 的 state 还没刷回来"时闪一条"暂无结果"提示。
  *
  * 本模块**不 import three / DOM**，store 以参数注入，因此可以在
  * `node --test` 里直接钉住；`index.js` 只负责把实例挂到 facade。
@@ -55,7 +58,11 @@ export const STRUCT_RESULT_VIEW_API_KEY = 'structResultView'
  *     list?: () => object[],
  *   },
  * }} [options]
- * @returns {{ open: (providerId: unknown) => boolean, list: () => Array<object> }}
+ * @returns {{
+ *   open: (providerId: unknown) => boolean,
+ *   list: () => Array<object>,
+ *   ready: (providerId: unknown) => boolean,
+ * }}
  */
 export function createStructResultViewApi({ store, providers } = {}) {
   const getProvider =
@@ -91,7 +98,27 @@ export function createStructResultViewApi({ store, providers } = {}) {
     }
   }
 
-  return { open, list }
+  /**
+   * provider 当前是否给得出数据。
+   *
+   * 专业插件用它做"运行完成 → 等数据就绪 → 再切视图"的同步点：provider 的
+   * 缓存刷新是异步的，太早切会闪一条"暂无结果"。读不到上下文/抛错一律 false
+   * （宁可多等一帧，也不把空数据当成已就绪）。
+   */
+  const ready = (providerId) => {
+    if (typeof providerId !== 'string' || providerId === '') return false
+    const provider = getProvider(providerId)
+    if (provider === null || typeof provider.get !== 'function') return false
+    if (typeof store?.resultColorContext !== 'function') return false
+    try {
+      const payload = provider.get(store.resultColorContext())
+      return payload !== null && payload !== undefined
+    } catch {
+      return false
+    }
+  }
+
+  return { open, list, ready }
 }
 
 /**

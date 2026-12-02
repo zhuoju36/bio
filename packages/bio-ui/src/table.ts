@@ -288,6 +288,12 @@ export const TABLE_STYLES = `
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  /* P333：粘性表头必须留在**表格自己的层叠上下文**里。
+     否则 sticky th 的 z-index 会与对话框层（.bio-dialog-layer）里的
+     后开窗口直接比较——在结果对话框上再打开"组覆盖项"时，底层表格的
+     表头会压在新窗口内容上。isolation 让表头永远不可能画到表格外面。 */
+  position: relative;
+  isolation: isolate;
 }
 
 .bio-ui-table-el {
@@ -442,7 +448,14 @@ export const TABLE_STYLES = `
 .bio-ui-table--sticky thead th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* 表头要在数据单元格之上；滚动容器已 isolation，这个 2 只与表内的
+     列宽拖拽手柄（z-index: 2）/填充列比较，不会逃出表格。 */
+  z-index: 2;
+  /* 显式不透明背景：主题 token 本身是不透明色，但背景图/继承的
+     background-image 可能让滚动内容透出来，这里一并清掉。 */
+  background-color: var(--bio-panel);
+  background-image: none;
+  background-clip: padding-box;
 }
 
 .bio-ui-table-el thead th.is-numeric {
