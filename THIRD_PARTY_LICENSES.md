@@ -49,6 +49,7 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 | [`opencascade.js`](https://github.com/donalffons/opencascade.js)（内含 **OCCT** V7_4_0p1） | 1.1.1 | **LGPL-2.1-only**（上游 OCCT 为 LGPL-2.1 + 附例外条款） | `examples/bio-demo-web`（三维实体内核，`/api/solid/*`） | npm 依赖；运行时从 `dist/` 读取 `opencascade.wasm.js`（330 KB）+ `opencascade.wasm.wasm`（65.8 MB） | **最需要留意的一项**，见 §4 |
 | [`OpenCASCADE Technology (OCCT)`](https://github.com/Open-Cascade-SAS/OCCT) | 7.9.1（K2 实测） | **LGPL-2.1 + exception** | `native/occt-sidecar`（原生后端 sidecar，K2） | 构建脚本下载固定 tag 源码，动态链接共享库；仓库不提交源码/二进制 | 见 §4.4；提供源码获取方式与可替换库 |
 | [`nlohmann/json`](https://github.com/nlohmann/json) | 3.11.3 | **MIT** | `native/occt-sidecar`（sidecar 线协议） | 单头文件 vendored：`native/occt-sidecar/third_party/nlohmann/` | 保留 `LICENSE.MIT`（版权行） |
+| [`Pyodide`](https://github.com/pyodide/pyodide) | 0.27.5（运行时按需加载） | **MPL-2.0** | `bio-plugin-python-sandbox`（AI 隔离 Python WASM 沙箱） | 不入库、不打进 npm 包；运行时从 `~/.bio/runtime/pyodide/` 或 `BIO_PYODIDE_DIR` 加载 | 文件级 copyleft，不传染 BiO 平台；若离线镜像一并分发 Pyodide 资产须随附 MPL-2.0 全文 |
 
 补充事实：
 
