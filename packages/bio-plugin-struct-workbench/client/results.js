@@ -38,10 +38,11 @@ const TRANSLATION_DOF_COUNT = 3
 /** 结果表的观感（与底栏表格同一套变量；结果面板只有摘要卡片，不引表格组件）。 */
 const TABLE_STYLE = 'width:100%;border-collapse:collapse;font:12px system-ui,sans-serif'
 const TABLE_HEAD_STYLE =
-  'text-align:right;padding:4px 6px;border-bottom:1px solid #26313d;' +
-  'color:#9fb3c6;font-weight:600;white-space:nowrap'
+  'text-align:right;padding:4px 6px;border-bottom:1px solid var(--bio-table-line);' +
+  'color:var(--bio-muted);font-weight:600;white-space:nowrap'
 const TABLE_CELL_STYLE =
-  'text-align:right;padding:3px 6px;border-bottom:1px solid #1c2732;color:#d8e2ec'
+  'text-align:right;padding:3px 6px;border-bottom:1px solid var(--bio-table-line);' +
+  'color:var(--bio-text)'
 
 /**
  * 求扁平结果数组里平动与转动各自绝对值最大的分量。

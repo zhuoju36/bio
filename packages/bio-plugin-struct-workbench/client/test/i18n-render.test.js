@@ -142,7 +142,6 @@ test('英文渲染：工况树状态徽标与摘要', () => {
       tree.summary,
       en('workbench.case-tree.summary', {
         cases: tree.counts.total,
-        combinations: document.loadCombinations.length,
         finished: tree.counts.finished,
         notRun: tree.counts['not-run'],
         couldNotStart: tree.counts['could-not-start'],
