@@ -24,10 +24,13 @@ import { createMemoryBackend, createDraftService } from '@building-in-one/bio-dr
 import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 import { createHost, createProfileRuntime, installLoader } from '@building-in-one/bio-host'
 // 只为把插件的 `declare module 'cordis'` 带进本文件作用域（`import type` 运行时被擦除）：
-// `ctx.struct` 来自旧插件，`ctx.structAnalysis` 来自工作台。
+// `ctx.struct` 来自旧插件，`ctx.structAnalysis` 来自工作台，`ctx.viewport3d`
+// 来自 Phase 6 的视口薄插件。
 import type { StructService } from '@building-in-one/bio-plugin-struct'
 import type {} from '@building-in-one/bio-plugin-struct-workbench'
+import type {} from '@building-in-one/bio-plugin-viewport'
 
+import { applyOverrides } from './plugin-overrides.ts'
 import { ARCH_SCHEME_PROFILE, CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
 import { capabilitiesOf } from './profile-switch.ts'
 
@@ -105,6 +108,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     assert.deepEqual(report.failed, [], 'profile 的清单应全部装配成功（失败要写明原因）')
     const applied = report.applied.map((entry) => entry.pluginId)
     for (const id of [
+      'bio-plugin-viewport',
       'bio-plugin-struct',
       'bio-plugin-struct-workbench',
       'bio-plugin-struct-multistory',
@@ -114,6 +118,9 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     ]) {
       assert.ok(applied.includes(id), `${id} 应已装配；实际：${applied.join(', ')}`)
     }
+    // Phase 6：薄插件的服务槽位真的装着（不是只出现在清单里）。
+    assert.equal(typeof host.ctx.viewport3d.createHost, 'function', 'ctx.viewport3d 应可用')
+    assert.equal(host.ctx.viewport3d.capability, 'viewport3d')
     assert.ok(host.ctx.steelDesign !== undefined, '钢结构设计服务应已装配（ctx.steelDesign）')
     assert.ok(host.ctx.concreteDesign !== undefined, '混凝土设计服务应已装配（ctx.concreteDesign）')
     assert.equal(
@@ -135,6 +142,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       struct: true,
       structAnalysis: true,
       ai: true,
+      viewport3d: true,
     })
 
     // 提取：不是"方法存在"，而是真的能提取一次（定义引用齐全）。
@@ -181,6 +189,8 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
       struct: false,
       structAnalysis: false,
       ai: true,
+      viewport3d: false,
+      // 二维图纸不需要三维视口：cad-only 不装薄插件。
     })
     // 能力不是只看清单：CAD 服务真的装着（构造器已经读过一次 draft-io 版本）。
     assert.equal(typeof host.ctx.cad.open, 'function')
@@ -192,7 +202,7 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
   }
 })
 
-test('装配：arch-scheme 装 AI + 命令运行时 + 三维 CAD（不需要 DRAFT 模块）', async () => {
+test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD（不需要 DRAFT 模块）', async () => {
   const host = createHost()
   await host.start()
   installLoader(host, { root: APP_ROOT })
@@ -205,8 +215,8 @@ test('装配：arch-scheme 装 AI + 命令运行时 + 三维 CAD（不需要 DRA
     assert.deepEqual(report.failed, [], 'arch-scheme 的清单应全部装配成功')
     assert.deepEqual(
       report.applied.map((entry) => entry.pluginId),
-      ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-cad3d'],
-      '建筑方案 = AI + 命令运行时 + 三维 CAD，按 layers 顺序装配；不能混入 struct / CAD',
+      ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-viewport', 'bio-plugin-cad3d'],
+      '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD，按 layers 顺序装配；不能混入 struct / CAD',
     )
     assert.deepEqual(report.degraded, [])
     assert.deepEqual(capabilitiesOf(report), {
@@ -215,6 +225,7 @@ test('装配：arch-scheme 装 AI + 命令运行时 + 三维 CAD（不需要 DRA
       struct: false,
       structAnalysis: false,
       ai: true,
+      viewport3d: true,
     })
     // 服务端入口是最小插件：不注册 ctx.cad3d、也不要求内核已加载。
     assert.equal(host.ctx.cad, undefined)
@@ -222,5 +233,41 @@ test('装配：arch-scheme 装 AI + 命令运行时 + 三维 CAD（不需要 DRA
   } finally {
     await runtime.dispose()
     await host.stop()
+  }
+})
+
+test('装配：禁用视口薄插件不破坏 struct（库直连回退），viewport3d 能力如实为 false', async () => {
+  const host = createHost()
+  await host.start()
+  installLoader(host, { root: APP_ROOT })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const runtime = createProfileRuntime(host, { root: APP_ROOT })
+  const draftStub = createDraftStub()
+
+  try {
+    const disabled = applyOverrides(STRUCT_PROFILE, ['bio-plugin-viewport'])
+    assert.deepEqual(disabled.warnings, [], '禁用视口薄插件是允许的，不应产生"缺依赖"警告')
+
+    const report = await runtime.apply(withTestKernels(disabled.profile, draftStub.modulePath))
+    assert.deepEqual(report.failed, [], '禁用可选薄插件不能让整个 profile 装配失败')
+    const applied = report.applied.map((entry) => entry.pluginId)
+    assert.equal(applied.includes('bio-plugin-viewport'), false, '被禁用的插件不应装配')
+    assert.ok(applied.includes('bio-plugin-struct'), '结构插件仍应装配')
+    assert.equal(host.ctx.get('viewport3d'), undefined, '禁用后没有 ctx.viewport3d 服务')
+    assert.deepEqual(capabilitiesOf(report), {
+      cad: false,
+      cad3d: false,
+      struct: true,
+      structAnalysis: true,
+      ai: true,
+      viewport3d: false,
+    })
+    // 回退不是"少一个插件但什么都不能用"：结构提取与编排服务照常可用。
+    assert.equal(typeof host.ctx.struct.extract, 'function')
+    assert.equal(typeof host.ctx.structAnalysis.run, 'function')
+  } finally {
+    await runtime.dispose()
+    await host.stop()
+    draftStub.cleanup()
   }
 })

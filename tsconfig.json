@@ -95,6 +95,9 @@
       "path": "packages/bio-plugin-command"
     },
     {
+      "path": "packages/bio-plugin-viewport"
+    },
+    {
       "path": "packages/bio-geo"
     },
     {

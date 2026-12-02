@@ -42,7 +42,10 @@ BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起�
 Phase 4 因此只交付内核模块与契约。Phase 5 的 CAD3D Host/provider 接入
 **明确后置**（自建 renderer/loop + B-rep 子对象拾取风险面大，见
 [`docs/viewport-provider-architecture.md`](../../docs/viewport-provider-architecture.md) §6）。
-路线图、Phase 1–5 执行结果与验收矩阵见
+Phase 6 新增的 [`bio-plugin-viewport`](../bio-plugin-viewport) 是装配层薄插件：
+只声明 `viewport3d` 能力、提供 host 工厂/provider 注册入口与默认 DPR/循环策略，
+不复制本包的 renderer/camera/loop；本包仍是视口实现的唯一来源。
+路线图、Phase 1–6 执行结果与验收矩阵见
 [`docs/viewport-core-migration.md`](../../docs/viewport-core-migration.md)，
 Phase 1–5 性能对比见
 [`docs/ui-mockups/real/p345-perf-comparison.json`](../../docs/ui-mockups/real/p345-perf-comparison.json)、

@@ -69,6 +69,7 @@ function report(
 /** struct profile 的完整装配（与真实环境一致的能力集合；**不含 CAD**）。 */
 const STRUCT_REPORT = report([
   'bio-plugin-ai',
+  'bio-plugin-viewport',
   'bio-plugin-struct-workbench',
   'bio-plugin-struct-solver-femrs',
   'bio-plugin-struct-multistory',
@@ -81,8 +82,13 @@ const STRUCT_REPORT = report([
 
 const CAD_REPORT = report(['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-ai'])
 
-/** arch-scheme 的完整装配：**AI 助手 + 三维 CAD**（按 layers 顺序）。 */
-const ARCH_REPORT = report(['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-cad3d'])
+/** arch-scheme 的完整装配：**AI 助手 + 命令 + 三维视口 + 三维 CAD**（按 layers 顺序）。 */
+const ARCH_REPORT = report([
+  'bio-plugin-ai',
+  'bio-plugin-command',
+  'bio-plugin-viewport',
+  'bio-plugin-cad3d',
+])
 
 /** 内存 store：记录每次写，用来断言"失败切换不持久化"。 */
 interface MemoryStore extends ActiveProfileStore {
@@ -226,6 +232,7 @@ test('切换成功：dispose → resetSession → apply(target)，active/能力/
     struct: false,
     structAnalysis: false,
     ai: true,
+    viewport3d: false,
   })
   assert.deepEqual(
     active.active.clientModules.map((item) => item.id),
@@ -456,7 +463,7 @@ test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三�
   assert.equal(result.body.profile.name, '建筑方案')
   assert.deepEqual(
     result.body.clientModules.map((item) => item.id),
-    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-cad3d'],
+    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-viewport', 'bio-plugin-cad3d'],
   )
   assert.deepEqual(controller.active?.active.capabilities, {
     cad: false,
@@ -464,6 +471,7 @@ test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三�
     struct: false,
     structAnalysis: false,
     ai: true,
+    viewport3d: true,
   })
   assert.equal(store.read(), 'arch-scheme', '成功切换必须持久化选择')
   assert.deepEqual(
@@ -500,12 +508,12 @@ test('clientModules 只下发装配成功的插件；failed 的不下发', () =>
   assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-command', 'bio-plugin-cad'])
 })
 
-test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维 CAD 三个插件', () => {
+test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD 四个插件', () => {
   const manifests = ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests)
   assert.deepEqual(
     manifests.map((manifest) => manifest.id),
-    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-cad3d'],
-    '建筑方案 = AI + 命令运行时 + 三维 CAD（不混结构/CAD2D），顺序与 layers 一致',
+    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-viewport', 'bio-plugin-cad3d'],
+    '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD（不混结构/CAD2D），顺序与 layers 一致',
   )
   const ai = manifests[0]
   assert.ok(ai !== undefined)
@@ -518,7 +526,13 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维 CAD 三个�
   assert.equal(command.entry, '@building-in-one/bio-plugin-command')
   assert.equal(command.client, './client/index.js')
   assert.deepEqual(command.capabilities, ['bio.command.dock'])
-  const cad3d = manifests[2]
+  const viewport = manifests[2]
+  assert.ok(viewport !== undefined)
+  assert.equal(viewport.entry, '@building-in-one/bio-plugin-viewport')
+  assert.equal(viewport.client, './client/index.js')
+  assert.deepEqual(viewport.provides, ['viewport3d'])
+  assert.deepEqual(viewport.capabilities, ['viewport3d'])
+  const cad3d = manifests[3]
   assert.ok(cad3d !== undefined)
   assert.equal(cad3d.entry, '@building-in-one/bio-plugin-cad3d')
   assert.equal(cad3d.client, './client/index.js')
@@ -540,6 +554,7 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
   assert.equal(structIds.includes('bio-plugin-cad'), false, 'struct 的清单里不能出现 bio-plugin-cad')
   assert.deepEqual(structIds, [
     'bio-plugin-ai',
+    'bio-plugin-viewport',
     'bio-plugin-struct-workbench',
     'bio-plugin-struct-solver-femrs',
     'bio-plugin-struct-multistory',
@@ -572,17 +587,32 @@ test('能力由装配报告推导，不访问运行时', () => {
     struct: false,
     structAnalysis: false,
     ai: true,
+    viewport3d: false,
   })
   assert.deepEqual(capabilitiesOf(report([])), NO_CAPABILITIES)
   assert.deepEqual(
     capabilitiesOf(STRUCT_REPORT),
     // struct 不装 CAD：cad 能力必须是 false，否则路由会把 /api/draft/* 当成可用。
-    { cad: false, cad3d: false, struct: true, structAnalysis: true, ai: true },
+    {
+      cad: false,
+      cad3d: false,
+      struct: true,
+      structAnalysis: true,
+      ai: true,
+      viewport3d: true,
+    },
   )
   assert.deepEqual(
     capabilitiesOf(ARCH_REPORT),
-    // arch-scheme 装 AI 与三维 CAD：CAD2D / 结构能力为 false（路由据此 503）。
-    { cad: false, cad3d: true, struct: false, structAnalysis: false, ai: true },
+    // arch-scheme 装 AI、三维视口与三维 CAD：CAD2D / 结构能力为 false（路由据此 503）。
+    {
+      cad: false,
+      cad3d: true,
+      struct: false,
+      structAnalysis: false,
+      ai: true,
+      viewport3d: true,
+    },
   )
 })
 
@@ -975,7 +1005,14 @@ test('切换专业按目标 profile 的插件开关过滤：切回被禁用插�
   assert.equal(result.body.profile.id, 'struct')
   assert.deepEqual(
     result.body.clientModules.map((module) => module.id),
-    ['bio-plugin-struct-workbench', 'bio-plugin-struct', 'bio-plugin-steel-design', 'bio-plugin-concrete-design', 'bio-plugin-files'],
+    [
+      'bio-plugin-viewport',
+      'bio-plugin-struct-workbench',
+      'bio-plugin-struct',
+      'bio-plugin-steel-design',
+      'bio-plugin-concrete-design',
+      'bio-plugin-files',
+    ],
   )
   const active = controller.active
   assert.ok(active)

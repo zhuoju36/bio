@@ -1,7 +1,7 @@
 # @building-in-one/bio-bundle-arch-scheme
 
-**建筑方案官方 base bundle**：三维 CAD + AI 助手，供宿主组合出
-`arch-scheme` profile。
+**建筑方案官方 base bundle**：三维 CAD + 三维视口薄插件 + AI 助手，供宿主
+组合出 `arch-scheme` profile（`modeling` 复用其 layers）。
 
 - `ARCH_SCHEME_BUNDLE`：清单的单一事实来源（`src/manifest.ts`）；
 - `createArchSchemeProfile()`：组合出 `BioProfile`；
@@ -12,7 +12,7 @@ import { ARCH_SCHEME_BUNDLE, createArchSchemeProfile } from '@building-in-one/bi
 import { composeBundles } from '@building-in-one/bio-bundle'
 
 const composition = composeBundles({ base: ARCH_SCHEME_BUNDLE })
-console.log(composition.lock?.capabilities) // ['ai.chat', 'cad3d']
+console.log(composition.lock?.capabilities) // ['ai.chat', 'bio.command.dock', 'cad3d', 'viewport3d']
 const profile = createArchSchemeProfile()
 ```
 
