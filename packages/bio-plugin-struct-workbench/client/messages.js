@@ -608,9 +608,9 @@ export const workbenchMessages = {
     'workbench.tree.empty-frame-sections': '还没有框架截面',
     'workbench.tree.empty-surface-sections': '还没有面截面',
     'workbench.tree.empty-materials': '还没有定义材料',
-    'workbench.tree.empty-sections-hint': '在「定义 → 截面…」里新建',
-    'workbench.tree.empty-frame-sections-hint': '在「定义 → 框架截面…」里新建',
-    'workbench.tree.empty-surface-sections-hint': '在「定义 → 面截面…」里新建',
+    'workbench.tree.empty-sections-hint': '在「框架 → 框架截面…」或「面 → 面截面…」里新建',
+    'workbench.tree.empty-frame-sections-hint': '在「框架 → 框架截面…」里新建',
+    'workbench.tree.empty-surface-sections-hint': '在「面 → 面截面…」里新建',
     'workbench.tree.empty-materials-hint': '在「定义 → 材料…」里新建',
     'workbench.tree.definition-usage': '被 {count} 根引用',
     'workbench.tree.definition-unused': '未被引用',
@@ -814,9 +814,9 @@ export const workbenchMessages = {
     'workbench.properties.thickness.invalid': '厚度必须是正的有限数（mm）。',
     'workbench.properties.thickness.unchanged': '与当前文档一致，没有改动。',
     'workbench.properties.thickness.not-surface':
-      '所引用的截面不是面截面（没有标记 kind: \'surface\'，也不是"只带厚度"的旧截面），厚度值不在这里改——请到「定义 → 截面」对话框，把该截面改成面截面并填厚度，或让这个面引用一个面截面。',
+      '所引用的截面不是面截面（没有标记 kind: \'surface\'，也不是"只带厚度"的旧截面），厚度值不在这里改——请到「框架 → 框架截面…」或「面 → 面截面…」对话框，把该截面改成面截面并填厚度，或让这个面引用一个面截面。',
     'workbench.properties.thickness.section-missing':
-      '这个面没有引用截面，所以没有厚度可显示 / 编辑。请先在构件上选择一个面截面（或到「定义 → 截面」新建）。',
+      '这个面没有引用截面，所以没有厚度可显示 / 编辑。请先在构件上选择一个面截面（或到「面 → 面截面…」新建）。',
     'workbench.properties.thickness.no-fetch': '当前环境没有 fetch，无法保存截面厚度。',
     'workbench.properties.thickness.network-error': '保存截面厚度失败（网络错误）：{message}',
     'workbench.properties.thickness.http-error': '保存截面厚度被拒绝（HTTP {status}），服务端没有给出可读原因。',
@@ -3399,9 +3399,9 @@ export const workbenchMessages = {
     'workbench.tree.empty-frame-sections': 'No frame sections defined yet', // needs-review
     'workbench.tree.empty-surface-sections': 'No surface sections defined yet', // needs-review
     'workbench.tree.empty-materials': 'No materials defined yet', // needs-review
-    'workbench.tree.empty-sections-hint': 'Create one in Define → Section…', // needs-review
-    'workbench.tree.empty-frame-sections-hint': 'Create one in Define → Frame sections…', // needs-review
-    'workbench.tree.empty-surface-sections-hint': 'Create one in Define → Surface sections…', // needs-review
+    'workbench.tree.empty-sections-hint': 'Create one in Frames → Frame sections… or Surfaces → Surface sections…', // needs-review
+    'workbench.tree.empty-frame-sections-hint': 'Create one in Frames → Frame sections…', // needs-review
+    'workbench.tree.empty-surface-sections-hint': 'Create one in Surfaces → Surface sections…', // needs-review
     'workbench.tree.empty-materials-hint': 'Create one in Define → Material…', // needs-review
     'workbench.tree.definition-usage': 'Referenced by {count} members', // needs-review
     'workbench.tree.definition-unused': 'Not referenced', // needs-review
@@ -3589,9 +3589,9 @@ export const workbenchMessages = {
     'workbench.properties.thickness.invalid': 'Thickness must be a positive finite number (mm).', // needs-review
     'workbench.properties.thickness.unchanged': 'Already matches the document; nothing changed.', // needs-review
     'workbench.properties.thickness.not-surface':
-      'The referenced section is not a surface section (no kind: \'surface\' and not a legacy thickness-only section), so the thickness is not edited here — open the Definitions → Sections dialog, mark that section as a surface section and give it a thickness, or point this surface at a surface section.', // needs-review
+      'The referenced section is not a surface section (no kind: \'surface\' and not a legacy thickness-only section), so the thickness is not edited here — open Frames → Frame sections… or Surfaces → Surface sections…, mark that section as a surface section and give it a thickness, or point this surface at a surface section.', // needs-review
     'workbench.properties.thickness.section-missing':
-      'This surface has no section reference, so there is no thickness to show or edit. Pick a surface section for the member (or create one in Definitions → Sections).', // needs-review
+      'This surface has no section reference, so there is no thickness to show or edit. Pick a surface section for the member (or create one in Surfaces → Surface sections…).', // needs-review
     'workbench.properties.thickness.no-fetch': 'No fetch in this environment; cannot save the section thickness.', // needs-review
     'workbench.properties.thickness.network-error': 'Saving the section thickness failed (network error): {message}', // needs-review
     'workbench.properties.thickness.http-error': 'Saving the section thickness was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review

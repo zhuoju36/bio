@@ -59,10 +59,11 @@ test('命令注册：id / tab / group / order 与骨架占位一致', () => {
 
   const section = byId.get('struct.define.section-library')
   assert.equal(section.title(), translate('zh-CN', 'workbench.library.section'))
-  assert.equal(section.tab, 'define')
+  // P349：截面库跟框架截面定义一起迁到「框架」页签（通用库入口，默认类别 frame）。
+  assert.equal(section.tab, 'frames')
   assert.equal(section.group, 'section')
   assert.equal(section.groupLabel(), translate('zh-CN', 'workbench.group.section'))
-  assert.equal(section.order, 21)
+  assert.equal(section.order, 27)
 })
 
 test('run：打开对应对话框并直接落到「从库导入」', () => {

@@ -278,7 +278,7 @@ test('属性面板：面构件引用框架截面时厚度行显示 —并说明�
   const thicknessRow = properties.rows.find((item) => item.label === t('workbench.properties.thickness'))
   assert.equal(thicknessRow.value, '—')
   assert.equal(properties.surfaceThicknessEdit.editable, false)
-  assert.match(properties.surfaceThicknessEdit.reason, /定义 → 截面/u)
+  assert.match(properties.surfaceThicknessEdit.reason, /框架截面|面截面/u)
 })
 
 test('属性面板：锁定态仍是只读展示（没有可禁用的输入框）', () => {
