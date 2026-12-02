@@ -1,4 +1,4 @@
-演示服务 PID=858275（端口 5299，数据 /tmp/p265-arch-data）
+演示服务 PID=1309556（端口 5299，数据 /tmp/p265-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5299
 PASS 演示服务就绪（arch-scheme）
 PASS AI 面板在 dock 的 AI 标签里
@@ -72,6 +72,6 @@ PASS 0 原生 dialog
 断言：63/63 通过
 
 # P265 验收日志（AI 输入框只留输入框 + 斜杠命令）
-- 时间：2026-12-01T11:16:14.371Z
+- 时间：2026-12-02T02:00:56.621Z
 - 端口：5299（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（63/63，失败 0）

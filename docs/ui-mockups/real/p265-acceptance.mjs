@@ -509,6 +509,9 @@ try {
   const clearedConversation = (clearedRequest?.messages ?? [])
     .filter((message) => message.role === 'user' || message.role === 'assistant')
     .map((message) => message.content)
+    // P273 起每轮会注入一条动态上下文 user 消息；它不是用户输入，
+    // /clear 的语义只约束真实对话。
+    .filter((content) => !String(content).startsWith('【动态上下文】'))
   expect(
     JSON.stringify(clearedConversation) === JSON.stringify(['清空后新消息']),
     '/clear 后模型上下文只含新消息',
