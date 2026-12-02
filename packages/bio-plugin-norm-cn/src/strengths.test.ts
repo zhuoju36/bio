@@ -6,6 +6,7 @@ import {
   concreteStrength,
   listConcreteGrades,
   listSteelGrades,
+  normalizeSteelGrade,
   STEEL_STRENGTH_TABLE_SOURCE,
   steelStrength,
   steelStrengthConservative,
@@ -128,6 +129,25 @@ test('牌号规范化：小写、质量等级后缀都识别；Q355B 与 Q355 �
   assert.equal(steel('q355').fy, 355 * MPA)
   assert.equal(steel('Q355B').fy, 355 * MPA)
   assert.equal(steel(' Q355D ').f, 305 * MPA)
+})
+
+test('normalizeSteelGrade 是唯一解析规则：六个基牌号 + A–E 后缀 / 大小写 / 空格', () => {
+  // 这张表就是"单一解析规则"本身：strength-checks（材料名）与
+  // capacity-proposals（显式 gradeByMaterial）都从它取值。
+  for (const base of ['Q235', 'Q345', 'Q355', 'Q390', 'Q420', 'Q460']) {
+    assert.equal(normalizeSteelGrade(base), base)
+    assert.equal(normalizeSteelGrade(base.toLowerCase()), base)
+    for (const suffix of ['A', 'B', 'C', 'D', 'E']) {
+      assert.equal(normalizeSteelGrade(`${base}${suffix}`), base, `${base}${suffix}`)
+    }
+  }
+  // 大小写混合 / 前后与中间空格都按同一规则折叠。
+  assert.equal(normalizeSteelGrade(' q355b '), 'Q355')
+  assert.equal(normalizeSteelGrade('Q 355 C'), 'Q355')
+  // 不做近似：拼错、表外牌号、其它体系一律 undefined。
+  for (const invalid of ['Q356', 'Q999', 'Q460GJ', 'Q235F', 'S355', 'A992', 'C30', '', '   ']) {
+    assert.equal(normalizeSteelGrade(invalid), undefined, JSON.stringify(invalid))
+  }
 })
 
 /* ─────────────────────────── 查不到 → undefined ─────────────────────────── */

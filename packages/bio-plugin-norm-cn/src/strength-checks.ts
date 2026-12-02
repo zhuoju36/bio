@@ -91,6 +91,7 @@
  * 会漏掉 `Iyz` 耦合，`stress.ts` 已明确要求承载力验算用 `normalWithIyz`。
  */
 
+import { isRecord } from '@building-in-one/bio-sdk'
 import {
   frameAxes,
   staticResultOf,
@@ -117,7 +118,11 @@ import type {
 
 import { elasticMomentCapacityOutcome, plasticMomentCapacityOutcome } from './capacity.ts'
 import type { MomentCapacity } from './capacity.ts'
-import { listSteelGrades, STEEL_STRENGTH_TABLE_SOURCE } from './strengths.ts'
+import {
+  listSteelGrades,
+  normalizeSteelGrade,
+  STEEL_STRENGTH_TABLE_SOURCE,
+} from './strengths.ts'
 
 /** 规范标识（写进 `code` 与每条结论的 `inputs.code`）。 */
 export const GB50017_CODE = 'GB 50017-2017'
@@ -2678,8 +2683,22 @@ function materialOf(document: ProjectDocument, member: DocumentMember): Material
   return document.materials.find((material) => isRecord(material) && material['id'] === id)
 }
 
+/**
+ * 材料名 → 规范化基牌号（` q355b ` → `Q355`）。
+ *
+ * 本判据的牌号来源是**材料名**（`MaterialDef` 没有独立的牌号字段）：材料名在这里
+ * 就是牌号，`name` 为空才是"没有牌号"。
+ *
+ * 解析规则与 `capacity-proposals.ts` 的显式 `gradeByMaterial` **共用**
+ * `strengths.ts#normalizeSteelGrade`：`Q235/Q345/Q355/Q390/Q420/Q460`，可带
+ * A–E 质量等级、大小写与空格不敏感。认不出的名字**原样返回**，由 `capacity.ts`
+ * 的规范表查不到时给出"不在表里 + 可用牌号"的可操作原因——不在这一层做近似匹配
+ * （`Q356` 不能猜成 `Q355`）。
+ */
 function gradeOf(material: MaterialDef): string {
-  return typeof material.name === 'string' ? material.name.trim() : ''
+  const name = typeof material.name === 'string' ? material.name.trim() : ''
+  if (name === '') return ''
+  return normalizeSteelGrade(name) ?? name
 }
 
 function missingSectionReason(member: DocumentMember): string {
@@ -2796,10 +2815,6 @@ function isPoint3(value: unknown): value is readonly [number, number, number] {
     value.length === 3 &&
     value.every((component) => typeof component === 'number' && Number.isFinite(component))
   )
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function numberOf(value: unknown): number | undefined {

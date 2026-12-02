@@ -264,6 +264,30 @@ test('抗弯：M=3.0e5 < W·f=4.0529925e5 → pass，demand/capacity/单位齐�
   assert.equal(result.inputs['demandSource'], 'localEndForces')
 })
 
+test('材料名按 strengths.ts 唯一规则解析（与 capacity-proposals 同一张表）', () => {
+  // 同一组写法在 `capacity-proposals.test.ts` 的显式 gradeByMaterial 上也必须
+  // 得到同一个基牌号；任何一处另写正则，这两条用例会同时失败。
+  const spellings: readonly (readonly [input: string, base: string])[] = [
+    ['q355b', 'Q355'],
+    [' Q355 ', 'Q355'],
+    ['Q 355 C', 'Q355'],
+    ['Q390D', 'Q390'],
+    ['q460e', 'Q460'],
+  ]
+  for (const [name, base] of spellings) {
+    const material: MaterialDef = { ...Q355, name }
+    const [result] = runChecks(
+      [steelBendingStrengthCheck],
+      contextWith(
+        documentWith([steelBeam()], { materials: [material] }),
+        resultWith({ 恒载: { localEndForces: endForces({ myI: 1 }) } }),
+      ),
+    )
+    assert.equal(result?.verdict, 'pass', `${name} 应可验算`)
+    assert.equal(result?.inputs['grade'], base, `${name} 的基牌号`)
+  }
+})
+
 test('抗弯：M=5.0e5 > W·f → fail（不是"无法判断"）', () => {
   const [result] = runChecks(
     [steelBendingStrengthCheck],
