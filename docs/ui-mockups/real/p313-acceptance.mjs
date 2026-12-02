@@ -462,9 +462,14 @@ try {
   )
   const finishedDelete = await analysisPanel.locator('.bio-case-delete-result').count()
   expect(finishedDelete > 0, 'P313-09 有结果的工况显示「删除结果」而非「运行」', String(finishedDelete))
+  // P334 用户裁决：组合不再进工况树（组合是分析完成之后的处理对象，由定义页 /
+  // 结果页管理）。旧断言要求树里出现「删除组合」动作，在 P334 之后必然失败；
+  // 这里改为断言“工况树里没有组合行”，与 case-tree.js 的现行语义一致。
+  const combinationRows = await analysisPanel.locator('.bio-combination-delete').count()
   expect(
-    (await analysisPanel.locator('.bio-combination-delete').count()) > 0,
-    'P313-09 组合行保留「删除组合」动作',
+    combinationRows === 0,
+    'P313-09 工况树不再列组合行（P334 起组合由定义/结果页管理）',
+    String(combinationRows),
   )
   const actionInRow = await analysisPanel
     .locator('.bio-case-node .bio-case-action')
