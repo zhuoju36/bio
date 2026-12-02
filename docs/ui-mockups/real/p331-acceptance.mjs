@@ -275,7 +275,7 @@ try {
   const bootPage = async (workspace, { expectSteel = true, expectConcrete = true } = {}) => {
     await page.goto(`${BASE}?workspace=${workspace}`, { waitUntil: 'domcontentloaded' })
     await waitUntil(
-      async () => (await page.locator('.bio-workspace-select').count()) === 1,
+      async () => (await page.locator('.bio-shell-ribbon').count()) === 1,
       '外壳就绪',
       40000,
     )

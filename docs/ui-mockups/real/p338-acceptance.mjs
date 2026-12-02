@@ -231,9 +231,14 @@ try {
       decodeURIComponent(response.url()).includes(WORKSPACE_NAME),
     { timeout: 60_000 },
   )
+  // P339：项目选择在右栏「工作区」标签面板里，先切到该标签。
+  await page.locator('[data-panel="bio-plugin-files.workspace"]').first().click()
+  await page.waitForSelector('select.bio-workspace-select', { timeout: 30_000 })
   await page.selectOption('select.bio-workspace-select', { label: WORKSPACE_NAME })
   await projectState.catch(() => {})
   await wait(3000)
+  // P339：项目选择在「工作区」标签；选完切回属性标签，后续断言口径不变。
+  await page.locator('[data-panel="struct-workbench.properties"]').first().click()
   await page.waitForSelector('.bio-properties', { timeout: 60_000 })
 
   /* ── ① 三块 + 无标签页 ── */
