@@ -66,6 +66,8 @@ const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> 
   steel: 'structAnalysis',
   // 混凝土设计工具（P327）：同属 structAnalysis 能力。
   concrete: 'structAnalysis',
+  // Python 沙箱只读计算工具（M1）：随 AI 能力开关暴露。
+  python: 'ai',
 }
 
 /**
