@@ -57,6 +57,7 @@ const FULL_STRUCT_CAPS: ProfileCapabilities = {
   struct: true,
   structAnalysis: true,
   ai: true,
+  viewport3d: true,
 }
 
 function emptyStructDocument(): ProjectDocument {

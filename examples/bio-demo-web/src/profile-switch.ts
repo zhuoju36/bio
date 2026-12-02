@@ -63,6 +63,14 @@ export interface ProfileCapabilities {
   readonly struct: boolean
   readonly structAnalysis: boolean
   readonly ai: boolean
+  /**
+   * Phase 6：当前 profile 是否显式装配了三维视口薄插件
+   * （`bio-plugin-viewport`，capability `viewport3d`）。
+   *
+   * 这是**能力声明**，不是"视口真的可用"——专业插件直接依赖内核库，
+   * 薄插件禁用时视口仍工作；此字段只回答"装配报告里有没有这一项"。
+   */
+  readonly viewport3d: boolean
 }
 
 /** 全部能力为 false：`active = null` 期间 HTTP 层的兜底值。 */
@@ -72,6 +80,7 @@ export const NO_CAPABILITIES: ProfileCapabilities = {
   struct: false,
   structAnalysis: false,
   ai: false,
+  viewport3d: false,
 }
 
 /**
@@ -87,6 +96,7 @@ const CAPABILITY_PLUGIN: Readonly<Record<keyof ProfileCapabilities, string>> = {
   struct: 'bio-plugin-struct',
   structAnalysis: 'bio-plugin-struct-workbench',
   ai: 'bio-plugin-ai',
+  viewport3d: 'bio-plugin-viewport',
 }
 
 /** 一个客户端模块：`id` 是插件 id，`client` 是浏览器侧入口 URL。 */
@@ -120,6 +130,7 @@ export function capabilitiesOf(report: ApplyReport): ProfileCapabilities {
     struct: has('struct'),
     structAnalysis: has('structAnalysis'),
     ai: has('ai'),
+    viewport3d: has('viewport3d'),
   }
 }
 
