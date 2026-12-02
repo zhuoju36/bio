@@ -234,6 +234,69 @@ test('圆弧：半圆按比例分段（16 段/整圆 → 8 段），弦高用实
   assertClose(plan.frames[7]!.points[1][1], 0, 1e-12)
 })
 
+test('圆弧：0 / 负 / 2π 倍数圆心角按有界归一化（≤ 0 跨 0 补整圈）', async () => {
+  // 每种情况断言的是同一个口径：离散段数与弦高都来自 arcSweep，不是两套算法。
+  const cases: readonly { readonly start: number; readonly end: number; readonly sweep: number }[] = [
+    { start: 0, end: 0, sweep: Math.PI * 2 }, // 0 → 整圆（旧 while 也是这个语义）
+    { start: Math.PI, end: 0, sweep: Math.PI }, // 负差值：跨 0，半圆
+    { start: 0, end: Math.PI * 2, sweep: Math.PI * 2 }, // 恰好 2π → 整圆
+    { start: 0, end: Math.PI * 4, sweep: Math.PI * 2 }, // 2π 的整数倍 → 整圆
+    { start: 1e-16, end: 0, sweep: Math.PI * 2 }, // 极小的负差值也补整圈
+  ]
+  for (const { start, end, sweep } of cases) {
+    const document = await drawingOf([
+      { kind: 'arc', rawType: 'ARC', layer: 'BEAM', points: [0, 0, 1000, start, end] },
+    ])
+    const plan = planDxfImport(document, { ...BEAM, arcSegments: 8 })
+    const steps = Math.max(1, Math.ceil((8 * sweep) / (Math.PI * 2)))
+    assert.equal(plan.frames.length, steps, `start=${start} end=${end} 的段数`)
+    assertClose(
+      plan.stats.maxChordHeight,
+      1 - Math.cos(sweep / steps / 2),
+      1e-12,
+      `start=${start} end=${end} 的弦高`,
+    )
+    // 起点 = 圆心 + r·(cos start, sin start)：负角度 / 跨 0 不改变起点。
+    assertClose(plan.frames[0]!.points[0][0], Math.cos(start), 1e-12, '起点 x')
+    assertClose(plan.frames[0]!.points[0][1], Math.sin(start), 1e-12, '起点 y')
+  }
+})
+
+test('圆弧：极端浮点角度有界处理，差值溢出 ±Infinity 时显式跳过而不是死循环', async () => {
+  // 回归：旧实现 `while (delta <= 0) delta += 2π` 在 delta = -Infinity 时
+  // 永远无法变正（−Infinity + 2π 仍是 −Infinity），planDxfImport 会挂住；
+  // delta = -1e308 则要循环 ~1e307 次。这条用例若回归会直接超时。
+  const hugeSweep = await drawingOf([
+    // start = 0、end = −1e308：差值是有限数，取模一次就能归一，不按量级循环。
+    { kind: 'arc', rawType: 'ARC', layer: 'BEAM', points: [0, 0, 1000, 0, -1e308] },
+  ])
+  const swept = planDxfImport(hugeSweep, { ...BEAM, arcSegments: 8 })
+  assert.ok(swept.frames.length >= 1 && swept.frames.length <= 8, '有限差值应正常离散')
+  for (const frame of swept.frames) {
+    for (const point of frame.points) {
+      for (const component of point) {
+        assert.ok(Number.isFinite(component), '有限差值不能产出 NaN 坐标')
+      }
+    }
+  }
+  assert.ok(Number.isFinite(swept.stats.maxChordHeight), '弦高不能是 NaN')
+
+  // 差值溢出成 ±Infinity：角度已失去几何意义，显式跳过（不猜整圆）。
+  const overflow: readonly { readonly start: number; readonly end: number }[] = [
+    { start: Number.MAX_VALUE, end: -Number.MAX_VALUE }, // end − start = −Infinity
+    { start: -Number.MAX_VALUE, end: Number.MAX_VALUE }, // end − start = +Infinity
+  ]
+  for (const { start, end } of overflow) {
+    const document = await drawingOf([
+      { kind: 'arc', rawType: 'ARC', layer: 'BEAM', points: [0, 0, 1000, start, end] },
+    ])
+    const plan = planDxfImport(document, { ...BEAM, arcSegments: 8 })
+    assert.equal(plan.frames.length, 0)
+    assert.deepEqual(plan.skipped.map((entry) => entry.code), ['arc-degenerate'])
+    assert.match(plan.skipped[0]?.reason ?? '', /差值溢出/)
+  }
+})
+
 test('圆弧：半径 ≤ 0 或起止角缺失 → 跳过并说明原因', async () => {
   const document = await drawingOf([
     { kind: 'circle', rawType: 'CIRCLE', layer: 'BEAM', points: [0, 0, 0] },
