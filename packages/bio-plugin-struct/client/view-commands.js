@@ -509,10 +509,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: 'struct.view.reset',
     title: () => t('struct.view.reset'),
     tab: VIEW_TAB,
-    group: 'view',
-    groupLabel: () => t('struct.group.view'),
-    // 34：「视图」组（30 透视 / 31 立面 / 32 平面 / 33 缩放）之后的复位入口。
-    order: 34,
+    group: 'display',
+    groupLabel: () => t('struct.group.display'),
+    // 16：接在显示组「显示全部」(15) 之后，作为一键复位。
+    order: 16,
     size: 'large',
     icon: ICONS.reset,
     shortcut: 'F4',
