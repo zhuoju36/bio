@@ -106,6 +106,7 @@ export const STEEL_STYLES = `
 .bio-steel-mask{position:fixed;inset:0;background:var(--bio-overlay);z-index:40;display:flex;align-items:center;justify-content:center;padding:var(--bio-space-5)}
 .bio-steel-dialog{background:var(--bio-panel);color:var(--bio-text);border:1px solid var(--bio-line);border-radius:var(--bio-radius-lg);box-shadow:var(--bio-shadow-strong);width:760px;max-width:96vw;max-height:88vh;display:flex;flex-direction:column;font:var(--bio-font-sm)/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .bio-steel-dialog.is-wide{width:1080px}
+.bio-steel-dialog.is-xwide{width:1320px}
 .bio-steel-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--bio-space-3);padding:var(--bio-space-3) var(--bio-space-4);border-bottom:1px solid var(--bio-line)}
 .bio-steel-title{font-size:var(--bio-font-md);font-weight:600}
 .bio-steel-close{border:0;background:transparent;color:var(--bio-muted);font-size:var(--bio-font-lg);cursor:pointer;line-height:1;padding:var(--bio-space-1) var(--bio-space-2);border-radius:var(--bio-radius-sm)}
@@ -129,6 +130,8 @@ export const STEEL_STYLES = `
 .bio-steel-table th,.bio-steel-table td{border-bottom:1px solid var(--bio-table-line);padding:var(--bio-space-1) var(--bio-space-2);text-align:left;vertical-align:middle;white-space:nowrap}
 .bio-steel-table th{position:sticky;top:0;background:var(--bio-surface);color:var(--bio-muted);font-weight:600;z-index:1}
 .bio-steel-table tr:hover td{background:var(--bio-row-hover)}
+.bio-steel-table tr.is-clickable{cursor:pointer}
+.bio-steel-table tr.is-clickable:focus-visible{outline:2px solid var(--bio-focus-ring-soft);outline-offset:-2px}
 .bio-steel-table td.num{text-align:right;font-variant-numeric:tabular-nums}
 .bio-steel-chip{display:inline-block;padding:0 var(--bio-space-2);border-radius:999px;border:1px solid var(--bio-line);font-size:var(--bio-font-xs);color:var(--bio-muted)}
 .bio-steel-chip.ok{color:var(--bio-ok);border-color:var(--bio-ok)}
@@ -149,6 +152,39 @@ export const STEEL_STYLES = `
 .bio-steel-legend i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:var(--bio-space-1);vertical-align:middle}
 .bio-steel-cloud{width:100%;height:auto;background:var(--bio-surface);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm)}
 .bio-steel-empty{color:var(--bio-muted);padding:var(--bio-space-4);text-align:center;line-height:1.7}
+/* P333：运行验算进度（不确定进度 + 已用时间）。 */
+.bio-steel-progress{display:flex;flex-direction:column;gap:var(--bio-space-3);min-width:320px;padding:var(--bio-space-2) 0}
+.bio-steel-progress-title{font-size:var(--bio-font-sm);font-weight:600}
+.bio-steel-progress-stage,.bio-steel-progress-elapsed{color:var(--bio-muted);font-size:var(--bio-font-xs)}
+.bio-steel-progress-track{height:6px;border-radius:999px;background:var(--bio-surface);overflow:hidden}
+.bio-steel-progress-bar{width:35%;height:100%;border-radius:999px;background:var(--bio-accent);animation:bio-steel-progress-slide 1.2s ease-in-out infinite}
+@keyframes bio-steel-progress-slide{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}
+@media (prefers-reduced-motion:reduce){.bio-steel-progress-bar{animation:none;width:100%;opacity:.55}}
+/* P333：D/C 统计图与详情对话框。 */
+.bio-steel-stats{display:flex;flex-direction:column;gap:var(--bio-space-3);min-width:0}
+.bio-steel-stat-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:var(--bio-space-2)}
+.bio-steel-stat-card{border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);padding:var(--bio-space-2);background:var(--bio-surface);min-width:0}
+.bio-steel-stat-card b{display:block;font-size:var(--bio-font-md);font-variant-numeric:tabular-nums}
+.bio-steel-stat-card span{color:var(--bio-muted);font-size:var(--bio-font-xs)}
+.bio-steel-chart{width:100%;height:auto;background:var(--bio-surface);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm)}
+.bio-steel-chart text{fill:var(--bio-muted);font-size:10px}
+.bio-steel-chart .bio-steel-chart-axis{stroke:var(--bio-line)}
+.bio-steel-chart .bio-steel-chart-limit{stroke:var(--bio-warn);stroke-dasharray:4 4}
+.bio-steel-chart .bio-steel-chart-point{fill:var(--bio-ok)}
+.bio-steel-chart .bio-steel-chart-point.is-warn{fill:var(--bio-warn)}
+.bio-steel-chart .bio-steel-chart-point.is-error{fill:var(--bio-error)}
+.bio-steel-chart .bio-steel-chart-bar{fill:var(--bio-accent)}
+.bio-steel-chart .bio-steel-chart-bin{fill:var(--bio-accent)}
+.bio-steel-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--bio-space-2) var(--bio-space-4);margin-bottom:var(--bio-space-3)}
+.bio-steel-detail-kv{display:flex;justify-content:space-between;gap:var(--bio-space-2);border-bottom:1px dashed var(--bio-line);padding:2px 0;font-size:var(--bio-font-xs)}
+.bio-steel-detail-kv span:first-child{color:var(--bio-muted)}
+.bio-steel-detail-kv span:last-child{font-variant-numeric:tabular-nums;text-align:right}
+.bio-steel-detail h4{margin:var(--bio-space-3) 0 var(--bio-space-2);font-size:var(--bio-font-sm)}
+.bio-steel-segmented{display:inline-flex;border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);overflow:hidden}
+.bio-steel-segmented button{height:var(--bio-control-sm);padding:0 var(--bio-space-3);border:0;background:var(--bio-control-bg);color:var(--bio-text);font:inherit;cursor:pointer}
+.bio-steel-segmented button + button{border-left:1px solid var(--bio-line)}
+.bio-steel-segmented button.is-active{background:var(--bio-sel);font-weight:600}
+.bio-steel-pager{display:flex;align-items:center;gap:var(--bio-space-2);margin-top:var(--bio-space-2);color:var(--bio-muted);font-size:var(--bio-font-xs)}
 `
 
 /** 注入一次样式；宿主没有 injectStylesOnce 时退化为 <style>（测试/旧宿主）。 */
@@ -234,6 +270,7 @@ let steelDialogSequence = 0
  */
 export function openDialog(api, options) {
   ensureStyles(api)
+  const size = options.size ?? (options.wide === true ? 'wide' : 'standard')
   if (
     api !== null &&
     typeof api === 'object' &&
@@ -243,7 +280,9 @@ export function openDialog(api, options) {
     const shell = api.openDialogShell({
       id: options.id ?? `bio-steel.dialog.${steelDialogSequence}`,
       title: options.title,
-      size: options.wide === true ? 'wide' : 'standard',
+      size,
+      ...(typeof options.width === 'number' ? { width: options.width } : {}),
+      ...(typeof options.height === 'number' ? { height: options.height } : {}),
       modal: true,
       ...(options.content === undefined ? {} : { content: options.content }),
       ...(options.onClose === undefined ? {} : { onClose: options.onClose }),
@@ -272,7 +311,7 @@ export function openDialog(api, options) {
   const dialog = el(
     'div',
     {
-      class: options.wide === true ? 'bio-steel-dialog is-wide' : 'bio-steel-dialog',
+      class: size === 'xwide' ? 'bio-steel-dialog is-xwide' : size === 'wide' ? 'bio-steel-dialog is-wide' : 'bio-steel-dialog',
       role: 'dialog',
       'aria-modal': 'true',
       'aria-labelledby': titleId,
