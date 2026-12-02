@@ -1,0 +1,53 @@
+PASS 服务端 profile = cad-only：cad-only
+PASS cad-only 装配命令运行时插件：bio-plugin-command,bio-plugin-cad,bio-plugin-ai
+PASS cad-only 仍装配 CAD 插件：bio-plugin-command,bio-plugin-cad,bio-plugin-ai
+PASS 宿主暴露 window.__bioCommands 命令服务
+PASS 客户端 apply 已声明 bio.command.dock 能力：["bio.command.dock"]
+PASS CAD provider 已注册到命令服务：["bio-plugin-cad"]
+PASS 2D 历史 context = cad2d：cad2d
+PASS 底部 dock 只有一条「命令」标签：1
+PASS 命令标签 id 属于薄插件：bio-plugin-command.command
+PASS 命令标签 key = command：command
+PASS CAD 不再注册自己的命令标签
+PASS dock 里 command key 不重复：1
+PASS 命令标签仍与 AI 标签平行：✦AI/>_命令
+PASS 存在 data-role=cad-command-dock
+PASS 命令坞走 CommandDock 壳（.bio-ui-command-dock）
+PASS 保留业务根类名 .bio-cad-cmd
+PASS 输入框保留 data-role=cad-command-input
+PASS 历史区 role=log
+PASS 提示区保留 data-role=cad-command-prompt
+PASS 唯一候选 Tab 直接回填 line：line
+PASS 多候选 Tab 打开补全列表
+PASS 补全列表列出多个别名候选：7
+PASS line 命令提示行显示
+PASS 提示「指定起点」：线段：指定起点完成取消
+PASS 提示行带「完成 / 取消」两个 chips：2
+PASS 坐标输入推进到「指定下一点」：线段：指定下一点完成取消
+PASS 相对坐标逐步输入落成一条线：63 → 64
+PASS 执行回显进入展示历史：> 命令: 线段 | > 命令: 线段 | ✦ 线段：已创建 1 个图元
+PASS 历史行保留 .bio-cad-cmd-entry 类名：3
+PASS 未知命令写进历史：> 命令: 线段 | > 命令: 线段 | ✦ 线段：已创建 1 个图元 | ✕ 未知命令：not-a-command（可输入 line / circle / dimlinear，或按 Tab 补全）
+PASS 未知命令使用错误类名：✕ 未知命令：not-a-command（可输入 line / circle / dimlinear，或按 Tab 补全）
+PASS Esc 取消后提示行收起
+PASS 命令服务会话记录在结束后回到 idle：idle
+PASS bio-command History 记录了提交的 line：["line","0,0","@1200,0","not-a-command"]
+PASS bio-command History 记录了坐标输入：["line","0,0","@1200,0","not-a-command"]
+PASS ↑ 回看最近提交文本（bio-command History）：not-a-command
+PASS Ctrl+L 清空展示历史
+PASS Ctrl+L 同时清空 bio-command History
+PASS 视口敲普通字符自动切到命令标签：>_命令
+PASS 敲下的字符写入命令输入框：c
+PASS 点「取消」chip 收起提示
+PASS 取消 chip 不写实体
+PASS 无 dock 的 provider 不新增空标签：1
+PASS 第二个 dock provider 不产生重复命令标签：1
+PASS 临时 provider 注销后原命令标签仍在：1
+PASS CAD provider 未被临时注册影响：bio-plugin-cad
+PASS 截图 p342-01 命令坞
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+PASS 截图 p342-02 历史
+
+断言：51/51 通过
