@@ -1,5 +1,5 @@
 /**
- * `@building-in-one/bio-plugin-command` 的**客户端薄插件**（P342）。
+ * `@building-in-one/bio-plugin-command` 的**客户端薄插件**（P342 / P344）。
  *
  * 职责只有三件事：
  *
@@ -10,12 +10,18 @@
  *     输入转发给 `api.commands.execute/cancel/complete/history`。
  *
  * 它**不**执行任何业务命令，也不 import 领域包：2D/3D 的坐标、点序、写事务
- * 都在 provider 里（见 `bio-plugin-cad/client/command-provider.js`）。命令语义
- * 由宿主命令服务走 `@building-in-one/bio-command`，本插件只碰 DOM 适配。
+ * 都在 provider 里（`bio-plugin-cad/client/command-provider.js`、
+ * `bio-plugin-cad3d/client/command-provider.js`）。命令语义由宿主命令服务走
+ * `@building-in-one/bio-command`，本插件只碰 DOM 适配。
  *
  * 为什么 tab 由这里而不是各专业注册：同一个 profile 里只能有一条「命令」标签，
  * 否则 dock 的 key 冲突直接抛错（`bio-ui/src/dock.ts`）。把注册权收归一个
  * 插件，专业只声明 provider，重复/遗漏都不会出现。
+ *
+ * P344 的两种骨架（都由 provider 声明，薄插件只照做）：
+ *  - `layout: 'inline'`（2D，缺省）：`CommandDock` 壳直接铺满标签；
+ *  - `layout: 'split'`（3D）：壳在左，右侧执行器/提示栏 + 竖分隔条 + 输入框
+ *    下方说明行。侧栏宽度写回宿主的 `setTabWidth`，与 P328 的调宽持久化一致。
  */
 
 /** 插件 id，与 profile 清单、命令 id 前缀保持一致。 */
@@ -47,6 +53,11 @@ function readRole(roles, key, fallback) {
   return typeof value === 'string' && value !== '' ? value : fallback
 }
 
+function readClassName(classNames, key) {
+  const value = classNames !== null && typeof classNames === 'object' ? classNames[key] : undefined
+  return typeof value === 'string' && value !== '' ? value : ''
+}
+
 function addClass(element, className) {
   if (typeof className !== 'string' || className === '') return
   for (const token of className.split(/\s+/u)) {
@@ -62,7 +73,9 @@ function addClass(element, className) {
 function createCommandTab(service, provider, api) {
   const dock = provider.dock
   const tab = dock.tab ?? {}
+  const split = dock.layout === 'split'
   let ui = null
+  let lastBadge = { kind: 'idle' }
 
   const execute = async (text) => {
     const result = await service.execute(provider.id, text)
@@ -70,6 +83,7 @@ function createCommandTab(service, provider, api) {
     if (result.ok !== true && typeof result.message === 'string' && result.message !== '') {
       ui.append('error', result.message)
     }
+    // 写事务拒绝时把草稿还给输入框（3D 旧行为）。
     if (result.restoreDraft === true) {
       ui.dock?.setValue?.(typeof text === 'string' ? text : '')
     }
@@ -90,7 +104,7 @@ function createCommandTab(service, provider, api) {
     id: typeof tab.id === 'string' && tab.id !== '' ? tab.id : COMMAND_DOCK_TAB_ID,
     key: typeof tab.key === 'string' && tab.key !== '' ? tab.key : COMMAND_DOCK_TAB_KEY,
     title: typeof tab.title === 'string' && tab.title !== '' ? tab.title : '命令',
-    icon: '>_',
+    icon: typeof tab.icon === 'string' && tab.icon !== '' ? tab.icon : '>_',
     order: typeof tab.order === 'number' ? tab.order : 90,
     focusOnTyping: tab.focusOnTyping !== false,
 
@@ -107,65 +121,229 @@ function createCommandTab(service, provider, api) {
       if (ownerDocument === undefined) return () => {}
 
       container.textContent = ''
-      const roles = dock.roles ?? DEFAULT_ROLES
+      const roles = dock.roles ?? {}
       const classNames = dock.classNames ?? {}
-      const chips = Array.isArray(dock.chips) && dock.chips.length > 0 ? dock.chips : DEFAULT_CHIPS
+      const chips =
+        Array.isArray(dock.chips) && dock.chips.length > 0 ? dock.chips : DEFAULT_CHIPS
 
-      const handle = CommandDock(
-        {
-          ariaLabel: typeof dock.ariaLabel === 'string' ? dock.ariaLabel : '命令输入',
-          label: typeof dock.label === 'string' ? dock.label : '命令:',
-          hint:
-            typeof dock.hint === 'string'
-              ? dock.hint
-              : 'Enter 执行 · Esc 取消 · ↑ 历史 · Tab 补全',
-          submitOnSpace: true,
-          className: typeof dock.className === 'string' ? dock.className : '',
-          entryClassName: typeof dock.entryClassName === 'string' ? dock.entryClassName : '',
-          completion: (text) => service.complete(provider.id, text),
-          // P342：↑/↓ 用命令库的 History（per-context、去重、容量、持久化）。
-          recall: service.history(provider.id),
-          onSubmit: (text) => {
-            void execute(text)
+      /** 默认 chips（2D 的「完成 / 取消」）映射到服务动作。 */
+      const defaultChipActions = () =>
+        chips.map((chip) => ({
+          label: typeof chip.label === 'string' ? chip.label : String(chip.action ?? ''),
+          ...(typeof chip.action === 'string' ? { action: chip.action } : {}),
+          onClick: (action) => {
+            const value = typeof action === 'string' ? action : chip.action
+            if (value === 'cancel') void cancel()
+            else void execute('')
           },
-          onCancel: () => {
-            void cancel()
-          },
-        },
-        { doc: ownerDocument },
-      )
+        }))
 
-      handle.element.dataset.role = readRole(roles, 'dock', DEFAULT_ROLES.dock)
-      handle.historyElement.dataset.role = readRole(roles, 'history', DEFAULT_ROLES.history)
-      handle.promptElement.dataset.role = readRole(roles, 'prompt', DEFAULT_ROLES.prompt)
-      handle.input.dataset.role = readRole(roles, 'input', DEFAULT_ROLES.input)
-      addClass(handle.historyElement, classNames.history)
-      addClass(handle.promptElement, classNames.prompt)
-      addClass(handle.input, classNames.input)
-      container.append(handle.element)
+      /* ── split 骨架（3D）：壳 + 右侧执行器栏 + 说明行 ───────────── */
+      let rootElement = null
+      let mainElement = null
+      let sideElement = null
+      let splitElement = null
+      let hintElement = null
+      let chipHost = null
+      let badgeElement = null
+      let cleanupSplit = () => {}
 
-      const append = (kind, text) => {
-        const value = typeof text === 'string' ? text : ''
-        if (value.trim() === '') return
-        handle.appendHistory({ kind, text: value })
+      if (split) {
+        rootElement = ownerDocument.createElement('div')
+        rootElement.className =
+          typeof dock.rootClassName === 'string' && dock.rootClassName !== ''
+            ? dock.rootClassName
+            : 'bio-cmd-dock'
+        rootElement.setAttribute('data-role', readRole(roles, 'dock', 'command-dock'))
+
+        mainElement = ownerDocument.createElement('div')
+        mainElement.className = 'bio-cmd-dock-main'
+
+        splitElement = ownerDocument.createElement('div')
+        splitElement.className = readClassName(classNames, 'split') || 'bio-cmd-dock-vsplit'
+        splitElement.setAttribute('data-role', readRole(roles, 'split', 'command-vsplit'))
+        splitElement.title = '拖动调整命令提示栏宽度'
+
+        sideElement = ownerDocument.createElement('aside')
+        sideElement.className = readClassName(classNames, 'side') || 'bio-cmd-dock-side'
+        sideElement.setAttribute('data-role', readRole(roles, 'side', 'command-proposals'))
+        const sideTitle = ownerDocument.createElement('div')
+        sideTitle.className = readClassName(classNames, 'sideTitle') || 'bio-cmd-dock-side-title'
+        sideTitle.textContent =
+          dock.sidePanel !== null && typeof dock.sidePanel === 'object' &&
+          typeof dock.sidePanel.title === 'string' && dock.sidePanel.title !== ''
+            ? dock.sidePanel.title
+            : '提示 / 选项'
+        chipHost = ownerDocument.createElement('div')
+        chipHost.className = readClassName(classNames, 'chips') || 'bio-cmd-dock-chips'
+        sideElement.append(sideTitle, chipHost)
+
+        hintElement = ownerDocument.createElement('div')
+        hintElement.className = readClassName(classNames, 'hint') || 'bio-cmd-dock-hint'
+        hintElement.setAttribute('data-role', readRole(roles, 'hint', 'command-input-hint'))
+
+        let sideWidth =
+          typeof context?.tabWidth === 'function' ? context.tabWidth() : 240
+        sideElement.style.setProperty('width', `${sideWidth}px`)
+
+        let drag = null
+        const onSplitMove = (event) => {
+          if (drag === null) return
+          const x = typeof event.clientX === 'number' ? event.clientX : drag.x
+          const next = Math.max(160, Math.min(460, drag.width - (x - drag.x)))
+          context?.setTabWidth?.(next)
+          sideElement.style.setProperty('width', `${next}px`)
+        }
+        const onSplitUp = () => {
+          if (drag === null) return
+          drag = null
+          ownerDocument.removeEventListener('mousemove', onSplitMove)
+          ownerDocument.removeEventListener('mouseup', onSplitUp)
+        }
+        splitElement.addEventListener('mousedown', (event) => {
+          event.preventDefault?.()
+          if (typeof event.clientX !== 'number') return
+          drag = {
+            x: event.clientX,
+            width:
+              typeof context?.tabWidth === 'function' ? context.tabWidth() : sideWidth,
+          }
+          ownerDocument.addEventListener('mousemove', onSplitMove)
+          ownerDocument.addEventListener('mouseup', onSplitUp)
+        })
+        cleanupSplit = () => {
+          ownerDocument.removeEventListener('mousemove', onSplitMove)
+          ownerDocument.removeEventListener('mouseup', onSplitUp)
+        }
+        // main 在壳建好后再补齐（保持 壳在左、侧栏在右）。
+        rootElement.append(mainElement, hintElement)
       }
 
-      const setPrompt = (text, active) => {
-        const isActive = active === true
+      const props = {
+        ariaLabel: typeof dock.ariaLabel === 'string' ? dock.ariaLabel : '命令输入',
+        label: typeof dock.label === 'string' ? dock.label : '命令:',
+        hint:
+          typeof dock.hint === 'string'
+            ? dock.hint
+            : 'Enter 执行 · Esc 取消 · ↑ 历史 · Tab 补全',
+        placeholder: typeof dock.placeholder === 'string' ? dock.placeholder : '',
+        submitOnSpace: true,
+        className: typeof dock.className === 'string' ? dock.className : '',
+        entryClassName: typeof dock.entryClassName === 'string' ? dock.entryClassName : '',
+        completion: (text) => service.complete(provider.id, text),
+        // P342：↑/↓ 用命令库的 History（per-context、去重、容量、持久化）。
+        recall: service.history(provider.id),
+        onSubmit: (text) => {
+          void execute(text)
+        },
+        onCancel: () => {
+          void cancel()
+        },
+        ...(typeof dock.historyLimit === 'number' ? { historyLimit: dock.historyLimit } : {}),
+        ...(Array.isArray(dock.recallKinds) ? { recallKinds: dock.recallKinds } : {}),
+        ...(dock.completionOnInput === true ? { completionOnInput: true } : {}),
+        ...(typeof dock.optionDataRole === 'string' && dock.optionDataRole !== ''
+          ? { optionDataRole: dock.optionDataRole }
+          : {}),
+        ...(typeof dock.chipDataRole === 'string' && dock.chipDataRole !== ''
+          ? { chipDataRole: dock.chipDataRole }
+          : {}),
+        ...(split && hintElement !== null ? { promptTarget: hintElement } : {}),
+        ...(split && chipHost !== null ? { chipsHost: chipHost } : {}),
+        // 3D：键入逐字符预览 + 空 Backspace 交给选择/绘制会话 + Ctrl+L 同步消息缓冲。
+        ...(typeof dock.onInput === 'function'
+          ? {
+              onInput: (text) => {
+                try {
+                  dock.onInput(text)
+                } catch (error) {
+                  console.warn(`[command] provider ${provider.id} 的键入回调失败`, error)
+                }
+              },
+            }
+          : {}),
+        ...(typeof dock.onBackspace === 'function'
+          ? {
+              onBackspace: () => {
+                try {
+                  return dock.onBackspace() === true
+                } catch (error) {
+                  console.warn(`[command] provider ${provider.id} 的 Backspace 回调失败`, error)
+                  return false
+                }
+              },
+            }
+          : {}),
+        onClearHistory: () => {
+          try {
+            service.history(provider.id).clear?.()
+          } catch (error) {
+            console.warn(`[command] provider ${provider.id} 的历史清理失败`, error)
+          }
+          try {
+            dock.onClearHistory?.()
+          } catch (error) {
+            console.warn(`[command] provider ${provider.id} 的清屏回调失败`, error)
+          }
+        },
+        ...(dock.pick === 'execute'
+          ? {
+              onPick: (candidate) => {
+                void execute(
+                  candidate !== null && typeof candidate === 'object' &&
+                    typeof candidate.value === 'string'
+                    ? candidate.value
+                    : '',
+                )
+              },
+            }
+          : {}),
+      }
+
+      const handle = CommandDock(props, { doc: ownerDocument })
+
+      const applyBadge = (state) => {
+        const next =
+          state !== null && typeof state === 'object' && typeof state.kind === 'string'
+            ? state
+            : { kind: 'idle' }
+        lastBadge = next
+        if (badgeElement !== null) {
+          badgeElement.textContent = typeof next.text === 'string' ? next.text : ''
+          badgeElement.className = `${readClassName(classNames, 'badge') || 'bio-cmd-dock-badge'} is-${next.kind}`
+          badgeElement.hidden = next.kind === 'idle'
+        }
+        try {
+          context?.updateBadge?.()
+        } catch (error) {
+          console.warn(`[command] provider ${provider.id} 的徽标刷新失败`, error)
+        }
+      }
+
+      const setPrompt = (prompt, active) => {
+        if (typeof prompt === 'string') {
+          const isActive = active === true
+          handle.setPrompt({
+            text: prompt,
+            active: isActive,
+            chips: isActive ? defaultChipActions() : [],
+          })
+          return
+        }
+        if (prompt === null || typeof prompt !== 'object') {
+          handle.setPrompt(null)
+          return
+        }
+        const isActive = prompt.active !== false
+        const richChips = Array.isArray(prompt.chips)
+          ? prompt.chips
+          : isActive
+            ? defaultChipActions()
+            : []
         handle.setPrompt({
-          text: typeof text === 'string' ? text : '',
+          text: typeof prompt.text === 'string' ? prompt.text : '',
           active: isActive,
-          chips: isActive
-            ? chips.map((chip) => ({
-                label: typeof chip.label === 'string' ? chip.label : String(chip.action ?? ''),
-                ...(typeof chip.action === 'string' ? { action: chip.action } : {}),
-                onClick: (action) => {
-                  const value = typeof action === 'string' ? action : chip.action
-                  if (value === 'cancel') void cancel()
-                  else void execute('')
-                },
-              }))
-            : [],
+          chips: richChips,
         })
       }
 
@@ -178,12 +356,66 @@ function createCommandTab(service, provider, api) {
         }
       }
 
+      // split：壳建好后再装进 main 左半，并补业务定位器/类名与徽标。
+      if (split && rootElement !== null && mainElement !== null) {
+        mainElement.append(handle.element)
+        const shellClass = readClassName(classNames, 'shell')
+        if (shellClass !== '') addClass(handle.element, shellClass)
+        if (sideElement !== null && splitElement !== null) {
+          mainElement.append(splitElement, sideElement)
+        }
+        addClass(handle.historyElement, readClassName(classNames, 'history'))
+        addClass(handle.input, readClassName(classNames, 'input'))
+        addClass(handle.inputRow, readClassName(classNames, 'inputRow'))
+        addClass(handle.completionElement, readClassName(classNames, 'completion'))
+        handle.historyElement.setAttribute('data-role', readRole(roles, 'history', 'command-history'))
+        handle.input.setAttribute('data-role', readRole(roles, 'input', 'command-input'))
+        handle.input.setAttribute('aria-label', props.ariaLabel)
+        handle.inputRow.setAttribute(
+          'data-role',
+          readRole(roles, 'inputRow', 'command-input-row'),
+        )
+        handle.completionElement.setAttribute(
+          'data-role',
+          readRole(roles, 'completion', 'command-completion'),
+        )
+        handle.completionElement.setAttribute('aria-label', '命令候选')
+        if (dock.showBadge === true) {
+          badgeElement = ownerDocument.createElement('span')
+          badgeElement.className = `${readClassName(classNames, 'badge') || 'bio-cmd-dock-badge'} is-idle`
+          badgeElement.setAttribute('data-role', readRole(roles, 'badge', 'command-badge'))
+          badgeElement.hidden = true
+          handle.inputRow.append(badgeElement)
+        }
+        container.append(rootElement)
+        if (typeof dock.badgeState === 'function') {
+          try {
+            applyBadge(dock.badgeState())
+          } catch (error) {
+            console.warn(`[command] provider ${provider.id} 的初始徽标读取失败`, error)
+          }
+        }
+      } else {
+        handle.element.dataset.role = readRole(roles, 'dock', DEFAULT_ROLES.dock)
+        handle.historyElement.dataset.role = readRole(roles, 'history', DEFAULT_ROLES.history)
+        handle.promptElement.dataset.role = readRole(roles, 'prompt', DEFAULT_ROLES.prompt)
+        handle.input.dataset.role = readRole(roles, 'input', DEFAULT_ROLES.input)
+        addClass(handle.historyElement, classNames.history)
+        addClass(handle.promptElement, classNames.prompt)
+        addClass(handle.input, classNames.input)
+        container.append(handle.element)
+      }
+
+      const append = (kind, text) => {
+        const value = typeof text === 'string' ? text : ''
+        if (value.trim() === '') return
+        handle.appendHistory({ kind, text: value })
+      }
+
       const sink = {
         append,
-        setPrompt(text, active) {
-          setPrompt(text, active)
-          if (active === true) activate()
-        },
+        setPrompt,
+        setBadge: applyBadge,
         activate,
         activateText(text) {
           activate()
@@ -192,12 +424,65 @@ function createCommandTab(service, provider, api) {
           handle.setValue(handle.value + value)
           handle.focus()
         },
+        setValue(text) {
+          handle.setValue(typeof text === 'string' ? text : '')
+        },
+        value() {
+          return handle.value
+        },
+        insertText(text) {
+          const value = typeof text === 'string' ? text : ''
+          if (value === '') return
+          const needsSpace = handle.value !== '' && !handle.value.endsWith(' ')
+          handle.setValue(`${handle.value}${needsSpace ? ' ' : ''}${value}`)
+          handle.focus()
+          if (dock.completionOnInput === true) {
+            try {
+              handle.setCompletions(service.complete(provider.id, handle.value))
+            } catch (error) {
+              console.warn(`[command] provider ${provider.id} 的 chips 补全刷新失败`, error)
+            }
+          }
+        },
+        submit(text) {
+          handle.submit(typeof text === 'string' ? text : undefined)
+        },
+        focus() {
+          handle.focus()
+        },
+        open() {
+          activate()
+          handle.focus()
+          return true
+        },
+        close() {
+          handle.setValue('')
+          handle.closeCompletions?.()
+          handle.input?.blur?.()
+          return true
+        },
+        isOpen() {
+          try {
+            return context.isActive?.() === true && context.isCollapsed?.() !== true
+          } catch {
+            return false
+          }
+        },
+        clearHistory() {
+          handle.clearHistory()
+        },
+        completionState() {
+          const state = handle.completionState?.()
+          return state !== null && typeof state === 'object'
+            ? state
+            : { open: false, index: -1, candidates: [] }
+        },
       }
 
       let unsubscribe = null
       if (typeof dock.subscribe === 'function') {
         try {
-          const off = dock.subscribe(sink)
+          const off = dock.subscribe(sink, context)
           if (typeof off === 'function') unsubscribe = off
         } catch (error) {
           console.warn(`[command] provider ${provider.id} 的 dock 订阅失败`, error)
@@ -208,7 +493,9 @@ function createCommandTab(service, provider, api) {
         try {
           const prompt = dock.initialPrompt()
           if (prompt !== null && typeof prompt === 'object') {
-            setPrompt(String(prompt.text ?? ''), prompt.active === true)
+            if (typeof prompt.text === 'string') {
+              setPrompt(prompt, prompt.active !== false)
+            }
           }
         } catch (error) {
           console.warn(`[command] provider ${provider.id} 的首屏提示读取失败`, error)
@@ -226,8 +513,11 @@ function createCommandTab(service, provider, api) {
 
       return () => {
         if (typeof unsubscribe === 'function') unsubscribe()
+        cleanupSplit()
         ui = null
         handle.destroy()
+        // split 骨架的根节点是薄插件建的（壳只删自己的节点），必须一起摘掉。
+        rootElement?.remove?.()
       }
     },
 
@@ -251,7 +541,15 @@ function createCommandTab(service, provider, api) {
     },
 
     badge() {
-      return { kind: 'idle' }
+      try {
+        const state = dock.badgeState?.()
+        if (state !== null && typeof state === 'object' && typeof state.kind === 'string') {
+          return state
+        }
+      } catch (error) {
+        console.warn(`[command] provider ${provider.id} 的徽标求值失败`, error)
+      }
+      return lastBadge
     },
   }
 }

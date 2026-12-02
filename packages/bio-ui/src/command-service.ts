@@ -42,6 +42,8 @@ import type {
   ParseResult,
 } from '@building-in-one/bio-command'
 
+import type { DockTabContext } from './types.ts'
+
 /** 一个 provider 声明的 dock tab 外观（缺省值由薄插件给）。 */
 export interface CommandProviderDockTab {
   /** 稳定 id（约定 `<plugin-id>.<name>`）；缺省 `bio-plugin-command.command`。 */
@@ -56,21 +58,111 @@ export interface CommandProviderDockTab {
   readonly focusOnTyping?: boolean
 }
 
-/** provider 声明的 dock 呈现细节；只描述，不建 DOM。 */
+/** 提示行/侧栏上的一枚 chips（动态提示用）。 */
+export interface CommandProviderDockChip {
+  readonly label: string
+  readonly title?: string
+  /** 回调里用来区分动作；缺省 `label`。 */
+  readonly action?: string
+  /** 选中态（`aria-pressed`）。 */
+  readonly pressed?: boolean
+  /** 业务类名（`data-role` 之外的视觉类，如 `bio-cmd-dock-chip`）。 */
+  readonly className?: string
+  /**
+   * 点击动作。由 provider 绑定：可以是「写入输入框」也可以是「立即执行」
+   * （3D 选择阶段的「完成 Enter」）。
+   *
+   * 为什么允许回调而不是动作字符串：3D 的 chips 是**动态选项族**（顶点/边/面、
+   * 完成、忽略无效项、重选、回退……），语义只有 provider 知道；薄插件只负责
+   * 把按钮画出来并转发点击，不去解释领域动作。
+   */
+  readonly onClick?: (action: string | undefined) => void
+}
+
+/** 当前命令提示（`sink.setPrompt` 的对象形式）。 */
+export interface CommandProviderDockPrompt {
+  readonly text: string
+  /** `false` 收起提示；缺省显示。 */
+  readonly active?: boolean
+  /** 提示上的 chips；缺省用 provider 声明的静态 `chips`。 */
+  readonly chips?: readonly CommandProviderDockChip[]
+}
+
+/** 补全状态快照（`sink.completionState`）：形状与 `bio-ui` 的壳一致。 */
+export interface CommandProviderDockCompletionState {
+  readonly open: boolean
+  /** 活动项下标；列表收起时为 -1。 */
+  readonly index: number
+  readonly candidates: readonly {
+    readonly value: string
+    readonly label?: string
+    readonly title?: string
+    readonly aliases?: readonly string[]
+    readonly id?: string
+  }[]
+}
+
+/** 徽标状态（`sink.setBadge`）：kind 与 `bio-ui` 的 `DockBadgeKind` 一致。 */
+export interface CommandProviderDockBadge {
+  readonly kind: string
+  readonly text?: string
+  readonly title?: string
+}
+
+/**
+ * provider 声明的 dock 呈现细节；只描述，不建 DOM。
+ *
+ * `layout` 决定薄插件搭哪种骨架：
+ *  - `inline`（缺省）：`CommandDock` 壳直接铺满标签（2D）；
+ *  - `split`：壳在左，右侧执行器/提示侧栏 + 竖分隔条 + 输入框下方说明行
+ *    （3D）。侧栏宽度用宿主的 `setTabWidth` 持久化。
+ */
 export interface CommandProviderDock {
   readonly tab?: CommandProviderDockTab
+  readonly layout?: 'inline' | 'split'
   readonly ariaLabel?: string
   readonly label?: string
   readonly hint?: string
-  /** 根节点业务类名（如 `bio-cad-cmd`），与 `bio-ui-command-dock` 并存。 */
+  readonly placeholder?: string
+  /** 历史容量（缺省 100）与 ↑/↓ 回看的类别。 */
+  readonly historyLimit?: number
+  readonly recallKinds?: readonly string[]
+  /** 键入时自动列候选（3D 的边打边列；2D 不开）。 */
+  readonly completionOnInput?: boolean
+  /** 候选行的 `data-role`（保留既有定位器，如 `cad3d-commandline-choice`）。 */
+  readonly optionDataRole?: string
+  /** chips 的 `data-role`（如 `command-chip`）。 */
+  readonly chipDataRole?: string
+  /**
+   * 鼠标/键盘确认候选后的语义：`fill`（缺省，只回填）或 `execute`
+   * （3D 旧行为：点候选/↑↓选中后 Enter 立即执行）。
+   */
+  readonly pick?: 'fill' | 'execute'
+  /** split 骨架的根节点业务类名（如 `bio-cmd-dock`）。 */
+  readonly rootClassName?: string
+  /** 根节点业务类名（inline 时落到 `CommandDock` 壳上，如 `bio-cad-cmd`）。 */
   readonly className?: string
   /** 历史行业务类名（如 `bio-cad-cmd-entry`）。 */
   readonly entryClassName?: string
-  /** 历史/提示/输入框的业务类名，保留既有 CSS 选择器。 */
+  /**
+   * 业务类名，保留既有 CSS 选择器。
+   *
+   * `shell/side/sideTitle/chips/split/hint/badge/completion/inputRow` 只对
+   * `split` 骨架生效；`history/prompt/input` 两种骨架都生效。
+   */
   readonly classNames?: {
+    readonly shell?: string
     readonly history?: string
     readonly prompt?: string
     readonly input?: string
+    readonly inputRow?: string
+    readonly completion?: string
+    readonly side?: string
+    readonly sideTitle?: string
+    readonly chips?: string
+    readonly split?: string
+    readonly hint?: string
+    readonly badge?: string
   }
   /** `data-role` 定位器；缺省用通用 `command-*`。 */
   readonly roles?: {
@@ -78,30 +170,83 @@ export interface CommandProviderDock {
     readonly history?: string
     readonly prompt?: string
     readonly input?: string
+    readonly inputRow?: string
+    readonly completion?: string
+    readonly side?: string
+    readonly split?: string
+    readonly hint?: string
+    readonly badge?: string
   }
+  /** split 骨架右侧执行器侧栏的标题（缺省「提示 / 选项」）。 */
+  readonly sidePanel?: { readonly title?: string }
+  /** 是否在输入行显示运行中/错误徽标（`sink.setBadge`）。 */
+  readonly showBadge?: boolean
   /** 提示激活时的「完成 / 取消」chips；缺省就是这两项。 */
-  readonly chips?: readonly { readonly label: string; readonly action?: string }[]
+  readonly chips?: readonly CommandProviderDockChip[]
   /**
-   * 订阅 provider 自己的历史/提示/键入来源（如 2D 的 window 事件桥）。
+   * 订阅 provider 自己的历史/提示/键入来源（如 2D 的 window 事件桥、3D 的
+   * 共享 dock 活动消息）。
    *
-   * 薄插件在 tab 挂载时调用一次；返回的函数在卸载时清理。命令服务本身不
-   * 订阅任何领域事件。
+   * 薄插件在 tab 挂载时调用一次，并带上宿主的 dock 上下文（写事务闸门、
+   * 运行态、切标签、宽度持久化都要用它）；返回的函数在卸载时清理。命令服务
+   * 本身不订阅任何领域事件。
    */
-  readonly subscribe?: (sink: CommandProviderDockSink) => (() => void) | void
+  readonly subscribe?: (
+    sink: CommandProviderDockSink,
+    context?: DockTabContext,
+  ) => (() => void) | void
   /** 首屏补齐：tab 挂载时读一次当前提示（面板可能比命令晚挂）。 */
-  readonly initialPrompt?: () => { readonly text: string; readonly active: boolean } | null
+  readonly initialPrompt?: () => CommandProviderDockPrompt | null
+  /** 键入逐字符回调（3D 的实时预览）；壳在 `setValue` 后也会调用。 */
+  readonly onInput?: (text: string) => void
+  /** 空输入按 Backspace；返回 true 表示 provider 接管（选择/绘制会话）。 */
+  readonly onBackspace?: () => boolean
+  /** Ctrl/⌘+L 清空历史后回调（provider 同步自己的消息缓冲）。 */
+  readonly onClearHistory?: () => void
+  /** 徽标求值；缺省按 `sink.setBadge` 推入的状态。 */
+  readonly badgeState?: () => CommandProviderDockBadge
 }
 
-/** 薄插件交给 provider 的 dock 输出口。 */
+/**
+ * 薄插件交给 provider 的 dock 输出口。
+ *
+ * 它是**壳能力的窄接口**：provider 只描述「要显示什么」，DOM 由薄插件画。
+ * 3D 需要控制面（打开/聚焦/写值/补全快照/清历史）来实现 `window.__cad3dGeo`
+ * 的既有调试面与验收脚本，因此这里把 `CommandDock` 的公开句柄方法一对一映射，
+ * 而不是让 provider 去拿 DOM 或壳句柄。
+ */
 export interface CommandProviderDockSink {
   /** 追加一条历史（`kind` 与命令库的五类一致）。 */
   append(kind: string, text: string): void
   /** 设置当前命令提示；`active=false` 收起。 */
   setPrompt(text: string, active: boolean): void
+  /** 富提示：文本 + 激活态 + 动态 chips（3D 侧栏）。 */
+  setPrompt(prompt: CommandProviderDockPrompt | null): void
   /** 切到本标签并展开 dock（提示开始时用）。 */
   activate(): void
   /** 切到本标签、展开并把字符写进输入框（视口键入时用）。 */
   activateText(text: string): void
+  /** 运行中/错误徽标（输入行与标签徽标同步）。 */
+  setBadge(state: CommandProviderDockBadge): void
+  /** 写入输入框（不触发提交）。 */
+  setValue(text: string): void
+  /** 当前输入框内容。 */
+  value(): string
+  /** 按空格规则把一段文字追加到输入框（chips 点击用）。 */
+  insertText(text: string): void
+  /** 等同 Enter：提交当前文本（或传入文本）。 */
+  submit(text?: string): void
+  focus(): void
+  /** 展开并切到本标签、聚焦输入框。 */
+  open(): boolean
+  /** 清空输入、收起候选并失焦。 */
+  close(): boolean
+  /** 本标签当前是否激活且未收起。 */
+  isOpen(): boolean
+  /** 清空展示历史（provider 的消息缓冲由 `onClearHistory` 自行同步）。 */
+  clearHistory(): void
+  /** 补全状态快照（3D `dropdown()` 调试面）。 */
+  completionState(): CommandProviderDockCompletionState
 }
 
 /** `cancel` 拿到的上下文：与执行请求同源，但不要求已解析文本。 */
