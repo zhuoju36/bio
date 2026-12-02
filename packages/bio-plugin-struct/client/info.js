@@ -59,7 +59,7 @@ export function installInfoNotice(fn) {
 /**
  * 显示一条信息回执。
  *
- * @param {unknown} message 空串 / 非字符串忽略（与 `toast.js` 同一口径）
+ * @param {unknown} message 空串 / 非字符串忽略（与 `bio-viewport` 的 `overlay.ts` 同一口径）
  * @param {unknown} [tone] 严重程度（info / warn / error；缺省或非法值按 info）
  * @returns {boolean} 出口是否接受了这条消息
  */

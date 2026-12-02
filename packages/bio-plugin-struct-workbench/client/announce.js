@@ -6,7 +6,7 @@
  * 工作台与服务端插件共享的 `api.notify` 落到外壳右下角的 `.bio-toast`：它带
  * 颜色、会堆叠、停留 2.6s，语义上更像"出事了"。而模型锁切换、求解后自动锁
  * 这类回执只是"刚才那一下生效了"——没有下一步、不需要撤销，应该在画布顶部
- * 居中的短回声里出现一次（`.bio-vtoast`，见 `bio-plugin-struct/client/toast.js`）。
+ * 居中的短回声里出现一次（`.bio-vtoast`，见 `bio-viewport` 的 `overlay.ts`）。
  *
  * 视口归 `bio-plugin-struct` 所有，工作台**不能** import 它（两个客户端插件
  * 互不依赖，换 profile 可能只装一个）。所以沿用仓库既有的跨包约定：窗口事件
