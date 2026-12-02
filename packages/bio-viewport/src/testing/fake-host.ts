@@ -24,12 +24,17 @@ import type {
   OverlayProvider,
   PickProvider,
   ProviderKind,
+  SceneChange,
   SceneProvider,
   ViewportHost,
   ViewportHostOptions,
   ViewportInteractionMode,
   ViewportSelectionItem,
 } from '../contracts.ts'
+import {
+  createProviderOwnership,
+  type ProviderOwnership,
+} from '../provider-ownership.ts'
 
 /** 假宿主比契约多出来的观测面（测试断言用，真实 host 不要求提供）。 */
 export interface FakeViewportHost extends ViewportHost {
@@ -39,6 +44,8 @@ export interface FakeViewportHost extends ViewportHost {
   readonly disposeCount: number
   /** `fit()` 被调用的次数。 */
   readonly fitCount: number
+  /** provider 通过上下文 `requestRender()` 请求绘制的累计次数。 */
+  readonly renderRequests: number
   readonly sceneProviders: readonly SceneProvider[]
   readonly pickProviders: readonly PickProvider[]
   readonly overlayProviders: readonly OverlayProvider[]
@@ -49,6 +56,7 @@ export interface FakeViewportHost extends ViewportHost {
 interface RegisteredProvider {
   readonly kind: ProviderKind
   readonly provider: SceneProvider | PickProvider | OverlayProvider
+  readonly ownership: ProviderOwnership
 }
 
 function assertInteractionMode(value: string): ViewportInteractionMode {
@@ -77,14 +85,20 @@ export function createFakeViewportHost(
   const overlayProviders: OverlayProvider[] = []
   const registrationOrder: RegisteredProvider[] = []
   const lifecycle: string[] = []
+  const fakeScene = Object.freeze({ kind: 'fake-scene' })
+  const fakeCamera = Object.freeze({ kind: 'fake-camera' })
+  const fakeControls = Object.freeze({ kind: 'fake-controls' })
 
   let disposed = false
   let disposeCount = 0
   let fitCount = 0
+  let renderRequests = 0
   let interactionMode: ViewportInteractionMode = 'select'
 
-  // 容器/单位/回调在假宿主里只做保留，不解释：它们的存在本身就是契约的一部分。
-  void options
+  function requestRender(): void {
+    renderRequests += 1
+    lifecycle.push('render:request')
+  }
 
   function assertAlive(): void {
     if (disposed) {
@@ -105,6 +119,30 @@ export function createFakeViewportHost(
         `${kind} provider 的 id 重复：${provider.id}；同一种 provider 的 id 必须唯一。`,
       )
     }
+    // 与真实宿主同一生命周期：scene 注册即 build、overlay 注册即 attach；
+    // 失败时该 provider 的 ownership 立即释放，不进入注册表。
+    const ownership = createProviderOwnership()
+    try {
+      if (kind === 'scene') {
+        ;(provider as SceneProvider).build({
+          scene: fakeScene,
+          units: options.units,
+          ownership,
+          requestRender,
+        })
+      } else if (kind === 'overlay') {
+        ;(provider as OverlayProvider).attach?.({
+          scene: fakeScene,
+          camera: fakeCamera,
+          units: options.units,
+          ownership,
+          requestRender,
+        })
+      }
+    } catch (error) {
+      ownership.dispose()
+      throw error
+    }
     switch (kind) {
       case 'scene':
         sceneProviders.push(provider as SceneProvider)
@@ -116,8 +154,19 @@ export function createFakeViewportHost(
         overlayProviders.push(provider as OverlayProvider)
         break
     }
-    registrationOrder.push({ kind, provider })
+    registrationOrder.push({ kind, provider, ownership })
     lifecycle.push(`${kind}:add:${provider.id}`)
+  }
+
+  function disposeProviderEntry(entry: RegisteredProvider): void {
+    try {
+      if ('dispose' in entry.provider && typeof entry.provider.dispose === 'function') {
+        entry.provider.dispose()
+      }
+    } finally {
+      entry.ownership.dispose()
+    }
+    lifecycle.push(`${entry.kind}:dispose:${entry.provider.id}`)
   }
 
   function removeProvider(
@@ -133,19 +182,16 @@ export function createFakeViewportHost(
     const orderIndex = registrationOrder.findIndex(
       (entry) => entry.provider === removed,
     )
-    if (orderIndex !== -1) registrationOrder.splice(orderIndex, 1)
-    // PickProvider 契约里没有 dispose（拾取不持有可释放资源）；只有场景/
-    // 覆盖层 provider 需要在移除时释放。
-    if ('dispose' in removed && typeof removed.dispose === 'function') {
-      removed.dispose()
-    }
+    if (orderIndex === -1) return
+    const [entry] = registrationOrder.splice(orderIndex, 1)
+    if (entry !== undefined) disposeProviderEntry(entry)
     lifecycle.push(`${kind}:remove:${id}`)
   }
 
   const host: FakeViewportHost = {
-    scene: Object.freeze({ kind: 'fake-scene' }),
-    camera: Object.freeze({ kind: 'fake-camera' }),
-    controls: Object.freeze({ kind: 'fake-controls' }),
+    scene: fakeScene,
+    camera: fakeCamera,
+    controls: fakeControls,
     get interactionMode() {
       return interactionMode
     },
@@ -158,6 +204,9 @@ export function createFakeViewportHost(
     get fitCount() {
       return fitCount
     },
+    get renderRequests() {
+      return renderRequests
+    },
     get sceneProviders() {
       return [...sceneProviders]
     },
@@ -166,6 +215,15 @@ export function createFakeViewportHost(
     },
     get overlayProviders() {
       return [...overlayProviders]
+    },
+    get sceneProviderIds() {
+      return sceneProviders.map((provider) => provider.id)
+    },
+    get pickProviderIds() {
+      return pickProviders.map((provider) => provider.id)
+    },
+    get overlayProviderIds() {
+      return overlayProviders.map((provider) => provider.id)
     },
     get lifecycle() {
       return [...lifecycle]
@@ -188,6 +246,17 @@ export function createFakeViewportHost(
     removeOverlayProvider(id) {
       removeProvider('overlay', id, overlayProviders)
     },
+    dispatchSceneChange(change: SceneChange) {
+      assertAlive()
+      for (const entry of [...registrationOrder]) {
+        const provider = entry.provider
+        if ('update' in provider && typeof provider.update === 'function') {
+          provider.update(change)
+        }
+        lifecycle.push(`update:${entry.kind}:${entry.provider.id}:${change.kind}`)
+      }
+      requestRender()
+    },
     setInteractionMode(mode) {
       assertAlive()
       interactionMode = assertInteractionMode(mode)
@@ -202,18 +271,21 @@ export function createFakeViewportHost(
       disposeCount += 1
       // 后进先出：后注册的 provider 先释放（真实 host 也应保持这个顺序，
       // 避免领域 provider 依赖的共享资源先被拆掉）。
+      let firstError: unknown = null
       for (let index = registrationOrder.length - 1; index >= 0; index -= 1) {
         const entry = registrationOrder[index]
         if (entry === undefined) continue
-        if ('dispose' in entry.provider && typeof entry.provider.dispose === 'function') {
-          entry.provider.dispose()
+        try {
+          disposeProviderEntry(entry)
+        } catch (error) {
+          if (firstError === null) firstError = error
         }
-        lifecycle.push(`${entry.kind}:dispose:${entry.provider.id}`)
       }
       registrationOrder.length = 0
       sceneProviders.length = 0
       pickProviders.length = 0
       overlayProviders.length = 0
+      if (firstError !== null) throw firstError
     },
   }
 

@@ -1,0 +1,63 @@
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5551
+演示服务已启动：http://127.0.0.1:5551/
+PASS P351-00 演示服务启动（BIO_PROFILE=struct）
+▶ A. 内核 provider 契约 v2（真实 createViewportHost）
+PASS P351-A01 scene build 拿到宿主 scene / ownership / requestRender：{"sceneMatches":true,"hasOwnership":true,"hasRequestRender":true}
+PASS P351-A02 三类 provider id 快照按注册顺序：{"scene":["model-a","results-b"],"pick":["pick-d"],"overlay":["overlay-c"]}
+PASS P351-A03 PickProvider：pickables 求交 → resolve 出结构选中项：{"providerId":"pick-d","selection":{"kind":"member","id":77}}
+PASS P351-A04 dispatchSceneChange 按注册顺序广播、每个 provider 一次：["update:model-a:rebuild","update:results-b:rebuild","update:overlay-c:rebuild"]
+PASS P351-A05 同 kind 重复 id → ProviderRegistrationError：{"name":"ProviderRegistrationError","providerKind":"scene"}
+PASS P351-A06 build 抛错：已登记资源立即释放、不进入注册表：{"buildError":"build 失败","partialDisposed":true}
+PASS P351-A07 移除 scene provider → ownership 资源被释放
+PASS P351-A08 OverlayProvider.render 在真实 draw 之后被调用：1
+PASS P351-A09 dispose 按注册倒序释放（overlay → results；model 已先移除）：["dispose:overlay-c","resource:overlay","dispose:results-b"]
+PASS P351-A10 ProviderOwnership：重复登记只释放一次、dispose 幂等：{"size":0,"disposed":true,"ownedCount":1}
+▶ B. 结构视口：模型 / 荷载 / 结果 / 选择 / 隐藏 / 色条
+PASS P351-B01 steel-frame 打开并完成真机求解：3
+PASS P351-B02 renderer/camera/controls 仍由宿主独占（同一实例）：{"mode":"host","frameCount":13,"width":902,"height":555,"pixelRatio":1,"disposed":false,"canvasConnected":true,"rendererMatches":true,"cameraMatches":true,"controlsMatches":true}
+PASS P351-B03 4 个结构 provider 已注册到宿主：{"scene":["struct-model","struct-results"],"pick":["struct-pick"],"overlay":["struct-overlay"]}
+PASS P351-B04 场景 provider：build 一次、update 已随 sync 驱动：{"model":{"id":"struct-model","owns":["members","plates","inactive","restraints","labels","selection","anchors","links"],"kinds":["rebuild"],"built":true,"disposed":false,"buildCount":1,"updateCount":16,"skippedUpdates":0,"lastChangeKind":"rebuild"},"results":{"id":"struct-results","owns":["loads","deformed","internalForces","resultsReuse"],"kinds":["rebuild"],"built":true,"disposed":false,"buildCount":1,"updateCount":16,"skippedUpdates":0,"lastChangeKind":"rebuild"}}
+PASS P351-B05 OverlayProvider attach 建色条/问题清单：{"id":"struct-overlay","attached":true,"disposed":false,"legendDirty":false,"notesDirty":false,"legendRenders":1,"legendHides":1,"legendSkips":11,"notesUpdates":1,"renderCalls":13,"lastLegendKey":"{\"title\":\"位移矢量长度 |u| (m)\",\"ticks\":[\"6.61129e-5\",\"3.30564e-5\",\"0\"],\"gradient\":\"linear-gradient(to top, rgb(31,92,219),rgb(46,176,122),rgb(148,209,70),rgb(241,175,50),rgb(230,56,46))\",\"note\":\"\"}"}
+PASS P351-B06 荷载显示/隐藏仍由 store 驱动并重建图元：{"on":1,"off":0}
+PASS P351-B07 荷载变化经过 struct-results provider.update：18 → 19
+PASS P351-B08 变形结果层由 struct-results provider 重建（色标范围已算出）：{"deformationLegend":{"min":0,"max":0.00006611286967554304,"mode":"magnitude","degenerate":false,"symmetric":false,"nodes":4},"deformedLineObjects":0,"internalForceObjects":0}
+PASS P351-B09 变形色条 328 / 刻度在左（OverlayProvider 渲染）：{"visible":true,"tickSide":"left","barHeight":328,"barWidth":20,"hasNote":"false","viewportRight":1185,"tickRect":{"left":1089,"right":1145},"barRect":{"left":1153,"right":1173,"top":269,"bottom":597},"text":"位移矢量长度 |u| (m)\n6.61129e-5\n3.30564e-5\n0"}
+PASS P351-B10 颜色条在刻度右侧：{"tick":{"left":1089,"right":1145},"bar":{"left":1153,"right":1173,"top":269,"bottom":597}}
+PASS P351-B11 色条不越出画布右缘：{"bar":{"left":1153,"right":1173,"top":269,"bottom":597},"right":1185}
+PASS P351-B12 结构色条无多余脚注：false
+PASS P351-B13 色条标题来自结构结果语义：位移矢量长度 |u| (m)
+6.61129e-5
+3.30564e-5
+0
+PASS P351-B14 色条内容经 OverlayProvider.render 落到 DOM（有渲染计数）：{"id":"struct-overlay","attached":true,"disposed":false,"legendDirty":false,"notesDirty":false,"legendRenders":3,"legendHides":2,"legendSkips":11,"notesUpdates":1,"renderCalls":16,"lastLegendKey":"{\"title\":\"位移矢量长度 |u| (m)\",\"ticks\":[\"6.61129e-5\",\"3.30564e-5\",\"0\"],\"gradient\":\"linear-gradient(to top, rgb(31,92,219),rgb(46,176,122),rgb(148,209,70),rgb(241,175,50),rgb(230,56,46))\",\"note\":\"\"}"}
+PASS P351-B15 实体模式下定位到可点构件：{"memberId":3,"point":{"x":343.39525891263787,"y":229.76578627107173}}
+PASS P351-B16 选择走 struct-pick：pickables/resolve 被调用，主选中是 member：{"primary":{"kind":"member","id":3},"pick":{"id":"struct-pick","pickablesCalls":2,"resolveCalls":2,"resolveMisses":0}}
+PASS P351-B17 隐藏过滤仍生效：诊断 hidden=1，同点不再命中该构件：{"hidden":{"total":3,"hidden":1,"visible":2},"repick":null,"memberId":3}
+▶ C. 钢 D/C 3D 云图色条
+PASS P351-C01 钢 D/C 色条 328 / 刻度在左：{"visible":true,"tickSide":"left","barHeight":328,"barWidth":20,"hasNote":"false","viewportRight":1185,"tickRect":{"left":1089,"right":1145},"barRect":{"left":1153,"right":1173,"top":269,"bottom":597},"text":"钢结构 D/C 利用率\n1.0000\n0.5000\n0.0000"}
+PASS P351-C02 钢颜色条在刻度右侧
+PASS P351-C03 钢 D/C 色条无 provider 脚注：钢结构 D/C 利用率
+1.0000
+0.5000
+0.0000
+PASS P351-C04 钢 D/C 刻度 0/0.5/1：钢结构 D/C 利用率
+1.0000
+0.5000
+0.0000
+▶ D. ?bioViewportHost=legacy 旧路径回退
+PASS P351-D01 legacy 不建宿主，provider 生命周期归视口（mode=legacy）：{"host":null,"mode":"legacy","ids":null}
+PASS P351-D02 legacy 复用同一批 provider 实例（build/attach 已执行）：{"model":{"id":"struct-model","owns":["members","plates","inactive","restraints","labels","selection","anchors","links"],"kinds":["rebuild"],"built":true,"disposed":false,"buildCount":1,"updateCount":11,"skippedUpdates":0,"lastChangeKind":"rebuild"},"overlay":{"id":"struct-overlay","attached":true,"disposed":false,"legendDirty":false,"notesDirty":false,"legendRenders":2,"legendHides":1,"legendSkips":6,"notesUpdates":2,"renderCalls":9,"lastLegendKey":"{\"title\":\"位移矢量长度 |u| (m)\",\"ticks\":[\"6.61129e-5\",\"3.30564e-5\",\"0\"],\"gradient\":\"linear-gradient(to top, rgb(31,92,219),rgb(46,176,122),rgb(148,209,70),rgb(241,175,50),rgb(230,56,46))\",\"note\":\"\"}"}}
+PASS P351-D03 legacy 色条仍由 struct-overlay 渲染、无 HUD：{"count":1,"text":"位移矢量长度 |u| (m)\n6.61129e-5\n3.30564e-5\n0"}
+▶ E. CAD3D：本轮明确后置（源码零改动，geo-viewport 未破坏）
+PASS P351-E01 CAD3D 视口/几何源码仍在（本轮未动）：{"viewport":38020,"geo":272300}
+PASS P351-E02 CAD3D 仍自建 renderer、未接 createViewportHost（明确后置）：{"ownRenderer":true,"importsHost":false}
+PASS P351-E03 CAD3D 的 Phase 3 剖切/网格接入未被破坏：{"section":true,"grid":true}
+▶ F. 性能门禁（draw calls / 首帧 / 10k 选中）
+PASS P351-F01 draw calls 不退化 >10%：{"current":15,"reference":15,"changePct":0}
+PASS P351-F02 首帧不退化 >10%（同机基线 JSON）：{"current":2613.8,"reference":2818.4,"changePct":-7.3}
+PASS P351-F03 10k 选中不退化 >10%：{"current":15.85,"reference":15.76,"changePct":0.6}
+▶ G. 环境
+PASS P351-G01 0 pageerror
+PASS P351-G02 0 console error
+
+P351 真机验收：43/43 PASS

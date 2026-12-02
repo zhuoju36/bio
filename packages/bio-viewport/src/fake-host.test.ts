@@ -59,7 +59,7 @@ function host(units: ViewportUnits = { length: 'm' }) {
   return createFakeViewportHost({ container, units })
 }
 
-test('三类 provider 注册后可读，build/render 由调用方驱动', () => {
+test('三类 provider 注册后可读；scene 注册即 build，render 仍由调用方驱动', () => {
   const { log, scene, pick, overlay } = recorders()
   const viewport = host()
   const sceneProvider = scene('struct-model')
@@ -77,10 +77,8 @@ test('三类 provider 注册后可读，build/render 由调用方驱动', () => 
   assert.deepEqual(viewport.pickProviders.map((item) => item.id), ['struct-pick'])
   assert.deepEqual(viewport.overlayProviders.map((item) => item.id), ['struct-colorbar'])
 
-  // 假宿主不主动调用 build/render（真实 host 的渲染循环负责）；这里只证明
-  // provider 实例与契约对齐，领域实现可以直接被调用。
-  sceneProvider.build({ scene: viewport.scene, units: { length: 'm' } })
-  pickProvider.pickables()
+  // 假宿主与真实宿主同一生命周期：scene 注册即 build；overlay 注册即 attach
+  // （没定义 attach 时无操作）。帧渲染仍由调用方驱动。
   overlayProvider.render({
     camera: viewport.camera,
     width: 800,
@@ -121,10 +119,10 @@ test('移除 provider 会调用 dispose 且未注册 id 是 no-op', () => {
   viewport.addSceneProvider(scene('model'))
 
   viewport.removeSceneProvider('missing')
-  assert.deepEqual(log, [])
+  assert.deepEqual(log, ['build:model'])
 
   viewport.removeSceneProvider('model')
-  assert.deepEqual(log, ['dispose:model'])
+  assert.deepEqual(log, ['build:model', 'dispose:model'])
   assert.equal(viewport.sceneProviders.length, 0)
 })
 
@@ -136,9 +134,8 @@ test('dispose 按后进先出释放、幂等、清空注册表', () => {
   viewport.addOverlayProvider(overlay('o1'))
 
   viewport.dispose()
-  // PickProvider 契约里没有 dispose（拾取不持有可释放资源），所以只看到
-  // overlay 与 scene 的释放，且是后进先出。
-  assert.deepEqual(log, ['dispose:o1', 'dispose:s1'])
+  // 后进先出；PickProvider 未定义 dispose 时只记录注册/清理，不调用领域释放。
+  assert.deepEqual(log, ['build:s1', 'dispose:o1', 'dispose:s1'])
   assert.equal(viewport.disposeCount, 1)
   assert.equal(viewport.disposed, true)
   assert.equal(viewport.sceneProviders.length, 0)
@@ -147,7 +144,7 @@ test('dispose 按后进先出释放、幂等、清空注册表', () => {
 
   // 幂等：第二次 dispose 不重复释放 provider。
   viewport.dispose()
-  assert.deepEqual(log, ['dispose:o1', 'dispose:s1'])
+  assert.deepEqual(log, ['build:s1', 'dispose:o1', 'dispose:s1'])
   assert.equal(viewport.disposeCount, 1)
 })
 
@@ -186,6 +183,117 @@ test('交互模式取值校验与 fit 计数', () => {
   )
   // 非法值不落地。
   assert.equal(viewport.interactionMode, 'draw')
+})
+
+/* ───────────────────── Phase 5：所有权 / 广播 / 顺序 ───────────────────── */
+
+test('Phase 5：scene build 拿到 ownership 与 requestRender；移除后资源在 dispose 之后释放', () => {
+  const log: string[] = []
+  const resources: string[] = []
+  const viewport = host()
+  const provider: SceneProvider = {
+    id: 'model',
+    build: (context) => {
+      log.push('build:model')
+      const geometry = { dispose: () => resources.push('geometry') }
+      const material = { dispose: () => resources.push('material') }
+      context.ownership.add(geometry)
+      context.ownership.add(material)
+      // 重复登记同一对象只算一次（防宿主/provider 双释放）。
+      context.ownership.add(geometry)
+      context.requestRender()
+    },
+    dispose: () => log.push('dispose:model'),
+  }
+  viewport.addSceneProvider(provider)
+  assert.deepEqual(log, ['build:model'])
+  assert.equal(viewport.renderRequests, 1, 'provider 在 build 里调用 requestRender 应计数')
+  viewport.removeSceneProvider('model')
+  // 先领域清理（provider.dispose），再兜底释放登记的资源，且后进先出。
+  assert.deepEqual(resources, ['material', 'geometry'])
+  assert.deepEqual(log, ['build:model', 'dispose:model'])
+})
+
+test('Phase 5：scene build 抛错时已登记资源被释放，且不进入注册表', () => {
+  const resources: string[] = []
+  const viewport = host()
+  const broken: SceneProvider = {
+    id: 'broken',
+    build: (context) => {
+      context.ownership.add({ dispose: () => resources.push('partial') })
+      throw new Error('build 失败')
+    },
+    dispose: () => {
+      throw new Error('不应调用：注册失败的 provider 不会进入注册表')
+    },
+  }
+  assert.throws(() => viewport.addSceneProvider(broken), /build 失败/)
+  assert.deepEqual(resources, ['partial'])
+  assert.equal(viewport.sceneProviders.length, 0)
+})
+
+test('Phase 5：overlay attach 注册时调用一次，attach 资源随移除释放', () => {
+  const log: string[] = []
+  const viewport = host()
+  const overlay: OverlayProvider = {
+    id: 'overlay',
+    attach: (context) => {
+      log.push(`attach:${context.units.length}`)
+      context.ownership.add({ dispose: () => log.push('attach-resource') })
+    },
+    render: () => log.push('render'),
+    dispose: () => log.push('dispose'),
+  }
+  viewport.addOverlayProvider(overlay)
+  assert.deepEqual(log, ['attach:m'])
+  viewport.removeOverlayProvider('overlay')
+  assert.deepEqual(log, ['attach:m', 'dispose', 'attach-resource'])
+})
+
+test('Phase 5：dispatchSceneChange 按注册顺序广播给有 update 的 provider，并请求绘制', () => {
+  const log: string[] = []
+  const viewport = host()
+  viewport.addSceneProvider({
+    id: 'model',
+    build: () => {},
+    update: (change) => log.push(`model:${change.kind}`),
+    dispose: () => {},
+  })
+  viewport.addPickProvider({
+    id: 'pick',
+    pickables: () => [],
+    resolve: () => null,
+    update: (change) => log.push(`pick:${change.kind}`),
+  })
+  viewport.addOverlayProvider({
+    id: 'overlay',
+    render: () => {},
+    update: (change) => log.push(`overlay:${change.kind}`),
+    dispose: () => {},
+  })
+  const before = viewport.renderRequests
+  viewport.dispatchSceneChange({ kind: 'results' })
+  assert.deepEqual(log, ['model:results', 'pick:results', 'overlay:results'])
+  assert.equal(viewport.renderRequests, before + 1)
+})
+
+test('Phase 5：pick provider 的 dispose 走宿主生命周期；三类 id 快照按注册顺序', () => {
+  const log: string[] = []
+  const viewport = host()
+  viewport.addSceneProvider({ id: 's2', build: () => {}, dispose: () => {} })
+  viewport.addSceneProvider({ id: 's1', build: () => {}, dispose: () => {} })
+  viewport.addPickProvider({
+    id: 'p1',
+    pickables: () => [],
+    resolve: () => null,
+    dispose: () => log.push('dispose:p1'),
+  })
+  viewport.addOverlayProvider({ id: 'o1', render: () => {}, dispose: () => {} })
+  assert.deepEqual(viewport.sceneProviderIds, ['s2', 's1'])
+  assert.deepEqual(viewport.pickProviderIds, ['p1'])
+  assert.deepEqual(viewport.overlayProviderIds, ['o1'])
+  viewport.removePickProvider('p1')
+  assert.deepEqual(log, ['dispose:p1'])
 })
 
 test('假宿主满足 ViewportHost 契约（类型层面）', () => {

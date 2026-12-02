@@ -123,6 +123,13 @@ export const COLOR_TOKEN_NAMES = [
   'viewportMenuItemDisabled',
   /** 画布右键菜单悬停底色。 */
   'viewportMenuItemHover',
+  // ── 三维视口问题清单（Phase 5：结构视口 .bio-viewport-notices） ──
+  /** 问题清单条目文字。 */
+  'viewportNoticeText',
+  /** 问题清单条目底色。 */
+  'viewportNoticeBg',
+  /** 问题清单条目描边。 */
+  'viewportNoticeBorder',
 ] as const
 
 /** 语义色 token 名。 */
@@ -225,6 +232,10 @@ const DARK_COLORS: Readonly<Record<ColorTokenName, string>> = Object.freeze({
   viewportMenuItem: '#c8d6e2',
   viewportMenuItemDisabled: '#7d8b9a',
   viewportMenuItemHover: '#1d2a35',
+  // Phase 5：结构视口问题清单（沿用旧内联视觉：暖色警示）。
+  viewportNoticeText: '#e6c98f',
+  viewportNoticeBg: 'rgba(38, 29, 16, 0.85)',
+  viewportNoticeBorder: '#5c4721',
 })
 
 /**
@@ -295,6 +306,10 @@ const LIGHT_COLORS: Readonly<Record<ColorTokenName, string>> = Object.freeze({
   viewportLegendRampLow: '#1f5f8a',
   viewportLegendRampMid: '#2f7d52',
   viewportLegendRampHigh: '#93372c',
+  // Phase 5：浅色问题清单（同一语义：暖色警示，但用浅底深字）。
+  viewportNoticeText: '#6b4a12',
+  viewportNoticeBg: 'rgba(255, 246, 224, 0.96)',
+  viewportNoticeBorder: '#d9b46a',
   viewportMenuBg: 'rgba(255, 255, 255, 0.98)',
   viewportMenuBorder: '#c8d3dd',
   viewportMenuShadow: 'rgba(15, 23, 32, 0.18)',
