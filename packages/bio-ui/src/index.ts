@@ -265,7 +265,21 @@ export type {
   CommandMessage,
   CommandMessageKind,
   CommandPrompt,
+  CommandRecallAdapter,
 } from './command-dock.ts'
+export {
+  COMMAND_SERVICE_DEFAULT_TAB_ID,
+  createCommandService,
+} from './command-service.ts'
+export type {
+  CommandProviderCancelRequest,
+  CommandProviderDock,
+  CommandProviderDockSink,
+  CommandProviderDockTab,
+  CommandService,
+  CommandServiceOptions,
+  CommandServiceProvider,
+} from './command-service.ts'
 export {
   PROPERTY_INSPECTOR_CAPABILITIES,
   PropertyInspector,
