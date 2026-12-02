@@ -1,6 +1,6 @@
-# P289 曲面命令行提示 真机验收日志（2026-12-02T12:37:14.776Z）
+# P289 曲面命令行提示 真机验收日志（2026-12-02T13:17:19.879Z）
 
-演示服务 PID=1517705（端口 5295，数据 /tmp/p289-arch-data）
+演示服务 PID=1567351（端口 5295，数据 /tmp/p289-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5295
 PASS 演示服务就绪
 PASS profile = arch-scheme：arch-scheme
@@ -131,7 +131,7 @@ PASS 命令历史记录创建结果：方向（Esc 取消）
 平面面：确认创建（Esc 取消）
 平面面 v4 schema 没有 options 字段；实体/闭合对它不适用。
 已取消当前命令。
-PASS 所有会话结束后命令栏恢复默认提示：输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令
+PASS 所有会话结束后命令栏恢复默认提示：输入命令 / 别名 / 坐标；Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令；空输入 Backspace 撤回/选择阶段
 截图 /tmp/p289-03-final.png
 PASS 0 pageerror
 PASS 0 非预期 console error：[]

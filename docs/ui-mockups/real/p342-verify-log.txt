@@ -19,7 +19,7 @@ PASS 历史区 role=log
 PASS 提示区保留 data-role=cad-command-prompt
 PASS 唯一候选 Tab 直接回填 line：line
 PASS 多候选 Tab 打开补全列表
-PASS 补全列表列出多个别名候选：7
+PASS 补全列表列出多个别名候选：4
 PASS line 命令提示行显示
 PASS 提示「指定起点」：线段：指定起点完成取消
 PASS 提示行带「完成 / 取消」两个 chips：2
