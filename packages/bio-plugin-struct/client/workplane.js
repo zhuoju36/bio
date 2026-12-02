@@ -23,6 +23,8 @@
  * 契约错误（非单位向量、非正交）由 Node 测试在开发期钉住。
  */
 
+import { gridLayout } from '@building-in-one/bio-viewport'
+
 /** 单位/正交判定的容差。1e-9 相当于 1 m 上 1 nm，远小于任何工程精度。 */
 const EPS = 1e-9
 
@@ -226,15 +228,11 @@ export function pointOnPlane(plane, a, b) {
 }
 
 /**
- * 工作平面网格的布局：以 `spacing` 为基本格，模型太大时按 1→2→5→10… 加粗，
- * 让网格保持"看得清又不糊成一片"。
+ * 工作平面网格的布局：以 `spacing` 为基本格，模型太大时按 1→2→5→10… 加粗。
  *
- * 单位随调用方（视口用米）：`span` 是模型在平面里的跨度，`spacing` 是格距。
- * 返回值同样用该单位：`half` 是网格半边长，`cell` 是实际格距。
- *
- * 为什么不直接复用 `niceGridSize`：那个是给"永远水平的地面"按 20 格
- * 推的，不保证格距是 1 m；楼层锁定要的是**1 m 一格**（`gridSpacing` 的
- * 默认 1000 mm），只在模型过大时才按整数倍放粗。
+ * Phase 3 起**唯一实现**搬进 `@building-in-one/bio-viewport` 的 `gridLayout`
+ * （`grid.ts`）：结构视口、CAD3D 的 CPlane 网格、以及未来任何网格都共用同一份
+ * 数学。这里保留同名转出，是为了不动既有调用方与测试（入口语义不变）。
  *
  * @param {number} span 模型在平面里的最大跨度
  * @param {number} spacing 基本格距（米），来自 `floorWorkplane` 的 mm/1000
@@ -242,21 +240,7 @@ export function pointOnPlane(plane, a, b) {
  * @returns {{cell:number, half:number, divisions:number}}
  */
 export function workplaneGridLayout(span, spacing, maxDivisions = 60) {
-  const base = Number.isFinite(spacing) && spacing > 0 ? spacing : 1
-  const limit = Number.isFinite(maxDivisions) && maxDivisions >= 4 ? Math.floor(maxDivisions) : 60
-  const modelSpan = Number.isFinite(span) && span > 0 ? span : base * 8
-  // 目标半边长取模型半跨的 0.8 倍（整张网格约为模型跨度 1.6 倍），
-  // 边缘才不会正好切在构件上。
-  const target = Math.max(modelSpan * 0.8, base * 4)
-  const factors = [2, 2.5, 2]
-  let cell = base
-  let guard = 0
-  while (target / cell > limit && guard < 64) {
-    cell *= factors[guard % factors.length]
-    guard += 1
-  }
-  const divisions = Math.min(Math.max(Math.ceil(target / cell), 4), limit)
-  return { cell, half: divisions * cell, divisions }
+  return gridLayout(span, spacing, maxDivisions)
 }
 
 /**

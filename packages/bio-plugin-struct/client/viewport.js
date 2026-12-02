@@ -58,14 +58,19 @@ import {
   Picker,
   SelectionGate,
   SelectionStore,
+  applyCameraFit,
+  applyCameraPreset,
   buildScreenPointIndex,
   buildScreenSegmentIndex,
   cameraProjectionKey as hostCameraProjectionKey,
+  createGrid,
+  createViewportHost,
+  gridLayout,
   nearestScreenPoint,
   nearestScreenSegment,
   normalizeBox,
+  normalizeCameraPreset,
   pickScreenBox,
-  createViewportHost,
 } from '@building-in-one/bio-viewport'
 
 import { createViewportControlsOptions } from './controls.js'
@@ -213,7 +218,6 @@ import {
   buildWirePlates,
   buildWireSelectionNodes,
   buildWireSupports,
-  buildWorkplaneGrid,
   createGizmo,
   createPalette,
   createSectionGeometryCache,
@@ -252,7 +256,6 @@ import {
   intersectRay,
   pointOnPlane,
   projectToPlane,
-  workplaneGridLayout,
 } from './workplane.js'
 
 /**
@@ -1041,7 +1044,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       scene.add(groups[name])
     }
 
-    /** 工作平面网格：每次重建模型/切平面都换一份（几何与平面尺寸绑定）。 */
+    /**
+     * 工作平面网格（Phase 3 起是 `bio-viewport` 的 `createGrid` 句柄）：
+     * 几何随布局重建，显隐/位置/释放由内核管。
+     */
     let grid = null
     /** 切平面时的 200 ms 网格过渡；任何重建都会取消它。 */
     let gridTween = null
@@ -1568,6 +1574,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       requestRender()
     }
 
+    /**
+     * 相机机架：`bio-viewport` 的相机预设 / fit 只要求"相机 + 观察目标 + 过渡"。
+     *
+     * 两条路径（真实宿主 / legacy 自建）共用同一份内核数学：
+     *  - host：过渡最终走 `host.flyTo`（宿主自己的 200ms tween）；
+     *  - legacy：过渡走本文件的 `animateCamera`。
+     * `controls` 传真实控制器，内核 fit 会写 `minDistance`/`maxDistance`
+     * （与旧 `applyFit` 同一组系数）。
+     */
+    const cameraRig = {
+      camera,
+      target: controls.target,
+      flyTo: (position, target, duration) =>
+        animateCamera(
+          new THREE.Vector3(position[0], position[1], position[2]),
+          new THREE.Vector3(target[0], target[1], target[2]),
+          duration,
+        ),
+      updateControls: () => controls.update(),
+      requestRender,
+      controls,
+    }
+
     // ── 数据索引 ───────────────────────────────────────────
     const indexNodes = () => {
       coordsByNodeId.clear()
@@ -1946,38 +1975,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const applyFit = (box, animate) => {
       if (box === null) return false
-      // 新路径：包围盒 → 相机 / 裁剪面 / 距离限制的数学归宿主（与旧路径
-      // 同一套公式：1.2 外扩、near=radius*0.01、min=radius*0.15、max=radius*40）。
-      if (viewportHost !== null) {
-        return viewportHost.fit(box, {
-          animate,
-          duration: 200,
-          margin: 1.2,
-          nearFactor: 0.01,
-          minDistanceFactor: 0.15,
-          maxDistanceFactor: 40,
-        })
-      }
-      const sphere = box.getBoundingSphere(new THREE.Sphere())
-      const radius = Math.max(sphere.radius, 0.5)
-      const distance = G.fitDistance(radius, camera.fov, camera.aspect, 1.2)
+      // Phase 3：包围盒 → 相机 / 裁剪面 / 距离限制的数学归内核
+      // `applyCameraFit`（与宿主 `fit()` 同一公式：1.2 外扩、near=radius*0.01、
+      // min=radius*0.15、max=radius*40）。两条路径共用，不再各写一份。
       const direction = new THREE.Vector3().subVectors(camera.position, controls.target)
-      if (direction.lengthSq() < 1e-9) direction.set(0.75, -0.85, 0.6)
-      direction.normalize()
-      const position = sphere.center.clone().addScaledVector(direction, distance)
-      camera.near = Math.max(0.02, radius * 0.01)
-      camera.far = Math.max(400, radius * 200)
-      camera.updateProjectionMatrix()
-      controls.minDistance = radius * 0.15
-      controls.maxDistance = radius * 40
-      if (animate) animateCamera(position, sphere.center, 200)
-      else {
-        camera.position.copy(position)
-        controls.target.copy(sphere.center)
-        controls.update()
-        requestRender()
-      }
-      return true
+      return applyCameraFit(cameraRig, box, {
+        animate,
+        duration: 200,
+        margin: 1.2,
+        nearFactor: 0.01,
+        minDistanceFactor: 0.15,
+        maxDistanceFactor: 40,
+        // 与宿主 `fit()` 的缺省方向一致：沿用当前 `camera - target`；
+        // 相机与目标重合时内核回退到透视方向（0.75,-0.85,0.6）。
+        currentDirection: [direction.x, direction.y, direction.z],
+      })
     }
 
     /**
@@ -2028,43 +2040,32 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * @returns {boolean} 没有可画的几何时 false（功能区据此提示"没有可显示的模型"）
      */
+    /**
+     * 相机预设：`1` 透视 / `2` 立面 / `3` 平面（与键盘 `1/2/3` 同一实现）。
+     *
+     * Phase 3 起方向 / up / 距离系数 / near-far 全部由内核
+     * `applyCameraPreset` 给出（`camera-presets.ts`）：结构只负责
+     * "有没有可画的几何"与"预设 2/3 同时切工作平面"这两件领域语义。
+     *
+     * @returns {boolean} 没有可画的几何 / 未知预设时 false（功能区据此提示）
+     */
     const applyPreset = (preset) => {
       const box = boundsOf(pickables)
       if (box === null) return false
-      const sphere = box.getBoundingSphere(new THREE.Sphere())
-      const radius = Math.max(sphere.radius, 0.5)
-      const distance = G.fitDistance(radius, camera.fov, camera.aspect, 1.25)
-      const directions = {
-        1: new THREE.Vector3(0.75, -0.85, 0.6), // 透视（西南等轴）
-        2: new THREE.Vector3(0, -1, 0), // 立面 X：沿 +Y 看 XZ 平面
-        3: new THREE.Vector3(0, 0, 1), // 平面：俯视（正上方）
-      }
-      /**
-       * 屏幕上方向（`camera.up`）。
-       *
-       * **俯视必须换一个 up**：世界 Z-up 时相机沿 +Z 看下，`up` 与视线平行会让
-       * `lookAt` 退化——three 会给出一个任意的横滚，画面里的模型会斜成 45°（实测）。
-       * 平面图约定"屏幕向上 = +Y（北）、向右 = +X"，所以俯视时 `up = +Y`；
-       * 立面与透视仍用世界 `+Z` 向上。
-       */
-      const ups = {
-        1: new THREE.Vector3(0, 0, 1),
-        2: new THREE.Vector3(0, 0, 1),
-        3: new THREE.Vector3(0, 1, 0),
-      }
-      const direction = directions[preset]
-      if (direction === undefined) return false
-      const up = ups[preset]
-      if (up !== undefined) camera.up.copy(up)
-      const position = sphere.center.clone().addScaledVector(direction.normalize(), distance)
-      camera.near = Math.max(0.02, radius * 0.01)
-      camera.far = Math.max(400, radius * 200)
-      camera.updateProjectionMatrix()
-      animateCamera(position, sphere.center, 200)
+      const normalized = normalizeCameraPreset(preset)
+      if (normalized === null) return false
+      const applied = applyCameraPreset(cameraRig, normalized, box, {
+        animate: true,
+        duration: 200,
+      })
+      if (!applied) return false
       // 平面/立面预设**同时切工作平面**：这是"在视图里点击编辑"成立的前提。
       // 透视（1）保持当前平面，避免用户刚锁的楼层/立面被一次"转回 3D"重置。
-      if (preset === 2) applyWorkplane({ axis: 'xz' })
-      else if (preset === 3) applyWorkplane({ axis: 'xy' })
+      if (normalized === 'elevation' || normalized === 'front') {
+        applyWorkplane({ axis: 'xz' })
+      } else if (normalized === 'plan' || normalized === 'top') {
+        applyWorkplane({ axis: 'xy' })
+      }
       return true
     }
 
@@ -3033,11 +3034,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return line
     }
 
+    /**
+     * 释放内核网格（工作平面网格）。
+     *
+     * Phase 3 起几何/材质/场景生命周期归 `bio-viewport` 的 `createGrid`：
+     * 结构只保留"网格摆到哪个平面"与 200ms 过渡。共享的 palette 材质由内核
+     * 标记为外部材质，不会在这里被释放（跨重建复用同一份）。
+     */
     const clearGrid = () => {
       gridTween = null
       if (grid === null) return
-      scene.remove(grid)
-      disposeObject(grid)
+      grid.dispose()
       grid = null
     }
 
@@ -3060,8 +3067,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const previous =
         grid === null
           ? null
-          : { position: grid.position.clone(), quaternion: grid.quaternion.clone() }
-      clearGrid()
+          : {
+              position: grid.object.position.clone(),
+              quaternion: grid.object.quaternion.clone(),
+            }
 
       // 平面内跨度：包围盒 8 个角投影过去取最大边，网格才能盖满模型。
       let minA = Infinity
@@ -3083,9 +3092,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const span = Math.max(maxA - minA, maxB - minB, 1)
       // `floorWorkplane` 的 gridSpacing 是界面口径 mm（默认 1000 = 1 m）。
       const spacing = (activeWorkplane().gridSpacing ?? 1000) / MM_PER_METRE
-      const layout = workplaneGridLayout(span, spacing)
-      const built = buildWorkplaneGrid(layout, palette.workplaneGrid)
-      if (built === null) return
+      const layout = gridLayout(span, spacing)
+
+      // 内核网格句柄只建一次；换布局只重建几何（位置/朝向由结构写）。
+      if (grid === null) {
+        grid = createGrid({
+          scene,
+          layout,
+          material: palette.workplaneGrid,
+          name: 'bio-struct-workplane-grid',
+        })
+        if (grid.lines === null) return
+      } else if (!grid.setLayout(layout)) {
+        return
+      }
 
       // 网格中心取格距的整数倍：平面原点因此正好落在网格交点上。否则
       // "原点"会偏半格，下一阶段从平面坐标画线时看起来像整体错位。
@@ -3100,11 +3120,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const targetPosition = new THREE.Vector3(target[0], target[1], target[2])
       const targetQuaternion = planeQuaternion(plane)
 
-      grid = built
       if (animate && previous !== null) {
         // 从旧平面的位置/朝向插值到新平面（200 ms，与相机预设同一节奏）。
-        built.position.copy(previous.position)
-        built.quaternion.copy(previous.quaternion)
+        // 换布局不会重置 transform，所以当前位置就是插值起点。
+        grid.setTransform(previous.position.toArray(), previous.quaternion.toArray())
         gridTween = {
           start: performance.now(),
           duration: 200,
@@ -3114,10 +3133,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           toQuaternion: targetQuaternion,
         }
       } else {
-        built.position.copy(targetPosition)
-        built.quaternion.copy(targetQuaternion)
+        grid.setTransform(
+          [targetPosition.x, targetPosition.y, targetPosition.z],
+          [targetQuaternion.x, targetQuaternion.y, targetQuaternion.z, targetQuaternion.w],
+        )
       }
-      scene.add(built)
       requestRender()
     }
 
@@ -3126,8 +3146,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (gridTween === null || grid === null) return false
       const t = Math.min(1, (performance.now() - gridTween.start) / gridTween.duration)
       const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2
-      grid.position.lerpVectors(gridTween.fromPosition, gridTween.toPosition, eased)
-      grid.quaternion.slerpQuaternions(gridTween.fromQuaternion, gridTween.toQuaternion, eased)
+      grid.object.position.lerpVectors(gridTween.fromPosition, gridTween.toPosition, eased)
+      grid.object.quaternion.slerpQuaternions(
+        gridTween.fromQuaternion,
+        gridTween.toQuaternion,
+        eased,
+      )
       if (t >= 1) gridTween = null
       return true
     }
@@ -8601,6 +8625,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         camera: {
           position: [camera.position.x, camera.position.y, camera.position.z],
           target: [controls.target.x, controls.target.y, controls.target.z],
+          up: [camera.up.x, camera.up.y, camera.up.z],
           distance: camera.position.distanceTo(controls.target),
         },
         // 隐藏过滤的只读证据：与 `rebuildModel` 用的是同一个
@@ -8637,6 +8662,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                 controlsMatches: viewportHost.controls === controls,
               },
         gizmo: gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN }),
+        // Phase 3 验收：网格真的由内核建、且显隐/尺寸可查（不是只看 store 开关）。
+        grid: grid === null ? null : grid.info(),
         toast: {
           tone: toastHost.dataset?.tone ?? null,
           visible: toastView.visible,
