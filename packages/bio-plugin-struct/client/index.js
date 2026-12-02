@@ -88,6 +88,9 @@ import { viewportCommands, viewportPanel } from './viewport.js'
 export default {
   id: 'bio-plugin-struct',
   apply(api) {
+    // 结构专业的习惯：文件 → 视图 → 建模。平台默认把「视图」排在结果之后；
+    // 这里只调本 profile 的选项卡顺序，不影响 CAD/二维等其它 profile。
+    api.shell?.ribbon?.setTabOrder?.('view', 15)
     const disposers = [
       api.registerPanel(viewportPanel),
       // 平衡校核不单独占右栏标签页：挂到工作台「结果」分区里。
