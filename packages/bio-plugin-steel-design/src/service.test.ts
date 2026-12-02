@@ -92,6 +92,7 @@ test('服务面：运行验算缓存，结果绑定 inputHash；结果变化后�
     const result = service.run()
     assert.equal(result.members.length, 2)
     assert.equal(service.result()?.inputHash, 'hash-steel-1')
+    assert.equal(service.snapshot().analysisReady, true)
     assert.equal(service.snapshot().resultStale, false)
 
     // 求解结果换了（inputHash 变）→ 旧验算失效，不拿旧结果凑合。
@@ -111,6 +112,7 @@ test('服务面：没有求解结果时运行验算给可操作错误（提示�
   const { dir, cleanup } = tempDir()
   try {
     const service = new SteelDesignService({ analysis: fakeAnalysis({ run: undefined }), dataDir: dir })
+    assert.equal(service.snapshot().analysisReady, false)
     assert.throws(
       () => service.run(),
       (error: unknown) => error instanceof SteelDesignError && /请先在「分析」页运行求解/.test(error.message),

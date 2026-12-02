@@ -301,6 +301,20 @@ try {
   }, '切换到钢结构门式刚架')
   expect(true, 'M2 打开 steel-frame 夹具（3 根 H 型钢框架构件）')
 
+  // P331：没有求解结果时「运行验算」禁用；没有验算结果时「D/C 云图」禁用。
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
+  await wait(200)
+  const runButton = page.locator('.bio-shell-ribbon-button[data-command="steel.run"]')
+  const cloudButton = page.locator('.bio-shell-ribbon-button[data-command="steel.cloud"]')
+  await waitUntil(
+    async () => ((await runButton.getAttribute('title')) ?? '').includes('请先完成结构求解'),
+    '未求解时运行验算禁用并说明原因',
+  )
+  expect((await runButton.getAttribute('aria-disabled')) === 'true', 'P331 未求解时「运行验算」禁用')
+  expect(((await runButton.getAttribute('title')) ?? '').includes('请先完成结构求解'), 'P331 运行验算禁用原因=请先完成结构求解')
+  expect((await cloudButton.getAttribute('aria-disabled')) === 'true', 'P331 未验算时「D/C 云图」禁用')
+  expect(((await cloudButton.getAttribute('title')) ?? '').includes('请先运行验算'), 'P331 云图禁用原因=请先运行验算')
+
   await page.locator('.bio-shell-ribbon-tab', { hasText: '分析' }).click()
   await wait(200)
   await page.locator('.bio-shell-ribbon-button[data-command="struct.analysis.solve"]').click()
@@ -311,7 +325,18 @@ try {
   expect(true, 'M2 真机 femrs 求解完成')
 
   await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
-  await page.locator('.bio-shell-ribbon-button[data-command="steel.run"]').click()
+  await waitUntil(async () => (await runButton.getAttribute('aria-disabled')) === 'false', '求解后运行验算可用')
+  expect(true, 'P331 求解后「运行验算」解除禁用')
+  await runButton.click()
+  await waitUntil(async () => (await steelState()).result !== null, '钢验算完成', 120000)
+  // P331：运行验算不再自动弹结果对话框（结果表按需打开）。
+  expect((await page.locator('.bio-steel-dialog-shell').count()) === 0, 'P331 运行验算不再自动弹结果对话框')
+  const runToast = (await page.locator('.bio-toast').allTextContents()).join(' | ')
+  expect(runToast.includes('钢结构验算完成'), 'P331 运行成功 toast 摘要', runToast.slice(0, 100))
+  await waitUntil(async () => (await cloudButton.getAttribute('aria-disabled')) === 'false', '验算后 D/C 云图可用')
+  expect(true, 'P331 验算后「D/C 云图」解除禁用')
+
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.results"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '结果对话框出现')
   const resultsDialog = page.locator('.bio-steel-dialog-shell')
   await waitUntil(async () => (await resultsDialog.innerText()).includes('构件 3'), '结果对话框显示 3 根构件')
@@ -353,6 +378,10 @@ try {
   expect(runState.result.systemChecks.some((check) => check.id === 'gb50011-2010.5.5.1-drift' && check.status === 'skipped'), 'M3 层间位移明确 skipped（体系验算后置）')
 
   /* ── M4：面板控制项 / 结果表 / 云图 / 导出 ─────────────── */
+  // P331：`steel.results` 打开的是「结果表」页签（运行验算不再自动弹控制项）。
+  // 先切回「控制项」再验证每构件控制行。
+  await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: '控制项' }).click()
+  await wait(300)
   await page.screenshot({ path: resolve(HERE, 'p296-results.png') })
   const governingRows = await page.locator('.bio-steel-dialog-shell .bio-steel-panel tbody tr').count()
   expect(governingRows === 3, 'M4 控制项表 3 行', String(governingRows))
@@ -362,25 +391,50 @@ try {
 
   const panelTabs = page.locator('.bio-steel-dialog-shell .bio-steel-tab')
   await panelTabs.filter({ hasText: '结果表' }).click()
-  await wait(400)
-  expect((await page.locator('.bio-steel-dialog-shell .bio-steel-panel tbody tr').count()) === 42, 'M4 结果表 3×7×2=42 行')
+  const table = page.locator('.bio-steel-dialog-shell table[aria-rowcount]').first()
+  const rowCount = async () => Number((await table.getAttribute('aria-rowcount')) ?? '0')
+  // P329 起结果表是虚拟滚动：DOM 里只渲染可见行，总行数看 `aria-rowcount`
+  // （数据行 + 1 行表头）。不能再用 tbody tr 数量断言 42。
+  await waitUntil(async () => (await rowCount()) === 43, 'M4 结果表 42 行', 15000)
+  expect(true, 'M4 结果表 3×7×2=42 行')
   const memberFilter = page.locator('.bio-steel-dialog-shell .bio-steel-panel select').first()
   await memberFilter.selectOption('3')
-  await wait(300)
-  expect((await page.locator('.bio-steel-dialog-shell .bio-steel-panel tbody tr').count()) === 14, 'M4 构件筛选后 14 行（7 站×2 组合）')
+  await waitUntil(async () => (await rowCount()) === 15, 'M4 构件筛选后 14 行', 15000)
+  expect(true, 'M4 构件筛选后 14 行（7 站×2 组合）')
   const statusFilter = page.locator('.bio-steel-dialog-shell .bio-steel-panel select').nth(1)
   await statusFilter.selectOption('fail')
-  await wait(300)
-  expect((await page.locator('.bio-steel-dialog-shell .bio-steel-panel tbody tr').count()) === 0, 'M4 状态筛选 fail = 0 行（全部通过）')
+  await waitUntil(async () => (await rowCount()) === 1, 'M4 状态筛选 fail = 0 行', 15000)
+  expect(true, 'M4 状态筛选 fail = 0 行（全部通过）')
   await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
   await wait(200)
 
-  await page.locator('.bio-shell-ribbon-button[data-command="steel.cloud"]').click()
+  // P331：旧对话框的「D/C 云图」页签仍保留（结果表入口），先验证它。
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.results"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '结果对话框（云图页签）')
+  await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: 'D/C 云图' }).click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell svg.bio-steel-cloud').count()) === 1, 'D/C 云图对话框')
   expect((await page.locator('.bio-steel-dialog-shell svg.bio-steel-cloud path').count()) === 3, 'M4 D/C 云图 3 条构件线')
   await page.screenshot({ path: resolve(HERE, 'p296-cloud.png') })
   await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
   await wait(200)
+
+  // P331：「D/C 云图」按钮直接切三维视口，不再弹对话框。
+  await cloudButton.click()
+  await waitUntil(
+    async () =>
+      (await page.evaluate(async () => {
+        const { store } = await import('/plugins/bio-plugin-struct/store.js')
+        return store.resultView
+      })) === 'resultColor',
+    '钢 D/C 云图切到三维结果视图',
+  )
+  const cloudStore = await page.evaluate(async () => {
+    const { store } = await import('/plugins/bio-plugin-struct/store.js')
+    return { resultView: store.resultView, providerId: store.resultColorProviderId }
+  })
+  expect(cloudStore.resultView === 'resultColor', 'P331 「D/C 云图」切到三维 resultColor 视图', cloudStore.resultView)
+  expect(cloudStore.providerId === 'steel-utilization', 'P331 三维云图选中 steel-utilization provider', String(cloudStore.providerId))
+  expect((await page.locator('.bio-steel-dialog-shell').count()) === 0, 'P331 三维云图不再弹结果对话框')
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.export"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '导出对话框')

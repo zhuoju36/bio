@@ -400,6 +400,13 @@ export interface ConcreteStateSnapshot {
   readonly memberOverrides: MemberOverrides
   /** 构件清单（id/名称/类型/文档截面），给设计组选择用。 */
   readonly members: readonly ConcreteMemberSummary[]
+  /**
+   * 当前是否有**未过期**的结构求解结果（`analysis.result()` 存在）。
+   *
+   * 「运行验算」只读最近一次成功求解，不做求解；没有可用结果时入口应当
+   * 禁用并提示先完成结构求解（P331），而不是让用户点了再看报错。
+   */
+  readonly analysisReady: boolean
   readonly result: ConcreteDesignResult | null
   /** 结果是否因文档/求解结果变化而失效（有旧结果时为 true）。 */
   readonly resultStale: boolean

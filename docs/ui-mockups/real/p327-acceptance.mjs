@@ -345,7 +345,15 @@ try {
     await wait(200)
   }
   await page.locator('.bio-shell-ribbon-tab', { hasText: '混凝土' }).click()
-  await page.locator('.bio-shell-ribbon-button[data-command="concrete.run"]').click()
+  const concreteRunButton = page.locator('.bio-shell-ribbon-button[data-command="concrete.run"]')
+  await waitUntil(async () => (await concreteRunButton.getAttribute('aria-disabled')) === 'false', '求解后运行验算可用', 30000)
+  await concreteRunButton.click()
+  // P331：运行验算直接开始，不再自动弹结果对话框。
+  await waitUntil(async () => (await concreteState())?.result !== null, '混凝土验算完成', 120000)
+  expect((await page.locator('.bio-concrete-dialog').count()) === 0, 'P331 运行验算不再自动弹结果对话框')
+  const concreteToast = (await page.locator('.bio-toast').allTextContents()).join(' | ')
+  expect(concreteToast.includes('混凝土验算完成'), 'P331 运行成功 toast 摘要', concreteToast.slice(0, 100))
+  await page.locator('.bio-shell-ribbon-button[data-command="concrete.results"]').click()
   await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '结果对话框出现')
   const resultsDialog = page.locator('.bio-concrete-dialog')
   await waitUntil(async () => (await resultsDialog.innerText()).includes('横梁'), '结果对话框显示 3 根构件')
@@ -399,6 +407,10 @@ try {
   expect(runState.result.systemChecks.some((check) => check.id === 'concrete.system.second-order' && check.status === 'skipped'), 'M3 二阶效应明确 skipped')
 
   /* ── M4：面板控制项 / 结果表 / 云图 / 导出 ─────────────── */
+  // P331：`concrete.results` 打开的是「结果表」页签（运行验算不再自动弹控制项）。
+  // 先切回「控制项」再验证每构件控制行。
+  await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: '控制项' }).click()
+  await wait(300)
   await page.screenshot({ path: resolve(HERE, 'p327-results.png') })
   const governingRows = await page.locator('.bio-concrete-dialog .bio-concrete-panel tbody tr').count()
   expect(governingRows === 3, 'M4 控制项表 3 行', String(governingRows))
@@ -422,12 +434,35 @@ try {
   await page.locator('.bio-concrete-dialog').getByRole('button', { name: '关闭', exact: true }).last().click()
   await wait(200)
 
-  await page.locator('.bio-shell-ribbon-button[data-command="concrete.cloud"]').click()
+  // P331：旧对话框的「D/C 云图」页签仍保留（结果表入口），先验证它。
+  await page.locator('.bio-shell-ribbon-button[data-command="concrete.results"]').click()
+  await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '结果对话框（云图页签）')
+  await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: 'D/C 云图' }).click()
   await waitUntil(async () => (await page.locator('.bio-concrete-dialog svg.bio-concrete-cloud').count()) === 1, 'D/C 云图对话框')
   expect((await page.locator('.bio-concrete-dialog svg.bio-concrete-cloud path').count()) === 3, 'M4 D/C 云图 3 条构件线')
   await page.screenshot({ path: resolve(HERE, 'p327-cloud.png') })
   await page.locator('.bio-concrete-dialog').getByRole('button', { name: '关闭', exact: true }).last().click()
   await wait(200)
+
+  // P331：「D/C 云图」按钮直接切三维视口，不再弹对话框。
+  const concreteCloudButton = page.locator('.bio-shell-ribbon-button[data-command="concrete.cloud"]')
+  await waitUntil(async () => (await concreteCloudButton.getAttribute('aria-disabled')) === 'false', '验算后 D/C 云图可用')
+  await concreteCloudButton.click()
+  await waitUntil(
+    async () =>
+      (await page.evaluate(async () => {
+        const { store } = await import('/plugins/bio-plugin-struct/store.js')
+        return store.resultView
+      })) === 'resultColor',
+    '混凝土 D/C 云图切到三维结果视图',
+  )
+  const concreteCloudStore = await page.evaluate(async () => {
+    const { store } = await import('/plugins/bio-plugin-struct/store.js')
+    return { resultView: store.resultView, providerId: store.resultColorProviderId }
+  })
+  expect(concreteCloudStore.resultView === 'resultColor', 'P331 「混凝土 D/C 云图」切到三维 resultColor 视图', concreteCloudStore.resultView)
+  expect(concreteCloudStore.providerId === 'concrete.dc', 'P331 三维云图选中 concrete.dc provider', String(concreteCloudStore.providerId))
+  expect((await page.locator('.bio-concrete-dialog').count()) === 0, 'P331 三维云图不再弹结果对话框')
 
   await page.locator('.bio-shell-ribbon-button[data-command="concrete.export"]').click()
   await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '导出对话框')

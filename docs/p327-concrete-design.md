@@ -14,7 +14,7 @@
 | 禁用插件后基础结构正常 | profile 清单可拔插；禁用后客户端模块不加载、Ribbon 无「混凝土」、`/api/concrete/*` 503 | 真机 121/121 中禁用/重启段 |
 | 运行验算只能用户点击 | AI 工具表 **11 条**，无 `concrete.run`、无 `struct.run_concrete_design`；求解也未暴露给 AI | `/api/tools` 过滤 + 真机断言 |
 | 只通过公开 API 读模型/结果 | 插件不 import workbench；不调用 `run()`、不派生、不改文档 | `design.ts` 的窄接口 |
-| 结果着色 API（P326） | 宿主若有 `resultColorProviders.register` 则注册 `concrete.dc`，没有则静默预留 | `client/index.js` 的 `CONCRETE_RESULT_COLOR_PROVIDER` |
+| 结果着色 API（P326/P331） | 向基础插件公开注册表注册 `concrete.dc`（每构件控制 D/C），三维视口按 D/C 着色；禁用后 provider 注销 | `client/result-color.js` + `p331-acceptance.mjs` |
 
 ### 禁用方式
 
@@ -206,7 +206,7 @@ V ≤ 1.75/(λ+1)·ft·b·h0 + fyv·(Asv/s)·h0 + 0.07N
 - 保护层环境类别未采集，按一类环境梁柱 20mm 校核；角柱/框支柱未识别；
 - 默认配筋率是 D/C 的假定实配，不是规范值；实际配筋以结果表所需 As/Asv-s 为准；
 - 设计组 UI 只编辑组名/构件集合；组级覆盖项经同一 sidecar API/AI 工具写入（服务面与 UI 共用）；
-- 结果着色 P326 注册表未合并，`client/index.js` 只做探测 + 预留；合并后无需改结果数据结构。
+- 结果着色已由 P331 接上（`client/result-color.js` 注册 `concrete.dc`，三维视口按每构件控制 D/C 着色）；首版仍**按构件**、不按站/单元渐变。
 
 ## 8. 公式核对记录（可复核）
 
