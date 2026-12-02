@@ -24,6 +24,7 @@
     "@building-in-one/bio-plugin-files",
     "@building-in-one/bio-plugin-library-cn",
     "@building-in-one/bio-plugin-norm-cn",
+    "@building-in-one/bio-plugin-python-sandbox",
     "@building-in-one/bio-plugin-steel-design",
     "@building-in-one/bio-plugin-struct",
     "@building-in-one/bio-plugin-struct-multistory",

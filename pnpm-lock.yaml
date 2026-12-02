@@ -341,6 +341,15 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
+  packages/bio-plugin-python-sandbox:
+    dependencies:
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
   packages/bio-plugin-steel-design:
     dependencies:
       '@building-in-one/bio-sdk':
