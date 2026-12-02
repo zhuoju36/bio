@@ -22,6 +22,7 @@ import { formatContextUsage } from './context-budget.js'
 import { IMPACT_LABELS, buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { formatDocumentBrief, readDocumentSnapshot } from './document.js'
 import { subscribeLocale, t } from './i18n.js'
+import { renderMarkdownInto } from './markdown.js'
 import { ROLE_LABELS } from './roles.js'
 import { createRulesClient } from './rules-client.js'
 import { createSessionRuntime } from './runtime.js'
@@ -659,10 +660,26 @@ export function createAssistantPanel(options = {}) {
         scrollChat()
       }
 
-      const appendBubble = (role, text) => {
+      /**
+       * 助手气泡：轮末按 Markdown 渲染（P332）。
+       *
+       * 流式期间仍用纯文本（`appendDelta`），轮末在同一个气泡里重画成富文本；
+       * 用户消息、错误、系统提示保持纯文本，避免把用户输入当语法执行。
+       */
+      const renderMarkdownBubble = (bubble, text) => {
+        bubble.className = 'bio-ai-bubble is-md'
+        renderMarkdownInto(bubble, text, doc)
+      }
+
+      const appendBubble = (role, text, options = {}) => {
         const row = el('div', 'bio-ai-msg')
         const avatar = el('div', `bio-ai-av ${role === 'user' ? 'is-me' : 'is-ai'}`, role === 'user' ? '我' : '✦')
-        const bubble = el('div', 'bio-ai-bubble', text)
+        const bubble = el('div', 'bio-ai-bubble')
+        if (options.markdown === true) {
+          renderMarkdownBubble(bubble, text)
+        } else {
+          bubble.textContent = text
+        }
         row.append(avatar, bubble)
         appendChat(row)
         return row
@@ -671,7 +688,9 @@ export function createAssistantPanel(options = {}) {
       const appendUser = (text) => appendBubble('user', text)
       const appendAssistant = (text, options = {}) => {
         if (typeof text !== 'string' || text === '') return null
-        const row = appendBubble('assistant', text)
+        // 助手最终回复走 Markdown；`marker` 的「✓ 已完成」也走同一条路径，
+        // 纯文本没有语法时渲染结果就是一段普通文本。
+        const row = appendBubble('assistant', text, { markdown: true })
         // 完成标记（模型只调工具、没写正文时的兜底）用绿色区分，不冒充模型原话
         if (options.marker === true) row.className = `${row.className} is-done`.trim()
         return row
@@ -680,16 +699,18 @@ export function createAssistantPanel(options = {}) {
        * 轮末摘要行：唯一的“结果”呈现。
        *
        * 用独立 class（不是普通 assistant 气泡）——验收和用户都能一眼区分
-       * “模型说的话”与“文档 diff 的计数”。
+       * “模型说的话”与“文档 diff 的计数”。摘要文本同样走 Markdown：模型/工具
+       * 产出的结果里可能带列表或代码，不应该把 `**`、反引号原样倒给用户。
        */
       const appendSummary = (text) => {
         if (typeof text !== 'string' || text === '') return null
-        const row = appendBubble('assistant', text)
+        const row = appendBubble('assistant', text, { markdown: true })
         row.className = `${row.className} is-summary`.trim()
         return row
       }
 
       const appendError = (text, options = {}) => {
+        // 错误保持纯文本：错误信息可能包含模型返回的任意字符，不做语法解释。
         const row = appendBubble('assistant', text)
         row.className = `${row.className} is-error`.trim()
         if (options.action !== undefined) {
@@ -1229,7 +1250,13 @@ export function createAssistantPanel(options = {}) {
           return
         }
         if (streamBubble !== null) {
-          if (streamText !== text) streamBubble.textContent = text
+          // 流式期间是纯文本（避免半截 Markdown 闪烁）；完成后在同一个气泡里
+          // 一次性重画成富文本。即使 `streamText === text` 也要重画，否则
+          // “只有一次 delta、没有分片”的回复永远停在纯文本。
+          renderMarkdownBubble(streamBubble, text)
+          if (streamRow !== null && role !== undefined) {
+            streamRow.dataset['role'] = role
+          }
         } else {
           const row = appendAssistant(text)
           if (row !== null && role !== undefined) {
@@ -1508,7 +1535,10 @@ export function createAssistantPanel(options = {}) {
         const messages = Array.isArray(progress.messages) ? progress.messages : []
         for (const message of messages) {
           if (typeof message.content !== 'string' || message.content === '') continue
-          appendBubble(message.role === 'user' ? 'user' : 'assistant', message.content)
+          // 恢复会话时用户消息仍是原文（纯文本），助手历史按 Markdown 重画。
+          appendBubble(message.role === 'user' ? 'user' : 'assistant', message.content, {
+            markdown: message.role !== 'user',
+          })
         }
         if (progress.plan !== undefined && progress.plan !== null) {
           planDraft = structuredClone(progress.plan)
