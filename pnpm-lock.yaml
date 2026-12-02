@@ -275,6 +275,9 @@ importers:
 
   packages/bio-plugin-cad3d:
     dependencies:
+      '@building-in-one/bio-viewport':
+        specifier: workspace:*
+        version: link:../bio-viewport
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
