@@ -472,13 +472,20 @@ export function fallbackThicknessNote(count) {
  * @returns {{e1:number[], e2:number[], e3:number[]}|null}
  */
 export function plateAxes(corners) {
-  if (!Array.isArray(corners) || corners.length < 4) return null
-  for (let index = 0; index < 4; index += 1) {
+  if (!Array.isArray(corners)) return null
+  const count = corners.length
+  // P339：三 / 四角面都支持（面实体模式与填充面都要能画三角面）。
+  if (count !== 3 && count !== 4) return null
+  for (let index = 0; index < count; index += 1) {
     if (!isVec3(corners[index])) return null
   }
   const first = sub(corners[1], corners[0])
   if (!(norm(first) > EPS)) return null
-  const diagonal = cross(sub(corners[2], corners[0]), sub(corners[3], corners[1]))
+  // 四角：两条对角线叉积（内核 Shell4 同式）；三角：两条边叉积。
+  const diagonal =
+    count === 4
+      ? cross(sub(corners[2], corners[0]), sub(corners[3], corners[1]))
+      : cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]))
   if (!(norm(diagonal) > EPS)) return null
   const e1 = normalize(first)
   const e3 = normalize(diagonal)
@@ -501,21 +508,23 @@ export function plateAxes(corners) {
 export function plateSolid(corners, thickness) {
   const axes = plateAxes(corners)
   if (axes === null) return null
+  const count = corners.length
   const t = positive(thickness) ?? 0.2
   const half = t / 2
   const bottom = []
   const top = []
-  for (let index = 0; index < 4; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const corner = corners[index]
     bottom.push(sub(corner, mul(axes.e3, half)))
     top.push(add(corner, mul(axes.e3, half)))
   }
-  const positions = new Float32Array(24)
-  for (let index = 0; index < 4; index += 1) {
+  const positions = new Float32Array(count * 2 * 3)
+  for (let index = 0; index < count; index += 1) {
     positions.set(bottom[index], index * 3)
-    positions.set(top[index], (index + 4) * 3)
+    positions.set(top[index], (index + count) * 3)
   }
-  const indices = new Uint32Array(36)
+  // 上下扇面各 count-2 个三角形 + 侧面 count 个四边形（每个 2 三角形）。
+  const indices = new Uint32Array((count - 2) * 2 * 3 + count * 2 * 3)
   let cursor = 0
   const triangle = (a, b, c) => {
     indices[cursor] = a
@@ -523,19 +532,57 @@ export function plateSolid(corners, thickness) {
     indices[cursor + 2] = c
     cursor += 3
   }
-  // 顶面 / 底面
-  triangle(4, 5, 6)
-  triangle(4, 6, 7)
-  triangle(0, 2, 1)
-  triangle(0, 3, 2)
-  // 四个侧面（i → i+1）
-  for (let index = 0; index < 4; index += 1) {
-    const next = (index + 1) % 4
-    triangle(index, next, next + 4)
-    triangle(index, next + 4, index + 4)
+  // 顶面 / 底面（底面反向绕序）
+  for (let index = 1; index < count - 1; index += 1) {
+    triangle(count, count + index, count + index + 1)
+    triangle(0, index + 1, index)
   }
-  const area = 0.5 * norm(cross(sub(corners[2], corners[0]), sub(corners[3], corners[1])))
+  // 侧面（i → i+1）
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count
+    triangle(index, next, count + next)
+    triangle(index, count + next, count + index)
+  }
+  const area =
+    count === 4
+      ? 0.5 * norm(cross(sub(corners[2], corners[0]), sub(corners[3], corners[1])))
+      : 0.5 * norm(cross(sub(corners[1], corners[0]), sub(corners[2], corners[0])))
   return { positions, indices, normal: axes.e3, axes, thickness: t, area }
+}
+
+/**
+ * 零厚度的板 / 墙平面（P339「填充」模式）。
+ *
+ * 与 {@link plateSolid} 同一角点/法向口径，但不挤出：positions 就是角点，
+ * 三角化与 `surfaceMeshData` 一致（四角 2 三角形、三角 1 个）。
+ *
+ * @param {number[][]} corners 3 或 4 个角点（沿周边）
+ * @returns {{positions:Float32Array, indices:Uint32Array, normal:number[],
+ *            axes:{e1:number[],e2:number[],e3:number[]}, thickness:number, area:number}|null}
+ */
+export function plateFlat(corners) {
+  const axes = plateAxes(corners)
+  if (axes === null) return null
+  const count = corners.length
+  const positions = new Float32Array(count * 3)
+  const indices = new Uint32Array((count - 2) * 3)
+  let cursor = 0
+  for (let index = 0; index < count; index += 1) {
+    positions[index * 3] = corners[index][0]
+    positions[index * 3 + 1] = corners[index][1]
+    positions[index * 3 + 2] = corners[index][2]
+    if (index >= 2) {
+      indices[cursor] = 0
+      indices[cursor + 1] = index - 1
+      indices[cursor + 2] = index
+      cursor += 3
+    }
+  }
+  const area =
+    count === 4
+      ? 0.5 * norm(cross(sub(corners[2], corners[0]), sub(corners[3], corners[1])))
+      : 0.5 * norm(cross(sub(corners[1], corners[0]), sub(corners[2], corners[0])))
+  return { positions, indices, normal: axes.e3, axes, thickness: 0, area }
 }
 
 /**

@@ -14,25 +14,34 @@
 import { vertexColorsForValues } from './deformation-contour.js'
 
 /** 允许的面显示模式；顺序即视图菜单里的顺序（线框在前 = 默认）。 */
-export const SURFACE_DISPLAY_MODES = Object.freeze(['wire', 'filled', 'hidden'])
+export const SURFACE_DISPLAY_MODES = Object.freeze(['wire', 'filled', 'solid', 'hidden'])
 
 /** 默认面显示模式：线框，与 P157 之前的外观一致。 */
 export const DEFAULT_SURFACE_DISPLAY_MODE = 'wire'
 
 /** `value` 是否是合法面显示模式。 */
 export function isSurfaceDisplayMode(value) {
-  return value === 'wire' || value === 'filled' || value === 'hidden'
+  return value === 'wire' || value === 'filled' || value === 'solid' || value === 'hidden'
 }
 
 /**
  * 面模式 → 构建路径。非法值一律按默认 `wire` 处理（宁可画轻的轮廓，
  * 也不要因为一条坏偏好凭空建出实体面或让面消失）。
  *
+ * P339 用户裁决：`filled` 是**零厚度平面**（不显示板厚），`solid` 才按
+ * 实际板厚挤出成棱柱。改之前 `filled` 也走 `plateSolid`（12 个三角形的
+ * 棱柱），所以"填充"会莫名其妙显示厚度。
+ *
  * @param {unknown} mode
- * @returns {'wire'|'filled'|'hidden'}
+ * @returns {'wire'|'filled'|'solid'|'hidden'}
  */
 export function surfaceDisplayPath(mode) {
-  return mode === 'filled' || mode === 'hidden' ? mode : 'wire'
+  return mode === 'filled' || mode === 'solid' || mode === 'hidden' ? mode : 'wire'
+}
+
+/** 正有限数的一半；其它值按 0。 */
+function halfOf(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value / 2 : 0
 }
 
 /** 有限三元组 → 新数组；坏值返回 `null`（不把 NaN 写进 GPU 缓冲）。 */
@@ -65,7 +74,8 @@ export const DEFORMED_SURFACE_FALLBACK_COLOR = Object.freeze([1, 0.7058823529, 0
  * @param {readonly number[][]} points 变形后的角点（米，3 或 4 个）
  * @param {readonly number[]|null|undefined} values 每个角点的云图值（与 points 等长）
  * @param {{min?:number,max?:number,degenerate?:boolean,mode?:string}|null} range 云图范围
- * @param {{mode?:string, fallbackColor?:readonly number[]}} [options]
+ * @param {{mode?:string, fallbackColor?:readonly number[], thickness?:number}} [options]
+ *   `thickness > 0`（面实体模式）时按板厚向两侧挤出成棱柱；缺省/0 = 单层平面。
  * @returns {{positions:Float32Array, colors:Float32Array, indices:Uint32Array, count:number}|null}
  *   非法输入（不是 3/4 个有限角点、值数量不匹配）返回 `null`
  */
@@ -101,6 +111,73 @@ export function surfaceMeshData(points, values, range, options = {}) {
     }
   }
 
+  const thickness =
+    typeof settings.thickness === 'number' && Number.isFinite(settings.thickness) && settings.thickness > 0
+      ? settings.thickness
+      : 0
+  if (thickness > 0) {
+    // 位移后的角点法向：四边形取对角线叉积，三角形取边叉积（与
+    // `geometry.plateSolid` 同一口径）。退化时退回零厚度，不画 NaN。
+    const edgeA = [
+      vertices[(count === 4 ? 2 : 1)][0] - vertices[0][0],
+      vertices[(count === 4 ? 2 : 1)][1] - vertices[0][1],
+      vertices[(count === 4 ? 2 : 1)][2] - vertices[0][2],
+    ]
+    const edgeB = [
+      vertices[count === 4 ? 3 : 2][0] - vertices[count === 4 ? 0 : 0][0],
+      vertices[count === 4 ? 3 : 2][1] - vertices[count === 4 ? 0 : 0][1],
+      vertices[count === 4 ? 3 : 2][2] - vertices[count === 4 ? 0 : 0][2],
+    ]
+    const normal = [
+      edgeA[1] * edgeB[2] - edgeA[2] * edgeB[1],
+      edgeA[2] * edgeB[0] - edgeA[0] * edgeB[2],
+      edgeA[0] * edgeB[1] - edgeA[1] * edgeB[0],
+    ]
+    const length = Math.hypot(normal[0], normal[1], normal[2])
+    if (length > 1e-12) {
+      const half = halfOf(thickness)
+      const offset = normal.map((value) => (value / length) * half)
+      const positions = new Float32Array(count * 2 * 3)
+      const extrudedColors = new Float32Array(count * 2 * 3)
+      for (let index = 0; index < count; index += 1) {
+        const point = vertices[index]
+        const source = index * 3
+        // 底层
+        positions[source] = point[0] - offset[0]
+        positions[source + 1] = point[1] - offset[1]
+        positions[source + 2] = point[2] - offset[2]
+        // 顶层
+        const top = (index + count) * 3
+        positions[top] = point[0] + offset[0]
+        positions[top + 1] = point[1] + offset[1]
+        positions[top + 2] = point[2] + offset[2]
+        extrudedColors[source] = colors[source]
+        extrudedColors[source + 1] = colors[source + 1]
+        extrudedColors[source + 2] = colors[source + 2]
+        extrudedColors[top] = colors[source]
+        extrudedColors[top + 1] = colors[source + 1]
+        extrudedColors[top + 2] = colors[source + 2]
+      }
+      const indexList = []
+      // 底面（反向绕序）/ 顶面（正向绕序）
+      for (let index = 1; index < count - 1; index += 1) {
+        indexList.push(0, index + 1, index)
+        indexList.push(count, count + index, count + index + 1)
+      }
+      // 侧面
+      for (let index = 0; index < count; index += 1) {
+        const next = (index + 1) % count
+        indexList.push(index, next, count + next)
+        indexList.push(index, count + next, count + index)
+      }
+      return {
+        positions,
+        colors: extrudedColors,
+        indices: new Uint32Array(indexList),
+        count,
+      }
+    }
+  }
   const positions = new Float32Array(count * 3)
   for (let index = 0; index < count; index += 1) {
     positions[index * 3] = vertices[index][0]

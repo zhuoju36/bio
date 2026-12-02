@@ -1,7 +1,7 @@
 /**
  * 显示模式（`wire` 点线 / `solid` 实体）与"按模式建图元"的**单一决策点**。
  *
- * P157 起，**面**的显示与框架解耦：`surfaceDisplayMode`（线框 / 填充 / 隐藏）
+ * P157 起，**面**的显示与框架解耦：`surfaceDisplayMode`（线框 / 填充 / 实体 / 隐藏）
  * 决定板 / 墙画轮廓、画填充面还是干脆不画（见 `surface-display.js`）。
  * `displayMode` 仍然只决定框架与节点的画法；两者互不影响。
  *
@@ -61,9 +61,10 @@ function isWireSegment(member) {
 /**
  * 按显示模式构建**面**的图元（板 / 墙 / 壳）。
  *
- * 与框架解耦后，面有三种路径：
+ * 与框架解耦后，面有四种路径（P339 用户裁决）：
  *  - `wire`：只建轮廓批次（一个带索引 `LineSegments`，与 P156 之前一致）；
- *  - `filled`：逐块建填充面（视口提供 `solidPlate`，线框/实体框架都能用）；
+ *  - `filled`：逐块建**零厚度**填充面（不显示板厚）；
+ *  - `solid`：逐块按实际板厚挤出棱柱（看到厚度/侧面）；
  *  - `hidden`：面不建任何图元，也不进拾取/包围盒（数据与模型树不动）。
  *
  * 为什么单独导出：视口在"只切面显示模式"时只重建这一层，不重建框架
@@ -83,12 +84,14 @@ function isWireSegment(member) {
  *   groupColors?: Map<number, number[]>,
  * }} input `visuals` 只应包含面；框架图元由调用方自己建
  * @param {{
+ *   filledPlate?: (visual: object) => object|null,
  *   solidPlate?: (visual: object) => object|null,
  *   markInactive?: (object: object) => void,
  *   wirePlates?: (plates: readonly object[], options: object) => object|null,
- * }} builders 真实实现由视口注入；测试用计数替身
+ * }} builders 真实实现由视口注入；测试用计数替身。
+ *   `filled` 用 `filledPlate`（零厚度），`solid` 用 `solidPlate`（按板厚挤出）。
  * @returns {{
- *   surfacePath: 'wire'|'filled'|'hidden',
+ *   surfacePath: 'wire'|'filled'|'solid'|'hidden',
  *   plateObjects: object[], inactiveObjects: object[],
  *   wirePlates: object|null,
  *   skipped: number, hidden: number, surfaceHidden: number,
@@ -176,15 +179,19 @@ export function buildSurfaceDisplay(input, builders) {
       continue
     }
     const inactiveHere = inactive.has(member.id) || visual.inactive === true
-    if (path === 'filled') {
-      // 填充面目前只有四角棱柱（`plateSolid` 按 4 角点建 12 个三角形）；
-      // 三角面的填充显示不在本轮范围，按"本模式不画"跳过（默认 wire 仍画轮廓）。
-      const filledCorners = Array.isArray(visual.corners) ? visual.corners : null
-      if (filledCorners !== null && filledCorners.length === 3) {
+    if (path === 'filled' || path === 'solid') {
+      // 填充与实体都接受三角 / 四角面。`filled` 是零厚度平面；`solid`
+      // 才按 `visual.thickness` 挤出（P339：填充不再显示厚度）。
+      const surfaceCorners = Array.isArray(visual.corners) ? visual.corners : null
+      if (
+        surfaceCorners === null ||
+        (surfaceCorners.length !== 3 && surfaceCorners.length !== 4)
+      ) {
         result.skipped += 1
         continue
       }
-      const object = deps.solidPlate?.(visual)
+      const build = path === 'solid' ? deps.solidPlate : deps.filledPlate
+      const object = build?.(visual)
       if (object === null || object === undefined) {
         result.skipped += 1
         continue
