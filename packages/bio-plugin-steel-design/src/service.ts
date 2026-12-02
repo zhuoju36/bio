@@ -155,7 +155,11 @@ export class SteelDesignService {
   snapshot(): SteelStateSnapshot {
     const document = this.#document()
     const { state, issues } = this.#state()
-    const currentHash = this.#analysis.result()?.inputHash
+    // `analysis.result()` 在工作台里已经做了过期判定：文档/荷载/组合一变就
+    // 返回 undefined。所以“有没有可验算的求解结果”就是这一个判断，不能只看
+    // 是否曾经求解过（P331 的「运行验算」禁用态依赖它）。
+    const analysis = this.#analysis.result()
+    const currentHash = analysis?.inputHash
     const currentDesignKey = designKeyOf(document, state)
     const cached = this.#cachedResult
     const result =
@@ -173,6 +177,7 @@ export class SteelDesignService {
       groups: state.groups,
       memberOverrides: state.memberOverrides,
       members: memberSummaries(document, state),
+      analysisReady: analysis !== undefined,
       result,
       resultStale: cached !== undefined && result === null,
       issues,
