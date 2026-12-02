@@ -101,6 +101,8 @@ export interface StationForces {
   readonly My: number
   readonly Vy: number
   readonly Vz: number
+  /** 扭矩（N·m；首版无分布扭矩，按两端线性插值）。 */
+  readonly T: number
 }
 
 /** 组合下作用在某构件上的分布线荷载（已乘组合系数，N/m）。 */
@@ -395,6 +397,8 @@ export function sampleStationForces(options: SampleOptions): SamplingOutcome {
     const Mz = i.Mz + i.Vy * x + (qy1 * x * x) / 2 + ((qy2 - qy1) * x ** 3) / (6 * length)
     const My =
       i.My - (i.Vz * x + (qz1 * x * x) / 2 + ((qz2 - qz1) * x ** 3) / (6 * length))
+    // 首版没有分布扭矩输入；两端扭矩应相等，按线性插值只为对账闭合。
+    const T = i.T + (j.T - i.T) * ratio
     values.push({
       station: x,
       ratio,
@@ -404,6 +408,7 @@ export function sampleStationForces(options: SampleOptions): SamplingOutcome {
       My: Mz,
       Vy,
       Vz,
+      T,
     })
   }
   // 闭包：x=L 的六个分量必须回到 j 端；不闭合就显式失败。

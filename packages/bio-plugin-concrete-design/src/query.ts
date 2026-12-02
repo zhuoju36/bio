@@ -27,6 +27,7 @@ import type {
   ConcreteMemberSummary,
   SkippedMember,
 } from './types.ts'
+import type { ConcreteVerificationFlow } from './flow.ts'
 
 /** 查询视图。 */
 export const CONCRETE_QUERY_VIEWS = ['filters', 'governing', 'stations', 'stats', 'system'] as const
@@ -197,6 +198,8 @@ export interface ConcreteMemberDetail {
   readonly design: object
   readonly member: ConcreteMemberResult | null
   readonly skipped: SkippedMember | null
+  /** 完整验算流程图 + 实际路径；没有构件结果时为 null。 */
+  readonly flow: ConcreteVerificationFlow | null
 }
 
 /** 视图归一化。 */

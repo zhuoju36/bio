@@ -41,6 +41,7 @@ import { steelApi } from './api.js'
 import { switchToCloudView, waitForCloudReady } from './cloud-view.js'
 import { createDataTable } from './data-table.js'
 import {
+  dcTone,
   formatDc,
   formatNumber,
   statusLabel,
@@ -56,6 +57,7 @@ import {
   scatterPoints,
   statCards,
 } from './stats.js'
+import { renderDesignFlow } from '../bio-plugin-struct/design-flow.js'
 import { addButton, el, ensureStyles, openDialog } from './ui.js'
 import {
   forceUnit,
@@ -83,10 +85,9 @@ function chip(text, tone = 'muted') {
 }
 
 function toneOf(row) {
-  if (row.status === 'fail' || (typeof row.dc === 'number' && row.dc > 1)) return 'error'
   if (row.status === 'skipped') return 'muted'
-  if (typeof row.dc === 'number' && row.dc > 0.8) return 'warn'
-  return 'ok'
+  if (row.status === 'fail') return 'error'
+  return dcTone(row.dc)
 }
 
 function summaryLine(meta) {
@@ -794,6 +795,10 @@ export async function openMemberDetailDialog(api, memberId) {
   }
   const design = detail.design
   const member = detail.member
+  // 计算过程页签的清理句柄：对话框 onClose 在 block 外执行，必须先声明。
+  let offDetailUnits = null
+  let flowHandle = null
+  let destroyDetailTable = () => {}
 
   content.append(
     el('div', { class: 'bio-steel-note', text: `#${memberId} · ${detail.documentName}` }),
@@ -871,11 +876,99 @@ export async function openMemberDetailDialog(api, memberId) {
       )
     }
 
-    content.append(el('h4', { text: '各站 / 组合 / 判据（计算过程）' }))
-    const rows = flattenCheckRows(member)
-    if (rows.length === 0) {
-      content.append(el('div', { class: 'bio-steel-note', text: '验算结果里没有该构件的站/组合/判据数据。' }))
-    } else {
+    content.append(el('h4', { text: '计算过程' }))
+    const detailTabs = el('div', { class: 'bio-steel-segmented bio-steel-detail-tabs', role: 'tablist', 'aria-label': '计算过程视图' })
+    const pane = el('div', { class: 'bio-steel-detail-pane' })
+    const flowSummary = el('div', { class: 'bio-steel-note bio-steel-flow-summary', text: '点击流程图节点查看条件、条文与状态。' })
+    let detailTab = 'flow'
+    let activeDetailTable = null
+    destroyDetailTable = () => {
+      if (activeDetailTable === null) return
+      try {
+        activeDetailTable.destroy?.()
+      } catch {
+        // 宿主表已释放：不能挡住页签切换。
+      }
+      activeDetailTable = null
+    }
+    content.append(detailTabs, pane)
+
+    /** 验算采用的内力行（站×组合；控制站/控制组合行高亮）。 */
+    const forceRows = () => {
+      const rows = []
+      for (const station of member.stations ?? []) {
+        for (const combination of station.combinations ?? []) {
+          rows.push({
+            station: station.station,
+            combination: combination.combination,
+            N: combination.N,
+            Mx: combination.Mx,
+            My: combination.My,
+            Vy: combination.Vy,
+            Vz: combination.Vz,
+            T: combination.T,
+          })
+        }
+      }
+      return rows
+    }
+    const isGoverningForce = (row) =>
+      governing !== null &&
+      Math.abs(row.station - governing.station) < 1e-6 &&
+      row.combination === governing.combination
+    const forceCellClass = (_value, row) => (isGoverningForce(row) ? 'is-governing' : '')
+
+    const renderForceTable = () => {
+      const rows = forceRows()
+      if (rows.length === 0) {
+        pane.append(el('div', { class: 'bio-steel-note', text: '验算结果里没有该构件的站/组合内力数据（不伪造内力）。' }))
+        return
+      }
+      pane.append(
+        el('div', {
+          class: 'bio-steel-note',
+          text:
+            '下表为该构件各站×组合用于验算的内力（SI 换算到当前单位）；' +
+            '高亮行是控制组合/控制站。D/C 列只作定位，判据见「判据明细」。',
+        }),
+      )
+      const columns = [
+        { key: 'station', label: `站(${lengthUnit()})`, value: (row) => formatNumber(lengthValue(row.station), 2), numeric: true, width: '8%', cellClassName: forceCellClass },
+        { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '13%', cellClassName: forceCellClass },
+        { key: 'N', label: `N(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.N), 2), numeric: true, width: '10%', cellClassName: forceCellClass },
+        { key: 'Mx', label: `Mx(${momentUnit()})`, value: (row) => formatNumber(momentValue(row.Mx), 3), numeric: true, width: '11%', cellClassName: forceCellClass },
+        { key: 'My', label: `My(${momentUnit()})`, value: (row) => formatNumber(momentValue(row.My), 3), numeric: true, width: '11%', cellClassName: forceCellClass },
+        { key: 'Vy', label: `Vy(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.Vy), 2), numeric: true, width: '10%', cellClassName: forceCellClass },
+        { key: 'Vz', label: `Vz(${forceUnit()})`, value: (row) => formatNumber(forceValue(row.Vz), 2), numeric: true, width: '10%', cellClassName: forceCellClass },
+        { key: 'T', label: `T(${momentUnit()})`, value: (row) => formatNumber(momentValue(row.T), 3), numeric: true, width: '9%', cellClassName: forceCellClass },
+        { key: 'role', label: '控制行', value: (row) => (isGoverningForce(row) ? '★ 控制' : ''), sortable: false, width: '8%', cellClassName: forceCellClass },
+      ]
+      activeDetailTable = createDataTable(api, {
+        columns,
+        rows,
+        rowKey: (row, index) => `force-${index}`,
+        ariaLabel: `构件 ${memberId} 验算采用的内力`,
+        tableId: 'steel.member-detail-forces',
+        virtualize: true,
+        rowHeight: 24,
+        fallbackViewportHeight: 300,
+        doc: content.ownerDocument,
+      })
+      pane.append(activeDetailTable.element)
+      if (rows.length > 800) {
+        pageNote = el('div', { class: 'bio-steel-note', text: '内力记录较多：只展示前 800 行（单构件通常远小于此）。' })
+        pane.append(pageNote)
+      }
+    }
+
+    let pageNote = null
+
+    const renderChecksTable = () => {
+      const rows = flattenCheckRows(member)
+      if (rows.length === 0) {
+        pane.append(el('div', { class: 'bio-steel-note', text: '验算结果里没有该构件的站/组合/判据数据。' }))
+        return
+      }
       const columns = [
         { key: 'station', label: '站(m)', value: (row) => formatNumber(row.station, 2), numeric: true, width: '7%' },
         { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '9%' },
@@ -887,7 +980,7 @@ export async function openMemberDetailDialog(api, memberId) {
         { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false, width: '6%' },
         { key: 'inputs', label: '输入快照', value: (row) => compactJson(row.inputs), sortable: false, width: '19%' },
       ]
-      const table = createDataTable(api, {
+      activeDetailTable = createDataTable(api, {
         columns,
         rows,
         rowKey: (_row, index) => `check-${index}`,
@@ -898,17 +991,97 @@ export async function openMemberDetailDialog(api, memberId) {
         fallbackViewportHeight: 300,
         doc: content.ownerDocument,
       })
-      content.append(table.element)
+      pane.append(activeDetailTable.element)
       if (rows.length > 800) {
-        content.append(el('div', { class: 'bio-steel-note', text: '判据记录较多：只展示前 800 行（单构件通常远小于此）。' }))
+        pane.append(el('div', { class: 'bio-steel-note', text: '判据记录较多：只展示前 800 行（单构件通常远小于此）。' }))
       }
     }
+
+    const renderFlow = () => {
+      const flow = detail.flow
+      if (flow === null || flow === undefined || !Array.isArray(flow.nodes) || flow.nodes.length === 0) {
+        pane.append(el('div', { class: 'bio-steel-note', text: '没有可用的验算流程图数据（结果里缺少判据/路径）；不伪造流程。' }))
+        return
+      }
+      const flowBox = el('div', { class: 'bio-design-flow' })
+      pane.append(
+        el('div', {
+          class: 'bio-steel-note',
+          text:
+            `完整验算流程：高亮 = 该构件控制组合/控制站实际路径，灰显 = 未走/跳过/不适用分支。` +
+            ` 实际路径 ${flow.path?.length ?? 0} 个节点，全部 ${flow.nodes.length} 个节点。`,
+        }),
+        flowBox,
+        flowSummary,
+      )
+      flowHandle = renderDesignFlow(flowBox, flow, {
+        doc: content.ownerDocument,
+        onNodeClick: (node) => showFlowNode(node),
+      })
+      if (flowHandle === null) {
+        pane.append(el('div', { class: 'bio-steel-note', text: '当前宿主无法绘制 SVG 流程图。' }))
+      }
+    }
+
+    const showFlowNode = (node) => {
+      const status = node.status === 'pass' ? '通过' : node.status === 'fail' ? '失败' : node.status === 'skipped' ? '跳过' : node.status === 'not-run' ? '未走' : node.status === 'not-applicable' ? '不适用' : '—'
+      const lines = [`${node.label}（${status}）`]
+      if (node.condition !== null) lines.push(`条件：${node.condition}`)
+      if (node.provision !== null) lines.push(`条文：${node.provision}`)
+      if (typeof node.dc === 'number') lines.push(`D/C：${formatDc(node.dc)}`)
+      if (node.reason !== null) lines.push(`原因：${node.reason}`)
+      if (node.summary !== null) lines.push(node.summary)
+      flowSummary.textContent = lines.join(' · ')
+    }
+
+    const renderDetailTab = () => {
+      if (flowHandle !== null) {
+        flowHandle.destroy?.()
+        flowHandle = null
+      }
+      destroyDetailTable()
+      pane.replaceChildren()
+      detailTabs.replaceChildren()
+      for (const [id, label] of [
+        ['flow', '验算流程图'],
+        ['forces', '验算内力'],
+        ['checks', '判据明细'],
+      ]) {
+        const button = el('button', {
+          class: detailTab === id ? 'is-active' : '',
+          type: 'button',
+          text: label,
+          role: 'tab',
+          'aria-selected': detailTab === id ? 'true' : 'false',
+        })
+        button.addEventListener('click', () => {
+          if (detailTab === id) return
+          detailTab = id
+          renderDetailTab()
+        })
+        detailTabs.append(button)
+      }
+      if (detailTab === 'flow') renderFlow()
+      else if (detailTab === 'forces') renderForceTable()
+      else renderChecksTable()
+    }
+    renderDetailTab()
+    offDetailUnits = subscribeUnitSystem(() => renderDetailTab())
     if (member.stations.length === 0) {
       content.append(el('div', { class: 'bio-steel-note', text: '该构件有控制项但没有站级明细（结果不完整）。' }))
     }
   }
-
-  const dialog = openDialog(api, { title: `构件 #${memberId} 计算过程`, content, size: 'xwide' })
+  const dialog = openDialog(api, {
+    title: `构件 #${memberId} 计算过程`,
+    content,
+    size: 'xwide',
+    onClose: () => {
+      if (typeof offDetailUnits === 'function') offDetailUnits()
+      offDetailUnits = null
+      if (flowHandle !== null) flowHandle.destroy?.()
+      destroyDetailTable()
+    },
+  })
   addButton(api, dialog.footer, '关闭', () => dialog.close(), { primary: true })
   return dialog
 }
@@ -1041,7 +1214,7 @@ function chartElement(stats, chartType) {
   if (chartType === 'scatter') {
     const geometry = scatterPoints(stats.points, { width, height, padding })
     for (const point of geometry.points) {
-      const tone = point.status === 'fail' || point.dc > 1 ? 'is-error' : point.dc > 0.8 ? 'is-warn' : ''
+      const tone = point.status === 'skipped' ? 'is-muted' : `is-${dcTone(point.dc)}`
       const circle = add('circle', { class: `bio-steel-chart-point ${tone}`, cx: point.x, cy: point.y, r: 3 })
       const title = document.createElementNS('http://www.w3.org/2000/svg', 'title')
       title.textContent = `#${point.memberId} ${point.name}　D/C ${formatDc(point.dc)}`
@@ -1050,7 +1223,7 @@ function chartElement(stats, chartType) {
   } else if (chartType === 'bar') {
     const geometry = barRects(stats.points, { width, height, padding })
     for (const bar of geometry.bars) {
-      const tone = bar.status === 'fail' || bar.dc > 1 ? 'is-error' : bar.dc > 0.8 ? 'is-warn' : ''
+      const tone = bar.status === 'skipped' ? 'is-muted' : `is-${dcTone(bar.dc)}`
       const rect = add('rect', { class: `bio-steel-chart-bar ${tone}`, x: bar.x, y: bar.y, width: bar.width, height: bar.height })
       const title = document.createElementNS('http://www.w3.org/2000/svg', 'title')
       title.textContent = `#${bar.memberId} ${bar.name}　D/C ${formatDc(bar.dc)}`
@@ -1059,7 +1232,10 @@ function chartElement(stats, chartType) {
   } else {
     const geometry = histogramBars(stats.histogram, { width, height, padding })
     for (const bin of geometry.bars) {
-      const rect = add('rect', { class: 'bio-steel-chart-bin', x: bin.x, y: bin.y, width: bin.width, height: bin.height })
+      // 直方图按桶的代表值（上界优先，最后一桶取起点+0.2）着色，
+      // 让分布柱与 0–1 色条读法一致（不再用蓝色 accent）。
+      const binValue = bin.to === null ? (bin.from ?? 0) + 0.2 : (bin.from + bin.to) / 2
+      const rect = add('rect', { class: `bio-steel-chart-bin is-${dcTone(binValue)}`, x: bin.x, y: bin.y, width: bin.width, height: bin.height })
       const title = document.createElementNS('http://www.w3.org/2000/svg', 'title')
       title.textContent = `${bin.from}–${bin.to === null ? '∞' : bin.to}：${bin.count} 根`
       rect.append(title)

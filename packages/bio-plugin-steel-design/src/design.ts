@@ -549,10 +549,15 @@ function prepareMember(
 }
 
 /** 一个构件的站记录（在组合循环里累积）。 */
+interface StationForceRecord extends CheckStationForces {
+  /** 扭矩只做计算过程展示，不参与首版 GB 50017 承载力判据。 */
+  readonly T: number
+}
+
 interface StationRecord {
   readonly station: number
   readonly ratio: number
-  readonly byCombination: Map<string, CheckStationForces>
+  readonly byCombination: Map<string, StationForceRecord>
 }
 
 /** 组合上下文。 */
@@ -843,6 +848,7 @@ export function runSteelDesign(
             My: stationForces.My,
             Vy: stationForces.Vy,
             Vz: stationForces.Vz,
+            T: stationForces.T,
           })
         }
         offset += entry.length
@@ -889,6 +895,7 @@ export function runSteelDesign(
               My: forces.My,
               Vy: forces.Vy,
               Vz: forces.Vz,
+              T: forces.T,
               checks: [
                 {
                   id: 'gb50017-2017.3.5.1',
@@ -919,6 +926,7 @@ export function runSteelDesign(
             My: forces.My,
             Vy: forces.Vy,
             Vz: forces.Vz,
+            T: forces.T,
             checks: [
               {
                 id: 'gb50017-2017.8.4.1',
@@ -967,6 +975,7 @@ export function runSteelDesign(
           My: forces.My,
           Vy: forces.Vy,
           Vz: forces.Vz,
+          T: forces.T,
           checks,
           dc: folded.dc,
           governingCheckId: folded.governingCheckId,
