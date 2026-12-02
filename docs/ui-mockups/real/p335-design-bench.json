@@ -1,0 +1,242 @@
+{
+  "generatedAt": "2026-12-02T04:43:37.227Z",
+  "node": "v24.19.0",
+  "platform": "linux/x64",
+  "cpuModel": "Intel(R) Xeon(R) CPU E5-2620 v4 @ 2.10GHz",
+  "cpuCount": 16,
+  "sizes": [
+    {
+      "members": 1000,
+      "combinations": 10
+    },
+    {
+      "members": 10000,
+      "combinations": 10
+    },
+    {
+      "members": 1000,
+      "combinations": 100
+    }
+  ],
+  "note": "站数 = 默认采样（端部 + 5 内点 = 7 站/构件）；10k×100 未跑：结果对象在 15 GB 堆上 OOM。",
+  "steel": {
+    "1000x10": {
+      "members": 1000,
+      "combinations": 10,
+      "stationsPerMember": 7,
+      "result": {
+        "members": 1000,
+        "skippedMembers": 0,
+        "stationCount": 7000,
+        "checkCount": 140000,
+        "maxDc": 0.5831916461171216
+      },
+      "direct": {
+        "wallMs": 767,
+        "cpuMs": 1474
+      },
+      "service": {
+        "wallMs": 535,
+        "cpuMs": 903,
+        "sameSummary": true,
+        "sameMembers": true
+      },
+      "output": {
+        "jsonMB": 158.2,
+        "jsonMs": 1780
+      },
+      "transfer": {
+        "cloneResultMs": 1658,
+        "cloneInputMs": 29,
+        "clonedMembers": 1000
+      },
+      "memory": {
+        "rssBeforeMB": 97.2,
+        "rssAfterMB": 307.3,
+        "rssDeltaMB": 210
+      }
+    },
+    "10000x10": {
+      "members": 10000,
+      "combinations": 10,
+      "stationsPerMember": 7,
+      "result": {
+        "members": 10000,
+        "skippedMembers": 0,
+        "stationCount": 70000,
+        "checkCount": 1400000,
+        "maxDc": 0.5831916461171216
+      },
+      "direct": {
+        "wallMs": 5447,
+        "cpuMs": 7803
+      },
+      "service": {
+        "wallMs": 5016,
+        "cpuMs": 6778,
+        "sameSummary": true,
+        "sameMembers": true
+      },
+      "output": {
+        "jsonMB": 1582.4,
+        "jsonMs": 22957
+      },
+      "transfer": {
+        "cloneResultMs": 16447,
+        "cloneInputMs": 137,
+        "clonedMembers": 10000
+      },
+      "memory": {
+        "rssBeforeMB": 525.7,
+        "rssAfterMB": 1202.5,
+        "rssDeltaMB": 676.8
+      }
+    },
+    "1000x100": {
+      "members": 1000,
+      "combinations": 100,
+      "stationsPerMember": 7,
+      "result": {
+        "members": 1000,
+        "skippedMembers": 0,
+        "stationCount": 7000,
+        "checkCount": 1400000,
+        "maxDc": 0.5831916461171216
+      },
+      "direct": {
+        "wallMs": 5210,
+        "cpuMs": 6737
+      },
+      "service": {
+        "wallMs": 3496,
+        "cpuMs": 4756,
+        "sameSummary": true,
+        "sameMembers": true
+      },
+      "output": {
+        "jsonMB": 1573.5,
+        "jsonMs": 18905
+      },
+      "transfer": {
+        "cloneResultMs": 17121,
+        "cloneInputMs": 39,
+        "clonedMembers": 1000
+      },
+      "memory": {
+        "rssBeforeMB": 3598,
+        "rssAfterMB": 4191.4,
+        "rssDeltaMB": 593.3
+      }
+    }
+  },
+  "concrete": {
+    "1000x10": {
+      "members": 1000,
+      "combinations": 10,
+      "stationsPerMember": 7,
+      "result": {
+        "members": 1000,
+        "skippedMembers": 0,
+        "stationCount": 7000,
+        "checkCount": 630000,
+        "maxDc": 0.6424709029557901
+      },
+      "direct": {
+        "wallMs": 1858,
+        "cpuMs": 3328
+      },
+      "service": {
+        "wallMs": 1300,
+        "cpuMs": 2328,
+        "sameSummary": true,
+        "sameMembers": true
+      },
+      "output": {
+        "jsonMB": 238.5,
+        "jsonMs": 2966
+      },
+      "transfer": {
+        "cloneResultMs": 5458,
+        "cloneInputMs": 9,
+        "clonedMembers": 1000
+      },
+      "memory": {
+        "rssBeforeMB": 97.1,
+        "rssAfterMB": 497.1,
+        "rssDeltaMB": 400
+      }
+    },
+    "10000x10": {
+      "members": 10000,
+      "combinations": 10,
+      "stationsPerMember": 7,
+      "result": {
+        "members": 10000,
+        "skippedMembers": 0,
+        "stationCount": 70000,
+        "checkCount": 6300000,
+        "maxDc": 0.6424709029557901
+      },
+      "direct": {
+        "wallMs": 16760,
+        "cpuMs": 24302
+      },
+      "service": {
+        "wallMs": 10959,
+        "cpuMs": 16758,
+        "sameSummary": true,
+        "sameMembers": true
+      },
+      "output": {
+        "jsonMB": 2384.6,
+        "jsonMs": 27346
+      },
+      "transfer": {
+        "cloneResultMs": 54995,
+        "cloneInputMs": 147,
+        "clonedMembers": 10000
+      },
+      "memory": {
+        "rssBeforeMB": 1196.1,
+        "rssAfterMB": 2869,
+        "rssDeltaMB": 1672.9
+      }
+    },
+    "1000x100": {
+      "members": 1000,
+      "combinations": 100,
+      "stationsPerMember": 7,
+      "result": {
+        "members": 1000,
+        "skippedMembers": 0,
+        "stationCount": 7000,
+        "checkCount": 6300000,
+        "maxDc": 0.6424709029557901
+      },
+      "direct": {
+        "wallMs": 12304,
+        "cpuMs": 18210
+      },
+      "service": {
+        "wallMs": 9426,
+        "cpuMs": 14977,
+        "sameSummary": true,
+        "sameMembers": true
+      },
+      "output": {
+        "jsonMB": 2378,
+        "jsonMs": 33079
+      },
+      "transfer": {
+        "cloneResultMs": 52090,
+        "cloneInputMs": 71,
+        "clonedMembers": 1000
+      },
+      "memory": {
+        "rssBeforeMB": 7076,
+        "rssAfterMB": 9650.3,
+        "rssDeltaMB": 2574.3
+      }
+    }
+  }
+}
