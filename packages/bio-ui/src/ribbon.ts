@@ -2254,8 +2254,14 @@ export const RIBBON_STYLES = `
  * 不留任何空白块。 */
 .bio-shell-ribbon-brand {
   flex: none;
+  align-self: flex-end;
   display: flex;
   align-items: center;
+  /* 与 .bio-tab 同高：选项卡条内容盒 27px（含 1px 下边框），标签 28px
+   * 贴着 flex-end 会向上溢出 1px；品牌字标必须用同一高度/同一基线，
+   * 否则会像"字标往下掉了 3px"。 */
+  height: 28px;
+  box-sizing: border-box;
   padding: 0 10px;
   margin-right: 6px;
   border-right: 1px solid var(--bio-ribbon-line);
