@@ -119,7 +119,7 @@ interface ToolDescriptor {
 - 说不清 → 模型编排。"把这三层加固一下顺便出图"这类任务需要读图、判断、试错，
   这是模型真实的价值所在。
 
-[ADR-0001](0001-federated-discipline-models.md) 的联邦架构让第二类**真实存在**：
+[ADR-0001](0001-federated-discipline-models.md) 的组合式架构让第二类**真实存在**：
 没有哪个专业插件拥有全局知识。模型的定位因此是**选路者**，不是**计算者**。
 
 ### 五、硬红线：模型选路，不算数；可以提议，不能判定
@@ -234,7 +234,7 @@ GUI 可以从同一份契约自动生成 ribbon，脚本可以批量调用，CI 
 
 ## 关联
 
-- [ADR-0001](0001-federated-discipline-models.md)（联邦模型）· [ADR-0002](0002-cordis-adapter-layer.md)（Cordis 适配层）
+- [ADR-0001](0001-federated-discipline-models.md)（组合式模型）· [ADR-0002](0002-cordis-adapter-layer.md)（Cordis 适配层）
   · [ADR-0005](0005-platform-facade-and-manifest.md)（平台门面）· [ADR-0006](0006-vertical-recompute-horizontal-reconciliation.md)（横向核对）
   · [ADR-0012](0012-discipline-profiles.md)（profile）· [ADR-0014](0014-loader-as-runtime-engine.md)（loader 引擎）
 - 已落地：`packages/bio-core/src/tools.ts`（`ToolRegistry` + `defineTool`）、
