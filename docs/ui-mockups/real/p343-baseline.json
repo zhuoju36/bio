@@ -1,0 +1,480 @@
+{
+  "phase": "Phase 0",
+  "title": "三维视口内核迁移基线",
+  "generatedAt": "2026-12-02T12:07:53.930Z",
+  "commit": "9978dcd7b5e0e9f224fca2d277300321d86d6013",
+  "environment": {
+    "node": "v24.19.0",
+    "platform": "linux",
+    "arch": "x64",
+    "headless": true,
+    "chromeExecutable": "/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome",
+    "viewport": {
+      "width": 1600,
+      "height": 1000
+    },
+    "playwright": "chromium"
+  },
+  "method": {
+    "rendererInfo": "page.route 拦截 /vendor/three.module.js，在模块末尾用 WebGLRenderer 子类把实例记录到 __bioThreeProbed；geometries/textures 取 renderer.info.memory。",
+    "frame": "draw calls / triangles 取 GL 层一个 requestAnimationFrame 窗口内的全部 draw 调用（含 gizmo 等额外 pass）；threeLastRenderPass 另列为 renderer.info 最后一次 render 的快照（CAD3D 会先画主场景再画坐标轴 gizmo，info 只保留后者）。",
+    "firstFrame": "页面内 performance.now() 相对 navigationStart 的第一次 WebGL draw（drawElements/drawArrays/instanced 包装）；不是 FCP/LCP。",
+    "selection": "CDP Performance.getMetrics().ScriptDuration 差值；10×10 跨 × 30 层 = 10230 根构件；选中走 bio:struct-select-request（与模型树点选同一入口）。"
+  },
+  "limitations": [
+    "headless Chromium 使用 SwiftShader 软件光栅（webgl.unmaskedRenderer 有记录），draw calls/首帧/triangles 不代表真实 GPU 机器。",
+    "首帧是第一次 WebGL draw 的页面内时间，不是 FCP/LCP，也不含页面加载前的人为等待。",
+    "draw calls/triangles 是 GL 层按动画帧统计的全部 draw 调用；geometries/textures 来自 three.js WebGLRenderer.info。通过拦截 three 模块追加热补丁读取 renderer 实例，未修改仓库业务代码；拦截失败时退回 GL 级计数（metrics.method 会标 gl-probe）。",
+    "CAD3D 每帧先 render 主场景再 render 坐标轴 gizmo，renderer.info 只保留最后一次 pass；因此 frame 用 GL 层整帧计数，threeLastRenderPass 单列，两者不可混读。",
+    "10k 选中只覆盖结构 profile；CAD3D 没有等价的 10k 场景，不伪造数据。",
+    "未测：100k 曲线/构件的 draw calls、GPU 显存/视口内存。JSON 的 jsHeapUsedBytes 是整页 JS 堆，不等于 GPU 内存。",
+    "Phase 0 不修改 struct/cad3d 现有视口实现；截图与数字只是迁移前基线。"
+  ],
+  "struct": {
+    "profile": "struct",
+    "url": "http://127.0.0.1:5310/",
+    "fixture": "examples/bio-demo-web/examples/three-story-frame.project.json",
+    "screenshot": "docs/ui-mockups/real/p343-struct.png",
+    "screenshotSize": {
+      "width": 1600,
+      "height": 1000
+    },
+    "fixtureMembers": 75,
+    "metrics": {
+      "method": "three-renderer-info",
+      "canvas": {
+        "cssWidth": 1002,
+        "cssHeight": 605,
+        "drawingBufferWidth": 1002,
+        "drawingBufferHeight": 605,
+        "devicePixelRatio": 1,
+        "rendererPixelRatio": 1
+      },
+      "webgl": {
+        "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+        "vendor": "WebKit",
+        "renderer": "WebKit WebGL",
+        "unmaskedVendor": "Google Inc. (Google)",
+        "unmaskedRenderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "frame": {
+        "drawCalls": 15,
+        "triangles": 302,
+        "atMs": 5710,
+        "source": "gl-probe-last-animation-frame"
+      },
+      "threeLastRenderPass": {
+        "renderFrame": 20,
+        "drawCalls": 10,
+        "triangles": 300,
+        "points": 0,
+        "lines": 3
+      },
+      "memory": {
+        "geometries": 9,
+        "textures": 4,
+        "programs": 7
+      },
+      "firstFrame": {
+        "firstDrawAtMs": 2635.8,
+        "lastGlFrameAtMs": 5710,
+        "firstContentfulPaintMs": 412
+      },
+      "totals": {
+        "drawCalls": 164,
+        "triangles": 3624
+      },
+      "probeError": null,
+      "jsHeapUsedBytes": 20609487,
+      "rendererCount": 2
+    },
+    "selection10k": {
+      "method": "CDP Performance.getMetrics ScriptDuration 差值；选中走 bio:struct-select-request；viewportOnly 屏蔽 bio:struct-selection-changed 广播；5 轮，2 轮热身",
+      "model": {
+        "members": 10230,
+        "axisSpans": [
+          10,
+          10
+        ],
+        "stories": 30
+      },
+      "timing": {
+        "generateMs": 213,
+        "openResponseMs": 1532,
+        "clientLoadMs": 4025
+      },
+      "sets": {
+        "one": {
+          "count": 1,
+          "viewportOnly": {
+            "rounds": [
+              {
+                "scriptDurationMs": 14.3,
+                "wallMs": 16
+              },
+              {
+                "scriptDurationMs": 15.9,
+                "wallMs": 18
+              },
+              {
+                "scriptDurationMs": 15.14,
+                "wallMs": 17
+              },
+              {
+                "scriptDurationMs": 15.76,
+                "wallMs": 17
+              },
+              {
+                "scriptDurationMs": 15.84,
+                "wallMs": 17
+              }
+            ],
+            "scriptDurationMs": {
+              "median": 15.76,
+              "p90": 15.9,
+              "min": 14.3,
+              "max": 15.9
+            },
+            "wallMs": {
+              "median": 17,
+              "p90": 18,
+              "min": 16,
+              "max": 18
+            }
+          },
+          "withWorkbench": {
+            "rounds": [
+              {
+                "scriptDurationMs": 91.78,
+                "wallMs": 94
+              },
+              {
+                "scriptDurationMs": 78.95,
+                "wallMs": 80
+              },
+              {
+                "scriptDurationMs": 69.37,
+                "wallMs": 71
+              },
+              {
+                "scriptDurationMs": 63.56,
+                "wallMs": 65
+              },
+              {
+                "scriptDurationMs": 81.22,
+                "wallMs": 83
+              }
+            ],
+            "scriptDurationMs": {
+              "median": 78.95,
+              "p90": 91.78,
+              "min": 63.56,
+              "max": 91.78
+            },
+            "wallMs": {
+              "median": 80,
+              "p90": 94,
+              "min": 65,
+              "max": 94
+            }
+          },
+          "frameViewport": {
+            "rounds": [
+              {
+                "scriptDurationMs": 16.23,
+                "wallMs": 109
+              },
+              {
+                "scriptDurationMs": 15.62,
+                "wallMs": 78
+              },
+              {
+                "scriptDurationMs": 12.32,
+                "wallMs": 70
+              },
+              {
+                "scriptDurationMs": 12.54,
+                "wallMs": 116
+              },
+              {
+                "scriptDurationMs": 12.67,
+                "wallMs": 98
+              }
+            ],
+            "scriptDurationMs": {
+              "median": 12.67,
+              "p90": 16.23,
+              "min": 12.32,
+              "max": 16.23
+            },
+            "wallMs": {
+              "median": 98,
+              "p90": 116,
+              "min": 70,
+              "max": 116
+            }
+          }
+        },
+        "fifty": {
+          "count": 50,
+          "viewportOnly": {
+            "rounds": [
+              {
+                "scriptDurationMs": 13.52,
+                "wallMs": 15
+              },
+              {
+                "scriptDurationMs": 12.5,
+                "wallMs": 14
+              },
+              {
+                "scriptDurationMs": 13.09,
+                "wallMs": 15
+              },
+              {
+                "scriptDurationMs": 13.18,
+                "wallMs": 15
+              },
+              {
+                "scriptDurationMs": 12.86,
+                "wallMs": 14
+              }
+            ],
+            "scriptDurationMs": {
+              "median": 13.09,
+              "p90": 13.52,
+              "min": 12.5,
+              "max": 13.52
+            },
+            "wallMs": {
+              "median": 15,
+              "p90": 15,
+              "min": 14,
+              "max": 15
+            }
+          },
+          "withWorkbench": {
+            "rounds": [
+              {
+                "scriptDurationMs": 109.77,
+                "wallMs": 112
+              },
+              {
+                "scriptDurationMs": 92.57,
+                "wallMs": 94
+              },
+              {
+                "scriptDurationMs": 77.78,
+                "wallMs": 79
+              },
+              {
+                "scriptDurationMs": 80.21,
+                "wallMs": 82
+              },
+              {
+                "scriptDurationMs": 72.63,
+                "wallMs": 75
+              }
+            ],
+            "scriptDurationMs": {
+              "median": 80.21,
+              "p90": 109.77,
+              "min": 72.63,
+              "max": 109.77
+            },
+            "wallMs": {
+              "median": 82,
+              "p90": 112,
+              "min": 75,
+              "max": 112
+            }
+          },
+          "frameViewport": {
+            "rounds": [
+              {
+                "scriptDurationMs": 17.21,
+                "wallMs": 99
+              },
+              {
+                "scriptDurationMs": 15.94,
+                "wallMs": 98
+              },
+              {
+                "scriptDurationMs": 15.49,
+                "wallMs": 76
+              },
+              {
+                "scriptDurationMs": 16.85,
+                "wallMs": 115
+              },
+              {
+                "scriptDurationMs": 19.79,
+                "wallMs": 125
+              }
+            ],
+            "scriptDurationMs": {
+              "median": 16.85,
+              "p90": 19.79,
+              "min": 15.49,
+              "max": 19.79
+            },
+            "wallMs": {
+              "median": 99,
+              "p90": 125,
+              "min": 76,
+              "max": 125
+            }
+          }
+        }
+      },
+      "skipped": false,
+      "reason": null,
+      "modelMetrics": {
+        "method": "three-renderer-info",
+        "canvas": {
+          "cssWidth": 1002,
+          "cssHeight": 605,
+          "drawingBufferWidth": 1002,
+          "drawingBufferHeight": 605,
+          "devicePixelRatio": 1,
+          "rendererPixelRatio": 1
+        },
+        "webgl": {
+          "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+          "vendor": "WebKit",
+          "renderer": "WebKit WebGL",
+          "unmaskedVendor": "Google Inc. (Google)",
+          "unmaskedRenderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+        },
+        "frame": {
+          "drawCalls": 14,
+          "triangles": 302,
+          "atMs": 13709.1,
+          "source": "gl-probe-last-animation-frame"
+        },
+        "threeLastRenderPass": {
+          "renderFrame": 34,
+          "drawCalls": 10,
+          "triangles": 300,
+          "points": 0,
+          "lines": 3
+        },
+        "memory": {
+          "geometries": 8,
+          "textures": 4,
+          "programs": 7
+        },
+        "firstFrame": {
+          "firstDrawAtMs": 2635.8,
+          "lastGlFrameAtMs": 13709.1,
+          "firstContentfulPaintMs": 412
+        },
+        "totals": {
+          "drawCalls": 250,
+          "triangles": 5738
+        },
+        "probeError": null,
+        "jsHeapUsedBytes": 76299243,
+        "rendererCount": 2
+      },
+      "rounds": 5
+    },
+    "consoleErrors": [],
+    "probe": {
+      "interceptedThreeModules": 1,
+      "rendererInfoAvailable": true,
+      "error": null
+    }
+  },
+  "cad3d": {
+    "profile": "arch-scheme",
+    "url": "http://127.0.0.1:5311/",
+    "screenshot": "docs/ui-mockups/real/p343-cad3d.png",
+    "screenshotSize": {
+      "width": 1600,
+      "height": 1000
+    },
+    "scene": {
+      "curves": 6,
+      "solidBodies": 2
+    },
+    "solidKernel": {
+      "ready": true,
+      "backend": "wasm",
+      "occtVersion": "opencascade.js@1.1.1",
+      "bodiesBefore": null,
+      "bodiesAfter": 2
+    },
+    "metrics": {
+      "method": "three-renderer-info",
+      "canvas": {
+        "cssWidth": 1002,
+        "cssHeight": 605,
+        "drawingBufferWidth": 1002,
+        "drawingBufferHeight": 605,
+        "devicePixelRatio": 1,
+        "rendererPixelRatio": 1
+      },
+      "webgl": {
+        "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+        "vendor": "WebKit",
+        "renderer": "WebKit WebGL",
+        "unmaskedVendor": "Google Inc. (Google)",
+        "unmaskedRenderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "frame": {
+        "drawCalls": 20,
+        "triangles": 436,
+        "atMs": 9214.8,
+        "source": "gl-probe-last-animation-frame"
+      },
+      "threeLastRenderPass": {
+        "renderFrame": 24,
+        "drawCalls": 10,
+        "triangles": 300,
+        "points": 0,
+        "lines": 3
+      },
+      "memory": {
+        "geometries": 14,
+        "textures": 4,
+        "programs": 6
+      },
+      "firstFrame": {
+        "firstDrawAtMs": 3469.4,
+        "lastGlFrameAtMs": 9214.8,
+        "firstContentfulPaintMs": 376
+      },
+      "totals": {
+        "drawCalls": 199,
+        "triangles": 3908
+      },
+      "probeError": null,
+      "jsHeapUsedBytes": 20545909,
+      "rendererCount": 1
+    },
+    "consoleErrors": [
+      "console: Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    ],
+    "probe": {
+      "interceptedThreeModules": 1,
+      "rendererInfoAvailable": true,
+      "error": null
+    }
+  },
+  "errors": [],
+  "log": [
+    "Chromium：/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome",
+    "Playwright headless=true，viewport=1600×1000",
+    "=== 结构视口基线 ===",
+    "[struct] 演示服务就绪：http://127.0.0.1:5310/",
+    "[struct] 视口已挂载",
+    "[struct] 截图 docs/ui-mockups/real/p343-struct.png；draw calls=15，triangles=302，geometries=9，textures=4",
+    "=== CAD3D 视口基线 ===",
+    "[cad3d] 演示服务就绪：http://127.0.0.1:5311/",
+    "[cad3d] 视口已挂载",
+    "[cad3d] 已创建 5 条直线 + 1 个圆",
+    "[cad3d] 三维内核就绪：共 2 个实体",
+    "[cad3d] 截图 docs/ui-mockups/real/p343-cad3d.png；draw calls=20，triangles=436，geometries=14，textures=4"
+  ]
+}
