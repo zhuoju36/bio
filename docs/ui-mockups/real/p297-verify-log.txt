@@ -1,4 +1,4 @@
-演示服务 PID=1286869（端口 5315，数据 /tmp/p297-arch-data）
+演示服务 PID=1517712（端口 5315，数据 /tmp/p297-arch-data）
 PASS quadremesh wasm 可用（/tmp/p260-quad-wasm 或 BIO_QUADREMESH_WASM）：/tmp/p260-quad-wasm
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5315
 PASS 演示服务就绪（arch-scheme）：http://127.0.0.1:5315/
@@ -18,7 +18,7 @@ PASS 布尔命令启动在「布尔运算」步骤：op
 PASS 布尔命令共 2 个参数步骤：2
 PASS 布尔默认 union（Enter 默认）：union
 PASS 布尔默认 KeepInput=Yes：true
-PASS dock 提示行显示布尔步骤：网格布尔（第 1/2 步）布尔运算 <union>（ms-1 + ms-2；并集；保留输入 是（应用时保留两个输入）；Enter 下一步，Backspace 回退，Esc 取消）
+PASS dock 提示行显示布尔步骤：网格布尔（第 1/2 步）布尔运算 <union>（ms-1 + ms-2；并集；保留输入 是（应用时保留两个输入）；Enter 下一步，Backspace 回退，Esc 取消）（选项：保留输入 是 · 并集 union · 差集 difference（a − b） · 交集 intersection · 取消 Esc
 PASS 布尔预览给出三角数与水密结果：三角 12 + 12 → 28，水密
 PASS 布尔预览进视口（半透明结果）：{"visible":true,"objectId":"ms-1","op":"boolean","triangleCount":28,"vertexCount":16,"partCount":1,"objectCount":1}
 PASS 布尔预览不写文档（undo 深度不变）：6
@@ -32,7 +32,7 @@ PASS 并集结果体积 ≈1.5 m³：1.5
 PASS undo 一次恢复布尔结果与输入计数：6
 PASS 点「差集」chip 前进到 KeepInput：keepInput
 PASS KeepInput 可切到 No：false
-PASS 提示行说明应用时删除两个输入：网格布尔：确认（ms-1 + ms-2；差集；保留输入 否（应用时删除两个输入））；预览：三角 12 + 12 → 12，水密（Enter 应用，Esc 取消）
+PASS 提示行说明应用时删除两个输入：网格布尔：确认（ms-1 + ms-2；差集；保留输入 否（应用时删除两个输入））；预览：三角 12 + 12 → 12，水密（Enter 应用，Esc 取消）（选项：保留输入 否 · 应用 Enter · 取消 Esc）
 PASS 布尔差集应用一条 undo：1
 PASS KeepInput=No：结果替换两个输入（对象数 −1）：6 → 5
 PASS a − b 顺序正确：结果 x 最大 0.5、体积 ≈0.5 m³：{"bounds":{"min":[0,0,0],"max":[0.5,1,1]},"volume":0.5}
@@ -66,7 +66,7 @@ PASS 四边重网格命令在功能区可见可点
 PASS 四边重网格启动在目标边长步骤
 PASS 四边重网格默认目标边长 > 0：0.07745966692414834
 PASS 目标边长输入后到目标面数提示步骤：targetQuadCount
-PASS 四边重网格预览给质量报告（面数/覆盖率）：面 574（四边 574、三角 0、多边 0），四边覆盖率 100.0%，边界边 0，体积偏差 0.73%，耗时 171 ms
+PASS 四边重网格预览给质量报告（面数/覆盖率）：面 574（四边 574、三角 0、多边 0），四边覆盖率 100.0%，边界边 0，体积偏差 0.73%，耗时 164 ms
 PASS 四边重网格预览不写文档
 PASS 四边重网格预览进视口
 截图 /tmp/p297-04-quadremesh-preview.png
@@ -102,7 +102,7 @@ PASS 修复命令零参数步骤，直接确认：confirm
 PASS 修复默认三个开关全开：{"weld":true,"removeDegenerate":true,"unifyNormals":true}
 PASS 修复预览给焊接/去退化/翻转统计：焊接 28 顶点、去退化 0 三角、翻转 0 三角、非流形边 0
 PASS 修复夹具是 36 顶点的按三角展开立方体：36
-PASS 点 Weld chip 切换开关并重跑预览：网格修复：确认（ms-4；Weld 关 / RemoveDegenerate 开 / UnifyNormals 开）；预览：焊接 0 顶点、去退化 0 三角、翻转 0 三角、非流形边 0；几何无变化（无需应用，Enter 结束）（Enter 应用，Esc 取消）
+PASS 点 Weld chip 切换开关并重跑预览：网格修复：确认（ms-4；Weld 关 / RemoveDegenerate 开 / UnifyNormals 开）；预览：焊接 0 顶点、去退化 0 三角、翻转 0 三角、非流形边 0；几何无变化（无需应用，Enter 结束）（Enter 应用，Esc 取消）（选项：Weld 关 · RemoveDegenerate
 PASS 三项全关：原地报错、不产生预览、零写入：至少选择一项修复：Weld / RemoveDegenerate / UnifyNormals。
 PASS 修复应用一条 undo：1
 PASS 修复后焊接成 8 顶点 / 12 三角：{"vertexCount":8,"triangleCount":12}
@@ -146,7 +146,7 @@ PASS 0 原生 dialog
 BiO 最小 UI 已启动: http://127.0.0.1:5315
 求解结果目录: /tmp/p297-arch-data/struct-results
 profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
-装配: bio-plugin-ai, bio-plugin-cad3d
+装配: bio-plugin-ai, bio-plugin-command, bio-plugin-cad3d
 
 断言：124/124 通过（跳过 0 条）
 结果：PASS
