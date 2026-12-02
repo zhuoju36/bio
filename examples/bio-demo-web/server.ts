@@ -477,6 +477,18 @@ const BIO_STRUCT_ANALYSIS_DIST = resolvePackageDistDir(
   import.meta.url,
   resolve(HERE, '../../packages/bio-struct-analysis'),
 )
+/**
+ * 三维视口内核（Phase 1）：结构视口按裸模块名
+ * `@building-in-one/bio-viewport` import 真实宿主。页面 importmap 把它映射到
+ * `/vendor/bio-viewport/index.js`；该包把 `three` 作为 peerDependency，运行时
+ * 仍用页面 importmap 的 `three` → `/vendor/three.module.js`，浏览器里只有一份
+ * three 实例（否则会出现两个 WebGLRenderer/两套 Object3D 类型）。
+ */
+const BIO_VIEWPORT_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-viewport',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-viewport'),
+)
 
 /** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
 const FEMRS_CANDIDATES = [
@@ -491,6 +503,7 @@ for (const [label, path] of [
   ['命令运行时构建产物', join(BIO_COMMAND_DIST, 'index.js')],
   ['结构分析构建产物', join(BIO_STRUCT_ANALYSIS_DIST, 'index.js')],
   ['国际化构建产物', join(BIO_I18N_DIST, 'index.js')],
+  ['视口内核构建产物', join(BIO_VIEWPORT_DIST, 'index.js')],
 ] as const) {
   if (!existsSync(path)) {
     console.error(`找不到${label}：${path}\n请先在仓库根目录执行 pnpm run build`)
@@ -7000,6 +7013,11 @@ async function handleRequest(
       if (pathname.startsWith('/vendor/bio-struct-analysis/')) {
         const name = safe(pathname.slice('/vendor/bio-struct-analysis/'.length))
         return name === null ? null : join(BIO_STRUCT_ANALYSIS_DIST, name)
+      }
+      // 视口内核构建产物：结构视口按裸模块名 import 真实宿主。
+      if (pathname.startsWith('/vendor/bio-viewport/')) {
+        const name = safe(pathname.slice('/vendor/bio-viewport/'.length))
+        return name === null ? null : join(BIO_VIEWPORT_DIST, name)
       }
       if (pathname.startsWith('/plugins/')) {
         // /plugins/<id>/<任意相对路径> → 该插件客户端目录下的文件（含软链越界检查）
