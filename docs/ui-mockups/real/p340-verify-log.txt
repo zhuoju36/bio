@@ -1,0 +1,156 @@
+演示服务 PID=1438640（端口 5501，数据 /tmp/p340-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5501
+演示服务已启动：http://127.0.0.1:5501/
+PASS 演示服务启动（BIO_PROFILE=struct）
+PASS steel-frame 工作区打开（钢/混凝土客户端装配完成）
+PASS 钢真机求解完成
+PASS 钢真机验算完成
+PASS P340-01 计算过程恰好 5 个标签：5
+PASS P340-01 标签顺序：设计输入 / 截面材料长度 / 验算流程图 / 验算内力 / 判据明细：设计输入 / 截面/材料/长度 / 验算流程图 / 验算内力 / 判据明细
+PASS P340-01 设计输入在验算流程图左边
+PASS P340-01 截面/材料/长度在验算流程图左边
+PASS P340-01 默认仍展示验算流程图（不伪造）
+PASS P340-01 设计输入来自 detail input snapshot：17
+PASS P340-01 设计输入展示三层继承（默认/组/覆盖/生效）：字段 来源 默认 设计组 构件覆盖 生效 
+PASS P340-01 设计输入含构件参数与来源：字段	来源	默认	设计组	构件覆盖	生效
+Kx（强轴计算长度系数）	首选项	1.0000	—	—	1.0000
+Ky（弱轴计算长度系数）	首选项	1.0000	—	—	1.0000
+Kz（扭转计算长度系数）	首选项	1.0000	—	—	1
+PASS P340-01 截面/材料/长度三要素：截面
+H 400×300×10.0×16.0
+牌号
+Q355
+截面分类
+S4
+fy / f
+355.0 / 305.0 MPa
+A
+132.80 cm²
+Wx / Wy
+1978.1 / 480.2 cm³
+ix / iy
+17.3 / 7.4 cm
+长度
+4.000 m
+l0x / l0y
+4.000 / 4.000
+PASS P340-01 截面/材料来自真实结果：截面
+H 400×300×10.0×16.0
+牌号
+Q355
+截面分类
+S4
+fy / f
+355.0 / 305.0 MPa
+A
+132.80 cm²
+Wx / Wy
+1978.1 / 480.2 cm³
+ix / iy
+17.3 / 7.4 cm
+长度
+4.000 m
+l0x / l0y
+4.000 / 4.000
+▶ 进入判据明细单位/高度检查
+PASS P340-02 判据明细有需求/能力列：站(m) 组合 判据 条文 需求（单位见行） 能力（单位见行） 单位 D/C 状态 输入快照 
+PASS P340-02 需求表头写清单位（或明确单位见行）：站(m) 组合 判据 条文 需求（单位见行） 能力（单位见行） 单位 D/C 状态 输入快照 
+PASS P340-02 能力表头写清单位（或明确单位见行）：站(m) 组合 判据 条文 需求（单位见行） 能力（单位见行） 单位 D/C 状态 输入快照 
+PASS P340-02 判据明细有「单位」列：站(m) 组合 判据 条文 需求（单位见行） 能力（单位见行） 单位 D/C 状态 输入快照 
+PASS P340-02 已知量纲显示单位：kPa,—
+PASS P340-02 无量纲/未知单位明确显示 —：kPa,—
+PASS P340-02 不显示编造的单位：kPa,—
+PASS P340-02 应力判据行可定位（kPa）：22055.4928
+PASS P340-02 单位跟随 UI 单位系统（N-mm → MPa）：MPa,—
+PASS P340-02 应力数值随单位系统换算：22055.4928 → 22.0555
+PASS P340-02 单位切换后 5 标签仍在
+PASS P340-03 计算过程 body 不超出对话框可视高度：{"bodyClient":574,"bodyScroll":574,"dialogHeight":660,"tableClient":305,"tableScroll":742}
+PASS P340-03 判据表高度限制在对话框内：{"bodyClient":574,"bodyScroll":574,"dialogHeight":660,"tableClient":305,"tableScroll":742}
+PASS P340-03 判据表内部滚动（不撑满页面）：{"bodyClient":574,"bodyScroll":574,"dialogHeight":660,"tableClient":305,"tableScroll":742}
+PASS P340-03 结果对话框 body 不超出可视高度：{"bodyClient":734,"bodyScroll":734,"dialogHeight":820,"tableClient":515,"tableScroll":515}
+PASS P340-03 结果表高度限制在对话框内：{"bodyClient":734,"bodyScroll":734,"dialogHeight":820,"tableClient":515,"tableScroll":515}
+▶ 进入设计组懒加载检查
+PASS P340-04 设计组对话框打开
+PASS P340-04 打开设计组不渲染全量构件
+PASS P340-04 打开时明确提示先筛选查询
+PASS P340-04 只取构件规模（不取行）：钢结构设计组
+✕
+
+设计组 = 组名 + 构件集合 + 组级覆盖项。解析优先级：构件覆盖 > 设计组 > 首选项（逐字段继承）。一个构件只允许属于一个设计组；保存时会从其它组移除重复构件。
+
+设计组 id
+
+稳定标识；新建时自己起一个，例如 group-1
+
+设计组名
+已有设计组
+还没有设计组。一个构件只能属于一个组；组内可设组级覆盖项。
+构件集合（按需查询，不加载全量）
+文档共 3 根构件；打开
+PASS P340-04 提供材料/截面/编组/搜索筛选
+PASS P340-04 打开只请求 members?view=filters：http://127.0.0.1:5501/api/steel/members?view=filters
+PASS P340-04 打开设计组不再请求全量 /state：http://127.0.0.1:5501/api/steel/members?view=filters
+PASS P340-04 查询后分页加载构件行
+PASS P340-04 查询带分页上限 limit=200：http://127.0.0.1:5501/api/steel/members?view=rows&limit=200
+PASS P340-04 结果不足一页时下一页禁用（分页有效）
+PASS P340-04 勾选构件进入已选集合
+PASS P340-04 搜索筛选生效
+PASS P340-04 已选构件不随筛选隐藏：已选构件（1 根，不随筛选/分页隐藏）
+构件	截面	材料	当前设计组	
+#3 左柱	H400×300×10×16	Q355	（未编组）	移出
+PASS P340-04 已选构件保留可见（不在当前页也列出）
+▶ 进入色条检查
+PASS P340-05 钢色条刻度在左：{"tickSide":"left","barHeight":328,"barWidth":20,"viewportWidth":902,"viewportHeight":555,"viewportRight":1185,"tickRect":{"left":1089,"right":1145},"barRect":{"left":1153,"right":1173,"top":269,"bottom":597},"text":"钢结构 D/C 利用率\n1.0000\n0.5000\n0.0000"}
+PASS P340-05 钢色条高度翻倍（≥320）：328
+PASS P340-05 D/C 色条无 provider 脚注：钢结构 D/C 利用率
+1.0000
+0.5000
+0.0000
+PASS P340-05 颜色条在刻度右边：{"tick":{"left":1089,"right":1145},"bar":{"left":1153,"right":1173,"top":269,"bottom":597}}
+PASS P340-05 色条不越出画布右缘：{"bar":{"left":1153,"right":1173,"top":269,"bottom":597},"viewportRight":1185}
+PASS P340-05 结构结果视口色条同布局：{"tickSide":"left","barHeight":328,"barWidth":20,"viewportWidth":902,"viewportHeight":555,"viewportRight":1185,"tickRect":{"left":1089,"right":1145},"barRect":{"left":1153,"right":1173,"top":269,"bottom":597},"text":"位移矢量长度 |u| (m)\n6.61129e-5\n3.30564e-5\n0"}
+PASS P340-05 变形色条同样左刻度右色条
+▶ 进入混凝土检查
+PASS 混凝土真机求解完成
+PASS 混凝土真机验算完成
+PASS P340-06 混凝土计算过程 5 标签顺序一致：设计输入 / 截面/材料/长度 / 验算流程图 / 验算内力 / 判据明细
+PASS P340-06 混凝土设计输入来自 snapshot
+PASS P340-06 混凝土截面/材料/长度：类型
+柱
+截面
+矩形 500×500
+b×h
+0.500 × 0.500 m
+h0
+0.460 m
+as / 保护层
+40000 mm / 25 mm
+混凝土
+C30
+fc / ft
+14.30 / 1.43 MPa
+纵筋
+HRB400（fy 360 MPa）
+箍筋
+HRB400（fyv 360 MPa）
+抗震等级
+非
+PASS P340-06 混凝土判据单位表头：站(m) 组合 判据 条文 需求（单位见行） 能力（单位见行） 单位 D/C 状态 输入快照 
+PASS P340-06 混凝土面积判据显示 mm²：mm²,—,m²/m,kN
+PASS P340-06 混凝土无量纲单位显示 —：mm²,—,m²/m,kN
+PASS P340-06 混凝土色条刻度在左
+PASS P340-06 混凝土色条高度翻倍：328
+PASS P340-06 混凝土 D/C 色条无 provider 脚注：混凝土 D/C
+1.0000
+0.5000
+0.0000
+PASS P340-06 混凝土颜色条在刻度右边
+PASS P340-06 混凝土打开设计组不渲染全量构件
+PASS P340-06 混凝土设计组筛选齐全
+PASS P340-06 混凝土查询按页加载
+PASS P340-06 混凝土截面筛选生效
+PASS P340-07 真机 0 pageerror
+PASS P340-07 真机 0 console error
+PASS 断言数 ≥45（实际 69）
+
+P340 真机验收：70/70 PASS
