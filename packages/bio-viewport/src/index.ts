@@ -22,6 +22,7 @@
 
 export type {
   OverlayProvider,
+  OverlayProviderContext,
   OverlayRenderContext,
   PickHit,
   PickProvider,
@@ -52,6 +53,20 @@ export {
   ViewportDisposedError,
   ViewportInteractionModeError,
 } from './contracts.ts'
+
+/**
+ * Phase 5：provider 的对象所有权作用域。
+ *
+ * 领域 provider 在 `build(ctx)` / `attach(ctx)` 里把自有资源登记到
+ * `ctx.ownership`，宿主在移除/销毁时按倒序兜底释放；`DisposableResource`
+ * 只要求 `dispose()`，所以 three 对象与 DOM 包装都能登记。
+ */
+export type {
+  DisposableResource,
+  ProviderOwnership,
+} from './provider-ownership.ts'
+
+export { createProviderOwnership } from './provider-ownership.ts'
 
 export type {
   CreateViewportHostOptions,

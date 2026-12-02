@@ -1,0 +1,28 @@
+{
+  "title": "P351 视口 Phase 5 provider 化性能门禁（同机基线 JSON 对照）",
+  "generatedAt": "2026-12-02T16:10:43.827Z",
+  "method": "p351-baseline.json 由 docs/viewport-core-migration-baseline.mjs 在本 worktree 真机采集（headless Chromium + SwiftShader）；参考值为 Phase 0（p343）与 Phase 1（p345）同机基线。门禁 ≤ +10%。",
+  "gate": {
+    "thresholdPct": 10,
+    "drawCallsPass": true,
+    "firstFramePass": true,
+    "selectionPass": true
+  },
+  "checks": {
+    "drawCalls": {
+      "current": 15,
+      "reference": 15,
+      "changePct": 0
+    },
+    "firstFrame": {
+      "current": 2613.8,
+      "reference": 2818.4,
+      "changePct": -7.3
+    },
+    "selectionOne": {
+      "current": 15.85,
+      "reference": 15.76,
+      "changePct": 0.6
+    }
+  }
+}

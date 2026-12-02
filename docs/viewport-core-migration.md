@@ -1,6 +1,6 @@
 # 三维视口内核迁移路线图
 
-- 状态：Phase 4 已执行（legend / colorbar / overlay 抽入内核；结构视口接入，P340 色条规则保留；CAD3D 视口本来没有色条/HUD，本轮只交付内核模块与契约）
+- 状态：Phase 5 已执行（provider 契约 v2 + 结构视口四 provider 接入；CAD3D Host/provider 明确后置，geo-viewport 零改动）
 - 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
@@ -799,6 +799,102 @@ CAD3D：
 - 视口内核不出现领域 switch
 - 专业插件只通过 provider 注册
 - 两专业功能不回归
+
+#### Phase 5 执行结果（2026-12-02，分支 `feat-p351`，基线 `7b27890a`）
+
+范围与边界：
+
+- ✅ **provider 契约 v2**：`SceneProvider.build/update/dispose` + 对象所有权
+  `ProviderOwnership`（倒序/幂等/防双释放）；`PickProvider.pickables/resolve`
+  之外的 `update?/dispose?`；`OverlayProvider.attach/update/render/dispose`；
+  `dispatchSceneChange()` 按**全局注册顺序**广播；宿主暴露三类 provider id 快照；
+- ✅ **结构视口四 provider**：`struct-model`（节点/框架/面/体块/支座/连接/标签/
+  选中）、`struct-results`（荷载/变形/内力/振型/结果复用批次）、`struct-pick`
+  （实体网格/填充面 → `{kind:'member', id}`）、`struct-overlay`（结果/荷载/
+  变形色条 + 数据问题清单 DOM）；
+- ✅ **旧路径回退**：`?bioViewportHost=legacy` 不注册宿主，但**复用同一批
+  provider 实例**（build/attach/update 由视口直接调用），不是第二套域逻辑；
+- ✅ **行为保持**：store 仍是唯一真相；重建顺序、云图烘焙、P301 线框拾取
+  性能路径、P340 色条规则均未改；
+- ⛔ **重建实现未搬进 provider**：`rebuildModel/rebuildLoads/rebuildResults`
+  仍在 `viewport.js`，provider 是适配层（诚实残留见 §5 与
+  [`viewport-provider-architecture.md`](viewport-provider-architecture.md)）；
+- ⛔ **CAD3D 明确后置**：`bio-plugin-cad3d` 一行未改（理由与接入面见
+  [`viewport-provider-architecture.md`](viewport-provider-architecture.md) §6）。
+
+交付物：
+
+| 交付 | 路径 | 状态 |
+|---|---|---|
+| 所有权作用域 | `packages/bio-viewport/src/provider-ownership.ts` | ✅ 倒序/幂等/防双释放/销毁后登记立即释放 |
+| 契约 v2 | `packages/bio-viewport/src/contracts.ts` | ✅ context 注入 ownership/requestRender；overlay attach/update；pick update/dispose；id 快照；dispatchSceneChange |
+| 真实宿主 | `packages/bio-viewport/src/host/viewport-host.ts` | ✅ 每 provider 独立 ownership、build/attach 失败清理、倒序释放、单 provider 抛错不阻断其余清理 |
+| 假宿主 | `packages/bio-viewport/src/testing/fake-host.ts` | ✅ 与真实宿主同一生命周期语义（注册即 build/attach、倒序释放、广播顺序） |
+| 内核单测 | `src/provider-ownership.test.ts`、`src/provider-contract.test.ts`、`src/fake-host.test.ts`、`src/viewport-host.test.ts` | ✅ 新增所有权/广播/attach/build 失败/真实 Picker provider 等 20+ 项（内核合计 160 项） |
+| 结构 provider 适配层 | `packages/bio-plugin-struct/client/viewport-{scene,pick,overlay}-provider.js` | ✅ 纯 JS、Node 可测；生命周期/批次/结构拾取语义/色条增量渲染 |
+| 结构接线 | `packages/bio-plugin-struct/client/viewport.js` | ✅ 四 provider 注册/legacy 直调；sync 改为一次 `dispatchSceneChange(plan)`；诊断新增 `providers` |
+| 结构单测 | `packages/bio-plugin-struct/client/viewport-providers.test.js` | ✅ 9 项（生命周期/kind 过滤/结点→构件/色条签名/所有权释放） |
+| 真机验收 | `docs/ui-mockups/real/p351-acceptance.mjs`、`p351-verify-log.txt` | ✅ **43/43 PASS**（≥40 门禁） |
+| 性能基线/门禁 | `p351-baseline.json`、`p351-perf.json` | ✅ draw calls 15（持平）；首帧 −7.3%；10k 选中 +0.6%（同机基线 JSON 对照） |
+| 文档 | [`viewport-provider-architecture.md`](viewport-provider-architecture.md) | ✅ 契约 v2 / 映射 / 残留 / CAD3D 后置理由 |
+
+结构 provider 映射（行为逐项对齐）：
+
+| provider | 拥有内容 | 变更入口 |
+|---|---|---|
+| `struct-model` | 节点/框架/面/体块/支座/连接/标签/选中组 + 场景组挂载 | `rebuild` + `plan.model`：结点索引 → `rebuildModel` |
+| `struct-results` | 荷载/变形/内力/振型/结果复用批次 | `rebuild`：全量分支 荷载→结果→选中；快速分支按 Phase 3/4 原顺序 |
+| `struct-pick` | 实体网格 / 填充面 | `pickables()` 实时读；`resolve()` 过 `SelectionGate` |
+| `struct-overlay` | 右缘色条 DOM + 左下问题清单 DOM | `update()` 标脏；`render()` 按内容签名增量写 |
+
+验收与回归（本 worktree 真机）：
+
+- `p351-acceptance.mjs`：**43/43 PASS**（内核 provider 契约 11 + 结构接入 17 +
+  钢 D/C 4 + legacy 3 + CAD3D 后置 3 + 性能 3 + 环境 2）；
+- 回归（同 worktree 顺序执行，全部 PASS）：`p235` 73/73、`p289` 105/105、
+  `p295` 54/54、`p296` 133/133、`p301` 65/65、`p312` 68/68、`p313` 74/74、
+  `p315` 73/73、`p324` 87/87、`p326` 91/91、`p331` 80/80、`p337` 142/142、
+  `p338` 38/38、`p340` 70/70、`p347` 64/64；
+  - 说明：`p347` 首次运行时 10k 单根选中中位数 14.68 ms vs 同轮基线 13.12 ms
+    （+11.9%，门禁 10%）判定失败；同机复跑为 64/64（该指标在 headless
+    SwiftShader 下 5 轮中位数波动大，首轮 `one` 含 20.1 ms 离群值）。这里如实
+    记录首轮失败与复跑通过，不把单次中位数当成稳定门禁。
+- `pnpm run build` / `pnpm run typecheck` / `pnpm run check:styles` 全 0；
+- `bio-viewport` 160 项、`bio-plugin-struct` client 779 项、`bio-plugin-cad3d` client 1165 项、`bio-ui` 468 项 Node 测试全过。
+
+性能（同机 headless Chromium + SwiftShader；`p351-baseline.json` 为本 worktree
+真机采集，参考值取 Phase 0/1 同机基线 JSON 的较大者，门禁 ≤ +10%）：
+
+| 指标 | 参考值 | Phase 5 | 变化 |
+|---|---:|---:|---:|
+| draw calls / 帧 | 15 | 15 | 0% |
+| 首帧 | 2818.4 ms（p345） | 2613.8 ms | −7.3% |
+| 10k 选中（1 根） | 15.76 ms（p343） | 15.85 ms | +0.6% |
+| 10k 选中（50 根） | 13.47 ms（p345） | 14.15 ms | +5.0% |
+
+Phase 5 未做 / 风险（如实）：
+
+- **适配层而非彻底搬移**：重建函数体、重建 plan、线框屏幕空间拾取仍在
+  结构视口；provider 负责"谁拥有/什么时候执行/怎么释放"。彻底搬移需要拆
+  8k 行闭包及其 palette/sectionGeometry/result-reuse 依赖，风险远大于收益；
+- **CAD3D 后置**：自建 renderer/loop + B-rep 子对象拾取 + Gumball 行为面大，
+  本轮只保留契约，未接入 Host/provider（p295/p301/p312 回归另行覆盖）；
+- **toast/右键菜单**仍由视口直接使用内核 overlay host，不是域 OverlayProvider；
+- **灯光/背景/坐标轴 gizmo/网格/剖切**仍由视口直接建（网格/剖切走内核模块）；
+- **首帧单次噪声大**：`p351-baseline.json` 是单轮采集，文档按"不劣化 >10%"
+  引用且与 p345 对比；不把单次首帧当绝对门禁；
+- **截图不入库**：`p351-01..03` 本地生成（仓库 `.png` 策略）；
+- **CI 仍未接 Playwright**：沿用 Phase 0–4 的本机 Playwright 约定。
+
+复现：
+
+```bash
+pnpm run build
+node docs/viewport-core-migration-baseline.mjs --profile=struct \
+  --out=docs/ui-mockups/real/p351-baseline.json --shot-prefix=p351
+node docs/ui-mockups/real/p351-acceptance.mjs
+BIO_P351_SKIP_PERF=1 node docs/ui-mockups/real/p351-acceptance.mjs   # 跳性能门禁
+```
 
 ### Phase 6：薄插件/能力声明（可选，0.5 周）
 

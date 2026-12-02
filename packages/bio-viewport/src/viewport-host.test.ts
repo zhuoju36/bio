@@ -627,3 +627,120 @@ test('fitDistance 与结构视口 geometry.js 的公式一致', () => {
   // 非法输入退化，不返回 NaN。
   assert.ok(Number.isFinite(fitDistance(Number.NaN, Number.NaN, Number.NaN)))
 })
+
+/* ────────────────── Phase 5：所有权 / attach / 广播 / 顺序 ────────────────── */
+
+test('Phase 5：scene build 拿到 ownership 与 requestRender；移除后资源在 dispose 之后释放', () => {
+  const view = harness()
+  const log: string[] = []
+  const provider: SceneProvider = {
+    id: 'model',
+    build: (context) => {
+      log.push('build:model')
+      context.ownership.add({ dispose: () => log.push('resource:geometry') })
+      context.ownership.add({ dispose: () => log.push('resource:material') })
+      context.requestRender()
+    },
+    dispose: () => log.push('dispose:model'),
+  }
+  view.host.addSceneProvider(provider)
+  view.host.removeSceneProvider('model')
+  // 先领域清理，再按登记倒序兜底释放。
+  assert.deepEqual(log, [
+    'build:model',
+    'dispose:model',
+    'resource:material',
+    'resource:geometry',
+  ])
+})
+
+test('Phase 5：overlay attach 拿到宿主 camera/units/ownership，绘制帧 render 仍然每帧调用', () => {
+  const view = harness()
+  const log: string[] = []
+  const provider: OverlayProvider = {
+    id: 'struct-overlay',
+    attach: (context) => {
+      log.push(
+        `attach:${context.camera === view.host.camera}:${context.units.length}:${
+          context.scene === view.host.scene
+        }`,
+      )
+      context.ownership.add({ dispose: () => log.push('attach-resource') })
+    },
+    render: () => log.push('render'),
+    dispose: () => log.push('dispose'),
+  }
+  view.host.addOverlayProvider(provider)
+  view.runFrame()
+  assert.deepEqual(log, ['attach:true:m:true', 'render'])
+  view.host.dispose()
+  assert.deepEqual(log, ['attach:true:m:true', 'render', 'dispose', 'attach-resource'])
+})
+
+test('Phase 5：dispatchSceneChange 按注册顺序广播、只调用定义了 update 的 provider，并请求一帧', () => {
+  const view = harness()
+  const log: string[] = []
+  view.host.addSceneProvider({
+    id: 'model',
+    build: () => {},
+    update: (change) => log.push(`model:${change.kind}`),
+    dispose: () => {},
+  })
+  view.host.addOverlayProvider({
+    id: 'overlay',
+    render: () => {},
+    update: (change) => log.push(`overlay:${change.kind}`),
+    dispose: () => {},
+  })
+  view.host.addPickProvider({
+    id: 'pick',
+    pickables: () => [],
+    resolve: () => null,
+    update: (change) => log.push(`pick:${change.kind}`),
+  })
+  // 先消化创建时的首帧，确保下面的"请求一帧"不是合并进旧帧。
+  view.runFrame()
+  const rendersBefore = view.renderer.calls.render
+  view.host.dispatchSceneChange({ kind: 'loads', detail: { count: 3 } })
+  assert.deepEqual(log, ['model:loads', 'overlay:loads', 'pick:loads'])
+  assert.equal(view.pendingFrames(), 1, '广播后应请求下一帧')
+  view.runFrame()
+  assert.equal(view.renderer.calls.render, rendersBefore + 1, '广播后应真的多画一帧')
+})
+
+test('Phase 5：三类 provider id 快照按注册顺序；pick 的可选 dispose 走生命周期', () => {
+  const view = harness()
+  const log: string[] = []
+  view.host.addSceneProvider(sceneProvider('s2', log))
+  view.host.addSceneProvider(sceneProvider('s1', log))
+  view.host.addPickProvider({
+    id: 'p1',
+    pickables: () => [],
+    resolve: () => null,
+    dispose: () => log.push('dispose:p1'),
+  })
+  view.host.addOverlayProvider(overlayProvider('o1', log))
+  assert.deepEqual(view.host.sceneProviderIds, ['s2', 's1'])
+  assert.deepEqual(view.host.pickProviderIds, ['p1'])
+  assert.deepEqual(view.host.overlayProviderIds, ['o1'])
+  view.host.removePickProvider('p1')
+  assert.deepEqual(view.host.pickProviderIds, [])
+  assert.deepEqual(log.filter((entry) => entry.startsWith('dispose')), ['dispose:p1'])
+})
+
+test('Phase 5：scene build 抛错时已登记资源释放，且不进入注册表（不留半截状态）', () => {
+  const view = harness()
+  const log: string[] = []
+  const broken: SceneProvider = {
+    id: 'broken',
+    build: (context) => {
+      context.ownership.add({ dispose: () => log.push('partial') })
+      throw new Error('build 失败')
+    },
+    dispose: () => log.push('dispose:broken'),
+  }
+  assert.throws(() => view.host.addSceneProvider(broken), /build 失败/)
+  assert.deepEqual(log, ['partial'])
+  assert.deepEqual(view.host.sceneProviderIds, [])
+  assert.equal(view.host.scene.children.length, 0)
+})

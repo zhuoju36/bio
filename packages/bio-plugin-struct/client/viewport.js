@@ -67,6 +67,7 @@ import {
   createGrid,
   createOverlayHost,
   createViewportHost,
+  createProviderOwnership,
   gridLayout,
   legendGradientCss,
   nearestScreenPoint,
@@ -77,6 +78,20 @@ import {
 } from '@building-in-one/bio-viewport'
 
 import { createViewportControlsOptions } from './controls.js'
+import {
+  createStructOverlayProvider,
+  STRUCT_OVERLAY_PROVIDER_ID,
+} from './viewport-overlay-provider.js'
+import {
+  createStructPickProvider,
+  resolveMemberAtNode,
+  STRUCT_PICK_PROVIDER_ID,
+} from './viewport-pick-provider.js'
+import {
+  createStructSceneProvider,
+  STRUCT_MODEL_PROVIDER_ID,
+  STRUCT_RESULTS_PROVIDER_ID,
+} from './viewport-scene-provider.js'
 import { resolveViewportHostModeFromWindow } from './viewport-host-mode.js'
 import {
   buildEndDisplacementIndex,
@@ -710,15 +725,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const prompt = createPromptBar(promptBar)
     prompt.idle()
 
-    /** 左下角问题清单：数据缺失/不支持的显式提示。 */
-    const notices = document.createElement('div')
-    notices.className = 'bio-viewport-notices'
-    notices.style.cssText =
-      'position:absolute;left:12px;bottom:46px;max-width:min(560px,calc(100% - 150px));' +
-      'display:flex;flex-direction:column;gap:4px;pointer-events:none;' +
-      'font:11px/1.55 ui-sans-serif,system-ui,sans-serif;'
-    wrapper.append(notices)
-
     /**
      * 画布底部一行：坐标读数（左，定宽）+ 建模提示条（右，占满剩余空白）。
      *
@@ -809,17 +815,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     cursorReadout.append(readoutHint)
     bottomRow.append(cursorReadout, hintHost)
 
-    /**
-     * 右边缘**竖直**色标（Phase 4 起 DOM/布局归 `bio-viewport`）。
-     *
-     * `createColorbar` 内部用 `legendLayout` 按画布尺寸与窗口宽度算
-     * `{left, top, barWidth, barHeight}`（含窄窗口缩短、极小画布降级），
-     * `renderLegend` 只把标题/刻度/渐变/脚注交给它。稳定类名
-     * `.bio-viewport-colorbar` 与 `data-tick-side` / `data-bar-height` /
-     * `data-bar-width` 定位器保持不变，旧验收脚本继续可读。
-     * `pointer-events:none`：色标是读数，不能挡住画布拾取/轨道操作。
-     */
-    const colorbar = createColorbar({ parent: wrapper })
+    // 右缘竖直色标（Phase 5 起由 `struct-overlay` provider 在 attach 时建）：
+    // DOM/布局仍归 `bio-viewport` 的 `createColorbar`；provider 负责 DOM 的
+    // 生命周期与"内容变了才重画"。诊断从 `overlayProvider.colorbarInfo()` 读。
 
     /**
      * 通用浮层宿主（Phase 4）：顶部居中 `.bio-vtoast` 槽 + 右键
@@ -991,6 +989,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     scene.add(keyLight, keyLight.target, fillLight, fillLight.target)
 
     // ── 组 ─────────────────────────────────────────────────
+    //
+    // Phase 5：组仍然由结构视口创建（几何/材质属于领域），但**挂进场景/释放**
+    // 由 SceneProvider 负责（见下方 provider 注册块）。这里只建对象，不 add。
     const groups = {}
     for (const name of [
       'members',
@@ -1013,7 +1014,143 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'draw',
     ]) {
       groups[name] = new THREE.Group()
-      scene.add(groups[name])
+    }
+
+    // ── Phase 5：领域内容 provider ──────────────────────────
+    //
+    // 结构视口把域内容拆成 4 个 provider 注册到宿主：
+    //  - `struct-model`   SceneProvider：节点/框架/面/体块/支座/连接/标签/选中；
+    //  - `struct-results` SceneProvider：荷载/变形/内力/振型/结果复用批次；
+    //  - `struct-pick`    PickProvider：实体网格/填充面 → `{kind:'member', id}`；
+    //  - `struct-overlay` OverlayProvider：结果/荷载/变形色条 + 数据问题清单 DOM。
+    //
+    // **旧路径不注册到宿主，但复用同一批 provider 实例**（直接 build/attach/
+    // update），两条路径不会各写一套域逻辑；`?bioViewportHost=legacy` 回退的
+    // 只是"生命周期归谁"。
+    const STRUCT_SCENE_GROUPS = [
+      'members',
+      'plates',
+      'inactive',
+      'restraints',
+      'loads',
+      'labels',
+      'deformed',
+      'internalForces',
+      'resultsReuse',
+      'selection',
+      'anchors',
+      'links',
+      'draw',
+    ]
+    /** 模型方案 provider 拥有的组（诊断 + 销毁时清理）。 */
+    const MODEL_SCENE_GROUPS = [
+      'members',
+      'plates',
+      'inactive',
+      'restraints',
+      'labels',
+      'selection',
+      'anchors',
+      'links',
+    ]
+    /** 结果/荷载方案 provider 拥有的组。 */
+    const RESULT_SCENE_GROUPS = ['loads', 'deformed', 'internalForces', 'resultsReuse']
+
+    /**
+     * 把组按**固定顺序**挂进宿主场景。
+     *
+     * 顺序与 Phase 1–4 的 `scene.add` 循环逐项一致：不重排透明层/渲染顺序，
+     * 避免"provider 化"改变深度排序导致的截图差异。
+     */
+    const mountSceneGroups = (sceneRef) => {
+      for (const name of STRUCT_SCENE_GROUPS) {
+        const group = groups[name]
+        if (group !== undefined && group.parent === null) sceneRef.add(group)
+      }
+    }
+    /** 摘掉并释放指定组的自有几何（共享 palette 材质由 palette 统一释放）。 */
+    const unmountSceneGroups = (names) => {
+      for (const name of names) {
+        const group = groups[name]
+        if (group === undefined) continue
+        scene.remove(group)
+        clearGroup(group)
+      }
+    }
+
+    /** 当前色条内容（由 `renderLegend` 现算；`null` = 隐藏）。 */
+    let currentLegend = null
+    /** 当前数据问题清单（由 `renderNotes` 现算）。 */
+    let currentNotes = []
+
+    const modelSceneProvider = createStructSceneProvider({
+      id: STRUCT_MODEL_PROVIDER_ID,
+      owns: MODEL_SCENE_GROUPS,
+      mount: ({ scene: sceneRef }) => mountSceneGroups(sceneRef),
+      unmount: () => unmountSceneGroups(MODEL_SCENE_GROUPS),
+      // Phase 5 适配层：领域重建顺序仍由结构视口决定（`applyModelSceneRebuild`
+      // 是 function 声明，稍后定义；provider 只负责"什么时候调用"）。
+      rebuild: (plan) => applyModelSceneRebuild(plan),
+    })
+    const resultSceneProvider = createStructSceneProvider({
+      id: STRUCT_RESULTS_PROVIDER_ID,
+      owns: RESULT_SCENE_GROUPS,
+      mount: () => {},
+      unmount: () => unmountSceneGroups(RESULT_SCENE_GROUPS),
+      rebuild: (plan) => applyResultSceneRebuild(plan),
+    })
+    const pickProvider = createStructPickProvider({
+      id: STRUCT_PICK_PROVIDER_ID,
+      // 实体模式拾取网格；线框模式拾取填充面（板内部没有线，只能靠面）。
+      getObjects: () =>
+        displayPath(store.displayMode) === 'solid' ? pickables : surfacePickables,
+      isSelectable: (id) => refreshSelectionGate().isSelectableId('member', id),
+    })
+    const overlayProvider = createStructOverlayProvider({
+      id: STRUCT_OVERLAY_PROVIDER_ID,
+      parent: wrapper,
+      createColorbar,
+      getLegend: () => currentLegend,
+      getNotes: () => currentNotes,
+      layoutInput: () => ({
+        width: wrapper.clientWidth || 0,
+        height: wrapper.clientHeight || 0,
+        windowWidth: window.innerWidth || 0,
+      }),
+    })
+
+    /** legacy 路径下 provider 的对象所有权作用域（宿主路径由宿主建）。 */
+    let legacyProviderOwnership = null
+    if (viewportHost !== null) {
+      viewportHost.addSceneProvider(modelSceneProvider)
+      viewportHost.addSceneProvider(resultSceneProvider)
+      viewportHost.addPickProvider(pickProvider)
+      viewportHost.addOverlayProvider(overlayProvider)
+    } else {
+      legacyProviderOwnership = createProviderOwnership()
+      const units = { length: 'm', force: 'kN' }
+      // 延迟取 `requestRender`：它在本文件更靠后定义（函数声明会被提升，
+      // const 不会），所以这里传闭包，不能立即求值。
+      const requestNextFrame = () => requestRender()
+      modelSceneProvider.build({
+        scene,
+        units,
+        ownership: legacyProviderOwnership,
+        requestRender: requestNextFrame,
+      })
+      resultSceneProvider.build({
+        scene,
+        units,
+        ownership: legacyProviderOwnership,
+        requestRender: requestNextFrame,
+      })
+      overlayProvider.attach({
+        scene,
+        camera,
+        units,
+        ownership: legacyProviderOwnership,
+        requestRender: requestNextFrame,
+      })
     }
 
     /**
@@ -1505,6 +1642,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (lastPointer !== null && (moved || tweening)) updateCursorReadout()
       if (moved || dirty || tweening || gridMoving) {
         renderer.render(scene, camera)
+        // Phase 5：legacy 路径没有宿主渲染循环，叠加层 provider 由这里驱动
+        // （与 host 路径"每帧 render 后调 overlay provider"同一语义）。
+        overlayProvider.render()
         renderGizmo()
         dirty = false
       }
@@ -4756,27 +4896,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       })
 
     /**
-     * 把"标题 + 刻度列（左）+ 颜色条（右）+ 脚注"写进色标块。
+     * 把"标题 + 刻度列（左）+ 颜色条（右）+ 脚注"交给 `struct-overlay` provider。
      *
-     * Phase 4 起 DOM/布局归内核 `bio-viewport` 的 `createColorbar`：尺寸与落点
-     * 来自 `legendLayout`（纯函数，单测覆盖常见/窄屏/极小画布），这里只传
-     * 文字与渐变。刻度从**上到下**传：竖直条是 `linear-gradient(to top, …)`，
-     * 顶端对应最大值，所以调用方必须把 `maxText` 放数组首位。
-     *
-     * 标题与脚注可以向左伸展（右对齐到块右缘），这样"振型（归一化）· 按 |u| 着色"
-     * 不必在 ~82px 的条宽里折成三行；伸展宽度由布局函数夹在画布左缘内。
+     * Phase 5：DOM 与生命周期归 provider；这里只算**结构语义**（标题/刻度/
+     * 渐变/脚注）。provider 在下一帧按内容签名增量渲染，内容没变就不重写色条。
      *
      * @param {{title: string, ticks: string[], gradient: string, note?: string}} spec
      */
     const paintColorbar = ({ title, ticks, gradient, note = '' }) => {
-      colorbar.render(
-        { title, ticks, gradient, note },
-        {
-          width: wrapper.clientWidth || 0,
-          height: wrapper.clientHeight || 0,
-          windowWidth: window.innerWidth || 0,
-        },
-      )
+      currentLegend = { title, ticks, gradient, note }
     }
 
     /**
@@ -4800,8 +4928,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const renderLegend = () => {
       if (store.geometry === null) {
-        colorbar.hide()
-        notices.textContent = ''
+        currentLegend = null
+        overlayProvider.invalidateLegend()
+        currentNotes = []
+        overlayProvider.invalidateNotes()
         const status = store.status || t('struct.viewport.loading')
         if (status !== lastLoadingStatus) {
           lastLoadingStatus = status
@@ -4942,12 +5072,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           note: parts.join(' · '),
         })
       } else {
-        colorbar.hide()
+        currentLegend = null
       }
+      overlayProvider.invalidateLegend()
     }
 
     const renderNotes = () => {
-      notices.textContent = ''
       const lines = []
       if (store.documentError !== null && store.showLoads) lines.push(`荷载/截面数据：${store.documentError}`)
       if (frameStressMessage !== null) lines.push(frameStressMessage)
@@ -4983,13 +5113,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const line of notes.loads) lines.push(String(line))
       for (const line of notes.force) lines.push(String(line))
       // 最多显示 4 条：多了会盖住模型，完整信息在控制台/报告里。
-      for (const line of lines.slice(0, 4)) {
-        const item = document.createElement('div')
-        item.textContent = `⚠ ${line}`
-        item.style.cssText =
-          'padding:4px 8px;border-radius:3px;background:rgba(38,29,16,.85);border:1px solid #5c4721;color:#e6c98f;'
-        notices.append(item)
-      }
+      // Phase 5：DOM 节点/清空/增量写入归 `struct-overlay` provider。
+      currentNotes = lines.slice(0, 4)
+      overlayProvider.invalidateNotes()
     }
 
     // ── 交互：拾取 ─────────────────────────────────────────
@@ -5231,31 +5357,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * @param {import('@building-in-one/bio-viewport').SelectionGate} gate
      *   统一可选性闸门（隐藏/未激活构件在这里被排除）
      */
-    const memberAtNode = (nodeId, gate) => {
-      if (!Number.isFinite(nodeId) || nodeId <= 0) return null
-      const incident = (store.geometry?.members ?? []).filter(
-        (member) =>
-          member !== null &&
-          typeof member === 'object' &&
-          !isPlateMember(member) &&
-          gate.isSelectableId('member', member.id) &&
-          Array.isArray(member.nodeIds) &&
-          member.nodeIds.includes(nodeId),
-      )
-      if (incident.length === 0) return null
-      if (incident.length === 1) return incident[0].id
-      let best = null
-      let bestDistance = Infinity
-      for (const member of incident) {
-        if (!Array.isArray(member.from) || !Array.isArray(member.to)) continue
-        const distanceSq = picker.rayDistanceSqToSegment(member.from, member.to)
-        if (distanceSq < bestDistance) {
-          bestDistance = distanceSq
-          best = member.id
-        }
-      }
-      return best
-    }
+    const memberAtNode = (nodeId, gate) =>
+      // Phase 5：结构语义搬进 `struct-pick` provider 模块（纯函数，Node 可测），
+      // 视口只提供"当前几何 + 闸门 + 内核射线距离"三样上下文。
+      resolveMemberAtNode({
+        nodeId,
+        members: store.geometry?.members ?? [],
+        isFrameMember: (member) => !isPlateMember(member),
+        isSelectable: (id) => gate.isSelectableId('member', id),
+        rayDistanceSqToSegment: (from, to) => picker.rayDistanceSqToSegment(from, to),
+      })
 
     /**
      * 线框框架下的**填充面**拾取（P157）。
@@ -5264,17 +5375,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * "线框框架 + 面填充"时点板面什么都选不中。隐藏模式没有面对象，自然
      * 返回 null——与"隐藏的面不可拾取"一致（这里再经统一闸门确认一次）。
      */
-    const pickFilledSurface = (gate) => {
-      const visible = surfacePickables.filter((object) => {
-        const memberId = object.userData?.memberId
-        if (!Number.isFinite(memberId)) return false
-        if (!object.visible) return false
-        if (object.parent !== null && object.parent.visible !== true) return false
-        return gate.isSelectableId('member', memberId)
-      })
-      if (visible.length === 0) return null
-      const hit = picker.nearestObject(visible, false)
-      return hit === null ? null : hit.object.userData.memberId ?? null
+    const pickFilledSurface = () => {
+      // Phase 5：provider 的 `pickables()` 在非实体模式返回 `surfacePickables`，
+      // `resolve()` 负责 userData.memberId → 结构选中项与闸门。
+      const hit = picker.pickProviders([pickProvider])
+      return hit === null ? null : hit.selection.id
     }
 
     const pickAt = (event) => {
@@ -5289,19 +5394,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         lastPickKind = 'screen'
         const picked = pickWire(gate)
         // 轮廓/构件都没命中时再试填充面：板内部没有线，只能靠面本身。
-        const result = picked !== null ? picked : pickFilledSurface(gate)
+        const result = picked !== null ? picked : pickFilledSurface()
         if (pickTimingEnabled) lastPickMs = performance.now() - pickStarted
         return result
       }
       lastPickKind = 'object'
-      const visiblePickables = pickables.filter((mesh) => {
-        if (!mesh.visible || (mesh.parent !== null && mesh.parent.visible !== true)) return false
-        const memberId = mesh.userData?.memberId
-        return Number.isFinite(memberId) ? gate.isSelectableId('member', memberId) : true
-      })
-      const hit = picker.nearestObject(visiblePickables, false)
+      // Phase 5：实体模式也走 provider 路径（pickables → resolve → 结构对象级）。
+      // 可见性/闸门在 provider 的 `filterPickableObjects` 里，与旧实现同口径。
+      const hit = picker.pickProviders([pickProvider])
       if (pickTimingEnabled) lastPickMs = performance.now() - pickStarted
-      return hit === null ? null : hit.object.userData.memberId ?? null
+      return hit === null ? null : hit.selection.id
     }
 
     /**
@@ -8099,6 +8201,47 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       cloud: '',
     }
 
+    /**
+     * Phase 5：模型方案重建（`struct-model` SceneProvider 的 rebuild hook）。
+     *
+     * 顺序与 Phase 4 `sync` 的全量分支逐项一致：结点索引 → 模型；结果/荷载由
+     * 后注册的 `struct-results` 接着做。两个 provider 按注册顺序串成原来的
+     * 单条重建序列，不合并、不重排。
+     */
+    function applyModelSceneRebuild(plan) {
+      if (plan === null || typeof plan !== 'object' || plan.model !== true) return
+      if (plan.indexNodes === true) indexNodes()
+      rebuildModel({ documentChanged: plan.documentChanged === true })
+    }
+
+    /**
+     * Phase 5：结果/荷载方案重建（`struct-results` SceneProvider 的 rebuild hook）。
+     *
+     * 全量分支：荷载 → 结果 → 选中（与旧 `sync` 同序）；快速分支严格保留
+     * Phase 3/4 的既有顺序（结果 → 面 → 线框云图 → 荷载 → 支座 → 网格 →
+     * 选中 → 可见性），不因为拆 provider 改变任何一步的先后。
+     */
+    function applyResultSceneRebuild(plan) {
+      if (plan === null || typeof plan !== 'object') return
+      if (plan.full === true) {
+        rebuildLoads()
+        rebuildResults()
+        updateSelection()
+        return
+      }
+      if (plan.results === true) rebuildResults()
+      if (plan.surfaces === true) {
+        rebuildSurfaces()
+        if (hasDeformationOverlay() && plan.resultsRebuilt !== true) rebuildResults()
+      }
+      if (plan.wireCloud === true) repaintWireCloud()
+      if (plan.loads === true) rebuildLoads()
+      if (plan.restraints === true) rebuildRestraints()
+      if (plan.grid === true) rebuildGrid()
+      if (plan.selection === true) updateSelection()
+      if (plan.visibility === true) updateVisibility()
+    }
+
     let syncCount = 0
     const sync = () => {
       syncCount += 1
@@ -8271,6 +8414,70 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // `renderNotes`/`requestRender` 就不执行，视口会停在半更新状态（旧变形
       // 图还挂在场景里、连提示都不刷新）。所以在**viewport 内部**兜住：
       // 把异常变成画布角落的一条提示，本次重建的其余部分照常收尾。
+      // Phase 5：把一次 sync 的变更整理成**一份重建方案**，只 dispatch 一次。
+      //
+      // provider 注册顺序 = 重建顺序：`struct-model`（结点索引/模型）→
+      // `struct-results`（荷载/结果/选中/网格/可见性）→ `struct-pick`
+      // （不实现 update）→ `struct-overlay`（色条/问题清单标脏）。一次
+      // dispatch 让两个场景 provider 各跑一次，避免同一帧多次全量重建。
+      const fullModelRebuild =
+        geometryChanged ||
+        documentChanged ||
+        workspaceChanged ||
+        inactiveChanged ||
+        hiddenChanged ||
+        cloudNeedsModelRebuild ||
+        modeChanged ||
+        solidModeChanged ||
+        nodesToggle ||
+        colorModeChanged ||
+        colorViewChanged
+      const resultsRebuilt =
+        !fullModelRebuild &&
+        (solutionChanged ||
+          caseChanged ||
+          // 视图本身切换（原始→变形→内力→框架应力）必须重建结果层；
+          // 框架应力另有一次异步 frameStressChanged 补画，但变形/内力是同步的。
+          viewChanged ||
+          scaleChanged ||
+          contourChanged ||
+          frameStressChanged ||
+          modalChanged ||
+          bucklingChanged ||
+          modeOrderChanged ||
+          resultStepChanged ||
+          timeHistoriesChanged ||
+          unitsChanged ||
+          // 通用结果云图：provider 数据换了（验算重跑 / 结果作废 / 换提供者）
+          // 要重算色条标题与提示；顶点色由随后的 `repaintWireCloud` 重写。
+          (cloudChanged && store.resultView === 'resultColor'))
+      const loadRebuild =
+        solutionChanged ||
+        caseChanged ||
+        loadCaseChanged ||
+        loadToggles ||
+        loadDirectionChanged ||
+        gravityToggle ||
+        labelsToggle ||
+        unitsChanged
+      const plan = {
+        full: fullModelRebuild,
+        model: fullModelRebuild,
+        indexNodes: geometryChanged || documentChanged,
+        documentChanged: geometryChanged || documentChanged,
+        results: fullModelRebuild || resultsRebuilt,
+        resultsRebuilt,
+        surfaces: !fullModelRebuild && surfaceModeChanged,
+        wireCloud:
+          !fullModelRebuild &&
+          (cloudChanged || needsCloudRepaint) &&
+          displayPath(store.displayMode) === 'wire',
+        loads: fullModelRebuild || loadRebuild,
+        restraints: !fullModelRebuild && supportsToggle,
+        grid: !fullModelRebuild && gridToggle,
+        selection: fullModelRebuild || (!fullModelRebuild && selectionChanged),
+        visibility: !fullModelRebuild && ghostToggle,
+      }
       try {
         // 候选缓存按引用失效；主动清一次是为了覆盖"同一数组引用被就地改写"
         // 的防御路径（正常编辑会整份替换数组，引用比较即可）。
@@ -8279,79 +8486,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           snapScreenIndex = null
           snapScreenIndexCameraKey = null
         }
-        if (
-          geometryChanged ||
-          documentChanged ||
-          workspaceChanged ||
-          inactiveChanged ||
-          hiddenChanged ||
-          cloudNeedsModelRebuild ||
-          modeChanged ||
-          solidModeChanged ||
-          nodesToggle ||
-          colorModeChanged ||
-          colorViewChanged
-        ) {
-          // 文档与几何是**两条异步到达的数据**（`/api/state` 先到、求解后的
-          // `/api/struct/state` 后到）。文档晚到时必须重建 docMembers，否则
-          // `docMemberOf()` 永远查不到板构件，板厚/角点都退回默认——这正是
-          // "16 块板按 0.2 m 显示"的直接原因。
-          if (geometryChanged || documentChanged) indexNodes()
-          rebuildModel({ documentChanged: geometryChanged || documentChanged })
-          rebuildLoads()
-          rebuildResults()
-          updateSelection()
+        const change = { kind: 'rebuild', detail: plan }
+        if (viewportHost !== null) {
+          viewportHost.dispatchSceneChange(change)
         } else {
-          const resultsRebuilt =
-            solutionChanged ||
-            caseChanged ||
-            // 视图本身切换（原始→变形→内力→框架应力）必须重建结果层：
-            // 这段是没有 geometry/document 重建的快速路径，之前漏了
-            // viewChanged，导致同工况只切视图时画面停在上一张图（P156）。
-            // 框架应力另有一次异步 frameStressChanged 补画，但变形/内力是同步的。
-            viewChanged ||
-            scaleChanged ||
-            contourChanged ||
-            frameStressChanged ||
-            modalChanged ||
-            bucklingChanged ||
-            modeOrderChanged ||
-            resultStepChanged ||
-            timeHistoriesChanged ||
-            unitsChanged ||
-            // 通用结果云图：provider 数据换了（验算重跑 / 结果作废 / 换提供者）
-            // 要重算色条标题与提示；顶点色由随后的 `repaintWireCloud` 重写。
-            (cloudChanged && store.resultView === 'resultColor')
-          if (resultsRebuilt) rebuildResults()
-          if (surfaceModeChanged) {
-            // 面层用上一次整模型重建的视觉行重画：框架/节点/支座一条都不重建
-            // （10 万构件的线框重建是秒级成本，而用户只是切了面模式）。
-            rebuildSurfaces()
-            // 变形/振型图里的面是**位移后重画**的：只重建未变形面层会让填充面
-            // 停在原位置、与变形图脱节（甚至在 showUndeformed=false 时留下一块
-            // 位置错误的面）。这里必须再走一次结果层，才会按同一份 range/mode
-            // 重画位移后的填充面。
-            if (hasDeformationOverlay() && !resultsRebuilt) rebuildResults()
-          }
-          if ((cloudChanged || needsCloudRepaint) && displayPath(store.displayMode) === 'wire') {
-            repaintWireCloud()
-          }
-          if (
-            solutionChanged ||
-            caseChanged ||
-            loadCaseChanged ||
-            loadToggles ||
-            loadDirectionChanged ||
-            gravityToggle ||
-            labelsToggle ||
-            unitsChanged
-          )
-            rebuildLoads()
-          // 支座/网格不重建模型：勾一下开关不该重算 10 万构件的线框几何。
-          if (supportsToggle) rebuildRestraints()
-          if (gridToggle) rebuildGrid()
-          if (selectionChanged) updateSelection()
-          if (ghostToggle) updateVisibility()
+          // legacy 路径：不经过宿主，但走同一批 provider 实例（生命周期归视口）。
+          modelSceneProvider.update(change)
+          resultSceneProvider.update(change)
+          if (typeof pickProvider.update === 'function') pickProvider.update(change)
+          overlayProvider.update(change)
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
@@ -8455,6 +8598,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ]
       })()
       const legend = deformationLegend
+      const colorbarInfo = overlayProvider.colorbarInfo()
       return {
         // P315 可见性联动：结果层对象数 / 图例 / 颜色条状态（验收直接读）。
         resultView: store.resultView,
@@ -8465,11 +8609,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         deformedNodes: legend === null ? 0 : (legend.nodes ?? 0),
         internalForceObjects: groups.internalForces.children.length,
         frameStressLegendVisible: frameStressLegend !== null,
-        colorbarVisible: colorbar.visible,
+        colorbarVisible: colorbarInfo?.visible === true,
         colorbarLayout: {
-          tickSide: colorbar.element.dataset.tickSide ?? null,
-          barHeight: Number(colorbar.element.dataset.barHeight) || 0,
-          barWidth: Number(colorbar.element.dataset.barWidth) || 0,
+          tickSide: colorbarInfo?.tickSide ?? null,
+          barHeight: colorbarInfo?.barHeight ?? 0,
+          barWidth: colorbarInfo?.barWidth ?? 0,
         },
         frameBatchPoints:
           wireObjects.members?.object?.geometry?.getAttribute?.('position')?.count ?? 0,
@@ -8630,6 +8774,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           tone: toastHost.dataset?.tone ?? null,
           visible: toastView.visible,
         },
+        // Phase 5：证明领域内容真的以 provider 接入——
+        //  - host 路径：4 个 provider 已注册到宿主（id 快照可查）；
+        //  - legacy 路径：`mode:'legacy'`，但仍是**同一批 provider 实例**在驱动
+        //    （build/update/attach 由视口直接调用），不是第二套域逻辑。
+        // update/attach 次数同时是"重建真的经过 provider"的证据。
+        providers: {
+          mode: viewportHost === null ? 'legacy' : 'host',
+          host:
+            viewportHost === null
+              ? null
+              : {
+                  scene: viewportHost.sceneProviderIds,
+                  pick: viewportHost.pickProviderIds,
+                  overlay: viewportHost.overlayProviderIds,
+                },
+          model: modelSceneProvider.stats(),
+          results: resultSceneProvider.stats(),
+          pick: pickProvider.stats(),
+          overlay: overlayProvider.stats(),
+        },
       }
     }
 
@@ -8715,13 +8879,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                   resultColorLegend.ticks === null ? null : [...resultColorLegend.ticks],
                 note: resultColorLegend.note,
               },
-        colorbarVisible: colorbar.visible,
+        colorbarVisible: overlayProvider.colorbarInfo()?.visible === true,
         colorbarLayout: {
-          tickSide: colorbar.element.dataset.tickSide ?? null,
-          barHeight: Number(colorbar.element.dataset.barHeight) || 0,
-          barWidth: Number(colorbar.element.dataset.barWidth) || 0,
+          tickSide: overlayProvider.colorbarInfo()?.tickSide ?? null,
+          barHeight: overlayProvider.colorbarInfo()?.barHeight ?? 0,
+          barWidth: overlayProvider.colorbarInfo()?.barWidth ?? 0,
         },
-        colorbarText: colorbar.element.innerText,
+        colorbarText: overlayProvider.colorbarInfo()?.text ?? '',
         hoverText: readoutHint.textContent,
         hoverMemberId,
         wireBatchCount: batch === null ? 0 : 1,
@@ -8846,9 +9010,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       detachViewportCommands()
       prompt.destroy()
       drawPromptBar.destroy()
-      // Phase 4：toast 时序/菜单槽/色条 DOM 都归内核，卸载时一并释放。
+      // Phase 4：toast 时序/菜单槽 DOM 归内核，卸载时一并释放。
       overlay.destroy()
-      colorbar.destroy()
+      // Phase 5：色条/问题清单 DOM 与场景组归 provider。
+      //  - host 路径：`viewportHost.dispose()`（在文件末尾）按注册倒序释放；
+      //  - legacy 路径：生命周期归视口，这里显式释放 provider 与所有权作用域。
+      if (viewportHost === null) {
+        overlayProvider.dispose()
+        modelSceneProvider.dispose()
+        resultSceneProvider.dispose()
+        if (legacyProviderOwnership !== null) legacyProviderOwnership.dispose()
+      }
       // 点画资源（共享材质/几何）与对话框 DOM 必须在 clearAll 之前释放：
       // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
       disposeColorMaterials()
