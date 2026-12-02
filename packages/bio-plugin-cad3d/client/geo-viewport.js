@@ -7793,6 +7793,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       scene.remove(meshEditPreviewGroup)
       disposeSurfacePreviewObjects()
       scene.remove(surfacePreviewGroup)
+      disposeSurfaceAnalysisObjects()
+      scene.remove(surfaceAnalysisGroup)
+      disposeControlNetObjects()
+      scene.remove(controlNetGroup)
+      if (boxHintTimer !== null) {
+        clearTimeout(boxHintTimer)
+        boxHintTimer = null
+      }
       try {
         hint.remove()
         box.remove()

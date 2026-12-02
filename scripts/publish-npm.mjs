@@ -100,17 +100,36 @@ function loadPublishablePackages() {
 
 async function isAlreadyPublished(name, version) {
   const url = `${REGISTRY}/${encodeURIComponent(name)}`
-  try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/vnd.npm.install-v1+json' },
-    })
-    if (res.status === 404) return false
-    if (!res.ok) return false
-    const data = await res.json()
-    return Boolean(data.versions && Object.prototype.hasOwnProperty.call(data.versions, version))
-  } catch {
-    return false
+  const maxAttempts = 3
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: 'application/vnd.npm.install-v1+json' },
+      })
+      if (res.status === 404) return false
+      if (res.ok) {
+        const data = await res.json()
+        return Boolean(
+          data.versions && Object.prototype.hasOwnProperty.call(data.versions, version),
+        )
+      }
+      // 5xx / 429 属于瞬态故障，不能误判为"包不存在"而盲目发布。
+      if (attempt < maxAttempts && (res.status >= 500 || res.status === 429)) {
+        await sleep(attempt * 2000)
+        continue
+      }
+      throw new Error(`查询 npm registry 失败（HTTP ${res.status}）：${name}@${version}`)
+    } catch (error) {
+      if (attempt < maxAttempts) {
+        await sleep(attempt * 2000)
+        continue
+      }
+      throw new Error(
+        `查询 npm registry 网络异常（${name}@${version}）：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
   }
+  return false
 }
 
 function runPublish(entry) {
