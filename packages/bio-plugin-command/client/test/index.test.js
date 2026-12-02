@@ -11,6 +11,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { CommandDock } from '../../../bio-ui/src/command-dock.ts'
+import { StubDocument, byClass, byClassOne } from '../../../bio-ui/src/test-dom.ts'
+
 import plugin, {
   COMMAND_DOCK_CAPABILITY,
   COMMAND_DOCK_TAB_ID,
@@ -121,6 +124,9 @@ function fakeService() {
         previous: () => 'line',
         next: () => null,
         reset() {},
+        clear() {
+          state.historyCleared = true
+        },
       }
     },
   }
@@ -349,5 +355,175 @@ test('薄插件：宿主 registerDockTab 抛错时不崩，并给出可读告警
     dispose()
   } finally {
     console.warn = originalWarn
+  }
+})
+
+test('薄插件：split 骨架由 provider 声明（壳 + 右侧执行器栏 + 调宽 + 徽标）', async () => {
+  const service = fakeService()
+  const doc = new StubDocument()
+  const dockProps = []
+  const { api, state: apiState } = fakeApi(service, {
+    CommandDock: (props, options) => {
+      dockProps.push(props)
+      return CommandDock(props, options)
+    },
+  })
+  let askedContext = null
+  let sink = null
+  let cleared = 0
+  const splitProvider = provider({
+    id: 'test.split',
+    dock: {
+      tab: { title: '命令', order: 10 },
+      layout: 'split',
+      ariaLabel: '命令行',
+      label: '>',
+      hint: '',
+      entryClassName: 'bio-cmd-dock-entry',
+      historyLimit: 100,
+      completionOnInput: false,
+      pick: 'execute',
+      optionDataRole: 'cad3d-commandline-choice',
+      chipDataRole: 'command-chip',
+      showBadge: true,
+      rootClassName: 'bio-cmd-dock',
+      classNames: {
+        shell: 'bio-cmd-dock-shell',
+        history: 'bio-cmd-dock-history',
+        input: 'bio-cmd-dock-input bio-cad3d-commandline-input',
+        inputRow: 'bio-cmd-dock-input-row',
+        completion: 'bio-cmd-dock-completion bio-cad3d-commandline-completion',
+        side: 'bio-cmd-dock-side',
+        sideTitle: 'bio-cmd-dock-side-title',
+        chips: 'bio-cmd-dock-chips',
+        split: 'bio-cmd-dock-vsplit',
+        hint: 'bio-cmd-dock-hint',
+        badge: 'bio-cmd-dock-badge',
+      },
+      roles: {
+        dock: 'command-dock',
+        history: 'command-history',
+        input: 'cad3d-commandline',
+        completion: 'cad3d-commandline-completion',
+        side: 'command-proposals',
+        split: 'command-vsplit',
+        hint: 'command-input-hint',
+        badge: 'command-badge',
+      },
+      sidePanel: { title: '提示 / 选项' },
+      subscribe(next, context) {
+        sink = next
+        askedContext = context
+        return () => {
+          sink = null
+        }
+      },
+      initialPrompt: () => ({
+        text: '输入命令 / 别名 / 坐标',
+        active: true,
+        chips: [{ label: '? 帮助', title: '帮助', className: 'bio-cmd-dock-chip' }],
+      }),
+      onInput: (text) => {
+        inputs.push(text)
+      },
+      onBackspace: () => true,
+      onClearHistory: () => {
+        cleared += 1
+      },
+      badgeState: () => ({ kind: 'idle' }),
+    },
+  })
+  const inputs = []
+  const dispose = plugin.apply(api)
+  try {
+    service.registerProvider(splitProvider)
+    const container = doc.createElement('div')
+    const widths = []
+    const context = {
+      expand() {},
+      activate() {},
+      isActive: () => true,
+      isCollapsed: () => false,
+      updateBadge() {},
+      tabWidth: () => 220,
+      setTabWidth: (width) => widths.push(width),
+    }
+    const unmount = apiState.tabs[0].mount(container, context)
+
+    const root = byClassOne(container, 'bio-cmd-dock')
+    assert.ok(root, 'split 根节点带业务类名')
+    assert.equal(root.getAttribute('data-role'), 'command-dock')
+    assert.ok(byClassOne(root, 'bio-ui-command-dock'), '壳在根节点之下')
+    assert.equal(askedContext, context, 'dock.subscribe 拿到宿主上下文（写事务/宽度）')
+    assert.equal(byClassOne(root, 'bio-cmd-dock-side')?.getAttribute('data-role'), 'command-proposals')
+    assert.equal(
+      byClassOne(root, 'bio-cmd-dock-side-title')?.textContent,
+      '提示 / 选项',
+    )
+    assert.ok(byClassOne(root, 'bio-cmd-dock-vsplit'), '竖分隔条在')
+    assert.equal(
+      byClassOne(root, 'bio-cmd-dock-hint')?.getAttribute('data-role'),
+      'command-input-hint',
+    )
+    assert.equal(
+      byClassOne(root, 'bio-cmd-dock-history')?.getAttribute('role'),
+      'log',
+      '历史区 role=log',
+    )
+    const input = byClassOne(root, 'bio-cad3d-commandline-input')
+    assert.equal(input?.getAttribute('data-role'), 'cad3d-commandline')
+    const badge = root.querySelector?.('[data-role="command-badge"]')
+    assert.equal(badge, undefined, '替身不支持 querySelector：徽标用类名找')
+    assert.ok(byClassOne(root, 'bio-cmd-dock-badge'), '输入行有徽标元素')
+
+    // 首屏提示 + 侧栏 chips（provider 动态 chips 直接下发）。
+    assert.match(byClassOne(root, 'bio-cmd-dock-hint')?.textContent ?? '', /输入命令/u)
+    const chips = byClass(root, 'bio-cmd-dock-chip')
+    assert.equal(chips.length, 1)
+    assert.equal(chips[0].getAttribute('data-role'), 'command-chip')
+    assert.equal(chips[0].textContent, '? 帮助')
+
+    // 历史追加 / 提示更新 / 徽标。
+    sink.append('echo', '命令: 直线')
+    assert.ok(
+      byClass(root, 'bio-cmd-dock-entry').some((row) => row.textContent?.includes('命令: 直线')),
+    )
+    sink.setPrompt({
+      text: '请选择',
+      active: true,
+      chips: [{ label: '完成', className: 'bio-cmd-dock-chip', onClick: () => {} }],
+    })
+    assert.match(byClassOne(root, 'bio-cmd-dock-hint')?.textContent ?? '', /请选择/u)
+    assert.equal(byClass(root, 'bio-cmd-dock-chip').length, 1)
+    assert.equal(byClass(root, 'bio-cmd-dock-chip')[0].textContent, '完成')
+
+    sink.setBadge({ kind: 'error', text: '错误' })
+    const badgeEl = byClassOne(root, 'bio-cmd-dock-badge')
+    assert.equal(badgeEl?.textContent, '错误')
+    assert.equal(badgeEl?.hidden, false)
+
+    // 键入/Backspace/Ctrl+L/候选确认都转发到 provider 或命令服务。
+    dockProps.at(-1).onInput('a')
+    assert.deepEqual(inputs, ['a'])
+    assert.equal(dockProps.at(-1).onBackspace(), true)
+    dockProps.at(-1).onClearHistory()
+    assert.equal(service.state.historyCleared, true, 'Ctrl+L 同步清空命令库历史')
+    assert.equal(cleared, 1, 'provider 自己同步消息缓冲')
+    dockProps.at(-1).onPick({ value: 'cp' })
+    await tick()
+    assert.deepEqual(service.state.executed.at(-1), ['test.split', 'cp'], '点候选立即执行')
+
+    // 竖分隔条拖动 → 宿主宽度持久化。
+    const split = byClassOne(root, 'bio-cmd-dock-vsplit')
+    split.dispatch('mousedown', { clientX: 300, preventDefault() {} })
+    doc.dispatch('mousemove', { clientX: 240 })
+    doc.dispatch('mouseup', {})
+    assert.deepEqual(widths, [280], '拖动写入 setTabWidth')
+
+    unmount()
+    assert.equal(container.childNodes.length, 0, '卸载后移除根节点')
+    assert.equal(sink, null, '卸载时退订 provider')
+  } finally {
+    dispose()
   }
 })
