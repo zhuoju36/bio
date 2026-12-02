@@ -280,7 +280,7 @@ interface DerivedValue<T> {
 
 ## 关联
 
-- [ADR-0001](0001-federated-discipline-models.md)（联邦模型）· [ADR-0003](0003-ifc-as-exchange-view.md)（IFC 是投影）
+- [ADR-0001](0001-federated-discipline-models.md)（组合式模型）· [ADR-0003](0003-ifc-as-exchange-view.md)（IFC 是投影）
   · [ADR-0018](0018-norm-checks-as-plugins.md)（规范验算作为独立插件——修订本文 §四）
   · [ADR-0006](0006-vertical-recompute-horizontal-reconciliation.md)（纵向重算）
   · [ADR-0007](0007-engineering-model-vs-analysis-model.md)（工程模型 vs 分析模型）

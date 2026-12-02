@@ -7,7 +7,7 @@
 
 | 编号 | 标题 | 状态 | 日期 |
 |---|---|---|---|
-| [0001](0001-federated-discipline-models.md) | 采用联邦式专业模型，而非统一 BIM 模型 | 已接受 | 2026-11-18 |
+| [0001](0001-federated-discipline-models.md) | 采用组合式专业模型，而非统一 BIM 模型 | 已接受 | 2026-11-18 |
 | [0002](0002-cordis-adapter-layer.md) | Cordis 置于适配层之下，平台契约不依赖其 API | 已接受 | 2026-11-18 |
 | [0003](0003-ifc-as-exchange-view.md) | IFC 作为交换视图，而非项目真相 | 已接受 | 2026-11-18 |
 | [0004](0004-license-constraints.md) | 依赖许可证红线——禁用 xeokit | 已接受 | 2026-11-18 |
