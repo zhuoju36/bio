@@ -23,6 +23,9 @@ import {
   registerResultColorProvider,
   resolveResultColorPayload,
   resultColorColor,
+  utilizationColor,
+  utilizationTicks,
+  utilizationTone,
   resultColorRegistryRevision,
   resultColorRevision,
   subscribeResultColorProviders,
@@ -241,4 +244,52 @@ test('颜色映射：与位移/内力同一套顺序色阶，边界夹紧、NaN/
   // NaN / 退化 / 单值：中性灰蓝，不冒充色阶中段。
   assert.deepEqual(resultColorColor(Number.NaN, payload), [0.55, 0.62, 0.7])
   assert.deepEqual(resultColorColor(0, { min: 0, max: 0, degenerate: true }), [0.55, 0.62, 0.7])
+})
+
+test('P337 D/C 统一色阶：0 绿、0.5 黄、1 红、>1 红、NaN 中性', () => {
+  const green = utilizationColor(0)
+  const yellow = utilizationColor(0.5)
+  const red = utilizationColor(1)
+  const over = utilizationColor(1.2)
+  // 0 = 绿（G 最大），0.5 = 黄（R/G 都高、B 低），1 = 红（R 最大）。
+  assert.ok(green[1] > green[0] && green[1] > green[2], '0 应偏绿')
+  assert.ok(yellow[0] > yellow[2] && yellow[1] > yellow[2], '0.5 应偏黄')
+  assert.ok(red[0] > red[1] && red[0] > red[2], '1 应偏红')
+  assert.deepEqual(over, red, '>1 夹到红端')
+  assert.deepEqual(utilizationColor(-0.5), green, '<0 夹到绿端')
+  assert.deepEqual(utilizationColor(Number.NaN), [0.55, 0.62, 0.7])
+  assert.deepEqual(utilizationTicks(), ['0.0000', '0.5000', '1.0000'])
+  assert.equal(utilizationTone(0), 'ok')
+  assert.equal(utilizationTone(0.79), 'ok')
+  assert.equal(utilizationTone(0.8), 'warn')
+  assert.equal(utilizationTone(0.999), 'warn')
+  assert.equal(utilizationTone(1), 'error')
+  assert.equal(utilizationTone(1.2), 'error')
+  assert.equal(utilizationTone(Number.NaN), 'muted')
+})
+
+test('P337 resultColorColor：palette=utilization 时固定 0–1，不按数据范围拉伸', () => {
+  const payload = createResultColorPayload({
+    min: 0,
+    max: 1,
+    palette: 'utilization',
+    values: { 1: 0, 2: 0.5, 3: 1, 4: 1.2 },
+  })
+  assert.equal(payload.palette, 'utilization')
+  assert.deepEqual(resultColorColor(0, payload), utilizationColor(0))
+  assert.deepEqual(resultColorColor(0.5, payload), utilizationColor(0.5))
+  assert.deepEqual(resultColorColor(1, payload), utilizationColor(1))
+  // 即使 provider 误给了 0–0.35 的自适应范围，utilization 仍固定 0–1。
+  const narrow = createResultColorPayload({
+    min: 0,
+    max: 0.35,
+    palette: 'utilization',
+    values: { 1: 0.35 },
+  })
+  assert.deepEqual(resultColorColor(0.35, narrow), utilizationColor(0.35))
+  assert.notDeepEqual(resultColorColor(0.35, narrow), utilizationColor(1))
+  // 通用视图仍走蓝→红顺序色阶（不能被 D/C 口径污染）。
+  const generic = createResultColorPayload({ min: 0, max: 1, values: { 1: 0.5 } })
+  assert.equal(generic.palette, null)
+  assert.ok(resultColorColor(0, generic)[2] > resultColorColor(0, generic)[0], '通用色阶 0 应偏蓝')
 })
