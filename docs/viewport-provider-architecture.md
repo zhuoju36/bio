@@ -1,8 +1,10 @@
-# 视口 Phase 5：领域 provider 化（结构与 CAD3D 的边界）
+# 视口 Phase 5–6：领域 provider 化与薄插件边界
 
 - 状态：**结构已接入**（`struct-model` / `struct-results` / `struct-pick` /
-  `struct-overlay` 四个 provider 注册到 `createViewportHost`）；**CAD3D 明确后置**。
-- 分支：`feat-p351`，基线 `7b27890a`（Phase 1–4 已合入）。
+  `struct-overlay` 四个 provider 注册到 `createViewportHost`）；**CAD3D 明确后置**；
+  Phase 6 补了装配层的 `bio-plugin-viewport`（能力/工厂/注册入口），不改变
+  provider 契约。
+- 分支：`feat-p351`（Phase 5）/ `feat-p352`（Phase 6），Phase 6 基线 `a1e53363`。
 - 相关：契约与路线图见 [`viewport-core-migration.md`](viewport-core-migration.md)；
   真机验收见 [`docs/ui-mockups/real/p351-acceptance.mjs`](ui-mockups/real/p351-acceptance.mjs)。
 
@@ -222,3 +224,34 @@ Chromium + SwiftShader）与 Phase 1 `p345-baseline.json` 的 A/B：
 - `pnpm run build` / `pnpm run typecheck` / `pnpm run check:styles` 全 0；
 - 性能：draw calls 15（持平）、首帧 −7.3%、10k 单根 +0.6%
   （`p351-baseline.json` vs `p343`/`p345` 同机基线，门禁 ≤ +10%）。
+
+## 9. Phase 6：薄插件与能力声明（不改变 provider 边界）
+
+Phase 6 新增 `@building-in-one/bio-plugin-viewport`，它是**装配层**的薄插件，
+不是 provider 的新实现：
+
+```text
+profile（modeling / arch-scheme / struct）
+  └── bio-plugin-viewport   capability viewport3d + ctx.viewport3d
+        └── @building-in-one/bio-viewport（库）
+              ├── ViewportHost / createViewportHost
+              └── SceneProvider / PickProvider / OverlayProvider 契约
+```
+
+- **服务面**：`ctx.viewport3d` 只提供默认 DPR/循环策略、`createHost()` 工厂、
+  `registerProvider(host, kind, provider)` 入口；三者都委托内核，薄插件里没有
+  renderer/camera/loop/provider 所有权实现；
+- **能力声明**：profile 清单显式写 `provides: ['viewport3d']` +
+  `capabilities: ['viewport3d']`；`/api/profile.capabilities.viewport3d` 由
+  装配报告推导，供宿主/验收判断"这个 profile 有没有声明三维视口"；
+- **可选依赖**：`bio-plugin-struct` / `bio-plugin-cad3d` **不** `requires` /
+  `inject` 薄插件，继续直接 import 内核库。禁用/缺席薄插件时：
+  - 视口照常工作（库直连回退），profile 装配不失败；
+  - `viewport3d` 能力为 false；
+  - 专业客户端输出明确降级提示（console.warn + 平台通知），不崩溃；
+- **不改变 CAD3D 后置结论**：CAD3D 仍自建 renderer/loop，不经过
+  `bio-plugin-viewport`；薄插件只为未来迁移提供能力/工厂/注册入口。
+  本文件的 §6 仍然有效。
+
+验收：`p352-acceptance.mjs` 27/27（struct 能力可见 + 视口、禁用薄插件回退 +
+明确提示、arch-scheme CAD3D 视口），详见迁移路线图 Phase 6 执行结果。
