@@ -986,7 +986,7 @@ ${TOAST_STYLES}
   white-space: nowrap;
 }
 
-.bio-table th {
+.bio-table thead th {
   position: sticky;
   top: 0;
   /* P334：与 bio-ui Table 同一口径——表头压住滚动行，底色必须不透明。
@@ -995,6 +995,9 @@ ${TOAST_STYLES}
   background: var(--bio-row);
   background-color: var(--bio-row);
   box-shadow: inset 0 -1px 0 var(--bio-table-line);
+}
+
+.bio-table th {
   color: var(--bio-muted);
   font-weight: 500;
   font-size: 11.5px;
@@ -1041,7 +1044,7 @@ ${TOAST_STYLES}
   display: flex;
 }
 
-/* 设置面板整体 border-box：宽/高与 216/58/56 的验收值都是**含边框**的
+/* 设置面板整体 border-box：宽/高与 208/44/44 的验收值都是**含边框**的
  * 视觉尺寸，content-box 下每条 1px 边框都会把尺寸顶超。 */
 .bio-settings-panel,
 .bio-settings-header,
@@ -1068,12 +1071,12 @@ ${TOAST_STYLES}
 
 .bio-settings-header {
   flex: 0 0 auto;
-  height: 58px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 0 18px 0 22px;
+  gap: 12px;
+  padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--bio-line);
   background: var(--bio-surface);
 }
@@ -1081,15 +1084,15 @@ ${TOAST_STYLES}
 .bio-settings-heading {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
 }
 
 .bio-settings-header h2 {
   margin: 0;
-  font-size: 19px;
+  font-size: var(--bio-font-md);
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   letter-spacing: 0.01em;
 }
 
@@ -1097,8 +1100,8 @@ ${TOAST_STYLES}
   margin: 0;
   overflow: hidden;
   color: var(--bio-muted);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--bio-font-xs);
+  line-height: 1.35;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1108,14 +1111,14 @@ ${TOAST_STYLES}
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
-  font-size: 15px;
+  font-size: var(--bio-font-sm);
   line-height: 1;
   cursor: pointer;
 }
@@ -1133,12 +1136,12 @@ ${TOAST_STYLES}
 }
 
 .bio-settings-nav {
-  flex: 0 0 216px;
-  width: 216px;
+  flex: 0 0 208px;
+  width: 208px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 10px 10px 16px;
+  padding: 8px 8px 12px;
   border-right: 1px solid var(--bio-line);
   background: var(--bio-surface);
   overflow-y: auto;
@@ -1148,7 +1151,7 @@ ${TOAST_STYLES}
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .bio-settings-nav-group:first-child {
@@ -1156,10 +1159,10 @@ ${TOAST_STYLES}
 }
 
 .bio-settings-nav-title {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
   padding: 0 8px;
   color: var(--bio-muted);
-  font-size: 11px;
+  font-size: var(--bio-font-xs);
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1169,16 +1172,16 @@ ${TOAST_STYLES}
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
-  height: 34px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--bio-font-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -1196,8 +1199,8 @@ ${TOAST_STYLES}
 .bio-settings-nav-item.is-active::before {
   content: "";
   position: absolute;
-  top: 7px;
-  bottom: 7px;
+  top: 5px;
+  bottom: 5px;
   left: 0;
   width: 3px;
   border-radius: 0 2px 2px 0;
@@ -1205,10 +1208,10 @@ ${TOAST_STYLES}
 }
 
 .bio-settings-nav-icon {
-  flex: 0 0 16px;
-  width: 16px;
+  flex: 0 0 14px;
+  width: 14px;
   color: inherit;
-  font-size: 13px;
+  font-size: var(--bio-font-sm);
   line-height: 1;
   text-align: center;
   opacity: 0.85;
@@ -1222,7 +1225,7 @@ ${TOAST_STYLES}
 .bio-settings-body {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 22px 28px 28px;
+  padding: var(--bio-space-4) var(--bio-space-4);
   overflow-y: auto;
 }
 
@@ -1232,56 +1235,56 @@ ${TOAST_STYLES}
 }
 
 .bio-settings-section-head {
-  margin-bottom: 16px;
+  margin-bottom: var(--bio-space-3);
 }
 
 .bio-settings-section h3 {
   margin: 0;
   color: var(--bio-text);
-  font-size: 16px;
+  font-size: var(--bio-font-sm);
   font-weight: 600;
   line-height: 1.3;
 }
 
 .bio-settings-section-desc {
-  margin: 6px 0 0;
+  margin: var(--bio-space-1) 0 0;
   color: var(--bio-muted);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
 }
 
 .bio-settings-content {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--bio-space-3);
 }
 
 .bio-settings-footer {
   flex: 0 0 auto;
-  height: 56px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 0 22px;
+  gap: 12px;
+  padding: 0 16px;
   border-top: 1px solid var(--bio-line);
   background: var(--bio-surface);
 }
 
 .bio-settings-footer-note {
   color: var(--bio-muted);
-  font-size: 11.5px;
+  font-size: var(--bio-font-xs);
 }
 
 .bio-settings-done {
-  height: 32px;
-  padding: 0 18px;
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-3);
   border: 1px solid var(--bio-accent-dim);
   border-radius: 6px;
   background: var(--bio-accent);
   color: var(--bio-on-accent);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--bio-font-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -1306,7 +1309,7 @@ ${TOAST_STYLES}
   }
 
   .bio-settings-body {
-    padding: 20px 20px 24px;
+    padding: var(--bio-space-4);
   }
 }
 
@@ -1325,16 +1328,87 @@ ${TOAST_STYLES}
 
   .bio-settings-nav-item {
     padding: 0 8px;
-    font-size: 12px;
+    font-size: var(--bio-font-sm);
   }
 
   .bio-settings-body {
-    padding: 16px 14px 20px;
+    padding: var(--bio-space-3);
   }
 
   .bio-settings-footer {
-    padding: 0 14px;
+    padding: 0 var(--bio-space-3);
   }
+}
+
+/* ── 设置页内部原语与表格紧凑口径（对齐统一对话框密度） ──── */
+
+.bio-settings .bio-ui-card--pad-md {
+  padding: var(--bio-space-3) var(--bio-space-4);
+}
+
+.bio-settings .bio-ui-card-title {
+  font-size: var(--bio-font-sm);
+}
+
+.bio-settings .bio-ui-card-desc {
+  font-size: var(--bio-font-xs);
+}
+
+.bio-settings .bio-ui-input-control,
+.bio-settings .bio-ui-select {
+  height: var(--bio-control-ui);
+  font-size: var(--bio-font-sm);
+}
+
+.bio-settings .bio-ui-form-row {
+  min-height: 32px;
+  gap: var(--bio-space-4);
+  padding: 2px 0;
+}
+
+.bio-settings .bio-ui-form-row-label {
+  font-size: var(--bio-font-sm);
+}
+
+.bio-settings .bio-ui-form-row-hint {
+  font-size: var(--bio-font-xs);
+}
+
+.bio-settings .bio-ui-checkbox,
+.bio-settings .bio-ui-switch {
+  font-size: var(--bio-font-sm);
+}
+
+.bio-settings .bio-ui-btn {
+  font-size: var(--bio-font-sm);
+}
+
+.bio-settings .bio-muted {
+  font-size: var(--bio-font-xs);
+}
+
+.bio-settings p.bio-muted {
+  margin: 0;
+}
+
+.bio-settings .bio-table {
+  font-size: var(--bio-font-sm);
+}
+
+.bio-settings .bio-table th,
+.bio-settings .bio-table td {
+  padding: 6px 10px;
+  height: auto;
+  min-height: 26px;
+  white-space: normal;
+  line-height: 1.45;
+}
+
+.bio-settings .bio-table tbody th {
+  width: 140px;
+  font-weight: 500;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-sm);
 }
 
 /* ── 配置表单（由 schema 派生，插件不写界面代码） ───────── */
@@ -1348,13 +1422,13 @@ ${TOAST_STYLES}
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-flow: row dense;
-  gap: var(--bio-space-4) var(--bio-space-5);
+  gap: var(--bio-space-3) var(--bio-space-4);
 }
 
 .bio-config-field {
   display: block;
   min-width: 0;
-  margin-bottom: var(--bio-space-4);
+  margin-bottom: var(--bio-space-3);
 }
 
 .bio-config-fields .bio-config-field {
@@ -1431,6 +1505,7 @@ ${TOAST_STYLES}
   padding: var(--bio-space-1) var(--bio-space-3);
   border-left: 2px solid var(--bio-warn);
   color: var(--bio-warn);
+  font-size: var(--bio-font-xs);
   white-space: pre-wrap;
 }
 
@@ -1453,7 +1528,7 @@ ${TOAST_STYLES}
 
 .bio-roots-name {
   color: var(--bio-text);
-  font-size: var(--bio-font-md);
+  font-size: var(--bio-font-sm);
   font-weight: 600;
 }
 
@@ -1477,6 +1552,7 @@ ${TOAST_STYLES}
 .bio-roots-error-detail {
   margin-top: var(--bio-space-1);
   color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1500,6 +1576,7 @@ ${TOAST_STYLES}
   border: 1px solid var(--bio-error);
   border-radius: var(--bio-radius-md);
   color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
   white-space: pre-wrap;
 }
 
@@ -1521,6 +1598,7 @@ ${TOAST_STYLES}
 .bio-roots-status {
   margin: 0;
   min-height: 16px;
+  font-size: var(--bio-font-xs);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1693,7 +1771,10 @@ ${TOAST_STYLES}
   margin: 0;
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 3px 12px;
+  gap: 4px 12px;
+  align-items: baseline;
+  font-size: var(--bio-font-sm);
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
 

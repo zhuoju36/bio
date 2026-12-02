@@ -75,33 +75,43 @@ test('全局滚动条：只用现有 CSS 变量，不引入新色值', () => {
  */
 const settingsSection = SHELL_STYLES.slice(SHELL_STYLES.indexOf('.bio-settings-panel'))
 
-test('设置面板：桌面 1080/560–760，header 58、footer 56、内容区独立滚动', () => {
+test('设置面板：桌面 1080/560–760，header 44、footer 44、内容区独立滚动', () => {
   assert.match(settingsSection, /\.bio-settings-panel\s*\{[^}]*width:\s*min\(1080px,\s*92vw\)/)
   assert.match(settingsSection, /\.bio-settings-panel\s*\{[^}]*min-height:\s*560px/)
   assert.match(
     settingsSection,
     /\.bio-settings-panel\s*\{[^}]*max-height:\s*min\(760px,\s*88vh\)/,
   )
-  assert.match(settingsSection, /\.bio-settings-header\s*\{[^}]*height:\s*58px/)
-  assert.match(settingsSection, /\.bio-settings-footer\s*\{[^}]*height:\s*56px/)
+  assert.match(settingsSection, /\.bio-settings-header\s*\{[^}]*height:\s*44px/)
+  assert.match(settingsSection, /\.bio-settings-header h2\s*\{[^}]*font-size:\s*var\(--bio-font-md\)/)
+  assert.match(settingsSection, /\.bio-settings-footer\s*\{[^}]*height:\s*44px/)
+  assert.match(settingsSection, /\.bio-settings-done\s*\{[^}]*height:\s*var\(--bio-control-sm\)/)
   assert.match(settingsSection, /\.bio-settings-body\s*\{[^}]*overflow-y:\s*auto/)
 })
 
-test('设置导航：208–220 宽、34px 项、初始 3px 强调条、可独立滚动', () => {
-  assert.match(settingsSection, /\.bio-settings-nav\s*\{[^}]*width:\s*216px/)
+test('设置导航：208 宽、28px 项、初始 3px 强调条、可独立滚动', () => {
+  assert.match(settingsSection, /\.bio-settings-nav\s*\{[^}]*width:\s*208px/)
   assert.match(settingsSection, /\.bio-settings-nav\s*\{[^}]*overflow-y:\s*auto/)
-  assert.match(settingsSection, /\.bio-settings-nav-item\s*\{[^}]*height:\s*34px/)
+  assert.match(settingsSection, /\.bio-settings-nav-item\s*\{[^}]*height:\s*28px/)
   assert.match(
     settingsSection,
     /\.bio-settings-nav-item\.is-active::before\s*\{[^}]*width:\s*3px/,
   )
 })
 
-test('设置表单：两列栅格 + 原语 label 置顶、32px 输入与 2px 焦点环', () => {
-  // P1b 后字段控件由原语渲染：栅格仍在外壳样式里，label/hint/输入/焦点环
-  // 的契约在 PRIMITIVES_STYLES 中（这里继续钉住同一组用户可见指标）。
+test('设置表单与原语紧凑口径：28px 控件、32px 行高、粘性表头仅限 thead', () => {
+  // P1b 后字段控件由原语渲染：栅格仍在外壳样式里，全局原语契约保留在
+  // PRIMITIVES_STYLES；设置页内部按 Option B 收口到统一紧凑对话框刻度。
   assert.match(settingsSection, /\.bio-config-fields\s*\{[^}]*grid-template-columns:\s*repeat\(2/)
   assert.match(settingsSection, /\.bio-config-fields > \.bio-config-field\.is-full\s*\{[^}]*grid-column:\s*1 \/ -1/)
+  assert.match(
+    settingsSection,
+    /\.bio-settings \.bio-ui-input-control,\s*\.bio-settings \.bio-ui-select\s*\{[^}]*height:\s*var\(--bio-control-ui\)/,
+  )
+  assert.match(SHELL_STYLES, /--bio-control-ui:\s*28px/, '设置页输入/下拉高 28px 来自 --bio-control-ui')
+  assert.match(settingsSection, /\.bio-settings \.bio-ui-form-row\s*\{[^}]*min-height:\s*32px/)
+  assert.match(settingsSection, /\.bio-settings \.bio-ui-card--pad-md\s*\{[^}]*padding:\s*var\(--bio-space-3\)\s+var\(--bio-space-4\)/)
+  assert.match(SHELL_STYLES, /\.bio-table thead th\s*\{[^}]*position:\s*sticky/)
   assert.match(
     PRIMITIVES_STYLES,
     /\.bio-ui-field\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/,
