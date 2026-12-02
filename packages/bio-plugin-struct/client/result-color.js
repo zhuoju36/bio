@@ -240,6 +240,87 @@ function emitChange(id) {
   }
 }
 
+/* ─────────────────── D/C 统一工程色阶（P337） ─────────────────── */
+
+/**
+ * 利用率（D/C）的**统一工程口径**：色阶固定 `[0, 1]`，绿 → 黄 → 红。
+ *
+ * 为什么不再让 provider 按数据自适应 `[0, max]`：D/C 的绝对位置（离 1.0
+ * 多远）才是工程结论。若某次结果最大只有 0.35，自适应会把 0.35 画成红端，
+ * 用户会误以为构件已经接近承载力；固定 0–1 后 0.35 永远在中低段。
+ *
+ * 超过 1 一律夹到红端（**只夹颜色**，数字仍显示真实 D/C，如 1.23）。
+ */
+export const UTILIZATION_PALETTE = 'utilization'
+
+/** D/C 色阶的固定定义域（`>1` 由 {@link utilizationColor} 夹紧）。 */
+export const UTILIZATION_DOMAIN = Object.freeze({ min: 0, max: 1 })
+
+/**
+ * 绿 → 黄 → 红的停靠点（线性 RGB，与 `geometry.js` 的 `COLOR_STOPS` 同一
+ * 空间口径：视口顶点色直接使用，不另做 sRGB 转换）。
+ *
+ * 0 = 绿、0.5 = 黄、1 = 红；与工程习惯一致（低利用率安全、接近 1 危险）。
+ */
+export const UTILIZATION_COLOR_STOPS = Object.freeze([
+  Object.freeze([0.16, 0.68, 0.30]),
+  Object.freeze([0.95, 0.78, 0.15]),
+  Object.freeze([0.86, 0.15, 0.12]),
+])
+
+/** D/C 的中性灰（NaN / 非有限值）：不冒充色阶端点。 */
+export const UTILIZATION_NEUTRAL_COLOR = Object.freeze([0.55, 0.62, 0.7])
+
+/**
+ * 数值 → 线性 RGB（**D/C 专用**色阶：0 绿、0.5 黄、1 红、>1 红）。
+ *
+ * 只用于 `palette: 'utilization'` 的结果云图；位移/内力/应力仍走
+ * `colorScale` 的蓝→绿→黄→红，两套色阶含义不同，不能互相替代。
+ *
+ * @param {number} value D/C（无量纲）
+ * @returns {[number, number, number]}
+ */
+export function utilizationColor(value) {
+  if (!isFiniteNumber(value)) {
+    return [UTILIZATION_NEUTRAL_COLOR[0], UTILIZATION_NEUTRAL_COLOR[1], UTILIZATION_NEUTRAL_COLOR[2]]
+  }
+  const t = Math.min(1, Math.max(0, value))
+  const position = t * (UTILIZATION_COLOR_STOPS.length - 1)
+  const index = Math.min(UTILIZATION_COLOR_STOPS.length - 2, Math.floor(position))
+  const local = position - index
+  const start = UTILIZATION_COLOR_STOPS[index]
+  const end = UTILIZATION_COLOR_STOPS[index + 1]
+  return [
+    start[0] + (end[0] - start[0]) * local,
+    start[1] + (end[1] - start[1]) * local,
+    start[2] + (end[2] - start[2]) * local,
+  ]
+}
+
+/**
+ * D/C → 语义三态（表格 / 散点 / 柱状图 / 状态 chip 共用）。
+ *
+ * 与云图同一工程口径：`>=1` 红、`>=0.8` 黄、其余绿；非有限值灰。
+ * 云图是连续色阶，表格/图表无法逐像素插值，但**阈值与语义**必须与色条一致。
+ *
+ * @param {unknown} value
+ * @returns {'ok'|'warn'|'error'|'muted'}
+ */
+export function utilizationTone(value) {
+  if (!isFiniteNumber(value)) return 'muted'
+  if (value >= 1) return 'error'
+  if (value >= 0.8) return 'warn'
+  return 'ok'
+}
+
+/** D/C 色条刻度（由小到大）：固定 0 / 0.5 / 1.0，与 0–1 色阶一一对应。 */
+export function utilizationTicks() {
+  return ['0.0000', '0.5000', '1.0000']
+}
+
+/** D/C 色条的固定脚注（说明 >1 只夹颜色、不改数值）。 */
+export const UTILIZATION_COLOR_NOTE = '色阶固定 0–1（0 绿 / 0.5 黄 / 1 红），D/C>1 显示为红、数值仍为真实值'
+
 /** provider 的显示名（函数则现求值；异常回落到 id）。 */
 export function labelOfResultColorProvider(provider) {
   if (provider === null || typeof provider !== 'object') return ''
@@ -367,6 +448,9 @@ export function normalizeResultColorPayload(raw, provider = null) {
     degenerate,
     values,
     details: detailsMapOf(raw.details),
+    // 色阶语义：`utilization` = D/C 固定 0–1 绿→黄→红；null = 通用顺序色阶
+    // （位移/内力/应力同一套）。未知值不猜，回落通用色阶。
+    palette: raw.palette === UTILIZATION_PALETTE ? UTILIZATION_PALETTE : null,
     legend: legendOf(raw.legend, labelOfResultColorProvider(provider)),
     visible: raw.visible !== false,
   }
@@ -427,7 +511,11 @@ export function createResultColorPayload(input) {
  * @returns {[number, number, number]}
  */
 export function resultColorColor(value, payload) {
-  if (!isFiniteNumber(value)) return [0.55, 0.62, 0.7]
+  if (!isFiniteNumber(value)) {
+    return [UTILIZATION_NEUTRAL_COLOR[0], UTILIZATION_NEUTRAL_COLOR[1], UTILIZATION_NEUTRAL_COLOR[2]]
+  }
+  // D/C 固定 0–1 色阶：只夹颜色，不按本次数据的 min/max 拉伸。
+  if (payload?.palette === UTILIZATION_PALETTE) return utilizationColor(value)
   const low = isFiniteNumber(payload?.min) ? payload.min : 0
   const high = isFiniteNumber(payload?.max) ? payload.max : 1
   if (payload?.degenerate === true || !(high > low)) {

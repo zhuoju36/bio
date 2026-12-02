@@ -34,6 +34,7 @@
  * 因为一条坏构件整屏白掉（与 `geometry.js` 的契约一致）。
  */
 import { colorScale, distance, isVec3 } from './geometry.js'
+import { resultColorColor } from './result-color.js'
 import {
   perpendicularUnit,
   rotationArcPoint,
@@ -175,12 +176,12 @@ function colorOfMember(member, context) {
       const end = Number(value[1])
       if (Number.isFinite(start) && Number.isFinite(end)) {
         return {
-          start: colorScale(start, context.cloud.min, context.cloud.max),
-          end: colorScale(end, context.cloud.min, context.cloud.max),
+          start: resultColorColor(start, context.cloud),
+          end: resultColorColor(end, context.cloud),
         }
       }
     } else if (Number.isFinite(value)) {
-      return colorScale(value, context.cloud.min, context.cloud.max)
+      return resultColorColor(value, context.cloud)
     }
   }
 
