@@ -1023,36 +1023,54 @@ test('功能区：off() 从 DOM 移除命令，重复注销无副作用，旧按
   assert.equal(clicked.length, 0)
 })
 
-test('功能区：平台默认选项卡顺序 —— 指定（assign）在定义与荷载之间', () => {
-  // `docs/ribbon-assign-tab.md` §1：文件 → 建模 → 定义 → **指定** → 荷载 →
-  // 分析 → 结果 → 视图。顺序是产品约定（Define → Assign → Loads），不只是
-  // "存在"：用户按定义 → 指定 → 荷载的动线找命令。
+test('功能区：平台默认选项卡顺序 —— 对象页签在定义与荷载之间，空指定页保留槽位', () => {
+  // P349：原「指定」页按对象拆成 节点 / 框架 / 面 / 体块 / 连接 五个页签，
+  // 顺序是产品约定（按对象由点到体找命令）。`assign` 槽位仍保留在平台默认表，
+  // 但 struct profile 不再注册命令，空页签不会挂进 DOM（另见可见性测试）。
   // P313：平台不再有「工具」页签。
   const ids = PLATFORM_RIBBON_TABS.map((tab) => tab.id)
   assert.deepEqual(ids, [
     'file',
     'model',
     'define',
+    'nodes',
+    'frames',
+    'surfaces',
+    'solids',
+    'links',
     'assign',
     'load',
     'analysis',
     'result',
     'view',
   ])
-  const assign = PLATFORM_RIBBON_TABS.find((tab) => tab.id === 'assign')
-  const title = typeof assign?.title === 'function' ? assign.title() : assign?.title
-  assert.equal(title, '指定')
+  const titleOf = (id: string): unknown => {
+    const tab = PLATFORM_RIBBON_TABS.find((candidate) => candidate.id === id)
+    return typeof tab?.title === 'function' ? tab.title() : tab?.title
+  }
+  assert.equal(titleOf('nodes'), '节点')
+  assert.equal(titleOf('frames'), '框架')
+  assert.equal(titleOf('surfaces'), '面')
+  assert.equal(titleOf('solids'), '体块')
+  assert.equal(titleOf('links'), '连接')
+  assert.equal(titleOf('assign'), '指定')
 })
 
 test('功能区：平台页签 order 是固定槽位，插件页签插进空隙', () => {
   // CAD 的「编辑」在 15、「曲线」85…「变换」90，平台槽位必须可预期，
-  // 否则插件页签会整体落错位置。
+  // 否则插件页签会整体落错位置。P349 的对象页签占 31–35，assign 的 40 空槽位
+  // 留给仍注册 assign 命令的宿主/profile。
   assert.deepEqual(
     PLATFORM_RIBBON_TABS.map((tab) => [tab.id, tab.order]),
     [
       ['file', 10],
       ['model', 20],
       ['define', 30],
+      ['nodes', 31],
+      ['frames', 32],
+      ['surfaces', 33],
+      ['solids', 34],
+      ['links', 35],
       ['assign', 40],
       ['load', 50],
       ['analysis', 60],

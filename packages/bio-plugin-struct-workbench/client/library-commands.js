@@ -1,8 +1,15 @@
 /**
- * 「定义」页的**库导入**入口（`struct.define.material-library` / `section-library`）。
+ * 「定义」页 / 对象页签的**库导入**入口
+ * （`struct.define.material-library` / `struct.define.section-library`）。
  *
  * 两条命令都做同一件事：打开对应的定义对话框，并**直接落到「从库导入」**
  * （`openLibrary: true`），而不是让用户开窗后再自己找按钮。
+ *
+ * P349：材料库留在「定义」页（材料定义仍在那里）；截面库是**通用截面库**
+ * 入口，但 `openSectionDialog` 的默认类别是框架截面（面截面库由面页签的
+ * 面截面对话框承担），所以它跟着 `struct.define.frame-section` 迁到「框架」
+ * 页签的「截面」组，排在框架截面按钮之后。窗口本身不按类别过滤库清单，
+ * 通用入口语义不受影响。
  *
  * 为什么不是独立的"库浏览器"：当前宿主只有 `GET /api/struct/libraries` +
  * `POST /api/struct/definitions/import` 两个接口，导入后必须复用定义对话框的
@@ -84,10 +91,11 @@ export function createLibraryCommands({ api, source, dialogs, store } = {}) {
     {
       id: 'struct.define.section-library',
       title: () => t('workbench.library.section'),
-      tab: 'define',
+      // P349：与 `struct.define.frame-section` 同页同组，排在它之后（26 → 27）。
+      tab: 'frames',
       group: 'section',
       groupLabel: () => t('workbench.group.section'),
-      order: 21,
+      order: 27,
       icon: LIBRARY_ICON,
       enabled: canEditSection,
       disabledReason: () => missingReason,

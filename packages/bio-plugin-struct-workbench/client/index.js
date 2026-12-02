@@ -131,7 +131,10 @@ function definitionTitle(labelKey) {
 }
 
 /**
- * 注册「材料…」「截面…」两条定义命令（与骨架占位同 id）。
+ * 注册定义类命令（材料 / 框架截面 / 面截面 / 质量源 / 反应谱 / 时程函数）。
+ *
+ * P349：材料留在「定义」页，框架截面与面截面分别挂到「框架」「面」对象页签
+ * 的「截面」组（与指定命令同页、不同组）；其余定义入口仍在「定义」页。
  *
  * ## 为什么用 try/catch
  *
@@ -288,12 +291,18 @@ function registerDefinitionCommands(api, source, disposers) {
     {
       // 框架截面与面截面是**两个入口**（ADR-0045）：窗口按类别固定口径，
       // 编辑时不可能把面截面改成框架截面。
+      //
+      // P349：两个入口从「定义」页迁到对象页签（框架 / 面）。定义页只留
+      // 「材料」（含材料库）与工况类入口；按对象找截面定义更符合
+      // 节点 → 框架 → 面 → 体块 → 连接的阅读顺序。
       id: 'struct.define.frame-section',
       title: definitionTitle('workbench.define.frame-section', 'frameSections'),
-      tab: 'define',
+      tab: 'frames',
       group: 'section',
       groupLabel: () => t('workbench.group.section'),
-      order: 20,
+      // 框架页签的「框架」组（指定命令 20–25）在前，「截面」组在后：
+      // 主操作是给选中构件指定属性，定义入口放在组尾。
+      order: 26,
       icon: SECTION_ICON,
       enabled: canEditSection,
       disabledReason: () => missingReason,
@@ -320,10 +329,11 @@ function registerDefinitionCommands(api, source, disposers) {
     {
       id: 'struct.define.surface-section',
       title: definitionTitle('workbench.define.surface-section', 'surfaceSections'),
-      tab: 'define',
+      tab: 'surfaces',
       group: 'section',
       groupLabel: () => t('workbench.group.section'),
-      order: 21,
+      // 面页签的「面」组（指定命令 30–33）在前，「截面」组在后（34）。
+      order: 34,
       icon: SECTION_ICON,
       enabled: canEditSection,
       disabledReason: () => missingReason,
@@ -920,11 +930,12 @@ export const workbenchClient = {
     registerCaseDefinitionCommands(api, source, disposers)
     registerApplyLoadCommands(api, source, disposers)
 
-    // 「指定」页（P7.3.2）：节点 / 框架 / 连接 / 面 / 体块五组属性指定。
-    // 命令只处理**当前选择**；右栏属性面板已改为只读（编辑全部迁到这里，
-    // 见 `docs/ribbon-assign-tab.md`）。
+    // 对象页签（P349）：节点 / 框架 / 面 / 体块 / 连接五组属性指定。
+    // 命令只处理**当前选择**；右栏属性面板保持只读（编辑全部走功能区，
+    // 见 `docs/ribbon-assign-tab.md` 的 P349 更新）。旧「指定」页不再注册
+    // 命令，平台空页签会自动从 DOM 消失。
     const assignCommands = createAssignCommands({ api, source, store })
-    registerRibbonCommands(api, assignCommands.commands, { label: '指定', disposers })
+    registerRibbonCommands(api, assignCommands.commands, { label: '对象属性指定', disposers })
     disposers.push(assignCommands.dispose)
 
     const groupCommands = createGroupCommands({ api, source, store })

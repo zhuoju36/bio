@@ -3,43 +3,57 @@
 > 设计稿：[`ribbon-assign-tab.md`](ribbon-assign-tab.md)（本文只记录**实现结果**、
 > 边界与后续项，不重复设计理由）。
 >
-> 状态：**已实现**（分支 `feat-assign-tab`，P7.3.2）。
+> 状态：**已实现**（分支 `feat-assign-tab`，P7.3.2）；**P349 起页签结构被
+> 按对象拆页签取代**（见 [`p349-object-ribbon-tabs.md`](p349-object-ribbon-tabs.md)）：
+> 本文的组 / 命令 / 对话框内容仍然有效，但命令的 tab 从 `assign` 改到
+> `nodes` / `frames` / `surfaces` / `solids` / `links`，`assign` 页签在 struct
+> profile 下为空并自动隐藏。
 
 ## 1. 交付内容
 
 ### 1.1 平台选项卡
 
-`packages/bio-ui/src/ribbon.ts` 的 `PLATFORM_RIBBON_TABS` 在「定义」与「荷载」
-之间插入：
+P7.3.2：`packages/bio-ui/src/ribbon.ts` 的 `PLATFORM_RIBBON_TABS` 在「定义」
+与「荷载」之间插入：
 
 ```ts
 { id: 'assign', title: () => t('ribbon.tab.assign') }
 ```
 
+P349：该槽位（order 40）保留，但新增五个对象页签（order 31–35）：
+
+```ts
+{ id: 'nodes', title: () => t('ribbon.tab.nodes'), order: 31 }
+{ id: 'frames', title: () => t('ribbon.tab.frames'), order: 32 }
+{ id: 'surfaces', title: () => t('ribbon.tab.surfaces'), order: 33 }
+{ id: 'solids', title: () => t('ribbon.tab.solids'), order: 34 }
+{ id: 'links', title: () => t('ribbon.tab.links'), order: 35 }
+```
+
 i18n：中文「指定」/ 英文「Assign」（`packages/bio-i18n/src/messages.ts`）。
 标题是函数，切语言后 `ribbon.refresh()` 重新求值；单元测试钉住完整顺序
-（`packages/bio-ui/src/ribbon.test.ts`）。
+（`packages/bio-ui/src/ribbon.test.ts`）。P349 新增五个对象页签词条。
 
 ### 1.2 五组命令（`assign-commands.js`）
 
-| 组（稳定 id / 标签） | 命令 | id |
+| 组（稳定 id / 标签 / P349 页签） | 命令 | id |
 |---|---|---|
-| 节点 `assign.nodes` | 节点局部轴… | `struct.assign.node-axes` |
+| 节点 `assign.nodes` / `nodes` | 节点局部轴… | `struct.assign.node-axes` |
 | | 节点约束… | `struct.assign.node-constraints` |
 | | 节点坐标…（P166） | `struct.assign.node-coordinates` |
-| 框架 `assign.frames` | 截面… | `struct.assign.frame-section` |
+| 框架 `assign.frames` / `frames` | 截面… | `struct.assign.frame-section` |
 | | 材料… | `struct.assign.frame-material` |
 | | 端部释放… | `struct.assign.frame-releases` |
 | | 局部轴…（β + 端部偏心） | `struct.assign.frame-orientation` |
 | | 细分…（1–64） | `struct.assign.frame-segments` |
 | | 变截面…（P166） | `struct.assign.frame-taper` |
-| 连接 `assign.links` | 刚度…（Kx…Krz） | `struct.assign.link-stiffness` |
-| 面 `assign.surfaces` | 面截面… | `struct.assign.surface-section` |
+| 面 `assign.surfaces` / `surfaces` | 面截面… | `struct.assign.surface-section` |
 | | 厚度… | `struct.assign.surface-thickness` |
 | | 面行为…（shell/plate/membrane/只导荷） | `struct.assign.surface-behavior` |
 | | 材料… | `struct.assign.surface-material` |
-| 体块 `assign.solids` | 材料… | `struct.assign.solid-material` |
+| 体块 `assign.solids` / `solids` | 材料… | `struct.assign.solid-material` |
 | | 单元/分析提示（只读） | `struct.assign.solid-analysis-hint` |
+| 连接 `assign.links` / `links` | 刚度…（Kx…Krz） | `struct.assign.link-stiffness` |
 
 - 命令只作用于**当前选择**；空选 / 类型不匹配 / 锁定 / 求解中 → 禁用 +
   可读 `disabledReason`（按钮 tooltip 原文）。

@@ -153,26 +153,26 @@ test('模型树：usage 尚未到达时先写「未被引用」，到达后重�
   }
 })
 
-test('模型树：面截面组的空态指向「定义 → 面截面」入口（与框架组独立）', () => {
+test('模型树：面截面组的空态指向「面 → 面截面」入口（与框架组独立）', () => {
   const document = sampleDocument({ surfaceSections: [] })
   const model = buildModelTree({ document, api: { openDialog: () => undefined } })
   const surface = groupOf(model, 'surface-sections')
   assert.ok(surface, '面截面组必须始终存在（空组不是消失）')
   assert.equal(surface.count, 0)
   assert.match(surface.empty, /还没有面截面/)
-  assert.match(surface.empty, /定义 → 面截面/)
+  assert.match(surface.empty, /面 → 面截面/)
   assert.equal(surface.emptyAction.definition, 'surface-section')
   // 框架组仍按自己的空态文案，不被面组的文案串掉。
   const frame = groupOf(model, 'frame-sections')
   assert.match(frame.empty, /还没有框架截面/)
 })
 
-test('模型树：没有定义时给空态 + 去「定义」新建的提示', () => {
+test('模型树：没有定义时给空态 + 去对象页签新建的提示', () => {
   const document = sampleDocument({ frameSections: [], materials: [] })
   const model = buildModelTree({ document })
   assert.equal(groupOf(model, 'frame-sections').count, 0)
   assert.match(groupOf(model, 'frame-sections').empty, /还没有框架截面/)
-  assert.match(groupOf(model, 'frame-sections').empty, /定义 → 框架截面/)
+  assert.match(groupOf(model, 'frame-sections').empty, /框架 → 框架截面/)
   assert.match(groupOf(model, 'materials').empty, /还没有定义材料/)
   assert.match(groupOf(model, 'materials').empty, /定义 → 材料/)
   // 空组也拍成一行说明（不是组消失）。

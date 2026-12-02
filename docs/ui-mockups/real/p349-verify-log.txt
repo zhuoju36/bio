@@ -1,0 +1,326 @@
+演示服务 PID=1626853（端口 5490，数据 /tmp/p349-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5490
+演示服务已启动：http://127.0.0.1:5490/
+PASS ① 演示服务启动（BIO_PROFILE=struct）
+PASS ① 夹具：五类对象文档严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS ① 页面外壳 + 功能区加载完成
+PASS 1.1 对象页签「节点」存在且唯一（nodes）：文件 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS 1.1 对象页签「框架」存在且唯一（frames）：文件 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS 1.1 对象页签「面」存在且唯一（surfaces）：文件 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS 1.1 对象页签「体块」存在且唯一（solids）：文件 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS 1.1 对象页签「连接」存在且唯一（links）：文件 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS 1.2 五页签顺序：定义 → 节点 → 框架 → 面 → 体块 → 连接 → 荷载：2 / 8 / 文件 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS 1.3 空「指定」页签不在页签条上：文件 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS 1.4 DOM 里没有 data-tab="assign" 的页签
+PASS 1.5 页签标题无重复：文件 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS 2.1 节点页签只有「节点」组：节点
+PASS 2.2 框架页签组顺序：框架（指定）→ 截面（定义）：框架 / 截面
+PASS 2.3 面页签组顺序：面（指定）→ 截面（定义）：面 / 截面
+PASS 2.4 体块页签只有「体块」组：体块
+PASS 2.5 连接页签只有「连接」组：连接
+PASS 2.6 nodes 页签的指定命令集合与顺序：struct.assign.node-axes,struct.assign.node-constraints,struct.assign.node-coordinates
+PASS 2.6 frames 页签的指定命令集合与顺序：struct.assign.frame-section,struct.assign.frame-material,struct.assign.frame-releases,struct.assign.frame-orientation,struct.assign.frame-segments,struct.assign.frame-taper
+PASS 2.6 surfaces 页签的指定命令集合与顺序：struct.assign.surface-section,struct.assign.surface-thickness,struct.assign.surface-behavior,struct.assign.surface-material
+PASS 2.6 solids 页签的指定命令集合与顺序：struct.assign.solid-material,struct.assign.solid-analysis-hint
+PASS 2.6 links 页签的指定命令集合与顺序：struct.assign.link-stiffness
+PASS 2.7 框架页签含框架截面 + 截面库，不含面截面：struct.assign.frame-section,struct.assign.frame-material,struct.assign.frame-releases,struct.assign.frame-orientation,struct.assign.frame-segments,struct.assign.frame-taper,struct.define.frame-section,struct.define.section-library
+PASS 2.8 面页签含面截面定义，不含框架截面 / 截面库：struct.assign.surface-section,struct.assign.surface-thickness,struct.assign.surface-behavior,struct.assign.surface-material,struct.define.surface-section
+PASS 2.9 同一条命令没有挂到两个页签：19
+PASS 3.x 定义页不再有 struct.define.frame-section：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页不再有 struct.define.surface-section：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页不再有 struct.define.section-library：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页仍保留 struct.define.material：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页仍保留 struct.define.material-library：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页仍保留 struct.define.mass-source：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页仍保留 struct.define.response-spectrum：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页仍保留 struct.define.time-function：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页仍保留 struct.define.case：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页仍保留 struct.define.combination：struct.define.material,struct.define.material-library,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations
+PASS 3.x 定义页没有「截面」组：材料 / 质量源 / 反应谱 / 时程函数 / 荷载样式 / 工况与组合
+PASS 4.1 空选时 16 条指定命令全部禁用
+PASS 4.2 空选时每条禁用命令都有可读原因
+PASS 4.3 框架命令禁用原因指向选择框架：先选择框架构件。
+PASS 4.4 节点命令禁用原因指向选择节点：先选择节点。
+PASS 5.1 选中框架：6 条框架命令全部启用
+PASS 5.2 选中框架时 struct.assign.node-axes 仍禁用
+PASS 5.2 选中框架时 struct.assign.surface-section 仍禁用
+PASS 5.2 选中框架时 struct.assign.solid-material 仍禁用
+PASS 5.2 选中框架时 struct.assign.link-stiffness 仍禁用
+PASS 5.3 选中面：4 条面命令全部启用
+PASS 5.4 选中面时框架命令仍禁用
+PASS 5.5 选中体块：2 条体块命令全部启用
+PASS 5.6 选中连接：刚度命令启用
+PASS 5.7 选中节点：局部轴命令启用
+PASS 5.8 选中节点：约束命令启用
+PASS 5.9 单选节点：坐标命令启用
+PASS 6.1 「框架 → 框架截面…」打开截面定义对话框并可关闭：定义框架截面
+✕
+框架截面
+
+正在读取定义…
+
++ 新建
+复制
+删除
+名称
+形状
+矩形
+实心圆
+圆管（环形）
+H 型钢
+箱形（空心矩形）
+T 形
+槽钢（C 形）
+PASS 6.2 「框架 → 截面…」打开指定对话框并可关闭：指定框架截面
+
+已选 1 个框架，将workbench.assign.section.action。
+
+✕
+截面
+#6 截面 400×400 宽 400 mm 
+PASS 7.1 锁定时 16 条指定命令全部禁用
+PASS 7.2 锁定时框架命令给出解锁路径：模型已锁定：解锁后才能保存对话框中的修改（点状态栏最左侧的「解锁」按钮）。
+PASS 7.3 解锁后框架命令恢复可用
+PASS 8.1 0 pageerror：[]
+PASS 8.2 0 console error：[]
+
+P349 真机验收：59/59 PASS
+
+[
+  {
+    "label": "① 演示服务启动（BIO_PROFILE=struct）",
+    "pass": true
+  },
+  {
+    "label": "① 夹具：五类对象文档严格打开",
+    "pass": true
+  },
+  {
+    "label": "① 页面外壳 + 功能区加载完成",
+    "pass": true
+  },
+  {
+    "label": "1.1 对象页签「节点」存在且唯一（nodes）",
+    "pass": true
+  },
+  {
+    "label": "1.1 对象页签「框架」存在且唯一（frames）",
+    "pass": true
+  },
+  {
+    "label": "1.1 对象页签「面」存在且唯一（surfaces）",
+    "pass": true
+  },
+  {
+    "label": "1.1 对象页签「体块」存在且唯一（solids）",
+    "pass": true
+  },
+  {
+    "label": "1.1 对象页签「连接」存在且唯一（links）",
+    "pass": true
+  },
+  {
+    "label": "1.2 五页签顺序：定义 → 节点 → 框架 → 面 → 体块 → 连接 → 荷载",
+    "pass": true
+  },
+  {
+    "label": "1.3 空「指定」页签不在页签条上",
+    "pass": true
+  },
+  {
+    "label": "1.4 DOM 里没有 data-tab=\"assign\" 的页签",
+    "pass": true
+  },
+  {
+    "label": "1.5 页签标题无重复",
+    "pass": true
+  },
+  {
+    "label": "2.1 节点页签只有「节点」组",
+    "pass": true
+  },
+  {
+    "label": "2.2 框架页签组顺序：框架（指定）→ 截面（定义）",
+    "pass": true
+  },
+  {
+    "label": "2.3 面页签组顺序：面（指定）→ 截面（定义）",
+    "pass": true
+  },
+  {
+    "label": "2.4 体块页签只有「体块」组",
+    "pass": true
+  },
+  {
+    "label": "2.5 连接页签只有「连接」组",
+    "pass": true
+  },
+  {
+    "label": "2.6 nodes 页签的指定命令集合与顺序",
+    "pass": true
+  },
+  {
+    "label": "2.6 frames 页签的指定命令集合与顺序",
+    "pass": true
+  },
+  {
+    "label": "2.6 surfaces 页签的指定命令集合与顺序",
+    "pass": true
+  },
+  {
+    "label": "2.6 solids 页签的指定命令集合与顺序",
+    "pass": true
+  },
+  {
+    "label": "2.6 links 页签的指定命令集合与顺序",
+    "pass": true
+  },
+  {
+    "label": "2.7 框架页签含框架截面 + 截面库，不含面截面",
+    "pass": true
+  },
+  {
+    "label": "2.8 面页签含面截面定义，不含框架截面 / 截面库",
+    "pass": true
+  },
+  {
+    "label": "2.9 同一条命令没有挂到两个页签",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页不再有 struct.define.frame-section",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页不再有 struct.define.surface-section",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页不再有 struct.define.section-library",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页仍保留 struct.define.material",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页仍保留 struct.define.material-library",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页仍保留 struct.define.mass-source",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页仍保留 struct.define.response-spectrum",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页仍保留 struct.define.time-function",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页仍保留 struct.define.case",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页仍保留 struct.define.combination",
+    "pass": true
+  },
+  {
+    "label": "3.x 定义页没有「截面」组",
+    "pass": true
+  },
+  {
+    "label": "4.1 空选时 16 条指定命令全部禁用",
+    "pass": true
+  },
+  {
+    "label": "4.2 空选时每条禁用命令都有可读原因",
+    "pass": true
+  },
+  {
+    "label": "4.3 框架命令禁用原因指向选择框架",
+    "pass": true
+  },
+  {
+    "label": "4.4 节点命令禁用原因指向选择节点",
+    "pass": true
+  },
+  {
+    "label": "5.1 选中框架：6 条框架命令全部启用",
+    "pass": true
+  },
+  {
+    "label": "5.2 选中框架时 struct.assign.node-axes 仍禁用",
+    "pass": true
+  },
+  {
+    "label": "5.2 选中框架时 struct.assign.surface-section 仍禁用",
+    "pass": true
+  },
+  {
+    "label": "5.2 选中框架时 struct.assign.solid-material 仍禁用",
+    "pass": true
+  },
+  {
+    "label": "5.2 选中框架时 struct.assign.link-stiffness 仍禁用",
+    "pass": true
+  },
+  {
+    "label": "5.3 选中面：4 条面命令全部启用",
+    "pass": true
+  },
+  {
+    "label": "5.4 选中面时框架命令仍禁用",
+    "pass": true
+  },
+  {
+    "label": "5.5 选中体块：2 条体块命令全部启用",
+    "pass": true
+  },
+  {
+    "label": "5.6 选中连接：刚度命令启用",
+    "pass": true
+  },
+  {
+    "label": "5.7 选中节点：局部轴命令启用",
+    "pass": true
+  },
+  {
+    "label": "5.8 选中节点：约束命令启用",
+    "pass": true
+  },
+  {
+    "label": "5.9 单选节点：坐标命令启用",
+    "pass": true
+  },
+  {
+    "label": "6.1 「框架 → 框架截面…」打开截面定义对话框并可关闭",
+    "pass": true
+  },
+  {
+    "label": "6.2 「框架 → 截面…」打开指定对话框并可关闭",
+    "pass": true
+  },
+  {
+    "label": "7.1 锁定时 16 条指定命令全部禁用",
+    "pass": true
+  },
+  {
+    "label": "7.2 锁定时框架命令给出解锁路径",
+    "pass": true
+  },
+  {
+    "label": "7.3 解锁后框架命令恢复可用",
+    "pass": true
+  },
+  {
+    "label": "8.1 0 pageerror",
+    "pass": true
+  },
+  {
+    "label": "8.2 0 console error",
+    "pass": true
+  }
+]

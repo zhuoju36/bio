@@ -1,14 +1,15 @@
 /**
- * 「指定」页命令契约：五组、顺序、选中过滤、空选 / 锁定禁用原因、run 打开哪个对话框。
+ * 对象页签（节点 / 框架 / 面 / 体块 / 连接）命令契约：五组、顺序、选中过滤、
+ * 空选 / 锁定禁用原因、run 打开哪个对话框。
  *
  * 这些是用户能看见的决策点：按钮在不在、灰不灰、为什么灰、点了开哪个窗口。
- * 数据写入本身由对话框测试与 p137 真机验收覆盖。
+ * 数据写入本身由对话框测试与 p137/p349 真机验收覆盖。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  ASSIGN_TAB,
+  OBJECT_TABS,
   assignDisabledReason,
   createAssignCommands,
 } from '../assign-commands.js'
@@ -16,7 +17,7 @@ import { createStubDocument } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 
-test('指定页每条命令都有 SVG 图标，且不是"标题首字"占位', () => {
+test('对象页签每条命令都有 SVG 图标，且不是"标题首字"占位', () => {
   const { commands } = createAssignCommands({
     api: createApi().api,
     source: { document: () => commandDocument(), saveLoad() {}, savePattern() {}, applyLoad() {} },
@@ -40,13 +41,13 @@ const EXPECTED_COMMANDS = [
   'struct.assign.frame-orientation',
   'struct.assign.frame-segments',
   'struct.assign.frame-taper',
-  'struct.assign.link-stiffness',
   'struct.assign.surface-section',
   'struct.assign.surface-thickness',
   'struct.assign.surface-behavior',
   'struct.assign.surface-material',
   'struct.assign.solid-material',
   'struct.assign.solid-analysis-hint',
+  'struct.assign.link-stiffness',
 ]
 
 /** 一份用来测命令的文档：框架 + 面 + 体块 + 支座 + 连接。 */
@@ -155,31 +156,53 @@ function commandsOf(store) {
   return { api, commands, byId }
 }
 
-test('指定页：注册 16 条命令，顺序与五组稳定不变', () => {
+test('对象页签：注册 16 条命令，五组各归对应页签，顺序与组标题稳定', () => {
   const { commands } = commandsOf(createStore({}))
   assert.deepEqual(
     commands.map((command) => command.id),
     EXPECTED_COMMANDS,
   )
+  // P349：每组独占一个对象页签；组 id / 组标题保持不变，只换 tab 与页内 order。
+  const expectedTabs = {
+    'assign.nodes': OBJECT_TABS.nodes,
+    'assign.frames': OBJECT_TABS.frames,
+    'assign.surfaces': OBJECT_TABS.surfaces,
+    'assign.solids': OBJECT_TABS.solids,
+    'assign.links': OBJECT_TABS.links,
+  }
   for (const command of commands) {
-    assert.equal(command.tab, ASSIGN_TAB)
-    assert.ok(['assign.nodes', 'assign.frames', 'assign.links', 'assign.surfaces', 'assign.solids'].includes(command.group))
+    assert.equal(command.tab, expectedTabs[command.group], `${command.id} 页签`)
+    assert.ok(
+      ['assign.nodes', 'assign.frames', 'assign.surfaces', 'assign.solids', 'assign.links'].includes(command.group),
+    )
   }
   const groups = [...new Set(commands.map((command) => command.group))]
   assert.deepEqual(groups, [
     'assign.nodes',
     'assign.frames',
-    'assign.links',
     'assign.surfaces',
     'assign.solids',
+    'assign.links',
   ])
+  assert.deepEqual(OBJECT_TABS, {
+    nodes: 'nodes',
+    frames: 'frames',
+    surfaces: 'surfaces',
+    solids: 'solids',
+    links: 'links',
+  })
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-axes').groupLabel(), '节点')
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').groupLabel(), '节点')
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '框架')
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').groupLabel(), '框架')
-  // 节点坐标排在局部轴 / 约束之后（order 12），变截面排在细分之后（order 25）。
+  // 页内顺序：节点坐标排在局部轴 / 约束之后（order 12），变截面排在细分之后（25）；
+  // 面 30–33、体块 40–41、连接 50 是 P349 约定的新顺序。
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 12)
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 25)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').order, 30)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').order, 33)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 41)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').order, 50)
 })
 
 test('指定页：空选时每条命令都禁用，并给出"先选择…"的可读原因', () => {
