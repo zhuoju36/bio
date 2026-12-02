@@ -177,6 +177,7 @@ import {
   composeProfileWithUserPlugins,
   loadExternalUserPlugins,
   resolveSafePluginStaticFile,
+  userPluginIdsInProfile,
 } from './src/user-plugins.ts'
 import {
   resolveBundledOrDocsDir,
@@ -712,7 +713,6 @@ const warnPluginOverride = (message: string): void => {
 
 // ── 外部用户插件目录扫描（Phase 2）────────────────────────────
 const userPluginState = loadExternalUserPlugins({ warn: warnPluginOverride })
-const userPluginIds = new Set(userPluginState.plugins.map((entry) => entry.manifest.id))
 const withUserPlugins = (base: BioProfile): BioProfile =>
   composeProfileWithUserPlugins(base, userPluginState.plugins, warnPluginOverride)
 if (userPluginState.plugins.length > 0 || userPluginState.errors.length > 0) {
@@ -1093,6 +1093,7 @@ function pluginName(base: BioProfile, id: string): string {
  */
 function pluginManagerPayload(base: BioProfile, environment: ProfileEnvironment) {
   const disabled = disabledIdsForProfile(pluginOverrides, base.id)
+  const activeUserPluginIds = userPluginIdsInProfile(base)
   return {
     ok: true as const,
     profile: {
@@ -1102,7 +1103,7 @@ function pluginManagerPayload(base: BioProfile, environment: ProfileEnvironment)
     },
     plugins: pluginList(base, disabled, environment.active.bootReport).map((entry) => ({
       ...entry,
-      source: userPluginIds.has(entry.id) ? ('user' as const) : ('built-in' as const),
+      source: activeUserPluginIds.has(entry.id) ? ('user' as const) : ('built-in' as const),
     })),
     userPluginsDir: userPluginState.pluginsDir,
     disabled,

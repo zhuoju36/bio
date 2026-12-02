@@ -11,6 +11,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -19,15 +20,17 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 
 import {
   resolveDefaultPluginsDir,
   scanUserPlugins,
   type DiscoveredUserPlugin,
   type ScanUserPluginsResult,
+  type UserPluginScanError,
 } from '@building-in-one/bio-host'
 import {
+  isValidNpmPackageName,
   isValidNpmPackageSpec,
   rollbackSnapshot,
   runNpmCommand,
@@ -72,7 +75,7 @@ export interface PluginOperationResult {
 function readNextValue(argv: readonly string[], index: number): string | undefined {
   if (index + 1 >= argv.length) return undefined
   const next = argv[index + 1]!
-  if (next.startsWith('-')) return undefined
+  if (next.startsWith('-') || !next.trim()) return undefined
   return next
 }
 
@@ -261,7 +264,7 @@ function readInstalledNpmDeps(pluginsDir: string): Readonly<Record<string, strin
     if (!parsed.dependencies || typeof parsed.dependencies !== 'object') return {}
     const deps: Record<string, string> = {}
     for (const [k, v] of Object.entries(parsed.dependencies)) {
-      if (typeof v === 'string') deps[k] = v
+      if (typeof v === 'string' && isValidNpmPackageName(k)) deps[k] = v
     }
     return deps
   } catch {
@@ -302,16 +305,63 @@ function isInsideDir(baseDir: string, targetDir: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
 }
 
+function tryRealpath(targetPath: string): string | undefined {
+  try {
+    return realpathSync(targetPath)
+  } catch {
+    return undefined
+  }
+}
+
+function lstatExists(targetPath: string): boolean {
+  try {
+    lstatSync(targetPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function assertSafeDropinTree(realRoot: string, currentDir: string = realRoot): void {
+  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+    const fullPath = join(currentDir, entry.name)
+    if (entry.isSymbolicLink()) {
+      let realTarget: string
+      try {
+        realTarget = realpathSync(fullPath)
+      } catch {
+        throw new Error(`包含悬空符号链接：${fullPath}`)
+      }
+      if (realTarget !== realRoot && !isInsideDir(realRoot, realTarget)) {
+        throw new Error(`包含越界符号链接：${fullPath}`)
+      }
+      continue
+    }
+    if (entry.isDirectory()) {
+      assertSafeDropinTree(realRoot, fullPath)
+    }
+  }
+}
+
 async function installDropinDir(
   realLocalDir: string,
   pluginsDir: string,
 ): Promise<PluginOperationResult> {
   mkdirSync(pluginsDir, { recursive: true })
-  const stagingParent = join(pluginsDir, `.bio-staging-${Date.now()}`)
+  const stagingParent = mkdtempSync(join(pluginsDir, '.bio-staging-'))
   const stagingCopy = join(stagingParent, 'candidate')
-  mkdirSync(stagingParent, { recursive: true })
   try {
-    cpSync(realLocalDir, stagingCopy, { recursive: true, dereference: true })
+    try {
+      assertSafeDropinTree(realLocalDir)
+      cpSync(realLocalDir, stagingCopy, { recursive: true, dereference: true })
+    } catch (error) {
+      return {
+        ok: false,
+        action: 'install',
+        pluginsDir,
+        message: `复制本地插件目录失败：${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
     const probed = scanUserPlugins(stagingParent)
     if (probed.plugins.length === 0) {
       const reason = probed.errors[0]?.reason ?? '目录缺少合法的 bio.plugin.json 清单'
@@ -387,7 +437,16 @@ export async function installUserPlugin(
       // 纯解包目录（仅 bio.plugin.json，无 package.json）
       return installDropinDir(realLocalDir, pluginsDir)
     }
+    if (!isValidNpmPackageName(pkgName)) {
+      return {
+        ok: false,
+        action: 'install',
+        pluginsDir,
+        message: `本地插件 package.json 的包名非法：${pkgName}`,
+      }
+    }
 
+    const before = scanUserPlugins(pluginsDir)
     ensurePluginsPackageManifest(pluginsDir)
     saveSnapshot(pluginsDir)
     const installResult = await runNpmCommand({
@@ -405,7 +464,7 @@ export async function installUserPlugin(
         message: `安装本地 npm 插件失败：${installResult.stderr.trim() || `exit=${installResult.code}`}`,
       }
     }
-    return verifyPostInstall(pluginsDir, pkgName, options.npmBin)
+    return verifyPostInstall(pluginsDir, pkgName, before, options.npmBin)
   }
 
   if (isLocalPathSyntax(target)) {
@@ -426,7 +485,8 @@ export async function installUserPlugin(
     }
   }
 
-  const registry = options.registry ? validateRegistryUrl(options.registry) : undefined
+  const registry =
+    options.registry !== undefined ? validateRegistryUrl(options.registry) : undefined
   if (options.registry !== undefined && registry === null) {
     return {
       ok: false,
@@ -436,6 +496,8 @@ export async function installUserPlugin(
     }
   }
 
+  const expectedPkg = extractPackageNameFromSpec(target)
+  const before = scanUserPlugins(pluginsDir)
   ensurePluginsPackageManifest(pluginsDir)
   saveSnapshot(pluginsDir)
   const npmArgs = ['install', '--prefix', pluginsDir, '--no-audit', '--no-fund', '--save']
@@ -458,18 +520,47 @@ export async function installUserPlugin(
     }
   }
 
-  const expectedPkg = extractPackageNameFromSpec(target)
-  return verifyPostInstall(pluginsDir, expectedPkg, options.npmBin)
+  return verifyPostInstall(pluginsDir, expectedPkg, before, options.npmBin)
+}
+
+function isSameScanError(a: UserPluginScanError, b: UserPluginScanError): boolean {
+  return a.location === b.location && a.id === b.id && a.reason === b.reason
 }
 
 async function verifyPostInstall(
   pluginsDir: string,
   expectedPkg: string,
+  before: ScanUserPluginsResult,
   npmBin?: string,
 ): Promise<PluginOperationResult> {
+  if (!isValidNpmPackageName(expectedPkg)) {
+    const rolledBack = rollbackSnapshot(pluginsDir)
+    return {
+      ok: false,
+      action: 'install',
+      pluginsDir,
+      rolledBack,
+      message: `非法 npm 包名：${expectedPkg}`,
+    }
+  }
+
+  const pkgInstallDir = join(pluginsDir, 'node_modules', ...expectedPkg.split('/'))
+  const realPkgDir = tryRealpath(pkgInstallDir)
   const after = scanUserPlugins(pluginsDir)
   const installed = after.plugins.find((p) => p.packageName === expectedPkg)
-  if (installed !== undefined) {
+  const pkgScanErr = after.errors.find(
+    (e) => e.location === pkgInstallDir || (realPkgDir !== undefined && e.location === realPkgDir),
+  )
+  const dupIdErr =
+    installed !== undefined
+      ? after.errors.find(
+          (e) =>
+            e.id === installed.manifest.id &&
+            !before.errors.some((prev) => isSameScanError(prev, e)),
+        )
+      : undefined
+
+  if (installed !== undefined && pkgScanErr === undefined && dupIdErr === undefined) {
     return {
       ok: true,
       action: 'install',
@@ -479,26 +570,27 @@ async function verifyPostInstall(
     }
   }
 
-  const pkgScanErr = after.errors.find((e) => e.location.endsWith(expectedPkg))
   await runNpmCommand({
     cwd: pluginsDir,
     args: ['uninstall', '--prefix', pluginsDir, '--no-audit', '--no-fund', expectedPkg],
     ...(npmBin !== undefined ? { npmBin } : {}),
   })
   const rolledBack = rollbackSnapshot(pluginsDir)
+  const failureErr = pkgScanErr ?? dupIdErr
   return {
     ok: false,
     action: 'install',
     pluginsDir,
     rolledBack,
     message:
-      pkgScanErr !== undefined
-        ? `包 ${expectedPkg} 的插件清单不合法，已回滚：${pkgScanErr.reason}`
+      failureErr !== undefined
+        ? `包 ${expectedPkg} 的插件清单不合法或 id 冲突，已回滚：${failureErr.reason}`
         : `包 ${expectedPkg} 未包含有效的 BiO 插件清单（缺少 package.json#bioPlugin 或 bio.plugin.json），已回滚`,
   }
 }
 
 function findDropinChildEntry(pluginsDir: string, realPluginRoot: string): string | undefined {
+  if (!existsSync(pluginsDir)) return undefined
   for (const name of readdirSync(pluginsDir)) {
     if (name === 'node_modules' || name.startsWith('.')) continue
     const child = join(pluginsDir, name)
@@ -515,74 +607,63 @@ function findDropinChildEntry(pluginsDir: string, realPluginRoot: string): strin
   return undefined
 }
 
-export async function removeUserPlugin(
-  target: string,
-  options: { readonly pluginsDir: string; readonly npmBin?: string },
-): Promise<PluginOperationResult> {
-  const pluginsDir = resolve(options.pluginsDir)
-  if (
-    target === '' ||
-    target.startsWith('-') ||
-    target.includes('..') ||
-    target.includes('\\') ||
-    (target.includes('/') && !target.startsWith('@'))
-  ) {
-    return {
-      ok: false,
-      action: 'remove',
-      pluginsDir,
-      message: `非法插件标识：${target}`,
-    }
+function findNodeModulesPkgNameByRealRoot(pluginsDir: string, realRoot: string): string | undefined {
+  const nodeModulesDir = join(pluginsDir, 'node_modules')
+  if (!existsSync(nodeModulesDir)) return undefined
+  let entries: string[]
+  try {
+    entries = readdirSync(nodeModulesDir)
+  } catch {
+    return undefined
   }
-
-  const scan = scanUserPlugins(pluginsDir)
-  const match = scan.plugins.find((p) => p.manifest.id === target || p.packageName === target)
-  if (match === undefined) {
-    return {
-      ok: false,
-      action: 'remove',
-      pluginsDir,
-      message: `未找到已安装的外部插件：${target}`,
-    }
-  }
-
-  if (match.source === 'user-dropin') {
-    const childPath = findDropinChildEntry(pluginsDir, match.rootDir)
-    if (childPath === undefined || !isInsideDir(pluginsDir, childPath)) {
-      return {
-        ok: false,
-        action: 'remove',
-        pluginsDir,
-        message: `无法定位插件 ${match.manifest.id} 在 ${pluginsDir} 下的目录条目`,
+  for (const entry of entries) {
+    if (entry.startsWith('.')) continue
+    const entryPath = join(nodeModulesDir, entry)
+    if (entry.startsWith('@')) {
+      let scopedEntries: string[]
+      try {
+        scopedEntries = readdirSync(entryPath)
+      } catch {
+        continue
       }
-    }
-    rmSync(childPath, { recursive: true, force: true })
-    return {
-      ok: true,
-      action: 'remove',
-      pluginsDir,
-      message: `已移除外部插件 ${match.manifest.id}（${childPath}）`,
-      plugin: match,
+      for (const scoped of scopedEntries) {
+        if (scoped.startsWith('.')) continue
+        const full = join(entryPath, scoped)
+        if (tryRealpath(full) === realRoot) {
+          const pkgName = `${entry}/${scoped}`
+          return isValidNpmPackageName(pkgName) ? pkgName : undefined
+        }
+      }
+    } else if (tryRealpath(entryPath) === realRoot) {
+      return isValidNpmPackageName(entry) ? entry : undefined
     }
   }
+  return undefined
+}
 
-  const pkgName = match.packageName
-  if (pkgName === undefined) {
+async function removeNpmPackage(
+  pluginsDir: string,
+  pkgName: string,
+  displayId: string,
+  deps: Readonly<Record<string, string>>,
+  npmBin: string | undefined,
+  matchedPlugin?: DiscoveredUserPlugin,
+): Promise<PluginOperationResult> {
+  if (!isValidNpmPackageName(pkgName)) {
     return {
       ok: false,
       action: 'remove',
       pluginsDir,
-      message: `插件 ${match.manifest.id} 缺少 package.json 包名，无法卸载`,
+      message: `插件 ${displayId} 的包名非法，无法卸载：${pkgName}`,
     }
   }
 
-  const deps = readInstalledNpmDeps(pluginsDir)
   if (deps[pkgName] !== undefined) {
     saveSnapshot(pluginsDir)
     const res = await runNpmCommand({
       cwd: pluginsDir,
       args: ['uninstall', '--prefix', pluginsDir, '--no-audit', '--no-fund', pkgName],
-      ...(options.npmBin !== undefined ? { npmBin: options.npmBin } : {}),
+      ...(npmBin !== undefined ? { npmBin } : {}),
     })
     if (res.code !== 0) {
       const rolledBack = rollbackSnapshot(pluginsDir)
@@ -598,20 +679,21 @@ export async function removeUserPlugin(
       ok: true,
       action: 'remove',
       pluginsDir,
-      message: `已卸载外部插件 ${match.manifest.id}（${pkgName}）`,
-      plugin: match,
+      message: `已卸载外部插件 ${displayId}（${pkgName}）`,
+      ...(matchedPlugin !== undefined ? { plugin: matchedPlugin } : {}),
     }
   }
 
-  const nodeModulesPkgDir = join(pluginsDir, 'node_modules', pkgName)
-  if (existsSync(nodeModulesPkgDir) && isInsideDir(join(pluginsDir, 'node_modules'), nodeModulesPkgDir)) {
+  const nodeModulesDir = join(pluginsDir, 'node_modules')
+  const nodeModulesPkgDir = join(nodeModulesDir, ...pkgName.split('/'))
+  if (lstatExists(nodeModulesPkgDir) && isInsideDir(nodeModulesDir, nodeModulesPkgDir)) {
     rmSync(nodeModulesPkgDir, { recursive: true, force: true })
     return {
       ok: true,
       action: 'remove',
       pluginsDir,
-      message: `已移除外部插件 ${match.manifest.id}（${nodeModulesPkgDir}）`,
-      plugin: match,
+      message: `已移除外部插件 ${displayId}（${nodeModulesPkgDir}）`,
+      ...(matchedPlugin !== undefined ? { plugin: matchedPlugin } : {}),
     }
   }
 
@@ -619,7 +701,151 @@ export async function removeUserPlugin(
     ok: false,
     action: 'remove',
     pluginsDir,
-    message: `无法移除插件 ${match.manifest.id}（未找到可控安装位置）`,
+    message: `无法移除插件 ${displayId}（未找到可控安装位置）`,
+  }
+}
+
+export async function removeUserPlugin(
+  target: string,
+  options: { readonly pluginsDir: string; readonly npmBin?: string },
+): Promise<PluginOperationResult> {
+  const pluginsDir = resolve(options.pluginsDir)
+  if (
+    target === '' ||
+    target.startsWith('-') ||
+    target.includes('..') ||
+    target.includes('\\') ||
+    (target.includes('/') && !target.startsWith('@')) ||
+    (target.startsWith('@') && !isValidNpmPackageName(target))
+  ) {
+    return {
+      ok: false,
+      action: 'remove',
+      pluginsDir,
+      message: `非法插件标识：${target}`,
+    }
+  }
+
+  const scan = scanUserPlugins(pluginsDir)
+  const deps = readInstalledNpmDeps(pluginsDir)
+  const match = scan.plugins.find((p) => p.manifest.id === target || p.packageName === target)
+  if (match !== undefined) {
+    if (match.source === 'user-dropin') {
+      const childPath = findDropinChildEntry(pluginsDir, match.rootDir)
+      if (childPath === undefined || !isInsideDir(pluginsDir, childPath)) {
+        return {
+          ok: false,
+          action: 'remove',
+          pluginsDir,
+          message: `无法定位插件 ${match.manifest.id} 在 ${pluginsDir} 下的目录条目`,
+        }
+      }
+      rmSync(childPath, { recursive: true, force: true })
+      return {
+        ok: true,
+        action: 'remove',
+        pluginsDir,
+        message: `已移除外部插件 ${match.manifest.id}（${childPath}）`,
+        plugin: match,
+      }
+    }
+
+    const pkgName = match.packageName
+    if (pkgName === undefined) {
+      return {
+        ok: false,
+        action: 'remove',
+        pluginsDir,
+        message: `插件 ${match.manifest.id} 缺少 package.json 包名，无法卸载`,
+      }
+    }
+
+    return removeNpmPackage(pluginsDir, pkgName, match.manifest.id, deps, options.npmBin, match)
+  }
+
+  // 在 scan.errors 中匹配损坏/不兼容的外部插件（按 id、包名或 drop-in 目录名）
+  const matchedErr = scan.errors.find((scanErr) => {
+    if (scanErr.id === target) return true
+    if (readLocalPackageName(scanErr.location) === target) return true
+    const dropinChild = findDropinChildEntry(pluginsDir, scanErr.location)
+    if (dropinChild !== undefined && basename(dropinChild) === target) return true
+    if (isInsideDir(pluginsDir, scanErr.location) && basename(scanErr.location) === target) {
+      return true
+    }
+    if (isValidNpmPackageName(target)) {
+      const candidatePkgDir = join(pluginsDir, 'node_modules', ...target.split('/'))
+      if (scanErr.location === candidatePkgDir || tryRealpath(candidatePkgDir) === scanErr.location) {
+        return true
+      }
+    }
+    return false
+  })
+
+  if (matchedErr !== undefined) {
+    const dropinChild = findDropinChildEntry(pluginsDir, matchedErr.location)
+    if (dropinChild !== undefined && isInsideDir(pluginsDir, dropinChild)) {
+      rmSync(dropinChild, { recursive: true, force: true })
+      return {
+        ok: true,
+        action: 'remove',
+        pluginsDir,
+        message: `已移除异常外部插件 ${matchedErr.id ?? basename(dropinChild)}（${dropinChild}）`,
+      }
+    }
+
+    const pkgNameFromTarget =
+      isValidNpmPackageName(target) &&
+      (deps[target] !== undefined || lstatExists(join(pluginsDir, 'node_modules', ...target.split('/'))))
+        ? target
+        : undefined
+    const pkgNameFromMeta = readLocalPackageName(matchedErr.location)
+    const resolvedPkgName =
+      pkgNameFromTarget ??
+      (pkgNameFromMeta !== undefined && isValidNpmPackageName(pkgNameFromMeta)
+        ? pkgNameFromMeta
+        : undefined) ??
+      findNodeModulesPkgNameByRealRoot(pluginsDir, matchedErr.location)
+
+    if (resolvedPkgName !== undefined) {
+      return removeNpmPackage(
+        pluginsDir,
+        resolvedPkgName,
+        matchedErr.id ?? resolvedPkgName,
+        deps,
+        options.npmBin,
+      )
+    }
+  }
+
+  // 兜底：若目标直接对应 pluginsDir 下未通过扫描的损坏目录/悬空软链或 node_modules 包
+  if (!target.includes('/') && !target.startsWith('.') && target !== 'node_modules') {
+    const directChild = join(pluginsDir, target)
+    if (isInsideDir(pluginsDir, directChild) && lstatExists(directChild)) {
+      rmSync(directChild, { recursive: true, force: true })
+      return {
+        ok: true,
+        action: 'remove',
+        pluginsDir,
+        message: `已移除外部插件目录 ${target}（${directChild}）`,
+      }
+    }
+  }
+  if (isValidNpmPackageName(target)) {
+    const nodeModulesDir = join(pluginsDir, 'node_modules')
+    const directPkgDir = join(nodeModulesDir, ...target.split('/'))
+    if (
+      deps[target] !== undefined ||
+      (isInsideDir(nodeModulesDir, directPkgDir) && lstatExists(directPkgDir))
+    ) {
+      return removeNpmPackage(pluginsDir, target, target, deps, options.npmBin)
+    }
+  }
+
+  return {
+    ok: false,
+    action: 'remove',
+    pluginsDir,
+    message: `未找到已安装的外部插件：${target}`,
   }
 }
 
@@ -632,7 +858,8 @@ export async function updateUserPlugins(options: {
   const pluginsDir = resolve(options.pluginsDir)
   const scan = scanUserPlugins(pluginsDir)
   const deps = readInstalledNpmDeps(pluginsDir)
-  const registry = options.registry ? validateRegistryUrl(options.registry) : undefined
+  const registry =
+    options.registry !== undefined ? validateRegistryUrl(options.registry) : undefined
   if (options.registry !== undefined && registry === null) {
     return {
       ok: false,
@@ -655,6 +882,7 @@ export async function updateUserPlugins(options: {
         action: 'update',
         pluginsDir,
         message: `未找到已安装的外部插件：${target}`,
+        ...(scan.errors.length > 0 ? { errors: scan.errors } : {}),
       }
     }
     if (found.source === 'user-dropin' || found.packageName === undefined || deps[found.packageName] === undefined) {
@@ -663,6 +891,14 @@ export async function updateUserPlugins(options: {
         action: 'update',
         pluginsDir,
         message: `插件 ${found.manifest.id} 是本地解包目录，不支持通过 npm 更新`,
+      }
+    }
+    if (!isValidNpmPackageName(found.packageName)) {
+      return {
+        ok: false,
+        action: 'update',
+        pluginsDir,
+        message: `插件 ${found.manifest.id} 的包名非法：${found.packageName}`,
       }
     }
     targets = [found.packageName]
@@ -675,6 +911,7 @@ export async function updateUserPlugins(options: {
         pluginsDir,
         message: '当前没有由 npm 管理的外部插件需要更新',
         plugins: scan.plugins,
+        errors: scan.errors,
       }
     }
   }
@@ -701,11 +938,37 @@ export async function updateUserPlugins(options: {
   }
 
   const after = scanUserPlugins(pluginsDir)
+  const brokenTargets: string[] = []
+  for (const pkgName of targets) {
+    const pkgDir = join(pluginsDir, 'node_modules', ...pkgName.split('/'))
+    const realPkgDir = tryRealpath(pkgDir)
+    const hasPkgErr = after.errors.some(
+      (e) => e.location === pkgDir || (realPkgDir !== undefined && e.location === realPkgDir),
+    )
+    const stillValid = after.plugins.some((p) => p.packageName === pkgName)
+    if (hasPkgErr || !stillValid) {
+      brokenTargets.push(pkgName)
+    }
+  }
+
+  if (brokenTargets.length > 0) {
+    return {
+      ok: false,
+      action: 'update',
+      pluginsDir,
+      message: `更新后部分插件校验失败：${brokenTargets.join(', ')}`,
+      plugins: after.plugins,
+      errors: after.errors,
+    }
+  }
+
+  const errorSuffix =
+    after.errors.length > 0 ? `（另检测到 ${after.errors.length} 个异常插件）` : ''
   return {
     ok: true,
     action: 'update',
     pluginsDir,
-    message: `已完成更新：${targets.join(', ')}`,
+    message: `已完成更新：${targets.join(', ')}${errorSuffix}`,
     plugins: after.plugins,
     errors: after.errors,
   }
@@ -784,11 +1047,14 @@ export async function runPluginCommand(
 
   if (!result.ok) {
     err(`[bio] ${result.message}`)
+    for (const scanErr of result.errors ?? []) {
+      err(`  ! 异常插件（${scanErr.location}）：${scanErr.reason}`)
+    }
     return 1
   }
 
   out(`[bio] ${result.message}`)
-  if (args.action === 'list') {
+  if (args.action === 'list' || args.action === 'update') {
     for (const entry of result.plugins ?? []) {
       const ver = entry.version ? `@${entry.version}` : ''
       const pkg = entry.packageName ? ` (${entry.packageName}${ver})` : ''

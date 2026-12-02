@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -335,6 +335,31 @@ export async function loadPlugins(
 }
 
 
+function isExistingFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+function isPackageRootMarker(pkgPath: string): boolean {
+  if (!isExistingFile(pkgPath)) return false
+  try {
+    const raw = JSON.parse(readFileSync(pkgPath, 'utf8')) as unknown
+    if (!isRecord(raw)) return false
+    return (
+      typeof raw['name'] === 'string' ||
+      raw['bioPlugin'] !== undefined ||
+      raw['exports'] !== undefined ||
+      typeof raw['main'] === 'string' ||
+      typeof raw['version'] === 'string'
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * 解析插件的客户端模块到**文件路径**。
  *
@@ -356,8 +381,8 @@ export function resolvePluginClient(
   // 向上找包根（最多 6 层，避免异常目录结构下无限上溯）
   for (let depth = 0; depth < 6; depth++) {
     if (
-      existsSync(join(current, 'package.json')) ||
-      existsSync(join(current, 'bio.plugin.json'))
+      isExistingFile(join(current, 'bio.plugin.json')) ||
+      isPackageRootMarker(join(current, 'package.json'))
     ) {
       return resolvePath(current, manifest.client)
     }
