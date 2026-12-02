@@ -7,6 +7,7 @@
  */
 
 import { concreteApi } from './api.js'
+import { CONCRETE_HELP } from './help.js'
 import {
   CONCRETE_GRADES,
   REBAR_GRADES,
@@ -82,20 +83,21 @@ export async function openPreferencesDialog(api) {
         '默认配筋率只作为 D/C 的假定实配，实际配筋以结果表所需 As/Asv-s 为准。',
     }),
     el('div', { class: 'bio-concrete-grid' }, [
-      field(api, '规范版本（固定）', el('span', { class: 'bio-concrete-note', text: preferences.codeVersion })),
-      field(api, '结构体系', controls.structuralSystem),
-      field(api, '抗震设防类别', controls.seismicCategory),
-      field(api, '抗震等级', controls.seismicGrade),
-      field(api, '混凝土等级', controls.concreteGrade),
-      field(api, '纵筋牌号', controls.longitudinalGrade),
-      field(api, '箍筋牌号', controls.stirrupGrade),
-      field(api, '保护层', controls.coverMm, '默认 25mm；下限按一类环境梁柱 20mm 校核'),
-      field(api, '默认 as', controls.defaultAsMm, '受拉钢筋合力点至受拉边缘；默认 40mm'),
-      field(api, '默认纵筋配筋率', controls.defaultLongitudinalRatio, '仅用于 D/C 的假定实配；受弯按 b·h0、受压按 b·h'),
-      field(api, '默认箍筋配筋率', controls.defaultStirrupRatio, 'ρsv=Asv/(b·s)，仅用于 D/C 的假定实配'),
-      field(api, 'D/C 限值', controls.dcLimit, '0.5–1.0；用户可比规范更严，不能更松'),
-      field(api, '考虑抗震调整 γRE', el('label', { class: 'bio-concrete-check' }, [considerSeismic, el('span', { text: '地震组合乘 γRE（梁 0.75 / 柱 0.75–0.80 / 受剪 0.85）' })])),
-      field(api, '高层（JGJ 3-2010）', el('label', { class: 'bio-concrete-check' }, [highRise, el('span', { text: '追加 JGJ 3 的柱构造限值，取两本规范较严者' })])),
+      // P334：每个参数旁一个 `?`，hover / focus 显示来源条文、含义与对 D/C 的影响。
+      field(api, '规范版本（固定）', el('span', { class: 'bio-concrete-note', text: preferences.codeVersion }), undefined, CONCRETE_HELP.codeVersion),
+      field(api, '结构体系', controls.structuralSystem, undefined, CONCRETE_HELP.structuralSystem),
+      field(api, '抗震设防类别', controls.seismicCategory, undefined, CONCRETE_HELP.seismicCategory),
+      field(api, '抗震等级', controls.seismicGrade, undefined, CONCRETE_HELP.seismicGrade),
+      field(api, '混凝土等级', controls.concreteGrade, undefined, CONCRETE_HELP.concreteGrade),
+      field(api, '纵筋牌号', controls.longitudinalGrade, undefined, CONCRETE_HELP.longitudinalGrade),
+      field(api, '箍筋牌号', controls.stirrupGrade, undefined, CONCRETE_HELP.stirrupGrade),
+      field(api, '保护层', controls.coverMm, '默认 25mm；下限按一类环境梁柱 20mm 校核', CONCRETE_HELP.coverMm),
+      field(api, '默认 as', controls.defaultAsMm, '受拉钢筋合力点至受拉边缘；默认 40mm', CONCRETE_HELP.defaultAsMm),
+      field(api, '默认纵筋配筋率', controls.defaultLongitudinalRatio, '仅用于 D/C 的假定实配；受弯按 b·h0、受压按 b·h', CONCRETE_HELP.defaultLongitudinalRatio),
+      field(api, '默认箍筋配筋率', controls.defaultStirrupRatio, 'ρsv=Asv/(b·s)，仅用于 D/C 的假定实配', CONCRETE_HELP.defaultStirrupRatio),
+      field(api, 'D/C 限值', controls.dcLimit, '0.5–1.0；用户可比规范更严，不能更松', CONCRETE_HELP.dcLimit),
+      field(api, '考虑抗震调整 γRE', el('label', { class: 'bio-concrete-check' }, [considerSeismic, el('span', { text: '地震组合乘 γRE（梁 0.75 / 柱 0.75–0.80 / 受剪 0.85）' })]), undefined, CONCRETE_HELP.considerSeismic),
+      field(api, '高层（JGJ 3-2010）', el('label', { class: 'bio-concrete-check' }, [highRise, el('span', { text: '追加 JGJ 3 的柱构造限值，取两本规范较严者' })]), undefined, CONCRETE_HELP.highRise),
     ]),
     error.node,
   ])
