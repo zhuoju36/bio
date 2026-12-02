@@ -35,7 +35,8 @@
     "@building-in-one/bio-bundle": "workspace:*",
     "@building-in-one/bio-plugin-ai": "workspace:*",
     "@building-in-one/bio-plugin-cad3d": "workspace:*",
-    "@building-in-one/bio-plugin-command": "workspace:*"
+    "@building-in-one/bio-plugin-command": "workspace:*",
+    "@building-in-one/bio-plugin-viewport": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
