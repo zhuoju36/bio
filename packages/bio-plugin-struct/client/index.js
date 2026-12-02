@@ -88,6 +88,15 @@ import { viewportCommands, viewportPanel } from './viewport.js'
 export default {
   id: 'bio-plugin-struct',
   apply(api) {
+    // Phase 6：三维视口薄插件是**可选**能力声明。它缺席时本视口仍直接 import
+    // `@building-in-one/bio-viewport`（库可用即可的回退），但要让日志/用户知道
+    // profile 没有声明 viewport3d，避免能力标签悄悄消失。
+    if (Array.isArray(api?.profile?.plugins) && !api.profile.plugins.includes('bio-plugin-viewport')) {
+      const message =
+        '未装配三维视口薄插件（bio-plugin-viewport）：结构视口使用库直连回退，viewport3d 能力未声明。'
+      console.warn(`[bio-plugin-struct] ${message}`)
+      api.notify?.(message, 'warn')
+    }
     // 结构专业的习惯：文件 → 视图 → 建模。平台默认把「视图」排在结果之后；
     // 这里只调本 profile 的选项卡顺序，不影响 CAD/二维等其它 profile。
     api.shell?.ribbon?.setTabOrder?.('view', 15)

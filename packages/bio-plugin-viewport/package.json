@@ -1,0 +1,53 @@
+{
+  "name": "@building-in-one/bio-plugin-viewport",
+  "version": "0.1.1",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "三维视口薄插件：只做 viewport3d 能力声明与宿主服务（DPR/循环策略、host 工厂、provider 注册入口）；视口实现仍在 @building-in-one/bio-viewport",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-plugin-viewport"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-plugin-viewport#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
+  },
+  "files": [
+    "dist",
+    "client",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts client/test/*.test.js",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@building-in-one/bio-sdk": "workspace:*",
+    "@building-in-one/bio-viewport": "workspace:*"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@building-in-one/bio-host": "workspace:*",
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0"
+  }
+}

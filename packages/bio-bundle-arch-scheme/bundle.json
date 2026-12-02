@@ -45,6 +45,24 @@
       ]
     },
     {
+      "bundle": "@building-in-one/bio-bundle-viewport",
+      "manifests": [
+        {
+          "id": "bio-plugin-viewport",
+          "entry": "@building-in-one/bio-plugin-viewport",
+          "name": "三维视口",
+          "trustLevel": "official",
+          "provides": [
+            "viewport3d"
+          ],
+          "capabilities": [
+            "viewport3d"
+          ],
+          "client": "./client/index.js"
+        }
+      ]
+    },
+    {
       "bundle": "@building-in-one/bio-bundle-arch",
       "manifests": [
         {
@@ -66,7 +84,8 @@
   "capabilities": [
     "cad3d",
     "ai.chat",
-    "bio.command.dock"
+    "bio.command.dock",
+    "viewport3d"
   ],
   "permissions": [
     "ui.ribbon",

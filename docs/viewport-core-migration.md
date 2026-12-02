@@ -1,6 +1,6 @@
 # 三维视口内核迁移路线图
 
-- 状态：Phase 5 已执行（provider 契约 v2 + 结构视口四 provider 接入；CAD3D Host/provider 明确后置，geo-viewport 零改动）
+- 状态：**Phase 1–6 已执行并结项**（Phase 6 薄插件/能力声明完成；CAD3D Host/provider 仍为后续迁移，视口行为零改动）
 - 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
@@ -896,11 +896,110 @@ node docs/ui-mockups/real/p351-acceptance.mjs
 BIO_P351_SKIP_PERF=1 node docs/ui-mockups/real/p351-acceptance.mjs   # 跳性能门禁
 ```
 
-### Phase 6：薄插件/能力声明（可选，0.5 周）
+### Phase 6：薄插件/能力声明（0.5 周）
 
 - `bio-plugin-viewport` 只做生命周期/能力声明
-- 专业 profile 显式依赖 `viewport3d`
+- 专业 profile 显式声明 `viewport3d`
 - 失败时明确提示，不静默降级
+
+#### Phase 6 执行结果（2026-12-03，分支 `feat-p352`，基线 `a1e53363`）
+
+**结论：薄插件已交付并接入 `modeling` / `arch-scheme` / `struct`；它是
+可选依赖，不是专业插件的硬依赖。CAD3D 不要求在 Phase 6 迁移，视口行为不变。**
+
+范围与决策（如实）：
+
+- ✅ **新包** `packages/bio-plugin-viewport`：独立 package.json / README /
+  构建与测试配置；只依赖 `@building-in-one/bio-viewport` 库，不复制实现；
+- ✅ **能力**：清单声明 `provides: ['viewport3d']` +
+  `capabilities: ['viewport3d']`；装配报告与 `/api/profile.capabilities`
+  都能读到；
+- ✅ **薄插件 apply**：服务端 `ctx.viewport3d` 提供 `Viewport3dService`——
+  默认 DPR 上限 2 / 自动首帧 / 按需渲染策略、`createHost()` 工厂、
+  `registerProvider(host, kind, provider)` 入口；**不**注册 Ribbon、面板、
+  设置分区、工具或 HTTP 路由；
+- ✅ **服务端 entry 无副作用**：不访问 DOM/`window`，不创建 renderer/
+  WebGL 上下文；只有真正调用 `createHost()` 才创建视口（Node 装配/测试合法）；
+- ✅ **客户端半边**：`client/index.js` 只把 capability/policy/工厂挂到
+  `globalThis.__bioViewport3d`，卸载时摘掉；无任何 UI 注册；
+- ✅ **profile 装配**：`arch-scheme` base bundle 新增
+  `@building-in-one/bio-bundle-viewport` 层（`modeling` 直接复用其 layers），
+  `struct` 在 AI 层与结构层之间新增同内容层；`cad-only`（二维）不装；
+- ✅ **回退**：专业插件**不** `requires` / `inject` 薄插件
+  （`bio-plugin-struct` / `bio-plugin-cad3d` 继续直接 import 内核库）。
+  薄插件禁用/缺席时视口照常工作，profile 装配不失败，能力如实变 false；
+- ✅ **禁用提示**：`bio-plugin-struct` / `bio-plugin-cad3d` 客户端在
+  `api.profile.plugins` 不含 `bio-plugin-viewport` 时输出明确降级提示
+  （console.warn + 平台通知），不崩溃；
+- ⛔ **CAD3D 未迁移到薄插件**：CAD3D 视口仍自建 renderer/loop、直接依赖
+  内核库；薄插件只提供后续可用的能力/工厂/注册入口，不改变其行为
+  （见 [`viewport-provider-architecture.md`](viewport-provider-architecture.md) §6）；
+- ⛔ **薄插件不是必需依赖**：因此不存在"装配失败要可读"的默认路径；
+  未来若某个专业插件把它改成 `requires`，loader 的 `failed` 会给出可读
+  诊断（profile 测试已覆盖可读失败的通用机制）。
+
+交付物：
+
+| 交付 | 路径 | 状态 |
+|---|---|---|
+| 薄插件服务端 | [`packages/bio-plugin-viewport/src/index.ts`](../packages/bio-plugin-viewport/src/index.ts) | ✅ 组件 id/capability/apply，provide `ctx.viewport3d` |
+| 策略与常量 | `src/types.ts`、`src/policy.ts` | ✅ `viewport3d`、DPR 上限/自动首帧/按需渲染、非法值抛错 |
+| 编排服务 | `src/service.ts` | ✅ `createHost` 委托内核；provider 注册入口委托 host |
+| 客户端薄插件 | [`packages/bio-plugin-viewport/client/index.js`](../packages/bio-plugin-viewport/client/index.js) | ✅ 全局注册表 + 卸载；无 UI |
+| 包文档 | [`packages/bio-plugin-viewport/README.md`](../packages/bio-plugin-viewport/README.md) | ✅ 职责/非目标/回退/用法 |
+| arch-scheme 清单 | `packages/bio-bundle-arch-scheme/src/manifest.ts`、`bundle.json` | ✅ 新增 viewport 层（AI → 命令 → 视口 → 三维 CAD） |
+| struct 清单 | `examples/bio-demo-web/src/profiles.ts` | ✅ AI → 视口 → 结构 |
+| 能力映射 | `examples/bio-demo-web/src/profile-switch.ts` | ✅ `ProfileCapabilities.viewport3d` 由装配报告推导 |
+| 单测 | `packages/bio-plugin-viewport/src/*.test.ts`、`client/test/*.test.js` | ✅ 14 项（服务端 9 + 客户端 5） |
+| profile 装配测试 | `examples/bio-demo-web/src/profile-assembly.test.ts` | ✅ 4 项（含禁用薄插件的回退路径） |
+| 真机冒烟 | [`p352-acceptance.mjs`](ui-mockups/real/p352-acceptance.mjs)、`p352-verify-log.txt` | ✅ 27/27 PASS（struct / 禁用回退 / arch-scheme） |
+
+能力与回退语义：
+
+| 场景 | `/api/profile.capabilities.viewport3d` | 视口 | 装配 |
+|---|---|---|---|
+| `modeling` / `arch-scheme` / `struct` 正常 | `true` | 正常 | 全部 applied |
+| 上述 profile 禁用薄插件 | `false` | 正常（库直连） | 全部 applied，`failed=[]` |
+| `cad-only`（二维） | `false` | 无三维视口 | 不装薄插件 |
+
+测试与验收（本 worktree）：
+
+- `bio-plugin-viewport`：14/14（服务端 apply/卸载/策略/工厂/provider 注册；
+  客户端无 UI 注册/注册表/卸载/常量一致）；
+- `bio-bundle-arch-scheme`：7/7（清单合法性、bundle.json 同源、层顺序、
+  lock capabilities）；
+- demo profile：`profile-assembly` 4/4、`profile-bundle` 4/4、
+  `profile-switch` / `tool-gateway` / `python-batch` / `python-context` 全过；
+- `p352-acceptance.mjs`：**27/27 PASS**（struct 能力可见 + 视口就绪、
+  禁用薄插件后回退 + 明确提示、arch-scheme CAD3D 视口就绪 + 能力可见）；
+- `pnpm run build` / `pnpm run typecheck` / `pnpm run check:styles` /
+  `pnpm run check:ai-tools` 全 0。
+
+Phase 6 未做 / 风险（如实）：
+
+- **能力是声明，不是运行时探针**：`viewport3d=true` 只说明薄插件装上了；
+  视口是否真的能画仍由专业插件/内核决定。文档与前端都不应把它当"WebGL 可用"；
+- **客户端是全局桥，不是依赖注入**：`globalThis.__bioViewport3d` 沿用
+  `window.__draftTools` / `__draftViewportApi` 的既有约定；宿主 facade 没有
+  可选能力注册表，Phase 6 不为此改 `ClientPluginApi`。后续若要正式化，
+  应给 facade 增加可注销的 capability 服务，而不是继续加全局键；
+- **客户端/服务端常量各一份**：客户端模块不能 import `dist`，策略与常量在
+  `client/index.js` 镜像；由 `client/test/index.test.js` 钉住一致，仍属
+  双份维护；
+- **薄插件客户端 import 内核库**：浏览器侧会随薄插件加载 three（与专业插件
+  已加载的是同一份 import map 模块），不创建 renderer；没有 UI 副作用，
+  但会增加一个模块解析点；
+- **CAD3D 迁移仍未做**：薄插件不改变 CAD3D 自建视口；这是路线图里唯一
+  明确后置的专业接入，见 provider 架构文档 §6；
+- **截图/CI**：沿用本机 Playwright 约定，冒烟脚本不入 CI；截图按仓库策略
+  本地生成、`.png` 不入库。
+
+复现：
+
+```bash
+pnpm run build
+node docs/ui-mockups/real/p352-acceptance.mjs
+```
 
 ## 6. 验收矩阵
 
@@ -1000,5 +1099,14 @@ bio-viewport/
    CAD3D 接入剖切与工作平面网格，Gizmo 只落内核契约（见 §5 Phase 3 执行结果）
 6. ✅ Phase 4：colorbar / HUD / toast / overlay 抽取；结构接入，CAD3D 无色条/HUD
    可接（见 §5 Phase 4 执行结果）
-7. Phase 5：领域 provider 化（Scene/Pick/Overlay）
-8. 每阶段用同一基线脚本复采，对比 draw calls / 首帧 / 10k 选中
+7. ✅ Phase 5：领域 provider 化（Scene/Pick/Overlay）；结构接入、CAD3D 后置
+   （见 §5 Phase 5 执行结果）
+8. ✅ Phase 6：薄插件 / `viewport3d` 能力声明；modeling/arch-scheme/struct
+   接入，保持可选依赖与库直连回退（见 §5 Phase 6 执行结果）
+
+**路线图状态：Phase 1–6 完成，本路线图结项。** 后续只剩 CAD3D 的
+Host/provider 迁移（独立任务，不属于本路线图剩余 Phase）：
+`bio-plugin-cad3d` 自建 renderer/loop 与 B-rep 子对象拾取风险面大，需单独的
+行为基线（p295 / p301 / p312）后再接。其余未做项（结构重建函数体彻底搬进
+provider、toast/菜单改域 OverlayProvider）维持 Phase 5 的如实记录，不再作为
+本路线图的退出条件。
