@@ -177,6 +177,26 @@ test('牌号允许质量等级 / 小写，规范化结果写进 grade 字段', (
   assert.equal(report.proposals[0]?.grade, 'Q355')
 })
 
+test('显式牌号按 strengths.ts 唯一规则解析（与 strength-checks 同一张表）', () => {
+  // 同一组写法在 `strength-checks.test.ts` 的材料名解析上也必须得到同一个
+  // 基牌号；任何一处另写正则，这两条用例会同时失败。
+  const spellings: readonly (readonly [input: string, base: string])[] = [
+    ['q355b', 'Q355'],
+    [' Q355 ', 'Q355'],
+    ['Q 355 C', 'Q355'],
+    ['Q390D', 'Q390'],
+    ['q460e', 'Q460'],
+  ]
+  for (const [input, base] of spellings) {
+    const report = proposePlasticHinges(documentWith([beam()]), {
+      gradeByMaterial: { 2: input },
+    })
+    assert.equal(report.problems.length, 0, `${JSON.stringify(input)} 不应记 problems`)
+    assert.equal(report.proposals.length, 1, `${JSON.stringify(input)} 应给出提案`)
+    assert.equal(report.proposals[0]?.grade, base, `${JSON.stringify(input)} 的基牌号`)
+  }
+})
+
 test('gradeByMaterial 指向未知牌号 → notes 带表号与修法，不给提案', () => {
   const report = proposePlasticHinges(documentWith([beam()]), {
     gradeByMaterial: { 2: 'Q999' },

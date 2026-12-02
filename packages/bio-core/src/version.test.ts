@@ -41,7 +41,6 @@ test('范围匹配：比较符、布尔组合与通配', () => {
   assert.equal(satisfies('0.1.0', '<0.2.0'), true)
   assert.equal(satisfies('0.1.0', '0.1.0'), true)
   assert.equal(satisfies('0.1.0', '*'), true)
-  assert.equal(satisfies('0.1.0', ''), true)
 
   // 空格 = AND
   assert.equal(satisfies('0.1.5', '>=0.1.0 <0.2.0'), true)
@@ -55,6 +54,21 @@ test('范围匹配：预发布版本需同修订号的预发布比较项', () =>
   assert.equal(satisfies('0.2.0-rc.1', '^0.1.0'), false)
   assert.equal(satisfies('0.2.0-rc.1', '^0.2.0-rc.0'), true)
   assert.equal(satisfies('0.2.0-rc.1', '>=0.2.0-rc.0'), true)
+})
+
+test('范围匹配：空范围 / 空白范围不匹配任何版本（不是"全部通过"）', () => {
+  // 空字符串与只含空白的范围是"清单写漏了"，不是"接受所有版本"：
+  // 若当作全通过，一份写错/漏写的 sdkRange 会静默装上不兼容的插件。
+  assert.equal(satisfies('0.1.0', ''), false)
+  assert.equal(satisfies('0.1.0', '   '), false)
+  assert.equal(satisfies('0.1.0', '\t\n'), false)
+  // 只有空分支的 OR 表达式同样没有声明任何约束。
+  assert.equal(satisfies('0.1.0', '||'), false)
+  assert.equal(satisfies('0.1.0', ' || '), false)
+  // 显式通配符仍然匹配任意版本（这是用户真的写了"不限"）。
+  assert.equal(satisfies('0.1.0', '*'), true)
+  assert.equal(satisfies('0.1.0', 'x'), true)
+  assert.equal(satisfies('0.1.0', 'X'), true)
 })
 
 test('范围匹配：非法范围一律不匹配，而不是当作全通过', () => {

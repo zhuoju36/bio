@@ -42,8 +42,10 @@ import type {
   FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 
+import { isRecord } from '@building-in-one/bio-sdk'
 import { plasticMomentCapacityOutcome } from './capacity.ts'
 import { hingeAxesAlignment, PLASTIC_HINGE_CAPACITY_TOLERANCE } from './strength-checks.ts'
+import { normalizeSteelGrade } from './strengths.ts'
 
 /**
  * 规范算出的**两端**容量（N·m）。
@@ -425,8 +427,10 @@ function readMembers(
 /**
  * 读牌号映射；畸形项记 `problems`，合法项保留。
  *
- * 不在这里规范化牌号（大小写、质量等级后缀）：`strengths.ts` 是唯一的规范表
- * 读取入口，规范化规则只能有一份。
+ * 牌号**来源**是显式映射（不从 `material.name` 解析，理由见文件头），但**解析
+ * 口径**与 `strength-checks.ts` 共用 `strengths.ts#normalizeSteelGrade`：认得的
+ * 写法（大小写 / 空格 / A–E 质量等级后缀）先归一成基牌号，认不得的原样保留，
+ * 让下游 `capacity.ts` 的规范表给出"不在表里 + 可用牌号"的可操作原因。
  */
 function readGradeMap(
   raw: unknown,
@@ -458,7 +462,8 @@ function readGradeMap(
       )
       continue
     }
-    map.set(id, value.trim())
+    // 识别得了就归一（`q355b` → `Q355`）；识别不了保留原文，交下游报"不在表里"。
+    map.set(id, normalizeSteelGrade(value) ?? value.trim())
   }
   return map
 }
@@ -512,10 +517,6 @@ function describeMaterial(material: MaterialDef): string {
 }
 
 /* ─────────────────────────── 小工具 ─────────────────────────── */
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function integerOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined

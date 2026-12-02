@@ -722,6 +722,31 @@ interface RawFace {
 }
 
 /**
+ * ARC 从 `start` 逆时针到 `end` 扫过的圆心角（弧度，落在 `(0, 2π]`）。
+ *
+ * DXF 的 ARC 角度按逆时针从 start 到 end 度量；差值 ≤ 0 时表示跨过 0 / 2π，
+ * 补一整圈（`start = end` 与差值是 2π 的整数倍都按整圆）。
+ *
+ * **为什么用取模而不是 `while (delta <= 0) delta += 2π`**：
+ * 循环次数由差值的量级决定——`delta = -1e308` 要循环约 1e307 次（等同卡死），
+ * 而 `end - start` 溢出成 `-Infinity` 时加上多少个 2π 都还是 `-Infinity`，
+ * 会**真正的死循环**。一次取模就能把任意有限差值归一到 `(-2π, 2π)`；
+ * 非有限差值按整圈兜底（防御性：`entityToSegments` 已先对溢出差值显式跳过，
+ * 这里保证统计函数在任何调用顺序下都不返回 `NaN`）。
+ *
+ * 这也是 `entityToSegments`（离散用）与 `sweepOfArc`（弦高统计用）的**唯一**
+ * 圆心角口径：两处各写一份归一化，预览段数与弦高迟早会漂移。
+ */
+function arcSweep(start: number, end: number): number {
+  const twoPi = Math.PI * 2
+  const delta = end - start
+  if (!Number.isFinite(delta)) return twoPi
+  const wrapped = delta % twoPi
+  // `%` 保留被除数符号：负数 / −0 补一圈落在 (0, 2π]。
+  return wrapped > 0 ? wrapped : wrapped + twoPi
+}
+
+/**
  * 一个图元 → 若干"图纸单位"的直线段（含真实 Z）。
  *
  * 返回 `undefined` 表示"该图元不产生段"（已给出跳过原因）；`null` 表示这个
@@ -782,11 +807,20 @@ function entityToSegments(
         }
       }
       startAngle = start
-      let delta = end - start
-      // DXF 的 ARC 角度按逆时针从 start 到 end；差值 ≤ 0 时补一整圈
-      // （跨 0/2π 的弧在数值上就是这种形状）。
-      while (delta <= 0) delta += Math.PI * 2
-      sweep = delta % (Math.PI * 2) === 0 ? Math.PI * 2 : delta
+      // 差值溢出成 ±Infinity（例如 ±Number.MAX_VALUE 相减）：角度已经大到
+      // 失去几何意义，既归不出一圈也画不出点（1e308 弧度附近相邻 0.8 弧度的
+      // 余弦值在 double 里完全相同），显式跳过而不是猜。
+      if (!Number.isFinite(end - start)) {
+        return {
+          skip: 'arc-degenerate',
+          reason:
+            `圆弧起止角（${start} rad → ${end} rad）的差值溢出为 ±Infinity：` +
+            '角度超出可表示的差值范围，无法确定扫过的圆心角，按畸形圆弧跳过。',
+        }
+      }
+      // DXF 的 ARC 角度按逆时针从 start 到 end；跨 0 / 2π 的弧由 arcSweep
+      // 有界归一化（不在这里用可能不终止的 while 累加）。
+      sweep = arcSweep(start, end)
     }
 
     // 圆 / 弧的圆心 z：`elevation`（P6.2 起契约透出）缺省 0。
@@ -1637,7 +1671,7 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
   }
 }
 
-/** ARC 的圆心角（与离散段数用同一口径；畸形输入按整圈兜底）。 */
+/** ARC 的圆心角（与离散段数用同一 `arcSweep` 口径；畸形输入按整圈兜底）。 */
 function sweepOfArc(entity: DraftEntity): number {
   const start = entity.points[3]
   const end = entity.points[4]
@@ -1649,7 +1683,5 @@ function sweepOfArc(entity: DraftEntity): number {
   ) {
     return Math.PI * 2
   }
-  let delta = end - start
-  while (delta <= 0) delta += Math.PI * 2
-  return delta % (Math.PI * 2) === 0 ? Math.PI * 2 : delta
+  return arcSweep(start, end)
 }
