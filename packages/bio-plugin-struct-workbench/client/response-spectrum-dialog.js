@@ -36,7 +36,9 @@ import { createDialogKit, ensureDialogFormStyles, messageOf } from './load-edito
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const RESPONSE_SPECTRUM_DIALOG_ID = 'struct-workbench.definitions.response-spectrum'
 
-const DIALOG_SIZE = { size: 'xwide' }
+// P336：表单多了「周期 - 谱值曲线」面板，xwide 的缺省 660 高会把它裁在
+// 页脚后面；显式 740 让点列 + 曲线同屏（视口更矮时平台仍会夹到可视区）。
+const DIALOG_SIZE = { size: 'xwide', height: 740 }
 
 /** 谱值单位（与契约包 `RESPONSE_SPECTRUM_UNITS` 同值；界面只做显示）。 */
 export const SPECTRUM_UNIT_OPTIONS = [
@@ -190,6 +192,433 @@ export function responseSpectrumSummary(spectrum, usageCount = 0) {
   )
 }
 
+/* ── 周期 - 谱值曲线（纯函数 + 原生 SVG，不引入图表库） ─────────── */
+
+/**
+ * 曲线画布（viewBox 坐标）。显示时 `width:100%` 等比缩放，所以窄窗口下
+ * 仍然完整可见；刻度与字体是 SVG 单位，不随窗口换行。
+ */
+const SPECTRUM_CHART_WIDTH = 640
+const SPECTRUM_CHART_HEIGHT = 208
+const SPECTRUM_CHART_PADDING = { top: 14, right: 18, bottom: 36, left: 60 }
+/** 谱值轴顶部留 8% 余量：峰值贴着上边框会看不清点。 */
+const SPECTRUM_CHART_HEADROOM = 1.08
+
+/** 刻度步长取 1 / 2 / 5 × 10^n，保证刻度是"好读的圆整数"。 */
+function niceTickStep(span, target) {
+  const rough = span / Math.max(1, target)
+  if (!Number.isFinite(rough) || rough <= 0) return 1
+  const magnitude = 10 ** Math.floor(Math.log10(rough))
+  const residual = rough / magnitude
+  const factor = residual >= 5 ? 10 : residual >= 2 ? 5 : residual >= 1 ? 2 : 1
+  return factor * magnitude
+}
+
+function decimalsForStep(step) {
+  if (!(step > 0)) return 0
+  return Math.min(6, Math.max(0, Math.ceil(-Math.log10(step)) + 1))
+}
+
+/** 数字 → 刻度文字：去尾零，避免「0.30000000000004」。 */
+function formatChartNumber(value, decimals = 3) {
+  if (!Number.isFinite(value)) return ''
+  const text = value.toFixed(decimals)
+  return text.replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1')
+}
+
+/**
+ * 区间内的刻度值（含端点附近），最多 12 个。
+ *
+ * 纯函数：同一组参数永远得到同一串刻度，真机与单测可逐值比对。
+ */
+function tickValues(min, max, target = 5) {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) {
+    return Number.isFinite(min) ? [min] : []
+  }
+  const step = niceTickStep(max - min, target)
+  const decimals = decimalsForStep(step)
+  const start = Math.ceil(min / step - 1e-9) * step
+  const values = []
+  for (let value = start; value <= max + step * 1e-9 && values.length < 12; value += step) {
+    values.push(Number(value.toFixed(decimals)))
+  }
+  return values.length > 0 ? values : [min, max]
+}
+
+/**
+ * 草稿点列 → 曲线几何（纯函数）。
+ *
+ * 只画**有效**点（周期有限且 ≥ 0、谱值有限且 ≥ 0）；非法/空格不参与绘图。
+ * 点按周期升序排列后再连线（与点列校验的"严格升序"是两件事：这里只保证
+ * 画出来的折线不会来回折返，校验仍按用户输入顺序报错）。
+ *
+ * 返回 `{ empty, reason, points, path, xTicks, yTicks, plot, domain, ... }`：
+ *  - `empty === true` 时 `reason` 是 `'empty'`（没有点）或 `'invalid'`
+ *    （有点但全非法），界面据此显示空态；
+ *  - `points[i].x/y` 是 viewBox 坐标，`path` 是 SVG path 的 `d`；
+ *  - `domain` 是实际画出的坐标范围（单测断言用）。
+ *
+ * @param {Array<{period?: string|number, value?: string|number}>} points
+ * @param {{unit?: 'm'|'m/s²', width?: number, height?: number}} [options]
+ */
+export function spectrumChartModel(points, options = {}) {
+  const width = Number.isFinite(options.width) && options.width > 0
+    ? options.width
+    : SPECTRUM_CHART_WIDTH
+  const height = Number.isFinite(options.height) && options.height > 0
+    ? options.height
+    : SPECTRUM_CHART_HEIGHT
+  const unit = options.unit === 'm' ? 'm' : 'm/s²'
+  const rawPoints = Array.isArray(points) ? points : []
+  const padding = { ...SPECTRUM_CHART_PADDING }
+  const plot = {
+    x: padding.left,
+    y: padding.top,
+    width: Math.max(1, width - padding.left - padding.right),
+    height: Math.max(1, height - padding.top - padding.bottom),
+  }
+  const base = {
+    width,
+    height,
+    padding,
+    plot,
+    unit,
+    totalCount: rawPoints.length,
+    invalidCount: 0,
+    empty: true,
+    reason: 'empty',
+    points: [],
+    path: '',
+    xTicks: [],
+    yTicks: [],
+    domain: null,
+  }
+
+  const parsed = []
+  for (const [index, point] of rawPoints.entries()) {
+    const period = numberFromText(point?.period)
+    const value = numberFromText(point?.value)
+    if (period === undefined || period < 0) continue
+    if (value === undefined || value < 0) continue
+    parsed.push({ index, period, value })
+  }
+  base.invalidCount = rawPoints.length - parsed.length
+  if (parsed.length === 0) {
+    // 新建草稿只有一个"周期 0、谱值空"的占位点：还没输入谱值时是**空态**，
+    // 不是"非法"——别一打开就报错。用户真的填了非数字/负数才算非法。
+    const typedValue = rawPoints.some(
+      (point) => typeof point?.value === 'number' || String(point?.value ?? '').trim() !== '',
+    )
+    return { ...base, reason: typedValue ? 'invalid' : 'empty' }
+  }
+  parsed.sort((left, right) => left.period - right.period || left.index - right.index)
+
+  const periods = parsed.map((entry) => entry.period)
+  const values = parsed.map((entry) => entry.value)
+  let periodMin = Math.min(...periods)
+  let periodMax = Math.max(...periods)
+  if (!(periodMax > periodMin)) {
+    // 单点 / 所有周期相同：给一根 0.5 s 的对称小窗口，点落在中间。
+    periodMin = Math.max(0, periodMin - 0.5)
+    periodMax = periodMax + 0.5
+  }
+  const valueMin = 0
+  let valueMax = Math.max(...values) * SPECTRUM_CHART_HEADROOM
+  if (!Number.isFinite(valueMax) || !(valueMax > 0)) valueMax = 1
+
+  const xOf = (period) =>
+    plot.x + ((period - periodMin) / (periodMax - periodMin)) * plot.width
+  const yOf = (value) =>
+    plot.y + plot.height - ((value - valueMin) / (valueMax - valueMin)) * plot.height
+
+  const chartPoints = parsed.map((entry) => ({
+    index: entry.index,
+    period: entry.period,
+    value: entry.value,
+    x: Number(xOf(entry.period).toFixed(2)),
+    y: Number(yOf(entry.value).toFixed(2)),
+  }))
+  const path = chartPoints.length < 2
+    ? ''
+    : chartPoints
+        .map((entry, index) => `${index === 0 ? 'M' : 'L'}${entry.x} ${entry.y}`)
+        .join(' ')
+  const xStep = niceTickStep(periodMax - periodMin, 5)
+  const yStep = niceTickStep(valueMax - valueMin, 5)
+  const xTicks = tickValues(periodMin, periodMax, 5).map((value) => ({
+    value,
+    x: Number(xOf(value).toFixed(2)),
+    label: formatChartNumber(value, decimalsForStep(xStep) + 1),
+  }))
+  const yTicks = tickValues(valueMin, valueMax, 5).map((value) => ({
+    value,
+    y: Number(yOf(value).toFixed(2)),
+    label: formatChartNumber(value, decimalsForStep(yStep) + 1),
+  }))
+
+  return {
+    ...base,
+    empty: false,
+    reason: null,
+    invalidCount: rawPoints.length - parsed.length,
+    points: chartPoints,
+    path,
+    xTicks,
+    yTicks,
+    domain: { periodMin, periodMax, valueMin, valueMax },
+  }
+}
+
+/**
+ * 把曲线画进 `host`：SVG 折线 + 坐标轴 + 刻度 + 单位、每个数据点一个小圆点；
+ * 空/非法点列显示空态文字。返回本次的几何模型（测试可直接断言点数/范围）。
+ *
+ * 不依赖任何图表库：只用 `createElementNS` 建 SVG 节点，颜色/线宽全部由
+ * 注入样式里的 `--bio-*` token 决定（深浅色主题自动跟随）。
+ */
+function renderSpectrumChart(host, doc, points, unit) {
+  const model = spectrumChartModel(points, { unit })
+  host.replaceChildren()
+  host.setAttribute('data-chart-empty', model.empty ? 'true' : 'false')
+  if (model.empty) {
+    const note = doc.createElement('p')
+    note.className = 'rs-chart-empty'
+    note.textContent = t(
+      model.reason === 'invalid'
+        ? 'workbench.response-spectrum.chart-invalid'
+        : 'workbench.response-spectrum.chart-empty',
+    )
+    host.append(note)
+    host.setAttribute('aria-label', note.textContent)
+    return model
+  }
+
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('class', 'rs-chart-svg')
+  svg.setAttribute('viewBox', `0 0 ${String(model.width)} ${String(model.height)}`)
+  svg.setAttribute('role', 'img')
+  svg.setAttribute(
+    'aria-label',
+    t('workbench.response-spectrum.chart-summary', {
+      count: String(model.points.length),
+      periodMin: formatChartNumber(model.domain.periodMin, 3),
+      periodMax: formatChartNumber(model.domain.periodMax, 3),
+      valueMax: formatChartNumber(model.domain.valueMax, 3),
+      unit: model.unit,
+    }),
+  )
+  const add = (tag, attributes) => {
+    const node = doc.createElementNS('http://www.w3.org/2000/svg', tag)
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value))
+    svg.append(node)
+    return node
+  }
+
+  // 网格线先画，折线与点在网格之上。
+  for (const tick of model.xTicks) {
+    add('line', {
+      class: 'rs-chart-grid',
+      x1: tick.x,
+      x2: tick.x,
+      y1: model.plot.y,
+      y2: model.plot.y + model.plot.height,
+    })
+  }
+  for (const tick of model.yTicks) {
+    add('line', {
+      class: 'rs-chart-grid',
+      x1: model.plot.x,
+      x2: model.plot.x + model.plot.width,
+      y1: tick.y,
+      y2: tick.y,
+    })
+  }
+  // 坐标轴：只画左、下两条，避免四边框。
+  add('line', {
+    class: 'rs-chart-axis',
+    x1: model.plot.x,
+    x2: model.plot.x,
+    y1: model.plot.y,
+    y2: model.plot.y + model.plot.height,
+  })
+  add('line', {
+    class: 'rs-chart-axis',
+    x1: model.plot.x,
+    x2: model.plot.x + model.plot.width,
+    y1: model.plot.y + model.plot.height,
+    y2: model.plot.y + model.plot.height,
+  })
+  for (const tick of model.xTicks) {
+    const text = add('text', {
+      class: 'rs-chart-tick',
+      x: tick.x,
+      y: model.plot.y + model.plot.height + 14,
+      'text-anchor': 'middle',
+    })
+    text.textContent = tick.label
+  }
+  for (const tick of model.yTicks) {
+    const text = add('text', {
+      class: 'rs-chart-tick',
+      x: model.plot.x - 6,
+      y: tick.y + 3,
+      'text-anchor': 'end',
+    })
+    text.textContent = tick.label
+  }
+  const xLabel = add('text', {
+    class: 'rs-chart-axis-label',
+    x: model.plot.x + model.plot.width / 2,
+    y: model.height - 6,
+    'text-anchor': 'middle',
+  })
+  xLabel.textContent = t('workbench.response-spectrum.chart-axis-period')
+  const yLabel = add('text', {
+    class: 'rs-chart-axis-label',
+    x: 12,
+    y: model.plot.y + model.plot.height / 2,
+    'text-anchor': 'middle',
+    transform: `rotate(-90 12 ${String(model.plot.y + model.plot.height / 2)})`,
+  })
+  yLabel.textContent = t('workbench.response-spectrum.chart-axis-value', { unit: model.unit })
+
+  if (model.path !== '') {
+    add('path', { class: 'rs-chart-line', d: model.path })
+  }
+  for (const point of model.points) {
+    const circle = add('circle', {
+      class: 'rs-chart-point',
+      cx: point.x,
+      cy: point.y,
+      r: 2.6,
+    })
+    const title = doc.createElementNS('http://www.w3.org/2000/svg', 'title')
+    title.textContent = t('workbench.response-spectrum.chart-point', {
+      period: formatChartNumber(point.period, 3),
+      value: formatChartNumber(point.value, 3),
+      unit: model.unit,
+    })
+    circle.append(title)
+  }
+  host.append(svg)
+  host.setAttribute('aria-label', svg.getAttribute('aria-label'))
+  return model
+}
+
+/** 曲线面板样式：只用 token（深浅主题自动跟随），SVG 宽度随容器缩放。 */
+export const RESPONSE_SPECTRUM_STYLES = `
+.rs-points-title {
+  margin-top: var(--bio-space-1);
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-sm);
+  font-weight: 600;
+}
+
+/* 点列：序号 / 周期 / 谱值 / 删除 四列一行，行高与表单其它行一致。
+   之前点行没有样式，每个输入框独占一整行，3 个点就把曲线挤出可视区。 */
+.rs-points-host {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rs-point-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) minmax(0, 1fr) 24px;
+  gap: 6px;
+  align-items: center;
+}
+
+.rs-point-row > .bio-ui-input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* 原生 input 带 rs-period / rs-value 类（kit.number 的 className 落在 input 上）。 */
+.rs-point-row .rs-period,
+.rs-point-row .rs-value {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.rs-point-index {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  text-align: right;
+}
+
+.rs-point-remove {
+  justify-self: start;
+  width: 24px;
+  min-width: 24px;
+  padding: 0;
+}
+
+.rs-chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  margin-top: var(--bio-space-2);
+  padding: var(--bio-space-1) var(--bio-space-2) var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-bg);
+}
+
+.rs-chart-title {
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-sm);
+  font-weight: 600;
+}
+
+.rs-chart-body { min-height: 120px; }
+
+/* viewBox + width:100%：容器变窄时整张图等比缩小，不出现横向滚动条。 */
+.rs-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.rs-chart-grid { stroke: var(--bio-line); stroke-width: 1; }
+.rs-chart-axis { stroke: var(--bio-muted); stroke-width: 1; }
+.rs-chart-tick,
+.rs-chart-axis-label { fill: var(--bio-muted); font-size: 10px; }
+.rs-chart-line {
+  fill: none;
+  stroke: var(--bio-accent);
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+.rs-chart-point {
+  fill: var(--bio-bg);
+  stroke: var(--bio-accent);
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+}
+.rs-chart-empty {
+  margin: 0;
+  padding: var(--bio-space-3) 0;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-sm);
+  text-align: center;
+}
+`
+
+const styledSpectrumDocuments = new WeakSet()
+
+/** 注入曲线 / 点列样式；没有注入器的旧宿主只失去观感。 */
+function ensureResponseSpectrumStyles(api, doc) {
+  if (doc === null || doc === undefined || styledSpectrumDocuments.has(doc)) return
+  if (typeof api?.injectStylesOnce !== 'function') return
+  try {
+    api.injectStylesOnce('bio-workbench.response-spectrum', RESPONSE_SPECTRUM_STYLES, { doc })
+    styledSpectrumDocuments.add(doc)
+  } catch (error) {
+    console.warn('[bio-workbench-client] 反应谱样式注入失败', error)
+  }
+}
+
 /**
  * 打开命名反应谱库对话框。
  *
@@ -254,6 +683,7 @@ export function openResponseSpectrumDialog(api, options = {}) {
   const doc = frame.doc
   const kit = createDialogKit(api, doc)
   ensureDialogFormStyles(api, doc)
+  ensureResponseSpectrumStyles(api, doc)
 
   const nameInput = kit.text({
     className: 'rs-name',
@@ -305,6 +735,14 @@ export function openResponseSpectrumDialog(api, options = {}) {
       refresh()
     },
   })
+  // 曲线面板：当前草稿点列的 period → value 折线。刷新与点列编辑同一入口
+  //（refresh()），所以改点、换谱、重开窗口都会重画。
+  const chartPanel = kit.element('section', 'rs-chart')
+  const chartTitle = kit.element('div', 'rs-chart-title', t('workbench.response-spectrum.chart-title'))
+  const chartHost = kit.element('div', 'rs-chart-body')
+  chartPanel.setAttribute('aria-label', t('workbench.response-spectrum.chart-title'))
+  chartPanel.append(chartTitle, chartHost)
+
   const usageText = kit.note('rs-usage', '', 'muted')
   const fieldsError = kit.note('rs-fields-error', '', 'error')
   fieldsError.hidden = true
@@ -318,9 +756,12 @@ export function openResponseSpectrumDialog(api, options = {}) {
     pointsTitle,
     pointsHost,
     addPointButton.element,
+    chartPanel,
     fieldsError,
     usageText,
   )
+  // 初始空草稿也要有明确的空态（而不是一块空白面板）。
+  renderSpectrumChart(chartHost, doc, draft.points, draft.unit)
 
   const fields = new Map([
     ['responseSpectrum.name', { control: nameInput, field: nameField }],
@@ -413,6 +854,8 @@ export function openResponseSpectrumDialog(api, options = {}) {
     frame.deleteButton.disabled = saving || currentId === null
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     updateUsage()
+    // 点列 / 单位变化立即重画曲线（与校验同一个入口，避免两套失效条件）。
+    renderSpectrumChart(chartHost, doc, draft.points, draft.unit)
   }
 
   /** 重建点列表格（增删行时重建；单格编辑只改草稿，不重建以免丢焦点）。 */

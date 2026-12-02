@@ -1,0 +1,66 @@
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:46025/
+PASS ① 服务端 profile = struct：struct
+PASS ① 门式刚架打开（模型树 / 画布就绪）
+PASS ② 模型树有滚动 body（.bio-tree-scroll）
+PASS ② 不再有置顶的独立材料块（.bio-tree-definitions 已移除）：0
+PASS ② 模型树容器内没有 thead（材料组不在表头行）：0
+PASS ② 材料组头在树 body 内
+PASS ② 材料是树 body 的第 1 组：materials
+PASS ② 16 个分组头都在同一个 body 里：16
+PASS ② 材料组在 DOM 里只有一份（不同时出现在别处）：1
+PASS ② 折叠态只显示 + 符号：+
+PASS ② 其余 9 组组头也是同一套 +/− 符号：["+"]
+PASS ② 组头没有“展开/折叠”文字：+材料1
+PASS ② 组头 role=button（键盘可达）：button
+PASS ② 组头 tabindex=0：0
+PASS ② 材料组默认折叠（aria-expanded=false）：false
+PASS ② 键盘 Enter 展开材料组：true
+PASS ② 展开态只显示 − 符号：−
+PASS ② 展开后材料行出现：1
+PASS ② 材料行在树 body 内（随主树滚动）
+PASS ② 材料行是真实材料 C30：C30被 4 根引用
+PASS ② 键盘展开后焦点仍在组头
+PASS ② 键盘 Space 折叠材料组：false
+PASS ② 折叠回 + 符号：+
+PASS ② 折叠后材料行不可见：0
+PASS ② 点击组头展开（+ → −）：true
+PASS ② 点击组头不误触选择（选中行数不变）：0 → 0
+PASS ② 点击组头不误触表头排序：0 → 0
+PASS ② 材料行可点（虚拟列表行）
+PASS ② 点材料行后出现选中行：1
+PASS ③ 新建谱（空点列）显示空态：true
+PASS ③ 空态不画 SVG / 没有数据点
+PASS ③ 空态有可读说明：暂无可绘制的点：先在上面的点列里填周期与谱值。
+PASS ③ 新工作区还没有已保存的谱：0
+PASS ③ 有效点列画出曲线（空态消失）：false
+PASS ③ 曲线用 SVG 折线（原生 SVG，无图表库）
+PASS ③ SVG 用 viewBox（宽度随容器缩放）：0 0 640 208
+PASS ③ 每个数据点一个小圆点：3 个点：3
+PASS ③ 折线 path 连接 3 个点：M60 25.7 L247.33 66.67 L622 136.89
+PASS ③ 有 x / y 两条坐标轴：2
+PASS ③ 有刻度线（x + y）：7
+PASS ③ x 轴标题带单位 s：["周期 T (s)","谱值（m/s²）"]
+PASS ③ y 轴标题带文档单位 m/s²：["周期 T (s)","谱值（m/s²）"]
+PASS ③ SVG 有 img 语义（读屏可读）
+PASS ③ SVG aria-label 概述点数：周期 - 谱值曲线：3 个点，周期 0–1.5 s，谱值 0–2.7 m/s²
+PASS ③ 数据点 x 坐标都在绘图区内：[60,247.33,622]
+PASS ③ 数据点 y 坐标都在绘图区内：[25.7,66.67,136.89]
+PASS ③ 折线颜色用 --bio-accent token：rgb(11, 110, 168) / rgb(11, 110, 168)
+PASS ③ 改点后仍是 3 个圆点
+PASS ③ 点列编辑立即重画曲线：M60 25.7 L247.33 66.67 L622 136.89 → M60 25.7 L247.33 66.67 L622 101.78
+PASS ③ 单点非法时仍画有效点（不整张空白）：false
+PASS ③ 非法点被跳过：只剩 2 个有效点：2
+PASS ③ 清空一个点的谱值后不计入曲线：2
+PASS ③ 深浅色主题下折线颜色跟随 token：{"before":"rgb(11, 110, 168)","after":"rgb(76, 194, 255)"}
+PASS ③ 保存后列表出现一条谱：1
+PASS ③ 列表行显示谱名：P336 验收谱 · m/s² · 3 点 · ζ=0.05
+PASS ③ 保存没有 footer 错误
+PASS ③ 新建谱清空曲线（回到空态）：true
+PASS ③ 切回已保存谱立即重画 3 个点：3
+PASS ③ 切换谱后不再是空态：false
+PASS ③ 重开对话框后曲线存在
+PASS ③ 重开对话框后仍画 3 个点：3
+PASS ③ 重开对话框不是空态（自动选中已保存谱）：false
+PASS ③ 全流程 0 pageerror / console error
+
+P336 结果：63 / 63 PASS

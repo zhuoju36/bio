@@ -23,6 +23,10 @@
  * 固定在顶部会挤掉真正需要滚动的条目区。这是任务允许的两种实现之一
  * （"把组头行放在扁平数组里参与虚拟化"）。
  *
+ * 组头的展开/折叠控件是 **`+` / `−`**（P336）：不带“展开/折叠”文字，鼠标点击
+ * 或 Enter / Space 都可切换，`aria-expanded` 给读屏。材料组是扁平数组第 1 组，
+ * 与其余 9 组共用同一个滚动 body——不再单独置顶成一条“表头”。
+ *
  * 为什么**不再按特化分组**：设计稿左栏是"按对象类型找东西"的导航（用户点
  * 构件看属性、点阶段看活动集），分组的种类语义与成员归属属于声明它的特化，
  * 由服务端 `resolve()` 决定、并按 ADR-0017 §三 / ADR-0033 **不存进文档**。浏览器拿不到那份注册表时按标高回退会造出第二套权威
@@ -110,27 +114,6 @@ export const MODEL_TREE_STYLES = `
   height: 100%;
   min-height: 0;
   flex: 1 1 auto;
-}
-
-/* P319：材料分区（Tree 原语）是虚拟列表上方的一块独立滚动区。定义条目通常
- * 只有几个；给它 40% 的上限是为了在"材料特别多"时也不挤掉下面的主要节点区。 */
-.bio-tree-definitions {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  max-height: 40%;
-  min-height: 0;
-  overflow: hidden;
-  padding: var(--bio-space-1) var(--bio-space-2) 0;
-  border-bottom: 1px solid var(--bio-line);
-}
-
-/* P324：Tree 虚拟窗口要自己成为滚动容器（高度受父级 max-height 约束），
-   否则行高总和把外层撑开、组件收不到 scroll 事件、窗口永不更新。 */
-.bio-tree-definitions > .bio-ui-tree {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
 }
 
 /* 标题行：左侧标题、右侧「全部展开 / 全部折叠」两端布局。
@@ -288,6 +271,20 @@ export const MODEL_TREE_STYLES = `
   width: 12px;
   color: var(--bio-muted);
   font-size: 10px;
+}
+
+/* P336：组头的展开/折叠是 +/− 符号，字号比普通行箭头大一档才看得清；
+   组头可聚焦（Enter / Space 切换），焦点环贴在行内不撑高行高。 */
+.bio-tree-group-header .bio-tree-row-arrow {
+  width: 14px;
+  font-size: 12px;
+  line-height: 1;
+  text-align: center;
+}
+
+.bio-tree-group-header:focus-visible {
+  outline: 2px solid var(--bio-accent);
+  outline-offset: -2px;
 }
 
 .bio-tree-row-label {
@@ -1711,11 +1708,28 @@ function createTreeRowFactory(ownerDocument, rows, view) {
         }
         handleTreeRowClick(row, view)
       })
+      // P336：组头的展开/折叠也走键盘（Enter / Space）。监听器只在行创建时
+      // 绑一次，行复用时按 data-index 现查当前行——不用旧行的闭包。
+      element.addEventListener('keydown', (event) => {
+        if (element.dataset.treeKind !== 'group-header') return
+        const key = event?.key
+        if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return
+        event.preventDefault?.()
+        const at = Number(element.dataset.index)
+        const row = rows[at]
+        if (row?.kind !== 'group-header') return
+        view?.ui?.toggleGroup?.(row.group, { focus: true })
+      })
     }
 
     const children = ensureRowChildren(element, ownerDocument)
     for (const child of children) resetRowChild(child)
     clearRowDataset(element)
+    // 行复用：上一行可能是可聚焦的组头，改成普通行前清掉键盘/ARIA 语义。
+    element.removeAttribute('role')
+    element.removeAttribute('tabindex')
+    element.removeAttribute('aria-expanded')
+    element.removeAttribute('aria-label')
 
     const depth = typeof model?.depth === 'number' ? model.depth : 0
     applyRowBox(element, depth)
@@ -1744,9 +1758,15 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (model.kind === 'group-header') {
       element.className = 'bio-tree-row bio-tree-group-header'
       element.dataset.groupHeader = model.groupKey
-      arrow.textContent = model.collapsed ? '▸' : '▾'
+      // P336：展开/折叠只给符号，不给文字（+ 折叠 / − 展开；读屏靠 aria-expanded）。
+      arrow.textContent = model.collapsed ? '+' : '−'
       label.textContent = model.label
       if (model.badge !== undefined) badge.textContent = model.badge
+      // 组头可聚焦、可回车/空格切换：虚拟列表没有 role=tree，所以按按钮语义给。
+      element.setAttribute('role', 'button')
+      element.setAttribute('tabindex', '0')
+      element.setAttribute('aria-expanded', model.collapsed ? 'false' : 'true')
+      element.setAttribute('aria-label', model.label)
       return element
     }
 
@@ -1928,84 +1948,6 @@ function renderTreeHeading(view, state) {
 }
 
 /** 纯函数：视图状态 → 模型树 vnode。 */
-/**
- * 材料分区 → Tree 节点。
- *
- * 行为与虚拟列表里的材料组保持一致：
- *  - 组头可折叠（点击组头 / 点箭头 / →← 键）→ `view.ui.toggleGroup`；
- *  - 材料行只读可点：选中引用它的构件并过滤构件表（`handleTreeRowClick`）；
- *  - 空组说明行可点进「定义 → 材料…」对话框（与其它定义组一致）。
- */
-function definitionsTreeProps(group, view) {
-  const items = []
-  const total = Number(group?.items?.length ?? 0)
-  for (let index = 0; index < total; index += 1) items.push(group.items[index])
-  const expanded = view?.ui?.isCollapsed?.(group) !== true
-  const children = items.length === 0
-    ? [
-        {
-          id: `${group.key}:empty`,
-          label: String(group.empty ?? ''),
-          selectable: false,
-          renameable: false,
-          className: 'bio-tree-note',
-          dataset: { 'data-item-kind': 'note' },
-        },
-      ]
-    : items.map((item) => ({
-        id: `${group.key}:${String(item?.id ?? 0)}`,
-        label: String(item?.label ?? ''),
-        ...(typeof item?.detail === 'string' ? { detail: item.detail } : {}),
-        ...(typeof item?.title === 'string' ? { title: item.title } : {}),
-        icon: '◇',
-        dataset: {
-          'data-item-kind': String(item?.kind ?? 'material'),
-          'data-item-id': String(item?.id ?? 0),
-        },
-        className: 'bio-tree-item',
-      }))
-  const badge = groupBadgeText(group)
-  return {
-    nodes: [
-      {
-        id: group.key,
-        label: String(group.label ?? ''),
-        ...(badge === undefined ? {} : { badge }),
-        selectable: false,
-        dataset: { 'data-group-header': group.key },
-        className: 'bio-tree-group-header',
-        children,
-      },
-    ],
-    ariaLabel: String(group.label ?? ''),
-    selectionMode: 'single',
-    // P324 B2：材料分区也可能有上千条（库材料/批量导入），走 Tree 虚拟窗口；
-    // 行高与既有树行一致，焦点/展开/行内重命名语义不变。
-    virtualize: true,
-    rowHeight: 24,
-    overscan: 6,
-    fallbackViewportHeight: 320,
-    expanded: expanded ? [group.key] : [],
-    selected: items
-      .filter((item) => item?.selected === true)
-      .map((item) => `${group.key}:${String(item?.id ?? 0)}`),
-    onExpandedChange: () => view?.ui?.toggleGroup?.(group),
-    onActivate: (node) => {
-      if (node.id === group.key) {
-        view?.ui?.toggleGroup?.(group)
-        return
-      }
-      if (node.id === `${group.key}:empty`) {
-        handleTreeRowClick({ kind: 'note', text: group.empty, action: group.emptyAction }, view)
-        return
-      }
-      const index = items.findIndex((item) => `${group.key}:${String(item?.id ?? 0)}` === node.id)
-      const item = items[index]
-      if (item !== undefined) handleTreeRowClick({ kind: 'item', item, depth: 1 }, view)
-    },
-  }
-}
-
 export function renderModelTree(view) {
   // 注入只做一次（WeakSet 按文档）；没有注入器的旧宿主只失去观感。
   // 这里用全局 document 覆盖"空树"分支——它没有 mountTree 的滚动容器可取 doc。
@@ -2031,17 +1973,10 @@ export function renderModelTree(view) {
   view?.ui?.autoExpandForSelection?.(view.selection)
 
   const collapsed = (group) => view?.ui?.isCollapsed?.(group) === true
-  // P319：宿主提供统一 Tree 时，材料分区（第一个组）走 Tree；其余组仍走
-  // 虚拟列表——10 万构件的拍平/懒加载契约不变。没有 Tree 的旧宿主保持原样。
-  const definitionsGroup =
-    typeof view?.api?.ui?.Tree === 'function'
-      ? model.groups.find((group) => group?.key === 'materials')
-      : undefined
-  const listModel =
-    definitionsGroup === undefined
-      ? model
-      : { ...model, groups: model.groups.filter((group) => group !== definitionsGroup) }
-  const rows = flattenModelTree(listModel, {
+  // P336：材料组不再单独置顶成“表头块”，而是作为扁平数组里的第 1 组，
+  // 与其余 9 组共用同一个滚动 body —— 材料行随主树一起滚动。
+  // 10 万构件的拍平 / 懒加载契约不变（材料组同样受 limitFor 限制）。
+  const rows = flattenModelTree(model, {
     isCollapsed: collapsed,
     limitFor: (group) => view?.ui?.limitFor?.(group?.key) ?? TREE_LIST_LIMIT,
   })
@@ -2082,19 +2017,6 @@ export function renderModelTree(view) {
             t('workbench.tree.show-all-stages'),
           ),
         ),
-    definitionsGroup === undefined
-      ? null
-      : h('div', {
-          class: 'bio-tree-definitions',
-          dataset: { treeDefinitions: definitionsGroup.key },
-          ref: (element) =>
-            view?.ui?.mountDefinitions?.(
-              element,
-              (doc) =>
-                view.api.ui.Tree(definitionsTreeProps(definitionsGroup, view), { doc }),
-              (tree) => tree.update(definitionsTreeProps(definitionsGroup, view)),
-            ),
-        }),
     h('div', {
       class: 'bio-tree-scroll',
       dataset: { treeScroll: '1' },
@@ -2153,18 +2075,29 @@ function selectionIdentityOf(selection) {
 }
 
 /**
- * 当前焦点所在的树行 id（焦点可能在行内的按钮/重命名输入框上，要往上找）。
+ * 重绘后把焦点还给刚用键盘切换的组头。
  *
- * 只用于"重绘后把焦点还回同一行"；拿不到时返回 `null`，调用方不猜。
+ * 虚拟列表只渲染可见窗口，所以先看该组头是否已渲染；不在窗口里就先
+ * `scrollToIndex` 把它滚进来。整棵新面板此刻可能还挂在游离容器里
+ *（renderDom 先建树、paint 末尾才 replaceChildren），对游离节点 focus()
+ * 不生效，因此等这一帧挂载完成后再聚焦；节点已断开就放弃。
  */
-function focusedTreeRowId(ownerDocument) {
-  let node = ownerDocument?.activeElement ?? null
-  for (let guard = 0; guard < 32 && node !== null; guard += 1) {
-    const id = node?.dataset?.treeId
-    if (typeof id === 'string' && id !== '') return id
-    node = node?.parentNode ?? null
-  }
-  return null
+function focusGroupHeader(host, list, rows, groupKey) {
+  const index = rows.findIndex(
+    (row) => row?.kind === 'group-header' && row.groupKey === groupKey,
+  )
+  if (index < 0) return
+  const range = list?.visibleRange
+  const rendered = range !== undefined && index >= range.start && index < range.end
+  if (!rendered) list?.scrollToIndex?.(index)
+  const selector = `[data-group-header="${String(groupKey).replace(/["\\]/g, '\\$&')}"]`
+  const findRow = () => host.querySelector?.(selector) ?? null
+  queueMicrotask(() => {
+    const row = findRow()
+    if (row === null || typeof row.focus !== 'function') return
+    if (row.isConnected === false) return
+    row.focus()
+  })
 }
 
 /**
@@ -2204,8 +2137,11 @@ function createModelTreeUi(repaint, store) {
   /** 上一次选择身份：同一次选择重复重绘时不再自动展开。 */
   let lastSelectionIdentity = null
   let currentList = null
-  /** P319：材料分区的 Tree 句柄（每次绘制由 mountDefinitions 换新）。 */
-  let definitionsTree = null
+  /**
+   * 键盘切换组头后，重绘完成要把焦点还回同一个组头（否则一次 Enter 之后
+   * 焦点掉到 body，第二次按键失效）。值为空表示本次重绘不需要还焦点。
+   */
+  let pendingFocusGroup = null
   let identityInitialized = false
   let lastIdentity = null
 
@@ -2228,8 +2164,7 @@ function createModelTreeUi(repaint, store) {
       limits.clear()
       allMode = null
       lastSelectionIdentity = null
-      // 文档换了：材料 Tree 的展开/选中都来自旧文档，销毁后按新状态重建。
-      destroyDefinitions()
+      pendingFocusGroup = null
       scrollTops.set('tree', 0)
     }
   }
@@ -2254,23 +2189,19 @@ function createModelTreeUi(repaint, store) {
     currentList = null
   }
 
-  /** 销毁上一帧的材料 Tree（每次绘制都会换一个新的）。 */
-  const destroyDefinitions = () => {
-    if (definitionsTree === null) return
-    try {
-      definitionsTree.destroy()
-    } catch (error) {
-      console.error('[bio-workbench-client] 模型树材料分区销毁失败', error)
-    }
-    definitionsTree = null
-  }
-
   return {
     isCollapsed(group) {
       syncDocument()
       return collapsedNow(group)
     },
-    toggleGroup(group) {
+    /**
+     * 开关一个组。
+     *
+     * @param {object|string} group 组对象或组 key
+     * @param {{focus?: boolean}} [options] `focus:true` 表示键盘触发，重绘后
+     *   把焦点还回该组头；鼠标点击不需要（鼠标不会把焦点移到 div 上）。
+     */
+    toggleGroup(group, options = {}) {
       const key = typeof group === 'string' ? group : group?.key
       if (typeof key !== 'string') return
       syncDocument()
@@ -2278,6 +2209,7 @@ function createModelTreeUi(repaint, store) {
       // 手动开关落到这一组：先清掉它的"选择自动展开"瞬态，否则用户点了却没反应。
       autoExpanded.delete(key)
       overrides.set(key, next)
+      pendingFocusGroup = options?.focus === true ? key : null
       repaint()
     },
     /**
@@ -2351,55 +2283,14 @@ function createModelTreeUi(repaint, store) {
       list.setCount(rows.length)
       const saved = scrollTops.get('tree') ?? 0
       if (saved > 0) list.scrollToIndex(Math.floor(saved / TREE_ROW_HEIGHT))
-    },
-    /**
-     * P319：材料分区用统一 Tree 渲染（展开/折叠/键盘/选中）。
-     *
-     * 定义组（材料 / 截面）是"先定义、后实例"的导航起点，默认展开、条目少；
-     * 它被单独放在虚拟列表**之前**，因此顺序不变、虚拟列表的滚动不受影响。
-     * 每次绘制换一个 Tree 句柄：句柄的展开/选中都是受控的（来自面板/ui 状态），
-     * 重建不会丢用户操作。
-     */
-    /**
-     * P319：材料分区用统一 Tree 渲染（受控展开/选中）。
-     *
-     * 句柄**跨重绘复用**：每次绘制只 `update()`，不重建根节点。否则键盘
-     * 展开/折叠一次焦点就掉到 body，第二次按键失效；Tree.update 内部会在
-     * "焦点原本在树里"时把焦点还给同一行。
-     */
-    mountDefinitions(host, build, update) {
-      if (host === null || host === undefined) return
-      const ownerDocument = host.ownerDocument
-        ?? (typeof globalThis.document === 'object' ? globalThis.document : undefined)
-      if (ownerDocument === undefined) return
-      // 面板每帧都换一个新的容器节点，Tree 根节点要"搬"过去；移动焦点元素会
-      // 让它失焦。先记下当前焦点行，移动+更新之后再按 id 还回去。
-      const focusedRow = focusedTreeRowId(ownerDocument)
-      if (definitionsTree === null) {
-        definitionsTree = build(ownerDocument)
-      } else {
-        update(definitionsTree)
-      }
-      // 新容器每帧都是新节点；append 会把已有根节点移过来（节点身份不变）。
-      host.append(definitionsTree.element)
-      if (focusedRow !== null) {
-        const row = definitionsTree.element.querySelector(
-          `[data-tree-id="${String(focusedRow).replace(/["\\]/g, '\\$&')}"]`,
-        )
-        // 此刻整棵新面板还挂在**游离**容器里（renderDom 先建树、paint 末尾才
-        // replaceChildren），对游离节点 focus() 不会生效。等这一帧的挂载完成
-        // 后再聚焦；若期间又被替换（节点已断开）就放弃。
-        if (row !== null && typeof row.focus === 'function') {
-          queueMicrotask(() => {
-            if (row.isConnected === false) return
-            row.focus()
-          })
-        }
+      if (pendingFocusGroup !== null) {
+        focusGroupHeader(host, list, rows, pendingFocusGroup)
+        pendingFocusGroup = null
       }
     },
     dispose() {
       destroyCurrent()
-      destroyDefinitions()
+      pendingFocusGroup = null
     },
   }
 }
