@@ -1830,6 +1830,13 @@ export const workbenchMessages = {
     'workbench.response-spectrum.description': '备注',
     'workbench.response-spectrum.description-placeholder': '只做标注，不参与计算',
     'workbench.response-spectrum.points-title': '周期 - 谱值点列（周期严格升序）',
+    'workbench.response-spectrum.chart-title': '曲线（周期 - 谱值）',
+    'workbench.response-spectrum.chart-empty': '暂无可绘制的点：先在上面的点列里填周期与谱值。',
+    'workbench.response-spectrum.chart-invalid': '点列里没有有效的周期 / 谱值（周期 ≥ 0、谱值 ≥ 0），无法绘图。',
+    'workbench.response-spectrum.chart-summary': '周期 - 谱值曲线：{count} 个点，周期 {periodMin}–{periodMax} s，谱值 0–{valueMax} {unit}',
+    'workbench.response-spectrum.chart-axis-period': '周期 T (s)',
+    'workbench.response-spectrum.chart-axis-value': '谱值（{unit}）',
+    'workbench.response-spectrum.chart-point': 'T = {period} s，谱值 {value} {unit}',
     'workbench.response-spectrum.add-point': '添加点',
     'workbench.response-spectrum.remove-point': '删除第 {index} 个点',
     'workbench.response-spectrum.points-empty': '至少要有一个谱点。',
@@ -4574,6 +4581,13 @@ export const workbenchMessages = {
     'workbench.response-spectrum.description': 'Note', // needs-review
     'workbench.response-spectrum.description-placeholder': 'Annotation only; not used in analysis', // needs-review
     'workbench.response-spectrum.points-title': 'Period - value points (periods strictly increasing)', // needs-review
+    'workbench.response-spectrum.chart-title': 'Curve (period - spectral value)', // needs-review
+    'workbench.response-spectrum.chart-empty': 'Nothing to plot yet: fill periods and spectral values in the point list above.', // needs-review
+    'workbench.response-spectrum.chart-invalid': 'No valid period / spectral value in the point list (period ≥ 0, value ≥ 0); cannot draw the curve.', // needs-review
+    'workbench.response-spectrum.chart-summary': 'Period - spectral value curve: {count} points, period {periodMin}–{periodMax} s, value 0–{valueMax} {unit}', // needs-review
+    'workbench.response-spectrum.chart-axis-period': 'Period T (s)', // needs-review
+    'workbench.response-spectrum.chart-axis-value': 'Spectral value ({unit})', // needs-review
+    'workbench.response-spectrum.chart-point': 'T = {period} s, value {value} {unit}', // needs-review
     'workbench.response-spectrum.add-point': 'Add point', // needs-review
     'workbench.response-spectrum.remove-point': 'Delete point {index}', // needs-review
     'workbench.response-spectrum.points-empty': 'At least one spectral point is required.', // needs-review
