@@ -14,22 +14,23 @@ node docs/ui-mockups/real/p319-acceptance.mjs
 
 | 阶段 | profile | 覆盖 |
 |---|---|---|
-| ① | `struct` | 门式刚架：模型树**材料分区**走 Tree（唯一性 / `aria-expanded` / 键盘 →← / 点击材料行选中引用构件）、属性面板走 PropertyInspector（语义表 + 表头 + 行数）、求解后结果面板摘要表走 Table（列定义 / 排序按钮 / `aria-sort` / 行序变化） |
+| ① | `struct` | 门式刚架：模型树**材料组**与其余 9 组同在 `.bio-tree-scroll` 树 body（P336 起不再单独置顶；组头 +/−、`role=button` / `aria-expanded` / Enter·Space、点击组头不误触选择）、属性面板走 PropertyInspector（语义表 + 表头 + 行数）、求解后结果面板摘要表走 Table（列定义 / 排序按钮 / `aria-sort` / 行序变化） |
 | ② | `cad-only` | 命令坞壳（结构与既有 `data-role`/类名）、`line` 逐步提示、完成/取消 chips、坐标落图元、未知命令进历史、Esc 收起提示 |
 | ③ | 页面内 harness | 真实 Chromium 里 `import('/vendor/bio-ui/index.js')` 实例化四个组件：Tree 行内重命名 / 键盘、Table 排序 / 空态 / 行选择 / sticky、PropertyInspector 可编辑 / 错误、CommandDock 补全 / 提交 / 错误历史 |
 
 ## 结果
 
-**60 / 60 PASS**，三段均 **0 非预期 pageerror / console error**。
+**70 / 70 PASS**，三段均 **0 非预期 pageerror / console error**。
 （cad-only 的 `/api/struct/state` 503 是既有预期探测：该 profile 未装配 struct
 插件；脚本单独记为"预期探测"，不影响错误计数。）
 
 关键断言摘录：
 
-- `PASS ① 材料分区走统一 Tree（.bio-tree-definitions [role=tree]）`
-- `PASS ① 材料组在 DOM 里只有一份（虚拟列表不重复画）：1`
-- `PASS ① 键盘 → 展开材料组：true`
-- `PASS ① 键盘 ← 折叠材料组：false`
+- `PASS ① 材料组头在树 body 内（.bio-tree-scroll [data-group-header=materials]）`
+- `PASS ① 模型树容器内没有 thead（材料组不在表头行）：0`
+- `PASS ① 折叠态只显示 + 符号（不是 ▸/文字）：+`
+- `PASS ① 键盘 Enter 展开材料组 / Space 折叠：true / false`
+- `PASS ① 点击组头不误触选择（选中行数不变）：0 → 0`
 - `PASS ① 属性面板走 PropertyInspector（.bio-ui-inspector）`
 - `PASS ① 属性表仍是语义 table（业务定位类名保留）`
 - `PASS ① 结构结果表走 Table 原语（.bio-ui-table）`

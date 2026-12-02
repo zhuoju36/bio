@@ -204,57 +204,66 @@ async function structPhase(browser) {
       await wait(800)
       expect(true, '① 门式刚架打开（模型树 / 画布就绪）')
 
+      // P336：材料组不再单独走 Tree，而是与其余 9 组同在 .bio-tree-scroll
+      // 虚拟列表里（组头 +/−、role=button、Enter/Space 键盘）。
       const treeInfo = await page.evaluate(() => {
-        const region = document.querySelector('.bio-tree-definitions')
-        const tree = region?.querySelector('[role="tree"]') ?? null
-        const head = region?.querySelector('[data-group-header="materials"]') ?? null
+        const body = document.querySelector('.bio-tree-scroll')
+        const head = body?.querySelector('[data-group-header="materials"]') ?? null
         return {
-          tree: tree !== null,
-          virtual: tree?.classList.contains('bio-ui-tree--virtual') === true,
-          rows: tree === null ? 0 : tree.querySelectorAll('[role="treeitem"]').length,
+          body: body !== null,
+          rows: document.querySelectorAll('.bio-tree-scroll .bio-tree-row').length,
           head: head !== null,
+          first: body?.querySelector('[data-group-header]')?.getAttribute('data-group-header') ?? null,
+          arrow: head?.children?.[0]?.textContent ?? null,
           ariaExpanded: head?.getAttribute('aria-expanded') ?? null,
-          level: head?.getAttribute('aria-level') ?? null,
+          role: head?.getAttribute('role') ?? null,
+          tabindex: head?.getAttribute('tabindex') ?? null,
+          theads: document.querySelectorAll('.bio-model-tree thead').length,
         }
       })
-      expect(treeInfo.tree, '① 材料分区走统一 Tree（.bio-tree-definitions [role=tree]）')
-      expect(treeInfo.virtual, '① 材料 Tree 开启虚拟窗口（.bio-ui-tree--virtual）')
-      expect(treeInfo.rows <= 20, '① 材料 Tree 只挂可见窗口行', String(treeInfo.rows))
-      expect(treeInfo.head, '① 材料组头保留 data-group-header 定位器')
+      expect(treeInfo.body, '① 模型树有统一滚动 body（.bio-tree-scroll）')
+      expect(treeInfo.rows <= 40, '① 虚拟列表只挂可见窗口行', String(treeInfo.rows))
+      expect(treeInfo.theads === 0, '① 模型树容器内没有 thead（材料组不在表头行）', String(treeInfo.theads))
+      expect(treeInfo.head, '① 材料组头在树 body 内（data-group-header 定位器）')
+      expect(treeInfo.first === 'materials', '① 材料是树 body 的第 1 组', String(treeInfo.first))
+      expect(treeInfo.arrow === '+', '① 折叠态只显示 + 符号', String(treeInfo.arrow))
       expect(treeInfo.ariaExpanded === 'false', '① 材料组默认折叠（aria-expanded=false）', String(treeInfo.ariaExpanded))
-      expect(treeInfo.level === '1', '① 组头 aria-level=1', String(treeInfo.level))
+      expect(treeInfo.role === 'button', '① 组头 role=button（键盘可达）', String(treeInfo.role))
+      expect(treeInfo.tabindex === '0', '① 组头 tabindex=0', String(treeInfo.tabindex))
 
       await page.evaluate(() => {
-        document.querySelector('.bio-tree-definitions [data-group-header="materials"]')?.focus()
+        document.querySelector('.bio-tree-scroll [data-group-header="materials"]')?.focus()
       })
-      await page.keyboard.press('ArrowRight')
+      await page.keyboard.press('Enter')
       await wait(500)
       const expanded = await page.evaluate(() => {
-        const head = document.querySelector('.bio-tree-definitions [data-group-header="materials"]')
+        const head = document.querySelector('.bio-tree-scroll [data-group-header="materials"]')
         return {
           ariaExpanded: head?.getAttribute('aria-expanded'),
-          active: document.activeElement?.getAttribute('data-tree-id') ?? null,
+          arrow: head?.children?.[0]?.textContent ?? null,
+          active: document.activeElement === head,
         }
       })
-      expect(expanded.ariaExpanded === 'true', '① 键盘 → 展开材料组', String(expanded.ariaExpanded))
-      expect(expanded.active === 'materials', '① 展开后焦点仍在组头（虚拟窗口重绘不丢焦点）', String(expanded.active))
-      await page.keyboard.press('ArrowLeft')
+      expect(expanded.ariaExpanded === 'true', '① 键盘 Enter 展开材料组', String(expanded.ariaExpanded))
+      expect(expanded.arrow === '−', '① 展开态只显示 − 符号', String(expanded.arrow))
+      expect(expanded.active === true, '① 展开后焦点仍在组头（虚拟列表重绘不丢焦点）')
+      await page.keyboard.press(' ')
       await wait(500)
       expect(
         (await page.evaluate(() =>
           document
-            .querySelector('.bio-tree-definitions [data-group-header="materials"]')
+            .querySelector('.bio-tree-scroll [data-group-header="materials"]')
             ?.getAttribute('aria-expanded'),
         )) === 'false',
-        '① 键盘 ← 折叠材料组',
+        '① 键盘 Space 折叠材料组',
       )
 
       /* 展开材料组并点一行，让属性面板出现属性/值表 */
       await page.evaluate(() => {
-        document.querySelector('.bio-tree-definitions [data-group-header="materials"]')?.click()
+        document.querySelector('.bio-tree-scroll [data-group-header="materials"]')?.click()
       })
       await wait(500)
-      const materialRow = page.locator('.bio-tree-definitions [data-item-kind="material"]').first()
+      const materialRow = page.locator('.bio-tree-scroll [data-item-kind="material"]').first()
       if ((await materialRow.count()) > 0) await materialRow.click()
       await wait(900)
 
