@@ -315,7 +315,7 @@ const EXPECTED = [
   ['struct.view.plan', 'view', 32],
   ['struct.view.zoom-fit', 'view', 33],
   // P304：「还原视图」大按钮（F4），排在视图组最后。
-  ['struct.view.reset', 'view', 34],
+  ['struct.view.reset', 'display', 16],
   // 面显示（P157）：独立分组三个互斥模式，默认线框。
   ['struct.view.surface.wire', 'surface', 50],
   ['struct.view.surface.filled', 'surface', 51],
