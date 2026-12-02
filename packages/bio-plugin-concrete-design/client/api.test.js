@@ -87,3 +87,24 @@ test('query：空筛选不发空参数；detail 带 memberId', async () => {
     stub.restore()
   }
 })
+
+test('P340 members：filters 不带行，rows 带筛选/分页/ids', async () => {
+  const stub = stubFetch()
+  try {
+    await concreteApi.members({ view: 'filters' })
+    assert.equal(stub.calls[0].url, '/api/concrete/members?')
+    await concreteApi.members({ view: 'rows', material: 'Q355', section: 'H400', group: '首层', q: ' 柱 ', ids: [2, 1], offset: 200, limit: 200 })
+    const url = new URL(stub.calls[1].url, 'http://x')
+    assert.equal(url.pathname, '/api/concrete/members')
+    assert.equal(url.searchParams.get('view'), 'rows')
+    assert.equal(url.searchParams.get('material'), 'Q355')
+    assert.equal(url.searchParams.get('section'), 'H400')
+    assert.equal(url.searchParams.get('group'), '首层')
+    assert.equal(url.searchParams.get('q'), '柱')
+    assert.equal(url.searchParams.get('ids'), '2,1')
+    assert.equal(url.searchParams.get('offset'), '200')
+    assert.equal(url.searchParams.get('limit'), '200')
+  } finally {
+    stub.restore()
+  }
+})
