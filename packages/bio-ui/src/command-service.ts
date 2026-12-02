@@ -23,18 +23,25 @@
  */
 
 import {
-  completeCommands,
+  completeCommandEntries,
   createCommandHistoryStore,
   createCommandRegistry,
   createCommandSession,
+  formatCommandDetail,
+  formatCommandHelp,
+  formatCommandKeymap,
   parseCommandLine,
+  resolveCommandEntry,
+  searchCommandEntries,
 } from '@building-in-one/bio-command'
 import type {
   CommandCompletionItem,
   CommandDefinition,
+  CommandHelpFormatOptions,
   CommandHistory,
   CommandHistoryStore,
   CommandHistoryStoreOptions,
+  CommandListEntry,
   CommandProvider,
   CommandSession,
   CommandSessionSnapshot,
@@ -256,6 +263,42 @@ export interface CommandProviderCancelRequest {
 }
 
 /**
+ * provider 的 `help` 钩子拿到的**注册表数据源**（P346）。
+ *
+ * 帮助内容只能来自注册表条目：provider 决定领域顺序（例如 3D 的选项族优先于
+ * 同名命令），但 id / 标题 / 别名 / 分组 / 可用性都从 `entries` 读，格式化由
+ * 命令库完成（4D 不再维护第二张命令表）。
+ */
+export interface CommandHelpContext {
+  readonly providerId: string
+  /** 本 provider 在注册表里的条目（顺序 = 注册表分组/顺序）。 */
+  readonly entries: readonly CommandListEntry[]
+  /** `?` 后面的查询词（已 trim；空串表示整表）。 */
+  readonly query: string
+  /** 公共键位说明文本（2D 说明行、3D 默认提示与帮助页脚共用）。 */
+  readonly keymap: string
+  readonly format: {
+    /** 单条命令详情（标题 + id + 别名 + 不可用原因）。 */
+    detail(entry: CommandListEntry): string
+    /** 可搜索列表；`groups:false` 用于搜索结果（保持相关度排序）。 */
+    list(
+      entries: readonly CommandListEntry[],
+      options?: CommandHelpFormatOptions,
+    ): string
+    /** 与补全同一套匹配等级的搜索。 */
+    search(
+      entries: readonly CommandListEntry[],
+      query: string,
+    ): readonly CommandListEntry[]
+    /** 完整 id / 别名精确查找（大小写不敏感）。 */
+    resolve(
+      entries: readonly CommandListEntry[],
+      token: string,
+    ): CommandListEntry | null
+  }
+}
+
+/**
  * 命令服务接受的 provider。
  *
  * 在命令库的 `CommandProvider` 之上只加三样**宿主接线**字段：
@@ -266,8 +309,24 @@ export interface CommandServiceProvider extends CommandProvider {
   cancel?(
     request: CommandProviderCancelRequest,
   ): ExecuteResult | void | Promise<ExecuteResult | void>
-  /** 补全数据源；返回字符串或命令库的富候选。 */
-  completion?(text: string): readonly CommandCompletionItem[] | readonly string[]
+  /**
+   * 补全数据源；返回字符串或命令库的富候选。
+   *
+   * P346 起服务先把注册表候选算好作为第二个参数传入：provider 可以按领域
+   * 习惯**过滤/收窄**（2D 只收别名前缀，保持迁移前行为），但不再自己维护
+   * 一份打分/排序表。返回空数组表示“确实没有候选”，服务不会偷偷回填全表。
+   */
+  completion?(
+    text: string,
+    items?: readonly CommandCompletionItem[],
+  ): readonly CommandCompletionItem[] | readonly string[]
+  /**
+   * 帮助格式化钩子（P346）。
+   *
+   * 没有它时服务直接按注册表条目渲染（2D）；3D 用它把**选项族**帮助放在
+   * 注册表命令之前。返回空串/非字符串时回退到注册表默认列表。
+   */
+  help?(context: CommandHelpContext): string | null | undefined
   /** 历史 context（如 `cad2d`）；缺省用 provider id。 */
   readonly historyContext?: string
   /** dock 呈现/事件接线；没有它不注册 tab（不留空标签）。 */
@@ -309,8 +368,22 @@ export interface CommandService {
   execute(providerId: string, text: string): Promise<ExecuteResult>
   /** 取消 provider 当前命令；没有取消入口时返回说明。 */
   cancel(providerId: string): Promise<ExecuteResult>
-  /** 补全：优先 provider 的数据源，否则用命令注册表。 */
+  /** 补全：优先 provider 的数据源，否则用该 provider 在注册表里的命令。 */
   complete(providerId: string, text: string): readonly (CommandCompletionItem | string)[]
+  /**
+   * 帮助文本（`?` / `?命令`）：provider 有 `help` 钩子时由它决定领域顺序，
+   * 否则按注册表条目渲染。内容永远来自注册表，不读 provider 的私有命令表。
+   */
+  help(providerId: string, query?: string): string
+  /** 公共键位说明（2D/3D 文案一致；差异由 provider 追加）。 */
+  keymap(): string
+  /**
+   * 重新读取 provider 的 `commands()` 并更新注册表。
+   *
+   * 3D 的自定义别名是运行期数据（`alias add`）；不刷新注册表，补全/帮助会
+   * 停留在注册时的别名快照。失败时恢复旧条目并抛错（注册表不半更新）。
+   */
+  refreshProvider(providerId: string): boolean
   /** provider 的历史（`bio-command` 实现，per-context）。 */
   history(providerId: string): CommandHistory
   /** 最近一次执行的会话快照（二维交互状态源仍在视口，见类注释）。 */
@@ -342,7 +415,8 @@ export function createCommandService(options: CommandServiceOptions = {}): Comma
   const historyStore: CommandHistoryStore = createCommandHistoryStore(options.history)
   const completionLimit = options.completionLimit
   const providers = new Map<string, CommandServiceProvider>()
-  const providerOffs = new Map<string, readonly (() => void)[]>()
+  /** provider 最近一次 `commands()` 快照：注册表条目、补全/帮助的过滤依据。 */
+  const providerDefinitions = new Map<string, readonly CommandDefinition[]>()
   const providerListeners = new Set<(list: readonly CommandServiceProvider[]) => void>()
   const sessions = new Map<string, CommandSession>()
   const capabilities = new Set<string>()
@@ -366,6 +440,86 @@ export function createCommandService(options: CommandServiceOptions = {}): Comma
   const providerOf = (providerId: string): CommandServiceProvider | null => {
     if (typeof providerId !== 'string' || providerId.trim() === '') return null
     return providers.get(providerId.trim()) ?? null
+  }
+
+  /**
+   * 本 provider 在注册表里的条目（顺序沿用注册表）。
+   *
+   * 多 provider 共用一个注册表时，补全/帮助只能看到自己的命令；否则 2D 的
+   * `l` 会补出 3D 的同名别名（命令库本身按 provider 隔离别名，宿主必须跟着）。
+   */
+  const entriesFor = (providerId: string): readonly CommandListEntry[] => {
+    const definitions = providerDefinitions.get(providerId.trim())
+    if (definitions === undefined || definitions.length === 0) return []
+    const ids = new Set(definitions.map((definition) => definition.id.toLowerCase()))
+    return registry.list().filter((entry) => ids.has(entry.id.toLowerCase()))
+  }
+
+  const helpFormat = {
+    detail: formatCommandDetail,
+    list: formatCommandHelp,
+    search: searchCommandEntries,
+    resolve: resolveCommandEntry,
+  } as const
+
+  /** 没有 provider `help` 钩子时的默认帮助（2D）：注册表条目 + 键位页脚。 */
+  function defaultHelp(entries: readonly CommandListEntry[], query: string): string {
+    const target = typeof query === 'string' ? query.trim() : ''
+    const keymap = formatCommandKeymap()
+    if (target === '') {
+      return formatCommandHelp(entries, { footer: `键位：${keymap}` })
+    }
+    const exact = resolveCommandEntry(entries, target)
+    if (exact !== null) return formatCommandDetail(exact)
+    const matches = searchCommandEntries(entries, target)
+    if (matches.length === 0) {
+      return `没有匹配的命令「${target}」。输入 ? 查看全部命令与键位。`
+    }
+    return formatCommandHelp(matches, { groups: false })
+  }
+
+  function help(providerId: string, query = ''): string {
+    const provider = providerOf(providerId)
+    const entries = entriesFor(providerId)
+    const raw = typeof query === 'string' ? query : ''
+    if (provider !== null && typeof provider.help === 'function') {
+      const context = {
+        providerId: provider.id,
+        entries,
+        query: raw.trim(),
+        keymap: formatCommandKeymap(),
+        format: helpFormat,
+      }
+      try {
+        const text = provider.help(context)
+        if (typeof text === 'string' && text.trim() !== '') return text
+      } catch (error) {
+        console.warn('[bio-ui] 命令 provider 帮助失败', error)
+      }
+    }
+    return defaultHelp(entries, raw)
+  }
+
+  function refreshProvider(providerId: string): boolean {
+    assertAlive()
+    const provider = providerOf(providerId)
+    if (provider === null) return false
+    const previous = providerDefinitions.get(provider.id) ?? []
+    const next: readonly CommandDefinition[] = provider.commands()
+    if (!Array.isArray(next)) {
+      throw new Error(`命令 provider ${provider.id} 的 commands() 必须返回数组。`)
+    }
+    for (const definition of previous) registry.unregister(definition.id)
+    try {
+      registry.registerAll(next)
+    } catch (error) {
+      // 新定义冲突：恢复旧快照（旧定义刚刚成功注册过，恢复必成功）。
+      for (const definition of next) registry.unregister(definition.id)
+      registry.registerAll(previous)
+      throw error
+    }
+    providerDefinitions.set(provider.id, next)
+    return true
   }
 
   const sessionOf = (providerId: string): CommandSession => {
@@ -423,18 +577,18 @@ export function createCommandService(options: CommandServiceOptions = {}): Comma
     }
     // registerAll 先整体校验再提交：冲突时注册表保持原状，provider 也不登记。
     registry.registerAll(definitions)
-    const offs = definitions.map((definition) => () => {
-      registry.unregister(definition.id)
-    })
     providers.set(id, provider)
-    providerOffs.set(id, offs)
+    providerDefinitions.set(id, definitions)
     notifyProviders()
     let active = true
     return () => {
       if (!active) return
       active = false
-      for (const off of providerOffs.get(id) ?? []) off()
-      providerOffs.delete(id)
+      // 读当前快照：`refreshProvider` 之后旧的定义数组已被替换。
+      for (const definition of providerDefinitions.get(id) ?? []) {
+        registry.unregister(definition.id)
+      }
+      providerDefinitions.delete(id)
       providers.delete(id)
       sessions.delete(id)
       notifyProviders()
@@ -534,18 +688,20 @@ export function createCommandService(options: CommandServiceOptions = {}): Comma
   function complete(providerId: string, text: string): readonly (CommandCompletionItem | string)[] {
     const provider = providerOf(providerId)
     const raw = typeof text === 'string' ? text : ''
+    // 注册表候选是唯一数据源；provider 只能收窄/映射，不能另起一张表。
+    const items = completeCommandEntries(entriesFor(providerId), raw, {
+      ...(completionLimit === undefined ? {} : { limit: completionLimit }),
+    })
     if (provider !== null && typeof provider.completion === 'function') {
       try {
-        const list = provider.completion(raw)
+        const list = provider.completion(raw, items)
         return Array.isArray(list) ? list : []
       } catch (error) {
         console.warn('[bio-ui] 命令 provider 补全失败', error)
         return []
       }
     }
-    return completeCommands(registry, raw, {
-      ...(completionLimit === undefined ? {} : { limit: completionLimit }),
-    })
+    return items
   }
 
   function history(providerId: string): CommandHistory {
@@ -555,6 +711,10 @@ export function createCommandService(options: CommandServiceOptions = {}): Comma
 
   function session(providerId: string): CommandSessionSnapshot {
     return sessionOf(providerId).snapshot()
+  }
+
+  function keymap(): string {
+    return formatCommandKeymap()
   }
 
   return {
@@ -567,15 +727,20 @@ export function createCommandService(options: CommandServiceOptions = {}): Comma
     execute,
     cancel,
     complete,
+    help,
+    keymap,
+    refreshProvider,
     history,
     session,
     dispose() {
       if (disposed) return
       disposed = true
       providerListeners.clear()
-      for (const offs of providerOffs.values()) for (const off of offs) off()
-      providerOffs.clear()
+      for (const definitions of providerDefinitions.values()) {
+        for (const definition of definitions) registry.unregister(definition.id)
+      }
       providers.clear()
+      providerDefinitions.clear()
       sessions.clear()
       capabilities.clear()
     },

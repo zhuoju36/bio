@@ -216,38 +216,3 @@ export function resolveCommandInput(text, context = {}) {
   }
   return { kind: 'unknown', text: trimmed }
 }
-
-/** 命令名补全候选（Tab 用；按名字前缀匹配别名，返回别名而不是命令 id）。 */
-export function completionCandidates(prefix, limit = 8) {
-  const key = typeof prefix === 'string' ? prefix.trim().toLowerCase() : ''
-  if (key === '') return []
-  const found = []
-  for (const alias of Object.keys(COMMAND_ALIASES)) {
-    if (!alias.startsWith(key)) continue
-    found.push(alias)
-    if (found.length >= limit) break
-  }
-  return found
-}
-
-/** 命令栏历史消息的环形缓冲（最近 `limit` 条，纯逻辑可单测）。 */
-export function createCommandHistory(limit = 100) {
-  let entries = []
-  const size = Number.isInteger(limit) && limit > 0 ? limit : 100
-  return {
-    push(kind, text) {
-      const value = typeof text === 'string' ? text : ''
-      if (value.trim() === '') return [...entries]
-      entries.push({ kind, text: value })
-      if (entries.length > size) entries = entries.slice(entries.length - size)
-      return [...entries]
-    },
-    entries: () => [...entries],
-    clear() {
-      entries = []
-    },
-    get size() {
-      return entries.length
-    },
-  }
-}

@@ -185,15 +185,20 @@ test('命令服务：cancel 转发 provider 并收起会话；没有取消入口
   assert.deepEqual(await withoutCancel.cancel('test.provider'), { ok: true })
 })
 
-test('命令服务：补全优先 provider 数据源，且坏数据源不影响 dock', () => {
+test('命令服务：补全把注册表候选交给 provider 收窄，坏数据源不影响 dock', () => {
   const service = createCommandService()
+  let seenItems: readonly { id: string }[] = []
   service.registerProvider(
     makeProvider({
-      completion: (text) =>
-        text === 'boom' ? (null as never) : text === 'c' ? [] : ['line', 'l'],
+      completion: (text, items) => {
+        seenItems = items ?? []
+        return text === 'boom' ? (null as never) : text === 'c' ? [] : ['line', 'l']
+      },
     }),
   )
   assert.deepEqual(service.complete('test.provider', 'l'), ['line', 'l'])
+  assert.ok(seenItems.length > 0, 'provider 收到注册表候选')
+  assert.ok(seenItems.some((item) => item.id === 'test.line'))
   assert.deepEqual(service.complete('test.provider', 'boom'), [])
   assert.deepEqual(service.complete('test.provider', 'c'), [])
 })
@@ -248,4 +253,119 @@ test('命令服务：未知 provider 的调用返回可读结果而不是抛错'
   assert.match(result.message ?? '', /不存在/u)
   const cancelled = await service.cancel('nobody')
   assert.equal(cancelled.ok, false)
+})
+
+test('命令服务：help 由注册表条目渲染（id/标题/别名/分组/键位）', () => {
+  const service = createCommandService()
+  service.registerProvider(
+    makeProvider({
+      commands: () => [
+        {
+          id: 'test.line',
+          title: '直线',
+          aliases: ['l', 'line'],
+          group: 'draw',
+          meta: { groupLabel: '绘图' },
+        },
+        {
+          id: 'test.circle',
+          title: '圆',
+          aliases: ['c'],
+          group: 'draw',
+          meta: { groupLabel: '绘图' },
+        },
+      ],
+    }),
+  )
+  const all = service.help('test.provider', '')
+  assert.match(all, /^命令（共 2 条，输入别名后回车）：/u)
+  assert.match(all, /\[绘图\]/u)
+  assert.match(all, /l \/ line/u)
+  assert.match(all, /test\.line/u)
+  assert.match(all, /键位：Enter 执行/u)
+
+  assert.match(service.help('test.provider', 'line'), /直线（test\.line）；别名：l \/ line/u)
+  assert.match(service.help('test.provider', 'ir'), /test\.circle/u)
+  assert.match(service.help('test.provider', 'zzz'), /没有匹配的命令/u)
+})
+
+test('命令服务：provider 的 help 钩子拿到注册表条目与格式化函数，可覆盖领域顺序', () => {
+  const service = createCommandService()
+  const seen: { ids: string[]; query: string; keymap: string } = {
+    ids: [],
+    query: '',
+    keymap: '',
+  }
+  service.registerProvider(
+    makeProvider({
+      help: (context) => {
+        seen.ids = context.entries.map((entry) => entry.id)
+        seen.query = context.query
+        seen.keymap = context.keymap
+        return `自定义帮助：${context.query}（${context.entries.length}）`
+      },
+    }),
+  )
+  assert.equal(service.help('test.provider', ' li '), '自定义帮助：li（2）')
+  assert.deepEqual(seen.ids.toSorted(), ['test.circle', 'test.line'])
+  assert.equal(seen.query, 'li')
+  assert.match(seen.keymap, /Tab 补全/u)
+
+  // 钩子抛错/返回空串时回退到注册表默认帮助，不把 dock 打崩。
+  const broken = createCommandService()
+  broken.registerProvider(
+    makeProvider({
+      help: () => {
+        throw new Error('领域帮助 bug')
+      },
+    }),
+  )
+  assert.match(broken.help('test.provider', ''), /命令（共 2 条/u)
+})
+
+test('命令服务：补全/帮助按 provider 隔离，不串其它 provider 的命令', () => {
+  const service = createCommandService()
+  service.registerProvider(makeProvider())
+  service.registerProvider(
+    makeProvider({
+      id: 'test.other',
+      commands: () => [{ id: 'test.other.circle', title: '圆', aliases: ['q'] }],
+    }),
+  )
+  assert.deepEqual(service.complete('test.other', 'q').map((row) => (typeof row === 'string' ? row : row.id)), [
+    'test.other.circle',
+  ])
+  assert.deepEqual(service.complete('test.other', 'zz'), [])
+  assert.doesNotMatch(service.help('test.other', ''), /test\.line/u)
+  assert.match(service.help('test.provider', ''), /test\.line/u)
+})
+
+test('命令服务：refreshProvider 更新运行期别名（3D 自定义别名）', () => {
+  const service = createCommandService()
+  let aliases = ['l', 'line']
+  service.registerProvider(
+    makeProvider({
+      commands: () => [
+        { id: 'test.line', title: '直线', aliases: [...aliases], group: 'draw' },
+      ],
+    }),
+  )
+  assert.deepEqual(service.complete('test.provider', 'my').map((row) => (typeof row === 'string' ? row : row.value)), [])
+  aliases = ['l', 'line', 'myline']
+  assert.equal(service.refreshProvider('test.provider'), true)
+  assert.deepEqual(
+    service.complete('test.provider', 'my').map((row) => (typeof row === 'string' ? row : row.value)),
+    ['myline'],
+  )
+  assert.match(service.help('test.provider', 'myline'), /别名：l \/ line \/ myline/u)
+  // 未注册的 provider 不抛错。
+  assert.equal(service.refreshProvider('nobody'), false)
+})
+
+test('命令服务：keymap 只有一份公共键位文案', () => {
+  const service = createCommandService()
+  const text = service.keymap()
+  for (const key of ['Enter', 'Esc', 'Tab', '↑/↓', 'Ctrl/⌘+L', '?']) {
+    assert.ok(text.includes(key), `键位缺少 ${key}`)
+  }
 })

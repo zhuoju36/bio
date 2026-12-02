@@ -294,6 +294,7 @@ export function parseCommandLine(
   const classified = classifyArguments(text, tokenized.tokens)
   const context: CommandParseContext = {
     raw: text,
+    tokens: tokenized.tokens,
     command,
     positionals: classified.positionals,
     options: classified.options,
