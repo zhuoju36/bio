@@ -11,6 +11,7 @@ import {
   CONCRETE_QUERY_DEFAULT_LIMIT,
   CONCRETE_QUERY_MAX_LIMIT,
   CONCRETE_UNGROUPED_LABEL,
+  buildConcreteMemberQuery,
   buildConcreteQuery,
   dcStatsOf,
   facetsOf,
@@ -144,4 +145,59 @@ test('facets 来自完整结果（不受筛选影响）', () => {
   assert.deepEqual(facets.materials, ['C30'])
   assert.ok(facets.sections.length >= 1)
   assert.deepEqual(facets.statuses, ['pass'])
+})
+
+/* ─────────────────── 设计组构件轻量查询（P340） ─────────────────── */
+
+const MEMBERS = [
+  { id: 1, name: '柱-1', kind: 'frame', sectionName: '500×500', materialName: 'C30', length: 4, groupName: '首层' },
+  { id: 2, name: '柱-2', kind: 'frame', sectionName: '500×500', materialName: 'C30', length: 4 },
+  { id: 3, name: '梁-1', kind: 'frame', sectionName: '300×600', materialName: 'C35', length: 6 },
+]
+
+function memberQueryInput(overrides: Partial<Parameters<typeof buildConcreteMemberQuery>[0]> = {}) {
+  return {
+    documentGuid: 'doc',
+    documentName: '混凝土框架',
+    members: MEMBERS,
+    groups: [{ id: 'g1', name: '首层', memberIds: [1], overrides: {} }],
+    view: 'filters' as const,
+    filters: {},
+    offset: 0,
+    limit: 200,
+    ...overrides,
+  } satisfies Parameters<typeof buildConcreteMemberQuery>[0]
+}
+
+test('P340 构件查询 filters：只给候选值/总数，不返回构件行', () => {
+  const result = buildConcreteMemberQuery(memberQueryInput())
+  assert.equal(result.view, 'filters')
+  assert.deepEqual(result.rows, [])
+  assert.equal(result.memberCount, 3)
+  assert.equal(result.total, 3)
+  assert.deepEqual(result.facets.materials, ['C30', 'C35'])
+  assert.deepEqual(result.facets.sections, ['500×500', '300×600'])
+  assert.deepEqual(result.facets.groups, ['首层', CONCRETE_UNGROUPED_LABEL])
+  assert.equal(result.groups.length, 1)
+})
+
+test('P340 构件查询 rows：材料/截面/编组/搜索取交集 + 分页', () => {
+  const byMaterial = buildConcreteMemberQuery(memberQueryInput({ view: 'rows', filters: { material: 'C30' } }))
+  assert.deepEqual(byMaterial.rows.map((row) => row.id), [1, 2])
+  const bySection = buildConcreteMemberQuery(memberQueryInput({ view: 'rows', filters: { section: '300×600' } }))
+  assert.deepEqual(bySection.rows.map((row) => row.id), [3])
+  const byGroup = buildConcreteMemberQuery(memberQueryInput({ view: 'rows', filters: { group: CONCRETE_UNGROUPED_LABEL } }))
+  assert.deepEqual(byGroup.rows.map((row) => row.id), [2, 3])
+  const byQuery = buildConcreteMemberQuery(memberQueryInput({ view: 'rows', filters: { query: '柱-2' } }))
+  assert.deepEqual(byQuery.rows.map((row) => row.id), [2])
+  const paged = buildConcreteMemberQuery(memberQueryInput({ view: 'rows', offset: 1, limit: 1 }))
+  assert.deepEqual(paged.rows.map((row) => row.id), [2])
+  assert.equal(paged.total, 3)
+  assert.equal(paged.offset, 1)
+})
+
+test('P340 构件查询 ids：载入已有设计组时已选构件仍可取到（不受当前筛选影响）', () => {
+  const selected = buildConcreteMemberQuery(memberQueryInput({ view: 'rows', filters: { ids: [3] } }))
+  assert.deepEqual(selected.rows.map((row) => row.id), [3])
+  assert.equal(selected.total, 1)
 })

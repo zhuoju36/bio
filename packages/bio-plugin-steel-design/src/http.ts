@@ -187,6 +187,28 @@ export function handleSteelApi(
       }
       return ok({ member: service.resolveMember(memberId) })
     }
+    if (pathname === '/api/steel/members') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/members 只接受 GET', 'method')
+      const material = textParam(search.get('material'))
+      const section = textParam(search.get('section'))
+      const group = textParam(search.get('group'))
+      const text = textParam(search.get('q'))
+      const offset = readCount(search.get('offset'))
+      const limit = readCount(search.get('limit'))
+      const ids = readIdList(search.get('ids'))
+      return ok({
+        members: service.members({
+          view: search.get('view') === 'rows' ? 'rows' : 'filters',
+          ...(ids.length === 0 ? {} : { ids }),
+          ...(material === undefined ? {} : { material }),
+          ...(section === undefined ? {} : { section }),
+          ...(group === undefined ? {} : { group }),
+          ...(text === undefined ? {} : { query: text }),
+          ...(offset === undefined ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
+        }),
+      })
+    }
     if (pathname === '/api/steel/query') {
       if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/query 只接受 GET', 'method')
       const material = textParam(search.get('material'))
@@ -271,7 +293,7 @@ export function handleSteelApi(
     return failure(
       404,
       'steel-unknown-route',
-      `接口不存在：${pathname}。支持：state、result、query、detail、preferences、preferences/reset、groups、groups/delete、` +
+      `接口不存在：${pathname}。支持：state、result、query、members、detail、preferences、preferences/reset、groups、groups/delete、` +
         'overrides/set、overrides/clear、member、run、report。',
     )
   } catch (error) {
