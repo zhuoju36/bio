@@ -989,8 +989,12 @@ ${TOAST_STYLES}
 .bio-table th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* P334：与 bio-ui Table 同一口径——表头压住滚动行，底色必须不透明。
+   * 对话框正文里的同层定位元素不能把表头盖住。 */
+  z-index: 4;
   background: var(--bio-row);
+  background-color: var(--bio-row);
+  box-shadow: inset 0 -1px 0 var(--bio-table-line);
   color: var(--bio-muted);
   font-weight: 500;
   font-size: 11.5px;
