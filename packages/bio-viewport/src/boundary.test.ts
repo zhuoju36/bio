@@ -1,11 +1,11 @@
 /**
  * 边界防回归：`bio-viewport` 是三维视口**内核**，不能反向依赖业务。
  *
- * 断言（Phase 0）：
- *  1. 运行时代码（非测试）只允许相对 import —— 不 import three / DOM /
- *     `bio-ui` / 任何 `bio-plugin-*` / 任何领域包；
- *  2. `package.json` 没有 `three` 依赖或 peerDependency（Phase 0 明确不带
- *     three；Phase 1 才按路线图加 peerDependency）；
+ * 断言（Phase 1）：
+ *  1. 运行时代码（非测试）只允许相对 import 与 `three`（含 `three/...` 子路径）
+ *     —— 不 import `bio-ui` / 任何 `bio-plugin-*` / 任何领域包；
+ *  2. `package.json` 把 `three` 声明为 **peerDependency**（Phase 1 起），
+ *     且不把任何工作区包或 `bio-ui` 写进 dependencies；
  *  3. `exports` 只暴露 `.` 与 `./testing`，不暴露内部路径；
  *  4. `BIO_VIEWPORT_VERSION` 与 `package.json` 版本一致，防止两个真值漂移。
  */
@@ -26,6 +26,7 @@ interface PackageManifest {
   readonly dependencies?: Readonly<Record<string, string>>
   readonly peerDependencies?: Readonly<Record<string, string>>
   readonly optionalDependencies?: Readonly<Record<string, string>>
+  readonly devDependencies?: Readonly<Record<string, string>>
   readonly exports?: Readonly<Record<string, unknown>>
 }
 
@@ -62,41 +63,58 @@ function importSpecifiers(source: string): string[] {
   return specifiers
 }
 
-test('运行时代码只允许相对 import（不依赖 three / DOM / 业务包）', () => {
+const isAllowedRuntimeSpecifier = (specifier: string): boolean =>
+  specifier.startsWith('./') ||
+  specifier.startsWith('../') ||
+  specifier === 'three' ||
+  specifier.startsWith('three/')
+
+test('运行时代码只允许相对 import 与 three（不依赖业务包）', () => {
   const sources = collectRuntimeSources(SRC_DIR)
-  assert.ok(sources.length >= 3, '应至少扫描到 index/contracts/testing 三份源码')
+  assert.ok(sources.length >= 5, '至少应扫描到 index/contracts/testing/host 源码')
   for (const file of sources) {
     const source = readFileSync(file, 'utf8')
     for (const specifier of importSpecifiers(source)) {
       assert.ok(
-        specifier.startsWith('./') || specifier.startsWith('../'),
-        `${file} 出现非相对 import：${specifier}；` +
-          'bio-viewport 内核不得依赖 three / bio-ui / bio-plugin-* / 领域包。',
+        isAllowedRuntimeSpecifier(specifier),
+        `${file} 出现不允许的 import：${specifier}；` +
+          'bio-viewport 内核只允许相对路径与 three，不得依赖 bio-ui / bio-plugin-* / 领域包。',
       )
     }
   }
 })
 
-test('package.json 没有 three 依赖或 peerDependency', () => {
-  for (const field of [
-    'dependencies',
-    'peerDependencies',
-    'optionalDependencies',
-  ] as const) {
+test('three 是 peerDependency（Phase 1 起）', () => {
+  assert.ok(
+    manifest.peerDependencies !== undefined && manifest.peerDependencies['three'] !== undefined,
+    'Phase 1 起 three 必须是 peerDependency（宿主实现使用，但不重复打包）。',
+  )
+  for (const field of ['dependencies', 'optionalDependencies'] as const) {
     const deps = manifest[field]
     if (deps === undefined) continue
     for (const name of Object.keys(deps)) {
       assert.notEqual(
         name,
         'three',
-        `Phase 0 的 bio-viewport 不允许声明 ${field} "three"；` +
-          'three 只在 Phase 1 抽取 renderer 时才作为 peerDependency 引入。',
+        `three 只能声明为 peerDependency（+ devDependency），不能写进 ${field}。`,
       )
       assert.ok(
         !name.startsWith('@building-in-one/'),
         `bio-viewport 不允许依赖工作区包（${field}: ${name}）。`,
       )
     }
+  }
+  // devDependency 里的 three 只用于本仓 build/test，不进入发布依赖。
+  assert.equal(
+    manifest.devDependencies?.['three'],
+    manifest.peerDependencies?.['three'],
+    'devDependency 的 three 版本应与 peerDependency 一致，避免本地/消费方漂移。',
+  )
+  for (const name of Object.keys(manifest.devDependencies ?? {})) {
+    assert.ok(
+      !name.startsWith('@building-in-one/'),
+      `bio-viewport 的 devDependencies 不允许出现工作区包：${name}`,
+    )
   }
 })
 
