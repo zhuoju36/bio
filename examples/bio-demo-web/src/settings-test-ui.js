@@ -159,9 +159,11 @@ export function createSettingsTestUi(options = {}) {
         }
 
   const Button = (props) => {
-    const element = el('button', 'bio-ui-btn')
+    const element = el('button', `bio-ui-btn${props.variant ? ` bio-ui-btn--${props.variant}` : ''}`)
     element.type = 'button'
     element.textContent = props.label
+    element.disabled = props.disabled === true
+    if (props.title !== undefined) element.title = props.title
     let state = { ...props }
     element.addEventListener('click', () => {
       if (element.disabled) return
@@ -254,6 +256,7 @@ export function createSettingsTestUi(options = {}) {
     input.type = props.type ?? 'text'
     input.value = props.value ?? ''
     input.placeholder = props.placeholder ?? ''
+    input.disabled = props.disabled === true
     if (props.ariaLabel !== undefined) input.setAttribute('aria-label', props.ariaLabel)
     let state = { ...props }
     input.addEventListener('input', () => state.onInput?.(input.value))
@@ -266,6 +269,7 @@ export function createSettingsTestUi(options = {}) {
         state = { ...state, ...patch }
         if (patch.value !== undefined) input.value = patch.value ?? ''
         if (patch.placeholder !== undefined) input.placeholder = patch.placeholder ?? ''
+        if (patch.disabled !== undefined) input.disabled = patch.disabled === true
       },
       destroy: () => element.remove(),
     }
