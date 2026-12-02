@@ -36,6 +36,7 @@ import type {
   ViewportInteractionMode,
   ViewportUnits,
 } from '../contracts.ts'
+import { fitDistance } from '../camera-presets.ts'
 import type {
   CreateViewportHostOptions,
   RealViewportHost,
@@ -160,27 +161,9 @@ function toVector3(value: THREE.Vector3 | ViewportVector3): THREE.Vector3 {
 }
 
 /**
- * 包围球 → 相机距离（与结构视口 `geometry.js` 的 `fitDistance` 同一公式）。
- *
- * 用水平/垂直两个半视场里更"挤"的一个算距离：宽画布由垂直视场决定，
- * 窄画布由水平视场决定；否则窄窗口下左右会被裁掉。
+ * 相机距离公式的唯一实现在 `camera-presets.ts`；宿主只转出，保持既有 import 路径稳定。
  */
-export function fitDistance(
-  radius: number,
-  fovDeg: number,
-  aspect: number,
-  margin = 1.15,
-): number {
-  const r = Number.isFinite(radius) && radius > 0 ? radius : 1
-  const fov =
-    Math.min(Math.max(Number.isFinite(fovDeg) ? fovDeg : 45, 1), 179) * (Math.PI / 180)
-  const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 1
-  const halfVertical = fov / 2
-  const halfHorizontal = Math.atan(Math.tan(halfVertical) * ratio)
-  const vertical = r / Math.max(Math.sin(halfVertical), 1e-6)
-  const horizontal = r / Math.max(Math.sin(halfHorizontal), 1e-6)
-  return Math.max(vertical, horizontal) * (Number.isFinite(margin) ? margin : 1.15)
-}
+export { fitDistance } from '../camera-presets.ts'
 
 function assertInteractionMode(value: string): ViewportInteractionMode {
   for (const mode of INTERACTION_MODES) {

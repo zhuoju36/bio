@@ -1,7 +1,7 @@
 # `@building-in-one/bio-viewport`
 
 BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起提供拾取与
-选择内核：
+选择内核，Phase 3 起提供相机预设 / 网格 / 剖切 / 变换手柄：
 
 - `renderer` / `scene` / `PerspectiveCamera` / `OrbitControls`
 - 按需渲染循环（空闲不占 `requestAnimationFrame`）/ `resize` / DPR / `dispose`
@@ -15,15 +15,28 @@ BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起�
   变化事件）
 - **过滤**：`SelectionGate`（隐藏 / 整类隐藏 / 未激活 → 不可选；锁 → 只禁写）
   与 `isSelectionHidden`（模型树/命令选择同一口径）
+- **相机**：`camera-presets.ts` —— 透视 / 立面 / 平面 / 六向 / `fit` 的纯数学
+  （`cameraPresetPose` / `fitCameraPose` / `fitDistance`）与机架适配
+  （`applyCameraPreset` / `applyCameraFit`，过渡走 `flyTo`）
+- **网格**：`grid.ts` —— `gridLayout`、`buildGrid`（一张顶点色 `LineSegments`）、
+  `buildAxes`、`createGrid`（挂场景 / 显隐 / 换布局 / 摆位 / 释放）
+- **剖切**：`section.ts` —— 状态数学（offset / flip / constant）、裁剪平面、
+  逐材质挂载、剖切面示意与清理（`createSection`）
+- **手柄**：`gizmo.ts` —— translate / rotate / scale + 中心方块、局部/全局坐标系、
+  屏幕恒定大小、按类型优先级的拾取与 `onPick` / `onHover` 回调
 
-结构视口已默认接入 host + picker + selection + gate；旧路径保留回退。
-CAD3D 尚未接入（Phase 2 边界）。
-路线图、Phase 1/2 执行结果与验收矩阵见
+结构视口已默认接入 host + picker + selection + gate + 相机预设/`fit` + 网格；
+旧路径（`?bioViewportHost=legacy`）整段保留回退。CAD3D 已接入**剖切**与
+**工作平面网格**；CAD3D 自身没有相机视图预设入口、`Gumball` 仍由领域层持有，
+因此 camera-presets / gizmo 未接入 CAD3D（见路线图 Phase 3 结果的风险清单）。
+路线图、Phase 1–3 执行结果与验收矩阵见
 [`docs/viewport-core-migration.md`](../../docs/viewport-core-migration.md)，
-Phase 1/2 性能对比见
+Phase 1–3 性能对比见
 [`docs/ui-mockups/real/p345-perf-comparison.json`](../../docs/ui-mockups/real/p345-perf-comparison.json)、
-[`docs/ui-mockups/real/p347-perf.json`](../../docs/ui-mockups/real/p347-perf.json)，
-Phase 2 验收见 [`p347-acceptance.md`](../../docs/ui-mockups/real/p347-acceptance.md)。
+[`docs/ui-mockups/real/p347-perf.json`](../../docs/ui-mockups/real/p347-perf.json)、
+[`docs/ui-mockups/real/p348-perf.json`](../../docs/ui-mockups/real/p348-perf.json)，
+Phase 2/3 验收见 [`p347-acceptance.md`](../../docs/ui-mockups/real/p347-acceptance.md)、
+[`p348-acceptance.md`](../../docs/ui-mockups/real/p348-acceptance.md)。
 
 ## Phase 2 内核用法
 
@@ -133,6 +146,59 @@ host.dispose()              // 幂等：取消帧、释放 provider、controls�
   `ViewportDisposedError`；`requestRender()` 是 no-op；
 - `resize` / `frame` / `dispose` 事件是唯一的观察面，宿主不暴露内部生命周期数组。
 
+## Phase 3 内核用法
+
+```ts
+import {
+  applyCameraPreset,
+  applyCameraFit,
+  cameraPresetPose,
+  gridLayout,
+  createGrid,
+  createSection,
+  sectionPlaneFromPlane,
+  createGizmo,
+} from '@building-in-one/bio-viewport'
+
+// 1) 相机预设 / fit：机架只要求 camera + 观察目标 + 可选 flyTo
+applyCameraPreset(
+  { camera: host.camera, target: host.controls.target, flyTo: host.flyTo },
+  1, // 1 透视 / 2 立面 / 3 平面，或 'plan' / 'front' / 'top' …
+  box,
+  { animate: true, duration: 200 },
+)
+applyCameraFit(rig, box) // 1.2 外扩 + near/far + controls.min/maxDistance
+
+// 2) 网格：几何建在局部 XY，位置/朝向由调用方摆到工作平面
+const grid = createGrid({
+  scene,
+  layout: gridLayout(span, spacing), // 1→2→5→10 加粗
+  visible: store.showGrid,
+})
+grid.setLayout(nextLayout) // 只重建几何，保留显隐/摆位
+grid.setTransform(position, quaternion)
+
+// 3) 剖切：状态 → 裁剪平面 → 逐材质挂载 + 示意面
+const section = createSection({
+  scene,
+  materials: () => myMaterials, // 领域层给"哪些材质该被裁"
+})
+section.apply(sectionPlaneFromPlane(workplane, offset, flipped))
+section.attach(newMaterial) // 新建材质立即继承
+section.dispose() // 关剖切 = 清 clippingPlanes + 摘示意面
+
+// 4) 变换手柄：屏幕恒定大小 + 按类型优先级拾取
+const gizmo = createGizmo({
+  scene,
+  sizePx: 80,
+  onPick: (hit) => hit && startDrag(hit.axis, hit.kind),
+})
+gizmo.setCenter(selectionCenter)
+gizmo.setOrientation({ mode: 'local', quaternion: objectWorldQuaternion })
+gizmo.updateScreenSize(camera, canvasHeight) // 每帧/相机变化后调用
+gizmo.pick(picker.raycaster) // 命中 translate/rotate/scale/screen
+```
+
 ## 契约测试
 
 `src/viewport-host.test.ts` 用假 renderer / 假 controls / 手动 rAF / 假
@@ -149,9 +215,20 @@ Phase 2 新增（Node，无 WebGL）：
 | `src/selection.test.ts` | replace/add/toggle、主选中、清空、过滤计数、事件、不可变快照（11 项） |
 | `src/hidden-filter.test.ts` | 隐藏/整类隐藏/未激活/锁定口径、kind 命名空间、快照、模型树判定（7 项） |
 
-真机契约在 `docs/ui-mockups/real/p345-acceptance.mjs`（Phase 1 宿主）与
+Phase 3 新增（Node，无 WebGL）：
+
+| 文件 | 覆盖 |
+|---|---|
+| `src/camera-presets.test.ts` | 预设归一化/方向/up、预设与 fit 摆放数学、机架适配（瞬移/过渡/重绘）、`fitDistance`（7 项） |
+| `src/grid.test.ts` | 布局序列、顶点色分组、外部材质不回收、显隐/换布局/摆位/释放、坐标轴（6 项） |
+| `src/section.test.ts` | offset/flip/constant、方向+位置构造、包围盒 offset 范围、材质挂载、示意面、释放（8 项） |
+| `src/gizmo.test.ts` | 手柄数量/材质、优先级、屏幕恒定大小、拾取回调、局部/全局、释放（9 项） |
+
+真机契约在 `docs/ui-mockups/real/p345-acceptance.mjs`（Phase 1 宿主）、
 `p347-acceptance.mjs`（Phase 2：内核 picker/selection/filter 浏览器契约 +
-结构视口点选/框选/hover/隐藏/锁定 + A/B 性能）。
+结构视口点选/框选/hover/隐藏/锁定 + A/B 性能）与
+`p348-acceptance.mjs`（Phase 3：相机预设/网格/剖切/手柄内核契约 + 结构接入 +
+CAD3D 剖切/网格 + A/B 相机与截图 + 性能）。
 
 ## 开发
 
@@ -165,7 +242,8 @@ pnpm --filter @building-in-one/bio-viewport run typecheck
 
 ## 非目标（现在不做）
 
-- 不改 CAD3D 现有视口（Phase 2 只把结构接入 picker/selection/filter）；
+- 不改 CAD3D 现有 Gumball 行为（Phase 3 只把 CAD3D 的剖切/工作平面网格接入内核；
+  Gumball 的拖拽/控制点语义仍在领域层，内核 gizmo 尚未接管）；
 - 不把结果、荷载、CAD 子对象塞进内核；
-- 尚未抽取 gizmo / 实现子物选择 / 色条 / 相机预设（Phase 3–4）；
+- 尚未抽取色条 / HUD / toast / overlay（Phase 4）；
 - 不拆仓（拆仓条件见路线图 §9）。
