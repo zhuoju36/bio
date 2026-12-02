@@ -71,7 +71,7 @@ test('模型树：首次打开只显示组头行（全部折叠，含施工阶�
   )
   assert.equal(actionOf(container, 'show-more'), undefined, '折叠时不出现「显示更多」')
   for (const header of groupHeaders) {
-    assert.equal(arrowOf(header), '▸', `${header.dataset.groupHeader} 默认折叠`)
+    assert.equal(arrowOf(header), '+', `${header.dataset.groupHeader} 默认折叠`)
   }
   // 折叠不影响计数：施工阶段标题仍写「3 个阶段」。
   assert.match(headerOf(container, 'stages').textContent, /3 个阶段/)
@@ -130,7 +130,7 @@ test('模型树：点「全部展开」所有组行出现、计数不变；点�
   store.setDocument(sampleDocumentWithStages())
   const { container, unmount } = mountTree(store)
 
-  // 只比箭头之后的文字（箭头本身会从 ▸ 变 ▾，计数徽标不应变）。
+  // 只比箭头之后的文字（箭头本身会从 '+' 变 '−'，计数徽标不应变）。
   const before = headers(container).map((header) => [
     header.dataset.groupHeader,
     header.textContent.slice(1),
@@ -140,7 +140,7 @@ test('模型树：点「全部展开」所有组行出现、计数不变；点�
   const expandedHeaders = headers(container)
   assert.equal(expandedHeaders.length, before.length, '组头数不变')
   for (const header of expandedHeaders) {
-    assert.equal(arrowOf(header), '▾', `${header.dataset.groupHeader} 展开`)
+    assert.equal(arrowOf(header), '−', `${header.dataset.groupHeader} 展开`)
   }
   assert.deepEqual(
     expandedHeaders.map((header) => [header.dataset.groupHeader, header.textContent.slice(1)]),
@@ -166,7 +166,7 @@ test('模型树：点「全部展开」所有组行出现、计数不变；点�
   assert.equal(itemRows(container).length, 0, '全部折叠后只剩组头')
   assert.equal(headers(container).length, before.length)
   for (const header of headers(container)) {
-    assert.equal(arrowOf(header), '▸')
+    assert.equal(arrowOf(header), '+')
   }
   assert.match(headerOf(container, 'stages').textContent, /3 个阶段/)
   unmount()
@@ -180,8 +180,8 @@ test('模型树：单组手动开关优先于全局模式，「全部」清空�
   // 全部展开后手动折一个组：只有这一组收起，其它仍展开。
   click(actionOf(container, 'expand-all'))
   click(headerOf(container, 'nodes'))
-  assert.equal(arrowOf(headerOf(container, 'nodes')), '▸', '手动折叠生效（优先于 allMode=expanded）')
-  assert.equal(arrowOf(headerOf(container, 'members')), '▾', '其它组不受影响')
+  assert.equal(arrowOf(headerOf(container, 'nodes')), '+', '手动折叠生效（优先于 allMode=expanded）')
+  assert.equal(arrowOf(headerOf(container, 'members')), '−', '其它组不受影响')
   assert.equal(
     findAll(container, (e) => e.dataset.itemKind === 'node').length,
     0,
@@ -190,19 +190,19 @@ test('模型树：单组手动开关优先于全局模式，「全部」清空�
 
   // 「全部展开」清空单组覆盖 → 刚被折的组也重新展开。
   click(actionOf(container, 'expand-all'))
-  assert.equal(arrowOf(headerOf(container, 'nodes')), '▾', '全局展开清掉单组覆盖')
+  assert.equal(arrowOf(headerOf(container, 'nodes')), '−', '全局展开清掉单组覆盖')
 
   // 全部折叠后手动展开一个组 → 只有这一组展开。
   click(actionOf(container, 'collapse-all'))
   click(headerOf(container, 'members'))
-  assert.equal(arrowOf(headerOf(container, 'members')), '▾')
-  assert.equal(arrowOf(headerOf(container, 'nodes')), '▸')
+  assert.equal(arrowOf(headerOf(container, 'members')), '−')
+  assert.equal(arrowOf(headerOf(container, 'nodes')), '+')
   assert.ok(itemRows(container).length > 0)
 
   // 再点「全部折叠」：全局优先，刚手动展开的组也收起。
   click(actionOf(container, 'collapse-all'))
   assert.equal(itemRows(container).length, 0, '全局优先：单组手动展开被清掉')
-  assert.equal(arrowOf(headerOf(container, 'members')), '▸')
+  assert.equal(arrowOf(headerOf(container, 'members')), '+')
   unmount()
 })
 
@@ -213,8 +213,8 @@ test('模型树：外部选择落在折叠组时自动展开，且不改用户�
 
   // 全部折叠 → 视口选中构件 #3（框架）：members 组自动展开，其它组仍折叠。
   store.select({ kind: 'member', id: 3 })
-  assert.equal(arrowOf(headerOf(container, 'members')), '▾', '选中对象所在组自动展开')
-  assert.equal(arrowOf(headerOf(container, 'nodes')), '▸', '其它组保持折叠')
+  assert.equal(arrowOf(headerOf(container, 'members')), '−', '选中对象所在组自动展开')
+  assert.equal(arrowOf(headerOf(container, 'nodes')), '+', '其它组保持折叠')
   const selected = find(
     container,
     (e) => e.dataset.itemKind === 'member' && e.dataset.itemId === '3',
@@ -225,15 +225,15 @@ test('模型树：外部选择落在折叠组时自动展开，且不改用户�
 
   // 自动展开不是"用户手动展开"：点组头仍能把它折回去。
   click(headerOf(container, 'members'))
-  assert.equal(arrowOf(headerOf(container, 'members')), '▸', '手动折叠不被自动展开压住')
+  assert.equal(arrowOf(headerOf(container, 'members')), '+', '手动折叠不被自动展开压住')
 
   // 同一个选择重复触发（例如无关重绘）不会又弹开。
   store.select({ kind: 'member', id: 3 })
-  assert.equal(arrowOf(headerOf(container, 'members')), '▸', '同一选择不重复自动展开')
+  assert.equal(arrowOf(headerOf(container, 'members')), '+', '同一选择不重复自动展开')
 
   // 选择换到另一个对象 → 一次性自动展开再次生效。
   store.select({ kind: 'member', id: 2 })
-  assert.equal(arrowOf(headerOf(container, 'members')), '▾')
+  assert.equal(arrowOf(headerOf(container, 'members')), '−')
 
   // 「全部折叠」不被自动展开挡住（autoExpanded 不写 allMode）。
   click(actionOf(container, 'collapse-all'))
@@ -280,14 +280,65 @@ test('模型树：面 / 体块选择自动展开各自的分组（构件按 kind
   const { container, unmount } = mountTree(store)
 
   store.select({ kind: 'member', id: 9 })
-  assert.equal(arrowOf(headerOf(container, 'slabs')), '▾', '面构件 → 面组展开')
-  assert.equal(arrowOf(headerOf(container, 'members')), '▸', '框架组不动')
-  assert.equal(arrowOf(headerOf(container, 'solids')), '▸')
+  assert.equal(arrowOf(headerOf(container, 'slabs')), '−', '面构件 → 面组展开')
+  assert.equal(arrowOf(headerOf(container, 'members')), '+', '框架组不动')
+  assert.equal(arrowOf(headerOf(container, 'solids')), '+')
 
   // 先回到全部折叠（一次性的自动展开不跨过用户的全局操作）。
   click(actionOf(container, 'collapse-all'))
   store.select({ kind: 'member', id: 10 })
-  assert.equal(arrowOf(headerOf(container, 'solids')), '▾', '体块 → 体块组展开')
-  assert.equal(arrowOf(headerOf(container, 'slabs')), '▸', '上一组保持折叠')
+  assert.equal(arrowOf(headerOf(container, 'solids')), '−', '体块 → 体块组展开')
+  assert.equal(arrowOf(headerOf(container, 'slabs')), '+', '上一组保持折叠')
+  unmount()
+})
+
+/* ── P336：材料组并回树 body；组头 +/− 符号与键盘 ─────────────────── */
+
+test('P336：材料组在同一个树 body 里（第 1 组），不是置顶的独立表头块', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+
+  const materialHeader = headerOf(container, 'materials')
+  assert.ok(materialHeader, '材料组头仍在 DOM 里')
+  assert.equal(headers(container)[0].dataset.groupHeader, 'materials', '材料是扁平数组里的第 1 组')
+
+  // 组头必须挂在 .bio-tree-scroll（树 body）里；页面上不再有独立的 definitions 块。
+  let node = materialHeader.parentNode
+  let inScroll = false
+  while (node !== null && node !== undefined) {
+    if (String(node.className ?? '').split(/\s+/).includes('bio-tree-scroll')) inScroll = true
+    node = node.parentNode
+  }
+  assert.equal(inScroll, true, '材料组头在 .bio-tree-scroll 内')
+  assert.equal(find(container, (e) => String(e.className).includes('bio-tree-definitions')), undefined)
+  assert.equal(find(container, (e) => e.tagName === 'THEAD'), undefined, '模型树没有表头')
+  unmount()
+})
+
+test('P336：组头只用 +/− 符号（无“展开/折叠”文字），带 role/tabindex/aria-expanded，Enter/Space 可切换', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+
+  const header = headerOf(container, 'members')
+  assert.equal(arrowOf(header), '+', '折叠态是 +')
+  assert.equal(header.getAttribute('role'), 'button')
+  assert.equal(header.getAttribute('tabindex'), '0')
+  assert.equal(header.getAttribute('aria-expanded'), 'false')
+  assert.doesNotMatch(header.textContent, /展开|折叠/, '组头不出现展开/折叠文字')
+
+  header.dispatch('keydown', { key: 'Enter' })
+  const expanded = headerOf(container, 'members')
+  assert.equal(arrowOf(expanded), '−', 'Enter 展开后是 −')
+  assert.equal(expanded.getAttribute('aria-expanded'), 'true')
+
+  expanded.dispatch('keydown', { key: ' ' })
+  const collapsed = headerOf(container, 'members')
+  assert.equal(arrowOf(collapsed), '+', 'Space 折叠回 +')
+  assert.equal(collapsed.getAttribute('aria-expanded'), 'false')
+
+  // 组头只有展开/折叠语义：键盘切换不能顺带选中构件（选择回调不触发）。
+  assert.equal(itemRows(container).length, 0, '折叠后没有条目行')
   unmount()
 })
