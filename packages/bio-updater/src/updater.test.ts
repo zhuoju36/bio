@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -7,17 +7,23 @@ import test from 'node:test'
 import {
   applyPackageUpdates,
   checkForUpdates,
+  checkUserPluginUpdates,
   compareSemver,
+  installUserPlugin,
   isAllowedPackageName,
   isBreakingUpgrade,
+  isSafePluginIdentifier,
   isValidNpmPackageName,
   isValidNpmPackageSpec,
+  removeUserPlugin,
   resolveNpmCliScript,
   resolveNpmInvocation,
   rollbackSnapshot,
   runNpmCommand,
   saveSnapshot,
+  updateUserPlugins,
   validateRegistryUrl,
+  type ScanUserPluginsFn,
 } from './index.ts'
 
 test('semver 比较与破坏性升级判定', () => {
@@ -269,5 +275,228 @@ test('saveSnapshot 与 rollbackSnapshot：清理旧锁文件并在回滚时移�
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('checkUserPluginUpdates：跳过 drop-in 网络请求并检查 npm 插件更新', async () => {
+  const fetchedUrls: string[] = []
+  const scanFn: ScanUserPluginsFn = (pluginsDir) => ({
+    pluginsDir,
+    exists: true,
+    plugins: [
+      {
+        manifest: { id: 'local-dropin', name: 'Local Dropin' },
+        source: 'user-dropin',
+        rootDir: join(pluginsDir, 'local-dropin'),
+      },
+      {
+        manifest: { id: 'acme-beam', name: 'Acme Beam' },
+        source: 'user-package',
+        rootDir: join(pluginsDir, 'node_modules/@acme/beam'),
+        packageName: '@acme/beam',
+        version: '1.0.0',
+      },
+      {
+        manifest: { id: 'missing-ver' },
+        source: 'user-package',
+        rootDir: join(pluginsDir, 'node_modules/missing-ver'),
+        packageName: 'missing-ver',
+      },
+    ],
+    errors: [{ location: join(pluginsDir, 'bad-dropin'), reason: '损坏清单' }],
+  })
+
+  const badReg = await checkUserPluginUpdates({
+    pluginsDir: '/tmp/bio-plugins',
+    scanUserPlugins: scanFn,
+    registry: 'file:///etc/passwd',
+  })
+  assert.equal(badReg.ok, false)
+
+  const res = await checkUserPluginUpdates({
+    pluginsDir: '/tmp/bio-plugins',
+    scanUserPlugins: scanFn,
+    registry: 'https://registry.example.test/',
+    fetchImpl: async (input) => {
+      fetchedUrls.push(String(input))
+      return new Response(JSON.stringify({ version: '2.0.0' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    },
+  })
+
+  assert.equal(res.ok, true)
+  if (res.ok) {
+    assert.deepEqual(fetchedUrls, [
+      'https://registry.example.test/%40acme%2Fbeam/latest',
+    ])
+    assert.equal(res.errors.length, 1)
+    assert.equal(res.updates.length, 3)
+
+    const dropin = res.updates[0]!
+    assert.equal(dropin.source, 'user-dropin')
+    assert.equal(dropin.hasUpdate, false)
+    assert.equal(dropin.latestVersion, null)
+
+    const npmPlugin = res.updates[1]!
+    assert.equal(npmPlugin.source, 'user-package')
+    assert.equal(npmPlugin.currentVersion, '1.0.0')
+    assert.equal(npmPlugin.latestVersion, '2.0.0')
+    assert.equal(npmPlugin.hasUpdate, true)
+    assert.equal(npmPlugin.isBreaking, true)
+
+    const missingVer = res.updates[2]!
+    assert.equal(missingVer.hasUpdate, false)
+    assert.match(missingVer.error ?? '', /缺少合法的/)
+  }
+})
+
+test('user-plugins-manager：allowLocalPath=false 禁止本地目录安装并支持进度回调', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-updater-upm-'))
+  const pluginsDir = join(root, 'plugins')
+  const localDir = join(root, 'local-dropin')
+  mkdirSync(localDir, { recursive: true })
+  writeFileSync(join(localDir, 'index.js'), 'export function apply() {}\n', 'utf8')
+  writeFileSync(
+    join(localDir, 'bio.plugin.json'),
+    JSON.stringify({ id: 'local-dropin', entry: './index.js' }),
+    'utf8',
+  )
+
+  const fakeNpm = join(root, 'fake-npm.mjs')
+  writeFileSync(
+    fakeNpm,
+    `#!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const args = process.argv.slice(2)
+const cmd = args[0]
+const prefix = args[args.indexOf('--prefix') + 1]
+const pkgFile = join(prefix, 'package.json')
+const rootPkg = JSON.parse(readFileSync(pkgFile, 'utf8'))
+rootPkg.dependencies = rootPkg.dependencies ?? {}
+
+if (cmd === 'install') {
+  const spec = args[args.length - 1]
+  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  const name = at === -1 ? spec : spec.slice(0, at)
+  const ver = at === -1 ? '1.0.0' : spec.slice(at + 1)
+  rootPkg.dependencies[name] = '^' + ver
+  writeFileSync(pkgFile, JSON.stringify(rootPkg, null, 2))
+  const pkgDir = join(prefix, 'node_modules', ...name.split('/'))
+  mkdirSync(pkgDir, { recursive: true })
+  writeFileSync(join(pkgDir, 'index.js'), 'export function apply() {}\\n')
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+    name,
+    version: ver,
+    main: './index.js',
+    bioPlugin: { id: 'demo-ext', name: 'Demo Ext' },
+  }))
+  process.exit(0)
+}
+if (cmd === 'update') {
+  const name = args[args.length - 1]
+  const pkgPath = join(prefix, 'node_modules', ...name.split('/'), 'package.json')
+  if (existsSync(pkgPath)) {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    pkg.version = '1.2.0'
+    writeFileSync(pkgPath, JSON.stringify(pkg))
+  }
+  process.exit(0)
+}
+if (cmd === 'uninstall') {
+  const name = args[args.length - 1]
+  delete rootPkg.dependencies[name]
+  writeFileSync(pkgFile, JSON.stringify(rootPkg, null, 2))
+  rmSync(join(prefix, 'node_modules', ...name.split('/')), { recursive: true, force: true })
+  process.exit(0)
+}
+process.exit(1)
+`,
+    'utf8',
+  )
+  chmodSync(fakeNpm, 0o755)
+
+  const simpleScan: ScanUserPluginsFn = (dir) => {
+    const nm = join(dir, 'node_modules', 'demo-plugin', 'package.json')
+    if (!existsSync(nm)) {
+      return { pluginsDir: dir, exists: existsSync(dir), plugins: [], errors: [] }
+    }
+    const pkg = JSON.parse(readFileSync(nm, 'utf8')) as {
+      name: string
+      version: string
+      bioPlugin: { id: string; name: string }
+    }
+    return {
+      pluginsDir: dir,
+      exists: true,
+      plugins: [
+        {
+          manifest: { id: pkg.bioPlugin.id, name: pkg.bioPlugin.name },
+          source: 'user-package',
+          rootDir: join(dir, 'node_modules', 'demo-plugin'),
+          packageName: pkg.name,
+          version: pkg.version,
+        },
+      ],
+      errors: [],
+    }
+  }
+
+  try {
+    // 1. allowLocalPath=false 严禁本地路径
+    const localBlocked = await installUserPlugin(localDir, {
+      pluginsDir,
+      scanUserPlugins: simpleScan,
+      allowLocalPath: false,
+      npmBin: fakeNpm,
+    })
+    assert.equal(localBlocked.ok, false)
+    assert.match(localBlocked.message, /不允许通过本地路径安装/)
+
+    // 2. isSafePluginIdentifier 校验
+    assert.equal(isSafePluginIdentifier('demo-ext'), true)
+    assert.equal(isSafePluginIdentifier('@acme/demo'), true)
+    assert.equal(isSafePluginIdentifier('../escape'), false)
+    assert.equal(isSafePluginIdentifier('foo/bar'), false)
+    assert.equal(isSafePluginIdentifier('-flag'), false)
+    assert.equal(isSafePluginIdentifier('has space'), false)
+
+    // 3. npm 安装 + 进度回调
+    const installStages: string[] = []
+    const installed = await installUserPlugin('demo-plugin@1.0.0', {
+      pluginsDir,
+      scanUserPlugins: simpleScan,
+      allowLocalPath: false,
+      npmBin: fakeNpm,
+      onProgress: (stage) => installStages.push(stage),
+    })
+    assert.equal(installed.ok, true, installed.message)
+    assert.deepEqual(installStages, ['backup', 'install', 'verify', 'done'])
+
+    // 4. 更新 + 进度回调
+    const updateStages: string[] = []
+    const updated = await updateUserPlugins({
+      pluginsDir,
+      scanUserPlugins: simpleScan,
+      target: 'demo-ext',
+      npmBin: fakeNpm,
+      onProgress: (stage) => updateStages.push(stage),
+    })
+    assert.equal(updated.ok, true, updated.message)
+    assert.deepEqual(updateStages, ['backup', 'update', 'verify', 'done'])
+    assert.deepEqual(updated.updatedPackages, ['demo-plugin'])
+
+    // 5. 移除
+    const removed = await removeUserPlugin('demo-ext', {
+      pluginsDir,
+      scanUserPlugins: simpleScan,
+      npmBin: fakeNpm,
+    })
+    assert.equal(removed.ok, true, removed.message)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

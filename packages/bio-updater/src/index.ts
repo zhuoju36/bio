@@ -30,3 +30,28 @@ export type {
   RunNpmCommandResult,
   UpdateStatus,
 } from './updater.ts'
+export {
+  assertSafeDropinTree,
+  checkUserPluginUpdates,
+  installUserPlugin,
+  isSafePluginIdentifier,
+  removeUserPlugin,
+  updateUserPlugins,
+} from './user-plugins-manager.ts'
+export type {
+  CheckUserPluginUpdatesOptions,
+  CheckUserPluginUpdatesResult,
+  InstallUserPluginOptions,
+  RemoveUserPluginOptions,
+  ScanUserPluginsFn,
+  UpdateUserPluginsOptions,
+  UserPluginAction,
+  UserPluginFailureCode,
+  UserPluginManifestSummary,
+  UserPluginOperationResult,
+  UserPluginRecord,
+  UserPluginScanErrorRecord,
+  UserPluginScanOutcome,
+  UserPluginSource,
+  UserPluginUpdateInfo,
+} from './user-plugins-manager.ts'

@@ -51,6 +51,8 @@ import { createSettingsFromRuntime } from '@building-in-one/bio-host'
 import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
 import type { PackageUpdateSpec } from '@building-in-one/bio-updater'
 import { SystemUpdateController } from './src/system-update.ts'
+import { UserPluginManagerController } from './src/user-plugin-controller.ts'
+import type { UserPluginAppliedEvent, UserPluginAppliedOutcome } from './src/user-plugin-controller.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
   listServerTools,
@@ -711,8 +713,14 @@ const warnPluginOverride = (message: string): void => {
   console.warn(`[bio-demo] ${message}`)
 }
 
-// ── 外部用户插件目录扫描（Phase 2）────────────────────────────
-const userPluginState = loadExternalUserPlugins({ warn: warnPluginOverride })
+// ── 外部用户插件目录扫描（Phase 2 / Phase 3）──────────────────
+let userPluginState = loadExternalUserPlugins({ warn: warnPluginOverride })
+function refreshUserPluginState(): void {
+  userPluginState = loadExternalUserPlugins({
+    pluginsDir: userPluginState.pluginsDir,
+    warn: warnPluginOverride,
+  })
+}
 const withUserPlugins = (base: BioProfile): BioProfile =>
   composeProfileWithUserPlugins(base, userPluginState.plugins, warnPluginOverride)
 if (userPluginState.plugins.length > 0 || userPluginState.errors.length > 0) {
@@ -1094,6 +1102,7 @@ function pluginName(base: BioProfile, id: string): string {
 function pluginManagerPayload(base: BioProfile, environment: ProfileEnvironment) {
   const disabled = disabledIdsForProfile(pluginOverrides, base.id)
   const activeUserPluginIds = userPluginIdsInProfile(base)
+  const userPluginsById = new Map(userPluginState.plugins.map((p) => [p.manifest.id, p]))
   return {
     ok: true as const,
     profile: {
@@ -1101,11 +1110,23 @@ function pluginManagerPayload(base: BioProfile, environment: ProfileEnvironment)
       name: base.name,
       ...(base.description === undefined ? {} : { description: base.description }),
     },
-    plugins: pluginList(base, disabled, environment.active.bootReport).map((entry) => ({
-      ...entry,
-      source: activeUserPluginIds.has(entry.id) ? ('user' as const) : ('built-in' as const),
-    })),
+    plugins: pluginList(base, disabled, environment.active.bootReport).map((entry) => {
+      const isUser = activeUserPluginIds.has(entry.id)
+      const userPlugin = isUser ? userPluginsById.get(entry.id) : undefined
+      return {
+        ...entry,
+        source: isUser ? ('user' as const) : ('built-in' as const),
+        ...(userPlugin !== undefined
+          ? {
+              pluginSource: userPlugin.source,
+              ...(userPlugin.packageName !== undefined ? { packageName: userPlugin.packageName } : {}),
+              ...(userPlugin.version !== undefined ? { version: userPlugin.version } : {}),
+            }
+          : {}),
+      }
+    }),
     userPluginsDir: userPluginState.pluginsDir,
+    userPluginErrors: userPluginState.errors,
     disabled,
     warnings: [...pluginOverrideWarnings],
   }
@@ -2007,6 +2028,64 @@ const systemUpdater = new SystemUpdateController({
     documentSession.active !== undefined && documentSession.historyState().canUndo,
 })
 
+function cleanupRemovedPluginOverrides(ids: readonly (string | undefined)[]): void {
+  const targets = new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))
+  if (targets.size === 0) return
+  let changed = false
+  const nextProfiles: Record<string, readonly string[]> = {}
+  for (const [pid, list] of Object.entries(pluginOverrides.profiles)) {
+    const filtered = list.filter((id) => !targets.has(id))
+    if (filtered.length !== list.length) changed = true
+    if (filtered.length > 0) nextProfiles[pid] = filtered
+  }
+  if (!changed) return
+  const nextOverrides: PluginOverrides = {
+    version: pluginOverrides.version,
+    profiles: nextProfiles,
+  }
+  try {
+    writePluginOverrides(DATA_DIR, nextOverrides)
+    pluginOverrides = nextOverrides
+  } catch (error) {
+    console.warn(
+      `[bio-demo] 清理已卸载插件的开关记录失败：${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
+async function applyUserPluginChange(event: UserPluginAppliedEvent): Promise<UserPluginAppliedOutcome> {
+  const previousUserPluginState = userPluginState
+  refreshUserPluginState()
+  if (event.action === 'remove') {
+    cleanupRemovedPluginOverrides([event.removedId, event.plugin?.manifest.id])
+  }
+  const base = activeBaseProfile()
+  if (base === undefined || switchController.active === null) {
+    return { reload: false, restartRequired: true }
+  }
+  const filtered = applyOverrides(base, disabledIdsForProfile(pluginOverrides, base.id))
+  const reconfig = await switchController.reconfigure(filtered.profile, { confirm: true })
+  if (!reconfig.ok) {
+    if (reconfig.status === 500) {
+      userPluginState = previousUserPluginState
+    }
+    return { reload: false, restartRequired: true }
+  }
+  return { reload: true, restartRequired: false }
+}
+
+const userPluginController = new UserPluginManagerController({
+  pluginsDir: userPluginState.pluginsDir,
+  ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
+  isBusy: () =>
+    solveBackend.isRunning() ||
+    currentStructAnalysis()?.solving === true ||
+    inFlightRequests > 0,
+  hasUnsavedChanges: () =>
+    documentSession.active !== undefined && documentSession.historyState().canUndo,
+  onApplied: (event) => applyUserPluginChange(event),
+})
+
 async function handleRequest(
   request: import('node:http').IncomingMessage,
   response: import('node:http').ServerResponse,
@@ -2554,6 +2633,186 @@ async function handleRequest(
         unchanged: false,
         dependents,
       })
+      return
+    }
+
+    if (
+      url.pathname === '/api/plugins/check-updates' ||
+      url.pathname === '/api/plugins/install' ||
+      url.pathname === '/api/plugins/update' ||
+      url.pathname === '/api/plugins/remove'
+    ) {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: `${url.pathname} 只接受 POST。`,
+            field: 'method',
+          },
+        })
+        return
+      }
+      const raw = await readBody(request)
+      let payload: unknown
+      try {
+        payload = raw.trim() === '' ? {} : JSON.parse(raw)
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON。', field: 'body' },
+        })
+        return
+      }
+      if (!isRecord(payload)) {
+        json(response, 400, {
+          error: { code: 'invalid-parameter', message: '请求体必须是 JSON 对象。', field: 'body' },
+        })
+        return
+      }
+
+      const rawRegistry = payload['registry']
+      if (rawRegistry !== undefined && typeof rawRegistry !== 'string') {
+        json(response, 400, {
+          error: { code: 'invalid-parameter', message: 'registry 必须是字符串。', field: 'registry' },
+        })
+        return
+      }
+
+      if (url.pathname === '/api/plugins/check-updates') {
+        const checked = await userPluginController.checkUpdates({
+          ...(rawRegistry !== undefined ? { registry: rawRegistry } : {}),
+        })
+        if (!checked.ok) {
+          json(response, checked.status, {
+            error: { code: checked.code, message: checked.message },
+          })
+          return
+        }
+        json(response, 200, {
+          ok: true,
+          pluginsDir: checked.pluginsDir,
+          updates: checked.updates,
+          errors: checked.errors,
+        })
+        return
+      }
+
+      const confirm = payload['confirm'] === true
+
+      if (url.pathname === '/api/plugins/remove') {
+        const rawId = payload['id']
+        if (typeof rawId !== 'string') {
+          json(response, 400, {
+            error: { code: 'invalid-plugin-id', message: '缺少插件标识 id。', field: 'id' },
+          })
+          return
+        }
+        const removed = await userPluginController.removePlugin({ id: rawId, confirm })
+        if (!removed.ok) {
+          json(response, removed.status, {
+            error: { code: removed.code, message: removed.message },
+          })
+          return
+        }
+        json(response, 200, {
+          ok: true,
+          removedId: removed.removedId,
+          reload: removed.reload,
+          restartRequired: removed.restartRequired,
+          message: removed.message,
+        })
+        return
+      }
+
+      const startPluginSse = (
+        startDetail: string,
+        errorCode: string,
+        run: (onProgress: (stage: string, detail: string) => void) => Promise<
+          | { readonly ok: true; readonly result: unknown }
+          | { readonly ok: false; readonly code: string; readonly message: string }
+        >,
+      ): Promise<void> => {
+        response.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+        })
+        const sendEvent = (event: string, data: unknown): void => {
+          if (response.writableEnded || response.destroyed) return
+          response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+        }
+        sendEvent('progress', { stage: 'start', detail: startDetail })
+        return run((stage, detail) => sendEvent('progress', { stage, detail }))
+          .then((attempt) => {
+            if (!attempt.ok) {
+              sendEvent('error', { code: attempt.code, message: attempt.message })
+            } else {
+              sendEvent('result', attempt.result)
+            }
+          })
+          .catch((error: unknown) => {
+            sendEvent('error', {
+              code: errorCode,
+              message: error instanceof Error ? error.message : String(error),
+            })
+          })
+          .finally(() => {
+            if (!response.writableEnded) response.end()
+          })
+      }
+
+      if (url.pathname === '/api/plugins/install') {
+        const rawTarget = payload['target']
+        if (typeof rawTarget !== 'string') {
+          json(response, 400, {
+            error: {
+              code: 'invalid-package-spec',
+              message: '缺少合法 npm 包说明 target。',
+              field: 'target',
+            },
+          })
+          return
+        }
+        const installReq = {
+          target: rawTarget,
+          ...(rawRegistry !== undefined ? { registry: rawRegistry } : {}),
+          confirm,
+        }
+        const precheck = userPluginController.validateInstall(installReq)
+        if (!precheck.ok) {
+          json(response, precheck.status, {
+            error: { code: precheck.code, message: precheck.message },
+          })
+          return
+        }
+        await startPluginSse('已通过前置检查，准备安装外部插件…', 'plugin-install-error', (onProgress) =>
+          userPluginController.installNpmPlugin(installReq, onProgress),
+        )
+        return
+      }
+
+      // /api/plugins/update
+      const rawId = payload['id']
+      if (rawId !== undefined && typeof rawId !== 'string') {
+        json(response, 400, {
+          error: { code: 'invalid-plugin-id', message: 'id 必须是字符串。', field: 'id' },
+        })
+        return
+      }
+      const updateReq = {
+        ...(rawId !== undefined ? { id: rawId } : {}),
+        ...(rawRegistry !== undefined ? { registry: rawRegistry } : {}),
+        confirm,
+      }
+      const precheck = userPluginController.validateUpdate(updateReq)
+      if (!precheck.ok) {
+        json(response, precheck.status, {
+          error: { code: precheck.code, message: precheck.message },
+        })
+        return
+      }
+      await startPluginSse('已通过前置检查，准备更新外部插件…', 'plugin-update-error', (onProgress) =>
+        userPluginController.updatePlugins(updateReq, onProgress),
+      )
       return
     }
 
@@ -6758,6 +7017,10 @@ const server = createServer(async (request, response) => {
     // 插件开关端点本身会调用 `reconfigure`；若把它也算进进行中请求，
     // `isBusy()` 会一直看到"自己"，开关永远 409。与切换端点同一口径。
     pathname !== '/api/plugins/toggle' &&
+    pathname !== '/api/plugins/check-updates' &&
+    pathname !== '/api/plugins/install' &&
+    pathname !== '/api/plugins/update' &&
+    pathname !== '/api/plugins/remove' &&
     pathname !== '/api/struct/events'
   if (tracked) inFlightRequests += 1
   try {

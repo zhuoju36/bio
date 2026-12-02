@@ -77,6 +77,58 @@ registerCatalog('demo-settings-sections', {
       '禁用「{name}」（{id}）会重建运行时并整页刷新；当前打开的项目会关闭，' +
       '未保存的修改会丢失。{cascade}\n\n确定继续吗？',
     'demo.settings.plugins.cascade': '\n\n会按 requires 级联禁用：{list}。',
+    // ── 外部用户插件管理（Phase 3） ──
+    'demo.settings.plugins.ext.title': '外部用户插件',
+    'demo.settings.plugins.ext.dirHint': '目录：{dir}',
+    'demo.settings.plugins.ext.installPlaceholder': '输入 npm 包名，如 @scope/bio-plugin-name',
+    'demo.settings.plugins.ext.installAria': '外部插件 npm 包名',
+    'demo.settings.plugins.ext.installBtn': '安装',
+    'demo.settings.plugins.ext.checkUpdatesBtn': '检查更新',
+    'demo.settings.plugins.ext.updateAllBtn': '全部更新',
+    'demo.settings.plugins.ext.restartBtn': '重启应用生效',
+    'demo.settings.plugins.ext.updateRowBtn': '更新',
+    'demo.settings.plugins.ext.removeRowBtn': '卸载',
+    'demo.settings.plugins.ext.col.plugin': '插件',
+    'demo.settings.plugins.ext.col.version': '版本',
+    'demo.settings.plugins.ext.col.status': '状态',
+    'demo.settings.plugins.ext.col.actions': '操作',
+    'demo.settings.plugins.ext.emptyTarget': '请输入合法的 npm 插件包名。',
+    'demo.settings.plugins.ext.ready': '暂无外部用户插件；可输入 npm 包名安装。',
+    'demo.settings.plugins.ext.loaded': '已加载 {count} 个外部用户插件。',
+    'demo.settings.plugins.ext.loadedWithErrors': '已加载 {count} 个外部用户插件，{errors} 个异常已跳过。',
+    'demo.settings.plugins.ext.installing': '正在安装外部插件…',
+    'demo.settings.plugins.ext.installed': '外部插件安装完成。',
+    'demo.settings.plugins.ext.installedNeedsRestart': '外部插件安装完成，请点击「重启应用生效」。',
+    'demo.settings.plugins.ext.streamIncomplete': '操作响应流提前结束，未能确认执行结果。',
+    'demo.settings.plugins.ext.checkingUpdates': '正在检查外部插件更新…',
+    'demo.settings.plugins.ext.updatesFound': '发现 {count} 个外部插件可更新。',
+    'demo.settings.plugins.ext.noUpdates': '所有 npm 外部插件均已是最新版本。',
+    'demo.settings.plugins.ext.updating': '正在更新外部插件…',
+    'demo.settings.plugins.ext.updated': '外部插件更新完成。',
+    'demo.settings.plugins.ext.updatedNeedsRestart': '外部插件更新完成，请点击「重启应用生效」。',
+    'demo.settings.plugins.ext.removing': '正在卸载外部插件…',
+    'demo.settings.plugins.ext.removed': '外部插件已卸载。',
+    'demo.settings.plugins.ext.removedNeedsRestart': '外部插件已卸载，请点击「重启应用生效」。',
+    'demo.settings.plugins.ext.unsavedTitle': '存在未保存的修改',
+    'demo.settings.plugins.ext.unsavedConfirm': '继续操作',
+    'demo.settings.plugins.ext.confirmUpdateTitle': '更新外部插件',
+    'demo.settings.plugins.ext.confirmUpdateOne':
+      '即将更新外部插件「{name}」；完成后可能需要重启应用或刷新页面。确定继续吗？',
+    'demo.settings.plugins.ext.confirmUpdateAllTitle': '更新全部外部插件',
+    'demo.settings.plugins.ext.confirmUpdateAll':
+      '即将检查并更新所有通过 npm 安装的外部用户插件；完成后可能需要重启应用。确定继续吗？',
+    'demo.settings.plugins.ext.confirmUpdateOk': '开始更新',
+    'demo.settings.plugins.ext.confirmRemoveTitle': '卸载外部插件',
+    'demo.settings.plugins.ext.confirmRemove':
+      '即将卸载外部插件「{name}」（{id}），卸载后该插件将从用户插件目录移除。确定继续吗？',
+    'demo.settings.plugins.ext.confirmRemoveOk': '确认卸载',
+    'demo.settings.plugins.ext.confirmCancel': '取消',
+    'demo.settings.plugins.ext.statusOk': '已加载',
+    'demo.settings.plugins.ext.statusDisabled': '已禁用',
+    'demo.settings.plugins.ext.statusError': '异常',
+    'demo.settings.plugins.ext.updateAvailable': '可更新 → v{latest}',
+    'demo.settings.plugins.ext.upToDate': '最新',
+    'demo.settings.plugins.ext.localDropin': '本地目录',
     // ── 版本与更新（系统级分区） ──
     'demo.settings.updates.title': '版本与更新',
     'demo.settings.updates.description':
@@ -165,6 +217,58 @@ registerCatalog('demo-settings-sections', {
       'Disabling {name} ({id}) rebuilds the runtime and reloads the page; the open project ' +
       'is closed and unsaved changes are lost.{cascade}\n\nContinue?',
     'demo.settings.plugins.cascade': '\n\nThese plugins will be disabled recursively: {list}.',
+    // ── External user plugins (Phase 3) ──
+    'demo.settings.plugins.ext.title': 'External user plugins',
+    'demo.settings.plugins.ext.dirHint': 'Directory: {dir}',
+    'demo.settings.plugins.ext.installPlaceholder': 'npm package name, e.g. @scope/bio-plugin-name',
+    'demo.settings.plugins.ext.installAria': 'External plugin npm package name',
+    'demo.settings.plugins.ext.installBtn': 'Install',
+    'demo.settings.plugins.ext.checkUpdatesBtn': 'Check updates',
+    'demo.settings.plugins.ext.updateAllBtn': 'Update all',
+    'demo.settings.plugins.ext.restartBtn': 'Restart to apply',
+    'demo.settings.plugins.ext.updateRowBtn': 'Update',
+    'demo.settings.plugins.ext.removeRowBtn': 'Remove',
+    'demo.settings.plugins.ext.col.plugin': 'Plugin',
+    'demo.settings.plugins.ext.col.version': 'Version',
+    'demo.settings.plugins.ext.col.status': 'Status',
+    'demo.settings.plugins.ext.col.actions': 'Actions',
+    'demo.settings.plugins.ext.emptyTarget': 'Please enter a valid npm plugin package name.',
+    'demo.settings.plugins.ext.ready': 'No external user plugins installed; enter an npm package name to install.',
+    'demo.settings.plugins.ext.loaded': '{count} external user plugin(s) loaded.',
+    'demo.settings.plugins.ext.loadedWithErrors': '{count} external user plugin(s) loaded, {errors} skipped with errors.',
+    'demo.settings.plugins.ext.installing': 'Installing external plugin…',
+    'demo.settings.plugins.ext.installed': 'External plugin installed.',
+    'demo.settings.plugins.ext.installedNeedsRestart': 'External plugin installed. Click "Restart to apply".',
+    'demo.settings.plugins.ext.streamIncomplete': 'Operation stream ended before a final result was received.',
+    'demo.settings.plugins.ext.checkingUpdates': 'Checking for external plugin updates…',
+    'demo.settings.plugins.ext.updatesFound': '{count} external plugin update(s) available.',
+    'demo.settings.plugins.ext.noUpdates': 'All npm external plugins are up to date.',
+    'demo.settings.plugins.ext.updating': 'Updating external plugin(s)…',
+    'demo.settings.plugins.ext.updated': 'External plugin(s) updated.',
+    'demo.settings.plugins.ext.updatedNeedsRestart': 'External plugin(s) updated. Click "Restart to apply".',
+    'demo.settings.plugins.ext.removing': 'Removing external plugin…',
+    'demo.settings.plugins.ext.removed': 'External plugin removed.',
+    'demo.settings.plugins.ext.removedNeedsRestart': 'External plugin removed. Click "Restart to apply".',
+    'demo.settings.plugins.ext.unsavedTitle': 'Unsaved changes',
+    'demo.settings.plugins.ext.unsavedConfirm': 'Continue anyway',
+    'demo.settings.plugins.ext.confirmUpdateTitle': 'Update external plugin',
+    'demo.settings.plugins.ext.confirmUpdateOne':
+      'Update external plugin "{name}"? A restart or page reload may be required afterwards. Continue?',
+    'demo.settings.plugins.ext.confirmUpdateAllTitle': 'Update all external plugins',
+    'demo.settings.plugins.ext.confirmUpdateAll':
+      'Update all npm-installed external user plugins? A restart may be required afterwards. Continue?',
+    'demo.settings.plugins.ext.confirmUpdateOk': 'Update',
+    'demo.settings.plugins.ext.confirmRemoveTitle': 'Remove external plugin',
+    'demo.settings.plugins.ext.confirmRemove':
+      'Remove external plugin "{name}" ({id}) from the user plugins directory? Continue?',
+    'demo.settings.plugins.ext.confirmRemoveOk': 'Remove',
+    'demo.settings.plugins.ext.confirmCancel': 'Cancel',
+    'demo.settings.plugins.ext.statusOk': 'Loaded',
+    'demo.settings.plugins.ext.statusDisabled': 'Disabled',
+    'demo.settings.plugins.ext.statusError': 'Error',
+    'demo.settings.plugins.ext.updateAvailable': 'Update → v{latest}',
+    'demo.settings.plugins.ext.upToDate': 'Up to date',
+    'demo.settings.plugins.ext.localDropin': 'Local directory',
     'demo.settings.updates.title': 'Version & Updates',
     'demo.settings.updates.description':
       'Inspect the installed BiO version, check npm releases, install updates safely, or roll back and restart.',
@@ -611,6 +715,119 @@ function pluginCascadeFromList(entries, id) {
   return entries.filter((entry) => entry.id !== id && disabled.has(entry.id))
 }
 
+/** 从错误响应体或 HTTP 状态提取一行可读消息。 */
+function extractErrorMessage(payload, status) {
+  if (typeof payload?.error?.message === 'string' && payload.error.message !== '') {
+    return payload.error.message
+  }
+  if (typeof payload?.message === 'string' && payload.message !== '') {
+    return payload.message
+  }
+  return `HTTP ${status}`
+}
+
+/** 从路径字符串提取末端目录/文件名（兼容 `/` 与 `\`）。 */
+function basenameOf(location) {
+  const parts = String(location ?? '')
+    .split(/[\\/]/)
+    .filter(Boolean)
+  return parts.length > 0 ? parts[parts.length - 1] : String(location ?? '')
+}
+
+/**
+ * 读取服务端 `text/event-stream` JSON 进度流，供系统更新与外部插件安装/更新共用。
+ */
+async function readSseJsonStream(response, handlers = {}) {
+  const reader = response.body?.getReader?.()
+  if (!reader) return
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let currentEvent = 'message'
+
+  const processLine = (rawLine) => {
+    const line = rawLine.trim()
+    if (line === '') {
+      currentEvent = 'message'
+      return false
+    }
+    if (line.startsWith('event:')) {
+      currentEvent = line.slice(6).trim() || 'message'
+      return false
+    }
+    if (line.startsWith('data:')) {
+      const rawData = line.slice(5).trim()
+      if (rawData === '') return false
+      const payload = JSON.parse(rawData)
+      if (handlers.shouldStop?.()) return true
+      if (currentEvent === 'progress') handlers.onProgress?.(payload)
+      else if (currentEvent === 'result') handlers.onResult?.(payload)
+      else if (currentEvent === 'error') handlers.onError?.(payload)
+      else handlers.onEvent?.(currentEvent, payload)
+    }
+    return false
+  }
+
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const rawLine of lines) {
+      if (processLine(rawLine)) return
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.trim() !== '') {
+    for (const rawLine of buffer.split('\n')) {
+      if (processLine(rawLine)) return
+    }
+  }
+}
+
+/**
+ * 触发平滑重启并轮询 `/api/health`，服务恢复后整页刷新（系统更新与外部插件管理共用）。
+ */
+async function restartServerAndReload({
+  isDisposed,
+  onRestarting,
+  onReconnected,
+  onTimeout,
+  pollIntervalMs = 600,
+  timeoutMs = 30000,
+}) {
+  onRestarting?.()
+  try {
+    await fetch('/api/system/update/restart', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+  } catch {
+    // 服务端正在优雅退出，连接断开属于预期
+  }
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (isDisposed?.()) return false
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
+    if (isDisposed?.()) return false
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' })
+      if (res.ok) {
+        onReconnected?.()
+        globalThis.location?.reload?.()
+        return true
+      }
+    } catch {
+      // 等待新进程就绪
+    }
+  }
+  if (!isDisposed?.()) {
+    onTimeout?.()
+  }
+  return false
+}
+
 /**
  * 插件管理分区（**宿主级**，不是某个插件自己的配置）。
  *
@@ -637,12 +854,11 @@ export function createPluginManagerSection() {
     group: 'plugins',
     icon: '⬡',
     render(container, context) {
-      const { Button, Card, StatusChip, Switch } = context.ui
+      const { Button, Card, Spacer, StatusChip, Switch, TextInput, Toolbar } = context.ui
       const doc = container.ownerDocument ?? globalThis.document
       // 不再给 Card 加第二个「插件管理」标题：section 已经画了标题 + 说明，
       // 卡片再写一遍就是同一层级重复两遍（P155 视觉复核）。
       const card = Card({})
-      container.append(card.element)
 
       const intro = doc.createElement('p')
       intro.className = 'bio-muted'
@@ -684,19 +900,129 @@ export function createPluginManagerSection() {
       statusLine.append(status.element, retry.element)
       card.body.append(tableHost, statusLine)
 
+      // ── 外部用户插件管理卡片（Phase 3，独立标题避免与「插件管理」重复） ──
+      const extCard = Card({ title: t('demo.settings.plugins.ext.title') })
+      const dirHint = doc.createElement('p')
+      dirHint.className = 'bio-muted'
+      dirHint.dataset.role = 'user-plugins-dir'
+      dirHint.hidden = true
+
+      let installTarget = ''
+      const installInput = TextInput({
+        placeholder: t('demo.settings.plugins.ext.installPlaceholder'),
+        ariaLabel: t('demo.settings.plugins.ext.installAria'),
+        onInput: (value) => {
+          installTarget = value
+        },
+      })
+      installInput.input.dataset.role = 'plugin-install-input'
+
+      const installBtn = Button({
+        label: t('demo.settings.plugins.ext.installBtn'),
+        variant: 'primary',
+        onClick: () => {
+          void runInstall()
+        },
+      })
+      installBtn.element.dataset.role = 'plugin-install-btn'
+
+      const checkUpdatesBtn = Button({
+        label: t('demo.settings.plugins.ext.checkUpdatesBtn'),
+        variant: 'secondary',
+        onClick: () => {
+          void runCheckUpdates()
+        },
+      })
+      checkUpdatesBtn.element.dataset.role = 'plugin-check-updates-btn'
+
+      const updateAllBtn = Button({
+        label: t('demo.settings.plugins.ext.updateAllBtn'),
+        variant: 'secondary',
+        onClick: () => {
+          void runUpdateAll()
+        },
+      })
+      updateAllBtn.element.dataset.role = 'plugin-update-all-btn'
+
+      const restartBtn = Button({
+        label: t('demo.settings.plugins.ext.restartBtn'),
+        variant: 'primary',
+        onClick: () => {
+          void runRestart()
+        },
+      })
+      restartBtn.element.dataset.role = 'plugin-restart-btn'
+      restartBtn.element.hidden = true
+
+      const extSpacer = Spacer()
+      const extToolbar = Toolbar({
+        children: [
+          installInput.element,
+          installBtn.element,
+          extSpacer.element,
+          checkUpdatesBtn.element,
+          updateAllBtn.element,
+          restartBtn.element,
+        ],
+      })
+
+      const extTableHost = doc.createElement('div')
+      extTableHost.className = 'bio-scroll-x'
+      extTableHost.hidden = true
+      const extTable = doc.createElement('table')
+      extTable.className = 'bio-table'
+      extTable.dataset.role = 'user-plugins-table'
+      const extThead = doc.createElement('thead')
+      const extHeadRow = doc.createElement('tr')
+      for (const key of ['plugin', 'version', 'status', 'actions']) {
+        const th = doc.createElement('th')
+        th.textContent = t(`demo.settings.plugins.ext.col.${key}`)
+        extHeadRow.append(th)
+      }
+      extThead.append(extHeadRow)
+      const extTbody = doc.createElement('tbody')
+      extTable.append(extThead, extTbody)
+      extTableHost.append(extTable)
+
+      const extStatus = StatusChip({ text: t('demo.settings.plugins.ext.ready'), tone: 'muted' })
+      extStatus.element.dataset.role = 'user-plugins-status'
+      const extStatusLine = doc.createElement('div')
+      extStatusLine.className = 'bio-settings-statusline'
+      extStatusLine.append(extStatus.element)
+
+      extCard.body.append(dirHint, extToolbar.element, extTableHost, extStatusLine)
+      container.append(card.element, extCard.element)
+
       /** 服务端返回的插件清单（含禁用项）；只在这里改，不自行推导 enabled。 */
       let entries = []
+      /** 外部插件扫描错误清单（若有）。 */
+      let userPluginErrors = []
+      /** 最近一次 check-updates 返回的更新清单（按 id / packageName 匹配）。 */
+      let checkedUpdates = []
       /** 当前表格里的 Switch 句柄（卸载/重绘时销毁，失败时回写 checked）。 */
       let switches = []
+      /** 外部插件子表里的原语句柄（卸载/重绘时销毁）。 */
+      let extRowHandles = []
+      let extRowButtons = []
+      let restartRequired = false
       let busy = false
       let disposed = false
 
       const setStatus = (text, tone = 'muted') => status.update({ text, tone })
+      const setExtStatus = (text, tone = 'muted') => extStatus.update({ text, tone })
 
       const setBusy = (next) => {
         busy = next
         for (const handle of switches) handle.update({ disabled: next })
         retry.update({ disabled: next })
+        installInput.update({ disabled: next })
+        installBtn.update({ disabled: next })
+        checkUpdatesBtn.update({ disabled: next })
+        updateAllBtn.update({ disabled: next })
+        restartBtn.update({ disabled: next })
+        for (const item of extRowButtons) {
+          item.handle.update({ disabled: next || item.locked })
+        }
       }
 
       const clearRows = () => {
@@ -705,8 +1031,218 @@ export function createPluginManagerSection() {
         tbody.textContent = ''
       }
 
+      const clearUserPluginRows = () => {
+        for (const handle of extRowHandles) handle.destroy()
+        extRowHandles = []
+        extRowButtons = []
+        extTbody.textContent = ''
+      }
+
       const findSwitch = (id) =>
         switches.find((handle) => handle.element.dataset.pluginId === id)
+
+      const findUpdateFor = (item) => {
+        for (const candidate of checkedUpdates) {
+          if (item.id && candidate.id && candidate.id === item.id) return candidate
+          if (item.packageName && candidate.packageName && candidate.packageName === item.packageName) {
+            return candidate
+          }
+          if (item.id && candidate.packageName && candidate.packageName === item.id) return candidate
+        }
+        return null
+      }
+
+      /** 组装外部插件子表行（兼容正常用户插件、check-updates 结果与扫描错误）。 */
+      const buildUserPluginRows = () => {
+        const rows = []
+        const matchedUpdates = new Set()
+        for (const entry of entries) {
+          if (entry.source !== 'user') continue
+          const updateInfo = findUpdateFor(entry)
+          if (updateInfo !== null) matchedUpdates.add(updateInfo)
+          const pluginSource = entry.pluginSource ?? updateInfo?.source ?? null
+          rows.push({
+            key: entry.id,
+            target: entry.id || entry.packageName,
+            name: entry.name || entry.id,
+            id: entry.id,
+            packageName: entry.packageName ?? updateInfo?.packageName ?? null,
+            version: entry.version ?? updateInfo?.currentVersion ?? null,
+            enabled: entry.enabled !== false,
+            pluginSource,
+            updateInfo,
+            isError: false,
+            errorReason: null,
+            canUpdate: pluginSource !== 'user-dropin',
+          })
+        }
+        for (const err of userPluginErrors) {
+          const fallbackName = err.id || basenameOf(err.location)
+          const updateInfo = findUpdateFor({ id: err.id, packageName: err.packageName })
+          if (updateInfo !== null) matchedUpdates.add(updateInfo)
+          rows.push({
+            key: err.id || fallbackName,
+            target: err.id || err.packageName || fallbackName,
+            name: fallbackName,
+            id: err.id ?? null,
+            packageName: err.packageName ?? null,
+            version: updateInfo?.currentVersion ?? null,
+            enabled: false,
+            pluginSource: null,
+            updateInfo,
+            isError: true,
+            errorReason: err.reason ?? err.message ?? t('demo.settings.plugins.ext.statusError'),
+            canUpdate: Boolean(err.packageName),
+          })
+        }
+        for (const updateInfo of checkedUpdates) {
+          if (matchedUpdates.has(updateInfo)) continue
+          const key = updateInfo.id || updateInfo.packageName || updateInfo.name || 'unknown'
+          const pluginSource = updateInfo.source ?? null
+          rows.push({
+            key,
+            target: updateInfo.id || updateInfo.packageName || key,
+            name: updateInfo.name || updateInfo.id || updateInfo.packageName || key,
+            id: updateInfo.id ?? null,
+            packageName: updateInfo.packageName ?? null,
+            version: updateInfo.currentVersion ?? null,
+            enabled: true,
+            pluginSource,
+            updateInfo,
+            isError: false,
+            errorReason: null,
+            canUpdate: pluginSource !== 'user-dropin',
+          })
+        }
+        return rows
+      }
+
+      /** 重画外部用户插件子表；无外部项、无检查结果且无扫描异常时隐藏。 */
+      const renderUserPlugins = () => {
+        clearUserPluginRows()
+        const rows = buildUserPluginRows()
+        extTableHost.hidden = rows.length === 0
+        if (rows.length === 0) return
+
+        for (const item of rows) {
+          const row = doc.createElement('tr')
+          row.dataset.pluginId = item.key
+
+          const pluginCell = doc.createElement('td')
+          pluginCell.textContent = item.name
+          if (item.id || item.packageName) {
+            const meta = doc.createElement('div')
+            meta.className = 'bio-muted'
+            const code = doc.createElement('code')
+            code.className = 'bio-code'
+            code.textContent = item.id ?? item.packageName
+            meta.append(code)
+            if (item.packageName && item.id && item.packageName !== item.id) {
+              const pkgSpan = doc.createElement('span')
+              pkgSpan.textContent = ` · ${item.packageName}`
+              meta.append(pkgSpan)
+            }
+            pluginCell.append(meta)
+          }
+
+          const versionCell = doc.createElement('td')
+          const currentVerText = item.version
+            ? `v${String(item.version).replace(/^v/, '')}`
+            : item.pluginSource === 'user-dropin'
+              ? t('demo.settings.plugins.ext.localDropin')
+              : t('demo.settings.plugins.none')
+          versionCell.textContent = currentVerText
+          const hasAvailableUpdate =
+            item.updateInfo?.hasUpdate === true &&
+            typeof item.updateInfo?.latestVersion === 'string' &&
+            item.updateInfo.latestVersion !== ''
+          if (hasAvailableUpdate) {
+            const badge = doc.createElement('div')
+            badge.className = 'bio-muted'
+            badge.textContent = t('demo.settings.plugins.ext.updateAvailable', {
+              latest: String(item.updateInfo.latestVersion).replace(/^v/, ''),
+            })
+            versionCell.append(badge)
+          }
+
+          const stateCell = doc.createElement('td')
+          let chipProps
+          if (item.isError) {
+            chipProps = { text: t('demo.settings.plugins.ext.statusError'), tone: 'error' }
+          } else if (item.updateInfo?.error) {
+            chipProps = {
+              text: String(item.updateInfo.error),
+              tone: 'error',
+              title: String(item.updateInfo.error),
+            }
+          } else if (!item.enabled) {
+            chipProps = { text: t('demo.settings.plugins.ext.statusDisabled'), tone: 'muted' }
+          } else if (hasAvailableUpdate) {
+            chipProps = {
+              text: t('demo.settings.plugins.ext.updateAvailable', {
+                latest: String(item.updateInfo.latestVersion).replace(/^v/, ''),
+              }),
+              tone: 'info',
+            }
+          } else if (
+            item.pluginSource !== 'user-dropin' &&
+            item.updateInfo &&
+            item.updateInfo.hasUpdate === false
+          ) {
+            chipProps = { text: t('demo.settings.plugins.ext.upToDate'), tone: 'ok' }
+          } else {
+            chipProps = { text: t('demo.settings.plugins.ext.statusOk'), tone: 'ok' }
+          }
+          const stateChip = StatusChip(chipProps)
+          extRowHandles.push(stateChip)
+          stateCell.append(stateChip.element)
+          if (item.errorReason) {
+            const detail = doc.createElement('div')
+            detail.className = 'bio-muted'
+            detail.textContent = item.errorReason
+            stateCell.append(detail)
+          }
+
+          const actionCell = doc.createElement('td')
+          const updateLocked = !item.canUpdate
+          const updateRowBtn = Button({
+            label: t('demo.settings.plugins.ext.updateRowBtn'),
+            variant: 'secondary',
+            size: 'sm',
+            disabled: busy || updateLocked,
+            onClick: () => {
+              void runUpdateOne(item)
+            },
+          })
+          updateRowBtn.element.dataset.action = 'update-user-plugin'
+          updateRowBtn.element.dataset.pluginId = item.key
+
+          const removeRowBtn = Button({
+            label: t('demo.settings.plugins.ext.removeRowBtn'),
+            variant: 'danger',
+            size: 'sm',
+            disabled: busy,
+            onClick: () => {
+              void runRemoveOne(item)
+            },
+          })
+          removeRowBtn.element.dataset.action = 'remove-user-plugin'
+          removeRowBtn.element.dataset.pluginId = item.key
+
+          const rowToolbar = Toolbar({
+            children: [updateRowBtn.element, removeRowBtn.element],
+          })
+          extRowHandles.push(updateRowBtn, removeRowBtn, rowToolbar)
+          extRowButtons.push(
+            { handle: updateRowBtn, locked: updateLocked },
+            { handle: removeRowBtn, locked: false },
+          )
+          actionCell.append(rowToolbar.element)
+
+          row.append(pluginCell, versionCell, stateCell, actionCell)
+          extTbody.append(row)
+        }
+      }
 
       /** 按当前 `entries` 重画表格（每次都是服务端最新状态）。 */
       const renderRows = () => {
@@ -774,7 +1310,7 @@ export function createPluginManagerSection() {
       }
 
       /** 读一次服务端清单（切分区/重试都走这里）。 */
-      const refresh = async () => {
+      const refresh = async ({ syncExtStatus = true } = {}) => {
         if (disposed || busy) return
         setBusy(true)
         setStatus(t('demo.settings.plugins.loading'))
@@ -789,10 +1325,7 @@ export function createPluginManagerSection() {
           }
           if (disposed) return
           if (!response.ok || payload?.ok !== true) {
-            const message =
-              typeof payload?.error?.message === 'string' && payload.error.message !== ''
-                ? payload.error.message
-                : `HTTP ${response.status}`
+            const message = extractErrorMessage(payload, response.status)
             setStatus(
               response.status === 503
                 ? t('demo.settings.plugins.unavailable')
@@ -803,7 +1336,16 @@ export function createPluginManagerSection() {
             return
           }
           entries = Array.isArray(payload.plugins) ? payload.plugins : []
+          userPluginErrors = Array.isArray(payload.userPluginErrors) ? payload.userPluginErrors : []
+          const pluginsDir = typeof payload.userPluginsDir === 'string' ? payload.userPluginsDir.trim() : ''
+          if (pluginsDir !== '') {
+            dirHint.textContent = t('demo.settings.plugins.ext.dirHint', { dir: pluginsDir })
+            dirHint.hidden = false
+          } else {
+            dirHint.hidden = true
+          }
           renderRows()
+          renderUserPlugins()
           retry.element.hidden = true
           const warnings = Array.isArray(payload.warnings)
             ? payload.warnings.filter((item) => typeof item === 'string' && item !== '')
@@ -813,6 +1355,23 @@ export function createPluginManagerSection() {
             setStatus(warnings.join('；'), 'warn')
           } else {
             setStatus(t('demo.settings.plugins.ready', { count: entries.length }), 'muted')
+          }
+          if (syncExtStatus && !restartRequired) {
+            const userCount = entries.filter((item) => item.source === 'user').length
+            const errorCount = userPluginErrors.length
+            if (errorCount > 0) {
+              setExtStatus(
+                t('demo.settings.plugins.ext.loadedWithErrors', {
+                  count: userCount,
+                  errors: errorCount,
+                }),
+                'warn',
+              )
+            } else if (userCount > 0) {
+              setExtStatus(t('demo.settings.plugins.ext.loaded', { count: userCount }), 'ok')
+            } else {
+              setExtStatus(t('demo.settings.plugins.ext.ready'), 'muted')
+            }
           }
         } catch (error) {
           if (disposed) return
@@ -932,16 +1491,427 @@ export function createPluginManagerSection() {
         }
       }
 
+      /** 统一处理外部插件安装/更新/卸载（支持 409 unsaved-changes 确认重放与 SSE/JSON 响应）。 */
+      const postExternalPluginAction = async ({ url, body, successText, restartText }) => {
+        const handleResultPayload = (payload) => {
+          if (payload?.ok === false) {
+            setExtStatus(
+              t('demo.settings.plugins.failed', {
+                message: extractErrorMessage(payload, 500),
+              }),
+              'error',
+            )
+            return { ok: false }
+          }
+          if (payload?.reload === true) {
+            setExtStatus(t('demo.settings.plugins.reloading'), 'ok')
+            globalThis.location?.replace?.('/')
+            return { ok: true, reload: true }
+          }
+          if (payload?.restartRequired === true) {
+            restartRequired = true
+            restartBtn.element.hidden = false
+            setExtStatus(
+              typeof payload?.message === 'string' && payload.message !== ''
+                ? payload.message
+                : restartText,
+              'ok',
+            )
+            return { ok: true, restartRequired: true, payload }
+          }
+          setExtStatus(
+            typeof payload?.message === 'string' && payload.message !== ''
+              ? payload.message
+              : successText,
+            'ok',
+          )
+          return { ok: true, restartRequired: false, payload }
+        }
+
+        let currentBody = body
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(currentBody),
+          })
+          if (disposed) return { ok: false }
+
+          if (response.status === 409) {
+            const payload = await response.json().catch(() => null)
+            if (disposed) return { ok: false }
+            if (payload?.error?.code === 'unsaved-changes' && currentBody.confirm !== true) {
+              const confirmFn = context.ui?.confirm
+              const confirmed =
+                typeof confirmFn === 'function'
+                  ? await confirmFn({
+                      title: t('demo.settings.plugins.ext.unsavedTitle'),
+                      message: payload.error.message || t('demo.settings.plugins.ext.unsavedTitle'),
+                      confirmLabel: t('demo.settings.plugins.ext.unsavedConfirm'),
+                      cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+                      tone: 'danger',
+                    })
+                  : false
+              if (disposed) return { ok: false }
+              if (!confirmed) {
+                setExtStatus(t('demo.settings.plugins.cancelled'), 'muted')
+                return { ok: false, cancelled: true }
+              }
+              currentBody = { ...currentBody, confirm: true }
+              continue
+            }
+            setExtStatus(
+              t('demo.settings.plugins.failed', {
+                message: extractErrorMessage(payload, response.status),
+              }),
+              'error',
+            )
+            return { ok: false }
+          }
+
+          if (!response.ok) {
+            const payload = await response.json().catch(() => null)
+            if (disposed) return { ok: false }
+            setExtStatus(
+              t('demo.settings.plugins.failed', {
+                message: extractErrorMessage(payload, response.status),
+              }),
+              'error',
+            )
+            return { ok: false }
+          }
+
+          const ct = response.headers.get('content-type') ?? ''
+          if (ct.includes('text/event-stream')) {
+            let finalResult = null
+            let streamError = null
+            await readSseJsonStream(response, {
+              shouldStop: () => disposed,
+              onProgress: (payload) => {
+                const detail =
+                  typeof payload?.detail === 'string' && payload.detail !== ''
+                    ? payload.detail
+                    : typeof payload?.message === 'string' && payload.message !== ''
+                      ? payload.message
+                      : null
+                if (detail !== null) setExtStatus(detail, 'muted')
+              },
+              onResult: (payload) => {
+                finalResult = payload
+              },
+              onError: (payload) => {
+                streamError = payload
+              },
+            })
+            if (disposed) return { ok: false }
+            if (streamError !== null) {
+              setExtStatus(
+                t('demo.settings.plugins.failed', {
+                  message: extractErrorMessage(streamError, response.status),
+                }),
+                'error',
+              )
+              return { ok: false }
+            }
+            if (finalResult !== null) {
+              return handleResultPayload(finalResult)
+            }
+            setExtStatus(
+              t('demo.settings.plugins.failed', {
+                message: t('demo.settings.plugins.ext.streamIncomplete'),
+              }),
+              'error',
+            )
+            return { ok: false, restartRequired: false }
+          }
+
+          const payload = await response.json().catch(() => null)
+          if (disposed) return { ok: false }
+          return handleResultPayload(payload)
+        }
+        return { ok: false }
+      }
+
+      const runInstall = async () => {
+        if (disposed || busy) return
+        const target = (installInput.input?.value ?? installTarget ?? '').trim()
+        if (target === '') {
+          setExtStatus(t('demo.settings.plugins.ext.emptyTarget'), 'warn')
+          return
+        }
+        setBusy(true)
+        setExtStatus(t('demo.settings.plugins.ext.installing'), 'muted')
+        let shouldRefresh = false
+        try {
+          const outcome = await postExternalPluginAction({
+            url: '/api/plugins/install',
+            body: { target },
+            successText: t('demo.settings.plugins.ext.installed'),
+            restartText: t('demo.settings.plugins.ext.installedNeedsRestart'),
+          })
+          if (disposed) return
+          if (outcome.ok) {
+            installTarget = ''
+            installInput.update({ value: '' })
+            shouldRefresh = outcome.reload !== true
+          }
+        } catch (error) {
+          if (!disposed) {
+            setExtStatus(
+              t('demo.settings.plugins.network', { message: messageOf(error) }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+        if (shouldRefresh && !disposed) {
+          await refresh({ syncExtStatus: false })
+        }
+      }
+
+      const runCheckUpdates = async () => {
+        if (disposed || busy) return
+        setBusy(true)
+        setExtStatus(t('demo.settings.plugins.ext.checkingUpdates'), 'muted')
+        try {
+          const response = await fetch('/api/plugins/check-updates', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          })
+          const payload = await response.json().catch(() => null)
+          if (disposed) return
+          if (!response.ok || payload?.ok === false) {
+            setExtStatus(
+              t('demo.settings.plugins.failed', {
+                message: extractErrorMessage(payload, response.status),
+              }),
+              'error',
+            )
+            return
+          }
+          const list = Array.isArray(payload?.updates)
+            ? payload.updates
+            : Array.isArray(payload?.plugins)
+              ? payload.plugins
+              : Array.isArray(payload?.results)
+                ? payload.results
+                : []
+          checkedUpdates = list
+          if (Array.isArray(payload?.errors)) {
+            userPluginErrors = payload.errors
+          }
+          renderUserPlugins()
+          const updatableCount = list.filter((item) => item?.hasUpdate === true).length
+          const errorItem = list.find((item) => typeof item?.error === 'string' && item.error !== '')
+          if (updatableCount > 0) {
+            setExtStatus(
+              t('demo.settings.plugins.ext.updatesFound', { count: updatableCount }),
+              'ok',
+            )
+          } else if (errorItem) {
+            setExtStatus(
+              t('demo.settings.plugins.failed', { message: errorItem.error }),
+              'error',
+            )
+          } else {
+            setExtStatus(t('demo.settings.plugins.ext.noUpdates'), 'ok')
+          }
+        } catch (error) {
+          if (!disposed) {
+            setExtStatus(
+              t('demo.settings.plugins.network', { message: messageOf(error) }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      const confirmExtAction = async (options) => {
+        const confirmFn = context.ui?.confirm
+        if (typeof confirmFn !== 'function') {
+          setExtStatus(t('demo.settings.plugins.no-confirm'), 'error')
+          return false
+        }
+        return confirmFn(options)
+      }
+
+      const runUpdateAll = async () => {
+        if (disposed || busy) return
+        const confirmed = await confirmExtAction({
+          title: t('demo.settings.plugins.ext.confirmUpdateAllTitle'),
+          message: t('demo.settings.plugins.ext.confirmUpdateAll'),
+          confirmLabel: t('demo.settings.plugins.ext.confirmUpdateOk'),
+          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+        })
+        if (!confirmed || disposed) return
+
+        setBusy(true)
+        setExtStatus(t('demo.settings.plugins.ext.updating'), 'muted')
+        let shouldRefresh = false
+        try {
+          const outcome = await postExternalPluginAction({
+            url: '/api/plugins/update',
+            body: { confirm: true },
+            successText: t('demo.settings.plugins.ext.updated'),
+            restartText: t('demo.settings.plugins.ext.updatedNeedsRestart'),
+          })
+          if (disposed) return
+          if (outcome.ok) {
+            checkedUpdates = []
+            shouldRefresh = outcome.reload !== true
+          }
+        } catch (error) {
+          if (!disposed) {
+            setExtStatus(
+              t('demo.settings.plugins.network', { message: messageOf(error) }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+        if (shouldRefresh && !disposed) {
+          await refresh({ syncExtStatus: false })
+        }
+      }
+
+      const runUpdateOne = async (item) => {
+        if (disposed || busy) return
+        const confirmed = await confirmExtAction({
+          title: t('demo.settings.plugins.ext.confirmUpdateTitle'),
+          message: t('demo.settings.plugins.ext.confirmUpdateOne', { name: item.name }),
+          confirmLabel: t('demo.settings.plugins.ext.confirmUpdateOk'),
+          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+        })
+        if (!confirmed || disposed) return
+
+        setBusy(true)
+        setExtStatus(t('demo.settings.plugins.ext.updating'), 'muted')
+        let shouldRefresh = false
+        try {
+          const outcome = await postExternalPluginAction({
+            url: '/api/plugins/update',
+            body: { id: item.target, confirm: true },
+            successText: t('demo.settings.plugins.ext.updated'),
+            restartText: t('demo.settings.plugins.ext.updatedNeedsRestart'),
+          })
+          if (disposed) return
+          if (outcome.ok) {
+            checkedUpdates = checkedUpdates.filter(
+              (candidate) =>
+                candidate.id !== item.id &&
+                candidate.packageName !== item.packageName &&
+                candidate.id !== item.target &&
+                candidate.packageName !== item.target,
+            )
+            shouldRefresh = outcome.reload !== true
+          }
+        } catch (error) {
+          if (!disposed) {
+            setExtStatus(
+              t('demo.settings.plugins.network', { message: messageOf(error) }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+        if (shouldRefresh && !disposed) {
+          await refresh({ syncExtStatus: false })
+        }
+      }
+
+      const runRemoveOne = async (item) => {
+        if (disposed || busy) return
+        const confirmed = await confirmExtAction({
+          title: t('demo.settings.plugins.ext.confirmRemoveTitle'),
+          message: t('demo.settings.plugins.ext.confirmRemove', {
+            name: item.name,
+            id: item.id ?? item.target,
+          }),
+          confirmLabel: t('demo.settings.plugins.ext.confirmRemoveOk'),
+          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+          tone: 'danger',
+        })
+        if (!confirmed || disposed) return
+
+        setBusy(true)
+        setExtStatus(t('demo.settings.plugins.ext.removing'), 'muted')
+        let shouldRefresh = false
+        try {
+          const outcome = await postExternalPluginAction({
+            url: '/api/plugins/remove',
+            body: { id: item.target, confirm: true },
+            successText: t('demo.settings.plugins.ext.removed'),
+            restartText: t('demo.settings.plugins.ext.removedNeedsRestart'),
+          })
+          if (disposed) return
+          if (outcome.ok) {
+            checkedUpdates = checkedUpdates.filter(
+              (candidate) =>
+                candidate.id !== item.id &&
+                candidate.packageName !== item.packageName &&
+                candidate.id !== item.target &&
+                candidate.packageName !== item.target,
+            )
+            shouldRefresh = outcome.reload !== true
+          }
+        } catch (error) {
+          if (!disposed) {
+            setExtStatus(
+              t('demo.settings.plugins.network', { message: messageOf(error) }),
+              'error',
+            )
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+        if (shouldRefresh && !disposed) {
+          await refresh({ syncExtStatus: false })
+        }
+      }
+
+      const runRestart = async () => {
+        if (disposed || busy) return
+        setBusy(true)
+        await restartServerAndReload({
+          isDisposed: () => disposed,
+          onRestarting: () => setExtStatus(t('demo.settings.updates.restarting'), 'muted'),
+          onReconnected: () => setExtStatus(t('demo.settings.updates.reconnected'), 'ok'),
+          onTimeout: () => {
+            setBusy(false)
+            setExtStatus(t('demo.settings.updates.restartTimeout'), 'warn')
+          },
+        })
+      }
+
       void refresh()
 
       return () => {
         disposed = true
         clearRows()
+        clearUserPluginRows()
         retry.destroy()
         status.destroy()
+        installInput.destroy()
+        installBtn.destroy()
+        checkUpdatesBtn.destroy()
+        updateAllBtn.destroy()
+        restartBtn.destroy()
+        extSpacer.destroy()
+        extToolbar.destroy()
+        extStatus.destroy()
         statusLine.remove()
         tableHost.remove()
+        dirHint.remove()
+        extTableHost.remove()
+        extStatusLine.remove()
         card.destroy()
+        extCard.destroy()
       }
     },
   }
@@ -1232,49 +2202,39 @@ export function createUpdatesSection(options = {}) {
             const data = await res.json().catch(() => null)
             setStatus(
               t('demo.settings.updates.checkError', {
-                message: data?.error?.message ?? `HTTP ${res.status}`,
+                message: extractErrorMessage(data, res.status),
               }),
               'error',
             )
             return
           }
-          const reader = res.body?.getReader?.()
-          if (!reader) return
-          const decoder = new TextDecoder()
-          let buffer = ''
-          let currentEvent = 'message'
-          for (;;) {
-            const { done, value } = await reader.read()
-            if (done) break
-            buffer += decoder.decode(value, { stream: true })
-            const lines = buffer.split('\n')
-            buffer = lines.pop() ?? ''
-            for (const rawLine of lines) {
-              const line = rawLine.trim()
-              if (line.startsWith('event:')) {
-                currentEvent = line.slice(6).trim()
-              } else if (line.startsWith('data:')) {
-                const payload = JSON.parse(line.slice(5).trim())
-                if (disposed) return
-                if (currentEvent === 'progress' && typeof payload?.detail === 'string') {
-                  setStatus(payload.detail, 'muted')
-                } else if (currentEvent === 'result') {
-                  if (payload?.ok === true) {
-                    needsRestart = true
-                    restartBtn.element.hidden = false
-                    setStatus(t('demo.settings.updates.applied'), 'ok')
-                  } else {
-                    setStatus(payload?.message ?? t('demo.settings.updates.checkError', { message: 'failed' }), 'error')
-                  }
-                } else if (currentEvent === 'error') {
-                  setStatus(
-                    t('demo.settings.updates.checkError', { message: payload?.message ?? 'error' }),
-                    'error',
-                  )
-                }
+          await readSseJsonStream(res, {
+            shouldStop: () => disposed,
+            onProgress: (payload) => {
+              if (typeof payload?.detail === 'string') setStatus(payload.detail, 'muted')
+            },
+            onResult: (payload) => {
+              if (payload?.ok === true) {
+                needsRestart = true
+                restartBtn.element.hidden = false
+                setStatus(t('demo.settings.updates.applied'), 'ok')
+              } else {
+                setStatus(
+                  payload?.message ??
+                    t('demo.settings.updates.checkError', { message: 'failed' }),
+                  'error',
+                )
               }
-            }
-          }
+            },
+            onError: (payload) => {
+              setStatus(
+                t('demo.settings.updates.checkError', {
+                  message: payload?.message ?? 'error',
+                }),
+                'error',
+              )
+            },
+          })
         } catch (error) {
           if (!disposed) {
             setStatus(
@@ -1340,35 +2300,15 @@ export function createUpdatesSection(options = {}) {
       const runRestart = async () => {
         if (busy) return
         setBusy(true)
-        setStatus(t('demo.settings.updates.restarting'), 'muted')
-        try {
-          await fetch('/api/system/update/restart', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          })
-        } catch {
-          // 服务端正在优雅退出，连接断开属于预期
-        }
-        const deadline = Date.now() + 30000
-        while (Date.now() < deadline) {
-          if (disposed) return
-          await new Promise((r) => setTimeout(r, 600))
-          try {
-            const res = await fetch('/api/health', { cache: 'no-store' })
-            if (res.ok) {
-              setStatus(t('demo.settings.updates.reconnected'), 'ok')
-              globalThis.location?.reload?.()
-              return
-            }
-          } catch {
-            // 等待新进程就绪
-          }
-        }
-        if (!disposed) {
-          setBusy(false)
-          setStatus(t('demo.settings.updates.restartTimeout'), 'warn')
-        }
+        await restartServerAndReload({
+          isDisposed: () => disposed,
+          onRestarting: () => setStatus(t('demo.settings.updates.restarting'), 'muted'),
+          onReconnected: () => setStatus(t('demo.settings.updates.reconnected'), 'ok'),
+          onTimeout: () => {
+            setBusy(false)
+            setStatus(t('demo.settings.updates.restartTimeout'), 'warn')
+          },
+        })
       }
 
       void load()
