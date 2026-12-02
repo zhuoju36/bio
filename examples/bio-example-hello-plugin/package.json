@@ -1,6 +1,6 @@
 {
   "name": "@building-in-one/bio-example-hello-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "最小插件示例：声明依赖、注册服务、响应平台事件",
   "license": "MIT OR Apache-2.0",
