@@ -1,0 +1,33 @@
+▶ A. struct profile：viewport3d 能力可见，视口正常
+SERVER struct 已启动：http://127.0.0.1:5552/
+PASS A1 /api/profile 200
+PASS A2 profile = struct：struct
+PASS A3 capabilities.viewport3d = true（能力可见）
+PASS A4 装配插件列表含 bio-plugin-viewport
+PASS A5 客户端模块下发 /plugins/bio-plugin-viewport/index.js：/plugins/bio-plugin-viewport/index.js
+PASS A6 struct 装配 failed 为空
+PASS A7 结构三维视口 canvas 就绪
+PASS A8 客户端注册表 capability = viewport3d
+PASS A9 客户端注册表 DPR 策略 = 2
+PASS A10 客户端注册表提供 createHost 工厂
+PASS A11 struct 页面 0 pageerror
+▶ B. 禁用 bio-plugin-viewport：库直连回退，能力如实为 false
+PASS B1 禁用薄插件成功（200）：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","entry":"@building-in-one/bio-plugi
+PASS B2 禁用后 capabilities.viewport3d = false
+PASS B3 禁用后装配插件列表不含 bio-plugin-viewport
+PASS B4 禁用可选薄插件不会让 profile 装配失败：[]
+PASS B5 禁用后结构视口仍正常（库直连回退）
+PASS B6 禁用后不再安装客户端注册表
+PASS B7 专业客户端给出明确降级提示（不是崩溃）：[bio-plugin-struct] 未装配三维视口薄插件（bio-plugin-viewport）：结构视口使用库直连回退，viewport3d 能力未声明。
+▶ C. arch-scheme profile：CAD3D 视口正常，viewport3d 能力可见
+SERVER arch-scheme 已启动：http://127.0.0.1:5552/
+PASS C1 profile = arch-scheme
+PASS C2 capabilities.cad3d = true
+PASS C3 capabilities.viewport3d = true
+PASS C4 装配插件列表含 bio-plugin-viewport
+PASS C5 arch-scheme 装配 failed 为空
+PASS C6 CAD3D 视口面板就绪
+PASS C7 客户端注册表 capability = viewport3d
+PASS C8 客户端注册表提供 createHost 工厂
+PASS C9 arch-scheme 页面 0 pageerror
+P352 真机冒烟：27/27 PASS

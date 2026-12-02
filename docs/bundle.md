@@ -21,7 +21,9 @@ bundle 就是这三件事的载体。profile 仍然是装配结果，**不是**�
 ```
 base bundle（arch-scheme）
    └── layers[0] AI 助手（bio-plugin-ai）
-   └── layers[1] 三维 CAD（bio-plugin-cad3d）
+   └── layers[1] 命令运行时（bio-plugin-command）
+   └── layers[2] 三维视口薄插件（bio-plugin-viewport，Phase 6）
+   └── layers[3] 三维 CAD（bio-plugin-cad3d）
 addon bundle（第三方，可选）…叠加/显式覆盖…
         ↓ composeBundles()
 BioProfile + lock + diagnostics
@@ -178,10 +180,12 @@ if (composition.profile === null) throw new Error(...diagnostics...)
 export const ARCH_SCHEME_PROFILE: BioProfile = composition.profile
 ```
 
-- `STRUCT_PROFILE` / `CAD_ONLY_PROFILE` 本轮**不动**（仍手写），因为任务只抽
-  `arch-scheme` 一个官方 base；
-- `PROFILES` 顺序、`findProfile`、装配报告顺序与既有测试逐字段不变
-  （`examples/bio-demo-web/src/profile-bundle.test.ts` 钉住）；
+- `STRUCT_PROFILE` / `CAD_ONLY_PROFILE` **仍手写**：只有 `arch-scheme` 抽成
+  官方 base；Phase 6 给 `STRUCT_PROFILE` 手写层新增了与 base 同内容的
+  `@building-in-one/bio-bundle-viewport` 层（`modeling` 复用 base 的 layers）；
+- `PROFILES` 顺序、`findProfile` 与既有层语义不变；Phase 6 只新增视口层，
+  装配报告顺序与期望清单由 `profile-bundle.test.ts` / `profile-assembly.test.ts`
+  钉住；
 - 环境变量 `BIO_BUNDLE_ADDONS`（逗号分隔包名、动态 import 外部 addon）**未做**：
   它需要安装器/加载顺序/失败回滚语义，属于下一步。
 
