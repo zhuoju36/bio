@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { Table } from './table.ts'
+import { TABLE_STYLES, Table } from './table.ts'
 import type { TableColumn } from './table.ts'
 import { StubDocument, allElements, byClass, stub } from './test-dom.ts'
 
@@ -473,4 +473,13 @@ test('Table（B3）：惰性行源只构造可见行，onRowClick 不触发内�
   assert.equal(rowsOf(view.element).at(-1)?.dataset.rowKey, 'r99999')
   assert.ok(built < 60, `滚动到底后仍只构造窗口行，实际 ${built}`)
   view.destroy()
+})
+
+test('P334：粘性表头样式——不透明底、足够高的 z-index、滚动容器隔离层叠', () => {
+  // 表头必须压住滚动行；对话框里同层定位元素多，z-index 1 不够。
+  assert.match(TABLE_STYLES, /\.bio-ui-table--sticky thead th \{[^}]*z-index: 4;/)
+  assert.match(TABLE_STYLES, /\.bio-ui-table--sticky thead th \{[^}]*background-color: var\(--bio-panel\);/)
+  // 滚动容器建立独立层叠上下文，表头不会粘到对话框头/脚上或被外部盖住。
+  assert.match(TABLE_STYLES, /\.bio-ui-table-scroll \{[^}]*isolation: isolate;/)
+  assert.match(TABLE_STYLES, /\.bio-ui-table-scroll \{[^}]*overflow: auto;/)
 })
