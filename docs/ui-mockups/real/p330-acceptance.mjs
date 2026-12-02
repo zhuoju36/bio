@@ -454,17 +454,15 @@ async function loadsPhase(browser) {
       await page.goto(`${base}?workspace=portal-frame`, { waitUntil: 'load', timeout: 240000 })
       await ready(page)
       await selectEntity(page, 'member', 2)
-      await page.evaluate(() => {
-        const tab = [...document.querySelectorAll('.bio-properties-tab')].find(
-          (button) => button.textContent === '荷载',
-        )
-        tab?.click()
-      })
+      // P338：三块同时可见，荷载块直接可读；不再点「荷载」标签页。
       await wait(1000)
+      const tabCount = await page.locator('.bio-properties-tab').count()
+      expect(tabCount === 0, '② 属性面板没有分类标签页', String(tabCount))
 
       const table = await page.evaluate(() => {
         const panel = document.querySelector('.bio-properties')
-        const inspector = panel?.querySelector('.bio-ui-inspector') ?? null
+        const inspector =
+          panel?.querySelector('section[data-block="loads"] .bio-ui-inspector') ?? null
         const subgroup = inspector?.querySelector('.bio-ui-inspector-subgroup') ?? null
         const note = inspector?.querySelector('.bio-ui-inspector-note') ?? null
         const row = inspector?.querySelector('.bio-ui-inspector-row') ?? null
@@ -487,7 +485,7 @@ async function loadsPhase(browser) {
       expect(table.action === '编辑' && table.actionId === 'edit-load', '② 条目行有「编辑」动作', JSON.stringify(table))
 
       /* 打开既有编辑器：预填 -60 */
-      await page.locator('.bio-ui-inspector-action').click()
+      await page.locator('section[data-block="loads"] .bio-ui-inspector-action').click()
       await wait(1200)
       const dialog = await page.evaluate(() => {
         const root = document.querySelector('.bio-dialog-layer .bio-dialog')
