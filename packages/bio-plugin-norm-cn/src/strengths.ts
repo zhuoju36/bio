@@ -193,15 +193,20 @@ const CONCRETE_BY_GRADE: ReadonlyMap<string, ConcreteStrength> = new Map(
 const STEEL_GRADE_ORDER: readonly string[] = [...STEEL_ROWS.keys()]
 
 /**
- * 把用户写的牌号规范化成基牌号。
+ * 把用户写的牌号规范化成基牌号；**这是全插件唯一的钢牌号解析入口**。
  *
  * 允许 `Q355`、`q355`、`Q355B`、`Q355D` 这类常见写法：质量等级后缀 A–E
  * 不影响强度设计值，但拼错（如 `Q356`）**不**做近似匹配，直接查不到。
  *
+ * 调用方（`strength-checks.ts` 从材料名取牌号、`capacity-proposals.ts` 从
+ * 显式 `gradeByMaterial` 取牌号）必须共用这一份规则：两处各写一个正则，
+ * 迟早会出现"同一段文案在一处认得、在另一处认不得"。来源可以不同（材料名是
+ * 文案、显式映射是规范标注），但**解析口径只有一份**。
+ *
  * 为什么不用"去掉所有非数字再拼 Q"的宽松解析：`Q345B` 与 `Q355` 只差 10 MPa，
  * 宽松解析把 `Q345` 误当成 `Q355` 时，M_pl 会偏大 2.9%，而界面毫无提示。
  */
-function normalizeSteelGrade(grade: string): string | undefined {
+export function normalizeSteelGrade(grade: string): string | undefined {
   const text = grade.trim().toUpperCase().replace(/\s+/g, '')
   const base = /^Q(235|345|355|390|420|460)[A-E]?$/.exec(text)
   return base?.[1] === undefined ? undefined : `Q${base[1]}`

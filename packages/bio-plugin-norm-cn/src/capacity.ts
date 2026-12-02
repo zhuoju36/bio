@@ -30,6 +30,7 @@
  * 重算 `Wu/Wv/Asu/Asv`，只在 `properties` 里缺 `WplU/WplV` 时明确说"给不出"。
  */
 
+import { isRecord } from '@building-in-one/bio-sdk'
 import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
 import type {
   ComputedSection,
@@ -694,10 +695,6 @@ function missingPlasticModulusReason(section: FrameSectionDef, geometry: Section
 }
 
 /* ─────────────────────────── 小工具 ─────────────────────────── */
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function positiveNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
