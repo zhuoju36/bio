@@ -8,7 +8,7 @@
 > `bio-struct-multistory`，新增 `bio-struct-workbench` 承担编排。
 > 本文保留作为规划背景，**实现以 ADR-0017 与
 > [struct-data-inventory.md](struct-data-inventory.md) 为准**。
-> 依据：[ADR-0001](adr/0001-federated-discipline-models.md)（联邦式专业模型）、
+> 依据：[ADR-0001](adr/0001-federated-discipline-models.md)（组合式专业模型）、
 > [ADR-0006](adr/0006-vertical-recompute-horizontal-reconciliation.md)（纵向重算、横向核对）
 > 配套：[struct-model-layers.md](struct-model-layers.md)（工程模型 vs 分析模型）· [ARCHITECTURE.md](ARCHITECTURE.md) · [coordination-spi.md](coordination-spi.md)
 
