@@ -58,6 +58,7 @@ import {
   modelSettings,
   createPluginManagerSection,
   createPluginSettingsSections,
+  createPythonSandboxSection,
   createUpdatesSection,
 } from './settings-sections.js'
 import { createWorkspaceRootsSection } from './workspace-roots.js'
@@ -493,6 +494,7 @@ const syncUpdateBadge = (data) => {
   }
 }
 
+shell.registerSettingsSection(createPythonSandboxSection())
 shell.registerSettingsSection(createUpdatesSection({ onStatusChange: syncUpdateBadge }))
 fetch('/api/system/update')
   .then((res) => (res.ok ? res.json() : null))

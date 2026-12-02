@@ -1684,3 +1684,86 @@ test('P332：用户消息 / 错误气泡保持纯文本，不执行 Markdown 语
   assert.equal(findByTag(errorRow, 'strong').length, 0, '错误文本不渲染 Markdown')
   assert.match(errorRow.textContent, /\*\*错误\*\*：模型不可用/, '错误原文不能被当成语法')
 })
+
+test('M2：python.run_analysis 渲染可复核源码卡（含结果、stdout、异常 traceback 与系统提示词指引）', async () => {
+  const { buildSplitSystemPrompt, PYTHON_SANDBOX_RULE } = await import(
+    '../prompts/struct-domain.js'
+  )
+  const withoutPy = buildSplitSystemPrompt({ profile: 'struct' })
+  assert.equal(withoutPy.staticSystemPrompt.includes(PYTHON_SANDBOX_RULE), false)
+  const withPy = buildSplitSystemPrompt({ profile: 'struct', hasPythonSandbox: true })
+  assert.equal(withPy.staticSystemPrompt.includes(PYTHON_SANDBOX_RULE), true)
+
+  let step = 0
+  const { container } = mountPanel({
+    chat: async () => {
+      step += 1
+      if (step === 1) {
+        return callReply(
+          toolCall('py-1', 'python_run_analysis', {
+            code: 'import bio\nprint("ok")\nbio.set_result({"steel_kg": 42})',
+          }),
+          toolCall('py-2', 'python_run_analysis', {
+            code: '1 / 0',
+          }),
+        )
+      }
+      return textReply('已完成统计并发现除零错误。')
+    },
+    getTools: () =>
+      fakeTools([{ name: 'python.run_analysis', impact: 'read' }], async (_name, args) => {
+        if (args.code.includes('1 / 0')) {
+          return {
+            ok: true,
+            value: {
+              ok: false,
+              source: 'python-sandbox',
+              durationMs: 9,
+              stdout: '',
+              stderr: '',
+              error: {
+                code: 'runtime-error',
+                message: 'ZeroDivisionError: division by zero',
+                traceback:
+                  'Traceback (most recent call last):\n  File "<bio>", line 1\nZeroDivisionError',
+              },
+            },
+          }
+        }
+        return {
+          ok: true,
+          value: {
+            ok: true,
+            source: 'python-sandbox',
+            durationMs: 18,
+            stdout: 'ok\n',
+            stderr: '',
+            result: { steel_kg: 42 },
+          },
+        }
+      }),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '统计用钢量')
+
+  const pyCards = findByClass(container, 'bio-ai-py-card')
+  assert.equal(pyCards.length, 2, '应渲染 2 张 Python 沙箱可复核卡片')
+  assert.equal(findByClass(container, 'bio-ai-tool').length, 0, '不回归普通 .bio-ai-tool 卡')
+
+  // 第一张成功卡：标题耗时、JSON 结果、stdout、可折叠源码、复制按钮
+  assert.match(pyCards[0].textContent, /Python 计算 · 18 ms/)
+  assert.match(pyCards[0].textContent, /"steel_kg": 42/)
+  assert.match(pyCards[0].textContent, /查看源码/)
+  assert.match(pyCards[0].textContent, /bio\.set_result/)
+  assert.equal(findByTag(pyCards[0], 'button').length, 1, '应提供复制脚本按钮')
+
+  // 第二张失败卡：is-error、异常信息与可折叠 traceback
+  assert.equal(pyCards[1].className.split(/\s+/).includes('is-error'), true)
+  assert.match(pyCards[1].textContent, /Python 计算失败 · 9 ms/)
+  assert.match(pyCards[1].textContent, /ZeroDivisionError: division by zero/)
+  assert.match(pyCards[1].textContent, /查看异常堆栈/)
+})
