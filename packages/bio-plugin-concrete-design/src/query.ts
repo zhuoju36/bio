@@ -25,6 +25,7 @@ import type {
   ConcreteDesignSummary,
   ConcreteMemberResult,
   ConcreteMemberSummary,
+  DesignGroup,
   SkippedMember,
 } from './types.ts'
 import type { ConcreteVerificationFlow } from './flow.ts'
@@ -197,6 +198,13 @@ export interface ConcreteMemberDetail {
   readonly summary: ConcreteDesignSummary | null
   readonly design: object
   readonly member: ConcreteMemberResult | null
+  /**
+   * 文档层的构件摘要（id/名称/文档截面/材料/长度）。
+   *
+   * P340：没有验算结果时「截面/材料/长度」标签页仍要能显示输入侧信息；
+   * 结果构件里的 b/h/配筋等仍只在 `member` 中。
+   */
+  readonly memberSummary: ConcreteMemberSummary | null
   readonly skipped: SkippedMember | null
   /** 完整验算流程图 + 实际路径；没有构件结果时为 null。 */
   readonly flow: ConcreteVerificationFlow | null
@@ -350,6 +358,130 @@ export function facetsOf(result: ConcreteDesignResult | null): ConcreteQueryFace
     groups: [...groups],
     statuses: orderStatuses([...statuses]),
     combinations: Array.isArray(result.combinations) ? [...result.combinations] : [],
+  }
+}
+
+/* ─────────────────────── 设计组构件轻量查询（P340） ─────────────────────── */
+
+/** 设计组构件行的默认页大小。 */
+export const CONCRETE_MEMBER_QUERY_DEFAULT_LIMIT = 200
+/** 设计组构件行的单页上限。 */
+export const CONCRETE_MEMBER_QUERY_MAX_LIMIT = 500
+
+/** 设计组构件行：只带选择/分页需要的字段，不含验算结果。 */
+export interface ConcreteMemberRow {
+  readonly id: number
+  readonly name: string
+  readonly kind: string
+  readonly section: string
+  readonly material: string
+  readonly length: number
+  readonly group: string
+}
+
+/** 构件筛选下拉的候选值。 */
+export interface ConcreteMemberFacets {
+  readonly materials: readonly string[]
+  readonly sections: readonly string[]
+  readonly groups: readonly string[]
+}
+
+/** 构件查询的筛选/分页参数。 */
+export interface ConcreteMemberQueryFilters {
+  readonly material?: string
+  readonly section?: string
+  readonly group?: string
+  readonly query?: string
+  readonly ids?: readonly number[]
+}
+
+/** 构件查询响应。 */
+export interface ConcreteMemberQueryResult {
+  readonly documentGuid: string
+  readonly documentName: string
+  readonly memberCount: number
+  readonly total: number
+  readonly offset: number
+  readonly limit: number
+  readonly view: 'filters' | 'rows'
+  readonly rows: readonly ConcreteMemberRow[]
+  readonly facets: ConcreteMemberFacets
+  /** 设计组列表（打开/保存后刷新“已有设计组”用；不含构件摘要）。 */
+  readonly groups: readonly DesignGroup[]
+}
+
+/** 构件摘要 → 一行。 */
+export function memberRowOf(member: ConcreteMemberSummary): ConcreteMemberRow {
+  return {
+    id: member.id,
+    name: member.name,
+    kind: member.kind,
+    section: member.sectionName ?? '—',
+    material: member.materialName ?? '—',
+    length: member.length,
+    group: groupLabelOf(member),
+  }
+}
+
+/** 材料/截面/编组候选值。 */
+export function memberFacetsOf(rows: readonly ConcreteMemberRow[]): ConcreteMemberFacets {
+  const materials = new Set<string>()
+  const sections = new Set<string>()
+  const groups = new Set<string>()
+  for (const row of rows) {
+    if (row.material !== '—') materials.add(row.material)
+    if (row.section !== '—') sections.add(row.section)
+    groups.add(row.group)
+  }
+  return { materials: [...materials], sections: [...sections], groups: [...groups] }
+}
+
+/** 构件行筛选（材料/截面/编组/搜索/ids 取交集）。 */
+export function filterMemberRows(
+  rows: readonly ConcreteMemberRow[],
+  filters: ConcreteMemberQueryFilters,
+): ConcreteMemberRow[] {
+  const material = textFilter(filters.material)
+  const section = textFilter(filters.section)
+  const group = textFilter(filters.group)
+  const query = textFilter(filters.query)
+  const ids = Array.isArray(filters.ids) && filters.ids.length > 0 ? new Set(filters.ids) : null
+  return rows.filter((row) => {
+    if (ids !== null && !ids.has(row.id)) return false
+    if (material !== null && row.material !== material) return false
+    if (section !== null && row.section !== section) return false
+    if (group !== null && row.group !== group) return false
+    if (query !== null && !memberHaystackOf(row).includes(query)) return false
+    return true
+  })
+}
+
+/** 构件查询的完整响应（纯函数）。 */
+export function buildConcreteMemberQuery(input: {
+  readonly documentGuid: string
+  readonly documentName: string
+  readonly members: readonly ConcreteMemberSummary[]
+  readonly groups: readonly DesignGroup[]
+  readonly view: 'filters' | 'rows'
+  readonly filters: ConcreteMemberQueryFilters
+  readonly offset: number
+  readonly limit: number
+}): ConcreteMemberQueryResult {
+  const allRows = input.members.map((member) => memberRowOf(member))
+  const filtered = filterMemberRows(allRows, input.filters)
+  const total = filtered.length
+  const offset = input.view === 'filters' ? 0 : Math.min(input.offset, total)
+  return {
+    documentGuid: input.documentGuid,
+    documentName: input.documentName,
+    memberCount: allRows.length,
+    total,
+    offset,
+    limit: input.limit,
+    view: input.view,
+    rows: input.view === 'filters' ? [] : filtered.slice(offset, offset + input.limit),
+    facets: memberFacetsOf(allRows),
+    groups: input.groups,
   }
 }
 
@@ -524,6 +656,13 @@ function haystackOf(row: ConcreteGoverningRow | ConcreteStationRow): string {
     row.provision ?? '',
     row.combination ?? '',
   ]
+    .join(' ')
+    .toLowerCase()
+}
+
+/** 构件行搜索：构件号/名称/类型/截面/材料/编组。 */
+function memberHaystackOf(row: ConcreteMemberRow): string {
+  return [String(row.id), row.name, row.kind, row.section, row.material, row.group]
     .join(' ')
     .toLowerCase()
 }

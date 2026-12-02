@@ -426,6 +426,8 @@ try {
   const steelCloudRange = steelCloud?.range
   expect(steelCloudRange?.min === 0 && steelCloudRange?.max === 1, 'P337-01 三维云图 range=0–1', JSON.stringify(steelCloudRange))
   expect((steelCloud?.colorbarText ?? '').includes('1.0000'), 'P337-01 三维色条显示 1.0000 刻度', (steelCloud?.colorbarText ?? '').slice(0, 120))
+  expect(!(steelCloud?.colorbarText ?? '').includes('按构件包络最大 D/C'), 'P340 钢 D/C 色条不显示 provider 脚注', (steelCloud?.colorbarText ?? '').slice(0, 160))
+  expect(steelCloud?.colorbarLayout?.tickSide === 'left' && steelCloud?.colorbarLayout?.barHeight >= 300, 'P340 钢色条左刻度/右色条且高度翻倍', JSON.stringify(steelCloud?.colorbarLayout))
 
   // 结果对话框：D/C 统计图 / 表格统一语义色（绿/黄/红，不再用蓝色 accent）。
   await selectTabText('钢结构')
@@ -594,6 +596,8 @@ try {
   const concreteCloud = await resultColorDiagnostics()
   expect(concreteCloud?.valueCount === 3, 'P337-10 混凝土云图覆盖 3 根构件', String(concreteCloud?.valueCount))
   expect(concreteCloud?.colorbarVisible === true, 'P337-10 混凝土云图色条可见')
+  expect(!(concreteCloud?.colorbarText ?? '').includes('按构件控制 D/C'), 'P340 混凝土 D/C 色条不显示 provider 脚注', (concreteCloud?.colorbarText ?? '').slice(0, 160))
+  expect(concreteCloud?.colorbarLayout?.tickSide === 'left' && concreteCloud?.colorbarLayout?.barHeight >= 300, 'P340 混凝土色条左刻度/右色条且高度翻倍', JSON.stringify(concreteCloud?.colorbarLayout))
   expect((concreteCloud?.colorbarText ?? '').includes('混凝土 D/C'), 'P337-10 色条标题 = 混凝土 D/C', (concreteCloud?.colorbarText ?? '').slice(0, 80))
   expect(typeof concreteCloud?.range?.max === 'number' && concreteCloud.range.max > 0, 'P337-10 混凝土色阶上界有限正数', String(concreteCloud?.range?.max))
   await page.screenshot({ path: resolve(SCREENSHOT_DIR, 'p337-02-concrete-cloud.png') })

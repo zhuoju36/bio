@@ -4545,22 +4545,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const tickHtml = ticks
         .map((text) => `<span style="white-space:nowrap">${text}</span>`)
         .join('')
+      // P340：刻度列在左、颜色条在右（用户裁决）。块仍右对齐画布右缘，
+      // 标题/脚注可向左伸展。方向与 `legendLayout` 的 tickSide='left' 一致。
       colorbar.innerHTML =
         `<div style="${titleStyle}">${title}</div>` +
         `<div style="display:flex;align-items:stretch;gap:${layout.tickGap}px">` +
-        `<div style="box-sizing:border-box;flex:none;width:${layout.barWidth}px;` +
-        `height:${layout.barHeight}px;border:1px solid #26313d;border-radius:2px;` +
-        `background:${gradient}"></div>` +
         `<div style="display:flex;flex-direction:column;justify-content:space-between;` +
         `width:${layout.tickWidth}px;height:${layout.barHeight}px;overflow:hidden;` +
         'font-size:10px;line-height:1.15;color:#d8e2ec;font-variant-numeric:tabular-nums">' +
         `${tickHtml}</div>` +
+        `<div style="box-sizing:border-box;flex:none;width:${layout.barWidth}px;` +
+        `height:${layout.barHeight}px;border:1px solid #26313d;border-radius:2px;` +
+        `background:${gradient}"></div>` +
         '</div>' +
         (note === '' ? '' : `<div style="${noteStyle}">${note}</div>`)
       colorbar.style.left = `${layout.left}px`
       colorbar.style.top = `${layout.top}px`
       colorbar.style.width = `${layout.titleWidth}px`
       colorbar.style.display = 'block'
+      colorbar.dataset.tickSide = layout.tickSide
+      colorbar.dataset.barHeight = String(layout.barHeight)
+      colorbar.dataset.barWidth = String(layout.barWidth)
     }
 
     /**
@@ -4676,7 +4681,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 通用结果云图：标题/刻度/脚注由 provider 决定（它知道 D/C 要几位小数、
         // 控制组合是什么），基础侧只保证**同一份 range** 同时用于渐变与顶点色。
         // provider 没给 ticks 时按 3 档有效数字现算，颜色与刻度不会各写一套。
-        const { range, title, ticks, note } = resultColorLegend
+        const { range, title, ticks } = resultColorLegend
         const fallbackTicks = [
           formatReadout(range.max),
           formatReadout((range.min + range.max) / 2),
@@ -4691,9 +4696,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                 [...ticks].reverse()
               : fallbackTicks,
           gradient: legendGradientCss(range),
-          note: range.degenerate
-            ? `${note === '' ? '' : `${note} · `}${t('struct.viewport.resultColor.degenerate')}`
-            : note,
+          // P340：D/C 云图色条下方不再显示 provider 脚注（用户裁决）。
+          // provider 仍可把 note 写进 payload（诊断/报告用），但视口不渲染。
+          note: '',
         })
       } else if (store.resultView === 'none' && loadArrowLegend !== null && store.showLoads) {
         // P313：荷载箭头按量值着色，右缘同时给色条。三类量纲不同（N / N/m /
@@ -8171,6 +8176,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         internalForceObjects: groups.internalForces.children.length,
         frameStressLegendVisible: frameStressLegend !== null,
         colorbarVisible: colorbar.style.display !== 'none',
+        colorbarLayout: {
+          tickSide: colorbar.dataset.tickSide ?? null,
+          barHeight: Number(colorbar.dataset.barHeight) || 0,
+          barWidth: Number(colorbar.dataset.barWidth) || 0,
+        },
         frameBatchPoints:
           wireObjects.members?.object?.geometry?.getAttribute?.('position')?.count ?? 0,
         nodeBatchPoints:
@@ -8339,6 +8349,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                 note: resultColorLegend.note,
               },
         colorbarVisible: colorbar.style.display !== 'none',
+        colorbarLayout: {
+          tickSide: colorbar.dataset.tickSide ?? null,
+          barHeight: Number(colorbar.dataset.barHeight) || 0,
+          barWidth: Number(colorbar.dataset.barWidth) || 0,
+        },
         colorbarText: colorbar.innerText,
         hoverText: readoutHint.textContent,
         hoverMemberId,

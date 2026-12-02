@@ -115,7 +115,26 @@ export interface CheckContext {
   readonly spanLoadKind: 'none' | 'uniform'
 }
 
-/** 判据结果工厂：统一处理 D/C 限值与状态。 */
+/**
+ * 判据的量纲（P340）：按条文号归类，避免十几处 `makeResult` 各写一遍。
+ *
+ *  - 8.1.1 / 8.2.x：应力（Pa），界面按当前单位系统换算；
+ *  - 7.3.1 / 8.3.2 / 7.3.9 / 5.5.1：宽厚比、长细比、位移角，无量纲（`1`）。
+ *
+ * 未知条文返回 `undefined`：界面显示 `—`，不猜一个单位。
+ */
+function unitOfCheck(id: string): string | undefined {
+  if (id.startsWith('gb50017-2017.8.1.') || id.startsWith('gb50017-2017.8.2.')) return 'Pa'
+  if (id.startsWith('gb50017-2017.7.3.1')) return '1'
+  if (id.startsWith('gb50011-2010.8.3.2')) return '1'
+  if (id.startsWith('jgj99-2015.7.3.9')) return '1'
+  if (id.startsWith('gb50011-2010.5.5.1')) return '1'
+  return undefined
+}
+
+/**
+ * 判据结果工厂：统一处理 D/C 限值与状态。
+ */
 function makeResult(options: {
   readonly id: string
   readonly label: string
@@ -125,6 +144,7 @@ function makeResult(options: {
   readonly capacity: number
   readonly dcLimit: number
   readonly inputs: Readonly<Record<string, unknown>>
+  readonly unit?: string
   readonly reasonWhenOver?: string
   /**
    * 承载力 ≤ 0 时的处置：缺省 `skip`（公式失效、无法给出有意义 D/C）。
@@ -138,6 +158,8 @@ function makeResult(options: {
   readonly reasonWhenCapacityNonPositive?: string
 }): SteelCheckResult {
   const { demand, capacity, dcLimit } = options
+  const unit = options.unit ?? unitOfCheck(options.id)
+  const unitField = unit === undefined ? {} : { unit }
   if (!Number.isFinite(demand)) {
     return {
       id: options.id,
@@ -146,6 +168,7 @@ function makeResult(options: {
       mandatory: options.mandatory,
       status: 'skipped',
       dc: null,
+      ...unitField,
       inputs: options.inputs,
       reason: `需求不是有限数（需求 ${String(demand)}）：规范公式无法给出有意义的 D/C，跳过而不是补 0。`,
     }
@@ -163,6 +186,7 @@ function makeResult(options: {
         dc: Number.MAX_VALUE,
         demand,
         capacity,
+        ...unitField,
         inputs: options.inputs,
         reason:
           options.reasonWhenCapacityNonPositive ??
@@ -176,6 +200,7 @@ function makeResult(options: {
       mandatory: options.mandatory,
       status: 'skipped',
       dc: null,
+      ...unitField,
       inputs: options.inputs,
       reason:
         `需求或承载力不是有限正数（需求 ${String(demand)}，承载力 ${String(capacity)}）：` +
@@ -191,6 +216,7 @@ function makeResult(options: {
       mandatory: options.mandatory,
       status: 'skipped',
       dc: null,
+      ...unitField,
       inputs: options.inputs,
       reason: `D/C 不是有限数（需求 ${demand} / 承载力 ${capacity}）`,
     }
@@ -205,6 +231,7 @@ function makeResult(options: {
       dc,
       demand,
       capacity,
+      ...unitField,
       inputs: options.inputs,
       reason:
         options.reasonWhenOver ??
@@ -221,6 +248,7 @@ function makeResult(options: {
     dc,
     demand,
     capacity,
+    ...unitField,
     inputs: options.inputs,
   }
 }

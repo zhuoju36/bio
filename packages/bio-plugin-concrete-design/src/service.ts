@@ -23,13 +23,20 @@ import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { memberSummaries, runConcreteDesign, ConcreteDesignError } from './design.ts'
 import type { ConcreteAnalysisPort, RunDesignOptions } from './design.ts'
 import {
+  buildConcreteMemberQuery,
   buildConcreteQuery,
   normalizeLimit,
   normalizeOffset,
   normalizeView,
 } from './query.ts'
 import { buildConcreteVerificationFlow } from './flow.ts'
-import type { ConcreteMemberDetail, ConcreteQueryOptions, ConcreteQueryResult } from './query.ts'
+import type {
+  ConcreteMemberDetail,
+  ConcreteMemberQueryFilters,
+  ConcreteMemberQueryResult,
+  ConcreteQueryOptions,
+  ConcreteQueryResult,
+} from './query.ts'
 import { buildReport } from './report.ts'
 import type { ReportFormat, ReportFile } from './report.ts'
 import { readSidecar, writeSidecar } from './sidecar.ts'
@@ -244,6 +251,36 @@ export class ConcreteDesignService {
   }
 
   /**
+   * 设计组构件选择器的**轻量查询**（P340）。
+   *
+   * `view=filters` 只给候选值/构件总数；`view=rows` 才按材料/截面/编组/搜索
+   * 分页返回构件行，响应里没有 result，避免打开设计组对话框就灌全量构件。
+   */
+  members(options: ConcreteMemberQueryFilters & {
+    readonly view?: 'filters' | 'rows'
+    readonly offset?: number
+    readonly limit?: number
+  } = {}): ConcreteMemberQueryResult {
+    const snapshot = this.snapshot()
+    return buildConcreteMemberQuery({
+      documentGuid: snapshot.documentGuid,
+      documentName: snapshot.documentName,
+      members: snapshot.members,
+      groups: snapshot.groups,
+      view: options.view === 'rows' ? 'rows' : 'filters',
+      filters: {
+        ...(options.material === undefined ? {} : { material: options.material }),
+        ...(options.section === undefined ? {} : { section: options.section }),
+        ...(options.group === undefined ? {} : { group: options.group }),
+        ...(options.query === undefined ? {} : { query: options.query }),
+        ...(options.ids === undefined ? {} : { ids: options.ids }),
+      },
+      offset: normalizeOffset(options.offset),
+      limit: normalizeLimit(options.limit),
+    })
+  }
+
+  /**
    * 单个构件的计算过程详情。数据不足时如实返回 `member=null` 与原因，
    * 由客户端明确说明"算不了/未参与"，不编造步骤。
    */
@@ -252,6 +289,7 @@ export class ConcreteDesignService {
     const design = this.resolveMember(memberId)
     const result = snapshot.result
     const member = result?.members.find((candidate) => candidate.memberId === memberId) ?? null
+    const memberSummary = snapshot.members.find((candidate) => candidate.id === memberId) ?? null
     const skipped = result?.skippedMembers.find((candidate) => candidate.memberId === memberId) ?? null
     return {
       documentGuid: snapshot.documentGuid,
@@ -263,6 +301,7 @@ export class ConcreteDesignService {
       summary: result === null ? null : result.summary,
       design,
       member,
+      memberSummary,
       skipped,
       flow: member === null ? null : buildConcreteVerificationFlow(member, design),
     }

@@ -66,7 +66,8 @@ export const CONCRETE_STYLES = `
 .bio-concrete-section > h4{margin:0 0 var(--bio-space-2);font-size:var(--bio-font-sm);color:var(--bio-text)}
 .bio-concrete-panel{display:flex;flex-direction:column;height:100%;min-height:0;color:var(--bio-text);font:var(--bio-font-xs)/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .bio-concrete-panel-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--bio-space-2);padding:var(--bio-space-2) var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
-.bio-concrete-panel-body{flex:1 1 auto;overflow:auto;min-height:0;padding:var(--bio-space-2) var(--bio-space-3)}
+.bio-concrete-panel-body{flex:1 1 auto;overflow:auto;min-height:0;padding:var(--bio-space-2) var(--bio-space-3);display:flex;flex-direction:column}
+.bio-concrete-fill-table{flex:1 1 auto;min-height:0}
 .bio-concrete-tabs{flex:none;padding:0 var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
 /* 标签按钮的度量/激活态由 bio-ui 的共享 .bio-tab 给。 */
 .bio-concrete-legend{display:flex;gap:var(--bio-space-3);align-items:center;color:var(--bio-muted);font-size:var(--bio-font-xs);margin-bottom:var(--bio-space-2)}
@@ -110,6 +111,12 @@ export const CONCRETE_STYLES = `
 .bio-concrete-panel .is-dc.is-error,.bio-concrete-detail .is-dc.is-error{color:var(--bio-error);font-weight:600}
 .bio-concrete-panel .is-dc.is-muted,.bio-concrete-detail .is-dc.is-muted{color:var(--bio-muted)}
 
+.bio-concrete-detail{display:flex;flex-direction:column;height:100%;min-height:0}
+.bio-concrete-detail-pane{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.bio-concrete-detail-pane.is-table{overflow:hidden}
+.bio-concrete-detail-pane > .bio-concrete-fill-table{flex:1 1 auto;min-height:0}
+.bio-concrete-detail-pane.is-table > .bio-concrete-note{flex:none}
+.bio-concrete-detail-input-table td:last-child{font-variant-numeric:tabular-nums}
 .bio-concrete-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--bio-space-2) var(--bio-space-4);margin-bottom:var(--bio-space-3)}
 .bio-concrete-detail-kv{display:flex;justify-content:space-between;gap:var(--bio-space-2);border-bottom:1px dashed var(--bio-line);padding:2px 0;font-size:var(--bio-font-xs)}
 .bio-concrete-detail-kv span:first-child{color:var(--bio-muted)}

@@ -244,6 +244,14 @@ export interface SteelCheckResult {
   readonly demand?: number
   /** 能力（应力/限值等）；skipped 时缺省。 */
   readonly capacity?: number
+  /**
+   * 需求/能力单位（规范化符号：`Pa` = 应力、`1` = 无量纲比值）。
+   *
+   * P340：判据明细表要按单位系统写清表头并换算数值。`undefined` 表示这项
+   * 判据没有可展示的需求/能力（或后端尚不认识其量纲）——界面必须显示 `—`，
+   * 不能拿别的判据的单位顶上。
+   */
+  readonly unit?: string
   /** 写进计算书的输入快照（φ、λ、γ、β、f 等）。 */
   readonly inputs: Readonly<Record<string, unknown>>
   /** 失败/跳过时的可操作说明。 */

@@ -16,6 +16,7 @@ import {
   STRUCTURAL_SYSTEMS,
 } from './messages.js'
 import { addButton, el, errorBox, field, numberInput, openDialog, selectInput } from './ui.js'
+import { formatNumber } from '../bio-plugin-struct/units.js'
 
 function boolField(api, label, checked) {
   const input = el('input', { type: 'checkbox', checked })
@@ -154,19 +155,284 @@ export async function openPreferencesDialog(api) {
 /* ───────────────────────────── 设计组 ───────────────────────────── */
 
 export async function openGroupsDialog(api) {
-  const state = await concreteApi.state()
   const error = errorBox()
   const idInput = el('input', { class: 'bio-concrete-input', type: 'text', placeholder: 'group-1' })
   const nameInput = el('input', { class: 'bio-concrete-input', type: 'text', placeholder: '例如：首层框架柱' })
-  const selected = new Set()
   const memberList = el('div', { class: 'bio-concrete-section' })
   const groupList = el('div', { class: 'bio-concrete-section' })
+  /** 已选构件：id → 摘要（null = 摘要未载入，仍显示 #id）。 */
+  const selected = new Map()
+  let meta = null
+  let groups = []
+  let rows = []
+  let total = 0
+  let offset = 0
+  let queried = false
+  let loading = false
+  let draft = { material: '', section: '', group: '', query: '' }
+  let applied = { ...draft }
+
+  const loadMeta = async () => {
+    const response = await concreteApi.members({ view: 'filters' })
+    meta = response.members ?? null
+    groups = Array.isArray(meta?.groups) ? meta.groups : []
+    render()
+  }
+
+  const runQuery = async (nextOffset = 0) => {
+    if (loading || meta === null) return
+    loading = true
+    error.clear()
+    render()
+    try {
+      const response = await concreteApi.members({
+        view: 'rows',
+        material: applied.material,
+        section: applied.section,
+        group: applied.group,
+        q: applied.query,
+        offset: nextOffset,
+        limit: 200,
+      })
+      const page = response.members ?? null
+      rows = Array.isArray(page?.rows) ? page.rows : []
+      total = Number(page?.total) || 0
+      offset = Number(page?.offset) || 0
+      queried = true
+      if (Array.isArray(page?.groups)) groups = page.groups
+    } catch (failure) {
+      rows = []
+      total = 0
+      offset = 0
+      queried = true
+      error.show(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      loading = false
+      render()
+    }
+  }
+
+  const loadSelected = async (memberIds) => {
+    selected.clear()
+    for (const memberId of memberIds) selected.set(memberId, null)
+    render()
+    if (memberIds.length === 0) return
+    try {
+      const response = await concreteApi.members({ view: 'rows', ids: memberIds, limit: 500 })
+      const list = response.members?.rows
+      if (Array.isArray(list)) {
+        for (const row of list) selected.set(row.id, row)
+      }
+    } catch {
+      // 摘要取不到不影响已选 id。
+    }
+    render()
+  }
+
+  const renderGroups = () => {
+    groupList.replaceChildren()
+    groupList.append(el('h4', { text: '已有设计组' }))
+    if (groups.length === 0) {
+      groupList.append(el('div', { class: 'bio-concrete-note', text: '还没有设计组。一个构件只能属于一个组。' }))
+      return
+    }
+    const table = el('table', { class: 'bio-concrete-table' }, [
+      el('thead', {}, [
+        el('tr', {}, [el('th', { text: 'id' }), el('th', { text: '组名' }), el('th', { text: '构件' }), el('th', { text: '操作' })]),
+      ]),
+    ])
+    const body = el('tbody', {})
+    for (const group of groups) {
+      const edit = el('button', { class: 'bio-concrete-btn', type: 'button', text: '载入编辑' })
+      edit.addEventListener('click', () => {
+        idInput.value = group.id
+        nameInput.value = group.name
+        void loadSelected(group.memberIds)
+      })
+      const remove = el('button', { class: 'bio-concrete-btn danger', type: 'button', text: '删除' })
+      remove.addEventListener('click', async () => {
+        error.clear()
+        try {
+          await concreteApi.deleteGroup(group.id)
+          groups = groups.filter((candidate) => candidate.id !== group.id)
+          window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
+          await loadMeta()
+        } catch (failure) {
+          error.show(failure instanceof Error ? failure.message : String(failure))
+        }
+      })
+      body.append(
+        el('tr', {}, [
+          el('td', { text: group.id }),
+          el('td', { text: group.name }),
+          el('td', { text: group.memberIds.join('、') || '—' }),
+          el('td', {}, [edit, remove]),
+        ]),
+      )
+    }
+    table.append(body)
+    groupList.append(table)
+  }
+
+  const renderSelected = () => {
+    const panel = el('div', { class: 'bio-concrete-selected' })
+    panel.append(el('h4', { text: `已选构件（${selected.size} 根，不随筛选/分页隐藏）` }))
+    if (selected.size === 0) {
+      panel.append(el('div', { class: 'bio-concrete-note', text: '还没有选择构件：在下方筛选并查询后勾选。' }))
+      return panel
+    }
+    const current = new Set(rows.map((row) => row.id))
+    const hidden = [...selected.entries()].filter(([memberId]) => !current.has(memberId))
+    if (hidden.length === 0) {
+      panel.append(el('div', { class: 'bio-concrete-note', text: '当前页已包含全部已选构件。' }))
+      return panel
+    }
+    const table = el('table', { class: 'bio-concrete-table' }, [
+      el('thead', {}, [
+        el('tr', {}, [
+          el('th', { text: '构件' }),
+          el('th', { text: '截面' }),
+          el('th', { text: '材料' }),
+          el('th', { text: '当前设计组' }),
+          el('th', { text: '' }),
+        ]),
+      ]),
+    ])
+    const body = el('tbody', {})
+    for (const [memberId, info] of hidden) {
+      const remove = el('button', { class: 'bio-concrete-btn danger', type: 'button', text: '移出' })
+      remove.addEventListener('click', () => {
+        selected.delete(memberId)
+        render()
+      })
+      body.append(
+        el('tr', {}, [
+          el('td', { text: info === null ? `#${memberId}（摘要未载入）` : `#${info.id} ${info.name}` }),
+          el('td', { text: info?.section ?? '—' }),
+          el('td', { text: info?.material ?? '—' }),
+          el('td', { text: info?.group ?? '—' }),
+          el('td', {}, [remove]),
+        ]),
+      )
+    }
+    table.append(body)
+    panel.append(table)
+    return panel
+  }
+
+  const optionsOf = (values, label) => [['', label], ...(Array.isArray(values) ? values : []).map((value) => [value, value])]
+  const selectField = (label, options, value, onChange) => {
+    const select = selectInput(value, options.map(([optionValue, optionLabel]) => ({ value: optionValue, label: optionLabel })))
+    select.className = 'bio-concrete-select'
+    select.setAttribute('aria-label', label)
+    select.addEventListener('change', () => onChange(select.value))
+    return select
+  }
+  const labeled = (label, control) =>
+    el('label', { class: 'bio-concrete-field', style: 'flex:0 0 auto' }, [
+      el('span', { class: 'bio-concrete-label', text: label }),
+      control,
+    ])
+
+  const renderToolbar = () => {
+    const facets = meta?.facets ?? { materials: [], sections: [], groups: [] }
+    const toolbar = el('div', { class: 'bio-concrete-toolbar' })
+    const material = selectField('材料', optionsOf(facets.materials, '全部材料'), draft.material, (value) => {
+      draft = { ...draft, material: value }
+    })
+    const section = selectField('截面', optionsOf(facets.sections, '全部截面'), draft.section, (value) => {
+      draft = { ...draft, section: value }
+    })
+    const group = selectField('编组', optionsOf(facets.groups, '全部编组'), draft.group, (value) => {
+      draft = { ...draft, group: value }
+    })
+    const query = el('input', {
+      class: 'bio-concrete-input',
+      type: 'search',
+      placeholder: '搜构件号/名称/截面/材料',
+      value: draft.query,
+      'aria-label': '搜索构件号、名称、截面或材料',
+    })
+    query.addEventListener('input', () => {
+      draft = { ...draft, query: query.value }
+    })
+    query.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return
+      event.preventDefault()
+      applied = { ...draft }
+      void runQuery(0)
+    })
+    const run = el('button', { class: 'bio-concrete-btn primary', type: 'button', text: loading ? '查询中…' : '查询' })
+    if (loading) run.disabled = true
+    run.addEventListener('click', () => {
+      applied = { ...draft }
+      void runQuery(0)
+    })
+    const clear = el('button', { class: 'bio-concrete-btn', type: 'button', text: '清除筛选' })
+    clear.addEventListener('click', () => {
+      draft = { material: '', section: '', group: '', query: '' }
+      applied = { ...draft }
+      queried = false
+      rows = []
+      total = 0
+      offset = 0
+      render()
+    })
+    toolbar.append(labeled('材料', material), labeled('截面', section), labeled('编组', group), labeled('搜索', query), run, clear)
+    return toolbar
+  }
+
+  const pager = () => {
+    if (!queried) return null
+    const shown = rows.length
+    const node = el('div', { class: 'bio-concrete-pager' }, [
+      el('span', { text: `共 ${total} 根 · 当前 ${shown === 0 ? 0 : offset + 1}–${offset + shown}` }),
+    ])
+    const previous = el('button', { class: 'bio-concrete-btn', type: 'button', text: '上一页' })
+    previous.disabled = loading || offset <= 0
+    previous.addEventListener('click', () => {
+      if (offset <= 0 || loading) return
+      void runQuery(Math.max(0, offset - 200))
+    })
+    const next = el('button', { class: 'bio-concrete-btn', type: 'button', text: '下一页' })
+    next.disabled = loading || offset + shown >= total
+    next.addEventListener('click', () => {
+      if (offset + shown >= total || loading) return
+      void runQuery(offset + 200)
+    })
+    node.append(previous, next)
+    return node
+  }
 
   const renderMembers = () => {
     memberList.replaceChildren()
-    memberList.append(el('h4', { text: '构件集合' }))
-    if (state.members.length === 0) {
+    memberList.append(el('h4', { text: '构件集合（按需查询，不加载全量）' }))
+    if (meta === null) {
+      memberList.append(el('div', { class: 'bio-concrete-note', text: loading ? '读取构件候选值…' : '构件候选值不可用。' }))
+      return
+    }
+    if (meta.memberCount === 0) {
       memberList.append(el('div', { class: 'bio-concrete-note', text: '当前文档没有框架构件。' }))
+      return
+    }
+    memberList.append(
+      el('div', {
+        class: 'bio-concrete-note',
+        text: `文档共 ${meta.memberCount} 根构件；打开对话框只取候选值，选择筛选后点「查询」才按每页 200 根取数。`,
+      }),
+      renderToolbar(),
+      renderSelected(),
+    )
+    if (!queried) {
+      memberList.append(el('div', { class: 'bio-concrete-empty', text: '设置材料/截面/编组/搜索后点「查询」加载构件。' }))
+      return
+    }
+    if (loading && rows.length === 0) {
+      memberList.append(el('div', { class: 'bio-concrete-empty', text: '查询中…' }))
+      return
+    }
+    if (rows.length === 0) {
+      memberList.append(el('div', { class: 'bio-concrete-empty', text: '筛选条件下没有构件。放宽条件或清除筛选后重试。' }))
       return
     }
     const table = el('table', { class: 'bio-concrete-table' }, [
@@ -182,69 +448,35 @@ export async function openGroupsDialog(api) {
       ]),
     ])
     const body = el('tbody', {})
-    for (const member of state.members) {
+    for (const member of rows) {
       const checkbox = el('input', { type: 'checkbox', checked: selected.has(member.id) })
       checkbox.addEventListener('change', () => {
-        if (checkbox.checked) selected.add(member.id)
+        if (checkbox.checked) selected.set(member.id, member)
         else selected.delete(member.id)
+        render()
       })
       body.append(
         el('tr', {}, [
           el('td', {}, [checkbox]),
           el('td', { text: `${member.id} ${member.name}` }),
-          el('td', { text: member.sectionName ?? '—' }),
-          el('td', { text: member.materialName ?? '—' }),
-          el('td', { class: 'num', text: member.length.toFixed(3) }),
-          el('td', { text: member.groupName ?? '—' }),
+          el('td', { text: member.section }),
+          el('td', { text: member.material }),
+          el('td', { class: 'num', text: formatNumber(member.length, 3) }),
+          el('td', { text: member.group }),
         ]),
       )
     }
     table.append(body)
     memberList.append(table)
+    const pageNode = pager()
+    if (pageNode !== null) memberList.append(pageNode)
   }
 
-  const renderGroups = () => {
-    groupList.replaceChildren()
-    groupList.append(el('h4', { text: '已有设计组' }))
-    if (state.groups.length === 0) {
-      groupList.append(el('div', { class: 'bio-concrete-note', text: '还没有设计组。一个构件只能属于一个组。' }))
-      return
-    }
-    const table = el('table', { class: 'bio-concrete-table' }, [
-      el('thead', {}, [
-        el('tr', {}, [el('th', { text: 'id' }), el('th', { text: '组名' }), el('th', { text: '构件' }), el('th', { text: '' })]),
-      ]),
-    ])
-    const body = el('tbody', {})
-    for (const group of state.groups) {
-      const remove = el('button', { class: 'bio-concrete-btn danger', type: 'button', text: '删除' })
-      remove.addEventListener('click', async () => {
-        error.clear()
-        try {
-          await concreteApi.deleteGroup(group.id)
-          groupList.replaceChildren()
-          state.groups = state.groups.filter((candidate) => candidate.id !== group.id)
-          renderGroups()
-          window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
-        } catch (failure) {
-          error.show(failure instanceof Error ? failure.message : String(failure))
-        }
-      })
-      body.append(
-        el('tr', {}, [
-          el('td', { text: group.id }),
-          el('td', { text: group.name }),
-          el('td', { text: group.memberIds.join('、') }),
-          el('td', {}, [remove]),
-        ]),
-      )
-    }
-    table.append(body)
-    groupList.append(table)
+  const render = () => {
+    renderGroups()
+    renderMembers()
   }
 
-  renderMembers()
-  renderGroups()
   const content = el('div', {}, [
     el('p', {
       class: 'bio-concrete-note',
@@ -254,8 +486,8 @@ export async function openGroupsDialog(api) {
       field(api, '设计组 id', idInput),
       field(api, '设计组名', nameInput),
     ]),
-    memberList,
     groupList,
+    memberList,
     error.node,
   ])
   const dialog = openDialog(api, { title: '混凝土设计组', content, wide: true })
@@ -270,13 +502,16 @@ export async function openGroupsDialog(api) {
       const name = nameInput.value.trim()
       if (id === '' || name === '') throw new Error('设计组 id 与组名都不能为空')
       if (selected.size === 0) throw new Error('请至少勾选一个构件')
-      await concreteApi.saveGroup({ id, name, memberIds: [...selected], overrides: {} })
+      await concreteApi.saveGroup({ id, name, memberIds: [...selected.keys()], overrides: {} })
       api.notify?.(`设计组「${name}」已保存`, 'info')
       window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
+      await loadMeta()
+      if (queried) await runQuery(offset)
       dialog.close()
     },
     { primary: true, onError: (message) => error.show(message) },
   )
+  loadMeta().catch((failure) => error.show(failure instanceof Error ? failure.message : String(failure)))
   return dialog
 }
 
