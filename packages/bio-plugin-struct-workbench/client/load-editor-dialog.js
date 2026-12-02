@@ -173,8 +173,13 @@ export const LOAD_COMBINATION_KIND_OPTIONS = [
   { value: 'accidental', label: '偶然组合' },
 ]
 
-/** 面荷载 / 线荷载的轴。线荷载只给局部 y/z：派生层不支持全局方向，局部 x 是轴向
- * 均布荷载（femrs frame3d 未声明 qx）。 */
+/**
+ * 面荷载 / 线荷载的轴。
+ *
+ * 线荷载的**局部**轴只给 y/z（局部 x 是轴向均布，femrs frame3d 未声明 qx）；
+ * **整体**轴给 X/Y/Z（P339：派生层按构件局部轴完整投影，轴向分量折算成
+ * 等效端节点力）。两条选项表分开，避免"选局部却看到 X"的假选项。
+ */
 const SURFACE_AXIS_OPTIONS = [
   { value: 'z', label: 'Z（竖向 / 法向）' },
   { value: 'y', label: 'Y' },
@@ -184,12 +189,22 @@ const LINE_AXIS_OPTIONS = [
   { value: 'z', label: '局部 z（横向，竖弯）' },
   { value: 'y', label: '局部 y（横向）' },
 ]
+const LINE_GLOBAL_AXIS_OPTIONS = [
+  { value: 'z', label: '整体 Z（竖向）' },
+  { value: 'y', label: '整体 Y' },
+  { value: 'x', label: '整体 X' },
+]
+
+/** 线荷载的轴选项按坐标系分支：局部只有 y/z，整体有 X/Y/Z。 */
+function lineAxisOptions(coordinate) {
+  return coordinate === 'global' ? LINE_GLOBAL_AXIS_OPTIONS : LINE_AXIS_OPTIONS
+}
 
 /**
  * 方向下拉的"坐标系"选项：按荷载类型给出**能真正施加**的组合。
  *
- *  - 线荷载：局部（qy/qz）与重力；**没有整体**——派生层拿不到适配层的单元
- *    局部轴，`global-*` 会在求解前被显式拒绝（`line-load-direction-unsupported`）；
+ *  - 线荷载：局部（qy/qz）、整体（X/Y/Z）与重力；P339 起派生层把整体方向
+ *    投影到构件局部轴（横向进 ElementLoad，轴向按等效端节点力），不再拒绝；
  *  - 面荷载：整体六个方向、局部三个轴与重力都接通；
  *  - 结点荷载：分量形式（global）与重力。结点力本来就是三个全局分量，
  *    不需要局部轴。
@@ -218,7 +233,7 @@ function coordinateOptionsFor(type) {
     },
   }
   if (type === 'nodal') return [global, GRAVITY_COORDINATE_OPTION]
-  if (type === 'line') return [local, GRAVITY_COORDINATE_OPTION]
+  if (type === 'line') return [local, global, GRAVITY_COORDINATE_OPTION]
   return [global, local, GRAVITY_COORDINATE_OPTION]
 }
 
@@ -845,17 +860,10 @@ export function loadDraftErrors(draft, document, options = {}) {
   }
 
   if (draft.type === 'line') {
-    // 派生层只把**局部**与**重力**线荷载折算成 ElementLoad；`global-*` 会在
-    // 求解前显式失败（line-load-direction-unsupported）。在入口就拦住，别让
-    // 用户点完「应用」才在求解时看到一条指向 IR 的错误。
-    if (draft.coordinate === 'global') {
-      errors.push({
-        field: 'load.direction',
-        message:
-          '框架荷载不支持**整体**方向：派生层拿不到单元类型的局部轴，无法把任意全局向量折算成杆件荷载。' +
-          '请把坐标系切到「局部」或「重力（-Z）」，或用等效节点荷载表达。',
-      })
-    } else if (draft.coordinate === 'local' && draft.axis === 'x') {
+    // P339：整体 X/Y/Z 已接通（派生层投影到局部轴；轴向分量折算等效端力）。
+    // 仍然拒绝**局部 x**：femrs frame3d 只声明 qy/qz，局部 x 是轴向均布，
+    // 内核没有分布荷载入口。
+    if (draft.coordinate === 'local' && draft.axis === 'x') {
       errors.push({
         field: 'load.direction',
         message: '框架荷载暂不提供局部 x（轴向均布）：当前内核只声明了横向 qy/qz。请改用局部 y / 局部 z。',
@@ -3260,7 +3268,7 @@ export function openLoadEditorDialog(api, options = {}) {
       return
     }
     directionSelect.setVisible(true)
-    const choices = line ? LINE_AXIS_OPTIONS : SURFACE_AXIS_OPTIONS
+    const choices = line ? lineAxisOptions(draft.coordinate) : SURFACE_AXIS_OPTIONS
     if (!choices.some((choice) => choice.value === draft.axis)) {
       draft.axis = choices[0]?.value ?? 'z'
     }

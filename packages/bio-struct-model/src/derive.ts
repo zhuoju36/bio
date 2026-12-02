@@ -4343,20 +4343,39 @@ function appendLineLoad(
     return
   }
 
-  if (direction === 'gravity') {
+  /**
+   * 世界常量方向：`gravity` + `global-X/Y/Z`（P339）。
+   *
+   * 用户裁决：框架线荷载支持全局 X/Y/Z 施加，界面选择「整体」后把世界方向
+   * 投影到构件局部轴。`gravity` 是历史特例（q > 0 向下），`global-Z` 的
+   * 正方向是 +Z（向下要写负 q），两者**不是别名**。
+   */
+  const worldVector: readonly [number, number, number] | null =
+    direction === 'gravity'
+      ? GRAVITY_VECTOR
+      : direction === 'global-X'
+        ? [1, 0, 0]
+        : direction === 'global-Y'
+          ? [0, 1, 0]
+          : direction === 'global-Z'
+            ? [0, 0, 1]
+            : null
+  if (worldVector !== null) {
+    const directionLabel = direction
     /**
-     * `gravity`：力向量 = `q × GRAVITY_VECTOR`（q > 0 向下），逐单元**完整分解**到
+     * `gravity` / `global-*`：力向量 = `q × worldVector`，逐单元**完整分解**到
      * 单元局部轴 `e1/e2/e3`：
      *
      *  - 横向 `qy/qz` 直接写进 `ElementLoad`（内核 `setFrameLoad` 的 y/z 入口）；
      *  - 轴向 `qx` 没有内核分布荷载入口，折算成**等效端节点力**（一致节点荷载），
      *    写进 IR 的 `forces`，并在 `equivalentLoads` 里逐段记录。
      *
-     * ## 为什么可以在这里投影，而 `global-*` 仍然拒绝
+     * ## 为什么可以在这里投影
      *
-     * 方向是**世界常量** `(0,0,−1)`，不是用户给的任意全局向量；局部轴由
-     * `frameAxes`（与内核 `frame3d::transform` 同式的唯一共享实现，ADR-0021 §5.4）
-     * 按**单元自己的两个结点**算出。派生层不需要"猜适配层的轴约定"。
+     * 方向是**世界常量**（`gravity` = `(0,0,−1)`；`global-X/Y/Z` = 坐标轴单位
+     * 向量），不是用户给的任意局部向量；局部轴由 `frameAxes`（与内核
+     * `frame3d::transform` 同式的唯一共享实现，ADR-0021 §5.4）按**单元自己的
+     * 两个结点**算出。派生层因此不需要"猜适配层的轴约定"。
      *
      * ## 轴向：等效端节点力（不是静默丢弃）
      *
@@ -4387,7 +4406,7 @@ function appendLineLoad(
       const p2 = node2 === undefined ? undefined : coords.get(node2)
       if (p1 === undefined || p2 === undefined || element.nodes.length !== 2) {
         throw new Error(
-          `line-load-gravity-axis-unsupported: ${label} 派生到的单元 ${elementId}（${element.type}）` +
+          `line-load-${directionLabel}-axis-unsupported: ${label} 派生到的单元 ${elementId}（${element.type}）` +
             `有 ${String(element.nodes.length)} 个结点或结点坐标缺失：线荷载的局部分解需要` +
             '一根两端点单元（frame3d）。请检查派生规则 / 单元类型。',
         )
@@ -4397,18 +4416,18 @@ function appendLineLoad(
         axes = frameAxes(p1, p2)
       } catch (error) {
         throw new Error(
-          `line-load-gravity-axis-unsupported: ${label} 派生到的单元 ${elementId} 两端点重合或坐标非有限` +
+          `line-load-${directionLabel}-axis-unsupported: ${label} 派生到的单元 ${elementId} 两端点重合或坐标非有限` +
             `（${error instanceof Error ? error.message : String(error)}）：无法确定杆轴与局部横向轴。`,
         )
       }
 
       // 局部三分量（N/m，已乘样式系数）：q = scaled·(G·e1, G·e2, G·e3)。
-      const qx1 = scaled * dot3(GRAVITY_VECTOR, axes.e1)
-      const qy1 = scaled * dot3(GRAVITY_VECTOR, axes.e2)
-      const qz1 = scaled * dot3(GRAVITY_VECTOR, axes.e3)
-      const qx2 = scaled2 * dot3(GRAVITY_VECTOR, axes.e1)
-      const qy2 = scaled2 * dot3(GRAVITY_VECTOR, axes.e2)
-      const qz2 = scaled2 * dot3(GRAVITY_VECTOR, axes.e3)
+      const qx1 = scaled * dot3(worldVector, axes.e1)
+      const qy1 = scaled * dot3(worldVector, axes.e2)
+      const qz1 = scaled * dot3(worldVector, axes.e3)
+      const qx2 = scaled2 * dot3(worldVector, axes.e1)
+      const qy2 = scaled2 * dot3(worldVector, axes.e2)
+      const qz2 = scaled2 * dot3(worldVector, axes.e3)
 
       // 横向：只有真的非零才写 ElementLoad（竖杆只有轴向时不能造一条全零荷载）。
       const hasTransverse = qy1 !== 0 || qz1 !== 0 || (hasRamp && (qy2 !== 0 || qz2 !== 0))
@@ -4431,7 +4450,7 @@ function appendLineLoad(
         const length = Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
         if (!Number.isFinite(length) || length <= 0) {
           throw new Error(
-            `line-load-gravity-axis-unsupported: ${label} 派生到的单元 ${elementId} 长度 ` +
+            `line-load-${directionLabel}-axis-unsupported: ${label} 派生到的单元 ${elementId} 长度 ` +
               `${String(length)} 非法：等效端力需要正的有限单元长度。请修正构件几何。`,
           )
         }
@@ -4439,7 +4458,7 @@ function appendLineLoad(
         const endForceJ = (length * (qx1 + 2 * qx2)) / 6
         if (!Number.isFinite(endForceI) || !Number.isFinite(endForceJ)) {
           throw new Error(
-            `load-factor-overflow: ${label} 的 gravity 轴向分量折算成等效端力后不是有限数值` +
+            `load-factor-overflow: ${label} 的 ${directionLabel} 轴向分量折算成等效端力后不是有限数值` +
               `（单元 ${elementId}，L=${formatNumber(length)} m，qx1=${formatNumber(qx1)}、` +
               `qx2=${formatNumber(qx2)}）；请缩小荷载或系数。`,
           )
@@ -4454,10 +4473,13 @@ function appendLineLoad(
             if (value === 0) continue
             if (dof >= dofs) {
               throw new Error(
-                `line-load-gravity-equivalent-dof-unsupported: ${label} 的 gravity 轴向分量折算出的` +
+                `line-load-${directionLabel}-equivalent-dof-unsupported: ${label} 的 ${directionLabel} 轴向分量折算出的` +
                   `等效端力在自由度 ${dof}（全局 ${['X', 'Y', 'Z'][dof]}）上有分量 ` +
                   `${formatNumber(value)} N，但模型每结点只有 dofs=${dofs} 个自由度。` +
-                  '重力在世界 Z 向，至少需要 3 个平动自由度才能表达；请把规则 dofs 设为 3 或 6，' +
+                  (directionLabel === 'gravity'
+                    ? '重力在世界 Z 向，至少需要 3 个平动自由度才能表达；'
+                    : `${directionLabel} 是世界方向，至少需要 3 个平动自由度才能表达；`) +
+                  '请把规则 dofs 设为 3 或 6，' +
                   '或改用能落在模型平面内的荷载方向——派生不做静默截断，少施加一个分量会让结果偏小。',
               )
             }
@@ -4486,10 +4508,13 @@ function appendLineLoad(
         totalAxial += ((equivalent.qx1 + qx2Equivalent) / 2) * equivalent.length
       }
       warnings.push({
-        code: 'line-load-gravity-axial-equivalent',
+        code:
+          directionLabel === 'gravity'
+            ? 'line-load-gravity-axial-equivalent'
+            : 'line-load-global-axial-equivalent',
         member: line.member,
         message:
-          `${label} 的方向 gravity 在杆轴上有分量：frame3d 没有轴向分布荷载入口，` +
+          `${label} 的方向 ${directionLabel} 在杆轴上有分量：frame3d 没有轴向分布荷载入口，` +
           `已按每段的**一致等效端节点力**施加（总轴力 ${formatNumber(totalAxial)} N，` +
           `${memberEquivalents.length} 段，逐段记录在 IR 的 equivalentLoads / forces 里）。` +
           '这是静力等效：节点平衡与总荷载一致，杆件自身的轴向内力分布是近似值，' +
@@ -4499,20 +4524,10 @@ function appendLineLoad(
     return
   }
 
-  if (typeof direction === 'string' && direction.startsWith('global-')) {
-    throw new Error(
-      `line-load-direction-unsupported: ${label} 的方向 ${direction} 是全局方向；` +
-        '派生层拿不到单元类型的局部轴（局部轴由单元类型/适配层定义），' +
-        '无法折算成 ElementLoad 的局部分量 [qx,qy,qz,mx,my,mz]。' +
-        '请改用 local-y / local-z（局部横向方向）或 gravity（世界重力方向），' +
-        '或把它换算成结点集中力（NodalLoad）。',
-    )
-  }
-
   throw new Error(
     `line-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
       `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
-      '（当前接通 local-y / local-z / gravity；local-x 是轴向均布荷载，femrs 的 frame3d 只声明了 qy/qz）。',
+      '（当前接通 local-y / local-z / global-X/Y/Z / gravity；local-x 是轴向均布荷载，femrs 的 frame3d 只声明了 qy/qz）。',
   )
 }
 
