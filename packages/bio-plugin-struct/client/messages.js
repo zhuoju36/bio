@@ -291,6 +291,9 @@ export const structMessages = {
     'struct.color.frame-section-name': '框架截面：{name}',
     'struct.color.surface-section-name': '面截面：{name}',
     'struct.color.type.frame': '框架构件',
+    'struct.color.type.vertical': '竖向构件',
+    'struct.color.type.horizontal': '水平构件',
+    'struct.color.type.diagonal': '斜向构件',
     'struct.color.type.surface': '面构件',
     'struct.color.type.solid': '体块',
     'struct.color.type.link': '连接',
@@ -775,6 +778,9 @@ export const structMessages = {
     'struct.color.frame-section-name': 'Frame section: {name}', // needs-review
     'struct.color.surface-section-name': 'Surface section: {name}', // needs-review
     'struct.color.type.frame': 'Frame members', // needs-review
+    'struct.color.type.vertical': 'Vertical members', // needs-review
+    'struct.color.type.horizontal': 'Horizontal members', // needs-review
+    'struct.color.type.diagonal': 'Diagonal members', // needs-review
     'struct.color.type.surface': 'Surface members', // needs-review
     'struct.color.type.solid': 'Solids', // needs-review
     'struct.color.type.link': 'Links', // needs-review

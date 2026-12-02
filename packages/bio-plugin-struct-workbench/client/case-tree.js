@@ -3,17 +3,20 @@
  *
  * ## 为什么是一棵树而不是三张表
  *
- * 用户要回答的问题是"这条工况为什么没结果"。分开的工况表 / 组合表 / 状态表
- * 只能回答"它是什么状态"，回答不了"它卡在谁身上"。树把**依赖边**画出来：
- * `A → B（续算）`、`组合 ← 工况`，于是"前置没完成"这件事在结构上可见，
- * 不必去翻 `problems` 的文字。
+ * 用户要回答的问题是"这条工况为什么没结果"。分开的工况表 / 状态表
+ * 只能回答"它是什么状态"，回答不了"它卡在谁身上"。树把**工况之间的依赖边**
+ * 画出来：`A → B（续算）`、`反应谱 → 模态`，于是"前置没完成"这件事在结构上
+ * 可见，不必去翻 `problems` 的文字。
+ *
+ * **组合不在本树里**（P334 用户裁决）：组合是"分析完成之后的处理对象"，由
+ * 定义页的组合对话框与结果筛选消费；把它混进依赖树会让人误以为组合是求解的
+ * 前置条件。本树只回答工况之间的依赖。
  *
  * ## 依赖边从哪来（与 `buildCaseGraph` 同规则）
  *
  * | 边 | 字段 |
  * |---|---|
  * | 续算 | `case.continuesFrom` |
- * | 组合 | `combination.factors` 的每个工况名 |
  * | 反应谱 / 模态叠加时程 | `spec.modalCase` |
  * | 屈曲 | `spec.referenceCase` |
  * | 超静定 | `spec.fromCase` |
@@ -27,8 +30,7 @@
  * 只读 `run.result.statuses`（工况名 → 状态）与 `run.result.problems`
  * （未完成 / 未启动的原因）。**不从 `run.result.cases` 反推工况状态**：模态 /
  * 反应谱 / 时程工况的结果不在 `cases` 里，按"有没有静力结果"判断会把它们误报成
- * 未运行。组合没有状态表条目，按"结果里有没有它"判断（组合结果只有在分项全部
- * 完成时才会产生）。
+ * 未运行。
  *
  * ## 右键菜单为什么是"就地展开"而不是浮动菜单
  *
@@ -38,8 +40,8 @@
  *
  * ## 为什么默认全部折叠
  *
- * 工况 / 组合的**依赖行**是"这条工况卡在谁身上"的说明，不是主信息。文档一多
- * （反应谱接模态、续算链、组合分项），全部铺开会把状态徽标挤成一片次要文字，
+ * 工况的**依赖行**是"这条工况卡在谁身上"的说明，不是主信息。文档一多
+ * （反应谱接模态、续算链），全部铺开会把状态徽标挤成一片次要文字，
  * 用户反而要滚动才能找到自己要的那条。所以每个节点初态 collapsed，只有用户
  * 点箭头才展开它的依赖行；选中、求解、快照刷新都不自动展开——那些是"发生了什么"，
  * 不是"用户想看谁的依赖"。折叠状态只在**同一份文档内**保留（guid 不变），
@@ -49,10 +51,8 @@
 
 import { canOpenDialog } from './dialog-open.js'
 import { t } from './i18n.js'
-import { requireConfirm } from './dialog-confirm.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { CASE_TYPE_LABELS, openCaseDialog } from './case-dialog.js'
-import { openCombinationDialog } from './combination-dialog.js'
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
 import { LIST_STYLE, NOTE_STYLE } from './styles.js'
@@ -84,31 +84,31 @@ export const CASE_STATUS_BADGES = Object.freeze({
     get label() {
       return t('workbench.case-tree.status.finished')
     },
-    color: '#3f9d5a',
+    color: 'var(--bio-ok)',
   },
   'not-run': {
     get label() {
       return t('workbench.case-tree.status.not-run')
     },
-    color: '#7d8b9a',
+    color: 'var(--bio-muted)',
   },
   'could-not-start': {
     get label() {
       return t('workbench.case-tree.status.could-not-start')
     },
-    color: '#e0a23c',
+    color: 'var(--bio-warn)',
   },
   'not-finished': {
     get label() {
       return t('workbench.case-tree.status.not-finished')
     },
-    color: '#e0584c',
+    color: 'var(--bio-error)',
   },
   running: {
     get label() {
       return t('workbench.case-tree.status.running')
     },
-    color: '#4cc2ff',
+    color: 'var(--bio-accent)',
   },
 })
 
@@ -116,9 +116,6 @@ export const CASE_STATUS_BADGES = Object.freeze({
 export const DEPENDENCY_REASON_LABELS = Object.freeze({
   get continuesFrom() {
     return t('workbench.case-tree.dep.continuesFrom')
-  },
-  get combination() {
-    return t('workbench.case-tree.dep.combination')
   },
   get modalCase() {
     return t('workbench.case-tree.dep.modalCase')
@@ -180,18 +177,6 @@ function documentCases(document) {
   return result
 }
 
-/** 文档里的组合（畸形条目跳过）。 */
-function documentCombinations(document) {
-  const result = []
-  for (const combination of asArray(document?.loadCombinations)) {
-    if (combination === null || typeof combination !== 'object') continue
-    const name = stringOf(combination.name)
-    if (name === undefined) continue
-    result.push({ name, combination })
-  }
-  return result
-}
-
 /** 一条工况的状态（缺状态表 / 未知名字 → `not-run`）。 */
 function caseStatusOf(run, name) {
   const statuses = run?.result?.statuses
@@ -207,13 +192,6 @@ function problemOf(run, name) {
   const problem = problems[name]
   if (problem === null || typeof problem !== 'object') return undefined
   return stringOf(problem.message)
-}
-
-/** 结果里是否有它（组合用；工况不用这个判断）。 */
-function hasResult(run, name) {
-  const cases = run?.result?.cases
-  if (cases === null || typeof cases !== 'object' || Array.isArray(cases)) return false
-  return Object.hasOwn(cases, name)
 }
 
 /** 状态徽标：`{ label, color, title }`。 */
@@ -238,9 +216,9 @@ export function statusBadge(status, problemMessage) {
 /**
  * 纯函数：视图状态 → 树节点。
  *
- * 返回的 `nodes` 顺序 = 文档顺序（工况先、组合后）：树是"文档里有什么"的视图，
- * 不做拓扑排序——拓扑序是**执行计划**（`planRun`）的事，混进展示层会让"文档里
- * 第 3 条工况"在树上换位置。
+ * 返回的 `nodes` 顺序 = 文档顺序：树是"文档里有哪些工况"的视图，不做拓扑排序
+ * ——拓扑序是**执行计划**（`planRun`）的事，混进展示层会让"文档里第 3 条工况"
+ * 在树上换位置。组合不进入本树（见文件头）。
  *
  * @param {object} view 工作台 store 快照（含 document / run / stale / api / source）
  */
@@ -257,7 +235,6 @@ export function buildCaseTree(view) {
   }
   const run = view?.stale === true ? undefined : view?.run
   const cases = documentCases(document)
-  const combinations = documentCombinations(document)
   const caseByName = new Map(cases.map((entry) => [entry.name, entry.loadCase]))
   const counts = { total: 0, finished: 0, 'not-run': 0, 'could-not-start': 0, 'not-finished': 0 }
 
@@ -289,44 +266,8 @@ export function buildCaseTree(view) {
       loadCase,
     })
   }
-  for (const { name, combination } of combinations) {
-    const finished = hasResult(run, name)
-    const problem = problemOf(run, name)
-    const status = finished ? 'finished' : 'not-run'
-    const dependencies = Object.keys(
-      combination.factors !== null &&
-        typeof combination.factors === 'object' &&
-        !Array.isArray(combination.factors)
-        ? combination.factors
-        : {},
-    ).map((caseName) => {
-      const target = caseByName.get(caseName)
-      return {
-        name: caseName,
-        reason: 'combination',
-        reasonLabel: DEPENDENCY_REASON_LABELS.combination,
-        missing: target === undefined,
-        status: target === undefined ? undefined : caseStatusOf(run, caseName),
-      }
-    })
-    nodes.push({
-      kind: 'combination',
-      name,
-      type: undefined,
-      typeLabel: t('workbench.tree.combinations'),
-      status,
-      badge: finished
-        ? statusBadge('finished', undefined)
-        : statusBadge('not-run', problem ?? t('workbench.case-tree.combination-pending')),
-      dependencies,
-      notImplemented: false,
-      combination,
-    })
-  }
-
   const summary = t('workbench.case-tree.summary', {
     cases: cases.length,
-    combinations: combinations.length,
     finished: counts.finished,
     notRun: counts['not-run'],
     couldNotStart: counts['could-not-start'],
@@ -343,16 +284,6 @@ function messageOf(error) {
 
 function notifyError(view, message) {
   view?.api?.notify?.(message, 'error')
-}
-
-/**
- * 删除前的确认（P155）：统一走宿主消息对话框（`api.ui.confirm`）。
- *
- * 拿不到确认能力时**拒绝**删除并报错——删除工况/组合是不可逆的文档改动，
- * 不能把"宿主没实现确认"当成"用户同意"。
- */
-async function confirmAction(view, message, options) {
-  return requireConfirm(view?.api, undefined, message, options)
 }
 
 /** 写成功后重读快照并重画（SSE 也会来一次，但不等它）。 */
@@ -410,41 +341,6 @@ async function removeCaseResult(view, name) {
   view?.api?.setStatus?.(t('workbench.case-tree.result-deleted', { name }))
 }
 
-/** 删除一条组合。 */
-async function removeCombination(view, name) {
-  if (!canEditModel(view, 'tree-delete')) {
-    notifyError(view, blockedNotice('tree-delete'))
-    return
-  }
-  if (
-    !(await confirmAction(view, t('workbench.case-tree.confirm-delete-combination', { name }), {
-      title: '删除荷载组合',
-      detail: '可以用撤销恢复。',
-      confirmLabel: '删除',
-      tone: 'danger',
-    }))
-  ) {
-    return
-  }
-  const source = view?.source
-  if (source === null || source === undefined || typeof source.saveCombination !== 'function') {
-    notifyError(view, t('workbench.case-tree.delete-combination-unsupported'))
-    return
-  }
-  let result
-  try {
-    result = await source.saveCombination({ action: 'remove', combinationName: name })
-  } catch (error) {
-    result = { ok: false, error: { message: messageOf(error) } }
-  }
-  if (result === null || typeof result !== 'object' || result.ok !== true) {
-    notifyError(view, result?.error?.message ?? t('workbench.case-tree.delete-combination-failed'))
-    return
-  }
-  await afterMutation(view)
-  view?.api?.setStatus?.(t('workbench.case-tree.combination-deleted', { name }))
-}
-
 /** 点节点：选中 + 打开对应对话框。 */
 function openNodeDialog(view, node) {
   const api = view?.api
@@ -460,23 +356,15 @@ function openNodeDialog(view, node) {
     return
   }
   try {
-    if (node.kind === 'combination') {
-      openCombinationDialog(api, {
-        source: view.source,
-        combination: node.combination,
-        onSaved: () => view?.refresh?.(),
-      })
-    } else {
-      openCaseDialog(api, {
-        source: view.source,
-        case: node.loadCase,
-        onSaved: () => view?.refresh?.(),
-        // 结构化阶段编辑器「从当前选择加入激活」的输入（P7.3）。
-        selectedMemberIds: Array.isArray(view.selectionSet?.members)
-          ? view.selectionSet.members
-          : [],
-      })
-    }
+    openCaseDialog(api, {
+      source: view.source,
+      case: node.loadCase,
+      onSaved: () => view?.refresh?.(),
+      // 结构化阶段编辑器「从当前选择加入激活」的输入（P7.3）。
+      selectedMemberIds: Array.isArray(view.selectionSet?.members)
+        ? view.selectionSet.members
+        : [],
+    })
   } catch (error) {
     notifyError(view, t('workbench.case-tree.dialog-failed', { message: messageOf(error) }))
   }
@@ -507,8 +395,10 @@ function smallButton(className, text, onClick, title, disabled = false) {
       // 避免连点重复派发同一工况。
       ...(disabled ? { disabled: true, 'aria-disabled': 'true' } : {}),
       style:
-        'height:20px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
-        'background:#121922;color:#d8e2ec;font-size:11px;cursor:pointer' +
+        // P334：右栏按钮改走 token——浅色主题下浅底深字、深色主题下深底浅字；
+        // 不再写死深色底/浅色字（那会在浅色面板上变成一块深色补丁）。
+        'height:20px;padding:0 6px;border:1px solid var(--bio-line);border-radius:3px;' +
+        'background:var(--bio-control-bg);color:var(--bio-text);font-size:11px;cursor:pointer' +
         (disabled ? ';opacity:.5;cursor:default' : ''),
       onClick: disabled ? () => {} : onClick,
     },
@@ -517,14 +407,13 @@ function smallButton(className, text, onClick, title, disabled = false) {
 }
 
 /**
- * 工况 / 组合行最右的动作按钮（P313 用户裁决）。
+ * 工况行最右的动作按钮（P313 用户裁决）。
  *
  * - 工况：**运行此工况 / 删除结果合并为同一按钮**——没有结果时显示
  *   「运行此工况」，有结果时显示「删除结果」；同一时刻只可能有一个有意义的
  *   动作，分成两个按钮反而要用户先判断该点哪个。
  * - 工况不再提供「删除工况」：删工况是不可逆文档改动，仍可在工况对话框
  *   （打开该行即进入）里删除，避免在树行上误点。
- * - 组合：保留「删除组合」（唯一入口）。
  *
  * @param {object} view
  * @param {object} node buildCaseTree 的节点
@@ -532,20 +421,6 @@ function smallButton(className, text, onClick, title, disabled = false) {
  * @returns {object[]} vnode 数组
  */
 function rowActions(view, node, ui) {
-  if (node.kind === 'combination') {
-    return [
-      smallButton(
-        'bio-combination-delete',
-        t('workbench.case-tree.delete-combination'),
-        (event) => {
-          event?.stopPropagation?.()
-          void removeCombination(view, node.name)
-          ui.repaint()
-        },
-        t('workbench.case-tree.delete-combination-hint'),
-      ),
-    ]
-  }
   const finished = node.status === 'finished'
   const running = node.status === 'running'
   if (finished) {
@@ -593,7 +468,7 @@ function renderNode(view, node, ui) {
   const expanded = expandable && ui.isExpanded?.(node) === true
   const rowStyle =
     'display:flex;align-items:center;gap:6px;min-height:24px;padding:2px 4px;border-radius:3px;' +
-    (selected ? 'background:#17212c;outline:1px solid #2f4a63' : '')
+    (selected ? 'background:var(--bio-sel);outline:1px solid var(--bio-accent-border)' : '')
   // 箭头与叶子占位同宽（10px），展开后依赖行的缩进才不会随有无箭头跳动。
   const toggle = expandable
     ? h(
@@ -607,7 +482,7 @@ function renderNode(view, node, ui) {
             { name: node.name },
           ),
           style:
-            'flex:none;width:10px;color:#7c8b9a;font:11px system-ui,sans-serif;' +
+            'flex:none;width:10px;color:var(--bio-muted);font:11px system-ui,sans-serif;' +
             'cursor:pointer;text-align:center',
           onClick: (event) => {
             // 只切折叠，不触发行的"打开对话框"。
@@ -634,14 +509,14 @@ function renderNode(view, node, ui) {
     toggle,
     h(
       'span',
-      { class: 'bio-case-name', style: 'color:#d8e2ec;font:12px system-ui,sans-serif' },
+      { class: 'bio-case-name', style: 'color:var(--bio-text);font:12px system-ui,sans-serif' },
       node.name,
     ),
     h(
       'span',
       {
         class: 'bio-case-type',
-        style: 'color:#7c8b9a;font:11px system-ui,sans-serif',
+        style: 'color:var(--bio-muted);font:11px system-ui,sans-serif',
       },
       node.typeLabel,
     ),
@@ -659,7 +534,7 @@ function renderNode(view, node, ui) {
     const targetBadge = dependency.missing
       ? {
           label: t('workbench.case-tree.dep-missing'),
-          color: '#e0a23c',
+          color: 'var(--bio-warn)',
           title: t('workbench.case-tree.dep-missing-title', { name: dependency.name }),
         }
       : statusBadge(dependency.status ?? 'not-run', undefined)
@@ -671,7 +546,7 @@ function renderNode(view, node, ui) {
           dataset: { caseName: dependency.name, reason: dependency.reason },
           style:
             'display:flex;align-items:center;gap:6px;min-height:20px;padding:0 4px 0 20px;' +
-            'color:#9fb3c6;font:11px system-ui,sans-serif',
+            'color:var(--bio-text-dim);font:11px system-ui,sans-serif',
           title: targetBadge.title,
           onClick: (event) => {
             event?.stopPropagation?.()
@@ -694,7 +569,7 @@ function renderNode(view, node, ui) {
   return h('section', { class: `bio-case-section bio-case-section-${node.kind}` }, ...children)
 }
 
-/** 节点的稳定身份（工况与组合可以重名，所以带上 kind）。 */
+/** 节点的稳定身份（带上 kind，未来若再引入其它节点类型也不会串）。 */
 function nodeKeyOf(node) {
   return `${node.kind}:${node.name}`
 }

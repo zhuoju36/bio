@@ -51,9 +51,6 @@ const ICON_RESULT =
 const ICON_CLOUD =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 6h16M4 12h16M4 18h16"/><path d="M7 6v12M17 6v12" stroke-dasharray="2 4"/></svg>'
-const ICON_LIMITS =
-  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>'
 const ICON_EXPORT =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>'
@@ -232,16 +229,6 @@ export default {
           api.notify?.(`打开导出失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
         )
       },
-    })
-    command({
-      id: 'steel.limits',
-      title: '范围与限制',
-      group: 'steel-results',
-      order: 53,
-      size: 'small',
-      icon: ICON_LIMITS,
-      hint: '首版支持/不适用清单；运行验算后也可在结果对话框「体系/限制」查看',
-      run: () => showResults(api, 'system'),
     })
     return () => {
       for (const dispose of disposers.reverse()) {

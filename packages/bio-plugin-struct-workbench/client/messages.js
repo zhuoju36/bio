@@ -1436,7 +1436,7 @@ export const workbenchMessages = {
     'workbench.case-tree.no-document': '尚未打开项目文档，无法显示工况树。',
     'workbench.case-tree.unknown-type': '未知类型',
     'workbench.case-tree.combination-pending': '组合还没有结果：分项工况未全部完成，或还没有求解。',
-    'workbench.case-tree.summary': '{cases} 条工况 · {combinations} 条组合 · 已完成 {finished} / 未运行 {notRun} / 无法启动 {couldNotStart} / 未完成 {notFinished}',
+    'workbench.case-tree.summary': '{cases} 条工况 · 已完成 {finished} / 未运行 {notRun} / 无法启动 {couldNotStart} / 未完成 {notFinished}',
     'workbench.case-tree.delete-result-unsupported': '删除结果需要宿主提供 deleteCaseResult 接口（/api/struct/case-results）；当前数据源没有升级端点，无法删除单条工况结果。',
     'workbench.case-tree.delete-result-failed': '删除结果失败，但服务端没有给出原因。',
     'workbench.case-tree.result-deleted': '已删除工况「{name}」的结果（依赖它的下游已级联失效）',
@@ -4188,7 +4188,7 @@ export const workbenchMessages = {
     'workbench.case-tree.no-document': 'No project document is open; cannot show the case tree.', // needs-review
     'workbench.case-tree.unknown-type': 'Unknown type', // needs-review
     'workbench.case-tree.combination-pending': 'The combination has no results yet: not all component cases finished, or nothing has been solved.', // needs-review
-    'workbench.case-tree.summary': '{cases} cases · {combinations} combinations · finished {finished} / not run {notRun} / cannot start {couldNotStart} / not finished {notFinished}', // needs-review
+    'workbench.case-tree.summary': '{cases} cases · finished {finished} / not run {notRun} / cannot start {couldNotStart} / not finished {notFinished}', // needs-review
     'workbench.case-tree.delete-result-unsupported': 'Deleting results requires the host to provide the deleteCaseResult interface (/api/struct/case-results); the current data source has no upgrade endpoint, so a single case result cannot be deleted.', // needs-review
     'workbench.case-tree.delete-result-failed': 'Failed to delete the result, but the server gave no reason.', // needs-review
     'workbench.case-tree.result-deleted': 'Deleted the results of case "{name}" (downstream dependants were invalidated)', // needs-review

@@ -117,7 +117,7 @@ import {
   deletePlanTitle,
 } from './delete-flow.js'
 import { buildModelDisplay, buildSurfaceDisplay, displayPath } from './display.js'
-import { modelColorMap } from './model-color.js'
+import { defaultTypeColorMap, modelColorMap } from './model-color.js'
 import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
 import { stressUnit, subscribeUnitSystem } from './units.js'
 import {
@@ -2477,10 +2477,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       solidStats = emptySolidStats()
       cloudValues = readCloudData()
       // 模型着色只在原始模型视图生效；结果视图保留自己的色阶。
+      //
+      // P334：原始结构/无结果时 `colorMode === 'default'` 也要按类型上色
+      // （框架/柱/梁/支撑/面/体块），否则"不显示任何附加信息"的画面只剩
+      // 同一个灰蓝色。用户显式选了材料/截面/类型/组时仍用对应开关。
       const colorMode = store.colorMode
       modelColoring =
-        colorMode !== undefined && colorMode !== 'default' && store.resultView === 'none'
-          ? modelColorMap(store.document, colorMode, store.geometry ?? null)
+        store.resultView === 'none'
+          ? colorMode === undefined || colorMode === 'default'
+            ? defaultTypeColorMap(store.document, store.geometry ?? null)
+            : modelColorMap(store.document, colorMode, store.geometry ?? null)
           : null
       disposeColorMaterials()
 
@@ -3379,10 +3385,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       /** 位移后的结点位置与值（点云）。 */
       const contourNodes = []
       const contourNodeValues = []
+      /**
+       * 本图实际画出的结果线/面数量。
+       *
+       * 与 `renderedNodes` 分开计数：P334 起「点显示=隐藏」会连结果点一起藏，
+       * 但框架/面的变形线仍在；色标要跟着**这一类结果**，不能因为点被藏了
+       * 就把整张只画线的图例也收掉。
+       */
+      let renderedResultObjects = 0
+      /** 点显示开关：`false` 时点几何与点结果（位移/振型云图点）一起不画。 */
+      const pointsVisible = () => store.showNodes !== false
 
       /** 追加一条位移后折线（`colors === null` → 用固定变形色）。 */
       const addDeformedPolyline = (points, colors) => {
         if (points.length < 2) return
+        renderedResultObjects += 1
         if (wire) {
           for (let index = 0; index < points.length - 1; index += 1) {
             const a = points[index]
@@ -3463,6 +3480,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             if (data !== null) {
               const mesh = buildDeformedSurfaceMesh(data, member.id)
               groups.deformed.add(mesh)
+              renderedResultObjects += 1
               deformedSurfaceMeshes.push({
                 memberId: member.id,
                 cornerValues: cornerValues === null ? null : [...cornerValues],
@@ -3544,10 +3562,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         addDeformedPolyline(curvePoints, colors)
       }
 
-      if (range !== null && anyResultCategoryVisible()) {
+      if (range !== null && pointsVisible() && anyResultCategoryVisible()) {
         // 位移后的结点：坏点跳过（`displacedPoint` 已告警），不画 NaN 顶点。
         // 所有构件类别都隐藏时**结果点也不画**：结点标记（基础模型的 Points）
         // 仍由「点显示」独立控制，但"结果云图"不该只剩几个孤立彩点 + 一条色标。
+        // P334：「点显示=隐藏」时点结果也一起藏——用户点的是"隐藏点"，不是
+        // "只隐藏未变形的点"；框架/面的变形线不受影响。
         for (const node of nodes) {
           if (node === null || typeof node !== 'object') continue
           const point = displacedPoint(node, displacements, dofs, scale, warnOnce)
@@ -3572,6 +3592,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         for (const point of contourNodes) nodePositions.push(point[0], point[1], point[2])
         return {
           renderedNodes: contourNodes.length,
+          renderedResultObjects,
           wire: {
             positions: new Float32Array(wirePositions),
             colors: new Float32Array(wireColors),
@@ -3584,7 +3605,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
-      return { renderedNodes: contourNodes.length }
+      return { renderedNodes: contourNodes.length, renderedResultObjects }
     }
 
     /**
@@ -3665,7 +3686,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         endDisplacements: caseResult.elementEndDisplacements,
       })
 
-      if (range !== null && drawn.renderedNodes > 0) {
+      // 色标跟着**这一类结果**：点被藏起来但仍有变形线时保留图例；
+      // 只有点、没有线的模型在点隐藏后不再留一条空色标。
+      if (range !== null && (drawn.renderedNodes > 0 || drawn.renderedResultObjects > 0)) {
         deformationLegend = { range, nodes: drawn.renderedNodes, mode }
       }
       return drawn
@@ -3755,7 +3778,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         mode: contour,
       })
 
-      if (drawn.renderedNodes === 0) return drawn
+      if (drawn.renderedNodes === 0 && drawn.renderedResultObjects === 0) return drawn
       modeLegend = {
         range,
         order,
@@ -7835,13 +7858,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const unitsChanged = unitSystemRevision !== last.unitSystemRevision
       // 着色方式是**显示层**状态：变了只重建模型/图例，不重算结果、不求解。
       const colorModeChanged = store.colorMode !== last.colorMode
-      // 只有"进入/离开原始模型视图且当前不是默认色"才需要重建模型换色；
-      // 结果视图之间互切（变形→内力→应力）与模型色无关，不能因此重建整个
-      // 模型（10 万构件的重建成本是秒级）。
+      // 进入/离开原始模型视图要重建模型换色——P334 起「默认色」在原始结构
+      // 视图下也按类型上色，不再是"不配色"。结果视图之间互切（变形→内力→
+      // 应力）与模型色无关，不能因此重建整个模型（10 万构件重建是秒级）。
       const colorViewChanged =
-        viewChanged &&
-        (store.colorMode ?? 'default') !== 'default' &&
-        (last.resultView === 'none' || store.resultView === 'none')
+        viewChanged && (last.resultView === 'none' || store.resultView === 'none')
       // 变形着色模式只影响变形视图，但切换后必须重算顶点色与色标；
       // 不重建模型（10 万构件的线框与模式无关）。
       const contourChanged = store.deformationContour !== last.deformationContour

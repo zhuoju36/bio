@@ -288,6 +288,11 @@ export const TABLE_STYLES = `
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  /* P334：表格自己的滚动容器建立独立层叠上下文。对话框正文/底栏之外
+   * 的定位元素（拖拽手柄、行内按钮）再高也不会盖住粘性表头；容器本身也
+   * 不会被"表头粘到对话框头上去"。 */
+  position: relative;
+  isolation: isolate;
 }
 
 .bio-ui-table-el {
@@ -442,7 +447,13 @@ export const TABLE_STYLES = `
 .bio-ui-table--sticky thead th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* 表头要压住滚动中的行（td 的背景、行内按钮、排序箭头）；z-index 1
+   * 在对话框里会被同层定位元素盖住，这里提到 4，并显式写不透明底色，
+   * 避免半透明/继承底色让行文字透出来。 */
+  z-index: 4;
+  background: var(--bio-panel);
+  background-color: var(--bio-panel);
+  box-shadow: inset 0 -1px 0 var(--bio-line);
 }
 
 .bio-ui-table-el thead th.is-numeric {

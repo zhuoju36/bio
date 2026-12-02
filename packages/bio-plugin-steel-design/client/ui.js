@@ -127,7 +127,7 @@ export const STEEL_STYLES = `
 .bio-steel-check{display:flex;align-items:center;gap:var(--bio-space-2);font-size:var(--bio-font-sm)}
 .bio-steel-table{width:100%;border-collapse:collapse;font-size:var(--bio-font-xs)}
 .bio-steel-table th,.bio-steel-table td{border-bottom:1px solid var(--bio-table-line);padding:var(--bio-space-1) var(--bio-space-2);text-align:left;vertical-align:middle;white-space:nowrap}
-.bio-steel-table th{position:sticky;top:0;background:var(--bio-surface);color:var(--bio-muted);font-weight:600;z-index:1}
+.bio-steel-table th{position:sticky;top:0;background:var(--bio-surface);background-color:var(--bio-surface);color:var(--bio-muted);font-weight:600;z-index:4;box-shadow:inset 0 -1px 0 var(--bio-line)}
 .bio-steel-table tr:hover td{background:var(--bio-row-hover)}
 .bio-steel-table td.num{text-align:right;font-variant-numeric:tabular-nums}
 .bio-steel-chip{display:inline-block;padding:0 var(--bio-space-2);border-radius:999px;border:1px solid var(--bio-line);font-size:var(--bio-font-xs);color:var(--bio-muted)}
@@ -135,6 +135,17 @@ export const STEEL_STYLES = `
 .bio-steel-chip.warn{color:var(--bio-warn);border-color:var(--bio-warn)}
 .bio-steel-chip.error{color:var(--bio-error-text);border-color:var(--bio-error)}
 .bio-steel-chip.muted{color:var(--bio-muted)}
+.bio-steel-field{position:relative}
+.bio-steel-label-row{display:flex;align-items:center;gap:var(--bio-space-2);min-height:18px}
+.bio-steel-hint{flex:none;width:16px;height:16px;padding:0;border:1px solid var(--bio-line);border-radius:50%;background:var(--bio-control-bg);color:var(--bio-muted);font:11px/14px system-ui,sans-serif;line-height:14px;text-align:center;cursor:help}
+.bio-steel-hint:hover,.bio-steel-hint:focus-visible{color:var(--bio-text);border-color:var(--bio-line-hover);outline:2px solid var(--bio-focus-ring-soft);outline-offset:1px}
+.bio-steel-hint[aria-expanded="true"]{color:var(--bio-accent-text);border-color:var(--bio-accent-border);background:var(--bio-sel)}
+.bio-steel-hint-pop{position:absolute;left:0;top:calc(100% + 4px);z-index:8;width:min(340px,calc(100% - 4px));padding:var(--bio-space-2) var(--bio-space-3);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);background:var(--bio-surface);color:var(--bio-text);box-shadow:0 6px 18px var(--bio-shadow);font-size:var(--bio-font-xs);line-height:1.55}
+.bio-steel-hint-pop[hidden]{display:none}
+.bio-steel-hint-pop p{margin:0 0 4px}
+.bio-steel-hint-pop p:last-child{margin-bottom:0}
+.bio-steel-hint-pop b{font-weight:600;color:var(--bio-text)}
+.bio-steel-hint-pop .bio-steel-hint-source{color:var(--bio-muted)}
 .bio-steel-note{color:var(--bio-muted);font-size:var(--bio-font-xs);line-height:1.55}
 .bio-steel-error{color:var(--bio-error-text);font-size:var(--bio-font-xs);margin-top:var(--bio-space-2);white-space:pre-wrap}
 .bio-steel-toolbar{display:flex;align-items:center;gap:var(--bio-space-2);flex-wrap:wrap;margin-bottom:var(--bio-space-3)}
@@ -197,6 +208,123 @@ export function el(tag, props = {}, children = []) {
   return node
 }
 
+/** `?` 提示的 id 序号（同一文档内唯一；每次建控件递增）。 */
+let hintSequence = 0
+
+/**
+ * 当前展开的 `?` 提示。用**一个** document 监听统一收起，而不是每个 `?`
+ * 各挂一条：首选项有近 20 个参数，一个对话框打开就挂 20 条监听且关闭时
+ * 无法回收，会随着反复打开累积。
+ */
+const openHints = new Set()
+let dismissListenerAttached = false
+function ensureDismissListener() {
+  if (dismissListenerAttached) return
+  if (typeof document !== 'object' || document === null) return
+  dismissListenerAttached = true
+  document.addEventListener('mousedown', (event) => {
+    for (const hint of [...openHints]) {
+      if (!hint.wrapper.contains(event.target)) hint.hide()
+    }
+  })
+  // Esc 只收提示，不关对话框：对话框壳通常也在 document 的 capture 阶段
+  // 听 Esc，而 window capture 比 document capture 更早，能在它前面拦下。
+  const target = typeof window === 'object' && window !== null ? window : null
+  target?.addEventListener?.(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || openHints.size === 0) return
+      for (const hint of [...openHints]) {
+        if (!hint.wrapper.contains(event.target)) continue
+        hint.hide()
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+    },
+    true,
+  )
+}
+
+/**
+ * 参数旁的 `?` 提示（P334）：hover / focus 显示「来源条文 / 含义 / 影响」。
+ *
+ * 可访问性：
+ *  - 锚点是原生 `<button>`，Tab 可达，`:focus-visible` 有焦点环；
+ *  - `aria-describedby` 指向 `role="tooltip"` 的内容节点，读屏与视觉用户拿到同一段；
+ *  - `aria-expanded` 表达当前是否展开；Esc 收起；
+ *  - 内容只写 `textContent`（说明是常量，仍不信任 innerHTML）。
+ *
+ * 为什么不用宿主 `api.ui.Tooltip`：它只接受单行 label，而这里要分「来源 /
+ * 含义 / 影响」三行；自己建 DOM 同时覆盖旧宿主（没有 api.ui 也能用）。
+ *
+ * @param {{clause:string, meaning:string, impact:string}} help
+ * @param {{label?: string}} [options]
+ * @returns {{element: HTMLElement, pop: HTMLElement, id: string}}
+ */
+export function paramHint(help, options = {}) {
+  if (help === null || typeof help !== 'object') {
+    throw new TypeError('paramHint 需要 {clause, meaning, impact}')
+  }
+  const subject = typeof options.label === 'string' && options.label !== '' ? options.label : '该参数'
+  hintSequence += 1
+  const id = `bio-steel-hint-${hintSequence}`
+  const button = el('button', {
+    type: 'button',
+    class: 'bio-steel-hint',
+    'aria-label': `${subject}：说明`,
+    'aria-describedby': id,
+    'aria-expanded': 'false',
+    text: '?',
+  })
+  const pop = el('div', { class: 'bio-steel-hint-pop', role: 'tooltip', id, hidden: 'hidden' })
+  const row = (label, value, extraClass) =>
+    el('p', { class: extraClass ?? '' }, [
+      el('b', { text: `${label}：` }),
+      el('span', { text: value }),
+    ])
+  pop.append(
+    row('来源', help.clause, 'bio-steel-hint-source'),
+    row('含义', help.meaning),
+    row('影响', help.impact),
+  )
+  const wrapper = el('span', { class: 'bio-steel-hint-wrap' }, [button, pop])
+  let open = false
+  const show = () => {
+    if (open) return
+    open = true
+    openHints.add(handle)
+    ensureDismissListener()
+    pop.hidden = false
+    button.setAttribute('aria-expanded', 'true')
+  }
+  const hide = () => {
+    if (!open) return
+    open = false
+    openHints.delete(handle)
+    pop.hidden = true
+    button.setAttribute('aria-expanded', 'false')
+  }
+  const handle = { wrapper, hide }
+  wrapper.addEventListener('mouseenter', show)
+  wrapper.addEventListener('mouseleave', hide)
+  button.addEventListener('focus', show)
+  button.addEventListener('blur', hide)
+  button.addEventListener('click', (event) => {
+    // 鼠标/触摸点 `?` 一律展开（hover 或 focus 可能已展开，重复 show 是幂等的）。
+    // 收起交给 mouseleave / blur / Esc / 点页面别处——首点不会把刚出现的提示关掉。
+    event.preventDefault()
+    show()
+  })
+  button.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return
+    hide()
+    // Esc 只收起提示，不把焦点移走：键盘用户还在同一个 `?` 上。
+    event.stopPropagation()
+  })
+  return { element: wrapper, pop, id }
+}
+
 /**
  * 带标签的字段。
  *
@@ -204,19 +332,29 @@ export function el(tag, props = {}, children = []) {
  * label[for] / aria-describedby 关联只定义一次）；旧宿主退回本文件的
  * label 结构。原语句柄（NumberInput 等）可直接当 control 传入。
  */
-export function field(api, label, control, hint) {
+export function field(api, label, control, hint, help) {
   const ui = api !== null && typeof api === 'object' ? api.ui : undefined
+  const hintNode = help === undefined || help === null ? null : paramHint(help, { label })
   if (ui !== null && typeof ui === 'object' && typeof ui.Field === 'function') {
     const handle = ui.Field({
       label,
       control: control?.element ?? control,
       ...(hint === undefined ? {} : { hint }),
+      ...(hintNode === null ? {} : { labelExtra: hintNode.element }),
     })
     handle.element.classList.add('bio-steel-field')
+    // 旧宿主的 Field 可能不认 labelExtra：补挂到标签行，至少不丢 `?`。
+    if (hintNode !== null && !handle.element.contains(hintNode.element)) {
+      const labelRow = handle.element.querySelector('.bio-ui-field-label') ?? handle.element
+      labelRow.append(hintNode.element)
+    }
     return handle.element
   }
-  return el('label', { class: 'bio-steel-field' }, [
-    el('span', { class: 'bio-steel-label', text: label }),
+  return el('div', { class: 'bio-steel-field' }, [
+    el('div', { class: 'bio-steel-label-row' }, [
+      el('span', { class: 'bio-steel-label', text: label }),
+      hintNode === null ? null : hintNode.element,
+    ]),
     control,
     hint === undefined ? null : el('span', { class: 'bio-steel-note', text: hint }),
   ])
