@@ -469,6 +469,9 @@ export function createSessionRuntime(options = {}) {
     const after = documentSnapshotNow()
     if (after === null || after.history === null) return
     const delta = after.history.depth - pending.depth
+    // 显式声明未写入文档记录的幂等/空变更调用（如无 diff 的 python.run_batch_ops），
+    // 不算漏记 undo，不增加 missing 计数也不发 write_undo_missing。
+    if (event.value?.recorded === false && delta === 0) return
     state.undoAudit.checked += 1
     if (delta === 1) {
       state.turnAuditUndoSteps += 1
@@ -511,7 +514,7 @@ export function createSessionRuntime(options = {}) {
     })
   }
 
-  /** 判断当前工具源是否暴露了 `python.run_analysis`（支持数组或 `list()` 对象）。 */
+  /** 判断当前工具源是否暴露了 Python 沙箱工具（支持数组或 `list()` 对象）。 */
   const hasPythonSandboxTool = (toolSource) => {
     const list =
       typeof toolSource?.list === 'function'
@@ -519,7 +522,10 @@ export function createSessionRuntime(options = {}) {
         : Array.isArray(toolSource)
           ? toolSource
           : []
-    return Array.isArray(list) && list.some((item) => item?.name === 'python.run_analysis')
+    return (
+      Array.isArray(list) &&
+      list.some((item) => item?.name === 'python.run_analysis' || item?.name === 'python.run_batch_ops')
+    )
   }
 
   /** 角色与队长共用的 agent 提示配置（避免两处各自拼 `contextPlacement`）。 */
@@ -757,6 +763,8 @@ export function createSessionRuntime(options = {}) {
         state.writesApplied += 1
         state.turnWrites += 1
         auditWriteUndo(event, context)
+      } else if (event.readOnly !== true) {
+        state.pendingWriteAudit = null
       }
       append([
         {

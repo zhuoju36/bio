@@ -2,7 +2,7 @@
  * `@building-in-one/bio-plugin-python-sandbox` —— BiO AI 助手内置轻量 Python 沙箱插件。
  *
  * - 仅依赖 `@building-in-one/bio-sdk`（遵守 `sdk → host → core` 单向边界）；
- * - 启动时向 `ctx.bio.tools` 登记 `python.run_analysis`，卸载时自动注销并终止隔离 Worker；
+ * - 启动时向 `ctx.bio.tools` 登记 `python.run_analysis` 与 `python.run_batch_ops`，卸载时自动注销并终止隔离 Worker；
  * - 通过 `defineConfig` 自动生成「设置 → Python 沙箱」配置面板。
  */
 
@@ -12,9 +12,12 @@ import type { Context } from '@building-in-one/bio-sdk'
 import { PYODIDE_DIR_ENV, SANDBOX_LIMITS } from './types.ts'
 import type {
   PyodideRuntimeStatus,
+  PythonBatchExecutor,
   PythonContextProvider,
   PythonRunAnalysisInput,
   PythonRunAnalysisOutput,
+  PythonRunBatchOpsInput,
+  PythonRunBatchOpsOutput,
   PythonSandboxPluginConfig,
 } from './types.ts'
 import { pythonSandboxTools } from './tools.ts'
@@ -67,6 +70,8 @@ export const PYTHON_SANDBOX_CONFIG = defineConfig({
 
 export interface PythonSandboxService {
   runAnalysis(input: PythonRunAnalysisInput): Promise<PythonRunAnalysisOutput>
+  runBatchOps(input: PythonRunBatchOpsInput): Promise<PythonRunBatchOpsOutput>
+  setBatchExecutor(executor: PythonBatchExecutor | undefined): void
   getRuntimeStatus(): PyodideRuntimeStatus
   setContextProvider(provider: PythonContextProvider | undefined): void
   dispose(): Promise<void>
@@ -103,6 +108,7 @@ export class PythonSandboxPlugin extends Service implements PythonSandboxService
 
     const handles = pythonSandboxTools({
       runAnalysis: (input) => this.runner.runAnalysis(input),
+      runBatchOps: (input) => this.runner.runBatchOps(input),
     }).map((tool) => ctx.bio.tools.register(tool))
 
     ctx.effect(() => () => {
@@ -113,6 +119,14 @@ export class PythonSandboxPlugin extends Service implements PythonSandboxService
 
   runAnalysis(input: PythonRunAnalysisInput): Promise<PythonRunAnalysisOutput> {
     return this.runner.runAnalysis(input)
+  }
+
+  runBatchOps(input: PythonRunBatchOpsInput): Promise<PythonRunBatchOpsOutput> {
+    return this.runner.runBatchOps(input)
+  }
+
+  setBatchExecutor(executor: PythonBatchExecutor | undefined): void {
+    this.runner.setBatchExecutor(executor)
   }
 
   getRuntimeStatus(): PyodideRuntimeStatus {

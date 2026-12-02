@@ -235,3 +235,59 @@ test('toolCatalog：只保留有名字的工具，缺 impact 的按名字分类'
   assert.equal(catalog[1].impact, 'reversible')
   assert.deepEqual(toolCatalog(null), [])
 })
+
+test('M3 角色边界：planner / reviewer 过滤 python.run_batch_ops（含缺 impact 或误标 read），保留 python.run_analysis；modeler 全部保留', async () => {
+  const declaredEntries = [
+    { name: 'python.run_analysis', impact: 'read', description: '只读分析' },
+    { name: 'python.run_batch_ops', impact: 'reversible', description: '批量建模' },
+  ]
+  const declaredBase = {
+    calls: [],
+    list: () => declaredEntries,
+    functions: () => declaredEntries.map((item) => ({ name: item.name, description: item.description, parameters: {} })),
+    call: async (name) => ({ ok: true, value: { name } }),
+  }
+
+  for (const role of ['planner', 'reviewer']) {
+    const tools = createRoleTools(role, declaredBase)
+    assert.deepEqual(tools.functions().map((fn) => fn.name), ['python.run_analysis'])
+    assert.deepEqual(tools.list().map((item) => item.name), ['python.run_analysis'])
+    const denied = await tools.call('python.run_batch_ops', { code: 'pass' })
+    assert.equal(denied.ok, false)
+  }
+  assert.equal(createRoleTools('modeler', declaredBase), declaredBase)
+
+  // 缺 impact 声明时也不能让 python.run_batch_ops 借 READ_NAME 里的 `run` 兜底成只读。
+  const omittedImpactBase = {
+    list: () => [],
+    functions: () => [
+      { name: 'python.run_analysis', description: '只读分析', parameters: {} },
+      { name: 'python.run_batch_ops', description: '批量建模', parameters: {} },
+    ],
+    call: async (name) => ({ ok: true, value: { name } }),
+  }
+  for (const role of ['planner', 'reviewer']) {
+    const tools = createRoleTools(role, omittedImpactBase)
+    assert.deepEqual(tools.functions().map((fn) => fn.name), ['python.run_analysis'])
+    const denied = await tools.call('python.run_batch_ops', { code: 'pass' })
+    assert.equal(denied.ok, false)
+  }
+  assert.equal(createRoleTools('modeler', omittedImpactBase), omittedImpactBase)
+
+  // 即使错误声明为 impact: 'read'，策略层也必须在 planner / reviewer 处拦截 python.run_batch_ops。
+  const misdeclaredReadBase = {
+    list: () => [
+      { name: 'python.run_analysis', impact: 'read', description: '只读分析' },
+      { name: 'python.run_batch_ops', impact: 'read', description: '误标只读' },
+    ],
+    functions: () => [
+      { name: 'python.run_analysis', description: '', parameters: {} },
+      { name: 'python.run_batch_ops', description: '', parameters: {} },
+    ],
+    call: async (name) => ({ ok: true, value: { name } }),
+  }
+  for (const role of ['planner', 'reviewer']) {
+    const tools = createRoleTools(role, misdeclaredReadBase)
+    assert.deepEqual(tools.functions().map((fn) => fn.name), ['python.run_analysis'])
+  }
+})

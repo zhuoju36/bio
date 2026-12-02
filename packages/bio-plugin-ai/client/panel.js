@@ -709,12 +709,55 @@ export function createAssistantPanel(options = {}) {
         return row
       }
 
+      const PYTHON_SANDBOX_TOOLS = new Set(['python.run_analysis', 'python.run_batch_ops'])
+
+      const formatJsonPreview = (value) => {
+        try {
+          return JSON.stringify(value, null, 2)
+        } catch {
+          return String(value)
+        }
+      }
+
+      const appendPyDetails = (card, role, summaryText, bodyText, asCode = false) => {
+        const details = el('details', 'bio-ai-py-details')
+        details.dataset.role = role
+        const summary = el('summary', '', summaryText)
+        const pre = el('pre', 'bio-ai-py-pre', asCode ? '' : bodyText)
+        if (asCode) pre.append(el('code', '', bodyText))
+        details.append(summary, pre)
+        card.append(details)
+      }
+
+      const buildBatchOpsSummaryText = (val) => {
+        if (!val) return ''
+        const parts = []
+        const totalOps = Array.isArray(val.ops)
+          ? val.ops.length
+          : typeof val.emittedCount === 'number' && Number.isFinite(val.emittedCount)
+            ? val.emittedCount
+            : null
+        if (typeof val.appliedCount === 'number' && Number.isFinite(val.appliedCount)) {
+          parts.push(
+            totalOps !== null
+              ? `已应用 ${val.appliedCount} / ${totalOps} 条写操作`
+              : `已应用 ${val.appliedCount} 条写操作`,
+          )
+        }
+        const rejectedCount = Array.isArray(val.rejectedOps) ? val.rejectedOps.length : 0
+        if (rejectedCount > 0) parts.push(`被拒绝 ${rejectedCount} 条`)
+        if (val.rolledBack === true) parts.push('已回滚')
+        return parts.length > 0 ? `批量建模：${parts.join(' · ')}` : ''
+      }
+
       /**
-       * Python 沙箱计算可复核卡片（M2）：
-       * 仅在 `python.run_analysis` 调用完成后渲染，展示耗时、结构化结果 / stdout / 错误
-       * traceback，以及可折叠的源码审查区与「复制脚本」按钮（不使用 `.bio-ai-tool`）。
+       * Python 沙箱计算与批量建模可复核卡片（M2 / M3）：
+       * 在 `python.run_analysis` 与 `python.run_batch_ops` 调用完成后共用渲染，
+       * 展示耗时、批量写摘要（`appliedCount` / `rejectedOps`）、结构化结果 / stdout /
+       * 错误 traceback，以及可折叠源码审查区与「复制脚本」按钮（不使用 `.bio-ai-tool`）。
        */
       const appendPythonSandboxCard = (progress) => {
+        const isBatch = progress?.name === 'python.run_batch_ops'
         const val =
           progress?.value && typeof progress.value === 'object' ? progress.value : null
         const ok = val ? val.ok === true : progress?.ok === true
@@ -730,7 +773,15 @@ export function createAssistantPanel(options = {}) {
         card.dataset.role = 'python-sandbox-card'
 
         const head = el('div', 'bio-ai-py-head')
-        let titleText = ok ? 'Python 计算' : errCode === 'runtime-unavailable' ? 'Python 沙箱未就绪' : 'Python 计算失败'
+        let titleText = ok
+          ? isBatch
+            ? 'Python 批量建模'
+            : 'Python 计算'
+          : errCode === 'runtime-unavailable'
+            ? 'Python 沙箱未就绪'
+            : isBatch
+              ? 'Python 批量建模失败'
+              : 'Python 计算失败'
         if (durationMs !== null) titleText += ` · ${durationMs} ms`
         const titleEl = el('span', 'bio-ai-py-title', titleText)
         head.append(titleEl)
@@ -761,35 +812,46 @@ export function createAssistantPanel(options = {}) {
         head.append(actions)
         card.append(head)
 
+        const batchSummaryText = buildBatchOpsSummaryText(val)
+        if (batchSummaryText !== '') {
+          const batchEl = el('div', 'bio-ai-py-note', batchSummaryText)
+          batchEl.dataset.role = 'py-batch-summary'
+          card.append(batchEl)
+        }
+
         if (!ok) {
           const errMsg =
-            (typeof val?.error?.message === 'string' && val.error.message !== ''
+            typeof val?.error?.message === 'string' && val.error.message !== ''
               ? val.error.message
               : typeof progress?.message === 'string'
                 ? progress.message
-                : 'Python 沙箱执行失败')
+                : 'Python 沙箱执行失败'
           const errEl = el('div', 'bio-ai-py-err', errMsg)
           errEl.dataset.role = 'py-error'
           card.append(errEl)
 
           if (typeof val?.error?.traceback === 'string' && val.error.traceback.trim() !== '') {
-            const tbDetails = el('details', 'bio-ai-py-details')
-            tbDetails.dataset.role = 'py-traceback-details'
-            const tbSummary = el('summary', '', '查看异常堆栈')
-            const tbPre = el('pre', 'bio-ai-py-pre', val.error.traceback.trim())
-            tbDetails.append(tbSummary, tbPre)
-            card.append(tbDetails)
+            appendPyDetails(
+              card,
+              'py-traceback-details',
+              '查看异常堆栈',
+              val.error.traceback.trim(),
+            )
           }
         } else if (val && val.result !== undefined) {
-          let formatted = ''
-          try {
-            formatted = JSON.stringify(val.result, null, 2)
-          } catch {
-            formatted = String(val.result)
-          }
-          const resPre = el('pre', 'bio-ai-py-pre', formatted)
+          const resPre = el('pre', 'bio-ai-py-pre', formatJsonPreview(val.result))
           resPre.dataset.role = 'py-result'
           card.append(resPre)
+        }
+
+        const rejectedOps = Array.isArray(val?.rejectedOps) ? val.rejectedOps : []
+        if (rejectedOps.length > 0) {
+          appendPyDetails(
+            card,
+            'py-rejected-ops',
+            `查看被拒绝操作（${rejectedOps.length}）`,
+            formatJsonPreview(rejectedOps),
+          )
         }
 
         const stdoutText = typeof val?.stdout === 'string' ? val.stdout.trim() : ''
@@ -811,14 +873,7 @@ export function createAssistantPanel(options = {}) {
         }
 
         if (code.trim() !== '') {
-          const srcDetails = el('details', 'bio-ai-py-details')
-          srcDetails.dataset.role = 'py-source-details'
-          const srcSummary = el('summary', '', '查看源码')
-          const srcPre = el('pre', 'bio-ai-py-pre')
-          const srcCode = el('code', '', code)
-          srcPre.append(srcCode)
-          srcDetails.append(srcSummary, srcPre)
-          card.append(srcDetails)
+          appendPyDetails(card, 'py-source-details', '查看源码', code, true)
         }
 
         appendChat(card)
@@ -1778,9 +1833,9 @@ export function createAssistantPanel(options = {}) {
           case 'tool':
             // P273：不画逐个工具卡/工具事件，只保留“处理中”状态。
             // 模型内部仍然保留必要的 tool 消息（见 agent.js）。
-            // M2 例外：Python 沙箱计算需向工程师展示可复核源码与输出卡。
+            // M2 / M3 例外：Python 沙箱计算与批量建模需向工程师展示可复核源码与输出卡。
             resetStream()
-            if (progress.name === 'python.run_analysis' && progress.cancelled !== true) {
+            if (PYTHON_SANDBOX_TOOLS.has(progress.name) && progress.cancelled !== true) {
               appendPythonSandboxCard(progress)
             }
             setBar('busy', t('ai.state.processing'))

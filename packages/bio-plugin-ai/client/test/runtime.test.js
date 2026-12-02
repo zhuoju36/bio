@@ -1522,3 +1522,140 @@ test('P323 compactAsync：等摘要期间持锁；二次压缩不覆盖旧摘要
   assert.match(finalSummary, /新摘要 B/)
   assert.ok(beforeHistory.length > 0)
 })
+
+test('M3 python.run_batch_ops undo 对账：失败回滚不记 writesApplied；recorded:false 且 delta===0 不误报 write_undo_missing；recorded:true 且 delta===1 对账通过', async () => {
+  const scenarios = [
+    {
+      name: '失败/回滚（value.ok === false）',
+      mode: 'failed',
+      delta: 0,
+      value: {
+        ok: false,
+        source: 'python-sandbox',
+        durationMs: 12,
+        stdout: '',
+        stderr: '',
+        appliedCount: 0,
+        recorded: false,
+        rolledBack: true,
+        rejectedOps: [{ index: 0, tool: 'struct.run', reason: '禁止求解' }],
+        error: { code: 'batch-rejected', message: '批量操作校验失败' },
+      },
+      expectWritesApplied: 0,
+      expectMissing: 0,
+      expectChecked: 0,
+      expectAuditPassed: false,
+      expectToolOk: false,
+    },
+    {
+      name: '幂等空写（value.ok === true && value.recorded === false && delta === 0）',
+      mode: 'unrecorded',
+      delta: 0,
+      value: {
+        ok: true,
+        source: 'python-sandbox',
+        durationMs: 8,
+        stdout: '',
+        stderr: '',
+        appliedCount: 0,
+        recorded: false,
+        ops: [],
+      },
+      expectWritesApplied: 1,
+      expectMissing: 0,
+      expectChecked: 0,
+      expectAuditPassed: false,
+      expectToolOk: true,
+    },
+    {
+      name: '正常落库（value.ok === true && value.recorded === true && delta === 1）',
+      mode: 'recorded',
+      delta: 1,
+      value: {
+        ok: true,
+        source: 'python-sandbox',
+        durationMs: 20,
+        stdout: 'ok\n',
+        stderr: '',
+        appliedCount: 4,
+        recorded: true,
+        ops: [{ tool: 'struct.add_member', args: {} }],
+      },
+      expectWritesApplied: 1,
+      expectMissing: 0,
+      expectChecked: 1,
+      expectAuditPassed: true,
+      expectToolOk: true,
+    },
+  ]
+
+  for (const scenario of scenarios) {
+    const events = []
+    const requests = []
+    const documentState = { depth: 0 }
+    const tools = {
+      list: () => [{ name: 'python.run_batch_ops', impact: 'reversible' }],
+      functions: () => [
+        { name: 'python.run_batch_ops', description: '', parameters: { type: 'object', properties: {} } },
+      ],
+      async call(_name, _args, options) {
+        assert.deepEqual(options, { confirmed: true })
+        documentState.depth += scenario.delta
+        return {
+          ok: true,
+          value: scenario.value,
+          content: [{ type: 'text', text: scenario.name }],
+        }
+      },
+    }
+    let step = 0
+    const runtime = createSessionRuntime({
+      streamChat: async (request) => {
+        requests.push(request)
+        step += 1
+        if (step === 1) {
+          return callReply(
+            toolCall(`batch-${scenario.mode}`, 'python_run_batch_ops', { code: 'import bio' }),
+          )
+        }
+        return textReply('完成')
+      },
+      getTools: () => tools,
+      getDocument: () => ({ document: { objects: [], layers: [] }, history: documentState }),
+      onEvent: (event) => events.push(event),
+    })
+
+    const res = await runtime.submit(`运行 ${scenario.mode}`)
+    assert.equal(res.status, 'done', scenario.name)
+    assert.equal(runtime.writesApplied, scenario.expectWritesApplied, scenario.name)
+    const finished = events.find((event) => event.type === 'turn_finished')
+    assert.ok(finished, scenario.name)
+    assert.equal(finished.writesApplied, scenario.expectWritesApplied, scenario.name)
+    assert.equal(
+      events.filter((event) => event.type === 'write_undo_missing').length,
+      scenario.expectMissing,
+      scenario.name,
+    )
+    assert.equal(finished.undoAudit.missing, scenario.expectMissing, scenario.name)
+    assert.equal(finished.undoAudit.checked, scenario.expectChecked, scenario.name)
+    assert.equal(
+      events.some((event) => event.type === 'write_audit' && event.ok === true && event.undoDelta === 1),
+      scenario.expectAuditPassed,
+      scenario.name,
+    )
+    const toolEvent = events.find((event) => event.type === 'tool' && event.name === 'python.run_batch_ops')
+    assert.ok(toolEvent, scenario.name)
+    assert.equal(toolEvent.ok, scenario.expectToolOk, scenario.name)
+    assert.deepEqual(toolEvent.value, scenario.value, scenario.name)
+
+    // 验证发回模型的 role:tool 消息保留诊断并在 value.ok === false 时标记 ok: false
+    const modelToolMsg = (requests[1]?.messages ?? []).find((msg) => msg.role === 'tool')
+    assert.ok(modelToolMsg, scenario.name)
+    const parsedPayload = JSON.parse(modelToolMsg.content)
+    assert.equal(parsedPayload.ok, scenario.expectToolOk, scenario.name)
+    if (!scenario.expectToolOk) {
+      assert.equal(parsedPayload.error, '批量操作校验失败', scenario.name)
+      assert.equal(parsedPayload.result.rolledBack, true, scenario.name)
+    }
+  }
+})

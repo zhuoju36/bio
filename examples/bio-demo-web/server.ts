@@ -71,6 +71,7 @@ import {
   pythonSandboxStatusResponse,
   runWithPythonSelection,
 } from './src/python-context.ts'
+import { createWorkbenchPythonBatchExecutor } from './src/python-batch.ts'
 import { withForcedKeyReentry } from './src/ai-settings.ts'
 import {
   InvalidJsonBodyError,
@@ -963,16 +964,35 @@ function currentPythonSandbox(): PythonSandboxService | undefined {
   }
 }
 
+function isStructSolving(): boolean {
+  try {
+    return solveBackend.isRunning() || host.ctx.structAnalysis.solving === true
+  } catch {
+    // 装配切换中：读不到就按"没在求解"处理，与 respondSolveInProgress 的
+    // read 路径保持一致；真正的写入口仍会在服务层再拒绝一次。
+    return false
+  }
+}
+
 const workbenchPythonContextProvider = createWorkbenchPythonContextProvider({
   analysis: currentStructAnalysis,
   session: () => documentSession,
   profileId: () => profileId,
 })
 
+const workbenchPythonBatchExecutor = createWorkbenchPythonBatchExecutor({
+  analysis: currentStructAnalysis,
+  session: () => documentSession,
+  isSolving: isStructSolving,
+  tools: () => host.bio.tools.list(),
+  capabilities: () => capabilities,
+})
+
 const pythonSandboxCoordinator = createBuiltinPythonSandboxCoordinator({
   mount: async () => await host.use(PythonSandboxPlugin),
   getService: currentPythonSandbox,
   contextProvider: workbenchPythonContextProvider,
+  batchExecutor: workbenchPythonBatchExecutor,
 })
 
 const coordinatedRuntime: ProfileSwitchRuntime = {
@@ -1051,15 +1071,7 @@ const structSessionToolHandles = structSessionTools({
   session: () => documentSession,
   setLock: (locked) => setServerModelLock(locked),
   clearResults: (analysis) => resultPersistence.clearResults(analysis),
-  isSolving: () => {
-    try {
-      return solveBackend.isRunning() || host.ctx.structAnalysis.solving === true
-    } catch {
-      // 装配切换中：读不到就按"没在求解"处理，与 respondSolveInProgress 的
-      // read 路径保持一致；真正的写入口仍会在服务层再拒绝一次。
-      return false
-    }
-  },
+  isSolving: isStructSolving,
 }).map((tool) => host.bio.tools.register(tool))
 
 /**
@@ -1091,6 +1103,9 @@ function applyEnvironment(environment: ProfileEnvironment | null): void {
   if (pythonSandbox !== undefined) {
     pythonSandbox.setContextProvider(
       environment !== null ? workbenchPythonContextProvider : undefined,
+    )
+    pythonSandbox.setBatchExecutor?.(
+      environment !== null ? workbenchPythonBatchExecutor : undefined,
     )
   }
 }
