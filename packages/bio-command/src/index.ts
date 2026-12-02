@@ -33,6 +33,7 @@ export type {
 export {
   COMMAND_COMPLETION_ALL_LIMIT,
   COMMAND_COMPLETION_LIMIT,
+  completeCommandEntries,
   completeCommands,
   completionScore,
   completionValue,
@@ -41,6 +42,20 @@ export type {
   CommandCompletionItem,
   CommandCompletionOptions,
 } from './completion.ts'
+
+export {
+  COMMAND_KEYMAP,
+  formatCommandDetail,
+  formatCommandHelp,
+  formatCommandKeymap,
+  resolveCommandEntry,
+  searchCommandEntries,
+} from './help.ts'
+export type {
+  CommandHelpFormatOptions,
+  CommandKeymapEntry,
+  CommandKeymapOptions,
+} from './help.ts'
 
 export {
   DEFAULT_HISTORY_CONTEXT,

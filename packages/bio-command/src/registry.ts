@@ -373,12 +373,16 @@ export function createCommandRegistry(
     const definition = registered.definition
     const availability = evaluateCommandAvailability(definition.availability)
     const group = definition.group === null ? undefined : groups.get(definition.group)
+    // 服务层可以用 `options.groups` 声明共享分组标签；provider 自己的分组
+    // （通常按插件隔离）也可以在 `meta.groupLabel` 里给展示名。注册表只把它
+    // 当作展示回退，不影响分组 id/排序/冲突规则。
+    const metaGroupLabel = normaliseString(definition.meta['groupLabel'])
     return {
       id: definition.id,
       title: definition.title,
       aliases: definition.aliases,
       group: definition.group,
-      groupLabel: group?.label ?? null,
+      groupLabel: group?.label ?? (metaGroupLabel === '' ? null : metaGroupLabel),
       order: definition.order,
       description: definition.description,
       keywords: definition.keywords,
