@@ -1,0 +1,136 @@
+# P347 验收日志（Phase 2：picker / selection / hidden filter + 结构视口接入 + 性能 A/B）
+
+服务就绪 http://127.0.0.1:5347/
+PASS 内核 Picker：NDC 中心射线从相机指向原点：{"origin":[0,0,10],"direction":[0,0,-1]}
+PASS 内核 Picker：provider pickables 命中并由 resolve 解析出选择：{"providerId":"struct","selection":{"kind":"member","id":77},"point":[0,0,1],"allNull":null,"hoverSelection":{"kind":"member","id":77}}
+PASS 内核 Picker：resolve 返回 null 时继续下一个 provider；hover 同一管线
+PASS 内核 Picker：PickHit 带世界命中点（盒子近表面 z=1）：[0,0,1]
+PASS 内核拾取：屏幕点 + 世界阈值 + 沿射线最近 + 可选性过滤：{"id":1,"rayDistance":10,"filteredId":2}
+PASS 内核拾取：屏幕线段 + 世界阈值 + 可选性过滤：{"id":10,"filteredId":11}
+PASS 内核框选：窗口完全包含 / 交叉碰到就选：{"window":{"points":[1],"segments":[10]},"crossing":{"points":[1],"segments":[10,11]}}
+PASS 内核选择：replace → add → toggle 合并顺序与 store 一致：[2,3]
+PASS 内核选择：主选中按 kind 优先级取最后加入的构件：{"kind":"member","id":3}
+PASS 内核选择：清空返回空集合且来源=keyboard：{"count":0,"source":"keyboard"}
+PASS 内核选择：每次真实变化广播一次（4 次变化 / 4 个事件）：4
+PASS 内核选择：隐藏候选被丢弃并计数：{"afterToggle":[2,3],"primary":{"kind":"member","id":3},"clearCount":0,"clearSource":"keyboard","events":4,"filteredCount":1,"filteredDropped":1}
+PASS 内核过滤：隐藏构件 / 整类隐藏结点不可选：{"member1Selectable":true,"member2Selectable":false,"nodeSelectable":false,"member1Editable":false,"snapshot":{"hidden":{"member":1},"unavailable":{},"locked":{},"kindHidden":["node"],"modelLocked":true}}
+PASS 内核过滤：模型锁只禁编辑、不禁选择；快照含隐藏计数：{"hidden":{"member":1},"unavailable":{},"locked":{},"kindHidden":["node"],"modelLocked":true}
+PASS 内核 picker：投影签名稳定且随相机变化：{"stable":true,"changed":true}
+PASS 结构加载：三层框架 75 根构件：75
+PASS 拾取接入：诊断标明内核 picker（mode=host）：{"mode":"host","screenIndexBuilds":0,"screenIndexReuses":0,"lastPickKind":null,"lastPickMs":0}
+PASS 探针：取到一根真实构件 id：5
+PASS 探针：构件中心可投影到画布像素：{"x":313.98809503500485,"y":373.608389471587}
+PASS 点选：pickMemberAt 命中该构件：5
+PASS 点选：真实点击选中该构件：[5]
+PASS 点选：选中语义仍是对象级 member：{"kind":"member","id":5}
+PASS 点选：选择状态机记录来源=pointer：{"source":"pointer","mode":"replace","selected":1,"added":1,"removed":0,"filtered":0}
+PASS 点选：走屏幕空间索引（构建计数 >0，拾取类型=screen）：{"mode":"host","screenIndexBuilds":1,"screenIndexReuses":2,"lastPickKind":"screen","lastPickMs":0}
+PASS 多选：Shift 点选追加到集合：[5,6]
+PASS 多选：Ctrl 点选翻转（移除已选构件）：[6]
+PASS 清空：Esc 清空选择：[]
+PASS 清空：来源=keyboard：{"source":"keyboard","mode":"replace","selected":0,"added":0,"removed":1,"filtered":0}
+PASS 探针：Esc 改布局后重新投影到画布：{"x":251.85686710448573,"y":497.7328296100807}
+PASS 清空：再次点选可重新选中：[5]
+PASS 清空：找到画布空白点：{"x":8,"y":8}
+PASS 清空：点空白清空选择：[]
+PASS hover：悬停读数命中同一根构件：5
+PASS 框选：找到交叉框选的空白起点：{"x":296.85686710448573,"y":542.7328296100807}
+PASS 框选：右→左交叉框选选中该构件：[5,32,68]
+PASS 框选：诊断记录交叉模式与命中数：{"mode":"crossing","selectionMode":"replace","members":3,"nodes":1,"filtered":0,"ms":38.6}
+PASS 框选：左→右窗口框选选中全部可见构件：75 / 75
+PASS 框选：诊断记录窗口模式：{"mode":"window","selectionMode":"replace","members":75,"nodes":36,"filtered":0,"ms":106.5}
+PASS 隐藏过滤：点选不再命中隐藏构件：pick=null
+PASS 隐藏过滤：统一闸门记录 1 根隐藏构件：{"hidden":{"member":1},"unavailable":{},"locked":{},"kindHidden":[],"modelLocked":false}
+PASS 隐藏过滤：框选排除隐藏构件（少 1 根）：74 / 75
+PASS 隐藏过滤：还原隐藏集合
+PASS 锁定：统一闸门记录模型锁
+PASS 锁定：仍可点选（锁定只禁写）：5
+PASS 锁定：写操作闸门关闭（delete/draw 均不可）：{"delete":false,"draw":false}
+PASS 锁定：锁定状态下选择照常：[5]
+PASS 锁定：Delete 不删模型（构件数与选择均保持）：{"members":75,"selected":[5]}
+PASS 锁定：解锁后闸门恢复
+PASS 结构视口 console / pageerror 0 error
+PASS 内核契约页 console / pageerror 0 error
+PASS A/B：两页画布尺寸一致（同一相机/投影）：1002x806 / 1002x806
+PASS A/B 基线页：Phase 1 源码加载同一夹具：75
+PASS A/B：重新 fit 后可投影到构件中心：{"x":251.85686710448573,"y":497.7328296100807}
+PASS 性能：3 层夹具点选不慢于 Phase 1 源码 >10%：{"hostMin":0.015,"baselineMin":0.014,"ratio":1.071}
+PASS 10k 夹具：结构视口加载 ≥10000 根构件：10230
+PASS 10k 夹具：A/B 基线页同为 ≥10000 根：10230
+PASS 10k 框选：两页共用同一空白起点：{"x":8,"y":8}
+PASS 性能：10k 框选不慢于 Phase 1 源码 >10%：{"hostMin":11.98,"baselineMin":13.14,"ratio":0.912}
+PASS 性能：10k 单次框选脚本耗时 <500 ms（端到端）：14.56
+PASS 性能：10k 选中 1 根（viewportOnly）不慢于 Phase 1 源码 >10%：{"oneViewportOnly":3.03,"fiftyViewportOnly":2.74,"oneFrameViewport":5.12,"fiftyFrameViewport":-1.52}
+PASS 性能：10k 选中 50 根（viewportOnly）不慢于 Phase 1 源码 >10%：{"host":14.24,"baseline":13.86}
+PASS 10k：屏幕空间索引已构建（拾取/框选复用同一棵树）：{"mode":"host","screenIndexBuilds":12,"screenIndexReuses":9469,"lastPickKind":"screen","lastPickMs":0}
+Phase 1 趋势参考（不作门禁）：one.viewportOnly 14.66 → 13.6 ms；fifty.viewportOnly 13.47 → 14.24 ms
+PASS 性能：Phase 1 已提交基线已读取并记录（趋势参考）：{"oneViewportOnly":-7.23,"fiftyViewportOnly":5.72}
+PASS A/B 基线页 console / pageerror 0 error
+
+P347 验收：64/64 通过
+
+## 检查清单
+- [x] 内核 Picker：NDC 中心射线从相机指向原点：{"origin":[0,0,10],"direction":[0,0,-1]}
+- [x] 内核 Picker：provider pickables 命中并由 resolve 解析出选择：{"providerId":"struct","selection":{"kind":"member","id":77},"point":[0,0,1],"allNull":null,"hoverSelection":{"kind":"member","id":77}}
+- [x] 内核 Picker：resolve 返回 null 时继续下一个 provider；hover 同一管线
+- [x] 内核 Picker：PickHit 带世界命中点（盒子近表面 z=1）：[0,0,1]
+- [x] 内核拾取：屏幕点 + 世界阈值 + 沿射线最近 + 可选性过滤：{"id":1,"rayDistance":10,"filteredId":2}
+- [x] 内核拾取：屏幕线段 + 世界阈值 + 可选性过滤：{"id":10,"filteredId":11}
+- [x] 内核框选：窗口完全包含 / 交叉碰到就选：{"window":{"points":[1],"segments":[10]},"crossing":{"points":[1],"segments":[10,11]}}
+- [x] 内核选择：replace → add → toggle 合并顺序与 store 一致：[2,3]
+- [x] 内核选择：主选中按 kind 优先级取最后加入的构件：{"kind":"member","id":3}
+- [x] 内核选择：清空返回空集合且来源=keyboard：{"count":0,"source":"keyboard"}
+- [x] 内核选择：每次真实变化广播一次（4 次变化 / 4 个事件）：4
+- [x] 内核选择：隐藏候选被丢弃并计数：{"afterToggle":[2,3],"primary":{"kind":"member","id":3},"clearCount":0,"clearSource":"keyboard","events":4,"filteredCount":1,"filteredDropped":1}
+- [x] 内核过滤：隐藏构件 / 整类隐藏结点不可选：{"member1Selectable":true,"member2Selectable":false,"nodeSelectable":false,"member1Editable":false,"snapshot":{"hidden":{"member":1},"unavailable":{},"locked":{},"kindHidden":["node"],"modelLocked":true}}
+- [x] 内核过滤：模型锁只禁编辑、不禁选择；快照含隐藏计数：{"hidden":{"member":1},"unavailable":{},"locked":{},"kindHidden":["node"],"modelLocked":true}
+- [x] 内核 picker：投影签名稳定且随相机变化：{"stable":true,"changed":true}
+- [x] 结构加载：三层框架 75 根构件：75
+- [x] 拾取接入：诊断标明内核 picker（mode=host）：{"mode":"host","screenIndexBuilds":0,"screenIndexReuses":0,"lastPickKind":null,"lastPickMs":0}
+- [x] 探针：取到一根真实构件 id：5
+- [x] 探针：构件中心可投影到画布像素：{"x":313.98809503500485,"y":373.608389471587}
+- [x] 点选：pickMemberAt 命中该构件：5
+- [x] 点选：真实点击选中该构件：[5]
+- [x] 点选：选中语义仍是对象级 member：{"kind":"member","id":5}
+- [x] 点选：选择状态机记录来源=pointer：{"source":"pointer","mode":"replace","selected":1,"added":1,"removed":0,"filtered":0}
+- [x] 点选：走屏幕空间索引（构建计数 >0，拾取类型=screen）：{"mode":"host","screenIndexBuilds":1,"screenIndexReuses":2,"lastPickKind":"screen","lastPickMs":0}
+- [x] 多选：Shift 点选追加到集合：[5,6]
+- [x] 多选：Ctrl 点选翻转（移除已选构件）：[6]
+- [x] 清空：Esc 清空选择：[]
+- [x] 清空：来源=keyboard：{"source":"keyboard","mode":"replace","selected":0,"added":0,"removed":1,"filtered":0}
+- [x] 探针：Esc 改布局后重新投影到画布：{"x":251.85686710448573,"y":497.7328296100807}
+- [x] 清空：再次点选可重新选中：[5]
+- [x] 清空：找到画布空白点：{"x":8,"y":8}
+- [x] 清空：点空白清空选择：[]
+- [x] hover：悬停读数命中同一根构件：5
+- [x] 框选：找到交叉框选的空白起点：{"x":296.85686710448573,"y":542.7328296100807}
+- [x] 框选：右→左交叉框选选中该构件：[5,32,68]
+- [x] 框选：诊断记录交叉模式与命中数：{"mode":"crossing","selectionMode":"replace","members":3,"nodes":1,"filtered":0,"ms":38.6}
+- [x] 框选：左→右窗口框选选中全部可见构件：75 / 75
+- [x] 框选：诊断记录窗口模式：{"mode":"window","selectionMode":"replace","members":75,"nodes":36,"filtered":0,"ms":106.5}
+- [x] 隐藏过滤：点选不再命中隐藏构件：pick=null
+- [x] 隐藏过滤：统一闸门记录 1 根隐藏构件：{"hidden":{"member":1},"unavailable":{},"locked":{},"kindHidden":[],"modelLocked":false}
+- [x] 隐藏过滤：框选排除隐藏构件（少 1 根）：74 / 75
+- [x] 隐藏过滤：还原隐藏集合
+- [x] 锁定：统一闸门记录模型锁
+- [x] 锁定：仍可点选（锁定只禁写）：5
+- [x] 锁定：写操作闸门关闭（delete/draw 均不可）：{"delete":false,"draw":false}
+- [x] 锁定：锁定状态下选择照常：[5]
+- [x] 锁定：Delete 不删模型（构件数与选择均保持）：{"members":75,"selected":[5]}
+- [x] 锁定：解锁后闸门恢复
+- [x] 结构视口 console / pageerror 0 error
+- [x] 内核契约页 console / pageerror 0 error
+- [x] A/B：两页画布尺寸一致（同一相机/投影）：1002x806 / 1002x806
+- [x] A/B 基线页：Phase 1 源码加载同一夹具：75
+- [x] A/B：重新 fit 后可投影到构件中心：{"x":251.85686710448573,"y":497.7328296100807}
+- [x] 性能：3 层夹具点选不慢于 Phase 1 源码 >10%：{"hostMin":0.015,"baselineMin":0.014,"ratio":1.071}
+- [x] 10k 夹具：结构视口加载 ≥10000 根构件：10230
+- [x] 10k 夹具：A/B 基线页同为 ≥10000 根：10230
+- [x] 10k 框选：两页共用同一空白起点：{"x":8,"y":8}
+- [x] 性能：10k 框选不慢于 Phase 1 源码 >10%：{"hostMin":11.98,"baselineMin":13.14,"ratio":0.912}
+- [x] 性能：10k 单次框选脚本耗时 <500 ms（端到端）：14.56
+- [x] 性能：10k 选中 1 根（viewportOnly）不慢于 Phase 1 源码 >10%：{"oneViewportOnly":3.03,"fiftyViewportOnly":2.74,"oneFrameViewport":5.12,"fiftyFrameViewport":-1.52}
+- [x] 性能：10k 选中 50 根（viewportOnly）不慢于 Phase 1 源码 >10%：{"host":14.24,"baseline":13.86}
+- [x] 10k：屏幕空间索引已构建（拾取/框选复用同一棵树）：{"mode":"host","screenIndexBuilds":12,"screenIndexReuses":9469,"lastPickKind":"screen","lastPickMs":0}
+- [x] 性能：Phase 1 已提交基线已读取并记录（趋势参考）：{"oneViewportOnly":-7.23,"fiftyViewportOnly":5.72}
+- [x] A/B 基线页 console / pageerror 0 error
