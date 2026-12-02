@@ -43,6 +43,44 @@ export const steelApi = {
   result() {
     return request('/result')
   },
+  /**
+   * 结果对话框的轻量查询（P333）。
+   *
+   * 只传需要的筛选/分页参数；返回一页行 + 候选值 + 统计，不返回整份 result。
+   *
+   * @param {{
+   *   view?: 'filters'|'governing'|'stations'|'stats'|'system',
+   *   scope?: 'all'|'selected',
+   *   memberIds?: readonly number[],
+   *   material?: string, section?: string, group?: string,
+   *   status?: string, combination?: string, q?: string,
+   *   offset?: number, limit?: number,
+   * }} [params]
+   */
+  query(params = {}) {
+    const search = new URLSearchParams()
+    if (typeof params.view === 'string' && params.view !== '') search.set('view', params.view)
+    if (params.scope === 'selected') search.set('scope', 'selected')
+    if (Array.isArray(params.memberIds) && params.memberIds.length > 0) {
+      search.set('memberIds', params.memberIds.join(','))
+    }
+    for (const key of ['material', 'section', 'group', 'status', 'combination']) {
+      const value = params[key]
+      if (typeof value === 'string' && value !== '') search.set(key, value)
+    }
+    if (typeof params.q === 'string' && params.q.trim() !== '') search.set('q', params.q.trim())
+    if (typeof params.offset === 'number' && params.offset > 0) search.set('offset', String(params.offset))
+    if (typeof params.limit === 'number' && params.limit > 0) search.set('limit', String(params.limit))
+    return request(`/query?${search.toString()}`)
+  },
+  /** 打开对话框只拉筛选元数据（候选值/构件数，不含任何结果行）。 */
+  filters() {
+    return steelApi.query({ view: 'filters' })
+  },
+  /** 单根构件的计算过程（行点击）。 */
+  detail(memberId) {
+    return request(`/detail?memberId=${encodeURIComponent(String(memberId))}`)
+  },
   updatePreferences(patch) {
     return request('/preferences', { method: 'POST', body: JSON.stringify(patch) })
   },

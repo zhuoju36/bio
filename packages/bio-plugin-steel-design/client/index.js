@@ -8,9 +8,9 @@
  * | `steel.preferences` | 首选项对话框（规范版本固定、K/L/Cb/β/分类/限值/抗震/高层） |
  * | `steel.groups` | 设计组（组名 + 构件集合 + 组级覆盖） |
  * | `steel.overrides` | 构件覆盖项（三层继承表 + 恢复） |
- * | `steel.run` | **运行验算**（只由用户点击；AI 工具不暴露） |
- * | `steel.results` | 打开结果对话框（结果表页签） |
- * | `steel.cloud` | 三维视口 D/C 云图（P331；旧宿主退回结果对话框的云图页签） |
+ * | `steel.run` | **运行验算**（只由用户点击；进度对话框 + 完成后自动 D/C 云图） |
+ * | `steel.results` | 打开结果对话框（默认控制项；点「查询」才取数） |
+ * | `steel.cloud` | 三维视口 D/C 云图（P331；无 provider/旧宿主给回退提示） |
  * | `steel.export` | 导出 CSV / Markdown / HTML |
  *
  * **不注册右栏面板**（P308 用户裁决）：结果只在对话框里看，右栏不出现
@@ -51,9 +51,6 @@ const ICON_RESULT =
 const ICON_CLOUD =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 6h16M4 12h16M4 18h16"/><path d="M7 6v12M17 6v12" stroke-dasharray="2 4"/></svg>'
-const ICON_LIMITS =
-  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>'
 const ICON_EXPORT =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>'
@@ -182,25 +179,28 @@ export default {
       // P331：只在**有未过期求解结果**时可点；没有就禁用并说明先去分析页求解。
       enabled: () => runDisabledReasonOf(designState.get()) === null,
       disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
-      // P331 用户裁决：运行验算**直接开始**，不再自动弹结果对话框。成功/失败
-      // 都由 `runSteelDesign` 给 toast 摘要（失败原因是可操作的）；要看明细再点
-      // 「结果表」，避免每次运行都挡一层对话框。
+      // P333：点击后先弹**进度反馈对话框**（不确定进度 + 已用时间 + 构件数），
+      // 完成自动关闭并 toast；成功后自动切到三维 D/C 云图（无 provider/旧宿主
+      // 退回提示）。不再自动弹结果对话框。
       run: async () => {
-        await runSteelDesign(api)
+        await runSteelDesign(api, {
+          memberCount: Array.isArray(designState.get()?.members) ? designState.get().members.length : null,
+        })
         // 验算结束立刻刷新禁用态（成功事件也会触发一次；在飞去重）。
         void designState.refresh()
       },
     })
     command({
       id: 'steel.results',
-      title: '结果表',
+      title: '结果',
       group: 'steel-results',
       groupLabel: '结果',
       order: 50,
       size: 'large',
       icon: ICON_RESULT,
-      hint: '构件/站/组合/N/Mx/My/D-C/控制判据/条文',
-      run: () => showResults(api, 'table'),
+      hint: '控制项/结果表/D-C 统计/体系限制；打开不取数，点「查询」后才加载',
+      // P333：默认停在「控制项」；打开时不加载构件/结果表数据。
+      run: () => showResults(api),
     })
     command({
       id: 'steel.cloud',
@@ -212,11 +212,17 @@ export default {
       // P331：没有未过期的验算结果时禁用（"请先运行验算" / "结果已过期"）。
       enabled: () => cloudDisabledReasonOf(designState.get()) === null,
       disabledReason: () => cloudDisabledReasonOf(designState.get()) ?? '',
-      // P331：优先在三维视口里按 D/C 着色（与位移结果同一套色阶/色条）；
-      // 旧宿主没有 `api.structResultView` 时退回宽对话框的 D/C 云图页签。
-      hint: '在三维视图中按构件控制 D/C 着色（带色条）；旧宿主退回立面/平面投影',
+      // P331：优先在三维视口里按 D/C 着色（与位移结果同一套色阶/色条）。
+      // P333：结果对话框不再有 D/C 云图页签，因此旧宿主/无 provider 时只给
+      // **可操作提示**（不偷偷退回另一个窗口里的第二入口）。
+      hint: '在三维视图中按构件控制 D/C 着色（带色条）；旧宿主提示不支持',
       run: () => {
-        if (!switchToCloudView(api, STEEL_UTILIZATION_PROVIDER_ID)) showResults(api, 'cloud')
+        if (!switchToCloudView(api, STEEL_UTILIZATION_PROVIDER_ID)) {
+          api.notify?.(
+            '当前宿主不支持三维 D/C 云图（缺 api.structResultView）；请在结果对话框「D/C 统计」查看分布。',
+            'warn',
+          )
+        }
       },
     })
     command({
@@ -232,16 +238,6 @@ export default {
           api.notify?.(`打开导出失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
         )
       },
-    })
-    command({
-      id: 'steel.limits',
-      title: '范围与限制',
-      group: 'steel-results',
-      order: 53,
-      size: 'small',
-      icon: ICON_LIMITS,
-      hint: '首版支持/不适用清单；运行验算后也可在结果对话框「体系/限制」查看',
-      run: () => showResults(api, 'system'),
     })
     return () => {
       for (const dispose of disposers.reverse()) {
