@@ -7,7 +7,7 @@
  * 自起演示服务（端口 5460，隔离 /tmp/p308-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
  *  ① 钢结构结果**只在 Ribbon + 对话框**：`steel.run` / `steel.results` /
- *    `steel.cloud` / `steel.limits` 打开对话框，右栏没有「钢结构设计」标签；
+ *    `steel.cloud` / `steel.results` 打开对话框，右栏没有「钢结构设计」标签；
  *    结果表 42 行、D/C 云图 3 条、体系/限制、导出入口都在对话框里（沿用原逻辑）。
  *  ② 荷载页工况下拉写独立 `previewCaseName`：切荷载显示工况不改变结果当前
  *    工况（`store.caseName`），结果页换工况也不改变荷载预览；画布
@@ -214,7 +214,7 @@ try {
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
   expect(commandIds.length === 8, 'Ribbon「钢结构」8 条命令', commandIds.join(','))
   expect(
-    ['steel.run', 'steel.results', 'steel.cloud', 'steel.limits', 'steel.export'].every((id) =>
+    ['steel.run', 'steel.results', 'steel.cloud', 'steel.export'].every((id) =>
       commandIds.includes(id),
     ),
     '运行/结果/云图/限制/导出都从 Ribbon 进入',
@@ -293,15 +293,20 @@ try {
   await page.screenshot({ path: `${SCREENSHOT_DIR}/p308-steel-cloud.png` })
   await closeSteelDialog()
 
-  // steel.limits → 体系/限制页签
-  await ribbonButton('steel.limits').click()
+  // P334：Ribbon 不再有「范围与限制」；体系/限制在结果对话框页签里。
+  await ribbonButton('steel.results').click()
+  await waitUntil(
+    async () => (await page.locator('.bio-steel-dialog .bio-steel-tab').count()) >= 4,
+    'steel.results 结果对话框页签',
+  )
+  await page.locator('.bio-steel-dialog .bio-steel-tab', { hasText: '体系/限制' }).click()
   await waitUntil(
     async () =>
       (await page.locator('.bio-steel-dialog .bio-steel-panel').count()) === 1 &&
       (await page.locator('.bio-steel-dialog .bio-steel-panel').innerText()).includes('层间位移'),
-    'steel.limits 体系/限制对话框',
+    'steel.results 体系/限制页',
   )
-  expect(true, 'steel.limits 打开体系/限制对话框（层间位移提示）')
+  expect(true, 'steel.results 的体系/限制页显示层间位移提示')
   await closeSteelDialog()
 
   // steel.export 仍是独立导出对话框
