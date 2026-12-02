@@ -1,6 +1,6 @@
 /**
- * `@building-in-one/bio-viewport` —— 三维视口内核（Phase 3：宿主 + 拾取/选择 +
- * 相机预设/网格/剖切/变换手柄）。
+ * `@building-in-one/bio-viewport` —— 三维视口内核（Phase 4：宿主 + 拾取/选择 +
+ * 相机预设/网格/剖切/手柄 + 色条/浮层）。
  *
  * 主入口导出：
  *  - `createViewportHost` 与真实宿主类型（renderer / camera / controls /
@@ -11,6 +11,8 @@
  *  - Phase 2 选择集与可见/锁定过滤（`SelectionStore` / `SelectionGate`）；
  *  - Phase 3 相机预设/方向/fit（`camera-presets.ts`）、网格/坐标轴
  *    （`grid.ts`）、剖切/裁剪（`section.ts`）、变换手柄（`gizmo.ts`）；
+ *  - Phase 4 色条布局/刻度/渐变（`legend.ts`）、色条 DOM 渲染
+ *    （`colorbar.ts`）、HUD/toast/右键菜单浮层宿主（`overlay.ts`）；
  *  - 契约错误类（重复 provider id、已销毁、非法交互模式）。
  *
  * 边界：本包是内核，不 import `bio-ui`、任何 `bio-plugin-*` 或领域模型；
@@ -280,6 +282,73 @@ export {
   gizmoWorldSize,
   worldPerPixel,
 } from './gizmo.ts'
+
+/* ── Phase 4：legend / colorbar / overlay ──────────────────────────────── */
+
+export type {
+  LegendColor,
+  LegendGradientOptions,
+  LegendLayout,
+  LegendLayoutInput,
+  LegendRange,
+  LegendTicksOptions,
+  LegendValueFormat,
+} from './legend.ts'
+
+export {
+  LEGEND_BAR_HEIGHT,
+  LEGEND_BAR_HEIGHT_NARROW,
+  LEGEND_BAR_WIDTH,
+  LEGEND_BAR_WIDTH_NARROW,
+  LEGEND_LABEL_MAX_WIDTH,
+  LEGEND_MIN_HEIGHT,
+  LEGEND_MIN_WIDTH,
+  LEGEND_NARROW_WIDTH,
+  LEGEND_TOKEN_VARS,
+  formatLegendValue,
+  legendGradientCss,
+  legendLayout,
+  legendTicks,
+} from './legend.ts'
+
+export type {
+  Colorbar,
+  ColorbarOptions,
+  ColorbarSpec,
+} from './colorbar.ts'
+
+export { COLORBAR_CLASS, createColorbar } from './colorbar.ts'
+
+export type {
+  HudSlot,
+  MenuSlot,
+  OverlayHost,
+  OverlayHostOptions,
+  OverlaySlotOptions,
+  ToastController,
+  ToastOptions,
+  ToastSlot,
+  ToastTimers,
+  ToastTone,
+} from './overlay.ts'
+
+export {
+  HUD_CLASS,
+  MENU_CLASS,
+  OVERLAY_ROOT_CLASS,
+  OVERLAY_TOKEN_VARS,
+  TOAST_CLASS,
+  TOAST_FADE_MS,
+  TOAST_HOLD_MS,
+  TOAST_TONES,
+  createHudSlot,
+  createMenuSlot,
+  createOverlayHost,
+  createResultToast,
+  createToast,
+  createToastSlot,
+  normalizeTone,
+} from './overlay.ts'
 
 /** 包版本锚点；`src/boundary.test.ts` 钉住它与 `package.json` 一致。 */
 export const BIO_VIEWPORT_VERSION = '0.1.1'

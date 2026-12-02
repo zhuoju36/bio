@@ -1,0 +1,27 @@
+{
+  "title": "P350 视口内核 Phase 4 色条/浮层性能对比（headless Chromium + SwiftShader）",
+  "generatedAt": "2026-12-02T15:27:51.985Z",
+  "baselineRef": "07a60f73",
+  "baselineRepo": "/tmp/p350-baseline",
+  "method": {
+    "environment": "Linux x64 headless Chromium（Playwright），1500×950，SwiftShader 软件光栅",
+    "layout": "同仓 legendLayout：当前内核 vs Phase 3 的 client/legend-layout.js；同输入 12000 次取 7 轮中位数。",
+    "paint": "色条渲染 2000 次取中位数：当前 createColorbar.render vs 旧 paintColorbar 同构 innerHTML 实现（旧布局 + 旧 DOM 写入）。",
+    "gate": "同机 A/B ≤ +10%（中位数）。"
+  },
+  "layout": {
+    "baselineMs": 2.3,
+    "currentMs": 0.7,
+    "changePct": -69.6
+  },
+  "paint": {
+    "baselineMs": 31.7,
+    "currentMs": 21.7,
+    "changePct": -31.5
+  },
+  "gate": {
+    "layoutPass": true,
+    "paintPass": true,
+    "thresholdPct": 10
+  }
+}
