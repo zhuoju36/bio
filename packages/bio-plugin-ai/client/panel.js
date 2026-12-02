@@ -709,6 +709,122 @@ export function createAssistantPanel(options = {}) {
         return row
       }
 
+      /**
+       * Python 沙箱计算可复核卡片（M2）：
+       * 仅在 `python.run_analysis` 调用完成后渲染，展示耗时、结构化结果 / stdout / 错误
+       * traceback，以及可折叠的源码审查区与「复制脚本」按钮（不使用 `.bio-ai-tool`）。
+       */
+      const appendPythonSandboxCard = (progress) => {
+        const val =
+          progress?.value && typeof progress.value === 'object' ? progress.value : null
+        const ok = val ? val.ok === true : progress?.ok === true
+        const durationMs =
+          typeof val?.durationMs === 'number' && Number.isFinite(val.durationMs)
+            ? Math.round(val.durationMs)
+            : null
+        const code =
+          typeof progress?.arguments?.code === 'string' ? progress.arguments.code : ''
+        const errCode = typeof val?.error?.code === 'string' ? val.error.code : null
+
+        const card = el('div', `bio-ai-py-card${ok ? '' : ' is-error'}`)
+        card.dataset.role = 'python-sandbox-card'
+
+        const head = el('div', 'bio-ai-py-head')
+        let titleText = ok ? 'Python 计算' : errCode === 'runtime-unavailable' ? 'Python 沙箱未就绪' : 'Python 计算失败'
+        if (durationMs !== null) titleText += ` · ${durationMs} ms`
+        const titleEl = el('span', 'bio-ai-py-title', titleText)
+        head.append(titleEl)
+
+        const actions = el('div', 'bio-ai-py-actions')
+        if (code.trim() !== '') {
+          const copyBtn = el('button', 'bio-ai-py-copy', '复制脚本')
+          copyBtn.type = 'button'
+          copyBtn.dataset.role = 'py-copy-code'
+          copyBtn.addEventListener('click', () => {
+            const clip = globalThis.navigator?.clipboard
+            if (clip && typeof clip.writeText === 'function') {
+              void Promise.resolve(clip.writeText(code)).then(
+                () => {
+                  copyBtn.textContent = '已复制'
+                  setTimeout(() => {
+                    copyBtn.textContent = '复制脚本'
+                  }, 1500)
+                },
+                () => {
+                  copyBtn.textContent = '复制失败'
+                },
+              )
+            }
+          })
+          actions.append(copyBtn)
+        }
+        head.append(actions)
+        card.append(head)
+
+        if (!ok) {
+          const errMsg =
+            (typeof val?.error?.message === 'string' && val.error.message !== ''
+              ? val.error.message
+              : typeof progress?.message === 'string'
+                ? progress.message
+                : 'Python 沙箱执行失败')
+          const errEl = el('div', 'bio-ai-py-err', errMsg)
+          errEl.dataset.role = 'py-error'
+          card.append(errEl)
+
+          if (typeof val?.error?.traceback === 'string' && val.error.traceback.trim() !== '') {
+            const tbDetails = el('details', 'bio-ai-py-details')
+            tbDetails.dataset.role = 'py-traceback-details'
+            const tbSummary = el('summary', '', '查看异常堆栈')
+            const tbPre = el('pre', 'bio-ai-py-pre', val.error.traceback.trim())
+            tbDetails.append(tbSummary, tbPre)
+            card.append(tbDetails)
+          }
+        } else if (val && val.result !== undefined) {
+          let formatted = ''
+          try {
+            formatted = JSON.stringify(val.result, null, 2)
+          } catch {
+            formatted = String(val.result)
+          }
+          const resPre = el('pre', 'bio-ai-py-pre', formatted)
+          resPre.dataset.role = 'py-result'
+          card.append(resPre)
+        }
+
+        const stdoutText = typeof val?.stdout === 'string' ? val.stdout.trim() : ''
+        if (stdoutText !== '') {
+          const outPre = el('pre', 'bio-ai-py-pre', stdoutText)
+          outPre.dataset.role = 'py-stdout'
+          card.append(outPre)
+        }
+
+        const stderrText = typeof val?.stderr === 'string' ? val.stderr.trim() : ''
+        if (stderrText !== '') {
+          const errPre = el('pre', 'bio-ai-py-pre', stderrText)
+          errPre.dataset.role = 'py-stderr'
+          card.append(errPre)
+        }
+
+        if (val?.truncated === true) {
+          card.append(el('div', 'bio-ai-py-note', '提示：输出超过 8 KB 上限，已截断。'))
+        }
+
+        if (code.trim() !== '') {
+          const srcDetails = el('details', 'bio-ai-py-details')
+          srcDetails.dataset.role = 'py-source-details'
+          const srcSummary = el('summary', '', '查看源码')
+          const srcPre = el('pre', 'bio-ai-py-pre')
+          const srcCode = el('code', '', code)
+          srcPre.append(srcCode)
+          srcDetails.append(srcSummary, srcPre)
+          card.append(srcDetails)
+        }
+
+        appendChat(card)
+        return card
+      }
+
       const appendError = (text, options = {}) => {
         // 错误保持纯文本：错误信息可能包含模型返回的任意字符，不做语法解释。
         const row = appendBubble('assistant', text)
@@ -1662,7 +1778,11 @@ export function createAssistantPanel(options = {}) {
           case 'tool':
             // P273：不画逐个工具卡/工具事件，只保留“处理中”状态。
             // 模型内部仍然保留必要的 tool 消息（见 agent.js）。
+            // M2 例外：Python 沙箱计算需向工程师展示可复核源码与输出卡。
             resetStream()
+            if (progress.name === 'python.run_analysis' && progress.cancelled !== true) {
+              appendPythonSandboxCard(progress)
+            }
             setBar('busy', t('ai.state.processing'))
             setStatus(t('ai.state.processing'))
             refreshContext()

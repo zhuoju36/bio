@@ -27,6 +27,7 @@ import {
   hasPluginInProfile,
   MAX_PYTHON_SELECTION_BYTES,
   PYTHON_SANDBOX_PLUGIN_ID,
+  pythonSandboxClearCacheResponse,
   pythonSandboxStatusResponse,
   runWithPythonSelection,
 } from './python-context.ts'
@@ -640,5 +641,60 @@ test('集成：Host + PythonSandboxPlugin 生命周期及 Worker stub 跨 await 
     assert.equal(value.result.hasSummary, true)
   } finally {
     await runner.dispose()
+  }
+})
+
+test('pythonSandboxClearCacheResponse：安全清理默认缓存目录，ai 禁用返回 503', async () => {
+  const { mkdtempSync, writeFileSync, existsSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+
+  const noAi = pythonSandboxClearCacheResponse(undefined, { aiEnabled: false, profileId: 'no-ai' })
+  assert.equal(noAi.status, 503)
+
+  const dir = mkdtempSync(join(tmpdir(), 'bio-pyodide-clear-'))
+  writeFileSync(join(dir, 'pyodide.mjs'), 'stub', 'utf8')
+
+  let ready = true
+  const fakeService = {
+    getRuntimeStatus: (): PyodideRuntimeStatus => ({
+      ready,
+      version: '0.27.5',
+      source: ready ? 'cache' : 'missing',
+      runtimeDir: dir,
+      missingFiles: ready ? [] : ['pyodide.mjs'],
+      totalBytes: ready ? 4 : 0,
+      numpyAvailable: false,
+    }),
+  }
+
+  try {
+    const first = pythonSandboxClearCacheResponse(
+      {
+        getRuntimeStatus: () => {
+          ready = existsSync(dir)
+          return fakeService.getRuntimeStatus()
+        },
+      },
+      { aiEnabled: true, cacheDirOverride: dir },
+    )
+    assert.equal(first.status, 200)
+    if (first.status === 200) {
+      assert.equal(first.body.removed, true)
+      assert.equal(first.body.status.ready, false)
+    }
+    assert.equal(existsSync(dir), false)
+
+    // 再次清理已空目录应返回 removed: false 且不抛错
+    const second = pythonSandboxClearCacheResponse(fakeService, {
+      aiEnabled: true,
+      cacheDirOverride: dir,
+    })
+    assert.equal(second.status, 200)
+    if (second.status === 200) {
+      assert.equal(second.body.removed, false)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
