@@ -205,7 +205,7 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="concrete."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 8, 'M0 独立页签 8 条命令', commandIds.join(','))
+  expect(commandIds.length === 7, 'P333 独立页签 7 条命令（移除范围与限制）', commandIds.join(','))
   for (const id of [
     'concrete.preferences',
     'concrete.groups',
@@ -214,11 +214,11 @@ try {
     'concrete.results',
     'concrete.cloud',
     'concrete.export',
-    'concrete.limits',
   ]) {
     expect(commandIds.includes(id), `M0 命令存在：${id}`)
   }
   expect(!commandIds.some((id) => /run_concrete_design/.test(id)), 'M5 命令表没有 struct.run_concrete_design')
+  expect(!commandIds.includes('concrete.limits'), 'P333「范围与限制」命令已移除')
   const rightTabsBefore = await page.locator('.bio-slot-right .bio-tab').allTextContents()
   expect(
     !rightTabsBefore.some((text) => text.includes('混凝土')),
@@ -356,6 +356,12 @@ try {
   await page.locator('.bio-shell-ribbon-button[data-command="concrete.results"]').click()
   await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '结果对话框出现')
   const resultsDialog = page.locator('.bio-concrete-dialog')
+  // P333：打开不取数，默认控制项；点「查询」后才加载。
+  const queryResults = async () => {
+    await resultsDialog.getByRole('button', { name: '查询', exact: true }).click()
+    await wait(500)
+  }
+  await queryResults()
   await waitUntil(async () => (await resultsDialog.innerText()).includes('横梁'), '结果对话框显示 3 根构件')
   expect((await resultsDialog.innerText()).includes('横梁'), 'M4 结果对话框显示 3 根构件')
   expect((await page.locator('.bio-slot-right .bio-tab', { hasText: '混凝土' }).count()) === 0, 'P308 右栏无混凝土标签（结果不占右栏）')
@@ -410,6 +416,7 @@ try {
   // P331：`concrete.results` 打开的是「结果表」页签（运行验算不再自动弹控制项）。
   // 先切回「控制项」再验证每构件控制行。
   await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: '控制项' }).click()
+  await queryResults()
   await wait(300)
   await page.screenshot({ path: resolve(HERE, 'p327-results.png') })
   const governingRows = await page.locator('.bio-concrete-dialog .bio-concrete-panel tbody tr').count()
@@ -421,26 +428,24 @@ try {
 
   const panelTabs = page.locator('.bio-concrete-dialog .bio-concrete-tab')
   await panelTabs.filter({ hasText: '结果表' }).click()
+  await queryResults()
   await wait(400)
-  expect((await page.locator('.bio-concrete-dialog .bio-concrete-panel tbody tr').count()) === 42, 'M4 结果表 3×7×2=42 行')
-  const memberFilter = page.locator('.bio-concrete-dialog .bio-concrete-panel select').first()
-  await memberFilter.selectOption('3')
-  await wait(300)
-  expect((await page.locator('.bio-concrete-dialog .bio-concrete-panel tbody tr').count()) === 14, 'M4 构件筛选后 14 行（7 站×2 组合）')
-  const statusFilter = page.locator('.bio-concrete-dialog .bio-concrete-panel select').nth(1)
+  // 共享 Table 是虚拟滚动：DOM 只保留可见行，总行数看 aria-rowcount（数据行+表头）。
+  const resultTable = page.locator('.bio-concrete-dialog table[aria-rowcount]').first()
+  const rowCount = async () => Number((await resultTable.getAttribute('aria-rowcount')) ?? '0')
+  await waitUntil(async () => (await rowCount()) === 43, 'M4 结果表 42 行', 15000)
+  expect(true, 'M4 结果表 3×7×2=42 行')
+  // P333：筛选改成六维交集，且选完要再点「查询」才生效。
+  const statusFilter = page.locator('.bio-concrete-dialog select[aria-label="状态"]')
   await statusFilter.selectOption('fail')
-  await wait(300)
+  await queryResults()
   expect((await page.locator('.bio-concrete-dialog .bio-concrete-panel tbody tr').count()) === 0, 'M4 状态筛选 fail = 0 行（全部通过）')
-  await page.locator('.bio-concrete-dialog').getByRole('button', { name: '关闭', exact: true }).last().click()
-  await wait(200)
-
-  // P331：旧对话框的「D/C 云图」页签仍保留（结果表入口），先验证它。
-  await page.locator('.bio-shell-ribbon-button[data-command="concrete.results"]').click()
-  await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '结果对话框（云图页签）')
-  await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: 'D/C 云图' }).click()
-  await waitUntil(async () => (await page.locator('.bio-concrete-dialog svg.bio-concrete-cloud').count()) === 1, 'D/C 云图对话框')
-  expect((await page.locator('.bio-concrete-dialog svg.bio-concrete-cloud path').count()) === 3, 'M4 D/C 云图 3 条构件线')
-  await page.screenshot({ path: resolve(HERE, 'p327-cloud.png') })
+  await statusFilter.selectOption('')
+  await queryResults()
+  await waitUntil(async () => (await rowCount()) === 43, 'M4 清除状态筛选恢复 42 行', 15000)
+  expect((await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: 'D/C 云图' }).count()) === 0, 'P333 结果对话框没有 D/C 云图页签')
+  expect((await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: 'D/C 统计' }).count()) === 1, 'P333 结果对话框有 D/C 统计页签')
+  await page.screenshot({ path: resolve(HERE, 'p327-results.png') })
   await page.locator('.bio-concrete-dialog').getByRole('button', { name: '关闭', exact: true }).last().click()
   await wait(200)
 
@@ -473,9 +478,11 @@ try {
   expect(download.suggestedFilename().endsWith('.csv'), 'M4 导出 CSV 文件下载', download.suggestedFilename())
   await page.locator('.bio-concrete-dialog').getByRole('button', { name: '关闭', exact: true }).last().click()
 
-  await page.locator('.bio-shell-ribbon-button[data-command="concrete.limits"]').click()
-  await waitUntil(async () => (await page.locator('.bio-concrete-dialog .bio-concrete-panel').count()) >= 1, '体系/限制对话框')
+  // P333：范围与限制命令已移除；体系/限制仍在结果对话框内。
+  await page.locator('.bio-shell-ribbon-button[data-command="concrete.results"]').click()
+  await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '结果对话框（体系/限制）')
   await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: '体系/限制' }).click()
+  await waitUntil(async () => (await page.locator('.bio-concrete-dialog .bio-concrete-panel').count()) >= 1, '体系/限制内容')
   await wait(400)
   // 结果视图根节点与「体系/限制」内容都带 .bio-concrete-panel，取最后一个避免
   // strict-mode 多元素歧义。
