@@ -119,7 +119,7 @@ Node 单测（0 失败）：
 | P326 真机（云图/色条/悬停/互斥/性能） | 91/91 PASS |
 | P327 真机（混凝土设计） | 126/126 PASS |
 | P331 真机（钢/混凝土三维 D/C 云图） | 80/80 PASS |
-| P333 结果对话框/懒加载/计算过程（P296 验收） | 131/131 PASS |
+| P333 结果对话框/懒加载/计算过程（P296 验收 131/131；P333 正式验收 `p333-acceptance.mjs`） | 104/104 PASS |
 
 `pnpm run build`、`pnpm run typecheck`、`pnpm run check:styles` 均 0 失败。
 
