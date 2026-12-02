@@ -1,0 +1,77 @@
+演示服务 PID=1300835（端口 5399，数据 /tmp/p332-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5399
+PASS 演示服务就绪（arch-scheme）
+PASS AI 输入行可用
+截图 /tmp/p332-01-initial.png
+PASS 助手最终回复按 Markdown 渲染，不再出现原始围栏
+PASS h1 标题
+PASS h2 标题
+PASS h3 标题
+PASS h4 标题
+PASS h5 标题
+PASS h6 标题
+PASS 段落
+PASS 粗体
+PASS 斜体
+PASS 删除线
+PASS 行内代码
+PASS 无序列表
+PASS 有序列表
+PASS 任务列表复选框
+PASS 未完成任务未勾选
+PASS 已完成任务已勾选
+PASS 引用
+PASS 分隔线
+PASS 表格
+PASS 表头列数
+PASS 表头文字
+PASS 表格左对齐列：left
+PASS 表格居中对齐列：center
+PASS 表格右对齐列：right
+截图 /tmp/p332-02-markdown-top.png
+PASS 只给合法链接生成锚点（http/mailto/自动链接）：3
+PASS http 链接 href
+PASS 链接 target=_blank
+PASS 链接 rel 含 noopener
+PASS javascript: 不生成锚点
+PASS data: 不生成锚点
+PASS script 不建元素
+PASS iframe 不建元素
+PASS img 不建元素
+PASS 原始 HTML 里的脚本没有执行
+PASS script 原文按字面文本显示
+PASS iframe 原文按字面文本显示
+PASS on* 属性按字面文本显示
+PASS 裸 URL 自动链接
+PASS 代码块保留正文
+PASS 代码块保留缩进
+PASS 代码块语言标签
+PASS 代码块横向滚动：2252 > 417
+PASS 代码块复制按钮
+PASS 复制内容写入剪贴板
+PASS 复制内容保留缩进
+截图 /tmp/p332-02-markdown.png
+PASS 表格容器横向滚动：auto
+PASS 宽表格出现横向滚动：1139 > 417
+截图 /tmp/p332-02b-markdown-table.png
+PASS 代码块保留空白（white-space:pre）：pre
+PASS 标题字号大于正文（沿用 11.5px 基准）：{"h1":15.525,"p":11.5}
+PASS 切换主题后 Markdown 标题颜色跟随 token（dark）：rgb(28, 39, 51) → rgb(216, 226, 236)
+截图 /tmp/p332-03-theme.png
+PASS 用户消息按原文显示
+PASS 用户消息不渲染粗体
+PASS 用户消息不渲染删除线
+PASS 用户消息不渲染行内代码
+PASS 用户消息气泡不是 Markdown 气泡
+截图 /tmp/p332-04-user-plain.png
+PASS 错误原文保留
+PASS 错误气泡不渲染 Markdown
+PASS 错误气泡不是 Markdown 气泡
+截图 /tmp/p332-05-error-plain.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+# P332 验收日志（AI 助手 Markdown 富文本）
+断言 64 项：通过 64，失败 0
+结果：PASS

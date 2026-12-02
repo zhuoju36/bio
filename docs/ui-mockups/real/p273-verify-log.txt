@@ -1,4 +1,4 @@
-演示服务 PID=1146307（端口 5399，数据 /tmp/p273-arch-data）
+演示服务 PID=1301491（端口 5399，数据 /tmp/p273-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5399
 PASS 演示服务就绪（arch-scheme）
 PASS 几何文档加载完成
@@ -56,20 +56,20 @@ PASS 中间大段 JSON 不进入历史
 PASS 超长回复确实进入了下一轮历史（用于预算测试）：7403,11,40004,3492,2
 PASS 长历史被省略并在尾随上下文留【历史压缩】
 PASS 裁剪后的历史不超过预算（24000 字符）：10
-PASS 历史摘要说明省略了多少轮：【历史压缩】较早的 9 轮对话已按上下文预算省略（约 48048 字符），最近 2 轮逐字保留。被省略轮次的用户主题：创建两个点；用这两个点画一条直线；把当前图层改成红色；画一个半径 1 米的圆。涉及对象：ly-1、默认图层。需要旧细节时重新向用户确认或重新查询，不要凭记忆编造。
+PASS 历史摘要说明省略了多少轮：【历史压缩】较早的 9 轮对话已按上下文预算省略（约 48056 字符），最近 2 轮逐字保留。被省略轮次的用户主题：创建两个点；用这两个点画一条直线；把当前图层改成红色；画一个半径 1 米的圆。涉及对象：ly-1、默认图层。需要旧细节时重新向用户确认或重新查询，不要凭记忆编造。
 PASS 裁剪以整轮为单位：历史首条是 user，不出现孤立 tool 消息：user,assistant,user
 PASS 裁剪后 assistant tool_calls 与 tool 消息仍配对
 PASS /plan 仍可用（斜杠命令兼容）
 PASS /plan 不把斜杠文本发给模型
 PASS /plan 再次执行可关闭计划模式
-PASS arch 会话 id 带 profile 段并存在专属 key：s-arch-scheme-d0df0dd0c2041615
+PASS arch 会话 id 带 profile 段并存在专属 key：s-arch-scheme-9da3a06041ad5469
 PASS 切换前 arch 对话历史非空
 PASS 服务端拒绝跨专业读取会话（404）：404
 PASS 切换到 struct：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"clientMod
 PASS 页面已按 struct 重新装配
 PASS 切到 struct 后对话历史为空（不继承 arch）
 PASS 切到 struct 后没有 arch 的消息/计划
-PASS struct 会话 id 带 profile 段，与 arch 的 key/id 分开：s-struct-0ee2dde33de5a061
+PASS struct 会话 id 带 profile 段，与 arch 的 key/id 分开：s-struct-bced7ceb38ab6109
 PASS 两个专业的 sessionId 不同
 PASS 切到 struct 不会覆盖 arch 的会话 id
 PASS struct 请求不继承 arch 的对话历史
@@ -97,6 +97,6 @@ PASS 0 非预期 console error
 断言：92/92 通过
 
 # P273 验收日志（上下文对齐 DSH + 自动应用 + 无提案/工具卡 + 文档层 undo）
-- 时间：2026-12-01T16:19:35.389Z
+- 时间：2026-12-02T01:11:46.480Z
 - 端口：5399（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（92/92，失败 0）
