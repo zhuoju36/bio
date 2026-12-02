@@ -78,6 +78,7 @@ import { installInfoNotice, listenStructInfo } from './info.js'
 import { listenResultView } from './result-view.js'
 import { createLoadDisplayCommands } from './load-display-commands.js'
 import { getResultColorProvider, subscribeResultColorProviders } from './result-color.js'
+import { createStructResultViewApi, installStructResultViewApi } from './result-view-api.js'
 import { installResultNotice, store } from './store.js'
 import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
@@ -182,6 +183,21 @@ export default {
     resultCommands.sync()
     modeCommandRegistrar.sync()
     modelCommands.sync()
+
+    /**
+     * 结果视图切换 API（P331）：专业插件（钢结构 / 混凝土）的「D/C 云图」
+     * 按钮在三维视口里打开结果云图，而不是再弹一个二维投影对话框。
+     *
+     * 只暴露 `{ open(providerId), list() }` 两个动作，**不暴露 store/视口**：
+     * 专业插件不需要（也不应该）拿到基础包内部状态。旧宿主没有这个键时，
+     * 专业插件按 `typeof` 探测并退回原来的对话框，基础视口不受影响。
+     *
+     * 挂载点选在全部注册器 sync 之后：钢/混凝土插件的 `apply()` 在结构插件
+     * 之后按 profile 顺序执行，此时键已经存在。
+     */
+    disposers.push(
+      installStructResultViewApi(api, createStructResultViewApi({ store })),
+    )
     /**
      * 跨包结果云图注册表（P326）：provider 由别的插件注册/注销，**不会**
      * 改 store 状态，所以这里单独订阅：
