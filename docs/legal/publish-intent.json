@@ -30,6 +30,7 @@
     "@building-in-one/bio-plugin-struct-multistory",
     "@building-in-one/bio-plugin-struct-tools",
     "@building-in-one/bio-plugin-struct-workbench",
+    "@building-in-one/bio-plugin-viewport",
     "@building-in-one/bio-sdf",
     "@building-in-one/bio-sdk",
     "@building-in-one/bio-server",

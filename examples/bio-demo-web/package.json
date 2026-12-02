@@ -54,6 +54,7 @@
     "@building-in-one/bio-plugin-struct-multistory": "workspace:*",
     "@building-in-one/bio-plugin-struct-tools": "workspace:*",
     "@building-in-one/bio-plugin-struct-workbench": "workspace:*",
+    "@building-in-one/bio-plugin-viewport": "workspace:*",
     "@building-in-one/bio-sdf": "workspace:*",
     "@building-in-one/bio-sdk": "workspace:*",
     "@building-in-one/bio-settings": "workspace:*",

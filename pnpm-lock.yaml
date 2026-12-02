@@ -95,6 +95,9 @@ importers:
       '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-workbench
+      '@building-in-one/bio-plugin-viewport':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-viewport
       '@building-in-one/bio-sdf':
         specifier: workspace:*
         version: link:../../packages/bio-sdf
@@ -170,6 +173,9 @@ importers:
       '@building-in-one/bio-plugin-command':
         specifier: workspace:*
         version: link:../bio-plugin-command
+      '@building-in-one/bio-plugin-viewport':
+        specifier: workspace:*
+        version: link:../bio-plugin-viewport
 
   packages/bio-cli:
     dependencies:
@@ -463,6 +469,28 @@ importers:
       '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
+
+  packages/bio-plugin-viewport:
+    dependencies:
+      '@building-in-one/bio-viewport':
+        specifier: workspace:*
+        version: link:../bio-viewport
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+    devDependencies:
+      '@building-in-one/bio-host':
+        specifier: workspace:*
+        version: link:../bio-host
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      '@types/three':
+        specifier: ^0.187.0
+        version: 0.187.0
+      three:
+        specifier: ^0.187.0
+        version: 0.187.0
 
   packages/bio-sdf:
     dependencies:
