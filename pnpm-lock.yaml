@@ -472,6 +472,9 @@ importers:
 
   packages/bio-plugin-viewport:
     dependencies:
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
       '@building-in-one/bio-viewport':
         specifier: workspace:*
         version: link:../bio-viewport
@@ -482,9 +485,6 @@ importers:
       '@building-in-one/bio-host':
         specifier: workspace:*
         version: link:../bio-host
-      '@building-in-one/bio-sdk':
-        specifier: workspace:*
-        version: link:../bio-sdk
       '@types/three':
         specifier: ^0.187.0
         version: 0.187.0
