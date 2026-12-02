@@ -1,6 +1,6 @@
 PASS M0 独立 Ribbon「混凝土」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
 PASS M0 页签顺序：钢结构 → 混凝土（混凝土最后）：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
-PASS M0 独立页签 8 条命令：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export,concrete.limits
+PASS P333 独立页签 7 条命令（移除范围与限制）：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export
 PASS M0 命令存在：concrete.preferences
 PASS M0 命令存在：concrete.groups
 PASS M0 命令存在：concrete.overrides
@@ -8,8 +8,8 @@ PASS M0 命令存在：concrete.run
 PASS M0 命令存在：concrete.results
 PASS M0 命令存在：concrete.cloud
 PASS M0 命令存在：concrete.export
-PASS M0 命令存在：concrete.limits
 PASS M5 命令表没有 struct.run_concrete_design
+PASS P333「范围与限制」命令已移除
 PASS P308 右栏没有混凝土设计标签：属性 / 分析 / 结果 / 工作区 / 几何 / 物理 / 荷载
 PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
 PASS M0 客户端纯函数模块可加载：200
@@ -36,7 +36,7 @@ PASS M1 恢复继承（只清 as）
 PASS M1 恢复后 as 回到首选项 40
 PASS M2 真机 femrs 求解完成
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：混凝土设计首选项已保存 | 设计组「首层柱」已保存 | 构件 #1 覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 37
+PASS P331 运行成功 toast 摘要：构件 #1 覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 378 / 失败 0 / 跳过 0 · 最大 D/C 0.3
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无混凝土标签（结果不占右栏）
 PASS M2 验算结果已缓存
@@ -73,14 +73,14 @@ PASS M4 控制项显示 6.2.17
 PASS M4 控制项显示 6.2.10
 PASS M4 控制项显示推荐纵筋
 PASS M4 结果表 3×7×2=42 行
-PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
-PASS M4 D/C 云图 3 条构件线
+PASS P333 结果对话框没有 D/C 云图页签
+PASS P333 结果对话框有 D/C 统计页签
 PASS P331 「混凝土 D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 concrete.dc provider：concrete.dc
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：concrete-design-3ufHs_im.csv
+PASS M4 导出 CSV 文件下载：concrete-design-2zwagbif.csv
 PASS M4 体系/限制页显示二阶效应提示
 PASS M4 体系/限制页列出裂缝/节点等未验算项
 PASS M4 体系/限制页列出依据与限制
@@ -129,7 +129,7 @@ PASS 真机 0 pageerror
 
 PASS M0 独立 Ribbon「混凝土」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
 PASS M0 页签顺序：钢结构 → 混凝土（混凝土最后）：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 混凝土
-PASS M0 独立页签 8 条命令：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export,concrete.limits
+PASS P333 独立页签 7 条命令（移除范围与限制）：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export
 PASS M0 命令存在：concrete.preferences
 PASS M0 命令存在：concrete.groups
 PASS M0 命令存在：concrete.overrides
@@ -137,8 +137,8 @@ PASS M0 命令存在：concrete.run
 PASS M0 命令存在：concrete.results
 PASS M0 命令存在：concrete.cloud
 PASS M0 命令存在：concrete.export
-PASS M0 命令存在：concrete.limits
 PASS M5 命令表没有 struct.run_concrete_design
+PASS P333「范围与限制」命令已移除
 PASS P308 右栏没有混凝土设计标签：属性 / 分析 / 结果 / 工作区 / 几何 / 物理 / 荷载
 PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
 PASS M0 客户端纯函数模块可加载：200
@@ -165,7 +165,7 @@ PASS M1 恢复继承（只清 as）
 PASS M1 恢复后 as 回到首选项 40
 PASS M2 真机 femrs 求解完成
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：混凝土设计首选项已保存 | 设计组「首层柱」已保存 | 构件 #1 覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 37
+PASS P331 运行成功 toast 摘要：构件 #1 覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 378 / 失败 0 / 跳过 0 · 最大 D/C 0.3
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无混凝土标签（结果不占右栏）
 PASS M2 验算结果已缓存
@@ -202,14 +202,14 @@ PASS M4 控制项显示 6.2.17
 PASS M4 控制项显示 6.2.10
 PASS M4 控制项显示推荐纵筋
 PASS M4 结果表 3×7×2=42 行
-PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
-PASS M4 D/C 云图 3 条构件线
+PASS P333 结果对话框没有 D/C 云图页签
+PASS P333 结果对话框有 D/C 统计页签
 PASS P331 「混凝土 D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 concrete.dc provider：concrete.dc
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：concrete-design-3ufHs_im.csv
+PASS M4 导出 CSV 文件下载：concrete-design-2zwagbif.csv
 PASS M4 体系/限制页显示二阶效应提示
 PASS M4 体系/限制页列出裂缝/节点等未验算项
 PASS M4 体系/限制页列出依据与限制

@@ -593,8 +593,15 @@ try {
   expect(steelResult.result.summary.memberCount > 0, 'P315-11 钢结构验算产出逐构件结果', String(steelResult.result.summary.memberCount))
   // P331：`运行验算` 直接开始，不再自动打开结果对话框；明细从「结果表」入口看。
   expect((await page.locator('.bio-steel-dialog').count()) === 0, 'P331 运行验算不再自动弹结果对话框')
-  await command('steel.results').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell table').count()) > 0, '钢结构结果对话框')
+  // P333：结果对话框打开不加载数据，默认控制项；切「结果表」并点「查询」后才取数。
+  const openSteelStationTable = async () => {
+    await command('steel.results').click()
+    await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) > 0, '钢结构结果对话框')
+    await page.locator('.bio-steel-dialog .bio-steel-tab', { hasText: '结果表' }).click()
+    await page.locator('.bio-steel-dialog').getByRole('button', { name: '查询', exact: true }).click()
+    await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell table').count()) > 0, '钢结构结果表已查询')
+  }
+  await openSteelStationTable()
   const steelHeaderKm = await page.locator('.bio-steel-dialog-shell table thead').first().innerText()
   expect(/N\(kN\)/.test(steelHeaderKm) && /kN·m/.test(steelHeaderKm), 'P315-11 钢结构结果表表头按缺省 kN / kN·m', steelHeaderKm.replace(/\s+/g, ' ').slice(0, 80))
   await page.locator('.bio-steel-dialog .bio-dialog-close').first().click()
@@ -603,8 +610,7 @@ try {
   const steelUnits = await openSettingsAndSetUnits('N-mm')
   expect(steelUnits.stress === 'MPa', 'P315-12 钢结构单位系统切到 N-mm（兆帕）')
   await selectTab('steel')
-  await command('steel.results').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell table').count()) > 0, '钢结构结果对话框（新单位）')
+  await openSteelStationTable()
   const steelHeaderNmm = await page.locator('.bio-steel-dialog-shell table thead').first().innerText()
   expect(/N\(N\)/.test(steelHeaderNmm), 'P315-12 钢结构结果表表头随单位系统换到 N', steelHeaderNmm.replace(/\s+/g, ' ').slice(0, 80))
   expect(/N·mm/.test(steelHeaderNmm), 'P315-12 钢结构结果表弯矩列换到 N·mm', steelHeaderNmm.replace(/\s+/g, ' ').slice(0, 80))

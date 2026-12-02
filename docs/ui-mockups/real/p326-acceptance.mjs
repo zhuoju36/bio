@@ -8,7 +8,7 @@
  * 自起演示服务（隔离 /tmp/p326-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
  *  ① 解耦：基础 6 包 grep 无 steel-design import；provider 由钢插件注册；
- *  ② 结果页出现「结果云图 · 钢结构 D/C 利用率」按钮；未验算时点它不画假云图
+ *  ② P333 起结果页**不再**有动态「结果云图」组；云图入口只在「钢结构」Ribbon；未验算时点它不画假云图
  *     （视图切过去、画布给出可操作提示、顶点色保持默认）；
  *  ③ 求解 + 运行验算后：3 根钢构件按 D/C 着色（顶点色互不相同）、右缘色条显示
  *     「钢结构 D/C 利用率」与最大 D/C、线框仍只有 1 个构件批次（1000 构件性能
@@ -57,7 +57,8 @@ const BASE_ROOTS = [
   'packages/bio-plugin-struct-workbench/client',
 ]
 
-const STEEL_CLOUD_COMMAND = 'struct.result.color.steel-utilization'
+const STEEL_CLOUD_COMMAND = 'struct.result.color.steel-utilization' // P333：只用于确认基础结果页不再生成
+const STEEL_CLOUD_RIBBON = 'steel.cloud'
 
 const log = []
 const note = (line) => {
@@ -222,6 +223,12 @@ try {
     await tab(id).click()
     await wait(200)
   }
+  /** P333：云图入口只在钢 Ribbon；点它等于切换三维 resultColor。 */
+  const clickSteelCloudViaRibbon = async () => {
+    await selectTab('steel')
+    await command(STEEL_CLOUD_RIBBON).click()
+  }
+
   const readStore = () =>
     page.evaluate(async () => {
       const { store } = await import('/plugins/bio-plugin-struct/store.js')
@@ -358,19 +365,29 @@ try {
   expect(steelProvider?.unit === 'D/C', 'P326-01 provider 单位是 D/C', String(steelProvider?.unit))
 
   await selectTab('result')
-  const steelCloudButton = command(STEEL_CLOUD_COMMAND)
-  expect((await steelCloudButton.count()) === 1, 'P326-02 结果页出现「结果云图 · 钢结构 D/C 利用率」按钮')
+  expect((await command(STEEL_CLOUD_COMMAND).count()) === 0, 'P326-02 P333 基础结果页不再生成跨包「结果云图」命令')
   const resultGroups = await page
     .locator('.bio-shell-ribbon-panel[data-tab="result"] .bio-shell-ribbon-group-label')
     .allTextContents()
-  expect(resultGroups.includes('结果云图'), 'P326-02 结果页新增「结果云图」组', resultGroups.join(' / '))
+  expect(!resultGroups.includes('结果云图'), 'P326-02 结果页不再有「结果云图」组', resultGroups.join(' / '))
+  await selectTab('steel')
+  expect((await command(STEEL_CLOUD_RIBBON).count()) === 1, 'P326-02 云图入口只保留在「钢结构」Ribbon')
 
   /* ═══════════════ ② 未验算：不画假云图 ═══════════════ */
 
   note('▶ 打开 steel-frame 夹具')
   await bootPage('steel-frame', true)
-  await selectTab('result')
-  await command(STEEL_CLOUD_COMMAND).click()
+  await selectTab('steel')
+  // P331/P333：未验算时钢 Ribbon 的「D/C 云图」是禁用态，不能靠点击进入；
+  // 这里先断言禁用，再直接写 store 验证 provider 在无结果时确实不画假云图。
+  const preCloud = command(STEEL_CLOUD_RIBBON)
+  expect((await preCloud.getAttribute('aria-disabled')) === 'true', 'P326-03 未验算时钢 Ribbon 云图禁用')
+  expect(((await preCloud.getAttribute('title')) ?? '').includes('请先运行验算'), 'P326-03 禁用原因=请先运行验算')
+  await page.evaluate(async () => {
+    const { store } = await import('/plugins/bio-plugin-struct/store.js')
+    store.setResultColorProvider('steel-utilization')
+    store.setResultView('resultColor')
+  })
   await waitUntil(async () => (await readStore()).resultView === 'resultColor', '切到结果云图视图')
   note('▶ 未验算态检查完成')
   const beforeSolve = await resultColorDiagnostics()
@@ -402,7 +419,7 @@ try {
   // 这之后**再点一次**，否则看到的是位移色条。
   note('▶ 求解后工作台已自动切到变形视图，重新点「结果云图」')
   await selectTab('result')
-  await command(STEEL_CLOUD_COMMAND).click()
+  await clickSteelCloudViaRibbon()
   await waitUntil(async () => (await readStore()).resultView === 'resultColor', '切到结果云图视图')
   await waitUntil(async () => (await resultColorDiagnostics())?.valueCount === 3, 'provider 取到 3 根构件 D/C', 120000)
   await waitUntil(async () => (await resultColorDiagnostics())?.range !== null, '云图范围就绪')
@@ -474,7 +491,7 @@ try {
     (deformationLegend?.colorbarText ?? '').slice(0, 60),
   )
   await selectTab('result')
-  await command(STEEL_CLOUD_COMMAND).click()
+  await clickSteelCloudViaRibbon()
   await waitUntil(async () => (await resultColorDiagnostics())?.range !== null, '切回云图')
   const backToCloud = await resultColorDiagnostics()
   expect(backToCloud?.valueCount === 3, 'P326-06 切回云图仍取到 3 根构件 D/C', String(backToCloud?.valueCount))
@@ -528,8 +545,17 @@ try {
 
   await bootPage('steel-frame', true)
   await waitUntil(async () => (await readStore()).solution === true, '重载后求解结果就绪', 120000)
-  await selectTab('result')
-  await command(STEEL_CLOUD_COMMAND).click()
+  await selectTab('steel')
+  // P331/P333：结果过期时钢 Ribbon 云图是禁用态（提示重新运行验算），不能再点；
+  // 直接写 store 验证过期 provider 不拿旧值着色。
+  const staleButton = command(STEEL_CLOUD_RIBBON)
+  expect((await staleButton.getAttribute('aria-disabled')) === 'true', 'P326-07 过期态钢 Ribbon 云图禁用')
+  expect(((await staleButton.getAttribute('title')) ?? '').includes('过期'), 'P326-07 禁用原因=结果已过期')
+  await page.evaluate(async () => {
+    const { store } = await import('/plugins/bio-plugin-struct/store.js')
+    store.setResultColorProvider('steel-utilization')
+    store.setResultView('resultColor')
+  })
   await waitUntil(async () => (await readStore()).resultView === 'resultColor', '切到云图（过期态）')
   await wait(600)
   const staleCloud = await resultColorDiagnostics()
@@ -570,20 +596,19 @@ try {
     'P326-08 禁用后 provider 从基础注册表注销',
     JSON.stringify(providersAfterDisable),
   )
-  expect((await command(STEEL_CLOUD_COMMAND).count()) === 0, 'P326-08 禁用后结果页云图命令消失')
-  // P331 起混凝土插件也注册了 `concrete.dc` provider：禁用钢插件后「结果云图」
-  // 组仍应存在（混凝土按钮在），但钢结构那一条必须消失。
+  expect((await command(STEEL_CLOUD_COMMAND).count()) === 0, 'P326-08 禁用后基础结果页无残留云图命令')
+  // P333：混凝土插件的云图也只在它自己的 Ribbon；基础结果页不再有动态组。
   expect(
-    (await command('struct.result.color.concrete.dc').count()) === 1,
-    'P326-08 禁用钢后混凝土结果云图命令仍在',
+    (await command('struct.result.color.concrete.dc').count()) === 0,
+    'P326-08 P333 后混凝土也不在结果页注册云图命令',
   )
   await selectTab('result')
   const resultGroupsAfterDisable = await page
     .locator('.bio-shell-ribbon-panel[data-tab="result"] .bio-shell-ribbon-group-label')
     .allTextContents()
   expect(
-    resultGroupsAfterDisable.includes('结果云图'),
-    'P326-08 禁用钢后「结果云图」组仍存在（混凝土 provider 仍在）',
+    !resultGroupsAfterDisable.includes('结果云图'),
+    'P326-08 禁用钢后基础结果页仍无「结果云图」组',
     resultGroupsAfterDisable.join(' / '),
   )
   const viewportAfterDisable = await viewportDiagnostics()
@@ -657,7 +682,7 @@ try {
 
   await bootPage('portal-frame', true)
   await selectTab('result')
-  await command(STEEL_CLOUD_COMMAND).click()
+  await clickSteelCloudViaRibbon()
   const cloudStarted = Date.now()
   await waitUntil(async () => {
     const diagnostics = await resultColorDiagnostics()

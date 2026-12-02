@@ -6,11 +6,11 @@
  *
  * 自起演示服务（端口 5436，隔离 /tmp/p296-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
- *  ① M0：独立 Ribbon「钢结构」、8 条命令、独立客户端模块可加载；
+ *  ① M0：独立 Ribbon「钢结构」、7 条命令（P333 移除范围与限制）、独立客户端模块可加载；
  *  ② M1：首选项/设计组/构件覆盖项 UI 与 API 保存、重开、继承表、恢复；
  *  ③ M2/M3：打开 `steel-frame` 夹具 → 求解 → 运行验算；站/组合/截面分类/
  *     GB 50017 判据（7.3.1、8.2.5-2、8.1.1-1）与 D/C；
- *  ④ M4：结果面板控制项/结果表/D-C 云图/导出 CSV；
+ *  ④ M4：结果对话框控制项/结果表/D-C 统计/导出 CSV（P333 无 D/C 云图页签）；
  *  ⑤ M5：AI 工具（11 条，无运行验算）、只读/写盘确认、手册已登记；
  *     解耦（基础包无 steel-design import；禁用插件后基础结构照常、/api/steel 503）。
  *
@@ -201,7 +201,7 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="steel."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 8, 'M0 独立页签 8 条命令', commandIds.join(','))
+  expect(commandIds.length === 7, 'P333 独立页签 7 条命令（移除范围与限制）', commandIds.join(','))
   for (const id of [
     'steel.preferences',
     'steel.groups',
@@ -210,8 +210,8 @@ try {
     'steel.results',
     'steel.cloud',
     'steel.export',
-    'steel.limits',
   ]) {
+  expect(!commandIds.includes('steel.limits'), 'P333「范围与限制」命令已移除')
     expect(commandIds.includes(id), `M0 命令存在：${id}`)
   }
   expect(!commandIds.some((id) => /run_steel_design/.test(id)), 'M5 命令表没有 struct.run_steel_design')
@@ -339,6 +339,12 @@ try {
   await page.locator('.bio-shell-ribbon-button[data-command="steel.results"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '结果对话框出现')
   const resultsDialog = page.locator('.bio-steel-dialog-shell')
+  // P333：打开不取数，默认控制项；点「查询」后才加载一页行。
+  const queryResults = async () => {
+    await resultsDialog.getByRole('button', { name: '查询', exact: true }).click()
+    await wait(500)
+  }
+  await queryResults()
   await waitUntil(async () => (await resultsDialog.innerText()).includes('构件 3'), '结果对话框显示 3 根构件')
   expect((await resultsDialog.innerText()).includes('构件 3'), 'M4 结果对话框显示 3 根构件')
   expect((await page.locator('.bio-slot-right .bio-tab', { hasText: '钢结构' }).count()) === 0, 'P308 右栏无钢结构标签（结果不占右栏）')
@@ -381,6 +387,7 @@ try {
   // P331：`steel.results` 打开的是「结果表」页签（运行验算不再自动弹控制项）。
   // 先切回「控制项」再验证每构件控制行。
   await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: '控制项' }).click()
+  await queryResults()
   await wait(300)
   await page.screenshot({ path: resolve(HERE, 'p296-results.png') })
   const governingRows = await page.locator('.bio-steel-dialog-shell .bio-steel-panel tbody tr').count()
@@ -391,30 +398,30 @@ try {
 
   const panelTabs = page.locator('.bio-steel-dialog-shell .bio-steel-tab')
   await panelTabs.filter({ hasText: '结果表' }).click()
+  await queryResults()
   const table = page.locator('.bio-steel-dialog-shell table[aria-rowcount]').first()
   const rowCount = async () => Number((await table.getAttribute('aria-rowcount')) ?? '0')
   // P329 起结果表是虚拟滚动：DOM 里只渲染可见行，总行数看 `aria-rowcount`
-  // （数据行 + 1 行表头）。不能再用 tbody tr 数量断言 42。
+  // （数据行 + 1 行表头）。P333 起要先用「查询」取一页（默认 200 行）。
   await waitUntil(async () => (await rowCount()) === 43, 'M4 结果表 42 行', 15000)
   expect(true, 'M4 结果表 3×7×2=42 行')
-  const memberFilter = page.locator('.bio-steel-dialog-shell .bio-steel-panel select').first()
-  await memberFilter.selectOption('3')
-  await waitUntil(async () => (await rowCount()) === 15, 'M4 构件筛选后 14 行', 15000)
-  expect(true, 'M4 构件筛选后 14 行（7 站×2 组合）')
-  const statusFilter = page.locator('.bio-steel-dialog-shell .bio-steel-panel select').nth(1)
+  // P333：筛选改为六维交集，选完再点「查询」才生效。
+  const statusFilter = page.locator('.bio-steel-dialog-shell select[aria-label="状态"]')
   await statusFilter.selectOption('fail')
-  await waitUntil(async () => (await rowCount()) === 1, 'M4 状态筛选 fail = 0 行', 15000)
+  await queryResults()
+  // 0 行时结果视图显示空态而不是空表；用文案断言（不再有 aria-rowcount）。
+  await waitUntil(
+    async () => (await page.locator('.bio-steel-dialog-shell .bio-steel-empty').innerText()).includes('没有逐站结果'),
+    'M4 状态筛选 fail = 0 行',
+    15000,
+  )
   expect(true, 'M4 状态筛选 fail = 0 行（全部通过）')
-  await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
-  await wait(200)
-
-  // P331：旧对话框的「D/C 云图」页签仍保留（结果表入口），先验证它。
-  await page.locator('.bio-shell-ribbon-button[data-command="steel.results"]').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '结果对话框（云图页签）')
-  await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: 'D/C 云图' }).click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell svg.bio-steel-cloud').count()) === 1, 'D/C 云图对话框')
-  expect((await page.locator('.bio-steel-dialog-shell svg.bio-steel-cloud path').count()) === 3, 'M4 D/C 云图 3 条构件线')
-  await page.screenshot({ path: resolve(HERE, 'p296-cloud.png') })
+  await statusFilter.selectOption('')
+  await queryResults()
+  await waitUntil(async () => (await rowCount()) === 43, 'M4 清除筛选恢复 42 行', 15000)
+  expect((await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: 'D/C 云图' }).count()) === 0, 'P333 结果对话框没有 D/C 云图页签')
+  expect((await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: 'D/C 统计' }).count()) === 1, 'P333 结果对话框有 D/C 统计页签')
+  await page.screenshot({ path: resolve(HERE, 'p296-results.png') })
   await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
   await wait(200)
 
@@ -445,8 +452,10 @@ try {
   expect(download.suggestedFilename().endsWith('.csv'), 'M4 导出 CSV 文件下载', download.suggestedFilename())
   await page.locator('.bio-steel-dialog-shell').getByRole('button', { name: '关闭', exact: true }).click()
 
-  await page.locator('.bio-shell-ribbon-button[data-command="steel.limits"]').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell .bio-steel-panel').count()) === 1, '体系/限制对话框')
+  // P333：范围与限制命令已移除；体系/限制仍在结果对话框内。
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.results"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '结果对话框（体系/限制）')
+  await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: '体系/限制' }).click()
   // 面板节点先出现、内容随后渲染；等文案真正出现再断言，避免时序抖动。
   await waitUntil(
     async () =>
