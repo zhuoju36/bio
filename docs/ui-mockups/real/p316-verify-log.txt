@@ -136,14 +136,6 @@ PASS 结构·右栏：横向内边距统一 0 12px：["0px 12px"]
 PASS 结构·右栏：圆角统一 0px：["0px"]
 PASS 结构·右栏：下划线统一 2px：["2px"]
 PASS 结构·右栏：激活项有可见下划线：rgb(11, 110, 168)
-PASS 结构·属性子页签：存在标签：3
-PASS 结构·属性子页签：全部使用 .bio-tab 共享组件类：[true,true,true]
-PASS 结构·属性子页签：标签高度统一 28px：["28px"]
-PASS 结构·属性子页签：字号统一 12.5px：["12.5px"]
-PASS 结构·属性子页签：横向内边距统一 0 12px：["0px 12px"]
-PASS 结构·属性子页签：圆角统一 0px：["0px"]
-PASS 结构·属性子页签：下划线统一 2px：["2px"]
-PASS 结构·属性子页签：激活项有可见下划线：rgb(11, 110, 168)
 PASS 结构·底栏：存在标签：4
 PASS 结构·底栏：全部使用 .bio-tab 共享组件类：[true,true,true,true]
 PASS 结构·底栏：标签高度统一 28px：["28px"]
@@ -152,10 +144,13 @@ PASS 结构·底栏：横向内边距统一 0 12px：["0px 12px"]
 PASS 结构·底栏：圆角统一 0px：["0px"]
 PASS 结构·底栏：下划线统一 2px：["2px"]
 PASS 结构·底栏：激活项有可见下划线：rgb(11, 110, 168)
-PASS 结构：属性子页签三个（几何/物理/荷载）：3
-PASS 结构：属性子页签点击切换激活态：物理
-SHOT p316-struct-tabs.png
+PASS 结构：属性面板没有分类标签页（.bio-properties-tab）
+PASS 结构：属性面板没有 tablist
+PASS 结构：属性三块从上到下是几何 / 物理 / 荷载：["geometry","physical","loads"]
+PASS 结构：三块小标题正确：["几何","物理","荷载"]
+PASS 结构：三块同时可见（高度 > 0）：[39,48,87]
+SHOT p316-struct-properties.png
 PASS 0 pageerror / 0 非预期 console error：[]
 PASS 0 原生 dialog：[]
 
-P316 验收：155/155 PASS
+P316 验收：150/150 PASS
