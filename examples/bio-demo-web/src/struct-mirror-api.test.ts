@@ -149,7 +149,9 @@ function pointsOf(store: StructModelStore, id: number): readonly (readonly numbe
 
 test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤销', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  // 撤销后 `snapshot()` 是 v7 投影（v6 形状装不下 joint 身份，锚点会重新规范化）；
+  // 逐字段比较撤销结果用 v7 文档。
+  const beforeV7 = structuredClone(store.documentV7())
   const stepsBefore = store.commands.size
   const result = mirrorRequest(service, {
     targets: { memberIds: [2] },
@@ -187,7 +189,7 @@ test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤
   assert.equal(copyNodal.end, 'j', '节点荷载跟着换端')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(store.documentV7(), beforeV7)
 })
 
 test('mirror dryRun：只算影响预览，不写文档、不占撤销步、计数与执行一致', () => {

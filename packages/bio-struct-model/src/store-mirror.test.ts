@@ -450,28 +450,31 @@ test('mirror：面构件反转角点序，法向 = 原法向的镜像（Z=0 平�
   assert.ok(normalZ < 0, `副本法向应是 −Z（镜像后），实际 z 分量 ${String(normalZ)}`)
 })
 
-test('mirror：三角面反转后原 j 端不再是端点 → 端部支座 / 荷载跳过并计数', () => {
+test('mirror：三角面反转角点后，角点上的支座 / 节点荷载仍锚到同一个物理角点', () => {
+  // v7 的支座 / 结点荷载锚 joint id。三角面镜像时角点序反转，但每个角点仍然
+  // 有对应的新 joint，所以锚在 j 角点上的支座 / 荷载会跟着**同一个物理角点**
+  // 复制过去（v6 的 member-end 锚点在反转后会"找不到 j 端"，v7 不再有这个问题）。
   const store = StructModelStore.from(triangleDocument())
   const before = store.snapshot()
   const result = store.mirrorCopySelection(
     mirror({ targets: { memberIds: [1] }, plane: Z0 }),
   )
   assert.equal(result.counts.members, 1)
-  assert.equal(result.counts.supports, 0)
-  assert.equal(result.counts.skippedSupports, 1)
-  assert.equal(result.counts.loads, 1, '面荷载照常复制（没有端部语义）')
-  assert.equal(result.counts.skippedLoads, 1, '锚在 j 端的节点荷载被跳过')
-  assert.equal(result.counts.skipped, 2)
-  const warnings = result.warnings.join('\n')
-  assert.match(warnings, /镜像换端/)
+  assert.equal(result.counts.supports, 1, '角点上的支座复制到副本')
+  assert.equal(result.counts.skippedSupports, 0)
+  assert.equal(result.counts.loads, 2, '节点荷载与面荷载都复制（没有端部语义损失）')
+  assert.equal(result.counts.skippedLoads, 0)
+  assert.equal(result.counts.skipped, 0)
   // 原件支座 / 荷载不动：快照里新增的是副本条目，原条目前缀逐位相同。
-  assert.deepEqual(store.snapshot().supports, before.supports, '支座被全部跳过，原件不动')
   const originalLoads = before.patterns[0]?.loads ?? []
   assert.deepEqual(
     store.snapshot().patterns[0]?.loads.slice(0, originalLoads.length),
     originalLoads,
     '原荷载条目逐位不变（副本条目追加在后面）',
   )
+  // v6 投影表达不了"支座锚在三角面的一个非对角角点"，会丢弃副本支座；
+  // v7 文档里它确实存在（派生直接消费 v7）。
+  assert.equal(store.documentV7().supports.length, 2)
 })
 
 /* ─────────────────────────── 拒绝 / warning ─────────────────────────── */
@@ -570,7 +573,11 @@ test('mirror：非双对称截面给 warning 并计数；双对称截面不报',
 
 test('mirror：支座 / 节点荷载 / 强制位移端部换端，线 / 温度荷载原样复制', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = store.snapshot()
+  // v6 快照在 v7 上是**投影**：同一坐标上的冻结锚点按"member id 最小、end 优先 i"
+  // 规范化。逐字段比较原件要用投影后的视图（构造后第一次编辑前的原始输入与
+  // 编辑后的投影可能不同，这是 v6 形状装不下 joint 身份造成的，不是本次编辑
+  // 改了原件）。
+  const before = StructModelStore.from(store.documentV7()).snapshot()
   const result = store.mirrorCopySelection(
     mirror({ targets: { memberIds: [2] }, plane: X_FAR }),
   )
@@ -657,17 +664,17 @@ test('mirror：连接两端都在副本几何内才复制（端点按反射坐�
 
 test('mirror：一条命令一步撤销（恢复 nextId 与全部附属对象），重做重放', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = store.snapshot()
+  const before = structuredClone(store.documentV7())
   const stepsBefore = store.commands.size
   store.mirrorCopySelection(mirror({ targets: { memberIds: [2] }, plane: X_FAR }))
   assert.equal(store.commands.size, stepsBefore + 1)
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.snapshot(), before, '撤销后逐字段回到镜像前（含 nextId）')
+  assert.deepEqual(store.documentV7(), before, '撤销后 v7 文档逐字段回到镜像前（含 nextId / nextJointId）')
   assert.equal(store.commands.size, stepsBefore)
   assert.equal(store.redo(), true)
-  assert.equal(store.snapshot().members.length, before.members.length + 1)
+  assert.equal(store.documentV7().members.length, before.members.length + 1)
   // 新 id：构件 30 + 复制到副本 i 端的支座 31 → nextId 32。
-  assert.equal(store.snapshot().nextId, before.nextId + 2)
+  assert.equal(store.documentV7().nextId, before.nextId + 2)
 })
 
 test('mirror：预览与执行同源，不写文档、不占撤销步', () => {

@@ -26,6 +26,7 @@ import {
   memberJointCountsOf,
   memberAnchorPoints,
   migrateProjectDocument,
+  migrateV6ToV7,
   nodeKey,
   normalizeNodeRefs,
   responseSpectrumDefinitionIssues,
@@ -190,11 +191,11 @@ export interface TranslateMembersCommand {
 export type TransformKind = 'translate' | 'rotate'
 
 /**
- * 节点簇的**联动策略**（设计文档 §8.2）。
+ * joint 的**联动策略**（设计文档 §8.2）。
  *
- * - `auto`（缺省）：按"引用该节点的对象是否**全部**在选中集里"自动决定——
- *   全部在 → 整块刚性移动；只有部分在 → 只改选中对象的引用（拆开共享节点）；
- *   节点被显式选中 → 该坐标上的所有引用一起动；
+ * - `auto`（缺省）：按"引用该 joint 的对象是否**全部**在选中集里"自动决定——
+ *   全部在 → 整块刚性移动；只有部分在 → 只改选中对象的引用（拆开共享 joint）；
+ *   joint 被显式选中 → 它上面的所有引用一起动；
  * - `linked`：只要选中了该坐标上的任一对象，该坐标上的**所有**引用一起动；
  * - `detach`：只改选中对象的引用，未选中的留在原坐标（强制拆开）。
  *
@@ -206,9 +207,9 @@ export type TransformMode = 'auto' | 'linked' | 'detach'
 /**
  * 变换的目标选择（设计文档 §1.1 / §4.2）。
  *
- * 展开单位是**节点簇集合**：构件 → 它的控制点（frame points / surface
- * corners / solid vertices）、连接 → 端点坐标、`points` → 直接给定的坐标簇。
- * `all: true` 表示整个模型。
+ * 展开单位是 **joint 集合**：构件 → 它引用的全部 joint（端点 + 内部连接点）、
+ * 连接 → 两端 joint、`jointIds` → 直接给定的结点、`points` / `jointKeys` →
+ * 按坐标（1e-6 m 容差）匹配到的 joint。`all: true` 表示整个模型。
  *
  * 同一件事只有一种写法：`all` 与具体目标**不能同时给**（否则"以谁为准"
  * 没有答案），`memberIds` / `linkIds` 也不能是空数组（空数组不是"什么都不动"
@@ -222,10 +223,21 @@ export interface TransformTargets {
    * 各自解析）；省略 = 不按连接选择。
    */
   readonly linkIds?: readonly number[]
-  /** 显式选中的节点坐标（米；按 `nodeKey` 容差匹配到坐标簇）。 */
+  /**
+   * 显式选中的 **joint id**（v7 一等实体）。
+   *
+   * 与 `memberIds` / `linkIds` 并列：按 id 选中节点时**不经过坐标换算**，
+   * 因此拆开后的同坐标结点（`splitJoint` 的结果）也能被精确选中。显式选中
+   * 一个 joint = 它上面的**全部引用**一起移动（与 `points` 的坐标簇语义一致）。
+   *
+   * 编辑端点（HTTP / 客户端）优先发 `jointIds`；`points` / `jointKeys` 保留给
+   * 只持有坐标的旧调用方（按 1e-6 m 容差解析成 joint 集合）。
+   */
+  readonly jointIds?: readonly number[]
+  /** 显式选中的节点坐标（米；按 `nodeKey` 容差匹配到 joint 的坐标）。 */
   readonly points?: readonly Point3[]
   /**
-   * 显式选中的节点簇键（`nodeKey` 的结果，形如 `"0,0,4000000"`）。
+   * 显式选中的结点坐标键（`nodeKey` 的结果，形如 `"0,0,4000000"`）。
    *
    * 给已经持有键的调用方（工具 / 脚本 / 单测）用；一般调用请用 {@link points}，
    * 坐标更直观也不依赖内部量化口径。
@@ -240,20 +252,20 @@ export interface TransformTargets {
  * {@link GeometryMoveCounts}：同一个"移动了 N 个构件"不能在工具、服务端与
  * 界面之间各说各话）。
  *
- * **节点簇**是坐标（按 {@link NODE_SNAP_TOLERANCE} 合并后的坐标簇），不是
- * 派生结点、也不是文档实体——文档层没有结点实体（见 `isolatedNodes` 的说明）。
+ * 计数口径以 **v7 的 joint 身份**为准（joint id 稳定、拆开后的同坐标结点
+ * 是两个身份）：
  *
- *  - `joints`：坐标真的变了的**节点簇**数（一个坐标簇只计 1，不论被多少对象引用）；
- *  - `members`：几何真的变了的**构件**数（同一根构件多个控制点命中只计 1）；
- *  - `points`：被改写坐标的**构件控制点引用**数（`points` / `corners` / `vertices`
- *    各出现一次算一次；面的 `points[0]` 与 `corners[0]` 是同一物理节点但分属两个
- *    字段，两处都写，因此计 2——与 `GeometryMoveCounts.points` 同一口径）；
- *  - `links` / `rigidLinks`：有端点坐标被改写的连接 / 刚性连接**条数**；
- *  - `isolatedNodes`：被改写的孤立锚点条目数；
- *  - `groupRefs`：被改写的 `Group.nodeRefs` 引用条目数（跨全部组求和）；
- *  - `splitNodes`：被**拆开**的节点簇数（该坐标上部分引用走了、部分留下）；
- *  - `mergedNodes`：变换后与某个**未移动**节点簇重合、按 1e-6 m 容差合并的节点簇数
- *    （合并后写入的是那个已有节点的精确坐标，不再有"两个相差 1e-16 的坐标"）。
+ *  - `joints`：坐标真的变了的 **joint 数**（整体移动改它的坐标；拆开时源 joint
+ *    留给未选中引用、选中引用拿新 joint，仍只计 1）；
+ *  - `members`：几何真的变了的**结构构件**数（不含 Link）；
+ *  - `points`：坐标真的变了的**构件端点 joint 引用**数（内部连接点不算 points）；
+ *  - `links` / `rigidLinks`：有端点被改写的 **Link 构件** / 刚性连接**条数**；
+ *  - `isolatedNodes`：被移动的、**没有任何构件引用**的 joint 数；
+ *  - `groupRefs`：跟随移动的 `Group.jointIds` 引用条目数（跨全部组求和）；
+ *  - `splitNodes`：被**拆开**的 joint 数（未选中引用保留原 joint id，选中引用
+ *    拿新 joint id）；
+ *  - `mergedNodes`：变换后与某个**仍然存活**的 joint 坐标重合、按 1e-6 m 容差
+ *    合并到它的 joint 数（写入的是那个已有 joint 的精确坐标）。
  */
 export interface TransformCounts {
   readonly joints: number
@@ -290,7 +302,7 @@ export function emptyTransformCounts(): TransformCounts {
  *  - `translate`：`delta`（米，全局坐标）；
  *  - `rotate`：`angle`（**度**，右手定则为正）绕 `pivot` 与 `axis`。
  *
- * `pivot` 省略 = 选中对象（实际参与变换的节点簇）**包围盒中心**——这是数值面板
+ * `pivot` 省略 = 选中对象（实际参与变换的 joint）**包围盒中心**——这是数值面板
  * 的默认选项，也让"绕自己转"在 API / 工具里有一种确定写法。显式给 `[0,0,0]`
  * 才是绕全局原点。
  *
@@ -305,7 +317,7 @@ export interface TransformCommand {
   readonly mode?: TransformMode
   /** `translate` 的平移量（米，全局坐标）。 */
   readonly delta?: Point3
-  /** 旋转中心（米）；省略 = 参与变换的节点簇包围盒中心。 */
+  /** 旋转中心（米）；省略 = 参与变换的 joint 包围盒中心。 */
   readonly pivot?: Point3
   /** 旋转轴（任意非零向量，内部归一化）；`rotate` 必填。 */
   readonly axis?: Point3
@@ -333,11 +345,6 @@ export interface TransformPreview {
   readonly warnings: readonly string[]
   readonly blocked: readonly DocumentIssue[]
 }
-
-/** 构件几何字段（变换与收集坐标共用一份清单，避免两处漏字段）。 */
-const MEMBER_GEOMETRY_FIELDS = ['points', 'corners', 'vertices'] as const
-
-type MemberGeometryField = (typeof MEMBER_GEOMETRY_FIELDS)[number]
 
 /** 替换构件截面引用；`undefined` 表示清除该属性（而不是把键设为 undefined）。 */
 function withSection(member: StructMember, sectionId: number | undefined): StructMember {
@@ -1807,96 +1814,74 @@ function findBy<T extends { readonly id: number }>(
   return entities.find((candidate) => candidate.id === id)
 }
 
-/* ─────────────── 三维变换：节点簇语义与矩阵（P7.9） ─────────────── */
+/* ═══════════════ 三维变换：joints 一等实体语义与矩阵（P7.9 / P20） ═══════════════ */
 
-/** 引用一个节点簇的对象（构件控制点 / 连接端点 / 孤立锚点）。 */
-interface TransformNodeRef {
-  readonly kind: 'member' | 'link' | 'rigidLink' | 'isolated'
-  /** 构件 / 连接 / 刚性连接的 id；孤立锚点用它在 `isolatedNodes` 里的下标。 */
-  readonly ownerId: number
-  /** 引用在这次变换里的稳定身份（`m:<id>:points:<i>` 等）。 */
-  readonly refKey: string
+/** 引用一个 joint 的构件控制点（端点 / 内部连接点）。 */
+interface JointMemberRef {
+  readonly memberId: number
+  /** true = Link 构件（v7 的 `kind:'link'`）。 */
+  readonly link: boolean
+  /** true = 构件的内部连接点（`interiorJoints`），不是端点。 */
+  readonly interior: boolean
 }
 
-/** 一个节点簇：按 {@link nodeKey} 合并后的坐标 + 引用它的全部对象。 */
-interface TransformNodeBucket {
-  readonly key: string
-  readonly point: Point3
-  readonly refs: TransformNodeRef[]
-}
-
-function memberRefKey(memberId: number, field: MemberGeometryField, index: number): string {
-  return `m:${String(memberId)}:${field}:${String(index)}`
-}
-
-function linkRefKey(linkId: number, index: number): string {
-  return `l:${String(linkId)}:${String(index)}`
-}
-
-function rigidLinkRefKey(rigidLinkId: number, index: number): string {
-  return `r:${String(rigidLinkId)}:${String(index)}`
-}
-
-function isolatedRefKey(index: number): string {
-  return `s:${String(index)}`
+/** 一个 joint 的引用汇总（构件控制点 + 刚性连接）。 */
+interface JointReferenceEntry {
+  readonly memberRefs: JointMemberRef[]
+  readonly rigidLinkIds: number[]
 }
 
 /**
- * 收集文档里的**全部节点簇**（坐标按 `nodeKey` 去重）与各自的引用对象。
+ * 收集 `joint id → 引用它的构件控制点 / 刚性连接`。
  *
- * 顺序刻意按对象类型分组（构件 → Link → 刚性连接 → 孤立锚点），与
- * {@link collectJointCoordinates} 一致：错误消息里先列用户刚画过的构件端点。
+ * v7 的几何只有一份来源（`joints`），构件存的是引用。变换的"谁在动"因此
+ * 只需读引用关系，不再按坐标合并出节点簇：**joint id 就是身份**，拆开后的
+ * 同坐标结点也能被区分。
  */
-function collectTransformNodeBuckets(document: ProjectDocument): TransformNodeBucket[] {
-  const byKey = new Map<string, TransformNodeBucket>()
-  const add = (point: unknown, ref: TransformNodeRef): void => {
-    if (!isPoint3(point)) return
-    const key = nodeKey(point)
-    const bucket = byKey.get(key)
-    if (bucket === undefined) {
-      byKey.set(key, { key, point: [point[0], point[1], point[2]], refs: [ref] })
-      return
+function collectJointReferences(document: ProjectDocumentV7): Map<number, JointReferenceEntry> {
+  const byJoint = new Map<number, JointReferenceEntry>()
+  const ensure = (jointId: number): JointReferenceEntry => {
+    let entry = byJoint.get(jointId)
+    if (entry === undefined) {
+      entry = { memberRefs: [], rigidLinkIds: [] }
+      byJoint.set(jointId, entry)
     }
-    bucket.refs.push(ref)
+    return entry
   }
   for (const member of document.members) {
-    for (const field of MEMBER_GEOMETRY_FIELDS) {
-      const list: unknown = member[field]
-      if (!Array.isArray(list)) continue
-      for (let index = 0; index < list.length; index += 1) {
-        add(list[index], {
-          kind: 'member',
-          ownerId: member.id,
-          refKey: memberRefKey(member.id, field, index),
-        })
-      }
+    const link = member.kind === 'link'
+    for (const jointId of member.joints) {
+      if (typeof jointId !== 'number') continue
+      ensure(jointId).memberRefs.push({ memberId: member.id, link, interior: false })
     }
-  }
-  for (const link of document.links ?? []) {
-    const positions: unknown = link.positions
-    if (!Array.isArray(positions)) continue
-    for (let index = 0; index < positions.length; index += 1) {
-      add(positions[index], { kind: 'link', ownerId: link.id, refKey: linkRefKey(link.id, index) })
+    for (const jointId of member.interiorJoints ?? []) {
+      if (typeof jointId !== 'number') continue
+      ensure(jointId).memberRefs.push({ memberId: member.id, link, interior: true })
     }
   }
   for (const rigidLink of document.rigidLinks ?? []) {
-    const positions: unknown = rigidLink.positions
-    if (!Array.isArray(positions)) continue
-    for (let index = 0; index < positions.length; index += 1) {
-      add(positions[index], {
-        kind: 'rigidLink',
-        ownerId: rigidLink.id,
-        refKey: rigidLinkRefKey(rigidLink.id, index),
-      })
+    for (const jointId of [rigidLink.master, rigidLink.slave]) {
+      if (typeof jointId !== 'number') continue
+      ensure(jointId).rigidLinkIds.push(rigidLink.id)
     }
   }
-  const isolated: unknown = document.isolatedNodes
-  if (Array.isArray(isolated)) {
-    for (let index = 0; index < isolated.length; index += 1) {
-      add(isolated[index], { kind: 'isolated', ownerId: index, refKey: isolatedRefKey(index) })
-    }
+  return byJoint
+}
+
+/** joint 不存在时的可操作提示（列出前若干个 id + 坐标）。 */
+function jointIdHint(document: ProjectDocumentV7, limit = 12): string {
+  if (document.joints.length === 0) {
+    return '当前文档里还没有任何结点（joint）：请先画构件或点出结点，再变换它。'
   }
-  return [...byKey.values()]
+  const shown = document.joints
+    .slice(0, limit)
+    .map((joint) => `#${String(joint.id)} ${formatPoint(joint.coords)}`)
+  const rest =
+    document.joints.length > shown.length ? `…（共 ${String(document.joints.length)} 个结点）` : ''
+  return (
+    `可用结点（前 ${String(shown.length)} 个）：${shown.join('、')}${rest}。` +
+    '请先用 struct.list_joints 查准确 id，不要猜。'
+  )
 }
 
 /** 把未知值读成坐标数组；任何一项不合法就抛可操作错误。 */
@@ -1904,7 +1889,7 @@ function parseTransformPoints(raw: unknown, field: string): readonly Point3[] | 
   if (raw === undefined) return undefined
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new Error(
-      `${field} 必须是非空坐标数组（每项 [x,y,z]，米；按 1e-6 m 容差匹配节点簇），` +
+      `${field} 必须是非空坐标数组（每项 [x,y,z]，米；按 1e-6 m 容差匹配 joint），` +
         `实际 ${describeValue(raw)}。`,
     )
   }
@@ -1946,7 +1931,7 @@ function parseTransformIds(raw: unknown, field: string): readonly number[] | und
   return ids
 }
 
-/** 把未知值读成节点簇键数组（`nodeKey` 的字符串形式）。 */
+/** 把未知值读成结点坐标键数组（`nodeKey` 的字符串形式）。 */
 function parseTransformJointKeys(raw: unknown): readonly string[] | undefined {
   if (raw === undefined) return undefined
   if (!Array.isArray(raw) || raw.length === 0) {
@@ -1965,7 +1950,7 @@ function parseTransformJointKeys(raw: unknown): readonly string[] | undefined {
   return keys
 }
 
-/** 解析后的变换命令（目标已经展开成三类 id 集合 + 显式坐标键）。 */
+/** 解析后的变换命令（目标已经展开成四类 id 集合 + 待解析的坐标键）。 */
 interface ParsedTransform {
   readonly kind: TransformKind
   readonly mode: TransformMode
@@ -1973,6 +1958,7 @@ interface ParsedTransform {
   readonly memberIds: ReadonlySet<number>
   readonly linkIds: ReadonlySet<number>
   readonly rigidLinkIds: ReadonlySet<number>
+  readonly jointIds: ReadonlySet<number>
   readonly explicitKeys: ReadonlySet<string>
   readonly delta: Point3 | undefined
   readonly pivot: Point3 | undefined
@@ -1981,16 +1967,17 @@ interface ParsedTransform {
 }
 
 /**
- * 校验并解析一次变换命令（**不**读文档结构，只校验命令自身与 id 存在性）。
+ * 校验并解析一次变换命令（v7：目标可以是 `memberIds` / `linkIds` /
+ * `jointIds` / `points` / `jointKeys` / `all`）。
  *
  * 错误消息一律说明"改哪个字段、改成什么"，因为服务端 / 工具 / 界面共用这一份
  * 消息：错误里出现"出错了"就没人能改对。
  */
-function parseTransformCommand(document: ProjectDocument, command: unknown): ParsedTransform {
+function parseTransformCommandV7(document: ProjectDocumentV7, command: unknown): ParsedTransform {
   if (!isRecord(command)) {
     throw new Error(
       '变换需要 { kind, targets, … } 对象：kind = translate | rotate；' +
-        'targets = { memberIds? , linkIds?, points?, all? }。',
+        'targets = { memberIds?, linkIds?, jointIds?, points?, all? }。',
     )
   }
   const kind: unknown = command['kind']
@@ -2005,8 +1992,8 @@ function parseTransformCommand(document: ProjectDocument, command: unknown): Par
   if (rawMode !== 'auto' && rawMode !== 'linked' && rawMode !== 'detach') {
     throw new Error(
       `mode=${describeValue(rawMode)} 不受支持；可用值：` +
-        'auto（按"引用该节点的对象是否全选"自动联动 / 拆开）、' +
-        'linked（共享节点的全部引用一起动）、detach（只改选中对象的引用）。',
+        'auto（按"引用该结点的对象是否全选"自动联动 / 拆开）、' +
+        'linked（共享结点的全部引用一起动）、detach（只改选中对象的引用）。',
     )
   }
 
@@ -2014,7 +2001,7 @@ function parseTransformCommand(document: ProjectDocument, command: unknown): Par
   if (!isRecord(targets)) {
     throw new Error(
       `targets 必须是对象（实际 ${describeValue(targets)}）：` +
-        '{ memberIds?: number[], linkIds?: number[], points?: [x,y,z][], all?: true }。',
+        '{ memberIds?: number[], linkIds?: number[], jointIds?: number[], points?: [x,y,z][], all?: true }。',
     )
   }
   const rawAll: unknown = targets['all']
@@ -2024,32 +2011,42 @@ function parseTransformCommand(document: ProjectDocument, command: unknown): Par
   const all = rawAll === true
   const memberIdList = parseTransformIds(targets['memberIds'], 'targets.memberIds')
   const linkIdList = parseTransformIds(targets['linkIds'], 'targets.linkIds')
+  const jointIdList = parseTransformIds(targets['jointIds'], 'targets.jointIds')
   const pointList = parseTransformPoints(targets['points'], 'targets.points')
   const jointKeyList = parseTransformJointKeys(targets['jointKeys'])
   const hasConcrete =
     memberIdList !== undefined ||
     linkIdList !== undefined ||
+    jointIdList !== undefined ||
     pointList !== undefined ||
     jointKeyList !== undefined
   if (all && hasConcrete) {
     throw new Error(
       'targets 同时给了 all: true 与具体目标：这是两种互斥的选择方式，' +
-        '请只给一种（整个模型用 all: true；部分对象用 memberIds / linkIds / points）。',
+        '请只给一种（整个模型用 all: true；部分对象用 memberIds / linkIds / jointIds / points）。',
     )
   }
   if (!all && !hasConcrete) {
     throw new Error(
-      '没有选中任何对象：targets 需要 memberIds / linkIds / points / jointKeys 之一，' +
+      '没有选中任何对象：targets 需要 memberIds / linkIds / jointIds / points / jointKeys 之一，' +
         '或 all: true（整个模型）。',
     )
   }
 
   const memberIds = new Set<number>()
   for (const id of memberIdList ?? []) {
-    if (findBy(document.members, id) === undefined) {
+    const member = findBy(document.members, id)
+    if (member === undefined) {
       throw new Error(
-        `targets.memberIds 里有不存在的构件 ${id}（可能已被删除或编号抄错）；` +
-          '请先用 struct.get_document 重新定位构件 id。',
+        `targets.memberIds 里有不存在的构件 ${String(id)}（可能已被删除或编号抄错）；` +
+          '请先用 struct.get_document 重新定位构件 id。' +
+          memberIdHintV7(document),
+      )
+    }
+    if (member.kind === 'link') {
+      throw new Error(
+        `targets.memberIds 里的 ${String(id)} 是连接（Link，v7 的 members[].kind='link'）：` +
+          '连接请用 targets.linkIds 选中。',
       )
     }
     memberIds.add(id)
@@ -2057,7 +2054,8 @@ function parseTransformCommand(document: ProjectDocument, command: unknown): Par
   const linkIds = new Set<number>()
   const rigidLinkIds = new Set<number>()
   for (const id of linkIdList ?? []) {
-    if (findBy(document.links ?? [], id) !== undefined) {
+    const member = document.members.find((candidate) => candidate.id === id)
+    if (member !== undefined && member.kind === 'link') {
       linkIds.add(id)
       continue
     }
@@ -2066,8 +2064,18 @@ function parseTransformCommand(document: ProjectDocument, command: unknown): Par
       continue
     }
     throw new Error(
-      `targets.linkIds 里有不存在的连接 / 刚性连接 ${id}；` +
+      `targets.linkIds 里有不存在的连接 / 刚性连接 ${String(id)}；` +
         '连接与刚性连接共用 id 空间，请用 struct.get_document 查真实 id。',
+    )
+  }
+  const jointIds = new Set<number>()
+  for (const id of jointIdList ?? []) {
+    if (document.joints.some((joint) => joint.id === id)) {
+      jointIds.add(id)
+      continue
+    }
+    throw new Error(
+      `targets.jointIds 里有不存在的结点 ${String(id)}；` + jointIdHint(document),
     )
   }
   const explicitKeys = new Set<string>()
@@ -2088,6 +2096,7 @@ function parseTransformCommand(document: ProjectDocument, command: unknown): Par
       memberIds,
       linkIds,
       rigidLinkIds,
+      jointIds,
       explicitKeys,
       delta: [delta[0], delta[1], delta[2]],
       pivot: undefined,
@@ -2134,12 +2143,23 @@ function parseTransformCommand(document: ProjectDocument, command: unknown): Par
     memberIds,
     linkIds,
     rigidLinkIds,
+    jointIds,
     explicitKeys,
     delta: undefined,
     pivot,
     axis: [rawAxis[0], rawAxis[1], rawAxis[2]],
     angle: rawAngle,
   }
+}
+
+/** 构件 id 的可用值提示（v7：连接是 members 里 kind='link' 的条目）。 */
+function memberIdHintV7(document: ProjectDocumentV7, limit = 10): string {
+  const members = document.members.filter((member) => member.kind !== 'link')
+  const shown = members.slice(0, limit).map((member) => `#${String(member.id)}`)
+  const rest = members.length > shown.length ? ' …' : ''
+  return shown.length === 0
+    ? '当前文档还没有构件：请先画构件再变换。'
+    : `当前构件 id：${shown.join('、')}${rest}（用 struct.get_document 查完整清单）。`
 }
 
 /** 坐标/向量的仿射变换：`point` 用于坐标，`vector` 用于全局向量（旋转轴偏移）。 */
@@ -2160,7 +2180,7 @@ function translationMapper(delta: Point3): TransformMapper {
   }
 }
 
-/** 恒等映射：复制不带 transform 时用（副本与原件完全重合，但几何是独立数组）。 */
+/** 恒等映射：复制不带 transform 时用（副本与原件坐标重合，但 joint 身份独立）。 */
 const identityMapper: TransformMapper = { point: (point) => [point[0], point[1], point[2]] }
 
 /**
@@ -2202,11 +2222,7 @@ function rotationMapper(pivot: Point3, axis: Point3, angleDegrees: number): Tran
   }
   return {
     point: (point) => {
-      const rotated = rotate([
-        point[0] - pivot[0],
-        point[1] - pivot[1],
-        point[2] - pivot[2],
-      ])
+      const rotated = rotate([point[0] - pivot[0], point[1] - pivot[1], point[2] - pivot[2]])
       return [pivot[0] + rotated[0], pivot[1] + rotated[1], pivot[2] + rotated[2]]
     },
     vector: rotate,
@@ -2217,11 +2233,11 @@ function rotationMapper(pivot: Point3, axis: Point3, angleDegrees: number): Tran
  * 关于平面的**反射**映射（P7.11）：R(x) = x − 2·((x − p)·n)·n，n 为单位法向。
  *
  * 反射的行列式是 −1（会翻转手性），所以这个映射**只用于镜像复制**的副本几何；
- * 手性后处理（frame 交换 i/j、surface 反转角点序）在 `copyMember` 里单独做，
- * 不在这里偷偷改点序——映射函数只负责几何，端序 / 角点序属于构件语义。
+ * 手性后处理（frame 交换 i/j、surface 反转角点序）在复制路径里单独做，不在这里
+ * 偷偷改点序——映射函数只负责几何，端序 / 角点序属于构件语义。
  *
  * `vector` 给出同一线性部分的反射：端部刚臂偏移是**全局向量**，镜像后要跟着
- * 反射（i 端偏移映到 j 端，见 `copyMember` 里的换端）。
+ * 反射（i 端偏移映到 j 端，见复制路径里的换端）。
  *
  * 轴对齐平面（X=0 / Y=0 / Z=0）的反射是精确的符号翻转；任意法向由上述公式
  * 给出。`−0` 统一归成 `+0`：数值等价，但 JSON / 快照逐位比较会把它当成两个值。
@@ -2278,117 +2294,24 @@ function boundingBoxCenter(points: readonly Point3[]): Point3 | undefined {
   return [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2]
 }
 
-/** 按 `nodeKey` 去重（合并后两个锚点可能落到同一坐标，文档里只保留一条）。 */
-function dedupeNodePoints(points: readonly Point3[]): readonly Point3[] {
-  const seen = new Set<string>()
-  const out: Point3[] = []
-  for (const point of points) {
-    const key = nodeKey(point)
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(point)
-  }
-  return out
-}
-
-/** 构件的全部控制点是否都在这轮变换里改了坐标（= 整根刚性变换）。 */
-function memberRigidlyMoved(
-  member: StructMember,
-  newPointByRef: ReadonlyMap<string, Point3>,
-): boolean {
-  let occurrences = 0
-  for (const field of MEMBER_GEOMETRY_FIELDS) {
-    const list: unknown = member[field]
-    if (!Array.isArray(list)) continue
-    for (let index = 0; index < list.length; index += 1) {
-      occurrences += 1
-      if (!newPointByRef.has(memberRefKey(member.id, field, index))) return false
-    }
-  }
-  return occurrences > 0
-}
-
 /**
- * 重写一根构件的几何（`points` / `corners` / `vertices`），返回新构件与改写的
- * 控制点引用数；没有任何引用命中时返回 `undefined`（保持原对象，避免给快照造
- * 无意义的新数组）。
+ * 把构件端部刚臂偏移当作**全局向量**做映射（旋转 / 镜像时用）。
+ *
+ * 平移不改变向量（`mapVector` 缺省），此时返回原对象，调用方据此避免写一个
+ * 无变化的新字段。没有任何可读端时也返回原对象（畸形偏移交给校验器）。
  */
-function rewriteMemberGeometry(
-  member: StructMember,
-  newPointByRef: ReadonlyMap<string, Point3>,
+function mappedMemberOffsets(
+  offsets: DocumentMemberV7['offsets'],
   mapVector: ((vector: Point3) => Point3) | undefined,
-): { readonly member: StructMember; readonly points: number } | undefined {
-  let points = 0
-  const rewriteList = (field: MemberGeometryField): readonly Point3[] | undefined => {
-    const list: unknown = member[field]
-    if (!Array.isArray(list)) return undefined
-    let touched = 0
-    const next = list.map((point, index) => {
-      if (!isPoint3(point)) return point
-      const replacement = newPointByRef.get(memberRefKey(member.id, field, index))
-      if (replacement === undefined) return point
-      touched += 1
-      return replacement
-    })
-    if (touched === 0) return undefined
-    points += touched
-    return next
-  }
-  const nextPoints = rewriteList('points')
-  const nextCorners = rewriteList('corners')
-  const nextVertices = rewriteList('vertices')
-  if (points === 0) return undefined
-
-  // 只有整根构件刚性变换时端部刚臂才跟着转：只移动一端（拆开共享节点）时构件
-  // 形状已被改变，此时旋转偏移会让端面跑到一个与两端几何无关的位置。
-  let nextOffsets = member.offsets
-  const currentOffsets = member.offsets
-  if (mapVector !== undefined && memberRigidlyMoved(member, newPointByRef)) {
-    const i = isPoint3(currentOffsets?.i) ? mapVector(currentOffsets.i) : undefined
-    const j = isPoint3(currentOffsets?.j) ? mapVector(currentOffsets.j) : undefined
-    if (i !== undefined || j !== undefined) {
-      nextOffsets = {
-        ...(i === undefined ? {} : { i }),
-        ...(j === undefined ? {} : { j }),
-      }
-    }
-  }
-
+): DocumentMemberV7['offsets'] {
+  if (offsets === undefined || mapVector === undefined) return offsets
+  const i = isPoint3(offsets.i) ? mapVector(offsets.i) : undefined
+  const j = isPoint3(offsets.j) ? mapVector(offsets.j) : undefined
+  if (i === undefined && j === undefined) return offsets
   return {
-    member: {
-      ...member,
-      // 与 `translateMemberGeometry` 同一立场：可选的 `points` / `corners` /
-      // `vertices` 不能在省略时写成 `undefined`，否则快照往返会多出一个键。
-      ...(nextPoints === undefined ? {} : { points: nextPoints }),
-      // 上面只逐项替换**原有数组**的元素、不增删，因此形状（3 / 4 个角点）不变，
-      // 收窄成 `SurfaceCorners` 是安全的。
-      ...(nextCorners === undefined ? {} : { corners: nextCorners as SurfaceCorners }),
-      ...(nextVertices === undefined ? {} : { vertices: nextVertices }),
-      ...(nextOffsets === undefined || nextOffsets === currentOffsets
-        ? {}
-        : { offsets: nextOffsets }),
-    },
-    points,
+    ...(i === undefined ? {} : { i }),
+    ...(j === undefined ? {} : { j }),
   }
-}
-
-/** 重写一条 Link / 刚性连接的两端坐标；两端都没命中返回 `undefined`。 */
-function rewriteTransformPositions(
-  positions: unknown,
-  refKeyOf: (index: number) => string,
-  newPointByRef: ReadonlyMap<string, Point3>,
-): readonly [Point3, Point3] | undefined {
-  if (!Array.isArray(positions) || positions.length !== 2) return undefined
-  const first = positions[0]
-  const second = positions[1]
-  if (!isPoint3(first) || !isPoint3(second)) return undefined
-  const nextFirst = newPointByRef.get(refKeyOf(0)) ?? first
-  const nextSecond = newPointByRef.get(refKeyOf(1)) ?? second
-  if (nextFirst === first && nextSecond === second) return undefined
-  return [
-    [nextFirst[0], nextFirst[1], nextFirst[2]],
-    [nextSecond[0], nextSecond[1], nextSecond[2]],
-  ]
 }
 
 /** 一次变换的内部计划：文档、计数、warning 与拒绝清单（不写 store）。 */
@@ -2398,88 +2321,158 @@ interface TransformPlanInternal {
   readonly warnings: readonly string[]
   readonly blocked: readonly DocumentIssue[]
   /** 变换后的文档；`changed: false` 时与输入是同一个对象。 */
-  readonly document: ProjectDocument
+  readonly document: ProjectDocumentV7
   readonly changedMemberIds: readonly number[]
   readonly changed: boolean
 }
 
+/** 一次变换里真的会移动的 joint（`allMove` = 该 joint 的全部引用一起走）。 */
+interface TransformMove {
+  readonly candidate: TransformCandidate
+  readonly point: Point3
+}
+
+/** 候选 joint：是否整体移动 + 哪些引用被选中。 */
+interface TransformCandidate {
+  readonly jointId: number
+  readonly allMove: boolean
+  readonly selectedMemberRefs: readonly JointMemberRef[]
+  readonly selectedRigidLinkIds: readonly number[]
+}
+
+/** 一个 joint 移动后落到哪里（已有 / 新建 / 合并到别的 joint）。 */
+interface TransformTarget {
+  readonly jointId: number
+  readonly point: Point3
+}
+
 /**
- * 三维变换的**核心计划**：展开节点簇 → 按联动策略决定谁动 → 应用矩阵 →
- * 重写文档 → 预检。
+ * v7 文档上比较"变换前 / 变换后"是否**新引入** error（只比新增）。
+ *
+ * 用 {@link validateForOpen} 而不是只跑 `validateProjectDocumentV7`：v7 校验器
+ * 覆盖 joints / 拓扑 / 引用完整性，但材料、截面引用这类**内容层**规则仍只有
+ * v6 实现（打开是数据边界，可以付一次投影）。只比"新增"而不是"全部 error"，
+ * 是为了让 editable 打开的坏文档也能被编辑修好。
+ */
+function introducedErrorsV7(
+  before: ProjectDocumentV7,
+  after: ProjectDocumentV7,
+): readonly DocumentIssue[] {
+  // `view-*` 是 **v6 投影的能力缺口**（v7 允许支座 / 结点荷载锚在三角面的任意
+  // 角点或内部连接点上，v6 的 member-end 锚点表达不了），不是文档内容错误；
+  // 它们不该挡住 v7 编辑（派生直接消费 v7，投影只服务旧读路径）。
+  const contentErrors = (document: ProjectDocumentV7): readonly DocumentIssue[] =>
+    validateForOpen(document).filter(
+      (issue) => issue.severity === 'error' && !issue.code.startsWith('view-'),
+    )
+  const existing = new Set(contentErrors(before).map(issueSignature))
+  return contentErrors(after).filter((issue) => !existing.has(issueSignature(issue)))
+}
+
+/**
+ * 三维变换的**核心计划**（v7 joints 原生）：选中目标 → 展开成 joint 集合 →
+ * 按联动策略决定每个 joint 是整体移动还是拆开 → 直接改 `joints` / 引用 → 预检。
  *
  * 纯函数、不碰 store：`previewTransform`（预览）与 `transformSelection`（写入）
  * 共用这一份判定，界面自己再算一遍"会拆开几个节点"必然与执行结果漂移。
  *
- * ## 节点簇的移动判定（设计文档 §8.2）
+ * ## 为什么不再按坐标合并节点簇
  *
- * 每个坐标簇只问两个问题：**谁引用了它**、**这些引用里谁被选中**。
- *  - 显式选中该坐标（`points` / `jointKeys`）→ 全部引用一起动；
+ * v6 的文档没有结点实体，编辑只能先把坐标合并成"节点簇"。v7 的 `joints` 是
+ * 身份实体：**joint id 就是"谁是谁"**。直接按 id 判定，
+ *  - 非共享 joint 移动后 id 不变（撤销 / 结果绑定 / AI 引用继续有效）；
+ *  - 共享 joint 的未选中引用保留原 joint，选中引用拿**新 joint**（`splitJoint`
+ *    的语义：断开的只是被移动的那一侧，未选中构件不被拖动）；
+ *  - 同坐标的两个独立 joint（拆分后的状态）可以分别选中，不会互相吸附。
+ *
+ * ## 联动策略（设计文档 §8.2）
+ *
+ *  - 显式选中 joint（`jointIds` / `points` / `jointKeys`）→ 它上面的全部引用一起动；
  *  - `linked`：任一引用被选中 → 全部引用一起动；
- *  - `auto`：全部引用被选中 → 一起动；只有部分 → 只改选中对象的引用（拆开）；
- *  - `detach`：只改选中对象的引用（未选中的留在原坐标）。
+ *  - `auto`：全部引用被选中 → 一起动；只有部分 → 只改选中引用（拆开）；
+ *  - `detach`：只改选中引用（未选中的留在原 joint）。
  *
- * **孤立锚点**（`isolatedNodes`）不参与"是否全选"的判定，它跟随所在坐标簇：
- * 它不是分析对象、没有独立的选择语义，留一个旧坐标的锚点在原地只会让人以为
- * 那里还有一个结点。
+ * ## 会重写什么
+ *
+ * 构件的 `joints` / `interiorJoints`、Link 构件的 `joints`、
+ * `rigidLinks.master/slave`、支座的 `joint`、结点荷载 / 强制位移的 `joint`、
+ * 编组的 `jointIds`，以及构件的端部刚臂偏移（整根刚性旋转时）。
+ *
+ * ## 预检与回滚
+ *
+ * 写前用 v7 校验器比较**新引入**的 error（零长度构件 / 面退化 / 内部连接点
+ * 偏离直线）：有则整条拒绝，文档与撤销栈都不变。只比较"新增"而不是"全部
+ * error"，是为了让 editable 打开的坏文档也能被移动修好。
  */
-function planTransform(document: ProjectDocument, command: unknown): TransformPlanInternal {
-  const parsed = parseTransformCommand(document, command)
-  const buckets = collectTransformNodeBuckets(document)
-  const bucketByKey = new Map(buckets.map((bucket) => [bucket.key, bucket]))
+function planTransformV7(document: ProjectDocumentV7, command: unknown): TransformPlanInternal {
+  const parsed = parseTransformCommandV7(document, command)
+  const references = collectJointReferences(document)
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+
+  // ── 显式选中的 joint：jointIds 直接可用；points / jointKeys 按坐标解析 ──
+  const explicitJointIds = new Set<number>(parsed.jointIds)
   for (const key of parsed.explicitKeys) {
-    if (bucketByKey.has(key)) continue
-    throw new Error(
-      `显式选中的节点（${key}）不存在：按 1e-6 m 容差没有匹配到任何坐标簇。` +
-        jointHint(document),
-    )
+    let matched = false
+    for (const joint of document.joints) {
+      if (nodeKey(joint.coords) !== key) continue
+      explicitJointIds.add(joint.id)
+      matched = true
+    }
+    if (!matched) {
+      throw new Error(
+        `显式选中的节点（${key}）不存在：按 1e-6 m 容差没有匹配到任何结点。` +
+          jointIdHint(document),
+      )
+    }
   }
 
-  const isSelected = (ref: TransformNodeRef): boolean => {
-    if (parsed.all) return true
-    if (ref.kind === 'member') return parsed.memberIds.has(ref.ownerId)
-    if (ref.kind === 'link') return parsed.linkIds.has(ref.ownerId)
-    if (ref.kind === 'rigidLink') return parsed.rigidLinkIds.has(ref.ownerId)
-    // 孤立锚点没有独立选择语义（见 planTransform 的说明）。
-    return false
-  }
+  const isSelectedMemberRef = (ref: JointMemberRef): boolean =>
+    ref.link ? parsed.linkIds.has(ref.memberId) : parsed.memberIds.has(ref.memberId)
+  const isSelectedRigidLink = (id: number): boolean => parsed.rigidLinkIds.has(id)
 
-  /** 每个坐标簇：是否整体移动、以及部分移动时真正改坐标的引用。 */
-  const bucketAllMove = new Map<string, boolean>()
-  const bucketSelectedRefs = new Map<string, readonly TransformNodeRef[]>()
-  for (const bucket of buckets) {
-    const explicit = parsed.explicitKeys.has(bucket.key)
-    const governed = bucket.refs.filter((ref) => ref.kind !== 'isolated')
-    const selected = governed.filter(isSelected)
+  // ── 每个 joint：整体移动还是拆开 ──
+  const candidates: TransformCandidate[] = []
+  for (const joint of document.joints) {
+    const entry = references.get(joint.id)
+    const memberRefs = entry?.memberRefs ?? []
+    const rigidRefs = entry?.rigidLinkIds ?? []
+    const governed = memberRefs.length + rigidRefs.length
+    const explicit = explicitJointIds.has(joint.id)
+    const selectedMemberRefs = memberRefs.filter(isSelectedMemberRef)
+    const selectedRigidLinkIds = rigidRefs.filter(isSelectedRigidLink)
+    const selectedCount = selectedMemberRefs.length + selectedRigidLinkIds.length
     let allMove = false
-    if (explicit) allMove = true
-    // 只有孤立锚点的坐标簇：它不是分析对象、没有独立选择语义，只有 `all: true`
-    // 或显式选中该坐标才移动（`linked` / `auto` 在这里没有"引用对象"可选）。
-    else if (governed.length === 0) allMove = parsed.all
-    else if (parsed.mode === 'linked') allMove = selected.length > 0
-    else if (parsed.mode === 'auto') allMove = selected.length === governed.length
-    // detach：无论选中多少，都只改选中的引用（allMove 保持 false）。
-    bucketAllMove.set(bucket.key, allMove)
-    bucketSelectedRefs.set(bucket.key, selected)
+    if (parsed.all) allMove = true
+    else if (explicit) allMove = true
+    else if (governed === 0) allMove = false
+    else if (parsed.mode === 'linked') allMove = selectedCount > 0
+    else if (parsed.mode === 'auto') allMove = selectedCount === governed
+    // detach：无论选中多少，都只改选中引用（allMove 保持 false）。
+    if (!allMove && selectedCount === 0) continue
+    candidates.push({
+      jointId: joint.id,
+      allMove,
+      selectedMemberRefs,
+      selectedRigidLinkIds,
+    })
   }
-
-  const candidates = buckets.filter(
-    (bucket) =>
-      bucketAllMove.get(bucket.key) === true ||
-      (bucketSelectedRefs.get(bucket.key)?.length ?? 0) > 0,
-  )
-  if (candidates.length === 0 && buckets.length > 0) {
+  if (candidates.length === 0 && document.joints.length > 0) {
     throw new Error(
-      '选中对象没有可用的控制点：它们没有几何（`points` / `corners` / `vertices` 都读不到），' +
-        '无法确定要移动哪些节点。请先补好几何，或改用 targets.points 指定节点坐标。',
+      '选中对象没有可用的节点：它们没有几何（构件的 joints 都读不到），' +
+        '无法确定要移动哪些结点。请先补好几何，或改用 targets.jointIds 指定结点。',
     )
   }
 
   let pivot = parsed.pivot
   if (parsed.kind === 'rotate' && pivot === undefined) {
-    pivot = boundingBoxCenter(candidates.map((bucket) => bucket.point))
+    pivot = boundingBoxCenter(
+      candidates
+        .map((candidate) => jointById.get(candidate.jointId)?.coords)
+        .filter((point): point is Point3 => point !== undefined),
+    )
     if (pivot === undefined) {
       throw new Error(
-        '选中对象没有可用的节点坐标，算不出包围盒中心作为旋转中心；请显式给 pivot（米）。',
+        '选中对象没有可用的结点坐标，算不出包围盒中心作为旋转中心；请显式给 pivot（米）。',
       )
     }
   }
@@ -2488,143 +2481,262 @@ function planTransform(document: ProjectDocument, command: unknown): TransformPl
       ? translationMapper(parsed.delta ?? [0, 0, 0])
       : rotationMapper(pivot ?? [0, 0, 0], parsed.axis ?? [0, 0, 1], parsed.angle ?? 0)
 
-  // 坐标簇按 `nodeKey` 判断"是否真的动了"：容差内的微小移动（镜像面内的点、
-  // 旋转轴上的点）不写进文档，避免制造 1e-16 级噪声与假的撤销步。
-  const actualMoves: { readonly bucket: TransformNodeBucket; readonly next: Point3 }[] = []
-  for (const bucket of candidates) {
-    const next = mapper.point(bucket.point)
-    if (nodeKey(next) === bucket.key) continue
-    actualMoves.push({ bucket, next })
+  // 容差内不动的 joint（旋转轴上的点等）不写进文档，避免假的撤销步。
+  const actualMoves: TransformMove[] = []
+  for (const candidate of candidates) {
+    const joint = jointById.get(candidate.jointId)
+    if (joint === undefined) continue
+    const next = mapper.point(joint.coords)
+    if (nodeKey(next) === nodeKey(joint.coords)) continue
+    actualMoves.push({ candidate, point: next })
   }
-  const movedKeys = new Set(actualMoves.map((move) => move.bucket.key))
+  const moveByJoint = new Map<number, TransformMove>()
+  for (const move of actualMoves) moveByJoint.set(move.candidate.jointId, move)
 
-  // 变换后仍然存在的旧坐标：没动的簇，以及"部分拆开"时留在原处的旧坐标。
-  // 新坐标落在这些坐标上 = 与已有节点重合（1e-6 m 容差），合并到已有精确坐标。
-  const occupied = new Map<string, Point3>()
-  for (const bucket of buckets) {
-    if (!movedKeys.has(bucket.key)) {
-      occupied.set(bucket.key, bucket.point)
-      continue
-    }
-    if (bucketAllMove.get(bucket.key) === true) continue
-    const governed = bucket.refs.filter((ref) => ref.kind !== 'isolated')
-    if (governed.some((ref) => !isSelected(ref))) occupied.set(bucket.key, bucket.point)
+  // ── 变换后仍然占着旧坐标的 joint：没动的，以及"拆开"时未选中引用留下的 ──
+  const survivingByKey = new Map<string, { readonly jointId: number; readonly point: Point3 }>()
+  for (const joint of document.joints) {
+    const move = moveByJoint.get(joint.id)
+    if (move !== undefined && move.candidate.allMove) continue
+    survivingByKey.set(nodeKey(joint.coords), { jointId: joint.id, point: joint.coords })
   }
 
+  // ── 目标 joint：与存量重合 → 合并；与同批其它移动重合 → 复用；否则新建 / 保留 id ──
+  const targetByJoint = new Map<number, TransformTarget>()
+  const targetByKey = new Map<string, TransformTarget>()
+  const createdJoints: Joint[] = []
+  const createdJointIds = new Set<number>()
+  let nextJointId = document.nextJointId
   let mergedNodes = 0
-  const finalPointByKey = new Map<string, Point3>()
-  for (const move of actualMoves) {
-    const nextKey = nodeKey(move.next)
-    const existing = occupied.get(nextKey)
-    if (existing !== undefined) {
+  const orderedMoves = [
+    ...actualMoves.filter((move) => move.candidate.allMove),
+    ...actualMoves.filter((move) => !move.candidate.allMove),
+  ]
+  for (const move of orderedMoves) {
+    const nextKey = nodeKey(move.point)
+    const survivor = survivingByKey.get(nextKey)
+    if (survivor !== undefined && survivor.jointId !== move.candidate.jointId) {
       mergedNodes += 1
-      finalPointByKey.set(move.bucket.key, existing)
+      targetByJoint.set(move.candidate.jointId, { jointId: survivor.jointId, point: survivor.point })
       continue
     }
-    finalPointByKey.set(move.bucket.key, move.next)
+    const existingTarget = targetByKey.get(nextKey)
+    if (existingTarget !== undefined) {
+      targetByJoint.set(move.candidate.jointId, existingTarget)
+      continue
+    }
+    if (move.candidate.allMove) {
+      const target: TransformTarget = { jointId: move.candidate.jointId, point: move.point }
+      targetByJoint.set(move.candidate.jointId, target)
+      targetByKey.set(nextKey, target)
+      continue
+    }
+    if (!Number.isInteger(nextJointId) || nextJointId < 1) {
+      throw new Error(
+        `文档的结点 id 计数器 nextJointId=${describeValue(nextJointId)} 不是正整数；` +
+          '据此分配会发出不可用的编号。请把 nextJointId 修成当前最大结点编号 + 1。',
+      )
+    }
+    const id = nextJointId
+    nextJointId += 1
+    createdJoints.push({ id, coords: [move.point[0], move.point[1], move.point[2]] })
+    createdJointIds.add(id)
+    const target: TransformTarget = { jointId: id, point: move.point }
+    targetByJoint.set(move.candidate.jointId, target)
+    targetByKey.set(nextKey, target)
   }
 
-  // 真正改坐标的引用：整体移动 = 全部引用；部分移动 = 选中引用 + 孤立锚点。
-  const movingRefKeys = new Set<string>()
-  let splitNodes = 0
+  // ── 写回 joints：整体移动改坐标 / 合并后删除；拆开时原 joint 留给未选中引用 ──
+  const jointCoordsUpdate = new Map<number, Point3>()
+  const deletedJoints = new Set<number>()
   for (const move of actualMoves) {
-    const allMove = bucketAllMove.get(move.bucket.key) === true
-    if (!allMove) {
-      const governed = move.bucket.refs.filter((ref) => ref.kind !== 'isolated')
-      if (governed.some((ref) => !isSelected(ref))) splitNodes += 1
-      for (const ref of bucketSelectedRefs.get(move.bucket.key) ?? []) {
-        movingRefKeys.add(ref.refKey)
-      }
-    } else {
-      for (const ref of move.bucket.refs) movingRefKeys.add(ref.refKey)
-    }
-    for (const ref of move.bucket.refs) {
-      if (ref.kind === 'isolated') movingRefKeys.add(ref.refKey)
-    }
+    if (!move.candidate.allMove) continue
+    const target = targetByJoint.get(move.candidate.jointId)
+    if (target === undefined) continue
+    if (target.jointId === move.candidate.jointId) jointCoordsUpdate.set(target.jointId, target.point)
+    else deletedJoints.add(move.candidate.jointId)
   }
-
-  const newPointByRef = new Map<string, Point3>()
-  for (const move of actualMoves) {
-    const next = finalPointByKey.get(move.bucket.key)
-    if (next === undefined) continue
-    for (const ref of move.bucket.refs) {
-      if (movingRefKeys.has(ref.refKey)) newPointByRef.set(ref.refKey, next)
-    }
+  const nextJoints: Joint[] = []
+  for (const joint of document.joints) {
+    if (deletedJoints.has(joint.id)) continue
+    const coords = jointCoordsUpdate.get(joint.id)
+    nextJoints.push(coords === undefined ? joint : { ...joint, coords })
   }
+  nextJoints.push(...createdJoints)
 
-  // ── 重写构件几何 ──
+  /** 构件端点 / 内部点：拆开时只有选中的引用改到目标 joint。 */
+  const memberRefTarget = (jointId: number, ref: JointMemberRef): number => {
+    const move = moveByJoint.get(jointId)
+    if (move === undefined) return jointId
+    const target = targetByJoint.get(jointId)
+    if (target === undefined) return jointId
+    if (move.candidate.allMove) return target.jointId
+    return isSelectedMemberRef(ref) ? target.jointId : jointId
+  }
+  /** 支座 / 结点荷载 / 刚性连接：拆开时留在原 joint（身份不随选中对象走）。 */
+  const auxiliaryTarget = (jointId: number): number => {
+    const move = moveByJoint.get(jointId)
+    if (move === undefined || !move.candidate.allMove) return jointId
+    return targetByJoint.get(jointId)?.jointId ?? jointId
+  }
+  /** 编组节点成员：跟随"被移动的那一侧"（与 v6 的 nodeRefs 重写同语义）。 */
+  const groupTarget = (jointId: number): number => {
+    const move = moveByJoint.get(jointId)
+    if (move === undefined) return jointId
+    return targetByJoint.get(jointId)?.jointId ?? jointId
+  }
+  const refChanged = (jointId: number, target: number): boolean =>
+    target !== jointId || jointCoordsUpdate.has(target)
+
+  // ── 构件（含 Link 端点 / 内部连接点） ──
   const changedMemberIds: number[] = []
+  let members = 0
+  let links = 0
   let points = 0
   const nextMembers = document.members.map((member) => {
-    const rewritten = rewriteMemberGeometry(member, newPointByRef, mapper.vector)
-    if (rewritten === undefined) return member
+    let changed = false
+    let memberPoints = 0
+    const nextJointsOfMember = member.joints.map((jointId) => {
+      if (typeof jointId !== 'number') return jointId
+      const ref: JointMemberRef = {
+        memberId: member.id,
+        link: member.kind === 'link',
+        interior: false,
+      }
+      const target = memberRefTarget(jointId, ref)
+      if (refChanged(jointId, target)) {
+        changed = true
+        if (member.kind !== 'link') memberPoints += 1
+      }
+      return target
+    })
+    let nextInterior: readonly number[] | undefined
+    if (member.interiorJoints !== undefined) {
+      let interiorChanged = false
+      const mapped = member.interiorJoints.map((jointId) => {
+        if (typeof jointId !== 'number') return jointId
+        const target = memberRefTarget(jointId, {
+          memberId: member.id,
+          link: member.kind === 'link',
+          interior: true,
+        })
+        if (refChanged(jointId, target)) interiorChanged = true
+        return target
+      })
+      if (interiorChanged) {
+        changed = true
+        nextInterior = mapped
+      }
+    }
+    if (!changed) return member
     changedMemberIds.push(member.id)
-    points += rewritten.points
-    return rewritten.member
+    points += memberPoints
+    if (member.kind === 'link') links += 1
+    else members += 1
+    // 端部刚臂是**全局向量**：只有整根构件刚性变换（每个控制点都整体移动）时
+    // 才跟着转。只移动一端时构件形状已被改变，旋转偏移会让端面跑到一个与
+    // 两端几何无关的位置（与 v6 的 `memberRigidlyMoved` 同一判定）。
+    let rigidlyMoved = member.joints.length > 0
+    if (rigidlyMoved) {
+      rigidlyMoved = [...member.joints, ...(member.interiorJoints ?? [])].every((jointId) => {
+        if (typeof jointId !== 'number') return false
+        const move = moveByJoint.get(jointId)
+        return move !== undefined && move.candidate.allMove
+      })
+    }
+    const nextOffsets = rigidlyMoved ? mappedMemberOffsets(member.offsets, mapper.vector) : member.offsets
+    return {
+      ...member,
+      joints: nextJointsOfMember,
+      ...(nextInterior === undefined ? {} : { interiorJoints: nextInterior }),
+      ...(nextOffsets === member.offsets || nextOffsets === undefined ? {} : { offsets: nextOffsets }),
+    }
   })
 
-  // ── 重写连接 / 刚性连接端点 ──
-  let links = 0
-  const nextLinks = (document.links ?? []).map((link) => {
-    const positions = rewriteTransformPositions(link.positions, (index) =>
-      linkRefKey(link.id, index),
-    newPointByRef)
-    if (positions === undefined) return link
-    links += 1
-    return { ...link, positions }
-  })
+  // ── 刚性连接 / 支座 / 结点荷载 / 编组 ──
   let rigidLinks = 0
   const nextRigidLinks = (document.rigidLinks ?? []).map((rigidLink) => {
-    const positions = rewriteTransformPositions(rigidLink.positions, (index) =>
-      rigidLinkRefKey(rigidLink.id, index),
-    newPointByRef)
-    if (positions === undefined) return rigidLink
+    const master = auxiliaryTarget(rigidLink.master)
+    const slave = auxiliaryTarget(rigidLink.slave)
+    if (!refChanged(rigidLink.master, master) && !refChanged(rigidLink.slave, slave)) {
+      return rigidLink
+    }
     rigidLinks += 1
-    return { ...rigidLink, positions }
+    return { ...rigidLink, master, slave }
   })
-
-  // ── 重写孤立锚点（跟随所在坐标簇；合并后去重） ──
-  let isolatedNodes = 0
-  const isolatedSource = document.isolatedNodes ?? []
-  const nextIsolated = isolatedSource.map((point, index) => {
-    if (!isPoint3(point)) return point
-    const replacement = newPointByRef.get(isolatedRefKey(index))
-    if (replacement === undefined) return point
-    isolatedNodes += 1
-    return replacement
+  let supportsChanged = false
+  const nextSupports = document.supports.map((support) => {
+    const joint = auxiliaryTarget(support.joint)
+    if (joint === support.joint) return support
+    supportsChanged = true
+    return { ...support, joint }
   })
-
-  // ── 重写所有组的节点引用（坐标引用必须跟着坐标走，否则悬空） ──
-  let groupRefs = 0
-  const rewriteGroup = (group: Group): Group => {
-    const refs = validNodeRefsOf(group)
-    if (refs.length === 0) return group
-    let touched = false
-    const next = refs.map((point) => {
-      const replacement = finalPointByKey.get(nodeKey(point))
-      if (replacement === undefined) return point
-      touched = true
-      groupRefs += 1
-      return replacement
+  let patternsChanged = false
+  const nextPatterns = document.patterns.map((pattern) => {
+    let patternChanged = false
+    const loads = pattern.loads.map((load) => {
+      if (!isRecord(load)) return load
+      if (load['kind'] !== 'nodal' && load['kind'] !== 'displacement') return load
+      const joint: unknown = load['joint']
+      if (typeof joint !== 'number') return load
+      const target = auxiliaryTarget(joint)
+      if (target === joint) return load
+      patternChanged = true
+      return { ...load, joint: target }
     })
-    if (!touched) return group
-    return withGroupNodeRefs(group, next)
-  }
-  const nextGroups = document.groups.map(rewriteGroup)
-  const groupsChanged = nextGroups.some((group, index) => group !== document.groups[index])
+    if (!patternChanged) return pattern
+    patternsChanged = true
+    return { ...pattern, loads }
+  })
+  let groupRefs = 0
+  let groupsChanged = false
+  const nextGroups = document.groups.map((group) => {
+    const raw: unknown = group['jointIds']
+    if (!Array.isArray(raw)) return group
+    let changed = false
+    const ids: number[] = []
+    for (const entry of raw) {
+      if (typeof entry !== 'number') continue
+      const target = groupTarget(entry)
+      if (moveByJoint.has(entry)) {
+        groupRefs += 1
+        if (target !== entry) changed = true
+      }
+      ids.push(target)
+    }
+    if (!changed) return group
+    groupsChanged = true
+    const unique = [...new Set(ids)].sort((left, right) => left - right)
+    if (unique.length === 0) {
+      const { jointIds: _jointIds, ...rest } = group
+      void _jointIds
+      return rest
+    }
+    return { ...group, jointIds: unique }
+  })
 
-  const nextDocument: ProjectDocument = {
+  // ── 孤立结点计数（没有任何构件引用、被移动的 joint） ──
+  let isolatedNodes = 0
+  for (const move of actualMoves) {
+    const entry = references.get(move.candidate.jointId)
+    if ((entry?.memberRefs.length ?? 0) === 0) isolatedNodes += 1
+  }
+  const splitNodes = actualMoves.filter((move) => !move.candidate.allMove).length
+
+  const nextDocument: ProjectDocumentV7 = {
     ...document,
+    joints: nextJoints,
+    nextJointId,
     ...(changedMemberIds.length === 0 ? {} : { members: nextMembers }),
-    ...(links === 0 ? {} : { links: nextLinks }),
     ...(rigidLinks === 0 ? {} : { rigidLinks: nextRigidLinks }),
-    ...(isolatedNodes === 0 ? {} : { isolatedNodes: dedupeNodePoints(nextIsolated) }),
+    ...(supportsChanged ? { supports: nextSupports } : {}),
+    ...(patternsChanged ? { patterns: nextPatterns } : {}),
     ...(groupsChanged ? { groups: nextGroups } : {}),
   }
 
   const counts: TransformCounts = {
     joints: actualMoves.length,
-    members: changedMemberIds.length,
+    members,
     points,
     links,
     rigidLinks,
@@ -2637,7 +2749,7 @@ function planTransform(document: ProjectDocument, command: unknown): TransformPl
   const warnings: string[] = []
   if (!changed) {
     warnings.push(
-      buckets.length === 0
+      document.joints.length === 0
         ? '当前文档里还没有任何节点（joint）：请先画构件或点出节点，再变换。'
         : parsed.kind === 'translate'
           ? '平移后没有节点改变坐标（平移量为 0）：没有对象移动，不占撤销步。'
@@ -2656,42 +2768,16 @@ function planTransform(document: ProjectDocument, command: unknown): TransformPl
         '选中的对象移到新坐标（撤销一步可整体回退）。',
     )
   }
+
   return {
     kind: parsed.kind,
     counts,
     warnings,
-    blocked: changed ? introducedErrors(document, nextDocument) : [],
+    blocked: changed ? introducedErrorsV7(document, nextDocument) : [],
     document: changed ? nextDocument : document,
     changedMemberIds,
     changed,
   }
-}
-
-/**
- * 预览一次三维变换：**不写文档、不占撤销步、不发事件**。
- *
- * 与 `transformSelection` 共用 {@link planTransform}：UI 的"移动 N 构件；拆开 M
- * 处共享节点；与 K 个节点合并"必须与真正执行同源，否则预览与实际结果迟早分叉。
- *
- * @throws 参数非法 / 目标不存在 / 选中对象没有可用几何时抛出（与执行同一条消息）。
- */
-export function previewTransform(document: ProjectDocument, command: unknown): TransformPreview {
-  const plan = planTransform(document, command)
-  return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
-}
-
-/** 变换被拒绝的可操作消息（说明整条回滚、列出新出现的 error）。 */
-function transformRejected(action: string, errors: readonly DocumentIssue[]): Error {
-  return new Error(
-    `${action}被拒绝：变换后文档会新出现 ${String(errors.length)} 个 error` +
-      '（零长度构件 / 几何退化等），已整条回滚，文档与撤销栈都没有变化：\n' +
-      errors
-        .slice(0, 6)
-        .map((issue) => `- ${issue.code}: ${issue.message}`)
-        .join('\n') +
-      (errors.length > 6 ? `\n…另有 ${String(errors.length - 6)} 项。` : '') +
-      '\n请换一个位移 / 旋转角 / 选择集，或先修好相关几何再试。',
-  )
 }
 
 /**
@@ -2710,6 +2796,48 @@ export function transformCommandLabel(kind: TransformKind, counts: TransformCoun
   return `${action} ${subject}${split}`
 }
 
+/** 变换被拒绝的可操作消息（说明整条回滚、列出新出现的 error）。 */
+function transformRejected(action: string, errors: readonly DocumentIssue[]): Error {
+  return new Error(
+    `${action}被拒绝：变换后文档会新出现 ${String(errors.length)} 个 error` +
+      '（零长度构件 / 几何退化 / 内部连接点偏离直线等），已整条回滚，文档与撤销栈都没有变化：\n' +
+      errors
+        .slice(0, 6)
+        .map((issue) => `- ${issue.code}: ${issue.message}`)
+        .join('\n') +
+      (errors.length > 6 ? `\n…另有 ${String(errors.length - 6)} 项。` : '') +
+      '\n请换一个位移 / 旋转角 / 选择集，或先修好相关几何再试。',
+  )
+}
+
+/**
+ * 预览一次三维变换：**不写文档、不占撤销步、不发事件**。
+ *
+ * 与 `transformSelection` 共用 {@link planTransformV7}：UI 的"移动 N 构件；拆开
+ * M 处共享节点；与 K 个节点合并"必须与真正执行同源，否则预览与实际结果迟早分叉。
+ *
+ * `document` 可以是 v7（仓库内部文档），也可以是 v6（历史快照 / 旧工具）——
+ * v6 会先迁移成 v7 再走同一份计划，保证两侧口径仍然只有一个实现。
+ *
+ * @throws 参数非法 / 目标不存在 / 选中对象没有可用几何时抛出（与执行同一条消息）。
+ */
+export function previewTransform(
+  document: ProjectDocument | ProjectDocumentV7,
+  command: unknown,
+): TransformPreview {
+  const plan = planTransformV7(asV7Document(document), command)
+  return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
+}
+
+/** 把 v6 文档（历史快照 / 旧工具入参）一次性迁移成 v7；v7 原样返回。 */
+function asV7Document(document: ProjectDocument | ProjectDocumentV7): ProjectDocumentV7 {
+  if (
+    (document as { readonly formatVersion?: unknown }).formatVersion === FORMAT_VERSION_V7
+  ) {
+    return document as ProjectDocumentV7
+  }
+  return migrateV6ToV7(document as ProjectDocument).document
+}
 /* ─────────────────────── 复制 / 阵列（P7.10） ─────────────────────── */
 
 /**
@@ -2998,8 +3126,8 @@ interface ResolvedCopyOptions {
 
 /** 解析完成的目标集合（保持文档顺序，id 分配因此可预测）。 */
 interface CopySources {
-  readonly members: readonly StructMember[]
-  readonly links: readonly DocumentLink[]
+  readonly members: readonly DocumentMemberV7[]
+  readonly links: readonly DocumentMemberV7[]
   readonly options: ResolvedCopyOptions
 }
 
@@ -3008,7 +3136,7 @@ interface CopyPlanInternal {
   readonly counts: CloneCounts
   readonly warnings: readonly string[]
   readonly blocked: readonly DocumentIssue[]
-  readonly document: ProjectDocument
+  readonly document: ProjectDocumentV7
   readonly createdMemberIds: readonly number[]
   readonly changed: boolean
 }
@@ -3019,7 +3147,7 @@ interface MirrorPlanInternal extends Omit<CopyPlanInternal, 'counts'> {
 }
 
 /**
- * `planCopy` 的手性后处理（P7.11）。
+ * `planCopyV7` 的手性后处理（P7.11）。
  *
  * - `rigid`：复制 / 阵列——刚体变换（行列式 +1），几何与手性原样保留；
  * - `mirror`：镜像复制——先按平面反射几何，再**只对副本**做手性后处理
@@ -3032,10 +3160,6 @@ type CopyChirality =
   | { readonly kind: 'rigid' }
   | { readonly kind: 'mirror'; readonly plane: MirrorPlane; readonly normal: Point3 }
 
-/** 镜像后"原件端 → 副本端"的映射；缺项 = 该端在副本上找不到对应端点（跳过）。 */
-type MirrorEndMap = ReadonlyMap<MemberEnd, MemberEnd>
-
-
 /** id 列表的通用解析：非空、正整数、不重复（消息带字段名与用法）。 */
 function parseEntityIdList(
   value: unknown,
@@ -3044,30 +3168,24 @@ function parseEntityIdList(
   hint: string,
 ): readonly number[] | undefined {
   if (value === undefined) return undefined
-  if (!Array.isArray(value)) {
+  if (!Array.isArray(value) || value.length === 0) {
     throw new Error(
-      `${field} 必须是${noun} id 的数组（正整数），实际 ${describeValue(value)}；` +
+      `${field} 必须是${noun} id 的非空数组（正整数），实际 ${describeValue(value)}；` +
         '单条也请写成数组，例如 [3]。',
-    )
-  }
-  if (value.length === 0) {
-    throw new Error(
-      `${field} 是空数组：空数组不会复制任何对象，不是"什么都不做"的意思。` +
-        `请给出至少一个${noun} id，或省略该字段。${hint}`,
     )
   }
   const ids: number[] = []
   for (const [index, candidate] of value.entries()) {
     if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) {
       throw new Error(
-        `${field}[${String(index)}]=${describeValue(candidate)} 不是正整数${noun} id；` +
+        `${field}[${index}]=${describeValue(candidate)} 不是正整数${noun} id；` +
           '请用文档里的真实编号。' +
           hint,
       )
     }
     if (ids.includes(candidate)) {
       throw new Error(
-        `${field}[${String(index)}]=${String(candidate)} 与同一批的另一条重复：` +
+        `${field}[${index}]=${String(candidate)} 与同一批的另一条重复：` +
           `一次复制里同一个${noun}只能出现一次。`,
       )
     }
@@ -3076,22 +3194,23 @@ function parseEntityIdList(
   return ids
 }
 
-/** 构件 id 的可用值提示（错误消息里给出"去哪查、现在有哪些"）。 */
-function cloneMemberIdHint(document: ProjectDocument): string {
-  const shown = document.members.slice(0, 10).map((member) => `#${String(member.id)}`)
-  const rest = document.members.length > shown.length ? ' …' : ''
+/** 结构构件 id 的可用值提示（v7：Link 在 members 里但走 linkIds）。 */
+function cloneMemberIdHint(document: ProjectDocumentV7): string {
+  const members = document.members.filter((member) => member.kind !== 'link')
+  const shown = members.slice(0, 10).map((member) => `#${String(member.id)}`)
+  const rest = members.length > shown.length ? ' …' : ''
   return shown.length === 0
     ? '当前文档还没有构件：请先画构件再复制。'
     : `当前构件 id：${shown.join('、')}${rest}（用 struct.get_document 查完整清单）。`
 }
 
-/** 连接 id 的可用值提示。 */
-function cloneLinkIdHint(document: ProjectDocument): string {
-  const links = document.links ?? []
+/** 连接（v7 的 `members[].kind='link'`）id 的可用值提示。 */
+function cloneLinkIdHint(document: ProjectDocumentV7): string {
+  const links = document.members.filter((member) => member.kind === 'link')
   const shown = links.slice(0, 10).map((link) => `#${String(link.id)}`)
   const rest = links.length > shown.length ? ' …' : ''
   return shown.length === 0
-    ? '当前文档还没有连接（Link）：只有 DocumentLink 能被复制。'
+    ? '当前文档还没有连接（Link）：只有 kind=\'link\' 的构件能被复制。'
     : `当前连接 id：${shown.join('、')}${rest}（用 struct.get_document 查完整清单）。`
 }
 
@@ -3122,9 +3241,13 @@ function parseCloneOptions(raw: unknown): ResolvedCopyOptions {
   }
 }
 
-/** 解析目标集合；错误一次给出可操作原因（未知 id / 空的 id 数组 / 刚性连接）。 */
+/**
+ * 解析目标集合（v7：结构构件走 `memberIds`，Link 构件走 `linkIds`）。
+ *
+ * 错误一次给出可操作原因（未知 id / 空的 id 数组 / 把 Link 当成构件 / 刚性连接）。
+ */
 function resolveCopySources(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   rawTargets: unknown,
   rawOptions: unknown,
   action = '复制',
@@ -3154,11 +3277,22 @@ function resolveCopySources(
     )
   }
 
-  const selectedMembers = new Set(memberIds ?? [])
-  const members = document.members.filter((member) => selectedMembers.has(member.id))
-  const missingMembers = [...selectedMembers].filter(
-    (id) => members.every((member) => member.id !== id),
-  )
+  const members: DocumentMemberV7[] = []
+  const missingMembers: number[] = []
+  for (const id of memberIds ?? []) {
+    const member = document.members.find((candidate) => candidate.id === id)
+    if (member === undefined) {
+      missingMembers.push(id)
+      continue
+    }
+    if (member.kind === 'link') {
+      throw new Error(
+        `${action}被拒绝：targets.memberIds 里的 ${String(id)} 是**连接（Link）**，` +
+          '连接请从 targets.linkIds 里给出。',
+      )
+    }
+    members.push(member)
+  }
   if (missingMembers.length > 0) {
     throw new Error(
       `${action}被拒绝：targets.memberIds 里有不存在的构件 ${missingMembers.join('、')}。` +
@@ -3167,10 +3301,11 @@ function resolveCopySources(
     )
   }
 
-  const selectedLinks = new Set(linkIds ?? [])
-  const links: DocumentLink[] = []
-  for (const id of selectedLinks) {
-    const link = (document.links ?? []).find((candidate) => candidate.id === id)
+  const links: DocumentMemberV7[] = []
+  for (const id of linkIds ?? []) {
+    const link = document.members.find(
+      (candidate) => candidate.id === id && candidate.kind === 'link',
+    )
     if (link !== undefined) {
       links.push(link)
       continue
@@ -3185,7 +3320,7 @@ function resolveCopySources(
     }
     throw new Error(
       `${action}被拒绝：targets.linkIds 里有不存在的连接 ${String(id)}。` +
-      cloneLinkIdHint(document),
+        cloneLinkIdHint(document),
     )
   }
 
@@ -3258,7 +3393,7 @@ function parseCloneTransform(raw: unknown): CloneTransform | undefined {
   throw new Error(
     `transform.kind=${describeValue(kind)} 不受支持；可用的复制变换只有 ` +
       'translate（平移）/ rotate（旋转）。**镜像复制**会翻转手性（frame 交换 i/j、' +
-      '面角点反向），是后续任务（P7.11），本轮不做。',
+      '面角点反向），请用 mirrorCopySelection。',
   )
 }
 
@@ -3286,215 +3421,33 @@ function copyMemberName(
   return candidate
 }
 
-/** 文档里已有的全部节点坐标键（合并计数用；只读一次）。 */
-function collectDocumentPointKeys(document: ProjectDocument): Set<string> {
-  const keys = new Set<string>()
-  const add = (point: unknown): void => {
-    if (isPoint3(point)) keys.add(nodeKey(point))
-  }
-  for (const member of document.members) {
-    for (const field of MEMBER_GEOMETRY_FIELDS) {
-      const list: unknown = member[field]
-      if (!Array.isArray(list)) continue
-      for (const point of list) add(point)
-    }
-  }
-  for (const link of document.links ?? []) {
-    for (const point of link.positions ?? []) add(point)
-  }
-  for (const rigidLink of document.rigidLinks ?? []) {
-    for (const point of rigidLink.positions ?? []) add(point)
-  }
-  for (const point of document.isolatedNodes ?? []) add(point)
-  return keys
+/** 复制变换是否为零增量（平移 delta 全 0，或旋转角 0）。 */
+function isZeroCloneTransform(transform: CloneTransform): boolean {
+  if (transform.kind === 'rotate') return transform.angle === 0
+  const delta = transform.delta
+  return delta === undefined || (delta[0] === 0 && delta[1] === 0 && delta[2] === 0)
 }
 
-/**
- * 复制一根构件：换 id / 换名字 / 变换几何，其余字段（kind、截面、材料、beta、
- * 偏移、释放、细分、面行为、变截面、塑性铰、origin …）**原样保留**。
- *
- * 用 `...member` 而不是手抄字段清单：手抄清单每加一个构件字段就漏一次，
- * 而漏掉的字段会让副本"看起来对、算出来不同"。几何与名字是唯一需要重写的东西。
- *
- * ## 镜像复制的手性后处理（`mirror: true`，P7.11）
- *
- * 反射映射本身会翻转手性（行列式 −1）。只对**副本**做后处理：
- *
- *  - `frame`：交换 i/j（`points` 反序）——副本的 i 端是原件 j 端的镜像；
- *    `releases` / `offsets` / `plasticHinge` 跟着换端，`taper` 的桩号反序
- *    （`at' = 1 − at`，保持沿杆长的物理截面分布不变）；`beta` **保持不变**
- *    （截面相对杆件的安装角不被镜像；非对称截面的镜像形状无法用引用表达，
- *    由 warning 显式提示，不静默假装正确）；
- *  - `surface`：反转角点顺序，并以**原 `points[0]` 的镜像**为起点，使
- *    `points = [corners[0], corners[2]]` 的锚点口径继续成立（四角面的两个对角
- *    锚点位置不变；三角面的 j 端锚点无法保持，由端映射跳过相关支座 / 荷载）；
- *  - `solid`：**不进入这里**——镜像计划在分配 id 前就显式拒绝（Jacobian 变负）。
- *
- * 端部刚臂偏移是**全局向量**：镜像时先反射向量，再按换端规则把 i/j 对调
- * （原件 j 端的端面在副本里落到 i 端）。
- */
-function copyMember(
-  member: StructMember,
-  id: number,
-  mapper: TransformMapper,
-  addToGroups: boolean,
-  name: string | undefined,
-  mirror = false,
-): StructMember {
-  const {
-    groupIds,
-    name: _originalName,
-    points,
-    corners,
-    vertices,
-    offsets,
-    id: _originalId,
-    ...rest
-  } = member
-  void _originalName
-  void _originalId
-  const nextPoints = points.map((point) => (isPoint3(point) ? mapper.point(point) : point))
-  const nextCorners =
-    Array.isArray(corners) && corners.length > 0
-      // 断言安全：只逐项替换原有角点、不增删，因此 3 / 4 个角点的形状不变
-      // （与 `rewriteMemberGeometry` 同一立场）。
-      ? (corners.map((point) => (isPoint3(point) ? mapper.point(point) : point)) as unknown as SurfaceCorners)
-      : undefined
-  const nextVertices =
-    Array.isArray(vertices) && vertices.length > 0
-      ? vertices.map((point) => (isPoint3(point) ? mapper.point(point) : point))
-      : undefined
-  // 端部刚臂是**全局向量**（见 DocumentMember.offsets）：整体刚性复制时跟着旋转，
-  // 平移不改变向量。只旋转整根构件才做这一步（复制永远是整根，所以直接跟随）。
-  const mapVector = mapper.vector
-  const nextOffsets =
-    offsets === undefined || mapVector === undefined
-      ? offsets
-      : {
-          ...(isPoint3(offsets.i) ? { i: mapVector(offsets.i) } : {}),
-          ...(isPoint3(offsets.j) ? { j: mapVector(offsets.j) } : {}),
-        }
-  if (mirror) {
-    return copyMirroredMember(member, id, nextPoints, nextCorners, nextVertices, nextOffsets, addToGroups, name)
-  }
-  return {
-    ...rest,
-    id,
-    ...(name === undefined ? {} : { name }),
-    points: nextPoints,
-    ...(nextCorners === undefined ? {} : { corners: nextCorners }),
-    ...(nextVertices === undefined ? {} : { vertices: nextVertices }),
-    ...(nextOffsets === undefined ? {} : { offsets: nextOffsets }),
-    ...(addToGroups && Array.isArray(groupIds) && groupIds.length > 0
-      ? { groupIds: [...groupIds] }
-      : {}),
-  }
+/** 源构件的全部 joint id（端点 + 内部连接点；Link 只有两个端点）。 */
+function sourceMemberJointIds(member: DocumentMemberV7): readonly number[] {
+  return [...member.joints, ...(member.interiorJoints ?? [])]
 }
 
-/**
- * 镜像副本的手性后处理（`copyMember` 的 `mirror` 分支拆出来，避免把"几何映射"
- * 与"端序 / 角点序语义"混在同一个函数里）。
- *
- * 前提：`planMirror` 已校验构件种类与几何（frame 恰好两个端点、surface 的
- * corners 是 3 / 4 个有限坐标），所以这里不再重复容错。
- */
-function copyMirroredMember(
-  member: StructMember,
-  id: number,
-  mappedPoints: readonly Point3[],
-  mappedCorners: SurfaceCorners | undefined,
-  mappedVertices: readonly Point3[] | undefined,
-  reflectedOffsets: DocumentMember['offsets'],
-  addToGroups: boolean,
-  name: string | undefined,
-): StructMember {
-  const { groupIds, ...rest } = member
-  const groups =
-    addToGroups && Array.isArray(groupIds) && groupIds.length > 0
-      ? { groupIds: [...groupIds] }
-      : {}
-  if (member.kind === 'frame') {
-    // 交换 i/j：副本的 i 端 = 原件 j 端的镜像。`points` 契约是恰好两个端点，
-    // 多/少都已经是文档 error（planMirror 直接拒绝，不会走到这里）。
-    const first = mappedPoints[0]
-    const second = mappedPoints[1]
-    if (first === undefined || second === undefined) {
-      throw new Error(
-        `镜像复制内部不一致：构件 #${String(member.id)} 的 points 不是两个端点；` +
-          '请报告这个缺陷（计划阶段本应已拒绝）。',
-      )
-    }
-    // 偏移：先反射向量，再把 i/j 换端（原件 j 端 → 副本 i 端）。
-    const swappedOffsets = swapEnds(reflectedOffsets)
-    const swappedReleases = swapEnds(member.releases)
-    const swappedHinge = swapEnds(member.plasticHinge)
-    const mirroredTaper = mirrorTaper(member.taper)
-    return {
-      ...rest,
-      id,
-      ...(name === undefined ? {} : { name }),
-      points: [second, first],
-      ...(mappedCorners === undefined ? {} : { corners: mappedCorners }),
-      ...(mappedVertices === undefined ? {} : { vertices: mappedVertices }),
-      ...(swappedOffsets === undefined ? {} : { offsets: swappedOffsets }),
-      ...(swappedReleases === undefined ? {} : { releases: swappedReleases }),
-      ...(swappedHinge === undefined ? {} : { plasticHinge: swappedHinge }),
-      ...(mirroredTaper === undefined ? {} : { taper: mirroredTaper }),
-      ...groups,
+/** 源对象的全部结点坐标（旋转 pivot 缺省时算包围盒中心用）。 */
+function copySourcePoints(
+  document: ProjectDocumentV7,
+  sources: CopySources,
+): readonly Point3[] {
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  const points: Point3[] = []
+  for (const member of [...sources.members, ...sources.links]) {
+    for (const jointId of sourceMemberJointIds(member)) {
+      const joint = jointById.get(jointId)
+      if (joint === undefined) continue
+      points.push(joint.coords)
     }
   }
-  if (member.kind === 'surface') {
-    if (mappedCorners === undefined) {
-      throw new Error(
-        `镜像复制内部不一致：面构件 #${String(member.id)} 没有可反转的角点；` +
-          '请报告这个缺陷（计划阶段本应已拒绝）。',
-      )
-    }
-    // 反转角点序，并以原 points[0] 的镜像为起点：
-    //   [m0, m1, m2, m3] → [m0, m3, m2, m1]（三角面 [m0, m2, m1]）。
-    // 这样 corners[0] 仍是 points[0]、corners[2] 仍是 points[last]，四角面的
-    // 两个对角锚点位置不变（支座 / 节点荷载的 i/j 语义继续成立）。
-    const mapped: readonly Point3[] = mappedCorners
-    const reversedRing = [mapped[0], ...mapped.slice(1).reverse()]
-    const ringFirst = reversedRing[0]
-    const ringThird = reversedRing[2]
-    if (ringFirst === undefined || ringThird === undefined) {
-      throw new Error(
-        `镜像复制内部不一致：面构件 #${String(member.id)} 反转角点后不足 3 个点；` +
-          '请报告这个缺陷（计划阶段本应已拒绝）。',
-      )
-    }
-    // 断言安全：输入是 3 / 4 个角点，`[m0, ...rest.reverse()]` 不增删元素。
-    const nextCorners = reversedRing as unknown as SurfaceCorners
-    return {
-      ...rest,
-      id,
-      ...(name === undefined ? {} : { name }),
-      // 面的端点锚点口径：points[0] = corners[0]、points[last] = corners[2]。
-      points: [ringFirst, ringThird],
-      corners: nextCorners,
-      ...(mappedVertices === undefined ? {} : { vertices: mappedVertices }),
-      ...(reflectedOffsets === undefined ? {} : { offsets: reflectedOffsets }),
-      ...groups,
-    }
-  }
-  throw new Error(
-    `镜像复制不支持构件 #${String(member.id)} 的种类 ${JSON.stringify(member.kind)}：` +
-      '只支持框架（frame）与面（surface），体块（solid）会翻转 Jacobian，v1 显式拒绝。',
-  )
-}
-
-/** 面构件的角点（3 / 4 个有限坐标）；畸形时给出可操作错误。 */
-function surfaceCornersOf(member: StructMember): readonly Point3[] {
-  const raw: unknown = member.corners
-  if (!Array.isArray(raw) || (raw.length !== 3 && raw.length !== 4) || !raw.every(isPoint3)) {
-    throw new Error(
-      `镜像复制被拒绝：面构件 #${String(member.id)} 的 corners 必须是 3 或 4 个角点` +
-        '（每个 3 个有限数值，米），镜像需要知道角点顺序才能反转它；' +
-        `实际 ${describeValue(raw)}。请先修好该构件的角点，或把它从镜像目标里去掉。`,
-    )
-  }
-  return raw
+  return points
 }
 
 /** 交换 `{ i, j }` 记录的两端（释放 / 偏移 / 塑性铰共用；两端都可省略）。 */
@@ -3524,95 +3477,277 @@ function mirrorTaper(taper: MemberTaper | undefined): MemberTaper | undefined {
   return { ...taper, stations }
 }
 
-
-/** 复制一条连接：换 id，两端坐标换成副本几何里的对应点。 */
-function copyLink(
-  link: DocumentLink,
+/**
+ * 复制一根构件：换 id / 换名字 / 换 joint 引用，其余字段（kind、截面、材料、
+ * beta、偏移、释放、细分、面行为、变截面、塑性铰、groupIds …）**原样保留**。
+ *
+ * 用 `...member` 而不是手抄字段清单：手抄清单每加一个构件字段就漏一次，
+ * 而漏掉的字段会让副本"看起来对、算出来不同"。几何、名字与换端规则是唯一
+ * 需要重写的东西。
+ *
+ * `joints` / `interiorJoints` 由调用方按最终顺序给入（镜像时已经反序）。
+ */
+function copyMemberV7(
+  member: DocumentMemberV7,
   id: number,
-  positions: readonly [Point3, Point3],
+  joints: readonly number[],
+  interiorJoints: readonly number[] | undefined,
   addToGroups: boolean,
-): DocumentLink {
-  const { groupIds, id: _originalId, positions: _positions, ...rest } = link
-  void _positions
+  name: string | undefined,
+  mapVector: ((vector: Point3) => Point3) | undefined,
+  mirrored: boolean,
+): DocumentMemberV7 {
+  const { id: _originalId, name: _originalName, joints: _joints, interiorJoints: _interior, groupIds, ...rest } =
+    member
   void _originalId
+  void _originalName
+  void _joints
+  void _interior
+  const groups =
+    addToGroups && Array.isArray(groupIds) && groupIds.length > 0 ? { groupIds: [...groupIds] } : {}
+  // 端部刚臂是**全局向量**：整体刚性复制（旋转）时跟着转，平移不改变向量。
+  const mappedOffsets = mappedMemberOffsets(member.offsets, mapVector)
+  if (!mirrored) {
+    return {
+      ...rest,
+      id,
+      ...(name === undefined ? {} : { name }),
+      joints: [...joints],
+      ...(interiorJoints === undefined ? {} : { interiorJoints: [...interiorJoints] }),
+      ...(mappedOffsets === undefined ? {} : { offsets: mappedOffsets }),
+      ...groups,
+    }
+  }
+  // ── 镜像：反射会翻转手性，只对副本做后处理 ──
+  // frame：调用方已经把 joints 反序（副本的 i 端 = 原件 j 端的镜像），
+  // 这里把放端语义的字段一起换端；taper 的桩号反序；beta 保持不变
+  // （截面相对杆件的安装角不被镜像，非双对称截面由 warning 显式提示）。
+  const swappedOffsets = swapEnds(mappedOffsets)
+  const swappedReleases = swapEnds(member.releases)
+  const swappedHinge = swapEnds(member.plasticHinge)
+  const mirroredTaper = mirrorTaper(member.taper)
   return {
     ...rest,
     id,
-    positions,
+    ...(name === undefined ? {} : { name }),
+    joints: [...joints],
+    ...(interiorJoints === undefined ? {} : { interiorJoints: [...interiorJoints] }),
+    ...(swappedOffsets === undefined ? {} : { offsets: swappedOffsets }),
+    ...(swappedReleases === undefined ? {} : { releases: swappedReleases }),
+    ...(swappedHinge === undefined ? {} : { plasticHinge: swappedHinge }),
+    ...(mirroredTaper === undefined ? {} : { taper: mirroredTaper }),
+    ...groups,
+  }
+}
+
+/** 复制一条 Link 构件：换 id / 名字 / 两端 joint，其余（刚度、groupIds）原样保留。 */
+function copyLinkMemberV7(
+  link: DocumentMemberV7,
+  id: number,
+  joints: readonly number[],
+  addToGroups: boolean,
+  name: string | undefined,
+): DocumentMemberV7 {
+  const { id: _originalId, name: _originalName, joints: _joints, groupIds, ...rest } = link
+  void _originalId
+  void _originalName
+  void _joints
+  return {
+    ...rest,
+    id,
+    ...(name === undefined ? {} : { name }),
+    joints: [...joints],
     ...(addToGroups && Array.isArray(groupIds) && groupIds.length > 0
       ? { groupIds: [...groupIds] }
       : {}),
   }
 }
 
-/** 复制一个支座：换 id、目标构件改成副本 id；`end` 缺省时原样保留（clone 路径）。 */
-function copySupport(
-  support: Support,
-  id: number,
-  memberId: number,
-  end?: MemberEnd,
-): Support {
-  const { id: _originalId, target, ...rest } = support
-  void _originalId
-  return {
-    ...rest,
-    id,
-    target: { ...target, member: memberId, ...(end === undefined ? {} : { end }) },
-  }
+/** 镜像复制下"引用的原截面就是正确镜像"的内置形状（**双对称**）。 */
+const MIRROR_DOUBLY_SYMMETRIC_SHAPES: ReadonlySet<string> = new Set([
+  'rect',
+  'circle',
+  'ring',
+  'box',
+])
+
+/** 读一个有限数参数；缺省 / 非有限返回 `undefined`（不拿 NaN 参与判断）。 */
+function finiteParam(params: Readonly<Record<string, unknown>>, key: string): number | undefined {
+  const value = params[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
 /**
- * 镜像副本的"原件端 → 副本端"映射（P7.11）。
+ * 一个框架截面**能否直接用原截面表达镜像副本**；不能时返回一句可读原因。
  *
- * 框架交换 i/j，所以原 i → 副本 j、原 j → 副本 i（用锚点坐标核对，不靠猜）；
- * 四角面反转角点后两个对角锚点位置不变（原 i → i、原 j → j）；三角面反转后
- * 原 j 端锚点不再是副本端点 → **不映射**（相关支座 / 端部荷载跳过并计数）。
- *
- * 用 `nodeKey`（1e-6 m）比较而不是 `===`：反射是同一份算式、结果逐位相同，
- * 但容差比较让"几乎重合"的畸形输入也能落到同一个物理端点上，与派生合并结点
- * 同一口径。
+ * 判定标准是**双对称**（沿两条截面主轴都对称）：这样的截面在镜像后与原件
+ * 形状相同（只差截面内的 180° 旋转），引用原截面就是正确的。单轴对称
+ * （槽钢 / T 形 / 不等翼缘 H）与无对称轴（角钢 / Z 形 / 任意多边形 / 组合截面）
+ * 镜像后形状不同，不能假装正确。
  */
-function mirrorEndMapFor(
-  source: StructMember,
-  copy: StructMember,
-  mapper: TransformMapper,
-): MirrorEndMap {
-  const map = new Map<MemberEnd, MemberEnd>()
-  const copyAnchors = anchorEndsOf(copy)
-  if (copyAnchors === undefined) return map
-  for (const end of MEMBER_ENDS) {
-    const anchor = memberAnchorPoint(source, end)
-    if (anchor === undefined) continue
-    const mapped = mapper.point(anchor)
-    const mappedKey = nodeKey(mapped)
-    if (nodeKey(copyAnchors[0]) === mappedKey) map.set(end, 'i')
-    else if (nodeKey(copyAnchors[1]) === mappedKey) map.set(end, 'j')
+function frameSectionMirrorUnsafeReason(section: FrameSectionDef): string | undefined {
+  const shape = typeof section.shape === 'string' ? section.shape : ''
+  if (shape === '') return `截面「${section.name}」（形状缺失，无法判断对称性）`
+  if (MIRROR_DOUBLY_SYMMETRIC_SHAPES.has(shape)) return undefined
+  if (shape === 'h') {
+    const params: Readonly<Record<string, unknown>> = isRecord(section.params) ? section.params : {}
+    const b = finiteParam(params, 'b')
+    const tf = finiteParam(params, 'tf')
+    const bb = params['bb'] === undefined ? b : finiteParam(params, 'bb')
+    const tb = params['tb'] === undefined ? tf : finiteParam(params, 'tb')
+    const sameFlanges =
+      b !== undefined &&
+      tf !== undefined &&
+      bb !== undefined &&
+      tb !== undefined &&
+      Math.abs(bb - b) <= 1e-12 * Math.max(1, Math.abs(b)) &&
+      Math.abs(tb - tf) <= 1e-12 * Math.max(1, Math.abs(tf))
+    return sameFlanges ? undefined : `截面「${section.name}」（H 型不等翼缘，单轴对称）`
   }
-  return map
+  return `截面「${section.name}」（${shape}，非双对称）`
 }
-
-/** 构件首末锚点（3 个有限数）；解析不出来返回 `undefined`。 */
-function anchorEndsOf(member: StructMember): readonly [Point3, Point3] | undefined {
-  const anchors = memberAnchorPoints(member)
-  if (anchors === undefined || anchors.length < 2) return undefined
-  const first = anchors[0]
-  const last = anchors[anchors.length - 1]
-  if (!isPoint3(first) || !isPoint3(last)) return undefined
-  return [first, last]
-}
-
 
 /**
- * 构造一次复制计划（**纯函数**）：展开目标 → 逐份副本分配 id 与几何 →
- * 复制支座 / 荷载 / 连接 → 拼新文档 → 预检新引入的 error。
+ * 收集镜像复制的手性 warning（非双对称截面）。
  *
- * `transforms` 是每份副本的刚体变换（clone 给 1 个；阵列按方向 / 角度生成 N 个）。
- * 一条计划 = 一条撤销命令；任何一份的变换非法或新引入文档 error 都让整条计划被拒。
+ * `asymmetricMembers` 按**副本构件数**计（同一截面用在 3 根构件上就是 3）；
+ * warning 按**截面去重**列出名字——用户要修的是截面定义，不是逐根构件。
+ * 引用缺失截面定义的构件也计入（"无法判断对称性"同样是"不能假装镜像正确"）。
+ */
+function mirrorChiralityReport(
+  document: ProjectDocumentV7,
+  members: readonly DocumentMemberV7[],
+): { readonly asymmetricMembers: number; readonly warnings: readonly string[] } {
+  const labels = new Set<string>()
+  let asymmetricMembers = 0
+  for (const member of members) {
+    // 面截面对镜像没有"形状/对称性"概念（只有厚度），体块在计划前已拒绝。
+    if (member.kind !== 'frame') continue
+    const sectionId = member.sectionId
+    if (typeof sectionId !== 'number') continue
+    const section = document.frameSections.find((candidate) => candidate.id === sectionId)
+    const label =
+      section === undefined
+        ? `截面 #${String(sectionId)}（文档里找不到定义）`
+        : frameSectionMirrorUnsafeReason(section)
+    if (label === undefined) continue
+    asymmetricMembers += 1
+    labels.add(label)
+  }
+  if (asymmetricMembers === 0) return { asymmetricMembers, warnings: [] }
+  return {
+    asymmetricMembers,
+    warnings: [
+      `镜像复制：${String(asymmetricMembers)} 根副本构件的截面不是双对称（${[...labels].join('、')}）。` +
+        '副本仍引用**原截面定义**，截面形状未被镜像——手性并不真正成立。' +
+        '如需真正的镜像截面，请新建一个镜像截面定义，再把副本改引用它（不要默认当前结果就是镜像截面）。',
+    ],
+  }
+}
+
+/** 解析镜像平面：point 三个有限数 + normal 任意非零有限向量（内部归一化）。 */
+function parseMirrorPlane(raw: unknown): { readonly plane: MirrorPlane; readonly normal: Point3 } {
+  if (!isRecord(raw)) {
+    throw new Error(
+      '镜像复制需要 plane = { point: [x,y,z], normal: [nx,ny,nz] }（点米 / 方向向量），' +
+        `实际 ${describeValue(raw)}；X=0 平面写 { point:[0,0,0], normal:[1,0,0] }。`,
+    )
+  }
+  const rawPoint = raw['point']
+  if (!isPoint3(rawPoint)) {
+    throw new Error(
+      `镜像平面 plane.point 必须是 3 个有限数值（米，全局坐标），实际 ${describeValue(rawPoint)}；` +
+        'X=0 / Y=0 / Z=0 请写 [0,0,0]。',
+    )
+  }
+  const rawNormal = raw['normal']
+  if (!isPoint3(rawNormal)) {
+    throw new Error(
+      `镜像平面 plane.normal 必须是 3 个有限数值（方向向量），实际 ${describeValue(rawNormal)}；` +
+        'X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
+    )
+  }
+  const length = Math.hypot(rawNormal[0], rawNormal[1], rawNormal[2])
+  if (!Number.isFinite(length) || !(length > 0)) {
+    throw new Error(
+      '镜像平面 plane.normal 不能是零向量：没有确定的镜像面。' +
+        'X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
+    )
+  }
+  const point: Point3 = [rawPoint[0], rawPoint[1], rawPoint[2]]
+  return {
+    plane: { point, normal: [rawNormal[0], rawNormal[1], rawNormal[2]] },
+    normal: [rawNormal[0] / length, rawNormal[1] / length, rawNormal[2] / length],
+  }
+}
+
+/**
+ * 镜像目标的几何前提（在分配任何 id 之前检查，失败时文档与撤销栈都不动）。
  *
- * `chirality` 决定几何映射的性质：`rigid`（克隆 / 阵列，行列式 +1）或
- * `mirror`（P7.11 镜像复制，反射行列式 −1，只对副本做手性后处理）。镜像只
- * **替换映射函数 + 换端**，不复制一套 clone 逻辑——两条路径共用同一份 id 分配、
- * 附属对象与预检。
+ * - `solid`：**显式拒绝**——反射行列式 −1，实体单元的 Jacobian 会变负；
+ *   求解器取绝对值、不报错，结果却不可解释，所以 v1 不支持实体镜像复制；
+ * - `frame`：必须恰好两个端点（交换 i/j 才有确定含义）；
+ * - `surface`：角点必须是 3 / 4 个（要反转角点序）。
+ */
+function assertMirrorableMember(member: DocumentMemberV7): void {
+  if (member.kind === 'solid') {
+    throw new Error(
+      `镜像复制被拒绝：构件 #${String(member.id)} 是**体块（solid）**，v1 不支持实体镜像复制。` +
+        '反射会让单元 Jacobian 变负（femrs 装配取绝对值、不报错，结果却不可解释）；' +
+        '请改用「复制」（平移 / 旋转副本），或把体块拆成框架 / 面后再镜像。',
+    )
+  }
+  if (member.kind === 'surface') {
+    if (member.joints.length !== 3 && member.joints.length !== 4) {
+      throw new Error(
+        `镜像复制被拒绝：面构件 #${String(member.id)} 的 joints 必须是 3 或 4 个角点，` +
+          `实际 ${String(member.joints.length)} 个；镜像需要知道角点顺序才能反转它。` +
+          '请先修好该构件的角点，或把它从镜像目标里去掉。',
+      )
+    }
+    return
+  }
+  if (member.kind !== 'frame') {
+    throw new Error(
+      `镜像复制被拒绝：构件 #${String(member.id)} 的种类 ${JSON.stringify(member.kind)} 不被支持；` +
+        '只支持 frame / surface（solid 显式拒绝）。请升级程序或从目标里去掉它。',
+    )
+  }
+  if (member.joints.length !== 2) {
+    throw new Error(
+      `镜像复制被拒绝：框架构件 #${String(member.id)} 的 joints 必须是**恰好两个端点**，` +
+        `实际 ${String(member.joints.length)} 个；` +
+        '镜像要交换 i/j，端点数量不确定时无法定义换端规则。请先修好该构件几何。',
+    )
+  }
+}
+
+/** 复制被拒绝的可操作消息（整条回滚、列出新出现的 error）。 */
+function copyRejected(action: string, errors: readonly DocumentIssue[]): Error {
+  return new Error(
+    `${action}被拒绝：复制后文档会新出现 ${String(errors.length)} 个 error` +
+      '（零长度构件 / 端点几何退化 / 引用悬空等），已整条回滚，文档与撤销栈都没有变化：\n' +
+      errors
+        .slice(0, 6)
+        .map((issue) => `- ${issue.code}: ${issue.message}`)
+        .join('\n') +
+      (errors.length > 6 ? `\n…另有 ${String(errors.length - 6)} 项。` : '') +
+      '\n请换一个偏移 / 目标集合，或先修好源构件的几何再试。',
+  )
+}
+
+/**
+ * 构造一次复制计划（**纯函数**，v7 joints 原生）：展开目标 → 逐份副本分配
+ * 构件 / 结点 id 与几何 → 复制支座 / 荷载 / 连接 → 拼新文档 → 预检。
+ *
+ * ## 结点身份（与 v6 换算路径的差别）
+ *
+ * 每份副本的每个（不同的）映射坐标都从 `nextJointId` 发**新** joint id；
+ * 只有**同一批复制内**完全重合（1 µm 容差）的坐标复用已经发出去的那个新
+ * joint（共享端点的多根构件必须继续共享身份）。副本**不会复用原文档的
+ * joint**——否则零偏移复制会让副本与原件的端点变成同一个结点，移动其中一个
+ * 就会拖动另一个。坐标重合仍然计入 `mergedNodes` warning（求解会把同坐标
+ * 合并成同一结点，用户必须知道）。
  *
  * ## 为什么不逐份调用 clone
  *
@@ -3620,44 +3755,32 @@ function anchorEndsOf(member: StructMember): readonly [Point3, Point3] | undefin
  * 重建；阵列 200 份会把一次用户动作变成 200 步历史。这里一次扫描源集合、
  * 一次拼文档、一次预检——"一条命令 / 一步撤销"是硬约束。
  */
-function planCopy(
-  document: ProjectDocument,
+function planCopyV7(
+  document: ProjectDocumentV7,
   sources: CopySources,
   transforms: readonly (CloneTransform | undefined)[],
   copies: number,
   chirality: CopyChirality = { kind: 'rigid' },
 ): CopyPlanInternal {
   const mirror = chirality.kind === 'mirror' ? chirality : undefined
-  // 计数在计划过程中累加；对外返回的 `CloneCounts` 是只读视图。
   const counts: Mutable<CloneCounts> = { ...emptyCloneCounts() }
   const warnings: string[] = []
   const createdMemberIds: number[] = []
-  const existingPointKeys = collectDocumentPointKeys(document)
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  const existingPointKeys = new Set(document.joints.map((joint) => nodeKey(joint.coords)))
   const mergedPointKeys = new Set<string>()
   const takenNames = new Set<string>()
   for (const member of document.members) {
     if (typeof member.name === 'string' && member.name !== '') takenNames.add(member.name)
   }
 
-  const nextMembers: StructMember[] = [...document.members]
-  const nextLinks: DocumentLink[] = [...(document.links ?? [])]
-  const nextSupports: Support[] = [...document.supports]
+  const nextMembers: DocumentMemberV7[] = [...document.members]
+  const nextSupports: SupportV7[] = [...document.supports]
   const nextPatterns = document.patterns.map((pattern) => ({
     ...pattern,
-    loads: [...pattern.loads] as Load[],
+    loads: [...pattern.loads] as LoadV7[],
   }))
-  /** 每份副本：源构件 id → 副本构件 id；源坐标键 → 副本坐标；镜像时的端映射。 */
-  interface CopyInstance {
-    readonly memberIdBySource: ReadonlyMap<number, number>
-    readonly pointByKey: ReadonlyMap<string, Point3>
-    /** 镜像复制才有：源构件 id → 端映射（frame 交换 i/j；三角面 j 端可能缺失）。 */
-    readonly endMapBySource?: ReadonlyMap<number, MirrorEndMap>
-  }
-  const instances: CopyInstance[] = []
-  // 镜像换端造成的跳过单独计数：通用 skipped 文案说"锚点不在副本集合内"，
-  // 对"镜像后端点锚点不再存在"是错的，需要一句更准确的说明。
-  let mirrorSkippedSupports = 0
-  let mirrorSkippedLoads = 0
+
   let cursor = document.nextId
   const allocate = (): number => {
     if (!Number.isInteger(cursor) || cursor < 1) {
@@ -3670,6 +3793,36 @@ function planCopy(
     cursor = allocation.nextId
     return allocation.id
   }
+  /** 本批复制新建的 joint：坐标键 → 新 joint id（批内共享端点复用同一身份）。 */
+  const createdJointByKey = new Map<string, number>()
+  const createdJoints: Joint[] = []
+  let nextJointId = document.nextJointId
+  const allocateJoint = (point: Point3): number => {
+    const key = nodeKey(point)
+    const existing = createdJointByKey.get(key)
+    if (existing !== undefined) return existing
+    if (!Number.isInteger(nextJointId) || nextJointId < 1) {
+      throw new Error(
+        `文档的结点 id 计数器 nextJointId=${describeValue(nextJointId)} 不是正整数；` +
+          '据此分配会发出不可用的编号。请把 nextJointId 修成当前最大结点编号 + 1。',
+      )
+    }
+    const id = nextJointId
+    nextJointId += 1
+    createdJoints.push({ id, coords: [point[0], point[1], point[2]] })
+    createdJointByKey.set(key, id)
+    if (existingPointKeys.has(key)) mergedPointKeys.add(key)
+    return id
+  }
+
+  /** 每份副本：源构件 id → 副本 id；源 joint id → 副本 joint id。 */
+  interface CopyInstance {
+    readonly memberIdBySource: ReadonlyMap<number, number>
+    readonly jointIdBySource: ReadonlyMap<number, number>
+    /** 源几何里出现过的 joint id（连接端点 / 支座 / 结点荷载按它判断"是否在副本内"）。 */
+    readonly sourceJointsInGeometry: ReadonlySet<number>
+  }
+  const instances: CopyInstance[] = []
 
   for (const [instanceIndex, transform] of transforms.entries()) {
     // clone 的副本序号从 1 起；阵列的副本序号按份数递增（1..count）。
@@ -3682,121 +3835,114 @@ function planCopy(
           : transform.kind === 'translate'
             ? translationMapper(transform.delta ?? [0, 0, 0])
             : rotationMapper(
-                transform.pivot ?? boundingBoxCenter(copySourcePoints(sources)) ?? [0, 0, 0],
+                transform.pivot ??
+                  boundingBoxCenter(copySourcePoints(document, sources)) ??
+                  [0, 0, 0],
                 transform.axis ?? [0, 0, 1],
                 transform.angle ?? 0,
               )
     const memberIdBySource = new Map<number, number>()
-    const pointByKey = new Map<string, Point3>()
-    const endMapBySource = mirror === undefined ? undefined : new Map<number, MirrorEndMap>()
+    const jointIdBySource = new Map<number, number>()
+    const sourceJointsInGeometry = new Set<number>()
     for (const member of sources.members) {
       const id = allocate()
       memberIdBySource.set(member.id, id)
       const name = copyMemberName(member.name, takenNames, copyNumber)
-      const copied = copyMember(
+      const mapJoint = (sourceJointId: number): number => {
+        const cached = jointIdBySource.get(sourceJointId)
+        if (cached !== undefined) return cached
+        const joint = jointById.get(sourceJointId)
+        if (joint === undefined) {
+          throw new Error(
+            `构件 #${String(member.id)} 引用了不存在的 joint ${String(sourceJointId)}；` +
+              '复制需要先修好几何引用（或从目标里去掉该构件）。',
+          )
+        }
+        const mapped = allocateJoint(mapper.point(joint.coords))
+        jointIdBySource.set(sourceJointId, mapped)
+        sourceJointsInGeometry.add(sourceJointId)
+        return mapped
+      }
+      const mappedJoints = member.joints.map(mapJoint)
+      const mappedInterior =
+        member.interiorJoints === undefined ? undefined : member.interiorJoints.map(mapJoint)
+      // 手性后处理只改**引用顺序**：joint 本身已经按物理坐标反射好了。
+      let finalJoints: readonly number[] = mappedJoints
+      let finalInterior: readonly number[] | undefined = mappedInterior
+      if (mirror !== undefined) {
+        if (member.kind === 'frame') {
+          finalJoints = [...mappedJoints].reverse()
+          if (mappedInterior !== undefined) finalInterior = [...mappedInterior].reverse()
+        } else if (member.kind === 'surface') {
+          const first = mappedJoints[0]
+          finalJoints =
+            first === undefined ? mappedJoints : [first, ...[...mappedJoints.slice(1)].reverse()]
+        }
+      }
+      const copied = copyMemberV7(
         member,
         id,
-        mapper,
+        finalJoints,
+        finalInterior,
         sources.options.addToGroups,
         name,
+        mapper.vector,
         mirror !== undefined,
       )
       nextMembers.push(copied)
       createdMemberIds.push(id)
       counts.members += 1
-      if (endMapBySource !== undefined) {
-        endMapBySource.set(member.id, mirrorEndMapFor(member, copied, mapper))
-      }
       if (sources.options.addToGroups && Array.isArray(member.groupIds)) {
         counts.groups += member.groupIds.length
       }
-      // 记录源坐标 → 副本坐标（连接两端 / 端点锚点都按同一份映射重定位）；
-      // 同时统计"副本坐标与复制前已有节点重合"的不同坐标数。
-      for (const field of MEMBER_GEOMETRY_FIELDS) {
-        const list: unknown = member[field]
-        if (!Array.isArray(list)) continue
-        for (const point of list) {
-          if (!isPoint3(point)) continue
-          const sourceKey = nodeKey(point)
-          const mapped = mapper.point(point)
-          pointByKey.set(sourceKey, mapped)
-          const mappedKey = nodeKey(mapped)
-          if (existingPointKeys.has(mappedKey)) mergedPointKeys.add(mappedKey)
-        }
-      }
     }
-    instances.push({ memberIdBySource, pointByKey, ...(endMapBySource === undefined ? {} : { endMapBySource }) })
-  }
 
-  // ── 连接：两端都落在该份副本的几何里才复制；单端 → 跳过并计数 ──
-  for (const instance of instances) {
+    // ── 连接：两端都在该份副本几何里才复制；单端 → 跳过并计数 ──
     for (const link of sources.links) {
-      const positions = link.positions
-      if (!Array.isArray(positions) || positions.length !== 2) {
+      const first = link.joints[0]
+      const second = link.joints[1]
+      if (first === undefined || second === undefined) {
         throw new Error(
-          `连接 #${String(link.id)} 的端点几何无法解析（positions 必须是两个坐标），` +
+          `连接 #${String(link.id)} 的端点几何无法解析（joints 必须是两个结点引用），` +
             '复制它需要知道两端落在哪里。请先修好该连接（或从选择中移除）再复制。',
         )
       }
-      const first = positions[0]
-      const second = positions[1]
-      if (!isPoint3(first) || !isPoint3(second)) {
-        throw new Error(
-          `连接 #${String(link.id)} 的端点几何无法解析（positions 里不是 3 个有限数），` +
-            '复制它需要知道两端落在哪里。请先修好该连接（或从选择中移除）再复制。',
-        )
-      }
-      const nextFirst = instance.pointByKey.get(nodeKey(first))
-      const nextSecond = instance.pointByKey.get(nodeKey(second))
-      if (nextFirst === undefined || nextSecond === undefined) {
+      if (!sourceJointsInGeometry.has(first) || !sourceJointsInGeometry.has(second)) {
         counts.skippedLinks += 1
         continue
       }
       const id = allocate()
-      nextLinks.push(copyLink(link, id, [nextFirst, nextSecond], sources.options.addToGroups))
+      const copiedLink = copyLinkMemberV7(
+        link,
+        id,
+        [jointIdBySource.get(first) ?? first, jointIdBySource.get(second) ?? second],
+        sources.options.addToGroups,
+        copyMemberName(link.name, takenNames, copyNumber),
+      )
+      nextMembers.push(copiedLink)
+      createdMemberIds.push(id)
       counts.links += 1
       if (sources.options.addToGroups && Array.isArray(link.groupIds)) {
         counts.groups += link.groupIds.length
       }
     }
+
+    instances.push({ memberIdBySource, jointIdBySource, sourceJointsInGeometry })
   }
 
-  // ── 支座：只复制锚在副本构件上的；锚点解析不出来时跳过并计数 ──
+  // ── 支座：副本几何里出现的 joint 才复制（支座锚的是 joint id） ──
   if (sources.options.copySupports) {
+    const validJoints = new Set(document.joints.map((joint) => joint.id))
     for (const instance of instances) {
       for (const support of document.supports) {
-        // 运行时防御：`SupportTarget` 类型上只有 member-end，但文档来自磁盘 /
-        // 外部导入，畸形 target 不能在这里抛 TypeError。
-        const rawTarget: unknown = support.target
-        if (!isRecord(rawTarget)) continue
-        const targetMember = rawTarget['member']
-        if (typeof targetMember !== 'number') continue
-        const newMemberId = instance.memberIdBySource.get(targetMember)
-        if (newMemberId === undefined) continue
-        const sourceMember = sources.members.find((member) => member.id === targetMember)
-        if (sourceMember === undefined || memberAnchorPoint(sourceMember, rawTarget['end']) === undefined) {
+        const sourceJoint: unknown = support.joint
+        if (typeof sourceJoint !== 'number' || !validJoints.has(sourceJoint)) {
           counts.skippedSupports += 1
           continue
         }
-        if (mirror !== undefined) {
-          // 镜像换端：原地 i 端在副本里可能变成 j 端；映射不出来（三角面 j 端）
-          // 就跳过并计数，不把支座钉到另一个物理端点上。
-          const rawEnd = rawTarget['end']
-          const endMap = instance.endMapBySource?.get(targetMember)
-          const mappedEnd =
-            endMap === undefined || (rawEnd !== 'i' && rawEnd !== 'j')
-              ? undefined
-              : endMap.get(rawEnd)
-          if (mappedEnd === undefined) {
-            counts.skippedSupports += 1
-            mirrorSkippedSupports += 1
-            continue
-          }
-          nextSupports.push(copySupport(support, allocate(), newMemberId, mappedEnd))
-          counts.supports += 1
-          continue
-        }
-        nextSupports.push(copySupport(support, allocate(), newMemberId))
+        const mapped = instance.jointIdBySource.get(sourceJoint)
+        if (mapped === undefined) continue
+        nextSupports.push({ ...support, id: allocate(), joint: mapped })
         counts.supports += 1
       }
     }
@@ -3804,28 +3950,35 @@ function planCopy(
 
   // ── 荷载：引用副本构件的条目复制到同一荷载样式；pattern 引用不变 ──
   if (sources.options.copyLoads) {
+    const knownMemberIds = new Set(document.members.map((member) => member.id))
+    const knownJointIds = new Set(document.joints.map((joint) => joint.id))
     for (const instance of instances) {
       for (const [patternIndex, pattern] of document.patterns.entries()) {
         const target = nextPatterns[patternIndex]
         if (target === undefined) continue
         for (const load of pattern.loads) {
-          const newMemberId = instance.memberIdBySource.get(load.member)
-          if (newMemberId === undefined) continue
-          // 节点 / 强制位移荷载锚在**构件端**：端部语义由 end 决定，member 换新 id
-          // 就够；畸形 end 的条目仍原样复制（文档校验会报错），不在这里猜。
-          if (mirror !== undefined && (load.kind === 'nodal' || load.kind === 'displacement')) {
-            const endMap = instance.endMapBySource?.get(load.member)
-            const mappedEnd = endMap?.get(load.end)
-            if (mappedEnd === undefined) {
+          if (!isRecord(load)) continue
+          const kind: unknown = load['kind']
+          if (kind === 'nodal' || kind === 'displacement') {
+            const sourceJoint: unknown = load['joint']
+            if (typeof sourceJoint !== 'number' || !knownJointIds.has(sourceJoint)) {
               counts.skippedLoads += 1
-              mirrorSkippedLoads += 1
               continue
             }
-            target.loads.push({ ...load, member: newMemberId, end: mappedEnd })
+            const mapped = instance.jointIdBySource.get(sourceJoint)
+            if (mapped === undefined) continue
+            target.loads.push({ ...load, joint: mapped } as unknown as LoadV7)
             counts.loads += 1
             continue
           }
-          target.loads.push({ ...load, member: newMemberId })
+          const sourceMember: unknown = load['member']
+          if (typeof sourceMember !== 'number' || !knownMemberIds.has(sourceMember)) {
+            counts.skippedLoads += 1
+            continue
+          }
+          const newMemberId = instance.memberIdBySource.get(sourceMember)
+          if (newMemberId === undefined) continue
+          target.loads.push({ ...load, member: newMemberId } as unknown as LoadV7)
           counts.loads += 1
         }
       }
@@ -3835,11 +3988,12 @@ function planCopy(
   counts.mergedNodes = mergedPointKeys.size
   counts.skipped = counts.skippedLinks + counts.skippedSupports + counts.skippedLoads
 
-  const nextDocument: ProjectDocument = {
+  const nextDocument: ProjectDocumentV7 = {
     ...document,
     nextId: cursor,
-    ...(counts.members === 0 ? {} : { members: nextMembers }),
-    ...(counts.links === 0 ? {} : { links: nextLinks }),
+    nextJointId,
+    ...(createdJoints.length === 0 ? {} : { joints: [...document.joints, ...createdJoints] }),
+    ...(counts.members + counts.links === 0 ? {} : { members: nextMembers }),
     ...(counts.supports === 0 ? {} : { supports: nextSupports }),
     ...(counts.loads === 0 ? {} : { patterns: nextPatterns }),
   }
@@ -3861,73 +4015,30 @@ function planCopy(
   }
   if (counts.skipped > 0) {
     const parts: string[] = []
-    if (counts.skippedLinks > 0) parts.push(`${String(counts.skippedLinks)} 条连接（只有一端在副本几何内）`)
-    const unresolvedSupports = counts.skippedSupports - mirrorSkippedSupports
-    const unresolvedLoads = counts.skippedLoads - mirrorSkippedLoads
-    if (unresolvedSupports > 0) parts.push(`${String(unresolvedSupports)} 个支座（锚点无法解析）`)
-    if (unresolvedLoads > 0) parts.push(`${String(unresolvedLoads)} 条荷载（锚点无法解析）`)
+    if (counts.skippedLinks > 0) {
+      parts.push(`${String(counts.skippedLinks)} 条连接（只有一端在副本几何内）`)
+    }
+    if (counts.skippedSupports > 0) parts.push(`${String(counts.skippedSupports)} 个支座（锚点无法解析）`)
+    if (counts.skippedLoads > 0) parts.push(`${String(counts.skippedLoads)} 条荷载（锚点无法解析）`)
     if (parts.length > 0) {
       warnings.push(`已跳过${parts.join('、')}：这些条目的锚点不在副本集合内，不会复制到副本上。`)
     }
   }
-  if (mirrorSkippedSupports + mirrorSkippedLoads > 0) {
-    warnings.push(
-      `镜像换端后有 ${String(mirrorSkippedSupports)} 个支座、` +
-        `${String(mirrorSkippedLoads)} 条锚在构件端的荷载被跳过：` +
-        '它们在副本构件上找不到对应端点（多见于三角面——反转角点序后原 j 端不再是端点）。' +
-        '请在副本上重新布置这些支座 / 荷载。',
-    )
-  }
-  if (transforms.length > 0 && transforms.every((transform) => transform !== undefined && isZeroCloneTransform(transform))) {
+  if (
+    transforms.length > 0 &&
+    transforms.every((transform) => transform !== undefined && isZeroCloneTransform(transform))
+  ) {
     warnings.push('副本与原件完全重合（变换量为 0）：两份几何叠在一起，求解会把同坐标合并成同一结点。')
   }
 
   return {
     counts,
     warnings,
-    blocked: changed ? introducedErrors(document, nextDocument) : [],
+    blocked: changed ? introducedErrorsV7(document, nextDocument) : [],
     document: changed ? nextDocument : document,
     createdMemberIds,
     changed,
   }
-}
-
-
-/** 复制变换是否为零增量（平移 delta 全 0，或旋转角 0）。 */
-function isZeroCloneTransform(transform: CloneTransform): boolean {
-  if (transform.kind === 'rotate') return transform.angle === 0
-  const delta = transform.delta
-  return delta === undefined || (delta[0] === 0 && delta[1] === 0 && delta[2] === 0)
-}
-
-/** 源构件的全部控制点（旋转 pivot 缺省时算包围盒中心用）。 */
-function copySourcePoints(sources: CopySources): readonly Point3[] {
-  const points: Point3[] = []
-  for (const member of sources.members) {
-    for (const field of MEMBER_GEOMETRY_FIELDS) {
-      const list: unknown = member[field]
-      if (!Array.isArray(list)) continue
-      for (const point of list) {
-        if (isPoint3(point)) points.push(point)
-      }
-    }
-  }
-  for (const link of sources.links) {
-    const positions = link.positions
-    if (!Array.isArray(positions)) continue
-    for (const point of positions) {
-      if (isPoint3(point)) points.push(point)
-    }
-  }
-  return points
-}
-
-/** 构件端（i = 第一个锚点、j = 最后一个锚点）；解析不出来返回 `undefined`。 */
-function memberAnchorPoint(member: StructMember, end: unknown): Point3 | undefined {
-  if (end !== 'i' && end !== 'j') return undefined
-  const anchors = memberAnchorPoints(member)
-  if (anchors === undefined) return undefined
-  return end === 'i' ? anchors[0] : anchors[anchors.length - 1]
 }
 
 /** 复制命令的撤销标签（只数构件；没有构件时退成连接条数）。 */
@@ -3943,22 +4054,8 @@ export function arrayCommandLabel(kind: ArrayKind, counts: ArrayCounts): string 
   return `${action} ${String(counts.copies)} 个副本`
 }
 
-/** 复制被拒绝的可操作消息（整条回滚、列出新出现的 error）。 */
-function copyRejected(action: string, errors: readonly DocumentIssue[]): Error {
-  return new Error(
-    `${action}被拒绝：复制后文档会新出现 ${String(errors.length)} 个 error` +
-      '（零长度构件 / 端点几何退化 / 引用悬空等），已整条回滚，文档与撤销栈都没有变化：\n' +
-      errors
-        .slice(0, 6)
-        .map((issue) => `- ${issue.code}: ${issue.message}`)
-        .join('\n') +
-      (errors.length > 6 ? `\n…另有 ${String(errors.length - 6)} 项。` : '') +
-      '\n请换一个偏移 / 目标集合，或先修好源构件的几何再试。',
-  )
-}
-
-/** 解析并计划一次复制（纯函数，预览与执行共用）。 */
-function planClone(document: ProjectDocument, command: unknown): CopyPlanInternal {
+/** 解析并计划一次复制（纯函数，预览与执行共用；v7 原生）。 */
+function planCloneV7(document: ProjectDocumentV7, command: unknown): CopyPlanInternal {
   if (!isRecord(command)) {
     throw new Error(
       '复制需要 { targets: { memberIds?, linkIds? }, transform?, options? } 对象，' +
@@ -3967,19 +4064,20 @@ function planClone(document: ProjectDocument, command: unknown): CopyPlanInterna
   }
   const sources = resolveCopySources(document, command['targets'], command['options'])
   const transform = parseCloneTransform(command['transform'])
-  return planCopy(document, sources, [transform], 1)
+  return planCopyV7(document, sources, [transform], 1)
 }
 
 /**
- * 解析并计划一次阵列（纯函数，预览与执行共用）。
+ * 解析并计划一次阵列（纯函数，预览与执行共用；v7 原生）。
  *
  * 阵列 = 同一组源对象、N 份不同刚体变换的复制，**一条命令 / 一步撤销**：
  * 线性沿 `direction` 每份再走 `spacing`；圆形绕 `center`/`axis` 每份转
  * `totalAngle / count`（角度口径见 {@link ArrayCommand}）。
  */
-function planArray(document: ProjectDocument, command: unknown): CopyPlanInternal & {
-  readonly copies: number
-} {
+function planArrayV7(
+  document: ProjectDocumentV7,
+  command: unknown,
+): CopyPlanInternal & { readonly copies: number } {
   if (!isRecord(command)) {
     throw new Error(
       '阵列需要 { memberIds, kind:"linear"|"circular", … } 对象，' +
@@ -4104,26 +4202,32 @@ function planArray(document: ProjectDocument, command: unknown): CopyPlanInterna
       })
     }
   }
-  const plan = planCopy(document, sources, transforms, rawCount)
+  const plan = planCopyV7(document, sources, transforms, rawCount)
   return { ...plan, copies: rawCount }
 }
 
 /**
  * 预览一次复制：**不写文档、不占撤销步、不发事件**。
  *
- * 与 `cloneSelection` 共用 {@link planClone}：对话框的"将新建 N 构件、M 支座、
+ * 与 `cloneSelection` 共用 {@link planCloneV7}：对话框的"将新建 N 构件、M 支座、
  * K 荷载条目"必须与真正执行同源。
  *
  * @throws 参数非法 / 目标不存在 / 变换非法时抛出（与执行同一条消息）。
  */
-export function previewClone(document: ProjectDocument, command: unknown): ClonePreview {
-  const plan = planClone(document, command)
+export function previewClone(
+  document: ProjectDocument | ProjectDocumentV7,
+  command: unknown,
+): ClonePreview {
+  const plan = planCloneV7(asV7Document(document), command)
   return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
 }
 
-/** 预览一次阵列（不写文档、不占撤销步）；与执行共用 {@link planArray}。 */
-export function previewArray(document: ProjectDocument, command: unknown): ArrayPreview {
-  const plan = planArray(document, command)
+/** 预览一次阵列（不写文档、不占撤销步）；与执行共用 {@link planArrayV7}。 */
+export function previewArray(
+  document: ProjectDocument | ProjectDocumentV7,
+  command: unknown,
+): ArrayPreview {
+  const plan = planArrayV7(asV7Document(document), command)
   return {
     counts: { ...plan.counts, copies: plan.copies },
     warnings: plan.warnings,
@@ -4131,185 +4235,18 @@ export function previewArray(document: ProjectDocument, command: unknown): Array
   }
 }
 
-/* ─────────────────── 镜像复制（P7.11）：反射 + 手性后处理 ─────────────────── */
-
 /**
- * 镜像复制下"引用的原截面就是正确镜像"的内置形状（**双对称**）。
+ * 解析并计划一次**镜像复制**（纯函数，预览与执行共用；v7 原生）。
  *
- * 只列确定双对称的：矩形 / 圆 / 圆环 / 箱形。`h` 单独判定（不等翼缘 `bb`/`tb`
- * 时它是单轴对称，不能算）。其余形状（tee / channel / angle / zed / polygon /
- * composite）以及不认识的形状一律按"不是双对称"处理并给 warning。
- */
-const MIRROR_DOUBLY_SYMMETRIC_SHAPES: ReadonlySet<string> = new Set([
-  'rect',
-  'circle',
-  'ring',
-  'box',
-])
-
-/** 读一个有限数参数；缺省 / 非有限返回 `undefined`（不拿 NaN 参与判断）。 */
-function finiteParam(params: Readonly<Record<string, unknown>>, key: string): number | undefined {
-  const value = params[key]
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-/**
- * 一个框架截面**能否直接用原截面表达镜像副本**；不能时返回一句可读原因。
- *
- * 判定标准是**双对称**（沿两条截面主轴都对称）：这样的截面在镜像后与原件
- * 形状相同（只差截面内的 180° 旋转），引用原截面就是正确的。单轴对称
- * （槽钢 / T 形 / 不等翼缘 H）与无对称轴（角钢 / Z 形 / 任意多边形 / 组合截面）
- * 镜像后形状不同，不能假装正确。
- */
-function frameSectionMirrorUnsafeReason(section: FrameSectionDef): string | undefined {
-  const shape = typeof section.shape === 'string' ? section.shape : ''
-  if (shape === '') return `截面「${section.name}」（形状缺失，无法判断对称性）`
-  if (MIRROR_DOUBLY_SYMMETRIC_SHAPES.has(shape)) return undefined
-  if (shape === 'h') {
-    const params: Readonly<Record<string, unknown>> = isRecord(section.params) ? section.params : {}
-    const b = finiteParam(params, 'b')
-    const tf = finiteParam(params, 'tf')
-    const bb = params['bb'] === undefined ? b : finiteParam(params, 'bb')
-    const tb = params['tb'] === undefined ? tf : finiteParam(params, 'tb')
-    const sameFlanges =
-      b !== undefined &&
-      tf !== undefined &&
-      bb !== undefined &&
-      tb !== undefined &&
-      Math.abs(bb - b) <= 1e-12 * Math.max(1, Math.abs(b)) &&
-      Math.abs(tb - tf) <= 1e-12 * Math.max(1, Math.abs(tf))
-    return sameFlanges ? undefined : `截面「${section.name}」（H 型不等翼缘，单轴对称）`
-  }
-  return `截面「${section.name}」（${shape}，非双对称）`
-}
-
-/**
- * 收集镜像复制的手性 warning（非双对称截面）。
- *
- * `asymmetricMembers` 按**副本构件数**计（同一截面用在 3 根构件上就是 3）；
- * warning 按**截面去重**列出名字——用户要修的是截面定义，不是逐根构件。
- * 引用缺失截面定义的构件也计入（"无法判断对称性"同样是"不能假装镜像正确"）。
- */
-function mirrorChiralityReport(
-  document: ProjectDocument,
-  members: readonly StructMember[],
-): { readonly asymmetricMembers: number; readonly warnings: readonly string[] } {
-  const labels = new Set<string>()
-  let asymmetricMembers = 0
-  for (const member of members) {
-    // 面截面对镜像没有"形状/对称性"概念（只有厚度），体块在计划前已拒绝。
-    if (member.kind !== 'frame') continue
-    const sectionId = member.sectionId
-    if (typeof sectionId !== 'number') continue
-    const section = document.frameSections.find((candidate) => candidate.id === sectionId)
-    const label =
-      section === undefined
-        ? `截面 #${String(sectionId)}（文档里找不到定义）`
-        : frameSectionMirrorUnsafeReason(section)
-    if (label === undefined) continue
-    asymmetricMembers += 1
-    labels.add(label)
-  }
-  if (asymmetricMembers === 0) return { asymmetricMembers, warnings: [] }
-  return {
-    asymmetricMembers,
-    warnings: [
-      `镜像复制：${String(asymmetricMembers)} 根副本构件的截面不是双对称（${[...labels].join('、')}）。` +
-        '副本仍引用**原截面定义**，截面形状未被镜像——手性并不真正成立。' +
-        '如需真正的镜像截面，请新建一个镜像截面定义，再把副本改引用它（不要默认当前结果就是镜像截面）。',
-    ],
-  }
-}
-
-/** 解析镜像平面：point 三个有限数 + normal 任意非零有限向量（内部归一化）。 */
-function parseMirrorPlane(raw: unknown): { readonly plane: MirrorPlane; readonly normal: Point3 } {
-  if (!isRecord(raw)) {
-    throw new Error(
-      '镜像复制需要 plane = { point: [x,y,z], normal: [nx,ny,nz] }（点米 / 方向向量），' +
-        `实际 ${describeValue(raw)}；X=0 平面写 { point:[0,0,0], normal:[1,0,0] }。`,
-    )
-  }
-  const rawPoint = raw['point']
-  if (!isPoint3(rawPoint)) {
-    throw new Error(
-      `镜像平面 plane.point 必须是 3 个有限数值（米，全局坐标），实际 ${describeValue(rawPoint)}；` +
-        'X=0 / Y=0 / Z=0 请写 [0,0,0]。',
-    )
-  }
-  const rawNormal = raw['normal']
-  if (!isPoint3(rawNormal)) {
-    throw new Error(
-      `镜像平面 plane.normal 必须是 3 个有限数值（方向向量），实际 ${describeValue(rawNormal)}；` +
-        'X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
-    )
-  }
-  const length = Math.hypot(rawNormal[0], rawNormal[1], rawNormal[2])
-  if (!Number.isFinite(length) || !(length > 0)) {
-    throw new Error(
-      '镜像平面 plane.normal 不能是零向量：没有确定的镜像面。' +
-        'X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
-    )
-  }
-  const point: Point3 = [rawPoint[0], rawPoint[1], rawPoint[2]]
-  return {
-    plane: { point, normal: [rawNormal[0], rawNormal[1], rawNormal[2]] },
-    normal: [rawNormal[0] / length, rawNormal[1] / length, rawNormal[2] / length],
-  }
-}
-
-/**
- * 镜像目标的几何前提（在分配任何 id 之前检查，失败时文档与撤销栈都不动）。
- *
- * - `solid`：**显式拒绝**——反射行列式 −1，实体单元的 Jacobian 会变负；
- *   求解器取绝对值、不报错，结果却不可解释，所以 v1 不支持实体镜像复制；
- * - `frame`：必须恰好两个端点（交换 i/j 才有确定含义）；
- * - `surface`：角点必须是 3 / 4 个有限坐标（要反转角点序）。
- */
-function assertMirrorableMember(member: StructMember): void {
-  if (member.kind === 'solid') {
-    throw new Error(
-      `镜像复制被拒绝：构件 #${String(member.id)} 是**体块（solid）**，v1 不支持实体镜像复制。` +
-        '反射会让单元 Jacobian 变负（femrs 装配取绝对值、不报错，结果却不可解释）；' +
-        '请改用「复制」（平移 / 旋转副本），或把体块拆成框架 / 面后再镜像。',
-    )
-  }
-  if (member.kind === 'surface') {
-    surfaceCornersOf(member)
-    return
-  }
-  if (member.kind !== 'frame') {
-    throw new Error(
-      `镜像复制被拒绝：构件 #${String(member.id)} 的种类 ${JSON.stringify(member.kind)} 不被支持；` +
-        '只支持 frame / surface（solid 显式拒绝）。请升级程序或从目标里去掉它。',
-    )
-  }
-  const points = member.points
-  if (
-    !Array.isArray(points) ||
-    points.length !== 2 ||
-    !isPoint3(points[0]) ||
-    !isPoint3(points[1])
-  ) {
-    throw new Error(
-      `镜像复制被拒绝：框架构件 #${String(member.id)} 的 points 必须是**恰好两个端点**` +
-        `（每个 3 个有限数值），实际 ${describeValue(points)}；` +
-        '镜像要交换 i/j，端点数量不确定时无法定义换端规则。请先修好该构件几何。',
-    )
-  }
-}
-
-/**
- * 解析并计划一次**镜像复制**（纯函数，预览与执行共用）。
- *
- * 反射只作用在副本上：`planCopy` 的映射函数换成 {@link reflectionMapper}，
+ * 反射只作用在副本上：`planCopyV7` 的映射函数换成 {@link reflectionMapper}，
  * 手性后处理（frame 交换 i/j、surface 反转角点序、solid 拒绝）在
- * {@link copyMember} / {@link assertMirrorableMember} 里完成。
+ * {@link copyMemberV7} / {@link assertMirrorableMember} 里完成。
  *
  * `beta` **保持不变**：截面相对杆件的安装角不被镜像；非双对称截面的"镜像形状"
  * 本来就无法用引用原截面表达，由 {@link mirrorChiralityReport} 显式 warning，
  * 不静默假装正确。
  */
-function planMirror(document: ProjectDocument, command: unknown): MirrorPlanInternal {
+function planMirrorV7(document: ProjectDocumentV7, command: unknown): MirrorPlanInternal {
   if (!isRecord(command)) {
     throw new Error(
       '镜像复制需要 { targets: { memberIds?, linkIds? }, plane: { point, normal }, options? } 对象，' +
@@ -4320,7 +4257,7 @@ function planMirror(document: ProjectDocument, command: unknown): MirrorPlanInte
   const { plane, normal } = parseMirrorPlane(command['plane'])
   for (const member of sources.members) assertMirrorableMember(member)
   const report = mirrorChiralityReport(document, sources.members)
-  const plan = planCopy(document, sources, [undefined], 1, { kind: 'mirror', plane, normal })
+  const plan = planCopyV7(document, sources, [undefined], 1, { kind: 'mirror', plane, normal })
   return {
     counts: { ...plan.counts, asymmetricMembers: report.asymmetricMembers },
     warnings: [...report.warnings, ...plan.warnings],
@@ -4334,13 +4271,16 @@ function planMirror(document: ProjectDocument, command: unknown): MirrorPlanInte
 /**
  * 预览一次镜像复制：**不写文档、不占撤销步、不发事件**。
  *
- * 与 `mirrorCopySelection` 共用 {@link planMirror}：对话框的"将新建 N 构件、
+ * 与 `mirrorCopySelection` 共用 {@link planMirrorV7}：对话框的"将新建 N 构件、
  * M 个非对称截面 warning"必须与真正执行同源。
  *
  * @throws 参数非法 / 目标不存在 / 平面非法 / 实体内镜像时抛出（与执行同一条消息）。
  */
-export function previewMirrorCopy(document: ProjectDocument, command: unknown): MirrorPreview {
-  const plan = planMirror(document, command)
+export function previewMirrorCopy(
+  document: ProjectDocument | ProjectDocumentV7,
+  command: unknown,
+): MirrorPreview {
+  const plan = planMirrorV7(asV7Document(document), command)
   return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
 }
 
@@ -6353,67 +6293,55 @@ export class StructModelStore {
   }
 
   /**
-   * **三维变换（P7.9）**：平移 / 旋转选中的构件、节点或连接——一条命令 = 一步撤销。
+   * **三维变换（P7.9 / P20）**：平移 / 旋转选中的构件、结点或连接——一条命令 = 一步撤销。
    *
-   * ## 操作单位是节点簇，不是构件
+   * ## 操作单位是 v7 的 joint，不是坐标簇
    *
-   * **v6 视图**里的节点是按坐标合并出来的坐标簇（内部 v7 已有 joint 实体，
-   * 但本命令是 v6 时代的选中语义：`targets` 给的是构件 / 坐标，不是 joint id）。
-   * 变换必须先把它**展开成节点簇集合**，再按 `mode` 决定每个坐标
-   * 上哪些引用跟着走（{@link TransformMode} / 设计文档 §8.2）：
+   * 仓库内部文档是 v7（joints 一等实体），本命令直接在 `#doc` 上工作：
+   * `targets` 可以是 `memberIds` / `linkIds` / `jointIds` / `points` / `all`，
+   * 展开后得到 **joint id 集合**，再按 `mode` 决定每个 joint 上哪些引用跟着走
+   * （{@link TransformMode} / 设计文档 §8.2）：
    *
-   *  - `auto`：引用该节点的对象**全部**在选中集 → 整块刚性移动；只有部分 →
-   *    只改选中对象的引用（共享节点被拆开）；节点被显式选中 → 全部引用一起动；
-   *  - `linked`：任一引用被选中 → 该坐标上的全部引用一起动；
-   *  - `detach`：只改选中对象的引用，未选中的留在原坐标。
+   *  - `auto`：引用该 joint 的对象**全部**在选中集 → 整块刚性移动；只有部分 →
+   *    只改选中对象的引用（共享 joint 被拆开）；joint 被显式选中 → 全部引用一起动；
+   *  - `linked`：任一引用被选中 → 该 joint 上的全部引用一起动；
+   *  - `detach`：只改选中对象的引用，未选中的留在原 joint。
    *
-   * 构件只移动一端时，共享的那个坐标在文档里就分裂成"老坐标（未选对象）"与
-   * "新坐标（选中对象）"两簇——这正是"把一根梁从柱顶挪开"想要的结果。
+   * 共享 joint 被拆开时**未选中引用保留原 joint id**、选中引用拿到**新 joint id**
+   * （`splitJoint` 的语义）：未选中构件不被拖动，非共享 joint 的 id 保持不变。
+   * 一条命令只占一步撤销，撤销恢复**原 v7 文档本身**（joint id / 内部连接点
+   * 逐字段稳定），重做复用同一条命令。
    *
    * ## 会重写什么
    *
-   * 构件几何（`points` / `corners` / `vertices`，旋转时还有刚性变换后的端部
-   * 刚臂 `offsets`）、`DocumentLink` / `DocumentRigidLink` 的 `positions`、
-   * `isolatedNodes`、**所有 `Group.nodeRefs`**（坐标引用不跟着改就会悬空，P7.4
-   * 的 warning）。支座与结点荷载锚在**构件端**（`SupportTarget` 只允许
-   * `member-end`），构件端随节点走，因此它们自动跟随——不要重复移动。
+   * 构件的 `joints` / `interiorJoints`、Link 构件的 `joints`、
+   * `rigidLinks.master/slave`、支座的 `joint`、结点荷载 / 强制位移的 `joint`、
+   * 编组的 `jointIds`，以及整根刚性旋转时的端部刚臂 `offsets`。
    *
    * ## 预检与回滚
    *
-   * 写前用 `validateProjectDocument` 比较**新引入**的 error（零长度构件 / 几何
-   * 退化 / 重复或悬空引用）：有则整条拒绝，文档与撤销栈都不变。只比较"新增"
-   * 而不是"全部 error"，是为了让 editable 打开的坏文档也能被移动修好。
+   * 写前用 v7 校验器比较**新引入**的 error（零长度构件 / 面退化 / 内部连接点
+   * 偏离直线）：有则整条拒绝，文档与撤销栈都不变。只比较"新增"而不是"全部
+   * error"，是为了让 editable 打开的坏文档也能被移动修好。
    *
    * ## 计数
    *
-   * 见 {@link TransformCounts}（节点簇 / 构件 / 控制点引用 / 连接 / 刚性连接 /
-   * 孤立锚点 / 组引用 / 拆开 / 合并）。
+   * 见 {@link TransformCounts}（结点 / 构件 / 端点引用 / 连接 / 刚性连接 /
+   * 孤立结点 / 组引用 / 拆开 / 合并）。
    *
    * @throws 命令非法 / 目标不存在 / 变换后新出现 error 时抛出（消息可操作）。
    */
   transformSelection(command: TransformCommand): TransformResult {
-    const before = this.#v6
-    const plan = planTransform(before, command)
+    const plan = planTransformV7(this.#doc, command)
     if (plan.blocked.length > 0) {
-      throw transformRejected(
-        transformCommandLabel(plan.kind, plan.counts),
-        plan.blocked,
-      )
+      throw transformRejected(transformCommandLabel(plan.kind, plan.counts), plan.blocked)
     }
     // 没有对象真的移动时不占撤销步（与 `moveJoint` / `translateMembers` 同口径）。
     if (!plan.changed) return { counts: plan.counts, warnings: plan.warnings }
-
-    const label = transformCommandLabel(plan.kind, plan.counts)
-    const refreshIds = [...plan.changedMemberIds]
-    this.#runCommand(
-      defineCommand(label, () => {
-        this.#v6 = plan.document
-        this.#refreshAfterMemberEdit(refreshIds)
-        return () => {
-          this.#v6 = before
-          this.#refreshAfterMemberEdit(refreshIds)
-        }
-      }),
+    this.#applyDocumentV7Command(
+      transformCommandLabel(plan.kind, plan.counts),
+      plan.document,
+      plan.changedMemberIds,
     )
     return { counts: plan.counts, warnings: plan.warnings }
   }
@@ -6421,11 +6349,11 @@ export class StructModelStore {
   /**
    * 预览一次变换（不写文档、不占撤销步、不发 `document-changed`）。
    *
-   * UI 的"影响预览"读这一份：哪些节点会拆开、会不会与已有节点合并，都必须由
+   * UI 的"影响预览"读这一份：哪些结点会拆开、会不会与已有结点合并，都必须由
    * 与执行**同一个**判定给出（见 {@link previewTransform}）。
    */
   previewTransform(command: TransformCommand): TransformPreview {
-    return previewTransform(this.#v6, command)
+    return previewTransform(this.#doc, command)
   }
 
   /**
@@ -6433,57 +6361,56 @@ export class StructModelStore {
    *
    * ## 一条命令 = 一步撤销
    *
-   * 整个复制（构件 + 连接 + 支座 + 复制到荷载样式里的荷载条目）拼在一份新文档里、
-   * 由**一个** `defineCommand` 写入；撤销整体恢复旧文档（含 `nextId`），
-   * 重做重放同一条命令。失败（参数非法 / 新引入文档 error）在写入前抛出，
-   * 文档与撤销栈都没有变化。
+   * 整个复制（构件 + 连接 + 支座 + 复制到荷载样式里的荷载条目）拼在一份新 v7
+   * 文档里、由**一个** `defineCommand` 写入；撤销整体恢复旧文档（含 `nextId` /
+   * `nextJointId`），重做重放同一条命令。失败（参数非法 / 新引入文档 error）在
+   * 写入前抛出，文档与撤销栈都没有变化。
    *
-   * ## 全部走 `nextId` 分配
+   * ## 构件与结点都走文档水位线
    *
-   * 构件、连接、支座都从文档级 `nextId` 高水位顺序发号（`allocateEntityId`）；
-   * **荷载条目没有 id**（`LoadPattern.loads` 按下标寻址，契约如此），副本被
-   * 追加到**同一荷载样式**末尾，pattern 引用不变。删除过的编号不复用
-   * （与 `addMember` 同一发号器）。
+   * 构件、连接、支座从文档级 `nextId` 顺序发号（`allocateEntityId`）；副本的
+   * 每个映射坐标从 `nextJointId` 发**新 joint id**（同一批复制内完全重合的
+   * 坐标复用同一个新 joint，共享端点的多根构件继续共享身份）。副本**不复用**
+   * 原文档的 joint——否则零偏移复制会让副本与原件的端点变成同一个结点。
+   * 荷载条目没有 id（`LoadPattern.loads` 按下标寻址），副本追加到**同一荷载
+   * 样式**末尾，pattern 引用不变。
    *
    * ## 会复制什么、跳过什么
    *
-   *  - 构件：几何（points / corners / vertices）、kind、截面 / 材料引用、名称
-   *    （自动加 `-副本` / `-副本k` 后缀并避让重名）、beta、刚臂偏移、释放、
-   *    细分、面行为、变截面、塑性铰、origin 全部原样复制；旋转复制时刚臂偏移
-   *    作为全局向量一起转；
-   *  - 连接：仅当**两端**都落在该份副本的构件几何上才复制（端点换成副本坐标）；
-   *    只有一端 → 跳过并计入 `skippedLinks`（不静默丢弃，warning 会说明）；
-   *  - 支座：只复制锚在副本构件端的（`member-end`）；`copySupports` 缺省 true；
-   *  - 荷载：引用副本构件的条目复制到同一荷载样式（节点 / 强制位移的 member
-   *    重映射、端部不变；线 / 面 / 温度 / 应变 / 实体面压力的 member 重映射）；
-   *    `copyLoads` 缺省 true；
+   *  - 构件：`joints` / `interiorJoints` 引用、kind、截面 / 材料引用、名称（自动加
+   *    `-副本` / `-副本k` 后缀并避让重名）、beta、刚臂偏移、释放、细分、面行为、
+   *    变截面、塑性铰、origin 全部原样复制；旋转复制时刚臂偏移作为全局向量一起转；
+   *  - 连接：仅当**两端**都落在该份副本的几何里才复制；只有一端 → 跳过并计入
+   *    `skippedLinks`（不静默丢弃，warning 会说明）；
+   *  - 支座：只复制锚在副本几何（joint）上的；`copySupports` 缺省 true；
+   *  - 荷载：引用副本构件的条目复制到同一荷载样式（结点锚点换成副本 joint，
+   *    构件锚点换成副本构件 id）；`copyLoads` 缺省 true；
    *  - 编组：`addToGroups` 缺省 false；true 时副本保留原 `groupIds`。
    *
    * ## 预检与回滚
    *
-   * 写前用 `validateProjectDocument` 比较**新引入**的 error（零长度 / 几何退化 /
-   * 引用悬空）：有则整条拒绝。只比较新增，坏文档里既有的 error 不会让复制莫名失败。
+   * 写前用 v7 校验器比较**新引入**的 error（零长度 / 几何退化 / 引用悬空）：
+   * 有则整条拒绝。只比较新增，坏文档里既有的 error 不会让复制莫名失败。
    *
    * @throws 参数非法 / 目标不存在 / 变换非法 / 复制后新出现 error 时抛出。
    */
   cloneSelection(command: CloneCommand): CloneResult {
-    const before = this.#v6
-    const plan = planClone(before, command)
+    const plan = planCloneV7(this.#doc, command)
     if (plan.blocked.length > 0) {
       throw copyRejected(cloneCommandLabel(plan.counts), plan.blocked)
     }
     // 没有生成任何对象（例如只选了连接、两端都不在副本集合内）不占撤销步。
     if (!plan.changed) return { counts: plan.counts, warnings: plan.warnings }
-    this.#assertNextIdFresh()
-    const label = cloneCommandLabel(plan.counts)
+    this.#assertNextIdFreshV7()
+    const before = this.#doc
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
-      defineCommand(label, () => {
-        this.#v6 = plan.document
-        this.#afterMemberBatch(createdIds, true)
+      defineCommand(cloneCommandLabel(plan.counts), () => {
+        this.#setV7(plan.document)
+        this.#afterMemberV7Edit(createdIds, true)
         return () => {
-          this.#v6 = before
-          this.#afterMemberBatch(createdIds, true)
+          this.#setV7(before)
+          this.#afterMemberV7Edit(createdIds, true)
         }
       }),
     )
@@ -6492,7 +6419,7 @@ export class StructModelStore {
 
   /** 预览一次复制（不写文档、不占撤销步、不发事件）。 */
   previewClone(command: CloneCommand): ClonePreview {
-    return previewClone(this.#v6, command)
+    return previewClone(this.#doc, command)
   }
 
   /**
@@ -6507,33 +6434,31 @@ export class StructModelStore {
    * @throws 参数非法 / 目标不存在 / 数量超限 / 阵列后新出现 error 时抛出。
    */
   arraySelection(command: ArrayCommand): ArrayResult {
-    const before = this.#v6
-    const plan = planArray(before, command)
+    const plan = planArrayV7(this.#doc, command)
+    const counts: ArrayCounts = { ...plan.counts, copies: plan.copies }
     if (plan.blocked.length > 0) {
-      throw copyRejected(arrayCommandLabel(command.kind, { ...plan.counts, copies: plan.copies }), plan.blocked)
+      throw copyRejected(arrayCommandLabel(command.kind, counts), plan.blocked)
     }
-    if (!plan.changed) {
-      return { counts: { ...plan.counts, copies: plan.copies }, warnings: plan.warnings }
-    }
-    this.#assertNextIdFresh()
-    const label = arrayCommandLabel(command.kind, { ...plan.counts, copies: plan.copies })
+    if (!plan.changed) return { counts, warnings: plan.warnings }
+    this.#assertNextIdFreshV7()
+    const before = this.#doc
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
-      defineCommand(label, () => {
-        this.#v6 = plan.document
-        this.#afterMemberBatch(createdIds, true)
+      defineCommand(arrayCommandLabel(command.kind, counts), () => {
+        this.#setV7(plan.document)
+        this.#afterMemberV7Edit(createdIds, true)
         return () => {
-          this.#v6 = before
-          this.#afterMemberBatch(createdIds, true)
+          this.#setV7(before)
+          this.#afterMemberV7Edit(createdIds, true)
         }
       }),
     )
-    return { counts: { ...plan.counts, copies: plan.copies }, warnings: plan.warnings }
+    return { counts, warnings: plan.warnings }
   }
 
   /** 预览一次阵列（不写文档、不占撤销步、不发事件）。 */
   previewArray(command: ArrayCommand): ArrayPreview {
-    return previewArray(this.#v6, command)
+    return previewArray(this.#doc, command)
   }
 
   /**
@@ -6550,29 +6475,28 @@ export class StructModelStore {
    *
    * ## 一条命令 = 一步撤销
    *
-   * 与复制共用 `planCopy`：一次扫描源集合、一次拼文档、一次预检；写入前只拦
+   * 与复制共用 `planCopyV7`：一次扫描源集合、一次拼文档、一次预检；写入前只拦
    * **本次新引入**的 error，失败整条回滚（文档与撤销栈都不变）。
    *
    * @throws 参数非法 / 目标不存在 / 平面非法 / 目标是体块 / 新引入文档 error 时抛出。
    */
   mirrorCopySelection(command: MirrorCommand): MirrorResult {
-    const before = this.#v6
-    const plan = planMirror(before, command)
+    const plan = planMirrorV7(this.#doc, command)
     if (plan.blocked.length > 0) {
       throw copyRejected(mirrorCommandLabel(plan.counts), plan.blocked)
     }
     // 没有生成任何对象（例如只选了连接、两端都不在副本集合内）不占撤销步。
     if (!plan.changed) return { counts: plan.counts, warnings: plan.warnings }
-    this.#assertNextIdFresh()
-    const label = mirrorCommandLabel(plan.counts)
+    this.#assertNextIdFreshV7()
+    const before = this.#doc
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
-      defineCommand(label, () => {
-        this.#v6 = plan.document
-        this.#afterMemberBatch(createdIds, true)
+      defineCommand(mirrorCommandLabel(plan.counts), () => {
+        this.#setV7(plan.document)
+        this.#afterMemberV7Edit(createdIds, true)
         return () => {
-          this.#v6 = before
-          this.#afterMemberBatch(createdIds, true)
+          this.#setV7(before)
+          this.#afterMemberV7Edit(createdIds, true)
         }
       }),
     )
@@ -6581,7 +6505,7 @@ export class StructModelStore {
 
   /** 预览一次镜像复制（不写文档、不占撤销步、不发事件）。 */
   previewMirrorCopy(command: MirrorCommand): MirrorPreview {
-    return previewMirrorCopy(this.#v6, command)
+    return previewMirrorCopy(this.#doc, command)
   }
 
   /**
@@ -8401,6 +8325,35 @@ export class StructModelStore {
         return () => {
           this.#setV7(before)
           if (refresh) this.#refreshAfterMemberEdit(affectedMemberIds)
+        }
+      }),
+    )
+  }
+
+  /**
+   * 几何变换 / 复制类命令的统一写入口：一份新 v7 文档 = 一条命令 = 一步撤销。
+   *
+   * 与 {@link #applyJointCommand} 的差别是回写后的依赖图同步走 **v7 路径**
+   * （`#refreshAfterV7MemberEdit`）：它不经过 v6 视图投影，10 万构件上不会为
+   * 一次编辑多付一份 O(M) 的 `toV6View`。
+   *
+   * 即使 `affectedMemberIds` 为空也**派生一次**：只移动刚性连接 / 支座锚点时
+   * IR 里的约束位置也可能变（v6 的变换路径同样每次都重派生）；"一次编辑一次
+   * 派生"是计数测试锁住的契约。
+   */
+  #applyDocumentV7Command(
+    label: string,
+    next: ProjectDocumentV7,
+    affectedMemberIds: readonly number[],
+  ): void {
+    const before = this.#doc
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#setV7(next)
+        this.#refreshAfterV7MemberEdit(affectedMemberIds)
+        return () => {
+          this.#setV7(before)
+          this.#refreshAfterV7MemberEdit(affectedMemberIds)
         }
       }),
     )
