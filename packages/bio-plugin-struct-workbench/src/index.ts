@@ -51,6 +51,7 @@ import type {
   StructPlasticHingeCapacitiesService,
   StructSolversService,
   StructSpecializationsService,
+  ValidationCacheStats,
 } from './services.ts'
 import { PlasticHingeCapacityRegistryImpl } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
@@ -425,6 +426,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 
   check(): DocumentValidationReport {
     return this.impl.check()
+  }
+
+  validationCacheStats(): ValidationCacheStats {
+    return this.impl.validationCacheStats()
   }
 
   run(options?: RunOptions): Promise<AnalysisRun> {
