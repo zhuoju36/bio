@@ -1,0 +1,255 @@
+/**
+ * 「批量修改 / 批量指定 / 按组赋值」三条路径改走 `updateMemberPatches` 后的契约测试。
+ *
+ * 这三条端点原来在 `store.transaction` 里逐根 `updateMember(..., 'patch')`：每根都会
+ * 对整份文档重新派生一次，十万级模型下"批量"比单根还慢。现在它们只调一次批量原语。
+ *
+ * 这里锁的是**用户能看见的承诺**（与实现是否批量无关，但对拍批量路径）：
+ *  - 成功：整批写入，一次撤销全部回退，只占一个撤销步；
+ *  - 失败：批内任一非法 → 整批拒绝、零写入、零撤销步；
+ *  - 缺 id（构件已删除 / 从未存在）→ `member-not-found`，不是静默跳过；
+ *  - 补丁没给的字段（`beta` / `offsets`）不被整条替换抹掉。
+ *
+ * 服务面替身用真 `StructModelStore`：撤销语义就是生产用的那份。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid } from '@building-in-one/bio-core'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+
+import {
+  groupBatchAssignRequest,
+  membersBatchPatchRequest,
+  membersBatchUpdateRequest,
+} from './struct-edit.ts'
+import type {
+  GroupBatchAssignResult,
+  StructEditResult,
+  StructEditService,
+} from './struct-edit.ts'
+
+const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
+const SECTION_2 = { id: 2, name: '400×800', shape: 'rect' as const, params: { b: 0.4, h: 0.8 } }
+const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+
+/** 三根框架同属一个显式编组（组 1）；两根带 beta/offsets 以验证补丁不抹字段。 */
+function baseDocument(): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '批量路径',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 100,
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        sectionId: SECTION.id,
+        materialId: C30.id,
+        beta: 0.3,
+        offsets: { i: [0.1, 0, 0] },
+        points: [
+          [0, 0, 0],
+          [0, 3, 0],
+        ],
+        groupIds: [1],
+      },
+      {
+        id: 2,
+        kind: 'frame',
+        sectionId: SECTION.id,
+        materialId: C30.id,
+        points: [
+          [4, 0, 0],
+          [4, 3, 0],
+        ],
+        groupIds: [1],
+      },
+      {
+        id: 3,
+        kind: 'frame',
+        sectionId: SECTION.id,
+        materialId: C30.id,
+        points: [
+          [8, 0, 0],
+          [8, 3, 0],
+        ],
+        groupIds: [1],
+      },
+    ],
+    frameSections: [SECTION, SECTION_2],
+    surfaceSections: [],
+    materials: [C30],
+    groups: [{ id: 1, kind: 'group', name: '首段组', membership: 'explicit', attributes: {} }],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+interface Harness {
+  readonly service: StructEditService
+  readonly store: StructModelStore
+}
+
+function createHarness(document: ProjectDocument = baseDocument()): Harness {
+  const store = StructModelStore.from(document)
+  return {
+    store,
+    service: {
+      document: () => store.snapshot(),
+      edit: (mutate) => {
+        mutate(store)
+      },
+    },
+  }
+}
+
+function expectFailure(result: StructEditResult, code: string): void {
+  assert.equal(result.ok, false, `应当被拒绝（${code}），实际成功`)
+  if (result.ok) return
+  assert.ok(
+    result.issues.some((candidate) => candidate.code === code),
+    `错误码应包含 ${code}，实际：${result.issues.map((candidate) => candidate.code).join(', ')}`,
+  )
+}
+
+function memberOf(document: ProjectDocument, id: number) {
+  return document.members.find((member) => member.id === id)
+}
+
+/* ─────────────────── 批量修改：同一补丁应用到 N 根 ─────────────────── */
+
+test('membersBatchUpdateRequest：两根一次写入、一步撤销，未给字段保持原值', () => {
+  const { service, store } = createHarness()
+  const sizeBefore = store.commands.size
+
+  const result = membersBatchUpdateRequest(service, {
+    ids: [1, 2],
+    member: { sectionId: SECTION_2.id },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.deepEqual(result.ids, [1, 2])
+  assert.equal(store.get(1)?.sectionId, SECTION_2.id)
+  assert.equal(store.get(2)?.sectionId, SECTION_2.id)
+  // 补丁没给的字段必须保留：逐位相等（不是"差不多"）。
+  assert.equal(store.get(1)?.beta, 0.3)
+  assert.deepEqual(store.get(1)?.offsets, { i: [0.1, 0, 0] })
+  assert.equal(store.get(3)?.sectionId, SECTION.id, '未列出的构件不动')
+  assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.get(1)?.sectionId, SECTION.id)
+  assert.equal(store.get(2)?.sectionId, SECTION.id)
+  assert.equal(store.commands.size, sizeBefore)
+})
+
+test('membersBatchUpdateRequest：缺 id → member-not-found，零写入零撤销步', () => {
+  const { service, store } = createHarness()
+  const before = structuredClone(store.snapshot())
+  const sizeBefore = store.commands.size
+
+  expectFailure(
+    membersBatchUpdateRequest(service, {
+      ids: [1, 99],
+      member: { sectionId: SECTION_2.id },
+    }),
+    'member-not-found',
+  )
+
+  assert.deepEqual(store.snapshot(), before, '缺 id 不得写任何构件（包括合法的那根）')
+  assert.equal(store.commands.size, sizeBefore, '失败不占撤销步')
+})
+
+/* ─────────────────── 批量指定：每根不同补丁 ─────────────────── */
+
+test('membersBatchPatchRequest：每根补丁不同、一次写入、一步撤销', () => {
+  const { service, store } = createHarness()
+  const sizeBefore = store.commands.size
+
+  const result = membersBatchPatchRequest(service, {
+    updates: [
+      { id: 1, member: { sectionId: SECTION_2.id } },
+      { id: 2, member: { beta: 0.2, name: '梁-2' } },
+    ],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.deepEqual(result.ids, [1, 2])
+  assert.equal(store.get(1)?.sectionId, SECTION_2.id)
+  assert.equal(store.get(1)?.beta, 0.3, '未给的 beta 保持原值')
+  assert.equal(store.get(2)?.beta, 0.2)
+  assert.equal(store.get(2)?.name, '梁-2')
+  assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.get(1)?.sectionId, SECTION.id)
+  assert.equal(store.get(2)?.beta, undefined)
+  assert.equal(store.get(2)?.name, undefined)
+})
+
+test('membersBatchPatchRequest：任一根非法 → 整批拒绝、零写入；缺 id 明确报错', () => {
+  const { service, store } = createHarness()
+  const before = structuredClone(store.snapshot())
+  const sizeBefore = store.commands.size
+
+  // 第 2 条引用不存在的截面：不能出现"第 1 条改了、第 2 条报错"。
+  expectFailure(
+    membersBatchPatchRequest(service, {
+      updates: [
+        { id: 1, member: { sectionId: SECTION_2.id } },
+        { id: 2, member: { sectionId: 999 } },
+      ],
+    }),
+    'member-section-missing',
+  )
+  assert.deepEqual(store.snapshot(), before, '失败不得写一半')
+  assert.equal(store.commands.size, sizeBefore)
+
+  expectFailure(
+    membersBatchPatchRequest(service, {
+      updates: [
+        { id: 1, member: { sectionId: SECTION_2.id } },
+        { id: 99, member: { sectionId: SECTION_2.id } },
+      ],
+    }),
+    'member-not-found',
+  )
+  assert.deepEqual(store.snapshot(), before)
+  assert.equal(store.commands.size, sizeBefore)
+})
+
+/* ─────────────────── 按组赋值 ─────────────────── */
+
+test('按组赋值：编组内 3 根一次写入、一步撤销（批量原语路径）', () => {
+  const { service, store } = createHarness()
+  const sizeBefore = store.commands.size
+
+  const result: GroupBatchAssignResult = groupBatchAssignRequest(service, {
+    groupId: 1,
+    field: 'sectionId',
+    value: SECTION_2.id,
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.equal(result.updated, 3)
+  assert.equal(result.skipped.length, 0)
+  assert.ok(result.document !== undefined, '成功响应带最新文档')
+  for (const id of [1, 2, 3]) assert.equal(memberOf(result.document, id)?.sectionId, 2)
+  assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
+
+  assert.equal(store.undo(), true)
+  for (const id of [1, 2, 3]) assert.equal(store.get(id)?.sectionId, SECTION.id)
+})
