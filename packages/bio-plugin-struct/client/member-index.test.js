@@ -77,10 +77,11 @@ test('createGeometryMemberIndex：同一份几何连续查询只建一次表', (
   }
   const index = createGeometryMemberIndex(() => geometry)
   assert.equal(memberReads, 0, '查询前不得建表（惰性）')
-  assert.equal(index.get(1).nodeIds[0], 10)
+  assert.equal(typeof index, 'function', '工厂返回可调用函数（与视口调用口径一致）')
+  assert.equal(index(1).nodeIds[0], 10)
   assert.equal(memberReads, 1)
-  assert.equal(index.get(2).nodeIds[1], 12)
-  assert.equal(index.get(1).nodeIds[1], 11)
+  assert.equal(index(2).nodeIds[1], 12)
+  assert.equal(index(1).nodeIds[1], 11)
   assert.equal(memberReads, 1, '同一份几何不得重建')
 })
 
@@ -94,35 +95,35 @@ test('createGeometryMemberIndex：换一个几何对象必须重建并拿到新�
   })
   let current = makeGeometry([{ id: 1, label: '旧' }])
   const index = createGeometryMemberIndex(() => current)
-  assert.equal(index.get(1).label, '旧')
+  assert.equal(index(1).label, '旧')
   assert.equal(builds, 1)
 
   current = makeGeometry([{ id: 1, label: '新' }, { id: 2, label: '新增' }])
-  assert.equal(index.get(1).label, '新')
+  assert.equal(index(1).label, '新')
   assert.equal(builds, 2, '几何身份变了必须重建')
-  assert.equal(index.get(2).label, '新增')
+  assert.equal(index(2).label, '新增')
   assert.equal(builds, 2)
 
   // 切回旧几何：单一 source 缓存只保留最近一份，也要重建（不能拿到上一次的表）。
   current = makeGeometry([{ id: 1, label: '旧' }])
-  assert.equal(index.get(1).label, '旧')
+  assert.equal(index(1).label, '旧')
   assert.equal(builds, 3)
 })
 
 test('createGeometryMemberIndex：几何为 null / undefined 时返回 undefined 且不缓存', () => {
   let current = null
   const index = createGeometryMemberIndex(() => current)
-  assert.equal(index.get(1), undefined)
+  assert.equal(index(1), undefined)
 
   // 关键：null 不能与"空 Map"等价；换成真实几何后必须能查到。
   current = { members: [{ id: 1, label: '真实' }] }
-  assert.equal(index.get(1).label, '真实')
+  assert.equal(index(1).label, '真实')
 
   current = undefined
-  assert.equal(index.get(1), undefined)
+  assert.equal(index(1), undefined)
 })
 
 test('createGeometryMemberIndex：几何没有 members 时按空表处理', () => {
   const index = createGeometryMemberIndex(() => ({}))
-  assert.equal(index.get(1), undefined)
+  assert.equal(index(1), undefined)
 })
