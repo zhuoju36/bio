@@ -169,33 +169,63 @@ unmount()
 
 这些残留都在真机回归里被覆盖（结果/荷载/选择/隐藏/色条/网格/预设/fit）。
 
-## 6. CAD3D：本轮明确后置
+## 6. CAD3D：P353 接入 Host + 适配层 provider（Gumball/批次后置）
 
-结论：**不接入 Host + provider**，`bio-plugin-cad3d` 的现有视口行为零改动。
+**历史**：Phase 5（P351）把 CAD3D 明确后置，`bio-plugin-cad3d` 零改动；理由是
+`viewport.js` 自建 renderer/loop、`geo-viewport.js` 8k 行批次/子对象/Gumball 都
+绑在自建相机上，风险高于收益。
 
-原因（不是"没时间"一句话）：
+**P353 结论**：把**宿主与交互引擎**接进来，把**领域批次重建**继续留在原地：
 
-1. `client/viewport.js`（1029 行）自建 `WebGLRenderer / PerspectiveCamera /
-   OrbitControls / rAF / resize / dispose`，还负责 B-rep 实体/面高亮、结果层、
-   剖切、坐标轴 gizmo 与多 pass 渲染；换宿主必须逐项对齐生命周期与每帧顺序。
-2. `geo-viewport.js`（7929 行）的曲线/曲面/实体/SDF 批次、子对象拾取、
-   绘制预览与捕捉都绑在它自己的 camera/raycast/尺寸状态上；`Gumball` 绑定
-   拖拽预览、控制点变换、外部目标提交与撤销（Phase 3 已记录）。
-3. Phase 1–4 的 CAD3D 接入只到"剖切 + 工作平面网格"（内核模块级），
-   相机预设/Gizmo/色条/宿主均未接；要在本轮同时做 CAD3D Host + provider，
-   等于把 Phase 1/3/5 的 CAD 部分压缩重做，回归面覆盖 p295/p301/p312/p328，
-   风险显著高于收益。
-4. 任务是"若风险可控则接，否则明确后置"；本轮选择后者，并保留内核契约
-   （`PickProvider.subId`、`SceneProvider` 批次、`OverlayProvider` 绘制预览）
-   给后续 CAD 接入直接使用。
+| 项 | P353 做法 | 风险 |
+|---|---|---|
+| renderer / scene / camera / OrbitControls / loop / resize / DPR / dispose / fit | 全部归 `createViewportHost`（`client/viewport.js` 只取同一实例） | 低：两条路径共用同一套 domain 逻辑 |
+| 实体拾取 | 内核 `Picker` + `cad3d-body` PickProvider；`PickHit.faceIndex` 新增可选字段，provider 用 `faceIdOfTriangle` 解析面号 → `subId` | 中：等价替换旧自建 `Raycaster`，p301/p312 覆盖 |
+| 场景所有权 | `cad3d-bodies` / `cad3d-results` SceneProvider：mount/unmount 两个 `THREE.Group`，`rebuild` 只在 detail 带自己键时执行 | 低 |
+| 坐标轴 gizmo（左上角指示器） | `cad3d-gizmo` OverlayProvider：主场景 render 后画小视口 pass（与旧实现同一 pass 顺序） | 低 |
+| 标准视图 | `cameraPresetDirection` / `cameraPresetUp` 给方向与 up，**距离仍按 CAD 语义不变**；`iso` 用内核 `[0.75,-0.85,0.6]`（与旧 `[0.8,-0.8,0.65]` 差几度） | 低 |
+| fit | `host.fit(box, {animate:false, direction:[0.8,-0.8,0.65], margin:1.35})` | 低（数字行为见 §8） |
+| 剖切 / 工作平面网格 | 早已是内核 `createSection` / `createGrid`，P353 不改 | — |
+| 曲线/曲面/网格/SDF 批次 | **不动**：仍在 `geo-viewport.js`，P295/P301 的合批/LOD/选择索引原样保留 | 这是"未 provider 化"的残留，见下 |
+| `Gumball` | **不换内核 gizmo**：拖拽预览、控制点、外部目标提交、撤销语义全部保留 | 风险高，明确后置 |
 
-后续接入面（不在本轮）：
+如实残留（不宣称"全接完"）：
 
-- `viewport.js` 的 renderer/camera/controls/loop/resize/dispose → `ViewportHost`；
-- 实体/曲线/曲面/SDF 批次 → `SceneProvider`（按批次 `update(kind)` 增量）；
-- 面/边/控制点 → `PickProvider`（`{kind:'face', id, subId}`）；
-- 绘制预览/捕捉提示 → `OverlayProvider.attach/render`；
-- `Gumball` 继续留领域层，只把它的三轴几何/拾取挂到 `gizmo` 契约。
+1. **批次重建没有 SceneProvider 化**：曲线/曲面/网格/SDF 的 `rebuild()` 是
+   `geo-viewport.js` 的整层重建（含合批/LOD/选择索引），provider 只接管
+   `bodies` / `results` 两个组的挂载与快照分发。把 8k 行批次拆成 provider
+   会重写 P295/P301 的性能实现，收益不匹配。
+2. **`Gumball` 未接内核 `gizmo.ts`**：CAD3D 的手柄同时服务外部 body 目标、
+   控制点/控制网极点、数值输入、撤销；内核 gizmo 只覆盖"三轴平移/旋转/缩放 +
+   onPick"，语义缺口大。P353 保留领域实现，并诚实标注为"未接"。
+3. **选择/隐藏过滤仍由命令层与覆盖层负责**：CAD 对象 id 是 `string | number`
+   （`body-1` / `cv-1`），内核 `SelectionGate` 的口径是正整数；强行映射会
+   引入一套 id 转换并可能改变选择语义，因此本批不接。实体拾取的**隐藏过滤**
+   已通过 provider `pickables()`（只给可见体）实现。
+4. **相机预设**只用了方向/up 的纯函数，没有用 `applyCameraPreset` 的包围盒
+   距离：CAD 标准视图的既有语义是"只换方向、距离不变"，改成 fit 距离会改变
+   缩放体验。
+5. **`fit` 数字口径**：宿主用 `fitDistance`（宽/窄窗口取更挤的一侧）并设
+   `controls.minDistance/maxDistance`；旧 CAD fit 只按垂直视场、不设距离限制。
+   p353 验收断言"目标点 = 包围盒中心、方向 = 默认机位"，不把距离限制写死成
+   逐位相同。
+
+生命周期（两条路径共用同一批 provider 实例）：
+
+```text
+mount()
+  ├─ host:    addSceneProvider(cad3d-bodies) → mount bodies 组
+  │           addSceneProvider(cad3d-results) → mount results 组
+  │           addPickProvider(cad3d-body)
+  │           addOverlayProvider(cad3d-gizmo) → attach（无 DOM）
+  └─ legacy:  同一批 provider 直接 build/attach（ownership 由视口持有）
+session.subscribe → syncSolid  → host.dispatchSceneChange({kind:'rebuild', detail:{solid}})
+brep.subscribe    → syncBrep   → host.dispatchSceneChange({kind:'rebuild', detail:{brep}})
+       (legacy: 直接 provider.update；provider 只处理带自己 detail 键的批次)
+unmount()
+  ├─ host:    host.dispose()（倒序释放 provider → 摘组 → gizmo.dispose）
+  └─ legacy:  provider.dispose() + ownership.dispose() + renderer.dispose()
+```
 
 ## 7. 性能
 
