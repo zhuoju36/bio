@@ -83,7 +83,7 @@ import {
 } from './rigid-link-model.js'
 import { requestIsolatedNodeDelete, requestSupportDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
-import { deriveNodes, readPoint } from './nodes.js'
+import { derivedNodesOf, readPoint } from './nodes.js'
 import { hasMemberReleases } from './releases.js'
 import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
@@ -618,7 +618,7 @@ export function buildModelTree(view) {
   }
 
   // ── 节点 ────────────────────────────────────────────────────
-  const derivedNodes = deriveNodes(document).nodes
+  const derivedNodes = derivedNodesOf(document).nodes
   const visibleNodes =
     activeIds === null
       ? derivedNodes

@@ -31,7 +31,7 @@
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
-import { deriveNodes, memberPoints, readPoint } from './nodes.js'
+import { derivedNodesOf, memberPoints, readPoint } from './nodes.js'
 
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const TRANSFORM_DIALOG_ID = 'struct-workbench.model.transform'
@@ -73,7 +73,7 @@ function positiveId(value) {
  * `selectionSet` 多选集合）：
  *
  *  - `selectionSet.members` → `targets.memberIds`；
- *  - `selectionSet.nodes`（派生结点 id）→ 用 `deriveNodes` 换成坐标 → `targets.points`；
+ *  - `selectionSet.nodes`（派生结点 id）→ 用 `derivedNodesOf` 换成坐标 → `targets.points`；
  *  - 主选中是连接 → `targets.linkIds`（视口一次只有一条主选中连接）。
  *
  * 结点 id 只是"本次视图里的顺序号"（不是持久身份），所以这里**立刻**换成坐标，
@@ -92,7 +92,7 @@ export function selectionTargets(document, selection, selectionSet) {
     const id = positiveId(candidate)
     if (id !== undefined && !nodeIds.includes(id)) nodeIds.push(id)
   }
-  const nodes = deriveNodes(document).nodes
+  const nodes = derivedNodesOf(document).nodes
   const points = []
   for (const id of nodeIds) {
     const node = nodes.find((candidate) => candidate.id === id)

@@ -15,7 +15,7 @@ import {
   openUnassignGroupDialog,
 } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
-import { deriveNodes } from './nodes.js'
+import { derivedNodesOf } from './nodes.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
 
@@ -90,7 +90,7 @@ export function createGroupCommands({ api, source, store }) {
    * 当前选中的派生结点 → 坐标（编组节点成员按坐标引用，不存结点 id）。
    *
    * 结点 id 是**本次视图的顺序号**（派生结点无持久身份），写进文档会在增删构件
-   * 后指向另一个结点；所以这里当场用 `deriveNodes` 换成坐标。与模型树节点组
+   * 后指向另一个结点；所以这里当场用 `derivedNodesOf` 换成坐标。与模型树节点组
    * 同一份派生函数，树上选中的行与命令拿到的坐标不会分裂。
    */
   const selectedNodeRefs = () => {
@@ -107,7 +107,7 @@ export function createGroupCommands({ api, source, store }) {
       if (Number.isInteger(id) && id > 0) ids.add(id)
     }
     if (ids.size === 0) return []
-    const derived = deriveNodes(store.state.document).nodes
+    const derived = derivedNodesOf(store.state.document).nodes
     const byId = new Map(derived.map((node) => [node.id, node.point]))
     return [...ids]
       .map((id) => byId.get(id))
