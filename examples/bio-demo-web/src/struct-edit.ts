@@ -131,6 +131,7 @@ import type {
   CloneCounts,
   ClonePreview,
   CloneResult,
+  DerivationResult,
   GeometryMoveCounts,
   MirrorCommand,
   MirrorCounts,
@@ -147,7 +148,7 @@ import type {
 } from '@building-in-one/bio-struct-model'
 
 import type { DerivedWarning } from './derived-warnings.ts'
-import { defaultDerivationCache } from './derived-warnings.ts'
+import { defaultDerivationCache, summarizeDerivation } from './derived-warnings.ts'
 
 /**
  * 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。
@@ -160,6 +161,13 @@ export interface StructEditService {
   document(): ProjectDocument
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
   edit(mutate: (store: StructModelStore) => void): void
+  /**
+   * 完整派生结果（可选；编排服务按文档 revision 缓存，与 `/api/state` 共用）。
+   *
+   * 编辑响应里的 warning 清单与 `/api/state` 因此只付**一次**派生：编辑后
+   * 紧接着的画布刷新不再重算 10 万构件（1.84 s）。
+   */
+  derivation?(): DerivationResult
 }
 
 /**
@@ -519,8 +527,9 @@ function documentIssuesAfter(service: StructEditService): readonly StructEditIss
  * 自洽性，派生 warning 看的是"能不能算"（悬空 Link 的文档完全自洽）。
  * 两者都必须有，客户端不能用其中一份推断另一份。
  *
- * 派生结果走与 `/api/struct/state` 相同的缓存：保存后紧接着的快照刷新
- * （视口会重读文档）直接命中，不再付一次派生。
+ * 优先走工作台的 `derivation()`（按 revision 缓存）：编辑后紧接的快照刷新、
+ * `/api/state` 与派生子表都命中同一次派生，不再各算一遍。服务面没提供它时
+ * （测试替身 / 旧装配）退回既有的文档缓存。
  */
 function derivedWarningsAfter(
   service: StructEditService,
@@ -533,6 +542,13 @@ function derivedWarningsAfter(
       warningsError:
         `编辑已写入，但读回文档失败，无法重新派生 warning 清单：${messageOf(error)}。` +
         '请刷新页面确认结果。',
+    }
+  }
+  if (typeof service.derivation === 'function') {
+    try {
+      return { warnings: summarizeDerivation(service.derivation()).warnings }
+    } catch {
+      // 派生失败的原因由下方历史路径给出（与旧行为同一条文案）。
     }
   }
   const summary = defaultDerivationCache.summarize(document)

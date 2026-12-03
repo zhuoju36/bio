@@ -23,7 +23,7 @@ import type {
   StructSolverRegistry,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
-import type { StructModelStore } from '@building-in-one/bio-struct-model'
+import type { DerivationResult, StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { STRUCT_EVENTS } from './services.ts'
 import type {
@@ -403,6 +403,14 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 
   document(): ProjectDocument {
     return this.impl.document()
+  }
+
+  revision(): number | undefined {
+    return this.impl.revision()
+  }
+
+  derivation(): DerivationResult {
+    return this.impl.derivation()
   }
 
   derivedModel():

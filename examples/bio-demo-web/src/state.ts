@@ -47,9 +47,10 @@ import type { AnalysisModel, AnalysisNode, ProjectDocument } from '@building-in-
 import type {
   DocumentOrigin,
   DocumentSession,
+  ResolvedDocument,
   WorkbenchDocumentContext,
 } from './current-document.ts'
-import { resolveCurrentDocument } from './current-document.ts'
+import { readWorkbenchRevision, resolveCurrentDocument } from './current-document.ts'
 import type { WorkspaceInfo } from './model.ts'
 import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 
@@ -281,6 +282,109 @@ export function buildStateResponse(
   sections: Readonly<Record<string, string>> = {},
   context: StateContext = {},
 ): StateResponse {
+  return stateResponseOf(
+    resolveCurrentDocument(
+      context.workbench,
+      workspaceId,
+      sections,
+      context.session,
+      context.workspaceRoot,
+    ),
+  )
+}
+
+/**
+ * `/api/state` 的**响应对象缓存**（键 = 工作区 + 文档修订号）。
+ *
+ * 为什么不是"只缓存派生结果"：响应还要拼 100k 行构件表与结点表，那本身也是
+ * 几十毫秒；同一 revision 的重复请求（首屏宿主 + 视口各拉一次、刷新、轮询）
+ * 拿到的是**同一个对象**，拼表一次都不再做。响应内容逐字段与现算一致
+ * （它就是现算出来的那一份，只是被留下来复用）。
+ */
+export interface StateResponseCache {
+  get(workspaceId: string, revision: number): StateResponse | undefined
+  set(workspaceId: string, revision: number, response: StateResponse): void
+  readonly stats: { readonly hits: number; readonly misses: number; readonly builds: number }
+  clear(): void
+}
+
+/**
+ * 建一个 `/api/state` 响应缓存。
+ *
+ * @param maxEntries 最多保留几个工作区的响应；默认 2（当前打开的工作区 +
+ *   刚切走的那个）。响应里的 `projectDocument` 与派生缓存共享同一份文档对象，
+ *   所以这里主要是几十 MB 的构件表，不宜无界增长。
+ */
+export function createStateResponseCache(maxEntries = 2): StateResponseCache {
+  const capacity = Math.max(1, Math.floor(maxEntries))
+  const entries: { readonly key: string; readonly response: StateResponse }[] = []
+  let hits = 0
+  let misses = 0
+  let builds = 0
+
+  const keyOf = (workspaceId: string, revision: number): string =>
+    `${workspaceId}\u0000${String(revision)}`
+
+  return {
+    get(workspaceId: string, revision: number): StateResponse | undefined {
+      const wanted = keyOf(workspaceId, revision)
+      const index = entries.findIndex((entry) => entry.key === wanted)
+      if (index === -1) {
+        misses += 1
+        return undefined
+      }
+      const [entry] = entries.splice(index, 1)
+      if (entry !== undefined) entries.push(entry)
+      hits += 1
+      return entry?.response
+    },
+    set(workspaceId: string, revision: number, response: StateResponse): void {
+      builds += 1
+      const key = keyOf(workspaceId, revision)
+      // 同一个键只保留一份：归属变化时重建的响应必须替换旧条目，
+      // 否则下一次 `findIndex` 还会先找到旧 origin 的那份。
+      const existing = entries.findIndex((entry) => entry.key === key)
+      if (existing !== -1) entries.splice(existing, 1)
+      entries.push({ key, response })
+      while (entries.length > capacity) entries.shift()
+    },
+    get stats() {
+      return { hits, misses, builds }
+    },
+    clear(): void {
+      entries.splice(0)
+    },
+  }
+}
+
+/**
+ * 带响应缓存的 `/api/state` 构造：同一 `(工作区, revision)` 只拼一次、只派生一次。
+ *
+ * 缓存只对**工作台当前文档**生效（工作台有文档 + 会话归属于该工作区）：
+ * 夹具每次 `buildWorkspace` 都会生成新 guid，缓存响应会把旧 guid 发出去，
+ * 那会改变既有行为（宿主会拿着一份"已经不存在"的夹具正文）。`sections` 参数
+ * 也只在缺省（`{}`）时缓存——端点目前恒传 `{}`，非空参数是理论上的第二份输入。
+ */
+export function buildCachedStateResponse(
+  workspaceId: string,
+  cache: StateResponseCache,
+  sections: Readonly<Record<string, string>> = {},
+  context: StateContext = {},
+): StateResponse {
+  if (Object.keys(sections).length > 0) return buildStateResponse(workspaceId, sections, context)
+
+  const revision = readWorkbenchRevision(context.workbench)
+  const attributed =
+    context.session === undefined ? 'workbench' : context.session.originFor(workspaceId)
+  if (revision !== undefined && (context.session === undefined || attributed !== undefined)) {
+    const cached = cache.get(workspaceId, revision)
+    // 归属可能在同一 revision 内被会话改写（求解路径会 `noteOpened`）：响应里的
+    // `origin` 是界面判断"画布与面板是不是同一份文档"的依据，不能发旧值。
+    if (cached !== undefined && (attributed === undefined || cached.origin === attributed)) {
+      return cached
+    }
+  }
+
   const resolved = resolveCurrentDocument(
     context.workbench,
     workspaceId,
@@ -288,6 +392,14 @@ export function buildStateResponse(
     context.session,
     context.workspaceRoot,
   )
+  const response = stateResponseOf(resolved)
+  // 只有工作台文档路径带 revision；夹具 / 纯磁盘项目读路径不缓存（见上）。
+  if (resolved.revision !== undefined) cache.set(workspaceId, resolved.revision, response)
+  return response
+}
+
+/** `resolveCurrentDocument` 的结果 → 响应体（唯一构造点，缓存与现算共用）。 */
+function stateResponseOf(resolved: ResolvedDocument): StateResponse {
   const { document, info } = resolved
   const derived = resolved.derived
   if (derived === undefined) {
