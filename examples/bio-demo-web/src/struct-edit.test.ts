@@ -27,14 +27,17 @@ import type { Point3, ProjectDocument } from '@building-in-one/bio-struct-analys
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
+  memberReferencesBatchRequest,
   memberReferencesRequest,
   membersBatchPatchRequest,
+  membersBatchRemoveRequest,
   membersBatchUpdateRequest,
   membersRequest,
   nodesRequest,
   restraintsRequest,
 } from './struct-edit.ts'
 import type {
+  MemberReferencesBatchResult,
   MemberReferencesResult,
   StructEditIssue,
   StructEditResult,
@@ -1227,6 +1230,86 @@ test('member-references：未知构件 / 非法 id 给出明确错误，不返�
   const invalid = memberReferencesRequest(service, '2')
   assert.equal(invalid.ok, false)
   if (!invalid.ok) assert.equal(invalid.issues[0]?.code, 'id-invalid')
+})
+
+/** 批量引用查询的成功分支。 */
+function expectBatchReferencesOk(
+  result: MemberReferencesBatchResult,
+): Extract<MemberReferencesBatchResult, { ok: true }> {
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) throw new Error('批量引用查询应当成功')
+  return result
+}
+
+test('member-references 批量：一次返回多根、顺序与请求一致，引用口径与单条一致', () => {
+  const { service } = createHarness(documentWithReferences())
+  const batch = expectBatchReferencesOk(memberReferencesBatchRequest(service, [2, 1]))
+  assert.deepEqual(batch.entries.map((entry) => entry.member.id), [2, 1])
+  assert.equal(batch.entries[0]?.total, 3)
+  assert.deepEqual(batch.entries[0]?.supports.map((entry) => entry.supportId), [3])
+  // 构件 1 也被荷载行 + 时程荷载引用（夹具里的对照项），引用口径必须与单条一致。
+  assert.equal(batch.entries[1]?.total, 2)
+  const singleTwo = expectReferencesOk(memberReferencesRequest(service, 2))
+  const singleOne = expectReferencesOk(memberReferencesRequest(service, 1))
+  assert.equal(batch.entries[0]?.total, singleTwo.total)
+  assert.equal(batch.entries[1]?.total, singleOne.total)
+})
+
+test('member-references 批量：未知 id / 非法 ids / 重复 id 整批拒绝并一次列全', () => {
+  const { service } = createHarness(documentWithReferences())
+  const missing = memberReferencesBatchRequest(service, [1, 99, 98])
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.equal(missing.issues[0]?.code, 'member-not-found')
+    assert.match(missing.issues[0]?.message ?? '', /99、98/)
+  }
+  const invalid = memberReferencesBatchRequest(service, [1, 'x'])
+  assert.equal(invalid.ok, false)
+  if (!invalid.ok) assert.equal(invalid.issues[0]?.code, 'id-invalid')
+  const duplicate = memberReferencesBatchRequest(service, [1, 1])
+  assert.equal(duplicate.ok, false)
+  if (!duplicate.ok) assert.equal(duplicate.issues[0]?.code, 'ids-duplicate')
+  // 非数组 / 空数组：明确报 ids-invalid，不抛异常。
+  for (const bad of [null, {}, [], '1']) {
+    const result = memberReferencesBatchRequest(service, bad)
+    assert.equal(result.ok, false, `畸形 ids=${JSON.stringify(bad)} 必须被拒绝`)
+  }
+})
+
+test('members batch-remove：N 根一次事务 = 一步 undo；级联汇总含支座', () => {
+  const { service, store } = createHarness(documentWithReferences())
+  const sizeBefore = store.commands.size
+  const result = membersBatchRemoveRequest(service, { ids: [2, 1], cascade: true })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.deepEqual(result.ids, [2, 1])
+  assert.ok((result.cascaded?.supports.length ?? 0) >= 1)
+  assert.ok((result.cascaded?.patternLoads.length ?? 0) >= 1)
+  assert.equal(store.commands.size, sizeBefore + 1, 'N 根删除只压一步历史')
+  assert.deepEqual(store.snapshot().members, [])
+  // 一次 undo 全部回来（含级联删掉的支座 / 荷载）。
+  store.undo()
+  assert.deepEqual(store.snapshot().members.map((member) => member.id), [1, 2])
+  assert.equal(store.snapshot().supports.length, 1)
+  assert.equal(store.snapshot().patterns[0]?.loads.length, 2)
+})
+
+test('members batch-remove：任一 id 不存在 → 整批拒绝、零写入（事务不开始）', () => {
+  const { service, store } = createHarness(documentWithReferences())
+  const before = store.snapshot()
+  const sizeBefore = store.commands.size
+  const result = membersBatchRemoveRequest(service, { ids: [1, 99], cascade: true })
+  expectFailure(result, 'member-not-found')
+  assert.equal(store.commands.size, sizeBefore, '校验失败不得压撤销点')
+  assert.deepEqual(store.snapshot().members, before.members)
+  assert.equal(store.snapshot().supports.length, before.supports.length)
+})
+
+test('members batch-remove：有引用但不 cascade → 整批拒绝（不静默删引用）', () => {
+  const { service, store } = createHarness(documentWithReferences())
+  const result = membersBatchRemoveRequest(service, { ids: [2] })
+  expectFailure(result, 'members-remove-failed')
+  assert.equal(store.snapshot().members.length, 2, '失败整批回滚、零写入')
 })
 
 test('members remove：cascade 缺省仍拒绝并给引用清单（旧语义不动）', () => {

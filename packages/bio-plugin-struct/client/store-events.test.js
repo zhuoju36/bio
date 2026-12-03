@@ -288,3 +288,61 @@ test('refreshGeometry：没有结果时改模型不再喊"结果已失效"（解
     globalThis.fetch = originalFetch
   }
 })
+
+test('refreshGeometry 单飞 + scheduleGeometryRefresh 合并窗口：一拍内只读一次 /api/state', async () => {
+  // P358 问题 3：一次编辑会同时触发"命令自己的显式刷新"与 SSE 广播的刷新。
+  // 两路各读一次 => 画布重建两次；100 根逐根编辑时就是 200 次。这里钉住：
+  // 同一拍里的两路刷新只发一个请求（也就只重建一次）。
+  resetStore()
+  const originalFetch = globalThis.fetch
+  const originalWorkspace = store.workspaceId
+  let fetches = 0
+  globalThis.fetch = async () => {
+    fetches += 1
+    // 慢一拍，保证第二个调用一定落在"在飞"窗口里。
+    await new Promise((done) => setTimeout(done, 10))
+    return {
+      ok: true,
+      json: async () => ({ workspace: { id: 'merge' }, origin: 'workbench' }),
+    }
+  }
+  try {
+    store.workspaceId = 'merge'
+    const first = store.refreshGeometry()
+    const second = store.refreshGeometry()
+    assert.equal(first, second, '在飞请求必须复用同一个 promise')
+    assert.equal(await first, true)
+    assert.equal(await second, true)
+    assert.equal(fetches, 1, '单飞：两次刷新只读一次 /api/state')
+  } finally {
+    store.workspaceId = originalWorkspace
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('scheduleGeometryRefresh：24ms 窗口内多次触发共享一次请求；窗口后重新触发', async () => {
+  resetStore()
+  const originalFetch = globalThis.fetch
+  const originalWorkspace = store.workspaceId
+  let fetches = 0
+  globalThis.fetch = async () => {
+    fetches += 1
+    return { ok: true, json: async () => ({ workspace: { id: 'merge2' }, origin: 'workbench' }) }
+  }
+  try {
+    store.workspaceId = 'merge2'
+    const first = store.scheduleGeometryRefresh(5)
+    const second = store.scheduleGeometryRefresh(5)
+    assert.equal(first, second, '合并窗口内共享同一个 promise')
+    assert.equal(await first, true)
+    assert.equal(await second, true)
+    assert.equal(fetches, 1)
+
+    // 窗口结束后再触发是一次新请求（不是永久缓存）。
+    assert.equal(await store.scheduleGeometryRefresh(0), true)
+    assert.equal(fetches, 2)
+  } finally {
+    store.workspaceId = originalWorkspace
+    globalThis.fetch = originalFetch
+  }
+})
