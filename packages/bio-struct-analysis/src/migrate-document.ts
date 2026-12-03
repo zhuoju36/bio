@@ -844,6 +844,14 @@ export interface V6ToV7MigrationReport {
   readonly mergedPointCount: number
   /** 迁移出的唯一 joint 数。 */
   readonly jointCount: number
+  /**
+   * Link 并入 `members` 时因 id 已被占用而重发的编号：`{ from, to }`（按输入顺序）。
+   *
+   * 空数组 = 没有冲突。调用方若需要把旧的外部引用（结果标注 / 脚本里写死的
+   * Link id）映射回迁移后的构件 id，用这张表；`toV6View` 投影出的 Link 用的是
+   * `to`（v7 的唯一身份），`from` 只保留在这里，不写回文档。
+   */
+  readonly remappedLinkIds: readonly { readonly from: number; readonly to: number }[]
   /** 迁移期间发现的问题（汇总型，不逐构件刷屏）。 */
   readonly issues: readonly DocumentIssue[]
 }
@@ -987,6 +995,22 @@ function maxV6EntityId(document: Record<string, unknown>): number {
  * 逐位一致"只在文档控制点范围内成立（Phase 3 用 `an:<n>` 命名空间处理内部
  * 结点）。迁移后的 v6 视图仍逐位还原原始文档，所以 IR 对拍不受影响。
  *
+ * ## Link 并入 members 时的 id 撞号
+ *
+ * v6 的 `links[]` 与 `members[]` 是两类实体，但共用 `nextId` 高水位线；手写
+ * 文档常把它们当成两套命名空间、各自从 1 排号，于是 `link.id` 可能与某个
+ * `member.id` 相同。并入 v7 `members` 后这就是 `member-duplicate`，文档直接
+ * 打不开。迁移在这里**从 `nextId` 水位线重新发号**（而不是报错让人手工改）：
+ *  - `nextId` 先按既有口径归一成 `max(声明值, 现有最大 id + 1)`，新号从它起发；
+ *  - 每条撞号 Link 的新号是 `nextId`、`nextId + 1`……，并把最终水位线写回文档；
+ *  - 重映射表放进 `report.remappedLinkIds`，同时写一条 `link-id-remapped`
+ *    warning，用户能追溯"旧 Link 3 → 新构件 12"。
+ *
+ * v6 文档里**没有反向引用 Link id 的字段**：编组成员关系存在对象侧
+ * （`Link.groupIds`，引用的是组 id，不受影响），支座 / 结点荷载锚构件端点、
+ * 刚性连接锚坐标，因此除 Link 自己的身份外没有别的引用需要改写。Link 的
+ * `positions` 已经在前一步并入 joint 表，重发号不改变几何或派生结果。
+ *
  * ## 迁移报告
  *
  * `mergedPointCount` 与 `joints` 让用户复核"有没有把本应分开的点合并"
@@ -1027,6 +1051,16 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
   const membersById = new Map<number, Record<string, unknown>>()
   const jointsByMember = new Map<number, readonly number[]>()
   const membersV7: Record<string, unknown>[] = []
+  /**
+   * 已被构件占用的 id（含畸形构件里的合法正整数）。
+   *
+   * Link 并入 `members` 时按这张表判撞号：v6 允许 `links[].id` 与 `members[].id`
+   * 落在同一个数字上（两类实体分数组存放），v7 只有一个 `members` 数组，
+   * 同号会变成 `member-duplicate`。
+   */
+  const usedMemberIds = new Set<number>()
+  /** 撞号 Link 的重映射（按输入顺序），进报告供外部引用追溯。 */
+  const remappedLinkIds: { readonly from: number; readonly to: number }[] = []
 
   for (const [index, entry] of v6Members.entries()) {
     if (!isRecord(entry)) {
@@ -1037,7 +1071,10 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
     const id: unknown = entry['id']
     const memberLabel =
       typeof id === 'number' ? `构件 ${id}` : `members[${index}]`
-    if (typeof id === 'number' && Number.isInteger(id)) membersById.set(id, entry)
+    if (typeof id === 'number' && Number.isInteger(id)) {
+      membersById.set(id, entry)
+      usedMemberIds.add(id)
+    }
     const kind: unknown = entry['kind']
     const geometry: unknown = v6MemberGeometryPoints(kind, entry)
     const joints: number[] = []
@@ -1077,6 +1114,17 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
   }
 
   // ── 2. links：v6 独立实体 → v7 `kind: 'link'` 构件 ─────────────
+  //
+  // 发号水位线提前算好：Link 与构件撞号时要从这里发新号（见文件头"Link 并入
+  // members 时的 id 撞号"）。口径与文末归一 `nextId` 完全一致——声明值非法时
+  // 按 1 起，且必须大于任何现有实体 id，否则新号会撞上别的集合。
+  const originalNextId: unknown = raw['nextId']
+  const nextIdCandidate =
+    typeof originalNextId === 'number' && Number.isInteger(originalNextId) && originalNextId >= 1
+      ? originalNextId
+      : 1
+  const maxEntityId = maxV6EntityId(raw)
+  let nextEntityId = Math.max(nextIdCandidate, maxEntityId + 1)
   const rawLinks: unknown = raw['links']
   const v6Links: readonly unknown[] = Array.isArray(rawLinks) ? rawLinks : []
   for (const [index, link] of v6Links.entries()) {
@@ -1090,6 +1138,17 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
       continue
     }
     const id: unknown = link['id']
+    let memberId: unknown = id
+    // 只有合法正整数才参与撞号判定；畸形 id 原样保留，交给 v7 校验报
+    // `member-id-invalid`（迁移不在这里替用户猜编号）。
+    if (typeof id === 'number' && Number.isInteger(id) && id > 0 && usedMemberIds.has(id)) {
+      const replacement = nextEntityId
+      nextEntityId += 1
+      memberId = replacement
+      remappedLinkIds.push({ from: id, to: replacement })
+    } else if (typeof id === 'number' && Number.isInteger(id) && id > 0) {
+      usedMemberIds.add(id)
+    }
     const positions: unknown = link['positions']
     const joints: number[] = []
     if (!Array.isArray(positions) || positions.length !== 2) {
@@ -1115,9 +1174,31 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
         joints.push(addJoint(builder, point))
       }
     }
-    const { positions: _positions, ...rest } = link
+    const { positions: _positions, id: _id, ...rest } = link
     void _positions
-    membersV7.push({ ...rest, kind: 'link', joints })
+    void _id
+    membersV7.push({
+      ...rest,
+      // 未撞号时写回原 id（保持"迁移不改动已有编号"）；撞号时用新号。
+      ...(memberId === undefined ? {} : { id: memberId }),
+      kind: 'link',
+      joints,
+    })
+  }
+
+  if (remappedLinkIds.length > 0) {
+    issues.push({
+      code: 'link-id-remapped',
+      severity: 'warning',
+      message:
+        `v6 的 Link 与构件各自记号，有 ${remappedLinkIds.length} 条 Link 的 id 已被构件或前面的 Link 占用；` +
+        '并入 v7 members 后同号会让文档打开失败（member-duplicate）。' +
+        '迁移已从 nextId 水位线重新发号并同步更新文档里的引用：' +
+        remappedLinkIds.map((entry) => `${entry.from} → ${entry.to}`).join('、') +
+        '。Link 的几何 / 刚度 / 编组成员关系原样保留；' +
+        '外部若保存过旧 Link id，请按这里列出的映射更新。',
+      subject: 'links',
+    })
   }
 
   // ── 3. rigidLinks：positions → master / slave joint ───────────
@@ -1341,13 +1422,9 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
   }
 
   // ── 8. 双 id 水位线 ────────────────────────────────────────────
-  const originalNextId: unknown = raw['nextId']
-  const nextIdCandidate =
-    typeof originalNextId === 'number' && Number.isInteger(originalNextId) && originalNextId >= 1
-      ? originalNextId
-      : 1
-  const maxEntityId = maxV6EntityId(raw)
-  const nextId = Math.max(nextIdCandidate, maxEntityId + 1)
+  // `nextEntityId` 在 Link 重发号时已经推进过；取三者最大值，保证重发的新号
+  // 不会被后续分配再次使用。`nextJointId` 与 `nextId` 独立（§7.0 D1）。
+  const nextId = Math.max(nextIdCandidate, maxEntityId + 1, nextEntityId)
   const nextJointId = builder.joints.length + 1
 
   const mergedPointCount = builder.occurrences - builder.joints.length
@@ -1393,7 +1470,10 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
       `nextJointId=${nextJointId}，nextId=${nextId}（双水位线独立）。` +
       '构件只存 joints 引用，支座 / 结点荷载锚 joint，编组节点成员改为 jointIds；' +
       '孤立结点不再是独立字段（无构件引用的 joint 即孤立结点）。' +
-      '写回仍是 v6：本阶段只提供迁移与只读视图，切换写入版本在 Phase 2。',
+      (remappedLinkIds.length === 0
+        ? ''
+        : `其中 ${remappedLinkIds.length} 条 Link 因与构件撞号已重新发号（见 link-id-remapped）。`) +
+      '迁移后的文档即 v7 当前格式，可直接保存 / 打开。',
     subject: 'formatVersion',
   })
 
@@ -1401,7 +1481,7 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
     document: documentV7,
     from: 6,
     issues,
-    report: { mergedPointCount, jointCount: builder.joints.length, issues },
+    report: { mergedPointCount, jointCount: builder.joints.length, remappedLinkIds, issues },
   }
 }
 
