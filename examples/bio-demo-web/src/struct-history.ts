@@ -570,6 +570,11 @@ export function describeOperation(
       return nodesLabel(action, record)
     case '/api/struct/restraints':
       return restraintsLabel(action, record)
+    // v7 支座端点：POST 建、PATCH /:id 改、DELETE /:id 删（没有 action 字段）。
+    case '/api/struct/supports':
+      return action === 'create'
+        ? `新建支座（${textOf(asRecord(record?.['support'])?.['preset']) || textOf(record?.['preset']) || 'preset'}）`
+        : `${action === 'remove' ? '删除' : '修改'}支座 #${textOf(record?.['id'])}`
     case '/api/struct/links':
       return linksLabel(action, record)
     case '/api/struct/groups':
@@ -626,6 +631,11 @@ export function describeOperation(
       // 预览不写文档、也不会记账；这里主要是让"应用"这一步在撤销栈里可读。
       return action === 'apply' ? '导入 DXF' : '预览 DXF 导入'
     default:
+      if (endpoint.startsWith('/api/struct/supports/')) {
+        // 路径里的 id 就是被改 / 被删的支座编号；标签写清是哪一条。
+        const id = endpoint.slice('/api/struct/supports/'.length)
+        return id === '' ? '编辑支座' : `修改或删除支座 #${id}`
+      }
       return '编辑模型'
   }
 }
