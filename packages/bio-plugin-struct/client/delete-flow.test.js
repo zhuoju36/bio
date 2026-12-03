@@ -5,12 +5,14 @@
  *
  *  1. 无引用 → **不弹确认**，直接删（且不带 `cascade`）；
  *  2. 有引用 → 弹一次确认，确认后**一次批量删除**带 `cascade: true`；
- *  3. 取消 → **一个写请求都不发**（包括同一批里无引用的构件）；
- *  4. 批量 → 只弹**一个**汇总框、只发**一次**读引用 + **一次**删除请求
+ *  3. **两个界面入口（`skipConfirm`）** → 不弹确认、强制 `cascade: true`，
+ *     仍是"一次请求 / 一步撤销"；显式传 `false` 才走确认分支；
+ *  4. 取消 → **一个写请求都不发**（包括同一批里无引用的构件）；
+ *  5. 批量 → 只弹**一个**汇总框、只发**一次**读引用 + **一次**删除请求
  *     （服务端一条事务 = 一步撤销 = 一次视口重建）；
- *  5. 读引用失败 / 清单不完整 → 整体不写（不能猜着删）；
- *  6. 批量删除失败 → 服务端整批回滚，这里记为"整批失败、零删除"；
- *  7. 引用明细的文案与顺序（荷载 → 时程荷载 → 支座）。
+ *  6. 读引用失败 / 清单不完整 → 整体不写（不能猜着删）；
+ *  7. 批量删除失败 → 服务端整批回滚，这里记为"整批失败、零删除"；
+ *  8. 引用明细的文案与顺序（荷载 → 时程荷载 → 支座）。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -27,6 +29,7 @@ import {
   normalizeDeleteIds,
   referenceLines,
   referenceTotal,
+  removedCascadedTotal,
 } from './delete-flow.js'
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
@@ -200,6 +203,65 @@ test('流程：有引用 → 弹一次确认，确认后一次批量带 cascade:
   assert.equal(calls.confirm[0].totalReferences, 3)
   assert.deepEqual(calls.remove, [{ ids: [2], cascade: true }])
   assert.equal(outcome.removed[0].cascaded.supports[0], 7)
+})
+
+test('流程（Delete 键）：skipConfirm 有引用也不弹确认，一次批量带 cascade:true', async () => {
+  const { calls, deps } = fakeDeps({
+    references: { 2: REFERENCED, 6: referencesOf({ supports: [{ supportId: 9, end: 'j' }] }) },
+    removeResult: () => ({
+      ok: true,
+      cascaded: { supports: [7, 9], patternLoads: [], timeSeriesLoads: [] },
+    }),
+  })
+  const outcome = await deleteMembersFlow({ ids: [2, 6], skipConfirm: true, ...deps })
+  assert.equal(outcome.status, DELETE_FLOW_STATUS.done)
+  assert.equal(calls.confirm.length, 0, 'Delete 键路径不得弹确认框')
+  assert.deepEqual(calls.references, [[2, 6]], '仍只读一次引用（清单不完整时整体不动）')
+  assert.deepEqual(calls.remove, [{ ids: [2, 6], cascade: true }], '一次请求 + 强制级联')
+  assert.equal(calls.remove.length, 1, '一步撤销：批量仍只发一个删除请求')
+})
+
+test('流程（Delete 键）：skipConfirm 且没有引用也强制 cascade:true', async () => {
+  const { calls, deps } = fakeDeps({ references: { 5: referencesOf() } })
+  const outcome = await deleteMembersFlow({ ids: [5], skipConfirm: true, ...deps })
+  assert.equal(outcome.status, DELETE_FLOW_STATUS.done)
+  assert.equal(calls.confirm.length, 0)
+  assert.deepEqual(calls.remove, [{ ids: [5], cascade: true }])
+})
+
+test('流程（Delete 键）：删除失败仍整批零写入（不是"删了前几根"）', async () => {
+  const { calls, deps } = fakeDeps({
+    references: { 2: REFERENCED, 6: referencesOf() },
+    removeResult: () => ({ ok: false, message: '构件 2 已被别的会话删除' }),
+  })
+  const outcome = await deleteMembersFlow({ ids: [2, 6], skipConfirm: true, ...deps })
+  assert.equal(outcome.status, DELETE_FLOW_STATUS.failed)
+  assert.equal(calls.remove.length, 1)
+  assert.deepEqual(outcome.removed, [])
+  assert.deepEqual(
+    outcome.failed.map((entry) => entry.stage),
+    ['remove', 'remove'],
+  )
+})
+
+test('removedCascadedTotal：级联汇总是整批的，逐根相加会把 M 乘成 N×M', () => {
+  const batch = {
+    supports: [7],
+    patternLoads: [{ patternId: 10 }],
+    timeSeriesLoads: [],
+  }
+  // 服务端在每根 removed 上都挂同一份整批汇总。
+  assert.equal(
+    removedCascadedTotal([
+      { id: 2, cascaded: batch },
+      { id: 6, cascaded: batch },
+    ]),
+    2,
+    '两根构件、2 处引用，不是 4',
+  )
+  assert.equal(removedCascadedTotal([]), 0)
+  assert.equal(removedCascadedTotal([{ id: 2, cascaded: null }]), 0)
+  assert.equal(removedCascadedTotal([{ id: 2, cascaded: { supports: 'bad' } }]), 0)
 })
 
 test('流程：取消 → status=cancelled，一个写请求都不发（含同批无引用构件）', async () => {
