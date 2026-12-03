@@ -157,7 +157,13 @@ import {
 } from './delete-flow.js'
 import { buildModelDisplay, buildSurfaceDisplay, displayPath } from './display.js'
 import { defaultTypeColorMap, modelColorMap } from './model-color.js'
-import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
+import {
+  formatCoordinate,
+  formatDisplayNumber,
+  formatReadout,
+  isNegligible,
+  zeroText,
+} from './display-number.js'
 import { stressUnit, subscribeUnitSystem } from './units.js'
 import {
   createFatLineLayer,
@@ -5481,9 +5487,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         paintColorbar({
           title: t('struct.viewport.stress.title'),
           ticks: [
-            formatReadout(cloudValues.max),
-            formatReadout(mid),
-            formatReadout(cloudValues.min),
+            formatDisplayNumber(cloudValues.max, { significantDigits: 3 }),
+            formatDisplayNumber(mid, { significantDigits: 3 }),
+            formatDisplayNumber(cloudValues.min, { significantDigits: 3 }),
           ],
           gradient: legendGradientFor({ min: cloudValues.min, max: cloudValues.max }),
         })
@@ -5510,9 +5516,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // provider 没给 ticks 时按 3 档有效数字现算，颜色与刻度不会各写一套。
         const { range, title, ticks } = resultColorLegend
         const fallbackTicks = [
-          formatReadout(range.max),
-          formatReadout((range.min + range.max) / 2),
-          formatReadout(range.min),
+          formatDisplayNumber(range.max, { significantDigits: 3 }),
+          formatDisplayNumber((range.min + range.max) / 2, { significantDigits: 3 }),
+          formatDisplayNumber(range.min, { significantDigits: 3 }),
         ]
         paintColorbar({
           title,

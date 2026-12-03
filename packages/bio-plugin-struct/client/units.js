@@ -31,6 +31,8 @@
  * 只读打开一份坏文档时，用户需要看到"这个值坏了"，而不是一个崩掉的界面。
  */
 
+import { formatDisplayNumber } from './display-number.js'
+
 /**
  * 可选的单位系统组合（顺序即设置下拉的顺序；第一项是缺省）。
  *
@@ -191,8 +193,8 @@ export function displayNumber(value, { digits = 3, epsilon = DISPLAY_EPSILON } =
   const threshold = isFiniteNumber(epsilon) && epsilon > 0 ? epsilon : DISPLAY_EPSILON
   if (Math.abs(value) < threshold) return (0).toFixed(places)
 
-  const rounded = Number(value.toPrecision(Math.max(1, places)))
-  return String(Object.is(rounded, -0) ? 0 : rounded)
+  // 非零值走全局格式化：有效位数与科学计数法只有 `formatDisplayNumber` 一份实现。
+  return formatDisplayNumber(value, { significantDigits: Math.max(1, places) })
 }
 
 /** `数值 + 单位`：非零但小到阈值以下时统一写成 `0.000 <unit>`。 */
@@ -202,30 +204,16 @@ function scaledText(siValue, factor, unit) {
   return `${formatNumber(siValue * factor)} ${unit}`
 }
 
-/** 科学计数法的紧凑写法：去掉尾随零与 `e+` 的加号。 */
-function trimExponential(text) {
-  const [mantissa, exponent] = text.split('e')
-  const trimmed = mantissa.includes('.')
-    ? mantissa.replace(/0+$/, '').replace(/\.$/, '')
-    : mantissa
-  const normalisedExponent = exponent.startsWith('+') ? exponent.slice(1) : exponent
-  return `${trimmed}e${normalisedExponent}`
-}
-
 /**
  * 一般数值的紧凑表示（默认 6 位有效数字）。
  *
- * `[1e-3, 1e6)` 用普通写法；越出这个区间改用科学计数法，否则会得到一长串零。
+ * 规则统一在 `display-number.js` 的 `formatDisplayNumber`：`|v| ≥ 1e6` 或
+ * `|v| < 1e-4` 用科学计数法，其余十进制、去掉无意义尾零。这里只保留旧签名，
+ * 避免所有单位换算调用点一起改。
  */
 export function formatNumber(value, significant = 6) {
   if (!isFiniteNumber(value)) return '—'
-  const normalised = Object.is(value, -0) ? 0 : value
-  const abs = Math.abs(normalised)
-  if (abs === 0) return '0'
-  if (abs >= 1e6 || abs < 1e-3) {
-    return trimExponential(normalised.toExponential(Math.max(0, significant - 1)))
-  }
-  return String(Number(normalised.toPrecision(significant)))
+  return formatDisplayNumber(value, { significantDigits: significant })
 }
 
 /* ─────────────────── 当前系统的换算系数与单位 ─────────────────── */
@@ -319,11 +307,10 @@ export function toDisplayRotation(radians) {
   if (!isFiniteNumber(radians)) return '—'
   if (radians !== 0 && isNegligible(radians)) return `${displayNumber(0)} rad`
   const normalised = Object.is(radians, -0) ? 0 : radians
-  if (radians === 0 || Object.is(radians, -0)) return '0 rad'
-  if (Math.abs(normalised) < 1e-2) {
-    return `${trimExponential(normalised.toExponential(2))} rad`
-  }
-  return `${formatNumber(normalised)} rad`
+  if (normalised === 0) return '0 rad'
+  // 位数口径统一走 `formatDisplayNumber`：< 1e-4 才用科学计数法，
+  // 不再对 < 1e-2 的转角单独硬编码 2 位指数。
+  return `${formatDisplayNumber(normalised)} rad`
 }
 
 /** 力：N → 当前力单位。 */

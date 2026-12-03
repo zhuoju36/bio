@@ -35,7 +35,7 @@ test('属性：多选取交集，值相同给具体值；计数摘要不进属�
   // 三根同截面同材料：取交集中的具体值。
   assert.equal(valueOf(properties, '截面'), 'KL-1 300×600 #10')
   assert.equal(valueOf(properties, '材料'), 'C30 #20')
-  assert.equal(valueOf(properties, '弹性模量 E'), '3e7 kPa')
+  assert.equal(valueOf(properties, '弹性模量 E'), '3e+7 kPa')
   // 名称不同 → 「多种」。
   assert.equal(valueOf(properties, '名称'), '多种')
 })

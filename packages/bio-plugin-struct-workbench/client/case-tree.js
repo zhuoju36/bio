@@ -385,24 +385,91 @@ function statusChip(badge, className) {
   return chip
 }
 
-function smallButton(className, text, onClick, title, disabled = false) {
+/** SVG 命名空间：`document.createElement('svg')` 在 HTML 文档里不是 SVG。 */
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
+
+/**
+ * 工况行动作图标的路径（24×24，与 `analysis-commands.js` 的 `svg()` 同一画法）。
+ *
+ * 只放**纯路径数据**，元素由 `svgChild` 用当前文档建：`vdom.js` 不实现
+ * innerHTML（用户数据不能被当 HTML 执行），SVG 又必须走 `createElementNS`。
+ */
+const CASE_ACTION_ICONS = Object.freeze({
+  // 实心播放三角：运行此工况。
+  run: Object.freeze(['M8 5l11 7-11 7z']),
+  // 垃圾桶：删除结果（盖/桶身/两道竖纹）。
+  delete: Object.freeze(['M5 6h14', 'M9 6V4h6v2', 'M8 6l1 14h6l1-14', 'M10 10v6', 'M14 10v6']),
+})
+
+/** 建一个 SVG 子元素；测试替身没有 createElementNS 时退回 createElement。 */
+function svgChild(document, tag, attributes) {
+  const element =
+    typeof document?.createElementNS === 'function'
+      ? document.createElementNS(SVG_NAMESPACE, tag)
+      : document.createElement(tag)
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value)
+  return element
+}
+
+/** 建 12×12 线性图标（`stroke: currentColor`，跟随按钮的启用/禁用颜色）。 */
+function caseActionIcon(document, kind) {
+  const icon = svgChild(document, 'svg', {
+    viewBox: '0 0 24 24',
+    width: '12',
+    height: '12',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.8',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+    focusable: 'false',
+    class: 'bio-case-action-icon',
+  })
+  for (const d of CASE_ACTION_ICONS[kind] ?? []) {
+    icon.append(svgChild(document, 'path', { d }))
+  }
+  return icon
+}
+
+/**
+ * 工况行动作按钮（P313 用户裁决 + P12 icon-only）。
+ *
+ * 只显示 icon：同行还有工况名/类型/状态徽标，动作文字会把它们挤成次要信息。
+ * 可读性由 `aria-label`（动作名）与 `title`（原来的提示文案）保证。
+ *
+ * @param {object} options
+ * @param {string} options.className 稳定类名（验收脚本定位用）
+ * @param {string} options.label 动作名：`aria-label`
+ * @param {'run'|'delete'} options.icon 图标种类
+ * @param {() => void} options.onClick
+ * @param {string} [options.title] tooltip 文案（缺省用 label）
+ * @param {boolean} [options.disabled]
+ */
+function smallButton({ className, label, icon, onClick, title, disabled = false }) {
   return h(
     'button',
     {
       class: `bio-case-action ${className}`,
-      title: title ?? text,
+      title: title ?? label,
+      // 图标按钮没有可见文字，屏幕阅读器只能靠 aria-label 得到动作名。
+      ariaLabel: label,
       // P313：动作按钮常显在工况名同行最右，不再藏进右键展开行。运行中禁用，
       // 避免连点重复派发同一工况。
       ...(disabled ? { disabled: true, 'aria-disabled': 'true' } : {}),
       style:
         // P334：右栏按钮改走 token——浅色主题下浅底深字、深色主题下深底浅字；
         // 不再写死深色底/浅色字（那会在浅色面板上变成一块深色补丁）。
-        'height:20px;padding:0 6px;border:1px solid var(--bio-line);border-radius:3px;' +
-        'background:var(--bio-control-bg);color:var(--bio-text);font-size:11px;cursor:pointer' +
+        'height:20px;width:20px;padding:0;display:inline-flex;align-items:center;' +
+        'justify-content:center;border:1px solid var(--bio-line);border-radius:3px;' +
+        'background:var(--bio-control-bg);color:var(--bio-text);cursor:pointer' +
         (disabled ? ';opacity:.5;cursor:default' : ''),
       onClick: disabled ? () => {} : onClick,
+      // ref 在子节点挂完后触发：按钮本身不渲染文本子节点，图标在这里挂进去。
+      ref: (element) => {
+        element.append(caseActionIcon(element.ownerDocument, icon))
+      },
     },
-    text,
   )
 }
 
@@ -425,24 +492,26 @@ function rowActions(view, node, ui) {
   const running = node.status === 'running'
   if (finished) {
     return [
-      smallButton(
-        'bio-case-delete-result',
-        t('workbench.case-tree.delete-result'),
-        (event) => {
+      smallButton({
+        className: 'bio-case-delete-result',
+        label: t('workbench.case-tree.delete-result'),
+        icon: 'delete',
+        onClick: (event) => {
           event?.stopPropagation?.()
           void removeCaseResult(view, node.name)
           ui.repaint()
         },
-        t('workbench.case-tree.delete-result-hint'),
-        running,
-      ),
+        title: t('workbench.case-tree.delete-result-hint'),
+        disabled: running,
+      }),
     ]
   }
   return [
-    smallButton(
-      'bio-case-run',
-      running ? t('workbench.case-tree.running') : t('workbench.case-tree.run'),
-      (event) => {
+    smallButton({
+      className: 'bio-case-run',
+      label: running ? t('workbench.case-tree.running') : t('workbench.case-tree.run'),
+      icon: 'run',
+      onClick: (event) => {
         event?.stopPropagation?.()
         const handled = dispatchRunCase(view, node.name)
         if (!handled) {
@@ -450,9 +519,9 @@ function rowActions(view, node, ui) {
         }
         ui.repaint()
       },
-      t('workbench.case-tree.run-hint'),
-      running,
-    ),
+      title: t('workbench.case-tree.run-hint'),
+      disabled: running,
+    }),
   ]
 }
 

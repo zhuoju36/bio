@@ -33,7 +33,7 @@ test('属性：选中构件时展开截面尺寸（m → mm）与材料 E、密�
   assert.match(properties.title, /C1/)
   assert.equal(valueOf(properties, t('workbench.section')), 'KL-1 300×600 #10')
   assert.equal(valueOf(properties, t('workbench.dimensions')), '宽 300 mm × 高 600 mm')
-  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '3e7 kPa')
+  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '3e+7 kPa')
   assert.equal(valueOf(properties, t('workbench.density')), '2500 kg/m³')
   assert.equal(valueOf(properties, t('workbench.material-source')), t('workbench.manual-origin'))
 })
@@ -63,7 +63,7 @@ test('属性：选中材料显示 E、密度、泊松比、线膨胀系数', () 
     document: sampleDocument(),
     selection: { kind: 'material', id: 20 },
   })
-  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '3e7 kPa')
+  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '3e+7 kPa')
   assert.equal(valueOf(properties, t('workbench.density')), '2500 kg/m³')
   assert.equal(valueOf(properties, t('workbench.poisson-ratio')), '0.2')
   assert.equal(valueOf(properties, t('workbench.thermal-expansion')), '0.00001 1/K')

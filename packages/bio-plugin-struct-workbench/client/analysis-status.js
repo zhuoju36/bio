@@ -20,6 +20,7 @@
  * 进度另做。
  */
 
+import { formatDisplayNumber } from './display-number.js'
 import { t } from './i18n.js'
 
 /**
@@ -148,8 +149,9 @@ export function countIssueSeverities(issues) {
 export function formatElapsed(elapsedMs) {
   const ms = finiteNumber(elapsedMs)
   if (ms === undefined || ms < 0) return ''
-  if (ms < 1000) return `${Math.round(ms)} ms`
-  return `${(ms / 1000).toFixed(2)} s`
+  if (ms < 1000) return `${formatDisplayNumber(Math.round(ms))} ms`
+  // 秒级耗时最多 3 位有效数字：1.23 s / 123 s，避免 123.456789 s 撑开状态栏。
+  return `${formatDisplayNumber(ms / 1000, { significantDigits: 3 })} s`
 }
 
 /** 从结果里取"总工况数/完成工况数"；形状不认识就返回 null（不知道）。 */

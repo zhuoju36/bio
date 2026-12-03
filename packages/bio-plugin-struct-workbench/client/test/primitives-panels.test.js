@@ -385,7 +385,7 @@ test('属性（原语路径）：几何 / 物理 / 荷载三块同时可见，�
   assert.match(root.textContent, /KL-1 300×600 #10/)
   // 物理 / 荷载的内容与几何同时可见（不需要切标签）。
   assert.match(root.textContent, /C30 #20/)
-  assert.match(root.textContent, /3e7 kPa/)
+  assert.match(root.textContent, /3e\+7 kPa/)
   assert.match(root.textContent, /风载样式/)
   assert.match(root.textContent, /FX 30 kN/)
   // β / 偏心的值仍然可见，但只是文本（没有输入框）。
