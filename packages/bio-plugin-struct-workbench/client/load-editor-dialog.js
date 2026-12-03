@@ -66,7 +66,7 @@ import { t } from './i18n.js'
 import { resolveConfirm } from './dialog-confirm.js'
 
 import { memberKindLabel, sectionLabel } from './labels.js'
-import { memberAnchorPoints, nodeKey } from './nodes.js'
+import { memberAnchorPoints, membersById, nodeKey } from './nodes.js'
 import {
   LOAD_TYPE_LABELS,
   LOAD_TYPE_VALUES,
@@ -79,6 +79,7 @@ import {
   loadApplyTitle,
   loadTypeLabel,
   memberAcceptsLoad,
+  membersOfSelection,
   noCompatibleSelectionText,
   normalizeLoadType,
   resolveLoadTarget,
@@ -603,7 +604,6 @@ export function draftFromLoad(patternId, loadIndex, load) {
 export function loadDraftErrors(draft, document, options = {}) {
   const errors = []
   const editing = options.editing === true
-  const members = Array.isArray(document?.members) ? document.members : []
   const patterns = Array.isArray(document?.patterns) ? document.patterns : []
 
   // 跨内集中力（P6.6）没有"文档层荷载 kind"，字段与其它类型完全不同：
@@ -651,7 +651,7 @@ export function loadDraftErrors(draft, document, options = {}) {
     return errors
   }
 
-  const member = members.find((candidate) => candidate?.id === draft.memberId)
+  const member = membersById(document).get(draft.memberId)
   if (editing) {
     if (draft.memberId === '' || draft.memberId === undefined) {
       errors.push({ field: 'load.member', message: '请选择目标构件：荷载必须施加在某根构件上。' })
@@ -3344,9 +3344,7 @@ export function openLoadEditorDialog(api, options = {}) {
   /** 只读摘要：`已选：框架 3、面 1、体块 0、节点 2 → 本次将施加 3 个线荷载；不兼容跳过 2 个`。 */
   function renderSelectionSummary() {
     if (editing !== null) {
-      const member = (Array.isArray(document_?.members) ? document_.members : []).find(
-        (candidate) => candidate?.id === draft.memberId,
-      )
+      const member = membersById(document_).get(draft.memberId)
       selectionSummary.textContent =
         member === undefined
           ? `编辑既有荷载：目标构件 #${String(draft.memberId)}（已不在文档中）`
@@ -3445,7 +3443,6 @@ export function openLoadEditorDialog(api, options = {}) {
       lineResultant.textContent = ''
       return
     }
-    const members = Array.isArray(document_?.members) ? document_.members : []
     const firstId =
       draft.memberId !== ''
         ? draft.memberId
@@ -3454,7 +3451,7 @@ export function openLoadEditorDialog(api, options = {}) {
           : resolvedSelection !== null && resolvedSelection.targets.surfaceIds.length > 0
             ? resolvedSelection.targets.surfaceIds[0]
             : ''
-    const member = members.find((candidate) => candidate?.id === firstId)
+    const member = membersById(document_).get(firstId)
     const length = memberLength(member)
     const q1 = toSILineLoad(draft.value)
     const q2Text = String(draft.value2 ?? '')
@@ -3481,10 +3478,9 @@ export function openLoadEditorDialog(api, options = {}) {
       spanPreview.textContent = ''
       return
     }
-    const members = Array.isArray(document_?.members) ? document_.members : []
     const lines = []
     for (const memberId of resolved.targets.memberIds) {
-      const member = members.find((candidate) => candidate?.id === memberId)
+      const member = membersById(document_).get(memberId)
       if (member === undefined) continue
       if (member.taper !== undefined) {
         lines.push(
@@ -3718,15 +3714,12 @@ export function openLoadEditorDialog(api, options = {}) {
     // P5.2：体块只支持**均匀升温**（梯度对三维体没有定义）。目标全是体块时
     // 立刻把梯度归零并禁用该行——留着上一任目标的梯度会让用户以为它会生效，
     // 而派生 / 内核会直接拒绝。
-    const members = Array.isArray(document_?.members) ? document_.members : []
+    // 多选目标走 id 索引：逐 id 的 `members.find` 在"选中上千构件"时是
+    // O(选中 × 构件)，这里是对话框每次 refresh 都跑的热路径。
     const selectedTemperatureMembers =
       editing === null
-        ? (selectionSnapshot.members ?? [])
-            .map((id) => members.find((candidate) => candidate?.id === id))
-            .filter((candidate) => candidate !== undefined)
-        : [members.find((candidate) => candidate?.id === draft.memberId)].filter(
-            (candidate) => candidate !== undefined,
-          )
+        ? membersOfSelection(document_, selectionSnapshot.members ?? [])
+        : membersOfSelection(document_, [draft.memberId])
     const solidTemperature =
       temperature &&
       selectedTemperatureMembers.length > 0 &&
@@ -3855,8 +3848,7 @@ export function openLoadEditorDialog(api, options = {}) {
           const memberIds = Array.isArray(resolvedSelection?.targets.memberIds)
             ? [...resolvedSelection.targets.memberIds]
             : []
-          const members = Array.isArray(document_?.members) ? document_.members : []
-          const firstMember = members.find((candidate) => candidate?.id === memberIds[0])
+          const firstMember = membersById(document_).get(memberIds[0])
           const at = spanPositionOf(draft, firstMember)
           if (at === undefined || memberIds.length === 0) {
             result = {
