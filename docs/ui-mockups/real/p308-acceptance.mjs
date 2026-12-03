@@ -1,21 +1,34 @@
 /**
  * P308 真机验收：钢结构结果对话框 / 荷载预览工况独立 / STL 入口移除。
  *
+ * **P333 迁移（2026-12-03）**：本脚本最初断言的是 P308 当时的行为，P333 之后
+ * 钢/混凝土结果对话框与运行验算已改：
+ *
+ *  - 「运行验算」不再自动弹结果对话框；改为**进度反馈对话框** → 完成 toast →
+ *    自动切三维 D/C 云图（结果表仍只在 Ribbon「结果」里按需打开）；
+ *  - 结果对话框**没有** D/C 云图页签（云图入口只在 Ribbon），页签改为
+ *    控制项 / 结果表 / D/C 统计 / 体系·限制；
+ *  - 结果对话框打开**不取数**，默认停在「控制项」，点「查询」后才分页加载；
+ *  - 「钢结构」Ribbon 从 8 条命令减为 **7 条**（P334 移除「范围与限制」）。
+ *
+ * 断言按**当前真实行为**更新，P308 的原验收意图（钢设计 UI/结果/云图入口/
+ * 命令、荷载预览独立、STL 入口移除）全部保留。
+ *
  * 用法（仓库根目录；先 `pnpm run build`）：
  *   node docs/ui-mockups/real/p308-acceptance.mjs
  *
  * 自起演示服务（端口 5460，隔离 /tmp/p308-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
- *  ① 钢结构结果**只在 Ribbon + 对话框**：`steel.run` / `steel.results` /
- *    `steel.cloud` / `steel.results` 打开对话框，右栏没有「钢结构设计」标签；
- *    结果表 42 行、D/C 云图 3 条、体系/限制、导出入口都在对话框里（沿用原逻辑）。
+ *  ① 钢结构结果**只在 Ribbon + 对话框**：运行验算 → 进度对话框 → 自动三维
+ *    D/C 云图；steel.results 打开结果对话框（7 条命令、4 个页签、无 D/C 云图
+ *    页签、默认不取数、点「查询」后 42 行逐站结果）；右栏没有「钢结构设计」；
  *  ② 荷载页工况下拉写独立 `previewCaseName`：切荷载显示工况不改变结果当前
  *    工况（`store.caseName`），结果页换工况也不改变荷载预览；画布
  *    `loadDiagnostics().caseName` 跟预览走。localStorage 刷新后仍在；旧偏好
- *    `caseName` 迁移为 `previewCaseName`。
- *  ③ P302 新增的 `cad3d.import.stl` / `cad3d.export.stl` 两个小按钮移除（切到
- *    modeling profile 检查文件页「三维交换」组），STEP/3DM/DXF 既有入口保留，
- *    不新增替代按钮。
+ *    `caseName` 迁移为 `previewCaseName`；
+ *  ③ P302 新增的 `cad3d.import.stl` / `cad3d.export.stl` 两个小按钮移除
+ *    （切到 modeling profile 检查文件页「三维交换」组），STEP/3DM/DXF 既有
+ *    入口保留，不新增替代按钮；
  *  ④ 0 pageerror / 0 console error。
  *
  * 断言 ≥25。日志写 p308-verify-log.txt，截图写 /tmp/p308-*.png。
@@ -181,24 +194,49 @@ try {
       }
     })
 
-  const rightTabs = () => page.locator('.bio-slot-right .bio-tab').allTextContents()
-  const closeSteelDialog = async () => {
-    await page
-      .locator('.bio-steel-dialog .bio-steel-foot')
-      .getByRole('button', { name: '关闭', exact: true })
-      .click()
-    await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 0, '关闭钢结构对话框')
+  const readResultView = () =>
+    page.evaluate(async () => {
+      const { store } = await import('/plugins/bio-plugin-struct/store.js')
+      return { resultView: store.resultView, providerId: store.resultColorProviderId }
+    })
+
+  /** P339 起工作区下拉在右栏文件面板里，默认不在 DOM；用 `?workspace=` 直接进夹具。 */
+  const bootWorkspace = async (workspace, label) => {
+    await page.goto(`${BASE}?workspace=${workspace}`, { waitUntil: 'domcontentloaded' })
+    await waitUntil(
+      async () => (await page.locator('.bio-shell-ribbon-tab').count()) >= 8,
+      `${label}：外壳就绪`,
+      60000,
+    )
+    await waitUntil(
+      async () => (await page.locator('.bio-viewport canvas').count()) === 1,
+      `${label}：三维视口就绪`,
+      60000,
+    )
   }
-  const ribbonButton = (id) => page.locator(`.bio-shell-ribbon-button[data-command="${id}"]`)
+
   const selectRibbonTab = async (id) => {
     await page.locator(`.bio-shell-ribbon-tab[data-tab="${id}"]`).first().click()
     await wait(200)
   }
+  const ribbonButton = (id) => page.locator(`.bio-shell-ribbon-button[data-command="${id}"]`)
+  const rightTabs = () => page.locator('.bio-slot-right .bio-tab').allTextContents()
+  const closeDialog = async (selector, label) => {
+    await page
+      .locator(`${selector} .bio-steel-foot`)
+      .getByRole('button', { name: '关闭', exact: true })
+      .last()
+      .click()
+    await waitUntil(async () => (await page.locator(selector).count()) === 0, label)
+  }
 
   /* ─────────────── 1. 钢结构：Ribbon + 对话框，不占右栏 ─────────────── */
-  await page.goto(BASE, { waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '外壳就绪', 30000)
-  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), '钢结构页签', 30000)
+  await bootWorkspace('steel-frame', '钢框架夹具')
+  await waitUntil(
+    async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'),
+    '钢结构页签',
+    30000,
+  )
   expect(true, 'Ribbon「钢结构」页签存在')
   const rightBefore = await rightTabs()
   expect(
@@ -212,19 +250,17 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="steel."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 8, 'Ribbon「钢结构」8 条命令', commandIds.join(','))
+  expect(commandIds.length === 7, 'Ribbon「钢结构」7 条命令（P334 移除范围与限制）', commandIds.join(','))
   expect(
     ['steel.run', 'steel.results', 'steel.cloud', 'steel.export'].every((id) =>
       commandIds.includes(id),
     ),
-    '运行/结果/云图/限制/导出都从 Ribbon 进入',
+    '运行/结果/云图/导出都从 Ribbon 进入',
     commandIds.join(','),
   )
+  expect(!commandIds.includes('steel.limits'), 'Ribbon 已无「范围与限制」命令')
 
   // 钢框架夹具 + 真机求解
-  await page.locator('select.bio-workspace-select').selectOption('steel-frame')
-  await waitUntil(async () => (await steelState())?.documentName === '钢结构门式刚架', '切换钢框架夹具', 30000)
-  expect(true, '打开 steel-frame 夹具（3 根 H 型钢构件）')
   await selectRibbonTab('analysis')
   await ribbonButton('struct.analysis.solve').click()
   await waitUntil(async () => {
@@ -235,79 +271,159 @@ try {
   const steelAfterSolve = await steelState()
   expect((steelAfterSolve?.members?.length ?? 0) === 3, '钢结构状态读到 3 根构件（求解已就绪）', String(steelAfterSolve?.members?.length))
 
-  // steel.run → 结果对话框（控制项）
+  // 「分析」页求解完成后会自动锁模型并可能留下求解对话框：先收干净再进钢页。
+  // 求解成功时对话框会自动关闭，按钮可能已在点击前 detach；Esc 兜底即可。
+  await waitUntil(async () => (await page.locator('.bio-dialog-layer').count()) === 0, '求解对话框关闭', 15000).catch(
+    async () => {
+      await page.keyboard.press('Escape')
+      await wait(300)
+    },
+  )
+  await page.keyboard.press('Escape')
+  await wait(300)
+
+  /* ─────────────── 1a. 运行验算：进度对话框 → 自动三维云图 ─────────────── */
   await selectRibbonTab('steel')
-  await ribbonButton('steel.run').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, 'steel.run 打开结果对话框')
-  await waitUntil(
-    async () => (await page.locator('.bio-steel-dialog .bio-steel-panel').innerText()).includes('构件 3'),
-    '结果对话框显示 3 根构件',
-  )
-  expect(true, 'steel.run 打开结果**对话框**（不是右栏面板）')
+  const runButton = ribbonButton('steel.run')
+  await waitUntil(async () => (await runButton.getAttribute('aria-disabled')) === 'false', '求解后运行验算可用', 30000)
+  // 只延迟响应，不改返回内容：用来观察进度对话框（接口本身就是一次返回）。
+  await page.route('**/api/steel/run', async (route) => {
+    await wait(2000)
+    const response = await route.fetch()
+    await route.fulfill({ response })
+  })
+  await runButton.click()
+  await waitUntil(async () => (await page.locator('.bio-steel-progress').count()) === 1, '运行验算进度对话框', 15000)
+  const progressText = await page.locator('.bio-steel-progress').innerText()
   expect(
-    (await page.locator('.bio-steel-dialog .bio-steel-tab').count()) === 4,
-    '对话框有 控制项/结果表/D-C 云图/体系限制 四个页签',
+    (await page.locator('.bio-steel-progress-title').innerText()).includes('正在验算'),
+    'P333 运行验算先弹进度对话框',
   )
+  expect(
+    (await page.locator('.bio-steel-progress-track').getAttribute('aria-label')) === '验算进度（不确定）',
+    'P333 进度条为不确定态（不伪造百分比）',
+  )
+  expect(progressText.includes('等待服务端返回'), 'P333 进度对话框如实说明接口无阶段事件')
+  expect(progressText.includes('构件 3 根'), 'P333 进度对话框显示构件数', progressText.replace(/\n/g, ' | '))
+  expect(/已用时间 \d+\.\d s/.test(progressText), 'P333 进度对话框显示已用时间')
+  await waitUntil(
+    async () => (await page.locator('.bio-toast').allTextContents()).join(' | ').includes('钢结构验算完成'),
+    '钢验算完成 toast',
+    120000,
+  )
+  const runToast = (await page.locator('.bio-toast').allTextContents()).join(' | ')
+  expect(runToast.includes('钢结构验算完成'), 'P333 运行成功 toast 摘要', runToast.slice(0, 120))
+  expect((await page.locator('.bio-steel-progress').count()) === 0, 'P333 完成后进度对话框自动关闭')
+  expect((await page.locator('.bio-steel-dialog').count()) === 0, 'P333 运行验算不再自动弹结果对话框')
+  const steelCloudStore = await waitUntil(async () => {
+    const state = await readResultView()
+    return state.resultView === 'resultColor' ? state : false
+  }, 'P333 运行后自动三维 D/C 云图', 30000)
+  expect(steelCloudStore.providerId === 'steel-utilization', 'P333 自动切三维 resultColor + steel-utilization provider', String(steelCloudStore.providerId))
+  expect((await steelState())?.result != null, '钢结构验算结果已缓存')
+
+  /* ─────────────── 1b. 结果对话框：4 页签、默认不取数 ─────────────── */
+  await ribbonButton('steel.results').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog .bio-steel-tab').count()) === 4, '结果对话框页签', 15000)
+  const resultsDialog = page.locator('.bio-steel-dialog')
+  await wait(400)
+  const dialogBox = await resultsDialog.boundingBox()
+  expect(
+    dialogBox !== null && Math.abs(dialogBox.width - 1280) <= 4,
+    'P333 结果对话框宽 1280px',
+    JSON.stringify(dialogBox),
+  )
+  const tabLabels = await resultsDialog.locator('.bio-steel-tab').allTextContents()
+  expect(
+    JSON.stringify(tabLabels) === JSON.stringify(['控制项', '结果表', 'D/C 统计', '体系/限制']),
+    '结果对话框 控制项/结果表/D-C 统计/体系限制 四个页签',
+    tabLabels.join(','),
+  )
+  expect(
+    (await resultsDialog.locator('.bio-steel-tab', { hasText: 'D/C 云图' }).count()) === 0,
+    'P333 结果对话框没有 D/C 云图页签',
+  )
+  expect(
+    (await resultsDialog.locator('.bio-steel-tab.is-active').innerText()).includes('控制项'),
+    'P333 打开默认停在「控制项」',
+  )
+  expect(
+    (await resultsDialog.locator('.bio-steel-empty').innerText()).includes('点「查询」'),
+    'P333 打开不取数：提示点「查询」后才加载',
+  )
+  expect((await resultsDialog.locator('tbody tr').count()) === 0, 'P333 打开时控制项表 0 行（懒加载）')
   const rightDuringDialog = await rightTabs()
   expect(
     !rightDuringDialog.some((text) => text.includes('钢结构')),
     '结果对话框打开时右栏仍无钢结构标签',
     rightDuringDialog.join(' / '),
   )
+
+  const querySteel = async () => {
+    await resultsDialog.getByRole('button', { name: '查询', exact: true }).click()
+    await wait(500)
+  }
+  await querySteel()
+  await waitUntil(async () => (await resultsDialog.locator('tbody tr').count()) === 3, '钢控制项 3 行', 15000)
+  expect(true, 'P333 点「查询」后控制项表 3 行')
   expect(
-    (await page.locator('.bio-steel-dialog .bio-steel-panel tbody tr').count()) === 3,
-    '控制项表 3 行',
+    (await resultsDialog.locator('.bio-steel-pager').innerText()).includes('共 3 行'),
+    'P333 控制项分页显示总行数',
   )
   await page.screenshot({ path: `${SCREENSHOT_DIR}/p308-steel-dialog.png` })
 
-  await page.locator('.bio-steel-dialog .bio-steel-tab', { hasText: '结果表' }).click()
-  await wait(400)
-  expect(
-    (await page.locator('.bio-steel-dialog .bio-steel-panel tbody tr').count()) === 42,
-    '结果表 3×7×2=42 行（沿用原逻辑）',
+  await resultsDialog.locator('.bio-steel-tab', { hasText: '结果表' }).click()
+  await wait(300)
+  await querySteel()
+  const steelTable = resultsDialog.locator('table[aria-rowcount]').first()
+  await waitUntil(
+    async () => Number((await steelTable.getAttribute('aria-rowcount')) ?? '0') === 43,
+    '钢结果表 42 行',
+    15000,
   )
-  await closeSteelDialog()
+  expect(true, '结果表 3×7×2=42 行（虚拟滚动按 aria-rowcount）')
+
+  await resultsDialog.locator('.bio-steel-tab', { hasText: 'D/C 统计' }).click()
+  await wait(300)
+  await querySteel()
+  await waitUntil(async () => (await resultsDialog.locator('.bio-steel-chart-point').count()) === 3, '钢 D/C 散点图', 15000)
+  expect(true, 'P333 结果对话框有 D/C 统计（散点/柱状/直方图）')
+  expect(
+    (await resultsDialog.locator('.bio-steel-stat-card').allTextContents()).join('|').includes('均值'),
+    'P333 D/C 统计显示均值/最大等卡片',
+  )
+  await resultsDialog.getByRole('button', { name: '柱状图', exact: true }).click()
+  await wait(400)
+  expect((await resultsDialog.locator('.bio-steel-chart-bar').count()) === 3, 'P333 柱状图 3 根')
+  await resultsDialog.getByRole('button', { name: '直方图', exact: true }).click()
+  await wait(400)
+  expect((await resultsDialog.locator('.bio-steel-chart-bin').count()) > 0, 'P333 直方图有分桶')
+
+  await resultsDialog.locator('.bio-steel-tab', { hasText: '体系/限制' }).click()
+  await waitUntil(
+    async () => (await resultsDialog.locator('.bio-steel-panel').last().innerText()).includes('层间位移'),
+    '钢体系/限制页',
+    15000,
+  )
+  expect(true, '体系/限制页显示层间位移提示')
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/p308-steel-cloud.png` })
+  await closeDialog('.bio-steel-dialog', '关闭钢结构对话框')
   expect((await page.locator('.bio-steel-dialog').count()) === 0, '关闭对话框后无残留')
   expect((await page.locator('.bio-steel-panel').count()) === 0, '关闭后画布/右栏没有结果面板残留')
 
-  // steel.results → 结果表页签
-  await ribbonButton('steel.results').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, 'steel.results 对话框')
-  await waitUntil(
-    async () => (await page.locator('.bio-steel-dialog .bio-steel-panel tbody tr').count()) === 42,
-    'steel.results 结果表 42 行',
-  )
-  expect(true, 'steel.results 打开结果表对话框（42 行）')
-  await closeSteelDialog()
-
-  // steel.cloud → D/C 云图页签
+  /* ─────────────── 1c. 「D/C 云图」仍在 Ribbon，切三维视图 ─────────────── */
+  await page.evaluate(async () => {
+    const { store } = await import('/plugins/bio-plugin-struct/store.js')
+    store.setResultView('none')
+  })
+  await waitUntil(async () => (await readResultView()).resultView === 'none', '先退出云图视图', 15000)
   await ribbonButton('steel.cloud').click()
-  await waitUntil(
-    async () => (await page.locator('.bio-steel-dialog svg.bio-steel-cloud path').count()) === 3,
-    'steel.cloud D/C 云图 3 条',
-  )
-  expect(
-    (await page.locator('.bio-steel-dialog svg.bio-steel-cloud path').count()) === 3,
-    'steel.cloud 对话框 D/C 云图 3 条构件线',
-  )
-  await page.screenshot({ path: `${SCREENSHOT_DIR}/p308-steel-cloud.png` })
-  await closeSteelDialog()
-
-  // P334：Ribbon 不再有「范围与限制」；体系/限制在结果对话框页签里。
-  await ribbonButton('steel.results').click()
-  await waitUntil(
-    async () => (await page.locator('.bio-steel-dialog .bio-steel-tab').count()) >= 4,
-    'steel.results 结果对话框页签',
-  )
-  await page.locator('.bio-steel-dialog .bio-steel-tab', { hasText: '体系/限制' }).click()
-  await waitUntil(
-    async () =>
-      (await page.locator('.bio-steel-dialog .bio-steel-panel').count()) === 1 &&
-      (await page.locator('.bio-steel-dialog .bio-steel-panel').innerText()).includes('层间位移'),
-    'steel.results 体系/限制页',
-  )
-  expect(true, 'steel.results 的体系/限制页显示层间位移提示')
-  await closeSteelDialog()
+  const cloudAgain = await waitUntil(async () => {
+    const state = await readResultView()
+    return state.resultView === 'resultColor' ? state : false
+  }, '钢 D/C 云图切三维', 15000)
+  expect(cloudAgain.providerId === 'steel-utilization', 'Ribbon「D/C 云图」切到三维 resultColor（不弹对话框）', String(cloudAgain.providerId))
+  expect((await page.locator('.bio-steel-dialog').count()) === 0, '三维云图不弹结果对话框')
 
   // steel.export 仍是独立导出对话框
   await ribbonButton('steel.export').click()
@@ -316,10 +432,10 @@ try {
     (await page.locator('.bio-steel-dialog').innerText()).includes('Markdown'),
     '导出对话框仍在（CSV/Markdown/HTML）',
   )
-  await closeSteelDialog()
+  await closeDialog('.bio-steel-dialog', '关闭导出对话框')
 
   /* ─────────────── 2. 荷载页 previewCase 与结果 caseName 独立 ─────────────── */
-  await page.locator('select.bio-workspace-select').selectOption('portal-frame')
+  await bootWorkspace('portal-frame', '门式刚架夹具')
   await waitUntil(async () => {
     const state = await clientState()
     return state.documentCases.includes('恒载') && state.documentCases.includes('风载')
@@ -331,6 +447,14 @@ try {
     const state = await structState()
     return state?.run && state.stale === false
   }, '门式刚架求解', 90000)
+  await waitUntil(async () => (await page.locator('.bio-dialog-layer').count()) === 0, '门式刚架求解对话框关闭', 15000).catch(
+    async () => {
+      await page.keyboard.press('Escape')
+      await wait(300)
+    },
+  )
+  await page.keyboard.press('Escape')
+  await wait(300)
   // 服务端 state 更新与浏览器 `bio:struct-solved` 落地是两条通道，后者可能
   // 晚一拍；等视口真的把当前工况写进 store 再断言，避免读成 null。
   await waitUntil(async () => (await clientState()).caseName !== null, '视口落地当前工况', 15000)
@@ -397,7 +521,7 @@ try {
 
   // 刷新持久化：previewCaseName 进 localStorage，caseName 不持久化
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '刷新后外壳')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '刷新后外壳')
   await waitUntil(async () => {
     const state = await clientState()
     return state.documentCases.length > 0
@@ -412,7 +536,7 @@ try {
     { key: DISPLAY_KEY, value: JSON.stringify({ displayMode: 'wire', caseName: '恒载' }) },
   )
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '迁移后外壳')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '迁移后外壳')
   await waitUntil(async () => {
     const state = await clientState()
     return state.documentCases.length > 0
