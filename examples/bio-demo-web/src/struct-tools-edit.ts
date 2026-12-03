@@ -63,6 +63,7 @@ import {
   membersBatchRemoveRequest,
   membersBatchUpdateRequest,
   membersRequest,
+  updateMemberFromCoordsRequest,
   mirrorRequest,
   nodesRequest,
   restraintsRequest,
@@ -1123,21 +1124,37 @@ function updateSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
     },
     execute(args) {
       const member: Record<string, unknown> = {}
-      if (args.points !== undefined) member['corners'] = args.points
       if (args.surfaceSectionId !== undefined) member['sectionId'] = args.surfaceSectionId
       if (args.materialId !== undefined) member['materialId'] = args.materialId
       if (args.name !== undefined) member['name'] = args.name
       if (args.surface !== undefined) member['surface'] = args.surface
-      if (Object.keys(member).length === 0) {
+      if (args.points === undefined && Object.keys(member).length === 0) {
         throw new ToolDomainError(
           '没有给出任何要修改的字段：至少给 points / surfaceSectionId / materialId / name / surface 之一。',
         )
       }
+      const points = args.points
       const { value, recorded, session } = runEdit(
         deps,
         (previous) =>
-          describeOperation('/api/struct/members', { action: 'update', id: args.id, member }, previous),
-        (analysis) => membersRequest(analysis, { action: 'update', id: args.id, member }),
+          describeOperation(
+            '/api/struct/members',
+            {
+              action: 'update',
+              id: args.id,
+              member: { ...member, ...(points === undefined ? {} : { corners: points }) },
+            },
+            previous,
+          ),
+        (analysis) => {
+          // v7：HTTP update 只接受 joints；AI 工具的 `points` 是面向人的坐标参数。
+          // 坐标入口在服务端**先复检几何、再建点 + 改引用**（同一事务、一步历史、
+          // 失败零写入），不经过 v6 编辑换算。
+          if (points === undefined) {
+            return membersRequest(analysis, { action: 'update', id: args.id, member })
+          }
+          return updateMemberFromCoordsRequest(analysis, args.id, points, member)
+        },
         (result) => issuesText(result.ok ? [] : result.issues),
       )
       if (!value.ok) throw new ToolDomainError('面构件更新被拒绝。')
