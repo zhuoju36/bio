@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { assignSelectionOf } from '../assign-commands.js'
 import { t } from '../i18n.js'
 import { memberKindLabel } from '../labels.js'
 import {
@@ -22,6 +23,7 @@ import {
   endLabelKey,
   loadTypeLabel,
   memberAcceptsLoad,
+  membersOfSelection,
   noCompatibleSelectionText,
   resolveSelectionTargets,
 } from '../load-target.js'
@@ -475,4 +477,110 @@ test('resolveSelectionTargets：与旧版 members.find + 全表扫实现逐字�
       `type=${item.type}`,
     )
   }
+})
+
+/* ─────────────── 选择 id → 构件列表（荷载对话框多选） ─────────────── */
+
+test('membersOfSelection：同 id 取第一个、缺失 / 非正整数跳过、顺序与输入一致', () => {
+  const first = { id: 7, kind: 'frame', name: 'first' }
+  const second = { id: 7, kind: 'frame', name: 'second' }
+  const surface = { id: 2, kind: 'surface' }
+  const document = {
+    members: [
+      first,
+      second,
+      surface,
+      { id: '8', kind: 'frame' },
+      { id: Number.NaN, kind: 'frame' },
+      { id: 0, kind: 'frame' },
+      { id: -3, kind: 'frame' },
+      { id: 2.5, kind: 'frame' },
+    ],
+  }
+  // 同 id 取第一个；字符串 / NaN / 0 / 负数 / 小数 id 跳过；缺失 id 跳过。
+  assert.deepEqual(
+    membersOfSelection(document, [7, '8', Number.NaN, 0, -3, 2.5, 2, 7, 999]),
+    [first, surface, first],
+  )
+  // 顺序跟输入走（不是文档顺序）。
+  assert.deepEqual(membersOfSelection(document, [2, 7]), [surface, first])
+  // 非数组输入不抛异常。
+  assert.deepEqual(membersOfSelection(document, null), [])
+  assert.deepEqual(membersOfSelection(null, [7]), [])
+})
+
+/* ─────────────── 指定命令的选择快照 ─────────────── */
+
+test('assignSelectionOf：构件 / 结点 / 连接主选中、重复 id 去重、缺文档不抛', () => {
+  const document = sampleDocument()
+  document.links = [{ id: 3, kind: 'rigid', positions: [[0, 0, 0], [1, 0, 0]] }]
+
+  const memberSelection = assignSelectionOf({
+    state: {
+      document,
+      selection: { kind: 'member', id: 2 },
+      selectionSet: { members: [2, 1, 2], nodes: [] },
+    },
+  })
+  assert.deepEqual(memberSelection.memberIds, [2, 1], '重复 id 去重，主选中不重复追加')
+  assert.deepEqual(memberSelection.nodeIds, [])
+  assert.equal(memberSelection.link, undefined)
+  // membersOfKinds 仍按文档顺序过滤（与选择顺序无关）。
+  assert.deepEqual(
+    memberSelection.membersOfKinds(['frame']).map((member) => member.id),
+    [1, 2],
+  )
+
+  const nodeSelection = assignSelectionOf({
+    state: {
+      document,
+      selection: { kind: 'node', id: 2 },
+      selectionSet: { members: [], nodes: [2, 3, 2] },
+    },
+  })
+  assert.deepEqual(nodeSelection.nodeIds, [2, 3])
+  assert.deepEqual(
+    nodeSelection.selectedNodes().map((node) => node.id),
+    [2, 3],
+    '结点列表按派生顺序过滤',
+  )
+
+  const linkSelection = assignSelectionOf({
+    state: {
+      document,
+      selection: { kind: 'link', id: 3 },
+      selectionSet: { members: [], nodes: [] },
+    },
+  })
+  assert.equal(linkSelection.link?.id, 3)
+  assert.deepEqual(linkSelection.memberIds, [])
+  assert.deepEqual(linkSelection.nodeIds, [])
+
+  const missingDocument = assignSelectionOf({
+    state: {
+      document: null,
+      selection: { kind: 'node', id: 1 },
+      selectionSet: { members: [1, 1], nodes: [1] },
+    },
+  })
+  assert.deepEqual(missingDocument.memberIds, [1])
+  assert.deepEqual(missingDocument.nodeIds, [1])
+  assert.deepEqual(missingDocument.nodes, [], '缺文档时派生结点为空，不抛异常')
+  assert.equal(missingDocument.link, undefined)
+})
+
+test('assignSelectionOf：结点列表读的是按文档缓存的派生结果', () => {
+  const document = sampleDocument()
+  const store = {
+    state: {
+      document,
+      selection: null,
+      selectionSet: { members: [], nodes: [2] },
+    },
+  }
+  const first = assignSelectionOf(store)
+  const second = assignSelectionOf(store)
+  assert.equal(first.nodes, second.nodes, '同一文档的两次快照共享缓存结点数组')
+  assert.equal(first.nodes, derivedNodesOf(document).nodes, '缓存来源必须是 derivedNodesOf')
+  assert.equal(first.nodes, first.nodes, '同一快照重复读取返回同一数组')
 })

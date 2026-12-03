@@ -44,7 +44,7 @@ import {
   supportsOfNodes,
 } from './assign-dialogs.js'
 import { blockedNotice, blockedSolvingNotice, canEditModel, guardModelEdit } from './model-lock.js'
-import { deriveNodes } from './nodes.js'
+import { derivedNodesOf } from './nodes.js'
 
 /**
  * 对象页签 id（P349）：与 `bio-ui` 的 `PLATFORM_RIBBON_TABS` 一一对应。
@@ -130,14 +130,12 @@ export function assignSelectionOf(store) {
         )
       : undefined
   /**
-   * 派生结点按需计算：构件 / 连接命令与 ribbon 的每次 refresh 都不该为了一张
-   * 节点列表遍历全部几何（10 万构件时那是首屏最贵的一次扫描）。
+   * 派生结点按需计算，**按文档身份缓存**：构件 / 连接命令与 ribbon 的每次
+   * refresh 都会问节点列表；10 万构件时一次派生就是几百毫秒，而同一份文档
+   * 在一次 refresh 里被多个命令反复问。`derivedNodesOf` 让第一问付一次成本，
+   * 其余命中缓存（文档被整体替换后自然失效，语义与逐次派生一致）。
    */
-  let derived
-  const nodesOf = () => {
-    if (derived === undefined) derived = deriveNodes(document)
-    return derived.nodes
-  }
+  const nodesOf = () => derivedNodesOf(document).nodes
   return {
     document,
     memberIds,

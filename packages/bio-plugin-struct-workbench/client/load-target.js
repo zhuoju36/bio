@@ -124,6 +124,30 @@ export function compatibleMembers(document, type) {
 }
 
 /**
+ * 选中 id 列表 → 构件列表，**保持输入顺序**，重复 id 保留重复项。
+ *
+ * 旧写法 `ids.map((id) => members.find(...))` 在"选中成百上千构件"时是
+ * O(选中 × 构件)：10 万构件 × 1000 选中 = 1 亿次比较，对话框每次 refresh 都跑。
+ * 走 `membersById` 的 Map 后是 O(选中)。
+ *
+ * 语义与 `Array.prototype.find` 逐位一致：同 id 取文档里**第一个**；缺失、
+ * 非正整数、字符串 / NaN id 跳过（不抛异常）。
+ *
+ * @param {object | null | undefined} document
+ * @param {readonly unknown[] | null | undefined} ids
+ * @returns {object[]}
+ */
+export function membersOfSelection(document, ids) {
+  const byId = membersById(document)
+  const members = []
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const member = byId.get(id)
+    if (member !== undefined) members.push(member)
+  }
+  return members
+}
+
+/**
  * 派生结点 → 节点荷载 / 强制节点位移的规范化锚点。
  *
  * `type` 只用于筛选"该类型可施加的构件"：结点荷载接受框架与面，
