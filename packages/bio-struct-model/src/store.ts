@@ -33,6 +33,7 @@ import {
   rigidLinkDofList,
   supportAxesResiduals,
   sectionCategoryOfMemberKind,
+  surfaceBehaviorOf,
   timeFunctionWaveformIssues,
   toV6View,
   validateProjectDocument,
@@ -12482,12 +12483,74 @@ export class StructModelStore {
     }
 
     if (kind === 'strain') {
+      // 两种形态共用 kind：frame 标量 eps0 / 面内三分量 eps（二选一）。
+      const hasEps0 = load['eps0'] !== undefined
+      const hasEps = load['eps'] !== undefined
+      if (hasEps0 && hasEps) {
+        throw new Error(
+          '应变荷载同时给了 eps0 与 eps：两种形态互斥（eps0 = 杆系标量、' +
+            'eps = 面内三分量），同时存在时无法判断该施加哪一种。请只保留一种。',
+        )
+      }
+      if (!hasEps0 && !hasEps) {
+        throw new Error(
+          '应变荷载既没有 eps0 也没有 eps：梁 / 柱请给 eps0（无量纲标量），' +
+            '壳 / 板 / 膜请给 eps = [εx, εy, γxy]（无量纲，壳单元局部轴）。',
+        )
+      }
+      if (hasEps) {
+        const member = this.#assertLoadMember(load['member'], '应变荷载')
+        if (member.kind !== 'surface') {
+          throw new Error(
+            `面应变荷载（eps）只能施加在面构件（surface）上，构件 #${String(member.id)} 是${member.kind}；` +
+              '面内初始应变作用在壳 / 膜的膜自由度上，梁 / 柱请改用标量 eps0。',
+          )
+        }
+        const behavior = surfaceBehaviorOf(member)
+        if (behavior === 'plate') {
+          throw new Error(
+            `面应变荷载的目标构件 #${String(member.id)} 是纯弯板（surface.behavior = plate）：` +
+              '纯弯板没有膜自由度，内核 setElementInitialStrain2D 显式拒绝。' +
+              '请把该面的刚度行为改成 shell / membrane，或改选别的面。',
+          )
+        }
+        if (behavior === 'none') {
+          throw new Error(
+            `面应变荷载的目标构件 #${String(member.id)} 是只导荷面（surface.behavior = none）：` +
+              '它不派生单元，面内初始应变没有承载它的单元。请改成 shell / membrane。',
+          )
+        }
+        const eps = load['eps']
+        if (!Array.isArray(eps) || eps.length !== 3) {
+          throw new Error(
+            `面应变荷载的 eps=${formatLoadValue(eps)} 必须是 3 个分量 [εx, εy, γxy]` +
+              '（无量纲，壳单元局部轴）。',
+          )
+        }
+        let hasNonZero = false
+        for (const [index, value] of eps.entries()) {
+          if (typeof value !== 'number' || !Number.isFinite(value)) {
+            throw new Error(
+              `面应变荷载 eps 第 ${index + 1} 个分量=${formatLoadValue(value)} 不是有限数值；` +
+                'NaN / Infinity 会让整条工况结果变成 NaN。',
+            )
+          }
+          if (value !== 0) hasNonZero = true
+        }
+        if (!hasNonZero) {
+          throw new Error(
+            '面应变荷载 eps 三个分量全是 0：这条荷载不产生任何约束应变，' +
+              '却会以"已施加"的身份进入模型。请给出非零分量，或删除这条荷载。',
+          )
+        }
+        return
+      }
       const member = this.#assertLoadMember(load['member'], '应变荷载')
       if (member.kind !== 'frame') {
         throw new Error(
-          `应变荷载只能施加在框架构件（frame）上，构件 #${String(member.id)} 是${member.kind}；` +
-            '内核只对线性 frame3d 实现 setElementInitialStrain（均匀初始应变），' +
-            '壳 / Link / 桁架 / 实体都没有初应变状态量。请改选一根梁 / 柱。',
+          `应变荷载的标量 eps0 只能施加在框架构件（frame）上，构件 #${String(member.id)} 是${member.kind}；` +
+            '内核只对线性 frame3d 实现 setElementInitialStrain（均匀初始应变）；' +
+            '壳 / 板 / 膜的初始应变要用三分量 eps（setElementInitialStrain2D）。',
         )
       }
       const eps0 = load['eps0']

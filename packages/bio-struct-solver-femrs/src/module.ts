@@ -574,6 +574,26 @@ export interface FemrsModel {
   setElementInitialStrain(id: number, eps0: number): void
 
   /**
+   * 设置壳 / 膜单元的**面内（膜）初始应变** `(εx0, εy0, γxy0)`（无量纲），
+   * 即"面应变荷载"/ 面内预应力。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `set_element_initial_strain_2d`
+   * 与内核 `element/mod.rs` 为准：
+   *
+   *  - 三个分量都是**单元局部坐标**下的量（`e1/e2` 约定与 `addShell4` /
+   *    `addMembrane4` 的局部系一致），`gxy` 是**工程剪应变**；
+   *  - `ε0` 是**无应力应变**：机械应变 = 总应变 − 温度自由应变 − `ε0`；
+   *    自由壳 / 膜只产生 `u = ε0·x` 型一致应变、应力为零，受约束时才有内力；
+   *  - 与温度荷载**独立累加**（`α` 可保持 0，预应力工况可与温度工况区分）；
+   *  - 支持 `shell4` / `shell3` / `membrane4` / `membrane3`；**纯弯板**
+   *    `plate4` / `plate3` 没有膜自由度、显式 `INVALID_MODEL`；重复调用**覆盖**。
+   *
+   * 错误：单元不存在 → `UNKNOWN_ELEMENT`；参数非有限 → `INVALID_MODEL`；
+   * 单元类型不支持（纯板 / 框架 / 实体等）→ `INVALID_MODEL` / `NOT_IMPLEMENTED`。
+   */
+  setElementInitialStrain2D(id: number, ex: number, ey: number, gxy: number): void
+
+  /**
    * 设置 `addFrame3D` 单元的**截面高度** `h`（米），用于温度梯度换算
    * `κ0 = −α·ΔTg/h`。
    *
