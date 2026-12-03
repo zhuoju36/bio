@@ -305,7 +305,13 @@ try {
   expect(reimport.status === 200 && reimport.json?.ok === true, 'round-trip：preview 200', reimport.text.slice(0, 200))
   const report = reimport.json?.report ?? {}
   const counts = report.counts ?? {}
-  expect(counts.joints === stats.joints, 'round-trip：节点数一致', `${counts.joints} / ${stats.joints}`)
+  expect(counts.joints === stats.joints, 'round-trip：节点行数一致', `${counts.joints} / ${stats.joints}`)
+  // v7 吸附报告：documentJoints + mergedPoints 必须等于导出的 JOINT 行数。
+  expect(
+    counts.documentJoints + counts.mergedPoints === stats.joints,
+    'round-trip：documentJoints + mergedPoints = 导出节点行数',
+    `${counts.documentJoints} + ${counts.mergedPoints} / ${stats.joints}`,
+  )
   expect(counts.frames === stats.frames, 'round-trip：框架数一致', `${counts.frames} / ${stats.frames}`)
   expect(counts.areas === stats.areas, 'round-trip：面数一致', `${counts.areas} / ${stats.areas}`)
   expect(counts.members === stats.members, 'round-trip：构件数一致', `${counts.members} / ${stats.members}`)
@@ -314,7 +320,7 @@ try {
   expect(counts.surfaceSections === 5, 'round-trip：面截面 5', String(counts.surfaceSections))
   expect(counts.patterns === 6, 'round-trip：荷载样式 6', String(counts.patterns))
   expect(counts.loads > 0, 'round-trip：荷载 > 0', String(counts.loads))
-  expect(counts.groups > 0 && counts.groups <= 16, 'round-trip：编组 0 < n ≤ 16', String(counts.groups))
+  expect(counts.groups >= 16 && counts.groups <= 19, 'round-trip：编组 16（Joint 组不再丢）', String(counts.groups))
   expect(report.units === 'N, m, C', 'round-trip：单位 N, m, C', String(report.units))
   expect(
     Array.isArray(report.tables?.missing) && report.tables.missing.length === 0,
@@ -327,7 +333,12 @@ try {
   expect(!reimportWarnings.has('frame-section-shape-not-imported'), 'round-trip：没有"形状不支持"warning')
   // 样例的 SD 截面已按原生 `Circle` + 特性导出，重导入不再触发"SD 等效圆"降级；
   // 只允许样例数据本身的既有 warning（密度可疑 / 极薄面），不允许出现"特性丢失"。
-  const allowedWarnings = new Set(['material-density-implausible', 'surface-thickness-tiny'])
+  const allowedWarnings = new Set([
+    'material-density-implausible',
+    'surface-thickness-tiny',
+    // v7 允许同坐标多个 joint；导出照实写，重导入按 1 µm 吸附并报告（不静默）。
+    'joint-coordinate-duplicate',
+  ])
   const unexpectedWarnings = [...reimportWarnings].filter((code) => !allowedWarnings.has(code))
   expect(
     unexpectedWarnings.length === 0,

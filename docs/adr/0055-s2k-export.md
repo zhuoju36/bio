@@ -198,6 +198,35 @@ Frame/Area 成员）。
    刚度由特性列保证。
 3. `channel/tee/angle` 的原生 SAP 列语义未核实，本期不写原生形状。
 4. 线荷载在 β≠0 时会拆成两条 SAP 行；重导入后是两条分量荷载（合力一致）。
-5. 支座 / 节点力在重导入时按"同一节点上构件 id 最小、i 端优先"重新锚定，
-   `target.member/end` 可能变化（文档层语义是节点约束，约束本身不变）。
-6. 编组节点成员（`Group.nodeRefs`）与工况 / 组合不在导出范围。
+5. ~~支座 / 节点力在重导入时按"同一节点上构件 id 最小、i 端优先"重新锚定~~
+   ——P23 起导出直接写 joint（见「P23 修订」），重导入后锚点不变。
+6. ~~编组的节点成员（`Group.nodeRefs`）不在导出范围~~ ——P23 起写
+   `GROUPS 2 ObjectType=Joint`（见「P23 修订」）；工况 / 组合仍不在导出范围。
+
+## P23 修订：直接导出 v7 joints（取代 D5 的 v6 锚点细节）
+
+P21 之后 v7（joints 一等实体）是唯一文档格式；本 ADR 原文仍按 v6
+（`members[].points / corners`、`Support.target = member-end`、`Group.nodeRefs`）
+描述锚点，已过时。当前实现：
+
+- **输入只接受 `ProjectDocumentV7`**。`documentToS2k` / `S2kExportService` 不再
+  消费 `document()` 的 v6 只读投影；工作台走 `documentV7()`。
+- **`JOINT COORDINATES` = 文档 `joints` 表**：`Joint=<joint.id>`，按文档顺序写；
+  不再按构件端点坐标去重、重新编号。构件 `CONNECTIVITY - FRAME/AREA` 直接写
+  文档 `members[].joints` 引用；因此 joint id 在 round-trip 中原样保留。
+- **支座**：`SupportV7.joint` 直接写 `Joint=<joint id>`；同一 joint 多条支座按
+  掩码并集合并。`preset=spring`（固定掩码 0）仍跳过并警告。
+- **结点力**：`NodalLoadV7.joint` 直接写 `Joint=<joint id>`；`direction: gravity`
+  形式写 `F3 = −q`（SAP 结点力是全局分量）。
+- **编组**：`GroupV7.jointIds` → `GROUPS 2 ObjectType=Joint`（与 v7 同构）。
+- **没有构件引用的 joint**（原 `isolatedNodes`）照常写进 `JOINT COORDINATES`；
+  SAP 接受孤立结点。只有"引用不存在 / 坐标非法"的 joint 会跳过并计数。
+- **同一坐标的多个 joint** 在 v7 里合法（互不相连）；导出照实写多个 joint 行，
+  但给 `joint-coordinate-duplicate` warning：本仓库重导入按 1 µm 吸附会合并。
+- **`interiorJoints`**（框架中段连接点）本期不拆分构件，保留单根框架并 warning
+  `member-interior-joints-not-exported`（SAP 里该点表现为孤立结点、不与杆件相连）。
+- **Link / 体块 / 刚性连接 / 变截面 / 只导荷面** 仍逐类跳过并计数；Link 在 v7
+  里是 `kind:'link'` 构件，由成员循环计数（不再是独立 `document.links` 数组）。
+
+测试同步覆盖：JOINT 表 / 构件引用 / 支座 / 结点力 / 编组（含 Joint 成员）/
+round-trip 的 joint id 保真。
