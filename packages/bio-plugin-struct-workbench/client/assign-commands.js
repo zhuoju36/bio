@@ -78,6 +78,21 @@ function groupLabelOf(group) {
   return () => t(`workbench.assign.group.${group}`)
 }
 
+/**
+ * P357：框架/面/体块/连接按「截面、绘制、指定」三组收口。
+ * 节点页保持原有「节点」组。
+ */
+function groupFor(spec) {
+  if (spec.groupKey === 'nodes') {
+    return { id: spec.group.id, tab: spec.group.tab, label: groupLabelOf(spec.groupKey), order: spec.order }
+  }
+  const section = spec.id.endsWith('-section')
+  if (section) {
+    return { id: 'section', tab: spec.group.tab, label: () => t('workbench.group.section'), order: 10 }
+  }
+  return { id: 'assign', tab: spec.group.tab, label: () => t('workbench.group.assign'), order: 30 + (spec.order % 10) }
+}
+
 /** 写文档的动作名：与其它对话框保存同一口径（锁定 / 求解文案一致）。 */
 const EDIT_ACTION = 'dialog-save'
 
@@ -255,11 +270,11 @@ export function createAssignCommands({ api, source, store }) {
     commands.push({
       id: spec.id,
       title: () => t(spec.titleKey),
-      // P349：每组独占一个对象页签（组里带上 tab，避免 16 条命令各写一次）。
-      tab: spec.group.tab,
-      group: spec.group.id,
-      groupLabel: groupLabelOf(spec.groupKey),
-      order: spec.order,
+      // P349：每组独占一个对象页签；P357 组按截面/绘制/指定收口。
+      tab: groupFor(spec).tab,
+      group: groupFor(spec).id,
+      groupLabel: groupFor(spec).label,
+      order: groupFor(spec).order,
       // 命令名较长（端部释放/面截面/节点约束…）；small 按钮会把标签截成
       // “端部释…”并只剩一个汉字图标（P137 视觉复核）。small 让 16 条命令在
       // 原指定页 1600px 内排下；P349 拆页后仍保持同一大小，不改变按钮外观。

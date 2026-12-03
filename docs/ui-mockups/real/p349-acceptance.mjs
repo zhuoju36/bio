@@ -392,17 +392,17 @@ try {
     nodesGroups.join(' / '),
   )
   expect(
-    JSON.stringify(frameGroups) === JSON.stringify(['框架构件', '框架', '截面']),
-    '2.2 框架页签组顺序：框架构件（建模）→ 框架（指定）→ 截面（定义）',
+    JSON.stringify(frameGroups) === JSON.stringify(['截面', '绘制', '指定']),
+    '2.2 框架页签组顺序：截面 → 绘制 → 指定',
     frameGroups.join(' / '),
   )
   expect(
-    JSON.stringify(surfaceGroups) === JSON.stringify(['面构件', '面', '截面']),
-    '2.3 面页签组顺序：面构件（建模）→ 面（指定）→ 截面（定义）',
+    JSON.stringify(surfaceGroups) === JSON.stringify(['截面', '绘制', '指定']),
+    '2.3 面页签组顺序：截面 → 绘制 → 指定',
     surfaceGroups.join(' / '),
   )
-  expect(JSON.stringify(solidGroups) === JSON.stringify(['体块']), '2.4 体块页签只有「体块」组', solidGroups.join(' / '))
-  expect(JSON.stringify(linkGroups) === JSON.stringify(['连接']), '2.5 连接页签只有「连接」组', linkGroups.join(' / '))
+  expect(JSON.stringify(solidGroups) === JSON.stringify(['指定']), '2.4 体块页签只有「指定」组', solidGroups.join(' / '))
+  expect(JSON.stringify(linkGroups) === JSON.stringify(['绘制', '指定']), '2.5 连接页签：绘制 → 指定', linkGroups.join(' / '))
 
   const panelIds = {}
   for (const [id] of OBJECT_TABS) panelIds[id] = await tabCommandIds(id)

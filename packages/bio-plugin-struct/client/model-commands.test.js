@@ -58,7 +58,7 @@ test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
       'struct.model.link',
     ],
   )
-  const expectedTabs = ['frames', 'surfaces', 'surfaces', 'nodes', 'nodes', 'nodes']
+  const expectedTabs = ['frames', 'surfaces', 'surfaces', 'nodes', 'nodes', 'links']
   for (const [index, command] of commands.entries()) {
     assert.equal(command.tab, expectedTabs[index])
     assert.equal(command.size, 'large')
@@ -75,15 +75,12 @@ test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
   assert.equal(MODEL_ICONS.link.includes('<path'), true)
 })
 
-test('「连接」命令：在「节点与支座」组、order 紧随支座（21 → 22）', () => {
+test('「连接」命令：在连接页「绘制」组', () => {
   const commands = createModelCommands({ viewport: createFakeViewport() })
-  const support = commands.find((command) => command.id === 'struct.model.support')
   const link = commands.find((command) => command.id === 'struct.model.link')
-  assert.equal(link.tab, 'nodes')
-  // 分组键是稳定 id；显示文本走词条（测试不硬编码语言）。
-  assert.equal(link.group, 'nodes-supports')
-  assert.equal(link.groupLabel(), translate('zh-CN', 'struct.group.nodes-supports'))
-  assert.equal(link.order, support.order + 1)
+  assert.equal(link.tab, 'links')
+  assert.equal(link.group, 'draw')
+  assert.equal(link.groupLabel(), translate('zh-CN', 'struct.group.draw'))
   assert.equal(link.size, 'large')
 })
 
@@ -92,10 +89,10 @@ test('面构件组：三角形面 / 四边形面独立成组，order 跟在框�
   const triangle = commands.find((command) => command.id === 'struct.model.surface-triangle')
   const quad = commands.find((command) => command.id === 'struct.model.surface-quad')
   assert.equal(triangle.tab, 'surfaces')
-  assert.equal(triangle.group, 'surface-members')
-  assert.equal(triangle.groupLabel(), translate('zh-CN', 'struct.group.surface-members'))
+  assert.equal(triangle.group, 'draw')
+  assert.equal(triangle.groupLabel(), translate('zh-CN', 'struct.group.draw'))
   assert.equal(triangle.title(), '三角形面')
-  assert.equal(quad.group, 'surface-members')
+  assert.equal(quad.group, 'draw')
   assert.equal(quad.title(), '四边形面')
   assert.equal(triangle.order + 1, quad.order)
 })
