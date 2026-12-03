@@ -38,7 +38,7 @@ import {
   allocateEntityId,
   migrateV6ToV7,
   nodeKey,
-  validateProjectDocumentV7,
+  validateDocumentForOpen,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
@@ -513,7 +513,8 @@ function plannedSpecs(plan: DxfImportPlan): {
 function jointResolverV7(document: ProjectDocumentV7): {
   readonly resolve: (point: Point3) => number
   readonly joints: readonly Joint[]
-  readonly nextJointId: number
+  /** 水位线要**调用时**读：解析过程会继续推高它，提前取值会拿到旧号。 */
+  readonly nextJointId: () => number
 } {
   const byKey = new Map<string, number>()
   for (const joint of document.joints) {
@@ -532,7 +533,7 @@ function jointResolverV7(document: ProjectDocumentV7): {
     joints.push({ id, coords: point })
     return id
   }
-  return { resolve, joints, nextJointId }
+  return { resolve, joints, nextJointId: () => nextJointId }
 }
 
 /** 用 joint 解析器把规格变成 v7 定义（顺序保持）。 */
@@ -592,7 +593,7 @@ function candidateDocument(
       document: {
         ...document,
         nextId: cursor.nextId,
-        nextJointId: resolver.nextJointId,
+        nextJointId: resolver.nextJointId(),
         joints: resolver.joints,
         members,
       },
@@ -776,9 +777,13 @@ export async function dxfImportRequest(
     return failureResponse(422, 'dxf-id-allocation-failed', candidate.message, 'document')
   }
 
-  let validation: ReturnType<typeof validateProjectDocumentV7>
+  // 候选校验同时跑 v7 与 v6 只读投影的校验器：截面 / 材料引用这类"内容层"
+  // 规则目前只在 v6 校验器里（v7 校验器负责 joint / 几何 / 计数器），
+  // 只用 v7 会放过"引用了不存在的截面"，然后在写入阶段才炸。
+  let validation: { readonly ok: boolean; readonly issues: readonly DocumentIssue[] }
   try {
-    validation = validateProjectDocumentV7(candidate.document)
+    const issues = validateDocumentForOpen(candidate.document)
+    validation = { ok: !issues.some((issue) => issue.severity === 'error'), issues }
   } catch (error) {
     return failureResponse(
       422,
@@ -837,8 +842,12 @@ export async function dxfImportRequest(
             }
             return id
           }
-          tx.addMembersV7(definitionsV7(specs.frames, resolve), { refresh: false })
-          tx.addMembersV7(definitionsV7(specs.faces, resolve), { refresh: false })
+          if (specs.frames.length > 0) {
+            tx.addMembersV7(definitionsV7(specs.frames, resolve), { refresh: false })
+          }
+          if (specs.faces.length > 0) {
+            tx.addMembersV7(definitionsV7(specs.faces, resolve), { refresh: false })
+          }
           if (specs.links.length > 0) {
             tx.addMembersV7(definitionsV7(specs.links, resolve), { refresh: false })
           }

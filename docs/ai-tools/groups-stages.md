@@ -19,8 +19,8 @@
 ## 3. 编组的增改删与成员（AI 工具）
 
 - **写前先读** `struct.list_groups`：给出每个组的 id / 名称 / `membership` / 父组 / 三类成员计数与节点坐标，以及每条施工阶段工况的阶段计划。不要凭名字猜 id，也不要把组名当 id 传。
-- `struct.add_group`：新建显式编组，可同时加入三类成员——`memberIds`（构件）、`linkIds`（连接）、`nodeRefs`（节点坐标，每个 `[x,y,z]` 米）。建组 + 加成员是**一个用户动作**：一条命令、一步撤销。
-- `struct.update_group`：补丁语义，只给要改的键（`name` / `kind` / `parentId` / `order` / `attributes` / `nodeRefs`）；`clear` 清空可选字段。**成环被拒绝**（把组挂到自己的子组下，store 报错并指出关系）。`membership` 不可改：显式与派生是两套语义。
+- `struct.add_group`：新建显式编组，可同时加入三类成员——`memberIds`（构件）、`linkIds`（连接）、`jointIds`（节点 id 数组，先用 `struct.list_joints` 查）。建组 + 加成员是**一个用户动作**：一条命令、一步撤销。
+- `struct.update_group`：补丁语义，只给要改的键（`name` / `kind` / `parentId` / `order` / `attributes` / `jointIds`）；`clear` 清空可选字段。**成环被拒绝**（把组挂到自己的子组下，store 报错并指出关系）。`membership` 不可改：显式与派生是两套语义。
 - `struct.assign_group`：成员关系加入 / 移出（`mode: add | remove`），三类成员可同时给，一步撤销；对象本身不会被删除。至少要给一类，否则拒绝且不占用撤销步。
 - `struct.delete_group`：删组保留构件 / 连接，只解除关联；仍有子组时拒绝（先移走子组）；**仍被施工阶段按组引用时拒绝**（`group-in-use-by-stage`，否则阶段会留下悬空引用、静默少装构件——先用 `struct.update_stage` 去掉引用）。
 - 所有写工具都是 `reversible`、失败零写入、每次恰好一步应用内历史（`struct.undo` / Ctrl+Z 同一份栈）。
