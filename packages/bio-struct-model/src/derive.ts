@@ -3443,9 +3443,28 @@ function assertShell3SelfWeight(
  * `nodeKey` 落到已派生出的结点上；**落不到就失败，不新建结点**——
  * 新建一个只有约束/荷载的孤立结点会让求解器报奇异，而原因早已离开现场。
  */
+/**
+ * v7 的**精确坐标键**：不做任何容差量化。
+ *
+ * 用 NUL 分隔三个分量而不是逗号：数字字符串本身不会含 NUL，避免
+ * `(1, 23)` 与 `(12, 3)` 这类拼接歧义。
+ */
+function exactNodeKey(point: Point3): string {
+  return `${String(point[0])}\u0000${String(point[1])}\u0000${String(point[2])}`
+}
+
 interface AnchorContext {
   readonly nodeIndex: ReadonlyMap<string, number>
   readonly tolerance: number
+  /**
+   * v7：**精确坐标键 → 分析结点**（不按容差合并）。
+   *
+   * 质量源把面荷载按角点均分质量，只拿得到坐标（`massSurfacePolygon`），
+   * 需要按坐标反查结点。v7 的结点身份来自 joint，`nodeIndex` 用精确坐标键
+   * （见 `exactNodeKey`）；`locateNode` 必须用同一套键，否则"结点明明存在、
+   * 却按容差键查不到"。v6 没有这张表（缺省 = 按容差键查 `nodeIndex`）。
+   */
+  readonly exactNodeIndex?: ReadonlyMap<string, number>
   /**
    * v7：构件 id → 与 `points / corners / vertices` **同序**的 joint id。
    *
@@ -3506,9 +3525,18 @@ function endpointPoint(member: StructMember, end: unknown, label: string): Point
   return point
 }
 
-/** 按 `nodeKey` 找已派生出的结点；落不到就显式失败（绝不新建孤立结点）。 */
+/**
+ * 按坐标找已派生出的结点；落不到就显式失败（绝不新建孤立结点）。
+ *
+ * v6 用 1 µm 容差键（"同坐标视为同一结点"）；v7 用**精确坐标键**——结点身份
+ * 由 joint 给出，两个坐标相近但身份不同的 joint 不能被容差键合并，而同一个
+ * joint 的坐标是同一份数值（投影 / 插值都取自它），精确匹配即可。
+ */
 function locateNode(point: Point3, context: AnchorContext, label: string): number {
-  const node = context.nodeIndex.get(nodeKey(point, context.tolerance))
+  const node =
+    context.exactNodeIndex === undefined
+      ? context.nodeIndex.get(nodeKey(point, context.tolerance))
+      : context.exactNodeIndex.get(exactNodeKey(point))
   if (node === undefined) {
     throw new Error(
       `${label}：端点坐标 (${point.join(', ')}) 在派生出的结点中找不到` +
@@ -10433,9 +10461,7 @@ function deriveInternal(
    * （身份由 joint id 给出，不允许两个不同 joint 因为坐标相近被并成一个）。
    */
   const nodeKeyOf = (point: readonly [number, number, number]): string =>
-    joints === undefined
-      ? nodeKey(point, rules.nodeTolerance)
-      : `${String(point[0])}\u0000${String(point[1])}\u0000${String(point[2])}`
+    joints === undefined ? nodeKey(point, rules.nodeTolerance) : exactNodeKey(point)
 
   /** v6：按坐标容差合并；v7：细分内部结点用 `an:<n>` 独立命名空间。 */
   const nodeOf = (point: readonly [number, number, number]): number => {
@@ -11366,7 +11392,11 @@ function deriveInternal(
     tolerance: rules.nodeTolerance,
     ...(joints === undefined
       ? {}
-      : { memberJointIds: joints.memberJointIds, jointNodes }),
+      : {
+          exactNodeIndex: nodeIndex,
+          memberJointIds: joints.memberJointIds,
+          jointNodes,
+        }),
   }
   const restraints = deriveRestraints(supports, memberById, anchorContext, dofs)
   // 刚性连接（P5.2 / ADR-0040）：两端坐标落到**已派生结点**上，逐自由度生成 MPC。
