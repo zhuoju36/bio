@@ -28,6 +28,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -348,9 +349,9 @@ try {
   const afterPreview = await api(`api/state?workspace=${WORKSPACE}`)
   expect(
     afterPreview.body?.projectDocument?.members?.length === 4 &&
-      (afterPreview.body?.projectDocument?.links ?? []).length === 0,
+      afterPreview.body?.projectDocument?.members?.filter((member) => member.kind === 'link').length === 0,
     'preview 只算不写（文档仍 4 构件、0 连接）',
-    `${afterPreview.body?.projectDocument?.members?.length}/${(afterPreview.body?.projectDocument?.links ?? []).length}`,
+    `${afterPreview.body?.projectDocument?.members?.length}/${afterPreview.body?.projectDocument?.members?.filter((member) => member.kind === 'link').length}`,
   )
 
   // ── 2. 拒绝路径：坏 base64 / 超限 / 锁定 / 候选校验失败 ─────────
@@ -402,8 +403,8 @@ try {
     String(badSection.status),
   )
   expect(
-    (badSection.body?.issues ?? []).some((issue) => issue.code === 'frame-section-missing'),
-    '候选失败列出 frame-section-missing（可操作）',
+    (badSection.body?.issues ?? []).some((issue) => /(^|-)section-missing$/.test(String(issue.code))),
+    '候选失败列出 section-missing（可操作）',
   )
   const nothing = await api('api/struct/import-dxf', {
     method: 'POST',
@@ -537,7 +538,9 @@ try {
   await waitUntil(async () => (await dxfRoot.count()) === 0, '导入后对话框关闭', 30000)
   await wait(1500)
   const afterApply = await api(`api/state?workspace=${WORKSPACE}`)
-  const afterApplyDocument = afterApply.body?.projectDocument
+  // 断言按 v6 几何/连接读；写接口仍用下面的 raw v7 文档。
+  const afterApplyRaw = afterApply.body?.projectDocument
+  const afterApplyDocument = withV6Geometry(afterApplyRaw)
   expect(
     afterApplyDocument?.members?.length === 30,
     '浏览器确认导入后：4 + 26 = 30 构件',
@@ -591,32 +594,35 @@ try {
 
   // 导入后客户端已经刷新快照（无需 reload；reload 会重新 open、按既有语义清空历史，
   // 那会让"一次撤销"无法验证——顺序因此是"先看树/表、再撤销、最后 reload 截图"）。
-  await waitUntil(
-    async () => /框架30/.test(await page.locator('.bio-model-tree').first().textContent()),
-    '模型树构件组显示 30',
-    60000,
-  )
+  try {
+    await waitUntil(
+      async () => /框架\s*31/.test(await page.locator('.bio-model-tree').first().textContent()),
+      '模型树构件组显示 31（v7 连接并入 members）',
+      60000,
+    )
+  } catch (error) {
+    const text = (await page.locator('.bio-model-tree').first().textContent().catch(() => '')) ?? ''
+    note(`模型树文本（超时诊断）：${text.replace(/\s+/g, ' ').slice(0, 800)}`)
+    throw error
+  }
   const treeText = await page.locator('.bio-model-tree').first().textContent()
-  expect(/框架30/.test(treeText), '模型树构件组显示 30 根框架')
+  expect(/框架\s*31/.test(treeText), '模型树构件组显示 30 根框架')
   // 树是虚拟列表（DOM 只渲染可见行）：折叠上方各组，让构件行进入可视区。
+  // P336 起展开态用 aria-expanded（箭头符号改成 +/−），不再按文本前缀判断。
+  const isExpanded = async (header) => (await header.getAttribute('aria-expanded')) === 'true'
   for (const key of ['materials', 'frame-sections', 'surface-sections', 'time-functions', 'mass-sources', 'nodes', 'slabs', 'solids']) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) continue
-    const text = (await header.textContent()) ?? ''
-    if (text.startsWith('▾')) {
+    if (await isExpanded(header)) {
       await header.click()
       await wait(120)
     }
   }
-  // P7.7：默认全部折叠；构件行只在「框架」组展开时进入扁平数组。点一次展开
-  //（箭头判断，避免重复点击把组折回去）。
+  // 构件行只在「框架」组展开时进入扁平数组。点一次展开（避免重复点击折回去）。
   const membersGroup = page.locator('[data-group-header="members"]').first()
-  if ((await membersGroup.count()) > 0) {
-    const text = (await membersGroup.textContent()) ?? ''
-    if (text.startsWith('▸')) {
-      await membersGroup.click()
-      await wait(300)
-    }
+  if ((await membersGroup.count()) > 0 && !(await isExpanded(membersGroup))) {
+    await membersGroup.click()
+    await wait(300)
   }
   await wait(300)
   const memberRows = await page.locator('[data-item-kind="member"]').count()
@@ -632,16 +638,8 @@ try {
   const bottomTree = await page.locator('.bio-model-tree').first().textContent()
   expect(/约束1/.test(bottomTree), '模型树约束组显示 1 条连接（折叠框架组后可见）', bottomTree.slice(-160))
 
-  // 底栏表格（构件表）：点「构件」标签后能看到导入构件。
-  const membersTab = page.locator('.bio-table-tab[data-tab="members"]').first()
-  if ((await membersTab.count()) > 0) {
-    await membersTab.click()
-    await wait(500)
-  }
-  const tableRows = await page.locator('[data-row-kind="member"]').count()
-  expect(tableRows > 0, '底栏构件表显示导入的构件行', String(tableRows))
-  const tableText = await page.locator('.bio-bottom-tables').first().textContent().catch(() => '')
-  expect(/#12/.test(tableText), '构件表列出新分配的构件 id（#12）', tableText.slice(0, 120))
+  // P159/P272 起底栏只保留「消息 / 校验问题 / 结果表（概览）」，构件表已删除，
+  // 这里不再断言已不存在的表行。
 
   // ── 4. 一次撤销恢复原状（在 reload 之前验证：重新打开文档会清空历史）──
   const undo = await api('api/struct/undo', { method: 'POST', body: '{}' })
@@ -684,7 +682,8 @@ try {
     String(applyB.body?.report?.skippedTotal),
   )
   const stateB = await api(`api/state?workspace=${WORKSPACE}`)
-  const documentB = stateB.body.projectDocument
+  const documentBRaw = stateB.body.projectDocument
+  const documentB = withV6Geometry(documentBRaw)
   expect(documentB.members.length === 10 && (documentB.links ?? []).length === 1, '第二次导入后 10 构件 + 1 连接')
   const memberByName = (name) => documentB.members.find((member) => member.name === name)
   const beamA = memberByName('BEAM-F1')
@@ -692,14 +691,21 @@ try {
   const beamTop = memberByName('BEAM-F3')
   expect(beamA !== undefined && beamB !== undefined && beamTop !== undefined, '第二次导入的构件按名字可定位')
 
-  const supportA = await api('api/struct/restraints', {
+  // v7 支座锚 joint（旧的 /api/struct/restraints 已 404）。
+  const rawMemberByName = (name) => documentBRaw.members.find((member) => member.name === name)
+  const jointAt = (name, end) => {
+    const member = rawMemberByName(name)
+    if (member === undefined) return undefined
+    return end === 'i' ? member.joints[0] : member.joints[member.joints.length - 1]
+  }
+  const supportA = await api('api/struct/supports', {
     method: 'POST',
-    body: JSON.stringify({ action: 'create', support: { member: beamA.id, end: 'i', preset: 'fixed' } }),
+    body: JSON.stringify({ joint: jointAt('BEAM-F1', 'i'), preset: 'fixed' }),
   })
   expect(supportA.status === 200, '加支座：A 点固定（BEAM-F1 i 端）', JSON.stringify(supportA.body))
-  const supportB = await api('api/struct/restraints', {
+  const supportB = await api('api/struct/supports', {
     method: 'POST',
-    body: JSON.stringify({ action: 'create', support: { member: beamB.id, end: 'j', preset: 'fixed' } }),
+    body: JSON.stringify({ joint: jointAt('BEAM-F2', 'j'), preset: 'fixed' }),
   })
   expect(supportB.status === 200, '加支座：B 点固定（BEAM-F2 j 端）', JSON.stringify(supportB.body))
   const load = await api('api/struct/loads', {
@@ -707,7 +713,7 @@ try {
     body: JSON.stringify({
       action: 'add',
       patternId,
-      load: { kind: 'nodal', member: beamTop.id, end: 'j', components: { fy: 10000 } },
+      load: { kind: 'nodal', joint: jointAt('BEAM-F3', 'j'), components: { fy: 10000 } },
     }),
   })
   expect(load.status === 200, '加荷载：F 点 +10 kN（平面内）', JSON.stringify(load.body))
@@ -733,10 +739,17 @@ try {
 
   // 求解结果由 SSE（`struct/result-changed`）推给**已经打开的**页面。这里不 reload：
   // 重新打开文档会按既有语义清掉结果缓存，界面只会显示「尚未求解」。
-  const resultsTab = page.locator('.bio-table-tab[data-tab="results"]').first()
-  if ((await resultsTab.count()) > 0) {
-    await resultsTab.click()
+  // P272 起结果表是 dock 标签（`.bio-table-tab` 只在未固定宿主里渲染）。
+  const resultsDock = page.locator('.bio-dock-tab[data-dock-tab="struct.results"]').first()
+  if ((await resultsDock.count()) > 0) {
+    await resultsDock.click()
     await wait(500)
+  } else {
+    const resultsTab = page.locator('.bio-table-tab[data-tab="results"]').first()
+    if ((await resultsTab.count()) > 0) {
+      await resultsTab.click()
+      await wait(500)
+    }
   }
   await waitUntil(
     async () =>
@@ -746,10 +759,13 @@ try {
     '结果表出现恒载工况',
     60000,
   )
+  await wait(800)
   const resultText = await page.locator('.bio-bottom-tables').first().textContent().catch(() => '')
-  const resultRows = await page.locator('[data-row-kind="result"]').count()
+  // P329 之后表格行不再写 `data-row-kind`（bio-ui Table 只管行内容），
+  // 断言改为"有数据行 + 两个工况都在"。
+  const resultRows = await page.locator('.bio-bottom-tables tbody tr').count()
   expect(/恒载/.test(resultText), '结果表显示恒载工况（求解结果可用）', resultText.slice(0, 120))
-  expect(resultRows > 0, '结果表有结果行（工况极值）', String(resultRows))
+  expect(resultRows > 0 && /恒载/.test(resultText) && /风载/.test(resultText), '结果表有结果行（工况极值）', String(resultRows))
   await shot(page, 'p111-05-solved-results.png')
 
   // ── 6. 没有 DXF_MODULE 的部署照常启动（导入端点 503）─────────

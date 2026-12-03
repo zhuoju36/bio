@@ -25,6 +25,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { migrateV6ToV7, toV6View } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -162,8 +163,12 @@ let baseDocument = null
 
 /** 用给定成员 / 支座 / 样式 / 工况组一份 P4.2b 文档。 */
 function buildDocument({ members, supports = [], patterns = [], loadCases = [] }) {
-  return {
-    ...baseDocument,
+  // 夹具按 v6 几何构造（points / corners / member-end 支座），再走产品自己的
+  // v6 → v7 迁移：写接口只收 v7，几何不能靠"在 v7 文档上塞 points"生效。
+  const baseV6 = toV6View(baseDocument)
+  const v6 = {
+    ...baseV6,
+    formatVersion: 6,
     members,
     links: [],
     groups: [],
@@ -176,6 +181,7 @@ function buildDocument({ members, supports = [], patterns = [], loadCases = [] }
     materials: [MATERIAL],
     nextId: NEXT_ID,
   }
+  return migrateV6ToV7(v6).document
 }
 
 function surfaceMember({ id, corners, behavior, name }) {

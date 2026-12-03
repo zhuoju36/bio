@@ -25,6 +25,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -124,13 +125,14 @@ async function api(path, options = {}) {
 }
 
 const stateDocument = async () => (await api('api/struct/state')).body
-const membersOf = (state) => state?.document?.members ?? []
+// `/api/struct/state.document` 是 v7；断言仍按 v6 的 points / links 读。
+const membersOf = (state) => withV6Geometry(state?.document)?.members ?? []
 const memberOf = (state, id) => membersOf(state).find((member) => Number(member?.id) === id)
 const pointsOf = (state, id) => memberOf(state, id)?.points ?? []
-const supportsOf = (state) => state?.document?.supports ?? []
+const supportsOf = (state) => withV6Geometry(state?.document)?.supports ?? []
 const patternsOf = (state) => state?.document?.patterns ?? []
-const groupsOf = (state) => state?.document?.groups ?? []
-const linksOf = (state) => state?.document?.links ?? []
+const groupsOf = (state) => withV6Geometry(state?.document)?.groups ?? []
+const linksOf = (state) => withV6Geometry(state?.document)?.links ?? []
 const loadCount = (state) => patternsOf(state).reduce((sum, pattern) => sum + (pattern.loads?.length ?? 0), 0)
 
 const closeTo = (value, expected, tolerance = 1e-6) =>
@@ -267,12 +269,13 @@ try {
   await waitUntil(async () => (await stateDocument())?.document?.members?.length === 4, '页面已打开 portal-frame', 30000)
 
   /* ── 页面稳定后补夹具：给 B1（#2）加支座；建一个含 B2（#3）的显式编组 ── */
-  const addedSupport = await api('api/struct/restraints', {
+  // v7 支座锚 joint（旧的 /api/struct/restraints 已 404）。
+  const supportBase = await stateDocument()
+  const supportMember = supportBase.document.members.find((member) => Number(member.id) === 2)
+  const supportJoint = supportMember.joints[supportMember.joints.length - 1]
+  const addedSupport = await api('api/struct/supports', {
     method: 'POST',
-    body: JSON.stringify({
-      action: 'create',
-      support: { member: 2, end: 'j', preset: 'pinned' },
-    }),
+    body: JSON.stringify({ joint: supportJoint, preset: 'pinned' }),
   })
   expect(
     addedSupport.status === 200 && addedSupport.body?.ok === true,
@@ -305,7 +308,8 @@ try {
   )
 
   /* ── 功能区：命令存在；空选禁用并说明 ── */
-  await page.click('[data-tab="model"]')
+  // P349：变换组在「编辑」页签（旧 model 页签已不存在）。
+  await page.locator('.bio-shell-ribbon-tab[data-tab="define"]').first().click()
   await page.waitForTimeout(250)
   expect((await commandButton(page, cloneId).count()) === 1, '功能区有「复制…」命令')
   expect((await commandButton(page, arrayId).count()) === 1, '功能区有「阵列…」命令')
@@ -731,13 +735,17 @@ try {
   /* ── ⑥b 端点越界：打开一份带畸形 Link 的文档，复制该连接 → 400 ── */
   const validDocument = invalidAfter.document
   const brokenLinkId = Number(validDocument.nextId)
+  // v7 的连接是 `members[].kind:'link'`，端点必须是 2 个 joint id。这里故意只给
+  // 1 个（旧的 v6 `links[].positions` 字段已经不存在），验证"复制坏连接"的报错。
   const brokenDocument = {
     ...validDocument,
     nextId: brokenLinkId + 1,
-    links: [
+    members: [
+      ...validDocument.members,
       {
         id: brokenLinkId,
-        positions: [[0, 0, 4]],
+        kind: 'link',
+        joints: [validDocument.members[0].joints[0]],
         stiffness: [1e6, 0, 0, 0, 0, 0],
       },
     ],
@@ -760,8 +768,8 @@ try {
   })
   expect(outOfRange.status === 400, '⑥b 连接端点越界 → 400', `HTTP ${outOfRange.status}`)
   expect(
-    /端点几何无法解析|positions/.test(outOfRange.body?.issues?.[0]?.message ?? ''),
-    '⑥b 端点越界错误可操作（说明 positions 形状）',
+    /端点几何无法解析|joints/.test(outOfRange.body?.issues?.[0]?.message ?? ''),
+    '⑥b 端点越界错误可操作（说明 joints 形状）',
     outOfRange.body?.issues?.[0]?.message ?? '',
   )
   const afterBroken = await stateDocument()
