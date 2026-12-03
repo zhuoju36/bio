@@ -314,8 +314,30 @@ test('构件 update / remove：走 store、可撤销；删除被引用时给可�
   if (!remove.ok) assert.match(remove.issues[0]?.message ?? '', /荷载/)
 })
 
-/* ──────────────── β / 偏心：数据丢失回归 + 补丁语义 ──────────────── */
+test('构件 update / create：拼错的字段由 HTTP 入口显式拒绝（不静默忽略、不写文档）', () => {
+  const { service, store } = createHarness()
+  const before = projectV6(store)
 
+  // 典型 typo：`sectoinId`。HTTP 入口必须在调用 store / parse 之前列出来，
+  // 否则拼错的键会被静默忽略，用户以为改成功了。
+  const update = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { sectoinId: 2 },
+  })
+  expectFailure(update, 'member-field-unsupported')
+  if (!update.ok) assert.match(update.issues[0]?.message ?? '', /sectoinId/)
+  assert.deepEqual(projectV6(store), before, '被拒绝的更新不得改文档')
+
+  const create = membersRequest(service, {
+    action: 'create',
+    member: { kind: 'frame', joints: [1, 2], sectionId: 1, materialId: 2, nam: '错拼' },
+  })
+  expectFailure(create, 'member-field-unsupported')
+  assert.deepEqual(projectV6(store), before, '被拒绝的新建不得改文档')
+})
+
+/* ──────────────── β / 偏心：数据丢失回归 + 补丁语义 ──────────────── */
 const WALL_SECTION = {
   id: 2,
   name: '墙 200',
