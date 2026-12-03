@@ -4,7 +4,7 @@ import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-
 import type {
   AnalysisModel,
   CaseResult,
-  ProjectDocument,
+  ProjectDocumentV7,
   Provenance,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -20,7 +20,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 import { resolveCurrentDocument } from './current-document.ts'
-import { loadProjectDocument } from './document.ts'
+import { normalizeOpenDocument } from './document.ts'
 import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 import { endDisplacementsOf } from './end-displacements.ts'
 import type { SolvedElementEndDisplacements } from './end-displacements.ts'
@@ -55,7 +55,7 @@ import type { SerializedTimeHistories } from './time-history.ts'
  * 只接受非空字符串；坏文档按"没有声明"处理（参考工况只是结果面板的一行说明，
  * 缺了它会显示"未登记"，比丢掉整份结果好）。
  */
-function bucklingReferenceCaseOf(document: ProjectDocument): string | undefined {
+function bucklingReferenceCaseOf(document: ProjectDocumentV7): string | undefined {
   const loadCase = document.loadCases.find((candidate) => candidate.type === 'buckling')
   return loadCase !== undefined && loadCase.type === 'buckling'
     ? loadCase.spec.referenceCase
@@ -73,7 +73,9 @@ export interface SolveRequest {
    *
    * 给了它就忽略 `workspace`/`sections`：文档自己描述几何与荷载，
    * 再叠工作区的截面覆写只会产生一份"谁也没配置过"的混合输入。
-   * 版本门在 {@link loadProjectDocument} 里，不在 HTTP 层重复实现。
+   *
+   * 版本归一在 {@link normalizeOpenDocument} 里（v7 原样接受；v4 / v5 / v6
+   * 走同一道版本门迁移到 v7），不在 HTTP 层重复实现。
    */
   readonly document?: unknown
   /**
@@ -271,7 +273,14 @@ function logSafely(sink: SolveLogSink | undefined, entry: SolveLogEntry): void {
  */
 export interface PreparedSolveRequest {
   readonly workspaceId: string
-  readonly document: ProjectDocument
+  /**
+   * 归一后的 **v7 文档**（joints 一等实体）。
+   *
+   * 显式提交的文档在 {@link normalizeOpenDocument} 里归一：v7 原样接受，
+   * v4 / v5 / v6 迁移过来。工作台 / worker 只认 v7，求解链路因此不再需要
+   * 调用方先 `toV6View` 投影。
+   */
+  readonly document: ProjectDocumentV7
   readonly analysis: AnalysisModel
   /** 这份输入是怎么来的（决定响应里的 `origin`）。 */
   readonly origin: DocumentOrigin
@@ -356,11 +365,11 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
 }
 
 /**
- * 把请求解析成一份可打开的 v2 文档。
+ * 把请求解析成一份可打开的 **v7** 文档。
  *
- * 两条入口共用同一道版本门：工作区解析（`resolveCurrentDocument`）与直接提交的
- * 原始文档都过 {@link loadProjectDocument}，因此"v1 自动升级 / v2 直接打开 /
- * 其它版本报错"只有一个实现。
+ * 两条入口共用同一道归一：工作区解析（`resolveCurrentDocument`）直接给 v7；
+ * 显式提交的原始文档走 {@link normalizeOpenDocument}（v7 原样接受，v4 / v5 /
+ * v6 迁移）。求解链路只消费 v7，调用方不必再 `toV6View` 投影。
  *
  * **工作区入口不再直接读夹具**：它走 `/api/state` 同一条解析（工作台文档优先），
  * 所以"生成之后求解还是旧模型"不会再发生。
@@ -372,17 +381,19 @@ function resolveInput(
   workspaceRoot: string | WorkspaceProjectResolver | undefined,
 ): Omit<PreparedSolveRequest, 'notes'> {
   if (request.document !== undefined) {
-    const loaded = loadProjectDocument(request.document)
+    // v7 优先；v4 / v5 / v6 由同一道版本门迁移到 v7（唯一实现）。
+    const opened = normalizeOpenDocument(request.document)
     // 严格打开 + 派生一次：这份 IR 只用于响应里的结点表与自由度，
     // 真正的求解输入由工作台自己从同一份文档派生。
-    const derived = StructModelStore.from(loaded.document).derive()
+    const derived = StructModelStore.from(opened.document).derive()
     return {
-      workspaceId: request.workspace ?? loaded.document.name,
-      document: loaded.document,
+      workspaceId: request.workspace ?? opened.document.name,
+      document: opened.document,
       analysis: derived.model,
       // 调用方显式提交的文档就是"工作台要用的那份文档"：来源按工作台记。
       origin: 'workbench',
       fromWorkspace: false,
+      ...(opened.migratedFrom === undefined ? {} : { migratedFrom: opened.migratedFrom }),
     }
   }
 
@@ -403,7 +414,7 @@ function resolveInput(
   }
   return {
     workspaceId: resolved.info.id,
-    document: resolved.document,
+    document: resolved.documentV7,
     // 派生已经由解析器做了（夹具路径复用 `buildWorkspace` 那一份），
     // 这里只取 IR 用于响应的结点表与自由度。
     analysis: resolved.derived.model,

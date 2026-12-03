@@ -142,7 +142,7 @@ function createFakeSidecar(t: { after: (fn: () => void) => void }, mode: string)
 
 function solveInput() {
   return {
-    document: buildWorkspace('portal-frame').document,
+    document: buildWorkspace('portal-frame').documentV7,
     workspaceId: 'portal-frame',
     // 假脚本不加载内核；真机集成测试会换成 FEMRS_PATH。
     femrsModule: '/tmp/p164-fake-femrs.js',
@@ -377,7 +377,7 @@ test('结果之后仍驻留的假 sidecar：结算时也杀掉，不留孤儿', 
 
 test('真机集成：sidecar 与 worker 的 AnalysisRun 逐位一致', { skip: FEMRS_SKIP, timeout: 300_000 }, async (t) => {
   assert.ok(FEMRS_PATH !== undefined)
-  const document = buildWorkspace('portal-frame').document
+  const document = buildWorkspace('portal-frame').documentV7
   const service = await createSolveService({ modulePath: FEMRS_PATH })
   const prepared = prepareSolveRequest(service.service, { document })
   openSolveDocument(service.service, prepared, undefined)
