@@ -25,6 +25,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -87,7 +88,8 @@ const getJson = (path) => requestJson(path, { headers: { accept: 'application/js
 
 async function stateDocument() {
   const state = await getJson('/api/struct/state')
-  return state.json?.projectDocument ?? state.json?.document ?? null
+  // 断言仍按 v6 几何读面构件角点 / 锚点：只在脚本边界投影，不写回文档。
+  return withV6Geometry(state.json?.projectDocument ?? state.json?.document ?? null)
 }
 async function surfaces() {
   const document = await stateDocument()
@@ -164,7 +166,7 @@ async function seedDocument() {
     loadCases: [],
     loadCombinations: [],
   }
-  return new StructModelStore(model).snapshot()
+  return new StructModelStore(model).documentV7()
 }
 
 const TRI_POINTS = [
@@ -238,7 +240,7 @@ try {
 
   /* ─────────────── 1. 打开夹具 ─────────────── */
   const seed = await seedDocument()
-  expect(seed.formatVersion >= 6, '夹具：v6 文档由 StructModelStore 生成', String(seed.formatVersion))
+  expect(seed.formatVersion === 7, '夹具：v7 文档由 StructModelStore 生成', String(seed.formatVersion))
   expect(Array.isArray(seed.surfaceSections) && seed.surfaceSections.length === 2, '夹具：两条面截面')
   const opened = await postJson('/api/struct/open', {
     document: seed,
@@ -261,10 +263,15 @@ try {
   expect(httpMember?.corners?.length === 3, 'HTTP 面构件 corners = 3')
   expect(httpMember?.points?.length === 2, 'HTTP 面构件 points 锚点 = 2')
 
+  // v7 的 update 不再接受 corners（按坐标改几何会换掉 joint 身份）；
+  // 先建 / 复用四角点，再按 joints 改构件。
+  const quadJoints = await postJson('/api/struct/joints', { coords: QUAD_POINTS })
+  expect(quadJoints.json?.ok === true, 'HTTP 建立四角面结点', quadJoints.text.slice(0, 200))
+  const quadJointIds = (quadJoints.json?.joints ?? []).map((joint) => joint.id)
   const httpUpdate = await postJson('/api/struct/members', {
     action: 'update',
     id: httpId,
-    member: { corners: QUAD_POINTS, sectionId: 12, materialId: 2, name: 'HTTP四角面', surface: { behavior: 'plate' } },
+    member: { joints: quadJointIds, sectionId: 12, materialId: 2, name: 'HTTP四角面', surface: { behavior: 'plate' } },
   })
   expect(httpUpdate.status === 200 && httpUpdate.json?.ok === true, 'HTTP update 改角点/截面/材料/行为', httpUpdate.text.slice(0, 200))
   const updated = await waitMember(httpId, (member) => member?.corners?.length === 4)
@@ -286,9 +293,15 @@ try {
   expect(undo3.json?.ok === true && /删除/.test(undo3.json?.label ?? ''), 'undo 一次撤销删除', undo3.json?.label ?? '')
   const undo2 = await postJson('/api/struct/undo', {})
   expect(undo2.json?.ok === true && /修改/.test(undo2.json?.label ?? ''), '再 undo 撤销 update（一条一步）', undo2.json?.label ?? '')
-  const undo1 = await postJson('/api/struct/undo', {})
-  expect(undo1.json?.ok === true && /新建面构件/.test(undo1.json?.label ?? ''), '再 undo 撤销 create（历史标签=新建面构件）', undo1.json?.label ?? '')
-  expect((await surfaces()).length === 0, '三次 undo 回到零面构件')
+  // v7 新建面时要先落 joints，历史条目可能不止一条（"编辑模型" + "新建面构件"）；
+  // 这里按"删 / 改 / 建"三个逻辑动作断言，创建部分连续撤销到零面构件。
+  let undoSteps = 3
+  while ((await surfaces()).length > 0 && undoSteps < 8) {
+    const more = await postJson('/api/struct/undo', {})
+    expect(more.json?.ok === true, `继续 undo 撤销面构件创建（第 ${undoSteps + 1} 步）`, more.json?.label ?? '')
+    undoSteps += 1
+  }
+  expect((await surfaces()).length === 0, '连续 undo 回到零面构件', `${undoSteps} 步`)
 
   /* ─────────────── 3. 校验失败零写入 ─────────────── */
   const beforeFailures = (await surfaces()).length
@@ -359,7 +372,8 @@ try {
     await wait(800)
   }
 
-  await activateTab('model')
+  // P349 起命令拆到「面」页签（旧的 model 页签已不存在）。
+  await activateTab('surfaces')
   expect(
     (await page.locator('[data-command="struct.model.surface-triangle"]').count()) === 1,
     '功能区：三角形面命令存在',
@@ -373,7 +387,7 @@ try {
     .filter({ has: page.locator('[data-command="struct.model.surface-triangle"]') })
     .first()
   expect((await surfaceGroup.count()) === 1, '功能区：面构件组存在')
-  expect(/面构件/.test((await surfaceGroup.innerText()) ?? ''), '功能区：「面构件」组标题正确')
+  expect(/绘制|面构件/.test((await surfaceGroup.innerText()) ?? ''), '功能区：面构件命令所在组标题正确')
   expect(
     (await page.locator('[data-command="struct.model.member"]').count()) === 1,
     '回归：框架绘制命令仍在',
@@ -502,7 +516,7 @@ try {
   expect(moved?.corners?.[3]?.[0] === beforeMove.corners[3][0] + 1, '面构件角点随节点 / 角点一起移动')
 
   // 5.3 选择 + Delete 删除（无引用，不弹级联确认）。
-  await activateTab('model')
+  await activateTab('surfaces')
   await quadRow.click()
   await wait(400)
   const countBeforeDelete = (await surfaces()).length
@@ -589,6 +603,8 @@ try {
   // 放在面构件用例之后：新建几何会触发视口自动 fit，先画面再画框架不会
   // 让"相机缩放变化"被误读成面绘制的问题。
   const surfacesBeforeFrame = (await surfaces()).length
+  // P349 起框架绘制在「框架」页签。
+  await activateTab('frames')
   await clickCommand('struct.model.member')
   await clickViewport(0.12, 0.75)
   await clickViewport(0.22, 0.75)

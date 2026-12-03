@@ -425,14 +425,18 @@ try {
   )
 
   /* ─────────────── 8. 连接弹簧标记 ─────────────── */
+  // v7 的连接是 members[].kind:'link'，创建请求收 2 个 joint id（旧 positions 已删）。
+  const linkState = await getJson('/api/struct/state')
+  const linkDocument = linkState.json?.document
+  const jointAt = (coords) =>
+    linkDocument.joints.find(
+      (joint) => JSON.stringify(joint.coords) === JSON.stringify(coords),
+    )?.id
   const created = await postJson('/api/struct/links', {
     action: 'create',
     link: {
       name: 'P313 弹簧',
-      positions: [
-        [0, 0, 0],
-        [6, 0, 0],
-      ],
+      joints: [jointAt([0, 0, 0]), jointAt([6, 0, 0])],
       stiffness: [1e6, 1e6, 1e6, 0, 0, 0],
     },
   })

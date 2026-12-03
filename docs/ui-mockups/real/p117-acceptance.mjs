@@ -32,6 +32,8 @@ import { dirname, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
+import { toV6View } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -174,7 +176,9 @@ async function mixedDocument() {
     ],
     links: [
       {
-        id: 1,
+        // v7 把连接并入 members：link id 必须与构件 id 不冲突（v6 是两套命名空间，
+        // 但真实文档由同一个 nextId 发号，本来就不会重号；这里手写夹具要用空号）。
+        id: 6,
         name: 'L1',
         positions: [
           [30, 0, 0],
@@ -188,14 +192,14 @@ async function mixedDocument() {
     loadCases: [],
     loadCombinations: [],
   }
-  return new StructModelStore(model).snapshot()
+  return new StructModelStore(model).documentV7()
 }
 
 /** 空模型：用于验证 422「没有可写出的几何」。 */
 async function emptyDocument() {
   const moduleUrl = pathToFileURL(resolve(REPO, 'packages/bio-struct-model/dist/index.js')).href
   const { StructModelStore } = await import(moduleUrl)
-  return new StructModelStore({ name: 'P117 空模型', members: [] }).snapshot()
+  return new StructModelStore({ name: 'P117 空模型', members: [] }).documentV7()
 }
 
 /* ─────────────────────────── draft_io ─────────────────────────── */
@@ -344,7 +348,7 @@ try {
   }
 
   const document = await mixedDocument()
-  note(`夹具：v${document.formatVersion}，${document.members.length} 构件 / ${(document.links ?? []).length} 连接`)
+  note(`夹具：v${document.formatVersion}，${document.members.length} 构件 / ${document.members.filter((member) => member.kind === 'link').length} 连接`)
 
   const server = startServer({
     port: PORT,
@@ -363,9 +367,11 @@ try {
   note(`演示服务就绪 ${BASE}`)
 
   // ── 0. 校验并打开夹具 ────────────────────────────────────────
+  // `/api/struct/document/validate` 仍只收 v6（它是落盘前的 v6 校验入口）；
+  // 这里用契约包的 toV6View 投影后校验，打开则直接给 v7。
   const validate = await api('api/struct/document/validate', {
     method: 'POST',
-    body: JSON.stringify({ document }),
+    body: JSON.stringify({ document: toV6View(document) }),
   })
   const validationErrors = (validate.body?.issues ?? []).filter((issue) => issue.severity === 'error')
   expect(validate.status === 200, '夹具：文档校验请求 200', String(validate.status))
@@ -378,7 +384,11 @@ try {
     method: 'POST',
     body: JSON.stringify({ document, mode: 'strict', workspace: WORKSPACE }),
   })
-  expect(opened.status === 200 && opened.body?.ok === true, '夹具：混合模型严格打开成功', String(opened.status))
+  expect(
+    opened.status === 200 && opened.body?.ok === true,
+    '夹具：混合模型严格打开成功',
+    `${String(opened.status)} ${opened.text.slice(0, 240)}`,
+  )
 
   // ── 1. 导出全部（kind / m）→ read_drawing 核对 ──────────────
   const exported = await api('api/struct/export-dxf', { method: 'POST', body: exportBody() })
@@ -611,7 +621,8 @@ try {
   const afterImport = await api(`api/state?workspace=${WORKSPACE}`)
   note(`导入后 /api/state：status=${afterImport.status} origin=${afterImport.body?.origin} members=${afterImport.body?.projectDocument?.members?.length ?? 'undefined'} error=${afterImport.body?.error ?? ''}`)
   expect(afterImport.status === 200, '往返导入后 /api/state 200', String(afterImport.status))
-  const importedFrames = (afterImport.body?.projectDocument?.members ?? []).filter((member) =>
+  const importedDocument = withV6Geometry(afterImport.body?.projectDocument)
+  const importedFrames = (importedDocument?.members ?? []).filter((member) =>
     String(member.name ?? '').startsWith('FRAME-'),
   )
   expect(importedFrames.length === 2, '往返导入：新增 2 根框架（FRAME-F1/F2）', String(importedFrames.length))
@@ -632,9 +643,10 @@ try {
   note(`撤销后 /api/state：status=${afterUndo.status} origin=${afterUndo.body?.origin} members=${afterUndo.body?.projectDocument?.members?.length ?? 'undefined'} error=${afterUndo.body?.error ?? ''}`)
   expect(afterUndo.status === 200, '撤销后 /api/state 200', String(afterUndo.status))
   expect(
-    afterUndo.body?.projectDocument?.members?.length === 5 && (afterUndo.body?.projectDocument?.links ?? []).length === 1,
-    '撤销后回到夹具（5 构件 + 1 连接）',
-    `${afterUndo.body?.projectDocument?.members?.length}/${(afterUndo.body?.projectDocument?.links ?? []).length}`,
+    afterUndo.body?.projectDocument?.members?.length === 6 &&
+      afterUndo.body?.projectDocument?.members?.filter((member) => member.kind === 'link').length === 1,
+    '撤销后回到夹具（5 构件 + 1 连接，v7 连接并入 members）',
+    `${afterUndo.body?.projectDocument?.members?.length}/${afterUndo.body?.projectDocument?.members?.filter((member) => member.kind === 'link').length}`,
   )
 
   // ── 6. 真浏览器：文件页「导出 DXF…」─────────────────────────
@@ -663,7 +675,7 @@ try {
   const afterPage = await api(`api/state?workspace=${WORKSPACE}`)
   note(`页面加载后 /api/state：status=${afterPage.status} origin=${afterPage.body?.origin} members=${afterPage.body?.projectDocument?.members?.length ?? 'undefined'} error=${afterPage.body?.error ?? ''}`)
   expect(
-    afterPage.body?.projectDocument?.members?.length === 5,
+    afterPage.body?.projectDocument?.members?.length === 6,
     '页面加载后工作台仍是夹具模型（5 构件）',
     String(afterPage.body?.projectDocument?.members?.length),
   )

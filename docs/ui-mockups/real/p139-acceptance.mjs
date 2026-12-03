@@ -26,6 +26,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { v6BaseOf, v7FromV6 } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -136,7 +137,8 @@ const stateDocument = async () => (await api('api/struct/state')).body
  * 一次 SSE 往返内到达，不会因为 30 s 求解让 toast 断言因超时假红。
  */
 function buildBeamFixture(base) {
-  const documentFixture = structuredClone(base)
+  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
+  const documentFixture = v6BaseOf(base)
   const beam = documentFixture.members.find((member) => member.id === 2) ?? documentFixture.members[0]
   documentFixture.name = 'P139 顶部 toast 验收'
   documentFixture.nextId = 500
@@ -185,7 +187,7 @@ function buildBeamFixture(base) {
   ]
   documentFixture.loadCombinations = []
   documentFixture.isolatedNodes = undefined
-  return documentFixture
+  return v7FromV6(documentFixture)
 }
 
 /* ─────────────────────────── 浏览器辅助 ─────────────────────────── */
@@ -198,7 +200,9 @@ async function shot(page, name) {
 const commandButton = (page, id) => page.locator(`[data-command="${id}"]`)
 
 async function clickTab(page, label) {
-  await page.locator('[role="tab"]', { hasText: label }).first().click()
+  // P349：页签从 role=tab 改成 `.bio-shell-ribbon-tab`；「建模 / 定义」并入「编辑」。
+  const normalized = label === '建模' || label === '定义' ? '编辑' : label
+  await page.locator('.bio-shell-ribbon-tab', { hasText: normalized }).first().click()
   await page.waitForTimeout(200)
 }
 
@@ -331,8 +335,16 @@ try {
 
   /* ── ① 手动锁定 → 顶部 toast ── */
   note('── ① 手动锁定 → 顶部 toast ──')
-  await clickTab(page, '建模')
-  await clickCommand(page, 'struct.model.toggle-lock')
+  // P7.14 起锁入口搬到状态栏（功能区不再有 struct.model.toggle-lock 按钮）。
+  await waitUntil(
+    async () =>
+      !((await page.locator('.bio-vtoast').first().textContent().catch(() => '')) ?? '').includes(
+        '正在加载模型',
+      ),
+    '视口加载完成',
+    15000,
+  )
+  await page.locator('[data-command="struct.model.toggle-lock"]').first().click()
   const lockToast = await waitToast(page, '模型已锁定')
   expect(lockToast.includes('模型已锁定'), '锁定回执出现在画布顶部 `.bio-vtoast`', lockToast)
   expect(/查看|编辑入口/.test(lockToast), '回执说明锁影响什么（不只是"已锁定"）', lockToast)

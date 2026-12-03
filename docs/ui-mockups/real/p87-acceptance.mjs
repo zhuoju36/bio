@@ -12,7 +12,7 @@
  *  2. 门式刚架基线求解 → 解锁 → 选中左柱，在柱顶施加 ux=0.01 m →
  *     文档条目 / 荷载表 / 撤销重做 → 再求解，位移与反力变化；
  *  3. 求解后模型锁定：六条施加命令零保存请求、零对话框、可读提示；
- *  4. 孤立节点：用 `POST /api/struct/nodes` 造一个点画锚点 → 模型树选中 →
+ *  4. 孤立节点：用 `POST /api/struct/joints` 造一个无引用结点 → 模型树选中 →
  *     点「强制节点位移」如实提示孤立节点不能施加、不预填目标；
  *  5. 四边简支板：选中面 → 点「强制节点位移」，面不在下拉里、给可读提示，
  *     取消后零保存请求；
@@ -449,14 +449,9 @@ try {
   await page.goto(BASE, { waitUntil: 'load', timeout: 240_000 })
   await page.waitForFunction(
     () => {
+      // P160 删除了左上 `.bio-viewport-hud`：只等成员组头出现且计数为 4。
       const header = document.querySelector('[data-group-header="members"]')
-      const hud = document.querySelector('.bio-viewport-hud')
-      return (
-        header !== null &&
-        header.textContent.includes('4') &&
-        hud !== null &&
-        hud.textContent.includes('原始构架')
-      )
+      return header !== null && header.textContent.includes('4')
     },
     null,
     { timeout: 240_000, polling: 100 },
@@ -632,16 +627,17 @@ try {
   /* ─────────── 6. 孤立节点：如实提示，不给假入口 ─────────── */
 
   const isolatedResponse = await page.evaluate(async () => {
-    const response = await fetch('/api/struct/nodes', {
+    // v7：孤立节点 = 没有被任何构件引用的 joint；建点走 /api/struct/joints。
+    const response = await fetch('/api/struct/joints', {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ action: 'create', point: [0, 0, 6] }),
+      body: JSON.stringify({ coords: [[0, 0, 6]] }),
     })
     return { status: response.status, body: await response.json().catch(() => null) }
   })
   expect(
     isolatedResponse.status === 200 && isolatedResponse.body?.ok === true,
-    '造一个孤立节点（POST /api/struct/nodes create）',
+    '造一个孤立节点（POST /api/struct/joints create）',
     JSON.stringify(isolatedResponse.body?.error ?? null),
   )
   await wait(800)

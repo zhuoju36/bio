@@ -1,25 +1,27 @@
-演示服务 PID=1643742（端口 5422，数据 /tmp/p282-struct-data）
-SERVER BiO 最小 UI 已启动: http://127.0.0.1:5422
-演示服务已启动：http://127.0.0.1:5422/
-PASS 夹具：v6 文档由 StructModelStore 生成：6
+演示服务 PID=2544407（端口 5391，数据 /tmp/p282-struct-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5391
+演示服务已启动：http://127.0.0.1:5391/
+PASS 夹具：v7 文档由 StructModelStore 生成：7
 PASS 夹具：两条面截面
 PASS 打开夹具文档（strict）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
 PASS 初始没有面构件
-PASS HTTP 创建三角面成功：{"ok":true,"action":"create","id":13,"issues":[]}
+PASS HTTP 创建三角面成功：{"ok":true,"action":"create","id":13,"member":{"id":13,"kind":"surface","joints":[1,2,3],"name":"HTTP三角面"},"joints":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[4,0,0]},{"id":3,"coords":[4,3,0]}],"iss
 PASS HTTP 返回新面构件 id：13
 PASS HTTP 创建写入了 1 个面构件
 PASS HTTP 面构件 corners = 3
 PASS HTTP 面构件 points 锚点 = 2
-PASS HTTP update 改角点/截面/材料/行为：{"ok":true,"action":"update","id":13,"issues":[]}
+PASS HTTP 建立四角面结点：{"ok":true,"action":"create","joints":[{"id":4,"coords":[8,0,0],"created":true},{"id":5,"coords":[12,0,0],"created":true},{"id":6,"coords":[12,4,0],"created":true},{"id":7,"coords":[8,4,0],"created":t
+PASS HTTP update 改角点/截面/材料/行为：{"ok":true,"action":"update","id":13,"member":{"id":13,"kind":"surface","joints":[4,5,6,7],"name":"HTTP四角面"},"joints":[{"id":4,"coords":[8,0,0]},{"id":5,"coords":[12,0,0]},{"id":6,"coords":[12,4,0]},{
 PASS HTTP update 写入截面 / 材料
 PASS HTTP update 写入面行为 plate
 PASS HTTP update 的 points 锚点随 corners 重算：[[8,0,0],[12,4,0]]
 PASS HTTP delete 删除面构件
 PASS HTTP delete 后没有面构件
 PASS undo 一次撤销删除：删除构件 #13
-PASS 再 undo 撤销 update（一条一步）：修改构件 HTTP三角面（#13）的角点
-PASS 再 undo 撤销 create（历史标签=新建面构件）：新建面构件
-PASS 三次 undo 回到零面构件
+PASS 再 undo 撤销 update（一条一步）：修改构件 HTTP三角面（#13）的面行为
+PASS 继续 undo 撤销面构件创建（第 4 步）：编辑模型
+PASS 继续 undo 撤销面构件创建（第 5 步）：新建面构件
+PASS 连续 undo 回到零面构件：5 步
 PASS HTTP 拒绝重复角点：{"ok":false,"issues":[{"code":"member-corners-duplicate","message":"新建构件（surface） 的 corners 的第 2 个与第 3 个角点 (4, 0, 0) / (4, 0, 0) 在结点容差（0.000001 m）内重合；派生会把它们合并成同
 PASS HTTP 拒绝退化/共线：{"ok":false,"issues":[{"code":"member-corners-degenerate","message":"新建构件（surface） 的 三角面的三个角点共线或面积为零（含全部重合；2×面积 = 0，最长边 4 m）：面法向无法确定（内核报 DEGENERATE_ELEMENT），雅可比
 PASS HTTP 拒绝非共面四角面：{"ok":false,"issues":[{"code":"member-corners-non-planar","message":"新建构件（surface） 的四个 corners 不共面：|e1·e3| = 0.123091（方向余弦），1→2 边长 4 m 对应离面距离 0.492366 m，超过建模容差 
@@ -32,7 +34,7 @@ PASS 浏览器：工作台画布 / 功能区加载完成
 PASS 功能区：三角形面命令存在
 PASS 功能区：四边形面命令存在
 PASS 功能区：面构件组存在
-PASS 功能区：「面构件」组标题正确
+PASS 功能区：面构件命令所在组标题正确
 PASS 回归：框架绘制命令仍在
 PASS 面参数对话框含面截面 / 材料：新建面构件 3 个角点 · 面积 6.00 m² 面截面 #11 板 t=150 #12 板 t=200 材料 #1 C30 #2 C40 面行为 壳（shell） 板（plate） 膜（membrane） 名称（可选） 取消 确定
 PASS 面参数对话框显示面积：新建面构件 3 个角点 · 面积 6.00 m² 面截面 #11 板 t=150 #12 板 t=200 材料 #1 C30 #2 C40 面行为 壳（shell） 板（plate） 膜（membrane） 名称（可选） 取消 确定
@@ -62,7 +64,7 @@ PASS 属性面板显示面厚度（物理块，与几何同时可见）：属性
 PASS 属性面板显示面行为（物理块，与几何同时可见）：属性 分析 结果 工作区 几何 属性 值 实体 构件 #14 名称 — 种类 面 单元类型 shell4 截面 板 t=150 #11 尺寸 thickness 150 mm 几何（只读） 四角面 · 4 个角点 面积：2.000 m² 法向：(0.0000, 0.0000, 1.0000) 1: (2, 0, 0) 
 PASS 面页签可改面截面（#12）
 PASS 面页签可改材料（#2）
-PASS HTTP translate 面构件成功：{"ok":true,"action":"translate","issues":[],"counts":{"members":1,"points":6,"links":0,"rigidLinks":0,"isolatedNodes":0}}
+PASS HTTP translate 面构件成功：{"ok":true,"action":"translate","issues":[],"counts":{"members":1,"points":4,"links":0,"rigidLinks":0,"isolatedNodes":0}}
 PASS 面构件角点随节点 / 角点一起移动
 PASS 表格选中面构件后 Delete 删除成功
 PASS 删除面构件后一条 undo 可用
@@ -93,4 +95,4 @@ PASS 回归：一条 undo 撤销框架绘制
 PASS 0 pageerror
 PASS 0 非预期 console error
 
-结果：88/88 通过
+结果：90/90 通过

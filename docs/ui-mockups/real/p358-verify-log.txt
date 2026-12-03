@@ -1,8 +1,8 @@
 # P358 验收日志（结构视口 CAD3D 手感 / 节点复用 / 批量删除）
 
-夹具：/home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/p358-node-reuse.project.json → /tmp/p358-acc-workspace/P358 支座节点复用/project.json
+夹具：/home/zhuoju36/software-automation/bio-wt/p24-accept/examples/bio-demo-web/examples/p358-node-reuse.project.json → /tmp/p358-acc-workspace/P358 支座节点复用/project.json
 批量删除夹具：P358 批量删除 100（100 根）/ P358 批量删除 1000（1000 根）
-服务 PID=1904865 端口 5358
+服务 PID=2545889 端口 5393
 PASS P358-00 演示服务启动（struct profile，真实 Chromium + WebGL）
 PASS P358-01 绘制夹具已打开（3 个派生结点 / 2 根构件）：{"nodes":3,"members":2}
 PASS P358-02 夹具里有 1 个支座（锚在构件 1 的 i 端）：1
@@ -13,22 +13,22 @@ PASS P358-06 平移沿屏幕平面（与 CAD3D 同值）：true
 PASS P358-07 缩放 0.9 / 旋转 1 / 平移 1（与 CAD3D 同值）：{"zoomSpeed":0.9,"rotateSpeed":1,"panSpeed":1}
 PASS P358-08 触摸单指旋转 / 双指缩放+平移（与 CAD3D 同值）：{"one":"rotate","two":"dolly-pan"}
 PASS P358-09 CAD3D 视口源码常量与结构视口逐项对照（同一套映射）
-PASS P358-10 右键拖=旋转（target / 距离不变，方位角变化）：{"rotateDelta":-1.6616688415681558,"expectedRotate":-1.661668841568155,"before":{"position":[10.11948555494282,-7.0577854492756815,6.740449766809254],"target":[3.0617001056671143,0,1.7999999523162842],"up":[0,0,1],"distance":11.136997587569956},"after":{"position":[-4.60744082533023,-6.388188184181446,6.740449766809215],"target":[3.0617001056671143,0,1.7999999523162842],"up":[0,0,1],"distance":11.136997587569889}}
+PASS P358-10 右键拖=旋转（target / 距离不变，方位角变化）：{"rotateDelta":-1.6616688415681553,"expectedRotate":-1.661668841568155,"before":{"position":[10.11948555494282,-7.057785449275672,6.740449766809262],"target":[3.0617001056671143,0,1.7999999523162842],"up":[0,0,1],"distance":11.136997587569955},"after":{"position":[-4.607440825330228,-6.388188184181457,6.740449766809221],"target":[3.0617001056671143,0,1.7999999523162842],"up":[0,0,1],"distance":11.136997587569894}}
 PASS P358-11 旋转方向与幅度和 OrbitControls（CAD3D 同一库）一致：-1.6617 vs -1.6617
-PASS P358-12 Shift+右键拖=平移（target 移动、距离不变）：2.4589728591198705
-PASS P358-13 Ctrl+右键拖=平移（不再 dolly；与 CAD3D 一致）：{"ctrlTargetMoved":1.8299882756579933,"distance":11.136997587569786}
-PASS P358-14 中键拖=平移（target 移动）：2.0459890911994405
-PASS P358-15 滚轮=缩放（距离变化、target 不变）：9.968988913274409
-PASS P358-16 memberScreenPoint 可定位构件 1：{"x":342.49793604913884,"y":386.91163024914266}
+PASS P358-12 Shift+右键拖=平移（target 移动、距离不变）：2.4589728591198723
+PASS P358-13 Ctrl+右键拖=平移（不再 dolly；与 CAD3D 一致）：{"ctrlTargetMoved":1.829988275657995,"distance":11.13699758756979}
+PASS P358-14 中键拖=平移（target 移动）：2.045989091199441
+PASS P358-15 滚轮=缩放（距离变化、target 不变）：9.968988913274407
+PASS P358-16 memberScreenPoint 可定位构件 1：{"x":342.4979360491386,"y":386.91163024914255}
 PASS P358-17 左键点击=拾取构件 1（不旋转）：{"members":1,"nodes":0,"primary":{"kind":"member","id":1},"revision":1,"lastChange":{"source":"pointer","mode":"replace","selected":1,"added":1,"removed":0,"filtered":0}}
 PASS P358-18 左键点击不移动相机
 PASS P358-19 左键拖拽=框选矩形可见（不旋转）：{"display":"block","label":"窗口选择","width":"260px"}
 PASS P358-20 框选期间相机不动（左键没有绑定旋转）
 PASS P358-21 框选选中至少一根构件：{"members":1,"nodes":2,"primary":{"kind":"member","id":1},"revision":2,"lastChange":{"source":"box","mode":"replace","selected":3,"added":2,"removed":0,"filtered":0}}
-PASS P358-22 框选模式记录 window/crossing：{"mode":"window","selectionMode":"replace","members":1,"nodes":2,"filtered":0,"ms":13.8}
+PASS P358-22 框选模式记录 window/crossing：{"mode":"window","selectionMode":"replace","members":1,"nodes":2,"filtered":0,"ms":13.5}
 PASS P358-23 进入框架点画模式：{"changed":true,"active":true,"message":"点取构件起点（Esc / 右键取消）"}
-PASS P358-24 支座节点 / 目标节点可投影为画布坐标：{"support":{"x":355.376822977277,"y":499.936925584915},"target":{"x":615.9737132052433,"y":146.61782104940139}}
-PASS P358-25 第一点吸附到支座节点（坐标 [0,0,0]）：{"mode":"member","stage":"awaiting-end","start":[0,0,0],"points":[],"startRef":null,"cursor":{"kind":"node","point":[0,0,0],"ref":{"kind":"node","id":1},"screen":[355.3768229772769,499.9369255849152],"distance":0.000026366422364353132},"error":null}
+PASS P358-24 支座节点 / 目标节点可投影为画布坐标：{"support":{"x":355.3768229772768,"y":499.9369255849148},"target":{"x":615.9737132052436,"y":146.61782104940153}}
+PASS P358-25 第一点吸附到支座节点（坐标 [0,0,0]）：{"mode":"member","stage":"awaiting-end","start":[0,0,0],"points":[],"startRef":null,"cursor":{"kind":"node","point":[0,0,0],"ref":{"kind":"node","id":1},"screen":[355.3768229772768,499.936925584915],"distance":0.0000263664225615122},"error":null}
 PASS P358-26 构件参数对话框预填毫米级长度（7.103…）：[{"text":"新建框架类型框架截面#1 竖向框架 500×500材料#3 C30长度（m）取消确定","length":"7.103"}]
 PASS P358-27 新建框架成功（HTTP 200）：200
 PASS P358-28 派生结点数不增加（没有新建重合结点）：3 → 3
@@ -44,7 +44,7 @@ PASS P358-37 批量删除 100：引用清单一次批量查：{"single":0,"batch
 PASS P358-38 批量删除 100：/api/state 请求数为常数（≤2）：1
 PASS P358-39 批量删除 100：模型重建次数为常数（≤2，不随 N 增长）：2
 PASS P358-40 批量删除 100：构件已全部删除：0
-  批量删除 100 耗时 1548 ms；state 请求 1；模型重建 2 次
+  批量删除 100 耗时 1413 ms；state 请求 1；模型重建 2 次
 PASS P358-41 批量删除 100：一次 undo 恢复全部：{"undo":200,"members":100}
 PASS P358-34 1000 构件夹具已打开：1000
 PASS P358-35 批量删除 1000：只发 1 个 batch-remove：1
@@ -53,9 +53,9 @@ PASS P358-37 批量删除 1000：引用清单一次批量查：{"single":0,"batc
 PASS P358-38 批量删除 1000：/api/state 请求数为常数（≤2）：1
 PASS P358-39 批量删除 1000：模型重建次数为常数（≤2，不随 N 增长）：2
 PASS P358-40 批量删除 1000：构件已全部删除：0
-  批量删除 1000 耗时 7750 ms；state 请求 1；模型重建 2 次
+  批量删除 1000 耗时 2826 ms；state 请求 1；模型重建 2 次
 PASS P358-41 批量删除 1000：一次 undo 恢复全部：{"undo":200,"members":1000}
-PASS P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1548,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":7750,"stateReads":1,"rebuilds":2}}
+PASS P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1413,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":2826,"stateReads":1,"rebuilds":2}}
 PASS P358-44 平台默认阻止浏览器原生右键菜单
 PASS P358-45 右键拖拽结束不弹自定义菜单
 PASS P358-46 右键点击仍弹自定义菜单
@@ -74,22 +74,22 @@ P358 验收：55/55 通过
 - [x] P358-07 缩放 0.9 / 旋转 1 / 平移 1（与 CAD3D 同值）：{"zoomSpeed":0.9,"rotateSpeed":1,"panSpeed":1}
 - [x] P358-08 触摸单指旋转 / 双指缩放+平移（与 CAD3D 同值）：{"one":"rotate","two":"dolly-pan"}
 - [x] P358-09 CAD3D 视口源码常量与结构视口逐项对照（同一套映射）
-- [x] P358-10 右键拖=旋转（target / 距离不变，方位角变化）：{"rotateDelta":-1.6616688415681558,"expectedRotate":-1.661668841568155,"before":{"position":[10.11948555494282,-7.0577854492756815,6.740449766809254],"target":[3.0617001056671143,0,1.7999999523162842],"up":[0,0,1],"distance":11.136997587569956},"after":{"position":[-4.60744082533023,-6.388188184181446,6.740449766809215],"target":[3.0617001056671143,0,1.7999999523162842],"up":[0,0,1],"distance":11.136997587569889}}
+- [x] P358-10 右键拖=旋转（target / 距离不变，方位角变化）：{"rotateDelta":-1.6616688415681553,"expectedRotate":-1.661668841568155,"before":{"position":[10.11948555494282,-7.057785449275672,6.740449766809262],"target":[3.0617001056671143,0,1.7999999523162842],"up":[0,0,1],"distance":11.136997587569955},"after":{"position":[-4.607440825330228,-6.388188184181457,6.740449766809221],"target":[3.0617001056671143,0,1.7999999523162842],"up":[0,0,1],"distance":11.136997587569894}}
 - [x] P358-11 旋转方向与幅度和 OrbitControls（CAD3D 同一库）一致：-1.6617 vs -1.6617
-- [x] P358-12 Shift+右键拖=平移（target 移动、距离不变）：2.4589728591198705
-- [x] P358-13 Ctrl+右键拖=平移（不再 dolly；与 CAD3D 一致）：{"ctrlTargetMoved":1.8299882756579933,"distance":11.136997587569786}
-- [x] P358-14 中键拖=平移（target 移动）：2.0459890911994405
-- [x] P358-15 滚轮=缩放（距离变化、target 不变）：9.968988913274409
-- [x] P358-16 memberScreenPoint 可定位构件 1：{"x":342.49793604913884,"y":386.91163024914266}
+- [x] P358-12 Shift+右键拖=平移（target 移动、距离不变）：2.4589728591198723
+- [x] P358-13 Ctrl+右键拖=平移（不再 dolly；与 CAD3D 一致）：{"ctrlTargetMoved":1.829988275657995,"distance":11.13699758756979}
+- [x] P358-14 中键拖=平移（target 移动）：2.045989091199441
+- [x] P358-15 滚轮=缩放（距离变化、target 不变）：9.968988913274407
+- [x] P358-16 memberScreenPoint 可定位构件 1：{"x":342.4979360491386,"y":386.91163024914255}
 - [x] P358-17 左键点击=拾取构件 1（不旋转）：{"members":1,"nodes":0,"primary":{"kind":"member","id":1},"revision":1,"lastChange":{"source":"pointer","mode":"replace","selected":1,"added":1,"removed":0,"filtered":0}}
 - [x] P358-18 左键点击不移动相机
 - [x] P358-19 左键拖拽=框选矩形可见（不旋转）：{"display":"block","label":"窗口选择","width":"260px"}
 - [x] P358-20 框选期间相机不动（左键没有绑定旋转）
 - [x] P358-21 框选选中至少一根构件：{"members":1,"nodes":2,"primary":{"kind":"member","id":1},"revision":2,"lastChange":{"source":"box","mode":"replace","selected":3,"added":2,"removed":0,"filtered":0}}
-- [x] P358-22 框选模式记录 window/crossing：{"mode":"window","selectionMode":"replace","members":1,"nodes":2,"filtered":0,"ms":13.8}
+- [x] P358-22 框选模式记录 window/crossing：{"mode":"window","selectionMode":"replace","members":1,"nodes":2,"filtered":0,"ms":13.5}
 - [x] P358-23 进入框架点画模式：{"changed":true,"active":true,"message":"点取构件起点（Esc / 右键取消）"}
-- [x] P358-24 支座节点 / 目标节点可投影为画布坐标：{"support":{"x":355.376822977277,"y":499.936925584915},"target":{"x":615.9737132052433,"y":146.61782104940139}}
-- [x] P358-25 第一点吸附到支座节点（坐标 [0,0,0]）：{"mode":"member","stage":"awaiting-end","start":[0,0,0],"points":[],"startRef":null,"cursor":{"kind":"node","point":[0,0,0],"ref":{"kind":"node","id":1},"screen":[355.3768229772769,499.9369255849152],"distance":0.000026366422364353132},"error":null}
+- [x] P358-24 支座节点 / 目标节点可投影为画布坐标：{"support":{"x":355.3768229772768,"y":499.9369255849148},"target":{"x":615.9737132052436,"y":146.61782104940153}}
+- [x] P358-25 第一点吸附到支座节点（坐标 [0,0,0]）：{"mode":"member","stage":"awaiting-end","start":[0,0,0],"points":[],"startRef":null,"cursor":{"kind":"node","point":[0,0,0],"ref":{"kind":"node","id":1},"screen":[355.3768229772768,499.936925584915],"distance":0.0000263664225615122},"error":null}
 - [x] P358-26 构件参数对话框预填毫米级长度（7.103…）：[{"text":"新建框架类型框架截面#1 竖向框架 500×500材料#3 C30长度（m）取消确定","length":"7.103"}]
 - [x] P358-27 新建框架成功（HTTP 200）：200
 - [x] P358-28 派生结点数不增加（没有新建重合结点）：3 → 3
@@ -114,7 +114,7 @@ P358 验收：55/55 通过
 - [x] P358-39 批量删除 1000：模型重建次数为常数（≤2，不随 N 增长）：2
 - [x] P358-40 批量删除 1000：构件已全部删除：0
 - [x] P358-41 批量删除 1000：一次 undo 恢复全部：{"undo":200,"members":1000}
-- [x] P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1548,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":7750,"stateReads":1,"rebuilds":2}}
+- [x] P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1413,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":2826,"stateReads":1,"rebuilds":2}}
 - [x] P358-44 平台默认阻止浏览器原生右键菜单
 - [x] P358-45 右键拖拽结束不弹自定义菜单
 - [x] P358-46 右键点击仍弹自定义菜单

@@ -1,8 +1,8 @@
-夹具：v6，5 构件 / 1 连接
-演示服务就绪 http://127.0.0.1:5179/
+夹具：v7，6 构件 / 1 连接
+演示服务就绪 http://127.0.0.1:5396/
 PASS 夹具：文档校验请求 200：200
 PASS 夹具：混合模型无 error（面 / 体块 / 连接 / 支座 / 编组都合法）：[]
-PASS 夹具：混合模型严格打开成功：200
+PASS 夹具：混合模型严格打开成功：200 {"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
 PASS 导出全部（m / kind）：200：200
 PASS 导出全部：ok:true
 PASS 文件名以 .dxf 结尾：P117 混合模型.dxf
@@ -72,16 +72,16 @@ PASS 往返导出（不含支座/结点）：200：200
 PASS 往返导入 apply：200：200
 PASS 往返导入：frames 2 / links 1（FRAME / LINK 回读成功）：{"frames":2,"links":1,"faces":0,"triangles":0,"quads":0,"membersBefore":5,"membersAfter":7,"linksBefore":1,"linksAfter":2,"memberIds":[12,13],"linkIds":[14],"faceIds":[]}
 PASS 往返导入：SURFACE（1 多段线）+ SOLID（18 线）如实记 layer-ignored skipped：{"skippedCodes":["layer-ignored"],"total":19}
-导入后 /api/state：status=200 origin=workbench members=7 error=
+导入后 /api/state：status=200 origin=workbench members=9 error=
 PASS 往返导入后 /api/state 200：200
 PASS 往返导入：新增 2 根框架（FRAME-F1/F2）：2
 PASS 往返导入：FRAME-F1 坐标回到源 (0,0,0)-(6,0,0)（1e-6 m）：[[0,0,0],[6,0,0]]
 PASS 往返导入后一步撤销：200：200
-撤销后 /api/state：status=200 origin=workbench members=5 error=
+撤销后 /api/state：status=200 origin=workbench members=6 error=
 PASS 撤销后 /api/state 200：200
-PASS 撤销后回到夹具（5 构件 + 1 连接）：5/1
-页面加载后 /api/state：status=200 origin=workbench members=5 error=
-PASS 页面加载后工作台仍是夹具模型（5 构件）：5
+PASS 撤销后回到夹具（5 构件 + 1 连接，v7 连接并入 members）：6/1
+页面加载后 /api/state：status=200 origin=workbench members=6 error=
+PASS 页面加载后工作台仍是夹具模型（5 构件）：6
 PASS 文件页出现「导出 DXF…」命令
 PASS 命令标题为「导出 DXF…」
 PASS 导出 DXF 对话框已打开
@@ -100,7 +100,7 @@ PASS 下载文件：section 模式图层 FRAME-10
 PASS 下载文件：section 模式图层 SURFACE-11
 PASS 下载文件：包含支座 / 结点图层
 PASS 下载文件：mm 坐标 ×1000（含 points3d）
-PASS 导出后界面出现文件名（提示 / 状态栏）：档里还没有工况或组合：点「定义 → 工况…」新建。结果▾尚未求解点「求解」（F5）后这里显示结果。尚未求解，暂无可校核的反力。工作区▾工作区项目刷新项目 · /tmp/p117-dxf-workspace空目录只读 · 不创建、不修改、不删除文件已导出 P117 混合模型.dxf：46 个图元、6 个图层，跳过 10 项。左栏右栏底栏设置改动即时生效，无需保存✕设置即时生效完成
+PASS 导出后界面出现文件名（提示 / 状态栏）：件，或选择截面/材料。几何没有可显示的几何属性物理没有可显示的物理属性荷载当前选择没有可显示的荷载荷载在「荷载」页编辑；这里只读显示作用于当前选择的荷载。锁定选中：节点 0 · 框架 0 · 面 0 · 体块 0已导出 P117 混合模型.dxf：46 个图元、6 个图层，跳过 10 项。尚未求解单位：m · kN法律声明左栏右栏底栏设置改动即时生效，无需保存✕设置即时生效完成
     
   
 
@@ -127,15 +127,22 @@ PASS 页面无意外 4xx/5xx（空模型导出的 422 已预期）
 
 服务端日志（末尾 40 行）：
 [bio-demo] 工作区根 1 个；默认根 /tmp/p117-dxf-workspace；配置 /tmp/p117-dxf-data/workspace-roots.json
-bio 最小 UI 已启动: http://127.0.0.1:5179
+[bio-demo] 几何后端：wasm（BIO_GEOMETRY_RUNTIME=auto：原生后端不可用（未设置 BIO_OCCT_NATIVE_BIN（原生 sidecar 路径）），按 auto 约定使用 wasm（原因在此记录，非静默降级））
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+BiO 最小 UI 已启动: http://127.0.0.1:5396
+求解结果目录: /tmp/p117-dxf-data/struct-results
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
-装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 5 ms（cpu 15 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 4 ms（cpu 5 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 11 ms）
-[bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 2 ms）
+装配: bio-plugin-ai, bio-plugin-viewport, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-steel-design, bio-plugin-concrete-design, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 5 ms（cpu 7 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame （revision 命中，未重新派生/拼表）0 ms（cpu 0 ms）
+[bio-demo] /api/state 构建 #4 workspace=portal-frame 1 ms（cpu 1 ms）
+[bio-demo] /api/state 构建 #5 workspace=portal-frame 1 ms（cpu 1 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p117-dxf-nomodule-workspace；配置 /tmp/p117-dxf-nomodule-data/workspace-roots.json
-bio 最小 UI 已启动: http://127.0.0.1:5180
+[bio-demo] 几何后端：wasm（BIO_GEOMETRY_RUNTIME=auto：原生后端不可用（未设置 BIO_OCCT_NATIVE_BIN（原生 sidecar 路径）），按 auto 约定使用 wasm（原因在此记录，非静默降级））
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+BiO 最小 UI 已启动: http://127.0.0.1:5397
+求解结果目录: /tmp/p117-dxf-nomodule-data/struct-results
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
-装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 43 ms（cpu 45 ms）
+装配: bio-plugin-ai, bio-plugin-viewport, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-steel-design, bio-plugin-concrete-design, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 153 ms（cpu 88 ms）

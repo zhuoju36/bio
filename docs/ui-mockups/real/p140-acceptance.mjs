@@ -32,6 +32,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { v6BaseOf, v7FromV6 } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -156,7 +157,8 @@ const stateDocument = async (base) => (await api(base, 'api/struct/state')).body
  *   「有 warning 时状态项显示警告、点击打开校验问题」。
  */
 function buildBeamFixture(base, options = {}) {
-  const documentFixture = structuredClone(base)
+  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
+  const documentFixture = v6BaseOf(base)
   const beam =
     documentFixture.members.find((member) => member.id === 2) ?? documentFixture.members[0]
   documentFixture.name = 'P140 状态栏验收'
@@ -214,7 +216,11 @@ function buildBeamFixture(base, options = {}) {
   ]
   documentFixture.loadCombinations = []
   documentFixture.isolatedNodes = undefined
-  return documentFixture
+  const migrated = v7FromV6(documentFixture)
+  // v7 没有 vertices；`warn` 分支仍要触发 `member-vertices-ignored`，
+  // 迁移会丢掉这个 v6 字段，所以在迁移结果上显式补回（校验器仍会报 warning）。
+  if (options.warn === true) migrated.members[0].vertices = [[0, 0, 0], [1, 1, 1]]
+  return migrated
 }
 
 async function openFixture(base, documentFixture) {
@@ -427,19 +433,19 @@ try {
   /* ── ④ 未锁普通色 → 锁定后红色显著 ── */
   note('── ④ 锁定态：普通色 → 红色（文字/边框/浅红底）──')
   const unlockedLock = await statusItemState(page, LOCK_COMMAND)
-  expect(unlockedLock !== null && unlockedLock.text === '锁定模型', '未锁时文案「锁定模型」', unlockedLock?.text ?? '')
+  expect(unlockedLock !== null && unlockedLock.text === '锁定', '未锁时文案「锁定」', unlockedLock?.text ?? '')
   expect(unlockedLock !== null && !unlockedLock.className.includes('is-error'), '未锁时不是 error 态')
   expect(unlockedLock !== null && unlockedLock.color !== ERROR_RED, '未锁时不是红字', unlockedLock?.color ?? '')
 
   await clickCommand(page, LOCK_COMMAND)
   await waitUntil(
-    async () => ((await statusItemState(page, LOCK_COMMAND))?.text ?? '').includes('已锁定'),
-    '锁定后状态项文案变「已锁定」',
+    async () => ((await statusItemState(page, LOCK_COMMAND))?.text ?? '').includes('解锁'),
+    '锁定后状态项文案变「解锁」',
     15_000,
   )
   await waitUntil(async () => backendLocked(BASE), '服务端锁真的写上了', 15_000)
   const lockedLock = await statusItemState(page, LOCK_COMMAND)
-  expect(lockedLock !== null && lockedLock.text.includes('已锁定'), '锁定文案含「已锁定」', lockedLock?.text ?? '')
+  expect(lockedLock !== null && lockedLock.text.includes('解锁'), '锁定文案含「解锁」', lockedLock?.text ?? '')
   expect(lockedLock !== null && lockedLock.className.includes('is-error'), '锁定后是 error 态')
   expect(lockedLock !== null && lockedLock.color === ERROR_RED, '锁定文字是红色', lockedLock?.color ?? '')
   expect(lockedLock !== null && lockedLock.borderColor === ERROR_RED, '锁定边框是红色', lockedLock?.borderColor ?? '')
@@ -456,7 +462,7 @@ try {
   await clickCommand(page, LOCK_COMMAND)
   await waitUntil(async () => !(await backendLocked(BASE)), '再次点击解锁（无结果不弹确认）', 15_000)
   const unlockedAgain = await statusItemState(page, LOCK_COMMAND)
-  expect(unlockedAgain !== null && unlockedAgain.text === '锁定模型', '解锁后文案回到「锁定模型」')
+  expect(unlockedAgain !== null && unlockedAgain.text === '锁定', '解锁后文案回到「锁定」')
   expect(unlockedAgain !== null && !unlockedAgain.className.includes('is-error'), '解锁后不再是 error 态')
 
   /* ── ⑤ 求解前「未求解」→ 求解完成 ── */
@@ -472,7 +478,7 @@ try {
   expect(doneStatus !== null && /求解完成/.test(doneStatus.text), '求解后显示「求解完成」+ 耗时', doneStatus?.text ?? '')
   expect(doneStatus !== null && doneStatus.className.includes('is-ok'), '完成后状态项是 ok 色')
   await waitUntil(
-    async () => ((await statusItemState(page, LOCK_COMMAND))?.text ?? '').includes('已锁定'),
+    async () => ((await statusItemState(page, LOCK_COMMAND))?.text ?? '').includes('解锁'),
     '求解成功后自动锁定（状态项变红）',
     30_000,
   )

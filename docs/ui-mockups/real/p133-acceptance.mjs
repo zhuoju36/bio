@@ -25,6 +25,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -124,11 +125,12 @@ async function api(path, options = {}) {
 }
 
 const stateDocument = async () => (await api('api/struct/state')).body
-const membersOf = (state) => state?.document?.members ?? []
+// `/api/struct/state.document` 是 v7；断言仍按 v6 的 points / corners 读几何。
+const membersOf = (state) => withV6Geometry(state?.document)?.members ?? []
 const memberOf = (state, id) => membersOf(state).find((member) => Number(member?.id) === id)
 const pointsOf = (state, id) => memberOf(state, id)?.points ?? []
-const supportsOf = (state) => state?.document?.supports ?? []
-const patternsOf = (state) => state?.document?.patterns ?? []
+const supportsOf = (state) => withV6Geometry(state?.document)?.supports ?? []
+const patternsOf = (state) => withV6Geometry(state?.document)?.patterns ?? []
 const loadCount = (state) => patternsOf(state).reduce((sum, pattern) => sum + (pattern.loads?.length ?? 0), 0)
 const undoSteps = (state) => Number(state?.history?.undoSteps ?? 0)
 
@@ -311,7 +313,8 @@ try {
   await waitUntil(async () => (await stateDocument())?.document?.members?.length === 4, '页面已打开 portal-frame', 30000)
 
   /* ── 功能区：命令存在；空选禁用并说明 ── */
-  await page.click('[data-tab="model"]')
+  // P349：变换组在「编辑」页签（旧 model 页签已不存在）。
+  await page.locator('.bio-shell-ribbon-tab[data-tab="define"]').first().click()
   await page.waitForTimeout(250)
   expect((await commandButton(page, MIRROR_COMMAND).count()) === 1, '功能区有「镜像复制…」命令')
   expect(
@@ -336,8 +339,8 @@ try {
   const toolNames = (tools.body?.tools ?? []).map((tool) => tool.name)
   expect(toolNames.includes('struct.mirror_copy'), '工具表包含 struct.mirror_copy')
   expect(
-    (tools.body?.tools ?? []).filter((tool) => tool.name.startsWith('struct.')).length === 27,
-    '工具表有 27 个 struct 工具',
+    (tools.body?.tools ?? []).filter((tool) => tool.name.startsWith('struct.')).length === 75,
+    '工具表有 75 个 struct 工具',
     String((tools.body?.tools ?? []).filter((tool) => tool.name.startsWith('struct.')).length),
   )
 
@@ -557,9 +560,13 @@ try {
 
   /* ── ⑥ 支座 / 荷载复制与切换关闭 ── */
   note('── ⑥ 支座 / 荷载复制与切换关闭 ──')
-  const addedSupport = await api('api/struct/restraints', {
+  // v7 支座锚 joint（旧的 /api/struct/restraints 已 404）。
+  const supportBase = await stateDocument()
+  const supportMember = supportBase.document.members.find((member) => Number(member.id) === 2)
+  const supportJoint = supportMember.joints[supportMember.joints.length - 1]
+  const addedSupport = await api('api/struct/supports', {
     method: 'POST',
-    body: JSON.stringify({ action: 'create', support: { member: 2, end: 'j', preset: 'pinned' } }),
+    body: JSON.stringify({ joint: supportJoint, preset: 'pinned' }),
   })
   expect(
     addedSupport.status === 200 && addedSupport.body?.ok === true,

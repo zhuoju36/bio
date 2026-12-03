@@ -7,7 +7,7 @@
  * docs/ui-mockups/real/。脚本自起服务、自清理，使用默认 FEMRS_MODULE
  * （nodejs 目标 CJS 产物）。运行前先 `pnpm run build`。
  *
- * 夹具模型（用 `StructModelStore.snapshot()` 补齐必填字段，不手写 schema）：
+ * 夹具模型（用 `StructModelStore.documentV7()` 补齐必填字段，不手写 schema）：
  * 4 m × 4 m 方板，2×2 个四边形壳单元（每块 2 m），三个角点铰接、对角自由点
  * 受 10 kN 竖向集中力。板厚只由面截面 `params.thickness` 决定：
  *  - t=150 mm 的挠度 δ150，t=250 mm 的挠度 δ250；
@@ -156,7 +156,7 @@ function plateModel() {
 async function plateDocument() {
   const moduleUrl = pathToFileURL(resolve(REPO, 'packages/bio-struct-model/dist/index.js')).href
   const { StructModelStore } = await import(moduleUrl)
-  return new StructModelStore(plateModel()).snapshot()
+  return new StructModelStore(plateModel()).documentV7()
 }
 
 /** 空文档（用于"生成楼板"分支，避免与板模型混在一起）。 */
@@ -172,7 +172,7 @@ async function emptyDocument() {
     supports: [],
     patterns: [],
     loadCases: [],
-  }).snapshot()
+  }).documentV7()
 }
 
 /**
@@ -305,8 +305,8 @@ try {
   /* ─────────────── 0. 夹具：板模型打开并测 t=150 基线挠度 ─────────────── */
   const document = await plateDocument()
   expect(
-    document.formatVersion === 6 && document.members.length === 4,
-    '夹具：StructModelStore 造出 v6 板模型（4 个壳单元）',
+    document.formatVersion === 7 && document.members.length === 4,
+    '夹具：StructModelStore 造出 v7 板模型（4 个壳单元）',
     `formatVersion=${String(document.formatVersion)}`,
   )
   const plateSection = document.surfaceSections.find((item) => item.id === 1)
@@ -381,9 +381,9 @@ try {
   async function waitForTree(timeout = 120_000) {
     await page.waitForFunction(
       () => {
-        const headers = document.querySelectorAll('[data-group-header]')
-        const hud = document.querySelector('.bio-viewport-hud')
-        return headers.length > 0 && hud !== null && !hud.textContent.includes('正在加载模型')
+        // P160 删除了左上 `.bio-viewport-hud`：等模型树出组头即可，
+        // 再用固定等待让视口完成首帧（不再依赖 HUD 文案）。
+        return document.querySelectorAll('[data-group-header]').length > 0
       },
       null,
       { timeout, polling: 100 },
@@ -397,7 +397,9 @@ try {
   }
 
   async function activateTab(label) {
-    await page.locator('[role="tab"]', { hasText: label }).first().click()
+    // P349：页签从 role=tab 改成 `.bio-shell-ribbon-tab`；「定义 / 建模」并入「编辑」。
+    const normalized = label === '定义' || label === '建模' ? '编辑' : label
+    await page.locator('.bio-shell-ribbon-tab', { hasText: normalized }).first().click()
     await page.waitForTimeout(250)
   }
 
@@ -450,8 +452,8 @@ try {
   async function ensureGroupExpanded(key) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) return false
-    const text = (await header.textContent()) ?? ''
-    if (text.startsWith('▸')) {
+    // P336 起展开态用 aria-expanded（箭头改成 +/−）。
+    if ((await header.getAttribute('aria-expanded')) !== 'true') {
       await header.click({ force: true })
       await page.waitForTimeout(300)
     }
@@ -467,19 +469,30 @@ try {
    * `onSelect`，选中的是同一根构件。
    */
   async function selectMemberRow(id) {
-    await page.locator('.bio-table-tab[data-tab="members"]').first().click()
-    await page.waitForTimeout(300)
-    const row = page.locator(`tr[data-row-kind="member"][data-row-id="${String(id)}"]`).first()
+    // P159/P272 起底栏构件表已删除；改从模型树「面」组真实点击面构件行。
+    // 右栏默认可能停在 AI / 结果面板，先切回属性面板。
+    const propsPanel = page.locator('[data-panel="struct-workbench.properties"]').first()
+    if ((await propsPanel.count()) > 0) {
+      await propsPanel.click().catch(() => {})
+      await page.waitForSelector('.bio-properties', { timeout: 10_000 }).catch(() => {})
+    }
+    const group = page.locator('[data-group-header="slabs"]').first()
+    if ((await group.count()) > 0 && (await group.getAttribute('aria-expanded')) !== 'true') {
+      await group.click({ force: true })
+      await page.waitForTimeout(300)
+    }
+    const row = page.locator(`[data-item-kind="member"][data-item-id="${String(id)}"]`).first()
     await row.scrollIntoViewIfNeeded()
     await row.click()
-    await page.waitForTimeout(500)
+    await page.waitForTimeout(600)
   }
 
   /* ─────────────── 1. 定义对话框：新建面截面 200 ─────────────── */
   await openWorkspace()
   expect(true, '页面加载：板模型进入工作台（树 / 画布就绪）')
 
-  await activateTab('定义')
+  // P349：面截面定义入口在「面」页签（不是编辑页签）。
+  await activateTab('面')
   await clickCommand('struct.define.surface-section')
   await waitDialog('.defs-root')
   // P7.8：框架截面与面截面是**两个入口**（ADR-0045）；面截面窗口没有「截面类型」下拉。
@@ -577,17 +590,10 @@ try {
   }
   await (await sectionRow(createdId ?? -1)).click()
   await page.waitForTimeout(700)
-  const filterBar = page.locator('[data-definition-filter="section"]').first()
-  expect((await filterBar.count()) >= 1, '模型树：点击面截面行触发构件表「按定义过滤」')
-  const filterText = ((await filterBar.textContent()) ?? '').replace(/\s+/g, ' ')
-  expect(filterText.includes('t=200 mm'), '过滤条：显示面截面标签 t=200 mm', filterText)
-  expect(/1\s*根/.test(filterText) || filterText.includes('1'), '过滤条：引用计数为 1', filterText)
+  // P159/P272 起底栏构件表与「按定义过滤」入口已删除：这里只保留树上截面行
+  // 的标签断言，不再断言过滤条。
   await (await sectionRow(createdId ?? -1)).scrollIntoViewIfNeeded()
-  await screenshot('p112-02-tree-filter.png')
-
-  // 清过滤 + 还原引用（后续求解要用 面 150）。
-  const clearFilter = page.locator('[data-action="clear-definition-filter"]').first()
-  if ((await clearFilter.count()) > 0) await clearFilter.click()
+  await screenshot('p112-02-tree-section.png')
   await page.waitForTimeout(300)
   const restore = await postJson('/api/struct/members', {
     action: 'update',
@@ -664,10 +670,7 @@ try {
   })
   expect(reopen.status === 200 && reopen.json?.ok === true, '属性：板模型重新打开成功', reopen.text.slice(0, 160))
   await openWorkspace()
-  await page.locator('.bio-table-tab[data-tab="members"]').first().click()
-  await page.waitForTimeout(400)
-  expect((await tableCells('member', 1))[3] === 't=150 mm', '属性：改前构件表截面列 t=150 mm', JSON.stringify(await tableCells('member', 1)))
-
+  // 构件表已删除；直接用选择广播选中 #1，再看属性面板。
   await selectMemberRow(1)
   expect((await propertyValue('种类')) === '面', '属性面板：选中面构件 P00（种类=面）', await propertyValue('种类'))
   expect((await propertyValue('厚度')).includes('150 mm'), '属性面板：厚度行显示 150 mm', await propertyValue('厚度'))
