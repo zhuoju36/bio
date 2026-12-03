@@ -253,3 +253,42 @@ test('resetViewExtras：一次 emit 清掉全部附加显示，但不改变选�
     store.timeHistories = null
   }
 })
+
+test('resetViewExtras({fitCamera:true})（P360）：干净状态也 emit 并请求 fit all，命令路径不变', () => {
+  const saved = snapshot()
+  const revisionBefore = store.viewResetRevision
+  try {
+    // 干净状态（只有首帧的默认值）。
+    store.resultView = 'none'
+    store.showPointLoads = false
+    store.showFrameLoads = false
+    store.showSurfaceLoads = false
+    store.showGravity = false
+    store.showLabels = false
+    store.showUndeformed = false
+    store.deformationContour = 'magnitude'
+    store.frameStressComponent = 'axial'
+    store.modeOrder = 1
+    store.resultStep = 1
+    store.hiddenMemberIds = new Set()
+
+    let events = 0
+    const unsubscribe = store.subscribe(() => {
+      events += 1
+    })
+    // 手动命令（无选项）仍是"没改就不 emit"，相机由命令自己 fit。
+    assert.equal(store.resetViewExtras(), false)
+    assert.equal(events, 0)
+    // 程序触发（解锁 / 求解收尾）：即使状态已干净，也要请求视口 fit all。
+    assert.equal(store.resetViewExtras({ fitCamera: true }), true)
+    assert.equal(events, 1)
+    assert.equal(store.viewResetRevision, revisionBefore + 1)
+    // 非法选项不放行相机请求（旧调用方误传字符串也不能乱动相机）。
+    assert.equal(store.resetViewExtras('yes'), false)
+    assert.equal(store.viewResetRevision, revisionBefore + 1)
+    unsubscribe()
+  } finally {
+    restore(saved)
+    store.viewResetRevision = revisionBefore
+  }
+})
