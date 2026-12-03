@@ -77,32 +77,30 @@ test('弹簧输入：空串按 0，负值 / 非数在摘要里按 0（不污染�
 })
 
 test('保存 payload：旧预设显式带 fixed，弹簧只在正刚度时出现', () => {
+  // v7：支座直接锚 joint（请求体就是 {joint,preset,...}，不再包 action/support）。
   const fixed = buildSupportCreatePayload(
-    { member: 3, end: 'j' },
+    { joint: 3 },
     { preset: 'pinned', fixed: 0b111, springs: ['0', '0', '0', '0', '0', '0'] },
   )
   assert.equal(fixed.ok, true)
   if (!fixed.ok) return
-  assert.deepEqual(fixed.payload, {
-    action: 'create',
-    support: { member: 3, end: 'j', preset: 'pinned', fixed: 0b111 },
-  })
+  assert.deepEqual(fixed.payload, { joint: 3, preset: 'pinned', fixed: 0b111 })
 
   const custom = buildSupportCreatePayload(
-    { member: 1, end: 'i' },
+    { joint: 1 },
     { preset: 'custom', fixed: 0b100001 },
   )
   assert.equal(custom.ok, true)
   if (!custom.ok) return
-  assert.equal(custom.payload.support.fixed, 0b100001)
+  assert.equal(custom.payload.fixed, 0b100001)
 
   const mixed = buildSupportCreatePayload(
-    { member: 2, end: 'i' },
+    { joint: 2 },
     { preset: 'custom', fixed: 0b000001, springs: ['0', '0', '5e5', '0', '0', '0'] },
   )
   assert.equal(mixed.ok, true)
   if (!mixed.ok) return
-  assert.deepEqual(mixed.payload.support.springs, [0, 0, 5e5, 0, 0, 0])
+  assert.deepEqual(mixed.payload.springs, [0, 0, 5e5, 0, 0, 0])
 })
 
 test('保存 payload：空自定义 / 弹簧预设无刚度 / 负刚度被前置拦下', () => {

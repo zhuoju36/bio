@@ -300,9 +300,17 @@ test('resolveSelectionTargets：按 joint id 解析，构件按种类分类', ()
     },
     'nodal',
   )
-  assert.deepEqual(nodal.targets.memberIds, [1, 3, 6])
-  assert.deepEqual(nodal.targets.surfaceIds, [2])
-  assert.equal(nodal.compatible, 6)
+  // v7：结点荷载 / 强制位移的目标一律是 **joint id**（构件端部也换算成 joint），
+  // 不再把构件 / 面留在 memberIds / surfaceIds 里让服务端按坐标猜锚点。
+  assert.deepEqual(nodal.targets.memberIds, [])
+  assert.deepEqual(nodal.targets.surfaceIds, [])
+  assert.deepEqual(
+    [...nodal.targets.jointIds].sort((left, right) => left - right),
+    [originId, sharedId].sort((left, right) => left - right),
+  )
+  // 成员 1 / 2 / 3 的端部与节点 origin / shared 去重后落成 2 个 joint；
+  // 成员 6 没有几何（夹具缺 points）→ 没有可锚 joint，按不兼容跳过。
+  assert.equal(nodal.compatible, 5)
   assert.ok(nodal.notes.length > 0)
 
   const line = resolveSelectionTargets(document, { members: [1, 4, 999], nodes: [originId] }, 'line')
