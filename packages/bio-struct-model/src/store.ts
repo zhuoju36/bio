@@ -7,6 +7,7 @@ import {
   COMBINATION_KINDS,
   DISPLACEMENT_COMPONENT_KEYS,
   FORMAT_VERSION,
+  FORMAT_VERSION_V7,
   isCombinationCategory,
   LOAD_DIRECTIONS,
   MEMBER_ENDS,
@@ -29,7 +30,9 @@ import {
   supportAxesResiduals,
   sectionCategoryOfMemberKind,
   timeFunctionWaveformIssues,
+  toV6View,
   validateProjectDocument,
+  validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
@@ -39,22 +42,29 @@ import type {
   DocumentRigidLink,
   DocumentLoadCombination,
   DocumentMember,
+  DocumentMemberV7,
+  DocumentRigidLinkV7,
   DocumentTimeSeriesLoad,
   Group,
+  GroupV7,
+  Joint,
   Load,
   LoadPattern,
+  LoadPatternV7,
   MassSourceDef,
   MaterialDef,
   MemberEnd,
   MemberTaper,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
   ResponseSpectrumDef,
   FrameSectionDef,
   SectionCategory,
   SixDof,
   Support,
   SupportPreset,
+  SupportV7,
   SurfaceCorners,
   SurfaceSectionDef,
   TimeFunction,
@@ -1546,6 +1556,17 @@ function removeIsolatedAtIndex(nodes: readonly Point3[], index: number): readonl
 }
 
 /* ─────────────────────── 几何移动（P7.5） ─────────────────────── */
+
+/** 结点坐标守卫：3 个有限数（米）；返回独立副本（调用方不会改到入参数组）。 */
+function assertJointCoords(coords: unknown, action: string): Point3 {
+  if (!isPoint3(coords)) {
+    throw new Error(
+      `${action}的坐标必须是 3 个有限数（米，全局坐标），实际 ${describeValue(coords)}；` +
+        'NaN / Infinity 会让结点合并键（nodeKey）失真，多个坏坐标会被并成同一个结点。',
+    )
+  }
+  return [coords[0], coords[1], coords[2]]
+}
 
 /** 平移量守卫：必须是 3 个有限数。`NaN` / 缺分量会把整张刚度矩阵污染成 NaN。 */
 function assertMoveDelta(delta: unknown, action: string): asserts delta is Point3 {
@@ -4557,6 +4578,22 @@ export interface OpenOptions {
   readonly mode?: 'strict' | 'editable'
 }
 
+/**
+ * 引用一个 joint 的文档实体（`jointReferences` / 删除守卫共用）。
+ *
+ * 与 v6 的"坐标簇"不同，v7 的引用是显式的 id：这里逐站点列出，而不是只说
+ * "被 N 处引用"——用户必须知道先改哪一条。
+ */
+export interface JointReferenceSite {
+  readonly kind: 'member-endpoint' | 'member-interior' | 'support' | 'load' | 'group' | 'rigid-link'
+  /** 构件 / 支座 / 荷载样式 / 编组 / 刚性连接的 id。 */
+  readonly ownerId: number
+  /** 仅 `kind === 'load'`：荷载在样式里的下标。 */
+  readonly loadIndex?: number
+  /** 给人看的一行说明（错误消息 / 引用面板直接用）。 */
+  readonly label: string
+}
+
 /** `open()` 的结果：仓库 + 打开时的问题清单 + 是否禁止分析。 */
 export interface OpenResult {
   readonly store: StructModelStore
@@ -4565,6 +4602,674 @@ export interface OpenResult {
   /** 是否"只能编辑、不能分析"（editable 且存在 error）。 */
   readonly analysisBlocked: boolean
 }
+
+/* ═══════════ v7 内部表示：v6 ↔ v7 换算（Phase 2） ═══════════
+ *
+ * 仓库从 Phase 2 起以 **v7**（joints 一等实体）为内部文档（{@link ProjectDocumentV7}）。
+ * 但派生层（`derive.ts`）、HTTP 层、客户端、AI 工具与 158 个既有测试仍只认 v6 形状，
+ * 所以仓库对外仍给 v6 视图：`snapshot()` / `members()` / `supports()` 等读入口返回
+ * 由 v7 投影出的 v6 文档（{@link toV6View}），传统编辑入口仍接收 v6 形状的入参。
+ *
+ * 本段是这两者之间的**唯一换算点**：
+ *  - {@link toV7PreservingJoints}：v6 候选文档 → v7，**保留 joint id**（见函数注释）；
+ *  - 内部连接点的几何复检（`interiorJoints` 在 v6 形状里没有对应字段）。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** 点到线段的参数 t 与距离（米）——与 v7 校验器 `pointOnSegmentResidual` 同一口径。 */
+function segmentPlacement(
+  point: Point3,
+  start: Point3,
+  end: Point3,
+): { readonly t: number; readonly distance: number } | undefined {
+  const abx = end[0] - start[0]
+  const aby = end[1] - start[1]
+  const abz = end[2] - start[2]
+  const lengthSq = abx * abx + aby * aby + abz * abz
+  if (!(lengthSq > 0) || !Number.isFinite(lengthSq)) return undefined
+  const apx = point[0] - start[0]
+  const apy = point[1] - start[1]
+  const apz = point[2] - start[2]
+  const t = (apx * abx + apy * aby + apz * abz) / lengthSq
+  const clamped = t < 0 ? 0 : t > 1 ? 1 : t
+  const dx = apx - abx * clamped
+  const dy = apy - aby * clamped
+  const dz = apz - abz * clamped
+  return { t, distance: Math.hypot(dx, dy, dz) }
+}
+
+/** 构件 `joints` 里的两端坐标；引用缺失 / 数量不对时返回 `undefined`。 */
+function memberEndCoords(
+  joints: readonly number[],
+  jointCoords: (id: number) => Point3 | undefined,
+): readonly [Point3, Point3] | undefined {
+  if (joints.length < 2) return undefined
+  const first = joints[0]
+  const last = joints[joints.length - 1]
+  if (first === undefined || last === undefined) return undefined
+  const start = jointCoords(first)
+  const end = jointCoords(last)
+  if (start === undefined || end === undefined) return undefined
+  return [start, end]
+}
+
+/** 结转内部连接点时复检它的位置：不在线上 / 落在端点 → 可操作错误（整体拒绝）。 */
+function interiorJointPlacementError(
+  memberId: number,
+  joint: Joint,
+  start: Point3,
+  end: Point3,
+  placement: { readonly t: number; readonly distance: number } | undefined,
+): Error | undefined {
+  const at = formatPoint(joint.coords)
+  if (placement === undefined) {
+    return new Error(
+      `构件 ${memberId} 的几何变更被拒绝：它的内部连接点（joint ${joint.id}，${at}）无法投影到构件直线上` +
+        '（构件两端在结点容差内重合，或坐标不是有限数）。' +
+        '请先把两端拉开，或移除该内部连接点（removeInteriorJoint）后再改几何。',
+    )
+  }
+  if (placement.t <= 0 || placement.t >= 1) {
+    return new Error(
+      `构件 ${memberId} 的几何变更被拒绝：内部连接点（joint ${joint.id}，${at}）在变更后落在了构件端点` +
+        `（参数 t=${placement.t.toPrecision(6)}）——那等于把构件缩成 0 长度。` +
+        '请把它移到两端之间，或移除该内部连接点（removeInteriorJoint）后再改几何。',
+    )
+  }
+  if (!(placement.distance <= NODE_SNAP_TOLERANCE)) {
+    return new Error(
+      `构件 ${memberId} 的几何变更被拒绝：内部连接点（joint ${joint.id}，${at}）不再落在构件直线段上` +
+        `（到线段距离 ${placement.distance.toExponential(3)} m > 容差 ${NODE_SNAP_TOLERANCE} m）。` +
+        '内部连接点没有几何自由度：要移动构件端点，请先移除该内部连接点（removeInteriorJoint），' +
+        '改完几何后再加回来（addInteriorJoint）；本次改动已整体回滚，文档与撤销栈都没有变化。',
+    )
+  }
+  return undefined
+}
+
+/**
+ * 把 **v6 候选文档换算成 v7**，同时**保留已有 joint id**。
+ *
+ * ## 为什么不能直接用 `migrateV6ToV7`
+ *
+ * 迁移函数按"遍历顺序 + 先到先得"给结点重新发号，对**一次性打开**是正确的；
+ * 但对**编辑**它会每隔一次编辑就把所有结点重新编号：撤销栈、结果绑定、
+ * 编组、AI 引用里的 joint id 全部失效。编辑路径必须先问"这个坐标以前是哪个
+ * joint"，再决定复用旧号还是发新号（删除不复用，与 `nextId` 同一条纪律）。
+ *
+ * ## 三步定号（顺序即优先级）
+ *
+ *  1. **同构件同位置**：构件 id 没变、joint 个数没变、逐位坐标相同 → 直接沿用
+ *     上一版 v7 里那个 joint 的 id。几何没动，身份就不该动（哪怕同一坐标上
+ *     还有别的 joint——`splitJoint` 之后确实会并存）。
+ *  2. **同坐标**：剩下的 joint 按坐标（`nodeKey`，1 µm 容差）找还没被认领的旧
+ *     joint，复用其 id。孤立结点、未改动的 link / 刚性连接引用走这条。
+ *  3. **新坐标**：从 `nextJointId` 发新号。删除过的编号不复用。
+ *
+ * ## 内部连接点（interiorJoints）
+ *
+ * v6 形状装不下 `interiorJoints`（`points/corners/vertices` 里没有它的位置），
+ * 但传统编辑路径产出的候选文档也没有丢它们——它们只存在于 v7 里。所以这里按
+ * **构件 id** 从上一版 v7 结转，并逐点复检"仍在两端连线上、仍在段内、按 t 升序"；
+ * 任一点偏离直线就**整体拒绝**这次编辑（`updateMember` 的几何变更不能把 T 形
+ * 连接悄悄抹掉）。
+ *
+ * 删除构件时**不回收**它的 joint：调用方（`removeMember(s)`）把仍被引用的
+ * 控制点显式写进候选文档的 `isolatedNodes`（v7 里即"没有构件引用的 joint"），
+ * 换算函数不做任何隐式保留——否则"撤销一次新建"也会留下结点。
+ *
+ * @param candidate 候选 v6 文档（来自一次编辑，或打开时的输入）
+ * @param previous  上一版 v7 文档（打开时没有）；只用它做**身份复用**
+ * @throws 候选文档不是 v6，或结转的内部连接点偏离直线时抛出（调用方负责回滚）
+ */
+/**
+ * 把 **v6 候选文档换算成 v7**，同时**保留 joint id**（Phase 2 的唯一写入口）。
+ *
+ * ## 为什么不能直接用 `migrateV6ToV7`
+ *
+ * 迁移函数按"遍历顺序 + 先到先得"给结点重新发号，对**一次性打开**是正确的；
+ * 但对**编辑**它会每隔一次编辑就把所有结点重新编号——撤销栈、结果绑定、编组、
+ * AI 引用里的 joint id 全部失效，`splitJoint` 拆出来的同坐标结点也会被按坐标
+ * 重新合并。编辑路径必须先问"这个坐标以前是哪个 joint"，再决定复用旧号还是
+ * 发新号（删除不复用，与 `nextId` 同一条纪律）。
+ *
+ * ## 定号规则（按优先级）
+ *
+ *  1. **同构件同位置同坐标**：构件 id 没变、几何点数没变、第 i 个点的坐标与
+ *     上一版该构件第 i 个 joint 相同 → 沿用那个 joint 的 id。几何没动，身份
+ *     就不该动（哪怕同一坐标上还有别的 joint——`splitJoint` 之后确实会并存）。
+ *  2. **同坐标**：其余引用按坐标（`nodeKey`，1 µm 容差）取该坐标的**规范
+ *     joint**：已经在本版文档里出现的同坐标 joint → 直接复用；否则复用上一版
+ *     同坐标、还没被本版用掉的 joint id；再否则从 `nextJointId` 发新号。
+ *  3. 支座 / 结点荷载锚点：按 v6 的 `{member, end}` 解析到**该构件该端**的
+ *     final joint（而不是退化到坐标规范 joint）——否则结点断开后，锚在另一根
+ *     构件那一侧的支座会跟着跑到错的 joint 上。
+ *
+ * ## 内部连接点（interiorJoints）
+ *
+ * v6 形状装不下 `interiorJoints`（`points/corners/vertices` 里没有它的位置），
+ * 但传统编辑路径产出的候选文档也没有丢它们——它们只存在于 v7 里。所以这里按
+ * **构件 id** 从上一版 v7 结转，并逐点复检"仍在两端连线上、仍在段内、按 t 升序"；
+ * 任一点偏离直线就**整体拒绝**这次编辑（`updateMember` 的几何变更不能把 T 形
+ * 连接悄悄抹掉）。
+ *
+ * 删除构件时**不回收**它的 joint：调用方（`removeMember(s)`）把仍被引用的
+ * 控制点显式写进候选文档的 `isolatedNodes`（v7 里即"没有构件引用的 joint"），
+ * 换算函数不做任何隐式保留——否则"撤销一次新建"也会留下结点。
+ *
+ * @param candidate 候选 v6 文档（来自一次编辑，或打开时的输入）
+ * @param previous  上一版 v7 文档（打开时没有）；只用它做**身份复用**
+ * @throws 结转的内部连接点偏离直线、或构件两端读不出坐标时抛出（调用方负责回滚）
+ */
+function toV7PreservingJoints(
+  candidate: ProjectDocument,
+  previous: ProjectDocumentV7 | undefined,
+): ProjectDocumentV7 {
+  // ── 上一版 v7 的索引（打开 / 新建时为空） ──────────────────────────
+  const previousJoints = new Map<number, Joint>()
+  const previousByKey = new Map<string, number[]>()
+  const previousMembers = new Map<number, DocumentMemberV7>()
+  if (previous !== undefined) {
+    for (const entry of previous.joints) {
+      if (!isRecord(entry)) continue
+      const id: unknown = entry['id']
+      const coords: unknown = entry['coords']
+      if (typeof id !== 'number' || !isPoint3(coords)) continue
+      const name: unknown = entry['name']
+      const joint: Joint = { id, coords, ...(typeof name === 'string' ? { name } : {}) }
+      previousJoints.set(id, joint)
+      const key = nodeKey(coords, NODE_SNAP_TOLERANCE)
+      const bucket = previousByKey.get(key)
+      if (bucket === undefined) previousByKey.set(key, [id])
+      else bucket.push(id)
+    }
+    for (const bucket of previousByKey.values()) bucket.sort((left, right) => left - right)
+    for (const entry of previous.members) {
+      if (!isRecord(entry)) continue
+      const id: unknown = entry['id']
+      if (typeof id === 'number') previousMembers.set(id, entry)
+    }
+  }
+
+  /** 本版文档的 joint 表（引用数决定范围，不整表照搬上一版）。 */
+  const finalJoints: Joint[] = []
+  const finalById = new Map<number, Joint>()
+  /** 每个坐标的**规范** joint（本版第一个出现的）；同坐标的拆分结点不覆盖它。 */
+  const finalByCoord = new Map<string, number>()
+  let cursor = Math.max(previous?.nextJointId ?? 1, 1)
+
+  const addFinalJoint = (id: number, coords: Point3, name?: string): void => {
+    if (finalById.has(id)) return
+    const joint: Joint = { id, coords, ...(name === undefined ? {} : { name }) }
+    finalJoints.push(joint)
+    finalById.set(id, joint)
+    const key = nodeKey(coords, NODE_SNAP_TOLERANCE)
+    if (!finalByCoord.has(key)) finalByCoord.set(key, id)
+  }
+
+  /** 按坐标取"规范 joint"：已有 → 复用；否则复用上一版同坐标 id；再否则发新号。 */
+  const jointAtCoords = (coords: Point3): number => {
+    const key = nodeKey(coords, NODE_SNAP_TOLERANCE)
+    const existing = finalByCoord.get(key)
+    if (existing !== undefined) return existing
+    for (const oldId of previousByKey.get(key) ?? []) {
+      const oldJoint = previousJoints.get(oldId)
+      if (oldJoint === undefined) continue
+      addFinalJoint(oldId, oldJoint.coords, oldJoint.name)
+      return oldId
+    }
+    const id = cursor
+    cursor += 1
+    addFinalJoint(id, coords)
+    return id
+  }
+
+  const memberPositions = new Map<number, readonly number[]>()
+  const memberKinds = new Map<number, unknown>()
+
+  /** 构件第 `index` 个几何点对应的 final joint id（身份优先，坐标兜底）。 */
+  const resolvePosition = (
+    memberId: number,
+    index: number,
+    count: number,
+    coords: Point3,
+  ): number => {
+    const old = previousMembers.get(memberId)
+    if (old !== undefined) {
+      const oldJoints: unknown = old['joints']
+      if (Array.isArray(oldJoints) && oldJoints.length === count) {
+        const oldId = oldJoints[index]
+        if (typeof oldId === 'number') {
+          const oldJoint = previousJoints.get(oldId)
+          if (
+            oldJoint !== undefined &&
+            nodeKey(oldJoint.coords, NODE_SNAP_TOLERANCE) === nodeKey(coords, NODE_SNAP_TOLERANCE)
+          ) {
+            addFinalJoint(oldJoint.id, oldJoint.coords, oldJoint.name)
+            return oldJoint.id
+          }
+        }
+      }
+    }
+    return jointAtCoords(coords)
+  }
+
+  // ── 1. members：joints 重映射 + interiorJoints 结转与复检 ─────────
+  const convertedMembers: DocumentMemberV7[] = []
+  for (const raw of candidate.members) {
+    if (!isRecord(raw)) {
+      convertedMembers.push(raw as unknown as DocumentMemberV7)
+      continue
+    }
+    const rawId: unknown = raw['id']
+    const memberId = typeof rawId === 'number' ? rawId : undefined
+    const kind: unknown = raw['kind']
+    const geometry: unknown = v6GeometryPoints(kind, raw)
+    const coords: Point3[] = []
+    if (Array.isArray(geometry)) {
+      for (const point of geometry) {
+        if (isPoint3(point)) coords.push([point[0], point[1], point[2]])
+      }
+    }
+    const joints: number[] = []
+    for (const [index, point] of coords.entries()) {
+      joints.push(
+        memberId === undefined
+          ? jointAtCoords(point)
+          : resolvePosition(memberId, index, coords.length, point),
+      )
+    }
+    const { points: _points, corners: _corners, vertices: _vertices, ...rest } = raw
+    void _points
+    void _corners
+    void _vertices
+    const member: Record<string, unknown> = { ...rest, joints }
+    if (memberId !== undefined) {
+      memberPositions.set(memberId, joints)
+      memberKinds.set(memberId, kind)
+      carryInteriorJoints({
+        memberId,
+        joints,
+        previousMembers,
+        previousJoints,
+        finalById,
+        finalByCoord,
+        addFinalJoint,
+        jointAtCoords,
+        target: member,
+      })
+    }
+    convertedMembers.push(member as unknown as DocumentMemberV7)
+  }
+
+  // ── 2. links：v6 独立实体 → v7 `kind: 'link'` 构件 ───────────────
+  const convertedLinks: DocumentMemberV7[] = []
+  for (const raw of candidate.links ?? []) {
+    if (!isRecord(raw)) continue
+    const positions: unknown = raw['positions']
+    if (!Array.isArray(positions) || positions.length !== 2) continue
+    const first: unknown = positions[0]
+    const second: unknown = positions[1]
+    if (!isPoint3(first) || !isPoint3(second)) continue
+    const rawId: unknown = raw['id']
+    const memberId = typeof rawId === 'number' ? rawId : undefined
+    const pair: readonly Point3[] = [first, second]
+    const joints: number[] = []
+    for (const [index, point] of pair.entries()) {
+      joints.push(
+        memberId === undefined
+          ? jointAtCoords(point)
+          : resolvePosition(memberId, index, 2, point),
+      )
+    }
+    if (memberId !== undefined) {
+      memberPositions.set(memberId, joints)
+      memberKinds.set(memberId, 'link')
+    }
+    const { positions: _positions, ...rest } = raw
+    void _positions
+    convertedLinks.push({ ...rest, kind: 'link', joints } as unknown as DocumentMemberV7)
+  }
+
+  // ── 3. rigidLinks：positions（坐标）→ master / slave joint ────────
+  // 顺序与迁移一致（members → links → rigidLinks → isolatedNodes），
+  // 这样打开一份 v6 文档时 joint 编号与 Phase 1 迁移逐位相同。
+  const convertedRigidLinks: DocumentRigidLinkV7[] = []
+  for (const raw of candidate.rigidLinks ?? []) {
+    if (!isRecord(raw)) continue
+    const positions: unknown = raw['positions']
+    if (!Array.isArray(positions) || positions.length !== 2) continue
+    const first: unknown = positions[0]
+    const second: unknown = positions[1]
+    if (!isPoint3(first) || !isPoint3(second)) continue
+    const master = jointAtCoords([first[0], first[1], first[2]])
+    const slave = jointAtCoords([second[0], second[1], second[2]])
+    const id: unknown = raw['id']
+    if (typeof id !== 'number') continue
+    const name: unknown = raw['name']
+    const dofs: unknown = raw['dofs']
+    convertedRigidLinks.push({
+      id,
+      ...(typeof name === 'string' ? { name } : {}),
+      master,
+      slave,
+      ...(typeof dofs === 'number' ? { dofs } : {}),
+    })
+  }
+
+  // ── 4. isolatedNodes：没有构件引用的 joint 在 v7 里就是孤立结点 ────
+  for (const point of candidate.isolatedNodes ?? []) {
+    if (!isPoint3(point)) continue
+    jointAtCoords([point[0], point[1], point[2]])
+  }
+
+  // ── 5. supports：{kind:'member-end'} → 该构件该端的 joint ─────────
+  const convertedSupports: SupportV7[] = []
+  for (const raw of candidate.supports) {
+    if (!isRecord(raw)) continue
+    const joint = resolveMemberEndAnchor(raw['target'], memberPositions, memberKinds)
+    if (joint === undefined) continue
+    const { target: _target, ...rest } = raw
+    void _target
+    convertedSupports.push({ ...rest, joint } as unknown as SupportV7)
+  }
+
+  // ── 6. patterns：nodal / displacement 的 member+end → joint ───────
+  const convertedPatterns: LoadPatternV7[] = []
+  for (const raw of candidate.patterns) {
+    if (!isRecord(raw)) {
+      convertedPatterns.push(raw as unknown as LoadPatternV7)
+      continue
+    }
+    const rawLoads: unknown = raw['loads']
+    if (!Array.isArray(rawLoads)) {
+      const { loads: _loads, ...rest } = raw
+      void _loads
+      convertedPatterns.push({ ...rest, loads: [] } as unknown as LoadPatternV7)
+      continue
+    }
+    const loads: unknown[] = []
+    for (const load of rawLoads) {
+      if (!isRecord(load)) {
+        loads.push(load)
+        continue
+      }
+      const kind: unknown = load['kind']
+      if (kind !== 'nodal' && kind !== 'displacement') {
+        loads.push({ ...load })
+        continue
+      }
+      const joint = resolveMemberEndAnchor(
+        { kind: 'member-end', member: load['member'], end: load['end'] },
+        memberPositions,
+        memberKinds,
+      )
+      if (joint === undefined) continue // 悬空锚点：不造假 joint（视图仍保留原始条目）
+      const { member: _member, end: _end, ...restLoad } = load
+      void _member
+      void _end
+      loads.push({ ...restLoad, joint })
+    }
+    const { loads: _loads, ...rest } = raw
+    void _loads
+    convertedPatterns.push({ ...rest, loads } as unknown as LoadPatternV7)
+  }
+
+  // ── 7. groups：nodeRefs（坐标）→ jointIds（规范化：去重 + 升序） ───
+  const convertedGroups: GroupV7[] = []
+  for (const raw of candidate.groups) {
+    if (!isRecord(raw)) {
+      convertedGroups.push(raw as unknown as GroupV7)
+      continue
+    }
+    const refs: unknown = raw['nodeRefs']
+    const ids = new Set<number>()
+    if (Array.isArray(refs)) {
+      for (const point of refs) {
+        if (!isPoint3(point)) continue
+        const joint = finalByCoord.get(nodeKey(point, NODE_SNAP_TOLERANCE))
+        if (joint === undefined) continue // v6 里就是悬空坐标引用：不造假 joint
+        ids.add(joint)
+      }
+    }
+    const jointIds = [...ids].sort((left, right) => left - right)
+    const { nodeRefs: _nodeRefs, ...rest } = raw
+    void _nodeRefs
+    convertedGroups.push({
+      ...rest,
+      ...(jointIds.length === 0 ? {} : { jointIds }),
+    } as unknown as GroupV7)
+  }
+
+  // ── 8. id 水位线（entity 口径与 Phase 1 迁移一致） ────────────────
+  const originalNextId: unknown = candidate.nextId
+  const nextIdCandidate =
+    typeof originalNextId === 'number' && Number.isInteger(originalNextId) && originalNextId >= 1
+      ? originalNextId
+      : 1
+  const nextId = Math.max(nextIdCandidate, maxV6EntityId(candidate) + 1)
+
+  const {
+    isolatedNodes: _isolated,
+    links: _links,
+    members: _members,
+    groups: _groups,
+    supports: _supports,
+    patterns: _patterns,
+    rigidLinks: _rigidLinks,
+    nextId: _nextId,
+    ...restDocument
+  } = candidate as unknown as Record<string, unknown>
+  void _isolated
+  void _links
+  void _members
+  void _groups
+  void _supports
+  void _patterns
+  void _rigidLinks
+  void _nextId
+  return {
+    ...restDocument,
+    formatVersion: FORMAT_VERSION_V7,
+    nextId,
+    nextJointId: cursor,
+    joints: finalJoints,
+    members: [...convertedMembers, ...convertedLinks],
+    groups: convertedGroups,
+    supports: convertedSupports,
+    patterns: convertedPatterns,
+    ...(convertedRigidLinks.length === 0 ? {} : { rigidLinks: convertedRigidLinks }),
+  } as unknown as ProjectDocumentV7
+}
+
+/** 读 v6 构件的**几何来源点**（顺序即派生落结点的顺序；与 Phase 1 迁移同一口径）。 */
+function v6GeometryPoints(kind: unknown, member: Record<string, unknown>): unknown {
+  // 面的派生结点来自 corners（`points` 只是两个锚点角点）；体块来自 vertices。
+  if (kind === 'surface') {
+    return Array.isArray(member['corners']) ? member['corners'] : member['points']
+  }
+  if (kind === 'solid') return member['vertices']
+  return member['points']
+}
+
+/** v6 `{kind:'member-end'}` → 该构件该端的 final joint id（解析不到返回 `undefined`）。 */
+function resolveMemberEndAnchor(
+  target: unknown,
+  memberPositions: ReadonlyMap<number, readonly number[]>,
+  memberKinds: ReadonlyMap<number, unknown>,
+): number | undefined {
+  if (!isRecord(target) || target['kind'] !== 'member-end') return undefined
+  const memberId: unknown = target['member']
+  const end: unknown = target['end']
+  if (typeof memberId !== 'number' || (end !== 'i' && end !== 'j')) return undefined
+  const positions = memberPositions.get(memberId)
+  if (positions === undefined || positions.length === 0) return undefined
+  // 面构件的 `end='j'` 对应 `corners[2]`（v6 `points[last]`），与迁移同一口径。
+  const index =
+    end === 'i'
+      ? 0
+      : memberKinds.get(memberId) === 'surface'
+        ? Math.min(2, positions.length - 1)
+        : positions.length - 1
+  return positions[index]
+}
+
+/** 结转内部连接点所需的上下文（见 `toV7PreservingJoints`）。 */
+interface InteriorCarryInput {
+  readonly memberId: number
+  readonly joints: readonly number[]
+  readonly previousMembers: ReadonlyMap<number, DocumentMemberV7>
+  readonly previousJoints: ReadonlyMap<number, Joint>
+  readonly finalById: ReadonlyMap<number, Joint>
+  readonly finalByCoord: ReadonlyMap<string, number>
+  readonly addFinalJoint: (id: number, coords: Point3, name?: string) => void
+  readonly jointAtCoords: (coords: Point3) => number
+  readonly target: Record<string, unknown>
+}
+
+/**
+ * 把上一版 v7 里该构件的内部连接点结转到新文档（v6 形状装不下它们）。
+ *
+ * @throws 任一内部点不在新几何的直线段内部时抛出（整体拒绝这次编辑）
+ */
+function carryInteriorJoints(input: InteriorCarryInput): void {
+  const old = input.previousMembers.get(input.memberId)
+  const oldInterior: unknown = old === undefined ? undefined : old['interiorJoints']
+  if (!Array.isArray(oldInterior) || oldInterior.length === 0) return
+  const startJoint = input.joints[0]
+  const endJoint = input.joints[input.joints.length - 1]
+  const start = startJoint === undefined ? undefined : input.finalById.get(startJoint)?.coords
+  const end = endJoint === undefined ? undefined : input.finalById.get(endJoint)?.coords
+  if (start === undefined || end === undefined) {
+    throw new Error(
+      `构件 ${input.memberId} 的几何变更被拒绝：它带有内部连接点，但新几何读不出两端坐标` +
+        '（构件两端缺失或 joint 引用非法）。本次改动已整体回滚，文档与撤销栈都没有变化。',
+    )
+  }
+  const carried: { readonly id: number; readonly t: number }[] = []
+  for (const entry of oldInterior) {
+    if (typeof entry !== 'number') continue
+    const previousJoint = input.previousJoints.get(entry)
+    if (previousJoint === undefined) continue
+    const placement = segmentPlacement(previousJoint.coords, start, end)
+    const problem = interiorJointPlacementError(
+      input.memberId,
+      previousJoint,
+      start,
+      end,
+      placement,
+    )
+    if (problem !== undefined) throw problem
+    // 目标 joint：该坐标已有 final joint 就共用；否则沿用旧 id（没有就复用旧号/发新号）。
+    const key = nodeKey(previousJoint.coords, NODE_SNAP_TOLERANCE)
+    let jointId = input.finalByCoord.get(key)
+    if (jointId === undefined) {
+      jointId = previousJoint.id
+      input.addFinalJoint(previousJoint.id, previousJoint.coords, previousJoint.name)
+    }
+    if (carried.some((item) => item.id === jointId)) continue
+    carried.push({ id: jointId, t: placement?.t ?? 0 })
+  }
+  if (carried.length === 0) return
+  carried.sort((left, right) => left.t - right.t)
+  input.target['interiorJoints'] = carried.map((item) => item.id)
+}
+
+/** v6 候选文档里参与 `nextId` 高水位的最大实体 id（与 Phase 1 迁移同一清单）。 */
+function maxV6EntityId(document: ProjectDocument): number {
+  let max = 0
+  const collections: readonly (readonly unknown[] | undefined)[] = [
+    document.members,
+    document.frameSections,
+    document.surfaceSections,
+    document.materials,
+    document.groups,
+    document.supports,
+    document.links,
+    document.rigidLinks,
+    document.patterns,
+    document.timeFunctions,
+    document.massSources,
+    document.responseSpectra,
+  ]
+  for (const collection of collections) {
+    if (!Array.isArray(collection)) continue
+    for (const entry of collection) {
+      const id: unknown = isRecord(entry) ? entry['id'] : undefined
+      if (typeof id === 'number' && Number.isInteger(id) && id > max) max = id
+    }
+  }
+  return max
+}
+
+/**
+ * 删构件之后**仍要保留的结点坐标**（写进候选文档的 `isolatedNodes`）。
+ *
+ * v7 的语义是"没有构件引用的 joint 就是孤立结点"：删掉一根梁不应该把它的
+ * 结点一起回收——否则再画回来会拿到新 id，编组 / 结果绑定 / AI 引用全部失效。
+ * v6 视图只能用 `isolatedNodes` 表达"这里有一个不属于任何构件的结点"，所以
+ * 删除入口显式把它们补进去（换算函数不做隐式保留：撤销一次新建构件也不该
+ * 留下结点）。
+ *
+ * @param document  删除**之后**的候选文档（已减去被删构件）
+ * @param points    被删构件引用过的坐标（含内部连接点的坐标）
+ * @returns 追加后的 `isolatedNodes`；没有可保留的点时返回 `undefined`
+ */
+function isolatedNodesAfterMemberRemoval(
+  document: ProjectDocument,
+  points: readonly Point3[],
+): readonly Point3[] | undefined {
+  if (points.length === 0) return undefined
+  const existing = document.isolatedNodes ?? []
+  const known = new Set(existing.map((point) => nodeKey(point)))
+  // 仍被其它对象引用的坐标不算孤立：留着它会让"这个点已经属于某根构件"变成两处记录。
+  const referenced = new Set<string>()
+  for (const member of document.members) {
+    for (const list of [member.points, member.corners, member.vertices]) {
+      if (!Array.isArray(list)) continue
+      for (const point of list) if (isPoint3(point)) referenced.add(nodeKey(point))
+    }
+  }
+  for (const link of document.links ?? []) {
+    if (!Array.isArray(link.positions)) continue
+    for (const point of link.positions) if (isPoint3(point)) referenced.add(nodeKey(point))
+  }
+  for (const rigidLink of document.rigidLinks ?? []) {
+    if (!Array.isArray(rigidLink.positions)) continue
+    for (const point of rigidLink.positions) if (isPoint3(point)) referenced.add(nodeKey(point))
+  }
+  for (const group of document.groups ?? []) {
+    if (!Array.isArray(group.nodeRefs)) continue
+    for (const point of group.nodeRefs) if (isPoint3(point)) referenced.add(nodeKey(point))
+  }
+
+  const next = [...existing]
+  for (const point of points) {
+    if (!isPoint3(point)) continue
+    const key = nodeKey(point)
+    if (known.has(key) || referenced.has(key)) continue
+    known.add(key)
+    next.push([point[0], point[1], point[2]])
+  }
+  return next.length === existing.length ? undefined : next
+}
+
+/** 一根 v6 构件引用过的全部坐标（`points / corners / vertices` 的并集，去重保序）。 */
+function memberControlPoints(member: DocumentMember): readonly Point3[] {
+  const seen = new Set<string>()
+  const points: Point3[] = []
+  for (const list of [member.points, member.corners, member.vertices]) {
+    if (!Array.isArray(list)) continue
+    for (const point of list) {
+      if (!isPoint3(point)) continue
+      const key = nodeKey(point)
+      if (seen.has(key)) continue
+      seen.add(key)
+      points.push(point)
+    }
+  }
+  return points
+}
+
 
 /**
  * 进程级的修订号发号器。
@@ -4601,9 +5306,15 @@ function nextRevision(): number {
  *
  * ## 文档是唯一真相
  *
- * 仓库内部只保存一份 `ProjectDocument`；构件、截面、材料、分组、
- * 荷载样式/工况/组合、`nextId` 都从它读、往它写。派生结果（IR）与求解结果**不进文档**（ADR-0017 §一）：
- * 结果过期后仍然"看起来有效"是工程软件里最危险的一类静默错误。
+ * 仓库内部只保存一份文档：**v7**（`ProjectDocumentV7`，joints 一等实体，
+ * 见 `docs/schema-v3-joints-refactor-plan.md` §3）。构件、截面、材料、分组、
+ * 荷载样式/工况/组合、`nextId` / `nextJointId` 都从它读、往它写；派生结果（IR）
+ * 与求解结果**不进文档**（ADR-0017 §一）：结果过期后仍然"看起来有效"是工程
+ * 软件里最危险的一类静默错误。
+ *
+ * 既有的读/写入口（`members()` / `snapshot()` / 各类 `add*` / `update*`）仍按
+ * **v6 形状**工作：`snapshot()` 把 v7 投影回 v6；传统编辑入口把 v6 候选换算回
+ * v7（保留 joint id）。两层之间只有 `#v6` 一个换算点（Phase 3 切换派生层时删除）。
  *
  * 注意依赖图是**纵向**的（同专业内部）：改一根梁的截面，
  * 只让这根梁派生的单元与整体结果失效，与别的专业无关。
@@ -4616,7 +5327,26 @@ export class StructModelStore {
   /** 撤销栈。 */
   readonly commands = new CommandStack()
 
-  #doc: ProjectDocument
+  /**
+   * 内部文档：**v7**（joints 一等实体，{@link ProjectDocumentV7}）。
+   *
+   * Phase 2 起仓库以 v7 为唯一真相：构件只存 `joints` 引用、支座 / 结点荷载 /
+   * 编组 / 刚性连接都按 joint id 引用。对外（`snapshot()`、派生层、HTTP 层、
+   * 客户端）仍是 v6 形状，见 {@link StructModelStore.snapshot} 与 `#v6` 视图。
+   */
+  #doc: ProjectDocumentV7
+  /**
+   * v7 文档的 **v6 视图**（{@link toV6View} 的结果或等价的 v6 候选），按文档状态缓存。
+   *
+   * 为什么缓存：投影是 O(M)（10 万构件实测约 0.35 s），而 `snapshot()`、
+   * `members()`、派生层在**每次编辑**之后都会读到它。没有缓存时，一次编辑会在
+   * 投影上多花一份 O(M)；缓存后同一文档状态只投影一次（写入点替换缓存）。
+   *
+   * 传统编辑路径（`this.#v6 = …`）直接把算好的 v6 候选写进这里：候选本身就是
+   * 新 v7 的 v6 编码，省掉一次投影；这也让**打开一份畸形文档后再编辑**时保留
+   * v7 装不下的原始条目（例如坏锚点的支座）——它们不会被静默丢掉。
+   */
+  #view: ProjectDocument | undefined
   #derived: DerivationResult | undefined
   /**
    * 文档状态的单调修订号（见文件头的 {@link nextRevision} 与
@@ -4657,7 +5387,20 @@ export class StructModelStore {
           '请传入 { name, members, … } 形式的文档或最小模型。',
       )
     }
-    this.#doc = isProjectDocument(model) ? model : normalizeDocument(model)
+    // `isProjectDocument` 是 v6 的类型守卫，所以先按运行时字段判版本：
+    // v7 输入原样接收（未来的持久化直读 / 测试直接喂 v7），v6 走换算。
+    const declaredVersion: unknown = (model as { readonly formatVersion?: unknown }).formatVersion
+    if (declaredVersion === FORMAT_VERSION_V7) {
+      this.#doc = model as unknown as ProjectDocumentV7
+    } else if (isProjectDocument(model)) {
+      // 内存里已经是 v6：换算到 v7（没有"上一版"，全部发新号），视图用输入本身。
+      this.#view = model
+      this.#doc = toV7PreservingJoints(model, undefined)
+    } else {
+      const normalized = normalizeDocument(model)
+      this.#view = normalized
+      this.#doc = toV7PreservingJoints(normalized, undefined)
+    }
     this.name = this.#doc.name
     this.rules = rules
     // 构造时尝试派生一次，让依赖图立刻可用。
@@ -4804,17 +5547,71 @@ export class StructModelStore {
   }
 
   /**
-   * 当前文档的快照（**浅拷贝**）。
+   * 当前文档的 **v6 视图快照**（浅拷贝）——**只含文档层**：没有 IR、没有求解结果、
+   * 没有派生缓存。调用方可以把它直接存盘；再 `StructModelStore.from(snapshot)`
+   * 打开应得到等价模型。
    *
-   * **只含文档层**：没有 IR、没有求解结果、没有派生缓存。
-   * 调用方可以把它直接存盘；再 `StructModelStore.from(snapshot)` 打开应得到等价模型。
+   * Phase 2 起仓库内部是 v7（joints 一等实体，见 `#doc`）；本方法把同一份状态
+   * 以**旧的 v6 形状**交出，让派生层 / HTTP 层 / 客户端 / AI 工具不必同步改造：
+   * joints 投影回 `points / corners / vertices`、joint 锚点投影回 `member-end`、
+   * `jointIds` 投影回 `nodeRefs`、无构件引用的 joint 投影回 `isolatedNodes`。
+   *
+   * 投影是 O(M)，所以按**文档状态**缓存（`#view`）：同一文档状态内反复
+   * `snapshot()` 复用同一份视图（10 万构件只投影一次，实测约 0.35 s）；
+   * 文档一变（编辑 / 撤销 / 重做）缓存立即失效。传统编辑路径更进一步：
+   * 候选 v6 文档本身就是新 v7 的 v6 编码，直接作为视图，省掉那次投影。
    *
    * ⚠️ 返回的是新对象，但里面的数组与实体对象仍与仓库共享：
    * 调用方**不得修改**返回对象或其嵌套值（文档层按不可变数据处理）。
    * 需要独立副本时自行 `structuredClone` / JSON 往返。
+   *
+   * @deprecated Phase 2 的过渡入口：新代码应直接消费 v7（`joints()` /
+   * `memberJoints()` / `memberInteriorJoints()`）。Phase 3 切换派生层后删除。
    */
   snapshot(): ProjectDocument {
-    return { ...this.#doc }
+    return { ...this.#v6 }
+  }
+
+  /* ─────────────── v6 视图（Phase 2 的过渡口径） ─────────────── */
+
+  /**
+   * **v6 视图**：仓库里所有既有读写路径（构件 / 支座 / 荷载 / 编组 / 派生 /
+   * 撤销栈）看到的口径。
+   *
+   * 读：命中当前文档状态的缓存直接返回；否则用 {@link toV6View} 从 v7 投影一次
+   * （joints → `points / corners / vertices`，joint 锚点 → `member-end`，
+   * `jointIds` → `nodeRefs`，无构件引用的 joint → `isolatedNodes`）。
+   *
+   * 写：把 v6 候选**换算回 v7**（{@link toV7PreservingJoints}，保留 joint id），
+   * 并把候选本身作为新视图——候选已经是新 v7 的 v6 编码，省掉一次 O(M) 投影。
+   *
+   * 为什么要有这层：`derive.ts` / HTTP 层 / 客户端 / 158 个既有测试只认 v6
+   * （Phase 3 才切派生层）。这里是**唯一**的 v6 ↔ v7 边界，Phase 6 删除。
+   */
+  get #v6(): ProjectDocument {
+    const cached = this.#view
+    if (cached !== undefined) return cached
+    const projected = toV6View(this.#doc)
+    this.#view = projected
+    return projected
+  }
+
+  set #v6(next: ProjectDocument) {
+    // 先换算（可能因内部连接点偏离直线而拒绝），成功后才改状态：
+    // 失败的命令不会留下"文档已改、命令没入栈"的半截状态。
+    this.#doc = toV7PreservingJoints(next, this.#doc)
+    this.#view = next
+  }
+
+  /**
+   * 直接写入 v7 文档（joint 操作与 joint → v6 的重投影走这条）。
+   *
+   * 写入后 v6 视图**失效**：下一次读（`snapshot()` / 派生）会重新
+   * {@link toV6View} 投影一次。传统编辑路径不走这里（它自带 v6 候选，见 `#v6`）。
+   */
+  #setV7(next: ProjectDocumentV7): void {
+    this.#doc = next
+    this.#view = undefined
   }
 
   /**
@@ -4891,32 +5688,32 @@ export class StructModelStore {
 
   /** 全部构件。 */
   members(): readonly StructMember[] {
-    return this.#doc.members
+    return this.#v6.members
   }
 
   /** 按 id 取构件（`get` 是既有调用点的名字，保留）。 */
   get(id: number): StructMember | undefined {
-    return findBy(this.#doc.members, id)
+    return findBy(this.#v6.members, id)
   }
 
   /** 全部框架截面定义。 */
   frameSections(): readonly FrameSectionDef[] {
-    return this.#doc.frameSections
+    return this.#v6.frameSections
   }
 
   /** 全部面截面定义。 */
   surfaceSections(): readonly SurfaceSectionDef[] {
-    return this.#doc.surfaceSections
+    return this.#v6.surfaceSections
   }
 
   /** 按 id 取框架截面。 */
   getFrameSection(id: number): FrameSectionDef | undefined {
-    return findBy(this.#doc.frameSections, id)
+    return findBy(this.#v6.frameSections, id)
   }
 
   /** 按 id 取面截面。 */
   getSurfaceSection(id: number): SurfaceSectionDef | undefined {
-    return findBy(this.#doc.surfaceSections, id)
+    return findBy(this.#v6.surfaceSections, id)
   }
 
   /**
@@ -4947,67 +5744,67 @@ export class StructModelStore {
 
   /** 全部材料定义。 */
   materials(): readonly MaterialDef[] {
-    return this.#doc.materials
+    return this.#v6.materials
   }
 
   /** 按 id 取材料定义。 */
   getMaterial(id: number): MaterialDef | undefined {
-    return findBy(this.#doc.materials, id)
+    return findBy(this.#v6.materials, id)
   }
 
   /** 全部分组。 */
   groups(): readonly Group[] {
-    return this.#doc.groups
+    return this.#v6.groups
   }
 
   /** 按 id 取分组。 */
   getGroup(id: number): Group | undefined {
-    return findBy(this.#doc.groups, id)
+    return findBy(this.#v6.groups, id)
   }
 
   /** 全部荷载样式（`样式 → 工况 → 组合` 的第一级）。 */
   patterns(): readonly LoadPattern[] {
-    return this.#doc.patterns
+    return this.#v6.patterns
   }
 
   /** 按 id 取荷载样式。 */
   getPattern(id: number): LoadPattern | undefined {
-    return findBy(this.#doc.patterns, id)
+    return findBy(this.#v6.patterns, id)
   }
 
   /** 全部荷载工况（只引用样式，不持有荷载）。 */
   cases(): readonly DocumentLoadCase[] {
-    return this.#doc.loadCases
+    return this.#v6.loadCases
   }
 
   /** 按**名字**取荷载工况（v4 里工况没有实体 id）。 */
   getCase(name: string): DocumentLoadCase | undefined {
-    return findByName(this.#doc.loadCases, name)
+    return findByName(this.#v6.loadCases, name)
   }
 
   /** 全部荷载组合。 */
   combinations(): readonly DocumentLoadCombination[] {
-    return this.#doc.loadCombinations
+    return this.#v6.loadCombinations
   }
 
   /** 按**名字**取荷载组合（v4 里组合没有实体 id）。 */
   getCombination(name: string): DocumentLoadCombination | undefined {
-    return findByName(this.#doc.loadCombinations, name)
+    return findByName(this.#v6.loadCombinations, name)
   }
 
   /** 全部支座。 */
   supports(): readonly Support[] {
-    return this.#doc.supports
+    return this.#v6.supports
   }
 
   /** 按 id 取支座。 */
   getSupport(id: number): Support | undefined {
-    return findBy(this.#doc.supports, id)
+    return findBy(this.#v6.supports, id)
   }
 
   /** 全部 Link（两结点之间的线性连接；不是构件，不派生 frame/shell）。 */
   links(): readonly DocumentLink[] {
-    return this.#doc.links ?? []
+    return this.#v6.links ?? []
   }
 
   /** 按 id 取 Link。 */
@@ -5017,7 +5814,7 @@ export class StructModelStore {
 
   /** 全部刚性连接（P5.2；自由度相等约束，不是构件、不派生单元）。 */
   rigidLinks(): readonly DocumentRigidLink[] {
-    return this.#doc.rigidLinks ?? []
+    return this.#v6.rigidLinks ?? []
   }
 
   /** 按 id 取刚性连接。 */
@@ -5032,7 +5829,7 @@ export class StructModelStore {
    * "空数组"两种表示在下游分叉。文档里的可选字段语义仍由快照保留。
    */
   isolatedNodes(): readonly Point3[] {
-    return this.#doc.isolatedNodes ?? []
+    return this.#v6.isolatedNodes ?? []
   }
 
   /* ─────────────────────── 几何移动（P7.5） ─────────────────────── */
@@ -5040,13 +5837,16 @@ export class StructModelStore {
   /**
    * 移动一个**节点（joint）**——按坐标定位，把所有引用该坐标的对象一起平移。
    *
-   * ## 为什么按坐标而不是 id
+   * ## 两种入口：按坐标（本命令）与按 id（{@link updateJoint} / `moveJoint(id, coords)`）
    *
-   * 文档层没有结点实体：节点是构件 `points` / 面 `corners` / 体块 `vertices`、
-   * Link 与刚性连接的 `positions`、孤立节点这些**坐标簇**（见
-   * `ProjectDocument.isolatedNodes` 的技术债说明）。因此"移动节点"必然是一次
-   * **批量平移所有引用**：只改一根构件的端点会让原本共享的节点裂成两个，
-   * 用户看到的是"移动了，但梁和柱脱开了"。
+   * 本重载保留 v6 时代的**按坐标**语义：坐标簇 = 当前 v6 视图里落在同一
+   * `nodeKey` 上的全部引用。它是 AI 工具与既有验收脚本的入口（它们只知道坐标），
+   * 一次调用就是"把这个位置的所有引用一起平移"——只改一根构件的端点会让原本
+   * 共享的节点裂成两个，用户看到的是"移动了，但梁和柱脱开了"。
+   *
+   * Phase 2 起内部已有 joint 实体：精确地"只移动一个结点身份"请用
+   * `moveJoint(id, coords)`（等价于 {@link updateJoint}）；坐标入口在它之上按
+   * 坐标簇做批量平移，两者都在同一条命令栈上。
    *
    * ## 语义
    *
@@ -5067,7 +5867,26 @@ export class StructModelStore {
    * @returns 受影响对象分类计数（口径见 {@link GeometryMoveCounts}）。
    * @throws 参数非法 / 节点不存在 / 移动后文档新出现 error / 预检读不到文档时抛出。
    */
-  moveJoint(command: MoveJointCommand): GeometryMoveCounts {
+  moveJoint(command: MoveJointCommand): GeometryMoveCounts
+  /**
+   * 按 **joint id** 移动到新坐标（等价于 {@link updateJoint}）。
+   *
+   * 与对象形式（按坐标 + 平移量）的区别：id 形式改的是**一个结点身份**，
+   * 不会被"同一坐标上的另一个结点"干扰。
+   */
+  moveJoint(id: number, coords: Point3): void
+  moveJoint(commandOrId: MoveJointCommand | number, coords?: Point3): GeometryMoveCounts | undefined {
+    if (typeof commandOrId === 'number') {
+      if (coords === undefined) {
+        throw new Error(
+          `按 id 移动结点需要 (id, coords) 两个参数：id = 结点编号，coords = 新坐标 [x, y, z]（米）；` +
+            `实际只给了 id=${commandOrId}。按坐标移动请传 { from, delta } 对象。`,
+        )
+      }
+      this.updateJoint(commandOrId, coords)
+      return undefined
+    }
+    const command = commandOrId
     if (!isRecord(command)) {
       throw new Error(
         '移动节点需要 { from, delta } 对象：from = 节点坐标（米），delta = 平移量（米）。',
@@ -5083,7 +5902,7 @@ export class StructModelStore {
     assertMoveDelta(command.delta, '移动节点')
     const delta = command.delta
 
-    const before = this.#doc
+    const before = this.#v6
     const key = nodeKey(from)
 
     const nextMembers: StructMember[] = []
@@ -5157,10 +5976,10 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`移动节点 ${formatPoint(from)}`, () => {
-        this.#doc = nextDocument
+        this.#v6 = nextDocument
         this.#refreshAfterMemberEdit(affectedIds)
         return () => {
-          this.#doc = before
+          this.#v6 = before
           this.#refreshAfterMemberEdit(affectedIds)
         }
       }),
@@ -5234,7 +6053,7 @@ export class StructModelStore {
       selected = new Set(ids)
     }
 
-    const before = this.#doc
+    const before = this.#v6
     const nextMembers: StructMember[] = []
     const affectedIds: number[] = []
     let points = 0
@@ -5313,10 +6132,10 @@ export class StructModelStore {
     const refreshIds = selected === undefined ? affectedIds : [...(selected ?? [])]
     this.#runCommand(
       defineCommand(label, () => {
-        this.#doc = nextDocument
+        this.#v6 = nextDocument
         this.#refreshAfterMemberEdit(refreshIds)
         return () => {
-          this.#doc = before
+          this.#v6 = before
           this.#refreshAfterMemberEdit(refreshIds)
         }
       }),
@@ -5329,8 +6148,9 @@ export class StructModelStore {
    *
    * ## 操作单位是节点簇，不是构件
    *
-   * 文档层的节点是按坐标合并出来的坐标簇（见 `ProjectDocument.isolatedNodes` 的
-   * 技术债说明）。变换必须先把它**展开成节点簇集合**，再按 `mode` 决定每个坐标
+   * **v6 视图**里的节点是按坐标合并出来的坐标簇（内部 v7 已有 joint 实体，
+   * 但本命令是 v6 时代的选中语义：`targets` 给的是构件 / 坐标，不是 joint id）。
+   * 变换必须先把它**展开成节点簇集合**，再按 `mode` 决定每个坐标
    * 上哪些引用跟着走（{@link TransformMode} / 设计文档 §8.2）：
    *
    *  - `auto`：引用该节点的对象**全部**在选中集 → 整块刚性移动；只有部分 →
@@ -5363,7 +6183,7 @@ export class StructModelStore {
    * @throws 命令非法 / 目标不存在 / 变换后新出现 error 时抛出（消息可操作）。
    */
   transformSelection(command: TransformCommand): TransformResult {
-    const before = this.#doc
+    const before = this.#v6
     const plan = planTransform(before, command)
     if (plan.blocked.length > 0) {
       throw transformRejected(
@@ -5378,10 +6198,10 @@ export class StructModelStore {
     const refreshIds = [...plan.changedMemberIds]
     this.#runCommand(
       defineCommand(label, () => {
-        this.#doc = plan.document
+        this.#v6 = plan.document
         this.#refreshAfterMemberEdit(refreshIds)
         return () => {
-          this.#doc = before
+          this.#v6 = before
           this.#refreshAfterMemberEdit(refreshIds)
         }
       }),
@@ -5396,7 +6216,7 @@ export class StructModelStore {
    * 与执行**同一个**判定给出（见 {@link previewTransform}）。
    */
   previewTransform(command: TransformCommand): TransformPreview {
-    return previewTransform(this.#doc, command)
+    return previewTransform(this.#v6, command)
   }
 
   /**
@@ -5438,7 +6258,7 @@ export class StructModelStore {
    * @throws 参数非法 / 目标不存在 / 变换非法 / 复制后新出现 error 时抛出。
    */
   cloneSelection(command: CloneCommand): CloneResult {
-    const before = this.#doc
+    const before = this.#v6
     const plan = planClone(before, command)
     if (plan.blocked.length > 0) {
       throw copyRejected(cloneCommandLabel(plan.counts), plan.blocked)
@@ -5450,10 +6270,10 @@ export class StructModelStore {
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
       defineCommand(label, () => {
-        this.#doc = plan.document
+        this.#v6 = plan.document
         this.#afterMemberBatch(createdIds, true)
         return () => {
-          this.#doc = before
+          this.#v6 = before
           this.#afterMemberBatch(createdIds, true)
         }
       }),
@@ -5463,7 +6283,7 @@ export class StructModelStore {
 
   /** 预览一次复制（不写文档、不占撤销步、不发事件）。 */
   previewClone(command: CloneCommand): ClonePreview {
-    return previewClone(this.#doc, command)
+    return previewClone(this.#v6, command)
   }
 
   /**
@@ -5478,7 +6298,7 @@ export class StructModelStore {
    * @throws 参数非法 / 目标不存在 / 数量超限 / 阵列后新出现 error 时抛出。
    */
   arraySelection(command: ArrayCommand): ArrayResult {
-    const before = this.#doc
+    const before = this.#v6
     const plan = planArray(before, command)
     if (plan.blocked.length > 0) {
       throw copyRejected(arrayCommandLabel(command.kind, { ...plan.counts, copies: plan.copies }), plan.blocked)
@@ -5491,10 +6311,10 @@ export class StructModelStore {
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
       defineCommand(label, () => {
-        this.#doc = plan.document
+        this.#v6 = plan.document
         this.#afterMemberBatch(createdIds, true)
         return () => {
-          this.#doc = before
+          this.#v6 = before
           this.#afterMemberBatch(createdIds, true)
         }
       }),
@@ -5504,7 +6324,7 @@ export class StructModelStore {
 
   /** 预览一次阵列（不写文档、不占撤销步、不发事件）。 */
   previewArray(command: ArrayCommand): ArrayPreview {
-    return previewArray(this.#doc, command)
+    return previewArray(this.#v6, command)
   }
 
   /**
@@ -5527,7 +6347,7 @@ export class StructModelStore {
    * @throws 参数非法 / 目标不存在 / 平面非法 / 目标是体块 / 新引入文档 error 时抛出。
    */
   mirrorCopySelection(command: MirrorCommand): MirrorResult {
-    const before = this.#doc
+    const before = this.#v6
     const plan = planMirror(before, command)
     if (plan.blocked.length > 0) {
       throw copyRejected(mirrorCommandLabel(plan.counts), plan.blocked)
@@ -5539,10 +6359,10 @@ export class StructModelStore {
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
       defineCommand(label, () => {
-        this.#doc = plan.document
+        this.#v6 = plan.document
         this.#afterMemberBatch(createdIds, true)
         return () => {
-          this.#doc = before
+          this.#v6 = before
           this.#afterMemberBatch(createdIds, true)
         }
       }),
@@ -5552,7 +6372,7 @@ export class StructModelStore {
 
   /** 预览一次镜像复制（不写文档、不占撤销步、不发事件）。 */
   previewMirrorCopy(command: MirrorCommand): MirrorPreview {
-    return previewMirrorCopy(this.#doc, command)
+    return previewMirrorCopy(this.#v6, command)
   }
 
   /**
@@ -5649,16 +6469,16 @@ export class StructModelStore {
     // 过滤在命令**之前**算好：命令要可重放，不能在闭包里读可能已变化的文档。
     const consumed =
       options.consumeIsolatedNodes === true
-        ? withoutIsolatedNodesAt(this.#doc.isolatedNodes, normalized.points)
+        ? withoutIsolatedNodesAt(this.#v6.isolatedNodes, normalized.points)
         : undefined
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建构件 ${normalized.name ?? normalized.kind}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const member: StructMember = { ...normalized, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           members: [...before.members, member],
@@ -5666,9 +6486,9 @@ export class StructModelStore {
         }
         this.#refreshAfterMemberEdit([allocation.id])
         return () => {
-          const current = this.#doc
+          const current = this.#v6
           const { isolatedNodes: _isolated, ...rest } = current
-          this.#doc = {
+          this.#v6 = {
             ...rest,
             nextId: before.nextId,
             members: removeById(current.members, allocation.id),
@@ -5743,7 +6563,7 @@ export class StructModelStore {
     let createdIds: readonly number[] = []
     this.#runCommand(
       defineCommand(`批量新建 ${normalizedDefinitions.length} 根构件`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const ids: number[] = []
         const added: StructMember[] = []
         let cursor = before.nextId
@@ -5754,7 +6574,7 @@ export class StructModelStore {
           added.push({ ...definition, id: allocation.id })
           cursor = allocation.nextId
         }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: cursor,
           members: [...before.members, ...added],
@@ -5764,8 +6584,8 @@ export class StructModelStore {
         return () => {
           // 整体恢复而不是逐条删除：撤销后的文档必须与调用前**逐字段一致**
           // （包括 nextId），逐条删除会留下编号空洞。
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
             members: before.members,
           }
@@ -5827,10 +6647,10 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改构件 ${id}`, () => {
-        this.#doc = { ...this.#doc, members: replaceById(this.#doc.members, next) }
+        this.#v6 = { ...this.#v6, members: replaceById(this.#v6.members, next) }
         this.#refreshAfterMemberEdit([id])
         return () => {
-          this.#doc = { ...this.#doc, members: replaceById(this.#doc.members, previous) }
+          this.#v6 = { ...this.#v6, members: replaceById(this.#v6.members, previous) }
           this.#refreshAfterMemberEdit([id])
         }
       }),
@@ -5906,7 +6726,7 @@ export class StructModelStore {
     }
 
     // ── 2. 一条命令写入：整体替换、依赖图重建一次、撤销整批回滚 ──────
-    const before = this.#doc.members
+    const before = this.#v6.members
     const changedIds = updates.map((update) => update.id)
     this.#runCommand(
       defineCommand(`批量改 ${updates.length} 个构件`, () => {
@@ -5917,10 +6737,10 @@ export class StructModelStore {
             id: update.id,
           })
         }
-        this.#doc = { ...this.#doc, members }
+        this.#v6 = { ...this.#v6, members }
         this.#refreshAfterMemberEdit(changedIds)
         return () => {
-          this.#doc = { ...this.#doc, members: before }
+          this.#v6 = { ...this.#v6, members: before }
           this.#refreshAfterMemberEdit(changedIds)
         }
       }),
@@ -5970,7 +6790,7 @@ export class StructModelStore {
     // ── 1. 全量校验：先收集全部问题，不在第一条就抛 ──────────────────
     // 逐 id 用 Map 而不是 `find`：M 个 id × N 个构件会把批量入口又变回 O(N×M)。
     const byId = new Map<number, StructMember>()
-    for (const member of this.#doc.members) byId.set(member.id, member)
+    for (const member of this.#v6.members) byId.set(member.id, member)
     const problems: string[] = []
     const seen = new Set<number>()
     const nextById = new Map<number, StructMember>()
@@ -6021,18 +6841,18 @@ export class StructModelStore {
     }
 
     // ── 2. 一条命令写入：一次映射、派生一次、撤销整批回滚并只再派生一次 ──
-    const before = this.#doc.members
+    const before = this.#v6.members
     const changedIds = updates.map((update) => update.id)
     this.#runCommand(
       defineCommand(label, () => {
         // 一次 map 替换全部目标：逐根 `replaceById` 会各复制一份 10 万长度的数组。
-        this.#doc = {
-          ...this.#doc,
+        this.#v6 = {
+          ...this.#v6,
           members: before.map((member) => nextById.get(member.id) ?? member),
         }
         this.#refreshAfterMemberEdit(changedIds)
         return () => {
-          this.#doc = { ...this.#doc, members: before }
+          this.#v6 = { ...this.#v6, members: before }
           this.#refreshAfterMemberEdit(changedIds)
         }
       }),
@@ -6050,7 +6870,7 @@ export class StructModelStore {
    */
   memberReferences(id: number): MemberReferenceReport {
     if (this.get(id) === undefined) throw new Error(`未知构件: ${id}`)
-    return collectMemberReferences(this.#doc, id)
+    return collectMemberReferences(this.#v6, id)
   }
 
   /**
@@ -6075,7 +6895,7 @@ export class StructModelStore {
   removeMember(id: number, options: RemoveMemberOptions = {}): MemberCascadeRemoval | undefined {
     const member = this.get(id)
     if (!member) throw new Error(`未知构件: ${id}`)
-    const report = collectMemberReferences(this.#doc, id)
+    const report = collectMemberReferences(this.#v6, id)
     const cascade = options.cascade === true
 
     if (!cascade) {
@@ -6084,14 +6904,21 @@ export class StructModelStore {
     }
 
     // ── 级联：先把"删完的文档"算好，再一条命令写入 ──────────────────
-    const before = this.#doc
+    const before = this.#v6
     const supportIds = new Set(report.supports.map((reference) => reference.supportId))
-    const after: ProjectDocument = {
-      ...before,
-      members: removeById(before.members, id),
-      supports: before.supports.filter((support) => !supportIds.has(support.id)),
-      patterns: stripPatternLoadReferences(before.patterns, id),
-      loadCases: stripTimeSeriesReferences(before.loadCases, id),
+    // 删除构件**不回收结点**：它们变成孤立结点（v7 的 joint 身份不随后果回收，
+    // 否则再画回一根构件会拿到新 id，编组 / 结果绑定 / AI 引用全部失效）。
+    const removedPoints = this.#memberReferencedPoints([member])
+    const cascadeAfter = (): ProjectDocument => {
+      const removed: ProjectDocument = {
+        ...before,
+        members: removeById(before.members, id),
+        supports: before.supports.filter((support) => !supportIds.has(support.id)),
+        patterns: stripPatternLoadReferences(before.patterns, id),
+        loadCases: stripTimeSeriesReferences(before.loadCases, id),
+      }
+      const isolated = isolatedNodesAfterMemberRemoval(removed, removedPoints)
+      return isolated === undefined ? removed : { ...removed, isolatedNodes: isolated }
     }
     const cascadeSummary: MemberCascadeRemoval = {
       supports: report.supports.map((reference) => reference.supportId),
@@ -6110,12 +6937,12 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(label, () => {
-        this.#doc = after
+        this.#v6 = cascadeAfter()
         this.#refreshAfterMemberEdit([id])
         return () => {
           // 整体恢复而不是逐项回删：撤销后的文档必须与调用前**逐字段一致**
           // （包括被清空的荷载行下标）。级联动了四个集合，逐项回滚迟早漏一个。
-          this.#doc = before
+          this.#v6 = before
           this.#refreshAfterMemberEdit([id])
         }
       }),
@@ -6164,7 +6991,7 @@ export class StructModelStore {
     }
 
     // ── 2. 整批校验：任一缺失 / 任一有引用（非级联）都在写入前拒绝 ────
-    const memberById = new Map(this.#doc.members.map((member) => [member.id, member] as const))
+    const memberById = new Map(this.#v6.members.map((member) => [member.id, member] as const))
     const missing = normalized.filter((id) => !memberById.has(id))
     if (missing.length > 0) {
       throw new Error(
@@ -6174,7 +7001,7 @@ export class StructModelStore {
     }
 
     const targetIds = new Set(normalized)
-    const reports = collectMemberReferencesMany(this.#doc, targetIds)
+    const reports = collectMemberReferencesMany(this.#v6, targetIds)
     const cascade = options.cascade === true
     let cascadedCount = 0
     for (const id of normalized) {
@@ -6189,19 +7016,30 @@ export class StructModelStore {
     }
 
     // ── 3. 一次构造删后文档（不写任何字段）──────────────────────────
-    const before = this.#doc
-    const after: ProjectDocument = {
-      ...before,
-      members: before.members.filter((member) => !targetIds.has(member.id)),
-      ...(cascade
-        ? {
-            supports: before.supports.filter(
-              (support) => !supportAnchorsMemberIn(support, targetIds),
-            ),
-            patterns: stripPatternLoadReferencesForMembers(before.patterns, targetIds),
-            loadCases: stripTimeSeriesReferencesForMembers(before.loadCases, targetIds),
-          }
-        : {}),
+    const before = this.#v6
+    // 删除不回收结点：批内每根构件引用过的坐标，删完若不再被任何对象引用，
+    // 就作为孤立结点保留（与单条 `removeMember` 同一口径）。
+    const removedPoints = this.#memberReferencedPoints(
+      normalized
+        .map((id) => memberById.get(id))
+        .filter((member): member is StructMember => member !== undefined),
+    )
+    const removedDocument = (): ProjectDocument => {
+      const removed: ProjectDocument = {
+        ...before,
+        members: before.members.filter((member) => !targetIds.has(member.id)),
+        ...(cascade
+          ? {
+              supports: before.supports.filter(
+                (support) => !supportAnchorsMemberIn(support, targetIds),
+              ),
+              patterns: stripPatternLoadReferencesForMembers(before.patterns, targetIds),
+              loadCases: stripTimeSeriesReferencesForMembers(before.loadCases, targetIds),
+            }
+          : {}),
+      }
+      const isolated = isolatedNodesAfterMemberRemoval(removed, removedPoints)
+      return isolated === undefined ? removed : { ...removed, isolatedNodes: isolated }
     }
 
     // ── 4. 汇总：按输入 id 顺序，每根内部按文档顺序 ───────────────────
@@ -6236,14 +7074,14 @@ export class StructModelStore {
         : `删构件 ${normalized.length} 根`
     this.#runCommand(
       defineCommand(label, () => {
-        this.#doc = after
+        this.#v6 = removedDocument()
         // 执行与撤销都只重建一次依赖图（`#refreshAfterMemberEdit([])`）。
         // 不按 id 逐个 `invalidateMember`：那需要每根一次 `findBy(members)` 的
         // 线性查找（1000 根 × 10 万构件），正是本次要消除的逐根成本；派生本身
         // 会清边重建完整图，并已把 `result` 标脏。
         this.#refreshAfterMemberEdit([])
         return () => {
-          this.#doc = before
+          this.#v6 = before
           this.#refreshAfterMemberEdit([])
         }
       }),
@@ -6255,16 +7093,26 @@ export class StructModelStore {
   #removeMemberOnly(id: number): MemberCascadeRemoval | undefined {
     const member = this.get(id)
     if (!member) throw new Error(`未知构件: ${id}`)
-    const report = collectMemberReferences(this.#doc, id)
+    const report = collectMemberReferences(this.#v6, id)
     if (report.total > 0) throw new Error(this.#memberReferenceMessage(id, member, report))
-    const before = this.#doc.members
+    const before = this.#v6
+    const removedPoints = this.#memberReferencedPoints([member])
+    /** 删后文档：构件消失，结点仍以孤立结点保留（见 `removeMember` 的同款说明）。 */
+    const removedDocument = (): ProjectDocument => {
+      const removed: ProjectDocument = {
+        ...this.#v6,
+        members: removeById(this.#v6.members, id),
+      }
+      const isolated = isolatedNodesAfterMemberRemoval(removed, removedPoints)
+      return isolated === undefined ? removed : { ...removed, isolatedNodes: isolated }
+    }
 
     this.#runCommand(
       defineCommand(`删构件 ${id}`, () => {
-        this.#doc = { ...this.#doc, members: removeById(this.#doc.members, id) }
+        this.#v6 = removedDocument()
         this.#refreshAfterMemberEdit([id])
         return () => {
-          this.#doc = { ...this.#doc, members: before }
+          this.#v6 = before
           this.#refreshAfterMemberEdit([id])
         }
       }),
@@ -6302,6 +7150,44 @@ export class StructModelStore {
       `${labels.join('、')}。${advice}，再删除该构件；` +
       '也可以在界面里选择「删除（含引用）」，一次删掉构件与这些引用（单步撤销）。'
     )
+  }
+
+  /**
+   * 一根构件引用过的**全部坐标**（v6 控制点 + v7 内部连接点）。
+   *
+   * 删除构件后要把这些结点保留成孤立结点：内部连接点没有 v6 字段，
+   * 只能从当前 v7 文档里按 member id 取（此时 v7 与 v6 视图是同一份状态）。
+   */
+  #memberReferencedPoints(members: readonly DocumentMember[]): readonly Point3[] {
+    if (members.length === 0) return []
+    // 批量删除要一次扫描：逐根调用本函数会为每根重建 20 万条 joint 的 Map，
+    // 1000 根 × 10 万构件实测 51 s（O(成员数 × 文档规模)）。
+    const targetIds = new Set(members.map((member) => member.id))
+    const interiorByMember = new Map<number, readonly number[]>()
+    for (const entry of this.#doc.members) {
+      if (!targetIds.has(entry.id) || entry.interiorJoints === undefined) continue
+      interiorByMember.set(entry.id, entry.interiorJoints)
+    }
+    const jointById =
+      interiorByMember.size === 0
+        ? new Map<number, Joint>()
+        : new Map(this.#doc.joints.map((joint) => [joint.id, joint] as const))
+    const points: Point3[] = []
+    const known = new Set<string>()
+    const append = (point: Point3): void => {
+      const key = nodeKey(point)
+      if (known.has(key)) return
+      known.add(key)
+      points.push(point)
+    }
+    for (const member of members) {
+      for (const point of memberControlPoints(member)) append(point)
+      for (const jointId of interiorByMember.get(member.id) ?? []) {
+        const joint = jointById.get(jointId)
+        if (joint !== undefined) append(joint.coords)
+      }
+    }
+    return points
   }
 
   /* ─────────────────────────── 打断构件（P6.6） ─────────────────────────── */
@@ -6406,7 +7292,7 @@ export class StructModelStore {
     let newMemberId = 0
     this.#runCommand(
       defineCommand(`打断构件 ${String(memberId)}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         newMemberId = allocation.id
         const {
@@ -6478,10 +7364,10 @@ export class StructModelStore {
           patterns,
           loadCases,
         }
-        this.#doc = next
+        this.#v6 = next
         this.#refreshAfterMemberEdit([memberId, allocation.id])
         return () => {
-          this.#doc = before
+          this.#v6 = before
           this.#refreshAfterMemberEdit([memberId, allocation.id])
         }
       }),
@@ -6513,7 +7399,7 @@ export class StructModelStore {
    */
   addIsolatedNode(point: Point3): number {
     this.#assertIsolatedNodePoint(point)
-    const nodes = this.#doc.isolatedNodes ?? []
+    const nodes = this.#v6.isolatedNodes ?? []
     const key = nodeKey(point)
     if (nodes.some((candidate) => nodeKey(candidate) === key)) {
       throw new Error(
@@ -6532,15 +7418,15 @@ export class StructModelStore {
     let createdIndex = 0
     this.#runCommand(
       defineCommand(`新建孤立结点 (${point.map((value) => value.toFixed(3)).join(', ')})`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const next = [...(before.isolatedNodes ?? []), [point[0], point[1], point[2]] as Point3]
         createdIndex = next.length - 1
-        this.#doc = { ...before, isolatedNodes: next }
+        this.#v6 = { ...before, isolatedNodes: next }
         return () => {
-          const current = this.#doc
+          const current = this.#v6
           const rest = removeIsolatedAtIndex(current.isolatedNodes ?? [], createdIndex)
           const { isolatedNodes: _isolated, ...withoutKey } = current
-          this.#doc =
+          this.#v6 =
             rest.length === 0 ? withoutKey : { ...withoutKey, isolatedNodes: rest }
         }
       }),
@@ -6556,7 +7442,9 @@ export class StructModelStore {
    *
    * ## 删除前必须检查引用
    *
-   * 孤立结点没有 id（坐标就是身份），但一个坐标簇可能同时被构件控制点 /
+   * 这个**兼容入口**仍按下标寻址（v6 形状的 `isolatedNodes` 数组）；内部它就是一个
+   * 没有构件引用的 joint（v7 里有 id，用 `joints()` / `removeJoint(id)`）。
+   * 一个坐标簇可能同时被构件控制点 /
    * Link / 刚性连接 / 编组节点引用。此时删掉孤立结点**不会**让那些对象消失，
    * 只会让"这里有一个独立节点"的记录消失：用户以为删干净了，`list_joints`
    * 却仍会列出同一个坐标，求解也照旧在用它。因此有引用时整条拒绝（在
@@ -6566,7 +7454,7 @@ export class StructModelStore {
    * 时用户已经明确知道自己在删什么，而删一个"点"顺手带走结构对象是危险的。
    */
   removeIsolatedNode(index: number): void {
-    const nodes = this.#doc.isolatedNodes ?? []
+    const nodes = this.#v6.isolatedNodes ?? []
     if (!Number.isInteger(index) || index < 0 || index >= nodes.length) {
       throw new Error(
         `孤立结点下标 ${String(index)} 越界：当前有 ${nodes.length} 个孤立结点，` +
@@ -6588,16 +7476,16 @@ export class StructModelStore {
     }
     this.#runCommand(
       defineCommand(`删除孤立结点 (${removed.map((value) => value.toFixed(3)).join(', ')})`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const rest = removeIsolatedAtIndex(before.isolatedNodes ?? [], index)
         const { isolatedNodes: _isolated, ...withoutKey } = before
-        this.#doc =
+        this.#v6 =
           rest.length === 0 ? withoutKey : { ...withoutKey, isolatedNodes: rest }
         return () => {
-          const current = this.#doc
+          const current = this.#v6
           const restored = [...(current.isolatedNodes ?? [])]
           restored.splice(index, 0, removed)
-          this.#doc = { ...current, isolatedNodes: restored }
+          this.#v6 = { ...current, isolatedNodes: restored }
         }
       }),
     )
@@ -6620,7 +7508,7 @@ export class StructModelStore {
   /** 坐标是否落在某根构件的控制点上；返回构件 id（用于可操作提示）。 */
   #memberOwningPoint(point: Point3): number | undefined {
     const key = nodeKey(point)
-    for (const member of this.#doc.members) {
+    for (const member of this.#v6.members) {
       if (!Array.isArray(member.points)) continue
       for (const candidate of member.points) {
         if (nodeKey(candidate) === key) return member.id
@@ -6648,7 +7536,7 @@ export class StructModelStore {
       sameNodePoint(candidate, point, NODE_SNAP_TOLERANCE)
 
     const references: string[] = []
-    for (const member of this.#doc.members) {
+    for (const member of this.#v6.members) {
       const controlPoints: readonly unknown[] = [
         ...(Array.isArray(member.points) ? member.points : []),
         ...(Array.isArray(member.corners) ? member.corners : []),
@@ -6656,22 +7544,657 @@ export class StructModelStore {
       ]
       if (controlPoints.some(matches)) references.push(`构件 ${member.id}`)
     }
-    for (const link of this.#doc.links ?? []) {
+    for (const link of this.#v6.links ?? []) {
       if (Array.isArray(link.positions) && link.positions.some(matches)) {
         references.push(`连接 ${link.id}`)
       }
     }
-    for (const rigidLink of this.#doc.rigidLinks ?? []) {
+    for (const rigidLink of this.#v6.rigidLinks ?? []) {
       if (Array.isArray(rigidLink.positions) && rigidLink.positions.some(matches)) {
         references.push(`刚性连接 ${rigidLink.id}`)
       }
     }
-    for (const group of this.#doc.groups ?? []) {
+    for (const group of this.#v6.groups ?? []) {
       if (Array.isArray(group.nodeRefs) && group.nodeRefs.some(matches)) {
         references.push(`编组 ${group.id}`)
       }
     }
     return references
+  }
+
+  /* ─────────────────────── 结点（joints）一等实体 ─────────────────────── */
+
+  /**
+   * 全部结点（v7 的 `joints`，文档顺序）。
+   *
+   * Phase 2 起结点是**文档实体**：`id` 文档内唯一、删除不复用、独立水位线
+   * `nextJointId`。构件只存对它们的引用（`#doc` 的 v7 形状），
+   * {@link snapshot} 把同一份状态投影回 v6 形状供既有消费者使用。
+   */
+  joints(): readonly Joint[] {
+    return this.#doc.joints
+  }
+
+  /** 按 id 取结点（与 `get(memberId)` 同一约定：不认识就返回 `undefined`）。 */
+  getJoint(id: number): Joint | undefined {
+    return findBy(this.#doc.joints, id)
+  }
+
+  /**
+   * 按坐标找结点（`nodeKey` 容差 = 派生合并结点同一口径）。
+   *
+   * 只读：用来回答"这个坐标上现在有没有结点"，不做任何吸附写入。
+   */
+  jointAt(point: Point3): Joint | undefined {
+    if (!isPoint3(point)) return undefined
+    // 逐轴比较量化后的坐标（`sameNodePoint`）而不是先拼 `nodeKey`：
+    // 10 万构件（20 万 joint）上逐个 `nodeKey` 要 200 ms，逐轴比较是它的 1/20。
+    return this.#doc.joints.find((joint) =>
+      sameNodePoint(joint.coords, point, NODE_SNAP_TOLERANCE),
+    )
+  }
+
+  /**
+   * 引用某结点的全部文档实体（构件端点 / 构件内部连接点 / 支座 / 结点荷载 /
+   * 编组 / 刚性连接）。
+   *
+   * 只读、结构化：界面在"删除结点"前先列引用者，`removeJoint` 的拒绝消息与
+   * 它共用同一份实现——两处不会出现"界面说 2 处、删除说 3 处"。
+   */
+  jointReferences(jointId: number): readonly JointReferenceSite[] {
+    return this.#jointReferenceSites(jointId)
+  }
+
+  /** 构件的**端点** joint id（有序；v7 的 `members[].joints`）。 */
+  memberJoints(memberId: number): readonly number[] | undefined {
+    return this.#doc.members.find((member) => member.id === memberId)?.joints
+  }
+
+  /**
+   * 构件的**内部连接点** joint id（按 i→j 的 t 升序；没有时返回空数组）。
+   *
+   * v6 视图没有这个字段，所以它是从 v7 文档读的唯一口径（界面 / AI 工具用）。
+   */
+  memberInteriorJoints(memberId: number): readonly number[] {
+    const member = this.#doc.members.find((candidate) => candidate.id === memberId)
+    return member?.interiorJoints ?? []
+  }
+
+  /**
+   * 新建结点，返回它的 id（**一步撤销**）。
+   *
+   * 写入口唯一：同一坐标（1 µm 容差）已有结点时**吸附**到它并返回既有 id，
+   * 不产生重复结点——`0.30000000000000004` 与 `0.3` 在 v7 里只能是同一个结点。
+   * 需要"同一坐标两个独立结点"（T 形连接断开）时用 {@link splitJoint}。
+   *
+   * 新结点还没有任何引用：它在 v6 视图里表现为一个**孤立结点**
+   * （`snapshot().isolatedNodes`），与点画锚点同一语义。
+   */
+  addJoint(coords: Point3, name?: string): number {
+    const point = assertJointCoords(coords, '新建结点')
+    const existing = this.jointAt(point)
+    if (existing !== undefined) return existing.id
+    const id = this.#doc.nextJointId
+    const joint: Joint = {
+      id,
+      coords: point,
+      ...(typeof name === 'string' && name.trim() !== '' ? { name } : {}),
+    }
+    const next: ProjectDocumentV7 = {
+      ...this.#doc,
+      joints: [...this.#doc.joints, joint],
+      nextJointId: id + 1,
+    }
+    // 新结点没有任何引用，不可能新引入文档 error：不做 O(M) 的 v7 校验。
+    this.#applyJointCommand(`新建结点 ${formatPoint(point)}`, next, [])
+    return id
+  }
+
+  /**
+   * 移动一个结点到新坐标——**按 id**（一步撤销）。
+   *
+   * 与按坐标的 {@link moveJoint} 的区别：这里移动的是**这一个** joint 身份，
+   * 引用它的构件端点 / 支座 / 荷载 / 编组 / 刚性连接自动跟随（它们引用 id，
+   * 不复制坐标）。移动后若新坐标与另一个结点重合，**拒绝**而不是静默合并：
+   * "合并两个结点"是 {@link joinJoints} 的语义，会重映射引用，不能顺手发生。
+   *
+   * @throws 结点不存在、坐标非法、目标坐标已有结点、或移动会新引入文档 error
+   *         （零长度构件、构件内部连接点偏离直线等）时抛出；文档与撤销栈不变。
+   */
+  updateJoint(id: number, coords: Point3): void {
+    const joint = this.#requireJoint(id, '移动结点')
+    const point = assertJointCoords(coords, `移动结点 ${id} 的坐标`)
+    if (sameNodePoint(joint.coords, point, NODE_SNAP_TOLERANCE)) return
+    const occupied = this.#jointAt(point, id)
+    if (occupied !== undefined) {
+      throw new Error(
+        `结点 ${id} 不能移到 ${formatPoint(point)}：那里已经有结点 ${occupied.id}。` +
+          '两个结点重合会让"这个坐标属于哪个 joint"无法回答。' +
+          `要合并请用 joinJoints（会把引用全部重映射到其中一个）；本次没有改动文档，也没有占用撤销步。`,
+      )
+    }
+    const next: ProjectDocumentV7 = {
+      ...this.#doc,
+      joints: this.#doc.joints.map((candidate) =>
+        candidate.id === id ? { ...candidate, coords: point } : candidate,
+      ),
+    }
+    const affected = this.#membersReferencingJoint(id)
+    // 没有构件引用它（孤立结点 / 只被支座锚定）时，移动不改变任何单元几何。
+    if (affected.length > 0) {
+      this.#assertNoNewJointErrors(
+        next,
+        `移动结点 ${id}（${formatPoint(joint.coords)} → ${formatPoint(point)}）`,
+      )
+    }
+    this.#applyJointCommand(`移动结点 ${id}`, next, affected)
+  }
+
+  /**
+   * 删除一个结点（一步撤销）。
+   *
+   * 被构件（端点 / 内部连接点）、支座、结点荷载、编组节点成员或刚性连接引用时
+   * **整条拒绝**并列出全部引用方——删除会让那些引用悬空。错误消息给出逐类处理
+   * 建议（先删引用 / 用 joinJoints 合并 / 用 removeInteriorJoint 断开 T 形连接），
+   * 失败时不改文档、不占撤销步。
+   */
+  removeJoint(id: number): void {
+    const joint = this.#requireJoint(id, '删除结点')
+    const report = this.#jointReferenceReport(id)
+    if (report.total > 0) {
+      throw new Error(
+        `结点 ${id}（${formatPoint(joint.coords)}）仍被 ${report.total} 处引用：` +
+          `${report.labels.join('、')}。删除它会让这些引用悬空。` +
+          '请先删除 / 改锚这些引用（构件端点用 joinJoints 合并或改引其它结点，' +
+          'T 形连接用 removeInteriorJoint 断开），再删除该结点；' +
+          '本次没有改动文档，也没有占用撤销步。',
+      )
+    }
+    const next: ProjectDocumentV7 = {
+      ...this.#doc,
+      joints: this.#doc.joints.filter((candidate) => candidate.id !== id),
+    }
+    // 没有任何引用：删除不可能新引入 error。
+    this.#applyJointCommand(`删除结点 ${id}`, next, [])
+  }
+
+  /**
+   * **合并两个结点**：把 `source` 并入 `target`（保留 `target` 的 id 与坐标），
+   * 所有对 `source` 的引用改引 `target`，`source` 删除——一条命令、一步撤销。
+   *
+   * 重映射范围：构件端点（`members[].joints`）、构件内部连接点
+   * （`interiorJoints`）、支座、结点荷载 / 强制位移、编组节点成员
+   * （`jointIds`）、刚性连接 master / slave。
+   *
+   * 合并会**新引入文档 error** 时整批拒绝（不写半截文档）：同构件两端合并成
+   * 零长度构件、构件内重复 joint、内部连接点落到端点、刚性连接两端变同一个
+   * 结点、同一结点上出现两个支座等。错误消息逐条列出原因。
+   *
+   * @throws `source` / `target` 不存在、相同，或合并后会出现新的 error 时抛出。
+   */
+  joinJoints(target: number, source: number): void {
+    const keep = this.#requireJoint(target, '合并结点')
+    const drop = this.#requireJoint(source, '合并结点')
+    if (target === source) {
+      throw new Error(
+        `joinJoints 的两个参数是同一个结点 ${target}：合并是"两个 → 一个"，` +
+          '同一个结点不需要合并（也不会占用撤销步）。',
+      )
+    }
+    const remap = (value: number): number => (value === source ? target : value)
+    const nextMembers = this.#doc.members.map((member) => {
+      const joints = member.joints.map(remap)
+      const interior =
+        member.interiorJoints === undefined ? undefined : member.interiorJoints.map(remap)
+      return {
+        ...member,
+        joints,
+        ...(interior === undefined ? {} : { interiorJoints: interior }),
+      }
+    })
+    const nextSupports = this.#doc.supports.map((support) => ({
+      ...support,
+      joint: remap(support.joint),
+    }))
+    const nextGroups = this.#doc.groups.map((group) => {
+      const jointIds: unknown = group['jointIds']
+      if (!Array.isArray(jointIds)) return group
+      const ids = new Set<number>()
+      for (const entry of jointIds) {
+        if (typeof entry === 'number') ids.add(remap(entry))
+      }
+      const sorted = [...ids].sort((left, right) => left - right)
+      return {
+        ...group,
+        ...(sorted.length === 0 ? {} : { jointIds: sorted }),
+      }
+    })
+    const nextPatterns = this.#doc.patterns.map((pattern) => ({
+      ...pattern,
+      loads: pattern.loads.map((load) => {
+        if (!isRecord(load)) return load
+        if (load['kind'] !== 'nodal' && load['kind'] !== 'displacement') return load
+        const joint: unknown = load['joint']
+        return typeof joint === 'number' ? { ...load, joint: remap(joint) } : load
+      }),
+    }))
+    const nextRigidLinks =
+      this.#doc.rigidLinks === undefined
+        ? undefined
+        : this.#doc.rigidLinks.map((link) => ({
+            ...link,
+            master: remap(link.master),
+            slave: remap(link.slave),
+          }))
+    const next: ProjectDocumentV7 = {
+      ...this.#doc,
+      joints: this.#doc.joints.filter((joint) => joint.id !== source),
+      members: nextMembers,
+      supports: nextSupports,
+      groups: nextGroups,
+      patterns: nextPatterns,
+      ...(nextRigidLinks === undefined ? {} : { rigidLinks: nextRigidLinks }),
+    }
+    // 同一结点上出现两个支座：v7 校验器只管锚点存在，但两个约束叠在同一结点上
+    // 在工程语义里是"重复约束"（v6 视图会投影成同一 member-end 上的两条支座，
+    // v6 校验器报 support-target-duplicate）。这里显式拒绝，让用户先合并支座。
+    const supportJoints = new Set<number>()
+    for (const support of nextSupports) {
+      if (supportJoints.has(support.joint)) {
+        throw new Error(
+          `合并结点 ${target} ← ${source} 被拒绝：合并后同一结点 ${support.joint} 上会有两个支座` +
+            `（结点 ${target} 与 ${source} 各自带着支座）。两个约束叠在同一个结点上是重复约束；` +
+            '请先删除其中一个支座（或把两个支座的预设备并成一个），再合并结点；' +
+            '本次没有改动文档，也没有占用撤销步。',
+        )
+      }
+      supportJoints.add(support.joint)
+    }
+    this.#assertNoNewJointErrors(
+      next,
+      `合并结点 ${target}（${formatPoint(keep.coords)}）← ${source}（${formatPoint(drop.coords)}）`,
+    )
+    const affected = new Set<number>()
+    for (const id of this.#membersReferencingJoint(target)) affected.add(id)
+    for (const id of this.#membersReferencingJoint(source)) affected.add(id)
+    this.#applyJointCommand(
+      `合并结点 ${target} ← ${source}`,
+      next,
+      [...affected],
+    )
+  }
+
+  /**
+   * **拆分结点**：把"被多个引用点共享的同一个 joint"拆成每个引用点各一个
+   * （坐标相同、id 不同），返回新建的 joint id（一步撤销）。
+   *
+   * 引用点 = 构件的每个端点引用 + 每个内部连接点引用。**第一个**引用点保留原
+   * joint（因此支座 / 荷载 / 编组 / 刚性连接仍然指向它）；其余引用点各拿一个新
+   * joint。这正是"两根梁在柱顶共用一个结点，现在要把其中一根从这里断开"的语义：
+   * 断开后移动一根梁不会带走另一根。
+   *
+   * 坐标不变、只改身份，所以几何 / 派生结果不变（v6 视图里它们仍然是同一个坐标）。
+   * 引用点少于 2 个时没有可拆的东西，返回空数组、不占撤销步。
+   *
+   * @throws 结点不存在时抛出。
+   */
+  splitJoint(id: number): readonly number[] {
+    const shared = this.#requireJoint(id, '拆分结点')
+    const sites: { readonly memberId: number; readonly kind: 'endpoint' | 'interior'; readonly index: number }[] = []
+    for (const member of this.#doc.members) {
+      for (const [index, jointId] of member.joints.entries()) {
+        if (jointId === id) sites.push({ memberId: member.id, kind: 'endpoint', index })
+      }
+      for (const [index, jointId] of (member.interiorJoints ?? []).entries()) {
+        if (jointId === id) sites.push({ memberId: member.id, kind: 'interior', index })
+      }
+    }
+    if (sites.length <= 1) return []
+
+    let cursor = this.#doc.nextJointId
+    const newJoints: Joint[] = []
+    const created: number[] = []
+    /** 每个"引用点"分配到的 joint id（第一个保持原 id）。 */
+    const assignment = new Map<string, number>()
+    const siteKey = (memberId: number, kind: string, index: number): string =>
+      `${String(memberId)}:${kind}:${String(index)}`
+    for (const [position, site] of sites.entries()) {
+      if (position === 0) {
+        assignment.set(siteKey(site.memberId, site.kind, site.index), id)
+        continue
+      }
+      const createdId = cursor
+      cursor += 1
+      created.push(createdId)
+      newJoints.push({ id: createdId, coords: shared.coords })
+      assignment.set(siteKey(site.memberId, site.kind, site.index), createdId)
+    }
+
+    const nextMembers = this.#doc.members.map((member) => {
+      const joints = member.joints.map((jointId, index) =>
+        jointId === id ? (assignment.get(siteKey(member.id, 'endpoint', index)) ?? jointId) : jointId,
+      )
+      if (member.interiorJoints === undefined) return { ...member, joints }
+      const interior = member.interiorJoints.map((jointId, index) =>
+        jointId === id ? (assignment.get(siteKey(member.id, 'interior', index)) ?? jointId) : jointId,
+      )
+      return { ...member, joints, interiorJoints: interior }
+    })
+    const next: ProjectDocumentV7 = {
+      ...this.#doc,
+      joints: [...this.#doc.joints, ...newJoints],
+      members: nextMembers,
+      nextJointId: cursor,
+    }
+    // 拆开只改身份、不改坐标：几何与派生结果都不变，不需要 O(M) 的 v7 校验。
+    const affected = new Set<number>()
+    for (const site of sites) affected.add(site.memberId)
+    this.#applyJointCommand(
+      `拆分结点 ${id}（${String(sites.length)} 个引用点）`,
+      next,
+      [...affected],
+    )
+    return created
+  }
+
+  /**
+   * 把一个结点登记为构件 `memberId` 的**内部连接点**（T 形 / 中段交点）——
+   * 一步撤销，**不拆分构件**。
+   *
+   * 内部连接点没有几何自由度：它必须落在构件 i→j 的直线段**内部**
+   * （到线段距离 ≤ 1 µm、参数 t ∈ (0,1)），且两端不重合。派生时按 t 切成
+   * 多个单元（`member.interiorJoints`，计划 §3.1），截面 / 构件级结果 /
+   * 设计验算仍然作用在**这一根**构件上。
+   *
+   * 已登记过（或就是构件端点）时显式拒绝，不静默重复；按 t 升序保存。
+   */
+  addInteriorJoint(memberId: number, jointId: number): void {
+    const member = this.get(memberId)
+    if (member === undefined) throw new Error(`未知构件: ${memberId}`)
+    if (member.kind !== 'frame') {
+      throw new Error(
+        `构件 ${memberId} 是${member.kind === 'surface' ? '面' : member.kind === 'solid' ? '体块' : '连接'}构件，` +
+          '不能带内部连接点：内部连接点只对框架（frame）有"沿杆长参数 t"的语义。',
+      )
+    }
+    const joint = this.#requireJoint(jointId, `把结点登记为构件 ${memberId} 的内部连接点`)
+    const entry = this.#doc.members.find((candidate) => candidate.id === memberId)
+    if (entry === undefined) throw new Error(`未知构件: ${memberId}`)
+    if (entry.joints.includes(jointId)) {
+      throw new Error(
+        `结点 ${jointId} 已经是构件 ${memberId} 的端点：内部连接点必须落在两端之间。` +
+          '要在端点上连接请直接用构件端点，或把结点移到构件中间再加。',
+      )
+    }
+    const interior = entry.interiorJoints ?? []
+    if (interior.includes(jointId)) {
+      throw new Error(
+        `结点 ${jointId} 已经是构件 ${memberId} 的内部连接点：同一位置不需要登记两次` +
+          '（本次没有改动文档，也没有占用撤销步）。',
+      )
+    }
+    const ends = this.#memberV7EndCoords(entry)
+    if (ends === undefined) {
+      throw new Error(
+        `构件 ${memberId} 的两端引用读不出坐标，无法登记内部连接点；请先修正该构件的 joint 引用。`,
+      )
+    }
+    const [start, end] = ends
+    const placement = segmentPlacement(joint.coords, start, end)
+    if (placement === undefined) {
+      throw new Error(
+        `构件 ${memberId} 的两端在结点容差内重合（零长度构件），无法登记内部连接点；请先拉开两端。`,
+      )
+    }
+    if (placement.t <= 0 || placement.t >= 1) {
+      throw new Error(
+        `结点 ${jointId}（${formatPoint(joint.coords)}）落在构件 ${memberId} 的端点或延长线上` +
+          `（参数 t=${placement.t.toPrecision(6)}）：内部连接点必须严格落在两端之间。`,
+      )
+    }
+    if (!(placement.distance <= NODE_SNAP_TOLERANCE)) {
+      throw new Error(
+        `结点 ${jointId}（${formatPoint(joint.coords)}）不在构件 ${memberId} 的直线段上：` +
+          `到 i→j 线段的距离 ${placement.distance.toExponential(3)} m 超过容差 ${NODE_SNAP_TOLERANCE} m。` +
+          '内部连接点必须落在构件直线上（将来支持折线 / 曲线构件后再放宽）。',
+      )
+    }
+    // 按 t 升序保存：派生按 t 切分单元，顺序不稳定会让等价模型得到两个不同的文档。
+    const ordered = interior
+      .map((id) => {
+        const candidate = this.#doc.joints.find((item) => item.id === id)
+        const placementOf = candidate === undefined
+          ? undefined
+          : segmentPlacement(candidate.coords, start, end)
+        return { id, t: placementOf?.t ?? Number.NEGATIVE_INFINITY }
+      })
+      .concat([{ id: jointId, t: placement.t }])
+      .sort((left, right) => left.t - right.t)
+      .map((item) => item.id)
+    const nextMembers = this.#doc.members.map((candidate) =>
+      candidate.id === memberId ? { ...candidate, interiorJoints: ordered } : candidate,
+    )
+    const next: ProjectDocumentV7 = { ...this.#doc, members: nextMembers }
+    this.#assertNoNewJointErrors(
+      next,
+      `把结点 ${jointId} 登记为构件 ${memberId} 的内部连接点`,
+    )
+    this.#applyJointCommand(
+      `构件 ${memberId} 加内部连接点 ${jointId}`,
+      next,
+      [memberId],
+    )
+  }
+
+  /**
+   * 断开一个内部连接点（一步撤销）：从 `interiorJoints` 移除该结点。
+   *
+   * 该结点**仍被其它构件 / 支座 / 荷载 / 编组 / 刚性连接引用**时保留它；
+   * 否则一起删除（它就是为这个 T 形连接而存在的）。两条路都在同一条命令里。
+   */
+  removeInteriorJoint(memberId: number, jointId: number): void {
+    const member = this.get(memberId)
+    if (member === undefined) throw new Error(`未知构件: ${memberId}`)
+    const entry = this.#doc.members.find((candidate) => candidate.id === memberId)
+    if (entry === undefined) throw new Error(`未知构件: ${memberId}`)
+    const interior = entry.interiorJoints ?? []
+    if (!interior.includes(jointId)) {
+      throw new Error(
+        `结点 ${jointId} 不是构件 ${memberId} 的内部连接点` +
+          (interior.length === 0
+            ? '（该构件没有内部连接点）。'
+            : `（现有内部连接点：${interior.join('、')}）。`) +
+          '本次没有改动文档，也没有占用撤销步。',
+      )
+    }
+    const remaining = interior.filter((id) => id !== jointId)
+    const nextMembers = this.#doc.members.map((candidate) => {
+      if (candidate.id !== memberId) return candidate
+      if (remaining.length === 0) {
+        const { interiorJoints: _removed, ...rest } = candidate
+        void _removed
+        return rest as typeof candidate
+      }
+      return { ...candidate, interiorJoints: remaining }
+    })
+    const stillReferenced = this.#jointReferenceReport(jointId, nextMembers).total > 0
+    const next: ProjectDocumentV7 = {
+      ...this.#doc,
+      members: nextMembers,
+      ...(stillReferenced
+        ? {}
+        : { joints: this.#doc.joints.filter((candidate) => candidate.id !== jointId) }),
+    }
+    // 断开只删引用，不会新引入 error（结点仍被引用时保留）。
+    this.#applyJointCommand(
+      `构件 ${memberId} 移除内部连接点 ${jointId}`,
+      next,
+      [memberId],
+    )
+  }
+
+  /* ── joint 操作的内部支撑 ─────────────────────────────────────── */
+
+  /** 结点必须存在；给出可操作提示（列出当前 id 范围）。 */
+  #requireJoint(id: number, action: string): Joint {
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+      throw new Error(
+        `${action}需要一个正整数结点 id，实际 ${describeValue(id)}；` +
+          'joint id 是 v7 的身份键（构件 / 支座 / 荷载 / 编组都按它引用），不能用坐标或下标代替。',
+      )
+    }
+    const joint = this.getJoint(id)
+    if (joint === undefined) {
+      const ids = this.#doc.joints.map((candidate) => candidate.id)
+      const shown = ids.slice(0, 20).join('、')
+      throw new Error(
+        `结点 ${id} 不存在。` +
+          (ids.length === 0
+            ? '当前文档里还没有任何结点：请先画构件或新建结点（addJoint）。'
+            : `现有结点 id（前 ${Math.min(ids.length, 20)} 个）：${shown}${ids.length > 20 ? '…' : ''}。`),
+      )
+    }
+    return joint
+  }
+
+  /** 坐标容差内找结点（`excludeId` 用于"不能移到已有结点上"的守卫）。 */
+  #jointAt(point: Point3, excludeId?: number): Joint | undefined {
+    return this.#doc.joints.find(
+      (joint) =>
+        joint.id !== excludeId && sameNodePoint(joint.coords, point, NODE_SNAP_TOLERANCE),
+    )
+  }
+
+  /** 引用某结点的全部文档实体（删除守卫 / 合并后的引用检查共用一份实现）。 */
+  #jointReferenceSites(
+    jointId: number,
+    members: readonly DocumentMemberV7[] = this.#doc.members,
+  ): readonly JointReferenceSite[] {
+    const sites: JointReferenceSite[] = []
+    for (const member of members) {
+      for (const [index, entry] of member.joints.entries()) {
+        if (entry !== jointId) continue
+        sites.push({
+          kind: 'member-endpoint',
+          ownerId: member.id,
+          label:
+            `构件 ${member.id} 的 ${index === 0 ? 'i' : index === member.joints.length - 1 ? 'j' : '中间'} 端点`,
+        })
+      }
+      for (const [index, entry] of (member.interiorJoints ?? []).entries()) {
+        if (entry !== jointId) continue
+        sites.push({
+          kind: 'member-interior',
+          ownerId: member.id,
+          label: `构件 ${member.id} 的内部连接点[${index}]`,
+        })
+      }
+    }
+    for (const support of this.#doc.supports) {
+      if (support.joint !== jointId) continue
+      sites.push({ kind: 'support', ownerId: support.id, label: `支座 ${support.id}` })
+    }
+    for (const pattern of this.#doc.patterns) {
+      for (const [loadIndex, load] of pattern.loads.entries()) {
+        if (!isRecord(load)) continue
+        if (load['kind'] !== 'nodal' && load['kind'] !== 'displacement') continue
+        if (load['joint'] !== jointId) continue
+        sites.push({
+          kind: 'load',
+          ownerId: pattern.id,
+          loadIndex,
+          label: `荷载样式「${pattern.name}」的 loads[${loadIndex}]（${String(load['kind'])}）`,
+        })
+      }
+    }
+    for (const group of this.#doc.groups) {
+      const jointIds: unknown = group['jointIds']
+      if (!Array.isArray(jointIds) || !jointIds.includes(jointId)) continue
+      sites.push({ kind: 'group', ownerId: group.id, label: `编组 ${group.id}` })
+    }
+    for (const link of this.#doc.rigidLinks ?? []) {
+      if (link.master !== jointId && link.slave !== jointId) continue
+      sites.push({ kind: 'rigid-link', ownerId: link.id, label: `刚性连接 ${link.id}` })
+    }
+    return sites
+  }
+
+  #jointReferenceReport(
+    jointId: number,
+    members: readonly DocumentMemberV7[] = this.#doc.members,
+  ): { readonly total: number; readonly labels: readonly string[] } {
+    const sites = this.#jointReferenceSites(jointId, members)
+    return { total: sites.length, labels: sites.map((site) => site.label) }
+  }
+
+  /** 引用某结点（端点 / 内部连接点）的构件 id（去重、保持文档顺序）。 */
+  #membersReferencingJoint(jointId: number): readonly number[] {
+    const ids: number[] = []
+    for (const member of this.#doc.members) {
+      if (
+        member.joints.includes(jointId) ||
+        (member.interiorJoints ?? []).includes(jointId)
+      ) {
+        ids.push(member.id)
+      }
+    }
+    return ids
+  }
+
+  /** v7 构件两端坐标（`joints[0]` / 末位）。 */
+  #memberV7EndCoords(member: DocumentMemberV7): readonly [Point3, Point3] | undefined {
+    const jointById = new Map(this.#doc.joints.map((joint) => [joint.id, joint] as const))
+    return memberEndCoords(member.joints, (id) => jointById.get(id)?.coords)
+  }
+
+  /** joint 操作统一预检：只拦**本次新引入**的 v7 error（既有的坏数据不挡编辑）。 */
+  #assertNoNewJointErrors(next: ProjectDocumentV7, action: string): void {
+    const existing = new Set(
+      validateProjectDocumentV7(this.#doc)
+        .issues.filter((issue) => issue.severity === 'error')
+        .map(issueSignature),
+    )
+    const introduced = validateProjectDocumentV7(next).issues.filter(
+      (issue) => issue.severity === 'error' && !existing.has(issueSignature(issue)),
+    )
+    if (introduced.length === 0) return
+    throw new Error(
+      `${action}被拒绝：会产生 ${introduced.length} 个新的文档 error，已整条回滚，` +
+        '文档与撤销栈都没有变化：\n' +
+        introduced
+          .slice(0, 8)
+          .map((issue) => `- ${issue.code}: ${issue.message}`)
+          .join('\n') +
+        (introduced.length > 8 ? `\n…另有 ${introduced.length - 8} 项。` : '') +
+        '\n请修正几何 / 引用后重试。',
+    )
+  }
+
+  /**
+   * 写一份新的 v7 文档 = 一条命令 = 一步撤销（joint 操作共用）。
+   *
+   * 写入后 v6 视图失效（下次读时投影一次）；撤销恢复**原 v7 文档本身**，
+   * 因此 joint id 与内部连接点在撤销 / 重做之间逐字段稳定。
+   */
+  #applyJointCommand(
+    label: string,
+    next: ProjectDocumentV7,
+    affectedMemberIds: readonly number[],
+  ): void {
+    const before = this.#doc
+    // 没有构件受影响（新建 / 删除孤立结点）时 IR 一个字节都不会变：不重派生。
+    // 派生是 O(M)（10 万构件约 3 s），而"加一个孤立锚点"不该触发它。
+    const refresh = affectedMemberIds.length > 0
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#setV7(next)
+        if (refresh) this.#refreshAfterMemberEdit(affectedMemberIds)
+        return () => {
+          this.#setV7(before)
+          if (refresh) this.#refreshAfterMemberEdit(affectedMemberIds)
+        }
+      }),
+    )
   }
 
   /* ─────────────────────────── 支座 CRUD ─────────────────────────── */
@@ -6691,21 +8214,21 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建支座（${definition.preset}）`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const support: Support = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           supports: [...before.supports, support],
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            supports: removeById(this.#doc.supports, allocation.id),
+            supports: removeById(this.#v6.supports, allocation.id),
           }
           this.#invalidateResult()
         }
@@ -6769,7 +8292,7 @@ export class StructModelStore {
     let createdIds: readonly number[] = []
     this.#runCommand(
       defineCommand(`批量新建 ${definitions.length} 个支座`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const ids: number[] = []
         const added: Support[] = []
         let cursor = before.nextId
@@ -6779,7 +8302,7 @@ export class StructModelStore {
           added.push({ ...definition, id: allocation.id })
           cursor = allocation.nextId
         }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: cursor,
           supports: [...before.supports, ...added],
@@ -6787,8 +8310,8 @@ export class StructModelStore {
         this.#invalidateResult()
         createdIds = ids
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
             supports: before.supports,
           }
@@ -6827,10 +8350,10 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改支座 ${id}`, () => {
-        this.#doc = { ...this.#doc, supports: replaceById(this.#doc.supports, next) }
+        this.#v6 = { ...this.#v6, supports: replaceById(this.#v6.supports, next) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, supports: replaceById(this.#doc.supports, previous) }
+          this.#v6 = { ...this.#v6, supports: replaceById(this.#v6.supports, previous) }
           this.#invalidateResult()
         }
       }),
@@ -6841,14 +8364,14 @@ export class StructModelStore {
   removeSupport(id: number): void {
     const support = this.getSupport(id)
     if (!support) throw new Error(`未知支座: ${id}`)
-    const before = this.#doc.supports
+    const before = this.#v6.supports
 
     this.#runCommand(
       defineCommand(`删支座 ${id}`, () => {
-        this.#doc = { ...this.#doc, supports: removeById(this.#doc.supports, id) }
+        this.#v6 = { ...this.#v6, supports: removeById(this.#v6.supports, id) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, supports: before }
+          this.#v6 = { ...this.#v6, supports: before }
           this.#invalidateResult()
         }
       }),
@@ -6886,11 +8409,11 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand('新建 Link', () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const link: DocumentLink = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           links: [...(before.links ?? []), link],
@@ -6901,9 +8424,9 @@ export class StructModelStore {
           // 同一个 id，而撤销栈里的其它命令仍按旧 id 引用它）。`links` 若原本
           // 不存在，要用 `withLinks(undefined)` 把键**整个删掉**，而不是留一个
           // 空数组——否则 `from(snapshot(store))` 往返会多出一个字段。
-          this.#doc = withLinks(
+          this.#v6 = withLinks(
             {
-              ...this.#doc,
+              ...this.#v6,
               nextId: before.nextId,
             },
             before.links,
@@ -6956,7 +8479,7 @@ export class StructModelStore {
     let createdIds: readonly number[] = []
     this.#runCommand(
       defineCommand(`批量新建 ${definitions.length} 条 Link`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const ids: number[] = []
         const added: DocumentLink[] = []
         let cursor = before.nextId
@@ -6966,7 +8489,7 @@ export class StructModelStore {
           added.push({ ...definition, id: allocation.id })
           cursor = allocation.nextId
         }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: cursor,
           links: [...(before.links ?? []), ...added],
@@ -6974,9 +8497,9 @@ export class StructModelStore {
         this.#invalidateResult()
         createdIds = ids
         return () => {
-          this.#doc = withLinks(
+          this.#v6 = withLinks(
             {
-              ...this.#doc,
+              ...this.#v6,
               nextId: before.nextId,
             },
             before.links,
@@ -7013,10 +8536,10 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改 Link ${id}`, () => {
-        this.#doc = { ...this.#doc, links: replaceById(this.links(), nextLink) }
+        this.#v6 = { ...this.#v6, links: replaceById(this.links(), nextLink) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, links: replaceById(this.links(), previous) }
+          this.#v6 = { ...this.#v6, links: replaceById(this.links(), previous) }
           this.#invalidateResult()
         }
       }),
@@ -7036,14 +8559,14 @@ export class StructModelStore {
         `未知 Link: ${id}；当前文档里没有这个编号的连接，可能已被删除。`,
       )
     }
-    const before = this.#doc.links
+    const before = this.#v6.links
 
     this.#runCommand(
       defineCommand(`删 Link ${id}`, () => {
-        this.#doc = withLinks(this.#doc, removeById(this.links(), id))
+        this.#v6 = withLinks(this.#v6, removeById(this.links(), id))
         this.#invalidateResult()
         return () => {
-          this.#doc = withLinks(this.#doc, before)
+          this.#v6 = withLinks(this.#v6, before)
           this.#invalidateResult()
         }
       }),
@@ -7070,11 +8593,11 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand('新建刚性连接', () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const rigidLink: DocumentRigidLink = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           rigidLinks: [...(before.rigidLinks ?? []), rigidLink],
@@ -7082,8 +8605,8 @@ export class StructModelStore {
         this.#invalidateResult()
         return () => {
           // 撤销"新建"要把计数器与可选字段一起退回（理由同 addLink）。
-          this.#doc = withRigidLinks(
-            { ...this.#doc, nextId: before.nextId },
+          this.#v6 = withRigidLinks(
+            { ...this.#v6, nextId: before.nextId },
             before.rigidLinks,
           )
           this.#invalidateResult()
@@ -7112,10 +8635,10 @@ export class StructModelStore {
     const next: DocumentRigidLink = { ...merged, id }
     this.#runCommand(
       defineCommand(`改刚性连接 ${id}`, () => {
-        this.#doc = { ...this.#doc, rigidLinks: replaceById(this.rigidLinks(), next) }
+        this.#v6 = { ...this.#v6, rigidLinks: replaceById(this.rigidLinks(), next) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, rigidLinks: replaceById(this.rigidLinks(), previous) }
+          this.#v6 = { ...this.#v6, rigidLinks: replaceById(this.rigidLinks(), previous) }
           this.#invalidateResult()
         }
       }),
@@ -7128,13 +8651,13 @@ export class StructModelStore {
     if (rigidLink === undefined) {
       throw new Error(`未知刚性连接: ${id}；当前文档里没有这个编号的连接，可能已被删除。`)
     }
-    const before = this.#doc.rigidLinks
+    const before = this.#v6.rigidLinks
     this.#runCommand(
       defineCommand(`删刚性连接 ${id}`, () => {
-        this.#doc = withRigidLinks(this.#doc, removeById(this.rigidLinks(), id))
+        this.#v6 = withRigidLinks(this.#v6, removeById(this.rigidLinks(), id))
         this.#invalidateResult()
         return () => {
-          this.#doc = withRigidLinks(this.#doc, before)
+          this.#v6 = withRigidLinks(this.#v6, before)
           this.#invalidateResult()
         }
       }),
@@ -7154,11 +8677,11 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建框架截面 ${definition.name}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const section: FrameSectionDef = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           frameSections: [...before.frameSections, section],
@@ -7167,10 +8690,10 @@ export class StructModelStore {
           // 撤销"新建"要把计数器也退回去：否则重做会换一个 id，
           // 而撤销栈里其它命令引用的仍是旧 id。注意这与"删除实体不回退"不同——
           // 那条说的是显式删除，撤销一次创建本身应当恢复创建前的状态。
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            frameSections: removeById(this.#doc.frameSections, allocation.id),
+            frameSections: removeById(this.#v6.frameSections, allocation.id),
           }
         }
       }),
@@ -7184,20 +8707,20 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建面截面 ${definition.name}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const section: SurfaceSectionDef = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           surfaceSections: [...before.surfaceSections, section],
         }
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            surfaceSections: removeById(this.#doc.surfaceSections, allocation.id),
+            surfaceSections: removeById(this.#v6.surfaceSections, allocation.id),
           }
         }
       }),
@@ -7213,10 +8736,10 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改框架截面 ${id}`, () => {
-        this.#doc = { ...this.#doc, frameSections: replaceById(this.#doc.frameSections, next) }
+        this.#v6 = { ...this.#v6, frameSections: replaceById(this.#v6.frameSections, next) }
         this.#invalidateSectionUsers('frame', id)
         return () => {
-          this.#doc = { ...this.#doc, frameSections: replaceById(this.#doc.frameSections, previous) }
+          this.#v6 = { ...this.#v6, frameSections: replaceById(this.#v6.frameSections, previous) }
           this.#invalidateSectionUsers('frame', id)
         }
       }),
@@ -7231,10 +8754,10 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改面截面 ${id}`, () => {
-        this.#doc = { ...this.#doc, surfaceSections: replaceById(this.#doc.surfaceSections, next) }
+        this.#v6 = { ...this.#v6, surfaceSections: replaceById(this.#v6.surfaceSections, next) }
         this.#invalidateSectionUsers('surface', id)
         return () => {
-          this.#doc = { ...this.#doc, surfaceSections: replaceById(this.#doc.surfaceSections, previous) }
+          this.#v6 = { ...this.#v6, surfaceSections: replaceById(this.#v6.surfaceSections, previous) }
           this.#invalidateSectionUsers('surface', id)
         }
       }),
@@ -7255,11 +8778,11 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`删框架截面 ${id}`, () => {
-        this.#doc = { ...this.#doc, frameSections: removeById(this.#doc.frameSections, id) }
+        this.#v6 = { ...this.#v6, frameSections: removeById(this.#v6.frameSections, id) }
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            frameSections: [...this.#doc.frameSections, section],
+          this.#v6 = {
+            ...this.#v6,
+            frameSections: [...this.#v6.frameSections, section],
           }
         }
       }),
@@ -7274,11 +8797,11 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`删面截面 ${id}`, () => {
-        this.#doc = { ...this.#doc, surfaceSections: removeById(this.#doc.surfaceSections, id) }
+        this.#v6 = { ...this.#v6, surfaceSections: removeById(this.#v6.surfaceSections, id) }
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            surfaceSections: [...this.#doc.surfaceSections, section],
+          this.#v6 = {
+            ...this.#v6,
+            surfaceSections: [...this.#v6.surfaceSections, section],
           }
         }
       }),
@@ -7287,7 +8810,7 @@ export class StructModelStore {
 
   /** 删除前的引用检查：只查**同类**构件。 */
   #assertSectionUnreferenced(category: SectionCategory, id: number, name: string): void {
-    const references = this.#doc.members.filter(
+    const references = this.#v6.members.filter(
       (member) =>
         member.sectionId === id && sectionCategoryOfMemberKind(member.kind) === category,
     )
@@ -7315,12 +8838,12 @@ export class StructModelStore {
    * "文档里到底写的是什么"变得不可判定。
    */
   setAnalysisConfig(config: AnalysisConfig): void {
-    const previous = this.#doc.analysisConfig
+    const previous = this.#v6.analysisConfig
     this.#runCommand(
       defineCommand('改分析设置', () => {
-        this.#doc = { ...this.#doc, analysisConfig: config }
+        this.#v6 = { ...this.#v6, analysisConfig: config }
         return () => {
-          this.#doc = { ...this.#doc, analysisConfig: previous }
+          this.#v6 = { ...this.#v6, analysisConfig: previous }
         }
       }),
     )
@@ -7333,20 +8856,20 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建材料 ${definition.name}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const material: MaterialDef = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           materials: [...before.materials, material],
         }
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            materials: removeById(this.#doc.materials, allocation.id),
+            materials: removeById(this.#v6.materials, allocation.id),
           }
         }
       }),
@@ -7362,10 +8885,10 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改材料 ${id}`, () => {
-        this.#doc = { ...this.#doc, materials: replaceById(this.#doc.materials, next) }
+        this.#v6 = { ...this.#v6, materials: replaceById(this.#v6.materials, next) }
         this.#invalidateMaterialUsers(id)
         return () => {
-          this.#doc = { ...this.#doc, materials: replaceById(this.#doc.materials, previous) }
+          this.#v6 = { ...this.#v6, materials: replaceById(this.#v6.materials, previous) }
           this.#invalidateMaterialUsers(id)
         }
       }),
@@ -7376,7 +8899,7 @@ export class StructModelStore {
   removeMaterial(id: number): void {
     const material = this.getMaterial(id)
     if (!material) throw new Error(`未知材料: ${id}`)
-    const references = this.#doc.members.filter((member) => member.materialId === id)
+    const references = this.#v6.members.filter((member) => member.materialId === id)
     if (references.length > 0) {
       const names = references.map((member) => `${member.id}（${member.name ?? member.kind}）`).join('、')
       throw new Error(
@@ -7384,13 +8907,13 @@ export class StructModelStore {
           '请先把这些构件的 materialId 改到别的材料或清除，再删除该材料定义。',
       )
     }
-    const before = this.#doc.materials
+    const before = this.#v6.materials
 
     this.#runCommand(
       defineCommand(`删材料 ${id}`, () => {
-        this.#doc = { ...this.#doc, materials: removeById(this.#doc.materials, id) }
+        this.#v6 = { ...this.#v6, materials: removeById(this.#v6.materials, id) }
         return () => {
-          this.#doc = { ...this.#doc, materials: before }
+          this.#v6 = { ...this.#v6, materials: before }
         }
       }),
     )
@@ -7413,20 +8936,20 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建分组 ${normalized.name}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const group: Group = { ...normalized, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           groups: [...before.groups, group],
         }
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            groups: removeById(this.#doc.groups, allocation.id),
+            groups: removeById(this.#v6.groups, allocation.id),
           }
         }
       }),
@@ -7457,8 +8980,8 @@ export class StructModelStore {
     this.#assertNoCycle(id, normalized.parentId)
     if (membershipOf(previous) === 'explicit' && membershipOf(normalized) !== 'explicit') {
       const references = hasGroupReferences(
-        this.#doc.members,
-        this.#doc.links ?? [],
+        this.#v6.members,
+        this.#v6.links ?? [],
         validNodeRefsOf(previous),
         id,
       )
@@ -7493,9 +9016,9 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改分组 ${id}`, () => {
-        this.#doc = { ...this.#doc, groups: replaceById(this.#doc.groups, next) }
+        this.#v6 = { ...this.#v6, groups: replaceById(this.#v6.groups, next) }
         return () => {
-          this.#doc = { ...this.#doc, groups: replaceById(this.#doc.groups, previous) }
+          this.#v6 = { ...this.#v6, groups: replaceById(this.#v6.groups, previous) }
         }
       }),
     )
@@ -7515,7 +9038,7 @@ export class StructModelStore {
   removeGroup(id: number): void {
     const group = this.getGroup(id)
     if (!group) throw new Error(`未知分组: ${id}`)
-    const children = this.#doc.groups.filter((candidate) => candidate.parentId === id)
+    const children = this.#v6.groups.filter((candidate) => candidate.parentId === id)
     if (children.length > 0) {
       const names = children.map((child) => `${child.id}（${child.name}）`).join('、')
       throw new Error(
@@ -7523,9 +9046,9 @@ export class StructModelStore {
           '请先删除或把子分组的 parentId 改到别处，再删除该分组。',
       )
     }
-    const beforeGroups = this.#doc.groups
-    const beforeMembers = this.#doc.members
-    const beforeLinks = this.#doc.links
+    const beforeGroups = this.#v6.groups
+    const beforeMembers = this.#v6.members
+    const beforeLinks = this.#v6.links
     const explicit = membershipOf(group) === 'explicit'
     const nextMembers = explicit
       ? beforeMembers.map((member) => withGroupMembership(member, id, false))
@@ -7542,17 +9065,17 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`删分组 ${id}`, () => {
-        this.#doc = withLinks(
+        this.#v6 = withLinks(
           {
-            ...this.#doc,
-            groups: removeById(this.#doc.groups, id),
+            ...this.#v6,
+            groups: removeById(this.#v6.groups, id),
             members: nextMembers,
           },
           nextLinks,
         )
         return () => {
-          this.#doc = withLinks(
-            { ...this.#doc, groups: beforeGroups, members: beforeMembers },
+          this.#v6 = withLinks(
+            { ...this.#v6, groups: beforeGroups, members: beforeMembers },
             beforeLinks,
           )
         }
@@ -7632,7 +9155,7 @@ export class StructModelStore {
       readonly present: boolean
     },
   ): void {
-    const before = this.#doc
+    const before = this.#v6
     const wantedMembers = new Set(change.memberIds)
     const wantedLinks = new Set(change.linkIds)
     const nextMembers = before.members.map((member) =>
@@ -7666,18 +9189,18 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(label, () => {
-        this.#doc = withLinks(
+        this.#v6 = withLinks(
           {
-            ...this.#doc,
-            members: membersChanged ? nextMembers : this.#doc.members,
-            groups: groupChanged ? replaceById(this.#doc.groups, nextGroup) : this.#doc.groups,
+            ...this.#v6,
+            members: membersChanged ? nextMembers : this.#v6.members,
+            groups: groupChanged ? replaceById(this.#v6.groups, nextGroup) : this.#v6.groups,
           },
-          linksChanged ? nextLinks : this.#doc.links,
+          linksChanged ? nextLinks : this.#v6.links,
         )
         return () => {
-          this.#doc = withLinks(
+          this.#v6 = withLinks(
             {
-              ...this.#doc,
+              ...this.#v6,
               members: before.members,
               groups: before.groups,
             },
@@ -7700,7 +9223,7 @@ export class StructModelStore {
     const group = this.#requireExplicitGroup(groupId, '设置成员')
     const ids = this.#normalizeGroupMemberIds(memberIds, '设置编组成员', { allowEmpty: true })
     const wanted = new Set(ids)
-    const beforeMembers = this.#doc.members
+    const beforeMembers = this.#v6.members
     const nextMembers = beforeMembers.map((member) => {
       const id = member.id
       const shouldHave = wanted.has(id)
@@ -7711,9 +9234,9 @@ export class StructModelStore {
     if (sameEntityArray(beforeMembers, nextMembers)) return
     this.#runCommand(
       defineCommand(`设置编组 ${group.name} 的成员（${ids.length} 个）`, () => {
-        this.#doc = { ...this.#doc, members: nextMembers }
+        this.#v6 = { ...this.#v6, members: nextMembers }
         return () => {
-          this.#doc = { ...this.#doc, members: beforeMembers }
+          this.#v6 = { ...this.#v6, members: beforeMembers }
         }
       }),
     )
@@ -7833,21 +9356,21 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建荷载样式 ${definition.name}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const pattern: LoadPattern = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           patterns: [...before.patterns, pattern],
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            patterns: removeById(this.#doc.patterns, allocation.id),
+            patterns: removeById(this.#v6.patterns, allocation.id),
           }
           this.#invalidateResult()
         }
@@ -7867,7 +9390,7 @@ export class StructModelStore {
     // 重命名对话框同样需要这个原子语义）。
     const renamed = definition.name !== previous.name
     const renamedCases = renamed
-      ? this.#doc.loadCases.map((loadCase) =>
+      ? this.#v6.loadCases.map((loadCase) =>
           loadCase.loads === undefined
             ? loadCase
             : {
@@ -7877,21 +9400,21 @@ export class StructModelStore {
                 ),
               },
         )
-      : this.#doc.loadCases
-    const previousCases = this.#doc.loadCases
+      : this.#v6.loadCases
+    const previousCases = this.#v6.loadCases
 
     this.#runCommand(
       defineCommand(`改荷载样式 ${id}`, () => {
-        this.#doc = {
-          ...this.#doc,
-          patterns: replaceById(this.#doc.patterns, next),
+        this.#v6 = {
+          ...this.#v6,
+          patterns: replaceById(this.#v6.patterns, next),
           ...(renamed ? { loadCases: renamedCases } : {}),
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            patterns: replaceById(this.#doc.patterns, previous),
+          this.#v6 = {
+            ...this.#v6,
+            patterns: replaceById(this.#v6.patterns, previous),
             ...(renamed ? { loadCases: previousCases } : {}),
           }
           this.#invalidateResult()
@@ -7909,7 +9432,7 @@ export class StructModelStore {
   removePattern(id: number): void {
     const pattern = this.getPattern(id)
     if (!pattern) throw new Error(`未知荷载样式: ${id}`)
-    const references = this.#doc.loadCases.filter((loadCase) =>
+    const references = this.#v6.loadCases.filter((loadCase) =>
       (loadCase.loads ?? []).some((ref) => ref.pattern === pattern.name),
     )
     if (references.length > 0) {
@@ -7919,14 +9442,14 @@ export class StructModelStore {
           '请先把这些工况的 loads 改到别的样式或删除该引用，再删除这个样式。',
       )
     }
-    const before = this.#doc.patterns
+    const before = this.#v6.patterns
 
     this.#runCommand(
       defineCommand(`删荷载样式 ${id}`, () => {
-        this.#doc = { ...this.#doc, patterns: removeById(this.#doc.patterns, id) }
+        this.#v6 = { ...this.#v6, patterns: removeById(this.#v6.patterns, id) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, patterns: before }
+          this.#v6 = { ...this.#v6, patterns: before }
           this.#invalidateResult()
         }
       }),
@@ -7937,12 +9460,12 @@ export class StructModelStore {
 
   /** 当前文档的时程函数（只读；缺省 = 空数组）。 */
   timeFunctions(): readonly TimeFunction[] {
-    return this.#doc.timeFunctions ?? []
+    return this.#v6.timeFunctions ?? []
   }
 
   /** 按 id 取时程函数；不存在返回 `undefined`。 */
   getTimeFunction(id: number): TimeFunction | undefined {
-    return (this.#doc.timeFunctions ?? []).find((entry) => entry.id === id)
+    return (this.#v6.timeFunctions ?? []).find((entry) => entry.id === id)
   }
 
   /**
@@ -7958,21 +9481,21 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建时程函数 ${definition.name}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const timeFunction: TimeFunction = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           timeFunctions: [...(before.timeFunctions ?? []), timeFunction],
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            timeFunctions: removeById(this.#doc.timeFunctions ?? [], allocation.id),
+            timeFunctions: removeById(this.#v6.timeFunctions ?? [], allocation.id),
           }
           this.#invalidateResult()
         }
@@ -7994,25 +9517,25 @@ export class StructModelStore {
     const next: TimeFunction = { ...definition, id }
     const renamed = definition.name !== previous.name
     const renamedCases = renamed
-      ? this.#doc.loadCases.map((loadCase) =>
+      ? this.#v6.loadCases.map((loadCase) =>
           renameTimeFunctionReference(loadCase, previous.name, definition.name),
         )
-      : this.#doc.loadCases
-    const previousCases = this.#doc.loadCases
-    const before = this.#doc.timeFunctions ?? []
+      : this.#v6.loadCases
+    const previousCases = this.#v6.loadCases
+    const before = this.#v6.timeFunctions ?? []
 
     this.#runCommand(
       defineCommand(`改时程函数 ${id}`, () => {
-        this.#doc = {
-          ...this.#doc,
+        this.#v6 = {
+          ...this.#v6,
           timeFunctions: replaceById(before, next),
           ...(renamed ? { loadCases: renamedCases } : {}),
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            timeFunctions: replaceById(this.#doc.timeFunctions ?? [], previous),
+          this.#v6 = {
+            ...this.#v6,
+            timeFunctions: replaceById(this.#v6.timeFunctions ?? [], previous),
             ...(renamed ? { loadCases: previousCases } : {}),
           }
           this.#invalidateResult()
@@ -8029,7 +9552,7 @@ export class StructModelStore {
   removeTimeFunction(id: number): void {
     const timeFunction = this.getTimeFunction(id)
     if (timeFunction === undefined) throw new Error(`未知时程函数: ${id}`)
-    const references = timeFunctionReferenceNames(this.#doc.loadCases, timeFunction.name)
+    const references = timeFunctionReferenceNames(this.#v6.loadCases, timeFunction.name)
     if (references.length > 0) {
       throw new Error(
         `时程函数 ${timeFunction.name}（id ${id}）仍被 ${references.length} 个时程工况引用：` +
@@ -8037,13 +9560,13 @@ export class StructModelStore {
           '请先把这些工况的时程荷载 / 地面加速度函数改到别的函数，再删除它。',
       )
     }
-    const before = this.#doc.timeFunctions ?? []
+    const before = this.#v6.timeFunctions ?? []
     this.#runCommand(
       defineCommand(`删时程函数 ${id}`, () => {
-        this.#doc = { ...this.#doc, timeFunctions: removeById(before, id) }
+        this.#v6 = { ...this.#v6, timeFunctions: removeById(before, id) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, timeFunctions: before }
+          this.#v6 = { ...this.#v6, timeFunctions: before }
           this.#invalidateResult()
         }
       }),
@@ -8066,7 +9589,7 @@ export class StructModelStore {
           '工况按名字引用时程函数，名字缺失等于无法被引用。',
       )
     }
-    const duplicate = (this.#doc.timeFunctions ?? []).some(
+    const duplicate = (this.#v6.timeFunctions ?? []).some(
       (entry) => entry.id !== selfId && entry.name === name,
     )
     if (duplicate) {
@@ -8092,12 +9615,12 @@ export class StructModelStore {
 
   /** 当前文档的命名质量源（只读；缺省 = 空数组）。 */
   massSources(): readonly MassSourceDef[] {
-    return this.#doc.massSources ?? []
+    return this.#v6.massSources ?? []
   }
 
   /** 按 id 取质量源；不存在返回 `undefined`。 */
   getMassSource(id: number): MassSourceDef | undefined {
-    return (this.#doc.massSources ?? []).find((entry) => entry.id === id)
+    return (this.#v6.massSources ?? []).find((entry) => entry.id === id)
   }
 
   /**
@@ -8112,21 +9635,21 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建质量源 ${definition.name}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const massSource: MassSourceDef = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           massSources: [...(before.massSources ?? []), massSource],
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            massSources: removeById(this.#doc.massSources ?? [], allocation.id),
+            massSources: removeById(this.#v6.massSources ?? [], allocation.id),
           }
           this.#invalidateResult()
         }
@@ -8147,25 +9670,25 @@ export class StructModelStore {
     const next: MassSourceDef = { ...definition, id }
     const renamed = definition.name !== previous.name
     const renamedCases = renamed
-      ? this.#doc.loadCases.map((loadCase) =>
+      ? this.#v6.loadCases.map((loadCase) =>
           renameMassSourceReference(loadCase, previous.name, definition.name),
         )
-      : this.#doc.loadCases
-    const previousCases = this.#doc.loadCases
-    const before = this.#doc.massSources ?? []
+      : this.#v6.loadCases
+    const previousCases = this.#v6.loadCases
+    const before = this.#v6.massSources ?? []
 
     this.#runCommand(
       defineCommand(`改质量源 ${id}`, () => {
-        this.#doc = {
-          ...this.#doc,
+        this.#v6 = {
+          ...this.#v6,
           massSources: replaceById(before, next),
           ...(renamed ? { loadCases: renamedCases } : {}),
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            massSources: replaceById(this.#doc.massSources ?? [], previous),
+          this.#v6 = {
+            ...this.#v6,
+            massSources: replaceById(this.#v6.massSources ?? [], previous),
             ...(renamed ? { loadCases: previousCases } : {}),
           }
           this.#invalidateResult()
@@ -8182,7 +9705,7 @@ export class StructModelStore {
   removeMassSource(id: number): void {
     const massSource = this.getMassSource(id)
     if (massSource === undefined) throw new Error(`未知质量源: ${id}`)
-    const references = massSourceReferenceNames(this.#doc.loadCases, massSource.name)
+    const references = massSourceReferenceNames(this.#v6.loadCases, massSource.name)
     if (references.length > 0) {
       throw new Error(
         `质量源 ${massSource.name}（id ${id}）仍被 ${references.length} 个工况引用：` +
@@ -8190,13 +9713,13 @@ export class StructModelStore {
           '请先把这些工况改到别的质量源（或改回默认材料密度质量），再删除它。',
       )
     }
-    const before = this.#doc.massSources ?? []
+    const before = this.#v6.massSources ?? []
     this.#runCommand(
       defineCommand(`删质量源 ${id}`, () => {
-        this.#doc = { ...this.#doc, massSources: removeById(before, id) }
+        this.#v6 = { ...this.#v6, massSources: removeById(before, id) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, massSources: before }
+          this.#v6 = { ...this.#v6, massSources: before }
           this.#invalidateResult()
         }
       }),
@@ -8215,7 +9738,7 @@ export class StructModelStore {
           '工况按名字引用质量源，名字缺失等于无法被引用。',
       )
     }
-    const duplicate = (this.#doc.massSources ?? []).some(
+    const duplicate = (this.#v6.massSources ?? []).some(
       (entry) => entry.id !== selfId && entry.name === name,
     )
     if (duplicate) {
@@ -8224,10 +9747,10 @@ export class StructModelStore {
       )
     }
     const patternByName = new Map<string, LoadPattern>()
-    for (const pattern of this.#doc.patterns) {
+    for (const pattern of this.#v6.patterns) {
       if (!patternByName.has(pattern.name)) patternByName.set(pattern.name, pattern)
     }
-    const memberIds = new Set(this.#doc.members.map((member) => member.id))
+    const memberIds = new Set(this.#v6.members.map((member) => member.id))
     const issues = massSourceDefinitionIssues(
       { ...definition, id: selfId ?? 0 },
       `质量源 ${JSON.stringify(name)}`,
@@ -8242,12 +9765,12 @@ export class StructModelStore {
 
   /** 当前文档的命名反应谱（只读；缺省 = 空数组）。 */
   responseSpectra(): readonly ResponseSpectrumDef[] {
-    return this.#doc.responseSpectra ?? []
+    return this.#v6.responseSpectra ?? []
   }
 
   /** 按 id 取命名反应谱；不存在返回 `undefined`。 */
   getResponseSpectrum(id: number): ResponseSpectrumDef | undefined {
-    return (this.#doc.responseSpectra ?? []).find((entry) => entry.id === id)
+    return (this.#v6.responseSpectra ?? []).find((entry) => entry.id === id)
   }
 
   /**
@@ -8263,21 +9786,21 @@ export class StructModelStore {
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建反应谱 ${definition.name}`, () => {
-        const before = this.#doc
+        const before = this.#v6
         const allocation = allocateEntityId(before)
         createdId = allocation.id
         const responseSpectrum: ResponseSpectrumDef = { ...definition, id: allocation.id }
-        this.#doc = {
+        this.#v6 = {
           ...before,
           nextId: allocation.nextId,
           responseSpectra: [...(before.responseSpectra ?? []), responseSpectrum],
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
+          this.#v6 = {
+            ...this.#v6,
             nextId: before.nextId,
-            responseSpectra: removeById(this.#doc.responseSpectra ?? [], allocation.id),
+            responseSpectra: removeById(this.#v6.responseSpectra ?? [], allocation.id),
           }
           this.#invalidateResult()
         }
@@ -8297,15 +9820,15 @@ export class StructModelStore {
     if (previous === undefined) throw new Error(`未知反应谱: ${id}`)
     this.#assertResponseSpectrumDefinition(definition, id)
     const next: ResponseSpectrumDef = { ...definition, id }
-    const before = this.#doc.responseSpectra ?? []
+    const before = this.#v6.responseSpectra ?? []
     this.#runCommand(
       defineCommand(`改反应谱 ${id}`, () => {
-        this.#doc = { ...this.#doc, responseSpectra: replaceById(before, next) }
+        this.#v6 = { ...this.#v6, responseSpectra: replaceById(before, next) }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            responseSpectra: replaceById(this.#doc.responseSpectra ?? [], previous),
+          this.#v6 = {
+            ...this.#v6,
+            responseSpectra: replaceById(this.#v6.responseSpectra ?? [], previous),
           }
           this.#invalidateResult()
         }
@@ -8322,7 +9845,7 @@ export class StructModelStore {
   removeResponseSpectrum(id: number): void {
     const responseSpectrum = this.getResponseSpectrum(id)
     if (responseSpectrum === undefined) throw new Error(`未知反应谱: ${id}`)
-    const references = responseSpectrumReferenceNames(this.#doc.loadCases, id)
+    const references = responseSpectrumReferenceNames(this.#v6.loadCases, id)
     if (references.length > 0) {
       throw new Error(
         `反应谱 ${responseSpectrum.name}（id ${id}）仍被 ${references.length} 个工况引用：` +
@@ -8330,13 +9853,13 @@ export class StructModelStore {
           '请先把这些工况改到别的谱（或删除工况），再删除它。',
       )
     }
-    const before = this.#doc.responseSpectra ?? []
+    const before = this.#v6.responseSpectra ?? []
     this.#runCommand(
       defineCommand(`删反应谱 ${id}`, () => {
-        this.#doc = { ...this.#doc, responseSpectra: removeById(before, id) }
+        this.#v6 = { ...this.#v6, responseSpectra: removeById(before, id) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, responseSpectra: before }
+          this.#v6 = { ...this.#v6, responseSpectra: before }
           this.#invalidateResult()
         }
       }),
@@ -8355,7 +9878,7 @@ export class StructModelStore {
           '谱名是列表与报告里唯一的可读标识。',
       )
     }
-    const duplicate = (this.#doc.responseSpectra ?? []).some(
+    const duplicate = (this.#v6.responseSpectra ?? []).some(
       (entry) => entry.id !== selfId && entry.name.trim() === name.trim(),
     )
     if (duplicate) {
@@ -8408,15 +9931,15 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`施加${loadKindLabel(load.kind)}`, () => {
-        this.#doc = {
-          ...this.#doc,
-          patterns: replaceById(this.#doc.patterns, { ...pattern, loads: nextLoads }),
+        this.#v6 = {
+          ...this.#v6,
+          patterns: replaceById(this.#v6.patterns, { ...pattern, loads: nextLoads }),
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            patterns: replaceById(this.#doc.patterns, pattern),
+          this.#v6 = {
+            ...this.#v6,
+            patterns: replaceById(this.#v6.patterns, pattern),
           }
           this.#invalidateResult()
         }
@@ -8439,15 +9962,15 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改${loadKindLabel(load.kind)}（样式 ${patternId} 第 ${index + 1} 条）`, () => {
-        this.#doc = {
-          ...this.#doc,
-          patterns: replaceById(this.#doc.patterns, { ...pattern, loads: nextLoads }),
+        this.#v6 = {
+          ...this.#v6,
+          patterns: replaceById(this.#v6.patterns, { ...pattern, loads: nextLoads }),
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            patterns: replaceById(this.#doc.patterns, pattern),
+          this.#v6 = {
+            ...this.#v6,
+            patterns: replaceById(this.#v6.patterns, pattern),
           }
           this.#invalidateResult()
         }
@@ -8474,15 +9997,15 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`删${loadKindLabel(removed.kind)}（样式 ${patternId} 第 ${index + 1} 条）`, () => {
-        this.#doc = {
-          ...this.#doc,
-          patterns: replaceById(this.#doc.patterns, { ...pattern, loads: nextLoads }),
+        this.#v6 = {
+          ...this.#v6,
+          patterns: replaceById(this.#v6.patterns, { ...pattern, loads: nextLoads }),
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            patterns: replaceById(this.#doc.patterns, pattern),
+          this.#v6 = {
+            ...this.#v6,
+            patterns: replaceById(this.#v6.patterns, pattern),
           }
           this.#invalidateResult()
         }
@@ -8513,11 +10036,11 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`新建荷载工况 ${name}`, () => {
-        const before = this.#doc
-        this.#doc = { ...before, loadCases: [...before.loadCases, definition] }
+        const before = this.#v6
+        this.#v6 = { ...before, loadCases: [...before.loadCases, definition] }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, loadCases: before.loadCases }
+          this.#v6 = { ...this.#v6, loadCases: before.loadCases }
           this.#invalidateResult()
         }
       }),
@@ -8545,12 +10068,12 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改荷载工况 ${name}`, () => {
-        this.#doc = { ...this.#doc, loadCases: replaceByName(this.#doc.loadCases, definition) }
+        this.#v6 = { ...this.#v6, loadCases: replaceByName(this.#v6.loadCases, definition) }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            loadCases: replaceByName(this.#doc.loadCases, previous),
+          this.#v6 = {
+            ...this.#v6,
+            loadCases: replaceByName(this.#v6.loadCases, previous),
           }
           this.#invalidateResult()
         }
@@ -8567,10 +10090,10 @@ export class StructModelStore {
   removeCase(name: string): void {
     const loadCase = this.getCase(name)
     if (!loadCase) throw new Error(`未知荷载工况: ${JSON.stringify(name)}`)
-    const combinations = this.#doc.loadCombinations.filter(
+    const combinations = this.#v6.loadCombinations.filter(
       (combination) => combination.factors[name] !== undefined,
     )
-    const dependents = this.#doc.loadCases.filter((candidate) => {
+    const dependents = this.#v6.loadCases.filter((candidate) => {
       if (candidate.name === name) return false
       if (candidate.continuesFrom === name) return true
       const spec: unknown = candidate.spec
@@ -8600,14 +10123,14 @@ export class StructModelStore {
           '请先把这些引用改到别的工况或删除该项，再删除这个工况。',
       )
     }
-    const before = this.#doc.loadCases
+    const before = this.#v6.loadCases
 
     this.#runCommand(
       defineCommand(`删荷载工况 ${name}`, () => {
-        this.#doc = { ...this.#doc, loadCases: removeByName(this.#doc.loadCases, name) }
+        this.#v6 = { ...this.#v6, loadCases: removeByName(this.#v6.loadCases, name) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, loadCases: before }
+          this.#v6 = { ...this.#v6, loadCases: before }
           this.#invalidateResult()
         }
       }),
@@ -8636,14 +10159,14 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`新建荷载组合 ${name}`, () => {
-        const before = this.#doc
-        this.#doc = {
+        const before = this.#v6
+        this.#v6 = {
           ...before,
           loadCombinations: [...before.loadCombinations, definition],
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, loadCombinations: before.loadCombinations }
+          this.#v6 = { ...this.#v6, loadCombinations: before.loadCombinations }
           this.#invalidateResult()
         }
       }),
@@ -8681,7 +10204,7 @@ export class StructModelStore {
     // ── 1. 全量校验：**先收集全部问题**，不在第一条就抛 ──────────────
     const problems: string[] = []
     const existingNames = new Set(
-      this.#doc.loadCombinations.map((combination) => combination.name),
+      this.#v6.loadCombinations.map((combination) => combination.name),
     )
     const batchNames = new Set<string>()
 
@@ -8741,14 +10264,14 @@ export class StructModelStore {
     // ── 2. 一次命令写入：撤销整批回滚 ──────────────────────────────
     this.#runCommand(
       defineCommand(`批量新建 ${definitions.length} 条荷载组合`, () => {
-        const before = this.#doc
-        this.#doc = {
+        const before = this.#v6
+        this.#v6 = {
           ...before,
           loadCombinations: [...before.loadCombinations, ...definitions],
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, loadCombinations: before.loadCombinations }
+          this.#v6 = { ...this.#v6, loadCombinations: before.loadCombinations }
           this.#invalidateResult()
         }
       }),
@@ -8831,9 +10354,9 @@ export class StructModelStore {
 
     this.#runCommand(
       defineCommand(`改荷载组合 ${name}`, () => {
-        this.#doc = {
-          ...this.#doc,
-          loadCombinations: this.#doc.loadCombinations.map((candidate) =>
+        this.#v6 = {
+          ...this.#v6,
+          loadCombinations: this.#v6.loadCombinations.map((candidate) =>
             candidate.name === name ? definition : candidate,
           ),
         }
@@ -8841,9 +10364,9 @@ export class StructModelStore {
         return () => {
           // 撤销必须按**改写后的名字**定位（允许改名的整体替换）：
           // 按旧名字找会找不到，撤销后旧组合仍然缺席。
-          this.#doc = {
-            ...this.#doc,
-            loadCombinations: this.#doc.loadCombinations.map((candidate) =>
+          this.#v6 = {
+            ...this.#v6,
+            loadCombinations: this.#v6.loadCombinations.map((candidate) =>
               candidate.name === definition.name ? previous : candidate,
             ),
           }
@@ -8857,17 +10380,17 @@ export class StructModelStore {
   removeCombination(name: string): void {
     const combination = this.getCombination(name)
     if (!combination) throw new Error(`未知荷载组合: ${JSON.stringify(name)}`)
-    const before = this.#doc.loadCombinations
+    const before = this.#v6.loadCombinations
 
     this.#runCommand(
       defineCommand(`删荷载组合 ${name}`, () => {
-        this.#doc = {
-          ...this.#doc,
-          loadCombinations: removeByName(this.#doc.loadCombinations, name),
+        this.#v6 = {
+          ...this.#v6,
+          loadCombinations: removeByName(this.#v6.loadCombinations, name),
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, loadCombinations: before }
+          this.#v6 = { ...this.#v6, loadCombinations: before }
           this.#invalidateResult()
         }
       }),
@@ -8887,7 +10410,7 @@ export class StructModelStore {
    */
   derive(): DerivationResult {
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
-    const result = deriveAnalysisModel(this.#doc, this.rules)
+    const result = deriveAnalysisModel(this.#v6, this.rules)
     this.#derived = result
     this.#rebuildGraph(result)
     return result
@@ -8946,12 +10469,12 @@ export class StructModelStore {
 
   /** 用新构件替换同 id 构件（保持数组顺序，便于快照 diff）。 */
   #replaceMember(member: StructMember): void {
-    this.#doc = { ...this.#doc, members: replaceById(this.#doc.members, member) }
+    this.#v6 = { ...this.#v6, members: replaceById(this.#v6.members, member) }
   }
 
   /** 引用了某截面的构件全部失效。 */
   #invalidateSectionUsers(category: SectionCategory, sectionId: number): void {
-    for (const member of this.#doc.members) {
+    for (const member of this.#v6.members) {
       if (member.sectionId !== sectionId) continue
       if (sectionCategoryOfMemberKind(member.kind) !== category) continue
       this.invalidateMember(member.id)
@@ -8960,7 +10483,7 @@ export class StructModelStore {
 
   /** 引用了某材料的构件全部失效。 */
   #invalidateMaterialUsers(materialId: number): void {
-    for (const member of this.#doc.members) {
+    for (const member of this.#v6.members) {
       if (member.materialId === materialId) this.invalidateMember(member.id)
     }
   }
@@ -9379,7 +10902,7 @@ export class StructModelStore {
     excludeId: number | undefined,
   ): void {
     const conflicts: string[] = []
-    for (const support of this.#doc.supports) {
+    for (const support of this.#v6.supports) {
       if (support.id === excludeId) continue
       const anchor = this.#supportAnchor(support)
       if (anchor === undefined || anchor.key !== key) continue
@@ -9940,8 +11463,8 @@ export class StructModelStore {
           `样式引用 pattern=${String(ref.pattern)} 必须是荷载样式名；v4 按名字引用，不能用样式 id。`,
         )
       }
-      if (this.#doc.patterns.every((pattern) => pattern.name !== ref.pattern)) {
-        const available = this.#doc.patterns.map((pattern) => JSON.stringify(pattern.name))
+      if (this.#v6.patterns.every((pattern) => pattern.name !== ref.pattern)) {
+        const available = this.#v6.patterns.map((pattern) => JSON.stringify(pattern.name))
         throw new Error(
           `工况不能引用不存在的荷载样式 ${JSON.stringify(ref.pattern)}：` +
             (available.length > 0
@@ -10114,8 +11637,8 @@ export class StructModelStore {
    * 所以每次 `add*` 都再查一次。
    */
   #assertNextIdFresh(): void {
-    const max = maxEntityId(this.#doc)
-    const nextId = this.#doc.nextId
+    const max = maxEntityId(this.#v6)
+    const nextId = this.#v6.nextId
     if (!Number.isInteger(nextId) || nextId <= max) {
       throw new Error(
         `文档的 id 计数器 nextId=${String(nextId)} 不大于现有最大实体 id ${max}；` +
