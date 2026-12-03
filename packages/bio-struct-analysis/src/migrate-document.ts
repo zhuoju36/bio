@@ -27,8 +27,32 @@
  * `surface` / `releases`，其余字段原样共享（文档层按不可变数据处理）。
  */
 
-import { FORMAT_VERSION, READABLE_FORMAT_VERSIONS, SHELL_THICKNESS_PARAM } from './document.ts'
-import type { ProjectDocument } from './document.ts'
+import {
+  FORMAT_VERSION,
+  FORMAT_VERSION_V7,
+  NODE_SNAP_TOLERANCE,
+  READABLE_FORMAT_VERSIONS,
+  SHELL_THICKNESS_PARAM,
+  nodeKey,
+  normalizeNodeRefs,
+} from './document.ts'
+import type {
+  DocumentLink,
+  DocumentMember,
+  DocumentMemberV7,
+  DocumentRigidLinkV7,
+  Group,
+  GroupV7,
+  Joint,
+  LoadPatternV7,
+  MemberEnd,
+  Point3,
+  ProjectDocument,
+  ProjectDocumentV7,
+  Support,
+  SupportV7,
+  SurfaceCorners,
+} from './document.ts'
 import { BUILTIN_SECTION_SHAPES } from './section-shapes.ts'
 import type { ReleaseDof } from './model.ts'
 import { RELEASE_DOFS } from './releases.ts'
@@ -92,6 +116,15 @@ function describeValue(value: unknown): string {
     return JSON.stringify(value) ?? String(value)
   } catch {
     return '<无法格式化的值>'
+  }
+}
+
+/** 不可信标量 → 字符串（只用于消息；任何输入都不抛）。 */
+function formatScalar(value: unknown): string {
+  try {
+    return String(value)
+  } catch {
+    return typeof value
   }
 }
 
@@ -790,3 +823,993 @@ export function migrateProjectDocument(raw: unknown): MigratedDocument {
 
   return { document: migratedDocument, from, issues: merged }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * v6 → v7 迁移 + v6 只读视图（Phase 1）
+ *
+ * 参考 `docs/schema-v3-joints-refactor-plan.md` §5 Phase 1：
+ *  - `migrateV6ToV7`：坐标 → joints（1 µm 合并，**按 v6 派生时的结点顺序分配 id**，
+ *    保证"迁移后重新派生出的 IR fingerprint / 结点编号"与 v6 一致）；
+ *  - `toV6View`：把 v7 投影回 v6 形状，供尚未迁移的代码与验收脚本使用（@deprecated）。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** v6 → v7 迁移报告。 */
+export interface V6ToV7MigrationReport {
+  /**
+   * 被 1 µm 容差**合并掉**的坐标个数：
+   * `全部控制点出现次数 − 唯一 joint 数`。
+   *
+   * 用户据此确认"迁移没有把本应分开的点合在一起"（计划 §6 风险对策）。
+   */
+  readonly mergedPointCount: number
+  /** 迁移出的唯一 joint 数。 */
+  readonly jointCount: number
+  /** 迁移期间发现的问题（汇总型，不逐构件刷屏）。 */
+  readonly issues: readonly DocumentIssue[]
+}
+
+/** 一次 v6 → v7 迁移的结果。 */
+export interface MigratedV7Document {
+  readonly document: ProjectDocumentV7
+  readonly from: 6
+  /** 与 `report.issues` 同一份清单；对齐 {@link migrateProjectDocument} 的返回形状。 */
+  readonly issues: readonly DocumentIssue[]
+  readonly report: V6ToV7MigrationReport
+}
+
+/** 结点坐标的运行时守卫（外部 v6 文档不可信）。 */
+function isPoint3Value(value: unknown): value is Point3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+interface JointTableBuilder {
+  readonly joints: Joint[]
+  readonly byKey: Map<string, number>
+  /** 所有控制点出现次数（含被合并的重复点）。 */
+  occurrences: number
+}
+
+/**
+ * 把一个坐标并入 joint 表：1 µm 内已有结点则复用，否则新建。
+ *
+ * **id 按调用顺序从 1 递增**，与 `bio-struct-model/src/derive.ts` 的
+ * `nodeOf`（`id = nodes.length + 1`）同一口径。调用顺序必须复刻派生的遍历顺序
+ * （见 {@link migrateV6ToV7}），否则 joint id 会与旧结果里的结点编号错位。
+ */
+function addJoint(builder: JointTableBuilder, point: Point3): number {
+  builder.occurrences += 1
+  const key = nodeKey(point, NODE_SNAP_TOLERANCE)
+  const existing = builder.byKey.get(key)
+  if (existing !== undefined) return existing
+  const id = builder.joints.length + 1
+  builder.byKey.set(key, id)
+  builder.joints.push({ id, coords: [point[0], point[1], point[2]] })
+  return id
+}
+
+/** 读 v6 构件的**几何来源点**（顺序即派生落结点的顺序）。 */
+function v6MemberGeometryPoints(kind: unknown, member: Record<string, unknown>): unknown {
+  // 面（含 load-only 虚面）的派生结点来自 corners：`points` 只是两个锚点角点，
+  // 若先按 points 落结点会让 id 顺序变成 c0、c2、c1、c3（与派生不同）。
+  if (kind === 'surface') {
+    return Array.isArray(member['corners']) ? member['corners'] : member['points']
+  }
+  if (kind === 'solid') return member['vertices']
+  return member['points']
+}
+
+/**
+ * 解析 v6 `{member, end}` 锚点对应的 v7 joint id。
+ *
+ * 与派生层 `memberAnchorPoints` 同一口径：
+ *  - frame：`points[0]` / `points[last]`；
+ *  - surface：`points[0] = corners[0]`、`points[last] = corners[2]`；
+ *  - solid：`points` 可省略，锚点回退到 `vertices[0]` / `vertices[last]`。
+ *
+ * 返回 `undefined` 表示锚点无法解析（构件不存在 / 几何缺失），调用方必须报
+ * issue 而不是造一个假 joint。
+ */
+function resolveV6AnchorJoint(
+  target: unknown,
+  memberById: ReadonlyMap<number, Record<string, unknown>>,
+  jointsByMember: ReadonlyMap<number, readonly number[]>,
+): number | undefined {
+  if (!isRecord(target)) return undefined
+  if (target['kind'] !== 'member-end') return undefined
+  const memberId: unknown = target['member']
+  const end: unknown = target['end']
+  if (typeof memberId !== 'number' || (end !== 'i' && end !== 'j')) return undefined
+  const member = memberById.get(memberId)
+  const joints = jointsByMember.get(memberId)
+  if (member === undefined || joints === undefined || joints.length === 0) return undefined
+  if (end === 'i') return joints[0]
+  if (member['kind'] === 'surface') return joints[2] ?? joints[joints.length - 1]
+  return joints[joints.length - 1]
+}
+
+/** v6 实体里参与 `nextId` 高水位的最大 id（含非法条目时忽略）。 */
+function maxV6EntityId(document: Record<string, unknown>): number {
+  const collections = [
+    'members',
+    'frameSections',
+    'surfaceSections',
+    'materials',
+    'groups',
+    'supports',
+    'links',
+    'rigidLinks',
+    'patterns',
+    'timeFunctions',
+    'massSources',
+    'responseSpectra',
+  ] as const
+  let max = 0
+  for (const key of collections) {
+    const collection: unknown = document[key]
+    if (!Array.isArray(collection)) continue
+    for (const entry of collection) {
+      if (!isRecord(entry)) continue
+      const id: unknown = entry['id']
+      if (typeof id === 'number' && Number.isInteger(id) && id > max) max = id
+    }
+  }
+  return max
+}
+
+/**
+ * 把 **v6 文档迁移到 v7**（joints 一等实体）。
+ *
+ * 纯函数、确定性：同一输入永远得到逐位相同的输出（重复调用幂等）；不改调用方
+ * 对象，所有数组都是新数组，属性对象按 v6 的浅拷贝共享（文档层按不可变数据
+ * 处理）。
+ *
+ * ## id 顺序为什么重要
+ *
+ * 派生结点 id 是"构件遍历顺序 + 每个构件控制点顺序 + 先到先得"分配的。
+ * 迁移必须**复刻同一遍历顺序**（members 原序 → 每个构件的几何来源点 → links
+ * 原序 → rigidLinks → isolatedNodes），否则同一个物理结点在 v7 里会拿到不同
+ * 编号，Phase 3 的"文档 joint id == 结果结点编号"不变量就不成立。这里调用
+ * `addJoint` 的顺序与 `derive.ts` 的 `nodeOf` 调用顺序逐点对应：
+ *
+ * ```text
+ * members 循环（surface 用 corners、solid 用 vertices、frame 用 points）
+ *   → links 循环（positions[0]、positions[1]）
+ *   → 刚性连接两端（派生不建结点，只追加在末尾，不影响前缀编号）
+ *   → isolatedNodes（派生不建结点，只追加在末尾）
+ * ```
+ *
+ * 已知边界：`segments` / `taper` / 虚面导荷切分会在派生期插入**内部结点**，
+ * 它们没有文档身份，不会进入 joints；因此这些模型里"joint id 与派生结点号
+ * 逐位一致"只在文档控制点范围内成立（Phase 3 用 `an:<n>` 命名空间处理内部
+ * 结点）。迁移后的 v6 视图仍逐位还原原始文档，所以 IR 对拍不受影响。
+ *
+ * ## 迁移报告
+ *
+ * `mergedPointCount` 与 `joints` 让用户复核"有没有把本应分开的点合并"
+ * （计划 §6）。引用不到的坐标（悬空 `Group.nodeRefs`、坏支座锚点、坏荷载锚点）
+ * 不猜、不造假实体，逐条写进 `issues`。
+ *
+ * @throws 文档不是对象、或 `formatVersion` 不是 6 时（v4/v5 请先跑
+ *         {@link migrateProjectDocument}）。
+ */
+export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
+  if (!isRecord(document)) {
+    throw new Error(
+      `document-malformed: 文档必须是对象（实际 ${describeValue(document)}）；无法迁移，请检查文件内容。`,
+    )
+  }
+  if (document['formatVersion'] !== FORMAT_VERSION) {
+    throw new Error(
+      `format-version-unsupported: v6 → v7 迁移只接受 v${FORMAT_VERSION}（实际 ${describeValue(document['formatVersion'])}）；` +
+        'v4 / v5 请先调用 migrateProjectDocument 迁移到 v6。',
+    )
+  }
+
+  const raw = document as unknown as Record<string, unknown>
+  const issues: DocumentIssue[] = []
+  const builder: JointTableBuilder = { joints: [], byKey: new Map(), occurrences: 0 }
+
+  // ── 1. members：几何来源点 → joints ─────────────────────────────
+  const rawMembers: unknown = raw['members']
+  const v6Members: readonly unknown[] = Array.isArray(rawMembers) ? rawMembers : []
+  if (!Array.isArray(rawMembers)) {
+    issues.push({
+      code: 'document-malformed',
+      severity: 'error',
+      message: 'v6 文档的 members 不是数组；迁移按空构件集合继续，v7 校验会报同类问题。',
+      subject: 'members',
+    })
+  }
+  const membersById = new Map<number, Record<string, unknown>>()
+  const jointsByMember = new Map<number, readonly number[]>()
+  const membersV7: Record<string, unknown>[] = []
+
+  for (const [index, entry] of v6Members.entries()) {
+    if (!isRecord(entry)) {
+      // 畸形条目原样保留（转成空对象形状会掩盖问题），交给 v7 校验的 members 检查。
+      membersV7.push(entry as unknown as Record<string, unknown>)
+      continue
+    }
+    const id: unknown = entry['id']
+    const memberLabel =
+      typeof id === 'number' ? `构件 ${id}` : `members[${index}]`
+    if (typeof id === 'number' && Number.isInteger(id)) membersById.set(id, entry)
+    const kind: unknown = entry['kind']
+    const geometry: unknown = v6MemberGeometryPoints(kind, entry)
+    const joints: number[] = []
+    if (!Array.isArray(geometry)) {
+      issues.push({
+        code: 'member-joints-missing',
+        severity: 'error',
+        message:
+          `${memberLabel}（${formatScalar(kind)}）没有可迁移的几何来源点：` +
+          (kind === 'solid' ? 'solid 需要 vertices（4 / 8 个顶点）' : '需要 points / corners 数组') +
+          '。迁移不会猜几何；该构件在 v7 里 joints 为空，请先修正 v6 文档再迁移。',
+        subject: typeof id === 'number' ? id : `members[${index}]`,
+      })
+    } else {
+      for (const [pointIndex, point] of geometry.entries()) {
+        if (!isPoint3Value(point)) {
+          issues.push({
+            code: 'member-point-invalid',
+            severity: 'error',
+            message:
+              `${memberLabel} 的第 ${pointIndex + 1} 个控制点=${describeValue(point)} 不是 3 个有限数（米）；` +
+              '已跳过该点，请修正几何后再迁移。',
+            subject: typeof id === 'number' ? id : `members[${index}]`,
+          })
+          continue
+        }
+        joints.push(addJoint(builder, point))
+      }
+    }
+    if (typeof id === 'number' && Number.isInteger(id)) jointsByMember.set(id, joints)
+
+    const { points: _points, corners: _corners, vertices: _vertices, ...rest } = entry
+    void _points
+    void _corners
+    void _vertices
+    membersV7.push({ ...rest, joints })
+  }
+
+  // ── 2. links：v6 独立实体 → v7 `kind: 'link'` 构件 ─────────────
+  const rawLinks: unknown = raw['links']
+  const v6Links: readonly unknown[] = Array.isArray(rawLinks) ? rawLinks : []
+  for (const [index, link] of v6Links.entries()) {
+    if (!isRecord(link)) {
+      issues.push({
+        code: 'link-malformed',
+        severity: 'error',
+        message: `links[${index}] 不是对象；迁移按空几何继续，v7 校验会报。`,
+        subject: `links[${index}]`,
+      })
+      continue
+    }
+    const id: unknown = link['id']
+    const positions: unknown = link['positions']
+    const joints: number[] = []
+    if (!Array.isArray(positions) || positions.length !== 2) {
+      issues.push({
+        code: 'link-positions-missing',
+        severity: 'error',
+        message:
+          `连接 ${formatScalar(id)} 的 positions 必须是两个坐标（米）；实际 ${describeValue(positions)}。` +
+          'v7 的 link 也是构件，必须给出两个 joint。',
+        subject: typeof id === 'number' ? id : `links[${index}]`,
+      })
+    } else {
+      for (const point of positions) {
+        if (!isPoint3Value(point)) {
+          issues.push({
+            code: 'link-position-invalid',
+            severity: 'error',
+            message: `连接 ${formatScalar(id)} 有一个端点坐标=${describeValue(point)} 不是 3 个有限数（米）。`,
+            subject: typeof id === 'number' ? id : `links[${index}]`,
+          })
+          continue
+        }
+        joints.push(addJoint(builder, point))
+      }
+    }
+    const { positions: _positions, ...rest } = link
+    void _positions
+    membersV7.push({ ...rest, kind: 'link', joints })
+  }
+
+  // ── 3. rigidLinks：positions → master / slave joint ───────────
+  const rawRigidLinks: unknown = raw['rigidLinks']
+  const v6RigidLinks: readonly unknown[] = Array.isArray(rawRigidLinks) ? rawRigidLinks : []
+  const rigidLinksV7: DocumentRigidLinkV7[] = []
+  for (const [index, link] of v6RigidLinks.entries()) {
+    if (!isRecord(link)) continue
+    const id: unknown = link['id']
+    const positions: unknown = link['positions']
+    if (!Array.isArray(positions) || positions.length !== 2) {
+      issues.push({
+        code: 'rigid-link-positions-missing',
+        severity: 'error',
+        message:
+          `刚性连接 ${formatScalar(id)} 的 positions 必须是两个坐标（米）；实际 ${describeValue(positions)}。` +
+          'v7 的刚性连接直接引用 master / slave joint，坐标无法解析。',
+        subject: typeof id === 'number' ? id : `rigidLinks[${index}]`,
+      })
+      continue
+    }
+    const resolved: number[] = []
+    for (const point of positions) {
+      if (!isPoint3Value(point)) continue
+      resolved.push(addJoint(builder, point))
+    }
+    const master = resolved[0]
+    const slave = resolved[1]
+    if (master === undefined || slave === undefined || typeof id !== 'number') {
+      issues.push({
+        code: 'rigid-link-position-invalid',
+        severity: 'error',
+        message: `刚性连接 ${formatScalar(id)} 的端点坐标非法；已跳过该连接。`,
+        subject: typeof id === 'number' ? id : `rigidLinks[${index}]`,
+      })
+      continue
+    }
+    rigidLinksV7.push({
+      id,
+      ...(typeof link['name'] === 'string' ? { name: link['name'] } : {}),
+      master,
+      slave,
+      ...(typeof link['dofs'] === 'number' ? { dofs: link['dofs'] } : {}),
+    })
+  }
+
+  // ── 4. isolatedNodes：没有构件引用的点；派生不建结点，追加在末尾 ──
+  const rawIsolated: unknown = raw['isolatedNodes']
+  const isolatedNodes: readonly unknown[] = Array.isArray(rawIsolated) ? rawIsolated : []
+  for (const [index, point] of isolatedNodes.entries()) {
+    if (!isPoint3Value(point)) {
+      issues.push({
+        code: 'node-malformed',
+        severity: 'error',
+        message: `isolatedNodes[${index}]=${describeValue(point)} 不是 3 个有限数（米）；已跳过该条。`,
+        subject: `isolatedNodes[${index}]`,
+      })
+      continue
+    }
+    addJoint(builder, point)
+  }
+
+  // ── 5. supports：{kind:'member-end'} → joint ──────────────────
+  const rawSupports: unknown = raw['supports']
+  const v6Supports: readonly unknown[] = Array.isArray(rawSupports) ? rawSupports : []
+  const supportsV7: SupportV7[] = []
+  for (const support of v6Supports) {
+    if (!isRecord(support)) continue
+    const id: unknown = support['id']
+    const joint = resolveV6AnchorJoint(support['target'], membersById, jointsByMember)
+    if (joint === undefined) {
+      issues.push({
+        code: 'support-target-migration-unsupported',
+        severity: 'error',
+        message:
+          `支座 ${formatScalar(id)} 的 target=${describeValue(support['target'])} 无法解析成 joint；` +
+          'v7 的支座只能锚在已有结点上。已跳过该支座——请先把它的构件端点 / 几何补全，' +
+          '或删除这条支座（迁移不会为了让它通过而造一个假锚点）。',
+        ...(typeof id === 'number' ? { subject: id } : {}),
+      })
+      continue
+    }
+    const { target: _target, ...rest } = support
+    void _target
+    supportsV7.push({ ...rest, joint } as unknown as SupportV7)
+  }
+
+  // ── 6. groups：nodeRefs（坐标）→ jointIds ────────────────────
+  const rawGroups: unknown = raw['groups']
+  const v6Groups: readonly unknown[] = Array.isArray(rawGroups) ? rawGroups : []
+  const groupsV7: GroupV7[] = []
+  for (const group of v6Groups) {
+    if (!isRecord(group)) {
+      groupsV7.push(group as unknown as GroupV7)
+      continue
+    }
+    const groupId: unknown = group['id']
+    const refs: unknown = group['nodeRefs']
+    const jointIds: number[] = []
+    if (refs !== undefined) {
+      if (!Array.isArray(refs)) {
+        issues.push({
+          code: 'group-node-refs-invalid',
+          severity: 'error',
+          message:
+            `编组 ${formatScalar(groupId)} 的 nodeRefs=${describeValue(refs)} 不是坐标数组；` +
+            'v6 的节点成员只能按坐标引用，坐标缺失时无法迁移。',
+          ...(typeof groupId === 'number' ? { subject: groupId } : {}),
+        })
+      } else {
+        for (const [index, point] of refs.entries()) {
+          if (!isPoint3Value(point)) {
+            issues.push({
+              code: 'group-node-refs-invalid',
+              severity: 'error',
+              message: `编组 ${formatScalar(groupId)} 的 nodeRefs[${index}]=${describeValue(point)} 不是 3 个有限数（米）。`,
+              ...(typeof groupId === 'number' ? { subject: groupId } : {}),
+            })
+            continue
+          }
+          const joint = builder.byKey.get(nodeKey(point, NODE_SNAP_TOLERANCE))
+          if (joint === undefined) {
+            issues.push({
+              code: 'group-node-ref-missing',
+              severity: 'warning',
+              message:
+                `编组 ${formatScalar(groupId)} 的 nodeRefs[${index}] 坐标 ${formatPointValue(point)} 在迁移出的 joint 表里找不到；` +
+                'v6 里它本来就是悬空引用（几何改动后没有清理）。迁移会丢弃这一项，' +
+                '请在 v7 里重新把结点加入该组。',
+              ...(typeof groupId === 'number' ? { subject: groupId } : {}),
+            })
+            continue
+          }
+          jointIds.push(joint)
+        }
+      }
+    }
+    jointIds.sort((left, right) => left - right)
+    const { nodeRefs: _nodeRefs, ...rest } = group
+    void _nodeRefs
+    groupsV7.push({
+      ...rest,
+      ...(jointIds.length === 0 ? {} : { jointIds }),
+    } as unknown as GroupV7)
+  }
+
+  // ── 7. patterns：nodal / displacement 的 member+end → joint ────
+  const rawPatterns: unknown = raw['patterns']
+  const v6Patterns: readonly unknown[] = Array.isArray(rawPatterns) ? rawPatterns : []
+  const patternsV7: LoadPatternV7[] = []
+  for (const pattern of v6Patterns) {
+    if (!isRecord(pattern)) {
+      patternsV7.push(pattern as unknown as LoadPatternV7)
+      continue
+    }
+    const patternId: unknown = pattern['id']
+    const rawLoads: unknown = pattern['loads']
+    if (!Array.isArray(rawLoads)) {
+      const { loads: _loads, ...rest } = pattern
+      void _loads
+      patternsV7.push({ ...rest, loads: [] } as unknown as LoadPatternV7)
+      continue
+    }
+    const loadsV7: Record<string, unknown>[] = []
+    for (const [index, load] of rawLoads.entries()) {
+      if (!isRecord(load)) {
+        loadsV7.push(load as unknown as Record<string, unknown>)
+        continue
+      }
+      const kind: unknown = load['kind']
+      if (kind !== 'nodal' && kind !== 'displacement') {
+        loadsV7.push({ ...load })
+        continue
+      }
+      const target = { kind: 'member-end', member: load['member'], end: load['end'] }
+      const joint = resolveV6AnchorJoint(target, membersById, jointsByMember)
+      if (joint === undefined) {
+        issues.push({
+          code: 'load-anchor-migration-unsupported',
+          severity: 'error',
+          message:
+            `荷载样式 ${formatScalar(patternId)} 的 loads[${index}]（${formatScalar(kind)}）` +
+            `锚点 member=${describeValue(load['member'])}、end=${describeValue(load['end'])} 无法解析成 joint；` +
+            'v7 的结点荷载 / 强制位移必须锚在已有 joint 上。已丢弃该条荷载——' +
+            '请先修正它指向的构件端点（迁移不会为了让它通过而造一个假锚点）。',
+          ...(typeof patternId === 'number' ? { subject: patternId } : {}),
+        })
+        continue
+      }
+      const { member: _member, end: _end, ...restLoad } = load
+      void _member
+      void _end
+      loadsV7.push({ ...restLoad, joint })
+    }
+    const { loads: _loads, ...rest } = pattern
+    void _loads
+    patternsV7.push({ ...rest, loads: loadsV7 } as unknown as LoadPatternV7)
+  }
+
+  // ── 8. 双 id 水位线 ────────────────────────────────────────────
+  const originalNextId: unknown = raw['nextId']
+  const nextIdCandidate =
+    typeof originalNextId === 'number' && Number.isInteger(originalNextId) && originalNextId >= 1
+      ? originalNextId
+      : 1
+  const maxEntityId = maxV6EntityId(raw)
+  const nextId = Math.max(nextIdCandidate, maxEntityId + 1)
+  const nextJointId = builder.joints.length + 1
+
+  const mergedPointCount = builder.occurrences - builder.joints.length
+
+  const {
+    isolatedNodes: _removedIsolated,
+    links: _removedLinks,
+    members: _removedMembers,
+    groups: _removedGroups,
+    supports: _removedSupports,
+    patterns: _removedPatterns,
+    rigidLinks: _removedRigidLinks,
+    nextId: _removedNextId,
+    ...restDocument
+  } = raw
+  void _removedIsolated
+  void _removedLinks
+  void _removedMembers
+  void _removedGroups
+  void _removedSupports
+  void _removedPatterns
+  void _removedRigidLinks
+  void _removedNextId
+  const documentV7 = {
+    ...restDocument,
+    formatVersion: FORMAT_VERSION_V7,
+    nextId,
+    nextJointId,
+    joints: builder.joints,
+    members: membersV7,
+    groups: groupsV7,
+    supports: supportsV7,
+    patterns: patternsV7,
+    ...(rigidLinksV7.length === 0 ? {} : { rigidLinks: rigidLinksV7 }),
+  } as unknown as ProjectDocumentV7
+
+  issues.unshift({
+    code: 'document-migrated',
+    severity: 'warning',
+    message:
+      `文档已从 v6 迁移到 v7（joints 一等实体，Phase 1 契约）：` +
+      `合并 ${mergedPointCount} 个重复坐标，得到 ${builder.joints.length} 个结点；` +
+      `nextJointId=${nextJointId}，nextId=${nextId}（双水位线独立）。` +
+      '构件只存 joints 引用，支座 / 结点荷载锚 joint，编组节点成员改为 jointIds；' +
+      '孤立结点不再是独立字段（无构件引用的 joint 即孤立结点）。' +
+      '写回仍是 v6：本阶段只提供迁移与只读视图，切换写入版本在 Phase 2。',
+    subject: 'formatVersion',
+  })
+
+  return {
+    document: documentV7,
+    from: 6,
+    issues,
+    report: { mergedPointCount, jointCount: builder.joints.length, issues },
+  }
+}
+
+/** `toV6View` 的选项。 */
+export interface ToV6ViewOptions {
+  /**
+   * 视图投影中发现的问题（drop 掉的支座 / 荷载 / 悬空引用）。
+   *
+   * 不传时问题会**丢失**——`toV6View` 返回的是 v6 文档本身（调用方通常紧接着
+   * 跑 `validateProjectDocument`，那里还能看到投影后的坏文档）。需要逐条原因
+   * 时请传 callback；迁移测试用它断言"没有造假锚点"。
+   */
+  readonly onIssue?: (issue: DocumentIssue) => void
+}
+
+/**
+ * 把 v7 文档**投影回 v6 形状**（只读视图）。
+ *
+ * Phase 1 期间除迁移/校验外，仓库其余代码（store、派生、工作台、验收脚本）
+ * 仍只认 v6；本函数让"读到 v7 文档"的入口能立刻降级成旧形状继续工作。
+ * Phase 2 切换 `ProjectDocument` 之后它会被删除（计划 §5 Phase 6/§7.0 D4）。
+ *
+ * 投影规则（与迁移严格互逆，往返在几何上无损）：
+ *  - `members[].joints` → `points / corners / vertices`（frame 两端、
+ *    surface 3/4 角点、solid vertices、link positions）；
+ *  - `supports[].joint` → `{kind:'member-end', member, end}`：在引用该 joint
+ *    的构件端点里按"**member id 最小、end 优先 i**"选一个（v6 对同坐标多构件
+ *    的既有规范化规则）；找不到构件端点时**报 issue 并丢弃该支座**，不造假锚点；
+ *  - `groups[].jointIds` → `nodeRefs` 坐标（经 `normalizeNodeRefs` 量化 + 排序）；
+ *  - 无构件引用的 joint → `isolatedNodes`（坐标）；
+ *  - `nextId` 原样，`formatVersion` 写回 6。
+ *
+ * @deprecated Phase 1 的过渡视图。新代码请直接消费 v7；Phase 6 删除。
+ */
+export function toV6View(
+  documentV7: ProjectDocumentV7,
+  options: ToV6ViewOptions = {},
+): ProjectDocument {
+  const emit = (issue: DocumentIssue): void => {
+    options.onIssue?.(issue)
+  }
+  const joints = Array.isArray(documentV7.joints) ? documentV7.joints : []
+  const jointById = new Map<number, Point3>()
+  for (const joint of joints) {
+    if (!isRecord(joint)) continue
+    const id: unknown = joint['id']
+    const coords: unknown = joint['coords']
+    if (typeof id !== 'number' || !Number.isInteger(id) || !isPoint3Value(coords)) continue
+    if (!jointById.has(id)) jointById.set(id, coords)
+  }
+
+  /** 某构件的 joint 坐标；任一引用缺失时返回 `undefined`。 */
+  const memberCoords = (member: DocumentMemberV7): readonly Point3[] | undefined => {
+    const raw: unknown = member['joints']
+    if (!Array.isArray(raw)) return undefined
+    const result: Point3[] = []
+    for (const entry of raw) {
+      if (typeof entry !== 'number') return undefined
+      const point = jointById.get(entry)
+      if (point === undefined) return undefined
+      result.push(point)
+    }
+    return result
+  }
+
+  // ── 构件：joints → points / corners / vertices；link → links ─────
+  const membersV6: DocumentMember[] = []
+  const linksV6: DocumentLink[] = []
+  /** 每个 joint 可用的 v6 构件端点锚（member id 最小、end 优先 i）。 */
+  const anchorByJoint = new Map<number, { readonly member: number; readonly end: MemberEnd }>()
+  const considerAnchor = (joint: number, member: number, end: MemberEnd): void => {
+    const previous = anchorByJoint.get(joint)
+    if (
+      previous === undefined ||
+      member < previous.member ||
+      (member === previous.member && end === 'i' && previous.end === 'j')
+    ) {
+      anchorByJoint.set(joint, { member, end })
+    }
+  }
+
+  const rawMembers: unknown = documentV7.members
+  const membersV7: readonly unknown[] = Array.isArray(rawMembers) ? rawMembers : []
+  for (const [index, rawMember] of membersV7.entries()) {
+    if (!isRecord(rawMember)) continue
+    const member = rawMember as unknown as DocumentMemberV7
+    const id: unknown = member['id']
+    const kind: unknown = member['kind']
+    const coords = memberCoords(member)
+    const memberLabel = typeof id === 'number' ? `构件 ${id}` : `members[${index}]`
+    if (coords === undefined) {
+      emit({
+        code: 'view-member-joints-invalid',
+        severity: 'error',
+        message:
+          `${memberLabel} 的 joints 引用了不存在 / 非法的 joint；无法投影回 v6 几何，已丢弃该构件。` +
+          '请先跑 validateProjectDocumentV7 修正引用。',
+        ...(typeof id === 'number' ? { subject: id } : {}),
+      })
+      continue
+    }
+    const interior: unknown = member['interiorJoints']
+    if (Array.isArray(interior) && interior.length > 0) {
+      emit({
+        code: 'view-interior-joints-unsupported',
+        severity: 'warning',
+        message:
+          `${memberLabel} 有 ${interior.length} 个内部连接点（interiorJoints）：v6 形状没有这个字段，` +
+          '只读视图无法表达它们（派生会少切几段）。完整能力请直接消费 v7。',
+        ...(typeof id === 'number' ? { subject: id } : {}),
+      })
+    }
+    const { joints: _joints, interiorJoints: _interior, ...rest } = member
+    void _joints
+    void _interior
+    if (kind === 'link') {
+      const stiffness: unknown = member['stiffness']
+      if (!Array.isArray(stiffness) || stiffness.length !== 6) {
+        emit({
+          code: 'view-link-stiffness-missing',
+          severity: 'error',
+          message:
+            `${memberLabel}（link）缺少 6 分量 stiffness；v6 的 Link 必须有刚度，` +
+            '投影会写零刚度（v6 校验器会报 link-stiffness-invalid）。',
+          ...(typeof id === 'number' ? { subject: id } : {}),
+        })
+      }
+      if (coords.length !== 2) {
+        emit({
+          code: 'view-link-joints-invalid',
+          severity: 'error',
+          message: `${memberLabel}（link）的 joints 不是 2 个；已丢弃该连接。`,
+          ...(typeof id === 'number' ? { subject: id } : {}),
+        })
+        continue
+      }
+      const first = coords[0]
+      const last = coords[1]
+      if (first === undefined || last === undefined) continue
+      // `rest` 里还带着 v7 的 kind:'link'；v6 的 DocumentLink 没有 kind 字段，
+      // 多写一个属性会让文档里出现无意义的键（快照 / diff 噪声），这里显式去掉。
+      const { kind: _linkKind, ...linkRest } = rest
+      void _linkKind
+      linksV6.push({
+        ...(linkRest as unknown as Omit<DocumentLink, 'positions' | 'stiffness'>),
+        positions: [first, last],
+        stiffness: (Array.isArray(stiffness) && stiffness.length === 6
+          ? stiffness
+          : [0, 0, 0, 0, 0, 0]) as unknown as DocumentLink['stiffness'],
+      })
+      continue
+    }
+    if (kind === 'surface') {
+      if (coords.length !== 3 && coords.length !== 4) {
+        emit({
+          code: 'view-surface-joints-invalid',
+          severity: 'error',
+          message: `${memberLabel}（surface）的 joints 个数是 ${coords.length}，v6 只接受 3 / 4 个角点；已丢弃。`,
+          ...(typeof id === 'number' ? { subject: id } : {}),
+        })
+        continue
+      }
+      const corners = coords as unknown as SurfaceCorners
+      const first = coords[0]
+      const third = coords[2]
+      if (first === undefined || third === undefined) continue
+      // v6 面构件的 points 是两个锚点角点：`points[0] = corners[0]`、
+      // `points[last] = corners[2]`（同一条公式，三角面 / 四角面一致）。
+      membersV6.push({
+        ...(rest as unknown as Omit<DocumentMember, 'points' | 'corners'>),
+        points: [first, third],
+        corners,
+      } as unknown as DocumentMember)
+      const jointIds = member.joints
+      const startJoint = jointIds[0]
+      const endJoint = jointIds[2]
+      if (typeof startJoint === 'number' && typeof endJoint === 'number') {
+        considerAnchor(startJoint, member.id, 'i')
+        considerAnchor(endJoint, member.id, 'j')
+      }
+      continue
+    }
+    if (kind === 'solid') {
+      if (coords.length !== 4 && coords.length !== 8) {
+        emit({
+          code: 'view-solid-joints-invalid',
+          severity: 'error',
+          message:
+            `${memberLabel}（solid）的 joints 个数是 ${coords.length}，v6 只接受 4 / 8 个顶点；已丢弃。` +
+            '（6 点是计划预留的楔形顶点数，当前派生层与 v6 都表达不了。）',
+          ...(typeof id === 'number' ? { subject: id } : {}),
+        })
+        continue
+      }
+      const first = coords[0]
+      const last = coords[coords.length - 1]
+      if (first === undefined || last === undefined) continue
+      // v6 的 solid `points` 可省略；显式写 [vertices[0], vertices[last]] 与省略
+      // 在派生里等价（`memberAnchorPoints` 的同一口径），但让投影后的文档不自相矛盾。
+      membersV6.push({
+        ...(rest as unknown as Omit<DocumentMember, 'points' | 'vertices'>),
+        points: [first, last],
+        vertices: coords,
+      } as unknown as DocumentMember)
+      const jointIds = member.joints
+      const startJoint = jointIds[0]
+      const endJoint = jointIds[jointIds.length - 1]
+      if (typeof startJoint === 'number' && typeof endJoint === 'number') {
+        considerAnchor(startJoint, member.id, 'i')
+        considerAnchor(endJoint, member.id, 'j')
+      }
+      continue
+    }
+    // frame（或未知 kind：按 frame 的形状投影，让 v6 校验器报未知 kind）。
+    if (coords.length < 2) {
+      emit({
+        code: 'view-frame-joints-invalid',
+        severity: 'error',
+        message: `${memberLabel}（frame）的 joints 少于 2 个；已丢弃该构件。`,
+        ...(typeof id === 'number' ? { subject: id } : {}),
+      })
+      continue
+    }
+    const first = coords[0]
+    const last = coords[coords.length - 1]
+    if (first === undefined || last === undefined) continue
+    membersV6.push({
+      ...(rest as unknown as Omit<DocumentMember, 'points'>),
+      points: [first, last],
+    } as unknown as DocumentMember)
+    const jointIds = member.joints
+    const startJoint = jointIds[0]
+    const endJoint = jointIds[jointIds.length - 1]
+    if (typeof startJoint === 'number' && typeof endJoint === 'number') {
+      considerAnchor(startJoint, member.id, 'i')
+      considerAnchor(endJoint, member.id, 'j')
+    }
+  }
+
+  // ── 支座：joint → {kind:'member-end'}；找不到端点不造假锚点 ─────
+  const supportsV6: Support[] = []
+  const rawSupports: unknown = documentV7.supports
+  const supportsV7: readonly unknown[] = Array.isArray(rawSupports) ? rawSupports : []
+  for (const rawSupport of supportsV7) {
+    if (!isRecord(rawSupport)) continue
+    const support = rawSupport as unknown as SupportV7
+    const anchor = anchorByJoint.get(support.joint)
+    if (anchor === undefined) {
+      emit({
+        code: 'view-support-anchor-missing',
+        severity: 'error',
+        message:
+          `支座 ${formatScalar(support.id)} 锚定的 joint ${formatScalar(support.joint)} 不是任何构件的端点：` +
+          'v6 的支座只能锚在构件端点上；已丢弃该支座（不造假锚点）。',
+        ...(typeof support.id === 'number' ? { subject: support.id } : {}),
+      })
+      continue
+    }
+    const { joint: _joint, ...rest } = support
+    void _joint
+    supportsV6.push({
+      ...rest,
+      target: { kind: 'member-end', member: anchor.member, end: anchor.end },
+    })
+  }
+
+  // ── 编组：jointIds → nodeRefs 坐标（规范化，v6 校验要求有序）────
+  const groupsV6: Group[] = []
+  const rawGroups: unknown = documentV7.groups
+  const groupsV7: readonly unknown[] = Array.isArray(rawGroups) ? rawGroups : []
+  for (const rawGroup of groupsV7) {
+    if (!isRecord(rawGroup)) continue
+    const group = rawGroup as unknown as GroupV7
+    const rawJointIds: unknown = group['jointIds']
+    const points: Point3[] = []
+    if (Array.isArray(rawJointIds)) {
+      for (const jointId of rawJointIds) {
+        if (typeof jointId !== 'number') continue
+        const point = jointById.get(jointId)
+        if (point === undefined) {
+          emit({
+            code: 'view-group-joint-missing',
+            severity: 'warning',
+            message:
+              `编组 ${formatScalar(group.id)} 的 jointIds 引用不存在的 joint ${jointId}；` +
+              'v6 视图只能按坐标保存节点成员，已丢弃该引用。',
+            ...(typeof group.id === 'number' ? { subject: group.id } : {}),
+          })
+          continue
+        }
+        points.push(point)
+      }
+    }
+    const nodeRefs = points.length === 0 ? [] : normalizeNodeRefs(points)
+    const { jointIds: _jointIds, ...rest } = group
+    void _jointIds
+    groupsV6.push({ ...rest, ...(nodeRefs.length === 0 ? {} : { nodeRefs }) } as unknown as Group)
+  }
+
+  // ── 荷载样式：nodal / displacement 的 joint → member-end ──────
+  const patternsV6: unknown[] = []
+  const rawPatterns: unknown = documentV7.patterns
+  const patternsV7: readonly unknown[] = Array.isArray(rawPatterns) ? rawPatterns : []
+  for (const rawPattern of patternsV7) {
+    if (!isRecord(rawPattern)) continue
+    const pattern = rawPattern as unknown as LoadPatternV7
+    const rawLoads: unknown = pattern['loads']
+    if (!Array.isArray(rawLoads)) {
+      patternsV6.push({ ...pattern, loads: [] })
+      continue
+    }
+    const loadsV6: unknown[] = []
+    for (const [index, rawLoad] of rawLoads.entries()) {
+      if (!isRecord(rawLoad)) continue
+      const load = rawLoad
+      const kind: unknown = load['kind']
+      if (kind !== 'nodal' && kind !== 'displacement') {
+        loadsV6.push({ ...load })
+        continue
+      }
+      const joint: unknown = load['joint']
+      const anchor =
+        typeof joint === 'number' ? anchorByJoint.get(joint) : undefined
+      if (anchor === undefined) {
+        emit({
+          code: 'view-load-anchor-missing',
+          severity: 'error',
+          message:
+            `荷载样式 ${formatScalar(pattern.id)} 的 loads[${index}]（${formatScalar(kind)}）锚定的 joint ` +
+            `${formatScalar(joint)} 不是任何构件的端点：v6 的结点荷载只能锚在构件端点上；` +
+            '已丢弃该条（不造假锚点）。',
+          ...(typeof pattern.id === 'number' ? { subject: pattern.id } : {}),
+        })
+        continue
+      }
+      const { joint: _joint, ...restLoad } = load
+      void _joint
+      loadsV6.push({ ...restLoad, member: anchor.member, end: anchor.end })
+    }
+    const { loads: _loads, ...rest } = pattern
+    void _loads
+    patternsV6.push({ ...rest, loads: loadsV6 })
+  }
+
+  // ── 刚性连接：master / slave joint → positions ─────────────────
+  const rigidLinksV6: unknown[] = []
+  const rawRigidLinks: unknown = documentV7.rigidLinks
+  const rigidLinksV7: readonly unknown[] = Array.isArray(rawRigidLinks) ? rawRigidLinks : []
+  for (const rawLink of rigidLinksV7) {
+    if (!isRecord(rawLink)) continue
+    const masterPoint = typeof rawLink['master'] === 'number'
+      ? jointById.get(rawLink['master'])
+      : undefined
+    const slavePoint = typeof rawLink['slave'] === 'number'
+      ? jointById.get(rawLink['slave'])
+      : undefined
+    const id: unknown = rawLink['id']
+    if (masterPoint === undefined || slavePoint === undefined) {
+      emit({
+        code: 'view-rigid-link-joint-missing',
+        severity: 'error',
+        message: `刚性连接 ${formatScalar(id)} 的 master / slave joint 不存在；已丢弃该连接。`,
+        ...(typeof id === 'number' ? { subject: id } : {}),
+      })
+      continue
+    }
+    const { master: _master, slave: _slave, ...restLink } = rawLink
+    void _master
+    void _slave
+    rigidLinksV6.push({ ...restLink, positions: [masterPoint, slavePoint] })
+  }
+
+  // ── isolatedNodes：没有被任何构件（含 link / 内部连接点）引用的 joint ──
+  const referencedJoints = new Set<number>()
+  for (const rawMember of membersV7) {
+    if (!isRecord(rawMember)) continue
+    for (const key of ['joints', 'interiorJoints'] as const) {
+      const list: unknown = rawMember[key]
+      if (!Array.isArray(list)) continue
+      for (const entry of list) {
+        if (typeof entry === 'number') referencedJoints.add(entry)
+      }
+    }
+  }
+  const isolatedPoints: Point3[] = []
+  for (const joint of joints) {
+    if (!isRecord(joint)) continue
+    const id: unknown = joint['id']
+    const coords: unknown = joint['coords']
+    if (typeof id !== 'number' || !isPoint3Value(coords)) continue
+    if (!referencedJoints.has(id)) isolatedPoints.push(coords)
+  }
+  isolatedPoints.sort(
+    (left, right) => left[0] - right[0] || left[1] - right[1] || left[2] - right[2],
+  )
+
+  const {
+    joints: _removedJoints,
+    nextJointId: _removedNextJointId,
+    members: _removedMembers,
+    groups: _removedGroups,
+    supports: _removedSupports,
+    patterns: _removedPatterns,
+    rigidLinks: _removedRigidLinks,
+    ...restDocument
+  } = documentV7 as unknown as Record<string, unknown>
+  void _removedJoints
+  void _removedNextJointId
+  void _removedMembers
+  void _removedGroups
+  void _removedSupports
+  void _removedPatterns
+  void _removedRigidLinks
+  return {
+    ...restDocument,
+    formatVersion: FORMAT_VERSION,
+    nextId: documentV7.nextId,
+    members: membersV6,
+    groups: groupsV6,
+    supports: supportsV6,
+    patterns: patternsV6 as DocumentLoadPattern[],
+    ...(linksV6.length === 0 ? {} : { links: linksV6 }),
+    ...(rigidLinksV6.length === 0 ? {} : { rigidLinks: rigidLinksV6 }),
+    ...(isolatedPoints.length === 0 ? {} : { isolatedNodes: isolatedPoints }),
+  } as unknown as ProjectDocument
+}
+
+/** `formatPoint` 的迁移侧副本（不 import validate-document 的私有函数）。 */
+function formatPointValue(point: Point3): string {
+  return `(${point[0]}, ${point[1]}, ${point[2]}) m`
+}
+
+/** v6 `patterns` 的精确类型（只在投影结果里用作断言目标）。 */
+type DocumentLoadPattern = ProjectDocument['patterns'][number]
