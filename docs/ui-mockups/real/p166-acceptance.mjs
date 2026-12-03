@@ -29,7 +29,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
 
 import { documentNodesOf } from '../../../packages/bio-plugin-struct-workbench/client/nodes.js'
 
@@ -224,10 +223,14 @@ try {
   })
   const page = await browser.newPage({ viewport: { width: 1680, height: 1000 } })
   const errors = []
+  const failedResponses = []
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text())
   })
   page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
+  page.on('response', (response) => {
+    if (response.status() >= 500) failedResponses.push(`${response.status()} ${response.url()}`)
+  })
 
   await page.goto(`${BASE}?workspace=${WORKSPACE}`, { waitUntil: 'load', timeout: 240_000 })
   await page.locator('.bio-shell-ribbon-tabs').waitFor({ state: 'visible', timeout: 120_000 })
@@ -292,8 +295,16 @@ try {
 
   async function documentNow() {
     const state = await structState()
-    // `/api/struct/state.document` 是 v7；断言仍按 v6 的 points 读几何。
-    return withV6Geometry(state.document)
+    // `/api/struct/state.document` 是 v7：坐标从 `joints` 读，不经过迁移投影。
+    const document = state.document
+    const coords = new Map((document.joints ?? []).map((joint) => [joint.id, joint.coords]))
+    return {
+      ...document,
+      members: (document.members ?? []).map((member) => ({
+        ...member,
+        points: (member.joints ?? []).map((id) => coords.get(id)),
+      })),
+    }
   }
 
   async function memberNow(id) {
@@ -496,7 +507,11 @@ try {
   }
 
   /* ═══════════ ⑥ 控制台 0 非预期 error ═══════════ */
-  expect(errors.length === 0, '⑥ 浏览器 console / pageerror 0 error', errors.slice(0, 3).join(' | '))
+  expect(
+    errors.length === 0,
+    '⑥ 浏览器 console / pageerror 0 error',
+    `${errors.slice(0, 3).join(' | ')}${failedResponses.length === 0 ? '' : ` || 5xx: ${failedResponses.slice(0, 5).join(' | ')}`}`,
+  )
 } catch (error) {
   exitCode = 1
   note(`FATAL ${error instanceof Error ? error.stack ?? error.message : String(error)}`)

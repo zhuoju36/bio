@@ -27,7 +27,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { v6BaseOf, v7FromV6 } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -194,10 +193,22 @@ async function closeDialog(page) {
   await page.waitForSelector('.bio-dialog .load-root', { state: 'detached', timeout: 20000 })
 }
 
+/** 往 v7 文档里追加 joints（夹具坐标 → joint id），返回按顺序的 id。 */
+function addJoints(document, points) {
+  const ids = []
+  for (const coords of points) {
+    const id = document.nextJointId
+    document.joints.push({ id, coords })
+    document.nextJointId = id + 1
+    ids.push(id)
+  }
+  return ids
+}
+
 /** 文档夹具：门式刚架 + 一块面 + 一个孤立节点（下一根用于"孤立锚点"验收）。 */
 function buildFixture(base) {
-  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
-  const document = v6BaseOf(base)
+  // base 是 `/api/state.projectDocument`（v7）：直接补 joints / 构件，不经过迁移。
+  const document = structuredClone(base)
   const surfaceId = Math.max(...document.members.map((member) => member.id)) + 1
   document.surfaceSections = [
     ...(document.surfaceSections ?? []),
@@ -209,16 +220,12 @@ function buildFixture(base) {
     name: 'S1',
     sectionId: 90,
     materialId: document.materials[0]?.id ?? document.members[0]?.materialId,
-    points: [
-      [0, 0, 0],
-      [3, 0, 3],
-    ],
-    corners: [
+    joints: addJoints(document, [
       [0, 0, 0],
       [3, 0, 0],
       [3, 0, 3],
       [0, 0, 3],
-    ],
+    ]),
   })
   document.patterns.push({ id: 12, name: '验收样式', kind: 'dead', loads: [] })
   document.loadCases.push({
@@ -227,9 +234,10 @@ function buildFixture(base) {
     loads: [{ pattern: '验收样式', factor: 1 }],
     spec: { type: 'linear-static' },
   })
-  document.isolatedNodes = [[9, 9, 9]]
+  // v7 没有 `isolatedNodes`：没有构件引用的 joint 就是孤立结点。
+  addJoints(document, [[9, 9, 9]])
   document.nextId = Math.max(document.nextId, 100)
-  return { document: v7FromV6(document), surfaceId }
+  return { document, surfaceId }
 }
 
 /* ───────────────────────────── 主流程 ───────────────────────────── */
@@ -482,37 +490,31 @@ try {
 
   /* ── ⑦ q1/q2 解析对拍：三角形简支梁 ── */
   note('── ⑦ 三角形简支梁解析对拍 ──')
-  const base = v6BaseOf(fixture)
+  const base = fixture
+  const sourceMember = base.members.find((member) => member.id === 2)
   const beam = {
-    ...base.members.find((member) => member.id === 2),
     id: 1,
+    kind: 'frame',
     name: 'SS1',
-    points: [
-      [0, 0, 0],
-      [6, 0, 0],
-    ],
+    sectionId: sourceMember?.sectionId,
+    materialId: sourceMember?.materialId,
+    joints: [1, 2],
   }
   const beamDoc = {
-    ...base,
+    ...structuredClone(base),
     name: '三角形简支梁',
     nextId: 200,
+    nextJointId: 3,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+    ],
     members: [beam],
-    isolatedNodes: undefined,
     // 简支：两端约束平动 + 绕杆轴扭转（rX），弯矩转动 ry/rz 自由。
     // 只给 pinned 会留下绕杆轴的刚体转动 → 稀疏矩阵奇异。
     supports: [
-      {
-        id: 1,
-        target: { kind: 'member-end', member: 1, end: 'i' },
-        preset: 'custom',
-        fixed: 0b001111,
-      },
-      {
-        id: 2,
-        target: { kind: 'member-end', member: 1, end: 'j' },
-        preset: 'custom',
-        fixed: 0b001111,
-      },
+      { id: 1, joint: 1, preset: 'custom', fixed: 0b001111 },
+      { id: 2, joint: 2, preset: 'custom', fixed: 0b001111 },
     ],
     patterns: [{ id: 10, name: '三角', kind: 'dead', loads: [] }],
     loadCases: [
@@ -527,7 +529,7 @@ try {
   }
   const openedBeam = await api('api/struct/open', {
     method: 'POST',
-    body: JSON.stringify({ document: v7FromV6(beamDoc), mode: 'editable', workspace: 'portal-frame' }),
+    body: JSON.stringify({ document: beamDoc, mode: 'editable', workspace: 'portal-frame' }),
   })
   expect(openedBeam.status === 200 && openedBeam.body?.ok !== false, '打开三角形简支梁夹具')
   const appliedTriangle = await api('api/struct/loads', {

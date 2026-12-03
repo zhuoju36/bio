@@ -62,15 +62,19 @@ function sdofDocument() {
   const inertia = (b * h ** 3) / 12
   const density = (24 * E * inertia) / (OMEGA ** 2 * area * length ** 4)
   return {
-    // v5：ADR-0028 起只写 v5（v4 仍可读，由加载入口迁移）。
-    formatVersion: 5,
-    guid: 'p48-sdof-ground-motion',
+    formatVersion: 7,
+    guid: 'P48SDOFGROUNDMOTION000',
     name: 'SDOF 地面运动（p48 验收）',
     units: 'SI',
     conventions: 'bio/v1',
     specializations: [],
     codes: [],
     nextId: 100,
+    nextJointId: 3,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [length, 0, 0] },
+    ],
     members: [
       {
         id: 1,
@@ -78,13 +82,10 @@ function sdofDocument() {
         name: 'SDOF 悬臂',
         sectionId: 6,
         materialId: 5,
-        points: [
-          [0, 0, 0],
-          [length, 0, 0],
-        ],
+        joints: [1, 2],
       },
     ],
-    sections: [
+    frameSections: [
       {
         id: 6,
         name: '400×400（显式特性，剪切面积取极大以对齐 Euler–Bernoulli 内核基准）',
@@ -100,13 +101,14 @@ function sdofDocument() {
         },
       },
     ],
+    surfaceSections: [],
     materials: [{ id: 5, name: 'SDOF 等效材料', kind: 'concrete', E, nu: 0.3, density }],
     groups: [],
     supports: [
-      { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      { id: 8, joint: 1, preset: 'fixed' },
       {
         id: 9,
-        target: { kind: 'member-end', member: 1, end: 'j' },
+        joint: 2,
         // 只放开 UZ 平动；其余 5 个自由度用大刚度近似固定。集中质量没有转动惯量，
         // 转动由静力凝聚跟随；1e15 下与"转动固定"的差异在 3e-7 量级（见日志）。
         preset: 'spring',
@@ -117,7 +119,6 @@ function sdofDocument() {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      // v5 已删除模型级 segmentsPerMember；discretization 仍是必填对象（壳边长暂时不用）。
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
@@ -220,7 +221,7 @@ const seed = await page.evaluate(async (document) => {
 note(`⓪ 打开 SDOF 文档：HTTP ${seed.status} ${seed.body.slice(0, 200)}`)
 for (let attempt = 0; attempt < 40; attempt += 1) {
   const current = await state()
-  if (current?.document?.guid === 'p48-sdof-ground-motion') break
+  if (current?.document?.guid === 'P48SDOFGROUNDMOTION000') break
   await page.waitForTimeout(250)
 }
 note(`⓪ 工作台当前文档：${(await state())?.document?.name}`)
@@ -332,7 +333,7 @@ const reloadWithDocument = async (locale) => {
   }, savedDocument)
   for (let attempt = 0; attempt < 40; attempt += 1) {
     const current = await state()
-    if (current?.document?.guid === 'p48-sdof-ground-motion') break
+    if (current?.document?.guid === 'P48SDOFGROUNDMOTION000') break
     await page.waitForTimeout(250)
   }
   note(`④ 重载语言=${locale}：打开文档 HTTP ${reSeeded.status}`)

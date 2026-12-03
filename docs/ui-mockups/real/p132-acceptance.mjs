@@ -25,7 +25,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -125,14 +124,22 @@ async function api(path, options = {}) {
 }
 
 const stateDocument = async () => (await api('api/struct/state')).body
-// `/api/struct/state.document` 是 v7；断言仍按 v6 的 points / links 读。
-const membersOf = (state) => withV6Geometry(state?.document)?.members ?? []
+// `/api/struct/state.document` 是 v7：几何从 `joints` 读，支座锚 `joint`，连接是
+// `kind:'link'` 构件。
+const membersOf = (state) => state?.document?.members ?? []
 const memberOf = (state, id) => membersOf(state).find((member) => Number(member?.id) === id)
-const pointsOf = (state, id) => memberOf(state, id)?.points ?? []
-const supportsOf = (state) => withV6Geometry(state?.document)?.supports ?? []
+const coordsOf = (state) =>
+  new Map(
+    (state?.document?.joints ?? []).map((joint) => [joint.id, joint.coords]),
+  )
+const pointsOf = (state, id) => {
+  const coords = coordsOf(state)
+  return (memberOf(state, id)?.joints ?? []).map((jointId) => coords.get(jointId))
+}
+const memberOfJoint = (state, jointId) =>
+  membersOf(state).find((member) => (member.joints ?? []).includes(jointId))
+const supportsOf = (state) => state?.document?.supports ?? []
 const patternsOf = (state) => state?.document?.patterns ?? []
-const groupsOf = (state) => withV6Geometry(state?.document)?.groups ?? []
-const linksOf = (state) => withV6Geometry(state?.document)?.links ?? []
 const loadCount = (state) => patternsOf(state).reduce((sum, pattern) => sum + (pattern.loads?.length ?? 0), 0)
 
 const closeTo = (value, expected, tolerance = 1e-6) =>
@@ -418,13 +425,14 @@ try {
     String(supportsOf(afterSupportCopy).length),
   )
   const copiedSupport = supportsOf(afterSupportCopy).find(
-    (support) => Number(support?.target?.member) === copyMember2Id,
+    (support) => memberOfJoint(afterSupportCopy, support.joint)?.id === copyMember2Id,
   )
   expect(copiedSupport !== undefined, '新支座锚在副本构件上', JSON.stringify(supportsOf(afterSupportCopy)))
+  const copiedMember = memberOf(afterSupportCopy, copyMember2Id)
   expect(
-    copiedSupport?.target?.end === 'j',
-    '新支座保留端部 j（i/j 不随复制改变）',
-    String(copiedSupport?.target?.end),
+    copiedMember?.joints?.at(-1) === copiedSupport?.joint,
+    '新支座锚在副本构件的 j 端（i/j 不随复制改变）',
+    String(copiedSupport?.joint),
   )
   expect(
     loadCount(afterSupportCopy) === beforeLoads + 1,
@@ -433,16 +441,16 @@ try {
   )
   const copiedLoads = patternsOf(afterSupportCopy)
     .flatMap((pattern) => pattern.loads ?? [])
-    .filter((load) => Number(load?.member) === copyMember2Id)
+    .filter((load) => memberOfJoint(afterSupportCopy, load?.joint)?.id === copyMember2Id)
   expect(copiedLoads.length === 1, '副本荷载引用副本构件', JSON.stringify(copiedLoads))
   expect(
-    copiedLoads[0]?.kind === 'nodal' && copiedLoads[0]?.end === 'j',
-    '节点荷载的 kind / end 保持（只换 member）',
+    copiedLoads[0]?.kind === 'nodal' && copiedLoads[0]?.joint === copiedMember?.joints?.at(-1),
+    '节点荷载的 kind / 端部保持（只换锚定构件）',
     JSON.stringify(copiedLoads[0]),
   )
   const originalLoads = patternsOf(afterSupportCopy)
     .flatMap((pattern) => pattern.loads ?? [])
-    .filter((load) => Number(load?.member) === 2)
+    .filter((load) => memberOfJoint(afterSupportCopy, load?.joint)?.id === 2)
   expect(originalLoads.length === 1, '原件荷载未被改写/复制到原件上', JSON.stringify(originalLoads))
   expect(
     patternsOf(afterSupportCopy).length === patternsOf(beforeSupportCopy).length,

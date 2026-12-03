@@ -26,7 +26,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { v6BaseOf, v7FromV6, withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -126,13 +125,39 @@ async function api(path, options = {}) {
 }
 
 const stateDocument = async () => (await api('api/struct/state')).body
-// `/api/struct/state.document` 是 v7；断言仍按 v6 的 points 读几何。
-const membersOf = (state) => withV6Geometry(state?.document)?.members ?? []
+// `/api/struct/state.document` 是 v7：几何从 `joints` 读；支座 / 结点荷载锚
+// `joint`，断言需要的 member/end 由脚本按当前构件反查（不经过迁移投影）。
+const coordsOf = (state) =>
+  new Map((state?.document?.joints ?? []).map((joint) => [joint.id, joint.coords]))
+const membersOf = (state) => {
+  const coords = coordsOf(state)
+  return (state?.document?.members ?? []).map((member) => ({
+    ...member,
+    points: (member.joints ?? []).map((id) => coords.get(id)),
+  }))
+}
 const memberOf = (state, id) => membersOf(state).find((member) => Number(member?.id) === id)
+const memberOfJoint = (state, jointId) =>
+  membersOf(state).find((member) => (member.joints ?? []).includes(jointId))
+const endOfJoint = (member, jointId) =>
+  member?.joints?.[0] === jointId ? 'i' : member?.joints?.at(-1) === jointId ? 'j' : undefined
 const patternsOf = (state) => state?.document?.patterns ?? []
 const patternOf = (state, id) => patternsOf(state).find((pattern) => Number(pattern?.id) === id)
-const loadsOf = (state, id) => patternOf(state, id)?.loads ?? []
-const supportsOf = (state) => state?.document?.supports ?? []
+const loadsOf = (state, id) =>
+  (patternOf(state, id)?.loads ?? []).map((load) => {
+    if (load?.kind !== 'nodal') return load
+    const member = memberOfJoint(state, load.joint)
+    return member === undefined
+      ? load
+      : { ...load, member: member.id, end: endOfJoint(member, load.joint) }
+  })
+const supportsOf = (state) =>
+  (state?.document?.supports ?? []).map((support) => {
+    const member = memberOfJoint(state, support.joint)
+    return member === undefined
+      ? support
+      : { ...support, target: { kind: 'member-end', member: member.id, end: endOfJoint(member, support.joint) } }
+  })
 
 const closeTo = (value, expected, tolerance = 1e-6) =>
   typeof value === 'number' && Math.abs(value - expected) <= tolerance
@@ -184,20 +209,24 @@ async function closeDialog(page) {
  * 打点位置 0.4L = 2.4 m：数值不是整数倍，能区分"按比例插值"和"凭感觉取中间"。
  */
 function buildBeamFixture(base) {
-  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
-  const document = v6BaseOf(base)
-  const beam = document.members.find((member) => member.id === 2) ?? document.members[0]
+  // base 是 `/api/state.projectDocument`（v7）：直接写 joints / joint 锚点。
+  const document = structuredClone(base)
+  const source = document.members.find((member) => member.id === 2) ?? document.members[0]
   document.name = '跨内集中力验收'
   document.nextId = 500
+  document.nextJointId = 3
+  document.joints = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [6, 0, 0] },
+  ]
   document.members = [
     {
-      ...beam,
       id: 1,
+      kind: 'frame',
       name: 'SS1',
-      points: [
-        [0, 0, 0],
-        [6, 0, 0],
-      ],
+      sectionId: source?.sectionId,
+      materialId: source?.materialId,
+      joints: [1, 2],
       groupIds: [30],
     },
   ]
@@ -205,18 +234,8 @@ function buildBeamFixture(base) {
     { id: 30, kind: 'explicit-set', name: '验收组', membership: 'explicit', attributes: {} },
   ]
   document.supports = [
-    {
-      id: 1,
-      target: { kind: 'member-end', member: 1, end: 'i' },
-      preset: 'custom',
-      fixed: 0b001111,
-    },
-    {
-      id: 2,
-      target: { kind: 'member-end', member: 1, end: 'j' },
-      preset: 'custom',
-      fixed: 0b001111,
-    },
+    { id: 1, joint: 1, preset: 'custom', fixed: 0b001111 },
+    { id: 2, joint: 2, preset: 'custom', fixed: 0b001111 },
   ]
   document.patterns = [
     { id: 10, name: '均布', kind: 'dead', loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }] },
@@ -231,8 +250,8 @@ function buildBeamFixture(base) {
       name: '端荷载',
       kind: 'dead',
       loads: [
-        { kind: 'nodal', member: 1, end: 'j', components: { fz: -5_000 } },
-        { kind: 'nodal', member: 1, end: 'i', components: { fx: 1_000 } },
+        { kind: 'nodal', joint: 2, components: { fz: -5_000 } },
+        { kind: 'nodal', joint: 1, components: { fx: 1_000 } },
       ],
     },
   ]
@@ -254,8 +273,7 @@ function buildBeamFixture(base) {
     },
   ]
   document.loadCombinations = []
-  document.isolatedNodes = undefined
-  return v7FromV6(document)
+  return document
 }
 
 /* ───────────────────────────── 主流程 ───────────────────────────── */

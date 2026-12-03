@@ -50,51 +50,31 @@ const screenshot = async (page, name) => {
 /* ─────────────────────────── 验收文档 ─────────────────────────── */
 
 function acceptanceDocument() {
-  const wallCorners = [
-    [0, 0, 0],
-    [4, 0, 0],
-    [4, 0, 3],
-    [0, 0, 3],
-  ]
-  const slabCorners = [
-    [10, 0, 0],
-    [14, 0, 0],
-    [14, 4, 0],
-    [10, 4, 0],
-  ]
   return {
-    // v5：ADR-0028 起只写 v5（v4 仍可读，由加载入口迁移）。
-    formatVersion: 5,
-    guid: 'p49-member-beta-offsets',
+    formatVersion: 7,
+    guid: 'P49MEMBERBETAOFFSETS00',
     name: 'β / 偏心（p49 验收）',
     units: 'SI',
     conventions: 'bio/v1',
     specializations: [],
     codes: [],
     nextId: 100,
+    nextJointId: 11,
+    joints: [
+      { id: 1, coords: [0, 0, 4] },
+      { id: 2, coords: [6, 0, 4] },
+      { id: 3, coords: [0, 0, 0] },
+      { id: 4, coords: [4, 0, 0] },
+      { id: 5, coords: [4, 0, 3] },
+      { id: 6, coords: [0, 0, 3] },
+      { id: 7, coords: [10, 0, 0] },
+      { id: 8, coords: [14, 0, 0] },
+      { id: 9, coords: [14, 4, 0] },
+      { id: 10, coords: [10, 4, 0] },
+    ],
     members: [
-      {
-        id: 1,
-        kind: 'frame',
-        name: '水平框架 B1',
-        sectionId: 10,
-        materialId: 20,
-        points: [
-          [0, 0, 4],
-          [6, 0, 4],
-        ],
-      },
-      {
-        id: 2,
-        kind: 'frame',
-        name: '竖向框架 C1',
-        sectionId: 10,
-        materialId: 20,
-        points: [
-          [0, 0, 0],
-          [0, 0, 4],
-        ],
-      },
+      { id: 1, kind: 'frame', name: '水平框架 B1', sectionId: 10, materialId: 20, joints: [1, 2] },
+      { id: 2, kind: 'frame', name: '竖向框架 C1', sectionId: 10, materialId: 20, joints: [3, 1] },
       {
         id: 3,
         kind: 'surface',
@@ -102,8 +82,7 @@ function acceptanceDocument() {
         surface: { behavior: 'shell' },
         sectionId: 11,
         materialId: 20,
-        points: [wallCorners[0], wallCorners[2]],
-        corners: wallCorners,
+        joints: [3, 4, 5, 6],
       },
       {
         id: 4,
@@ -112,14 +91,13 @@ function acceptanceDocument() {
         surface: { behavior: 'shell' },
         sectionId: 12,
         materialId: 20,
-        points: [slabCorners[0], slabCorners[2]],
-        corners: slabCorners,
+        joints: [7, 8, 9, 10],
       },
     ],
-    sections: [
-      { id: 10, name: '梁柱 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-      { id: 11, name: '墙 200', shape: 'rect', params: { b: 4, h: 3, thickness: 0.2 } },
-      { id: 12, name: '板 150', shape: 'rect', params: { b: 4, h: 4, thickness: 0.15 } },
+    frameSections: [{ id: 10, name: '梁柱 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [
+      { id: 11, name: '墙 200', params: { thickness: 0.2 } },
+      { id: 12, name: '板 150', params: { thickness: 0.15 } },
     ],
     materials: [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
     groups: [],
@@ -128,8 +106,6 @@ function acceptanceDocument() {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
-      // v5 已删除模型级 segmentsPerMember；discretization 仍是必填对象。
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
@@ -249,7 +225,7 @@ try {
   }, acceptanceDocument())
   log.push(`⓪ 打开文档：HTTP ${opened.status} ${opened.body.slice(0, 240)}`)
   expect(opened.status === 200, `打开验收文档成功（HTTP ${opened.status}）`)
-  await waitForState(page, (snapshot) => snapshot?.document?.guid === 'p49-member-beta-offsets', '文档已替换')
+  await waitForState(page, (snapshot) => snapshot?.document?.guid === 'P49MEMBERBETAOFFSETS00', '文档已替换')
   // 等插件装配失败的 toast（bio-plugin-cad，与本次改动无关）自动消失，截图才干净。
   await page.waitForTimeout(3500)
 

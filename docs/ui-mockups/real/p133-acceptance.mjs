@@ -25,7 +25,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -125,12 +124,24 @@ async function api(path, options = {}) {
 }
 
 const stateDocument = async () => (await api('api/struct/state')).body
-// `/api/struct/state.document` 是 v7；断言仍按 v6 的 points / corners 读几何。
-const membersOf = (state) => withV6Geometry(state?.document)?.members ?? []
+// `/api/struct/state.document` 是 v7：几何从 `joints` 读；面的锚点仍取
+// corners[0] / corners[2]（与 v6 的 points 口径一致，只是这里按 v7 现算）。
+const membersOf = (state) => {
+  const document = state?.document
+  if (document === undefined || document === null) return []
+  const coords = new Map((document.joints ?? []).map((joint) => [joint.id, joint.coords]))
+  return (document.members ?? []).map((member) => {
+    const corners = (member.joints ?? []).map((id) => coords.get(id))
+    const points = member.kind === 'surface' ? [corners[0], corners[2]].filter(Boolean) : corners
+    return { ...member, corners, points }
+  })
+}
 const memberOf = (state, id) => membersOf(state).find((member) => Number(member?.id) === id)
 const pointsOf = (state, id) => memberOf(state, id)?.points ?? []
-const supportsOf = (state) => withV6Geometry(state?.document)?.supports ?? []
-const patternsOf = (state) => withV6Geometry(state?.document)?.patterns ?? []
+const memberOfJoint = (state, jointId) =>
+  membersOf(state).find((member) => (member.joints ?? []).includes(jointId))
+const supportsOf = (state) => state?.document?.supports ?? []
+const patternsOf = (state) => state?.document?.patterns ?? []
 const loadCount = (state) => patternsOf(state).reduce((sum, pattern) => sum + (pattern.loads?.length ?? 0), 0)
 const undoSteps = (state) => Number(state?.history?.undoSteps ?? 0)
 
@@ -615,20 +626,21 @@ try {
     String(supportsOf(afterSupportMirror).length),
   )
   const copiedSupport = supportsOf(afterSupportMirror).find(
-    (support) => Number(support?.target?.member) === supportCopyId,
+    (support) => memberOfJoint(afterSupportMirror, support.joint)?.id === supportCopyId,
   )
+  const copiedSupportMember = memberOf(afterSupportMirror, supportCopyId)
   expect(copiedSupport !== undefined, '⑥ 新支座锚在副本构件上', JSON.stringify(supportsOf(afterSupportMirror)))
   expect(
-    copiedSupport?.target?.end === 'i',
+    copiedSupport?.joint === copiedSupportMember?.joints?.[0],
     '⑥ 支座端部换端（原 j → 副本 i）',
     JSON.stringify(copiedSupport),
   )
   const afterSupportLoads = patternsOf(afterSupportMirror)
     .flatMap((pattern) => pattern.loads ?? [])
-    .filter((load) => Number(load?.member) === supportCopyId)
+    .filter((load) => memberOfJoint(afterSupportMirror, load?.joint)?.id === supportCopyId)
   expect(afterSupportLoads.length === 1, '⑥ 荷载条目被复制（进入同一荷载样式）')
   expect(
-    afterSupportLoads[0]?.end === 'i',
+    afterSupportLoads[0]?.joint === copiedSupportMember?.joints?.[0],
     '⑥ 节点荷载端部换端（原 j → 副本 i）',
     JSON.stringify(afterSupportLoads[0]),
   )
