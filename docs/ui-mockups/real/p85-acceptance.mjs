@@ -498,14 +498,9 @@ try {
   await page.goto(BASE, { waitUntil: 'load', timeout: 240_000 })
   await page.waitForFunction(
     () => {
+      // P160 删除了左上 `.bio-viewport-hud`：只等成员组头出现且计数为 4。
       const header = document.querySelector('[data-group-header="members"]')
-      const hud = document.querySelector('.bio-viewport-hud')
-      return (
-        header !== null &&
-        header.textContent.includes('4') &&
-        hud !== null &&
-        hud.textContent.includes('原始构架')
-      )
+      return header !== null && header.textContent.includes('4')
     },
     null,
     { timeout: 240_000, polling: 100 },

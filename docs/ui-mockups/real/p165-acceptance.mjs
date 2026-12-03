@@ -30,7 +30,8 @@ import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
 
-import { deriveNodes } from '../../../packages/bio-plugin-struct-workbench/client/nodes.js'
+import { documentNodesOf } from '../../../packages/bio-plugin-struct-workbench/client/nodes.js'
+import { migrateV6ToV7 } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -305,10 +306,14 @@ try {
   note('截图 p165-01-three-blocks.png')
 
   /* ── ③ 结点：三块仍在，荷载块按坐标锚点更新 ── */
-  const project = JSON.parse(readFileSync(PROJECT_SRC, 'utf8'))
+  // 夹具文件是 v6；v7 的结点视图只认 joints，所以先走产品迁移再取构件端 joint。
+  const project = migrateV6ToV7(JSON.parse(readFileSync(PROJECT_SRC, 'utf8'))).document
   const member5 = project.members.find((member) => member.id === 5)
-  const anchor = member5.points[member5.points.length - 1]
-  const node = deriveNodes(project).nodes.find((item) =>
+  const anchorJoint = project.joints.find(
+    (joint) => joint.id === member5.joints[member5.joints.length - 1],
+  )
+  const anchor = anchorJoint.coords
+  const node = documentNodesOf(project).nodes.find((item) =>
     item.point.every((value, index) => Math.abs(value - anchor[index]) < 1e-6),
   )
   expect(node !== undefined, '夹具里能找到构件 #5 j 端的派生结点', JSON.stringify(anchor))
