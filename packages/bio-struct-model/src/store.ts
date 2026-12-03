@@ -96,7 +96,7 @@ function sameNodePoint(
 }
 
 import { DEFAULT_RULES, deriveAnalysisModelV7 } from './derive.ts'
-import type { DerivationResult, DerivationRules } from './derive.ts'
+import type { DerivationResult, DerivationResultV7, DerivationRules } from './derive.ts'
 import { isProjectDocument } from './model.ts'
 import type { StructMember, StructModel } from './model.ts'
 
@@ -10424,6 +10424,33 @@ export class StructModelStore {
     this.#derived = result
     this.#rebuildGraph(result)
     return result
+  }
+
+  /**
+   * **只读派生**：直接用内部 v7 文档算一份 IR，但不写仓库状态。
+   *
+   * 与 {@link derive} 的区别只有"写不写"：
+   *  - 不写 `#derived`（`derived` 仍是上一次 {@link derive} 的结果）；
+   *  - 不重建纵向依赖图；
+   *  - 不换 revision、不发事件、**不触碰 v6 视图缓存**
+   *    （所以既不做 `toV6View` 投影，也不把投影结果留下来）。
+   *
+   * 为什么需要它：只读读路径（`workbench.derivation()` → `/api/state`、
+   * `/api/struct/state`、框架应力、设计插件）只需要一份 IR，不需要"提交一次
+   * 派生"。Phase 3 起仓库内部就是 v7，`deriveAnalysisModelV7` 可以直接消费
+   * `#doc`；再走 `snapshot()` + v6 `deriveAnalysisModel` 会先做一次整份 v6
+   * 投影（10 万构件实测约 0.35 s），然后按坐标容差重新给分析结点发号——
+   * 既慢，也丢掉"分析结点编号 == joint id"这个不变量。
+   *
+   * `skipValidation` 的理由与 {@link derive} 相同：写入 / 打开路径已经校验过
+   * 文档，逐次全量校验会让高频读路径多付一份 O(M)。
+   *
+   * @param rules 派生规则；缺省用仓库自己的 `rules`。
+   * @throws 文档处于分析禁令下（与 {@link derive} 同一判据），或派生能力检查失败。
+   */
+  deriveReadOnly(rules: DerivationRules = this.rules): DerivationResultV7 {
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
+    return deriveAnalysisModelV7(this.#doc, rules, { skipValidation: true })
   }
 
   /** 上次派生的结果（未派生过则为 undefined）。**不进入文档快照。** */
