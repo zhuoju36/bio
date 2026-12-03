@@ -20,6 +20,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+
 import { DocumentSession } from './current-document.ts'
 import { buildStateResponse } from './state.ts'
 import { saveWorkspaceDocument } from './workspace-save.ts'
@@ -624,11 +626,14 @@ test('跨根创建 / 打开 / 保存：id 带根前缀，写回只影响所在�
 
     // 保存写回 work 根；default 根下同名文件不受影响。
     const session = new DocumentSession()
-    session.recordOpen(undefined, state.projectDocument, 'work:跨根项目')
+    // 保存路径本阶段仍写 v6（编辑端点未切）：工作台出口 document() 返回 v6 视图。
+    // 这里用同一份 v7 文档的 v6 快照模拟那个出口，而不是把 v7 直接写盘。
+    const saveDocument = StructModelStore.from(state.projectDocument).snapshot()
+    session.recordOpen(undefined, saveDocument, 'work:跨根项目')
     const outcome = saveWorkspaceDocument({
       root: resolver,
       session,
-      workbench: { structAnalysis: { document: () => state.projectDocument } },
+      workbench: { structAnalysis: { document: () => saveDocument } },
     })
     assert.ok(outcome.ok)
     assert.equal(outcome.saved, true)

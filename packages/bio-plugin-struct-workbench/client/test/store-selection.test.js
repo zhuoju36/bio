@@ -204,15 +204,15 @@ test('requestViewportSelection：畸形载荷/没装视口都不抛、不伪造�
   }
 })
 
-test('setViewportSelection：支座/孤立节点广播落地为主选中（含下标 0）', () => {
+test('setViewportSelection：支座 / 结点广播落地为主选中', () => {
   const store = createWorkbenchStore()
   store.setViewportSelection({ members: [], nodes: [], supports: [9] })
   assert.deepEqual(store.state.selection, { kind: 'support', id: 9 })
-  store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [0] })
-  assert.deepEqual(store.state.selection, { kind: 'isolated-node', id: 0 })
-  // 负下标 / 小数被过滤。
-  store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [-1, 0.5] })
-  assert.equal(store.state.selection, null)
+  // v7：结点是 joint 实体，按 id 广播；孤立结点不再有单独的下标选择。
+  store.setViewportSelection({ members: [], nodes: [0] })
+  assert.equal(store.state.selection, null, 'joint id 必须是正整数')
+  store.setViewportSelection({ members: [], nodes: [3] })
+  assert.deepEqual(store.state.selection, { kind: 'node', id: 3 })
 })
 
 test('setViewportSelection：同一回播不写 state 不 emit，换一个 id / 换顺序才 emit', () => {
@@ -244,7 +244,7 @@ test('setViewportSelection：同一回播不写 state 不 emit，换一个 id / 
   assert.equal(notifications, 3)
 })
 
-test('setViewportSelection：links/supports/isolatedNodes 单独回播按原规则更新并去重', () => {
+test('setViewportSelection：links / supports 单独回播按原规则更新并去重', () => {
   const store = createWorkbenchStore()
   let notifications = 0
   store.subscribe(() => {
@@ -261,15 +261,10 @@ test('setViewportSelection：links/supports/isolatedNodes 单独回播按原规�
   assert.equal(store.setViewportSelection({ members: [], nodes: [], supports: [9] }), false)
   assert.equal(notifications, 2)
 
-  assert.equal(store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [0] }), true)
-  assert.deepEqual(store.state.selection, { kind: 'isolated-node', id: 0 })
-  assert.equal(store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [0] }), false)
-  assert.equal(notifications, 3)
-
-  // 上一个主选中是 isolated-node，只有 links 变了也要更新（旧版视口不送其他字段）。
+  // 上一个主选中是 support，只有 links 变了也要更新（旧版视口不送其他字段）。
   assert.equal(store.setViewportSelection({ members: [], nodes: [], links: [13] }), true)
   assert.deepEqual(store.state.selection, { kind: 'link', id: 13 })
-  assert.equal(notifications, 4)
+  assert.equal(notifications, 3)
 })
 
 test('setViewportSelection：编组回播等于当前编组集合时保留 group 且不重复 emit', () => {

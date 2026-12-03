@@ -1148,33 +1148,40 @@ function requireCollection<T = unknown>(value: unknown, path: string): readonly 
   return value as readonly T[]
 }
 
+/** v7 顶层集合 = v6 的集合 + `joints`（`links` 在 v7 并入 members）。 */
+const DOCUMENT_COLLECTIONS_V7 = [...DOCUMENT_COLLECTIONS, 'joints'] as const
+
 /**
  * 打开文档前的**最小可开性**检查（不做业务校验）。
  *
  * 只回答"这份数据像不像我们支持的文档"：
  *  - 根必须是对象；
- *  - `formatVersion` 必须是本程序支持的版本（不支持就显式拒绝，不猜着读）；
+ *  - `formatVersion` 必须是本程序支持的版本（v7 当前版本 / v4|v5|v6 迁移入口；
+ *    不支持就显式拒绝，不猜着读）；
  *  - `units` 必须是 SI（把 mm 文档按 SI 算会静默差 1000 倍）；
- *  - 八个顶层集合必须都是数组。
+ *  - 对应版本的顶层集合必须都是数组（v7 多 `joints`）。
  *
- * 业务自洽（重复 id、悬空引用、`nextId` 水位）由 `validateProjectDocument` 负责，
- * 两者错误码/文案风格一致。**本函数只抛错，不返回报告**——打开路径需要"要么开、
- * 要么给出为什么"。它报的这三种 code 与 `FILE_LEVEL_ERROR_CODES` 同一口径，
- * 属于文件层不可解释，连 `editable` 也不放宽。
+ * 业务自洽（重复 id、悬空引用、`nextId` 水位）由 `validateProjectDocument` /
+ * `validateProjectDocumentV7` 负责，两者错误码/文案风格一致。**本函数只抛错，
+ * 不返回报告**——打开路径需要"要么开、要么给出为什么"。它报的这三种 code 与
+ * `FILE_LEVEL_ERROR_CODES` 同一口径，属于文件层不可解释，连 `editable` 也不放宽。
  */
-export function assertOpenable(document: unknown): asserts document is ProjectDocument {
+export function assertOpenable(
+  document: unknown,
+): asserts document is ProjectDocument | ProjectDocumentV7 {
   if (!isRecord(document)) {
     throw new Error(
       `document-malformed: 文档根必须是对象（实际 ${describeValue(document)}）；` +
         '无法解释这份数据，已拒绝打开。',
     )
   }
-  if (document['formatVersion'] !== FORMAT_VERSION) {
+  const version = document['formatVersion']
+  if (version !== FORMAT_VERSION && version !== FORMAT_VERSION_V7) {
     throw new Error(
-      `format-version-unsupported: 文档格式版本 ${describeValue(document['formatVersion'])} 不受支持` +
-        `（本程序写入 v${FORMAT_VERSION}，迁移入口可读 v4 | v5 | v6）；已拒绝打开，` +
+      `format-version-unsupported: 文档格式版本 ${describeValue(version)} 不受支持` +
+        `（当前格式 v${FORMAT_VERSION_V7}，迁移入口可读 v4 | v5 | v6）；已拒绝打开，` +
         '避免按错误结构读取数据后仍然算出结果。' +
-        'v4 / v5 文档请经由 `StructModelStore.open` / `migrateProjectDocument` 迁移；' +
+        'v4 / v5 / v6 文档请经由 `StructModelStore.open` / `migrateProjectDocument` 迁移；' +
         '更早的版本是破坏性变更（ADR-0024），需要重建。',
     )
   }
@@ -1184,7 +1191,8 @@ export function assertOpenable(document: unknown): asserts document is ProjectDo
         '混用单位不会报错，只会让刚度与荷载差若干个数量级。已拒绝打开，请先换算或迁移。',
     )
   }
-  for (const field of DOCUMENT_COLLECTIONS) {
+  const collections = version === FORMAT_VERSION_V7 ? DOCUMENT_COLLECTIONS_V7 : DOCUMENT_COLLECTIONS
+  for (const field of collections) {
     if (!Array.isArray(document[field])) {
       throw new Error(
         `document-malformed: 文档字段 ${field} 必须是数组（实际 ${describeValue(document[field])}）；` +
@@ -1243,10 +1251,49 @@ function migrateOpenDocument(document: unknown): {
   return { document: migrated.document, issues: migrated.issues }
 }
 
-function validateForOpen(document: ProjectDocument): readonly DocumentIssue[] {
-  return validateProjectDocument(document, {
-    specializations: new StructSpecializationRegistry(),
-  }).issues
+/** 校验问题的稳定签名（去重：v7 与 v6 两个校验器会报同一处内容错误）。 */
+function issueKeyOf(issue: DocumentIssue): string {
+  return `${issue.code}\u0000${String(issue.subject ?? '')}\u0000${issue.message}`
+}
+
+function validateForOpen(
+  document: ProjectDocument | ProjectDocumentV7,
+): readonly DocumentIssue[] {
+  // v6 视图（编辑路径 / 旧快照）走 v6 校验器。
+  if ((document as { readonly formatVersion?: unknown }).formatVersion !== FORMAT_VERSION_V7) {
+    return validateProjectDocument(document as ProjectDocument, {
+      specializations: new StructSpecializationRegistry(),
+    }).issues
+  }
+  const v7 = document as ProjectDocumentV7
+  // v7 校验器覆盖的是 joints / 拓扑 / 引用完整性；材料、截面、荷载等**内容层**
+  // 校验仍只有 v6 实现。打开 v7 文档时两个都跑：
+  //  - v7：joints 一等实体的引用与几何；
+  //  - v6 视图：材料 / 截面 / 工况 / 组合等内容层规则（投影只在这里用一次，
+  //    打开是**数据边界**，不是显示路径）。
+  // 合并后按 signature 去重：同一处错误两个校验器都会报，不能让 issue 数翻倍。
+  const issues: DocumentIssue[] = [...validateProjectDocumentV7(v7).issues]
+  const seen = new Set(issues.map(issueKeyOf))
+  const viewIssues: DocumentIssue[] = []
+  let view: ProjectDocument
+  try {
+    view = toV6View(v7, { onIssue: (issue) => viewIssues.push(issue) })
+  } catch {
+    // 投影失败（畸形 v7）：v7 校验器已经给出了问题，不再二次爆炸。
+    return issues
+  }
+  for (const issue of [
+    ...viewIssues,
+    ...validateProjectDocument(view, {
+      specializations: new StructSpecializationRegistry(),
+    }).issues,
+  ]) {
+    const key = issueKeyOf(issue)
+    if (seen.has(key)) continue
+    seen.add(key)
+    issues.push(issue)
+  }
+  return issues
 }
 
 /** 严格打开的拒绝消息（`from` 的历史文案，逐字保留）。 */
@@ -5529,7 +5576,11 @@ export class StructModelStore {
     if (mode === 'strict') {
       if (errors.length > 0) throw consistencyError(errors)
       return {
-        store: new StructModelStore(migratedDocument, rules),
+        // 断言说明：`migratedDocument` 已由 `assertOpenable` 收窄为 v6 / v7 文档；
+        // `StructModel` 是 v6 的"最小可开形状"。构造函数自己按 `formatVersion`
+        // 分派（v7 直接接收，v6 走 `toV7PreservingJoints`），所以这里的断言只
+        // 用于过类型检查，不改变运行时守卫。
+        store: new StructModelStore(migratedDocument as unknown as StructModel, rules),
         issues,
         analysisBlocked: false,
       }
@@ -5539,7 +5590,8 @@ export class StructModelStore {
     const fileLevelErrors = errors.filter((issue) => FILE_LEVEL_ERROR_CODES.has(issue.code))
     if (fileLevelErrors.length > 0) throw fileLevelError(fileLevelErrors)
 
-    const store = new StructModelStore(migratedDocument, rules)
+    // 同 strict 分支：v6 / v7 都已在 `assertOpenable` 里收窄，构造函数按版本分派。
+    const store = new StructModelStore(migratedDocument as unknown as StructModel, rules)
     // 构造函数总会尝试派生一次（新建路径需要），这里把那次派生的残留撤掉，
     // 保证"只能编辑"的仓库不带任何看似可用的分析态。
     if (errors.length > 0) store.#enterAnalysisBlocked(errors)
@@ -5570,6 +5622,22 @@ export class StructModelStore {
    */
   snapshot(): ProjectDocument {
     return { ...this.#v6 }
+  }
+
+  /**
+   * 当前文档的 **v7 文档**（joints 一等实体）——**显示路径的唯一出口**。
+   *
+   * 与 {@link snapshot} 的关系：`snapshot()` 返回 v6 视图（编辑端点 / 派生层
+   * 的过渡口径）；本方法直接交出仓库内部的 v7 文档，`/api/state` 的
+   * `projectDocument` 与 `/api/struct/state` 的 `document` 都读它。显示路径
+   * **不得**再经过 `toV6View` 投影：v7 的 `interiorJoints`、`joints` 一等实体
+   * 会在投影里丢失（`toV6View` 自己也会报 `view-interior-joints-unsupported`）。
+   *
+   * ⚠️ 返回的是内部对象（不是副本）：调用方**只读**，不得修改。需要独立副本
+   * 的服务出口（例如工作台 `documentV7()`）自行 `structuredClone`。
+   */
+  documentV7(): ProjectDocumentV7 {
+    return this.#doc
   }
 
   /* ─────────────── v6 视图（Phase 2 的过渡口径） ─────────────── */

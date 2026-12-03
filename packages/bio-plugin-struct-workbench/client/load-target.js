@@ -4,13 +4,14 @@
  * 三个组的五条施加入口（节点 / 框架 / 温度 / 应变 / 面荷载）都要回答同一个问题：
  * "用户现在选中的东西，能作为这类荷载的目标吗？" 答案不能靠功能区各自猜：
  *
- *  - `NodalLoad` 只锚在**构件端点**（`member + end: 'i' | 'j'`），不是任意结点；
- *    文档层的约定是同一物理结点只应有一条声明（校验器 `nodal-load-conflict`
- *    兜底），所以从节点选择映射到端点时要按 **member id 最小** 规范化。
+ *  - 文档（v7）的结点荷载锚在 **joint** 上；但本阶段编辑端点仍收 v6 形状，
+ *    对话框提交的是 `member + end: 'i' | 'j'`。所以从选中的 joint 映射到端点时
+ *    要按 **member id 最小、i 优先** 规范化（与服务端 `toV6View` 的
+ *    `considerAnchor` 同一规则）。
  *  - `LineLoad` / `SurfaceLoad` 的 `member` 是一根框架 / 一个面；选中节点时
  *    可以落到"该结点所属的可施加构件"，但不能把面当成框架写进文档。
- *  - 孤立节点 `isolatedNodes` 不进分析 IR，**没有**任何可施加的荷载入口：
- *    这里如实报"不支持"，不给假入口。
+ *  - 没有构件引用的 joint（孤立结点）不进分析 IR，**没有**任何可施加的荷载
+ *    入口：这里如实报"不支持"，不给假入口。
  *
  * 本模块只做**纯解析**（文档 + 选中 → 目标 + 可读说明），不碰 DOM、不写文档。
  * 对话框（`load-editor-dialog.js`）与命令注册共用同一份规则，避免两处对
@@ -23,7 +24,13 @@
 import { t } from './i18n.js'
 
 import { isFrameKind, isSurfaceKind, memberKindLabel } from './labels.js'
-import { derivedNodesOf, endpointAnchorsAt, findNode, membersById } from './nodes.js'
+import {
+  anchorByJointOf,
+  documentNodesOf,
+  endpointAnchorsAt,
+  findNode,
+  membersById,
+} from './nodes.js'
 
 // 端点锚点原语已下沉到 `nodes.js`（按文档缓存索引）；这里重新导出，现有 import 点
 // （`properties.js` / `load-editor-dialog.js` / 测试）不用改。
@@ -176,11 +183,12 @@ export function resolveNodeAnchor(document, nodeId, type = 'nodal') {
   if (!Number.isInteger(wanted) || wanted < 0) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
   }
-  const node = findNode(derivedNodesOf(document).nodes, wanted)
+  const node = findNode(documentNodesOf(document).nodes, wanted)
   if (node === undefined) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
   }
-  const allAnchors = endpointAnchorsAt(document, node.point)
+  // v7 按 joint **身份**找锚点：同一个坐标只属于一个 joint，不再做容差合并。
+  const allAnchors = endpointAnchorsAt(document, node.id)
   const anchors = allAnchors.filter((anchor) => memberAcceptsLoad(anchor.member.kind, type))
   const memberIds = Array.isArray(node.memberIds) ? node.memberIds : []
   const linkIds = Array.isArray(node.linkIds) ? node.linkIds : []
@@ -237,13 +245,6 @@ export function resolveLoadTarget(document, selection, type) {
   const read = readSelection(selection)
   if (read === undefined) return target
 
-  if (read.kind === 'isolated-node') {
-    // 孤立节点不进分析 IR：不预填任何构件，避免"看起来施加成功"。
-    target.memberId = ''
-    target.problem = t('workbench.loads.target.isolated', { index: String(read.id + 1) })
-    return target
-  }
-
   if (read.kind === 'member') {
     const member = membersById(document).get(read.id)
     if (member === undefined) {
@@ -288,7 +289,7 @@ export function resolveLoadTarget(document, selection, type) {
     const resolved = resolveNodeMember(document, read.id, type)
     if (resolved === undefined) {
       target.memberId = ''
-      const node = findNode(derivedNodesOf(document).nodes, read.id)
+      const node = findNode(documentNodesOf(document).nodes, read.id)
       if (node === undefined) {
         target.problem = t('workbench.loads.target.node-missing', { node: String(read.id) })
       } else if (!Array.isArray(node.memberIds) || node.memberIds.length === 0) {
@@ -317,9 +318,12 @@ export function resolveLoadTarget(document, selection, type) {
   if (read.kind === 'support') {
     const supports = Array.isArray(document?.supports) ? document.supports : []
     const support = supports.find((candidate) => candidate?.id === read.id)
-    const supportTarget = support?.target
-    const memberId = Number(supportTarget?.member)
-    const member = membersById(document).get(memberId)
+    // v7 支座直接锚 joint；显示 / 编辑端点要回答"哪根构件的哪一端"，
+    // 走与 v6 投影同一套归一化锚（member id 最小、i 优先）。
+    const jointId = Number(support?.joint)
+    const anchor = Number.isInteger(jointId) ? anchorByJointOf(document).get(jointId) : undefined
+    const memberId = anchor?.memberId
+    const member = memberId === undefined ? undefined : membersById(document).get(memberId)
     if (member === undefined) {
       target.problem = t('workbench.loads.target.support-missing', { id: String(read.id) })
       return target
@@ -334,7 +338,7 @@ export function resolveLoadTarget(document, selection, type) {
     }
     target.memberId = memberId
     if (type === 'nodal' || type === 'displacement') {
-      target.end = supportTarget?.end === 'j' ? 'j' : 'i'
+      target.end = anchor?.end === 'j' ? 'j' : 'i'
     }
     return target
   }
@@ -355,7 +359,7 @@ export function resolveLoadTarget(document, selection, type) {
 export function resolveNodeMember(document, nodeId, type) {
   const wanted = Number(nodeId)
   if (!Number.isInteger(wanted) || wanted < 0) return undefined
-  const node = findNode(derivedNodesOf(document).nodes, wanted)
+  const node = findNode(documentNodesOf(document).nodes, wanted)
   if (node === undefined) return undefined
   const memberIds = (Array.isArray(node.memberIds) ? node.memberIds : [])
     .filter((id) => typeof id === 'number' && Number.isInteger(id) && id > 0)

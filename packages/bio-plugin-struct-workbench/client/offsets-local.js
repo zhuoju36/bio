@@ -44,7 +44,7 @@
  * - 返回的三个基向量是**单位正交右手基**，往返误差只来自浮点（≤ 1e-15）。
  */
 
-import { memberAnchorPoints } from './nodes.js'
+import { memberEndpointPoints } from './nodes.js'
 
 /** 与 `geometry.ts` 的 `FRAME_AXIS_VERTICAL_TOLERANCE` 同值（米）。 */
 const FRAME_AXIS_VERTICAL_TOLERANCE = 1e-12
@@ -88,14 +88,18 @@ function rotateVector(w, axis, angle) {
 /**
  * 构件的局部系：`{ e1, u, v, beta }`（单位正交右手基，β 已叠加到 u/v）。
  *
- * @param {{ points?: readonly unknown[], beta?: unknown }} member
+ * v7 的构件只有 joint 引用：端点坐标要经 `document.joints` 解析（`i` / `j`
+ * 仍按 v6 锚点口径，与支座 / 荷载 / 派生同一份换算）。
+ *
+ * @param {object | null | undefined} document
+ * @param {{ joints?: readonly unknown[], beta?: unknown }} member
  * @returns {{ e1: readonly number[], u: readonly number[], v: readonly number[], beta: number } | undefined}
  */
-export function memberLocalFrame(member) {
-  const rawPoints = memberAnchorPoints(member) ?? []
-  if (rawPoints.length < 2) return undefined
+export function memberLocalFrame(document, member) {
+  const rawPoints = memberEndpointPoints(document, member)
+  if (rawPoints === undefined) return undefined
   const first = finitePoint(rawPoints[0])
-  const last = finitePoint(rawPoints[rawPoints.length - 1])
+  const last = finitePoint(rawPoints[1])
   if (first === undefined || last === undefined) return undefined
 
   const beta = member?.beta === undefined || member?.beta === null ? 0 : member.beta
@@ -152,8 +156,8 @@ export function globalOffsetToLocal(global, frame) {
  *
  * @returns {{ i: number[], j: number[] } | undefined} 局部系算不出来时 `undefined`
  */
-export function memberLocalOffsets(member) {
-  const frame = memberLocalFrame(member)
+export function memberLocalOffsets(document, member) {
+  const frame = memberLocalFrame(document, member)
   if (frame === undefined) return undefined
   const offsets = member?.offsets
   const read = (end) => {

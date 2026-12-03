@@ -21,7 +21,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession, readWorkbenchDocument } from './current-document.ts'
@@ -87,7 +87,7 @@ function memberCount(workbench: StructWorkbench): number {
 function hostOpen(
   workbench: StructWorkbench,
   session: DocumentSession,
-  document: ProjectDocument,
+  document: ProjectDocument | ProjectDocumentV7,
 ): void {
   const previous = readWorkbenchDocument({ structAnalysis: workbench })
   const attempt = openRequest(
@@ -102,7 +102,7 @@ function hostOpen(
 function openPortalFrame(
   workbench: StructWorkbench,
   session: DocumentSession,
-): ProjectDocument {
+): ProjectDocument | ProjectDocumentV7 {
   const state = buildStateResponse('portal-frame', {}, { workbench: { structAnalysis: workbench }, session })
   hostOpen(workbench, session, state.projectDocument)
   return state.projectDocument

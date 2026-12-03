@@ -39,16 +39,31 @@ function fakeWindow({ handledBy = () => true } = {}) {
   }
 }
 
+/**
+ * v7 的 Link：`members` 里的 `kind: 'link'`，两端是 joint 引用。
+ * 显示层要经 `document.joints` 才能拿到坐标；编辑端点仍收 v6 `positions`。
+ */
 function sampleLink(overrides = {}) {
   return {
     id: 12,
     name: '端部弹簧',
-    positions: [
-      [6, 0, 4],
-      [6, 0, 3.999],
-    ],
+    kind: 'link',
+    joints: [1, 2],
     stiffness: validStiffness,
     ...overrides,
+  }
+}
+
+function linkDocument(link = sampleLink()) {
+  return {
+    formatVersion: 7,
+    joints: [
+      { id: 1, coords: [6, 0, 4] },
+      { id: 2, coords: [6, 0, 3.999] },
+    ],
+    members: [link],
+    supports: [],
+    groups: [],
   }
 }
 
@@ -77,13 +92,14 @@ test('linkStiffnessSummary：只列非零分量，平动 N/m / 转动 N·m/rad',
   assert.equal(linkStiffnessSummary(null), '刚度全为 0（不连接）')
 })
 
-test('linkTreeDetail：两端坐标 + 刚度摘要', () => {
+test('linkTreeDetail：两端坐标（joint → coords）+ 刚度摘要', () => {
+  const document = linkDocument()
   assert.equal(
-    linkTreeDetail(sampleLink()),
+    linkTreeDetail(document, document.members[0]),
     'k3=1e6 N/m · (6, 0, 4) ↔ (6, 0, 3.999)',
   )
   // 缺字段不抛；坐标用破折号，摘要说"不连接"。
-  assert.doesNotThrow(() => linkTreeDetail({ id: 1 }))
+  assert.doesNotThrow(() => linkTreeDetail(document, { id: 1 }))
 })
 
 test('linkStiffnessRows：0 显示"不连接"，非零带单位；6 行顺序固定', () => {
@@ -138,13 +154,23 @@ test('悬空告警：没有服务端 warning / 清单读不到 / 畸形输入 �
 
 test('requestLinkEdit：派发 bio:struct-link-edit；接住返回 true', () => {
   const target = fakeWindow()
-  assert.equal(requestLinkEdit({}, sampleLink(), target), true)
+  const document = linkDocument()
+  assert.equal(requestLinkEdit({ document }, document.members[0], target), true)
   assert.equal(target.events.length, 1)
   assert.equal(target.events[0].type, LINK_EDIT_EVENT)
-  assert.deepEqual(target.events[0].detail.link, sampleLink())
+  // 视口对话框仍收 v6 的 positions；v7 的 joints 在边界上换算成坐标。
+  assert.deepEqual(target.events[0].detail.link, {
+    id: 12,
+    name: '端部弹簧',
+    positions: [
+      [6, 0, 4],
+      [6, 0, 3.999],
+    ],
+    stiffness: validStiffness,
+  })
   // 传出去的是值副本：接收方改不动面板里的 Link。
   target.events[0].detail.link.stiffness[2] = 0
-  assert.equal(sampleLink().stiffness[2], 1e6)
+  assert.equal(validStiffness[2], 1e6)
 })
 
 test('requestLinkEdit：没有视口接住 → 返回 false 并提示原因（不静默）', () => {

@@ -24,7 +24,7 @@ import {
 } from '../properties.js'
 import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
-import { sampleDocument } from './fixtures.js'
+import { sampleDocument, sampleDocumentV6, v7Fixture } from './fixtures.js'
 
 const CORNERS = [
   [0, 0, 4],
@@ -35,19 +35,22 @@ const CORNERS = [
 
 /** 把 B1 改成面（四个角点 + 可选 surface.behavior）。 */
 function surfaceDocument(behavior) {
-  const document = sampleDocument()
-  document.members = document.members.map((member) =>
-    member.id === 3
-      ? {
-          ...member,
-          kind: 'surface',
-          corners: CORNERS,
-          points: [CORNERS[0], CORNERS[2]],
-          ...(behavior === undefined ? {} : { surface: { behavior } }),
-        }
-      : member,
-  )
-  return document
+  // 先按 v6 形状改 B1，再由测试夹具构造器一次性转 v7。
+  const document = sampleDocumentV6()
+  return v7Fixture({
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3
+        ? {
+            ...member,
+            kind: 'surface',
+            corners: CORNERS,
+            points: [CORNERS[0], CORNERS[2]],
+            ...(behavior === undefined ? {} : { surface: { behavior } }),
+          }
+        : member,
+    ),
+  })
 }
 
 /** 把 B1 改成合法体块（8 点 → hex8；体块不引用截面）。 */
@@ -63,13 +66,15 @@ const SOLID_CUBE = [
 ]
 
 function solidDocument() {
-  const document = sampleDocument()
-  document.members = document.members.map((member) =>
-    member.id === 3
-      ? { id: member.id, kind: 'solid', materialId: member.materialId, vertices: SOLID_CUBE }
-      : member,
-  )
-  return document
+  const document = sampleDocumentV6()
+  return v7Fixture({
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3
+        ? { id: member.id, kind: 'solid', materialId: member.materialId, vertices: SOLID_CUBE }
+        : member,
+    ),
+  })
 }
 
 /** 切到「物理」标签的视图：面行为 / 体块诊断都在物理页。 */
@@ -339,24 +344,26 @@ test('体块属性：solid-* / member-vertices-* 诊断码显示人话名与服�
 
 /** 把 B1 改成**三角面**（3 个角点，锚点 corners[0] / corners[2]）。 */
 function triangleDocument(behavior) {
-  const document = sampleDocument()
+  const document = sampleDocumentV6()
   const corners = [
     [0, 0, 4],
     [6, 0, 4],
     [0, 6, 4],
   ]
-  document.members = document.members.map((member) =>
-    member.id === 3
-      ? {
-          ...member,
-          kind: 'surface',
-          corners,
-          points: [corners[0], corners[2]],
-          ...(behavior === undefined ? {} : { surface: { behavior } }),
+  return v7Fixture({
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3
+        ? {
+            ...member,
+            kind: 'surface',
+            corners,
+            points: [corners[0], corners[2]],
+            ...(behavior === undefined ? {} : { surface: { behavior } }),
         }
       : member,
-  )
-  return document
+    ),
+  })
 }
 
 test('面行为：三角面给 shell / plate / membrane 三个选项（只导荷仍 fail-closed）', () => {
@@ -411,25 +418,31 @@ test('三角面属性：单元类型按行为与分析类型显示 plate3 / memb
 })
 
 test('三角面属性：倾斜三角板提示"倾斜允许 / 自动局部基"（只读说明）', () => {
-  const document = triangleDocument('plate')
-  document.members = document.members.map((member) =>
-    member.id === 3
-      ? {
-          ...member,
-          corners: [
-            [0, 0, 4],
-            [6, 0, 4],
-            [0, 6, 8],
-          ],
-          points: [
-            [0, 0, 4],
-            [0, 6, 8],
-          ],
-        }
-      : member,
-  )
+  // v7 的倾斜判断读 joint 坐标：用 v6 形状改角点后整体重建成 v7。
+  const base = sampleDocumentV6()
+  const document = v7Fixture({
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 3
+        ? {
+            ...member,
+            kind: 'surface',
+            corners: [
+              [0, 0, 4],
+              [6, 0, 4],
+              [0, 6, 8],
+            ],
+            points: [
+              [0, 0, 4],
+              [0, 6, 8],
+            ],
+            surface: { behavior: 'plate' },
+          }
+        : member,
+    ),
+  })
   const orientation = buildSurfaceBehaviorEdit(
-    {},
+    { document },
     document.members.find((member) => member.id === 3),
   )
   assert.equal(orientation.triangle, true)
