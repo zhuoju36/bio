@@ -1265,8 +1265,11 @@ export interface FemrsModel {
    * 线性特征值屈曲：在**当前已加到模型上的荷载**（`addLoad` 与单元 udl）
    * 形成的应力状态上解 `(K + λK_g)φ = 0`，返回屈曲因子与模态。
    *
-   * ⚠️ 内核这条路径的内力来自 `solve_linear`（不含自重）：`gravity` 不会自动
-   * 进入参考状态，本适配层遇到底稿工况带 gravity 时显式拒绝而不是悄悄少算。
+   * ⚠️ 内核这条路径的内力来自 `solve_linear`（**没有** gravity 参数）：自重不会
+   * 自动进入参考状态。适配层在参考工况 `gravity ≠ 0` 时先用
+   * `solveStaticWithGravity` 把自重折成等效结点力、与工况 `forces` 合并后
+   * `addLoad` 到同一模型（见 `solver.ts` 的 `#gravityEquivalentNodalLoads`），
+   * 不会静默丢自重。
    */
   solveBuckling(numModes: number): FemrsBucklingResult
   /**
