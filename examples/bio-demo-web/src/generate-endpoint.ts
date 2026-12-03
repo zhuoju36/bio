@@ -49,12 +49,9 @@ import type {
 } from '@building-in-one/bio-struct-model'
 import { generateFrame, previewFrameGeneration, StructModelStore } from '@building-in-one/bio-struct-model'
 import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
-import {
-  validateProjectDocumentV7,
-  migrateV6ToV7,
-} from '@building-in-one/bio-struct-analysis'
+import { validateProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
-import { loadProjectDocument } from './document.ts'
+import { normalizeOpenDocument } from './document.ts'
 
 /** 缺省生成模式：从零建一个模型。 */
 export const DEFAULT_GENERATE_MODE = 'replace'
@@ -274,8 +271,8 @@ function resolveBase(
   if (request.document !== undefined) {
     let loaded: ProjectDocumentV7
     try {
-      // 打开入口仍接受 v4/v5/v6 文档（迁移是数据转换）；生成器只消费 v7。
-      loaded = migrateV6ToV7(loadProjectDocument(request.document).document).document
+      // v7 原样接受；v4 / v5 / v6 先过版本门与数据迁移（生成器只消费 v7）。
+      loaded = normalizeOpenDocument(request.document).document
     } catch (error) {
       return failure('invalid-document', messageOf(error), 'document')
     }

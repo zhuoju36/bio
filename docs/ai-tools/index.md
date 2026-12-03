@@ -12,8 +12,8 @@
 | [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 38 |
 | [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 14 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料/截面定义、frame 构件与面构件（三角面 / 四角面）；体块仍需在工作台或导入。 | 18 |
-| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 26 |
-| [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 支座锚在构件端，Link 是两点弹簧，刚性连接是两点 MPC；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 18 |
+| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 27 |
+| [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | v7 里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 18 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。 | 16 |
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 13 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
@@ -40,7 +40,7 @@
 | `struct.run_staged` | read | 对当前已打开的结构项目做**逐阶段（施工阶段）**求解（ADR-0022）：每个阶段解一次增量问题并把增量累加成阶段末总量（新结点的刚体延伸、端力按单元累加都在编排层完成） | internal（施工阶段求解只能由用户点击/命令触发；AI 不调用，用户求解后只读已有结果） |
 | `struct.validate` | read | 只读校验**当前已打开**的结构文档：按当前装配的特化插件现算问题清单，返回 error / warning 计数与前若干条 issues（code / severity /… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.get_member` | read | 读取**单个构件**的完整定义（截面 / 材料 / 端点 / beta / 释放 / 细分 / 面行为）；面构件额外返回 corners（3 / 4 个角点）与 surfac… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[errors-troubleshooting](errors-troubleshooting.md) |
-| `struct.list_joints` | read | 列出文档级**节点（joint）**：每个坐标 + 引用它的对象（构件端点 / 角点 / 顶点、连接、刚性连接、孤立节点）+ 锚在该节点上的支座与节点荷载 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
+| `struct.list_joints` | read | 列出文档级**节点（joint）**：每个坐标 + 引用它的对象（构件端点 / 角点 / 顶点、连接、刚性连接、孤立节点）+ 锚在该节点上的支座与节点荷载 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.list_loads` | read | 列出当前文档的全部荷载样式与每条荷载（patternId + loadIndex + 荷载内容） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.move_joint` | reversible | 移动一个**节点（joint）**：节点是**坐标簇**，不是实体——该坐标上的所有引用对象（构件端点 / 面角点 / 体块顶点、连接 Link、刚性连接、孤立节点）会**一… | [overview](overview.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.translate_members` | reversible | 平移构件：**整体平移用这个**（例如"整个模型向上移动 1 m"） | [overview](overview.md)、[geometry-move](geometry-move.md) |
@@ -52,18 +52,18 @@
 | `struct.update_members` | reversible | 把**同一个补丁**批量应用到多个构件（ids + 同一 member 补丁） | [overview](overview.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.update_surface_member` | reversible | 修改一个**面构件**（补丁语义）：面截面 / 材料 / 名称 / 角点 / 面刚度行为；只给要改的字段，缺键保持原值 | [members-sections-materials](members-sections-materials.md) |
 | `struct.delete_members` | reversible | 按 id 批量删除构件 | [overview](overview.md)、[members-sections-materials](members-sections-materials.md) |
-| `struct.add_member` | reversible | 新建一根**框架构件**：两个端点 + 截面 id + 材料 id（可选名称 / beta / 释放 / 细分 / 面行为按 store 支持） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
+| `struct.add_member` | reversible | 新建一根**框架构件**：两个端点坐标 + 截面 id + 材料 id（可选名称 / beta / 释放 / 细分 / 面行为按 store 支持） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.add_surface_member` | reversible | 新建一个**面构件**：3 个角点（三角面）或 4 个角点（四角面）+ 面截面 id + 材料 id（可选名称 / 面刚度行为） | [members-sections-materials](members-sections-materials.md) |
 | `struct.add_joint` | reversible | 新建一个**孤立节点（joint）**：坐标 + 后续可从它画构件 / 建 Link | [geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
-| `struct.delete_joint` | reversible | 删除一个**孤立节点（joint）**（按坐标定位坐标簇） | [geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
-| `struct.add_support` | reversible | 在**构件端**新建支座 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.delete_joint` | reversible | 删除一个**孤立节点（joint）**（按 joint id） | [geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.add_support` | reversible | 在 **joint** 上新建支座（`{"joint":3,"preset":"fixed"}`；先用 struct.list_joints 查 id） | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.update_support` | reversible | **补丁式**修改一个支座：只给要改的字段（preset / fixed / springs / settlement / axes），省略的键保持原值；要清除可选字段用 c… | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.delete_support` | reversible | 按 id 删除一个支座 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
-| `struct.add_link` | reversible | 新建一条 **Link（两点线性弹簧）**：直接给两个坐标（米）与 6 个**全局坐标**对角刚度 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
-| `struct.update_link` | reversible | **补丁式**修改一条 Link：只给要改的字段（name / positions / stiffness），省略的键保持原值；要清除名称用 clear:["name"] | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.add_link` | reversible | 新建一条 **Link（两点线性弹簧）**：给两个 **joint id** 与 6 个**全局坐标**对角刚度 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.update_link` | reversible | **补丁式**修改一条 Link：只给要改的字段（name / joints / stiffness），省略的键保持原值；要清除名称用 clear:["name"] | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.delete_link` | reversible | 按 id 删除一条 Link | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
-| `struct.add_rigid_link` | reversible | 新建一条**刚性连接（两点 MPC）**：positions[0]=master、positions[1]=slave，slave 自由度 = master 同名自由度 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
-| `struct.update_rigid_link` | reversible | **补丁式**修改一条刚性连接：只给要改的字段（name / positions / dofs），省略的键保持原值；要清除名称用 clear:["name"]，要让 dofs… | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.add_rigid_link` | reversible | 新建一条**刚性连接（两点 MPC）**：masterJoint / slaveJoint 是 **joint id**，slave 自由度 = master 同名自由度 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.update_rigid_link` | reversible | **补丁式**修改一条刚性连接：只给要改的字段（name / masterJoint / slaveJoint / dofs），省略的键保持原值；要清除名称用 clear:[… | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.delete_rigid_link` | reversible | 按 id 删除一条刚性连接 | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.add_load` | reversible | 在指定荷载样式末尾**追加一条荷载**（nodal / line / surface / temperature / strain / displacement 六种 Loa… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.add_span_point_load` | reversible | 在框架构件**跨内**施加集中力：位置在构件上一按比例 a/L（0–1，i→j）给出 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
@@ -92,7 +92,7 @@
 | `struct.delete_response_spectrum` | reversible | 删除一条命名反应谱 | [loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.list_groups` | read | 列出当前文档的**显式编组**（id / 名称 / membership / 父组 / 三类成员计数与节点坐标）与**施工阶段计划**（每条 staged-construct… | [groups-stages](groups-stages.md) |
 | `struct.add_group` | reversible | 新建一个**显式编组**（membership: explicit，用户显式选择集） | [groups-stages](groups-stages.md) |
-| `struct.update_group` | reversible | **补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / nodeRefs） | [groups-stages](groups-stages.md) |
+| `struct.update_group` | reversible | **补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / jointIds） | [groups-stages](groups-stages.md) |
 | `struct.delete_group` | reversible | 删除一个显式编组 | [groups-stages](groups-stages.md) |
 | `struct.assign_group` | reversible | 把构件 / 连接 / 节点引用加入（mode=add）或移出（mode=remove）一个**显式编组** | [groups-stages](groups-stages.md) |
 | `struct.batch_assign_group` | reversible | **按组批量赋值**：把同一个属性值一次应用到显式编组的全部**适用**构件 | [groups-stages](groups-stages.md) |
