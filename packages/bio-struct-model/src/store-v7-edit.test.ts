@@ -6,7 +6,8 @@
  *  - 结点身份（吸附复用 / `snap:false` 强制新建 / 移动后引用跟随）；
  *  - 引用守卫（悬空 joint、重复支座、同一构件重复 joint）在写入前拒绝；
  *  - 一步撤销恢复**原 v7 文档本身**（joint id 与内部连接点逐字段稳定）；
- *  - 10 万构件一次编辑**不再整份 v6→v7 换算**（计数器为 0），且只派生一次。
+ *  - 10 万构件一次编辑只派生一次。P21 删除 v6 视图后"不整份 v6→v7 换算"
+ *    成为结构事实（没有 v6 入口可走），原本的计数器断言随之删除。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -17,7 +18,7 @@ import {
   FORMAT_VERSION_V7,
 } from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
-import { StructModelStore, derivationCallCount, v6EditConversionCount } from './store.ts'
+import { StructModelStore, derivationCallCount } from './store.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -330,7 +331,7 @@ function hugeV7Document(memberCount: number): ProjectDocumentV7 {
   })
 }
 
-test('10 万构件：一次 v7 构件编辑 = 0 次整份换算、1 次派生', () => {
+test('10 万构件：一次 v7 构件编辑 = 1 次派生（无整份换算可走）', () => {
   const store = StructModelStore.from(hugeV7Document(100_000))
   const targetId = 1
   const [firstJoint] = store.memberJoints(targetId) ?? []
@@ -340,16 +341,10 @@ test('10 万构件：一次 v7 构件编辑 = 0 次整份换算、1 次派生', 
   assert.notEqual(originalSecond, undefined)
   if (firstJoint === undefined || originalSecond === undefined) return
 
-  const conversionsBefore = v6EditConversionCount()
   const derivationsBefore = derivationCallCount()
   // 移动端点：新建一个结点并改引用（v7 原生，不经过 v6 视图）。
   const moved = store.addJoint([0.5, 0.5, 0])
   store.updateMemberV7(targetId, { joints: [firstJoint, moved] })
-  assert.equal(
-    v6EditConversionCount() - conversionsBefore,
-    0,
-    '编辑路径不得再调用 toV7PreservingJoints（10 万构件一次约 1 s）',
-  )
   assert.equal(
     derivationCallCount() - derivationsBefore,
     1,

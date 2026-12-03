@@ -125,11 +125,16 @@ function combination(
   return { name, kind, factors: { 恒载: 1.3, 活载: 1.5 } }
 }
 
+/** v7 文档的独立副本：`documentV7()` 交出内部对象，比较前先克隆。 */
+function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV7']> {
+  return structuredClone(store.documentV7())
+}
+
 /* ─────────────────────────── 成功路径 ─────────────────────────── */
 
 test('成功：3 条一次写入，命令栈只 +1，返回名字与入参顺序一致', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   const commandsBefore = store.commands.size
 
   const names = store.addCombinations([
@@ -138,7 +143,7 @@ test('成功：3 条一次写入，命令栈只 +1，返回名字与入参顺序
     combination('标准组合'),
   ])
 
-  const after = store.snapshot()
+  const after = store.documentV7()
   assert.equal(names.length, 3)
   assert.deepEqual(names, ['基本组合 1', '基本组合 2', '标准组合'])
   assert.equal(after.loadCombinations.length, before.loadCombinations.length + 3)
@@ -153,21 +158,21 @@ test('成功：3 条一次写入，命令栈只 +1，返回名字与入参顺序
 
 test('成功：一次 undo 把组合逐字段还原，redo 再写回', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
 
   store.addCombinations([
     combination('基本组合 1'),
     combination('基本组合 2'),
     combination('标准组合'),
   ])
-  assert.equal(store.snapshot().loadCombinations.length, 3, '先确认真的写进去了')
+  assert.equal(store.documentV7().loadCombinations.length, 3, '先确认真的写进去了')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations, '一次撤销全撤')
-  assert.equal(store.snapshot().nextId, before.nextId)
+  assert.deepEqual(store.documentV7().loadCombinations, before.loadCombinations, '一次撤销全撤')
+  assert.equal(store.documentV7().nextId, before.nextId)
 
   assert.equal(store.redo(), true, '批量写入同样支持重做')
-  assert.equal(store.snapshot().loadCombinations.length, 3)
+  assert.equal(store.documentV7().loadCombinations.length, 3)
 })
 
 test('成功：批量写入让结果失效（与单条新建同一依赖语义）', () => {
@@ -182,7 +187,7 @@ test('成功：批量写入让结果失效（与单条新建同一依赖语义�
 
 test('失败：第 2 条非法 → 一条都不写、命令栈不变', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   const commandsBefore = store.commands.size
 
   assert.throws(
@@ -194,14 +199,14 @@ test('失败：第 2 条非法 → 一条都不写、命令栈不变', () => {
     /一条都没有写入/,
   )
 
-  assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations, '合法的那条也不能留下')
+  assert.deepEqual(store.documentV7().loadCombinations, before.loadCombinations, '合法的那条也不能留下')
   assert.equal(store.commands.size, commandsBefore, '失败的批量不占撤销步')
 })
 
 test('失败：与已有组合重名 → 整体失败，不是"跳过非法的写合法的"', () => {
   const store = StructModelStore.from(baseDocument())
   store.addCombinations([combination('已有组合')])
-  const before = store.snapshot()
+  const before = documentOf(store)
   const commandsBefore = store.commands.size
 
   assert.throws(
@@ -209,19 +214,19 @@ test('失败：与已有组合重名 → 整体失败，不是"跳过非法的�
     /与文档已有组合.*重名/s,
   )
 
-  assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations, '一条都不许写')
+  assert.deepEqual(store.documentV7().loadCombinations, before.loadCombinations, '一条都不许写')
   assert.equal(store.commands.size, commandsBefore)
 })
 
 test('失败：批内两条重名 → 整体失败并点名是第几条', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
 
   assert.throws(
     () => store.addCombinations([combination('同名'), combination('同名')]),
     /definitions\[1\].*与本次的其它条目重名/s,
   )
-  assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations)
+  assert.deepEqual(store.documentV7().loadCombinations, before.loadCombinations)
 })
 
 test('失败：问题一次列全（不是遇到第一条就停）', () => {

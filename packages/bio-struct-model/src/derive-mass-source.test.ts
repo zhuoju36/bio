@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { STANDARD_GRAVITY } from '@building-in-one/bio-struct-analysis'
-import type { Load, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { Load, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
@@ -472,24 +472,24 @@ test('质量源改名：同一条撤销命令里把工况引用一起改掉；�
   assert.throws(() => store.removeMassSource(10), /仍被 1 个工况引用/)
 
   store.updateMassSource(10, { name: '设备改名', addedMasses: [] })
-  const document = store.snapshot()
+  const document = store.documentV7()
   // 断言说明：用例只读 `spec.massSourceName`；工况类型由 store 保证是 modal，
   // 这里不为了读一个可选字符串字段去构造完整判别联合收窄。
-  const specOf = (doc: ProjectDocument) =>
+  const specOf = (doc: ProjectDocumentV7) =>
     doc.loadCases[0]?.spec as { readonly massSourceName?: string } | undefined
   assert.equal(specOf(document)?.massSourceName, '设备改名')
   store.undo()
-  assert.equal(specOf(store.snapshot())?.massSourceName, '设备')
-  assert.equal(store.snapshot().massSources?.[0]?.name, '设备')
+  assert.equal(specOf(store.documentV7())?.massSourceName, '设备')
+  assert.equal(store.documentV7().massSources?.[0]?.name, '设备')
 })
 
 test('质量源 CRUD 可撤销、且占用 nextId 高水位（不会与其它实体撞号）', () => {
   const store = new StructModelStore(cantileverDocument())
-  const before = store.snapshot().nextId
+  const before = store.documentV7().nextId
   const id = store.addMassSource({ name: '新源', addedMasses: [] })
   assert.equal(id, before)
-  assert.equal(store.snapshot().nextId, before + 1)
+  assert.equal(store.documentV7().nextId, before + 1)
   store.undo()
-  assert.equal(store.snapshot().massSources?.length ?? 0, 0)
-  assert.equal(store.snapshot().nextId, before)
+  assert.equal(store.documentV7().massSources?.length ?? 0, 0)
+  assert.equal(store.documentV7().nextId, before)
 })

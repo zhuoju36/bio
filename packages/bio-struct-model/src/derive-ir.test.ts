@@ -1514,8 +1514,9 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
     ],
   }
 
-  // 2. 走完整文档入口（from 做可开性 + 文档自洽校验），再派生。
-  const store = StructModelStore.from(new StructModelStore(document).snapshot())
+  // 2. 走完整文档入口（先经 store 规范化并迁移到 v7，再由 from 做可开性 + 文档自洽校验）。
+  //    最小模型没有 formatVersion，不能直接交给 `from`（它会按文件层版本拒绝）。
+  const store = StructModelStore.from(new StructModelStore(document).documentV7())
   const derived = store.derive()
   const model = derived.model
 

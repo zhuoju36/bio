@@ -15,7 +15,7 @@ import { test } from 'node:test'
 
 import { StructModelStore } from './store.ts'
 
-/** 最小可编辑仓库：没有构件/荷载，只用来数修订号。 */
+/** 最小可编辑仓库：没有构件/荷载，只用来数修订号（v7 的 `addJoint` 写无引用结点）。 */
 function freshStore(): StructModelStore {
   return new StructModelStore({ name: '修订号测试', members: [] })
 }
@@ -33,24 +33,27 @@ test('revision：新仓库有正整数修订号；两个仓库不会拿到同一
 test('revision：执行一条命令 +1', () => {
   const store = freshStore()
   const before = store.revision
-  store.addIsolatedNode([1, 0, 0])
+  store.addJoint([1, 0, 0])
   assert.equal(store.revision, before + 1)
-  store.addIsolatedNode([2, 0, 0])
+  store.addJoint([2, 0, 0])
   assert.equal(store.revision, before + 2, '每条命令各算一版')
 })
 
-test('revision：命令失败（文档没变）不加号', () => {
+test('revision：命令失败 / 无实际改动（文档没变）不加号', () => {
   const store = freshStore()
-  store.addIsolatedNode([1, 0, 0])
+  const jointId = store.addJoint([1, 0, 0])
   const before = store.revision
-  // 同位置重复结点是明确拒绝的编辑：文档一个字节都没变，不能换版本号。
-  assert.throws(() => store.addIsolatedNode([1, 0, 0]), /已经存在/)
+  // v7 的 addJoint 对同坐标是**吸附复用**（幂等），不是一条改动：不写文档、不占撤销步。
+  assert.equal(store.addJoint([1, 0, 0]), jointId)
+  assert.equal(store.revision, before, '吸附复用没有改动文档，不能换版本号')
+  // 明确失败的编辑（移动不存在的结点）：文档一个字节都没变，同样不能换版本号。
+  assert.throws(() => store.updateJoint(999, [2, 0, 0]), /不存在/)
   assert.equal(store.revision, before)
 })
 
 test('revision：undo / redo 各 +1；栈空时不动', () => {
   const store = freshStore()
-  store.addIsolatedNode([1, 0, 0])
+  store.addJoint([1, 0, 0])
   const afterEdit = store.revision
 
   assert.equal(store.undo(), true)
@@ -73,9 +76,9 @@ test('revision：undo / redo 各 +1；栈空时不动', () => {
 test('revision：事务整批只 +1（两条子命令也只算一次文档版本）', () => {
   const store = freshStore()
   const before = store.revision
-  store.transaction('新建两个孤立结点', (inner) => {
-    inner.addIsolatedNode([1, 0, 0])
-    inner.addIsolatedNode([2, 0, 0])
+  store.transaction('新建两个无引用结点', (inner) => {
+    inner.addJoint([1, 0, 0])
+    inner.addJoint([2, 0, 0])
   })
   assert.equal(store.revision, before + 1, '一次用户动作 = 一个文档版本，不是每条子命令一版')
   assert.equal(store.undo(), true, '整批仍是一条撤销步')
