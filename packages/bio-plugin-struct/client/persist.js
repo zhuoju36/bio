@@ -119,7 +119,7 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
  *
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
  * @returns {{displayMode:'wire'|'solid'|'hidden', showNodes:boolean,
- *            surfaceDisplayMode:'wire'|'filled'|'hidden',
+ *            surfaceDisplayMode:'wire'|'translucent'|'filled'|'solid'|'hidden',
  *            solidDisplayMode:'show'|'hidden',
  *            showPointLoads:boolean, showFrameLoads:boolean, showSurfaceLoads:boolean,
  *            loadDirectionFilter:'all'|'gravity'|'global'|'local',

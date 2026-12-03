@@ -54,6 +54,7 @@ function createCountingBuilders() {
   const calls = {
     solidMember: 0,
     solidPlate: 0,
+    translucentPlate: 0,
     filledPlate: 0,
     markInactive: 0,
     wireMembers: 0,
@@ -72,6 +73,10 @@ function createCountingBuilders() {
       solidPlate(visual) {
         calls.solidPlate += 1
         return { kind: 'solid-plate', id: visual.member.id }
+      },
+      translucentPlate(visual) {
+        calls.translucentPlate += 1
+        return { kind: 'translucent-plate', id: visual.member.id }
       },
       filledPlate(visual) {
         calls.filledPlate += 1
@@ -257,6 +262,26 @@ test('buildSurfaceDisplay(filled)：面片按块建，未激活面走幽灵钩�
   assert.equal(result.inactiveObjects.length, 1)
 })
 
+test('buildSurfaceDisplay(translucent)：零厚度面走半透 builder，不碰填充 / 实体 builder', () => {
+  const harness = createCountingBuilders()
+  const result = buildSurfaceDisplay(
+    {
+      surfaceMode: 'translucent',
+      visuals: [PLATE, { ...PLATE, member: { id: 10 } }],
+    },
+    harness.builders,
+  )
+  assert.equal(result.surfacePath, 'translucent')
+  assert.equal(harness.calls.translucentPlate, 2, '每块可见面一块半透面')
+  assert.equal(harness.calls.filledPlate, 0, '半透不能复用不透明填充 builder')
+  assert.equal(harness.calls.solidPlate, 0)
+  assert.equal(harness.calls.wirePlates, 0)
+  assert.deepEqual(result.plateObjects.map((item) => item.kind), [
+    'translucent-plate',
+    'translucent-plate',
+  ])
+})
+
 test('buildSurfaceDisplay(hidden)：不建任何面图元，数据与模型树不动（只计数）', () => {
   const harness = createCountingBuilders()
   const result = buildSurfaceDisplay(
@@ -280,12 +305,13 @@ test('buildSurfaceDisplay(hidden)：不建任何面图元，数据与模型树�
 
 test('buildSurfaceDisplay：非法面模式回落 wire；坏视觉行计入 skipped 不抛', () => {
   const harness = createCountingBuilders()
-  for (const surfaceMode of [undefined, null, 'SOLID', 'FILLED', 7]) {
+  for (const surfaceMode of [undefined, null, 'SOLID', 'FILLED', 'TRANSLUCENT', 7]) {
     const result = buildSurfaceDisplay({ surfaceMode, visuals: [PLATE] }, harness.builders)
     assert.equal(result.surfacePath, 'wire')
   }
-  assert.equal(harness.calls.wirePlates, 5, '每次回落都只建轮廓批次')
+  assert.equal(harness.calls.wirePlates, 6, '每次回落都只建轮廓批次')
   assert.equal(harness.calls.solidPlate, 0)
+  assert.equal(harness.calls.translucentPlate, 0)
   assert.equal(harness.calls.filledPlate, 0)
 
   const broken = buildSurfaceDisplay(
@@ -320,6 +346,28 @@ test('buildModelDisplay(wire + surfaceMode filled)：框架仍只有 1 个线框
   assert.equal(harness.calls.solidMember, 0)
   assert.equal(harness.calls.filledPlate, 1)
   assert.deepEqual(result.plateObjects.map((item) => item.id), [9])
+})
+
+test('buildModelDisplay(wire + surfaceMode translucent)：框架仍轻量，面走半透 builder', () => {
+  const harness = createCountingBuilders()
+  const result = buildModelDisplay(
+    {
+      mode: 'wire',
+      surfaceMode: 'translucent',
+      visuals: [
+        { kind: 'member', member: MEMBERS[0], size: { b: 0.4, h: 0.4 }, kindName: 'frame' },
+        PLATE,
+      ],
+      nodes: NODES,
+    },
+    harness.builders,
+  )
+  assert.equal(result.path, 'wire')
+  assert.equal(result.surfacePath, 'translucent')
+  assert.equal(harness.calls.wireMembers, 1)
+  assert.equal(harness.calls.translucentPlate, 1)
+  assert.equal(harness.calls.filledPlate, 0)
+  assert.equal(harness.calls.solidMember, 0)
 })
 
 test('buildModelDisplay：坏输入不抛，空数组返回空批次，坏构件计入 skipped', () => {
@@ -454,12 +502,14 @@ test('store：默认显示模式是 wire、面显示默认 wire，荷载/标签/
   assert.equal(DEFAULT_DISPLAY_SETTINGS.surfaceDisplayMode, 'wire')
 })
 
-test('store：setSurfaceDisplayMode 只认四态、同值不 emit、不碰框架 displayMode', () => {
+test('store：setSurfaceDisplayMode 只认五态、同值不 emit、不碰框架 displayMode', () => {
   const events = []
   const unsubscribe = store.subscribe(() => events.push(store.surfaceDisplayMode))
+  store.setSurfaceDisplayMode('translucent')
+  assert.equal(store.surfaceDisplayMode, 'translucent', 'P14 半透')
+  assert.equal(store.displayMode, 'wire', '面模式与框架模式互不影响')
   store.setSurfaceDisplayMode('filled')
   assert.equal(store.surfaceDisplayMode, 'filled')
-  assert.equal(store.displayMode, 'wire', '面模式与框架模式互不影响')
   store.setSurfaceDisplayMode('solid')
   assert.equal(store.surfaceDisplayMode, 'solid', 'P339 实体面')
   store.setSurfaceDisplayMode('hidden')
@@ -568,14 +618,14 @@ test('normalizeDisplaySettings：只认已知字段，坏值/未知模式回落�
   assert.equal(normalized.showGrid, false)
   assert.equal('futureField' in normalized, false, '未知字段不写进偏好')
   // 旧偏好（P157 之前没有这个字段）与坏值都回落线框：不能把面"变没"或"变实"。
-  for (const bad of [undefined, null, 'SOLID', 'FILLED', '', 1]) {
+  for (const bad of [undefined, null, 'SOLID', 'FILLED', 'TRANSLUCENT', '', 1]) {
     assert.equal(
       normalizeDisplaySettings({ surfaceDisplayMode: bad }).surfaceDisplayMode,
       'wire',
       `非法面模式 ${String(bad)} 应回落 wire`,
     )
   }
-  for (const mode of ['wire', 'filled', 'solid', 'hidden']) {
+  for (const mode of ['wire', 'translucent', 'filled', 'solid', 'hidden']) {
     assert.equal(normalizeDisplaySettings({ surfaceDisplayMode: mode }).surfaceDisplayMode, mode)
   }
 })
@@ -607,7 +657,7 @@ test('持久化：写入后读回同一组偏好；没有存储时读默认值�
   // 面显示模式随偏好一起往返（P157）：刷新/重启后仍是用户选的那一档。
   const surfaceStorage = memoryStorage()
   const surfacePersistence = createDisplayPersistence(surfaceStorage)
-  for (const mode of ['filled', 'solid', 'hidden', 'wire']) {
+  for (const mode of ['translucent', 'filled', 'solid', 'hidden', 'wire']) {
     surfacePersistence.save({ ...DEFAULT_DISPLAY_SETTINGS, surfaceDisplayMode: mode })
     assert.equal(surfacePersistence.load().surfaceDisplayMode, mode)
   }

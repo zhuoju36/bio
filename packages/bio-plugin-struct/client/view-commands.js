@@ -3,7 +3,7 @@
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×26 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 4 条；工作平面在「建模」页 3 条 |
+ * | 视图 | `struct.view.*` ×26 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 5 条；工作平面在「建模」页 3 条 |
  * | 结果 | `struct.result.deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选 |
  * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
  * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
@@ -86,7 +86,7 @@ export const VIEW_TAB = 'view'
 /**
  * 面显示命令的分组 id（P157）：与「显示」组邻居但独立成组。
  *
- * 用户裁决是"渲染/面显示在视图页有自己的一组"：四个互斥模式放同一组，
+ * 用户裁决是"渲染/面显示在视图页有自己的一组"：五个互斥模式放同一组，
  * 用户一眼看到"面现在是线框 / 填充 / 实体 / 隐藏"。
  */
 export const SURFACE_GROUP = 'view'
@@ -121,8 +121,12 @@ const ICONS = {
   labels: svg('<path d="M4 6h10l6 6-6 6H4z"/><circle cx="8" cy="12" r="1"/>'),
   supports: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
   grid: svg('<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/>'),
-  // 「面显示」四条：线框 = 空心四边形，填充 = 实心四边形，实体 = 有厚度的棱柱，隐藏 = 划线四边形。
+  // 「面显示」五条：线框 = 空心四边形，半透 = 半填充四边形，填充 = 实心四边形，
+  // 实体 = 有厚度的棱柱，隐藏 = 划线四边形。
   surfaceWire: svg('<path d="M4 5h16v14H4zM9 10h6v4H9z"/>'),
+  surfaceTranslucent: svg(
+    '<path d="M4 5h16v14H4z"/><path d="M8 9h8v6H8z" fill="currentColor" fill-opacity=".45"/>',
+  ),
   surfaceFilled: svg('<path d="M4 5h16v14H4z"/><path d="M8 9h8v6H8z" fill="currentColor"/>'),
   // P339：实体面 = 有厚度的棱柱（顶面 + 侧面），与填充的扁平块区分。
   surfaceSolid: svg('<path d="M4 6h16v12H4z"/><path d="M4 9h16M4 15h16M8 6v12M16 6v12"/>'),
@@ -231,7 +235,7 @@ export function workplaneTitle(label) {
 
 /**
  * 生成视图命令（3 个图层开关 / 显示·隐藏 3 条 / 着色 4 条 / 点显示 2 条 /
- * 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 4 条）。
+ * 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 5 条）。
  *
  * @param {{
  *   store: object,
@@ -570,7 +574,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   /**
    * 面的四种显示模式（P339）：线框 / 填充 / 实体 / 隐藏，互斥勾选。
    *
-   * 与 `display-mode` 的区别：那条管**框架与节点**（点线 ⇄ 实体），这四条
+   * 与 `display-mode` 的区别：那条管**框架与节点**（点线 ⇄ 实体），这五条
    * 只管**面**。两者独立，所以命令不调用 `toggleDisplayMode`，也不改
    * `displayMode` 字段——切换面模式时框架一条线都不重建。
    *
@@ -595,28 +599,36 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     },
   })
 
+  // P14：菜单顺序与 `SURFACE_DISPLAY_MODES` 一致——线框 → 半透 → 填充 →
+  // 实体 → 隐藏。半透插在线框与填充之间（它本来就是"填充但半透明"）。
   const surfaceWire = surfaceMode(
     'wire',
     'struct.surface.wire',
     40,
     ICONS.surfaceWire,
   )
+  const surfaceTranslucent = surfaceMode(
+    'translucent',
+    'struct.surface.translucent',
+    41,
+    ICONS.surfaceTranslucent,
+  )
   const surfaceFilled = surfaceMode(
     'filled',
     'struct.surface.filled',
-    41,
+    42,
     ICONS.surfaceFilled,
   )
   const surfaceSolid = surfaceMode(
     'solid',
     'struct.surface.solid',
-    42,
+    43,
     ICONS.surfaceSolid,
   )
   const surfaceHidden = surfaceMode(
     'hidden',
     'struct.surface.hidden',
-    43,
+    44,
     ICONS.surfaceHidden,
   )
 
@@ -740,7 +752,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   })
   const nodeLocalAxes = localAxisToggle('node', 'nodes', 'view', 'struct.group.view', 42)
   const frameLocalAxes = localAxisToggle('frame', 'frames', 'view', 'struct.group.view', 43)
-  const surfaceLocalAxes = localAxisToggle('surface', 'surfaces', SURFACE_GROUP, 'struct.group.view', 44)
+  // 45：面显示占 40–44（P14 半透把隐藏推到 44），局部轴排在显示组末尾。
+  const surfaceLocalAxes = localAxisToggle('surface', 'surfaces', SURFACE_GROUP, 'struct.group.view', 45)
   const solidLocalAxes = localAxisToggle('solid', 'solids', SOLID_GROUP, 'struct.group.view', 42)
 
   /**
@@ -800,12 +813,14 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     workplaneXy,
     workplaneYz,
     workplaneZx,
-    // 面显示（P339，组 `surface`，order 50–53）：互斥勾选，独立于框架显示模式。
+    // 面显示（P339/P14，组 `view`，order 40–44）：互斥勾选，独立于框架
+    // 显示模式；顺序 = 线框 → 半透 → 填充 → 实体 → 隐藏。
     surfaceWire,
+    surfaceTranslucent,
     surfaceFilled,
     surfaceSolid,
     surfaceHidden,
-    // P361：面局部轴显示（组 `surface`，order 54）。
+    // P361：面局部轴显示（组 `view`，order 45）。
     surfaceLocalAxes,
     // 体块显示（P315，组 `solid`，order 60–61）：显示 / 隐藏体块与其结果。
     solidShow,

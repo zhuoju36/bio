@@ -13,7 +13,9 @@
  *    框架截面 / 截面库 / 面截面定义；
  *  ③ 「定义」页不再有框架截面 / 面截面 / 截面库按钮，材料库 / 质量源 / 反应谱 /
  *    时程函数 / 工况与组合仍在；
- *  ④ 命令 id、组标题、大小保持；空选 / 选择过滤 / 锁定禁用与原因可用；
+ *  ④ 命令 id、组标题保持；P14 起「指定截面」并入「指定」组首位且为大按钮，
+ *     组顺序随之变成框架「指定 → 绘制 → 截面」/ 面「绘制 → 指定 → 截面」；
+ *     空选 / 选择过滤 / 锁定禁用与原因可用；
  *  ⑤ 定义与指定命令都能从新区打开真实对话框；
  *  ⑥ 无重复页签、无重复命令挂载、0 pageerror / 0 console error。
  *
@@ -395,14 +397,15 @@ try {
     '2.1 节点页签：建模节点组 + 指定节点组',
     nodesGroups.join(' / '),
   )
+  // P14：「指定截面」移入「指定」组后，组序以「指定」在前、定义「截面」在后。
   expect(
-    JSON.stringify(frameGroups) === JSON.stringify(['截面', '绘制', '指定', '视图']),
-    '2.2 框架页签组顺序：截面 → 绘制 → 指定',
+    JSON.stringify(frameGroups) === JSON.stringify(['指定', '绘制', '截面', '视图']),
+    '2.2 框架页签组顺序：指定 → 绘制 → 截面',
     frameGroups.join(' / '),
   )
   expect(
-    JSON.stringify(surfaceGroups) === JSON.stringify(['截面', '绘制', '指定', '视图']),
-    '2.3 面页签组顺序：截面 → 绘制 → 指定',
+    JSON.stringify(surfaceGroups) === JSON.stringify(['绘制', '指定', '截面', '视图']),
+    '2.3 面页签组顺序：绘制 → 指定 → 截面',
     surfaceGroups.join(' / '),
   )
   expect(JSON.stringify(solidGroups) === JSON.stringify(['指定', '视图']), '2.4 体块页签只有「指定」组', solidGroups.join(' / '))

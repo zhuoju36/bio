@@ -210,7 +210,7 @@ test('显示模式：设置下拉切换后回执"已切换到实体显示"并写
   }
 })
 
-test('面显示：设置下拉四态切换回执、写回 store；非法值不播报、外部变更同步 select', () => {
+test('面显示：设置下拉五态切换回执、写回 store；非法值不播报、外部变更同步 select', () => {
   prepare()
   const shown = capture()
   const view = mount()
@@ -219,29 +219,33 @@ test('面显示：设置下拉四态切换回执、写回 store；非法值不�
     assert.equal(surface.element.value, 'wire', '默认线框（与 Ribbon 一致）')
     assert.deepEqual(
       surface.element.options.map((option) => option.value),
-      ['wire', 'filled', 'solid', 'hidden'],
-      '四态顺序：线框 / 填充 / 实体 / 隐藏',
+      ['wire', 'translucent', 'filled', 'solid', 'hidden'],
+      '五态顺序：线框 / 半透 / 填充 / 实体 / 隐藏',
     )
+
+    surface.choose('translucent')
+    assert.equal(store.surfaceDisplayMode, 'translucent')
+    assert.equal(store.displayMode, 'wire', '面模式不碰框架模式')
+    assert.deepEqual(shown, [
+      t('struct.view.surfaceMode.toast', { mode: t('struct.surface.translucent') }),
+    ])
 
     surface.choose('filled')
     assert.equal(store.surfaceDisplayMode, 'filled')
-    assert.equal(store.displayMode, 'wire', '面模式不碰框架模式')
-    assert.deepEqual(shown, [
-      t('struct.view.surfaceMode.toast', { mode: t('struct.surface.filled') }),
-    ])
+    assert.equal(shown[1], t('struct.view.surfaceMode.toast', { mode: t('struct.surface.filled') }))
 
     surface.choose('solid')
     assert.equal(store.surfaceDisplayMode, 'solid')
-    assert.equal(shown[1], t('struct.view.surfaceMode.toast', { mode: t('struct.surface.solid') }))
+    assert.equal(shown[2], t('struct.view.surfaceMode.toast', { mode: t('struct.surface.solid') }))
 
     surface.choose('solidish') // 不在白名单：必须被 store 挡住
     assert.equal(store.surfaceDisplayMode, 'solid')
-    assert.equal(shown.length, 2, '没有真的切换就不回执')
+    assert.equal(shown.length, 3, '没有真的切换就不回执')
 
     surface.choose('hidden')
     assert.equal(store.surfaceDisplayMode, 'hidden')
     assert.equal(
-      shown[2],
+      shown[3],
       t('struct.view.surfaceMode.toast', { mode: t('struct.surface.hidden') }),
     )
 

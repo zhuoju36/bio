@@ -40,6 +40,7 @@ import {
   wireSupportGeometry,
   writeWireMemberColors,
 } from './wire.js'
+import { TRANSLUCENT_SURFACE_MATERIAL } from './surface-display.js'
 
 /** 统一材质。`shared` 标记让 `disposeObject` 在清空组时跳过它们。 */
 export function createPalette() {
@@ -57,6 +58,25 @@ export function createPalette() {
         metalness: 0.1,
         roughness: 0.82,
         side: THREE.DoubleSide,
+      }),
+    ),
+    /**
+     * P14「半透」面：与 `plate` 同色同光照，但半透明且不写深度。
+     *
+     * 参数来自 `surface-display.js` 的 `TRANSLUCENT_SURFACE_MATERIAL`（纯数据，
+     * Node 单测能钉住 opacity / depthWrite）；`depthWrite:false` 让同一块板
+     * 的背面三角形与背后的框架线仍按深度正确显示，而不是被先画的半透面挡住。
+     */
+    translucentPlate: make(
+      new THREE.MeshStandardMaterial({
+        color: 0x6f93b5,
+        metalness: 0.1,
+        roughness: 0.82,
+        side:
+          TRANSLUCENT_SURFACE_MATERIAL.side === 'double' ? THREE.DoubleSide : THREE.FrontSide,
+        transparent: TRANSLUCENT_SURFACE_MATERIAL.transparent,
+        opacity: TRANSLUCENT_SURFACE_MATERIAL.opacity,
+        depthWrite: TRANSLUCENT_SURFACE_MATERIAL.depthWrite,
       }),
     ),
     selected: make(
@@ -190,6 +210,23 @@ export function createPalette() {
       }),
     ),
     cloud: make(new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.7 })),
+    /**
+     * P14：半透面在应力 / 结果色视图下的云图材质。
+     *
+     * 与 `cloud` 的区别只有一个：保持半透明。不能复用不透明 `cloud`——那会
+     * 把"半透"悄悄变回"填充"，用户切到半透却看到一块实心板。
+     * `forceSinglePass` 理由同 `wireFlag`（透明 + DoubleSide 默认拆两次 draw）。
+     */
+    translucentCloud: make(
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: TRANSLUCENT_SURFACE_MATERIAL.opacity,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        forceSinglePass: true,
+      }),
+    ),
     // ── 点线（wire）模式 ──────────────────────────────────
     // 顶点色写在线框几何里，材质只要一份；整批构件 / 板 / 支座各一次 draw call。
     wireMember: make(new THREE.LineBasicMaterial({ vertexColors: true })),

@@ -2,8 +2,11 @@
  * P349：对象页签（节点 / 框架 / 面 / 体块 / 连接）的**指定命令**。
  *
  * 这些命令原来集中在「指定」（assign）页的五组里。P349 把「指定」页拆成五个
- * 对象页签：每组命令保持自己的稳定 id、组标题、可用性、选择过滤、run、图标与
- * 大小，只改 `tab` 与同页内 `order`（面 30–33，体块 40–41，连接 50）。
+ * 对象页签：每组命令保持自己的稳定 id、组标题、可用性、选择过滤、run 与图标，
+ * 只改 `tab` 与同页内 `order`（面 30–33，体块 40–41，连接 50）。
+ *
+ * P14：框架 / 面的「指定截面」并入「指定」组并排第一、放大（见 `groupFor`
+ * 与 `add`）；「截面」组只剩框架 / 面截面定义。
  *
  * ## 为什么单独一个模块
  *
@@ -79,18 +82,21 @@ function groupLabelOf(group) {
 }
 
 /**
- * P357：框架/面/体块/连接按「截面、绘制、指定」三组收口。
- * 节点页保持原有「节点」组。
+ * 对象页签内的分组。
+ *
+ * P14 用户裁决：框架 / 面页签的「指定截面」从「截面」（定义）组移入「指定」
+ * 组，作为该组**第一个按钮并放大**（主操作是给选中构件指定截面，定义入口
+ * 不该和它抢首位）。「截面」组此后只剩框架 / 面截面定义。
+ *
+ * `order` 直接用 spec 的页签内槽位：`指定截面` 是 20 / 30，比同页签其它
+ * 指定命令（21–25 / 31–33）都小，所以在该组内排第一；「截面」组（定义）
+ * 的 26 / 34 因此都排在「指定」组之后，组序在框架 / 面两个页签上一致。
  */
 function groupFor(spec) {
   if (spec.groupKey === 'nodes') {
     return { id: spec.group.id, tab: spec.group.tab, label: groupLabelOf(spec.groupKey), order: spec.order }
   }
-  const section = spec.id.endsWith('-section')
-  if (section) {
-    return { id: 'section', tab: spec.group.tab, label: () => t('workbench.group.section'), order: 10 }
-  }
-  return { id: 'assign', tab: spec.group.tab, label: () => t('workbench.group.assign'), order: 30 + (spec.order % 10) }
+  return { id: 'assign', tab: spec.group.tab, label: () => t('workbench.group.assign'), order: spec.order }
 }
 
 /** 写文档的动作名：与其它对话框保存同一口径（锁定 / 求解文案一致）。 */
@@ -262,18 +268,19 @@ export function createAssignCommands({ api, source, store }) {
 
   const commands = []
   const add = (spec) => {
+    // P14：只有「指定截面」是大按钮（它是指定组的第一个动作，给选中构件
+    // 指定截面是最常用的批量操作）；其余命令保持 small——命令名较长
+    // （端部释放/面截面/节点约束…），small 让它们在页签内排得下（P137）。
+    const isSection = spec.id.endsWith('-section')
     commands.push({
       id: spec.id,
       title: () => t(spec.titleKey),
-      // P349：每组独占一个对象页签；P357 组按截面/绘制/指定收口。
+      // P349：每组独占一个对象页签；P14 组按「指定」+「截面」（仅定义）收口。
       tab: groupFor(spec).tab,
       group: groupFor(spec).id,
       groupLabel: groupFor(spec).label,
       order: groupFor(spec).order,
-      // 命令名较长（端部释放/面截面/节点约束…）；small 按钮会把标签截成
-      // “端部释…”并只剩一个汉字图标（P137 视觉复核）。small 让 16 条命令在
-      // 原指定页 1600px 内排下；P349 拆页后仍保持同一大小，不改变按钮外观。
-      size: 'small',
+      size: isSection ? 'large' : 'small',
       icon: spec.icon,
       enabled: enabledFor(store, spec.kind),
       disabledReason: disabledReasonFor(store, spec.kind),
