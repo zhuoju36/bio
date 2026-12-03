@@ -203,6 +203,73 @@ test('SelectionStore：onChange 便捷回调与 subscribe 等价；监听抛错�
   assert.deepEqual(other, [1], '一个监听抛错不打断其它监听')
 })
 
+const members = (from: number, count: number): { kind: string; id: number }[] =>
+  Array.from({ length: count }, (_, index) => member(from + index))
+
+test('SelectionStore：2000→2000 部分重叠时 added / removed 各自保持顺序', () => {
+  const store = new SelectionStore({ primaryKindOrder: ['member', 'node'] })
+  const before = members(1, 2000)
+  const after = members(1001, 2000)
+  store.replace(before)
+  const change = store.replace(after, { source: 'box' })
+
+  assert.equal(change.revision, 2)
+  assert.deepEqual(change.selected, after, 'selected 是合并后的数组，顺序不变')
+  assert.deepEqual(change.added, members(2001, 1000), 'added 保持 merged 顺序')
+  assert.deepEqual(change.removed, members(1, 1000), 'removed 保持 previous 顺序')
+  assert.deepEqual(store.items, after)
+})
+
+test('SelectionStore：2000 项同序替换返回 unchanged，revision 不自增', () => {
+  const store = new SelectionStore({ primaryKindOrder: ['member', 'node'] })
+  const before = members(1, 2000)
+  store.replace(before, { source: 'pointer' })
+  // 新对象、同样的 kind+id 序列：按 key 判等，集合没变。
+  const same = before.map((item) => ({ ...item }))
+  const change = store.replace(same, { source: 'box' })
+
+  assert.equal(change.revision, 1, '集合没变 revision 不动')
+  assert.equal(store.revision, 1)
+  assert.deepEqual(change.added, [])
+  assert.deepEqual(change.removed, [])
+  assert.equal(change.selected, store.items, 'unchanged 返回当前快照')
+  assert.equal(store.lastChange?.source, 'pointer', '空操作不覆盖最近一次真实变化')
+})
+
+test('SelectionStore：重复 id 去重、全清空、再从空集合追加的边界', () => {
+  const store = new SelectionStore()
+  store.replace([member(1), member(1), node(1), member(2)])
+  assert.deepEqual(store.items, [member(1), node(1), member(2)], '同 key 去重、kind 区分命名空间')
+
+  store.clear()
+  assert.deepEqual(store.items, [])
+  assert.equal(store.primary, null)
+
+  const change = store.apply([member(1), member(1)], { mode: 'add' })
+  assert.deepEqual(change.added, [member(1)], '从空集合 add：added 按 merged 顺序')
+  assert.deepEqual(change.removed, [])
+})
+
+test('SelectionStore：差集按 key 集合一次遍历（确定性复杂度守卫）', () => {
+  // 这条测试不测时间：用自定义 keyOf 计数，把「差集是否退化成 O(P×M)」变成
+  // 确定性的调用次数断言。旧实现 removed 用 `merged.some(...)`，2000→2000
+  // 部分重叠会调用 keyOf 数百万次；线性实现约 2×(P+M)。
+  let calls = 0
+  const store = new SelectionStore({
+    keyOf: (item) => {
+      calls += 1
+      return selectionItemKey(item)
+    },
+    primaryKindOrder: ['member', 'node'],
+  })
+
+  store.replace(members(1, 2000))
+  store.replace(members(1001, 2000), { source: 'box' })
+  // 两次 replace 合计约 (0+2000)+(2000+2000)=6000 次；留足余量后仍远小于
+  // 旧实现的百万级，同时不会因为一次重排就误报。
+  assert.ok(calls < 20000, `keyOf 调用 ${calls} 次，超出 O(P+M) 线性量级`)
+})
+
 test('SelectionStore.state 是不可变快照', () => {
   const store = new SelectionStore()
   store.replace([member(1)])
