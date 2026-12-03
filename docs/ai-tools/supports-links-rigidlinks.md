@@ -35,8 +35,8 @@
 所有写工具都是 `reversible`：一条调用 = 恰好一步历史，失败（校验拒绝 / 引用保护 /
 锁定）不改文档、不占撤销步；成功摘要返回实体 `id`，节点 / 连接 / 刚性连接
 同时返回 `joint` / `joints`（持久身份）与派生 warning。**先读再写**：joint id 用
-`struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回值取（`struct.list_joints`
-给坐标与引用清单），实体 id 用 `struct.get_document` 查，不要猜。
+`struct.list_joints` 的 `id`、`struct.get_member` 的 `joints` 或 `struct.add_joint`
+的返回值取，实体 id 用 `struct.get_document` 查，不要猜。
 
 ### 4.1 节点（joint）
 
@@ -98,9 +98,9 @@
 
 ## 5. 引用保护与失败修法
 
-- **删除节点前**：`struct.list_joints` 看 `references` / 引用方；有引用时
-  `struct.delete_joint` 会点名引用方。按依赖顺序删：先删 Link / 刚性连接，
-  再移动或删除构件，最后删节点。
+- **删除节点前**：`struct.list_joints` 看 `members` / `rigidLinks` / `groups` / `supports` /
+  `nodalLoads`；有引用时 `struct.delete_joint` 会点名引用方。按依赖顺序删：先删 Link /
+  刚性连接，再移动或删除构件，最后删节点。
 - **删除支座/Link/刚性连接前**：用一个只读工具确认 id 还在（`struct.get_document`），
   不要根据上一次响应缓存 id；删除未知 id 返回领域错误、不改文档。
 - **失败不要连续重试同一个坏调用**：读 `{ ok:false, error }` 里的字段级原因，修正后

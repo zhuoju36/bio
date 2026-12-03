@@ -22,12 +22,12 @@
 
 - 调用 `struct.translate_members` 时**省略 `ids`**，给 `dx` / `dy` / `dz`（米，Z 向上）。
 - 例：整个模型向上 1 m → `{ "dx": 0, "dy": 0, "dz": 1 }`。
-- 连接、刚性连接、孤立节点会一起平移；如果只给 `ids`，它们不跟着走，可能产生悬空连接。
+- 连接、刚性连接、自由 joint 会一起平移；如果只给 `ids`，它们不跟着走，可能产生悬空连接。
 - 一条命令 = 一步撤销，历史标签是“整体平移模型”。零增量不占撤销步，但仍会校验参数。
 
 ## 3. 移动节点（先查坐标，再移动）
 
-1. `struct.list_joints` 查准坐标与引用清单；分页用 `limit` / `offset`。
+1. `struct.list_joints` 查 **joint id**、坐标与引用摘要；分页用 `limit` / `offset`。
 2. `struct.move_joint` 给 `from`（节点坐标）与 `delta`（平移量），例如
    `{ "from": [0, 0, 4], "delta": [0, 0, 1] }`。
 3. 该 joint 上的构件引用、Link、刚性连接**一起**移动；支座与节点荷载锚在 joint 上，随节点移动。
@@ -35,8 +35,8 @@
 
 **新建 / 删除节点**：`struct.add_joint` 新建一个**孤立节点**并返回 **joint id**（重复坐标或
 与已有 joint 重合会被拒绝）；`struct.delete_joint` 按 **joint id** 删除孤立节点，
-**只删无引用的 joint、不删构件端点**，仍被构件 / Link / 刚性连接 / 编组引用时整条
-拒绝并列出引用方。先 `struct.list_joints` 确认坐标与引用，不要把坐标当 id 传。
+**只删无引用的 joint、不删构件节点**，仍被构件 / Link / 刚性连接 / 编组引用时整条
+拒绝并列出引用方。先 `struct.list_joints` 确认 id、坐标与引用，不要把坐标当 id 传。
 
 ## 4. 旋转（`struct.rotate_members`）
 
