@@ -168,14 +168,14 @@ test('isValidSupportAxes：非单位 / 非正交 / 左手 / 缺行都是非法',
 test('只读三行：4 位小数、负零归一；坏轴不生成"看起来正常"的数字', () => {
   const rows = formatSupportAxesRows(AXES_45)
   assert.deepEqual(rows, [
-    'x  [0.7071, 0.7071, 0.0000]',
-    'y  [-0.7071, 0.7071, 0.0000]',
-    'z  [0.0000, 0.0000, 1.0000]',
+    'u  [0.7071, 0.7071, 0.0000]',
+    'v  [-0.7071, 0.7071, 0.0000]',
+    'w  [0.0000, 0.0000, 1.0000]',
   ])
   // -1e-17 不许显示成 -0.0000。
   assert.equal(
     formatSupportAxesRows({ x: [1, 0, -1e-17], y: [0, 1, 0], z: [0, 0, 1] })?.[0],
-    'x  [1.0000, 0.0000, 0.0000]',
+    'u  [1.0000, 0.0000, 0.0000]',
   )
   assert.equal(formatSupportAxesRows({ x: [1, 0] }), undefined)
 })
