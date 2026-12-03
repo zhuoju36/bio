@@ -15,6 +15,12 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
+import {
+  FEMRS_SIDECAR_BIN_ENV,
+  FemrsSidecarClient,
+  resolveFemrsSidecarBinary,
+} from './sidecar-client.ts'
+import type { FemrsSidecarStatus } from './sidecar-client.ts'
 import { FEMRS_SUPPORTED_ANALYSIS_TYPES, FEMRS_SUPPORTED_TYPES, FemrsSolver } from './solver.ts'
 
 /**
@@ -33,6 +39,12 @@ export const FEMRS_CONFIG = defineConfig({
       label: '求解内核（wasm 路径）',
       default: '',
       description: 'femrs 的 femrs.js 路径；留空则读环境变量 FEMRS_MODULE',
+    },
+    femrsSidecarBin: {
+      kind: 'string',
+      label: '原生侧车二进制（femrs --sidecar）',
+      default: '',
+      description: `可选：原生多线程 femrs 可执行文件路径；留空则按 ${FEMRS_SIDECAR_BIN_ENV} 或 ~/.bio/runtime/femrs/ 自动探测，未找到时透明回退 WASM`,
     },
     standards: {
       kind: 'string',
@@ -55,6 +67,7 @@ export const FEMRS_CONFIG = defineConfig({
 /** 插件构造函数收到的配置（cordis 已按 schema 补过默认值）。 */
 export interface FemrsSolverPluginConfig {
   readonly femrsModule?: string
+  readonly femrsSidecarBin?: string
   /** 逗号 / 分号分隔的规范版本列表。 */
   readonly standards?: string
   readonly gravity?: number
@@ -122,10 +135,37 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
   readonly supportedAnalysisTypes: readonly AnalysisType[] = FEMRS_SUPPORTED_ANALYSIS_TYPES
 
   private readonly solver: FemrsSolver
+  private readonly sidecarResolution: {
+    readonly source: 'config' | 'env' | 'cache' | 'missing'
+    readonly binaryPath: string | null
+  }
+  private sidecarClient: FemrsSidecarClient | null = null
 
   /** 求解器版本要等内核加载后才有确定值，因此透传 getter 而不是缓存。 */
   get solverVersion(): string {
     return this.solver.solverVersion
+  }
+
+  /** 查询原生 `femrs --sidecar` 侧车可用状态（不触发子进程启动）。 */
+  sidecarStatus(): FemrsSidecarStatus {
+    return {
+      available: this.sidecarResolution.binaryPath !== null,
+      source: this.sidecarResolution.source,
+      binaryPath: this.sidecarResolution.binaryPath,
+      running: this.sidecarClient?.isRunning ?? false,
+      handshake: this.sidecarClient?.lastHandshake ?? null,
+    }
+  }
+
+  /** 按需获取原生 `femrs --sidecar` 客户端；未检测到二进制时返回 `null`（透明回退 WASM）。 */
+  getSidecarClient(): FemrsSidecarClient | null {
+    if (this.sidecarResolution.binaryPath === null) return null
+    if (this.sidecarClient === null) {
+      this.sidecarClient = new FemrsSidecarClient({
+        binaryPath: this.sidecarResolution.binaryPath,
+      })
+    }
+    return this.sidecarClient
   }
 
   constructor(ctx: Context, config: FemrsSolverPluginConfig = {}) {
@@ -144,6 +184,9 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
     }
 
     const standards = parseStandards(config.standards)
+    this.sidecarResolution = resolveFemrsSidecarBinary({
+      ...(config.femrsSidecarBin ? { configBinaryPath: config.femrsSidecarBin } : {}),
+    })
     this.solver = new FemrsSolver({
       load: createNodeLoader({ modulePath }),
       ...(standards.length > 0 ? { standards } : {}),
@@ -155,7 +198,11 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
     const registration = (ctx as SolversContext).structSolvers.register(this)
     // 热改配置会重建插件实例：旧实例必须在 dispose 时注销，
     // 否则新实例登记同一个 `femrs` 会撞上"求解器已登记"。
-    ctx.effect(() => () => registration())
+    ctx.effect(() => () => {
+      registration()
+      void this.sidecarClient?.shutdown()
+      this.sidecarClient = null
+    })
   }
 
   solve(model: AnalysisModel, options?: SolveOptions): Promise<SolveResult> {
