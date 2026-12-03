@@ -176,18 +176,26 @@ export const LOAD_COMBINATION_KIND_OPTIONS = [
 /**
  * 面荷载 / 线荷载的轴。
  *
- * 线荷载的**局部**轴只给 y/z（局部 x 是轴向均布，femrs frame3d 未声明 qx）；
+ * 线荷载的**局部**轴只给 v/w（局部 u 是轴向均布，femrs frame3d 未声明 qu）；
  * **整体**轴给 X/Y/Z（P339：派生层按构件局部轴完整投影，轴向分量折算成
  * 等效端节点力）。两条选项表分开，避免"选局部却看到 X"的假选项。
+ *
+ * P361：局部方向名统一为 u/v/w（全局仍是 X/Y/Z）。字段值 `x/y/z` 不变——
+ * 它对应派生层的 `axis/width/height`，只换界面文案。
  */
-const SURFACE_AXIS_OPTIONS = [
+const SURFACE_GLOBAL_AXIS_OPTIONS = [
   { value: 'z', label: 'Z（竖向 / 法向）' },
   { value: 'y', label: 'Y' },
   { value: 'x', label: 'X' },
 ]
+const SURFACE_LOCAL_AXIS_OPTIONS = [
+  { value: 'z', label: '局部 w（法向）' },
+  { value: 'y', label: '局部 v' },
+  { value: 'x', label: '局部 u' },
+]
 const LINE_AXIS_OPTIONS = [
-  { value: 'z', label: '局部 z（横向，竖弯）' },
-  { value: 'y', label: '局部 y（横向）' },
+  { value: 'z', label: '局部 w（横向，竖弯）' },
+  { value: 'y', label: '局部 v（横向）' },
 ]
 const LINE_GLOBAL_AXIS_OPTIONS = [
   { value: 'z', label: '整体 Z（竖向）' },
@@ -195,9 +203,14 @@ const LINE_GLOBAL_AXIS_OPTIONS = [
   { value: 'x', label: '整体 X' },
 ]
 
-/** 线荷载的轴选项按坐标系分支：局部只有 y/z，整体有 X/Y/Z。 */
+/** 线荷载的轴选项按坐标系分支：局部只有 v/w，整体有 X/Y/Z。 */
 function lineAxisOptions(coordinate) {
   return coordinate === 'global' ? LINE_GLOBAL_AXIS_OPTIONS : LINE_AXIS_OPTIONS
+}
+
+/** 面荷载的轴选项：局部显示 u/v/w（法向 = w），整体仍是 X/Y/Z。 */
+function surfaceAxisOptions(coordinate) {
+  return coordinate === 'local' ? SURFACE_LOCAL_AXIS_OPTIONS : SURFACE_GLOBAL_AXIS_OPTIONS
 }
 
 /**
@@ -861,12 +874,12 @@ export function loadDraftErrors(draft, document, options = {}) {
 
   if (draft.type === 'line') {
     // P339：整体 X/Y/Z 已接通（派生层投影到局部轴；轴向分量折算等效端力）。
-    // 仍然拒绝**局部 x**：femrs frame3d 只声明 qy/qz，局部 x 是轴向均布，
+    // 仍然拒绝**局部 u**：femrs frame3d 只声明 qy/qz，局部 u 是轴向均布，
     // 内核没有分布荷载入口。
     if (draft.coordinate === 'local' && draft.axis === 'x') {
       errors.push({
         field: 'load.direction',
-        message: '框架荷载暂不提供局部 x（轴向均布）：当前内核只声明了横向 qy/qz。请改用局部 y / 局部 z。',
+        message: '框架荷载暂不提供局部 u（轴向均布）：当前内核只声明了横向 qy/qz（局部 v / w）。请改用局部 v / 局部 w。',
       })
     }
     // j 端集度：留空 = 均布（= q1）；给了必须是有限数，且两端不能同时为 0
@@ -3268,7 +3281,9 @@ export function openLoadEditorDialog(api, options = {}) {
       return
     }
     directionSelect.setVisible(true)
-    const choices = line ? lineAxisOptions(draft.coordinate) : SURFACE_AXIS_OPTIONS
+    const choices = line
+      ? lineAxisOptions(draft.coordinate)
+      : surfaceAxisOptions(draft.coordinate)
     if (!choices.some((choice) => choice.value === draft.axis)) {
       draft.axis = choices[0]?.value ?? 'z'
     }

@@ -492,9 +492,9 @@ export const workbenchMessages = {
     'workbench.characteristic': "标准组合",
     'workbench.quasi-permanent': "准永久组合",
     'workbench.accidental': "偶然组合",
-    'workbench.local-x': "局部 X",
-    'workbench.local-y': "局部 Y",
-    'workbench.local-z': "局部 Z",
+    'workbench.local-x': "局部 u",
+    'workbench.local-y': "局部 v",
+    'workbench.local-z': "局部 w",
     'workbench.global-x': "整体 X",
     'workbench.global-y': "整体 Y",
     'workbench.global-z': "整体 Z",
@@ -663,9 +663,9 @@ export const workbenchMessages = {
     'workbench.properties.offsets.title': '端部偏心（局部坐标）',
     'workbench.properties.offsets.end.i': 'i 端',
     'workbench.properties.offsets.end.j': 'j 端',
-    'workbench.properties.offsets.axis-x': 'x 沿轴',
-    'workbench.properties.offsets.axis-y': 'y 横向',
-    'workbench.properties.offsets.axis-z': 'z 竖向',
+    'workbench.properties.offsets.axis-x': 'u 沿轴',
+    'workbench.properties.offsets.axis-y': 'v 横向',
+    'workbench.properties.offsets.axis-z': 'w 竖向',
     'workbench.properties.inspector.save-failed': '保存失败，但服务端没有给出可读原因。',
     'workbench.properties.table.field': '属性',
     'workbench.properties.table.value': '值',
@@ -703,10 +703,10 @@ export const workbenchMessages = {
     // β / mm / ° / i / j 是符号，不翻译。
     'workbench.properties.orientation.beta-hint': '绕构件自身轴转角（度；右手定则，正方向 i→j）',
     'workbench.properties.orientation.current-value': '文档中的当前值（只读）；右侧输入框是待保存的新值',
-    'workbench.properties.orientation.axis-x': '沿轴 x（i→j）',
-    'workbench.properties.orientation.axis-y': '截面横向 y',
-    'workbench.properties.orientation.axis-z': '截面竖向 z',
-    'workbench.properties.orientation.axes-hint': '局部：x 沿轴 · y 横向 · z 竖向',
+    'workbench.properties.orientation.axis-x': '沿轴 u（i→j）',
+    'workbench.properties.orientation.axis-y': '截面横向 v',
+    'workbench.properties.orientation.axis-z': '截面竖向 w',
+    'workbench.properties.orientation.axes-hint': '局部：u 沿轴 · v 横向 · w 竖向',
     'workbench.properties.orientation.global-preview': '全局：X {x} / Y {y} / Z {z} m',
     'workbench.properties.orientation.save': '保存',
     'workbench.properties.orientation.invalid-beta': 'β 必须是度数（有限数值）；空值不会当作 0。',
@@ -911,12 +911,12 @@ export const workbenchMessages = {
     'workbench.properties.axes.custom': '自定义（三行数值，4 位小数）',
     'workbench.properties.axes.invalid': '自定义（文档里的 axes 形状 / 几何非法，无法显示）',
     'workbench.properties.axes.invalid-stored': '文档里的 axes 不是合法的右手单位正交基：这里不显示方向，也不会在应用时静默沿用它；请用下面的输入重建。',
-    'workbench.properties.axes.direction-label': '局部 X 方向',
-    'workbench.properties.axes.direction-hint': '局部 X 轴方向（全局 X / Y / Z 分量）：归一化后自动生成右手正交的 y / z，z 尽量贴近全局 +Z。',
-    'workbench.properties.axes.alpha-hint': '绕全局 Z 旋转 α（度）——快捷输入，把局部 X 轴放在水平面内 (cosα, sinα, 0)。',
+    'workbench.properties.axes.direction-label': '局部 u 方向',
+    'workbench.properties.axes.direction-hint': '局部 u 轴方向（全局 X / Y / Z 分量）：归一化后自动生成右手正交的 v / w，w 尽量贴近全局 +Z。',
+    'workbench.properties.axes.alpha-hint': '绕全局 Z 旋转 α（度）——快捷输入，把局部 u 轴放在水平面内 (cosα, sinα, 0)。',
     'workbench.properties.axes.generated-hint': '生成的局部轴（4 位小数；应用后写入文档）：',
-    'workbench.properties.axes.invalid-direction': '局部 X 轴方向的 {axis} 分量必须是有限数值（空值不会当作 0）。',
-    'workbench.properties.axes.zero-direction': '局部 X 轴方向不能是零向量：请至少填一个非零分量。',
+    'workbench.properties.axes.invalid-direction': '局部 u 轴方向的 {axis} 分量必须是有限数值（空值不会当作 0）。',
+    'workbench.properties.axes.zero-direction': '局部 u 轴方向不能是零向量：请至少填一个非零分量。',
     'workbench.properties.axes.invalid-alpha': '旋转角 α 必须是有限数值（度）；空值不会当作 0。',
     'workbench.properties.axes.invalid-draft': '输入里还有非法值：先修正方向 / α，再应用。',
     'workbench.properties.axes.apply': '应用',
@@ -2734,7 +2734,7 @@ export const workbenchMessages = {
     'workbench.assign.orientation.end.i': 'i 端',
     'workbench.assign.orientation.end.j': 'j 端',
     'workbench.assign.orientation.hint':
-      '偏心按局部 x / y / z 输入（mm）；提交时按每根构件自己的局部系换算成文档的全局偏移。',
+      '偏心按局部 u / v / w 输入（mm）；提交时按每根构件自己的局部系换算成文档的全局偏移。',
     'workbench.assign.orientation.mixed':
       '已选多个构件：对话框回显第一根的值，确认后全部改为同一组局部值。',
     'workbench.assign.orientation.done': '已对 {count} 个框架指定 β / 端部偏心。',
@@ -3287,9 +3287,9 @@ export const workbenchMessages = {
     'workbench.characteristic': "Characteristic", // needs-review
     'workbench.quasi-permanent': "Quasi-permanent", // needs-review
     'workbench.accidental': "Accidental", // needs-review
-    'workbench.local-x': "Local X", // needs-review
-    'workbench.local-y': "Local Y", // needs-review
-    'workbench.local-z': "Local Z", // needs-review
+    'workbench.local-x': "Local u", // needs-review
+    'workbench.local-y': "Local v", // needs-review
+    'workbench.local-z': "Local w", // needs-review
     'workbench.global-x': "Global X", // needs-review
     'workbench.global-y': "Global Y", // needs-review
     'workbench.global-z': "Global Z", // needs-review
@@ -3449,9 +3449,9 @@ export const workbenchMessages = {
     'workbench.properties.offsets.title': 'End offsets (local axes)', // needs-review
     'workbench.properties.offsets.end.i': 'end i', // needs-review
     'workbench.properties.offsets.end.j': 'end j', // needs-review
-    'workbench.properties.offsets.axis-x': 'x axial', // needs-review
-    'workbench.properties.offsets.axis-y': 'y transverse', // needs-review
-    'workbench.properties.offsets.axis-z': 'z vertical', // needs-review
+    'workbench.properties.offsets.axis-x': 'u axial', // needs-review
+    'workbench.properties.offsets.axis-y': 'v transverse', // needs-review
+    'workbench.properties.offsets.axis-z': 'w vertical', // needs-review
     'workbench.properties.inspector.save-failed': 'Saving failed and the server gave no readable reason.', // needs-review
     'workbench.properties.table.field': 'Property', // needs-review
     'workbench.properties.table.value': 'Value', // needs-review
@@ -3488,10 +3488,10 @@ export const workbenchMessages = {
     // ── member β / end offsets: local-coordinate inline editing ──────
     'workbench.properties.orientation.beta-hint': 'Rotation about the member axis (degrees; right-hand rule, positive i→j)', // needs-review
     'workbench.properties.orientation.current-value': 'Current value in the document (read-only); the input on the right is the draft to save', // needs-review
-    'workbench.properties.orientation.axis-x': 'Axis x (i→j)', // needs-review
-    'workbench.properties.orientation.axis-y': 'Section transverse y', // needs-review
-    'workbench.properties.orientation.axis-z': 'Section vertical z', // needs-review
-    'workbench.properties.orientation.axes-hint': 'Local: x axial · y transverse · z vertical', // needs-review
+    'workbench.properties.orientation.axis-x': 'Axis u (i→j)', // needs-review
+    'workbench.properties.orientation.axis-y': 'Section transverse v', // needs-review
+    'workbench.properties.orientation.axis-z': 'Section vertical w', // needs-review
+    'workbench.properties.orientation.axes-hint': 'Local: u axial · v transverse · w vertical', // needs-review
     'workbench.properties.orientation.global-preview': 'Global: X {x} / Y {y} / Z {z} m', // needs-review
     'workbench.properties.orientation.save': 'Save', // needs-review
     'workbench.properties.orientation.invalid-beta': 'β must be a number in degrees; a blank value is not treated as 0.', // needs-review
@@ -3683,12 +3683,12 @@ export const workbenchMessages = {
     'workbench.properties.axes.custom': 'Custom (three rows, 4 decimals)', // needs-review
     'workbench.properties.axes.invalid': 'Custom (the document axes shape / geometry is invalid and cannot be displayed)', // needs-review
     'workbench.properties.axes.invalid-stored': 'The document axes are not a valid right-handed orthonormal basis: directions are not displayed, and they are never silently reused on apply. Rebuild them with the inputs below.', // needs-review
-    'workbench.properties.axes.direction-label': 'Local X', // needs-review
-    'workbench.properties.axes.direction-hint': 'Local X direction (global X / Y / Z components): y / z are generated as a right-handed orthonormal basis, keeping z as close to global +Z as possible.', // needs-review
-    'workbench.properties.axes.alpha-hint': 'Rotate α (degrees) about global Z — a shortcut that puts local X in the horizontal plane at (cosα, sinα, 0).', // needs-review
+    'workbench.properties.axes.direction-label': 'Local u', // needs-review
+    'workbench.properties.axes.direction-hint': 'Local u direction (global X / Y / Z components): v / w are generated as a right-handed orthonormal basis, keeping w as close to global +Z as possible.', // needs-review
+    'workbench.properties.axes.alpha-hint': 'Rotate α (degrees) about global Z — a shortcut that puts local u in the horizontal plane at (cosα, sinα, 0).', // needs-review
     'workbench.properties.axes.generated-hint': 'Generated local axes (4 decimals; written to the document on apply):', // needs-review
-    'workbench.properties.axes.invalid-direction': 'The {axis} component of the local X direction must be a finite number (an empty value is not treated as 0).', // needs-review
-    'workbench.properties.axes.zero-direction': 'The local X direction cannot be the zero vector: enter at least one non-zero component.', // needs-review
+    'workbench.properties.axes.invalid-direction': 'The {axis} component of the local u direction must be a finite number (an empty value is not treated as 0).', // needs-review
+    'workbench.properties.axes.zero-direction': 'The local u direction cannot be the zero vector: enter at least one non-zero component.', // needs-review
     'workbench.properties.axes.invalid-alpha': 'The rotation angle α must be a finite number (degrees); an empty value is not treated as 0.', // needs-review
     'workbench.properties.axes.invalid-draft': 'The inputs still contain invalid values: fix the direction / α before applying.', // needs-review
     'workbench.properties.axes.apply': 'Apply', // needs-review
@@ -5492,7 +5492,7 @@ export const workbenchMessages = {
     'workbench.assign.orientation.end.i': 'End i', // needs-review
     'workbench.assign.orientation.end.j': 'End j', // needs-review
     'workbench.assign.orientation.hint':
-      'Offsets are entered in local x / y / z (mm); on submit each member converts them to global offsets using its own local frame.', // needs-review
+      'Offsets are entered in local u / v / w (mm); on submit each member converts them to global offsets using its own local frame.', // needs-review
     'workbench.assign.orientation.mixed':
       'Multiple members selected: the dialog shows the first member values; confirming sets the same local values on all.', // needs-review
     'workbench.assign.orientation.done': 'Assigned beta / end offsets on {count} frames.', // needs-review

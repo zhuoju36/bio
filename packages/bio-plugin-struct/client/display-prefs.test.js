@@ -146,3 +146,69 @@ test('显示偏好（P313）：框架隐藏三态 + 点显示开关往返，坏�
   assert.equal(loaded.displayMode, 'hidden')
   assert.equal(loaded.showNodes, false)
 })
+
+test('显示偏好（P361）：四类局部轴开关默认关、持久化往返、四个互相独立', () => {
+  const keys = [
+    'showNodeLocalAxes',
+    'showFrameLocalAxes',
+    'showSurfaceLocalAxes',
+    'showSolidLocalAxes',
+  ]
+  for (const key of keys) {
+    assert.equal(DEFAULT_DISPLAY_SETTINGS[key], false, `${key} 默认关`)
+    assert.equal(normalizeDisplaySettings({ [key]: true })[key], true)
+    // 坏值 / 旧偏好缺字段：回落默认关，不把字符串/数字当 true。
+    for (const bad of ['yes', 1, {}, null]) {
+      assert.equal(normalizeDisplaySettings({ [key]: bad })[key], false)
+    }
+  }
+  // 持久化往返：四个开关各自记住，不会因为写一个把其它三个重置。
+  const storage = memoryStorage()
+  const persistence = createDisplayPersistence(storage)
+  persistence.save({
+    ...DEFAULT_DISPLAY_SETTINGS,
+    showNodeLocalAxes: true,
+    showFrameLocalAxes: false,
+    showSurfaceLocalAxes: true,
+    showSolidLocalAxes: false,
+  })
+  const loaded = persistence.load()
+  assert.equal(loaded.showNodeLocalAxes, true)
+  assert.equal(loaded.showFrameLocalAxes, false)
+  assert.equal(loaded.showSurfaceLocalAxes, true)
+  assert.equal(loaded.showSolidLocalAxes, false)
+
+  // store 写入：合法类别 / 同值不 emit / 非法类别忽略。
+  const original = Object.fromEntries(keys.map((key) => [key, store[key]]))
+  let events = 0
+  const unsubscribe = store.subscribe(() => {
+    events += 1
+  })
+  try {
+    for (const category of ['node', 'frame', 'surface', 'solid']) {
+      assert.equal(store.setShowLocalAxes(category, true), true)
+    }
+    assert.equal(events, 4, '四类各自 emit 一次')
+    assert.equal(store.showNodeLocalAxes, true)
+    assert.equal(store.showFrameLocalAxes, true)
+    assert.equal(store.showSurfaceLocalAxes, true)
+    assert.equal(store.showSolidLocalAxes, true)
+    assert.equal(store.setShowLocalAxes('frame', true), false, '同值不 emit')
+    assert.equal(events, 4)
+    assert.equal(store.setShowLocalAxes('roof', true), false, '非法类别忽略')
+    assert.equal(store.setShowLocalAxes(null, true), false)
+    assert.equal(events, 4)
+    // 关一个不影响另外三个：独立开关，不是"总开关"。
+    assert.equal(store.setShowLocalAxes('surface', false), true)
+    assert.equal(store.showNodeLocalAxes, true)
+    assert.equal(store.showFrameLocalAxes, true)
+    assert.equal(store.showSurfaceLocalAxes, false)
+    assert.equal(store.showSolidLocalAxes, true)
+  } finally {
+    unsubscribe()
+    for (const key of keys) {
+      const category = key.replace('show', '').replace('LocalAxes', '').toLowerCase()
+      store.setShowLocalAxes(category, original[key])
+    }
+  }
+})

@@ -514,8 +514,15 @@ const SUPPORT_PRESET_LABELS = {
   custom: 'workbench.support.custom',
 }
 
-/** 三行轴名与六个自由度标签：符号，不翻译。 */
-const AXIS_NAMES = Object.freeze(['x', 'y', 'z'])
+/**
+ * 三行轴名与六个自由度标签：符号，不翻译。
+ *
+ * 文档字段仍是 x/y/z（`Support.axes` 的键），但**显示名是 u/v/w**（P361
+ * 用户裁决：局部轴与全局 X/Y/Z 明显区分）。只读回显按行序映射，不把
+ * `axes[name]` 的键也改掉——那会改数据口径。
+ */
+const AXIS_KEYS = Object.freeze(['x', 'y', 'z'])
+const AXIS_LABELS = Object.freeze(['u', 'v', 'w'])
 const DOF_LABELS = Object.freeze(['uX', 'uY', 'uZ', 'θX', 'θY', 'θZ'])
 
 /** 与数据层 `SUPPORT_AXES_TOLERANCE` 同值：界面生成的基必须能过校验器。 */
@@ -679,13 +686,13 @@ function axesRowText(name, row) {
  */
 export function formatSupportAxesRows(axes) {
   if (!isValidSupportAxes(axes)) return undefined
-  return AXIS_NAMES.map((name) => axesRowText(name, axes[name]))
+  return AXIS_KEYS.map((name, index) => axesRowText(AXIS_LABELS[index], axes[name]))
 }
 
 /** 两个轴基是否在容差内相同（用于"没有改动"判定，避免压空撤销步）。 */
 export function supportAxesClose(a, b, tolerance = 1e-9) {
   if (!isValidSupportAxes(a) || !isValidSupportAxes(b)) return false
-  return AXIS_NAMES.every((name) =>
+  return AXIS_KEYS.every((name) =>
     [0, 1, 2].every((index) => Math.abs(a[name][index] - b[name][index]) <= tolerance),
   )
 }

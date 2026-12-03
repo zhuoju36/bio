@@ -165,6 +165,17 @@ import {
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import {
+  GLOBAL_LOCAL_AXIS_BASIS,
+  LOCAL_AXIS_CATEGORIES,
+  LOCAL_AXIS_COLORS,
+  LOCAL_AXIS_PIXEL_LENGTH,
+  createLocalAxisBatch,
+  fillLocalAxisPositions,
+  orthographicAxisLength,
+  perspectiveAxisLength,
+  solidVertexBasis,
+} from './local-axes.js'
+import {
   buildSectionProfile,
   clearSectionProfileCaches,
   rectProfile,
@@ -520,6 +531,19 @@ export const viewportCommands = {
    */
   linkDiagnostics() {
     return activeViewportCommands?.linkDiagnostics?.() ?? null
+  },
+  /**
+   * 局部坐标轴显示的只读诊断快照（P361 真机验收用）。
+   *
+   * 返回**每个类别真实建出来的批次**：对象数（0/1）、draw call 数、轴条数、
+   * 顶点数、当前屏幕长度与第一条的 u/v/w 世界方向。验收据此证明"1000 个
+   * 对象仍是一个批次""u 真的沿杆轴""屏幕长度不随缩放变化"，而不是只回读
+   * store 的开关字段。
+   *
+   * @returns {object|null} 未挂载视口时 null
+   */
+  localAxisDiagnostics() {
+    return activeViewportCommands?.localAxisDiagnostics?.() ?? null
   },
   /**
    * 通用结果云图的只读诊断快照（P326 真机验收用）。
@@ -1049,6 +1073,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'links',
       // 绘制态的橡皮筋 / 吸附标记；取消时只清这一组（不碰模型它们自己的几何）。
       'draw',
+      // P361：节点 / 框架 / 面 / 体块的局部轴短线（每类一个 LineSegments）。
+      'localAxes',
     ]) {
       groups[name] = new THREE.Group()
     }
@@ -1078,6 +1104,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'anchors',
       'links',
       'draw',
+      'localAxes',
     ]
     /** 模型方案 provider 拥有的组（诊断 + 销毁时清理）。 */
     const MODEL_SCENE_GROUPS = [
@@ -1089,6 +1116,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'selection',
       'anchors',
       'links',
+      'localAxes',
     ]
     /** 结果/荷载方案 provider 拥有的组。 */
     const RESULT_SCENE_GROUPS = ['loads', 'deformed', 'internalForces', 'resultsReuse']
@@ -1675,9 +1703,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       controlsChanged = false
       const tweening = stepTween()
       const gridMoving = stepGridTween()
+      // P361：短线按当前相机距离换算世界长度（屏幕尺寸恒定）。只在相机/
+      // 画布变了才写顶点；重建后的第一帧也必须写一次（签名从 null 开始）。
+      const localAxesUpdated = updateLocalAxesFrame()
       // 相机在动时落点也跟着动：否则旋转过程中读数会停在旧视线的交点上。
       if (lastPointer !== null && (moved || tweening)) updateCursorReadout()
-      if (moved || dirty || tweening || gridMoving) {
+      if (moved || dirty || tweening || gridMoving || localAxesUpdated) {
         renderer.render(scene, camera)
         // Phase 5：legacy 路径没有宿主渲染循环，叠加层 provider 由这里驱动
         // （与 host 路径"每帧 render 后调 overlay provider"同一语义）。
@@ -1700,7 +1731,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       viewportHost.addFrameHandler(({ moved }) => {
         const gridMoving = stepGridTween()
         if (lastPointer !== null && (moved || gridMoving)) updateCursorReadout()
-        return { render: gridMoving, continue: gridMoving }
+        // P361：宿主渲染前的同一帧里按当前相机改写局部轴顶点；返回值让
+        // "只有局部轴需要更新"时也要求一次重绘。
+        const localAxesUpdated = updateLocalAxesFrame()
+        return { render: gridMoving || localAxesUpdated, continue: gridMoving }
       })
       // 坐标轴 gizmo 是额外 pass（独立 scene + 小视口），必须在主场景之后画。
       viewportHost.addAfterRenderHandler(renderGizmo)
@@ -2829,6 +2863,395 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ids.add(store.selectedLink)
       }
       return ids
+    }
+
+    /* ── 局部坐标轴显示（P361）─────────────────────────────────────────
+     *
+     * 用户裁决：节点 / 框架 / 面 / 体块各一个独立开关，在对象中心画 u 红 /
+     * v 绿 / w 蓝三条短线，**不写文字标签**；数量大时每个类别合成一个
+     * `LineSegments`（1000 个对象仍是 1 个 draw call）。
+     *
+     * 只画**原始结构**视图：变形 / 内力 / 应力视图的"当前对象位置"需要把
+     * 结点位移 / 单元端位移逐个变换后再求局部基，风险远高于本轮收益（会把
+     * 轴画到错误的构件上）；结果视图里直接隐藏，保证绝不误导。
+     *
+     * 短线长度按相机现算（`local-axes.js` 的透视/正交换算），屏幕约
+     * `LOCAL_AXIS_PIXEL_LENGTH` 像素；只更新顶点数组，不重建几何。
+     */
+    const localAxesState = Object.fromEntries(
+      LOCAL_AXIS_CATEGORIES.map((category) => [category, { data: null, object: null }]),
+    )
+    /** 颜色只算一次：与支座局部三轴同一套工程约定（u 红 / v 绿 / w 蓝）。 */
+    const localAxisRgb = {
+      u: new THREE.Color(LOCAL_AXIS_COLORS.u).toArray(),
+      v: new THREE.Color(LOCAL_AXIS_COLORS.v).toArray(),
+      w: new THREE.Color(LOCAL_AXIS_COLORS.w).toArray(),
+    }
+    /** 相机/画布签名：变了才重写顶点位置（避免静止时每帧都动 GPU 缓冲）。 */
+    let localAxesFrameKey = null
+
+    const clearLocalAxes = () => {
+      for (const category of LOCAL_AXIS_CATEGORIES) {
+        localAxesState[category] = { data: null, object: null }
+      }
+      clearGroup(groups.localAxes)
+      localAxesFrameKey = null
+    }
+
+    /**
+     * 支座自定义轴 → 节点局部的 u/v/w。
+     *
+     * ADR-0027：文档没有结点实体，局部轴只挂在支座上；同一结点多个支座时
+     * 取**第一条合法轴**（与"同一结点多个支座各带不同轴"的文档边界一致——
+     * 视口不替数据层裁决冲突，只画一个代表方向）。
+     */
+    const supportAxisBasesByNode = () => {
+      const byNode = new Map()
+      for (const restraint of store.geometry?.restraints ?? []) {
+        const nodeId = restraint?.node
+        if (byNode.has(nodeId)) continue
+        const triad = G.supportAxesTriad(restraint.axes, [0, 0, 0], 1)
+        if (triad === null) continue
+        byNode.set(nodeId, {
+          u: triad.arrows[0].dir,
+          v: triad.arrows[1].dir,
+          w: triad.arrows[2].dir,
+        })
+      }
+      return byNode
+    }
+
+    /** 节点局部轴：无自定义轴时按全局 X/Y/Z（ADR-0027 的缺省语义）。 */
+    const localAxesNodeEntries = () => {
+      if (store.showNodes === false) return []
+      const geometry = store.geometry
+      const nodes = geometry?.nodes ?? []
+      const custom = supportAxisBasesByNode()
+      const entries = []
+      // 自定义轴的节点排在前面：批次只按一个数组上传，顺序不影响画面；
+      // 把"真正的局部方向"放第一条让诊断/验收能稳定取样。
+      for (const node of nodes) {
+        if (node === null || typeof node !== 'object' || !G.isVec3(node.coords)) continue
+        const basis = custom.get(node.id)
+        if (basis === undefined) continue
+        entries.push({
+          origin: [node.coords[0], node.coords[1], node.coords[2]],
+          basis,
+        })
+      }
+      for (const node of nodes) {
+        if (node === null || typeof node !== 'object' || !G.isVec3(node.coords)) continue
+        if (custom.has(node.id)) continue
+        entries.push({
+          origin: [node.coords[0], node.coords[1], node.coords[2]],
+          basis: GLOBAL_LOCAL_AXIS_BASIS,
+        })
+      }
+      return entries
+    }
+
+    /** 框架局部轴：u 沿 i→j，v 截面横向，w 截面竖向（与派生基同一算式）。 */
+    const localAxesFrameEntries = (hidden) => {
+      const entries = []
+      const seen = new Set()
+      for (const member of store.geometry?.members ?? []) {
+        if (member === null || typeof member !== 'object') continue
+        if (isPlateMember(member) || memberKindOf(member) === 'solid') continue
+        if (seen.has(member.id)) continue
+        seen.add(member.id)
+        if (hidden.has(member.id)) continue
+        const documentMember = docMemberOf(member)
+        const points = Array.isArray(documentMember?.points) ? documentMember.points : null
+        let from = member.from
+        let to = member.to
+        if (
+          points !== null &&
+          points.length >= 2 &&
+          G.isVec3(points[0]) &&
+          G.isVec3(points[points.length - 1])
+        ) {
+          // 细分 / 变截面构件的派生单元只是杆长的几段：对象中心与方向取
+          // **整根构件**的首末点，而不是第一段的端点。
+          from = points[0]
+          to = points[points.length - 1]
+        }
+        if (!G.isVec3(from) || !G.isVec3(to)) continue
+        const offsets = G.sectionEndOffsets(member, documentMember)
+        const ends = G.sectionEndFlags(member, documentMember)
+        const frame = G.memberSolidFrame(
+          { from, to, bDir: member.bDir, hDir: member.hDir },
+          {
+            offsetI: ends.i ? offsets.i : undefined,
+            offsetJ: ends.j ? offsets.j : undefined,
+            beta: Number.isFinite(documentMember?.beta) ? documentMember.beta : 0,
+          },
+        )
+        if (frame === null) continue
+        entries.push({
+          origin: frame.center,
+          basis: {
+            u: frame.basis.axis,
+            v: frame.basis.width,
+            w: frame.basis.height,
+          },
+        })
+      }
+      return entries
+    }
+
+    /** 面局部轴：u 沿 1→2 边、v 面内、w 法向（`plateAxes` 与内核同式）。 */
+    const localAxesSurfaceEntries = (hidden) => {
+      const entries = []
+      const seen = new Set()
+      for (const member of store.geometry?.members ?? []) {
+        if (member === null || typeof member !== 'object' || !isPlateMember(member)) continue
+        // 文档给 corners 时一根板派生的多个 shell 单元是同一块面：只画一次；
+        // 没有文档时按单元画（每个单元本来就是一整块面）。
+        const hasDocumentCorners = Array.isArray(docMemberOf(member)?.corners)
+        if (hasDocumentCorners) {
+          if (seen.has(member.id)) continue
+          seen.add(member.id)
+        }
+        if (hidden.has(member.id)) continue
+        const corners = cornersOf(member)
+        const axes = corners === null ? null : G.plateAxes(corners)
+        if (axes === null) continue
+        const center = [0, 1, 2].map(
+          (axis) => corners.reduce((sum, corner) => sum + corner[axis], 0) / corners.length,
+        )
+        entries.push({
+          origin: center,
+          basis: { u: axes.e1, v: axes.e2, w: axes.e3 },
+        })
+      }
+      return entries
+    }
+
+    /** 体块局部轴：u 沿顶点 1→2、v 底面内、w 法向（顶点顺序是文档契约）。 */
+    const localAxesSolidEntries = (hidden) => {
+      const entries = []
+      const seen = new Set()
+      for (const member of store.geometry?.members ?? []) {
+        if (member === null || typeof member !== 'object') continue
+        if (memberKindOf(member) !== 'solid') continue
+        if (seen.has(member.id)) continue
+        seen.add(member.id)
+        if (hidden.has(member.id)) continue
+        const documentMember = docMemberOf(member)
+        const built = solidVertexBasis(documentMember?.vertices)
+        if (built !== null) {
+          entries.push(built)
+          continue
+        }
+        // 只有派生快照、没有文档 vertices 时退化为杆轴基：不画假轴，但也不让
+        // 整个体块类别消失（诊断里的 `basisSource` 会写出来）。
+        const frame = G.memberSolidFrame({
+          from: member.from,
+          to: member.to,
+          bDir: member.bDir,
+          hDir: member.hDir,
+        })
+        if (frame === null) continue
+        entries.push({
+          origin: frame.center,
+          basis: { u: frame.basis.axis, v: frame.basis.width, w: frame.basis.height },
+        })
+      }
+      return entries
+    }
+
+    /** 把一批局部轴记录变成可复用的顶点色批次（每类 1 个 LineSegments）。 */
+    const buildLocalAxesObject = (category, data) => {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3))
+      const colors = new Float32Array(data.count * 18)
+      const triplets = [localAxisRgb.u, localAxisRgb.v, localAxisRgb.w]
+      for (let index = 0; index < data.count; index += 1) {
+        for (let axis = 0; axis < 3; axis += 1) {
+          const triplet = triplets[axis]
+          const target = (index * 6 + axis * 2) * 3
+          colors.set(triplet, target)
+          colors.set(triplet, target + 3)
+        }
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+      const object = new THREE.LineSegments(geometry, palette.localAxes)
+      object.userData.localAxesCategory = category
+      // 短线不参与遮挡/拾取：frustumCulled 关闭（顶点每帧按相机改写，
+      // three 自动包围球会过期）；raycast 置空保证它永远不会抢选择。
+      object.frustumCulled = false
+      object.renderOrder = 12
+      object.raycast = () => {}
+      groups.localAxes.add(object)
+      return object
+    }
+
+    /**
+     * 重建**当前开启**的局部轴批次。
+     *
+     * 只在开关 / 几何 / 文档 / 隐藏集合 / 结果视图变化时调用；相机移动只走
+     * `updateLocalAxesFrame()` 改顶点位置，不重建批次。
+     */
+    const rebuildLocalAxes = () => {
+      clearLocalAxes()
+      if (store.resultView !== 'none') {
+        requestRender()
+        return
+      }
+      const geometry = store.geometry
+      if (geometry === null) {
+        requestRender()
+        return
+      }
+      const hidden = hiddenMemberSet()
+      const builders = {
+        node: () => localAxesNodeEntries(),
+        frame: () => localAxesFrameEntries(hidden),
+        surface: () => localAxesSurfaceEntries(hidden),
+        solid: () => localAxesSolidEntries(hidden),
+      }
+      let built = 0
+      for (const category of LOCAL_AXIS_CATEGORIES) {
+        const field = `show${category[0].toUpperCase()}${category.slice(1)}LocalAxes`
+        if (store[field] !== true) continue
+        const entries = builders[category]()
+        if (entries.length === 0) continue
+        const data = createLocalAxisBatch(entries)
+        if (data.count === 0) continue
+        localAxesState[category] = {
+          data,
+          object: buildLocalAxesObject(category, data),
+        }
+        built += 1
+      }
+      if (built > 0) requestRender()
+    }
+
+    /**
+     * 按当前相机与画布高度写顶点位置（屏幕尺寸大致恒定）。
+     *
+     * 透视：每条轴的长度按"对象中心到相机的距离"算；正交：所有对象同长。
+     * 相机/画布签名没变就直接返回 false——静止时不在每帧重复上传 GPU 缓冲。
+     */
+    const updateLocalAxesFrame = () => {
+      const height = canvas.clientHeight || 0
+      if (!(height > 0)) return false
+      const orthoHeight =
+        camera.isPerspectiveCamera === true
+          ? 0
+          : Math.abs((camera.top ?? 1) - (camera.bottom ?? -1)) /
+            (Number.isFinite(camera.zoom) && camera.zoom > 0 ? camera.zoom : 1)
+      const key = [
+        camera.isPerspectiveCamera === true ? 'p' : 'o',
+        camera.position.x.toFixed(5),
+        camera.position.y.toFixed(5),
+        camera.position.z.toFixed(5),
+        camera.isPerspectiveCamera === true ? camera.fov.toFixed(3) : orthoHeight.toFixed(5),
+        height,
+      ].join('|')
+      if (key === localAxesFrameKey) return false
+      let updated = false
+      for (const category of LOCAL_AXIS_CATEGORIES) {
+        const { data, object } = localAxesState[category]
+        if (data === null || object === null || data.count === 0) continue
+        if (camera.isPerspectiveCamera === true) {
+          for (let index = 0; index < data.count; index += 1) {
+            const center = index * 3
+            const dx = data.centers[center] - camera.position.x
+            const dy = data.centers[center + 1] - camera.position.y
+            const dz = data.centers[center + 2] - camera.position.z
+            data.lengths[index] = perspectiveAxisLength(
+              Math.hypot(dx, dy, dz),
+              camera.fov,
+              height,
+              LOCAL_AXIS_PIXEL_LENGTH,
+            )
+          }
+          fillLocalAxisPositions(data, data.lengths)
+        } else {
+          const size = orthographicAxisLength(orthoHeight, height, LOCAL_AXIS_PIXEL_LENGTH)
+          fillLocalAxisPositions(data, size)
+        }
+        object.geometry.getAttribute('position').needsUpdate = true
+        updated = true
+      }
+      localAxesFrameKey = key
+      return updated
+    }
+
+    /** 第一条轴的屏幕长度（CSS px，诊断用；不是"设置了 18px"的回读）。 */
+    const localAxisScreenPixels = (data) => {
+      if (data === null || data.count === 0) return 0
+      const width = canvas.clientWidth || 0
+      const height = canvas.clientHeight || 0
+      if (!(width > 0) || !(height > 0)) return 0
+      camera.updateMatrixWorld()
+      const origin = new THREE.Vector3(data.centers[0], data.centers[1], data.centers[2])
+      const length = data.lengths[0]
+      const end = new THREE.Vector3(
+        origin.x + data.directions[0] * length,
+        origin.y + data.directions[1] * length,
+        origin.z + data.directions[2] * length,
+      )
+      const start = origin.clone().project(camera)
+      const finish = end.clone().project(camera)
+      return Math.hypot(
+        ((finish.x - start.x) * width) / 2,
+        ((finish.y - start.y) * height) / 2,
+      )
+    }
+
+    /**
+     * 局部轴诊断快照（P361 真机验收）。
+     *
+     * 不读 store 开关就下结论：对象数 / draw call / 顶点数都来自真实批次，
+     * `screenLengthPx` 是把第一条轴投影到画布后量出来的。
+     */
+    const localAxisDiagnosticsSnapshot = () => {
+      updateLocalAxesFrame()
+      const categories = {}
+      let totalDrawCalls = 0
+      let totalSegments = 0
+      for (const category of LOCAL_AXIS_CATEGORIES) {
+        const { data, object } = localAxesState[category]
+        const count = data?.count ?? 0
+        const drawCalls = object === null ? 0 : 1
+        totalDrawCalls += drawCalls
+        totalSegments += count * 3
+        const colorAttribute = object?.geometry?.getAttribute?.('color') ?? null
+        const sample =
+          data !== null && data.count > 0
+            ? {
+                origin: [data.centers[0], data.centers[1], data.centers[2]],
+                u: [data.directions[0], data.directions[1], data.directions[2]],
+                v: [data.directions[3], data.directions[4], data.directions[5]],
+                w: [data.directions[6], data.directions[7], data.directions[8]],
+                length: data.lengths[0],
+                // 前 18 个数 = 6 个顶点 × RGB：u/v/w 各两个顶点，验收据此
+                // 证明"红/绿/蓝真的写进了顶点色"，而不是只画了一条单色线。
+                colors:
+                  colorAttribute === null
+                    ? []
+                    : Array.from(colorAttribute.array.slice(0, 18)),
+              }
+            : null
+        categories[category] = {
+          enabled: store[`show${category[0].toUpperCase()}${category.slice(1)}LocalAxes`] === true,
+          count,
+          drawCalls,
+          vertexCount: count * 6,
+          screenLengthPx: localAxisScreenPixels(data),
+          sample,
+        }
+      }
+      return {
+        resultView: store.resultView,
+        pixelLength: LOCAL_AXIS_PIXEL_LENGTH,
+        groupObjects: groups.localAxes.children.length,
+        totalDrawCalls,
+        totalSegments,
+        categories,
+      }
     }
 
     const rebuildModel = ({ fit = false, documentChanged = false } = {}) => {
@@ -8256,6 +8679,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       selectionKey: undefined,
       showUndeformed: undefined,
       displayMode: undefined,
+      showNodeLocalAxes: undefined,
+      showFrameLocalAxes: undefined,
+      showSurfaceLocalAxes: undefined,
+      showSolidLocalAxes: undefined,
       showPointLoads: undefined,
       showFrameLoads: undefined,
       showSurfaceLoads: undefined,
@@ -8434,6 +8861,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 体块显示（P315）：隐藏/显示体块要重建模型与结果层；结点仍独立。
       const solidModeChanged = store.solidDisplayMode !== last.solidDisplayMode
       const nodesToggle = (store.showNodes !== false) !== last.showNodes
+      // P361：四类局部轴开关互相独立；任一变化只重建轴批次，不重建模型。
+      const localAxesToggled =
+        store.showNodeLocalAxes !== last.showNodeLocalAxes ||
+        store.showFrameLocalAxes !== last.showFrameLocalAxes ||
+        store.showSurfaceLocalAxes !== last.showSurfaceLocalAxes ||
+        store.showSolidLocalAxes !== last.showSolidLocalAxes
       // 面显示模式（P157）：纯视图状态，只重画面层，不重建框架、不重新求解。
       const surfaceModeChanged = store.surfaceDisplayMode !== last.surfaceDisplayMode
       const labelsToggle = store.showLabels !== last.showLabels
@@ -8462,6 +8895,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         displayMode: store.displayMode,
         solidDisplayMode: store.solidDisplayMode,
         showNodes: store.showNodes !== false,
+        showNodeLocalAxes: store.showNodeLocalAxes,
+        showFrameLocalAxes: store.showFrameLocalAxes,
+        showSurfaceLocalAxes: store.showSurfaceLocalAxes,
+        showSolidLocalAxes: store.showSolidLocalAxes,
         showPointLoads: store.showPointLoads,
         showFrameLoads: store.showFrameLoads,
         showSurfaceLoads: store.showSurfaceLoads,
@@ -8567,6 +9004,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         selection: fullModelRebuild || (!fullModelRebuild && selectionChanged),
         visibility: !fullModelRebuild && ghostToggle,
       }
+      // 局部轴批次不在 provider 里：它跟随模型的隐藏/显示口径，但有自己的
+      // 四个开关；全量重建、结果视图切换、面显示切换或开关变化时重算。
+      const localAxesRebuild =
+        fullModelRebuild || viewChanged || surfaceModeChanged || localAxesToggled
       try {
         // 候选缓存按引用失效；主动清一次是为了覆盖"同一数组引用被就地改写"
         // 的防御路径（正常编辑会整份替换数组，引用比较即可）。
@@ -8589,8 +9030,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const message = error instanceof Error ? error.message : String(error)
         warnOnce(t('struct.viewport.rebuild-warning', { message }))
       }
-      // 相机放在重建之后：fit all 用的是刚更新的场景包围盒。解锁后画布只剩
-      // 原始结构，相机因此不会停在旧变形图/缩放态。
+      // 局部轴先按新场景重建，再 fit：fit 用的是刚更新的包围盒。解锁后
+      // 画布只剩原始结构，相机因此不会停在旧变形图/缩放态。
+      if (localAxesRebuild) rebuildLocalAxes()
       if (cameraReset) fitToView('all', true)
       renderLegend()
       renderNotes()
@@ -9060,6 +9502,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       solidDiagnostics: solidDiagnosticsSnapshot,
       loadDiagnostics: loadDiagnosticsSnapshot,
       linkDiagnostics: linkDiagnosticsSnapshot,
+      localAxisDiagnostics: localAxisDiagnosticsSnapshot,
       resultColorDiagnostics: resultColorDiagnosticsSnapshot,
       memberScreenPoint: (id) => memberScreenPointOf(id),
       nodeScreenPoint: (point) => nodeScreenPointOf(point),
