@@ -41,7 +41,7 @@ import type {
   TimeHistoryOutcome,
 } from '@building-in-one/bio-struct-analysis'
 
-import type { StructModelStore } from '@building-in-one/bio-struct-model'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import type {
   AnalysisRun,
@@ -3631,6 +3631,39 @@ test('derivation / derivedModel：同一 revision 共用同一份 IR 缓存，�
   const afterOpen = workbench.derivedModel()
   assert.ok(afterOpen !== undefined)
   assert.notEqual(afterOpen.model, afterEdit.model)
+})
+
+test('derivation：只读出口直接消费 v7（derive 1 次、store.snapshot 0 次）', () => {
+  const { workbench } = createHarness()
+  workbench.open(beamDocument())
+
+  // 计数桩：`derivation()` 是只读出口，它必须走 `store.deriveReadOnly()`，
+  // 且**不得**再调 `store.snapshot()`（后者会触发整份 v6 投影 / `toV6View`）。
+  // 这是 Phase 4 的唯一性能判据，光看输出形状断言不出来。
+  const originalSnapshot = StructModelStore.prototype.snapshot
+  const originalDeriveReadOnly = StructModelStore.prototype.deriveReadOnly
+  let snapshots = 0
+  let readOnlyDerivations = 0
+  StructModelStore.prototype.snapshot = function (this: StructModelStore) {
+    snapshots += 1
+    return originalSnapshot.call(this)
+  }
+  StructModelStore.prototype.deriveReadOnly = function (
+    this: StructModelStore,
+    rules?: Parameters<StructModelStore['deriveReadOnly']>[0],
+  ) {
+    readOnlyDerivations += 1
+    return originalDeriveReadOnly.call(this, rules)
+  }
+  try {
+    workbench.derivation()
+  } finally {
+    StructModelStore.prototype.snapshot = originalSnapshot
+    StructModelStore.prototype.deriveReadOnly = originalDeriveReadOnly
+  }
+
+  assert.equal(readOnlyDerivations, 1, '只读读路径必须只派生一次')
+  assert.equal(snapshots, 0, '只读派生不得再投影 v6 视图（snapshot / toV6View）')
 })
 
 test('derivation：analysisBlocked 时抛可操作错误；derivedModel 仍折成 undefined', () => {
