@@ -403,8 +403,8 @@ try {
   expect(runState.result.systemChecks.some((check) => check.id === 'gb50011-2010.5.5.1-drift' && check.status === 'skipped'), 'M3 层间位移明确 skipped（体系验算后置）')
 
   /* ── M4：面板控制项 / 结果表 / 云图 / 导出 ─────────────── */
-  // P331：`steel.results` 打开的是「结果表」页签（运行验算不再自动弹控制项）。
-  // 先切回「控制项」再验证每构件控制行。
+  // P333 起 `steel.results` 打开**默认停在「控制项」**（运行验算不自动弹任何结果）。
+  // 这里点一次「控制项」是幂等的：确保从别处回来时也停在控制项再取数。
   await page.locator('.bio-steel-dialog-shell .bio-steel-tab', { hasText: '控制项' }).click()
   await queryResults()
   await wait(300)

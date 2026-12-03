@@ -427,8 +427,8 @@ try {
   expect(runState.result.systemChecks.some((check) => check.id === 'concrete.system.second-order' && check.status === 'skipped'), 'M3 二阶效应明确 skipped')
 
   /* ── M4：面板控制项 / 结果表 / 云图 / 导出 ─────────────── */
-  // P331：`concrete.results` 打开的是「结果表」页签（运行验算不再自动弹控制项）。
-  // 先切回「控制项」再验证每构件控制行。
+  // P333 起 `concrete.results` 打开**默认停在「控制项」**（运行验算不自动弹任何结果）。
+  // 这里点一次「控制项」是幂等的：确保从别处回来时也停在控制项再取数。
   await page.locator('.bio-concrete-dialog .bio-concrete-tab', { hasText: '控制项' }).click()
   await queryResults()
   await wait(300)
