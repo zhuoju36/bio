@@ -129,13 +129,15 @@ export const workbenchMessages = {
     'workbench.lock.auto-unlocked': '文档已替换，模型锁已自动解除（锁只属于旧模型）。',
     'workbench.lock.blocked': '模型已锁定：解锁后才能{action}（点状态栏最左侧的「解锁」按钮）。',
     'workbench.lock.blocked-solving': '求解进行中，暂时不能{action}：等本次请求结束后再试。服务端无法中途取消。',
-    // P161：状态栏常驻「模型单位」项。它是**显示口径的说明**，不是可切换的设置；
-    // 单位符号（m / kN / kN·m）不翻译，中英只改前缀与说明。
+    // P161/P12：状态栏常驻「模型单位」项。点击弹出向上菜单，选一个组合
+    // （力/长度/温度/应力一起切换）；单位符号（m / kN / kN·m）不翻译。
     'workbench.units.status': '单位：{length} · {force}',
     'workbench.units.status-title':
       '模型内部按 SI 存储（长度 m、力 N、力矩 N·m）；界面按当前单位系统显示：' +
       '长度 {length}、力 {force}、弯矩 {moment}、应力 {stress}。' +
-      '在「设置 → 显示 → 结果显示单位」切换；只改显示，不改文档、不重新求解。',
+      '点击状态栏的单位按钮选择组合，也可在「设置 → 显示 → 结果显示单位」切换；' +
+      '只改显示，不改文档、不重新求解。',
+    'workbench.units.menu': '选择显示单位组合',
     // P339：状态栏锁定按钮右侧的选择分类计数。无选中时显示 0，不隐藏按钮
     // （隐藏会让状态栏左右跳动，用户也看不出"计数还在，只是没有选中"）。
     'workbench.selection.status': '选中：节点 {nodes} · 框架 {frames} · 面 {surfaces} · 体块 {solids}',
@@ -3127,8 +3129,10 @@ export const workbenchMessages = {
     'workbench.units.status': 'Units: {length} · {force}', // needs-review
     'workbench.units.status-title':
       'The model is stored in SI (length m, force N, moment N·m); the UI shows length in {length}, force in {force}, ' +
-      'moment in {moment} and stress in {stress}. Switch it in Settings → Display → Result units; ' +
-      'this only changes the display, not the document, and does not re-solve.', // needs-review
+      'moment in {moment} and stress in {stress}. Click the units button in the status bar to choose a combination, ' +
+      'or switch it in Settings → Display → Result units; this only changes the display, not the document, ' +
+      'and does not re-solve.', // needs-review
+    'workbench.units.menu': 'Choose display unit combination', // needs-review
     'workbench.selection.status': 'Selected: nodes {nodes} · frames {frames} · surfaces {surfaces} · solids {solids}', // needs-review
     'workbench.selection.status-title':
       'Counts of the current selection by category (nodes / frames / surfaces / solids). Hidden objects are removed from the selection, so these are the objects you can still act on.', // needs-review

@@ -170,7 +170,7 @@ test('面板：点击模型树构件 → 属性面板显示该构件的紧凑字
   assert.match(text, /物理/)
   assert.match(text, /荷载/)
   assert.match(text, /宽 300 mm × 高 600 mm/)
-  assert.match(text, /3e7 kPa/)
+  assert.match(text, /3e\+7 kPa/)
   assert.match(text, /端部释放/)
   const blocks = collectElements(
     properties.container,
@@ -256,7 +256,7 @@ test('事件：struct/result-changed 后结果面板显示选中结点的新数�
   source.setResult(nextRun, false)
   source.emit(STRUCT_EVENTS.resultChanged, { run: nextRun })
 
-  assert.match(container.textContent, /2\.1e-4 m/)
+  assert.match(container.textContent, /-?0\.00021 m/)
   assert.doesNotMatch(container.textContent, /7\.5e-5 m/)
 })
 
