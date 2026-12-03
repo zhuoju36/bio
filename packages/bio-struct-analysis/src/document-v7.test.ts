@@ -817,6 +817,141 @@ test('v7 校验：非法 / 缺失输入只报问题，不抛异常（畸形文�
   assert.ok(codes.includes('next-joint-id-invalid'))
 })
 
+test('v7 校验：截面引用存在性 + 类型兼容（框架 / 面不能互换）+ solid 不读截面', () => {
+  const base = migratedDoc()
+
+  // 框架构件引用不存在的框架截面。
+  const dangling = withMembers(base, (member) =>
+    member.id === 1 ? { ...member, sectionId: 999 } : member,
+  )
+  const danglingReport = v7Report(dangling)
+  const missing = danglingReport.issues.find((issue) => issue.code === 'member-section-missing')
+  assert.ok(missing, '引用了不存在的截面必须报 member-section-missing')
+  assert.equal(missing.severity, 'error')
+  assert.equal(missing.subject, 1)
+  assert.match(missing.message, /999/u)
+
+  // 框架构件引用**面截面** 2 → 类型不匹配（不是"不存在"）。
+  const wrongKind = withMembers(base, (member) =>
+    member.id === 1 ? { ...member, sectionId: 2 } : member,
+  )
+  const mismatch = codesInV7(wrongKind)
+  assert.ok(mismatch.includes('section-kind-mismatch'), `实际 ${mismatch.join('、')}`)
+  assert.equal(mismatch.includes('member-section-missing'), false, '找到了但类别不对，不能报成"不存在"')
+
+  // 面构件引用框架截面 1 → 同一条规则的另一侧。
+  const surfaceWrong = withMembers(base, (member) =>
+    member.id === 4 ? { ...member, sectionId: 1 } : member,
+  )
+  assert.ok(codesInV7(surfaceWrong).includes('section-kind-mismatch'))
+
+  // solid 不读截面：带 sectionId 只警告（不静默忽略，也不能当成引用错误）。
+  const solidSection = withMembers(base, (member) =>
+    member.id === 5 ? { ...member, sectionId: 1 } : member,
+  )
+  const solidReport = v7Report(solidSection)
+  const ignored = solidReport.issues.find((issue) => issue.code === 'member-section-ignored')
+  assert.ok(ignored, 'solid 带 sectionId 必须报 member-section-ignored')
+  assert.equal(ignored.severity, 'warning')
+})
+
+test('v7 校验：材料引用缺失 / 悬空，以及与自重联动的级别', () => {
+  const base = migratedDoc()
+  // 去掉构件 1 的 materialId（exactOptionalPropertyTypes 下不能显式写 undefined）。
+  const withoutMaterial = (member: DocumentMemberV7): DocumentMemberV7 => {
+    if (member.id !== 1) return member
+    const { materialId: _materialId, ...rest } = member
+    return rest
+  }
+
+  // 夹具里「恒载」selfWeightMultiplier=1 且被工况引用 → 缺材料是 error。
+  const noMaterial = withMembers(base, withoutMaterial)
+  const missing = v7Report(noMaterial).issues.find(
+    (issue) => issue.code === 'member-material-missing',
+  )
+  assert.ok(missing, '缺 materialId 必须报 member-material-missing')
+  assert.equal(missing.severity, 'error', '启用自重时缺材料密度会让自重变成 0，必须 error')
+
+  // 没有启用自重的文档里，缺材料仍是 warning（派生会在求解时报，但文档本身可打开）。
+  const withoutGravity = { ...migratedDoc(), loadCases: [] }
+  const noMaterialNoGravity = v7Report(withMembers(withoutGravity, withoutMaterial)).issues.find(
+    (issue) => issue.code === 'member-material-missing',
+  )
+  assert.equal(noMaterialNoGravity?.severity, 'warning')
+
+  // 引用了不存在的材料 → material-missing（error）；link 不需要材料，不误报。
+  const danglingMaterial = withMembers(base, (member) =>
+    member.id === 1 ? { ...member, materialId: 999 } : member,
+  )
+  assert.ok(codesInV7(danglingMaterial).includes('material-missing'))
+  const link = base.members.find((member) => member.kind === 'link')
+  assert.ok(link, '夹具包含一条 link')
+  assert.equal(
+    v7Report(base).issues.some(
+      (issue) => issue.code === 'member-material-missing' && issue.subject === link.id,
+    ),
+    false,
+    'link 没有材料不是问题',
+  )
+})
+
+test('v7 校验：变截面桩号引用不存在的框架截面 → member-section-missing', () => {
+  const base = migratedDoc()
+  const doc = withMembers(base, (member) =>
+    member.id === 1
+      ? {
+          ...member,
+          taper: {
+            kind: 'linear' as const,
+            stations: [
+              { at: 0, sectionId: 999 },
+              { at: 1, sectionId: 1 },
+            ],
+          },
+        }
+      : member,
+  )
+  const report = v7Report(doc)
+  const issue = report.issues.find((candidate) => candidate.code === 'member-section-missing')
+  assert.ok(issue, '变截面桩号引用悬空截面必须报 member-section-missing')
+  assert.match(issue.message, /taper\.stations\[0\]/u)
+})
+
+test('v7 校验：刚性连接锚到孤立 joint → rigid-link-anchor-missing（派生建不出结点）', () => {
+  const base = migratedDoc()
+  const doc: ProjectDocumentV7 = {
+    ...base,
+    nextJointId: 16,
+    // joint 15 不属于任何构件 → 派生不会给它建结点，MPC 无处可落。
+    joints: [...base.joints, { id: 15, coords: [50, 50, 50] }],
+    rigidLinks: [{ id: 12, master: base.joints[0]!.id, slave: 15 }],
+    nextId: 13,
+  }
+  const codes = codesInV7(doc)
+  assert.ok(codes.includes('rigid-link-anchor-missing'), `实际 ${codes.join('、')}`)
+})
+
+test('v7 校验：Link 两端同 joint（自连接）只 warning，不是 error', () => {
+  const base = migratedDoc()
+  const link = base.members.find((member) => member.kind === 'link')
+  assert.ok(link, '夹具包含一条 link')
+  const first = link.joints[0]
+  assert.ok(first !== undefined)
+  const doc = withMembers(base, (member) =>
+    member.kind === 'link' ? { ...member, joints: [first, first] } : member,
+  )
+  const report = v7Report(doc)
+  assert.equal(report.ok, true, '自连接不能让整份文档不可派生')
+  const warning = report.issues.find((issue) => issue.code === 'link-self-connection')
+  assert.ok(warning, '自连接必须报 link-self-connection')
+  assert.equal(warning.severity, 'warning')
+  assert.equal(
+    report.issues.some((issue) => issue.code === 'member-joint-duplicate'),
+    false,
+    '自连接不能同时报成"重复 joint" error',
+  )
+})
+
 /* ─────────────────── 只读视图：找不到锚点不造假 ─────────────────── */
 
 test('toV6View：支座锚在孤立 joint 上时报 issue 并丢弃，不造假锚点', () => {
