@@ -29,7 +29,7 @@ import {
   statusBadge,
 } from '../case-tree.js'
 import { createWorkbenchStore } from '../store.js'
-import { createStubDocument, findByClass } from './dom-stub.js'
+import { createStubDocument, findByClass, findByTag } from './dom-stub.js'
 import { v4Document, v4Run } from './fixtures.js'
 
 /* ─────────────────────────── 替身 ─────────────────────────── */
@@ -394,7 +394,11 @@ test('面板：动作按钮常显在工况名同行最右；有结果的工况�
   const buttons = findByClass(row, 'bio-case-action')
   assert.equal(buttons.length, 1, '一行只放当前唯一有意义的动作')
   assert.match(buttons[0].className, /bio-case-delete-result/)
-  assert.equal(buttons[0].textContent, t('workbench.case-tree.delete-result'))
+  // icon-only：没有可见文字，动作名在 aria-label；悬停提示仍是原来的 hint。
+  assert.equal(buttons[0].textContent, '')
+  assert.equal(buttons[0].getAttribute('aria-label'), t('workbench.case-tree.delete-result'))
+  assert.equal(findByTag(buttons[0], 'svg').length, 1, '按钮里必须有一个 SVG 图标')
+  assert.equal(buttons[0].title, t('workbench.case-tree.delete-result-hint'))
   buttons[0].dispatch('click')
   await flush()
   assert.deepEqual(source.calls.deleteCaseResult, [t('workbench.dead')])
@@ -407,9 +411,29 @@ test('面板：没有结果的工况给「运行此工况」；不再有「删�
   const buttons = findByClass(row, 'bio-case-action')
   assert.equal(buttons.length, 1)
   assert.match(buttons[0].className, /bio-case-run/)
-  assert.equal(buttons[0].textContent, t('workbench.case-tree.run'))
+  assert.equal(buttons[0].textContent, '')
+  assert.equal(buttons[0].getAttribute('aria-label'), t('workbench.case-tree.run'))
+  assert.equal(findByTag(buttons[0], 'svg').length, 1)
+  assert.equal(buttons[0].title, t('workbench.case-tree.run-hint'))
   // 删工况不再从树行入口（仍可在工况对话框里删）。全树不应出现这类按钮。
   assert.equal(findByClass(container, 'bio-case-delete').length, 0)
+})
+
+test('面板：运行中的工况禁用图标按钮，aria-label 随状态切换、点击不派发', async () => {
+  const run = v4Run()
+  run.result.statuses[t('workbench.case.type.modal')] = 'running'
+  const { container, notifications } = await mountTree({ run })
+  const row = nodeRow(container, t('workbench.case.type.modal'))
+  const button = findByClass(row, 'bio-case-run')[0]
+  assert.ok(button, '运行按钮仍在，只是禁用')
+  assert.equal(button.disabled, true)
+  assert.match(button.style.cssText, /opacity:\.5/, '禁用态样式不变')
+  assert.equal(button.textContent, '')
+  assert.equal(button.getAttribute('aria-label'), t('workbench.case-tree.running'))
+  assert.equal(findByTag(button, 'svg').length, 1)
+  button.dispatch('click')
+  await flush()
+  assert.deepEqual(notifications, [], '禁用时点击不派发、也不弹“没有处理方”')
 })
 
 test('面板：行内「运行此工况」派发 bio:struct-run-case（由分析命令接管 busy 闸门）', async () => {

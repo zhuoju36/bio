@@ -43,6 +43,7 @@ import {
 } from './analysis-status.js'
 import { readStages } from './stages.js'
 import { CASE_SET_EVENT } from './case-commands.js'
+import { formatDisplayNumber } from './display-number.js'
 import { t } from './i18n.js'
 import {
   createSolveSession,
@@ -162,7 +163,8 @@ export function formatModelCheckMessage(issues) {
  * @param {number} [issueCount] 文档校验问题数；`undefined` = 不知道
  */
 export function formatSolveStatus(elapsedMs, issueCount) {
-  const ms = finiteNumber(elapsedMs) === undefined ? '—' : String(Math.round(elapsedMs))
+  const ms =
+    finiteNumber(elapsedMs) === undefined ? '—' : formatDisplayNumber(Math.round(elapsedMs))
   const parts = [t('workbench.analysis.solve-ms', { ms })]
   if (Number.isInteger(issueCount) && issueCount >= 0) {
     parts.push(t('status.issueCount', { count: issueCount }))

@@ -1,18 +1,22 @@
 /**
- * 显示层「小数量级归零」的判定（视口 HUD / 画布提示 / 平衡校核共用）。
+ * 显示层数值格式化的**唯一实现**（视口色标 / HUD / 工作台面板 / 状态栏 / toast）。
  *
- * 用户裁决：`2.9e-11` 这类求解器残差在前端显示成 0 即可。
- * 阈值 **1e-9 以 SI（N / N·m / m / rad）计**——换算到 kN/mm 后阈值会变
- * （1e-9 N = 1e-12 kN），拿显示值比较会让同一条规则在不同量纲下不一致。
+ * 两件事：
  *
- * ## 为什么不 import 工作台的那个 displayNumber()
+ *  1. **小数量级归零**（`isNegligible` / `zeroText`）：用户裁决 `2.9e-11` 这类
+ *     求解器残差在前端显示成 0 即可。阈值 **1e-9 以 SI（N / N·m / m / rad）计**
+ *     ——换算到 kN/mm 后阈值会变（1e-9 N = 1e-12 kN），拿显示值比较会让同一条
+ *     规则在不同量纲下不一致。
+ *  2. **全局数字位数控制**（`formatDisplayNumber`）：默认最多 6 位有效数字，
+ *     `|v| ≥ 1e6` 或 `|v| < 1e-4` 时改用科学计数法，避免长数字撑破表格/色标。
  *
- * 完整格式化（有效数字 / NaN 标注 / epsilon 可覆盖）在
- * `bio-plugin-struct-workbench/client/units.js` 的 `displayNumber()`：工作台
- * 是面板/表格的显示层。视口（`bio-plugin-struct`）与工作台是两个独立的客户端
- * 插件（换 profile 可能只装一个，见 ADR-0012），仓库里**没有**客户端插件互相
- * import 生产代码的先例。所以这里只保留视口真正需要的两条：阈值判定与
- * `0.000` 文案；阈值是同一个产品裁决，两个包各用测试钉住，改动必须一起改。
+ * ## 为什么实现住在结构插件而不是工作台
+ *
+ * 视口（`bio-plugin-struct`）与工作台是两个客户端插件（换 profile 可能只装一个，
+ * 见 ADR-0012），但工作台已经单向依赖结构插件的 `units.js`（单位换算只允许
+ * 一份实现）。数值格式化和单位一样是**跨面板的显示口径**，所以实现放在结构
+ * 插件、工作台 `client/display-number.js` 只 re-export；反向依赖会让只装视口的
+ * profile 也拖上工作台。
  *
  * 只影响显示：store / 求解结果 / CSV 导出仍用原始数值。
  */
@@ -96,4 +100,76 @@ export function formatCoordinate(value) {
   const rounded = Number(value.toFixed(COORDINATE_DECIMALS))
   // `Number.isFinite` 已排除 NaN；四舍五入可能把负数变成 -0（例如 -0.04）。
   return rounded === 0 ? '0.0' : rounded.toFixed(COORDINATE_DECIMALS)
+}
+
+/** 默认最大有效位数：6 位足够工程读数，又能把表格列宽限制在可预期范围内。 */
+export const DISPLAY_SIGNIFICANT_DIGITS = 6
+
+/** 改用科学计数法的上界（含）：`|v| ≥ 1e6`。 */
+export const DISPLAY_SCIENTIFIC_HIGH = 1e6
+
+/** 改用科学计数法的下界（不含）：`0 < |v| < 1e-4`。 */
+export const DISPLAY_SCIENTIFIC_LOW = 1e-4
+
+/**
+ * 科学计数法去掉尾零，但保留指数的正负号（`1.00000e+6` → `1e+6`）。
+ *
+ * 与 `units.js` 旧 `trimExponential` 的差别：旧实现把 `e+6` 改写成 `e6`；
+ * 这里保留 `+`，因为这是面向用户的统一显示口径（与 `toExponential()` 一致，
+ * 也便于用户一眼区分 1e+6 与 1e-6）。
+ */
+function trimScientificZeros(text) {
+  const [mantissa = '', exponent = ''] = text.split('e')
+  const trimmed = mantissa.includes('.')
+    ? mantissa.replace(/0+$/, '').replace(/\.$/, '')
+    : mantissa
+  return `${trimmed === '' || trimmed === '-' ? '0' : trimmed}e${exponent}`
+}
+
+/**
+ * **唯一**的显示层数字格式化函数。
+ *
+ * 规则（顺序即契约）：
+ *
+ *  1. `typeof value !== 'number'` / `NaN` / `±Infinity` → `"—"`：数据坏了要显式
+ *     说明，不能伪装成 0，也不能把 `Infinity` 撑进表格。
+ *  2. `-0` 按 `0` 显示（负零不是有效读数）。
+ *  3. `0 < |value| < epsilon` → `"0"`（可选；默认不启用，调用方按 SI 阈值传入）。
+ *  4. `0` → `"0"`。
+ *  5. `|value| ≥ 1e6` 或 `|value| < 1e-4` → 科学计数法（`1.23457e+7`）。
+ *  6. 其余按十进制显示，最多 `significantDigits` 位有效数字，去掉无意义尾零。
+ *  7. `unit` 非空时拼成 `"<数值> <单位>"`（单位只做拼接，本函数不做换算）。
+ *
+ * @param {unknown} value 已经换算到显示单位后的数值（本函数不做单位换算）
+ * @param {object} [options]
+ * @param {number} [options.significantDigits=6] 最大有效位数（≥ 1 的整数）
+ * @param {string} [options.unit=''] 单位符号；非空时拼在数值后面
+ * @param {number} [options.epsilon=0] 小于该绝对值时按 0 显示（SI 口径传入）
+ * @returns {string}
+ */
+export function formatDisplayNumber(value, options = {}) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+
+  const {
+    significantDigits = DISPLAY_SIGNIFICANT_DIGITS,
+    unit = '',
+    epsilon = 0,
+  } = options ?? {}
+  const digits =
+    Number.isInteger(significantDigits) && significantDigits >= 1 && significantDigits <= 21
+      ? significantDigits
+      : DISPLAY_SIGNIFICANT_DIGITS
+  const threshold = typeof epsilon === 'number' && Number.isFinite(epsilon) && epsilon > 0 ? epsilon : 0
+  const suffix = typeof unit === 'string' && unit !== '' ? ` ${unit}` : ''
+  const normalised = Object.is(value, -0) ? 0 : value
+
+  // `-0` 与显式 0 走同一条路径；可选 epsilon 只影响"小到看不见"的非零值。
+  if (normalised === 0 || Math.abs(normalised) < threshold) return `0${suffix}`
+
+  const abs = Math.abs(normalised)
+  const text =
+    abs >= DISPLAY_SCIENTIFIC_HIGH || abs < DISPLAY_SCIENTIFIC_LOW
+      ? trimScientificZeros(normalised.toExponential(digits - 1))
+      : String(Number(normalised.toPrecision(digits)))
+  return `${text}${suffix}`
 }

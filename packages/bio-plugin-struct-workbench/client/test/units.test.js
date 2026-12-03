@@ -69,7 +69,7 @@ test('缺省 kN-m：长度 m、力 kN、弯矩 kN·m、应力 kPa', () => {
     assert.equal(toDisplayMoment(12_000), '12 kN·m')
     assert.equal(toDisplayLineLoad(5_000), '5 kN/m')
     assert.equal(toDisplaySurfaceLoad(2_000), '2 kN/m²')
-    assert.equal(toDisplayModulus(3e10), '3e7 kPa')
+    assert.equal(toDisplayModulus(3e10), '3e+7 kPa')
     assert.equal(momentUnit(), 'kN·m')
     assert.equal(stressUnit(), 'kPa')
   })
@@ -81,13 +81,13 @@ test('N-mm：长度 mm、力 N、弯矩 N·mm、应力 MPa（全部由组合派�
     assert.equal(toDisplayLength(4), '4000 mm')
     assert.equal(toDisplayLength(7.5e-5), '0.075 mm')
     assert.equal(toDisplayForce(60_000), '60000 N')
-    assert.equal(toDisplayMoment(12_000), '1.2e7 N·mm')
+    assert.equal(toDisplayMoment(12_000), '1.2e+7 N·mm')
     assert.equal(toDisplayLineLoad(5_000), '5 N/mm')
     assert.equal(toDisplaySurfaceLoad(2_000), '0.002 N/mm²')
     assert.equal(toDisplayModulus(3e10), '30000 MPa')
     assert.equal(toDisplayMeasure(0.3, 'm'), '300 mm')
     assert.equal(toDisplayMeasure(60000, 'N'), '60000 N')
-    assert.equal(toDisplayMeasure(12000, 'N·m'), '1.2e7 N·mm')
+    assert.equal(toDisplayMeasure(12000, 'N·m'), '1.2e+7 N·mm')
   })
 })
 
@@ -103,7 +103,7 @@ test('kN-mm：弯矩 kN·mm、应力 GPa；N-m：力 N、应力 Pa', () => {
     assert.equal(toDisplayForce(60_000), '60000 N')
     assert.equal(toDisplayLength(0.3), '0.3 m')
     assert.equal(toDisplayMoment(12_000), '12000 N·m')
-    assert.equal(toDisplayModulus(3e10), '3e10 Pa')
+    assert.equal(toDisplayModulus(3e10), '3e+10 Pa')
   })
 })
 
@@ -164,9 +164,10 @@ test('长度：非有限值显示破折号，不显示 NaN/Infinity', () => {
   assert.equal(toDisplayLength(null), '—')
 })
 
-test('转角：7.6e-4 rad 用科学计数法，避免抄错零', () => {
-  assert.equal(toDisplayRotation(7.6e-4), '7.6e-4 rad')
-  assert.equal(toDisplayRotation(0.0012), '1.2e-3 rad')
+test('转角：统一走全局位数规则，< 1e-4 才用科学计数法', () => {
+  assert.equal(toDisplayRotation(7.6e-4), '0.00076 rad')
+  assert.equal(toDisplayRotation(0.0012), '0.0012 rad')
+  assert.equal(toDisplayRotation(1e-5), '1e-5 rad')
   assert.equal(toDisplayRotation(0), '0 rad')
   assert.equal(toDisplayRotation(undefined), '—')
 })
@@ -177,7 +178,7 @@ test('密度保持 kg/m³，不做单位换算', () => {
 })
 
 test('toDisplayMeasure 按结果自带单位选择换算，不假定一定是长度', () => {
-  assert.equal(toDisplayMeasure(0.0008, 'rad'), '8e-4 rad')
+  assert.equal(toDisplayMeasure(0.0008, 'rad'), '0.0008 rad')
   assert.equal(toDisplayMeasure(1.5, undefined), '1.5')
   assert.equal(toDisplayMeasure(1.5, 'kN'), '1.5 kN')
   assert.equal(toDisplayMeasure(Number.NaN, 'rad'), '—')
@@ -186,8 +187,8 @@ test('toDisplayMeasure 按结果自带单位选择换算，不假定一定是长
 test('formatNumber：大数/小数用指数、常规区间的整数不带小数尾巴', () => {
   assert.equal(formatNumber(300), '300')
   assert.equal(formatNumber(0.075), '0.075')
-  assert.equal(formatNumber(1234567), '1.23457e6')
-  assert.equal(formatNumber(0.0001234567), '1.23457e-4')
+  assert.equal(formatNumber(1234567), '1.23457e+6')
+  assert.equal(formatNumber(0.0001234567), '0.000123457')
   assert.equal(formatNumber(0), '0')
 })
 

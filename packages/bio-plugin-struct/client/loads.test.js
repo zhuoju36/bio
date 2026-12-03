@@ -208,7 +208,7 @@ test('formatMagnitude：按当前单位系统换算（缺省 kN-m）', () => {
   assert.equal(formatMagnitude(-2500, 'N'), '-2.5 kN')
   assert.equal(formatMagnitude(500, 'N'), '0.5 kN')
   assert.equal(formatMagnitude(12_500, 'N/m'), '12.5 kN/m')
-  assert.equal(formatMagnitude(0.5, 'N'), '5e-4 kN')
+  assert.equal(formatMagnitude(0.5, 'N'), '0.0005 kN')
   assert.equal(formatMagnitude(0, 'N/m²'), '0 kN/m²')
   assert.equal(formatMagnitude(Number.NaN, 'N'), '—')
   assert.equal(formatMagnitude(125_000, 'N·m'), '125 kN·m')
