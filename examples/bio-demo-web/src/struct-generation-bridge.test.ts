@@ -83,7 +83,7 @@ function createFakeFetch(
 
 /** 生成成功的服务端响应（形状与 `POST /api/struct/generate` 一致）。 */
 const GENERATE_OK = {
-  document: { formatVersion: 3, name: '新工程', members: [] },
+  document: { formatVersion: 7, name: '新工程', members: [] },
   report: { nodes: 48, members: 87, supports: 12, slabs: 0, stories: 3, notes: [] },
   analysisBlocked: false,
 }
@@ -376,7 +376,7 @@ test('parseHistoryState：fail-closed 读两栈，标签只接受非空字符串
 test('数据源 history getter：读快照里的 history；reset 后回到"两栈都空"', async () => {
   const source = createStructWorkbenchSource({
     load: async () => ({
-      document: { formatVersion: 4, name: '门式刚架', members: [] },
+      document: { formatVersion: 7, name: '门式刚架', members: [] },
       history: { canUndo: true, canRedo: false, undoLabel: '修改构件 B1（#2）的细分段数' },
     }),
   })

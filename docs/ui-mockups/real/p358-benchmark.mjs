@@ -46,22 +46,23 @@ const note = (line) => console.log(line)
 
 /** 与验收脚本同一份 N 构件文档（每根独立竖向框架，1 m 间距）。 */
 function syntheticDocument(n) {
+  const joints = []
   const members = []
   for (let index = 0; index < n; index += 1) {
     const x = index
+    const i = index * 2 + 1
+    const j = index * 2 + 2
+    joints.push({ id: i, coords: [x, 0, 0] }, { id: j, coords: [x, 0, 3.6] })
     members.push({
       id: index + 1,
       kind: 'frame',
       sectionId: 1,
       materialId: 1,
-      points: [
-        [x, 0, 0],
-        [x, 0, 3.6],
-      ],
+      joints: [i, j],
     })
   }
   return {
-    formatVersion: 6,
+    formatVersion: 7,
     guid: `P358BENCH${String(n).padStart(4, '0')}AAAAAAAA`,
     name: `P358 批量删除 ${n}`,
     units: 'SI',
@@ -69,6 +70,8 @@ function syntheticDocument(n) {
     specializations: [],
     codes: [],
     nextId: n + 1,
+    nextJointId: n * 2 + 1,
+    joints,
     members,
     frameSections: [{ id: 1, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
     surfaceSections: [],

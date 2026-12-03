@@ -161,6 +161,18 @@ async function waitForServer(timeoutMs) {
 
 /* ─────────────────── 夹具：五类对象都有 ─────────────────── */
 
+/** 往 v7 文档里追加 joints（夹具坐标 → joint id），返回按顺序的 id。 */
+function addJoints(document, points) {
+  const ids = []
+  for (const coords of points) {
+    const id = document.nextJointId
+    document.joints.push({ id, coords })
+    document.nextJointId = id + 1
+    ids.push(id)
+  }
+  return ids
+}
+
 /** 在门式刚架上补面 / 面截面 / 体块 / 连接 / 第二材料（与 p137 同一夹具）。 */
 function acceptanceDocument() {
   const workspace = buildWorkspace(WORKSPACE)
@@ -182,27 +194,19 @@ function acceptanceDocument() {
       name: 'S1',
       sectionId: 60,
       materialId: material.id,
-      points: [
-        [10, 0, 0],
-        [11, 1, 0],
-      ],
-      corners: [
+      joints: addJoints(document, [
         [10, 0, 0],
         [11, 0, 0],
         [11, 1, 0],
         [10, 1, 0],
-      ],
+      ]),
     },
     {
       id: 6,
       kind: 'solid',
       name: 'V1',
       materialId: material.id,
-      points: [
-        [20, 0, 0],
-        [20, 1, 1],
-      ],
-      vertices: [
+      joints: addJoints(document, [
         [20, 0, 0],
         [21, 0, 0],
         [21, 1, 0],
@@ -211,20 +215,20 @@ function acceptanceDocument() {
         [21, 0, 1],
         [21, 1, 1],
         [20, 1, 1],
-      ],
+      ]),
     },
   )
-  document.links = [
-    {
-      id: 12,
-      name: 'L1',
-      positions: [
-        [30, 0, 0],
-        [30, 0, 1],
-      ],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
-    },
-  ]
+  // v7：连接并入 members（kind:'link'），用 joints + stiffness 表达。
+  document.members.push({
+    id: 12,
+    kind: 'link',
+    name: 'L1',
+    joints: addJoints(document, [
+      [30, 0, 0],
+      [30, 0, 1],
+    ]),
+    stiffness: [0, 0, 1e6, 0, 0, 0],
+  })
   document.nextId = 100
   return document
 }

@@ -25,7 +25,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { migrateV6ToV7, toV6View } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -161,27 +160,69 @@ const NEXT_ID = 1_000_000
 /** 基准文档（从 /api/state 取），只保留与求解无关的公共字段。 */
 let baseDocument = null
 
-/** 用给定成员 / 支座 / 样式 / 工况组一份 P4.2b 文档。 */
+/**
+ * 用给定成员 / 支座 / 样式 / 工况组一份 **v7** 文档。
+ *
+ * 夹具里的几何仍用坐标写（可读性最好），但这里在脚本边界一次性映射成
+ * `joints` + `members[].joints`；不再走产品迁移层，打开的就是 v7。
+ */
 function buildDocument({ members, supports = [], patterns = [], loadCases = [] }) {
-  // 夹具按 v6 几何构造（points / corners / member-end 支座），再走产品自己的
-  // v6 → v7 迁移：写接口只收 v7，几何不能靠"在 v7 文档上塞 points"生效。
-  const baseV6 = toV6View(baseDocument)
-  const v6 = {
-    ...baseV6,
-    formatVersion: 6,
-    members,
-    links: [],
+  const joints = []
+  const jointIdByKey = new Map()
+  const jointIdOf = (point) => {
+    // 夹具坐标来自同一批表达式；按 1e-6 量化即可让共享端点落到同一个 joint。
+    const key = point.map((value) => Number(value).toFixed(6)).join(',')
+    let id = jointIdByKey.get(key)
+    if (id === undefined) {
+      id = joints.length + 1
+      jointIdByKey.set(key, id)
+      joints.push({ id, coords: point })
+    }
+    return id
+  }
+  const v7Members = members.map((member) => {
+    const geometry = member.corners ?? member.vertices ?? member.points ?? []
+    const { points: _points, corners: _corners, vertices: _vertices, ...rest } = member
+    return { ...rest, joints: geometry.map(jointIdOf) }
+  })
+  const memberById = new Map(v7Members.map((member) => [member.id, member]))
+  const jointAtEnd = (memberId, end) => {
+    const member = memberById.get(memberId)
+    if (member === undefined) return undefined
+    if (end === 'i') return member.joints[0]
+    // v6 面构件的 `points` 是两个对角角点 corners[0] / corners[2]，
+    // 所以 j 端不是四角面的最后一个角点（corners[3]）。
+    if (member.kind === 'surface') return member.joints[2]
+    return member.joints[member.joints.length - 1]
+  }
+  const v7Supports = supports.map((support) => {
+    const { target, ...rest } = support
+    return { ...rest, joint: jointAtEnd(target.member, target.end) }
+  })
+  const v7Patterns = patterns.map((pattern) => ({
+    ...pattern,
+    loads: (pattern.loads ?? []).map((load) => {
+      if (load.kind !== 'nodal') return load
+      const { member, end, ...rest } = load
+      return { ...rest, joint: jointAtEnd(member, end) }
+    }),
+  }))
+  return {
+    ...structuredClone(baseDocument),
+    formatVersion: 7,
+    joints,
+    members: v7Members,
     groups: [],
-    supports,
-    patterns,
+    supports: v7Supports,
+    patterns: v7Patterns,
     loadCases,
     loadCombinations: [],
     frameSections: baseDocument.frameSections,
     surfaceSections: [SURFACE_SECTION],
     materials: [MATERIAL],
     nextId: NEXT_ID,
+    nextJointId: joints.length + 1,
   }
-  return migrateV6ToV7(v6).document
 }
 
 function surfaceMember({ id, corners, behavior, name }) {
@@ -366,6 +407,9 @@ async function reloadWorkspace(page, document, label) {
 
 /** 折叠上方各组、展开面组，让面行进入虚拟列表可视区。 */
 async function revealSurfaceGroup(page) {
+  // 模型树的展开 / 折叠标记是 `+` / `−`（U+2212），不是旧版的 ▸ / ▾。
+  const isExpanded = (text) => text.trim().startsWith('−') || text.trim().startsWith('-')
+  const isCollapsed = (text) => text.trim().startsWith('+')
   for (const key of [
     'materials',
     'frame-sections',
@@ -380,15 +424,16 @@ async function revealSurfaceGroup(page) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) continue
     const text = (await header.textContent()) ?? ''
-    if (text.startsWith('▾')) {
+    if (isExpanded(text)) {
       await header.click()
       await wait(120)
     }
   }
+  // 面构件在 `slabs` 组（标签「面」）；展开它让行进入虚拟列表可视区。
   const slabHeader = page.locator('[data-group-header="slabs"]').first()
   if ((await slabHeader.count()) > 0) {
     const text = (await slabHeader.textContent()) ?? ''
-    if (text.startsWith('▸')) {
+    if (isCollapsed(text)) {
       await slabHeader.click()
       await wait(200)
     }

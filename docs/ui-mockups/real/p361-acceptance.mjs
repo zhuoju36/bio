@@ -30,7 +30,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
 
 import { buildWorkspace } from '../../../examples/bio-demo-web/src/model.ts'
 
@@ -167,6 +166,23 @@ async function waitForServer(timeoutMs = 180000) {
 /* ─────────────────── 夹具：四类对象 + 1000 框架 ─────────────────── */
 
 /**
+ * 往 v7 文档里追加 joints（夹具坐标 → joint id），返回按顺序的 id。
+ *
+ * `nextJointId` 是独立水位线；夹具一次建完再交给工作台打开，不经过任何
+ * 旧版本文档迁移。
+ */
+function addJoints(document, points) {
+  const ids = []
+  for (const coords of points) {
+    const id = document.nextJointId
+    document.joints.push({ id, coords })
+    document.nextJointId = id + 1
+    ids.push(id)
+  }
+  return ids
+}
+
+/**
  * 门式刚架 + 面 + 体块 + 连接（P349 同一夹具）+ 1000 根短柱。
  *
  * 1000 根短柱只为一件事：证明"对象多时仍是一个批次"，不是逐对象 1 个
@@ -186,7 +202,7 @@ function acceptanceDocument() {
     density: 7850,
   })
   document.surfaceSections = [{ id: 60, name: '板 t=150', params: { thickness: 0.15 } }]
-  // 面 / 体块 / 连接：与 P349 同一份，保证四类对象都存在。
+  // 面 / 体块 / 连接：与 P349 同一份，保证四类对象都存在（v7 只写 joints）。
   document.members.push(
     {
       id: 5,
@@ -194,27 +210,19 @@ function acceptanceDocument() {
       name: 'S1',
       sectionId: 60,
       materialId,
-      points: [
-        [10, 0, 0],
-        [11, 1, 0],
-      ],
-      corners: [
+      joints: addJoints(document, [
         [10, 0, 0],
         [11, 0, 0],
         [11, 1, 0],
         [10, 1, 0],
-      ],
+      ]),
     },
     {
       id: 6,
       kind: 'solid',
       name: 'V1',
       materialId,
-      points: [
-        [20, 0, 0],
-        [20, 1, 1],
-      ],
-      vertices: [
+      joints: addJoints(document, [
         [20, 0, 0],
         [21, 0, 0],
         [21, 1, 0],
@@ -223,20 +231,20 @@ function acceptanceDocument() {
         [21, 0, 1],
         [21, 1, 1],
         [20, 1, 1],
-      ],
+      ]),
     },
   )
-  document.links = [
-    {
-      id: 12,
-      name: 'L1',
-      positions: [
-        [30, 0, 0],
-        [30, 0, 1],
-      ],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
-    },
-  ]
+  // v7：连接并入 members（kind:'link'），用 joints + stiffness 表达。
+  document.members.push({
+    id: 12,
+    kind: 'link',
+    name: 'L1',
+    joints: addJoints(document, [
+      [30, 0, 0],
+      [30, 0, 1],
+    ]),
+    stiffness: [0, 0, 1e6, 0, 0, 0],
+  })
   // 注意：实体单元与支座局部轴（ADR-0027）**互斥**（实体结点转动分量由
   // 内核自动约束，按全局分量判定）。主夹具要同时测体块，所以这里不给支座
   // 加 axes；节点局部轴的自定义 45° 方向放到最后的第二份文档里单独验证。
@@ -253,10 +261,10 @@ function acceptanceDocument() {
       name: `P${index + 1}`,
       sectionId: frameSectionId,
       materialId,
-      points: [
+      joints: addJoints(document, [
         [x, y, 0],
         [x, y, 2],
-      ],
+      ]),
     })
   }
   document.nextId = 5000
@@ -308,8 +316,8 @@ try {
 
   const state = await getJson(`/api/state?workspace=${WORKSPACE}`)
   expect(state.status === 200, 'A0 /api/state 可读', String(state.status))
-  // `/api/state.projectDocument` 是 v7；断言按 v6 的 corners 读面法向。
-  const document_ = withV6Geometry(state.json?.projectDocument)
+  // `/api/state.projectDocument` 是 v7：几何从 `joints` 读。
+  const document_ = state.json?.projectDocument
   const expectedFrames = (document_?.members ?? []).filter((member) => member.kind === 'frame').length
   const expectedSurfaces = (document_?.members ?? []).filter((member) => member.kind === 'surface').length
   const expectedSolids = (document_?.members ?? []).filter((member) => member.kind === 'solid').length
@@ -524,7 +532,7 @@ try {
 
   /* ═══════════ C. 颜色 / 方向 / 右手基 ═══════════ */
   const frameSample = diag.categories.frame.sample
-  // 直接用 v6 投影里的构件（含 points）；`/api/state.members` 是派生单元行，
+  // 几何直接从文档 v7 的 `joints` 读；`/api/state.members` 是派生单元行，
   // 早已没有 from / to 字段。
   const frameMember = (document_?.members ?? []).find((item) => item.kind === 'frame')
   const frameExpected = frameMemberFromTo(state.json, document_, frameMember)
@@ -533,7 +541,7 @@ try {
   expect(orthonormalRightHanded(frameSample.u, frameSample.v, frameSample.w), 'C1 框架 u/v/w 右手单位正交基')
   const surfaceSample = diag.categories.surface.sample
   const surfaceMember = (document_?.members ?? []).find((item) => item.kind === 'surface')
-  const surfaceNormal = plateNormalOf(surfaceMember?.corners)
+  const surfaceNormal = plateNormalOf(memberCoords(document_, surfaceMember))
   expect(dot3(surfaceSample.w, surfaceNormal) > 0.999, 'C2 面 w = 面法向（1→2 × …）', JSON.stringify(surfaceSample.w))
   expect(orthonormalRightHanded(surfaceSample.u, surfaceSample.v, surfaceSample.w), 'C2 面 u/v/w 右手单位正交基')
   const solidSample = diag.categories.solid.sample
@@ -877,9 +885,13 @@ function orthonormalRightHanded(u, v, w) {
   const rightHanded = dot3(u, cross3(v, w)) > 0.999
   return unit && orthogonal && rightHanded
 }
+function memberCoords(document_, member) {
+  const coords = new Map((document_?.joints ?? []).map((joint) => [joint.id, joint.coords]))
+  return (member?.joints ?? []).map((id) => coords.get(id)).filter((point) => Array.isArray(point))
+}
 function frameMemberFromTo(stateJson, document_, member) {
-  const points = member?.points
-  if (Array.isArray(points) && points.length >= 2) {
+  const points = memberCoords(document_, member)
+  if (points.length >= 2) {
     return normalize3(sub3(points[points.length - 1], points[0]))
   }
   const derived = (stateJson?.members ?? []).find((row) => row.id === member?.id)

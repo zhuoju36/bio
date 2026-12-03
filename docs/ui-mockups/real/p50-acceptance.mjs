@@ -28,14 +28,13 @@ import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
 const SHOT = dirname(fileURLToPath(import.meta.url))
 mkdirSync(SHOT, { recursive: true })
 const BASE = process.env.BIO_DEMO_URL ?? 'http://127.0.0.1:5499/'
-const GUIDE = 'p50-delete-model'
+const GUIDE = 'P50DELETEMODEL00000000'
 
 /* ─────────────────────── 验收专用文档（无荷载，全部实体可删） ─────────────────────── */
 
 function acceptanceDocument() {
   return {
-    // v5：ADR-0028 起只写 v5（v4 仍可读，由加载入口迁移）。
-    formatVersion: 5,
+    formatVersion: 7,
     guid: GUIDE,
     name: 'p50 删除验收模型',
     units: 'SI',
@@ -43,40 +42,23 @@ function acceptanceDocument() {
     specializations: [],
     codes: [],
     nextId: 100,
+    nextJointId: 10,
+    joints: [
+      { id: 1, coords: [0, 0, 3] },
+      { id: 2, coords: [6, 0, 3] },
+      { id: 3, coords: [0, 0, 0] },
+      { id: 4, coords: [6, 0, 0] },
+      { id: 5, coords: [6, 4, 3] },
+      { id: 6, coords: [0, 4, 3] },
+      { id: 7, coords: [6, 4, 0] },
+      { id: 8, coords: [9, 0, 0] },
+      { id: 9, coords: [10, 0, 0] },
+    ],
     members: [
-      {
-        id: 1,
-        kind: 'frame',
-        name: 'B1',
-        sectionId: 1,
-        materialId: 3,
-        points: [
-          [0, 0, 3],
-          [6, 0, 3],
-        ],
-      },
-      {
-        id: 2,
-        kind: 'frame',
-        name: 'C1',
-        sectionId: 1,
-        materialId: 3,
-        points: [
-          [0, 0, 0],
-          [0, 0, 3],
-        ],
-      },
-      {
-        id: 3,
-        kind: 'frame',
-        name: 'C2',
-        sectionId: 1,
-        materialId: 3,
-        points: [
-          [6, 0, 0],
-          [6, 0, 3],
-        ],
-      },
+      { id: 1, kind: 'frame', name: 'B1', sectionId: 1, materialId: 3, joints: [1, 2] },
+      { id: 2, kind: 'frame', name: 'C1', sectionId: 1, materialId: 3, joints: [3, 1] },
+      { id: 3, kind: 'frame', name: 'C2', sectionId: 1, materialId: 3, joints: [4, 2] },
+      // 板 / 墙：v7 只存 joint id（顺序 = 四角点顺序）。
       {
         id: 4,
         kind: 'surface',
@@ -84,17 +66,7 @@ function acceptanceDocument() {
         surface: { behavior: 'shell' },
         sectionId: 2,
         materialId: 3,
-        // 板/墙的 points 是**两个对角角点**（派生只接受 2 个）；四个角点写在 corners。
-        points: [
-          [0, 0, 3],
-          [6, 4, 3],
-        ],
-        corners: [
-          [0, 0, 3],
-          [6, 0, 3],
-          [6, 4, 3],
-          [0, 4, 3],
-        ],
+        joints: [1, 2, 5, 6],
       },
       {
         id: 5,
@@ -103,52 +75,32 @@ function acceptanceDocument() {
         surface: { behavior: 'shell' },
         sectionId: 2,
         materialId: 3,
-        points: [
-          [0, 0, 0],
-          [6, 0, 3],
-        ],
-        corners: [
-          [0, 0, 0],
-          [6, 0, 0],
-          [6, 0, 3],
-          [0, 0, 3],
-        ],
+        joints: [3, 4, 2, 1],
+      },
+      {
+        id: 20,
+        kind: 'link',
+        name: '端部弹簧',
+        // 端点 A 落在**只有这块板**引用的角点上（6,4,3）：删除板后服务端派生
+        // 会给出 link-dangling-endpoint，验收脚本据此检查连通性告警。
+        joints: [5, 7],
+        stiffness: [1e6, 1e6, 0, 0, 0, 0],
       },
     ],
-    sections: [
-      { id: 1, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-      { id: 2, name: '板厚 150', shape: 'rect', params: { thickness: 0.15 } },
-    ],
+    frameSections: [{ id: 1, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [{ id: 2, name: '板厚 150', params: { thickness: 0.15 } }],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }],
     groups: [],
     supports: [
       // 支座锚在**柱**上而不是梁上：①要验证"树选中梁 → 右键删除"的 P0，
       // 梁若被支座引用会先被服务端引用守卫拒绝，测的就不是选择同步了。
-      { id: 10, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' },
-      { id: 11, target: { kind: 'member-end', member: 3, end: 'i' }, preset: 'fixed' },
-    ],
-    links: [
-      {
-        id: 20,
-        name: '端部弹簧',
-        // 端点 A 落在**只有这块板**引用的角点上（6,4,3）：删除板后服务端派生
-        // 会给出 link-dangling-endpoint，验收脚本据此检查连通性告警。
-        positions: [
-          [6, 4, 3],
-          [6, 4, 0],
-        ],
-        stiffness: [1e6, 1e6, 0, 0, 0, 0],
-      },
-    ],
-    isolatedNodes: [
-      [9, 0, 0],
-      [10, 0, 0],
+      { id: 10, joint: 3, preset: 'pinned' },
+      { id: 11, joint: 4, preset: 'fixed' },
     ],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      // v5 已删除模型级 segmentsPerMember；discretization 仍是必填对象。
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
@@ -185,13 +137,33 @@ const state = () => page.evaluate(async () => (await fetch('/api/struct/state'))
 const counts = async () => {
   const snapshot = await state()
   const document = snapshot?.document
+  const members = document?.members ?? []
+  // v7：连接并入 members；孤立结点 = 没有任何引用的 joint。
+  const referenced = new Set()
+  for (const member of members) {
+    for (const jointId of member.joints ?? []) referenced.add(jointId)
+  }
+  for (const support of document?.supports ?? []) referenced.add(support.joint)
+  for (const pattern of document?.patterns ?? []) {
+    for (const load of pattern.loads ?? []) {
+      if (load?.joint !== undefined) referenced.add(load.joint)
+    }
+  }
+  for (const group of document?.groups ?? []) {
+    for (const jointId of group.jointIds ?? []) referenced.add(jointId)
+  }
+  for (const rigidLink of document?.rigidLinks ?? []) {
+    referenced.add(rigidLink.master)
+    referenced.add(rigidLink.slave)
+  }
   return {
     guid: document?.guid,
-    members: Array.isArray(document?.members) ? document.members.length : 0,
+    // 断言口径沿用 v6：`members` 是构件（框架 / 面 / 体块），连接单列。
+    members: members.filter((member) => member.kind !== 'link').length,
     supports: Array.isArray(document?.supports) ? document.supports.length : 0,
-    links: Array.isArray(document?.links) ? document.links.length : 0,
-    isolated: Array.isArray(document?.isolatedNodes) ? document.isolatedNodes.length : 0,
-    kinds: (document?.members ?? []).map((member) => `${member.id}:${member.kind}`),
+    links: members.filter((member) => member.kind === 'link').length,
+    isolated: (document?.joints ?? []).filter((joint) => !referenced.has(joint.id)).length,
+    kinds: members.map((member) => `${member.id}:${member.kind}`),
   }
 }
 const waitFor = async (predicate, label, timeout = 8000) => {

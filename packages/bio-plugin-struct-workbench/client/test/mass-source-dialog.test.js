@@ -237,7 +237,7 @@ test('质量源草稿回填：缺省 selfWeight = true；分量按 6 项补空�
 
 test('模型树：质量源组出现并显示引用数；点击行带质量源对象', () => {
   const document = {
-    formatVersion: 5,
+    formatVersion: 7,
     guid: '00000000-0000-4000-8000-000000000001',
     name: 't',
     units: 'SI',
@@ -245,8 +245,11 @@ test('模型树：质量源组出现并显示引用数；点击行带质量源�
     specializations: [],
     codes: [],
     nextId: 20,
+    nextJointId: 1,
+    joints: [],
     members: [],
     frameSections: [],
+    surfaceSections: [],
     materials: [],
     groups: [],
     supports: [],
@@ -254,7 +257,10 @@ test('模型树：质量源组出现并显示引用数；点击行带质量源�
     massSources: [{ id: 10, name: '设备', selfWeight: false, addedMasses: [] }],
     loadCases: [],
     loadCombinations: [],
-    analysisConfig: { discretization: {}, assumptions: {} },
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
   }
   const model = buildModelTree({
     document,

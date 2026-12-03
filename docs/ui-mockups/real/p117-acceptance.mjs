@@ -32,8 +32,6 @@ import { dirname, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
-import { toV6View } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -110,57 +108,54 @@ const TET4 = [
 ]
 
 /**
- * 混合模型 → 完整 v5 文档（用契约包的 `StructModelStore.snapshot()` 补齐必填字段）。
+ * 混合模型 → **v7 文档**（joints 一等实体；构件只存 joint id）。
  *
- * 用 dist 产物而不是手写 JSON：schema 一旦变化（formatVersion / nextId /
- * analysisConfig），手写清单必然漂移；验收脚本要验的是导出，不是 schema。
+ * 夹具直接按 v7 构造，不再先写 v6 再迁移：验收脚本要验的是导出，
+ * 几何来源应当就是产品当前的唯一文档形态。
  */
 async function mixedDocument() {
-  const moduleUrl = pathToFileURL(resolve(REPO, 'packages/bio-struct-model/dist/index.js')).href
-  const { StructModelStore } = await import(moduleUrl)
-  const model = {
+  return {
+    formatVersion: 7,
+    guid: 'P117MIXEDMODELAAAAAAAA',
     name: 'P117 混合模型',
+    units: 'SI',
+    conventions: 'bio/v1',
+    specializations: [],
+    codes: [],
+    nextId: 12,
+    nextJointId: 23,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [6, 3, 0] },
+      ...SURFACE_CORNERS.map((coords, index) => ({ id: 4 + index, coords })),
+      ...HEX8.map((coords, index) => ({ id: 8 + index, coords })),
+      ...TET4.map((coords, index) => ({ id: 16 + index, coords })),
+      { id: 20, coords: [30, 0, 0] },
+      { id: 21, coords: [33, 0, 0] },
+      // v7 没有 `isolatedNodes`：没有被任何构件引用的 joint 就是孤立结点。
+      { id: 22, coords: [40, 0, 0] },
+    ],
     members: [
       // F1：水平框架，两端结点可被 DXF 导入回读；多组用于 group 模式取第一个。
-      {
-        id: 1,
-        kind: 'frame',
-        name: 'F1',
-        points: [
-          [0, 0, 0],
-          [6, 0, 0],
-        ],
-        sectionId: 10,
-        materialId: 1,
-        groupIds: [1, 2],
-      },
+      { id: 1, kind: 'frame', name: 'F1', joints: [1, 2], sectionId: 10, materialId: 1, groupIds: [1, 2] },
       // F2：水平框架，但**不指定截面**（section 模式应落 FRAME-UNSET）。
-      {
-        id: 2,
-        kind: 'frame',
-        name: 'F2',
-        points: [
-          [6, 0, 0],
-          [6, 3, 0],
-        ],
-        sectionId: 10,
-        materialId: 1,
-      },
+      { id: 2, kind: 'frame', name: 'F2', joints: [2, 3], sectionId: 10, materialId: 1 },
       // 面：四角点，z = 4（二维导出只保留 x,y，elevationM 报告 4）。
-      {
-        id: 3,
-        kind: 'surface',
-        name: 'S1',
-        points: [SURFACE_CORNERS[0], SURFACE_CORNERS[2]],
-        corners: SURFACE_CORNERS,
-        sectionId: 11,
-        materialId: 1,
-        groupIds: [1],
-      },
+      { id: 3, kind: 'surface', name: 'S1', joints: [4, 5, 6, 7], sectionId: 11, materialId: 1, groupIds: [1] },
       // hex8：12 条棱；4 条竖棱的 XY 投影为零长度（报告里会说明）。
-      { id: 4, kind: 'solid', name: 'V1', points: [HEX8[0], HEX8[7]], vertices: HEX8, materialId: 1, groupIds: [2] },
+      {
+        id: 4,
+        kind: 'solid',
+        name: 'V1',
+        joints: [8, 9, 10, 11, 12, 13, 14, 15],
+        materialId: 1,
+        groupIds: [2],
+      },
       // tet4：6 条棱。
-      { id: 5, kind: 'solid', name: 'V2', points: [TET4[0], TET4[3]], vertices: TET4, materialId: 1 },
+      { id: 5, kind: 'solid', name: 'V2', joints: [16, 17, 18, 19], materialId: 1 },
+      // v7 把连接并入 members：link 用 joints + stiffness 表达。
+      { id: 6, kind: 'link', name: 'L1', joints: [20, 21], stiffness: [1e6, 0, 0, 0, 0, 0] },
     ],
     // P7.8：两类截面是两个独立集合（ADR-0045）。
     frameSections: [FRAME_SECTION],
@@ -171,28 +166,17 @@ async function mixedDocument() {
       { id: 2, kind: 'zone', name: 'B 区', membership: 'explicit', attributes: {} },
     ],
     supports: [
-      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
-      { id: 2, target: { kind: 'member-end', member: 3, end: 'j' }, preset: 'fixed' },
+      { id: 1, joint: 1, preset: 'fixed' },
+      { id: 2, joint: 7, preset: 'fixed' },
     ],
-    links: [
-      {
-        // v7 把连接并入 members：link id 必须与构件 id 不冲突（v6 是两套命名空间，
-        // 但真实文档由同一个 nextId 发号，本来就不会重号；这里手写夹具要用空号）。
-        id: 6,
-        name: 'L1',
-        positions: [
-          [30, 0, 0],
-          [33, 0, 0],
-        ],
-        stiffness: [1e6, 0, 0, 0, 0, 0],
-      },
-    ],
-    isolatedNodes: [[40, 0, 0]],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
   }
-  return new StructModelStore(model).documentV7()
 }
 
 /** 空模型：用于验证 422「没有可写出的几何」。 */
@@ -367,11 +351,10 @@ try {
   note(`演示服务就绪 ${BASE}`)
 
   // ── 0. 校验并打开夹具 ────────────────────────────────────────
-  // `/api/struct/document/validate` 仍只收 v6（它是落盘前的 v6 校验入口）；
-  // 这里用契约包的 toV6View 投影后校验，打开则直接给 v7。
+  // `/api/struct/document/validate` 接受当前 v7 文档（旧版本才走版本门迁移）。
   const validate = await api('api/struct/document/validate', {
     method: 'POST',
-    body: JSON.stringify({ document: toV6View(document) }),
+    body: JSON.stringify({ document }),
   })
   const validationErrors = (validate.body?.issues ?? []).filter((issue) => issue.severity === 'error')
   expect(validate.status === 200, '夹具：文档校验请求 200', String(validate.status))
@@ -621,21 +604,27 @@ try {
   const afterImport = await api(`api/state?workspace=${WORKSPACE}`)
   note(`导入后 /api/state：status=${afterImport.status} origin=${afterImport.body?.origin} members=${afterImport.body?.projectDocument?.members?.length ?? 'undefined'} error=${afterImport.body?.error ?? ''}`)
   expect(afterImport.status === 200, '往返导入后 /api/state 200', String(afterImport.status))
-  const importedDocument = withV6Geometry(afterImport.body?.projectDocument)
+  const importedDocument = afterImport.body?.projectDocument
+  const importedCoords = new Map(
+    (importedDocument?.joints ?? []).map((joint) => [joint.id, joint.coords]),
+  )
+  const pointsOfMember = (member) => (member?.joints ?? []).map((id) => importedCoords.get(id))
   const importedFrames = (importedDocument?.members ?? []).filter((member) =>
     String(member.name ?? '').startsWith('FRAME-'),
   )
   expect(importedFrames.length === 2, '往返导入：新增 2 根框架（FRAME-F1/F2）', String(importedFrames.length))
   expect(
-    importedFrames.some(
-      (member) =>
-        Math.abs(member.points[0][0] - 0) < 1e-6 &&
-        Math.abs(member.points[0][1] - 0) < 1e-6 &&
-        Math.abs(member.points[1][0] - 6) < 1e-6 &&
-        Math.abs(member.points[1][1] - 0) < 1e-6,
-    ),
+    importedFrames.some((member) => {
+      const points = pointsOfMember(member)
+      return (
+        Math.abs(points[0][0] - 0) < 1e-6 &&
+        Math.abs(points[0][1] - 0) < 1e-6 &&
+        Math.abs(points[1][0] - 6) < 1e-6 &&
+        Math.abs(points[1][1] - 0) < 1e-6
+      )
+    }),
     '往返导入：FRAME-F1 坐标回到源 (0,0,0)-(6,0,0)（1e-6 m）',
-    JSON.stringify(importedFrames[0]?.points),
+    JSON.stringify(pointsOfMember(importedFrames[0])),
   )
   const undo = await api('api/struct/undo', { method: 'POST', body: '{}' })
   expect(undo.status === 200 && undo.body?.ok === true, '往返导入后一步撤销：200', String(undo.status))
