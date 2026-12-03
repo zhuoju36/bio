@@ -223,6 +223,8 @@ export function fieldOfLoadMessage(message: string, fallback = 'load'): string {
   if (message.includes('dtUniform')) return `${fallback}.dtUniform`
   if (message.includes('dtGradient')) return `${fallback}.dtGradient`
   if (message.includes('alpha=')) return `${fallback}.alpha`
+  // 面应变：定位到 eps 数组（界面按第一个越界分量标红）。
+  if (message.includes('eps 第') || message.includes('eps=')) return `${fallback}.eps`
   // 应变荷载：消息里是 `eps0=…` 或“初始应变 eps0 是 0”。
   if (message.includes('eps0')) return `${fallback}.eps0`
   if (message.includes('构件 #') || message.includes('构件引用 member=')) {
@@ -474,8 +476,8 @@ const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
  * shell4 / plate / membrane 都有温度状态量，体块走 `setSolidTemperature`
  * （仅均匀升温）。**只导荷面**（`behavior: 'none'`，不派生单元）与**三角壳**
  * （内核 `NOT_IMPLEMENTED`）不算温度目标：派生会显式失败，服务端不把它们
- * 当成"可施加"再让写入后的文档报错。应变仍只接受框架：内核
- * `setElementInitialStrain` 只对 Frame2D / Frame3D / Truss / Cable 实现。
+ * 当成"可施加"再让写入后的文档报错。应变接受框架（标量 eps0）与壳 / 膜面
+ * （面内三分量 eps，内核 `setElementInitialStrain2D`）；纯弯板与只导荷面不算目标。
  */
 function memberAcceptsLoadKind(
   member:
@@ -503,7 +505,16 @@ function memberAcceptsLoadKind(
         : undefined
     return corners === undefined || corners.length !== 3
   }
-  if (loadKind === 'line' || loadKind === 'strain' || loadKind === 'displacement') {
+  if (loadKind === 'strain') {
+    // 应变荷载两种形态：frame 收标量 eps0；面收面内三分量 eps。
+    // 纯弯板（plate）没有膜自由度、只导荷面（none）不派生单元——都不算可用目标，
+    // 由服务端在这里拒绝，而不是写入后让派生 / 内核报错。
+    if (memberKind === 'frame') return true
+    if (memberKind !== 'surface') return false
+    const behavior = member?.surface?.behavior
+    return behavior !== 'plate' && behavior !== 'none'
+  }
+  if (loadKind === 'line' || loadKind === 'displacement') {
     return memberKind === 'frame'
   }
   // nodal：框架与面都锚在构件端点（面取 corners[0] / corners[2]）。

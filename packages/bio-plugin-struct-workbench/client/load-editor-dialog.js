@@ -15,8 +15,8 @@
  *    换成面荷载，是用户最容易犯的错，而且保存后才发现类型不对；
  *  - 对话框标题就是该类型的名字，平台按**类型各一个稳定 id** 保证单实例；
  *  - 目标从 store 的选中对象预填：选中框架 → 框架 / 温度 / 应变荷载；
- *    选中面 → 面荷载 / 温度荷载（壳 / 板 / 膜的温度已接通内核；应变只支持
- *    框架，面构件的应变入口会置灰并给出原因）；选中节点 / 支座端点 →
+ *    选中面 → 面荷载 / 温度荷载 / 面应变（壳 / 膜的面内三分量 eps 已接通内核；
+ *    纯弯板的应变入口会置灰并给出原因）；选中节点 / 支座端点 →
  *    节点荷载的 `member + end`（按 member id 最小规范化）。
  *
  * ## 混选时静默过滤
@@ -284,6 +284,17 @@ export function displacementUnitOf(key) {
   return key.startsWith('r') ? 'rad' : 'm'
 }
 
+/**
+ * 面应变荷载的三个分量（键名与草稿字段一致）。
+ *
+ * 文档层是数组 `eps: [εx, εy, γxy]`；界面上拆成三格（而不是一个数组输入），
+ * 错误提示才能指回具体分量。分量在**壳单元局部轴**、无量纲。
+ */
+export const STRAIN_SURFACE_DRAFT_KEYS = ['epsX', 'epsY', 'epsGamma']
+
+/** 面应变分量的可读符号（错误提示用）。 */
+export const STRAIN_SURFACE_LABELS = { epsX: 'εx', epsY: 'εy', epsGamma: 'γxy' }
+
 /** 跨内集中力的六个分量（与结点荷载 / 文档 `components` 同序）。 */
 export const SPAN_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz']
 
@@ -354,6 +365,22 @@ export function blankLoadDraft(overrides = {}) {
     alpha: '',
     /** 应变荷载：均匀初始应变（无量纲），保留用户键入原文（支持科学计数法）。 */
     eps0: '',
+    /**
+     * 面应变荷载的三个分量（无量纲，壳单元局部轴），保留用户键入原文。
+     *
+     * 与 `eps0` 二选一：形态由 `strainForm` 决定（目标全是面 → surface）。
+     */
+    epsX: '',
+    epsY: '',
+    epsGamma: '',
+    /**
+     * 应变荷载的形态：`'frame'`（标量 ε0）/ `'surface'`（面内三分量）/
+     * `'mixed'`（选择同时含框架与面，无法用一条荷载表达）。
+     *
+     * 由 `refresh` 按当前目标 / 编辑对象现算，不缓存——选择会在对话框开着时
+     * 被视口 / 模型树改动（施加模式下每次 refresh 都重新解析）。
+     */
+    strainForm: undefined,
     /**
      * 线荷载 **j 端集度**的界面原文；留空 = 均布（= q1）。
      *
@@ -564,11 +591,27 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
     })
   }
   if (load.kind === 'strain') {
+    // 两种形态二选一：`eps` 数组 = 面内三分量，否则是 frame 标量 `eps0`。
+    if (Array.isArray(load.eps)) {
+      const componentText = (value) =>
+        typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
+      return blankLoadDraft({
+        patternId,
+        loadIndex,
+        type: 'strain',
+        memberId: load.member ?? '',
+        strainForm: 'surface',
+        epsX: componentText(load.eps[0]),
+        epsY: componentText(load.eps[1]),
+        epsGamma: componentText(load.eps[2]),
+      })
+    }
     return blankLoadDraft({
       patternId,
       loadIndex,
       type: 'strain',
       memberId: load.member ?? '',
+      strainForm: 'frame',
       eps0:
         typeof load.eps0 === 'number' && Number.isFinite(load.eps0) ? String(load.eps0) : '',
     })
@@ -855,6 +898,41 @@ export function loadDraftErrors(draft, document, options = {}) {
   }
 
   if (draft.type === 'strain') {
+    // 两种形态二选一：frame 标量 ε0 / 面内三分量。形态由 refresh 按目标给出
+    // （`draft.strainForm`）；混合选择无法用一条荷载表达，直接拒绝。
+    if (draft.strainForm === 'mixed') {
+      errors.push({ field: 'targets', message: t('workbench.loads.strain-mixed-targets') })
+      return errors
+    }
+    if (draft.strainForm === 'surface') {
+      let hasNonZero = false
+      let hasInvalid = false
+      for (const key of STRAIN_SURFACE_DRAFT_KEYS) {
+        const text = String(draft[key] ?? '')
+        const value = parseOptionalNumber(text)
+        if (text.trim() === '') {
+          errors.push({
+            field: `load.${key}`,
+            message: t('workbench.loads.strain-required-surface'),
+          })
+          hasInvalid = true
+          continue
+        }
+        if (value === undefined) {
+          errors.push({
+            field: `load.${key}`,
+            message: `面应变分量 ${STRAIN_SURFACE_LABELS[key]}=${JSON.stringify(text)} 必须是有限数值（无量纲）。`,
+          })
+          hasInvalid = true
+          continue
+        }
+        if (value !== 0) hasNonZero = true
+      }
+      if (!hasInvalid && !hasNonZero) {
+        errors.push({ field: 'load.epsX', message: t('workbench.loads.strain-empty-surface') })
+      }
+      return errors
+    }
     const eps0Text = String(draft.eps0 ?? '')
     const eps0 = parseOptionalNumber(eps0Text)
     if (eps0Text.trim() === '') {
@@ -1004,6 +1082,22 @@ export function buildLoadPayload(draft) {
     }
   }
   if (draft.type === 'strain') {
+    if (draft.strainForm === 'surface') {
+      const eps = STRAIN_SURFACE_DRAFT_KEYS.map((key) => parseOptionalNumber(draft[key]))
+      if (eps.some((value) => value === undefined)) {
+        throw new Error(
+          'buildLoadPayload：面应变 εx / εy / γxy 非法，调用方必须先跑 loadDraftErrors。',
+        )
+      }
+      // 断言说明：上面的 undefined 检查已保证三分量都是 number；元组长度由
+      // STRAIN_SURFACE_DRAFT_KEYS 固定为 3，形状与文档层 `eps` 完全一致。
+      return { kind: 'strain', member, eps: /** @type {[number, number, number]} */ (eps) }
+    }
+    if (draft.strainForm === 'mixed') {
+      throw new Error(
+        'buildLoadPayload：选择同时含框架与面，无法用一条应变荷载表达；调用方必须先跑 loadDraftErrors。',
+      )
+    }
     const eps0 = parseOptionalNumber(draft.eps0)
     if (eps0 === undefined) {
       throw new Error('buildLoadPayload：应变 eps0 非法，调用方必须先跑 loadDraftErrors。')
@@ -3148,6 +3242,39 @@ export function openLoadEditorDialog(api, options = {}) {
     unit: '—',
     className: 'load-eps0-row',
   })
+  /*
+   * 面应变荷载的三分量：εx / εy / γxy，无量纲、壳单元局部轴。
+   *
+   * 三行各自独立（不是一个数组输入）：错误提示要能指回具体分量，用户也要能
+   * 看到"γxy 是工程剪应变"这一条。形态（frame / surface）由 refresh 按目标决定，
+   * 两套行互斥显示——同时摆出来会让用户以为可以都填。
+   */
+  const strainSurfaceInputs = new Map()
+  const strainSurfaceRows = []
+  const strainSurfaceRowByKey = new Map()
+  for (const key of STRAIN_SURFACE_DRAFT_KEYS) {
+    const input = kit.number({ className: `load-${key}`, value: draft[key] })
+    const labelKey =
+      key === 'epsX'
+        ? 'workbench.loads.field.eps-x'
+        : key === 'epsY'
+          ? 'workbench.loads.field.eps-y'
+          : 'workbench.loads.field.eps-gamma'
+    const row = kit.field({
+      label: t(labelKey),
+      control: input,
+      unit: '—',
+      className: `load-${key}-row`,
+    })
+    strainSurfaceInputs.set(key, input)
+    strainSurfaceRows.push(row)
+    strainSurfaceRowByKey.set(key, row)
+    input.native.addEventListener('input', () => {
+      draft[key] = input.value
+      dirty = true
+      refresh()
+    })
+  }
   const strainNote = kit.note('load-strain-note', t('workbench.loads.strain-note'))
 
   /*
@@ -3211,6 +3338,7 @@ export function openLoadEditorDialog(api, options = {}) {
     alphaRow.element,
     temperatureNote,
     eps0Row.element,
+    ...strainSurfaceRows.map((row) => row.element),
     strainNote,
     ...displacementRows.map((field) => field.element),
     displacementNote,
@@ -3643,8 +3771,32 @@ export function openLoadEditorDialog(api, options = {}) {
     return loadDraftErrors(draft, document_, { editing: editing !== null })
   }
 
+  /**
+   * 应变荷载的形态：按目标（编辑时按目标构件）现算。
+   *
+   *  - 全是框架 → `'frame'`（标量 ε0）；
+   *  - 全是面 → `'surface'`（面内三分量）；
+   *  - 混合 → `'mixed'`：一条荷载表达不了两种形态，`loadDraftErrors` 会拦住。
+   *
+   * 没有目标时按 `'frame'`（对话框刚打开、还没解析出目标）：显示标量行，
+   * 选择解析出来后再切；这比"先显示三行面应变再突然换掉"更稳定。
+   */
+  function strainFormNow() {
+    if (draft.type !== 'strain') return undefined
+    if (editing !== null) {
+      const member = membersById(document_).get(draft.memberId)
+      return member?.kind === 'surface' ? 'surface' : 'frame'
+    }
+    const targets = resolvedSelection?.targets
+    const frames = Array.isArray(targets?.memberIds) ? targets.memberIds.length : 0
+    const surfaces = Array.isArray(targets?.surfaceIds) ? targets.surfaceIds.length : 0
+    if (frames > 0 && surfaces > 0) return 'mixed'
+    return surfaces > 0 ? 'surface' : 'frame'
+  }
+
   function refresh() {
     resolveTargetsNow()
+    draft.strainForm = strainFormNow()
     const targetProblem =
       editing === null && resolvedSelection !== null && resolvedSelection.compatible === 0
         ? resolvedSelection.reason
@@ -3666,6 +3818,9 @@ export function openLoadEditorDialog(api, options = {}) {
       ['load.at', spanAtInput],
       ['load.spanDistance', spanDistanceInput],
     ])
+    for (const [key, input] of strainSurfaceInputs) {
+      fields.set(`load.${key}`, input)
+    }
     for (const [key, input] of displacementInputs) {
       fields.set(`load.${key}`, input)
     }
@@ -3692,6 +3847,10 @@ export function openLoadEditorDialog(api, options = {}) {
     dtGradientRow.setError(firstByField.get('load.dtGradient') ?? '')
     alphaRow.setError(firstByField.get('load.alpha') ?? '')
     eps0Row.setError(firstByField.get('load.eps0') ?? '')
+    for (const [key] of strainSurfaceInputs) {
+      const row = strainSurfaceRowByKey.get(key)
+      if (row !== undefined) row.setError(firstByField.get(`load.${key}`) ?? '')
+    }
     faceRow.setError(firstByField.get('load.face') ?? '')
     lineQ2Row.setError(firstByField.get('load.q2') ?? '')
     spanPositionRow.setError(
@@ -3811,8 +3970,14 @@ export function openLoadEditorDialog(api, options = {}) {
       : surfaceTemperature
         ? t('workbench.loads.temperature-note-surface')
         : t('workbench.loads.temperature-note')
-    eps0Row.setVisible(draft.type === 'strain')
-    strainNote.hidden = draft.type !== 'strain'
+    const strain = draft.type === 'strain'
+    const strainSurface = strain && draft.strainForm === 'surface'
+    eps0Row.setVisible(strain && !strainSurface)
+    for (const row of strainSurfaceRows) row.setVisible(strainSurface)
+    strainNote.hidden = !strain
+    strainNote.textContent = strainSurface
+      ? t('workbench.loads.strain-note-surface')
+      : t('workbench.loads.strain-note')
     const displacement = draft.type === 'displacement'
     for (const row of displacementRows) row.setVisible(displacement)
     displacementNote.hidden = !displacement

@@ -438,18 +438,50 @@ test('草稿：应变荷载 → 文档 StrainLoad（科学计数法、负值 = �
   )
 })
 
-test('草稿：应变荷载只接受 frame（壳 / Link 没有初应变状态量）', () => {
-  const document = sampleDocument()
-  const surfaceDocument = {
-    ...document,
-    members: document.members.map((member) =>
-      member.id === 3 ? { ...member, kind: 'surface' } : member,
-    ),
-  }
-  const draft = blankLoadDraft({ type: 'strain', patternId: 40, memberId: 3, eps0: '-5e-4' })
+test('草稿：应变荷载面形态必须给三个分量，全 0 被拒', () => {
+  const draft = blankLoadDraft({
+    type: 'strain',
+    patternId: 40,
+    memberId: 9,
+    strainForm: 'surface',
+    epsX: '1e-3',
+    epsY: '-2e-4',
+    epsGamma: '0',
+  })
+  assert.deepEqual(loadDraftErrors(draft, sampleDocument()), [])
+  assert.deepEqual(buildLoadPayload(draft), {
+    kind: 'strain',
+    member: 9,
+    eps: [1e-3, -2e-4, 0],
+  })
   assert.match(
-    loadDraftErrors(draft, surfaceDocument)[0]?.message ?? '',
-    /只能施加在框架构件（frame）上/,
+    loadDraftErrors({ ...draft, epsY: '' }, sampleDocument())[0]?.message ?? '',
+    /必须给出三个分量/,
+  )
+  assert.match(
+    loadDraftErrors({ ...draft, epsX: '0', epsY: '0', epsGamma: '0' }, sampleDocument())[0]
+      ?.message ?? '',
+    /不能全为 0/,
+  )
+
+  // 框架形态仍只收标量 ε0。
+  const frame = blankLoadDraft({
+    type: 'strain',
+    patternId: 40,
+    memberId: 3,
+    strainForm: 'frame',
+    eps0: '-5e-4',
+  })
+  assert.deepEqual(loadDraftErrors(frame, sampleDocument()), [])
+  assert.deepEqual(buildLoadPayload(frame), { kind: 'strain', member: 3, eps0: -5e-4 })
+
+  // 混合选择无法用一条荷载表达。
+  assert.match(
+    loadDraftErrors(
+      { ...frame, strainForm: 'mixed' },
+      sampleDocument(),
+    )[0]?.message ?? '',
+    /分两次施加/,
   )
 })
 
@@ -475,8 +507,26 @@ test('草稿：编辑既有温度 / 应变荷载时回填原文，不丢字段',
 
   const strain = draftFromLoad(null, 40, 3, { kind: 'strain', member: 3, eps0: -5e-4 })
   assert.equal(strain.type, 'strain')
+  assert.equal(strain.strainForm, 'frame')
   assert.equal(strain.eps0, '-0.0005')
   assert.deepEqual(buildLoadPayload(strain), { kind: 'strain', member: 3, eps0: -5e-4 })
+
+  // 面应变：回填三个分量（原文保留），提交仍是 eps 数组。
+  const surfaceStrain = draftFromLoad(null, 40, 4, {
+    kind: 'strain',
+    member: 9,
+    eps: [1e-3, -2e-4, 5e-5],
+  })
+  assert.equal(surfaceStrain.type, 'strain')
+  assert.equal(surfaceStrain.strainForm, 'surface')
+  assert.equal(surfaceStrain.epsX, '0.001')
+  assert.equal(surfaceStrain.epsY, '-0.0002')
+  assert.equal(surfaceStrain.epsGamma, '0.00005')
+  assert.deepEqual(buildLoadPayload(surfaceStrain), {
+    kind: 'strain',
+    member: 9,
+    eps: [1e-3, -2e-4, 5e-5],
+  })
 })
 
 /* ─────────────────────────── 施加荷载窗口 ─────────────────────────── */
@@ -1279,26 +1329,49 @@ test('温度荷载入口：选中面构件 → 目标为面，按壳温提交均
   })
 })
 
-test('应变荷载入口：选中面构件 → 界面置灰并说明壳内核没有初应变，不做点了就报错的按钮', () => {
+test('应变荷载入口：选中壳 / 膜面 → 三分量 eps 可见、按面形态提交', async () => {
   const doc = createStubDocument()
-  const { api, host } = makeApi(doc, createSource(documentWithSurface()))
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
   openLoadEditorDialog(api, {
-    source: api.structWorkbench,
+    source,
     initialType: 'strain',
     lockType: true,
     selectionSet: { members: [9], nodes: [] },
   })
   const record = host.last()
 
-  const summary = byClass(record.root, 'load-selection-summary').textContent
-  assert.match(summary, /没有可施加应变荷载的选中对象/)
-  assert.match(summary, /frame3d/)
-  assert.match(summary, /setElementInitialStrain/)
-  const detail = byClass(record.root, 'load-selection-detail').textContent
-  assert.match(detail, /不能施加应变荷载|面/)
-  // 没有可提交目标 → 应用 / 确定全禁用（不是等用户点了再弹派生错误）。
+  // 面形态：三个分量行可见、标量 ε0 行隐藏；说明点名壳单元局部轴。
+  assert.equal(byClass(record.root, 'load-eps0-row').hidden, true)
+  for (const key of ['epsX', 'epsY', 'epsGamma']) {
+    assert.equal(
+      byClass(record.root, `load-${key}-row`).hidden,
+      false,
+      `${key} 行应可见`,
+    )
+  }
+  assert.match(byClass(record.root, 'load-strain-note').textContent, /壳.*局部轴|局部轴/)
+  // 三个分量都必填：空表时不可提交，填完才启用。
   assert.equal(byClass(record.footer, 'load-apply').disabled, true)
-  assert.equal(byClass(record.footer, 'load-confirm').disabled, true)
+
+  byClass(record.root, 'load-epsX').value = '1e-3'
+  byClass(record.root, 'load-epsX').dispatch('input')
+  byClass(record.root, 'load-epsY').value = '-2e-4'
+  byClass(record.root, 'load-epsY').dispatch('input')
+  byClass(record.root, 'load-epsGamma').value = '5e-5'
+  byClass(record.root, 'load-epsGamma').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'strain',
+    eps: [1e-3, -2e-4, 5e-5],
+  })
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [],
+    surfaceIds: [9],
+    jointIds: [],
+  })
 })
 
 
