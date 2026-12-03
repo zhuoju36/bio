@@ -5071,12 +5071,12 @@ test('集成：文档带 releases → project.json 往返 → 派生 → 求解�
   const span = 6
   const q = 10_000
   const store = new StructModelStore(releasedBeamDocument())
-  // project.json 读写就是 JSON 往返：写出的是 snapshot()（保存路径 `JSON.stringify(document)`），
+  // project.json 读写就是 JSON 往返：写出的是 documentV7()（v7 文档出口），
   // 读回再 `StructModelStore.from()`。releases 是可选字段，不升 formatVersion。
-  const roundTripped = JSON.parse(JSON.stringify(store.snapshot())) as unknown
+  const roundTripped = JSON.parse(JSON.stringify(store.documentV7())) as unknown
   const reopened = StructModelStore.from(roundTripped)
   assert.deepEqual(
-    reopened.snapshot().members.map((member) => member.releases),
+    reopened.documentV7().members.map((member) => member.releases),
     [{ i: ['ry', 'rz'] }, { j: ['ry', 'rz'] }],
     'project.json 往返后 releases 必须逐项保留',
   )

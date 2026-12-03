@@ -239,8 +239,11 @@ test('经 ctx：open(editable) 把模式与 analysisBlocked 一并带到服务�
   })
 
   const base = beamDocument()
-  // nextId=1：内容层 error（不是文件层），editable 可以打开、但禁止分析。
-  ctx.structAnalysis.open({ ...base, nextId: 1 }, { mode: 'editable' })
+  // 重复 id：内容层 error（不是文件层），editable 可以打开、但禁止分析。
+  const member = base.members[0]
+  assert.ok(member !== undefined)
+  const duplicated = { ...base, members: [member, member] }
+  ctx.structAnalysis.open(duplicated, { mode: 'editable' })
 
   assert.equal(ctx.structAnalysis.analysisBlocked(), true, '服务面要答得出"只能编辑"')
   assert.equal(documentEvents.at(-1)?.analysisBlocked, true, '事件订阅方也要拿到同一个判定')
@@ -250,7 +253,7 @@ test('经 ctx：open(editable) 把模式与 analysisBlocked 一并带到服务�
   await assert.rejects(ctx.structAnalysis.run(), /只能编辑/)
 
   // 重新以 strict 打开同一份文档仍然拒绝：宽松模式不能污染严格路径。
-  assert.throws(() => ctx.structAnalysis.open({ ...base, nextId: 1 }))
+  assert.throws(() => ctx.structAnalysis.open(duplicated))
 
   await fiber.dispose()
 })

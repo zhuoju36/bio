@@ -207,12 +207,23 @@ import {
   danglingEndpointWarnings,
   endpointLine,
   isSelfConnection,
-  linkPositions,
   linkSpringPolyline,
   stiffnessFromInputs,
   stiffnessFromLink,
   updateLinkPayload,
 } from './link.js'
+import {
+  createJointRequest,
+  deleteJointRequest,
+  isolatedJointsOf,
+  jointIsReferenced,
+  jointPointOf,
+  linkSegmentsOf,
+  memberEndPointsOf,
+  memberJointIds,
+  memberPointList,
+  supportJointOf,
+} from './joints.js'
 import * as L from './loads.js'
 import {
   inferDofs,
@@ -1092,7 +1103,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 可复用的结果批次（变形/内力/振型共用两个对象，见 result-reuse.js）。
       'resultsReuse',
       'selection',
-      // 孤立节点（文档层 `isolatedNodes`）：只作绘图锚点，不进分析 IR。
+      // 孤立结点（v7：无构件引用的 joint）：只作绘图锚点，不进分析 IR。
       'anchors',
       // 连接（文档层 `links`，P7.4）：每条 Link 一段线；按组着色 / 选中高亮
       // 都在这一组里重建（连接不是构件，不属于 `members` 批次）。
@@ -1432,20 +1443,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let surfaceInactiveExtras = []
     let deformedSurfaceMeshes = []
     /**
-     * 连接线的几何缓存（P7.4）：每次重建模型从 `store.document.links` 读一次。
+     * 连接线的几何缓存（P7.4）：每次重建模型从 `members[].kind === 'link'` 读一次。
      *
      * `{ id, from, to }[]`——`updateSelection` 用它建"选中 / 编组高亮"的亮线，
      * 不重复遍历文档；文档换了就重建（连接本身没有分析几何，只有坐标）。
      */
     let linkSegments = []
     /**
-     * 工作台广播的**编组高亮**（P7.4）：`{ members, links, nodeRefs }`。
+     * 工作台广播的**编组高亮**（P7.4）：`{ members, links, jointIds }`。
      *
      * 与视口自己的选择分开：用户点编组行时，属性面板显示的是组，画布要同时
-     * 亮出组里的连接与按坐标引用的节点，但**不能**把它们变成"当前选中"
-     * （否则右键删除 / 属性面板会跳到组里第一条连接）。清空载荷 = 取消高亮。
+     * 亮出组里的连接与节点成员，但**不能**把它们变成"当前选中"（否则右键
+     * 删除 / 属性面板会跳到组里第一条连接）。清空载荷 = 取消高亮。
      */
-    let groupHighlight = { members: [], links: [], nodeRefs: [] }
+    let groupHighlight = { members: [], links: [], jointIds: [] }
     /**
      * 屏幕空间拾取索引的缓存。
      *
@@ -1880,12 +1891,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const cacheKey = `${String(id)}:${String(member?.elementId ?? '')}`
       if (plateCornerCache.has(cacheKey)) return plateCornerCache.get(cacheKey)
       let corners = null
-      const documentCorners = docMemberOf(member)?.corners
-      if (
-        Array.isArray(documentCorners) &&
-        (documentCorners.length === 3 || documentCorners.length === 4)
-      ) {
-        corners = documentCorners.map((corner) => [corner[0], corner[1], corner[2]])
+      // v7：面的角点 = `member.joints` 指向的 joint 坐标（文档不再有 corners）。
+      const documentPoints = memberPointList(store.document, docMemberOf(member))
+      if (documentPoints.length === 3 || documentPoints.length === 4) {
+        corners = documentPoints
       } else if (Array.isArray(member?.nodeIds) && member.nodeIds.length >= 3) {
         // 没有文档 corners 时按派生单元结点还原：三角面 3 个、四角面 4 个。
         const count = member.nodeIds.length >= 4 ? 4 : 3
@@ -1925,16 +1934,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 拿不到文档时返回 0.5（按整根构件中点处理，不猜两端）。
      */
     const memberAxisRatio = (member, documentMember) => {
-      const points = Array.isArray(documentMember?.points) ? documentMember.points : null
-      if (points === null || points.length < 2) return 0.5
-      const first = points[0]
-      const last = points[points.length - 1]
-      if (!Array.isArray(first) || !Array.isArray(last)) return 0.5
-      const axis = G.sub(last, first)
+      const ends = memberEndPointsOf(store.document, documentMember)
+      if (ends === undefined) return 0.5
+      const axis = G.sub(ends.j, ends.i)
       const lengthSquared = G.dot(axis, axis)
       if (!(lengthSquared > 0)) return 0.5
       const middle = G.lerp(member.from, member.to, 0.5)
-      return G.clamp(G.dot(G.sub(middle, first), axis) / lengthSquared, 0, 1)
+      return G.clamp(G.dot(G.sub(middle, ends.i), axis) / lengthSquared, 0, 1)
     }
 
     /**
@@ -2008,7 +2014,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const solidVisualFor = (member, size) => {
       const documentMember = docMemberOf(member)
       const offsets = G.sectionEndOffsets(member, documentMember)
-      const ends = G.sectionEndFlags(member, documentMember)
+      const ends = G.sectionEndFlags(member, documentMember, store.document)
       const frame = G.memberSolidFrame(member, {
         offsetI: ends.i ? offsets.i : undefined,
         offsetJ: ends.j ? offsets.j : undefined,
@@ -2153,7 +2159,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const viewportSelection = new SelectionStore({
-      primaryKindOrder: ['member', 'node', 'link', 'support', 'isolated-node'],
+      primaryKindOrder: ['member', 'node', 'link', 'support'],
       isSelectable: (item) => selectionGate.isSelectable(item),
     })
 
@@ -2165,8 +2171,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (Number.isFinite(store.selectedLink)) items.push({ kind: 'link', id: store.selectedLink })
       else if (Number.isFinite(store.selectedSupport)) {
         items.push({ kind: 'support', id: store.selectedSupport })
-      } else if (Number.isFinite(store.selectedIsolatedNode)) {
-        items.push({ kind: 'isolated-node', id: store.selectedIsolatedNode })
       }
       return items
     }
@@ -2758,7 +2762,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         nodes.push({ id: Number.isFinite(id) ? id : nodes.length + 1, coords })
       }
       for (const nodeId of selectedNodeIdList()) {
-        push(nodeId, coordsByNodeId.get(nodeId))
+        // 孤立结点没有派生几何：坐标从 `document.joints` 取。
+        push(nodeId, coordsByNodeId.get(nodeId) ?? jointPointOf(store.document, nodeId))
       }
       for (const memberId of selectedMemberIds()) {
         const member = geometryMemberById(memberId)
@@ -2826,23 +2831,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 孤立节点（文档层 `isolatedNodes`）→ 一个 `Points` 批次。
+     * 孤立结点（v7：没有被任何构件引用的 joint）→ 一个 `Points` 批次。
      *
      * 它们**不在派生 IR 里**（无单元结点会让刚度矩阵奇异，派生会剔除），所以
-     * 只能从文档画。id 用负数合成：它们不参与构件拾取，也不该和派生结点抢
-     * `memberAtNode` 的查询。
+     * 只能从文档画。批次 id 直接用 **joint id**：这样框选 / 删除拿到的是文档
+     * 持久身份，`DELETE /api/struct/joints/:id` 不需要再按坐标反查。
      */
     const rebuildIsolatedNodes = () => {
       clearGroup(groups.anchors)
-      const isolated = Array.isArray(store.document?.isolatedNodes)
-        ? store.document.isolatedNodes
-        : []
-      const nodes = []
-      for (const [index, coords] of isolated.entries()) {
-        if (!Array.isArray(coords) || coords.length !== 3) continue
-        if (!coords.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
-        nodes.push({ id: -(index + 1), coords })
-      }
+      const nodes = isolatedJointsOf(store.document).map((joint) => ({
+        id: joint.id,
+        coords: joint.coords,
+      }))
       if (nodes.length === 0) return
       const built = buildWireNodes(nodes, {}, palette.wireNode)
       if (built !== null) groups.anchors.add(built.object)
@@ -2868,23 +2868,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const rebuildLinks = (highlightIds = null) => {
       clearGroup(groups.links)
       linkSegments = []
-      const links = Array.isArray(store.document?.links) ? store.document.links : []
-      const segments = []
-      for (const link of links) {
-        if (link === null || typeof link !== 'object') continue
-        if (!Number.isInteger(link.id) || link.id <= 0) continue
-        const positions = link.positions
-        if (!Array.isArray(positions) || positions.length !== 2) continue
-        const from = positions[0]
-        const to = positions[1]
-        if (!Array.isArray(from) || !Array.isArray(to)) continue
-        if (from.length < 3 || to.length < 3) continue
-        const valid = [...from.slice(0, 3), ...to.slice(0, 3)].every(
-          (value) => typeof value === 'number' && Number.isFinite(value),
-        )
-        if (!valid) continue
-        segments.push({ id: link.id, from: from.slice(0, 3), to: to.slice(0, 3) })
-      }
+      // v7：连接 = `members[].kind === 'link'`，两端是 joint id。
+      const segments = linkSegmentsOf(store.document)
       // P313：连接不再是一根直线，而是"两端直线 + 中间弹簧"。弹簧折线由
       // `linkSpringPolyline` 纯函数给出（圈数/幅度/正交基可测），这里只把
       // 折线拆成线段对，与选中/编组高亮一起写进同一个顶点色批次。
@@ -2930,13 +2915,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const defaultLinkRgb = new THREE.Color(0x6f8ca3).toArray()
 
     /** 选中 / 编组高亮的连接线（共享材质，逐次重建几何）。 */
-    /** 编组节点成员（按坐标）→ 画点标记；与连接高亮一起进 `groups.selection`。 */
+    /** 编组节点成员（joint id）→ 画点标记；与连接高亮一起进 `groups.selection`。 */
     const rebuildGroupNodeMarkers = () => {
-      if (groupHighlight.nodeRefs.length === 0) return
-      const nodes = groupHighlight.nodeRefs.map((point, index) => ({
-        id: -(100000 + index),
-        coords: point,
-      }))
+      if (groupHighlight.jointIds.length === 0) return
+      const nodes = []
+      for (const jointId of groupHighlight.jointIds) {
+        const coords = jointPointOf(store.document, jointId)
+        if (coords === undefined) continue
+        nodes.push({ id: jointId, coords })
+      }
+      if (nodes.length === 0) return
       const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
       if (batch !== null) groups.selection.add(batch)
     }
@@ -3047,28 +3035,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         seen.add(member.id)
         if (hidden.has(member.id)) continue
         const documentMember = docMemberOf(member)
-        const points = Array.isArray(documentMember?.points) ? documentMember.points : null
+        const documentEnds = memberEndPointsOf(store.document, documentMember)
         let from = member.from
         let to = member.to
-        if (
-          points !== null &&
-          points.length >= 2 &&
-          G.isVec3(points[0]) &&
-          G.isVec3(points[points.length - 1])
-        ) {
+        if (documentEnds !== undefined) {
           // 细分 / 变截面构件的派生单元只是杆长的几段：对象中心与方向取
           // **整根构件**的首末点，而不是第一段的端点。
-          from = points[0]
-          to = points[points.length - 1]
+          from = documentEnds.i
+          to = documentEnds.j
         }
         if (!G.isVec3(from) || !G.isVec3(to)) continue
         const offsets = G.sectionEndOffsets(member, documentMember)
-        const ends = G.sectionEndFlags(member, documentMember)
+        const endFlags = G.sectionEndFlags(member, documentMember, store.document)
         const frame = G.memberSolidFrame(
           { from, to, bDir: member.bDir, hDir: member.hDir },
           {
-            offsetI: ends.i ? offsets.i : undefined,
-            offsetJ: ends.j ? offsets.j : undefined,
+            offsetI: endFlags.i ? offsets.i : undefined,
+            offsetJ: endFlags.j ? offsets.j : undefined,
             beta: Number.isFinite(documentMember?.beta) ? documentMember.beta : 0,
           },
         )
@@ -3091,9 +3074,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const seen = new Set()
       for (const member of store.geometry?.members ?? []) {
         if (member === null || typeof member !== 'object' || !isPlateMember(member)) continue
-        // 文档给 corners 时一根板派生的多个 shell 单元是同一块面：只画一次；
-        // 没有文档时按单元画（每个单元本来就是一整块面）。
-        const hasDocumentCorners = Array.isArray(docMemberOf(member)?.corners)
+        // 文档给角点（v7：`member.joints`）时一根板派生的多个 shell 单元是
+        // 同一块面：只画一次；没有文档时按单元画（每个单元本来就是一整块面）。
+        const documentPoints = memberPointList(store.document, docMemberOf(member))
+        const hasDocumentCorners = documentPoints.length === 3 || documentPoints.length === 4
         if (hasDocumentCorners) {
           if (seen.has(member.id)) continue
           seen.add(member.id)
@@ -3124,7 +3108,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         seen.add(member.id)
         if (hidden.has(member.id)) continue
         const documentMember = docMemberOf(member)
-        const built = solidVertexBasis(documentMember?.vertices)
+        // v7：体块顶点 = `member.joints` 指向的 joint 坐标（文档不再有 vertices）。
+        const built = solidVertexBasis(memberPointList(store.document, documentMember))
         if (built !== null) {
           entries.push(built)
           continue
@@ -3404,10 +3389,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const member of geometry.members ?? []) {
         if (member === null || typeof member !== 'object') continue
         if (isPlateMember(member)) {
-          // 有文档 `corners` 时，一根板会派生多个 shell 单元——只画一次整块板，
-          // 否则同一块板会被重复叠画。没有文档时按单元逐个画（各单元的 4 个
-          // 结点正好铺满整块板），不能去重，否则只画出第一块单元。
-          const hasDocumentCorners = Array.isArray(docMemberOf(member)?.corners)
+          // 有文档角点（v7：`member.joints`）时，一根板会派生多个 shell 单元——
+          // 只画一次整块板，否则同一块板会被重复叠画。没有文档时按单元逐个画
+          // （各单元的 4 个结点正好铺满整块板），不能去重，否则只画出第一块单元。
+          const documentPoints = memberPointList(store.document, docMemberOf(member))
+          const hasDocumentCorners = documentPoints.length === 3 || documentPoints.length === 4
           if (hasDocumentCorners && seenPlates.has(member.id)) continue
           if (hasDocumentCorners) seenPlates.add(member.id)
           const corners = cornersOf(member)
@@ -3956,7 +3942,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
        * 取舍：支座符号**不**随构件隐藏——支座锚在结点上，是结点级图层
        * （见 `rebuildRestraints`，它只读 `store.showSupports` 与 restraints）；
        * 结点本身也仍然存在（构件隐藏不删结点）。荷载的锚点则是由"那根构件"
-       * 给出的（`resolveNodalPoint(load, documentMembers)` / 线荷载的
+       * 给出的（`resolveNodalPoint(load, store.document)` / 线荷载的
        * `load.member`），构件看不见后箭头会悬在空中，必须一起隐藏。
        */
       const hidden = hiddenMemberSet()
@@ -3981,9 +3967,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // `load.member` 本身。构件隐藏后它们没有可见的依附对象。
         if (hidden.has(load.member)) continue
         if (load.kind === 'nodal') {
-          const point = L.resolveNodalPoint(load, documentMembers)
+          const point = L.resolveNodalPoint(load, store.document)
           if (point === null) {
-            notes.loads.push(`结点荷载找不到锚点（构件 #${String(load.member)}）`)
+            notes.loads.push(`结点荷载找不到锚点（节点 #${String(load.joint)}）`)
             continue
           }
           const { force, magnitude } = L.nodalLoadForceVector(load)
@@ -3997,7 +3983,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             ]
             const length = L.arrowLength(magnitude * Math.abs(scale), maxima.nodal, maxArrow)
             // 尖端贴到锚定构件的截面表面（否则箭头会钻进 300×600 的梁里看不见）。
-            const anchorMember = memberById.get(load.member)
+            // 结点荷载锚在 joint 上：取该 joint 所属构件（按派生端点反查）
+            // 只为把箭头尖端贴到截面表面；找不到就贴节点本身。
+            let anchorMember
+            for (const candidate of memberById.values()) {
+              const ends = memberEndPointsOf(store.document, docMemberOf(candidate))
+              if (ends === undefined) continue
+              if (distance3(ends.i, point) < 1e-6 || distance3(ends.j, point) < 1e-6) {
+                anchorMember = candidate
+                break
+              }
+            }
             let tip = point
             if (anchorMember !== undefined) {
               const basis = G.memberBasis(anchorMember.from, anchorMember.to, anchorMember.bDir)
@@ -6203,16 +6199,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 吸附候选的来源数组：缓存按这三个**引用**判定是否需要重建。
+     * 吸附候选的来源：缓存按 `nodes` 与 `document` 两个**引用**判定是否需要重建。
      *
      * 缺省值必须是**同一个常量空数组**：`?? []` 每次新建一个数组，引用比较
-     * 会永远不命中，缓存等于没做（这正是单测要防的回归）。
+     * 会永远不命中，缓存等于没做（这正是单测要防的回归）。构件 / 孤立结点的
+     * 坐标统一从 `document.joints` 取（v7），所以只需要文档这一个引用。
      */
     const EMPTY_SNAP_LIST = Object.freeze([])
     const snapSource = () => ({
       nodes: store.geometry?.nodes ?? EMPTY_SNAP_LIST,
-      isolatedNodes: store.document?.isolatedNodes ?? EMPTY_SNAP_LIST,
-      members: store.document?.members ?? EMPTY_SNAP_LIST,
+      document: store.document,
     })
 
     /** 当前候选（命中缓存时零分配；几何/文档引用变了才重新收集）。 */
@@ -6671,20 +6667,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const document = store.document
       if (document === null) return undefined
       for (const member of Array.isArray(document.members) ? document.members : []) {
-        const points = Array.isArray(member?.points) ? member.points : []
-        if (points.length > 0 && distance3(points[0], point) < DRAW_NODE_TOLERANCE) {
+        const ends = memberEndPointsOf(document, member)
+        if (ends === undefined) continue
+        if (distance3(ends.i, point) < DRAW_NODE_TOLERANCE) {
           return { kind: 'endpoint', memberId: member.id, end: 'i' }
         }
-        if (
-          points.length > 1 &&
-          distance3(points[points.length - 1], point) < DRAW_NODE_TOLERANCE
-        ) {
+        if (distance3(ends.j, point) < DRAW_NODE_TOLERANCE) {
           return { kind: 'endpoint', memberId: member.id, end: 'j' }
         }
       }
-      const isolated = Array.isArray(document.isolatedNodes) ? document.isolatedNodes : []
-      for (const [index, candidate] of isolated.entries()) {
-        if (distance3(candidate, point) < DRAW_NODE_TOLERANCE) return { kind: 'isolated', index }
+      const isolated = isolatedJointsOf(document)
+      for (const candidate of isolated) {
+        if (distance3(candidate.coords, point) < DRAW_NODE_TOLERANCE) {
+          return { kind: 'joint', jointId: candidate.id }
+        }
       }
       return undefined
     }
@@ -6853,11 +6849,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 编辑草稿：树上点击 / 属性面板按钮经窗口事件送进来。 */
     const openLinkEditDialog = (link) => {
-      const positions = linkPositions(link)
-      if (positions === undefined) {
+      // v7：Link 是 `members[].kind === 'link'`，两端由 joint id 解析。
+      const points = memberPointList(store.document, link)
+      if (points.length < 2) {
         prompt.error(t('struct.link.error.positions'))
         return false
       }
+      const positions = [points[0], points[points.length - 1]]
       openLinkDialog({
         mode: 'edit',
         id: Number.isInteger(link?.id) ? link.id : 0,
@@ -6898,7 +6896,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               })
             : createLinkPayload({
                 name: linkDialogParts.nameInput.value,
-                positions: draft.positions,
+                jointIds: [],
                 stiffness: parsed.stiffness,
               })
       } catch (error) {
@@ -6910,6 +6908,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       drawSaving = true
       linkDialogParts.footer.confirm.disabled = true
       try {
+        // 新建：先把两端坐标落成 joint（服务端返回持久 id），再按 id 建连接。
+        // 不走"坐标 body"——v7 的连接只收 joint id，坐标入口会 4xx。
+        if (draft.mode === 'create') {
+          const created = await postDraw('/api/struct/joints', {
+            coords: draft.positions,
+          })
+          if (!created.ok) {
+            const reason = issueTextOf(created.payload)
+            linkDialogParts.error.textContent = t('struct.link.error.saveFailed', { reason })
+            linkDialogParts.error.style.display = 'block'
+            return
+          }
+          const jointIds = Array.isArray(created.payload?.joints)
+            ? created.payload.joints
+                .map((joint) => Number(joint?.id))
+                .filter((id) => Number.isInteger(id) && id > 0)
+            : []
+          if (jointIds.length !== 2) {
+            linkDialogParts.error.textContent = t('struct.link.error.positions')
+            linkDialogParts.error.style.display = 'block'
+            return
+          }
+          body = createLinkPayload({
+            name: linkDialogParts.nameInput.value,
+            jointIds,
+            stiffness: parsed.stiffness,
+          })
+        }
         const result = await postDraw('/api/struct/links', body)
         if (!result.ok) {
           const reason = issueTextOf(result.payload)
@@ -6936,8 +6962,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (!(Number.isInteger(id) && id > 0)) return
         // 新建后选中新 Link（属性面板/模型树据此高亮）；同时广播给工作台。
         store.selectLink(id)
-        const link = (Array.isArray(store.document?.links) ? store.document.links : []).find(
-          (candidate) => candidate?.id === id,
+        const link = (Array.isArray(store.document?.members) ? store.document.members : []).find(
+          (candidate) => candidate?.id === id && candidate?.kind === 'link',
         )
         if (link === undefined) return
         const warnings = danglingEndpointWarnings(store.document, link)
@@ -7030,16 +7056,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const onIsolatedNodeDeleteRequest = (event) => {
       const detail = event?.detail
       if (detail === null || typeof detail !== 'object') return
-      const index = Number(detail.index)
-      if (!Number.isInteger(index) || index < 0) {
+      const joint = Number(detail.joint)
+      if (!Number.isInteger(joint) || joint <= 0) {
         detail.handled = false
         return
       }
       detail.handled = true
-      void deleteIsolatedNodeByIndex(index)
+      void deleteJointById(joint)
     }
     /**
-     * 编组高亮（P7.4）：工作台点编组行时广播 `{ members, links, nodeRefs }`。
+     * 编组高亮（P7.4）：工作台点编组行时广播 `{ members, links, jointIds }`。
      *
      * 只影响绘制，不改变视口选择。空载荷 = 用户改选了别的对象，清掉高亮。
      * 事件名在 `bio-plugin-struct-workbench/client/store.js` 的同名常量里，
@@ -7055,15 +7081,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if (Number.isInteger(id) && id > 0) links.add(id)
         }
       }
-      const nodeRefs = []
-      if (Array.isArray(detail?.nodeRefs)) {
-        for (const point of detail.nodeRefs) {
-          if (!Array.isArray(point) || point.length < 3) continue
-          if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
-          nodeRefs.push([point[0], point[1], point[2]])
+      const jointIds = []
+      if (Array.isArray(detail?.jointIds)) {
+        for (const raw of detail.jointIds) {
+          const id = Number(raw)
+          if (!Number.isInteger(id) || id <= 0) continue
+          if (!jointIds.includes(id)) jointIds.push(id)
         }
       }
-      groupHighlight = { members: [], links: [...links], nodeRefs }
+      groupHighlight = { members: [], links: [...links], jointIds }
       updateSelection()
       requestRender()
     }
@@ -7109,10 +7135,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (document === null) return undefined
       if (ref !== null && typeof ref === 'object' && ref.kind === 'endpoint') {
         const member = document.members.find((candidate) => candidate.id === ref.memberId)
-        const joints = member !== undefined && Array.isArray(member.joints) ? member.joints : []
-        const jointId =
-          ref.end === 'j' ? joints[joints.length - 1] : joints[0]
-        if (typeof jointId === 'number') return { joint: jointId, point }
+        const jointIds = memberJointIds(member)
+        const index =
+          ref.end === 'j' ? (member?.kind === 'surface' ? 2 : jointIds.length - 1) : 0
+        const jointId = jointIds[index]
+        if (typeof jointId === 'number' && jointId > 0) return { joint: jointId, point }
+      }
+      if (ref !== null && typeof ref === 'object' && (ref.kind === 'node' || ref.kind === 'joint')) {
+        const jointId = Number(ref.kind === 'joint' ? ref.jointId : ref.id)
+        if (Number.isInteger(jointId) && jointId > 0 && jointPointOf(document, jointId) !== undefined) {
+          return { joint: jointId, point }
+        }
       }
       const joints = Array.isArray(document.joints) ? document.joints : []
       const matches = joints.filter(
@@ -7720,26 +7753,39 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
-    /** 删除一个孤立节点（按 `isolatedNodes` 下标；0 合法）。 */
-    const deleteIsolatedNodeByIndex = async (index) => {
+    /**
+     * 删除一个孤立结点（v7：`DELETE /api/struct/joints/:id`）。
+     *
+     * 只有**没有被任何构件引用**的 joint 能删：删除前再按当前文档判一次，
+     * 避免"选中时还是孤立、删除前已被别的操作接入构件"的竞态把一根构件的
+     * 端点删掉（服务端也会拒绝并给引用清单，这里只是更早给同一条原因）。
+     */
+    const deleteJointById = async (jointId) => {
       if (deletingObjects) return
-      const wanted = Number(index)
-      if (!Number.isInteger(wanted) || wanted < 0) {
+      const wanted = Number(jointId)
+      if (!Number.isInteger(wanted) || wanted <= 0) {
         showToast(t('struct.viewport.delete-nothing'), 'warn')
         return
       }
       if (reportLocked('delete')) return
+      if (jointIsReferenced(store.document, wanted)) {
+        prompt.error(t('struct.viewport.menu.derived-node'))
+        return
+      }
       deletingObjects = true
       try {
-        const result = await postDraw('/api/struct/nodes', { action: 'remove', index: wanted })
+        const request = deleteJointRequest(wanted)
+        const result = await requestDraw(request.url, request.method, request.body)
         if (!result.ok) {
           // 被构件/板引用时服务端应拒绝：原文显示，不吞成"删除失败"。
           prompt.error(issueTextOf(result.payload))
           return
         }
-        if (store.selectedIsolatedNode === wanted) store.select(null)
+        if (store.selectionRef?.kind === 'node' && store.selectionRef.id === wanted) {
+          store.select(null)
+        }
         await store.refreshDocument()
-        showToast(t('struct.viewport.delete-isolated-done', { index: wanted + 1 }))
+        showToast(t('struct.viewport.delete-isolated-done', { id: wanted }))
       } finally {
         deletingObjects = false
       }
@@ -7790,7 +7836,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         } else if (operation.action === SELECTION_ACTIONS.deleteLink) {
           await deleteLinkById(operation.ids[0])
         } else if (operation.action === SELECTION_ACTIONS.deleteIsolated) {
-          await deleteIsolatedNodeByIndex(operation.indexes[0])
+          for (const id of operation.ids) await deleteJointById(id)
         }
       }
     }
@@ -7810,7 +7856,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else if (action === SELECTION_ACTIONS.deleteLink) {
         await deleteLinkById(summary.linkId)
       } else if (action === SELECTION_ACTIONS.deleteIsolated) {
-        await deleteIsolatedNodeByIndex(summary.isolatedIndex)
+        for (const id of summary.isolatedNodeIds) await deleteJointById(id)
       }
     }
 
@@ -7975,7 +8021,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (drawSaving) return
       drawSaving = true
       try {
-        const result = await postDraw('/api/struct/nodes', { action: 'create', point })
+        // v7：点画节点 = 建一个 joint；响应里带持久 id（随后可作为连接端点）。
+        const request = createJointRequest(point)
+        const result = await requestDraw(request.url, request.method, request.body)
         if (!result.ok) {
           applyDrawState(
             failDraw(
@@ -8120,6 +8168,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if (!gate.isSelectableId('node', node.id)) continue
           const point = project(node.coords)
           if (point !== null) nodes.push({ id: node.id, point })
+        }
+        // 孤立结点没有派生几何（不在 `geometry.nodes` 里），但文档里有持久
+        // joint id；不补进框选集的话用户只能从模型树删它。
+        for (const joint of isolatedJointsOf(store.document)) {
+          if (!gate.isSelectableId('node', joint.id)) continue
+          const point = project(joint.coords)
+          if (point !== null) nodes.push({ id: joint.id, point })
         }
       }
 

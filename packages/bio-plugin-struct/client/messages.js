@@ -440,7 +440,7 @@ export const structMessages = {
     'struct.viewport.delete-surface-done': "已删除 {count} 块面",
     'struct.viewport.delete-surface-dangling': "删除面后，{count} 条连接的端点不再被任何构件 / 面引用（删除已执行，未阻止）：\n{list}",
     'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
-    'struct.viewport.delete-isolated-done': "已删除孤立节点 {index}（Ctrl+Z 撤销）",
+    'struct.viewport.delete-isolated-done': "已删除孤立节点 #{id}（Ctrl+Z 撤销）",
 
     // ── 删除（含引用）的确认与明细（P52）──────────────────────────────
     // 有引用时先弹确认框列出"会一并删掉什么"；确认后用同一条级联命令删除。
@@ -940,7 +940,7 @@ export const structMessages = {
     'struct.viewport.delete-surface-done': "Deleted {count} surfaces", // needs-review
     'struct.viewport.delete-surface-dangling': "After deleting the surface, {count} link endpoints are no longer referenced by any member / surface (deletion was applied, not blocked):\n{list}", // needs-review
     'struct.viewport.delete-link-done': "Deleted link #{id} (Ctrl+Z to undo)", // needs-review
-    'struct.viewport.delete-isolated-done': "Deleted isolated node {index} (Ctrl+Z to undo)", // needs-review
+    'struct.viewport.delete-isolated-done': "Deleted isolated node #{id} (Ctrl+Z to undo)", // needs-review
 
     // Delete-with-references confirmation: list what will be removed together, then delete. // needs-review
     'struct.viewport.delete-ref-pattern-load': "Load: {pattern} · {kind}{end}", // needs-review

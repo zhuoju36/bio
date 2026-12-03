@@ -93,9 +93,6 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
 /** 批量构件编辑端点（一次事务 = 一步撤销；见 `membersBatchPatchRequest`）。 */
 export const MEMBER_BATCH_ENDPOINT = '/api/struct/members/batch-update'
 
-/** 节点编辑端点：`{ action:'move', from, delta }`（一次请求移动整簇坐标）。 */
-export const NODE_MOVE_ENDPOINT = '/api/struct/nodes'
-
 /** 连接编辑端点（与视口点画同一个；patch 只认 name / positions / stiffness）。 */
 export const LINK_ENDPOINT = '/api/struct/links'
 
@@ -264,13 +261,10 @@ export async function submitMemberUpdates(view, updates) {
 /**
  * 移动一个节点（joint）。
  *
- * v7 起结点是**一等实体**：能用 joint id 时走 `PATCH /api/struct/joints/:id`，
- * 移动的是这一个身份，引用它的构件端点 / 支座 / 荷载 / 编组 / 刚性连接自动跟随；
- * **不要**先把 id 换成坐标再让服务端按坐标簇找回来——那样两个同坐标、不同身份
- * 的结点（splitJoint 之后）会被一起移动。
- *
- * `jointId` 缺失时按 `from` 坐标在 `view.document.joints` 里找身份；文档没有
- * `joints`（旧宿主）才退回 `POST /api/struct/nodes {action:'move', from, delta}`。
+ * v7 起结点是**一等实体**：只走 `PATCH /api/struct/joints/:id`，移动的是这
+ * 一个身份，引用它的构件端点 / 支座 / 荷载 / 编组 / 刚性连接自动跟随。
+ * **不要**按坐标簇找回来——两个同坐标、不同身份的结点（`splitJoint` 之后）
+ * 会被一起移动。旧宿主 `POST /api/struct/nodes` 已删除，没有兼容回退。
  *
  * @param {{ from: number[], delta: number[], jointId?: number }} 参数同旧签名
  */
@@ -288,10 +282,14 @@ export async function submitNodeMove(view, from, delta, jointId) {
     explicit !== undefined && (view?.document?.joints ?? []).some((joint) => joint?.id === explicit)
       ? explicit
       : jointIdAt(view?.document, from)
-  if (resolved !== undefined) {
-    return requestJson(view, `/api/struct/joints/${resolved}`, 'PATCH', { coords })
+  if (resolved === undefined) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'joint-not-found', message: t('workbench.assign.nodeCoordinates.missing') },
+    }
   }
-  return postJson(view, NODE_MOVE_ENDPOINT, { action: 'move', from, delta })
+  return requestJson(view, `/api/struct/joints/${resolved}`, 'PATCH', { coords })
 }
 
 /** 连接刚度（6 个分量，全局坐标对角线；0 = 该分量不连接）。 */
@@ -1362,9 +1360,9 @@ function coordinateText(value) {
 /**
  * 修改**一个节点**的绝对坐标（米）。
  *
- * 文档层没有结点实体：这里的「节点」是派生结点（`deriveNodes` 按 1e-6 m 合并的
- * 坐标簇），写回时用 `POST /api/struct/nodes {action:'move', from, delta}`——
- * 与视口拖动节点同一条服务端命令，一次请求平移该坐标上的全部引用，一步撤销。
+ * 「节点」是文档里的 joint（v7 一等实体）：写回时按 **joint id** 发
+ * `PATCH /api/struct/joints/:id { coords }`，移动的是这一个身份，引用它的
+ * 构件端点 / 支座 / 荷载 / 编组 / 刚性连接自动跟随；一步撤销。
  *
  * 只允许单选：绝对坐标对多个节点同时应用没有确定语义（每个节点原坐标不同，
  * 同一个新 X 会把它们叠到一起）。命令层已禁用多选，这里再拒绝一次。

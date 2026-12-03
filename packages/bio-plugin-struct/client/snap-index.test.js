@@ -40,24 +40,26 @@ function buildCandidates() {
       coords: [random() * 8, random() * 2, random() * 6],
     })
   }
-  const isolatedNodes = []
+  const joints = []
+  let nextJointId = 1
   for (let index = 0; index < 300; index += 1) {
-    isolatedNodes.push([random() * 8, random() * 2, random() * 6])
+    joints.push({
+      id: nextJointId++,
+      coords: [random() * 8, random() * 2, random() * 6],
+    })
   }
   const members = []
   for (let index = 0; index < 750; index += 1) {
     const x = random() * 8
     const y = random() * 2
     const z = random() * 6
-    members.push({
-      id: index + 1,
-      points: [
-        [x, y, z],
-        [x + random(), y, z + random()],
-      ],
-    })
+    const first = nextJointId++
+    const second = nextJointId++
+    joints.push({ id: first, coords: [x, y, z] })
+    joints.push({ id: second, coords: [x + random(), y, z + random()] })
+    members.push({ id: index + 1, kind: 'frame', joints: [first, second] })
   }
-  const candidates = collectSnapCandidates({ nodes, isolatedNodes, members })
+  const candidates = collectSnapCandidates({ nodes, document: { joints, members } })
   return candidates
 }
 

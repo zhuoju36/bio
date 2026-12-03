@@ -15,6 +15,7 @@
  */
 import { nominalSectionSize } from './section-profile.js'
 import { perpendicularUnit } from './support-symbols.js'
+import { memberEndPointsOf } from './joints.js'
 
 /** 浮点比较阈值：米制模型下 1e-9 远小于任何有工程意义的尺寸。 */
 const EPS = 1e-9
@@ -259,15 +260,13 @@ export function sectionEndOffsets(member, documentMember) {
  * @param {{points?:number[][]}} [documentMember]
  * @returns {{i:boolean, j:boolean}}
  */
-export function sectionEndFlags(member, documentMember) {
-  const points = Array.isArray(documentMember?.points) ? documentMember.points : null
-  if (points === null || points.length < 2 || !isVec3(points[0]) || !isVec3(points[points.length - 1])) {
-    return { i: true, j: true }
-  }
+export function sectionEndFlags(member, documentMember, document) {
+  const ends = memberEndPointsOf(document, documentMember)
+  if (ends === undefined) return { i: true, j: true }
   const tolerance = 1e-6
   return {
-    i: distance(member.from, points[0]) <= tolerance,
-    j: distance(member.to, points[points.length - 1]) <= tolerance,
+    i: distance(member.from, ends.i) <= tolerance,
+    j: distance(member.to, ends.j) <= tolerance,
   }
 }
 

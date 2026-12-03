@@ -837,7 +837,7 @@ export async function dxfImportRequest(
             const id = byKey.get(nodeKey(point))
             if (id === undefined) {
               throw new Error(
-                '导入 DXF 的内部错误：刚创建的结点与计划坐标对不上；请报告。',
+                '导入 DXF 的内部错误：刚创建的节点与计划坐标对不上；请报告。',
               )
             }
             return id

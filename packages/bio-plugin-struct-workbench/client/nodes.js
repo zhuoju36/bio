@@ -407,36 +407,6 @@ export function jointIdAtPoint(document, point) {
   return undefined
 }
 
-/**
- * **孤立结点**的 v6 序号：`jointId → isolatedNodes[index]`。
- *
- * 为什么还需要这个序号：本阶段编辑端点仍是 v6 形状，视口删除孤立结点走
- * `POST /api/struct/nodes { action:'remove', index }`，下标对应 v6 的
- * `isolatedNodes`。`toV6View` 把"没有任何构件（含 link / interiorJoints）引用"
- * 的 joint 投影成 `isolatedNodes`，并按坐标 `(x, y, z)` 排序；这里复刻同一
- * 顺序，让"文档里的 joint"与"编辑端点的 index"能对上。
- *
- * 这是**编辑换算**，不是显示概念：显示用的结点列表仍然是 `document.joints`，
- * 面板不再有 `isolatedNodes` 这个实体（无构件引用的 joint 就是孤立结点）。
- *
- * @param {object | null | undefined} document
- * @returns {Map<number, number>} joint id → v6 isolatedNodes 下标
- */
-export function isolatedJointIndexesOf(document) {
-  const isolated = documentNodesOf(document).nodes.filter(
-    (node) => node.memberIds.length === 0 && node.linkIds.length === 0,
-  )
-  isolated.sort(
-    (left, right) =>
-      left.point[0] - right.point[0] ||
-      left.point[1] - right.point[1] ||
-      left.point[2] - right.point[2],
-  )
-  const indexById = new Map()
-  for (const [index, node] of isolated.entries()) indexById.set(node.id, index)
-  return indexById
-}
-
 /** 按 id 找结点；id 非有限或找不到时返回 `undefined`（界面据此显示"不在视图中"）。 */
 export function findNode(nodes, id) {
   const wanted = finiteNumber(id)

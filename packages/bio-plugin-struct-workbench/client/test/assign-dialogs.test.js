@@ -478,22 +478,22 @@ test('节点坐标对话框：改 X +0.5 m → 一条 PATCH joints/:id（按身�
   assert.match(notices.at(-1), /节点 #1 已移动/)
 })
 
-test('节点坐标对话框：旧宿主文档没有 joints → 退回坐标簇端点（兼容路径）', async () => {
+test('节点坐标对话框：文档里找不到该 joint → 明确报错、零请求、不发 v6 端点', async () => {
   const document = sampleDocument()
   delete document.joints
   const { fetch, requests } = createFetch()
   const { api, host } = createApi(createStubDocument())
   const view = viewOf(document, { fetchBox: { fetch } })
-  const dialog = openNodeCoordinatesAssignDialog(api, {
+  void openNodeCoordinatesAssignDialog(api, {
     view,
     node: { id: 1, point: [0, 0, 0] },
   })
-  byClass(host.last().handle.root, 'assign-node-coordinate-x').value = '0.5'
+  const root = host.last().handle.root
+  byClass(root, 'assign-node-coordinate-x').value = '0.5'
   await confirmDialog(host)
-  await dialog
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].url, '/api/struct/nodes')
-  assert.deepEqual(requests[0].body, { action: 'move', from: [0, 0, 0], delta: [0.5, 0, 0] })
+  assert.equal(requests.length, 0, '没有兼容回退：v6 /api/struct/nodes 已删除')
+  assert.equal(host.last().isClosed(), false, '失败不关窗')
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /节点/)
 })
 
 test('节点坐标对话框：坐标没变 → 零请求、直接成功关闭', async () => {

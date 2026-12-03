@@ -7015,7 +7015,7 @@ function parseLinkJoints(
       issues: [
         issue(
           'link-joints-degenerate',
-          `${field} 的两端是同一个 joint ${firstId}：连接必须连接两个不同的结点。`,
+          `${field} 的两端是同一个 joint ${firstId}：连接必须连接两个不同的节点。`,
           field,
         ),
       ],

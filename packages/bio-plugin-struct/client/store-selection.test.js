@@ -27,7 +27,6 @@ function reset() {
   store.selectedNodes = []
   store.selectedLink = null
   store.selectedSupport = null
-  store.selectedIsolatedNode = null
   store.selection = null
   store.selectionRef = null
 }
@@ -157,7 +156,6 @@ test('selectLink：连接占据主选中、清空构件/结点集合，并随广
       nodes: [],
       links: [12],
       supports: [],
-      isolatedNodes: [],
       primary: { kind: 'link', id: 12 },
     },
   ])
@@ -176,7 +174,6 @@ test('broadcastSelectionChanged：把规范化集合派发到 window 的跨包�
       nodes: [9],
       links: [],
       supports: [],
-      isolatedNodes: [],
       primary: { kind: 'member', id: 4 },
     },
   ])
@@ -208,34 +205,34 @@ test('applySelectRequest：建立树 → 视口反向通道，画布删除不再
   assert.deepEqual(store.selectionRef, { kind: 'link', id: 12 }, '坏请求不改已有选中')
 })
 
-test('applySelectRequest：支座与孤立节点（下标 0 合法）也能落到视口', () => {
+test('applySelectRequest：支座 / 孤立结点（joint id 正整数）也能落到视口', () => {
   reset()
   assert.equal(applySelectRequest({ kind: 'support', id: 5 }), true)
   assert.equal(store.selectedSupport, 5)
   assert.deepEqual(store.selectionRef, { kind: 'support', id: 5 })
   assert.deepEqual(store.selectedMembers, [])
 
-  assert.equal(applySelectRequest({ kind: 'isolated-node', id: 0 }), true)
-  assert.equal(store.selectedIsolatedNode, 0)
-  assert.deepEqual(store.selectionRef, { kind: 'isolated-node', id: 0 })
+  // 孤立结点就是 `node` 选择：id 是 joint id，不是数组下标。
+  assert.equal(applySelectRequest({ kind: 'node', id: 7 }), true)
+  assert.deepEqual(store.selectedNodes, [7])
+  assert.deepEqual(store.selectionRef, { kind: 'node', id: 7 })
 
-  assert.equal(applySelectRequest({ kind: 'isolated-node', id: -1 }), false)
-  assert.deepEqual(store.selectionRef, { kind: 'isolated-node', id: 0 }, '非法下标不改选中')
+  assert.equal(applySelectRequest({ kind: 'node', id: -1 }), false)
+  assert.deepEqual(store.selectionRef, { kind: 'node', id: 7 }, '非法 id 不改选中')
 
-  // 再选构件时，支座/孤立节点选中被清掉。
+  // 再选构件时，支座选中被清掉。
   store.select({ kind: 'member', id: 2 })
   assert.equal(store.selectedSupport, null)
-  assert.equal(store.selectedIsolatedNode, null)
 })
 
-test('广播支座/孤立节点：工作台据此清掉旧的主选中', () => {
+test('广播支座 / 结点：工作台据此清掉旧的主选中', () => {
   reset()
   const target = new EventTarget()
   const received = []
   target.addEventListener(SELECTION_CHANGED_EVENT, (event) => received.push(event.detail))
   store.selectSupport(9)
   assert.equal(broadcastSelectionChanged(target), true)
-  store.selectIsolatedNode(0)
+  store.selectMany({ members: [], nodes: [7] }, { mode: 'replace' })
   assert.equal(broadcastSelectionChanged(target), true)
   assert.deepEqual(received, [
     {
@@ -243,16 +240,14 @@ test('广播支座/孤立节点：工作台据此清掉旧的主选中', () => {
       nodes: [],
       links: [],
       supports: [9],
-      isolatedNodes: [],
       primary: { kind: 'support', id: 9 },
     },
     {
       members: [],
-      nodes: [],
+      nodes: [7],
       links: [],
       supports: [],
-      isolatedNodes: [0],
-      primary: { kind: 'isolated-node', id: 0 },
+      primary: { kind: 'node', id: 7 },
     },
   ])
 })

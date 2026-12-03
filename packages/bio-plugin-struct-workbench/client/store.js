@@ -112,12 +112,12 @@ export const VIEWPORT_SELECT_EVENT = 'bio:struct-select-request'
  * （`selectedLink` 一次一个），而编组可以同时含多条连接与多个按坐标引用的
  * 节点。把它们塞进 `bio:struct-select-request` 会与"当前选中"混为一谈——
  * 用户点的是编组，属性面板显示的是组，画布却把组里第一条连接当成主选中。
- * 这条事件只表达**高亮集合**（`linkIds` / `nodeRefs` / `memberIds`），
+ * 这条事件只表达**高亮集合**（`linkIds` / `jointIds` / `memberIds`），
  * 不改变视口的选择状态；视口没装时无人接收，工作台自己的树/属性照常工作。
  */
 export const GROUP_HIGHLIGHT_EVENT = 'bio:struct-group-highlight'
 
-const VIEWPORT_SELECT_KINDS = new Set(['member', 'node', 'link', 'support', 'isolated-node'])
+const VIEWPORT_SELECT_KINDS = new Set(['member', 'node', 'link', 'support'])
 
 /** 规范化正整数 id；非法返回 `undefined`（不抛异常，跨包边界不信任输入）。 */
 function positiveId(value) {
@@ -143,12 +143,8 @@ export function requestViewportSelection(
   if (selection === null || typeof selection !== 'object') return false
   const kind = typeof selection.kind === 'string' ? selection.kind : undefined
   if (kind === undefined || !VIEWPORT_SELECT_KINDS.has(kind)) return false
-  const id = kind === 'isolated-node' ? Number(selection.id) : positiveId(selection.id)
-  if (kind === 'isolated-node') {
-    if (!Number.isInteger(id) || id < 0) return false
-  } else if (id === undefined) {
-    return false
-  }
+  const id = positiveId(selection.id)
+  if (id === undefined) return false
   // `members` 只在集合形态（定义行）下出现；单对象选择保持旧载荷形状，
   // 旧视口读到只多一个不认识的字段，不会误判。
   const members = Array.isArray(selection.members)
@@ -180,7 +176,7 @@ export function requestViewportSelection(
  * 画布会继续亮着上一组）。
  *
  * @param {{ members?: Iterable<number>, links?: Iterable<number>,
- *           nodeRefs?: Iterable<readonly number[]> } | null | undefined} detail
+ *           jointIds?: Iterable<number> } | null | undefined} detail
  * @param {Window|undefined|null} targetWindow
  * @returns {boolean} 是否真的派发
  */
@@ -206,21 +202,13 @@ export function requestGroupHighlight(
     }
     return ids
   }
-  const nodeRefs = []
-  if (source.nodeRefs !== null && source.nodeRefs !== undefined && typeof source.nodeRefs === 'object') {
-    for (const point of source.nodeRefs) {
-      if (!Array.isArray(point) || point.length < 3) continue
-      if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
-      nodeRefs.push([point[0], point[1], point[2]])
-    }
-  }
   try {
     targetWindow.dispatchEvent(
       new CustomEvent(GROUP_HIGHLIGHT_EVENT, {
         detail: {
           members: normalizeIds(source.members),
           links: normalizeIds(source.links),
-          nodeRefs,
+          jointIds: normalizeIds(source.jointIds),
         },
       }),
     )
@@ -474,26 +462,6 @@ function normalizeSelectionIds(value) {
     ids.push(id)
   }
   return ids
-}
-
-/**
- * 任意输入 → 干净的**下标**数组（非负整数、去重、保持顺序）。
- *
- * 孤立节点没有 id，用 `isolatedNodes` 数组下标标识，**0 是合法值**；不能
- * 沿用 `normalizeSelectionIds`（它要求正整数）。
- */
-export function normalizeSelectionIndexes(value) {
-  const indexes = []
-  if (value === null || value === undefined || typeof value !== 'object') return indexes
-  if (!(Symbol.iterator in value)) return indexes
-  const seen = new Set()
-  for (const item of value) {
-    const index = Number(item)
-    if (!Number.isInteger(index) || index < 0 || seen.has(index)) continue
-    seen.add(index)
-    indexes.push(index)
-  }
-  return indexes
 }
 
 /**
@@ -1819,37 +1787,32 @@ export function createWorkbenchStore(options = {}) {
   }
 
   /**
-   * 某个通用编组的**节点成员坐标**（v7 按 joint id 引用，这里换成坐标）。
+   * 某个通用编组的**节点成员**（v7 就是 `group.jointIds`）。
    *
-   * 为什么返回坐标而不是 id：跨包高亮事件 `bio:struct-group-highlight` 的
-   * `nodeRefs` 是视口契约（按坐标画标记），本阶段视口尚未切 joint id；显示层
-   * 自己的成员列表仍用 `group.jointIds`（见属性面板）。引用不存在的 joint
-   * 直接跳过（校验器报 `group-joint-missing`），界面不因一条坏数据整组不显示。
+   * 高亮事件跨包传 joint id，视口自己从 `document.joints` 取坐标：
+   * 同坐标两个身份（splitJoint 之后）不会被高亮到错误的对象上。引用不存在
+   * 的 joint 直接跳过（校验器报 `group-joint-missing`），界面不因一条坏数据
+   * 整组不显示。
    */
-  function groupNodeRefs(id) {
+  function groupJointIds(id) {
     const wanted = positiveId(id)
     if (wanted === undefined) return []
     const group = explicitGroupById(wanted)
     if (group === undefined) return []
-    const raw = Array.isArray(group.jointIds) ? group.jointIds : []
-    const refs = []
-    const nodesById = new Map(documentNodesOf(state.document).nodes.map((node) => [node.id, node]))
-    for (const jointId of raw) {
-      const joint = positiveId(jointId)
-      if (joint === undefined) continue
-      const node = nodesById.get(joint)
-      if (node === undefined) continue
-      refs.push([node.point[0], node.point[1], node.point[2]])
+    const ids = []
+    for (const raw of Array.isArray(group.jointIds) ? group.jointIds : []) {
+      const joint = positiveId(raw)
+      if (joint === undefined || ids.includes(joint)) continue
+      ids.push(joint)
     }
-    return refs
+    return ids
   }
 
   /** 分类计数（树行 / 属性面板的"成员总数 = 构件 + 连接 + 节点"同一口径）。 */
   function groupReferenceCounts(id) {
     const members = groupMembers(id)
     const links = groupLinks(id)
-    // 计数读 `group.jointIds`（文档里的真实成员关系）；`groupNodeRefs` 是给
-    // 视口高亮用的坐标投影，悬空 joint 会被跳过，不能拿来计数。
+    // 计数读 `group.jointIds`（文档里的真实成员关系），与高亮通道同一来源。
     const group = explicitGroupById(id)
     const nodes = group === undefined ? [] : Array.isArray(group.jointIds) ? group.jointIds : []
     return { members: members.length, links: links.length, nodes: nodes.length }
@@ -1899,12 +1862,12 @@ export function createWorkbenchStore(options = {}) {
         members,
       })
     }
-    // 编组高亮：构件成员走上面的选择通道，连接与按坐标引用的节点走**只看不改选**
+    // 编组高亮：构件成员走上面的选择通道，连接与节点成员走**只看不改选**
     // 的高亮通道（视口选择一次只能有一条连接 / 一个结点）。
     requestGroupHighlight({
       members,
       links: groupLinks(wanted),
-      nodeRefs: groupNodeRefs(wanted),
+      jointIds: groupJointIds(wanted),
     })
     return { ok: true, count: members.length }
   }
@@ -2380,7 +2343,7 @@ export function createWorkbenchStore(options = {}) {
     /** 某个通用编组的成员 id（属性面板/模型树计数共用同一口径）。 */
     groupMembers,
     groupLinks,
-    groupNodeRefs,
+    groupJointIds,
     groupReferenceCounts,
     /** 异步重取定义使用计数；返回是否拿到可用快照（测试与宿主可 await）。 */
     refreshDefinitionUsage: scheduleDefinitionUsage,
