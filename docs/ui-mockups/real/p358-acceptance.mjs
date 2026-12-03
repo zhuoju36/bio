@@ -782,6 +782,29 @@ try {
     JSON.stringify({ batch100, batch1000 }),
   )
 
+  /* ── D2. 右键纪律：平台默认禁用原生菜单，自定义菜单仍可用 ── */
+  const contextPrevented = await page.evaluate(() => {
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    document.querySelector('.bio-shell')?.dispatchEvent(event)
+    return event.defaultPrevented
+  })
+  expect(contextPrevented === true, 'P358-44 平台默认阻止浏览器原生右键菜单')
+  const contextCanvasBox = await page.locator('canvas').first().boundingBox()
+  if (contextCanvasBox !== null) {
+    const cx = contextCanvasBox.x + contextCanvasBox.width / 2
+    const cy = contextCanvasBox.y + contextCanvasBox.height / 2
+    await page.mouse.move(cx, cy)
+    await page.mouse.down({ button: 'right' })
+    await page.mouse.move(cx + 90, cy + 30, { steps: 12 })
+    await page.mouse.up({ button: 'right' })
+    await page.waitForTimeout(250)
+    expect(!(await page.locator('.bio-vcontext-menu').isVisible().catch(() => false)), 'P358-45 右键拖拽结束不弹自定义菜单')
+    await page.mouse.click(cx, cy, { button: 'right' })
+    await page.waitForTimeout(250)
+    expect(await page.locator('.bio-vcontext-menu').isVisible().catch(() => false), 'P358-46 右键点击仍弹自定义菜单')
+    await page.keyboard.press('Escape')
+  }
+
   /* ── E. 控制台 ── */
   expect(errors.length === 0, 'P358-43 浏览器 console / pageerror 0 error', errors.slice(0, 3).join(' | '))
 } catch (error) {

@@ -2759,3 +2759,4 @@ test('notify：未知 kind 落回 info（不产生没有样式的 class）', () 
   assert.equal(toasts.length, 1)
   assert.equal(toasts[0]!.className, 'bio-toast bio-toast-info', '未知 kind 一律当 info')
 })
+
