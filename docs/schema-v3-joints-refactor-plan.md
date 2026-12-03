@@ -194,6 +194,13 @@ solve(document):
 **对外形状**：整个文档模型改造期间 \`/api/state\`、\`/api/struct/state\`、编辑端点、AI 工具
 **保持现有形状**；对外接口用 joints 简化的"更简洁形态"放到 Phase 7（文档改造全部完成后）再做。
 
+**兼容策略更新（2026-12-03，用户裁决）**：项目未上线，**不需要向后兼容**。
+- Phase 7 采用**硬切**：`/api/state`、`/api/struct/state`、编辑端点、AI 工具一次性切到 v7/joints，
+  不保留 v6 双字段、不保留 `toV6View`、不保留 `member-end` / `Group.nodeRefs` / `isolatedNodes`；
+- 新文档只写 `formatVersion: 7`；
+- 唯一保留的是**数据迁移** `migrateV6ToV7`（打开旧 v6 文档时自动升级，属数据转换而非兼容层）；
+- 113 个结构验收脚本与 AI 工具手册同批更新，不做兼容层过渡。
+
 ## 7.1 待定决策（历史记录，已由 §7.0 回答）
 
 1. **id 水位线**：joints 与几何实体共用 `nextId`，还是各自一个？（影响迁移与 S2K 导出）
