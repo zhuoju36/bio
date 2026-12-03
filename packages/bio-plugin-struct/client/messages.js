@@ -122,25 +122,26 @@ export const structMessages = {
     'struct.view.solidMode.toast': '体块显示：{mode}',
 
     // ── 局部坐标轴显示（P361）─────────────────────────────────────────
-    // 四个开关各在自己对应对象的「显示」组里；标题是纯名称，勾选态由按钮
+    // 四个开关各在自己对应对象的「显示」组里；标题统一为「局部轴」——页签
+    // 本身已经说明对象，标题再写"节点/框架/面/体块"只是重复。勾选态由按钮
     // 的恒定 1em 勾选槽表达。u 红 / v 绿 / w 蓝与全局 X/Y/Z 同一套颜色，
     // 但方向按各自对象的局部基。**不写文字标签**，方向说明只进 tooltip。
-    'struct.view.localAxes.node': '显示节点局部轴',
-    'struct.view.localAxes.frame': '显示框架局部轴',
-    'struct.view.localAxes.surface': '显示面局部轴',
-    'struct.view.localAxes.solid': '显示体块局部轴',
+    'struct.view.localAxes.node': '局部轴',
+    'struct.view.localAxes.frame': '局部轴',
+    'struct.view.localAxes.surface': '局部轴',
+    'struct.view.localAxes.solid': '局部轴',
     'struct.view.noun.nodeLocalAxes': '节点局部轴',
     'struct.view.noun.frameLocalAxes': '框架局部轴',
     'struct.view.noun.surfaceLocalAxes': '面局部轴',
     'struct.view.noun.solidLocalAxes': '体块局部轴',
     'struct.view.localAxes.node.hint':
-      '在节点中心画 u/v/w 三色短线（u 红 / v 绿 / w 蓝）；没有自定义局部轴时按全局 X/Y/Z',
+      '在 u/v/w 方向显示三色短线（u 红 / v 绿 / w 蓝）；没有自定义局部轴时按全局 X/Y/Z',
     'struct.view.localAxes.frame.hint':
-      '在框架中心画 u/v/w 三色短线（u 沿轴 i→j、v 截面横向、w 截面竖向）',
+      '在 u/v/w 方向显示三色短线（u 沿轴 i→j、v 截面横向、w 截面竖向）',
     'struct.view.localAxes.surface.hint':
-      '在面中心画 u/v/w 三色短线（u 沿 1→2 边、v 面内、w 法向）',
+      '在 u/v/w 方向显示三色短线（u 沿 1→2 边、v 面内、w 法向）',
     'struct.view.localAxes.solid.hint':
-      '在体块中心画 u/v/w 三色短线（u 沿顶点 1→2、v 底面内、w 法向）',
+      '在 u/v/w 方向显示三色短线（u 沿顶点 1→2、v 底面内、w 法向）',
     'struct.view.perspective.done': '已切换到透视视图',
     'struct.view.elevation.done': '已切换到立面视图',
     'struct.view.plan.done': '已切换到平面视图',
@@ -177,9 +178,9 @@ export const structMessages = {
     'struct.load.display.case.empty': '文档里没有荷载工况',
     'struct.load.display.case-kind.case': '工况',
     'struct.load.display.case-kind.combination': '组合',
-    'struct.load.display.direction': '方向：{direction}',
+    'struct.load.display.direction-title': '方向',
     'struct.load.display.direction.toast': '荷载方向过滤：{direction}',
-    'struct.load.display.direction.all': '全部方向（当前荷载方向）',
+    'struct.load.display.direction.all': '全部方向',
     'struct.load.display.direction.gravity': '重力',
     'struct.load.display.direction.global': '全局轴',
     'struct.load.display.direction.local': '局部轴',
@@ -648,22 +649,23 @@ export const structMessages = {
     'struct.view.solidMode.toast': 'Solid display: {mode}', // needs-review
 
     // P361: local coordinate axes display (u red / v green / w blue).
-    'struct.view.localAxes.node': 'Show node local axes', // needs-review
-    'struct.view.localAxes.frame': 'Show frame local axes', // needs-review
-    'struct.view.localAxes.surface': 'Show surface local axes', // needs-review
-    'struct.view.localAxes.solid': 'Show solid local axes', // needs-review
+    // The tab already names the object; the title only says "local axes".
+    'struct.view.localAxes.node': 'Local axes', // needs-review
+    'struct.view.localAxes.frame': 'Local axes', // needs-review
+    'struct.view.localAxes.surface': 'Local axes', // needs-review
+    'struct.view.localAxes.solid': 'Local axes', // needs-review
     'struct.view.noun.nodeLocalAxes': 'node local axes', // needs-review
     'struct.view.noun.frameLocalAxes': 'frame local axes', // needs-review
     'struct.view.noun.surfaceLocalAxes': 'surface local axes', // needs-review
     'struct.view.noun.solidLocalAxes': 'solid local axes', // needs-review
     'struct.view.localAxes.node.hint':
-      'Draw u/v/w short lines at each node centre (u red / v green / w blue); with no custom local axes they follow global X/Y/Z', // needs-review
+      'Show u/v/w short lines (u red / v green / w blue); with no custom local axes they follow global X/Y/Z', // needs-review
     'struct.view.localAxes.frame.hint':
-      'Draw u/v/w short lines at each frame centre (u along i→j, v transverse, w vertical)', // needs-review
+      'Show u/v/w short lines (u along i→j, v transverse, w vertical)', // needs-review
     'struct.view.localAxes.surface.hint':
-      'Draw u/v/w short lines at each surface centre (u along edge 1→2, v in-plane, w normal)', // needs-review
+      'Show u/v/w short lines (u along edge 1→2, v in-plane, w normal)', // needs-review
     'struct.view.localAxes.solid.hint':
-      'Draw u/v/w short lines at each solid centre (u along vertices 1→2, v in the base, w normal)', // needs-review
+      'Show u/v/w short lines (u along vertices 1→2, v in the base, w normal)', // needs-review
     'struct.view.perspective.done': 'Switched to perspective view', // needs-review
     'struct.view.elevation.done': 'Switched to elevation view', // needs-review
     'struct.view.plan.done': 'Switched to plan view', // needs-review
@@ -697,9 +699,9 @@ export const structMessages = {
     'struct.load.display.case.empty': 'The document has no load cases', // needs-review
     'struct.load.display.case-kind.case': 'case', // needs-review
     'struct.load.display.case-kind.combination': 'combination', // needs-review
-    'struct.load.display.direction': 'Direction: {direction}', // needs-review
+    'struct.load.display.direction-title': 'Direction', // needs-review
     'struct.load.display.direction.toast': 'Load direction filter: {direction}', // needs-review
-    'struct.load.display.direction.all': 'All directions (current load direction)', // needs-review
+    'struct.load.display.direction.all': 'All directions', // needs-review
     'struct.load.display.direction.gravity': 'Gravity', // needs-review
     'struct.load.display.direction.global': 'Global axes', // needs-review
     'struct.load.display.direction.local': 'Local axes', // needs-review

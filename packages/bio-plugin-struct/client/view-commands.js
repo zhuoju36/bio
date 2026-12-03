@@ -706,9 +706,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
    * 面 →「面显示」、体块 →「体块显示」。四个开关互不影响，状态走 store 的
    * `setShowLocalAxes(category, value)` 并进 `localStorage`（刷新保持）。
    *
-   * 标题是纯名称（`显示节点局部轴`），勾选态由 bio-ui 的恒定 1em 勾选槽
-   * 表达——与其它图层开关同一纪律，不把 ✓ 写进标题（会改变按钮宽度）。
-   * `hint` 只进 tooltip：画出来的短线**不带文字**，方向说明靠这里。
+   * 标题统一为「局部轴」：按钮已经在节点 / 框架 / 面 / 体块各自的页签里，
+   * 再写对象名只是重复。勾选态由 bio-ui 的恒定 1em 勾选槽表达——与其它图层
+   * 开关同一纪律，不把 ✓ 写进标题（会改变按钮宽度）。`hint` 只进 tooltip：
+   * 画出来的短线**不带文字**，u/v/w 方向说明靠这里。
    */
   const LOCAL_AXIS_STORE_FIELDS = Object.freeze({
     node: 'showNodeLocalAxes',
