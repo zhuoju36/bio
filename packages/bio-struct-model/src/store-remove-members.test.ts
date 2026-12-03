@@ -1,0 +1,348 @@
+/**
+ * 批量删除构件（`StructModelStore.removeMembers`）的契约测试。
+ *
+ * 锁的是"批量"这件事真正省掉的东西：
+ *
+ *  - **一次派生**：删 50 根与删 1 根付同样一次 `derive()`；撤销同样只付一次；
+ *  - **一步撤销**：N 根删除只入栈一条命令，`undo()` 一次即逐字段恢复；
+ *  - **整批校验**：缺 id / 非级联遇引用都在写入前拒绝——文档与撤销栈都不动；
+ *  - **汇总顺序**：按输入 id 顺序拼接、每根内部按文档顺序，与逐根
+ *    `removeMember` 再拼接逐项一致（对拍锁住，防止批量化后顺序漂移）。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid } from '@building-in-one/bio-core'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentMember,
+  Point3,
+  ProjectDocument,
+} from '@building-in-one/bio-struct-analysis'
+
+import { StructModelStore } from './store.ts'
+
+const EMPTY_SUMMARY = { supports: [], patternLoads: [], timeSeriesLoads: [] } as const
+
+/** 一份可派生的空文档骨架（材料 E + 矩形框架截面齐全）。 */
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '批量删除',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 100,
+    members: [],
+    frameSections: [{ id: 1, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
+    materials: [{ id: 1, name: 'C30', kind: 'concrete', E: 3e10 }],
+    groups: [],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+    ...overrides,
+  }
+}
+
+/** `count` 根互不重合、端点唯一的平行框架梁：id 1..count。 */
+function frameMembers(count: number): DocumentMember[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    kind: 'frame' as const,
+    sectionId: 1,
+    materialId: 1,
+    points: [
+      [0, index, 0],
+      [6, index, 0],
+    ] as Point3[],
+  }))
+}
+
+function createStore(document: ProjectDocument = baseDocument()): StructModelStore {
+  return StructModelStore.from(document)
+}
+
+/** 取出一次调用的错误消息；没有抛错时返回空串（用于断言消息内容）。 */
+function errorMessage(run: () => void): string {
+  try {
+    run()
+  } catch (error) {
+    return (error as Error).message
+  }
+  return ''
+}
+
+test('批量删除：50 根只占一步撤销，undo 逐字段恢复、redo 结果一致', () => {
+  const store = createStore(baseDocument({ members: frameMembers(60) }))
+  const before = store.snapshot()
+  const commandsBefore = store.commands.size
+  // 6..55：既不是开头也不是结尾，能验出"其余构件原样保留"。
+  const ids = Array.from({ length: 50 }, (_, index) => index + 6)
+
+  const summary = store.removeMembers(ids)
+
+  assert.deepEqual(summary, EMPTY_SUMMARY, '没有级联时返回空汇总')
+  assert.deepEqual(
+    store.members().map((member) => member.id),
+    [1, 2, 3, 4, 5, 56, 57, 58, 59, 60],
+    '只删请求的 50 根，其余构件与顺序不变',
+  )
+  assert.equal(store.commands.size, commandsBefore + 1, 'N 根删除只压一步历史')
+  assert.equal(store.commands.history().at(-1)?.label, '删构件 50 根')
+  const after = store.snapshot()
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.snapshot(), before, '一次撤销必须与删除前逐字段一致')
+  assert.equal(store.commands.size, commandsBefore, '撤销后撤销栈回到删除前')
+
+  assert.equal(store.redo(), true)
+  assert.deepEqual(store.snapshot(), after, '重做结果必须与删除后的文档一致')
+})
+
+test('批量删除：删除与撤销各只支付一次 derive()', () => {
+  const store = createStore(baseDocument({ members: frameMembers(60) }))
+  const originalDerive = store.derive.bind(store)
+  let calls = 0
+  // 只统计 `#refreshAfterMemberEdit` 走的那次 `this.derive()`；构造函数里的派生
+  // 已在 createStore 时发生，不在这段计数里。
+  store.derive = () => {
+    calls += 1
+    return originalDerive()
+  }
+
+  store.removeMembers(Array.from({ length: 50 }, (_, index) => index + 6))
+  assert.equal(calls, 1, '批量删除必须只派生一次（不是每根一次）')
+
+  calls = 0
+  store.undo()
+  assert.equal(calls, 1, '撤销必须只派生一次（不是每根 revert 一次）')
+})
+
+/**
+ * 一份"真实模型"形状的级联夹具：
+ *
+ *  - 6 根框架构件；
+ *  - 支座：11 锚在构件 2（删除目标）、12 锚在构件 1（对照保留）、
+ *    13 锚在构件 4（删除目标）；
+ *  - 荷载样式 21：行 0→构件 1、行 1→构件 2、行 2→构件 4；
+ *  - 荷载样式 22：行 0→构件 4、行 1→构件 5；
+ *  - 时程工况：行 0→构件 2、行 1→构件 1、行 2→构件 4。
+ *
+ * 删除 `[4, 2]`（**倒序**）能同时验出：汇总按输入 id 顺序、每根内部按文档顺序。
+ */
+function cascadeDocument(): ProjectDocument {
+  return baseDocument({
+    members: frameMembers(6),
+    supports: [
+      { id: 11, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' },
+      { id: 12, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      { id: 13, target: { kind: 'member-end', member: 4, end: 'i' }, preset: 'pinned' },
+    ],
+    patterns: [
+      {
+        id: 21,
+        name: '恒载样式',
+        kind: 'dead',
+        loads: [
+          { kind: 'nodal', member: 1, end: 'i', components: { fz: -1000 } },
+          { kind: 'nodal', member: 2, end: 'j', components: { fz: -2000 } },
+          { kind: 'line', member: 4, direction: 'local-z', q: -30_000 },
+        ],
+      },
+      {
+        id: 22,
+        name: '活载样式',
+        kind: 'live',
+        loads: [
+          { kind: 'surface', member: 4, direction: 'global-Z', q: -5000 },
+          { kind: 'line', member: 5, direction: 'local-z', q: -1000 },
+        ],
+      },
+    ],
+    loadCases: [
+      {
+        name: '地震时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 10,
+          loads: [
+            { target: { member: 2, end: 'i' }, dof: 0, kind: 'const', a: 1000 },
+            { target: { member: 1, end: 'i' }, dof: 2, kind: 'const', a: 500 },
+            { target: { member: 4, end: 'j' }, dof: 1, kind: 'const', a: 800 },
+          ],
+        },
+      },
+    ],
+  })
+}
+
+test('批量删除（级联）：支座 / 荷载行 / 时程荷载各剥离一次，汇总顺序与逐根拼接一致', () => {
+  const document = cascadeDocument()
+  const store = createStore(document)
+  // 用独立副本做逐根删除，最后对拍**整个文档**：顺序与内容都不能有偏差。
+  const sequentialStore = StructModelStore.from(JSON.parse(JSON.stringify(document)) as unknown)
+  const before = store.snapshot()
+  const commandsBefore = store.commands.size
+
+  const first = sequentialStore.removeMember(4, { cascade: true })
+  const second = sequentialStore.removeMember(2, { cascade: true })
+  assert.ok(first && second, '逐根级联删除必须返回明细')
+  const expected = {
+    supports: [...first.supports, ...second.supports],
+    patternLoads: [...first.patternLoads, ...second.patternLoads],
+    timeSeriesLoads: [...first.timeSeriesLoads, ...second.timeSeriesLoads],
+  }
+
+  const summary = store.removeMembers([4, 2], { cascade: true })
+  assert.deepEqual(summary, expected, '汇总必须与逐根 removeMember 再拼接逐项一致')
+  assert.deepEqual(store.snapshot(), sequentialStore.snapshot(), '最终文档必须与逐根删除一致')
+
+  // 顺序：输入 [4, 2] → 构件 4 的桶在前，构件 2 的桶在后。
+  assert.deepEqual(summary.supports, [13, 11])
+  assert.deepEqual(summary.patternLoads, [
+    { patternId: 21, loadIndex: 2 },
+    { patternId: 22, loadIndex: 0 },
+    { patternId: 21, loadIndex: 1 },
+  ])
+  assert.deepEqual(summary.timeSeriesLoads, [
+    { caseName: '地震时程', loadIndex: 2, dof: 1 },
+    { caseName: '地震时程', loadIndex: 0, dof: 0 },
+  ])
+
+  assert.deepEqual(store.members().map((member) => member.id), [1, 3, 5, 6])
+  assert.deepEqual(
+    store.snapshot().supports.map((support) => support.id),
+    [12],
+    '锚在删除范围外的对照支座必须保留',
+  )
+  assert.deepEqual(
+    store.snapshot().patterns[0]?.loads,
+    [{ kind: 'nodal', member: 1, end: 'i', components: { fz: -1000 } }],
+    '只剥离目标构件的行，其它行内容与顺序不变',
+  )
+  assert.deepEqual(
+    store.snapshot().patterns[1]?.loads,
+    [{ kind: 'line', member: 5, direction: 'local-z', q: -1000 }],
+  )
+  const loadCase = store.snapshot().loadCases[0]
+  assert.equal(loadCase?.type, 'time-history')
+  if (loadCase?.type !== 'time-history') throw new Error('夹具必须是时程工况')
+  assert.deepEqual(loadCase.spec.loads, [
+    { target: { member: 1, end: 'i' }, dof: 2, kind: 'const', a: 500 },
+  ])
+
+  assert.equal(store.commands.size, commandsBefore + 1, '整批级联只占一步撤销')
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.snapshot(), before, '一次撤销恢复四个集合（含被剥离的荷载行下标）')
+})
+
+test('批量删除（非级联）：任一构件仍有引用 → 整批拒绝，文档与撤销栈都不变', () => {
+  const store = createStore(cascadeDocument())
+  const before = store.snapshot()
+  const commandsBefore = store.commands.size
+
+  const message = errorMessage(() => store.removeMembers([4, 2]))
+  // 按输入顺序报第一根有引用的构件：构件 4 有 1 支座 + 2 荷载行 + 1 时程荷载。
+  assert.match(message, /构件 4（frame）仍被 4 处引用/)
+  assert.match(message, /支座 13（构件 4 的 i 端）/)
+  assert.match(message, /删除（含引用）/)
+  assert.deepEqual(store.snapshot(), before, '拒绝时文档零改动（不接受"删了前几根"）')
+  assert.equal(store.commands.size, commandsBefore, '拒绝时不得压撤销点')
+  assert.equal(store.undo(), false)
+
+  // 换一个输入顺序，报的就是第一根（构件 2），仍整批拒绝。
+  const otherMessage = errorMessage(() => store.removeMembers([2, 4]))
+  assert.match(otherMessage, /构件 2（frame）仍被 3 处引用/)
+})
+
+test('批量删除：未知 id 一次列全并整批拒绝；空数组不占撤销步', () => {
+  const store = createStore(baseDocument({ members: frameMembers(10) }))
+  const before = store.snapshot()
+  const commandsBefore = store.commands.size
+
+  assert.throws(() => store.removeMembers([999, 3, 998]), /未知构件: 999、998/)
+  assert.deepEqual(store.snapshot(), before, '缺 id 时不得删掉任何存在的构件')
+  assert.equal(store.commands.size, commandsBefore, '缺 id 时不得压撤销点')
+
+  assert.deepEqual(store.removeMembers([]), EMPTY_SUMMARY, '空数组返回空汇总')
+  assert.equal(store.commands.size, commandsBefore, '空数组不产生撤销步')
+})
+
+test('批量删除：重复 id 去重且保持首次出现顺序，只删一根一次', () => {
+  const store = createStore(baseDocument({ members: frameMembers(10) }))
+  const commandsBefore = store.commands.size
+
+  store.removeMembers([3, 1, 3, 1, 2])
+  assert.deepEqual(store.members().map((member) => member.id), [4, 5, 6, 7, 8, 9, 10])
+  assert.equal(store.commands.size, commandsBefore + 1, '重复 id 仍只占一步撤销')
+})
+
+test('批量删除：非正整数 id 被归一化忽略；只剩非法 id 时不占撤销步', () => {
+  const store = createStore(baseDocument({ members: frameMembers(10) }))
+  const commandsBefore = store.commands.size
+
+  const summary = store.removeMembers([
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ])
+  assert.deepEqual(summary, EMPTY_SUMMARY)
+  assert.equal(store.commands.size, commandsBefore, '没有合法 id 时不产生撤销步')
+  assert.equal(store.members().length, 10)
+
+  store.removeMembers([2.0, 3, Number.NaN])
+  assert.deepEqual(store.members().map((member) => member.id), [1, 4, 5, 6, 7, 8, 9, 10])
+})
+
+test('批量删除：混合框架 + 面构件一批删除，一次命令、撤销恢复、派生仍可算', () => {
+  const document = baseDocument({
+    members: [
+      ...frameMembers(2),
+      {
+        id: 3,
+        kind: 'surface',
+        sectionId: 7,
+        materialId: 1,
+        points: [
+          [0, 0, 0],
+          [6, 4, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 4, 0],
+          [0, 4, 0],
+        ],
+      },
+    ],
+    surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
+  })
+  const store = createStore(document)
+  assert.ok(store.derived, '夹具必须可派生（否则测不出"混合构件"的真实路径）')
+  const before = store.snapshot()
+  const elementsBefore = store.derive().model.elements.length
+
+  store.removeMembers([3, 2], { cascade: true })
+  assert.deepEqual(store.members().map((member) => member.id), [1])
+  assert.equal(store.commands.size, 1, '一批删除只占一步撤销')
+  const elementsAfter = store.derive().model.elements.length
+  assert.ok(elementsAfter < elementsBefore, '删掉面构件与一根框架后派生单元应减少')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.snapshot(), before)
+  assert.equal(store.derive().model.elements.length, elementsBefore, '撤销后派生单元数恢复')
+})

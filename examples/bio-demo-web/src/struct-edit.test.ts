@@ -1276,15 +1276,25 @@ test('member-references 批量：未知 id / 非法 ids / 重复 id 整批拒绝
   }
 })
 
-test('members batch-remove：N 根一次事务 = 一步 undo；级联汇总含支座', () => {
+test('members batch-remove：N 根一批 = 一步 undo；级联汇总含支座', () => {
   const { service, store } = createHarness(documentWithReferences())
   const sizeBefore = store.commands.size
   const result = membersBatchRemoveRequest(service, { ids: [2, 1], cascade: true })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(result.ids, [2, 1])
-  assert.ok((result.cascaded?.supports.length ?? 0) >= 1)
-  assert.ok((result.cascaded?.patternLoads.length ?? 0) >= 1)
+  // 汇总按**请求 id 顺序**拼接，每根内部按文档顺序（与逐根 removeMember 一致）。
+  assert.deepEqual(result.cascaded, {
+    supports: [3],
+    patternLoads: [
+      { patternId: 2, loadIndex: 1 },
+      { patternId: 2, loadIndex: 0 },
+    ],
+    timeSeriesLoads: [
+      { caseName: '地震时程', loadIndex: 0, dof: 0 },
+      { caseName: '地震时程', loadIndex: 1, dof: 2 },
+    ],
+  })
   assert.equal(store.commands.size, sizeBefore + 1, 'N 根删除只压一步历史')
   assert.deepEqual(store.snapshot().members, [])
   // 一次 undo 全部回来（含级联删掉的支座 / 荷载）。
@@ -1294,22 +1304,27 @@ test('members batch-remove：N 根一次事务 = 一步 undo；级联汇总含�
   assert.equal(store.snapshot().patterns[0]?.loads.length, 2)
 })
 
-test('members batch-remove：任一 id 不存在 → 整批拒绝、零写入（事务不开始）', () => {
+test('members batch-remove：缺 id 一次 Set 检查仍整批拒绝，缺失 id 一次列全、零写入', () => {
   const { service, store } = createHarness(documentWithReferences())
   const before = store.snapshot()
   const sizeBefore = store.commands.size
-  const result = membersBatchRemoveRequest(service, { ids: [1, 99], cascade: true })
+  const result = membersBatchRemoveRequest(service, { ids: [1, 99, 98], cascade: true })
   expectFailure(result, 'member-not-found')
+  if (!result.ok) {
+    assert.match(result.issues[0]?.message ?? '', /99、98/, '缺失 id 必须一次列全')
+  }
   assert.equal(store.commands.size, sizeBefore, '校验失败不得压撤销点')
-  assert.deepEqual(store.snapshot().members, before.members)
-  assert.equal(store.snapshot().supports.length, before.supports.length)
+  assert.deepEqual(store.snapshot(), before, '缺 id 时整批零改动（不接受"删了前几根"）')
 })
 
-test('members batch-remove：有引用但不 cascade → 整批拒绝（不静默删引用）', () => {
+test('members batch-remove：有引用但不 cascade → 整批拒绝、文档与撤销栈零改动', () => {
   const { service, store } = createHarness(documentWithReferences())
+  const before = store.snapshot()
+  const sizeBefore = store.commands.size
   const result = membersBatchRemoveRequest(service, { ids: [2] })
   expectFailure(result, 'members-remove-failed')
-  assert.equal(store.snapshot().members.length, 2, '失败整批回滚、零写入')
+  assert.deepEqual(store.snapshot(), before, '失败整批回滚、零写入')
+  assert.equal(store.commands.size, sizeBefore, '失败的删除不占撤销步')
 })
 
 test('members remove：cascade 缺省仍拒绝并给引用清单（旧语义不动）', () => {
