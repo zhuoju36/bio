@@ -1,4 +1,4 @@
-演示服务 PID=1628278（端口 5470，数据 /tmp/p313-acc-data）
+演示服务 PID=1759754（端口 5470，数据 /tmp/p313-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5470
 演示服务已启动：http://127.0.0.1:5470/
 PASS 演示服务启动（BIO_PROFILE=struct）
@@ -45,7 +45,7 @@ PASS P313-05 按材料着色生效
 PASS P313-05 按截面着色生效
 PASS P313-05 按类型着色生效
 PASS P313-05 按组着色生效
-PASS P313-07 建模页组顺序与组名：编辑 / 工作平面 / 轴网 / 节点与支座 / 框架构件 / 面构件 / 变换 / 编组
+PASS P313-07 建模页组顺序与组名：编辑 / 工作平面 / 轴网 / 变换 / 编组
 PASS P313-07 不再有「框架与面」组名
 PASS P313-07 编组命令 struct.group.create 是小按钮：bio-shell-ribbon-button is-small
 PASS P313-07 编组命令 struct.group.rename 是小按钮：bio-shell-ribbon-button is-small is-disabled
@@ -82,7 +82,7 @@ PASS P313-11 视图右侧显示荷载颜色条：荷载量值（各类归一）
 0.5
 0
 点 60 kN
-PASS P313-11 色条是渐变（按量值着色）：<div style="width:200px;margin-left:-116px;text-align:right;min-height:26px;marg
+PASS P313-11 色条是渐变（按量值着色）：<div style="font-size: 10px; line-height: 1.3; text-align: right; word-break: br
 PASS portal-frame 真机 femrs 求解完成
 PASS P313-09 有结果的工况显示「删除结果」而非「运行」：2
 PASS P313-09 工况树不再列组合行（P334 起组合由定义/结果页管理）：0

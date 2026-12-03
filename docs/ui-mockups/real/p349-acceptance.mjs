@@ -386,15 +386,19 @@ try {
   const solidGroups = await groupLabels('solids')
   await selectTab('links')
   const linkGroups = await groupLabels('links')
-  expect(JSON.stringify(nodesGroups) === JSON.stringify(['节点']), '2.1 节点页签只有「节点」组', nodesGroups.join(' / '))
   expect(
-    JSON.stringify(frameGroups) === JSON.stringify(['框架', '截面']),
-    '2.2 框架页签组顺序：框架（指定）→ 截面（定义）',
+    JSON.stringify(nodesGroups) === JSON.stringify(['节点与支座', '节点']),
+    '2.1 节点页签：建模节点组 + 指定节点组',
+    nodesGroups.join(' / '),
+  )
+  expect(
+    JSON.stringify(frameGroups) === JSON.stringify(['框架构件', '框架', '截面']),
+    '2.2 框架页签组顺序：框架构件（建模）→ 框架（指定）→ 截面（定义）',
     frameGroups.join(' / '),
   )
   expect(
-    JSON.stringify(surfaceGroups) === JSON.stringify(['面', '截面']),
-    '2.3 面页签组顺序：面（指定）→ 截面（定义）',
+    JSON.stringify(surfaceGroups) === JSON.stringify(['面构件', '面', '截面']),
+    '2.3 面页签组顺序：面构件（建模）→ 面（指定）→ 截面（定义）',
     surfaceGroups.join(' / '),
   )
   expect(JSON.stringify(solidGroups) === JSON.stringify(['体块']), '2.4 体块页签只有「体块」组', solidGroups.join(' / '))
