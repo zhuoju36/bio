@@ -1,0 +1,194 @@
+# 文档模型 v3（joints 一等实体）重构计划
+
+> 状态：**提案，未开工**。本文只描述计划与影响面；实施按阶段评审后逐段合并。
+> 目标：把结构文档模型从"坐标内联"改为"结点（joints）一等实体 + 构件只存拓扑与属性"，
+> 同时把"分析模型生成 + 映射表"固化为求解期契约。
+> 明确不含：NURBS 自由曲线/曲面与等几何分析（长期路线，本计划只预留扩展点）。
+
+## 1. 为什么做
+
+现状的坐标内联模型在四个地方已经露出结构性问题（均为代码事实，不是偏好）：
+
+1. 显示结点要靠客户端 `deriveNodes` 镜像（`bio-plugin-struct-workbench/client/nodes.js`），因为文档里没有结点实体；
+2. 支座/节点荷载只能锚 `{ kind: 'member-end', member, end }`，`document.ts` 注释自认"语义等价于引入 joint 实体，成本低一个量级"；
+3. 编组的结点引用必须把坐标按 1 µm **量化后存进 `Group.nodeRefs`**（否则 `0.30000000000000004` 与 `0.3` 会被当成两个点）；
+4. 结果按派生出的结点/单元编号绑定，所以"显示编号 == IR 编号"需要靠两份实现 + 对拍保证。
+
+改成 joints 一等实体后，以上四条同时消失，并且给将来 NURBS/等几何留下干净的扩展点。
+
+## 2. 影响面（实测）
+
+### 2.1 代码规模
+
+| 文件 | 行数 |
+|---|---|
+| `packages/bio-struct-analysis/src/document.ts`（契约类型） | 4 672 |
+| `packages/bio-struct-analysis/src/validate-document.ts`（校验） | 8 756 |
+| `packages/bio-struct-model/src/store.ts`（编辑仓库） | 10 065 |
+| `examples/bio-demo-web/src/struct-edit.ts`（HTTP 请求层） | 6 181 |
+| `packages/bio-plugin-struct-workbench/src/workbench.ts`（工作台服务） | 3 332 |
+
+### 2.2 读/写几何字段的文件（非测试）
+
+`grep -rl "\.points|corners|vertices|nodeRefs|member-end"`：
+
+| 包 | 文件数 |
+|---|---|
+| `bio-plugin-struct-workbench/client` | 21 |
+| `examples/bio-demo-web/src` | 23 |
+| `bio-plugin-struct/client` | 16 |
+| `bio-struct-analysis/src` | 12 |
+| `bio-struct-model/src` | 3 |
+| `bio-plugin-struct-workbench/src` | 1 |
+| `bio-plugin-struct-tools/src` | 2 |
+| **合计** | **78** |
+
+### 2.3 测试与验收
+
+- 结构域测试文件：**346** 个，其中 **158** 个直接构造/断言几何（`points/corners/vertices`）。
+- 真机验收脚本：`docs/ui-mockups/real/*.mjs` 共 **268** 个，其中 **113** 个访问 `/api/state`、`/api/struct/state` 或 `/api/struct/members`，**38** 个直接断言 `points`。
+- 全量 `node --test`：10 604 tests / 10 587 pass（2026-12-03 基线）。
+
+### 2.4 受影响的对外面
+
+| 面 | 影响 |
+|---|---|
+| `POST /api/struct/members`（create/update/remove/translate） | 入参 `points` → 应支持 `joints`（保留坐标入参做吸附适配） |
+| `POST /api/struct/members/batch-update`、`batch-patch`、`batch-remove` | 保持不变，但内部按 joint 操作 |
+| `GET /api/state` | `nodes`/`members` 改为由 joints 生成；`projectDocument` 结构变化 |
+| `GET /api/struct/state` | 快照新增 `joints`；`memberToElements` 保留 |
+| 求解/结果 | IR 结点 id = joint id（1:1）；细分内部结点用独立命名空间 + 映射 |
+| S2K 导出 / DXF 导入导出 / 3DM | S2K 天然有 joint 表（更简单）；DXF 需吸附建 joint |
+| AI 工具（结构类） | 凡接受/返回构件几何的工具 schema 变化（保留坐标入参适配） |
+| 文档持久化 | `formatVersion` 升级；旧文档自动迁移 |
+
+## 3. 目标 schema（v3）
+
+```ts
+ProjectDocument {
+  formatVersion: 3
+  joints: { id, coords: [x,y,z], name? }[]      // 唯一几何来源
+  members: [
+    { id, kind:'frame',   joints:[i,j], sectionId, materialId,
+      beta?, offsets?, releases?, segments?, taper? },
+    { id, kind:'surface', joints:[a,b,c]|[a,b,c,d], surfaceSectionId, behavior?, thickness? },
+    { id, kind:'solid',   joints: 4|6|8, materialId },
+    { id, kind:'link',    joints:[i,j], stiffness, nonlinear? }
+  ]
+  supports:  { id, joint, preset, axes? }[]
+  patterns:  { id, name, loads: Load[] }[]      // nodal→joint；line/surface/...→member
+  loadCases / loadCombinations / stages
+  groups:    { memberIds, jointIds, linkIds }[]
+  // isolatedNodes 取消：无构件引用的 joint 即孤立结点
+}
+```
+
+删除的字段：`members[].points / corners / vertices`、`supports[].target`（`member-end`）、
+`Group.nodeRefs`、`isolatedNodes`、时程荷载的 `node` 回退字段。
+
+保留但语义收紧：`nextId` 同时覆盖 joints 与构件/支座/连接/组（或分两个水位线，见 §7）。
+
+## 4. 求解期契约（分析层）
+
+```
+solve(document):
+  joints → analysisNodes（id 相同）
+  frame 构件按 taper/segments 细分 → 内部分析结点（id 命名空间 `an:<n>`，不是文档 joint）
+  surface/solid 网格化 → 边界结点沿用 joint id，内部结点 `an:<n>`
+  产出 maps:
+    memberToElements / elementToMember
+    surfaceToElements
+    jointToAnalysisNodes: Map<jointId, { nodeId, weight }[]>   // 荷载/支座摊派
+    loadAnchors: 每个荷载 → 网格结点集
+  结果按 analysisNode/element id 存；显示用 maps 回绑到 joint/member
+```
+
+关键不变量：**文档 joint id 与结果结点 id 一致**（细分内部结点除外），因此结果展示不再需要"派生编号 == 投影编号"的对拍。
+
+## 5. 分阶段计划（每阶段独立合并、可回滚）
+
+### Phase 0 — 性能基线（无 schema 变更）
+- 统一派生缓存（按文档 revision，消除"一次编辑派生 3–4 次"）。
+- `/api/state` 去掉重复坐标（members 只带 nodeIds）+ gzip。
+- **Gate**：计数断言（一次编辑只派生一次）；100k 模型 `/api/state` ≤0.4 s（服务端）+ 传输 ≤3 MB。
+
+### Phase 1 — 契约层 v3 + 迁移 + 只读适配器
+- `document.ts` 增加 v3 类型；`validate-document.ts` 增加 v3 规则（引用完整性、零长、面退化、体块顶点数）。
+- `migrateV2ToV3(document)`：坐标 → joints（1 µm 合并，**按 v2 派生时的结点顺序分配 id**，保证与旧编号一致）；
+  `member+end` → joint id；`Group.nodeRefs` → joint id；`isolatedNodes` → 无构件 joints；`nextId` 重算。
+- 只读适配器 `toV2View(documentV3)`：把 v3 投影回旧形状，供**尚未迁移**的代码与验收脚本使用（标 `@deprecated`）。
+- 打开旧文档自动迁移；保存写 v3；`formatVersion: 2` 只读兼容一个版本周期。
+- **Gate**：迁移对拍——同一 v2 文档迁移后，重新派生出的 IR `fingerprint`、结点数、单元数、荷载/支座数量与 v2 派生完全一致；全量测试通过。
+
+### Phase 2 — 模型层（StructModelStore）
+- 结点操作：`addJoint / updateJoint / moveJoint / removeJoint / joinJoints / splitJoint`（引用完整性守卫 + 引用清单 + 一步撤销）。
+- 构件 CRUD 改收 `joints`；坐标入参保留（内部按容差吸附到 joint，写入口显式记录吸附结果）。
+- 事务/批量原语（`removeMembers`、`updateMemberPatches`、`addMembers`）适配 joints；undo 快照结构同步。
+- **Gate**：store 全量测试 + 迁移对拍 + 编辑性能（10 万构件改 1 根 <100 ms）。
+
+### Phase 3 — 派生层
+- `derive` 从 joints 直接建分析结点，取消容差合并；元素细分产生 `an:<n>`；产出 §4 的映射表。
+- 结果哈希（`inputHash`/`fingerprint`）口径保持"对同一物理模型稳定"。
+- **Gate**：同一模型的 v2/v3 派生 IR 逐字段一致（对拍工具）；femrs 数值基准回归（静力/模态/屈曲/施工阶段）。
+
+### Phase 4 — 服务与客户端
+- `/api/state` 由 joints 生成 nodes/members；响应**先保持旧形状**（内部用 joints，外部仍回 `nodes/members`），减少客户端改动。
+- 视口/面板/拾取改用 joint id 内部表示；`deriveNodes` 镜像退役（或降级为投影）。
+- **Gate**：画布/树/属性/表格/框选回归；113 个结构验收脚本不改也通过（依赖 Phase 1 的 v2 视图 + 旧响应形状）。
+
+### Phase 5 — AI 工具与验收脚本
+- 结构类 AI 工具 schema：新增 joint 引用（`jointIds`），旧 `points` 入参保留适配；手册重新生成（`pnpm run docs:ai-tools`）。
+- 验收脚本更新：优先补 joint 断言，移除对 `points` 的重复断言；新增"迁移后旧项目仍可打开"用例。
+- **Gate**：`check:ai-tools`、AI 工具测试、38 个断言 points 的脚本全部更新并通过。
+
+### Phase 6 — 清理与文档
+- 删除 `toV2View` 适配器、`member+end` 锚点、`Group.nodeRefs`、`isolatedNodes` 遗留分支。
+- 新增 ADR（v3 决策、锚点模型、分析层映射契约）；更新 `AGENTS.md` 相关段落。
+- **Gate**：全量测试 + 全量验收 + 文档格式往返（v3 保存/重开）。
+
+## 6. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| 编号漂移（结果绑错构件） | 迁移时按 v2 派生顺序分配 joint id；Phase 1/3 各做一次全量对拍（fingerprint + 逐结点坐标） |
+| 引用完整性漏洞 | 所有写入集中在 store 守卫；校验器兜底；每个操作配"悬空引用"测试 |
+| 迁移把本应分开的点合并 | 迁移报告列出合并组数与样本；提供 `--no-merge` 只读模式供复核 |
+| 113 个验收脚本大面积失败 | Phase 1 提供 v2 只读视图 + Phase 4 保持响应形状，脚本改动集中在 Phase 5 |
+| 并行分支冲突 | 重构期间冻结 struct 域其它改动，或按阶段开短分支 + 每日 rebase |
+| 编辑期数组复制开销 | 复用 P2/P3 的批量原语；joints/members 数组按需复制，避免逐根 `replaceById` |
+| AI 工具契约破坏 | 保留坐标入参适配层，schema 只增不改；手册与测试同步 |
+
+## 7. 待定决策（开工前需拍板）
+
+1. **id 水位线**：joints 与几何实体共用 `nextId`，还是各自一个？（影响迁移与 S2K 导出）
+2. **面/体块的 joint 顺序**：是否显式规定绕向/顶点顺序，还是沿用现有 corners/vertices 顺序（推荐后者，迁移零成本）。
+3. **是否保留 "member + 参数锚点"**：现在用不到（直线构件），但 NURBS 会需要 `{kind:'member', t}`；建议 Phase 1 就在类型里留联合分支，但实现只支持 joint。
+4. **旧的 `member-end` 锚点**：迁移后彻底删除（推荐），还是保留只读一个版本周期？
+5. **是否同期做"分析层拆分"（元素细分 + 映射表）**：Phase 3 建议一起做，否则结果绑定仍要临时编号。
+
+## 8. 工作量估算（不含 NURBS）
+
+| 阶段 | 估算 |
+|---|---|
+| Phase 0 性能基线 | 1–2 人日 |
+| Phase 1 契约 + 迁移 + 适配器 | 3–4 |
+| Phase 2 模型层 | 4–6 |
+| Phase 3 派生层 | 4–6 |
+| Phase 4 服务/客户端 | 3–5 |
+| Phase 5 AI 工具 + 验收脚本 | 3–4 |
+| Phase 6 清理 + ADR | 1–2 |
+| **合计** | **≈19–29 人日** |
+
+## 9. 成功判据
+
+- 迁移对拍：v2 文档迁移后 fingerprint/结点/单元/求解结果逐字段一致；
+- 编辑：10 万构件改 1 根 <100 ms；删/改 1000 根 ≤ 一次派生（约 2 s）；
+- 显示：打开模型**零 IR 派生**，`/api/state` ≤0.4 s（100k），传输 ≤3 MB（gzip）；
+- 346 个结构测试与 113 个结构验收脚本全部通过；
+- v3 保存/重开往返稳定，旧 v2 文档可只读打开并提示升级。
+
+## 10. 本计划不做
+
+- NURBS / 等几何（只留 `geometry` 层与 `member.geometryId` 扩展点，不实现）；
+- 跨会话持久 joint 身份之外的实体变更；
+- 一次性大爆炸迁移（必须按阶段合并，每阶段可独立回滚）。
