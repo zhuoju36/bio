@@ -75,8 +75,18 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
   assert.equal(memberAcceptsLoad('frame', 'strain'), true)
   assert.equal(memberAcceptsLoad('surface', 'line'), false)
   assert.equal(memberAcceptsLoad('surface', 'temperature'), true)
-  // 应变只到 frame3d：内核 setElementInitialStrain 对壳没有实现。
-  assert.equal(memberAcceptsLoad('surface', 'strain'), false)
+  // 应变：框架收标量 eps0，壳 / 膜面收面内三分量（内核 setElementInitialStrain2D）。
+  assert.equal(memberAcceptsLoad('surface', 'strain'), true)
+  assert.equal(
+    memberAcceptsLoad('surface', 'strain', { kind: 'surface', surface: { behavior: 'plate' } }),
+    false,
+    '纯弯板没有膜自由度',
+  )
+  assert.equal(
+    memberAcceptsLoad('surface', 'strain', { kind: 'surface', surface: { behavior: 'none' } }),
+    false,
+    '只导荷面不派生单元',
+  )
   assert.equal(memberAcceptsLoad('surface', 'nodal'), true)
   assert.equal(memberAcceptsLoad('solid', 'nodal'), false)
   assert.equal(memberAcceptsLoad('solid', 'temperature'), true)
@@ -96,7 +106,8 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
   )
   assert.deepEqual(
     compatibleMembers(documentWithSurface(), 'strain').map((member) => member.id),
-    [1, 2, 3, 4],
+    [1, 2, 3, 4, 9],
+    '应变目标 = 框架 + 壳 / 膜面',
   )
   assert.deepEqual(
     compatibleMembers(documentWithSurface(), 'displacement').map((member) => member.id),
@@ -105,7 +116,7 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
   )
 })
 
-test('选择快照：温度接受面构件，应变对面构件仍显式报"内核未实现"', () => {
+test('选择快照：温度与应变都接受面构件（应变走面内三分量）', () => {
   const document = documentWithSurface()
   // 面 9 + 框架 3 混选：温度目标应同时含面与框架（服务端按 member / surface 合并）。
   const temperature = resolveSelectionTargets(document, { members: [9, 3], nodes: [] }, 'temperature')
@@ -113,19 +124,17 @@ test('选择快照：温度接受面构件，应变对面构件仍显式报"内�
   assert.deepEqual(temperature.targets.memberIds, [3])
   assert.equal(temperature.compatible, 2)
 
-  // 应变：面构件不在兼容集合里；计数仍返回（UI 静默过滤，但诊断数据保留）。
+  // 应变：面 9 与框架 3 都兼容（面走面内三分量、框架走标量）。
   const strain = resolveSelectionTargets(document, { members: [9, 3], nodes: [] }, 'strain')
-  assert.deepEqual(strain.targets.surfaceIds, [])
+  assert.deepEqual(strain.targets.surfaceIds, [9])
   assert.deepEqual(strain.targets.memberIds, [3])
-  assert.equal(strain.compatible, 1)
-  assert.equal(strain.skipped, 1, '过滤计数仍保留在返回值里（界面不播报）')
+  assert.equal(strain.compatible, 2)
+  assert.equal(strain.skipped, 0)
 
-  // 只选面时没有任何应变目标：原因必须点名内核 setElementInitialStrain 的能力边界，
-  // 而不是一句"没有可施加的对象"。
+  // 只选面也有应变目标：不再是"点了才报内核未实现"。
   const surfaceOnly = resolveSelectionTargets(document, { members: [9], nodes: [] }, 'strain')
-  assert.equal(surfaceOnly.compatible, 0)
-  assert.match(surfaceOnly.reason, /frame3d/)
-  assert.match(surfaceOnly.reason, /setElementInitialStrain/)
+  assert.equal(surfaceOnly.compatible, 1)
+  assert.equal(surfaceOnly.reason, '')
   assert.match(noCompatibleSelectionText('strain'), /壳/)
 })
 
