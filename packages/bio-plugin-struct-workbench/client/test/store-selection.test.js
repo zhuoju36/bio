@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { VIEWPORT_SELECT_EVENT, createWorkbenchStore, requestViewportSelection } from '../store.js'
+import { sampleDocument } from './fixtures.js'
 
 test('selectLoad：写入规范的 {kind,patternId,loadIndex} 并通知订阅者', () => {
   const store = createWorkbenchStore()
@@ -212,6 +213,88 @@ test('setViewportSelection：支座/孤立节点广播落地为主选中（含�
   // 负下标 / 小数被过滤。
   store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [-1, 0.5] })
   assert.equal(store.state.selection, null)
+})
+
+test('setViewportSelection：同一回播不写 state 不 emit，换一个 id / 换顺序才 emit', () => {
+  const store = createWorkbenchStore()
+  let notifications = 0
+  store.subscribe(() => {
+    notifications += 1
+  })
+
+  assert.equal(store.setViewportSelection({ members: [1, 2], nodes: [7] }), true)
+  assert.equal(notifications, 1)
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 2 })
+
+  // 一次点击的第二轮：视口回播的集合与主选中都和当前完全相同 → 不写 state、不 emit。
+  const previousSet = store.state.selectionSet
+  assert.equal(store.setViewportSelection({ members: [1, 2], nodes: [7] }), false)
+  assert.equal(notifications, 1, '重复回播不得再通知订阅者')
+  assert.equal(store.state.selectionSet, previousSet, '无变化时不重写集合对象')
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 2 })
+
+  // 顺序也是选择语义的一部分（主选中取最后加入的）：同集合换顺序必须 emit。
+  assert.equal(store.setViewportSelection({ members: [2, 1], nodes: [7] }), true)
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
+  assert.equal(notifications, 2)
+
+  // 变一个 id：主选中从 #1 变 #3，必须 emit。
+  assert.equal(store.setViewportSelection({ members: [1, 3], nodes: [7] }), true)
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
+  assert.equal(notifications, 3)
+})
+
+test('setViewportSelection：links/supports/isolatedNodes 单独回播按原规则更新并去重', () => {
+  const store = createWorkbenchStore()
+  let notifications = 0
+  store.subscribe(() => {
+    notifications += 1
+  })
+
+  assert.equal(store.setViewportSelection({ members: [], nodes: [], links: [12] }), true)
+  assert.deepEqual(store.state.selection, { kind: 'link', id: 12 })
+  assert.equal(store.setViewportSelection({ members: [], nodes: [], links: [12] }), false)
+  assert.equal(notifications, 1)
+
+  assert.equal(store.setViewportSelection({ members: [], nodes: [], supports: [9] }), true)
+  assert.deepEqual(store.state.selection, { kind: 'support', id: 9 })
+  assert.equal(store.setViewportSelection({ members: [], nodes: [], supports: [9] }), false)
+  assert.equal(notifications, 2)
+
+  assert.equal(store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [0] }), true)
+  assert.deepEqual(store.state.selection, { kind: 'isolated-node', id: 0 })
+  assert.equal(store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [0] }), false)
+  assert.equal(notifications, 3)
+
+  // 上一个主选中是 isolated-node，只有 links 变了也要更新（旧版视口不送其他字段）。
+  assert.equal(store.setViewportSelection({ members: [], nodes: [], links: [13] }), true)
+  assert.deepEqual(store.state.selection, { kind: 'link', id: 13 })
+  assert.equal(notifications, 4)
+})
+
+test('setViewportSelection：编组回播等于当前编组集合时保留 group 且不重复 emit', () => {
+  const store = createWorkbenchStore()
+  const document = sampleDocument()
+  const withGroup = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 1 || member.id === 2 ? { ...member, groupIds: [50] } : member,
+    ),
+    groups: [{ id: 50, kind: '用户编组', name: '南组', membership: 'explicit' }],
+  }
+  store.setDocument(withGroup)
+  store.selectGroup(50)
+  assert.deepEqual(store.state.selection, { kind: 'group', id: 50 })
+
+  let notifications = 0
+  store.subscribe(() => {
+    notifications += 1
+  })
+  // 回播成员恰好等于当前编组：keepGroup 保留 group；集合顺序也与当前一致 → 无变化。
+  const groupMembersNow = [...store.state.selectionSet.members]
+  assert.equal(store.setViewportSelection({ members: groupMembersNow }), false)
+  assert.deepEqual(store.state.selection, { kind: 'group', id: 50 })
+  assert.equal(notifications, 0)
 })
 
 test('applyViewportVisibility：隐藏后裁剪选择、拒绝再选中隐藏对象（P339）', () => {

@@ -36,6 +36,7 @@ import {
   memberAnchorPoints,
   membersById,
   nodeKey,
+  nodesByKeyOf,
   readPoint,
 } from '../nodes.js'
 import { sampleDocument } from './fixtures.js'
@@ -411,6 +412,62 @@ test('endpointPointOf：从 nodes.js 导出，体块缺 points 仍回退 vertice
   assert.deepEqual(endpointPointOf({ id: 1, kind: 'solid', vertices: HEX_CUBE }, 'i'), [0, 0, 0])
   assert.deepEqual(endpointPointOf({ id: 1, kind: 'solid', vertices: HEX_CUBE }, 'j'), [0, 1, 1])
   assert.equal(endpointPointOf({ id: 2, kind: 'frame' }, 'i'), undefined)
+})
+
+test('endpointAnchorsAt：点不是任何构件端点（面中间角点 / 纯孤立点）返回空数组', () => {
+  const document = {
+    members: [
+      // 面构件的端点是首末 `points`；`corners` 的中间角点也是派生结点，但不是端点。
+      {
+        id: 1,
+        kind: 'surface',
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+        corners: [
+          [3, 0, 0],
+          [3, 2, 0],
+        ],
+      },
+    ],
+  }
+  // 角点确实在派生结点表里：这条断言区分"结点存在但端点不匹配"与"查不到结点"。
+  const nodes = derivedNodesOf(document).nodes
+  assert.ok(nodes.some((node) => node.point[0] === 3 && node.point[1] === 0))
+  assert.deepEqual(endpointAnchorsAt(document, [3, 0, 0]), [], '中间角点不是端点')
+  assert.deepEqual(endpointAnchorsAt(document, [3, 2, 0]), [], '中间角点不是端点')
+  // 纯孤立点：任何构件都不经过它，连派生结点都没有。
+  assert.deepEqual(endpointAnchorsAt(document, [9, 9, 9]), [])
+})
+
+test('endpointAnchorsAt：结点上构件端点读不到坐标时跳过，不抛异常', () => {
+  const document = {
+    members: [
+      // `points` 非空但首末读不出坐标：`memberAnchorPoints` 以 points 为准、不回退
+      // vertices，所以 i/j 都读不到；vertices 仍然是派生结点（memberIds 含 1）。
+      { id: 1, kind: 'solid', points: [null, null], vertices: HEX_CUBE },
+    ],
+  }
+  const node = derivedNodesOf(document).nodes.find(
+    (item) => item.point[0] === 0 && item.point[1] === 0 && item.point[2] === 1,
+  )
+  assert.ok(node !== undefined, '体块顶点必须仍是派生结点')
+  assert.deepEqual(node.memberIds, [1], '结点上确实挂着该构件')
+  assert.doesNotThrow(() => endpointAnchorsAt(document, [0, 0, 1]))
+  assert.deepEqual(endpointAnchorsAt(document, [0, 0, 1]), [])
+})
+
+test('nodesByKeyOf：与 derivedNodesOf 共用同一份派生缓存（不额外遍历）', () => {
+  const document = anchorFixture()
+  const byKey = nodesByKeyOf(document)
+  assert.equal(nodesByKeyOf(document), byKey, '同一文档复用同一张索引')
+  const { nodes } = derivedNodesOf(document)
+  assert.equal(byKey.size, nodes.length)
+  for (const node of nodes) {
+    assert.equal(byKey.get(nodeKey(node.point)), node, '索引指向同一批结点实例')
+  }
+  assert.equal(nodesByKeyOf(null).size, 0, '非对象文档不抛异常')
 })
 
 /* ─────────────── 选择目标解析的语义等价 ─────────────── */
