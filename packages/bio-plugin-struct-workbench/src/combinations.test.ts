@@ -18,7 +18,9 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   LoadPattern,
+  LoadPatternV7,
   ProjectDocument,
+  ProjectDocumentV7,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -414,7 +416,7 @@ test('装配没提供生成器注册表 → 显式失败，而不是"0 个生成
 
 test('生成器拿到的是深副本：即使偷改传入文档也碰不到仓库', () => {
   const { workbench, generators } = harness()
-  let received: ProjectDocument | undefined
+  let received: ProjectDocumentV7 | undefined
   generators.register({
     id: 'mutating',
     label: '会偷改的小坏蛋',
@@ -424,7 +426,7 @@ test('生成器拿到的是深副本：即使偷改传入文档也碰不到仓�
       received = doc
       // 故意违反契约：往传入文档里塞一个样式。编排层用深副本隔开，
       // 这个 bug 不该把命令栈里的文档改坏。
-      ;(doc.patterns as LoadPattern[]).push({ id: 99, name: '偷加的', kind: 'dead', loads: [] })
+      ;(doc.patterns as LoadPatternV7[]).push({ id: 99, name: '偷加的', kind: 'dead', loads: [] })
       return generation({ combinations: [combination('合法组合')] })
     },
   })

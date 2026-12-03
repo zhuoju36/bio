@@ -366,7 +366,7 @@ export interface PlasticHingeCapacityProvider {
   readonly codeVersion: string
   /** 纯函数：文档 + 显式牌号 → 提案。 */
   propose(
-    doc: ProjectDocument,
+    doc: ProjectDocumentV7,
     options?: PlasticHingeProposalOptions,
   ): PlasticHingeCapacityReport
 }
