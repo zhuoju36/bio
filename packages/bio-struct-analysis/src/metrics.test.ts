@@ -3,8 +3,8 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
-import type { ProjectDocument } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_V7 } from './document.ts'
+import type { ProjectDocumentV7 } from './document.ts'
 import { MetricRegistry, checkMetricAvailability } from './metrics.ts'
 import type { MetricSpec } from './metrics.ts'
 import type { AnalysisModel } from './model.ts'
@@ -12,9 +12,9 @@ import { caseResultOf } from './solver.ts'
 import type { SolveResult } from './solver.ts'
 
 /** 只用于验证签名的最简文档；指标测试不依赖具体模型内容。 */
-function blankDocument(): ProjectDocument {
+function blankDocument(): ProjectDocumentV7 {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_V7,
     guid: encodeIfcGuid('00000000-0000-4000-8000-000000000001'),
     name: '指标测试',
     units: 'SI',
@@ -22,6 +22,8 @@ function blankDocument(): ProjectDocument {
     specializations: [],
     codes: [],
     nextId: 1,
+    nextJointId: 1,
+    joints: [],
     members: [],
     frameSections: [],
     surfaceSections: [],
@@ -92,7 +94,7 @@ test('注销后指标消失，可重新登记同一 id', () => {
 
 test('计算指标时传入文档、IR 与求解结果，并返回带归属的指标值', () => {
   const registry = new MetricRegistry()
-  const calls: { doc: ProjectDocument; model: AnalysisModel; result: SolveResult }[] = []
+  const calls: { doc: ProjectDocumentV7; model: AnalysisModel; result: SolveResult }[] = []
   registry.register({
     id: 'storey.drift-ratio',
     label: '层间位移角',
@@ -223,7 +225,7 @@ test('与工况无关的指标不填 caseName（"没有工况维度"不是空串
     },
   })
 
-  const doc: ProjectDocument = {
+  const doc: ProjectDocumentV7 = {
     ...blankDocument(),
     groups: [{ id: 1, kind: 'storey', name: '1层', attributes: { elevation: 0 } }],
   }

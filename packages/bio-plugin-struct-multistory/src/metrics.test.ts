@@ -2,17 +2,18 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
   DocumentMember,
-  Group,
+  GroupV7,
   MetricResult,
   MetricSkip,
   MetricValue,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
   Provenance,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -44,8 +45,9 @@ const PROVENANCE: Provenance = {
   timestamp: '2026-11-20T00:00:00+08:00',
 }
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前走一次真实迁移。
+  const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '层指标测试',
@@ -70,13 +72,14 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     },
     ...overrides,
   }
+  return migrateV6ToV7(document).document
 }
 
 function member(id: number, kind: DocumentMember['kind'], points: readonly Point3[]): DocumentMember {
   return { id, kind, points }
 }
 
-function storey(id: number, elevation: number, height: number): Group {
+function storey(id: number, elevation: number, height: number): GroupV7 {
   return { id, kind: 'storey', name: `${id}层`, order: elevation, attributes: { elevation, height } }
 }
 
@@ -117,7 +120,7 @@ const EMPTY_MODEL: AnalysisModel = { dofs: 6, nodes: [], elements: [] }
 const EMPTY_RESULT: SolveResult = solveResult({})
 
 /** 6 自由度、两层（0–4 / 4–8）的最小模型与文档。 */
-function twoStoreyDoc(members: readonly DocumentMember[], groups: readonly Group[] = [storey(11, 0, 4), storey(12, 4, 4)]): ProjectDocument {
+function twoStoreyDoc(members: readonly DocumentMember[], groups: readonly GroupV7[] = [storey(11, 0, 4), storey(12, 4, 4)]): ProjectDocumentV7 {
   return blankDocument({ members, groups })
 }
 

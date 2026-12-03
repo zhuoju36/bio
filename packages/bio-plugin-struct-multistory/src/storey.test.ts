@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, Group, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, GroupV7, Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import {
   PROPOSED_STOREY_ID,
@@ -24,8 +24,9 @@ import {
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前走一次真实迁移。
+  const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '楼层测试',
@@ -50,13 +51,14 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     },
     ...overrides,
   }
+  return migrateV6ToV7(document).document
 }
 
 function member(id: number, kind: DocumentMember['kind'], points: readonly Point3[]): DocumentMember {
   return { id, kind, points }
 }
 
-function storey(id: number, elevation: number, height: number): Group {
+function storey(id: number, elevation: number, height: number): GroupV7 {
   return {
     id,
     kind: 'storey',
@@ -67,7 +69,7 @@ function storey(id: number, elevation: number, height: number): Group {
 }
 
 /** 取分组并断言存在：`noUncheckedIndexedAccess` 下 `doc.groups[0]` 可能是 undefined。 */
-function groupAt(doc: ProjectDocument, index: number): Group {
+function groupAt(doc: ProjectDocumentV7, index: number): GroupV7 {
   const group = doc.groups[index]
   assert.ok(group, `缺少第 ${index} 个分组`)
   return group
@@ -128,12 +130,18 @@ test('不在任何层间带内的构件不归任何楼层（不强行塞进顶�
 })
 
 test('最低控制点取全部控制点的最小 z；无有效点返回 undefined', () => {
-  assert.equal(lowestControlPointElevation(member(1, 'frame', [[0, 0, 8], [0, 0, 0]])), 0)
-  assert.equal(lowestControlPointElevation(member(1, 'frame', [[0, 0, 4]])), 4)
-  assert.equal(lowestControlPointElevation(member(1, 'frame', [])), undefined)
+  const elevationOf = (points: readonly Point3[]): number | undefined => {
+    const doc = blankDocument({ members: [member(1, 'frame', points)] })
+    const first = doc.members[0]
+    assert.ok(first)
+    const joints = new Map(doc.joints.map((joint) => [joint.id, joint.coords] as const))
+    return lowestControlPointElevation(joints, first)
+  }
+  assert.equal(elevationOf([[0, 0, 8], [0, 0, 0]]), 0)
+  assert.equal(elevationOf([[0, 0, 4]]), 4)
+  assert.equal(elevationOf([]), undefined)
   // NaN 坐标不参与：畸形点由文档校验器报，不在归层时抛异常。
-  const malformed = member(1, 'frame', [[0, 0, Number.NaN], [0, 0, 3]])
-  assert.equal(lowestControlPointElevation(malformed), 3)
+  assert.equal(elevationOf([[0, 0, Number.NaN], [0, 0, 3]]), 3)
 })
 
 /* ─────────────────────────── 容差边界 ─────────────────────────── */
@@ -198,7 +206,7 @@ test('attributes 缺失 / 非数值 / 负数层高：resolve 返回空且不抛'
     members: [member(1, 'frame', [[0, 0, 0], [0, 0, 4]])],
   })
 
-  const cases: Group[] = [
+  const cases: GroupV7[] = [
     { ...storey(10, 0, 4), attributes: {} },
     { ...storey(10, 0, 4), attributes: { elevation: '0', height: 4 } },
     { ...storey(10, 0, 4), attributes: { elevation: Number.NaN, height: 4 } },

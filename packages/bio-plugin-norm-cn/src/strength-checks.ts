@@ -108,12 +108,13 @@ import type {
   CheckResult,
   CheckSpec,
   DocumentLoadCombination,
-  DocumentMember,
+  DocumentMemberV7,
   ElementLocalEndForces,
+  FrameSectionDef,
   MaterialDef,
   MetricTarget,
-  ProjectDocument,
-  FrameSectionDef,
+  Point3,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import { elasticMomentCapacityOutcome, plasticMomentCapacityOutcome } from './capacity.ts'
@@ -123,6 +124,38 @@ import {
   normalizeSteelGrade,
   STEEL_STRENGTH_TABLE_SOURCE,
 } from './strengths.ts'
+
+/**
+ * v7 文档里 joint id → 坐标（唯一几何来源）。
+ *
+ * 规范插件不 import 派生包（ADR-0018 的依赖方向），原来靠 v6 的
+ * `member.points` 读几何；v7 把几何收进 `joints` 后，这里在**插件内做一次
+ * 局部适配**：一次建表，后续只按 `member.joints` 查坐标（ADR-0056 D4）。
+ */
+type JointCoordinates = ReadonlyMap<number, Point3>
+
+export function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
+  const coords = new Map<number, Point3>()
+  // 运行时文档可能来自手改 JSON：`joints` 不是数组时退化成"没有几何"，
+  // 由 `memberEndPointsOf` / 判据返回 skipped 原因，不抛 TypeError。
+  if (!Array.isArray(document.joints)) return coords
+  for (const joint of document.joints) coords.set(joint.id, joint.coords)
+  return coords
+}
+
+/** 构件两端点坐标；拓扑不是恰好两个 joint 或引用悬空时返回 `undefined`。 */
+function memberEndPointsOf(
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
+): readonly [Point3, Point3] | undefined {
+  if (!Array.isArray(member.joints) || member.joints.length !== 2) return undefined
+  const startJoint = member.joints[0]
+  const endJoint = member.joints[1]
+  if (startJoint === undefined || endJoint === undefined) return undefined
+  const start = joints.get(startJoint)
+  const end = joints.get(endJoint)
+  return start === undefined || end === undefined ? undefined : [start, end]
+}
 
 /** 规范标识（写进 `code` 与每条结论的 `inputs.code`）。 */
 export const GB50017_CODE = 'GB 50017-2017'
@@ -213,6 +246,7 @@ export const steelBendingStrengthCheck: CheckSpec = {
     }
 
     const coords = nodeCoordinates(ctx.model)
+    const joints = jointCoordinatesOf(ctx.document)
     // 工况荷载表 / 结点坐标在一次验算里只建一次：跨内重建对每根构件、每个工况
     // 都要用同一份，逐次重扫 elementLoads 会让 runChecks 随构件数平方增长。
     const loadTables = new Map<string, CaseLoadTableResult>()
@@ -253,7 +287,7 @@ export const steelBendingStrengthCheck: CheckSpec = {
         continue
       }
 
-      const alignment = hingeAxesAlignment(member)
+      const alignment = hingeAxesAlignment(joints, member)
       if (!alignment.ok) {
         results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, undefined, alignment.reason))
         continue
@@ -261,7 +295,7 @@ export const steelBendingStrengthCheck: CheckSpec = {
 
       // 沿杆长分段：每段带自己的截面与承载力。多段构件（taper / segments>1 /
       // 虚面折点切分）在这里一次定位完；端力缺失在逐工况时再判。
-      const plan = bendingSegments(ctx, member, coords, material, grade)
+      const plan = bendingSegments(ctx, joints, member, coords, material, grade)
       if (!plan.ok) {
         results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, undefined, plan.reason))
         continue
@@ -414,6 +448,7 @@ export const plasticHingeConsistencyCheck: CheckSpec = {
       ]
     }
 
+    const joints = jointCoordinatesOf(ctx.document)
     const results: CheckResult[] = []
     for (const member of hinged) {
       const target: MetricTarget = { kind: 'member', id: member.id }
@@ -442,7 +477,7 @@ export const plasticHingeConsistencyCheck: CheckSpec = {
         continue
       }
 
-      const alignment = hingeAxesAlignment(member)
+      const alignment = hingeAxesAlignment(joints, member)
       if (!alignment.ok) {
         results.push(skippedFor(PLASTIC_HINGE_CHECK_ID, PLASTIC_HINGE_CRITERION, target, undefined, alignment.reason))
         continue
@@ -557,13 +592,17 @@ type ElementMatch = ElementMatchSuccess | { readonly ok: false; readonly reason:
  * 没有时只处理能唯一确定的情况，不猜。
  */
 function elementOfMember(
-  member: DocumentMember,
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
   model: AnalysisModel,
   coords: ReadonlyMap<number, readonly [number, number, number]>,
 ): ElementMatch {
-  const points = member.points
-  if (!Array.isArray(points) || points.length !== 2 || !isPoint3(points[0]) || !isPoint3(points[1])) {
-    return { ok: false, reason: `构件 ${member.id} 的 points 不是两个有效控制点，无法在分析模型里定位对应单元。` }
+  const points = memberEndPointsOf(joints, member)
+  if (points === undefined) {
+    return {
+      ok: false,
+      reason: `构件 ${member.id} 的 joints（${member.joints.join(', ')}）不是两个有效结点，无法在分析模型里定位对应单元。`,
+    }
   }
   const [p0, p1] = points
   const sectionId = member.sectionId
@@ -646,13 +685,14 @@ type BendingSegmentPlan =
  */
 function bendingSegments(
   ctx: CheckContext,
-  member: DocumentMember,
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
   coords: ReadonlyMap<number, readonly [number, number, number]>,
   material: MaterialDef,
   grade: string,
 ): BendingSegmentPlan {
   const map = ctx.memberElements
-  if (map === undefined) return fallbackSingleSegment(ctx, member, coords, material, grade)
+  if (map === undefined) return fallbackSingleSegment(ctx, joints, member, coords, material, grade)
 
   const ids = map.get(member.id)
   if (ids === undefined || ids.length === 0) {
@@ -674,8 +714,8 @@ function bendingSegments(
   }
 
   return member.taper === undefined
-    ? constantSectionSegments(ctx, member, ids, coords, material, grade)
-    : taperedSegments(ctx, member, ids, coords, material, grade)
+    ? constantSectionSegments(ctx, joints, member, ids, coords, material, grade)
+    : taperedSegments(ctx, joints, member, ids, coords, material, grade)
 }
 
 /**
@@ -686,7 +726,8 @@ function bendingSegments(
  */
 function fallbackSingleSegment(
   ctx: CheckContext,
-  member: DocumentMember,
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
   coords: ReadonlyMap<number, readonly [number, number, number]>,
   material: MaterialDef,
   grade: string,
@@ -718,7 +759,7 @@ function fallbackSingleSegment(
     }
   }
 
-  const element = elementOfMember(member, ctx.model, coords)
+  const element = elementOfMember(joints, member, ctx.model, coords)
   if (!element.ok) return { ok: false, reason: element.reason }
   const section = sectionOf(ctx.document, member)
   if (section === undefined) return { ok: false, reason: missingSectionReason(member) }
@@ -729,11 +770,11 @@ function fallbackSingleSegment(
     return { ok: false, reason: obliquePrincipalAngleReason(section, principalAngle) }
   }
 
-  const points = member.points
+  const points = memberEndPointsOf(joints, member)
   const length =
-    points.length === 2 && isPoint3(points[0]) && isPoint3(points[1])
-      ? Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1], points[1][2] - points[0][2])
-      : Number.NaN
+    points === undefined
+      ? Number.NaN
+      : Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1], points[1][2] - points[0][2])
   if (!Number.isFinite(length) || length <= 0) {
     return { ok: false, reason: `构件 ${member.id} 的两个控制点无法给出正的杆长（${String(length)}）：无法重建跨内弯矩。` }
   }
@@ -759,7 +800,8 @@ function fallbackSingleSegment(
 /** 常截面构件（`segments > 1`、虚面折点切分、或单段）：各段同截面、同承载力。 */
 function constantSectionSegments(
   ctx: CheckContext,
-  member: DocumentMember,
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
   ids: readonly number[],
   coords: ReadonlyMap<number, readonly [number, number, number]>,
   material: MaterialDef,
@@ -776,7 +818,7 @@ function constantSectionSegments(
 
   const segments: BendingSegment[] = []
   for (const [index, elementId] of ids.entries()) {
-    const location = locateFrameElement(ctx.model, coords, member, elementId)
+    const location = locateFrameElement(joints, ctx.model, coords, member, elementId)
     if (!location.ok) return { ok: false, reason: location.reason }
     const label = `构件 ${member.id} 的第 ${index + 1} 段（单元 ${elementId}）`
     const mismatch = derivedSectionCrossCheck(location.element, capacity.inputs, label)
@@ -805,7 +847,8 @@ function constantSectionSegments(
  */
 function taperedSegments(
   ctx: CheckContext,
-  member: DocumentMember,
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
   ids: readonly number[],
   coords: ReadonlyMap<number, readonly [number, number, number]>,
   material: MaterialDef,
@@ -816,7 +859,7 @@ function taperedSegments(
 
   const segments: BendingSegment[] = []
   for (const [index, elementId] of ids.entries()) {
-    const location = locateFrameElement(ctx.model, coords, member, elementId)
+    const location = locateFrameElement(joints, ctx.model, coords, member, elementId)
     if (!location.ok) return { ok: false, reason: location.reason }
     const midAt = (location.startAt + location.endAt) / 2
     const planIndex = planSegmentIndexAt(plan.segments, midAt)
@@ -902,7 +945,10 @@ type TaperPlanResult =
  * 与派生唯一的差别是**参数错误处理**：派生抛异常（文档校验失败），这里返回
  * 可操作的 `reason` 让判据产出 `skipped`（ADR-0018 §八：不许静默）。
  */
-function taperPlanOf(member: DocumentMember, document: ProjectDocument): TaperPlanResult {
+function taperPlanOf(
+  member: DocumentMemberV7,
+  document: ProjectDocumentV7,
+): TaperPlanResult {
   const rawTaper: unknown = member.taper
   if (!isRecord(rawTaper)) {
     return {
@@ -1198,9 +1244,10 @@ type FrameElementLocationResult =
  * 上。对不上说明"映射与这份模型不是同一次派生"，这时取端力只会配错段。
  */
 function locateFrameElement(
+  joints: JointCoordinates,
   model: AnalysisModel,
   coords: ReadonlyMap<number, readonly [number, number, number]>,
-  member: DocumentMember,
+  member: DocumentMemberV7,
   elementId: number,
 ): FrameElementLocationResult {
   const element = findModelElement(model, elementId)
@@ -1244,7 +1291,7 @@ function locateFrameElement(
     }
   }
 
-  const axis = memberAxis(member)
+  const axis = memberAxis(joints, member)
   if (!axis.ok) return { ok: false, reason: axis.reason }
   const tI = projectStation(nodeCoordI, axis.origin, axis.direction, axis.lengthSquared)
   const tJ = projectStation(nodeCoordJ, axis.origin, axis.direction, axis.lengthSquared)
@@ -1290,11 +1337,15 @@ function locateFrameElement(
 
 /** 构件轴线（`points[0] → points[1]`）；端点重合时无法投影。 */
 function memberAxis(
-  member: DocumentMember,
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
 ): { readonly ok: true; readonly origin: readonly [number, number, number]; readonly direction: readonly [number, number, number]; readonly lengthSquared: number } | { readonly ok: false; readonly reason: string } {
-  const points: unknown = member.points
-  if (!Array.isArray(points) || points.length !== 2 || !isPoint3(points[0]) || !isPoint3(points[1])) {
-    return { ok: false, reason: `构件 ${member.id} 的 points 不是两个有效控制点，无法把单元映射到桩号。` }
+  const points = memberEndPointsOf(joints, member)
+  if (points === undefined) {
+    return {
+      ok: false,
+      reason: `构件 ${member.id} 的 joints（${member.joints.join(', ')}）不是两个有效结点，无法把单元映射到桩号。`,
+    }
   }
   const origin = points[0]
   const end = points[1]
@@ -2554,7 +2605,7 @@ type AxisAlignment = { readonly ok: true } | { readonly ok: false; readonly reas
  * 斜杆的局部 z 与"全局竖直的截面 v 轴"不重合；`beta ≠ 0` 时 u/v 相对
  * 局部 y/z 转过一个角。两种情况都需要投影/耦合矩阵，本判据不猜。
  */
-export function hingeAxesAlignment(member: DocumentMember): AxisAlignment {
+export function hingeAxesAlignment(joints: JointCoordinates, member: DocumentMemberV7): AxisAlignment {
   const beta = member.beta
   if (typeof beta === 'number' && Number.isFinite(beta) && beta !== 0) {
     return {
@@ -2565,9 +2616,12 @@ export function hingeAxesAlignment(member: DocumentMember): AxisAlignment {
         '本判据不做投影近似；请把 beta 取 0，或为斜主轴截面另写含投影的条文。',
     }
   }
-  const points = member.points
-  if (!Array.isArray(points) || points.length !== 2 || !isPoint3(points[0]) || !isPoint3(points[1])) {
-    return { ok: false, reason: `构件 ${member.id} 的 points 不是两个有效控制点，无法判断杆轴方向。` }
+  const points = memberEndPointsOf(joints, member)
+  if (points === undefined) {
+    return {
+      ok: false,
+      reason: `构件 ${member.id} 的 joints（${member.joints.join(', ')}）不是两个有效结点，无法判断杆轴方向。`,
+    }
   }
   const [p0, p1] = points
   const dx = p1[0] - p0[0]
@@ -2599,7 +2653,7 @@ export function hingeAxesAlignment(member: DocumentMember): AxisAlignment {
  * "支撑 / 桁架"这种角色，"什么时候只受轴力"由端的释放表达。释放写法畸形时
  * 返回 `false`（由文档校验 / 派生显式失败，检查插件不替它猜）。
  */
-function isAxialOnlyFrame(member: DocumentMember): boolean {
+function isAxialOnlyFrame(member: DocumentMemberV7): boolean {
   const releases: unknown = member.releases
   if (!isRecord(releases)) return false
   for (const end of ['i', 'j'] as const) {
@@ -2611,7 +2665,7 @@ function isAxialOnlyFrame(member: DocumentMember): boolean {
 }
 
 /** 不在本插件验算范围的构件（面 / 体块）计数。 */
-function outOfScopeMembers(document: ProjectDocument): {
+function outOfScopeMembers(document: ProjectDocumentV7): {
   readonly surface: number
   readonly solid: number
   readonly total: number
@@ -2640,25 +2694,25 @@ function outOfScopeNote(counts: { readonly surface: number; readonly solid: numb
   )
 }
 
-function membersOfKind(document: ProjectDocument, kind: string): readonly DocumentMember[] {
+function membersOfKind(document: ProjectDocumentV7, kind: string): readonly DocumentMemberV7[] {
   const members = document.members
   if (!Array.isArray(members)) return []
-  return members.filter((member): member is DocumentMember => isRecord(member) && member['kind'] === kind)
+  return members.filter((member): member is DocumentMemberV7 => isRecord(member) && member['kind'] === kind)
 }
 
-function membersWithPlasticHinge(document: ProjectDocument): readonly DocumentMember[] {
+function membersWithPlasticHinge(document: ProjectDocumentV7): readonly DocumentMemberV7[] {
   const members = document.members
   if (!Array.isArray(members)) return []
-  return members.filter((member): member is DocumentMember => isRecord(member) && member['plasticHinge'] !== undefined)
+  return members.filter((member): member is DocumentMemberV7 => isRecord(member) && member['plasticHinge'] !== undefined)
 }
 
-function sectionOf(document: ProjectDocument, member: DocumentMember): FrameSectionDef | undefined {
+function sectionOf(document: ProjectDocumentV7, member: DocumentMemberV7): FrameSectionDef | undefined {
   const id = member.sectionId
   if (typeof id !== 'number') return undefined
   return sectionById(document, id)
 }
 
-function sectionById(document: ProjectDocument, id: number): FrameSectionDef | undefined {
+function sectionById(document: ProjectDocumentV7, id: number): FrameSectionDef | undefined {
   // 强度验算只针对框架构件：截面只在 frameSections 里查（ADR-0045）。
   // 面截面没有 A/Iu/Iv/J，即使有同号 id 也不该出现在这里。
   if (!Array.isArray(document.frameSections)) return undefined
@@ -2677,7 +2731,7 @@ function sectionParamsOf(section: FrameSectionDef): Readonly<Record<string, unkn
   return isRecord(params) ? params : undefined
 }
 
-function materialOf(document: ProjectDocument, member: DocumentMember): MaterialDef | undefined {
+function materialOf(document: ProjectDocumentV7, member: DocumentMemberV7): MaterialDef | undefined {
   const id = member.materialId
   if (typeof id !== 'number' || !Array.isArray(document.materials)) return undefined
   return document.materials.find((material) => isRecord(material) && material['id'] === id)
@@ -2701,14 +2755,14 @@ function gradeOf(material: MaterialDef): string {
   return normalizeSteelGrade(name) ?? name
 }
 
-function missingSectionReason(member: DocumentMember): string {
+function missingSectionReason(member: DocumentMemberV7): string {
   return (
     `构件 ${member.id} 的 sectionId=${describeNumber(member.sectionId)} 在文档里找不到对应截面：` +
     '没有截面就没有 Wpl/W，无法验算。请补上 FrameSectionDef 或把构件改引用到已有截面。'
   )
 }
 
-function missingMaterialReason(member: DocumentMember): string {
+function missingMaterialReason(member: DocumentMemberV7): string {
   return (
     `构件 ${member.id} 的 materialId=${describeNumber(member.materialId)} 在文档里找不到对应材料：` +
     '没有材料就没有钢牌号，也就没有 fy / f。请在材料表里补上定义。'

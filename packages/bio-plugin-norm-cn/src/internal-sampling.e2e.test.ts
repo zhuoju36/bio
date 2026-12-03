@@ -11,6 +11,7 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   caseResultOf,
+  migrateV6ToV7,
   runChecks,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -25,6 +26,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SolveResult,
   StructSolverService,
@@ -159,20 +161,22 @@ function simplySupportedDocument(options: {
   readonly patterns: readonly LoadPattern[]
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations?: readonly DocumentLoadCombination[]
-}): ProjectDocument {
-  return baseDocument(
+}): ProjectDocumentV7 {
+  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前走一次**真实迁移**：
+  // 被测路径必须是 v7 文档（ADR-0056），而不是测试里再投影回 v6。
+  return migrateV6ToV7(baseDocument(
     [beamMember(options.segments ?? 1)],
     [FIXED_LEFT, FIXED_RIGHT],
     options.patterns,
     options.loadCases,
     options.loadCombinations ?? [],
-  )
+  )).document
 }
 
 /** 跑一次真机求解 + 抗弯验算；调用方负责释放插件。 */
 async function solveAndCheck(
   ctx: Context,
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
 ): Promise<readonly import('@building-in-one/bio-struct-analysis').CheckResult[]> {
   ctx.structAnalysis.open(document)
   const check = ctx.structAnalysis.check()
@@ -242,7 +246,7 @@ test('真机：6 m 悬臂端部 100 kN、segments=1 → 根部 |M|=600 kN·m（�
   const norm = await ctx.plugin(NormCnPlugin)
   try {
     const tipLoad = 100_000
-    const document = baseDocument(
+    const document = migrateV6ToV7(baseDocument(
       [
         {
           id: 1,
@@ -256,7 +260,7 @@ test('真机：6 m 悬臂端部 100 kN、segments=1 → 根部 |M|=600 kN·m（�
       [FIXED_LEFT],
       [{ id: 10, name: '端部荷载', kind: 'live', loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -tipLoad } }] }],
       [staticCase('端部荷载', '端部荷载')],
-    )
+    )).document
     const results = await solveAndCheck(ctx, document)
     assert.equal(results.length, 1)
     const [result] = results
@@ -279,7 +283,7 @@ test('真机：6 m 悬臂端部 100 kN、segments=1 → 根部 |M|=600 kN·m（�
 
 /* ─────────────────────────── 真机：门式刚架 ─────────────────────────── */
 
-function portalFrameDocument(segments: number): ProjectDocument {
+function portalFrameDocument(segments: number): ProjectDocumentV7 {
   const members: ProjectDocument['members'] = [
     { id: 1, kind: 'frame', name: 'C1', sectionId: COLUMN_SECTION.id, materialId: Q355.id, points: [[0, 0, 0], [0, 0, 4]] },
     { id: 2, kind: 'frame', name: 'C2', sectionId: COLUMN_SECTION.id, materialId: Q355.id, points: [[SPAN, 0, 0], [SPAN, 0, 4]] },
@@ -293,7 +297,7 @@ function portalFrameDocument(segments: number): ProjectDocument {
       ...(segments > 1 ? { segments } : {}),
     },
   ]
-  return baseDocument(
+  return migrateV6ToV7(baseDocument(
     members,
     [
       { id: 7, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -303,7 +307,7 @@ function portalFrameDocument(segments: number): ProjectDocument {
     [staticCase('恒载', '恒载')],
     [],
     [BEAM_SECTION, COLUMN_SECTION],
-  )
+  )).document
 }
 
 test('真机：门式刚架梁跨中极值（segments=1 与 4 一致），柱无跨内荷载仍按端弯矩', { skip: SKIP }, async (t) => {
@@ -455,7 +459,9 @@ const UNIT_MODEL: AnalysisModel = {
   ],
 }
 
-const UNIT_DOCUMENT: ProjectDocument = baseDocument([beamMember()], [FIXED_LEFT, FIXED_RIGHT], [], [])
+const UNIT_DOCUMENT: ProjectDocumentV7 = migrateV6ToV7(
+  baseDocument([beamMember()], [FIXED_LEFT, FIXED_RIGHT], [], []),
+).document
 
 function unitResult(cases: Record<string, CaseResult>): SolveResult {
   const solved: Record<string, CaseOutcome> = {}
@@ -517,12 +523,10 @@ function spanCase(name: string, overrides: Partial<AnalysisCase> = {}): Analysis
 
 test('判据：模型没有工况表 → skipped（不假设荷载为零）', () => {
   // 用**没有两端弯曲释放**的构件：否则会先命中"只受轴力"跳过，测不到荷载表缺失。
-  const document: ProjectDocument = {
-    ...UNIT_DOCUMENT,
-    members: [
-      { id: 1, kind: 'frame', sectionId: BEAM_SECTION.id, materialId: Q355.id, points: [[0, 0, 0], [SPAN, 0, 0]] },
-    ],
-  }
+  const [sourceMember] = UNIT_DOCUMENT.members
+  assert.ok(sourceMember !== undefined)
+  const { releases: _releases, ...withoutReleases } = sourceMember
+  const document: ProjectDocumentV7 = { ...UNIT_DOCUMENT, members: [withoutReleases] }
   const result = unitResult({ 恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], {
     document,
@@ -642,12 +646,10 @@ test('判据：二阶（p-delta）结果没有跨内荷载也不能按端弯矩�
     elementLoads: [],
   }
   // 用没有端部弯曲释放的构件（否则会先命中"只受轴力"跳过）。
-  const document: ProjectDocument = {
-    ...UNIT_DOCUMENT,
-    members: [
-      { id: 1, kind: 'frame', sectionId: BEAM_SECTION.id, materialId: Q355.id, points: [[0, 0, 0], [SPAN, 0, 0]] },
-    ],
-  }
+  const [sourceMember] = UNIT_DOCUMENT.members
+  assert.ok(sourceMember !== undefined)
+  const { releases: _releases, ...withoutReleases } = sourceMember
+  const document: ProjectDocumentV7 = { ...UNIT_DOCUMENT, members: [withoutReleases] }
   const model: AnalysisModel = { ...UNIT_MODEL, cases: [pDeltaCase as AnalysisCase] }
   const result = unitResult({ 二阶: { localEndForces: unitEndForces({ myI: 1_000, myJ: 2_000, vzI: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], { document, model, result, metric: () => [] })

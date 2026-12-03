@@ -48,12 +48,12 @@
  */
 
 import type {
-  DocumentMember,
-  Group,
+  DocumentMemberV7,
   GroupKindSpec,
+  GroupV7,
   JsonValue,
   Point3,
-  ProjectDocument,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 /**
@@ -93,7 +93,7 @@ export interface StoreyGeometry {
  * 坏文档（ADR-0017 §五）。属性非法这件事由文档校验器报
  * `group-attributes-invalid`（error，阻止进入计算），这里只负责让界面别崩。
  */
-function attributeNumber(group: Group, key: string): number | undefined {
+function attributeNumber(group: GroupV7, key: string): number | undefined {
   // 类型上 attributes 不可为 null，但磁盘/网络来的文档不保证；`?? {}` 让坏值退化成
   // "没有属性"（→ 不归任何构件），而不是 TypeError。
   const attributes: Readonly<Record<string, JsonValue>> = group.attributes ?? {}
@@ -106,7 +106,7 @@ function attributeNumber(group: Group, key: string): number | undefined {
  *
  * `height` 可以是 0（零高度层，表示"只有一根标高线"）；负数视为非法。
  */
-export function storeyGeometry(group: Group): StoreyGeometry | undefined {
+export function storeyGeometry(group: GroupV7): StoreyGeometry | undefined {
   const elevation = attributeNumber(group, 'elevation')
   const height = attributeNumber(group, 'height')
   if (elevation === undefined || height === undefined) return undefined
@@ -115,14 +115,47 @@ export function storeyGeometry(group: Group): StoreyGeometry | undefined {
 }
 
 /**
+ * v7 文档里 joint id → 坐标（唯一几何来源）。
+ *
+ * 楼层归属只关心"控制点的 z"，但 v7 的几何在 `joints[]` 里、构件只存
+ * `joints` 引用；这里在插件内建一次表，避免每根构件各扫一遍整份结点集合。
+ */
+type JointCoordinates = ReadonlyMap<number, Point3>
+
+function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
+  const coords = new Map<number, Point3>()
+  // 运行时文档可能来自手改 JSON：`joints` 不是数组时退化成"没有几何"，
+  // 楼层归属返回空集，不抛 TypeError（坏文档由校验器报）。
+  if (!Array.isArray(document.joints)) return coords
+  for (const joint of document.joints) coords.set(joint.id, joint.coords)
+  return coords
+}
+
+/** 构件两端 / 控制点的坐标；拓扑引用悬空时跳过坏引用（不抛）。 */
+function memberControlPoints(
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
+): readonly Point3[] {
+  const points: Point3[] = []
+  if (!Array.isArray(member.joints)) return points
+  for (const jointId of member.joints) {
+    const point = joints.get(jointId)
+    if (point !== undefined) points.push(point)
+  }
+  return points
+}
+
+/**
  * 构件的最低控制点标高（米）。
  *
  * 构件没有任何有限 z 坐标时返回 `undefined`（该构件不参与楼层归属）——
- * 畸形坐标由文档校验器报 `member-points-invalid`，这里不抛。
+ * 畸形坐标由文档校验器报 `member-joint-*` / `joint-coords-invalid`，这里不抛。
  */
-export function lowestControlPointElevation(member: DocumentMember): number | undefined {
-  // 同上：`points` 运行时可能不是数组，退化成"没有控制点"比 TypeError 好。
-  const points: readonly Point3[] = member.points ?? []
+export function lowestControlPointElevation(
+  joints: JointCoordinates,
+  member: DocumentMemberV7,
+): number | undefined {
+  const points = memberControlPoints(joints, member)
   let lowest: number | undefined
   for (const point of points) {
     const z = point[2]
@@ -162,12 +195,13 @@ export function storeyBandContains(
  * 这是 `GroupKindSpec.resolve` 的实现，也被层构件数指标复用——两处必须走同一套
  * 规则，否则"模型树里这一层有 12 个构件、指标却说 11 个"。
  */
-export function storeyMembers(doc: ProjectDocument, group: Group): readonly number[] {
+export function storeyMembers(doc: ProjectDocumentV7, group: GroupV7): readonly number[] {
   const geometry = storeyGeometry(group)
   if (geometry === undefined) return []
+  const joints = jointCoordinatesOf(doc)
   const members: number[] = []
   for (const member of doc.members) {
-    const z = lowestControlPointElevation(member)
+    const z = lowestControlPointElevation(joints, member)
     if (z === undefined) continue
     if (storeyBandContains(geometry.elevation, geometry.height, z)) members.push(member.id)
   }
@@ -200,7 +234,7 @@ export function storeyMembers(doc: ProjectDocument, group: Group): readonly numb
  *
  * 空文档返回空数组——"没有构件"就是"提不出楼层表"，不是错误。
  */
-export function proposeStoreys(doc: ProjectDocument): readonly Group[] {
+export function proposeStoreys(doc: ProjectDocumentV7): readonly GroupV7[] {
   const levels = proposedLevels(doc)
   if (levels.length === 0) return []
   return levels.map((elevation, index) => ({
@@ -224,13 +258,13 @@ function proposedHeight(levels: readonly number[], index: number): number {
 }
 
 /** 聚类后的标高表（升序、去重、容差内合并）。 */
-function proposedLevels(doc: ProjectDocument): readonly number[] {
+function proposedLevels(doc: ProjectDocumentV7): readonly number[] {
   const elevations: number[] = []
+  const joints = jointCoordinatesOf(doc)
   for (const member of doc.members) {
     if (member.kind === 'solid') continue
-    // 同 storeyMembers：畸形 points 退化成"没有控制点"，不抛。
-    const points: readonly Point3[] = member.points ?? []
-    for (const point of points) {
+    // 同 storeyMembers：畸形 / 悬空引用退化成"没有控制点"，不抛。
+    for (const point of memberControlPoints(joints, member)) {
       const z = point[2]
       if (Number.isFinite(z)) elevations.push(z)
     }

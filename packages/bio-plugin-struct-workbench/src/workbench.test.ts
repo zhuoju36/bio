@@ -44,7 +44,7 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from '@building-in-one/bio-struct-model'
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
+import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 
 import type {
   AnalysisRun,
@@ -942,7 +942,7 @@ test('核心缺口：把两个支座并进同一结点 → 命令层拒绝并给
   assert.equal(payload.issues.some((issue) => issue.code === 'support-target-duplicate'), false)
   // 失败零写入：几何、支座、命令栈都不变。用 v6 只读投影断言控制点 / 端点锚
   // （测试专用；产品代码不再走这条投影）。
-  const legacy = projectLegacyV6Document(workbench.document())
+  const legacy = toV6View(workbench.document())
   assert.deepEqual(legacy.members[1]?.points.at(-1), [6, 0, 1], '端点没有被移动')
   assert.deepEqual(
     legacy.supports.map((support) => support.target),

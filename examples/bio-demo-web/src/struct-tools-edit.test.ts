@@ -27,7 +27,7 @@ import {
   migrateV6ToV7,
 } from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
+import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
@@ -157,11 +157,11 @@ async function call(
  * 断言几何时的 v6 只读投影（**仅测试**）。
  *
  * 文档现在是 v7（构件只存 joint id，坐标在 `joints[]`）；这些用例要断言的是
- * "移动 / 复制 / 打断后控制点落在哪里"，用 legacy-view 投影一次比在每个断言里
+ * "移动 / 复制 / 打断后控制点落在哪里"，用 test-only 投影一次比在每个断言里
  * 手写 joint 查表更接近原意。产品代码不得做这条投影（它只为测试保留）。
  */
 function legacyOf(document: ProjectDocumentV7): ProjectDocument {
-  return projectLegacyV6Document(document)
+  return toV6View(document)
 }
 
 function memberPointsOf(

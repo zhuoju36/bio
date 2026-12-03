@@ -7,6 +7,7 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  migrateV6ToV7,
   runChecks,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -15,6 +16,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SolveResult,
   StructSolverService,
@@ -68,7 +70,7 @@ const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, dens
  * 楼层分组是判据的必要输入：没有它，层间位移角指标给不出任何结果，
  * 判据会（正确地）整体跳过。
  */
-function portalFrameDocument(): ProjectDocument {
+function portalFrameDocument(): ProjectDocumentV7 {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -81,7 +83,8 @@ function portalFrameDocument(): ProjectDocument {
     { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
-  return {
+  // 夹具仍用 v6 坐标 / 支座写法，进产品前走一次真实迁移。
+  const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '门式刚架（规范验算样板）',
@@ -145,6 +148,7 @@ function portalFrameDocument(): ProjectDocument {
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
+  return migrateV6ToV7(document).document
 }
 
 /**

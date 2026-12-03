@@ -5,8 +5,8 @@ import { encodeIfcGuid } from '@building-in-one/bio-core'
 
 import { CheckRegistry, runChecks, summarizeChecks } from './checks.ts'
 import type { CheckContext, CheckResult, CheckSpec } from './checks.ts'
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
-import type { ProjectDocument } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_V7 } from './document.ts'
+import type { ProjectDocumentV7 } from './document.ts'
 import type { MetricResult } from './metrics.ts'
 import type { AnalysisModel } from './model.ts'
 import type { SolveResult } from './solver.ts'
@@ -25,9 +25,9 @@ import type { SolveResult } from './solver.ts'
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
 /** 只用于验证签名的最简文档；契约测试不依赖文档内容。 */
-function blankDocument(): ProjectDocument {
+function blankDocument(): ProjectDocumentV7 {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_V7,
     guid: encodeIfcGuid('00000000-0000-4000-8000-000000000001'),
     name: '验算契约测试',
     units: 'SI',
@@ -35,6 +35,8 @@ function blankDocument(): ProjectDocument {
     specializations: [],
     codes: [],
     nextId: 1,
+    nextJointId: 1,
+    joints: [],
     members: [],
     frameSections: [],
     surfaceSections: [],

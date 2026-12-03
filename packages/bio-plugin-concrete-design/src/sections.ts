@@ -6,7 +6,7 @@
  * 这里只暴露一个 `h0` 计算函数，其它模块不自己写 `/1000`。
  */
 
-import type { DocumentMember, FrameSectionDef, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMemberV7, FrameSectionDef, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import type { DesignFields } from './types.ts'
 
@@ -36,8 +36,8 @@ export type SectionOutcome = SectionSuccess | SectionFailure
 
 /** 从文档里找构件引用的框架截面。 */
 export function findFrameSection(
-  document: ProjectDocument,
-  member: DocumentMember,
+  document: ProjectDocumentV7,
+  member: DocumentMemberV7,
 ): FrameSectionDef | undefined {
   if (member.sectionId === undefined) return undefined
   return document.frameSections.find((candidate) => candidate.id === member.sectionId)
