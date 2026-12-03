@@ -57,6 +57,7 @@ import {
   isMembraneElementType,
   isPlateMembraneElementType,
   isShell3ElementType,
+  isInitialStrain2DElementType,
   isSurfaceElementType,
   isSolidElementType,
   isAnySolidElementType,
@@ -110,6 +111,7 @@ import type {
   DisplacementLoad,
   ElementFacePressure,
   ElementInitialStrain,
+  ElementInitialStrain2D,
   ElementLoad,
   ElementReleases,
   ElementTemperature,
@@ -131,6 +133,7 @@ import type {
   NotImplementedPatternKind,
   FacePressureLoad,
   StrainLoad,
+  SurfaceStrainLoad,
   PrescribedDisplacement,
   Point3,
   ProjectDocumentV7,
@@ -5560,29 +5563,99 @@ function appendTemperatureLoad(
 }
 
 /**
- * 应变荷载 → IR 的 {@link ElementInitialStrain}（按样式系数缩放 ε0）。
+ * 应变荷载 → IR 的 {@link ElementInitialStrain} / {@link ElementInitialStrain2D}。
  *
- * ## 为什么单独一条路
+ * ## 两种形态共用一条入口
  *
- * 初始应变不是外力：自由杆只伸长、不产生内力；折成结点力需要先算固端力，
- * 等于在派生层重做内核的初应变本构。IR 保留 `eps0`，由内核
- * `setElementInitialStrain` 按约束应变求解。
+ * 文档里 `kind: 'strain'` 有 frame 标量与面内三分量两种形态（二选一）：
+ *  - `eps0` → 梁 / 柱的沿杆长均匀初始应变（内核 `setElementInitialStrain`）；
+ *  - `eps: [εx, εy, γxy]` → 壳 / 膜的膜内初始应变（内核
+ *    `setElementInitialStrain2D`），分量在**单元局部轴**、原样展开到该构件
+ *    派生的全部壳 / 膜单元。
+ *
+ * 判别式只有这两个字段：同时给出 / 都没给都是 error——猜错会让预应力变成
+ * 另一种物理作用，而结果看起来仍然"算完了"。
+ *
+ * ## 为什么按单元而非折成结点力
+ *
+ * 初始应变不是外力：自由杆 / 自由膜只伸长、不产生内力；折成结点力需要先算
+ * 固端力，等于在派生层重做内核的初应变本构。IR 保留应变，由内核按约束应变求解。
  *
  * ## 规则（全部显式失败，不静默降级）
  *
- *  - 只有派生为线性 `frame3d` 的梁 / 柱能承受初应变；共旋梁柱 / 集中塑性铰 /
- *    壳 / Link / 桁架都没有入口（内核 `NOT_IMPLEMENTED`）；
- *  - `eps0` 必须是有限数且非零；乘以样式系数后仍须有限；
- *  - 同一工况同一单元只能有一条（内核 `setElementInitialStrain` 是**覆盖**语义），
- *    重复显式失败并要求合并（ε0 相加）。
+ *  - frame：只有派生为线性 `frame3d` 的梁 / 柱能承受；共旋梁柱 / 集中塑性铰 /
+ *    壳 / Link / 桁架都没有入口；
+ *  - 面：只接受壳 / 膜单元（`shell4` / `shell3` / `membrane4` / `membrane3`）；
+ *    **纯弯板**（`plate4` / `plate3`）没有膜自由度、共旋壳 / 膜没有入口，
+ *    都显式失败（消息点名原因）；
+ *  - 数值必须有限且非零（全 0 不产生任何作用）；乘以样式系数后仍须有限；
+ *  - 同一工况同一单元只能有一条（内核入口是**覆盖**语义），重复显式失败。
  *
  * ## 与温度互不覆盖
  *
- * 温度写 `temperatureLoads`、应变写 `initialStrainLoads`；两个 Map 独立，
- * 同一单元可以同时有温度与初应变（内核把两者的一致节点荷载相加，
- * `ε_eff = α·Δt + ε0`）。
+ * 温度写 `temperatureLoads`、应变写 `initialStrainLoads` / `initialStrain2DLoads`；
+ * 三个 Map 独立，同一单元可以同时有温度与初应变（内核把两者的一致节点荷载相加）。
  */
 function appendStrainLoad(
+  load: StrainLoad | SurfaceStrainLoad,
+  loadCaseName: string,
+  patternName: string,
+  factor: number,
+  members: ReadonlyMap<number, StructMember>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  initialStrains: Map<number, ElementInitialStrain>,
+  initialStrainOwners: Map<number, string>,
+  initialStrains2D: Map<number, ElementInitialStrain2D>,
+  initialStrain2DOwners: Map<number, string>,
+): void {
+  // 运行时来自新版本 / 手改 JSON：用记录访问，同时给出 / 都没给都显式失败。
+  const raw = load as unknown as Record<string, unknown>
+  const hasEps0 = raw['eps0'] !== undefined
+  const hasEps = raw['eps'] !== undefined
+  const label = `荷载工况 ${loadCaseName} 在构件 ${describeValue(load.member)} 上的应变荷载`
+  if (hasEps0 && hasEps) {
+    throw new Error(
+      `strain-form-conflict: ${label}（样式 ${patternName}）同时给了 eps0 与 eps：` +
+        '两种形态互斥（eps0 = 杆系标量、eps = 面内三分量），同时存在时无法判断该施加哪一种。' +
+        '请只保留一种：梁 / 柱用 eps0，壳 / 膜用 eps。',
+    )
+  }
+  if (!hasEps0 && !hasEps) {
+    throw new Error(
+      `strain-form-missing: ${label}（样式 ${patternName}）既没有 eps0 也没有 eps：` +
+        '梁 / 柱请给 eps0（无量纲标量），壳 / 膜请给 eps = [εx, εy, γxy]（无量纲，单元局部轴）。',
+    )
+  }
+  if (hasEps) {
+    appendSurfaceStrainLoad(
+      load as SurfaceStrainLoad,
+      loadCaseName,
+      patternName,
+      factor,
+      members,
+      memberToElements,
+      elementById,
+      initialStrains2D,
+      initialStrain2DOwners,
+    )
+    return
+  }
+  appendFrameStrainLoad(
+    load as StrainLoad,
+    loadCaseName,
+    patternName,
+    factor,
+    members,
+    memberToElements,
+    elementById,
+    initialStrains,
+    initialStrainOwners,
+  )
+}
+
+/** 梁 / 柱标量初始应变 → IR `initialStrainLoads`。 */
+function appendFrameStrainLoad(
   load: StrainLoad,
   loadCaseName: string,
   patternName: string,
@@ -5602,7 +5675,7 @@ function appendStrainLoad(
     throw new Error(
       `strain-member-not-derived: ${label}：构件 ${member.id}（${member.kind}）没有派生单元。` +
         '初始应变只能作用于参与刚度的梁 / 柱（线性 frame3d）；' +
-        '`behavior: load-only` 的虚面不派生单元，面构件也没有初应变状态量。' +
+        '`behavior: load-only` 的虚面不派生单元，面构件也没有杆系初应变状态量。' +
         '请把应变荷载施加到真正的梁 / 柱上。',
     )
   }
@@ -5655,6 +5728,118 @@ function appendStrainLoad(
     }
     initialStrains.set(elementId, { element: elementId, eps0 })
     initialStrainOwners.set(elementId, patternName)
+  }
+}
+
+/**
+ * 壳 / 膜的面内初始应变 → IR `initialStrain2DLoads`。
+ *
+ * 按 `memberToElements` 把三分量**原样**展开到该构件派生的每个壳 / 膜单元：
+ * 局部轴就是单元自己的 `e1/e2`，派生层不做投影（与面荷载 / 温度同一口径）。
+ * 同一构件的多个单元各收到一份相同应变——不是按面积分摊。
+ */
+function appendSurfaceStrainLoad(
+  load: SurfaceStrainLoad,
+  loadCaseName: string,
+  patternName: string,
+  factor: number,
+  members: ReadonlyMap<number, StructMember>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  initialStrains2D: Map<number, ElementInitialStrain2D>,
+  initialStrain2DOwners: Map<number, string>,
+): void {
+  const label =
+    `荷载工况 ${loadCaseName} 在构件 ${describeValue(load.member)} 上的面应变荷载` +
+    `（样式 ${patternName}，系数 ${formatNumber(factor)}）`
+  const member = requireMember(members, load.member, label)
+  if (!isSurfaceKind(member.kind)) {
+    throw new Error(
+      `strain-surface-kind-invalid: ${label}：构件 ${member.id} 是 ${member.kind}。` +
+        '面内初始应变 eps 只能作用于面构件（壳 / 膜），梁 / 柱请改用标量 eps0。',
+    )
+  }
+  if (memberSurfaceBehavior(member) === 'none') {
+    throw new Error(
+      `strain-surface-none-unsupported: ${label}：构件 ${member.id} 是只导荷面` +
+        '（surface.behavior = none），不派生单元，面内初始应变没有承载它的单元。' +
+        '请把该面改成 shell / membrane，或删除这条应变。',
+    )
+  }
+  const elementIds = memberToElements.get(member.id)
+  if (elementIds === undefined || elementIds.length === 0) {
+    throw new Error(
+      `strain-member-not-derived: ${label}：构件 ${member.id}（${member.kind}）没有派生单元。` +
+        '面内初始应变只能作用于参与刚度的壳 / 膜单元。',
+    )
+  }
+
+  const eps = load.eps
+  if (!Array.isArray(eps) || eps.length !== 3) {
+    throw new Error(
+      `strain-eps-invalid: ${label} 的 eps=${describeValue(eps)} 必须是 3 个分量 ` +
+        '[εx, εy, γxy]（无量纲，壳单元局部轴）。',
+    )
+  }
+  const values: number[] = []
+  for (const [index, rawValue] of eps.entries()) {
+    if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
+      throw new Error(
+        `strain-eps-invalid: ${label} 的 eps 第 ${index + 1} 个分量=${describeValue(rawValue)} ` +
+          '必须是有限数值（无量纲）。',
+      )
+    }
+    const scaled = rawValue * factor
+    if (!Number.isFinite(scaled)) {
+      throw new Error(
+        `load-factor-overflow: ${label} 的应变第 ${index + 1} 个分量乘以样式系数后不是有限数值` +
+          `（ε=${formatNumber(rawValue)}、系数=${formatNumber(factor)}）；请缩小应变或系数。`,
+      )
+    }
+    values.push(scaled)
+  }
+  const [ex, ey, gxy] = values as [number, number, number]
+  if (ex === 0 && ey === 0 && gxy === 0) {
+    throw new Error(
+      `strain-eps-empty: ${label} 的 eps 三个分量全是 0：这条荷载不产生任何约束应变，` +
+        '却会以"施加了初始应变"的身份进入模型。请给出非零分量或删除该条荷载。',
+    )
+  }
+
+  for (const elementId of elementIds) {
+    const element = elementById.get(elementId)
+    if (element === undefined) {
+      throw new Error(
+        `派生内部不一致：构件 ${member.id} 映射到单元 ${elementId}，但该单元不在派生结果中；` +
+          '请报告这个缺陷。',
+      )
+    }
+    if (isPlateElementType(element.type)) {
+      throw new Error(
+        `strain-surface-plate-unsupported: ${label}：构件 ${member.id} 派生为纯弯板 ${element.type}。` +
+          '纯弯板没有膜自由度，内核 setElementInitialStrain2D 显式拒绝；' +
+          '请把该面的刚度行为改成 shell / membrane，或改用温度 / 面荷载表达。' +
+          '不会静默按"没有应变"算——那会让"加了应变"与"没加"结果完全一样。',
+      )
+    }
+    if (!isInitialStrain2DElementType(element.type)) {
+      throw new Error(
+        `strain-surface-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
+          '内核 setElementInitialStrain2D 只对 shell4 / shell3 / membrane4 / membrane3 实现；' +
+          '共旋壳 / 膜（非线性 / 弧长）没有面内初应变入口。' +
+          '请改用 linear 分析，或从该工况删除应变荷载。',
+      )
+    }
+    const owner = initialStrain2DOwners.get(elementId)
+    if (owner !== undefined) {
+      throw new Error(
+        `strain-load-duplicate: ${label} 与样式 ${owner} 都作用于单元 ${elementId}；` +
+          '内核 setElementInitialStrain2D 是**覆盖**语义，后一条会静默覆盖前一条。' +
+          '请把同一单元的初始应变合并成一条（三个分量分别相加），或删除多余的声明。',
+      )
+    }
+    initialStrains2D.set(elementId, { element: elementId, ex, ey, gxy })
+    initialStrain2DOwners.set(elementId, patternName)
   }
 }
 
@@ -7583,6 +7768,10 @@ function deriveLoadCases(
     const initialStrains = new Map<number, ElementInitialStrain>()
     /** 单元 id → 已经施加初始应变的样式名（重复时点名两个贡献者）。 */
     const initialStrainOwners = new Map<number, string>()
+    /** 单元 id → 本工况的**唯一**面内初始应变（内核 setElementInitialStrain2D 覆盖）。 */
+    const initialStrains2D = new Map<number, ElementInitialStrain2D>()
+    /** 单元 id → 已经施加面内初始应变的样式名（重复时点名两个贡献者）。 */
+    const initialStrain2DOwners = new Map<number, string>()
     /**
      * 结点 id → 本工况累计的指定位移向量（长度 = dofs）。
      *
@@ -7787,6 +7976,8 @@ function deriveLoadCases(
               elementById,
               initialStrains,
               initialStrainOwners,
+              initialStrains2D,
+              initialStrain2DOwners,
             )
             break
           case 'displacement':
@@ -7898,6 +8089,11 @@ function deriveLoadCases(
       ...(temperatures.size === 0 ? {} : { temperatureLoads: [...temperatures.values()] }),
       // 初始应变与温度并列：两者都是约束应变、互不覆盖（内核一致节点荷载相加）。
       ...(initialStrains.size === 0 ? {} : { initialStrainLoads: [...initialStrains.values()] }),
+      // 面内初始应变（壳 / 膜）单独一个字段：与杆系 eps0 的单元类型 / 内核入口不同，
+      // 合并会让适配层与 IR 校验都要先拆。空 Map 时不写键，旧模型 inputHash 不变。
+      ...(initialStrains2D.size === 0
+        ? {}
+        : { initialStrain2DLoads: [...initialStrains2D.values()] }),
       // 强制节点位移按工况携带；空 Map 时不写该键（缺省 = 本工况没有指定位移）。
       // 累加后全零的结点不写：它对结果没有任何作用，"施加了一个 0 位移"与
       // "没有指定"在约束装配里等价，写出来只会让哈希多一个无意义的键。

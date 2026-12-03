@@ -129,7 +129,7 @@ const SLAB_SECTION: SurfaceSectionDef = {
 }
 
 /** 柱 + 一块 6×4 m 的四角面（温度入口要能落到面构件上）。 */
-function surfaceDocument(): ProjectDocument {
+function surfaceDocument(behavior?: 'shell' | 'plate' | 'membrane' | 'none'): ProjectDocument {
   const base = baseDocument()
   return {
     ...base,
@@ -152,6 +152,7 @@ function surfaceDocument(): ProjectDocument {
           [6, 0, 4],
           [0, 0, 4],
         ],
+        ...(behavior === undefined ? {} : { surface: { behavior } }),
       },
     ],
     surfaceSections: [SLAB_SECTION],
@@ -272,7 +273,45 @@ test('温度 / 应变荷载：走同一 POST /api/struct/loads 入口，形状�
   assert.equal(service.store.getPattern(10)?.loads.length, initial + 2)
 })
 
-test('温度荷载：apply 可落到面构件（surfaceIds），应变荷载对面构件整批拒绝', () => {
+test('面应变荷载：add / update 走 POST，eps 三分量原样写入并可编辑', () => {
+  const service = createSurfaceService()
+  const added = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'strain', member: 2, eps: [1e-3, -2e-4, 5e-5] },
+  })
+  assert.equal(added.ok, true, JSON.stringify(added))
+  if (added.ok && added.action === 'add') {
+    assert.deepEqual(loadsSnapshot(service).patterns[0]?.loads.at(-1), {
+      kind: 'strain',
+      member: 2,
+      eps: [1e-3, -2e-4, 5e-5],
+    })
+    const updated = loadsRequest(service, {
+      action: 'update',
+      patternId: 10,
+      loadIndex: added.loadIndex,
+      load: { kind: 'strain', member: 2, eps: [0, 0, 1e-4] },
+    })
+    assert.equal(updated.ok, true, JSON.stringify(updated))
+    assert.deepEqual(loadsSnapshot(service).patterns[0]?.loads.at(-1), {
+      kind: 'strain',
+      member: 2,
+      eps: [0, 0, 1e-4],
+    })
+  }
+  // 纯弯板入口拒绝（与派生 / 内核同一能力边界）。
+  const plateService = createServiceFrom(surfaceDocument('plate'))
+  const rejected = loadsRequest(plateService, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'strain', member: 2, eps: [1e-3, 0, 0] },
+  })
+  assert.equal(rejected.ok, false)
+  if (!rejected.ok) assert.match(rejected.error.message, /纯弯板/)
+})
+
+test('温度 / 面应变：apply 都可以落到面构件（surfaceIds）', () => {
   const service = createSurfaceService()
   // 面 / 壳温度已经是端到端能力（文档 → 派生 → 内核 setElementTemperature）：
   // 服务端不能再用"只接受框架 / 体块"把面目标静默过滤掉。
@@ -296,20 +335,39 @@ test('温度荷载：apply 可落到面构件（surfaceIds），应变荷载对�
     alpha: 1.2e-5,
   })
 
-  // 应变：内核 setElementInitialStrain 没有壳实现，服务端不提供假入口——
-  // 面目标被跳过，整批失败并说明原因（客户端在按钮层就置灰）。
+  // 面应变：内核 setElementInitialStrain2D 已接通壳 / 膜，服务端接受 eps 形态。
   const strain = loadsRequest(service, {
     action: 'apply',
     patternId: 10,
-    load: { kind: 'strain', eps0: -5e-4 },
+    load: { kind: 'strain', eps: [1e-3, -2e-4, 0] },
     targets: { memberIds: [], surfaceIds: [2], joints: [] },
     mode: 'append',
   })
-  assert.equal(strain.ok, false)
-  if (!strain.ok) {
-    assert.equal(strain.error.code, 'load-no-targets')
-    assert.match(strain.error.message, /surface/)
-    assert.match(strain.error.message, /strain/)
+  assert.equal(strain.ok, true, JSON.stringify(strain))
+  if (strain.ok && strain.action === 'apply') {
+    assert.equal(strain.applied, 1, '面构件必须真的成为面应变目标')
+    assert.deepEqual(strain.skipped, [])
+  }
+  assert.deepEqual(loadsSnapshot(service).patterns[0]?.loads.at(-1), {
+    kind: 'strain',
+    member: 2,
+    eps: [1e-3, -2e-4, 0],
+  })
+
+  // 纯弯板（behavior = plate）没有膜自由度：服务端在目标层就跳过并给出原因。
+  const plateService = createServiceFrom(surfaceDocument('plate'))
+  const plate = loadsRequest(plateService, {
+    action: 'apply',
+    patternId: 10,
+    load: { kind: 'strain', eps: [1e-3, 0, 0] },
+    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+    mode: 'append',
+  })
+  assert.equal(plate.ok, false)
+  if (!plate.ok) {
+    assert.equal(plate.error.code, 'load-no-targets')
+    assert.match(plate.error.message, /surface/)
+    assert.match(plate.error.message, /strain/)
   }
 })
 

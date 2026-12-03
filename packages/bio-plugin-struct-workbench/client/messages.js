@@ -656,6 +656,7 @@ export const workbenchMessages = {
     'workbench.properties.loads.temperature-gradient': '梯度 {value}',
     'workbench.properties.loads.temperature-alpha': 'α {value} 1/K',
     'workbench.properties.loads.strain': 'ε0 {value}',
+    'workbench.properties.loads.strain-surface': 'εx {ex} · εy {ey} · γxy {gxy}',
     'workbench.properties.loads.pattern-label': '样式 #{id}',
     'workbench.properties.loads.default-pattern': '未指定样式',
     // ── P330：检查器内联编辑（β / 偏心 / 面行为）与荷载表「编辑」──────
@@ -1320,6 +1321,17 @@ export const workbenchMessages = {
       '应变荷载必须给出均匀初始应变 ε0（无量纲，可以带负号表示预张；支持 1e-4 这样的科学计数法）。',
     'workbench.loads.strain-empty':
       '初始应变 ε0 不能为 0：这条荷载不会产生任何约束应变，请给出非零值。',
+    'workbench.loads.field.eps-x': 'εx（局部 e1 面内应变）',
+    'workbench.loads.field.eps-y': 'εy（局部 e2 面内应变）',
+    'workbench.loads.field.eps-gamma': 'γxy（工程剪应变）',
+    'workbench.loads.strain-note-surface':
+      'εx / εy / γxy 是壳 / 膜单元的**面内初始（无应力）应变**，无量纲，分量在**壳单元局部轴**（e1 沿 1→2 边、e2 = e3×e1，与面荷载 / 温度同一套）。γxy 是工程剪应变；系数会乘到三个分量上。自由面只自由变形、应力为零，受约束时才有内力。支持科学计数法（如 -5e-4）。',
+    'workbench.loads.strain-required-surface':
+      '面应变荷载必须给出三个分量 εx / εy / γxy（无量纲，可带负号；支持 1e-4 这样的科学计数法）。',
+    'workbench.loads.strain-empty-surface':
+      '面应变的三个分量不能全为 0：这条荷载不会产生任何约束应变，请至少给一个非零分量。',
+    'workbench.loads.strain-mixed-targets':
+      '当前选择同时含框架构件与面构件：框架应变是标量 ε0、面应变是三分量 εx/εy/γxy，一条荷载表达不了两种形态。请分两次施加（先选框架、再选面）。',
     'workbench.loads.choose-target': '— 请选择目标构件 —',
     'workbench.loads.target-required': '未选择构件：请在下拉里选择目标。',
     // ── P6.5：目标来自当前选择（只读摘要 / 施加模式） ──────────────
@@ -1371,9 +1383,9 @@ export const workbenchMessages = {
     'workbench.loads.select.temperature-empty':
       '没有可施加温度荷载的选中对象：请选中框架 / 面构件（或体块做均匀升温）。',
     'workbench.loads.select.strain-empty':
-      '没有可施加应变荷载的选中对象：应变荷载只支持线性框架构件（frame3d）——' +
-      '内核 setElementInitialStrain 只对 Frame2D / Frame3D / Truss / Cable 实现，' +
-      '壳 / 板 / 膜没有初应变状态量。面构件请改用温度荷载表达均匀自由应变。',
+      '没有可施加应变荷载的选中对象：应变荷载支持框架构件（标量 ε0）与壳 / 膜面' +
+      '（面内三分量 εx/εy/γxy）。纯弯板（behavior = plate）没有膜自由度、' +
+      '只导荷面（behavior = none）不派生单元，都不接受面应变。',
     'workbench.loads.select.surface-empty': '没有可施加面荷载的选中对象：请选中面构件。',
     'workbench.loads.select.face-pressure-empty': '没有可施加面压力的选中对象：请选中体块构件。',
     'workbench.loads.select.displacement-empty':
@@ -1386,7 +1398,8 @@ export const workbenchMessages = {
     'workbench.loads.no-compatible.temperature':
       '当前文档没有可施加温度荷载的构件：温度入口支持框架、面（壳 / 板 / 膜）与体块（仅均匀升温）。请先在「建模」页创建框架或面。',
     'workbench.loads.no-compatible.strain':
-      '当前文档没有可施加应变荷载的框架构件：内核的初应变入口只对杆系单元（frame3d）实现。请先在「建模」页创建框架。',
+      '当前文档没有可施加应变荷载的目标：应变荷载支持框架（标量 ε0）与壳 / 膜面（面内三分量）。' +
+      '纯弯板与只导荷面不支持；框架 / 壳 / 膜请先在「建模」页创建。',
     'workbench.loads.no-compatible.surface':
       '当前文档没有可施加面荷载的面构件。请先在「建模」页创建面。',
     'workbench.loads.no-compatible.displacement':
@@ -3447,6 +3460,7 @@ export const workbenchMessages = {
     'workbench.properties.loads.temperature-gradient': 'Gradient {value}', // needs-review
     'workbench.properties.loads.temperature-alpha': 'α {value} 1/K', // needs-review
     'workbench.properties.loads.strain': 'ε0 {value}', // needs-review
+    'workbench.properties.loads.strain-surface': 'εx {ex} · εy {ey} · γxy {gxy}', // needs-review
     'workbench.properties.loads.pattern-label': 'Pattern #{id}', // needs-review
     'workbench.properties.loads.default-pattern': 'Unspecified pattern', // needs-review
     'workbench.properties.loads.edit': 'Edit', // needs-review
@@ -4085,6 +4099,17 @@ export const workbenchMessages = {
       'A strain load must give a uniform initial strain ε0 (dimensionless; negative = pre-tension; scientific notation such as 1e-4 is supported).', // needs-review
     'workbench.loads.strain-empty':
       'Initial strain ε0 must not be 0: it produces no constraint strain; enter a non-zero value.', // needs-review
+    'workbench.loads.field.eps-x': 'εx (in-plane strain along local e1)', // needs-review
+    'workbench.loads.field.eps-y': 'εy (in-plane strain along local e2)', // needs-review
+    'workbench.loads.field.eps-gamma': 'γxy (engineering shear strain)', // needs-review
+    'workbench.loads.strain-note-surface':
+      'εx / εy / γxy are the in-plane initial (stress-free) strains of a shell / membrane, dimensionless, in the shell element local axes (e1 along edge 1→2, e2 = e3×e1, the same frame as surface loads / temperature). γxy is the engineering shear strain; the factor multiplies all three components. A free surface deforms freely with zero stress; internal force appears only when restrained. Scientific notation is supported (e.g. -5e-4).', // needs-review
+    'workbench.loads.strain-required-surface':
+      'A surface strain load must give all three components εx / εy / γxy (dimensionless, negative allowed; scientific notation such as 1e-4 is supported).', // needs-review
+    'workbench.loads.strain-empty-surface':
+      'The three surface strain components must not all be 0: the load produces no constraint strain; give at least one non-zero component.', // needs-review
+    'workbench.loads.strain-mixed-targets':
+      'The selection contains both frame members and surfaces: a frame strain is scalar ε0 while a surface strain is the triplet εx/εy/γxy, which one load cannot express. Apply twice (frames first, then surfaces).', // needs-review
     'workbench.loads.choose-target': '— Select a target member —', // needs-review
     'workbench.loads.target-required': 'No member selected: choose a target in the list.', // needs-review
     'workbench.loads.selection.title': 'Selected', // needs-review
@@ -4141,7 +4166,7 @@ export const workbenchMessages = {
     'workbench.loads.select.temperature-empty':
       'No selected object can take a temperature load: select frame / surface members (or a solid for uniform heating).', // needs-review
     'workbench.loads.select.strain-empty':
-      'No selected object can take a strain load: strain loads support linear frame members (frame3d) only — the kernel setElementInitialStrain is implemented only for Frame2D / Frame3D / Truss / Cable, and shells / plates / membranes have no initial-strain state. Use a temperature load to express uniform free strain on a surface.', // needs-review
+      'No selected object can take a strain load: strain loads support frame members (scalar ε0) and shell / membrane surfaces (in-plane εx/εy/γxy). Pure plates (behavior = plate) have no membrane DOFs and load-only surfaces (behavior = none) derive no elements, so neither accepts surface strain.', // needs-review
     'workbench.loads.select.surface-empty': 'No selected object can take a surface load: select surface members.', // needs-review
     'workbench.loads.select.face-pressure-empty': 'No selected object can take a face pressure: select solid members.', // needs-review
     'workbench.loads.select.displacement-empty':
@@ -4155,7 +4180,7 @@ export const workbenchMessages = {
     'workbench.loads.no-compatible.temperature':
       'This document has no member that can take a temperature load: the temperature entry supports frames, surfaces (shell / plate / membrane) and solids (uniform heating only). Create a frame or surface on the Model tab first.', // needs-review
     'workbench.loads.no-compatible.strain':
-      'This document has no frame member that can take a strain load: the kernel initial-strain entry is implemented only for frame elements (frame3d). Create a frame on the Model tab first.', // needs-review
+      'No target in this document can take a strain load: strain loads support frames (scalar ε0) and shell / membrane surfaces (in-plane triplet). Pure plates and load-only surfaces are not supported; create frames / shells / membranes on the Model tab first.', // needs-review
     'workbench.loads.no-compatible.surface':
       'This document has no surface member that can take a surface load. Create a surface on the Model tab first.', // needs-review
     'workbench.loads.no-compatible.displacement':
