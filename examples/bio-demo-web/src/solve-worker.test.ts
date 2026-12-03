@@ -172,7 +172,7 @@ function mixedDocument(): ProjectDocumentV7 {
 
 /** 含楼层分组的门式刚架：证明 worker 也认识 `storey`（特化一致）。 */
 function multistoryDocument(): ProjectDocumentV7 {
-  const base = buildWorkspace('portal-frame').documentV7
+  const base = buildWorkspace('portal-frame').document
   const group: GroupV7 = {
     id: 100,
     name: '一层',
@@ -188,7 +188,7 @@ function multistoryDocument(): ProjectDocumentV7 {
 }
 
 test('等价性：门式刚架——worker 与主线程的 inputHash / 位移 / 反力逐位一致', { skip: FEMRS_SKIP }, async (t) => {
-  const document = buildWorkspace('portal-frame').documentV7
+  const document = buildWorkspace('portal-frame').document
   const main = await mainThreadResponse(document)
   const worker = await workerResponse(document)
   try {
@@ -287,7 +287,7 @@ test('等价性：含 storey 分组的文档——worker 的 check() 与主线�
 test('启动失败：femrs 路径不存在 → wasm-missing + 可操作消息（不静默）', { skip: FEMRS_SKIP }, async () => {
   const registry = new SolveWorkerRegistry()
   const job = registry.start({
-    document: buildWorkspace('portal-frame').documentV7,
+    document: buildWorkspace('portal-frame').document,
     workspaceId: 'portal-frame',
     femrsModule: '/tmp/definitely-missing-femrs-p9.js',
     specializationIds: [],
@@ -323,7 +323,7 @@ test('启动失败：loadFemrsModule 对坏路径抛可操作错误（不依赖 
 test('特化一致性：worker 少装主线程声明的特化 → 显式失败', { skip: FEMRS_SKIP }, async () => {
   const registry = new SolveWorkerRegistry()
   const job = registry.start({
-    document: buildWorkspace('portal-frame').documentV7,
+    document: buildWorkspace('portal-frame').document,
     workspaceId: 'portal-frame',
     femrsModule: KERNEL!,
     specializationIds: [MULTISTORY_SPECIALIZATION.id, 'bridge-p9-not-registered'],
@@ -399,7 +399,7 @@ test('取消：大模型在途时取消 → solve-cancelled、worker 退出、�
 test('超时：到点 terminate + solve-timeout + 清理', { skip: FEMRS_SKIP }, async () => {
   const registry = new SolveWorkerRegistry({ timeoutMs: 50 })
   const job = registry.start({
-    document: buildWorkspace('portal-frame').documentV7,
+    document: buildWorkspace('portal-frame').document,
     workspaceId: 'portal-frame',
     femrsModule: KERNEL!,
     specializationIds: ['multistory'],
