@@ -2362,6 +2362,21 @@ export function membersRequest(service: StructEditService, payload: unknown): St
           ),
         ])
       }
+      // 未知字段显式拒绝：v7 的 store 入口已经拒绝拼错的键，HTTP 不能先把它们
+      // 过滤掉再说"成功"——那正是"改了但没生效"的隐形问题。
+      // `joints` 是本入口额外支持的几何键（走下面的 v7 分支），不属于补丁字段集。
+      const unknown = unknownMemberUpdateFields(rawUpdate).filter((key) => key !== 'joints')
+      if (unknown.length > 0) {
+        return fail([
+          issue(
+            'member-field-unsupported',
+            `不支持的构件字段：${unknown.join('、')}。` +
+              `可用字段：${MEMBER_UPDATE_FIELDS.join('、')}、joints（节点 id 数组）。` +
+              '拼错的键不会被静默忽略——否则你会以为改成功了，而文档其实没变。',
+            'member',
+          ),
+        ])
+      }
       // 只有给 `joints` 时才走 v7 分支：纯属性更新（截面 / 释放 / 分段 …）不需要
       // 文档几何，走既有解析器与 store 入口，语义逐位不变。
       if (rawUpdate['joints'] !== undefined) {
@@ -2410,6 +2425,21 @@ export function membersRequest(service: StructEditService, payload: unknown): St
         'legacy-v6-edit-removed',
         `新建构件不再接受 ${removedGeometry.join(' / ')}：v7 编辑路径只按 **joints**（节点 id）建构件；` +
           '请先 POST /api/struct/joints 建点（返回 joint id），再用 {"joints":[...]} 新建构件。',
+        'member',
+      ),
+    ])
+  }
+  // 未知字段显式拒绝（与 update 分支同一理由）：新建也要挡住拼错的键，不能
+  // 让 `parseMemberDefinition` 静默丢掉它们。
+  const unknownCreateFields = unknownMemberUpdateFields(rawCreate).filter(
+    (key) => key !== 'joints',
+  )
+  if (unknownCreateFields.length > 0) {
+    return fail([
+      issue(
+        'member-field-unsupported',
+        `不支持的构件字段：${unknownCreateFields.join('、')}。` +
+          `可用字段：${MEMBER_UPDATE_FIELDS.join('、')}、joints（节点 id 数组）。`,
         'member',
       ),
     ])
@@ -7009,18 +7039,10 @@ function parseLinkJoints(
   if (firstId === undefined || secondId === undefined) {
     return { ok: false, issues: [issue('link-joints-count-invalid', `${field} 缺少两端。`, field)] }
   }
-  if (firstId === secondId) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'link-joints-degenerate',
-          `${field} 的两端是同一个 joint ${firstId}：连接必须连接两个不同的节点。`,
-          field,
-        ),
-      ],
-    }
-  }
+  // 两端同一个 joint = 自连接：v6 文档允许、迁移会产生（同坐标端点合并成同一个
+  // joint）、派生只给 `link-self-connection` warning（刚度贡献为零）。v7 编辑面
+  // 与迁移 / 派生同口径——允许写入，由文档校验 / 派生把结论报给用户，而不是
+  // 在这里拒绝（否则同一类文档"能迁移打开、不能再建一条"）。
   return { ok: true, joints: [firstId, secondId] }
 }
 

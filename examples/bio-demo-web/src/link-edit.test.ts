@@ -241,7 +241,7 @@ test('Link create：非法刚度一次列全（负 / NaN / 全 0 / 少分量）�
   assert.deepEqual(projectV6(store), before, '失败的请求不得改动文档')
 })
 
-test('Link create：非法 joint 一次列全（个数 / 不存在 / 同一结点），字段路径可定位', () => {
+test('Link create：非法 joint 一次列全（个数 / 不存在），字段路径可定位', () => {
   const { service, store } = createHarness()
   const joints = linkJoints(store)
   const before = projectV6(store)
@@ -264,16 +264,29 @@ test('Link create：非法 joint 一次列全（个数 / 不存在 / 同一结�
   assert.ok(codesOf(dangling).includes('joint-not-found'))
   assert.equal(dangling[0]?.field, 'link.joints[1]')
 
-  expectIssue(
-    linksRequest(service, {
-      action: 'create',
-      link: { kind: 'link', joints: [joints[0], joints[0]], stiffness: VALID_STIFFNESS },
-    }),
-    'link-joints-degenerate',
-    '同一结点',
-  )
-
   assert.deepEqual(projectV6(store), before)
+})
+
+test('Link create：两端同一 joint（自连接）允许，warning link-self-connection 随响应带出', () => {
+  const { service, store } = createHarness()
+  const joints = linkJoints(store)
+
+  // v6 文档迁移后正是 `joints:[x,x]`（同坐标端点合并成同一个 joint），编辑面
+  // 与迁移 / 派生同口径：允许写入，由派生把"刚度贡献为零"作为 warning 报告。
+  const result = linksRequest(service, {
+    action: 'create',
+    link: { kind: 'link', joints: [joints[0], joints[0]], stiffness: VALID_STIFFNESS },
+  })
+  assert.equal(result.ok, true, `自连接应允许写入：${JSON.stringify(result)}`)
+  if (!result.ok) return
+  assert.ok(
+    result.issues.some((issue) => issue.code === 'link-self-connection'),
+    `成功响应必须带 link-self-connection warning：${result.issues.map((issue) => issue.code).join('、')}`,
+  )
+  assert.equal(
+    result.issues.find((issue) => issue.code === 'link-self-connection')?.severity,
+    'warning',
+  )
 })
 
 test('Link create：缺少 link 对象给出可照抄的请求体示例', () => {

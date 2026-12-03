@@ -1950,22 +1950,17 @@ interface TransformTarget {
 /**
  * v7 文档上比较"变换前 / 变换后"是否**新引入** error（只比新增）。
  *
- * 用 {@link validateForOpen} 而不是只跑 `validateProjectDocumentV7`：v7 校验器
- * 覆盖 joints / 拓扑 / 引用完整性，但材料、截面引用这类**内容层**规则仍只有
- * v6 实现（打开是数据边界，可以付一次投影）。只比"新增"而不是"全部 error"，
- * 是为了让 editable 打开的坏文档也能被编辑修好。
+ * 用 v7 校验器而不是 `validateDocumentForOpen`：截面 / 材料引用规则已经搬进
+ * `validateProjectDocumentV7`，而编辑写入路径只消费 v7 文档——再投影一次 v6
+ * （10 万构件约 0.35 s）既慢，也会把"投影能力缺口"（`view-*`）混进编辑判定。
+ * 只比"新增"而不是"全部 error"，是为了让 editable 打开的坏文档也能被编辑修好。
  */
 function introducedErrorsV7(
   before: ProjectDocumentV7,
   after: ProjectDocumentV7,
 ): readonly DocumentIssue[] {
-  // `view-*` 是 **v6 投影的能力缺口**（v7 允许支座 / 结点荷载锚在三角面的任意
-  // 角点或内部连接点上，v6 的 member-end 锚点表达不了），不是文档内容错误；
-  // 它们不该挡住 v7 编辑（派生直接消费 v7，投影只服务旧读路径）。
   const contentErrors = (document: ProjectDocumentV7): readonly DocumentIssue[] =>
-    validateDocumentForOpen(document).filter(
-      (issue) => issue.severity === 'error' && !issue.code.startsWith('view-'),
-    )
+    validateProjectDocumentV7(document).issues.filter((issue) => issue.severity === 'error')
   const existing = new Set(contentErrors(before).map(issueSignature))
   return contentErrors(after).filter((issue) => !existing.has(issueSignature(issue)))
 }
@@ -4147,6 +4142,43 @@ export interface MemberV7Update {
 }
 
 /**
+ * v7 构件定义 / 补丁允许出现的键（`id` 由文档分配，不在其中）。
+ *
+ * 为什么运行期还要再列一遍：TypeScript 只在编译期挡拼错的键，而 HTTP / AI 工具
+ * 会把外部 JSON **断言**成 `MemberV7Definition` / `MemberV7Patch` 传进来。
+ * v6 的编辑入口对未知键显式报错；v7 若只管类型，拼错的 `sectoinId` 会被原样
+ * 写进文档——用户以为改成功了，截面却没变。
+ *
+ * 用 `satisfies Record<Exclude<keyof DocumentMemberV7, 'id'>, true>` 列出：
+ * 漏一个字段或写一个不存在的键都会在编译期失败，避免这份清单与类型漂移。
+ */
+const MEMBER_V7_KEYS: ReadonlySet<string> = new Set(
+  Object.keys({
+    kind: true,
+    name: true,
+    joints: true,
+    interiorJoints: true,
+    surface: true,
+    sectionId: true,
+    materialId: true,
+    stiffness: true,
+    groupIds: true,
+    taper: true,
+    taperSegments: true,
+    segments: true,
+    beta: true,
+    offsets: true,
+    releases: true,
+    plasticHinge: true,
+  } satisfies Record<Exclude<keyof DocumentMemberV7, 'id'>, true>),
+)
+
+/** 一个构件定义 / 补丁里不属于 v7 契约的键（按出现顺序）。 */
+function unknownMemberV7Fields(record: Readonly<Record<string, unknown>>): readonly string[] {
+  return Object.keys(record).filter((key) => key !== 'id' && !MEMBER_V7_KEYS.has(key))
+}
+
+/**
  * v7 文档的实体 id 高水位（构件 / 截面 / 材料 / 编组 / 支座 / 刚性连接 /
  * 样式 / 时程函数 / 质量源 / 反应谱）。
  *
@@ -4197,12 +4229,32 @@ function normalizeMemberV7Definition(definition: MemberV7Definition): MemberV7De
  * 把补丁合并到 v7 构件上（`null` / `undefined` = 删除可选键）。
  *
  * 合并规则与 v6 `applyMemberPatch` **同一条**：补丁的键集由类型层限定，
- * 合并结果的引用随后仍要过 `#assertMemberV7Definition`，所以这里只做形状合并。
+ * 合并结果的引用随后仍要过 `#assertMemberV7Definition`，所以这里只负责键集
+ * 校验与形状合并。
+ *
+ * 类型层之外还要在运行期拒绝未知键：HTTP / AI 工具送进来的是**断言过**的
+ * 外部 JSON，拼错的键（`sectoinId`）不会被类型检查挡住。静默忽略或原样写进
+ * 文档都会让"改了但没生效"变成一个隐形问题，所以这里与 v6 同一立场——拒绝。
  */
 function applyMemberV7Patch(
   previous: DocumentMemberV7,
   patch: MemberV7Patch,
 ): MemberV7Definition {
+  if (!isRecord(patch)) {
+    throw new Error(
+      `member-patch-unknown-field: 构件补丁必须是对象（实际 ${describeValue(patch)}）；` +
+        '请传入 { sectionId?, beta? … } 形式的字段集合，或用 null 清空可选字段。',
+    )
+  }
+  const unknown = unknownMemberV7Fields(patch)
+  if (unknown.length > 0) {
+    throw new Error(
+      `member-patch-unknown-field: 构件补丁含未知字段 ` +
+        `${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
+        `可改字段只有 ${[...MEMBER_V7_KEYS].join(' / ')}。` +
+        '拼错的键不会被静默忽略——否则你会以为改成功了，而文档其实没变。',
+    )
+  }
   const merged: Record<string, unknown> = { ...previous }
   delete merged['id']
   for (const [key, value] of Object.entries(patch)) {
@@ -6950,6 +7002,26 @@ export class StructModelStore {
           '请传入 { kind, joints: [i, j], … } 形式的构件定义。',
       )
     }
+    // 类型层之外的未知键同样拒绝：外部 JSON 被断言成 `MemberV7Definition`
+    // 时，拼错的键会原样写进文档（见 {@link MEMBER_V7_KEYS}）。
+    const unknown = unknownMemberV7Fields(definition as unknown as Record<string, unknown>)
+    if (unknown.length > 0) {
+      throw new Error(
+        `member-definition-unknown-field: 构件定义含未知字段 ` +
+          `${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
+          `可用字段只有 ${[...MEMBER_V7_KEYS].join(' / ')}。`,
+      )
+    }
+    // 名称：空白字符串既不是"有名字"也不是"没名字"，与 v6 入口同一立场——
+    // 拒绝。清空名称走 patch 的 `null`（或省略键），不靠一串空格表达。
+    const name: unknown = definition['name']
+    if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
+      throw new Error(
+        `member-name-invalid: 构件 name=${describeValue(name)} 必须是非空字符串；` +
+          '要清空名称请在补丁里写 name: null（或省略该键表示不修改），' +
+          '不要用纯空白字符串——它会与"没有名称"在显示 / 查询里分裂成两种状态。',
+      )
+    }
     const kind: unknown = definition['kind']
     if (typeof kind !== 'string' || !isMemberKindV7(kind)) {
       throw new Error(
@@ -6988,10 +7060,18 @@ export class StructModelStore {
         )
       }
       if (seen.has(entry)) {
-        throw new Error(
-          `构件 joints 里重复引用了 joint ${entry}：同一个结点不能在单元里出现两次` +
-            '（会得到零长度单元 / 零面积面）。',
-        )
+        // Link 两端引用**同一个** joint 是自连接：v6 文档允许（并给
+        // `link-self-connection` warning），派生按同一结点求值、警告"刚度贡献
+        // 为零"。v7 的 link 用 6 个全局刚度分量、完全不读几何，同 joint 与
+        // 重合坐标都不会产生零长度单元，所以只报 warning、不在这里拒绝——
+        // 拒绝会让"迁移后的既有文档打不开"（迁移把同坐标端点合并成同一个
+        // joint），与迁移 / 派生两条路径的结论不一致。
+        if (kind !== 'link') {
+          throw new Error(
+            `构件 joints 里重复引用了 joint ${entry}：同一个结点不能在单元里出现两次` +
+              '（会得到零长度单元 / 零面积面）。',
+          )
+        }
       }
       seen.add(entry)
     }
@@ -6999,8 +7079,11 @@ export class StructModelStore {
     const lastId = rawJoints[rawJoints.length - 1]
     const first = typeof firstId === 'number' ? jointById.get(firstId) : undefined
     const last = typeof lastId === 'number' ? jointById.get(lastId) : undefined
+    // 只有 frame 需要"两端不重合"：零长度 frame 单元会让刚度矩阵病态。
+    // link 没有长度语义（刚度是 6 个全局分量），两端同 joint 或坐标重合都是
+    // 合法的零长度连接；自连接由派生给 `link-self-connection` warning。
     if (
-      (kind === 'frame' || kind === 'link') &&
+      kind === 'frame' &&
       first !== undefined &&
       last !== undefined &&
       sameNodePoint(first.coords, last.coords, NODE_SNAP_TOLERANCE)
