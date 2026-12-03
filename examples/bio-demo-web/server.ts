@@ -241,7 +241,7 @@ import {
   solveInProgressBody,
   writeSolveInProgress,
 } from './src/solve-in-progress.ts'
-import { buildStateResponse } from './src/state.ts'
+import { buildCachedStateResponse, createStateResponseCache } from './src/state.ts'
 import { createInFlight } from './src/in-flight.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
 import { WorkspaceProjectError, createProjectWorkspace } from './src/workspace-projects.ts'
@@ -1285,11 +1285,28 @@ async function readBodyBytes(
   return readRequestBody(request, limit === undefined ? {} : { limit })
 }
 
+/**
+ * 每个响应对象的 `accept-encoding`（请求进入时登记，`json()` 按 response 取）。
+ *
+ * 为什么用 WeakMap 而不是给 `json()` 加参数：本文件有近 400 个 `json(response, …)`
+ * 调用点，逐个改签名只会制造无意义的 diff；而模块级变量在 `await` 之间会被
+ * 并发请求覆盖，不可用。`ServerResponse` 对象本身是"这个请求"的身份，
+ * 在 `handleRequest` 入口（第一个 `await` 之前）登记一次即可。
+ */
+const responseAcceptEncodings = new WeakMap<
+  import('node:http').ServerResponse,
+  string | undefined
+>()
+
 function json(response: import('node:http').ServerResponse, status: number, payload: unknown): void {
   // 能力缺失类 503 统一追加"怎么换专业"的下一步指引（见 src/profile-switch.ts）；
   // 其它 503（求解器缺内核、切换中）原样透出，不改写服务端原文。
   const body = status === 503 ? appendProfileSwitchHint(payload) : payload
-  if (!writeJsonResponse(response, status, body)) {
+  if (
+    !writeJsonResponse(response, status, body, {
+      acceptEncoding: responseAcceptEncodings.get(response),
+    })
+  ) {
     // 流式接口已经写出 200 后异常：不再写第二个状态行，只记录并收尾。
     console.warn('[bio-demo] 响应头已发送，忽略后续 JSON 写入')
   }
@@ -2039,8 +2056,12 @@ const benchGeometryCache = new Map<BenchPresetId, BenchGeometryCacheEntry>()
 /**
  * `GET /api/state` 的**在飞去重**：同 URL 的并发请求只构建一次（见
  * `src/in-flight.ts` 文件头）。打开一个工作区时宿主与视口会各拉一次同一个
- * `/api/state?workspace=`，并发窗口内共享一份结果；构建完成即删除，
- * **串行**的两次请求仍各自构建（不是 TTL 缓存，编辑后不会读到旧几何）。
+ * `/api/state?workspace=`，并发窗口内共享一份结果；构建完成即删除。
+ *
+ * 串行重复请求由**响应缓存**兜住（键 = 工作区 + 工作台文档 revision，见
+ * `src/state.ts` 的 `createStateResponseCache`）：文档没变时直接返回上一次构建
+ * 好的响应对象，不再派生、也不再拼 10 万行构件表；编辑 / 撤销 / 换工作区都会
+ * 换 revision，下一次请求必然重建（不会读到旧几何）。
  *
  * key 只含 `workspace`：本端点不读 `sections`（恒传 `{}`，与基线一致）。
  * 若以后加了 `sections` 查询参数，必须把它一起编进 key。
@@ -2048,21 +2069,26 @@ const benchGeometryCache = new Map<BenchPresetId, BenchGeometryCacheEntry>()
  * 日志：每次真正构建打一行（含耗时与累计序号）。p69 验收靠它数"构建了几次"，
  * 也是现场排查"为什么打开慢"的第一条线索。
  */
+const stateResponseCache = createStateResponseCache()
 let stateBuildCount = 0
 const stateResponses = createInFlight((workspaceId: string) => {
   const started = performance.now()
   // CPU 时间与墙钟一起记：本机常有其它重任务（loadavg 20+），墙钟会被调度延迟
   // 放大好几倍；只看墙钟会把"机器忙"误判成"代码慢"，两个数字放在一起才看得清。
   const cpuStarted = process.cpuUsage()
-  const payload = buildStateResponse(workspaceId, {}, {
+  const before = stateResponseCache.stats
+  const payload = buildCachedStateResponse(workspaceId, stateResponseCache, {}, {
     workbench: host.ctx,
     session: documentSession,
     workspaceRoot: workspaceProjects,
   })
   const cpu = process.cpuUsage(cpuStarted)
+  const after = stateResponseCache.stats
+  const hit = after.hits > before.hits
   stateBuildCount += 1
   console.log(
     `[bio-demo] /api/state 构建 #${stateBuildCount} workspace=${workspaceId} ` +
+      `${hit ? '（revision 命中，未重新派生/拼表）' : ''}` +
       `${Math.round(performance.now() - started)} ms` +
       `（cpu ${Math.round((cpu.user + cpu.system) / 1000)} ms）`,
   )
@@ -2073,10 +2099,18 @@ const stateResponses = createInFlight((workspaceId: string) => {
  * `GET /api/struct/state` 的同样去重：快照构造要派生一次（9800 构件约 1–5 s）
  * 并把 1.5 MB 结果序列化。端点无查询参数，key 恒为一条。
  *
- * 语义不变：仍然每次请求返回**当前**文档/结果；只在并发窗口内共享同一份
- * 快照构造，构建完成即删除（串行请求各建一次，与 `/api/state` 同一条规则）。
+ * 派生走与 `/api/state` 共用的 revision 缓存（`workspaceId` + 工作台
+ * `derivation()`）：同一版文档只算一次。语义不变：仍然每次请求返回**当前**
+ * 文档/结果；只在并发窗口内共享同一份快照构造，构建完成即删除。
  */
-const structSnapshots = createInFlight(() => buildStructSnapshot(host.ctx.structAnalysis))
+function buildCurrentStructSnapshot() {
+  // 派生走服务面的 `derivation()`（按 revision 缓存）：`buildStructSnapshot`
+  // 在 revision 模式下默认就用它，这里只提供工作区 id 组缓存键。
+  return buildStructSnapshot(host.ctx.structAnalysis, undefined, {
+    workspaceId: documentSession.active?.workspaceId ?? '',
+  })
+}
+const structSnapshots = createInFlight(() => buildCurrentStructSnapshot())
 
 /**
  * 当前打开的项目属于哪个根（不是磁盘项目 / 还没打开时 `undefined`）。
@@ -2200,6 +2234,9 @@ async function handleRequest(
   request: import('node:http').IncomingMessage,
   response: import('node:http').ServerResponse,
 ): Promise<void> {
+  // 大 JSON 响应的 gzip 依据（见 `json()` 与 `src/http-reply.ts`）。必须在任何
+  // `await` 之前登记：之后事件循环可能切到别的请求，模块级变量不再可信。
+  responseAcceptEncodings.set(response, request.headers['accept-encoding'])
   // URL 构造也放在 try 里：畸形 Host（DNS rebinding 的第一跳）或坏 URL 不能
   // 抛到 createServer 的回调之外变成未处理拒绝。
   let url: URL
@@ -5615,7 +5652,7 @@ async function handleRequest(
       respond(
         response,
         resultsCsvResponse(
-          buildStructSnapshot(host.ctx.structAnalysis),
+          buildCurrentStructSnapshot(),
           url.searchParams.get('case') ?? '',
         ),
       )

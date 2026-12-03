@@ -18,6 +18,7 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 import type { StructModelStore } from '@building-in-one/bio-struct-model'
 import type {
+  DerivationResult,
   FrameGenerationOptions,
   FrameGenerationReport,
 } from '@building-in-one/bio-struct-model'
@@ -848,12 +849,39 @@ export interface StructAnalysisService {
   document(): ProjectDocument
 
   /**
+   * 当前文档的单调修订号（`StructModelStore.revision`），未打开文档时 `undefined`。
+   *
+   * 读路径的派生缓存以 `(工作区, revision)` 为键：同一个 revision 下文档不会变，
+   * 缓存命中就不可能"把 A 文档的 IR 配给 B 文档"。命令 / 撤销 / 重做 / 换文档
+   * 都会让号变化，因此缓存失效不需要任何额外的显式清理。
+   *
+   * 可选：只实现 `document()` 的测试替身可以不给；读路径在缺号时退回"每次现算"。
+   */
+  revision?(): number | undefined
+
+  /**
+   * 当前文档的**完整派生结果**（只读出口，按 `store.revision` 缓存）。
+   *
+   * 与 {@link derivedModel} 共用同一份 IR：`/api/state`、`/api/solve`、
+   * `/api/struct/state` 与编辑响应都从这里取，**一次编辑只派生一次**。
+   * 不写 store 的派生缓存 / 依赖图，也不发事件（与 `derivedModel` 同一保证）。
+   *
+   * @throws 未打开文档、`analysisBlocked()` 为 `true` 或派生失败时抛出可操作
+   *   错误——读路径会把它折成 `derivationError`，查询 `derivedModel()` 折成
+   *   `undefined`。
+   *
+   * 可选：只实现 `document()` 的测试替身可以不提供；读路径会退回自行派生。
+   */
+  derivation?(): DerivationResult
+
+  /**
    * 当前文档的派生结果（**只读出口**）。
    *
-   * 派生是纯函数 `(doc) => IR`（ADR-0017）：本方法每次调用都**现算**，
-   * 不写服务缓存、不发事件、不碰命令栈，也不会让 `result()` / `stale` 变化。
-   * 它给真机测试与诊断一个正经的读入口，不必再借 `edit()` 的回调去 `store.derive()`——
-   * 那条路会让"读"看起来像"写"，而且一旦回调里失手改了 store 就绕过了所有只读保证。
+   * 派生是纯函数 `(doc) => IR`（ADR-0017）：结果按 `store.revision` 缓存，
+   * 同一版文档只派生一次，但**不写 store 状态**、不发事件、不碰命令栈，
+   * 也不会让 `result()` / `stale` 变化。它给真机测试与诊断一个正经的读入口，
+   * 不必再借 `edit()` 的回调去 `store.derive()`——那条路会让"读"看起来像"写"，
+   * 而且一旦回调里失手改了 store 就绕过了所有只读保证。
    *
    * 与 {@link document} 的区别：`document()` 返回文档层（深副本），
    * 本方法返回派生后的分析模型 IR 与规则指纹。需要结果绑定的输入哈希请用
