@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -35,7 +35,7 @@ interface FixtureOptions {
 }
 
 function document(options: FixtureOptions = {}): ProjectDocumentV7 {
-  // 夹具仍用 v6 坐标 / 荷载写法，进产品前走一次真实迁移。
+  // 夹具仍用 v6 坐标 / 荷载写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -64,7 +64,7 @@ function document(options: FixtureOptions = {}): ProjectDocumentV7 {
       },
     },
   }
-  return migrateV6ToV7(document).document
+  return documentV7FromV6Shape(document).document
 }
 
 /** 一个样式：id 显式给，种类与荷载从简（生成器不读 loads）。 */
