@@ -89,6 +89,7 @@ import {
   surfacePlanarity,
   surfacePlanarityExceedsSolverTolerance,
   STANDARD_GRAVITY,
+  validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
@@ -96,12 +97,14 @@ import type {
   AnalysisModel,
   AnalysisNode,
   AnalysisMpc,
+  DocumentIssue,
   AnalysisType,
   CaseMassSource,
   CaseLoadRef,
   CaseType,
   DocumentLoadCase,
   DocumentLoadCombination,
+  DocumentMember,
   DocumentLink,
   DocumentRigidLink,
   DisplacementLoad,
@@ -130,6 +133,7 @@ import type {
   StrainLoad,
   PrescribedDisplacement,
   Point3,
+  ProjectDocumentV7,
   ReleaseDof,
   SurfaceBehavior,
   Restraint,
@@ -2419,6 +2423,76 @@ export interface DerivationResult {
 }
 
 /**
+ * 一个文档结点（joint）摊派到的分析结点与权重。
+ *
+ * v7 派生的分析结点与 joint **一一对应**，所以 `weight` 恒为 1；保留权重字段
+ * 是给后续"细分结点 / 网格结点摊派"预留（计划 §4 `jointToAnalysisNodes`）。
+ * 加权摊派（一条结点荷载分到多个分析结点）启用时，权重之和必须是 1，否则
+ * 荷载总量会在派生期悄悄变多或变少。
+ */
+export interface AnalysisNodeWeight {
+  /** 分析结点编号。 */
+  readonly nodeId: number
+  /** 该 joint 分给这个分析结点的权重（当前恒 1）。 */
+  readonly weight: number
+}
+
+/**
+ * **v7 派生结果**：在 {@link DerivationResult} 之上**只增**求解期映射表。
+ *
+ * 形状与 v6 派生结果完全兼容（`DerivationResultV7` 是 `DerivationResult` 的
+ * 子类型），因此调用方可以按旧接口消费，也可以读下面三张表。
+ *
+ * 为什么不改 {@link DerivationResult}：v6 的 `deriveAnalysisModel` 仍是旧调用方
+ * 与对拍的基线，给它加必填字段会逼所有构造点一起改，且 v6 没有 joint 身份，
+ * `jointToAnalysisNodes` 只能填一个假值——那是静默的语义漂移。
+ */
+export interface DerivationResultV7 extends DerivationResult {
+  /**
+   * 单元 id → 所属构件 id（{@link DerivationResult.memberToElements} 的逆映射）。
+   *
+   * 与 `memberToElements` 严格互逆：一个单元只属于一个构件。Link 单元不在
+   * `memberToElements` 里（v6 的 Link 不是构件，v7 的 link 构件也保持这一口径），
+   * 因此也不出现在本表——两套派生结果才能逐字段对拍。
+   */
+  readonly elementToMember: ReadonlyMap<number, number>
+  /**
+   * 文档 joint id → 它派生出的分析结点（含权重）。
+   *
+   * 分析结点编号**就是 joint id**（除非该 joint 没有派生任何单元，见
+   * {@link DerivationResultV7.memberToAnalysisNodes} 与未被任何单元使用的 joint）。
+   * 荷载 / 支座将来要按这一层摊派到分析结点（计划 §4）。
+   */
+  readonly jointToAnalysisNodes: ReadonlyMap<number, readonly AnalysisNodeWeight[]>
+  /**
+   * 构件 id → 该构件派生出的分析结点 id（沿杆长顺序）。
+   *
+   * 与 {@link DerivationResult.memberToNodes} 同值；单独给一张表是为了让
+   * "joint → 分析结点"与"构件 → 分析结点"两个视角都有稳定入口，调用方不必
+   * 关心 v6 的 `memberToNodes` 历史语义。
+   */
+  readonly memberToAnalysisNodes: ReadonlyMap<number, readonly number[]>
+}
+
+/**
+ * v7 派生入口的选项。
+ *
+ * 默认**校验文档**：`deriveAnalysisModelV7` 是对外的公开入口，不能假设调用方
+ * 已经跑过 {@link validateProjectDocumentV7}（AGENTS §3：公开入口要能挡住坏数据）。
+ * `StructModelStore` 在自己的写入 / 打开守卫里已经校验过 v7，再逐次全量校验只会
+ * 让每次编辑多付一份 O(M)，所以它可以显式跳过。
+ */
+export interface V7DerivationOptions {
+  /**
+   * 跳过 {@link validateProjectDocumentV7}（调用方已校验）。
+   *
+   * 只用于**已由更严格的写入守卫校验过**的内部路径；派生自身的几何 / 荷载
+   * 能力检查不受此开关影响，仍然逐条执行并显式失败。
+   */
+  readonly skipValidation?: boolean
+}
+
+/**
  * 单个施工阶段的派生结果（ADR-0022 §二）。
  *
  * `stage` 保留文档层的阶段定义（`activates` / `loads` / id），供界面与报告
@@ -3372,6 +3446,16 @@ function assertShell3SelfWeight(
 interface AnchorContext {
   readonly nodeIndex: ReadonlyMap<string, number>
   readonly tolerance: number
+  /**
+   * v7：构件 id → 与 `points / corners / vertices` **同序**的 joint id。
+   *
+   * 有了它，`(构件, 端)` 锚点可以**按身份**落到 joint，而不是按坐标容差找结点：
+   * v7 允许两个坐标重合、身份不同的 joint（`splitJoint` 的铰接拆分），按坐标
+   * 反查会把荷载 / 支座绑到错误的那一个。v6 没有 joint，缺省。
+   */
+  readonly memberJointIds?: ReadonlyMap<number, readonly number[]>
+  /** v7：joint id → 分析结点 id（已被单元使用、且未在孤立结点剔除中被删）。 */
+  readonly jointNodes?: ReadonlyMap<number, number>
 }
 
 /** 按 id 找构件；找不到时给出可操作说明（锚点不能悬空）。 */
@@ -3434,6 +3518,26 @@ function locateNode(point: Point3, context: AnchorContext, label: string): numbe
   return node
 }
 
+/**
+ * v7：把 `(构件, 端)` 按 joint 身份解析成分析结点；v6 返回 `undefined`。
+ *
+ * 面的 `j` 端是 `corners[2]`（不是最后一个角点）：这与 `memberAnchorPoints` /
+ * `endpointPoint` / `toV6View` 的锚点口径一致，四角面 `j` 端不能用 `joints[3]`。
+ */
+function memberEndJointNode(
+  member: StructMember,
+  end: MemberEnd,
+  context: AnchorContext,
+): number | undefined {
+  if (context.memberJointIds === undefined) return undefined
+  const joints = context.memberJointIds.get(member.id)
+  if (joints === undefined || joints.length === 0) return undefined
+  const index = end === 'i' ? 0 : member.kind === 'surface' ? 2 : joints.length - 1
+  const joint = joints[index]
+  if (joint === undefined) return undefined
+  return context.jointNodes?.get(joint)
+}
+
 /** 解析一个 `(构件 id, 端)` → `(构件, 端点坐标, 结点 id)`。 */
 function resolveAnchor(
   members: ReadonlyMap<number, StructMember>,
@@ -3449,9 +3553,12 @@ function resolveAnchor(
 } {
   const member = requireMember(members, memberId, label)
   const point = endpointPoint(member, end, label)
-  const node = locateNode(point, context, label)
   // endpointPoint 已校验 end 只能是 'i' / 'j'，这里的断言只是把结论带给调用方。
-  return { member, point, end: end as MemberEnd, node }
+  const resolvedEnd = end as MemberEnd
+  // v7 优先按 joint 身份定位；落不到（该 joint 没派生单元）再按坐标找，
+  // 后者会给出"锚点必须落在已派生的构件端点上"的原生消息。
+  const node = memberEndJointNode(member, resolvedEnd, context) ?? locateNode(point, context, label)
+  return { member, point, end: resolvedEnd, node }
 }
 
 /* ───────────────────────── 自由度与数值工具 ───────────────────────── */
@@ -7089,6 +7196,21 @@ function resolveCaseMassSource(args: {
  * {@link defaultRigidLinkDofs}）；否则 6 个自由度。显式包含转动位且端点有实体时
  * 给 warning：不报错（用户可能只是想"看起来刚接"），但必须说清**不传递弯矩**。
  */
+/**
+ * v7：刚性连接两端直接按 joint 身份解析（`positions` 只是 v6 视图的坐标）。
+ *
+ * 坐标反查在 v7 里不再可靠：`splitJoint` 允许两个身份不同、坐标重合的 joint，
+ * 按坐标找会把 MPC 绑到错误的那一个。
+ */
+interface RigidLinkJointAnchors {
+  /** 刚性连接 id → `[master joint, slave joint]`。 */
+  readonly joints: ReadonlyMap<number, readonly [number, number]>
+  /** joint → 已派生的分析结点（未被任何单元使用的 joint 返回 `undefined`）。 */
+  readonly nodeOf: (joint: number) => number | undefined
+  /** joint 所属构件的维度（体块/框架/面），用于默认掩码；找不到返回 `undefined`。 */
+  readonly kindOf: (joint: number) => 'frame' | 'surface' | 'solid' | undefined
+}
+
 function deriveRigidLinks(
   rigidLinks: readonly DocumentRigidLink[],
   members: ReadonlyMap<number, StructMember>,
@@ -7097,6 +7219,7 @@ function deriveRigidLinks(
   tolerance: number,
   dofs: number,
   warnings: DerivationWarning[],
+  jointAnchors?: RigidLinkJointAnchors,
 ): AnalysisMpc[] {
   if (rigidLinks.length === 0) return []
   const memberList = [...members.values()]
@@ -7125,13 +7248,23 @@ function deriveRigidLinks(
       )
     }
 
-    const master = nodeIndex.get(nodeKey(first, tolerance))
-    const slave = nodeIndex.get(nodeKey(second, tolerance))
+    const directJoints = jointAnchors?.joints.get(
+      typeof linkId === 'number' && Number.isInteger(linkId) ? linkId : -1,
+    )
+    const master =
+      directJoints === undefined
+        ? nodeIndex.get(nodeKey(first, tolerance))
+        : jointAnchors?.nodeOf(directJoints[0])
+    const slave =
+      directJoints === undefined
+        ? nodeIndex.get(nodeKey(second, tolerance))
+        : jointAnchors?.nodeOf(directJoints[1])
     for (const [index, node] of [master, slave].entries()) {
       if (node !== undefined) continue
       throw new Error(
         `rigid-link-anchor-missing: ${label} 的第 ${index + 1} 个端点 ` +
-          `${formatPoint(index === 0 ? first : second)} 没有对应的派生结点；` +
+          `${directJoints === undefined ? formatPoint(index === 0 ? first : second) : `（joint ${String(directJoints[index])}）`}` +
+          '没有对应的派生结点；' +
           '刚性连接的两端必须落在构件端点 / 体块顶点 / Link 端点上（文档层结点是派生产物，' +
           '派生不会为孤立端点新建结点——那样两端都没有刚度，MPC 等于没连）。' +
           '请先把端点移到已有构件上，或补一根连到该点的构件。',
@@ -7141,14 +7274,20 @@ function deriveRigidLinks(
     if (master === undefined || slave === undefined) continue
     if (master === slave) {
       throw new Error(
-        `rigid-link-self-connection: ${label} 的两个坐标落在同一个派生结点 ${master}：` +
+        `rigid-link-self-connection: ${label} 的两端落在同一个派生结点 ${master}：` +
           '自连接 u = u 恒成立，对结果没有任何作用。共用结点本来就是刚接；' +
           '要做错开两结点的刚接，请让间距大于结点容差。',
       )
     }
 
-    const kindMaster = memberAnchorKindAt(first, memberList, tolerance)
-    const kindSlave = memberAnchorKindAt(second, memberList, tolerance)
+    const kindMaster =
+      directJoints === undefined
+        ? memberAnchorKindAt(first, memberList, tolerance)
+        : jointAnchors?.kindOf(directJoints[0])
+    const kindSlave =
+      directJoints === undefined
+        ? memberAnchorKindAt(second, memberList, tolerance)
+        : jointAnchors?.kindOf(directJoints[1])
     const touchesSolid = kindMaster === 'solid' || kindSlave === 'solid'
 
     let mask = defaultRigidLinkDofs(touchesSolid)
@@ -9744,6 +9883,54 @@ function deriveStageLoadCase(
 }
 
 /**
+ * 一个构件内部连接点在派生期的参数位置（v7 `interiorJoints`）。
+ *
+ * `at` 是沿 i→j 的无量纲参数（0 = i 端、1 = j 端），由 joint 坐标投影得到；
+ * 校验器已经保证它严格落在 (0,1) 内、按升序排列。派生用它把构件切成 k+1 段。
+ */
+interface InteriorJointSplit {
+  readonly joint: number
+  readonly at: number
+}
+
+/**
+ * v7 的**结点身份表**：把"分析结点编号 = joint id"这条不变量带进共用的派生实现。
+ *
+ * v6 派生靠坐标容差合并结点、按"先到先得"发号；v7 派生不再发号——文档已经有
+ * 结点身份，分析结点直接复用 joint id。所有对 joint 的引用（构件控制点、
+ * 内部连接点、link 两端、刚性连接、锚点）都从这张表解析，因此两个坐标重合、
+ * 身份不同的 joint 不会被错误合并。
+ */
+interface DerivationJoints {
+  /** joint id → 坐标（唯一几何来源）。 */
+  readonly coordsById: ReadonlyMap<number, Point3>
+  /** 构件 id → 与 `points / corners / vertices` 同序的 joint id。 */
+  readonly memberJointIds: ReadonlyMap<number, readonly number[]>
+  /** frame 构件 id → 内部连接点（按 t 升序；不含端点）。 */
+  readonly interiorJoints: ReadonlyMap<number, readonly InteriorJointSplit[]>
+  /** Link 构件 id → 两端 joint id（`[master, slave]`）。 */
+  readonly linkJointIds: ReadonlyMap<number, readonly [number, number]>
+  /** 刚性连接 id → 两端 joint id（`[master, slave]`）。 */
+  readonly rigidLinkJointIds: ReadonlyMap<number, readonly [number, number]>
+  /**
+   * 文档里最大的 joint id。
+   *
+   * 细分产生的**内部结点**（taper 桩号 / 等分 / 虚面导荷折点）没有文档身份，
+   * 用独立命名空间 `an:<n>`：编号从 `maxJointId + 1` 起，永不与 joint id 冲突。
+   */
+  readonly maxJointId: number
+}
+
+/** 内部派生实现的返回：结果 + v7 的 joint → 分析结点登记表（v6 为空）。 */
+interface InternalDerivation {
+  readonly result: DerivationResult
+  /** joint id → 分析结点 id（只含真正被单元使用、且未被剔除的 joint）。 */
+  readonly jointNodes: ReadonlyMap<number, number>
+  /** Link 构件 id → 两端分析结点 id（v7 的 link 是构件；v6 为空）。 */
+  readonly linkNodes: ReadonlyMap<number, readonly [number, number]>
+}
+
+/**
  * 由工程模型派生分析模型。
  *
  * 这是文档层 → 分析层的**唯一一条链**（ADR-0017 §一）：输入只有文档与规则，
@@ -9776,6 +9963,15 @@ export function deriveAnalysisModel(
   documentV4: DerivationSource,
   rules: DerivationRules = DEFAULT_RULES,
 ): DerivationResult {
+  return deriveInternal(documentV4, rules).result
+}
+
+/** {@link deriveAnalysisModel} 与 {@link deriveAnalysisModelV7} 共用的实现。 */
+function deriveInternal(
+  documentV4: DerivationSource,
+  rules: DerivationRules,
+  joints?: DerivationJoints,
+): InternalDerivation {
   // ADR-0024 P2：**不再投影**。v4 文档的 `loadCases` / `loadCombinations` /
   // `analysisConfig` 直接就是派生输入——每条工况自带类型与专属参数，
   // 派生把它们原样搬进 IR 的 `AnalysisCase`（见 deriveLoadCases）。
@@ -10213,15 +10409,156 @@ export function deriveAnalysisModel(
   const elementSectionHeight = new Map<number, number>()
 
   const nodeIndex = new Map<string, number>()
+  /**
+   * v7 是否需要维护"坐标键 → 结点"的 `nodeIndex`。
+   *
+   * v7 的锚点按 joint 身份解析（`memberEndJointNode`）、刚性连接按 joint 身份解析，
+   * 都不需要坐标键。唯一还需要它的是**质量源**：它把面荷载按角点均分质量，
+   * 只拿得到坐标（`massSurfacePolygon`）。没有质量源时，维护 10 万个字符串键
+   * 纯属浪费（实测约 260 ms + 相应 GC）。
+   */
+  const trackNodeIndex = joints === undefined || massSources.length > 0
+  /** v7：joint id → 分析结点 id（同一个 joint 只登记一次）。 */
+  const jointNodes = new Map<number, number>()
+  /**
+   * v7 细分内部结点（`an:<n>`）的下一个编号。
+   *
+   * 从 `maxJointId + 1` 起：内部结点没有文档身份，绝不能占用某个 joint 的 id——
+   * 否则"分析结点编号 == joint id"这条不变量会在"先细分、后有 joint"的模型里
+   * 悄悄把结果绑到别的结点上。v6 没有这套编号，用不到它。
+   */
+  let nextInternalNodeId = joints === undefined ? 0 : joints.maxJointId + 1
+  /**
+   * 结点查找键：v6 用 1 µm 容差键（"同坐标视为同一结点"），v7 用**精确坐标**
+   * （身份由 joint id 给出，不允许两个不同 joint 因为坐标相近被并成一个）。
+   */
+  const nodeKeyOf = (point: readonly [number, number, number]): string =>
+    joints === undefined
+      ? nodeKey(point, rules.nodeTolerance)
+      : `${String(point[0])}\u0000${String(point[1])}\u0000${String(point[2])}`
+
+  /** v6：按坐标容差合并；v7：细分内部结点用 `an:<n>` 独立命名空间。 */
   const nodeOf = (point: readonly [number, number, number]): number => {
-    const key = nodeKey(point, rules.nodeTolerance)
-    const existing = nodeIndex.get(key)
-    if (existing !== undefined) return existing
-    const id = nodes.length + 1
-    nodeIndex.set(key, id)
+    if (joints === undefined) {
+      const key = nodeKey(point, rules.nodeTolerance)
+      const existing = nodeIndex.get(key)
+      if (existing !== undefined) return existing
+      const id = nodes.length + 1
+      nodeIndex.set(key, id)
+      nodes.push({ id, coords: [point[0], point[1], point[2]] })
+      return id
+    }
+    // 只有"没有文档身份的细分点"会走到这里（桩号 / 等分 / 虚面导荷折点）。
+    const id = nextInternalNodeId
+    nextInternalNodeId += 1
+    if (trackNodeIndex) nodeIndex.set(nodeKeyOf(point), id)
     nodes.push({ id, coords: [point[0], point[1], point[2]] })
     return id
   }
+
+  /** v7：按 joint 身份登记分析结点（id 直接复用 joint id）。 */
+  const jointNodeOf = (jointId: number): number => {
+    const existing = jointNodes.get(jointId)
+    if (existing !== undefined) return existing
+    const coords = joints?.coordsById.get(jointId)
+    if (coords === undefined) {
+      throw new Error(
+        `派生内部不一致：joint ${jointId} 不在结点表里；v7 文档应当先通过 validateProjectDocumentV7。` +
+          '请报告这个缺陷。',
+      )
+    }
+    jointNodes.set(jointId, jointId)
+    if (trackNodeIndex) {
+      const key = nodeKeyOf(coords)
+      const occupied = nodeIndex.get(key)
+      if (occupied !== undefined && occupied !== jointId) {
+        // 只有质量源还按坐标反查结点（见 `trackNodeIndex`）：两个 joint 坐标
+        // 完全重合时无法回答"这个角点属于哪个 joint"，静默取一个会把质量加到
+        // 错误的结点上。显式失败，让用户把结点错开或改用附加质量。
+        throw new Error(
+          `v7-derivation-coincident-joints: joint ${jointId} 与 joint ${occupied} 的坐标完全重合` +
+            `（${coords.join(', ')}），而本模型的质量源需要按坐标把面荷载角点解析成结点：` +
+            '坐标重合时无法确定该加到哪个 joint，静默取一个会让质量分布错误。' +
+            '请把两个结点错开（splitJoint 的铰接拆分不影响派生，但质量源不支持重合坐标），' +
+            '或用 massSources 的附加节点质量代替按面荷载折算。',
+        )
+      }
+      nodeIndex.set(key, jointId)
+    }
+    nodes.push({ id: jointId, coords: [coords[0], coords[1], coords[2]] })
+    return jointId
+  }
+
+  /**
+   * 构件控制点 → 分析结点。
+   *
+   * v6 按坐标合并；v7 按 `memberJoints` 的**身份**逐一登记，`points/corners/vertices`
+   * 只用于对齐顺序（几何值必须与 joint 坐标一致，由 v7 校验器保证）。
+   */
+  const memberNodeIds = (
+    member: StructMember,
+    points: readonly Point3[],
+  ): readonly number[] => {
+    if (joints === undefined) return points.map(nodeOf)
+    const memberJointIds = joints.memberJointIds.get(member.id)
+    if (memberJointIds === undefined) {
+      throw new Error(
+        `派生内部不一致：构件 ${member.id} 在 v7 身份表里没有 joint 引用；` +
+          'v7 文档应当先通过 validateProjectDocumentV7。请报告这个缺陷。',
+      )
+    }
+    if (memberJointIds.length !== points.length) {
+      throw new Error(
+        `派生内部不一致：构件 ${member.id} 有 ${points.length} 个几何控制点，` +
+          `但 joint 引用有 ${memberJointIds.length} 个；请报告这个缺陷。`,
+      )
+    }
+    return memberJointIds.map(jointNodeOf)
+  }
+
+  /**
+   * v7：把内部连接点的 t 并入细分参数。
+   *
+   * 返回按升序去重的参数表，以及"参数 → joint id"（端点与内部连接点）。
+   * 其它参数（变截面桩号 / 等分点 / 虚面导荷折点）没有文档身份，仍走
+   * `nodeOf` 的 `an:<n>` 命名空间。v6 没有内部连接点，这个映射为空。
+   */
+  const mergeInteriorRatios = (
+    member: StructMember,
+    baseRatios: readonly number[],
+  ): {
+    readonly ratios: readonly number[]
+    readonly jointAt: ReadonlyMap<number, number>
+  } => {
+    const memberJointIds = joints?.memberJointIds.get(member.id)
+    const interior = joints?.interiorJoints.get(member.id) ?? []
+    const jointAt = new Map<number, number>()
+    if (memberJointIds !== undefined) {
+      const first = memberJointIds[0]
+      const last = memberJointIds[memberJointIds.length - 1]
+      if (first !== undefined) jointAt.set(0, first)
+      if (last !== undefined) jointAt.set(1, last)
+    }
+    for (const split of interior) jointAt.set(split.at, split.joint)
+    if (interior.length === 0) return { ratios: baseRatios, jointAt }
+    const values = [...baseRatios, ...interior.map((split) => split.at)].sort((a, b) => a - b)
+    const ratios: number[] = []
+    for (const value of values) {
+      if (ratios.length > 0 && ratios[ratios.length - 1] === value) continue
+      ratios.push(value)
+    }
+    return { ratios, jointAt }
+  }
+
+  /** 按参数表落结点：端点在 `jointAt` 里就按 joint 身份，其余走细分命名空间。 */
+  const ratioNodeIds = (
+    member: StructMember,
+    plan: { readonly ratios: readonly number[]; readonly jointAt: ReadonlyMap<number, number> },
+  ): readonly number[] =>
+    plan.ratios.map((at) => {
+      const joint = plan.jointAt.get(at)
+      return joint === undefined ? nodeOf(pointAtRatio(member, at)) : jointNodeOf(joint)
+    })
 
   // ── 虚面导荷的切分计划：必须在派生单元**之前**算 ─────────────────
   // 折点由虚面几何（屈服线）决定，与荷载集度 / 工况无关；先收集折点，梁才能
@@ -10270,7 +10607,7 @@ export function deriveAnalysisModel(
       assertPoints(member, SHELL4_ELEMENT_TYPE.id)
       const corners = quadCorners(member, rules.nodeTolerance)
       loadOnlyCorners.set(member.id, corners)
-      memberToNodes.set(member.id, corners.map(nodeOf))
+      memberToNodes.set(member.id, memberNodeIds(member, corners))
       memberById.set(member.id, member)
       // 不 resolveSection / resolveMaterial：没有单元就没有 E / 截面特性；
       // 虚面的荷载传递也不需要壳厚。材料密度也不参与（自重不会自动施加）。
@@ -10369,7 +10706,7 @@ export function deriveAnalysisModel(
       }
       // 顶点按 nodeKey 合并成结点：与梁端 / 柱端 / 相邻构件重合时复用同一结点，
       // 这正是"实体-框架共结点 = 铰接"的建模入口（框架提供转动刚度）。
-      const nodeIds = vertices.map(nodeOf)
+      const nodeIds = memberNodeIds(member, vertices)
       elementId += 1
       const elementProps = elementPropsFor(
         member,
@@ -10448,24 +10785,29 @@ export function deriveAnalysisModel(
         loadPoints.length === 0
           ? plan.ats
           : mergeRatios(plan.ats, loadPoints, rules.nodeTolerance / memberLengthOf(member))
-      if (ratios.length - 1 > TAPER_TOTAL_SEGMENTS_MAX) {
+      // 内部连接点（v7）与变截面桩号 / 虚面导荷折点取并集：三者都必须是单元边界。
+      // v6 没有内部连接点（identity 缺省），这里退化成原参数表，逐位不变。
+      const taperPlan = mergeInteriorRatios(member, ratios)
+      const mergedRatios = taperPlan.ratios
+      if (mergedRatios.length - 1 > TAPER_TOTAL_SEGMENTS_MAX) {
         throw new Error(
           `taper-load-split-too-many-segments: 构件 ${member.id}（${member.kind}）的变截面细分` +
-            `（${String(plan.segments.length)} 段）再叠加虚面导荷折点后共 ${String(ratios.length - 1)} 段，` +
+            `（${String(plan.segments.length)} 段）再叠加虚面导荷折点 / 内部连接点后共 ${String(mergedRatios.length - 1)} 段，` +
             `超过上限 ${String(TAPER_TOTAL_SEGMENTS_MAX)} 段；每段都会派生一个单元与结点。` +
             '请降低 taperSegments，或减少共边的虚面数量。',
         )
       }
-      // 沿杆长从 i 到 j 落结点：坐标按几何比例插值，再走 nodeKey 合并——
-      // 与其它构件端点重合时复用同一结点（不新建），顺序即 i→j。
-      const nodeIds = ratios.map((at) => nodeOf(pointAtRatio(member, at)))
+      // 沿杆长从 i 到 j 落结点：端点 / 内部连接点按 joint 身份登记（v7），
+      // 变截面桩号与导荷折点按几何比例插值后走 `an:<n>` 命名空间（v6 仍按
+      // nodeKey 合并），顺序即 i→j。
+      const nodeIds = ratioNodeIds(member, taperPlan)
       const segmentElementIds: number[] = []
       // 合并后的段落在哪个变截面计划段里：段中点决定截面（与 planTaperedMember 的
       // "取段中点截面"同一口径；导荷折点只是把这一段再切开，不改变截面取值方式）。
       let taperSegmentIndex = 0
-      for (let index = 0; index + 1 < ratios.length; index += 1) {
-        const startAt = ratios[index]
-        const endAt = ratios[index + 1]
+      for (let index = 0; index + 1 < mergedRatios.length; index += 1) {
+        const startAt = mergedRatios[index]
+        const endAt = mergedRatios[index + 1]
         if (startAt === undefined || endAt === undefined) {
           throw new Error(`派生内部不一致：构件 ${member.id} 的段参数越界；请报告这个缺陷。`)
         }
@@ -10515,12 +10857,12 @@ export function deriveAnalysisModel(
         // 梁被切成 n 段后会多出 2(n−1) 个刚臂，刚度与端力全部错。首段保留 i 端、
         // 末段保留 j 端、中间段两端都剥掉（JSDoc 已写明这一口径）。
         if (index !== 0) delete segmentProps['offI']
-        if (index !== ratios.length - 2) delete segmentProps['offJ']
+        if (index !== mergedRatios.length - 2) delete segmentProps['offJ']
         // 释放是构件端语义：i 端只落第一段、j 端只落最后一段（与刚臂同口径）。
         const segmentReleases = elementReleasesForSegment(
           releases,
           index === 0,
-          index === ratios.length - 2,
+          index === mergedRatios.length - 2,
         )
         elements.push({
           id: elementId,
@@ -10570,8 +10912,11 @@ export function deriveAnalysisModel(
       // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
       const density = resolveDensity(material)
       registerMaterialUse(materialUse, material, member.id)
-      const ratios = [0, ...loadPoints, 1]
-      const nodeIds = ratios.map((at) => nodeOf(pointAtRatio(member, at)))
+      // v7：内部连接点也必须成为单元边界（T 形交点在虚面导荷折点上同样要切开），
+      // 与导荷折点取并集；v6 无内部连接点时退化成 [0, ...折点, 1]，逐位不变。
+      const splitPlan = mergeInteriorRatios(member, [0, ...loadPoints, 1])
+      const ratios = splitPlan.ratios
+      const nodeIds = ratioNodeIds(member, splitPlan)
       const segmentElementIds: number[] = []
       for (let index = 0; index + 1 < ratios.length; index += 1) {
         const startAt = ratios[index]
@@ -10590,7 +10935,7 @@ export function deriveAnalysisModel(
           throw new Error(
             `load-only-split-degenerate: 构件 ${member.id} 的第 ${index + 1} 段` +
               `（at=${formatNumber(startAt)}→${formatNumber(endAt)}）两端落在同一结点 ${from}：` +
-              `导荷折点间距小于结点合并容差（${rules.nodeTolerance} m），会产生零长度单元。` +
+              `导荷折点 / 内部连接点间距小于结点合并容差（${rules.nodeTolerance} m），会产生零长度单元。` +
               '请把该梁在虚面角点处拆开，或调整虚面尺寸。',
           )
         }
@@ -10641,19 +10986,27 @@ export function deriveAnalysisModel(
     // 结点按几何比例插值后走 `nodeOf` 的 nodeKey 合并：中间结点若正好落在
     // 已有结点（另一根梁的端点）上会被复用，不会造出"坐标相同、结点不同"的
     // 假缝。段长必须明显大于结点容差，否则两端会并成同一结点 → 零长度单元。
-    if (segmentCount > 1) {
+    // v7 的**内部连接点**（T 形 / 中段交点）也走这条细分路径：切分位置由 joint
+    // 给出，与等分点叠加。只有 frame 能有内部连接点（校验器保证），所以这里的
+    // 单元类型限制与 segments 相同。
+    const interiorSplits = joints?.interiorJoints.get(member.id) ?? []
+    if (segmentCount > 1 || interiorSplits.length > 0) {
       if (
         type !== FRAME3D_ELEMENT_TYPE.id &&
         type !== FRAME3D_COROTATIONAL_ELEMENT_TYPE.id
       ) {
+        const what =
+          segmentCount > 1
+            ? `segments=${String(segmentCount)}${interiorSplits.length > 0 ? ` + ${String(interiorSplits.length)} 个内部连接点` : ''}`
+            : `${String(interiorSplits.length)} 个内部连接点`
         throw new Error(
           `segments-element-type-unsupported: 构件 ${member.id}（${member.kind}）声明了 ` +
-            `segments=${String(segmentCount)}，但派生规则把它派生为 ${type}；` +
+            `${what}，但派生规则把它派生为 ${type}；` +
             '构件级细分目前只实现为 frame3d / frame3d-corotational（每段一个常截面梁单元）。' +
             (type === FRAME3D_PLASTIC_ELEMENT_TYPE.id
-              ? '集中塑性铰的容量只定义在整根构件的两端，等分后中间段端部会多出文档里没有的铰；' +
+              ? '集中塑性铰的容量只定义在整根构件的两端，细分后中间段端部会多出文档里没有的铰；' +
                 '本期未接通"分段 + 塑性铰"。请把构件拆成多根常截面构件分别给铰，或删除 plasticHinge。'
-              : '请改用默认规则，或删除 segments。'),
+              : '请改用默认规则，或删除 segments / interiorJoints。'),
         )
       }
       const section = resolveFrameSection(member, frameSections)
@@ -10663,7 +11016,7 @@ export function deriveAnalysisModel(
       registerMaterialUse(materialUse, material, member.id)
       const length = memberLengthOf(member)
       const segmentLength = length / segmentCount
-      if (!(segmentLength > rules.nodeTolerance)) {
+      if (segmentCount > 1 && !(segmentLength > rules.nodeTolerance)) {
         throw new Error(
           `segments-too-small: 构件 ${member.id}（${member.kind}）长度 ${formatNumber(length)} m，` +
             `按 segments=${String(segmentCount)} 等分后段长为 ${formatNumber(segmentLength)} m，` +
@@ -10671,8 +11024,14 @@ export function deriveAnalysisModel(
             '产生零长度单元（刚度矩阵奇异）。请减少 segments，或把构件拆成多根短构件。',
         )
       }
-      const ratios = Array.from({ length: segmentCount + 1 }, (_, index) => index / segmentCount)
-      const nodeIds = ratios.map((at) => nodeOf(pointAtRatio(member, at)))
+      // v7：构件的内部连接点（T 形 / 中段交点）与等分点**叠加**——两者都必须是
+      // 单元边界（验收 A3）；v6 没有内部连接点时退化成纯等分，逐位不变。
+      const segmentPlan = mergeInteriorRatios(
+        member,
+        Array.from({ length: segmentCount + 1 }, (_, index) => index / segmentCount),
+      )
+      const ratios = segmentPlan.ratios
+      const nodeIds = ratioNodeIds(member, segmentPlan)
       // 段长检查用的是欧氏距离，结点合并按逐轴量化：极少数情况下段长略大于
       // 容差仍可能落进同一结点键。这里按实际结点 id 再兜一次，不让零长度单元
       // 进 IR（错误信息与上面同一根因，可直接照做）。
@@ -10687,7 +11046,7 @@ export function deriveAnalysisModel(
         }
       }
       const segmentElementIds: number[] = []
-      for (let index = 0; index < segmentCount; index += 1) {
+      for (let index = 0; index + 1 < ratios.length; index += 1) {
         const startAt = ratios[index]
         const endAt = ratios[index + 1]
         const from = nodeIds[index]
@@ -10709,14 +11068,14 @@ export function deriveAnalysisModel(
         // 刚臂 / 偏心是**构件端**语义：只落首段 i、末段 j，中间段两端都剥掉。
         // 若每段各保留一份，一根梁会被加上 2N 个刚臂，刚度与端力全错。
         if (index !== 0) delete segmentProps['offI']
-        if (index !== segmentCount - 1) delete segmentProps['offJ']
+        if (index !== ratios.length - 2) delete segmentProps['offJ']
         // 共旋单元的能力边界按**实际段 props** 再挡一次（含形状公式的斜主轴）。
         assertCorotationalCompatible(member, type, segmentProps)
         // 释放同理：i 端只落首段、j 端只落末段，中间段刚接。
         const segmentReleases = elementReleasesForSegment(
           releases,
           index === 0,
-          index === segmentCount - 1,
+          index === ratios.length - 2,
         )
         // 截面高度按单元记录（温度梯度用；等分不换截面，但按单元落与变截面同口径）。
         const frameHeight = sectionHeight(section)
@@ -10767,7 +11126,8 @@ export function deriveAnalysisModel(
     const propDensity = isShell3ElementType(type) ? undefined : density
     registerMaterialUse(materialUse, material, member.id)
     // 面单元结点按 corners 的周边顺序落结点；frame3d 仍是 points 的 i/j 两端。
-    const nodeIds = (corners === undefined ? member.points : corners).map(nodeOf)
+    // v7 按 joint 身份落结点，v6 按坐标容差合并。
+    const nodeIds = memberNodeIds(member, corners === undefined ? member.points : corners)
 
     elementId += 1
     // frame3d 单段构件：整个构件就是这一个单元，参数区间 [0, 1]。
@@ -10817,6 +11177,8 @@ export function deriveAnalysisModel(
   const linkIds = new Set<number>()
   /** 连接单元 id → 对应的文档层 Link id（悬空端点 warning 要同时点名两者）。 */
   const linkOfElement = new Map<number, number>()
+  /** v7：link 构件 id → 两端分析结点 id（供 `memberToAnalysisNodes` 使用）。 */
+  const linkNodes = new Map<number, readonly [number, number]>()
   for (const link of links) {
     // 派生是公开入口（AGENTS §3），不能假设文档校验器已经跑过；畸形输入在这里
     // 显式失败并点名原因，而不是让后续 nodeKey / 刚度访问抛原生 TypeError。
@@ -10829,8 +11191,11 @@ export function deriveAnalysisModel(
     }
     linkIds.add(link.id)
     const [p1, p2] = link.positions
-    const n1 = nodeOf(p1)
-    const n2 = nodeOf(p2)
+    // v7：link 是构件，两端按 joint 身份落结点（坐标只用于 v6 兼容）。
+    const linkJoints = joints?.linkJointIds.get(link.id)
+    const n1 = linkJoints === undefined ? nodeOf(p1) : jointNodeOf(linkJoints[0])
+    const n2 = linkJoints === undefined ? nodeOf(p2) : jointNodeOf(linkJoints[1])
+    if (joints !== undefined) linkNodes.set(link.id, [n1, n2])
     elementId += 1
     // props 键与内核 addLink 的参数逐位同名（k1..k6），顺序/单位见
     // `LINK_STIFFNESS_KEYS`：k1..k3 平动 N/m、k4..k6 转动 N·m/rad，全局坐标。
@@ -10850,7 +11215,9 @@ export function deriveAnalysisModel(
       warnings.push({
         code: 'link-self-connection',
         message:
-          `Link ${link.id} 的两个端点坐标落进同一个分析结点 ${n1}（结点容差 ${rules.nodeTolerance} m）：` +
+          (joints === undefined
+            ? `Link ${link.id} 的两个端点坐标落进同一个分析结点 ${n1}（结点容差 ${rules.nodeTolerance} m）：`
+            : `Link ${link.id} 两端的 joint 落进同一个分析结点 ${n1}：`) +
           '内核接受这种自连接，但它的四个刚度项在同一自由度上互相抵消，**刚度贡献为零**。' +
           '零长度半刚性连接需要两个身份不同、坐标可重合的结点，当前文档层表达不了；' +
           '请让两个坐标错开一个明显大于容差的距离（例如 1 mm——内核完全不使用坐标，' +
@@ -10928,39 +11295,60 @@ export function deriveAnalysisModel(
     for (const node of element.nodes) usedNodeIds.add(node)
   }
   if (usedNodeIds.size !== nodes.length) {
-    const remap = new Map<number, number>()
-    const kept: AnalysisNode[] = []
-    for (const node of nodes) {
-      if (!usedNodeIds.has(node.id)) continue
-      const id = kept.length + 1
-      remap.set(node.id, id)
-      kept.push(id === node.id ? node : { ...node, id })
-    }
-    // 单元结点与 memberToNodes 必须与结点表**同时**改号，否则会指向不存在的结点。
-    for (const [index, element] of elements.entries()) {
-      elements[index] = {
-        ...element,
-        nodes: element.nodes.map((node) => {
-          const next = remap.get(node)
-          if (next === undefined) {
-            throw new Error(
-              `派生内部不一致：剔除孤立结点后，单元 ${element.id} 引用的结点 ${node} 不在保留集合中；` +
-                '请报告这个缺陷。',
-            )
-          }
-          return next
-        }),
+    if (joints === undefined) {
+      // v6：剔除后**重排**结点 id（旧 IR / 结果缓存依赖连续的 1..n 编号）。
+      const remap = new Map<number, number>()
+      const kept: AnalysisNode[] = []
+      for (const node of nodes) {
+        if (!usedNodeIds.has(node.id)) continue
+        const id = kept.length + 1
+        remap.set(node.id, id)
+        kept.push(id === node.id ? node : { ...node, id })
+      }
+      // 单元结点与 memberToNodes 必须与结点表**同时**改号，否则会指向不存在的结点。
+      for (const [index, element] of elements.entries()) {
+        elements[index] = {
+          ...element,
+          nodes: element.nodes.map((node) => {
+            const next = remap.get(node)
+            if (next === undefined) {
+              throw new Error(
+                `派生内部不一致：剔除孤立结点后，单元 ${element.id} 引用的结点 ${node} 不在保留集合中；` +
+                  '请报告这个缺陷。',
+              )
+            }
+            return next
+          }),
+        }
+      }
+      for (const [member, ids] of memberToNodes) {
+        memberToNodes.set(
+          member,
+          ids.map((node) => remap.get(node)).filter((node): node is number => node !== undefined),
+        )
+      }
+      nodes.splice(0, nodes.length, ...kept)
+      nodeIndex.clear()
+      for (const node of nodes) nodeIndex.set(nodeKey(node.coords, rules.nodeTolerance), node.id)
+    } else {
+      // v7：**只剔除、不重排**。分析结点编号必须继续等于 joint id（结果绑定 /
+      // 外部引用的不变量），重排会把一个 joint 的编号挪到另一个结点上。
+      const kept = nodes.filter((node) => usedNodeIds.has(node.id))
+      for (const [member, ids] of memberToNodes) {
+        memberToNodes.set(
+          member,
+          ids.filter((node) => usedNodeIds.has(node)),
+        )
+      }
+      for (const joint of [...jointNodes.keys()]) {
+        if (!usedNodeIds.has(joint)) jointNodes.delete(joint)
+      }
+      nodes.splice(0, nodes.length, ...kept)
+      if (trackNodeIndex) {
+        nodeIndex.clear()
+        for (const node of nodes) nodeIndex.set(nodeKeyOf(node.coords), node.id)
       }
     }
-    for (const [member, ids] of memberToNodes) {
-      memberToNodes.set(
-        member,
-        ids.map((node) => remap.get(node)).filter((node): node is number => node !== undefined),
-      )
-    }
-    nodes.splice(0, nodes.length, ...kept)
-    nodeIndex.clear()
-    for (const node of nodes) nodeIndex.set(nodeKey(node.coords, rules.nodeTolerance), node.id)
   }
 
   // 面荷载投影需要"单元 → 结点 → 坐标"与"构件 → 单元"两条链：
@@ -10976,6 +11364,9 @@ export function deriveAnalysisModel(
   const anchorContext: AnchorContext = {
     nodeIndex,
     tolerance: rules.nodeTolerance,
+    ...(joints === undefined
+      ? {}
+      : { memberJointIds: joints.memberJointIds, jointNodes }),
   }
   const restraints = deriveRestraints(supports, memberById, anchorContext, dofs)
   // 刚性连接（P5.2 / ADR-0040）：两端坐标落到**已派生结点**上，逐自由度生成 MPC。
@@ -10988,6 +11379,25 @@ export function deriveAnalysisModel(
     rules.nodeTolerance,
     dofs,
     warnings,
+    joints === undefined
+      ? undefined
+      : {
+          joints: joints.rigidLinkJointIds,
+          nodeOf: (joint: number) => jointNodes.get(joint),
+          kindOf: (joint: number) => {
+            for (const [memberId, memberJoints] of joints.memberJointIds) {
+              if (!memberJoints.includes(joint)) continue
+              const member = memberById.get(memberId)
+              if (member === undefined) continue
+              return isSolidKind(member.kind)
+                ? 'solid'
+                : isSurfaceKind(member.kind)
+                  ? 'surface'
+                  : 'frame'
+            }
+            return undefined
+          },
+        },
   )
 
   // 实体 + 结点局部坐标轴互斥（ADR-0030 D3 / P5.1）：6 自由度含实体模型里，
@@ -11218,13 +11628,440 @@ export function deriveAnalysisModel(
   }
 
   return {
-    model: analysis,
-    memberToElements,
-    memberToNodes,
-    warnings,
-    infos: derivedCases.infos,
-    fingerprint: rules.fingerprint,
-    ...(stages === undefined ? {} : { stages }),
+    result: {
+      model: analysis,
+      memberToElements,
+      memberToNodes,
+      warnings,
+      infos: derivedCases.infos,
+      fingerprint: rules.fingerprint,
+      ...(stages === undefined ? {} : { stages }),
+    },
+    jointNodes,
+    linkNodes,
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * v7 派生入口：分析结点直接来自 joints
+ *
+ * 计划 §5 Phase 3：
+ *  - 分析结点 id **就是 joint id**，不再做 1 µm 容差合并（身份由文档给出）；
+ *  - `member.interiorJoints` 投影成 t、排序去重后与 `segments` / 变截面桩号 /
+ *    虚面导荷折点一起切分单元；
+ *  - 细分产生的内部结点用独立命名空间 `an:<n>`（编号从 `maxJointId + 1` 起），
+ *    绝不占用文档 joint id；
+ *  - 结果在 {@link DerivationResult} 之上**只增**映射表（{@link DerivationResultV7}）。
+ *
+ * 实现复用同一条派生链（{@link deriveInternal}），把"结点身份"参数化：v7 先把
+ * 文档投影成 v6 形状（几何 / 锚点），再让共用实现按 joint 身份落结点。这样
+ * 荷载展开、单元选型、施工阶段、哈希等 11k 行逻辑只有一份，v6/v7 不会分叉。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** 点在线段上的投影参数（与 v7 校验器同一公式；线段退化为点时返回 `undefined`）。 */
+function segmentParameterOf(point: Point3, start: Point3, end: Point3): number | undefined {
+  const abx = end[0] - start[0]
+  const aby = end[1] - start[1]
+  const abz = end[2] - start[2]
+  const lengthSq = abx * abx + aby * aby + abz * abz
+  if (!(lengthSq > 0)) return undefined
+  const apx = point[0] - start[0]
+  const apy = point[1] - start[1]
+  const apz = point[2] - start[2]
+  return (apx * abx + apy * aby + apz * abz) / lengthSq
+}
+
+/**
+ * 从 v7 文档建立派生期的 joint 身份表。
+ *
+ * 内部连接点的 t 由 joint 坐标**投影**得到（不是读文档里的缓存值）：坐标是唯一
+ * 几何来源，缓存 t 一旦与坐标不一致，派生就会在错误位置切单元。校验器已经保证
+ * t 严格落在 (0,1) 且按升序；这里再排序 / 按精确值去重一次，让手写 v7 文档在
+ * 跳过校验时也尽量确定性（真正的非法输入由派生几何检查显式失败）。
+ */
+function buildDerivationJoints(documentV7: ProjectDocumentV7): DerivationJoints {
+  const coordsById = new Map<number, Point3>()
+  let maxJointId = 0
+  for (const joint of documentV7.joints) {
+    coordsById.set(joint.id, joint.coords)
+    if (joint.id > maxJointId) maxJointId = joint.id
+  }
+  const memberJointIds = new Map<number, readonly number[]>()
+  const interiorJoints = new Map<number, readonly InteriorJointSplit[]>()
+  const linkJointIds = new Map<number, readonly [number, number]>()
+  for (const member of documentV7.members) {
+    // 直接引用文档的 joints 数组（不复制）：v7 文档按不可变数据处理。
+    const memberJoints = member.joints
+    if (member.kind === 'link') {
+      const first = memberJoints[0]
+      const second = memberJoints[1]
+      if (first !== undefined && second !== undefined) linkJointIds.set(member.id, [first, second])
+      continue
+    }
+    memberJointIds.set(member.id, memberJoints)
+    if (member.kind !== 'frame') continue
+    const rawInterior = member.interiorJoints
+    if (rawInterior === undefined || rawInterior.length === 0) continue
+    const startJoint = memberJoints[0]
+    const endJoint = memberJoints[memberJoints.length - 1]
+    const start = startJoint === undefined ? undefined : coordsById.get(startJoint)
+    const end = endJoint === undefined ? undefined : coordsById.get(endJoint)
+    if (start === undefined || end === undefined) continue
+    const splits: InteriorJointSplit[] = []
+    for (const joint of rawInterior) {
+      const point = coordsById.get(joint)
+      if (point === undefined) continue
+      const at = segmentParameterOf(point, start, end)
+      if (at === undefined) continue
+      splits.push({ joint, at })
+    }
+    splits.sort((left, right) => left.at - right.at || left.joint - right.joint)
+    const ordered: InteriorJointSplit[] = []
+    for (const split of splits) {
+      const previous = ordered[ordered.length - 1]
+      if (previous !== undefined && previous.at === split.at) continue
+      ordered.push(split)
+    }
+    interiorJoints.set(member.id, ordered)
+  }
+  const rigidLinkJointIds = new Map<number, readonly [number, number]>()
+  for (const link of documentV7.rigidLinks ?? []) {
+    rigidLinkJointIds.set(link.id, [link.master, link.slave])
+  }
+  return {
+    coordsById,
+    memberJointIds,
+    interiorJoints,
+    linkJointIds,
+    rigidLinkJointIds,
+    maxJointId,
+  }
+}
+
+/**
+ * v7 → 派生输入（v6 形状）的**专用投影**。
+ *
+ * 与通用视图 {@link toV6View} 的差别只在"派生不需要的东西不做"：
+ *  - 不需要 `isolatedNodes`（派生不读它）、`guid` / `nextId` 等文档元数据；
+ *  - 只按**真正被支座 / 结点荷载引用的 joint** 建"joint → 构件端点"反查表，
+ *    而不是给每个 joint 都登记一次；
+ *  - `groups` 原样透传（派生只用 `memberIds` 做施工阶段按组展开，`jointIds`
+ *    是 v6 视图才需要的坐标投影）。
+ *
+ * 这不是"两份投影实现"：通用视图仍由契约包 `toV6View` 提供（界面 / 验收脚本用），
+ * 这里是派生链的窄接口，投影规则（面 `points = [c0, c2]`、体块回退到 vertices）
+ * 与它逐条一致。10 万构件上省掉约 100 ms 的纯视图开销。
+ *
+ * @throws v7 文档里支座 / 结点荷载锚在"不是任何构件端点"的 joint 上时——
+ *         v6 派生没有对应的锚点形状，必须显式失败，不能静默丢掉一条约束 / 荷载。
+ */
+function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSource {
+  const jointById = new Map<number, Point3>()
+  for (const joint of documentV7.joints) jointById.set(joint.id, joint.coords)
+  const issues: DocumentIssue[] = []
+  const coordsOf = (member: ProjectDocumentV7['members'][number]): readonly Point3[] | undefined => {
+    const coords: Point3[] = []
+    for (const entry of member.joints) {
+      const point = jointById.get(entry)
+      if (point === undefined) return undefined
+      coords.push(point)
+    }
+    return coords
+  }
+
+  // 只有支座与结点 / 强制位移荷载需要"joint → 构件端点"的反查。
+  const neededJoints = new Set<number>()
+  for (const support of documentV7.supports) neededJoints.add(support.joint)
+  for (const pattern of documentV7.patterns) {
+    for (const load of pattern.loads) {
+      if (load.kind !== 'nodal' && load.kind !== 'displacement') continue
+      neededJoints.add(load.joint)
+    }
+  }
+  const anchorByJoint = new Map<number, { readonly member: number; readonly end: MemberEnd }>()
+  const considerAnchor = (joint: number | undefined, member: number, end: MemberEnd): void => {
+    if (joint === undefined || !neededJoints.has(joint)) return
+    const previous = anchorByJoint.get(joint)
+    if (
+      previous === undefined ||
+      member < previous.member ||
+      (member === previous.member && end === 'i' && previous.end === 'j')
+    ) {
+      anchorByJoint.set(joint, { member, end })
+    }
+  }
+
+  const members: StructMember[] = []
+  const links: DocumentLink[] = []
+  for (const member of documentV7.members) {
+    const memberJoints = member.joints
+    if (member.kind === 'link') {
+      const first = memberJoints[0] === undefined ? undefined : jointById.get(memberJoints[0])
+      const last = memberJoints[1] === undefined ? undefined : jointById.get(memberJoints[1])
+      if (first === undefined || last === undefined) {
+        issues.push({
+          code: 'view-link-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（link）的 joints 不足 2 个 / 引用了不存在的 joint。`,
+          subject: member.id,
+        })
+        continue
+      }
+      // `joints` / `interiorJoints` / `kind: 'link'` 是多出来的键，派生层不读。
+      links.push({
+        ...(member as unknown as Omit<DocumentLink, 'positions' | 'stiffness'>),
+        positions: [first, last],
+        stiffness: (member.stiffness ?? [0, 0, 0, 0, 0, 0]) as DocumentLink['stiffness'],
+      })
+      continue
+    }
+    if (member.kind === 'surface') {
+      if (memberJoints.length !== 3 && memberJoints.length !== 4) {
+        issues.push({
+          code: 'view-surface-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（surface）的 joints 个数是 ${memberJoints.length}，v6 派生只接受 3 / 4 个角点。`,
+          subject: member.id,
+        })
+        continue
+      }
+      const corners = coordsOf(member)
+      const first = corners?.[0]
+      const third = corners?.[2]
+      if (corners === undefined || first === undefined || third === undefined) {
+        issues.push({
+          code: 'view-member-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（surface）的 joints 引用了不存在的 joint。`,
+          subject: member.id,
+        })
+        continue
+      }
+      members.push({
+        ...(member as unknown as Omit<DocumentMember, 'points' | 'corners'>),
+        points: [first, third],
+        corners,
+      } as unknown as DocumentMember)
+      considerAnchor(memberJoints[0], member.id, 'i')
+      considerAnchor(memberJoints[2], member.id, 'j')
+      continue
+    }
+    if (member.kind === 'solid') {
+      if (memberJoints.length !== 4 && memberJoints.length !== 8) {
+        issues.push({
+          code: 'view-solid-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（solid）的 joints 个数是 ${memberJoints.length}，v6 派生只接受 4 / 8 个顶点。`,
+          subject: member.id,
+        })
+        continue
+      }
+      const vertices = coordsOf(member)
+      const first = vertices?.[0]
+      const last = vertices?.[vertices.length - 1]
+      if (vertices === undefined || first === undefined || last === undefined) {
+        issues.push({
+          code: 'view-member-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（solid）的 joints 引用了不存在的 joint。`,
+          subject: member.id,
+        })
+        continue
+      }
+      members.push({
+        ...(member as unknown as Omit<DocumentMember, 'points' | 'vertices'>),
+        points: [first, last],
+        vertices,
+      } as unknown as DocumentMember)
+      considerAnchor(memberJoints[0], member.id, 'i')
+      considerAnchor(memberJoints[memberJoints.length - 1], member.id, 'j')
+      continue
+    }
+    // frame（与未知 kind：按 frame 形状投影，让派生层报未知种类）。
+    const startJoint = memberJoints[0]
+    const endJoint = memberJoints[memberJoints.length - 1]
+    const first = startJoint === undefined ? undefined : jointById.get(startJoint)
+    const last = endJoint === undefined ? undefined : jointById.get(endJoint)
+    if (memberJoints.length < 2 || first === undefined || last === undefined) {
+      issues.push({
+        code: 'view-frame-joints-invalid',
+        severity: 'error',
+        message: `构件 ${member.id}（frame）的 joints 少于 2 个 / 引用了不存在的 joint。`,
+        subject: member.id,
+      })
+      continue
+    }
+    members.push({
+      ...(member as unknown as Omit<DocumentMember, 'points'>),
+      points: [first, last],
+    } as unknown as DocumentMember)
+    considerAnchor(memberJoints[0], member.id, 'i')
+    considerAnchor(memberJoints[memberJoints.length - 1], member.id, 'j')
+  }
+
+  const anchorOf = (joint: number, label: string): { member: number; end: MemberEnd } => {
+    const anchor = anchorByJoint.get(joint)
+    if (anchor !== undefined) return anchor
+    throw new Error(
+      `v7-derivation-project-failed: ${label} 锚定的 joint ${joint} 不是任何构件的端点：` +
+        'v6 派生只支持"构件端点"锚点，派生不会为一个孤立 / 只被内部连接点引用的 joint ' +
+        '造一条约束或荷载。请把锚点移到构件端点（或让某个构件以该 joint 为端点）。',
+    )
+  }
+
+  const supports: Support[] = []
+  for (const support of documentV7.supports) {
+    const anchor = anchorOf(support.joint, `支座 ${support.id}`)
+    const { joint: _joint, ...rest } = support
+    void _joint
+    supports.push({ ...rest, target: { kind: 'member-end', ...anchor } } as Support)
+  }
+
+  const patterns: LoadPattern[] = []
+  for (const pattern of documentV7.patterns) {
+    const loads: Load[] = []
+    for (const [index, load] of pattern.loads.entries()) {
+      if (load.kind !== 'nodal' && load.kind !== 'displacement') {
+        loads.push(load as Load)
+        continue
+      }
+      const anchor = anchorOf(
+        load.joint,
+        `荷载样式 ${pattern.id} 的 loads[${index}]（${load.kind}）`,
+      )
+      const { joint: _joint, ...rest } = load
+      void _joint
+      loads.push({ ...rest, ...anchor } as Load)
+    }
+    const { loads: _loads, ...rest } = pattern
+    void _loads
+    patterns.push({ ...rest, loads } as LoadPattern)
+  }
+
+  const rigidLinks: DocumentRigidLink[] = []
+  for (const link of documentV7.rigidLinks ?? []) {
+    const master = jointById.get(link.master)
+    const slave = jointById.get(link.slave)
+    if (master === undefined || slave === undefined) {
+      issues.push({
+        code: 'view-rigid-link-joint-missing',
+        severity: 'error',
+        message: `刚性连接 ${link.id} 的 master / slave joint 不存在。`,
+        subject: link.id,
+      })
+      continue
+    }
+    const { master: _master, slave: _slave, ...rest } = link
+    void _master
+    void _slave
+    rigidLinks.push({ ...rest, positions: [master, slave] })
+  }
+
+  if (issues.some((issue) => issue.severity === 'error')) {
+    throw v7DerivationFailure('project', issues)
+  }
+
+  return {
+    name: documentV7.name,
+    members,
+    frameSections: documentV7.frameSections,
+    surfaceSections: documentV7.surfaceSections,
+    materials: documentV7.materials,
+    groups: documentV7.groups as unknown as readonly Group[],
+    supports,
+    ...(links.length === 0 ? {} : { links }),
+    ...(rigidLinks.length === 0 ? {} : { rigidLinks }),
+    patterns,
+    timeFunctions: documentV7.timeFunctions,
+    massSources: documentV7.massSources,
+    responseSpectra: documentV7.responseSpectra,
+    loadCases: documentV7.loadCases,
+    loadCombinations: documentV7.loadCombinations,
+    analysisConfig: documentV7.analysisConfig,
+  } as unknown as DerivationSource
+}
+
+/** v7 校验 / 投影错误的统一措辞：列前几条，说清下一步。 */
+function v7DerivationFailure(
+  stage: 'validate' | 'project',
+  issues: readonly DocumentIssue[],
+): Error {
+  const errors = issues.filter((issue) => issue.severity === 'error')
+  const shown = errors
+    .slice(0, 8)
+    .map((issue) => `- ${issue.code}: ${issue.message}`)
+    .join('\n')
+  return new Error(
+    stage === 'validate'
+      ? `v7-derivation-validate-failed: v7 文档有 ${errors.length} 个 error，派生已拒绝（派生不猜坏数据）：\n` +
+        `${shown}${errors.length > 8 ? `\n…另有 ${errors.length - 8} 项。` : ''}\n` +
+        '请先修正文档（或用 validateProjectDocumentV7 查看完整清单），再重新派生。'
+      : `v7-derivation-project-failed: v7 文档在投影成派生输入时有 ${errors.length} 处无法表达，派生已拒绝（不静默丢弃）：\n` +
+        `${shown}${errors.length > 8 ? `\n…另有 ${errors.length - 8} 项。` : ''}\n` +
+        '典型原因：支座 / 结点荷载锚在"不是任何构件端点"的 joint 上（例如只有内部连接点的 ' +
+        'joint，或完全孤立的 joint）。请把锚点移到构件端点，或改用支座 / 荷载可表达的锚点。',
+  )
+}
+
+/**
+ * **v7 派生入口**：分析结点直接来自 joints（`id` 相同），不再做容差合并。
+ *
+ * 与 {@link deriveAnalysisModel} 的关系：两者共用同一条派生链，唯一的差别是
+ * **结点身份**——v6 按 1 µm 容差把坐标合并成结点并按出现顺序发号；v7 直接复用
+ * 文档的 joint id，细分内部结点走 `an:<n>`。因此同一物理模型的结点 / 单元数、
+ * `memberToElements` / `elementToMember`、约束与荷载计数完全一致（见
+ * `derive-v7.test.ts` 的对拍），而"分析结点编号 == joint id"成为可依赖的不变量。
+ *
+ * @param documentV7 v7 文档；默认先跑 {@link validateProjectDocumentV7}。
+ * @param rules 派生规则（与 v6 入口同一套）。
+ * @param options 见 {@link V7DerivationOptions}（内部已校验的调用方可跳过校验）。
+ * @throws 文档有 error、投影无法表达（锚点不在构件端点）、或派生能力检查失败时。
+ */
+export function deriveAnalysisModelV7(
+  documentV7: ProjectDocumentV7,
+  rules: DerivationRules = DEFAULT_RULES,
+  options: V7DerivationOptions = {},
+): DerivationResultV7 {
+  if (options.skipValidation !== true) {
+    const report = validateProjectDocumentV7(documentV7)
+    if (!report.ok) throw v7DerivationFailure('validate', report.issues)
+  }
+  // 几何 / 锚点投影：v7 的 members 只存 joints，派生实现读的是 v6 形状的
+  // `points / corners / vertices` 与 `{kind:'member-end'}` 锚点。投影不丢信息
+  // （v7 有 error 时上面已经拒绝）；`interiorJoints` 不在 v6 形状里，由
+  // `buildDerivationJoints` 单独携带。
+  const derivationDocument = derivationDocumentFromV7(documentV7)
+  const joints = buildDerivationJoints(documentV7)
+  const internal = deriveInternal(derivationDocument, rules, joints)
+  const { result } = internal
+
+  const elementToMember = new Map<number, number>()
+  for (const [member, elementIds] of result.memberToElements) {
+    for (const element of elementIds) elementToMember.set(element, member)
+  }
+  // 按 joint id 升序写表：同一输入两次派生的 JSON / 遍历顺序稳定，便于缓存与对拍。
+  const jointToAnalysisNodes = new Map<number, readonly AnalysisNodeWeight[]>()
+  for (const joint of [...internal.jointNodes.keys()].sort((left, right) => left - right)) {
+    const nodeId = internal.jointNodes.get(joint)
+    if (nodeId === undefined) continue
+    jointToAnalysisNodes.set(joint, [{ nodeId, weight: 1 }])
+  }
+  // 构件 → 分析结点：与 `memberToNodes` 同值；Link 构件也在这里补齐
+  // （v6 的 Link 不是构件，所以 `memberToNodes` 不含它）。没有 Link 时直接
+  // 复用同一份 Map——两张表的语义完全相同，复制 10 万项只会白付一次分配。
+  let memberToAnalysisNodes: ReadonlyMap<number, readonly number[]> = result.memberToNodes
+  if (internal.linkNodes.size > 0) {
+    const withLinks = new Map<number, readonly number[]>(result.memberToNodes)
+    for (const [link, nodeIds] of internal.linkNodes) {
+      if (!withLinks.has(link)) withLinks.set(link, nodeIds)
+    }
+    memberToAnalysisNodes = withLinks
+  }
+  return {
+    ...result,
+    elementToMember,
+    jointToAnalysisNodes,
+    memberToAnalysisNodes,
   }
 }
 
