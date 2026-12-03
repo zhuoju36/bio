@@ -28,6 +28,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -634,7 +635,10 @@ try {
   await wait(2000)
 
   const afterDraw = await readState(page)
-  const newMember = afterDraw.document?.members?.find((member) => member.id === memberBody.id)
+  // 断言按 v6 的 points 读端点；document 本身仍是 v7。
+  const newMember = withV6Geometry(afterDraw.document)?.members?.find(
+    (member) => member.id === memberBody.id,
+  )
   expect(
     afterDraw.nodes.length === initial.nodes.length,
     'P358-28 派生结点数不增加（没有新建重合结点）',

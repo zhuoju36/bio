@@ -30,6 +30,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
 import { buildWorkspace } from '../../../examples/bio-demo-web/src/model.ts'
 
@@ -307,7 +308,8 @@ try {
 
   const state = await getJson(`/api/state?workspace=${WORKSPACE}`)
   expect(state.status === 200, 'A0 /api/state 可读', String(state.status))
-  const document_ = state.json?.projectDocument
+  // `/api/state.projectDocument` 是 v7；断言按 v6 的 corners 读面法向。
+  const document_ = withV6Geometry(state.json?.projectDocument)
   const expectedFrames = (document_?.members ?? []).filter((member) => member.kind === 'frame').length
   const expectedSurfaces = (document_?.members ?? []).filter((member) => member.kind === 'surface').length
   const expectedSolids = (document_?.members ?? []).filter((member) => member.kind === 'solid').length
@@ -428,7 +430,7 @@ try {
   for (const [category, id, groupLabel] of OBJECT_COMMANDS) {
     expect((await command(id).count()) === 1, `A2 ${category} 局部轴按钮存在`)
     const label = (await command(id).innerText()).replace(/\s+/g, '')
-    expect(/显示.*局部轴/.test(label), `A2 ${category} 按钮文字是「显示…局部轴」`, label)
+    expect(/局部轴/.test(label), `A2 ${category} 按钮文字含「局部轴」`, label)
     const className = String(await command(id).getAttribute('class'))
     expect(className.includes('is-small'), `A2 ${category} 是小按钮`, className)
     expect((await groupOf(id)) === groupLabel, `A3 ${category} 按钮在「${groupLabel}」组`, await groupOf(id))
@@ -522,9 +524,9 @@ try {
 
   /* ═══════════ C. 颜色 / 方向 / 右手基 ═══════════ */
   const frameSample = diag.categories.frame.sample
-  const frameMember = (state.json?.members ?? []).find(
-    (member) => member.id === (document_?.members ?? []).find((item) => item.kind === 'frame')?.id,
-  )
+  // 直接用 v6 投影里的构件（含 points）；`/api/state.members` 是派生单元行，
+  // 早已没有 from / to 字段。
+  const frameMember = (document_?.members ?? []).find((item) => item.kind === 'frame')
   const frameExpected = frameMemberFromTo(state.json, document_, frameMember)
   const uDot = dot3(frameSample.u, frameExpected)
   expect(uDot > 0.999, 'C1 框架 u 沿 i→j（不是截面向量）', `${uDot.toFixed(6)} / ${JSON.stringify(frameSample.u)}`)

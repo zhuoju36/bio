@@ -8,8 +8,8 @@
  *
  *  ① 「节点 → 坐标…」只在**恰好一个**派生结点选中时启用；多选禁用且 tooltip
  *     写明「一次只能修改一个节点坐标」；
- *  ② 选中节点 (0, 0, 3.6) 把 X 改成 0.5 m → 一次 `POST /api/struct/nodes
- *     {action:'move'}`；`/api/state` 的文档端点、派生分析结点、相连构件端点
+ *  ② 选中节点 (0, 0, 3.6) 把 X 改成 0.5 m → 一次节点移动（v7 走
+ *     `PATCH /api/struct/joints/:id`）；`/api/state` 的文档端点、派生分析结点、相连构件端点
  *     全部移动；**一次撤销**恢复；
  *  ③ 「框架 → 变截面…」选中 2 根框架 → i / j 不同截面 + linear + 4 段 → 一次
  *     `POST /api/struct/members/batch-update`；taper / taperSegments 写入、
@@ -29,8 +29,9 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
-import { deriveNodes } from '../../../packages/bio-plugin-struct-workbench/client/nodes.js'
+import { documentNodesOf } from '../../../packages/bio-plugin-struct-workbench/client/nodes.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -205,7 +206,7 @@ try {
   const initial = await structState()
   const document = initial.document
   expect(document !== null, '结构快照有当前文档')
-  const nodes = deriveNodes(document).nodes
+  const nodes = documentNodesOf(document).nodes
   // (0, 0, 3.6) 是首层柱顶：柱 5 的 j 端 + 柱 14 的 i 端等共享。
   const targetPoint = [0, 0, 3.6]
   const targetNode = nodes.find((node) =>
@@ -234,7 +235,9 @@ try {
   await wait(1200)
 
   async function activateTab(tab) {
-    const handle = page.locator(`.bio-shell-ribbon-tab[data-tab="${tab}"]`).first()
+    // P349：旧 model 页签拆成节点 / 框架 / 面等页签；撤销等通用入口在「编辑」。
+    const normalized = tab === 'model' ? 'define' : tab
+    const handle = page.locator(`.bio-shell-ribbon-tab[data-tab="${normalized}"]`).first()
     await handle.waitFor({ state: 'visible', timeout: 60_000 })
     await handle.click()
     await wait(350)
@@ -289,7 +292,8 @@ try {
 
   async function documentNow() {
     const state = await structState()
-    return state.document
+    // `/api/struct/state.document` 是 v7；断言仍按 v6 的 points 读几何。
+    return withV6Geometry(state.document)
   }
 
   async function memberNow(id) {

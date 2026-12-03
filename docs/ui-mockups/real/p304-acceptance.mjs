@@ -252,7 +252,7 @@ async function seedDocument() {
     loadCases: LOAD_CASES,
     loadCombinations: LOAD_COMBINATIONS,
   }
-  return new StructModelStore(model).snapshot()
+  return new StructModelStore(model).documentV7()
 }
 
 /* ─────────────────────────── 演示服务 ─────────────────────────── */
@@ -867,7 +867,8 @@ try {
     '520px：滚到最右后最后一个页签完整可见',
     JSON.stringify(lastTab),
   )
-  expect(lastTab.text === '钢结构', '520px：最后一个页签是钢结构（P313 工具页已删除）', lastTab.text)
+  // 专业页签最后是「混凝土」（钢结构之后新增）；「工具」页仍不存在。
+  expect(lastTab.text === '混凝土', '520px：最后一个页签是混凝土（工具页已删除）', lastTab.text)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/p304-04-narrow.png` })
   await page.setViewportSize({ width: 1600, height: 1000 })
 

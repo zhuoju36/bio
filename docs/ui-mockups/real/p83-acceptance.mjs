@@ -398,14 +398,9 @@ try {
   await page.goto(BASE, { waitUntil: 'load', timeout: 240_000 })
   await page.waitForFunction(
     () => {
+      // P160 删除了左上 `.bio-viewport-hud`：只等成员组头出现且计数为 4。
       const header = document.querySelector('[data-group-header="members"]')
-      const hud = document.querySelector('.bio-viewport-hud')
-      return (
-        header !== null &&
-        header.textContent.includes('4') &&
-        hud !== null &&
-        hud.textContent.includes('原始构架')
-      )
+      return header !== null && header.textContent.includes('4')
     },
     null,
     { timeout: 240_000, polling: 100 },
@@ -626,11 +621,17 @@ try {
 
   const portalDocument = (await geometryState('portal-frame')).projectDocument
   const opened = await page.evaluate(async (document) => {
+    // v7 取消了 isolatedNodes：没有被任何构件引用的 joint 就是孤立节点。
+    // 直接在 v7 文档上追加一个无引用 joint（塞 v6 的 isolatedNodes 会被忽略）。
+    const isolated = structuredClone(document)
+    const jointId = isolated.nextJointId ?? (Math.max(0, ...isolated.joints.map((joint) => joint.id)) + 1)
+    isolated.joints.push({ id: jointId, coords: [10, 10, 10] })
+    isolated.nextJointId = jointId + 1
     const response = await fetch('/api/struct/open', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        document: { ...document, isolatedNodes: [[10, 10, 10]] },
+        document: isolated,
         mode: 'editable',
       }),
     })
