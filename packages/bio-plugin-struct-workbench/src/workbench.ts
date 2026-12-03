@@ -44,6 +44,7 @@ import type {
   CaseOutcome,
   CaseResult,
   ProjectDocument,
+  ProjectDocumentV7,
   SolveResult,
   StructSolverRegistry,
   StructSolverService,
@@ -425,7 +426,7 @@ export class StructWorkbench implements StructAnalysisService {
     this.#specializations = deps.specializations
   }
 
-  open(document: ProjectDocument, options: OpenDocumentOptions = {}): void {
+  open(document: ProjectDocument | ProjectDocumentV7, options: OpenDocumentOptions = {}): void {
     this.#assertNotRunning('打开新文档')
     // 打开决策交给 store：strict（缺省）等价于旧的 `from`，错误消息逐字不变；
     // editable 允许内容层 error，但分析禁令随结果一起返回。
@@ -503,6 +504,19 @@ export class StructWorkbench implements StructAnalysisService {
     // 用 `structuredClone` 而不是深冻结：仓库靠结构共享做"替换实体"，
     // 冻结嵌套值会和内部替换冲突。
     return structuredClone(this.#requireStore().snapshot())
+  }
+
+  /**
+   * 当前文档的 **v7 文档**（joints 一等实体，**深副本**）。
+   *
+   * 与 {@link document} 的分工：`document()` 是编辑端点仍需要的 v6 形状；
+   * 本方法给**显示路径**（`/api/struct/state` 的 `document` 与 `/api/state`
+   * 的 `projectDocument`）直接用 v7，不再每帧把 v7 投影回 v6 再让客户端丢掉
+   * 投影里装不下的信息（`interiorJoints` / joint 身份）。深副本的理由与
+   * `document()` 相同：调用方改不到仓库状态。
+   */
+  documentV7(): ProjectDocumentV7 {
+    return structuredClone(this.#requireStore().documentV7())
   }
 
   /**

@@ -1340,8 +1340,15 @@ export function listWorkspaces(): readonly WorkspaceInfo[] {
  */
 export interface WorkspaceModel {
   readonly info: WorkspaceInfo
-  /** 可以交给工作台打开的 v5 文档。 */
+  /** 可以交给工作台打开的 v6 文档（编辑端点仍收 v6 形状）。 */
   readonly document: ProjectDocument
+  /**
+   * 同一份文档的 **v7 文档**（joints 一等实体）——显示路径的出口。
+   *
+   * 由装配用的 `StructModelStore` 直接给出（它就是 v7 内部表示），不再做
+   * `toV6View` 投影；`/api/state.projectDocument` 下发它。
+   */
+  readonly documentV7: ProjectDocumentV7
   /**
    * 来源版本（**当前装配恒为 undefined**）：装配出的工作区文档就是 v5。
    * 字段保留只是响应形状位；真正 v4 → v5 的迁移在 {@link loadProjectDocument}。
@@ -1386,6 +1393,8 @@ export function buildWorkspace(
   return {
     info: definition.info,
     document: loaded.document,
+    // v7 由装配仓库直接给出（内部唯一真相），避免再跑一次 v6 坐标合并。
+    documentV7: store.documentV7(),
     store,
     derived,
     analysis: derived.model,

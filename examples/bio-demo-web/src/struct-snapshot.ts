@@ -31,13 +31,18 @@
  * 只把数字标灰、却留着旧结果，等于换个地方继续展示过期数字。
  */
 
-import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-analysis'
+import {
+  firstOutcomeOfKind,
+  migrateV6ToV7,
+  staticResultOf,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   CaseResult,
   CheckResult,
   CheckSpec,
   DocumentIssue,
   ProjectDocument,
+  ProjectDocumentV7,
   Provenance,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -186,8 +191,15 @@ export interface SerializedCheckSpec {
  * "没有结果" 与 "结果为空"，所以这里保留可选而不是填空对象。
  */
 export interface StructSnapshot {
-  /** 当前文档；`null` 表示尚未打开（原因见 `documentError`）。 */
-  readonly document: ProjectDocument | null
+  /**
+   * 当前文档（**v7**，joints 一等实体）；`null` 表示尚未打开（原因见
+   * `documentError`）。
+   *
+   * Phase 7b 起显示路径硬切 v7：面板读 `document.joints` / `members[].joints` /
+   * `supports[].joint` / `groups[].jointIds`，不再有 `points` / `corners` /
+   * `vertices` / `isolatedNodes` / `target{member,end}` 这些 v6 形状。
+   */
+  readonly document: ProjectDocumentV7 | null
   /** 读文档失败的原因；`null` = 没有失败。 */
   readonly documentError: string | null
   /**
@@ -281,7 +293,7 @@ function numbersOf(values: Float64Array | undefined): readonly number[] | undefi
  * 快照是只读通道：文档字段形状坏掉时不应该让整个快照失败——参考工况只是结果
  * 面板上的一行说明，缺了它会显示"未登记"，比丢掉整份结果好。
  */
-function referenceCaseOf(document: ProjectDocument | undefined): string | undefined {
+function referenceCaseOf(document: ProjectDocument | ProjectDocumentV7 | undefined): string | undefined {
   if (document === undefined || document === null) return undefined
   try {
     const cases: unknown = document.loadCases
@@ -308,7 +320,7 @@ function referenceCaseOf(document: ProjectDocument | undefined): string | undefi
  */
 export function serializeAnalysisRun(
   run: AnalysisRun,
-  document?: ProjectDocument,
+  document?: ProjectDocument | ProjectDocumentV7,
 ): SerializedAnalysisRun {
   // v4：`cases` 是按 kind 判别的工况结果，组合在 `combinations`；HTTP/客户端契约
   // 仍是"按名字索引的静力结果"（旧行为），这里合并成同一张表。
@@ -479,6 +491,38 @@ function serviceDerivationOf(service: StructAnalysisService): DerivationSource |
 }
 
 /**
+ * 读当前文档的 **v7 形状**（显示路径）。
+ *
+ * 优先走服务面的 `documentV7()`；只有 v6 出口的测试替身 / 旧插件退回
+ * `migrateV6ToV7` **数据迁移**（不是 `toV6View` 显示投影）。迁移失败时把原因
+ * 折成 `documentError`，而不是让整份快照 500——面板要能看到"这份文档读不了"
+ * 的具体原因。
+ */
+function readDocumentV7(service: StructAnalysisService): {
+  readonly document: ProjectDocumentV7 | null
+  readonly error: string | null
+} {
+  try {
+    if (typeof service.documentV7 === 'function') {
+      const document: unknown = service.documentV7()
+      if (document === null || typeof document !== 'object') {
+        return { document: null, error: '结构工作台返回的文档不是对象。' }
+      }
+      return { document: document as ProjectDocumentV7, error: null }
+    }
+    const source = service.document()
+    // 有的测试替身 / 新版本出口直接给 v7：不要再跑 v6 → v7 迁移。
+    const document =
+      (source as { readonly formatVersion?: unknown }).formatVersion === 7
+        ? (source as unknown as ProjectDocumentV7)
+        : migrateV6ToV7(source).document
+    return { document, error: null }
+  } catch (error) {
+    return { document: null, error: messageOf(error) }
+  }
+}
+
+/**
  * 从编排服务拍一份快照。
  *
  * 每一步单独 `try`：读文档失败不应连带丢掉验算规格，结果过期也不应让
@@ -492,14 +536,10 @@ export function buildStructSnapshot(
   cache: DerivationCache = defaultDerivationCache,
   options: StructSnapshotOptions = {},
 ): StructSnapshot {
-  let document: ProjectDocument | null = null
-  let documentError: string | null = null
-  try {
-    document = service.document()
-  } catch (error) {
-    // 尚未打开文档是**正常装配状态**，不是崩溃：客户端据此显示"没有打开"。
-    documentError = messageOf(error)
-  }
+  const v7 = readDocumentV7(service)
+  const document: ProjectDocumentV7 | null = v7.document
+  // 尚未打开文档是**正常装配状态**，不是崩溃：客户端据此显示"没有打开"。
+  const documentError: string | null = v7.error
 
   /**
    * 派生缓存键：文档刚读出来就紧跟着取修订号——两者之间没有 await，单线程下

@@ -302,7 +302,8 @@ test('open：v4 文档自动迁移，响应带 migratedFrom=4 与迁移汇总 is
   assert.equal(opened.migratedFrom, 4)
   assert.ok(hasCode(opened.issues, 'document-migrated'), '打开响应必须带迁移汇总')
   assert.ok(hasCode(opened.documentIssues, 'document-migrated'), '展示口径同样可见')
-  assert.equal(buildStructSnapshot(workbench).document?.formatVersion, 6)
+  // 显示路径硬切 v7：快照的 document 是 v7（v4 先迁移到 v6，再由仓库换成 v7）。
+  assert.equal(buildStructSnapshot(workbench).document?.formatVersion, 7)
 })
 
 test('端到端：strict 打开好文档 → 快照 analysisBlocked=false（可分析）', async () => {
