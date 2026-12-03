@@ -221,16 +221,6 @@ export function stiffnessFromLink(link) {
   })
 }
 
-/** 端点坐标数组（缺/畸形返回 undefined；不替调用方补点）。 */
-export function linkPositions(link) {
-  const positions = link?.positions
-  if (!Array.isArray(positions) || positions.length !== 2) return undefined
-  const first = normalizePoint(positions[0])
-  const second = normalizePoint(positions[1])
-  if (first === undefined || second === undefined) return undefined
-  return [first, second]
-}
-
 /**
  * 新建请求体：`{ action:'create', link:{ name?, joints:[i,j], stiffness } }`。
  *

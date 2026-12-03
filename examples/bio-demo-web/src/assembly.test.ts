@@ -13,7 +13,7 @@ import type { AnalysisModel, SolveResult } from '@building-in-one/bio-struct-ana
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
 
-import { loadProjectDocument } from './document.ts'
+import { normalizeOpenDocument } from './document.ts'
 import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import { buildWorkspace } from './model.ts'
 
@@ -24,7 +24,7 @@ import { buildWorkspace } from './model.ts'
  * 而是本演示真正走的路径：
  *
  * ```
- * 原始文档（v1 / v2）→ loadProjectDocument → ctx.structAnalysis.open → run → 响应
+ * 原始文档（v1 / v2）→ normalizeOpenDocument → ctx.structAnalysis.open → run → 响应
  * ```
  *
  * 没有 femrs 产物时跳过集成部分（wasm 是构建物、不入库），但版本门测试照跑。
@@ -84,7 +84,7 @@ function summarize(result: SolveResult, name: string): {
 
 test('版本门：v7 文档直接打开（migratedFrom 恒为 undefined）', () => {
   const workspace = buildWorkspace('portal-frame')
-  const loaded = loadProjectDocument(workspace.document)
+  const loaded = normalizeOpenDocument(workspace.document)
 
   assert.equal(loaded.document.formatVersion, FORMAT_VERSION_V7)
   assert.equal(loaded.migratedFrom, undefined, '当前版本直接打开，没有"已升级"这回事')
@@ -106,7 +106,7 @@ test('版本门：v4 文档自动迁移到 v7，migratedFrom=4、迁移 issue �
     ),
   } as unknown as typeof currentV6
 
-  const loaded = loadProjectDocument(v4)
+  const loaded = normalizeOpenDocument(v4)
   assert.equal(loaded.document.formatVersion, FORMAT_VERSION_V7)
   assert.equal(loaded.migratedFrom, 4, '迁移来源版本要带出（文件页提示"已升级"）')
   assert.ok(
@@ -127,7 +127,7 @@ test('版本门：v4 文档自动迁移到 v7，migratedFrom=4、迁移 issue �
 test('版本门：v3 文档显式拒绝，文案说明迁移入口与重建要求', () => {
   assert.throws(
     // v3 及更早是破坏性变更（ADR-0024），迁移入口只读 v4 | v5。
-    () => loadProjectDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
+    () => normalizeOpenDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /format-version-unsupported/)
@@ -136,7 +136,7 @@ test('版本门：v3 文档显式拒绝，文案说明迁移入口与重建要�
       return true
     },
   )
-  assert.throws(() => loadProjectDocument(null), /document-malformed/)
+  assert.throws(() => normalizeOpenDocument(null), /document-malformed/)
 })
 
 /* ─────────────────────── 真机：两个演示工作区 + v1 升级 ─────────────────────── */
@@ -184,7 +184,7 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
 
   /** 从演示文档派生 IR；`eulerBernoulli` 时把主方向剪切面积显式设为 ∞。 */
   const modelOf = (workspace: string, eulerBernoulli: boolean): AnalysisModel => {
-    const loaded = loadProjectDocument(buildWorkspace(workspace).document)
+    const loaded = normalizeOpenDocument(buildWorkspace(workspace).document)
     const derived = StructModelStore.from(loaded.document).derive()
     if (!eulerBernoulli) return derived.model
     return {
@@ -281,7 +281,7 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
 
   // 旧 inputHash 对拍：删掉新增的 nu/Asu/Asv 后，哈希必须逐位回到旧值。
   for (const [workspace, oldHash] of Object.entries(EULER_ERA_INPUT_HASHES)) {
-    const loaded = loadProjectDocument(buildWorkspace(workspace).document)
+    const loaded = normalizeOpenDocument(buildWorkspace(workspace).document)
     const derived = StructModelStore.from(loaded.document).derive()
     const stripped: AnalysisModel = {
       ...derived.model,

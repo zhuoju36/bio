@@ -257,19 +257,6 @@ function nodesLabel(action: string | undefined, payload: Record<string, unknown>
   return '修改节点'
 }
 
-/** 支座端点（restraints）的一步标签。 */
-function restraintsLabel(
-  action: string | undefined,
-  payload: Record<string, unknown> | undefined,
-): string {
-  const id = idOf(payload?.['id'])
-  const ref = entityRef('支座', id)
-  if (action === 'create') return '新建支座'
-  if (action === 'update') return `修改${ref}`
-  if (action === 'remove') return `删除${ref}`
-  return '修改支座'
-}
-
 /** 连接端点（links）的一步标签。 */
 function linksLabel(action: string | undefined, payload: Record<string, unknown> | undefined): string {
   const id = idOf(payload?.['id'])
@@ -576,8 +563,6 @@ export function describeOperation(
     }
     case '/api/struct/nodes':
       return nodesLabel(action, record)
-    case '/api/struct/restraints':
-      return restraintsLabel(action, record)
     // v7 支座端点：POST 建、PATCH /:id 改、DELETE /:id 删（没有 action 字段）。
     case '/api/struct/supports':
       return action === 'create'
