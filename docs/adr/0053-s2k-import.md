@@ -235,3 +235,32 @@ SAP 版本间真实发生；按列序读会把 `Material` 读成 `Section` 而**
   - 不提供增量合并、S2K 导出与 AI 工具（非目标）。
 - 回退：本 ADR 只新增一条端点与一个客户端对话框，删除即可回到"没有 s2k 导入"
   的状态；文档层 / 派生层没有为它改任何契约。
+
+## P23 修订：直接构造 v7 文档 + 一步撤销
+
+P21 之后 v7（joints 一等实体）是唯一文档格式。本 ADR 原文的导入产物仍是 v6
+形状（`members[].points / corners`、`target:{kind:'member-end'}`、
+`nodeRefs`）；当前实现已改为**直接构造 v7 文档**：
+
+- `planS2kImport` 解析 `JOINT COORDINATES` 后建立 v7 `joints`（`Joint` 名为
+  正整数时原样用作文档 joint id，其余按出现顺序发号），构件只写
+  `members[].joints`；支座写 `SupportV7.joint`，结点力写 `NodalLoadV7.joint`，
+  编组写 `GroupV7.jointIds`。
+- **1 µm 坐标吸附**：同一坐标的多条源 joint 行合并成一个文档 joint（与
+  `addJoints` 默认吸附同口径）；报告新增
+  `counts.documentJoints` / `counts.mergedPoints`
+  （`documentJoints + mergedPoints = counts.joints`，非法坐标行另计 warning）。
+  合并是显式的：构件 / 支座 / 荷载都接到合并后的 joint，不静默改拓扑。
+- **候选校验**用 `validateDocumentForOpen`（= `validateProjectDocumentV7` +
+  内容层 v6 规则去重）；导入后的文档必须通过 v7 双水位线 / 拓扑 / 引用校验。
+- **一步撤销**：apply 仍是整份替换（新 guid），但路由层把替换前后记成一步
+  `replacement` 历史；Ctrl+Z 一次回到导入前（v7 快照，joints / nextJointId
+  全量恢复），Ctrl+Y 回到导入结果。失败（候选 error / open 被拒）零写入、
+  历史不动。
+- **支座不再要求构件端点**：v7 支座锚 joint，`support-no-member` 这条降级
+  被删除（没有构件连接的 joint 也能加支座）。
+- **编组 Joint 成员**从"不导入"改为写 `group.jointIds`（GROUPS 2
+  `ObjectType=Joint` 与 v7 同构）。
+
+旧行为（v6 形状 / 最小 member id 规范锚点 / Joint 组丢弃 / 替换清空历史）不再
+使用；`p7.17-sap2000-s2k-import.md` 中对应段落仅作历史记录。
