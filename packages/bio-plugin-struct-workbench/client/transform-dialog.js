@@ -32,7 +32,7 @@ import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
 import {
-  documentNodesOf,
+  findJoint,
   jointPointOf,
   memberJointIds,
   readPoint,
@@ -78,11 +78,17 @@ function positiveId(value) {
  * `selectionSet` 多选集合）：
  *
  *  - `selectionSet.members` → `targets.memberIds`；
- *  - `selectionSet.nodes`（v7 joint id）→ 用 `documentNodesOf` 换成坐标 → `targets.points`；
+ *  - `selectionSet.nodes`（v7 joint id）→ 先按 `document.joints` 校验存在，再写
+ *    `targets.jointIds`（**不**换成坐标）；
  *  - 主选中是连接 → `targets.linkIds`（视口一次只有一条主选中连接）。
  *
- * 结点 id 是 v7 的 joint 持久身份，但变换编辑端点仍按**坐标**收目标，所以这里
- * 立刻换成坐标（不把 id 写进请求）。
+ * 结点 id 是 v7 的 joint 持久身份：直接发 id 才能区分拆开后的同坐标结点
+ * （`splitJoint` 之后两个 joint 坐标相同、身份不同）。坐标只用于"移动到点"
+ * 的参考点（`selectionPoints`），不再进请求体。
+ *
+ * 混合选择（构件 + 结点）按现有语义**两者都发**：构件目标移动它自己的全部
+ * 结点，显式 joint 目标按"该结点的全部引用一起动"处理，由服务端同一套
+ * `planTransform` 判定（不需要客户端猜先后）。
  *
  * @returns {{ targets: object, memberCount: number, nodeCount: number, linkCount: number }}
  */
@@ -97,12 +103,12 @@ export function selectionTargets(document, selection, selectionSet) {
     const id = positiveId(candidate)
     if (id !== undefined && !nodeIds.includes(id)) nodeIds.push(id)
   }
-  const nodes = documentNodesOf(document).nodes
-  const points = []
+  const jointIds = []
   for (const id of nodeIds) {
-    const node = nodes.find((candidate) => candidate.id === id)
-    const point = readPoint(node?.point)
-    if (point !== undefined) points.push(point)
+    // 读不到 joint 的 selection id 不能变成目标（否则服务端会因"结点不存在"整条
+    // 拒绝，用户只是点了一个已经删掉的结点）。
+    if (findJoint(document, id) === undefined) continue
+    jointIds.push(id)
   }
   const linkIds = []
   if (selection?.kind === 'link') {
@@ -112,12 +118,12 @@ export function selectionTargets(document, selection, selectionSet) {
   const targets = {
     ...(memberIds.length === 0 ? {} : { memberIds }),
     ...(linkIds.length === 0 ? {} : { linkIds }),
-    ...(points.length === 0 ? {} : { points }),
+    ...(jointIds.length === 0 ? {} : { jointIds }),
   }
   return {
     targets,
     memberCount: memberIds.length,
-    nodeCount: points.length,
+    nodeCount: jointIds.length,
     linkCount: linkIds.length,
   }
 }

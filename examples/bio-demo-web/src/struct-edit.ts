@@ -527,6 +527,31 @@ function currentDocument(
 }
 
 /**
+ * 预览读文档：**优先 v7**（joints 一等实体），旧宿主退回 v6 快照。
+ *
+ * 变换 / 复制 / 阵列 / 镜像的预览必须与执行读**同一份**文档形状：
+ *  - v7 预览直接按 joint id 判定（`targets.jointIds` 只有 v7 能表达）；
+ *  - 旧宿主没有 `documentV7` 时退回 v6 快照，预览函数会一次性迁移到 v7 再算
+ *    （历史标签 / 旧工具仍能工作，但不接受 joint id 目标）。
+ *
+ * 调用点把 `document` 断言成 v6 签名，只为兼容工作树共享 node_modules 解析到
+ * 的主仓旧 `d.ts`（它的参数只声明 v6）；预览函数实现里同时接受 v6 / v7，内部
+ * 用 `asV7Document` 分派，断言不改变运行时输入。
+ */
+function previewDocument(
+  service: StructEditService,
+):
+  | { readonly ok: true; readonly document: ProjectDocument | ProjectDocumentV7 }
+  | { readonly ok: false; readonly result: ReturnType<typeof fail> } {
+  if (typeof service.documentV7 === 'function') {
+    const v7 = currentDocumentV7(service)
+    return v7.ok ? { ok: true, document: v7.document } : { ok: false, result: v7.result }
+  }
+  const current = currentDocument(service)
+  return current.ok ? { ok: true, document: current.document } : { ok: false, result: current.result }
+}
+
+/**
  * 编辑**之前**先校验当前文档。
  *
  * 文档已经有 error 时拒绝写入：点画是在几何上叠加构件，若 id/引用本身已经坏了，
@@ -3191,7 +3216,7 @@ function transformBlockedIssues(blocked: readonly DocumentIssue[]): readonly Str
  * {
  *   "kind": "translate" | "rotate",
  *   "targets": { "memberIds": [..] } | { "linkIds": [..] } |
- *              { "points": [[x,y,z], ..] } | { "all": true },
+ *              { "jointIds": [..] } | { "points": [[x,y,z], ..] } | { "all": true },
  *   "mode": "auto" | "linked" | "detach",   // 缺省 auto
  *   "delta": [dx,dy,dz],                     // translate
  *   "pivot": [x,y,z], "axis": [ax,ay,az], "angle": 90,  // rotate（pivot 可省）
@@ -3245,11 +3270,29 @@ export function transformRequest(
   if (!current.ok) return current.result
 
   if (dryRun) {
+    // `targets.jointIds` 只有 v7 文档能表达：旧宿主（没有 documentV7）退回 v6
+    // 快照会把 joint id 重新发号，预览与执行会分叉——显式拒绝，不静默算错。
+    if (
+      typeof service.documentV7 !== 'function' &&
+      isRecord(command['targets']) &&
+      Array.isArray(command['targets']['jointIds'])
+    ) {
+      return fail([
+        issue(
+          'capability-missing',
+          'targets.jointIds 需要宿主提供 v7 文档出口（documentV7）：旧宿主只有 v6 快照，' +
+            'joint id 会在预览时被重新发号。请升级结构工作台插件，或改用 targets.points（坐标）。',
+          'targets.jointIds',
+        ),
+      ])
+    }
+    const previewSource = previewDocument(service)
+    if (!previewSource.ok) return previewSource.result
     let preview: TransformPreview
     try {
       // 断言说明：命令来自运行时 JSON，字段级校验在 `previewTransform` 内部
       // 完成；这里断言成命令类型只为匹配签名，不因此跳过校验。
-      preview = previewTransform(current.document, command as unknown as TransformCommand)
+      preview = previewTransform(previewSource.document as ProjectDocument, command as unknown as TransformCommand)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('transform-preview-failed', message, transformIssueField(message))])
@@ -3465,9 +3508,11 @@ export function cloneRequest(service: StructEditService, payload: unknown): Clon
   if (!current.ok) return current.result
 
   if (dryRun.dryRun) {
+    const previewSource = previewDocument(service)
+    if (!previewSource.ok) return previewSource.result
     let preview: ClonePreview
     try {
-      preview = previewClone(current.document, command as unknown)
+      preview = previewClone(previewSource.document as ProjectDocument, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('clone-preview-failed', message, copyIssueField(message))])
@@ -3562,9 +3607,11 @@ export function arrayRequest(service: StructEditService, payload: unknown): Arra
   if (!current.ok) return current.result
 
   if (dryRun.dryRun) {
+    const previewSource = previewDocument(service)
+    if (!previewSource.ok) return previewSource.result
     let preview: ArrayPreview
     try {
-      preview = previewArray(current.document, command as unknown)
+      preview = previewArray(previewSource.document as ProjectDocument, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('array-preview-failed', message, arrayIssueField(message))])
@@ -3652,9 +3699,11 @@ export function mirrorRequest(service: StructEditService, payload: unknown): Mir
   if (!current.ok) return current.result
 
   if (dryRun.dryRun) {
+    const previewSource = previewDocument(service)
+    if (!previewSource.ok) return previewSource.result
     let preview: MirrorPreview
     try {
-      preview = previewMirrorCopy(current.document, command as unknown)
+      preview = previewMirrorCopy(previewSource.document as ProjectDocument, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('mirror-preview-failed', message, mirrorIssueField(message))])
