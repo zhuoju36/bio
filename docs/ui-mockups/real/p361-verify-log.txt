@@ -1,4 +1,4 @@
-演示服务 PID=1848854（端口 5510，数据 /tmp/p361-acc-data）
+演示服务 PID=1862277（端口 5510，数据 /tmp/p361-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5510
 演示服务已启动：http://127.0.0.1:5510/
 PASS A0 演示服务启动（BIO_PROFILE=struct）

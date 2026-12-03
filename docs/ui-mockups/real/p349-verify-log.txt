@@ -1,4 +1,4 @@
-演示服务 PID=1831764（端口 5490，数据 /tmp/p349-acc-data）
+演示服务 PID=1862903（端口 5490，数据 /tmp/p349-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5490
 演示服务已启动：http://127.0.0.1:5490/
 PASS ① 演示服务启动（BIO_PROFILE=struct）

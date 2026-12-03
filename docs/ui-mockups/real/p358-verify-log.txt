@@ -1,8 +1,8 @@
 # P358 验收日志（结构视口 CAD3D 手感 / 节点复用 / 批量删除）
 
-夹具：/home/zhuoju36/software-automation/bio-wt/p358/examples/bio-demo-web/examples/p358-node-reuse.project.json → /tmp/p358-acc-workspace/P358 支座节点复用/project.json
+夹具：/home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/p358-node-reuse.project.json → /tmp/p358-acc-workspace/P358 支座节点复用/project.json
 批量删除夹具：P358 批量删除 100（100 根）/ P358 批量删除 1000（1000 根）
-服务 PID=1841279 端口 5358
+服务 PID=1862433 端口 5358
 PASS P358-00 演示服务启动（struct profile，真实 Chromium + WebGL）
 PASS P358-01 绘制夹具已打开（3 个派生结点 / 2 根构件）：{"nodes":3,"members":2}
 PASS P358-02 夹具里有 1 个支座（锚在构件 1 的 i 端）：1
@@ -25,7 +25,7 @@ PASS P358-18 左键点击不移动相机
 PASS P358-19 左键拖拽=框选矩形可见（不旋转）：{"display":"block","label":"窗口选择","width":"260px"}
 PASS P358-20 框选期间相机不动（左键没有绑定旋转）
 PASS P358-21 框选选中至少一根构件：{"members":1,"nodes":2,"primary":{"kind":"member","id":1},"revision":2,"lastChange":{"source":"box","mode":"replace","selected":3,"added":2,"removed":0,"filtered":0}}
-PASS P358-22 框选模式记录 window/crossing：{"mode":"window","selectionMode":"replace","members":1,"nodes":2,"filtered":0,"ms":17.9}
+PASS P358-22 框选模式记录 window/crossing：{"mode":"window","selectionMode":"replace","members":1,"nodes":2,"filtered":0,"ms":15.2}
 PASS P358-23 进入框架点画模式：{"changed":true,"active":true,"message":"点取构件起点（Esc / 右键取消）"}
 PASS P358-24 支座节点 / 目标节点可投影为画布坐标：{"support":{"x":336.4231063126707,"y":478.48945266127237},"target":{"x":652.3811796414913,"y":140.62130496036528}}
 PASS P358-25 第一点吸附到支座节点（坐标 [0,0,0]）：{"mode":"member","stage":"awaiting-end","start":[0,0,0],"points":[],"startRef":null,"cursor":{"kind":"node","point":[0,0,0],"ref":{"kind":"node","id":1},"screen":[336.4231063126707,478.48945266127237],"distance":0.000015826169468094672},"error":null}
@@ -44,7 +44,7 @@ PASS P358-37 批量删除 100：引用清单一次批量查：{"single":0,"batch
 PASS P358-38 批量删除 100：/api/state 请求数为常数（≤2）：1
 PASS P358-39 批量删除 100：模型重建次数为常数（≤2，不随 N 增长）：2
 PASS P358-40 批量删除 100：构件已全部删除：0
-  批量删除 100 耗时 1692 ms；state 请求 1；模型重建 2 次
+  批量删除 100 耗时 1556 ms；state 请求 1；模型重建 2 次
 PASS P358-41 批量删除 100：一次 undo 恢复全部：{"undo":200,"members":100}
 PASS P358-34 1000 构件夹具已打开：1000
 PASS P358-35 批量删除 1000：只发 1 个 batch-remove：1
@@ -53,9 +53,9 @@ PASS P358-37 批量删除 1000：引用清单一次批量查：{"single":0,"batc
 PASS P358-38 批量删除 1000：/api/state 请求数为常数（≤2）：1
 PASS P358-39 批量删除 1000：模型重建次数为常数（≤2，不随 N 增长）：2
 PASS P358-40 批量删除 1000：构件已全部删除：0
-  批量删除 1000 耗时 9925 ms；state 请求 1；模型重建 2 次
+  批量删除 1000 耗时 7514 ms；state 请求 1；模型重建 2 次
 PASS P358-41 批量删除 1000：一次 undo 恢复全部：{"undo":200,"members":1000}
-PASS P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1692,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":9925,"stateReads":1,"rebuilds":2}}
+PASS P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1556,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":7514,"stateReads":1,"rebuilds":2}}
 PASS P358-43 浏览器 console / pageerror 0 error
 
 P358 验收：52/52 通过
@@ -83,7 +83,7 @@ P358 验收：52/52 通过
 - [x] P358-19 左键拖拽=框选矩形可见（不旋转）：{"display":"block","label":"窗口选择","width":"260px"}
 - [x] P358-20 框选期间相机不动（左键没有绑定旋转）
 - [x] P358-21 框选选中至少一根构件：{"members":1,"nodes":2,"primary":{"kind":"member","id":1},"revision":2,"lastChange":{"source":"box","mode":"replace","selected":3,"added":2,"removed":0,"filtered":0}}
-- [x] P358-22 框选模式记录 window/crossing：{"mode":"window","selectionMode":"replace","members":1,"nodes":2,"filtered":0,"ms":17.9}
+- [x] P358-22 框选模式记录 window/crossing：{"mode":"window","selectionMode":"replace","members":1,"nodes":2,"filtered":0,"ms":15.2}
 - [x] P358-23 进入框架点画模式：{"changed":true,"active":true,"message":"点取构件起点（Esc / 右键取消）"}
 - [x] P358-24 支座节点 / 目标节点可投影为画布坐标：{"support":{"x":336.4231063126707,"y":478.48945266127237},"target":{"x":652.3811796414913,"y":140.62130496036528}}
 - [x] P358-25 第一点吸附到支座节点（坐标 [0,0,0]）：{"mode":"member","stage":"awaiting-end","start":[0,0,0],"points":[],"startRef":null,"cursor":{"kind":"node","point":[0,0,0],"ref":{"kind":"node","id":1},"screen":[336.4231063126707,478.48945266127237],"distance":0.000015826169468094672},"error":null}
@@ -111,5 +111,5 @@ P358 验收：52/52 通过
 - [x] P358-39 批量删除 1000：模型重建次数为常数（≤2，不随 N 增长）：2
 - [x] P358-40 批量删除 1000：构件已全部删除：0
 - [x] P358-41 批量删除 1000：一次 undo 恢复全部：{"undo":200,"members":1000}
-- [x] P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1692,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":9925,"stateReads":1,"rebuilds":2}}
+- [x] P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1556,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":7514,"stateReads":1,"rebuilds":2}}
 - [x] P358-43 浏览器 console / pageerror 0 error
