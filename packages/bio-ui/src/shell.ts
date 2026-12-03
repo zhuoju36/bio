@@ -2111,6 +2111,20 @@ export function createShell(options: ShellOptions): Shell {
     }
   }
   doc.addEventListener('keydown', onKeyDown)
+
+  /**
+   * 平台统一右键纪律：浏览器原生菜单默认关闭，避免和视口/画布的右键拖拽
+   * 抢手势。需要原生菜单的个别控件显式标 `data-native-context-menu`。
+   * 自定义菜单监听 contextmenu 即可，`preventDefault()` 不会阻止它。
+   */
+  const onContextMenu = (event: MouseEvent): void => {
+    const target = event.target
+    if (target instanceof Element && target.closest('[data-native-context-menu]') !== null) {
+      return
+    }
+    event.preventDefault()
+  }
+  doc.addEventListener('contextmenu', onContextMenu)
   const unsubscribeLayout = layout.subscribe(applyLayout)
 
   // ── 对外接口 ────────────────────────────────────────────────
@@ -2320,6 +2334,7 @@ export function createShell(options: ShellOptions): Shell {
       statusItemEntries.clear()
       // 提示宿主的计时器挂在模块级定时器上：先销毁，避免外壳拆掉后回调
       // 再碰已移除的节点（root.textContent = '' 不会清掉定时器）。
+      doc.removeEventListener('contextmenu', onContextMenu)
       toastHost.destroy()
       root.textContent = ''
       disposeStyles?.()

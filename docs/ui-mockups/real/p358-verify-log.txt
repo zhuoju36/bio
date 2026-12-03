@@ -2,7 +2,7 @@
 
 夹具：/home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/p358-node-reuse.project.json → /tmp/p358-acc-workspace/P358 支座节点复用/project.json
 批量删除夹具：P358 批量删除 100（100 根）/ P358 批量删除 1000（1000 根）
-服务 PID=1862433 端口 5358
+服务 PID=1896188 端口 5358
 PASS P358-00 演示服务启动（struct profile，真实 Chromium + WebGL）
 PASS P358-01 绘制夹具已打开（3 个派生结点 / 2 根构件）：{"nodes":3,"members":2}
 PASS P358-02 夹具里有 1 个支座（锚在构件 1 的 i 端）：1
@@ -44,7 +44,7 @@ PASS P358-37 批量删除 100：引用清单一次批量查：{"single":0,"batch
 PASS P358-38 批量删除 100：/api/state 请求数为常数（≤2）：1
 PASS P358-39 批量删除 100：模型重建次数为常数（≤2，不随 N 增长）：2
 PASS P358-40 批量删除 100：构件已全部删除：0
-  批量删除 100 耗时 1556 ms；state 请求 1；模型重建 2 次
+  批量删除 100 耗时 1551 ms；state 请求 1；模型重建 2 次
 PASS P358-41 批量删除 100：一次 undo 恢复全部：{"undo":200,"members":100}
 PASS P358-34 1000 构件夹具已打开：1000
 PASS P358-35 批量删除 1000：只发 1 个 batch-remove：1
@@ -53,12 +53,15 @@ PASS P358-37 批量删除 1000：引用清单一次批量查：{"single":0,"batc
 PASS P358-38 批量删除 1000：/api/state 请求数为常数（≤2）：1
 PASS P358-39 批量删除 1000：模型重建次数为常数（≤2，不随 N 增长）：2
 PASS P358-40 批量删除 1000：构件已全部删除：0
-  批量删除 1000 耗时 7514 ms；state 请求 1；模型重建 2 次
+  批量删除 1000 耗时 7132 ms；state 请求 1；模型重建 2 次
 PASS P358-41 批量删除 1000：一次 undo 恢复全部：{"undo":200,"members":1000}
-PASS P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1556,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":7514,"stateReads":1,"rebuilds":2}}
+PASS P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1551,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":7132,"stateReads":1,"rebuilds":2}}
+PASS P358-44 平台默认阻止浏览器原生右键菜单
+PASS P358-45 右键拖拽结束不弹自定义菜单
+PASS P358-46 右键点击仍弹自定义菜单
 PASS P358-43 浏览器 console / pageerror 0 error
 
-P358 验收：52/52 通过
+P358 验收：55/55 通过
 
 ## 检查清单
 - [x] P358-00 演示服务启动（struct profile，真实 Chromium + WebGL）
@@ -111,5 +114,8 @@ P358 验收：52/52 通过
 - [x] P358-39 批量删除 1000：模型重建次数为常数（≤2，不随 N 增长）：2
 - [x] P358-40 批量删除 1000：构件已全部删除：0
 - [x] P358-41 批量删除 1000：一次 undo 恢复全部：{"undo":200,"members":1000}
-- [x] P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1556,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":7514,"stateReads":1,"rebuilds":2}}
+- [x] P358-42 100 与 1000 构件删除的重建次数相同（与 N 无关）：{"batch100":{"expectedCount":100,"elapsedMs":1551,"stateReads":1,"rebuilds":2},"batch1000":{"expectedCount":1000,"elapsedMs":7132,"stateReads":1,"rebuilds":2}}
+- [x] P358-44 平台默认阻止浏览器原生右键菜单
+- [x] P358-45 右键拖拽结束不弹自定义菜单
+- [x] P358-46 右键点击仍弹自定义菜单
 - [x] P358-43 浏览器 console / pageerror 0 error

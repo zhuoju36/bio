@@ -8215,6 +8215,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const onPointerMove = (event) => {
       const rect = canvas.getBoundingClientRect()
       lastClientPointer = [event.clientX - rect.left, event.clientY - rect.top]
+      // 右键拖拽在 move 阶段就锁定：松手时的坐标可能回到起点附近（慢拖/回收），
+      // 只看 pointerup 总位移会把旋转误判成右键点击并弹菜单。
+      if (
+        pointerDown !== null &&
+        pointerDown.button === 2 &&
+        isDrag(pointerDown, { x: event.clientX, y: event.clientY }, 4)
+      ) {
+        rightDragActive = true
+      }
       if (!updatePointer(event)) return
       // 框选：超过阈值才开始画矩形（手抖不该闪一个零面积选框）。
       if (boxSelection !== null) {
@@ -8261,9 +8270,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     let pointerDown = null
+    let rightDragActive = false
     const onPointerDown = (event) => {
       canvas.focus({ preventScroll: true })
       hideMenu()
+      rightDragActive = false
       pointerDown = {
         x: event.clientX,
         y: event.clientY,
@@ -8308,8 +8319,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 不用 contextmenu 事件定位菜单：不同浏览器在 mousedown / mouseup 上
       // 触发时机不一致，右键拖的过程中会闪出一个菜单。
       if (start.button === 2) {
-        if (drawState.mode !== null) return
-        if (isDrag(start, { x: event.clientX, y: event.clientY }, 4)) return
+        const dragged =
+          rightDragActive || isDrag(start, { x: event.clientX, y: event.clientY }, 4)
+        rightDragActive = false
+        if (drawState.mode !== null || dragged) return
         showContextMenu(event)
         return
       }
