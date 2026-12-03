@@ -269,3 +269,15 @@ test('批量补丁与逐根 updateMember(..., "patch") 语义对拍：文档 dee
   assert.equal(batchStore.undo(), true)
   assert.deepEqual(batchStore.snapshot(), before, '批量撤销一次即回到改前')
 })
+
+test('批量补丁：自定义动作名进撤销历史，空白回退默认文案', () => {
+  const store = StructModelStore.from(batchDocument())
+  store.updateMemberPatches(twentyUpdates(), { label: '按组赋值 屋面（20 个构件）' })
+  assert.equal(store.commands.history().at(-1)?.label, '按组赋值 屋面（20 个构件）')
+
+  store.updateMemberPatches(twentyUpdates(), { label: '   ' })
+  assert.equal(store.commands.history().at(-1)?.label, '批量改 20 个构件', '空白动作名回退默认文案')
+
+  store.updateMemberPatches(twentyUpdates())
+  assert.equal(store.commands.history().at(-1)?.label, '批量改 20 个构件', '不传动作名用默认文案')
+})

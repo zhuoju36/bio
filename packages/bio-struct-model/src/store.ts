@@ -574,6 +574,16 @@ export interface MemberUpdate {
 }
 
 /**
+ * 批量补丁的可选设置。
+ *
+ * `label` 只影响撤销历史里显示的动作名（"按组赋值 屋面（12 个构件）"），
+ * 不参与校验或写入；空白 / 非字符串回退默认文案"批量改 N 个构件"。
+ */
+export interface MemberPatchesOptions {
+  readonly label?: string
+}
+
+/**
  * 构件的**部分字段补丁**：只写给出的键（`updateMember(..., 'patch')`）。
  *
  * 与 {@link MemberUpdate} 的"整体替换"不同，这里必须能区分"没给这个键"与
@@ -5884,6 +5894,7 @@ export class StructModelStore {
    */
   updateMemberPatches(
     updates: readonly { readonly id: number; readonly patch: MemberDefinitionPatch }[],
+    options: MemberPatchesOptions = {},
   ): void {
     if (!Array.isArray(updates) || updates.length === 0) {
       throw new Error(
@@ -5891,6 +5902,13 @@ export class StructModelStore {
           '没有要改的东西就不该占用一个撤销步。',
       )
     }
+    // 调用方可以给自己的动作命名（例如"按组赋值 屋面（12 个构件）"）：撤销历史
+    // 里显示的是用户刚做的事，不是底层原语的默认文案。空白 / 非字符串回退默认。
+    const customLabel = options.label
+    const label =
+      typeof customLabel === 'string' && customLabel.trim() !== ''
+        ? customLabel
+        : `批量改 ${updates.length} 个构件`
 
     // ── 1. 全量校验：先收集全部问题，不在第一条就抛 ──────────────────
     // 逐 id 用 Map 而不是 `find`：M 个 id × N 个构件会把批量入口又变回 O(N×M)。
@@ -5949,7 +5967,7 @@ export class StructModelStore {
     const before = this.#doc.members
     const changedIds = updates.map((update) => update.id)
     this.#runCommand(
-      defineCommand(`批量改 ${updates.length} 个构件`, () => {
+      defineCommand(label, () => {
         // 一次 map 替换全部目标：逐根 `replaceById` 会各复制一份 10 万长度的数组。
         this.#doc = {
           ...this.#doc,
