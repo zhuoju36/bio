@@ -6240,12 +6240,14 @@ export class StructModelStore {
     )
     const before = this.#doc
     const added: Joint[] = []
+    // 批内重复坐标用 `nodeKey` 索引一次命中：逐条 `added.find` 在 8.4 万构件
+    // （2.2 万结点）上是 O(n²)，会让生成从秒级退化到分钟级。
+    const addedByKey = new Map<string, Joint>()
     const result: Joint[] = []
     let nextJointId = before.nextJointId
     for (const point of points) {
       const reused = snap
-        ? (this.#jointAt(point) ??
-          added.find((joint) => sameNodePoint(joint.coords, point, NODE_SNAP_TOLERANCE)))
+        ? (this.#jointAt(point) ?? addedByKey.get(nodeKey(point)))
         : undefined
       if (reused !== undefined) {
         result.push(reused)
@@ -6260,6 +6262,7 @@ export class StructModelStore {
       const joint: Joint = { id: nextJointId, coords: point }
       nextJointId += 1
       added.push(joint)
+      addedByKey.set(nodeKey(point), joint)
       result.push(joint)
     }
     if (added.length > 0) {
@@ -6386,9 +6389,12 @@ export class StructModelStore {
     }
     const normalizedDefinitions = definitions.map(normalizeMemberV7Definition)
     const problems: string[] = []
+    // 索引只建一次：`#assertMemberV7Definition` 原本每根构件都重建 Map，
+    // 8.4 万构件 × 2.2 万 joint 是分钟级开销（测试的规模冒烟会直接超时）。
+    const jointIndex = new Map(this.#doc.joints.map((joint) => [joint.id, joint] as const))
     for (const [index, definition] of normalizedDefinitions.entries()) {
       try {
-        this.#assertMemberV7Definition(definition)
+        this.#assertMemberV7Definition(definition, jointIndex)
       } catch (error) {
         problems.push(
           `definitions[${index}] 非法：${error instanceof Error ? error.message : String(error)}`,
@@ -6933,7 +6939,11 @@ export class StructModelStore {
    * 差异是这里不复制坐标、也不做容差查找：joint 是身份，坐标只在复检
    * "两端是否重合 / 内部点是否落在杆上"时读一次。
    */
-  #assertMemberV7Definition(definition: MemberV7Definition): void {
+  #assertMemberV7Definition(
+    definition: MemberV7Definition,
+    // 批量入口预建一次 joint 索引；逐条重建在 8.4 万构件上是 O(n²)（分钟级）。
+    jointIndex?: ReadonlyMap<number, Joint>,
+  ): void {
     if (!isRecord(definition)) {
       throw new Error(
         `构件定义必须是对象（实际 ${describeValue(definition)}）；` +
@@ -6961,7 +6971,8 @@ export class StructModelStore {
           `实际 ${rawJoints.length} 个；个数决定派生单元类型，不能静默按最近的形状解释。`,
       )
     }
-    const jointById = new Map(this.#doc.joints.map((joint) => [joint.id, joint] as const))
+    const jointById =
+      jointIndex ?? new Map(this.#doc.joints.map((joint) => [joint.id, joint] as const))
     const seen = new Set<number>()
     for (const [index, entry] of rawJoints.entries()) {
       if (typeof entry !== 'number' || !Number.isInteger(entry) || entry <= 0) {
@@ -7453,7 +7464,12 @@ export class StructModelStore {
    * 消息指出**具体分量**（`components.fz` / `q` / `dtGradient`），错误入口才能
    * 把红框打在对应的输入框上。
    */
-  #assertLoadEntry(load: unknown): void {
+  #assertLoadEntry(
+    load: unknown,
+    // 批量样式校验预建一次构件索引：2 万条楼面荷载 × 8 万构件若逐条 `find`
+    // 是 O(loads × members)，会让生成从秒级退化到分钟级。
+    memberIndex?: ReadonlyMap<number, DocumentMemberV7>,
+  ): void {
     if (!isRecord(load)) {
       throw new Error(
         `荷载条目必须是对象（实际 ${describeValue(load)}）：` +
@@ -7462,7 +7478,7 @@ export class StructModelStore {
     }
     const kind = load['kind']
     if (kind === 'nodal') {
-      this.#assertLoadMember(load['member'], '结点荷载')
+      this.#assertLoadMember(load['member'], '结点荷载', memberIndex)
       const end = load['end']
       if (end !== 'i' && end !== 'j') {
         throw new Error(
@@ -7538,7 +7554,7 @@ export class StructModelStore {
 
     if (kind === 'line' || kind === 'surface') {
       const label = kind === 'line' ? '线荷载' : '面荷载'
-      this.#assertLoadMember(load['member'], label)
+      this.#assertLoadMember(load['member'], label, memberIndex)
       const direction = load['direction']
       if (!(LOAD_DIRECTIONS as readonly unknown[]).includes(direction)) {
         throw new Error(
@@ -7590,7 +7606,7 @@ export class StructModelStore {
         )
       }
       if (hasEps) {
-        const member = this.#assertLoadMember(load['member'], '应变荷载')
+        const member = this.#assertLoadMember(load['member'], '应变荷载', memberIndex)
         if (member.kind !== 'surface') {
           throw new Error(
             `面应变荷载（eps）只能施加在面构件（surface）上，构件 #${String(member.id)} 是${member.kind}；` +
@@ -7636,7 +7652,7 @@ export class StructModelStore {
         }
         return
       }
-      const member = this.#assertLoadMember(load['member'], '应变荷载')
+      const member = this.#assertLoadMember(load['member'], '应变荷载', memberIndex)
       if (member.kind !== 'frame') {
         throw new Error(
           `应变荷载的标量 eps0 只能施加在框架构件（frame）上，构件 #${String(member.id)} 是${member.kind}；` +
@@ -7661,7 +7677,7 @@ export class StructModelStore {
     }
 
     if (kind === 'temperature') {
-      this.#assertLoadMember(load['member'], '温度荷载')
+      this.#assertLoadMember(load['member'], '温度荷载', memberIndex)
       const dtUniform = load['dtUniform']
       if (typeof dtUniform !== 'number' || !Number.isFinite(dtUniform)) {
         throw new Error(
@@ -7696,7 +7712,7 @@ export class StructModelStore {
     }
 
     if (kind === 'displacement') {
-      const member = this.#assertLoadMember(load['member'], '强制节点位移')
+      const member = this.#assertLoadMember(load['member'], '强制节点位移', memberIndex)
       if (member.kind !== 'frame') {
         throw new Error(
           `强制节点位移只能施加在框架构件（frame）的端点上，构件 #${String(member.id)} 是${member.kind}；` +
@@ -7748,14 +7764,20 @@ export class StructModelStore {
   }
 
   /** 荷载的构件引用：正整数且构件存在；返回构件供调用方做进一步能力检查。 */
-  #assertLoadMember(memberId: unknown, owner: string): DocumentMemberV7 {
+  #assertLoadMember(
+    memberId: unknown,
+    owner: string,
+    memberIndex?: ReadonlyMap<number, DocumentMemberV7>,
+  ): DocumentMemberV7 {
     if (typeof memberId !== 'number' || !Number.isInteger(memberId) || memberId <= 0) {
       throw new Error(
         `${owner}的构件引用 member=${describeValue(memberId)} 不是正整数；` +
           '请改成已有构件的编号（模型树里能看到构件号）。',
       )
     }
-    const member = this.memberV7(memberId)
+    const member = memberIndex === undefined
+      ? this.memberV7(memberId)
+      : memberIndex.get(memberId)
     if (member === undefined) {
       throw new Error(
         `构件 #${String(memberId)} 不存在：${owner}必须施加在已有构件上，` +
@@ -7785,7 +7807,10 @@ export class StructModelStore {
    * 表示无关，两处各写一遍迟早出现"v6 存得进去、v7 存不进去"的分裂结论。
    * 翻译**按 joint 身份**找端点，不做坐标容差查找。
    */
-  #assertLoadEntryV7(load: LoadV7): void {
+  #assertLoadEntryV7(
+    load: LoadV7,
+    memberIndex?: ReadonlyMap<number, DocumentMemberV7>,
+  ): void {
     if (!isRecord(load)) {
       throw new Error(
         `荷载条目必须是对象（实际 ${describeValue(load)}）：` +
@@ -7795,7 +7820,7 @@ export class StructModelStore {
     const kind = load['kind']
     if (kind !== 'nodal' && kind !== 'displacement') {
       // line / surface / temperature / strain / face-pressure 仍锚构件，形状与 v6 相同。
-      this.#assertLoadEntry(load)
+      this.#assertLoadEntry(load, memberIndex)
       return
     }
     const jointId: unknown = load['joint']
@@ -7819,7 +7844,7 @@ export class StructModelStore {
           '请改锚到构件端点（构件 joints 里的第一个 / 最后一个结点）。',
       )
     }
-    this.#assertLoadEntry({ ...load, member: anchor.member, end: anchor.end })
+    this.#assertLoadEntry({ ...load, member: anchor.member, end: anchor.end }, memberIndex)
   }
 
   /**
@@ -9341,9 +9366,12 @@ export class StructModelStore {
           '请给出荷载条目数组（可以是空数组）。',
       )
     }
+    // 一条样式可能有上万条楼面荷载：构件索引只建一次，避免每条荷载做一次
+    // O(members) 的线性查找。
+    const memberIndex = new Map(this.#doc.members.map((member) => [member.id, member] as const))
     for (const [index, load] of loads.entries()) {
       try {
-        this.#assertLoadEntryV7(load as LoadV7)
+        this.#assertLoadEntryV7(load as LoadV7, memberIndex)
       } catch (error) {
         throw new Error(
           `荷载样式 ${name} 的 loads[${index}] 非法：` +
