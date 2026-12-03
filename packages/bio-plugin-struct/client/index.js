@@ -97,8 +97,14 @@ export default {
       console.warn(`[bio-plugin-struct] ${message}`)
       api.notify?.(message, 'warn')
     }
-    // 结构专业的习惯：文件 → 视图 → 建模。平台默认把「视图」排在结果之后；
-    // 这里只调本 profile 的选项卡顺序，不影响 CAD/二维等其它 profile。
+    // 结构专业的习惯：开始 → 编辑 → 视图 → 对象页签（节点/框架/…）。
+    // 平台默认把「视图」排在结果之后、把「定义」排在建模之后；这里只调本
+    // profile 的选项卡顺序，不影响 CAD/二维等其它 profile。
+    //
+    // P360：把「编辑」（平台 `define`，P357 改名）提到「视图」之前——编辑是
+    // 建模时最常用的页签，放在开始页右侧、视图之前。槽位 12 落在开始(10)与
+    // 视图(15)之间；对象页签仍是 31–35，顺序不受影响。
+    api.shell?.ribbon?.setTabOrder?.('define', 12)
     api.shell?.ribbon?.setTabOrder?.('view', 15)
     // P357：定义页并入建模内容，专业内改名为「编辑」；平台默认标题不变。
     api.shell?.ribbon?.setTabTitle?.('define', '编辑')

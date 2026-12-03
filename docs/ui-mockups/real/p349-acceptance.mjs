@@ -6,7 +6,8 @@
  *
  * 自起演示服务（隔离 /tmp/p349-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
- *  ① 五个对象页签 节点 / 框架 / 面 / 体块 / 连接 依次位于「定义」与「荷载」之间；
+ *  ① 五个对象页签 节点 / 框架 / 面 / 体块 / 连接 依次位于「视图」与「荷载」之间
+ *     （P360 后页签顺序为 开始 → 编辑 → 视图 → 对象页签）；
  *    空「指定」页签不在 DOM、页签无重复；
  *  ② 每个对象页签只显示对应命令；框架 / 面页签的「截面」组是从「定义」迁入的
  *    框架截面 / 截面库 / 面截面定义；
@@ -363,13 +364,16 @@ try {
     )
   }
   const defineAt = tabs.indexOf('编辑')
+  const viewAt = tabs.indexOf('视图')
   const loadAt = tabs.indexOf('荷载')
   expect(
     defineAt >= 0 &&
-      loadAt === defineAt + OBJECT_TABS.length + 1 &&
-      tabIds.slice(defineAt + 1, loadAt).join(',') === OBJECT_TABS.map(([id]) => id).join(','),
-    '1.2 五页签顺序：编辑 → 节点 → 框架 → 面 → 体块 → 连接 → 荷载',
-    `${defineAt} / ${loadAt} / ${tabs.join(' / ')}`,
+      viewAt === defineAt + 1 &&
+      loadAt === defineAt + OBJECT_TABS.length + 2 &&
+      tabIds.slice(defineAt + 1, loadAt).join(',') ===
+        ['view', ...OBJECT_TABS.map(([id]) => id)].join(','),
+    '1.2 页签顺序：编辑 → 视图 → 节点 → 框架 → 面 → 体块 → 连接 → 荷载',
+    `${defineAt} / ${viewAt} / ${loadAt} / ${tabs.join(' / ')}`,
   )
   expect(!tabs.includes('指定'), '1.3 空「指定」页签不在页签条上', tabs.join(' / '))
   expect((await tab('assign').count()) === 0, '1.4 DOM 里没有 data-tab="assign" 的页签')
