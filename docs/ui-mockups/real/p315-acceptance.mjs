@@ -415,7 +415,7 @@ try {
   )
 
   // 工况编辑器里能看到并选中命名谱
-  await selectTab('define')
+  await selectTab('load')
   await command('struct.define.case').click()
   await waitUntil(async () => (await page.locator('.bio-dialog .case-type').count()) === 1, '工况对话框')
   await page.locator('.bio-dialog .case-type').selectOption('response-spectrum')

@@ -100,6 +100,8 @@ export default {
     // 结构专业的习惯：文件 → 视图 → 建模。平台默认把「视图」排在结果之后；
     // 这里只调本 profile 的选项卡顺序，不影响 CAD/二维等其它 profile。
     api.shell?.ribbon?.setTabOrder?.('view', 15)
+    // P357：定义页并入建模内容，专业内改名为「编辑」；平台默认标题不变。
+    api.shell?.ribbon?.setTabTitle?.('define', '编辑')
     const disposers = [
       api.registerPanel(viewportPanel),
       // 平衡校核不单独占右栏标签页：挂到工作台「结果」分区里。

@@ -185,7 +185,7 @@ export function createGroupCommands({ api, source, store }) {
     {
       id: 'struct.group.create',
       title: () => t('workbench.group.command-create'),
-      tab: 'model',
+      tab: 'define',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
       order: 60,
@@ -218,7 +218,7 @@ export function createGroupCommands({ api, source, store }) {
     {
       id: 'struct.group.rename',
       title: () => t('workbench.group.command-rename'),
-      tab: 'model',
+      tab: 'define',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
       order: 61,
@@ -244,7 +244,7 @@ export function createGroupCommands({ api, source, store }) {
     {
       id: 'struct.group.delete',
       title: () => t('workbench.group.command-delete'),
-      tab: 'model',
+      tab: 'define',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
       order: 62,
@@ -275,7 +275,7 @@ export function createGroupCommands({ api, source, store }) {
     {
       id: 'struct.group.assign',
       title: () => t('workbench.group.command-assign'),
-      tab: 'model',
+      tab: 'define',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
       order: 63,
@@ -307,7 +307,7 @@ export function createGroupCommands({ api, source, store }) {
     {
       id: 'struct.group.color',
       title: () => t('workbench.group.command-color'),
-      tab: 'model',
+      tab: 'define',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
       order: 64,
@@ -338,7 +338,7 @@ export function createGroupCommands({ api, source, store }) {
     {
       id: 'struct.group.batch-assign',
       title: () => t('workbench.group.command-batch-assign'),
-      tab: 'model',
+      tab: 'define',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
       order: 65,
@@ -369,7 +369,7 @@ export function createGroupCommands({ api, source, store }) {
     {
       id: 'struct.group.unassign',
       title: () => t('workbench.group.command-unassign'),
-      tab: 'model',
+      tab: 'define',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
       order: 66,

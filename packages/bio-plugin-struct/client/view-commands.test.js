@@ -345,7 +345,7 @@ test('26 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约'
     viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
   )
-  const workplaneCommands = commands.filter((command) => command.tab === 'model')
+  const workplaneCommands = commands.filter((command) => command.tab === 'define')
   assert.deepEqual(
     workplaneCommands.map((command) => [command.id, command.group, command.order]),
     [

@@ -38,7 +38,7 @@ import type { Locale, Message } from './types.ts'
 export const PLATFORM_MESSAGES = {
   'zh-CN': {
     // ── 功能区选项卡（PLATFORM_RIBBON_TABS） ──────────────────────────
-    'ribbon.tab.file': '文件',
+    'ribbon.tab.file': '开始',
     'ribbon.tab.model': '建模',
     'ribbon.tab.define': '定义',
     // P349：按对象拆出的五个页签（旧「指定」页的命令迁入）。

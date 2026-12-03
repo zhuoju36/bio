@@ -537,7 +537,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const workplaneButton = (axis, label, order, hintKey) => ({
     id: `struct.model.workplane.${axis}`,
     title: label,
-    tab: 'model',
+    tab: 'define',
     group: 'workplane',
     groupLabel: () => t('struct.group.workplane'),
     order,

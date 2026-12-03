@@ -9,12 +9,12 @@
  *  ① 结果页不再有「原始」按钮；
  *  ② 钢结构页签排在最后；三组顺序 设计参数 → 设计 → 结果；
  *     平台页签含 P349 的五个对象页签（节点/框架/面/体块/连接），空指定页消失；
- *  ③ 定义页「反应谱」组插在质量源与时程函数之间，按钮打开反应谱工况编辑器；
+ *  ③ 编辑页「反应谱」组插在质量源与时程函数之间，按钮打开反应谱工况编辑器；
  *  ④ 视图页「点显示」「框架显示」在「面显示」之前；点显示真正改 showNodes、
  *     框架显示真正改 displayMode（hidden 时框架线不建）；
  *  ⑤ 视图页「着色」组四模式（按材料/按截面/按类型/按组）；显示组没有点线/实体开关；
  *  ⑥ 平台没有「工具」页签；
- *  ⑦ 建模页组顺序 编辑→工作平面→轴网→节点与支座→框架构件→面构件→变换→编组；
+ *  ⑦ 编辑页组顺序 编辑→材料→工作平面→轴网→质量源→反应谱→时程函数→变换→编组；
  *     编组 / 变换是小按钮；
  *  ⑧ 连接三维显示中间有弹簧（linkDiagnostics.springSegments）；
  *  ⑨ 右栏分析页动作按钮常显最右、运行/删结果合并、没有删工况；属性/分析页无标题；
@@ -230,7 +230,7 @@ try {
   expect(tabs.indexOf('视图') < tabs.indexOf('钢结构'), '视图页在钢结构之前')
   // P349：定义之后、荷载之前是五个对象页签；空「指定」页不挂 DOM。
   const objectTitles = ['节点', '框架', '面', '体块', '连接']
-  const defineAt = tabs.indexOf('定义')
+  const defineAt = tabs.indexOf('编辑')
   const loadAt = tabs.indexOf('荷载')
   expect(
     defineAt >= 0 &&
@@ -345,19 +345,23 @@ try {
   await waitUntil(async () => (await readStore()).colorMode === 'group', '按组着色')
   expect((await readStore()).colorMode === 'group', 'P313-05 按组着色生效')
 
-  /* ─────────────── 6. 建模页：组顺序 / 小按钮 ─────────────── */
-  await selectTab('model')
-  const modelGroups = await groupLabels('model')
+  /* ─────────────── 6. 编辑页：合并建模组后的顺序 / 小按钮 ─────────────── */
+  await selectTab('define')
+  const modelGroups = await groupLabels('define')
   expect(
     JSON.stringify(modelGroups) ===
       JSON.stringify([
         '编辑',
+        '材料',
         '工作平面',
         '轴网',
+        '质量源',
+        '反应谱',
+        '时程函数',
         '变换',
         '编组',
       ]),
-    'P313-07 建模页组顺序与组名',
+    'P313-07 编辑页组顺序与组名',
     modelGroups.join(' / '),
   )
   expect(!modelGroups.includes('框架与面'), 'P313-07 不再有「框架与面」组名')

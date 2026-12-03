@@ -62,7 +62,7 @@ test('translate：缺参数保留占位符并记 missing-param（不静默变空
 test('translate：未知 locale（绕过类型的 JS 调用）不抛，按回退语言处理', () => {
   // 断言安全：故意构造类型层不允许的值，模拟绕过 TypeScript 的 JS 调用方。
   const bogus = 'fr-FR' as unknown as Locale
-  assert.equal(translate(bogus, 'ribbon.tab.file'), '文件')
+  assert.equal(translate(bogus, 'ribbon.tab.file'), '开始')
   assert.deepEqual(missingMessages(), [])
 })
 
@@ -111,7 +111,7 @@ test('resetI18n：清掉自定义注册与缺失记录，内置词条仍在', ()
 
   assert.deepEqual(missingMessages(), [])
   assert.equal(translate('zh-CN', 'tmp.key'), 'tmp.key', '自定义命名空间应被清掉')
-  assert.equal(translate('zh-CN', 'ribbon.tab.file'), '文件', '内置词条应保留')
+  assert.equal(translate('zh-CN', 'ribbon.tab.file'), '开始', '内置词条应保留')
 })
 
 test('missingMessages：返回快照，调用方改不动内部记录', () => {

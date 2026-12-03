@@ -437,7 +437,7 @@ test('功能区：apply 注册 struct.model.grid（同 id 占位仍在时显式�
   const grid = commands.find((command) => command.id === 'struct.model.grid')
   assert.ok(grid !== undefined, '应注册 struct.model.grid')
   assert.equal(grid.title(), translate('zh-CN', 'workbench.model.grid'))
-  assert.equal(grid.tab, 'model')
+  assert.equal(grid.tab, 'define')
   assert.equal(grid.group, 'generate')
   assert.equal(grid.groupLabel(), translate('zh-CN', 'workbench.group.generate'))
   assert.equal(grid.size, 'large')

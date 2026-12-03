@@ -352,7 +352,7 @@ try {
   const tabTitles = await page
     .locator('.bio-shell-ribbon-tab')
     .evaluateAll((tabs) => tabs.map((tab) => tab.textContent ?? ''))
-  const defineIndex = tabTitles.indexOf('定义')
+  const defineIndex = tabTitles.indexOf('编辑')
   const loadIndex = tabTitles.indexOf('荷载')
   const objectTitles = ['节点', '框架', '面', '体块', '连接']
   const objectIndexes = objectTitles.map((title) => tabTitles.indexOf(title))
@@ -366,7 +366,7 @@ try {
       loadIndex >= 0 &&
       objectIndexes.every((index, offset) => index === defineIndex + 1 + offset) &&
       loadIndex === objectIndexes.at(-1) + 1,
-    '① 对象页签顺序：节点 → 框架 → 面 → 体块 → 连接，位于定义与荷载之间',
+    '① 对象页签顺序：节点 → 框架 → 面 → 体块 → 连接，位于编辑与荷载之间',
     `${defineIndex} / ${objectIndexes.join(',')} / ${loadIndex}`,
   )
   expect(!tabTitles.includes('指定'), '① 空「指定」页签已从 DOM 消失', tabTitles.join(' / '))
@@ -379,9 +379,9 @@ try {
       .evaluateAll((labels) => labels.map((label) => label.textContent ?? ''))
   }
   expect(
-    JSON.stringify(objectLabels.nodes) === JSON.stringify(['节点']) &&
-      JSON.stringify(objectLabels.frames) === JSON.stringify(['框架', '截面']) &&
-      JSON.stringify(objectLabels.surfaces) === JSON.stringify(['面', '截面']) &&
+    JSON.stringify(objectLabels.nodes) === JSON.stringify(['节点与支座', '节点']) &&
+      JSON.stringify(objectLabels.frames) === JSON.stringify(['框架构件', '框架', '截面']) &&
+      JSON.stringify(objectLabels.surfaces) === JSON.stringify(['面构件', '面', '截面']) &&
       JSON.stringify(objectLabels.solids) === JSON.stringify(['体块']) &&
       JSON.stringify(objectLabels.links) === JSON.stringify(['连接']),
     '① 五个对象页签只显示对应分组（框架/面页签的「截面」组是定义入口）',
@@ -445,7 +445,7 @@ try {
   const readOnlyText = await propertiesText()
   expect(/端部释放/.test(readOnlyText) && /rz/.test(readOnlyText), '③ 属性面板只读显示端部释放值', readOnlyText.slice(0, 220))
 
-  await activateTab('model')
+  await activateTab('define')
   await clickCommand('struct.edit.undo')
   await page.waitForTimeout(700)
   const afterUndo = await documentNow()
