@@ -720,12 +720,6 @@ export function createApplyLoadCommands({
     const memberCount = Array.isArray(selectionSet.members) ? selectionSet.members.length : 0
     const nodeCount = Array.isArray(selectionSet.nodes) ? selectionSet.nodes.length : 0
     if (memberCount === 0 && nodeCount === 0) {
-      // 孤立节点是"选中了但明确不能施加"：说清原因，不退回笼统的"没有选中"。
-      if (state?.selection?.kind === 'isolated-node') {
-        return t('workbench.loads.target.isolated', {
-          index: String(Number(state.selection.id) + 1),
-        })
-      }
       return t('workbench.loads.selection.empty')
     }
     return noCompatibleSelectionText(type)

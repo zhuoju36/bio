@@ -21,11 +21,11 @@ import { createModelTreePanel, buildModelTree } from '../model-tree.js'
 import { createWorkbenchStore } from '../store.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
 import { createTestDialogUi } from './dialog-ui-stub.js'
-import { sampleDocument } from './fixtures.js'
+import { sampleDocumentV6, v7Fixture } from './fixtures.js'
 
 /** 在样例文档上补三个通用编组（两个显式 + 一个 resolved）与一个面构件。 */
-function groupingDocument() {
-  const document = sampleDocument()
+function groupingDocumentV6() {
+  const document = sampleDocumentV6()
   const surface = {
     id: 5,
     kind: 'surface',
@@ -68,6 +68,11 @@ function groupingDocument() {
       },
     ],
   }
+}
+
+/** 样例 v7 文档（由上面的 v6 形状直接构造）。 */
+function groupingDocument() {
+  return v7Fixture(groupingDocumentV6())
 }
 
 /** 带成员关系的文档（groupIds 只存在构件一侧）。 */
@@ -466,11 +471,16 @@ test('命令：锁定态 run 被拦住，零请求（source.saveGroup 一次都�
 /* ───────────────── P7.4：编组含连接与节点引用 ───────────────── */
 
 /** 在 documentWithMembers 上给组 50 加一条连接（id 70）与两个节点引用。 */
+/** 带连接成员与节点成员的文档（v7：Link 在 members，节点成员是 jointIds）。 */
 function documentWithLinksAndNodes() {
-  const document = documentWithMembers()
-  return {
-    ...document,
+  const v6 = groupingDocumentV6()
+  return v7Fixture({
+    ...v6,
     nextId: 80,
+    // 构件侧的 groupIds 先写进 v6 形状，连接成员同理；v7Fixture 统一换算。
+    members: v6.members.map((member) =>
+      member.id === 1 || member.id === 2 ? { ...member, groupIds: [50] } : member,
+    ),
     links: [
       {
         id: 70,
@@ -482,12 +492,10 @@ function documentWithLinksAndNodes() {
         groupIds: [50],
       },
     ],
-    groups: document.groups.map((group) =>
-      group.id === 50
-        ? { ...group, nodeRefs: [[0, 0, 0], [0, 0, 6]] }
-        : group,
+    groups: v6.groups.map((group) =>
+      group.id === 50 ? { ...group, nodeRefs: [[0, 0, 0], [0, 0, 6]] } : group,
     ),
-  }
+  })
 }
 
 test('store：groupLinks / groupNodeRefs / groupReferenceCounts 分别计数', () => {
@@ -522,13 +530,14 @@ test('模型树：编组行显示成员总数 = 构件 + 连接 + 节点，并�
 
 test('属性面板：编组分类计数含连接与节点，节点行给悬空数', () => {
   const document = documentWithLinksAndNodes()
-  // 把第二个节点引用改成一个几何里不存在的坐标：应计为 1 个悬空。
+  // 把第二个节点引用改成一个不存在的 joint：应计为 1 个悬空。
+  const firstJoint = document.joints.find(
+    (joint) => joint.coords[0] === 0 && joint.coords[1] === 0 && joint.coords[2] === 0,
+  ).id
   const withDangling = {
     ...document,
     groups: document.groups.map((group) =>
-      group.id === 50
-        ? { ...group, nodeRefs: [[0, 0, 0], [1, 2, 3]] }
-        : group,
+      group.id === 50 ? { ...group, jointIds: [firstJoint, 99999] } : group,
     ),
   }
   const properties = buildProperties({

@@ -21,7 +21,7 @@
 
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
-import { derivedNodesOf } from './nodes.js'
+import { documentNodesOf } from './nodes.js'
 import { openArrayDialog } from './array-dialog.js'
 import { openCloneDialog } from './clone-dialog.js'
 import { openMirrorDialog } from './mirror-dialog.js'
@@ -109,7 +109,7 @@ export function createTransformCommands({ api, source, store }) {
     // （否则会打开一个对空集合的变换面板）。
     const ids = new Set(selectedNodeIds())
     if (ids.size === 0) return false
-    return derivedNodesOf(store.state.document).nodes.some((node) => ids.has(node.id))
+    return documentNodesOf(store.state.document).nodes.some((node) => ids.has(node.id))
   }
   const canTransform = () => typeof source?.transform === 'function' && hasSelection()
   /** 复制：只认构件 / 连接（节点不是文档实体，复制节点没有意义）。 */

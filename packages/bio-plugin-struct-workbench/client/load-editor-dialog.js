@@ -57,8 +57,8 @@
  * 界面上把它们**显式标注为不可用并说明修法**（先把构件在跨中打断），
  * 而不是悄悄映射到 i 端——那会让用户以为荷载施加在了跨中。
  *
- * 派生结点 / 支座选中可以映射到构件端点；**孤立节点 `isolatedNodes` 不进分析 IR**，
- * 本对话框明确说"不能施加节点荷载"，不给假入口（见 `load-target.js`）。
+ * 结点 / 支座选中可以映射到构件端点；**没有构件引用的 joint（孤立结点）不进
+ * 分析 IR**，本对话框明确说"不能施加节点荷载"，不给假入口（见 `load-target.js`）。
  */
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
@@ -66,7 +66,13 @@ import { t } from './i18n.js'
 import { resolveConfirm } from './dialog-confirm.js'
 
 import { memberKindLabel, sectionLabel } from './labels.js'
-import { memberAnchorPoints, membersById, nodeKey } from './nodes.js'
+import {
+  anchorByJointOf,
+  jointIdAtPoint,
+  memberEndpointPoints,
+  membersById,
+  nodeKey,
+} from './nodes.js'
 import {
   LOAD_TYPE_LABELS,
   LOAD_TYPE_VALUES,
@@ -75,7 +81,6 @@ import {
   countSelection,
   endLabelKey,
   endpointAnchorsAt,
-  endpointPointOf,
   loadApplyTitle,
   loadTypeLabel,
   memberAcceptsLoad,
@@ -285,7 +290,7 @@ export function spanComponentUnit(key) {
  * 目标构件上换算成比例；预览会按各杆分别显示坐标。返回 `undefined` 表示
  * 读不出（由校验行给出可操作原因）。
  */
-export function spanPositionOf(draft, member) {
+export function spanPositionOf(document, draft, member) {
   const atText = String(draft.at ?? '').trim()
   if (atText !== '') {
     const at = parseOptionalNumber(atText)
@@ -295,15 +300,15 @@ export function spanPositionOf(draft, member) {
   if (distanceText === '') return undefined
   const distance = parseOptionalNumber(distanceText)
   if (distance === undefined) return undefined
-  const length = memberLength(member)
+  const length = memberLength(document, member)
   if (length === undefined || length <= 0) return undefined
   return distance / length
 }
 
 /** 比例位置 → 构件上的坐标（线性插值；端点外不裁剪，由校验负责）。 */
-export function spanPointOf(member, at) {
-  const anchors = memberAnchorPoints(member)
-  if (anchors === undefined || anchors.length !== 2) return undefined
+export function spanPointOf(document, member, at) {
+  const anchors = memberEndpointPoints(document, member)
+  if (anchors === undefined) return undefined
   const [start, finish] = anchors
   if (start === undefined || finish === undefined) return undefined
   return [
@@ -371,27 +376,18 @@ export function blankLoadDraft(overrides = {}) {
 }
 
 /**
- * 构件长度（多段控制点按折线长度求和；无法计算返回 undefined）。
+ * 构件长度（v7 由两端 joint 坐标量得；无法计算返回 undefined）。
  *
- * 体块没有"杆长"：它的端部锚点是两个对角顶点，量出来的是对角线。这里显式
+ * 体块没有"杆长"：它的端部 joint 是两个对角顶点，量出来的是对角线。这里显式
  * 返回 `undefined`（目标描述会显示 `L=?`，而不是一个错误长度）。
  */
-export function memberLength(member) {
+export function memberLength(document, member) {
   if (member?.kind === 'solid') return undefined
-  const points = Array.isArray(member?.points) ? member.points : []
-  let length = 0
-  for (let index = 1; index < points.length; index += 1) {
-    const a = points[index - 1]
-    const b = points[index]
-    if (!Array.isArray(a) || !Array.isArray(b)) return undefined
-    const dx = b[0] - a[0]
-    const dy = b[1] - a[1]
-    const dz = b[2] - a[2]
-    const step = Math.hypot(dx, dy, dz)
-    if (!Number.isFinite(step)) return undefined
-    length += step
-  }
-  return points.length >= 2 ? length : undefined
+  const points = memberEndpointPoints(document, member)
+  if (points === undefined) return undefined
+  const [start, finish] = points
+  if (start === undefined || finish === undefined) return undefined
+  return Math.hypot(finish[0] - start[0], finish[1] - start[1], finish[2] - start[2])
 }
 
 /** 目标描述：`构件 #12（梁 300×600，L=6.000 m）`；体块给顶点数（没有杆长 / 截面）。 */
@@ -400,11 +396,12 @@ export function describeTarget(document, member) {
   const id = member.id
   const kind = memberKindLabel(member)
   if (member.kind === 'solid') {
-    const vertices = Array.isArray(member.vertices) ? member.vertices : []
-    return `构件 #${String(id)}（${kind}，${String(vertices.length)} 顶点）`
+    // v7 的顶点个数 = `member.joints` 长度。
+    const vertices = Array.isArray(member.joints) ? member.joints.length : 0
+    return `构件 #${String(id)}（${kind}，${String(vertices)} 顶点）`
   }
   const section = sectionLabel(document, member)
-  const length = memberLength(member)
+  const length = memberLength(document, member)
   const lengthText =
     length === undefined ? 'L=?' : `L=${Number(length.toPrecision(4)).toFixed(3)} m`
   return `构件 #${String(id)}（${kind} ${section}，${lengthText}）`
@@ -474,8 +471,16 @@ export function fromSIValue(type, value) {
  * 无法解释的字段原样留空：编辑一条坏荷载时用户至少能看到"它坏了"，
  * 而不是被替换成一条看起来正常的默认荷载。
  */
-export function draftFromLoad(patternId, loadIndex, load) {
+export function draftFromLoad(document, patternId, loadIndex, load) {
   if (load === null || typeof load !== 'object') return blankLoadDraft({ patternId, loadIndex })
+  // v7 的结点荷载 / 强制位移锚 joint；编辑端点仍收 v6 的 member + end。
+  const anchorOf = () => {
+    if (load.kind !== 'nodal' && load.kind !== 'displacement') return undefined
+    if (Number.isFinite(load.member)) {
+      return { memberId: load.member, end: load.end === 'j' ? 'j' : 'i' }
+    }
+    return anchorByJointOf(document).get(load.joint)
+  }
   if (load.kind === 'nodal') {
     // 重力形式：方向与 q 一起回填，编辑时能直接看到"正值向下"，不要把 q 丢掉。
     if (load.direction === 'gravity') {
@@ -483,8 +488,8 @@ export function draftFromLoad(patternId, loadIndex, load) {
         patternId,
         loadIndex,
         type: 'nodal',
-        memberId: load.member ?? '',
-        end: load.end === 'j' ? 'j' : 'i',
+        memberId: anchorOf()?.memberId ?? '',
+        end: anchorOf()?.end ?? 'i',
         coordinate: 'gravity',
         component: 'fz',
         value:
@@ -499,8 +504,8 @@ export function draftFromLoad(patternId, loadIndex, load) {
       patternId,
       loadIndex,
       type: 'nodal',
-      memberId: load.member ?? '',
-      end: load.end === 'j' ? 'j' : 'i',
+      memberId: anchorOf()?.memberId ?? '',
+      end: anchorOf()?.end ?? 'i',
       coordinate: 'global',
       component: key ?? 'fz',
       value: key === undefined ? '' : fromSIValue('nodal', components[key]),
@@ -556,8 +561,8 @@ export function draftFromLoad(patternId, loadIndex, load) {
       patternId,
       loadIndex,
       type: 'displacement',
-      memberId: load.member ?? '',
-      end: load.end === 'j' ? 'j' : 'i',
+      memberId: anchorOf()?.memberId ?? '',
+      end: anchorOf()?.end ?? 'i',
       ux: componentText('ux'),
       uy: componentText('uy'),
       uz: componentText('uz'),
@@ -698,7 +703,8 @@ export function loadDraftErrors(draft, document, options = {}) {
     // 面编号范围由**体块顶点数**决定（8 → hex8 6 面、4 → tet4 4 面）；与
     // 服务端 `checkFacePressureLoad` 同一套判据，但这里是即时反馈。
     if (member !== undefined && member.kind === 'solid') {
-      const vertices = Array.isArray(member.vertices) ? member.vertices : []
+      // v7：体块顶点个数 = `member.joints` 长度。
+      const vertices = Array.isArray(member.joints) ? member.joints : []
       const faceCount = vertices.length === 8 ? 6 : vertices.length === 4 ? 4 : undefined
       const face = parseOptionalNumber(String(draft.face ?? ''))
       if (faceCount === undefined) {
@@ -2711,21 +2717,12 @@ export function openLoadEditorDialog(api, options = {}) {
                 : [],
           }
         : { members: [], nodes: [] }
-  /**
-   * 孤立节点（`isolatedNodes` 的下标，0 合法）：它不进分析 IR，不能作为结点
-   * 荷载锚点。`selectionSet` 里没有它（视口广播把 members / nodes 与 isolated
-   * 分开），所以单独记下来，摘要里给一句"为什么不能施加"。
-   */
-  const isolatedSelection =
-    options.target?.kind === 'isolated-node' && Number.isInteger(Number(options.target.id))
-      ? Number(options.target.id)
-      : undefined
   // 编辑既有荷载：目标就是那条荷载引用的构件，与当前选择无关。
   const targetResolution = editingInitial
     ? { memberId: '', end: 'i', note: '', problem: '' }
     : { memberId: '', end: 'i', note: '', problem: '' }
   let draft = editingInitial
-    ? draftFromLoad(options.initial.patternId, options.initial.loadIndex, options.initial.load)
+    ? draftFromLoad(document_, options.initial.patternId, options.initial.loadIndex, options.initial.load)
     : blankLoadDraft({
         patternId: initialPatternId,
         type: initialType,
@@ -3363,12 +3360,7 @@ export function openLoadEditorDialog(api, options = {}) {
       nodes: String(counts.nodes),
     })
     if (resolved.compatible === 0) {
-      // 孤立节点的原因比"没有兼容对象"具体：明确说它不进分析 IR、不给假入口。
-      const reason =
-        isolatedSelection === undefined
-          ? resolved.reason
-          : t('workbench.loads.target.isolated', { index: String(isolatedSelection + 1) })
-      selectionSummary.textContent = `${t('workbench.loads.selection.title')}：${countsText} → ${reason}`
+      selectionSummary.textContent = `${t('workbench.loads.selection.title')}：${countsText} → ${resolved.reason}`
       selectionDetail.textContent = resolved.skippedReasons.join(' ')
       selectionDetail.dataset.tone = 'error'
       return
@@ -3406,32 +3398,23 @@ export function openLoadEditorDialog(api, options = {}) {
       }
     }
     for (const memberId of resolved.targets.surfaceIds) keys.add(`member:${String(memberId)}`)
-    // 节点目标在服务端解析成锚点；客户端按坐标找规范锚点，口径与 load-target 一致。
+    // 节点目标在服务端解析成锚点；客户端用 v7 的 joint → 归一化锚做同一换算。
     for (const point of resolved.targets.joints) {
-      const key = nodeKey(point)
-      const members = Array.isArray(document_?.members) ? document_.members : []
-      for (const member of members) {
-        const anchors = memberAnchorPoints(member)
-        if (anchors === undefined || anchors.length === 0) continue
-        const first = anchors[0]
-        const last = anchors[anchors.length - 1]
-        if (first !== undefined && nodeKey(first) === key) {
-          keys.add(`member:${String(member.id)}:end:i`)
-          break
-        }
-        if (last !== undefined && nodeKey(last) === key) {
-          keys.add(`member:${String(member.id)}:end:j`)
-          break
-        }
-      }
+      const jointId = jointIdAtPoint(document_, point)
+      const anchor = jointId === undefined ? undefined : anchorByJointOf(document_).get(jointId)
+      if (anchor !== undefined) keys.add(`member:${String(anchor.memberId)}:end:${anchor.end}`)
     }
     let count = 0
     for (const load of Array.isArray(pattern.loads) ? pattern.loads : []) {
       if (load?.kind !== loadKind) continue
-      const key =
-        load.kind === 'nodal' || load.kind === 'displacement'
-          ? `member:${String(load.member)}:end:${load.end}`
-          : `member:${String(load.member)}`
+      let key
+      if (load.kind === 'nodal' || load.kind === 'displacement') {
+        const anchor = anchorByJointOf(document_).get(load.joint)
+        if (anchor === undefined) continue
+        key = `member:${String(anchor.memberId)}:end:${anchor.end}`
+      } else {
+        key = `member:${String(load.member)}`
+      }
       if (keys.has(key)) count += 1
     }
     return count
@@ -3452,7 +3435,7 @@ export function openLoadEditorDialog(api, options = {}) {
             ? resolvedSelection.targets.surfaceIds[0]
             : ''
     const member = membersById(document_).get(firstId)
-    const length = memberLength(member)
+    const length = memberLength(document_, member)
     const q1 = toSILineLoad(draft.value)
     const q2Text = String(draft.value2 ?? '')
     const q2 = q2Text.trim() === '' ? q1 : toSILineLoad(q2Text)
@@ -3500,16 +3483,16 @@ export function openLoadEditorDialog(api, options = {}) {
         )
         continue
       }
-      const at = spanPositionOf(draft, member)
+      const at = spanPositionOf(document_, draft, member)
       if (at === undefined) {
         lines.push(t('workbench.loads.span.no-position'))
         continue
       }
-      const point = spanPointOf(member, at)
+      const point = spanPointOf(document_, member, at)
       if (point === undefined) continue
-      const anchors = memberAnchorPoints(member)
+      const anchors = memberEndpointPoints(document_, member)
       const start = anchors?.[0]
-      const finish = anchors?.[anchors.length - 1]
+      const finish = anchors?.[1]
       const atStart = start !== undefined && nodeKey(point) === nodeKey(start)
       const atFinish = finish !== undefined && nodeKey(point) === nodeKey(finish)
       const componentsText = spanComponentsText()
@@ -3524,7 +3507,9 @@ export function openLoadEditorDialog(api, options = {}) {
         )
         continue
       }
-      const existing = endpointAnchorsAt(document_, point)
+      const existingJoint = jointIdAtPoint(document_, point)
+      const existing =
+        existingJoint === undefined ? [] : endpointAnchorsAt(document_, existingJoint)
       if (existing.length > 0) {
         lines.push(
           t('workbench.loads.span.preview-reuse', {
@@ -3849,7 +3834,7 @@ export function openLoadEditorDialog(api, options = {}) {
             ? [...resolvedSelection.targets.memberIds]
             : []
           const firstMember = membersById(document_).get(memberIds[0])
-          const at = spanPositionOf(draft, firstMember)
+          const at = spanPositionOf(document_, draft, firstMember)
           if (at === undefined || memberIds.length === 0) {
             result = {
               ok: false,

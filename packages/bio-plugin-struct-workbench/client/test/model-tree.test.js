@@ -960,21 +960,28 @@ test('模型树：支座行带 id 与删除对象；选中时带 selected 标记
   assert.match(supports[0].detail, /构件 #1/)
 })
 
-test('模型树：孤立节点进「节点」组（下标 0 合法），不冒充派生结点', () => {
+test('模型树：无构件引用的 joint 进「节点」组并标为孤立（行仍是 node）', () => {
+  const document = sampleDocumentWithSupportsAndNodes()
+  // v7：孤立结点就是没有构件引用的 joint，有自己的持久 id，不再按下标选。
+  const isolatedPoint = document.joints.find(
+    (joint) => joint.coords[0] === 12 && joint.coords[1] === 0 && joint.coords[2] === 0,
+  )
+  assert.ok(isolatedPoint, '夹具应有一个孤立 joint')
   const model = buildModelTree({
-    document: sampleDocumentWithSupportsAndNodes(),
-    selection: { kind: 'isolated-node', id: 1 },
+    document,
+    selection: { kind: 'node', id: isolatedPoint.id },
   })
   const nodes = groupOf(model, 'nodes').items
-  const isolated = nodes.filter((item) => item.kind === 'isolated')
-  assert.equal(isolated.length, 2)
-  assert.deepEqual(isolated.map((item) => item.index), [0, 1])
-  assert.equal(isolated[0].label, '孤立节点 #1')
-  assert.equal(isolated[1].selected, true, '下标 1 的孤立节点应高亮')
-  assert.equal(nodes.filter((item) => item.kind === 'isolated')[0].selected, false)
-  // 派生结点仍在，且计数是两者之和。
-  assert.ok(nodes.some((item) => item.kind === 'node'))
+  // 结点组 = document.joints（全部），孤立行只是其中没有构件引用的那些。
+  assert.equal(nodes.length, document.joints.length)
   assert.equal(groupOf(model, 'nodes').count, nodes.length)
+  const isolated = nodes.filter((item) => item.isolated === true)
+  assert.equal(isolated.length, 2)
+  // 删除仍走 v6 编辑端点的 isolatedNodes 下标（按坐标排序）。
+  assert.deepEqual(isolated.map((item) => item.index), [0, 1])
+  assert.equal(isolated[1].selected, true, '按 joint id 选中的行应高亮')
+  assert.equal(isolated[0].selected, false)
+  assert.equal(isolated[0].label, `#${String(isolated[0].id)}`)
 })
 
 test('面板：点击支座行 → 选中支座；行内「删除」→ 二次确认后派发 bio:struct-support-delete', async () => {
@@ -1029,19 +1036,25 @@ test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 b
     store.setDocument(sampleDocumentWithSupportsAndNodes())
     const { container, unmount } = mountTree(store)
     click(findElement(container, 'groupHeader', 'nodes'))
-    const rows = collectElements(container, (element) => element.dataset.itemKind === 'isolated')
-    assert.equal(rows.length, 2)
-    click(rows[0])
-    assert.deepEqual(store.state.selection, { kind: 'isolated-node', id: 0 })
+    // 孤立行仍是 node 行，识别靠行内的 delete-isolated 动作（只有孤立 joint 有）。
+    const actions = collectElements(
+      container,
+      (element) => element.dataset.action === 'delete-isolated',
+    )
+    assert.equal(actions.length, 2)
+    const row = actions[0].parentNode ?? actions[0]
+    // 点行 → 选中该 joint（持久 id），不再是 isolated-node 下标。
+    click(row)
+    assert.equal(store.state.selection?.kind, 'node')
+    assert.ok(Number.isInteger(store.state.selection?.id))
 
-    const action = collectElements(rows[0], (element) => element.dataset.action === 'delete-isolated')[0]
-    assert.ok(action, '孤立节点行右侧应有删除动作')
-    rows[0].dispatch('click', { target: action, stopPropagation() {} })
+    row.dispatch('click', { target: actions[0], stopPropagation() {} })
     await flushTree()
     assert.equal(asked.length, 1)
     assert.match(asked[0], /确定删除孤立节点 1/)
     const deletes = events.filter((event) => event.type === 'bio:struct-isolated-node-delete')
     assert.equal(deletes.length, 1)
+    // 编辑端点仍收 v6 的 isolatedNodes 下标；这里验证换算到 0。
     assert.equal(deletes[0].detail.index, 0)
     unmount()
   } finally {

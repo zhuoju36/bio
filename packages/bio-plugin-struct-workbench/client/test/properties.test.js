@@ -11,12 +11,15 @@ import {
   sectionDimensions,
 } from '../properties.js'
 import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
+import { toDisplayPoint } from '../units.js'
 import { renderDom } from '../vdom.js'
 import {
   MATERIAL_C30,
   SECTION_LIBRARY,
   SECTION_RECT,
   sampleDocument,
+  sampleDocumentV6,
+  v7Fixture,
 } from './fixtures.js'
 
 /** 取一行字段值；没有该行返回 undefined（让"少一行"也能被断言出来）。 */
@@ -365,6 +368,42 @@ test('属性：选中杆件时 β / 偏心只读回显局部值，没有输入�
   assert.equal(editControls(root).length, 0)
 })
 
+test('属性：选中的 joint 显示结点坐标与引用计数（v7 joints 一等实体）', () => {
+  const document = sampleDocument()
+  // [0,0,4]：构件 1 的 j 端 + 构件 3 的 i 端 → 关联 2 根构件。
+  const joint = document.joints.find(
+    (candidate) =>
+      candidate.coords[0] === 0 && candidate.coords[1] === 0 && candidate.coords[2] === 4,
+  )
+  assert.ok(joint, '夹具里应有 [0,0,4] 这个 joint')
+  const properties = buildProperties({
+    document,
+    selection: { kind: 'node', id: joint.id },
+  })
+  assert.equal(properties.empty, false)
+  const rows = new Map(properties.rows.map((row) => [row.label, row.value]))
+  assert.equal(
+    rows.get(t('workbench.coordinates')),
+    `${toDisplayPoint(joint.coords)} m`,
+    '属性面板必须直接显示 document.joints 里的坐标',
+  )
+  assert.equal(rows.get(t('workbench.node-members')), t('workbench.count-roots', { count: 2 }))
+  assert.equal(rows.get(t('workbench.node-supports')), t('workbench.count-items', { count: 0 }))
+  // 孤立 joint：没有构件引用，仍显示坐标（用户要能确认自己点画在哪）。
+  const isolatedId = document.joints.length + 1
+  const withIsolated = {
+    ...document,
+    joints: [...document.joints, { id: isolatedId, coords: [7, 0, 0] }],
+  }
+  const isolated = buildProperties({
+    document: withIsolated,
+    selection: { kind: 'node', id: isolatedId },
+  })
+  const isolatedRows = new Map(isolated.rows.map((row) => [row.label, row.value]))
+  assert.equal(isolatedRows.get(t('workbench.coordinates')), `${toDisplayPoint([7, 0, 0])} m`)
+  assert.equal(isolatedRows.get(t('workbench.node-members')), t('workbench.count-roots', { count: 0 }))
+})
+
 test('属性：板 / 墙不出现 β / 偏心两行（schema 对它们报错）', () => {
   const document = sampleDocument()
   document.members[2] = { ...document.members[2], kind: 'surface' }
@@ -383,22 +422,25 @@ test('属性：板 / 墙不出现 β / 偏心两行（schema 对它们报错）'
 })
 
 test('属性：几何 / β 变化后反算按当前局部轴显示（照实反算，不折成 0）', () => {
-  const document = sampleDocument()
-  const horizontal = { ...document.members[2], offsets: { i: [0, 0, -0.1] } }
-  // 同一根构件改成竖向：全局 −Z 在当前局部系里是 x = −0.1（照实反算，不是 0）。
-  const vertical = { ...horizontal, points: [[0, 0, 0], [0, 0, 4]] }
+  // v7 的几何来自 joints：先在 v6 形状里把构件 3 改成竖向并加全局偏心，
+  // 再整体构造成 v7（直接改 v7 成员的 points 不会改变 joint 坐标）。
+  const base = sampleDocumentV6()
+  const document = v7Fixture({
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 3
+        ? { ...member, points: [[0, 0, 0], [0, 0, 4]], offsets: { i: [0, 0, -0.1] } }
+        : member,
+    ),
+  })
+  const vertical = document.members.find((member) => member.id === 3)
   const orientation = buildMemberOrientation({ document }, vertical)
   assert.ok(orientation)
+  // 竖向柱：局部 e1 = +Z，全局 −Z 在局部系里是 x = −0.1。
   assert.ok(Math.abs(orientation.local.i[0] + 0.1) < 1e-12, JSON.stringify(orientation.local.i))
   assert.ok(Math.abs(orientation.local.i[2]) < 1e-12)
 
-  const properties = buildProperties({
-    document: {
-      ...document,
-      members: document.members.map((member) => (member.id === 3 ? vertical : member)),
-    },
-    selection: { kind: 'member', id: 3 },
-  })
+  const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
   assert.match(
     properties.rows.find((row) => row.label === t('workbench.offset'))?.value ?? '',
     /i \(-100, 0, 0\) mm/,

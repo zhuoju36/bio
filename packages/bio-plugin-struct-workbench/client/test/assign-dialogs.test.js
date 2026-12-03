@@ -285,7 +285,7 @@ test('局部轴对话框：多根不同朝向构件 → updates 逐根换算成�
 
 test('局部轴：orientationUpdates 纯函数按新 β 换算，零偏心写 null', () => {
   const document = sampleDocument()
-  const vertical = orientationUpdates([document.members[0]], {
+  const vertical = orientationUpdates(document, [document.members[0]], {
     betaRadians: 0,
     local: { i: [0, 0, -0.1], j: [0, 0, 0] },
   })
@@ -293,7 +293,7 @@ test('局部轴：orientationUpdates 纯函数按新 β 换算，零偏心写 nu
   // 竖向柱：局部 e1 = +Z，局部 z 对应全局 Y；只验证分量有限且非零。
   assert.ok(vertical.updates[0].member.offsets.i.some((value) => Math.abs(value) > 0))
 
-  const cleared = orientationUpdates([document.members[2]], {
+  const cleared = orientationUpdates(document, [document.members[2]], {
     betaRadians: 0,
     local: { i: [0, 0, 0], j: [0, 0, 0] },
   })
