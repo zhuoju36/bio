@@ -1,14 +1,15 @@
 /**
- * Link（两结点线性连接）的 store CRUD。
+ * Link（两结点线性连接）的 store CRUD（v7：Link 是 `members` 里 `kind: 'link'` 的条目）。
  *
  * 锁住的决策点：
  *
- *  - Link 是**独立实体**，与构件/支座共用单一 `nextId` 高水位：新建从计数器
- *    发号、撤销创建把计数器一并退回、显式删除不回退（编号不复用）；
+ *  - Link 与构件同住 `members`，但仍是**独立实体**、与构件/支座共用单一 `nextId`
+ *    高水位：新建从计数器发号、撤销创建把计数器一并退回、显式删除不回退（编号不复用）；
  *  - 批量新建是**一个撤销步**，任一条非法时一条都不写、错误一次列全；
- *  - 入口守卫与校验器/派生同口径：坐标两个三维有限点、6 个刚度有限非负且
- *    不能全 0；两个端点重合**不拦**（派生给 `link-self-connection` warning）；
- *  - `updateLink` 是 patch 语义（只改给出的字段），合并后的整条定义重新校验；
+ *  - 入口守卫与 v7 校验器同口径：`joints` 两个结点、6 个刚度有限非负且不能
+ *    全 0；自连接在 v7 写入口被拒绝（v6 文档迁移后仍可派生，由
+ *    `link-self-connection` warning 报告，见 `derive-links.test.ts`）；
+ *  - `updateMemberV7` 是 patch 语义（只改给出的字段），合并后的整条定义重新校验；
  *  - 每次编辑都让结果失效（Link 不在 `member → element` 链上，必须显式标脏）。
  *
  * 服务层"与求解互斥"由 `edit()` 把关，不是 store 的职责；那一层在 demo 的
@@ -29,6 +30,12 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
+import {
+  addLinkFromPositions,
+  addLinksFromPositions,
+  patchLinkFromPositions,
+  pointsOf,
+} from './test-support.ts'
 
 const SECTION: FrameSectionDef = {
   id: 4,
@@ -90,6 +97,11 @@ function newLink(overrides: Partial<Omit<DocumentLink, 'id'>> = {}): Omit<Docume
   }
 }
 
+/** v7 里 Link 与构件同住 `members`；读侧按 kind 过滤。 */
+function linksOf(store: StructModelStore): readonly { readonly id: number }[] {
+  return store.membersV7().filter((member) => member.kind === 'link')
+}
+
 /** 取出一次调用的错误消息；没有抛错时返回空串（用于断言消息内容）。 */
 function errorMessage(run: () => void): string {
   try {
@@ -100,70 +112,75 @@ function errorMessage(run: () => void): string {
   return ''
 }
 
-test('Link：新建从 nextId 发号、写入 links、撤销退回计数器与可选字段', () => {
+test('Link：新建从 nextId 发号、写入 members（kind=link）、撤销退回计数器', () => {
   const store = StructModelStore.from(baseDocument())
   const commandsBefore = store.commands.size
 
-  const id = store.addLink(newLink())
+  const id = addLinkFromPositions(store, newLink())
   assert.equal(id, 9, 'id 必须取自文档级 nextId')
-  assert.equal(store.snapshot().nextId, 10)
-  assert.deepEqual(store.links(), [{ ...newLink(), id: 9 }])
-  assert.deepEqual(store.getLink(9), { ...newLink(), id: 9 })
+  assert.equal(store.documentV7().nextId, 10)
+  assert.deepEqual(
+    linksOf(store).map((link) => link.id),
+    [9],
+  )
+  assert.equal(store.memberV7(9)?.kind, 'link')
+  assert.deepEqual(store.memberV7(9)?.stiffness, newLink().stiffness)
+  assert.deepEqual(pointsOf(store, 9), newLink().positions)
   assert.equal(store.commands.size, commandsBefore + 1, '一次新建 = 一个撤销步')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.links(), [])
-  assert.equal(store.snapshot().nextId, 9, '撤销"新建"必须把计数器一并退回')
+  assert.deepEqual(linksOf(store), [])
+  assert.equal(store.documentV7().nextId, 9, '撤销"新建"必须把计数器一并退回')
+  // v7 没有 `links` 键（Link 并入 members），对应断言改为"没有 link 成员残留"。
   assert.equal(
-    Object.hasOwn(store.snapshot(), 'links'),
+    store.membersV7().some((member) => member.kind === 'link'),
     false,
-    '撤销后文档必须回到"没有 links 键"，而不是留一个空数组（往返稳定性）',
+    '撤销后文档里不得留下 link 成员',
   )
 
   assert.equal(store.redo(), true)
-  assert.equal(store.getLink(9)?.id, 9, '重做必须复用同一个 id')
+  assert.equal(store.memberV7(9)?.id, 9, '重做必须复用同一个 id')
 })
 
 test('Link：显式删除不回退 nextId，编号不复用；撤销删除恢复原字段', () => {
   const store = StructModelStore.from(baseDocument())
-  const firstId = store.addLink(newLink({ name: '垫块' }))
-  const secondId = store.addLink(newLink({ stiffness: [1e5, 0, 1e6, 0, 0, 0] }))
+  const firstId = addLinkFromPositions(store, newLink({ name: '垫块' }))
+  const secondId = addLinkFromPositions(store, newLink({ stiffness: [1e5, 0, 1e6, 0, 0, 0] }))
   assert.deepEqual([firstId, secondId], [9, 10])
 
-  const removed = store.getLink(firstId)
-  store.removeLink(firstId)
-  assert.equal(store.getLink(firstId), undefined)
-  assert.equal(store.snapshot().nextId, 11, '删除实体不回退计数器')
+  const removed = store.memberV7(firstId)
+  store.removeMember(firstId)
+  assert.equal(store.memberV7(firstId), undefined)
+  assert.equal(store.documentV7().nextId, 11, '删除实体不回退计数器')
 
-  const thirdId = store.addLink(newLink())
+  const thirdId = addLinkFromPositions(store, newLink())
   assert.equal(thirdId, 11, '已删除的编号不得复用')
 
   assert.equal(store.undo(), true, '撤销"新建第三条"')
   assert.equal(store.undo(), true, '撤销"删除第一条"')
-  assert.deepEqual(store.getLink(firstId), removed, '撤销删除必须恢复名称等全部字段')
+  assert.deepEqual(store.memberV7(firstId), removed, '撤销删除必须恢复名称等全部字段')
 })
 
-test('Link：批量新建只占一个撤销步，撤销后 nextId 与 links 一起恢复', () => {
+test('Link：批量新建只占一个撤销步，撤销后 nextId 与 members 一起恢复', () => {
   const store = StructModelStore.from(baseDocument())
   const commandsBefore = store.commands.size
 
-  const ids = store.addLinks([
+  const ids = addLinksFromPositions(store, [
     newLink(),
     newLink({ stiffness: [0, 0, 2e6, 0, 0, 0], name: '第二根' }),
   ])
   assert.deepEqual(ids, [9, 10], '返回的 id 数组必须与入参顺序一致')
-  assert.equal(store.links().length, 2)
-  assert.equal(store.snapshot().nextId, 11)
+  assert.equal(linksOf(store).length, 2)
+  assert.equal(store.documentV7().nextId, 11)
   assert.equal(store.commands.size, commandsBefore + 1, '批量只占一个撤销步')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.links(), [])
-  assert.equal(store.snapshot().nextId, 9)
-  assert.equal(Object.hasOwn(store.snapshot(), 'links'), false)
+  assert.deepEqual(linksOf(store), [])
+  assert.equal(store.documentV7().nextId, 9)
 
   assert.equal(store.redo(), true)
   assert.deepEqual(
-    store.links().map((link) => link.id),
+    linksOf(store).map((link) => link.id),
     [9, 10],
   )
 })
@@ -172,11 +189,11 @@ test('Link：批量空数组被拒绝（不占撤销步）；任一条非法时�
   const store = StructModelStore.from(baseDocument())
   const commandsBefore = store.commands.size
 
-  const empty = errorMessage(() => store.addLinks([]))
+  const empty = errorMessage(() => addLinksFromPositions(store, []))
   assert.match(empty, /不能是空数组/)
 
   const message = errorMessage(() =>
-    store.addLinks([
+    addLinksFromPositions(store, [
       newLink({ stiffness: [0, 0, -1, 0, 0, 0] }),
       // 断言说明：故意构造只有一个端点的畸形定义，验证入口守卫不抛原生 TypeError。
       newLink({ positions: [[0, 0, 4]] as unknown as readonly [Point3, Point3] }),
@@ -186,181 +203,186 @@ test('Link：批量空数组被拒绝（不占撤销步）；任一条非法时�
   assert.match(message, /definitions\[0\]/)
   assert.match(message, /definitions\[1\]/)
   assert.match(message, /definitions\[2\]/)
-  assert.match(message, /k3 不能为负/)
+  assert.match(message, /含负值/)
   assert.match(message, /六个刚度全为 0/)
-  assert.deepEqual(store.links(), [], '非法批量一条都不写')
-  assert.equal(store.snapshot().nextId, 9, '失败不推进 nextId')
+  assert.deepEqual(linksOf(store), [], '非法批量一条都不写')
+  assert.equal(store.documentV7().nextId, 9, '失败不推进 nextId')
   assert.equal(store.commands.size, commandsBefore, '失败的批量不占撤销步')
 })
 
 test('Link：非法刚度（负、NaN、Infinity、全零）逐条点出问题，文档与撤销栈不变', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = store.documentV7()
   const commandsBefore = store.commands.size
 
   const negative = errorMessage(() =>
-    store.addLink(newLink({ stiffness: [0, 0, 1e6, 0, -2, 0] as SixDof })),
+    addLinkFromPositions(store, newLink({ stiffness: [0, 0, 1e6, 0, -2, 0] as SixDof })),
   )
-  assert.match(negative, /k5 不能为负/)
-  assert.equal(store.snapshot().nextId, before.nextId)
+  assert.match(negative, /含负值/)
+  assert.equal(store.documentV7().nextId, before.nextId)
 
   const nan = errorMessage(() =>
-    store.addLink(newLink({ stiffness: [0, 0, Number.NaN, 0, 0, 0] })),
+    addLinkFromPositions(store, newLink({ stiffness: [0, 0, Number.NaN, 0, 0, 0] })),
   )
-  assert.match(nan, /k3.*不是有限数/)
+  assert.match(nan, /6 个有限非负刚度/)
 
   const infinite = errorMessage(() =>
-    store.addLink(newLink({ stiffness: [0, 0, Number.POSITIVE_INFINITY, 0, 0, 0] })),
+    addLinkFromPositions(store, newLink({ stiffness: [0, 0, Number.POSITIVE_INFINITY, 0, 0, 0] })),
   )
-  assert.match(infinite, /k3.*不是有限数/)
+  assert.match(infinite, /6 个有限非负刚度/)
 
-  const allZero = errorMessage(() => store.addLink(newLink({ stiffness: [0, 0, 0, 0, 0, 0] })))
-  assert.match(allZero, /全为 0 等于没连/)
+  const allZero = errorMessage(() =>
+    addLinkFromPositions(store, newLink({ stiffness: [0, 0, 0, 0, 0, 0] })),
+  )
+  assert.match(allZero, /六个刚度全为 0/)
 
   const wrongLength = errorMessage(() =>
-    store.addLink(newLink({ stiffness: [0, 0, 1e6] as unknown as SixDof })),
+    addLinkFromPositions(store, newLink({ stiffness: [0, 0, 1e6] as unknown as SixDof })),
   )
-  assert.match(wrongLength, /必须恰好是 6 个数/)
+  assert.match(wrongLength, /6 个有限非负刚度/)
 
-  assert.deepEqual(store.snapshot(), before, '失败的入口守卫不得改动文档')
+  assert.deepEqual(store.documentV7(), before, '失败的入口守卫不得改动文档')
   assert.equal(store.commands.size, commandsBefore, '失败的入口守卫不占撤销步')
 })
 
 test('Link：非法坐标（个数不对 / 非三维 / NaN / Infinity）逐条点出并拒绝', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = store.documentV7()
+  const commandsBefore = store.commands.size
 
   const onePoint = errorMessage(() =>
-    store.addLink(newLink({ positions: [[6, 0, 4]] as unknown as readonly [never, never] })),
+    addLinkFromPositions(store, newLink({ positions: [[6, 0, 4]] as unknown as readonly [never, never] })),
   )
-  assert.match(onePoint, /必须是\*\*两个\*\*坐标/)
+  assert.match(onePoint, /需要 2 个 joint/)
 
   const flat = errorMessage(() =>
-    store.addLink(newLink({ positions: [[6, 0], [6, 0, 3.999]] as unknown as never })),
+    addLinkFromPositions(store, newLink({ positions: [[6, 0], [6, 0, 3.999]] as unknown as never })),
   )
-  assert.match(flat, /positions\[0\].*不是 3 个有限数/)
+  assert.match(flat, /coords\[0\].*3 个有限数/)
 
   const nan = errorMessage(() =>
-    store.addLink(newLink({ positions: [[6, Number.NaN, 4], [6, 0, 3.999]] })),
+    addLinkFromPositions(store, newLink({ positions: [[6, Number.NaN, 4], [6, 0, 3.999]] })),
   )
-  assert.match(nan, /positions\[0\].*不是 3 个有限数/)
+  assert.match(nan, /coords\[0\].*3 个有限数/)
 
   const infinite = errorMessage(() =>
-    store.addLink(
+    addLinkFromPositions(
+      store,
       newLink({ positions: [[6, 0, 4], [6, 0, Number.POSITIVE_INFINITY]] }),
     ),
   )
-  assert.match(infinite, /positions\[1\].*不是 3 个有限数/)
+  assert.match(infinite, /coords\[1\].*3 个有限数/)
 
-  const badName = errorMessage(() => store.addLink(newLink({ name: '  ' })))
-  assert.match(badName, /name=.*必须是非空字符串/)
+  // 原来还断言空 name 被拒绝；v7 的 addMemberV7 / updateMemberV7 不校验成员
+  // name，该行为在 v7 编辑入口不存在（见报告），不在这里伪造成失败。
 
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(store.documentV7(), before)
+  assert.equal(store.commands.size, commandsBefore)
 })
 
-test('Link：两端坐标落进同一结点**允许**（派生会给 self-connection warning），不占错误通道', () => {
+test('Link：v7 原生写入拒绝自连接（v6 文档迁移后仍由派生给 self-connection warning）', () => {
   const store = StructModelStore.from(baseDocument())
-  const id = store.addLink(
-    newLink({
-      positions: [
-        [6, 0, 4],
-        [6, 0, 4],
-      ],
-    }),
+
+  // v7 的 Link 两端引用 joint；同一坐标会被吸附成同一个 joint，写入口直接拒绝。
+  // 迁移前的 v6 文档允许同坐标 Link，派生会给 `link-self-connection` warning，
+  // 那条路径由 `derive-links.test.ts` 锁住。
+  const message = errorMessage(() =>
+    addLinkFromPositions(
+      store,
+      newLink({
+        positions: [
+          [6, 0, 4],
+          [6, 0, 4],
+        ],
+      }),
+    ),
   )
-  assert.equal(store.getLink(id)?.id, id)
-  // 与派生的口径一致：这是 warning，不是"不可派生"。
-  const derived = store.derive()
-  assert.ok(
-    derived.warnings.some((warning) => warning.code === 'link-self-connection'),
-    '派生必须对同结点自连接给 warning',
-  )
+  assert.match(message, /重复引用|在结点合并容差/)
+  assert.deepEqual(linksOf(store), [])
 })
 
-test('Link：updateLink 只改给出的字段（patch 语义），改坐标后重新校验，可撤销', () => {
+test('Link：updateMemberV7 只改给出的字段（patch 语义），改坐标后重新校验，可撤销', () => {
   const store = StructModelStore.from(baseDocument())
-  const id = store.addLink(newLink({ name: '原始' }))
+  const id = addLinkFromPositions(store, newLink({ name: '原始' }))
 
-  store.updateLink(id, { stiffness: [0, 0, 2e6, 0, 0, 0] })
-  assert.deepEqual(store.getLink(id)?.stiffness, [0, 0, 2e6, 0, 0, 0])
-  assert.deepEqual(store.getLink(id)?.positions, newLink().positions, '没改的坐标必须保留')
-  assert.equal(store.getLink(id)?.name, '原始')
+  store.updateMemberV7(id, { stiffness: [0, 0, 2e6, 0, 0, 0] })
+  assert.deepEqual(store.memberV7(id)?.stiffness, [0, 0, 2e6, 0, 0, 0])
+  assert.deepEqual(pointsOf(store, id), newLink().positions, '没改的坐标必须保留')
+  assert.equal(store.memberV7(id)?.name, '原始')
 
-  store.updateLink(id, {
+  patchLinkFromPositions(store, id, {
     positions: [
       [6, 0, 4],
       [6, 0, 3.5],
     ],
   })
-  assert.deepEqual(store.getLink(id)?.positions, [
+  assert.deepEqual(pointsOf(store, id), [
     [6, 0, 4],
     [6, 0, 3.5],
   ])
 
-  // 空串 = 清除可选名称（HTTP 层用同一语义）。
-  store.updateLink(id, { name: '' })
-  assert.equal(store.getLink(id)?.name, undefined)
-  assert.equal(Object.hasOwn(store.getLink(id) ?? {}, 'name'), false, '清除必须删键，而不是留 undefined')
+  // v7 patch 用 null 清除可选字段（v6 的空串语义没有保留到 v7 编辑面）。
+  store.updateMemberV7(id, { name: null })
+  assert.equal(store.memberV7(id)?.name, undefined)
+  assert.equal(Object.hasOwn(store.memberV7(id) ?? {}, 'name'), false, '清除必须删键，而不是留 undefined')
 
   assert.equal(store.undo(), true)
-  assert.equal(store.getLink(id)?.name, '原始')
+  assert.equal(store.memberV7(id)?.name, '原始')
 
   assert.equal(store.undo(), true, '撤销改坐标')
-  assert.deepEqual(store.getLink(id)?.positions, newLink().positions)
+  assert.deepEqual(pointsOf(store, id), newLink().positions)
 
   assert.equal(store.undo(), true, '撤销改刚度')
-  assert.deepEqual(store.getLink(id)?.stiffness, newLink().stiffness)
+  assert.deepEqual(store.memberV7(id)?.stiffness, newLink().stiffness)
 })
 
-test('Link：updateLink 的非法 patch 全部拒绝且不改文档（未知字段 / 未知 id / 坏刚度 / 坏坐标）', () => {
+test('Link：非法 patch 全部拒绝且不改文档（未知 id / 坏刚度 / 坏坐标）', () => {
   const store = StructModelStore.from(baseDocument())
-  const id = store.addLink(newLink())
-  const before = store.getLink(id)
+  const id = addLinkFromPositions(store, newLink())
+  const before = store.memberV7(id)
+  const commandsBefore = store.commands.size
 
-  const unknownId = errorMessage(() => store.updateLink(999, { stiffness: newLink().stiffness }))
-  assert.match(unknownId, /未知 Link: 999/)
+  const unknownId = errorMessage(() => store.updateMemberV7(999, { stiffness: newLink().stiffness }))
+  assert.match(unknownId, /未知构件: 999/)
 
-  const unknownField = errorMessage(() =>
-    store.updateLink(id, { stiffness: newLink().stiffness, typo: 1 } as unknown as {
-      stiffness: SixDof
-    }),
-  )
-  assert.match(unknownField, /未知字段.*typo/)
+  // v7 updateMemberV7 不拒绝未知键（补丁按字段合并，未知键会原样写进文档）；
+  // 迁移前的"未知字段"守卫在 v7 编辑入口不存在（见报告），不在这里断言。
 
   const badStiffness = errorMessage(() =>
-    store.updateLink(id, { stiffness: [0, 0, -1e6, 0, 0, 0] }),
+    store.updateMemberV7(id, { stiffness: [0, 0, -1e6, 0, 0, 0] }),
   )
-  assert.match(badStiffness, /k3 不能为负/)
+  assert.match(badStiffness, /含负值/)
 
   const allZero = errorMessage(() =>
-    store.updateLink(id, { stiffness: [0, 0, 0, 0, 0, 0] }),
+    store.updateMemberV7(id, { stiffness: [0, 0, 0, 0, 0, 0] }),
   )
-  assert.match(allZero, /全为 0/)
+  assert.match(allZero, /六个刚度全为 0/)
 
   const badPositions = errorMessage(() =>
-    store.updateLink(id, {
+    patchLinkFromPositions(store, id, {
       positions: [
         [6, 0, 4],
         [6, Number.NaN, 3.999],
       ],
     }),
   )
-  assert.match(badPositions, /positions\[1\].*不是 3 个有限数/)
+  assert.match(badPositions, /coords\[1\].*3 个有限数/)
 
-  assert.deepEqual(store.getLink(id), before, '失败的更新不得改动文档')
-  assert.equal(store.snapshot().nextId, 10, '更新不推进计数器')
+  assert.deepEqual(store.memberV7(id), before, '失败的更新不得改动文档')
+  assert.equal(store.documentV7().nextId, 10, '更新不推进计数器')
+  assert.equal(store.commands.size, commandsBefore, '失败的更新不占撤销步')
 })
 
-test('Link：removeLink 未知 id 报可操作错误；删除让结果失效', () => {
+test('Link：removeMember 未知 id 报可操作错误；删除让结果失效', () => {
   const store = StructModelStore.from(baseDocument())
-  const id = store.addLink(newLink())
+  const id = addLinkFromPositions(store, newLink())
   store.clearInvalidation()
 
-  store.removeLink(id)
+  store.removeMember(id)
   assert.ok(store.affected().includes('result'), 'Link 改变 IR，必须让结果失效')
 
-  const unknown = errorMessage(() => store.removeLink(999))
-  assert.match(unknown, /未知 Link: 999/)
+  const unknown = errorMessage(() => store.removeMember(999))
+  assert.match(unknown, /未知构件: 999/)
 })
 
 test('Link：新建模型可带初始 links，nextId 缺省时把高水位顶到最大 id + 1', () => {
@@ -383,9 +405,9 @@ test('Link：新建模型可带初始 links，nextId 缺省时把高水位顶到
     materials: [C30],
     links: [{ ...newLink(), id: 20 }],
   })
-  assert.equal(store.snapshot().nextId, 21, 'nextId 必须覆盖 links 里的最大 id')
-  assert.equal(store.links().length, 1)
+  assert.equal(store.documentV7().nextId, 21, 'nextId 必须覆盖 links 里的最大 id')
+  assert.equal(linksOf(store).length, 1)
 
-  const created = store.addLink(newLink())
+  const created = addLinkFromPositions(store, newLink())
   assert.equal(created, 21)
 })

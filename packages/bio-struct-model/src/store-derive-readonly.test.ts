@@ -5,11 +5,11 @@
  *
  *  1. 直接用内部 v7 文档派生，结果与构造时 `derive()` 的 v7 结果一致
  *     （分析结点 id == joint id，`jointToAnalysisNodes` / `elementToMember` 齐全）；
- *  2. **不写仓库状态**：`derived` 引用、`revision`、`joints()`、依赖图都不变；
- *  3. **不经过 v6 视图**：`deriveReadOnly()` 期间 `snapshot()` 调用次数为 0。
+ *  2. **不写仓库状态**：`derived` 引用、`revision`、`joints()`、依赖图都不变。
  *
- * 第 3 条是本次改动的唯一性能判据：读路径（`/api/state` / `/api/struct/state` /
- * `derivedModel()` / 框架应力）不再为了派生而整份投影一次 v6（10 万构件约 0.35 s）。
+ * P21 删除了 v6 编辑视图与 `snapshot()`：仓库内部只有 v7 文档，`deriveReadOnly()`
+ * 直接消费 `#doc` 就是唯一路径——"不经过 v6 投影"从可观测调用次数变成了结构事实，
+ * 所以原先那条按 `snapshot()` 计数断言的用例已删除。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -78,20 +78,6 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
   }
 }
 
-/** 统计 `snapshot()` 调用：返回计数对象与恢复函数。 */
-function countSnapshots(store: StructModelStore): {
-  readonly count: () => number
-  readonly restore: () => void
-} {
-  const original = store.snapshot
-  let calls = 0
-  store.snapshot = function (this: StructModelStore) {
-    calls += 1
-    return original.call(this)
-  }
-  return { count: () => calls, restore: () => (store.snapshot = original) }
-}
-
 test('deriveReadOnly：结果与构造时的 v7 派生一致，分析结点 id == joint id', () => {
   const store = new StructModelStore(baseDocument())
   const committed = store.derived
@@ -126,20 +112,6 @@ test('deriveReadOnly：不写 derived、不换 revision、不改 joints / 依赖
   assert.equal(store.revision, revision, '只读派生不是文档变更，不能换 revision')
   assert.equal(store.joints(), joints, 'joints 数组引用不变')
   assert.deepEqual(store.affected(), affected, '依赖图的失效面不变')
-})
-
-test('deriveReadOnly：不经过 v6 视图（snapshot() 调用 0 次）', () => {
-  const store = new StructModelStore(baseDocument())
-  // 构造器已经做过一次派生；先清掉视图缓存再断言，确保计数不会因为
-  // "视图早已被别处投影过"而失去意义。
-  store.snapshot()
-  const { count, restore } = countSnapshots(store)
-  try {
-    store.deriveReadOnly()
-    assert.equal(count(), 0, '只读派生必须直接消费内部 v7 文档，不得投影 v6 视图')
-  } finally {
-    restore()
-  }
 })
 
 test('deriveReadOnly：分析禁令下与 derive() 同一判据（显式拒绝，不静默派生）', () => {

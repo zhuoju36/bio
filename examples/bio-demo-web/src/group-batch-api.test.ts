@@ -24,6 +24,7 @@ import {
   groupsRequest,
 } from './struct-edit.ts'
 import type { GroupBatchAssignResult, StructEditService } from './struct-edit.ts'
+import { projectV6 } from './test-support.ts'
 
 const FRAME_SECTION = {
   id: 1,
@@ -128,7 +129,8 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   return {
     store,
     service: {
-      document: () => store.snapshot(),
+      document: () => projectV6(store),
+      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -191,7 +193,7 @@ test('按组赋值-材料：框架与面都改，一步撤销整批回退', () =
 
   // 一条事务 = 一步撤销：撤销一次全部回到 C30，再撤销没有第二步。
   assert.equal(store.undo(), true)
-  const after = store.snapshot()
+  const after = projectV6(store)
   for (const id of [1, 2, 3]) assert.equal(memberOf(after, id)?.materialId, 1)
   assert.equal(store.undo(), false, '整批只占一步撤销')
 })
@@ -247,7 +249,7 @@ test('按组赋值：resolved 组被拒（成员由派生规则算，不是用�
     groupBatchAssignRequest(service, { groupId: 2, field: 'materialId', value: 2 }),
     'group-not-explicit',
   )
-  assert.equal(store.snapshot().members[0]?.materialId, 1, '被拒时文档不动')
+  assert.equal(projectV6(store).members[0]?.materialId, 1, '被拒时文档不动')
 })
 
 test('按组赋值：空组 / 组不存在 / 坏字段 / 缺 value 都显式失败', () => {
@@ -323,18 +325,18 @@ test('按组赋值：组里没有适用构件 → group-no-applicable-members（
 })
 
 test('按组赋值：文档不自洽时拒绝（不叠加在不自洽的模型上）', () => {
-  const document = baseDocument()
-  const broken: ProjectDocument = {
-    ...document,
-    members: document.members.map((member) =>
-      member.id === 1 ? { ...member, sectionId: 999 } : member,
-    ),
+  const store = StructModelStore.from(baseDocument())
+  // 重复构件 id 是内容层 error（v7 校验器一定报）。
+  const broken = {
+    ...store.documentV7(),
+    members: [...store.documentV7().members, { ...store.documentV7().members[0]!, id: 1 }],
   }
   // 坏文档 store 本身打不开（`StructModelStore.from` 会拒绝），所以这里直接用
   // 一个"读得到坏文档、写入口被调用就抛错"的替身：验证端点在写入前就拦下。
   let wrote = false
   const service: StructEditService = {
-    document: () => broken,
+    document: () => projectV6(store),
+    documentV7: () => broken,
     edit: () => {
       wrote = true
       throw new Error('端点不应在坏文档上调用 edit')
@@ -482,7 +484,7 @@ test('按组赋值：组里的连接与节点引用逐项计入 skipped，只改
       [0, 0, 3],
     ],
   )
-  assert.match(nodeSkipped[0]?.reason ?? '', /节点按坐标引用/)
+  assert.match(nodeSkipped[0]?.reason ?? '', /节点按 joint id 引用/)
   assert.match((result.notes ?? []).join(' '), /跳过 3 个不适用成员对象/)
   for (const id of [1, 2, 3]) assert.equal(memberOf(result.document ?? document, id)?.materialId, 2)
 })

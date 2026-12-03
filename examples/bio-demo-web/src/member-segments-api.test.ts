@@ -18,6 +18,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
+import { memberBodyWithJoints, projectV6 } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -68,7 +69,8 @@ interface Harness {
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const store = StructModelStore.from(document)
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
+    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -84,9 +86,9 @@ test('segments=4：写入文档、一次 undo 回到 1（键消失）', () => {
     member: { segments: 4 },
   })
   assert.equal(result.ok, true)
-  assert.equal(store.get(1)?.segments, 4)
+  assert.equal(store.memberV7(1)?.segments, 4)
   store.undo()
-  assert.equal(Object.hasOwn(store.get(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
 })
 
 test('segments=1：与省略等价，写入时规范化删除该键', () => {
@@ -97,7 +99,7 @@ test('segments=1：与省略等价，写入时规范化删除该键', () => {
     member: { segments: 1 },
   })
   assert.equal(result.ok, true)
-  assert.equal(Object.hasOwn(store.get(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
 })
 
 test('segments=null：显式清空（删除字段）', () => {
@@ -108,7 +110,7 @@ test('segments=null：显式清空（删除字段）', () => {
     member: { segments: null },
   })
   assert.equal(result.ok, true)
-  assert.equal(Object.hasOwn(store.get(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
 })
 
 test('segments 非法（0 / 65 / 2.5 / 文本）→ 写入前拒绝，文档不变', () => {
@@ -126,7 +128,7 @@ test('segments 非法（0 / 65 / 2.5 / 文本）→ 写入前拒绝，文档不�
         `应报 member-segments-invalid，实际：${result.issues.map((candidate) => candidate.code).join(', ')}`,
       )
     }
-    assert.equal(Object.hasOwn(store.get(1) ?? {}, 'segments'), false, '失败不改文档')
+    assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false, '失败不改文档')
   }
 })
 
@@ -168,7 +170,7 @@ test('非 frame 带 segments → member-segments-not-applicable（写入前拒�
       result.issues.some((candidate) => candidate.code === 'member-segments-not-applicable'),
     )
   }
-  assert.equal(Object.hasOwn(store.get(2) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV7(2) ?? {}, 'segments'), false)
 })
 
 test('变截面 + segments>1 → member-segments-taper-conflict（写入前拒绝）', () => {
@@ -194,14 +196,15 @@ test('变截面 + segments>1 → member-segments-taper-conflict（写入前拒�
       result.issues.some((candidate) => candidate.code === 'member-segments-taper-conflict'),
     )
   }
-  assert.equal(Object.hasOwn(store.get(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
 })
 
 test('create 也接受 segments；写入后派生为多段', () => {
   const { service, store } = createHarness()
+  // v7：先建结点，再按 joint id 新建构件。
   const result = membersRequest(service, {
     action: 'create',
-    member: {
+    member: memberBodyWithJoints(store, {
       kind: 'frame',
       points: [
         [0, 2, 0],
@@ -210,7 +213,7 @@ test('create 也接受 segments；写入后派生为多段', () => {
       sectionId: 1,
       materialId: 1,
       segments: 3,
-    },
+    }),
   })
   assert.equal(result.ok, true)
   if (!result.ok) return
@@ -219,7 +222,7 @@ test('create 也接受 segments；写入后派生为多段', () => {
     assert.fail('create 必须返回新构件 id')
     return
   }
-  const created = store.get(createdId)
+  const created = store.memberV7(createdId)
   assert.equal(created?.segments, 3)
   const derived = store.derive()
   assert.equal(derived.memberToElements.get(createdId)?.length, 3)

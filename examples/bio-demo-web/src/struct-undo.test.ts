@@ -70,7 +70,7 @@ function generateWithoutSlabs(): Record<string, unknown> {
   }
 }
 
-function generate(options: Record<string, unknown>): ProjectDocument {
+function generate(options: Record<string, unknown>): ProjectDocumentV7 {
   const attempt = generateRequest({ options })
   assert.equal(attempt.ok, true, attempt.ok ? '' : JSON.stringify(attempt))
   return attempt.document

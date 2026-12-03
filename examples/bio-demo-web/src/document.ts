@@ -1,5 +1,14 @@
-import { FORMAT_VERSION, migrateProjectDocument } from '@building-in-one/bio-struct-analysis'
-import type { DocumentIssue, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import {
+  FORMAT_VERSION,
+  FORMAT_VERSION_V7,
+  migrateProjectDocument,
+  migrateV6ToV7,
+} from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentIssue,
+  ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 
 /**
  * 文档加载：**版本门 + v4 → v5 迁移**（ADR-0028，术语 P1）。
@@ -80,4 +89,38 @@ export function loadProjectDocument(raw: unknown): LoadedProjectDocument {
       'v4 / v5 文档会在加载时自动迁移到 v6；v3 及更早版本是破坏性变更（ADR-0024 的' +
       '"工况即分析"与更早的荷载模型），不提供迁移，需要在对应版本里重建。',
   )
+}
+
+/** 打开入口的 v7 归一结果（{@link normalizeOpenDocument}）。 */
+export interface NormalizedOpenProjectDocument {
+  /** 可直接交给仓库 / 工作台打开的 **v7** 文档。 */
+  readonly document: ProjectDocumentV7
+  /** 来源版本（只有 v4 / v5 走迁移时出现）。 */
+  readonly migratedFrom?: 4 | 5
+  /** 迁移期间的汇总问题；v7 原样打开时为空。 */
+  readonly issues: readonly DocumentIssue[]
+}
+
+/**
+ * 把**请求体 / 内存夹具**归一成 v7 文档。
+ *
+ * v7 是内部当前格式：原样接受，不再经过 `loadProjectDocument` 的版本门
+ * （那道门只认识写入磁盘的 v4 / v5 / v6）。旧版本走版本门 + `migrateV6ToV7`
+ * 数据迁移。纯函数：不改输入、不校验内容（严格校验仍由 `open` 负责）。
+ *
+ * @throws 非对象、或版本号既不是 v7 也不在 v4 | v5 | v6 时抛出。
+ */
+export function normalizeOpenDocument(raw: unknown): NormalizedOpenProjectDocument {
+  if (isRecord(raw) && raw['formatVersion'] === FORMAT_VERSION_V7) {
+    // 断言说明：`formatVersion === 7` 是 v7 文档的判别字段；字段级自洽性
+    // 由调用方的 `StructModelStore.from` / 工作台 `open` 严格校验。
+    return { document: raw as unknown as ProjectDocumentV7, issues: [] }
+  }
+  const loaded = loadProjectDocument(raw)
+  const migrated = migrateV6ToV7(loaded.document)
+  return {
+    document: migrated.document,
+    ...(loaded.migratedFrom === undefined ? {} : { migratedFrom: loaded.migratedFrom }),
+    issues: [...loaded.issues, ...migrated.issues],
+  }
 }

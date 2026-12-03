@@ -43,6 +43,7 @@ import {
 import type { SerializedAnalysisRun, SerializedCaseResult, StructSnapshot } from './struct-snapshot.ts'
 import { buildStructSnapshot, serializeAnalysisRun } from './struct-snapshot.ts'
 import { buildWorkspace } from './model.ts'
+import { addMemberFromCoords, patchMemberFromCoords, projectV6 } from './test-support.ts'
 import { solveRequest } from './solve.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
 import {
@@ -363,15 +364,16 @@ test('快照：派生失败原因原样下发（翘曲面 → surface-warped-uns
 test('快照：warnings 暴露派生悬空端点（唯一权威），带 linkId/end 与原文', () => {
   const store = StructModelStore.from(portalFrameDocument())
   // i 端落在柱顶结点（构件提供刚度），j 端 (0,0,5) 悬空。
-  const linkId = store.addLink({
-    positions: [
+  const linkId = addMemberFromCoords(store, {
+    kind: 'link',
+    points: [
       [0, 0, 4],
       [0, 0, 5],
     ],
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const snapshot = buildStructSnapshot(
-    fakeAnalysisService({ document: () => store.snapshot(), documentIssues: () => [] }),
+    fakeAnalysisService({ document: () => projectV6(store), documentIssues: () => [] }),
   )
 
   assert.ok(Array.isArray(snapshot.warnings), '可派生时应给出 warning 清单（空数组也不是 undefined）')
@@ -388,15 +390,16 @@ test('快照：warnings 暴露派生悬空端点（唯一权威），带 linkId/
 
 test('快照：两端都连在构件上 → warnings 里没有悬空端点', () => {
   const store = StructModelStore.from(portalFrameDocument())
-  store.addLink({
-    positions: [
+  addMemberFromCoords(store, {
+    kind: 'link',
+    points: [
       [0, 0, 4],
       [3, 0, 4],
     ],
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const snapshot = buildStructSnapshot(
-    fakeAnalysisService({ document: () => store.snapshot(), documentIssues: () => [] }),
+    fakeAnalysisService({ document: () => projectV6(store), documentIssues: () => [] }),
   )
   assert.deepEqual(
     (snapshot.warnings ?? []).filter((warning) => warning.code === 'link-dangling-endpoint'),
@@ -423,15 +426,16 @@ test('快照：warnings 读不到时为 undefined（没文档 / 禁止分析 / �
 
 test('缓存：文档不变不重算派生（命中缓存），编辑后失效并给出新 warning', () => {
   const store = StructModelStore.from(portalFrameDocument())
-  const linkId = store.addLink({
-    positions: [
+  const linkId = addMemberFromCoords(store, {
+    kind: 'link',
+    points: [
       [0, 0, 4],
       [0, 0, 5],
     ],
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const cache = createDerivationCache()
-  const service = fakeAnalysisService({ document: () => store.snapshot(), documentIssues: () => [] })
+  const service = fakeAnalysisService({ document: () => projectV6(store), documentIssues: () => [] })
 
   const first = buildStructSnapshot(service, cache)
   assert.equal(cache.stats.misses, 1)
@@ -446,7 +450,7 @@ test('缓存：文档不变不重算派生（命中缓存），编辑后失效�
   assert.deepEqual(second.warnings, first.warnings)
 
   // 编辑后端点连到另一根柱顶：文档变 → 缓存失效，warning 消失。
-  store.updateLink(linkId, {
+  patchMemberFromCoords(store, linkId, {
     positions: [
       [0, 0, 4],
       [6, 0, 4],

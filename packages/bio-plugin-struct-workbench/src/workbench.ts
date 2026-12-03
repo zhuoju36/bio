@@ -52,11 +52,13 @@ import type {
   ValidationIssue,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore, generateFrame } from '@building-in-one/bio-struct-model'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import type {
   DerivationResult,
   DerivedStage,
   FrameGenerationOptions,
   FrameGenerationReport,
+  MemberV7Patch,
 } from '@building-in-one/bio-struct-model'
 
 import type {
@@ -498,12 +500,12 @@ export class StructWorkbench implements StructAnalysisService {
   }
 
   document(): ProjectDocument {
-    // **深副本**，不是浅拷贝：`snapshot()` 的嵌套数组/实体仍与仓库共享，
-    // 调用方改一下 `document().sections[0].params` 就会绕过 `#derivedDirty`，
-    // 让过期结果冒充有效结果——ADR-0017 §一 明令禁止的静默错误。
-    // 用 `structuredClone` 而不是深冻结：仓库靠结构共享做"替换实体"，
-    // 冻结嵌套值会和内部替换冲突。
-    return structuredClone(this.#requireStore().snapshot())
+    // 深副本 + **只读兼容投影**：编辑 / 派生 / 显示路径已经全部消费 v7
+    // （`documentV7()`）；仍有只读消费者（设计验算、导出、验算上下文）按
+    // v6 的 `members[].points / corners / vertices` 读几何，这里给它们一份
+    // 投影。投影来自 analysis 包的 legacy-view 子路径（产品主出口不含它），
+    // 迁移完这批消费者后即可删除。
+    return structuredClone(projectLegacyV6Document(this.#requireStore().documentV7()))
   }
 
   /**
@@ -981,7 +983,7 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
-    const document = store.snapshot()
+    const document = projectLegacyV6Document(store.documentV7())
     // `result()` 刚刚确认过 inputHash 与当前派生一致，所以这份派生结果就是
     // 结果对应的输入；下面把 model 连同结果一起交给 spec。
     //
@@ -1219,7 +1221,7 @@ export class StructWorkbench implements StructAnalysisService {
     const store = this.#requireStore()
 
     // 深副本：生成器拿到的是普通 `ProjectDocument`，改它碰不到仓库。
-    const document = structuredClone(store.snapshot())
+    const document = structuredClone(projectLegacyV6Document(store.documentV7()))
 
     let generation: CombinationGeneration
     try {
@@ -1318,7 +1320,7 @@ export class StructWorkbench implements StructAnalysisService {
     const provider = this.#providerForRead(options.providerId, notes)
     if (provider === undefined) return { proposals: [], notes, problems: [] }
 
-    const document = structuredClone(store.snapshot())
+    const document = structuredClone(projectLegacyV6Document(store.documentV7()))
     const report = this.#proposeWith(provider, document, options)
     return {
       proposals: report.proposals,
@@ -1354,11 +1356,11 @@ export class StructWorkbench implements StructAnalysisService {
     const store = this.#requireStore()
 
     // 深副本交给提供者：它是插件代码，改这份副本碰不到仓库。
-    const document = structuredClone(store.snapshot())
+    const document = structuredClone(projectLegacyV6Document(store.documentV7()))
     const report = this.#proposeWith(provider, document, options)
     // 回填所依据的构件定义仍取仓库快照（只读）：即使提供者违约改了自己的参数，
     // 也不会把改动带进写入内容。
-    const current = store.snapshot()
+    const current = projectLegacyV6Document(store.documentV7())
 
     if (report.problems.length > 0) {
       throw new Error(
@@ -1370,7 +1372,7 @@ export class StructWorkbench implements StructAnalysisService {
 
     const notes: string[] = [...report.notes]
     const skipped: PlasticHingeFillSkip[] = []
-    const updates: { id: number; definition: Omit<DocumentMember, 'id'> }[] = []
+    const updates: { id: number; patch: MemberV7Patch }[] = []
     for (const proposal of report.proposals) {
       if (proposal.status === 'consistent') {
         skipped.push({
@@ -1392,10 +1394,10 @@ export class StructWorkbench implements StructAnalysisService {
       if (proposal.status === 'differs' && proposal.existing !== undefined) {
         notes.push(describeCapacityOverwrite(proposal))
       }
-      const { id: _id, ...definition } = member
+      // 容量本身与几何表示无关：从只读 v6 投影算出规范值，再按 v7 补丁写回。
       updates.push({
         id: member.id,
-        definition: { ...definition, plasticHinge: hingeFromProposal(proposal, member) },
+        patch: { plasticHinge: hingeFromProposal(proposal, member) },
       })
     }
 
@@ -1405,7 +1407,7 @@ export class StructWorkbench implements StructAnalysisService {
     }
 
     this.edit((editable) => {
-      editable.updateMembers(updates)
+      editable.updateMemberPatchesV7(updates)
     })
     return { filled: updates.map((update) => update.id), skipped, notes }
   }
@@ -1630,7 +1632,7 @@ export class StructWorkbench implements StructAnalysisService {
     const log = (level: SolveLogEntry['level'], scope: string, message: string): void => {
       emitSolveLog(options.onLog, () => this.#now(), level, scope, message)
     }
-    const snapshot = store.snapshot()
+    const snapshot = projectLegacyV6Document(store.documentV7())
     const requestedText =
       options.caseName === undefined
         ? `全部 ${(snapshot.loadCases ?? []).length} 个工况`
@@ -2186,7 +2188,7 @@ export class StructWorkbench implements StructAnalysisService {
     const log = (level: SolveLogEntry['level'], scope: string, message: string): void => {
       emitSolveLog(options.onLog, () => this.#now(), level, scope, message)
     }
-    const snapshot = store.snapshot()
+    const snapshot = projectLegacyV6Document(store.documentV7())
     log('info', 'run', `开始逐阶段求解：文档「${snapshot.name}」。`)
 
     // ── 1. 模型检查（文档级 + 分析入口级，只拦 error） ────────────
@@ -2651,7 +2653,7 @@ export class StructWorkbench implements StructAnalysisService {
 
     this.#documentValidationMisses += 1
     this.#documentValidationRuns += 1
-    const report = validateProjectDocument(store.snapshot(), {
+    const report = validateProjectDocument(projectLegacyV6Document(store.documentV7()), {
       specializations: this.#specializations,
     })
     this.#documentValidations.push({ revision, specializations, report })
@@ -2753,7 +2755,7 @@ export class StructWorkbench implements StructAnalysisService {
    * 文档调用 `deriveAnalysisModelV7`，store 的文档、命令栈、派生缓存、依赖图
    * 都不变，也不发事件。
    *
-   * 早先这里调的是 `deriveAnalysisModel(store.snapshot(), store.rules)`：先对
+   * 早先这里调的是 `deriveAnalysisModel(projectLegacyV6Document(store.documentV7()), store.rules)`：先对
    * 整份文档做一次 v6 投影（10 万构件实测约 0.35 s）、再按坐标容差重新给分析
    * 结点发号。Phase 3 起仓库内部是 v7，本次读路径不再投影，也不再经过
    * `snapshot()` / `toV6View`（`derivedModel()` / `/api/state` /
@@ -2784,7 +2786,7 @@ export class StructWorkbench implements StructAnalysisService {
       return this.#readDerived
     }
     // Phase 4：只读派生直接消费 store 内部的 v7 文档（`deriveReadOnly`），
-    // 不再 `store.snapshot()` 投影成 v6 再派生。IR 形状不变（`DerivationResult`），
+    // 不再 `projectLegacyV6Document(store.documentV7())` 投影成 v6 再派生。IR 形状不变（`DerivationResult`），
     // 读路径因此只派生一次、snapshot 0 次（10 万构件上省掉一次整份 v6 投影）。
     const derived = store.deriveReadOnly(store.rules)
     this.#readDerived = derived

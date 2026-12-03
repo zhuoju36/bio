@@ -38,6 +38,7 @@ import {
   isGroupColorHex,
 } from './group-color.js'
 import { t } from './i18n.js'
+import { memberEndPointsOf } from './joints.js'
 
 /** 支持的着色方式；顺序与设置下拉一致。 */
 export const COLOR_MODES = Object.freeze(['default', 'material', 'section', 'type', 'group'])
@@ -243,7 +244,8 @@ function indexDefinitions(entries) {
 function visibleMembersOf(document, geometry) {
   const members = []
   for (const member of asArray(document?.members)) {
-    if (!isObject(member) || !positiveInteger(member.id)) continue
+    // v7 的连接也是 member，但颜色走 `linkColors`；这里只收构件 / 面 / 体块。
+    if (!isObject(member) || member.kind === 'link' || !positiveInteger(member.id)) continue
     members.push(member)
   }
   if (geometry === null || geometry === undefined) {
@@ -261,12 +263,12 @@ function visibleMembersOf(document, geometry) {
   return { members: filtered, ids: new Set(filtered.map((member) => member.id)) }
 }
 
-/** 真实存在的连接（连接没有派生行，文档里有效 id 即真实对象）。 */
+/** 真实存在的连接：v7 里是 `members[].kind === 'link'`。 */
 function visibleLinksOf(document) {
   const links = []
-  for (const link of asArray(document?.links)) {
-    if (!isObject(link) || !positiveInteger(link.id)) continue
-    links.push(link)
+  for (const member of asArray(document?.members)) {
+    if (!isObject(member) || member.kind !== 'link' || !positiveInteger(member.id)) continue
+    links.push(member)
   }
   return links
 }
@@ -475,9 +477,12 @@ function typeMap(document, visible, links) {
 /** 按分组着色：复用 `groupColorMap` 的归属规则；无色组用调色板兜底。 */
 function groupMap(document, visible) {
   // 只把可见构件交给 groupColorMap：图例计数必须与画布上的真实对象一致。
+  // 连接没有派生行（v7 也是 `members[]`），按旧 `document.links` 的口径
+  // 全量传入，由 groupColorMap 按 kind 拆成构件色 / 连接色两张表。
+  const links = asArray(document?.members).filter((member) => member?.kind === 'link')
   const filtered = {
     ...(isObject(document) ? document : {}),
-    members: visible.members,
+    members: [...visible.members, ...links],
   }
   const map = groupColorMap(filtered, {
     includeUncolored: true,
@@ -509,16 +514,10 @@ function defaultTypeColor(kind) {
   return { color, rgb: hexToLinearRgb(color) ?? [0, 0, 0] }
 }
 
-/** 构件的两端（文档 `points` 优先，缺省退回几何派的 `from`/`to`）。 */
-function memberEndsOf(member) {
-  if (Array.isArray(member?.points) && member.points.length >= 2) {
-    const [a, b] = member.points
-    if (Array.isArray(a) && Array.isArray(b) && a.length >= 3 && b.length >= 3) return [a, b]
-  }
-  if (Array.isArray(member?.from) && Array.isArray(member?.to)) {
-    if (member.from.length >= 3 && member.to.length >= 3) return [member.from, member.to]
-  }
-  return null
+/** 构件的两端：v7 由 `member.joints` 首末 joint 给出。 */
+function memberEndsOf(document, member) {
+  const ends = memberEndPointsOf(document, member)
+  return ends === undefined ? null : [ends.i, ends.j]
 }
 
 /**
@@ -527,8 +526,8 @@ function memberEndsOf(member) {
  * 判据只看几何方向（不猜结构角色）：|Δz|/L ≥ 0.8 为柱、≤ 0.2 为梁，
  * 其余为支撑。零长/坏坐标退回 `frame`，不抛异常。
  */
-function defaultFrameKind(member) {
-  const ends = memberEndsOf(member)
+function defaultFrameKind(document, member) {
+  const ends = memberEndsOf(document, member)
   if (ends === null) return 'frame'
   const [a, b] = ends
   const dx = Number(b[0]) - Number(a[0])
@@ -543,10 +542,10 @@ function defaultFrameKind(member) {
 }
 
 /** 构件→默认类型色类别（面/体块按 kind，一维再按方向细分）。 */
-function defaultTypeKeyOf(member) {
+function defaultTypeKeyOf(document, member) {
   if (member?.kind === 'surface') return 'surface'
   if (member?.kind === 'solid') return 'solid'
-  if (member?.kind === 'frame') return defaultFrameKind(member)
+  if (member?.kind === 'frame') return defaultFrameKind(document, member)
   return 'frame'
 }
 
@@ -570,7 +569,7 @@ export function defaultTypeColorMap(document, geometry = null) {
   const colors = new Map()
   let unmatched = 0
   for (const member of visible.members) {
-    const kind = defaultTypeKeyOf(member)
+    const kind = defaultTypeKeyOf(document, member)
     if (kind === 'frame' && member.kind !== undefined && member.kind !== 'frame') {
       // 未知 kind（例如未来新增构件类型）：不上色，交给视口默认材质。
       unmatched += 1

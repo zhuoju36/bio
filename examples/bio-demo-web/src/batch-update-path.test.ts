@@ -25,6 +25,7 @@ import {
   membersBatchPatchRequest,
   membersBatchUpdateRequest,
 } from './struct-edit.ts'
+import { projectV6 } from './test-support.ts'
 import type {
   GroupBatchAssignResult,
   StructEditResult,
@@ -108,7 +109,8 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   return {
     store,
     service: {
-      document: () => store.snapshot(),
+      document: () => projectV6(store),
+      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -142,23 +144,23 @@ test('membersBatchUpdateRequest：两根一次写入、一步撤销，未给字�
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(result.ids, [1, 2])
-  assert.equal(store.get(1)?.sectionId, SECTION_2.id)
-  assert.equal(store.get(2)?.sectionId, SECTION_2.id)
+  assert.equal(store.memberV7(1)?.sectionId, SECTION_2.id)
+  assert.equal(store.memberV7(2)?.sectionId, SECTION_2.id)
   // 补丁没给的字段必须保留：逐位相等（不是"差不多"）。
-  assert.equal(store.get(1)?.beta, 0.3)
-  assert.deepEqual(store.get(1)?.offsets, { i: [0.1, 0, 0] })
-  assert.equal(store.get(3)?.sectionId, SECTION.id, '未列出的构件不动')
+  assert.equal(store.memberV7(1)?.beta, 0.3)
+  assert.deepEqual(store.memberV7(1)?.offsets, { i: [0.1, 0, 0] })
+  assert.equal(store.memberV7(3)?.sectionId, SECTION.id, '未列出的构件不动')
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
 
   assert.equal(store.undo(), true)
-  assert.equal(store.get(1)?.sectionId, SECTION.id)
-  assert.equal(store.get(2)?.sectionId, SECTION.id)
+  assert.equal(store.memberV7(1)?.sectionId, SECTION.id)
+  assert.equal(store.memberV7(2)?.sectionId, SECTION.id)
   assert.equal(store.commands.size, sizeBefore)
 })
 
 test('membersBatchUpdateRequest：缺 id → member-not-found，零写入零撤销步', () => {
   const { service, store } = createHarness()
-  const before = structuredClone(store.snapshot())
+  const before = structuredClone(projectV6(store))
   const sizeBefore = store.commands.size
 
   expectFailure(
@@ -169,7 +171,7 @@ test('membersBatchUpdateRequest：缺 id → member-not-found，零写入零撤�
     'member-not-found',
   )
 
-  assert.deepEqual(store.snapshot(), before, '缺 id 不得写任何构件（包括合法的那根）')
+  assert.deepEqual(projectV6(store), before, '缺 id 不得写任何构件（包括合法的那根）')
   assert.equal(store.commands.size, sizeBefore, '失败不占撤销步')
 })
 
@@ -188,21 +190,21 @@ test('membersBatchPatchRequest：每根补丁不同、一次写入、一步撤�
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(result.ids, [1, 2])
-  assert.equal(store.get(1)?.sectionId, SECTION_2.id)
-  assert.equal(store.get(1)?.beta, 0.3, '未给的 beta 保持原值')
-  assert.equal(store.get(2)?.beta, 0.2)
-  assert.equal(store.get(2)?.name, '梁-2')
+  assert.equal(store.memberV7(1)?.sectionId, SECTION_2.id)
+  assert.equal(store.memberV7(1)?.beta, 0.3, '未给的 beta 保持原值')
+  assert.equal(store.memberV7(2)?.beta, 0.2)
+  assert.equal(store.memberV7(2)?.name, '梁-2')
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
 
   assert.equal(store.undo(), true)
-  assert.equal(store.get(1)?.sectionId, SECTION.id)
-  assert.equal(store.get(2)?.beta, undefined)
-  assert.equal(store.get(2)?.name, undefined)
+  assert.equal(store.memberV7(1)?.sectionId, SECTION.id)
+  assert.equal(store.memberV7(2)?.beta, undefined)
+  assert.equal(store.memberV7(2)?.name, undefined)
 })
 
 test('membersBatchPatchRequest：任一根非法 → 整批拒绝、零写入；缺 id 明确报错', () => {
   const { service, store } = createHarness()
-  const before = structuredClone(store.snapshot())
+  const before = structuredClone(projectV6(store))
   const sizeBefore = store.commands.size
 
   // 第 2 条引用不存在的截面：不能出现"第 1 条改了、第 2 条报错"。
@@ -215,7 +217,7 @@ test('membersBatchPatchRequest：任一根非法 → 整批拒绝、零写入；
     }),
     'member-section-missing',
   )
-  assert.deepEqual(store.snapshot(), before, '失败不得写一半')
+  assert.deepEqual(projectV6(store), before, '失败不得写一半')
   assert.equal(store.commands.size, sizeBefore)
 
   expectFailure(
@@ -227,7 +229,7 @@ test('membersBatchPatchRequest：任一根非法 → 整批拒绝、零写入；
     }),
     'member-not-found',
   )
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
   assert.equal(store.commands.size, sizeBefore)
 })
 
@@ -251,5 +253,5 @@ test('按组赋值：编组内 3 根一次写入、一步撤销（批量原语�
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
 
   assert.equal(store.undo(), true)
-  for (const id of [1, 2, 3]) assert.equal(store.get(id)?.sectionId, SECTION.id)
+  for (const id of [1, 2, 3]) assert.equal(store.memberV7(id)?.sectionId, SECTION.id)
 })

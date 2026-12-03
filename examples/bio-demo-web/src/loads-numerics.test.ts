@@ -471,11 +471,14 @@ test(
     const before = loadsSnapshot(workbench).patterns[0]?.loads.length ?? -1
     assert.equal(before, 0)
 
-    // ── ③ 加一条端部集中力 ────────────────────────────────────────
+    // ── ③ 加一条端部集中力（v7：结点荷载锚 joint id）────────────────
+    const tipJoints = workbench.documentV7().members.find((member) => member.id === 8)?.joints
+    const tipJoint = tipJoints?.[tipJoints.length - 1]
+    assert.ok(tipJoint !== undefined, '构件 8 必须有 j 端 joint')
     const added = loadsRequest(workbench, {
       action: 'add',
       patternId: 4,
-      load: { kind: 'nodal', member: 8, end: 'j', components: { fz: -P } },
+      load: { kind: 'nodal', joint: tipJoint, components: { fz: -P } },
     })
     assert.deepEqual(added, { ok: true, action: 'add', patternId: 4, loadIndex: 0 })
 
@@ -532,11 +535,15 @@ test(
     )
     const baseRun = await workbench.run()
 
+    // v7：更新同一条结点荷载，锚点仍是它的 joint id。
+    const existing = workbench.documentV7().patterns.find((pattern) => pattern.id === 4)?.loads[0]
+    assert.ok(existing !== undefined && existing.kind === 'nodal')
+    const nodeJoint = existing.joint
     const updated = loadsRequest(workbench, {
       action: 'update',
       patternId: 4,
       loadIndex: 0,
-      load: { kind: 'nodal', member: 8, end: 'j', components: { fz: -2 * P } },
+      load: { kind: 'nodal', joint: nodeJoint, components: { fz: -2 * P } },
     })
     assert.equal(updated.ok, true)
     const doubled = await workbench.run()
@@ -552,7 +559,7 @@ test(
       action: 'update',
       patternId: 4,
       loadIndex: 0,
-      load: { kind: 'nodal', member: 8, end: 'j', components: { fz: -P } },
+      load: { kind: 'nodal', joint: nodeJoint, components: { fz: -P } },
     })
     const restored = await workbench.run()
     assert.equal(restored.inputHash, baseRun.inputHash, '改回原值后输入哈希应复原')

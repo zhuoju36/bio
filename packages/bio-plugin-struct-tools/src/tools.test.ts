@@ -2148,7 +2148,11 @@ test('struct.query_result：没有结果时如实说"还没有"，不抛错', as
 
 test('struct.query_result：editable 打开的坏文档 → analysisBlocked=true + error 数，不指引去 run', async () => {
   const harness = createHarness()
-  harness.analysis.open({ ...beamDocument(), nextId: 1 }, { mode: 'editable' })
+  const base = beamDocument()
+  const member = base.members[0]
+  assert.ok(member !== undefined)
+  // 重复 id：内容层 error（文件层不可解释的错误会连 editable 都拒绝）。
+  harness.analysis.open({ ...base, members: [member, member] }, { mode: 'editable' })
   assert.equal(harness.analysis.analysisBlocked(), true)
 
   const value = asQuery(
@@ -2158,7 +2162,7 @@ test('struct.query_result：editable 打开的坏文档 → analysisBlocked=true
   assert.equal(value.hasResult, false)
   assert.equal(value.stale, false, '打开即禁止分析：没有"过期的旧结果"')
   assert.equal(value.analysisBlocked, true)
-  assert.equal(value.errorCount, 1, '展示口径的 error 数（next-id-too-small）')
+  assert.equal(value.errorCount, 1, '展示口径的 error 数（member-duplicate）')
   assert.match(value.note, /只能编辑/)
   assert.match(value.note, /重新打开/)
   assert.doesNotMatch(value.note, /请先调用 struct\.run/, '不要指引用户去 run——只会再被拒绝')
@@ -3568,6 +3572,9 @@ test('struct.validate：坏文档列出 error、code 与 subject，且能定位�
   const harness = createHarness()
   const document = brokenDocument()
   harness.analysis.open(document, { mode: 'editable' })
+  // 打开时 v6→v7 迁移会丢掉锚在不存在构件上的旧荷载；只读断言以**打开后**
+  // 的文档为基线（校验工具不得再改它）。
+  const before = harness.analysis.document()
 
   const outcome = await call(harness.tools, 'struct.validate', {})
   assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
@@ -3596,8 +3603,8 @@ test('struct.validate：坏文档列出 error、code 与 subject，且能定位�
   assert.match(String(value['note']), /先按 issues/)
   assert.match(String(value['note']), /重新 struct\.open/)
 
-  // 只读：宽松打开后文档仍是那份坏文档（校验不会顺手修）。
-  assert.deepEqual(harness.analysis.document(), document)
+  // 只读：宽松打开后文档仍是打开时那份坏文档（校验不会顺手修）。
+  assert.deepEqual(harness.analysis.document(), before)
 })
 
 test('struct.validate：issues 超过 200 条时截断，但计数仍是全量', async () => {

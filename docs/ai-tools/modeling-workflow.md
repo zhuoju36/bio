@@ -39,7 +39,7 @@
 
 ## 5. 支座（AI 可写）
 
-- 支座锚在**构件端**（member + end）：`struct.add_support` / `struct.update_support` / `struct.delete_support`；一次一条、一步撤销。先 `struct.list_joints` 看锚点坐标簇，再用 `struct.get_document` 的 `include:['supports']` 核对现有支座。
+- 支座锚在 **joint id**：`struct.add_support` / `struct.update_support` / `struct.delete_support`；一次一条、一步撤销。先 `struct.list_joints` 查节点 id，再用 `struct.get_document` 的 `include:['supports']` 核对现有支座。
 - 读不到某个节点的支座，不等于“没约束”：模型级支座可能锚在另一根共享同坐标的构件端上。
 - Link / 刚性连接同理：`struct.add_link` / `update_link` / `delete_link`、`struct.add_rigid_link` / `update_rigid_link` / `delete_rigid_link`；细节见 `supports-links-rigidlinks`。
 

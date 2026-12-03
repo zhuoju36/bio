@@ -57,21 +57,36 @@ const project = ([x, y]) => [x * 100, y * 100]
 
 /* ─────────────────────────── 吸附 ─────────────────────────── */
 
-test('collectSnapCandidates：派生结点 / 孤立节点算 node，构件首末点算 endpoint；畸形条目跳过', () => {
+test('collectSnapCandidates：派生结点 / 孤立结点算 node，构件首末点算 endpoint；畸形条目跳过', () => {
   const candidates = collectSnapCandidates({
     nodes: [{ id: 1, coords: [0, 0, 0] }, { id: 2, coords: [Number.NaN, 0, 0] }],
-    isolatedNodes: [[0, 3, 0], [1, 2]],
-    members: [
-      { id: 7, points: [[0, 0, 0], [6, 0, 0]] },
-      { id: 8, points: [[0, 0, 0]] },
-      null,
-    ],
+    document: {
+      joints: [
+        { id: 1, coords: [0, 0, 0] },
+        { id: 2, coords: [0, 3, 0] },
+        { id: 3, coords: [5, 3, 0] },
+        { id: 4, coords: [Number.NaN, 0, 0] },
+        { id: 5, coords: [6, 0, 0] },
+      ],
+      members: [
+        { id: 7, kind: 'frame', joints: [1, 5] },
+        { id: 8, kind: 'frame', joints: [5] },
+        null,
+      ],
+    },
   })
-  // 2 个派生结点里 1 个坏 → 1 结点 + 1 孤立节点 + 构件 7 的 i/j + 构件 8 的 i = 5。
-  assert.equal(candidates.length, 5)
+  // 1 个有效派生结点 + 2 个孤立结点（joint 2/3）+ 构件 7 的 i/j + 构件 8 的 i = 6。
+  assert.equal(candidates.length, 6)
   assert.deepEqual(
     candidates.map((candidate) => `${candidate.kind}:${candidate.ref.kind}`),
-    ['node:node', 'node:isolated', 'endpoint:endpoint', 'endpoint:endpoint', 'endpoint:endpoint'],
+    [
+      'node:node',
+      'node:joint',
+      'node:joint',
+      'endpoint:endpoint',
+      'endpoint:endpoint',
+      'endpoint:endpoint',
+    ],
   )
   // 单点构件只出 i 端（不重复加 j）。
   assert.equal(candidates.filter((candidate) => candidate.ref.memberId === 8).length, 1)
@@ -336,7 +351,7 @@ test('支座：点端点产生 pick-support；点孤立节点 / 网格点都明�
   const isolated = clickDraw(state, {
     kind: 'node',
     point: [0, 3, 0],
-    ref: { kind: 'isolated', index: 0 },
+    ref: { kind: 'joint', jointId: 2 },
   })
   assert.equal(isolated.effect.type, 'reject')
   assert.match(isolated.effect.message, /孤立节点不能直接加支座/)

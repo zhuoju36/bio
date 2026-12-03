@@ -35,6 +35,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
 import { undoRequest } from './struct-undo.ts'
+import { projectV6 } from './test-support.ts'
 import {
   STRUCT_DEFINITION_TOOL_NAMES,
   structDefinitionTools,
@@ -739,7 +740,7 @@ test('服务缺失：analysis 返回 undefined 时给出可操作错误，不抛
 function createStoreService(): { service: DefinitionService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: DefinitionService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
@@ -757,18 +758,18 @@ test('HTTP 集成：材料 / 截面端点直写真 store，一次 undo 回到编
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
-  assert.equal(store.snapshot().materials.length, 2)
+  assert.equal(projectV6(store).materials.length, 2)
   assert.equal(store.undo(), true)
-  assert.equal(store.snapshot().materials.length, 1)
+  assert.equal(projectV6(store).materials.length, 1)
 
   const section = sectionDefinitionRequest(service, 'frame', {
     action: 'create',
     section: { name: '500×800', shape: 'rect', params: { b: 0.5, h: 0.8 } },
   })
   assert.equal(section.ok, true)
-  assert.equal(store.snapshot().frameSections.length, 2)
+  assert.equal(projectV6(store).frameSections.length, 2)
   assert.equal(store.undo(), true)
-  assert.equal(store.snapshot().frameSections.length, 1)
+  assert.equal(projectV6(store).frameSections.length, 1)
 
   // 引用保护在端点上同样成立（不是只有工具层拒绝）。
   const materialInUse = materialDefinitionRequest(service, { action: 'delete', id: 1 })
@@ -789,9 +790,9 @@ test('HTTP 集成：样式 / 工况 / 组合端点直写真 store，引用保护
     pattern: { name: '活载', kind: 'live', loads: [] },
   })
   assert.equal(pattern.ok, true)
-  assert.equal(store.snapshot().patterns.length, 2)
+  assert.equal(projectV6(store).patterns.length, 2)
   assert.equal(store.undo(), true)
-  assert.equal(store.snapshot().patterns.length, 1)
+  assert.equal(projectV6(store).patterns.length, 1)
 
   const patternInUse = patternRequest(service, { action: 'remove', patternId: 10 })
   assert.equal(patternInUse.ok, false)
@@ -802,9 +803,9 @@ test('HTTP 集成：样式 / 工况 / 组合端点直写真 store，引用保护
     loadCase: { name: '活载工况', loads: [{ pattern: '恒载', factor: 1 }] },
   })
   assert.equal(createdCase.ok, true)
-  assert.equal(store.snapshot().loadCases.length, 2)
+  assert.equal(projectV6(store).loadCases.length, 2)
   assert.equal(store.undo(), true)
-  assert.equal(store.snapshot().loadCases.length, 1)
+  assert.equal(projectV6(store).loadCases.length, 1)
 
   const caseInUse = caseRequest(service, { action: 'remove', caseName: '恒载' })
   assert.equal(caseInUse.ok, false)
@@ -820,9 +821,9 @@ test('HTTP 集成：样式 / 工况 / 组合端点直写真 store，引用保护
     },
   })
   assert.equal(combination.ok, true)
-  assert.equal(store.snapshot().loadCombinations.length, 2)
+  assert.equal(projectV6(store).loadCombinations.length, 2)
   assert.equal(store.undo(), true)
-  assert.equal(store.snapshot().loadCombinations.length, 1)
+  assert.equal(projectV6(store).loadCombinations.length, 1)
 
   const updated = combinationRequest(service, {
     action: 'update',
@@ -834,7 +835,7 @@ test('HTTP 集成：样式 / 工况 / 组合端点直写真 store，引用保护
     },
   })
   assert.equal(updated.ok, true)
-  assert.deepEqual(store.snapshot().loadCombinations[0]?.factors, { 恒载: 1.35 })
+  assert.deepEqual(projectV6(store).loadCombinations[0]?.factors, { 恒载: 1.35 })
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.snapshot().loadCombinations[0]?.factors, { 恒载: 1.2 })
+  assert.deepEqual(projectV6(store).loadCombinations[0]?.factors, { 恒载: 1.2 })
 })

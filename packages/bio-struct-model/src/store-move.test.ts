@@ -1,25 +1,35 @@
 /**
- * 几何移动命令（P7.5）：`moveJoint` / `translateMembers`。
+ * 几何移动命令（P7.5）：`moveJoint` / `translateMembers`——v7 口径。
+ *
+ * P21 删除了 v6 编辑视图与 `snapshot()`：几何读 `member.joints` + `joints[].coords`
+ * （经 `test-support.ts` 的 `pointsOf`），文档比较读 `documentV7()`。
  *
  * 锁住的决策点：
  *
- * - **节点 = 坐标簇**：移动一个坐标要同时改所有引用它的对象（四根共享节点的
- *   构件端点、Link / 刚性连接端点、孤立节点），否则共享节点会裂成两个；
- * - 一条命令 = 一步撤销；撤销后文档逐字段回到调用前；
- * - **整体平移 vs 子集平移**：省略 ids 才移动连接与孤立节点；给了 ids 只动
- *   构件几何；
- * - 移动会新引入 error（零长度构件等）时整条拒绝，文档与撤销栈都不变；
- * - 节点不存在时错误必须可操作（列坐标 + 指向 struct.list_joints）。
+ * - **结点 = 身份（joint id）**：移动一个结点要同时改所有引用它的对象（四根共享
+ *   结点的构件端点、Link / 刚性连接端点），否则共享结点会裂成两个；
+ * - 一条命令 = 一步撤销；撤销后 v7 文档逐字段回到调用前（含 joint id）；
+ * - **整体平移 vs 子集平移**：省略 ids 才移动连接与无引用结点；给了 ids 只动
+ *   构件几何（共享结点按 `detach` 拆开，未选中的引用留在原 joint）；
+ * - 移动会新引入 error（零长度构件 / 刚性连接锚点悬空等）时整条拒绝，文档与
+ *   撤销栈都不变；
+ * - 结点不存在时错误必须可操作（列坐标 + 指向 struct.list_joints）。
+ *
+ * 迁移后的口径差异（v6 夹具中的重复身份在 v7 合并）：
+ *  - v6 的 `isolatedNodes` 里与构件端点同坐标的那一条，迁移后就是同一个 joint，
+ *    不再是独立实体；所以 (0,0,4) 上没有"额外的孤立结点"可计数；
+ *  - `GeometryMoveCounts.isolatedNodes` 数的是**没有任何构件引用**的 joint。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, Point3, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
 import { StructModelStore } from './store.ts'
+import { pointsOf } from './test-support.ts'
 
 const SECTION: FrameSectionDef = {
   id: 4,
@@ -50,7 +60,9 @@ const RIGID_LINK: DocumentRigidLink = {
 
 /**
  * 四根构件共享节点 (0,0,4)：两根柱、一根 X 向梁、一根 Y 向梁。
- * 另有 Link / 刚性连接 / 两个孤立节点，其中 (0,0,4) 上的那个也要随节点移动。
+ * 另有 Link / 刚性连接 / 一个与共享端点同坐标的 v6 孤立锚点 / 一个真正的孤立结点。
+ * 同坐标的孤立锚点迁移后并入端点 joint（v7 同一坐标只有一个身份），
+ * 所以 (0,0,4) 上仍然是同一个 joint，`(9,9,9)` 是唯一无引用结点。
  */
 function baseDocument(): ProjectDocument {
   return {
@@ -134,48 +146,76 @@ function errorMessage(run: () => void): string {
   return ''
 }
 
+/** v7 文档的独立副本（`documentV7()` 交出内部对象）。 */
+function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV7']> {
+  return structuredClone(store.documentV7())
+}
+
+/** 构件第 `index` 个控制点的坐标（`member.joints` → `joints[].coords`）。 */
 function pointAt(store: StructModelStore, id: number, index: 0 | 1): readonly number[] {
-  const member = store.get(id)
-  assert.ok(member !== undefined)
-  const point = member.points[index]
-  assert.ok(point !== undefined)
+  const point = pointsOf(store, id)[index]
+  assert.ok(point !== undefined, `构件 #${id} 的第 ${index} 个控制点存在`)
   return point
 }
 
-test('moveJoint：四根共享节点的构件端点 + Link / 刚性连接 / 孤立节点一起平移，一步撤销', () => {
+/** Link 构件的两端坐标（v7 里 Link 是 `members` 中的 `kind: 'link'`）。 */
+function linkPositions(
+  store: StructModelStore,
+  id: number,
+): readonly (Point3 | undefined)[] | undefined {
+  const member = store.membersV7().find((candidate) => candidate.id === id && candidate.kind === 'link')
+  if (member === undefined) return undefined
+  return member.joints.map((jointId) => store.getJoint(jointId)?.coords)
+}
+
+/** 刚性连接两端坐标（v7 存 `master` / `slave` joint id）。 */
+function rigidLinkPositions(
+  store: StructModelStore,
+  id: number,
+): readonly (Point3 | undefined)[] | undefined {
+  const link = store.rigidLinksV7().find((candidate) => candidate.id === id)
+  if (link === undefined) return undefined
+  return [store.getJoint(link.master)?.coords, store.getJoint(link.slave)?.coords]
+}
+
+/** v7 的"孤立结点"：没有任何文档实体引用的 joint（按文档顺序）。 */
+function isolatedCoords(store: StructModelStore): readonly Point3[] {
+  return store
+    .joints()
+    .filter((joint) => store.jointReferences(joint.id).length === 0)
+    .map((joint) => joint.coords)
+}
+
+test('moveJoint：四根共享节点的构件端点 + Link / 刚性连接一起平移，一步撤销', () => {
   const store = StructModelStore.from(baseDocument())
   const stepsBefore = store.commands.size
 
   const counts = store.moveJoint({ from: [0, 0, 4], delta: [0, 0, 1] })
-  assert.deepEqual(counts, { members: 4, points: 4, links: 1, rigidLinks: 1, isolatedNodes: 1 })
+  // v7 的 (0,0,4) 上只有构件引用（迁移把同坐标的 v6 孤立锚点并进端点 joint），
+  // 所以 isolatedNodes 为 0；无引用结点 (9,9,9) 没被这个坐标命中。
+  assert.deepEqual(counts, { members: 4, points: 4, links: 1, rigidLinks: 1, isolatedNodes: 0 })
   assert.equal(store.commands.size, stepsBefore + 1, '一次移动 = 一步撤销')
 
   assert.deepEqual(pointAt(store, 1, 1), [0, 0, 5])
   assert.deepEqual(pointAt(store, 2, 0), [0, 0, 5])
   assert.deepEqual(pointAt(store, 3, 0), [0, 0, 5])
   assert.deepEqual(pointAt(store, 4, 0), [0, 0, 5])
-  // 只移动命中节点的那一端：Link 的另一端与另一根梁的远端不动。
-  assert.deepEqual(store.getLink(6)?.positions, [
+  // 只移动命中结点的那一端：Link 的另一端与另一根梁的远端不动。
+  assert.deepEqual(linkPositions(store, 6), [
     [0, 0, 5],
     [0, 0, 4.001],
   ])
-  assert.deepEqual(store.getRigidLink(7)?.positions, [
+  assert.deepEqual(rigidLinkPositions(store, 7), [
     [0, 0, 5],
     [6, 0, 4],
   ])
-  assert.deepEqual(store.isolatedNodes(), [
-    [0, 0, 5],
-    [9, 9, 9],
-  ])
+  assert.deepEqual(isolatedCoords(store), [[9, 9, 9]], '无引用结点没有随这个坐标移动')
 
   assert.equal(store.undo(), true)
   assert.deepEqual(pointAt(store, 1, 1), [0, 0, 4])
-  assert.deepEqual(store.getLink(6)?.positions, LINK.positions)
-  assert.deepEqual(store.getRigidLink(7)?.positions, RIGID_LINK.positions)
-  assert.deepEqual(store.isolatedNodes(), [
-    [0, 0, 4],
-    [9, 9, 9],
-  ])
+  assert.deepEqual(linkPositions(store, 6), LINK.positions)
+  assert.deepEqual(rigidLinkPositions(store, 7), RIGID_LINK.positions)
+  assert.deepEqual(isolatedCoords(store), [[9, 9, 9]])
 
   assert.equal(store.redo(), true)
   assert.deepEqual(pointAt(store, 4, 0), [0, 0, 5], '重做复用同一条命令')
@@ -186,7 +226,7 @@ test('moveJoint：from 按 nodeKey 容差匹配（浮点尾差也算同一节点
   const counts = store.moveJoint({ from: [0, 0, 4.0000001], delta: [-1, 0, 0] })
   assert.equal(counts.members, 4)
   assert.deepEqual(pointAt(store, 2, 0), [-1, 0, 4])
-  assert.deepEqual(store.getLink(6)?.positions, [
+  assert.deepEqual(linkPositions(store, 6), [
     [-1, 0, 4],
     [0, 0, 4.001],
   ])
@@ -194,7 +234,7 @@ test('moveJoint：from 按 nodeKey 容差匹配（浮点尾差也算同一节点
 
 test('moveJoint：节点不存在 → 可操作错误（列出可用节点并指向 struct.list_joints）', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   const stepsBefore = store.commands.size
 
   const message = errorMessage(() => store.moveJoint({ from: [1, 2, 3], delta: [0, 0, 1] }))
@@ -203,7 +243,7 @@ test('moveJoint：节点不存在 → 可操作错误（列出可用节点并指
   assert.match(message, /\(0, 0, 4\) m/)
   assert.match(message, /struct\.list_joints/)
   assert.equal(store.commands.size, stepsBefore, '失败的移动不占撤销步')
-  assert.deepEqual(store.snapshot(), before, '失败的移动不改文档')
+  assert.deepEqual(documentOf(store), before, '失败的移动不改文档')
 })
 
 test('moveJoint：移动后产生零长度构件 → 整条拒绝并回滚（文档与撤销栈不变）', () => {
@@ -222,86 +262,83 @@ test('moveJoint：移动后产生零长度构件 → 整条拒绝并回滚（文
       },
     ],
   }
-  // 去掉可选字段而不是留 `undefined`：快照比较不把"键存在且 undefined"当成没有。
+  // 去掉可选字段而不是留 `undefined`：文档比较不把"键存在且 undefined"当成没有。
   delete (light as { links?: unknown }).links
   delete (light as { rigidLinks?: unknown }).rigidLinks
   delete (light as { isolatedNodes?: unknown }).isolatedNodes
   const store = StructModelStore.from(light)
-  const before = store.snapshot()
+  const before = documentOf(store)
   const stepsBefore = store.commands.size
 
   const message = errorMessage(() => store.moveJoint({ from: [0, 0, 0], delta: [0, 0, 0] }))
   assert.equal(message, '', '零增量不是错误（无变化）')
 
+  // 把 i 端移到 j 端：两个 joint 按容差合并 → 构件退化成零长度，整条拒绝。
   const moved = errorMessage(() => store.moveJoint({ from: [0, 0, 0], delta: [1, 0, 0] }))
   assert.match(moved, /被拒绝/)
   assert.match(moved, /member-degenerate|零长度/)
   assert.equal(store.commands.size, stepsBefore, '拒绝的移动不占撤销步')
-  assert.deepEqual(store.snapshot(), before, '拒绝的移动不改文档')
+  assert.deepEqual(documentOf(store), before, '拒绝的移动不改文档')
 })
 
 test('moveJoint：参数畸形（缺 from / delta 非有限数）显式报错，不写文档', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   assert.match(errorMessage(() => store.moveJoint({ delta: [0, 0, 1] } as never)), /from/)
   assert.match(
     errorMessage(() => store.moveJoint({ from: [0, 0, 4], delta: [Number.NaN, 0, 1] } as never)),
     /delta 必须是 3 个有限数/,
   )
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(documentOf(store), before)
 })
 
-test('translateMembers：省略 ids = 整体平移（构件 + Link + 刚性连接 + 孤立节点），一步撤销', () => {
+test('translateMembers：省略 ids = 整体平移（构件 + Link + 刚性连接 + 无引用结点），一步撤销', () => {
   const store = StructModelStore.from(baseDocument())
   const stepsBefore = store.commands.size
 
   const counts = store.translateMembers({ delta: [0, 0, 1] })
-  assert.deepEqual(counts, { members: 4, points: 8, links: 1, rigidLinks: 1, isolatedNodes: 2 })
+  assert.deepEqual(counts, { members: 4, points: 8, links: 1, rigidLinks: 1, isolatedNodes: 1 })
   assert.equal(store.commands.size, stepsBefore + 1)
   assert.deepEqual(pointAt(store, 1, 0), [0, 0, 1])
   assert.deepEqual(pointAt(store, 1, 1), [0, 0, 5])
-  assert.deepEqual(store.getLink(6)?.positions, [
+  assert.deepEqual(linkPositions(store, 6), [
     [0, 0, 5],
     [0, 0, 5.001],
   ])
-  assert.deepEqual(store.getRigidLink(7)?.positions, [
+  assert.deepEqual(rigidLinkPositions(store, 7), [
     [0, 0, 5],
     [6, 0, 5],
   ])
-  assert.deepEqual(store.isolatedNodes(), [
-    [0, 0, 5],
-    [9, 9, 10],
-  ])
+  assert.deepEqual(isolatedCoords(store), [[9, 9, 10]], '无引用结点随整体平移')
 
   assert.equal(store.undo(), true)
   assert.deepEqual(pointAt(store, 1, 0), [0, 0, 0])
-  assert.deepEqual(store.getLink(6)?.positions, LINK.positions)
-  assert.deepEqual(store.isolatedNodes(), [
-    [0, 0, 4],
-    [9, 9, 9],
-  ])
+  assert.deepEqual(linkPositions(store, 6), LINK.positions)
+  assert.deepEqual(isolatedCoords(store), [[9, 9, 9]])
   assert.equal(store.redo(), true)
 })
 
-test('translateMembers：给定 ids 只平移这些构件，连接 / 刚性连接 / 孤立节点不动', () => {
+test('translateMembers：给定 ids 只平移这些构件，连接 / 刚性连接 / 既有无引用结点不动', () => {
   const store = StructModelStore.from(baseDocument())
-  // 选 1 号柱：它的 j 端 (0,0,4) 还有 2/3/4 号构件的端点，刚性连接的锚点不会悬空。
+  // 选 1 号柱：它的 j 端 (0,0,4) 还有 2/3/4 号构件的端点，共享结点按 detach 拆开，
+  // 未选中的构件留在原 joint（不会替用户移动没选中的对象）。
   const counts = store.translateMembers({ ids: [1], delta: [0, 0, 1] })
   assert.deepEqual(counts, { members: 1, points: 2, links: 0, rigidLinks: 0, isolatedNodes: 0 })
   assert.deepEqual(pointAt(store, 1, 0), [0, 0, 1])
   assert.deepEqual(pointAt(store, 1, 1), [0, 0, 5])
   assert.deepEqual(pointAt(store, 2, 0), [0, 0, 4], '未选中的构件不动')
-  assert.deepEqual(store.getLink(6)?.positions, LINK.positions)
-  assert.deepEqual(store.getRigidLink(7)?.positions, RIGID_LINK.positions)
-  assert.deepEqual(store.isolatedNodes(), [
-    [0, 0, 4],
+  assert.deepEqual(linkPositions(store, 6), LINK.positions)
+  assert.deepEqual(rigidLinkPositions(store, 7), RIGID_LINK.positions)
+  // 被移动构件原来的 (0,0,0) joint 不回收：joint id 是持久身份，它变成无引用结点。
+  assert.deepEqual(isolatedCoords(store), [
+    [0, 0, 0],
     [9, 9, 9],
   ])
 })
 
 test('translateMembers：ids 为空 / 含未知构件 → 可操作错误；零增量不占撤销步', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   const stepsBefore = store.commands.size
 
   assert.match(errorMessage(() => store.translateMembers({ ids: [], delta: [0, 0, 1] })), /缺少|非空|省略/)
@@ -317,27 +354,27 @@ test('translateMembers：ids 为空 / 含未知构件 → 可操作错误；零�
     isolatedNodes: 0,
   })
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(documentOf(store), before)
 })
 
 test('translateMembers：子集平移让刚性连接锚点悬空 → 整条拒绝（文档与撤销步不变）', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   const stepsBefore = store.commands.size
 
-  // 2 号梁的两端都锚着刚性连接；只平移它、不动刚性连接，锚点会落空。
-  // 刚性平移不会让构件自身退化，但"连接悬空"是**新引入的文档 error**，
-  // 预检必须拦住——不能留下一个连不上的模型。
+  // 2 号梁的 j 端 (6,0,4) 只有它自己与刚性连接的 slave 引用；只平移梁、不动刚性
+  // 连接时，joint 仍留在 (6,0,4)，但已经没有任何构件在那派生出结点——刚性连接
+  // 的锚点悬空是**新引入的文档 error**，预检必须拦住。
   const rejected = errorMessage(() =>
     store.translateMembers({ ids: [2], delta: [0, 0, 1] }),
   )
   assert.match(rejected, /被拒绝/)
   assert.match(rejected, /rigid-link-anchor-missing|刚性连接/)
   assert.equal(store.commands.size, stepsBefore, '拒绝的平移不占撤销步')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(documentOf(store), before)
 })
 
-test('translateMembers：体块省略 points 时只平移 vertices，不写出 points:undefined', () => {
+test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 points 字段', () => {
   const solidDocument: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -348,9 +385,7 @@ test('translateMembers：体块省略 points 时只平移 vertices，不写出 p
     codes: [],
     nextId: 6,
     members: [
-      // 文档契约允许体块省略 points（几何来源是 vertices），但 `DocumentMember`
-      // 的类型历史上把 points 标成必填；这里构造的是**运行时合法**的省略形状，
-      // 断言只为让测试能表达"省略 points 的体块"。
+      // v7 的体块几何只由 `joints` 表达（迁移自 v6 的 vertices）。
       {
         id: 1,
         kind: 'solid',
@@ -384,9 +419,11 @@ test('translateMembers：体块省略 points 时只平移 vertices，不写出 p
   const store = StructModelStore.from(solidDocument)
   const counts = store.translateMembers({ delta: [0, 0, 1] })
   assert.deepEqual(counts, { members: 1, points: 8, links: 0, rigidLinks: 0, isolatedNodes: 0 })
-  const member = store.get(1)
-  assert.ok(member)
-  assert.equal(Object.hasOwn(member, 'points'), false, '省略的 points 不能被写成 undefined')
-  assert.deepEqual(member.vertices?.[0], [0, 0, 1])
-  assert.deepEqual(member.vertices?.[7], [0, 1, 2])
+  const member = store.memberV7(1)
+  assert.ok(member !== undefined)
+  assert.equal(Object.hasOwn(member, 'points'), false, 'v7 不写 v6 的 points 字段')
+  assert.equal(member.joints.length, 8, '体块 8 个 joint 引用不变')
+  const coords = pointsOf(store, 1)
+  assert.deepEqual(coords[0], [0, 0, 1])
+  assert.deepEqual(coords[7], [0, 1, 2])
 })

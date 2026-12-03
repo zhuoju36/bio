@@ -1,15 +1,20 @@
 /**
- * 三维变换命令（P7.9）：`transformSelection`（平移 / 旋转 + auto / linked / detach）。
+ * 三维变换命令（P7.9）：`transformSelection`（平移 / 旋转 + auto / linked / detach）
+ * ——v7 口径。
+ *
+ * P21 删除了 v6 编辑视图与 `snapshot()`：几何读 `member.joints` +
+ * `joints[].coords`（`test-support.ts` 的 `pointsOf`），文档比较读 `documentV7()`。
  *
  * 锁住的决策点：
  *
- * - **节点 = 坐标簇**：目标先展开成坐标簇集合，再按"引用该坐标的对象是否全选"
- *   决定整块刚性移动还是只改选中对象的引用（拆开共享节点）；
+ * - **结点 = joint 身份**：目标先展开成 joint 集合，再按"引用该 joint 的对象是否
+ *   全选"决定整块刚性移动还是只改选中对象的引用（拆开共享 joint：未选中引用保留
+ *   原 joint id，选中引用拿新 joint）；
  * - `auto` 的两条分支：选一根梁 → 拆开柱顶；框选整榀 → 无一分裂；
- * - `linked` 强制全部跟随、`detach` 只改选中对象、显式选节点 = 该坐标全部跟随；
+ * - `linked` 强制全部跟随、`detach` 只改选中对象、显式选节点 = 该 joint 全部跟随；
  * - 旋转：保长、绕 pivot / 轴（Rodrigues）、角度用度、默认 pivot = 包围盒中心；
  * - 旋转后与已有节点重合 → 按 1e-6 m 合并并写入已有精确坐标；
- * - 构件几何 / Link / 刚性连接 / 孤立锚点 / **所有 `Group.nodeRefs`** 一起重写；
+ * - 构件几何 / Link / 刚性连接 / 无引用结点 / **所有 `Group.jointIds`** 一起重写；
  * - 一条命令 = 一步撤销（撤销后逐字段回到调用前，重做复用同一条命令）；
  * - 变换后新引入 error（零长度构件等）→ 整条回滚，文档与撤销栈不变；
  * - 预览（`previewTransform`）与执行同源、不写文档、不占撤销步。
@@ -24,8 +29,8 @@ import type {
   DocumentRigidLink,
   FrameSectionDef,
   Group,
+  Point3,
   ProjectDocument,
-  SurfaceCorners,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
@@ -35,6 +40,7 @@ import {
   transformCommandLabel,
 } from './store.ts'
 import type { TransformCommand } from './store.ts'
+import { pointsOf } from './test-support.ts'
 
 const SECTION: FrameSectionDef = {
   id: 4,
@@ -142,10 +148,52 @@ function errorMessage(run: () => void): string {
   return ''
 }
 
-function memberPoints(store: StructModelStore, id: number): readonly (readonly number[])[] {
-  const member = store.get(id)
-  assert.ok(member !== undefined, `构件 #${id} 存在`)
-  return member.points
+/** v7 文档的独立副本（`documentV7()` 交出内部对象）。 */
+function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV7']> {
+  return structuredClone(store.documentV7())
+}
+
+/** 构件控制点坐标（`member.joints` → `joints[].coords`）。 */
+function memberPoints(store: StructModelStore, id: number): readonly Point3[] {
+  return pointsOf(store, id)
+}
+
+/** Link 构件的两端坐标（v7 里 Link 是 `members` 中的 `kind: 'link'`）。 */
+function linkPositions(
+  store: StructModelStore,
+  id: number,
+): readonly (Point3 | undefined)[] | undefined {
+  const member = store.membersV7().find((candidate) => candidate.id === id && candidate.kind === 'link')
+  if (member === undefined) return undefined
+  return member.joints.map((jointId) => store.getJoint(jointId)?.coords)
+}
+
+/** 刚性连接两端坐标（v7 存 `master` / `slave` joint id）。 */
+function rigidLinkPositions(
+  store: StructModelStore,
+  id: number,
+): readonly (Point3 | undefined)[] | undefined {
+  const link = store.rigidLinksV7().find((candidate) => candidate.id === id)
+  if (link === undefined) return undefined
+  return [store.getJoint(link.master)?.coords, store.getJoint(link.slave)?.coords]
+}
+
+/** v7 的"孤立结点"：没有任何文档实体引用的 joint（按文档顺序）。 */
+function isolatedCoords(store: StructModelStore): readonly Point3[] {
+  return store
+    .joints()
+    .filter((joint) => store.jointReferences(joint.id).length === 0)
+    .map((joint) => joint.coords)
+}
+
+/** 编组的节点成员坐标（v7 存 `jointIds`，解析回坐标便于断言）。 */
+function groupJointCoords(
+  store: StructModelStore,
+  id: number,
+): readonly (Point3 | undefined)[] | undefined {
+  const group = store.getGroupV7(id)
+  if (group === undefined) return undefined
+  return (group.jointIds ?? []).map((jointId) => store.getJoint(jointId)?.coords)
 }
 
 function assertPoint(
@@ -194,7 +242,7 @@ test('auto：只选一根梁 → 梁端点从柱顶拆开，柱不动（共享�
     [0, 0, 5],
     [6, 0, 5],
   ])
-  // 柱留在原坐标：共享节点被拆成"老坐标（柱顶）"与"新坐标（梁端）"两簇。
+  // 柱留在原坐标：共享 joint 被拆成"老坐标（柱顶）"与"新坐标（梁端）"两个身份。
   assert.deepEqual(memberPoints(store, 1), [
     [0, 0, 0],
     [0, 0, 4],
@@ -253,7 +301,7 @@ test('auto：共享节点上还有未选中的连接 → 只改选中构件的�
   const result = store.transformSelection(translate({ memberIds: [2] }, [0, 0, 1]))
   assert.equal(result.counts.splitNodes, 2)
   assert.equal(result.counts.links, 0, '未选中的 Link 不动')
-  assert.deepEqual(store.getLink(6)?.positions, [
+  assert.deepEqual(linkPositions(store, 6), [
     [0, 0, 4],
     [0, 0, 4.001],
   ])
@@ -280,17 +328,17 @@ test('auto：整个模型（all: true）平移 = 每个 joint 整体移动，lin
     splitNodes: 0,
     mergedNodes: 0,
   })
-  assert.deepEqual(store.getLink(6)?.positions, [
+  assert.deepEqual(linkPositions(store, 6), [
     [0, 0, 5],
     [0, 0, 5.001],
   ])
-  assert.deepEqual(store.getRigidLink(7)?.positions, [
+  assert.deepEqual(rigidLinkPositions(store, 7), [
     [0, 0, 5],
     [6, 0, 5],
   ])
-  assert.deepEqual(store.isolatedNodes(), [[9, 9, 10]])
-  // Group.nodeRefs 是坐标引用：坐标变了不重写就会悬空（P7.4 的 warning）。
-  assert.deepEqual(store.getGroup(8)?.nodeRefs, [
+  assert.deepEqual(isolatedCoords(store), [[9, 9, 10]])
+  // Group.jointIds 是 joint 身份引用：坐标变了引用不变；解析回坐标必须跟随。
+  assert.deepEqual(groupJointCoords(store, 8), [
     [0, 0, 5],
     [6, 0, 5],
   ])
@@ -442,7 +490,7 @@ test('rotate：转后与已有节点重合 → 按 1e-6 m 容差合并到已有�
 
 test('rotate：轴穿过全部选中节点 → 坐标不变、不占撤销步、给 warning', () => {
   const store = StructModelStore.from(portalDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   const stepsBefore = store.commands.size
   const result = store.transformSelection({
     kind: 'rotate',
@@ -454,10 +502,10 @@ test('rotate：轴穿过全部选中节点 → 坐标不变、不占撤销步、
   assert.equal(result.counts.joints, 0)
   assert.match(result.warnings.join('\n'), /没有改变任何节点坐标/)
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(documentOf(store), before)
 })
 
-test('rotate：面构件角点随旋转（points 仍与 corners[0] / corners[2] 重合）', () => {
+test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）', () => {
   const document: ProjectDocument = {
     ...portalDocument(),
     members: [
@@ -489,15 +537,14 @@ test('rotate：面构件角点随旋转（points 仍与 corners[0] / corners[2] 
     angle: 180,
   })
   assert.equal(result.counts.members, 1)
-  const member = store.get(1)
+  const member = store.memberV7(1)
   assert.ok(member !== undefined)
-  const corners = member.corners as SurfaceCorners
-  assert.equal(corners.length, 4, '角点个数不变')
+  // v7 的面几何只有 `joints`（迁移自 v6 corners 顺序），没有 points / corners 冗余副本。
+  assert.equal(member.joints.length, 4, '角点个数不变')
+  const corners = memberPoints(store, 1)
   // 绕 y 轴 180°：(x,z) → (4-x, 2-z)。
   assertPoint(corners[0], [3, 0, 2], '角点 0')
   assertPoint(corners[2], [1, 0, 0], '角点 2')
-  assertPoint(member.points[0], corners[0], 'points[0] = corners[0]')
-  assertPoint(member.points[1], corners[2], 'points[last] = corners[2]')
 })
 
 test('rotate：整根刚性旋转时端部刚臂偏移一起转（不改变偏移的刚性含义）', () => {
@@ -525,7 +572,7 @@ test('rotate：整根刚性旋转时端部刚臂偏移一起转（不改变偏�
     axis: [0, 0, 1],
     angle: 90,
   })
-  const member = store.get(1)
+  const member = store.memberV7(1)
   assert.ok(member !== undefined)
   assertPoint(member.offsets?.i, [0, 0.5, 0], 'i 端偏移绕 z 转 90°')
   assertPoint(member.offsets?.j, [-0.25, 0, 0], 'j 端偏移绕 z 转 90°')
@@ -537,7 +584,7 @@ test('显式选连接：Link 端点移动，共享该坐标的构件端点按 au
   const store = StructModelStore.from(richDocument())
   const result = store.transformSelection(translate({ linkIds: [6] }, [0, 0, 1]))
   assert.equal(result.counts.links, 1)
-  assert.deepEqual(store.getLink(6)?.positions, [
+  assert.deepEqual(linkPositions(store, 6), [
     [0, 0, 5],
     [0, 0, 5.001],
   ])
@@ -558,8 +605,8 @@ test('linkIds 也接受刚性连接 id；linked 下两端共享节点的构件�
   assert.equal(result.counts.rigidLinks, 1)
   assert.equal(result.counts.links, 1, '落在同一坐标的 Link 端点也跟随')
   assert.equal(result.counts.members, 3, '两端共享节点上的构件一起跟随')
-  assert.equal(result.counts.groupRefs, 2, '组的节点引用重写到新坐标')
-  assert.deepEqual(store.getRigidLink(7)?.positions, [
+  assert.equal(result.counts.groupRefs, 2, '组的节点引用重写到新 joint')
+  assert.deepEqual(rigidLinkPositions(store, 7), [
     [0, 0, 5],
     [6, 0, 5],
   ])
@@ -569,9 +616,8 @@ test('linkIds 也接受刚性连接 id；linked 下两端共享节点的构件�
 
 test('撤销 / 重做：一步撤销逐字段回到调用前（含 joint id），重做复用同一条命令', () => {
   const store = StructModelStore.from(richDocument())
-  // v7 文档才是真相：v6 快照会把"同坐标孤立锚点"重新投影成一条重复条目，
-  // 逐字段比较必须比 v7（joints / nextJointId / interiorJoints 都在里面）。
-  const before = structuredClone(store.documentV7())
+  // v7 文档才是真相：joints / nextJointId / interiorJoints 都在里面，逐字段比较必须比 v7。
+  const before = documentOf(store)
   store.transformSelection(translate({ all: true }, [1, 2, 3]))
   assert.notDeepEqual(store.documentV7(), before)
   assert.equal(store.commands.size, 1, '一次变换 = 一条命令')
@@ -587,7 +633,7 @@ test('撤销 / 重做：一步撤销逐字段回到调用前（含 joint id）�
 
 test('变换后产生零长度构件 → 整条拒绝，文档与撤销栈不变', () => {
   const store = StructModelStore.from(portalDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   const stepsBefore = store.commands.size
   // 把梁的起点沿 +x 移 6 m 会与自己的终点重合。
   const message = errorMessage(() =>
@@ -596,17 +642,17 @@ test('变换后产生零长度构件 → 整条拒绝，文档与撤销栈不变
   assert.match(message, /被拒绝/)
   assert.match(message, /零长度|member-degenerate/)
   assert.equal(store.commands.size, stepsBefore, '拒绝的变换不占撤销步')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(documentOf(store), before)
 })
 
 test('零位移 / 无对象命中：返回全零计数，不占撤销步、不改文档', () => {
   const store = StructModelStore.from(portalDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   const stepsBefore = store.commands.size
   const zero = store.transformSelection(translate({ memberIds: [2] }, [0, 0, 0]))
   assert.equal(zero.counts.joints, 0)
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(documentOf(store), before)
 })
 
 /* ───────────────────────────── 预览 ───────────────────────────── */
@@ -633,11 +679,11 @@ test('previewTransform：与执行同源、不写文档、不占撤销步', () =
 
   const store = StructModelStore.from(document)
   const stepsBefore = store.commands.size
-  const snapshot = store.snapshot()
+  const snapshot = documentOf(store)
   const fromStore = store.previewTransform(translate({ memberIds: [2] }, [0, 0, 1]))
   assert.deepEqual(fromStore.counts, preview.counts)
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), snapshot)
+  assert.deepEqual(documentOf(store), snapshot)
 })
 
 test('previewTransform：会被拒绝的变换返回 blocked 而不写文档', () => {
@@ -665,7 +711,7 @@ test('参数畸形：mirror 显式拒绝并指向后续镜像复制', () => {
 
 test('参数畸形：目标缺失 / all 与具体目标互斥 / 未知 id 都要可操作', () => {
   const store = StructModelStore.from(portalDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   assert.match(
     errorMessage(() => store.transformSelection({ kind: 'translate', targets: {}, delta: [0, 0, 1] })),
     /没有选中任何对象/,
@@ -690,12 +736,12 @@ test('参数畸形：目标缺失 / all 与具体目标互斥 / 未知 id 都要
     errorMessage(() => store.transformSelection(translate({ points: [[0, 0, 4]] }, [Number.NaN, 0, 0]))),
     /delta/,
   )
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(documentOf(store), before)
 })
 
 test('参数畸形：旋转轴零向量 / 角度非有限数 / pivot 非法都要可操作', () => {
   const store = StructModelStore.from(portalDocument())
-  const before = store.snapshot()
+  const before = documentOf(store)
   assert.match(
     errorMessage(() =>
       store.transformSelection({
@@ -730,7 +776,7 @@ test('参数畸形：旋转轴零向量 / 角度非有限数 / pivot 非法都�
     ),
     /pivot/,
   )
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(documentOf(store), before)
 })
 
 /* ───────────────────────────── 标签 ───────────────────────────── */

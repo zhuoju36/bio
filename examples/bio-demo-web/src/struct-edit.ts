@@ -85,7 +85,6 @@ import {
   supportPresetFixed,
   StructSpecializationRegistry,
   DEFAULT_SURFACE_BEHAVIOR,
-  defaultRigidLinkDofs,
   isFrameKind,
   isSolidKind,
   rigidLinkDofList,
@@ -106,16 +105,13 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
-  DocumentLink,
   DocumentMember,
-  DocumentRigidLink,
   DocumentRigidLinkV7,
   DocumentMemberReleases,
   DocumentMemberSurface,
   Group,
   GroupMembership,
   GroupV7,
-  MemberEnd,
   MemberEndOffsets,
   MemberKind,
   DocumentMemberV7,
@@ -126,7 +122,6 @@ import type {
   ProjectDocumentV7,
   ReleaseDof,
   SixDof,
-  Support,
   SupportAxes,
   SupportPreset,
   SupportV7,
@@ -447,10 +442,6 @@ function isEntityId(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
-function isNonNegativeIndex(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
-}
-
 function isPoint3(value: unknown): value is Point3 {
   return (
     Array.isArray(value) &&
@@ -573,6 +564,19 @@ function documentErrorsOf(document: ProjectDocument): readonly StructEditIssue[]
     )
 }
 
+/** v7 文档的 error 清单（打开 / 编辑写入前的自洽守卫）。 */
+function documentErrorsOfV7(document: ProjectDocumentV7): readonly StructEditIssue[] {
+  return validateProjectDocumentV7(document).issues
+    .filter((candidate) => candidate.severity === 'error')
+    .map((candidate) =>
+      issue(
+        `document-${candidate.code}`,
+        candidate.message,
+        typeof candidate.subject === 'string' ? candidate.subject : 'document',
+      ),
+    )
+}
+
 /** 编辑**之后**再校验一次，把文档当前问题（含 warning）随成功响应带出。 */
 function documentIssuesAfter(service: StructEditService): readonly StructEditIssue[] {
   try {
@@ -642,68 +646,6 @@ function derivedWarningsAfter(
 }
 
 /* ───────────────────── 构件：解析 / 端点复用 / 请求 ───────────────────── */
-
-/** 一个可复用的控制点（构件端点 / 面角点 / 孤立节点）。 */
-interface ControlPoint {
-  readonly point: Point3
-  readonly label: string
-}
-
-/** 文档里所有"已有节点"的坐标（写入前对齐用）。 */
-function existingControlPoints(document: ProjectDocument): readonly ControlPoint[] {
-  const points: ControlPoint[] = []
-  for (const member of document.members) {
-    if (!Array.isArray(member.points)) continue
-    for (const [index, point] of member.points.entries()) {
-      if (!isPoint3(point)) continue
-      const end = index === 0 ? 'i' : index === member.points.length - 1 ? 'j' : ''
-      points.push({
-        point,
-        label: end === '' ? `构件 ${member.id} 的控制点` : `构件 ${member.id} 的 ${end} 端`,
-      })
-    }
-    if (Array.isArray(member.corners)) {
-      for (const corner of member.corners) {
-        if (isPoint3(corner)) points.push({ point: corner, label: `构件 ${member.id} 的角点` })
-      }
-    }
-  }
-  for (const [index, point] of (document.isolatedNodes ?? []).entries()) {
-    if (isPoint3(point)) points.push({ point, label: `孤立节点 isolatedNodes[${index}]` })
-  }
-  return points
-}
-
-/** 端点坐标对齐到已有控制点；返回对齐后的坐标与说明（`undefined` = 没有重合）。 */
-function reuseEndpoint(
-  point: Point3,
-  controlPoints: readonly ControlPoint[],
-): { readonly point: Point3; readonly note: string } | undefined {
-  const key = nodeKey(point)
-  const match = controlPoints.find((candidate) => nodeKey(candidate.point) === key)
-  if (match === undefined) return undefined
-  return {
-    point: [match.point[0], match.point[1], match.point[2]],
-    note: `端点 (${point.map((value) => value.toFixed(3)).join(', ')}) 复用${match.label}（坐标已对齐，派生不会多出结点）`,
-  }
-}
-
-/** 构件端点坐标（`i` = 第一个控制点，`j` = 最后一个）；几何畸形时 `undefined`。 */
-function memberEndpoint(member: DocumentMember, end: MemberEnd): Point3 | undefined {
-  if (!Array.isArray(member.points) || member.points.length === 0) return undefined
-  const point = end === 'i' ? member.points[0] : member.points[member.points.length - 1]
-  return isPoint3(point) ? point : undefined
-}
-
-/** 落在新建构件端点上的孤立节点条数（用于 `notes`；真正的删除由 store 在同一命令里做）。 */
-function isolatedNodesConsumedAt(
-  document: ProjectDocument,
-  points: readonly Point3[],
-): number {
-  const keys = new Set(points.map((point) => nodeKey(point)))
-  return (document.isolatedNodes ?? []).filter((point) => isPoint3(point) && keys.has(nodeKey(point)))
-    .length
-}
 
 /** 补丁构造期间可变；对外只以只读的 {@link MemberDefinitionPatch} 返回。 */
 type MutableMemberPatch = {
@@ -1807,6 +1749,34 @@ function rawCornerSourceIsCornersField(raw: Record<string, unknown>): boolean {
 }
 
 /**
+ * 面构件的 v6 只读上下文（补丁解析器仍按 v6 形状读 `previous.corners`）。
+ *
+ * 只给**属性补丁**的校验用：v7 的 surface 只有 `joints`，这里按 joint 坐标
+ * 复原出 corners / 锚点，不写回文档、也不参与编辑。几何键不在批量赋值的字段
+ * 集合里，所以这个上下文只用来回答"截面 / 材料 / 释放能不能改"。
+ */
+function memberPatchContextOfV7(
+  document: ProjectDocumentV7,
+  member: DocumentMemberV7,
+): DocumentMember {
+  const context = member as unknown as Record<string, unknown>
+  if (member.kind !== 'surface') return context as unknown as DocumentMember
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  const coords: Point3[] = []
+  for (const jointId of member.joints) {
+    const joint = jointById.get(jointId)
+    if (joint !== undefined) coords.push(joint.coords)
+  }
+  if (coords.length !== 3 && coords.length !== 4) return context as unknown as DocumentMember
+  const corners = coords as unknown as SurfaceCorners
+  return {
+    ...context,
+    corners,
+    points: [corners[0], corners[2]],
+  } as unknown as DocumentMember
+}
+
+/**
  * 解析 `action:'update'` 的构件**补丁**。
  *
  * ## 为什么不是"整条定义"
@@ -2402,7 +2372,9 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     if (!parsed.ok) return fail(parsed.issues)
     try {
       service.edit((store) => {
-        store.updateMember(rawId, parsed.patch, 'patch')
+        // 属性补丁的键集与 v7 完全一致（几何键已在上面显式拒绝）；这里断言
+        // 安全：`parseMemberUpdate` 只会返回属性键，store 仍会做 v7 入口校验。
+        store.updateMemberV7(rawId, parsed.patch as MemberV7Patch, 'patch')
       })
     } catch (error) {
       return fail([issue('member-update-failed', messageOf(error), 'member')])
@@ -2416,109 +2388,43 @@ export function membersRequest(service: StructEditService, payload: unknown): St
   // 服务端按 joint 身份建构件——**不再把 id 换成坐标再换算回来**。`points` /
   // `corners` 仍是绘图捷径（服务端吸附/新建结点），响应会把创建出的 joints 带回。
   const rawCreate = payload['member']
-  if (isRecord(rawCreate) && rawCreate['joints'] !== undefined) {
-    return createMemberWithJoints(service, rawCreate, document)
+  if (!isRecord(rawCreate)) {
+    return fail([
+      issue(
+        'member-invalid',
+        `新建构件需要 member 对象（实际 ${describeValue(rawCreate)}）：` +
+          '{"kind":"frame","joints":[1,2],"sectionId":1,"materialId":2}。',
+        'member',
+      ),
+    ])
   }
-  const parsed = parseMemberDefinition(rawCreate, document)
-  if (!parsed.ok) return fail(parsed.issues)
-
-  // create：端点对齐到已有控制点（"共享端点复用"），并在同一条命令里消费孤立节点。
-  const notes: string[] = []
-  let definition = parsed.definition
-  let points: readonly [Point3, Point3] = parsed.points
-  {
-    const controlPoints = existingControlPoints(document)
-    if (definition.kind === 'surface' && Array.isArray(definition.corners)) {
-      // 面构件：四个 / 三个角点都按结点容差对齐到已有控制点，points 由
-      // `[corners[0], corners[2]]` 重新派生——锚点与角点必须来自同一份几何。
-      const corners = definition.corners.map((corner) => {
-        const reused = reuseEndpoint(corner, controlPoints)
-        if (reused !== undefined) notes.push(reused.note)
-        return reused?.point ?? corner
-      })
-      const duplicate = corners.findIndex(
-        (corner, index) => corners.findIndex((other) => nodeKey(other) === nodeKey(corner)) !== index,
-      )
-      if (duplicate >= 0) {
-        return fail([
-          issue(
-            'member-corners-duplicate',
-            `角点对齐到已有节点后出现重合（第 ${duplicate + 1} 个角点与更早的角点落在同一节点）：` +
-              '请选择不同的位置，或调整角点顺序。',
-            'member.corners',
-          ),
-        ])
-      }
-      const nextCorners = corners as unknown as SurfaceCorners
-      points = surfaceAnchorsOf(nextCorners)
-      definition = { ...definition, corners: nextCorners, points }
-    } else {
-      const first = reuseEndpoint(points[0], controlPoints)
-      const second = reuseEndpoint(points[1], controlPoints)
-      if (first !== undefined) notes.push(first.note)
-      if (second !== undefined) notes.push(second.note)
-      points = [first?.point ?? points[0], second?.point ?? points[1]]
-      if (nodeKey(points[0]) === nodeKey(points[1])) {
-        return fail([
-          issue(
-            'member-zero-length',
-            '端点对齐到已有节点后两端重合（长度 0）：请选择两个不同的位置。',
-            'member.points',
-          ),
-        ])
-      }
-      definition = { ...definition, points }
-    }
-    // 只导荷面 / 壳面的锚点与端点都参与孤立节点消费：点画落在孤立节点上时，
-    // 该锚点已被真实构件取代（与 frame 同一条撤销命令）。
-    const consumed = isolatedNodesConsumedAt(document, points)
-    if (consumed > 0) {
-      // v7：孤立节点 = 没有构件引用的 joint。端点落在它上面时，`addJoints` 会
-      // 吸附复用同一个身份，它不再"孤立"——效果等价于 v6 的"删掉锚点"。
-      notes.push(`已复用 ${consumed} 个被端点取代的孤立节点（与新建构件同一步，可一次撤销）`)
-    }
+  // v7 硬切：几何只接受 `joints`（节点 id）。旧 `points / corners / vertices`
+  // 请求体显式拒绝——按坐标建点会让节点身份变成"按坐标合并"的新身份，
+  // 编组 / 支座 / 荷载的引用会跟着漂移。
+  const removedGeometry = REMOVED_MEMBER_GEOMETRY_FIELDS.filter(
+    (key) => rawCreate[key] !== undefined,
+  )
+  if (removedGeometry.length > 0) {
+    return fail([
+      issue(
+        'legacy-v6-edit-removed',
+        `新建构件不再接受 ${removedGeometry.join(' / ')}：v7 编辑路径只按 **joints**（节点 id）建构件；` +
+          '请先 POST /api/struct/joints 建点（返回 joint id），再用 {"joints":[...]} 新建构件。',
+        'member',
+      ),
+    ])
   }
-
-  // 几何控制点（v6 形状）→ joints：一次 `edit()` 内建点 + 建构件。
-  //
-  // `addJoints` 的 1 µm 吸附负责"共享端点复用"，也自动把落在既有孤立结点上的
-  // 端点接上（v7 里"没有构件引用的 joint"就是孤立结点，引用后不再是孤立）。
-  // 整条路径直接写 v7，**不再经过 v6 编辑入口的整份换算**。
-  const controlCoords: readonly Point3[] =
-    definition.kind === 'surface' && Array.isArray(definition.corners)
-      ? definition.corners
-      : definition.points
-  try {
-    let createdId = 0
-    let createdJoints: readonly Joint[] = []
-    service.edit((store) => {
-      // 建点 + 建构件收进**一个事务**：一条命令、一步撤销。分成两条命令时，
-      // 撤销一次只会去掉构件，新建的端点会留下来变成孤立结点。
-      store.transaction('新建构件', (tx) => {
-        createdJoints = tx.addJoints(controlCoords)
-        createdId = tx.addMemberV7(
-          v7DefinitionFromV6(definition, createdJoints.map((joint) => joint.id)),
-        )
-      })
-    })
-    // points 只是绘图捷径：响应仍要告诉客户端"这根构件落在哪几个 joint 上"，
-    // 下一次移动 / 编组才能按身份引用，不必回头按坐标猜。
-    const afterV7 = currentDocumentV7(service)
-    const createdMember = afterV7.ok
-      ? afterV7.document.members.find((candidate) => candidate.id === createdId)
-      : undefined
-    return {
-      ok: true,
-      action,
-      id: createdId,
-      issues: documentIssuesAfterV7(service),
-      ...(createdMember === undefined ? {} : { member: memberV7Info(createdMember) }),
-      joints: createdJoints.map((joint) => jointInfoOf(joint, { created: true })),
-      ...(notes.length === 0 ? {} : { notes }),
-    }
-  } catch (error) {
-    return fail([issue('create-member-failed', messageOf(error), 'member')])
+  if (rawCreate['joints'] === undefined) {
+    return fail([
+      issue(
+        'member-joints-missing',
+        '新建构件需要 member.joints（节点 id 数组）：可以先 POST /api/struct/joints 建点；' +
+          '坐标不再是构件定义的一部分。',
+        'member.joints',
+      ),
+    ])
   }
+  return createMemberWithJoints(service, rawCreate, document)
 }
 
 /* ─────────────────────────── 构件：批量编辑 ─────────────────────────── */
@@ -2535,8 +2441,6 @@ export function membersRequest(service: StructEditService, payload: unknown): St
  */
 export const MEMBER_UPDATE_FIELDS = [
   'kind',
-  'points',
-  'corners',
   'sectionId',
   'materialId',
   'name',
@@ -2650,6 +2554,11 @@ export function membersBatchUpdateRequest(
     ])
   }
 
+  const removedGeometry = REMOVED_MEMBER_GEOMETRY_FIELDS.filter(
+    (key) => rawMember[key] !== undefined,
+  )
+  if (removedGeometry.length > 0) return fail([legacyGeometryIssue(removedGeometry)])
+
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
@@ -2692,7 +2601,9 @@ export function membersBatchUpdateRequest(
     service.edit((store) => {
       // 一条命令 = 一步撤销 + 一次派生；`store.transaction` 再包一层只会多一个
       // 单子命令的空壳事务，撤销步数不变，所以这里直接调批量原语。
-      store.updateMemberPatches(updates)
+      // 批量补丁只含属性键（几何键已在入口拒绝）；断言安全：store 仍会做 v7
+      // 入口校验，`MemberV7Patch` 与属性键集一一对应。
+      store.updateMemberPatchesV7(updates as unknown as { id: number; patch: MemberV7Patch }[])
     })
   } catch (error) {
     return fail([issue('members-update-failed', messageOf(error), 'member')])
@@ -2832,7 +2743,7 @@ export function membersBatchPatchRequest(
   try {
     service.edit((store) => {
       // 一条命令 = 一步撤销 + 一次派生（理由同 `membersBatchUpdateRequest`）。
-      store.updateMemberPatches(updates)
+      store.updateMemberPatchesV7(updates as unknown as { id: number; patch: MemberV7Patch }[])
     })
   } catch (error) {
     return fail([issue('members-update-failed', messageOf(error), 'updates')])
@@ -2945,11 +2856,9 @@ export function memberReferencesRequest(
       ],
     }
   }
-  const current = currentDocument(service)
+  const current = currentDocumentV7(service)
   if (!current.ok) {
-    // `currentDocument` 的返回类型是 `StructEditResult` 联合，这里只取它的失败分支；
-    // 成功分支在 `!ok` 下不可能出现（防御性写空 issues，不 cast）。
-    return { ok: false, issues: current.result.ok ? [] : current.result.issues }
+    return { ok: false, issues: current.result.issues }
   }
   const document = current.document
   const member = document.members.find((candidate) => candidate.id === rawId)
@@ -2992,8 +2901,8 @@ export function memberReferencesBatchRequest(
 ): MemberReferencesBatchResult {
   const idResult = parseBatchMemberIds(rawIds)
   if (!idResult.ok) return { ok: false, issues: idResult.issues }
-  const current = currentDocument(service)
-  if (!current.ok) return { ok: false, issues: current.result.ok ? [] : current.result.issues }
+  const current = currentDocumentV7(service)
+  if (!current.ok) return { ok: false, issues: current.result.issues }
   const document = current.document
   const missing = idResult.ids.filter(
     (id) => !document.members.some((candidate) => candidate.id === id),
@@ -3028,118 +2937,6 @@ export function memberReferencesBatchRequest(
 }
 
 /* ─────────────────────────── 节点：请求 ─────────────────────────── */
-
-/**
- * 处理一次孤立节点编辑（create / 按 `index` 删除）。
- *
- * 孤立节点是**点画锚点**、不是分析实体：这里只写 `isolatedNodes`，派生不变、
- * 结果不失效。删除按下标（没有 id，也没有其它实体引用它）。
- */
-export function nodesRequest(service: StructEditService, payload: unknown): StructEditResult {
-  if (!isRecord(payload)) {
-    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
-  }
-  const action = payload['action']
-  if (action !== 'create' && action !== 'remove' && action !== 'move') {
-    return fail([
-      issue(
-        'action-invalid',
-        `action=${describeValue(action)} 不受支持；节点端点支持 create / remove / move。`,
-        'action',
-      ),
-    ])
-  }
-
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
-  const document = current.document
-
-  // ── move（P7.5）：移动一个节点（joint，按坐标定位的坐标簇）──────
-  //
-  // 与其它节点动作不同，它会平移**所有引用该坐标的对象**（构件端点、角点、
-  // 顶点、Link / 刚性连接端点、孤立节点），所以一次请求就是一整簇的移动。
-  // 节点不存在 / 移动后文档新出现 error 都由 store 给出可操作错误。
-  if (action === 'move') {
-    const from = payload['from']
-    if (!isPoint3(from)) {
-      return fail([
-        issue(
-          'node-from-invalid',
-          `移动节点的 from 必须是节点坐标 [x,y,z]（米），实际 ${describeValue(from)}；` +
-            '请先用 GET /api/struct/joints（或 AI 的 struct.list_joints）查坐标。',
-          'from',
-        ),
-      ])
-    }
-    const delta = payload['delta']
-    if (!isPoint3(delta)) {
-      return fail([
-        issue(
-          'delta-invalid',
-          `移动量 delta 必须是 3 个有限数（米，全局坐标），实际 ${describeValue(delta)}。`,
-          'delta',
-        ),
-      ])
-    }
-    let counts: GeometryMoveCounts | undefined
-    try {
-      service.edit((store) => {
-        counts = store.moveJoint({ from, delta })
-      })
-    } catch (error) {
-      return fail([issue('node-move-failed', messageOf(error), 'from')])
-    }
-    return {
-      ok: true,
-      action,
-      issues: documentIssuesAfter(service),
-      ...(counts === undefined ? {} : { counts }),
-    }
-  }
-
-  if (action === 'remove') {
-    const index = payload['index']
-    const nodes = document.isolatedNodes ?? []
-    if (!isNonNegativeIndex(index) || index >= nodes.length) {
-      return fail([
-        issue(
-          'node-index-invalid',
-          `孤立节点下标 ${describeValue(index)} 越界：当前有 ${nodes.length} 个孤立节点，` +
-            `合法下标是 0–${Math.max(0, nodes.length - 1)}。`,
-          'index',
-        ),
-      ])
-    }
-    try {
-      service.edit((store) => {
-        store.removeIsolatedNode(index)
-      })
-    } catch (error) {
-      return fail([issue('node-remove-failed', messageOf(error), 'index')])
-    }
-    return { ok: true, action, index, issues: documentIssuesAfter(service) }
-  }
-
-  const point = payload['point']
-  if (!isPoint3(point)) {
-    return fail([
-      issue(
-        'node-point-invalid',
-        `孤立节点坐标必须是 3 个有限数（米），实际 ${describeValue(point)}。`,
-        'point',
-      ),
-    ]);
-  }
-  try {
-    let createdIndex = 0
-    service.edit((store) => {
-      createdIndex = store.addIsolatedNode(point)
-    })
-    return { ok: true, action, index: createdIndex, issues: documentIssuesAfter(service) }
-  } catch (error) {
-    return fail([issue('node-create-failed', messageOf(error), 'point')])
-  }
-}
 
 /* ─────────────────────── 三维变换：请求（P7.9） ─────────────────────── */
 
@@ -3748,15 +3545,6 @@ export function mirrorRequest(service: StructEditService, payload: unknown): Mir
 
 /* ─────────────────────────── 支座：请求 ─────────────────────────── */
 
-/** 6 个有限数（弹簧 / 沉降）。 */
-function isSixDof(value: unknown): value is SixDof {
-  return (
-    Array.isArray(value) &&
-    value.length === 6 &&
-    value.every((component) => typeof component === 'number' && Number.isFinite(component))
-  )
-}
-
 /** 局部轴的三行名（与 `SupportAxes` 的键、`support-axes-*` 的文案逐字一致）。 */
 const SUPPORT_AXES_ROWS = ['x', 'y', 'z'] as const
 
@@ -3907,1017 +3695,8 @@ function parseSupportAxes(
   return { ok: true, axes }
 }
 
-/**
- * 解析 `update` 的 patch：省略 = 不修改；`null` = 清除该可选字段。
- *
- * 可改字段与支座的可编辑内容一致：`preset` / `fixed` / `springs` /
- * `settlement` / `axes`（锚点 `target` 不可改——挪支座等于删了重画）。
- * **本身不检查字段之间的耦合**（预设 ↔ 掩码、spring 必须给刚度）：合并后的
- * 整条定义交给 store 的入口守卫，那里与校验器同一口径，避免两套判定。
- */
-function parseSupportPatch(
-  raw: unknown,
-):
-  | {
-      readonly ok: true
-      readonly patch: {
-        readonly preset?: SupportPreset
-        readonly fixed?: number | null
-        readonly springs?: SixDof | null
-        readonly settlement?: SixDof | null
-        readonly axes?: SupportAxes | null
-      }
-    }
-  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
-  if (!isRecord(raw)) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'support-patch-invalid',
-          `缺少 patch 对象（实际 ${describeValue(raw)}）：更新支座应形如 ` +
-            '{"action":"update","id":8,"patch":{"axes":{"x":[0.7071,0.7071,0],"y":[-0.7071,0.7071,0],"z":[0,0,1]}}}；' +
-            '可改字段只有 preset / fixed / springs / settlement / axes。',
-          'patch',
-        ),
-      ],
-    }
-  }
+/* ─────────────────────────── 编组：请求 ─────────────────────────── */
 
-  const issues: StructEditIssue[] = []
-  const allowed = new Set(['preset', 'fixed', 'springs', 'settlement', 'axes'])
-  const unknownKeys = Object.keys(raw).filter((key) => !allowed.has(key))
-  if (unknownKeys.length > 0) {
-    issues.push(
-      issue(
-        'support-patch-unknown-field',
-        `patch 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
-          '可改字段只有 preset / fixed / springs / settlement / axes。',
-        'patch',
-      ),
-    )
-  }
-
-  const patch: {
-    preset?: SupportPreset
-    fixed?: number | null
-    springs?: SixDof | null
-    settlement?: SixDof | null
-    axes?: SupportAxes | null
-  } = {}
-
-  if (Object.hasOwn(raw, 'preset')) {
-    const preset = raw['preset']
-    if (typeof preset !== 'string' || !(SUPPORT_PRESETS as readonly string[]).includes(preset)) {
-      issues.push(
-        issue(
-          'support-preset-invalid',
-          `支座预设必须是 ${SUPPORT_PRESETS.join(' / ')} 之一，实际 ${describeValue(preset)}。`,
-          'patch.preset',
-        ),
-      )
-    } else {
-      patch.preset = preset as SupportPreset
-    }
-  }
-
-  if (Object.hasOwn(raw, 'fixed')) {
-    const fixed = raw['fixed']
-    if (fixed === null) {
-      patch.fixed = null
-    } else if (
-      typeof fixed !== 'number' ||
-      !Number.isInteger(fixed) ||
-      fixed < 0 ||
-      fixed > 0b111111
-    ) {
-      issues.push(
-        issue(
-          'support-fixed-invalid',
-          `固定掩码 fixed=${describeValue(fixed)} 必须是 0–63 的整数或 null（清除），` +
-            '6 个自由度各一位。',
-          'patch.fixed',
-        ),
-      )
-    } else {
-      patch.fixed = fixed
-    }
-  }
-
-  if (Object.hasOwn(raw, 'springs')) {
-    const springs = raw['springs']
-    if (springs === null) {
-      patch.springs = null
-    } else if (!isSixDof(springs)) {
-      issues.push(
-        issue(
-          'support-springs-invalid',
-          `弹簧刚度必须是 6 个有限数（N/m、N·m/rad）或 null（清除），` +
-            `实际 ${describeValue(springs)}。`,
-          'patch.springs',
-        ),
-      )
-    } else if (springs.some((value) => value < 0)) {
-      issues.push(
-        issue(
-          'support-springs-negative',
-          `弹簧刚度 ${describeValue(springs)} 含负值：负刚度会让结构自激失稳，分量必须 ≥ 0。`,
-          'patch.springs',
-        ),
-      )
-    } else {
-      patch.springs = springs
-    }
-  }
-
-  if (Object.hasOwn(raw, 'settlement')) {
-    const settlement = raw['settlement']
-    if (settlement === null) {
-      patch.settlement = null
-    } else if (!isSixDof(settlement)) {
-      issues.push(
-        issue(
-          'support-settlement-invalid',
-          `支座沉降必须是 6 个有限数（m、rad）或 null（清除），` +
-            `实际 ${describeValue(settlement)}。`,
-          'patch.settlement',
-        ),
-      )
-    } else {
-      patch.settlement = settlement
-    }
-  }
-
-  if (Object.hasOwn(raw, 'axes')) {
-    const axes = raw['axes']
-    if (axes === null) {
-      patch.axes = null
-    } else {
-      const parsed = parseSupportAxes(axes, 'patch.axes')
-      if (!parsed.ok) issues.push(...parsed.issues)
-      else patch.axes = parsed.axes
-    }
-  }
-
-  if (issues.length > 0) return { ok: false, issues }
-  if (Object.keys(patch).length === 0) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'support-patch-empty',
-          'patch 没有任何可改字段（preset / fixed / springs / settlement / axes 至少给一个）：' +
-            '空更新会压一个没有内容的撤销步，也让用户以为改动生效了。',
-          'patch',
-        ),
-      ],
-    }
-  }
-  return { ok: true, patch }
-}
-
-/** 现有支座定义 → 可写回 `updateSupport` 的整条定义（把可选键显式补齐/省略）。 */
-function supportDefinitionOf(support: Support, overrides: {
-  readonly preset?: SupportPreset
-  readonly fixed?: number | null
-  readonly springs?: SixDof | null
-  readonly settlement?: SixDof | null
-  readonly axes?: SupportAxes | null
-}): Omit<Support, 'id'> {
-  const preset = overrides.preset ?? support.preset
-  const fixed = overrides.fixed === undefined ? support.fixed : overrides.fixed
-  const springs = overrides.springs === undefined ? support.springs : overrides.springs
-  const settlement =
-    overrides.settlement === undefined ? support.settlement : overrides.settlement
-  const axes = overrides.axes === undefined ? support.axes : overrides.axes
-  return {
-    target: support.target,
-    preset,
-    ...(fixed === null || fixed === undefined ? {} : { fixed }),
-    ...(springs === null || springs === undefined ? {} : { springs }),
-    ...(settlement === null || settlement === undefined ? {} : { settlement }),
-    ...(axes === null || axes === undefined ? {} : { axes }),
-  }
-}
-
-/**
- * 处理一次支座编辑（create / update / remove）。
- *
- * ## 局部坐标轴（ADR-0027）
- *
- * 新建时 `axes` 可省略（= 全局轴）；给了就按 `SupportAxes` 严格校验，坏在哪一行、
- * 哪个分量在 `field` / `message` 里点名。更新用 **patch 语义**：省略的键不动、
- * `null` 清除该可选字段；合并后的整条定义交给 store 守卫。这条路径存在的理由
- * 是属性面板的局部轴编辑器只发 `{axes}` / `{axes:null}`——整体替换的
- * `updateSupport` 若不先合并，会顺手抹掉 preset / fixed / springs / settlement。
- *
- * ## 预设与六个自由度开关
- *
- * 文档层的 `preset` 是**唯一**真相，`fixed` 掩码只能与
- * `SUPPORT_PRESET_FIXED[preset]` 一致（两套真相会让派生结果取决于读哪一边）。
- * 所以：
- *  - 请求可省略 `fixed`（由预设解析）；
- *  - 给了就必须等于预设映射，否则报错并给出两个掩码的二进制对照；
- *  - 客户端对话框的六个复选框因此是**预设的只读回显**，不是自由组合——
- *    要表达"自定义固定组合"需要新的预设/字段，属于 schema 演进。
- *
- * ## 为什么不能锚在孤立节点上
- *
- * `SupportTarget` 只允许 `member-end`。用户选中孤立节点时，客户端给出
- * "请先连一根构件"的可操作提示；端点这里也拒绝 `member` 指向一个不存在构件。
- */
-export function restraintsRequest(service: StructEditService, payload: unknown): StructEditResult {
-  if (!isRecord(payload)) {
-    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
-  }
-  const action = payload['action']
-  if (action !== 'create' && action !== 'update' && action !== 'remove') {
-    return fail([
-      issue(
-        'action-invalid',
-        `action=${describeValue(action)} 不受支持；支座端点只支持 create / update / remove。`,
-        'action',
-      ),
-    ])
-  }
-
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
-  const document = current.document
-
-  if (action === 'remove') {
-    const id = payload['id']
-    if (!isEntityId(id)) {
-      return fail([issue('id-invalid', `删除支座需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
-    }
-    if (document.supports.every((candidate) => candidate.id !== id)) {
-      return fail([issue('support-not-found', `支座 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
-    }
-    try {
-      service.edit((store) => {
-        store.removeSupport(id)
-      })
-    } catch (error) {
-      return fail([issue('support-remove-failed', messageOf(error), 'id')])
-    }
-    return { ok: true, action, id, issues: documentIssuesAfter(service) }
-  }
-
-  if (action === 'update') {
-    const id = payload['id']
-    if (!isEntityId(id)) {
-      return fail([issue('id-invalid', `更新支座需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
-    }
-    const existing = document.supports.find((candidate) => candidate.id === id)
-    if (existing === undefined) {
-      return fail([issue('support-not-found', `支座 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
-    }
-    const parsed = parseSupportPatch(payload['patch'])
-    if (!parsed.ok) return fail(parsed.issues)
-    // 合并成整条定义再写：`updateSupport` 是**整体替换**，漏掉的字段会被清掉。
-    // 属性面板只发 `{axes}` 或 `{axes:null}`，preset / fixed / springs / settlement
-    // 必须原样保留——这正是 patch 语义与"整条替换"之间的边界，不能交给调用方自觉。
-    const definition = supportDefinitionOf(existing, parsed.patch)
-    try {
-      service.edit((store) => {
-        store.updateSupport(id, definition)
-      })
-    } catch (error) {
-      return fail([issue('support-update-failed', messageOf(error), 'patch')])
-    }
-    return { ok: true, action, id, issues: documentIssuesAfter(service) }
-  }
-
-  const raw = payload['support']
-  if (!isRecord(raw)) {
-    return fail([
-      issue(
-        'support-invalid',
-        `缺少 support 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
-          '{"action":"create","support":{"member":1,"end":"i","preset":"fixed"}}。',
-        'support',
-      ),
-    ])
-  }
-  const issues: StructEditIssue[] = []
-
-  const memberId = raw['member']
-  const member =
-    isEntityId(memberId) ? document.members.find((candidate) => candidate.id === memberId) : undefined
-  if (member === undefined) {
-    issues.push(
-      issue(
-        'support-member-invalid',
-        `支座必须锚在一根已有构件的端点上：member=${describeValue(memberId)} 不是当前文档里的构件 id。` +
-          '孤立节点不能直接加支座——请先连一根构件（文档层没有结点实体，SupportTarget 只允许 member-end）。',
-        'support.member',
-      ),
-    )
-  }
-
-  const end = raw['end']
-  if (end !== 'i' && end !== 'j') {
-    issues.push(
-      issue(
-        'support-end-invalid',
-        `构件端部必须是 ${MEMBER_ENDS.join(' / ')} 之一，实际 ${describeValue(end)}。`,
-        'support.end',
-      ),
-    )
-  }
-
-  const preset = raw['preset']
-  if (typeof preset !== 'string' || !(SUPPORT_PRESETS as readonly string[]).includes(preset)) {
-    issues.push(
-      issue(
-        'support-preset-invalid',
-        `支座预设必须是 ${SUPPORT_PRESETS.map((candidate) => `${candidate}（${PRESET_LABELS[candidate]}）`).join(' / ')} 之一，` +
-          `实际 ${describeValue(preset)}。`,
-        'support.preset',
-      ),
-    )
-  }
-
-  const fixed = raw['fixed']
-  const presetIsCustom = preset === 'custom'
-  if (fixed !== undefined) {
-    if (typeof fixed !== 'number' || !Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
-      issues.push(
-        issue(
-          'support-fixed-invalid',
-          `固定掩码 fixed=${describeValue(fixed)} 必须是 0–63 的整数（6 个自由度各一位）。`,
-          'support.fixed',
-        ),
-      )
-    } else if (
-      typeof preset === 'string' &&
-      (SUPPORT_PRESETS as readonly string[]).includes(preset) &&
-      !presetIsCustom
-    ) {
-      const expected = supportPresetFixed(preset as SupportPreset)
-      if (fixed !== expected) {
-        issues.push(
-          issue(
-            'support-mask-preset-mismatch',
-            `预设 ${preset}（${PRESET_LABELS[preset as SupportPreset]}）按唯一映射应固定 ` +
-              `0b${(expected ?? 0).toString(2).padStart(6, '0')}，实际 fixed=0b${fixed.toString(2).padStart(6, '0')}。` +
-              '预设与掩码是两套真相，必须一致；请改预设或去掉 fixed（由预设解析）。' +
-              '要自由组合 6 个自由度，请用自定义预设（custom）并显式给 fixed。',
-            'support.fixed',
-          ),
-        )
-      }
-    }
-  } else if (presetIsCustom) {
-    issues.push(
-      issue(
-        'support-custom-mask-missing',
-        '自定义预设（custom）必须给出 fixed 掩码（0–63 整数）：它没有预设默认映射，' +
-          '缺掩码时既不能派生也不能判断用户想约束哪些自由度。' +
-          '只加弹簧请写 fixed: 0 并给非零弹簧；只固定部分自由度请按 ' +
-          '[uX,uY,uZ,rX,rY,rZ] 位序给掩码（例如只固定 uX 与 rZ = 33）。',
-        'support.fixed',
-      ),
-    )
-  }
-
-  const springs = raw['springs']
-  if (springs !== undefined) {
-    if (!isSixDof(springs)) {
-      issues.push(
-        issue(
-          'support-springs-invalid',
-          `弹簧刚度必须是 6 个有限数（N/m、N·m/rad），实际 ${describeValue(springs)}。`,
-          'support.springs',
-        ),
-      )
-    } else if (springs.some((value) => value < 0)) {
-      issues.push(
-        issue(
-          'support-springs-negative',
-          `弹簧刚度 ${describeValue(springs)} 含负值：负刚度会让结构自激失稳，分量必须 ≥ 0。`,
-          'support.springs',
-        ),
-      )
-    }
-  } else if (preset === 'spring') {
-    issues.push(
-      issue(
-        'support-springs-missing',
-        '弹性支座（preset: spring）必须给出 6 个弹簧刚度；缺刚度等于一个什么都不约束的空支座。',
-        'support.springs',
-      ),
-    )
-  }
-
-  const settlement = raw['settlement']
-  if (settlement !== undefined && !isSixDof(settlement)) {
-    issues.push(
-      issue(
-        'support-settlement-invalid',
-        `支座沉降必须是 6 个有限数（m、rad），实际 ${describeValue(settlement)}。`,
-        'support.settlement',
-      ),
-    )
-  }
-
-  // 自定义预设的空组合：fixed=0 且没有正弹簧 / 非零沉降 = 什么都不约束。
-  // 这里与服务端校验器 `support-custom-empty` 同一条判据；入口先拦一次，
-  // 用户不用等一次往返才看到红框。
-  if (presetIsCustom && fixed === 0) {
-    const positiveSpring = isSixDof(springs) && springs.some((value) => value > 0)
-    const hasSettlement = isSixDof(settlement) && settlement.some((value) => value !== 0)
-    if (!positiveSpring && !hasSettlement) {
-      issues.push(
-        issue(
-          'support-custom-empty',
-          '自定义预设（custom）的 fixed=0 且没有正弹簧 / 非零沉降：不约束任何自由度，' +
-            '等于一个空支座（求解时模型可能奇异）。请至少勾选一个自由度，或给至少一个正弹簧刚度 / 非零沉降。',
-          'support.fixed',
-        ),
-      )
-    }
-  }
-
-
-  // 局部坐标轴（ADR-0027）：形状与几何都严格查；坏分量在错误里点名。
-  const axesField = raw['axes']
-  let axesValue: SupportAxes | undefined
-  if (axesField !== undefined) {
-    const parsed = parseSupportAxes(axesField, 'support.axes')
-    if (!parsed.ok) issues.push(...parsed.issues)
-    else axesValue = parsed.axes
-  }
-
-  if (issues.length > 0) return fail(issues)
-  if (member === undefined) {
-    // 类型收窄出口：member 缺失时上面一定已经 push 了 issue 并返回；
-    // 这里不写非空断言，是为了让"将来有人删掉那条校验"时仍然安全。
-    return fail([
-      issue('support-member-invalid', '支座必须锚在一根已有构件的端点上。', 'support.member'),
-    ])
-  }
-  const anchor = memberEndpoint(member, end as MemberEnd)
-  if (anchor === undefined) {
-    return fail([
-      issue(
-        'support-end-missing',
-        `构件 ${member.id} 的 ${String(end)} 端没有可用的控制点坐标，无法锚定支座；请先修正该构件几何。`,
-        'support.end',
-      ),
-    ])
-  }
-
-  // 同一物理节点上已存在支座时先给出可操作错误（store 也会拦，这里能指名现有支座）。
-  const key = nodeKey(anchor)
-  const conflicting = document.supports.filter((candidate) => {
-    const target = candidate.target
-    if (target === undefined || target.kind !== 'member-end') return false
-    const owner = document.members.find((item) => item.id === target.member)
-    if (owner === undefined) return false
-    const point = memberEndpoint(owner, target.end)
-    return point !== undefined && nodeKey(point) === key
-  })
-  if (conflicting.length > 0) {
-    return fail([
-      issue(
-        'support-target-duplicate',
-        `该节点上已有支座：${conflicting.map((candidate) => `支座 ${candidate.id}`).join('、')}；` +
-          '同一节点不能有两个支座，请先删除多余的，或把预设合并成一个。',
-        'support',
-      ),
-    ])
-  }
-
-  // 运行时值已通过上面的守卫；这里收窄成具体类型（不写非空断言），
-  // `exactOptionalPropertyTypes` 下 `undefined` 不能出现在可选键上。
-  const fixedValue = typeof fixed === 'number' ? fixed : undefined
-  const springsValue = isSixDof(springs) ? springs : undefined
-  const settlementValue = isSixDof(settlement) ? settlement : undefined
-  const definition: Omit<Support, 'id'> = {
-    target: { kind: 'member-end', member: member.id, end: end as MemberEnd },
-    preset: preset as SupportPreset,
-    ...(fixedValue === undefined ? {} : { fixed: fixedValue }),
-    ...(springsValue === undefined ? {} : { springs: springsValue }),
-    ...(settlementValue === undefined ? {} : { settlement: settlementValue }),
-    ...(axesValue === undefined ? {} : { axes: axesValue }),
-  }
-  try {
-    let createdId = 0
-    service.edit((store) => {
-      createdId = store.addSupport(definition)
-    })
-    return { ok: true, action, id: createdId, issues: documentIssuesAfter(service) }
-  } catch (error) {
-    return fail([issue('support-create-failed', messageOf(error), 'support')])
-  }
-}
-
-/* ─────────────────────────── Link：请求 ─────────────────────────── */
-
-/** 6 个刚度分量的名字（错误消息里点名 k1..k6，用户对照属性面板能直接找到）。 */
-const LINK_STIFFNESS_LABELS = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'] as const
-
-/**
- * 解析并校验一个 Link 定义（create 的 `link`、update 的合成结果）。
- *
- * **一次收集全部问题**，不在第一条就返回：新建/编辑对话框按 `field` 把红框
- * 打在 6 个刚度输入、两个坐标上，用户改一轮就能成功。判定与
- * `StructModelStore.addLink` / 校验器 `checkLinks` 同一口径。
- *
- * 返回 `ok: true` 时定义已收窄成 `Omit<DocumentLink, 'id'>`（全部字段形状已确认，
- * 不用非空断言）。
- */
-function parseLinkDefinition(
-  raw: unknown,
-  prefix = 'link',
-):
-  | { readonly ok: true; readonly definition: Omit<DocumentLink, 'id'> }
-  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
-  if (!isRecord(raw)) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'link-invalid',
-          `缺少 link 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
-            '{"action":"create","link":{"positions":[[0,0,4],[6,0,4]],"stiffness":[0,0,1e6,0,0,0]}}。' +
-            'Link 用两个坐标表达端点（文档层没有结点实体，没有可引用的节点 id），' +
-            '刚度是全局坐标 6 个对角分量。',
-          prefix,
-        ),
-      ],
-    }
-  }
-
-  const issues: StructEditIssue[] = []
-
-  // ── name：可选，显示用；空字符串等于没给，不能用来"隐身"一条连接 ──
-  let name: string | undefined
-  const rawName = raw['name']
-  if (rawName !== undefined && rawName !== null) {
-    if (typeof rawName !== 'string' || rawName.trim() === '') {
-      issues.push(
-        issue(
-          'link-name-invalid',
-          `连接名称必须是非空字符串（或省略），实际 ${describeValue(rawName)}。`,
-          `${prefix}.name`,
-        ),
-      )
-    } else {
-      name = rawName.trim()
-    }
-  }
-
-  // ── positions：两个三维有限点 ─────────────────────────────────
-  const rawPositions = raw['positions']
-  let positions: readonly [Point3, Point3] | undefined
-  if (!Array.isArray(rawPositions) || rawPositions.length !== 2) {
-    issues.push(
-      issue(
-        'link-positions-invalid',
-        `连接必须给出**两个**端点坐标 [p1, p2]（米，每个 [x, y, z]），` +
-          `实际 ${describeValue(rawPositions)}。` +
-          'Link 的端点直接给坐标而不是构件端点：两个坐标会按同一结点容差与既有构件端点合并。',
-        `${prefix}.positions`,
-      ),
-    )
-  } else {
-    const first: unknown = rawPositions[0]
-    const second: unknown = rawPositions[1]
-    if (!isPoint3(first)) {
-      issues.push(
-        issue(
-          'link-point-invalid',
-          `端点 i 的坐标 ${describeValue(first)} 不是 3 个有限数（米）：` +
-            'NaN / Infinity 会让坐标合并键失真，多个坏坐标会并成同一个点。',
-          `${prefix}.positions[0]`,
-        ),
-      )
-    }
-    if (!isPoint3(second)) {
-      issues.push(
-        issue(
-          'link-point-invalid',
-          `端点 j 的坐标 ${describeValue(second)} 不是 3 个有限数（米）。`,
-          `${prefix}.positions[1]`,
-        ),
-      )
-    }
-    if (isPoint3(first) && isPoint3(second)) {
-      positions = [first, second]
-    }
-  }
-
-  // ── stiffness：6 个有限非负数，且不能全 0 ──────────────────────
-  const rawStiffness = raw['stiffness']
-  let stiffness: SixDof | undefined
-  if (!Array.isArray(rawStiffness) || rawStiffness.length !== 6) {
-    issues.push(
-      issue(
-        'link-stiffness-invalid',
-        `刚度必须恰好是 6 个数（k1..k3 平动 N/m、k4..k6 转动 N·m/rad，全局坐标；` +
-          `0 = 该分量不连接），实际 ${describeValue(rawStiffness)}。` +
-          '例如只连竖向平动写 [0, 0, 1e6, 0, 0, 0]。',
-        `${prefix}.stiffness`,
-      ),
-    )
-  } else {
-    const values: number[] = []
-    let everyComponentUsable = true
-    for (const [index, value] of rawStiffness.entries()) {
-      const label = LINK_STIFFNESS_LABELS[index] ?? `k${index + 1}`
-      if (typeof value !== 'number' || !Number.isFinite(value)) {
-        everyComponentUsable = false
-        issues.push(
-          issue(
-            'link-stiffness-nonfinite',
-            `刚度 ${label} = ${describeValue(value)} 不是有限数：NaN / Infinity 会让整体刚度` +
-              '矩阵变成 NaN 或无穷；请改成有限非负数（0 = 该分量不连接）。',
-            `${prefix}.stiffness[${index}]`,
-          ),
-        )
-      } else if (value < 0) {
-        everyComponentUsable = false
-        issues.push(
-          issue(
-            'link-stiffness-negative',
-            `刚度 ${label} 不能为负（实际 ${value}）：负刚度会让结构自激失稳` +
-              `（${index < 3 ? '平动' : '转动'}方向"越推越走"），6 个分量必须 ≥ 0。`,
-            `${prefix}.stiffness[${index}]`,
-          ),
-        )
-      } else {
-        values.push(value)
-      }
-    }
-    const [k1, k2, k3, k4, k5, k6] = values
-    if (
-      everyComponentUsable &&
-      k1 !== undefined &&
-      k2 !== undefined &&
-      k3 !== undefined &&
-      k4 !== undefined &&
-      k5 !== undefined &&
-      k6 !== undefined
-    ) {
-      if (values.every((component) => component === 0)) {
-        issues.push(
-          issue(
-            'link-stiffness-all-zero',
-            '六个刚度全为 0 等于没连：0 表示该分量**不连接**（不是无穷大刚度），' +
-              '六个都 0 的连接对刚度矩阵没有任何贡献，相关自由度还可能报 MATRIX_SINGULAR。' +
-              '请至少给一个非零刚度。',
-            `${prefix}.stiffness`,
-          ),
-        )
-      } else {
-        stiffness = [k1, k2, k3, k4, k5, k6]
-      }
-    }
-  }
-
-  if (issues.length > 0 || positions === undefined || stiffness === undefined) {
-    return { ok: false, issues }
-  }
-  return {
-    ok: true,
-    definition: {
-      positions,
-      stiffness,
-      ...(name === undefined ? {} : { name }),
-    },
-  }
-}
-
-/**
- * 解析并校验 `updateLink` 的 patch。
- *
- * 语义与 `StructModelStore.updateLink` 一致：省略的字段不修改；`name: null`
- * （或空字符串）清除名称；未知字段显式拒绝（拼错的键被静默忽略会让用户
- * 以为改成功了）。`positions` / `stiffness` 只校验**给了的**字段，合并后的
- * 整条定义由 store 再校验一次。**一个字段都没给**的 patch 也拒绝：它会压一个
- * 没有内容的撤销步。
- */
-function parseLinkPatch(
-  raw: unknown,
-):
-  | { readonly ok: true; readonly patch: Partial<Omit<DocumentLink, 'id'>> }
-  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
-  if (!isRecord(raw)) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'link-patch-invalid',
-          `缺少 patch 对象（实际 ${describeValue(raw)}）：更新连接应形如 ` +
-            '{"action":"update","id":12,"patch":{"stiffness":[0,0,1e6,0,0,0]}}；' +
-            '可改字段只有 name / positions / stiffness。',
-          'patch',
-        ),
-      ],
-    }
-  }
-
-  const issues: StructEditIssue[] = []
-  const allowed = new Set(['name', 'positions', 'stiffness'])
-  const unknownKeys = Object.keys(raw).filter((key) => !allowed.has(key))
-  if (unknownKeys.length > 0) {
-    issues.push(
-      issue(
-        'link-patch-unknown-field',
-        `patch 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
-          '可改字段只有 name / positions / stiffness。',
-        'patch',
-      ),
-    )
-  }
-
-  // name：null / 空串 = 清除；省略 = 不修改；其余必须是非空字符串。
-  const hasName = Object.hasOwn(raw, 'name')
-  const rawName = raw['name']
-  let clearName = false
-  let name: string | undefined
-  if (hasName) {
-    if (rawName === null || (typeof rawName === 'string' && rawName.trim() === '')) {
-      clearName = true
-    } else if (typeof rawName === 'string') {
-      name = rawName.trim()
-    } else if (rawName !== undefined) {
-      issues.push(
-        issue(
-          'link-name-invalid',
-          `连接名称必须是非空字符串、null（清除）或省略，实际 ${describeValue(rawName)}。`,
-          'patch.name',
-        ),
-      )
-    }
-  }
-
-  // positions：给了就必须是两个三维有限点。
-  let positions: readonly [Point3, Point3] | undefined
-  if (Object.hasOwn(raw, 'positions') && raw['positions'] !== undefined) {
-    const rawPositions: unknown = raw['positions']
-    if (!Array.isArray(rawPositions) || rawPositions.length !== 2) {
-      issues.push(
-        issue(
-          'link-positions-invalid',
-          `positions 必须给出两个端点坐标 [p1, p2]，实际 ${describeValue(rawPositions)}。`,
-          'patch.positions',
-        ),
-      )
-    } else {
-      const first: unknown = rawPositions[0]
-      const second: unknown = rawPositions[1]
-      if (!isPoint3(first)) {
-        issues.push(
-          issue(
-            'link-point-invalid',
-            `端点 i 的坐标 ${describeValue(first)} 不是 3 个有限数（米）。`,
-            'patch.positions[0]',
-          ),
-        )
-      }
-      if (!isPoint3(second)) {
-        issues.push(
-          issue(
-            'link-point-invalid',
-            `端点 j 的坐标 ${describeValue(second)} 不是 3 个有限数（米）。`,
-            'patch.positions[1]',
-          ),
-        )
-      }
-      if (isPoint3(first) && isPoint3(second)) positions = [first, second]
-    }
-  }
-
-  // stiffness：给了就必须是 6 个有限非负数且不能全 0。
-  let stiffness: SixDof | undefined
-  if (Object.hasOwn(raw, 'stiffness') && raw['stiffness'] !== undefined) {
-    const rawStiffness: unknown = raw['stiffness']
-    if (!Array.isArray(rawStiffness) || rawStiffness.length !== 6) {
-      issues.push(
-        issue(
-          'link-stiffness-invalid',
-          `刚度必须恰好是 6 个数（k1..k3 平动 N/m、k4..k6 转动 N·m/rad），` +
-            `实际 ${describeValue(rawStiffness)}。`,
-          'patch.stiffness',
-        ),
-      )
-    } else {
-      const values: number[] = []
-      let everyComponentUsable = true
-      for (const [index, value] of rawStiffness.entries()) {
-        const label = LINK_STIFFNESS_LABELS[index] ?? `k${index + 1}`
-        if (typeof value !== 'number' || !Number.isFinite(value)) {
-          everyComponentUsable = false
-          issues.push(
-            issue(
-              'link-stiffness-nonfinite',
-              `刚度 ${label} = ${describeValue(value)} 不是有限数：NaN / Infinity 会让整体刚度` +
-                '矩阵变成 NaN 或无穷。',
-              `patch.stiffness[${index}]`,
-            ),
-          )
-        } else if (value < 0) {
-          everyComponentUsable = false
-          issues.push(
-            issue(
-              'link-stiffness-negative',
-              `刚度 ${label} 不能为负（实际 ${value}）：负刚度会让结构自激失稳，6 个分量必须 ≥ 0。`,
-              `patch.stiffness[${index}]`,
-            ),
-          )
-        } else {
-          values.push(value)
-        }
-      }
-      const [k1, k2, k3, k4, k5, k6] = values
-      if (
-        everyComponentUsable &&
-        k1 !== undefined &&
-        k2 !== undefined &&
-        k3 !== undefined &&
-        k4 !== undefined &&
-        k5 !== undefined &&
-        k6 !== undefined
-      ) {
-        if (values.every((component) => component === 0)) {
-          issues.push(
-            issue(
-              'link-stiffness-all-zero',
-              '六个刚度全为 0 等于没连：0 表示该分量不连接，六个都 0 的连接不贡献任何刚度。',
-              'patch.stiffness',
-            ),
-          )
-        } else {
-          stiffness = [k1, k2, k3, k4, k5, k6]
-        }
-      }
-    }
-  }
-
-  if (issues.length > 0) return { ok: false, issues }
-
-  // 显式构造（只带真正给出的键）：store 用 `Object.hasOwn` 判断"这次改不改"，
-  // 不能靠 `undefined` 占位。清除名称用空串当哨兵（`exactOptionalPropertyTypes`
-  // 下 `Partial` 的可选键不能显式写 `undefined`；`DocumentLink` 的字段是
-  // readonly，`Partial` 不会去掉 readonly，所以用展开而不是赋值）。
-  const patch: Partial<Omit<DocumentLink, 'id'>> = {
-    ...(clearName
-      ? { name: '' }
-      : name === undefined
-        ? {}
-        : { name }),
-    ...(positions === undefined ? {} : { positions }),
-    ...(stiffness === undefined ? {} : { stiffness }),
-  }
-  if (Object.keys(patch).length === 0) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'link-patch-empty',
-          'patch 没有任何可改字段（name / positions / stiffness 至少给一个）：' +
-            '空更新会压一个没有内容的撤销步，也让用户以为改动生效了。',
-          'patch',
-        ),
-      ],
-    }
-  }
-  return { ok: true, patch }
-}
-
-/**
- * 处理一次 Link 编辑（create / update / remove）。
- *
- * ## 与构件 / 支座端点的差别
- *
- * Link 不用截面/材料，也不锚在构件端点上——它直接给两个坐标。所以这里没有
- * "端点复用"与"截面引用"校验，取而代之的是**坐标 + 6 个刚度**的形状校验：
- *  - `positions` 两个三维有限点；
- *  - `stiffness` 6 个有限非负数、不全 0（0 = 不连接，全 0 = 没建）。
- *
- * 两个端点落进同一结点**不拒绝**：派生会给 `link-self-connection` warning
- * （内核接受自连接，但刚度贡献为零），把它当错误会让"先建再挪"走不通。
- *
- * ## 撤销与事件
- *
- * 与其它编辑端点同构：全部走 `service.edit()`（可撤销、发
- * `struct/document-changed`、与求解互斥），成功后把文档校验结果（含派生前的
- * warning）随 `issues` 带出；失败 400 且一次列全，文档不变。
- */
-export function linksRequest(service: StructEditService, payload: unknown): StructEditResult {
-  if (!isRecord(payload)) {
-    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
-  }
-  const action = payload['action']
-  if (action !== 'create' && action !== 'update' && action !== 'remove') {
-    return fail([
-      issue(
-        'action-invalid',
-        `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
-        'action',
-      ),
-    ])
-  }
-
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
-  const document = current.document
-  const documentErrors = documentErrorsOf(document)
-  if (documentErrors.length > 0) {
-    return fail([
-      issue(
-        'document-invalid',
-        `当前文档有 ${documentErrors.length} 个 error，新建/修改连接会叠加在不自洽的模型上；` +
-          '请先修好（定义页 / 文件页的问题清单），再改连接。',
-        'document',
-      ),
-      ...documentErrors,
-    ])
-  }
-
-  if (action === 'remove') {
-    const id = payload['id']
-    if (!isEntityId(id)) {
-      return fail([issue('id-invalid', `删除连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
-    }
-    if ((document.links ?? []).every((candidate) => candidate.id !== id)) {
-      return fail([issue('link-not-found', `连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
-    }
-    try {
-      service.edit((store) => {
-        store.removeLink(id)
-      })
-    } catch (error) {
-      return fail([issue('remove-link-failed', messageOf(error), 'id')])
-    }
-    return { ok: true, action, id, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
-  }
-
-  if (action === 'update') {
-    const id = payload['id']
-    if (!isEntityId(id)) {
-      return fail([issue('id-invalid', `更新连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
-    }
-    if ((document.links ?? []).every((candidate) => candidate.id !== id)) {
-      return fail([issue('link-not-found', `连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
-    }
-    const parsed = parseLinkPatch(payload['patch'])
-    if (!parsed.ok) return fail(parsed.issues)
-    try {
-      service.edit((store) => {
-        store.updateLink(id, parsed.patch)
-      })
-    } catch (error) {
-      return fail([issue('update-link-failed', messageOf(error), 'patch')])
-    }
-    return { ok: true, action, id, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
-  }
-
-  const parsed = parseLinkDefinition(payload['link'])
-  if (!parsed.ok) return fail(parsed.issues)
-  try {
-    let createdId = 0
-    service.edit((store) => {
-      createdId = store.addLink(parsed.definition)
-    })
-    return { ok: true, action, id: createdId, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
-  } catch (error) {
-    return fail([issue('create-link-failed', messageOf(error), 'link')])
-  }
-}
-
-/* ─────────────────────────── 通用编组（ADR-0035） ─────────────────────────── */
-
-/**
- * `POST /api/struct/groups` 的请求体解析：**通用显式编组**的 CRUD + 成员关系。
- *
- * ```
- * { action:'create', group:{ name, kind?, membership?, parentId?, order?, attributes? }, memberIds? }
- * { action:'update', id, group:{ name?, kind?, parentId?, order?, attributes? } }   // 部分补丁
- * { action:'remove', id }
- * { action:'assign'|'unassign', id, memberIds:[…] }
- * ```
- *
- * ## 为什么新建默认 `membership: 'explicit'`
- *
- * 这条端点服务的是**用户显式定义的构件集合**（管理/选择/批量操作/后续分步施工
- * 按组激活，SAP2000 Groups 语义）。`resolved`（特化分组）另有一套成员派生规则，
- * 不通过这里创建；显式传 `resolved` 会被拒并指向契约（ADR-0035 D2）。
- *
- * ## 为什么成功响应带整份文档
- *
- * 成员关系只存在 `DocumentMember.groupIds`（单一真相源）。客户端保存后要重画
- * 模型树/属性面板，必须拿到**规范化之后**的成员（去重升序、空集合省略），
- * 自己按请求参数猜会与 store 分叉。
- *
- * ## 失败码
- *
- * 400 + `issues`（语法/引用问题）；锁定态由 HTTP 层在调用本函数前用 422 拒绝
- * 并给出解锁路径（与其它编辑端点的 409 不同：编组是纯管理操作，任务要求 422）。
- */
 /**
  * 锁定态拒绝编组编辑的**唯一文案**（HTTP 层用 422）。
  *
@@ -4959,11 +3738,21 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
       ),
     ])
   }
-
-  const current = currentDocument(service)
+  // v7 硬切：编组写入口只读 v7 文档；旧的 `nodeRefs`（按坐标引用节点）已删除。
+  if (payload['nodeRefs'] !== undefined) {
+    return fail([
+      issue(
+        'legacy-v6-edit-removed',
+        '编组的 nodeRefs 已删除：v7 的节点成员按 **jointIds**（节点 id）引用；' +
+          '请把 nodeRefs 换成 POST /api/struct/joints 返回的 id。',
+        'nodeRefs',
+      ),
+    ])
+  }
+  const current = currentDocumentV7(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOfV7(document)
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -4983,103 +3772,48 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
     if (!memberIds.ok) return fail(memberIds.issues)
     const linkIds = parseGroupLinkIds(payload['linkIds'], document)
     if (!linkIds.ok) return fail(linkIds.issues)
-    const nodeRefs = parseGroupNodeRefs(payload['nodeRefs'])
-    if (!nodeRefs.ok) return fail(nodeRefs.issues)
-    // v7：真实服务面（有 documentV7）且请求没有旧的 `nodeRefs` 时，节点成员按
-    // joint id 写入。旧客户端仍带 nodeRefs 的请求走下面已有的 v6 路径。
-    const v7Document = typeof service.documentV7 === 'function' ? service.documentV7() : undefined
-    if (v7Document !== undefined && payload['nodeRefs'] === undefined) {
-      const jointIds = parseGroupJointIds(payload['jointIds'], v7Document)
-      if (!jointIds.ok) return fail(jointIds.issues)
-      // 引用在写入前一次查完：旧 v6 路径靠 store 的"先校验后写入"保证零写入，
-      // v7 路径若先 addGroupV7 再抛错，事务虽然会回滚，但读路径缓存/投影已经
-      // 换过一次——失败必须"一个字节都不写"，连缓存也不动。
-      const selectionIssues = groupSelectionV7Issues(
-        v7Document,
-        memberIds.ids,
-        linkIds.ids,
-      )
-      if (selectionIssues.length > 0) return fail(selectionIssues)
-      let createdId = 0
-      try {
-        service.edit((store) => {
-          store.transaction(`新建编组 ${parsed.definition.name}`, (transactionStore) => {
-            createdId = transactionStore.addGroupV7(
-              groupV7DefinitionOf(parsed.definition, jointIds.jointIds),
-            )
-            applyGroupMembersV7(
-              transactionStore,
-              createdId,
-              {
-                memberIds: memberIds.ids,
-                linkIds: linkIds.ids,
-                jointIds: jointIds.jointIds ?? [],
-              },
-              true,
-            )
-          })
-        })
-      } catch (error) {
-        return fail([issue('group-create-failed', messageOf(error), 'group')])
-      }
-      const created = currentDocumentV7(service)
-      const v7Group = created.ok
-        ? created.document.groups.find((candidate) => candidate.id === createdId)
-        : undefined
-      return groupSuccess(
-        service,
-        action,
-        createdId,
-        [
-          `已新建编组「${parsed.definition.name}」` +
-            (() => {
-              const parts = groupReferenceParts({
-                members: memberIds.ids.length,
-                links: linkIds.ids.length,
-                nodes: jointIds.jointIds?.length ?? 0,
-              })
-              return parts === '' ? '' : `，并加入 ${parts}`
-            })(),
-        ],
-        { jointIds: v7Group?.jointIds ?? [] },
-      )
-    }
+    const jointIds = parseGroupJointIds(payload['jointIds'], document)
+    if (!jointIds.ok) return fail(jointIds.issues)
+    const selectionIssues = groupSelectionV7Issues(document, memberIds.ids, linkIds.ids)
+    if (selectionIssues.length > 0) return fail(selectionIssues)
     let createdId = 0
     try {
       service.edit((store) => {
-        if (
-          memberIds.ids.length === 0 &&
-          linkIds.ids.length === 0 &&
-          (nodeRefs.nodeRefs === undefined || nodeRefs.nodeRefs.length === 0)
-        ) {
-          createdId = store.addGroup(parsed.definition)
-          return
-        }
-        // 建组 + 加成员是**一个用户动作**（一步撤销）：分开两次 edit 会让
-        // Ctrl+Z 先撤成员、再撤组，用户看到"组还在、人没了"的中间态。
         store.transaction(`新建编组 ${parsed.definition.name}`, (transactionStore) => {
-          createdId = transactionStore.addGroup(parsed.definition)
-          // 建组时若给了成员，三类的写入与建组是**一个用户动作**（一步撤销）。
-          transactionStore.assignMembersToGroup(createdId, memberIds.ids, {
-            linkIds: linkIds.ids,
-            ...(nodeRefs.nodeRefs === undefined ? {} : { nodeRefs: nodeRefs.nodeRefs }),
-          })
+          createdId = transactionStore.addGroupV7(
+            groupV7DefinitionOf(parsed.definition, jointIds.jointIds),
+          )
+          applyGroupMembersV7(
+            transactionStore,
+            createdId,
+            {
+              memberIds: memberIds.ids,
+              linkIds: linkIds.ids,
+              jointIds: jointIds.jointIds ?? [],
+            },
+            true,
+          )
         })
       })
     } catch (error) {
       return fail([issue('group-create-failed', messageOf(error), 'group')])
     }
-    return groupSuccess(service, action, createdId, [
-      `已新建编组「${parsed.definition.name}」` +
-        (() => {
-          const parts = groupReferenceParts({
-            members: memberIds.ids.length,
-            links: linkIds.ids.length,
-            nodes: nodeRefs.nodeRefs?.length ?? 0,
-          })
-          return parts === '' ? '' : `，并加入 ${parts}`
-        })(),
-    ])
+    const created = currentDocumentV7(service)
+    const v7Group = created.ok
+      ? created.document.groups.find((candidate) => candidate.id === createdId)
+      : undefined
+    const parts = groupReferenceParts({
+      members: memberIds.ids.length,
+      links: linkIds.ids.length,
+      nodes: jointIds.jointIds?.length ?? 0,
+    })
+    return groupSuccess(
+      service,
+      action,
+      createdId,
+      [`已新建编组「${parsed.definition.name}」` + (parts === '' ? '' : `，并加入 ${parts}`)],
+      { jointIds: v7Group?.jointIds ?? [] },
+    )
   }
 
   const id = payload['id']
@@ -5094,12 +3828,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
   }
 
   if (action === 'remove') {
-    // 反向引用保护：施工阶段按组激活 / 拆除（`activateGroups` /
-    // `deactivateGroups`）引用着这个组时**拒绝删除**。store.removeGroup 只
-    // 清理构件 / 连接上的 groupIds 与组自带的 nodeRefs，它不知道阶段引用；
-    // 直接删会让阶段留下悬空 id（校验报 stage-group-missing），用户下次打开
-    // 只看到"阶段坏了"却不知道是谁删的组。不级联改阶段：那是两处语义一起变，
-    // 应该由用户看清每一步。
+    // 反向引用保护：施工阶段按组激活 / 拆除引用着这个组时拒绝删除。
     const stageReferences = groupStageReferences(document, id)
     if (stageReferences.length > 0) {
       const details = stageReferences
@@ -5136,126 +3865,48 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
   if (action === 'update') {
     const parsed = parseGroupUpdate(payload['group'], group)
     if (!parsed.ok) return fail(parsed.issues)
-    const v7Document = typeof service.documentV7 === 'function' ? service.documentV7() : undefined
-    const v7Group = v7Document?.groups.find((candidate) => candidate.id === id)
-    // v7 路径：改名 / 改属性不能顺手清掉节点成员（v6 `updateGroup` 是整体替换，
-    // 投影回来的 nodeRefs 遇同坐标拆分结点还会丢身份）。请求显式给 nodeRefs 时
-    // 仍走旧路径——旧客户端按坐标改节点成员，语义要保留到 Phase 8 删除。
-    if (v7Document !== undefined && v7Group !== undefined && payload['nodeRefs'] === undefined) {
-      const jointIds = parseGroupJointIds(payload['jointIds'], v7Document)
-      if (!jointIds.ok) return fail(jointIds.issues)
-      // 请求省略 jointIds = 不改节点成员，沿用当前集合（不是清空）。
-      const nextJointIds = jointIds.jointIds ?? v7Group.jointIds
-      try {
-        service.edit((store) => {
-          store.updateGroupV7(id, groupV7DefinitionOf(parsed.definition, nextJointIds))
-        })
-      } catch (error) {
-        return fail([issue('group-update-failed', messageOf(error), 'group')])
-      }
-      return groupSuccess(service, action, id, [], { jointIds: nextJointIds ?? [] })
-    }
+    const jointIds = parseGroupJointIds(payload['jointIds'], document)
+    if (!jointIds.ok) return fail(jointIds.issues)
+    // 请求省略 jointIds = 不改节点成员，沿用当前集合（不是清空）。
+    const nextJointIds = jointIds.jointIds ?? group.jointIds
     try {
       service.edit((store) => {
-        store.updateGroup(id, parsed.definition)
+        store.updateGroupV7(id, groupV7DefinitionOf(parsed.definition, nextJointIds))
       })
     } catch (error) {
       return fail([issue('group-update-failed', messageOf(error), 'group')])
     }
-    return groupSuccess(service, action, id, [])
+    return groupSuccess(service, action, id, [], { jointIds: nextJointIds ?? [] })
   }
 
-  // assign / unassign：三类成员（构件 / 连接 / 节点引用，P7.4）
-  //
-  // 至少给一类：全空时不该占一个撤销步。三类一起给时由 store 的同一命令写入
-  // （一步撤销），响应回分类计数，客户端不自己猜。
+  // assign / unassign：构件 / 连接 / 节点（joint id）三类成员，一条事务 = 一步撤销。
   const memberIds = parseGroupMemberIds(payload['memberIds'], { required: false })
   if (!memberIds.ok) return fail(memberIds.issues)
   const linkIds = parseGroupLinkIds(payload['linkIds'], document)
   if (!linkIds.ok) return fail(linkIds.issues)
-  const nodeRefs = parseGroupNodeRefs(payload['nodeRefs'])
-  if (!nodeRefs.ok) return fail(nodeRefs.issues)
-  const refs = nodeRefs.nodeRefs
-  const v7Document = typeof service.documentV7 === 'function' ? service.documentV7() : undefined
-  // 新客户端用 `jointIds` 提交节点成员（joint 是持久身份）。给了 jointIds 就走
-  // v7 写入：节点成员改 `group.jointIds`，构件 / 连接改对象侧 `groupIds`。
-  if (v7Document !== undefined && payload['jointIds'] !== undefined) {
-    const jointIds = parseGroupJointIds(payload['jointIds'], v7Document)
-    if (!jointIds.ok) return fail(jointIds.issues)
-    const wanted = jointIds.jointIds ?? []
-    if (memberIds.ids.length === 0 && linkIds.ids.length === 0 && wanted.length === 0) {
-      return fail([emptyGroupMembersIssue('memberIds / linkIds / jointIds')])
-    }
-    const selectionIssues = groupSelectionV7Issues(v7Document, memberIds.ids, linkIds.ids)
-    if (selectionIssues.length > 0) return fail(selectionIssues)
-    try {
-      service.edit((store) => {
-        store.transaction(
-          action === 'assign'
-            ? `把成员加入编组 ${String(group.name)}`
-            : `从编组 ${String(group.name)} 移除成员`,
-          (transactionStore) => {
-            applyGroupMembersV7(
-              transactionStore,
-              id,
-              { memberIds: memberIds.ids, linkIds: linkIds.ids, jointIds: wanted },
-              action === 'assign',
-            )
-          },
-        )
-      })
-    } catch (error) {
-      return fail([
-        issue(
-          action === 'assign' ? 'group-assign-failed' : 'group-unassign-failed',
-          messageOf(error),
-          'memberIds',
-        ),
-      ])
-    }
-    const after = currentDocumentV7(service)
-    const afterGroup = after.ok ? after.document.groups.find((candidate) => candidate.id === id) : undefined
-    const counts = {
-      members: memberIds.ids.length,
-      links: linkIds.ids.length,
-      nodes: wanted.length,
-    }
-    return groupSuccess(
-      service,
-      action,
-      id,
-      [
-        action === 'assign'
-          ? `已把 ${groupReferenceParts(counts)} 加入编组「${String(group.name)}」`
-          : `已从编组「${String(group.name)}」移除 ${groupReferenceParts(counts)}（对象本身保留）`,
-      ],
-      { jointIds: afterGroup?.jointIds ?? [] },
-    )
+  const jointIds = parseGroupJointIds(payload['jointIds'], document)
+  if (!jointIds.ok) return fail(jointIds.issues)
+  const wanted = jointIds.jointIds ?? []
+  if (memberIds.ids.length === 0 && linkIds.ids.length === 0 && wanted.length === 0) {
+    return fail([emptyGroupMembersIssue('memberIds / linkIds / jointIds')])
   }
-  if (
-    memberIds.ids.length === 0 &&
-    linkIds.ids.length === 0 &&
-    (refs === undefined || refs.length === 0)
-  ) {
-    return fail([
-      issue(
-        'group-member-ids-empty',
-        'memberIds / linkIds / nodeRefs 都是空的：没有要加入 / 移除的对象，' +
-          '不该占用一个撤销步。要清空组的构件成员请用「设为当前选中」重建。',
-        'memberIds',
-      ),
-    ])
-  }
-  // 显式给空数组与"省略"等价（不写字段），不占用撤销步；上面已拦"三类全空"。
-
+  const selectionIssues = groupSelectionV7Issues(document, memberIds.ids, linkIds.ids)
+  if (selectionIssues.length > 0) return fail(selectionIssues)
   try {
     service.edit((store) => {
-      const extra = {
-        linkIds: linkIds.ids,
-        ...(refs === undefined ? {} : { nodeRefs: refs }),
-      }
-      if (action === 'assign') store.assignMembersToGroup(id, memberIds.ids, extra)
-      else store.removeMembersFromGroup(id, memberIds.ids, extra)
+      store.transaction(
+        action === 'assign'
+          ? `把成员加入编组 ${String(group.name)}`
+          : `从编组 ${String(group.name)} 移除成员`,
+        (transactionStore) => {
+          applyGroupMembersV7(
+            transactionStore,
+            id,
+            { memberIds: memberIds.ids, linkIds: linkIds.ids, jointIds: wanted },
+            action === 'assign',
+          )
+        },
+      )
     })
   } catch (error) {
     return fail([
@@ -5266,16 +3917,24 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
       ),
     ])
   }
+  const after = currentDocumentV7(service)
+  const afterGroup = after.ok ? after.document.groups.find((candidate) => candidate.id === id) : undefined
   const counts = {
     members: memberIds.ids.length,
     links: linkIds.ids.length,
-    nodes: refs?.length ?? 0,
+    nodes: wanted.length,
   }
-  return groupSuccess(service, action, id, [
-    action === 'assign'
-      ? `已把 ${groupReferenceParts(counts)} 加入编组「${String(group.name)}」`
-      : `已从编组「${String(group.name)}」移除 ${groupReferenceParts(counts)}（对象本身保留）`,
-  ])
+  return groupSuccess(
+    service,
+    action,
+    id,
+    [
+      action === 'assign'
+        ? `已把 ${groupReferenceParts(counts)} 加入编组「${String(group.name)}」`
+        : `已从编组「${String(group.name)}」移除 ${groupReferenceParts(counts)}（对象本身保留）`,
+    ],
+    { jointIds: afterGroup?.jointIds ?? [] },
+  )
 }
 
 /**
@@ -5287,7 +3946,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
  * 处理、继续扫下一条——删组不该被一份坏文档卡成 TypeError。
  */
 function groupStageReferences(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   groupId: number,
 ): readonly {
   readonly caseName: string
@@ -5839,7 +4498,7 @@ function parseGroupNodeRefs(
  */
 function parseGroupLinkIds(
   raw: unknown,
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
 ):
   | { readonly ok: true; readonly ids: readonly number[] }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
@@ -5869,7 +4528,10 @@ function parseGroupLinkIds(
   }
   if (issues.length > 0) return { ok: false, issues }
   const ids = [...unique].sort((a, b) => a - b)
-  const existing = new Set((document.links ?? []).map((link) => link.id))
+  // v7 里连接是 members 中 kind:'link' 的条目（与构件共用 groupIds）。
+  const existing = new Set(
+    document.members.filter((member) => member.kind === 'link').map((member) => member.id),
+  )
   const missing = ids.filter((id) => !existing.has(id))
   if (missing.length > 0) {
     return {
@@ -6093,7 +4755,7 @@ function sectionUsability(category: 'frame' | 'surface'): { frame: boolean; surf
  */
 function batchFieldSkipReason(
   field: GroupBatchField,
-  member: DocumentMember,
+  member: DocumentMemberV7,
   sectionTarget: { frame: boolean; surface: boolean } | undefined,
 ): string | undefined {
   const kind = member.kind
@@ -6201,10 +4863,10 @@ export function groupBatchAssignRequest(
   }
   const value: unknown = payload['value']
 
-  const current = currentDocument(service)
+  const current = currentDocumentV7(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOfV7(document)
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -6344,26 +5006,36 @@ export function groupBatchAssignRequest(
 
   // ── 逐构件：适用种类 + 与单构件编辑**同一套**字段校验 ──────────────
   const rawPatch: Record<string, unknown> = { [field]: value }
-  const patches: { id: number; patch: MemberDefinitionPatch }[] = []
+  const patches: { id: number; patch: MemberV7Patch }[] = []
   const skipped: GroupBatchSkipped[] = []
   const issues: StructEditIssue[] = []
   for (const member of groupMembers) {
+    // 连接在 v7 里也是 `members` 的一种，但下面有专门的 link 分支逐条报告；
+    // 这里跳过，避免同一条连接被记两次 skipped。
+    if (member.kind === 'link') continue
     const reason = batchFieldSkipReason(field, member, sectionTarget)
     if (reason !== undefined) {
       skipped.push({ id: member.id, kind: String(member.kind ?? '?'), target: 'member', reason })
       continue
     }
-    const parsed = parseMemberUpdate(rawPatch, document, member)
+    // 批量赋值字段都是属性（`GROUP_BATCH_FIELDS`），不涉及几何；解析器只要
+    // 属性键与旧文档只读上下文，断言安全（几何键已在字段集合之外）。
+    const parsed = parseMemberUpdate(
+      rawPatch,
+      document as unknown as ProjectDocument,
+      memberPatchContextOfV7(document, member),
+    )
     if (!parsed.ok) {
       for (const entry of parsed.issues) {
         issues.push({ ...entry, field: `member.${field}` })
       }
       continue
     }
-    patches.push({ id: member.id, patch: parsed.patch })
+    // 属性键集与 v7 补丁一致（几何字段不在批量赋值字段里）；断言安全。
+    patches.push({ id: member.id, patch: parsed.patch as MemberV7Patch })
   }
   // 连接 / 节点引用不是构件：批量赋值没有可作用的属性，逐项如实计入 skipped。
-  for (const link of document.links ?? []) {
+  for (const link of document.members.filter((member) => member.kind === 'link')) {
     if (!Array.isArray(link.groupIds) || !link.groupIds.includes(groupId)) continue
     skipped.push({
       id: link.id,
@@ -6374,14 +5046,16 @@ export function groupBatchAssignRequest(
         '（不参与施工阶段，也不进分析单元表）。',
     })
   }
-  const nodeRefs = Array.isArray(group.nodeRefs) ? group.nodeRefs : []
-  for (const [index, point] of nodeRefs.entries()) {
+  const jointIds = Array.isArray(group.jointIds) ? group.jointIds : []
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  for (const [index, jointId] of jointIds.entries()) {
+    const joint = jointById.get(jointId)
     skipped.push({
       id: index + 1,
       kind: 'node',
       target: 'node',
-      point,
-      reason: '节点按坐标引用、不是构件：没有可批量赋值的属性（节点只参与编组与选择高亮）。',
+      ...(joint === undefined ? {} : { point: joint.coords }),
+      reason: '节点按 joint id 引用、不是构件：没有可批量赋值的属性（节点只参与编组与选择高亮）。',
     })
   }
 
@@ -6405,7 +5079,9 @@ export function groupBatchAssignRequest(
       // 一条命令 = 一步撤销 + 一次派生；补丁已逐根校验过，这里整批交给批量原语。
       // 动作名带上编组：撤销历史里显示的是用户做过的"按组赋值 屋面（12 个构件）"，
       // 而不是原语的默认文案"批量改 12 个构件"。
-      store.updateMemberPatches(patches, {
+      // 按组赋值的字段都是属性（截面 / 材料 / 释放 / 面行为），与 v7 补丁同键；
+      // 几何不在批量赋值字段里（`GROUP_BATCH_FIELDS`），断言安全。
+      store.updateMemberPatchesV7(patches as unknown as { id: number; patch: MemberV7Patch }[], {
         label: `按组赋值 ${String(group.name ?? `#${groupId}`)}（${patches.length} 个构件）`,
       })
     })
@@ -6441,196 +5117,10 @@ export function groupBatchAssignRequest(
 
 /* ─────────────────────── 刚性连接（P5.2 / ADR-0040）─────────────────────── */
 
-function formatRigidLinkPoint(point: Point3): string {
-  return `(${point.map((value) => value.toFixed(3)).join(', ')})`
-}
-
-/**
- * 解析并校验一条刚性连接定义（create 的 `rigidLink`）。
- *
- * 与文档校验 / store 入口同一口径：两个三维有限点、两坐标不落进同一结点、
- * `dofs`（若给）是 1–63 的六位掩码。**端点是否落在已有构件上不在这里拦**：
- * 文档校验会给 `rigid-link-anchor-missing`，且"先建连接、后补构件"是常见的
- * 编辑顺序。
- */
-function parseRigidLinkDefinition(
-  raw: unknown,
-): { readonly ok: true; readonly definition: Omit<DocumentRigidLink, 'id'> } | {
-  readonly ok: false
-  readonly issues: readonly StructEditIssue[]
-} {
-  const issues: StructEditIssue[] = []
-  if (!isRecord(raw)) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'rigid-link-invalid',
-          `缺少 rigidLink 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
-            '{"action":"create","rigidLink":{"positions":[[0,0,0],[1e-3,0,0]],"dofs":7}}。' +
-            '刚性连接用两个坐标表达两端（文档层没有结点实体）。',
-          'rigidLink',
-        ),
-      ],
-    }
-  }
-
-  let name: string | undefined
-  const rawName = raw['name']
-  if (rawName !== undefined && rawName !== null) {
-    if (typeof rawName !== 'string' || rawName.trim() === '') {
-      issues.push(
-        issue('rigid-link-name-invalid', `名称必须是非空字符串（或省略），实际 ${describeValue(rawName)}。`, 'rigidLink.name'),
-      )
-    } else {
-      name = rawName.trim()
-    }
-  }
-
-  let positions: readonly [Point3, Point3] | undefined
-  const rawPositions = raw['positions']
-  if (!Array.isArray(rawPositions) || rawPositions.length !== 2) {
-    issues.push(
-      issue(
-        'rigid-link-positions-invalid',
-        `刚性连接必须给出**两个**坐标 [p1, p2]（米），实际 ${describeValue(rawPositions)}。`,
-        'rigidLink.positions',
-      ),
-    )
-  } else {
-    const first: unknown = rawPositions[0]
-    const second: unknown = rawPositions[1]
-    if (!isPoint3(first)) {
-      issues.push(issue('rigid-link-point-invalid', `端点 1 坐标 ${describeValue(first)} 不是 3 个有限数（米）。`, 'rigidLink.positions[0]'))
-    }
-    if (!isPoint3(second)) {
-      issues.push(issue('rigid-link-point-invalid', `端点 2 坐标 ${describeValue(second)} 不是 3 个有限数（米）。`, 'rigidLink.positions[1]'))
-    }
-    if (isPoint3(first) && isPoint3(second)) {
-      if (nodeKey(first, NODE_SNAP_TOLERANCE) === nodeKey(second, NODE_SNAP_TOLERANCE)) {
-        issues.push(
-          issue(
-            'rigid-link-self-connection',
-            `两个坐标 ${formatRigidLinkPoint(first)} / ${formatRigidLinkPoint(second)} 落在同一个节点` +
-              `（容差 ${NODE_SNAP_TOLERANCE} m）：自连接 u = u 恒成立，对结果没有作用。` +
-              '共用节点本来就是刚接；要做错开两节点的刚接，请让间距大于容差（例如 1 mm）。',
-            'rigidLink.positions',
-          ),
-        )
-      }
-      positions = [first, second]
-    }
-  }
-
-  let dofs: number | undefined
-  if (Object.hasOwn(raw, 'dofs') && raw['dofs'] !== undefined && raw['dofs'] !== null) {
-    const list = rigidLinkDofList(raw['dofs'])
-    if (list === undefined) {
-      issues.push(
-        issue(
-          'rigid-link-dofs-invalid',
-          `dofs=${describeValue(raw['dofs'])} 非法：必须是 1–63 的整数（六位掩码，bit0 = UX … bit5 = RZ，至少一位）。` +
-            `可用：${defaultRigidLinkDofs(true)}（只平动）/ ${defaultRigidLinkDofs(false)}（6 自由度）。`,
-          'rigidLink.dofs',
-        ),
-      )
-    } else {
-      let mask = 0
-      for (const dof of list) mask |= 1 << dof
-      dofs = mask
-    }
-  }
-
-  if (issues.length > 0 || positions === undefined) return { ok: false, issues }
-  return {
-    ok: true,
-    definition: {
-      positions,
-      ...(name === undefined ? {} : { name }),
-      ...(dofs === undefined ? {} : { dofs }),
-    },
-  }
-}
-
-/** 解析 `updateRigidLink` 的 patch；`dofs: null` 表示回到自动。 */
-function parseRigidLinkPatch(
-  raw: unknown,
-):
-  | { readonly ok: true; readonly patch: { name?: string | null; positions?: readonly [Point3, Point3]; dofs?: number | null } }
-  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
-  if (!isRecord(raw)) {
-    return {
-      ok: false,
-      issues: [issue('rigid-link-patch-invalid', `缺少 patch 对象（实际 ${describeValue(raw)}）。`, 'patch')],
-    }
-  }
-  const issues: StructEditIssue[] = []
-  const allowed = new Set(['name', 'positions', 'dofs'])
-  const unknownKeys = Object.keys(raw).filter((key) => !allowed.has(key))
-  if (unknownKeys.length > 0) {
-    issues.push(
-      issue(
-        'rigid-link-patch-unknown-field',
-        `patch 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；可改字段只有 name / positions / dofs。`,
-        'patch',
-      ),
-    )
-  }
-  let name: string | null | undefined
-  if (Object.hasOwn(raw, 'name')) {
-    const value = raw['name']
-    if (value === null || (typeof value === 'string' && value.trim() === '')) name = null
-    else if (typeof value === 'string') name = value.trim()
-    else {
-      issues.push(issue('rigid-link-name-invalid', `name 必须是非空字符串或 null，实际 ${describeValue(value)}。`, 'patch.name'))
-    }
-  }
-  let positions: readonly [Point3, Point3] | undefined
-  if (Object.hasOwn(raw, 'positions') && raw['positions'] !== undefined) {
-    const value = raw['positions']
-    if (!Array.isArray(value) || value.length !== 2 || !isPoint3(value[0]) || !isPoint3(value[1])) {
-      issues.push(issue('rigid-link-positions-invalid', `positions 必须是两个三维有限点，实际 ${describeValue(value)}。`, 'patch.positions'))
-    } else {
-      if (nodeKey(value[0], NODE_SNAP_TOLERANCE) === nodeKey(value[1], NODE_SNAP_TOLERANCE)) {
-        issues.push(issue('rigid-link-self-connection', '两个坐标落在同一节点上：自连接 u = u 无作用。', 'patch.positions'))
-      }
-      positions = [value[0], value[1]]
-    }
-  }
-  let dofs: number | null | undefined
-  if (Object.hasOwn(raw, 'dofs')) {
-    const value = raw['dofs']
-    if (value === null) dofs = null
-    else {
-      const list = rigidLinkDofList(value)
-      if (list === undefined) {
-        issues.push(issue('rigid-link-dofs-invalid', `dofs=${describeValue(value)} 非法：必须是 1–63 的整数或 null（自动）。`, 'patch.dofs'))
-      } else {
-        let mask = 0
-        for (const dof of list) mask |= 1 << dof
-        dofs = mask
-      }
-    }
-  }
-  if (issues.length > 0) return { ok: false, issues }
-  const patch = {
-    ...(name === undefined ? {} : { name }),
-    ...(positions === undefined ? {} : { positions }),
-    ...(dofs === undefined ? {} : { dofs }),
-  }
-  if (Object.keys(patch).length === 0) {
-    return {
-      ok: false,
-      issues: [issue('rigid-link-patch-empty', 'patch 没有任何可改字段（name / positions / dofs 至少给一个）。', 'patch')],
-    }
-  }
-  return { ok: true, patch }
-}
-
 /**
  * 处理一次刚性连接编辑（create / update / remove）。
  *
- * 与 `linksRequest` 同一套流程：文档先自检、`service.edit()` 可撤销、成功后
+ * 与支座端点同一套流程：文档先自检、`service.edit()` 可撤销、成功后
  * 把文档校验结果与派生 warning 随响应带出。**模型锁**由 HTTP 层在调用前拒绝
  * （与其它编辑端点一致），本函数只处理"请求语法 / 内容"。
  */
@@ -6766,10 +5256,10 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
     ])
   }
 
-  const current = currentDocument(service)
+  const current = currentDocumentV7(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOfV7(document)
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -6781,8 +5271,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
       ...documentErrors,
     ])
   }
-
-  const existing = Array.isArray(document.rigidLinks) ? document.rigidLinks : []
+  const existing = document.rigidLinks ?? []
   const hasId = (id: number): boolean => existing.some((candidate) => candidate.id === id)
 
   if (action === 'remove') {
@@ -6794,7 +5283,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
       return fail([issue('rigid-link-not-found', `刚性连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
     }
     try {
-      service.edit((store) => store.removeRigidLink(id))
+      service.edit((store) => store.removeRigidLinkV7(id))
     } catch (error) {
       return fail([issue('remove-rigid-link-failed', messageOf(error), 'id')])
     }
@@ -6810,19 +5299,13 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
       return fail([issue('rigid-link-not-found', `刚性连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
     }
     const rawPatch = payload['patch']
-    if (isRecord(rawPatch) && (rawPatch['masterJoint'] !== undefined || rawPatch['slaveJoint'] !== undefined)) {
-      const v7Document = typeof service.documentV7 === 'function' ? service.documentV7() : undefined
-      if (v7Document === undefined) {
-        return fail([
-          issue(
-            'capability-missing',
-            '当前宿主没有 v7 文档出口（documentV7）：按 joint id 改刚性连接需要 v7 文档。' +
-              '请升级结构工作台插件，或改用旧 positions 请求。',
-            'document',
-          ),
-        ])
-      }
-      const existingV7 = (v7Document.rigidLinks ?? []).find((candidate) => candidate.id === id)
+    if (
+      isRecord(rawPatch) &&
+      Object.keys(rawPatch).every((key) =>
+        (['masterJoint', 'slaveJoint', 'dofs', 'name'] as readonly string[]).includes(key),
+      )
+    ) {
+      const existingV7 = (document.rigidLinks ?? []).find((candidate) => candidate.id === id)
       if (existingV7 === undefined) {
         return fail([issue('rigid-link-not-found', `刚性连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
       }
@@ -6839,7 +5322,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
         if (value === null) delete merged[key]
         else merged[key] = value
       }
-      const parsedV7 = parseRigidLinkV7(merged, v7Document, 'patch')
+      const parsedV7 = parseRigidLinkV7(merged, document, 'patch')
       if (!parsedV7.ok) {
         return {
           ok: false,
@@ -6854,55 +5337,40 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
       }
       return { ok: true, action, id, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
     }
-    const parsed = parseRigidLinkPatch(payload['patch'])
-    if (!parsed.ok) return fail(parsed.issues)
-    try {
-      service.edit((store) => store.updateRigidLink(id, parsed.patch))
-    } catch (error) {
-      return fail([issue('update-rigid-link-failed', messageOf(error), 'patch')])
-    }
-    return { ok: true, action, id, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
+    // v7 硬切：补丁只接受 joint id（masterJoint / slaveJoint）；旧 positions 已删除。
+    return fail([
+      issue(
+        'legacy-v6-edit-removed',
+        '刚性连接的 patch 只接受 masterJoint / slaveJoint（节点 id）；' +
+          'positions 坐标锚点已删除，请改用节点编号。',
+        'patch',
+      ),
+    ])
   }
 
   // v7 create：请求体带 masterJoint / slaveJoint（顶层或 `rigidLink` 包装）。
   const rawRigidLink = isRecord(payload['rigidLink']) ? payload['rigidLink'] : payload
-  if (isRecord(rawRigidLink) && rawRigidLink['masterJoint'] !== undefined) {
-    const v7Document = typeof service.documentV7 === 'function' ? service.documentV7() : undefined
-    if (v7Document === undefined) {
-      return fail([
-        issue(
-          'capability-missing',
-          '当前宿主没有 v7 文档出口（documentV7）：按 joint id 建刚性连接需要 v7 文档。' +
-            '请升级结构工作台插件，或改用旧 positions 请求。',
-          'document',
-        ),
-      ])
-    }
-    const parsedV7 = parseRigidLinkV7(rawRigidLink, v7Document, 'rigidLink')
-    if (!parsedV7.ok) {
-      return {
-        ok: false,
-        issues: [...parsedV7.issues],
-        ...(parsedV7.jointMissing ? { status: 404 as const } : {}),
-      }
-    }
-    try {
-      let createdId = 0
-      service.edit((store) => {
-        createdId = store.addRigidLinkV7(parsedV7.definition)
-      })
-      return { ok: true, action, id: createdId, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
-    } catch (error) {
-      return fail([issue('create-rigid-link-failed', messageOf(error), 'rigidLink')])
+  if (rawRigidLink['masterJoint'] === undefined && rawRigidLink['master'] !== undefined) {
+    return fail([
+      issue(
+        'legacy-v6-edit-removed',
+        '刚性连接的旧坐标锚点（master / slave / positions）已删除：请改用 masterJoint / slaveJoint（节点 id）。',
+        'rigidLink',
+      ),
+    ])
+  }
+  const parsedV7 = parseRigidLinkV7(rawRigidLink, document, 'rigidLink')
+  if (!parsedV7.ok) {
+    return {
+      ok: false,
+      issues: [...parsedV7.issues],
+      ...(parsedV7.jointMissing ? { status: 404 as const } : {}),
     }
   }
-
-  const parsed = parseRigidLinkDefinition(payload['rigidLink'])
-  if (!parsed.ok) return fail(parsed.issues)
   try {
     let createdId = 0
     service.edit((store) => {
-      createdId = store.addRigidLink(parsed.definition)
+      createdId = store.addRigidLinkV7(parsedV7.definition)
     })
     return { ok: true, action, id: createdId, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
   } catch (error) {
@@ -7635,6 +6103,108 @@ function updateMemberWithJoints(
 
 
 /**
+ * v7 内部辅助：用**坐标**新建构件（AI 工具 / 绘图对话框的坐标入口）。
+ *
+ * HTTP create 只接受 `joints`（按身份）；但"给两个坐标画一根梁"是最自然的
+ * 建模动作。这里在**写文档之前**先用与 HTTP create 同一套解析器复检几何 /
+ * 属性，通过后再在一个事务里"建点 + 按 joint id 建构件"：失败零写入、
+ * 成功一步历史。请求体里已经给 `joints` 时直接委托 {@link membersRequest}。
+ */
+export function createMemberFromCoordsRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const rawCreate = payload['member']
+  if (!isRecord(rawCreate)) {
+    return fail([
+      issue(
+        'member-invalid',
+        `新建构件需要 member 对象（实际 ${describeValue(rawCreate)}）：` +
+          '坐标写法 {"kind":"frame","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}；' +
+          'joint 写法 {"kind":"frame","joints":[1,2],"sectionId":1,"materialId":2}。',
+        'member',
+      ),
+    ])
+  }
+  // 已经是 joint id 的请求体：与 POST /api/struct/members 同一入口。
+  if (rawCreate['joints'] !== undefined) return membersRequest(service, payload)
+  const removed = REMOVED_MEMBER_GEOMETRY_FIELDS.filter((key) => rawCreate[key] !== undefined)
+  if (removed.length === 0) {
+    return fail([
+      issue(
+        'member-points-invalid',
+        '新建构件需要 points / corners（坐标，米）或 joints（节点 id）；' +
+          `实际既没有几何坐标也没有 joints。`,
+        'member',
+      ),
+    ])
+  }
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，点画写入会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单），再画构件。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+  // 与 HTTP create 同一套解析器：几何 / 截面 / 材料 / 释放 / 分段都在这里判。
+  const parsed = parseMemberDefinition(rawCreate, document)
+  if (!parsed.ok) return fail(parsed.issues)
+  const definition = parsed.definition
+  const record = definition as unknown as Record<string, unknown>
+  const geometryKey =
+    definition.kind === 'surface' ? 'corners' : definition.kind === 'solid' ? 'vertices' : 'points'
+  const rawGeometry = record[geometryKey]
+  if (!Array.isArray(rawGeometry)) {
+    return fail([
+      issue(
+        'member-points-invalid',
+        `构件（${definition.kind}）缺少 ${geometryKey} 几何；无法建点。`,
+        `member.${geometryKey}`,
+      ),
+    ])
+  }
+  const geometry = rawGeometry as readonly Point3[]
+  let createdId = 0
+  let joints: readonly JointV7Info[] = []
+  try {
+    service.edit((store) => {
+      store.transaction('新建构件', (tx) => {
+        const created = tx.addJoints(geometry)
+        joints = created.map((joint) => jointInfoOf(joint, {}))
+        createdId = tx.addMemberV7(
+          v7DefinitionFromV6(definition, created.map((joint) => joint.id)),
+        )
+      })
+    })
+  } catch (error) {
+    return fail([issue('create-member-failed', messageOf(error), 'member')])
+  }
+  const after = currentDocumentV7(service)
+  const member = after.ok
+    ? after.document.members.find((candidate) => candidate.id === createdId)
+    : undefined
+  return {
+    ok: true,
+    action: 'create',
+    id: createdId,
+    ...(member === undefined ? {} : { member: memberV7Info(member) }),
+    joints,
+    issues: documentIssuesAfterV7(service),
+  }
+}
+
+/**
  * v7 内部辅助：用**坐标**更新构件几何（AI 工具的坐标参数入口）。
  *
  * HTTP update 只接受 `joints`（按身份）；但 AI 工具面向人的参数仍是坐标。
@@ -7741,6 +6311,22 @@ export function updateMemberFromCoordsRequest(
  * 两种都不行，所以显式报错并给出替代动作。
  */
 export const REMOVED_MEMBER_GEOMETRY_FIELDS = ['points', 'corners', 'vertices'] as const
+
+/**
+ * 统一的"旧几何字段已删除"拒绝：说明**怎么改用 joints**，而不是只说"不支持"。
+ *
+ * v7 硬切后，构件几何只能按 joint id 表达；按坐标写入会按坐标重新合并出
+ * **新身份**，编组 / 支座 / 荷载 / 结果绑定会跟着漂移。
+ */
+function legacyGeometryIssue(removed: readonly string[]): StructEditIssue {
+  return issue(
+    'legacy-v6-edit-removed',
+    `构件几何不再接受 ${removed.join(' / ')}：v7 只按 **joints**（节点 id）表达几何；` +
+      '请先 POST /api/struct/joints 建点（返回 joint id），再用 {"joints":[...]} 写入；' +
+      '移动节点请用 PATCH /api/struct/joints/:id。',
+    'member',
+  )
+}
 
 /* ═══════════════ v7 支座 / 编组 / 刚性连接编辑端点（Phase 7） ═══════════════
  *
@@ -8072,6 +6658,22 @@ export function supportPatchRequest(
     }
   }
   const known = ['joint', 'preset', 'fixed', 'springs', 'settlement', 'axes'] as const
+  const unknown = Object.keys(patch).filter(
+    (key) => !(known as readonly string[]).includes(key),
+  )
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'support-patch-unknown-field',
+          `补丁含未知字段 ${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
+            `可用字段：${known.join(' / ')}。`,
+          `patch.${unknown[0] ?? ''}`,
+        ),
+      ],
+    }
+  }
   const changed = known.filter((key) => Object.hasOwn(patch, key))
   if (changed.length === 0) {
     return {
@@ -8163,4 +6765,482 @@ export function supportRemoveRequest(service: StructEditService, id: unknown): S
     }
   }
   return { ok: true, action: 'remove', id, issues: documentIssuesAfterV7(service) }
+}
+
+/* ═══════════════ v6 名称的兼容入口（v7 语义，旧请求体 4xx） ═══════════════
+ *
+ * 旧的 `/api/struct/nodes`、`/api/struct/restraints`、`/api/struct/links` 端点
+ * 已删除；这三个函数只为仍在用旧名字的调用方（AI 工具）保留**同名的 v7 语义
+ * 入口**：请求体必须给 joint id / v7 荷载，旧坐标字段显式返回 4xx 并说明改法。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** 旧 `nodes` 名称：v7 里建点 / 删点 / 移动都按 joint（id 或坐标）。 */
+export function nodesRequest(service: StructEditService, payload: unknown): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (action === 'create') {
+    const point = payload['point']
+    if (!isPoint3(point)) {
+      return fail([
+        issue(
+          'legacy-v6-edit-removed',
+          '建点只接受 point（3 个有限数，米），再调 POST /api/struct/joints；' +
+            `实际 ${describeValue(point)}。`,
+          'point',
+        ),
+      ])
+    }
+    let id = 0
+    try {
+      service.edit((store) => {
+        id = store.addJoint([point[0], point[1], point[2]])
+      })
+    } catch (error) {
+      return fail([issue('joint-create-failed', messageOf(error), 'point')])
+    }
+    return { ok: true, action: 'create', id, issues: documentIssuesAfterV7(service) }
+  }
+  if (action === 'remove') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([
+        issue(
+          'legacy-v6-edit-removed',
+          '删点按 joint id（DELETE /api/struct/joints/:id）；旧的 index 已删除。',
+          'id',
+        ),
+      ])
+    }
+    try {
+      service.edit((store) => store.removeJoint(id))
+    } catch (error) {
+      return fail([issue('joint-remove-failed', messageOf(error), 'id')])
+    }
+    return { ok: true, action: 'remove', id, issues: documentIssuesAfterV7(service) }
+  }
+  if (action === 'move') {
+    const from = payload['from']
+    const delta = payload['delta']
+    if (!isPoint3(from) || !isPoint3(delta)) {
+      return fail([
+        issue(
+          'delta-invalid',
+          '移动节点需要 from / delta 两个 [x,y,z]（米）；按节点身份移动请用 PATCH /api/struct/joints/:id。',
+          'from',
+        ),
+      ])
+    }
+    let counts: GeometryMoveCounts | undefined
+    try {
+      service.edit((store) => {
+        counts = store.moveJoint({ from, delta })
+      })
+    } catch (error) {
+      return fail([issue('joint-move-failed', messageOf(error), 'from')])
+    }
+    return {
+      ok: true,
+      action: 'move',
+      issues: documentIssuesAfterV7(service),
+      ...(counts === undefined ? {} : { counts }),
+    }
+  }
+  return fail([
+    issue(
+      'action-invalid',
+      `action=${describeValue(action)} 不受支持；可用值：create / remove / move（v7 语义）。`,
+      'action',
+    ),
+  ])
+}
+
+/** 旧 `restraints` 名称：委托 v7 支座端点（请求体给 joint）。 */
+export function restraintsRequest(service: StructEditService, payload: unknown): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (action === 'create') {
+    const result = supportsCreateRequest(service, payload['support'] ?? payload)
+    return result.ok
+      ? { ok: true, action: 'create', id: result.id, issues: result.issues }
+      : { ok: false, issues: result.issues, ...(result.status === undefined ? {} : { status: result.status }) }
+  }
+  if (action === 'update') {
+    const result = supportPatchRequest(service, payload['id'], payload['patch'] ?? payload)
+    return result.ok
+      ? { ok: true, action: 'update', id: result.id, issues: result.issues }
+      : { ok: false, issues: result.issues, ...(result.status === undefined ? {} : { status: result.status }) }
+  }
+  if (action === 'remove') {
+    const result = supportRemoveRequest(service, payload['id'])
+    return result.ok
+      ? { ok: true, action: 'remove', id: result.id, issues: result.issues }
+      : { ok: false, issues: result.issues, ...(result.status === undefined ? {} : { status: result.status }) }
+  }
+  return fail([
+    issue(
+      'action-invalid',
+      `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+      'action',
+    ),
+  ])
+}
+
+/* ══════════════════ 连接（Link）：v7 里是 members 的 kind:'link' ══════════════════
+ *
+ * 旧 `POST /api/struct/links { link:{ positions } }` 的坐标入口已删除；v7 的
+ * 连接与构件同构：两端是 **joint id**（`link.joints`），刚度仍按全局 6 个
+ * 对角分量存。请求体只有坐标（positions）时显式 4xx，不做"坐标 → joint"再
+ * 换算（那会让端点身份变成按坐标合并出来的新身份）。
+ * ═════════════════════════════════════════════════════════════════════════════ */
+
+/** Link 允许的字段（创建 / 补丁共用；旧的 positions 单独识别并 4xx）。 */
+const LINK_DEFINITION_FIELDS = ['kind', 'joints', 'stiffness', 'name'] as const
+
+/** 6 个非负有限刚度；逐分量列问题，全 0 单独拒绝。 */
+function parseLinkStiffness(
+  raw: unknown,
+  field: string,
+): { readonly ok: true; readonly stiffness: SixDof } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!Array.isArray(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'link-stiffness-invalid',
+          `${field} 必须是 6 个非负有限数 [kX,kY,kZ,kθX,kθY,kθZ]（平动 N/m、转动 N·m/rad），` +
+            `实际 ${describeValue(raw)}。`,
+          field,
+        ),
+      ],
+    }
+  }
+  const issues: StructEditIssue[] = []
+  const values: number[] = []
+  for (const [index, candidate] of raw.entries()) {
+    const label = `k${String(index + 1)}`
+    if (typeof candidate !== 'number' || !Number.isFinite(candidate)) {
+      issues.push(
+        issue(
+          'link-stiffness-nonfinite',
+          `${field}[${index}]（${label}）不是有限数值（实际 ${describeValue(candidate)}）；` +
+            'NaN / Infinity 会让刚度矩阵无法组装。',
+          `${field}[${index}]`,
+        ),
+      )
+      continue
+    }
+    if (candidate < 0) {
+      issues.push(
+        issue(
+          'link-stiffness-negative',
+          `${label} 不能为负（${field}[${index}]=${candidate}）：负刚度会让结构自激失稳。`,
+          `${field}[${index}]`,
+        ),
+      )
+      continue
+    }
+    values.push(candidate)
+  }
+  if (raw.length !== 6) {
+    issues.push(
+      issue(
+        'link-stiffness-invalid',
+        `${field} 必须有 6 个分量（实际 ${raw.length} 个）；量级顺序 [kX,kY,kZ,kθX,kθY,kθZ]。`,
+        field,
+      ),
+    )
+  }
+  if (issues.length > 0) return { ok: false, issues }
+  if (values.every((value) => value === 0)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'link-stiffness-all-zero',
+          '六个刚度全为 0 等于没连：0 表示该分量不连接，六个都 0 对刚度矩阵没有任何贡献；' +
+            '请至少给一个非零刚度，或不要新建这条连接。',
+          field,
+        ),
+      ],
+    }
+  }
+  return { ok: true, stiffness: values as unknown as SixDof }
+}
+
+/** 连接的两端 joint id：恰 2 个、存在、不重合。 */
+function parseLinkJoints(
+  raw: unknown,
+  document: ProjectDocumentV7,
+  field: string,
+): { readonly ok: true; readonly joints: readonly [number, number] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  const parsed = parseJointIds(raw, field)
+  if (!parsed.ok) return parsed
+  if (parsed.ids.length !== 2) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'link-joints-count-invalid',
+          `${field} 必须恰有 2 个 joint id（连接的两端），实际 ${parsed.ids.length} 个：${parsed.ids.join(', ')}。`,
+          field,
+        ),
+      ],
+    }
+  }
+  const byId = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  const issues: StructEditIssue[] = []
+  for (const [index, id] of parsed.ids.entries()) {
+    if (!byId.has(id)) {
+      issues.push(
+        issue(
+          'joint-not-found',
+          `${field}[${index}]=${id} 不在当前文档中；请先 POST /api/struct/joints 建点。`,
+          `${field}[${index}]`,
+        ),
+      )
+    }
+  }
+  if (issues.length > 0) return { ok: false, issues }
+  const [firstId, secondId] = parsed.ids
+  if (firstId === undefined || secondId === undefined) {
+    return { ok: false, issues: [issue('link-joints-count-invalid', `${field} 缺少两端。`, field)] }
+  }
+  if (firstId === secondId) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'link-joints-degenerate',
+          `${field} 的两端是同一个 joint ${firstId}：连接必须连接两个不同的节点。`,
+          field,
+        ),
+      ],
+    }
+  }
+  return { ok: true, joints: [firstId, secondId] }
+}
+
+/** 连接创建 / 补丁里出现的字段；`positions` 是已删除的 v6 几何。 */
+function linkLegacyGeometryIssue(raw: Record<string, unknown>): StructEditIssue | undefined {
+  const removed = ['positions', 'member', 'end'].filter((key) => raw[key] !== undefined)
+  if (removed.length === 0) return undefined
+  return issue(
+    'legacy-v6-edit-removed',
+    `连接不再接受 ${removed.join(' / ')}：v7 里 Link 是 members 的 kind:"link"，` +
+      '两端按 **joint id** 引用（{"joints":[i,j]}）。请先 POST /api/struct/joints 建点；' +
+      '旧的按坐标入口已删除。',
+    'link',
+  )
+}
+
+/** 连接成功响应（带派生 warning：悬空端点必须当场告诉用户）。 */
+function linkSuccess(
+  service: StructEditService,
+  action: 'create' | 'update',
+  id: number,
+  extra: { readonly joints?: readonly number[] },
+): StructEditResult {
+  const current = currentDocumentV7(service)
+  const member = current.ok
+    ? current.document.members.find((candidate) => candidate.id === id && candidate.kind === 'link')
+    : undefined
+  return {
+    ok: true,
+    action,
+    id,
+    ...(member === undefined ? {} : { member: memberV7Info(member) }),
+    ...(extra.joints === undefined ? {} : {
+      joints: extra.joints.map((jointId) => {
+        const joint = current.ok ? current.document.joints.find((entry) => entry.id === jointId) : undefined
+        return joint === undefined ? { id: jointId, coords: [0, 0, 0] as Point3 } : jointInfoOf(joint)
+      }),
+    }),
+    issues: documentIssuesAfterV7(service),
+    ...derivedWarningsAfter(service),
+  }
+}
+
+/**
+ * `POST /api/struct/links`：**只收 v7 请求体**（`{ link:{ joints, stiffness, name? } }`）。
+ *
+ * 端点名为了兼容旧调用方（AI 工具 / 脚本）保留；`action:'create'|'update'` 走
+ * v7 连接写入口，`action:'remove'` 删除 `kind:'link'` 构件。旧 `positions` 坐标体
+ * 显式 4xx（`legacy-v6-edit-removed`）。
+ */
+export function linksRequest(service: StructEditService, payload: unknown): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (action === 'remove') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `删除连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    const current = currentDocumentV7(service)
+    if (!current.ok) return current.result
+    if (!current.document.members.some((member) => member.id === id && member.kind === 'link')) {
+      return fail([issue('link-not-found', `连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    try {
+      service.edit((store) => {
+        store.removeMember(id)
+      })
+    } catch (error) {
+      return fail([issue('link-remove-failed', messageOf(error), 'id')])
+    }
+    return { ok: true, action: 'remove', id, issues: documentIssuesAfterV7(service) }
+  }
+
+  const current = currentDocumentV7(service)
+  if (!current.ok) return current.result
+  const document = current.document
+
+  if (action === 'create') {
+    const rawLink = payload['link']
+    if (!isRecord(rawLink)) {
+      return fail([
+        issue(
+          'link-invalid',
+          '新建连接需要 link 对象：{"action":"create","link":' +
+            '{"kind":"link","joints":[1,2],"stiffness":[0,0,1e6,0,0,0]}}。' +
+            `实际 ${describeValue(rawLink)}。`,
+          'link',
+        ),
+      ])
+    }
+    const legacy = linkLegacyGeometryIssue(rawLink)
+    if (legacy !== undefined) return fail([legacy])
+    const unknown = Object.keys(rawLink).filter(
+      (key) => !(LINK_DEFINITION_FIELDS as readonly string[]).includes(key),
+    )
+    if (unknown.length > 0) {
+      return fail([
+        issue(
+          'link-field-unsupported',
+          `连接定义含未知字段 ${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
+            `可用字段：${LINK_DEFINITION_FIELDS.join(' / ')}。`,
+          `link.${unknown[0] ?? ''}`,
+        ),
+      ])
+    }
+    const documentErrors = documentErrorsOfV7(document)
+    if (documentErrors.length > 0) {
+      return fail([
+        issue(
+          'document-invalid',
+          `当前文档有 ${documentErrors.length} 个 error，新建连接会叠加在不自洽的模型上；` +
+            '请先修好（定义页 / 文件页的问题清单），再建连接。',
+          'document',
+        ),
+        ...documentErrors,
+      ])
+    }
+    const joints = parseLinkJoints(rawLink['joints'], document, 'link.joints')
+    if (!joints.ok) return fail(joints.issues)
+    const stiffness = parseLinkStiffness(rawLink['stiffness'], 'link.stiffness')
+    if (!stiffness.ok) return fail(stiffness.issues)
+    const name = rawLink['name']
+    if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
+      return fail([issue('link-name-invalid', `连接名称必须是非空字符串（实际 ${describeValue(name)}）。`, 'link.name')])
+    }
+    let createdId = 0
+    try {
+      service.edit((store) => {
+        createdId = store.addMemberV7({
+          kind: 'link',
+          joints: joints.joints,
+          stiffness: stiffness.stiffness,
+          ...(typeof name === 'string' ? { name } : {}),
+        } as MemberV7Definition)
+      })
+    } catch (error) {
+      return fail([issue('create-link-failed', messageOf(error), 'link')])
+    }
+    return linkSuccess(service, 'create', createdId, { joints: joints.joints })
+  }
+
+  if (action === 'update') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `更新连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    const existing = document.members.find((member) => member.id === id && member.kind === 'link')
+    if (existing === undefined) {
+      return fail([issue('link-not-found', `连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    const rawPatch = payload['patch']
+    if (!isRecord(rawPatch)) {
+      return fail([issue('link-patch-invalid', `更新连接需要 patch 对象（实际 ${describeValue(rawPatch)}）。`, 'patch')])
+    }
+    const legacy = linkLegacyGeometryIssue(rawPatch)
+    if (legacy !== undefined) return fail([legacy])
+    if (Object.keys(rawPatch).length === 0) {
+      return fail([
+        issue(
+          'link-patch-empty',
+          '连接补丁没有给出任何要修改的字段；请至少给 joints / stiffness / name 之一（name:null 清名）。',
+          'patch',
+        ),
+      ])
+    }
+    const unknown = Object.keys(rawPatch).filter(
+      (key) => key !== 'joints' && key !== 'stiffness' && key !== 'name',
+    )
+    if (unknown.length > 0) {
+      return fail([
+        issue(
+          'link-patch-unknown-field',
+          `连接补丁含未知字段 ${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
+            '可用字段：joints / stiffness / name。',
+          `patch.${unknown[0] ?? ''}`,
+        ),
+      ])
+    }
+    const patch: Record<string, unknown> = {}
+    let joints: readonly number[] | undefined
+    if (rawPatch['joints'] !== undefined) {
+      const parsed = parseLinkJoints(rawPatch['joints'], document, 'patch.joints')
+      if (!parsed.ok) return fail(parsed.issues)
+      patch['joints'] = parsed.joints
+      joints = parsed.joints
+    }
+    if (rawPatch['stiffness'] !== undefined) {
+      const parsed = parseLinkStiffness(rawPatch['stiffness'], 'patch.stiffness')
+      if (!parsed.ok) return fail(parsed.issues)
+      patch['stiffness'] = parsed.stiffness
+    }
+    if (Object.hasOwn(rawPatch, 'name')) {
+      const name = rawPatch['name']
+      if (name === null) {
+        patch['name'] = null
+      } else if (typeof name === 'string' && name.trim() !== '') {
+        patch['name'] = name
+      } else {
+        return fail([
+          issue('link-name-invalid', `连接名称必须是非空字符串或 null（清除），实际 ${describeValue(name)}。`, 'patch.name'),
+        ])
+      }
+    }
+    try {
+      service.edit((store) => {
+        store.updateMemberV7(id, patch as MemberV7Patch, 'patch')
+      })
+    } catch (error) {
+      return fail([issue('link-update-failed', messageOf(error), 'patch')])
+    }
+    return linkSuccess(service, 'update', id, joints === undefined ? {} : { joints })
+  }
+
+  return fail([
+    issue(
+      'action-invalid',
+      `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+      'action',
+    ),
+  ])
 }

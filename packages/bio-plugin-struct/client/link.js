@@ -100,7 +100,11 @@ export function endpointTargetText(ref) {
       ? t('struct.link.endpoint.node', { id: ref.id })
       : t('struct.link.endpoint.free')
   }
-  if (ref.kind === 'isolated') return t('struct.link.endpoint.isolated')
+  if (ref.kind === 'joint') {
+    return Number.isInteger(ref.jointId) && ref.jointId > 0
+      ? t('struct.link.endpoint.node', { id: ref.jointId })
+      : t('struct.link.endpoint.free')
+  }
   if (ref.kind === 'endpoint') {
     const end = ref.end === 'j' ? 'j' : 'i'
     return Number.isInteger(ref.memberId) && ref.memberId > 0
@@ -228,13 +232,19 @@ export function linkPositions(link) {
 }
 
 /**
- * 新建请求体：`{ action:'create', link:{ name?, positions, stiffness } }`。
+ * 新建请求体：`{ action:'create', link:{ name?, joints:[i,j], stiffness } }`。
+ *
+ * v7 的连接与构件同构：两端是 **joint id**（持久身份），不再收坐标。
+ * 客户端先 `POST /api/struct/joints` 把点画端点落成结点，再把 id 传进来。
  *
  * 空名称**省略**（服务端把空串当非法名称；省略才是"可选"的正确表达）。
  */
-export function createLinkPayload({ name, positions, stiffness } = {}) {
-  const points = linkPositions({ positions })
-  if (points === undefined) {
+export function createLinkPayload({ name, jointIds, stiffness } = {}) {
+  if (!Array.isArray(jointIds) || jointIds.length !== 2) {
+    throw new Error(t('struct.link.error.positions'))
+  }
+  const joints = jointIds.map((id) => Number(id))
+  if (!joints.every((id) => Number.isInteger(id) && id > 0)) {
     throw new Error(t('struct.link.error.positions'))
   }
   const trimmed = typeof name === 'string' ? name.trim() : ''
@@ -242,7 +252,7 @@ export function createLinkPayload({ name, positions, stiffness } = {}) {
     action: 'create',
     link: {
       ...(trimmed === '' ? {} : { name: trimmed }),
-      positions: points,
+      joints,
       stiffness: stiffness.map((value) => value),
     },
   }

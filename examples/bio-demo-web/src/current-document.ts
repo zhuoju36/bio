@@ -543,7 +543,7 @@ export class DocumentSession {
    * `POST /api/struct/open`。这里只留一个"这份文档是刚生成出来的"标记，
    * open 时据此把标签写成「轴网生成」，而不是笼统的「替换模型」。
    */
-  noteGenerated(document: ProjectDocument): void {
+  noteGenerated(document: ProjectDocument | ProjectDocumentV7): void {
     const guid = document.guid
     this.#lastGeneratedGuid = typeof guid === 'string' && guid !== '' ? guid : undefined
   }

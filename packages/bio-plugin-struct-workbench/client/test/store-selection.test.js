@@ -168,14 +168,15 @@ test('树里选中几何对象 → 派发反向事件给视口（P0：选中后�
     store.select({ kind: 'node', id: 7 })
     store.select({ kind: 'link', id: 12 })
     store.select({ kind: 'support', id: 5 })
-    store.select({ kind: 'isolated-node', id: 0 })
+    // 孤立结点就是 node 选择（id = joint id），不再有 isolated-node 下标 kind。
+    store.select({ kind: 'node', id: 8 })
 
     assert.deepEqual(received, [
       { kind: 'member', id: 2 },
       { kind: 'node', id: 7 },
       { kind: 'link', id: 12 },
       { kind: 'support', id: 5 },
-      { kind: 'isolated-node', id: 0 },
+      { kind: 'node', id: 8 },
     ])
 
     // 材料/截面/工况不是视口能表示的几何选择：不派发（否则会误清画布选中）。

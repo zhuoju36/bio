@@ -26,22 +26,29 @@ function reaction(fx, fy, fz, mx = 0, my = 0, mz = 0) {
 /** 门式刚架的文档：两个支座结点、跨中竖向恒载、柱顶水平风载。 */
 function portalDocument() {
   return {
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [0, 0, 4] },
+      { id: 3, coords: [3, 0, 4] },
+      { id: 4, coords: [6, 0, 4] },
+      { id: 5, coords: [6, 0, 0] },
+    ],
     members: [
-      { id: 1, points: [[0, 0, 0], [0, 0, 4]] },
-      { id: 2, points: [[0, 0, 4], [3, 0, 4]] },
-      { id: 3, points: [[3, 0, 4], [6, 0, 4]] },
-      { id: 4, points: [[6, 0, 0], [6, 0, 4]] },
+      { id: 1, kind: 'frame', joints: [1, 2] },
+      { id: 2, kind: 'frame', joints: [2, 3] },
+      { id: 3, kind: 'frame', joints: [3, 4] },
+      { id: 4, kind: 'frame', joints: [5, 4] },
     ],
     patterns: [
       {
         id: 10,
         name: '恒载样式',
-        loads: [{ kind: 'nodal', member: 2, end: 'j', components: { fz: -60_000 } }],
+        loads: [{ kind: 'nodal', joint: 3, components: { fz: -60_000 } }],
       },
       {
         id: 11,
         name: '风载样式',
-        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: 30_000 } }],
+        loads: [{ kind: 'nodal', joint: 2, components: { fx: 30_000 } }],
       },
     ],
     loadCases: [
@@ -215,7 +222,7 @@ test('collectAppliedLoads：组合 = 工况 × 系数，样式系数再相乘', 
 
 test('collectAppliedLoads：面/线/温度荷载显式拒绝（当前只能校核结点荷载）', () => {
   const plate = {
-    members: [{ id: 1, points: [[0, 0, 0], [4, 0, 0], [4, 0, 4], [0, 0, 4]] }],
+    members: [{ id: 1, kind: 'surface', joints: [1, 2, 3, 4] }],
     patterns: [
       {
         id: 10,
@@ -237,8 +244,8 @@ test('collectAppliedLoads：含自重时显式拒绝，避免把“没算的力�
 
 test('collectAppliedLoads：缺成员 / 缺样式 / 未知工况 / 坏文档都报 problem，不抛异常', () => {
   const missingMember = portalDocument()
-  missingMember.patterns[0].loads[0].member = 99
-  assert.match(collectAppliedLoads(missingMember, '恒载').problem, /锚点 99\/j/)
+  missingMember.patterns[0].loads[0].joint = 99
+  assert.match(collectAppliedLoads(missingMember, '恒载').problem, /joint 99/)
 
   const missingPattern = portalDocument()
   missingPattern.loadCases[0].patterns[0].patternId = 99

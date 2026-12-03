@@ -184,52 +184,75 @@ test('工具表：11 个节点/支座/连接写工具全部 reversible 且服务
   }
 })
 
+/** 按构件端读 joint id（v7：支座 / 荷载 / 连接都按 joint 身份）。 */
+function memberJointId(harness: Harness, memberId: number, end: 'i' | 'j'): number {
+  const member = harness.workbench
+    .documentV7()
+    .members.find((candidate) => candidate.id === memberId)
+  assert.notEqual(member, undefined, `构件 ${memberId} 应存在`)
+  if (member === undefined) throw new Error(`缺少构件 ${memberId}`)
+  const joint =
+    end === 'i' ? member.joints[0] : member.joints[member.joints.length - 1]
+  assert.notEqual(joint, undefined, `构件 ${memberId} 应有 ${end} 端 joint`)
+  if (joint === undefined) throw new Error('缺少 joint')
+  return joint
+}
+
 /* ────────────────────────────── 节点 ────────────────────────────── */
 
-test('add_joint：写入孤立节点、返回下标；重复坐标 / 构件端点拒绝且不记步', async () => {
+test('add_joint：写入节点并返回 joint id；同坐标复用同一个身份、不重复记步', async () => {
   const harness = createHarness()
   const before = undoSteps(harness)
 
   const created = await call(harness, 'struct.add_joint', { point: [3, 0, 2] })
   assert.equal(created.ok, true, created.ok ? '' : created.error)
+  let jointId = 0
   if (created.ok) {
-    assert.equal(created.value.index, 0)
+    jointId = numberField(created.value, 'id')
+    assert.ok(jointId > 0)
     assert.equal(created.value.recorded, true)
     assert.equal(created.value.canUndo, true)
   }
   assert.deepEqual(documentOf(harness).isolatedNodes, [[3, 0, 2]])
   assert.equal(undoSteps(harness), before + 1, '一次成功新建 = 一步历史')
 
+  // v7：同坐标 / 构件端点都**复用已有 joint 身份**，不会产生重复结点，也不记步。
   const duplicate = await call(harness, 'struct.add_joint', { point: [3, 0, 2] })
-  assert.equal(duplicate.ok, false)
-  if (!duplicate.ok) assert.match(duplicate.error, /已经存在/)
+  assert.equal(duplicate.ok, true, duplicate.ok ? '' : duplicate.error)
+  if (duplicate.ok) assert.equal(duplicate.value.id, jointId)
   const onMemberEnd = await call(harness, 'struct.add_joint', { point: [0, 0, 0] })
-  assert.equal(onMemberEnd.ok, false)
-  if (!onMemberEnd.ok) assert.match(onMemberEnd.error, /构件 1 的端点重合/)
-  assert.equal(undoSteps(harness), before + 1, '失败的新建不占撤销步')
+  assert.equal(onMemberEnd.ok, true, onMemberEnd.ok ? '' : onMemberEnd.error)
+  if (onMemberEnd.ok) assert.equal(onMemberEnd.value.id, memberJointId(harness, 1, 'i'))
+  assert.equal(undoSteps(harness), before + 1, '复用不占撤销步')
 })
 
 test('delete_joint：被 Link 引用时整条拒绝；解除引用后删除并可 undo', async () => {
   const harness = createHarness()
-  await call(harness, 'struct.add_joint', { point: [3, 3, 0] })
+  const created = await call(harness, 'struct.add_joint', { point: [3, 3, 0] })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  const jointId = created.ok ? numberField(created.value, 'id') : 0
   const linked = await call(harness, 'struct.add_link', {
-    link: { positions: [[3, 3, 0], [6, 3, 0]], stiffness: [0, 0, 1e6, 0, 0, 0] },
+    link: {
+      joints: [jointId, memberJointId(harness, 2, 'j')],
+      stiffness: [0, 0, 1e6, 0, 0, 0],
+    },
   })
   assert.equal(linked.ok, true, linked.ok ? '' : linked.error)
   const linkId = linked.ok ? numberField(linked.value, 'id') : 0
 
-  const blocked = await call(harness, 'struct.delete_joint', { point: [3, 3, 0] })
+  const before = documentOf(harness)
+  const blocked = await call(harness, 'struct.delete_joint', { id: jointId })
   assert.equal(blocked.ok, false, '仍被连接引用时必须拒绝')
-  if (!blocked.ok) assert.match(blocked.error, /连接 \d+/)
-  assert.deepEqual(documentOf(harness).isolatedNodes, [[3, 3, 0]], '失败的删除不改文档')
+  if (!blocked.ok) assert.match(blocked.error, /引用|连接/)
+  assert.deepEqual(documentOf(harness), before, '失败的删除不改文档')
   const stepsAfterBlocked = undoSteps(harness)
 
   const removedLink = await call(harness, 'struct.delete_link', { id: linkId })
   assert.equal(removedLink.ok, true, removedLink.ok ? '' : removedLink.error)
-  const removed = await call(harness, 'struct.delete_joint', { point: [3, 3, 0] })
+  const removed = await call(harness, 'struct.delete_joint', { id: jointId })
   assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
   if (removed.ok) {
-    assert.equal(removed.value.index, 0)
+    assert.equal(removed.value.id, jointId)
     assert.equal(removed.value.recorded, true)
   }
   assert.equal(documentOf(harness).isolatedNodes, undefined, '最后一个孤立节点删除后键一起消失')
@@ -239,22 +262,24 @@ test('delete_joint：被 Link 引用时整条拒绝；解除引用后删除并�
   assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
   assert.deepEqual(documentOf(harness).isolatedNodes, [[3, 3, 0]], '撤销恢复节点')
 
-  const missing = await call(harness, 'struct.delete_joint', { point: [6, 0, 0] })
-  assert.equal(missing.ok, false, '构件端点不是孤立节点，不能单独删')
-  if (!missing.ok) assert.match(missing.error, /没有孤立节点/)
+  const missing = await call(harness, 'struct.delete_joint', { id: memberJointId(harness, 1, 'i') })
+  assert.equal(missing.ok, false, '构件端点 joint 被构件引用，不能单独删')
+  if (!missing.ok) assert.match(missing.error, /引用/)
 })
 
 /* ────────────────────────────── 支座 ────────────────────────────── */
 
-test('支座：add/update/delete 各一步 undo；预设-掩码冲突与缺构件拒绝', async () => {
+test('支座：add/update/delete 各一步 undo；预设-掩码冲突与缺 joint 拒绝', async () => {
   const harness = createHarness()
   const before = undoSteps(harness)
+  const joint = memberJointId(harness, 1, 'i')
 
   const added = await call(harness, 'struct.add_support', {
-    support: { member: 1, end: 'i', preset: 'pinned', settlement: [0, 0, -0.01, 0, 0, 0] },
+    support: { joint, preset: 'pinned', settlement: [0, 0, -0.01, 0, 0, 0] },
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
   const supportId = added.ok ? numberField(added.value, 'id') : 0
+  if (added.ok) assert.equal(added.value.joint, joint, '输出带锚定的 joint id')
   assert.equal(documentOf(harness).supports.length, 1)
   assert.equal(documentOf(harness).supports[0]?.preset, 'pinned')
   assert.deepEqual(documentOf(harness).supports[0]?.settlement, [0, 0, -0.01, 0, 0, 0])
@@ -279,17 +304,17 @@ test('支座：add/update/delete 各一步 undo；预设-掩码冲突与缺构�
   if (!mismatch.ok) assert.match(mismatch.error, /唯一映射|两套真相/)
   assert.equal(undoSteps(harness), before + 2, '失败不占撤销步')
 
-  const missingMember = await call(harness, 'struct.add_support', {
-    support: { member: 99, end: 'i', preset: 'fixed' },
+  const missingJoint = await call(harness, 'struct.add_support', {
+    support: { joint: 99, preset: 'fixed' },
   })
-  assert.equal(missingMember.ok, false)
-  if (!missingMember.ok) assert.match(missingMember.error, /support-member-invalid/)
+  assert.equal(missingJoint.ok, false)
+  if (!missingJoint.ok) assert.match(missingJoint.error, /joint-not-found|节点 99/)
 
   const springWithoutStiffness = await call(harness, 'struct.add_support', {
-    support: { member: 2, end: 'i', preset: 'spring' },
+    support: { joint: memberJointId(harness, 2, 'i'), preset: 'spring' },
   })
   assert.equal(springWithoutStiffness.ok, false, '弹性支座必须给刚度')
-  if (!springWithoutStiffness.ok) assert.match(springWithoutStiffness.error, /support-springs-missing/)
+  if (!springWithoutStiffness.ok) assert.match(springWithoutStiffness.error, /弹簧/)
 
   const removed = await call(harness, 'struct.delete_support', { id: supportId })
   assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
@@ -308,7 +333,10 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
   const before = undoSteps(harness)
 
   const added = await call(harness, 'struct.add_link', {
-    link: { positions: [[0, 0, 4], [6, 0, 4]], stiffness: [0, 0, 1e6, 0, 0, 0] },
+    link: {
+      joints: [memberJointId(harness, 1, 'i'), memberJointId(harness, 1, 'j')],
+      stiffness: [0, 0, 1e6, 0, 0, 0],
+    },
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
   const linkId = added.ok ? numberField(added.value, 'id') : 0
@@ -348,7 +376,7 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
 
   const removed = await call(harness, 'struct.delete_link', { id: linkId })
   assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
-  assert.equal(documentOf(harness).links?.length, 0)
+  assert.equal(documentOf(harness).links?.length ?? 0, 0)
   const undo = await call(harness, 'struct.undo')
   assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
   assert.deepEqual(documentOf(harness).links?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0], '撤销恢复改后的连接')
@@ -356,8 +384,15 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
 
 test('Link 派生 warning：悬空端点随成功响应返回，不静默', async () => {
   const harness = createHarness()
+  const first = await call(harness, 'struct.add_joint', { point: [20, 0, 0] })
+  const second = await call(harness, 'struct.add_joint', { point: [21, 0, 0] })
+  assert.equal(first.ok && second.ok, true)
+  if (!first.ok || !second.ok) return
   const added = await call(harness, 'struct.add_link', {
-    link: { positions: [[20, 0, 0], [21, 0, 0]], stiffness: [0, 0, 1e6, 0, 0, 0] },
+    link: {
+      joints: [numberField(first.value, 'id'), numberField(second.value, 'id')],
+      stiffness: [0, 0, 1e6, 0, 0, 0],
+    },
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
   if (added.ok) {
@@ -379,12 +414,15 @@ test('Link 派生 warning：悬空端点随成功响应返回，不静默', asyn
 test('刚性连接：add/update/delete；非法自由度 / 自连接拒绝；clear:dofs 回到自动', async () => {
   const harness = createHarness()
   const before = undoSteps(harness)
+  const master = memberJointId(harness, 1, 'j')
+  const slave = memberJointId(harness, 2, 'j')
 
   const added = await call(harness, 'struct.add_rigid_link', {
-    rigidLink: { positions: [[6, 0, 0], [6, 4, 0]], dofs: 7 },
+    rigidLink: { masterJoint: master, slaveJoint: slave, dofs: 7 },
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
   const rigidId = added.ok ? numberField(added.value, 'id') : 0
+  if (added.ok) assert.deepEqual(added.value.joints, [master, slave], '输出带两端 joint id')
   assert.equal(documentOf(harness).rigidLinks?.length, 1)
   assert.equal(documentOf(harness).rigidLinks?.[0]?.dofs, 7)
   assert.equal(undoSteps(harness), before + 1)
@@ -407,46 +445,50 @@ test('刚性连接：add/update/delete；非法自由度 / 自连接拒绝；cle
   assert.equal(undoSteps(harness), before + 3)
 
   const illegalDofs = await call(harness, 'struct.add_rigid_link', {
-    rigidLink: { positions: [[6, 0, 0], [6, 4, 0]], dofs: 64 },
+    rigidLink: { masterJoint: master, slaveJoint: slave, dofs: 64 },
   })
   assert.equal(illegalDofs.ok, false, 'dofs 超出 1–63 必须拒绝')
 
   const selfConnection = await call(harness, 'struct.add_rigid_link', {
-    rigidLink: { positions: [[6, 0, 0], [6, 0, 0]], dofs: 7 },
+    rigidLink: { masterJoint: master, slaveJoint: master, dofs: 7 },
   })
   assert.equal(selfConnection.ok, false, '自连接必须拒绝')
-  if (!selfConnection.ok) assert.match(selfConnection.error, /self-connection/)
+  if (!selfConnection.ok) assert.match(selfConnection.error, /自连接|同一个|self/i)
   assert.equal(undoSteps(harness), before + 3, '非法自由度 / 自连接都不占撤销步')
 
   const removed = await call(harness, 'struct.delete_rigid_link', { id: rigidId })
   assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
-  assert.equal(documentOf(harness).rigidLinks?.length, 0)
+  assert.equal(documentOf(harness).rigidLinks?.length ?? 0, 0)
 })
 
 /* ────────────────────────────── HTTP 请求层 ────────────────────────────── */
 
-test('HTTP 同一能力：nodes 删除被引用拒绝；restraints/links/rigid-links 增改删一致', () => {
+test('HTTP 同一能力：nodes 删除被引用拒绝；supports/links/rigid-links 增改删一致', () => {
   const harness = createHarness()
   const created = nodesRequest(harness.workbench, { action: 'create', point: [3, 3, 0] })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
+  const jointId = created.ok ? created.id ?? 0 : 0
   const linked = linksRequest(harness.workbench, {
     action: 'create',
-    link: { positions: [[3, 3, 0], [6, 3, 0]], stiffness: [0, 0, 1e6, 0, 0, 0] },
+    link: {
+      joints: [jointId, memberJointId(harness, 2, 'j')],
+      stiffness: [0, 0, 1e6, 0, 0, 0],
+    },
   })
   assert.equal(linked.ok, true, linked.ok ? '' : JSON.stringify(linked.issues))
 
   const before = documentOf(harness)
-  const blocked = nodesRequest(harness.workbench, { action: 'remove', index: 0 })
+  const blocked = nodesRequest(harness.workbench, { action: 'remove', id: jointId })
   assert.equal(blocked.ok, false, 'HTTP 层也必须检查引用')
   if (!blocked.ok) {
-    assert.equal(blocked.issues[0]?.code, 'node-remove-failed')
+    assert.equal(blocked.issues[0]?.code, 'joint-remove-failed')
     assert.match(blocked.issues[0]?.message ?? '', /引用/)
   }
   assert.deepEqual(documentOf(harness), before, '被拒绝的 HTTP 删除不改文档')
 
   const support = restraintsRequest(harness.workbench, {
     action: 'create',
-    support: { member: 1, end: 'j', preset: 'fixed' },
+    support: { joint: memberJointId(harness, 1, 'j'), preset: 'fixed' },
   })
   assert.equal(support.ok, true, support.ok ? '' : JSON.stringify(support.issues))
   const supportId = support.ok ? support.id ?? 0 : 0
@@ -474,12 +516,16 @@ test('HTTP 同一能力：nodes 删除被引用拒绝；restraints/links/rigid-l
   assert.equal(linkRemoved.ok, true)
 
   // 网络层删除所有连接后，孤立节点才允许删。
-  const nodeRemoved = nodesRequest(harness.workbench, { action: 'remove', index: 0 })
+  const nodeRemoved = nodesRequest(harness.workbench, { action: 'remove', id: jointId })
   assert.equal(nodeRemoved.ok, true, nodeRemoved.ok ? '' : JSON.stringify(nodeRemoved.issues))
 
   const rigid = rigidLinksRequest(harness.workbench, {
     action: 'create',
-    rigidLink: { positions: [[6, 0, 0], [6, 4, 0]], dofs: 7 },
+    rigidLink: {
+      masterJoint: memberJointId(harness, 1, 'j'),
+      slaveJoint: memberJointId(harness, 2, 'j'),
+      dofs: 7,
+    },
   })
   assert.equal(rigid.ok, true, rigid.ok ? '' : JSON.stringify(rigid.issues))
   const rigidId = rigid.ok ? rigid.id ?? 0 : 0
@@ -491,5 +537,5 @@ test('HTTP 同一能力：nodes 删除被引用拒绝；restraints/links/rigid-l
   assert.equal(rigidUpdated.ok, true, rigidUpdated.ok ? '' : JSON.stringify(rigidUpdated.issues))
   const rigidRemoved = rigidLinksRequest(harness.workbench, { action: 'remove', id: rigidId })
   assert.equal(rigidRemoved.ok, true)
-  assert.equal(documentOf(harness).rigidLinks?.length, 0)
+  assert.equal(documentOf(harness).rigidLinks?.length ?? 0, 0)
 })

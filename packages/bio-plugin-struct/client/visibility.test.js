@@ -44,7 +44,6 @@ function resetStore() {
   store.selectionRef = null
   store.selectedLink = null
   store.selectedSupport = null
-  store.selectedIsolatedNode = null
   store.status = '就绪'
 }
 

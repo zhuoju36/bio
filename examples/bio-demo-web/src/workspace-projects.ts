@@ -49,7 +49,9 @@ import type {
   FrameSectionDef,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 /** 项目文件固定名（在目录里就是"这是一个工作区"的标记）。 */
@@ -363,7 +365,7 @@ export function validateProjectName(raw: unknown): string {
  * `formatVersion` / `units` / `conventions` / `nextId` / `analysisConfig` 等
  * 一套必填字段，手写清单必然随 schema 漂移。这里**不**自己发 guid 之外的身份。
  */
-export function createEmptyProjectDocument(name: string): ProjectDocument {
+export function createEmptyProjectDocument(name: string): ProjectDocumentV7 {
   const material: MaterialDef = {
     id: 1,
     name: 'C30',
@@ -384,7 +386,7 @@ export function createEmptyProjectDocument(name: string): ProjectDocument {
     frameSections: [section],
     surfaceSections: [],
     materials: [material],
-  }).snapshot()
+  }).documentV7()
 }
 
 /** 写项目文件（内容已是完整 JSON 文本）。失败统一转成可操作错误。 */
@@ -505,7 +507,9 @@ export function createProjectWorkspace(
   const relPath = parentRel === '' ? name : `${parentRel}/${name}`
   const projectFile = join(targetAbsolute, PROJECT_FILE_NAME)
   try {
-    const document = createEmptyProjectDocument(name)
+    // 过渡：磁盘格式仍写 v6（legacy-view 只读投影，仅磁盘兼容消费者使用）；
+    // 内部真相是 v7，打开时再迁移。
+    const document = projectLegacyV6Document(createEmptyProjectDocument(name))
     writeProjectFile(projectFile, `${JSON.stringify(document, null, 2)}\n`)
   } catch (error) {
     // 清理"刚建的空目录"：只删自己刚创建的这一层，且不递归删别的目录。

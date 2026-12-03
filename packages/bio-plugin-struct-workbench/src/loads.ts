@@ -43,7 +43,6 @@ import {
   COMBINATION_KINDS,
   isCombinationCategory,
   LOAD_CASE_KINDS,
-  memberAnchorPoints,
   nodeKey,
   StructSpecializationRegistry,
   validateProjectDocument,
@@ -56,7 +55,6 @@ import type {
   DocumentLoadCase,
   Load,
   LoadCaseKind,
-  LoadPattern,
   LoadPatternV7,
   LoadV7,
   MemberEnd,
@@ -321,14 +319,7 @@ export function loadsRequest(
     loadIndex = rawIndex
   }
 
-  let load: Load | undefined
-  if (action !== 'remove') {
-    const parsed = readLoadPayload(payload['load'])
-    if (!parsed.ok) return parsed
-    load = parsed.load
-  }
-
-  const current = currentDocument(service)
+  const current = currentDocumentV7Load(service)
   if (!current.ok) return current
   const pattern = current.document.patterns.find((candidate) => candidate.id === patternId)
   if (pattern === undefined) {
@@ -338,77 +329,36 @@ export function loadsRequest(
       'patternId',
     )
   }
-  // v7：结点荷载 / 强制节点位移锚 **joint**（持久身份），不再用 `{member,end}`。
-  // 请求体里出现 `joint` 就走 v7 store 方法；旧的 member/end 请求保持原路径，
-  // 由下一任务统一删除。
+  // v7：add / update 只接受 v7 荷载条目（结点荷载 / 强制位移锚 `joint`，
+  // 其余种类锚 `member`）。`member + end` 的旧结点锚点不再接受。
   const rawLoadEntry = payload['load']
-  const jointAnchored =
-    isRecord(rawLoadEntry) &&
-    (rawLoadEntry['kind'] === 'nodal' || rawLoadEntry['kind'] === 'displacement') &&
-    rawLoadEntry['joint'] !== undefined
-  if (jointAnchored && action !== 'remove') {
-    const joint = rawLoadEntry['joint']
-    if (typeof joint !== 'number' || !Number.isInteger(joint) || joint <= 0) {
-      return fail(
-        'load-joint-invalid',
-        `${rawLoadEntry['kind'] === 'nodal' ? '结点荷载' : '强制节点位移'}的 joint=${describeValue(joint)} ` +
-          '不是正整数结点编号：v7 的结点荷载锚在 joint 上（{ joint, components }），' +
-          '请使用 GET /api/struct/joints 返回的编号。',
-        'load.joint',
-      )
-    }
-    const v7 = currentDocumentV7Load(service)
-    if (!v7.ok) return v7
-    try {
-      if (action === 'add') {
-        let createdIndex = -1
-        service.edit((store) => {
-          createdIndex = store.addLoadV7(patternId, rawLoadEntry as unknown as LoadV7)
-        })
-        return { ok: true, action: 'add', patternId, loadIndex: createdIndex }
-      }
+  if (action !== 'remove' && !isRecord(rawLoadEntry)) {
+    return fail('load-invalid', `load=${describeValue(rawLoadEntry)} 必须是对象。`, 'load')
+  }
+  const loadV7 = action === 'remove' ? undefined : (rawLoadEntry as unknown as LoadV7)
+  try {
+    if (action === 'add' && loadV7 !== undefined) {
+      // 请求体里带的 loadIndex 在 add 上没有意义：追加只发生在末尾，下标由 store 返回。
+      let createdIndex = -1
       service.edit((store) => {
-        store.updateLoadV7(patternId, loadIndex, rawLoadEntry as unknown as LoadV7)
+        createdIndex = store.addLoadV7(patternId, loadV7)
+      })
+      return { ok: true, action: 'add', patternId, loadIndex: createdIndex }
+    }
+    if (action === 'update' && loadV7 !== undefined) {
+      service.edit((store) => {
+        store.updateLoadV7(patternId, loadIndex, loadV7)
       })
       return { ok: true, action: 'update', patternId, loadIndex }
-    } catch (error) {
-      const message = messageOf(error)
-      return fail(codeOfLoadMessage(message), message, fieldOfLoadMessage(message))
     }
-  }
-  if (action === 'add' && load !== undefined) {
-    // 请求体里带的 loadIndex 在 add 上没有意义：追加只发生在末尾，下标由 store 返回。
-    let createdIndex = -1
-    try {
-      service.edit((store) => {
-        createdIndex = store.addLoad(patternId, load)
-      })
-    } catch (error) {
-      const message = messageOf(error)
-      return fail(codeOfLoadMessage(message), message, fieldOfLoadMessage(message))
-    }
-    return { ok: true, action: 'add', patternId, loadIndex: createdIndex }
-  }
-  if (action === 'update' && load !== undefined) {
-    try {
-      service.edit((store) => {
-        store.updateLoad(patternId, loadIndex, load)
-      })
-    } catch (error) {
-      const message = messageOf(error)
-      return fail(codeOfLoadMessage(message), message, fieldOfLoadMessage(message))
-    }
-    return { ok: true, action: 'update', patternId, loadIndex }
-  }
-  try {
     service.edit((store) => {
-      store.removeLoad(patternId, loadIndex)
+      store.removeLoadV7(patternId, loadIndex)
     })
+    return { ok: true, action: 'remove', patternId, loadIndex }
   } catch (error) {
     const message = messageOf(error)
     return fail(codeOfLoadMessage(message), message, fieldOfLoadMessage(message))
   }
-  return { ok: true, action: 'remove', patternId, loadIndex }
 }
 
 /* ─────────────── 按当前选择施加 / 跨内集中力（P6.5 / P6.6） ─────────────── */
@@ -521,54 +471,6 @@ function memberAcceptsLoadKind(
   return memberKind === 'frame' || memberKind === 'surface'
 }
 
-/** 某个坐标上的全部构件端点锚点（`{ memberId, end }`），按 member id 升序、i 在先。 */
-function endpointAnchorsAt(
-  document: ProjectDocument,
-  point: Point3,
-): readonly { readonly memberId: number; readonly end: MemberEnd }[] {
-  const key = nodeKey(point)
-  const anchors: { memberId: number; end: MemberEnd }[] = []
-  for (const member of document.members) {
-    const controlPoints = memberAnchorPoints(member)
-    if (controlPoints === undefined || controlPoints.length === 0) continue
-    const first = controlPoints[0]
-    const last = controlPoints[controlPoints.length - 1]
-    if (first !== undefined && nodeKey(first) === key) anchors.push({ memberId: member.id, end: 'i' })
-    if (last !== undefined && nodeKey(last) === key) anchors.push({ memberId: member.id, end: 'j' })
-  }
-  anchors.sort((left, right) => {
-    if (left.memberId !== right.memberId) return left.memberId - right.memberId
-    return left.end === right.end ? 0 : left.end === 'i' ? -1 : 1
-  })
-  return anchors
-}
-
-/**
- * 坐标上的**规范锚点**：在"该类型荷载可施加"的端点里取 member id 最小、i 优先。
- *
- * 与客户端 `resolveNodeAnchor` / 文档层 `NodalLoad` 注释同一条规则：
- * 同一物理结点只应有一条声明，编辑器 / 工具 / 服务端必须选出同一个。
- */
-function canonicalEndpointAt(
-  document: ProjectDocument,
-  point: Point3,
-  loadKind: string,
-): { readonly memberId: number; readonly end: MemberEnd } | undefined {
-  for (const anchor of endpointAnchorsAt(document, point)) {
-    const member = document.members.find((candidate) => candidate.id === anchor.memberId)
-    if (member === undefined) continue
-    if (memberAcceptsLoadKind(member, loadKind)) return anchor
-  }
-  return undefined
-}
-
-/** 坐标是否是孤立节点（孤立节点不进分析 IR，结点荷载必须显式拒绝）。 */
-function isolatedNodeAt(document: ProjectDocument, point: Point3): boolean {
-  const key = nodeKey(point)
-  const nodes = document.isolatedNodes ?? []
-  return nodes.some((candidate) => nodeKey(candidate) === key)
-}
-
 /** 3 数坐标；畸形返回 `undefined`（调用方按"跳过并说明"处理）。 */
 function readPoint3(value: unknown): Point3 | undefined {
   if (!Array.isArray(value) || value.length !== 3) return undefined
@@ -672,61 +574,6 @@ function readApplyTargets(
   return { memberIds, surfaceIds, joints, jointIds, hasJointIds: jointIds.length > 0 }
 }
 
-/** 一条解析完成、可施加的目标。 */
-interface ApplyTarget {
-  /** replace 的去重键：同类荷载在同一目标对象上只保留一组。 */
-  readonly key: string
-  readonly memberId: number
-  readonly end?: MemberEnd
-  readonly label: string
-}
-
-/** 目标去重键：结点荷载按解析后的锚点（member + end），其余按构件。 */
-function targetKeyOf(memberId: number, end: MemberEnd | undefined): string {
-  return end === undefined ? `member:${String(memberId)}` : `member:${String(memberId)}:end:${end}`
-}
-
-/** 既有荷载条目的目标键（与 {@link targetKeyOf} 同口径，用于 replace 的删除范围）。 */
-function existingLoadTargetKey(load: Load): string {
-  if (load.kind === 'nodal' || load.kind === 'displacement') {
-    return targetKeyOf(load.member, load.end)
-  }
-  return targetKeyOf(load.member, undefined)
-}
-
-/** 按目标实例化荷载（服务端的 member / end 由目标决定，不接受请求体里的 member）。 */
-function instantiateLoad(load: Load, target: ApplyTarget): Load {
-  const member = target.memberId
-  switch (load.kind) {
-    case 'nodal': {
-      if (target.end === undefined) {
-        throw new Error(
-          `结点荷载施加到构件 #${String(member)} 时缺少端部 i / j：` +
-            '请给出端部，或改选节点（服务端按坐标簇解析规范锚点）。',
-        )
-      }
-      return { ...load, member, end: target.end }
-    }
-    case 'displacement': {
-      if (target.end === undefined) {
-        throw new Error(
-          `强制节点位移施加到构件 #${String(member)} 时缺少端部 i / j：请给出端部。`,
-        )
-      }
-      return { ...load, member, end: target.end }
-    }
-    case 'line':
-      return { ...load, member }
-    case 'surface':
-      return { ...load, member }
-    case 'temperature':
-      return { ...load, member }
-    case 'strain':
-      return { ...load, member }
-    case 'face-pressure':
-      return { ...load, member }
-  }
-}
 
 /** 荷载 kind 是否只锚在构件端点上（决定目标解析与 replace 键）。 */
 function isEndAnchoredKind(kind: string): boolean {
@@ -784,170 +631,6 @@ function newDocumentErrorsV7(
   return added
 }
 
-/** 荷载种类是否按 v7 joint 锚定（结点荷载 / 强制节点位移）。 */
-function isJointAnchoredKind(kind: string): boolean {
-  return kind === 'nodal' || kind === 'displacement'
-}
-
-/**
- * `targets.jointIds` 的 v7 施加路径：按 joint id 直接落 `{kind, joint, …}`。
- *
- * 与 v6 `joints` 坐标路径的差别只有"怎么找到目标"：v7 的 joint 是持久身份，
- * 不需要按坐标簇找规范锚点，也不会因为同坐标拆分结点而锚错对象。
- * `replace` 的删除范围按 `joint` 比对；写入 `removeLoadV7` + `addLoadV7`
- * 在同一个事务里提交（一步撤销），失败整体回滚。
- */
-function jointTargetsApplyRequest(
-  service: LoadService,
-  patternId: number,
-  load: Load,
-  kind: string,
-  mode: LoadApplyMode,
-  targets: { readonly memberIds: readonly number[]; readonly surfaceIds: readonly number[]; readonly jointIds: readonly number[] },
-  skipped: ApplyTargetSkip[],
-  notes: string[],
-): LoadApplyResult | { readonly ok: false; readonly error: LoadError } {
-  if (!isJointAnchoredKind(kind)) {
-    return fail(
-      'load-no-targets',
-      `jointIds 只支持结点荷载 / 强制节点位移；${kind} 荷载请选构件或面（线 / 面 / 温度 / 应变 / 面压力仍锚构件）。`,
-      'targets',
-    )
-  }
-  const current = currentDocumentV7Load(service)
-  if (!current.ok) return current
-  const document = current.document
-  const pattern = document.patterns.find((candidate) => candidate.id === patternId)
-  if (pattern === undefined) {
-    return fail(
-      'pattern-missing',
-      `荷载样式 #${String(patternId)} 不存在：请先刷新荷载面板（GET /api/struct/loads）。`,
-      'patternId',
-    )
-  }
-  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
-  const memberById = new Map(document.members.map((member) => [member.id, member] as const))
-  const resolved: { readonly key: string; readonly jointId: number; readonly label: string }[] = []
-  const seen = new Set<string>()
-  const addTarget = (jointId: number, label: string): void => {
-    const key = `joint:${String(jointId)}`
-    if (seen.has(key)) return
-    seen.add(key)
-    resolved.push({ key, jointId, label })
-  }
-  for (const jointId of targets.jointIds) {
-    if (!jointById.has(jointId)) {
-      skipped.push({ target: `结点 #${String(jointId)}`, reason: '不在当前文档中。' })
-      continue
-    }
-    addTarget(jointId, `结点 #${String(jointId)}`)
-  }
-  // 构件 / 面目标也能落到 joint：v7 的端部就是 `joints[0]` / `joints[last]`。
-  // 新客户端对结点荷载直接送 jointIds；这里保留这条兼容路径，避免"选中框架
-  // 施加节点荷载"在切 joint 后失效。
-  const rawEnd = isRecord(load) ? load['end'] : undefined
-  const requestedEnd = rawEnd === 'j' ? 'j' : rawEnd === 'i' ? 'i' : undefined
-  for (const memberId of [...targets.memberIds, ...targets.surfaceIds]) {
-    const member = memberById.get(memberId)
-    if (member === undefined) {
-      skipped.push({ target: `构件 #${String(memberId)}`, reason: '不在当前文档中。' })
-      continue
-    }
-    if (requestedEnd === undefined) {
-      skipped.push({
-        target: `构件 #${String(memberId)}`,
-        reason: `${kind === 'nodal' ? '结点荷载' : '强制节点位移'}必须指明端部 i / j（跨内位置请用「跨内集中力」）。`,
-      })
-      continue
-    }
-    const jointId =
-      requestedEnd === 'i' ? member.joints[0] : member.joints[member.joints.length - 1]
-    if (jointId === undefined) {
-      skipped.push({ target: `构件 #${String(memberId)}`, reason: '没有可锚定的端部结点。' })
-      continue
-    }
-    addTarget(jointId, `构件 #${String(memberId)} 的 ${requestedEnd} 端`)
-  }
-  if (resolved.length === 0) {
-    return fail(
-      'load-no-targets',
-      '没有可施加的目标：' +
-        (skipped.length === 0
-          ? '当前选择为空，或所有目标都与该荷载类型不兼容。请先选中节点 / 构件。'
-          : skipped.map((entry) => `${entry.target}：${entry.reason}`).join('；')),
-      'targets',
-    )
-  }
-  const {
-    member: _member,
-    end: _end,
-    ...loadRest
-  } = load as Load & { readonly member?: number; readonly end?: MemberEnd }
-  void _member
-  void _end
-  const newLoads: LoadV7[] = resolved.map((target) => ({
-    ...loadRest,
-    joint: target.jointId,
-  }) as unknown as LoadV7)
-  const removedIndexes: number[] = []
-  if (mode === 'replace') {
-    const wanted = new Set(resolved.map((target) => target.key))
-    pattern.loads.forEach((existing, index) => {
-      if (existing.kind !== kind) return
-      const jointId = isRecord(existing) && typeof existing['joint'] === 'number' ? existing['joint'] : undefined
-      if (jointId === undefined) return
-      if (wanted.has(`joint:${String(jointId)}`)) removedIndexes.push(index)
-    })
-  }
-  const removed = new Set(removedIndexes)
-  const nextLoads: LoadV7[] = [
-    ...pattern.loads.filter((_entry, index) => !removed.has(index)),
-    ...newLoads,
-  ]
-  const candidate: ProjectDocumentV7 = {
-    ...document,
-    patterns: document.patterns.map((candidatePattern) =>
-      candidatePattern.id === patternId
-        ? ({ ...candidatePattern, loads: nextLoads } as LoadPatternV7)
-        : candidatePattern,
-    ),
-  }
-  const addedErrors = newDocumentErrorsV7(document, candidate)
-  if (addedErrors.length > 0) {
-    return documentErrorsToFailure(addedErrors, 'load-invalid', 'load')
-  }
-  try {
-    service.edit((store) => {
-      store.transaction(
-        mode === 'replace'
-          ? `覆盖 ${String(removedIndexes.length)} 条并施加 ${String(newLoads.length)} 个荷载`
-          : `施加 ${String(newLoads.length)} 个荷载`,
-        () => {
-          for (const index of [...removedIndexes].sort((left, right) => right - left)) {
-            store.removeLoadV7(patternId, index)
-          }
-          for (const next of newLoads) store.addLoadV7(patternId, next)
-        },
-      )
-    })
-  } catch (error) {
-    const message = messageOf(error)
-    return fail(codeOfLoadMessage(message), message, fieldOfLoadMessage(message))
-  }
-  if (notes.length > 0) {
-    // 保持接口形状：notes 由调用方收集，这里不额外追加。
-  }
-  return {
-    ok: true,
-    action: 'apply',
-    mode,
-    applied: newLoads.length,
-    replaced: removedIndexes.length,
-    skipped,
-    notes,
-  }
-}
-
 /**
  * `action:'apply'`：把一条荷载施加到**当前选择解析出的目标**上（P6.5）。
  *
@@ -993,9 +676,10 @@ export function loadApplyRequest(
     )
   }
 
-  const current = currentDocument(service)
+  const current = currentDocumentV7Load(service)
   if (!current.ok) return current
-  const pattern = current.document.patterns.find((candidate) => candidate.id === patternId)
+  const document = current.document
+  const pattern = document.patterns.find((candidate) => candidate.id === patternId)
   if (pattern === undefined) {
     return fail(
       'pattern-missing',
@@ -1007,30 +691,33 @@ export function loadApplyRequest(
   const skipped: ApplyTargetSkip[] = []
   const notes: string[] = []
   const targets = readApplyTargets(payload['targets'], skipped)
-  // 新客户端用 `targets.jointIds` 按持久身份提交（joint id），不再送坐标。
-  if (targets.hasJointIds) {
-    return jointTargetsApplyRequest(
-      service,
-      patternId,
-      load,
-      kind,
-      mode,
-      targets,
-      skipped,
-      notes,
-    )
+  const memberById = new Map(document.members.map((member) => [member.id, member] as const))
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  const endpointJointIds = new Set<number>()
+  for (const member of document.members) {
+    if (member.joints.length < 2) continue
+    const first = member.joints[0]
+    const last = member.joints[member.joints.length - 1]
+    if (first !== undefined) endpointJointIds.add(first)
+    if (last !== undefined) endpointJointIds.add(last)
   }
-  const resolved: ApplyTarget[] = []
+  const endAnchored = isEndAnchoredKind(kind)
+  const loadRest: Record<string, unknown> = { ...(load as unknown as Record<string, unknown>) }
+  delete loadRest['member']
+  delete loadRest['end']
+  delete loadRest['joint']
+  const resolved: { readonly key: string; readonly label: string; readonly next: LoadV7 }[] = []
   const seen = new Set<string>()
-  const addTarget = (target: ApplyTarget): void => {
-    if (seen.has(target.key)) return
-    seen.add(target.key)
-    resolved.push(target)
+  const addResolved = (key: string, label: string, next: LoadV7): void => {
+    if (seen.has(key)) return
+    seen.add(key)
+    resolved.push({ key, label, next })
   }
 
-  // 构件 / 面目标：合并去重后逐个检查种类。
+  // 构件 / 面目标：端锚荷载（结点荷载 / 强制位移）解析到该端的 joint id；
+  // 其余荷载（线 / 面 / 温度 / 应变 / 面压力）仍锚构件 id。
   for (const memberId of [...targets.memberIds, ...targets.surfaceIds]) {
-    const member = current.document.members.find((candidate) => candidate.id === memberId)
+    const member = memberById.get(memberId)
     if (member === undefined) {
       skipped.push({ target: `构件 #${String(memberId)}`, reason: '不在当前文档中。' })
       continue
@@ -1042,57 +729,97 @@ export function loadApplyRequest(
       })
       continue
     }
-    const end = isEndAnchoredKind(kind) ? readEnd(load) : undefined
-    if (isEndAnchoredKind(kind) && end === undefined) {
+    if (!endAnchored) {
+      addResolved(
+        `member:${String(memberId)}`,
+        `构件 #${String(memberId)}`,
+        { ...loadRest, member: memberId } as unknown as LoadV7,
+      )
+      continue
+    }
+    const end = readEnd(load)
+    if (end === undefined) {
       skipped.push({
         target: `构件 #${String(memberId)}`,
-        reason: `${
-          kind === 'nodal' ? '结点荷载' : '强制节点位移'
-        }必须指明端部 i / j（跨内位置请用「跨内集中力」）。`,
+        reason: `${kind === 'nodal' ? '结点荷载' : '强制节点位移'}必须指明端部 i / j（跨内位置请用「跨内集中力」）。`,
       })
       continue
     }
-    addTarget({
-      key: targetKeyOf(memberId, end),
-      memberId,
-      ...(end === undefined ? {} : { end }),
-      label: `构件 #${String(memberId)}`,
-    })
+    const jointId = end === 'i' ? member.joints[0] : member.joints[member.joints.length - 1]
+    if (jointId === undefined) {
+      skipped.push({ target: `构件 #${String(memberId)}`, reason: '没有可锚定的端部结点。' })
+      continue
+    }
+    addResolved(
+      `joint:${String(jointId)}`,
+      `构件 #${String(memberId)} 的 ${end} 端（joint #${String(jointId)}）`,
+      { ...loadRest, joint: jointId } as unknown as LoadV7,
+    )
   }
 
-  // 节点目标：只能承载结点荷载 / 强制位移，按坐标簇解析规范锚点。
+  // 节点目标：v7 里按坐标匹配 joint（容差 1 µm），只接受构件端点上的 joint；
+  // 有多个端点时取 joint id 最小（与旧"最低构件 id、i 优先"同一确定性口径）。
+  for (const jointId of targets.jointIds) {
+    if (!jointById.has(jointId)) {
+      skipped.push({ target: `结点 #${String(jointId)}`, reason: '不在当前文档中。' })
+      continue
+    }
+    if (!endAnchored) {
+      skipped.push({
+        target: `结点 #${String(jointId)}`,
+        reason: `节点选择只支持结点荷载 / 强制节点位移；${kind} 荷载请选构件或面。`,
+      })
+      continue
+    }
+    if (!endpointJointIds.has(jointId)) {
+      skipped.push({
+        target: `结点 #${String(jointId)}`,
+        reason: '该结点不是任何构件的端点：孤立结点不进分析 IR，不能锚结点荷载。',
+      })
+      continue
+    }
+    addResolved(
+      `joint:${String(jointId)}`,
+      `结点 #${String(jointId)}`,
+      { ...loadRest, joint: jointId } as unknown as LoadV7,
+    )
+  }
   for (const point of targets.joints) {
     const label = `节点 (${point.map((value) => formatNumber(value)).join(', ')})`
-    if (!isEndAnchoredKind(kind)) {
+    if (!endAnchored) {
       skipped.push({
         target: label,
         reason: `节点选择只支持结点荷载 / 强制节点位移；${kind} 荷载请选构件或面。`,
       })
       continue
     }
-    const anchors = endpointAnchorsAt(current.document, point)
-    const canonical = canonicalEndpointAt(current.document, point, kind)
-    if (canonical === undefined) {
+    const key = nodeKey(point)
+    const candidates = document.joints
+      .filter((joint) => nodeKey(joint.coords) === key && endpointJointIds.has(joint.id))
+      .map((joint) => joint.id)
+      .sort((left, right) => left - right)
+    const jointId = candidates[0]
+    if (jointId === undefined) {
+      const anyJoint = document.joints.some((joint) => nodeKey(joint.coords) === key)
       skipped.push({
         target: label,
-        reason: isolatedNodeAt(current.document, point)
+        reason: anyJoint
           ? '孤立节点不进分析 IR，不能施加结点荷载；请在构件端点施加。'
           : '该坐标上没有可作为锚点的构件端点（结点荷载锚在构件端 i / j）。',
       })
       continue
     }
-    if (anchors.length > 1) {
+    if (candidates.length > 1) {
       notes.push(
-        `${label} 有 ${String(anchors.length)} 个构件端，荷载锚在构件 #${String(canonical.memberId)} ` +
-          `的 ${canonical.end} 端（最低构件 id、i 优先）。`,
+        `${label} 有 ${String(candidates.length)} 个构件端，荷载锚在 joint #${String(jointId)}` +
+          '（结点编号最小）。',
       )
     }
-    addTarget({
-      key: targetKeyOf(canonical.memberId, canonical.end),
-      memberId: canonical.memberId,
-      end: canonical.end,
+    addResolved(
+      `joint:${String(jointId)}`,
       label,
-    })
+      { ...loadRest, joint: jointId } as unknown as LoadV7,
+    )
   }
 
   if (resolved.length === 0) {
@@ -1106,50 +833,42 @@ export function loadApplyRequest(
     )
   }
 
-  const newLoads: Load[] = []
-  for (const target of resolved) {
-    try {
-      newLoads.push(instantiateLoad(load, target))
-    } catch (error) {
-      return fail('load-invalid', messageOf(error), 'load')
-    }
-  }
-
-  // replace 删除范围：同一 pattern、同一 kind、同一目标对象（结点荷载按解析后的锚点）。
+  const targetKeys = new Set(resolved.map((target) => target.key))
   const removeIndexes: number[] = []
   if (mode === 'replace') {
-    const targetKeys = new Set(resolved.map((target) => target.key))
     pattern.loads.forEach((existing, index) => {
       if (existing.kind !== kind) return
-      if (!targetKeys.has(existingLoadTargetKey(existing))) return
-      removeIndexes.push(index)
+      const key = existingLoadTargetKeyV7(existing)
+      if (key !== undefined && targetKeys.has(key)) removeIndexes.push(index)
     })
   }
   const removed = new Set(removeIndexes)
-  const nextLoads = [...pattern.loads.filter((_load, index) => !removed.has(index)), ...newLoads]
-
-  // 写前预检：候选文档不允许**新增** error（坏文档仍允许修）。
-  const candidate: ProjectDocument = {
-    ...current.document,
-    patterns: current.document.patterns.map((candidatePattern) =>
-      candidatePattern.id === patternId ? { ...candidatePattern, loads: nextLoads } : candidatePattern,
+  const nextLoads: LoadV7[] = [
+    ...pattern.loads.filter((_entry, index) => !removed.has(index)),
+    ...resolved.map((target) => target.next),
+  ]
+  const candidate: ProjectDocumentV7 = {
+    ...document,
+    patterns: document.patterns.map((candidatePattern) =>
+      candidatePattern.id === patternId
+        ? ({ ...candidatePattern, loads: nextLoads } as LoadPatternV7)
+        : candidatePattern,
     ),
   }
-  const added = newDocumentErrors(current.document, candidate)
+  const added = newDocumentErrorsV7(document, candidate)
   if (added.length > 0) return documentErrorsToFailure(added, 'load-invalid', 'load')
 
   try {
     service.edit((store) => {
       store.transaction(
         mode === 'replace'
-          ? `覆盖 ${String(removeIndexes.length)} 条并施加 ${String(newLoads.length)} 个荷载`
-          : `施加 ${String(newLoads.length)} 个荷载`,
+          ? `覆盖 ${String(removeIndexes.length)} 条并施加 ${String(resolved.length)} 个荷载`
+          : `施加 ${String(resolved.length)} 个荷载`,
         () => {
-          // 倒序删除：下标来自同一份文档，正序删会让后面的条目整体前移。
           for (const index of [...removeIndexes].sort((left, right) => right - left)) {
-            store.removeLoad(patternId, index)
+            store.removeLoadV7(patternId, index)
           }
-          for (const next of newLoads) store.addLoad(patternId, next)
+          for (const target of resolved) store.addLoadV7(patternId, target.next)
         },
       )
     })
@@ -1162,11 +881,22 @@ export function loadApplyRequest(
     ok: true,
     action: 'apply',
     mode,
-    applied: newLoads.length,
+    applied: resolved.length,
     replaced: removeIndexes.length,
     skipped,
     notes,
   }
+}
+
+/** v7 荷载条目的目标键：端锚荷载按 joint、构件荷载按 member（replace 的删除范围）。 */
+function existingLoadTargetKeyV7(load: LoadV7): string | undefined {
+  if (!isRecord(load)) return undefined
+  if (load.kind === 'nodal' || load.kind === 'displacement') {
+    const joint = load['joint']
+    return typeof joint === 'number' ? `joint:${String(joint)}` : undefined
+  }
+  const member = load['member']
+  return typeof member === 'number' ? `member:${String(member)}` : undefined
 }
 
 /** 读请求体里 `load.end`（只接受 i / j；其余按"没给"处理）。 */
@@ -1271,7 +1001,7 @@ export function spanPointApplyRequest(
     )
   }
 
-  const current = currentDocument(service)
+  const current = currentDocumentV7Load(service)
   if (!current.ok) return current
   const pattern = current.document.patterns.find((candidate) => candidate.id === patternId)
   if (pattern === undefined) {
@@ -1281,6 +1011,9 @@ export function spanPointApplyRequest(
       'patternId',
     )
   }
+  const jointByDocumentId = new Map(
+    current.document.joints.map((joint) => [joint.id, joint] as const),
+  )
 
   // ── 写前逐目标校验：非框架 / 变截面 / 细分 / 缺失一律整批拒绝 ──
   for (const memberId of memberIds) {
@@ -1311,11 +1044,18 @@ export function spanPointApplyRequest(
         'memberIds',
       )
     }
-    const controlPoints = memberAnchorPoints(member)
-    if (controlPoints === undefined || controlPoints.length !== 2) {
+    const firstId = member.joints[0]
+    const lastId = member.joints[member.joints.length - 1]
+    if (
+      member.joints.length !== 2 ||
+      firstId === undefined ||
+      lastId === undefined ||
+      !jointByDocumentId.has(firstId) ||
+      !jointByDocumentId.has(lastId)
+    ) {
       return fail(
         'member-invalid',
-        `构件 #${String(memberId)} 的控制点不是恰好 2 个，无法按比例定位跨内位置。`,
+        `构件 #${String(memberId)} 的控制点不是恰好 2 个有效 joint，无法按比例定位跨内位置。`,
         'memberIds',
       )
     }
@@ -1327,90 +1067,92 @@ export function spanPointApplyRequest(
   let reused = 0
   try {
     service.edit((store) => {
-      store.transaction(
-        `跨内集中力（${String(memberIds.length)} 个构件）`,
-        () => {
-          for (const memberId of memberIds) {
-            const member = store.get(memberId)
-            if (member === undefined) continue
-            const controlPoints = memberAnchorPoints(member)
-            if (controlPoints === undefined || controlPoints.length !== 2) continue
-            const start = controlPoints[0]!
-            const finish = controlPoints[1]!
-            const point: Point3 = [
-              start[0] + (finish[0] - start[0]) * at,
-              start[1] + (finish[1] - start[1]) * at,
-              start[2] + (finish[2] - start[2]) * at,
-            ]
-            const atStart = nodeKey(point) === nodeKey(start)
-            const atFinish = nodeKey(point) === nodeKey(finish)
-            const pointLabel = `构件 #${String(memberId)} 的 ${atStart ? 'i' : atFinish ? 'j' : `${formatNumber(at)}L`} 处`
-            let anchor: { readonly memberId: number; readonly end: MemberEnd } | undefined
-            if (atStart || atFinish) {
-              // 端点：不打断，直接按端部节点荷载处理（设计文档 §1）。
-              anchor = canonicalEndpointAt(store.snapshot(), point, 'nodal')
-              if (anchor === undefined) {
-                throw new Error(
-                  `${pointLabel} 没有可作为结点荷载锚点的构件端点。`,
+      store.transaction(`跨内集中力（${String(memberIds.length)} 个构件）`, () => {
+        for (const memberId of memberIds) {
+          const member = store.memberV7(memberId)
+          if (member === undefined) continue
+          const firstId = member.joints[0]
+          const lastId = member.joints[member.joints.length - 1]
+          const first = firstId === undefined ? undefined : store.getJoint(firstId)
+          const last = lastId === undefined ? undefined : store.getJoint(lastId)
+          if (first === undefined || last === undefined) continue
+          const start = first.coords
+          const finish = last.coords
+          const point: Point3 = [
+            start[0] + (finish[0] - start[0]) * at,
+            start[1] + (finish[1] - start[1]) * at,
+            start[2] + (finish[2] - start[2]) * at,
+          ]
+          const atStart = nodeKey(point) === nodeKey(start)
+          const atFinish = nodeKey(point) === nodeKey(finish)
+          const pointLabel = `构件 #${String(memberId)} 的 ${atStart ? 'i' : atFinish ? 'j' : `${formatNumber(at)}L`} 处`
+          const endpointJointIds = new Set<number>()
+          for (const candidate of store.membersV7()) {
+            if (candidate.joints.length < 2) continue
+            const candidateFirst = candidate.joints[0]
+            const candidateLast = candidate.joints[candidate.joints.length - 1]
+            if (candidateFirst !== undefined) endpointJointIds.add(candidateFirst)
+            if (candidateLast !== undefined) endpointJointIds.add(candidateLast)
+          }
+          let jointId: number | undefined
+          if (atStart) {
+            jointId = first.id
+            reused += 1
+          } else if (atFinish) {
+            jointId = last.id
+            reused += 1
+          } else {
+            const key = nodeKey(point)
+            const existing = store
+              .joints()
+              .filter((joint) => nodeKey(joint.coords) === key && endpointJointIds.has(joint.id))
+              .map((joint) => joint.id)
+              .sort((left, right) => left - right)
+            const existingJointId = existing[0]
+            if (existingJointId !== undefined) {
+              jointId = existingJointId
+              const targetPoints = [start, finish]
+              const isTargetEndpoint = targetPoints.some(
+                (candidate) => nodeKey(candidate) === nodeKey(point),
+              )
+              if (!isTargetEndpoint) {
+                notes.push(
+                  `${pointLabel} 已有结点，按设计复用该结点（不打断）：` +
+                    `荷载锚在 joint #${String(jointId)}。` +
+                    '注意该位置不是目标构件的端部，集中力由共享该结点的构件承担。',
                 )
               }
-              // 端点：节点本来就在（构件端），不再新建节点，计入"复用"。
               reused += 1
             } else {
-              const existing = endpointAnchorsAt(store.snapshot(), point)
-              if (existing.length > 0) {
-                // 已有结点（相邻构件端点 / 之前打断过）：复用规范锚点，不再打断。
-                anchor = canonicalEndpointAt(store.snapshot(), point, 'nodal')
-                if (anchor === undefined) {
-                  throw new Error(
-                    `${pointLabel} 已有结点，但该结点的构件都不接受结点荷载。`,
-                  )
-                }
-                const targetMember = store.get(memberId)
-                const targetPoints = targetMember === undefined ? undefined : memberAnchorPoints(targetMember)
-                const isTargetEndpoint =
-                  targetPoints !== undefined &&
-                  targetPoints.some((candidate) => nodeKey(candidate) === nodeKey(point))
-                if (!isTargetEndpoint) {
-                  notes.push(
-                    `${pointLabel} 已有结点，按设计复用该结点（不打断）：` +
-                      `荷载锚在构件 #${String(anchor.memberId)} 的 ${anchor.end} 端。` +
-                      '注意该位置不是目标构件的端部，集中力由共享该结点的构件承担。',
-                  )
-                }
-                reused += 1
-              } else {
-                const split = store.splitMember(memberId, at)
-                splits.push(split)
-                anchor = canonicalEndpointAt(store.snapshot(), split.point, 'nodal') ?? {
-                  memberId,
-                  end: 'j',
-                }
-                notes.push(
-                  `在 ${formatPoint(split.point)} 处打断构件 #${String(memberId)}：` +
-                    `新建 #${String(split.newMemberId)}，荷载锚在构件 #${String(anchor.memberId)} 的 ${anchor.end} 端。`,
-                )
-              }
+              const split = store.splitMember(memberId, at)
+              splits.push(split)
+              jointId = split.newJointId
+              notes.push(
+                `在 ${formatPoint(split.point)} 处打断构件 #${String(memberId)}：` +
+                  `新建 #${String(split.newMemberId)}，荷载锚在 joint #${String(split.newJointId)}。`,
+              )
             }
-            store.addLoad(patternId, {
-              kind: 'nodal',
-              member: anchor.memberId,
-              end: anchor.end,
-              components: { ...components },
-            })
-            applied += 1
           }
-          // 事务内校验：本次编辑新增了文档 error 就抛错整体回滚（不留下半完成的分段）。
-          const after = store.snapshot()
-          const added = newDocumentErrors(current.document, after)
-          if (added.length > 0) {
-            throw new LoadFieldError(
-              added.map((issue) => issue.message).join('\n'),
-              fieldOfDocumentIssue(added[0]!),
-            )
+          if (jointId === undefined) {
+            throw new Error(`${pointLabel} 没有可作为结点荷载锚点的 joint。`)
           }
-        },
-      )
+          store.addLoadV7(patternId, {
+            kind: 'nodal',
+            joint: jointId,
+            components: { ...components },
+          } as LoadV7)
+          applied += 1
+        }
+        // 事务内校验：本次编辑新增了文档 error 就抛错整体回滚（不留下半完成的分段）。
+        const after = store.documentV7()
+        const added = newDocumentErrorsV7(current.document, after)
+        if (added.length > 0) {
+          throw new LoadFieldError(
+            added.map((issue) => issue.message).join('\n'),
+            fieldOfDocumentIssue(added[0]!),
+          )
+        }
+      })
     })
   } catch (error) {
     const message = messageOf(error)
@@ -1448,7 +1190,7 @@ function formatPoint(point: Point3): string {
 function readPatternDefinition(
   raw: unknown,
 ):
-  | { readonly ok: true; readonly definition: Omit<LoadPattern, 'id'>; readonly loads: readonly Load[] }
+  | { readonly ok: true; readonly definition: Omit<LoadPatternV7, 'id'>; readonly loads: readonly LoadV7[] }
   | { readonly ok: false; readonly error: LoadError } {
   if (!isRecord(raw)) {
     return {
@@ -1523,21 +1265,21 @@ function readPatternDefinition(
       name: name.trim(),
       kind: kind as LoadCaseKind,
       ...(multiplier === undefined ? {} : { selfWeightMultiplier: multiplier }),
-      loads: loads as readonly Load[],
+      loads: loads as readonly LoadV7[],
     },
-    loads: loads as readonly Load[],
+    loads: loads as readonly LoadV7[],
   }
 }
 
 /** 在一次编辑里逐条走 store 的荷载入口守卫；错误带上 `pattern.loads[i]` 前缀。 */
-function assertPatternLoads(store: StructModelStore, loads: readonly Load[]): void {
+function assertPatternLoads(store: StructModelStore, loads: readonly LoadV7[]): void {
   for (let index = 0; index < loads.length; index += 1) {
     const load = loads[index]
     if (load === undefined) {
       throw new Error(`pattern.loads[${index}] 是空位：数组里不允许出现空洞，请删除该位置。`)
     }
     try {
-      store.assertLoad(load)
+      store.assertLoadV7(load)
     } catch (error) {
       const message = messageOf(error)
       const field = fieldOfLoadMessage(message, `pattern.loads[${index}]`)

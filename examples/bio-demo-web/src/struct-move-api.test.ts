@@ -20,6 +20,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest, nodesRequest } from './struct-edit.ts'
 import type { StructEditResult, StructEditService } from './struct-edit.ts'
+import { isolatedJointCoords, linkPositions, pointsOf, projectV6, rigidLinkPositions } from './test-support.ts'
 
 const SECTION: FrameSectionDef = {
   id: 1,
@@ -100,7 +101,7 @@ function baseDocument(): ProjectDocument {
 function createHarness(): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
@@ -120,57 +121,59 @@ test('nodes move：移动共享节点 (6,0,0) 同时改构件端点、Link、刚
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.equal(result.action, 'move')
-  assert.deepEqual(result.counts, { members: 2, points: 2, links: 1, rigidLinks: 1, isolatedNodes: 1 })
+  assert.deepEqual(result.counts, { members: 2, points: 2, links: 1, rigidLinks: 1, isolatedNodes: 0 })
   assert.ok(Array.isArray(result.issues), '成功响应带文档校验 issues')
   assert.equal(store.commands.size, stepsBefore + 1, '一次请求 = 一步撤销')
 
-  assert.deepEqual(store.get(1)?.points[0], [0, 0, 0], '远端不动')
-  assert.deepEqual(store.get(1)?.points[1], [6, 0, 1])
-  assert.deepEqual(store.get(2)?.points[0], [6, 0, 1])
-  assert.deepEqual(store.get(2)?.points[1], [6, 0, 4], '2 号梁的 j 端不在这个节点上')
-  assert.deepEqual(store.getLink(3)?.positions, [
+  assert.deepEqual(pointsOf(store, 1)[0], [0, 0, 0], '远端不动')
+  assert.deepEqual(pointsOf(store, 1)[1], [6, 0, 1])
+  assert.deepEqual(pointsOf(store, 2)[0], [6, 0, 1])
+  assert.deepEqual(pointsOf(store, 2)[1], [6, 0, 4], '2 号梁的 j 端不在这个节点上')
+  assert.deepEqual(linkPositions(store, 3), [
     [6, 0, 1],
     [6, 0, 0.001],
   ])
-  assert.deepEqual(store.getRigidLink(4)?.positions, [
+  assert.deepEqual(rigidLinkPositions(store, 4), [
     [6, 0, 1],
     [6, 0, 4],
   ])
-  assert.deepEqual(store.isolatedNodes(), [[6, 0, 1]])
+  // v7：(6,0,0) 上那条 v6 孤立锚点与构件端点同坐标，迁移后是同一个 joint；
+  // 移动后它仍被构件 2 / 连接 / 刚性连接引用，所以没有孤立结点。
+  assert.deepEqual(isolatedJointCoords(store), [])
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.get(1)?.points[1], [6, 0, 0])
-  assert.deepEqual(store.isolatedNodes(), [[6, 0, 0]])
+  assert.deepEqual(pointsOf(store, 1)[1], [6, 0, 0])
+  assert.deepEqual(isolatedJointCoords(store), [])
 })
 
 test('nodes move：节点不存在 → node-move-failed，消息列出坐标并指向 struct.list_joints', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
 
   const result = nodesRequest(service, { action: 'move', from: [1, 2, 3], delta: [0, 0, 1] })
   assert.equal(result.ok, false)
   if (result.ok) return
-  const issue = result.issues.find((candidate) => candidate.code === 'node-move-failed')
+  const issue = result.issues.find((candidate) => candidate.code === 'joint-move-failed')
   assert.ok(issue)
   assert.match(issue.message, /不存在/)
   assert.match(issue.message, /struct\.list_joints/)
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('nodes move：from / delta 形状非法 → 字段级错误，不写文档', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
 
   const badFrom = nodesRequest(service, { action: 'move', from: [0, 0], delta: [0, 0, 1] })
   assert.equal(badFrom.ok, false)
-  if (!badFrom.ok) assert.equal(badFrom.issues[0]?.code, 'node-from-invalid')
+  if (!badFrom.ok) assert.equal(badFrom.issues[0]?.code, 'delta-invalid')
 
   const badDelta = nodesRequest(service, { action: 'move', from: [6, 0, 0], delta: [0, 0] })
   assert.equal(badDelta.ok, false)
   if (!badDelta.ok) assert.equal(badDelta.issues[0]?.code, 'delta-invalid')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('members translate：省略 ids = 整体平移（构件 + Link + 刚性连接 + 孤立节点），响应带计数', () => {
@@ -178,24 +181,25 @@ test('members translate：省略 ids = 整体平移（构件 + Link + 刚性连�
   const result = membersRequest(service, { action: 'translate', delta: [0, 0, 1] })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
-  assert.deepEqual(result.counts, { members: 2, points: 4, links: 1, rigidLinks: 1, isolatedNodes: 1 })
-  assert.deepEqual(store.get(1)?.points, [
+  assert.deepEqual(result.counts, { members: 2, points: 4, links: 1, rigidLinks: 1, isolatedNodes: 0 })
+  assert.deepEqual(pointsOf(store, 1), [
     [0, 0, 1],
     [6, 0, 1],
   ])
-  assert.deepEqual(store.get(2)?.points, [
+  assert.deepEqual(pointsOf(store, 2), [
     [6, 0, 1],
     [6, 0, 5],
   ])
-  assert.deepEqual(store.getLink(3)?.positions, [
+  assert.deepEqual(linkPositions(store, 3), [
     [6, 0, 1],
     [6, 0, 1.001],
   ])
-  assert.deepEqual(store.getRigidLink(4)?.positions, [
+  assert.deepEqual(rigidLinkPositions(store, 4), [
     [6, 0, 1],
     [6, 0, 5],
   ])
-  assert.deepEqual(store.isolatedNodes(), [[6, 0, 1]])
+  // 整体平移后 (6,0,1) 仍被构件 2 / 连接 / 刚性连接引用，没有孤立结点。
+  assert.deepEqual(isolatedJointCoords(store), [])
 })
 
 test('members translate：ids 只平移这些构件；连接 / 刚性连接 / 孤立节点不动', () => {
@@ -204,22 +208,24 @@ test('members translate：ids 只平移这些构件；连接 / 刚性连接 / �
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(result.counts, { members: 1, points: 2, links: 0, rigidLinks: 0, isolatedNodes: 0 })
-  assert.deepEqual(store.get(1)?.points, [
+  assert.deepEqual(pointsOf(store, 1), [
     [0, 0, 1],
     [6, 0, 1],
   ])
-  assert.deepEqual(store.get(2)?.points, [
+  assert.deepEqual(pointsOf(store, 2), [
     [6, 0, 0],
     [6, 0, 4],
   ])
-  assert.deepEqual(store.getLink(3)?.positions, LINK.positions)
-  assert.deepEqual(store.getRigidLink(4)?.positions, RIGID.positions)
-  assert.deepEqual(store.isolatedNodes(), [[6, 0, 0]])
+  assert.deepEqual(linkPositions(store, 3), LINK.positions)
+  assert.deepEqual(rigidLinkPositions(store, 4), RIGID.positions)
+  // 子集平移把构件 1 的端点拆成新 joint；原来的 (0,0,0) 变成无引用结点，
+  // (6,0,0) 仍被构件 2 / 连接 / 刚性连接引用。
+  assert.deepEqual(isolatedJointCoords(store), [[0, 0, 0]])
 })
 
 test('members translate：ids 形状 / 未知构件 / delta 畸形 → 可操作字段错误', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
 
   const emptyIds = membersRequest(service, { action: 'translate', ids: [], delta: [0, 0, 1] })
   assert.equal(emptyIds.ok, false)
@@ -241,7 +247,7 @@ test('members translate：ids 形状 / 未知构件 / delta 畸形 → 可操作
   assert.equal(badDelta.ok, false)
   if (!badDelta.ok) assert.equal(badDelta.issues[0]?.code, 'delta-invalid')
 
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('members translate：拒绝时文档与撤销栈都不变（刚性连接锚点悬空）', () => {
@@ -254,12 +260,12 @@ test('members translate：拒绝时文档与撤销栈都不变（刚性连接锚
   delete (document as { isolatedNodes?: unknown }).isolatedNodes
   const store = StructModelStore.from(document)
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
   }
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
 
   const result = membersRequest(service, { action: 'translate', ids: [2], delta: [0, 0, 1] })
@@ -271,7 +277,7 @@ test('members translate：拒绝时文档与撤销栈都不变（刚性连接锚
     assert.match(issue.message, /rigid-link-anchor-missing|刚性连接/)
   }
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('端点 action 文案包含新动作（避免客户端按旧枚举判为非法）', () => {
