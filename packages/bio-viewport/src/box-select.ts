@@ -15,7 +15,12 @@
  *
  * 结点在两模式下一致：矩形是闭区间，边界上的点算"内"。
  *
- * ## 线段-矩形相交用 Liang–Barsky
+ * ## 先包围盒粗筛，再 Liang–Barsky 精判
+ *
+ * 10 万构件框选里绝大多数线段**完全在框外**。先算线段的轴对齐包围盒，与框做
+ * 四次标量比较：完全分离的直接跳过，只有 bbox 与框重叠的少数线段才进入参数化
+ * 裁剪。包围盒相交只是精确相交的**必要条件**，所以 crossing 不能拿它代替真实
+ * 判定；window 的"完全包含"则等价于 bbox ⊆ 框（矩形是凸集），无需裁剪。
  *
  * 参数化裁剪 `P(t) = a + t·(b-a)`，对四条边求可行区间 `[t0,t1]`；区间非空即
  * 相交。相比 Cohen–Sutherland 不需要编码表，退化情况（零宽/零高矩形、退化成
@@ -75,6 +80,20 @@ export interface BoxSelection<Id extends number = number> {
   readonly segments: readonly Id[]
 }
 
+/**
+ * 校验并读取一个屏幕点，坐标写入 `out`（不分配数组）。
+ * 与 `vec2` 的校验顺序完全一致：非数组 / 长度 < 2 / 非有限数都返回 false。
+ */
+function readPoint(value: unknown, out: { x: number; y: number }): boolean {
+  if (!Array.isArray(value) || value.length < 2) return false
+  const x = Number(value[0])
+  const y = Number(value[1])
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false
+  out.x = x
+  out.y = y
+  return true
+}
+
 /** 有限数二元组（`[x, y]`）→ 新数组；否则 `null`。 */
 function vec2(value: unknown): ScreenPoint2 | null {
   if (!Array.isArray(value) || value.length < 2) return null
@@ -128,6 +147,54 @@ export function pointInBox(point: unknown, box: ScreenBox | null | undefined): b
   return p[0] >= box.left && p[0] <= box.right && p[1] >= box.top && p[1] <= box.bottom
 }
 
+/** 线段在屏幕上的轴对齐包围盒；只用于粗筛，不参与最终判定。 */
+interface SegmentBounds {
+  readonly minX: number
+  readonly maxX: number
+  readonly minY: number
+  readonly maxY: number
+}
+
+/** 两个（已规范化的）屏幕点 → 包围盒。 */
+function boundsOf(start: ScreenPoint2, end: ScreenPoint2): SegmentBounds {
+  return {
+    minX: Math.min(start[0], end[0]),
+    maxX: Math.max(start[0], end[0]),
+    minY: Math.min(start[1], end[1]),
+    maxY: Math.max(start[1], end[1]),
+  }
+}
+
+/**
+ * 包围盒是否与矩形**完全分离**。
+ *
+ * 用严格不等号：bbox 边与框边重合（差 0）不算分离——贴边/贴角仍可能是真实
+ * 交点，必须交给精确判定，否则会漏选贴边的构件。
+ */
+function boundsMissBox(bounds: SegmentBounds, box: ScreenBox): boolean {
+  return (
+    bounds.maxX < box.left ||
+    bounds.minX > box.right ||
+    bounds.maxY < box.top ||
+    bounds.minY > box.bottom
+  )
+}
+
+/**
+ * 包围盒是否**完全落**在矩形内（闭区间）。
+ *
+ * 矩形是凸集，所以"包围盒在内"⇔"两端点都在内"——window 语义可以直接用它，
+ * 既不用逐点调用 `pointInBox`，也不用进入参数化裁剪。
+ */
+function boundsInsideBox(bounds: SegmentBounds, box: ScreenBox): boolean {
+  return (
+    bounds.minX >= box.left &&
+    bounds.maxX <= box.right &&
+    bounds.minY >= box.top &&
+    bounds.maxY <= box.bottom
+  )
+}
+
 /**
  * 线段是否**完全**在矩形内（窗口选择的构件判据）。
  *
@@ -139,13 +206,15 @@ export function segmentInsideBox(
   b: unknown,
   box: ScreenBox | null | undefined,
 ): boolean {
-  return pointInBox(a, box) && pointInBox(b, box)
+  if (box === null || box === undefined) return false
+  const start = vec2(a)
+  const end = vec2(b)
+  if (start === null || end === null) return false
+  return boundsInsideBox(boundsOf(start, end), box)
 }
 
 /**
- * 线段与矩形是否相交（交叉选择的构件判据）；整段在内也算相交。
- *
- * Liang–Barsky 参数化裁剪：
+ * Liang–Barsky 参数化裁剪（入参已规范化：两端点有限、`box` 非空）。
  *
  * ```
  * p = [-dx, dx, -dy, dy]
@@ -154,25 +223,21 @@ export function segmentInsideBox(
  *
  * `p[i] === 0` = 线段平行于该边，此时 `q[i] >= 0` 才可能相交；否则求
  * `t = q/p` 收窄 `[t0, t1]`，区间变空即不相交。
+ *
+ * 单独拆出来是给 `selectInBox` 复用：那里已经算过包围盒，不必再为每条候选
+ * 线段重新校验两个端点、重新求 dx/dy。
  */
-export function segmentIntersectsBox(
-  a: unknown,
-  b: unknown,
-  box: ScreenBox | null | undefined,
+function clippingIntersects(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  box: ScreenBox,
 ): boolean {
-  if (box === null || box === undefined) return false
-  const start = vec2(a)
-  const end = vec2(b)
-  if (start === null || end === null) return false
-  const dx = end[0] - start[0]
-  const dy = end[1] - start[1]
+  const dx = bx - ax
+  const dy = by - ay
   const p = [-dx, dx, -dy, dy]
-  const q = [
-    start[0] - box.left,
-    box.right - start[0],
-    start[1] - box.top,
-    box.bottom - start[1],
-  ]
+  const q = [ax - box.left, box.right - ax, ay - box.top, box.bottom - ay]
   let t0 = 0
   let t1 = 1
   for (let index = 0; index < 4; index += 1) {
@@ -194,6 +259,25 @@ export function segmentIntersectsBox(
     }
   }
   return true
+}
+
+/**
+ * 线段与矩形是否相交（交叉选择的构件判据）；整段在内也算相交。
+ *
+ * 先做包围盒粗筛（四次比较），bbox 与框分离就直接 false；只有可能相交的
+ * 线段才进入 Liang–Barsky 的四次边裁剪。
+ */
+export function segmentIntersectsBox(
+  a: unknown,
+  b: unknown,
+  box: ScreenBox | null | undefined,
+): boolean {
+  if (box === null || box === undefined) return false
+  const start = vec2(a)
+  const end = vec2(b)
+  if (start === null || end === null) return false
+  if (boundsMissBox(boundsOf(start, end), box)) return false
+  return clippingIntersects(start[0], start[1], end[0], end[1], box)
 }
 
 /**
@@ -229,29 +313,52 @@ export function selectInBox<Id extends number = number>(
   // 同一构件的多条线段（板的四条边）必须一起判定：
   //  - window：所有边都在内（等价于所有角点在內）；
   //  - crossing：任意一条边相交即选中。
-  const byId = new Map<number, { a: ScreenPoint2; b: ScreenPoint2 }[]>()
+  //
+  // 单遍流式聚合：不再为每个 id 建边数组/边对象（10 万构件时那是主要开销），
+  // 只用两个集合记住"已出现过"和"已定论"（crossing=已命中，window=已排除）。
+  // 这与先分组再 some/every 等价：输出顺序仍是 id 首次出现顺序。
   const order: number[] = []
+  const seenIds = new Set<number>()
+  const decided = new Set<number>()
   const sourceSegments = Array.isArray(source.segments) ? source.segments : []
+  const aSide = { x: 0, y: 0 }
+  const bSide = { x: 0, y: 0 }
+  const bounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 }
   for (const segment of sourceSegments) {
     const id = idOf(segment?.id)
     if (id === null) continue
-    const a = vec2(segment?.a)
-    const b = vec2(segment?.b)
-    if (a === null || b === null) continue
-    let edges = byId.get(id)
-    if (edges === undefined) {
-      edges = []
-      byId.set(id, edges)
+    const aOk = readPoint(segment?.a, aSide)
+    const bOk = readPoint(segment?.b, bSide)
+    if (!aOk || !bOk) continue
+    if (!seenIds.has(id)) {
+      seenIds.add(id)
       order.push(id)
+    } else if (decided.has(id)) {
+      // 该构件的结论已经定了，后面的边不必再算。
+      continue
     }
-    edges.push({ a, b })
+    bounds.minX = Math.min(aSide.x, bSide.x)
+    bounds.maxX = Math.max(aSide.x, bSide.x)
+    bounds.minY = Math.min(aSide.y, bSide.y)
+    bounds.maxY = Math.max(aSide.y, bSide.y)
+    // 包围盒预筛：
+    //  - crossing：bbox 与框完全分离的边不可能是交点（bbox 相交只是必要条件，
+    //    剩下的边仍要走到精判，不能拿 bbox 当结论）；
+    //  - window：bbox ⊆ 框 ⇔ 两端点都在框内（矩形凸），可直接下结论。
+    if (crossing) {
+      if (
+        !boundsMissBox(bounds, box) &&
+        clippingIntersects(aSide.x, aSide.y, bSide.x, bSide.y, box)
+      ) {
+        decided.add(id)
+      }
+    } else if (!boundsInsideBox(bounds, box)) {
+      decided.add(id)
+    }
   }
 
   for (const id of order) {
-    const edges = byId.get(id) ?? []
-    const selected = crossing
-      ? edges.some((edge) => segmentIntersectsBox(edge.a, edge.b, box))
-      : edges.every((edge) => segmentInsideBox(edge.a, edge.b, box))
+    const selected = crossing ? decided.has(id) : !decided.has(id)
     if (selected) segments.push(id as Id)
   }
 
