@@ -89,10 +89,10 @@ export const VIEW_TAB = 'view'
  * 用户裁决是"渲染/面显示在视图页有自己的一组"：四个互斥模式放同一组，
  * 用户一眼看到"面现在是线框 / 填充 / 实体 / 隐藏"。
  */
-export const SURFACE_GROUP = 'surface'
+export const SURFACE_GROUP = 'view'
 
 /** 体块显示命令的分组 id（P315）：与框架 / 面显示并排的第三组。 */
-export const SOLID_GROUP = 'solid'
+export const SOLID_GROUP = 'view'
 
 /**
  * 点画命令提示条的暂停回执时长（ms）。
@@ -582,9 +582,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: `struct.view.surface.${mode}`,
     title: () => t(labelKey),
     checked: () => surfaceModeOf() === mode,
-    tab: VIEW_TAB,
+    tab: 'surfaces',
     group: SURFACE_GROUP,
-    groupLabel: () => t('struct.group.surface'),
+    groupLabel: () => t('struct.group.view'),
     order,
     size: 'small',
     icon,
@@ -598,25 +598,25 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const surfaceWire = surfaceMode(
     'wire',
     'struct.surface.wire',
-    50,
+    40,
     ICONS.surfaceWire,
   )
   const surfaceFilled = surfaceMode(
     'filled',
     'struct.surface.filled',
-    51,
+    41,
     ICONS.surfaceFilled,
   )
   const surfaceSolid = surfaceMode(
     'solid',
     'struct.surface.solid',
-    52,
+    42,
     ICONS.surfaceSolid,
   )
   const surfaceHidden = surfaceMode(
     'hidden',
     'struct.surface.hidden',
-    53,
+    43,
     ICONS.surfaceHidden,
   )
 
@@ -631,9 +631,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: `struct.view.solid.${mode}`,
     title: () => t(labelKey),
     checked: () => solidDisplayPath(store.solidDisplayMode) === mode,
-    tab: VIEW_TAB,
+    tab: 'solids',
     group: SOLID_GROUP,
-    groupLabel: () => t('struct.group.solid'),
+    groupLabel: () => t('struct.group.view'),
     order,
     size: 'small',
     icon,
@@ -642,8 +642,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
       return say(t('struct.view.solidMode.toast', { mode: t(labelKey) }))
     },
   })
-  const solidShow = solidMode('show', 'struct.solid.show', 60, ICONS.solidShow)
-  const solidHidden = solidMode('hidden', 'struct.solid.hidden', 61, ICONS.solidHidden)
+  const solidShow = solidMode('show', 'struct.solid.show', 40, ICONS.solidShow)
+  const solidHidden = solidMode('hidden', 'struct.solid.hidden', 41, ICONS.solidHidden)
 
   /**
    * P313：「点显示」组（显示 / 隐藏结点）。
@@ -660,9 +660,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: visible ? 'struct.view.points.show' : 'struct.view.points.hide',
     title: () => t(labelKey),
     checked: () => (store.showNodes !== false) === visible,
-    tab: VIEW_TAB,
-    group: 'points',
-    groupLabel: () => t('struct.group.point'),
+    tab: 'nodes',
+    group: 'view',
+    groupLabel: () => t('struct.group.view'),
     order,
     size: 'small',
     icon,
@@ -684,9 +684,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: `struct.view.frame.${mode}`,
     title: () => t(labelKey),
     checked: () => store.displayMode === mode,
-    tab: VIEW_TAB,
-    group: 'frame',
-    groupLabel: () => t('struct.group.frame'),
+    tab: 'frames',
+    group: 'view',
+    groupLabel: () => t('struct.group.view'),
     order,
     size: 'small',
     icon,
@@ -695,9 +695,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
       return say(t('struct.view.frame.toast', { mode: t(labelKey) }))
     },
   })
-  const frameWire = frameMode('wire', 'struct.view.frame.wire', 42, ICONS.frameWire)
-  const frameSolid = frameMode('solid', 'struct.view.frame.solid', 43, ICONS.frameSolid)
-  const frameHidden = frameMode('hidden', 'struct.view.frame.hidden', 44, ICONS.frameHidden)
+  const frameWire = frameMode('wire', 'struct.view.frame.wire', 40, ICONS.frameWire)
+  const frameSolid = frameMode('solid', 'struct.view.frame.solid', 41, ICONS.frameSolid)
+  const frameHidden = frameMode('hidden', 'struct.view.frame.hidden', 42, ICONS.frameHidden)
 
   /**
    * P361：四类对象的**局部坐标轴显示**开关（各自独立）。
@@ -716,11 +716,11 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     surface: 'showSurfaceLocalAxes',
     solid: 'showSolidLocalAxes',
   })
-  const localAxisToggle = (category, group, groupLabelKey, order) => ({
+  const localAxisToggle = (category, tab, group, groupLabelKey, order) => ({
     id: `struct.view.localAxes.${category}`,
     title: () => t(`struct.view.localAxes.${category}`),
     checked: () => store[LOCAL_AXIS_STORE_FIELDS[category]] === true,
-    tab: VIEW_TAB,
+    tab,
     group,
     groupLabel: () => t(groupLabelKey),
     order,
@@ -737,10 +737,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
       )
     },
   })
-  const nodeLocalAxes = localAxisToggle('node', 'points', 'struct.group.point', 42)
-  const frameLocalAxes = localAxisToggle('frame', 'frame', 'struct.group.frame', 45)
-  const surfaceLocalAxes = localAxisToggle('surface', SURFACE_GROUP, 'struct.group.surface', 54)
-  const solidLocalAxes = localAxisToggle('solid', SOLID_GROUP, 'struct.group.solid', 62)
+  const nodeLocalAxes = localAxisToggle('node', 'nodes', 'view', 'struct.group.view', 42)
+  const frameLocalAxes = localAxisToggle('frame', 'frames', 'view', 'struct.group.view', 43)
+  const surfaceLocalAxes = localAxisToggle('surface', 'surfaces', SURFACE_GROUP, 'struct.group.view', 44)
+  const solidLocalAxes = localAxisToggle('solid', 'solids', SOLID_GROUP, 'struct.group.view', 42)
 
   /**
    * P313：「着色」组（按材料 / 按截面 / 按类型 / 按组），互斥勾选。

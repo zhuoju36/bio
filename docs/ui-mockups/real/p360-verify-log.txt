@@ -1,4 +1,4 @@
-演示服务 PID=1862593（端口 5480，数据 /tmp/p360-acc-data）
+演示服务 PID=1886790（端口 5480，数据 /tmp/p360-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5480
 演示服务已启动：http://127.0.0.1:5480/
 PASS ① 演示服务启动（BIO_PROFILE=struct）
@@ -13,11 +13,11 @@ PASS ① 专业页签：钢结构 → 混凝土排在平台页签之后：开始
 PASS ① 荷载在对象页签之后：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
 PASS ② 求解结果已落地（store.solution）：true
 PASS ② 求解完成自动进入变形视图：deformation
-PASS ② 状态栏报告本次求解耗时：求解 54 ms
+PASS ② 状态栏报告本次求解耗时：求解 50 ms
 PASS ② 求解成功后自动锁定（最左按钮变「解锁」）
 PASS ② 自动锁定已写入服务端
 PASS ② 求解不改变文档（构件数不变）：3 → 3
-PASS ③ 钢验算运行成功：{"ok":true,"result":{"documentGuid":"2umaZy0Lr0vu7HzAWlNee_","inputHash":"25c9c6ee","generatedAt":"2026-12-03T04:57:09.843Z","preferences":{"codeVersion":"GB 50017-2017","structuralSystem":"框架","seism
+PASS ③ 钢验算运行成功：{"ok":true,"result":{"documentGuid":"0$W4xvxAfAdP0XxK3vS$YI","inputHash":"25c9c6ee","generatedAt":"2026-12-03T05:19:01.863Z","preferences":{"codeVersion":"GB 50017-2017","structuralSystem":"框架","seism
 PASS ③ 钢验算结果存在（D/C 可画）
 PASS ③ 钢验算结果未过期
 PASS ③ 钢 D/C 云图有真实数值（非空图）：3
@@ -61,7 +61,7 @@ PASS ④ 钢 D/C 验算结果清空
 PASS ④ 钢 D/C 结果标记为过期（inputHash 失效）
 PASS ④ 钢 D/C 云图按钮禁用
 PASS ④ 钢 D/C 禁用原因可读（结果已过期/请先验算）：验算结果已过期，请重新运行验算
-PASS ④ 解锁只删结果，文档 guid / 构件数不变：2umaZy0Lr0vu7HzAWlNee_ / 2umaZy0Lr0vu7HzAWlNee_
+PASS ④ 解锁只删结果，文档 guid / 构件数不变：0$W4xvxAfAdP0XxK3vS$YI / 0$W4xvxAfAdP0XxK3vS$YI
 PASS ④ 再次锁定：按钮回到「解锁」（锁定语义不变）
 PASS ④ 清空结果后再解锁不弹确认框
 PASS ④ 无结果时解锁立即生效（不弹确认框）
@@ -86,7 +86,7 @@ PASS ⑤ 第三次求解相机 fit all：不残留第二次的缩放：7.126 →
 PASS ⑥ 0 pageerror：[]
 PASS ⑥ 0 console error：[]
 PASS ⑦ 混凝土夹具打开（concrete-frame）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[{"code":"pattern-kind-seismic-manual-only","message":"荷载样式 水平地震（id 8） 的种类 seismic 被工况 地震引用；地震作用没有反应谱 / 时程地面运动，当前只能手动施加等效地震力（例如按底部剪力法算出各层水平力
-PASS ⑦ 混凝土验算运行成功：{"ok":true,"result":{"documentGuid":"1mbVHXu7XFWezN1FrF_72O","inputHash":"ee2f1382","generatedAt":"2026-12-03T04:57:29.100Z","preferences":{"codeVersion":"GB 50010-2010（2015年版）","structuralSystem":"框架
+PASS ⑦ 混凝土验算运行成功：{"ok":true,"result":{"documentGuid":"34_lXhP9b599KMNdXCT$Px","inputHash":"ee2f1382","generatedAt":"2026-12-03T05:19:21.468Z","preferences":{"codeVersion":"GB 50010-2010（2015年版）","structuralSystem":"框架
 PASS ⑦ 混凝土验算结果存在（D/C 可画）
 PASS ⑦ 混凝土验算结果未过期
 PASS ⑦ 混凝土 D/C 云图有真实数值：3
