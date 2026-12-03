@@ -8,6 +8,7 @@ import type {
   NodalLoadComponents,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SurfaceSectionDef,
   Support,

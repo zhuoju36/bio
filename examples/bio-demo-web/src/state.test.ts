@@ -398,8 +398,8 @@ test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正
     assert.ok(member !== undefined, `单元 ${row.elementId} 的构件 id ${row.id} 不在文档里`)
     // 网架每根构件派生一个 frame3d 单元，端点顺序 = 文档 joint 顺序。
     assert.equal(member.joints.length, 2, `构件 ${row.id} 不是两结点杆件`)
-    const startJoint = jointById.get(member.joints[0])
-    const endJoint = jointById.get(member.joints[1])
+    const startJoint = jointById.get(member.joints[0]!)
+    const endJoint = jointById.get(member.joints[1]!)
     assert.ok(startJoint !== undefined && endJoint !== undefined, `构件 ${row.id} 的 joint 缺失`)
     // 坐标不随构件行下发：客户端按 nodeIds[0] / nodeIds[1] 从 nodes 补水。
     assert.equal('from' in row, false, `构件 ${row.id} 的构件行不应含 from`)

@@ -68,7 +68,7 @@ export function rigidLinkAnchors(document) {
       node.memberIds.length > 0 ? 'member' : node.linkIds.length > 0 ? 'link' : 'isolated'
     anchors.push({
       key,
-      label: `结点 #${String(node.id)}`,
+      label: `节点 #${String(node.id)}`,
       point: [node.point[0], node.point[1], node.point[2]],
       kind,
     })
