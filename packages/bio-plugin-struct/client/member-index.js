@@ -41,8 +41,13 @@ export function indexMembersById(members) {
  * 对象与上次建表时的**不是同一个对象**才重建。每次重建只遍历一次
  * `members`，因此连续查询同一帧/同一份几何时是稳定的 O(1)。
  *
+ * 返回的是**可直接调用的函数** `geometryMemberById(id)`（不是 `{ get }` 对象）：
+ * 视口里五处调用都是 `geometryMemberById(memberId)` 的写法，工厂与调用口径
+ * 必须一致（P0 合并后这里曾返回对象，浏览器里抛
+ * `TypeError: geometryMemberById is not a function`，选择高亮直接失效）。
+ *
  * @param {() => { members?: unknown } | null | undefined} getGeometry
- * @returns {{ get: (id: unknown) => object | undefined }}
+ * @returns {(id: unknown) => object | undefined}
  */
 export function createGeometryMemberIndex(getGeometry) {
   // `source` 只在真正建过表后才有效；用 `built` 区分"还没建"与"几何恰好
@@ -62,5 +67,5 @@ export function createGeometryMemberIndex(getGeometry) {
     return byId.get(id)
   }
 
-  return { get }
+  return get
 }
