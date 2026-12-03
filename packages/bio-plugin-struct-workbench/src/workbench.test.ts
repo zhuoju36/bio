@@ -3584,3 +3584,65 @@ test('solving 观测位：run 期间 true，edit / 并发 run 用同一类"正�
   assert.equal(workbench.solving, false)
   assert.doesNotThrow(() => workbench.edit(() => {}))
 })
+
+/* ─────────────── 按 revision 缓存的派生出口（P4 Phase 0） ─────────────── */
+
+test('revision：未打开为 undefined；打开后有号；编辑换号；换文档再换号', () => {
+  const { workbench } = createHarness()
+  assert.equal(workbench.revision(), undefined, '没有文档就没有版本号')
+
+  workbench.open(beamDocument())
+  const opened = workbench.revision()
+  assert.ok(typeof opened === 'number' && opened > 0, '打开文档后必须给出正整数修订号')
+
+  workbench.edit((store) => store.addIsolatedNode([9, 9, 9]))
+  const edited = workbench.revision()
+  assert.ok(edited !== undefined && edited > opened, '编辑后修订号必须前进')
+
+  // 打开另一份文档 = 换仓库：修订号来自进程级发号器，不会与旧仓库相同。
+  workbench.open(beamDocument())
+  const reopened = workbench.revision()
+  assert.ok(reopened !== undefined && reopened > edited, '换文档后修订号必须前进（全局唯一）')
+})
+
+test('derivation / derivedModel：同一 revision 共用同一份 IR 缓存，编辑后必换新 IR', () => {
+  const { workbench } = createHarness()
+  workbench.open(beamDocument())
+
+  const first = workbench.derivedModel()
+  assert.ok(first !== undefined)
+  const firstDerivation = workbench.derivation()
+  assert.equal(first.model, firstDerivation.model, 'derivedModel 与 derivation 共用同一次派生')
+
+  const second = workbench.derivedModel()
+  assert.ok(second !== undefined)
+  assert.equal(second.model, first.model, '同一 revision 的第二次读必须命中缓存（同一 IR 对象）')
+  assert.equal(workbench.derivation(), firstDerivation, '完整派生结果也只算一次')
+
+  // 编辑换号 → 缓存必须失效；不能返回编辑前的 IR 对象。
+  workbench.edit((store) => store.addIsolatedNode([9, 9, 9]))
+  const afterEdit = workbench.derivedModel()
+  assert.ok(afterEdit !== undefined)
+  assert.notEqual(afterEdit.model, first.model, '编辑后不得复用旧 IR')
+  assert.notEqual(workbench.derivation(), firstDerivation)
+
+  // 换文档同样换号；即使两份文档形状相同，也不能把旧仓库的 IR 当答案。
+  workbench.open(beamDocument())
+  const afterOpen = workbench.derivedModel()
+  assert.ok(afterOpen !== undefined)
+  assert.notEqual(afterOpen.model, afterEdit.model)
+})
+
+test('derivation：analysisBlocked 时抛可操作错误；derivedModel 仍折成 undefined', () => {
+  const { workbench } = createHarness()
+  // 负 E 是内容层 error：editable 打开 → 只能编辑、不能分析。
+  workbench.open(
+    beamDocument({
+      materials: [{ id: 3, name: 'C30', kind: 'concrete', E: -1 }],
+    }),
+    { mode: 'editable' },
+  )
+  assert.equal(workbench.analysisBlocked(), true)
+  assert.equal(workbench.derivedModel(), undefined, '只读查询不抛异常')
+  assert.throws(() => workbench.derivation(), /analysis-blocked|不能分析|只能编辑/)
+})

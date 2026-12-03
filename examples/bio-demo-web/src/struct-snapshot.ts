@@ -48,6 +48,7 @@ import type {
 
 import type { DerivedWarning, DerivationCache } from './derived-warnings.ts'
 import { defaultDerivationCache } from './derived-warnings.ts'
+import type { DerivationCacheKey, DerivationSource } from './derivation-cache.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
 import { solidStressSkipsOf, solidStressesOf } from './solid-stress.ts'
@@ -426,6 +427,58 @@ export function serializeCheckSpecs(specs: readonly CheckSpec[]): readonly Seria
 }
 
 /**
+ * 快照的可选读路径参数：**按 `(工作区, revision)` 复用派生结果**。
+ *
+ * 旧调用（不传）走 `DerivationCache` 的历史逻辑（整份文档 JSON 当键），行为与
+ * 以前逐字段一致；新调用传入 `workspaceId`（+ 可选 `revision`）后，缓存键换成
+ * `/api/state` 用的同一个 revision，同一版文档在快照 / 画布 / 工作台之间只派生一次。
+ */
+export interface StructSnapshotOptions {
+  /** 请求/当前工作区 id；与 revision 组成缓存键。 */
+  readonly workspaceId?: string
+  /** 显式修订号；缺省时从 `service.revision()` 现读（保证与本次读到的文档同版）。 */
+  readonly revision?: number
+  /**
+   * 派生实现（通常是工作台的 `derivation()`）。
+   *
+   * 传了它，快照的"第一次派生"就会落到工作台的 revision 缓存里，
+   * `derivedModel()` 与 `/api/state` 随后都能直接命中；不传则由缓存用
+   * `StructModelStore.from(document).derive()` 自己算一次。
+   */
+  readonly derive?: DerivationSource
+}
+
+/**
+ * 从服务读修订号；没有工作台 / 没打开文档 / 出口版本太旧都返回 `undefined`。
+ *
+ * 运行时防御与 `current-document.ts` 的 `readWorkbenchRevision` 同一口径：
+ * 版本错配时方法可能不存在，返回值也可能是 `null` / 非整数。
+ */
+function serviceRevisionOf(service: StructAnalysisService): number | undefined {
+  if (typeof service.revision !== 'function') return undefined
+  try {
+    const revision: unknown = service.revision()
+    return typeof revision === 'number' && Number.isInteger(revision) && revision > 0
+      ? revision
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 服务面的完整派生出口（若可用）。revision 模式下缓存未命中时优先用它——
+ * 这样快照的"第一次派生"就落在工作台的 revision 缓存里，`/api/state` 与
+ * `derivedModel()` 随后都命中同一次计算。
+ */
+function serviceDerivationOf(service: StructAnalysisService): DerivationSource | undefined {
+  if (typeof service.derivation !== 'function') return undefined
+  // 断言说明：上一行的 `typeof` 已确认它是函数；保留方法调用形式（不要在
+  // 外面提前解构），编排服务的实现依赖 `this`。
+  return () => service.derivation!()
+}
+
+/**
  * 从编排服务拍一份快照。
  *
  * 每一步单独 `try`：读文档失败不应连带丢掉验算规格，结果过期也不应让
@@ -437,6 +490,7 @@ export function serializeCheckSpecs(specs: readonly CheckSpec[]): readonly Seria
 export function buildStructSnapshot(
   service: StructAnalysisService,
   cache: DerivationCache = defaultDerivationCache,
+  options: StructSnapshotOptions = {},
 ): StructSnapshot {
   let document: ProjectDocument | null = null
   let documentError: string | null = null
@@ -446,6 +500,19 @@ export function buildStructSnapshot(
     // 尚未打开文档是**正常装配状态**，不是崩溃：客户端据此显示"没有打开"。
     documentError = messageOf(error)
   }
+
+  /**
+   * 派生缓存键：文档刚读出来就紧跟着取修订号——两者之间没有 await，单线程下
+   * 不可能插进一次编辑，所以"文档 ↔ revision"一定同源。
+   */
+  const revision = options.revision ?? serviceRevisionOf(service)
+  const derivationKey: DerivationCacheKey | undefined =
+    options.workspaceId === undefined || revision === undefined
+      ? undefined
+      : { workspaceId: options.workspaceId, revision }
+  // 显式传入的派生实现优先；否则在 revision 模式下复用服务面的派生出口
+  // （旧调用没有 revision 时两者都为空，行为不变）。
+  const derive = options.derive ?? (derivationKey === undefined ? undefined : serviceDerivationOf(service))
 
   let documentIssues: readonly DocumentIssue[] | undefined
   try {
@@ -471,17 +538,16 @@ export function buildStructSnapshot(
    * 构件 → 单元的映射与派生 warning：**一次派生、同一份缓存**。
    *
    * 只在"有文档且可分析"时派生；读不到一律 `undefined`（不补空对象/空数组）。
-   * 派生的纯函数结果按完整文档缓存（`DerivationCache`），`/api/struct/state`
-   * 与编辑响应共用，文档不变不重算——2250 构件的一次派生约 1 秒，不能让一次
-   * 轮询或一次保存后的刷新反复付这笔钱。
+   * 传了 `options.workspaceId` 时走进程级 revision 缓存（与 `/api/state` 共用）；
+   * 否则沿用旧逻辑（整份文档 JSON 当键），保证既有调用逐字段不变。
    */
   let memberToElements: Readonly<Record<string, readonly number[]>> | undefined
   let derivationFingerprint: string | undefined
   let warnings: readonly DerivedWarning[] | undefined
   let derivationError: string | undefined
   if (document !== null && !analysisBlocked) {
-    const summary = cache.summarize(document)
-    if (summary === undefined) derivationError = cache.errorOf(document)
+    const summary = cache.summarize(document, derivationKey, derive)
+    if (summary === undefined) derivationError = cache.errorOf(document, derivationKey, derive)
     if (summary !== undefined) {
       derivationFingerprint = summary.fingerprint
       memberToElements = Object.fromEntries(

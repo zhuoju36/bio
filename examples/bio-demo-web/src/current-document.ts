@@ -49,6 +49,8 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
 import { loadProjectDocument } from './document.ts'
+import { defaultDerivationResultCache } from './derivation-cache.ts'
+import type { DerivationCacheKey } from './derivation-cache.ts'
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import type { WorkspaceInfo } from './model.ts'
 import {
@@ -77,6 +79,19 @@ export type DocumentOrigin = 'workbench' | 'fixture' | 'workspace'
  */
 export interface WorkbenchDocumentService {
   readonly document?: () => ProjectDocument
+  /**
+   * 当前文档的单调修订号（`StructModelStore.revision`）；未打开文档时
+   * `undefined`。读路径的派生缓存以 `(工作区, revision)` 为键（见
+   * `derivation-cache.ts`），没有它时退回"每次现算"。
+   */
+  readonly revision?: () => number | undefined
+  /**
+   * 完整派生结果（工作台按 revision 缓存，与 `derivedModel()` 共用同一次派生）。
+   *
+   * 有了它，`/api/state` 与 `/api/struct/state` 就不必各自用新仓库重算一次：
+   * 10 万构件一次全量派生 1.84 s，重复 3–4 次正是首屏慢的主因。
+   */
+  readonly derivation?: () => DerivationResult
 }
 
 /** `ctx` 的结构子集：只关心"能不能读到当前文档"。 */
@@ -142,6 +157,45 @@ export function readWorkbenchDocument(
   } catch {
     return undefined
   }
+}
+
+/**
+ * 读工作台当前文档的修订号；没有工作台 / 没打开文档 / 出口版本太旧都返回
+ * `undefined`（调用方退回"每次现算"）。
+ *
+ * 运行时要防御：`ctx.structAnalysis` 来自进程内插件，版本错配时方法可能不存在，
+ * 也可能返回 `null` / 非整数。**读不到修订号不是错误**，只意味着不能安全地
+ * 用 `(工作区, revision)` 做缓存键。
+ */
+export function readWorkbenchRevision(
+  ctx: WorkbenchDocumentContext | undefined,
+): number | undefined {
+  const service = ctx?.structAnalysis
+  if (service === undefined || typeof service.revision !== 'function') return undefined
+  try {
+    const revision: unknown = service.revision()
+    // revision 是正整数计数器（`StructModelStore`）；其余形状一律当作"读不到"，
+    // 不能让 NaN / 字符串变成缓存键的一部分。
+    return typeof revision === 'number' && Number.isInteger(revision) && revision > 0
+      ? revision
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 工作台的完整派生出口（若可用）。调用方在缓存未命中时用它派生一次，
+ * 让 `/api/state` 与工作台 `derivedModel()` 共用同一份 IR。
+ */
+function readWorkbenchDerivation(
+  ctx: WorkbenchDocumentContext | undefined,
+): (() => DerivationResult) | undefined {
+  const service = ctx?.structAnalysis
+  if (service === undefined || typeof service.derivation !== 'function') return undefined
+  // 断言说明：上一行的 `typeof` 已经确认它是函数；这里保留方法调用形式
+  // （`service.derivation()`），不在外面先解构——编排服务的实现依赖 `this`。
+  return () => service.derivation!()
 }
 
 /**
@@ -808,25 +862,19 @@ export interface ResolvedDocument {
   /** 派生失败的原始原因；`undefined` = 派生成功。 */
   readonly derivationError?: string
   /**
+   * 这次结果对应的文档修订号（工作台文档路径才有）。
+   *
+   * 调用方（`/api/state` 的响应缓存）用它与 `workspace.id` 组成缓存键：
+   * 只有同一版文档的响应才允许复用。
+   */
+  readonly revision?: number
+  /**
    * 来源版本（**v4 起恒为 undefined**）：v3 → v4 不做迁移（ADR-0024）。
    * 保留为响应形状的兼容位，P3 重做入口时删除。
    */
   readonly migratedFrom?: 4 | 5
 }
 
-/**
- * 端点级的"当前文档"解析。
- *
- * 与 {@link currentDocument} 的唯一区别是**工作区归属**：当工作台里的文档
- * 属于别的工作区时，退回请求工作区的夹具——否则切换工作区永远切不过去
- * （宿主会从 `/api/state` 拿回上一份生成文档再原样打开）。
- *
- * 派生统一走 `StructModelStore.from(document).derive()`；夹具路径直接复用
- * `buildWorkspace` 已经派生好的那一份，不在同一个请求里派生两次。
- *
- * @throws {@link UnknownWorkspaceError} 工作区 id 不认识（调用方转 400）；
- *         工作台文档无法派生时抛带原因的错误（调用方转 500/422）。
- */
 /**
  * 读路径的派生：失败**不抛**，把原因放进结果。
  *
@@ -836,22 +884,61 @@ export interface ResolvedDocument {
  * 降级后前端仍拿到 `projectDocument` 与 `derivationError`：几何为空、分析禁用，
  * 但编辑入口（荷载/材料/属性面板）可用。
  *
+ * ## 缓存与"文档—IR 同源"
+ *
+ * 给了 `key`（`(工作区, revision)`）时走进程级派生缓存：命中直接返回缓存里的
+ * **文档与 IR 一对**；未命中才派生一次并成对写入。命中时**不能**把"刚刚读到的
+ * 文档"配"缓存里的 IR"——那正是把 A 文档的 IR 配给 B 文档的错法，所以这里
+ * 返回的 `document` 是缓存条目里的那一份（同一份文档状态、同一个 revision）。
+ *
  * **求解路径不得使用本函数**：`solve.ts` 必须见到 `derived === undefined` 时
  * 显式失败，不能拿空 IR 去算。
  */
 function deriveForRead(
   document: ProjectDocument,
-): Pick<ResolvedDocument, 'derived' | 'derivationError'> {
-  try {
-    return { derived: StructModelStore.from(document).derive() }
-  } catch (error) {
-    return {
-      derived: undefined,
-      derivationError: `结构工作台当前文档无法派生，视口几何/求解不可用：${messageOf(error)}`,
+  key?: DerivationCacheKey,
+  derive?: () => DerivationResult,
+): Pick<ResolvedDocument, 'document' | 'derived' | 'derivationError'> {
+  if (key !== undefined) {
+    try {
+      const entry = defaultDerivationResultCache.getOrDerive(
+        key,
+        document,
+        derive ?? (() => StructModelStore.from(document).derive()),
+      )
+      return { document: entry.document, derived: entry.derived }
+    } catch (error) {
+      return { document, derived: undefined, derivationError: readDerivationError(error) }
     }
+  }
+  try {
+    const derived = derive === undefined ? StructModelStore.from(document).derive() : derive()
+    return { document, derived }
+  } catch (error) {
+    return { document, derived: undefined, derivationError: readDerivationError(error) }
   }
 }
 
+/** 读路径派生失败的统一文案（服务端原文，不改写）。 */
+function readDerivationError(error: unknown): string {
+  return `结构工作台当前文档无法派生，视口几何/求解不可用：${messageOf(error)}`
+}
+
+/**
+ * 端点级的"当前文档"解析。
+ *
+ * 与 {@link currentDocument} 的唯一区别是**工作区归属**：当工作台里的文档
+ * 属于别的工作区时，退回请求工作区的夹具——否则切换工作区永远切不过去
+ * （宿主会从 `/api/state` 拿回上一份生成文档再原样打开）。
+ *
+ * 派生优先走进程级缓存（键 = 工作区 + 工作台修订号），未命中时通过工作台的
+ * `derivation()` 派生一次——这样 `/api/state`、`/api/solve`、`/api/struct/state`
+ * 与工作台 `derivedModel()` 共用同一次全量派生。夹具路径直接复用
+ * `buildWorkspace` 已经派生好的那一份，不在同一个请求里派生两次。
+ *
+ * @throws {@link UnknownWorkspaceError} 工作区 id 不认识（调用方转 400）；
+ *         工作台文档无法派生时抛带原因的错误（调用方转 500/422）。
+ */
 export function resolveCurrentDocument(
   ctx: WorkbenchDocumentContext | undefined,
   workspace: string,
@@ -869,16 +956,45 @@ export function resolveCurrentDocument(
   const info = listWorkspaces().find((item) => item.id === workspace)
   if (info === undefined) throw new UnknownWorkspaceError(workspace)
 
-  const document = readWorkbenchDocument(ctx)
-  if (document !== undefined && (session === undefined || session.originFor(workspace) !== undefined)) {
-    const outcome = deriveForRead(document)
-    return {
-      document,
-      // 会话知道来源（夹具 / 生成）就照实说；没有会话（测试/单进程调用）时
-      // 工作台文档就是"工作台里的那份"。
-      origin: session?.originFor(workspace) ?? 'workbench',
-      info,
-      ...outcome,
+  // 先判归属再读文档：归属只依赖会话，不需要深副本；命中缓存时连文档都不用克隆。
+  const attributed = session === undefined ? 'workbench' : session.originFor(workspace)
+  if (session === undefined || attributed !== undefined) {
+    const revision = readWorkbenchRevision(ctx)
+    if (revision !== undefined) {
+      const key: DerivationCacheKey = { workspaceId: workspace, revision }
+      const cached = defaultDerivationResultCache.get(key)
+      if (cached !== undefined) {
+        return {
+          document: cached.document,
+          origin: attributed ?? 'workbench',
+          info,
+          derived: cached.derived,
+          revision,
+        }
+      }
+      const document = readWorkbenchDocument(ctx)
+      if (document !== undefined) {
+        const outcome = deriveForRead(document, key, readWorkbenchDerivation(ctx))
+        return {
+          ...outcome,
+          // 会话知道来源（夹具 / 生成）就照实说；没有会话（测试/单进程调用）时
+          // 工作台文档就是"工作台里的那份"。
+          origin: attributed ?? 'workbench',
+          info,
+          revision,
+        }
+      }
+    } else {
+      // 出口没有修订号（测试替身 / 旧插件）：退回旧行为，每次现算，不做缓存。
+      const document = readWorkbenchDocument(ctx)
+      if (document !== undefined) {
+        const outcome = deriveForRead(document)
+        return {
+          ...outcome,
+          origin: attributed ?? 'workbench',
+          info,
+        }
+      }
     }
   }
 
@@ -920,16 +1036,35 @@ function resolveDiskProjectDocument(
   // 翻译成 default 根），因此响应里的 workspace.id 恒为新命名空间。
   const info: WorkspaceInfo = loaded.info
 
-  const document = readWorkbenchDocument(ctx)
-  if (document !== undefined && (session === undefined || session.originFor(workspace) !== undefined)) {
-    const outcome = deriveForRead(document)
-    return {
-      document,
-      // 磁盘项目恒报 'workspace'：哪怕正文取自工作台内存，它仍是这个磁盘项目的
-      // 当前状态，不应该被界面当成"来路不明的工作台文档"。
-      origin: 'workspace',
-      info,
-      ...outcome,
+  const attributed = session === undefined ? 'workspace' : session.originFor(workspace)
+  if (session === undefined || attributed !== undefined) {
+    const revision = readWorkbenchRevision(ctx)
+    if (revision !== undefined) {
+      const key: DerivationCacheKey = { workspaceId: workspace, revision }
+      // 先查缓存再读文档：命中时省掉整份文档的深副本。
+      const cached = defaultDerivationResultCache.get(key)
+      if (cached !== undefined) {
+        return {
+          document: cached.document,
+          // 磁盘项目恒报 'workspace'：哪怕正文取自工作台内存，它仍是这个磁盘项目的
+          // 当前状态，不应该被界面当成"来路不明的工作台文档"。
+          origin: 'workspace',
+          info,
+          derived: cached.derived,
+          revision,
+        }
+      }
+      const fresh = readWorkbenchDocument(ctx)
+      if (fresh !== undefined) {
+        const outcome = deriveForRead(fresh, key, readWorkbenchDerivation(ctx))
+        return { ...outcome, origin: 'workspace', info, revision }
+      }
+    } else {
+      const document = readWorkbenchDocument(ctx)
+      if (document !== undefined) {
+        const outcome = deriveForRead(document)
+        return { ...outcome, origin: 'workspace', info }
+      }
     }
   }
 

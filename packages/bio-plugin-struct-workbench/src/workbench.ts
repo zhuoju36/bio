@@ -325,6 +325,23 @@ export class StructWorkbench implements StructAnalysisService {
   #derived: DerivationResult | undefined
   #derivedDirty = true
   /**
+   * {@link #derived} 对应的文档修订号（`store.revision`）。
+   *
+   * 只靠 `#derivedDirty` 还不够：另一个入口（只读派生出口）可能在同一份文档上
+   * 算过 IR。用 revision 把"这份缓存属于哪一版文档"钉死，任何编辑 / 撤销 /
+   * 换文档都会让号变化，就不会把旧 IR 当成当前文档的答案。
+   */
+  #derivedRevision: number | undefined
+  /**
+   * **只读派生出口**的完整 IR 缓存（`derivation()` / `derivedModel()` 共用）。
+   *
+   * 与 {@link #derived} 分开：`#derived` 由 `store.derive()` 填充（会刷新 store 的
+   * 派生缓存与依赖图），而只读出口刻意不写 store 状态。两条路都按 revision
+   * 校验，谁先算都只算一次。
+   */
+  #readDerived: DerivationResult | undefined
+  #readDerivedRevision: number | undefined
+  /**
    * 最近一次 `open` / `edit` 之后的文档问题。
    *
    * 与事件载荷里那份**是同一个值**：`documentIssues()` 要回答的正是
@@ -438,13 +455,14 @@ export class StructWorkbench implements StructAnalysisService {
   /**
    * 当前文档的派生结果（只读出口）。
    *
-   * **不缓存**：每次都用 `deriveAnalysisModel(snapshot(), rules)` 现算。
-   * 派生是纯函数，重算的结果与缓存命中完全一致，但少一份"缓存何时失效"的状态
-   * ——这条出口本来就是为了让只读调用方不必关心失效标记。
+   * **按 `store.revision` 缓存**（与 {@link derivation} 共用同一份 IR）：同一版
+   * 文档连续调用只派生一次；编辑 / 撤销 / 换文档后 revision 变化，下一次调用
+   * 重新派生。早先的实现每次都现算——语义没错，但一次编辑后 `/api/state`、
+   * `/api/struct/state` 与这里各算一次，10 万构件上就是 5–7 s。
    *
    * **不写 store 状态**：刻意不调 `store.derive()`——那条路会刷新 store 的
-   * `derived` 缓存与依赖图。这里直接调纯派生函数，store 的文档、命令栈、
-   * 派生缓存、依赖图都不变，也不发事件。
+   * `derived` 缓存与依赖图。只读出口直接在快照上跑纯派生函数，store 的文档、
+   * 命令栈、派生缓存、依赖图都不变，也不发事件。
    *
    * **校验口径与 `run()` 一致**：文档有 error 级问题、派生失败、或派生出的 IR
    * 不自洽时都返回 `undefined`（`run()` 在这三处都会拒绝求解，没通过校验的
@@ -462,15 +480,14 @@ export class StructWorkbench implements StructAnalysisService {
         readonly memberToElements: ReadonlyMap<number, readonly number[]>
       }
     | undefined {
-    const store = this.#store
-    if (store === undefined) return undefined
+    if (this.#store === undefined) return undefined
     // 宽松打开的坏文档没有"可分析的模型"：只读出口只表现为 undefined，
     // 不把分析禁令当异常抛给查询调用方（与 result() / stale 同一口径）。
     if (this.#analysisBlocked) return undefined
     try {
       if (this.check().issues.some((issue) => issue.severity === 'error')) return undefined
-      // 纯派生：不经过 `store.derive()`（它会写派生缓存并重建依赖图）。
-      const derived = deriveAnalysisModel(store.snapshot(), store.rules)
+      // 缓存版纯派生：同一 revision 只算一次，且绝不返回上一版文档的 IR。
+      const derived = this.derivation()
       if (
         validateAnalysisModel(derived.model).issues.some(
           (issue) => issue.severity !== 'warning',
@@ -1538,15 +1555,13 @@ export class StructWorkbench implements StructAnalysisService {
     // ── 2. 派生 ────────────────────────────────────────────────
     let derived: DerivationResult
     try {
-      derived = store.derive()
+      derived = this.#deriveViaStore(store)
     } catch (error) {
       throw new Error(
         `派生失败，无法求解：${describeError(error)}`,
         { cause: error },
       )
     }
-    this.#derived = derived
-    this.#derivedDirty = false
 
     // ── 3. 校验 IR ─────────────────────────────────────────────
     // 不传单元类型注册表：类型能力由求解器自己声明（`supportedTypes` +
@@ -2097,12 +2112,10 @@ export class StructWorkbench implements StructAnalysisService {
     // ── 2. 派生（同一条派生链；阶段子模型由 T1 产出） ─────────────
     let derived: DerivationResult
     try {
-      derived = store.derive()
+      derived = this.#deriveViaStore(store)
     } catch (error) {
       throw new Error(`派生失败，无法进行阶段化求解：${describeError(error)}`, { cause: error })
     }
-    this.#derived = derived
-    this.#derivedDirty = false
 
     const fullModel = derived.model
     const stages = derived.stages
@@ -2514,11 +2527,74 @@ export class StructWorkbench implements StructAnalysisService {
     // 走到这里说明有新的调用方绕过了那两处，给出与它们同一条可操作消息，
     // 而不是把 store 的 "analysis-blocked:" 更底层的文案漏出去。
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
-    if (!this.#derivedDirty && this.#derived !== undefined) return this.#derived
+    if (
+      !this.#derivedDirty &&
+      this.#derived !== undefined &&
+      this.#derivedRevision === store.revision
+    ) {
+      return this.#derived
+    }
+    return this.#deriveViaStore(store)
+  }
+
+  /**
+   * 用 store 派生一次并**记录它属于哪一版文档**（三个写缓存的入口共用）。
+   *
+   * 单独成函数是为了让"缓存属于哪个 revision"只有一个赋值点：
+   * 漏记一处，`#currentDerived` 就会在编辑后继续返回上一版 IR。
+   */
+  #deriveViaStore(store: StructModelStore): DerivationResult {
     const derived = store.derive()
     this.#derived = derived
     this.#derivedDirty = false
+    this.#derivedRevision = store.revision
     return derived
+  }
+
+  /**
+   * 当前文档的**完整派生结果**（只读出口，按 `store.revision` 缓存）。
+   *
+   * 与 {@link derivedModel} 共用同一份缓存：框架应力、设计插件、结果持久化
+   * 与 `/api/state` / `/api/struct/state` 的读路径都从这里取 IR，一次编辑只
+   * 派生一次（10 万构件全量派生 1.84 s，重复派生是首屏与刷新慢的主因）。
+   *
+   * **不写 store 状态**：刻意不调 `store.derive()`（那会刷新 store 的派生缓存
+   * 并重建依赖图）；这里直接调纯派生函数，store 的文档、命令栈、依赖图都不变，
+   * 也不发事件。
+   *
+   * ## 失效口径
+   *
+   * 只有 `store.revision` 相同才复用缓存：命令 / 撤销 / 重做 / 换文档都会让
+   * revision 变化，旧 IR 不可能被当成当前文档的答案。不依赖调用方记得调用
+   * `#invalidateDerived()`。
+   *
+   * @throws 未打开文档 / `analysisBlocked` / 派生失败时抛出可操作错误。
+   *   读路径（`/api/state` 等）自己降级成 `derivationError`；`derivedModel()`
+   *   则把失败折成 `undefined`（查询不抛）。
+   */
+  derivation(): DerivationResult {
+    const store = this.#requireStore()
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
+    // 求解管线刚算过、且是同一版文档：直接复用，省一次全量派生。
+    if (
+      !this.#derivedDirty &&
+      this.#derived !== undefined &&
+      this.#derivedRevision === store.revision
+    ) {
+      return this.#derived
+    }
+    if (this.#readDerived !== undefined && this.#readDerivedRevision === store.revision) {
+      return this.#readDerived
+    }
+    const derived = deriveAnalysisModel(store.snapshot(), store.rules)
+    this.#readDerived = derived
+    this.#readDerivedRevision = store.revision
+    return derived
+  }
+
+  /** 当前文档的单调修订号；未打开文档时 `undefined`（见 `StructModelStore.revision`）。 */
+  revision(): number | undefined {
+    return this.#store?.revision
   }
 
   /**
@@ -2667,6 +2743,11 @@ export class StructWorkbench implements StructAnalysisService {
   #invalidateDerived(): void {
     this.#derived = undefined
     this.#derivedDirty = true
+    this.#derivedRevision = undefined
+    // 只读出口的缓存也属于旧 revision：虽然它自带 revision 校验，这里一并清掉
+    // 可以保证"文档换了 → 不再持有旧 IR 的任何引用"。
+    this.#readDerived = undefined
+    this.#readDerivedRevision = undefined
   }
 
   #now(): number {
