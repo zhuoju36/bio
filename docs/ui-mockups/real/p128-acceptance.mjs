@@ -29,6 +29,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { toV6View } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -91,7 +92,8 @@ const SURFACE_SECTION_V5 = {
 /**
  * v5 夹具：**单一 `sections` 数组**混着框架截面与面截面。
  *
- * 用契约包的 `StructModelStore.snapshot()` 生成 v6 再翻回 v5 形状：
+ * 用 `StructModelStore.documentV7()` 生成 v7，再经契约包 `toV6View` 投影成
+ * v6、翻回 v5 形状：
  * 手写 JSON 会随 schema 漂移，而这里要验的正是"旧文档能自动迁移"。
  */
 async function legacyV5Document() {
@@ -142,7 +144,9 @@ async function legacyV5Document() {
       },
     ],
   }
-  const v6 = new StructModelStore(model).snapshot()
+  // P21 删除了 v6 编辑视图 / snapshot：这里直接生成 v7，再用契约包自己的
+  // `toV6View` 投影出 v6，最后翻成 v5 形状验证旧文档迁移。
+  const v6 = toV6View(new StructModelStore(model).documentV7())
   const legacy = {
     ...v6,
     formatVersion: 5,
@@ -287,7 +291,7 @@ try {
 
   const state = await structState()
   const document = state.projectDocument ?? state.document
-  expect(document?.formatVersion === 6, '① 迁移后 formatVersion = 6', String(document?.formatVersion))
+  expect(document?.formatVersion === 7, '① 迁移后 formatVersion = 7', String(document?.formatVersion))
   expect(!('sections' in (document ?? {})), '① 迁移后不再有 sections 字段')
   expect(
     Array.isArray(document?.frameSections) && document.frameSections.length === 1,
@@ -411,8 +415,8 @@ try {
   async function waitForTree(timeout = 120_000) {
     await page.waitForFunction(
       () => {
-        const hud = document.querySelector('.bio-viewport-hud')
-        return hud !== null && !hud.textContent.includes('正在加载模型')
+        // P160 删除了左上 `.bio-viewport-hud`：等模型树出组头即可。
+        return document.querySelectorAll('[data-group-header]').length > 0
       },
       null,
       { timeout },
@@ -423,9 +427,8 @@ try {
   async function expandTreeGroup(key) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) return false
-    // P7.7 的组头没有 aria-expanded，展开态看箭头文本（▸ 折叠 / ▾ 展开）。
-    const text = (await header.textContent()) ?? ''
-    if (text.startsWith('▸')) {
+    // P336 起展开态用 aria-expanded（箭头改成 +/−）。
+    if ((await header.getAttribute('aria-expanded')) !== 'true') {
       await header.click({ force: true })
       await page.waitForTimeout(400)
     }
@@ -494,7 +497,8 @@ try {
   await screenshot('p128-01-tree-two-groups.png')
 
   /* ─────────────── 4. 点画构件：截面下拉只列框架截面 ─────────────── */
-  await activateTab('model')
+  // P349：建模命令在「框架」页签。
+  await activateTab('frames')
   await clickCommand('struct.model.member')
   await page.waitForTimeout(400)
   const canvas = page.locator('.bio-viewport canvas').first()
@@ -537,15 +541,13 @@ try {
   await page.waitForTimeout(300)
 
   /* ─────────────── 5. 面构件属性：厚度来自 surfaceSections ─────────────── */
-  // 用底栏构件表选中面构件：树里面构件在 `slabs` 组里（可能折叠），而构件表
-  // 是同一份文档的另一条真实入口，选中的是同一根构件。
-  await page.locator('.bio-table-tab[data-tab="members"]').first().click()
-  await page.waitForTimeout(300)
-  const surfaceMemberRow = page
-    .locator('tr[data-row-kind="member"][data-row-id="4"]')
-    .first()
-  await surfaceMemberRow.scrollIntoViewIfNeeded()
-  await surfaceMemberRow.click()
+  // P159/P272 起底栏构件表已删除；用视口同一条选择广播选中面构件 #4，
+  // 属性面板读的仍是同一份文档。
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('bio:struct-select-request', { detail: { members: [4], id: 4 } }),
+    )
+  })
   await page.waitForTimeout(700)
   const propertyText = ((await page.locator('.bio-slot-right').first().innerText()) ?? '').replace(
     /\s+/g,
@@ -556,7 +558,8 @@ try {
   await screenshot('p128-03-surface-property-thickness.png')
 
   /* ─────────────── 6. 面截面定义对话框（只有面截面） ─────────────── */
-  await activateTab('define')
+  // P349：面截面定义入口在「面」页签。
+  await activateTab('surfaces')
   await clickCommand('struct.define.surface-section')
   await page.waitForTimeout(900)
   const defsDialog = page.locator('.bio-dialog-root, .bio-dialog').first()
