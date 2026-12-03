@@ -23,22 +23,10 @@ import type {
  * 为什么不在这里做完整校验：`ctx.structAnalysis.open` 已经是**唯一**严格入口
  * （结构、单位、`error` 级问题的消息都由它给）。加载器若再校验一遍，
  * 两套消息迟早漂移；这里只负责"选对版本 / 迁移"这一件事。
+ *
+ * 只保留 `normalizeOpenDocument` 一个入口：它同时返回文档、来源版本与迁移
+ * issue；`loadProjectDocument` 那个同形状的别名已删除（没有产品调用方）。
  */
-export interface LoadedProjectDocument {
-  /** 可以交给工作台打开的 **v7** 文档（v4 / v5 / v6 已一次性迁移）。 */
-  readonly document: ProjectDocumentV7
-  /**
-   * 来源版本（出现即 v4 / v5 走了迁移；v6 / v7 直接打开时为 undefined）。
-   *
-   * HTTP 响应里的 `migratedFrom` 就是它：文件页据此提示"已升级"。
-   */
-  readonly migratedFrom?: 4 | 5
-  /**
-   * 迁移期间的汇总问题（`document-migrated` / brace 补释放 / foundation 仍 fail-closed /
-   * 模型级 segmentsPerMember 被删除）。当前版本直接打开时为空数组。
-   */
-  readonly issues: readonly DocumentIssue[]
-}
 
 /** 普通对象守卫（文档来自磁盘/请求体，运行时不可信）。 */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -97,22 +85,6 @@ export function normalizeOpenDocument(raw: unknown): NormalizedOpenProjectDocume
       'v4 / v5 / v6 文档会在加载时自动迁移到 v7；v3 及更早版本是破坏性变更（ADR-0024 的' +
       '"工况即分析"与更早的荷载模型），不提供迁移，需要在对应版本里重建。',
   )
-}
-
-/**
- * 按 `formatVersion` 加载文档（{@link normalizeOpenDocument} 的兼容入口）。
- *
- * 历史调用点仍用这个名字；返回的 `document` 已经是 v7。
- */
-export function loadProjectDocument(raw: unknown): LoadedProjectDocument {
-  const normalized = normalizeOpenDocument(raw)
-  return {
-    document: normalized.document,
-    ...(normalized.migratedFrom === undefined
-      ? {}
-      : { migratedFrom: normalized.migratedFrom }),
-    issues: normalized.issues,
-  }
 }
 
 /** 打开入口的 v7 归一结果（{@link normalizeOpenDocument}）。 */

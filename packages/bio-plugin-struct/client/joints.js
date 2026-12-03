@@ -237,16 +237,6 @@ export function createJointRequest(point) {
   return { url: '/api/struct/joints', method: 'POST', body: { coords: [coords] } }
 }
 
-/** 按 id 移动：`PATCH /api/struct/joints/:id { coords }`。 */
-export function moveJointRequest(jointId, coords) {
-  const id = finiteNumber(jointId)
-  const point = readJointPoint(coords)
-  if (id === undefined || !Number.isInteger(id) || id <= 0 || point === undefined) {
-    throw new Error('移动节点需要正整数 joint id 与 3 个有限数坐标（米）。')
-  }
-  return { url: `/api/struct/joints/${String(id)}`, method: 'PATCH', body: { coords: point } }
-}
-
 /** 删除孤立结点：`DELETE /api/struct/joints/:id`（仍有引用时服务端 409）。 */
 export function deleteJointRequest(jointId) {
   const id = finiteNumber(jointId)

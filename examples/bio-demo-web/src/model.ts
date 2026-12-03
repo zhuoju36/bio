@@ -72,7 +72,7 @@ export interface TemplateWorkspaceDefinition {
  * "最小模型 → 规范化文档"路径；板 / 墙的壳厚截面（`params.thickness`）不在
  * "毫米记号"覆写接口里。
  * 这些字段只能由一份完整文档表达，所以单独一条入口——**不是**绕开版本门：
- * 加载照样过 {@link loadProjectDocument}，校验照样由工作台 `open` 负责。
+ * 加载照样过 {@link normalizeOpenDocument}，校验照样由工作台 `open` 负责。
  *
  * `buildDocument` 每次调用新建一份：工作区切换 / 测试会在同一进程里多次装配，
  * 共享同一个文档对象（连同 guid）会让"两份文档"变成同一份。
@@ -1360,7 +1360,7 @@ export interface WorkspaceModel {
  * 按 id 装配一个工作区。
  *
  * **装配不做版本门**：模板与完整文档夹具都由各自的 `StructModelStore` 产出
- * **v7**（内部唯一真相），`StructModelStore.from` 就是打开入口；{@link loadProjectDocument}
+ * **v7**（内部唯一真相），`StructModelStore.from` 就是打开入口；{@link normalizeOpenDocument}
  * 那道版本门留给磁盘上的 v4 / v5 / v6 文件，装配路径不再把 v7 喂给它。
  *
  * `document` 字段就是仓库内部的 v7 文档（joints 一等实体）；编辑端点 / 求解 /

@@ -115,12 +115,6 @@ export interface WorkbenchDocumentContext {
   readonly structAnalysis?: WorkbenchDocumentService
 }
 
-/** 一份"正在看"的文档与它的来源。 */
-export interface CurrentDocumentSnapshot {
-  readonly document: ProjectDocumentV7
-  readonly origin: DocumentOrigin
-}
-
 /** 工作台尚未打开文档、又没有可退回的夹具时抛它（调用方转 404）。 */
 export class DocumentUnavailableError extends Error {
   override readonly name = 'DocumentUnavailableError'
@@ -251,81 +245,6 @@ function readWorkbenchDerivation(
   // 断言说明：上一行的 `typeof` 已经确认它是函数；这里保留方法调用形式
   // （`service.derivation()`），不在外面先解构——编排服务的实现依赖 `this`。
   return () => service.derivation!()
-}
-
-/**
- * 当前"正在看"的文档。
- *
- * 语义（任务契约）：
- *
- *  - 工作台有文档 → 返回它，`origin: 'workbench'`；
- *  - 否则按 `workspace` 取夹具，`origin: 'fixture'`；
- *  - 两者都没有 → 抛明确错误（`DocumentUnavailableError` / `UnknownWorkspaceError`）。
- *
- * **注意**：这只是"有没有工作台文档"的判断。端点还要知道"这份文档属于哪个
- * 工作区"，所以要经过 {@link resolveCurrentDocument}；本函数保留成纯函数，
- * 供测试与"只要能读文档"的调用方使用。
- *
- * @throws 工作台没有文档且没有可用工作区时抛 {@link DocumentUnavailableError}；
- *         工作区 id 未知时抛 {@link UnknownWorkspaceError}。
- */
-export function currentDocument(
-  ctx: WorkbenchDocumentContext | undefined,
-  workspace: string | undefined,
-  workspaceRoot?: string | WorkspaceProjectResolver,
-): CurrentDocumentSnapshot {
-  const document = readWorkbenchDocument(ctx)
-  if (document !== undefined) return { document, origin: 'workbench' }
-
-  if (workspace === undefined || workspace === '') {
-    throw new DocumentUnavailableError(
-      '没有可用的文档：结构工作台尚未打开文档，且未指定工作区；' +
-        '请先打开一个工作区，或在请求里带上 workspace=<工作区 id>。',
-    )
-  }
-
-  // `workspaceRoot` 两种形态：字符串是旧调用方式（只有 default 根路径，
-  // 只认 `fs:` id）；解析器形态认识 `<根 id>:<相对路径>` 与旧 `fs:` id。
-  const access = projectAccessOf(workspaceRoot)
-  if (access !== undefined && access.isProjectId(workspace)) {
-    return { document: readDiskProjectDocument(workspace, access), origin: 'workspace' }
-  }
-  if (isWorkspaceProjectId(workspace)) {
-    throw new UnknownWorkspaceError(
-      workspace,
-      '磁盘工作区需要工作区根目录（BIO_WORKSPACE_DIR）；当前调用没有提供根目录。',
-    )
-  }
-
-  // 夹具路径的"未知工作区"由 `buildWorkspace` 给出（消息与既有接口一致）。
-  if (!listWorkspaces().some((item) => item.id === workspace)) {
-    throw new UnknownWorkspaceError(workspace)
-  }
-  const fixture = buildWorkspace(workspace)
-  return { document: fixture.document, origin: 'fixture' }
-}
-
-/**
- * 读磁盘项目并过版本门。
- *
- * 把 `WorkspaceProjectError` / `WorkspaceRootError` 翻成 `UnknownWorkspaceError`：
- * 从端点角度这是"请求里的 id 在当前配置下不可解析"，应转 400 而不是 500，
- * 消息原样透给界面（未知根会列出可用根）。
- */
-function readDiskProjectDocument(
-  workspace: string,
-  access: WorkspaceProjectResolver,
-): ProjectDocumentV7 {
-  try {
-    const loaded = access.read(workspace)
-    // 磁盘写 v7；v4 / v5 / v6 旧文件在这里一次性迁移成 v7。
-    return normalizeOpenDocument(loaded.raw).document
-  } catch (error) {
-    if (error instanceof WorkspaceProjectError || error instanceof WorkspaceRootError) {
-      throw new UnknownWorkspaceError(workspace, error.message)
-    }
-    throw error
-  }
 }
 
 /* ─────────────────────────── 工作区归属 ─────────────────────────── */
@@ -1007,9 +926,9 @@ function workbenchDocumentV7Of(
 }
 
 /**
- * 端点级的"当前文档"解析。
+ * 端点级的"当前文档"解析（工作台 / 夹具 / 磁盘项目的唯一入口）。
  *
- * 与 {@link currentDocument} 的唯一区别是**工作区归属**：当工作台里的文档
+ * **工作区归属**是它与"只要能读文档"的旧纯函数的关键区别：当工作台里的文档
  * 属于别的工作区时，退回请求工作区的夹具——否则切换工作区永远切不过去
  * （宿主会从 `/api/state` 拿回上一份生成文档再原样打开）。
  *

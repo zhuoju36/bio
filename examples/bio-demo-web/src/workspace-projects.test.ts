@@ -19,8 +19,8 @@ import { test } from 'node:test'
 
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
-import { loadProjectDocument } from './document.ts'
-import { DocumentSession, currentDocument, resolveCurrentDocument } from './current-document.ts'
+import { normalizeOpenDocument } from './document.ts'
+import { DocumentSession, resolveCurrentDocument } from './current-document.ts'
 import { buildStateResponse } from './state.ts'
 import { solveRequest } from './solve.ts'
 import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench } from './struct-wiring-test-helpers.ts'
@@ -73,7 +73,7 @@ test('创建：返回 fs: id，磁盘上有目录与合法 v7 文档（默认材
     assert.equal(created.path, '测试项目')
 
     const raw = await readFile(join(root, '测试项目', 'project.json'), 'utf8')
-    const loaded = loadProjectDocument(JSON.parse(raw))
+    const loaded = normalizeOpenDocument(JSON.parse(raw))
     assert.equal(loaded.document.formatVersion, 7)
     assert.equal(loaded.document.name, '测试项目')
     assert.equal(loaded.document.units, 'SI')
@@ -236,11 +236,11 @@ test('发现：含 project.json 的目录就是项目；深度 ≤3；跳过隐�
 
 /* ─────────────────────────────── 打开 ─────────────────────────────── */
 
-test('打开：currentDocument / resolveCurrentDocument 能解析 fs: id，origin=workspace', async () => {
+test('打开：resolveCurrentDocument 能解析 fs: id，origin=workspace', async () => {
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '打开测试' })
-    const snapshot = currentDocument(undefined, created.id, root)
+    const snapshot = resolveCurrentDocument(undefined, created.id, {}, undefined, root)
     assert.equal(snapshot.origin, 'workspace')
     assert.equal(snapshot.document.name, '打开测试')
 
@@ -308,15 +308,15 @@ test('打开：未知 fs: id / 目录缺 project.json → UnknownWorkspaceError�
   try {
     await mkdir(join(root, '只是一个目录'))
     assert.throws(
-      () => currentDocument(undefined, 'fs:只是一个目录', root),
+      () => resolveCurrentDocument(undefined, 'fs:只是一个目录', {}, undefined, root),
       /没有 project\.json/u,
     )
     assert.throws(
-      () => currentDocument(undefined, 'fs:根本不存在', root),
+      () => resolveCurrentDocument(undefined, 'fs:根本不存在', {}, undefined, root),
       /磁盘工作区不存在/u,
     )
     assert.throws(
-      () => currentDocument(undefined, 'fs:../escape', root),
+      () => resolveCurrentDocument(undefined, 'fs:../escape', {}, undefined, root),
       /逃出工作区根目录/u,
     )
   } finally {
@@ -409,8 +409,8 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
     assert.equal(raw.formatVersion, 7, '磁盘 project.json 是 v7')
     assert.deepEqual(raw.members[0]?.releases, { i: ['ry', 'rz'] }, '写出必须保留 releases')
 
-    // 读回同一通道（loadProjectDocument）→ 严格打开 → 派生：释放不能在中途丢掉。
-    const loaded = loadProjectDocument(raw)
+    // 读回同一通道（normalizeOpenDocument）→ 严格打开 → 派生：释放不能在中途丢掉。
+    const loaded = normalizeOpenDocument(raw)
     const derived = StructModelStore.from(loaded.document).derive()
     assert.deepEqual(
       derived.model.elements.map((element) => element.releases),

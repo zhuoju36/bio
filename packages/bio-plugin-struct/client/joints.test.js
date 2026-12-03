@@ -19,7 +19,6 @@ import {
   memberEndPointsOf,
   memberJointIds,
   memberPointList,
-  moveJointRequest,
   supportJointOf,
 } from './joints.js'
 
@@ -93,16 +92,11 @@ test('supportJointOf：支座直接锚 joint id（v6 的 target.member/end 不�
   assert.equal(supportJointOf({ target: { kind: 'member-end', member: 1, end: 'i' } }), undefined)
 })
 
-test('请求体：建点 / 按 id 移动 / 按 id 删除，绝不退回 v6 的 points / action+index', () => {
+test('请求体：建点 / 按 id 删除，绝不退回 v6 的 points / action+index', () => {
   assert.deepEqual(createJointRequest([1, 2, 3]), {
     url: '/api/struct/joints',
     method: 'POST',
     body: { coords: [[1, 2, 3]] },
-  })
-  assert.deepEqual(moveJointRequest(7, [1, 2, 4]), {
-    url: '/api/struct/joints/7',
-    method: 'PATCH',
-    body: { coords: [1, 2, 4] },
   })
   assert.deepEqual(deleteJointRequest(7), {
     url: '/api/struct/joints/7',
@@ -110,7 +104,6 @@ test('请求体：建点 / 按 id 移动 / 按 id 删除，绝不退回 v6 的 p
     body: {},
   })
   // 非法 id / 坐标在发送前就拒绝，不生成半截请求。
-  assert.throws(() => moveJointRequest(0, [0, 0, 0]), /正整数 joint id/)
   assert.throws(() => deleteJointRequest(1.5), /正整数 joint id/)
   assert.throws(() => createJointRequest([0, 0, Number.NaN]), /有限数坐标/)
 })
