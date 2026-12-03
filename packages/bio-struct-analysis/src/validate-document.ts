@@ -9065,6 +9065,73 @@ export function validateProjectDocumentV7(
     if (!memberById.has(id)) memberById.set(id, member)
   }
 
+  // 截面 / 材料引用按**类别**解析（ADR-0045）：框架构件 → frameSections，
+  // 面构件 → surfaceSections；两类截面共享 id 空间，所以"另一个集合里有这个
+  // 编号"必须能区分成"类型不匹配"而不是"不存在"——用户看不出两个集合的差别，
+  // 报错要点明"把面截面挂到了框架构件上"。
+  const frameSectionIds = new Set<number>()
+  for (const section of frameSections) {
+    const sectionId: unknown = section['id']
+    if (typeof sectionId === 'number' && Number.isInteger(sectionId)) {
+      frameSectionIds.add(sectionId)
+    }
+  }
+  const surfaceSectionIds = new Set<number>()
+  for (const section of surfaceSections) {
+    const sectionId: unknown = section['id']
+    if (typeof sectionId === 'number' && Number.isInteger(sectionId)) {
+      surfaceSectionIds.add(sectionId)
+    }
+  }
+  const materialIds = new Set<number>()
+  for (const material of materials) {
+    const materialId: unknown = material['id']
+    if (typeof materialId === 'number' && Number.isInteger(materialId)) {
+      materialIds.add(materialId)
+    }
+  }
+
+  // 哪些样式会把自重算进全模型：与 v6 校验器同口径——只有被**工况**引用、
+  // 且 selfWeightMultiplier ≠ 0 的样式。缺材料密度时是否把 warning 升格成
+  // error，取决于这里；施工阶段脚本单独处理，不在本规则里。
+  const patternIdByName = new Map<string, number>()
+  for (const pattern of patterns) {
+    const patternId: unknown = pattern['id']
+    const patternName: unknown = pattern['name']
+    if (
+      typeof patternId === 'number' &&
+      Number.isInteger(patternId) &&
+      typeof patternName === 'string'
+    ) {
+      patternIdByName.set(patternName, patternId)
+    }
+  }
+  const caseReferencedPatternIds = new Set<number>()
+  const rawLoadCases: unknown = doc.loadCases
+  if (Array.isArray(rawLoadCases)) {
+    for (const loadCase of rawLoadCases) {
+      if (!isRecord(loadCase)) continue
+      const caseLoads: unknown = loadCase['loads']
+      if (!Array.isArray(caseLoads)) continue
+      for (const ref of caseLoads) {
+        if (!isRecord(ref)) continue
+        const patternName: unknown = ref['pattern']
+        if (typeof patternName !== 'string') continue
+        const patternId = patternIdByName.get(patternName)
+        if (patternId !== undefined) caseReferencedPatternIds.add(patternId)
+      }
+    }
+  }
+  const selfWeightPatterns = patterns.filter((pattern) => {
+    const multiplier: unknown = pattern['selfWeightMultiplier']
+    return (
+      typeof multiplier === 'number' &&
+      Number.isFinite(multiplier) &&
+      multiplier !== 0 &&
+      caseReferencedPatternIds.has(pattern['id'] as number)
+    )
+  })
+
   for (const member of members) {
     const id: unknown = member['id']
     const label = `构件 ${formatScalar(id)}（${formatScalar(member['kind'])}）`
@@ -9129,7 +9196,16 @@ export function validateProjectDocumentV7(
     }
 
     // 同一构件内重复引用同一个 joint = 零长度单元 / 退化面。
-    if (new Set(refs).size !== refs.length) {
+    // Link 是例外：它的两端引用同一个 joint 是**自连接**，v6 文档允许、迁移会
+    // 产生（同坐标端点合并成同一个 joint）、派生也能算（只是警告刚度贡献为零）。
+    // 这里跟迁移 / 派生同口径：warning `link-self-connection`，不判 error。
+    const selfConnectedLink =
+      kind === 'link' &&
+      refs.length === 2 &&
+      refs[0] !== undefined &&
+      refs[0] === refs[1] &&
+      jointById.has(refs[0])
+    if (new Set(refs).size !== refs.length && !selfConnectedLink) {
       add(
         'member-joint-duplicate',
         `${label} 的 joints 里出现重复的 joint id（${refs.join(', ')}）：` +
@@ -9138,11 +9214,21 @@ export function validateProjectDocumentV7(
         typeof id === 'number' ? id : undefined,
       )
       referencesBroken = true
+    } else if (selfConnectedLink) {
+      add(
+        'link-self-connection',
+        `${label} 的两端是同一个 joint ${refs[0]}（自连接）：` +
+          '内核接受这种连接，但六个刚度分量落在同一结点、对刚度矩阵没有贡献。' +
+          '零长度连接需要两个身份不同、坐标可重合的 joint（splitJoint 可拆出这种结点）；' +
+          '若只是想把两个重合位置连起来，请先拆成两个 joint。',
+        'warning',
+        typeof id === 'number' ? id : undefined,
+      )
     }
 
     const coords = memberJointCoords(member, jointById)
     if (!referencesBroken && coords !== undefined) {
-      if (kind === 'frame' || kind === 'link') {
+      if (kind === 'frame') {
         const first = coords[0]
         const last = coords[coords.length - 1]
         if (
@@ -9203,6 +9289,134 @@ export function validateProjectDocumentV7(
             `${label} 缺少合法的 6 分量刚度 stiffness（N/m、N·m/rad）；` +
               'v7 的 link 是 members 的一种，必须有 6 个有限非负对角刚度，' +
               '否则它既不是弹簧也不是构件。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        }
+      }
+    }
+
+    // ── 截面 / 材料引用：存在性 + 类型兼容（ADR-0045）─────────────
+    //
+    // v6 校验器把这条规则放在"内容层"，v7 编辑面只依赖 v7 校验器，所以必须
+    // 搬到这里——否则 HTTP / AI 的 v7 写入口引用一个不存在的截面也能返回
+    // "成功且没有 issues"。判据与 v6 逐条一致（含错误级别与可选材料的语义）。
+    const sectionId: unknown = member['sectionId']
+    if (sectionId !== undefined) {
+      if (kind === 'solid' || kind === 'link') {
+        // 体块刚度只由材料（E / ν）与顶点几何决定，link 只由 6 个刚度分量
+        // 决定；静默忽略一个 sectionId 会让用户以为"改截面就能改刚度"。
+        add(
+          'member-section-ignored',
+          `${label} 带了 sectionId=${describeValue(sectionId)}，但 ${kind} 不读取截面：` +
+            (kind === 'solid'
+              ? '体块的刚度只由材料（E / ν / density）与顶点几何决定。'
+              : 'link 的刚度只由 6 个对角刚度分量决定，没有截面特性。') +
+            '请删除 sectionId，或把构件改成会读截面的 frame / surface。',
+          'warning',
+          typeof id === 'number' ? id : undefined,
+        )
+      } else {
+        const category = kind === 'frame' ? 'frame' : 'surface'
+        const own = category === 'frame' ? frameSectionIds : surfaceSectionIds
+        const other = category === 'frame' ? surfaceSectionIds : frameSectionIds
+        const inOwn = typeof sectionId === 'number' && own.has(sectionId)
+        const inOther = typeof sectionId === 'number' && other.has(sectionId)
+        const ownLabel = category === 'frame' ? '框架截面' : '面截面'
+        const ownCollection = category === 'frame' ? 'frameSections' : 'surfaceSections'
+        if (!inOwn) {
+          if (inOther) {
+            add(
+              'section-kind-mismatch',
+              `${label} 引用的截面 ${formatScalar(sectionId)} 属于另一类（` +
+                `${category === 'frame' ? '面截面 surfaceSections' : '框架截面 frameSections'}）：` +
+                (category === 'frame'
+                  ? '框架构件只能引用框架截面（面截面只有厚度，派生不出 A / Iu / Iv / J）。'
+                  : '面构件只能引用面截面（框架截面只有形状参数、没有厚度）。') +
+                `请新建一条${ownLabel}并改指向它，或把构件改成另一类（并确认几何）。`,
+              'error',
+              typeof id === 'number' ? id : undefined,
+            )
+          } else {
+            add(
+              'member-section-missing',
+              `${label} 引用了不存在的${ownLabel} ${formatScalar(sectionId)}；` +
+                `请先在 ${ownCollection} 里补上它，或改引用到已有截面` +
+                '（批量改截面正是引用化的目的）。',
+              'error',
+              typeof id === 'number' ? id : undefined,
+            )
+          }
+        }
+      }
+    }
+
+    // 只导荷的面不派生单元，不需要 E / 密度：没有 materialId 不是问题
+    // （与 v6 `loadOnly` 同口径）。Link 连材料也不需要：它的刚度就是
+    // `stiffness` 的 6 个分量，没有 E / ν 可读。
+    const loadOnly =
+      kind === 'surface' &&
+      isRecord(member['surface']) &&
+      member['surface']['behavior'] === 'none'
+    const materialId: unknown = member['materialId']
+    if (materialId === undefined) {
+      if (!loadOnly && kind !== 'link') {
+        const gravityEnabled = selfWeightPatterns.length > 0
+        add(
+          'member-material-missing',
+          `${label} 没有 materialId；派生时取不到 E，求解会失败。` +
+            (gravityEnabled
+              ? `且样式 ${selfWeightPatterns
+                  .map((pattern) => formatScalar(pattern['name']))
+                  .join('、')} 启用了自重（selfWeightMultiplier ≠ 0），` +
+                '缺少材料密度会让自重变成 0。'
+              : '请为构件指定材料定义。'),
+          gravityEnabled ? 'error' : 'warning',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+    } else if (!(typeof materialId === 'number' && materialIds.has(materialId))) {
+      add(
+        'material-missing',
+        `${label} 引用了不存在的材料 ${formatScalar(materialId)}；` +
+          '请补上材料定义或改引用，否则派生时拿不到 E 与容重。',
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+    }
+
+    // 变截面桩号也只引用**框架截面**：v7 校验器负责这类引用（v6 投影在打开
+    // 路径上不再重复报 section/material 规则，见 `validateDocumentForOpen`）。
+    const taper: unknown = member['taper']
+    if (isRecord(taper) && Array.isArray(taper['stations'])) {
+      for (const [index, station] of taper['stations'].entries()) {
+        if (!isRecord(station)) continue
+        const stationSectionId: unknown = station['sectionId']
+        if (
+          typeof stationSectionId !== 'number' ||
+          !Number.isInteger(stationSectionId) ||
+          stationSectionId <= 0
+        ) {
+          // 非正整数 id 由 v6 的 member-taper-station-section-invalid 报告
+          // （打开路径仍会跑 v6 内容校验），这里不重复。
+          continue
+        }
+        const stationLabel = `构件 ${formatScalar(id)} 的 taper.stations[${formatScalar(index)}]`
+        if (frameSectionIds.has(stationSectionId)) continue
+        if (surfaceSectionIds.has(stationSectionId)) {
+          add(
+            'section-kind-mismatch',
+            `${stationLabel} 引用的是面截面 ${formatScalar(stationSectionId)}：` +
+              '变截面桩号只能引用框架截面（frameSections），面截面只有厚度，' +
+              '派生不出 A / Iu / Iv / J。请改引用到已有框架截面。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        } else {
+          add(
+            'member-section-missing',
+            `${stationLabel} 引用了不存在的框架截面 ${formatScalar(stationSectionId)}；` +
+              '请先在框架截面定义中补上它，或把该桩号改引用到已有截面。',
             'error',
             typeof id === 'number' ? id : undefined,
           )
@@ -9490,7 +9704,33 @@ export function validateProjectDocumentV7(
     }
   }
 
-  // ── rigidLinks：两端 joint 存在且不同 ─────────────────────────
+  // ── rigidLinks：两端 joint 存在、落在构件上且不同 ───────────────
+  //
+  // "落在构件上"不是 v7 的新语义，而是派生层的实际能力边界：v7 派生为
+  // 构件端点 / 顶点 / Link 端点 / 内部连接点登记分析结点（joint id 即结点 id），
+  // 但不会为一个只被刚性连接引用的 joint 造结点——那样 MPC 两端都没有刚度，
+  // 等于没连。v6 校验器曾用坐标版本的 `rigid-link-anchor-missing` 报这条；
+  // 编辑预检切到 v7 后必须在这里保留，否则"平移子集让锚点悬空"会被放行，
+  // 直到下一次派生才以 `joinNodes.get(joint) === undefined` 失败。
+  const memberAnchoredJointIds = new Set<number>()
+  for (const member of members) {
+    const memberJoints: unknown = member['joints']
+    if (Array.isArray(memberJoints)) {
+      for (const entry of memberJoints) {
+        if (typeof entry === 'number' && Number.isInteger(entry) && jointById.has(entry)) {
+          memberAnchoredJointIds.add(entry)
+        }
+      }
+    }
+    const interiorJoints: unknown = member['interiorJoints']
+    if (Array.isArray(interiorJoints)) {
+      for (const entry of interiorJoints) {
+        if (typeof entry === 'number' && Number.isInteger(entry) && jointById.has(entry)) {
+          memberAnchoredJointIds.add(entry)
+        }
+      }
+    }
+  }
   const rigidLinkIds = new Set<number>()
   for (const [index, link] of rawRigidLinks.entries()) {
     if (!isRecord(link)) {
@@ -9535,6 +9775,16 @@ export function validateProjectDocumentV7(
         add(
           'rigid-link-joint-missing',
           `${label} 的 ${role} 引用的 joint ${value} 不存在；刚性连接会落空。`,
+          'error',
+          id,
+        )
+      } else if (!memberAnchoredJointIds.has(value)) {
+        add(
+          'rigid-link-anchor-missing',
+          `${label} 的 ${role} 引用的 joint ${value} 不是任何构件的端点 / 内部连接点；` +
+            '派生只为构件端点、体块顶点、Link 端点与内部连接点登记分析结点，' +
+            '孤立的 joint 没有结点可供 MPC 约束（两端都没有刚度，等于没连）。' +
+            '请把刚性连接锚到已有构件上，或补一根连到该 joint 的构件。',
           'error',
           id,
         )
@@ -9620,13 +9870,19 @@ const MEMBER_KIND_LIST = MEMBER_KINDS_V7.join(' / ')
  * **打开路径**的文档校验：接 v6 / v7 两种文档，返回全部问题，本身不抛异常。
  *
  * 为什么需要它（而不是让调用方分别挑校验器）：
- *  - v7 校验器覆盖 joints / 拓扑 / 引用完整性；材料、截面、荷载、工况、组合等
- *    **内容层**规则仍只有 v6 实现。打开一份 v7 文档时两个都要跑，否则"v7 直接
- *    读盘"会绕开一半校验。
+ *  - v7 校验器覆盖 joints / 拓扑 / 引用完整性 / 构件截面与材料引用；荷载、
+ *    工况、组合、定义级规则等剩余**内容层**规则仍只有 v6 实现。打开一份 v7
+ *    文档时两个都要跑，否则"v7 直接读盘"会绕开一半校验。
+ *  - 这条路径**只服务打开 / 迁移边界**：编辑写入路径（store 的 v7 入口、HTTP
+ *    的 joints 端点、派生）已经直接消费 v7 文档，只依赖 `validateProjectDocumentV7`
+ *    ——打开时付一次 v6 投影可以接受，每次编辑再投影一次 10 万构件（约 0.35 s）
+ *    则不行，也容易让"v7 能存、v6 投影报错"的分裂结论混进编辑流程。
  *  - v6 → v6 的投影（{@link toV6View}）只在**打开这个数据边界**发生一次；它是
  *    校验用的内部投影，不是显示 / 编辑路径，也不从包公开出口导出（测试走
  *    `test-only` 子路径）。
  *  - 合并后按 signature 去重：同一处错误两个校验器都会报，不能让 issue 数翻倍。
+ *    截面 / 材料引用已由 v7 接管，v6 投影里对应的旧错误码直接丢弃，避免同一处
+ *    问题在清单里出现两次（错误码不同，signature 去重接不住）。
  *
  * @param document 已通过 `assertOpenable` 的 v6 / v7 文档（运行时仍可能是畸形对象，
  *                 本函数对畸形输入"报问题并继续"，不抛 TypeError）。
@@ -9656,6 +9912,9 @@ export function validateDocumentForOpen(
       specializations: new StructSpecializationRegistry(),
     }).issues,
   ]) {
+    // v7 校验器已经接管截面 / 材料引用（含变截面桩号）：v6 投影里的旧错误码
+    // 只会把同一处问题报两遍（错误码不同，下面的 signature 去重接不住）。
+    if (V6_CONTENT_RULES_OWNED_BY_V7.has(issue.code)) continue
     const key = issueSignature(issue)
     if (seen.has(key)) continue
     seen.add(key)
@@ -9663,6 +9922,23 @@ export function validateDocumentForOpen(
   }
   return issues
 }
+
+/**
+ * 已由 v7 校验器接管的 v6 内容错误码（打开时从投影结果里丢弃）。
+ *
+ * 只列**已经逐条搬进 v7**的规则：v7 的 `member-section-missing` /
+ * `section-kind-mismatch` 覆盖构件与变截面桩号的截面引用，`member-material-missing` /
+ * `material-missing` 覆盖材料引用，`member-section-ignored` 覆盖 solid / link
+ * 上不生效的截面字段。其余 v6 内容规则（荷载、工况、定义级检查…）仍保留，
+ * 这正是打开路径还需要双校验的原因。
+ */
+const V6_CONTENT_RULES_OWNED_BY_V7: ReadonlySet<string> = new Set([
+  'frame-section-missing',
+  'surface-section-missing',
+  'member-section-ignored',
+  'member-material-missing',
+  'material-missing',
+])
 
 /** 校验问题的稳定签名（去重：v7 与 v6 两个校验器会报同一处内容错误）。 */
 function issueSignature(issue: DocumentIssue): string {

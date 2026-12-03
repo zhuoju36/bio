@@ -320,8 +320,8 @@ test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤�
   assert.equal(failure.code, 'dxf-candidate-invalid')
   assert.ok(failure.issues.length > 0, '必须列出具体问题')
   assert.ok(
-    failure.issues.some((issue) => issue.code === 'frame-section-missing'),
-    `应报 frame-section-missing：${failure.issues.map((issue) => issue.code).join(', ')}`,
+    failure.issues.some((issue) => issue.code === 'member-section-missing'),
+    `应报 member-section-missing（v7 校验器已接管截面引用）：${failure.issues.map((issue) => issue.code).join(', ')}`,
   )
   assert.deepEqual(projectV6(store), before, '失败不得改文档')
   assert.equal(store.undo(), false, '失败不得压撤销步')

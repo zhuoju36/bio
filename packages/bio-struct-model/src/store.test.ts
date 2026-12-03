@@ -643,7 +643,7 @@ test('打开：悬空截面/材料引用拒绝打开', () => {
         ...source,
         members: [{ ...source.members[0]!, sectionId: 999 }],
       }),
-    /frame-section-missing/,
+    /member-section-missing/,
   )
   assert.throws(
     () =>
@@ -1435,7 +1435,7 @@ test('open：editable 允许打开含 error 的文档，issues 与 analysisBlock
   const result = StructModelStore.open(source, { mode: 'editable' })
 
   assert.equal(result.analysisBlocked, true)
-  assert.deepEqual(errorCodes(result.issues), ['frame-section-missing'], 'issues 必须带上打开时的 error')
+  assert.deepEqual(errorCodes(result.issues), ['member-section-missing'], 'issues 必须带上打开时的 error')
   assert.equal(result.store.documentV7().guid, source.guid, '打开保留文档身份')
   assert.equal(result.store.documentV7().formatVersion, FORMAT_VERSION_V7, '打开后统一为 v7')
   assert.equal(result.store.membersV7().length, 1, '仓库确实打开了，构件可读')
@@ -1487,7 +1487,7 @@ test('open：editable 同时有文件层与内容层 error 时优先拒（文件
   )
   assert.match(message, /文件层 error/)
   assert.match(message, /document-malformed/)
-  assert.doesNotMatch(message, /frame-section-missing/, '文件层拒绝时不必再列可编辑的内容层问题')
+  assert.doesNotMatch(message, /frame-section-missing|member-section-missing/, '文件层拒绝时不必再列可编辑的内容层问题')
 })
 
 test('open：editable 且无 error 时与 strict 等价（analysisBlocked=false，可派生）', () => {
@@ -1525,7 +1525,7 @@ test('open：editable 下 derive 显式失败，消息含"只能编辑"与全部
 
   assert.equal(analysisBlocked, true)
   const errors = issues.filter((issue) => issue.severity === 'error')
-  assert.deepEqual(errors.map((issue) => issue.code).sort(), ['frame-section-missing'])
+  assert.deepEqual(errors.map((issue) => issue.code).sort(), ['member-section-missing'])
 
   const message = errorMessage(() => store.derive())
   assert.match(message, /^analysis-blocked:/)
