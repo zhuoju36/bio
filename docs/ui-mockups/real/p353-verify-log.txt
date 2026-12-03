@@ -1,0 +1,86 @@
+演示服务已启动：http://127.0.0.1:45601/
+PASS P353-00 演示服务启动（BIO_PROFILE=arch-scheme）
+PASS P353-01 CAD3D 视口挂载
+▶ A. ViewportHost 接入
+PASS P353-02 hostDiagnostics 可读
+PASS P353-03 默认走宿主路径：host
+PASS P353-04 宿主创建无失败原因：null
+PASS P353-05 renderer 与宿主同一实例：true
+PASS P353-06 camera 与宿主同一实例：true
+PASS P353-07 controls 与宿主同一实例：true
+PASS P353-08 canvas 挂在 DOM 上：true
+PASS P353-09 注册 cad3d-bodies / cad3d-results SceneProvider：["cad3d-bodies","cad3d-results"]
+PASS P353-10 注册 cad3d-body PickProvider：["cad3d-body"]
+PASS P353-11 注册 cad3d-gizmo OverlayProvider：["cad3d-gizmo"]
+PASS P353-12 宿主 DPR = min(devicePixelRatio, 2)：{"device":1,"host":1}
+PASS P353-13 宿主尺寸已测量：902×555
+PASS P353-14 宿主已画过帧：2
+PASS P353-15 两个 SceneProvider 各 build 一次：{"bodies":1,"results":1}
+▶ B. 按需渲染（空闲不占 rAF）
+PASS P353-16 requestRender 触发新帧：2 → 3
+PASS P353-17 空闲不常驻 rAF（700ms 至多 1 帧领域补画）：3 → 4
+PASS P353-17b 同一帧内 6 次 requestRender 只画 1 帧：4 → 5
+▶ C. 相机预设（内核方向/up，距离不变）
+PASS P353-18 顶视图方向 +Z：[0,-0.000008746816613225405,9.246427842263563]
+PASS P353-19 顶视图 up=+Y（避免 lookAt 退化）：[0,1,0]
+PASS P353-20 前视图方向 -Y：[0,-8.746427842267925,0.5]
+PASS P353-21 前视图 up 恢复 +Z：[0,0,1]
+PASS P353-22 右视图方向 +X：[8.746427842267925,-5.355642430503351e-16,0.5000000000000006]
+PASS P353-23 等轴测方向走内核预设：[5.11456885667458,-5.796511370897853,4.591655085339661]
+PASS P353-24 标准视图只换方向、距离不变：8.746427842267945 → 8.746427842267925
+PASS P353-25 未知视图名返回 null
+PASS P353-26 预设不改 fov/投影（仍透视 45°）：{"fov":45,"projection":"perspective"}
+▶ D. fit 走宿主（内核 fitDistance）
+PASS P353-27 fit 轨道目标 = 包围盒中心：[15,0,0]
+PASS P353-28 fit 后距离有效：17.638600025831074
+PASS P353-29 fit 方向沿用 CAD 默认机位：[25.81460194583019,-10.814601945830184,8.786864080987021]
+▶ E. resize / DPR
+PASS P353-30 resize 后宿主宽度变化：902 → 602
+PASS P353-31 宿主尺寸与画布 CSS 尺寸一致：{"host":[602,465],"canvas":[602,465]}
+PASS P353-32 resize 后坐标轴仍贴左上 14px：{"left":14,"top":14,"right":106,"bottom":106,"size":92}
+PASS P353-33 窗口恢复后宿主宽度回原值：902 vs 902
+▶ F. 拾取
+PASS P353-34 曲线点选（覆盖层）命中："cv-1"
+PASS P353-35 实体 box 创建成功：{"ok":true,"bodyId":"body-1"}
+PASS P353-36 实体 provider 点选命中 bodyId：{"bodyId":"body-1","faceId":2,"triangleIndex":4,"distance":2.2395958699937695}
+PASS P353-37 点选带三角面索引（用于面号）：4
+PASS P353-38 实体拾取走 PickProvider（调用计数增长）：{"id":"cad3d-body","pickablesCalls":1,"resolveCalls":1,"resolveMisses":0,"lastHit":{"bodyId":"body-1","faceId":2,"triangleIndex":4,"distance":2.2395958699937695}}
+PASS P353-39 单击选中实体（语义不变）：["body-1"]
+PASS P353-40 Esc 取消实体选择（语义不变）
+PASS P353-41 实体隐藏写入会话：false
+PASS P353-42 隐藏实体不可拾取（provider pickables 过滤）：null
+PASS P353-43 恢复显示后可再拾取：{"bodyId":"body-1","faceId":2,"triangleIndex":4,"distance":2.2395958699937646}
+▶ G. Gumball（保留领域实现）
+PASS P353-44 选中实体显示 Gumball：true
+PASS P353-45 Gumball 外部目标语义保留：external
+PASS P353-46 Gumball X 轴可命中（领域 gizmo 未换）：{"axis":"x","kind":"translate"}
+▶ H. 剖切 / 显示 / 网格 / SDF
+PASS P353-47 剖切挂 1 个裁剪平面（宿主 renderer.localClippingEnabled）：{"localClippingEnabled":true,"planeCount":1,"materialCount":1,"planes":[{"normal":[0,0,1],"constant":0}]}
+PASS P353-48 剖切面挂到实体/结果材质：1
+PASS P353-49 关闭剖切清空裁剪平面：{"localClippingEnabled":true,"planeCount":0,"materialCount":0,"planes":[]}
+PASS P353-50 显示模式切到线框：{"mode":"wireframe","text":"显示：线框"}
+PASS P353-51 显示模式恢复着色
+PASS P353-52 工作平面网格显示（内核 createGrid）：{"present":true,"visible":true,"generation":1,"objectCount":1,"segmentCount":42,"name":"bio-cplane-grid","position":[0,0,0],"quaternion":[0,0,0,1]}
+PASS P353-53 网格隐藏生效：{"present":true,"visible":false,"generation":1,"objectCount":1,"segmentCount":42,"name":"bio-cplane-grid","position":[0,0,0],"quaternion":[0,0,0,1]}
+PASS P353-54 SDF 预览仍画在视口里：{"visible":true,"triangles":35292}
+▶ I. legacy 回退（?bioViewportHost=legacy）
+PASS P353-55 legacy 模式不建宿主：legacy
+PASS P353-56 legacy 无宿主句柄：{"renderer":null,"canvas":null}
+PASS P353-57 legacy 复用同一批 provider 实例（手动 build 一次）：{"id":"cad3d-bodies","owns":["bodies"],"kinds":["rebuild"],"built":true,"disposed":false,"buildCount":1,"updateCount":3,"skippedUpdates":0,"lastChangeKind":"rebuild"}
+PASS P353-58 legacy 曲线拾取仍工作：{"id":"cv-1","screen":{"x":559.5748099715404,"y":386.6188892010978},"pick":{"id":"cv-1","kind":"line","distance":7.459312410672059}}
+PASS P353-59 legacy 标准视图仍工作：top
+PASS P353-60 legacy 页面 0 pageerror
+▶ J. 宿主 dispose
+PASS P353-61 host.dispose 后 state.disposed=true
+PASS P353-62 dispose 摘掉画布
+PASS P353-63 dispose 释放全部 provider：2
+PASS P353-64 provider 所有权资源释放一次：1
+PASS P353-65 dispose 后注册 provider 被拒绝
+PASS P353-66 dispose 后 provider id 快照清空：{"before":["dispose-scene"],"after":[]}
+PASS P353-67 PickHit.faceIndex 透传给 provider（CAD 面号）：8
+▶ K. 页面错误
+PASS P353-68 主页面 0 pageerror
+PASS P353-69 主页面 0 非预期 console error
+SHOT p353-01-host-viewport.png
+
+P353 真机验收：PASS 71 / SKIP 0 / FAIL 0（共 71 + SKIP 0）

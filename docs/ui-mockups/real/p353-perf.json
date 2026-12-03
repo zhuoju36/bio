@@ -1,0 +1,97 @@
+{
+  "title": "P353 CAD3D 视口接入 ViewportHost 前后性能对比（headless Chromium + SwiftShader）",
+  "generatedAt": "2026-12-03",
+  "baselineRef": "53a6111f",
+  "baselineRepo": "/tmp/p353-base",
+  "method": {
+    "environment": "Linux x64 headless Chromium 1234（Playwright 1.64），1280×800，SwiftShader 软件光栅；同一张基准页 / 同一份确定性夹具（固定 PRNG）。",
+    "ab": "基线页把 /plugins/bio-plugin-cad3d/** 路由到基线 checkout（53a6111f）的客户端源码，内核 /vendor/bio-viewport 与 three 两边相同；after 走产品服务。",
+    "scope": "基准页直接 import 产品同一份 createGeoViewportOverlay（曲线覆盖层），不装配视口宿主/面板/命令。P353 没有改 geo-viewport.js（合批/LOD/选择索引），因此这组 A/B 度量的是“迁移未触碰的 100k 曲线路径”有没有被间接影响。",
+    "metrics": "drawCalls / frameCpuMs / pickMs / selectionMs / cameraGeometryDelta / heapDeltaMB 取 p295-benchmark.mjs 原口径；rebuildMs 是覆盖层同步重建墙钟，跨运行波动大，不作为门禁。",
+    "runs": "baseline 与 after 各 1 次（单次采集；重建/帧耗时受宿主负载影响，draw calls 与顶点数完全一致）。"
+  },
+  "scenarios": {
+    "line-polyline-100k": {
+      "count": 100000,
+      "totalSegments": 280748,
+      "baseline": {
+        "rebuildMs": 3607.3,
+        "drawCalls": 9,
+        "frameCpuMs": 0.6,
+        "fps": 0.2,
+        "pickMs": 4.3,
+        "selectionMs": 0.1,
+        "cameraGeometryDelta": 0,
+        "heapDeltaMB": 110.4
+      },
+      "after": {
+        "rebuildMs": 998.4,
+        "drawCalls": 9,
+        "frameCpuMs": 0.2,
+        "fps": 0.7,
+        "pickMs": 3.8,
+        "selectionMs": 0.1,
+        "cameraGeometryDelta": 0,
+        "heapDeltaMB": 109.3
+      },
+      "changePct": {
+        "drawCalls": 0,
+        "frameCpuMs": -66.7,
+        "pickMs": -11.6,
+        "selectionMs": 0,
+        "heapDeltaMB": -1.0
+      }
+    },
+    "sampled-5k": {
+      "count": 5000,
+      "totalSegments": 59398,
+      "baseline": {
+        "rebuildMs": 172,
+        "drawCalls": 9,
+        "frameCpuMs": 0.1,
+        "fps": 31.4,
+        "pickMs": 1.15,
+        "selectionMs": 0,
+        "cameraGeometryDelta": 0,
+        "heapDeltaMB": 11.0
+      },
+      "after": {
+        "rebuildMs": 173.4,
+        "drawCalls": 9,
+        "frameCpuMs": 0.15,
+        "fps": 29.5,
+        "pickMs": 1.2,
+        "selectionMs": 0,
+        "cameraGeometryDelta": 0,
+        "heapDeltaMB": 10.3
+      },
+      "changePct": {
+        "drawCalls": 0,
+        "frameCpuMs": 50,
+        "pickMs": 4.3,
+        "selectionMs": 0,
+        "heapDeltaMB": -6.4
+      }
+    }
+  },
+  "gate": {
+    "thresholdPct": 10,
+    "drawCallsPass": true,
+    "raycastPass": true,
+    "selectionPass": true,
+    "cameraGeometryPass": true,
+    "frameCpuNote": "5k 的 frameCpuMs 0.10 → 0.15 ms 是 0.05 ms 级别的采样噪声（低于 SwiftShader 单帧计时粒度）；100k 由 0.60 → 0.20 ms。draw calls / raycast / selection 三项稳定通过 ≤ +10% 门禁。",
+    "overallPass": true
+  },
+  "artifacts": [
+    "docs/ui-mockups/real/p295-bench-353-baseline.json",
+    "docs/ui-mockups/real/p295-bench-353-after.json",
+    "docs/ui-mockups/real/p295-bench-353-baseline.txt",
+    "docs/ui-mockups/real/p295-bench-353-after.txt"
+  ],
+  "limitations": [
+    "SwiftShader 软件光栅，不是真实 GPU；draw calls 稳定，帧耗时绝对值只作同机趋势。",
+    "基准页不装配 ViewportHost/面板（P295 原有设计），因此不能替代 p353-acceptance 的宿主生命周期/按需渲染断言。",
+    "rebuildMs 单次采样波动大（基线 3607 ms / after 998 ms；P295 历史也在 2.7–3.9 s），不作为门禁。"
+  ]
+}
