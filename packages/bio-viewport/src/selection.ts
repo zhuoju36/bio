@@ -280,43 +280,71 @@ export class SelectionStore {
     }
     this.filteredCount = filtered
 
+    // 每个选择项的键只算一次：`previousKeys` / `mergedKeys` 与数组逐位对齐，
+    // 后面的 added / removed / unchanged 全部复用它们。旧实现按项重算
+    // `keyOf` 且 removed 用 `merged.some(...)`，框选大批构件时是 O(P×M)，
+    // 10000→10000 要等 6 秒；这里降到 O(P+M)。
     const previous = this.current
-    const keys = new Map<string, number>()
-    previous.forEach((item, index) => keys.set(this.keyOf(item), index))
+    const keyOf = this.keyOf
+    const previousKeys: string[] = []
+    for (const item of previous) previousKeys.push(keyOf(item))
+
     let merged: ViewportSelectionItem[]
+    let mergedKeys: string[]
     if (mode === 'add') {
       merged = [...previous]
+      mergedKeys = [...previousKeys]
+      const keys = indexByKey(previousKeys)
       for (const item of next) {
-        if (keys.has(this.keyOf(item))) continue
-        keys.set(this.keyOf(item), merged.length)
+        const key = keyOf(item)
+        if (keys.has(key)) continue
+        keys.set(key, merged.length)
         merged.push(item)
+        mergedKeys.push(key)
       }
     } else if (mode === 'toggle') {
       merged = [...previous]
+      mergedKeys = [...previousKeys]
+      const keys = indexByKey(previousKeys)
       for (const item of next) {
-        const key = this.keyOf(item)
+        const key = keyOf(item)
         const position = keys.get(key)
         if (position === undefined) {
           keys.set(key, merged.length)
           merged.push(item)
+          mergedKeys.push(key)
           continue
         }
         merged.splice(position, 1)
+        mergedKeys.splice(position, 1)
         // 删除后右侧下标整体左移：重建索引，否则后续 toggle 会翻错项。
+        // 用已算好的键重建，避免再对整组选择项调一遍 `keyOf`。
         keys.clear()
-        merged.forEach((entry, index) => keys.set(this.keyOf(entry), index))
+        mergedKeys.forEach((entry, index) => keys.set(entry, index))
       }
     } else {
       merged = next
+      mergedKeys = next.map((item) => keyOf(item))
     }
 
-    const beforeKeys = new Set(previous.map((item) => this.keyOf(item)))
-    const added = merged.filter((item) => !beforeKeys.has(this.keyOf(item)))
-    const removed = previous.filter(
-      (item) => !merged.some((entry) => this.keyOf(entry) === this.keyOf(item)),
-    )
+    const beforeKeys = new Set(previousKeys)
+    const afterKeys = new Set(mergedKeys)
+    const added: ViewportSelectionItem[] = []
+    for (let index = 0; index < merged.length; index += 1) {
+      const item = merged[index]
+      const key = mergedKeys[index]
+      if (item === undefined || key === undefined) continue
+      if (!beforeKeys.has(key)) added.push(item)
+    }
+    const removed: ViewportSelectionItem[] = []
+    for (let index = 0; index < previous.length; index += 1) {
+      const item = previous[index]
+      const key = previousKeys[index]
+      if (item === undefined || key === undefined) continue
+      if (!afterKeys.has(key)) removed.push(item)
+    }
 
-    const unchanged = sameItemSequence(previous, merged, (item) => this.keyOf(item))
+    const unchanged = sameKeySequence(previousKeys, mergedKeys)
     if (unchanged) {
       // 集合没变：**不覆盖** `lastChange`。诊断里的"最近一次变化"应当是真实
       // 发生过的那次（例如点选），而不是随后 store 镜像同步的空操作——
@@ -391,20 +419,25 @@ export function createSelectionStore(options: SelectionStoreOptions = {}): Selec
   return new SelectionStore(options)
 }
 
-/** 两个选择项序列是否逐项相等（键 + 顺序）。 */
-function sameItemSequence(
-  left: readonly ViewportSelectionItem[],
-  right: readonly ViewportSelectionItem[],
-  keyOf: (item: ViewportSelectionItem) => string,
-): boolean {
+/**
+ * 两个选择项序列是否逐项相等（键 + 顺序）。
+ *
+ * 入参是 `apply()` 里已经算好的键数组：与逐项调 `keyOf` 判等完全同语义，
+ * 只是不再为比较重算一遍键。
+ */
+function sameKeySequence(left: readonly string[], right: readonly string[]): boolean {
   if (left.length !== right.length) return false
   for (let index = 0; index < left.length; index += 1) {
-    const a = left[index]
-    const b = right[index]
-    if (a === undefined || b === undefined) return false
-    if (keyOf(a) !== keyOf(b)) return false
+    if (left[index] !== right[index]) return false
   }
   return true
+}
+
+/** 键 → 下标索引（`add` / `toggle` 逐项查重用；重复键后写覆盖先写）。 */
+function indexByKey(keys: readonly string[]): Map<string, number> {
+  const index = new Map<string, number>()
+  keys.forEach((key, position) => index.set(key, position))
+  return index
 }
 
 /** 主选中：kind 优先级高者优先，同级取最后加入的；没有优先级规则取最后一个。 */
