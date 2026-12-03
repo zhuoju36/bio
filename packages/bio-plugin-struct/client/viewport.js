@@ -559,6 +559,34 @@ export const viewportCommands = {
     return activeViewportCommands?.memberScreenPoint?.(id) ?? null
   },
   /**
+   * 任意世界点 → 画布内 CSS 像素（P358 验收探针，只读）。
+   *
+   * `memberScreenPoint` 只能拿构件中心；"从支座节点画到另一节点"需要精确点到
+   * 结点本身，所以补这条与拾取同一套相机/画布口径的投影入口。未挂载 / 畸形
+   * 坐标返回 `null`。
+   *
+   * @param {readonly number[]} point 世界坐标 [x,y,z]（米）
+   * @returns {{x:number, y:number}|null}
+   */
+  nodeScreenPoint(point) {
+    return activeViewportCommands?.nodeScreenPoint?.(point) ?? null
+  },
+  /**
+   * 相机控制的只读诊断快照（P358 验收用）。
+   *
+   * 直接读 `controls` 实例的**生效值**（渲染出来的映射/阻尼/速度/触摸），
+   * 不是纯函数里的期望值：验收要证明"写进 OrbitControls 的真是这套"。
+   * 同时给出 `modelRebuilds`（`rebuildModel` 被调用次数），用批量删除前后
+   * 的差值证明"重建次数是常数、不随 N 增长"（几何 + 文档两路各一次）。
+   *
+   * @returns {{mouseButtons: object, damping: boolean, screenSpacePanning: boolean,
+   *            zoomSpeed: number, rotateSpeed: number, panSpeed: number,
+   *            touches: object, drawing: boolean, modelRebuilds: number}|null}
+   */
+  controlsDiagnostics() {
+    return activeViewportCommands?.controlsDiagnostics?.() ?? null
+  },
+  /**
    * 「还原视图」（P304，视图页大按钮 / F4）：清附加显示并 fit all。
    *
    * @returns {{changed:boolean, fitted:boolean}} 未挂载视口时 `{changed:false, fitted:false}`
@@ -608,7 +636,7 @@ export const viewportCommands = {
  * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
  * 旧实例的卸载不能把新实例的命令抹掉）。
  *
- * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null, solidDiagnostics?: () => object|null, loadDiagnostics?: () => object|null, linkDiagnostics?: () => object|null}} commands
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null, solidDiagnostics?: () => object|null, loadDiagnostics?: () => object|null, linkDiagnostics?: () => object|null, nodeScreenPoint?: (point: readonly number[]) => {x:number,y:number}|null, controlsDiagnostics?: () => object|null}} commands
  * @returns {() => void}
  */
 function setViewportCommands(commands) {
@@ -5451,6 +5479,69 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * 世界点 → 画布 CSS 像素（P358 验收探针，只读）。
+     *
+     * 与 `memberScreenPointOf` 同一套相机/画布口径；用于把"支座节点 / 目标
+     * 节点"投影成可以真实点击的像素坐标。不改选择、不改相机。
+     */
+    const nodeScreenPointOf = (point) => {
+      if (!Array.isArray(point) || point.length !== 3) return null
+      const xyz = point.map((value) => Number(value))
+      if (!xyz.every(Number.isFinite)) return null
+      camera.updateMatrixWorld()
+      const projected = vec3(xyz).project(camera)
+      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return null
+      return {
+        x: ((projected.x + 1) / 2) * canvas.clientWidth,
+        y: ((1 - projected.y) / 2) * canvas.clientHeight,
+      }
+    }
+
+    /** `THREE.MOUSE.*` → 动作名（诊断用；未知值给 `null`）。 */
+    const mouseActionName = (value) => {
+      if (value === THREE.MOUSE.ROTATE) return 'rotate'
+      if (value === THREE.MOUSE.PAN) return 'pan'
+      if (value === THREE.MOUSE.DOLLY) return 'dolly'
+      if (value === null) return null
+      return `unknown:${String(value)}`
+    }
+
+    /** `THREE.TOUCH.*` → 动作名（诊断用；未知值给 `unknown:*`）。 */
+    const touchActionName = (value) => {
+      if (value === THREE.TOUCH.ROTATE) return 'rotate'
+      if (value === THREE.TOUCH.PAN) return 'pan'
+      if (value === THREE.TOUCH.DOLLY_PAN) return 'dolly-pan'
+      if (value === THREE.TOUCH.DOLLY_ROTATE) return 'dolly-rotate'
+      return `unknown:${String(value)}`
+    }
+
+    /**
+     * 相机控制的只读诊断（P358）：读 `controls` 的**生效值**。
+     *
+     * 为什么不回读 `createViewportControlsOptions()`：那只是"准备写入的值"，
+     * 宿主（ViewportHost）或别的路径可能覆盖它。验收要证明的是 OrbitControls
+     * 实例上真实生效的映射。
+     */
+    const controlsDiagnosticsSnapshot = () => ({
+      mouseButtons: {
+        left: mouseActionName(controls.mouseButtons.LEFT),
+        middle: mouseActionName(controls.mouseButtons.MIDDLE),
+        right: mouseActionName(controls.mouseButtons.RIGHT),
+      },
+      damping: controls.enableDamping === true,
+      screenSpacePanning: controls.screenSpacePanning === true,
+      zoomSpeed: controls.zoomSpeed,
+      rotateSpeed: controls.rotateSpeed,
+      panSpeed: controls.panSpeed,
+      touches: {
+        one: touchActionName(controls.touches?.ONE),
+        two: touchActionName(controls.touches?.TWO),
+      },
+      drawing: drawState.mode !== null,
+      modelRebuilds: modelRebuildCount,
+    })
+
     // ── 交互：工作平面落点读数（本阶段只显示，不绘制）──────────
     /** NDC → 工作平面上的世界点（场景米）；视线与平面平行时返回 undefined。 */
     const rayHitOnPlane = (ndc, plane) => {
@@ -8959,6 +9050,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       linkDiagnostics: linkDiagnosticsSnapshot,
       resultColorDiagnostics: resultColorDiagnosticsSnapshot,
       memberScreenPoint: (id) => memberScreenPointOf(id),
+      nodeScreenPoint: (point) => nodeScreenPointOf(point),
+      controlsDiagnostics: controlsDiagnosticsSnapshot,
       pickMemberAt: (x, y) => {
         const rect = canvas.getBoundingClientRect()
         if (!(rect.width > 0) || !(rect.height > 0)) return null
