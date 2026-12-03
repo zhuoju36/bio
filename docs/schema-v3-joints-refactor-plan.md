@@ -1,7 +1,7 @@
-# 文档模型 v3（joints 一等实体）重构计划
+# 文档模型 v7（joints 一等实体）重构计划
 
 > 状态：**已拍板，按阶段实施中**。决策见 §7.0。
-> 目标：把结构文档模型从"坐标内联"改为"结点（joints）一等实体 + 构件只存拓扑与属性"，
+> 目标：把结构文档模型从"坐标内联"改为"结点（joints）一等实体 + 构件只存拓扑与属性"（formatVersion 6 → 7），
 > 同时把"分析模型生成 + 映射表"固化为求解期契约。
 > 明确不含：NURBS 自由曲线/曲面与等几何分析（长期路线，本计划只预留扩展点）。
 
@@ -62,11 +62,11 @@
 | AI 工具（结构类） | 凡接受/返回构件几何的工具 schema 变化（保留坐标入参适配） |
 | 文档持久化 | `formatVersion` 升级；旧文档自动迁移 |
 
-## 3. 目标 schema（v3）
+## 3. 目标 schema（v7）
 
 ```ts
 ProjectDocument {
-  formatVersion: 3
+  formatVersion: 7
   joints: { id, coords: [x,y,z], name? }[]      // 唯一几何来源
   members: [
     { id, kind:'frame',   joints:[i,j], sectionId, materialId,
@@ -112,13 +112,13 @@ solve(document):
 - `/api/state` 去掉重复坐标（members 只带 nodeIds）+ gzip。
 - **Gate**：计数断言（一次编辑只派生一次）；100k 模型 `/api/state` ≤0.4 s（服务端）+ 传输 ≤3 MB。
 
-### Phase 1 — 契约层 v3 + 迁移 + 只读适配器
-- `document.ts` 增加 v3 类型；`validate-document.ts` 增加 v3 规则（引用完整性、零长、面退化、体块顶点数）。
-- `migrateV2ToV3(document)`：坐标 → joints（1 µm 合并，**按 v2 派生时的结点顺序分配 id**，保证与旧编号一致）；
+### Phase 1 — 契约层 v7 + 迁移 + 只读适配器
+- `document.ts` 增加 v7 类型；`validate-document.ts` 增加 v7 规则（引用完整性、零长、面退化、体块顶点数）。
+- `migrateV6ToV7(document)`：坐标 → joints（1 µm 合并，**按 v6 派生时的结点顺序分配 id**，保证与旧编号一致）；
   `member+end` → joint id；`Group.nodeRefs` → joint id；`isolatedNodes` → 无构件 joints；`nextId` 重算。
-- 只读适配器 `toV2View(documentV3)`：把 v3 投影回旧形状，供**尚未迁移**的代码与验收脚本使用（标 `@deprecated`）。
-- 打开旧文档自动迁移；保存写 v3；`formatVersion: 2` 只读兼容一个版本周期。
-- **Gate**：迁移对拍——同一 v2 文档迁移后，重新派生出的 IR `fingerprint`、结点数、单元数、荷载/支座数量与 v2 派生完全一致；全量测试通过。
+- 只读适配器 `toV6View(documentV7)`：把 v7 投影回旧形状，供**尚未迁移**的代码与验收脚本使用（标 `@deprecated`）。
+- 打开旧文档自动迁移；保存写 v7；`formatVersion 4|5|6` 只读兼容一个版本周期。
+- **Gate**：迁移对拍——同一 v6 文档迁移后，重新派生出的 IR `fingerprint`、结点数、单元数、荷载/支座数量与 v6 派生完全一致；全量测试通过。
 
 ### Phase 2 — 模型层（StructModelStore）
 - 结点操作：`addJoint / updateJoint / moveJoint / removeJoint / joinJoints / splitJoint`（引用完整性守卫 + 引用清单 + 一步撤销）。
@@ -129,12 +129,12 @@ solve(document):
 ### Phase 3 — 派生层
 - `derive` 从 joints 直接建分析结点，取消容差合并；元素细分产生 `an:<n>`；产出 §4 的映射表。
 - 结果哈希（`inputHash`/`fingerprint`）口径保持"对同一物理模型稳定"。
-- **Gate**：同一模型的 v2/v3 派生 IR 逐字段一致（对拍工具）；femrs 数值基准回归（静力/模态/屈曲/施工阶段）。
+- **Gate**：同一模型的 v6/v7 派生 IR 逐字段一致（对拍工具）；femrs 数值基准回归（静力/模态/屈曲/施工阶段）。
 
 ### Phase 4 — 服务与客户端
 - `/api/state` 由 joints 生成 nodes/members；响应**先保持旧形状**（内部用 joints，外部仍回 `nodes/members`），减少客户端改动。
 - 视口/面板/拾取改用 joint id 内部表示；`deriveNodes` 镜像退役（或降级为投影）。
-- **Gate**：画布/树/属性/表格/框选回归；113 个结构验收脚本不改也通过（依赖 Phase 1 的 v2 视图 + 旧响应形状）。
+- **Gate**：画布/树/属性/表格/框选回归；113 个结构验收脚本不改也通过（依赖 Phase 1 的 v6 视图 + 旧响应形状）。
 
 ### Phase 5 — AI 工具与验收脚本
 - 结构类 AI 工具 schema：新增 joint 引用（`jointIds`），旧 `points` 入参保留适配；手册重新生成（`pnpm run docs:ai-tools`）。
@@ -142,18 +142,18 @@ solve(document):
 - **Gate**：`check:ai-tools`、AI 工具测试、38 个断言 points 的脚本全部更新并通过。
 
 ### Phase 6 — 清理与文档
-- 删除 `toV2View` 适配器、`member+end` 锚点、`Group.nodeRefs`、`isolatedNodes` 遗留分支。
-- 新增 ADR（v3 决策、锚点模型、分析层映射契约）；更新 `AGENTS.md` 相关段落。
-- **Gate**：全量测试 + 全量验收 + 文档格式往返（v3 保存/重开）。
+- 删除 `toV6View` 适配器、`member+end` 锚点、`Group.nodeRefs`、`isolatedNodes` 遗留分支。
+- 新增 ADR（v7 决策、锚点模型、分析层映射契约）；更新 `AGENTS.md` 相关段落。
+- **Gate**：全量测试 + 全量验收 + 文档格式往返（v7 保存/重开）。
 
 ## 6. 风险与对策
 
 | 风险 | 对策 |
 |---|---|
-| 编号漂移（结果绑错构件） | 迁移时按 v2 派生顺序分配 joint id；Phase 1/3 各做一次全量对拍（fingerprint + 逐结点坐标） |
+| 编号漂移（结果绑错构件） | 迁移时按 v6 派生顺序分配 joint id；Phase 1/3 各做一次全量对拍（fingerprint + 逐结点坐标） |
 | 引用完整性漏洞 | 所有写入集中在 store 守卫；校验器兜底；每个操作配"悬空引用"测试 |
 | 迁移把本应分开的点合并 | 迁移报告列出合并组数与样本；提供 `--no-merge` 只读模式供复核 |
-| 113 个验收脚本大面积失败 | Phase 1 提供 v2 只读视图 + Phase 4 保持响应形状，脚本改动集中在 Phase 5 |
+| 113 个验收脚本大面积失败 | Phase 1 提供 v6 只读视图 + Phase 4 保持响应形状，脚本改动集中在 Phase 5 |
 | 并行分支冲突 | 重构期间冻结 struct 域其它改动，或按阶段开短分支 + 每日 rebase |
 | 编辑期数组复制开销 | 复用 P2/P3 的批量原语；joints/members 数组按需复制，避免逐根 `replaceById` |
 | AI 工具契约破坏 | 保留坐标入参适配层，schema 只增不改；手册与测试同步 |
@@ -192,7 +192,7 @@ solve(document):
 
 ## 8.1 新增 Phase 7：对外接口简化（文档改造完成后）
 
-在 Phase 0–6 全部完成、v3 成为唯一文档格式之后，再单独做一轮**对外契约简化**：
+在 Phase 0–6 全部完成、v7 成为唯一文档格式之后，再单独做一轮**对外契约简化**：
 - \`/api/state\` 的 \`members\` 去掉重复的 \`from/to\`（坐标只随 \`nodes\` 下发一次），响应体积可降约 10 MB/100k；
 - 编辑端点与 AI 工具直接接受/返回 \`joints\` / \`jointIds\`（坐标入参保留为兼容捷径）；
 - S2K 导出直接用 joints 表；DXF 导入的吸附报告进入响应；
@@ -202,11 +202,11 @@ solve(document):
 
 ## 9. 成功判据
 
-- 迁移对拍：v2 文档迁移后 fingerprint/结点/单元/求解结果逐字段一致；
+- 迁移对拍：v6 文档迁移后 fingerprint/结点/单元/求解结果逐字段一致；
 - 编辑：10 万构件改 1 根 <100 ms；删/改 1000 根 ≤ 一次派生（约 2 s）；
 - 显示：打开模型**零 IR 派生**，`/api/state` ≤0.4 s（100k），传输 ≤3 MB（gzip）；
 - 346 个结构测试与 113 个结构验收脚本全部通过；
-- v3 保存/重开往返稳定，旧 v2 文档可只读打开并提示升级。
+- v7 保存/重开往返稳定，旧 v6 文档可只读打开并提示升级。
 
 ## 10. 本计划不做
 
