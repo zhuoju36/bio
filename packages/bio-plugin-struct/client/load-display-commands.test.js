@@ -237,7 +237,7 @@ test('五条命令：tab/group/order 固定，「显示荷载」组独立', () =
       ['struct.load.display.point', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 60],
       ['struct.load.display.frame', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 61],
       ['struct.load.display.surface', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 62],
-      ['struct.load.display.case', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 63],
+      ['struct.load.display.case', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 59],
       ['struct.load.display.direction', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 64],
     ],
   )
@@ -353,9 +353,9 @@ test('方向下拉：四个选项（全部 / 重力 / 全局轴 / 局部轴）�
   assert.equal(command.selected(), 'all')
   assert.equal(loadDirectionFilterLabel('all'), zh('struct.load.display.direction.all'))
   assert.equal(loadDirectionFilterLabel('bogus'), zh('struct.load.display.direction.all'))
-  assert.equal(titleOf(command), zh('struct.load.display.direction', {
-    direction: zh('struct.load.display.direction.all'),
-  }))
+  // 标题不带当前值：tooltip 由 bio-ui 拼成「方向（当前：全部方向）」，
+  // 标题里再写一次当前值就会重复。
+  assert.equal(titleOf(command), zh('struct.load.display.direction-title'))
 
   command.select('gravity')
   assert.equal(store.loadDirectionFilter, 'gravity')
@@ -378,7 +378,7 @@ test('i18n：英文下五个命令标题都来自词条（不留半句中文）'
     assert.equal(titleOf(byId(commands, 'struct.load.display.frame')), 'Show frame loads')
     assert.equal(titleOf(byId(commands, 'struct.load.display.surface')), 'Show surface loads')
     assert.match(String(titleOf(byId(commands, 'struct.load.display.case'))), /^Load case:/)
-    assert.match(String(titleOf(byId(commands, 'struct.load.display.direction'))), /^Direction:/)
+    assert.equal(titleOf(byId(commands, 'struct.load.display.direction')), 'Direction')
     assert.equal(byId(commands, 'struct.load.display.case').groupLabel(), 'Show loads')
   } finally {
     setLocale('zh-CN')

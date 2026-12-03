@@ -23,11 +23,12 @@
  *   / `gravity` 重力 / `global` 全局轴 / `local` 局部轴。过滤逻辑在
  *   `loads.js` 的纯函数 `loadDisplayAllowed`，视口与单测共用。
  *
- * ## 标题里带当前值
+ * ## 标题与 tooltip
  *
- * 两个下拉的标题是 `选择工况：恒载` / `方向：全部方向`：标题参与注册器的
- * "标题变了才重注册"比较，值一变功能区按钮文字立刻更新（与结果页「放大」
- * 下拉同一套机制），不依赖额外的 `refresh()` 时机。
+ * 下拉按钮文字由 bio-ui 直接取**选中项标签**（`全部方向` / `恒载 · 工况`），
+ * 不靠标题携带当前值。工况标题仍带当前值（`选择工况：恒载`，无选中时兜底）；
+ * 方向标题只写「方向」——tooltip 由 bio-ui 组装成 `标题（当前：选中项）`，
+ * 标题里再写一次当前值就会出现「方向：全部方向（当前：全部方向）」的重复。
  */
 import { t } from './i18n.js'
 import {
@@ -192,7 +193,8 @@ export function createLoadDisplayCommands({ store, report = () => {}, api } = {}
   }
 
   const caseCommand = {
-    ...base('struct.load.display.case', 63, ICONS.case),
+    // 59：排在三个开关（60/61/62）之前——用户先选工况，再看显示哪几类荷载。
+    ...base('struct.load.display.case', 59, ICONS.case),
     kind: 'dropdown',
     title: () =>
       t('struct.load.display.case', {
@@ -223,10 +225,9 @@ export function createLoadDisplayCommands({ store, report = () => {}, api } = {}
   const directionCommand = {
     ...base('struct.load.display.direction', 64, ICONS.direction),
     kind: 'dropdown',
-    title: () =>
-      t('struct.load.display.direction', {
-        direction: loadDirectionFilterLabel(store.loadDirectionFilter),
-      }),
+    // 静态标题：按钮文字来自选中项标签，tooltip 由 bio-ui 拼成
+    // `方向（当前：全部方向）`——只出现一次当前值，不再重复。
+    title: () => t('struct.load.display.direction-title'),
     options: () =>
       LOAD_DIRECTION_FILTERS.map((value) => ({
         value,
