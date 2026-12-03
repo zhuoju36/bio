@@ -263,7 +263,7 @@ test('auto：共享节点上还有未选中的连接 → 只改选中构件的�
   ])
 })
 
-test('auto：整个模型（all: true）平移 = 每个坐标簇整体移动，link / 刚性连接 / 锚点 / 组引用一起走', () => {
+test('auto：整个模型（all: true）平移 = 每个 joint 整体移动，link / 刚性连接 / 结点 / 组引用一起走', () => {
   const store = StructModelStore.from(richDocument())
   const result = store.transformSelection(translate({ all: true }, [0, 0, 1]))
   assert.deepEqual(result.counts, {
@@ -272,7 +272,10 @@ test('auto：整个模型（all: true）平移 = 每个坐标簇整体移动，l
     points: 6,
     links: 1,
     rigidLinks: 1,
-    isolatedNodes: 2,
+    // v7：孤立结点 = 没有任何构件引用的 joint。richDocument 的 (0,0,4) 上有
+    // 构件端点（不是落单的孤立锚点），迁移后它只是普通 joint，所以这里只有
+    // (9,9,9) 一个孤立结点——v6 的"重复孤立锚点"不再是独立实体。
+    isolatedNodes: 1,
     groupRefs: 2,
     splitNodes: 0,
     mergedNodes: 0,
@@ -285,10 +288,7 @@ test('auto：整个模型（all: true）平移 = 每个坐标簇整体移动，l
     [0, 0, 5],
     [6, 0, 5],
   ])
-  assert.deepEqual(store.isolatedNodes(), [
-    [0, 0, 5],
-    [9, 9, 10],
-  ])
+  assert.deepEqual(store.isolatedNodes(), [[9, 9, 10]])
   // Group.nodeRefs 是坐标引用：坐标变了不重写就会悬空（P7.4 的 warning）。
   assert.deepEqual(store.getGroup(8)?.nodeRefs, [
     [0, 0, 5],
@@ -567,15 +567,17 @@ test('linkIds 也接受刚性连接 id；linked 下两端共享节点的构件�
 
 /* ───────────────────────────── 撤销与回滚 ───────────────────────────── */
 
-test('撤销 / 重做：一步撤销逐字段回到调用前，重做复用同一条命令', () => {
+test('撤销 / 重做：一步撤销逐字段回到调用前（含 joint id），重做复用同一条命令', () => {
   const store = StructModelStore.from(richDocument())
-  const before = store.snapshot()
+  // v7 文档才是真相：v6 快照会把"同坐标孤立锚点"重新投影成一条重复条目，
+  // 逐字段比较必须比 v7（joints / nextJointId / interiorJoints 都在里面）。
+  const before = structuredClone(store.documentV7())
   store.transformSelection(translate({ all: true }, [1, 2, 3]))
-  assert.notDeepEqual(store.snapshot(), before)
+  assert.notDeepEqual(store.documentV7(), before)
   assert.equal(store.commands.size, 1, '一次变换 = 一条命令')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.snapshot(), before, '撤销后文档逐字段回到调用前')
+  assert.deepEqual(store.documentV7(), before, '撤销后 v7 文档逐字段回到调用前')
   assert.equal(store.redo(), true)
   assert.deepEqual(memberPoints(store, 2), [
     [1, 2, 7],
