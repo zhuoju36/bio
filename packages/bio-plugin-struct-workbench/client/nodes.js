@@ -119,15 +119,21 @@ export function memberPoints(member) {
 }
 
 /**
- * 派生结点表。
+ * 派生结点表 + 合并键索引（内部实现）。
+ *
+ * `byKey` 就是合并循环里**本来就在维护**的 `Map<nodeKey, node>`：直接返回，
+ * 不额外遍历。端点锚点查询据此把"每次全表扫一遍"降成"只扫该结点上的构件"。
  *
  * @param {object | null | undefined} document
  * @returns {{ nodes: Array<{
  *   id: number, point: readonly [number, number, number],
  *   memberIds: number[], supportIds: number[], linkIds: number[]
+ * }>, byKey: Map<string, {
+ *   id: number, point: readonly [number, number, number],
+ *   memberIds: number[], supportIds: number[], linkIds: number[]
  * }> }}
  */
-export function deriveNodes(document) {
+function deriveNodeIndex(document) {
   const nodes = []
   const byKey = new Map()
 
@@ -191,9 +197,21 @@ export function deriveNodes(document) {
     if (!node.supportIds.includes(supportId)) node.supportIds.push(supportId)
   }
 
-  return { nodes }
+  return { nodes, byKey }
 }
 
+/**
+ * 派生结点表（公开形状：`{ nodes }`；`byKey` 是查询用的内部索引，不外泄）。
+ *
+ * @param {object | null | undefined} document
+ * @returns {{ nodes: Array<{
+ *   id: number, point: readonly [number, number, number],
+ *   memberIds: number[], supportIds: number[], linkIds: number[]
+ * }> }}
+ */
+export function deriveNodes(document) {
+  return { nodes: deriveNodeIndex(document).nodes }
+}
 /**
  * 派生结点按**文档对象身份**缓存（P2 性能）。
  *
@@ -202,10 +220,32 @@ export function deriveNodes(document) {
  * **新的深副本**（store 的 `document()`），旧文档对象被整体替换，所以按对象身份
  * 缓存即可随快照自然失效，不需要版本号，也不会读到大模型上"改了一半"的共享数组。
  *
- * 非对象输入（`null` / `undefined`）不缓存，直接交给 `deriveNodes` 处理：
+ * 缓存条目同时保存公开结果（`result`）与查询索引（`byKey`），两者出自同一次
+ * 遍历：端点锚点查询不需要再建第二张表。
+ *
+ * 非对象输入（`null` / `undefined`）不缓存，直接交给 `deriveNodeIndex` 处理：
  * 畸形输入按本文件头的约定不抛异常。
  */
 const derivedNodesCache = new WeakMap()
+
+/**
+ * 取（必要时建立）一份文档的派生结点缓存条目。
+ *
+ * @param {object | null | undefined} document
+ * @returns {{ result: { nodes: Array<object> }, byKey: Map<string, object> }}
+ */
+function cachedNodeIndex(document) {
+  if (document === null || typeof document !== 'object') {
+    const { nodes, byKey } = deriveNodeIndex(document)
+    return { result: { nodes }, byKey }
+  }
+  const cached = derivedNodesCache.get(document)
+  if (cached !== undefined) return cached
+  const { nodes, byKey } = deriveNodeIndex(document)
+  const entry = { result: { nodes }, byKey }
+  derivedNodesCache.set(document, entry)
+  return entry
+}
 
 /**
  * 按文档身份缓存 `deriveNodes(document)` 的结果；同一份文档只派生一次。
@@ -216,12 +256,20 @@ const derivedNodesCache = new WeakMap()
  * @returns {{ nodes: Array<object> }}
  */
 export function derivedNodesOf(document) {
-  if (document === null || typeof document !== 'object') return deriveNodes(document)
-  const cached = derivedNodesCache.get(document)
-  if (cached !== undefined) return cached
-  const result = deriveNodes(document)
-  derivedNodesCache.set(document, result)
-  return result
+  return cachedNodeIndex(document).result
+}
+
+/**
+ * 结点合并键 → 结点（与 `derivedNodesOf` 读同一份缓存条目，不额外遍历）。
+ *
+ * 只给"已知一个物理点、要问它上面挂了什么"的查询用（端点锚点）。返回的 Map
+ * 只读：结点表在文档对象存活期间不变。
+ *
+ * @param {object | null | undefined} document
+ * @returns {Map<string, object>}
+ */
+export function nodesByKeyOf(document) {
+  return cachedNodeIndex(document).byKey
 }
 
 /** 构件 id → 构件（按文档身份缓存；同 id 保留第一个）。 */
@@ -270,36 +318,10 @@ export function endpointPointOf(member, end) {
   return readPoint(end === 'j' ? anchors[anchors.length - 1] : anchors[0])
 }
 
-/** 结点键 → `(member, end)` 锚点桶（按文档身份缓存）。 */
-const endpointAnchorsCache = new WeakMap()
-
-/** 一次遍历全部构件建立锚点索引；桶内按 member id 升序、同 id `i` 在前。 */
-function buildEndpointAnchors(document) {
-  const byKey = new Map()
-  for (const member of asArray(document?.members)) {
-    const id = finiteNumber(member?.id)
-    if (id === undefined || !Number.isInteger(id) || id <= 0) continue
-    for (const end of /** @type {const} */ (['i', 'j'])) {
-      const endpoint = endpointPointOf(member, end)
-      if (endpoint === undefined) continue
-      const key = nodeKey(endpoint)
-      let bucket = byKey.get(key)
-      if (bucket === undefined) {
-        bucket = []
-        byKey.set(key, bucket)
-      }
-      bucket.push({ member, end })
-    }
-  }
-  for (const bucket of byKey.values()) {
-    // 只排序一次（查询时只复制桶）。成员 id 唯一，稳定排序保证同 id 同端的
-    // 文档顺序不变——与旧实现"全表扫描后再 sort"逐项一致。
-    bucket.sort((left, right) => {
-      if (left.member.id !== right.member.id) return left.member.id - right.member.id
-      return left.end === right.end ? 0 : left.end === 'i' ? -1 : 1
-    })
-  }
-  return byKey
+/** 端点锚点的排序规则：member id 升序，同 id 时 `i` 在前。 */
+function compareAnchors(left, right) {
+  if (left.member.id !== right.member.id) return left.member.id - right.member.id
+  return left.end === right.end ? 0 : left.end === 'i' ? -1 : 1
 }
 
 /**
@@ -309,15 +331,24 @@ function buildEndpointAnchors(document) {
  * 应选 `member id` 最小的那个端点）；零长度构件的 i/j 坐标相同，两个锚点会
  * 同时出现，按 i 在前。
  *
- * ## 为什么按文档缓存整张索引
+ * ## 为什么不再全表扫
  *
- * 功能区一次 `refresh` 会把"选中节点 → 端点"问 6 次，每次都全表扫 10 万构件。
- * 这里一次遍历建 `Map<pointKey, anchors[]>`、按文档身份缓存；查询只做一次
- * `nodeKey` + Map 查找。
+ * 旧实现每次查询都遍历 10 万构件重算端点，首次约 480 ms；而 `deriveNodeIndex`
+ * 为了建结点表**已经**遍历过同样的构件、维护了 `Map<nodeKey, node>`，每个结点
+ * 的 `memberIds` 正好是"挂在这个物理点上的构件"。这里直接查那张索引：
+ * `nodeKey(point)` → `byKey.get(key)` → 只扫该结点上的构件，单点查询
+ * O(该结点上的构件数)。
  *
- * 返回**桶数组的副本**（元素仍是同一批 anchor 对象）：保持旧契约"每次返回新
- * 数组"，调用方排序 / 截断不会污染缓存。非法 point 或 `nodeKey` 抛错（容差
- * 非法）时返回 `[]`，不抛异常。
+ * ## 为什么"构件的 i/j 端点一定是派生结点"
+ *
+ * `memberAnchorPoints` 的两种来源都被 `memberPoints` 覆盖：显式 `points` 原样
+ * 参与合并；缺 `points` 的体块回退到 `vertices[0]` / `vertices[last]`，而体块的
+ * 全部 `vertices` 也参与合并。所以端点的 `nodeKey` 一定能在这张表里查到，
+ * 不需要保留任何全表回退路径。
+ *
+ * 返回**新数组**（每次查询都新建）：调用方排序 / 截断不会污染任何缓存。非法
+ * point 或 `nodeKey` 抛错（容差非法）时返回 `[]`，不抛异常；结点上某个构件的
+ * 端点读不到坐标（畸形 `points`）时跳过它，也不抛异常。
  *
  * @param {object | null | undefined} document
  * @param {readonly number[] | null | undefined} point
@@ -332,18 +363,27 @@ export function endpointAnchorsAt(document, point) {
   } catch {
     return []
   }
-  let byKey
-  if (document !== null && typeof document === 'object') {
-    byKey = endpointAnchorsCache.get(document)
-    if (byKey === undefined) {
-      byKey = buildEndpointAnchors(document)
-      endpointAnchorsCache.set(document, byKey)
+  const node = nodesByKeyOf(document).get(key)
+  if (node === undefined) return []
+  const memberById = membersById(document)
+  const anchors = []
+  for (const memberId of node.memberIds) {
+    // 旧实现只收正整数 id 的构件；派生结点表按"有限数"收 id，这里再收一次口，
+    // 0 / 负数 / 字符串 / 小数 id 不参与（与 `membersById` 的契约一致）。
+    if (!Number.isInteger(memberId) || memberId <= 0) continue
+    const member = memberById.get(memberId)
+    if (member === undefined) continue
+    for (const end of /** @type {const} */ (['i', 'j'])) {
+      const endpoint = endpointPointOf(member, end)
+      if (endpoint === undefined) continue
+      if (nodeKey(endpoint) !== key) continue
+      anchors.push({ member, end })
     }
-  } else {
-    byKey = buildEndpointAnchors(document)
   }
-  const bucket = byKey.get(key)
-  return bucket === undefined ? [] : [...bucket]
+  // `memberIds` 是"首次出现"的文档顺序，不是 id 顺序：这里统一排序，输出与
+  // 旧的"全表扫描后再 sort"逐项一致。
+  anchors.sort(compareAnchors)
+  return anchors
 }
 
 /** 按 id 找结点；id 非有限或找不到时返回 `undefined`（界面据此显示"不在视图中"）。 */
