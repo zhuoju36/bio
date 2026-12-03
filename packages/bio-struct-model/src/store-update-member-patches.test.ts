@@ -19,13 +19,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
   FrameSectionDef,
   MaterialDef,
   ProjectDocument,
   SurfaceSectionDef,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { MemberV7Patch } from './store.ts'
@@ -52,7 +54,7 @@ const SLAB_SECTION: SurfaceSectionDef = { id: 3, name: '楼板 150', params: { t
 const C30: MaterialDef = { id: 1, name: 'C30', kind: 'concrete', E: 3e10 }
 
 /** 21 根可派生框架；前 20 根是批量目标，第 21 根用来证明"未列出的构件不动"。 */
-function batchDocument(): ProjectDocument {
+function batchDocumentV6(): ProjectDocument {
   const members: DocumentMember[] = []
   for (let id = 1; id <= 21; id++) {
     members.push({
@@ -112,6 +114,11 @@ function errorMessage(run: () => void): string {
     return (error as Error).message
   }
   return ''
+}
+
+/** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
+function batchDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(batchDocumentV6()).document
 }
 
 test('批量补丁：20 根只改给定字段、其余构件不动，一次撤销后 deepEqual 改前', () => {

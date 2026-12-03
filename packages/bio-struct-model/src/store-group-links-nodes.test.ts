@@ -20,6 +20,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
+  documentV7FromV6Shape,
   CONVENTIONS,
   FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
@@ -31,6 +32,7 @@ import type {
   GroupV7,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
@@ -53,7 +55,7 @@ function frame(id: number, x: number): DocumentMember {
   }
 }
 
-function baseDocument(): ProjectDocument {
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -136,6 +138,11 @@ function errorMessage(run: () => void): string {
 }
 
 /* ────────────────────── 1. 一步撤销的三类成员 ────────────────────── */
+
+/** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
 
 test('assign：2 构件 + 1 连接 + 2 节点 = 一条撤销步，undo 全部回退、redo 全部恢复', () => {
   const store = createStore()

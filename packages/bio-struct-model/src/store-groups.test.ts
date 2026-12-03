@@ -21,8 +21,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import {
+  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import {
@@ -33,7 +36,7 @@ import {
 const SECTION = { id: 4, name: '梁 300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const MATERIAL = { id: 5, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
-function baseDocument(): ProjectDocument {
+function baseDocumentV6(): ProjectDocument {
   const frame = (id: number, x: number): DocumentMember => ({
     id,
     kind: 'frame',
@@ -94,6 +97,11 @@ function memberCount(store: StructModelStore, groupId: number): number {
 }
 
 /* ────────────────────── 1. 建组 + 批量加入 ────────────────────── */
+
+/** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
 
 test('addGroupV7 接受 explicit；批量写去重升序 groupIds，且是一条撤销步', () => {
   const store = createStore()

@@ -23,7 +23,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  documentV7FromV6Shape,
+  FORMAT_VERSION,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMemberV7,
   DocumentRigidLink,
@@ -31,6 +35,7 @@ import type {
   Group,
   LoadPattern,
   ProjectDocument,
+  ProjectDocumentV7,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
@@ -65,7 +70,7 @@ function frame(id: number, points: readonly (readonly [number, number, number])[
 }
 
 /** 门式刚架：两根柱 + 一根梁，柱顶 / 梁端共享坐标 (0,0,4) 与 (6,0,4)。 */
-function portalDocument(): ProjectDocument {
+function portalDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -101,8 +106,13 @@ function portalDocument(): ProjectDocument {
   }
 }
 
+/** v7 夹具：构造器直接产 joints，本文件不再依赖打开迁移。 */
+function portalDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(portalDocumentV6()).document
+}
+
 /** 带支座 / 荷载 / 编组 / 连接的文档（每个副本都该带走一份对应的附属对象）。 */
-function furnishedDocument(): ProjectDocument {
+function furnishedDocumentV6(): ProjectDocument {
   const support: Support = {
     id: 6,
     target: { kind: 'member-end', member: 2, end: 'j' },
@@ -129,7 +139,7 @@ function furnishedDocument(): ProjectDocument {
     },
   ]
   return {
-    ...portalDocument(),
+    ...portalDocumentV6(),
     nextId: 12,
     members: [
       { ...frame(1, [[0, 0, 0], [0, 0, 4]]), name: 'C1' },
@@ -178,6 +188,11 @@ function memberPoints(store: StructModelStore, id: number): readonly (readonly n
 }
 
 /** v7 里连接是 `members` 中 `kind: 'link'` 的条目。 */
+/** v7 夹具（带附属对象）。 */
+function furnishedDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(furnishedDocumentV6()).document
+}
+
 function linkMembersOf(store: StructModelStore): readonly DocumentMemberV7[] {
   return store.membersV7().filter((member) => member.kind === 'link')
 }
@@ -235,17 +250,19 @@ test('clone：新 id、原件不动、几何按偏移复制', () => {
 })
 
 test('clone：名称自动加「-副本」，并避让已存在的同名构件', () => {
-  const store = StructModelStore.from({
-    ...furnishedDocument(),
-    members: [
-      { ...frame(1, [[0, 0, 0], [0, 0, 4]]), name: 'B1' },
-      { ...frame(2, [[0, 0, 4], [6, 0, 4]]), name: 'B1' },
-    ],
-    supports: [],
-    groups: [],
-    patterns: [],
-    links: [],
-  })
+  const store = StructModelStore.from(
+    documentV7FromV6Shape({
+      ...furnishedDocumentV6(),
+      members: [
+        { ...frame(1, [[0, 0, 0], [0, 0, 4]]), name: 'B1' },
+        { ...frame(2, [[0, 0, 4], [6, 0, 4]]), name: 'B1' },
+      ],
+      supports: [],
+      groups: [],
+      patterns: [],
+      links: [],
+    }).document,
+  )
   store.cloneSelection(clone({ targets: { memberIds: [1] } }))
   // 已存在同名 B1-副本：加序号避让。
   const document = store.documentV7()
@@ -430,19 +447,21 @@ test('clone：只选连接且没有构件时，两端都不在副本集合 → �
 /* ─────────────────────────── clone：预检 / 错误 / 撤销 ─────────────────────────── */
 
 test('clone：未知 id / 空数组 / 刚性连接 / 非法变换都给可操作错误', () => {
-  const store = StructModelStore.from({
-    ...furnishedDocument(),
-    rigidLinks: [
-      {
-        id: 20,
-        positions: [
-          [0, 0, 4],
-          [6, 0, 4],
-        ],
-        dofs: 0b111,
-      } satisfies DocumentRigidLink,
-    ],
-  })
+  const store = StructModelStore.from(
+    documentV7FromV6Shape({
+      ...furnishedDocumentV6(),
+      rigidLinks: [
+        {
+          id: 20,
+          positions: [
+            [0, 0, 4],
+            [6, 0, 4],
+          ],
+          dofs: 0b111,
+        } satisfies DocumentRigidLink,
+      ],
+    }).document,
+  )
   assert.match(
     errorMessage(() => store.cloneSelection(clone({ targets: { memberIds: [999] } }))),
     /不存在的构件 999[\s\S]*当前构件 id/,
@@ -790,7 +809,7 @@ test('array：预览与执行同源，不写文档；参数非法抛同一条消
     count: 3,
   }
   const preview = previewArray(document, command)
-  assert.equal(document.members.length, 3, '预览不动传入的文档')
+  assert.equal(document.members.length, 4, '预览不动传入的文档（v7 里 Link 也在 members）')
   assert.deepEqual(preview.blocked, [])
   assert.deepEqual(preview.counts, {
     ...emptyCloneCounts(),

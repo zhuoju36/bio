@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
   MaterialDef,
@@ -72,7 +72,7 @@ function documentWith(
   members: readonly DocumentMember[],
   overrides: Partial<ProjectDocument> = {},
 ): ProjectDocumentV7 {
-  // 夹具仍用 v6 坐标写法，进产品前走一次真实迁移（v7 是唯一文档形状）。
+  // 夹具仍用 v6 坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -98,7 +98,7 @@ function documentWith(
     },
     ...overrides,
   }
-  return migrateV6ToV7(document).document
+  return documentV7FromV6Shape(document).document
 }
 
 function relative(actual: number | undefined, expected: number, label: string): void {

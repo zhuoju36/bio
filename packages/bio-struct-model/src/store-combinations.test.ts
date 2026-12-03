@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -11,6 +12,7 @@ import type {
   ProjectDocument,
   FrameSectionDef,
   Support,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
@@ -47,7 +49,7 @@ const SUPPORT: Support = {
 /**
  * 一份最小可派生文档：一根柱、一个恒载样式与一个活载样式、各自的单样式工况。
  */
-function baseDocument(): ProjectDocument {
+function baseDocumentV6(): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -131,6 +133,11 @@ function documentOf(store: StructModelStore): ReturnType<StructModelStore['docum
 }
 
 /* ─────────────────────────── 成功路径 ─────────────────────────── */
+
+/** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
 
 test('成功：3 条一次写入，命令栈只 +1，返回名字与入参顺序一致', () => {
   const store = StructModelStore.from(baseDocument())
