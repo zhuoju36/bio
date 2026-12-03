@@ -121,13 +121,17 @@ function testComparator(comparator: Comparator | 'any', version: ParsedVersion):
 /**
  * 判断版本是否落在范围内。
  *
- * 范围为空或非法时返回 `false`——**非法范围不当作"全部匹配"**，
- * 因为那会让一份写错的清单静默通过兼容性检查。
+ * 空范围或非法范围时返回 `false`——**空字符串不是通配**，非法范围也不当作
+ * "全部匹配"，因为那会让一份写错的清单静默通过兼容性检查。通配只认 `*`。
  */
 export function satisfies(version: string, range: string): boolean {
   const parsed = parseVersion(version)
   if (!parsed) return false
-  if (range.trim() === '' || range.trim() === '*') return true
+  // 空范围不是通配：`""` 是"没有写范围"，应显式失败而不是静默通过；
+  // 通配只认 `*`（`x`/`X` 在比较项里仍按 any 处理）。
+  const trimmedRange = range.trim()
+  if (trimmedRange === '') return false
+  if (trimmedRange === '*') return true
 
   const alternatives = range.split('||')
   for (const alternative of alternatives) {

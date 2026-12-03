@@ -41,7 +41,9 @@ test('范围匹配：比较符、布尔组合与通配', () => {
   assert.equal(satisfies('0.1.0', '<0.2.0'), true)
   assert.equal(satisfies('0.1.0', '0.1.0'), true)
   assert.equal(satisfies('0.1.0', '*'), true)
-  assert.equal(satisfies('0.1.0', ''), true)
+  // 空范围不是通配：没写范围就不能静默通过兼容性检查。
+  assert.equal(satisfies('0.1.0', ''), false)
+  assert.equal(satisfies('0.1.0', '   '), false)
 
   // 空格 = AND
   assert.equal(satisfies('0.1.5', '>=0.1.0 <0.2.0'), true)
