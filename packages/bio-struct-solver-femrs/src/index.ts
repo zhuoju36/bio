@@ -19,4 +19,5 @@
 export * from './module.ts'
 export * from './solver.ts'
 export * from './node-loader.ts'
+export * from './sidecar-client.ts'
 export * from './plugin.ts'

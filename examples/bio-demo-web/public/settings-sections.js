@@ -201,6 +201,10 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.python.numpyYes': '已就绪',
     'demo.settings.python.numpyNo': '未检测到',
     'demo.settings.python.refreshBtn': '刷新状态',
+    'demo.settings.python.installBtn': '下载/校验运行时',
+    'demo.settings.python.installing': '正在下载 Pyodide 运行时…',
+    'demo.settings.python.installed': 'Pyodide v{version} 已下载并校验通过。',
+    'demo.settings.python.installFailed': '下载失败：{message}',
     'demo.settings.python.clearCacheBtn': '清理默认缓存',
     'demo.settings.python.clearing': '正在清理默认缓存…',
     'demo.settings.python.cleared': '已清理默认缓存目录（{dir}）。',
@@ -389,6 +393,10 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.python.numpyYes': 'Available',
     'demo.settings.python.numpyNo': 'Not detected',
     'demo.settings.python.refreshBtn': 'Refresh status',
+    'demo.settings.python.installBtn': 'Download & verify runtime',
+    'demo.settings.python.installing': 'Downloading Pyodide runtime…',
+    'demo.settings.python.installed': 'Pyodide v{version} downloaded and verified.',
+    'demo.settings.python.installFailed': 'Download failed: {message}',
     'demo.settings.python.clearCacheBtn': 'Clear default cache',
     'demo.settings.python.clearing': 'Clearing default cache…',
     'demo.settings.python.cleared': 'Cleared default cache directory ({dir}).',
@@ -2748,6 +2756,16 @@ export function createPythonSandboxSection() {
       let disposed = false
       let busy = false
 
+      const installBtn = Button({
+        label: t('demo.settings.python.installBtn'),
+        variant: 'primary',
+        size: 'sm',
+        onClick: () => {
+          void installRuntime()
+        },
+      })
+      installBtn.element.dataset.role = 'python-sandbox-install'
+
       const refreshBtn = Button({
         label: t('demo.settings.python.refreshBtn'),
         variant: 'secondary',
@@ -2770,12 +2788,13 @@ export function createPythonSandboxSection() {
 
       const actions = doc.createElement('div')
       actions.className = 'bio-settings-statusline'
-      actions.append(refreshBtn.element, clearBtn.element)
+      actions.append(installBtn.element, refreshBtn.element, clearBtn.element)
 
       card.body.append(table, statusLine, hint, actions)
 
       const setBusy = (next) => {
         busy = next
+        installBtn.setDisabled(busy)
         refreshBtn.setDisabled(busy)
         clearBtn.setDisabled(busy)
       }
@@ -2848,6 +2867,96 @@ export function createPythonSandboxSection() {
         }
       }
 
+      const installRuntime = async () => {
+        if (busy || disposed) return
+        setBusy(true)
+        status.set({ text: t('demo.settings.python.installing'), tone: 'muted' })
+        try {
+          const response = await fetch('/api/python-sandbox/install', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ includeNumpy: true }),
+          })
+          if (disposed) return
+          if (!response.ok || !response.body) {
+            const payload = await response.json().catch(() => null)
+            const msg = payload?.error?.message ?? `HTTP ${response.status}`
+            status.set({
+              text: t('demo.settings.python.installFailed', { message: msg }),
+              tone: 'warn',
+            })
+            return
+          }
+          const reader = response.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          let sawTerminal = false
+          const handleFrame = (rawFrame) => {
+            let eventName = 'message'
+            const dataLines = []
+            for (const line of rawFrame.split(/\r?\n/)) {
+              if (line.startsWith('event:')) eventName = line.slice(6).trim()
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+            }
+            if (dataLines.length === 0) return
+            let parsed
+            try {
+              parsed = JSON.parse(dataLines.join('\n'))
+            } catch {
+              return
+            }
+            if (eventName === 'progress') {
+              status.set({
+                text: parsed?.detail || t('demo.settings.python.installing'),
+                tone: 'muted',
+              })
+            } else if (eventName === 'result') {
+              sawTerminal = true
+              if (parsed?.status) renderStatus(parsed.status)
+              status.set({
+                text: t('demo.settings.python.installed', { version: parsed?.version ?? '' }),
+                tone: 'ok',
+              })
+            } else if (eventName === 'error') {
+              sawTerminal = true
+              status.set({
+                text: t('demo.settings.python.installFailed', {
+                  message: parsed?.message ?? 'unknown error',
+                }),
+                tone: 'warn',
+              })
+            }
+          }
+          while (true) {
+            const { done, value } = await reader.read()
+            if (disposed) return
+            if (value) buffer += decoder.decode(value, { stream: true })
+            let sep = buffer.indexOf('\n\n')
+            while (sep !== -1) {
+              handleFrame(buffer.slice(0, sep))
+              buffer = buffer.slice(sep + 2)
+              sep = buffer.indexOf('\n\n')
+            }
+            if (done) break
+          }
+          if (buffer.trim() !== '') handleFrame(buffer)
+          if (!sawTerminal && !disposed) {
+            status.set({
+              text: t('demo.settings.python.installFailed', { message: 'SSE stream ended unexpectedly' }),
+              tone: 'warn',
+            })
+          }
+        } catch (error) {
+          if (disposed) return
+          status.set({
+            text: t('demo.settings.python.installFailed', { message: messageOf(error) }),
+            tone: 'warn',
+          })
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
       const clearCache = async () => {
         if (busy || disposed) return
         setBusy(true)
@@ -2886,6 +2995,7 @@ export function createPythonSandboxSection() {
 
       return () => {
         disposed = true
+        installBtn.destroy()
         refreshBtn.destroy()
         clearBtn.destroy()
         status.destroy()

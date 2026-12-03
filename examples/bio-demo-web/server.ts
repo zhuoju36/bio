@@ -30,7 +30,8 @@ import type {} from '@building-in-one/bio-plugin-steel-design'
 import { handleConcreteApi } from '@building-in-one/bio-plugin-concrete-design'
 import type { ConcreteDesignService } from '@building-in-one/bio-plugin-concrete-design'
 import type {} from '@building-in-one/bio-plugin-concrete-design'
-import PythonSandboxPlugin from '@building-in-one/bio-plugin-python-sandbox'
+import PythonSandboxPlugin, { installPyodideRuntime } from '@building-in-one/bio-plugin-python-sandbox'
+import { resolveFemrsSidecarBinary } from '@building-in-one/bio-struct-solver-femrs'
 import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sandbox'
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
 import { pluginContext } from '@building-in-one/bio-sdk'
@@ -988,6 +989,7 @@ const workbenchPythonBatchExecutor = createWorkbenchPythonBatchExecutor({
   capabilities: () => capabilities,
 })
 
+let pythonInstallInFlight = false
 const pythonSandboxCoordinator = createBuiltinPythonSandboxCoordinator({
   mount: async () => await host.use(PythonSandboxPlugin),
   getService: currentPythonSandbox,
@@ -3101,6 +3103,30 @@ async function handleRequest(
       return
     }
 
+    if (url.pathname === '/api/solver/sidecar') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/solver/sidecar 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const resolved = resolveFemrsSidecarBinary()
+      json(response, 200, {
+        ok: true,
+        sidecar: {
+          available: resolved.binaryPath !== null,
+          source: resolved.source,
+          binaryPath: resolved.binaryPath,
+          backend: resolved.binaryPath !== null ? 'native-sidecar' : 'wasm-fallback',
+        },
+      })
+      return
+    }
+
     if (url.pathname === '/api/python-sandbox/clear-cache') {
       if (request.method !== 'POST') {
         json(response, 405, {
@@ -3117,6 +3143,87 @@ async function handleRequest(
         profileId,
       })
       json(response, result.status, result.body)
+      return
+    }
+
+    if (url.pathname === '/api/python-sandbox/install') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/python-sandbox/install 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const statusCheck = pythonSandboxStatusResponse(currentPythonSandbox(), {
+        aiEnabled: capabilities.ai,
+        profileId,
+      })
+      if (statusCheck.status !== 200) {
+        json(response, statusCheck.status, statusCheck.body)
+        return
+      }
+      if (pythonInstallInFlight) {
+        json(response, 409, {
+          error: {
+            code: 'python-install-in-flight',
+            message: 'Pyodide 运行时正在下载中，请稍候完成。',
+          },
+        })
+        return
+      }
+      let rawBody: unknown = {}
+      try {
+        rawBody = await readJsonBody(request)
+      } catch {
+        rawBody = {}
+      }
+      const reqBody = isRecord(rawBody) ? rawBody : {}
+      const includeNumpy = reqBody['includeNumpy'] !== false
+
+      pythonInstallInFlight = true
+      const abortController = new AbortController()
+      request.on('close', () => {
+        if (!response.writableEnded) abortController.abort()
+      })
+
+      response.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+      })
+      const sendSse = (eventName: string, data: unknown): void => {
+        if (response.writableEnded) return
+        response.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`)
+      }
+
+      try {
+        const installed = await installPyodideRuntime({
+          version: statusCheck.body.status.version,
+          includeNumpy,
+          signal: abortController.signal,
+          onProgress: (progress) => sendSse('progress', progress),
+        })
+        const refreshed = currentPythonSandbox()?.getRuntimeStatus() ?? installed.status
+        sendSse('result', {
+          ok: true,
+          version: installed.version,
+          targetDir: installed.targetDir,
+          totalBytes: installed.totalBytes,
+          filesCount: installed.files.length,
+          status: refreshed,
+        })
+      } catch (error) {
+        sendSse('error', {
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        })
+      } finally {
+        pythonInstallInFlight = false
+        if (!response.writableEnded) response.end()
+      }
       return
     }
 
