@@ -103,7 +103,7 @@ function createHarness(
       : StructModelStore.from(document)
   const service: StructEditService = {
     // `snapshot()` 是浅拷贝，端点只读不写；需要改时走 store 的编辑方法。
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     // v7 编辑端点（joints）直接读 v7 文档；测试里同样只读，不复制。
     documentV7: () => store.documentV7(),
     edit: (mutate) => {

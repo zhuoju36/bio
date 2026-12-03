@@ -92,7 +92,7 @@ function baseDocument(): ProjectDocument {
 function createHarness(): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -317,7 +317,7 @@ test('transform：预览报出"会被拒绝"而不写文档', () => {
 })
 
 test('历史标签：移动 / 旋转 + 拆开节点数（与执行同源）', () => {
-  const document = baseDocument()
+  const document = StructModelStore.from(baseDocument()).documentV7()
   assert.equal(
     describeOperation(
       '/api/struct/transform',
@@ -350,7 +350,7 @@ test('历史标签：移动 / 旋转 + 拆开节点数（与执行同源）', ()
 function createV7Harness(): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)

@@ -43,7 +43,7 @@
 
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
-import type { ProjectDocument, StagedConstructionStage } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7, StagedConstructionStage } from '@building-in-one/bio-struct-analysis'
 import { stageRequest } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StageMutation, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -67,7 +67,7 @@ function requireAnalysis(deps: StructEditToolDeps): StructAnalysisService {
   return analysis
 }
 
-function documentOf(deps: StructEditToolDeps): ProjectDocument | undefined {
+function documentOf(deps: StructEditToolDeps): ProjectDocumentV7 | undefined {
   try {
     return requireAnalysis(deps).document()
   } catch {
@@ -394,29 +394,19 @@ function listGroupsTool(deps: StructEditToolDeps): ToolDescriptor {
       },
     },
     execute() {
-      const analysis = requireAnalysis(deps)
       const document = documentOf(deps)
       if (document === undefined) {
         throw new ToolDomainError('还没有打开项目文档：请先打开一个工作区，再读编组与施工阶段。')
       }
-      // 节点成员按 joint id 读 v7 文档（v6 投影的 nodeRefs 是坐标，会丢身份）。
-      const documentV7 =
-        typeof analysis.documentV7 === 'function' ? analysis.documentV7() : undefined
-      if (documentV7 === undefined) {
-        throw new ToolDomainError(
-          '当前宿主没有提供 v7 文档出口（documentV7）：编组节点成员按 joint id 引用，' +
-            '不能用 v6 坐标近似。请升级结构工作台插件。',
-        )
-      }
-      const v7GroupById = new Map(documentV7.groups.map((group) => [group.id, group] as const))
+      // v7：节点成员直接读组侧 `jointIds`（没有 v6 的坐标 `nodeRefs`）；Link 并入
+      // `members[kind:'link']`，构件数与连接数按 kind 分开计。
       const groups = document.groups.map((group) => {
-        const members = document.members.filter((member) =>
+        const groupMembers = document.members.filter((member) =>
           Array.isArray(member.groupIds) ? member.groupIds.includes(group.id) : false,
-        ).length
-        const links = (document.links ?? []).filter((link) =>
-          Array.isArray(link.groupIds) ? link.groupIds.includes(group.id) : false,
-        ).length
-        const jointIds = v7GroupById.get(group.id)?.jointIds ?? []
+        )
+        const members = groupMembers.filter((member) => member.kind !== 'link').length
+        const links = groupMembers.filter((member) => member.kind === 'link').length
+        const jointIds = group.jointIds ?? []
         const color: unknown = group.attributes?.['color']
         return {
           id: group.id,
@@ -690,19 +680,14 @@ function deleteGroupTool(deps: StructEditToolDeps): ToolDescriptor {
     },
     execute(args) {
       const before = documentOf(deps)
-      const memberCount =
+      const beforeMembers =
         before?.members.filter((member) =>
           Array.isArray(member.groupIds) ? member.groupIds.includes(args.id) : false,
-        ).length ?? 0
-      const linkCount =
-        (before?.links ?? []).filter((link) =>
-          Array.isArray(link.groupIds) ? link.groupIds.includes(args.id) : false,
-        ).length ?? 0
-      const beforeV7 =
-        typeof requireAnalysis(deps).documentV7 === 'function'
-          ? requireAnalysis(deps).documentV7?.()
-          : undefined
-      const nodeCount = beforeV7?.groups.find((group) => group.id === args.id)?.jointIds?.length ?? 0
+        ) ?? []
+      // v7：Link 也在 `members` 里（`kind:'link'`），构件数与连接数按 kind 分开计。
+      const memberCount = beforeMembers.filter((member) => member.kind !== 'link').length
+      const linkCount = beforeMembers.filter((member) => member.kind === 'link').length
+      const nodeCount = before?.groups.find((group) => group.id === args.id)?.jointIds?.length ?? 0
       const { value, recorded, session } = runEdit(
         deps,
         `删除编组 #${args.id}`,

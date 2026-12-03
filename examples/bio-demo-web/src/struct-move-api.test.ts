@@ -101,7 +101,7 @@ function baseDocument(): ProjectDocument {
 function createHarness(): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -260,7 +260,7 @@ test('members translate：拒绝时文档与撤销栈都不变（刚性连接锚
   delete (document as { isolatedNodes?: unknown }).isolatedNodes
   const store = StructModelStore.from(document)
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },

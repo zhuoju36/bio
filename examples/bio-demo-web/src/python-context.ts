@@ -28,7 +28,7 @@ import type {
   PythonSandboxService,
 } from '@building-in-one/bio-plugin-python-sandbox'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import { readWorkbenchDocument } from './current-document.ts'
 import type { DocumentSource } from './current-document.ts'
@@ -51,7 +51,7 @@ export const DEFAULT_PYTHON_UNITS: Readonly<Record<string, string>> = Object.fre
 
 /** `createWorkbenchPythonContextProvider` 所需的最小只读结构编排服务子集。 */
 export interface PythonContextAnalysisService {
-  readonly document?: () => ProjectDocument
+  readonly document?: () => ProjectDocumentV7
   readonly result?: () => AnalysisRun | undefined
   readonly stale?: boolean
   readonly analysisBlocked?: () => boolean
@@ -160,7 +160,7 @@ function sanitizeSelection(rawSelection: unknown): unknown {
   }
 }
 
-function resolveUnits(doc: ProjectDocument | undefined): Record<string, string> {
+function resolveUnits(doc: ProjectDocumentV7 | undefined): Record<string, string> {
   const units: Record<string, string> = { ...DEFAULT_PYTHON_UNITS }
   const rawUnits = safeCall(() => (doc as { readonly units?: unknown } | undefined)?.units)
   if (isPlainRecord(rawUnits)) {
@@ -184,6 +184,52 @@ function safeStringList(getter: () => unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string')
 }
 
+/**
+ * v7 里"孤立结点"没有独立数组：没有构件 / 支座 / 刚性连接 / 编组引用的 joint
+ * 就是孤立结点。Python 上下文沿用旧摘要里的 `isolatedNodes` 计数键，但按 v7
+ * 的事实现算（不再读已删除的 `document.isolatedNodes`）。
+ */
+function isolatedJointCount(doc: ProjectDocumentV7): number {
+  return safeCall(() => {
+    const joints = Array.isArray(doc.joints) ? doc.joints : []
+    const referenced = new Set<number>()
+    const note = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) if (typeof item === 'number') referenced.add(item)
+      } else if (typeof value === 'number') {
+        referenced.add(value)
+      }
+    }
+    for (const member of Array.isArray(doc.members) ? doc.members : []) {
+      if (member === null || typeof member !== 'object') continue
+      note((member as { readonly joints?: unknown }).joints)
+      note((member as { readonly interiorJoints?: unknown }).interiorJoints)
+    }
+    for (const support of Array.isArray(doc.supports) ? doc.supports : []) {
+      if (support !== null && typeof support === 'object') {
+        note((support as { readonly joint?: unknown }).joint)
+      }
+    }
+    for (const link of Array.isArray(doc.rigidLinks) ? doc.rigidLinks : []) {
+      if (link === null || typeof link !== 'object') continue
+      note((link as { readonly master?: unknown }).master)
+      note((link as { readonly slave?: unknown }).slave)
+    }
+    for (const group of Array.isArray(doc.groups) ? doc.groups : []) {
+      if (group !== null && typeof group === 'object') {
+        note((group as { readonly jointIds?: unknown }).jointIds)
+      }
+    }
+    let isolated = 0
+    for (const joint of joints) {
+      if (joint === null || typeof joint !== 'object') continue
+      const id = (joint as { readonly id?: unknown }).id
+      if (typeof id === 'number' && !referenced.has(id)) isolated += 1
+    }
+    return isolated
+  }) ?? 0
+}
+
 function safeNamedList(getter: () => unknown): string[] {
   const value = safeCall(getter)
   if (!Array.isArray(value)) return []
@@ -198,7 +244,7 @@ function safeNamedList(getter: () => unknown): string[] {
 }
 
 function buildDocumentSummary(
-  doc: ProjectDocument | undefined,
+  doc: ProjectDocumentV7 | undefined,
   service: PythonContextAnalysisService | undefined,
   session: PythonContextSession | undefined,
   profileId: string | undefined,
@@ -253,9 +299,15 @@ function buildDocumentSummary(
       materials: safeArrayLength(() => doc.materials),
       groups: safeArrayLength(() => doc.groups),
       supports: safeArrayLength(() => doc.supports),
-      links: safeArrayLength(() => doc.links),
+      // v7：Link 并入 members（`kind:'link'`），顶层 `links` 数组已删除。
+      links: safeArrayLength(() =>
+        Array.isArray(doc.members)
+          ? doc.members.filter((member) => member.kind === 'link')
+          : [],
+      ),
       rigidLinks: safeArrayLength(() => doc.rigidLinks),
-      isolatedNodes: safeArrayLength(() => doc.isolatedNodes),
+      // v7：没有 `isolatedNodes` 数组，按"没有被任何实体引用的 joint"现算。
+      isolatedNodes: isolatedJointCount(doc),
       patterns: safeArrayLength(() => doc.patterns),
       loadCases: safeArrayLength(() => doc.loadCases),
       loadCombinations: safeArrayLength(() => doc.loadCombinations),
@@ -271,7 +323,7 @@ function buildDocumentSummary(
 }
 
 function buildResultsSnapshot(
-  doc: ProjectDocument | undefined,
+  doc: ProjectDocumentV7 | undefined,
   service: PythonContextAnalysisService | undefined,
 ): unknown {
   if (doc === undefined || service === undefined) return null

@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { DocumentSession } from './current-document.ts'
@@ -23,14 +23,14 @@ import { buildWorkspace } from './model.ts'
 interface FakeWorkbench {
   readonly context: WorkbenchDocumentContext
   readonly derives: () => number
-  bump(nextDocument?: ProjectDocument): void
+  bump(nextDocument?: ProjectDocumentV7): void
 }
 
 /**
  * 替身工作台：`document()` 返回当前文档，`revision()` 是可控版本号，
  * `derivation()` 真的派生并计数（与生产工作台一样按调用方缓存）。
  */
-function fakeWorkbench(initial: ProjectDocument, revision: number): FakeWorkbench {
+function fakeWorkbench(initial: ProjectDocumentV7, revision: number): FakeWorkbench {
   let document = initial
   let current = revision
   let derives = 0
@@ -46,7 +46,7 @@ function fakeWorkbench(initial: ProjectDocument, revision: number): FakeWorkbenc
       },
     },
     derives: () => derives,
-    bump(nextDocument?: ProjectDocument): void {
+    bump(nextDocument?: ProjectDocumentV7): void {
       current += 1
       if (nextDocument !== undefined) document = nextDocument
     },

@@ -85,7 +85,7 @@ function sharedJointDocument(): ProjectDocument {
 function createHarness(): { readonly service: StructEditService; readonly store: StructModelStore } {
   const store = StructModelStore.from(sharedJointDocument())
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)

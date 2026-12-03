@@ -7,14 +7,12 @@ import type {
   NodalLoad,
   NodalLoadComponents,
   Point3,
-  ProjectDocument,
   ProjectDocumentV7,
   FrameSectionDef,
   SurfaceSectionDef,
   Support,
   SurfaceLoad,
 } from '@building-in-one/bio-struct-analysis'
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import { StructModelStore, parseSection } from '@building-in-one/bio-struct-model'
 import type { DerivationResult, StructMember, StructModel } from '@building-in-one/bio-struct-model'
 
@@ -1340,15 +1338,13 @@ export function listWorkspaces(): readonly WorkspaceInfo[] {
  */
 export interface WorkspaceModel {
   readonly info: WorkspaceInfo
-  /** 可以交给工作台打开的 v6 文档（编辑端点仍收 v6 形状）。 */
-  readonly document: ProjectDocument
   /**
-   * 同一份文档的 **v7 文档**（joints 一等实体）——显示路径的出口。
+   * 可以交给工作台打开的 **v7 文档**（joints 一等实体）。
    *
    * 由装配用的 `StructModelStore` 直接给出（它就是 v7 内部表示），不再做
-   * `toV6View` 投影；`/api/state.projectDocument` 下发它。
+   * v6 投影；编辑、求解、会话撤销与 `/api/state.projectDocument` 用同一份。
    */
-  readonly documentV7: ProjectDocumentV7
+  readonly document: ProjectDocumentV7
   /**
    * 来源版本（**当前装配恒为 undefined**）：装配出的工作区文档由仓库直接产出 v7，
    * 不存在"从旧版本打开"这件事。字段保留只是响应形状位。
@@ -1367,8 +1363,8 @@ export interface WorkspaceModel {
  * **v7**（内部唯一真相），`StructModelStore.from` 就是打开入口；{@link loadProjectDocument}
  * 那道版本门留给磁盘上的 v4 / v5 / v6 文件，装配路径不再把 v7 喂给它。
  *
- * `document` 字段仍是 v6 只读投影（编辑端点 / 求解 / 会话撤销与一批只读消费者
- * 仍按 v6 形状读几何）；显示路径用 {@link WorkspaceModel.documentV7}。
+ * `document` 字段就是仓库内部的 v7 文档（joints 一等实体）；编辑端点 / 求解 /
+ * 会话撤销 / 显示路径读同一份，不再为任何消费者做 v6 投影。
  *
  * 支座、荷载与组合都来自**文档 + 派生规则**：这里不再有第二份"边界条件"
  * 需要和文档手工同步，`analysis` 就是 `derived.model` 本身。
@@ -1395,17 +1391,8 @@ export function buildWorkspace(
 
   return {
     info: definition.info,
-    // 过渡：v6 只读投影——仅 design / 工作台旧消费者（编辑端点、求解、
-    // 会话撤销、保存路径）仍按 v6 形状读文档；显示路径一律用 `documentV7`。
-    // 来源是 analysis 的 legacy-view 子路径（不是公共 toV6View 出口，也不是 snapshot）。
-    //
-    // S2K 导出 / S2K 导入 / DXF 导入与 DXF 撤销点（P23）、DXF 导出（P27）都已
-    // 改为直接消费 / 记录 v7，**不再读这条投影**；这里的剩余消费者是工作台
-    // `document()` 的编辑端点、设计验算与磁盘保存路径，跨多个包，下一批统一
-    // 迁移后删除。
-    document: structuredClone(projectLegacyV6Document(store.documentV7())),
-    // v7 由装配仓库直接给出（内部唯一真相），避免再跑一次 v6 坐标合并。
-    documentV7: store.documentV7(),
+    // v7 由装配仓库直接给出（内部唯一真相），不再跑一次 v6 坐标合并。
+    document: store.documentV7(),
     store,
     derived,
     analysis: derived.model,

@@ -15,7 +15,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -129,7 +129,7 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   return {
     store,
     service: {
-      document: () => projectV6(store),
+      document: () => store.documentV7(),
       documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
@@ -147,7 +147,7 @@ function expectFailure(result: GroupBatchAssignResult, code: string): void {
   )
 }
 
-function memberOf(document: ProjectDocument, id: number) {
+function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
   return document.members.find((member) => member.id === id)
 }
 
@@ -335,7 +335,7 @@ test('按组赋值：文档不自洽时拒绝（不叠加在不自洽的模型�
   // 一个"读得到坏文档、写入口被调用就抛错"的替身：验证端点在写入前就拦下。
   let wrote = false
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => broken,
     documentV7: () => broken,
     edit: () => {
       wrote = true

@@ -37,7 +37,7 @@
  * 派生是纯函数，所以同一份文档的缓存命中与重算结果逐字相同。
  */
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivationResult, DerivationWarning } from '@building-in-one/bio-struct-model'
 
@@ -278,7 +278,7 @@ export function createDerivationCache(
     try {
       // 断言说明：调用方传的就是当前文档（`StructModelStore` 的派生入口本身
       // 接受 `unknown` 并自行校验）；缓存只保存与 IR 同源的那份引用，不改写它。
-      const entry = revisionCache.getOrDerive(key, document as ProjectDocument, derive)
+      const entry = revisionCache.getOrDerive(key, document as ProjectDocumentV7, derive)
       return summarizeDerivation(entry.derived)
     } catch (error) {
       failures.set(failureKeyOf(key), error instanceof Error ? error.message : String(error))

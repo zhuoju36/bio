@@ -515,7 +515,7 @@ function readDocumentV7(service: StructAnalysisService): {
     const document =
       (source as { readonly formatVersion?: unknown }).formatVersion === 7
         ? (source as unknown as ProjectDocumentV7)
-        : migrateV6ToV7(source).document
+        : migrateV6ToV7(source as unknown as ProjectDocument).document
     return { document, error: null }
   } catch (error) {
     return { document: null, error: messageOf(error) }

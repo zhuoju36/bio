@@ -4,7 +4,7 @@ import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-
 import type {
   AnalysisModel,
   CaseResult,
-  ProjectDocument,
+  ProjectDocumentV7,
   Provenance,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -20,7 +20,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 import { resolveCurrentDocument } from './current-document.ts'
-import { loadProjectDocument } from './document.ts'
+import { normalizeOpenDocument } from './document.ts'
 import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 import { endDisplacementsOf } from './end-displacements.ts'
 import type { SolvedElementEndDisplacements } from './end-displacements.ts'
@@ -55,7 +55,7 @@ import type { SerializedTimeHistories } from './time-history.ts'
  * 只接受非空字符串；坏文档按"没有声明"处理（参考工况只是结果面板的一行说明，
  * 缺了它会显示"未登记"，比丢掉整份结果好）。
  */
-function bucklingReferenceCaseOf(document: ProjectDocument): string | undefined {
+function bucklingReferenceCaseOf(document: ProjectDocumentV7): string | undefined {
   const loadCase = document.loadCases.find((candidate) => candidate.type === 'buckling')
   return loadCase !== undefined && loadCase.type === 'buckling'
     ? loadCase.spec.referenceCase
@@ -73,7 +73,7 @@ export interface SolveRequest {
    *
    * 给了它就忽略 `workspace`/`sections`：文档自己描述几何与荷载，
    * 再叠工作区的截面覆写只会产生一份"谁也没配置过"的混合输入。
-   * 版本门在 {@link loadProjectDocument} 里，不在 HTTP 层重复实现。
+   * 版本门在 {@link normalizeOpenDocument} 里，不在 HTTP 层重复实现。
    */
   readonly document?: unknown
   /**
@@ -271,7 +271,7 @@ function logSafely(sink: SolveLogSink | undefined, entry: SolveLogEntry): void {
  */
 export interface PreparedSolveRequest {
   readonly workspaceId: string
-  readonly document: ProjectDocument
+  readonly document: ProjectDocumentV7
   readonly analysis: AnalysisModel
   /** 这份输入是怎么来的（决定响应里的 `origin`）。 */
   readonly origin: DocumentOrigin
@@ -359,7 +359,7 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
  * 把请求解析成一份可打开的 v2 文档。
  *
  * 两条入口共用同一道版本门：工作区解析（`resolveCurrentDocument`）与直接提交的
- * 原始文档都过 {@link loadProjectDocument}，因此"v1 自动升级 / v2 直接打开 /
+ * 原始文档都过 {@link normalizeOpenDocument}，因此"v1 自动升级 / v2 直接打开 /
  * 其它版本报错"只有一个实现。
  *
  * **工作区入口不再直接读夹具**：它走 `/api/state` 同一条解析（工作台文档优先），
@@ -372,7 +372,7 @@ function resolveInput(
   workspaceRoot: string | WorkspaceProjectResolver | undefined,
 ): Omit<PreparedSolveRequest, 'notes'> {
   if (request.document !== undefined) {
-    const loaded = loadProjectDocument(request.document)
+    const loaded = normalizeOpenDocument(request.document)
     // 严格打开 + 派生一次：这份 IR 只用于响应里的结点表与自由度，
     // 真正的求解输入由工作台自己从同一份文档派生。
     const derived = StructModelStore.from(loaded.document).derive()

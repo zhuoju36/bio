@@ -878,26 +878,25 @@ export interface StructAnalysisService {
   documentIssues(): readonly DocumentIssue[]
 
   /**
-   * 当前文档的视图（**深副本**）。
+   * 当前文档的 **v7 文档**（joints 一等实体，**深副本**）。
    *
    * 返回 `structuredClone` 的完整副本：调用方怎么改都碰不到仓库状态。
    * 这一点是硬要求，不是风格——浅拷贝的后门能让调用方改掉嵌套实体却绕过
    * 编辑入口的失效标记，于是 `stale` 仍为 false、`result()` 继续返回
    * 基于旧输入的结果，正是 ADR-0017 §一 禁止的"过期结果冒充有效"。
    *
+   * ADR-0056 D2：v6 编辑视图已删除，本方法是**唯一**的文档出口；仍在按 v6
+   * 形状读几何的消费者（设计验算 / 文档校验，见 D4）由编排层内部投影，
+   * 不再从服务面暴露 v6 形状。
+   *
    * @throws 从未 `open` 过时抛出。
    */
-  document(): ProjectDocument
+  document(): ProjectDocumentV7
 
   /**
-   * 当前文档的 **v7 文档**（joints 一等实体，**深副本**）——显示路径的出口。
+   * {@link document} 的历史别名（joints 一等实体，**深副本**）。
    *
-   * `/api/struct/state` 的 `document` 与 `/api/state` 的 `projectDocument`
-   * 都下发它；`document()` 仍是 v6 视图（编辑端点本阶段继续收 v6 形状）。
-   * 与 `document()` 同一保证：返回深副本，调用方改不到仓库状态。
-   *
-   * 可选：只实现 `document()` 的测试替身可以不提供；读路径会按
-   * `migrateV6ToV7` 换算一次（数据迁移，不是显示投影）。
+   * @deprecated 用 `document()`；两者返回同一份 v7 文档。
    *
    * @throws 从未 `open` 过时抛出（与 `document()` 同口径）。
    */

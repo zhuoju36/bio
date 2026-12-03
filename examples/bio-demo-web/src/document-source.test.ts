@@ -67,7 +67,7 @@ function createRecordingService(): {
       // 替身把宿主交给它的文档原样存下；本阶段宿主可能交 v7。服务面类型仍按
       // 旧契约标 v6（真实工作台 `document()` 也确实返回 v6 视图），这里只是
       // 测试替身的运行时形状更宽——断言按实际值断言，不按类型断言。
-      return structuredClone(opened) as unknown as ProjectDocument
+      return structuredClone(opened) as unknown as ProjectDocumentV7
     },
     // `openRequest` 会在打开成功后读这两个出口（展示口径与禁令）；替身给空清单/可分析。
     documentIssues: () => [],

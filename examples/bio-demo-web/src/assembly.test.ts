@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
-  FORMAT_VERSION,
+  FORMAT_VERSION_V7,
   hashAnalysisModel,
 } from '@building-in-one/bio-struct-analysis'
 import { caseResultOf } from '@building-in-one/bio-struct-analysis'
@@ -14,6 +14,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
 
 import { loadProjectDocument } from './document.ts'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import { buildWorkspace } from './model.ts'
 
 /**
@@ -81,30 +82,32 @@ function summarize(result: SolveResult, name: string): {
 
 /* ─────────────────────────── 版本门（无需 femrs） ─────────────────────────── */
 
-test('版本门：v5 文档直接打开（migratedFrom 恒为 undefined）', () => {
+test('版本门：v7 文档直接打开（migratedFrom 恒为 undefined）', () => {
   const workspace = buildWorkspace('portal-frame')
   const loaded = loadProjectDocument(workspace.document)
 
-  assert.equal(loaded.document.formatVersion, FORMAT_VERSION)
+  assert.equal(loaded.document.formatVersion, FORMAT_VERSION_V7)
   assert.equal(loaded.migratedFrom, undefined, '当前版本直接打开，没有"已升级"这回事')
 })
 
-test('版本门：v4 文档自动迁移到 v6，migratedFrom=4、迁移 issue 可见、纯改名哈希不变', () => {
+test('版本门：v4 文档自动迁移到 v7，migratedFrom=4、迁移 issue 可见、纯改名哈希不变', () => {
   const current = buildWorkspace('portal-frame')
-  const { frameSections, surfaceSections, ...rest } = current.document
+  // v4 夹具按 v6 只读投影构造（**仅测试**：这是迁移对拍，不是产品路径）。
+  const currentV6 = projectLegacyV6Document(current.document)
+  const { frameSections, surfaceSections, ...rest } = currentV6
   const v4 = {
     ...rest,
     formatVersion: 4,
     // v4/v5 是单一 sections 数组；v6 才拆成两个集合。
     sections: [...frameSections, ...surfaceSections],
     // 真实 v4 文档是旧 kind；这里把一根一维构件改回 beam，验证演示路径真的迁移。
-    members: current.document.members.map((member, index) =>
+    members: currentV6.members.map((member, index) =>
       index === 0 ? { ...member, kind: 'beam' as const } : member,
     ),
-  } as unknown as typeof current.document
+  } as unknown as typeof currentV6
 
   const loaded = loadProjectDocument(v4)
-  assert.equal(loaded.document.formatVersion, FORMAT_VERSION)
+  assert.equal(loaded.document.formatVersion, FORMAT_VERSION_V7)
   assert.equal(loaded.migratedFrom, 4, '迁移来源版本要带出（文件页提示"已升级"）')
   assert.ok(
     loaded.issues.some((issue) => issue.code === 'document-migrated'),

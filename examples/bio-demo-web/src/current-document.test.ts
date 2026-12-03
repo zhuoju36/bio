@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-core'
 
 import {
@@ -25,14 +25,14 @@ import {
 import { buildWorkspace } from './model.ts'
 
 /** 一个只提供 `document()` 的"工作台出口"（与 `ctx.structAnalysis` 的结构子集同形）。 */
-function workbenchWith(document: () => ProjectDocument): {
-  readonly structAnalysis: { readonly document: () => ProjectDocument }
+function workbenchWith(document: () => ProjectDocumentV7): {
+  readonly structAnalysis: { readonly document: () => ProjectDocumentV7 }
 } {
   return { structAnalysis: { document } }
 }
 
 /** 造一份"工作台里已打开"的文档（这里直接用夹具正文，内容不重要）。 */
-function openedDocument(): ProjectDocument {
+function openedDocument(): ProjectDocumentV7 {
   return buildWorkspace('portal-frame').document
 }
 

@@ -17,7 +17,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
@@ -46,12 +46,12 @@ function createWorkbench(): StructWorkbench {
   })
 }
 
-function portalFrame(): ProjectDocument {
+function portalFrame(): ProjectDocumentV7 {
   return buildWorkspace('portal-frame').document
 }
 
 /** 内容层坏文档：第一个材料的 E 为负（editable 应允许打开、禁止分析）。 */
-function documentWithInvalidMaterial(): ProjectDocument {
+function documentWithInvalidMaterial(): ProjectDocumentV7 {
   const base = portalFrame()
   return {
     ...base,
@@ -124,7 +124,7 @@ test('document.json：有文档 → 200 + attachment + 完整 JSON', () => {
   assert.equal(response.body, JSON.stringify(document, null, 2))
   const payload = bodyOf(response)
   assert.equal(payload['name'], '门式刚架')
-  assert.equal(payload['formatVersion'], 6)
+  assert.equal(payload['formatVersion'], 7)
 })
 
 test('document.json：文件名非法字符被替换，空名回落 model', () => {

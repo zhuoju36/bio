@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { defaultDerivationResultCache } from './derivation-cache.ts'
@@ -22,7 +22,7 @@ import { fakeAnalysisService } from './struct-wiring-test-helpers.ts'
 
 /** 替身服务：固定文档 + 可控 revision，`derivation()` 真派生并计数。 */
 function fakeSnapshotService(
-  document: () => ProjectDocument,
+  document: () => ProjectDocumentV7,
   revision: () => number,
 ): { readonly service: ReturnType<typeof fakeAnalysisService>; readonly derives: () => number } {
   let derives = 0

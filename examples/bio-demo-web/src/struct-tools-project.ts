@@ -68,13 +68,13 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'n
 
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DocumentSession } from './current-document.ts'
 import { readWorkbenchDocument, resolveCurrentDocument } from './current-document.ts'
-import { loadProjectDocument } from './document.ts'
+import { normalizeOpenDocument } from './document.ts'
 import { modelCsv, resultsCsv } from './export-csv.ts'
 import { listWorkspaces } from './model.ts'
 import { solveInProgressMessage } from './solve-in-progress.ts'
@@ -279,10 +279,10 @@ function unsavedStateOf(
 
   const workspaceId = session.active?.workspaceId
   if (workspaceId !== undefined && access !== undefined && access.isProjectId(workspaceId)) {
-    let onDisk: ProjectDocument
+    let onDisk: ProjectDocumentV7
     try {
       const loaded = access.read(workspaceId)
-      onDisk = loadProjectDocument(loaded.raw).document
+      onDisk = normalizeOpenDocument(loaded.raw).document
     } catch (error) {
       return {
         dirty: true,

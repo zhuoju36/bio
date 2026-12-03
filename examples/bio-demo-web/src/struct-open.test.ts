@@ -29,11 +29,12 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 
 import { buildWorkspace } from './model.ts'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import { solveRequest } from './solve.ts'
 import type { OpenAttempt, OpenFailure, OpenSuccess } from './struct-open.ts'
 import { openRequest } from './struct-open.ts'
@@ -69,7 +70,7 @@ function createWorkbenchWithMultistory(): StructWorkbench {
 }
 
 /** 合法的门式刚架文档。 */
-function portalFrame(): ProjectDocument {
+function portalFrame(): ProjectDocumentV7 {
   return buildWorkspace('portal-frame').document
 }
 
@@ -79,7 +80,7 @@ function portalFrame(): ProjectDocument {
  * 不是文件层问题（版本 / 单位 / 顶层集合形状都对），所以 `editable` 应当允许
  * 打开、只禁止分析——这正是本入口要演示的场景。
  */
-function documentWithInvalidMaterial(): ProjectDocument {
+function documentWithInvalidMaterial(): ProjectDocumentV7 {
   const base = portalFrame()
   return {
     ...base,
@@ -90,21 +91,21 @@ function documentWithInvalidMaterial(): ProjectDocument {
 }
 
 /** 文件层坏掉的文档：单位制不是 SI。`editable` 也不该放宽。 */
-function documentWithUnsupportedUnits(): ProjectDocument {
+function documentWithUnsupportedUnits(): ProjectDocumentV7 {
   // 断言说明：这是**故意**构造的非法文档（`units` 的类型是字面量 'SI'）。
   // 它只作为请求输入，由服务端校验器拒绝，不会进入任何计算路径。
-  return { ...portalFrame(), units: 'mm' } as unknown as ProjectDocument
+  return { ...portalFrame(), units: 'mm' } as unknown as ProjectDocumentV7
 }
 
 /** 文件层坏掉的文档：格式版本不受支持。 */
-function documentWithUnsupportedVersion(): ProjectDocument {
+function documentWithUnsupportedVersion(): ProjectDocumentV7 {
   // 断言说明同上：运行时非法的版本号，仅用于验证版本门。
   // 3 是上一版（v3 → v4 不做迁移）：用一个必然不支持的版本号验版本门。
-  return { ...portalFrame(), formatVersion: 3 } as unknown as ProjectDocument
+  return { ...portalFrame(), formatVersion: 3 } as unknown as ProjectDocumentV7
 }
 
 /** 声明了 `multistory` 特化的合法文档（用于演示两个口径的差异）。 */
-function documentDeclaringMultistory(): ProjectDocument {
+function documentDeclaringMultistory(): ProjectDocumentV7 {
   return { ...portalFrame(), specializations: [MULTISTORY_SPECIALIZATION.id] }
 }
 
@@ -285,7 +286,8 @@ test('端到端：editable 打开坏文档 → 快照 analysisBlocked=true → s
 })
 
 test('open：v4 文档自动迁移，响应带 migratedFrom=4 与迁移汇总 issue', () => {
-  const current = portalFrame()
+  // v4 夹具按 v6 只读投影构造（**仅测试**：迁移对拍需要真正的旧几何形状）。
+  const current = projectLegacyV6Document(portalFrame())
   const { frameSections, surfaceSections, ...rest } = current
   const v4 = {
     ...rest,

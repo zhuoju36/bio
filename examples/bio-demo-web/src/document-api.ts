@@ -15,12 +15,12 @@
  * 所有失败统一成 `{ error: { code, message, field } }`，message 是中文可操作文本。
  */
 
-import type { DocumentIssue, ProjectDocument } from '@building-in-one/bio-struct-analysis'
-import { StructSpecializationRegistry, validateProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { DocumentIssue, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { StructSpecializationRegistry, validateDocumentForOpen, validateProjectDocument } from '@building-in-one/bio-struct-analysis'
 // 编排服务的类型住在 workbench；`import type` 运行时擦除，与 solve.ts 同一约定。
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
-import { loadProjectDocument } from './document.ts'
+import { normalizeOpenDocument } from './document.ts'
 import {
   contentDisposition,
   modelCsv,
@@ -97,7 +97,7 @@ const DOCUMENT_SUFFIX = '.bio.json'
  * 否则 Node 会因为 HTTP 头里出现中文直接抛 `ERR_INVALID_CHAR`。
  */
 export function documentJsonResponse(
-  document: ProjectDocument | null | undefined,
+  document: ProjectDocument | ProjectDocumentV7 | null | undefined,
 ): ApiResponse {
   if (document === null || document === undefined) {
     return errorResponse(
@@ -267,10 +267,14 @@ export function validateDocumentRequest(raw: unknown): DocumentValidationResult 
   }
 
   try {
-    const loaded = loadProjectDocument(raw)
-    const result = reportOf(loaded.document)
+    // v7 是当前格式；v4 / v5 / v6 旧文件先一次性迁移，再用打开路径的校验器
+    // （v7 + v6 投影合并去重）给出问题清单。
+    const loaded = normalizeOpenDocument(raw)
+    const issues = validateDocumentForOpen(loaded.document)
     return {
-      ...result,
+      ok: !issues.some((issue) => issue.severity === 'error'),
+      issues: serializeDocumentIssues(issues),
+      ...(loaded.migratedFrom === undefined ? {} : { migratedFrom: loaded.migratedFrom }),
     }
   } catch {
     // 版本门就拒绝了：对**原始值**校验以给出具体问题（非对象 → document-malformed，
@@ -328,7 +332,7 @@ export function resultsCsvResponse(snapshot: StructSnapshotLike, caseName: strin
 
 /** `GET /api/struct/export/model.csv`：当前文档的结点/构件/荷载表。 */
 export function modelCsvResponse(
-  document: ProjectDocument | null | undefined,
+  document: ProjectDocumentV7 | null | undefined,
 ): ApiResponse {
   if (document === null || document === undefined) {
     return errorResponse(
