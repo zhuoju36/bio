@@ -388,6 +388,9 @@ export function createPicker(options: PickerOptions): Picker {
 
 /** three 的 `Intersection` → 契约里的 `PickHit`。 */
 function toPickHit(intersection: THREE.Intersection): PickHit {
+  // `faceIndex` 只在 Mesh 命中时由 three 给出（Points/Line 没有）；CAD 的
+  // B-rep 面号要经它映射，所以按可选字段透传，结构对象级命中完全不受影响。
+  const faceIndex = intersection.faceIndex
   return {
     object: intersection.object,
     point: [
@@ -396,5 +399,8 @@ function toPickHit(intersection: THREE.Intersection): PickHit {
       intersection.point.z,
     ],
     distance: intersection.distance,
+    ...(typeof faceIndex === 'number' && Number.isInteger(faceIndex)
+      ? { faceIndex }
+      : {}),
   }
 }
