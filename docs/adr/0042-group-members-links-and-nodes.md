@@ -3,7 +3,8 @@
 - 状态：**accepted（2026-11-27，P7.4 任务书；用户裁决：编组可含连接与派生结点，节点按坐标引用）**
 - 关联：ADR-0035（通用显式编组，成员单一真相源）、ADR-0036（分步施工按组）、ADR-0033（通用编组与特化轴分离）、ADR-0017 §一（文档层没有结点实体）
 - 影响包：`bio-struct-analysis`（`DocumentLink` / `Group` / 校验 / 规范化）、`bio-struct-model`（存储命令 / 派生阶段展开）、`examples/bio-demo-web`（`POST /api/struct/groups` / 按组批量赋值）、`bio-plugin-struct-workbench`（树 / 属性 / 命令 / i18n）、`bio-plugin-struct`（视口连接绘制 / 组高亮 / 按组着色）
-- 后续：结点实体化（另立 ADR）
+- 后续：结点实体化（另立 ADR）——**已由 [ADR-0056](0056-struct-document-v7-joints-first.md) 完成**
+  （v7 起 `Group.nodeRefs` 删除，改为 `Group.jointIds`）；本 ADR 保留为当时的决策记录。
 
 ## 背景
 

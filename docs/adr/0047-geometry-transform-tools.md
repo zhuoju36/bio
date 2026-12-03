@@ -1,6 +1,9 @@
 # ADR-0047 结构对象三维变换（平移 / 旋转）、联动语义与 AI 工具
 
 - 状态：**accepted（P7.9 范围，2026-11-27）**
+- 后续：**引用同步的字段形状已被 [ADR-0056](0056-struct-document-v7-joints-first.md) 取代**
+  （P20 起变换 / 复制 / 阵列 / 镜像按 v7 joint id 原生执行；本 ADR 里的
+  `points/corners/vertices`、`nodeRefs`、`isolatedNodes` 是 v6 口径，保留为当时的决策记录）
 - 关联：[ADR-0016](0016-llm-as-caller.md)（LLM 是一等调用方）、
   [ADR-0017](0017-struct-core-and-specializations.md)（三层数据 / inputHash 过期）、
   ADR-0028（构件按维度命名）、
