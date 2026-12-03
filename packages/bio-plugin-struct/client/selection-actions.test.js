@@ -18,15 +18,26 @@ import {
 } from './selection-actions.js'
 
 const DOCUMENT = {
+  joints: [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [0, 0, 3] },
+    { id: 3, coords: [6, 0, 3] },
+    { id: 4, coords: [6, 6, 3] },
+    { id: 5, coords: [0, 6, 3] },
+    { id: 6, coords: [6, 0, 0] },
+    { id: 7, coords: [0, 0, 3] },
+    // 没有被任何构件引用的 joint = 孤立结点。
+    { id: 99, coords: [9, 9, 9] },
+  ],
   members: [
-    { id: 1, kind: 'frame', points: [[0, 0, 0], [0, 0, 3]] },
-    { id: 2, kind: 'frame', points: [[0, 0, 3], [6, 0, 3]] },
-    { id: 5, kind: 'surface', corners: [[0, 0, 3], [6, 0, 3], [6, 6, 3], [0, 6, 3]] },
-    { id: 6, kind: 'surface', corners: [[0, 0, 0], [6, 0, 0], [6, 0, 3], [0, 0, 3]] },
+    { id: 1, kind: 'frame', joints: [1, 2] },
+    { id: 2, kind: 'frame', joints: [2, 3] },
+    { id: 5, kind: 'surface', joints: [2, 3, 4, 5] },
+    { id: 6, kind: 'surface', joints: [1, 6, 7] },
   ],
   supports: [
-    { id: 11, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
-    { id: 12, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' },
+    { id: 11, joint: 1, preset: 'fixed' },
+    { id: 12, joint: 3, preset: 'pinned' },
   ],
 }
 
@@ -37,48 +48,31 @@ const empty = {
   nodeIds: [],
   linkId: null,
   supportId: null,
-  isolatedIndex: null,
 }
 
 function summarize(overrides) {
   return summarizeSelection({ ...empty, ...overrides }, DOCUMENT)
 }
 
-test('readSelection：从视口 store 形状读取（含孤立节点下标 0）', () => {
+test('readSelection：从视口 store 形状读取（结点 id 就是 joint id）', () => {
   assert.deepEqual(
     readSelection({
-      selectionRef: { kind: 'isolated-node', id: 0 },
+      selectionRef: { kind: 'node', id: 4 },
       selectedMembers: [1, 1, 0, -2, 2.5],
-      selectedNodes: [4],
+      selectedNodes: [4, 99],
       selectedLink: null,
       selectedSupport: 9,
-      selectedIsolatedNode: 0,
     }),
     {
-      refKind: 'isolated-node',
-      refId: 0,
+      refKind: 'node',
+      refId: 4,
       memberIds: [1],
-      nodeIds: [4],
+      nodeIds: [4, 99],
       linkId: null,
       supportId: 9,
-      isolatedIndex: 0,
     },
   )
-  assert.deepEqual(readSelection(null), {
-    refKind: null,
-    refId: Number.NaN,
-    memberIds: [],
-    nodeIds: [],
-    linkId: null,
-    supportId: null,
-    isolatedIndex: null,
-  })
-  // `Number(null) === 0`：没选中孤立节点时不能被读成"选中下标 0"。
-  assert.equal(
-    readSelection({ selectedIsolatedNode: null, selectedSupport: null }).isolatedIndex,
-    null,
-  )
-  assert.equal(readSelection({ selectedIsolatedNode: 0 }).isolatedIndex, 0)
+  assert.deepEqual(readSelection(null), empty)
 })
 
 test('summarizeSelection：构件按文档 kind 分成板墙 / 杆件', () => {
@@ -125,7 +119,7 @@ test('contextMenuFor：支座/连接/孤立节点各有自己的动作', () => {
     [SELECTION_ACTIONS.deleteLink],
   )
   assert.deepEqual(
-    contextMenuFor(summarize({ isolatedIndex: 0 })).map((item) => item.action),
+    contextMenuFor(summarize({ nodeIds: [99] })).map((item) => item.action),
     [SELECTION_ACTIONS.deleteIsolated],
   )
 })
@@ -151,8 +145,8 @@ test('deleteOperationsFor：Delete 键只删当前对象，不顺手释放支座
   assert.deepEqual(deleteOperationsFor(summarize({ linkId: 4 })), [
     { action: SELECTION_ACTIONS.deleteLink, ids: [4] },
   ])
-  assert.deepEqual(deleteOperationsFor(summarize({ isolatedIndex: 0 })), [
-    { action: SELECTION_ACTIONS.deleteIsolated, indexes: [0] },
+  assert.deepEqual(deleteOperationsFor(summarize({ nodeIds: [99] })), [
+    { action: SELECTION_ACTIONS.deleteIsolated, ids: [99] },
   ])
   assert.deepEqual(deleteOperationsFor(summarize({})), [])
   assert.deepEqual(deleteOperationsFor(summarize({ nodeIds: [3] })), [])
@@ -160,7 +154,8 @@ test('deleteOperationsFor：Delete 键只删当前对象，不顺手释放支座
 
 test('supportsOnMembers / shellCornersOf：只返选中构件的支座与合法角点', () => {
   assert.deepEqual(supportsOnMembers(DOCUMENT, [1]), [11])
-  assert.deepEqual(supportsOnMembers(DOCUMENT, [2, 6]), [12])
+  // v7 支座锚 joint；joint 1 同时被构件 1 / 6 引用，所以选中 6 也会带上它。
+  assert.deepEqual(supportsOnMembers(DOCUMENT, [2, 6]), [11, 12])
   assert.deepEqual(supportsOnMembers(DOCUMENT, []), [])
   assert.deepEqual(supportsOnMembers(null, [1]), [])
 
@@ -171,9 +166,19 @@ test('supportsOnMembers / shellCornersOf：只返选中构件的支座与合法�
     [0, 6, 3],
   ])
   assert.deepEqual(shellCornersOf(DOCUMENT, [1]), [], '杆件没有角点')
-  // 畸形角点被跳过，不抛异常。
+  // 畸形 joint 被跳过，不抛异常。
   assert.deepEqual(
-    shellCornersOf({ members: [{ id: 9, corners: [null, [1, 2], [1, 2, Number.NaN], [1, 2, 3]] }] }, [9]),
+    shellCornersOf(
+      {
+        joints: [
+          { id: 100, coords: [1, 2, 3] },
+          { id: 101, coords: null },
+          { id: 102, coords: [Number.NaN, 0, 0] },
+        ],
+        members: [{ id: 9, kind: 'surface', joints: [101, 102, 100] }],
+      },
+      [9],
+    ),
     [[1, 2, 3]],
   )
 })

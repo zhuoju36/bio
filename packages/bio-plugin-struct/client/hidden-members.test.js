@@ -40,7 +40,6 @@ function resetStore() {
   store.selectedNodes = []
   store.selectedLink = null
   store.selectedSupport = null
-  store.selectedIsolatedNode = null
   store.selection = null
   store.selectionRef = null
   store.hiddenMemberIds = new Set()

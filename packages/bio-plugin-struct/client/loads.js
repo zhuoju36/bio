@@ -20,6 +20,7 @@
  * 不画假图。
  */
 import { dot, isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
+import { jointPointOf, memberEndPointsOf } from './joints.js'
 import {
   toDisplayForce,
   toDisplayLineLoad,
@@ -430,19 +431,20 @@ export function nodalLoadForceVector(load) {
 }
 
 /**
- * 结点荷载的锚点：`member + end` → 文档里该构件的端点坐标。
+ * 结点荷载的锚点：v7 直接是 `load.joint`（持久 id）→ joint 坐标。
  *
- * @param {{member?:number, end?:'i'|'j'}} load
- * @param {readonly {id:number, points?:number[][]}[]} members
+ * @param {{joint?:number, member?:number, end?:'i'|'j'}} load
+ * @param {object | null | undefined} document v7 文档（`joints` / `members`）
  * @returns {number[]|null}
  */
-export function resolveNodalPoint(load, members) {
-  if (load === null || typeof load !== 'object' || !Number.isFinite(load.member)) return null
-  const member = asArray(members).find((item) => item !== null && typeof item === 'object' && item.id === load.member)
-  const points = asArray(member?.points)
-  if (points.length === 0) return null
-  const point = load.end === 'j' ? points[points.length - 1] : points[0]
-  return isVec3(point) ? [point[0], point[1], point[2]] : null
+export function resolveNodalPoint(load, document) {
+  if (load === null || typeof load !== 'object') return null
+  const joint = Number(load.joint)
+  if (Number.isInteger(joint) && joint > 0) {
+    const point = jointPointOf(document, joint)
+    return point === undefined ? null : point
+  }
+  return null
 }
 
 /**
@@ -580,10 +582,11 @@ export function selfWeightEntries(document, caseName, members) {
   const entries = []
   for (const member of asArray(members)) {
     if (member === null || typeof member !== 'object') continue
-    if (member.kind === 'surface') continue
-    const points = asArray(member.points)
-    if (points.length < 2 || !isVec3(points[0]) || !isVec3(points[1])) continue
-    const length = norm(sub(points[1], points[0]))
+    if (member.kind === 'surface' || member.kind === 'solid' || member.kind === 'link') continue
+    // v7：构件长度由 `member.joints` 的首末 joint 给出（文档不再有 points）。
+    const ends = memberEndPointsOf(document, member)
+    if (ends === undefined) continue
+    const length = norm(sub(ends.j, ends.i))
     if (!(length > 1e-9)) continue
     const size = sectionSize(member, sections)
     const area = size.b * size.h

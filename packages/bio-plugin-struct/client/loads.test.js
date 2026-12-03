@@ -57,7 +57,7 @@ function fixtureDocument() {
         name: '恒载样式',
         kind: 'dead',
         selfWeightMultiplier: 1,
-        loads: [{ kind: 'nodal', member: 2, end: 'j', components: { fz: -60_000 } }],
+        loads: [{ kind: 'nodal', joint: 3, components: { fz: -60_000 } }],
       },
       {
         id: 11,
@@ -86,9 +86,14 @@ function fixtureDocument() {
     ],
     frameSections: [{ id: 7, name: '截面 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
     materials: [{ id: 5, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [0, 0, 4] },
+      { id: 3, coords: [3, 0, 4] },
+    ],
     members: [
-      { id: 1, kind: 'frame', points: [[0, 0, 0], [0, 0, 4]], sectionId: 7, materialId: 5 },
-      { id: 2, kind: 'frame', points: [[0, 0, 4], [3, 0, 4]], sectionId: 7, materialId: 5 },
+      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 7, materialId: 5 },
+      { id: 2, kind: 'frame', joints: [2, 3], sectionId: 7, materialId: 5 },
     ],
   }
 }
@@ -194,12 +199,14 @@ test('nodalForceVector：力与力矩分量分开，非法分量按 0', () => {
   closeVec(dirty.force, [0, 0, 1])
 })
 
-test('resolveNodalPoint：i/j 两个端点，坏引用返回 null', () => {
-  const members = [{ id: 2, points: [[0, 0, 4], [3, 0, 4]] }]
-  closeVec(resolveNodalPoint({ member: 2, end: 'j' }, members), [3, 0, 4])
-  closeVec(resolveNodalPoint({ member: 2, end: 'i' }, members), [0, 0, 4])
-  assert.equal(resolveNodalPoint({ member: 99, end: 'i' }, members), null)
-  assert.equal(resolveNodalPoint({ member: 2, end: 'i' }, null), null)
+test('resolveNodalPoint：按 joint id 取坐标，坏引用返回 null', () => {
+  const document = fixtureDocument()
+  closeVec(resolveNodalPoint({ joint: 3 }, document), [3, 0, 4])
+  closeVec(resolveNodalPoint({ joint: 2 }, document), [0, 0, 4])
+  assert.equal(resolveNodalPoint({ joint: 99 }, document), null)
+  assert.equal(resolveNodalPoint({ joint: 2 }, null), null)
+  // 旧 v6 的 member/end 形状不再解析：不按坐标猜。
+  assert.equal(resolveNodalPoint({ member: 2, end: 'i' }, document), null)
 })
 
 test('formatMagnitude：按当前单位系统换算（缺省 kN-m）', () => {

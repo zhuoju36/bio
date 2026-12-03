@@ -196,8 +196,21 @@ export function groupColorMap(document, options) {
       }
     }
   }
-  collect(document?.members, colors, hexColors, memberCounts)
-  collect(document?.links, linkColors, linkHexColors, linkCounts)
+  // v7：连接是 `members[].kind === 'link'`；构件色表必须排除它们，
+  // 否则同一条连接会既进 `colors` 又进 `linkColors`。
+  collect(
+    asArray(document?.members).filter((member) => member?.kind !== 'link'),
+    colors,
+    hexColors,
+    memberCounts,
+  )
+  // v7：连接与构件共用 `groupIds`。
+  collect(
+    asArray(document?.members).filter((member) => member?.kind === 'link'),
+    linkColors,
+    linkHexColors,
+    linkCounts,
+  )
 
   const legend = groups
     .filter(

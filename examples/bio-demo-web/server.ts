@@ -319,6 +319,7 @@ import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import {
   arrayRequest,
   cloneRequest,
+  createMemberFromCoordsRequest,
   groupBatchAssignLockedError,
   groupBatchAssignRequest,
   groupLockedError,
@@ -327,6 +328,7 @@ import {
   jointRemoveRequest,
   jointSplitRequest,
   jointsCreateRequest,
+  linksRequest,
   jointsJoinRequest,
   jointsListRequest,
   memberReferencesBatchRequest,
@@ -6321,6 +6323,7 @@ async function handleRequest(
     // 工作台服务面没有暴露命令栈的 undo()，边界见 `src/struct-undo.ts`。
     if (
       url.pathname === '/api/struct/members' ||
+      url.pathname === '/api/struct/links' ||
       url.pathname === '/api/struct/rigid-links'
     ) {
       if (!capabilities.structAnalysis) {
@@ -6365,10 +6368,18 @@ async function handleRequest(
       const service = host.ctx.structAnalysis
       if (respondSolveInProgress(response, '编辑模型')) return
       const previous = readWorkbenchDocument(host.ctx)
+      // v7：`members` 的 create 走坐标便利入口（`points / corners /
+      // vertices` 由服务端建点后写 joint 引用）；其它 action 仍是成员编辑
+      // 端点。连接（Link）是 `members[].kind:'link'`，但创建 / 改刚度带
+      // 2 个 joint id 与刚度，仍走专用 `linksRequest`（只收 v7 请求体）。
       const result =
         url.pathname === '/api/struct/members'
-          ? membersRequest(service, payload)
-          : rigidLinksRequest(service, payload)
+          ? action === 'create'
+            ? createMemberFromCoordsRequest(service, payload)
+            : membersRequest(service, payload)
+          : url.pathname === '/api/struct/links'
+            ? linksRequest(service, payload)
+            : rigidLinksRequest(service, payload)
       // 只有真的写入成功才压撤销点：失败时文档没变，压了会让 Ctrl+Z "撤掉空气"。
       // 记账规则（标签、批量合并、上限）统一在 `src/struct-history.ts`。
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)

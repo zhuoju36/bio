@@ -17,7 +17,7 @@ import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-c
 /** 工作台 → 视口：删除一个支座。`detail = { id, handled }`。 */
 export const SUPPORT_DELETE_EVENT = 'bio:struct-support-delete'
 
-/** 工作台 → 视口：删除一个孤立节点（按 `isolatedNodes` 下标）。`detail = { index, handled }`。 */
+/** 工作台 → 视口：删除一个孤立结点（按 joint id）。`detail = { joint, handled }`。 */
 export const ISOLATED_NODE_DELETE_EVENT = 'bio:struct-isolated-node-delete'
 
 function finiteNumber(value) {
@@ -92,27 +92,28 @@ export async function requestSupportDelete(view, support, targetWindow = default
 }
 
 /**
- * 请求删除一个孤立节点（模型树节点组里的「删除」）。
+ * 请求删除一个孤立结点（模型树节点组里的「删除」）。
  *
- * 下标 0 合法：这里不能沿用"正整数 id"的校验。
+ * v7 的孤立结点是有持久身份的 joint：直接按 **joint id** 删除
+ * （`DELETE /api/struct/joints/:id`），不再换算下标。
  *
- * @param {{index?: unknown}} item 树行条目的 `index`（`isolatedNodes` 下标）
+ * @param {{id?: unknown, joint?: unknown}} item 树行条目（`id` = joint id）
  * @returns {boolean} 是否被视口接住并执行
  */
 export async function requestIsolatedNodeDelete(view, item, targetWindow = defaultWindow()) {
   if (refuseWhenLocked(view, 'tree-delete')) return false
-  const index = finiteNumber(item?.index)
-  if (index === undefined || index < 0 || !Number.isInteger(index)) return false
+  const joint = finiteNumber(item?.joint ?? item?.id)
+  if (joint === undefined || joint <= 0 || !Number.isInteger(joint)) return false
   if (
     !(await confirmOrAllow(
       view,
-      t('workbench.isolated.delete-confirm', { index: String(index + 1) }),
+      t('workbench.isolated.delete-confirm', { id: String(joint) }),
       { title: '删除孤立节点', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
     ))
   ) {
     return false
   }
-  const detail = { index, handled: false }
+  const detail = { joint, handled: false }
   if (dispatch(targetWindow, ISOLATED_NODE_DELETE_EVENT, detail)) return true
   view?.api?.notify?.(t('workbench.isolated.delete-unavailable'), 'error')
   return false

@@ -28,18 +28,41 @@ function fixture(overrides = {}) {
       { id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
     ],
     surfaceSections: [{ id: 3, name: '板 150', params: { thickness: 0.15 } }],
-    members: [
-      { id: 1, kind: 'frame', materialId: 1, sectionId: 1, groupIds: [12] },
-      { id: 2, kind: 'frame', materialId: 1, sectionId: 2, groupIds: [13, 12] },
-      { id: 3, kind: 'frame', materialId: 2, groupIds: [12] },
-      { id: 10, kind: 'surface', materialId: 1, sectionId: 3, groupIds: [14] },
-      { id: 11, kind: 'solid', materialId: 2, sectionId: 1 },
-      { id: 12, kind: 'frame' }, // 没有任何材料 / 截面 / 分组
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [0, 0, 3] },
+      { id: 4, coords: [4, 0, 3] },
+      { id: 5, coords: [0, 0, 0] },
+      { id: 6, coords: [2, 0, 2] },
+      { id: 7, coords: [0, 0, 0] },
+      { id: 8, coords: [4, 0, 0] },
+      { id: 9, coords: [4, 3, 0] },
+      { id: 10, coords: [0, 3, 0] },
+      { id: 11, coords: [0, 0, 0] },
+      { id: 12, coords: [1, 0, 0] },
+      { id: 13, coords: [1, 1, 0] },
+      { id: 14, coords: [0, 1, 1] },
+      { id: 15, coords: [0, 0, 0] },
+      { id: 16, coords: [4, 0, 0] },
+      { id: 17, coords: [0, 0, 1] },
+      { id: 18, coords: [0, 0, 2] },
+      { id: 19, coords: [0, 1, 1] },
+      { id: 20, coords: [1, 0, 1] },
+      { id: 21, coords: [2, 0, 1] },
+      { id: 22, coords: [3, 0, 1] },
     ],
-    links: [
-      { id: 70, groupIds: [13] },
-      { id: 71, groupIds: [12, 13] },
-      { id: 72 },
+    members: [
+      { id: 1, kind: 'frame', joints: [1, 2], materialId: 1, sectionId: 1, groupIds: [12] },
+      { id: 2, kind: 'frame', joints: [3, 4], materialId: 1, sectionId: 2, groupIds: [13, 12] },
+      { id: 3, kind: 'frame', joints: [5, 6], materialId: 2, groupIds: [12] },
+      { id: 10, kind: 'surface', joints: [7, 8, 9, 10], materialId: 1, sectionId: 3, groupIds: [14] },
+      { id: 11, kind: 'solid', joints: [11, 12, 13, 14], materialId: 2, sectionId: 1 },
+      { id: 12, kind: 'frame', joints: [15, 16] }, // 没有任何材料 / 截面 / 分组
+      // v7 连接是 `members[].kind === 'link'`。
+      { id: 70, kind: 'link', joints: [17, 18], groupIds: [13] },
+      { id: 71, kind: 'link', joints: [19, 20], groupIds: [12, 13] },
+      { id: 72, kind: 'link', joints: [21, 22] },
     ],
     groups: [
       { id: 12, kind: 'custom', name: '首段组', membership: 'explicit', attributes: {} },
@@ -265,20 +288,35 @@ test('畸形输入：不抛异常，空结果', () => {
 
 function typeFixture() {
   return {
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [0, 0, 4] },
+      { id: 3, coords: [0, 0, 4] },
+      { id: 4, coords: [6, 0, 4] },
+      { id: 5, coords: [0, 0, 0] },
+      { id: 6, coords: [3, 0, 3] },
+      { id: 10, coords: [0, 0, 0] },
+      { id: 11, coords: [1, 0, 0] },
+      { id: 12, coords: [0, 0, 0] },
+      { id: 13, coords: [0, 0, 0] },
+      { id: 70, coords: [0, 0, 1] },
+      { id: 71, coords: [0, 0, 2] },
+    ],
     members: [
       // 竖向 → 柱
-      { id: 1, kind: 'frame', points: [[0, 0, 0], [0, 0, 4]] },
+      { id: 1, kind: 'frame', joints: [1, 2] },
       // 水平 → 梁
-      { id: 2, kind: 'frame', points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 2, kind: 'frame', joints: [3, 4] },
       // 斜向 → 支撑
-      { id: 3, kind: 'frame', points: [[0, 0, 0], [3, 0, 3]] },
+      { id: 3, kind: 'frame', joints: [5, 6] },
       // 面 / 体块
-      { id: 10, kind: 'surface' },
-      { id: 11, kind: 'solid' },
+      { id: 10, kind: 'surface', joints: [10] },
+      { id: 11, kind: 'solid', joints: [11] },
       // 零长构件：不猜角色，退回 frame
-      { id: 12, kind: 'frame', points: [[0, 0, 0], [0, 0, 0]] },
+      { id: 12, kind: 'frame', joints: [12, 13] },
+      // 连接
+      { id: 70, kind: 'link', joints: [70, 71] },
     ],
-    links: [{ id: 70 }],
   }
 }
 

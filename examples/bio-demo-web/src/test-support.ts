@@ -70,7 +70,7 @@ export function jointIdAtMemberEnd(
 ): number {
   const member = memberV7Of(store, memberId)
   const jointId = end === 'i' ? member.joints[0] : member.joints[member.joints.length - 1]
-  if (jointId === undefined) throw new Error(`构件 ${memberId} 没有 ${end} 端结点`)
+  if (jointId === undefined) throw new Error(`构件 ${memberId} 没有 ${end} 端节点`)
   return jointId
 }
 

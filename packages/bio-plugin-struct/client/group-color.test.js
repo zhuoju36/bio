@@ -119,17 +119,13 @@ test('groupColorMap：连接与构件同一套"文档顺序第一个显式组"�
       { id: 13, name: 'B', membership: 'explicit', attributes: { color: '#7bd88f' } },
     ],
     members: [
-      { id: 1, groupIds: [12] },
-      { id: 2, groupIds: [13, 12] },
+      { id: 1, kind: 'frame', joints: [1, 2], groupIds: [12] },
+      { id: 2, kind: 'frame', joints: [3, 4], groupIds: [13, 12] },
+      // v7：连接是 `members[].kind === 'link'`。
+      { id: 70, kind: 'link', joints: [5, 6], groupIds: [13] },
+      { id: 71, kind: 'link', joints: [7, 8], groupIds: [12, 13] },
     ],
-    links: [
-      { id: 70, groupIds: [13] },
-      { id: 71, groupIds: [12, 13] },
-    ],
-    // 节点引用不是可绘制颜色成员：不应出现在图例计数里。
-    isolatedNodes: [],
   }
-  document.groups[0].nodeRefs = [[0, 0, 0]]
   const map = groupColorMap(document)
   assert.equal(map.linkHexColors.get(70), '#7bd88f')
   assert.equal(map.linkHexColors.get(71), '#4cc2ff', '按文档组顺序取第一个')
@@ -143,11 +139,11 @@ test('groupColorMap：连接与构件同一套"文档顺序第一个显式组"�
   )
 })
 
-test('groupColorMap：畸形 links 不抛，连接颜色表为空', () => {
-  for (const links of [null, 'x', [null, 1, { id: 'x' }], [{ id: 70, groupIds: 'x' }]]) {
+test('groupColorMap：畸形连接成员不抛，连接颜色表为空', () => {
+  for (const members of [null, 'x', [null, 1, { id: 'x' }], [{ id: 70, kind: 'link', groupIds: 'x' }]]) {
     const map = groupColorMap({
       groups: [{ id: 12, membership: 'explicit', attributes: { color: '#4cc2ff' } }],
-      links,
+      members,
     })
     assert.equal(map.linkColors.size, 0)
   }

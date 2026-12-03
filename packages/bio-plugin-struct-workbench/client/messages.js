@@ -586,8 +586,8 @@ export const workbenchMessages = {
     'workbench.support.delete-confirm': '确定删除支座 #{id}？删除后可用 Ctrl+Z 撤销。',
     'workbench.support.delete-unavailable': '当前没有结构视口（bio-plugin-struct 未装配），无法删除支座。',
     'workbench.isolated.delete': '删除',
-    'workbench.isolated.delete-title': '删除孤立节点 {index}（Ctrl+Z 撤销）',
-    'workbench.isolated.delete-confirm': '确定删除孤立节点 {index}？删除后可用 Ctrl+Z 撤销。',
+    'workbench.isolated.delete-title': '删除孤立节点 #{id}（Ctrl+Z 撤销）',
+    'workbench.isolated.delete-confirm': '确定删除孤立节点 #{id}？删除后可用 Ctrl+Z 撤销。',
     'workbench.isolated.delete-unavailable': '当前没有结构视口（bio-plugin-struct 未装配），无法删除孤立节点。',
     'workbench.tree.support-with-springs': '{preset}（弹簧 {springs}）',
     'workbench.tree.support-with-dofs': '{preset}（{dofs}）',
@@ -3396,8 +3396,8 @@ export const workbenchMessages = {
     'workbench.support.delete-confirm': 'Delete support #{id}? You can undo it with Ctrl+Z.', // needs-review
     'workbench.support.delete-unavailable': 'No structural viewport is available (bio-plugin-struct is not assembled); cannot delete the support.', // needs-review
     'workbench.isolated.delete': 'Delete', // needs-review
-    'workbench.isolated.delete-title': 'Delete isolated node {index} (Ctrl+Z to undo)', // needs-review
-    'workbench.isolated.delete-confirm': 'Delete isolated node {index}? You can undo it with Ctrl+Z.', // needs-review
+    'workbench.isolated.delete-title': 'Delete isolated node #{id} (Ctrl+Z to undo)', // needs-review
+    'workbench.isolated.delete-confirm': 'Delete isolated node #{id}? You can undo it with Ctrl+Z.', // needs-review
     'workbench.isolated.delete-unavailable': 'No structural viewport is available (bio-plugin-struct is not assembled); cannot delete the isolated node.', // needs-review
     'workbench.tree.support-with-springs': '{preset} (springs {springs})', // needs-review
     'workbench.tree.support-with-dofs': '{preset} ({dofs})', // needs-review

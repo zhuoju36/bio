@@ -90,23 +90,23 @@ test('requestSupportDelete：畸形 id 直接拒绝，连确认都不问', async
   assert.equal(events.length, 0)
 })
 
-test('requestIsolatedNodeDelete：下标 0 合法，派发 {index:0}', async () => {
+test('requestIsolatedNodeDelete：按 joint id 派发 {joint}', async () => {
   const { target, events } = makeWindow(true)
   const view = makeView()
-  assert.equal(await requestIsolatedNodeDelete(view, { index: 0 }, target), true)
-  assert.match(view.asked[0], /确定删除孤立节点 1/)
+  assert.equal(await requestIsolatedNodeDelete(view, { id: 7 }, target), true)
+  assert.match(view.asked[0], /确定删除孤立节点 #7/)
   assert.equal(events.length, 1)
   assert.equal(events[0].type, ISOLATED_NODE_DELETE_EVENT)
-  assert.deepEqual(events[0].detail, { index: 0, handled: true })
+  assert.deepEqual(events[0].detail, { joint: 7, handled: true })
 })
 
-test('requestIsolatedNodeDelete：负下标/小数/缺字段拒绝；没有视口时提示', async () => {
+test('requestIsolatedNodeDelete：非正整数 / 缺字段拒绝；没有视口时提示', async () => {
   const view = makeView()
   const { target } = makeWindow(true)
-  for (const bad of [null, undefined, {}, { index: -1 }, { index: 1.5 }, { index: '0' }]) {
+  for (const bad of [null, undefined, {}, { id: 0 }, { id: -1 }, { id: 1.5 }, { id: '7' }]) {
     assert.equal(await requestIsolatedNodeDelete(view, bad, target), false, `应拒绝 ${JSON.stringify(bad)}`)
   }
   const noWindow = makeWindow(false)
-  assert.equal(await requestIsolatedNodeDelete(view, { index: 2 }, noWindow.target), false)
+  assert.equal(await requestIsolatedNodeDelete(view, { id: 7 }, noWindow.target), false)
   assert.match(view.notifications.at(-1).message, /无法删除孤立节点/)
 })

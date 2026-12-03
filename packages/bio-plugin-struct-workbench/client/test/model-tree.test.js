@@ -977,8 +977,15 @@ test('模型树：无构件引用的 joint 进「节点」组并标为孤立（�
   assert.equal(groupOf(model, 'nodes').count, nodes.length)
   const isolated = nodes.filter((item) => item.isolated === true)
   assert.equal(isolated.length, 2)
-  // 删除仍走 v6 编辑端点的 isolatedNodes 下标（按坐标排序）。
-  assert.deepEqual(isolated.map((item) => item.index), [0, 1])
+  // 删除按 joint id（持久身份），行上不再带下标。
+  assert.deepEqual(
+    isolated.map((item) => item.id).sort((left, right) => left - right),
+    [
+      document.joints.find((joint) => joint.coords[0] === 10).id,
+      document.joints.find((joint) => joint.coords[0] === 12).id,
+    ].sort((left, right) => left - right),
+  )
+  assert.equal(isolated.every((item) => item.index === undefined), true)
   assert.equal(isolated[1].selected, true, '按 joint id 选中的行应高亮')
   assert.equal(isolated[0].selected, false)
   assert.equal(isolated[0].label, `#${String(isolated[0].id)}`)
@@ -1020,7 +1027,7 @@ test('面板：点击支座行 → 选中支座；行内「删除」→ 二次�
   }
 })
 
-test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 bio:struct-isolated-node-delete（下标 0）', async () => {
+test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 bio:struct-isolated-node-delete（joint id）', async () => {
   const previousWindow = globalThis.window
   const events = []
   const asked = []
@@ -1051,11 +1058,11 @@ test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 b
     row.dispatch('click', { target: actions[0], stopPropagation() {} })
     await flushTree()
     assert.equal(asked.length, 1)
-    assert.match(asked[0], /确定删除孤立节点 1/)
+    assert.match(asked[0], /确定删除孤立节点 #\d+/)
     const deletes = events.filter((event) => event.type === 'bio:struct-isolated-node-delete')
     assert.equal(deletes.length, 1)
-    // 编辑端点仍收 v6 的 isolatedNodes 下标；这里验证换算到 0。
-    assert.equal(deletes[0].detail.index, 0)
+    // 编辑端点收 joint id：与行上 data-item-id 同一个持久身份。
+    assert.equal(deletes[0].detail.joint, Number(actions[0].dataset.itemId))
     unmount()
   } finally {
     if (previousWindow === undefined) delete globalThis.window

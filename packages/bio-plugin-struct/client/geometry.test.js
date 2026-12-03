@@ -790,14 +790,15 @@ test('sectionEndOffsets：文档 offsets 优先于派生 offI/offJ，坏向量�
 })
 
 test('sectionEndFlags：只有整根构件的首末段吃 i/j 偏移', () => {
-  const documentMember = { points: [[0, 0, 0], [4, 0, 0]] }
+  const document = { joints: [{ id: 1, coords: [0, 0, 0] }, { id: 2, coords: [4, 0, 0] }] }
+  const documentMember = { id: 7, kind: 'frame', joints: [1, 2] }
   const first = { from: [0, 0, 0], to: [2, 0, 0] }
   const middle = { from: [1, 0, 0], to: [3, 0, 0] }
   const last = { from: [2, 0, 0], to: [4, 0, 0] }
-  assert.deepEqual(sectionEndFlags(first, documentMember), { i: true, j: false })
-  assert.deepEqual(sectionEndFlags(middle, documentMember), { i: false, j: false })
-  assert.deepEqual(sectionEndFlags(last, documentMember), { i: false, j: true })
-  assert.deepEqual(sectionEndFlags(first, undefined), { i: true, j: true })
+  assert.deepEqual(sectionEndFlags(first, documentMember, document), { i: true, j: false })
+  assert.deepEqual(sectionEndFlags(middle, documentMember, document), { i: false, j: false })
+  assert.deepEqual(sectionEndFlags(last, documentMember, document), { i: false, j: true })
+  assert.deepEqual(sectionEndFlags(first, undefined, document), { i: true, j: true })
 })
 
 test('sectionSize：非矩形按形状公式给名义宽高（圆 / 圆管 / T / 角钢 / Z / 多边形）', () => {
