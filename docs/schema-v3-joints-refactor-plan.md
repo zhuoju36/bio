@@ -1,8 +1,10 @@
 # 文档模型 v7（joints 一等实体）重构计划
 
-> 状态：**Phase 0–4 已完成并推送**（774f555e / 654fedf9 / ba3eace5 / bc8c223c / 32c874ed / b4efedbb）；
-> Phase 5–6 已并入 Phase 7（对外切换与清理）。决策见 §7.0。
-> 目标：把结构文档模型从"坐标内联"改为"结点（joints）一等实体 + 构件只存拓扑与属性"（formatVersion 6 → 7），
+> 状态：**Phase 0–7c 已完成**（2026-12-04，集成分支 `afd4ac16`；各阶段 commit 见 §11.1）。
+> Phase 5–6 已并入 Phase 7（对外切换与清理）。决策与删除面见
+> [ADR-0056](adr/0056-struct-document-v7-joints-first.md)；本文档保留计划、
+> 逐阶段执行映射与遗留清单，字段级现状以 ADR-0056 为准。
+> 目标：把结构文档模型从"坐标内联"改为"节点（joints）一等实体 + 构件只存拓扑与属性"（formatVersion 6 → 7），
 > 同时把"分析模型生成 + 映射表"固化为求解期契约。
 > 明确不含：NURBS 自由曲线/曲面与等几何分析（长期路线，本计划只预留扩展点）。
 
@@ -142,7 +144,8 @@ solve(document):
 - `migrateV6ToV7(document)`：坐标 → joints（1 µm 合并，**按 v6 派生时的结点顺序分配 id**，保证与旧编号一致）；
   `member+end` → joint id；`Group.nodeRefs` → joint id；`isolatedNodes` → 无构件 joints；`nextId` 重算。
 - 只读适配器 `toV6View(documentV7)`：把 v7 投影回旧形状，供**尚未迁移**的代码与验收脚本使用（标 `@deprecated`）。
-- 打开旧文档自动迁移；保存写 v7；`formatVersion 4|5|6` 只读兼容一个版本周期。
+- 打开旧文档自动迁移；保存写 v7（最终目标；当前 demo 磁盘落盘仍读 legacy-view 投影写 v6，见 §11.2）；
+  v4|v5|v6 只在打开时迁移一次，**不保留一个版本周期的只读兼容**（§7.0 的用户裁决）。
 - **Gate**：迁移对拍——同一 v6 文档迁移后，重新派生出的 IR `fingerprint`、结点数、单元数、荷载/支座数量与 v6 派生完全一致；全量测试通过。
 
 ### Phase 2 — 模型层（StructModelStore）
@@ -239,10 +242,59 @@ Phase 0–4 完成后，v7 已是内部唯一格式（读路径也直吃 v7）�
 - 编辑：10 万构件改 1 根 <100 ms；删/改 1000 根 ≤ 一次派生（约 2 s）；
 - 显示：打开模型**零 IR 派生**，`/api/state` ≤0.4 s（100k），传输 ≤3 MB（gzip）；
 - 346 个结构测试与 113 个结构验收脚本全部通过；
-- v7 保存/重开往返稳定，旧 v6 文档可只读打开并提示升级。
+- v7 保存/重开往返稳定；旧 v4–v6 文档打开时**一次性迁移到 v7**（不保留只读兼容周期）。
 
 ## 10. 本计划不做
 
 - NURBS / 等几何（只留 `geometry` 层与 `member.geometryId` 扩展点，不实现）；
 - 跨会话持久 joint 身份之外的实体变更；
 - 一次性大爆炸迁移（必须按阶段合并，每阶段可独立回滚）。
+  **注**：阶段级回滚只适用于合并过程中；v7 硬切最终落地后整体不可回滚
+  （文档格式 / 结果绑定 / 导出编号都已按 v7 生成，见 ADR-0056「回滚不可行性」）。
+
+## 11. 执行结果（2026-12-04）
+
+### 11.1 阶段 → commit
+
+| 阶段 | 内容 | 合并 / 关键提交 |
+|---|---|---|
+| Phase 0 | 派生结果按文档 revision 缓存、校验结论按 revision 缓存 | `a6edbc5f`（perf-p4phase0）、`ba3eace5`（perf-p6phase0b）、`774f555e`（派生缓存上限） |
+| Phase 1 | v7 契约 + `migrateV6ToV7` + v6 只读视图 | `654fedf9`（feat-p5phase1，`88d5184a`） |
+| Phase 2 | `StructModelStore` v7 内部表示（joints 一等实体） | `bc8c223c`（feat-p7phase2，`32f0cd6a`） |
+| Phase 3 | 派生直吃 v7 joints、`an:<n>` 内部结点 + 映射表 | `4f053d4f`（feat-p8phase3，`c5a921ad`）、`32c874ed`（fix-p8phase3，`13ba934a`） |
+| Phase 4 | 只读派生出口直接消费 v7，读路径不再投影 | `b4efedbb`（perf-p9phase4，`35833520`） |
+| Phase 7a | `/api/state` 坐标只随 nodes 下发 + 客户端补水 | `c1a93fb8`（perf-p10phase7a，`5a8f832a`） |
+| Phase 7b | 显示路径硬切 v7、退役 `deriveNodes` 镜像 | `84525542`（feat-p11phase7b，`b9167d09` + `a75d28c5`）、`2a05efd2`（typecheck 门禁） |
+| Phase 7c-4 | 删除 v6 编辑视图（`snapshot` / `toV7PreservingJoints` / HTTP v7-only / viewport joints / `check:no-v6`） | `4fee4b96`（feat-p21c4；WIP `8fb7639b`） |
+| Phase 7c（其余） | 编辑面 / 端点 / 面应变 / 变换复制 / 校验补齐 / S2K·DXF 直切 | `8424d0c3`（feat-p17edit）、`91915d3c`（feat-p18c2）、`1e1394b3`（feat-p19strain）、`949660f2`（feat-p20c3）、`49541a36`（fix-p22validate，`043d3763` / `e370c374`）、`afd4ac16`（feat-p23s2k，`7f174ba0` + `4839d489`） |
+
+> 旧文档打开迁移的两处缺陷已修复（任务书给出 `77d26bce` / `a7545db8`）；本 worktree
+> 的 git 对象库检索不到这两个短哈希（可能来自另一环境 / rebase 前），阶段归属以
+> 集成分支的合并提交为准。
+
+### 11.2 遗留（v7 已完成之外的已知边界）
+
+| # | 遗留 | 现状 / 退出条件 |
+|---|---|---|
+| 1 | `legacy-view` 只读投影 | `bio-struct-analysis/src/legacy-v6-view.ts`（`@internal` / `@deprecated`）仍被下列只读消费者使用；全部迁到 v7 后删除该文件并同步删 `check-no-v6` 白名单 |
+| 1a | `bio-plugin-struct-workbench/src/workbench.ts` 的 `document()` | 设计验算（`runChecks`）、组合生成、塑性铰提案 / 回填、求解（`run` / `runStaged`）、文档校验仍按 v6 投影读几何 |
+| 1b | `examples/bio-demo-web/src/model.ts` / `workspace-projects.ts` | 示例 / 工作区模板的 `document` 字段、新建项目 `project.json` 仍写 v6（打开时迁移）；`POST /api/workspace/save` 也经 `workbench.document()` 写回 v6 |
+| 1c | AI 只读工具与 demo 只读索引 | `bio-plugin-struct-tools` 的 `get_document` / `document-queries`、demo 的 `struct-joints.ts` / `struct-tools-edit.ts` 仍消费 v6 投影；`struct.list_joints` 目前只给坐标与引用、**不返回 joint id**（joint id 以 `struct.get_member` 的 `joints` 为准），迁移 AI 只读工具时一并修 |
+| 1d | DXF 导出 | `examples/bio-demo-web/src/dxf-export.ts`（`service.document()`）与 `packages/bio-struct-from-draft/src/export-dxf.ts` 仍按 v6 几何读取；S2K 导入 / 导出与 DXF **导入**已直切 v7 |
+| 1e | 时间序列荷载锚点 | `DocumentTimeSeriesLoad.target` 仍是 `{member, end}`（稳定的构件端锚点，不是派生结点号）；v7 尚无 joint 版本，属唯一保留的 `member-end` 语义 |
+| 2 | 验收脚本 | `docs/ui-mockups/real/` 下仍有一批按 v6 字段（`points` / `formatVersion`）断言的脚本（任务书口径 **49 个**）在另一分支统一更新；本分支不改验收脚本 |
+| 3 | `docs/` 历史文档 | `p*.md` 交付说明、`docs/acceptance/*`、`docs/ui-mockups/real/*.md` 是**当时的**记录；其中涉及 v6 文档字段的已在文件头标注「历史记录（v6 口径）」（验收目录另见 `docs/acceptance/README.md`），其余 `points` 是 DXF / 曲线几何，与文档模型无关。现行契约见 ADR-0056 与 `docs/struct-data-inventory.md` |
+| 4 | 源码注释 | 少量 v6 注释（如 `struct-edit.ts` 头部的「文档层没有结点实体」）仍在；不属于产品行为，按"代码为准"在后续清理，不在本计划范围 |
+
+### 11.3 历史文档标注规则
+
+- **现行契约**：`docs/ai-tools/*`、`docs/struct-*`、`docs/solid-elements.md`、
+  `docs/sap2000-parity.md`、本计划 §11 按 v7 改写；`docs/architecture/geometry-transform-design.md`
+  保留为历史设计记录（文件头已标注）。
+- **历史记录**（`p*.md` 交付说明、`docs/acceptance/*`、`docs/ui-mockups/real/*`
+  验收与截图说明）：保留当时字段，文件头加「历史记录（v6 口径）」标注；不得据此
+  实现新代码。
+- **术语**：本文正文写于 v6 期，沿用当时"结点 = joint"的措辞；现行规范是
+  **节点 = joint**（文档实体）、**结点 = node**（派生有限元结点），见 ADR-0056 D5。
+  新增内容一律按现行规范写。
+- 代码 / 文档冲突时**以代码为准**并登记到本表；不要用文档反推代码应该是什么。
