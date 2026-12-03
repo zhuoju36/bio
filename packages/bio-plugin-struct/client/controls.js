@@ -11,22 +11,45 @@
  * 既有值 0.9 即可（见 `docs/ui-mockups/real/p53-acceptance.md` 的实测）。
  */
 
-/** 滚轮缩放速度（既有值；关阻尼不改变它）。 */
+/** 滚轮缩放速度（与 CAD3D 同值；关阻尼不改变它）。 */
 export const VIEWPORT_ZOOM_SPEED = 0.9
+
+/** 旋转速度（与 CAD3D 的 OrbitControls 默认值同值，显式写出来才可对照）。 */
+export const VIEWPORT_ROTATE_SPEED = 1
+
+/** 平移速度（与 CAD3D 的 OrbitControls 默认值同值）。 */
+export const VIEWPORT_PAN_SPEED = 1
+
+/**
+ * 触摸映射（与 CAD3D 的 OrbitControls 默认值同值）：单指旋转、双指缩放+平移。
+ *
+ * 返回值是动作名而不是 `THREE.TOUCH.*`，理由与鼠标映射同一层：本模块不 import
+ * three，视口负责换成常量。
+ */
+export const VIEWPORT_TOUCHES = Object.freeze({
+  one: 'rotate',
+  two: 'dolly-pan',
+})
 
 /**
  * 视口 OrbitControls 的初始化参数。
  *
  * - `enableDamping: false`：用户要求"三维鼠标操作不要有阻尼"，松手即停；
  * - `screenSpacePanning: true`：平移沿屏幕平面（既有手感，保持不变）；
- * - `zoomSpeed`：既有值，关阻尼不影响缩放离散步长。
+ * - `zoomSpeed` / `rotateSpeed` / `panSpeed`：与 CAD3D 逐项同值；
+ * - `touches`：单指旋转、双指缩放+平移，与 CAD3D 同值。
  *
- * @returns {{enableDamping: boolean, screenSpacePanning: boolean, zoomSpeed: number}}
+ * @returns {{enableDamping: boolean, screenSpacePanning: boolean, zoomSpeed: number,
+ *            rotateSpeed: number, panSpeed: number,
+ *            touches: {one: 'rotate', two: 'dolly-pan'}}}
  */
 export function createViewportControlsOptions() {
   return {
     enableDamping: false,
     screenSpacePanning: true,
     zoomSpeed: VIEWPORT_ZOOM_SPEED,
+    rotateSpeed: VIEWPORT_ROTATE_SPEED,
+    panSpeed: VIEWPORT_PAN_SPEED,
+    touches: { ...VIEWPORT_TOUCHES },
   }
 }

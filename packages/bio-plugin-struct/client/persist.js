@@ -17,7 +17,6 @@
 /** 结构化模型着色方式的白名单来自纯函数模块，避免设置 / store 各写一份。 */
 import { isLoadDirectionFilter } from './loads.js'
 import { isColorMode } from './model-color.js'
-import { DEFAULT_POINTER_PROFILE, isPointerProfile } from './pointer-profile.js'
 import { DEFAULT_SOLID_DISPLAY_MODE, isSolidDisplayMode } from './solid-display.js'
 import { DEFAULT_SURFACE_DISPLAY_MODE, isSurfaceDisplayMode } from './surface-display.js'
 
@@ -64,8 +63,6 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
    * 与显示模式同一层；文档里的组颜色才进文档。
    */
   colorMode: 'default',
-  /** 鼠标交互习惯：Rhino（左键框选、右键拖旋转）为默认。 */
-  pointerProfile: DEFAULT_POINTER_PROFILE,
   /**
    * 变形放大模式：`auto` 自适应（默认，按包围盒与最大位移算）/
    * `custom` 用户指定倍数。旧 localStorage 没有这个字段时按 auto 处理。
@@ -109,7 +106,6 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
  *            showGravity:boolean,
  *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
  *            colorMode:'default'|'material'|'section'|'type'|'group',
- *            pointerProfile:'rhino'|'sap',
  *            deformationScaleMode:'auto'|'custom', scale:number,
  *            previewCaseName:string|null}}
  */
@@ -152,9 +148,6 @@ export function normalizeDisplaySettings(raw) {
   } else if (source.colorByGroup === true) {
     settings.colorMode = 'group'
   }
-  // 坏 profile（旧版本没这个字段 / 手改成未知值）回落 rhino，而不是让视口
-  // 自己去猜"左键到底该框选还是旋转"。
-  if (isPointerProfile(source.pointerProfile)) settings.pointerProfile = source.pointerProfile
   // 放大偏好：旧版本只有 `scale`（没有模式）时按 auto；坏值回落默认。
   if (source.deformationScaleMode === 'auto' || source.deformationScaleMode === 'custom') {
     settings.deformationScaleMode = source.deformationScaleMode

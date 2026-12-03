@@ -206,7 +206,7 @@ import {
   normalizeModeDisplacements,
 } from './mode.js'
 import { createViewportPanel } from './panel-meta.js'
-import { boxMode, isDrag, mouseButtonsFor, selectionModeFor } from './pointer-profile.js'
+import { boxMode, isDrag, orbitMouseButtons, selectionModeFor } from './pointer-profile.js'
 import { createPromptBar } from './prompt.js'
 import {
   UTILIZATION_PALETTE,
@@ -927,14 +927,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     camera.up.set(0, 0, 1)
     camera.position.set(13, -10, 9)
 
-    // ── 鼠标映射：pointer profile（rhino / sap）──────────────
+    // ── 鼠标映射：与 CAD3D 同款（左键选择/框选、中键平移、右键旋转）──
     //
-    // OrbitControls 在 **pointerdown 那一刻**读 `mouseButtons`，所以修饰键
-    // （Shift/Ctrl）必须在它之前改好映射。用 window 捕获阶段监听：事件先于
-    // canvas 上的 OrbitControls 处理器到达，这是既有的、被验证过的做法。
+    // OrbitControls 在 **pointerdown 那一刻**读 `mouseButtons`，所以绘制态
+    // 的切换必须在它之前生效。用 window 捕获阶段监听：事件先于 canvas 上的
+    // OrbitControls 处理器到达，这是既有的、被验证过的做法。
     //
-    // 具体映射（含 OrbitControls 的修饰键互换）集中在纯函数
-    // `pointer-profile.js` 里，本文件只做"动作名 → THREE.MOUSE 常量"。
+    // 映射表（含 OrbitControls 的修饰键互换）集中在纯函数
+    // `pointer-profile.js` 的 `orbitMouseButtons`，本文件只做"动作名 →
+    // THREE.MOUSE 常量"。**不再按 Shift/Ctrl 改映射**：RIGHT 恒为 ROTATE，
+    // 让 OrbitControls 自己把修饰键换成平移——与 CAD3D 视口逐项一致。
     const ORBIT_ACTION = {
       rotate: THREE.MOUSE.ROTATE,
       pan: THREE.MOUSE.PAN,
@@ -943,16 +945,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const mouseButtons = {
       LEFT: null,
       MIDDLE: THREE.MOUSE.PAN,
-      RIGHT: null,
+      RIGHT: THREE.MOUSE.ROTATE,
     }
-    /** 按 profile + 当前修饰键 + 绘制态刷新 `controls.mouseButtons`。 */
-    const applyMouseButtons = (event) => {
-      const mapping = mouseButtonsFor(store.pointerProfile, {
-        shift: event?.shiftKey === true,
-        ctrl: event?.ctrlKey === true,
-        meta: event?.metaKey === true,
-        drawing: drawState.mode !== null,
-      })
+    /** 按绘制态刷新 `controls.mouseButtons`（修饰键语义由 OrbitControls 处理）。 */
+    const applyMouseButtons = () => {
+      const mapping = orbitMouseButtons({ drawing: drawState.mode !== null })
       for (const key of ['LEFT', 'MIDDLE', 'RIGHT']) {
         const action = mapping[key]
         mouseButtons[key] = action === null ? null : (ORBIT_ACTION[action] ?? null)
@@ -960,12 +957,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const onWindowPointerDown = (event) => {
       if (event.target !== renderer.domElement) return
-      applyMouseButtons(event)
+      applyMouseButtons()
     }
     const onWindowPointerUp = () => {
-      // 抬键后回到"无修饰键"的映射：否则上一次的 Shift/Ctrl 会在下一次
-      // 裸拖里继续生效（例如右键拖平移变成旋转）。
-      applyMouseButtons(null)
+      // 抬键后回到"当前绘制态"的映射：绘制态在两次手势之间可能已经变了。
+      applyMouseButtons()
     }
     window.addEventListener('pointerdown', onWindowPointerDown, true)
     window.addEventListener('pointerup', onWindowPointerUp, true)
@@ -980,6 +976,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     controls.enableDamping = controlsOptions.enableDamping
     controls.screenSpacePanning = controlsOptions.screenSpacePanning
     controls.zoomSpeed = controlsOptions.zoomSpeed
+    controls.rotateSpeed = controlsOptions.rotateSpeed
+    controls.panSpeed = controlsOptions.panSpeed
+    // 触摸与 CAD3D 同款：单指旋转、双指缩放+平移（动作名 → THREE.TOUCH 常量）。
+    const TOUCH_ACTION = {
+      rotate: THREE.TOUCH.ROTATE,
+      pan: THREE.TOUCH.PAN,
+      'dolly-pan': THREE.TOUCH.DOLLY_PAN,
+    }
+    controls.touches = {
+      ONE: TOUCH_ACTION[controlsOptions.touches.one] ?? THREE.TOUCH.ROTATE,
+      TWO: TOUCH_ACTION[controlsOptions.touches.two] ?? THREE.TOUCH.DOLLY_PAN,
+    }
 
     // ── 光照：环境光 + 主光 + 补光 ──────────────────────────
     // 半球光沿 Y 轴取"天空/地面"，Z-up 下会把顶面照黑；方向光方向显式按 Z-up 摆。
@@ -1448,8 +1456,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 候选的屏幕 BVH + 建立时的相机签名；相机一动就要重建。 */
     let snapScreenIndex = null
     let snapScreenIndexCameraKey = null
-    // 首帧就把鼠标映射对齐当前 profile（sap 是左键旋转，rhino 是左键空）。
-    applyMouseButtons(null)
+    // 首帧就把鼠标映射对齐当前绘制态（默认态：左键空、中键平移、右键旋转）。
+    applyMouseButtons()
     /** 一次 HTTP 请求在飞：防止双击/连点产生两个构件。 */
     let drawSaving = false
     /** 对话框是否打开（Esc / 右键优先关它，再退绘制态）。 */
@@ -7376,7 +7384,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         snapScreenIndex = null
         snapScreenIndexCameraKey = null
       }
-      applyMouseButtons(null)
+      applyMouseButtons()
       renderDraw()
       if (drawState.mode !== before) notifyDrawModeChange()
     }
@@ -7508,7 +7516,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pendingLink = null
       pendingSurface = null
       drawState = createDrawState()
-      applyMouseButtons(null)
+      applyMouseButtons()
       drawLineGeometry.dispose()
       drawBandMaterial.dispose()
       drawSurfaceGeometry.dispose()
@@ -7771,9 +7779,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ctrlKey: event.ctrlKey === true,
         metaKey: event.metaKey === true,
       }
-      // 左键框选只在 rhino profile、非绘制态、**按在空白处**时开始：
+      // 左键框选只在非绘制态、**按在空白处**时开始：
       // 按在构件上仍然是点击拾取（Rhino 里从图元上起拖不会框选）。
-      if (event.button === 0 && drawState.mode === null && store.pointerProfile === 'rhino') {
+      if (event.button === 0 && drawState.mode === null) {
         if (pickAt(event) === null) {
           const point = canvasPointOf(event)
           boxSelection = {
@@ -7803,7 +7811,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
-      // 右键：拖拽已交给 OrbitControls（旋转/平移/缩放），只有"没拖"才弹菜单。
+      // 右键：拖拽已交给 OrbitControls（旋转/平移），只有"没拖"才弹菜单。
       // 不用 contextmenu 事件定位菜单：不同浏览器在 mousedown / mouseup 上
       // 触发时机不一致，右键拖的过程中会闪出一个菜单。
       if (start.button === 2) {
@@ -7816,7 +7824,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (start.button !== 0) return
       if (isDrag(start, { x: event.clientX, y: event.clientY }, 4)) return
       // **绘制态与选择态互斥**：绘制时左键只点画、不改选中，也不触发旋转
-      // （OrbitControls 左键由 `mouseButtonsFor` 在绘制态置空）。
+      // （OrbitControls 左键由 `orbitMouseButtons` 在绘制态置空）。
       if (drawState.mode !== null) {
         drawPointerClick()
         return

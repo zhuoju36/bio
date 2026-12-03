@@ -46,7 +46,6 @@ import {
 } from './result-step.js'
 import { createDefaultDisplayPersistence } from './persist.js'
 import { isColorMode } from './model-color.js'
-import { isPointerProfile } from './pointer-profile.js'
 import {
   getResultColorProvider,
   listResultColorProviders,
@@ -239,11 +238,6 @@ export const store = {
    * 因此不能沿用"正整数 id"那套规范化（见 `normalizeIsolatedIndex`）。
    */
   selectedIsolatedNode: null,
-  /**
-   * 鼠标交互 profile：`'rhino'`（默认：左键拖拽=框选、右键拖=旋转）/
-   * `'sap'`（旧方案：左键拖=旋转）。本地界面偏好，见 `persist.js`。
-   */
-  pointerProfile: storedDisplay.pointerProfile,
   /**
    * 结果页/求解用的当前工况（`/api/solve` 的 `cases` / 时程键）。
    *
@@ -1375,20 +1369,6 @@ export const store = {
     this.setColorMode(Boolean(value) ? 'group' : 'default')
   },
 
-  /**
-   * 切换鼠标交互 profile（Rhino / SAP 习惯）。
-   *
-   * 非法值直接忽略（不写坏偏好）；同一值重复设置不 emit——设置下拉与
-   * 未来快捷键都会调它，重复刷新整个视口没有意义。
-   */
-  setPointerProfile(profile) {
-    if (!isPointerProfile(profile)) return
-    if (this.pointerProfile === profile) return
-    this.pointerProfile = profile
-    this.persistDisplay()
-    this.emit()
-  },
-
   /** 把当前显示偏好写进 `localStorage`（写失败静默：偏好不是数据）。 */
   persistDisplay() {
     displayPersistence.save({
@@ -1405,7 +1385,6 @@ export const store = {
       showSupports: this.showSupports,
       showGrid: this.showGrid,
       colorMode: this.colorMode,
-      pointerProfile: this.pointerProfile,
       deformationScaleMode: this.deformationScaleMode,
       scale: this.scale,
       previewCaseName: this.previewCaseName,

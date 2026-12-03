@@ -22,7 +22,6 @@ import { t } from './i18n.js'
 import { notifyInfo } from './info.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 import { COLOR_MODES } from './model-color.js'
-import { POINTER_PROFILES } from './pointer-profile.js'
 import { SURFACE_DISPLAY_MODES, surfaceDisplayPath } from './surface-display.js'
 import { store } from './store.js'
 import { UNIT_SYSTEMS, setUnitSystem, unitSystem } from './units.js'
@@ -61,16 +60,6 @@ const DISPLAY_MODE_OPTIONS = [
   ['solid', '实体（按真实截面尺寸）'],
   ['hidden', '隐藏（不画框架，只留节点/面）'],
 ]
-
-/**
- * 鼠标 profile 选项：文案写清"左键做什么"，因为这一项会把整个左键手感换掉。
- * 顺序与 `POINTER_PROFILES` 一致（rhino 在前 = 默认）。
- */
-const POINTER_PROFILE_LABELS = {
-  rhino: 'Rhino 习惯（左键拖=框选，右键拖=旋转）',
-  sap: '旧方案（左键拖=旋转，右键=菜单）',
-}
-const POINTER_PROFILE_OPTIONS = POINTER_PROFILES.map((value) => [value, POINTER_PROFILE_LABELS[value]])
 
 /** 显示相关的设置。 */
 export const displaySettings = {
@@ -157,23 +146,6 @@ export const displaySettings = {
       label: '结果显示单位',
       hint: '所有结果表 / 内力图与变形 / 云图色标 / 荷载数值 / 钢结构结果都按这个组合换算。',
       control: unitSelect.element,
-    })
-
-    // ── 鼠标交互 profile ─────────────────────────────────
-    // 这是"手感"级开关：rhino 把左键完全让给拾取/框选，sap 保留旧的左键旋转。
-    const pointerSelect = Select({
-      options: POINTER_PROFILE_OPTIONS.map(([value, label]) => ({ value, label })),
-      value: store.pointerProfile,
-      onChange: (value) => store.setPointerProfile(value),
-    })
-    pointerSelect.element.title =
-      'Rhino 习惯：左键点击拾取、左键拖拽框选、右键拖旋转（Shift 平移 / Ctrl 缩放）。' +
-      '旧方案：左键拖旋转、右键弹菜单。'
-    handles.push(pointerSelect)
-    const pointer = FormRow({
-      label: '鼠标习惯',
-      hint: t('struct.settings.pointerHelp'),
-      control: pointerSelect.element,
     })
 
     // ── 原始构架 / 荷载 / 自重 / 视图开关 ────────────────
@@ -287,7 +259,6 @@ export const displaySettings = {
       mode,
       surface,
       unitSystemRow,
-      pointer,
       ...toggles.map((entry) => entry.row),
       colorMode,
       view,
@@ -305,9 +276,6 @@ export const displaySettings = {
       }
       if (colorModeSelect.element.value !== store.colorMode) {
         colorModeSelect.update({ value: store.colorMode })
-      }
-      if (pointerSelect.element.value !== store.pointerProfile) {
-        pointerSelect.update({ value: store.pointerProfile })
       }
       if (viewSelect.element.value !== store.resultView) {
         viewSelect.update({ value: store.resultView })
