@@ -31,7 +31,7 @@ function requestRecord() {
   return {
     type: SOLVE_SIDECAR_REQUEST_TYPE,
     id: 'solve-test-1',
-    document: buildWorkspace('portal-frame').documentV7,
+    document: buildWorkspace('portal-frame').document,
     workspaceId: 'portal-frame',
     femrsModule: '/tmp/femrs-test.js',
     specializationIds: ['multistory'],

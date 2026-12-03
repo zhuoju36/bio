@@ -97,7 +97,7 @@ test('结构契约：启动前失败也返回同形 job（不抛同步异常）'
   const missing = join(tmpdir(), `p164-missing-backend-${Date.now().toString(36)}.mjs`)
   const backend: SolveBackend = new SolveSidecarBackend({ sidecarScript: missing })
   const job = backend.start({
-    document: buildWorkspace('portal-frame').documentV7,
+    document: buildWorkspace('portal-frame').document,
     workspaceId: 'portal-frame',
     femrsModule: '/tmp/unused-femrs.js',
     specializationIds: [],
