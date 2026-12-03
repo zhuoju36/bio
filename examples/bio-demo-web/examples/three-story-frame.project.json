@@ -1,1817 +1,11 @@
 {
-  "formatVersion": 6,
+  "formatVersion": 7,
   "guid": "1ydcPvT2L0tfHBu7$1_Ghd",
   "name": "三层框架示例",
   "units": "SI",
   "conventions": "bio/v1",
   "specializations": [],
   "codes": [],
-  "nextId": 98,
-  "members": [
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 5
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          0
-        ],
-        [
-          6,
-          0,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 6
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          0,
-          0
-        ],
-        [
-          12,
-          0,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 7
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          0
-        ],
-        [
-          0,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 8
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          0
-        ],
-        [
-          6,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 9
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          6,
-          0
-        ],
-        [
-          12,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 10
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          12,
-          0
-        ],
-        [
-          0,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 11
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          12,
-          0
-        ],
-        [
-          6,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 12
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          12,
-          0
-        ],
-        [
-          12,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 13
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          3.6
-        ],
-        [
-          0,
-          0,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 14
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          3.6
-        ],
-        [
-          6,
-          0,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 15
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          0,
-          3.6
-        ],
-        [
-          12,
-          0,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 16
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          3.6
-        ],
-        [
-          0,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 17
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          3.6
-        ],
-        [
-          6,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 18
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          6,
-          3.6
-        ],
-        [
-          12,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 19
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          12,
-          3.6
-        ],
-        [
-          0,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 20
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          12,
-          3.6
-        ],
-        [
-          6,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 21
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          12,
-          3.6
-        ],
-        [
-          12,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 22
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          7.2
-        ],
-        [
-          0,
-          0,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 23
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          7.2
-        ],
-        [
-          6,
-          0,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 24
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          0,
-          7.2
-        ],
-        [
-          12,
-          0,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 25
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          7.2
-        ],
-        [
-          0,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 26
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          7.2
-        ],
-        [
-          6,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 27
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          6,
-          7.2
-        ],
-        [
-          12,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 28
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          12,
-          7.2
-        ],
-        [
-          0,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 29
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          12,
-          7.2
-        ],
-        [
-          6,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 30
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          12,
-          7.2
-        ],
-        [
-          12,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 1,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 31
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          3.6
-        ],
-        [
-          6,
-          0,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 32
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          3.6
-        ],
-        [
-          12,
-          0,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 33
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          3.6
-        ],
-        [
-          6,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 34
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          3.6
-        ],
-        [
-          12,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 35
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          12,
-          3.6
-        ],
-        [
-          6,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 36
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          12,
-          3.6
-        ],
-        [
-          12,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 37
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          7.2
-        ],
-        [
-          6,
-          0,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 38
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          7.2
-        ],
-        [
-          12,
-          0,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 39
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          7.2
-        ],
-        [
-          6,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 40
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          7.2
-        ],
-        [
-          12,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 41
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          12,
-          7.2
-        ],
-        [
-          6,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 42
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          12,
-          7.2
-        ],
-        [
-          12,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 43
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          10.8
-        ],
-        [
-          6,
-          0,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 44
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          10.8
-        ],
-        [
-          12,
-          0,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 45
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          10.8
-        ],
-        [
-          6,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 46
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          10.8
-        ],
-        [
-          12,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 47
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          12,
-          10.8
-        ],
-        [
-          6,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 48
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          12,
-          10.8
-        ],
-        [
-          12,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 49
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          3.6
-        ],
-        [
-          0,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 50
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          3.6
-        ],
-        [
-          6,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 51
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          0,
-          3.6
-        ],
-        [
-          12,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 52
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          3.6
-        ],
-        [
-          0,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 53
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          3.6
-        ],
-        [
-          6,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 54
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          6,
-          3.6
-        ],
-        [
-          12,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        90
-      ],
-      "id": 55
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          7.2
-        ],
-        [
-          0,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 56
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          7.2
-        ],
-        [
-          6,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 57
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          0,
-          7.2
-        ],
-        [
-          12,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 58
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          7.2
-        ],
-        [
-          0,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 59
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          7.2
-        ],
-        [
-          6,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 60
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          6,
-          7.2
-        ],
-        [
-          12,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        91
-      ],
-      "id": 61
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          0,
-          10.8
-        ],
-        [
-          0,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 62
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          0,
-          10.8
-        ],
-        [
-          6,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 63
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          0,
-          10.8
-        ],
-        [
-          12,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 64
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          0,
-          6,
-          10.8
-        ],
-        [
-          0,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 65
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          6,
-          6,
-          10.8
-        ],
-        [
-          6,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 66
-    },
-    {
-      "kind": "frame",
-      "points": [
-        [
-          12,
-          6,
-          10.8
-        ],
-        [
-          12,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 2,
-      "materialId": 3,
-      "groupIds": [
-        92
-      ],
-      "id": 67
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          0,
-          0,
-          3.6
-        ],
-        [
-          6,
-          6,
-          3.6
-        ]
-      ],
-      "corners": [
-        [
-          0,
-          0,
-          3.6
-        ],
-        [
-          6,
-          0,
-          3.6
-        ],
-        [
-          6,
-          6,
-          3.6
-        ],
-        [
-          0,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 68
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          6,
-          0,
-          3.6
-        ],
-        [
-          12,
-          6,
-          3.6
-        ]
-      ],
-      "corners": [
-        [
-          6,
-          0,
-          3.6
-        ],
-        [
-          12,
-          0,
-          3.6
-        ],
-        [
-          12,
-          6,
-          3.6
-        ],
-        [
-          6,
-          6,
-          3.6
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 69
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          0,
-          6,
-          3.6
-        ],
-        [
-          6,
-          12,
-          3.6
-        ]
-      ],
-      "corners": [
-        [
-          0,
-          6,
-          3.6
-        ],
-        [
-          6,
-          6,
-          3.6
-        ],
-        [
-          6,
-          12,
-          3.6
-        ],
-        [
-          0,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 70
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          6,
-          6,
-          3.6
-        ],
-        [
-          12,
-          12,
-          3.6
-        ]
-      ],
-      "corners": [
-        [
-          6,
-          6,
-          3.6
-        ],
-        [
-          12,
-          6,
-          3.6
-        ],
-        [
-          12,
-          12,
-          3.6
-        ],
-        [
-          6,
-          12,
-          3.6
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 71
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          0,
-          0,
-          7.2
-        ],
-        [
-          6,
-          6,
-          7.2
-        ]
-      ],
-      "corners": [
-        [
-          0,
-          0,
-          7.2
-        ],
-        [
-          6,
-          0,
-          7.2
-        ],
-        [
-          6,
-          6,
-          7.2
-        ],
-        [
-          0,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 72
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          6,
-          0,
-          7.2
-        ],
-        [
-          12,
-          6,
-          7.2
-        ]
-      ],
-      "corners": [
-        [
-          6,
-          0,
-          7.2
-        ],
-        [
-          12,
-          0,
-          7.2
-        ],
-        [
-          12,
-          6,
-          7.2
-        ],
-        [
-          6,
-          6,
-          7.2
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 73
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          0,
-          6,
-          7.2
-        ],
-        [
-          6,
-          12,
-          7.2
-        ]
-      ],
-      "corners": [
-        [
-          0,
-          6,
-          7.2
-        ],
-        [
-          6,
-          6,
-          7.2
-        ],
-        [
-          6,
-          12,
-          7.2
-        ],
-        [
-          0,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 74
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          6,
-          6,
-          7.2
-        ],
-        [
-          12,
-          12,
-          7.2
-        ]
-      ],
-      "corners": [
-        [
-          6,
-          6,
-          7.2
-        ],
-        [
-          12,
-          6,
-          7.2
-        ],
-        [
-          12,
-          12,
-          7.2
-        ],
-        [
-          6,
-          12,
-          7.2
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 75
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          0,
-          0,
-          10.8
-        ],
-        [
-          6,
-          6,
-          10.8
-        ]
-      ],
-      "corners": [
-        [
-          0,
-          0,
-          10.8
-        ],
-        [
-          6,
-          0,
-          10.8
-        ],
-        [
-          6,
-          6,
-          10.8
-        ],
-        [
-          0,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 76
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          6,
-          0,
-          10.8
-        ],
-        [
-          12,
-          6,
-          10.8
-        ]
-      ],
-      "corners": [
-        [
-          6,
-          0,
-          10.8
-        ],
-        [
-          12,
-          0,
-          10.8
-        ],
-        [
-          12,
-          6,
-          10.8
-        ],
-        [
-          6,
-          6,
-          10.8
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 77
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          0,
-          6,
-          10.8
-        ],
-        [
-          6,
-          12,
-          10.8
-        ]
-      ],
-      "corners": [
-        [
-          0,
-          6,
-          10.8
-        ],
-        [
-          6,
-          6,
-          10.8
-        ],
-        [
-          6,
-          12,
-          10.8
-        ],
-        [
-          0,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 78
-    },
-    {
-      "kind": "surface",
-      "points": [
-        [
-          6,
-          6,
-          10.8
-        ],
-        [
-          12,
-          12,
-          10.8
-        ]
-      ],
-      "corners": [
-        [
-          6,
-          6,
-          10.8
-        ],
-        [
-          12,
-          6,
-          10.8
-        ],
-        [
-          12,
-          12,
-          10.8
-        ],
-        [
-          6,
-          12,
-          10.8
-        ]
-      ],
-      "sectionId": 4,
-      "materialId": 3,
-      "id": 79
-    }
-  ],
   "frameSections": [
     {
       "name": "竖向框架 500×500",
@@ -1852,6 +46,1487 @@
       "id": 3
     }
   ],
+  "loadCases": [
+    {
+      "name": "恒载",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "恒载",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "活载",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "活载",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "风X",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "风X",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "风Y",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "风Y",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "温度",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "温度",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "屈曲参考",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "屈曲参考荷载",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "模态",
+      "type": "modal",
+      "spec": {
+        "type": "modal",
+        "numModes": 6,
+        "method": "eigen"
+      }
+    },
+    {
+      "name": "反应谱",
+      "type": "response-spectrum",
+      "spec": {
+        "type": "response-spectrum",
+        "modalCase": "模态",
+        "spectrum": {
+          "kind": "inline",
+          "valueKind": "acceleration",
+          "interpolation": "linear",
+          "points": [
+            {
+              "period": 0,
+              "value": 1.5
+            },
+            {
+              "period": 0.1,
+              "value": 3
+            },
+            {
+              "period": 0.2,
+              "value": 3.2
+            },
+            {
+              "period": 0.3,
+              "value": 3
+            },
+            {
+              "period": 0.5,
+              "value": 2.2
+            },
+            {
+              "period": 0.75,
+              "value": 1.5
+            },
+            {
+              "period": 1,
+              "value": 1.1
+            },
+            {
+              "period": 1.5,
+              "value": 0.7
+            },
+            {
+              "period": 2,
+              "value": 0.5
+            },
+            {
+              "period": 3,
+              "value": 0.3
+            },
+            {
+              "period": 4,
+              "value": 0.2
+            }
+          ]
+        },
+        "combination": "cqc",
+        "damping": 0.05
+      }
+    },
+    {
+      "name": "屈曲",
+      "type": "buckling",
+      "spec": {
+        "type": "buckling",
+        "numModes": 1,
+        "referenceCase": "屈曲参考"
+      }
+    },
+    {
+      "name": "时程",
+      "type": "time-history",
+      "spec": {
+        "type": "time-history",
+        "linearity": "linear",
+        "method": "direct",
+        "dt": 0.01,
+        "steps": 500,
+        "groundMotion": {
+          "dof": "UX",
+          "kind": "trig",
+          "a": 1,
+          "b": 0.5,
+          "c": 0
+        }
+      }
+    }
+  ],
+  "loadCombinations": [
+    {
+      "name": "组合1：1.2恒+1.4活",
+      "kind": "linear-add",
+      "category": "fundamental",
+      "factors": {
+        "恒载": 1.2,
+        "活载": 1.4
+      }
+    },
+    {
+      "name": "组合2：1.0恒+1.0风X",
+      "kind": "linear-add",
+      "category": "fundamental",
+      "factors": {
+        "恒载": 1,
+        "风X": 1
+      }
+    },
+    {
+      "name": "组合3：1.0恒+1.0风Y",
+      "kind": "linear-add",
+      "category": "fundamental",
+      "factors": {
+        "恒载": 1,
+        "风Y": 1
+      }
+    },
+    {
+      "name": "组合4：1.2恒+1.4活+0.84风X",
+      "kind": "linear-add",
+      "category": "fundamental",
+      "factors": {
+        "恒载": 1.2,
+        "活载": 1.4,
+        "风X": 0.84
+      }
+    }
+  ],
+  "analysisConfig": {
+    "discretization": {},
+    "assumptions": {
+      "rigidDiaphragm": false,
+      "planeSection": true,
+      "slabInplaneStiffness": false
+    }
+  },
+  "nextId": 98,
+  "nextJointId": 37,
+  "joints": [
+    {
+      "id": 1,
+      "coords": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "coords": [
+        0,
+        0,
+        3.6
+      ]
+    },
+    {
+      "id": 3,
+      "coords": [
+        6,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 4,
+      "coords": [
+        6,
+        0,
+        3.6
+      ]
+    },
+    {
+      "id": 5,
+      "coords": [
+        12,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 6,
+      "coords": [
+        12,
+        0,
+        3.6
+      ]
+    },
+    {
+      "id": 7,
+      "coords": [
+        0,
+        6,
+        0
+      ]
+    },
+    {
+      "id": 8,
+      "coords": [
+        0,
+        6,
+        3.6
+      ]
+    },
+    {
+      "id": 9,
+      "coords": [
+        6,
+        6,
+        0
+      ]
+    },
+    {
+      "id": 10,
+      "coords": [
+        6,
+        6,
+        3.6
+      ]
+    },
+    {
+      "id": 11,
+      "coords": [
+        12,
+        6,
+        0
+      ]
+    },
+    {
+      "id": 12,
+      "coords": [
+        12,
+        6,
+        3.6
+      ]
+    },
+    {
+      "id": 13,
+      "coords": [
+        0,
+        12,
+        0
+      ]
+    },
+    {
+      "id": 14,
+      "coords": [
+        0,
+        12,
+        3.6
+      ]
+    },
+    {
+      "id": 15,
+      "coords": [
+        6,
+        12,
+        0
+      ]
+    },
+    {
+      "id": 16,
+      "coords": [
+        6,
+        12,
+        3.6
+      ]
+    },
+    {
+      "id": 17,
+      "coords": [
+        12,
+        12,
+        0
+      ]
+    },
+    {
+      "id": 18,
+      "coords": [
+        12,
+        12,
+        3.6
+      ]
+    },
+    {
+      "id": 19,
+      "coords": [
+        0,
+        0,
+        7.2
+      ]
+    },
+    {
+      "id": 20,
+      "coords": [
+        6,
+        0,
+        7.2
+      ]
+    },
+    {
+      "id": 21,
+      "coords": [
+        12,
+        0,
+        7.2
+      ]
+    },
+    {
+      "id": 22,
+      "coords": [
+        0,
+        6,
+        7.2
+      ]
+    },
+    {
+      "id": 23,
+      "coords": [
+        6,
+        6,
+        7.2
+      ]
+    },
+    {
+      "id": 24,
+      "coords": [
+        12,
+        6,
+        7.2
+      ]
+    },
+    {
+      "id": 25,
+      "coords": [
+        0,
+        12,
+        7.2
+      ]
+    },
+    {
+      "id": 26,
+      "coords": [
+        6,
+        12,
+        7.2
+      ]
+    },
+    {
+      "id": 27,
+      "coords": [
+        12,
+        12,
+        7.2
+      ]
+    },
+    {
+      "id": 28,
+      "coords": [
+        0,
+        0,
+        10.8
+      ]
+    },
+    {
+      "id": 29,
+      "coords": [
+        6,
+        0,
+        10.8
+      ]
+    },
+    {
+      "id": 30,
+      "coords": [
+        12,
+        0,
+        10.8
+      ]
+    },
+    {
+      "id": 31,
+      "coords": [
+        0,
+        6,
+        10.8
+      ]
+    },
+    {
+      "id": 32,
+      "coords": [
+        6,
+        6,
+        10.8
+      ]
+    },
+    {
+      "id": 33,
+      "coords": [
+        12,
+        6,
+        10.8
+      ]
+    },
+    {
+      "id": 34,
+      "coords": [
+        0,
+        12,
+        10.8
+      ]
+    },
+    {
+      "id": 35,
+      "coords": [
+        6,
+        12,
+        10.8
+      ]
+    },
+    {
+      "id": 36,
+      "coords": [
+        12,
+        12,
+        10.8
+      ]
+    }
+  ],
+  "members": [
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 5,
+      "joints": [
+        1,
+        2
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 6,
+      "joints": [
+        3,
+        4
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 7,
+      "joints": [
+        5,
+        6
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 8,
+      "joints": [
+        7,
+        8
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 9,
+      "joints": [
+        9,
+        10
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 10,
+      "joints": [
+        11,
+        12
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 11,
+      "joints": [
+        13,
+        14
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 12,
+      "joints": [
+        15,
+        16
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 13,
+      "joints": [
+        17,
+        18
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 14,
+      "joints": [
+        2,
+        19
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 15,
+      "joints": [
+        4,
+        20
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 16,
+      "joints": [
+        6,
+        21
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 17,
+      "joints": [
+        8,
+        22
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 18,
+      "joints": [
+        10,
+        23
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 19,
+      "joints": [
+        12,
+        24
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 20,
+      "joints": [
+        14,
+        25
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 21,
+      "joints": [
+        16,
+        26
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 22,
+      "joints": [
+        18,
+        27
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 23,
+      "joints": [
+        19,
+        28
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 24,
+      "joints": [
+        20,
+        29
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 25,
+      "joints": [
+        21,
+        30
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 26,
+      "joints": [
+        22,
+        31
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 27,
+      "joints": [
+        23,
+        32
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 28,
+      "joints": [
+        24,
+        33
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 29,
+      "joints": [
+        25,
+        34
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 30,
+      "joints": [
+        26,
+        35
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 31,
+      "joints": [
+        27,
+        36
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 32,
+      "joints": [
+        2,
+        4
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 33,
+      "joints": [
+        4,
+        6
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 34,
+      "joints": [
+        8,
+        10
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 35,
+      "joints": [
+        10,
+        12
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 36,
+      "joints": [
+        14,
+        16
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 37,
+      "joints": [
+        16,
+        18
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 38,
+      "joints": [
+        19,
+        20
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 39,
+      "joints": [
+        20,
+        21
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 40,
+      "joints": [
+        22,
+        23
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 41,
+      "joints": [
+        23,
+        24
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 42,
+      "joints": [
+        25,
+        26
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 43,
+      "joints": [
+        26,
+        27
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 44,
+      "joints": [
+        28,
+        29
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 45,
+      "joints": [
+        29,
+        30
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 46,
+      "joints": [
+        31,
+        32
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 47,
+      "joints": [
+        32,
+        33
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 48,
+      "joints": [
+        34,
+        35
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 49,
+      "joints": [
+        35,
+        36
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 50,
+      "joints": [
+        2,
+        8
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 51,
+      "joints": [
+        4,
+        10
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 52,
+      "joints": [
+        6,
+        12
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 53,
+      "joints": [
+        8,
+        14
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 54,
+      "joints": [
+        10,
+        16
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 55,
+      "joints": [
+        12,
+        18
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 56,
+      "joints": [
+        19,
+        22
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 57,
+      "joints": [
+        20,
+        23
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 58,
+      "joints": [
+        21,
+        24
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 59,
+      "joints": [
+        22,
+        25
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 60,
+      "joints": [
+        23,
+        26
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 61,
+      "joints": [
+        24,
+        27
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 62,
+      "joints": [
+        28,
+        31
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 63,
+      "joints": [
+        29,
+        32
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 64,
+      "joints": [
+        30,
+        33
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 65,
+      "joints": [
+        31,
+        34
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 66,
+      "joints": [
+        32,
+        35
+      ]
+    },
+    {
+      "kind": "frame",
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 67,
+      "joints": [
+        33,
+        36
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 68,
+      "joints": [
+        2,
+        4,
+        10,
+        8
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 69,
+      "joints": [
+        4,
+        6,
+        12,
+        10
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 70,
+      "joints": [
+        8,
+        10,
+        16,
+        14
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 71,
+      "joints": [
+        10,
+        12,
+        18,
+        16
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 72,
+      "joints": [
+        19,
+        20,
+        23,
+        22
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 73,
+      "joints": [
+        20,
+        21,
+        24,
+        23
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 74,
+      "joints": [
+        22,
+        23,
+        26,
+        25
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 75,
+      "joints": [
+        23,
+        24,
+        27,
+        26
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 76,
+      "joints": [
+        28,
+        29,
+        32,
+        31
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 77,
+      "joints": [
+        29,
+        30,
+        33,
+        32
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 78,
+      "joints": [
+        31,
+        32,
+        35,
+        34
+      ]
+    },
+    {
+      "kind": "surface",
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 79,
+      "joints": [
+        32,
+        33,
+        36,
+        35
+      ]
+    }
+  ],
   "groups": [
     {
       "kind": "storey",
@@ -1877,85 +1552,49 @@
   ],
   "supports": [
     {
-      "target": {
-        "kind": "member-end",
-        "member": 5,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 80
+      "id": 80,
+      "joint": 1
     },
     {
-      "target": {
-        "kind": "member-end",
-        "member": 8,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 81
+      "id": 81,
+      "joint": 7
     },
     {
-      "target": {
-        "kind": "member-end",
-        "member": 11,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 82
+      "id": 82,
+      "joint": 13
     },
     {
-      "target": {
-        "kind": "member-end",
-        "member": 6,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 83
+      "id": 83,
+      "joint": 3
     },
     {
-      "target": {
-        "kind": "member-end",
-        "member": 9,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 84
+      "id": 84,
+      "joint": 9
     },
     {
-      "target": {
-        "kind": "member-end",
-        "member": 12,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 85
+      "id": 85,
+      "joint": 15
     },
     {
-      "target": {
-        "kind": "member-end",
-        "member": 7,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 86
+      "id": 86,
+      "joint": 5
     },
     {
-      "target": {
-        "kind": "member-end",
-        "member": 10,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 87
+      "id": 87,
+      "joint": 11
     },
     {
-      "target": {
-        "kind": "member-end",
-        "member": 13,
-        "end": "i"
-      },
       "preset": "fixed",
-      "id": 88
+      "id": 88,
+      "joint": 17
     }
   ],
   "patterns": [
@@ -1963,6 +1602,7 @@
       "name": "恒载",
       "kind": "dead",
       "selfWeightMultiplier": 1,
+      "id": 89,
       "loads": [
         {
           "kind": "surface",
@@ -2036,12 +1676,12 @@
           "direction": "global-Z",
           "q": -5000
         }
-      ],
-      "id": 89
+      ]
     },
     {
       "name": "活载",
       "kind": "live",
+      "id": 93,
       "loads": [
         {
           "kind": "surface",
@@ -2115,458 +1755,404 @@
           "direction": "global-Z",
           "q": -2000
         }
-      ],
-      "id": 93
+      ]
     },
     {
       "name": "风X",
       "kind": "wind",
+      "id": 94,
       "loads": [
         {
           "kind": "nodal",
-          "member": 5,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 2
         },
         {
           "kind": "nodal",
-          "member": 8,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 8
         },
         {
           "kind": "nodal",
-          "member": 11,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 14
         },
         {
           "kind": "nodal",
-          "member": 6,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 4
         },
         {
           "kind": "nodal",
-          "member": 9,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 10
         },
         {
           "kind": "nodal",
-          "member": 12,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 16
         },
         {
           "kind": "nodal",
-          "member": 7,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 6
         },
         {
           "kind": "nodal",
-          "member": 10,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 12
         },
         {
           "kind": "nodal",
-          "member": 13,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 18
         },
         {
           "kind": "nodal",
-          "member": 14,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 19
         },
         {
           "kind": "nodal",
-          "member": 17,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 22
         },
         {
           "kind": "nodal",
-          "member": 20,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 25
         },
         {
           "kind": "nodal",
-          "member": 15,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 20
         },
         {
           "kind": "nodal",
-          "member": 18,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 23
         },
         {
           "kind": "nodal",
-          "member": 21,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 26
         },
         {
           "kind": "nodal",
-          "member": 16,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 21
         },
         {
           "kind": "nodal",
-          "member": 19,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 24
         },
         {
           "kind": "nodal",
-          "member": 22,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 27
         },
         {
           "kind": "nodal",
-          "member": 23,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 28
         },
         {
           "kind": "nodal",
-          "member": 26,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 31
         },
         {
           "kind": "nodal",
-          "member": 29,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 34
         },
         {
           "kind": "nodal",
-          "member": 24,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 29
         },
         {
           "kind": "nodal",
-          "member": 27,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 32
         },
         {
           "kind": "nodal",
-          "member": 30,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 35
         },
         {
           "kind": "nodal",
-          "member": 25,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 30
         },
         {
           "kind": "nodal",
-          "member": 28,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 33
         },
         {
           "kind": "nodal",
-          "member": 31,
-          "end": "j",
           "components": {
             "fx": 4000
-          }
+          },
+          "joint": 36
         }
-      ],
-      "id": 94
+      ]
     },
     {
       "name": "风Y",
       "kind": "wind",
+      "id": 95,
       "loads": [
         {
           "kind": "nodal",
-          "member": 5,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 2
         },
         {
           "kind": "nodal",
-          "member": 8,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 8
         },
         {
           "kind": "nodal",
-          "member": 11,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 14
         },
         {
           "kind": "nodal",
-          "member": 6,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 4
         },
         {
           "kind": "nodal",
-          "member": 9,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 10
         },
         {
           "kind": "nodal",
-          "member": 12,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 16
         },
         {
           "kind": "nodal",
-          "member": 7,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 6
         },
         {
           "kind": "nodal",
-          "member": 10,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 12
         },
         {
           "kind": "nodal",
-          "member": 13,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 18
         },
         {
           "kind": "nodal",
-          "member": 14,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 19
         },
         {
           "kind": "nodal",
-          "member": 17,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 22
         },
         {
           "kind": "nodal",
-          "member": 20,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 25
         },
         {
           "kind": "nodal",
-          "member": 15,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 20
         },
         {
           "kind": "nodal",
-          "member": 18,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 23
         },
         {
           "kind": "nodal",
-          "member": 21,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 26
         },
         {
           "kind": "nodal",
-          "member": 16,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 21
         },
         {
           "kind": "nodal",
-          "member": 19,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 24
         },
         {
           "kind": "nodal",
-          "member": 22,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 27
         },
         {
           "kind": "nodal",
-          "member": 23,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 28
         },
         {
           "kind": "nodal",
-          "member": 26,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 31
         },
         {
           "kind": "nodal",
-          "member": 29,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 34
         },
         {
           "kind": "nodal",
-          "member": 24,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 29
         },
         {
           "kind": "nodal",
-          "member": 27,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 32
         },
         {
           "kind": "nodal",
-          "member": 30,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 35
         },
         {
           "kind": "nodal",
-          "member": 25,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 30
         },
         {
           "kind": "nodal",
-          "member": 28,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 33
         },
         {
           "kind": "nodal",
-          "member": 31,
-          "end": "j",
           "components": {
             "fy": 4000
-          }
+          },
+          "joint": 36
         }
-      ],
-      "id": 95
+      ]
     },
     {
       "name": "温度",
       "kind": "temperature",
+      "id": 96,
       "loads": [
         {
           "kind": "temperature",
@@ -2883,13 +2469,13 @@
           "member": 67,
           "dtUniform": 20
         }
-      ],
-      "id": 96
+      ]
     },
     {
       "name": "屈曲参考荷载",
       "kind": "dead",
       "selfWeightMultiplier": 0,
+      "id": 97,
       "loads": [
         {
           "kind": "surface",
@@ -2963,232 +2549,7 @@
           "direction": "global-Z",
           "q": -5000
         }
-      ],
-      "id": 97
+      ]
     }
-  ],
-  "loadCases": [
-    {
-      "name": "恒载",
-      "type": "linear-static",
-      "loads": [
-        {
-          "pattern": "恒载",
-          "factor": 1
-        }
-      ],
-      "spec": {
-        "type": "linear-static"
-      }
-    },
-    {
-      "name": "活载",
-      "type": "linear-static",
-      "loads": [
-        {
-          "pattern": "活载",
-          "factor": 1
-        }
-      ],
-      "spec": {
-        "type": "linear-static"
-      }
-    },
-    {
-      "name": "风X",
-      "type": "linear-static",
-      "loads": [
-        {
-          "pattern": "风X",
-          "factor": 1
-        }
-      ],
-      "spec": {
-        "type": "linear-static"
-      }
-    },
-    {
-      "name": "风Y",
-      "type": "linear-static",
-      "loads": [
-        {
-          "pattern": "风Y",
-          "factor": 1
-        }
-      ],
-      "spec": {
-        "type": "linear-static"
-      }
-    },
-    {
-      "name": "温度",
-      "type": "linear-static",
-      "loads": [
-        {
-          "pattern": "温度",
-          "factor": 1
-        }
-      ],
-      "spec": {
-        "type": "linear-static"
-      }
-    },
-    {
-      "name": "屈曲参考",
-      "type": "linear-static",
-      "loads": [
-        {
-          "pattern": "屈曲参考荷载",
-          "factor": 1
-        }
-      ],
-      "spec": {
-        "type": "linear-static"
-      }
-    },
-    {
-      "name": "模态",
-      "type": "modal",
-      "spec": {
-        "type": "modal",
-        "numModes": 6,
-        "method": "eigen"
-      }
-    },
-    {
-      "name": "反应谱",
-      "type": "response-spectrum",
-      "spec": {
-        "type": "response-spectrum",
-        "modalCase": "模态",
-        "spectrum": {
-          "kind": "inline",
-          "valueKind": "acceleration",
-          "interpolation": "linear",
-          "points": [
-            {
-              "period": 0,
-              "value": 1.5
-            },
-            {
-              "period": 0.1,
-              "value": 3
-            },
-            {
-              "period": 0.2,
-              "value": 3.2
-            },
-            {
-              "period": 0.3,
-              "value": 3
-            },
-            {
-              "period": 0.5,
-              "value": 2.2
-            },
-            {
-              "period": 0.75,
-              "value": 1.5
-            },
-            {
-              "period": 1,
-              "value": 1.1
-            },
-            {
-              "period": 1.5,
-              "value": 0.7
-            },
-            {
-              "period": 2,
-              "value": 0.5
-            },
-            {
-              "period": 3,
-              "value": 0.3
-            },
-            {
-              "period": 4,
-              "value": 0.2
-            }
-          ]
-        },
-        "combination": "cqc",
-        "damping": 0.05
-      }
-    },
-    {
-      "name": "屈曲",
-      "type": "buckling",
-      "spec": {
-        "type": "buckling",
-        "numModes": 1,
-        "referenceCase": "屈曲参考"
-      }
-    },
-    {
-      "name": "时程",
-      "type": "time-history",
-      "spec": {
-        "type": "time-history",
-        "linearity": "linear",
-        "method": "direct",
-        "dt": 0.01,
-        "steps": 500,
-        "groundMotion": {
-          "dof": "UX",
-          "kind": "trig",
-          "a": 1,
-          "b": 0.5,
-          "c": 0
-        }
-      }
-    }
-  ],
-  "loadCombinations": [
-    {
-      "name": "组合1：1.2恒+1.4活",
-      "kind": "linear-add",
-      "category": "fundamental",
-      "factors": {
-        "恒载": 1.2,
-        "活载": 1.4
-      }
-    },
-    {
-      "name": "组合2：1.0恒+1.0风X",
-      "kind": "linear-add",
-      "category": "fundamental",
-      "factors": {
-        "恒载": 1,
-        "风X": 1
-      }
-    },
-    {
-      "name": "组合3：1.0恒+1.0风Y",
-      "kind": "linear-add",
-      "category": "fundamental",
-      "factors": {
-        "恒载": 1,
-        "风Y": 1
-      }
-    },
-    {
-      "name": "组合4：1.2恒+1.4活+0.84风X",
-      "kind": "linear-add",
-      "category": "fundamental",
-      "factors": {
-        "恒载": 1.2,
-        "活载": 1.4,
-        "风X": 0.84
-      }
-    }
-  ],
-  "analysisConfig": {
-    "discretization": {},
-    "assumptions": {
-      "rigidDiaphragm": false,
-      "planeSection": true,
-      "slabInplaneStiffness": false
-    }
-  }
+  ]
 }
