@@ -499,27 +499,22 @@ export class StructWorkbench implements StructAnalysisService {
     return this.#documentIssues
   }
 
-  document(): ProjectDocument {
-    // 深副本 + **只读兼容投影**：编辑 / 派生 / 显示路径已经全部消费 v7
-    // （`documentV7()`）；仍有只读消费者（设计验算、荷载读取、验算上下文）
-    // 按 v6 的 `members[].points / corners / vertices` 读几何，这里给它们一份
-    // 投影。投影来自 analysis 包的 legacy-view 子路径（产品主出口不含它），
-    // 迁移完这批消费者后即可删除。DXF / S2K 导出已在 P27 改为直接消费
-    // `documentV7()`，不再经过这条投影。
-    return structuredClone(projectLegacyV6Document(this.#requireStore().documentV7()))
+  document(): ProjectDocumentV7 {
+    // 深副本：调用方怎么改都碰不到仓库状态。ADR-0056 D2 之后 v7 是唯一出口；
+    // 仍在按 v6 形状读几何的内部消费者（设计验算 / 文档校验，见 ADR D4）由
+    // 编排层自己投影，不再把 v6 形状从服务面漏出去。
+    return structuredClone(this.#requireStore().documentV7())
   }
 
   /**
-   * 当前文档的 **v7 文档**（joints 一等实体，**深副本**）。
+   * {@link document} 的别名（joints 一等实体，**深副本**）。
    *
-   * 与 {@link document} 的分工：`document()` 是编辑端点仍需要的 v6 形状；
-   * 本方法给**显示路径**（`/api/struct/state` 的 `document` 与 `/api/state`
-   * 的 `projectDocument`）直接用 v7，不再每帧把 v7 投影回 v6 再让客户端丢掉
-   * 投影里装不下的信息（`interiorJoints` / joint 身份）。深副本的理由与
-   * `document()` 相同：调用方改不到仓库状态。
+   * @deprecated 用 `document()`；显示路径（`/api/struct/state` 的 `document`
+   * 与 `/api/state` 的 `projectDocument`）继续调用它只是为了不改现有装配，
+   * 返回值与 `document()` 相同。
    */
   documentV7(): ProjectDocumentV7 {
-    return structuredClone(this.#requireStore().documentV7())
+    return this.document()
   }
 
   /**

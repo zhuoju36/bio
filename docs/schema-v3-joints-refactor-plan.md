@@ -144,7 +144,7 @@ solve(document):
 - `migrateV6ToV7(document)`：坐标 → joints（1 µm 合并，**按 v6 派生时的结点顺序分配 id**，保证与旧编号一致）；
   `member+end` → joint id；`Group.nodeRefs` → joint id；`isolatedNodes` → 无构件 joints；`nextId` 重算。
 - 只读适配器 `toV6View(documentV7)`：把 v7 投影回旧形状，供**尚未迁移**的代码与验收脚本使用（标 `@deprecated`）。
-- 打开旧文档自动迁移；保存写 v7（最终目标；当前 demo 磁盘落盘仍读 legacy-view 投影写 v6，见 §11.2）；
+- 打开旧文档自动迁移（v4 / v5 / v6 / v7）；保存只写 v7（demo 磁盘落盘已切，见 §11.2）；
   v4|v5|v6 只在打开时迁移一次，**不保留一个版本周期的只读兼容**（§7.0 的用户裁决）。
 - **Gate**：迁移对拍——同一 v6 文档迁移后，重新派生出的 IR `fingerprint`、结点数、单元数、荷载/支座数量与 v6 派生完全一致；全量测试通过。
 
@@ -277,10 +277,10 @@ Phase 0–4 完成后，v7 已是内部唯一格式（读路径也直吃 v7）�
 | # | 遗留 | 现状 / 退出条件 |
 |---|---|---|
 | 1 | `legacy-view` 只读投影 | `bio-struct-analysis/src/legacy-v6-view.ts`（`@internal` / `@deprecated`）仍被下列只读消费者使用；全部迁到 v7 后删除该文件并同步删 `check-no-v6` 白名单 |
-| 1a | `bio-plugin-struct-workbench/src/workbench.ts` 的 `document()` | 设计验算（`runChecks`）、组合生成、塑性铰提案 / 回填、求解（`run` / `runStaged`）、文档校验仍按 v6 投影读几何 |
-| 1b | `examples/bio-demo-web/src/model.ts` / `workspace-projects.ts` | 示例 / 工作区模板的 `document` 字段、新建项目 `project.json` 仍写 v6（打开时迁移）；`POST /api/workspace/save` 也经 `workbench.document()` 写回 v6 |
+| 1a | `bio-plugin-struct-workbench/src/workbench.ts` 的内部设计路径 | `document()` 已改为返回 v7；`runChecks`（`CheckContext.document`）、组合生成、塑性铰提案 / 回填与打开路径的文档校验仍按 v6 投影读几何（插件接口形状未迁移） |
+| 1b | `examples/bio-demo-web/src/model.ts` / `workspace-projects.ts` | 已迁 v7：工作区 `document` 字段、磁盘 `project.json` 只写 v7；提交的模板输入仍以构件端锚点描述支座，装配时一次性迁移 |
 | 1c | AI 只读工具与 demo 只读索引 | `bio-plugin-struct-tools` 的 `get_document` / `document-queries`、demo 的 `struct-joints.ts` / `struct-tools-edit.ts` 仍消费 v6 投影；`struct.list_joints` 目前只给坐标与引用、**不返回 joint id**（joint id 以 `struct.get_member` 的 `joints` 为准），迁移 AI 只读工具时一并修 |
-| 1d | DXF 导出 | `examples/bio-demo-web/src/dxf-export.ts`（`service.document()`）与 `packages/bio-struct-from-draft/src/export-dxf.ts` 仍按 v6 几何读取；S2K 导入 / 导出与 DXF **导入**已直切 v7 |
+| 1d | DXF 导出 | 已直切 v7（`documentV7()`）；S2K 导入 / 导出与 DXF **导入**同样是 v7 |
 | 1e | 时间序列荷载锚点 | `DocumentTimeSeriesLoad.target` 仍是 `{member, end}`（稳定的构件端锚点，不是派生结点号）；v7 尚无 joint 版本，属唯一保留的 `member-end` 语义 |
 | 2 | 验收脚本 | `docs/ui-mockups/real/` 下仍有一批按 v6 字段（`points` / `formatVersion`）断言的脚本（任务书口径 **49 个**）在另一分支统一更新；本分支不改验收脚本 |
 | 3 | `docs/` 历史文档 | `p*.md` 交付说明、`docs/acceptance/*`、`docs/ui-mockups/real/*.md` 是**当时的**记录；其中涉及 v6 文档字段的已在文件头标注「历史记录（v6 口径）」（验收目录另见 `docs/acceptance/README.md`），其余 `points` 是 DXF / 曲线几何，与文档模型无关。现行契约见 ADR-0056 与 `docs/struct-data-inventory.md` |

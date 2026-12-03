@@ -131,7 +131,7 @@ function createHarness(
 ): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(document)
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -316,7 +316,7 @@ test('mirror：实体内镜像被拒绝（4xx 可操作，文档不变）', () =
   )
   const store = opened.store
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -349,7 +349,7 @@ test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写
   )
   const store = broken.store
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -378,7 +378,7 @@ test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写
 })
 
 test('历史标签：镜像复制（与执行同源）', () => {
-  const document = baseDocument()
+  const document = StructModelStore.from(baseDocument()).documentV7()
   assert.equal(
     describeOperation('/api/struct/mirror-copy', { targets: { memberIds: [2] }, plane: PLANE_X_FAR }, document),
     '镜像复制 1 个构件',

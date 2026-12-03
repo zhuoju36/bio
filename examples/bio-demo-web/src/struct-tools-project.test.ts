@@ -39,7 +39,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -72,7 +72,7 @@ const STRUCT_ANALYSIS = () => {
 }
 
 /** 一份完整、可过版本门 / 可派生的文档（复制自真实夹具，只改名字与 guid）。 */
-function documentNamed(name: string): ProjectDocument {
+function documentNamed(name: string): ProjectDocumentV7 {
   return { ...portalFrameDocument(), guid: newGuid(), name }
 }
 
@@ -83,7 +83,7 @@ interface Harness {
   readonly session: DocumentSession
   readonly tools: readonly ToolDescriptor[]
   /** 在当前根目录下写一个磁盘项目，返回它的工作区 id。 */
-  readonly addProject: (name: string, document: ProjectDocument) => string
+  readonly addProject: (name: string, document: ProjectDocumentV7) => string
   /** 项目目录的绝对路径。 */
   readonly projectDir: (name: string) => string
   readonly cleanup: () => void
@@ -104,7 +104,7 @@ function createHarness(analysis: StructAnalysisService): Harness {
     projects: () => projects,
     roots: () => registry,
   })
-  const addProject = (name: string, document: ProjectDocument): string => {
+  const addProject = (name: string, document: ProjectDocumentV7): string => {
     const dir = join(root, name)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, PROJECT_FILE_NAME), `${JSON.stringify(document, null, 2)}\n`, 'utf8')
@@ -547,7 +547,7 @@ test('新建工作区：未知根 / 未配置根都给出可操作错误且不�
 /* ────────────────────────────── 导出结果 ────────────────────────────── */
 
 /** 一份"有可导出结果"的假服务（不需要 wasm 求解器）。 */
-function analysisWithResult(document: ProjectDocument, overrides = {}) {
+function analysisWithResult(document: ProjectDocumentV7, overrides = {}) {
   return fakeAnalysisService({
     document: () => document,
     result: () => sampleRun(),

@@ -9,12 +9,15 @@
  * 里选回来——项目没有"住在磁盘哪个目录"的概念。本模块把这件事补成最小闭环：
  *
  * ```
- * 目录 + project.json（v4 文档）  ←→  工作区 id `fs:<相对路径>`
+ * 目录 + project.json（v7 文档）  ←→  工作区 id `fs:<相对路径>`
  * ```
  *
  * 工作区 id 用**相对 POSIX 路径**而不是绝对路径：id 会出现在 URL、左栏下拉
  * 与求解请求里，绝对路径既泄露机器目录结构，也让"同一份项目换机器打开"失效。
  * 绝对根目录由服务端在每次请求时给出。
+ *
+ * 磁盘 `project.json` **只写 v7**（joints 一等实体，`formatVersion: 7`）；打开时
+ * v4 / v5 / v6 由 `normalizeOpenDocument` 一次性迁移（ADR-0056 D3）。
  *
  * ## 安全边界（与 `workspace-files.ts` 同一口径，但这里是**写**）
  *
@@ -48,10 +51,8 @@ import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path'
 import type {
   FrameSectionDef,
   MaterialDef,
-  ProjectDocument,
   ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 /** 项目文件固定名（在目录里就是"这是一个工作区"的标记）。 */
@@ -359,11 +360,12 @@ export function validateProjectName(raw: unknown): string {
 }
 
 /**
- * 造一份最小合法 v4 文档：空模型 + 默认材料 C30 + 默认截面 400×400。
+ * 造一份最小合法 **v7** 文档：空模型 + 默认材料 C30 + 默认截面 400×400。
  *
- * 用 `StructModelStore` 而不是手写 JSON 字面量：`snapshot()` 会补齐
- * `formatVersion` / `units` / `conventions` / `nextId` / `analysisConfig` 等
- * 一套必填字段，手写清单必然随 schema 漂移。这里**不**自己发 guid 之外的身份。
+ * 用 `StructModelStore` 而不是手写 JSON 字面量：仓库会补齐
+ * `formatVersion` / `units` / `conventions` / `nextId` / `nextJointId` /
+ * `analysisConfig` 等一套必填字段，手写清单必然随 schema 漂移。这里**不**自己
+ * 发 guid 之外的身份。
  */
 export function createEmptyProjectDocument(name: string): ProjectDocumentV7 {
   const material: MaterialDef = {
@@ -507,16 +509,9 @@ export function createProjectWorkspace(
   const relPath = parentRel === '' ? name : `${parentRel}/${name}`
   const projectFile = join(targetAbsolute, PROJECT_FILE_NAME)
   try {
-    // 过渡：磁盘格式仍写 v6（legacy-view 只读投影，仅磁盘兼容消费者使用）；
-    // 内部真相是 v7，打开时再迁移。
-    //
-    // **为什么不能现在就写 v7**：读盘入口 `loadProjectDocument` 的版本门只接受
-    // v4 / v5 / v6（v7 由 `normalizeOpenDocument` 另行直通），写到磁盘的
-    // project.json 如果直接是 v7，旧读盘路径会拒绝打开。S2K / DXF 导入导出已
-    // 全部切 v7，不再经过这条投影；剩余消费者是磁盘保存 / 读盘与工作台 open。
-    // 下一批把磁盘格式切 v7 时，这条投影与 `createEmptyProjectDocument` 一起删。
-    const document = projectLegacyV6Document(createEmptyProjectDocument(name))
-    writeProjectFile(projectFile, `${JSON.stringify(document, null, 2)}\n`)
+    // 磁盘格式就是 v7（ADR-0056 D3）：新建与保存写同一形状，打开时 v4 / v5 / v6
+    // 由 `normalizeOpenDocument` 一次性迁移，不做 v7 → v6 写回。
+    writeProjectFile(projectFile, `${JSON.stringify(createEmptyProjectDocument(name), null, 2)}\n`)
   } catch (error) {
     // 清理"刚建的空目录"：只删自己刚创建的这一层，且不递归删别的目录。
     // 写文件可能已留下 project.json（部分写入），先删它再 rmdir；清理失败时
@@ -634,7 +629,7 @@ export function readProjectWorkspace(root: string, id: unknown): LoadedProjectWo
 export function saveProjectWorkspace(
   root: string,
   id: unknown,
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
 ): string {
   // 先确认项目存在且可读：避免因为工作区归属过期而在任意目录里凭空造文件。
   const loaded = readProjectWorkspace(root, id)

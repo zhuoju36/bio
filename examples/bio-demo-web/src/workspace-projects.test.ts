@@ -37,7 +37,6 @@ import {
   validateProjectName,
 } from './workspace-projects.ts'
 import { saveWorkspaceDocument } from './workspace-save.ts'
-import { projectV6 } from './test-support.ts'
 
 /** 造一个测试根目录；结束时由调用方 rm。 */
 async function makeRoot(): Promise<string> {
@@ -65,7 +64,7 @@ async function writeProjectMarker(dir: string, name: string): Promise<void> {
 
 /* ─────────────────────────────── 创建 ─────────────────────────────── */
 
-test('创建：返回 fs: id，磁盘上有目录与合法 v5 文档（默认材料 C30 / 截面 400×400）', async () => {
+test('创建：返回 fs: id，磁盘上有目录与合法 v7 文档（默认材料 C30 / 截面 400×400）', async () => {
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '测试项目' })
@@ -75,7 +74,7 @@ test('创建：返回 fs: id，磁盘上有目录与合法 v5 文档（默认材
 
     const raw = await readFile(join(root, '测试项目', 'project.json'), 'utf8')
     const loaded = loadProjectDocument(JSON.parse(raw))
-    assert.equal(loaded.document.formatVersion, 6)
+    assert.equal(loaded.document.formatVersion, 7)
     assert.equal(loaded.document.name, '测试项目')
     assert.equal(loaded.document.units, 'SI')
     assert.match(loaded.document.guid, /^[0-9A-Za-z_$]{22}$/u)
@@ -379,8 +378,8 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '释放往返' })
-    // 保存路径仍按 v6 写盘：仓库内部是 v7，保存前取 v6 只读投影。
-    const document = projectV6(new StructModelStore({
+    // 保存路径只写 v7：仓库内部就是 v7，落盘形状与它一致。
+    const document = new StructModelStore({
       name: '释放往返',
       frameSections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
       surfaceSections: [],
@@ -398,7 +397,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
           releases: { i: ['ry', 'rz'] },
         },
       ],
-    }))
+    }).documentV7()
     saveProjectWorkspace(root, created.id, document)
 
     const raw = JSON.parse(
@@ -407,7 +406,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
       readonly formatVersion: number
       readonly members: readonly { readonly releases?: unknown }[]
     }
-    assert.equal(raw.formatVersion, 6, 'releases 形状不变，v6 沿用')
+    assert.equal(raw.formatVersion, 7, '磁盘 project.json 是 v7')
     assert.deepEqual(raw.members[0]?.releases, { i: ['ry', 'rz'] }, '写出必须保留 releases')
 
     // 读回同一通道（loadProjectDocument）→ 严格打开 → 派生：释放不能在中途丢掉。

@@ -9,8 +9,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
 import { encodeIfcGuid } from '@building-in-one/bio-sdk'
 
 import {
@@ -22,19 +21,20 @@ import {
   safeFileName,
 } from './export-csv.ts'
 import type { StructSnapshotLike } from './export-csv.ts'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { buildWorkspace } from './model.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
 /** 门式刚架：5 个结点、4 个单元、1 个材料、2 个截面、2 个荷载样式。 */
-function portalFrame(): ProjectDocument {
+function portalFrame(): ProjectDocumentV7 {
   return buildWorkspace('portal-frame').document
 }
 
 /** 空文档：三张模型表都只有表头（"空表头"场景）。 */
-function emptyDocument(): ProjectDocument {
+function emptyDocument(): ProjectDocumentV7 {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_V7,
     guid: encodeIfcGuid('00000000-0000-4000-8000-0000000000e1'),
     name: '',
     units: 'SI',
@@ -42,6 +42,8 @@ function emptyDocument(): ProjectDocument {
     specializations: [],
     codes: [],
     nextId: 1,
+    nextJointId: 1,
+    joints: [],
     members: [],
     frameSections: [],
     surfaceSections: [],
@@ -207,11 +209,11 @@ test('modelCsv：结点数/构件数/荷载行与文档一致，截面与材料�
   assert.deepEqual(memberRows[1], '2,frame,框架,截面 300×600,C30,0,3,"0,0,4","3,0,4"')
 
   // 两条结点荷载各拆成一行：分量单独列出来，Excel 才能筛选/求和。
+  // v7 结点荷载锚 joint id（不再是 v6 的 `member(end)`）。
   const loadRows = sections.get('荷载')?.slice(1) ?? []
-  assert.deepEqual(loadRows, [
-    '恒载样式,2(j),结点荷载,fz,-60000,N',
-    '风载样式,1(j),结点荷载,fx,30000,N',
-  ])
+  assert.equal(loadRows.length, 2)
+  assert.match(loadRows[0] ?? '', /^恒载样式,joint \d+,结点荷载,fz,-60000,N$/u)
+  assert.match(loadRows[1] ?? '', /^风载样式,joint \d+,结点荷载,fx,30000,N$/u)
 })
 
 test('modelCsv：gravity 点 / 线 / 面荷载按 direction 原样输出（不伪装 global-Z）', () => {
@@ -219,23 +221,30 @@ test('modelCsv：gravity 点 / 线 / 面荷载按 direction 原样输出（不�
   const frame = base.members.find((member) => member.kind === 'frame')
   assert.ok(frame !== undefined)
   const frameId = frame.id
-  const withGravity: ProjectDocument = {
+  const frameJointId = frame.joints[0]
+  assert.ok(frameJointId !== undefined)
+  // v7：新面构件自带 4 个 joint（坐标只在 joints[] 里，构件只存 joint id）。
+  const firstJointId = base.nextJointId
+  const surfaceCoords = [
+    [0, 0, 0],
+    [6, 0, 0],
+    [6, 4, 0],
+    [0, 4, 0],
+  ] as const
+  const surfaceJoints = surfaceCoords.map((coords, index) => ({
+    id: firstJointId + index,
+    coords,
+  }))
+  const withGravity: ProjectDocumentV7 = {
     ...base,
+    nextJointId: firstJointId + surfaceJoints.length,
+    joints: [...base.joints, ...surfaceJoints],
     members: [
       ...base.members,
       {
         id: 99,
         kind: 'surface',
-        points: [
-          [0, 0, 0],
-          [6, 4, 0],
-        ],
-        corners: [
-          [0, 0, 0],
-          [6, 0, 0],
-          [6, 4, 0],
-          [0, 4, 0],
-        ],
+        joints: surfaceJoints.map((joint) => joint.id),
       },
     ],
     patterns: [
@@ -244,7 +253,7 @@ test('modelCsv：gravity 点 / 线 / 面荷载按 direction 原样输出（不�
         name: 'G',
         kind: 'dead',
         loads: [
-          { kind: 'nodal', member: frameId, end: 'i', direction: 'gravity', q: 1000 },
+          { kind: 'nodal', joint: frameJointId, direction: 'gravity', q: 1000 },
           { kind: 'line', member: frameId, direction: 'gravity', q: 12_000 },
           { kind: 'surface', member: 99, direction: 'gravity', q: 3000 },
         ],
@@ -255,7 +264,7 @@ test('modelCsv：gravity 点 / 线 / 面荷载按 direction 原样输出（不�
   // 三种 gravity 荷载都保留 `gravity` 方向名与正集度（q > 0 向下），
   // 不在 CSV 层改写成 global-Z 或负值。
   assert.deepEqual(rows, [
-    `G,${frameId}(i),结点荷载,gravity,1000,N`,
+    `G,joint ${frameJointId},结点荷载,gravity,1000,N`,
     `G,${frameId},线荷载,gravity,12000,N/m`,
     'G,99,面荷载,gravity,3000,N/m²',
   ])

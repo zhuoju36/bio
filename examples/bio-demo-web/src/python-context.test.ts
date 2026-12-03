@@ -16,7 +16,7 @@ import PythonSandboxPlugin, {
 import type { PyodideRuntimeStatus, PythonContextProvider } from '@building-in-one/bio-plugin-python-sandbox'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 import { createHost, pluginContext } from '@building-in-one/bio-sdk'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import { buildWorkspace } from './model.ts'
 import { STRUCT_PROFILE } from './profiles.ts'
@@ -306,7 +306,7 @@ test('python-context：summary 单个子字段读取异常时不丢弃整体合�
     get loadCases(): never {
       throw new Error('corrupt loadCases getter')
     },
-  } as unknown as ProjectDocument
+  } as unknown as ProjectDocumentV7
 
   const snap = await createWorkbenchPythonContextProvider({
     analysis: () => ({ document: () => weirdDoc }),
@@ -322,7 +322,7 @@ test('python-context：文档带对象形式 units 时覆盖默认单位且保�
   const customDoc = {
     ...buildWorkspace('portal-frame').document,
     units: { length: 'mm', force: 'kN' },
-  } as unknown as ProjectDocument
+  } as unknown as ProjectDocumentV7
 
   const provider = createWorkbenchPythonContextProvider({
     analysis: () => ({

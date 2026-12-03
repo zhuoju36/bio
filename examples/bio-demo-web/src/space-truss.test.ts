@@ -19,11 +19,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import {
-  StructSpecializationRegistry,
-  validateProjectDocument,
-} from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { validateDocumentForOpen } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 
@@ -37,10 +34,9 @@ const UPPER_NODE_COUNT = 1225
 const SUPPORT_COUNT = 4
 
 /** 校验口径与工作台打开时一致：空特化注册表（本算例没有特化分组）。 */
-function validate(document: ProjectDocument) {
-  return validateProjectDocument(document, {
-    specializations: new StructSpecializationRegistry(),
-  })
+function validate(document: ProjectDocumentV7) {
+  const issues = validateDocumentForOpen(document)
+  return { ok: !issues.some((issue) => issue.severity === 'error'), issues }
 }
 
 /* ───────────────────────────── 工作区列表 ───────────────────────────── */
@@ -202,8 +198,9 @@ test('space-truss：连续 build 两次，构件 id / 坐标 / 截面逐位一�
       name: member.name,
       sectionId: member.sectionId,
       materialId: member.materialId,
-      points: member.points,
+      joints: member.joints,
     })),
+    joints: workspace.document.joints,
     supports: workspace.document.supports,
     patterns: workspace.document.patterns,
   })

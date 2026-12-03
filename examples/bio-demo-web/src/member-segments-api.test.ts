@@ -18,7 +18,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
-import { memberBodyWithJoints, projectV6 } from './test-support.ts'
+import { memberBodyWithJoints } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -69,7 +69,7 @@ interface Harness {
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const store = StructModelStore.from(document)
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)

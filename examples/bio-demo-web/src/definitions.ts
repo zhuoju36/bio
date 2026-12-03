@@ -50,11 +50,11 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   LibraryRegistry,
-  LoadPattern,
+  LoadPatternV7,
   MassSourceDef,
   MaterialDef,
   MaterialKind,
-  ProjectDocument,
+  ProjectDocumentV7,
   ResponseSpectrumDef,
   FrameSectionDef,
   SectionCategory,
@@ -74,8 +74,8 @@ import type { StructModelStore } from '@building-in-one/bio-struct-model'
  * 与编排层的演进绑死。窄接口是结构兼容的，服务面可以直接传进来。
  */
 export interface DefinitionService {
-  /** 当前文档（深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocument
+  /** 当前文档的 **v7** 形状（joints 一等实体，深副本）。未打开时抛可操作错误。 */
+  document(): ProjectDocumentV7
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
   edit(mutate: (store: StructModelStore) => void): void
   /** 从材料库导入，返回新实体 id（ADR-0019）。 */
@@ -227,7 +227,7 @@ function messageOf(error: unknown): string {
 /** 读当前文档；未打开时返回可操作错误。 */
 function currentDocument(
   service: DefinitionService,
-): { readonly ok: true; readonly document: ProjectDocument } | { readonly ok: false; readonly error: DefinitionError } {
+): { readonly ok: true; readonly document: ProjectDocumentV7 } | { readonly ok: false; readonly error: DefinitionError } {
   try {
     return { ok: true, document: service.document() }
   } catch (error) {
@@ -253,7 +253,7 @@ function currentDocument(
  * **不沿用任何缓存**：定义被改后计数不变、被删/新建时清单要跟着变，
  * 现算一次是 O(构件数)，比维护一致性便宜得多。
  */
-export function definitionUsage(document: ProjectDocument): DefinitionUsage {
+export function definitionUsage(document: ProjectDocumentV7): DefinitionUsage {
   const materials: Record<string, number> = {}
   const frameSections: Record<string, number> = {}
   const surfaceSections: Record<string, number> = {}
@@ -1607,7 +1607,7 @@ export function massSourceDefinitionRequest(
   }
 
   // 单条定义内容：与文档校验 / 派生同一份实现。上下文的样式 / 构件来自当前文档。
-  const patternByName = new Map<string, LoadPattern>()
+  const patternByName = new Map<string, LoadPatternV7>()
   for (const pattern of doc.patterns) {
     if (!patternByName.has(pattern.name)) patternByName.set(pattern.name, pattern)
   }

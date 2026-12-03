@@ -132,7 +132,7 @@ function createService(): LoadService & { store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   return {
     store,
-    document: () => legacyDocument(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate) => mutate(store),
   }
@@ -179,7 +179,7 @@ function createSurfaceService(): LoadService & { store: StructModelStore } {
   const store = StructModelStore.from(surfaceDocument())
   return {
     store,
-    document: () => legacyDocument(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate) => mutate(store),
   }
@@ -189,7 +189,7 @@ function createServiceFrom(document: ProjectDocument): LoadService & { store: St
   const store = StructModelStore.from(document)
   return {
     store,
-    document: () => legacyDocument(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate) => mutate(store),
   }
@@ -1160,7 +1160,7 @@ function multiMemberService() {
   const store = StructModelStore.from(document)
   return {
     store,
-    document: () => legacyDocument(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate: (store: StructModelStore) => void) => mutate(store),
   } satisfies LoadService & { store: StructModelStore }
@@ -1366,7 +1366,7 @@ test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
   const store = StructModelStore.from(document)
   const service = {
     store,
-    document: () => legacyDocument(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate: (target: StructModelStore) => void) => mutate(store),
   } satisfies LoadService & { store: StructModelStore }
