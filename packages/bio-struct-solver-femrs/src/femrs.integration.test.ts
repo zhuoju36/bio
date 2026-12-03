@@ -1334,6 +1334,226 @@ test('集成：两端铰接柱的临界力与 P_cr = π²EI/L² 对拍（< 1%）
   )
 })
 
+/* ──────────────────── 屈曲 + 自重（P359，真机内核） ──────────────────── */
+
+/** 复现日志里的工况名：参考工况是「恒+活标准(1.0G+1.0L)」，屈曲工况引用它。 */
+const SELF_WEIGHT_REFERENCE_CASE = '恒+活标准(1.0G+1.0L)'
+const SELF_WEIGHT_BUCKLING_CASE = '屈曲-恒+活标准'
+
+/**
+ * 底端固结、柱顶自由的竖向悬臂柱（N 个 frame3d 单元，沿 +Z）。
+ *
+ * 自重沿 −Z 是**轴向**荷载：柱内轴力由自重（以及可选的柱顶压力）决定，正是
+ * 屈曲几何刚度需要的输入。参考工况带 `gravity`（默认可不给 = 0）。
+ */
+function cantileverColumnCases(options: {
+  readonly length: number
+  readonly b: number
+  readonly h: number
+  readonly elements: number
+  readonly numModes: number
+  readonly gravity?: number
+  readonly forces?: readonly { node: number; dof: number; value: number }[]
+}): AnalysisModel {
+  const { length, b, h, elements, numModes, gravity } = options
+  const step = length / elements
+  return {
+    dofs: 6,
+    nodes: Array.from({ length: elements + 1 }, (_, index) => ({
+      id: index + 1,
+      coords: [0, 0, index * step] as const,
+    })),
+    elements: Array.from({ length: elements }, (_, index) => ({
+      id: index + 1,
+      type: 'frame3d',
+      nodes: [index + 1, index + 2],
+      props: {
+        E: STEEL.E,
+        b,
+        h,
+        bDir: [1, 0, 0],
+        hDir: [0, 1, 0],
+        density: STEEL.density,
+        nu: STEEL.nu,
+        material: '钢',
+      },
+    })),
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    cases: [
+      {
+        name: SELF_WEIGHT_REFERENCE_CASE,
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        ...(gravity === undefined ? {} : { gravity }),
+        ...(options.forces === undefined ? {} : { forces: [...options.forces] }),
+      },
+      {
+        name: SELF_WEIGHT_BUCKLING_CASE,
+        type: 'buckling',
+        spec: { type: 'buckling', numModes, referenceCase: SELF_WEIGHT_REFERENCE_CASE },
+      },
+    ],
+  }
+}
+
+/** 从真机求解结果里取第一阶屈曲因子（不通过就显式失败，不返回 NaN 顶替）。 */
+function firstBucklingFactor(outcome: Awaited<ReturnType<FemrsSolver['solveCase']>>): number {
+  assert.equal(outcome.kind, 'buckling', '屈曲工况应返回屈曲结果')
+  const buckling = outcome.kind === 'buckling' ? outcome.buckling : undefined
+  assert.ok(buckling, '应返回屈曲结果')
+  const factor = buckling.factors[0]
+  assert.ok(factor !== undefined, '应至少给出一个屈曲因子')
+  return factor
+}
+
+test('集成：悬臂柱自重屈曲因子对上 Greenhill q_cr·L³/(EI) = 7.837（< 1.5%）', { skip: SKIP }, async (t) => {
+  const length = 6
+  const b = 0.2
+  const h = 0.2
+  const elements = 20
+  // 参考工况只有 gravity = 1（纯自重），没有结点力：屈曲因子 = q_cr / q。
+  const model = cantileverColumnCases({ length, b, h, elements, numModes: 2, gravity: 1 })
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  const factor = firstBucklingFactor(await solver.solveCase(model, SELF_WEIGHT_BUCKLING_CASE))
+
+  const area = b * h
+  const inertia = (b * h ** 3) / 12
+  const q = STEEL.density * area * 9.80665
+  // Greenhill（均匀自重悬臂柱的特征值）：q_cr·L³/(EI) = 7.8373。
+  const qCr = (7.8373 * STEEL.E * inertia) / length ** 3
+  const expected = qCr / q
+  const error = Math.abs(factor - expected) / expected
+  t.diagnostic(
+    `纯自重屈曲因子 λ₁ = ${factor.toFixed(4)}；Greenhill 期望 ${expected.toFixed(4)}；` +
+      `相对误差 ${(error * 100).toFixed(4)}%`,
+  )
+  // 误差来源只有两处：20 单元离散（约 +0.1%）与内核默认 Timoshenko 剪切（约 0.2%）。
+  assert.ok(
+    error < 0.015,
+    `自重屈曲因子相对误差 ${(error * 100).toFixed(4)}% 超 1.5%：计算 ${factor} vs Greenhill ${expected}`,
+  )
+})
+
+test('集成：日志工况「屈曲-恒+活标准」能完成；屈曲因子与手算自重结点力对拍', { skip: SKIP }, async (t) => {
+  const length = 6
+  const b = 0.2
+  const h = 0.2
+  const elements = 10
+  const numModes = 2
+  const tipLoad = -1.0e5
+  const area = b * h
+  const step = length / elements
+  const weightPerElement = STEEL.density * area * step * 9.80665
+
+  // ── ① 复现日志输入：参考工况「恒+活标准(1.0G+1.0L)」带 gravity = 1 + 柱顶压力。
+  const gravityModel = cantileverColumnCases({
+    length,
+    b,
+    h,
+    elements,
+    numModes,
+    gravity: 1,
+    forces: [{ node: elements + 1, dof: 2, value: tipLoad }],
+  })
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+  const solved = await solver.solve(gravityModel)
+  const result = toLegacyResult(solved)
+
+  // 日志里的失败是"屈曲工况 not-finished"：这里必须真的完成（statuses 由编排层给）。
+  assert.equal(
+    solved.statuses[SELF_WEIGHT_REFERENCE_CASE],
+    'finished',
+    '参考工况应完成（静力求解含自重）',
+  )
+  assert.equal(
+    solved.statuses[SELF_WEIGHT_BUCKLING_CASE],
+    'finished',
+    '日志工况「屈曲-恒+活标准」应由 not-finished 变为 finished',
+  )
+  assert.equal(
+    solved.problems[SELF_WEIGHT_BUCKLING_CASE],
+    undefined,
+    '屈曲工况不应再留下 solve-failed 问题',
+  )
+  // 并且必须真的产出屈曲结果。
+  assert.ok(result.buckling, '日志工况「屈曲-恒+活标准」应完成并返回屈曲结果')
+  const gravityFactor = result.buckling.factors[0]
+  assert.ok(gravityFactor !== undefined)
+
+  // 参考工况自己的静力结果里，支座竖向反力 = |柱顶压力| + 全部自重：
+  // 这是"静力求解确实含自重"的证据（与屈曲同一份 IR）。
+  const reference = result.cases[SELF_WEIGHT_REFERENCE_CASE]
+  assert.ok(reference, '参考工况应有静力结果')
+  const reactions = reference.reactions
+  assert.ok(reactions, '参考工况应给出支座反力')
+  let totalReactionZ = 0
+  for (const [dof, value] of reactions.entries()) {
+    if (dof % 6 === 2) totalReactionZ += value
+  }
+  const totalWeight = weightPerElement * elements
+  const expectedReaction = -tipLoad + totalWeight
+  t.diagnostic(
+    `参考工况 ΣRz = ${totalReactionZ.toFixed(3)} N（柱顶压力 ${(-tipLoad).toFixed(0)} + 自重 ${totalWeight.toFixed(3)}）`,
+  )
+  assert.ok(
+    Math.abs(totalReactionZ - expectedReaction) < 1e-6 * expectedReaction,
+    `参考工况 ΣRz = ${totalReactionZ} 应等于 ${expectedReaction}（自重漏算会让它偏小）`,
+  )
+
+  // ── ② 独立基准：把自重按手算结点力写进参考工况（gravity = 0）。
+  // 竖向杆件的内核自重一致荷载就是每端 wL/2（纯轴向，无端弯矩），因此
+  // 内部结点 = 相邻两单元各一半，端结点 = 半个单元重量。这与①走的是**两条
+  // 完全不同的路径**（①内核 self_weight 装配，②手算 addLoad），因子应一致。
+  const manualForces = [
+    { node: 1, dof: 2, value: -weightPerElement / 2 },
+    ...Array.from({ length: elements - 1 }, (_, index) => ({
+      node: index + 2,
+      dof: 2,
+      value: -weightPerElement,
+    })),
+    { node: elements + 1, dof: 2, value: -weightPerElement / 2 + tipLoad },
+  ]
+  const manualModel = cantileverColumnCases({
+    length,
+    b,
+    h,
+    elements,
+    numModes,
+    forces: manualForces,
+  })
+  const manualFactor = firstBucklingFactor(await solver.solveCase(manualModel, SELF_WEIGHT_BUCKLING_CASE))
+  const equivalentError = Math.abs(gravityFactor - manualFactor) / Math.abs(manualFactor)
+  t.diagnostic(
+    `自重折成结点力：λ = ${gravityFactor.toFixed(8)}；手算自重结点力：λ = ${manualFactor.toFixed(8)}；` +
+      `相对差 ${(equivalentError * 1e9).toFixed(1)}×10⁻⁹`,
+  )
+  assert.ok(
+    equivalentError < 1e-8,
+    `屈曲的等效结点力应与手算自重结点力一致：相对差 ${equivalentError} 超 1e-8`,
+  )
+
+  // ── ③ 对照：同一参考荷载**不含自重**时因子更大（自重轴力确实进入了屈曲）。
+  const noWeightModel = cantileverColumnCases({
+    length,
+    b,
+    h,
+    elements,
+    numModes,
+    forces: [{ node: elements + 1, dof: 2, value: tipLoad }],
+  })
+  const noWeightFactor = firstBucklingFactor(
+    await solver.solveCase(noWeightModel, SELF_WEIGHT_BUCKLING_CASE),
+  )
+  t.diagnostic(
+    `含自重 λ = ${gravityFactor.toFixed(4)} < 不含自重 λ = ${noWeightFactor.toFixed(4)}（自重轴力使因子下降）`,
+  )
+  assert.ok(
+    gravityFactor < noWeightFactor,
+    `含自重的屈曲因子 ${gravityFactor} 应小于不含自重的 ${noWeightFactor}`,
+  )
+})
+
 /* ────────────────────────── 时程分析（真机内核） ────────────────────────── */
 
 /**
