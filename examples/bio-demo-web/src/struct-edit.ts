@@ -5872,7 +5872,11 @@ export function groupBatchAssignRequest(
   try {
     service.edit((store) => {
       // 一条命令 = 一步撤销 + 一次派生；补丁已逐根校验过，这里整批交给批量原语。
-      store.updateMemberPatches(patches)
+      // 动作名带上编组：撤销历史里显示的是用户做过的"按组赋值 屋面（12 个构件）"，
+      // 而不是原语的默认文案"批量改 12 个构件"。
+      store.updateMemberPatches(patches, {
+        label: `按组赋值 ${String(group.name ?? `#${groupId}`)}（${patches.length} 个构件）`,
+      })
     })
   } catch (error) {
     return fail([issue('group-batch-assign-failed', messageOf(error), 'groupId')])
