@@ -494,7 +494,7 @@ export function countSelection(document, selectionSet) {
  * @param {{members?: readonly number[], nodes?: readonly number[]} | null | undefined} selectionSet
  * @param {string} type 文档荷载类型（`nodal` / `line` / …）或 {@link SPAN_POINT_TYPE}
  * @returns {{
- *   targets: { memberIds: number[], surfaceIds: number[], joints: number[][] },
+ *   targets: { memberIds: number[], surfaceIds: number[], jointIds: number[] },
  *   counts: { frames: number, surfaces: number, solids: number, nodes: number, unknown: number },
  *   compatible: number,
  *   skipped: number,
@@ -504,9 +504,14 @@ export function countSelection(document, selectionSet) {
  *   reason: string,
  * }}
  */
-export function resolveSelectionTargets(document, selectionSet, type) {
+export function resolveSelectionTargets(document, selectionSet, type, end = 'i') {
   const counts = countSelection(document, selectionSet)
-  const targets = { memberIds: [], surfaceIds: [], joints: [] }
+  const targets = { memberIds: [], surfaceIds: [], jointIds: [] }
+  /** joint id 去重（同一结点被构件端 + 节点选择同时命中时只算一个目标）。 */
+  const pushJoint = (jointId) => {
+    if (!Number.isInteger(jointId) || jointId <= 0) return
+    if (!targets.jointIds.includes(jointId)) targets.jointIds.push(jointId)
+  }
   const skippedReasons = []
   const notes = []
   let compatible = 0
@@ -537,11 +542,31 @@ export function resolveSelectionTargets(document, selectionSet, type) {
       )
       continue
     }
+    // v7：结点荷载 / 强制位移按 **joint id** 提交（持久身份），不再把构件
+    // 端点换算成坐标再让服务端猜。选中构件时用端点下拉（i / j）决定锚哪个 joint。
+    if (type === 'nodal' || type === 'displacement') {
+      const joints = Array.isArray(member.joints) ? member.joints : []
+      const jointId = end === 'j' ? joints[joints.length - 1] : joints[0]
+      if (typeof jointId !== 'number') {
+        skipped += 1
+        skippedReasons.push(
+          t('workbench.loads.target.incompatible', {
+            kind: memberKindLabel(member),
+            id: String(id),
+            type: loadTypeLabel(type),
+          }),
+        )
+        continue
+      }
+      pushJoint(jointId)
+      compatible += 1
+      continue
+    }
     if (member.kind === 'surface') targets.surfaceIds.push(id)
     else targets.memberIds.push(id)
     compatible += 1
   }
-  // 节点只在"结点荷载 / 强制位移"下有意义：按坐标簇送坐标，服务端规范化。
+  // 节点只在"结点荷载 / 强制位移"下有意义：v7 的结点 id 就是 joint id。
   const nodeIds = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
   if (type === 'nodal' || type === 'displacement' || type === SPAN_POINT_TYPE) {
     for (const nodeId of nodeIds) {
@@ -558,7 +583,7 @@ export function resolveSelectionTargets(document, selectionSet, type) {
         skippedReasons.push(nodeProblemText(anchor))
         continue
       }
-      targets.joints.push([...anchor.node.point])
+      pushJoint(nodeId)
       compatible += 1
       if (anchor.anchors.length > 1) {
         notes.push(

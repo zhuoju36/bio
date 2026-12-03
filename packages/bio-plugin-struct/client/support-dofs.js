@@ -109,10 +109,11 @@ export function formatSupportDofSummary({ fixed, springs } = {}) {
  *  - `spring` 预设无正弹簧 → `support-springs-missing`；
  *  - 刚度非法（NaN / 负数）→ `support-springs-invalid`。
  *
- * payload 只带服务端需要的字段：`fixed` 总是显式给出（旧预设的掩码与预设
- * 一致，服务端会再核一次）；`springs` 只在有正刚度时出现（全 0 = 不设）。
+ * payload 只带服务端需要的字段：`joint` 是锚定的结点编号（v7 的持久身份），
+ * `fixed` 总是显式给出（旧预设的掩码与预设一致，服务端会再核一次）；
+ * `springs` 只在有正刚度时出现（全 0 = 不设）。
  *
- * @param {{member:number, end:string}} anchor
+ * @param {{joint:number}} anchor
  * @param {{preset:string, fixed:number, springs?:readonly number[]}} draft
  */
 export function buildSupportCreatePayload(anchor, draft) {
@@ -150,14 +151,10 @@ export function buildSupportCreatePayload(anchor, draft) {
     }
   }
 
-  const support = {
-    member: anchor?.member,
-    end: anchor?.end,
-    preset,
-    fixed,
-  }
-  if (hasSpring) support.springs = springs
-  return { ok: true, payload: { action: 'create', support } }
+  // 新端点 `POST /api/struct/supports` 的请求体：`{ joint, preset, fixed?, springs? }`。
+  const payload = { joint: anchor?.joint, preset, fixed }
+  if (hasSpring) payload.springs = springs
+  return { ok: true, payload }
 }
 
 /** 六个自由度名里的第 `index` 个（越界返回 `undefined`，不抛）。 */

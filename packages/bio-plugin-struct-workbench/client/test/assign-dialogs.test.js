@@ -377,9 +377,9 @@ test('支座局部轴对话框：α = 45° → patch {axes} 写支座', async ()
   typeInto(byClass(host.last().handle.root, 'assign-axes-alpha'), '45')
   await confirmDialog(host)
   await dialog
-  assert.equal(requests[0].url, '/api/struct/restraints')
-  assert.equal(requests[0].body.id, 8)
-  const axes = requests[0].body.patch.axes
+  // v7：PATCH /api/struct/supports/:id，body 直接是补丁（不再 {action,id,patch}）。
+  assert.equal(requests[0].url, '/api/struct/supports/8')
+  const axes = requests[0].body.axes
   assert.ok(Math.abs(axes.x[0] - Math.SQRT1_2) < 1e-6)
   assert.ok(Math.abs(axes.x[1] - Math.SQRT1_2) < 1e-6)
 })
@@ -394,7 +394,8 @@ test('支座约束对话框：选「铰接」→ patch {preset:pinned}', async (
   byClass(host.last().handle.root, 'assign-support-preset').value = 'pinned'
   await confirmDialog(host)
   await dialog
-  assert.deepEqual(requests[0].body.patch, { preset: 'pinned' })
+  assert.equal(requests[0].url, '/api/struct/supports/8')
+  assert.deepEqual(requests[0].body, { preset: 'pinned' })
 })
 
 test('连接刚度对话框：改 k3 → patch {stiffness} 写连接', async () => {

@@ -257,17 +257,15 @@ test('草稿：界面数值按类型转 SI，非法输入不折成 0', () => {
 
   const nodal = draftFromLoad(null, 40, 1, {
     kind: 'nodal',
-    member: 3,
-    end: 'j',
+    joint: 6,
     components: { fz: -60_000 },
   })
   assert.equal(nodal.type, 'nodal')
-  assert.equal(nodal.end, 'j')
+  assert.equal(nodal.jointId, 6)
   assert.equal(nodal.value, '-60')
   assert.deepEqual(buildLoadPayload(nodal), {
     kind: 'nodal',
-    member: 3,
-    end: 'j',
+    joint: 6,
     components: { fz: -60_000 },
   })
 
@@ -290,19 +288,18 @@ test('草稿：集中力六个分量全零 / 缺目标也在提交前拦下', ()
   const document = sampleDocument()
   const draft = draftFromLoad(null, 40, 0, {
     kind: 'nodal',
-    member: 3,
-    end: 'i',
+    joint: 5,
     components: { fz: -60_000 },
   })
   assert.match(
     loadDraftErrors({ ...draft, value: '0' }, document)[0]?.message ?? '',
     /分量不能为 0/,
   )
-  // P6.5：施加模式下目标来自选择（草稿里没有构件），只有"编辑既有荷载"
-  // 才要求 memberId；这里显式用 editing 口径验证那条分支仍然拦得住。
+  // P6.5：施加模式下目标来自选择（草稿里没有 joint），只有"编辑既有荷载"
+  // 才要求 jointId；这里显式用 editing 口径验证那条分支仍然拦得住。
   assert.match(
-    loadDraftErrors({ ...draft, memberId: '' }, document, { editing: true })[0]?.message ?? '',
-    /请选择目标构件/,
+    loadDraftErrors({ ...draft, jointId: undefined }, document, { editing: true })[0]?.message ?? '',
+    /找不到目标节点/,
   )
 })
 
@@ -567,7 +564,7 @@ test('施加荷载「应用」：不关窗、按 SI 提交、状态栏说明箭�
     patternId: 40,
     // 默认重力方向：正值向下，界面上不再需要选轴。
     load: { kind: 'line', direction: 'gravity', q: 10_000 },
-    targets: { memberIds: [3], surfaceIds: [], joints: [] },
+    targets: { memberIds: [3], surfaceIds: [], jointIds: [] },
     mode: 'append',
   })
   assert.match(statuses.at(-1) ?? '', /已施加 1 条荷载/)
@@ -604,8 +601,8 @@ test('施加荷载：集中力按端点提交，位置只给 i/j', async () => {
 
   assert.deepEqual(source.calls.applyLoad[0], {
     patternId: 40,
-    load: { kind: 'nodal', end: 'j', components: { fz: -60_000 } },
-    targets: { memberIds: [3], surfaceIds: [], joints: [] },
+    load: { kind: 'nodal', components: { fz: -60_000 } },
+    targets: { memberIds: [], surfaceIds: [], jointIds: [4] },
     mode: 'append',
   })
 })
@@ -718,7 +715,43 @@ test('节点荷载入口：选中节点 → 目标以坐标发送，摘要说明
   assert.deepEqual(source.calls.applyLoad[0].targets, {
     memberIds: [],
     surfaceIds: [],
-    joints: [[0, 0, 4]],
+    jointIds: [2],
+  })
+})
+
+test('节点荷载：构件 + 节点混选 → 静默过滤成一个 joint 目标集合，不提示跳过', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'nodal',
+    lockType: true,
+    // 构件 1 的 i 端 = joint 1；节点 2 = joint 2。两者都是 joint 目标，
+    // 构件不会以 memberIds 出现在请求里（结点荷载在 v7 只锚 joint）。
+    selectionSet: { members: [1], nodes: [2] },
+  })
+  const record = host.last()
+  const summary = byClass(record.root, 'load-selection-summary').textContent
+  assert.match(summary, /本次将施加 2 个/)
+  assert.doesNotMatch(summary, /跳过|不兼容/)
+  assert.doesNotMatch(byClass(record.root, 'load-selection-detail').textContent, /跳过|不兼容/)
+
+  byClass(record.root, 'load-value').value = '-10'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.root, 'load-end').value = 'i'
+  byClass(record.root, 'load-end').dispatch('change')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [],
+    surfaceIds: [],
+    jointIds: [1, 2],
+  })
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'nodal',
+    components: { fz: -10_000 },
   })
 })
 
@@ -790,7 +823,7 @@ test('面荷载入口：选中面 + 框架混选 → 只对目标面生效，界
   assert.deepEqual(source.calls.applyLoad[0].targets, {
     memberIds: [],
     surfaceIds: [9],
-    joints: [],
+    jointIds: [],
   })
 })
 
@@ -826,7 +859,7 @@ test('框架荷载入口：选中面 + 框架混选 → 只对框架生效，界
   assert.deepEqual(source.calls.applyLoad[0].targets, {
     memberIds: [3],
     surfaceIds: [],
-    joints: [],
+    jointIds: [],
   })
 })
 
@@ -868,8 +901,8 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
   await flush()
   assert.deepEqual(source.calls.applyLoad[0], {
     patternId: 40,
-    load: { kind: 'nodal', end: 'j', components: { fz: -50_000 } },
-    targets: { memberIds: [], surfaceIds: [], joints: [[0, 0, 4]] },
+    load: { kind: 'nodal', components: { fz: -50_000 } },
+    targets: { memberIds: [], surfaceIds: [], jointIds: [2] },
     mode: 'append',
   })
   assert.equal(record.isClosed(), true)
@@ -1242,7 +1275,7 @@ test('温度荷载入口：选中面构件 → 目标为面，按壳温提交均
   assert.deepEqual(source.calls.applyLoad[0].targets, {
     memberIds: [],
     surfaceIds: [9],
-    joints: [],
+    jointIds: [],
   })
 })
 
@@ -1322,8 +1355,12 @@ test('强制节点位移入口：填 ux/rz → POST 只含非零分量，单位�
 
   assert.deepEqual(source.calls.applyLoad[0].load, {
     kind: 'displacement',
-    end: 'i',
     components: { ux: 0.01, rz: -0.002 },
+  })
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [],
+    surfaceIds: [],
+    jointIds: [2],
   })
 })
 
@@ -1352,8 +1389,6 @@ test('强制节点位移：全空 / 非法数值 → 行内错误、提交禁用
   const payload = buildLoadPayload({ ...base, ux: '0.01', uz: '', rx: '0', ry: '', rz: '0.002' })
   assert.deepEqual(payload, {
     kind: 'displacement',
-    member: 3,
-    end: 'i',
     components: { ux: 0.01, rz: 0.002 },
   })
 })
@@ -1361,21 +1396,18 @@ test('强制节点位移：全空 / 非法数值 → 行内错误、提交禁用
 test('强制节点位移：编辑既有荷载时回填六个分量，不丢 rx/ry/rz', () => {
   const draft = draftFromLoad(null, 40, 0, {
     kind: 'displacement',
-    member: 3,
-    end: 'j',
+    joint: 6,
     components: { ux: 0.01, rz: -0.002 },
   })
   assert.equal(draft.type, 'displacement')
-  assert.equal(draft.memberId, 3)
-  assert.equal(draft.end, 'j')
+  assert.equal(draft.jointId, 6)
   assert.equal(draft.ux, '0.01')
   assert.equal(draft.rz, '-0.002')
   assert.equal(draft.uy, '')
   // 回填后原样提交（空分量仍省略），形状与文档层一致。
   assert.deepEqual(buildLoadPayload(draft), {
     kind: 'displacement',
-    member: 3,
-    end: 'j',
+    joint: 6,
     components: { ux: 0.01, rz: -0.002 },
   })
 })
@@ -1506,7 +1538,6 @@ test('节点荷载：坐标系切到重力后隐藏分量下拉，提交 directi
 
   assert.deepEqual(source.calls.applyLoad[0].load, {
     kind: 'nodal',
-    end: 'j',
     direction: 'gravity',
     q: 50_000,
   })
@@ -1540,18 +1571,16 @@ test('编辑既有荷载：轴方向可切到重力，提交按新方向而不�
 test('编辑既有重力荷载：draftFromLoad 回填方向与 q，不需要猜正负号', () => {
   const draft = draftFromLoad(null, 40, 0, {
     kind: 'nodal',
-    member: 3,
-    end: 'i',
+    joint: 5,
     direction: 'gravity',
     q: 60_000,
   })
   assert.equal(draft.type, 'nodal')
   assert.equal(draft.coordinate, 'gravity')
   assert.equal(draft.value, '60')
-  assert.deepEqual(buildLoadPayload({ ...draft, memberId: 3 }), {
+  assert.deepEqual(buildLoadPayload(draft), {
     kind: 'nodal',
-    member: 3,
-    end: 'i',
+    joint: 5,
     direction: 'gravity',
     q: 60_000,
   })
