@@ -79,6 +79,7 @@ import {
 
 import { createViewportControlsOptions } from './controls.js'
 import { createGeometryMemberIndex } from './member-index.js'
+import { hydrateStateMembers } from './state-members.js'
 import {
   createStructOverlayProvider,
   STRUCT_OVERLAY_PROVIDER_ID,
@@ -1784,7 +1785,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 数据索引 ───────────────────────────────────────────
+    /**
+     * 上一次补过端点坐标的几何对象。
+     *
+     * `/api/state` 的构件行**不再带 `from`/`to`**：坐标已经随 `nodes[].coords`
+     * 下发过一次，每行再带一份是纯重复载荷。补水必须发生在任何
+     * `member.from` / `member.to` 读取之前，而 `indexNodes()` 是一次 sync 里
+     * 模型 / 结果 / 拾取各 provider 共同的前置，所以放在这里作为唯一几何入口。
+     *
+     * 按对象身份只补一次：`documentChanged` 也会重新进 `indexNodes()`，但坐标
+     * 没有变；几何整份替换（仓库约定）时引用不同，自然重补。
+     */
+    let hydratedGeometry = null
     const indexNodes = () => {
+      if (store.geometry !== hydratedGeometry) {
+        hydrateStateMembers(store.geometry)
+        hydratedGeometry = store.geometry
+      }
       coordsByNodeId.clear()
       nodesByNodeId.clear()
       for (const node of store.geometry?.nodes ?? []) {

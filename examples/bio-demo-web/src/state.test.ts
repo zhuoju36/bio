@@ -302,11 +302,12 @@ test('state：构件行构造只遍历映射表一次，结点按 id 索引（�
       if (!expectedMemberId.has(elementId)) expectedMemberId.set(elementId, memberId)
     }
   }
-  const nodeById = new Map(model.nodes.map((node) => [node.id, node]))
   for (const row of rows) {
     assert.equal(row.id, expectedMemberId.get(row.elementId) ?? row.elementId, `单元 ${row.elementId}`)
-    assert.deepEqual(row.from, nodeById.get(row.nodeIds[0]!)?.coords)
-    assert.deepEqual(row.to, nodeById.get(row.nodeIds[1]!)?.coords)
+    // 坐标只随 nodes 下发：构件行不能再带 from/to（客户端补水一次）。
+    assert.equal('from' in row, false, `单元 ${row.elementId} 的构件行不应含 from`)
+    assert.equal('to' in row, false, `单元 ${row.elementId} 的构件行不应含 to`)
+    assert.equal(row.nodeIds.length, 2, `单元 ${row.elementId} 仍要给出两端结点 id`)
   }
 })
 
@@ -369,8 +370,9 @@ test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正
     assert.ok(member !== undefined, `单元 ${row.elementId} 的构件 id ${row.id} 不在文档里`)
     // 网架每根构件派生一个 frame3d 单元，端点顺序 = 文档控制点顺序。
     assert.equal(member.points.length, 2, `构件 ${row.id} 不是两结点杆件`)
-    assert.deepEqual(row.from, member.points[0], `构件 ${row.id} 的 i 端坐标`)
-    assert.deepEqual(row.to, member.points[1], `构件 ${row.id} 的 j 端坐标`)
+    // 坐标不随构件行下发：客户端按 nodeIds[0] / nodeIds[1] 从 nodes 补水。
+    assert.equal('from' in row, false, `构件 ${row.id} 的构件行不应含 from`)
+    assert.equal('to' in row, false, `构件 ${row.id} 的构件行不应含 to`)
     assert.equal(row.nodeIds.length, 2)
     assert.deepEqual(
       nodeById.get(row.nodeIds[0]!)?.coords,
