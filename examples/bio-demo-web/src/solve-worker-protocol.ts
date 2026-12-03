@@ -22,19 +22,19 @@
  * 那一步会把类型化数组退化成普通对象，正是响应序列化要避免的形态。
  */
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-struct-workbench'
 
 /** 请求方（主线程）交给 worker 的全部输入。 */
 export interface SolveWorkerInput {
   /**
-   * 已经按请求解析好的文档（版本门、截面覆写、会话归属都已在主线程完成）。
+   * 已经按请求归一好的 **v7 文档**（版本门、截面覆写、会话归属都已在主线程完成）。
    *
-   * 这里类型写 `ProjectDocument`：worker 只从**本进程**的 `workerData` 收它，
-   * 而主线程给出的就是 `loadProjectDocument` 产物；运行时仍会复核形状，见
-   * {@link parseSolveWorkerInput}。
+   * v7 是求解链路唯一消费的文档形状：显式提交的 v4 / v5 / v6 文档在主线程经
+   * `normalizeOpenDocument` 迁移，worker 不再需要 v6 视图。运行时仍会复核形状，
+   * 见 {@link parseSolveWorkerInput}。
    */
-  readonly document: ProjectDocument
+  readonly document: ProjectDocumentV7
   /** 工作区 id：只用于日志（worker 不再解析工作区）。 */
   readonly workspaceId: string
   /** 只解这一条工况；缺省 = 全部工况（口径与 `run()` 一致）。 */
@@ -147,9 +147,10 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
   }
   return {
     // 运行时已复核是对象；类型断言只为让 `open()` 的签名接受它。
-    // 安全性：这份值就是主线程 `loadProjectDocument` 的产物经结构化克隆过线，
-    // 不是用户直接构造的任意 JSON（`/api/solve` 的原始 document 已在主线程过版本门）。
-    document: document as ProjectDocument,
+    // 安全性：这份值就是主线程 `normalizeOpenDocument` 的产物（v7）经结构化克隆
+    // 过线，不是用户直接构造的任意 JSON（`/api/solve` 的原始 document 已在主线程
+    // 过版本门并迁移）。
+    document: document as ProjectDocumentV7,
     workspaceId,
     ...(caseName === undefined ? {} : { caseName }),
     femrsModule,
