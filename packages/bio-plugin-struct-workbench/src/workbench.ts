@@ -501,10 +501,11 @@ export class StructWorkbench implements StructAnalysisService {
 
   document(): ProjectDocument {
     // 深副本 + **只读兼容投影**：编辑 / 派生 / 显示路径已经全部消费 v7
-    // （`documentV7()`）；仍有只读消费者（设计验算、导出、验算上下文）按
-    // v6 的 `members[].points / corners / vertices` 读几何，这里给它们一份
+    // （`documentV7()`）；仍有只读消费者（设计验算、荷载读取、验算上下文）
+    // 按 v6 的 `members[].points / corners / vertices` 读几何，这里给它们一份
     // 投影。投影来自 analysis 包的 legacy-view 子路径（产品主出口不含它），
-    // 迁移完这批消费者后即可删除。
+    // 迁移完这批消费者后即可删除。DXF / S2K 导出已在 P27 改为直接消费
+    // `documentV7()`，不再经过这条投影。
     return structuredClone(projectLegacyV6Document(this.#requireStore().documentV7()))
   }
 

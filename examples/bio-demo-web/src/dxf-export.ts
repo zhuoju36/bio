@@ -2,10 +2,17 @@
  * `POST /api/struct/export-dxf` 的**服务端逻辑**（P6.4，与 P6.1 的导入对称）。
  *
  * ```
- * 当前文档（工作台快照）── documentToDraftJson（纯函数）──▶ 图元 + 图层 + 统计
- *                                                        └─▶ createDraftNodeBackend().write()
- *                                                          （draft-rs 的 write_dxf）
+ * 当前文档 v7（工作台 `documentV7()`）── documentToDraftJson（纯函数）──▶ 图元 + 图层 + 统计
+ *                                                                  └─▶ createDraftNodeBackend().write()
+ *                                                                    （draft-rs 的 write_dxf）
  * ```
+ *
+ * ## 只消费 v7：几何来自 joints
+ *
+ * v7（ADR-0056）里几何唯一来源是 `document.joints`，构件只存 `joints` 引用。
+ * 本端点只调 `service.documentV7()`，不再经 `document()` 的 v6 只读投影——
+ * 投影装不下 joint 身份，且会让"导出"与"编辑 / 显示"读两份不同形状的文档。
+ * 宿主没有 v7 出口时由 HTTP 层回 409（`document-v7-missing`），不静默降级。
  *
  * ## 只读命令：锁定态照样能导出
  *
@@ -36,7 +43,7 @@
 
 import { createDraftNodeBackend } from '@building-in-one/bio-draft'
 import type { DraftBackend } from '@building-in-one/bio-draft'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { documentToDraftJson, toDraftWriteJson } from '@building-in-one/bio-struct-from-draft'
 import type {
   DxfExportBBox,
@@ -55,10 +62,10 @@ import { safeFileName } from './export-csv.ts'
 /** 端点路径（与其它结构端点同风格）。 */
 export const DXF_EXPORT_ENDPOINT = '/api/struct/export-dxf'
 
-/** 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
+/** 本模块真正用到的服务面（`ctx.structAnalysis` 的 v7 出口与测试替身都满足）。 */
 export interface DxfExportService {
-  /** 当前文档（深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocument
+  /** 当前 **v7 文档**（joints 一等实体，深副本）。未打开时抛可操作错误。 */
+  documentV7(): ProjectDocumentV7
 }
 
 /** 内核可用时的写出入口。 */
@@ -351,9 +358,9 @@ export async function dxfExportRequest(
   if (!memberIds.ok) return memberIds.response
 
   // 先确认"文档已打开"（快速失败）；写出是同步的，读到的那份就是写出的那份。
-  let document: ProjectDocument
+  let document: ProjectDocumentV7
   try {
-    document = service.document()
+    document = service.documentV7()
   } catch (error) {
     return failureResponse(
       409,
