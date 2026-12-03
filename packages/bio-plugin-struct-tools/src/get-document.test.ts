@@ -1,16 +1,17 @@
 /**
- * `struct.get_document`：文档摘要的分页、过滤、可选块与畸形参数。
+ * `struct.get_document`：v7 文档摘要的分页、过滤、可选块与畸形参数。
  *
- * 这是**纯函数**测试：不给它浏览器、不给它求解器，直接构造文档。
+ * 这是**纯函数**测试：不给它浏览器、不给它求解器，直接构造 v7 文档。
  * 关键决策点都钉住：大文档不能一次吐完、未知 kind 不当成过滤器、
- * include 缺省不返回节点/支座/荷载、负 offset / 非整数 limit 不抛错。
+ * include 缺省不返回 joints/支座/荷载、负 offset / 非整数 limit 不抛错；
+ * 构件摘要给 **joint id**（v7 身份），不再给 points / corners。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid, runTool } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
@@ -24,10 +25,10 @@ import {
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
-/** 一根框架 + 一个体块 + 两个荷载样式 + 一个工况 + 一个组合。 */
-function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+/** 一根框架 + 一个体块（4 joint）+ 两个荷载样式 + 一个工况 + 一个组合。 */
+function document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7 {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_V7,
     guid: newGuid(),
     name: '门式刚架（get_document 测试）',
     units: 'SI',
@@ -35,6 +36,13 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
     specializations: [],
     codes: [],
     nextId: 20,
+    nextJointId: 5,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [0, 0, 1] },
+      { id: 4, coords: [0, 1, 1] },
+    ],
     members: [
       {
         id: 1,
@@ -42,36 +50,20 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
         name: 'GJ-1',
         sectionId: 2,
         materialId: 3,
-        points: [
-          [0, 0, 0],
-          [6, 0, 0],
-        ],
+        joints: [1, 2],
       },
       {
         id: 2,
         kind: 'solid',
         name: '基础块',
-        points: [
-          [0, 0, 0],
-          [0, 0, 1],
-        ],
+        joints: [1, 2, 3, 4],
       },
     ],
     frameSections: [{ id: 2, name: 'H400×200', shape: 'h', params: { h: 0.4, b: 0.2 } }],
     surfaceSections: [],
     materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11 }],
     groups: [],
-    supports: [
-      {
-        id: 4,
-        target: { kind: 'member-end', member: 1, end: 'i' },
-        preset: 'fixed',
-      },
-    ],
-    isolatedNodes: [
-      [0, 0, 0],
-      [6, 0, 0],
-    ],
+    supports: [{ id: 4, joint: 1, preset: 'fixed' }],
     patterns: [
       {
         id: 6,
@@ -84,7 +76,7 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
         id: 8,
         name: '风载',
         kind: 'wind',
-        loads: [{ kind: 'nodal', member: 1, end: 'i', components: { fx: 20_000 } }],
+        loads: [{ kind: 'nodal', joint: 1, components: { fx: 20_000 } }],
       },
     ],
     loadCases: [
@@ -108,34 +100,36 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   }
 }
 
-/** 造 n 根框架构件（大文档上限用）。 */
-function manyMembers(count: number): ProjectDocument {
+/** 造 n 根框架构件（大文档上限用）；每根占两个独立 joint。 */
+function manyMembers(count: number): ProjectDocumentV7 {
   return document({
+    joints: Array.from({ length: count * 2 }, (_unused, index) => ({
+      id: index + 1,
+      coords: [index, 0, 0] as const,
+    })),
     members: Array.from({ length: count }, (_unused, index) => ({
       id: index + 1,
       kind: 'frame' as const,
-      points: [
-        [index, 0, 0],
-        [index + 1, 0, 0],
-      ] as const,
+      joints: [index * 2 + 1, index * 2 + 2],
     })),
     nextId: count + 1,
+    nextJointId: count * 2 + 1,
   })
 }
 
 /* ────────────────────────────── 摘要 ────────────────────────────── */
 
-test('摘要：文档标识、单位、计数与构件清单', () => {
+test('摘要：文档标识、单位、计数与构件清单（joint id，不是坐标）', () => {
   const doc = document()
   const summary = summarizeDocument(doc)
 
   assert.equal(summary.guid, doc.guid)
   assert.equal(summary.name, '门式刚架（get_document 测试）')
-  assert.equal(summary.formatVersion, FORMAT_VERSION)
+  assert.equal(summary.formatVersion, FORMAT_VERSION_V7)
   assert.equal(summary.units, 'SI')
   assert.equal(summary.counts.members, 2)
-  assert.deepEqual(summary.counts.membersByKind, { frame: 1, surface: 0, solid: 1 })
-  assert.equal(summary.counts.nodes, 2)
+  assert.deepEqual(summary.counts.membersByKind, { frame: 1, surface: 0, solid: 1, link: 0 })
+  assert.equal(summary.counts.joints, 4)
   assert.equal(summary.counts.supports, 1)
   assert.equal(summary.counts.loads, 2)
   assert.equal(summary.counts.patterns, 2)
@@ -152,11 +146,10 @@ test('摘要：文档标识、单位、计数与构件清单', () => {
     name: 'GJ-1',
     sectionId: 2,
     materialId: 3,
-    points: [
-      [0, 0, 0],
-      [6, 0, 0],
-    ],
+    joints: [1, 2],
   })
+  assert.equal('points' in (summary.members.items[0] ?? {}), false)
+  assert.equal('corners' in (summary.members.items[0] ?? {}), false)
 
   assert.deepEqual(summary.patterns, [
     { id: 6, name: '恒载', kind: 'dead', count: 1, selfWeightMultiplier: 1 },
@@ -168,30 +161,30 @@ test('摘要：文档标识、单位、计数与构件清单', () => {
   ])
 })
 
-test('摘要：缺省不返回节点 / 支座 / 荷载明细（各自按 include 请求）', () => {
+test('摘要：缺省不返回 joints / 支座 / 荷载明细（各自按 include 请求）', () => {
   const summary = summarizeDocument(document())
-  assert.equal(summary.nodes, undefined)
+  assert.equal(summary.joints, undefined)
   assert.equal(summary.supports, undefined)
   assert.equal(summary.loads, undefined)
 })
 
-test('摘要：include 返回节点、支座与按 kind/pattern 的荷载计数', () => {
+test('摘要：include 返回 joints（id + 坐标）、支座（joint id）与按 kind/pattern 的荷载计数', () => {
   const summary = summarizeDocument(document(), {
-    include: ['nodes', 'supports', 'loads'],
+    include: ['joints', 'supports', 'loads'],
   })
 
-  assert.deepEqual(summary.nodes, {
-    total: 2,
-    returned: 2,
+  assert.deepEqual(summary.joints, {
+    total: 4,
+    returned: 4,
     truncated: false,
     items: [
-      [0, 0, 0],
-      [6, 0, 0],
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [0, 0, 1] },
+      { id: 4, coords: [0, 1, 1] },
     ],
   })
-  assert.deepEqual(summary.supports?.items, [
-    { id: 4, preset: 'fixed', target: { kind: 'member-end', member: 1, end: 'i' } },
-  ])
+  assert.deepEqual(summary.supports?.items, [{ id: 4, joint: 1, preset: 'fixed' }])
   assert.equal(summary.loads?.total, 2)
   assert.deepEqual(summary.loads?.byKind, { dead: 1, wind: 1 })
   assert.deepEqual(summary.loads?.byPattern, [
@@ -202,10 +195,16 @@ test('摘要：include 返回节点、支座与按 kind/pattern 的荷载计数'
 
 test('摘要：分页 offset/limit 与 hasMore', () => {
   const doc = document({
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+      { id: 3, coords: [2, 0, 0] },
+      { id: 4, coords: [3, 0, 0] },
+    ],
     members: [
-      { id: 1, kind: 'frame', points: [[0, 0, 0], [1, 0, 0]] },
-      { id: 2, kind: 'frame', points: [[1, 0, 0], [2, 0, 0]] },
-      { id: 3, kind: 'frame', points: [[2, 0, 0], [3, 0, 0]] },
+      { id: 1, kind: 'frame', joints: [1, 2] },
+      { id: 2, kind: 'frame', joints: [2, 3] },
+      { id: 3, kind: 'frame', joints: [3, 4] },
     ],
   })
 
@@ -232,6 +231,7 @@ test('摘要：大文档只吐一页（默认 100 / 上限 500）', () => {
 
   const defaultPage = summarizeDocument(doc)
   assert.equal(defaultPage.counts.members, 9_800)
+  assert.equal(defaultPage.counts.joints, 19_600)
   assert.equal(defaultPage.members.items.length, MEMBER_PAGE_DEFAULT)
   assert.equal(defaultPage.members.hasMore, true)
 
@@ -240,10 +240,10 @@ test('摘要：大文档只吐一页（默认 100 / 上限 500）', () => {
   assert.equal(capped.members.items.length, MEMBER_PAGE_MAX)
 })
 
-test('摘要：节点/支座列表有硬上限，超出时显式 truncated', () => {
+test('摘要：joints/支座列表有硬上限，超出时显式 truncated', () => {
   const supports = Array.from({ length: SHORT_LIST_CAP + 5 }, (_unused, index) => ({
     id: index + 1,
-    target: { kind: 'member-end' as const, member: 1, end: 'i' as const },
+    joint: 1,
     preset: 'fixed' as const,
   }))
   const summary = summarizeDocument(document({ supports }), { include: ['supports'] })
@@ -259,7 +259,7 @@ test('摘要：畸形参数退回缺省并继续，不抛 TypeError', () => {
     limit: -5,
     offset: Number.NaN,
     kind: 'beam' as never,
-    include: ['nodes', '不存在的块'] as never,
+    include: ['joints', '不存在的块'] as never,
   })
 
   assert.equal(summary.members.limit, MEMBER_PAGE_DEFAULT)
@@ -267,13 +267,13 @@ test('摘要：畸形参数退回缺省并继续，不抛 TypeError', () => {
   assert.equal(summary.members.kind, undefined)
   assert.equal(summary.counts.members, 2)
   // 未知 include 被忽略，已知的那个照常返回
-  assert.notEqual(summary.nodes, undefined)
+  assert.notEqual(summary.joints, undefined)
 })
 
-test('工具：注册名/影响面/参数 schema，调用走 analysis.document()', async () => {
+test('工具：注册名/影响面/参数 schema，调用走 analysis.documentV7()', async () => {
   const doc = document()
-  // 只需服务面里的 document()；本用例不触发编排/求解，所以断言是安全的。
-  const analysis = { document: () => doc } as unknown as StructAnalysisService
+  // 只需服务面里的 documentV7()；本用例不触发编排/求解，所以断言是安全的。
+  const analysis = { documentV7: () => doc } as unknown as StructAnalysisService
   const tool = getDocumentTool({ analysis })
 
   assert.equal(tool.name, 'struct.get_document')
@@ -281,7 +281,7 @@ test('工具：注册名/影响面/参数 schema，调用走 analysis.document()
   assert.equal(tool.impact, 'read')
   assert.deepEqual(Object.keys(tool.parameters), ['limit', 'offset', 'kind', 'include'])
   assert.deepEqual(tool.parameters['include']?.type, 'array')
-  assert.deepEqual(DOCUMENT_INCLUDES, ['nodes', 'supports', 'loads'])
+  assert.deepEqual(DOCUMENT_INCLUDES, ['joints', 'supports', 'loads'])
 
   const outcome = await runTool(tool, { limit: 1, kind: 'frame' }, {
     callId: 'test-get-document',
@@ -292,13 +292,13 @@ test('工具：注册名/影响面/参数 schema，调用走 analysis.document()
     const value = outcome.value as { readonly name: string; readonly members: { readonly returned: number } }
     assert.equal(value.name, doc.name)
     assert.equal(value.members.returned, 1)
-    assert.match(outcome.content[0]?.text ?? '', /已读取当前结构文档摘要/)
+    assert.match(outcome.content[0]?.text ?? '', /v7 摘要/)
   }
 })
 
 test('工具：未打开文档时把编排层的错误原样回给模型', async () => {
   const analysis = {
-    document: () => {
+    documentV7: () => {
       throw new Error('还没有打开文档：请先打开一个项目')
     },
   } as unknown as StructAnalysisService
@@ -310,34 +310,35 @@ test('工具：未打开文档时把编排层的错误原样回给模型', async
   if (!outcome.ok) assert.match(outcome.error, /还没有打开文档/)
 })
 
-test('摘面构件：corners 与 surfaceBehavior 一起返回，AI 不用再猜几何', () => {
+test('摘面构件：joints 与 surfaceBehavior 一起返回，AI 不用再猜几何', () => {
   const base = document()
-  const surface = {
-    id: 5,
-    kind: 'surface' as const,
-    name: '板 B1',
-    sectionId: 9,
-    materialId: 3,
-    points: [[0, 0, 0], [4, 3, 0]] as const,
-    corners: [[0, 0, 0], [4, 0, 0], [4, 3, 0]] as const,
-    surface: { behavior: 'plate' as const },
-  }
-  const doc: ProjectDocument = {
+  const doc: ProjectDocumentV7 = {
     ...base,
-    nextId: 21,
-    members: [...base.members, surface],
+    nextJointId: 8,
+    joints: [
+      ...base.joints,
+      { id: 5, coords: [0, 0, 0] },
+      { id: 6, coords: [4, 0, 0] },
+      { id: 7, coords: [4, 3, 0] },
+    ],
+    members: [
+      ...base.members,
+      {
+        id: 5,
+        kind: 'surface',
+        name: '板 B1',
+        sectionId: 9,
+        materialId: 3,
+        joints: [5, 6, 7],
+        surface: { behavior: 'plate' },
+      },
+    ],
     surfaceSections: [{ id: 9, name: '板 150', params: { thickness: 0.15 } }],
   }
   const summary = summarizeDocument(doc, { kind: 'surface' })
   assert.equal(summary.members.items.length, 1)
-  assert.deepEqual(summary.members.items[0]?.corners, [
-    [0, 0, 0],
-    [4, 0, 0],
-    [4, 3, 0],
-  ])
+  assert.deepEqual(summary.members.items[0]?.joints, [5, 6, 7])
   assert.equal(summary.members.items[0]?.surfaceBehavior, 'plate')
-  assert.deepEqual(summary.members.items[0]?.points, [
-    [0, 0, 0],
-    [4, 3, 0],
-  ])
+  assert.equal('points' in (summary.members.items[0] ?? {}), false)
+  assert.equal('corners' in (summary.members.items[0] ?? {}), false)
 })
