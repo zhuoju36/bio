@@ -416,6 +416,7 @@ export const structMessages = {
     'struct.viewport.delete-nothing': "没有选中可删除的对象：先在画布上点选或框选",
     'struct.viewport.delete-surface-none': "没有选中面可删除：先在画布上点选或框选",
     'struct.viewport.delete-surface-done': "已删除 {count} 块面",
+    'struct.viewport.delete-surface-partial': "已删除 {removed} 块面；{failed} 块失败：{list}{suffix}",
     'struct.viewport.delete-surface-dangling': "删除面后，{count} 条连接的端点不再被任何构件 / 面引用（删除已执行，未阻止）：\n{list}",
     'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
     'struct.viewport.delete-isolated-done': "已删除孤立节点 {index}（Ctrl+Z 撤销）",
