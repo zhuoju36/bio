@@ -4,12 +4,13 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   LoadPattern,
   ProjectDocument,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -33,8 +34,9 @@ interface FixtureOptions {
   readonly cases?: readonly DocumentLoadCase[]
 }
 
-function document(options: FixtureOptions = {}): ProjectDocument {
-  return {
+function document(options: FixtureOptions = {}): ProjectDocumentV7 {
+  // 夹具仍用 v6 坐标 / 荷载写法，进产品前走一次真实迁移。
+  const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '自动组合测试',
@@ -62,6 +64,7 @@ function document(options: FixtureOptions = {}): ProjectDocument {
       },
     },
   }
+  return migrateV6ToV7(document).document
 }
 
 /** 一个样式：id 显式给，种类与荷载从简（生成器不读 loads）。 */

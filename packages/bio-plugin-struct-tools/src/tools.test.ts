@@ -3593,7 +3593,9 @@ test('struct.validate：坏文档列出 error、code 与 subject，且能定位�
   assert.equal(total, errorCount + warningCount)
   const issues = value['issues'] as Record<string, unknown>[]
   assert.equal(issues.length, total, '未截断时 issues 应列出全部问题')
-  const sectionIssue = issues.find((issue) => issue['code'] === 'frame-section-missing')
+  // v7 校验器接管截面 / 材料引用后，错误码是 `member-section-missing` /
+  // `material-missing`（打开路径不再把 v6 投影的 `frame-section-missing` 混进来）。
+  const sectionIssue = issues.find((issue) => issue['code'] === 'member-section-missing')
   assert.ok(sectionIssue !== undefined, '应保留校验器的稳定 code')
   assert.equal(sectionIssue['severity'], 'error')
   assert.equal(typeof sectionIssue['message'], 'string')

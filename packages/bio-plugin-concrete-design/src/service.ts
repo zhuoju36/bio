@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runConcreteDesign, ConcreteDesignError } from './design.ts'
 import type { ConcreteAnalysisPort, RunDesignOptions } from './design.ts'
@@ -85,7 +85,7 @@ interface CachedResult {
 }
 
 /** 设计输入指纹：sidecar 三层参数 + 文档里影响验算的牌号/截面/构件定义。 */
-function designKeyOf(document: ProjectDocument, state: ConcreteSidecar): string {
+function designKeyOf(document: ProjectDocumentV7, state: ConcreteSidecar): string {
   return createHash('sha256')
     .update(
       canonicalizeIr({
@@ -135,7 +135,7 @@ export class ConcreteDesignService {
     return this.#document().guid
   }
 
-  #document(): ProjectDocument {
+  #document(): ProjectDocumentV7 {
     try {
       return this.#analysis.document()
     } catch (error) {
@@ -164,7 +164,7 @@ export class ConcreteDesignService {
   }
 
   /** 文档里的矩形截面（给 resolveMember 用）。 */
-  #documentRect(document: ProjectDocument, memberId: number) {
+  #documentRect(document: ProjectDocumentV7, memberId: number) {
     const member = document.members.find((candidate) => candidate.id === memberId)
     if (member === undefined) return null
     const section = findFrameSection(document, member)

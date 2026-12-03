@@ -36,15 +36,15 @@
  */
 
 import type {
-  DocumentMember,
+  DocumentMemberV7,
   MaterialDef,
-  ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 
 import { isRecord } from '@building-in-one/bio-sdk'
 import { plasticMomentCapacityOutcome } from './capacity.ts'
-import { hingeAxesAlignment, PLASTIC_HINGE_CAPACITY_TOLERANCE } from './strength-checks.ts'
+import { hingeAxesAlignment, jointCoordinatesOf, PLASTIC_HINGE_CAPACITY_TOLERANCE } from './strength-checks.ts'
 import { normalizeSteelGrade } from './strengths.ts'
 
 /**
@@ -148,7 +148,7 @@ const HINGE_ENDS = ['i', 'j'] as const
  * 并继续（AGENTS §3：校验/检查类函数必须对畸形输入给出可读问题）。
  */
 export function proposePlasticHinges(
-  doc: ProjectDocument,
+  doc: ProjectDocumentV7,
   options?: PlasticHingeProposalOptions,
 ): PlasticHingeProposalReport {
   const proposals: PlasticHingeProposal[] = []
@@ -156,6 +156,7 @@ export function proposePlasticHinges(
   const problems: string[] = []
 
   const members = readMembers(doc, problems)
+  const joints = jointCoordinatesOf(doc)
   if (members === undefined) return { proposals, notes, problems }
 
   const grades = readGradeMap(options?.gradeByMaterial, problems)
@@ -236,7 +237,7 @@ export function proposePlasticHinges(
     const existingResult = readExistingCapacity(member, label, problems)
     if (!existingResult.ok) continue
 
-    const alignment = hingeAxesAlignment(member)
+    const alignment = hingeAxesAlignment(joints, member)
     if (!alignment.ok) {
       notes.push(`${label}：${alignment.reason}`)
       continue
@@ -408,9 +409,9 @@ function missingGradeNote(label: string, material: MaterialDef): string {
 
 /** 读 `doc.members`；不是数组时记 `problems` 并返回 undefined。 */
 function readMembers(
-  doc: ProjectDocument,
+  doc: ProjectDocumentV7,
   problems: string[],
-): readonly DocumentMember[] | undefined {
+): readonly DocumentMemberV7[] | undefined {
   const members: unknown = doc.members
   if (!Array.isArray(members)) {
     problems.push(
@@ -421,7 +422,7 @@ function readMembers(
   }
   // 断言说明：`Array.isArray` 只证明"是数组"，元素形状在循环里逐项用
   // `isRecord` 做运行时守卫（畸形文档是合法输入，不能在这里抛）。
-  return members as readonly DocumentMember[]
+  return members as readonly DocumentMemberV7[]
 }
 
 /**
@@ -480,7 +481,7 @@ function findById<T>(definitions: readonly T[] | undefined, id: unknown): T | un
   return undefined
 }
 
-function memberNameOf(member: DocumentMember): string {
+function memberNameOf(member: DocumentMemberV7): string {
   const name = member.name
   return typeof name === 'string' ? name : ''
 }

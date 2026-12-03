@@ -14,7 +14,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
 
 import { normalizeOpenDocument } from './document.ts'
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
+import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import { buildWorkspace } from './model.ts'
 
 /**
@@ -93,7 +93,7 @@ test('版本门：v7 文档直接打开（migratedFrom 恒为 undefined）', () 
 test('版本门：v4 文档自动迁移到 v7，migratedFrom=4、迁移 issue 可见、纯改名哈希不变', () => {
   const current = buildWorkspace('portal-frame')
   // v4 夹具按 v6 只读投影构造（**仅测试**：这是迁移对拍，不是产品路径）。
-  const currentV6 = projectLegacyV6Document(current.document)
+  const currentV6 = toV6View(current.document)
   const { frameSections, surfaceSections, ...rest } = currentV6
   const v4 = {
     ...rest,

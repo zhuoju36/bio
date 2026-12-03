@@ -34,7 +34,7 @@ import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 
 import { buildWorkspace } from './model.ts'
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
+import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import { solveRequest } from './solve.ts'
 import type { OpenAttempt, OpenFailure, OpenSuccess } from './struct-open.ts'
 import { openRequest } from './struct-open.ts'
@@ -287,7 +287,7 @@ test('端到端：editable 打开坏文档 → 快照 analysisBlocked=true → s
 
 test('open：v4 文档自动迁移，响应带 migratedFrom=4 与迁移汇总 issue', () => {
   // v4 夹具按 v6 只读投影构造（**仅测试**：迁移对拍需要真正的旧几何形状）。
-  const current = projectLegacyV6Document(portalFrame())
+  const current = toV6View(portalFrame())
   const { frameSections, surfaceSections, ...rest } = current
   const v4 = {
     ...rest,

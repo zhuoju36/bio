@@ -13,7 +13,7 @@
  * 这些助手只被 `*.test.ts` import；不是产品 API，也不导出到包主出口。
  * 它们**不恢复 `snapshot()`**，也不做整份 v6 → v7 编辑换算。
  */
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
+import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import type {
   DocumentMember,
   DocumentMemberV7,
@@ -31,12 +31,12 @@ import type {
 /**
  * v7 仓库 → v6 **只读兼容投影**（深副本）。
  *
- * 只给"编辑端点 / 保存路径 / 会话撤销仍按 v6 形状读"的只读消费者用；
- * 不是编辑入口，也不得写回文档。产品侧同一份投影在
- * `bio-struct-analysis/legacy-view`（工作台 `document()` 用它）。
+ * 只给测试断言用（可读性：断言"控制点落在哪"比逐条查 joint id 直观）；
+ * 不是编辑入口，也不得写回文档。产品侧已不再有 `legacy-view` 出口：
+ * 设计 / 规范 / 工作台都直接消费 v7，投影只在 `test-only` 与校验边界。
  */
 export function projectV6(store: StructModelStore): ProjectDocument {
-  return structuredClone(projectLegacyV6Document(store.documentV7()))
+  return structuredClone(toV6View(store.documentV7()))
 }
 
 /** v6 投影里的构件（断言坐标 / v6 字段时用；不存在时抛）。 */

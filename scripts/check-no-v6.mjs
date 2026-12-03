@@ -82,7 +82,7 @@ const BANNED = [
   {
     token: 'toV6View(',
     pattern: /\btoV6View\s*\(/g,
-    why: 'v7→v6 投影只能出现在 legacy-view 边界；编辑 / 显示路径不得经过它。',
+    why: 'v7→v6 投影只允许出现在打开 / 分析校验边界与 test-only；编辑 / 显示路径不得经过它。',
   },
   {
     token: 'member-end',
@@ -113,27 +113,24 @@ const ALLOWED = [
   {
     file: 'packages/bio-struct-analysis/src/document.ts',
     token: '*',
-    reason: 'v6 契约类型仍是 legacy-view 的输入 / 输出形状（migrate-document / toV6View）。',
-  },
-  {
-    file: 'packages/bio-struct-analysis/src/legacy-v6-view.ts',
-    token: '*',
-    reason: '只读兼容投影的唯一出口（@deprecated，迁移完消费者后删除）。',
+    reason:
+      'v6 契约类型仍是**迁移输入 / 打开校验**的形状：migrateProjectDocument 读 v4–v6，' +
+      'toV6View 只在校验边界把 v7 投影成 v6 补齐内容层规则。产品编辑 / 派生 / 显示只消费 v7。',
   },
   {
     file: 'packages/bio-struct-analysis/src/migrate-document.ts',
     token: '*',
-    reason: 'v6→v7 迁移与 v7→v6 投影的实现；它必须认得 v6 字段。',
+    reason:
+      'v6→v7 迁移与 v7→v6 校验投影的唯一实现；它必须认得 v6 字段。' +
+      '`test-only` 子路径只把同一份实现暴露给迁移对拍测试。',
   },
   {
     file: 'packages/bio-struct-analysis/src/validate-document.ts',
     token: '*',
-    reason: 'v6 文档校验器；只服务 legacy-view 的只读消费者。',
-  },
-  {
-    file: 'packages/bio-struct-analysis/src/validate.ts',
-    token: '*',
-    reason: 'v6 校验入口（与 validate-document 同一层）。',
+    reason:
+      'v6 内容层校验器：v7 校验器之外，荷载 / 工况 / 组合 / 定义级规则仍只有 v6 实现。' +
+      '`validateDocumentForOpen` / `validateForAnalysis` 在**校验边界**投影一次后调用它，' +
+      '不进入编辑 / 派生 / 显示路径。',
   },
 
   // ── 模型层的 v6 兼容入口 / 计数键 ──
@@ -162,7 +159,9 @@ const ALLOWED = [
   {
     file: 'examples/bio-demo-web/src/test-support.ts',
     token: '*',
-    reason: '测试夹具助手：只把 v6 nodeRefs 等投影成 v7 identifier。',
+    reason:
+      '测试夹具助手：写入走 v7 原生方法（v6 坐标 → joint id）；断言需要 v6 形状时'
+      + '经 test-only 的 toV6View 只读投影一次。',
   },
   {
     file: 'examples/bio-demo-web/src/model.ts',
@@ -177,24 +176,14 @@ const ALLOWED = [
     reason: '编辑端点必须识别并 4xx 拒绝旧的 v6 字段（nodeRefs / member-end 的消息）。',
   },
   {
-    file: 'examples/bio-demo-web/src/s2k-export.ts',
-    token: '*',
-    reason: 'S2K 导出消费 v6 只读投影（编组 nodeRefs / 支座 member-end 尚未迁移）。',
-  },
-  {
-    file: 'examples/bio-demo-web/src/s2k-import.ts',
-    token: '*',
-    reason: 'S2K 导入写出 v6 夹具，打开时由迁移升级。',
-  },
-  {
     file: 'examples/bio-demo-web/src/bench.ts',
-    token: '*',
-    reason: 'bench 夹具仍是 v6 形状。',
+    token: 'member-end',
+    reason: 'bench 的模板输入仍以构件端锚点描述支座，装配时由 StructModelStore 迁移成 joint。',
   },
   {
     file: 'examples/bio-demo-web/src/python-context.ts',
     token: '*',
-    reason: 'Python 上下文摘要消费 v6 只读投影。',
+    reason: 'Python 上下文沿用旧摘要键 `isolatedNodes`（外部输出契约），按 v7「无引用 joint」现算。',
   },
 
   // ── 视口：`selectionGate.snapshot()` 是内核选择闸门的只读快照 ──

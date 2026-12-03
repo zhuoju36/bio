@@ -48,12 +48,12 @@ import { staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
-  Group,
+  GroupV7,
   MetricResult,
   MetricSkip,
   MetricSpec,
   MetricTarget,
-  ProjectDocument,
+  ProjectDocumentV7,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -66,11 +66,11 @@ export const STOREY_MEMBER_COUNT_METRIC_ID = 'storey.member-count'
 export const STOREY_DRIFT_RATIO_METRIC_ID = 'storey.drift-ratio'
 
 /** 文档里的楼层分组（保持文档顺序；`order` 由模型树负责排序）。 */
-export function storeyGroups(doc: ProjectDocument): readonly Group[] {
+export function storeyGroups(doc: ProjectDocumentV7): readonly GroupV7[] {
   return doc.groups.filter((group) => group.kind === storeyKind.kind)
 }
 
-function groupTarget(group: Group): MetricTarget {
+function groupTarget(group: GroupV7): MetricTarget {
   return { kind: 'group', id: group.id }
 }
 
@@ -80,7 +80,7 @@ function groupTarget(group: Group): MetricTarget {
  * `caseName` 为 `undefined` 时**不写这个键**：`exactOptionalPropertyTypes` 下
  * "没有工况维度"与"工况名是 undefined"是两回事，序列化后也不该多一个 `null`。
  */
-function skipped(group: Group, caseName: string | undefined, reason: string): MetricSkip {
+function skipped(group: GroupV7, caseName: string | undefined, reason: string): MetricSkip {
   return caseName === undefined
     ? { kind: 'skipped', target: groupTarget(group), reason }
     : { kind: 'skipped', target: groupTarget(group), caseName, reason }
@@ -149,7 +149,7 @@ export const storeyDriftRatioMetric: MetricSpec = {
  * 验算插件拿不到求解器的原文，只能按这个名字 join。
  */
 export function storeyDriftRatios(
-  doc: ProjectDocument,
+  doc: ProjectDocumentV7,
   model: AnalysisModel,
   result: SolveResult,
 ): readonly MetricResult[] {
@@ -209,7 +209,7 @@ export function storeyDriftRatios(
 
 /** 单层的层间位移角；条件不足时给出具体原因。 */
 function storeyDriftRatio(
-  group: Group,
+  group: GroupV7,
   model: AnalysisModel,
   displacements: Float64Array,
   caseName: string,

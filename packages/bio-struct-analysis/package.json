@@ -24,10 +24,6 @@
     "./test-only": {
       "types": "./dist/test-only.d.ts",
       "default": "./dist/test-only.js"
-    },
-    "./legacy-view": {
-      "types": "./dist/legacy-v6-view.d.ts",
-      "default": "./dist/legacy-v6-view.js"
     }
   },
   "files": [

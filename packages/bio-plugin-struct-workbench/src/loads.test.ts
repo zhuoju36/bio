@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
+import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import type {
   DocumentLoadCase,
   DocumentMember,
@@ -31,7 +31,7 @@ import {
  * 与产品 `analysis.document()` 同一出口；编辑后的断言仍读 v7 文档。
  */
 function legacyDocument(store: StructModelStore): ProjectDocument {
-  return projectLegacyV6Document(store.documentV7())
+  return toV6View(store.documentV7())
 }
 
 /** 按 id 找荷载样式（`getPattern` 已在 v7 删除，样式在文档里）。 */
