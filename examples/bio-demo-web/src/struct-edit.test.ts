@@ -423,7 +423,6 @@ test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失
     action: 'update',
     id: 1,
     member: {
-      kind: 'frame',
       sectionId: SECTION.id,
       materialId: C30.id,
     },
@@ -432,6 +431,28 @@ test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失
   const member = store.memberV7(1)
   assert.equal(member?.beta, 0.5236, '未提供的 beta 必须保持原值')
   assert.deepEqual(member?.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] }, '未提供的 offsets 必须保持原值')
+})
+
+test('构件 update：kind 是创建时身份，不可修改 → member-kind-immutable，提示删后重建', () => {
+  const { service, store } = createHarness(wallDocument())
+  const before = projectV6(store)
+  for (const [id, kind] of [
+    [1, 'surface'],
+    [2, 'frame'],
+  ] as const) {
+    const result = membersRequest(service, { action: 'update', id, member: { kind } })
+    expectFailure(result, 'member-kind-immutable')
+    if (!result.ok) {
+      assert.match(result.issues[0]?.message ?? '', /删除该构件后按新种类重建/)
+      assert.equal(result.issues[0]?.field, 'member.kind')
+    }
+  }
+  // 批量更新也走同一错误码（不能退化成"未知字段"）。
+  expectFailure(
+    membersBatchUpdateRequest(service, { ids: [1, 2], member: { kind: 'surface' } }),
+    'member-kind-immutable',
+  )
+  assert.deepEqual(projectV6(store), before, 'kind 变更被拒后文档不变')
 })
 
 test('构件 update：可以只给 beta / offsets（其余字段保持原值）', () => {

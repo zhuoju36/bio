@@ -30,7 +30,7 @@
  *
  * 隐藏目录与 `node_modules` 不参与发现，也不允许把项目建在里面：否则
  * "创建成功但列表里永远找不到"就是静默失败。`project.json` 里的内容不做业务
- * 校验——版本门与完整性校验仍由 `loadProjectDocument` / 工作台 `open` 负责，
+ * 校验——版本门与完整性校验仍由 `normalizeOpenDocument` / 工作台 `open` 负责，
  * 这里只回答"文件在不在、能不能读成 JSON"。
  */
 

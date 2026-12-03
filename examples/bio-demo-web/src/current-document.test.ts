@@ -1,11 +1,12 @@
 /**
- * `currentDocument()` 与 `DocumentSession` 的纯函数契约。
+ * `resolveCurrentDocument()` 与 `DocumentSession` 的纯函数契约。
  *
  * 要锁住的是这次修复的**唯一判据**：`/api/state` 与 `/api/solve` 看的文档，
  * 必须是"工作台当前那份"；只有工作台没有当前工作区的文档时才退回夹具。
  *
- * 这里不启动 HTTP，也不碰求解器：`currentDocument` 只回答"用哪份文档"，
- * 归属判断由 `DocumentSession` 记（工作区切换不能把上一份生成文档留在画布上）。
+ * 这里不启动 HTTP，也不碰求解器：`resolveCurrentDocument` 只回答"用哪份文档、
+ * 属于哪个工作区"，归属判断由 `DocumentSession` 记（工作区切换不能把上一份
+ * 生成文档留在画布上）。旧的 `currentDocument` 别名（不判归属）已删除。
  */
 
 import assert from 'node:assert/strict'
@@ -16,9 +17,7 @@ import { newGuid } from '@building-in-one/bio-core'
 
 import {
   DocumentSession,
-  DocumentUnavailableError,
   UnknownWorkspaceError,
-  currentDocument,
   readWorkbenchDocument,
   resolveCurrentDocument,
 } from './current-document.ts'
@@ -38,18 +37,18 @@ function openedDocument(): ProjectDocumentV7 {
 
 /* ─────────────────────────── 三种输入 ─────────────────────────── */
 
-test('currentDocument：工作台有文档 → 用它，来源是 workbench', () => {
+test('resolveCurrentDocument：工作台有文档 → 用它，来源是 workbench', () => {
   const document = openedDocument()
-  const snapshot = currentDocument(workbenchWith(() => document), 'plate')
+  const snapshot = resolveCurrentDocument(workbenchWith(() => document), 'plate')
   assert.equal(snapshot.document, document, '工作台文档必须原样返回（不重新装配夹具）')
   assert.equal(snapshot.origin, 'workbench')
 })
 
-test('currentDocument：工作台文档是深副本，调用方可以安全序列化', () => {
+test('resolveCurrentDocument：工作台文档是深副本，调用方可以安全序列化', () => {
   // 工作台 `document()` 的契约就是深副本；这里用一个"怎么改都不影响源"的出口
-  // 模拟它，确认 currentDocument 不额外缓存/共享引用。
+  // 模拟它，确认读路径不额外缓存/共享引用。
   const source = openedDocument()
-  const snapshot = currentDocument(workbenchWith(() => structuredClone(source)), 'portal-frame')
+  const snapshot = resolveCurrentDocument(workbenchWith(() => structuredClone(source)), 'portal-frame')
   assert.notEqual(snapshot.document, source, '出口给的是深副本，不是同一个对象')
   // 断言说明：只为验证"改返回值不会回写源文档"；ProjectDocument.name 在类型上只读，
   // 这里故意绕过类型去改副本——正是 `document()` 深副本承诺要挡住的那类误用。
@@ -57,26 +56,24 @@ test('currentDocument：工作台文档是深副本，调用方可以安全序�
   assert.notEqual(source.name, '改过', '改副本不能改到工作台里的文档')
 })
 
-test('currentDocument：工作台没有文档 → 按 workspace 取夹具，来源是 fixture', () => {
+test('resolveCurrentDocument：工作台没有文档 → 按 workspace 取夹具，来源是 fixture', () => {
   // `document()` 抛错 = 尚未打开文档（工作台的真实行为）；不是需要上报的异常。
   const ctx = workbenchWith(() => {
     throw new Error('还没有打开项目文档：请先调用 open()。')
   })
-  const snapshot = currentDocument(ctx, 'plate')
+  const snapshot = resolveCurrentDocument(ctx, 'plate')
   assert.equal(snapshot.origin, 'fixture')
   assert.equal(snapshot.document.name, buildWorkspace('plate').document.name)
   assert.ok(snapshot.document.members.length > 0)
 })
 
-test('currentDocument：没有工作台也没有 workspace → 抛明确错误（调用方转 404）', () => {
-  assert.throws(() => currentDocument(undefined, undefined), DocumentUnavailableError)
-  assert.throws(() => currentDocument(undefined, ''), /没有可用的文档/)
-})
-
-test('currentDocument：工作区未知 → UnknownWorkspaceError（调用方转 400）', () => {
-  assert.throws(() => currentDocument(undefined, 'no-such-workspace'), UnknownWorkspaceError)
+test('resolveCurrentDocument：工作区未知 → UnknownWorkspaceError（调用方转 400）', () => {
   assert.throws(
-    () => currentDocument(undefined, 'no-such-workspace'),
+    () => resolveCurrentDocument(undefined, 'no-such-workspace'),
+    UnknownWorkspaceError,
+  )
+  assert.throws(
+    () => resolveCurrentDocument(undefined, 'no-such-workspace'),
     /未知工作区：no-such-workspace/,
   )
 })

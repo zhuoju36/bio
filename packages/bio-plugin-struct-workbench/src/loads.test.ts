@@ -336,7 +336,7 @@ test('温度 / 面应变：apply 都可以落到面构件（surfaceIds）', () =
     action: 'apply',
     patternId: 10,
     load: { kind: 'temperature', dtUniform: 20, dtGradient: 5, alpha: 1.2e-5 },
-    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+    targets: { memberIds: [], surfaceIds: [2] },
     mode: 'append',
   })
   assert.equal(temperature.ok, true, JSON.stringify(temperature))
@@ -357,7 +357,7 @@ test('温度 / 面应变：apply 都可以落到面构件（surfaceIds）', () =
     action: 'apply',
     patternId: 10,
     load: { kind: 'strain', eps: [1e-3, -2e-4, 0] },
-    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+    targets: { memberIds: [], surfaceIds: [2] },
     mode: 'append',
   })
   assert.equal(strain.ok, true, JSON.stringify(strain))
@@ -377,7 +377,7 @@ test('温度 / 面应变：apply 都可以落到面构件（surfaceIds）', () =
     action: 'apply',
     patternId: 10,
     load: { kind: 'strain', eps: [1e-3, 0, 0] },
-    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+    targets: { memberIds: [], surfaceIds: [2] },
     mode: 'append',
   })
   assert.equal(plate.ok, false)
@@ -400,7 +400,7 @@ test('温度荷载：只导荷面 / 三角面不作为 apply 目标（与客户�
     action: 'apply',
     patternId: 10,
     load: { kind: 'temperature', dtUniform: 20, alpha: 1.2e-5 },
-    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+    targets: { memberIds: [], surfaceIds: [2] },
   })
   assert.equal(loadOnlyResult.ok, false)
   if (!loadOnlyResult.ok) {
@@ -431,7 +431,7 @@ test('温度荷载：只导荷面 / 三角面不作为 apply 目标（与客户�
     action: 'apply',
     patternId: 10,
     load: { kind: 'temperature', dtUniform: 20, alpha: 1.2e-5 },
-    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+    targets: { memberIds: [], surfaceIds: [2] },
   })
   assert.equal(triangleResult.ok, false)
   if (!triangleResult.ok) {
@@ -1172,7 +1172,7 @@ test('apply：逐目标写入，member 由服务端填；一条命令、一步�
     action: 'apply',
     patternId: 10,
     load: { kind: 'line', direction: 'local-z', q: -10_000 },
-    targets: { memberIds: [1, 2], surfaceIds: [], joints: [] },
+    targets: { memberIds: [1, 2], surfaceIds: [] },
     mode: 'append',
   })
   assert.equal(result.ok, true)
@@ -1195,7 +1195,7 @@ test('apply replace：只删同一 pattern / 同一 kind / 同一目标的既有
     action: 'apply',
     patternId: 10,
     load: { kind: 'line', direction: 'local-z', q: -12_000 },
-    targets: { memberIds: [1], surfaceIds: [], joints: [] },
+    targets: { memberIds: [1], surfaceIds: [] },
     mode: 'replace',
   })
   assert.equal(result.ok, true)
@@ -1216,8 +1216,8 @@ test('apply：混合选择只处理兼容对象，跳过计数并可读原因', 
     action: 'apply',
     patternId: 11,
     load: { kind: 'line', direction: 'local-z', q: -3_000 },
-    // 构件 1/2 是框架；999 不存在；joints 对线荷载不适用。
-    targets: { memberIds: [1, 2, 999], surfaceIds: [], joints: [[0, 0, 4]] },
+    // 构件 1/2 是框架；999 不存在；结点 2 对线荷载不适用。
+    targets: { memberIds: [1, 2, 999], surfaceIds: [], jointIds: [2] },
     mode: 'append',
   })
   assert.equal(result.ok, true)
@@ -1228,13 +1228,31 @@ test('apply：混合选择只处理兼容对象，跳过计数并可读原因', 
   assert.match(result.skipped.map((entry) => entry.reason).join(' '), /只支持结点荷载/)
 })
 
+test('apply：targets.joints 坐标数组已删除 → 4xx，指向 jointIds', () => {
+  const service = multiMemberService()
+  const before = service.store.documentV7()
+  const result = loadsRequest(service, {
+    action: 'apply',
+    patternId: 11,
+    load: { kind: 'nodal', end: 'i', components: { fz: -20_000 } },
+    targets: { memberIds: [], surfaceIds: [], joints: [[0, 0, 4]] },
+    mode: 'append',
+  })
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.error.code, 'targets-joints-coordinates-removed')
+  assert.equal(result.error.field, 'targets.joints')
+  assert.match(result.error.message, /jointIds/)
+  assert.deepEqual(service.store.documentV7(), before, '被拒请求不写文档')
+})
+
 test('apply：节点目标直接按 joint 身份写入（不再换成构件端点）', () => {
   const service = multiMemberService()
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
     load: { kind: 'nodal', end: 'i', components: { fz: -20_000 } },
-    targets: { memberIds: [], surfaceIds: [], joints: [[0, 0, 4]] },
+    targets: { memberIds: [], surfaceIds: [], jointIds: [2] },
     mode: 'append',
   })
   assert.equal(result.ok, true)
@@ -1252,16 +1270,17 @@ test('apply：孤立节点 / 没有构件端点 → 显式拒绝（不静默丢�
   const service = multiMemberService()
   const base = legacyDocument(service.store)
   const baseJointCount = service.store.documentV7().joints.length
+  let isolatedJointId = 0
   service.store.transaction('加孤立节点', () => {
     // v7：孤立结点就是没有被构件引用的 joint，按坐标建点时返回持久 id。
-    service.store.addJoint([9, 9, 9])
+    isolatedJointId = service.store.addJoint([9, 9, 9])
   })
   assert.equal(service.store.documentV7().joints.length, baseJointCount + 1)
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
     load: { kind: 'nodal', end: 'i', components: { fz: -1_000 } },
-    targets: { memberIds: [], surfaceIds: [], joints: [[9, 9, 9]] },
+    targets: { memberIds: [], surfaceIds: [], jointIds: [isolatedJointId] },
     mode: 'append',
   })
   assert.equal(result.ok, false)
