@@ -158,16 +158,8 @@ const ALLOWED = [
     reason: '测试助手把 v6 夹具（member-end / nodeRefs）转成 v7 入口。',
   },
 
-  // ── 只读消费者：设计验算 / 导出 / AI 查询仍读 v6 投影 ──
+  // ── 只读消费者：DXF 导出仍读 v6 投影（AI 只读工具已迁 v7） ──
   {
-    file: 'packages/bio-plugin-struct-tools/src/get-document.ts',
-    token: '*',
-    reason: 'AI 只读摘要消费 `analysis.document()` 的 v6 投影；节点计数沿用 isolatedNodes。',
-  },
-  {
-    file: 'packages/bio-plugin-struct-tools/src/document-queries.ts',
-    token: '*',
-    reason: 'AI 只读查询（query_document / stats）消费 v6 投影。',
   },
 
   // ── demo：已批准的夹具 / 只读兼容 ──
@@ -190,16 +182,6 @@ const ALLOWED = [
     file: 'examples/bio-demo-web/src/struct-edit.ts',
     token: '*',
     reason: '编辑端点必须识别并 4xx 拒绝旧的 v6 字段（nodeRefs / member-end 的消息）。',
-  },
-  {
-    file: 'examples/bio-demo-web/src/struct-joints.ts',
-    token: '*',
-    reason: 'AI `list_joints` 仍按 `analysis.document()` 的 v6 只读投影建坐标索引。',
-  },
-  {
-    file: 'examples/bio-demo-web/src/struct-tools-edit.ts',
-    token: '*',
-    reason: 'AI 移动工具的预览计数沿用 v6 投影里的 isolatedNodes 统计。',
   },
   {
     file: 'examples/bio-demo-web/src/s2k-export.ts',

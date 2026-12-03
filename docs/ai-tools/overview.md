@@ -13,7 +13,7 @@
 文档模型是 **v7（joints 一等实体）**；旧 v4 / v5 / v6 文档**只在打开时自动迁移**一次，新文档只写 v7。
 
 1. **节点 joint 是文档实体，有持久 id**：`joints[]` 是唯一几何来源（`{id, coords, name?}`）。构件不存坐标，只存 `joints`（joint id 的有序数组）：frame 2 个、surface 3 / 4 个、solid 4 / 6 / 8 个、Link 2 个。**移动 / 删除 / 锚定都按 joint id**。
-2. **坐标只是创建与显示用语**：`struct.add_member` 允许给 `points` 创建框架（服务端按 1e-6 m 容差复用或新建 joint），之后改几何必须用 `joints`。`struct.get_document` 的构件摘要给 `points` / `corners` 作为显示坐标；构件的 **joint id 用 `struct.get_member` 的 `joints` 取**（`struct.list_joints` 目前给坐标与引用清单，不返回 id）。
+2. **坐标只是创建与显示用语**：`struct.add_member` 允许给 `points` 创建框架（服务端按 1e-6 m 容差复用或新建 joint），之后改几何必须用 `joints`。`struct.get_document` 的构件摘要给 **`joints`（joint id）**；节点清单用 `struct.list_joints`（**返回 joint id + 坐标 + 引用摘要**），单个构件的 `joints` / `jointCoords` 用 `struct.get_member` 取。
 3. **支座、结点荷载、强制位移锚在 joint id**（`{joint}`）；构件移动 / 删除后它们仍锚在同一个节点。支座写工具只接受 joint id；结点荷载既可直接给 `joint`，也可给 `{member,end}` 由服务端换算（落库仍是 joint，不存 `member-end`）。
 4. **连接 Link 是 `members[kind:'link']`**（AI 仍用 `struct.add_link` / `update_link` / `delete_link` 操作），两端是 `joints:[i,j]`；刚性连接 `masterJoint` / `slaveJoint` 也是 joint id。二者都不挂在构件上。
 5. **编组成员**：构件 / 连接用对象侧 `groupIds`；节点成员是组侧 **`jointIds`**（joint id，去重升序），不再是坐标。施工阶段只激活构件。

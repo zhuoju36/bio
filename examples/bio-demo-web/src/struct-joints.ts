@@ -1,66 +1,73 @@
 /**
- * **文档级节点（joint）索引**：把"按坐标分散在各类对象里"的节点聚成一份
- * 可查询清单（P7.5）。
+ * **文档级节点（joint）索引**：把 v7 文档的 `joints[]` 与"谁引用它"聚成一份
+ * 可查询清单。
  *
- * 文档层没有结点实体（ADR-0017 §一）：节点是构件 `points` / 面 `corners` /
- * 体块 `vertices`、Link / 刚性连接 `positions`、`isolatedNodes` 这些**坐标**
- * 按 `nodeKey`（1e-6 m）合并出来的。AI 要在"把节点 (0,0,4) 向上移 1 m"
- * 这类请求里先查坐标，就不能靠猜——本模块给 `struct.list_joints` 与
- * 移动工具的提案预览提供同一份只读索引。
+ * v7 里 joint 是**一等实体**（ADR-0056）：坐标只在 `joints[].coords` 出现一次，
+ * 构件存 `joints`（joint id 数组），支座锚 `support.joint`，编组节点成员是
+ * `group.jointIds`，刚性连接用 `master` / `slave`。AI 要在"把节点 #3 向上移 1 m"
+ * 这类请求里先查 id / 坐标，就不能靠猜——本模块给 `struct.list_joints` 与移动
+ * 工具的提案预览提供同一份只读索引。
  *
  * 纯函数、不抛异常：畸形条目跳过（校验器负责报告坏数据），索引只回答
- * "有哪些节点、谁引用它、锚了哪些支座/结点荷载"。
+ * "有哪些 joint、谁引用它、锚了哪些支座/节点荷载"。
  */
 
-import { memberAnchorPoints, nodeKey } from '@building-in-one/bio-struct-analysis'
-import type { MemberEnd, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { nodeKey } from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentRigidLinkV7,
+  Joint,
+  MemberEnd,
+  MemberKindV7,
+  Point3,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 
-/** 一个构件在某个节点上的引用明细。 */
+/** 一个构件在某个 joint 上的引用明细。 */
 export interface JointMemberReference {
   readonly id: number
-  readonly kind: string
+  readonly kind: MemberKindV7
   readonly name?: string
-  /** `member.points` 里的下标（0 基）。 */
-  readonly points: readonly number[]
-  /** `member.corners` 里的下标（0 基）。 */
-  readonly corners: readonly number[]
-  /** `member.vertices` 里的下标（0 基）。 */
-  readonly vertices: readonly number[]
-  /** 作为构件端点（`i` / `j`）被引用；锚在端点的支座/荷载据此归到本节点。 */
+  /** `member.joints` 里的下标（0 基）；同一构件多次引用同一 joint 时列出全部。 */
+  readonly jointIndexes: readonly number[]
+  /** 作为构件端点（frame / link 的首 / 末）被引用时的端标记。 */
   readonly ends: readonly MemberEnd[]
 }
 
-/** 一条 Link / 刚性连接在某个节点上的引用。 */
-export interface JointLinkReference {
+/** 一条刚性连接在某个 joint 上的引用（master / slave 都是 joint id）。 */
+export interface JointRigidLinkReference {
   readonly id: number
-  /** 第几个端点（1 基：1 / 2）。 */
-  readonly ends: readonly number[]
+  readonly role: 'master' | 'slave'
 }
 
-/** 锚在该节点上的支座。 */
+/** 一个编组把该 joint 列为节点成员（`group.jointIds`）。 */
+export interface JointGroupReference {
+  readonly id: number
+  readonly name: string
+  readonly kind: string
+}
+
+/** 锚在该 joint 上的支座。 */
 export interface JointSupportReference {
   readonly id: number
-  readonly member: number
-  readonly end: MemberEnd
+  readonly preset: string
 }
 
-/** 锚在该节点上的结点荷载（样式 id + 数组下标 + 构件端点）。 */
+/** 锚在该 joint 上的节点荷载 / 强制位移（样式 id + 数组下标 + 类别）。 */
 export interface JointNodalLoadReference {
   readonly patternId: number
   readonly patternName: string
   readonly loadIndex: number
-  readonly member: number
-  readonly end: MemberEnd
+  readonly kind: 'nodal' | 'displacement'
 }
 
-/** 一个文档级节点（joint）：坐标 + 全部引用对象。 */
+/** 一个文档级节点（joint）：id + 坐标 + 全部引用对象。 */
 export interface DocumentJoint {
-  readonly point: Point3
+  readonly id: number
+  readonly coords: Point3
+  readonly name?: string
   readonly members: readonly JointMemberReference[]
-  readonly links: readonly JointLinkReference[]
-  readonly rigidLinks: readonly JointLinkReference[]
-  /** 落在该坐标上的 `isolatedNodes` 下标（0 基）。 */
-  readonly isolatedNodes: readonly number[]
+  readonly rigidLinks: readonly JointRigidLinkReference[]
+  readonly groups: readonly JointGroupReference[]
   readonly supports: readonly JointSupportReference[]
   readonly nodalLoads: readonly JointNodalLoadReference[]
 }
@@ -76,270 +83,209 @@ function isPoint3(value: unknown): value is Point3 {
 
 /** 构建期的可变节点（对外只以只读的 {@link DocumentJoint} 返回）。 */
 interface MutableJoint {
-  readonly point: Point3
+  readonly id: number
+  readonly coords: Point3
+  readonly name?: string
   readonly members: JointMemberReference[]
-  readonly links: JointLinkReference[]
-  readonly rigidLinks: JointLinkReference[]
-  readonly isolatedNodes: number[]
+  readonly rigidLinks: JointRigidLinkReference[]
+  readonly groups: JointGroupReference[]
   readonly supports: JointSupportReference[]
   readonly nodalLoads: JointNodalLoadReference[]
 }
 
-/** 构件端点坐标（`i` / `j`）；控制点畸形时 `undefined`。 */
-function endpointOf(member: { points?: unknown }, end: MemberEnd): Point3 | undefined {
-  const anchors = memberAnchorPoints(member)
-  if (anchors === undefined || anchors.length === 0) return undefined
-  const point = end === 'i' ? anchors[0] : anchors[anchors.length - 1]
-  return point === undefined || !isPoint3(point) ? undefined : point
-}
-
 /**
- * 收集文档里的全部节点（按 `nodeKey` 去重，顺序 = 首次出现顺序）。
+ * 收集文档里的全部 joint（顺序 = `document.joints` 顺序）。
  *
- * 顺序：构件 → Link → 刚性连接 → 孤立节点。同一坐标上多类对象会合并成一条，
- * 引用明细各自保留；AI 看到的就是"这个节点上挂了多少东西"。
+ * 引用明细按"成员对象"聚合：一根构件引用同一 joint 两次（退化几何）时
+ * `joints` 下标会列全，而不是把构件重复两行。
  */
-export function collectDocumentJoints(document: ProjectDocument): readonly DocumentJoint[] {
-  const byKey = new Map<string, MutableJoint>()
-  const jointAt = (point: Point3): MutableJoint => {
-    const key = nodeKey(point)
-    const existing = byKey.get(key)
-    if (existing !== undefined) return existing
-    const created: MutableJoint = {
-      point: [point[0], point[1], point[2]],
+export function collectDocumentJoints(document: ProjectDocumentV7): readonly DocumentJoint[] {
+  const byId = new Map<number, MutableJoint>()
+  const joints: Joint[] = Array.isArray(document.joints) ? [...document.joints] : []
+  for (const joint of joints) {
+    if (joint === null || typeof joint !== 'object') continue
+    if (typeof joint.id !== 'number' || !Number.isInteger(joint.id) || joint.id <= 0) continue
+    if (!isPoint3(joint.coords)) continue
+    if (byId.has(joint.id)) continue
+    byId.set(joint.id, {
+      id: joint.id,
+      coords: [joint.coords[0], joint.coords[1], joint.coords[2]],
+      ...(typeof joint.name === 'string' ? { name: joint.name } : {}),
       members: [],
-      links: [],
       rigidLinks: [],
-      isolatedNodes: [],
+      groups: [],
       supports: [],
       nodalLoads: [],
-    }
-    byKey.set(key, created)
-    return created
+    })
   }
 
-  for (const member of document.members) {
-    if (Array.isArray(member.points)) {
-      for (const [index, point] of member.points.entries()) {
-        if (isPoint3(point)) {
-          const joint = jointAt(point)
-          const existing = joint.members.find((candidate) => candidate.id === member.id)
-          if (existing === undefined) {
-            // 先放一个占位引用，稍后按成员一次性补齐下标；这里只登记节点存在。
-            joint.members.push({
-              id: member.id,
-              kind: member.kind,
-              ...(member.name === undefined ? {} : { name: member.name }),
-              points: [index],
-              corners: [],
-              vertices: [],
-              ends: [],
-            })
-          } else {
-            // 同一根构件的多个控制点落在同一个节点上（退化几何）：合并明细。
-            const updated: JointMemberReference = {
-              ...existing,
-              points: [...existing.points, index],
-            }
-            joint.members[joint.members.indexOf(existing)] = updated
-          }
-        }
-      }
+  const members = Array.isArray(document.members) ? document.members : []
+  for (const member of members) {
+    if (member === null || typeof member !== 'object') continue
+    if (typeof member.id !== 'number' || !Array.isArray(member.joints)) continue
+    // 每个 joint 在该构件里的下标集合（同一 joint 可能被引用多次）。
+    const indexesByJoint = new Map<number, number[]>()
+    for (const [index, jointId] of member.joints.entries()) {
+      if (typeof jointId !== 'number' || !byId.has(jointId)) continue
+      const indexes = indexesByJoint.get(jointId)
+      if (indexes === undefined) indexesByJoint.set(jointId, [index])
+      else indexes.push(index)
     }
-    if (Array.isArray(member.corners)) {
-      for (const [index, point] of member.corners.entries()) {
-        if (!isPoint3(point)) continue
-        const joint = jointAt(point)
-        const existing = joint.members.find((candidate) => candidate.id === member.id)
-        if (existing === undefined) {
-          joint.members.push({
-            id: member.id,
-            kind: member.kind,
-            ...(member.name === undefined ? {} : { name: member.name }),
-            points: [],
-            corners: [index],
-            vertices: [],
-            ends: [],
-          })
-        } else if (!existing.corners.includes(index)) {
-          joint.members[joint.members.indexOf(existing)] = {
-            ...existing,
-            corners: [...existing.corners, index],
-          }
-        }
+    for (const [jointId, indexes] of indexesByJoint) {
+      const joint = byId.get(jointId)
+      if (joint === undefined) continue
+      const last = member.joints.length - 1
+      const ends: MemberEnd[] = []
+      // 端点身份只对 frame / link 有意义；面角点 / 体块顶点没有 i/j 语义。
+      if (member.kind === 'frame' || member.kind === 'link') {
+        if (indexes.includes(0)) ends.push('i')
+        if (last > 0 && indexes.includes(last)) ends.push('j')
       }
-    }
-    if (Array.isArray(member.vertices)) {
-      for (const [index, point] of member.vertices.entries()) {
-        if (!isPoint3(point)) continue
-        const joint = jointAt(point)
-        const existing = joint.members.find((candidate) => candidate.id === member.id)
-        if (existing === undefined) {
-          joint.members.push({
-            id: member.id,
-            kind: member.kind,
-            ...(member.name === undefined ? {} : { name: member.name }),
-            points: [],
-            corners: [],
-            vertices: [index],
-            ends: [],
-          })
-        } else if (!existing.vertices.includes(index)) {
-          joint.members[joint.members.indexOf(existing)] = {
-            ...existing,
-            vertices: [...existing.vertices, index],
-          }
-        }
-      }
-    }
-    // 端点身份：`points` 首 / 末（体块缺省 points 时用 vertices 首末）。
-    // 端点身份只用于把支座 / 结点荷载归到节点（它们锚在 `member + end` 上）。
-    const anchors = memberAnchorPoints(member)
-    if (anchors !== undefined && anchors.length >= 2) {
-      const first = anchors[0]
-      const last = anchors[anchors.length - 1]
-      const addEnd = (point: Point3, end: MemberEnd): void => {
-        const joint = jointAt(point)
-        const existing = joint.members.find((candidate) => candidate.id === member.id)
-        if (existing === undefined || existing.ends.includes(end)) return
-        joint.members[joint.members.indexOf(existing)] = {
-          ...existing,
-          ends: [...existing.ends, end],
-        }
-      }
-      if (isPoint3(first)) addEnd(first, 'i')
-      if (isPoint3(first) && isPoint3(last) && nodeKey(last) !== nodeKey(first)) addEnd(last, 'j')
-    }
-  }
-
-  for (const link of document.links ?? []) {
-    if (!Array.isArray(link.positions)) continue
-    for (const [index, point] of link.positions.entries()) {
-      if (!isPoint3(point)) continue
-      const joint = jointAt(point)
-      const existing = joint.links.find((candidate) => candidate.id === link.id)
-      if (existing === undefined) {
-        joint.links.push({ id: link.id, ends: [index + 1] })
-      } else if (!existing.ends.includes(index + 1)) {
-        joint.links[joint.links.indexOf(existing)] = { ...existing, ends: [...existing.ends, index + 1] }
-      }
-    }
-  }
-
-  for (const rigidLink of document.rigidLinks ?? []) {
-    if (!Array.isArray(rigidLink.positions)) continue
-    for (const [index, point] of rigidLink.positions.entries()) {
-      if (!isPoint3(point)) continue
-      const joint = jointAt(point)
-      const existing = joint.rigidLinks.find((candidate) => candidate.id === rigidLink.id)
-      if (existing === undefined) {
-        joint.rigidLinks.push({ id: rigidLink.id, ends: [index + 1] })
-      } else if (!existing.ends.includes(index + 1)) {
-        joint.rigidLinks[joint.rigidLinks.indexOf(existing)] = {
-          ...existing,
-          ends: [...existing.ends, index + 1],
-        }
-      }
-    }
-  }
-
-  for (const [index, point] of (document.isolatedNodes ?? []).entries()) {
-    if (!isPoint3(point)) continue
-    const joint = jointAt(point)
-    if (!joint.isolatedNodes.includes(index)) joint.isolatedNodes.push(index)
-  }
-
-  // 支座 / 结点荷载锚在构件端点上：按端点坐标归到节点。
-  for (const support of document.supports) {
-    const target = support.target
-    if (target === undefined || target.kind !== 'member-end') continue
-    const member = document.members.find((candidate) => candidate.id === target.member)
-    if (member === undefined) continue
-    const point = endpointOf(member, target.end)
-    if (point === undefined) continue
-    jointAt(point).supports.push({ id: support.id, member: target.member, end: target.end })
-  }
-  for (const pattern of document.patterns) {
-    for (const [loadIndex, load] of pattern.loads.entries()) {
-      if (load.kind !== 'nodal') continue
-      const member = document.members.find((candidate) => candidate.id === load.member)
-      if (member === undefined) continue
-      const point = endpointOf(member, load.end)
-      if (point === undefined) continue
-      jointAt(point).nodalLoads.push({
-        patternId: pattern.id,
-        patternName: pattern.name,
-        loadIndex,
-        member: load.member,
-        end: load.end,
+      joint.members.push({
+        id: member.id,
+        kind: member.kind,
+        ...(typeof member.name === 'string' ? { name: member.name } : {}),
+        jointIndexes: indexes,
+        ends,
       })
     }
   }
 
-  return [...byKey.values()]
+  const rigidLinks = Array.isArray(document.rigidLinks) ? document.rigidLinks : []
+  for (const link of rigidLinks) {
+    if (link === null || typeof link !== 'object') continue
+    addRigidLinkReference(byId, link, 'master')
+    addRigidLinkReference(byId, link, 'slave')
+  }
+
+  const groups = Array.isArray(document.groups) ? document.groups : []
+  for (const group of groups) {
+    if (group === null || typeof group !== 'object' || !Array.isArray(group.jointIds)) continue
+    for (const jointId of group.jointIds) {
+      if (typeof jointId !== 'number') continue
+      const joint = byId.get(jointId)
+      if (joint === undefined) continue
+      joint.groups.push({
+        id: group.id,
+        name: typeof group.name === 'string' ? group.name : '',
+        kind: typeof group.kind === 'string' ? group.kind : '?',
+      })
+    }
+  }
+
+  const supports = Array.isArray(document.supports) ? document.supports : []
+  for (const support of supports) {
+    if (support === null || typeof support !== 'object') continue
+    const joint = typeof support.joint === 'number' ? byId.get(support.joint) : undefined
+    if (joint === undefined) continue
+    joint.supports.push({
+      id: support.id,
+      preset: typeof support.preset === 'string' ? support.preset : '?',
+    })
+  }
+
+  const patterns = Array.isArray(document.patterns) ? document.patterns : []
+  for (const pattern of patterns) {
+    if (pattern === null || typeof pattern !== 'object' || !Array.isArray(pattern.loads)) continue
+    for (const [loadIndex, load] of pattern.loads.entries()) {
+      if (load === null || typeof load !== 'object') continue
+      const kind = load.kind
+      if (kind !== 'nodal' && kind !== 'displacement') continue
+      const jointId = (load as { readonly joint?: unknown }).joint
+      if (typeof jointId !== 'number') continue
+      const joint = byId.get(jointId)
+      if (joint === undefined) continue
+      joint.nodalLoads.push({
+        patternId: typeof pattern.id === 'number' ? pattern.id : 0,
+        patternName: typeof pattern.name === 'string' ? pattern.name : '',
+        loadIndex,
+        kind,
+      })
+    }
+  }
+
+  return [...byId.values()]
+}
+
+/** 一条刚性连接的一个端；端 id 不存在时静默跳过（校验器负责报告悬空）。 */
+function addRigidLinkReference(
+  byId: ReadonlyMap<number, MutableJoint>,
+  link: DocumentRigidLinkV7,
+  role: 'master' | 'slave',
+): void {
+  const jointId = role === 'master' ? link.master : link.slave
+  if (typeof jointId !== 'number') return
+  const joint = byId.get(jointId)
+  if (joint === undefined) return
+  joint.rigidLinks.push({ id: link.id, role })
+}
+
+/** 按 joint id 查节点；没有时 `undefined`。 */
+export function findDocumentJointById(
+  document: ProjectDocumentV7,
+  id: number,
+): DocumentJoint | undefined {
+  return collectDocumentJoints(document).find((joint) => joint.id === id)
 }
 
 /** 按坐标（`nodeKey` 容差）查节点；没有时 `undefined`。 */
 export function findDocumentJoint(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   point: Point3,
 ): DocumentJoint | undefined {
   const key = nodeKey(point)
-  return collectDocumentJoints(document).find((joint) => nodeKey(joint.point) === key)
+  return collectDocumentJoints(document).find((joint) => nodeKey(joint.coords) === key)
 }
 
-/** 一次移动会影响多少对象（口径与 store 的 `GeometryMoveCounts` 一致）。 */
+/** 一次移动会影响多少对象（口径与 store 的 `GeometryMoveCounts` 同源）。 */
 export interface JointMoveCounts {
   readonly members: number
-  readonly points: number
-  readonly links: number
+  /** member.joints 里指向该 joint 的引用条目数。 */
+  readonly jointRefs: number
   readonly rigidLinks: number
-  readonly isolatedNodes: number
+  readonly groups: number
 }
 
 /** 一个节点的受影响对象计数。 */
 export function jointMoveCounts(joint: DocumentJoint): JointMoveCounts {
   return {
     members: joint.members.length,
-    points: joint.members.reduce(
-      (total, member) => total + member.points.length + member.corners.length + member.vertices.length,
-      0,
-    ),
-    links: joint.links.length,
+    jointRefs: joint.members.reduce((total, member) => total + member.jointIndexes.length, 0),
     rigidLinks: joint.rigidLinks.length,
-    isolatedNodes: joint.isolatedNodes.length,
+    groups: joint.groups.length,
   }
 }
 
 /**
  * 平移一批构件（或整个模型）的受影响对象计数。
  *
- * @param ids 省略 = 整个模型（连接 / 孤立节点一起算）；给定时只看这些构件。
+ * @param ids 省略 = 整个模型（刚性连接一起算）；给定时只看这些构件。
  */
 export function translateMoveCounts(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   ids?: readonly number[],
 ): JointMoveCounts {
+  const members = Array.isArray(document.members) ? document.members : []
   const selected = ids === undefined ? undefined : new Set(ids)
-  let members = 0
-  let points = 0
-  for (const member of document.members) {
+  let memberCount = 0
+  let jointRefs = 0
+  for (const member of members) {
+    if (member === null || typeof member !== 'object') continue
     if (selected !== undefined && !selected.has(member.id)) continue
-    members += 1
-    if (Array.isArray(member.points)) points += member.points.length
-    if (Array.isArray(member.corners)) points += member.corners.length
-    if (Array.isArray(member.vertices)) points += member.vertices.length
+    memberCount += 1
+    if (Array.isArray(member.joints)) jointRefs += member.joints.length
   }
   if (selected !== undefined) {
-    return { members, points, links: 0, rigidLinks: 0, isolatedNodes: 0 }
+    return { members: memberCount, jointRefs, rigidLinks: 0, groups: 0 }
   }
-  return {
-    members,
-    points,
-    links: (document.links ?? []).length,
-    rigidLinks: (document.rigidLinks ?? []).length,
-    isolatedNodes: (document.isolatedNodes ?? []).length,
-  }
+  const rigidLinks = Array.isArray(document.rigidLinks) ? document.rigidLinks.length : 0
+  const groups = Array.isArray(document.groups)
+    ? document.groups.reduce(
+        (total, group) => total + (Array.isArray(group?.jointIds) ? group.jointIds.length : 0),
+        0,
+      )
+    : 0
+  return { members: memberCount, jointRefs, rigidLinks, groups }
 }
 
 /** 坐标显示：`(0, 0, 4)`（米），消掉浮点尾差。 */
@@ -347,12 +293,26 @@ export function formatJointPoint(point: Point3): string {
   return `(${point.map((value) => String(Number(value.toPrecision(6)))).join(', ')})`
 }
 
+/** 移动计数允许的两种来源：工具预览（joint 口径）与服务端返回的移动统计。 */
+export interface MoveCountsLike {
+  readonly members: number
+  readonly jointRefs?: number
+  readonly points?: number
+  readonly rigidLinks?: number
+  readonly groups?: number
+  readonly groupRefs?: number
+  readonly freeJoints?: number
+}
+
 /** 计数 → 一句可读摘要（提案卡 / 预览共用，避免两处措辞漂移）。 */
-export function formatMoveCounts(counts: JointMoveCounts): string {
+export function formatMoveCounts(counts: MoveCountsLike): string {
   const parts: string[] = []
+  const jointRefs = counts.jointRefs ?? counts.points ?? 0
+  const groups = counts.groups ?? counts.groupRefs ?? 0
   if (counts.members > 0) parts.push(`${counts.members} 个构件`)
-  if (counts.links > 0) parts.push(`${counts.links} 个连接`)
-  if (counts.rigidLinks > 0) parts.push(`${counts.rigidLinks} 个刚性连接`)
-  if (counts.isolatedNodes > 0) parts.push(`${counts.isolatedNodes} 个孤立节点`)
+  if (jointRefs > 0) parts.push(`${jointRefs} 个节点引用`)
+  if ((counts.rigidLinks ?? 0) > 0) parts.push(`${counts.rigidLinks ?? 0} 个刚性连接`)
+  if (groups > 0) parts.push(`${groups} 个编组引用`)
+  if ((counts.freeJoints ?? 0) > 0) parts.push(`${counts.freeJoints ?? 0} 个自由节点`)
   return parts.length === 0 ? '没有对象会被移动' : parts.join('、')
 }
