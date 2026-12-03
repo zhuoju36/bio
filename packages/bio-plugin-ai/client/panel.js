@@ -27,7 +27,7 @@ import { ROLE_LABELS } from './roles.js'
 import { createRulesClient } from './rules-client.js'
 import { createSessionRuntime } from './runtime.js'
 import { createSessionClient } from './session-client.js'
-import { postChatStream } from './stream.js'
+import { describeChatError, postChatStream } from './stream.js'
 import { ASSISTANT_STYLES } from './styles.js'
 
 /** 命令历史：只存用户发过的话，最多 50 条。 */
@@ -2039,7 +2039,8 @@ export function createAssistantPanel(options = {}) {
             appendError(progress.error ?? '计划解析失败')
             break
           case 'error':
-            appendError(progress.message ?? 'AI 出错')
+            // P354：保留服务端/供应商原文，只在后面补一句可操作提示（超时/限流/鉴权）。
+            appendError(describeChatError(progress.message ?? 'AI 出错'))
             break
           case 'no-tools':
             appendError(NO_TOOLS_TEXT)

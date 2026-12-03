@@ -28,6 +28,7 @@ import {
   subtractVec,
   toVec3,
 } from './basis.ts'
+import type { EmbindDisposer } from './dispose.ts'
 import type { RhinoModule } from './rhino.ts'
 
 /** 整椭圆由 9 个控制点（首尾重合）表示。 */
@@ -118,6 +119,7 @@ export function buildConicNurbs(
   majorRadius: number,
   minorRadius: number,
   rotation: number,
+  disposer?: EmbindDisposer,
 ): NurbsCurve | undefined {
   if (!(majorRadius > 0) || !(minorRadius > 0)) return undefined
   const n = normalizeVec(normal)
@@ -132,8 +134,11 @@ export function buildConicNurbs(
   if (minorAxis === undefined) return undefined
   const controlPoints = conicControlPoints(center, majorAxis, minorAxis, majorRadius, minorRadius)
 
-  const curve = new rhino.NurbsCurve(3, true, 3, CONIC_CONTROL_POINT_COUNT)
-  const points = curve.points()
+  const curve =
+    disposer === undefined
+      ? new rhino.NurbsCurve(3, true, 3, CONIC_CONTROL_POINT_COUNT)
+      : disposer.track(new rhino.NurbsCurve(3, true, 3, CONIC_CONTROL_POINT_COUNT))
+  const points = disposer === undefined ? curve.points() : disposer.track(curve.points())
   controlPoints.forEach((controlPoint, index) => {
     points.set(index, [
       controlPoint.position[0],
@@ -142,7 +147,7 @@ export function buildConicNurbs(
       controlPoint.weight,
     ])
   })
-  const knots = curve.knots()
+  const knots = disposer === undefined ? curve.knots() : disposer.track(curve.knots())
   CONIC_KNOTS.forEach((knot, index) => {
     knots.set(index, knot)
   })
@@ -162,9 +167,12 @@ function midpoint(a: Vec3, b: Vec3): Vec3 {
  *
  * 校验四个角控制点，避免把“恰好 9 个控制点的其它有理曲线”误判为椭圆。
  */
-export function readConicNurbs(curve: NurbsCurve): ConicGeometry | undefined {
+export function readConicNurbs(
+  curve: NurbsCurve,
+  disposer?: EmbindDisposer,
+): ConicGeometry | undefined {
   if (curve.order !== 3 || !curve.isRational) return undefined
-  const points = curve.points()
+  const points = disposer === undefined ? curve.points() : disposer.track(curve.points())
   if (points.count !== CONIC_CONTROL_POINT_COUNT) return undefined
 
   const control: Vec3[] = []

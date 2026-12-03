@@ -1,0 +1,51 @@
+AI 集成服务：http://127.0.0.1:5454/v1
+PASS 流式成功返回完整正文：流式成功
+PASS onDelta 按到达顺序回调：流式|成功
+PASS finishReason=stop
+PASS 尾字节：最后一块无空行 + 多字节跨块不丢字：你好
+PASS 尾字节块的 finish_reason 仍生效
+PASS 429 后重试成功
+PASS 429 只重试一次（共 2 次请求）：2
+PASS 尊重 Retry-After: 1（至少等 900ms）：1015ms
+PASS 503 后退避重试成功
+PASS 503 重试后停止（共 2 次）：2
+PASS 持续 5xx 最终失败（不无限重试）
+PASS 5xx 最多 3 次请求：3
+PASS 5xx 错误带 status=500：500
+PASS 5xx 错误标记 retryable
+PASS 5xx 错误保留原文：模型接口返回 500：{"error":"upstream down"}
+PASS 5xx 错误保留供应商细节
+PASS 持续 429 最终错误带 status=429：429
+PASS 429 分类为 rate-limit：rate-limit
+PASS 429 最多 3 次请求：3
+PASS 401 不重试（只请求 1 次）：1
+PASS 401 分类为 auth 且不可重试
+PASS 3xx 直接拒绝、不跟随重定向：模型接口返回重定向（HTTP 302）；为避免绕过接口地址安全校验，不会跟随重定向。请把「接口地址」填成最终可访问的地址。
+PASS 正文卡住 → TimeoutError：TimeoutError
+PASS 超时不被折叠成 AbortError
+PASS 超时提示明确不是用户停止
+PASS 用户 /stop → AbortError：AbortError
+PASS 停止后不再重试（slow 共 2 次：超时 + 停止）：2
+PASS 客户端 NDJSON：尾字节在多字节字符中间也不丢 done
+PASS 客户端 429 分类可重试
+PASS 客户端取消永不重试
+PASS 3dm 导出非空字节：8111 B
+PASS 点/线/圆导出无告警
+PASS 3dm 导回对象数一致：3
+PASS 3dm 导回对象类型一致：circle,line,point
+PASS File3dm 在 import/export 后显式 delete：2
+PASS File3dmObject 逐个 delete：3
+PASS 图层表包装 delete
+PASS settings 包装 delete
+PASS Layer 对象 delete
+PASS ObjectAttributes 逐个 delete：6
+PASS 圆 NURBS delete
+PASS 10 次往返每次 import/export 都释放 File3dm：2 → 22
+PASS 负 byteLength 在解析前拒绝：3dm 输入的 byteLength 必须是非负整数，实际 -1
+PASS 非 Uint8Array 显式拒绝
+PASS 伪造超大 byteLength 在解析前拒绝
+PASS P354：空范围不当作通配（false）
+PASS P354：全空白范围不当作通配（false）
+PASS P354：显式 * 仍是通配（true）
+
+合计：48/48 PASS，0 FAIL

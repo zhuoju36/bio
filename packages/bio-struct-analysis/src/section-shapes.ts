@@ -1615,6 +1615,95 @@ interface PolygonGeometry {
 }
 
 /**
+ * 两条线段是否相交/接触（含端点落在另一条边上）。
+ *
+ * 用于多边形自交检查：轮廓一旦自交，格林公式会把重叠区域按代数重数
+ * 计入（可能得到负惯性矩或看似正常的错误结果），必须显式失败而不是
+ * 把一张"8 字形"当成截面。
+ */
+function segmentsTouch(
+  a: readonly [number, number],
+  b: readonly [number, number],
+  c: readonly [number, number],
+  d: readonly [number, number],
+  distanceTolerance: number,
+  crossTolerance: number,
+): boolean {
+  const cross = (
+    p: readonly [number, number],
+    q: readonly [number, number],
+    r: readonly [number, number],
+  ): number => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+  const same = (
+    p: readonly [number, number],
+    q: readonly [number, number],
+  ): boolean => Math.hypot(p[0] - q[0], p[1] - q[1]) <= distanceTolerance
+  if (same(a, c) || same(a, d) || same(b, c) || same(b, d)) return true
+
+  const o1 = cross(a, b, c)
+  const o2 = cross(a, b, d)
+  const o3 = cross(c, d, a)
+  const o4 = cross(c, d, b)
+  const opposite = (left: number, right: number): boolean =>
+    (left > crossTolerance && right < -crossTolerance) ||
+    (left < -crossTolerance && right > crossTolerance)
+  if (opposite(o1, o2) && opposite(o3, o4)) return true
+
+  const onSegment = (
+    p: readonly [number, number],
+    q: readonly [number, number],
+    r: readonly [number, number],
+    orientation: number,
+  ): boolean =>
+    Math.abs(orientation) <= crossTolerance &&
+    r[0] >= Math.min(p[0], q[0]) - distanceTolerance &&
+    r[0] <= Math.max(p[0], q[0]) + distanceTolerance &&
+    r[1] >= Math.min(p[1], q[1]) - distanceTolerance &&
+    r[1] <= Math.max(p[1], q[1]) + distanceTolerance
+  return (
+    onSegment(a, b, c, o1) ||
+    onSegment(a, b, d, o2) ||
+    onSegment(c, d, a, o3) ||
+    onSegment(c, d, b, o4)
+  )
+}
+
+/** 多边形轮廓必须是**简单多边形**：边不自交、非相邻顶点不重合。 */
+function assertSimpleOutline(
+  outline: readonly (readonly [number, number])[],
+  shape: string,
+): void {
+  let scale = 0
+  for (const point of outline) scale = Math.max(scale, Math.abs(point[0]), Math.abs(point[1]))
+  const distanceTolerance = Math.max(1, scale) * 1e-12
+  const crossTolerance = Math.max(1, scale) * distanceTolerance
+  const edgeCount = outline.length
+  for (let index = 0; index < edgeCount; index += 1) {
+    const a = outline[index]!
+    const b = outline[(index + 1) % edgeCount]!
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= distanceTolerance) {
+      throw invalidGeometry(
+        shape,
+        `第 ${index + 1} 条边长度为 0（相邻轮廓点重复）；请去掉重复点`,
+      )
+    }
+    for (let other = index + 1; other < edgeCount; other += 1) {
+      // 相邻边共享一个端点，属于正常拓扑；首尾边同理。
+      if (other === index + 1 || (index === 0 && other === edgeCount - 1)) continue
+      const c = outline[other]!
+      const d = outline[(other + 1) % edgeCount]!
+      if (segmentsTouch(a, b, c, d, distanceTolerance, crossTolerance)) {
+        throw invalidGeometry(
+          shape,
+          `轮廓自交：第 ${index + 1} 条边（点 ${index + 1}→${index + 2}）与第 ${other + 1} 条边（点 ${other + 1}→${other + 2}）相交/重合。` +
+            '自交轮廓没有唯一的截面特性；请按顺时针或逆时针给出一圈不自交的边界',
+        )
+      }
+    }
+  }
+}
+
+/**
  * 用格林公式对多边形做精确的一次/二次矩积分。
  *
  * 公式（对逆时针轮廓；顺时针会先反向）：
@@ -1625,8 +1714,8 @@ interface PolygonGeometry {
  * - `∫xy dA = 1/24·Σ (2x_i·y_i + x_i·y_{i+1} + x_{i+1}·y_i + 2x_{i+1}·y_{i+1})·cross_i`
  *
  * 方向无关：顺时针时所有 `cross_i` 反号，先反转点序即可复用同一组公式。
- * 退化（面积为 0、点少于 3 个、含非有限数）显式失败——静默算出一组 0 会
- * 让刚度矩阵奇异，而原因早已离开现场。
+ * 退化（面积为 0、点少于 3 个、含非有限数、自交、非正惯性矩）显式失败——
+ * 静默算出一组 0/负值会让刚度矩阵奇异或反号，而原因早已离开现场。
  */
 function polygonGeometry(
   outline: readonly (readonly [number, number])[] | undefined,
@@ -1652,16 +1741,32 @@ function polygonGeometry(
     }
   }
 
+  // 有些调用方会把首点再写一次作为闭合标记：这不是自交，先去重；
+  // 其余相邻重复点仍然报错（零长度边没有几何意义）。
+  let normalized: readonly (readonly [number, number])[] = outline
+  const firstPoint = normalized[0]!
+  const lastPoint = normalized[normalized.length - 1]!
+  let scale = 0
+  for (const point of normalized) scale = Math.max(scale, Math.abs(point[0]), Math.abs(point[1]))
+  const closeTolerance = Math.max(1, scale) * 1e-12
+  if (Math.hypot(firstPoint[0] - lastPoint[0], firstPoint[1] - lastPoint[1]) <= closeTolerance) {
+    normalized = normalized.slice(0, -1)
+  }
+  if (normalized.length < 3) {
+    throw invalidGeometry(shape, '去重闭合点后不足 3 个轮廓点，无法定义截面')
+  }
+  assertSimpleOutline(normalized, shape)
+
   let signedDoubleArea = 0
-  for (const [index, point] of outline.entries()) {
-    const next = outline[(index + 1) % outline.length]!
+  for (const [index, point] of normalized.entries()) {
+    const next = normalized[(index + 1) % normalized.length]!
     signedDoubleArea += point[0] * next[1] - next[0] * point[1]
   }
   if (signedDoubleArea === 0) {
     throw invalidGeometry(shape, '轮廓面积为 0（点共线或重复），无法定义截面')
   }
   // 顺时针时反转点序，使所有 cross_i 为正，公式只写一份。
-  const points = signedDoubleArea > 0 ? outline : [...outline].reverse()
+  const points = signedDoubleArea > 0 ? normalized : [...normalized].reverse()
 
   let cxSum = 0
   let cySum = 0
@@ -1701,12 +1806,36 @@ function polygonGeometry(
   const Iu = ixSum / 12 - area * cy ** 2
   const Iv = iySum / 12 - area * cx ** 2
   const Iuv = ixySum / 24 - area * cx * cy
+  // 非正截面防护：简单多边形理论上 Iu/Iv > 0；一旦算成 0/负数/NaN，
+  // 说明输入已经超出公式前提（自交漏检、极端坐标或浮点溢出）。显式失败，
+  // 不让刚度矩阵拿到负惯性矩。
+  if (!Number.isFinite(area) || !(area > 0)) {
+    throw invalidGeometry(shape, `轮廓面积 ${describeValue(area)} 不是正的有限数`)
+  }
+  if (!Number.isFinite(Iu) || !(Iu > 0) || !Number.isFinite(Iv) || !(Iv > 0)) {
+    throw invalidGeometry(
+      shape,
+      `截面惯性矩 Iu=${describeValue(Iu)}、Iv=${describeValue(Iv)} 必须为正的有限数（非正截面）`,
+    )
+  }
+  if (!Number.isFinite(Iuv)) {
+    throw invalidGeometry(shape, `截面惯性积 Iuv=${describeValue(Iuv)} 不是有限数`)
+  }
+  if (!Number.isFinite(perimeter) || !(perimeter > 0)) {
+    throw invalidGeometry(shape, `轮廓周长 ${describeValue(perimeter)} 必须为正的有限数`)
+  }
 
   let maxDx = 0
   let maxDy = 0
   for (const point of points) {
     maxDx = Math.max(maxDx, Math.abs(point[0] - cx))
     maxDy = Math.max(maxDy, Math.abs(point[1] - cy))
+  }
+  if (!Number.isFinite(maxDx) || !(maxDx > 0) || !Number.isFinite(maxDy) || !(maxDy > 0)) {
+    throw invalidGeometry(
+      shape,
+      `形心到轮廓的 maxDx=${describeValue(maxDx)}、maxDy=${describeValue(maxDy)} 必须为正的有限数`,
+    )
   }
   return {
     area,

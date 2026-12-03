@@ -22,6 +22,85 @@ export function abortError(message = '请求已停止') {
 }
 
 /**
+ * 错误分类的稳定结果。`kind` 是给程序分支用的，`hint` 是给人看的一句话；
+ * `message` 始终保留**服务端/供应商原文**，提示只是附加。
+ */
+const ERROR_HINTS = {
+  aborted: '已停止，不会自动重试。',
+  timeout: '这是连接超时，不是你点了停止；可稍后重试。',
+  'rate-limit': '服务商限流（HTTP 429）；已按 Retry-After/指数退避重试，仍失败请稍后再试。',
+  server: '服务商暂时不可用（HTTP 5xx）；已重试，仍失败请稍后再试。',
+  auth: 'API Key 无效或无权限；请在设置里检查 Key。',
+  network: '网络或代理不可达；检查网络后重试。',
+  http: '请检查接口地址与请求参数。',
+  unknown: '',
+}
+
+/** 把一个 status/错误消息归到稳定类别；不匹配返回 `unknown`。 */
+function kindOf(status, message, name) {
+  if (name === 'AbortError') return 'aborted'
+  if (name === 'TimeoutError' || /超时/u.test(message) || /timeout/iu.test(message)) return 'timeout'
+  if (status === 429) return 'rate-limit'
+  if (status === 401 || status === 403) return 'auth'
+  if (status >= 500 && status <= 599) return 'server'
+  if (status >= 400) return 'http'
+  if (/fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network/iu.test(message)) return 'network'
+  return 'unknown'
+}
+
+/**
+ * 错误分类：HTTP 状态优先于文案，`AbortError` / `TimeoutError` 优先于状态。
+ *
+ * 客户端不自己重试（重试在服务端 429/5xx 已做）；这里只把“能不能重试、
+ * 该提示什么”告诉界面。取消（AbortError）永远 `retryable: false`。
+ */
+export function classifyChatError(error) {
+  const message = messageOf(error)
+  const status =
+    error !== null && typeof error === 'object' && typeof error.status === 'number'
+      ? error.status
+      : Number(/模型接口返回\s*(\d{3})/u.exec(message)?.[1] ?? Number.NaN)
+  const name = error !== null && typeof error === 'object' ? error.name : undefined
+  const code =
+    error !== null && typeof error === 'object' && typeof error.code === 'string'
+      ? error.code
+      : undefined
+  const kind =
+    code !== undefined && Object.hasOwn(ERROR_HINTS, code)
+      ? code
+      : kindOf(Number.isFinite(status) ? status : 0, message, name)
+  const retryable =
+    error !== null && typeof error === 'object' && typeof error.retryable === 'boolean'
+      ? error.retryable
+      : kind === 'timeout' || kind === 'rate-limit' || kind === 'server' || kind === 'network'
+  return {
+    kind,
+    message,
+    hint: ERROR_HINTS[kind] ?? '',
+    retryable,
+    status: Number.isFinite(status) ? status : undefined,
+  }
+}
+
+/** 给界面的一行提示：保留原文，只在后面补一句可操作建议。 */
+export function describeChatError(error) {
+  const { message, hint } = classifyChatError(error)
+  return hint === '' || message.includes(hint) ? message : `${message}（${hint}）`
+}
+
+/** 把一个 HTTP 失败响应变成带分类的 Error；message 仍是服务端原文。 */
+async function httpErrorFromResponse(response) {
+  const detail = await errorResponseText(response)
+  const error = new Error(detail)
+  const { kind, retryable } = classifyChatError({ message: detail, status: response.status })
+  error.status = response.status
+  error.code = kind
+  error.retryable = retryable
+  return error
+}
+
+
+/**
  * 增量 NDJSON 解析器。
  *
  * 按行切分，保留未完成的尾巴；`finish()` 处理最后一行没有换行符的情况
@@ -153,7 +232,25 @@ export async function consumeChatStream(response, options = {}) {
       }
       case 'error': {
         const error = new Error(typeof event.error === 'string' ? event.error : 'AI 流返回错误')
-        if (event.aborted === true) error.name = 'AbortError'
+        if (event.aborted === true) {
+          error.name = 'AbortError'
+          error.code = 'aborted'
+          error.retryable = false
+        } else {
+          // 服务端（P354 起）会带 status/code/timeout 元数据；旧服务端只有 message，
+          // 这里仍按消息内容分类，保证提示不退化。
+          const classified = classifyChatError({
+            ...(typeof event.status === 'number' ? { status: event.status } : {}),
+            ...(typeof event.code === 'string' ? { code: event.code } : {}),
+            ...(event.timeout === true ? { name: 'TimeoutError' } : {}),
+            message: error.message,
+          })
+          if (classified.kind === 'timeout') error.name = 'TimeoutError'
+          if (classified.kind !== 'unknown') error.code = classified.kind
+          if (typeof event.status === 'number') error.status = event.status
+          if (typeof event.retryable === 'boolean') error.retryable = event.retryable
+          else if (classified.retryable) error.retryable = true
+        }
         failure = error
         break
       }
@@ -170,6 +267,8 @@ export async function consumeChatStream(response, options = {}) {
       for (const event of ndjson.push(decoder.decode(value, { stream: true }))) handle(event)
       if (failure !== null) throw failure
     }
+    // 先 flush TextDecoder 的尾字节，再让 NDJSON 解析器收尾：多字节字符可能正好
+    // 跨在最后一个网络块上，顺序反了会把最后一行（常见是 done）当成坏 JSON 或丢掉。
     const tail = decoder.decode()
     if (tail !== '') {
       for (const event of ndjson.push(tail)) handle(event)
@@ -210,13 +309,14 @@ export async function postChatStream(body, options = {}) {
     body: JSON.stringify(body),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   })
-  if (response.ok !== true) throw new Error(await errorResponseText(response))
+  if (response.ok !== true) throw await httpErrorFromResponse(response)
   try {
     return await consumeChatStream(response, {
       ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     })
   } catch (error) {
+    // 取消不重试、也不改写成服务端错误：编排层只认 AbortError。
     if (options.signal?.aborted === true && error?.name !== 'AbortError') {
       throw abortError(messageOf(error))
     }
