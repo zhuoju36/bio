@@ -396,7 +396,7 @@ function primitiveUi() {
   }
 }
 
-test('原语路径（真实检查器）：三块同时挂载，几何可编辑、错误与焦点仍工作', () => {
+test('原语路径（真实检查器）：三块同时挂载，全部只读（没有输入 / 下拉 / 按钮）', () => {
   const doc = new StubDocument()
   const ui = createPropertiesUi(() => {})
   const view = {
@@ -418,39 +418,34 @@ test('原语路径（真实检查器）：三块同时挂载，几何可编辑�
     3,
     '三块各一个检查器（同时挂载，不需要切标签）',
   )
-  const physical = elements.find((element) => element.dataset.block === 'physical')
+
+  /** 面板里所有“会写文档”的控件：输入 / 下拉 / 文本域 / 按钮。 */
+  const controlsOf = (tree) =>
+    allElements(tree).filter(
+      (element) =>
+        element.tagName === 'INPUT' ||
+        element.tagName === 'SELECT' ||
+        element.tagName === 'TEXTAREA' ||
+        element.tagName === 'BUTTON',
+    )
+  assert.equal(controlsOf(root).length, 0, '面板 DOM 中不得有任何可编辑控件或按钮')
   assert.equal(
-    allElements(physical).filter((element) => element.tagName === 'INPUT').length,
+    elements.filter((element) => element.classList.contains('bio-properties-beta-input')).length,
     0,
-    '物理块只读',
+    'β 行不再有输入框',
   )
 
-  // 编辑：β 输入产生脏标记（不提交网络；提交语义由 properties-inspector 覆盖）。
-  const beta = elements.find((element) => element.classList.contains('bio-properties-beta-input'))
-  assert.ok(beta, '几何块有 β 输入')
-  beta.value = '15'
-  beta.dispatch('input')
-  const betaRow = beta.parentNode?.parentNode
-  assert.match(betaRow.className, /is-dirty/)
-  beta.focus()
-  assert.equal(doc.activeElement, beta)
+  // 信息完整：β / 偏心的值仍以只读文本呈现。
+  assert.match(root.textContent, /KL-1 300×600 #10/)
+  assert.match(root.textContent, /β/)
+  assert.match(root.textContent, /\d+°/)
+  assert.match(root.textContent, /C30 #20/)
+  assert.match(root.textContent, /风载样式/)
 
-  // 错误：行内错误经 view.ui.inspectorErrors 回填，重绘后仍显示并可读。
-  ui.inspectorErrors.set('beta', '测试错误')
+  // 重绘只更新只读表（缓存 update），不会重新长出输入控件。
   const second = renderDom(renderProperties(view), doc)
-  doc.body.append(second)
-  elements = allElements(second)
-  const betaAgain = elements.find((element) =>
-    element.classList.contains('bio-properties-beta-input'),
-  )
-  assert.equal(betaAgain.value, '15', '重绘保留未提交草稿')
-  assert.equal(doc.activeElement, betaAgain, '重绘后焦点仍在 β 行')
-  const error = elements.find(
-    (element) => element.classList.contains('bio-ui-inspector-error') && element.hidden === false,
-  )
-  assert.equal(error.textContent, '测试错误')
-  assert.equal(error.getAttribute('role'), 'alert')
-  assert.equal(betaAgain.getAttribute('aria-invalid'), 'true')
+  assert.equal(controlsOf(second).length, 0)
+  assert.match(second.textContent, /KL-1 300×600 #10/)
 })
 
 function activeUi(tab) {

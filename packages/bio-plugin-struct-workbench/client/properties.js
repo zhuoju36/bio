@@ -12,8 +12,9 @@
  *
  * ## 只读
  *
- * 这里没有输入框、没有"保存"：编辑走编排层的 `edit()` 命令栈，
- * 界面的职责是把当前状态说清楚（ADR-0017 §七）。
+ * 面板**完全只读**：没有输入框、下拉框、复选框，也没有“编辑 / 保存 / 取消”按钮。
+ * 编辑统一在「指定」页（命令 / 对话框），写文档走编排层的 `edit()` 命令栈；
+ * 这里的职责只是把当前状态说清楚（ADR-0017 §七）。
  */
 
 import { t } from './i18n.js'
@@ -35,20 +36,17 @@ import {
   linkStiffnessRows,
   linkTreeLabel,
   linkWarnings,
-  requestLinkEdit,
 } from './link-model.js'
 import {
   effectiveRigidLinkMask,
   formatRigidLinkPoint,
-  requestRigidLinkEdit,
   rigidLinkDofSummary,
   rigidLinkJointPoints,
   rigidLinkTreeLabel,
   rigidLinkWarnings,
 } from './rigid-link-model.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
-import { openGroupColorDialog, normalizeGroupColorInput } from './group-dialog.js'
-import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
+import { normalizeGroupColorInput } from './group-dialog.js'
 import {
   anchorByJointOf,
   documentNodesOf,
@@ -63,14 +61,9 @@ import {
   supportFixedMaskOf,
   supportSpringDofNamesOf,
 } from './support-display.js'
-import {
-  localOffsetToGlobal,
-  memberLocalFrame,
-  memberLocalOffsets,
-} from './offsets-local.js'
+import { memberLocalFrame, memberLocalOffsets } from './offsets-local.js'
 import { createPanel } from './panel.js'
 import { endpointAnchorsAt, loadTypeLabel } from './load-target.js'
-import { openLoadEditorDialog } from './load-editor-dialog.js'
 import { store as defaultStore } from './store.js'
 import { NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
@@ -446,25 +439,6 @@ export function parseMillimetreInput(text) {
 export function formatLocalOffsets(local) {
   if (local === null || typeof local !== 'object') return '0, 0, 0'
   return formatOffsets({ i: local.i, j: local.j })
-}
-
-/** 三个分量是否都小于阈值（`1e-12 m` = 1 pm，远低于工程分辨率）。 */
-function isZeroOffset(components) {
-  return (
-    Array.isArray(components) &&
-    components.every((value) => typeof value === 'number' && Math.abs(value) <= 1e-12)
-  )
-}
-
-/** 全局偏移的核对显示：`X 0.000 / Y 0.000 / Z −0.100 m`。 */
-export function formatGlobalOffsetPreview(global) {
-  if (!Array.isArray(global) || global.length !== 3) return '—'
-  const text = global.map((value) => (Math.abs(value) < 1e-12 ? 0 : value).toFixed(3))
-  return t('workbench.properties.orientation.global-preview', {
-    x: text[0],
-    y: text[1],
-    z: text[2],
-  })
 }
 
 /* ─────────────── 支座局部坐标轴（ADR-0027） ─────────────── */
@@ -1296,15 +1270,15 @@ export function buildMemberReleasesEdit(view, members) {
 }
 
 /**
- * 选中杆件时的 β / 偏心编辑数据（纯函数，不碰 DOM）。
+ * 选中杆件时的 β / 偏心数据（纯函数，不碰 DOM）。
  *
  * - 局部系来自 {@link memberLocalFrame}（与服务端派生同式）；
  * - 回显值是把文档里的**全局** offsets 反算回局部（`局部 = Rᵀ·全局`），
  *   所以用户看到的仍是当初填的数；
- * - 构件几何 / β 变化后反算值与当初提交的不同时，`ui.orientationNote` 给出说明
- *   ——**照实显示新值**，不折成 0（折 0 会让"偏心丢了"变成看不见的静默错误）。
+ * - 属性面板只读回显它；「指定 → 框架 → 构件局部轴…」对话框复用
+ *   `betaText` / `localInputs` 作为输入初值。
  *
- * @returns {object | undefined} 板 / 墙 / 只读实体没有这个编辑块
+ * @returns {object | undefined} 板 / 墙 / 只读实体没有这个块
  */
 export function buildMemberOrientation(view, member) {
   if (!isFrameKind(member?.kind)) return undefined
@@ -1313,12 +1287,6 @@ export function buildMemberOrientation(view, member) {
   const analysisType = view?.document?.analysisConfig?.type
   const nonlinear = analysisType === 'nonlinear-static' || analysisType === 'arc-length'
   const beta = typeof member?.beta === 'number' && Number.isFinite(member.beta) ? member.beta : 0
-  const localI = local?.i
-  const localJ = local?.j
-  const hasNonzeroOffsets =
-    localI !== undefined &&
-    localJ !== undefined &&
-    (!isZeroOffset(localI) || !isZeroOffset(localJ))
 
   const unavailable =
     frame === undefined ||
@@ -1345,22 +1313,8 @@ export function buildMemberOrientation(view, member) {
             i: local.i.map((value) => millimetreInputText(value)),
             j: local.j.map((value) => millimetreInputText(value)),
           },
-    // 按**当前输入**的局部系显示换算后的全局值；输入变化时由输入事件重写。
-    globalPreview:
-      local === undefined || frame === undefined
-        ? undefined
-        : {
-            i: formatGlobalOffsetPreview(localOffsetToGlobal(local.i, frame)),
-            j: formatGlobalOffsetPreview(localOffsetToGlobal(local.j, frame)),
-          },
     unavailable,
     nonlinearWarning: nonlinear ? t('workbench.properties.orientation.nonlinear-warning') : undefined,
-    // 只在"文档里已有非零偏心 + 当前反算与上次提交不一致"时出现（跨页面刷新无法
-    // 保留上次提交值，这一点在报告里说明，不假装能检测历史编辑）。
-    staleNote:
-      member?.offsets !== undefined && hasNonzeroOffsets
-        ? view?.ui?.orientationNote?.(view?.document, member, view?.document?.guid) ?? undefined
-        : undefined,
   }
 }
 
@@ -2047,53 +2001,6 @@ export async function submitMemberSurfaceBehavior(view, memberId, behavior) {
     }
   }
   return { ok: true, payload }
-}
-
-/** 属性面板「选择颜色…」：打开编组颜色对话框（写文档走服务端编组命令）。 */
-function requestGroupColor(view, group) {
-  if (!canEditModel(view, 'dialog-save')) {
-    notifyBlocked(view, 'dialog-save')
-    return false
-  }
-  if (typeof view?.source?.saveGroup !== 'function') {
-    view?.api?.notify?.(t('workbench.group.save-unavailable'), 'error')
-    return false
-  }
-  openGroupColorDialog(view.api, {
-    source: view.source,
-    group,
-    color: group?.attributes?.color,
-    onSaved: () => view?.refresh?.(),
-  })
-  return true
-}
-
-/** 属性面板「按组赋值…」：锁 / 数据源检查后打开对话框（写文档走服务端事务）。 */
-function requestGroupBatchAssign(view, group) {
-  if (!canEditModel(view, 'dialog-save')) {
-    notifyBlocked(view, 'dialog-save')
-    return false
-  }
-  if (typeof view?.source?.batchAssignGroup !== 'function') {
-    view?.api?.notify?.(t('workbench.group.batch-unavailable'), 'error')
-    return false
-  }
-  void openGroupBatchAssignDialog(view.api, {
-    source: view.source,
-    document: view.document,
-    group,
-    onSaved: () => view?.refresh?.(),
-  })
-  return true
-}
-
-/** 锁定提示（属性面板不单独造文案，与命令/树共用 `blockedNotice`）。 */
-function notifyBlocked(view, action) {
-  try {
-    view?.api?.notify?.(blockedNotice(action), 'info')
-  } catch {
-    // 通知条不可用：返回值已经告诉调用方"没做"。
-  }
 }
 
 /* ───────────────── 属性分类标签（几何 / 物理 / 荷载） ─────────────────
@@ -3118,7 +3025,6 @@ function buildPropertiesCore(view) {
       title: `${rigidLinkTreeLabel(rigidLink)}${name === '—' ? '' : ` · ${name}`}`,
       rows,
       warnings: rigidLinkWarnings(view?.warnings, rigidLink.id),
-      editRigidLink: rigidLink,
     }
   }
 
@@ -3247,46 +3153,6 @@ const WARNING_STYLE =
   'margin:8px 0 0;padding:6px 8px;border:1px solid var(--bio-error);border-radius:4px;' +
   'background:var(--bio-row);color:var(--bio-error-text);font-size:11.5px;line-height:1.5;white-space:pre-wrap'
 
-/** 「编辑刚度…」按钮（与对话框按钮同一视觉层级）。 */
-const EDIT_LINK_STYLE =
-  'margin:10px 0 0;height:26px;padding:0 12px;border:1px solid var(--bio-accent-border);border-radius:3px;' +
-  'background:var(--bio-sel);color:var(--bio-accent-text);font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
-
-/** β / 偏心行内输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
-const ORIENTATION_INPUT_STYLE =
-  'width:44px;height:19px;margin:0 1px;padding:0 2px;border:1px solid var(--bio-line);border-radius:3px;' +
-  'background:var(--bio-control-bg);color:var(--bio-text);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
-
-/** 「保存」按钮：与「编辑刚度…」同一层级，但更紧凑（行内）。 */
-const ORIENTATION_SAVE_STYLE =
-  'height:22px;padding:0 10px;border:1px solid var(--bio-accent-border);border-radius:3px;' +
-  'background:var(--bio-sel);color:var(--bio-accent-text);font:11.5px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
-
-const ORIENTATION_END_STYLE =
-  'display:flex;align-items:center;gap:2px;margin:0;flex-wrap:wrap;' +
-  'font:11.5px ui-sans-serif,system-ui,sans-serif;color:var(--bio-text-dim)'
-
-const ORIENTATION_ACTIONS_STYLE =
-  'display:flex;align-items:center;gap:4px;margin-top:2px;text-align:left'
-
-const ORIENTATION_PREVIEW_STYLE =
-  'display:block;margin:0 0 1px 14px;color:var(--bio-muted);font:10.5px ui-monospace,SFMono-Regular,Menlo,monospace;line-height:1.25;' +
-  'white-space:normal;overflow-wrap:anywhere'
-
-const ORIENTATION_CURRENT_STYLE =
-  'margin-right:4px;color:var(--bio-text-dim);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace'
-
-const ORIENTATION_HINT_STYLE =
-  'margin:0 0 2px;color:var(--bio-muted);font-size:11px;line-height:1.35'
-
-const ORIENTATION_WARNING_STYLE =
-  'margin:4px 0 0;padding:4px 6px;border:1px solid var(--bio-warn-border);border-radius:3px;' +
-  'background:var(--bio-row);color:var(--bio-warn);font-size:11px;line-height:1.5'
-
-const ORIENTATION_NOTE_STYLE =
-  'margin:4px 0 0;color:var(--bio-text-dim);font-size:11px;line-height:1.5'
-
-
 /* ───────────────────── P2：bio-ui 原语渲染 ─────────────────────
  *
  * 面板的**数据层**（buildProperties / 各 build*Edit）与控制器完全复用；这一层
@@ -3407,322 +3273,47 @@ function ephemeralSlot(host, build, apply) {
 }
 
 
-/* ─────────────── P330：可编辑属性检查器（β / 偏心 / 面行为 / 荷载表） ─────────────── */
+/* ─────────────── 只读属性表：交给统一的 PropertyInspector ─────────────── */
 
 /**
  * 检查器能力标记（`api.ui.PropertyInspector.capabilities`）。
  *
- * 旧宿主（P319 版检查器）没有这个标记：此时**整块退回只读表 + 「去指定」引导**，
- * 不半装配可编辑控件。能力是插件的判据，不猜宿主版本。
+ * 只读面板不依赖 editable / validate 能力，但荷载表的“样式 → 工况 → 条目”
+ * 三层结构需要 `subgroups`；旧宿主没有这个能力标记时退回平铺 vnode 表。
+ * 能力是插件的判据，不猜宿主版本。
  */
 function inspectorCapabilities(ui) {
   const caps = ui?.PropertyInspector?.capabilities
   return caps !== null && typeof caps === 'object' ? caps : undefined
 }
 
-function inspectorSupportsEditing(ui) {
-  const caps = inspectorCapabilities(ui)
-  return caps?.editable === true && caps?.validate === true
-}
-
-/**
- * 单选构件：内联编辑只对**一根**构件开放。
- *
- * 多选时每根构件有自己的局部系（β / 偏心的局部 xyz 指向不同全局方向），
- * 一个输入框统一改会把方向写错；批量编辑仍走「指定」页对话框（它逐根换算）。
- */
-export function editableMemberOf(view) {
-  if (view?.selection?.kind !== 'member') return undefined
-  const selected = Array.isArray(view?.selectionSet?.members) ? view.selectionSet.members : []
-  if (selected.length > 1) return undefined
-  const members = Array.isArray(view?.document?.members) ? view.document.members : []
-  return members.find((member) => member?.id === view.selection.id)
-}
-
-/** 面板的会话内提交错误（按检查器行 id）；服务端文案原样显示。 */
-function inspectorErrorOf(view, rowId) {
-  const errors = view?.ui?.inspectorErrors
-  if (errors === undefined || errors === null) return undefined
-  const message = typeof errors.get === 'function' ? errors.get(rowId) : undefined
-  return typeof message === 'string' && message.length > 0 ? message : undefined
-}
-
-function setInspectorError(view, rowId, message) {
-  const errors = view?.ui?.inspectorErrors
-  if (errors === undefined || errors === null || typeof errors.set !== 'function') return
-  if (message === undefined || message === null || message === '') errors.delete(rowId)
-  else errors.set(rowId, String(message))
-}
-
-function requestInspectorRepaint(view) {
-  view?.ui?.requestRepaint?.()
-}
-
-/**
- * 串行执行一次写文档的提交。
- *
- * 一次提交 = 服务端 `edit()` 的一次事务 = 一条 undo。串行是为了让"连续改两格"
- * 的 undo 顺序与用户操作顺序一致（并发请求到达顺序不受界面控制）。
- */
-function runInspectorEdit(view, task) {
-  const enqueue = view?.ui?.enqueue
-  if (typeof enqueue === 'function') return enqueue(task)
-  return task()
-}
-
-/** 提交结果 → 行内错误 / 成功提示；失败时**不刷新文档**（服务端没写）。 */
-function finishInspectorEdit(view, rowId, result, savedText) {
-  if (result?.ok === true) {
-    setInspectorError(view, rowId, undefined)
-    view?.api?.setStatus?.(savedText)
-    // 成功才刷新：服务端重解析后的规范值由下一帧回填。
-    view?.refresh?.()
-    return true
-  }
-  setInspectorError(
-    view,
-    rowId,
-    result?.error?.message ?? t('workbench.properties.inspector.save-failed'),
-  )
-  requestInspectorRepaint(view)
-  return false
-}
-
-/** β 的同步行级校验（与「指定」页对话框同一套规则）。 */
-function validateBetaValue(view, value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return t('workbench.properties.orientation.invalid-beta')
-  }
-  if (analysisIsNonlinear(view) && Math.abs(value) > 1e-12) {
-    return t('workbench.properties.orientation.nonlinear-beta')
-  }
-  return undefined
-}
-
-/** 偏心分量的同步行级校验。 */
-function validateOffsetValue(view, end, axis, value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return t('workbench.properties.orientation.invalid-offset', { end, axis })
-  }
-  if (analysisIsNonlinear(view) && Math.abs(value) > 1e-12) {
-    return t('workbench.properties.orientation.nonlinear-offsets')
-  }
-  return undefined
-}
-
-/** 面行为的同步行级校验：白名单 + 三角面拒绝 `none`（与对话框同一规则）。 */
-function validateSurfaceBehaviorValue(view, member, value) {
-  const allowed = surfaceBehaviorOptionsOf(member)
-  if (!allowed.includes(value)) return t('workbench.properties.surfaceBehavior.invalid')
-  return undefined
-}
-
-function surfaceBehaviorOptionsOf(member) {
-  // v7：面的角点个数 = `member.joints` 长度。
-  const triangle = Array.isArray(member?.joints) && member.joints.length === 3
-  return triangle
-    ? SURFACE_BEHAVIOR_OPTIONS.filter((behavior) => behavior !== 'none')
-    : [...SURFACE_BEHAVIOR_OPTIONS]
-}
-
-async function commitBetaValue(view, member, value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return false
-  const radians = (value * Math.PI) / 180
-  const patch = { beta: Math.abs(radians) <= 1e-12 ? null : radians }
-  const result = await runInspectorEdit(view, () => submitMemberOrientation(view, member.id, patch))
-  return finishInspectorEdit(
-    view,
-    'beta',
-    result,
-    t('workbench.properties.orientation.saved'),
-  )
-}
-
-async function commitOffsetValue(view, member, end, axisIndex, value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return false
-  const frame = memberLocalFrame(view?.document, member)
-  const local = memberLocalOffsets(view?.document, member)
-  const rowId = `offset-${end}-${['x', 'y', 'z'][axisIndex]}`
-  if (frame === undefined || local === undefined) {
-    setInspectorError(view, rowId, t('workbench.properties.orientation.unavailable'))
-    requestInspectorRepaint(view)
-    return false
-  }
-  const next = { i: [...local.i], j: [...local.j] }
-  next[end][axisIndex] = value / 1000
-  const globalI = localOffsetToGlobal(next.i, frame)
-  const globalJ = localOffsetToGlobal(next.j, frame)
-  if (globalI === undefined || globalJ === undefined) {
-    setInspectorError(view, rowId, t('workbench.properties.orientation.unavailable'))
-    requestInspectorRepaint(view)
-    return false
-  }
-  const isZero = (components) => components.every((item) => Math.abs(item) <= 1e-12)
-  const patch = {
-    offsets: isZero(next.i) && isZero(next.j) ? null : { i: globalI, j: globalJ },
-  }
-  const result = await runInspectorEdit(view, () =>
-    submitMemberOrientation(view, member.id, patch),
-  )
-  const ok = finishInspectorEdit(
-    view,
-    rowId,
-    result,
-    t('workbench.properties.orientation.saved'),
-  )
-  if (ok) view?.ui?.rememberOrientation?.(member.id, next, view?.document?.guid)
-  return ok
-}
-
-async function commitSurfaceBehaviorValue(view, member, value) {
-  const result = await runInspectorEdit(view, () =>
-    submitMemberSurfaceBehavior(view, member.id, value),
-  )
-  return finishInspectorEdit(
-    view,
-    'surface-behavior',
-    result,
-    t('workbench.properties.surfaceBehavior.saved', {
-      behavior: t(SURFACE_BEHAVIOR_LABELS[value] ?? value),
-    }),
-  )
-}
-
-/** 把一行普通属性映射成只读检查器行（旧宿主/P330 未覆盖的字段都走它）。 */
-function readonlyInspectorRow(view, item, index) {
+/** 把一行普通属性映射成只读检查器行。 */
+function readonlyInspectorRow(item, index) {
   const id = typeof item?.key === 'string' && item.key !== '' ? item.key : `row-${index}`
-  const error = inspectorErrorOf(view, id)
   return {
     id,
     label: String(item?.label ?? ''),
     // 值列当前已经按单位格式化好（`3e7 kPa`），检查器只负责显示，不再换算。
     value: item?.value === undefined || item?.value === null ? '' : String(item.value),
     readonly: true,
-    ...(error === undefined ? {} : { error }),
-  }
-}
-
-/** 可编辑的 β 行（度）。空值不是 0：number 空输入提交 `null` 会被 validate 拒绝。 */
-function betaInspectorRow(view, member) {
-  const orientation = buildMemberOrientation(view, member)
-  if (orientation === undefined || orientation.unavailable !== undefined) return undefined
-  const beta = typeof member?.beta === 'number' && Number.isFinite(member.beta) ? member.beta : 0
-  const error = inspectorErrorOf(view, 'beta')
-  return {
-    id: 'beta',
-    label: 'β',
-    value: (beta * 180) / Math.PI,
-    unit: '°',
-    kind: 'number',
-    controlClassName: 'bio-properties-beta-input',
-    ...(error === undefined ? {} : { error }),
-    validate: (value) => validateBetaValue(view, value),
-    onChange: (value) => {
-      void commitBetaValue(view, member, value)
-    },
-  }
-}
-
-/** 偏心（局部坐标）分组：i/j 两端 × xyz 三个分量。 */
-function offsetInspectorSubgroup(view, member) {
-  const orientation = buildMemberOrientation(view, member)
-  if (orientation === undefined || orientation.local === undefined) return undefined
-  const axes = ['x', 'y', 'z']
-  const rows = []
-  for (const end of ['i', 'j']) {
-    for (const [axisIndex, axis] of axes.entries()) {
-      const rowId = `offset-${end}-${axis}`
-      const error = inspectorErrorOf(view, rowId)
-      rows.push({
-        id: rowId,
-        label: `${t(`workbench.properties.offsets.end.${end}`)} · ${t(`workbench.properties.offsets.axis-${axis}`)}`,
-        // 文档存米、界面显示 mm；`millimetreInputText` 的格式化规则与只读行一致。
-        value: Number(millimetreInputText(orientation.local[end][axisIndex])),
-        unit: 'mm',
-        step: 1,
-        kind: 'number',
-        controlClassName: `bio-properties-offset-${end}-${axis}`,
-        ...(error === undefined ? {} : { error }),
-        validate: (value) => validateOffsetValue(view, end, axis, value),
-        onChange: (value) => {
-          void commitOffsetValue(view, member, end, axisIndex, value)
-        },
-      })
-    }
-  }
-  return {
-    id: 'offsets',
-    title: t('workbench.properties.offsets.title'),
-    description: t('workbench.properties.orientation.axes-hint'),
-    rows,
-  }
-}
-
-/** 可编辑的面行为行（下拉）。 */
-function surfaceBehaviorInspectorRow(view, member) {
-  const options = surfaceBehaviorOptionsOf(member)
-  const current = normalizeSurfaceBehavior(member?.surface?.behavior)
-  const error = inspectorErrorOf(view, 'surface-behavior')
-  return {
-    id: 'surface-behavior',
-    label: t('workbench.surfaceBehavior'),
-    value: options.includes(current) ? current : options[0],
-    kind: 'select',
-    controlClassName: 'bio-properties-behavior-select',
-    options: options.map((behavior) => ({
-      value: behavior,
-      label: t(SURFACE_BEHAVIOR_LABELS[behavior] ?? behavior),
-    })),
-    ...(error === undefined ? {} : { error }),
-    validate: (value) => validateSurfaceBehaviorValue(view, member, value),
-    onChange: (value) => {
-      void commitSurfaceBehaviorValue(view, member, value)
-    },
   }
 }
 
 /**
- * 几何 / 物理标签的行集合：可编辑时把带 `key` 的只读行换成编辑行。
+ * 几何 / 物理标签的行集合：**全部只读**。
  *
- * - β 行 → number（°）；偏心摘要行 → 跨列分组下的 6 个 number（mm）；
- * - 面行为行 → select；
- * - 其余行保持只读（P7.3.2 的"属性面板只读"边界不扩大）。
+ * β / 偏心 / 面行为这些字段仍保留在表里（用户需要看到当前值），但不再换成
+ * 输入框或下拉框；编辑统一在「指定」页对话框完成，面板自己不写文档。
  */
-export function buildInspectorGroups(view, ui, tab, rows, member) {
-  const editable =
-    member !== undefined &&
-    inspectorSupportsEditing(ui) &&
-    canEditModel(view, 'property-apply')
-  const list = []
-  let offsetSubgroup
-  for (const [index, item] of (Array.isArray(rows) ? rows : []).entries()) {
-    if (editable && item?.key === 'beta') {
-      const betaRow = betaInspectorRow(view, member)
-      if (betaRow !== undefined) {
-        list.push(betaRow)
-        continue
-      }
-    }
-    if (editable && item?.key === 'offsets') {
-      const subgroup = offsetInspectorSubgroup(view, member)
-      if (subgroup !== undefined) {
-        offsetSubgroup = subgroup
-        continue
-      }
-    }
-    if (editable && item?.key === 'surface-behavior') {
-      list.push(surfaceBehaviorInspectorRow(view, member))
-      continue
-    }
-    list.push(readonlyInspectorRow(view, item, index))
-  }
-  const group = { id: tab, rows: list }
-  if (offsetSubgroup !== undefined) group.subgroups = [offsetSubgroup]
-  return [group]
+export function buildInspectorGroups(tab, rows) {
+  const list = (Array.isArray(rows) ? rows : []).map((item, index) =>
+    readonlyInspectorRow(item, index),
+  )
+  return [{ id: tab, rows: list }]
 }
 
-/** 荷载块：样式 = 跨列分组行，工况 = 跨列备注行，条目 = 带「编辑」动作的行。 */
-export function buildLoadInspectorGroups(view, ui, loadTab) {
+/** 荷载块：样式 = 跨列分组行，工况 = 跨列备注行，条目 = 只读行。 */
+export function buildLoadInspectorGroups(loadTab) {
   const groups = (Array.isArray(loadTab?.groups) ? loadTab.groups : []).map((group) => {
     const cases = Array.isArray(group.cases) ? group.cases : []
     return {
@@ -3733,56 +3324,18 @@ export function buildLoadInspectorGroups(view, ui, loadTab) {
         : {}),
       // 既有业务定位器：p64/p112 等脚本按 data-role="load-group" 找样式行。
       dataset: { role: 'load-group' },
-      rows: (Array.isArray(group.items) ? group.items : []).map((item) => {
-        const action = loadRowActionOf(view, group, item)
-        return {
-          id: String(item.key ?? item.label ?? 'load'),
-          label: String(item.label ?? ''),
-          value: item.value === undefined || item.value === null ? '' : String(item.value),
-          readonly: true,
-          ...(action === undefined ? {} : { action }),
-        }
-      }),
+      rows: (Array.isArray(group.items) ? group.items : []).map((item) => ({
+        id: String(item.key ?? item.label ?? 'load'),
+        label: String(item.label ?? ''),
+        value: item.value === undefined || item.value === null ? '' : String(item.value),
+        readonly: true,
+      })),
     }
   })
   return [{ id: 'loads', subgroups: groups }]
 }
 
-/** 荷载行的「编辑」动作：打开既有的荷载编辑器（同一条命令、同一条 undo）。 */
-function loadRowActionOf(view, group, item) {
-  const patternId = typeof group?.patternId === 'number' ? group.patternId : undefined
-  const loadIndex = Number.isInteger(item?.loadIndex) ? item.loadIndex : undefined
-  const load = item?.load
-  if (patternId === undefined || loadIndex === undefined || load === undefined) return undefined
-  if (typeof view?.api?.openDialog !== 'function' && typeof view?.api?.openDialogShell !== 'function') {
-    return undefined
-  }
-  const locked = !canEditModel(view, 'dialog-save')
-  return {
-    id: 'edit-load',
-    label: t('workbench.properties.loads.edit'),
-    title: locked ? blockedNotice('dialog-save') : t('workbench.properties.loads.edit-title'),
-    disabled: locked,
-    onActivate: () => {
-      try {
-        openLoadEditorDialog(view.api, {
-          source: view.source,
-          initial: { patternId, loadIndex, load },
-          onChanged: () => view.refresh?.(),
-        })
-      } catch (error) {
-        view?.api?.notify?.(
-          t('workbench.properties.loads.edit-failed', {
-            message: error instanceof Error ? error.message : String(error),
-          }),
-          'error',
-        )
-      }
-    },
-  }
-}
-
-/** 选择身份进缓存键：换选中就重建检查器（草稿/行内错误不跨构件复活）。 */
+/** 选择身份进缓存键：换选中就重建检查器，行数据随下一帧 update 回填。 */
 function inspectorSelectionKey(view) {
   const selection = view?.selection
   const kind = typeof selection?.kind === 'string' ? selection.kind : 'none'
@@ -3790,15 +3343,6 @@ function inspectorSelectionKey(view) {
   const members = Array.isArray(view?.selectionSet?.members) ? view.selectionSet.members.length : 0
   const nodes = Array.isArray(view?.selectionSet?.nodes) ? view.selectionSet.nodes.length : 0
   return `${kind}:${id}:${members}:${nodes}`
-}
-
-/** 换选中时清掉上一轮的行内错误（同一 row id 在新构件上不是同一条错误）。 */
-function syncInspectorErrors(view, key) {
-  const ui = view?.ui
-  if (ui === undefined || ui === null) return
-  if (ui.inspectorSelectionKey === key) return
-  ui.inspectorSelectionKey = key
-  ui.inspectorErrors?.clear?.()
 }
 
 /**
@@ -3812,8 +3356,7 @@ function syncInspectorErrors(view, key) {
  */
 function inspectorSlot(host, ui, tab, rows, view) {
   if (typeof ui?.PropertyInspector !== 'function') return renderPropertiesTable(rows)
-  const member = editableMemberOf(view)
-  const groups = buildInspectorGroups(view, ui, tab, rows, member)
+  const groups = buildInspectorGroups(tab, rows)
   const selectionKey = inspectorSelectionKey(view)
   return cachedSlot(
     host,
@@ -3838,9 +3381,8 @@ function inspectorSlot(host, ui, tab, rows, view) {
 }
 
 /**
- * 荷载块内容：有跨列分组能力的检查器时走检查器（样式行 / 工况备注 / 条目行，
- * 条目行带「编辑」动作）；旧宿主退回原来的 vnode 表。空态与"还有 N 条"两个
- * 收尾段落两条路径共用。
+ * 荷载块内容：有跨列分组能力的检查器时走检查器（样式行 / 工况备注 / 只读条目
+ * 行）；旧宿主退回原来的 vnode 表。空态与"还有 N 条"两个收尾段落两条路径共用。
  */
 function renderLoadTabContent(view, host, ui, loadTab) {
   const children = []
@@ -3855,7 +3397,7 @@ function renderLoadTabContent(view, host, ui, loadTab) {
       (doc) =>
         ui.PropertyInspector(
           {
-            groups: buildLoadInspectorGroups(view, ui, loadTab),
+            groups: buildLoadInspectorGroups(loadTab),
             ariaLabel: `${t('workbench.properties')} · ${propertyTabLabel('loads')}`,
             fieldLabel: t('workbench.properties.table.field'),
             valueLabel: t('workbench.properties.table.value'),
@@ -3865,7 +3407,7 @@ function renderLoadTabContent(view, host, ui, loadTab) {
         ),
       (entry) =>
         entry.update({
-          groups: buildLoadInspectorGroups(view, ui, loadTab),
+          groups: buildLoadInspectorGroups(loadTab),
         }),
     ),
   )
@@ -3969,52 +3511,6 @@ const PROPERTIES_STYLES = `
   font-size: var(--bio-font-xs);
   text-align: left;
 }
-.bio-properties-load-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--bio-space-1);
-  min-width: 0;
-}
-.bio-properties-load-group-title {
-  margin: var(--bio-space-2) 0 0;
-  color: var(--bio-text);
-  font-size: var(--bio-font-xs);
-  font-weight: 600;
-}
-.bio-properties-load-cases { margin-top: 0; }
-.bio-properties .bio-ui-section { gap: var(--bio-space-2); }
-.bio-properties .bio-ui-section-head { gap: 2px; }
-.bio-properties .bio-ui-section-title { font-size: var(--bio-font-md); }
-.bio-properties .bio-ui-section-desc { font-size: var(--bio-font-xs); }
-.bio-properties .bio-ui-form-row {
-  min-height: 20px;
-  padding: 0 2px;
-  gap: var(--bio-space-2);
-}
-/* 面板密度沿用 P1b 的紧凑行高：属性面板在右栏只有约 240px 的可视高度，
-   原语默认的 38px FormRow / 32px 输入会把“一屏能看几项”砍掉一半。 */
-.bio-properties .bio-ui-field { gap: 1px; }
-.bio-properties .bio-ui-field-label { font-size: var(--bio-font-xs); line-height: 1.2; }
-.bio-properties .bio-ui-field-hint { font-size: 10px; line-height: 1.3; }
-.bio-properties .bio-ui-input-control { height: 22px; font-size: var(--bio-font-xs); }
-.bio-properties .bio-ui-select { height: 24px; font-size: var(--bio-font-xs); }
-.bio-properties .bio-ui-checkbox { font-size: var(--bio-font-xs); gap: 3px; }
-.bio-properties .bio-ui-checkbox-input { width: 14px; height: 14px; }
-.bio-properties .bio-ui-btn--sm { height: 22px; padding: 0 var(--bio-space-2); }
-.bio-properties .bio-ui-section { gap: var(--bio-space-1); }
-.bio-properties .bio-ui-section-body { gap: var(--bio-space-1); }
-.bio-properties .bio-ui-section-title { font-size: var(--bio-font-sm); }
-.bio-properties .bio-ui-section-desc { font-size: 10px; line-height: 1.3; }
-.bio-properties .bio-ui-form-row-label { color: var(--bio-muted); font-size: var(--bio-font-sm); }
-.bio-properties .bio-ui-form-row-control { flex: 0 1 auto; }
-.bio-properties-value {
-  min-width: 0;
-  text-align: right;
-  color: var(--bio-text);
-  font-size: var(--bio-font-sm);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
 .bio-properties-message,
 .bio-properties-hint {
   margin: 2px 0 0;
@@ -4031,48 +3527,6 @@ const PROPERTIES_STYLES = `
 }
 .bio-properties-status[data-tone="error"] { color: var(--bio-error-text); }
 .bio-properties-status[hidden] { display: none; }
-.bio-properties-row {
-  display: flex;
-  align-items: center;
-  gap: var(--bio-space-2);
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.bio-properties-row-label { color: var(--bio-muted); font-size: var(--bio-font-xs); }
-.bio-properties-arrow { color: var(--bio-muted); font-size: var(--bio-font-xs); }
-.bio-properties-input { flex: none; width: 8ch; }
-.bio-properties-input.bio-ui-input .bio-ui-input-control {
-  height: var(--bio-control-sm);
-  font-size: var(--bio-font-xs);
-  text-align: right;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.bio-properties-input-wide { width: 13ch; }
-.bio-properties-current {
-  color: var(--bio-muted);
-  font-size: var(--bio-font-xs);
-  font-variant-numeric: tabular-nums;
-}
-.bio-properties-preview {
-  color: var(--bio-text-dim);
-  font-size: var(--bio-font-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  overflow-wrap: anywhere;
-}
-.bio-properties-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--bio-space-2);
-  flex-wrap: wrap;
-  margin-top: var(--bio-space-1);
-}
-.bio-properties-checkboxes {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px var(--bio-space-3);
-}
-.bio-properties-notice,
 .bio-properties-warning-text {
   margin: 2px 0 0;
   color: var(--bio-warn);
@@ -4081,38 +3535,10 @@ const PROPERTIES_STYLES = `
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.bio-properties-notice.is-error,
 .bio-properties-warning-text.is-error { color: var(--bio-error-text); }
-.bio-properties [data-tone="error"] { color: var(--bio-error-text); }
-.bio-properties [data-tone="info"] { color: var(--bio-text-dim); }
-.bio-properties [data-invalid="true"] { border-color: var(--bio-error); }
 .bio-properties-warning { border-color: var(--bio-error); }
 .bio-properties-warning .bio-ui-card-title { color: var(--bio-error-text); }
 .bio-properties-warning .bio-ui-card-desc { color: var(--bio-error-text); }
-.bio-properties-releases-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin-top: var(--bio-space-1);
-  table-layout: fixed;
-}
-.bio-properties-releases-table th {
-  padding: 2px 0;
-  border-bottom: 1px solid var(--bio-line);
-  color: var(--bio-muted);
-  font-weight: 400;
-  font-size: var(--bio-font-xs);
-  text-align: center;
-}
-.bio-properties-releases-table td { padding: 1px 0; text-align: center; }
-.bio-properties-releases-table td:first-child {
-  padding-right: var(--bio-space-2);
-  color: var(--bio-text);
-  font-size: var(--bio-font-xs);
-  text-align: left;
-  white-space: nowrap;
-}
-.bio-properties-axes-current { color: var(--bio-text-dim); font-size: var(--bio-font-xs); line-height: 1.4; }
-.bio-properties-edit-link { margin-top: var(--bio-space-1); }
 `
 
 const styledDocuments = new WeakSet()
@@ -4130,23 +3556,6 @@ function ensurePropertiesStyles(view, doc) {
   } catch (error) {
     console.warn('[bio-workbench-client] style injection failed (properties)', error)
   }
-}
-
-/** 原语按钮 + 保留旧测试/自动化依赖的 `data-action`。 */
-function createActionButton(ui, doc, options) {
-  const button = ui.Button(
-    {
-      label: options.label,
-      variant: options.variant ?? 'secondary',
-      size: options.size ?? 'sm',
-      ...(options.className === undefined ? {} : { className: options.className }),
-      ...(options.title === undefined ? {} : { title: options.title }),
-      onClick: options.onClick,
-    },
-    { doc },
-  )
-  if (options.action !== undefined) button.element.dataset.action = options.action
-  return button
 }
 
 /** 空态/告警卡：Card（标题 + 描述）。 */
@@ -4222,24 +3631,6 @@ function renderSurfaceGeometryBlock(geometry) {
   )
 }
 
-
-/**
- * 「去『指定』修改」：属性面板唯一的编辑入口。
- *
- * 面板本身**不写文档**（没有输入框 / 保存按钮）；这里只切功能区选项卡，
- * 让用户到「指定」页按对象改属性。宿主没有功能区时给出可读说明，而不是
- * 让按钮点了没反应。
- */
-export function gotoAssignTab(view) {
-  const ribbon = view?.api?.shell?.ribbon
-  if (ribbon !== null && typeof ribbon === 'object' && typeof ribbon.setActiveTab === 'function') {
-    ribbon.setActiveTab('assign')
-    return true
-  }
-  view?.api?.notify?.(t('workbench.properties.goto-assign-unavailable'), 'info')
-  return false
-}
-
 /* ── 组合：原语版属性面板 ─────────────────────────────────── */
 
 /*
@@ -4250,7 +3641,6 @@ export function gotoAssignTab(view) {
 
 function renderPropertiesWithPrimitives(view, ui, host) {
   host.beginPaint()
-  syncInspectorErrors(view, inspectorSelectionKey(view))
   const properties = buildProperties(view)
   const tabs = properties.tabs ?? { geometry: properties.rows ?? [], physical: [], loads: buildLoadTab(view) }
   // P313：去掉面板标题 / 副标题。右栏标签已经是「属性」，再写一遍"属性 +
@@ -4299,49 +3689,6 @@ function renderPropertiesWithPrimitives(view, ui, host) {
   if (properties.surfaceGeometry !== undefined) {
     geometryChildren.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
   }
-  // 分组动作（颜色 / 按组赋值）：属于“这个组是什么”的几何身份。
-  if (properties.groupActions !== undefined) {
-    const actions = properties.groupActions
-    geometryChildren.push(
-      cachedSlot(
-        host,
-        `group-actions:${String(actions.group?.id ?? '')}`,
-        (doc) => {
-          const wrapper = doc.createElement('div')
-          wrapper.className = 'bio-properties-group-actions'
-          const colorButton = createActionButton(ui, doc, {
-            label: t('workbench.group.color-action'),
-            action: 'group-color',
-            className: 'bio-properties-group-color',
-            onClick: () => {},
-          })
-          const batchButton = createActionButton(ui, doc, {
-            label: t('workbench.group.batch-action'),
-            action: 'group-batch-assign',
-            className: 'bio-properties-group-batch',
-            onClick: () => {},
-          })
-          wrapper.append(colorButton.element, batchButton.element)
-          return {
-            element: wrapper,
-            update(onClick) {
-              colorButton.update({ onClick: onClick.color })
-              batchButton.update({ onClick: onClick.batch })
-            },
-            destroy() {
-              colorButton.destroy()
-              batchButton.destroy()
-            },
-          }
-        },
-        (entry) =>
-          entry.update({
-            color: () => requestGroupColor(view, actions.group),
-            batch: () => requestGroupBatchAssign(view, actions.group),
-          }),
-      ),
-    )
-  }
   children.push(renderPropertiesBlock('geometry', geometryChildren))
 
   const physicalChildren = []
@@ -4372,33 +3719,6 @@ function renderPropertiesWithPrimitives(view, ui, host) {
   }
   for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
     physicalChildren.push(h('p', { class: 'bio-properties-hint' }, note))
-  }
-  if (properties.editRigidLink !== undefined) {
-    const rigidLink = properties.editRigidLink
-    physicalChildren.push(
-      cachedSlot(
-        host,
-        'edit-rigid-link',
-        (doc) => {
-          const button = createActionButton(ui, doc, {
-            label: t('workbench.rigid-link.edit'),
-            action: 'edit-rigid-link',
-            className: 'bio-properties-edit-rigid-link',
-            onClick: () => {},
-          })
-          return {
-            element: button.element,
-            update(onClick) {
-              button.update({ onClick })
-            },
-            destroy() {
-              button.destroy()
-            },
-          }
-        },
-        (entry) => entry.update(() => requestRigidLinkEdit(view, rigidLink)),
-      ),
-    )
   }
   children.push(renderPropertiesBlock('physical', physicalChildren))
 
@@ -4465,32 +3785,6 @@ export function renderProperties(view) {
   if (properties.surfaceGeometry !== undefined) {
     geometryChildren.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
   }
-  if (properties.groupActions !== undefined) {
-    geometryChildren.push(
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'bio-properties-group-color',
-          dataset: { action: 'group-color' },
-          style: EDIT_LINK_STYLE,
-          onClick: () => requestGroupColor(view, properties.groupActions.group),
-        },
-        t('workbench.group.color-action'),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'bio-properties-group-batch',
-          dataset: { action: 'group-batch-assign' },
-          style: EDIT_LINK_STYLE,
-          onClick: () => requestGroupBatchAssign(view, properties.groupActions.group),
-        },
-        t('workbench.group.batch-action'),
-      ),
-    )
-  }
   children.push(renderPropertiesBlock('geometry', geometryChildren))
 
   const physicalChildren = []
@@ -4520,21 +3814,6 @@ export function renderProperties(view) {
   for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
     physicalChildren.push(h('p', { class: 'bio-properties-hint' }, note))
   }
-  if (properties.editRigidLink !== undefined) {
-    physicalChildren.push(
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'bio-rigid-link-edit',
-          dataset: { action: 'edit-rigid-link' },
-          style: EDIT_LINK_STYLE,
-          onClick: () => requestRigidLinkEdit(view, properties.editRigidLink),
-        },
-        t('workbench.rigid-link.edit'),
-      ),
-    )
-  }
   children.push(renderPropertiesBlock('physical', physicalChildren))
 
   // 荷载块：空态 / 分组表 / “还有 N 条”由既有 renderLoadTable 负责。
@@ -4552,11 +3831,13 @@ export function renderProperties(view) {
   )
 }
 
-/** 偏心局部值变化超过这个量（米）就算"按新的局部轴重新解释"（1 nm）。 */
-const ORIENTATION_RECORD_TOLERANCE = 1e-9
-
-/** 属性面板的界面状态：旧标签状态（兼容保留）+ 上次提交的局部偏心（会话内）。 */
-export function createPropertiesUi(repaint) {
+/**
+ * 属性面板的界面状态：原语句柄宿主 + 旧标签兼容状态。
+ *
+ * 面板只读，不持有任何“待提交草稿 / 行内错误 / 编辑队列”：没有输入就没有
+ * 未保存状态，编辑统一由「指定」页的对话框负责。
+ */
+export function createPropertiesUi() {
   /**
    * 旧「当前标签」状态。标签机制已删除，`activeTab` 不再影响渲染；保留
    * getter / setter 只为兼容外部调用方与历史验收脚本（它们仍可能读取或写入）。
@@ -4564,63 +3845,19 @@ export function createPropertiesUi(repaint) {
    */
   let activeTab = 'geometry'
   /**
-   * memberId → 上次**成功提交**的局部偏心（米）。
-   *
-   * 为什么需要它：文档只存全局偏移，几何 / β 变了以后，同一个全局值在新的
-   * 局部系里是另一组数。界面对"是否变过"的唯一诚实判据是"和上次提交的比"。
-   * 这是会话内记忆，刷新页面后没有基线——此时只显示反算值，不编造提示。
-   */
-  const lastSubmitted = new Map()
-  /**
    * 原语句柄宿主：跨重绘保留，属性行/区块因此可以只 update 不重建。
    * 旧宿主（没有 api.ui）不会走到它，但对象本身无副作用。
    */
   const primitives = createPrimitiveHost()
-  /**
-   * 检查器行内提交错误（行 id → 服务端/本地文案）。
-   *
-   * 检查器是**受控**组件：错误由面板下次绘制经 `row.error` 回填，组件自己
-   * 只显示。放在 `view.ui` 里而不是组件内，重绘/切标签都还在。
-   */
-  const inspectorErrors = new Map()
-  /** 上一次绘制时的选择身份：换选中时清掉上一根构件的行内错误。 */
-  let inspectorSelection = ''
-  /**
-   * 写文档提交的串行队列：一次提交 = 一条 undo，到达顺序必须与操作顺序一致。
-   * `then(task, task)` 让一次失败不会把后续提交卡死。
-   */
-  let editQueue = Promise.resolve()
 
   return {
     /** P2 原语句柄宿主（旧 activeTab 的兼容 getter/setter 见下）。 */
     primitives,
-    /** 检查器行内错误（按行 id）；渲染层读它填 `row.error`。 */
-    inspectorErrors,
-    get inspectorSelectionKey() {
-      return inspectorSelection
-    },
-    set inspectorSelectionKey(value) {
-      inspectorSelection = typeof value === 'string' ? value : ''
-    },
-    /** 让面板重画（行内提交失败后把错误显示出来）。 */
-    requestRepaint() {
-      repaint()
-    },
-    /** 串行执行一次写文档的提交；返回提交结果。 */
-    enqueue(task) {
-      if (typeof task !== 'function') return Promise.resolve(undefined)
-      const run = editQueue.then(task, task)
-      editQueue = run.then(
-        () => undefined,
-        () => undefined,
-      )
-      return run
-    },
     /**
      * 面板切走时释放上一帧的临时句柄。
      *
      * `keepUi` 面板卸载只调 `detach`，不会走 `dispose`；不在这里释放的话，
-     * β/偏心等临时原语的文档级监听会活到下一次挂载（P324 A7）。
+     * 缓存/临时原语的文档级监听会活到下一次挂载（P324 A7）。
      */
     detach() {
       primitives.beginPaint()
@@ -4634,35 +3871,6 @@ export function createPropertiesUi(repaint) {
     /** 只更新兼容状态；标签不再驱动渲染（write-only 兼容，非法值回几何）。 */
     setActiveTab(tab) {
       activeTab = normalizePropertyTab(tab)
-    },
-    rememberOrientation(memberId, local, documentGuid) {
-      if (local === null || typeof local !== 'object') return
-      lastSubmitted.set(memberId, {
-        // 文档身份一起记：切换工作区后同号构件不是同一根，不能拿旧基线提示"变了"。
-        guid: typeof documentGuid === 'string' ? documentGuid : undefined,
-        i: Array.isArray(local.i) ? [...local.i] : [0, 0, 0],
-        j: Array.isArray(local.j) ? [...local.j] : [0, 0, 0],
-      })
-    },
-    /**
-     * 构件几何 / β 变化后，当前反算的局部偏心与上次提交值不一致 → 一句说明。
-     *
-     * 返回 `undefined` = 没有基线 / 没变 / 算不出局部系（父面板不会显示提示，
-     * 也不会把"不知道"说成"没变"）。
-     */
-    orientationNote(document, member, documentGuid) {
-      const record = lastSubmitted.get(member?.id)
-      if (record === undefined) return undefined
-      if (record.guid !== documentGuid) return undefined
-      const current = memberLocalOffsets(document, member)
-      if (current === undefined) return undefined
-      const changed = ['i', 'j'].some((end) =>
-        [0, 1, 2].some(
-          (index) =>
-            Math.abs(current[end][index] - record[end][index]) > ORIENTATION_RECORD_TOLERANCE,
-        ),
-      )
-      return changed ? t('workbench.properties.orientation.reinterpreted') : undefined
     },
   }
 }
