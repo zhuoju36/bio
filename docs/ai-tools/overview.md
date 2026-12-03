@@ -10,19 +10,26 @@
 
 ## 2. 文档对象模型（回答“改这个会连带什么”）
 
-1. **构件 member 拥有几何**：frame 用 `points` 两端；surface 用角点；solid 用顶点。梁/柱/墙/板是特化角色，不是通用 kind。
-2. **节点 joint 是坐标簇，不是实体**：文档层没有节点对象，节点是构件端点/角点/顶点、Link 与刚性连接端点、孤立节点按坐标（1e-6 m 容差）合并出来的簇。移动一个节点会同时移动所有引用。
-3. **支座与结点荷载锚在 joint id**；节点是持久身份，构件移动 / 删除后它们仍锚在同一个节点。
-4. **连接 Link 与刚性连接有自己的坐标对**，不挂在构件上；孤立节点只是绘图锚点，不参与分析。
-5. **编组成员存在对象一侧**：构件/连接用 `groupIds`，节点在组侧用坐标引用；施工阶段只激活构件。
-6. **分析模型与结果都是派生物**：结果不入文档，按 `inputHash` 绑定；文档一变，旧结果即过期。
+文档模型是 **v7（joints 一等实体）**；旧 v4 / v5 / v6 文档**只在打开时自动迁移**一次，新文档只写 v7。
+
+1. **节点 joint 是文档实体，有持久 id**：`joints[]` 是唯一几何来源（`{id, coords, name?}`）。构件不存坐标，只存 `joints`（joint id 的有序数组）：frame 2 个、surface 3 / 4 个、solid 4 / 6 / 8 个、Link 2 个。**移动 / 删除 / 锚定都按 joint id**。
+2. **坐标只是创建与显示用语**：`struct.add_member` 允许给 `points` 创建框架（服务端按 1e-6 m 容差复用或新建 joint），之后改几何必须用 `joints`。`struct.get_document` 的构件摘要给 `points` / `corners` 作为显示坐标；构件的 **joint id 用 `struct.get_member` 的 `joints` 取**（`struct.list_joints` 目前给坐标与引用清单，不返回 id）。
+3. **支座、结点荷载、强制位移锚在 joint id**（`{joint}`）；构件移动 / 删除后它们仍锚在同一个节点。支座写工具只接受 joint id；结点荷载既可直接给 `joint`，也可给 `{member,end}` 由服务端换算（落库仍是 joint，不存 `member-end`）。
+4. **连接 Link 是 `members[kind:'link']`**（AI 仍用 `struct.add_link` / `update_link` / `delete_link` 操作），两端是 `joints:[i,j]`；刚性连接 `masterJoint` / `slaveJoint` 也是 joint id。二者都不挂在构件上。
+5. **编组成员**：构件 / 连接用对象侧 `groupIds`；节点成员是组侧 **`jointIds`**（joint id，去重升序），不再是坐标。施工阶段只激活构件。
+6. **孤立节点 = 没有被任何构件 / 连接 / 编组引用的 joint**（v7 删除 `isolatedNodes` 字段）：可以画构件、建 Link、被移动；仍被引用时删除会整条拒绝并列出引用方。
+7. **分析模型与结果都是派生物**：结果不入文档，按 `inputHash` 绑定；文档一变，旧结果即过期。
+
+> 旧字段（`points` / `corners` / `vertices`、`{member,end}`、`nodeRefs`、`isolatedNodes`）
+> 已不是现行契约：编辑端点会以 `legacy-v6-edit-removed` 显式拒绝，工具输出也不再以它们为身份。
+> 看到这些字段说明调用的是旧宿主 / 旧脚本，请改按 joint id 处理。
 
 ## 3. 工具全景（按用途，真实名）
 
 - 手册：`help.list`、`help.get`。
 - 读文档/定位：`struct.get_document`（小文档摘要）、`struct.get_document_sample`（计数 + 前 N 个样本 + 字段特征）、`struct.get_document_stats`（分组/范围/异常）、`struct.query_document`（筛选/排序/分页）、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.query_result`、`struct.validate`（只读文档校验，返回 issues）。
 - 定义（材料/截面/样式/工况/组合）：`struct.add_material` / `struct.update_material` / `struct.delete_material`、`struct.add_section` / `struct.update_section` / `struct.delete_section`、`struct.add_load_pattern` / `struct.update_load_pattern` / `struct.delete_load_pattern`、`struct.add_load_case` / `struct.update_load_case` / `struct.delete_load_case`、`struct.add_combination` / `struct.update_combination` / `struct.delete_combination`。
-- 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个坐标簇）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
+- 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个节点 joint，所有引用一起动）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
 - 荷载：`struct.add_load`、`struct.add_span_point_load`（跨内集中力，自动打断构件）、`struct.remove_load`。
 - 求解/验算/结果：`struct.check`、`struct.capacity`、`struct.query_result`（**求解本身只由用户点击/命令触发，AI 不调用求解工具**）。

@@ -1,5 +1,9 @@
 # 节点坐标与变截面：『指定』页补齐的两条命令（P166）
 
+> **历史记录（v6 口径）**：本文的 `POST /api/struct/nodes { action:'move' }` 是 P166
+> 的 v6 端点；v7 起节点移动走 `PATCH /api/struct/joints/:id`（ADR-0056），
+> 命令语义（`moveJoint`、一步撤销）不变。保留为交付记录。
+
 > 背景与既有 14 条命令见 [`assign-tab.md`](assign-tab.md)。本文只记录 P166
 > 新增的两条命令、服务端校验矩阵与本期边界，不重复「指定」页的整体设计。
 >
