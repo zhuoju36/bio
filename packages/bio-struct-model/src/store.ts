@@ -5755,18 +5755,7 @@ export class StructModelStore {
   ): void {
     const previous = this.get(id)
     if (!previous) throw new Error(`未知构件: ${id}`)
-    if (!isRecord(definitionOrPatch)) {
-      throw new Error(
-        `构件更新${mode === 'patch' ? '补丁' : '定义'}必须是对象（实际 ` +
-          `${describeValue(definitionOrPatch)}）；请传入 { … } 形式的字段集合。`,
-      )
-    }
-    const definition: Omit<DocumentMember, 'id'> = normalizeMemberDefinition(
-      mode === 'patch'
-        ? applyMemberPatch(previous, definitionOrPatch as MemberDefinitionPatch)
-        : (definitionOrPatch as Omit<DocumentMember, 'id'>),
-    )
-    this.#assertMemberDefinition(definition)
+    const definition = this.#prepareMemberDefinition(previous, definitionOrPatch, mode)
     const next: StructMember = { ...definition, id }
 
     this.#runCommand(
@@ -5862,6 +5851,110 @@ export class StructModelStore {
           })
         }
         this.#doc = { ...this.#doc, members }
+        this.#refreshAfterMemberEdit(changedIds)
+        return () => {
+          this.#doc = { ...this.#doc, members: before }
+          this.#refreshAfterMemberEdit(changedIds)
+        }
+      }),
+    )
+  }
+
+  /**
+   * **批量打补丁**（每根一个 {@link MemberDefinitionPatch}）——一条命令、一次撤销步、
+   * 一次派生。
+   *
+   * 为什么不能直接循环 {@link updateMember}：每条 `updateMember` 都会在
+   * `#refreshAfterMemberEdit` 里对**整份文档**重新 `derive()`，十万级模型一次派生
+   * 约 2 s；"按组给 1000 根赋同一属性"会退化成半小时级别的操作。补丁批量入口把
+   * N 次编辑收进一条命令：写一次 `members`、派生一次，撤销时也只派生一次。
+   *
+   * 语义与 {@link updateMembers} 的"先全量校验、再一条命令写入"一致，只是合并方式
+   * 换成补丁（键不存在 = 保持原值，键存在且为 `undefined` = 删除该可选字段，见
+   * {@link MemberDefinitionPatch}）：
+   *
+   *  - 空数组被拒绝（没有要改的不该占撤销步）；
+   *  - 批内重复 id 被拒绝（一次编辑里同一根构件只能有一个最终状态）；
+   *  - 未知 id / 补丁畸形 / 合并后定义非法（几何退化、截面或材料引用悬空）在写入前
+   *    一次列全，**一条都不写**、不产生撤销步；
+   *  - 写入只做一次 `members` 映射（不是每根 `replaceById` 复制整表），依赖图与
+   *    结果失效只处理一次。
+   *
+   * @throws 批内任何一条非法时抛出（消息列出全部问题）；此时文档与命令栈都没有变化。
+   */
+  updateMemberPatches(
+    updates: readonly { readonly id: number; readonly patch: MemberDefinitionPatch }[],
+  ): void {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      throw new Error(
+        '批量更新构件补丁必须至少给出一条更新（updates 不能是空数组）；' +
+          '没有要改的东西就不该占用一个撤销步。',
+      )
+    }
+
+    // ── 1. 全量校验：先收集全部问题，不在第一条就抛 ──────────────────
+    // 逐 id 用 Map 而不是 `find`：M 个 id × N 个构件会把批量入口又变回 O(N×M)。
+    const byId = new Map<number, StructMember>()
+    for (const member of this.#doc.members) byId.set(member.id, member)
+    const problems: string[] = []
+    const seen = new Set<number>()
+    const nextById = new Map<number, StructMember>()
+    for (const [index, update] of updates.entries()) {
+      const position = `updates[${index}]`
+      if (!isRecord(update)) {
+        problems.push(
+          `${position} 必须是 { id, patch } 对象（实际 ${describeValue(update)}）。`,
+        )
+        continue
+      }
+      const id = update['id']
+      if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+        problems.push(`${position}.id=${describeValue(id)} 不是正整数构件 id。`)
+        continue
+      }
+      if (seen.has(id)) {
+        problems.push(
+          `${position}.id=${id} 与同一批的另一条重复：同一根构件在一批里只能有一个最终状态。`,
+        )
+        continue
+      }
+      seen.add(id)
+      const previous = byId.get(id)
+      if (previous === undefined) {
+        problems.push(`${position}.id=${id} 在文档里找不到对应构件。`)
+        continue
+      }
+      // 补丁类型由调用方承诺；运行时是否真是对象由共用入口守卫兜住（与单条编辑
+      // 同一口径），这里不再自己判定字段集。
+      const patch = update['patch'] as MemberDefinitionPatch
+      try {
+        const definition = this.#prepareMemberDefinition(previous, patch, 'patch')
+        nextById.set(id, { ...definition, id })
+      } catch (error) {
+        problems.push(
+          `${position}.patch 非法：${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+
+    if (problems.length > 0) {
+      throw new Error(
+        `批量更新构件补丁被拒绝（${problems.length} 项问题，一条都没有写入）：\n` +
+          problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n请修正上述更新后重试；文档与撤销栈都没有变化。',
+      )
+    }
+
+    // ── 2. 一条命令写入：一次映射、派生一次、撤销整批回滚并只再派生一次 ──
+    const before = this.#doc.members
+    const changedIds = updates.map((update) => update.id)
+    this.#runCommand(
+      defineCommand(`批量改 ${updates.length} 个构件`, () => {
+        // 一次 map 替换全部目标：逐根 `replaceById` 会各复制一份 10 万长度的数组。
+        this.#doc = {
+          ...this.#doc,
+          members: before.map((member) => nextById.get(member.id) ?? member),
+        }
         this.#refreshAfterMemberEdit(changedIds)
         return () => {
           this.#doc = { ...this.#doc, members: before }
@@ -8833,6 +8926,36 @@ export class StructModelStore {
       this.graph.undepend(id, dependency)
     }
     this.#graphEdges = []
+  }
+
+  /**
+   * 把一次构件编辑（整体替换或补丁）算成**校验通过的完整定义**。
+   *
+   * 单条 {@link updateMember} 与批量 {@link updateMemberPatches} 共用这一条路径：
+   * 合并规则（{@link applyMemberPatch}）、规范化（`segments: 1` 删除）与入口守卫
+   * （{@link #assertMemberDefinition}）都只在这里写一份，否则"批量少校验一种引用"
+   * 这类分叉迟早会出现——而它恰好会写出能存盘、不能派生的文档。
+   *
+   * @throws 输入不是对象、合并后几何/引用非法时抛出（消息是单条编辑原有的文案）。
+   */
+  #prepareMemberDefinition(
+    previous: StructMember,
+    definitionOrPatch: Omit<DocumentMember, 'id'> | MemberDefinitionPatch,
+    mode: 'replace' | 'patch',
+  ): Omit<DocumentMember, 'id'> {
+    if (!isRecord(definitionOrPatch)) {
+      throw new Error(
+        `构件更新${mode === 'patch' ? '补丁' : '定义'}必须是对象（实际 ` +
+          `${describeValue(definitionOrPatch)}）；请传入 { … } 形式的字段集合。`,
+      )
+    }
+    const definition: Omit<DocumentMember, 'id'> = normalizeMemberDefinition(
+      mode === 'patch'
+        ? applyMemberPatch(previous, definitionOrPatch as MemberDefinitionPatch)
+        : (definitionOrPatch as Omit<DocumentMember, 'id'>),
+    )
+    this.#assertMemberDefinition(definition)
+    return definition
   }
 
   /**
