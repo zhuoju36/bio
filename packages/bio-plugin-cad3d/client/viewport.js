@@ -11,16 +11,51 @@
  * - 内核未就绪时左上角说明原因（服务端原文），命令由功能区禁用；
  * - 按需渲染：OrbitControls `change`、尺寸变化、会话更新才画一帧。
  *
- * 面板与命令/状态项分开：这里不 fetch、不 import 会话实现，只订阅快照。
+ * ## Phase 7（P353）：接入 `bio-viewport` 真实宿主 + provider
+ *
+ * renderer / scene / camera / OrbitControls / 渲染循环 / resize / DPR /
+ * dispose / fit 归 `createViewportHost`；本文件只保留 CAD 领域内容：
+ *
+ *  - 实体/B-rep 结果网格的创建、材质、显示模式、剖切、选中高亮；
+ *  - 拾取走内核 `Picker`（`PickProvider` 解析体/面号），不再自建 Raycaster；
+ *  - 标准视图方向/`camera.up` 走内核相机预设（距离仍按 CAD 语义保持不变）；
+ *  - 三个适配层 provider：`cad3d-bodies` / `cad3d-results`（Scene）、
+ *    `cad3d-body`（Pick）、`cad3d-gizmo`（Overlay，主场景后的坐标轴 pass）。
+ *
+ * 旧路径（`?bioViewportHost=legacy` 或
+ * `localStorage['bio.cad3d.viewportHost.v1']='legacy'`）整段保留：自建
+ * renderer/loop，但拾取仍走内核 `Picker`、provider 由本文件手动 build/update/
+ * render，两条路径共用同一份域逻辑。
+ *
+ * 几何覆盖层（`geo-viewport.js`）不感知宿主：它继续只读 `view.scene/camera/
+ * renderer/domElement/controls/requestRender`，两条路径给的是同一组对象。
  */
 
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
-import { createSection, sectionPlaneFromDirection } from '@building-in-one/bio-viewport'
+import {
+  Picker,
+  cameraPresetDirection,
+  cameraPresetUp,
+  createProviderOwnership,
+  createSection,
+  createViewportHost,
+  sectionPlaneFromDirection,
+} from '@building-in-one/bio-viewport'
 
-import { faceIdOfTriangle, trianglesOfFaces } from './geo-brep-session.js'
+import { trianglesOfFaces } from './geo-brep-session.js'
 import { createGizmo } from './geo-gizmo.js'
 import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from './gizmo-layout.js'
+import { resolveViewportHostModeFromWindow } from './viewport-host-mode.js'
+import {
+  CAD3D_BODIES_PROVIDER_ID,
+  CAD3D_GIZMO_PROVIDER_ID,
+  CAD3D_PICK_PROVIDER_ID,
+  CAD3D_RESULTS_PROVIDER_ID,
+  createCad3dBodyPickProvider,
+  createCad3dGizmoOverlayProvider,
+  createCad3dSceneProvider,
+} from './viewport-providers.js'
 
 /**
  * 多个实体的区分色（线性 RGB；与深色背景对比足够，不依赖设计 token）。
@@ -68,44 +103,92 @@ export function createSolidViewportPanel(session, options = {}) {
       notice.setAttribute('role', 'status')
       root.append(notice)
 
-      let renderer
-      try {
-        renderer = new THREE.WebGLRenderer({ antialias: true })
-      } catch (error) {
-        notice.hidden = false
-        notice.textContent = `无法创建三维画布：${
-          error instanceof Error ? error.message : String(error)
-        }`
-        const disposeNoop = session.subscribe(() => {})
-        options.onViewChange?.(null)
-        return () => {
-          disposeNoop()
-          root.remove()
-          options.onViewChange?.(null)
+      /**
+       * 视口宿主（Phase 7/P353）。
+       *
+       * `?bioViewportHost=legacy`（或 CAD 自己的 localStorage /
+       * `__BIO_CAD3D_VIEWPORT_HOST__`）整段回退：自建 renderer/相机/控制器/
+       * 循环，域逻辑与 provider 生命周期由本文件手动驱动。宿主创建失败
+       * （没有 WebGL 等）时同样回退旧路径并留下原因，不把面板变成白屏。
+       */
+      const viewportHostMode = resolveViewportHostModeFromWindow()
+      let hostFailure = null
+      let viewportHost = null
+      if (viewportHostMode === 'host') {
+        try {
+          viewportHost = createViewportHost({
+            container: root,
+            // CAD 图纸单位：内核不换算，只作为 provider 上下文的稳定值。
+            units: { length: 'mm' },
+            rendererOptions: { antialias: true },
+            cameraOptions: {
+              fov: 45,
+              near: 0.05,
+              far: 500,
+              position: DEFAULT_CAMERA.position,
+              up: [0, 0, 1],
+            },
+            controlsOptions: {
+              target: DEFAULT_CAMERA.target,
+              enableDamping: false,
+              screenSpacePanning: true,
+              zoomSpeed: 0.9,
+            },
+            autoStart: true,
+          })
+        } catch (error) {
+          hostFailure = error
         }
       }
 
-      renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, 2))
+      let renderer = viewportHost?.renderer ?? null
+      if (renderer === null) {
+        try {
+          renderer = new THREE.WebGLRenderer({ antialias: true })
+        } catch (error) {
+          notice.hidden = false
+          notice.textContent = `无法创建三维画布：${
+            error instanceof Error ? error.message : String(error)
+          }`
+          const disposeNoop = session.subscribe(() => {})
+          options.onViewChange?.(null)
+          return () => {
+            disposeNoop()
+            root.remove()
+            options.onViewChange?.(null)
+          }
+        }
+        renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, 2))
+        root.append(renderer.domElement)
+      }
+      if (hostFailure !== null) {
+        // 回退原因写进控制台：面板仍可用，但不能让"宿主没接上"静默发生。
+        console.warn(
+          '[bio-plugin-cad3d] 视口宿主创建失败，回退 legacy 路径：' +
+            (hostFailure instanceof Error ? hostFailure.message : String(hostFailure)),
+        )
+      }
       // M7 剖切：逐材质 `clippingPlanes` 只有在这个开关打开时才生效。
       // 用逐材质而不是 renderer.clippingPlanes：工作平面网格/剖切面示意等
       // 辅助物不该被一起裁掉。
       renderer.localClippingEnabled = true
       renderer.domElement.className = 'bio-cad3d-canvas'
       renderer.domElement.tabIndex = 0
-      root.append(renderer.domElement)
       /** 画布元素：拾取/坐标换算都用它（与 geo 覆盖层的 `element` 同名同义）。 */
       const element = renderer.domElement
 
-      const scene = new THREE.Scene()
+      // 新路径下 scene / camera / controls 由宿主创建并持有；这里只取同一实例
+      // 继续配置，保证两条路径的相机/控制器参数与初始化顺序完全一致。
+      const scene = viewportHost?.scene ?? new THREE.Scene()
       scene.background = new THREE.Color(0x0b1015)
       renderer.setClearColor(0x0b1015, 1)
 
       // 平台坐标约定 Z 向上；three.js/OrbitControls 默认 Y 向上，必须显式指定。
-      const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 500)
+      const camera = viewportHost?.camera ?? new THREE.PerspectiveCamera(45, 1, 0.05, 500)
       camera.up.set(0, 0, 1)
       camera.position.set(...DEFAULT_CAMERA.position)
 
-      const controls = new OrbitControls(camera, renderer.domElement)
+      const controls = viewportHost?.controls ?? new OrbitControls(camera, element)
       controls.enableDamping = false
       controls.screenSpacePanning = true
       controls.zoomSpeed = 0.9
@@ -134,13 +217,11 @@ export function createSolidViewportPanel(session, options = {}) {
       /** bodyKey → { object, meshObject, body, geometry, material, edgeGeometry, edgeMaterial }。 */
       const entries = new Map()
       const bodiesGroup = new THREE.Group()
-      scene.add(bodiesGroup)
 
       /** brepId → 结果 overlay 对象；结果**不替换**源 body，只是叠一层。 */
       const resultEntries = new Map()
       const resultsGroup = new THREE.Group()
       resultsGroup.name = 'bio-brep-results'
-      scene.add(resultsGroup)
 
       /** 最近一次实体会话/ B-rep 会话快照（选中高亮与显示模式要用两者）。 */
       let lastSolid = null
@@ -195,7 +276,7 @@ export function createSolidViewportPanel(session, options = {}) {
           }
         }
         section.apply(next)
-        scheduleRender()
+        requestRender()
         return clippingInfo()
       }
 
@@ -243,7 +324,7 @@ export function createSolidViewportPanel(session, options = {}) {
           mode === 'wireframe' || mode === 'ghost' || mode === 'shaded' ? mode : 'shaded'
         applySelectionAppearance()
         applyResultAppearance()
-        scheduleRender()
+        requestRender()
         return displayMode
       }
 
@@ -276,10 +357,19 @@ export function createSolidViewportPanel(session, options = {}) {
        *
        * 落点来自纯函数 `gizmoLayout`（CSS 左上角 ↔ WebGL 左下角换算只写一份），
        * 验收脚本读 `viewportDiagnostics()` 与这里调用的是同一份结果。
+       *
+       * 宿主路径由 `cad3d-gizmo` OverlayProvider 在**主场景 render 之后**调用，
+       * 旧路径在本地 rAF 里显式调用同一函数：两种路径的 pass 顺序一致。
        */
-      function renderGizmo() {
-        const width = renderer.domElement.clientWidth
-        const height = renderer.domElement.clientHeight
+      function renderGizmo(context) {
+        const width =
+          Number.isFinite(context?.width) && context.width > 0
+            ? context.width
+            : renderer.domElement.clientWidth
+        const height =
+          Number.isFinite(context?.height) && context.height > 0
+            ? context.height
+            : renderer.domElement.clientHeight
         if (!(width > 0) || !(height > 0)) return
         gizmo.follow(camera, controls.target)
         const layout = gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN })
@@ -304,18 +394,129 @@ export function createSolidViewportPanel(session, options = {}) {
         renderer.autoClear = true
       }
 
+      // 宿主路径的每帧动画回调：当前 CAD 没有领域动画（P295 的曲线过渡/预览
+      // 都由 `geo-viewport` 自己 `view.requestRender()` 驱动），所以不注册
+      // frameHandler；以后要加（如相机飞行的读数刷新）直接 `addFrameHandler`。
+
       let disposed = false
       let frame = 0
-      const scheduleRender = () => {
+      let initialResizeFrame = 0
+
+      /** 旧路径的按需渲染：一次 rAF 一帧（宿主路径的循环归宿主）。 */
+      function scheduleLocalFrame() {
         if (disposed || frame !== 0) return
         frame = requestAnimationFrame(() => {
           frame = 0
           if (disposed) return
+          controls.update()
           renderer.render(scene, camera)
-          renderGizmo()
+          // 旧路径没有宿主渲染循环：叠加层 provider 由这里驱动（与 host 路径
+          // "每帧 render 后调 overlay provider"同一语义）。
+          gizmoOverlayProvider.render({
+            camera,
+            width: renderer.domElement.clientWidth,
+            height: renderer.domElement.clientHeight,
+            pixelRatio: renderer.getPixelRatio(),
+            units: { length: 'mm' },
+            interactionMode: 'select',
+          })
         })
       }
-      controls.addEventListener('change', scheduleRender)
+
+      /**
+       * 请求一帧：宿主路径交给宿主（合并同帧、空闲不占 rAF），旧路径走本地 rAF。
+       *
+       * `geo-viewport.js` 只认 `view.requestRender()`，所以两条路径的域代码
+       * 完全不用分支。
+       */
+      function requestRender() {
+        if (disposed) return
+        if (viewportHost !== null) {
+          viewportHost.requestRender()
+          return
+        }
+        scheduleLocalFrame()
+      }
+
+      if (viewportHost === null) controls.addEventListener('change', requestRender)
+
+      /* ── Phase 5：provider 适配层 ────────────────────────────
+       *
+       *  - `cad3d-bodies`  Scene：实体组（entries）的挂载与快照重建；
+       *  - `cad3d-results` Scene：B-rep 结果组（结果不替换源体）；
+       *  - `cad3d-gizmo`   Overlay：主场景后的坐标轴小视口 pass；
+       *  - `cad3d-body`    Pick：可见实体的对象级命中 + 面号（见拾取段）。
+       *
+       * 旧路径不注册到宿主，但复用同一批 provider 实例（build/attach/update/
+       * render 直接调用）：两条路径不会各写一套域逻辑。
+       */
+      const bodiesSceneProvider = createCad3dSceneProvider({
+        id: CAD3D_BODIES_PROVIDER_ID,
+        owns: ['bodies'],
+        mount: ({ scene: targetScene }) => {
+          targetScene.add(bodiesGroup)
+        },
+        unmount: () => {
+          scene.remove(bodiesGroup)
+        },
+        rebuild: (detail) => {
+          // 一次 broadcast 会调所有 provider：只处理带 `solid` 的批次，B-rep
+          // 变化不能被实体 provider 当成"空快照"把体清掉。
+          if (detail !== null && typeof detail === 'object' && 'solid' in detail) {
+            applySnapshot(detail.solid)
+          }
+        },
+      })
+      const resultsSceneProvider = createCad3dSceneProvider({
+        id: CAD3D_RESULTS_PROVIDER_ID,
+        owns: ['results'],
+        mount: ({ scene: targetScene }) => {
+          targetScene.add(resultsGroup)
+        },
+        unmount: () => {
+          scene.remove(resultsGroup)
+        },
+        rebuild: (detail) => {
+          if (detail !== null && typeof detail === 'object' && 'brep' in detail) {
+            applyBrepState(detail.brep)
+          }
+        },
+      })
+      const gizmoOverlayProvider = createCad3dGizmoOverlayProvider({
+        id: CAD3D_GIZMO_PROVIDER_ID,
+        renderFrame: (context) => renderGizmo(context),
+        disposeGizmo: () => gizmo.dispose(),
+      })
+
+      /** 旧路径下的对象所有权作用域（宿主路径由宿主为每个 provider 建）。 */
+      let legacyProviderOwnership = null
+      if (viewportHost !== null) {
+        viewportHost.addSceneProvider(bodiesSceneProvider)
+        viewportHost.addSceneProvider(resultsSceneProvider)
+        viewportHost.addOverlayProvider(gizmoOverlayProvider)
+      } else {
+        legacyProviderOwnership = createProviderOwnership()
+        const units = { length: 'mm' }
+        bodiesSceneProvider.build({
+          scene,
+          units,
+          ownership: legacyProviderOwnership,
+          requestRender,
+        })
+        resultsSceneProvider.build({
+          scene,
+          units,
+          ownership: legacyProviderOwnership,
+          requestRender,
+        })
+        gizmoOverlayProvider.attach({
+          scene,
+          camera,
+          units,
+          ownership: legacyProviderOwnership,
+          requestRender,
+        })
+      }
 
       function disposeEntry(entry) {
         bodiesGroup.remove(entry.object)
@@ -656,7 +857,7 @@ export function createSolidViewportPanel(session, options = {}) {
         // 结果颜色取决于"源实体是否选中"，体选择变化时同步重算结果 overlay。
         if (resultEntries.size > 0) rebuildBrepResults()
         applySelectionAppearance()
-        scheduleRender()
+        requestRender()
       }
 
       function fit() {
@@ -695,11 +896,27 @@ export function createSolidViewportPanel(session, options = {}) {
           hasBounds = true
         }
         if (!hasBounds) {
+          if (viewportHost !== null) {
+            // 空场景复位：沿用默认机位（瞬移，与旧 fit 一样不播过渡）。
+            viewportHost.flyTo(DEFAULT_CAMERA.position, DEFAULT_CAMERA.target, 0)
+            return
+          }
           camera.position.set(...DEFAULT_CAMERA.position)
           controls.target.set(...DEFAULT_CAMERA.target)
           camera.lookAt(controls.target)
           controls.update()
-          scheduleRender()
+          requestRender()
+          return
+        }
+        if (viewportHost !== null) {
+          // 宿主 fit：包围球 → 距离的唯一实现（`fitDistance`）。方向沿用 CAD
+          // 默认机位（右前上方），外扩 1.35 与旧 fit 一致；`animate:false`
+          // 保持"立即到位"的既有手感。
+          viewportHost.fit(box, {
+            animate: false,
+            direction: [0.8, -0.8, 0.65],
+            margin: 1.35,
+          })
           return
         }
         const center = box.getCenter(new THREE.Vector3())
@@ -716,59 +933,94 @@ export function createSolidViewportPanel(session, options = {}) {
         camera.updateProjectionMatrix()
         camera.lookAt(center)
         controls.update()
-        scheduleRender()
+        requestRender()
       }
 
       /**
-       * 标准视图（M7）：把相机放到 target 的某个方向上，距离保持不变。
+       * 标准视图（M7）：把相机放到 target 的某个方向上，**距离保持不变**。
        *
-       * 顶视图时相机沿 -Z 看，`camera.up` 必须换成 +Y（否则与视线共线，
-       * lookAt 会退化）；其它视图恢复平台约定的 +Z 向上。
+       * 方向与 `camera.up` 走内核相机预设（`cameraPresetDirection` /
+       * `cameraPresetUp`）：顶视图必须换 +Y 向上，否则与视线共线、lookAt 退化；
+       * 其余视图恢复平台约定的 +Z。`iso` 用内核的 `[0.75,-0.85,0.6]`（与旧的
+       * `[0.8,-0.8,0.65]` 只差几度，观感一致），其它三个方向与旧值逐位相同。
+       * CAD 的"标准视图"语义是**只换方向、不改取景距离**，因此不调用
+       * `applyCameraPreset` 的包围盒适配。
        */
+      const VIEW_PRESET_BY_NAME = Object.freeze({
+        top: 'top',
+        front: 'front',
+        right: 'right',
+        iso: 'iso',
+      })
+
       function setView(name) {
-        const directions = {
-          top: [0, 0, 1],
-          front: [0, -1, 0],
-          right: [1, 0, 0],
-          iso: [0.8, -0.8, 0.65],
-        }
-        const direction = directions[name]
-        if (direction === undefined) return null
+        const preset = VIEW_PRESET_BY_NAME[name]
+        if (preset === undefined) return null
         const target = controls.target.clone()
         const distance = Math.max(camera.position.distanceTo(target), 0.5)
-        camera.up.set(...(name === 'top' ? [0, 1, 0] : [0, 0, 1]))
-        camera.position.copy(
-          target
-            .clone()
-            .add(new THREE.Vector3(...direction).normalize().multiplyScalar(distance)),
-        )
+        const direction = new THREE.Vector3(...cameraPresetDirection(preset)).normalize()
+        camera.up.set(...cameraPresetUp(preset))
+        camera.position.copy(target.clone().addScaledVector(direction, distance))
         camera.lookAt(target)
         controls.update()
-        scheduleRender()
+        requestRender()
         return name
       }
 
+      /* ── resize：宿主路径归宿主（ResizeObserver + DPR 重建）──────────
+       *
+       * 旧路径保留自建的 ResizeObserver / window.resize。两条路径的初测都
+       * 补一次 `resize`，防止面板挂载时容器还在布局（0×0）。
+       */
+      let observer = null
       function resize() {
+        if (viewportHost !== null) {
+          viewportHost.resize()
+          return
+        }
         const width = container.clientWidth || root.clientWidth || 800
         const height = container.clientHeight || root.clientHeight || 600
         renderer.setSize(width, height, false)
         camera.aspect = width / Math.max(height, 1)
         camera.updateProjectionMatrix()
-        scheduleRender()
+        requestRender()
       }
 
-      let observer = null
-      if (typeof ResizeObserver === 'function') {
-        observer = new ResizeObserver(resize)
-        observer.observe(container)
-      } else {
-        globalThis.addEventListener?.('resize', resize)
+      if (viewportHost === null) {
+        if (typeof ResizeObserver === 'function') {
+          observer = new ResizeObserver(resize)
+          observer.observe(container)
+        } else {
+          globalThis.addEventListener?.('resize', resize)
+        }
       }
 
       /* ── 实体拾取（选中体 / Alt 拾面） ─────────────────────── */
 
-      const raycaster = new THREE.Raycaster()
-      const pointerNdc = new THREE.Vector2()
+      /**
+       * 内核拾取器：`bio-viewport` 是 `THREE.Raycaster` 的唯一封装。
+       *
+       * CAD 只把"对象 → 体/面"的领域解析留在 provider；屏幕坐标 → 射线、
+       * 可见性过滤、命中排序都由内核负责。
+       */
+      const picker = new Picker({ camera, domElement: element })
+
+      /**
+       * 实体拾取 provider：`pickables()` 只给可见体；`resolve(hit)` 用内核
+       * 透传的 `faceIndex` 经 `faceIdOfTriangle` 解析面号。`lastHit` 保留
+       * `{bodyId, faceId, triangleIndex, distance}`，供公开的 `pickBody` 原样返回。
+       */
+      const bodyPickProvider = createCad3dBodyPickProvider({
+        id: CAD3D_PICK_PROVIDER_ID,
+        getEntries: () =>
+          [...entries.values()].map((entry) => ({
+            bodyId: entry.body?.bodyId,
+            object: entry.object,
+            meshObject: entry.meshObject,
+            faceOfTriangle: entry.body?.mesh?.faceOfTriangle ?? null,
+          })),
+      })
+      if (viewportHost !== null) viewportHost.addPickProvider(bodyPickProvider)
 
       /**
        * 屏幕坐标 → 命中的实体与面号。
@@ -780,34 +1032,15 @@ export function createSolidViewportPanel(session, options = {}) {
       function pickBodyAt(clientX, clientY) {
         const rect = element.getBoundingClientRect()
         if (rect.width <= 0 || rect.height <= 0) return null
-        pointerNdc.set(
-          ((clientX - rect.left) / rect.width) * 2 - 1,
-          -(((clientY - rect.top) / rect.height) * 2 - 1),
-        )
+        // Picker 不在这里 updateMatrixWorld：相机矩阵由渲染循环维护；点选前
+        // 显式更新一次，避免读到上一帧矩阵（拾取发生在 pointerup，帧已渲染）。
         camera.updateMatrixWorld()
-        raycaster.setFromCamera(pointerNdc, camera)
-        const objects = []
-        for (const entry of entries.values()) {
-          if (entry.object.visible !== true) continue
-          objects.push(entry.meshObject)
-        }
-        const intersections = raycaster.intersectObjects(objects, false)
-        for (const intersection of intersections) {
-          const entry = [...entries.values()].find(
-            (candidate) => candidate.meshObject === intersection.object,
-          )
-          if (entry === undefined) continue
-          const triangleIndex = Number.isInteger(intersection.faceIndex)
-            ? intersection.faceIndex
-            : null
-          return {
-            bodyId: entry.body.bodyId,
-            faceId: faceIdOfTriangle(entry.body.mesh?.faceOfTriangle, triangleIndex),
-            triangleIndex,
-            distance: intersection.distance,
-          }
-        }
-        return null
+        if (!picker.setFromClient(clientX, clientY)) return null
+        // provider 路径：内核只对可见体的网格求交，命中解析回领域（体 + 面号）。
+        const resolved = picker.pickProviders([bodyPickProvider])
+        if (resolved === null) return null
+        const hit = bodyPickProvider.lastHit()
+        return hit === null ? null : { ...hit }
       }
 
       /** 实体包围盒中心投到页面 CSS 坐标（验收脚本点击定位用）。 */
@@ -883,8 +1116,24 @@ export function createSolidViewportPanel(session, options = {}) {
       element.addEventListener('pointerup', onPointerUp)
       element.addEventListener('keydown', onKeyDown)
 
-      const unsubscribe = session.subscribe(applySnapshot)
-      applySnapshot(session.getState())
+      /**
+       * 场景同步入口：宿主路径走 `dispatchSceneChange`（按注册顺序广播，两个
+       * 场景 provider 各自只处理带自己 detail 键的批次）；旧路径直接 update。
+       * 一次订阅回调只广播一次，同一帧不会因为"体变了 + 结果变了"重复全量重建。
+       */
+      function syncSolid(snapshot) {
+        const change = { kind: 'rebuild', detail: { solid: snapshot } }
+        if (viewportHost !== null) viewportHost.dispatchSceneChange(change)
+        else bodiesSceneProvider.update(change)
+      }
+      function syncBrep(brep) {
+        const change = { kind: 'rebuild', detail: { brep } }
+        if (viewportHost !== null) viewportHost.dispatchSceneChange(change)
+        else resultsSceneProvider.update(change)
+      }
+
+      const unsubscribe = session.subscribe(syncSolid)
+      syncSolid(session.getState())
 
       /** B-rep 会话订阅：结果网格/显示模式变化时重建结果 overlay。 */
       const brepSession = options.brepSession ?? null
@@ -892,17 +1141,20 @@ export function createSolidViewportPanel(session, options = {}) {
         lastBrep = brep
         rebuildBrepResults()
         applySelectionAppearance()
-        scheduleRender()
+        requestRender()
       }
       const unsubscribeBrep =
         typeof brepSession?.subscribe === 'function'
-          ? brepSession.subscribe(applyBrepState)
+          ? brepSession.subscribe(syncBrep)
           : () => {}
-      if (typeof brepSession?.state === 'function') applyBrepState(brepSession.state())
+      if (typeof brepSession?.state === 'function') syncBrep(brepSession.state())
 
       resize()
-      // 首帧之后再量一次：面板刚挂载时容器可能还在做布局。
-      requestAnimationFrame(resize)
+      // 首帧之后再量一次：面板刚挂载时容器可能还在做布局（host.resize 幂等）。
+      initialResizeFrame = requestAnimationFrame(() => {
+        initialResizeFrame = 0
+        if (!disposed) resize()
+      })
 
       const view = {
         fit,
@@ -983,7 +1235,48 @@ export function createSolidViewportPanel(session, options = {}) {
         renderer,
         domElement: renderer.domElement,
         controls,
-        requestRender: scheduleRender,
+        requestRender,
+        /**
+         * Phase 7 宿主/provider 只读诊断（真机验收断言"真的走了新路径"）。
+         *
+         * 两条路径都返回同一个形状：`mode` 区分 host/legacy，`providers` 是
+         * 四个适配层 provider 的调用计数（拾取次数、重建次数、gizmo pass 数）。
+         */
+        hostDiagnostics: () => ({
+          mode: viewportHost === null ? 'legacy' : 'host',
+          hostFailure:
+            hostFailure === null
+              ? null
+              : String(hostFailure?.message ?? hostFailure),
+          frameCount: viewportHost === null ? null : viewportHost.state.frameCount,
+          width: viewportHost === null ? null : viewportHost.state.width,
+          height: viewportHost === null ? null : viewportHost.state.height,
+          pixelRatio: viewportHost === null ? null : viewportHost.state.pixelRatio,
+          disposed: viewportHost === null ? false : viewportHost.state.disposed,
+          canvasConnected:
+            viewportHost === null ? null : viewportHost.domElement.isConnected === true,
+          rendererMatches: viewportHost === null ? null : viewportHost.renderer === renderer,
+          cameraMatches: viewportHost === null ? null : viewportHost.camera === camera,
+          controlsMatches: viewportHost === null ? null : viewportHost.controls === controls,
+          sceneProviderIds:
+            viewportHost === null
+              ? [CAD3D_BODIES_PROVIDER_ID, CAD3D_RESULTS_PROVIDER_ID]
+              : [...viewportHost.sceneProviderIds],
+          pickProviderIds:
+            viewportHost === null
+              ? [CAD3D_PICK_PROVIDER_ID]
+              : [...viewportHost.pickProviderIds],
+          overlayProviderIds:
+            viewportHost === null
+              ? [CAD3D_GIZMO_PROVIDER_ID]
+              : [...viewportHost.overlayProviderIds],
+          providers: {
+            bodies: bodiesSceneProvider.stats(),
+            results: resultsSceneProvider.stats(),
+            pick: bodyPickProvider.stats(),
+            gizmo: gizmoOverlayProvider.stats(),
+          },
+        }),
         /**
          * 注册一个额外包围盒来源：`() => ({min:[x,y,z], max:[x,y,z]}) | null`。
          * 返回注销函数。`fit()` 会把所有来源与 body 包围盒合并。
@@ -1002,24 +1295,44 @@ export function createSolidViewportPanel(session, options = {}) {
         disposed = true
         if (frame !== 0) cancelAnimationFrame(frame)
         frame = 0
-        controls.removeEventListener('change', scheduleRender)
-        controls.dispose()
+        if (initialResizeFrame !== 0) cancelAnimationFrame(initialResizeFrame)
+        initialResizeFrame = 0
         unsubscribe()
         unsubscribeBrep()
-        observer?.disconnect()
-        if (observer === null) globalThis.removeEventListener?.('resize', resize)
         element.removeEventListener('pointerdown', onPointerDown)
         element.removeEventListener('pointerup', onPointerUp)
         element.removeEventListener('keydown', onKeyDown)
+        if (viewportHost === null) {
+          controls.removeEventListener('change', requestRender)
+          observer?.disconnect()
+          if (observer === null) globalThis.removeEventListener?.('resize', resize)
+        }
+        picker.dispose()
         for (const entry of entries.values()) disposeEntry(entry)
         entries.clear()
         for (const entry of resultEntries.values()) disposeResultEntry(entry)
         resultEntries.clear()
         clearFaceHighlight()
-        scene.remove(resultsGroup)
         boundsProviders.clear()
-        gizmo.dispose()
         section.dispose()
+        if (viewportHost !== null) {
+          // 宿主按注册倒序释放 provider（gizmo.dispose → 摘组），再释放
+          // controls / renderer / 画布；域几何已在上面释放。
+          try {
+            viewportHost.dispose()
+          } finally {
+            root.remove()
+            options.onViewChange?.(null)
+          }
+          return
+        }
+        // 旧路径：provider 生命周期由本文件持有（与 Phase 5 结构视口同构）。
+        bodiesSceneProvider.dispose()
+        resultsSceneProvider.dispose()
+        gizmoOverlayProvider.dispose()
+        legacyProviderOwnership?.dispose()
+        scene.remove(resultsGroup)
+        controls.dispose()
         renderer.dispose()
         root.remove()
         options.onViewChange?.(null)

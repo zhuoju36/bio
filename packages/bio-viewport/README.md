@@ -36,12 +36,15 @@ BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起�
 结构视口已默认接入 host + picker + selection + gate + 相机预设/`fit` + 网格 +
 色条 + toast/菜单槽，Phase 5 起再以 4 个 provider 注册域内容
 （`struct-model` / `struct-results` / `struct-pick` / `struct-overlay`）；
-旧路径（`?bioViewportHost=legacy`）整段保留回退。CAD3D 已接入**剖切**与
-**工作平面网格**；CAD3D 自身没有相机视图预设入口、`Gumball` 仍由领域层持有，
-因此 camera-presets / gizmo 未接入 CAD3D；CAD3D 三维视口也没有色条/HUD，
-Phase 4 因此只交付内核模块与契约。Phase 5 的 CAD3D Host/provider 接入
-**明确后置**（自建 renderer/loop + B-rep 子对象拾取风险面大，见
-[`docs/viewport-provider-architecture.md`](../../docs/viewport-provider-architecture.md) §6）。
+旧路径（`?bioViewportHost=legacy`）整段保留回退。CAD3D（P353 起）也已默认接入
+host + picker + 相机预设方向 + `fit`，并用 4 个适配层 provider 注册域内容
+（`cad3d-bodies` / `cad3d-results` / `cad3d-body` / `cad3d-gizmo`）；它的
+剖切与工作平面网格本来就跑在本包 `createSection` / `createGrid` 上。
+`Gumball` 仍由 CAD3D 领域层持有（拖拽/控制点/外部目标/撤销语义），**未**换成本包
+`gizmo.ts`；曲线/曲面/网格/SDF 的批次重建也没有 provider 化（P295/P301 的合批
+与 LOD 性能路径不动）。CAD3D 三维视口没有色条/HUD，Phase 4 因此只交付内核
+模块与契约。接入边界与残留见
+[`docs/viewport-provider-architecture.md`](../../docs/viewport-provider-architecture.md) §6。
 Phase 6 新增的 [`bio-plugin-viewport`](../bio-plugin-viewport) 是装配层薄插件：
 只声明 `viewport3d` 能力、提供 host 工厂/provider 注册入口与默认 DPR/循环策略，
 不复制本包的 renderer/camera/loop；本包仍是视口实现的唯一来源。

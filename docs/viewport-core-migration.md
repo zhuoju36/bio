@@ -1,6 +1,6 @@
 # 三维视口内核迁移路线图
 
-- 状态：**Phase 1–6 已执行并结项**（Phase 6 薄插件/能力声明完成；CAD3D Host/provider 仍为后续迁移，视口行为零改动）
+- 状态：**Phase 1–6 已执行并结项；Phase 7（CAD3D Host + 适配层 provider）已完成**（见 §5 Phase 7 执行结果）
 - 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
@@ -1001,6 +1001,148 @@ pnpm run build
 node docs/ui-mockups/real/p352-acceptance.mjs
 ```
 
+### Phase 7（P353）：CAD3D 接入 Host + 适配层 provider（2026-12-03，分支 `feat-p353`，基线 `53a6111f`）
+
+**结论：CAD3D 的 renderer / scene / camera / OrbitControls / 渲染循环 / resize /
+DPR / dispose / fit 已归 `createViewportHost`；拾取改为内核 `Picker` +
+`PickProvider`；四个适配层 provider 注册到宿主。曲线/曲面/网格/SDF 的批次重建、
+`Gumball`、选择/隐藏过滤语义**没有**迁移（见“未接入/残留”）。**
+
+范围与决策（如实）：
+
+- ✅ **宿主**：`createSolidViewportPanel` 在 `host` 模式只取宿主实例；旧路径
+  （`?bioViewportHost=legacy` / `localStorage['bio.cad3d.viewportHost.v1']` /
+  `__BIO_CAD3D_VIEWPORT_HOST__`）整段保留并复用同一批 provider；
+- ✅ **拾取**：删除 CAD 自建 `new THREE.Raycaster()`，改 `Picker.setFromClient` +
+  `pickProviders([cad3d-body])`；内核 `PickHit` 新增可选 `faceIndex`（Mesh 命中时
+  透传），provider 用 `faceIdOfTriangle` 解析 `subId=面号`。**面拾取（Alt）语义
+  不变**，`pickBody` 仍返回 `{bodyId, faceId, triangleIndex, distance}`；
+- ✅ **相机**：标准视图方向 / `camera.up` 用内核 `cameraPresetDirection` /
+  `cameraPresetUp`；**距离保持 CAD 语义（只换方向）**；未知名字仍返回 `null`；
+- ✅ **fit**：宿主 `fit()`（内核 `fitDistance`）替代自建距离公式，方向/外扩保持
+  `[0.8,-0.8,0.65]` / 1.35、`animate:false`；
+- ✅ **provider（Phase 5 适配层）**：
+  `cad3d-bodies` / `cad3d-results`（Scene，组挂载 + 快照分发）、
+  `cad3d-body`（Pick，对象级 + 面号）、`cad3d-gizmo`（Overlay，主场景后的坐标轴
+  pass）；旧路径手动 `build/attach/update/render`，域逻辑一份；
+- ✅ **剖切 / 工作平面网格 / SDF / 实体 / 显示模式**：未改行为（p353 真机覆盖）；
+- ⛔ **Gumball 未换内核 `gizmo.ts`**：CAD 手柄绑定拖拽预览、控制点/控制网极点、
+  外部 body 目标、数值输入、撤销；内核 gizmo 契约覆盖不到这些语义。保留领域实现，
+  真机断言“选中实体仍显示外部目标手柄、X 轴可命中”；
+- ⛔ **批次重建未 provider 化**：`geo-viewport.js`（约 8k 行）的曲线/曲面/网格/
+  SDF `rebuild()` 含 P295/P301 的合批、LOD、屏幕空间选择索引；拆成 provider
+  等于重写性能实现；
+- ⛔ **选择/隐藏过滤仍领域层**：CAD 对象 id 是 `string | number`，内核
+  `SelectionGate` 用正整数；强转会改变选择语义。实体隐藏过滤由 provider
+  `pickables()`（只给可见体）承担；
+- ⛔ **没有色条/HUD**：CAD3D 视口本来就没有，Phase 4 的 overlay 只用于坐标轴 pass。
+
+交付物：
+
+| 交付 | 路径 | 状态 |
+|---|---|---|
+| 宿主接线 | [`packages/bio-plugin-cad3d/client/viewport.js`](../packages/bio-plugin-cad3d/client/viewport.js) | ✅ host/legacy 双路径；`requestRender`/`fit`/`setView`/拾取/诊断 |
+| 开关 | `packages/bio-plugin-cad3d/client/viewport-host-mode.js`、`client/test/viewport-host-mode.test.js` | ✅ 9 项纯函数测试（含与结构视口键隔离） |
+| provider 适配层 | `packages/bio-plugin-cad3d/client/viewport-providers.js`、`client/test/viewport-providers.test.js` | ✅ Scene/Pick/Overlay 生命周期、可见性过滤、faceIndex→面号，18 项 |
+| 内核扩展 | `packages/bio-viewport/src/contracts.ts`、`src/picker.ts`、`src/picker.test.ts` | ✅ `PickHit.faceIndex?` + Mesh 命中透传 + 契约断言；内核 160/160 |
+| 调试入口 | `packages/bio-plugin-cad3d/client/index.js` | ✅ `__cad3dGeo.hostDiagnostics()` / `requestRender()` |
+| 真机验收 | [`p353-acceptance.mjs`](ui-mockups/real/p353-acceptance.mjs)、`p353-verify-log.txt` | ✅ **71/71 PASS**（host / legacy / 相机 / fit / resize / pick / 隐藏 / 剖切 / 网格 / SDF / dispose） |
+| 100k 基准 | `p295-bench-353-baseline.json`、`p295-bench-353-after.json`、[`p353-perf.json`](ui-mockups/real/p353-perf.json) | ✅ draw calls 9→9、raycast/selection 未退化 |
+| 基准页内核映射 | `examples/bio-demo-web/public/bench-curves.html`、`docs/ui-mockups/real/p295-benchmark.mjs` | ✅ 补 `three/examples/jsm/` 与 `@building-in-one/bio-viewport` 映射（P348 后基准页必需） |
+
+宿主诊断（`__cad3dGeo.hostDiagnostics()`，真机断言依据）：
+
+```text
+{ mode:'host', hostFailure:null,
+  frameCount, width, height, pixelRatio, disposed, canvasConnected,
+  rendererMatches, cameraMatches, controlsMatches,
+  sceneProviderIds:['cad3d-bodies','cad3d-results'],
+  pickProviderIds:['cad3d-body'],
+  overlayProviderIds:['cad3d-gizmo'],
+  providers:{ bodies:{buildCount,updateCount,...}, results:{...},
+              pick:{pickablesCalls,resolveCalls,lastHit}, gizmo:{renderCalls,...} } }
+```
+
+`rendererMatches/cameraMatches/controlsMatches` 证明产品视口用的就是宿主实例；
+legacy 路径这三个字段为 `null`，`mode='legacy'`。
+
+#### 行为保持证据（p353 真机 71/71）
+
+- 宿主：默认 `host`、4 个 provider 注册、renderer/camera/controls 同实例、
+  canvas 已挂载、DPR=min(dpr,2)、尺寸已测量、已画帧；
+- 按需渲染：6 次 `requestRender` 同帧只画 1 帧；空闲 700ms 至多 1 帧领域补画
+  （无常驻 rAF）；
+- 相机：top(+Z/up=+Y)、front(-Y/up=+Z)、right(+X)、iso(内核 `[0.75,-0.85,0.6]`)，
+  四个方向切换距离不变（误差 <1e-6）；fov/投影不变；未知名字 `null`；
+- fit：包围盒中心 = 轨道目标（`[15,0,0]`）、方向 = `[0.8,-0.8,0.65]`；
+- resize：902→602→902，宿主尺寸 = 画布 CSS 尺寸，坐标轴仍贴左上 14px；
+- 拾取：曲线 `pickAt` 命中；实体 `pickBody` 走 provider（`pickablesCalls`/
+  `resolveCalls` 增长），返回 `{bodyId, faceId:2, triangleIndex:4}`；隐藏实体
+  `pickables()` 过滤 → `null`，恢复后可再拾取；单击选中 / Esc 取消不变；
+- Gumball（领域）：选中实体 → `visible:true`、`target:'external'`、X 轴命中；
+- 剖切：`planeCount=1`、`materialCount=1`、`localClippingEnabled=true`；关闭 → 0；
+- 显示模式：wireframe → shaded；网格 `present/visible` 与隐藏；SDF 预览
+  35 292 三角形仍绘制；
+- legacy：`mode='legacy'`、无宿主句柄、provider 手动 build 一次、曲线拾取 /
+  标准视图照常、0 pageerror；
+- dispose（真实宿主）：`state.disposed=true`、canvas 摘除、2 个 provider 释放、
+  所有权释放一次、dispose 后再注册被拒、id 快照清空；
+- 0 pageerror / 0 非预期 console error。
+
+#### 性能（100k 曲线，见 `p353-perf.json`）
+
+| 指标（100k line/polyline） | 基线 `53a6111f` | P353 | 变化 |
+|---|---:|---:|---:|
+| draw calls | 9 | 9 | 0% |
+| raycast（pickMs） | 4.30 ms | 3.80 ms | -11.6% |
+| selection | 0.10 ms | 0.10 ms | 0% |
+| camera Δgeometry | 0 | 0 | 0 |
+| heap Δ | 110.4 MB | 109.3 MB | -1.0% |
+| frame CPU（单次） | 0.60 ms | 0.20 ms | -66.7% |
+
+5k 采样场景：draw calls 9→9、raycast 1.15→1.20 ms（+4.3%）、selection 0→0；
+`frameCpuMs` 0.10→0.15 ms 属 0.05 ms 级采样噪声（低于 SwiftShader 计时粒度）。
+
+**口径**：基准页直接 import 产品同一份 `createGeoViewportOverlay`，P353 **没有
+改 `geo-viewport.js`**；这组 A/B 证明“被迁移的宿主/实体路径没有污染 10 万曲线
+覆盖层路径”。`rebuildMs` 单次采样波动大（历史 2.7–3.9 s），不作为门禁。门禁
+按 draw calls / raycast / selection / camera Δgeometry 判定为通过。
+
+#### 未接入 / 残留（如实）
+
+1. `Gumball` 未换内核 gizmo（语义缺口：拖拽预览/控制点/外部目标/撤销）。
+2. 曲线/曲面/网格/SDF 批次重建仍是 `geo-viewport.js` 的整层 `rebuild()`。
+3. 选择与隐藏过滤仍由命令层/覆盖层负责（string id 与内核正整数 gate 不兼容）。
+4. `iso` 方向从 `[0.8,-0.8,0.65]` 变为内核 `[0.75,-0.85,0.6]`（差几度）。
+5. `fit` 数字口径改用内核 `fitDistance`（宽/窄窗口取更挤的一侧，并设
+   `controls.minDistance/maxDistance`）；p353 只断言目标点/方向，不承诺逐位相同。
+6. 旧路径仍保留（按任务要求保留到验收；本轮不删除）。
+
+#### 回归（本轮真机重跑，全部 exit 0）
+
+| 脚本 | 结果 | 覆盖 |
+|---|---:|---|
+| p235 | 73/73 | 底部 dock / 命令 + AI |
+| p289 | 105/105 | 几何覆盖层 / 绘制 |
+| p294 | 62/62 | CAD3D 坐标轴 gizmo / resize / 导入 |
+| p295 | 54/54 | CAD3D 10 万曲线覆盖层 / 拾取 / 相机 |
+| p296 | 133/133 | 钢结构 D/C 结果 |
+| p297 | 124/124 | 钢构件 / 节点 |
+| p298 | 84/84 | 混凝土 / 结构工具 |
+| p301 | 65/65 | CAD3D 命令 / 拾取 / DXF |
+| p312 | 68/68 | CAD3D 实体 / SDF / 选择 / Gumball |
+| p313 | 74/74 | 结构工作台 |
+| p315 | 73/73 | 多高层 |
+| p324 | 87/87 | 结构工具链 |
+| p328 | 84/84 | CAD3D 命令面板 / 交互 |
+| p338 | 38/38 | 荷载 / 材料面板 |
+| p348 | 70/70 | Phase 3 相机 / 网格 / 剖切 A/B |
+
+- ✅ `p353-acceptance.mjs` 71/71（CAD3D host + legacy 双路径）
+- ✅ 内核 `bio-viewport`：160/160；CAD3D provider/开关单测：27/27；
+  结构 provider/开关单测：16/16
+- ✅ `pnpm run build` / `typecheck` / `check:styles` / `check:ai-tools` 全 0
+
 ## 6. 验收矩阵
 
 每个 Phase 必跑：
@@ -1014,17 +1156,24 @@ node docs/ui-mockups/real/p352-acceptance.mjs
 - 相关专业回归：
   - p235
   - p289
-  - p295
+  - p294（CAD3D 视口/gizmo/resize）
+  - p295（CAD3D 覆盖层/拾取/相机）
   - p296
-  - p301
+  - p297
+  - p298
+  - p301（CAD3D 命令/拾取/DXF）
+  - p312（CAD3D 实体/SDF/选择/Gumball）
   - p313
   - p315
   - p324
   - p326
   - p327
+  - p328
   - p331
   - p337
   - p338
+  - p348（Phase 3 相机/网格/剖切 A/B）
+  - p353（Phase 7 CAD3D Host/provider）
 
 ## 7. 性能目标
 
@@ -1103,10 +1252,12 @@ bio-viewport/
    （见 §5 Phase 5 执行结果）
 8. ✅ Phase 6：薄插件 / `viewport3d` 能力声明；modeling/arch-scheme/struct
    接入，保持可选依赖与库直连回退（见 §5 Phase 6 执行结果）
+9. ✅ Phase 7（P353）：CAD3D 接入 Host + Picker + 适配层 provider（Scene/Pick/
+   Overlay）；fit/相机方向走内核；Gumball、曲线/曲面/网格/SDF 批次、选择与
+   隐藏过滤按 §5 Phase 7“未接入/残留”如实后置（见 §5 Phase 7 执行结果）
 
-**路线图状态：Phase 1–6 完成，本路线图结项。** 后续只剩 CAD3D 的
-Host/provider 迁移（独立任务，不属于本路线图剩余 Phase）：
-`bio-plugin-cad3d` 自建 renderer/loop 与 B-rep 子对象拾取风险面大，需单独的
-行为基线（p295 / p301 / p312）后再接。其余未做项（结构重建函数体彻底搬进
-provider、toast/菜单改域 OverlayProvider）维持 Phase 5 的如实记录，不再作为
-本路线图的退出条件。
+**路线图状态：Phase 1–7 完成，本路线图结项。** 两个专业的三维视口都已默认
+使用 `createViewportHost`（各自可用 `?bioViewportHost=legacy` 回退），CAD3D 的
+实体拾取走内核 `Picker` + `PickProvider`，坐标轴 pass 走 `OverlayProvider`。
+仍未迁移（不属于本路线图退出条件、已在 Phase 7 记录）：CAD3D `Gumball` 与
+8k 行批次重建、结构重建函数体彻底搬进 provider、toast/菜单改域 OverlayProvider。
