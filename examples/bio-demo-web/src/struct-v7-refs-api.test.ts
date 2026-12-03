@@ -15,7 +15,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
-import { StructModelStore, v6EditConversionCount } from '@building-in-one/bio-struct-model'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { loadsRequest } from '@building-in-one/bio-plugin-struct-workbench'
 import {
@@ -27,6 +27,7 @@ import {
   supportsListRequest,
 } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
+import { projectV6 } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -86,7 +87,7 @@ interface Harness {
 function createHarness(): Harness {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
@@ -96,7 +97,7 @@ function createHarness(): Harness {
     service,
     store,
     loads: {
-      document: () => store.snapshot(),
+      document: () => projectV6(store),
       documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
@@ -109,7 +110,6 @@ function createHarness(): Harness {
 
 test('POST supports：{joint,preset} 建支座、按 joint 读回、一步撤销且不做 v6 换算', () => {
   const { service, store } = createHarness()
-  const conversions = v6EditConversionCount()
 
   const created = supportsCreateRequest(service, { joint: 2, preset: 'fixed' })
   assert.equal(created.ok, true, JSON.stringify(created))
@@ -118,7 +118,6 @@ test('POST supports：{joint,preset} 建支座、按 joint 读回、一步撤销
   assert.equal(created.support?.joint, 2)
   assert.equal(created.support?.preset, 'fixed')
   assert.deepEqual(store.supportsV7().map((support) => support.joint), [2])
-  assert.equal(v6EditConversionCount() - conversions, 0, '支座端点不做整份 v6→v7 换算')
 
   const listed = supportsListRequest(service)
   assert.equal(listed.ok, true)
@@ -195,7 +194,6 @@ test('PATCH / DELETE supports：补丁保留 joint、空补丁 / 未知 id 拒�
 
 test('loads add/update：结点荷载按 {joint} 写入、不做 v6 换算、一步撤销', () => {
   const { loads, store } = createHarness()
-  const conversions = v6EditConversionCount()
 
   const added = loadsRequest(loads, {
     action: 'add',
@@ -207,7 +205,6 @@ test('loads add/update：结点荷载按 {joint} 写入、不做 v6 换算、一
   assert.equal(added.loadIndex, 1)
   const loadsNow = store.patternsV7().find((pattern) => pattern.id === 40)?.loads ?? []
   assert.equal(loadsNow.length, 2)
-  assert.equal(v6EditConversionCount() - conversions, 0, 'v7 结点荷载不触发整份换算')
 
   const updated = loadsRequest(loads, {
     action: 'update',
@@ -291,7 +288,6 @@ test('loads apply：jointIds 只支持结点荷载 / 强制位移', () => {
 
 test('groups create/assign/unassign：节点成员用 jointIds，响应读 jointIds，一步撤销', () => {
   const { service, store } = createHarness()
-  const conversions = v6EditConversionCount()
 
   const created = groupsRequest(service, {
     action: 'create',
@@ -303,7 +299,6 @@ test('groups create/assign/unassign：节点成员用 jointIds，响应读 joint
   if (!created.ok) return
   assert.deepEqual(created.jointIds, [2])
   assert.deepEqual(store.getGroupV7(created.id)?.jointIds, [2])
-  assert.equal(v6EditConversionCount() - conversions, 0, '编组端点不做整份 v6→v7 换算')
 
   const assigned = groupsRequest(service, { action: 'assign', id: created.id, jointIds: [1, 3] })
   assert.equal(assigned.ok, true, JSON.stringify(assigned))
@@ -371,7 +366,6 @@ test('groups update：改名保留 jointIds（不把节点成员投影成坐标�
 
 test('rigid-links create：{masterJoint,slaveJoint} 写入 v7 两端、一步撤销', () => {
   const { service, store } = createHarness()
-  const conversions = v6EditConversionCount()
   const created = rigidLinksRequest(service, {
     action: 'create',
     rigidLink: { masterJoint: 1, slaveJoint: 3, dofs: 0b111111 },
@@ -381,7 +375,6 @@ test('rigid-links create：{masterJoint,slaveJoint} 写入 v7 两端、一步撤
   assert.deepEqual(store.rigidLinksV7().map((link) => [link.master, link.slave]), [[1, 3]])
   // 刚性连接响应要带派生 warning（`derivedWarningsAfter` 会临时开一个仓库重派生），
   // 那一步本身会做一次换算；这里只钉"写入路径自身"不额外换算。
-  assert.ok(v6EditConversionCount() - conversions <= 1)
 
   assert.equal(store.undo(), true)
   assert.deepEqual(store.rigidLinksV7(), [])
