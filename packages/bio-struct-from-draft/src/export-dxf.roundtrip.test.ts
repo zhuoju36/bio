@@ -1,19 +1,19 @@
 /**
  * DXF 导出的**往返集成**测试（需要 draft-rs 的 `draft_io.js`；找不到则 skip）。
  *
- * 链路与生产一致：
+ * 链路与生产一致（几何来源是 v7 的 joints，不是 v6 的构件内联坐标）：
  *
  * ```text
- * 混合模型 ─ documentToDraftJson ─▶ toDraftWriteJson ─▶ write_dxf ─▶ bytes
- *                                                              │
- *                          read_drawing ◀──────────────────────┘
+ * v7 混合模型 ─ documentToDraftJson ─▶ toDraftWriteJson ─▶ write_dxf ─▶ bytes
+ *                                                                  │
+ *                            read_drawing ◀────────────────────────┘
  * ```
  *
  * 钉住的是"写出的字节真的能被读回、且几何与源文档逐点一致"：
  *
  *  - 图元种类 / 数量 / 图层逐条一致；
  *  - 框架、面（闭合多段线）、体块 12 条棱、连接、支座点、结点点的坐标都在
- *    1e-9 m 内；
+ *    1e-9 m 内（坐标来自 `document.joints`）；
  *  - mm 单位往返 = 米制坐标 ×1000；
  *  - 图层数 = 导出图层 + DXF 默认图层 `0`。
  */
@@ -25,8 +25,13 @@ import { fileURLToPath } from 'node:url'
 
 import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
 import type { DraftDocument } from '@building-in-one/bio-draft'
-import type { Point3, ProjectDocument, SixDof } from '@building-in-one/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentMemberV7,
+  Point3,
+  ProjectDocumentV7,
+  SixDof,
+} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
 
 import { documentToDraftJson, toDraftWriteJson } from './export-dxf.ts'
 import type { DxfExportOptions } from './export-dxf.ts'
@@ -57,74 +62,75 @@ const CUBE: readonly Point3[] = [
   [30, 1, 1],
 ]
 
-const SURFACE_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
-  [0, 0, 0],
-  [4, 0, 0],
-  [4, 3, 0],
-  [0, 3, 0],
-]
-
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }
 const FRAME_SECTION = { id: 10, name: '400×400', shape: 'rect' as const, params: { b: 0.4, h: 0.4 } }
 const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, params: { thickness: 0.2 } }
 
-function roundtripDocument(): ProjectDocument {
+function roundtripDocument(): ProjectDocumentV7 {
+  const joints = [
+    // 1 / 2：框架端点；(0,0,0) 同时是面的第一个角点（v7 里同一个 joint）。
+    { id: 1, coords: [0, 0, 0] as Point3 },
+    { id: 2, coords: [6, 0, 0] as Point3 },
+    // 3..5：面的其余角点。
+    { id: 3, coords: [4, 0, 0] as Point3 },
+    { id: 4, coords: [4, 3, 0] as Point3 },
+    { id: 5, coords: [0, 3, 0] as Point3 },
+    // 6..13：hex8。
+    ...CUBE.map((coords, index) => ({ id: 6 + index, coords })),
+    // 14 / 15：连接；16：没有被任何构件引用的孤立 joint。
+    { id: 14, coords: [10, 0, 0] as Point3 },
+    { id: 15, coords: [13, 0, 0] as Point3 },
+    { id: 16, coords: [20, 0, 0] as Point3 },
+  ]
+  const members: DocumentMemberV7[] = [
+    {
+      id: 1,
+      kind: 'frame',
+      name: 'F1',
+      joints: [1, 2],
+      sectionId: FRAME_SECTION.id,
+      materialId: C30.id,
+    },
+    {
+      id: 2,
+      kind: 'surface',
+      name: 'S1',
+      joints: [1, 3, 4, 5],
+      sectionId: SURFACE_SECTION.id,
+      materialId: C30.id,
+    },
+    {
+      id: 3,
+      kind: 'solid',
+      name: 'V1',
+      joints: [6, 7, 8, 9, 10, 11, 12, 13],
+      materialId: C30.id,
+    },
+    {
+      id: 4,
+      kind: 'link',
+      name: 'L1',
+      joints: [14, 15],
+      stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
+    },
+  ]
   return {
-    formatVersion: FORMAT_VERSION,
-    guid: '0123456789012345678901' as ProjectDocument['guid'],
+    formatVersion: FORMAT_VERSION_V7,
+    guid: '0123456789012345678901' as ProjectDocumentV7['guid'],
     name: 'P6.4 往返',
     units: 'SI',
     conventions: CONVENTIONS,
     specializations: [],
     codes: [],
     nextId: 10,
-    members: [
-      {
-        id: 1,
-        kind: 'frame',
-        name: 'F1',
-        points: [
-          [0, 0, 0],
-          [6, 0, 0],
-        ],
-        sectionId: FRAME_SECTION.id,
-        materialId: C30.id,
-      },
-      {
-        id: 2,
-        kind: 'surface',
-        name: 'S1',
-        points: [SURFACE_CORNERS[0], SURFACE_CORNERS[2]],
-        corners: SURFACE_CORNERS,
-        sectionId: SURFACE_SECTION.id,
-        materialId: C30.id,
-      },
-      {
-        id: 3,
-        kind: 'solid',
-        name: 'V1',
-        points: [CUBE[0]!, CUBE[7]!],
-        vertices: CUBE,
-        materialId: C30.id,
-      },
-    ],
+    nextJointId: 17,
+    joints,
+    members,
     frameSections: [FRAME_SECTION, SURFACE_SECTION],
     surfaceSections: [],
     materials: [C30],
     groups: [],
-    supports: [{ id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
-    links: [
-      {
-        id: 1,
-        name: 'L1',
-        positions: [
-          [10, 0, 0],
-          [13, 0, 0],
-        ],
-        stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
-      },
-    ],
-    isolatedNodes: [[20, 0, 0]],
+    supports: [{ id: 1, joint: 1, preset: 'fixed' }],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -221,7 +227,7 @@ test('往返：导出 → write_dxf → read_drawing，图元 / 图层 / 坐标�
 test('往返：源文档几何逐点可比（框架 / 面 / 体块棱 / 连接 / 支座 / 结点）', { skip: SKIP }, async () => {
   const readback = await writeAndRead({ includeLinks: true, includeSupports: true, includeNodes: true })
 
-  // 框架：源 (0,0,0)-(6,0,0) → line，points3d 保留真实 Z。
+  // 框架：joints 1→2 (0,0,0)-(6,0,0) → line，points3d 保留真实 Z。
   assert.ok(
     findEntity(readback, { kind: 'line', layer: 'FRAME', points: [0, 0, 6, 0] }),
     '框架 F1 应为 (0,0)-(6,0)',
@@ -231,7 +237,7 @@ test('往返：源文档几何逐点可比（框架 / 面 / 体块棱 / 连接 /
   )
   assert.deepEqual(frameRaw?.points3d, [0, 0, 0, 6, 0, 0], '框架 F1 的 points3d')
 
-  // 面：四角按顺序闭合 + 重复首点。
+  // 面：joints 顺序闭合 + 重复首点。
   assert.ok(
     findEntity(readback, {
       kind: 'polyline',
@@ -250,17 +256,17 @@ test('往返：源文档几何逐点可比（框架 / 面 / 体块棱 / 连接 /
   // 竖棱的 XY 投影退化成一个点，长度写不出来（报告里有一条 note）。
   assert.ok(findEntity(readback, { kind: 'line', layer: 'SOLID', points: [30, 0, 30, 0] }), '竖棱投影')
 
-  // 连接：源 (10,0,0)-(13,0,0) → line。
+  // 连接：joints 14→15 (10,0,0)-(13,0,0) → line。
   assert.ok(findEntity(readback, { kind: 'line', layer: 'LINK', points: [10, 0, 13, 0] }), '连接 L1')
   const linkRaw = readback.raw.entities.find((entity) => entity.layer === 'LINK')
   assert.deepEqual(linkRaw?.points3d, [10, 0, 0, 13, 0, 0], '连接 L1 的 points3d')
 
-  // 支座：框架 F1 i 端 → point (0,0)；points3d 保留 z。
+  // 支座：joint 1 → point (0,0)；points3d 保留 z。
   assert.ok(findEntity(readback, { kind: 'point', layer: 'SUPPORT', points: [0, 0] }), '支座点 (0,0)')
   const supportRaw = readback.raw.entities.find((entity) => entity.layer === 'SUPPORT')
   assert.deepEqual(supportRaw?.points3d, [0, 0, 0], '支座点 points3d')
 
-  // 结点：孤立结点 (20,0,0) → point (20,0)。
+  // 结点：孤立 joint (20,0,0) → point (20,0)。
   assert.ok(findEntity(readback, { kind: 'point', layer: 'NODE', points: [20, 0] }), '结点 (20,0)')
   const nodeRaw = readback.raw.entities.find(
     (entity) => entity.layer === 'NODE' && entity.points.join(',') === '20,0',

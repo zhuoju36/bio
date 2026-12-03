@@ -1,32 +1,37 @@
 /**
- * DXF 导出计划（P6.4）的**决策点**测试。
+ * DXF 导出计划（P6.4，v7 joints）的**决策点**测试。
  *
- * 不依赖 wasm：这里验证"模型 → 扁平图元 / 图层 / 统计 / skipped"的映射规则。
+ * 不依赖 wasm：这里验证"v7 文档 → 扁平图元 / 图层 / 统计 / skipped"的映射规则。
  * 与真实 `draft-rs` 的往返在 `export-dxf.roundtrip.test.ts`（同一包），
- * 服务端契约在 `examples/bio-demo-web/src/dxf-export.test.ts`。
+ * 服务端契约在 `examples/bio-demo-web/src/dxf-export.test.ts`，
+ * "同一模型迁移前后几何一致"在 `export-dxf.v6-parity.test.ts`。
  *
  * 钉住的决策：
  *
+ *  - 几何**只**从 `document.joints` + `member.joints` 读；v6 的
+ *    `points / corners / vertices / links / isolatedNodes / support.target`
+ *    不再是导出输入；
  *  - 框架 1 条线、面 1 条闭合多段线、hex8 12 条棱 / tet4 6 条棱、连接 1 条线；
- *  - 支座 / 结点按开关导出，结点按三维坐标去重；
+ *  - 支座读 `support.joint`、结点 = `document.joints`，按三维坐标去重；
  *  - 三种图层模式（kind / section / group）的命名与计数；
  *  - mm 换算与 precision 取整；
- *  - 选择范围只导所选构件 + 两端都落在其结点上的连接；
- *  - 不可表达项（体块面、坏几何、未知构件种类）进 `skipped`，不静默丢；
+ *  - 选择范围只导所选构件 + 两端 joint 都落在其上的连接；
+ *  - 不可表达项（体块面、坏 joints、未知构件种类）进 `skipped`，不静默丢；
  *  - 同输入两次逐位相同、空模型 / 畸形文档不抛异常。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import type {
-  DocumentMember,
-  Group,
-  Point3,
-  ProjectDocument,
+  DocumentMemberV7,
   FrameSectionDef,
+  GroupV7,
+  Joint,
+  Point3,
+  ProjectDocumentV7,
   SixDof,
 } from '@building-in-one/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
 
 import {
   documentToDraftJson,
@@ -52,7 +57,7 @@ const SURFACE_SECTION: FrameSectionDef = {
   params: { thickness: 0.2 },
 }
 
-const GROUPS: readonly Group[] = [
+const GROUPS: readonly GroupV7[] = [
   { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },
   { id: 2, kind: 'zone', name: 'B 区', membership: 'explicit', attributes: {} },
 ]
@@ -82,17 +87,38 @@ const SURFACE_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
   [0, 3, 4],
 ]
 
-/** 一个混合模型：框架 ×3、面 ×1、hex8 / tet4 各 1、连接 ×2、支座 ×2、孤立结点 ×2。 */
-function fixtureDocument(): ProjectDocument {
-  const members: DocumentMember[] = [
+/** joint 表：框架 1..5、面 6..9、hex8 10..17、tet4 18..21、连接 22..23、孤立 24。 */
+function fixtureJoints(): readonly Joint[] {
+  const joints: Joint[] = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [6, 0, 0] },
+    { id: 3, coords: [6, 0, 4] },
+    { id: 4, coords: [2, 0, 0] },
+    { id: 5, coords: [2, 0, 4] },
+  ]
+  SURFACE_CORNERS.forEach((coords, index) => joints.push({ id: 6 + index, coords }))
+  CUBE.forEach((coords, index) => joints.push({ id: 10 + index, coords }))
+  TET.forEach((coords, index) => joints.push({ id: 18 + index, coords }))
+  joints.push(
+    { id: 22, coords: [100, 0, 0] },
+    { id: 23, coords: [101, 0, 0] },
+    // v6 的 isolatedNodes = 没有被任何构件引用的 joint；这里只有一个新坐标。
+    { id: 24, coords: [30, 0, 0] },
+  )
+  return joints
+}
+
+/**
+ * 一个混合模型（v7）：框架 ×3、面 ×1、hex8 / tet4 各 1、连接 ×2、支座 ×2、
+ * 未被引用（孤立）的 joint ×1。连接是 `members[kind:'link']`，与框架共享 joint。
+ */
+function fixtureDocument(): ProjectDocumentV7 {
+  const members: DocumentMemberV7[] = [
     {
       id: 1,
       kind: 'frame',
       name: 'F1',
-      points: [
-        [0, 0, 0],
-        [6, 0, 0],
-      ],
+      joints: [1, 2],
       sectionId: FRAME_SECTION.id,
       materialId: C30.id,
       groupIds: [1, 2],
@@ -101,10 +127,7 @@ function fixtureDocument(): ProjectDocument {
       id: 2,
       kind: 'frame',
       name: 'F2',
-      points: [
-        [6, 0, 4],
-        [6, 0, 0],
-      ],
+      joints: [3, 2],
       sectionId: FRAME_SECTION.id,
       materialId: C30.id,
     },
@@ -112,8 +135,7 @@ function fixtureDocument(): ProjectDocument {
       id: 3,
       kind: 'surface',
       name: 'S1',
-      points: [SURFACE_CORNERS[0], SURFACE_CORNERS[2]],
-      corners: SURFACE_CORNERS,
+      joints: [6, 7, 8, 9],
       sectionId: SURFACE_SECTION.id,
       materialId: C30.id,
       groupIds: [1],
@@ -122,8 +144,7 @@ function fixtureDocument(): ProjectDocument {
       id: 4,
       kind: 'solid',
       name: 'V1',
-      points: [CUBE[0]!, CUBE[7]!],
-      vertices: CUBE,
+      joints: [10, 11, 12, 13, 14, 15, 16, 17],
       materialId: C30.id,
       groupIds: [2],
     },
@@ -131,62 +152,51 @@ function fixtureDocument(): ProjectDocument {
       id: 5,
       kind: 'solid',
       name: 'V2',
-      points: [TET[0]!, TET[3]!],
-      vertices: TET,
+      joints: [18, 19, 20, 21],
       materialId: C30.id,
     },
     {
       id: 6,
       kind: 'frame',
       name: 'F3',
-      points: [
-        [2, 0, 0],
-        [2, 0, 4],
-      ],
+      joints: [4, 5],
       materialId: C30.id,
+    },
+    {
+      id: 7,
+      kind: 'link',
+      name: 'L1',
+      joints: [2, 3],
+      stiffness: [0, 0, 0, 0, 0, 1e6] as SixDof,
+    },
+    {
+      id: 8,
+      kind: 'link',
+      name: 'L2',
+      joints: [22, 23],
+      stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION,
-    guid: '0123456789012345678901' as ProjectDocument['guid'],
+    formatVersion: FORMAT_VERSION_V7,
+    guid: '0123456789012345678901' as ProjectDocumentV7['guid'],
     name: 'P6.4 混合模型',
     units: 'SI',
     conventions: CONVENTIONS,
     specializations: [],
     codes: [],
-    nextId: 10,
+    nextId: 20,
+    nextJointId: 25,
+    joints: fixtureJoints(),
     members,
     frameSections: [FRAME_SECTION, SURFACE_SECTION],
     surfaceSections: [],
     materials: [C30],
     groups: GROUPS,
     supports: [
-      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
-      { id: 2, target: { kind: 'member-end', member: 3, end: 'j' }, preset: 'fixed' },
-    ],
-    links: [
-      {
-        id: 1,
-        name: 'L1',
-        positions: [
-          [6, 0, 0],
-          [6, 0, 4],
-        ],
-        stiffness: [0, 0, 0, 0, 0, 1e6] as SixDof,
-      },
-      {
-        id: 2,
-        name: 'L2',
-        positions: [
-          [100, 0, 0],
-          [101, 0, 0],
-        ],
-        stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
-      },
-    ],
-    isolatedNodes: [
-      [30, 0, 0],
-      [0, 0, 0],
+      { id: 1, joint: 1, preset: 'fixed' },
+      // 原 v6 target 是面 3 的 j 端 = corners[2] = joint 8。
+      { id: 2, joint: 8, preset: 'fixed' },
     ],
     patterns: [],
     loadCases: [],
@@ -206,7 +216,6 @@ function exportWith(options: Parameters<typeof documentToDraftJson>[1]): DxfExpo
 function entitiesOn(result: DxfExportResult, layer: string) {
   return result.entities.filter((entity) => entity.layer === layer)
 }
-
 
 function skipSum(result: DxfExportResult, code: string): number {
   return result.skipped
@@ -231,11 +240,11 @@ test('框架 → 1 条 line，坐标是 x,y（米）', () => {
   assert.ok(first !== undefined)
   assert.equal(first.kind, 'line')
   assert.deepEqual(first.points, [0, 0, 6, 0])
-  // draft-rs 产物支持 points3d：框架保留真实 Z（这里两端 z = 0）。
+  // draft-rs 产物支持 points3d：框架按 joints 的 z 保留真实标高。
   assert.deepEqual(first.points3d, [0, 0, 0, 6, 0, 0])
 })
 
-test('面 → 闭合 polyline：四角按顺序 + 重复首点（5 个顶点）', () => {
+test('面 → 闭合 polyline：joints 顺序 + 重复首点（5 个顶点）', () => {
   const result = documentToDraftJson(fixtureDocument(), {})
   const surfaces = entitiesOn(result, 'SURFACE')
   assert.equal(surfaces.length, 1)
@@ -247,7 +256,7 @@ test('面 → 闭合 polyline：四角按顺序 + 重复首点（5 个顶点）'
   assert.equal(polyline.points3d, undefined)
 })
 
-test('体块 → 线框：hex8 12 条棱、tet4 6 条棱', () => {
+test('体块 → 线框：hex8 12 条棱、tet4 6 条棱（joints 顺序）', () => {
   const result = documentToDraftJson(fixtureDocument(), {})
   const solidLines = entitiesOn(result, 'SOLID')
   assert.equal(solidLines.length, 18)
@@ -265,7 +274,7 @@ test('体块 → 线框：hex8 12 条棱、tet4 6 条棱', () => {
   assert.deepEqual(tet[0]!.points, [20, 0, 21, 0])
 })
 
-test('连接 → 单独 LINK 图层的 line；支持 / 结点默认不导出', () => {
+test('连接（members[kind:link]）→ 单独 LINK 图层的 line；支座 / 结点默认不导出', () => {
   const result = documentToDraftJson(fixtureDocument(), {})
   assert.equal(entitiesOn(result, 'LINK').length, 2)
   assert.equal(entitiesOn(result, 'SUPPORT').length, 0)
@@ -276,7 +285,7 @@ test('连接 → 单独 LINK 图层的 line；支持 / 结点默认不导出', (
   assert.deepEqual(entitiesOn(result, 'LINK')[1]!.points, [100, 0, 101, 0])
 })
 
-test('支座 → point；锚点与构件端点同坐标（面用第二个对角角点）', () => {
+test('支座 → point：直接锚 support.joint 的坐标', () => {
   const result = exportWith({ includeSupports: true })
   const points = entitiesOn(result, 'SUPPORT')
   assert.equal(points.length, 2)
@@ -284,15 +293,14 @@ test('支座 → point；锚点与构件端点同坐标（面用第二个对角�
   assert.deepEqual(byId.get(1)!.points, [0, 0])
   assert.deepEqual(byId.get(1)!.points3d, [0, 0, 0])
   assert.deepEqual(byId.get(2)!.points, [4, 3])
-  // 面端支座：锚点 corners[2] 的 z = 4。
+  // 面端支座：joint 8 = corners[2]，z = 4。
   assert.deepEqual(byId.get(2)!.points3d, [4, 3, 4])
 })
 
-test('结点 → point；按三维坐标去重（孤立结点与构件端点不重复写）', () => {
+test('结点 → point：document.joints 去重写出（孤立 joint 不重复）', () => {
   const result = exportWith({ includeNodes: true })
   const nodes = entitiesOn(result, 'NODE')
-  // 夹具的结点：框架 6 + 面 4 + hex8 8 + tet4 4 + 连接新增 2 + 孤立新增 1
-  // （(6,0,0)/(6,0,4)/(0,0,0) 已由构件覆盖）= 24
+  // 夹具的 joint：框架 5 + 面 4 + hex8 8 + tet4 4 + 连接 2 + 孤立 1 = 24
   assert.equal(nodes.length, 24)
   assert.equal(result.stats.bySource.node, 24)
   assert.deepEqual(nodes[0]!.points, [0, 0])
@@ -315,6 +323,8 @@ test('section 模式：FRAME-<id> / SURFACE-<id>，缺截面落 UNSET 并记 not
   assert.ok(result.layers.includes('SOLID'))
   assert.equal(entitiesOn(result, 'FRAME-10').length, 2)
   assert.equal(entitiesOn(result, 'FRAME-UNSET').length, 1)
+  // 连接不随 section 模式漂移，仍是 LINK。
+  assert.equal(entitiesOn(result, 'LINK').length, 2)
   assert.ok(result.notes.some((note) => note.includes('#6') && note.includes('没有截面')))
 })
 
@@ -364,18 +374,24 @@ test('P322 units：未知值显式抛错，不静默按 m 回落', () => {
 
 test('precision：默认 6 位；显式给 2 位时按 mm 取整', () => {
   const doc = fixtureDocument()
-  // 1/3 m 的框架用来观察取整（几何不在夹具里，单独造一份）
-  const oneThird: DocumentMember = {
+  // 1/3 m 的框架用来观察取整（几何不在夹具里，单独造一份 joint + 构件）
+  const oneThird: DocumentMemberV7 = {
     id: 99,
     kind: 'frame',
-    points: [
-      [0, 0, 0],
-      [1 / 3, 0, 0],
-    ],
+    joints: [1, 100],
     sectionId: FRAME_SECTION.id,
     materialId: C30.id,
   }
-  const withThird: ProjectDocument = { ...doc, members: [oneThird] }
+  const withThird: ProjectDocumentV7 = {
+    ...doc,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 100, coords: [1 / 3, 0, 0] },
+    ],
+    members: [oneThird],
+    supports: [],
+    groups: [],
+  }
   const meters = documentToDraftJson(withThird, {})
   assert.deepEqual(meters.entities[0]!.points, [0, 0, 0.333333, 0])
   const millimetres = documentToDraftJson(withThird, { units: 'mm', precision: 2 })
@@ -384,15 +400,15 @@ test('precision：默认 6 位；显式给 2 位时按 mm 取整', () => {
 
 /* ───────────────────────────── 选择范围 ───────────────────────────── */
 
-test('selection 范围：只导所选构件 + 两端都在所选结点上的连接 / 支座 / 结点', () => {
+test('selection 范围：只导所选构件 + 两端 joint 都在所选结点上的连接 / 支座 / 结点', () => {
   const result = exportWith({ ...ALL_OPTIONS, scope: 'selection', memberIds: [1, 2] })
   assert.equal(result.stats.members, 2)
   assert.equal(entitiesOn(result, 'FRAME').length, 2)
-  // L1 两端 (6,0,0)/(6,0,4) 都是框架 1/2 的结点；L2 远离，省略
+  // L1 两端 joint 2/3 都是框架 1/2 的结点；L2 远离，省略
   assert.equal(entitiesOn(result, 'LINK').length, 1)
-  // 支座 1 锚在框架 1；支座 2 锚在未选中的面 3，省略
+  // 支座 1 锚 joint 1；支座 2 锚未选中的面 3 的 joint 8，省略
   assert.equal(entitiesOn(result, 'SUPPORT').length, 1)
-  // 结点只来自所选构件（3 个），孤立结点不导出
+  // 结点只来自所选构件引用的 joint（1/2/3），孤立 joint 不导出
   assert.equal(entitiesOn(result, 'NODE').length, 3)
   assert.ok(result.notes.some((note) => note.includes('当前选中')))
 })
@@ -400,12 +416,11 @@ test('selection 范围：只导所选构件 + 两端都在所选结点上的连�
 /* ───────────────────────────── 空 / 不可表达 / 畸形 ───────────────────────────── */
 
 test('空模型：0 图元、无图层、bbox=null、skipped=[]', () => {
-  const empty: ProjectDocument = {
+  const empty: ProjectDocumentV7 = {
     ...fixtureDocument(),
+    joints: [],
     members: [],
-    links: [],
     supports: [],
-    isolatedNodes: [],
   }
   const result = documentToDraftJson(empty, ALL_OPTIONS)
   assert.deepEqual(result.entities, [])
@@ -415,64 +430,47 @@ test('空模型：0 图元、无图层、bbox=null、skipped=[]', () => {
   assert.equal(result.stats.entities, 0)
 })
 
-test('3 角点面：按 3 点闭合多段线导出（P6.2 未进契约，写进 note）', () => {
+test('3 角点面：按 3 点闭合多段线导出（v7 允许 3 / 4 个 joint）', () => {
   const doc = fixtureDocument()
-  const surface = doc.members.find((member) => member.kind === 'surface')!
-  const three = {
-    ...surface,
-    // 运行时畸形输入：文档契约当前是四角点，P6.2 才支持三角点。
-    corners: [SURFACE_CORNERS[0], SURFACE_CORNERS[1], SURFACE_CORNERS[2]] as unknown as readonly [
-      Point3,
-      Point3,
-      Point3,
-      Point3,
-    ],
-  }
+  const surface = doc.members.find((member) => member.id === 3)!
+  const three: DocumentMemberV7 = { ...surface, joints: [6, 7, 8] }
   const result = documentToDraftJson({ ...doc, members: [three] }, {})
   const polyline = result.entities.find((entity) => entity.kind === 'polyline')!
   assert.deepEqual(polyline.points, [0, 0, 4, 0, 4, 3, 0, 0])
   assert.ok(result.notes.some((note) => note.includes('3 角点')))
 })
 
-test('不可表达项进 skipped：坏几何 / 未知种类，不静默丢', () => {
+test('不可表达项进 skipped：坏 joints / 未知种类，不静默丢', () => {
   const doc = fixtureDocument()
-  const broken: ProjectDocument = {
+  const broken: ProjectDocumentV7 = {
     ...doc,
+    // 两条非法 joint 条目：一条 id 非正整数，一条 id 重复。
+    joints: [
+      ...fixtureJoints(),
+      { id: 0, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 1, 1] },
+    ],
     members: [
-      { id: 21, kind: 'frame', points: [[0, 0, 0], [1, 0, 0], [2, 0, 0]], sectionId: 10, materialId: 1 },
-      {
-        id: 22,
-        kind: 'surface',
-        points: [[0, 0, 0], [1, 0, 0]],
-        corners: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 2, 0]] as unknown as readonly [
-          Point3,
-          Point3,
-          Point3,
-          Point3,
-        ],
-        sectionId: 11,
-        materialId: 1,
-      },
-      { id: 23, kind: 'solid', points: [[0, 0, 0], [1, 0, 0]], vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], materialId: 1 },
-      { id: 24, kind: 'beam' as DocumentMember['kind'], points: [[0, 0, 0], [1, 0, 0]], materialId: 1 },
-      { id: 25, kind: 'frame', points: [[Number.NaN, 0, 0], [1, 0, 0]], materialId: 1 },
+      // joints 不是 2 个
+      { id: 21, kind: 'frame', joints: [1, 2, 3], sectionId: 10, materialId: 1 },
+      // 引用不存在的 joint
+      { id: 25, kind: 'frame', joints: [99, 2], materialId: 1 },
+      // joints 5 个（既不是 3/4，也不是 4/8）
+      { id: 22, kind: 'surface', joints: [6, 7, 8, 9, 1], sectionId: 11, materialId: 1 },
+      { id: 23, kind: 'solid', joints: [10, 11, 12, 13, 14], materialId: 1 },
+      { id: 24, kind: 'beam' as DocumentMemberV7['kind'], joints: [1, 2], materialId: 1 },
+      { id: 31, kind: 'link', joints: [1], stiffness: [1, 0, 0, 0, 0, 0] as SixDof },
     ],
-    links: [
-      {
-        id: 31,
-        positions: [[0, 0, 0]] as unknown as readonly [Point3, Point3],
-        stiffness: [1, 0, 0, 0, 0, 0] as SixDof,
-      },
-    ],
-    supports: [{ id: 41, target: { kind: 'member-end', member: 999, end: 'i' }, preset: 'fixed' }],
+    supports: [{ id: 41, joint: 999, preset: 'fixed' }],
   }
   const result = documentToDraftJson(broken, ALL_OPTIONS)
-  assert.equal(skipSum(result, 'frame-points-invalid'), 2)
-  assert.equal(skipSum(result, 'surface-corners-unsupported'), 1)
-  assert.equal(skipSum(result, 'solid-vertices-unsupported'), 1)
+  assert.equal(skipSum(result, 'frame-joints-invalid'), 2)
+  assert.equal(skipSum(result, 'surface-joints-unsupported'), 1)
+  assert.equal(skipSum(result, 'solid-joints-unsupported'), 1)
   assert.equal(skipSum(result, 'member-kind-unsupported'), 1)
-  assert.equal(skipSum(result, 'link-positions-invalid'), 1)
-  assert.equal(skipSum(result, 'support-anchor-missing'), 1)
+  assert.equal(skipSum(result, 'link-joints-invalid'), 1)
+  assert.equal(skipSum(result, 'support-joint-missing'), 1)
+  assert.equal(skipSum(result, 'joint-invalid'), 2)
   assert.ok(result.skipped.every((entry) => entry.reason.length > 0))
 })
 
@@ -487,10 +485,10 @@ test('体块面进 skipped（线框已导出，面按面数计）', () => {
 })
 
 test('畸形文档（null / 缺数组）不抛异常，按空模型返回', () => {
-  const nullDoc = documentToDraftJson(null as unknown as ProjectDocument, ALL_OPTIONS)
+  const nullDoc = documentToDraftJson(null as unknown as ProjectDocumentV7, ALL_OPTIONS)
   assert.deepEqual(nullDoc.entities, [])
   const malformed = documentToDraftJson(
-    { members: null, links: 'bad' } as unknown as ProjectDocument,
+    { members: null, joints: 'bad' } as unknown as ProjectDocumentV7,
     ALL_OPTIONS,
   )
   assert.deepEqual(malformed.entities, [])
