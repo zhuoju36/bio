@@ -7,8 +7,9 @@
  *    高水位：新建从计数器发号、撤销创建把计数器一并退回、显式删除不回退（编号不复用）；
  *  - 批量新建是**一个撤销步**，任一条非法时一条都不写、错误一次列全；
  *  - 入口守卫与 v7 校验器同口径：`joints` 两个结点、6 个刚度有限非负且不能
- *    全 0；自连接在 v7 写入口被拒绝（v6 文档迁移后仍可派生，由
- *    `link-self-connection` warning 报告，见 `derive-links.test.ts`）；
+ *    全 0；自连接（两端引用同一个 joint）**允许写入**——v6 文档迁移后就是这种
+ *    形状，派生会以 `link-self-connection` warning 报告"刚度贡献为零"（见
+ *    `derive-links.test.ts`）。写入口拒绝会让"能迁移打开、不能再建一条"分裂；
  *  - `updateMemberV7` 是 patch 语义（只改给出的字段），合并后的整条定义重新校验；
  *  - 每次编辑都让结果失效（Link 不在 `member → element` 链上，必须显式标脏）。
  *
@@ -30,6 +31,7 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
+import type { MemberV7Patch } from './store.ts'
 import {
   addLinkFromPositions,
   addLinksFromPositions,
@@ -273,32 +275,88 @@ test('Link：非法坐标（个数不对 / 非三维 / NaN / Infinity）逐条�
   )
   assert.match(infinite, /coords\[1\].*3 个有限数/)
 
-  // 原来还断言空 name 被拒绝；v7 的 addMemberV7 / updateMemberV7 不校验成员
-  // name，该行为在 v7 编辑入口不存在（见报告），不在这里伪造成失败。
+  // 名称与 v6 入口同口径：纯空白不是"有名字"，写入口显式拒绝（清空走 null）。
+  const blankName = errorMessage(() =>
+    addLinkFromPositions(store, newLink({ name: '   ' })),
+  )
+  assert.match(blankName, /member-name-invalid/)
+  assert.match(blankName, /name: null/)
 
   assert.deepEqual(store.documentV7(), before)
   assert.equal(store.commands.size, commandsBefore)
 })
 
-test('Link：v7 原生写入拒绝自连接（v6 文档迁移后仍由派生给 self-connection warning）', () => {
+test('Link：v7 原生写入允许自连接，派生给 link-self-connection warning', () => {
   const store = StructModelStore.from(baseDocument())
 
-  // v7 的 Link 两端引用 joint；同一坐标会被吸附成同一个 joint，写入口直接拒绝。
-  // 迁移前的 v6 文档允许同坐标 Link，派生会给 `link-self-connection` warning，
-  // 那条路径由 `derive-links.test.ts` 锁住。
-  const message = errorMessage(() =>
-    addLinkFromPositions(
-      store,
-      newLink({
+  // v7 的 Link 两端引用 joint；同一坐标会被吸附成同一个 joint。v6 旧文档正是
+  // 这种形状（迁移把同坐标端点合并成同一个 joint），所以写入口与迁移 / 派生
+  // 同口径：允许写入，由派生把"刚度贡献为零"作为 warning 报给用户。
+  const id = addLinkFromPositions(
+    store,
+    newLink({
+      positions: [
+        [6, 0, 4],
+        [6, 0, 4],
+      ],
+    }),
+  )
+  const link = store.memberV7(id)
+  assert.ok(link)
+  assert.equal(link.joints.length, 2)
+  assert.equal(link.joints[0], link.joints[1], '自连接 = 两端引用同一个 joint')
+
+  const result = store.derive()
+  assert.ok(
+    result.warnings.some((warning) => warning.code === 'link-self-connection'),
+    `自连接必须给 link-self-connection，实际 ${result.warnings.map((w) => w.code).join('、')}`,
+  )
+})
+
+test('Link：v6 文档里的同坐标自连接迁移后仍能打开（校验只给 warning）', () => {
+  // 回归：v6 允许同坐标 Link。迁移把两个坐标合并成同一个 joint（`joints:[x,x]`），
+  // 如果 v7 校验器把"重复 joint"判成 error，这类既有文档会**打不开**——而派生
+  // 明明能算（只给 link-self-connection warning）。这条测试锁住三处同口径。
+  const store = StructModelStore.from(
+    baseDocument([
+      {
+        id: 2,
         positions: [
           [6, 0, 4],
           [6, 0, 4],
         ],
-      }),
-    ),
+        stiffness: [0, 0, 1e6, 0, 0, 0],
+      },
+    ]),
   )
-  assert.match(message, /重复引用|在结点合并容差/)
-  assert.deepEqual(linksOf(store), [])
+  const link = store.membersV7().find((member) => member.kind === 'link')
+  assert.ok(link)
+  assert.equal(link.joints[0], link.joints[1], '迁移后两端的 joint 是同一个')
+  assert.ok(
+    store.derive().warnings.some((warning) => warning.code === 'link-self-connection'),
+    '派生仍要报告自连接刚度贡献为零',
+  )
+})
+
+test('Link：updateMemberV7 拒绝拼错的键（member-patch-unknown-field），文档不变', () => {
+  const store = StructModelStore.from(baseDocument())
+  const id = addLinkFromPositions(store, newLink())
+  const before = store.memberV7(id)
+  const commandsBefore = store.commands.size
+
+  // 类型层挡不住 HTTP / AI 送进来的断言过的 JSON；`sectoinId` 是典型拼写错误。
+  const message = errorMessage(() =>
+    store.updateMemberV7(id, { sectoinId: 2 } as unknown as MemberV7Patch),
+  )
+  assert.match(message, /member-patch-unknown-field/)
+  assert.match(message, /"sectoinId"/)
+  assert.deepEqual(store.memberV7(id), before, '被拒绝的补丁不得写入文档')
+  assert.equal(store.commands.size, commandsBefore, '被拒绝的补丁不占撤销步')
+
+  // 空白名称同样拒绝：清空名称必须用 null，不能靠一串空格。
+  const blankName = errorMessage(() => store.updateMemberV7(id, { name: '  ' }))
+  assert.match(blankName, /member-name-invalid/)
+  assert.deepEqual(store.memberV7(id), before)
 })
 
 test('Link：updateMemberV7 只改给出的字段（patch 语义），改坐标后重新校验，可撤销', () => {
