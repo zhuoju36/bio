@@ -7,7 +7,7 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  migrateV6ToV7,
+  documentV7FromV6Shape,
   runChecks,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -83,7 +83,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
     { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
-  // 夹具仍用 v6 坐标 / 支座写法，进产品前走一次真实迁移。
+  // 夹具仍用 v6 坐标 / 支座写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -148,7 +148,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
-  return migrateV6ToV7(document).document
+  return documentV7FromV6Shape(document).document
 }
 
 /**

@@ -20,8 +20,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { Joint, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import {
+  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { Joint, Point3, ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { addMemberFromCoords } from './test-support.ts'
@@ -30,7 +33,7 @@ const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
 /** 一根梁 (0,0,0)–(6,0,0)，可派生。 */
-function baseDocument(): ProjectDocument {
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -82,6 +85,11 @@ function isolatedJoints(store: StructModelStore): readonly Joint[] {
 /** 孤立结点的坐标（按 `joints` 文档顺序）。 */
 function isolatedCoords(store: StructModelStore): readonly Point3[] {
   return isolatedJoints(store).map((joint) => joint.coords)
+}
+
+/** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
 }
 
 test('addJoint：写入文档、返回 id，一次 undo 回到没有该结点（id 与水位线一起恢复）', () => {
@@ -159,7 +167,7 @@ test('removeJoint：仍被 Link / 刚性连接 / 编组引用时整条拒绝（�
   // v6 形状打开：`links` / `rigidLinks` / `groups.nodeRefs` 在打开时迁移到
   // 同一个 joint 身份上（迁移按坐标先到先得），正好用来验证 v7 的引用守卫。
   const store = StructModelStore.from({
-    ...baseDocument(),
+    ...baseDocumentV6(),
     nextId: 11,
     isolatedNodes: [point],
     links: [{ id: 8, positions: [point, [6, 3, 0]], stiffness: [0, 0, 1e6, 0, 0, 0] }],
@@ -325,7 +333,7 @@ test('documentV7 → from 往返保留无引用结点与 nextJointId（存盘/�
 test('isProjectDocument 之外的"最小模型"也能带 isolatedNodes（迁移成无引用 joint）', () => {
   const store = new StructModelStore({
     name: '最小模型',
-    members: baseDocument().members,
+    members: baseDocumentV6().members,
     frameSections: [SECTION],
     surfaceSections: [],
     materials: [C30],

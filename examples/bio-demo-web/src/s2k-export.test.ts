@@ -22,7 +22,7 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   createBuiltinSectionShapeRegistry,
-  migrateV6ToV7,
+  documentV7FromV6Shape,
   nodeKey,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -403,11 +403,11 @@ function makeDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
  * 同一份夹具的 **v7** 形状。
  *
  * 导出只接受 v7（joints 一等实体）；夹具仍按坐标写（可读性），经
- * `migrateV6ToV7` 做一次**数据迁移**——这与导出器内部"先投影 v6 再合并坐标"
- * 是两件事：迁移只发生在测试夹具边界，导出读到的就是真实的 joints 表。
+ * `documentV7FromV6Shape` 落成 v7——这与导出器内部"先投影 v6 再合并坐标"
+ * 是两件事：构造只发生在测试夹具边界，导出读到的就是真实的 joints 表。
  */
 function makeDocumentV7(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return migrateV6ToV7(makeDocument(overrides)).document
+  return documentV7FromV6Shape(makeDocument(overrides)).document
 }
 
 /* ───────────────────────────── 小工具 ───────────────────────────── */

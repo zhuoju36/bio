@@ -44,6 +44,7 @@ export * from './stress.ts'
 export * from './solvers.ts'
 export * from './document.ts'
 export {
+  documentV7FromV6Shape,
   migrateLegacyResponseSpectra,
   migrateProjectDocument,
   migrateV6ToV7,

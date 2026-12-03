@@ -24,8 +24,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, Point3, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import {
+  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, Point3, ProjectDocument, FrameSectionDef,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
 import { StructModelStore } from './store.ts'
@@ -64,7 +67,7 @@ const RIGID_LINK: DocumentRigidLink = {
  * 同坐标的孤立锚点迁移后并入端点 joint（v7 同一坐标只有一个身份），
  * 所以 (0,0,4) 上仍然是同一个 joint，`(9,9,9)` 是唯一无引用结点。
  */
-function baseDocument(): ProjectDocument {
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -186,6 +189,11 @@ function isolatedCoords(store: StructModelStore): readonly Point3[] {
     .map((joint) => joint.coords)
 }
 
+/** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
 test('moveJoint：四根共享节点的构件端点 + Link / 刚性连接一起平移，一步撤销', () => {
   const store = StructModelStore.from(baseDocument())
   const stepsBefore = store.commands.size
@@ -248,7 +256,7 @@ test('moveJoint：节点不存在 → 可操作错误（列出可用节点并指
 
 test('moveJoint：移动后产生零长度构件 → 整条拒绝并回滚（文档与撤销栈不变）', () => {
   const light: ProjectDocument = {
-    ...baseDocument(),
+    ...baseDocumentV6(),
     members: [
       {
         id: 1,
