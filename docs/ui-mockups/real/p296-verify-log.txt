@@ -47,7 +47,7 @@ PASS P331 云图禁用原因=请先运行验算
 PASS M2 真机 femrs 求解完成
 PASS P331 求解后「运行验算」解除禁用
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最大 D/C 0.8672
+PASS P331 运行成功 toast 摘要：钢结构设计首选项已保存 | 设计组「首层柱」已保存 | 设计覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失
 PASS P331 验算后「D/C 云图」解除禁用
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无钢结构标签（结果不占右栏）
@@ -86,7 +86,7 @@ PASS P331 「D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 steel-utilization provider：steel-utilization
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T23-55-12-829Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T23-58-44-696Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -183,7 +183,7 @@ PASS P331 云图禁用原因=请先运行验算
 PASS M2 真机 femrs 求解完成
 PASS P331 求解后「运行验算」解除禁用
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最大 D/C 0.8672
+PASS P331 运行成功 toast 摘要：钢结构设计首选项已保存 | 设计组「首层柱」已保存 | 设计覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失
 PASS P331 验算后「D/C 云图」解除禁用
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无钢结构标签（结果不占右栏）
@@ -222,7 +222,7 @@ PASS P331 「D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 steel-utilization provider：steel-utilization
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T23-55-12-829Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T23-58-44-696Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列

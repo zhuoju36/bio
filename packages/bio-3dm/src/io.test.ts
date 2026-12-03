@@ -880,3 +880,136 @@ test('P322 导入大小上限：超过 64 MiB 在 rhino3dm 解析前拒绝', () 
       error.message.includes('超过导入上限'),
   )
 })
+
+/* ─────────────────── P354：Embind 生命周期 / 异常输入 ─────────────────── */
+
+test('异常输入：非 Uint8Array / 空 / 负 byteLength / 超大 byteLength 在解析前拒绝', () => {
+  assert.throws(
+    () => import3dm('not bytes' as unknown as Uint8Array),
+    (error: unknown) =>
+      error instanceof Bio3dmError && error.code === 'bio-3dm-invalid' && /不是 Uint8Array/u.test(error.message),
+  )
+  assert.throws(
+    () => import3dm(new ArrayBuffer(8) as unknown as Uint8Array),
+    (error: unknown) =>
+      error instanceof Bio3dmError && error.code === 'bio-3dm-invalid' && /不是 Uint8Array/u.test(error.message),
+  )
+  assert.throws(
+    () => import3dm(new Uint8Array(0)),
+    (error: unknown) =>
+      error instanceof Bio3dmError && error.code === 'bio-3dm-invalid' && /为空/u.test(error.message),
+  )
+
+  // 伪造 TypedArray：instanceof 为真，但 byteLength 是负数。P322 在 glTF 遇到过
+  // 同类问题（`subarray(0, -1)` 会从尾部倒数）；这里必须在交给 wasm 前拒绝。
+  const negative = Object.create(Uint8Array.prototype) as Uint8Array
+  Object.defineProperty(negative, 'byteLength', { value: -1 })
+  assert.throws(
+    () => import3dm(negative),
+    (error: unknown) =>
+      error instanceof Bio3dmError &&
+      error.code === 'bio-3dm-invalid' &&
+      /byteLength/u.test(error.message) &&
+      /-1/u.test(error.message),
+  )
+
+  const fractional = Object.create(Uint8Array.prototype) as Uint8Array
+  Object.defineProperty(fractional, 'byteLength', { value: 1.5 })
+  assert.throws(
+    () => import3dm(fractional),
+    (error: unknown) => error instanceof Bio3dmError && /byteLength/u.test(error.message),
+  )
+
+  const huge = new Uint8Array(1)
+  Object.defineProperty(huge, 'byteLength', { value: BIO_3DM_MAX_IMPORT_BYTES + 1 })
+  assert.throws(
+    () => import3dm(huge),
+    (error: unknown) =>
+      error instanceof Bio3dmError &&
+      error.code === 'bio-3dm-invalid' &&
+      /超过导入上限/u.test(error.message),
+  )
+
+  const broken = Object.create(Uint8Array.prototype) as Uint8Array
+  Object.defineProperty(broken, 'byteLength', {
+    get() {
+      throw new TypeError('detached buffer')
+    },
+  })
+  assert.throws(
+    () => import3dm(broken),
+    (error: unknown) =>
+      error instanceof Bio3dmError && /无法读取 3dm 输入长度/u.test(error.message),
+  )
+})
+
+test('Embind 生命周期：导入/导出显式 delete 容器与几何，重复往返不累积句柄', () => {
+  type DeleteHook = (this: unknown, ...args: never[]) => void
+  const constructorNames = [
+    'File3dm',
+    'File3dmObject',
+    'File3dmObjectTable',
+    'File3dmLayerTable',
+    'File3dmSettings',
+    'Layer',
+    'ObjectAttributes',
+    'Point',
+    'LineCurve',
+    'NurbsCurve',
+    'Mesh',
+    'MeshVertexList',
+    'MeshFaceList',
+    'MeshNormalList',
+    'InstanceDefinition',
+    'InstanceReference',
+  ] as const
+  const rhinoAny = rhino as unknown as Record<
+    string,
+    { prototype?: { delete?: DeleteHook } } | undefined
+  >
+  const deleted = new Map<string, number>()
+  const originals = new Map<unknown, DeleteHook>()
+  for (const name of constructorNames) {
+    const ctor = rhinoAny[name]
+    const original = ctor?.prototype?.delete
+    if (ctor?.prototype === undefined || original === undefined) continue
+    originals.set(ctor.prototype, original)
+    ctor.prototype.delete = function (this: unknown, ...args: never[]): void {
+      deleted.set(name, (deleted.get(name) ?? 0) + 1)
+      original.apply(this, args)
+    }
+  }
+
+  try {
+    const firstBytes = buildMainFixture().toByteArray()
+    const imported = import3dm(firstBytes)
+    const exported = export3dm(imported.document)
+    // 再导入一次：覆盖从字节创建 File3dm 的路径；删除计数应继续增加。
+    const reimported = import3dm(exported.bytes)
+    assertValidDocument(reimported.document)
+
+    // 至少 3 个 File3dm（import / export / reimport），说明不是只删某一侧。
+    assert.ok((deleted.get('File3dm') ?? 0) >= 3, `File3dm delete 次数：${deleted.get('File3dm') ?? 0}`)
+    assert.ok((deleted.get('File3dmObject') ?? 0) >= 8, '对象表项必须逐个释放')
+    assert.ok((deleted.get('File3dmObjectTable') ?? 0) >= 3, '对象表包装必须释放')
+    assert.ok((deleted.get('File3dmLayerTable') ?? 0) >= 2, '图层表包装必须释放')
+    assert.ok((deleted.get('File3dmSettings') ?? 0) >= 2, 'settings 包装必须释放')
+    assert.ok((deleted.get('Layer') ?? 0) >= 2, '图层对象必须释放')
+    assert.ok((deleted.get('ObjectAttributes') ?? 0) >= 2, '属性对象必须释放')
+    assert.ok((deleted.get('LineCurve') ?? 0) >= 2, 'LineCurve 必须释放')
+    assert.ok((deleted.get('NurbsCurve') ?? 0) >= 4, '圆/椭圆 NURBS 必须释放')
+
+    // 再跑 5 次：如果句柄泄漏，wasm 堆会持续增长；这里至少验证删除次数线性增加且不抛错。
+    const before = deleted.get('File3dm') ?? 0
+    for (let index = 0; index < 5; index += 1) {
+      const roundTrip = import3dm(export3dm(reimported.document).bytes)
+      assertValidDocument(roundTrip.document)
+    }
+    const after = deleted.get('File3dm') ?? 0
+    assert.ok(after >= before + 10, `5 次往返至少释放 10 个 File3dm：${before} → ${after}`)
+  } finally {
+    for (const [prototype, original] of originals) {
+      ;(prototype as { delete?: DeleteHook }).delete = original
+    }
+  }
+})

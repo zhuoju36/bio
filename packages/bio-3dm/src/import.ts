@@ -56,6 +56,7 @@ import {
   toVec3,
 } from './basis.ts'
 import { readConicNurbs } from './conic.ts'
+import { EmbindDisposer } from './dispose.ts'
 import { rhino } from './rhino.ts'
 import { BIO_3DM_MAX_IMPORT_BYTES, Bio3dmError } from './types.ts'
 import type { Import3dmResult } from './types.ts'
@@ -154,10 +155,13 @@ function parentPathOf(fullPath: string): string | undefined {
   return fullPath.slice(0, cut)
 }
 
-function readLayerRecords(table: File3dmLayerTable): LayerRecord[] {
+function readLayerRecords(
+  table: File3dmLayerTable,
+  disposer: EmbindDisposer,
+): LayerRecord[] {
   const records: LayerRecord[] = []
   for (let index = 0; index < table.count; index += 1) {
-    const layer = table.get(index)
+    const layer = disposer.track(table.get(index))
     const color = hexFromColor(layer.color)
     const name = typeof layer.name === 'string' ? layer.name : ''
     const fullPath = typeof layer.fullPath === 'string' ? layer.fullPath : name
@@ -177,8 +181,12 @@ function readLayerRecords(table: File3dmLayerTable): LayerRecord[] {
   return records
 }
 
-function importLayers(file: File3dm, warnings: string[]): ImportedLayers {
-  const records = readLayerRecords(file.layers())
+function importLayers(
+  file: File3dm,
+  warnings: string[],
+  disposer: EmbindDisposer,
+): ImportedLayers {
+  const records = readLayerRecords(disposer.track(file.layers()), disposer)
   if (records.length === 0) {
     // 3dm 允许没有图层表（空文件/某些导出器）：给默认层，让文档保持合法。
     const layer: LayerDef = {
@@ -511,10 +519,11 @@ function importNurbsCurve(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
+  disposer: EmbindDisposer,
 ): void {
   // 1) 自己/OpenNURBS 的整圆/整椭圆：9 点有理二次，先认它（圆的 tryGetCircle
   //    对椭圆也会给一个“近似圆”，所以必须在 tryGetCircle 之前）。
-  const conic = readConicNurbs(curve)
+  const conic = readConicNurbs(curve, disposer)
   if (conic !== undefined) {
     if (conic.isCircle) {
       pushCircle(context, conic.center, conic.normal, conic.majorRadius, layerId, style)
@@ -534,7 +543,7 @@ function importNurbsCurve(
   }
 
   // 2) 精确圆/弧（外部 Rhino 曲线常见）。
-  const circle = asCircle(curve.tryGetCircle())
+  const circle = asCircle(disposer.track(curve.tryGetCircle()))
   if (circle !== undefined && circle.isValid) {
     const center = scaledPoint(context, circle.center)
     const normal = toVec3(circle.normal)
@@ -545,13 +554,13 @@ function importNurbsCurve(
     }
   }
 
-  const arc = asArc(curve.tryGetArc())
+  const arc = asArc(disposer.track(curve.tryGetArc()))
   if (arc !== undefined && arc.isValid) {
     if (pushArcFromArc(context, arc, layerId, style, description)) return
   }
 
   // 3) 能精确表示为折线的 NURBS（degree 1）按折线导入，几何不近似。
-  const polyline = asPolyline(curve.tryGetPolyline())
+  const polyline = asPolyline(disposer.track(curve.tryGetPolyline()))
   if (polyline !== undefined && polyline.count >= 2) {
     const coordinates: Vec3[] = []
     for (let index = 0; index < polyline.count; index += 1) {
@@ -568,7 +577,7 @@ function importNurbsCurve(
 
   // 4) 其余 NURBS：控制点当 fitPoints 保存。这不是原曲线（经过控制点的样条
   //    与原 NURBS 形状不同），必须告警。
-  const points = curve.points()
+  const points = disposer.track(curve.points())
   const coordinates: Vec3[] = []
   for (let index = 0; index < points.count; index += 1) {
     const point = scaledPoint(context, points.get(index))
@@ -584,8 +593,12 @@ function importNurbsCurve(
   )
 }
 
-function readMeshNormals(mesh: Mesh, vertexCount: number): Float32Array | undefined {
-  const normals = mesh.normals()
+function readMeshNormals(
+  mesh: Mesh,
+  vertexCount: number,
+  disposer: EmbindDisposer,
+): Float32Array | undefined {
+  const normals = disposer.track(mesh.normals())
   if (normals.count !== vertexCount) return undefined
   const result = new Float32Array(vertexCount * 3)
   for (let index = 0; index < vertexCount; index += 1) {
@@ -616,9 +629,10 @@ function importMesh(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
+  disposer: EmbindDisposer,
 ): void {
-  const vertices = mesh.vertices()
-  const faces = mesh.faces()
+  const vertices = disposer.track(mesh.vertices())
+  const faces = disposer.track(mesh.faces())
   const vertexCount = vertices.count
   if (vertexCount < 3 || faces.count < 1) {
     context.warnings.push(`${description} 没有有效顶点/面，已跳过`)
@@ -672,7 +686,7 @@ function importMesh(
   if (quadCount > 0) {
     context.warnings.push(`${description} 有 ${quadCount} 个四边形面，已按 (a,b,c)+(a,c,d) 三角化`)
   }
-  const normals = readMeshNormals(mesh, vertexCount)
+  const normals = readMeshNormals(mesh, vertexCount, disposer)
   const encoded = encodeMesh(positions, Uint32Array.from(indices), normals)
   const id = nextObjectId(context, 'mesh')
   context.objects.push(
@@ -688,6 +702,7 @@ function importGeometry(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
+  disposer: EmbindDisposer,
 ): void {
   if (geometry instanceof rhino.Point) {
     const position = scaledPoint(context, geometry.location)
@@ -736,7 +751,7 @@ function importGeometry(
     return
   }
   if (geometry instanceof rhino.ArcCurve) {
-    const arc = geometry.arc()
+    const arc = disposer.track(geometry.arc())
     if (!arc.isValid) {
       context.warnings.push(`${description} 的弧参数无效，已跳过`)
       return
@@ -750,11 +765,11 @@ function importGeometry(
     return
   }
   if (geometry instanceof rhino.NurbsCurve) {
-    importNurbsCurve(context, geometry, layerId, style, description)
+    importNurbsCurve(context, geometry, layerId, style, description, disposer)
     return
   }
   if (geometry instanceof rhino.Mesh) {
-    importMesh(context, geometry, layerId, style, description)
+    importMesh(context, geometry, layerId, style, description, disposer)
     return
   }
   const typeName = geometry.constructor.name
@@ -945,6 +960,7 @@ function importInstanceReference(
   style: GeoStyle | undefined,
   definitionIdByGuid: ReadonlyMap<string, GeoObjectId>,
   description: string,
+  disposer: EmbindDisposer,
 ): void {
   const definitionId = definitionIdByGuid.get(reference.parentIdefId)
   if (definitionId === undefined) {
@@ -953,7 +969,10 @@ function importInstanceReference(
     )
     return
   }
-  const transform = decomposeInstanceTransform(reference.xform, context.metersPerUnit)
+  const transform = decomposeInstanceTransform(
+    disposer.track(reference.xform),
+    context.metersPerUnit,
+  )
   if (transform === undefined) {
     context.warnings.push(
       `${description} 的变换不是“平移 + 绕 Z 旋转 + 三轴缩放”（可能是剪切/绕任意轴旋转/镜像），` +
@@ -977,14 +996,18 @@ function importInstanceReference(
 }
 
 /** 读 3dm 实例定义表：返回原始记录（几何在第二阶段导入）。 */
-function readDefinitionRecords(file: File3dm, warnings: string[]): ImportedDefinition[] {
-  const table = file.instanceDefinitions()
+function readDefinitionRecords(
+  file: File3dm,
+  warnings: string[],
+  disposer: EmbindDisposer,
+): ImportedDefinition[] {
+  const table = disposer.track(file.instanceDefinitions())
   const records: ImportedDefinition[] = []
   const usedNames = new Set<string>()
   for (let index = 0; index < table.count; index += 1) {
     let definition: InstanceDefinition
     try {
-      definition = table.get(index)
+      definition = disposer.track(table.get(index))
     } catch (error) {
       warnings.push(`第 ${index + 1} 个块定义读取失败（${messageOf(error)}），已跳过`)
       continue
@@ -1030,8 +1053,10 @@ function importBlocks(
   file: File3dm,
   context: ImportContext,
   warnings: string[],
+  disposer: EmbindDisposer,
 ): ImportedBlocks {
-  const records = readDefinitionRecords(file, warnings)
+  const records = readDefinitionRecords(file, warnings, disposer)
+  const objectTable = disposer.track(file.objects())
   const definitionIdByGuid = new Map<string, GeoObjectId>()
   for (const record of records) {
     // 定义占用 block 计数器；成功与否都不回收编号（与删除不回收同口径）。
@@ -1043,7 +1068,7 @@ function importBlocks(
     const child = childImportContext(context)
     const description = `块定义「${record.name}」（${record.guid}）`
     for (const objectId of record.objectIds) {
-      const found = file.objects().findId(objectId)
+      const found = disposer.track(objectTable.findId(objectId))
       if (found === undefined) {
         warnings.push(`${description} 引用的局部对象 ${objectId} 不在对象表中，已跳过`)
         continue
@@ -1051,8 +1076,8 @@ function importBlocks(
       let geometry: GeometryBase | null = null
       let attributes: ObjectAttributes
       try {
-        geometry = found.geometry()
-        attributes = found.attributes()
+        geometry = disposer.track(found.geometry())
+        attributes = disposer.track(found.attributes())
       } catch (error) {
         warnings.push(`${description} 的局部对象 ${objectId} 读取失败（${messageOf(error)}），已跳过`)
         continue
@@ -1071,10 +1096,18 @@ function importBlocks(
           style,
           definitionIdByGuid,
           `${description} 的嵌套实例 ${objectId}`,
+          disposer,
         )
         continue
       }
-      importGeometry(child, geometry, layerId, style, `${description} 的局部对象 ${objectId}`)
+      importGeometry(
+        child,
+        geometry,
+        layerId,
+        style,
+        `${description} 的局部对象 ${objectId}`,
+        disposer,
+      )
     }
     record.objects = child.objects
     const firstLayer = child.objects[0]?.layerId
@@ -1129,19 +1162,46 @@ function importBlocks(
 
 /** 读取一个 3dm 字节串并转成 ArchDocument v2。 */
 export function import3dm(bytes: Uint8Array): Import3dmResult {
-  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
-    throw new Bio3dmError('bio-3dm-invalid', '3dm 输入为空或不是 Uint8Array')
+  if (!(bytes instanceof Uint8Array)) {
+    throw new Bio3dmError('bio-3dm-invalid', '3dm 输入不是 Uint8Array')
   }
-  if (bytes.byteLength > BIO_3DM_MAX_IMPORT_BYTES) {
+  // P354：负/非整数 byteLength 只可能来自被伪造的 TypedArray（P322 在 glTF 已
+  // 遇到同类问题：`subarray(0, -1)` 会从尾部倒数）。解析前拒绝，不交给 wasm。
+  let byteLength: number
+  try {
+    byteLength = bytes.byteLength
+  } catch (error) {
+    throw new Bio3dmError('bio-3dm-invalid', `无法读取 3dm 输入长度：${messageOf(error)}`)
+  }
+  if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
     throw new Bio3dmError(
       'bio-3dm-invalid',
-      `3dm 文件 ${bytes.byteLength} B 超过导入上限 ${BIO_3DM_MAX_IMPORT_BYTES} B（64 MiB）；` +
+      `3dm 输入的 byteLength 必须是非负整数，实际 ${String(byteLength)}`,
+    )
+  }
+  if (byteLength === 0) {
+    throw new Bio3dmError('bio-3dm-invalid', '3dm 输入为空')
+  }
+  if (byteLength > BIO_3DM_MAX_IMPORT_BYTES) {
+    throw new Bio3dmError(
+      'bio-3dm-invalid',
+      `3dm 文件 ${byteLength} B 超过导入上限 ${BIO_3DM_MAX_IMPORT_BYTES} B（64 MiB）；` +
         '请先精简模型或分块导出/导入',
     )
   }
+  const disposer = new EmbindDisposer()
+  try {
+    return importBytes(bytes, disposer)
+  } finally {
+    // 成功/失败/半途异常都要释放 wasm 堆上的句柄。
+    disposer.dispose()
+  }
+}
+
+function importBytes(bytes: Uint8Array, disposer: EmbindDisposer): Import3dmResult {
   let file: File3dm | null = null
   try {
-    file = rhino.File3dm.fromByteArray(bytes)
+    file = disposer.track(rhino.File3dm.fromByteArray(bytes))
   } catch (error) {
     throw new Bio3dmError('bio-3dm-invalid', `解析 3dm 失败：${messageOf(error)}`)
   }
@@ -1150,14 +1210,14 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
   }
 
   const warnings: string[] = []
-  const unit = unitScaleOf(rhino, file.settings().modelUnitSystem)
+  const unit = unitScaleOf(rhino, disposer.track(file.settings()).modelUnitSystem)
   if (!unit.recognized) {
     warnings.push('无法识别 3dm 模型单位，按米处理（坐标未换算）')
   } else if (!unit.isMeter) {
     warnings.push(`3dm 模型单位为 ${unit.label}，已把坐标换算为米（ArchDocument 只支持 m）`)
   }
 
-  const importedLayers = importLayers(file, warnings)
+  const importedLayers = importLayers(file, warnings, disposer)
   const context: ImportContext = {
     warnings,
     metersPerUnit: unit.metersPerUnit,
@@ -1178,9 +1238,9 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
   }
 
   // 块定义先导入：顶层实例要引用它们，嵌套定义也要按 3dm 里的 guid 建映射。
-  const blocks = importBlocks(file, context, warnings)
+  const blocks = importBlocks(file, context, warnings, disposer)
 
-  const table = file.objects()
+  const table = disposer.track(file.objects())
   interface ReadObject {
     readonly index: number
     readonly description: string
@@ -1190,12 +1250,12 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
   const readObjects: ReadObject[] = []
   for (let index = 0; index < table.count; index += 1) {
     const description = `第 ${index + 1} 个对象`
-    const object = table.get(index)
+    const object = disposer.track(table.get(index))
     let geometry: GeometryBase | null = null
     let attributes: ObjectAttributes
     try {
-      geometry = object.geometry()
-      attributes = object.attributes()
+      geometry = disposer.track(object.geometry())
+      attributes = disposer.track(object.attributes())
     } catch (error) {
       warnings.push(`${description} 读取失败（${messageOf(error)}），已跳过`)
       continue
@@ -1242,10 +1302,11 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
         style,
         blocks.definitionIdByGuid,
         record.description,
+        disposer,
       )
       continue
     }
-    importGeometry(context, record.geometry, layerId, style, record.description)
+    importGeometry(context, record.geometry, layerId, style, record.description, disposer)
   }
 
   const document: ArchDocument = {

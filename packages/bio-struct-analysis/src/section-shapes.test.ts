@@ -498,6 +498,24 @@ test('polygon：给出壁厚 t 时按闭口薄壁 J 计算，并可据此表达�
   close(section.J, 4 * 0.18 ** 2 * 0.01 / 1.8, 1e-14, '闭口薄壁 J')
 })
 
+test('polygon：自交/重复顶点显式失败；首尾闭合点先去重', () => {
+  // 8 字形：两条非相邻边在中心交叉，格林公式会把重叠区域按代数重数计入。
+  assert.throws(
+    () => computed('polygon', {}, [[0, 0], [1, 1], [1, 0], [0, 1]]),
+    /自交|相交/u,
+  )
+  // 非相邻顶点重合（第 4 点回到第 2 点）：与自交同样没有唯一的截面定义。
+  assert.throws(
+    () => computed('polygon', {}, [[0, 0], [1, 0], [1, 1], [1, 0]]),
+    /自交|重复点/u,
+  )
+  // 首尾重复只是闭合标记，不是自交：去重后按三角形正常计算。
+  const closed = computed('polygon', {}, [[0, 0], [1, 0], [1, 1], [0, 0]])
+  const open = computed('polygon', {}, [[0, 0], [1, 0], [1, 1]])
+  close(closed.A, open.A, 1e-15, '重复闭合点不影响面积')
+  close(closed.Iu, open.Iu, 1e-15, '重复闭合点不影响惯性矩')
+})
+
 test('polygon：轮廓缺失/点太少/退化时显式失败', () => {
   assert.throws(() => computed('polygon', {}), /至少 3 个轮廓点/u)
   assert.throws(
