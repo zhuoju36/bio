@@ -23,6 +23,7 @@ import { buildSelectedResult } from '@building-in-one/bio-plugin-struct-workbenc
 import { createWorkbenchStore, STRUCT_EVENTS } from '@building-in-one/bio-plugin-struct-workbench/client/store.js'
 
 import { STRUCT_EVENT_NAMES, createStructWorkbenchSource } from '../public/struct-workbench-bridge.js'
+import { buildWorkspace } from './model.ts'
 import { buildStructSnapshot } from './struct-snapshot.ts'
 import type { StructSnapshot } from './struct-snapshot.ts'
 import {
@@ -385,7 +386,7 @@ test('桥：reset() 先清空、reload() 再装新快照，面板不会停留在
 
     // 新工作区已打开：reload() 之后面板拿到新文档。
     current = snapshotWith({
-      document: { ...portalFrameDocument(), name: '悬臂梁' },
+      document: { ...buildWorkspace('portal-frame').documentV7, name: '悬臂梁' },
       run: undefined,
       stale: false,
       checks: undefined,

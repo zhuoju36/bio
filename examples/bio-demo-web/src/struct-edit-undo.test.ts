@@ -19,7 +19,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -48,7 +48,7 @@ function createWorkbench(): StructWorkbench {
 function hostOpen(
   workbench: StructWorkbench,
   session: DocumentSession,
-  document: ProjectDocument,
+  document: ProjectDocument | ProjectDocumentV7,
 ): void {
   const previous = readWorkbenchDocument({ structAnalysis: workbench })
   const attempt = openRequest(
