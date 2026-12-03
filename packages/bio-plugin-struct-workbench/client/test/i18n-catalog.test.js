@@ -168,3 +168,23 @@ test('荷载三入口：命令标题 / 类型名中英成对，旧「线荷载 /
   assert.equal(workbenchMessages['en-US']['workbench.line-load'], 'Frame load')
   assert.equal(workbenchMessages['en-US']['workbench.area-load'], 'Surface load')
 })
+
+test('P14：S2K 命令标题改成「导入S2K / 导出S2K」，中英同步且不再写 SAP2000', () => {
+  const pairs = [
+    ['workbench.file.importS2k', '导入S2K', 'Import S2K'],
+    ['workbench.file.exportS2k', '导出S2K', 'Export S2K'],
+  ]
+  for (const [key, zh, en] of pairs) {
+    assert.equal(workbenchMessages['zh-CN'][key], zh, `${key} 中文`)
+    assert.equal(workbenchMessages['en-US'][key], en, `${key} 英文`)
+    assert.doesNotMatch(workbenchMessages['zh-CN'][key], /SAP2000/)
+    assert.doesNotMatch(workbenchMessages['en-US'][key], /SAP2000/)
+  }
+})
+
+test('P14：面显示「半透」词条中英成对，设置说明也提到半透', () => {
+  assert.equal(structMessages['zh-CN']['struct.surface.translucent'], '半透')
+  assert.equal(structMessages['en-US']['struct.surface.translucent'], 'Translucent')
+  assert.match(structMessages['zh-CN']['struct.settings.surfaceModeHelp'], /半透/)
+  assert.match(structMessages['en-US']['struct.settings.surfaceModeHelp'], /translucent/i)
+})

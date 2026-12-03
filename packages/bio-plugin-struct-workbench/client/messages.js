@@ -257,7 +257,7 @@ export const workbenchMessages = {
     'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接 / {faces} 块面',
 
     // ── SAP2000 .s2k 导入（P7.17，ADR-0053）───────────────────────────
-    'workbench.file.importS2k': '导入 SAP2000 (.s2k)',
+    'workbench.file.importS2k': '导入S2K',
     'workbench.file.action.importS2k': '导入 SAP2000',
     'workbench.s2k.title': '导入 SAP2000 (.s2k)',
     'workbench.s2k.choose': '选择 .s2k 文件…',
@@ -306,7 +306,7 @@ export const workbenchMessages = {
 
     // ── DXF 导出（P6.4，ADR-0037）─────────────────────────────────────
     'workbench.file.exportDxf': '导出 DXF',
-    'workbench.file.exportS2k': '导出 SAP2000',
+    'workbench.file.exportS2k': '导出S2K',
     'workbench.file.action.exportS2k': '导出 SAP2000',
     'workbench.file.action.exportDxf': '导出 DXF',
     'workbench.dxfExport.title': '导出 DXF（结构模型 → 二维图纸）',
@@ -2911,7 +2911,7 @@ export const workbenchMessages = {
     'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links / {faces} surfaces', // needs-review
 
     // ── SAP2000 .s2k import (P7.17, ADR-0053) ─────────────────────────
-    'workbench.file.importS2k': 'Import SAP2000 (.s2k)', // needs-review
+    'workbench.file.importS2k': 'Import S2K', // needs-review
     'workbench.file.action.importS2k': 'Import SAP2000', // needs-review
     'workbench.s2k.title': 'Import SAP2000 (.s2k)', // needs-review
     'workbench.s2k.choose': 'Choose a .s2k file…', // needs-review
@@ -2960,7 +2960,7 @@ export const workbenchMessages = {
 
     // ── DXF export (P6.4, ADR-0037) ───────────────────────────────────
     'workbench.file.exportDxf': 'Export DXF', // needs-review
-    'workbench.file.exportS2k': 'Export SAP2000', // needs-review
+    'workbench.file.exportS2k': 'Export S2K', // needs-review
     'workbench.file.action.exportS2k': 'Export SAP2000', // needs-review
     'workbench.file.action.exportDxf': 'Export DXF', // needs-review
     'workbench.dxfExport.title': 'Export DXF (structural model → 2D drawing)', // needs-review

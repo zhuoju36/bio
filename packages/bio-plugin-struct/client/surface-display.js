@@ -13,15 +13,50 @@
  */
 import { vertexColorsForValues } from './deformation-contour.js'
 
-/** 允许的面显示模式；顺序即视图菜单里的顺序（线框在前 = 默认）。 */
-export const SURFACE_DISPLAY_MODES = Object.freeze(['wire', 'filled', 'solid', 'hidden'])
+/**
+ * 允许的面显示模式；顺序即视图菜单里的顺序（线框在前 = 默认）。
+ *
+ * P14：`translucent` 插在 `wire` 与 `filled` 之间——它是"填充面但半透明"，
+ * 让用户能同时看见板/墙背后的框架与构件，又保留面的三角形轮廓；线框（只看
+ * 轮廓）与填充（不透明）都没有这个能力，所以单独成一档，而不是给填充加
+ * 一个开关（模式必须互斥，勾选态才唯一）。
+ */
+export const SURFACE_DISPLAY_MODES = Object.freeze([
+  'wire',
+  'translucent',
+  'filled',
+  'solid',
+  'hidden',
+])
 
 /** 默认面显示模式：线框，与 P157 之前的外观一致。 */
 export const DEFAULT_SURFACE_DISPLAY_MODE = 'wire'
 
+/**
+ * 半透模式的面材质参数（视口 `palette.translucentPlate` 用它创建 three 材质，
+ * 单元测试直接断言这份参数）。
+ *
+ * `depthWrite:false`：半透明三角形不写深度，后排面/框架才不会因为"先画的
+ * 半透面写了深度"被挡掉；`DoubleSide` 与填充/实体一致（从下方看板也不能消失）。
+ * 0.45 与变形图填充面的 0.55 接近但不相同：半透是**几何显示**，要能看见背后
+ * 的框架线，但不能淡到像线框。
+ */
+export const TRANSLUCENT_SURFACE_MATERIAL = Object.freeze({
+  transparent: true,
+  opacity: 0.45,
+  depthWrite: false,
+  side: 'double',
+})
+
 /** `value` 是否是合法面显示模式。 */
 export function isSurfaceDisplayMode(value) {
-  return value === 'wire' || value === 'filled' || value === 'solid' || value === 'hidden'
+  return (
+    value === 'wire' ||
+    value === 'translucent' ||
+    value === 'filled' ||
+    value === 'solid' ||
+    value === 'hidden'
+  )
 }
 
 /**
@@ -33,10 +68,12 @@ export function isSurfaceDisplayMode(value) {
  * 棱柱），所以"填充"会莫名其妙显示厚度。
  *
  * @param {unknown} mode
- * @returns {'wire'|'filled'|'solid'|'hidden'}
+ * @returns {'wire'|'translucent'|'filled'|'solid'|'hidden'}
  */
 export function surfaceDisplayPath(mode) {
-  return mode === 'filled' || mode === 'solid' || mode === 'hidden' ? mode : 'wire'
+  return mode === 'translucent' || mode === 'filled' || mode === 'solid' || mode === 'hidden'
+    ? mode
+    : 'wire'
 }
 
 /** 正有限数的一半；其它值按 0。 */

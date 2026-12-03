@@ -111,7 +111,7 @@ export const displaySettings = {
       },
     })
     surfaceSelect.element.title =
-      '线框只画板/墙轮廓；填充画平面（不显示厚度）；实体按板厚挤出；隐藏不画面，数据仍在。'
+      '线框只画板/墙轮廓；半透画半透明平面；填充画不透明平面（不显示厚度）；实体按板厚挤出；隐藏不画面，数据仍在。'
     handles.push(surfaceSelect)
     const surface = FormRow({
       label: t('struct.settings.surfaceMode'),
