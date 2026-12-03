@@ -49,6 +49,7 @@ import type {
   FrameSectionDef,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -363,7 +364,7 @@ export function validateProjectName(raw: unknown): string {
  * `formatVersion` / `units` / `conventions` / `nextId` / `analysisConfig` 等
  * 一套必填字段，手写清单必然随 schema 漂移。这里**不**自己发 guid 之外的身份。
  */
-export function createEmptyProjectDocument(name: string): ProjectDocument {
+export function createEmptyProjectDocument(name: string): ProjectDocumentV7 {
   const material: MaterialDef = {
     id: 1,
     name: 'C30',
@@ -384,7 +385,7 @@ export function createEmptyProjectDocument(name: string): ProjectDocument {
     frameSections: [section],
     surfaceSections: [],
     materials: [material],
-  }).snapshot()
+  }).documentV7()
 }
 
 /** 写项目文件（内容已是完整 JSON 文本）。失败统一转成可操作错误。 */

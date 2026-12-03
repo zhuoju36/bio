@@ -96,18 +96,17 @@ import {
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
-  DocumentMember,
-  LoadPattern,
+  Joint,
+  LoadPatternV7,
   MaterialDef,
   Point3,
-  ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SurfaceSectionDef,
-  Support,
   SurfaceLoad,
 } from '@building-in-one/bio-struct-analysis'
 
-import type { StructModelStore } from './store.ts'
+import type { MemberV7Definition, StructModelStore } from './store.ts'
 
 /**
  * 结点索引容差（米）。
@@ -620,7 +619,7 @@ function distinctQuantized(values: readonly number[]): number {
  * 与写入无关（纯函数），预演与生成都调它。`document` 只读，用于判断
  * "哪些首层柱脚已经有支座"（同结点不允许两个支座，重复生成时必须跳过）。
  */
-function planFrame(document: ProjectDocument, config: ValidatedOptions): FramePlan {
+function planFrame(document: ProjectDocumentV7, config: ValidatedOptions): FramePlan {
   const nx = config.xs.length
   const ny = config.ys.length
   const levels = config.zs.length
@@ -683,36 +682,36 @@ function planFrame(document: ProjectDocument, config: ValidatedOptions): FramePl
 /* ─────────────────────────── 缺省定义解析 ─────────────────────────── */
 
 /** 按名字找材料；同名多条时取第一条（文档校验会报重名）。 */
-function findMaterial(document: ProjectDocument, name: string): MaterialDef | undefined {
+function findMaterial(document: ProjectDocumentV7, name: string): MaterialDef | undefined {
   return document.materials.find((material) => material.name === name)
 }
 
 /** 按名字找框架截面；同名多条时取第一条（文档校验会报重名）。 */
-function findFrameSection(document: ProjectDocument, name: string): FrameSectionDef | undefined {
+function findFrameSection(document: ProjectDocumentV7, name: string): FrameSectionDef | undefined {
   return document.frameSections.find((section) => section.name === name)
 }
 
 /** 按名字找面截面；同名多条时取第一条（文档校验会报重名）。 */
 function findSurfaceSection(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   name: string,
 ): SurfaceSectionDef | undefined {
   return document.surfaceSections.find((section) => section.name === name)
 }
 
 /** 按名字找荷载样式；同名多条时取第一条。 */
-function findPattern(document: ProjectDocument, name: string): LoadPattern | undefined {
+function findPattern(document: ProjectDocumentV7, name: string): LoadPatternV7 | undefined {
   return document.patterns.find((pattern) => pattern.name === name)
 }
 
 /** 按名字找荷载工况；同名多条时取第一条（派生会报 `loadcase-duplicate`）。 */
-function findCase(document: ProjectDocument, name: string): DocumentLoadCase | undefined {
+function findCase(document: ProjectDocumentV7, name: string): DocumentLoadCase | undefined {
   return document.loadCases.find((loadCase) => loadCase.name === name)
 }
 
 /** 按名字找荷载组合；同名多条时取第一条（结果按组合名索引）。 */
 function findCombination(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   name: string,
 ): DocumentLoadCombination | undefined {
   return document.loadCombinations.find((combination) => combination.name === name)
@@ -767,7 +766,7 @@ function createPlan<T extends { readonly id: number }>(
 }
 
 /** 解析材料：同名复用，缺省名不存在时新建，自定义名不存在时报错。 */
-function planMaterial(document: ProjectDocument, name: string): DefinitionPlan<MaterialDef> {
+function planMaterial(document: ProjectDocumentV7, name: string): DefinitionPlan<MaterialDef> {
   const existing = findMaterial(document, name)
   if (existing !== undefined) {
     let note: string | undefined
@@ -802,7 +801,7 @@ function planMaterial(document: ProjectDocument, name: string): DefinitionPlan<M
  * 同名复用，缺省名不存在时新建，自定义名不存在时报错。
  */
 function planFrameSection(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   name: string,
   role: 'column' | 'beam',
 ): DefinitionPlan<FrameSectionDef> {
@@ -847,7 +846,7 @@ function slabSectionName(thickness: number): string {
  * "面截面"，不会被复用——那正是 ADR-0045 要消灭的混用。
  */
 function planSlabSection(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   thickness: number,
 ): DefinitionPlan<SurfaceSectionDef> {
   const name = slabSectionName(thickness)
@@ -885,7 +884,7 @@ function planSlabSection(
  */
 interface LoadLayerPlan {
   /** 要追加荷载的已有样式；`undefined` 表示新建。 */
-  readonly existingPattern: LoadPattern | undefined
+  readonly existingPattern: LoadPatternV7 | undefined
   readonly caseName: string
   readonly existingCase: DocumentLoadCase | undefined
   readonly combinationName: string
@@ -903,7 +902,7 @@ interface LoadLayerPlan {
  * 组合则绝不修改、只在 notes 里说明它是否包含本次工况。
  */
 function planLoadLayer(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   config: ValidatedOptions,
 ): LoadLayerPlan | undefined {
   if (!config.wantSlabs || config.floorDead === undefined) return undefined
@@ -933,26 +932,14 @@ function planLoadLayer(
  * （`support-target-duplicate`），重复生成同一轴网时必须**跳过**已有支座，
  * 而不是让整次生成失败。畸形支座（缺 target / 悬空构件）跳过，交给校验器报告。
  */
-function occupiedSupportNodes(document: ProjectDocument): ReadonlySet<string> {
+function occupiedSupportNodes(document: ProjectDocumentV7): ReadonlySet<string> {
   const keys = new Set<string>()
   if (document.supports.length === 0) return keys
-  const byId = new Map<number, DocumentMember>()
-  for (const member of document.members) byId.set(member.id, member)
-
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
   for (const support of document.supports) {
-    const target: unknown = support.target
-    if (typeof target !== 'object' || target === null) continue
-    const record = target as Record<string, unknown>
-    if (record['kind'] !== 'member-end') continue
-    const end = record['end']
-    if (end !== 'i' && end !== 'j') continue
-    const memberId = record['member']
-    if (typeof memberId !== 'number' || !Number.isInteger(memberId)) continue
-    const member = byId.get(memberId)
-    if (member === undefined) continue
-    const point = end === 'i' ? member.points[0] : member.points[member.points.length - 1]
-    if (point === undefined) continue
-    keys.add(nodeKey(point, NODE_SNAP_TOLERANCE))
+    const joint = jointById.get(support.joint)
+    if (joint === undefined) continue
+    keys.add(nodeKey(joint.coords, NODE_SNAP_TOLERANCE))
   }
   return keys
 }
@@ -973,7 +960,7 @@ export function generateFrame(
   options: FrameGenerationOptions,
 ): FrameGenerationReport {
   const config = validateOptions(options)
-  const document = store.snapshot()
+  const document = store.documentV7()
   const plan = planFrame(document, config)
   const notes: string[] = []
   /**
@@ -1069,7 +1056,17 @@ export function generateFrame(
     const nodeAt = (i: number, j: number, k: number): Point3 =>
       requireAt(nodes, (i * ny + j) * levels + k, 'nodes')
 
-    const definitions: Omit<DocumentMember, 'id'>[] = []
+    /**
+     * 先按**坐标**建计划，再一次性把坐标换成 joint 引用。
+     *
+     * 生成器不知道文档里已有结点的编号（同一坐标可能是用户画过的构件端点），
+     * 所以几何先以坐标表达，交给 `addJoints` 按容差复用 / 新建，最后才写构件。
+     * 这样"重复生成"不会把已有结点挪成新身份。
+     */
+    const specs: {
+      readonly base: Omit<MemberV7Definition, 'joints'>
+      readonly points: readonly Point3[]
+    }[] = []
 
     // 柱：从第 k 层楼面到第 k+1 层楼面（首层柱脚在 baseElevation）。
     if (config.wantColumns) {
@@ -1079,11 +1076,9 @@ export function generateFrame(
       for (let k = 0; k < config.storyCount; k++) {
         for (let j = 0; j < ny; j++) {
           for (let i = 0; i < nx; i++) {
-            definitions.push({
-              kind: 'frame',
+            specs.push({
+              base: { kind: 'frame', sectionId: columnSectionId, materialId },
               points: [nodeAt(i, j, k), nodeAt(i, j, k + 1)],
-              sectionId: columnSectionId,
-              materialId,
             })
           }
         }
@@ -1098,11 +1093,9 @@ export function generateFrame(
       for (let k = 1; k < levels; k++) {
         for (let j = 0; j < ny; j++) {
           for (let i = 0; i < nx - 1; i++) {
-            definitions.push({
-              kind: 'frame',
+            specs.push({
+              base: { kind: 'frame', sectionId: beamSectionId, materialId },
               points: [nodeAt(i, j, k), nodeAt(i + 1, j, k)],
-              sectionId: beamSectionId,
-              materialId,
             })
           }
         }
@@ -1110,19 +1103,16 @@ export function generateFrame(
       for (let k = 1; k < levels; k++) {
         for (let j = 0; j < ny - 1; j++) {
           for (let i = 0; i < nx; i++) {
-            definitions.push({
-              kind: 'frame',
+            specs.push({
+              base: { kind: 'frame', sectionId: beamSectionId, materialId },
               points: [nodeAt(i, j, k), nodeAt(i, j + 1, k)],
-              sectionId: beamSectionId,
-              materialId,
             })
           }
         }
       }
     }
 
-    // 楼板：每层每跨一块。角点顺序 1→2→3→4 沿周边，points 取对角 0→2
-    // （与 DocumentMember.corners / points 的契约一致）。
+    // 楼板：每层每跨一块。角点顺序 1→2→3→4 沿周边（v7 的 joints 顺序即原 corners）。
     if (config.wantSlabs) {
       if (slabSectionId === undefined) {
         throw new Error('生成规则框架的内部错误：want.slabs 为 true 却没有面截面。')
@@ -1134,20 +1124,47 @@ export function generateFrame(
             const c1 = nodeAt(i + 1, j, k)
             const c2 = nodeAt(i + 1, j + 1, k)
             const c3 = nodeAt(i, j + 1, k)
-            definitions.push({
-              kind: 'surface',
-              points: [c0, c2],
-              corners: [c0, c1, c2, c3],
-              sectionId: slabSectionId,
-              materialId,
+            specs.push({
+              base: { kind: 'surface', sectionId: slabSectionId, materialId },
+              points: [c0, c1, c2, c3],
             })
           }
         }
       }
     }
 
+    // 用到的坐标去重后一次建点（snap 缺省 true：复用文档里同一坐标的已有 joint）。
+    const usedPoints: Point3[] = []
+    const usedKeys = new Set<string>()
+    for (const spec of specs) {
+      for (const point of spec.points) {
+        const key = nodeKey(point)
+        if (usedKeys.has(key)) continue
+        usedKeys.add(key)
+        usedPoints.push(point)
+      }
+    }
+    const createdJoints: readonly Joint[] = editable.addJoints(usedPoints)
+    const jointIdByKey = new Map(
+      createdJoints.map((joint) => [nodeKey(joint.coords), joint.id] as const),
+    )
+    const jointIdAt = (point: Point3): number => {
+      const id = jointIdByKey.get(nodeKey(point))
+      if (id === undefined) {
+        throw new Error(
+          '生成规则框架的内部错误：结点创建结果里找不到刚写入的坐标；' +
+            '这是 addJoints 与生成循环不一致，请报告。',
+        )
+      }
+      return id
+    }
+    const definitions: MemberV7Definition[] = specs.map((spec) => ({
+      ...spec.base,
+      joints: spec.points.map(jointIdAt),
+    }))
+
     // 一次批量写入：一条命令、一次撤销步；refresh=false 把派生留到下一次 derive()。
-    const memberIds = editable.addMembers(definitions, { refresh: false })
+    const memberIds = editable.addMembersV7(definitions, { refresh: false })
     if (memberIds.length !== plan.members) {
       throw new Error(
         `生成规则框架的内部错误：预演 ${plan.members} 根构件、实际写入 ${memberIds.length} 根。` +
@@ -1158,17 +1175,10 @@ export function generateFrame(
     report.slabs = plan.slabs
 
     if (config.wantSupports) {
-      if (plan.baseColumns.length > 0) {
-        const supportDefinitions: Omit<Support, 'id'>[] = plan.baseColumns.map((slot) => ({
-          target: {
-            kind: 'member-end',
-            // 柱按 k → j → i 顺序写入，首层（k=0）第 (j, i) 根的数组下标是 j·nx + i。
-            member: requireAt(memberIds, slot.j * nx + slot.i, 'memberIds'),
-            end: 'i',
-          },
-          preset: 'fixed',
-        }))
-        report.supports = editable.addSupports(supportDefinitions).length
+      for (const slot of plan.baseColumns) {
+        // 支座锚在柱脚 joint 上（v7）：用生成时建好的坐标 → joint 映射定位。
+        editable.addSupportV7({ joint: jointIdAt(slot.point), preset: 'fixed' })
+        report.supports += 1
       }
       const skipped = nx * ny - plan.supports
       if (skipped > 0) {
@@ -1299,7 +1309,7 @@ export function generateFrame(
  * 它们与荷载样式常常同名（缺省都叫 `恒载`）。
  */
 export function previewFrameGeneration(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   options: FrameGenerationOptions,
 ): FrameGenerationPreview {
   const config = validateOptions(options)

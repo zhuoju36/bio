@@ -140,6 +140,7 @@ import { responseSpectrumDefinitionIssues } from './response-spectra.ts'
 // 端部释放的写法/机构规则必须与 IR 校验、派生**同一份实现**：
 // 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
 import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
+import { toV6View } from './migrate-document.ts'
 import {
   SURFACE_MODELING_PLANARITY_TOLERANCE,
   SURFACE_SOLVER_PLANARITY_TOLERANCE,
@@ -162,7 +163,7 @@ import {
   isValidPrincipalAngle,
 } from './section-shapes.ts'
 import type { SectionParamSpec } from './section-shapes.ts'
-import type { StructSpecializationRegistry } from './specialization.ts'
+import { StructSpecializationRegistry } from './specialization.ts'
 
 /**
  * 内置形状注册表（只用于校验）。
@@ -9613,3 +9614,57 @@ export function validateProjectDocumentV7(
 
 /** v7 构件种类清单（拼进消息；只在运行期读取，避免消息里手写漏一种）。 */
 const MEMBER_KIND_LIST = MEMBER_KINDS_V7.join(' / ')
+
+
+/**
+ * **打开路径**的文档校验：接 v6 / v7 两种文档，返回全部问题，本身不抛异常。
+ *
+ * 为什么需要它（而不是让调用方分别挑校验器）：
+ *  - v7 校验器覆盖 joints / 拓扑 / 引用完整性；材料、截面、荷载、工况、组合等
+ *    **内容层**规则仍只有 v6 实现。打开一份 v7 文档时两个都要跑，否则"v7 直接
+ *    读盘"会绕开一半校验。
+ *  - v6 → v6 的投影（{@link toV6View}）只在**打开这个数据边界**发生一次；它是
+ *    校验用的内部投影，不是显示 / 编辑路径，也不从包公开出口导出（测试走
+ *    `test-only` 子路径）。
+ *  - 合并后按 signature 去重：同一处错误两个校验器都会报，不能让 issue 数翻倍。
+ *
+ * @param document 已通过 `assertOpenable` 的 v6 / v7 文档（运行时仍可能是畸形对象，
+ *                 本函数对畸形输入"报问题并继续"，不抛 TypeError）。
+ */
+export function validateDocumentForOpen(
+  document: ProjectDocument | ProjectDocumentV7,
+): readonly DocumentIssue[] {
+  if ((document as { readonly formatVersion?: unknown }).formatVersion !== FORMAT_VERSION_V7) {
+    return validateProjectDocument(document as ProjectDocument, {
+      specializations: new StructSpecializationRegistry(),
+    }).issues
+  }
+  const v7 = document as ProjectDocumentV7
+  const issues: DocumentIssue[] = [...validateProjectDocumentV7(v7).issues]
+  const seen = new Set(issues.map(issueSignature))
+  const viewIssues: DocumentIssue[] = []
+  let view: ProjectDocument
+  try {
+    view = toV6View(v7, { onIssue: (issue) => viewIssues.push(issue) })
+  } catch {
+    // 投影失败（畸形 v7）：v7 校验器已经给出了问题，不再二次爆炸。
+    return issues
+  }
+  for (const issue of [
+    ...viewIssues,
+    ...validateProjectDocument(view, {
+      specializations: new StructSpecializationRegistry(),
+    }).issues,
+  ]) {
+    const key = issueSignature(issue)
+    if (seen.has(key)) continue
+    seen.add(key)
+    issues.push(issue)
+  }
+  return issues
+}
+
+/** 校验问题的稳定签名（去重：v7 与 v6 两个校验器会报同一处内容错误）。 */
+function issueSignature(issue: DocumentIssue): string {
+  return `${issue.code}\u0000${String(issue.subject ?? '')}\u0000${issue.message}`
+}
