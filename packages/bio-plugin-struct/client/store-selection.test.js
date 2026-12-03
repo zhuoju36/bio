@@ -128,27 +128,6 @@ test('normalizeSelectionIds / mergeSelectionIds 是纯函数（不改入参）',
   assert.deepEqual(normalizeSelectionIds(null), [])
 })
 
-test('setPointerProfile：合法值落地并持久化，非法值/重复值不 emit', () => {
-  const original = store.pointerProfile
-  const events = []
-  const unsubscribe = store.subscribe(() => events.push(store.pointerProfile))
-  try {
-    store.setPointerProfile('sap')
-    assert.equal(store.pointerProfile, 'sap')
-    assert.equal(events.length, 1)
-
-    store.setPointerProfile('sap')
-    assert.equal(events.length, 1, '同一值重复设置不 emit')
-
-    store.setPointerProfile('autocad')
-    assert.equal(store.pointerProfile, 'sap', '非法 profile 被忽略')
-    assert.equal(events.length, 1)
-  } finally {
-    store.pointerProfile = original
-    unsubscribe()
-  }
-})
-
 test('selectLink：连接占据主选中、清空构件/结点集合，并随广播派发 links', () => {
   reset()
   store.selectMany({ members: [2, 4], nodes: [9] }, { mode: 'replace' })

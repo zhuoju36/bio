@@ -46,7 +46,6 @@ import {
 } from './result-step.js'
 import { createDefaultDisplayPersistence } from './persist.js'
 import { isColorMode } from './model-color.js'
-import { isPointerProfile } from './pointer-profile.js'
 import {
   getResultColorProvider,
   listResultColorProviders,
@@ -298,11 +297,6 @@ export const store = {
    */
   selectedIsolatedNode: null,
   /**
-   * 鼠标交互 profile：`'rhino'`（默认：左键拖拽=框选、右键拖=旋转）/
-   * `'sap'`（旧方案：左键拖=旋转）。本地界面偏好，见 `persist.js`。
-   */
-  pointerProfile: storedDisplay.pointerProfile,
-  /**
    * 结果页/求解用的当前工况（`/api/solve` 的 `cases` / 时程键）。
    *
    * **不是**荷载显示工况：荷载页读写 `previewCaseName`（P308 用户裁决），
@@ -533,6 +527,19 @@ export const store = {
   documentToken: 0,
   /** 每次读几何自增；旧 `/api/state` 响应回来时据此丢弃（同上，只作用于几何）。 */
   geometryToken: 0,
+  /**
+   * 几何刷新的**单飞** promise：显式调用与 SSE 广播在同一拍里到达时共享
+   * 同一个 `/api/state` 请求与同一轮视口重建（P358：批量删除只重建一次）。
+   */
+  geometryRefreshInFlight: null,
+  /**
+   * 几何刷新的**合并窗口**：`scheduleGeometryRefresh()` 把 24 ms 内的多次触发
+   * 合并成一次。SSE 的 `document-changed` 与命令自己的显式刷新通常相隔几毫秒，
+   * 不合并就会读两次 `/api/state`、重建模型两次。
+   */
+  geometryRefreshTimer: 0,
+  /** 合并窗口内共享的 promise（`null` = 没有待执行）。 */
+  geometryRefreshScheduled: null,
   /** 每个工作区各自记住截面覆写：`{ [workspaceId]: { [memberId]: section } }` */
   sectionsByWorkspace: {},
   /**
@@ -779,6 +786,18 @@ export const store = {
    * `struct/document-changed`（SSE）自己刷新，但画布的节点/构件来自
    * `/api/state`，走的是另一条通道——不重拉就会"树里多了构件、画布没有"。
    *
+   * ## 单飞 + 合并（P358）
+   *
+   * 一次编辑会同时触发两路刷新：命令自己的显式 `await store.refreshGeometry()`
+   * 与 SSE `document-changed` → `bio:struct-geometry-changed`。两路都读
+   * `/api/state` 时，画布会重建两遍；批量删除尤其要避免"每个触发都重建"。
+   * 这里做两层合并：
+   *  - 已有在飞请求 → 直接复用它（`geometryRefreshInFlight`）；
+   *  - `scheduleGeometryRefresh()` 在 24 ms 窗口内共享一次（给 SSE 与命令
+   *    错开几毫秒到达的场景）。
+   *
+   * 合并的是**读**，不是写：每次读都发生在编辑之后，读到的仍是最新文档。
+   *
    * ## 为什么不直接 `openWorkspace()`（那会重算）
    *
    * 编辑不自动重算（ADR-0017 §一）：新画的构件可能还没连上结构，一重算就是
@@ -791,7 +810,49 @@ export const store = {
    *
    * @returns {Promise<boolean>} 是否真的更新了（工作区在请求期间被切走时为 false）
    */
-  async refreshGeometry() {
+  refreshGeometry() {
+    // 注意不能写成 `async`：async 会把 `return run` 再包一层 promise，
+    // 两次调用就不是同一个对象了（单飞断言会失败，调用方也没法靠同一性去重）。
+    if (this.geometryRefreshInFlight !== null) return this.geometryRefreshInFlight
+    const run = this.refreshGeometryNow().finally(() => {
+      // 只清自己：合并窗口里新起的请求不能被旧请求的收尾误清。
+      if (this.geometryRefreshInFlight === run) this.geometryRefreshInFlight = null
+    })
+    this.geometryRefreshInFlight = run
+    return run
+  },
+
+  /**
+   * 合并窗口版的几何刷新：`delayMs` 内的多次调用只读一次 `/api/state`。
+   *
+   * 与 {@link refreshGeometry} 的关系：本方法先等待一个很短的窗口，再走单飞
+   * 请求。SSE 事件与命令的显式刷新通常相隔几毫秒，窗口把两路并成一路。
+   *
+   * @param {number} [delayMs=24] 合并窗口（毫秒）；非法值回落 24
+   * @returns {Promise<boolean>}
+   */
+  scheduleGeometryRefresh(delayMs = 24) {
+    if (this.geometryRefreshScheduled !== null) return this.geometryRefreshScheduled
+    const windowMs =
+      typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 24
+    const scheduled = new Promise((resolveRefresh) => {
+      this.geometryRefreshTimer = setTimeout(() => {
+        this.geometryRefreshTimer = 0
+        this.geometryRefreshScheduled = null
+        this.refreshGeometry().then(resolveRefresh, () => resolveRefresh(false))
+      }, windowMs)
+    })
+    this.geometryRefreshScheduled = scheduled
+    return scheduled
+  },
+
+  /**
+   * 立即重新读一遍几何（不含单飞/合并）：只给 {@link refreshGeometry} 用。
+   * 外部一律走 `refreshGeometry()` 或 `scheduleGeometryRefresh()`。
+   *
+   * @returns {Promise<boolean>}
+   */
+  async refreshGeometryNow() {
     const workspaceId = this.workspaceId
     if (typeof workspaceId !== 'string' || workspaceId === '') return false
     try {
@@ -1442,20 +1503,6 @@ export const store = {
     this.setColorMode(Boolean(value) ? 'group' : 'default')
   },
 
-  /**
-   * 切换鼠标交互 profile（Rhino / SAP 习惯）。
-   *
-   * 非法值直接忽略（不写坏偏好）；同一值重复设置不 emit——设置下拉与
-   * 未来快捷键都会调它，重复刷新整个视口没有意义。
-   */
-  setPointerProfile(profile) {
-    if (!isPointerProfile(profile)) return
-    if (this.pointerProfile === profile) return
-    this.pointerProfile = profile
-    this.persistDisplay()
-    this.emit()
-  },
-
   /** 把当前显示偏好写进 `localStorage`（写失败静默：偏好不是数据）。 */
   persistDisplay() {
     displayPersistence.save({
@@ -1472,7 +1519,6 @@ export const store = {
       showSupports: this.showSupports,
       showGrid: this.showGrid,
       colorMode: this.colorMode,
-      pointerProfile: this.pointerProfile,
       deformationScaleMode: this.deformationScaleMode,
       scale: this.scale,
       previewCaseName: this.previewCaseName,
@@ -2502,7 +2548,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   // 广播：**只重拉 `/api/state`**，不重新求解。否则树里已是新轴、画布上的
   // 三轴箭头要等下次打开工作区才出现。
   window.addEventListener(GEOMETRY_CHANGED_EVENT, () => {
-    store.refreshGeometry().catch((error) => {
+    // 合并窗口：这次广播与命令自己的显式刷新通常只隔几毫秒，只读一次
+    // `/api/state`、只重建一次模型（P358）。
+    store.scheduleGeometryRefresh().catch((error) => {
       console.error('[bio-demo] 几何变化后刷新视口失败', error)
     })
   })

@@ -1,28 +1,37 @@
 /**
- * 鼠标交互 profile（Rhino 习惯 / 旧 SAP 习惯）的**纯决策层**。
+ * 结构视口的鼠标映射（**纯决策层**，与 CAD3D 视口同一套手感）。
  *
  * 为什么单独一层：视口 `viewport.js` 依赖 three 与 `/vendor/jsm/**`，Node 测试
- * import 不了；而"哪个键在什么修饰键下旋转/平移/缩放、拖多远才算框选、
- * 框选是窗口还是交叉"全是**决策**，必须能在无浏览器环境里被钉住。视口只做
- * 两件事：把这里返回的动作名换成 `THREE.MOUSE.*` 常量、把事件坐标喂进来。
+ * import 不了；而"哪个键旋转/平移/缩放、拖多远才算框选、框选是窗口还是交叉"
+ * 全是**决策**，必须能在无浏览器环境里被钉住。视口只做两件事：把这里返回的
+ * 动作名换成 `THREE.MOUSE.*` 常量、把事件坐标喂进来。
  *
- * ## 两个 profile
+ * ## 映射以 `bio-plugin-cad3d` 为准（用户裁决：三维建模专业习惯）
  *
- * | 操作 | `rhino`（默认，Rhino 习惯） | `sap`（旧方案，保留） |
- * |---|---|---|
- * | 左键点击 | 拾取（点空白清空） | 拾取 |
- * | 左键拖拽 | **框选**（不旋转） | 旋转 |
- * | 左键 + Shift | 追加选择 | 平移（沿用旧映射） |
- * | 滚轮 | 缩放 | 缩放 |
- * | 右键拖 | 旋转 | 无（右键=菜单） |
- * | 右键拖 + Shift | 平移 | 无 |
- * | 右键拖 + Ctrl | 缩放（dolly） | 无 |
- * | 中键拖 | 平移 | 平移 |
- * | 右键点击（不拖） | 上下文菜单 | 上下文菜单 |
+ * | 操作 | 行为 |
+ * |---|---|
+ * | 左键点击 | 拾取（点空白清空选择） |
+ * | 左键拖拽 | **框选**（左→右窗口，右→左交叉） |
+ * | 左键 + Shift | 追加选择 |
+ * | 左键 + Ctrl/Meta | 切换选择 |
+ * | 滚轮 | 缩放（`zoomSpeed = 0.9`） |
+ * | 中键拖 | 平移 |
+ * | 中键拖 + Shift/Ctrl/Meta | 旋转（OrbitControls 的修饰键互换） |
+ * | 右键拖 | **旋转** |
+ * | 右键拖 + Shift/Ctrl/Meta | 平移（OrbitControls 的修饰键互换） |
+ * | 右键点击（不拖） | 上下文菜单 |
+ * | 单指触摸 | 旋转 |
+ * | 双指触摸 | 缩放 + 平移 |
+ * | 阻尼 | 关闭（松手即停） |
+ *
+ * 这张表与 `packages/bio-plugin-cad3d/client/viewport.js` 的
+ * `controls.mouseButtons = { LEFT: null, MIDDLE: PAN, RIGHT: ROTATE }`、
+ * `enableDamping = false`、`screenSpacePanning = true`、`zoomSpeed = 0.9`
+ * **逐项一致**；`controls.test.js` 有一条源码级对照测试，改一边会红。
  *
  * ## 返回值为什么是"动作名"而不是 three 常量
  *
- * `mouseButtonsFor` 返回 `'rotate' | 'pan' | 'dolly' | null`。视口把它映射成
+ * `orbitMouseButtons` 返回 `'rotate' | 'pan' | 'dolly' | null`。视口把它映射成
  * `THREE.MOUSE.*` 写进 `controls.mouseButtons`。这样本模块不需要 import three，
  * 测试也不会因为 three 的打包形态（ESM/CJS）而跑不起来。
  *
@@ -33,67 +42,32 @@
  *  - `mouseButtons.X = ROTATE` 且按住 Shift/Ctrl/Meta → **实际平移**；
  *  - `mouseButtons.X = PAN` 且按住 Shift/Ctrl/Meta → **实际旋转**。
  *
- * 所以"右键拖 + Shift 要平移"不能把 RIGHT 设成 PAN（那样会变成旋转），
- * 必须设成 ROTATE，让 OrbitControls 自己换成平移。`mouseButtonsFor` 返回的是
- * **最终要写进 `controls.mouseButtons` 的值**，这个互换已经算在里面。
+ * 所以映射表里**不按修饰键换动作**：RIGHT 恒为 ROTATE，由 OrbitControls 自己
+ * 把 Shift/Ctrl/Meta 换成平移。这与 CAD3D 完全一致（它在
+ * `pointerdown` 时也只读这一份固定映射）。绘制态是唯一例外：左键归点画、
+ * 右键取消绘制，都不该同时抢相机。
  */
 
-/** 允许的 profile；顺序即设置下拉里的顺序（Rhino 在前 = 默认）。 */
-export const POINTER_PROFILES = Object.freeze(['rhino', 'sap'])
-
-/** 默认 profile：用户要求"完全参考 Rhino，左键拖拽留给框选"。 */
-export const DEFAULT_POINTER_PROFILE = 'rhino'
-
-/** `value` 是否是合法 profile。 */
-export function isPointerProfile(value) {
-  return value === 'rhino' || value === 'sap'
-}
-
 /**
- * profile + 修饰键 → 要写进 `OrbitControls.mouseButtons` 的动作名。
+ * 结构视口的鼠标映射：绘制态 + 默认态 → 要写进 `OrbitControls.mouseButtons` 的动作名。
  *
- * `null` = 该键不做任何相机操作（左键留给拾取/框选，右键留给菜单）。
+ * `drawing` 为真时左键归点画、右键归"取消绘制"，两者都不抢相机；中键保持平移。
+ * 修饰键**故意不参与**：Shift/Ctrl/Meta 的语义由 OrbitControls 自己互换
+ * （RIGHT=ROTATE + Shift → 平移），这样与 CAD3D 的固定映射逐项一致。
  *
- * @param {unknown} profile 未知值按默认 `rhino` 处理（坏偏好不能把左键弄丢）
- * @param {{ shift?: boolean, ctrl?: boolean, meta?: boolean, drawing?: boolean }} [modifiers]
+ * @param {{ drawing?: boolean } | null | undefined} [state]
  * @returns {{ LEFT: 'rotate'|'pan'|'dolly'|null,
  *             MIDDLE: 'rotate'|'pan'|'dolly'|null,
  *             RIGHT: 'rotate'|'pan'|'dolly'|null }}
  */
-export function mouseButtonsFor(profile, modifiers = {}) {
-  const source = modifiers !== null && typeof modifiers === 'object' ? modifiers : {}
-  const shift = source.shift === true
-  const ctrl = source.ctrl === true
-  const meta = source.meta === true
-  const drawing = source.drawing === true
-
-  // Ctrl 与 Meta 同义：macOS 上习惯用 Command。两者都按"缩放/切换选择"处理。
-  const accel = ctrl || meta
-
-  // 绘制态优先：左键归点画（状态机在 draw.js），相机一律不抢。
-  // 右键也置空：绘制时右键语义是"取消绘制"，不该同时转视角。
-  if (drawing) {
+export function orbitMouseButtons(state = {}) {
+  const source = state !== null && typeof state === 'object' ? state : {}
+  // 绘制态优先：左键归点画（状态机在 draw.js），右键语义是"取消绘制"。
+  if (source.drawing === true) {
     return { LEFT: null, MIDDLE: 'pan', RIGHT: null }
   }
-
-  if (profile === 'sap') {
-    // 旧方案逐字保留：Shift+左键原本就把 LEFT 改成 PAN。
-    // （OrbitControls 会再把它换成旋转，这是既有行为，本任务不改旧手感。）
-    return {
-      LEFT: shift ? 'pan' : 'rotate',
-      MIDDLE: 'pan',
-      RIGHT: null,
-    }
-  }
-
-  // rhino（默认）：左键恒不做相机操作——点击拾取、拖拽框选。
-  // 右键：Ctrl/Meta = dolly（缩放）；裸右键 = 旋转；Shift+右键也要写 ROTATE，
-  // 由 OrbitControls 的"ROTATE + Shift → 平移"规则换成平移（见文件头）。
-  return {
-    LEFT: null,
-    MIDDLE: 'pan',
-    RIGHT: accel ? 'dolly' : 'rotate',
-  }
+  // 默认态与 CAD3D 同款：左键留给拾取/框选；中键平移；右键旋转。
+  return { LEFT: null, MIDDLE: 'pan', RIGHT: 'rotate' }
 }
 
 /**

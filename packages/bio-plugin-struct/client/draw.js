@@ -124,6 +124,64 @@ export function distance3(a, b) {
 }
 
 /**
+ * 确认对话框里的"终点"：**没改长度就原样返回吸附到的端点**。
+ *
+ * 为什么这条必须单独成一个决策函数：对话框的长度输入框会预填
+ * `length.toFixed(3)`（毫米级显示），若提交时一律按该字符串沿方向重算终点，
+ * 一个 6.1234 m 的吸附端点会变成 6.123 m——与既有结点差 0.4 mm，
+ * 大于派生结点容差（`NODE_SNAP_TOLERANCE = 1e-6 m`），于是**新建出一个重合
+ * 结点**、支座也不再落在同一个分析结点上。用户从支座节点画框架到另一节点
+ * 时看到的就是"节点数多了、支座没继承"。
+ *
+ * 因此：
+ *  - `edited !== true`（用户没碰长度框）→ 直接用 `end`，保吸附精度；
+ *  - 用户改了长度 → 那是有意移动终点，按 `start → end` 方向重算；
+ *  - 改完又改回原值时（差值在浮点噪声内）仍按原端点处理。
+ *
+ * @param {{
+ *   start?: unknown, end?: unknown,
+ *   length?: unknown,        // 长度输入框的**原始字符串**（Number(...) 解析）
+ *   edited?: boolean,        // 用户是否真的编辑过长度框
+ *   tolerance?: number,      // 判定"改回原值"的浮点容差（米）
+ * }} [input]
+ * @returns {{ point: number[] } | { error: string }}
+ */
+export function resolveMemberEnd(input = {}) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const start = normalizePoint(source.start)
+  const end = normalizePoint(source.end)
+  if (start === undefined || end === undefined) {
+    return { error: t('struct.viewport.member.zero-length') }
+  }
+  const current = distance3(start, end)
+  if (!(current > 1e-6)) {
+    return { error: t('struct.viewport.member.zero-length') }
+  }
+  const tolerance =
+    typeof source.tolerance === 'number' &&
+    Number.isFinite(source.tolerance) &&
+    source.tolerance >= 0
+      ? source.tolerance
+      : 1e-9
+  if (source.edited !== true) {
+    return { point: [end[0], end[1], end[2]] }
+  }
+  const raw = Number(source.length)
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return { error: t('struct.viewport.member.length-positive') }
+  }
+  // "改过又改回原值"：按原端点处理，别把吸附精度丢掉。
+  if (Math.abs(raw - current) <= tolerance) {
+    return { point: [end[0], end[1], end[2]] }
+  }
+  const direction = [end[0] - start[0], end[1] - start[1], end[2] - start[2]]
+  const unit = direction.map((value) => value / current)
+  return {
+    point: [start[0] + unit[0] * raw, start[1] + unit[1] * raw, start[2] + unit[2] * raw],
+  }
+}
+
+/**
  * 收集吸附候选。
  *
  * @param {{

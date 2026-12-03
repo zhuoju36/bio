@@ -1,4 +1,4 @@
-PASS 演示服务就绪（自动空闲端口）：port=36983
+PASS 演示服务就绪（自动空闲端口）：port=43955
 PASS profile = arch-scheme
 PASS 能力 cad3d = true
 PASS API 造 3 条小文档直线：["cv-1","cv-2","cv-3"]
@@ -15,8 +15,8 @@ PASS 分块数 1–8：4
 PASS 每块一个 LineSegments（segmentObjects = chunks）：{"segmentObjects":4,"chunks":4}
 PASS 尚无点合批：0
 PASS 拾取代理已建立：60
-PASS WebGL 真机渲染发生了 draw call：16
-PASS 1003 条曲线的单帧 draw call ≤ 40（合批后）：16
+PASS WebGL 真机渲染发生了 draw call：15
+PASS 1003 条曲线的单帧 draw call ≤ 40（合批后）：15
 截图 p295-01-batched-curves.png
 PASS 选中不触发整层重建（fullRebuildCount 不变）：6 → 6
 PASS 选中走快路径（selectionRefreshCount 增长）：4 → 5
@@ -25,16 +25,16 @@ PASS 多选只重写 2 条曲线的颜色：2
 PASS 多选状态 = 2：["cv-1","cv-2"]
 PASS 框选调用成功："window"
 PASS 框选命中曲线：1003
-PASS 选中后 Gumball 可见且有中心：{"x":784,"y":434.50000000000006}
-PASS Gumball 三轴落点存在：{"x":{"x":844.6414538111497,"y":464.7092122692101},"y":{"x":837.0083027179207,"y":408.0933265415582},"z":{"x":784,"y":361.1293599727302}}
-PASS 曲线端点可投影到页面坐标：{"x":577.0641950588159,"y":434.33506021667523}
-PASS 点选命中曲线 id：{"id":"cv-5","kind":"polyline","distance":1604.6349496042042}
+PASS 选中后 Gumball 可见且有中心：{"x":784.0000000000002,"y":434.49999999999983}
+PASS Gumball 三轴落点存在：{"x":{"x":844.6414538111499,"y":464.7092122692099},"y":{"x":837.008302717921,"y":408.09332654155804},"z":{"x":784.0000000000002,"y":361.1293599727299}}
+PASS 曲线端点可投影到页面坐标：{"x":577.0641950588158,"y":434.33506021667495}
+PASS 点选命中曲线 id：{"id":"cv-5","kind":"polyline","distance":1604.6349496042035}
 PASS 端点捕捉仍可用（snapProbe 有候选）："endpoint"
 PASS 捕捉候选含端点：["endpoint","endpoint","midpoint","endpoint"]
 PASS API 锁定图层 → 200：200
 PASS 锁定不重建几何（planReused=true）：true
 PASS 锁定只走一次覆盖层重建（不是每次选择）：6 → 7
-PASS 锁定对象可点中但返回 locked:true：{"id":"cv-5","kind":"polyline","distance":1604.6349496042042,"locked":true}
+PASS 锁定对象可点中但返回 locked:true：{"id":"cv-5","kind":"polyline","distance":1604.634949604203,"locked":true}
 PASS API 解锁图层 → 200：200
 PASS 解锁同样复用几何（planReused=true）
 PASS 隐藏后可见曲线数减少：1002
@@ -46,8 +46,8 @@ PASS 撤销后文档对象数仍为 1003：1003
 PASS 脚本创建 300 个文档点 → 200：200
 PASS 点合批点数 = 300：300
 PASS 文档点合并为 ≤4 个 Points：2
-PASS 文档点可投影：{"x":574.386141008737,"y":417.8825284087618}
-PASS 点合批后仍按点优先级命中（反查 id 属于文档点）：{"id":"pt-2","kind":"point","distance":1586.4490113766901}
+PASS 文档点可投影：{"x":574.3861410087363,"y":417.88252840876146}
+PASS 点合批后仍按点优先级命中（反查 id 属于文档点）：{"id":"pt-2","kind":"point","distance":1586.4490113766858}
 PASS 相机变化不触发覆盖层重建：13 → 13
 PASS 相机变化分块数不变：6 → 6
 截图 p295-02-top-view.png

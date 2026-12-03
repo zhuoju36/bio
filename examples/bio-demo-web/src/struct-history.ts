@@ -23,7 +23,8 @@
  * | 点画一根构件 / 拖一个支座 | 1 个请求 | 1 |
  * | 对话框"应用" | 1 个请求（多字段） | 1 |
  * | 轴网生成 | generate + open | 1（记在 open：它才是替换文档的那一步） |
- * | 多选 3 根构件批量删除 / 批量改释放 | N 个请求（服务端只有单实体端点） | **1**：N 个请求带同一个 `historyGroup`，只有第一次压快照 |
+ * | 多选 3 根构件批量删除 | **1** 个 `batch-remove` 请求（P358） | 1 |
+ * | 批量改释放（暂无批量端点） | N 个请求带同一个 `historyGroup` | **1**：只有第一次压快照 |
  *
  * 批量的合并是**协作式**的：客户端在一次用户动作开始时生成一个随机
  * `historyGroup`，该动作引发的每个请求都带上它（请求体字段，HTTP 层不解释，
@@ -557,6 +558,13 @@ export function describeOperation(
           ? record['updates']
           : []
       return ids.length === 0 ? '批量指定构件属性' : `批量指定 ${ids.length} 个构件属性`
+    }
+    // P358 批量删除：一条请求 = 一条事务 = 一步撤销，标签写清"删了几根"。
+    // 不再用 `historyGroup` 合并 N 个单根请求（那 N 个请求每根都会触发一次
+    // 视口重建）；这里的条目数就是实际删除数。
+    case '/api/struct/members/batch-remove': {
+      const ids = Array.isArray(record?.['ids']) ? record['ids'] : []
+      return ids.length === 0 ? '批量删除构件' : `批量删除 ${ids.length} 个构件`
     }
     case '/api/struct/nodes':
       return nodesLabel(action, record)

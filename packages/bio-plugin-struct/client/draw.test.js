@@ -33,6 +33,7 @@ import {
   leftButtonOverride,
   moveDrawCursor,
   normalizePoint,
+  resolveMemberEnd,
   rubberBand,
   sameNodeKey,
   snapDrawPoint,
@@ -220,6 +221,61 @@ test('构件两步点击：第一次进 awaiting-end，第二次进 confirming �
   assert.deepEqual(second.effect.end, [3, 0, 4])
   assert.equal(isConfirming(second.state), true)
   assert.equal(second.state.start[0], 0, '确认时不能丢起点')
+})
+
+/**
+ * 端点精度：对话框预填的是毫米级显示字符串（`toFixed(3)`），**没编辑长度时
+ * 必须原样返回吸附端点**，否则 6.1234 m 的既有结点会被 6.123 推离 1e-6 m
+ * 容差，画完变成重合结点、支座不继承（P358 问题 2 的根因）。
+ */
+test('resolveMemberEnd：没编辑长度 → 原样返回吸附端点（保住既有结点复用）', () => {
+  const end = [6.1234, 0, 3.6]
+  const resolved = resolveMemberEnd({
+    start: [0, 0, 0],
+    end,
+    length: '6.123', // 对话框预填的毫米级字符串
+    edited: false,
+  })
+  assert.deepEqual(resolved.point, end)
+  assert.equal(resolved.point[0], 6.1234, '不能被 toFixed(3) 的显示值改写')
+  // 缺省 edited 也按"没编辑"处理（调用方忘了传不能反而破坏精度）。
+  assert.deepEqual(
+    resolveMemberEnd({ start: [0, 0, 0], end, length: '6.123' }).point,
+    end,
+  )
+})
+
+test('resolveMemberEnd：编辑过长度 → 沿方向重算；改回原值仍用原端点', () => {
+  const start = [0, 0, 0]
+  const end = [6.1234, 0, 0]
+  const longer = resolveMemberEnd({ start, end, length: '7', edited: true })
+  close(longer.point[0], 7)
+  close(longer.point[1], 0)
+  close(longer.point[2], 0)
+  // 用户把长度改回原值（对话框显示 6.123）：差值 4e-4 大于容差 → 按 6.123 重算，
+  // 这是"用户有意输入"的语义，不擅自改成吸附端点。
+  const back = resolveMemberEnd({ start, end, length: '6.123', edited: true })
+  close(back.point[0], 6.123)
+  // 真正的"改回原值"（浮点噪声级）才回落原端点。
+  const exact = resolveMemberEnd({ start, end, length: '6.1234', edited: true })
+  assert.deepEqual(exact.point, end)
+})
+
+test('resolveMemberEnd：畸形输入给可操作错误，不抛异常', () => {
+  assert.match(resolveMemberEnd({}).error, /.+/)
+  assert.match(resolveMemberEnd({ start: [0, 0, 0], end: [0, 0, 0] }).error, /重合/)
+  assert.match(
+    resolveMemberEnd({ start: [0, 0, 0], end: [1, 0, 0], length: 'abc', edited: true }).error,
+    /正数/,
+  )
+  assert.match(
+    resolveMemberEnd({ start: [0, 0, 0], end: [1, 0, 0], length: '-1', edited: true }).error,
+    /正数/,
+  )
+  assert.match(
+    resolveMemberEnd({ start: [0, 0, Number.NaN], end: [1, 0, 0] }).error,
+    /重合/,
+  )
 })
 
 test('两端点重合：拒绝并留在 awaiting-end（不打开对话框）', () => {

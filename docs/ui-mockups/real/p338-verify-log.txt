@@ -1,7 +1,7 @@
 # P338 验收日志（属性面板三块同时可见 + 无标签页 + 编辑）
 
-夹具 /home/zhuoju36/software-automation/bio-wt/p360/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p338-workspace/三层框架示例/project.json
-服务 PID=1836929 端口 5238
+夹具 /home/zhuoju36/software-automation/bio-wt/p358/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p338-workspace/三层框架示例/project.json
+服务 PID=1841115 端口 5238
 PASS 三块从上到下固定 geometry / physical / loads：["geometry","physical","loads"]
 PASS 没有 .bio-properties-tab
 PASS 没有 role=tablist
