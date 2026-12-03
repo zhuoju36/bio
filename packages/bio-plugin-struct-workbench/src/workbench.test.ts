@@ -3646,3 +3646,150 @@ test('derivation：analysisBlocked 时抛可操作错误；derivedModel 仍折�
   assert.equal(workbench.derivedModel(), undefined, '只读查询不抛异常')
   assert.throws(() => workbench.derivation(), /analysis-blocked|不能分析|只能编辑/)
 })
+
+/* ─────────────── 校验缓存：同一 revision 只校验一次（P6 Phase 0b） ─────────────── */
+
+test('校验缓存：同一 revision 连续 derivedModel 只校验一次（文档 1 次 / IR 1 次）', () => {
+  const { workbench } = createHarness()
+  workbench.open(beamDocument())
+
+  // 打开时事件校验已经算过同一份结论：文档校验 1 次、IR 还没校验过。
+  const opened = workbench.validationCacheStats()
+  assert.equal(opened.document.validations, 1, 'open 的事件校验就是这次 revision 的文档校验')
+  assert.equal(opened.analysis.validations, 0, '还没派生就不该校验 IR')
+
+  // check() 是同一 revision：命中缓存，不重新跑 984 ms 的文档校验。
+  assert.equal(workbench.check().ok, true)
+  const afterCheck = workbench.validationCacheStats()
+  assert.equal(afterCheck.document.validations, 1, 'check() 命中打开时算出的结论')
+  assert.equal(afterCheck.document.hits, 1)
+
+  const first = workbench.derivedModel()
+  assert.ok(first !== undefined)
+  const afterFirst = workbench.validationCacheStats()
+  assert.equal(afterFirst.document.validations, 1, 'derivedModel 不再重复校验文档')
+  assert.equal(afterFirst.analysis.validations, 1, 'IR 校验恰好一次')
+
+  // 第二次读：两级都命中，`validations` 一个都不增加。
+  const second = workbench.derivedModel()
+  assert.ok(second !== undefined)
+  assert.equal(second.model, first.model, '同一 revision 复用同一份 IR')
+  const afterSecond = workbench.validationCacheStats()
+  assert.equal(afterSecond.document.validations, 1, '文档校验不得重跑')
+  assert.equal(afterSecond.analysis.validations, 1, 'IR 校验不得重跑')
+  assert.equal(afterSecond.document.hits, afterFirst.document.hits + 1)
+  assert.equal(afterSecond.analysis.hits, afterFirst.analysis.hits + 1)
+})
+
+test('校验缓存：编辑换 revision 后两级校验都重新执行', () => {
+  const { workbench } = createHarness()
+  workbench.open(beamDocument())
+  workbench.derivedModel()
+  const before = workbench.validationCacheStats()
+
+  workbench.edit((store) => store.addIsolatedNode([9, 9, 9]))
+  const afterEdit = workbench.derivedModel()
+  assert.ok(afterEdit !== undefined)
+
+  const after = workbench.validationCacheStats()
+  assert.equal(
+    after.document.validations,
+    before.document.validations + 1,
+    '新 revision 的文档必须重新校验',
+  )
+  assert.equal(
+    after.analysis.validations,
+    before.analysis.validations + 1,
+    '新 revision 的 IR 必须重新校验',
+  )
+})
+
+test('校验缓存：坏文档（error）结论也被缓存，derivedModel 始终 undefined', () => {
+  const { workbench } = createHarness()
+  workbench.open(beamDocument())
+  // 负 E 是内容层 error：编辑本身成功，新 revision 的结论是"不能分析"。
+  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
+
+  assert.equal(workbench.derivedModel(), undefined, '文档 error → 只读出口没有可分析模型')
+  const first = workbench.validationCacheStats()
+  assert.equal(first.document.validations, 2, 'open + edit 各校验一次（edit 是当前 revision）')
+
+  assert.equal(workbench.check().ok, false, '缓存的结论仍然是"文档不合法"')
+  assert.equal(workbench.derivedModel(), undefined)
+  const second = workbench.validationCacheStats()
+  assert.equal(second.document.validations, 2, '坏文档的 error 结论命中缓存，不得重算')
+  assert.equal(second.document.hits, first.document.hits + 2, 'check() 与 derivedModel 都命中')
+  assert.equal(second.analysis.validations, 0, '文档层就失败了，IR 校验不该被调用')
+
+  // 修回输入 → 新 revision → 重新校验并恢复可分析模型。
+  workbench.edit((store) => store.updateMaterial(3, MATERIAL))
+  assert.ok(workbench.derivedModel() !== undefined)
+  const fixed = workbench.validationCacheStats()
+  assert.equal(fixed.document.validations, 3)
+  assert.equal(fixed.analysis.validations, 1)
+})
+
+test('校验缓存：撤销 / 重做（换回旧快照）后重新校验', () => {
+  const { workbench } = createHarness()
+  workbench.open(beamDocument())
+  // 撤销栈里保存的是**快照**，这也是 `struct-undo.ts` 恢复文档的方式。
+  const beforeEdit = workbench.document()
+  workbench.derivedModel()
+  const afterOpen = workbench.validationCacheStats()
+
+  workbench.edit((store) => store.addIsolatedNode([9, 9, 9]))
+  const afterChanged = workbench.document()
+  workbench.derivedModel()
+  const afterEdit = workbench.validationCacheStats()
+
+  // 撤销 = 用上一版快照重新 open（preserveResults 对应 struct-undo 的恢复口径）。
+  workbench.open(beforeEdit, { mode: 'editable', preserveResults: true })
+  assert.ok(workbench.derivedModel() !== undefined)
+  const afterUndo = workbench.validationCacheStats()
+  assert.equal(
+    afterUndo.document.validations,
+    afterEdit.document.validations + 1,
+    '撤销换新 revision，文档必须重新校验',
+  )
+  assert.equal(
+    afterUndo.analysis.validations,
+    afterEdit.analysis.validations + 1,
+    '撤销换新 revision，IR 必须重新校验',
+  )
+  assert.ok(afterUndo.document.validations > afterOpen.document.validations)
+
+  // 重做 = 用编辑后的快照重新 open。
+  workbench.open(afterChanged, { mode: 'editable', preserveResults: true })
+  assert.ok(workbench.derivedModel() !== undefined)
+  const afterRedo = workbench.validationCacheStats()
+  assert.equal(afterRedo.document.validations, afterUndo.document.validations + 1)
+  assert.equal(afterRedo.analysis.validations, afterUndo.analysis.validations + 1)
+})
+
+test('校验缓存：后装载特化插件使文档校验失效（活表契约不变）', () => {
+  const specializations = new StructSpecializationRegistry()
+  const { workbench } = createHarness({ specializations })
+  workbench.open(beamDocument({ specializations: ['multistory'] }))
+
+  assert.ok(
+    workbench.check().issues.some((issue) => issue.code === 'specialization-missing'),
+    '没装特化时如实报告',
+  )
+  const before = workbench.validationCacheStats()
+
+  // 后装载特化：revision 不变，但注册表指纹变了 → 文档校验必须重跑。
+  const dispose = specializations.register({ id: 'multistory', label: '多高层' })
+  const afterInstall = workbench.check()
+  assert.equal(
+    afterInstall.issues.some((issue) => issue.code === 'specialization-missing'),
+    false,
+    '后装的特化必须立即被 check() 看见',
+  )
+  const after = workbench.validationCacheStats()
+  assert.equal(
+    after.document.validations,
+    before.document.validations + 1,
+    '注册表变化必须使缓存失效',
+  )
+  dispose()
+})
