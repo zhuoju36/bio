@@ -27,6 +27,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { v6BaseOf, v7FromV6 } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -195,7 +196,8 @@ async function closeDialog(page) {
 
 /** 文档夹具：门式刚架 + 一块面 + 一个孤立节点（下一根用于"孤立锚点"验收）。 */
 function buildFixture(base) {
-  const document = structuredClone(base)
+  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
+  const document = v6BaseOf(base)
   const surfaceId = Math.max(...document.members.map((member) => member.id)) + 1
   document.surfaceSections = [
     ...(document.surfaceSections ?? []),
@@ -227,7 +229,7 @@ function buildFixture(base) {
   })
   document.isolatedNodes = [[9, 9, 9]]
   document.nextId = Math.max(document.nextId, 100)
-  return { document, surfaceId }
+  return { document: v7FromV6(document), surfaceId }
 }
 
 /* ───────────────────────────── 主流程 ───────────────────────────── */
@@ -480,7 +482,7 @@ try {
 
   /* ── ⑦ q1/q2 解析对拍：三角形简支梁 ── */
   note('── ⑦ 三角形简支梁解析对拍 ──')
-  const base = structuredClone(fixture)
+  const base = v6BaseOf(fixture)
   const beam = {
     ...base.members.find((member) => member.id === 2),
     id: 1,
@@ -525,7 +527,7 @@ try {
   }
   const openedBeam = await api('api/struct/open', {
     method: 'POST',
-    body: JSON.stringify({ document: beamDoc, mode: 'editable', workspace: 'portal-frame' }),
+    body: JSON.stringify({ document: v7FromV6(beamDoc), mode: 'editable', workspace: 'portal-frame' }),
   })
   expect(openedBeam.status === 200 && openedBeam.body?.ok !== false, '打开三角形简支梁夹具')
   const appliedTriangle = await api('api/struct/loads', {

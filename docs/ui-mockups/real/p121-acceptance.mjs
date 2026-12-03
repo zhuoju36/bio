@@ -79,7 +79,7 @@ const CUBE = [
 async function snapshotOf(model) {
   const moduleUrl = pathToFileURL(resolve(REPO, 'packages/bio-struct-model/dist/index.js')).href
   const { StructModelStore } = await import(moduleUrl)
-  return new StructModelStore(model).snapshot()
+  return new StructModelStore(model).documentV7()
 }
 
 /** 三份工作区的共同几何：1 个 hex8 立方体 + 1 根共享顶点的框架柱。 */
@@ -325,7 +325,7 @@ try {
   }
   for (const [key, document] of Object.entries(documents)) {
     expect(
-      document.formatVersion === 6 && document.members.length >= 2,
+      document.formatVersion === 7 && document.members.length >= 2,
       `夹具：${key} 文档是 v6 且含 ≥2 构件`,
       `formatVersion=${String(document.formatVersion)}`,
     )
@@ -381,9 +381,9 @@ try {
   async function waitForTree(timeout = 120_000) {
     await page.waitForFunction(
       () => {
-        const headers = document.querySelectorAll('[data-group-header]')
-        const hud = document.querySelector('.bio-viewport-hud')
-        return headers.length > 0 && hud !== null && !hud.textContent.includes('正在加载模型')
+        // P160 删除了左上 `.bio-viewport-hud`：等模型树出组头即可，
+        // 再用固定等待让视口完成首帧（不再依赖 HUD 文案）。
+        return document.querySelectorAll('[data-group-header]').length > 0
       },
       null,
       { timeout, polling: 100 },
@@ -429,8 +429,8 @@ try {
   async function ensureGroupExpanded(key) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) return false
-    const text = (await header.textContent()) ?? ''
-    if (text.startsWith('▸')) {
+    // P336 起展开态用 aria-expanded（箭头改成 +/−）。
+    if ((await header.getAttribute('aria-expanded')) !== 'true') {
       await header.click({ force: true })
       await page.waitForTimeout(350)
     }
@@ -456,7 +456,9 @@ try {
   }
 
   async function clickTab(label) {
-    await page.locator('[role="tab"]', { hasText: label }).first().click()
+    // P349：页签从 role=tab 改成 `.bio-shell-ribbon-tab`；建模 / 定义并入编辑。
+    const normalized = label === '建模' || label === '定义' ? '编辑' : label
+    await page.locator('.bio-shell-ribbon-tab', { hasText: normalized }).first().click()
     await page.waitForTimeout(250)
   }
 

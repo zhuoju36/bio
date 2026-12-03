@@ -175,9 +175,9 @@ try {
   async function waitForTree(timeout = 120_000) {
     await page.waitForFunction(
       () => {
-        const headers = document.querySelectorAll('[data-group-header]')
-        const hud = document.querySelector('.bio-viewport-hud')
-        return headers.length > 0 && hud !== null && !hud.textContent.includes('正在加载模型')
+        // P160 删除了左上 `.bio-viewport-hud`：等模型树出组头即可，
+        // 再用固定等待让视口完成首帧（不再依赖 HUD 文案）。
+        return document.querySelectorAll('[data-group-header]').length > 0
       },
       null,
       { timeout, polling: 100 },

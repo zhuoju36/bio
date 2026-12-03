@@ -27,6 +27,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { v6BaseOf, v7FromV6 } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -149,7 +150,8 @@ const structState = async (base) => (await api(base, 'api/struct/state')).body
  *   `member-vertices-ignored` warning（不阻止求解）。
  */
 function buildBeamFixture(base, options = {}) {
-  const documentFixture = structuredClone(base)
+  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
+  const documentFixture = v6BaseOf(base)
   const beam =
     documentFixture.members.find((member) => member.id === 2) ?? documentFixture.members[0]
   documentFixture.name = 'P141 自动切结果验收'
@@ -207,7 +209,11 @@ function buildBeamFixture(base, options = {}) {
   ]
   documentFixture.loadCombinations = []
   documentFixture.isolatedNodes = undefined
-  return documentFixture
+  const migrated = v7FromV6(documentFixture)
+  // v7 没有 vertices；`warn` 分支仍要触发 `member-vertices-ignored`，
+  // 迁移会丢掉这个 v6 字段，所以在迁移结果上显式补回（校验器仍会报 warning）。
+  if (options.warn === true) migrated.members[0].vertices = [[0, 0, 0], [1, 1, 1]]
+  return migrated
 }
 
 async function openFixture(base, documentFixture, workspace = WORKSPACE) {

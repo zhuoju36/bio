@@ -87,7 +87,8 @@ const TET = [
 ]
 
 /**
- * 模型 → 完整 v6 文档（用契约包的 `StructModelStore.snapshot()` 补齐必填字段）。
+ * 模型 → 完整 v7 文档（用契约包的 `StructModelStore.documentV7()` 补齐必填字段；
+ * v6 编辑视图与 `snapshot()` 已在 P21 删除）。
  *
  * 用 dist 产物而不是手写 JSON：schema 一旦变化（formatVersion / nextId /
  * analysisConfig），手写清单必然漂移；验收脚本要验的是界面，不是 schema。
@@ -152,7 +153,7 @@ async function mixedDocument() {
       },
     ],
   }
-  return new StructModelStore(model).snapshot()
+  return new StructModelStore(model).documentV7()
 }
 
 try {
@@ -234,8 +235,8 @@ try {
   /* ─────────────── 0. 夹具：打开混合模型 / 组合 / 求解 ─────────────── */
   const document = await mixedDocument()
   expect(
-    document.formatVersion === 6 && document.members.length === 4,
-    '夹具：StructModelStore 造出 v6 混合模型（4 构件）',
+    document.formatVersion === 7 && document.members.length === 4,
+    '夹具：StructModelStore 造出 v7 混合模型（4 构件）',
     `formatVersion=${String(document.formatVersion)}`,
   )
   const openResult = await postJson('/api/struct/open', {
@@ -302,9 +303,9 @@ try {
   async function waitForTree(timeout = 120_000) {
     await page.waitForFunction(
       () => {
-        const headers = document.querySelectorAll('[data-group-header]')
-        const hud = document.querySelector('.bio-viewport-hud')
-        return headers.length > 0 && hud !== null && !hud.textContent.includes('正在加载模型')
+        // P160 删除了左上 `.bio-viewport-hud`：等模型树出组头即可，
+        // 再用固定等待让视口完成首帧（不再依赖 HUD 文案）。
+        return document.querySelectorAll('[data-group-header]').length > 0
       },
       null,
       { timeout, polling: 100 },
@@ -400,7 +401,11 @@ try {
   // 页面加载会把工作区文档重新 open 一次（会清掉上一次结果），所以求解必须
   // 发生在页面就绪之后；workbench 的 struct/result-changed 会让面板自动重读。
   // 分量选择器只在结果标签下渲染，先切到结果表再等「实体应力」出现。
-  await page.locator('.bio-table-tab[data-tab="results"]').first().click()
+  // P160 之后底部表改成 dock 标签（`.bio-table-tab` 只在未固定时渲染）。
+  // 先按 dock 标签打开结果表；旧选择器兜底，避免小版本差异直接超时。
+  const resultsDock = page.locator('.bio-dock-tab[data-dock-tab="struct.results"]').first()
+  if ((await resultsDock.count()) > 0) await resultsDock.click()
+  else await page.locator('.bio-table-tab[data-tab="results"]').first().click()
   await page.waitForTimeout(300)
   await page.waitForFunction(
     () => document.querySelector('[data-component="solid-stress"]') !== null,
