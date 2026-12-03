@@ -737,8 +737,10 @@ export async function dxfImportRequest(
   }
 
   // 先确认"文档已打开"（快速失败）；真正写入前会用**重新读到的**文档拼候选。
+  // v7 出口优先：这一步只是探活，没必要为旧宿主白投影一份 v6 文档。
   try {
-    service.document()
+    if (typeof service.documentV7 === 'function') service.documentV7()
+    else service.document()
   } catch (error) {
     return failureResponse(
       400,
