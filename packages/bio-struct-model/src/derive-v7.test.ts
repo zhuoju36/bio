@@ -580,6 +580,85 @@ test('store 写入路径：偏离直线的内部连接点被拒绝（派生只�
   )
 })
 
+/* ───────────────────── 4b. 质量源：面荷载角点按坐标解析到 joint 结点 ───────────────────── */
+
+test('v7 质量源：面荷载按角点均分质量时，角点坐标能解析到对应的 joint 分析结点', () => {
+  // 回归：v7 的 `nodeIndex` 用精确坐标键，但 `locateNode` 曾经仍按 1 µm 容差键
+  // 查 → 质量源把面荷载角点转质量时"结点明明存在却查不到"。这里锁住 v7 / v6
+  // 两条派生对同一模型给出**相同**的 nodalMasses。
+  const document = baseDocument({
+    members: [
+      surfaceMember(4, [
+        [0, 0, 0],
+        [6, 0, 0],
+        [6, 4, 0],
+        [0, 4, 0],
+      ]),
+    ],
+    patterns: [
+      {
+        id: 20,
+        name: '楼面恒载',
+        kind: 'dead',
+        loads: [{ kind: 'surface', member: 4, direction: 'global-Z', q: -1000 }],
+      },
+    ],
+    massSources: [
+      { id: 10, name: '源', selfWeight: false, loadPatterns: [{ pattern: '楼面恒载' }] },
+    ],
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 2, method: 'eigen', massSourceName: '源' },
+      } satisfies DocumentLoadCase,
+    ],
+  })
+  const migrated = migrateV6ToV7(document)
+  const derived = deriveAnalysisModelV7(migrated.document)
+  const massSource = derived.model.cases?.[0]?.massSource
+  assert.ok(massSource, '模态工况应带解析后的质量源')
+  assert.equal(massSource.selfWeight, false)
+  assert.equal(massSource.nodalMasses.length, 4, '四个角点各一份质量')
+
+  // 角点 joint id = 迁移按 v6 派生顺序分配的 1..4；分析结点 id 与之一致。
+  const cornerJoints = [
+    jointIdAt(migrated.document, [0, 0, 0]),
+    jointIdAt(migrated.document, [6, 0, 0]),
+    jointIdAt(migrated.document, [6, 4, 0]),
+    jointIdAt(migrated.document, [0, 4, 0]),
+  ].sort((left, right) => left - right)
+  assert.deepEqual(
+    massSource.nodalMasses.map((entry) => entry.node),
+    cornerJoints,
+    '质量必须落在四个角点的 joint 分析结点上（按坐标精确解析，不猜结点）',
+  )
+  for (const entry of massSource.nodalMasses) {
+    assert.equal(entry.values.length, 6)
+    assert.ok((entry.values[0] ?? 0) > 0, '平动质量应为正')
+    assert.equal(entry.values[0], entry.values[1])
+    assert.equal(entry.values[0], entry.values[2])
+    assert.deepEqual(entry.values.slice(3), [0, 0, 0], '转动惯量不加密')
+  }
+
+  // 与 v6 派生逐位一致（同一物理模型、无细分 → 结点编号也相同）。
+  const v6 = deriveAnalysisModel(document)
+  assert.deepEqual(
+    derived.model.cases?.[0]?.massSource,
+    v6.model.cases?.[0]?.massSource,
+    'v7 与 v6 的质量源解析结果逐位一致',
+  )
+
+  // 仓库路径：用户侧的 `derive()` 也必须走通（回归就是从这里抛的）。
+  const store = StructModelStore.from(document)
+  const fromStore = store.derive()
+  assert.deepEqual(
+    fromStore.model.cases?.[0]?.massSource,
+    v6.model.cases?.[0]?.massSource,
+    'store.derive()（v7 内部文档）与 v6 派生结果逐位一致',
+  )
+})
+
 /* ───────────────────── 5. 性能：10 万构件 v7 不慢于 v6 ───────────────────── */
 
 /** 10 万根首尾相接的梁（每根 0.1 m，共 10 km）。 */
