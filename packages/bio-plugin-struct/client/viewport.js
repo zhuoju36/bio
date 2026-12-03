@@ -149,11 +149,8 @@ import {
 import { syncDrawPrompt } from './draw-hint.js'
 import {
   DELETE_FLOW_STATUS,
-  deleteKindLabel,
   deleteMembersFlow,
-  deletePlanLines,
-  deletePlanNote,
-  deletePlanTitle,
+  removedCascadedTotal,
 } from './delete-flow.js'
 import { buildModelDisplay, buildSurfaceDisplay, displayPath } from './display.js'
 import { defaultTypeColorMap, modelColorMap } from './model-color.js'
@@ -194,6 +191,7 @@ import {
 } from './support-dofs.js'
 import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from './gizmo-layout.js'
 import { blockedViewportNotice, canEditViewport } from './lock-guard.js'
+import { createLockNotice } from './lock-notice.js'
 import {
   LINK_AXES,
   LINK_DELETE_EVENT,
@@ -928,17 +926,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 模型锁拦截的**一次性**回执：顶部 toast，约 3 秒后自动收起。
+     *
+     * 早前这里（`reportLocked`）同时写 `.bio-vprompt` 提示条的 error 态；提示条
+     * 没有超时，锁定后点一次删除，红字会一直挂在画布上方。用户裁决：锁定提示
+     * 只是"刚才那一下没生效"的回执，几秒后消失，不长期驻留、不占住提示条，
+     * 也不阻塞后续操作。
+     *
+     * 重复触发（连按 Delete）由 `lock-notice.js` 重置 3 秒计时；若期间有更新的
+     * toast 顶替，`currentText` 让旧计时到点时不误收新消息。
+     */
+    const lockNotice = createLockNotice({
+      show: (message, tone) => toastView.show(message, tone),
+      hide: () => toastView.hide(),
+      currentText: () => toastHost.textContent ?? '',
+    })
+
+    /**
      * 模型锁：当前动作被拦住时给一句可读原因，并返回 true。
      *
-     * 提示同时写画布顶部提示条与 toast：绘制态下提示条可能正被绘制指引
-     * 占用，toast 保证用户一定看到"为什么点不动"。
+     * 回执走 `lockNotice`（顶部 toast，约 3 秒消失），**不再写常驻提示条**：
+     * 提示条是命令态组件，锁定提示写进去会一直挂到下一条命令。
      */
     const reportLocked = (action) => {
       if (canEditViewport(store, action)) return false
-      const message = blockedViewportNotice(action)
-      // 锁定 = 动作被明确拒绝，用红色错误，不是普通绿色回声。
-      showToast(message, 'error')
-      prompt.error(message)
+      lockNotice(blockedViewportNotice(action))
       return true
     }
 
@@ -7411,87 +7423,25 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let deletingObjects = false
 
     /**
-     * 删除前的确认框：列出"会一并删掉什么"，返回 `true` 才执行写入。
+     * 删除成功的顶部 toast 汇总：`已删除 N 个构件（含 M 处引用）`。
      *
-     * 返回 Promise 而不是走回调：调用方 `deleteMembersFlow` 是 async 的，
-     * 确认框关闭之前**不会发出任何写请求**，取消路径天然"零写入"。
-     * 标题/明细的措辞与分组由 `delete-flow.js` 的纯函数给出（Node 里可断言），
-     * 这里只负责 DOM。
+     * N 是本次实际删除的构件数，M 是服务端在同一事务里级联删掉的引用条数；
+     * 0 引用时**不写括号**（避免"含 0 处引用"这种噪音）。批量汇总只给一条
+     * toast，不逐根播报。
      */
-    const confirmDeleteWithReferences = (plan, { shell = false } = {}) =>
-      new Promise((resolve) => {
-        const dialog = document.createElement('div')
-        dialog.className = 'bio-vdraw-dialog bio-vdelete-confirm'
-        dialog.style.cssText = `${DIALOG_STYLE}display:block;max-width:min(460px,calc(100% - 32px));`
-        const title = document.createElement('div')
-        title.textContent = deletePlanTitle(plan, { shell })
-        title.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
-        const list = document.createElement('div')
-        list.style.cssText = 'max-height:180px;overflow:auto;margin:0;padding:2px 0;'
-        for (const line of deletePlanLines(plan)) {
-          const item = document.createElement('div')
-          item.textContent = `· ${line}`
-          item.style.cssText = 'margin:3px 0;color:#cfe0ee;font-size:12px;line-height:1.5;'
-          list.append(item)
-        }
-        const noteText = deletePlanNote(plan, { shell })
-        const note = document.createElement('div')
-        note.textContent = noteText
-        note.style.cssText = 'margin:6px 0 0;color:#9fb0c0;font-size:11px;'
-        if (noteText === '') note.style.display = 'none'
-        let settled = false
-        const close = (approved) => {
-          if (settled) return
-          settled = true
-          dialog.remove()
-          resolve(approved)
-        }
-        const footer = makeDialogFooter(
-          () => close(false),
-          () => close(true),
-        )
-        footer.confirm.textContent = t('struct.viewport.delete-confirm-confirm')
-        footer.confirm.style.cssText += 'border-color:#7a2f35;background:#241417;color:#ffb4b8;'
-        // Esc = 取消（与其它对话框一致）；取消不写任何东西。
-        dialog.addEventListener('keydown', (event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            close(false)
-          }
-        })
-        dialog.append(title, list, note, footer.row)
-        wrapper.append(dialog)
-        footer.confirm.focus?.()
-      })
-
-    /** 删除成功的提示：有级联引用时明说"一并删除 N 处引用"，否则沿用旧文案。 */
     const deleteDoneMessage = (removed, cascadedTotal, shell) => {
-      const kind = deleteKindLabel(shell)
+      const count = removed.length
       if (cascadedTotal > 0) {
-        if (removed.length === 1) {
-          return t('struct.viewport.delete-done-cascade-one', {
-            kind,
-            id: removed[0].id,
-            references: cascadedTotal,
-          })
-        }
-        return t('struct.viewport.delete-done-cascade-many', {
-          count: removed.length,
-          kind,
-          references: cascadedTotal,
-        })
+        return t(
+          shell
+            ? 'struct.viewport.delete-surface-done-cascade'
+            : 'struct.viewport.delete-done-cascade',
+          { count, references: cascadedTotal },
+        )
       }
-      const key = shell ? 'struct.viewport.delete-surface-done' : 'struct.viewport.delete-done'
-      return t(key, { count: removed.length })
-    }
-
-    /** 级联明细里的引用条数（服务端返回实际移除了什么，界面不自己猜）。 */
-    const cascadeCountOf = (cascaded) => {
-      if (cascaded === null || typeof cascaded !== 'object') return 0
-      const count = (value) => (Array.isArray(value) ? value.length : 0)
-      return (
-        count(cascaded.supports) + count(cascaded.patternLoads) + count(cascaded.timeSeriesLoads)
-      )
+      return t(shell ? 'struct.viewport.delete-surface-done' : 'struct.viewport.delete-done', {
+        count,
+      })
     }
 
     /**
@@ -7504,9 +7454,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 只把用户拦下来，用户必须先去别处删引用再回来——死胡同。现在：
      *
      *  1. 一条 `GET /api/struct/member-references?ids=…` 查"会一并删掉什么"；
-     *  2. 无引用 → 直接删（不弹框）；有引用 → 弹**一个**确认框（批量时汇总）；
-     *  3. 取消 → 一个写请求都不发；确认 → 一条
-     *     `POST /api/struct/members/batch-remove` 带 `cascade: true`。
+     *  2. 无引用/有引用都**不弹确认框**（Delete 键与右键菜单同一口径）；
+     *  3. 一条 `POST /api/struct/members/batch-remove` 带 `cascade: true`，
+     *     有引用时在同一事务里级联删除（一次请求 / 一步撤销不变）。
+     *
+     * 两个入口（Delete 键、右键菜单「删除」）都传 `skipConfirm: true`。
+     * 锁定拦截仍走 `reportLocked`，不发起任何写请求。
      *
      * ## 为什么必须批量删，而不是"逐根删 + historyGroup 合并"
      *
@@ -7520,7 +7473,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * （不存在"删了前几根"），并明确提示"整批已回滚、零改动"。读引用失败或
      * 清单不完整同样整体不写——不知道会级联删什么时，宁可让用户重试。
      */
-    const deleteMembersByIds = async (ids, { shell = false } = {}) => {
+    const deleteMembersByIds = async (ids, { shell = false, skipConfirm = false } = {}) => {
       if (deletingObjects) return false
       const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
       if (wanted.length === 0) {
@@ -7538,6 +7491,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const before = new Set(currentDanglingWarnings().map((warning) => `${warning.linkId}:${warning.end ?? ''}`))
         const outcome = await deleteMembersFlow({
           ids: wanted,
+          skipConfirm,
           readReferences: async (batchIds) => {
             let response
             try {
@@ -7562,7 +7516,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             if (!response.ok || payload?.ok !== true) throw new Error(issueTextOf(payload))
             return payload
           },
-          confirm: (plan) => confirmDeleteWithReferences(plan, { shell }),
           remove: async (batchIds, { cascade }) => {
             const result = await postDraw('/api/struct/members/batch-remove', {
               ids: [...batchIds],
@@ -7605,7 +7558,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 文档两路刷新合并后模型重建两次），与构件数 N 无关；旧逐根路径是
         // 2N 次（每个请求都触发两路刷新）。
         const removed = outcome.removed
-        const cascadedTotal = removed.reduce((sum, entry) => sum + cascadeCountOf(entry.cascaded), 0)
+        // `cascaded` 是整批汇总（每根都带同一份），逐根相加会把 M 乘成 N×M。
+        const cascadedTotal = removedCascadedTotal(removed)
         store.select(null)
         await store.scheduleGeometryRefresh()
         if (shell) {
@@ -7624,10 +7578,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           }
         }
         const message = deleteDoneMessage(removed, cascadedTotal, shell)
-        // 级联提示自己已经写清撤销语义（单步），不再叠加通用后缀。
-        const suffix = cascadedTotal > 0 ? '' : t('struct.viewport.delete-suffix')
-        flashSelection(message)
-        showToast(message + suffix)
+        // 顶部 toast 一条汇总；批量删除 = 服务端一步撤销，文案不再叠后缀。
+        showToast(message)
         return true
       } finally {
         deletingObjects = false
@@ -7763,11 +7715,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       for (const operation of operations) {
         if (operation.action === SELECTION_ACTIONS.deleteMembers) {
-          // 取消 / 读引用失败 = 用户不想删或不知道会连带删什么：同一批里后面的
+          // Delete 键 = 直接删除：不弹确认框，引用在同一事务里级联删除
+          // （skipConfirm）。取消 / 读引用失败仍整体不动，同一批里后面的
           // 板墙操作也不能继续，否则"取消"只取消了其中一半。
-          if (!(await deleteMembersByIds(operation.ids, { shell: false }))) return
+          if (
+            !(await deleteMembersByIds(operation.ids, {
+              shell: false,
+              skipConfirm: true,
+            }))
+          )
+            return
         } else if (operation.action === SELECTION_ACTIONS.deleteShells) {
-          if (!(await deleteMembersByIds(operation.ids, { shell: true }))) return
+          if (
+            !(await deleteMembersByIds(operation.ids, {
+              shell: true,
+              skipConfirm: true,
+            }))
+          )
+            return
         } else if (operation.action === SELECTION_ACTIONS.releaseSupports) {
           await releaseSupportsByIds(operation.ids)
         } else if (operation.action === SELECTION_ACTIONS.deleteLink) {
@@ -7782,9 +7747,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const runSelectionAction = async (action) => {
       const summary = summarizeSelection(readSelection(store), store.document)
       if (action === SELECTION_ACTIONS.deleteMembers) {
-        await deleteMembersByIds(summary.frameIds, { shell: false })
+        // 与 Delete 键同一口径：右键「删除」也静默级联，不弹确认框。
+        await deleteMembersByIds(summary.frameIds, { shell: false, skipConfirm: true })
       } else if (action === SELECTION_ACTIONS.deleteShells) {
-        await deleteMembersByIds(summary.shellIds, { shell: true })
+        await deleteMembersByIds(summary.shellIds, { shell: true, skipConfirm: true })
       } else if (action === SELECTION_ACTIONS.releaseSupports) {
         await releaseSupportsByIds(
           summary.kind === 'support' ? [summary.supportId] : summary.attachedSupportIds,
@@ -7926,9 +7892,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const drawAction = mode === DRAW_MODES.link ? 'link' : 'draw'
       if (!canEditViewport(store, drawAction)) {
         const message = blockedViewportNotice(drawAction)
-        // 锁定期间进入绘制态 = 动作被拒绝，用红色错误。
-        showToast(message, 'error')
-        prompt.error(message)
+        // 与删除等入口同一条一次性回执：锁定时提示几秒后消失，不写提示条。
+        lockNotice(message)
         return { changed: false, active: false, message }
       }
       if (store.document === null) {

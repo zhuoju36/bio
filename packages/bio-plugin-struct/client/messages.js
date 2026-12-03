@@ -433,11 +433,9 @@ export const structMessages = {
     // 批量释放支座仍是 N 个请求共用 historyGroup（服务端记一步）；批量删除
     // 已改走一条 batch-remove 事务（P358），不再用 historyGroup。
     'struct.viewport.history-release-many': "释放 {count} 个支座",
-    'struct.viewport.delete-suffix': "（Ctrl+Z 一次撤销全部）",
     'struct.viewport.delete-nothing': "没有选中可删除的对象：先在画布上点选或框选",
     'struct.viewport.delete-surface-none': "没有选中面可删除：先在画布上点选或框选",
     'struct.viewport.delete-surface-done': "已删除 {count} 块面",
-    'struct.viewport.delete-surface-partial': "已删除 {removed} 块面；{failed} 块失败：{list}{suffix}",
     'struct.viewport.delete-surface-dangling': "删除面后，{count} 条连接的端点不再被任何构件 / 面引用（删除已执行，未阻止）：\n{list}",
     'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
     'struct.viewport.delete-isolated-done': "已删除孤立节点 {index}（Ctrl+Z 撤销）",
@@ -454,12 +452,11 @@ export const structMessages = {
     'struct.viewport.delete-confirm-title-one': "删除{kind} {label}，会一并删除 {count} 处引用（单步撤销可全部恢复）：",
     'struct.viewport.delete-confirm-title-many': "删除 {members} 个{kind}，会一并删除 {count} 处引用（Ctrl+Z 一次撤销全部）：",
     'struct.viewport.delete-confirm-note-unreferenced': "另有 {count} 个无引用的{kind}会直接删除。",
-    'struct.viewport.delete-confirm-confirm': "删除（含引用）",
     'struct.viewport.delete-cancelled': "已取消删除，文档未改动",
     'struct.viewport.delete-refs-failed': "无法读取删除前要一并删除的引用清单：\n{list}\n为避免误删，未做任何写入。",
     'struct.viewport.delete-rollback': "批量删除失败，整批已回滚（{count} 个对象一个都没删）：\n{list}",
-    'struct.viewport.delete-done-cascade-one': "已删除{kind} #{id}，并一并删除 {references} 处引用（Ctrl+Z 撤销）",
-    'struct.viewport.delete-done-cascade-many': "已删除 {count} 个{kind}，并一并删除 {references} 处引用（Ctrl+Z 一次撤销全部）",
+    'struct.viewport.delete-done-cascade': "已删除 {count} 个构件（含 {references} 处引用）",
+    'struct.viewport.delete-surface-done-cascade': "已删除 {count} 块面（含 {references} 处引用）",
     'struct.load.kind.nodal': "结点荷载",
     'struct.load.kind.line': "线荷载",
     'struct.load.kind.surface': "面荷载",
@@ -934,11 +931,9 @@ export const structMessages = {
     'struct.viewport.delete-none': "No member selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-done': "Deleted {count} members", // needs-review
     'struct.viewport.history-release-many': "Release {count} supports", // needs-review
-    'struct.viewport.delete-suffix': " (Ctrl+Z undoes the whole batch)", // needs-review
     'struct.viewport.delete-nothing': "Nothing selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-surface-none': "No surface selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-surface-done': "Deleted {count} surfaces", // needs-review
-    'struct.viewport.delete-surface-partial': "Deleted {removed} surfaces; {failed} failed: {list}{suffix}", // needs-review
     'struct.viewport.delete-surface-dangling': "After deleting the surface, {count} link endpoints are no longer referenced by any member / surface (deletion was applied, not blocked):\n{list}", // needs-review
     'struct.viewport.delete-link-done': "Deleted link #{id} (Ctrl+Z to undo)", // needs-review
     'struct.viewport.delete-isolated-done': "Deleted isolated node {index} (Ctrl+Z to undo)", // needs-review
@@ -953,12 +948,11 @@ export const structMessages = {
     'struct.viewport.delete-confirm-title-one': "Deleting {kind} {label} will also delete {count} reference(s) (a single undo restores everything):", // needs-review
     'struct.viewport.delete-confirm-title-many': "Deleting {members} {kind} will also delete {count} reference(s) (Ctrl+Z undoes the whole batch):", // needs-review
     'struct.viewport.delete-confirm-note-unreferenced': "{count} unreferenced {kind} will be deleted directly as well.", // needs-review
-    'struct.viewport.delete-confirm-confirm': "Delete (with references)", // needs-review
     'struct.viewport.delete-cancelled': "Deletion cancelled; the document was not changed", // needs-review
     'struct.viewport.delete-refs-failed': "Cannot read the reference list that would be deleted together:\n{list}\nNothing was written, to avoid deleting the wrong things.", // needs-review
     'struct.viewport.delete-rollback': "Batch delete failed; the whole batch was rolled back (none of the {count} objects were deleted):\n{list}", // needs-review
-    'struct.viewport.delete-done-cascade-one': "Deleted {kind} #{id} and {references} reference(s) (Ctrl+Z to undo)", // needs-review
-    'struct.viewport.delete-done-cascade-many': "Deleted {count} {kind} and {references} reference(s) (Ctrl+Z undoes the whole batch)", // needs-review
+    'struct.viewport.delete-done-cascade': "Deleted {count} members ({references} reference(s) removed too)", // needs-review
+    'struct.viewport.delete-surface-done-cascade': "Deleted {count} surfaces ({references} reference(s) removed too)", // needs-review
     'struct.load.kind.nodal': "Nodal load", // needs-review
     'struct.load.kind.line': "Line load", // needs-review
     'struct.load.kind.surface': "Surface load", // needs-review
