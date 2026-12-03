@@ -20,16 +20,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  FORMAT_VERSION,
+  FORMAT_VERSION_V7,
   LibraryRegistryImpl,
-  StructSpecializationRegistry,
   materialFromLibrary,
-  validateProjectDocument,
+  validateDocumentForOpen,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   LibrarySpec,
   MaterialLibraryEntry,
-  ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -45,7 +44,7 @@ import {
 } from './definitions.ts'
 import type { DefinitionService } from './definitions.ts'
 import { buildWorkspace } from './model.ts'
-import { addMemberFromCoords, projectV6 } from './test-support.ts'
+import { addMemberFromCoords } from './test-support.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -63,11 +62,11 @@ interface Harness {
  * 本模块的职责）；`document()` 给端点读**v6 只读投影**（定义端点仍按 v6 形状
  * 读文档；仓库内部只有 v7）。
  */
-function createHarness(document: ProjectDocument = buildWorkspace('portal-frame').document): Harness {
+function createHarness(document: ProjectDocumentV7 = buildWorkspace('portal-frame').document): Harness {
   const store = StructModelStore.from(document)
   const imports = { material: [], section: [] } as Harness['imports']
   const service: DefinitionService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -379,7 +378,7 @@ test('截面：框架截面不接受 thickness（提示改用面截面入口）'
 
 test('截面：几何未变时保留显式 properties；几何改变时丢弃旧特性', () => {
   const document = buildWorkspace('portal-frame').document
-  const withProperties: ProjectDocument = {
+  const withProperties: ProjectDocumentV7 = {
     ...document,
     frameSections: document.frameSections.map((section) =>
       section.id === 7
@@ -513,8 +512,8 @@ test('从库导入的条目确实能写进文档（materialFromLibrary 与端点
   assert.equal(store.undo(), true)
   assert.equal(service.document().materials.some((item) => item.id === id), false)
 
-  // 只是确认 fixture 的类型：FORMAT_VERSION 与文档同一版本。
-  assert.equal(service.document().formatVersion, FORMAT_VERSION)
+  // 只是确认 fixture 的类型：当前文档是 v7。
+  assert.equal(service.document().formatVersion, FORMAT_VERSION_V7)
 })
 
 /* ─────────── 对话框模型 ↔ 真形状注册表（预览数字对拍） ─────────── */
@@ -656,7 +655,7 @@ test('质量源端点：重名 / 保留名 / 非法附加质量被拒绝并指�
 test('质量源端点：global-Z 线荷载可转质量；local 方向显式拒绝（提示 global-Z）', () => {
   const base = buildWorkspace('portal-frame').document
   const memberId = base.members[0]!.id
-  const withLinePattern = (direction: 'global-Z' | 'local-y'): ProjectDocument => ({
+  const withLinePattern = (direction: 'global-Z' | 'local-y'): ProjectDocumentV7 => ({
     ...base,
     patterns: [
       ...base.patterns,
@@ -766,9 +765,7 @@ test('面截面：create 只给 thickness，进 surfaceSections（无 shape / ki
     false,
   )
   // 只带厚度是合法文档：面截面不要求任何形状尺寸。
-  const issues = validateProjectDocument(harness.service.document(), {
-    specializations: new StructSpecializationRegistry(),
-  }).issues
+  const issues = validateDocumentForOpen(harness.service.document())
   assert.deepEqual(
     issues.filter((issue) => issue.code.startsWith('section-')).map((issue) => issue.code),
     [],

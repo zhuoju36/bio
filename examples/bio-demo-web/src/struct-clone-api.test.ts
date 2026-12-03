@@ -104,7 +104,7 @@ function baseDocument(): ProjectDocument {
 function createHarness(): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -237,7 +237,7 @@ test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值
   )
   const store = broken.store
   const service: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -390,7 +390,7 @@ test('array：数量超限 / 缺 count / 非法 kind / 零间距 → 字段级 i
 })
 
 test('历史标签：复制 / 线性阵列 / 圆形阵列（与执行同源）', () => {
-  const document = baseDocument()
+  const document = StructModelStore.from(baseDocument()).documentV7()
   assert.equal(
     describeOperation(
       '/api/struct/clone',

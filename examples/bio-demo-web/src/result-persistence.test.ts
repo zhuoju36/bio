@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
-import type { AnalysisModel, CaseOutcome, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, CaseOutcome, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { createResultPersistence } from './result-persistence.ts'
@@ -29,10 +29,10 @@ import { loadRun, saveRunFragment } from './result-store.ts'
 
 const FAKE_MODEL: AnalysisModel = { dofs: 6, nodes: [], elements: [] }
 
-function fakeDocument(guid: string): ProjectDocument {
+function fakeDocument(guid: string): ProjectDocumentV7 {
   // 断言说明：本测试只读 `guid`；真实 ProjectDocument 的其它字段与持久化无关，
   // 构造完整文档会让测试夹具掩盖"只依赖 guid"这个契约。
-  return { guid } as unknown as ProjectDocument
+  return { guid } as unknown as ProjectDocumentV7
 }
 
 function makeRun(
@@ -79,7 +79,7 @@ function fakeService(options: FakeOptions = {}) {
   let current = options.run
   const adopted = options.adopted ?? []
   const service = {
-    document(): ProjectDocument {
+    document(): ProjectDocumentV7 {
       if (options.documentThrows === true) throw new Error('还没有打开文档')
       return fakeDocument(guid)
     },

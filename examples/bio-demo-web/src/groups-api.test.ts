@@ -15,7 +15,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { groupLockedError, groupsRequest } from './struct-edit.ts'
@@ -71,7 +71,7 @@ function createHarness(): Harness {
   return {
     store,
     service: {
-      document: () => projectV6(store),
+      document: () => store.documentV7(),
       documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
@@ -89,7 +89,7 @@ function expectFailure(result: GroupEditResult, code: string): void {
   )
 }
 
-function membershipCount(document: ProjectDocument, groupId: number): number {
+function membershipCount(document: ProjectDocument | ProjectDocumentV7, groupId: number): number {
   return document.members.filter((member) =>
     Array.isArray(member.groupIds) ? member.groupIds.includes(groupId) : false,
   ).length
@@ -358,7 +358,7 @@ function createLinkedHarness(): Harness {
   return {
     store,
     service: {
-      document: () => projectV6(store),
+      document: () => store.documentV7(),
       documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
@@ -386,13 +386,10 @@ test('create + assign：构件 / 连接 / 节点一次写入，分类计数与�
   assert.equal(created.nodeCount, 2)
   assert.equal(created.linkCount, 0)
   assert.deepEqual(created.jointIds, [origin.id, top.id].sort((left, right) => left - right))
-  // v6 只读投影仍按坐标给出 nodeRefs（客户端旧面板读它）。
+  // v7 编组的节点成员就是 joint id 集合（不再按坐标量化成 nodeRefs）。
   assert.deepEqual(
-    created.document?.groups[0]?.nodeRefs,
-    [
-      [0, 0, 0],
-      [0, 4, 0],
-    ],
+    created.document?.groups[0]?.jointIds,
+    [origin.id, top.id].sort((left, right) => left - right),
     '节点引用按 (x,y,z) 字典序规范化（服务端与 store 同口径）',
   )
   assert.match((created.notes ?? []).join(' '), /1 个构件、2 个节点引用/)

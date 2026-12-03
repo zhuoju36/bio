@@ -79,7 +79,7 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const store = StructModelStore.from(document)
   const service: StructEditService = {
     // 连接端点读 v7（joint 身份）；`document()` 只为派生 warning 的旧缓存出口。
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
@@ -440,7 +440,7 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
   }
   const store = StructModelStore.open(badDocument, { mode: 'editable' }).store
   const brokenService: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
@@ -462,7 +462,7 @@ test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互�
   const joints = linkJoints(store)
   const before = projectV6(store)
   const solvingService: StructEditService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
     edit: () => {
       // 与 `StructAnalysisService.edit()` 同语义：求解进行中拒绝编辑。

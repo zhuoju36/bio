@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { deriveStages } from '@building-in-one/bio-struct-model'
+import { deriveAnalysisModelV7 } from '@building-in-one/bio-struct-model'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
@@ -136,16 +136,16 @@ test('two-story-staged：deriveStages 得到 3 个阶段，累计活动集单调
     '数组顺序就是施工顺序',
   )
 
-  // `deriveStages` 是公开入口（与 runStaged 内部同一条派生链），单独再验一次。
-  const staged = deriveStages(workspace.document)
-  assert.equal(staged.stages.length, 3)
-  assert.equal(typeof staged.hash, 'string')
-  assert.ok(staged.hash.length > 0, '阶段哈希必须是实字符串')
+  // v7：施工阶段在 `deriveAnalysisModelV7` 的 `stages` 上（与 runStaged 同一条派生链）。
+  const derivation = deriveAnalysisModelV7(workspace.document)
+  const derivedStages = derivation.stages
+  assert.ok(derivedStages !== undefined, '文档必须有施工阶段')
+  assert.equal(derivedStages.length, 3)
 
   // 阶段 k 的子 IR 是**累计活动集**（不是只含本阶段新增单元）。
   let cumulative = 0
   const growth: number[] = []
-  for (const [index, stage] of staged.stages.entries()) {
+  for (const [index, stage] of derivedStages.entries()) {
     cumulative += stage.elements.length
     growth.push(cumulative)
     assert.equal(
@@ -160,7 +160,7 @@ test('two-story-staged：deriveStages 得到 3 个阶段，累计活动集单调
 
   // 阶段 1 只有一层构件 1–8；二层（9–20）与楼面梁格（21–24）尚未激活。
   const stageOneElementIds = new Set(
-    (staged.stages[0]?.model.elements ?? []).map((element) => element.id),
+    (derivedStages[0]?.model.elements ?? []).map((element) => element.id),
   )
   for (let member = 9; member <= 24; member += 1) {
     assert.equal(

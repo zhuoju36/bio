@@ -32,22 +32,17 @@
  * 而不是从错误消息里解析——消息格式一改，解析就静默失配。
  */
 
-import { FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
   ProjectDocument,
   ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
-import {
-  StructSpecializationRegistry,
-  validateProjectDocument,
-  validateProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import { validateDocumentForOpen, validateProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 // 编排服务面的类型住在 workbench；`import type` 运行时被擦除，
 // 与 solve.ts 同一条约定：只表达"我要的是编排服务"，不引入运行时依赖。
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
-import { loadProjectDocument } from './document.ts'
+import { normalizeOpenDocument } from './document.ts'
 import { serializeDocumentIssues } from './struct-events.ts'
 
 /** 打开模式。缺省 `strict`；未知值不猜，由 HTTP 层转成 400。 */
@@ -126,7 +121,7 @@ export type OpenAttempt = OpenSuccess | OpenFailure
  */
 export interface OpenObserver {
   /** 打开成功后调用，参数是 `POST /api/struct/open` 实际交给工作台的文档。 */
-  readonly opened?: (document: ProjectDocument) => void
+  readonly opened?: (document: ProjectDocumentV7) => void
 }
 
 /** 任意异常 → 可显示的一行文本（`String` 对畸形对象可能抛）。 */
@@ -166,21 +161,17 @@ function parseMode(raw: unknown): OpenMode | undefined {
  * 而不是让 400 响应失去诊断信息。
  */
 function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
+  // 非对象直接交给 v7 校验器报 `document-malformed`：`validateDocumentForOpen`
+  // 会先读 `formatVersion` 判版本，对 null / 数组会抛（它不是畸形输入入口）。
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return validateProjectDocumentV7(raw as unknown as ProjectDocumentV7).issues
+  }
   // 断言说明：入参来自请求体，运行时形状不可信；两个校验器的契约正是
   // "接受畸形输入、报问题而不抛异常"，所以这里不需要先证明它是哪个版本——
   // 断言只用于过类型检查，不改变运行时的守卫行为。
-  if (isRecord(raw) && raw['formatVersion'] === FORMAT_VERSION_V7) {
-    return validateProjectDocumentV7(raw as unknown as ProjectDocumentV7).issues
-  }
-  const document = raw as unknown as ProjectDocument
-  return validateProjectDocument(document, {
-    specializations: new StructSpecializationRegistry(),
-  }).issues
-}
-
-/** 普通对象守卫（请求体 / 文档来自网络，运行时不可信）。 */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  // 打开边界要同时看 v7 契约与仍只有 v6 实现的内容层规则（材料 E、荷载 /
+  // 工况 / 组合等）；只跑 v7 校验器会让这些 error 在 issues 里消失。
+  return validateDocumentForOpen(raw as unknown as ProjectDocument | ProjectDocumentV7)
 }
 
 /**
@@ -218,31 +209,26 @@ export function openRequest(
     }
   }
 
-  // 版本门：**v7 是当前格式**，原样打开；v4 / v5 / v6 走既有的数据迁移入口
-  // （v4/v5 → v6），其它版本显式拒绝。v7 不经过 `toV6View`：显示路径已经硬切
-  // v7，再投影回 v6 会丢掉 `interiorJoints` 与 joint 身份。
-  let loaded: ProjectDocument | ProjectDocumentV7
+  // 版本门：**v7 是当前格式**，原样打开；v4 / v5 / v6 走一次数据迁移
+  // （`normalizeOpenDocument` → `migrateV6ToV7`），其它版本显式拒绝。
+  // 迁移是数据转换，不是 v6 兼容层：打开后工作台内部只有 v7。
+  let loaded: ProjectDocumentV7
   let migratedFrom: 4 | 5 | undefined
   let migrationIssues: readonly DocumentIssue[] = []
-  const v7 = isRecord(request.document) && request.document['formatVersion'] === FORMAT_VERSION_V7
-  if (v7) {
-    loaded = request.document as unknown as ProjectDocumentV7
-  } else {
-    try {
-      const gate = loadProjectDocument(request.document)
-      loaded = gate.document
-      migratedFrom = gate.migratedFrom
-      // 迁移汇总（哪些构件被改名 / 补释放 / 模型级细分设置被删）：随打开响应带出，
-      // 让调用方（问题面板 / 验收脚本）能看到"这份文档已经不是磁盘上那份 v4 了"。
-      migrationIssues = serializeDocumentIssues(gate.issues)
-    } catch (error) {
-      return {
-        ok: false,
-        error: messageOf(error),
-        // 文档还没通过版本门：校验**原始请求值**来给出诊断（非对象 / 版本不对
-        // 会分别得到 document-malformed / format-version-unsupported）。
-        issues: serializeDocumentIssues(collectDecisionIssues(request.document)),
-      }
+  try {
+    const gate = normalizeOpenDocument(request.document)
+    loaded = gate.document
+    migratedFrom = gate.migratedFrom
+    // 迁移汇总（哪些构件被改名 / 补释放 / 模型级细分设置被删）：随打开响应带出，
+    // 让调用方（问题面板 / 验收脚本）能看到"这份文档已经不是磁盘上那份 v4 了"。
+    migrationIssues = serializeDocumentIssues(gate.issues)
+  } catch (error) {
+    return {
+      ok: false,
+      error: messageOf(error),
+      // 文档还没通过版本门：校验**原始请求值**来给出诊断（非对象 / 版本不对
+      // 会分别得到 document-malformed / format-version-unsupported）。
+      issues: serializeDocumentIssues(collectDecisionIssues(request.document)),
     }
   }
 
@@ -259,10 +245,9 @@ export function openRequest(
   }
 
   // 打开已经成功：把实际交给工作台的文档交给旁路观察者（归属/撤销点记账）。
-  // 观察者的记账口径仍是 **v6**（服务端会话/撤销栈本阶段仍按 v6 快照工作），
-  // 所以这里读工作台的 `document()`，而不是把刚 POST 进来的 v7 原样递出去——
-  // 两种形状混进同一个历史栈会让撤销/重做按不同版本恢复。
-  // 记账失败不能反过来否定一次成功的打开——文档已经在工作台里了。
+  // 记账口径与工作台一致是 **v7**：读 `document()`（服务面返回 v7 深副本），
+  // 而不是把刚 POST 进来的原文递出去——原文可能还是 v6，混合形状会让撤销/重做
+  // 按不同版本恢复。记账失败不能反过来否定一次成功的打开——文档已经在工作台里了。
   if (observer.opened !== undefined) {
     try {
       observer.opened(service.document())

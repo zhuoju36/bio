@@ -30,7 +30,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import {
   StructWorkbench,
   caseRequest,
@@ -82,7 +82,7 @@ function createWorkbench(libraries = new LibraryRegistryImpl()): StructWorkbench
 interface Session {
   readonly workbench: StructWorkbench
   readonly session: DocumentSession
-  readonly document: ProjectDocument
+  readonly document: ProjectDocumentV7
 }
 
 /** 打开门式刚架夹具（4 构件 / 2 支座 / 2 荷载样式 / 2 工况 / 1 组合）。 */
@@ -562,7 +562,7 @@ test('redo 栈：任一新编辑清空；撤销 / 重做本身不产生新步', 
 
 test('撤销 / 重做往返多步：栈深与顺序正确', () => {
   const { workbench, session } = setup()
-  const states: ProjectDocument[] = [workbench.document()]
+  const states: ProjectDocumentV7[] = [workbench.document()]
   for (const id of [1, 2, 3]) {
     const previous = workbench.document()
     const payload = { action: 'update', id, member: { beta: 0.2 } }
@@ -629,19 +629,23 @@ test('大文档（9800 构件）：快照字节与撤销耗时可测量，不无
   const materialId = fixture.materials[0]?.id
   assert.ok(sectionId !== undefined && materialId !== undefined)
   const memberCount = 9800
-  const big: ProjectDocument = {
+  // v7：每根构件两个 joint，坐标只在 joints[] 里。
+  const bigJoints = Array.from({ length: memberCount }, (_, index) => [
+    { id: index * 2 + 1, coords: [index * 6, 0, 0] as const },
+    { id: index * 2 + 2, coords: [index * 6, 0, 4] as const },
+  ]).flat()
+  const big: ProjectDocumentV7 = {
     ...fixture,
     name: '大模型',
     nextId: memberCount + 1,
+    nextJointId: memberCount * 2 + 1,
+    joints: bigJoints,
     members: Array.from({ length: memberCount }, (_, index) => ({
       id: index + 1,
       kind: 'frame' as const,
       sectionId,
       materialId,
-      points: [
-        [index * 6, 0, 0],
-        [index * 6, 0, 4],
-      ] as const,
+      joints: [index * 2 + 1, index * 2 + 2],
     })),
   }
 
@@ -789,11 +793,11 @@ test('撤销 / 重做恢复文档时带 preserveResults：结果过期交给 inp
   const before = buildWorkspace('portal-frame').document
   session.recordStep('修改构件 B1（#2）的细分段数', before, { scope: 'edit' })
 
-  const opened: { document: ProjectDocument; options: unknown }[] = []
+  const opened: { document: ProjectDocumentV7; options: unknown }[] = []
   const current = { ...buildWorkspace('plate').document, guid: newGuid() }
   const service = fakeAnalysisService({
     document: () => current,
-    open: (document: ProjectDocument, options?: unknown) => {
+    open: (document: ProjectDocumentV7, options?: unknown) => {
       opened.push({ document, options })
     },
   })

@@ -43,7 +43,7 @@ import {
 import type { SerializedAnalysisRun, SerializedCaseResult, StructSnapshot } from './struct-snapshot.ts'
 import { buildStructSnapshot, serializeAnalysisRun } from './struct-snapshot.ts'
 import { buildWorkspace } from './model.ts'
-import { addMemberFromCoords, patchMemberFromCoords, projectV6 } from './test-support.ts'
+import { addMemberFromCoords, patchMemberFromCoords } from './test-support.ts'
 import { solveRequest } from './solve.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
 import {
@@ -321,33 +321,25 @@ test('快照：派生失败原因原样下发（翘曲面 → surface-warped-uns
   const plate = buildWorkspace('plate').document
   // 把一块水平面拧成**翘曲**四边形：倾斜平面已支持（P4.2），翘曲面仍拒绝；
   // 派生必须原样报错，属性面板才能引用原文。
+  const surface = plate.members.find((member) => member.id === 1)
+  assert.ok(surface, 'plate 工作区的 1 号构件是面')
+  assert.equal(surface.joints.length, 4, 'plate 工作区的面是四角面')
+  // v7：坐标只在 joints[] 里；把第三个角点抬高 0.5 m 让四角不共面。
+  const cornerJointId = surface.joints[2]
+  assert.ok(cornerJointId !== undefined)
   const document = {
     ...plate,
-    members: plate.members.map((member) => {
-      if (member.id !== 1) return member
-      const corners = member.corners
-      assert.ok(corners, 'plate 工作区的面必须有 corners')
-      assert.equal(corners.length, 4, 'plate 工作区的面是四角面')
-      // 断言说明：上面已确认是 4 个角点（`SurfaceCorners` 的 3|4 联合收窄到四角面）。
-      const four = corners as readonly [
-        readonly [number, number, number],
-        readonly [number, number, number],
-        readonly [number, number, number],
-        readonly [number, number, number],
-      ]
-      const tilted = [
-        four[0],
-        four[1],
-        [four[2][0], four[2][1], four[2][2] + 0.5] as const,
-        four[3],
-      ] as const
-      return {
-        ...member,
-        surface: { behavior: 'plate' as const },
-        corners: tilted,
-        points: [tilted[0], tilted[2]] as const,
-      }
-    }),
+    joints: plate.joints.map((joint) =>
+      joint.id === cornerJointId
+        ? {
+            ...joint,
+            coords: [joint.coords[0], joint.coords[1], joint.coords[2] + 0.5] as const,
+          }
+        : joint,
+    ),
+    members: plate.members.map((member) =>
+      member.id === 1 ? { ...member, surface: { behavior: 'plate' as const } } : member,
+    ),
   }
   const snapshot = buildStructSnapshot(fakeAnalysisService({ document: () => document }))
 
@@ -373,7 +365,7 @@ test('快照：warnings 暴露派生悬空端点（唯一权威），带 linkId/
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const snapshot = buildStructSnapshot(
-    fakeAnalysisService({ document: () => projectV6(store), documentIssues: () => [] }),
+    fakeAnalysisService({ document: () => store.documentV7(), documentIssues: () => [] }),
   )
 
   assert.ok(Array.isArray(snapshot.warnings), '可派生时应给出 warning 清单（空数组也不是 undefined）')
@@ -399,7 +391,7 @@ test('快照：两端都连在构件上 → warnings 里没有悬空端点', () 
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const snapshot = buildStructSnapshot(
-    fakeAnalysisService({ document: () => projectV6(store), documentIssues: () => [] }),
+    fakeAnalysisService({ document: () => store.documentV7(), documentIssues: () => [] }),
   )
   assert.deepEqual(
     (snapshot.warnings ?? []).filter((warning) => warning.code === 'link-dangling-endpoint'),
@@ -435,7 +427,7 @@ test('缓存：文档不变不重算派生（命中缓存），编辑后失效�
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const cache = createDerivationCache()
-  const service = fakeAnalysisService({ document: () => projectV6(store), documentIssues: () => [] })
+  const service = fakeAnalysisService({ document: () => store.documentV7(), documentIssues: () => [] })
 
   const first = buildStructSnapshot(service, cache)
   assert.equal(cache.stats.misses, 1)

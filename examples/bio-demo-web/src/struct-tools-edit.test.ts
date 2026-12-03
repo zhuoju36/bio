@@ -26,7 +26,8 @@ import {
   StructSolverRegistryImpl,
   migrateV6ToV7,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
@@ -150,6 +151,31 @@ async function call(
   })
   if (!outcome.ok) return outcome
   return { ok: true, value: outcome.value as Record<string, unknown> }
+}
+
+/**
+ * 断言几何时的 v6 只读投影（**仅测试**）。
+ *
+ * 文档现在是 v7（构件只存 joint id，坐标在 `joints[]`）；这些用例要断言的是
+ * "移动 / 复制 / 打断后控制点落在哪里"，用 legacy-view 投影一次比在每个断言里
+ * 手写 joint 查表更接近原意。产品代码不得做这条投影（它只为测试保留）。
+ */
+function legacyOf(document: ProjectDocumentV7): ProjectDocument {
+  return projectLegacyV6Document(document)
+}
+
+function memberPointsOf(
+  document: ProjectDocumentV7,
+  id: number,
+): readonly Point3[] | undefined {
+  return legacyOf(document).members.find((member) => member.id === id)?.points
+}
+
+function memberCornersOf(
+  document: ProjectDocumentV7,
+  id: number,
+): readonly Point3[] | undefined {
+  return legacyOf(document).members.find((member) => member.id === id)?.corners
 }
 
 function sectionOf(harness: Harness, id: number): number | undefined {
@@ -430,7 +456,7 @@ test('copy_members：新 id、原件不动、荷载随副本复制，恰好记 1
   assert.deepEqual(after.members[0], before.members[0])
   const copy = after.members.find((member) => member.id === 11)
   assert.ok(copy !== undefined, '副本拿文档 nextId（11）')
-  assert.deepEqual(copy.points, [
+  assert.deepEqual(memberPointsOf(after, 11), [
     [0, 2, 0],
     [6, 2, 0],
   ])
@@ -522,7 +548,7 @@ test('mirror_copy：新 id、原件不动、反射几何、荷载随副本复制
   const copy = after.members.find((member) => member.id === 11)
   assert.ok(copy !== undefined, '副本拿文档 nextId（11）')
   // 反射 + 交换 i/j：原件 (0,0,0)–(6,0,0) → 副本 i/j 交换 → (−6,0,0)–(0,0,0)。
-  assert.deepEqual(copy.points, [
+  assert.deepEqual(memberPointsOf(after, 11), [
     [-6, 0, 0],
     [0, 0, 0],
   ])
@@ -751,9 +777,18 @@ test('add_load：gravity 线荷载 / 结点重力写入文档，方向与 q 原�
   })
   assert.equal(nodal.ok, true, nodal.ok ? '' : nodal.error)
 
-  const loads = harness.workbench.document().patterns[0]?.loads ?? []
+  const document = harness.workbench.document()
+  const loads = document.patterns[0]?.loads ?? []
+  const member2 = document.members.find((member) => member.id === 2)
+  assert.ok(member2 !== undefined)
   assert.deepEqual(loads.at(-2), { kind: 'line', member: 1, direction: 'gravity', q: 10_000 })
-  assert.deepEqual(loads.at(-1), { kind: 'nodal', member: 2, end: 'i', direction: 'gravity', q: 5000 })
+  // v7：结点荷载锚 joint id（v6 的 member+end 在写入时换算成 joint）。
+  assert.deepEqual(loads.at(-1), {
+    kind: 'nodal',
+    joint: member2.joints[0],
+    direction: 'gravity',
+    q: 5000,
+  })
   assert.equal(undoSteps(harness), 2, '两次 add 各一步历史')
 })
 
@@ -789,13 +824,16 @@ test('add_span_point_load：跨内集中力自动打断，打断 + 荷载一步�
     assert.equal(newMemberIds.length, 1)
     assert.equal(after.members.length, before.members.length + 1)
     const splitMember = after.members.find((member) => member.id === newMemberIds[0])
-    assert.deepEqual(splitMember?.points[0], [3, 0, 0])
+    assert.deepEqual(splitMember === undefined ? undefined : memberPointsOf(after, splitMember.id)?.[0], [3, 0, 0])
   }
-  // 打断点节点荷载（构件 1 的 j 端，id 最小）。
+  // 打断点节点荷载：v7 锚在新建的 joint 上（打断段共享该结点）。
+  const splitNewMember = after.members.find(
+    (member) => member.id === (result.ok ? (result.value['newMemberIds'] as number[])[0] : undefined),
+  )
+  assert.ok(splitNewMember !== undefined)
   assert.deepEqual(after.patterns[0]?.loads.at(-1), {
     kind: 'nodal',
-    member: 1,
-    end: 'j',
+    joint: splitNewMember.joints[0],
     components: { fz: -20_000 },
   })
   assert.equal(undoSteps(harness), 1, '打断 + 荷载只记 1 步')
@@ -1050,11 +1088,11 @@ test('execute：translate_members dz=1 整体平移、一步撤销、结果过�
   assert.equal(undoSteps(harness), 1)
   assert.equal(harness.session.historyState().undoLabel, '整体平移模型')
   const document = harness.workbench.document()
-  assert.deepEqual(document.members[0]?.points, [
+  assert.deepEqual(memberPointsOf(document, 1), [
     [0, 0, 1],
     [6, 0, 1],
   ])
-  assert.deepEqual(document.members[1]?.points, [
+  assert.deepEqual(memberPointsOf(document, 2), [
     [0, 4, 1],
     [6, 4, 1],
   ])
@@ -1095,8 +1133,8 @@ test('execute：move_joint 移动共享节点时同时改多根构件，历史�
     isolatedNodes: 0,
   })
   const moved = harness.workbench.document()
-  assert.deepEqual(moved.members[0]?.points[1], [6, 0, 1])
-  assert.deepEqual(moved.members[1]?.points[0], [6, 0, 1])
+  assert.deepEqual(memberPointsOf(moved, 1)?.[1], [6, 0, 1])
+  assert.deepEqual(memberPointsOf(moved, 2)?.[0], [6, 0, 1])
   assert.match(harness.session.historyState().undoLabel ?? '', /移动节点 \(6, 0, 0\)/)
 })
 
@@ -1110,11 +1148,11 @@ test('execute：ids 只平移指定构件；空 ids / 未知节点 / 未知构�
   })
   assert.equal(subset.ok, true, subset.ok ? '' : subset.error)
   const document = harness.workbench.document()
-  assert.deepEqual(document.members[0]?.points, [
+  assert.deepEqual(memberPointsOf(document, 1), [
     [0, 0, 2],
     [6, 0, 2],
   ])
-  assert.deepEqual(document.members[1]?.points, [
+  assert.deepEqual(memberPointsOf(document, 2), [
     [0, 4, 0],
     [6, 4, 0],
   ])
@@ -1185,17 +1223,17 @@ test('execute：rotate_members 绕竖轴 90°（度），保长、1 步历史、
   assert.equal(harness.session.historyState().undoLabel, '旋转 1 个构件')
   const document = harness.workbench.document()
   // 绕 Z 轴 90°：(x,y) → (−y,x)；三角函数吸附到精确值，坐标里不出现 1e-16。
-  assert.deepEqual(document.members[0]?.points, [
+  assert.deepEqual(memberPointsOf(document, 1), [
     [0, 0, 0],
     [0, 6, 0],
   ])
-  assert.deepEqual(document.members[1]?.points, [
+  assert.deepEqual(memberPointsOf(document, 2), [
     [0, 4, 0],
     [6, 4, 0],
   ])
   const undone = await call(harness, 'struct.undo', {})
   assert.equal(undone.ok, true)
-  assert.deepEqual(harness.workbench.document().members[0]?.points, [
+  assert.deepEqual(memberPointsOf(harness.workbench.document(), 1), [
     [0, 0, 0],
     [6, 0, 0],
   ])
@@ -1278,7 +1316,7 @@ test('translate_members + mode：不带 mode = 旧语义（只改这些构件，
   assert.equal(counts['members'], 1)
   assert.equal(counts['joints'], undefined, '旧语义没有节点簇计数')
   assert.equal(harness.session.historyState().undoLabel, '平移 1 个构件')
-  assert.deepEqual(harness.workbench.document().members[0]?.points, [
+  assert.deepEqual(memberPointsOf(harness.workbench.document(), 1), [
     [0, 0, 0],
     [0, 0, 4],
   ])
@@ -1300,11 +1338,11 @@ test('translate_members + mode=auto：只改选中对象并用拆开计数如实
   assert.equal(counts['joints'], 2, '梁的两个端点坐标都变了')
   assert.equal(counts['splitNodes'], 1, '梁端从柱顶拆开')
   assert.equal(harness.session.historyState().undoLabel, '移动 1 个构件（拆开 1 节点）')
-  assert.deepEqual(harness.workbench.document().members[1]?.points, [
+  assert.deepEqual(memberPointsOf(harness.workbench.document(), 2), [
     [0, 0, 5],
     [3, 0, 5],
   ])
-  assert.deepEqual(harness.workbench.document().members[0]?.points, [
+  assert.deepEqual(memberPointsOf(harness.workbench.document(), 1), [
     [0, 0, 0],
     [0, 0, 4],
   ])
@@ -1325,7 +1363,7 @@ test('translate_members + mode=linked：共享坐标上的全部引用一起跟�
   assert.equal(counts['members'], 2)
   assert.equal(counts['splitNodes'], 0)
   assert.equal(harness.session.historyState().undoLabel, '移动 2 个构件')
-  assert.deepEqual(harness.workbench.document().members[0]?.points, [
+  assert.deepEqual(memberPointsOf(harness.workbench.document(), 1), [
     [0, 0, 0],
     [0, 0, 5],
   ])
@@ -1381,8 +1419,8 @@ test('struct.add_surface_member：建三角面、一条 undo、get_member 返回
   const id = Number(value.id)
   const member = harness.workbench.document().members.find((candidate) => candidate.id === id)
   assert.equal(member?.kind, 'surface')
-  assert.equal(member?.corners?.length, 3)
-  assert.deepEqual(member?.points, [
+  assert.equal(memberCornersOf(harness.workbench.document(), id)?.length, 3)
+  assert.deepEqual(memberPointsOf(harness.workbench.document(), id), [
     [0, 0, 0],
     [4, 3, 0],
   ])
@@ -1458,10 +1496,10 @@ test('struct.update_surface_member：改截面 / 材料 / 名称 / 角点 / 面�
   assert.equal(updated.value.triangle, false)
   assert.equal(undoSteps(harness), beforeUndo + 1)
   const member = harness.workbench.document().members.find((candidate) => candidate.id === id)
-  assert.equal(member?.corners?.length, 4)
+  assert.equal(memberCornersOf(harness.workbench.document(), id)?.length, 4)
   assert.equal(member?.name, '改名面')
   assert.equal(member?.surface?.behavior, 'membrane')
-  assert.deepEqual(member?.points, [
+  assert.deepEqual(memberPointsOf(harness.workbench.document(), id), [
     [0, 0, 3],
     [5, 4, 3],
   ])

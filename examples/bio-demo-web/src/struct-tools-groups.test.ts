@@ -25,7 +25,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench, stageRequest } from '@building-in-one/bio-plugin-struct-workbench'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -48,7 +48,7 @@ import {
  * 额外补一条 Link（id 90）与一条材料（id 80），用于验证编组的三类成员与
  * 按组赋值"跳过连接 / 节点"的真实语义——不是把所有对象都当成构件。
  */
-function stagedDocument(): ProjectDocument {
+function stagedDocument(): ProjectDocumentV7 {
   const document = structuredClone(buildWorkspace('two-story-staged').document)
   return {
     ...document,
@@ -58,16 +58,25 @@ function stagedDocument(): ProjectDocument {
       ...document.materials,
       { id: 80, name: 'C40', kind: 'concrete', E: 3.25e10, density: 2500 },
     ],
-    links: [
-      {
-        id: 90,
-        name: '顶层连梁弹簧',
-        positions: [
-          [0, 0, 3],
-          [0, 0, 6],
-        ],
-        stiffness: [1_000_000, 0, 0, 0, 0, 0],
-      },
+    // v7：Link 并入 members（kind:'link'），几何按 joint id 引用。
+    members: [
+      ...document.members,
+      (() => {
+        const start = document.joints.find(
+          (joint) => joint.coords[0] === 0 && joint.coords[1] === 0 && joint.coords[2] === 3,
+        )
+        const end = document.joints.find(
+          (joint) => joint.coords[0] === 0 && joint.coords[1] === 0 && joint.coords[2] === 6,
+        )
+        assert.ok(start !== undefined && end !== undefined, '夹具缺少 Link 端点 joint')
+        return {
+          id: 90,
+          kind: 'link' as const,
+          name: '顶层连梁弹簧',
+          joints: [start.id, end.id],
+          stiffness: [1_000_000, 0, 0, 0, 0, 0] as const,
+        }
+      })(),
     ],
   }
 }
@@ -79,7 +88,7 @@ interface Harness {
   readonly documentChangedCount: () => number
 }
 
-function createHarness(document: ProjectDocument = stagedDocument()): Harness {
+function createHarness(document: ProjectDocument | ProjectDocumentV7 = stagedDocument()): Harness {
   let documentChanged = 0
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
@@ -143,7 +152,11 @@ function expectFailure(
   return outcome.error
 }
 
-function documentOf(harness: Harness): ProjectDocument {
+function linksOf(document: ProjectDocumentV7) {
+  return document.members.filter((member) => member.kind === 'link')
+}
+
+function documentOf(harness: Harness): ProjectDocumentV7 {
   return harness.workbench.document()
 }
 
@@ -172,7 +185,7 @@ function undo(harness: Harness): void {
   assert.equal(attempt.ok, true)
 }
 
-function stageCountOf(document: ProjectDocument): number {
+function stageCountOf(document: ProjectDocument | ProjectDocumentV7): number {
   const spec: unknown = document.loadCases[0]?.spec
   const stages =
     spec !== null && typeof spec === 'object' && !Array.isArray(spec)
@@ -181,7 +194,7 @@ function stageCountOf(document: ProjectDocument): number {
   return Array.isArray(stages) ? stages.length : 0
 }
 
-function stagedStages(document: ProjectDocument): readonly {
+function stagedStages(document: ProjectDocument | ProjectDocumentV7): readonly {
   readonly name: string
   readonly activates?: readonly number[]
   readonly activateGroups?: readonly number[]
@@ -334,7 +347,7 @@ test('add_group：建组 + 三类成员 = 一个用户动作；一步撤销全�
   assert.deepEqual(group?.attributes['color'], '#4cc2ff')
   assert.deepEqual(document.members.find((member) => member.id === 1)?.groupIds, [groupId])
   assert.deepEqual(document.members.find((member) => member.id === 2)?.groupIds, undefined)
-  assert.deepEqual(document.links?.[0]?.groupIds, [groupId])
+  assert.deepEqual(linksOf(document)[0]?.groupIds, [groupId])
   assert.deepEqual(harness.workbench.documentV7().groups.find((g) => g.id === groupId)?.jointIds, [
     jointIdAt(harness, [0, 0, 3]),
   ])
@@ -342,7 +355,7 @@ test('add_group：建组 + 三类成员 = 一个用户动作；一步撤销全�
   undo(harness)
   assert.equal(documentOf(harness).groups.some((candidate) => candidate.id === groupId), false)
   assert.equal(documentOf(harness).members.find((member) => member.id === 1)?.groupIds, undefined)
-  assert.equal(documentOf(harness).links?.[0]?.groupIds, undefined)
+  assert.equal(linksOf(documentOf(harness))[0]?.groupIds, undefined)
 })
 
 test('add_group：父组不存在 / 构件不存在 / 坏节点坐标 → 拒绝且零写入', async () => {
@@ -469,9 +482,9 @@ test('assign_group：三类成员加入 / 移出，一条命令一步撤销；�
   assert.equal(undoSteps(harness), beforeUndo)
 
   undo(harness)
-  assert.deepEqual(documentOf(harness).links?.[0]?.groupIds, [groupId], '撤销移出应恢复连接成员')
+  assert.deepEqual(linksOf(documentOf(harness))[0]?.groupIds, [groupId], '撤销移出应恢复连接成员')
   undo(harness)
-  assert.equal(documentOf(harness).links?.[0]?.groupIds, undefined)
+  assert.equal(linksOf(documentOf(harness))[0]?.groupIds, undefined)
 })
 
 /* ─────────────────────── 6. batch_assign_group ─────────────────────── */
@@ -746,7 +759,7 @@ test('delete_group：仍被施工阶段按组引用时拒绝；去掉引用后�
 
 /* ─────────────────── 8. HTTP / store 集成（同一套语义） ─────────────────── */
 
-function createStoreService(document: ProjectDocument): {
+function createStoreService(document: ProjectDocument | ProjectDocumentV7): {
   readonly service: StructEditService
   readonly store: StructModelStore
 } {
@@ -754,7 +767,7 @@ function createStoreService(document: ProjectDocument): {
   return {
     store,
     service: {
-      document: () => projectV6(store),
+      document: () => store.documentV7(),
       documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)

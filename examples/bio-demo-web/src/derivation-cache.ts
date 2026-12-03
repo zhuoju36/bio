@@ -43,7 +43,7 @@
  * 派生是纯函数，同一份文档状态就该得到同一份 IR）。
  */
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
@@ -66,7 +66,7 @@ export interface CachedDerivation {
   /** 派生出的完整 IR（`DerivationResult`，含 model / warnings / memberToElements）。 */
   readonly derived: DerivationResult
   /** 产生这份 IR 的文档（深副本；与 IR 同源，命中时一起返回）。 */
-  readonly document: ProjectDocument
+  readonly document: ProjectDocumentV7
   /** 写入缓存的时刻（`Date.now()`，诊断 / 命中时效用）。 */
   readonly builtAt: number
 }
@@ -99,7 +99,7 @@ export interface DerivationResultCache {
    */
   getOrDerive(
     key: DerivationCacheKey,
-    document: ProjectDocument,
+    document: ProjectDocumentV7,
     derive?: DerivationSource,
   ): CachedDerivation
   /** 清空缓存（测试用；生产不需要）。 */
@@ -150,7 +150,7 @@ function cacheKeyOf(key: DerivationCacheKey): string {
 }
 
 /** 默认派生：用独立仓库打开文档派生一次（旧行为，调用方没有共享派生出口时使用）。 */
-function deriveFromDocument(document: ProjectDocument): DerivationResult {
+function deriveFromDocument(document: ProjectDocumentV7): DerivationResult {
   return StructModelStore.from(document).derive()
 }
 
@@ -193,7 +193,7 @@ export function createDerivationResultCache(
     },
     getOrDerive(
       key: DerivationCacheKey,
-      document: ProjectDocument,
+      document: ProjectDocumentV7,
       derive: DerivationSource = deriveFromDocument.bind(undefined, document),
     ): CachedDerivation {
       const existing = entryOf(key)

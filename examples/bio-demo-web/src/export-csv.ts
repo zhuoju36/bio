@@ -26,9 +26,9 @@
  */
 
 import type {
-  DocumentMember,
-  Load,
-  LoadPattern,
+  DocumentMemberV7,
+  LoadPatternV7,
+  LoadV7,
   MaterialDef,
   NodalLoadComponents,
   Point3,
@@ -586,14 +586,17 @@ function polylineLength(points: readonly Point3[]): number | '' {
  * 它不保证包含细分结点——这正是"兜底"的含义，注释写明，不假装等价。
  */
 function fallbackNodes(
-  members: readonly DocumentMember[],
+  members: readonly DocumentMemberV7[],
+  jointById: ReadonlyMap<number, Point3>,
 ): { id: number; coords: Point3 }[] {
   const index = new Map<string, number>()
   const nodes: { id: number; coords: Point3 }[] = []
   for (const member of members) {
-    const points = Array.isArray(member.points) ? member.points : []
-    const candidates: Point3[] = [...points]
-    if (Array.isArray(member.corners)) candidates.push(...member.corners)
+    const candidates: Point3[] = []
+    for (const jointId of member.joints) {
+      const coords = jointById.get(jointId)
+      if (coords !== undefined) candidates.push(coords)
+    }
     for (const point of candidates) {
       if (!Array.isArray(point) || point.length < 3) continue
       if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
@@ -618,8 +621,13 @@ function fallbackNodes(
  * 比写成 `fx=0;fz=-20000` 更容易被 Excel 筛选/求和。温度荷载的 `alpha` 单独
  * 一行，单位 1/K——它和温差（K）不是同一个量，不能混在一列。
  */
-export function modelCsv(document: ProjectDocument): string {
-  const members = asRecords<DocumentMember>(document.members)
+export function modelCsv(document: ProjectDocumentV7): string {
+  const members = asRecords<DocumentMemberV7>(document.members)
+  const jointById = new Map(
+    asRecords<{ readonly id: number; readonly coords: Point3 }>(document.joints).map(
+      (joint) => [joint.id, joint.coords] as const,
+    ),
+  )
   // 两类截面共享 id 空间（ADR-0045）：一张表里合并查找，同时记下类别。
   const sections: { readonly section: FrameSectionDef | SurfaceSectionDef; readonly category: string }[] = [
     ...asRecords<FrameSectionDef>(document.frameSections).map((section) => ({
@@ -632,7 +640,7 @@ export function modelCsv(document: ProjectDocument): string {
     })),
   ]
   const materials = asRecords<MaterialDef>(document.materials)
-  const patterns = asRecords<LoadPattern>(document.patterns)
+  const patterns = asRecords<LoadPatternV7>(document.patterns)
 
   const sectionById = new Map(sections.map((entry) => [entry.section.id, entry]))
   const materialById = new Map(materials.map((material) => [material.id, material]))
@@ -644,7 +652,7 @@ export function modelCsv(document: ProjectDocument): string {
       .sort((a, b) => a.id - b.id)
       .map((node) => [node.id, node.coords[0], node.coords[1], node.coords[2], ''])
   } catch {
-    nodeRows = fallbackNodes(members).map((node) => [
+    nodeRows = fallbackNodes(members, jointById).map((node) => [
       node.id,
       node.coords[0],
       node.coords[1],
@@ -655,7 +663,11 @@ export function modelCsv(document: ProjectDocument): string {
 
   const memberRows: (readonly unknown[])[] = []
   for (const member of [...members].sort((a, b) => a.id - b.id)) {
-    const points = Array.isArray(member.points) ? member.points : []
+    const points: Point3[] = []
+    for (const jointId of member.joints) {
+      const coords = jointById.get(jointId)
+      if (coords !== undefined) points.push(coords)
+    }
     const start = points[0]
     const end = points[points.length - 1]
     const sectionEntry =
@@ -687,7 +699,7 @@ export function modelCsv(document: ProjectDocument): string {
         '—',
       ])
     }
-    for (const load of asArray<Load>(pattern.loads)) {
+    for (const load of asArray<LoadV7>(pattern.loads)) {
       loadRows.push(...loadRowsOf(pattern.name, load))
     }
   }
@@ -704,13 +716,13 @@ export function modelCsv(document: ProjectDocument): string {
 }
 
 /** 一条荷载 → 若干行（分量/单位按种类展开）。 */
-function loadRowsOf(patternName: string, load: Load): (readonly unknown[])[] {
+function loadRowsOf(patternName: string, load: LoadV7): (readonly unknown[])[] {
   if (typeof load !== 'object' || load === null) return []
   switch (load.kind) {
     case 'nodal': {
       // 重力形式没有 components：单独一行，避免把"有荷载"导出成空行。
       if (load.direction === 'gravity') {
-        return [[patternName, `${load.member}(${load.end})`, '结点荷载', 'gravity', load.q, 'N']]
+        return [[patternName, `joint ${load.joint}`, '结点荷载', 'gravity', load.q, 'N']]
       }
       const componentValues = load.components
       if (componentValues === undefined) return []
@@ -726,7 +738,7 @@ function loadRowsOf(patternName: string, load: Load): (readonly unknown[])[] {
       for (const [key, unit] of components) {
         const value = componentValues[key]
         if (typeof value !== 'number') continue
-        rows.push([patternName, `${load.member}(${load.end})`, '结点荷载', key, value, unit])
+        rows.push([patternName, `joint ${load.joint}`, '结点荷载', key, value, unit])
       }
       return rows
     }

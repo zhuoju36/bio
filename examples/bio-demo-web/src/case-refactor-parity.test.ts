@@ -35,7 +35,7 @@ import type {
   CaseResult,
   DocumentLoadCase,
   ModalOutcome,
-  ProjectDocument,
+  ProjectDocumentV7,
   SolveResult,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
@@ -91,7 +91,7 @@ function assertSameBitsArray(
 }
 
 /** 用全新的工作台跑同一份文档：对拍要求两遍都是独立会话，不能借缓存。 */
-async function runDocument(document: ProjectDocument): Promise<SolveResult> {
+async function runDocument(document: ProjectDocumentV7): Promise<SolveResult> {
   assert.ok(FEMRS_PATH !== undefined, 'FEMRS_SKIP 为 false 时模块路径必须存在')
   const workbench = createTestWorkbench(FEMRS_PATH)
   workbench.open(document)
@@ -165,7 +165,7 @@ test('对拍①线性：恒载 / 风载 / 基本组合的 ΣRz、ΣRx 与 max|u|
 /* ─────────────────── 模态 / 屈曲：同参数 → 逐位同结果 ─────────────────── */
 
 /** 在门式刚架上追加一条模态工况（v4：类型与参数在工况上，ADR-0024 §1）。 */
-function modalDocument(numModes: number): ProjectDocument {
+function modalDocument(numModes: number): ProjectDocumentV7 {
   const base = portalFrameDocument()
   const modal: AnalysisCase = {
     name: '模态',
@@ -183,7 +183,7 @@ function modalDocument(numModes: number): ProjectDocument {
 }
 
 /** 在门式刚架上追加一条屈曲工况（参考工况 = 恒载）。 */
-function bucklingDocument(referenceCase: string): ProjectDocument {
+function bucklingDocument(referenceCase: string): ProjectDocumentV7 {
   const base = portalFrameDocument()
   const buckling: AnalysisCase = {
     name: '屈曲',
@@ -305,7 +305,7 @@ test('对拍④组合：linear-add 结果与 P1 实测基准 / 逐分量叠加�
  * 记在交付报告里）。依赖图用例不需要线性工况，C 用来保证"有一条成功了"，
  * 这样失败场景下编排层仍会返回状态表而不是整批抛错。
  */
-function continuationDocument(): ProjectDocument {
+function continuationDocument(): ProjectDocumentV7 {
   const base = portalFrameDocument()
   const spec = {
     type: 'nonlinear-static' as const,
@@ -340,7 +340,7 @@ function continuationDocument(): ProjectDocument {
 }
 
 /** 线性续算链的文档：A(50%) → B(再 50%)，对照 C(一次 100%)。 */
-function linearChainDocument(): ProjectDocument {
+function linearChainDocument(): ProjectDocumentV7 {
   const base = portalFrameDocument()
   const spec = { type: 'linear-static' as const }
   const line = (name: string, factor: number, continuesFrom?: string): DocumentLoadCase => ({

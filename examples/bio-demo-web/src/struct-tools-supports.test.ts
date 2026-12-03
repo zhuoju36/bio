@@ -28,7 +28,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
@@ -146,8 +146,21 @@ async function call(
   return { ok: true, value: outcome.value as Record<string, unknown> }
 }
 
-function documentOf(harness: Harness): ProjectDocument {
+function documentOf(harness: Harness): ProjectDocumentV7 {
   return harness.workbench.document()
+}
+
+function isolatedJointCoords(document: ProjectDocumentV7) {
+  const referenced = new Set<number>()
+  for (const member of document.members) for (const id of member.joints) referenced.add(id)
+  for (const support of document.supports) referenced.add(support.joint)
+  for (const group of document.groups) for (const id of group.jointIds ?? []) referenced.add(id)
+  const isolated = document.joints.filter((joint) => !referenced.has(joint.id))
+  return isolated.length === 0 ? undefined : isolated.map((joint) => joint.coords)
+}
+
+function linksOf(document: ProjectDocumentV7) {
+  return document.members.filter((member) => member.kind === 'link')
 }
 
 function undoSteps(harness: Harness): number {
@@ -213,7 +226,7 @@ test('add_joint：写入节点并返回 joint id；同坐标复用同一个身�
     assert.equal(created.value.recorded, true)
     assert.equal(created.value.canUndo, true)
   }
-  assert.deepEqual(documentOf(harness).isolatedNodes, [[3, 0, 2]])
+  assert.deepEqual(isolatedJointCoords(documentOf(harness)), [[3, 0, 2]])
   assert.equal(undoSteps(harness), before + 1, '一次成功新建 = 一步历史')
 
   // v7：同坐标 / 构件端点都**复用已有 joint 身份**，不会产生重复结点，也不记步。
@@ -255,12 +268,12 @@ test('delete_joint：被 Link 引用时整条拒绝；解除引用后删除并�
     assert.equal(removed.value.id, jointId)
     assert.equal(removed.value.recorded, true)
   }
-  assert.equal(documentOf(harness).isolatedNodes, undefined, '最后一个孤立节点删除后键一起消失')
+  assert.equal(isolatedJointCoords(documentOf(harness)), undefined, '最后一个孤立节点删除后键一起消失')
   assert.equal(undoSteps(harness), stepsAfterBlocked + 2, '删连接 + 删节点各一步')
 
   const undo = await call(harness, 'struct.undo')
   assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
-  assert.deepEqual(documentOf(harness).isolatedNodes, [[3, 3, 0]], '撤销恢复节点')
+  assert.deepEqual(isolatedJointCoords(documentOf(harness)), [[3, 3, 0]], '撤销恢复节点')
 
   const missing = await call(harness, 'struct.delete_joint', { id: memberJointId(harness, 1, 'i') })
   assert.equal(missing.ok, false, '构件端点 joint 被构件引用，不能单独删')
@@ -340,8 +353,8 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
   const linkId = added.ok ? numberField(added.value, 'id') : 0
-  assert.equal(documentOf(harness).links?.length, 1)
-  assert.deepEqual(documentOf(harness).links?.[0]?.stiffness, [0, 0, 1e6, 0, 0, 0])
+  assert.equal(linksOf(documentOf(harness))?.length, 1)
+  assert.deepEqual(linksOf(documentOf(harness))?.[0]?.stiffness, [0, 0, 1e6, 0, 0, 0])
   assert.equal(undoSteps(harness), before + 1)
 
   const updated = await call(harness, 'struct.update_link', {
@@ -349,8 +362,8 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
     patch: { stiffness: [1e6, 0, 0, 0, 0, 0], name: 'K1' },
   })
   assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
-  assert.equal(documentOf(harness).links?.[0]?.name, 'K1')
-  assert.deepEqual(documentOf(harness).links?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0])
+  assert.equal(linksOf(documentOf(harness))?.[0]?.name, 'K1')
+  assert.deepEqual(linksOf(documentOf(harness))?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0])
 
   const cleared = await call(harness, 'struct.update_link', {
     id: linkId,
@@ -358,7 +371,7 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
     clear: ['name'],
   })
   assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
-  assert.equal(documentOf(harness).links?.[0]?.name, undefined, 'clear:name 清掉名称')
+  assert.equal(linksOf(documentOf(harness))?.[0]?.name, undefined, 'clear:name 清掉名称')
   assert.equal(undoSteps(harness), before + 3)
 
   for (const stiffness of [
@@ -376,10 +389,10 @@ test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且�
 
   const removed = await call(harness, 'struct.delete_link', { id: linkId })
   assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
-  assert.equal(documentOf(harness).links?.length ?? 0, 0)
+  assert.equal(linksOf(documentOf(harness))?.length ?? 0, 0)
   const undo = await call(harness, 'struct.undo')
   assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
-  assert.deepEqual(documentOf(harness).links?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0], '撤销恢复改后的连接')
+  assert.deepEqual(linksOf(documentOf(harness))?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0], '撤销恢复改后的连接')
 })
 
 test('Link 派生 warning：悬空端点随成功响应返回，不静默', async () => {
