@@ -6,7 +6,7 @@
 
 - `kind` 分四类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）、`link`（两点连接，单独见 `supports-links-rigidlinks`）。梁/柱/墙/板是特化角色，不是 kind。
 - **v7 的几何身份是 `joints`（joint id 数组）**：frame 2 个、surface 3 / 4 个、solid 4 / 6 / 8 个、link 2 个。文档里没有 `members[].points / corners / vertices` 字段；坐标只存在 `joints[]` 里。
-- AI 工具的坐标参数是**创建 / 显示捷径**：`struct.add_member` 的 `points`（2 个端点）、`struct.add_surface_member` / `update_surface_member` 的 `points`（3 / 4 个角点）都由服务端吸附成 joint；`struct.get_document` 的构件摘要返回 `points` / `corners` 作为显示坐标，`struct.get_member` 额外返回 `joints`（身份）。
+- AI 工具的坐标参数是**创建 / 显示捷径**：`struct.add_member` 的 `points`（2 个端点）、`struct.add_surface_member` / `update_surface_member` 的 `points`（3 / 4 个角点）都由服务端吸附成 joint；`struct.get_document` 与 `struct.get_member` 的构件摘要都返回 **`joints`（joint id）**（`get_member` 另附 `jointCoords`），不再把 `points` / `corners` 当身份。`struct.update_member` 不接受坐标补丁。
 - 改几何不再接受坐标补丁：移动 / 旋转 / 复制用 `translate_members` / `move_joint` / `rotate_members` / `copy_members`，或按 joint id 重建。
 - 截面与材料用 `sectionId` / `materialId` 正整数引用；引用必须指向当前文档里存在的定义。
 - 可选字段：`name`、`beta`（截面绕杆轴转角）、端部释放、细分段数、面行为、变截面（`taper` + `taperSegments`）、`interiorJoints`（frame 的内部连接点，按沿杆顺序）。变截面只对 frame 有意义，与 `sectionId` 同时给出时以 taper 为准（校验器给 warning，引用不删除）。
