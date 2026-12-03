@@ -1,0 +1,139 @@
+演示服务 PID=1848854（端口 5510，数据 /tmp/p361-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5510
+演示服务已启动：http://127.0.0.1:5510/
+PASS A0 演示服务启动（BIO_PROFILE=struct）
+PASS A0 夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A0 /api/state 可读：200
+PASS A0 夹具含 1004 根框架：1004
+PASS A0 夹具含 1 面 + 1 体块：1/1
+PASS A0 夹具结点数（含 1000 框架端点）：2019
+PASS A1 页面外壳 + 功能区 + 视口加载完成
+PASS A2 node 局部轴按钮存在
+PASS A2 node 按钮文字是「显示…局部轴」：显示节点局部轴
+PASS A2 node 是小按钮：bio-shell-ribbon-button is-small
+PASS A3 node 按钮在「点显示」组：点显示
+PASS A4 node 初始未勾选
+PASS A4 node tooltip 写明 u/v/w：显示节点局部轴（在节点中心画 u/v/w 三色短线（u 红 / v 绿 / w 蓝）；没有自定义局部轴时按全局 X/Y/Z）
+PASS A2 frame 局部轴按钮存在
+PASS A2 frame 按钮文字是「显示…局部轴」：显示框架局部轴
+PASS A2 frame 是小按钮：bio-shell-ribbon-button is-small
+PASS A3 frame 按钮在「框架显示」组：框架显示
+PASS A4 frame 初始未勾选
+PASS A4 frame tooltip 写明 u/v/w：显示框架局部轴（在框架中心画 u/v/w 三色短线（u 沿轴 i→j、v 截面横向、w 截面竖向））
+PASS A2 surface 局部轴按钮存在
+PASS A2 surface 按钮文字是「显示…局部轴」：显示面局部轴
+PASS A2 surface 是小按钮：bio-shell-ribbon-button is-small
+PASS A3 surface 按钮在「面显示」组：面显示
+PASS A4 surface 初始未勾选
+PASS A4 surface tooltip 写明 u/v/w：显示面局部轴（在面中心画 u/v/w 三色短线（u 沿 1→2 边、v 面内、w 法向））
+PASS A2 solid 局部轴按钮存在
+PASS A2 solid 按钮文字是「显示…局部轴」：显示体块局部轴
+PASS A2 solid 是小按钮：bio-shell-ribbon-button is-small
+PASS A3 solid 按钮在「体块显示」组：体块显示
+PASS A4 solid 初始未勾选
+PASS A4 solid tooltip 写明 u/v/w：显示体块局部轴（在体块中心画 u/v/w 三色短线（u 沿顶点 1→2、v 底面内、w 法向））
+PASS A5 四个开关默认全关：{"showNodeLocalAxes":false,"showFrameLocalAxes":false,"showSurfaceLocalAxes":false,"showSolidLocalAxes":false,"showNodes":true,"displayMode":"wire","surfaceDisplayMode":"wire","solidDisplayMode":"show","resultView":"none"}
+PASS A5 默认不建任何局部轴批次：{"resultView":"none","pixelLength":18,"groupObjects":0,"totalDrawCalls":0,"totalSegments":0,"categories":{"node":{"enabled":false,"count":0,"drawCalls":0,"vertexCount":0,"screenLengthPx":0,"sample":null},"frame":{"enabled":false,"count":0,"drawCalls":0,"vertexCount":0,"screenLengthPx":0,"sample":null},"surface":{"enabled":false,"count":0,"drawCalls":0,"vertexCount":0,"screenLengthPx":0,"sample":null},"solid":{"enabled":false,"count":0,"drawCalls":0,"vertexCount":0,"screenLengthPx":0,"sample":null}}}
+PASS A5 默认四类 count 都是 0
+PASS B1 打开节点局部轴写 store
+PASS B1 节点按钮勾选
+PASS B1 节点批次包含全部节点：2019/2019
+PASS B1 节点 1 个 draw call
+PASS B1 每个节点 6 个顶点
+PASS B1 节点开关不影响其它三类
+PASS B2 无自定义轴时节点 u = 全局 X：[1,0,0]
+PASS B2 无自定义轴时节点 v=Y / w=Z：{"v":[0,1,0],"w":[0,0,1]}
+PASS B2 节点 u/v/w 右手单位正交基
+PASS B3 关闭节点局部轴写 store
+PASS B3 关闭后不建节点批次
+PASS B3 关闭后全场景 0 个局部轴批次
+PASS B4 框架批次 = 全部框架（含 1000 根附加柱）：1004/1004
+PASS B4 1004 根框架只有 1 个 draw call
+PASS B4 每根框架 6 个顶点
+PASS B4 框架开关不影响其它三类
+PASS B5 面批次 = 全部面：1/1
+PASS B5 面与框架可同时开
+PASS B6 体块批次 = 全部体块：1/1
+PASS B6 三类同时开 = 3 个 draw call：3
+PASS B7 四类同时开 = 4 个 draw call（不是逐对象）：4
+PASS B7 场景里只有 4 个局部轴对象：4
+PASS C1 框架 u 沿 i→j（不是截面向量）：1.000000 / [0,0,1]
+PASS C1 框架 u/v/w 右手单位正交基
+PASS C2 面 w = 面法向（1→2 × …）：[0,0,1]
+PASS C2 面 u/v/w 右手单位正交基
+PASS C3 体块轴画在体块中心：[20.5,0.5,0.5]
+PASS C3 体块 u 沿顶点 1→2（+X）：[1,0,0]
+PASS C3 体块 u/v/w 右手单位正交基
+PASS C4 顶点色：u 红 / v 绿 / w 蓝：[1,0.10224173218011856,0.10224173218011856,1,0.10224173218011856,0.10224173218011856,0.07421357184648514,0.6444796919822693,0.10224173218011856,0.07421357184648514,0.6444796919822693,0.10224173218011856,0.10224173218011856,0.3277781009674072,1]
+PASS C4 节点轴同样是 u 红
+PASS D1 框架短线约 18 px：17.4
+PASS D2 放大后短线仍约 18 px：18.4
+PASS D2 放大前后屏幕长度差 < 4 px：17.4 → 18.4
+PASS E1 隐藏构件后它自己的局部轴不画：1003/1004
+PASS E1 隐藏构件不影响其它类别
+PASS E2 框架显示=隐藏 → 框架局部轴不画
+PASS E2 框架隐藏不影响节点/面/体块
+PASS E3 点显示关闭 → 节点局部轴不画
+PASS E3 点显示关闭不影响框架
+PASS E4 面显示=隐藏 → 面局部轴不画
+PASS E4 面隐藏不影响框架
+PASS E5 体块显示=隐藏 → 体块局部轴不画
+PASS E5 体块隐藏不影响框架
+PASS E6 隐藏面/体块后它们自己的局部轴不画
+PASS F1 变形视图不画局部轴（本轮只画原始结构）：{"resultView":"deformation","pixelLength":18,"groupObjects":0,"totalDrawCalls":0,"totalSegments":0,"categories":{"node":{"enabled":true,"count":0,"drawCalls":0,"vertexCount":0,"screenLengthPx":0,"sample":null},"frame":{"enabled":true,"count":0,"drawCalls":0,"vertexCount":0,"screenLengthPx":0,"sample":null},"surface":{"enabled":true,"count":0,"drawCalls":0,"vertexCount":0,"screenLengthPx":0,"sample":null},"solid":{"enabled":true,"count":0,"drawCalls":0,"vertexCount":0,"screenLengthPx":0,"sample":null}}}
+PASS F2 切回原始结构四类批次恢复
+PASS H1 构件方向属性显示 u/v/w：几何
+属性	值
+实体	构件 #1
+名称	C1
+种类	框架
+截面	截面 400×400 #6
+尺寸	宽 400 mm × 高 400 mm
+β	°
+细分段数	1 段
+端部偏心（局部坐标）
+局部：u 沿轴 · v 横向 · w 竖向
+
+i 端 
+PASS H1 不再出现「局部：x 沿轴」
+PASS H2 支座局部轴对话框标题行是「局部 u 方向」：指定节点局部轴
+
+已选 1 个节点支座，将指定支座局部轴。
+
+✕
+局部 u 方向
+α
+°
+
+生成的局部轴（4 位小数；应用后写入文档）：
+
+u [1.0000, 0.0000, 0.0000]
+
+v [0.0000, 1.0000, 0.0
+PASS H2 预览三行是 u / v / w
+PASS H2 不再出现「局部 X 方向」
+PASS H3 框架荷载局部方向含 w：局部 w（横向，竖弯） / 局部 v（横向）
+PASS H3 框架荷载局部方向含 v：局部 w（横向，竖弯） / 局部 v（横向）
+PASS H3 不再出现局部 y/z：局部 w（横向，竖弯） / 局部 v（横向）
+PASS H3 整体方向仍是 X/Y/Z：整体 Z（竖向） / 整体 Y / 整体 X
+PASS H4 面荷载局部方向是 u/v/w：局部 w（法向） / 局部 v / 局部 u
+PASS H4 面荷载局部方向不再显示 X/Y/Z：局部 w（法向） / 局部 v / 局部 u
+PASS H4 面荷载整体方向保持 X/Y/Z：Z（竖向 / 法向） / Y / X
+PASS G1 reload 前 node+surface 批次在
+PASS G2 reload 后开关保持（localStorage）
+PASS G2 reload 后关闭的两个仍关
+PASS G2 reload 后 node+surface 批次恢复
+PASS G2 reload 后未开的类别仍不画
+PASS G3 reload 后节点按钮勾选
+PASS G3 reload 后面按钮勾选
+PASS G3 reload 后框架按钮未勾选
+PASS G4 第二份文档（支座 45° 轴、无体块）打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS G4 第二份文档派生成功（支座轴不再与实体互斥）：5
+PASS H5 节点局部 u = 支座 45° 轴（数据层 axes.x 原样显示）：[0.7071067811865476,0.7071067811865476,0]
+PASS H5 节点局部 v = 支座 axes.y：[-0.7071067811865476,0.7071067811865476,0]
+PASS H5 节点局部 w = 支座 axes.z：[0,0,1]
+PASS H5 自定义节点轴仍是右手单位正交基
+PASS I1 0 pageerror
+PASS I2 0 非预期 console error
+────────────────────────────────────────
+P361 验收：109/109 PASS，0 FAIL，exit=0
