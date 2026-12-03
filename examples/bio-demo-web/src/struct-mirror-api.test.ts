@@ -28,6 +28,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { mirrorRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
 import { describeOperation } from './struct-history.ts'
+import { pointsOf, projectV6 } from './test-support.ts'
 
 const RECT: FrameSectionDef = {
   id: 1,
@@ -130,7 +131,7 @@ function createHarness(
 ): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(document)
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
@@ -140,12 +141,6 @@ function createHarness(
 
 /** 远离模型的竖直平面 x = −10：副本不会与原有结点重合（避开同结点冲突校验）。 */
 const PLANE_X_FAR = { point: [-10, 0, 0], normal: [1, 0, 0] } as const
-
-function pointsOf(store: StructModelStore, id: number): readonly (readonly number[])[] {
-  const member = store.get(id)
-  assert.ok(member !== undefined)
-  return member.points
-}
 
 test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤销', () => {
   const { service, store } = createHarness()
@@ -178,11 +173,10 @@ test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤
     [0, 0, 4],
     [6, 0, 4],
   ])
-  const copySupport = store.snapshot().supports.find((candidate) => candidate.id !== 20)
+  const copySupport = projectV6(store).supports.find((candidate) => candidate.id !== 20)
   assert.ok(copySupport !== undefined)
   assert.deepEqual(copySupport.target, { kind: 'member-end', member: 30, end: 'j' })
-  const copyNodal = store
-    .snapshot()
+  const copyNodal = projectV6(store)
     .patterns.flatMap((pattern) => pattern.loads)
     .find((load) => load.member === 30 && load.kind === 'nodal')
   assert.ok(copyNodal !== undefined && copyNodal.kind === 'nodal')
@@ -194,7 +188,7 @@ test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤
 
 test('mirror dryRun：只算影响预览，不写文档、不占撤销步、计数与执行一致', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
   const command = { targets: { memberIds: [2] }, plane: PLANE_X_FAR }
 
@@ -205,7 +199,7 @@ test('mirror dryRun：只算影响预览，不写文档、不占撤销步、计�
   assert.equal(preview.dryRun, true)
   assert.deepEqual(preview.blocked ?? [], [])
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 
   const applied = mirrorRequest(service, command)
   assert.equal(applied.ok, true)
@@ -239,7 +233,7 @@ test('mirror：非双对称截面 warning 透传（counts.asymmetricMembers + wa
 
 test('mirror：平面 / 目标 / 实体内镜像 → 4xx 字段级 issues，文档不变', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
 
   const zeroNormal = mirrorRequest(service, {
@@ -296,7 +290,7 @@ test('mirror：平面 / 目标 / 实体内镜像 → 4xx 字段级 issues，文�
   if (!badDryRun.ok) assert.equal(badDryRun.issues[0]?.field, 'dryRun')
 
   assert.equal(store.commands.size, stepsBefore, '失败的镜像复制不占撤销步')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('mirror：实体内镜像被拒绝（4xx 可操作，文档不变）', () => {
@@ -322,12 +316,12 @@ test('mirror：实体内镜像被拒绝（4xx 可操作，文档不变）', () =
   )
   const store = opened.store
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
   }
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
   const result = mirrorRequest(service, {
     targets: { memberIds: [7] },
@@ -340,7 +334,7 @@ test('mirror：实体内镜像被拒绝（4xx 可操作，文档不变）', () =
     assert.match(result.issues[0]?.message ?? '', /Jacobian/)
   }
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写文档', () => {
@@ -355,12 +349,12 @@ test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写
   )
   const store = broken.store
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
   }
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
   const preview = mirrorRequest(service, {
     targets: { memberIds: [2] },
@@ -372,7 +366,7 @@ test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写
   assert.ok((preview.blocked ?? []).length > 0, '预览带 blocked 清单')
   assert.match(preview.blocked?.[0]?.code ?? '', /^mirror-blocked-/)
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 
   const applied = mirrorRequest(service, {
     targets: { memberIds: [2] },

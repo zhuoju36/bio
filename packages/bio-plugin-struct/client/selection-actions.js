@@ -20,6 +20,13 @@
  * 可读的提示项（而不是空菜单，空菜单看起来像界面坏了）。
  */
 
+import {
+  jointIsReferenced,
+  memberJointIdSet,
+  memberPointList,
+  supportJointOf,
+} from './joints.js'
+
 /**
  * 工作台 → 视口：请求删除一个支座 / 一个孤立节点。
  *
@@ -42,13 +49,15 @@ export const SELECTION_ACTIONS = Object.freeze({
 /**
  * 规范选择载荷（视口 store 是唯一写入口，这里只读它的四个字段）。
  *
+ * 孤立结点不再单独一份状态：v7 的 joint 有持久 id，选中它就是 `nodeIds`
+ * 里的一项；"是不是孤立"由读取方按文档引用判断（见 `summarizeSelection`）。
+ *
  * @param {{
  *   selectionRef?: {kind?: unknown, id?: unknown} | null,
  *   selectedMembers?: readonly unknown[],
  *   selectedNodes?: readonly unknown[],
  *   selectedLink?: unknown,
  *   selectedSupport?: unknown,
- *   selectedIsolatedNode?: unknown,
  * }} store
  */
 export function readSelection(store) {
@@ -63,8 +72,6 @@ export function readSelection(store) {
     nodeIds: positiveIds(store?.selectedNodes),
     linkId: positiveId(store?.selectedLink),
     supportId: positiveId(store?.selectedSupport),
-    // 孤立节点下标 0 合法：与 id 的正整数规则分开。
-    isolatedIndex: nonNegativeIndex(store?.selectedIsolatedNode),
   }
 }
 
@@ -86,14 +93,6 @@ function positiveIds(value) {
   return ids
 }
 
-function nonNegativeIndex(value) {
-  // `Number(null) === 0`：孤立节点下标 0 是合法值，所以必须先显式排除
-  // null/undefined/空串，否则"没选中"会被读成"选中了下标 0 的节点"。
-  if (value === null || value === undefined || value === '') return null
-  const index = Number(value)
-  return Number.isInteger(index) && index >= 0 ? index : null
-}
-
 function asArray(value) {
   return Array.isArray(value) ? value : []
 }
@@ -109,15 +108,25 @@ function shellKindSet(document) {
   return shells
 }
 
-/** 支座锚在构件端点上：选中构件时这些支座可以被「释放约束…」删掉。 */
+/**
+ * 选中构件时，锚在它**任一 joint**（端点或内部连接点）上的支座可以被
+ * 「释放约束…」删掉。v7 的支座直接锚 joint id，不再有 `target.member/end`。
+ */
 export function supportsOnMembers(document, memberIds) {
   const wanted = new Set(positiveIds(memberIds))
   if (wanted.size === 0) return []
+  const jointIds = new Set()
+  for (const member of asArray(document?.members)) {
+    const id = positiveId(member?.id)
+    if (id === null || !wanted.has(id)) continue
+    for (const jointId of memberJointIdSet(member)) jointIds.add(jointId)
+  }
+  if (jointIds.size === 0) return []
   const ids = []
   for (const support of asArray(document?.supports)) {
     const id = positiveId(support?.id)
-    const member = positiveId(support?.target?.member)
-    if (id === null || member === null || !wanted.has(member)) continue
+    const jointId = supportJointOf(support)
+    if (id === null || jointId === undefined || !jointIds.has(jointId)) continue
     ids.push(id)
   }
   return ids
@@ -126,11 +135,15 @@ export function supportsOnMembers(document, memberIds) {
 /**
  * 选中集合归类。
  *
+ * 结点选择里可能同时含派生结点（构件端点）与孤立结点：只有**没有被任何
+ * 构件引用**的 joint 才能直接删除；派生结点不是文档实体，删除入口给原因。
+ *
  * @returns {{
- *   kind: 'none'|'members'|'nodes'|'support'|'link'|'isolated-node',
+ *   kind: 'none'|'members'|'nodes'|'support'|'link',
  *   memberIds: number[], frameIds: number[], shellIds: number[],
- *   nodeIds: number[], linkId: number|null, supportId: number|null,
- *   isolatedIndex: number|null, attachedSupportIds: number[],
+ *   nodeIds: number[], isolatedNodeIds: number[],
+ *   linkId: number|null, supportId: number|null,
+ *   attachedSupportIds: number[],
  * }}
  */
 export function summarizeSelection(selection, document) {
@@ -145,21 +158,22 @@ export function summarizeSelection(selection, document) {
     else frameIds.push(id)
   }
   const attachedSupportIds = supportsOnMembers(document, memberIds)
+  const nodeIds = selection.nodeIds
+  const isolatedNodeIds = nodeIds.filter((id) => !jointIsReferenced(document, id))
   let kind = 'none'
   if (selection.supportId !== null) kind = 'support'
   else if (selection.linkId !== null) kind = 'link'
-  else if (selection.isolatedIndex !== null) kind = 'isolated-node'
   else if (memberIds.length > 0) kind = 'members'
-  else if (selection.nodeIds.length > 0) kind = 'nodes'
+  else if (nodeIds.length > 0) kind = 'nodes'
   return {
     kind,
     memberIds,
     frameIds,
     shellIds,
-    nodeIds: selection.nodeIds,
+    nodeIds,
+    isolatedNodeIds,
     linkId: selection.linkId,
     supportId: selection.supportId,
-    isolatedIndex: selection.isolatedIndex,
     attachedSupportIds,
   }
 }
@@ -177,9 +191,6 @@ export function contextMenuFor(summary) {
   if (summary.kind === 'link') {
     return [{ action: SELECTION_ACTIONS.deleteLink, labelKey: 'struct.viewport.menu.delete-link', enabled: true }]
   }
-  if (summary.kind === 'isolated-node') {
-    return [{ action: SELECTION_ACTIONS.deleteIsolated, labelKey: 'struct.viewport.menu.delete-isolated', enabled: true }]
-  }
   if (summary.kind === 'members') {
     const items = []
     if (summary.frameIds.length > 0) {
@@ -194,8 +205,11 @@ export function contextMenuFor(summary) {
     return items
   }
   if (summary.kind === 'nodes') {
-    // 派生结点不是文档实体：删它只能通过删相邻构件/板。直接说清原因，
-    // 不给一个点了只会报错的「删除节点」。
+    // 孤立结点（无构件引用）可以按 joint id 删除；派生结点不是文档实体，
+    // 删它只能通过删相邻构件/板。直接说清原因，不给一个点了只会报错的项。
+    if (summary.isolatedNodeIds.length > 0) {
+      return [{ action: SELECTION_ACTIONS.deleteIsolated, labelKey: 'struct.viewport.menu.delete-isolated', enabled: true }]
+    }
     return [{ action: SELECTION_ACTIONS.none, labelKey: 'struct.viewport.menu.derived-node', enabled: false }]
   }
   return [{ action: SELECTION_ACTIONS.none, labelKey: 'struct.viewport.menu.none', enabled: false }]
@@ -215,9 +229,6 @@ export function deleteOperationsFor(summary) {
   if (summary.kind === 'link') {
     return [{ action: SELECTION_ACTIONS.deleteLink, ids: [summary.linkId] }]
   }
-  if (summary.kind === 'isolated-node') {
-    return [{ action: SELECTION_ACTIONS.deleteIsolated, indexes: [summary.isolatedIndex] }]
-  }
   if (summary.kind === 'members') {
     const operations = []
     if (summary.frameIds.length > 0) {
@@ -227,6 +238,9 @@ export function deleteOperationsFor(summary) {
       operations.push({ action: SELECTION_ACTIONS.deleteShells, ids: [...summary.shellIds] })
     }
     return operations
+  }
+  if (summary.kind === 'nodes' && summary.isolatedNodeIds.length > 0) {
+    return [{ action: SELECTION_ACTIONS.deleteIsolated, ids: [...summary.isolatedNodeIds] }]
   }
   return []
 }
@@ -242,12 +256,9 @@ export function shellCornersOf(document, ids) {
   for (const member of asArray(document?.members)) {
     const id = positiveId(member?.id)
     if (id === null || !wanted.has(id)) continue
-    for (const corner of asArray(member?.corners)) {
-      if (!Array.isArray(corner) || corner.length < 3) continue
-      const point = [Number(corner[0]), Number(corner[1]), Number(corner[2])]
-      if (!point.every((value) => Number.isFinite(value))) continue
-      corners.push(point)
-    }
+    // v7：面的角点 = `member.joints` 指向的 joint 坐标；杆件 / 体块没有"角点"。
+    if (member?.kind !== 'surface') continue
+    for (const point of memberPointList(document, member)) corners.push(point)
   }
   return corners
 }

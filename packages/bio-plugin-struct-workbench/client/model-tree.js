@@ -87,7 +87,6 @@ import { createPanel } from './panel.js'
 import {
   anchorByJointOf,
   documentNodesOf,
-  isolatedJointIndexesOf,
   readPoint,
 } from './nodes.js'
 import { hasMemberReleases } from './releases.js'
@@ -635,17 +634,15 @@ export function buildModelTree(view) {
     activeIds === null
       ? documentNodes
       : documentNodes.filter((node) => node.memberIds.some((id) => activeIds.has(id)))
-  // 没有构件引用的 joint 就是孤立结点（点画锚点）：它不属于分析 IR，但用户
-  // 能创建就必须能在同一组里看到并删除。删除仍走 v6 编辑端点的
-  // `isolatedNodes[index]` 下标，所以这里按 `toV6View` 的排序口径取序号。
-  const isolatedIndexById = isolatedJointIndexesOf(document)
-  const isIsolatedNode = (node) => isolatedIndexById.has(node.id)
+  // 没有构件 / 连接引用的 joint 就是孤立结点（点画锚点）：它不属于分析 IR，
+  // 但用户能创建就必须能在同一组里看到并删除。v7 的删除直接按 **joint id**
+  // （`DELETE /api/struct/joints/:id`），不再有 v6 的下标换算。
+  const isIsolatedNode = (node) => node.memberIds.length === 0 && node.linkIds.length === 0
 
   // 惰性数组：10 万结点/构件只在真正显示（或遍历）时构造条目对象。
   // 组行/计数只读 `length`，展开时扁平化也只取前 500 个（见 flattenModelTree）。
   const nodeItems = createLazyArray(visibleNodes.length, (index) => {
     const node = visibleNodes[index]
-    const isolatedIndex = isolatedIndexById.get(node.id)
     return {
       kind: 'node',
       id: node.id,
@@ -656,8 +653,8 @@ export function buildModelTree(view) {
         : node.supportIds.length > 0
           ? '支座'
           : undefined,
-      // 行内删除动作只对孤立结点出现；下标是 v6 编辑端点的 `isolatedNodes` 序号。
-      ...(isolatedIndex === undefined ? {} : { index: isolatedIndex, isolated: true }),
+      // 行内删除动作只对孤立结点出现；身份就是 joint id。
+      ...(isIsolatedNode(node) ? { isolated: true } : {}),
       selected: isSelected('node', node.id),
     }
   })
@@ -1902,8 +1899,8 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       action.className = 'bio-tree-row-action is-visible'
       action.textContent = t('workbench.isolated.delete')
       action.dataset.action = 'delete-isolated'
-      action.dataset.itemId = String(item.index)
-      action.title = t('workbench.isolated.delete-title', { index: String(item.index + 1) })
+      action.dataset.itemId = String(item.id)
+      action.title = t('workbench.isolated.delete-title', { id: String(item.id) })
       element.title = `${label.textContent}${item.detail === undefined ? '' : ` · ${item.detail}`}`
     }
     return element

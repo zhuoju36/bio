@@ -32,6 +32,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
 import { undoRequest } from './struct-undo.ts'
+import { projectV6 } from './test-support.ts'
 import { groupsRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
 import {
@@ -146,6 +147,21 @@ function documentOf(harness: Harness): ProjectDocument {
   return harness.workbench.document()
 }
 
+/** 按坐标取 joint id（v7：编组的节点成员是 joint id，不是坐标）。 */
+function jointIdAt(harness: Harness, point: readonly [number, number, number]): number {
+  const joint = harness.workbench
+    .documentV7()
+    .joints.find(
+      (candidate) =>
+        candidate.coords[0] === point[0] &&
+        candidate.coords[1] === point[1] &&
+        candidate.coords[2] === point[2],
+    )
+  assert.notEqual(joint, undefined, `坐标 ${point.join(',')} 上应有 joint`)
+  if (joint === undefined) throw new Error('缺少 joint')
+  return joint.id
+}
+
 function undoSteps(harness: Harness): number {
   return harness.session.historyState().undoSteps
 }
@@ -217,13 +233,13 @@ test('schema：编组三类成员 / 按组赋值四字段 / 阶段的激活与�
   const addGroup = toolNamed(harness, 'struct.add_group').parameters
   assert.ok(Object.hasOwn(addGroup, 'memberIds'), 'add_group 应能直接加构件成员')
   assert.ok(Object.hasOwn(addGroup, 'linkIds'), 'add_group 应能直接加连接成员')
-  assert.ok(Object.hasOwn(addGroup, 'nodeRefs'), 'add_group 应能直接加节点引用')
+  assert.ok(Object.hasOwn(addGroup, 'jointIds'), 'add_group 应能直接加节点成员（joint id）')
 
   const assign = toolNamed(harness, 'struct.assign_group').parameters
   const modeSpec = assign['mode']
   assert.equal(modeSpec?.type, 'string')
   if (modeSpec?.type === 'string') assert.deepEqual(modeSpec.enum, ['add', 'remove'])
-  assert.ok(Object.hasOwn(assign, 'nodeRefs'))
+  assert.ok(Object.hasOwn(assign, 'jointIds'))
 
   const batch = toolNamed(harness, 'struct.batch_assign_group').parameters
   const fieldSpec = batch['field']
@@ -257,7 +273,7 @@ test('list_groups：真实夹具给出组 id / 三类计数与 3 个施工阶段
       name: '首层构件',
       memberIds: [1, 2, 3],
       linkIds: [90],
-      nodeRefs: [[0, 0, 6]],
+      jointIds: [jointIdAt(harness, [0, 0, 6])],
     }),
   )
   const groupId = created['groupId'] as number
@@ -302,7 +318,7 @@ test('add_group：建组 + 三类成员 = 一个用户动作；一步撤销全�
       attributes: { color: '#4cc2ff', note: '自由属性' },
       memberIds: [3, 1, 1],
       linkIds: [90],
-      nodeRefs: [[0, 0, 3]],
+      jointIds: [jointIdAt(harness, [0, 0, 3])],
     }),
   )
   const groupId = created['groupId'] as number
@@ -319,7 +335,9 @@ test('add_group：建组 + 三类成员 = 一个用户动作；一步撤销全�
   assert.deepEqual(document.members.find((member) => member.id === 1)?.groupIds, [groupId])
   assert.deepEqual(document.members.find((member) => member.id === 2)?.groupIds, undefined)
   assert.deepEqual(document.links?.[0]?.groupIds, [groupId])
-  assert.deepEqual(group?.nodeRefs, [[0, 0, 3]])
+  assert.deepEqual(harness.workbench.documentV7().groups.find((g) => g.id === groupId)?.jointIds, [
+    jointIdAt(harness, [0, 0, 3]),
+  ])
 
   undo(harness)
   assert.equal(documentOf(harness).groups.some((candidate) => candidate.id === groupId), false)
@@ -341,8 +359,8 @@ test('add_group：父组不存在 / 构件不存在 / 坏节点坐标 → 拒绝
     /group-assign-failed|不存在|未知构件/,
   )
   expectFailure(
-    await call(harness, 'struct.add_group', { name: '坏坐标', nodeRefs: [[0, 0]] }),
-    /group-node-refs-invalid/,
+    await call(harness, 'struct.add_group', { name: '坏节点', jointIds: [999] }),
+    /joint-not-found|节点 999|group-joint/,
   )
   assert.deepEqual(documentOf(harness), before, '失败路径一个字节都不写')
   assert.equal(undoSteps(harness), beforeUndo, '失败不记历史')
@@ -424,7 +442,7 @@ test('assign_group：三类成员加入 / 移出，一条命令一步撤销；�
       mode: 'add',
       memberIds: [4, 5],
       linkIds: [90],
-      nodeRefs: [[0, 0, 6]],
+      jointIds: [jointIdAt(harness, [0, 0, 6])],
     }),
   )
   assert.deepEqual(assigned['counts'], { members: 2, links: 1, nodes: 1 })
@@ -465,7 +483,7 @@ test('batch_assign_group：真实夹具按组改材料；连接 / 节点逐项 s
       name: '赋值组',
       memberIds: [1, 2],
       linkIds: [90],
-      nodeRefs: [[0, 0, 3]],
+      jointIds: [jointIdAt(harness, [0, 0, 3])],
     }),
   )
   const groupId = created['groupId'] as number
@@ -522,7 +540,7 @@ test('batch_assign_group：空组 / 坏截面 id / resolved 组 → 拒绝且零
   // resolved 组（特化分组）不能按组赋值：成员由规则派生。
   let resolvedId = 0
   harness.workbench.edit((store) => {
-    resolvedId = store.addGroup({
+    resolvedId = store.addGroupV7({
       kind: 'storey',
       name: '楼层组',
       membership: 'resolved',
@@ -736,7 +754,8 @@ function createStoreService(document: ProjectDocument): {
   return {
     store,
     service: {
-      document: () => store.snapshot(),
+      document: () => projectV6(store),
+      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -751,9 +770,9 @@ test('stageRequest（HTTP 纯函数）+ 真 store：增改删、非法引用与 
   assert.equal(removed.ok, true, removed.ok ? '' : removed.error.message)
   if (!removed.ok) return
   assert.equal(removed.stageCount, 2)
-  assert.equal(store.snapshot().loadCases[0]?.type, 'staged-construction')
+  assert.equal(projectV6(store).loadCases[0]?.type, 'staged-construction')
   assert.equal(store.undo(), true)
-  assert.equal(stageCountOf(store.snapshot()), 3)
+  assert.equal(stageCountOf(projectV6(store)), 3)
 
   const added = stageRequest(service, {
     action: 'add',
@@ -774,7 +793,7 @@ test('stageRequest（HTTP 纯函数）+ 真 store：增改删、非法引用与 
     assert.equal(invalid.error.code, 'stage-invalid')
     assert.match(invalid.error.message, /stage-group-missing|不存在/)
   }
-  assert.equal(stageCountOf(store.snapshot()), 3, '非法引用零写入')
+  assert.equal(stageCountOf(projectV6(store)), 3, '非法引用零写入')
 
   const badName = stageRequest(service, { action: 'remove', stageName: '不存在的阶段' })
   assert.equal(badName.ok, false)
@@ -808,5 +827,5 @@ test('groupsRequest（HTTP 纯函数）+ 真 store：删组前检查施工阶段
       blocked.issues.map((issue) => issue.code).join(', '),
     )
   }
-  assert.notEqual(store.getGroup(created.id), undefined, '拒绝时组仍在')
+  assert.notEqual(store.getGroupV7(created.id), undefined, '拒绝时组仍在')
 })

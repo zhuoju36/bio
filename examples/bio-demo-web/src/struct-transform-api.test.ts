@@ -21,6 +21,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { transformRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
 import { describeOperation } from './struct-history.ts'
+import { pointsOf, projectV6 } from './test-support.ts'
 
 const SECTION: FrameSectionDef = {
   id: 1,
@@ -91,7 +92,7 @@ function baseDocument(): ProjectDocument {
 function createHarness(): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
@@ -99,15 +100,9 @@ function createHarness(): { service: StructEditService; store: StructModelStore 
   return { service, store }
 }
 
-function pointsOf(store: StructModelStore, id: number): readonly (readonly number[])[] {
-  const member = store.get(id)
-  assert.ok(member !== undefined)
-  return member.points
-}
-
 test('transform dryRun：只算影响预览，不写文档、不占撤销步', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
 
   const result = transformRequest(service, {
@@ -133,7 +128,7 @@ test('transform dryRun：只算影响预览，不写文档、不占撤销步', (
   assert.deepEqual(result.blocked ?? [], [])
   assert.match(result.warnings.join('\n'), /2 个共享节点被拆开/)
   assert.equal(store.commands.size, stepsBefore, '预览不占撤销步')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('transform auto：移动一根梁 → 柱顶留下、梁端拆开，一步撤销', () => {
@@ -210,7 +205,7 @@ test('transform rotate：pivot / axis / angle（度）透传，旋转保长', ()
 
 test('transform：字段级失败可操作，且不改文档、不占撤销步', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
 
   const mirror = transformRequest(service, { kind: 'mirror', targets: { all: true } })
@@ -282,12 +277,12 @@ test('transform：字段级失败可操作，且不改文档、不占撤销步',
   if (!badDryRun.ok) assert.equal(badDryRun.issues[0]?.field, 'dryRun')
 
   assert.equal(store.commands.size, stepsBefore, '失败的变换不占撤销步')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('transform：会产生零长度构件 → 400 形状的 issues，文档与撤销栈不变', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
   const result = transformRequest(service, {
     kind: 'translate',
@@ -301,12 +296,12 @@ test('transform：会产生零长度构件 → 400 形状的 issues，文档与�
     assert.match(result.issues[0]?.message ?? '', /零长度|member-degenerate/)
   }
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('transform：预览报出"会被拒绝"而不写文档', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const result = transformRequest(service, {
     kind: 'translate',
     targets: { points: [[0, 0, 4]] },
@@ -318,7 +313,7 @@ test('transform：预览报出"会被拒绝"而不写文档', () => {
   if (!result.ok) return
   assert.ok((result.blocked ?? []).length > 0, '预览带 blocked 清单')
   assert.match(result.blocked?.[0]?.code ?? '', /^transform-blocked-/)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('历史标签：移动 / 旋转 + 拆开节点数（与执行同源）', () => {
@@ -355,7 +350,7 @@ test('历史标签：移动 / 旋转 + 拆开节点数（与执行同源）', ()
 function createV7Harness(): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
@@ -415,7 +410,7 @@ test('transform dryRun + jointIds：预览读 v7 文档，与执行同源且不�
 
 test('transform dryRun + jointIds：旧宿主（无 documentV7）显式拒绝，不按 v6 重发号', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const result = transformRequest(service, {
     kind: 'translate',
     targets: { jointIds: [2] },
@@ -425,5 +420,5 @@ test('transform dryRun + jointIds：旧宿主（无 documentV7）显式拒绝，
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.match(result.issues.map((issue) => issue.code).join(','), /capability-missing/)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })

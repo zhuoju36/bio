@@ -15,6 +15,8 @@ import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
+import { migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
 import type {} from '@building-in-one/bio-plugin-cad'
@@ -317,15 +319,16 @@ import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import {
   arrayRequest,
   cloneRequest,
+  createMemberFromCoordsRequest,
   groupBatchAssignLockedError,
   groupBatchAssignRequest,
   groupLockedError,
   groupsRequest,
-  linksRequest,
   jointMoveRequest,
   jointRemoveRequest,
   jointSplitRequest,
   jointsCreateRequest,
+  linksRequest,
   jointsJoinRequest,
   jointsListRequest,
   memberReferencesBatchRequest,
@@ -335,8 +338,6 @@ import {
   membersBatchUpdateRequest,
   membersRequest,
   mirrorRequest,
-  nodesRequest,
-  restraintsRequest,
   rigidLinksRequest,
   supportPatchRequest,
   supportRemoveRequest,
@@ -4900,7 +4901,7 @@ async function handleRequest(
         materials: host.ctx.struct.definitions.materials,
       })
       const derived = store.derive()
-      const extracted = store.snapshot()
+      const extracted = store.documentV7()
 
       json(response, 200, {
         formatVersion: extracted.formatVersion,
@@ -5939,8 +5940,10 @@ async function handleRequest(
         locked: documentSession.locked,
         ...(wantsWrite
           ? {
-              onWillWrite: (document: ProjectDocument) => {
-                writePrevious = document
+              onWillWrite: (documentV7) => {
+                // 撤销点仍按 v6 形状记账（历史栈的重开入口走 `open`，会迁移回 v7）；
+                // 投影只在这里发生一次，是只读兼容边界。
+                writePrevious = projectLegacyV6Document(documentV7)
               },
             }
           : {}),
@@ -6302,10 +6305,10 @@ async function handleRequest(
     // ── 3D 点画：构件 / 孤立结点 / 支座 / Link 的编辑端点 ───────────
     //
     //   POST /api/struct/members     { action:'create'|'update'|'remove'|'translate', member?, id?, ids?, delta? }
-    //   POST /api/struct/nodes       { action:'create'|'remove'|'move', point?, index?, from?, delta? }
-    //   POST /api/struct/restraints  { action:'create'|'update'|'remove', support?, id?, patch? }
-    //   POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
     //   POST /api/struct/rigid-links { action:'create'|'update'|'remove', rigidLink?, id?, patch? }
+    //
+    // v7 硬切：旧的 /nodes、/restraints、/links 已删除——建点走 /joints，
+    // 支座走 /supports，连接（Link）走 members（kind:'link' + joints）。
     //
     // 全部走工作台 `edit()`（可撤销、发 `struct/document-changed`、与求解互斥）；
     // 校验与端点复用写在 `src/struct-edit.ts`（纯函数，可直接测）。HTTP 层只做
@@ -6320,8 +6323,6 @@ async function handleRequest(
     // 工作台服务面没有暴露命令栈的 undo()，边界见 `src/struct-undo.ts`。
     if (
       url.pathname === '/api/struct/members' ||
-      url.pathname === '/api/struct/nodes' ||
-      url.pathname === '/api/struct/restraints' ||
       url.pathname === '/api/struct/links' ||
       url.pathname === '/api/struct/rigid-links'
     ) {
@@ -6360,24 +6361,25 @@ async function handleRequest(
       // （P89 契约，p104 验收钉住）。同一个路由因此要先解析 action 再判锁。
       const action = isRecord(payload) ? payload['action'] : undefined
       const geometryMove =
-        (url.pathname === '/api/struct/nodes' && action === 'move') ||
-        (url.pathname === '/api/struct/members' && action === 'translate')
+        url.pathname === '/api/struct/members' && action === 'translate'
       if (respondModelLocked(response, documentSession, '编辑模型', geometryMove ? 422 : 409)) {
         return
       }
       const service = host.ctx.structAnalysis
       if (respondSolveInProgress(response, '编辑模型')) return
       const previous = readWorkbenchDocument(host.ctx)
+      // v7：`members` 的 create 走坐标便利入口（`points / corners /
+      // vertices` 由服务端建点后写 joint 引用）；其它 action 仍是成员编辑
+      // 端点。连接（Link）是 `members[].kind:'link'`，但创建 / 改刚度带
+      // 2 个 joint id 与刚度，仍走专用 `linksRequest`（只收 v7 请求体）。
       const result =
         url.pathname === '/api/struct/members'
-          ? membersRequest(service, payload)
-          : url.pathname === '/api/struct/nodes'
-            ? nodesRequest(service, payload)
-            : url.pathname === '/api/struct/restraints'
-              ? restraintsRequest(service, payload)
-              : url.pathname === '/api/struct/rigid-links'
-                ? rigidLinksRequest(service, payload)
-                : linksRequest(service, payload)
+          ? action === 'create'
+            ? createMemberFromCoordsRequest(service, payload)
+            : membersRequest(service, payload)
+          : url.pathname === '/api/struct/links'
+            ? linksRequest(service, payload)
+            : rigidLinksRequest(service, payload)
       // 只有真的写入成功才压撤销点：失败时文档没变，压了会让 Ctrl+Z "撤掉空气"。
       // 记账规则（标签、批量合并、上限）统一在 `src/struct-history.ts`。
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
@@ -6385,9 +6387,7 @@ async function handleRequest(
         ? 200
         : 'status' in result && result.status !== undefined
           ? result.status
-          : url.pathname === '/api/struct/restraints'
-            ? 422
-            : 400
+          : 400
       json(response, failureStatus, result)
       return
     }
@@ -7026,7 +7026,10 @@ async function handleRequest(
       const attempt = generateRequest(payload, {
         currentDocument: () => {
           try {
-            return host.ctx.structAnalysis.document()
+            // 生成器只消费 v7；工作台服务面提供 documentV7 出口。
+            return host.ctx.structAnalysis.documentV7 !== undefined
+              ? host.ctx.structAnalysis.documentV7()
+              : migrateV6ToV7(host.ctx.structAnalysis.document()).document
           } catch {
             // 未打开文档：纯函数会把它翻成 missing-document 的可操作错误。
             return undefined

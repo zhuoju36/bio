@@ -17,7 +17,7 @@
  * ## 编组的三类成员
  *
  * 构件与连接成员存对象侧 `groupIds`（单一真相源），节点成员只能存组侧
- * `nodeRefs`（按坐标；文档层没有结点实体）。`add_group` / `assign_group` 一次
+ * `jointIds`（节点 id；v7 的节点是持久实体）。`add_group` / `assign_group` 一次
  * 调用可同时给三类；`batch_assign_group` **只作用于构件**——连接与节点逐项
  * 写进 `skipped`，不静默跳过。
  *
@@ -144,7 +144,7 @@ function writeSummary(
 const GROUP_COUNTS_PROPERTIES = {
   members: { type: 'number' as const, required: true as const, description: '构件成员数' },
   links: { type: 'number' as const, required: true as const, description: '连接成员数' },
-  nodes: { type: 'number' as const, required: true as const, description: '节点引用数（按坐标）' },
+  nodes: { type: 'number' as const, required: true as const, description: '节点成员数（joint id）' },
 } as const
 
 const GROUP_ID_PARAM = {
@@ -167,12 +167,12 @@ const GROUP_LINK_IDS_PARAM = {
   description: '连接（Link）id 数组（正整数；省略 = 不涉及连接成员）',
 } as const
 
-const GROUP_NODE_REFS_PARAM = {
+const GROUP_JOINT_IDS_PARAM = {
   type: 'array' as const,
-  items: { type: 'array' as const, items: { type: 'number' as const } },
+  items: { type: 'number' as const, integer: true },
   description:
-    '节点引用（坐标数组，每个 [x,y,z] 米）：文档层没有节点实体（节点是坐标簇），节点成员只能按坐标引用；' +
-    '写入时按 1e-6 m 量化、去重、排序。省略 = 不涉及节点成员，空数组 = 清空',
+    '节点成员（joint id 数组）：v7 的节点是持久实体，编组的节点成员就是 joint id 集合；' +
+    '省略 = 不涉及节点成员，空数组 = 清空。先用 struct.list_joints 查 id。',
 } as const
 
 const STAGE_NAME_PARAM = {
@@ -321,11 +321,11 @@ function listGroupsTool(deps: StructEditToolDeps): ToolDescriptor {
                 order: { type: 'number' },
                 memberCount: { type: 'number', required: true, description: '构件成员数' },
                 linkCount: { type: 'number', required: true, description: '连接成员数' },
-                nodeCount: { type: 'number', required: true, description: '节点引用数' },
-                nodeRefs: {
+                nodeCount: { type: 'number', required: true, description: '节点成员数（joint id）' },
+                jointIds: {
                   type: 'array',
-                  items: { type: 'array', items: { type: 'number' } },
-                  description: '节点引用坐标（米）；空数组 = 没有节点成员',
+                  items: { type: 'number' },
+                  description: '节点成员的 joint id（升序）；空数组 = 没有节点成员',
                 },
                 color: { type: 'string', description: '显示颜色 #rrggbb（缺省 = 未设置）' },
               },
@@ -394,10 +394,21 @@ function listGroupsTool(deps: StructEditToolDeps): ToolDescriptor {
       },
     },
     execute() {
+      const analysis = requireAnalysis(deps)
       const document = documentOf(deps)
       if (document === undefined) {
         throw new ToolDomainError('还没有打开项目文档：请先打开一个工作区，再读编组与施工阶段。')
       }
+      // 节点成员按 joint id 读 v7 文档（v6 投影的 nodeRefs 是坐标，会丢身份）。
+      const documentV7 =
+        typeof analysis.documentV7 === 'function' ? analysis.documentV7() : undefined
+      if (documentV7 === undefined) {
+        throw new ToolDomainError(
+          '当前宿主没有提供 v7 文档出口（documentV7）：编组节点成员按 joint id 引用，' +
+            '不能用 v6 坐标近似。请升级结构工作台插件。',
+        )
+      }
+      const v7GroupById = new Map(documentV7.groups.map((group) => [group.id, group] as const))
       const groups = document.groups.map((group) => {
         const members = document.members.filter((member) =>
           Array.isArray(member.groupIds) ? member.groupIds.includes(group.id) : false,
@@ -405,7 +416,7 @@ function listGroupsTool(deps: StructEditToolDeps): ToolDescriptor {
         const links = (document.links ?? []).filter((link) =>
           Array.isArray(link.groupIds) ? link.groupIds.includes(group.id) : false,
         ).length
-        const nodeRefs = Array.isArray(group.nodeRefs) ? group.nodeRefs : []
+        const jointIds = v7GroupById.get(group.id)?.jointIds ?? []
         const color: unknown = group.attributes?.['color']
         return {
           id: group.id,
@@ -416,8 +427,8 @@ function listGroupsTool(deps: StructEditToolDeps): ToolDescriptor {
           ...(group.order === undefined ? {} : { order: group.order }),
           memberCount: members,
           linkCount: links,
-          nodeCount: nodeRefs.length,
-          nodeRefs: nodeRefs.map((point) => [point[0], point[1], point[2]] as const),
+          nodeCount: jointIds.length,
+          jointIds: [...jointIds],
           ...(typeof color === 'string' ? { color } : {}),
         }
       })
@@ -474,7 +485,7 @@ function addGroupTool(deps: StructEditToolDeps): ToolDescriptor {
     impact: 'reversible',
     description:
       '新建一个**显式编组**（membership: explicit，用户显式选择集）。可在同一次调用里加入三类成员：' +
-      'memberIds（构件）、linkIds（连接）、nodeRefs（节点坐标——文档层没有节点实体（节点是坐标簇），节点成员只能按坐标引用）。' +
+      'memberIds（构件）、linkIds（连接）、jointIds（节点 id）。' +
       'resolved（特化分组，成员由规则派生）不能用本工具创建。' +
       '建组 + 加成员是**一个用户动作**：一条命令 / 一步撤销。' +
       '颜色用 attributes.color（#rrggbb，只影响显示；不影响分析结果）。',
@@ -498,7 +509,7 @@ function addGroupTool(deps: StructEditToolDeps): ToolDescriptor {
       },
       memberIds: GROUP_MEMBER_IDS_PARAM,
       linkIds: GROUP_LINK_IDS_PARAM,
-      nodeRefs: GROUP_NODE_REFS_PARAM,
+      jointIds: GROUP_JOINT_IDS_PARAM,
     },
     output: {
       schema: {
@@ -528,7 +539,7 @@ function addGroupTool(deps: StructEditToolDeps): ToolDescriptor {
       const payload: Record<string, unknown> = { action: 'create', group }
       if (args.memberIds !== undefined) payload['memberIds'] = args.memberIds
       if (args.linkIds !== undefined) payload['linkIds'] = args.linkIds
-      if (args.nodeRefs !== undefined) payload['nodeRefs'] = args.nodeRefs
+      if (args.jointIds !== undefined) payload['jointIds'] = args.jointIds
       const { value, recorded, session } = runEdit(
         deps,
         `新建编组「${args.name}」`,
@@ -556,9 +567,9 @@ function updateGroupTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.update_group',
     impact: 'reversible',
     description:
-      '**补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / nodeRefs）。' +
+      '**补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / jointIds）。' +
       'parentId 成环（把组挂到自己的子组下）会被显式拒绝；改 membership 不被支持（显式与派生是两套语义）。' +
-      'clear 用来清空可选字段：parentId / order 置空、nodeRefs 清空、attributes 重置为 {}。' +
+      'clear 用来清空可选字段：parentId / order 置空、jointIds 清空、attributes 重置为 {}。' +
       '成员关系（构件 / 连接 / 节点）不在这里改：用 struct.assign_group 加入 / 移出。' +
       '一条命令 = 一步撤销；失败不改文档。',
     parameters: {
@@ -582,14 +593,14 @@ function updateGroupTool(deps: StructEditToolDeps): ToolDescriptor {
             properties: {},
             description: '新的自由属性袋（完整替换）；颜色校验同 struct.add_group',
           },
-          nodeRefs: GROUP_NODE_REFS_PARAM,
+          jointIds: GROUP_JOINT_IDS_PARAM,
         },
       },
       clear: {
         type: 'array',
-        items: { type: 'string', enum: ['parentId', 'order', 'nodeRefs', 'attributes'] },
+        items: { type: 'string', enum: ['parentId', 'order', 'jointIds', 'attributes'] },
         description:
-          '要清空的可选字段：parentId / order 置空、nodeRefs 清空、attributes 重置为 {}。' +
+          '要清空的可选字段：parentId / order 置空、jointIds 清空、attributes 重置为 {}。' +
           '同一字段不能同时出现在 group 与 clear 里',
       },
     },
@@ -621,7 +632,7 @@ function updateGroupTool(deps: StructEditToolDeps): ToolDescriptor {
           )
         }
         if (field === 'parentId' || field === 'order') group[field] = null
-        else if (field === 'nodeRefs') group[field] = []
+        else if (field === 'jointIds') group[field] = []
         else group[field] = {}
       }
       const { value, recorded, session } = runEdit(
@@ -679,7 +690,6 @@ function deleteGroupTool(deps: StructEditToolDeps): ToolDescriptor {
     },
     execute(args) {
       const before = documentOf(deps)
-      const beforeGroup = before?.groups.find((group) => group.id === args.id)
       const memberCount =
         before?.members.filter((member) =>
           Array.isArray(member.groupIds) ? member.groupIds.includes(args.id) : false,
@@ -688,7 +698,11 @@ function deleteGroupTool(deps: StructEditToolDeps): ToolDescriptor {
         (before?.links ?? []).filter((link) =>
           Array.isArray(link.groupIds) ? link.groupIds.includes(args.id) : false,
         ).length ?? 0
-      const nodeCount = Array.isArray(beforeGroup?.nodeRefs) ? beforeGroup.nodeRefs.length : 0
+      const beforeV7 =
+        typeof requireAnalysis(deps).documentV7 === 'function'
+          ? requireAnalysis(deps).documentV7?.()
+          : undefined
+      const nodeCount = beforeV7?.groups.find((group) => group.id === args.id)?.jointIds?.length ?? 0
       const { value, recorded, session } = runEdit(
         deps,
         `删除编组 #${args.id}`,
@@ -718,7 +732,7 @@ function assignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
     description:
       '把构件 / 连接 / 节点引用加入（mode=add）或移出（mode=remove）一个**显式编组**。' +
       '三类成员可同时给，一条命令 = 一步撤销；对象本身不会被删除。' +
-      '构件与连接必须真实存在；节点按坐标引用（写入时量化去重）。' +
+      '构件与连接必须真实存在；节点成员按 joint id 引用。' +
       '至少要给一类成员，否则拒绝（不占用撤销步）。',
     parameters: {
       id: GROUP_ID_PARAM,
@@ -730,7 +744,7 @@ function assignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
       },
       memberIds: GROUP_MEMBER_IDS_PARAM,
       linkIds: GROUP_LINK_IDS_PARAM,
-      nodeRefs: GROUP_NODE_REFS_PARAM,
+      jointIds: GROUP_JOINT_IDS_PARAM,
     },
     output: {
       schema: {
@@ -758,7 +772,7 @@ function assignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
       }
       if (args.memberIds !== undefined) payload['memberIds'] = args.memberIds
       if (args.linkIds !== undefined) payload['linkIds'] = args.linkIds
-      if (args.nodeRefs !== undefined) payload['nodeRefs'] = args.nodeRefs
+      if (args.jointIds !== undefined) payload['jointIds'] = args.jointIds
       const { value, recorded, session } = runEdit(
         deps,
         `${args.mode === 'add' ? '加入' : '移出'}编组 #${args.id}`,

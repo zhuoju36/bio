@@ -26,6 +26,8 @@
  * 显示成“平衡通过”，正是本项目一路坚持的反面。
  */
 
+import { jointPointOf } from './joints.js'
+
 /** 缺省容差。适配层会按荷载量级放大，见 `balanceCheck()`。 */
 export const DEFAULT_BALANCE_TOLERANCE = 1e-6
 
@@ -156,15 +158,6 @@ function optionalNumber(value, fallback) {
   return finite(value) ? value : undefined
 }
 
-/** 构件端点在文档里的世界坐标（`i` = 第一个控制点，`j` = 最后一个）。 */
-function memberEndPoint(member, end) {
-  const points = Array.isArray(member?.points) ? member.points : []
-  if (points.length === 0) return undefined
-  if (end === 'i') return vector3(points[0])
-  if (end === 'j') return vector3(points[points.length - 1])
-  return undefined
-}
-
 /**
  * 从文档里展开“当前工况/组合实际施加的结点荷载”。
  *
@@ -190,18 +183,11 @@ export function collectAppliedLoads(document, caseName) {
   const loadCases = Array.isArray(document.loadCases) ? document.loadCases : []
   const combinations = Array.isArray(document.loadCombinations) ? document.loadCombinations : []
   const patterns = Array.isArray(document.patterns) ? document.patterns : []
-  const members = Array.isArray(document.members) ? document.members : []
 
   const patternById = new Map()
   for (const pattern of patterns) {
     if (pattern !== null && typeof pattern === 'object' && finite(pattern.id)) {
       patternById.set(pattern.id, pattern)
-    }
-  }
-  const memberById = new Map()
-  for (const member of members) {
-    if (member !== null && typeof member === 'object' && finite(member.id)) {
-      memberById.set(member.id, member)
     }
   }
 
@@ -282,10 +268,13 @@ export function collectAppliedLoads(document, caseName) {
               '当前平衡校核只覆盖结点荷载（线/面/温度荷载需要按构件长度或壳面积求合力）。',
           }
         }
-        const at = memberEndPoint(memberById.get(load.member), load.end)
+        // v7：结点荷载锚 joint（持久 id），坐标直接查 `document.joints`。
+        const jointId = Number(load.joint)
+        const at =
+          Number.isInteger(jointId) && jointId > 0 ? jointPointOf(document, jointId) : undefined
         if (at === undefined) {
           return {
-            problem: `结点荷载锚点 ${String(load.member)}/${String(load.end)} 在文档构件上找不到有限坐标。`,
+            problem: `结点荷载锚点 joint ${String(load.joint)} 在文档里找不到有限坐标。`,
           }
         }
         const components = load.components !== null && typeof load.components === 'object' ? load.components : {}
@@ -294,7 +283,7 @@ export function collectAppliedLoads(document, caseName) {
         const fz = optionalNumber(components.fz, 0)
         const mz = optionalNumber(components.mz, 0)
         if (fx === undefined || fy === undefined || fz === undefined || mz === undefined) {
-          return { problem: `结点荷载 ${String(load.member)}/${String(load.end)} 的分量含非有限值。` }
+          return { problem: `结点荷载 joint ${String(load.joint)} 的分量含非有限值。` }
         }
         entries.push({ at, f: [fx * weight, fy * weight, fz * weight], mz: mz * weight })
       }

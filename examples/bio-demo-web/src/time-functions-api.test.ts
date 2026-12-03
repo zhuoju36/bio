@@ -22,11 +22,13 @@ import { buildWorkspace } from './model.ts'
 import { definitionsSnapshot, timeFunctionDefinitionRequest } from './definitions.ts'
 import type { DefinitionService } from './definitions.ts'
 import { describeOperation } from './struct-history.ts'
+import { projectV6 } from './test-support.ts'
 
 function createHarness(document: ProjectDocument = buildWorkspace('portal-frame').document) {
   const store = StructModelStore.from(document)
   const service: DefinitionService = {
-    document: () => store.snapshot(),
+    // 定义端点仍按 v6 形状读文档（只读兼容投影）。
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },

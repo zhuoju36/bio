@@ -24,7 +24,6 @@ import {
   FORMAT_VERSION,
   hashAnalysisModel,
   migrateV6ToV7,
-  toV6View,
   validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -725,18 +724,4 @@ test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并
     `v7 派生 ${v7Ms.toFixed(0)} ms 必须不慢于 v6 ${v6Ms.toFixed(0)} ms（预算 ${budget.toFixed(0)} ms）；` +
       `v7 校验单独耗时 ${validateMs.toFixed(0)} ms`,
   )
-})
-
-/* ───────────────────── 6. 对照：toV6View 会丢 interiorJoints ───────────────────── */
-
-test('v7 派生不经过 toV6View 的几何投影损失：T 形连接在 v7 里被切开，在 v6 投影里不会', () => {
-  const { document } = tBeamV7(1)
-  const v7 = deriveAnalysisModelV7(document)
-  assert.equal(v7.memberToElements.get(1)?.length, 2, 'v7 按内部连接点切开主梁')
-
-  // 把同一份 v7 投影回 v6（丢弃 interiorJoints）再派生：主梁仍是 1 段。
-  // 这正是 Phase 3 必须让 store.derive() 直接消费 v7 的原因。
-  const projected = toV6View(document)
-  const v6 = deriveAnalysisModel(projected)
-  assert.equal(v6.memberToElements.get(1)?.length, 1, 'v6 形状装不下内部连接点')
 })

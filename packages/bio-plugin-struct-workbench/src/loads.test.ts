@@ -3,10 +3,12 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 import type {
   DocumentLoadCase,
   DocumentMember,
   LoadPattern,
+  LoadPatternV7,
   MaterialDef,
   ProjectDocument,
   FrameSectionDef,
@@ -23,6 +25,19 @@ import {
   loadsSnapshot,
   patternRequest,
 } from './loads.ts'
+
+/**
+ * 测试里的 `LoadService.document()` 仍是 v6 只读投影（工作台接口未迁移），
+ * 与产品 `analysis.document()` 同一出口；编辑后的断言仍读 v7 文档。
+ */
+function legacyDocument(store: StructModelStore): ProjectDocument {
+  return projectLegacyV6Document(store.documentV7())
+}
+
+/** 按 id 找荷载样式（`getPattern` 已在 v7 删除，样式在文档里）。 */
+function patternOf(store: StructModelStore, id: number): LoadPatternV7 | undefined {
+  return store.documentV7().patterns.find((pattern) => pattern.id === id)
+}
 
 /**
  * 荷载编辑端点的契约测试。
@@ -117,7 +132,8 @@ function createService(): LoadService & { store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   return {
     store,
-    document: () => store.snapshot(),
+    document: () => legacyDocument(store),
+    documentV7: () => store.documentV7(),
     edit: (mutate) => mutate(store),
   }
 }
@@ -163,7 +179,8 @@ function createSurfaceService(): LoadService & { store: StructModelStore } {
   const store = StructModelStore.from(surfaceDocument())
   return {
     store,
-    document: () => store.snapshot(),
+    document: () => legacyDocument(store),
+    documentV7: () => store.documentV7(),
     edit: (mutate) => mutate(store),
   }
 }
@@ -172,7 +189,8 @@ function createServiceFrom(document: ProjectDocument): LoadService & { store: St
   const store = StructModelStore.from(document)
   return {
     store,
-    document: () => store.snapshot(),
+    document: () => legacyDocument(store),
+    documentV7: () => store.documentV7(),
     edit: (mutate) => mutate(store),
   }
 }
@@ -200,26 +218,25 @@ test('加荷载：追加到指定样式并返回下标，可撤销', () => {
   const result = loadsRequest(service, {
     action: 'add',
     patternId: 10,
-    load: { kind: 'nodal', member: 1, end: 'j', components: { fx: 12_000 } },
+    load: { kind: 'nodal', joint: 2, components: { fx: 12_000 } },
   })
   assert.deepEqual(result, { ok: true, action: 'add', patternId: 10, loadIndex: 1 })
-  assert.equal(service.store.getPattern(10)?.loads.length, 2)
+  assert.equal(patternOf(service.store, 10)?.loads.length, 2)
   assert.deepEqual(loadsSnapshot(service).patterns[0]?.loads[1], {
     kind: 'nodal',
-    member: 1,
-    end: 'j',
+    joint: 2,
     components: { fx: 12_000 },
   })
 
   assert.equal(service.store.undo(), true, '端点必须走命令栈：Ctrl+Z 能撤销')
-  assert.equal(service.store.getPattern(10)?.loads.length, 1)
+  assert.equal(patternOf(service.store, 10)?.loads.length, 1)
 })
 
 test('三条独立施加入口写出的节点 / 框架 / 面荷载都走同一撤销 / 重做栈', () => {
   const service = createService()
-  const initial = service.store.getPattern(10)?.loads.length ?? 0
+  const initial = patternOf(service.store, 10)?.loads.length ?? 0
   const shapes = [
-    { kind: 'nodal', member: 1, end: 'j', components: { fz: -50_000 } },
+    { kind: 'nodal', joint: 2, components: { fz: -50_000 } },
     { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
     { kind: 'surface', member: 1, direction: 'local-z', q: -2_000 },
   ] as const
@@ -227,7 +244,7 @@ test('三条独立施加入口写出的节点 / 框架 / 面荷载都走同一�
     const result = loadsRequest(service, { action: 'add', patternId: 10, load })
     assert.equal(result.ok, true, `${load.kind} 应当保存成功`)
   }
-  const afterAdd = service.store.getPattern(10)?.loads ?? []
+  const afterAdd = patternOf(service.store, 10)?.loads ?? []
   assert.equal(afterAdd.length, initial + shapes.length)
   assert.deepEqual(afterAdd.slice(initial), shapes, '三条荷载形状原样写入文档')
 
@@ -235,16 +252,16 @@ test('三条独立施加入口写出的节点 / 框架 / 面荷载都走同一�
   for (let index = 0; index < shapes.length; index += 1) {
     assert.equal(service.store.undo(), true, `第 ${index + 1} 次撤销`)
   }
-  assert.equal(service.store.getPattern(10)?.loads.length, initial)
+  assert.equal(patternOf(service.store, 10)?.loads.length, initial)
   for (let index = 0; index < shapes.length; index += 1) {
     assert.equal(service.store.redo(), true, `第 ${index + 1} 次重做`)
   }
-  assert.deepEqual(service.store.getPattern(10)?.loads, afterAdd)
+  assert.deepEqual(patternOf(service.store, 10)?.loads, afterAdd)
 })
 
 test('温度 / 应变荷载：走同一 POST /api/struct/loads 入口，形状原样写入并可撤销', () => {
   const service = createService()
-  const initial = service.store.getPattern(10)?.loads.length ?? 0
+  const initial = patternOf(service.store, 10)?.loads.length ?? 0
 
   const temperature = loadsRequest(service, {
     action: 'add',
@@ -267,10 +284,10 @@ test('温度 / 应变荷载：走同一 POST /api/struct/loads 入口，形状�
   // 温度 / 应变各一步历史：两次撤销回到基线，两次重做全回来。
   assert.equal(service.store.undo(), true)
   assert.equal(service.store.undo(), true)
-  assert.equal(service.store.getPattern(10)?.loads.length, initial)
+  assert.equal(patternOf(service.store, 10)?.loads.length, initial)
   assert.equal(service.store.redo(), true)
   assert.equal(service.store.redo(), true)
-  assert.equal(service.store.getPattern(10)?.loads.length, initial + 2)
+  assert.equal(patternOf(service.store, 10)?.loads.length, initial + 2)
 })
 
 test('面应变荷载：add / update 走 POST，eps 三分量原样写入并可编辑', () => {
@@ -455,7 +472,7 @@ test('改荷载：只替换目标下标，其它条目不动', () => {
     patternId: 10,
     load: { kind: 'line', member: 1, direction: 'global-X', q: 5_000 },
   })
-  const before = service.store.getPattern(10)?.loads ?? []
+  const before = patternOf(service.store, 10)?.loads ?? []
 
   const result = loadsRequest(service, {
     action: 'update',
@@ -464,7 +481,7 @@ test('改荷载：只替换目标下标，其它条目不动', () => {
     load: { kind: 'line', member: 1, direction: 'local-z', q: -15_000 },
   })
   assert.deepEqual(result, { ok: true, action: 'update', patternId: 10, loadIndex: 0 })
-  const after = service.store.getPattern(10)?.loads ?? []
+  const after = patternOf(service.store, 10)?.loads ?? []
   assert.equal(after.length, 2)
   assert.deepEqual(after[0], { kind: 'line', member: 1, direction: 'local-z', q: -15_000 })
   assert.deepEqual(after[1], before[1], '下标 1 不动')
@@ -475,18 +492,18 @@ test('删荷载：后面的条目前移，撤销恢复原数组', () => {
   loadsRequest(service, {
     action: 'add',
     patternId: 10,
-    load: { kind: 'nodal', member: 1, end: 'j', components: { fx: 12_000 } },
+    load: { kind: 'nodal', joint: 2, components: { fx: 12_000 } },
   })
-  const before = service.store.getPattern(10)?.loads ?? []
+  const before = patternOf(service.store, 10)?.loads ?? []
 
   const result = loadsRequest(service, { action: 'remove', patternId: 10, loadIndex: 0 })
   assert.deepEqual(result, { ok: true, action: 'remove', patternId: 10, loadIndex: 0 })
-  const after = service.store.getPattern(10)?.loads ?? []
+  const after = patternOf(service.store, 10)?.loads ?? []
   assert.equal(after.length, 1)
   assert.deepEqual(after[0], before[1], '原第 2 条前移到下标 0')
 
   service.store.undo()
-  assert.deepEqual(service.store.getPattern(10)?.loads, before)
+  assert.deepEqual(patternOf(service.store, 10)?.loads, before)
 })
 
 test('请求信封：action / patternId / loadIndex / load 各自带定位', () => {
@@ -517,7 +534,7 @@ test('请求信封：action / patternId / loadIndex / load 各自带定位', () 
   assert.equal(missingLoad.ok, false)
   if (!missingLoad.ok) {
     assert.equal(missingLoad.error.field, 'load')
-    assert.match(missingLoad.error.message, /缺少 load 对象/)
+    assert.match(missingLoad.error.message, /必须是对象/)
   }
 
   const notObject = loadsRequest(service, null)
@@ -568,8 +585,7 @@ test('语义校验：样式不存在 / 构件不存在 / 数值非有限都翻�
     patternId: 10,
     load: {
       kind: 'nodal',
-      member: 1,
-      end: 'i',
+      joint: 1,
       components: { fz: Number.POSITIVE_INFINITY },
     },
   })
@@ -604,7 +620,7 @@ test('语义校验：样式不存在 / 构件不存在 / 数值非有限都翻�
   }
 
   // 所有失败都不得写文档。
-  assert.equal(service.store.getPattern(10)?.loads.length, 1)
+  assert.equal(patternOf(service.store, 10)?.loads.length, 1)
 })
 
 /* ─────────────────────────── 荷载样式 ─────────────────────────── */
@@ -620,7 +636,7 @@ test('新建样式：写入 loads 并返回新 id', () => {
     },
   })
   assert.deepEqual(result, { ok: true, action: 'create', patternId: 12 })
-  const pattern = service.store.getPattern(12)
+  const pattern = patternOf(service.store, 12)
   assert.equal(pattern?.name, '风载')
   assert.equal(pattern?.loads.length, 1)
   assert.equal(loadsSnapshot(service).patterns.length, 2)
@@ -628,7 +644,7 @@ test('新建样式：写入 loads 并返回新 id', () => {
 
 test('改样式：整条替换（名称 / 种类 / 自重系数 / 荷载），可撤销', () => {
   const service = createService()
-  const before = service.store.getPattern(10)
+  const before = patternOf(service.store, 10)
   const result = patternRequest(service, {
     action: 'update',
     patternId: 10,
@@ -636,16 +652,16 @@ test('改样式：整条替换（名称 / 种类 / 自重系数 / 荷载），�
       name: '恒载（改）',
       kind: 'dead',
       selfWeightMultiplier: 1,
-      loads: [{ kind: 'nodal', member: 1, end: 'i', components: { fz: -60_000 } }],
+      loads: [{ kind: 'nodal', joint: 1, components: { fz: -60_000 } }],
     },
   })
   assert.deepEqual(result, { ok: true, action: 'update', patternId: 10 })
-  assert.equal(service.store.getPattern(10)?.name, '恒载（改）')
-  assert.equal(service.store.getPattern(10)?.selfWeightMultiplier, 1)
-  assert.equal(service.store.getPattern(10)?.loads.length, 1)
+  assert.equal(patternOf(service.store, 10)?.name, '恒载（改）')
+  assert.equal(patternOf(service.store, 10)?.selfWeightMultiplier, 1)
+  assert.equal(patternOf(service.store, 10)?.loads.length, 1)
 
   assert.equal(service.store.undo(), true)
-  assert.deepEqual(service.store.getPattern(10), before)
+  assert.deepEqual(patternOf(service.store, 10), before)
 })
 
 test('删样式：仍被工况引用时拒绝并给引用数与工况名；删未被引用的可以', () => {
@@ -655,9 +671,9 @@ test('删样式：仍被工况引用时拒绝并给引用数与工况名；删�
   if (!blocked.ok) {
     assert.equal(blocked.error.code, 'pattern-in-use')
     assert.equal(blocked.error.field, 'patternId')
-    assert.match(blocked.error.message, /仍被 1 个荷载工况引用/)
+    assert.match(blocked.error.message, /仍被 1 个工况引用/)
   }
-  assert.ok(service.store.getPattern(10), '拒绝删除后样式必须原样保留')
+  assert.ok(patternOf(service.store, 10), '拒绝删除后样式必须原样保留')
 
   const created = patternRequest(service, {
     action: 'create',
@@ -667,7 +683,7 @@ test('删样式：仍被工况引用时拒绝并给引用数与工况名；删�
   if (!created.ok) return
   const removed = patternRequest(service, { action: 'remove', patternId: created.patternId })
   assert.deepEqual(removed, { ok: true, action: 'remove', patternId: created.patternId })
-  assert.equal(service.store.getPattern(created.patternId), undefined)
+  assert.equal(patternOf(service.store, created.patternId), undefined)
 })
 
 test('样式信封：名称 / 自重系数 / loads 形状都带 field', () => {
@@ -737,7 +753,7 @@ test('新建样式：其中的每条荷载都走与 addLoad 相同的入口守�
     assert.match(result.error.message, /构件 #999 不存在/)
   }
   assert.equal(
-    service.store.patterns().some((candidate) => candidate.name === '带坏荷载的样式'),
+    service.store.documentV7().patterns.some((candidate) => candidate.name === '带坏荷载的样式'),
     false,
     '逐条校验失败时不得留下半截样式',
   )
@@ -1144,7 +1160,8 @@ function multiMemberService() {
   const store = StructModelStore.from(document)
   return {
     store,
-    document: () => store.snapshot(),
+    document: () => legacyDocument(store),
+    documentV7: () => store.documentV7(),
     edit: (mutate: (store: StructModelStore) => void) => mutate(store),
   } satisfies LoadService & { store: StructModelStore }
 }
@@ -1164,12 +1181,12 @@ test('apply：逐目标写入，member 由服务端填；一条命令、一步�
   assert.equal(result.applied, 2)
   assert.equal(result.replaced, 0)
   assert.deepEqual(result.skipped, [])
-  const loads = service.store.getPattern(10)?.loads ?? []
+  const loads = patternOf(service.store, 10)?.loads ?? []
   assert.equal(loads.length, 4, '原有 2 条 + 新 2 条')
   assert.deepEqual(loads[2], { kind: 'line', member: 1, direction: 'local-z', q: -10_000 })
   assert.deepEqual(loads[3], { kind: 'line', member: 2, direction: 'local-z', q: -10_000 })
   assert.equal(service.store.undo(), true)
-  assert.equal(service.store.getPattern(10)?.loads.length, 2, '覆盖 + 新增整批一次撤销')
+  assert.equal(patternOf(service.store, 10)?.loads.length, 2, '覆盖 + 新增整批一次撤销')
 })
 
 test('apply replace：只删同一 pattern / 同一 kind / 同一目标的既有条目', () => {
@@ -1185,12 +1202,12 @@ test('apply replace：只删同一 pattern / 同一 kind / 同一目标的既有
   if (!result.ok || result.action !== 'apply') return
   assert.equal(result.applied, 1)
   assert.equal(result.replaced, 1, '构件 1 上原有的均布线荷载被覆盖')
-  const loads = service.store.getPattern(10)?.loads ?? []
+  const loads = patternOf(service.store, 10)?.loads ?? []
   assert.equal(loads.length, 2, '构件 2 的结点荷载、构件 1 的新线荷载')
-  assert.deepEqual(loads[0], { kind: 'nodal', member: 2, end: 'i', components: { fz: -5_000 } })
+  assert.deepEqual(loads[0], { kind: 'nodal', joint: 2, components: { fz: -5_000 } })
   assert.deepEqual(loads[1], { kind: 'line', member: 1, direction: 'local-z', q: -12_000 })
   // 其它样式没动。
-  assert.equal(service.store.getPattern(11)?.loads.length, 0)
+  assert.equal(patternOf(service.store, 11)?.loads.length, 0)
 })
 
 test('apply：混合选择只处理兼容对象，跳过计数并可读原因', () => {
@@ -1211,7 +1228,7 @@ test('apply：混合选择只处理兼容对象，跳过计数并可读原因', 
   assert.match(result.skipped.map((entry) => entry.reason).join(' '), /只支持结点荷载/)
 })
 
-test('apply：节点目标按坐标簇解析规范锚点，notes 说明（member id 最小、i 优先）', () => {
+test('apply：节点目标直接按 joint 身份写入（不再换成构件端点）', () => {
   const service = multiMemberService()
   const result = loadsRequest(service, {
     action: 'apply',
@@ -1223,25 +1240,23 @@ test('apply：节点目标按坐标簇解析规范锚点，notes 说明（member
   assert.equal(result.ok, true)
   if (!result.ok || result.action !== 'apply') return
   assert.equal(result.applied, 1)
-  assert.match(result.notes.join(' '), /2 个构件端/)
-  assert.match(result.notes.join(' '), /构件 #1 的 j 端/)
-  const loads = service.store.getPattern(11)?.loads ?? []
+  const loads = patternOf(service.store, 11)?.loads ?? []
   assert.deepEqual(loads[0], {
     kind: 'nodal',
-    member: 1,
-    end: 'j',
+    joint: 2,
     components: { fz: -20_000 },
   })
 })
 
 test('apply：孤立节点 / 没有构件端点 → 显式拒绝（不静默丢掉钢筋？不，不静默丢荷载）', () => {
   const service = multiMemberService()
-  const base = service.store.snapshot()
+  const base = legacyDocument(service.store)
+  const baseJointCount = service.store.documentV7().joints.length
   service.store.transaction('加孤立节点', () => {
-    // 直接借助 store 的公开入口：孤立节点没有 id，按坐标引用。
-    service.store.addIsolatedNode([9, 9, 9])
+    // v7：孤立结点就是没有被构件引用的 joint，按坐标建点时返回持久 id。
+    service.store.addJoint([9, 9, 9])
   })
-  assert.equal(service.store.isolatedNodes().length, 1)
+  assert.equal(service.store.documentV7().joints.length, baseJointCount + 1)
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
@@ -1254,9 +1269,9 @@ test('apply：孤立节点 / 没有构件端点 → 显式拒绝（不静默丢�
     assert.equal(result.error.code, 'load-no-targets')
     assert.match(result.error.message, /孤立节点/)
   }
-  assert.equal(service.store.getPattern(11)?.loads.length, 0)
+  assert.equal(patternOf(service.store, 11)?.loads.length, 0)
   // 文档没有因为一次被拒绝的 apply 变脏（isolatedNodes 是上一事务写的）。
-  assert.equal(service.store.snapshot().members.length, base.members.length)
+  assert.equal(legacyDocument(service.store).members.length, base.members.length)
 })
 
 /* ─────────────── P6.6：跨内集中力（apply-span-point） ─────────────── */
@@ -1283,26 +1298,29 @@ test('跨内集中力：打断 + 节点荷载同一事务，一步撤销', () =>
   // 原构件保留 i..split，新段是 split..j。
   const rounded = (points: readonly (readonly number[])[] | undefined) =>
     (points ?? []).map((point) => point.map((value) => Number(value.toFixed(6))))
-  assert.deepEqual(rounded(service.store.get(2)?.points), [
+  assert.deepEqual(rounded(legacyDocument(service.store).members.find((member) => member.id === 2)?.points), [
     [0, 0, 4],
     [2.4, 0, 4],
   ])
-  assert.deepEqual(rounded(service.store.get(splitId)?.points), [
+  assert.deepEqual(rounded(legacyDocument(service.store).members.find((member) => member.id === splitId)?.points), [
     [2.4, 0, 4],
     [6, 0, 4],
   ])
-  // 荷载锚在打断点（构件 2 的 j 端 id 最小）。
-  const loads = service.store.getPattern(11)?.loads ?? []
+  // 荷载锚在打断点（v7：新建 joint 的持久 id）。
+  const splitJoint = service.store
+    .documentV7()
+    .joints.find((joint) => Math.abs(joint.coords[0] - 2.4) < 1e-9)
+  assert.ok(splitJoint !== undefined)
+  const loads = patternOf(service.store, 11)?.loads ?? []
   assert.deepEqual(loads.at(-1), {
     kind: 'nodal',
-    member: 2,
-    end: 'j',
+    joint: splitJoint.id,
     components: { fz: -20_000 },
   })
   // 一步撤销：几何与荷载同时回退。
   assert.equal(service.store.undo(), true)
-  assert.equal(service.store.members().length, 2)
-  assert.equal(service.store.getPattern(11)?.loads.length, 0)
+  assert.equal(service.store.documentV7().members.length, 2)
+  assert.equal(patternOf(service.store, 11)?.loads.length, 0)
 })
 
 test('跨内集中力：位置在端点 → 不打断，直接端部节点荷载', () => {
@@ -1318,11 +1336,10 @@ test('跨内集中力：位置在端点 → 不打断，直接端部节点荷载
   if (!result.ok || result.action !== 'apply-span-point') return
   assert.equal(result.counts.split, 0)
   assert.equal(result.counts.reused, 1, '端点已有结点 → 复用')
-  assert.equal(service.store.members().length, 2, '没有新建构件')
-  assert.deepEqual(service.store.getPattern(11)?.loads.at(-1), {
+  assert.equal(service.store.documentV7().members.length, 2, '没有新建构件')
+  assert.deepEqual(patternOf(service.store, 11)?.loads.at(-1), {
     kind: 'nodal',
-    member: 1,
-    end: 'j',
+    joint: 2,
     components: { fz: -3_000 },
   })
 })
@@ -1349,7 +1366,8 @@ test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
   const store = StructModelStore.from(document)
   const service = {
     store,
-    document: () => store.snapshot(),
+    document: () => legacyDocument(store),
+    documentV7: () => store.documentV7(),
     edit: (mutate: (target: StructModelStore) => void) => mutate(store),
   } satisfies LoadService & { store: StructModelStore }
   const result = loadsRequest(service, {
@@ -1363,7 +1381,7 @@ test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
   if (!result.ok || result.action !== 'apply-span-point') return
   assert.equal(result.counts.split, 0)
   assert.equal(result.counts.reused, 1)
-  assert.equal(store.members().length, 2)
+  assert.equal(store.documentV7().members.length, 2)
   assert.match(result.notes.join(' '), /已有结点/)
 })
 

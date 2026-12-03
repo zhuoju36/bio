@@ -14,19 +14,19 @@
 
 | kind | 关键字段 | 单位/说明 |
 |---|---|---|
-| `nodal` | `member` + `end` + 全局分量；或 `direction: 'gravity'` + `q` | 力 N、力矩 N·m；分量形式至少一个非零；重力形式 q > 0 向下 |
+| `nodal` | `joint`（节点 id）+ 全局分量；或 `direction: 'gravity'` + `q`（也接受 `member` + `end` 由服务端换算） | 力 N、力矩 N·m；分量形式至少一个非零；重力形式 q > 0 向下 |
 | `line` | `member` + `direction` + `q` / 可选 `q2` | N/m；`q` = i 端集度、`q2` = j 端集度；缺省 q2 = 均布 |
 | `surface` | `member` + `direction` + `q` | N/m²；面荷载集度 |
 | `face-pressure` | `member`（solid）+ `face` + `q` | N/m²；正 q 沿该面**外法向**（拉为正） |
 | `temperature` | `member` + `dtUniform` / `dtGradient` / `alpha` | K；负值为降温 |
 | `strain` | `member` + `eps0` | 无量纲初始应变；只支持线性 frame |
-| `displacement` | `member` + `end` + 分量 | m / rad；工况级强制位移 |
+| `displacement` | `joint`（节点 id）+ 分量 | m / rad；工况级强制位移 |
 
 - **重力方向 `gravity`**：力向量 = `q × (0,0,-1)`，`q > 0` 向下，与 `global-Z`
   （正向 +Z，向下要写负 q）不是别名。点 / 线 / 面三类都支持；温度 / 应变 /
   强制位移 / 面压力没有方向字段，不接受 `gravity`。
 - 除 `gravity` 外：全局 Z 向下的荷载为负 Z；弯矩/剪力/轴力正负按单元局部系。
-- 结点荷载锚在**构件端**（member + end），不锚裸坐标；同一结点多条声明会报冲突。同一结点施荷优先选 member id 最小的端点。
+- 结点荷载锚在 **joint id** 上；同一结点多个支座会报冲突，结点荷载本身可叠加。先用 `struct.list_joints` 查 id。
 
 ## 3. 方向与派生边界（写之前必须知道）
 

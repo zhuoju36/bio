@@ -360,16 +360,12 @@ test('open 拒绝不支持的格式版本与单位制', () => {
   )
 })
 
-test('open 拒绝自相矛盾的文档（重复 id / nextId 水位过小）', () => {
+test('open 拒绝自相矛盾的文档（重复 id）', () => {
   const { workbench } = createHarness()
   const base = beamDocument()
   assert.throws(
     () => workbench.open(malformed({ ...base, members: [base.members[0], base.members[0]] })),
     /member-duplicate/,
-  )
-  assert.throws(
-    () => workbench.open(malformed({ ...base, nextId: 1 })),
-    /next-id-too-small/,
   )
 })
 
@@ -857,18 +853,21 @@ function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): Proj
   })
 }
 
-/** 把构件 2 的 j 端从 (6, 0, 1) 挪到 (6, 0, 0)——与构件 1 的 j 端落在同一结点容差内。 */
+/**
+ * 把构件 2 的 j 端并入构件 1 的 j 端（同一结点）。
+ *
+ * v7 不允许两个 joint 坐标重合（"这个坐标属于哪个 joint"无法回答），所以
+ * 测试用 `joinJoints` 合并身份——这也正是产品里"两根杆接上"的语义：引用
+ * 全部重映射到目标 joint，于是两条支座 / 两条结点荷载落到同一结点。
+ */
 function moveSecondMemberEndOntoFirst(editable: StructModelStore): void {
-  editable.updateMember(2, {
-    kind: 'frame',
-    name: 'B2',
-    sectionId: 2,
-    materialId: 3,
-    points: [
-      [0, 0, 1],
-      [6, 0, 0],
-    ],
-  })
+  const members = editable.documentV7().members
+  const first = members.find((candidate) => candidate.id === 1)
+  const second = members.find((candidate) => candidate.id === 2)
+  const target = first?.joints[first.joints.length - 1]
+  const source = second?.joints[second.joints.length - 1]
+  assert.ok(target !== undefined && source !== undefined, '两根构件都应有 j 端 joint')
+  editable.joinJoints(target, source)
 }
 
 test('open 事件载荷：invalidated 为空集，issues 是打开后的校验结果', () => {
@@ -908,7 +907,7 @@ test('干净的编辑 → issues 为空数组', () => {
   assert.deepEqual(workbench.documentIssues(), [])
 })
 
-test('核心缺口：编辑把两个支座挪进同一结点 → issues 含 support-target-duplicate，但编辑不回滚', () => {
+test('核心缺口：把两个支座并进同一结点 → 命令层拒绝并给可操作原因，文档不动', () => {
   const { workbench, documentChanged } = createHarness()
   workbench.open(
     parallelMembersDocument({
@@ -921,29 +920,31 @@ test('核心缺口：编辑把两个支座挪进同一结点 → issues 含 supp
   )
   assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false }, '打开时文档自洽')
 
+  // v7 的 `joinJoints` 在写入前就拦住"两个支座落在同一结点"：重复约束不是
+  // 一个可以先写进去、再靠 issues 提醒的状态。拒绝消息必须告诉用户怎么修。
   let store: StructModelStore | undefined
-  workbench.edit((editable) => {
-    store = editable
-    moveSecondMemberEndOntoFirst(editable)
-  })
+  assert.throws(
+    () =>
+      workbench.edit((editable) => {
+        store = editable
+        moveSecondMemberEndOntoFirst(editable)
+      }),
+    /两个支座/,
+  )
 
   const payload = documentChanged.at(-1)
   assert.ok(payload)
-  const duplicate = payload.issues.find((issue) => issue.code === 'support-target-duplicate')
-  assert.ok(
-    duplicate,
-    '编辑制造的重复支座必须随事件发出（用户不该等到 derive/存盘才知道），实际：' +
-      (payload.issues.map((issue) => issue.code).join('、') || '(空)'),
+  assert.equal(payload.issues.some((issue) => issue.code === 'support-target-duplicate'), false)
+  // 失败零写入：几何、支座、命令栈都不变。
+  assert.deepEqual(workbench.document().members[1]?.points.at(-1), [6, 0, 1], '端点没有被移动')
+  assert.deepEqual(
+    workbench.document().supports.map((support) => support.target),
+    [
+      { kind: 'member-end', member: 1, end: 'j' },
+      { kind: 'member-end', member: 2, end: 'j' },
+    ],
   )
-  assert.equal(duplicate.severity, 'error')
-  assert.ok(payload.invalidated.length > 0, '失效面照常报告')
-
-  // edit 的成功语义不变：文档确实被改了、命令栈 +1、可撤销。
-  assert.deepEqual(workbench.document().members[1]?.points.at(-1), [6, 0, 0], '端点确实被移动')
-  assert.equal(store?.commands.size, 1, '这次编辑进了一次命令栈')
-  assert.equal(workbench.check().ok, false, 'check() 与事件给出同一结论')
-  store?.undo()
-  assert.deepEqual(workbench.document().members[1]?.points.at(-1), [6, 0, 1], '撤销能恢复')
+  assert.equal(store?.commands.size, 0, '被拒绝的合并不占撤销步')
 })
 
 test('编辑把两处结点荷载挪进同一结点 → issues 含 nodal-load-conflict', () => {
@@ -978,17 +979,7 @@ test('编辑产生的 warning 也在 issues 里，severity 原样保留', () => 
 
   // 去掉 materialId：没有启用自重的样式时校验器只报 warning（派生仍会失败，
   // 但那是 run() 的事；这里要钉住的是"warning 也随事件发出，且级别不被抹平"）。
-  workbench.edit((store) =>
-    store.updateMember(1, {
-      kind: 'frame',
-      name: 'B1',
-      sectionId: 2,
-      points: [
-        [0, 0, 0],
-        [6, 0, 0],
-      ],
-    }),
-  )
+  workbench.edit((store) => store.updateMemberV7(1, { materialId: null }))
 
   const payload = documentChanged.at(-1)
   assert.ok(payload)
@@ -1059,15 +1050,7 @@ test('一次编辑同时产生 error 与 warning：两条都在 issues 里', () 
 
   workbench.edit((store) => {
     store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
-    store.updateMember(1, {
-      kind: 'frame',
-      name: 'B1',
-      sectionId: 2,
-      points: [
-        [0, 0, 0],
-        [6, 0, 0],
-      ],
-    })
+    store.updateMemberV7(1, { materialId: null })
   })
 
   const issues = documentChanged.at(-1)?.issues ?? []
@@ -3051,8 +3034,8 @@ function duplicateMemberDocument(): ProjectDocument {
 }
 
 /**
- * 三项内容层 error 的文档：`next-id-too-small` + `member-duplicate` +
- * `material-E-invalid`。用于验证"打开决策"与"编辑照常可用、禁令不自动解除"。
+ * 两项内容层 error 的文档：`member-duplicate` + `material-E-invalid`。
+ * 用于验证"打开决策"与"编辑照常可用、禁令不自动解除"。
  */
 function multiErrorDocument(): ProjectDocument {
   const base = beamDocument()
@@ -3060,7 +3043,6 @@ function multiErrorDocument(): ProjectDocument {
   const material = materialAt(base, 0)
   return {
     ...base,
-    nextId: 1,
     members: [member, member],
     materials: [{ ...material, E: -1 }],
   }
@@ -3115,7 +3097,7 @@ test('open strict：显式 { mode: "strict" } 与缺省模式逐字相同', () =
   assert.equal(explicitMessage, defaultMessage, 'strict 的两条入口不得产生不同文案')
 })
 
-test('open editable：含 3 项 error 的文档能打开，analysisBlocked=true 且事件载荷如实', () => {
+test('open editable：含 2 项 error 的文档能打开，analysisBlocked=true 且事件载荷如实', () => {
   const { workbench, documentChanged } = createHarness()
   workbench.open(multiErrorDocument(), { mode: 'editable' })
 
@@ -3128,7 +3110,7 @@ test('open editable：含 3 项 error 的文档能打开，analysisBlocked=true 
       .filter((issue) => issue.severity === 'error')
       .map((issue) => issue.code)
       .sort(),
-    ['material-E-invalid', 'member-duplicate', 'next-id-too-small'],
+    ['material-E-invalid', 'member-duplicate'],
     '展示清单如实列出打开时的全部 error',
   )
   // 展示口径与最近一次事件同源（不是 result.issues 的翻版）。
@@ -3160,10 +3142,10 @@ test('blocked：run 抛出可操作消息（列出全部 error），不产生部
     assert.ok(error instanceof Error)
     assert.match(
       error.message,
-      /^这份文档目前只能编辑（打开时有 3 项 error），修好后再分析：/,
+      /^这份文档目前只能编辑（打开时有 2 项 error），修好后再分析：/,
       '消息要直接说清状态与数量，而不是通用的"文档存在问题"',
     )
-    assert.match(error.message, /\[next-id-too-small\]/)
+    assert.match(error.message, /\[member-duplicate\]/)
     assert.match(error.message, /\[member-duplicate\]/)
     assert.match(error.message, /\[material-E-invalid\]/)
     assert.match(error.message, /重新 open/)
@@ -3187,7 +3169,7 @@ test('blocked：runChecks 同样拒绝（不是"还没有成功求解过"的错�
     () => workbench.runChecks(),
     (error: unknown) => {
       assert.ok(error instanceof Error)
-      assert.match(error.message, /^这份文档目前只能编辑（打开时有 3 项 error），修好后再分析：/)
+      assert.match(error.message, /^这份文档目前只能编辑（打开时有 2 项 error），修好后再分析：/)
       assert.doesNotMatch(
         error.message,
         /还没有成功求解过/,
@@ -3247,7 +3229,7 @@ test('editable 下 edit 照常可用：issues 更新、analysisBlocked 保持 tr
       .filter((issue) => issue.severity === 'error')
       .map((issue) => issue.code)
       .sort(),
-    ['member-duplicate', 'next-id-too-small'],
+    ['member-duplicate'],
     '未修的两项仍在',
   )
   assert.equal(workbench.documentIssues(), payload.issues, '事件与查询是同一份值')
@@ -3595,7 +3577,7 @@ test('revision：未打开为 undefined；打开后有号；编辑换号；换�
   const opened = workbench.revision()
   assert.ok(typeof opened === 'number' && opened > 0, '打开文档后必须给出正整数修订号')
 
-  workbench.edit((store) => store.addIsolatedNode([9, 9, 9]))
+  workbench.edit((store) => store.addJoint([9, 9, 9]))
   const edited = workbench.revision()
   assert.ok(edited !== undefined && edited > opened, '编辑后修订号必须前进')
 
@@ -3620,7 +3602,7 @@ test('derivation / derivedModel：同一 revision 共用同一份 IR 缓存，�
   assert.equal(workbench.derivation(), firstDerivation, '完整派生结果也只算一次')
 
   // 编辑换号 → 缓存必须失效；不能返回编辑前的 IR 对象。
-  workbench.edit((store) => store.addIsolatedNode([9, 9, 9]))
+  workbench.edit((store) => store.addJoint([9, 9, 9]))
   const afterEdit = workbench.derivedModel()
   assert.ok(afterEdit !== undefined)
   assert.notEqual(afterEdit.model, first.model, '编辑后不得复用旧 IR')
@@ -3633,21 +3615,14 @@ test('derivation / derivedModel：同一 revision 共用同一份 IR 缓存，�
   assert.notEqual(afterOpen.model, afterEdit.model)
 })
 
-test('derivation：只读出口直接消费 v7（derive 1 次、store.snapshot 0 次）', () => {
+test('derivation：只读出口直接消费 v7（derive 1 次）', () => {
   const { workbench } = createHarness()
   workbench.open(beamDocument())
 
-  // 计数桩：`derivation()` 是只读出口，它必须走 `store.deriveReadOnly()`，
-  // 且**不得**再调 `store.snapshot()`（后者会触发整份 v6 投影 / `toV6View`）。
-  // 这是 Phase 4 的唯一性能判据，光看输出形状断言不出来。
-  const originalSnapshot = StructModelStore.prototype.snapshot
+  // 计数桩：`derivation()` 是只读出口，它必须走 `store.deriveReadOnly()`。
+  // v6 的 `snapshot()` 已删除，读路径不可能再投影一份 v6 文档。
   const originalDeriveReadOnly = StructModelStore.prototype.deriveReadOnly
-  let snapshots = 0
   let readOnlyDerivations = 0
-  StructModelStore.prototype.snapshot = function (this: StructModelStore) {
-    snapshots += 1
-    return originalSnapshot.call(this)
-  }
   StructModelStore.prototype.deriveReadOnly = function (
     this: StructModelStore,
     rules?: Parameters<StructModelStore['deriveReadOnly']>[0],
@@ -3658,12 +3633,10 @@ test('derivation：只读出口直接消费 v7（derive 1 次、store.snapshot 0
   try {
     workbench.derivation()
   } finally {
-    StructModelStore.prototype.snapshot = originalSnapshot
     StructModelStore.prototype.deriveReadOnly = originalDeriveReadOnly
   }
 
   assert.equal(readOnlyDerivations, 1, '只读读路径必须只派生一次')
-  assert.equal(snapshots, 0, '只读派生不得再投影 v6 视图（snapshot / toV6View）')
 })
 
 test('derivation：analysisBlocked 时抛可操作错误；derivedModel 仍折成 undefined', () => {
@@ -3720,7 +3693,7 @@ test('校验缓存：编辑换 revision 后两级校验都重新执行', () => {
   workbench.derivedModel()
   const before = workbench.validationCacheStats()
 
-  workbench.edit((store) => store.addIsolatedNode([9, 9, 9]))
+  workbench.edit((store) => store.addJoint([9, 9, 9]))
   const afterEdit = workbench.derivedModel()
   assert.ok(afterEdit !== undefined)
 
@@ -3770,7 +3743,7 @@ test('校验缓存：撤销 / 重做（换回旧快照）后重新校验', () =>
   workbench.derivedModel()
   const afterOpen = workbench.validationCacheStats()
 
-  workbench.edit((store) => store.addIsolatedNode([9, 9, 9]))
+  workbench.edit((store) => store.addJoint([9, 9, 9]))
   const afterChanged = workbench.document()
   workbench.derivedModel()
   const afterEdit = workbench.validationCacheStats()

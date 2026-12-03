@@ -93,6 +93,14 @@ function hostOpenWorkspace(
  * 这样这条测试才真的覆盖生产路径，而不是另写一套乐观逻辑。
  */
 function drawMember(service: StructAnalysisService, session: DocumentSession) {
+  // v7：点画先建 joint（吸附复用已有节点），构件只按 joint id 引用。
+  let joints: readonly number[] = []
+  service.edit((store) => {
+    joints = store.addJoints([
+      [0, 0, 0],
+      [0, 0, 3],
+    ]).map((joint) => joint.id)
+  })
   const previous = service.document()
   const section = previous.frameSections[0]
   const material = previous.materials[0]
@@ -102,10 +110,7 @@ function drawMember(service: StructAnalysisService, session: DocumentSession) {
     action: 'create',
     member: {
       kind: 'frame',
-      points: [
-        [0, 0, 0],
-        [0, 0, 3],
-      ],
+      joints,
       sectionId: section.id,
       materialId: material.id,
     },
@@ -215,9 +220,10 @@ test('文档快照往返保留点画产生的 isolatedNodes（编辑后重新打
   hostOpen(workbench, session, portalFrame())
   const document = workbench.document()
   const store = StructModelStore.from(document)
-  store.addIsolatedNode([0, 0, 6])
-  // 模拟 server 在成功编辑后把新文档交回工作台。
-  hostOpen(workbench, session, store.snapshot())
+  // v7：没有构件引用的 joint 就是孤立结点。
+  store.addJoint([0, 0, 6])
+  // 模拟 server 在成功编辑后把新文档（v7）交回工作台。
+  hostOpen(workbench, session, store.documentV7())
   const reopened = workbench.document()
   assert.deepEqual(reopened.isolatedNodes, [[0, 0, 6]])
 })

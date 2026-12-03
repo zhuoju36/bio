@@ -100,49 +100,40 @@ test('stiffnessFromInputs：个数不是 6 → 明确报"必须 6 个"，不猜�
   }
 })
 
-test('createLinkPayload：空名称省略；名称 trim；端点/刚度原样给', () => {
+test('createLinkPayload：空名称省略；名称 trim；两端按 joint id 提交', () => {
   const body = createLinkPayload({
     name: '  端部弹簧  ',
-    positions: [
-      [6, 0, 4],
-      [6, 0, 3.999],
-    ],
+    jointIds: [12, 13],
     stiffness: validStiffness,
   })
   assert.deepEqual(body, {
     action: 'create',
     link: {
       name: '端部弹簧',
-      positions: [
-        [6, 0, 4],
-        [6, 0, 3.999],
-      ],
+      joints: [12, 13],
       stiffness: [0, 0, 1e6, 0, 0, 0],
     },
   })
 
   const anonymous = createLinkPayload({
     name: '   ',
-    positions: [
-      [0, 0, 4],
-      [6, 0, 4],
-    ],
+    jointIds: [21, 22],
     stiffness: validStiffness,
   })
   assert.equal(Object.hasOwn(anonymous.link, 'name'), false, '空名称必须省略，不能发空串')
 })
 
-test('createLinkPayload：端点畸形直接抛可读错误（不发半截请求）', () => {
+test('createLinkPayload：端点 id 畸形直接抛可读错误（不发半截请求）', () => {
   assert.throws(
     () =>
       createLinkPayload({
-        positions: [[0, 0, 4], [0, 0, Number.NaN]],
+        jointIds: [12, Number.NaN],
         stiffness: validStiffness,
       }),
     /端点坐标缺失或非法/,
   )
   assert.throws(
-    () => createLinkPayload({ positions: [[0, 0, 4]], stiffness: validStiffness }),
+    () => createLinkPayload({ jointIds: [12], stiffness: validStiffness }),
     /端点坐标缺失或非法/,
   )
 })
@@ -226,7 +217,7 @@ test('endpointTargetText / endpointLine：节点、构件端、网格、孤立�
     '构件 #3 j 端',
   )
   assert.equal(endpointTargetText({ kind: 'grid' }), '网格点')
-  assert.equal(endpointTargetText({ kind: 'isolated', index: 0 }), '孤立节点')
+  assert.equal(endpointTargetText({ kind: 'joint', jointId: 7 }), '节点 #7')
   assert.equal(endpointTargetText(null), '自由点')
   assert.equal(
     endpointLine(1, { kind: 'node', id: 12 }, [6, 0, 4]),

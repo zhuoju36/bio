@@ -35,6 +35,11 @@
  */
 
 import { t } from './i18n.js'
+import {
+  isolatedJointsOf,
+  jointPointOf,
+  memberJointIds,
+} from './joints.js'
 
 /** 绘制模式（与四条建模命令的 id 对应）。 */
 export const DRAW_MODES = Object.freeze({
@@ -184,18 +189,23 @@ export function resolveMemberEnd(input = {}) {
 /**
  * 收集吸附候选。
  *
+ * 三类来源（优先级由 `snapDrawPoint` 决定，这里只负责收集）：
+ *  1. 派生 IR 结点（`nodes`，id 就是 joint id：v7 派生按 joint 身份建结点）；
+ *  2. 文档孤立结点（没有被任何构件引用的 joint，持久 id）；
+ *  3. 构件 **i / j 端**（v7 由 `member.joints` → `document.joints` 解析；
+ *     面构件的 j 端按 v6 锚点口径取 `joints[2]`）。
+ *
  * @param {{
- *   nodes?: readonly unknown[],        // 派生 IR 结点：{ id, coords }
- *   isolatedNodes?: readonly unknown[],// 文档孤立节点：Point3
- *   members?: readonly unknown[],      // 文档构件：{ id, points: Point3[] }
+ *   nodes?: readonly unknown[],  // 派生 IR 结点：{ id, coords }
+ *   document?: object | null,    // v7 文档：{ joints, members }
  * }} source
  * @returns {{kind:'node'|'endpoint', point:number[], ref:object}[]}
  */
 export function collectSnapCandidates(source = {}) {
   const candidates = []
   const nodes = Array.isArray(source.nodes) ? source.nodes : []
-  const isolated = Array.isArray(source.isolatedNodes) ? source.isolatedNodes : []
-  const members = Array.isArray(source.members) ? source.members : []
+  const document = source.document !== null && typeof source.document === 'object' ? source.document : null
+  const members = Array.isArray(document?.members) ? document.members : []
 
   for (const node of nodes) {
     if (node === null || typeof node !== 'object') continue
@@ -203,17 +213,18 @@ export function collectSnapCandidates(source = {}) {
     if (point === undefined) continue
     candidates.push({ kind: 'node', point, ref: { kind: 'node', id: node.id } })
   }
-  for (const [index, raw] of isolated.entries()) {
-    const point = normalizePoint(raw)
+  for (const joint of isolatedJointsOf(document)) {
+    const point = normalizePoint(joint.coords)
     if (point === undefined) continue
-    candidates.push({ kind: 'node', point, ref: { kind: 'isolated', index } })
+    candidates.push({ kind: 'node', point, ref: { kind: 'joint', jointId: joint.id } })
   }
   for (const member of members) {
     if (member === null || typeof member !== 'object') continue
-    const points = Array.isArray(member.points) ? member.points : []
-    if (points.length === 0) continue
-    const first = normalizePoint(points[0])
-    const last = normalizePoint(points[points.length - 1])
+    const joints = memberJointIds(member)
+    if (joints.length === 0) continue
+    const first = normalizePoint(jointPointOf(document, joints[0]))
+    const lastIndex = member.kind === 'surface' ? 2 : joints.length - 1
+    const last = normalizePoint(jointPointOf(document, joints[lastIndex]))
     if (first !== undefined) {
       candidates.push({
         kind: 'endpoint',
@@ -222,7 +233,7 @@ export function collectSnapCandidates(source = {}) {
       })
     }
     // 单点构件（畸形）不重复加 j 端：同一个点两个入口没有意义。
-    if (last !== undefined && points.length > 1) {
+    if (last !== undefined && lastIndex !== 0) {
       candidates.push({
         kind: 'endpoint',
         point: last,
@@ -473,7 +484,7 @@ export function createDrawState() {
     /** 面绘制已收的角点（沿周边顺序；`awaiting-start` 时为空数组）。 */
     points: [],
     /**
-     * 起点的吸附引用（`{kind:'node',id}` / `{kind:'endpoint',…}` / `{kind:'isolated',…}`）。
+     * 起点的吸附引用（`{kind:'node',id}` / `{kind:'endpoint',…}` / `{kind:'joint',jointId}`）。
      *
      * 连接对话框要显示"端点 1：节点 #12"，所以不能只留坐标——坐标反查不出
      * 用户当时吸到的是节点、构件端还是网格点。
@@ -560,7 +571,7 @@ export function clickDraw(state, snap) {
 
   if (state.mode === DRAW_MODES.support) {
     const ref = snap.ref
-    if (ref !== undefined && ref !== null && ref.kind === 'isolated') {
+    if (ref !== undefined && ref !== null && ref.kind === 'joint') {
       const message = t('struct.draw.isolated-support')
       return {
         state: { ...state, cursor: snap, error: message },

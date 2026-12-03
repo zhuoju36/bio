@@ -299,13 +299,6 @@ export const store = {
    */
   selectedSupport: null,
   /**
-   * 单独选中的**孤立节点下标**（`null` = 没有选中）。
-   *
-   * 孤立节点没有 id，文档里按 `isolatedNodes` 数组下标标识；下标 0 是合法值，
-   * 因此不能沿用"正整数 id"那套规范化（见 `normalizeIsolatedIndex`）。
-   */
-  selectedIsolatedNode: null,
-  /**
    * 结果页/求解用的当前工况（`/api/solve` 的 `cases` / 时程键）。
    *
    * **不是**荷载显示工况：荷载页读写 `previewCaseName`（P308 用户裁决），
@@ -1000,7 +993,6 @@ export const store = {
     // 选构件/结点会清掉连接/支座/孤立节点选中：同一时刻只有一个"主选中"。
     this.selectedLink = null
     this.selectedSupport = null
-    this.selectedIsolatedNode = null
 
     const primaryMember = this.selectedMembers.at(-1)
     const primaryNode = this.selectedNodes.at(-1)
@@ -1033,7 +1025,6 @@ export const store = {
     this.selection = null
     this.selectedLink = wanted
     this.selectedSupport = null
-    this.selectedIsolatedNode = null
     this.selectionRef = { kind: 'link', id: wanted }
     this.emit()
     broadcastSelectionChanged()
@@ -1053,31 +1044,9 @@ export const store = {
     this.selectedMembers = []
     this.selectedNodes = []
     this.selectedLink = null
-    this.selectedIsolatedNode = null
     this.selection = null
     this.selectedSupport = wanted
     this.selectionRef = { kind: 'support', id: wanted }
-    this.emit()
-    broadcastSelectionChanged()
-    return true
-  },
-
-  /**
-   * 选中一个孤立节点（按 `isolatedNodes` 下标；0 合法）。
-   *
-   * 与支座同一个理由：删除入口在画布右键 / Delete 键，视口必须知道用户选的是
-   * 哪个孤立节点。下标不是持久 id，只用于当前快照。
-   */
-  selectIsolatedNode(index) {
-    const wanted = Number(index)
-    if (!Number.isInteger(wanted) || wanted < 0) return false
-    this.selectedMembers = []
-    this.selectedNodes = []
-    this.selectedLink = null
-    this.selectedSupport = null
-    this.selection = null
-    this.selectedIsolatedNode = wanted
-    this.selectionRef = { kind: 'isolated-node', id: wanted }
     this.emit()
     broadcastSelectionChanged()
     return true
@@ -2115,12 +2084,11 @@ export function broadcastSelectionChanged(targetWindow = globalThis.window) {
         detail: {
           members: [...store.selectedMembers],
           nodes: [...store.selectedNodes],
-          // 连接 / 支座 / 孤立节点各一条：接收方（工作台 store）据此把主选中
-          // 设成对应 kind。构件与结点仍是主集合，顺序不变。
+          // 连接 / 支座各一条：接收方（工作台 store）据此把主选中设成对应
+          // kind。构件与结点（含孤立结点，其 id 就是 joint id）仍是主集合，
+          // 顺序不变。
           links: store.selectedLink === null ? [] : [store.selectedLink],
           supports: store.selectedSupport === null ? [] : [store.selectedSupport],
-          isolatedNodes:
-            store.selectedIsolatedNode === null ? [] : [store.selectedIsolatedNode],
           primary: store.selectionRef === null ? null : { ...store.selectionRef },
         },
       }),
@@ -2186,7 +2154,7 @@ export const SELECTION_CHANGED_EVENT = 'bio:struct-selection-changed'
 export const SELECT_REQUEST_EVENT = 'bio:struct-select-request'
 
 /** 只有这些 kind 是视口能表示的选择；其它（截面/材料/工况…）不是几何选择。 */
-const VIEWPORT_KINDS = new Set(['member', 'node', 'link', 'support', 'isolated-node'])
+const VIEWPORT_KINDS = new Set(['member', 'node', 'link', 'support'])
 
 /**
  * 应用工作台发来的"选中某个对象"请求。
@@ -2222,12 +2190,6 @@ export function applySelectRequest(detail) {
   const kind = typeof detail.kind === 'string' ? detail.kind : undefined
   if (kind === undefined || !VIEWPORT_KINDS.has(kind)) return false
   const id = Number(detail.id)
-  if (kind === 'isolated-node') {
-    if (!Number.isInteger(id) || id < 0) return false
-    store.selectIsolatedNode(id)
-    detail.handled = true
-    return true
-  }
   if (!Number.isInteger(id) || id <= 0) return false
   if (kind === 'support') {
     store.selectSupport(id)

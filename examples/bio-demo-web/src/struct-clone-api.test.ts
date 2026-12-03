@@ -27,6 +27,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { arrayRequest, cloneRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
 import { describeOperation } from './struct-history.ts'
+import { pointsOf, projectV6 } from './test-support.ts'
 
 const SECTION: FrameSectionDef = {
   id: 1,
@@ -103,7 +104,7 @@ function baseDocument(): ProjectDocument {
 function createHarness(): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
@@ -111,15 +112,9 @@ function createHarness(): { service: StructEditService; store: StructModelStore 
   return { service, store }
 }
 
-function pointsOf(store: StructModelStore, id: number): readonly (readonly number[])[] {
-  const member = store.get(id)
-  assert.ok(member !== undefined)
-  return member.points
-}
-
 test('clone dryRun：只算影响预览，不写文档、不占撤销步', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
 
   const result = cloneRequest(service, {
@@ -136,7 +131,7 @@ test('clone dryRun：只算影响预览，不写文档、不占撤销步', () =>
   assert.equal(result.counts.loads, 3)
   assert.deepEqual(result.blocked ?? [], [])
   assert.equal(store.commands.size, stepsBefore, '预览不占撤销步')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('clone：新 id、几何偏移、支座 / 荷载复制，一步撤销', () => {
@@ -160,12 +155,12 @@ test('clone：新 id、几何偏移、支座 / 荷载复制，一步撤销', () 
     [0, 0, 4],
     [6, 0, 4],
   ])
-  assert.equal(store.snapshot().supports.length, 2)
-  assert.equal(store.snapshot().patterns[0]?.loads.length, 6)
+  assert.equal(projectV6(store).supports.length, 2)
+  assert.equal(projectV6(store).patterns[0]?.loads.length, 6)
 
   assert.equal(store.undo(), true)
-  assert.equal(store.snapshot().supports.length, 1)
-  assert.equal(store.snapshot().patterns[0]?.loads.length, 3)
+  assert.equal(projectV6(store).supports.length, 1)
+  assert.equal(projectV6(store).patterns[0]?.loads.length, 3)
 })
 
 test('clone：options 透传（不复制支座 / 荷载、加入编组）', () => {
@@ -178,12 +173,12 @@ test('clone：options 透传（不复制支座 / 荷载、加入编组）', () =
   if (!result.ok) return
   assert.equal(result.counts.supports, 0)
   assert.equal(result.counts.loads, 0)
-  assert.equal(store.snapshot().supports.length, 1)
+  assert.equal(projectV6(store).supports.length, 1)
 })
 
 test('clone：未知 id / 空数组 / 非法变换 → 400 形状的字段级 issues，文档不变', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
 
   const unknown = cloneRequest(service, { targets: { memberIds: [99] } })
@@ -216,7 +211,7 @@ test('clone：未知 id / 空数组 / 非法变换 → 400 形状的字段级 is
   if (!badDryRun.ok) assert.equal(badDryRun.issues[0]?.field, 'dryRun')
 
   assert.equal(store.commands.size, stepsBefore, '失败的复制不占撤销步')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值且不写文档', () => {
@@ -242,12 +237,12 @@ test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值
   )
   const store = broken.store
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
   }
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
   const preview = cloneRequest(service, { targets: { memberIds: [7] }, dryRun: true })
   assert.equal(preview.ok, true, preview.ok ? '' : JSON.stringify(preview.issues))
@@ -255,7 +250,7 @@ test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值
   assert.ok((preview.blocked ?? []).length > 0, '预览带 blocked 清单')
   assert.match(preview.blocked?.[0]?.code ?? '', /^clone-blocked-/)
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 
   const applied = cloneRequest(service, { targets: { memberIds: [7] } })
   assert.equal(applied.ok, false)
@@ -269,7 +264,7 @@ test('array 线性：count 不含原件、dryRun 与执行计数一致、一步�
   // end 优先 i"重新规范化，和构造时的原始 v6 输入可能不同（v6 形状装不下
   // joint 身份）。逐字段比较撤销结果用 v7 文档。
   const beforeV7 = structuredClone(store.documentV7())
-  const before = store.snapshot()
+  const before = projectV6(store)
   const command = {
     memberIds: [2],
     kind: 'linear' as const,
@@ -285,14 +280,14 @@ test('array 线性：count 不含原件、dryRun 与执行计数一致、一步�
   assert.equal(preview.dryRun, true)
   assert.equal(preview.counts.copies, 3)
   assert.equal(preview.counts.members, 3)
-  assert.deepEqual(store.snapshot(), before, '预览不写文档')
+  assert.deepEqual(projectV6(store), before, '预览不写文档')
 
   const applied = arrayRequest(service, command)
   assert.equal(applied.ok, true)
   if (!applied.ok) return
   assert.deepEqual(applied.counts, preview.counts, '预览计数 = 实际计数')
   assert.equal(store.commands.size, 1)
-  assert.equal(store.snapshot().members.length, 6)
+  assert.equal(projectV6(store).members.length, 6)
   // 3 份副本位于 2 / 4 / 6 m；原件不动。
   assert.deepEqual(pointsOf(store, 6), [
     [2, 0, 4],
@@ -338,7 +333,7 @@ test('array 圆形：角度步长 = totalAngle / count（首尾含在总角度�
 
 test('array：数量超限 / 缺 count / 非法 kind / 零间距 → 字段级 issues，文档不变', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const stepsBefore = store.commands.size
 
   const tooMany = arrayRequest(service, {
@@ -391,7 +386,7 @@ test('array：数量超限 / 缺 count / 非法 kind / 零间距 → 字段级 i
   if (!unknown.ok) assert.equal(unknown.issues[0]?.field, 'memberIds')
 
   assert.equal(store.commands.size, stepsBefore, '失败的阵列不占撤销步')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('历史标签：复制 / 线性阵列 / 圆形阵列（与执行同源）', () => {

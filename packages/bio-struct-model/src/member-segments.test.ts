@@ -449,17 +449,18 @@ test('store：segments:1 写入时规范化删除；segments:4 保留', () => {
     surfaceSections: [],
     materials: [{ id: 2, name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 }],
   })
-  store.updateMember(1, { segments: 1 }, 'patch')
+  // P21 删除了 v6 编辑视图：写入走 v7 的 `updateMemberV7`，读回 `memberV7`。
+  store.updateMemberV7(1, { segments: 1 }, 'patch')
   assert.equal(
-    Object.hasOwn(store.get(1) ?? {}, 'segments'),
+    Object.hasOwn(store.memberV7(1) ?? {}, 'segments'),
     false,
     'segments:1 与省略等价，写出时不应保留该键',
   )
-  store.updateMember(1, { segments: 4 }, 'patch')
-  assert.equal(store.get(1)?.segments, 4)
+  store.updateMemberV7(1, { segments: 4 }, 'patch')
+  assert.equal(store.memberV7(1)?.segments, 4)
   store.undo()
   assert.equal(
-    Object.hasOwn(store.get(1) ?? {}, 'segments'),
+    Object.hasOwn(store.memberV7(1) ?? {}, 'segments'),
     false,
     '撤销回 segments:1 的写入时，规范化后的文档仍然没有该键',
   )

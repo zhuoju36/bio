@@ -505,20 +505,22 @@ function documentWithLinksAndNodes() {
   })
 }
 
-test('store：groupLinks / groupNodeRefs / groupReferenceCounts 分别计数', () => {
+test('store：groupLinks / groupJointIds / groupReferenceCounts 分别计数', () => {
+  const document = documentWithLinksAndNodes()
+  const jointIdAt = (x, y, z) =>
+    document.joints.find(
+      (joint) => joint.coords[0] === x && joint.coords[1] === y && joint.coords[2] === z,
+    ).id
   const store = createWorkbenchStore()
-  store.setDocument(documentWithLinksAndNodes())
+  store.setDocument(document)
   assert.deepEqual(store.groupLinks(50), [70], '连接成员从连接侧 groupIds 读')
   assert.deepEqual(store.groupLinks(51), [])
-  assert.deepEqual(store.groupNodeRefs(50), [
-    [0, 0, 0],
-    [0, 0, 6],
-  ])
-  assert.deepEqual(store.groupNodeRefs(51), [])
+  assert.deepEqual(store.groupJointIds(50), [jointIdAt(0, 0, 0), jointIdAt(0, 0, 6)])
+  assert.deepEqual(store.groupJointIds(51), [])
   assert.deepEqual(store.groupReferenceCounts(50), { members: 2, links: 1, nodes: 2 })
   // 畸形输入不抛：组不存在 / resolved 组都给空集合。
   assert.deepEqual(store.groupLinks(30), [])
-  assert.deepEqual(store.groupNodeRefs(30), [])
+  assert.deepEqual(store.groupJointIds(30), [])
   assert.deepEqual(store.groupReferenceCounts(999), { members: 0, links: 0, nodes: 0 })
 })
 

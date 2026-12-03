@@ -62,6 +62,7 @@ import {
   restraintsRequest,
 } from './struct-edit.ts'
 import { fakeAnalysisService } from './struct-wiring-test-helpers.ts'
+import { addMemberFromCoords, jointIdAtMemberEnd, memberBodyWithJoints } from './test-support.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -110,14 +111,22 @@ function expectUndoRedo(
   label: string,
   endpoint: string,
   payload: unknown,
-  apply: (service: StructWorkbench) => { readonly ok: boolean },
-  options: { readonly expectLabel?: string } = {},
+  apply: (service: StructWorkbench, payload: unknown) => { readonly ok: boolean },
+  options: {
+    readonly expectLabel?: string
+    /**
+     * 在取"操作前快照"之前准备夹具（例如先建好 v7 的 joint），并返回本次
+     * 真正要发的请求体。准备动作不经过 session 记账，所以不占历史步。
+     */
+    readonly prepare?: (workbench: StructWorkbench) => unknown
+  } = {},
 ): void {
   const { workbench, session } = setup()
+  const requestPayload = options.prepare === undefined ? payload : options.prepare(workbench)
   const before = workbench.document()
-  const result = apply(workbench)
+  const result = apply(workbench, requestPayload)
   assert.equal(result.ok, true, `${label}：端点是这次撤销/重做用例的前置，必须成功`)
-  assert.equal(recordEditRequest(session, endpoint, payload, before, result.ok), true, `${label}：必须记一步`)
+  assert.equal(recordEditRequest(session, endpoint, requestPayload, before, result.ok), true, `${label}：必须记一步`)
   if (options.expectLabel !== undefined) {
     assert.equal(session.historyState().undoLabel, options.expectLabel, label)
   }
@@ -214,20 +223,29 @@ test('构件：create → undo/redo', () => {
   const sectionId = fixture.frameSections[0]?.id
   const materialId = fixture.materials[0]?.id
   assert.ok(sectionId !== undefined && materialId !== undefined)
-  const payload = {
-    action: 'create',
-    member: {
-      kind: 'frame',
-      points: [
-        [0, 0, 6],
-        [3, 0, 6],
-      ],
-      sectionId,
-      materialId,
-    },
+  const member = {
+    kind: 'frame',
+    points: [
+      [0, 0, 6],
+      [3, 0, 6],
+    ],
+    sectionId,
+    materialId,
   }
-  expectUndoRedo('构件 create', '/api/struct/members', payload, (service) =>
-    membersRequest(service, payload),
+  // v7：先建 joint（准备动作，不记账），再用 joint id 建构件。
+  const prepare = (workbench: StructWorkbench): unknown => {
+    let body: Record<string, unknown> = {}
+    workbench.edit((store) => {
+      body = memberBodyWithJoints(store, member)
+    })
+    return { action: 'create', member: body }
+  }
+  expectUndoRedo(
+    '构件 create',
+    '/api/struct/members',
+    { action: 'create', member },
+    (service, payload) => membersRequest(service, payload),
+    { prepare },
   )
 })
 
@@ -257,9 +275,13 @@ test('孤立节点：create / remove → undo/redo', () => {
 
   // remove 的前置（先有一个孤立节点）不记账：它在"操作前快照"之前完成。
   const { workbench, session } = setup()
-  workbench.edit((store) => store.addIsolatedNode([0, 0, 7]))
+  let isolatedJointId = 0
+  workbench.edit((store) => {
+    // v7：没有构件引用的 joint 就是孤立结点（与点画锚点同一语义）。
+    isolatedJointId = store.addJoint([0, 0, 7])
+  })
   const before = workbench.document()
-  const removePayload = { action: 'remove', index: 0 }
+  const removePayload = { action: 'remove', id: isolatedJointId }
   const removed = nodesRequest(workbench, removePayload)
   assert.equal(removed.ok, true, JSON.stringify(removed))
   recordEditRequest(session, '/api/struct/nodes', removePayload, before, removed.ok)
@@ -270,9 +292,20 @@ test('孤立节点：create / remove → undo/redo', () => {
 })
 
 test('支座：create / update / remove → undo/redo', () => {
-  const createPayload = { action: 'create', support: { member: 2, end: 'i', preset: 'pinned' } }
-  expectUndoRedo('支座 create', '/api/struct/restraints', createPayload, (service) =>
-    restraintsRequest(service, createPayload),
+  // v7：支座锚 joint id，不再是 `{member,end}`。
+  const prepareJoint = (memberId: number, end: 'i' | 'j') => (workbench: StructWorkbench): unknown => {
+    let jointId = 0
+    workbench.edit((store) => {
+      jointId = jointIdAtMemberEnd(store, memberId, end)
+    })
+    return { action: 'create', support: { joint: jointId, preset: 'pinned' } }
+  }
+  expectUndoRedo(
+    '支座 create',
+    '/api/struct/restraints',
+    { action: 'create', support: { joint: 0, preset: 'pinned' } },
+    (service, payload) => restraintsRequest(service, payload),
+    { prepare: prepareJoint(2, 'i') },
   )
 
   const updatePayload = { action: 'update', id: 8, patch: { preset: 'pinned' } }
@@ -287,25 +320,36 @@ test('支座：create / update / remove → undo/redo', () => {
 })
 
 test('连接（Link）：create / remove → undo/redo', () => {
-  const createPayload = {
-    action: 'create',
-    link: {
-      positions: [
-        [6, 0, 4],
-        [6, 0, 0],
-      ],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
-    },
+  // v7：连接是 members 的 kind:'link'，按 joint id 引用（不再是 positions 坐标）。
+  const linkMember = {
+    kind: 'link',
+    points: [
+      [6, 0, 4],
+      [6, 0, 0],
+    ],
+    stiffness: [0, 0, 1e6, 0, 0, 0],
   }
-  expectUndoRedo('连接 create', '/api/struct/links', createPayload, (service) =>
-    linksRequest(service, createPayload),
+  const prepare = (workbench: StructWorkbench): unknown => {
+    let body: Record<string, unknown> = {}
+    workbench.edit((store) => {
+      body = memberBodyWithJoints(store, linkMember)
+    })
+    return { action: 'create', link: { ...body, kind: 'link' } }
+  }
+  expectUndoRedo(
+    '连接 create',
+    '/api/struct/links',
+    { action: 'create', link: linkMember },
+    (service, payload) => linksRequest(service, payload),
+    { prepare },
   )
 
   // remove 前置：先建一条连接（不记账），再记"删除"这一步。
   const { workbench, session } = setup()
-  const created = linksRequest(workbench, createPayload)
-  assert.equal(created.ok, true, JSON.stringify(created))
-  const linkId = created.ok ? created.id : 0
+  let linkId = 0
+  workbench.edit((store) => {
+    linkId = addMemberFromCoords(store, linkMember)
+  })
   const before = workbench.document()
   const removePayload = { action: 'remove', id: linkId }
   const removed = linksRequest(workbench, removePayload)
@@ -317,13 +361,24 @@ test('连接（Link）：create / remove → undo/redo', () => {
 })
 
 test('荷载：add / remove → undo/redo', () => {
-  const addPayload = {
-    action: 'add',
-    patternId: 10,
-    load: { kind: 'nodal', member: 2, end: 'j', components: { fz: -2000 } },
+  // v7：结点荷载锚 joint id（不再按 `{member,end}`）。
+  const prepare = (workbench: StructWorkbench): unknown => {
+    let jointId = 0
+    workbench.edit((store) => {
+      jointId = jointIdAtMemberEnd(store, 2, 'j')
+    })
+    return {
+      action: 'add',
+      patternId: 10,
+      load: { kind: 'nodal', joint: jointId, components: { fz: -2000 } },
+    }
   }
-  expectUndoRedo('荷载 add', '/api/struct/loads', addPayload, (service) =>
-    loadsRequest(service, addPayload),
+  expectUndoRedo(
+    '荷载 add',
+    '/api/struct/loads',
+    { action: 'add', patternId: 10, load: { kind: 'nodal', joint: 0, components: { fz: -2000 } } },
+    (service, payload) => loadsRequest(service, payload),
+    { prepare },
   )
 
   // remove 前置：pattern 10 已有一条荷载（夹具自带），直接删第 0 条。
@@ -473,9 +528,10 @@ test('redo 栈：任一新编辑清空；撤销 / 重做本身不产生新步', 
   const { workbench, session } = setup()
   const draw = (x: number) => {
     const previous = workbench.document()
-    const payload = {
-      action: 'create',
-      member: {
+    // v7：构件按 joint id 引用；先建点，再发 create。
+    let body: Record<string, unknown> = {}
+    workbench.edit((store) => {
+      body = memberBodyWithJoints(store, {
         kind: 'frame',
         points: [
           [x, 0, 6],
@@ -483,8 +539,9 @@ test('redo 栈：任一新编辑清空；撤销 / 重做本身不产生新步', 
         ],
         sectionId: 6,
         materialId: 5,
-      },
-    }
+      })
+    })
+    const payload = { action: 'create', member: body }
     const result = membersRequest(workbench, payload)
     assert.equal(result.ok, true, JSON.stringify(result))
     recordEditRequest(session, '/api/struct/members', payload, previous, result.ok)

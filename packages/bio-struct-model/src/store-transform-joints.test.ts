@@ -11,7 +11,8 @@
  *  - 复制 / 阵列 / 镜像的副本从 `nextJointId` 发新号，批内共享端点复用同一个
  *    新 joint；副本不复用原文档的 joint；
  *  - 一条命令 = 一步撤销，撤销恢复**原 v7 文档**（joint id 逐字段稳定）；
- *  - 10 万构件一次编辑 = 0 次整份 v6→v7 换算、1 次派生。
+ *  - 10 万构件一次编辑只派生一次。P21 删除 v6 视图后"不做整份 v6→v7 换算"
+ *    成为结构事实，原本的换算计数器断言随之删除。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -24,11 +25,7 @@ import type {
   ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
-import {
-  StructModelStore,
-  derivationCallCount,
-  v6EditConversionCount,
-} from './store.ts'
+import { StructModelStore, derivationCallCount } from './store.ts'
 import type { TransformCommand } from './store.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
@@ -302,18 +299,12 @@ function hugeV7Document(memberCount: number): ProjectDocumentV7 {
   }
 }
 
-test('10 万构件：一次变换 = 0 次整份 v6→v7 换算、1 次派生', () => {
+test('10 万构件：一次变换 = 1 次派生（无整份换算可走）', () => {
   const store = StructModelStore.from(hugeV7Document(100_000))
-  const conversionsBefore = v6EditConversionCount()
   const derivationsBefore = derivationCallCount()
   const result = store.transformSelection(translate({ memberIds: [1] }, [0, 0, 1]))
   assert.equal(result.counts.members, 1)
   assert.deepEqual(store.memberJoints(1), [1, 2])
-  assert.equal(
-    v6EditConversionCount() - conversionsBefore,
-    0,
-    '编辑路径不得再调用 toV7PreservingJoints（10 万构件一次约 1 s）',
-  )
   assert.equal(
     derivationCallCount() - derivationsBefore,
     1,
