@@ -1,0 +1,13 @@
+
+=== 10 万 line/polyline ===
+打开 http://127.0.0.1:35363/bench-curves.html?autorun=1&count=100000&mix=line-polyline&label=line-polyline-100k
+
+=== 5 千圆/弧/样条 ===
+打开 http://127.0.0.1:35363/bench-curves.html?autorun=1&scenario=sampled&count=5000&label=sampled-5k
+
+结果 JSON：/home/zhuoju36/software-automation/bio-wt/p353/docs/ui-mockups/real/p295-bench-353-after.json
+
+| 场景 | 曲线 | 段 | rebuild | draw calls | frame CPU | FPS（帧数） | raycast | selection | camera Δgeom | heap Δ |
+|---|---|---|---|---|---|---|---|---|---|---|
+| line-polyline-100k | 100 000 | 280 748 | 998 ms | 9 | 0.20 ms | 0.7（2 帧） | 3.80 ms | 0.10 ms | 0 | 109.3 MB |
+| sampled-5k | 5 000 | 59 398 | 173 ms | 9 | 0.15 ms | 29.5（59 帧） | 1.20 ms | 0.00 ms | 0 | 10.3 MB |
