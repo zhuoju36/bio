@@ -276,10 +276,10 @@ Phase 0–4 完成后，v7 已是内部唯一格式（读路径也直吃 v7）�
 
 | # | 遗留 | 现状 / 退出条件 |
 |---|---|---|
-| 1 | `legacy-view` 只读投影 | `bio-struct-analysis/src/legacy-v6-view.ts`（`@internal` / `@deprecated`）仍被下列只读消费者使用；全部迁到 v7 后删除该文件并同步删 `check-no-v6` 白名单 |
-| 1a | `bio-plugin-struct-workbench/src/workbench.ts` 的内部设计路径 | `document()` 已改为返回 v7；`runChecks`（`CheckContext.document`）、组合生成、塑性铰提案 / 回填与打开路径的文档校验仍按 v6 投影读几何（插件接口形状未迁移） |
+| 1 | `legacy-view` 只读投影 | **已删除**（P30）：`bio-struct-analysis/src/legacy-v6-view.ts` 与 `./legacy-view` 子路径移除；投影实现只在 `migrate-document.ts`，经 `test-only` 暴露给迁移对拍。`check-no-v6` 白名单只剩迁移 / 校验 / 测试夹具 / 模板输入等真实边界 |
+| 1a | `bio-plugin-struct-workbench/src/workbench.ts` 的内部设计路径 | **已迁 v7**（P30）：`runChecks` 的 `CheckContext.document`、组合生成、塑性铰提案 / 回填直接吃 `store.documentV7()`；打开路径校验走 `validateDocumentForOpen(store.documentV7())`（投影只在校验边界） |
 | 1b | `examples/bio-demo-web/src/model.ts` / `workspace-projects.ts` | 已迁 v7：工作区 `document` 字段、磁盘 `project.json` 只写 v7；提交的模板输入仍以构件端锚点描述支座，装配时一次性迁移 |
-| 1c | AI 只读工具与 demo 只读索引 | `bio-plugin-struct-tools` 的 `get_document` / `document-queries`、demo 的 `struct-joints.ts` / `struct-tools-edit.ts` 仍消费 v6 投影；`struct.list_joints` 目前只给坐标与引用、**不返回 joint id**（joint id 以 `struct.get_member` 的 `joints` 为准），迁移 AI 只读工具时一并修 |
+| 1c | AI 只读工具与 demo 只读索引 | **已迁 v7**（P28/P29）：`bio-plugin-struct-tools` 与 demo 只读索引直接消费 `documentV7()`；`struct.list_joints` 返回 joint id |
 | 1d | DXF 导出 | 已直切 v7（`documentV7()`）；S2K 导入 / 导出与 DXF **导入**同样是 v7 |
 | 1e | 时间序列荷载锚点 | `DocumentTimeSeriesLoad.target` 仍是 `{member, end}`（稳定的构件端锚点，不是派生结点号）；v7 尚无 joint 版本，属唯一保留的 `member-end` 语义 |
 | 2 | 验收脚本 | `docs/ui-mockups/real/` 下仍有一批按 v6 字段（`points` / `formatVersion`）断言的脚本（任务书口径 **49 个**）在另一分支统一更新；本分支不改验收脚本 |
