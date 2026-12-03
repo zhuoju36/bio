@@ -184,25 +184,34 @@ try {
   /* ── M0：独立 Ribbon + 客户端模块 ─────────────────────────── */
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon').count()) === 1, '外壳就绪')
-  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), '钢结构页签加载', 30000)
+  await waitUntil(
+    async () => {
+      const titles = await page.locator('.bio-shell-ribbon-tab').allTextContents()
+      return titles.includes('钢结构') && titles.includes('混凝土')
+    },
+    '钢结构 / 混凝土页签加载',
+    30000,
+  )
   const tabs = await page.locator('.bio-shell-ribbon-tab').allTextContents()
   expect(tabs.includes('钢结构'), 'M0 独立 Ribbon「钢结构」存在', tabs.join(' / '))
   const steelTabIndex = tabs.indexOf('钢结构')
-  // P313：平台「工具」页签删除，钢结构页签排到所有页签最后。
+  // P327：钢结构(1000) → 混凝土(1001) 是两个专业页签；P313 的「工具」页已删除。
   expect(
-    steelTabIndex === tabs.length - 1 && !tabs.includes('工具'),
-    'M0/P313 页签顺序：钢结构排在最后且没有「工具」页',
+    steelTabIndex > 0 &&
+      tabs.indexOf('混凝土') === steelTabIndex + 1 &&
+      !tabs.includes('工具'),
+    'M0/P313 页签顺序：平台页签 → 钢结构 → 混凝土，且没有「工具」页',
     tabs.join(' / '),
   )
-  // P349：五个对象页签在定义与荷载之间；空「指定」页不渲染，也不影响专业页签。
+  // P349 + P360：五个对象页签在「视图」与「荷载」之间；空「指定」页不渲染。
   const objectTitles = ['节点', '框架', '面', '体块', '连接']
-  const defineAt = tabs.indexOf('编辑')
+  const viewAt = tabs.indexOf('视图')
   const loadAt = tabs.indexOf('荷载')
   expect(
-    defineAt >= 0 &&
-      loadAt > defineAt &&
-      JSON.stringify(tabs.slice(defineAt + 1, loadAt)) === JSON.stringify(objectTitles),
-    'P349 对象页签位于编辑与荷载之间',
+    viewAt >= 0 &&
+      loadAt > viewAt &&
+      JSON.stringify(tabs.slice(viewAt + 1, loadAt)) === JSON.stringify(objectTitles),
+    'P349 对象页签位于视图与荷载之间',
     tabs.join(' / '),
   )
   expect(!tabs.includes('指定'), 'P349 空「指定」页签已消失', tabs.join(' / '))
