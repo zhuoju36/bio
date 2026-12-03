@@ -46,7 +46,7 @@ import {
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { openGroupColorDialog, normalizeGroupColorInput } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
-import { deriveNodes, findNode, nodeKey } from './nodes.js'
+import { derivedNodesOf, findNode, nodeKey } from './nodes.js'
 import {
   SUPPORT_DOF_NAMES,
   SUPPORT_PRESET_MASKS as SUPPORT_PRESET_MASKS_LOCAL,
@@ -190,23 +190,6 @@ function findSectionDefinitionById(document, id) {
     findDocumentById(document, 'frameSections', id) ??
     findDocumentById(document, 'surfaceSections', id)
   )
-}
-
-/**
- * 派生结点按文档快照缓存（P2 性能）。
- *
- * `deriveNodes` 会遍历全部构件/支座/Link 并按容差合并结点；10 万构件时它是
- * 属性面板里最贵的一次扫描。结点选择 + SSE 刷新同一份文档时结果不会变，
- * 所以按文档对象身份缓存；文档被整体替换后自然失效。
- */
-const derivedNodesCache = new WeakMap()
-
-function derivedNodesOf(document) {
-  const cached = derivedNodesCache.get(document)
-  if (cached !== undefined) return cached
-  const result = deriveNodes(document)
-  derivedNodesCache.set(document, result)
-  return result
 }
 
 /**

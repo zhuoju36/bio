@@ -23,7 +23,11 @@
 import { t } from './i18n.js'
 
 import { isFrameKind, isSurfaceKind, memberKindLabel } from './labels.js'
-import { deriveNodes, findNode, memberAnchorPoints, nodeKey, readPoint } from './nodes.js'
+import { derivedNodesOf, endpointAnchorsAt, findNode, membersById } from './nodes.js'
+
+// 端点锚点原语已下沉到 `nodes.js`（按文档缓存索引）；这里重新导出，现有 import 点
+// （`properties.js` / `load-editor-dialog.js` / 测试）不用改。
+export { endpointPointOf, endpointAnchorsAt } from './nodes.js'
 
 /** 合法的荷载类型（与文档层 `Load['kind']` 一致）。 */
 export const LOAD_TYPE_VALUES = /** @type {const} */ (
@@ -120,51 +124,27 @@ export function compatibleMembers(document, type) {
 }
 
 /**
- * 构件端点坐标（`i` = 第一个锚点，`j` = 最后一个锚点）；读不到返回 undefined。
+ * 选中 id 列表 → 构件列表，**保持输入顺序**，重复 id 保留重复项。
  *
- * 走 `memberAnchorPoints`（与派生层同一规则）：体块的 `points` 可以省略，锚点
- * 回退到 `vertices[0]` / `vertices[last]`。直接读 `member.points` 会让缺
- * `points` 的体块在这里静默变成"没有端点"。
- */
-export function endpointPointOf(member, end) {
-  const anchors = memberAnchorPoints(member)
-  if (anchors === undefined || anchors.length === 0) return undefined
-  return readPoint(end === 'j' ? anchors[anchors.length - 1] : anchors[0])
-}
-
-/**
- * 某个物理结点上的**全部** `(member, end)` 锚点，按 member id 升序。
+ * 旧写法 `ids.map((id) => members.find(...))` 在"选中成百上千构件"时是
+ * O(选中 × 构件)：10 万构件 × 1000 选中 = 1 亿次比较，对话框每次 refresh 都跑。
+ * 走 `membersById` 的 Map 后是 O(选中)。
  *
- * 排序规则就是文档层的规范化规则（`NodalLoad` 注释：UI / 工具在结点施荷时
- * 应选 `member id` 最小的那个端点）。同 id 不会出现两次（构件 id 唯一）；
- * 零长度构件的 i/j 坐标相同，两个锚点会同时出现，按 i 在前。
+ * 语义与 `Array.prototype.find` 逐位一致：同 id 取文档里**第一个**；缺失、
+ * 非正整数、字符串 / NaN id 跳过（不抛异常）。
+ *
+ * @param {object | null | undefined} document
+ * @param {readonly unknown[] | null | undefined} ids
+ * @returns {object[]}
  */
-export function endpointAnchorsAt(document, point) {
-  const wanted = readPoint(point)
-  if (wanted === undefined) return []
-  let key
-  try {
-    key = nodeKey(wanted)
-  } catch {
-    return []
+export function membersOfSelection(document, ids) {
+  const byId = membersById(document)
+  const members = []
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const member = byId.get(id)
+    if (member !== undefined) members.push(member)
   }
-  const members = Array.isArray(document?.members) ? document.members : []
-  const anchors = []
-  for (const member of members) {
-    const id = member?.id
-    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
-    for (const end of /** @type {const} */ (['i', 'j'])) {
-      const endpoint = endpointPointOf(member, end)
-      if (endpoint === undefined) continue
-      if (nodeKey(endpoint) !== key) continue
-      anchors.push({ member, end })
-    }
-  }
-  anchors.sort((left, right) => {
-    if (left.member.id !== right.member.id) return left.member.id - right.member.id
-    return left.end === right.end ? 0 : left.end === 'i' ? -1 : 1
-  })
-  return anchors
+  return members
 }
 
 /**
@@ -196,7 +176,7 @@ export function resolveNodeAnchor(document, nodeId, type = 'nodal') {
   if (!Number.isInteger(wanted) || wanted < 0) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
   }
-  const node = findNode(deriveNodes(document).nodes, wanted)
+  const node = findNode(derivedNodesOf(document).nodes, wanted)
   if (node === undefined) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
   }
@@ -254,7 +234,6 @@ export function resolveLoadTarget(document, selection, type) {
   const compatible = compatibleMembers(document, type)
   const fallbackId = compatible[0]?.id ?? ''
   const target = { memberId: fallbackId, end: /** @type {'i' | 'j'} */ ('i'), note: '', problem: '' }
-  const members = Array.isArray(document?.members) ? document.members : []
   const read = readSelection(selection)
   if (read === undefined) return target
 
@@ -266,7 +245,7 @@ export function resolveLoadTarget(document, selection, type) {
   }
 
   if (read.kind === 'member') {
-    const member = members.find((candidate) => candidate?.id === read.id)
+    const member = membersById(document).get(read.id)
     if (member === undefined) {
       target.problem = t('workbench.loads.target.member-missing', { id: String(read.id) })
       return target
@@ -309,7 +288,7 @@ export function resolveLoadTarget(document, selection, type) {
     const resolved = resolveNodeMember(document, read.id, type)
     if (resolved === undefined) {
       target.memberId = ''
-      const node = findNode(deriveNodes(document).nodes, read.id)
+      const node = findNode(derivedNodesOf(document).nodes, read.id)
       if (node === undefined) {
         target.problem = t('workbench.loads.target.node-missing', { node: String(read.id) })
       } else if (!Array.isArray(node.memberIds) || node.memberIds.length === 0) {
@@ -340,7 +319,7 @@ export function resolveLoadTarget(document, selection, type) {
     const support = supports.find((candidate) => candidate?.id === read.id)
     const supportTarget = support?.target
     const memberId = Number(supportTarget?.member)
-    const member = members.find((candidate) => candidate?.id === memberId)
+    const member = membersById(document).get(memberId)
     if (member === undefined) {
       target.problem = t('workbench.loads.target.support-missing', { id: String(read.id) })
       return target
@@ -376,14 +355,13 @@ export function resolveLoadTarget(document, selection, type) {
 export function resolveNodeMember(document, nodeId, type) {
   const wanted = Number(nodeId)
   if (!Number.isInteger(wanted) || wanted < 0) return undefined
-  const node = findNode(deriveNodes(document).nodes, wanted)
+  const node = findNode(derivedNodesOf(document).nodes, wanted)
   if (node === undefined) return undefined
   const memberIds = (Array.isArray(node.memberIds) ? node.memberIds : [])
     .filter((id) => typeof id === 'number' && Number.isInteger(id) && id > 0)
     .sort((left, right) => left - right)
-  const members = Array.isArray(document?.members) ? document.members : []
   for (const id of memberIds) {
-    const member = members.find((candidate) => candidate?.id === id)
+    const member = membersById(document).get(id)
     if (member !== undefined && memberAcceptsLoad(member.kind, type)) {
       return { memberId: id, member, node }
     }
@@ -436,11 +414,10 @@ const SELECTION_KIND_KEYS = {
  */
 export function countSelection(document, selectionSet) {
   const counts = { frames: 0, surfaces: 0, solids: 0, nodes: 0, unknown: 0 }
-  const members = Array.isArray(document?.members) ? document.members : []
   const memberIds = Array.isArray(selectionSet?.members) ? selectionSet.members : []
   for (const id of memberIds) {
     if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
-    const member = members.find((candidate) => candidate?.id === id)
+    const member = membersById(document).get(id)
     const key = SELECTION_KIND_KEYS[member?.kind]
     if (key === undefined) {
       counts.unknown += 1
@@ -492,11 +469,10 @@ export function resolveSelectionTargets(document, selectionSet, type) {
   let compatible = 0
   let skipped = 0
   let isolated = 0
-  const members = Array.isArray(document?.members) ? document.members : []
   const memberIds = Array.isArray(selectionSet?.members) ? selectionSet.members : []
   for (const id of memberIds) {
     if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
-    const member = members.find((candidate) => candidate?.id === id)
+    const member = membersById(document).get(id)
     if (member === undefined) {
       skipped += 1
       skippedReasons.push(t('workbench.loads.target.member-missing', { id: String(id) }))
