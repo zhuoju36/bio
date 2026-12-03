@@ -138,6 +138,7 @@ import {
   formatLength,
   isConfirming,
   moveDrawCursor,
+  resolveMemberEnd,
   snapDrawPoint,
   surfaceDrawPreview,
   surfacePointLimit,
@@ -206,7 +207,7 @@ import {
   normalizeModeDisplacements,
 } from './mode.js'
 import { createViewportPanel } from './panel-meta.js'
-import { boxMode, isDrag, mouseButtonsFor, selectionModeFor } from './pointer-profile.js'
+import { boxMode, isDrag, orbitMouseButtons, selectionModeFor } from './pointer-profile.js'
 import { createPromptBar } from './prompt.js'
 import {
   UTILIZATION_PALETTE,
@@ -558,6 +559,34 @@ export const viewportCommands = {
     return activeViewportCommands?.memberScreenPoint?.(id) ?? null
   },
   /**
+   * 任意世界点 → 画布内 CSS 像素（P358 验收探针，只读）。
+   *
+   * `memberScreenPoint` 只能拿构件中心；"从支座节点画到另一节点"需要精确点到
+   * 结点本身，所以补这条与拾取同一套相机/画布口径的投影入口。未挂载 / 畸形
+   * 坐标返回 `null`。
+   *
+   * @param {readonly number[]} point 世界坐标 [x,y,z]（米）
+   * @returns {{x:number, y:number}|null}
+   */
+  nodeScreenPoint(point) {
+    return activeViewportCommands?.nodeScreenPoint?.(point) ?? null
+  },
+  /**
+   * 相机控制的只读诊断快照（P358 验收用）。
+   *
+   * 直接读 `controls` 实例的**生效值**（渲染出来的映射/阻尼/速度/触摸），
+   * 不是纯函数里的期望值：验收要证明"写进 OrbitControls 的真是这套"。
+   * 同时给出 `modelRebuilds`（`rebuildModel` 被调用次数），用批量删除前后
+   * 的差值证明"重建次数是常数、不随 N 增长"（几何 + 文档两路各一次）。
+   *
+   * @returns {{mouseButtons: object, damping: boolean, screenSpacePanning: boolean,
+   *            zoomSpeed: number, rotateSpeed: number, panSpeed: number,
+   *            touches: object, drawing: boolean, modelRebuilds: number}|null}
+   */
+  controlsDiagnostics() {
+    return activeViewportCommands?.controlsDiagnostics?.() ?? null
+  },
+  /**
    * 「还原视图」（P304，视图页大按钮 / F4）：清附加显示并 fit all。
    *
    * @returns {{changed:boolean, fitted:boolean}} 未挂载视口时 `{changed:false, fitted:false}`
@@ -607,7 +636,7 @@ export const viewportCommands = {
  * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
  * 旧实例的卸载不能把新实例的命令抹掉）。
  *
- * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null, solidDiagnostics?: () => object|null, loadDiagnostics?: () => object|null, linkDiagnostics?: () => object|null}} commands
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null, solidDiagnostics?: () => object|null, loadDiagnostics?: () => object|null, linkDiagnostics?: () => object|null, nodeScreenPoint?: (point: readonly number[]) => {x:number,y:number}|null, controlsDiagnostics?: () => object|null}} commands
  * @returns {() => void}
  */
 function setViewportCommands(commands) {
@@ -927,14 +956,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     camera.up.set(0, 0, 1)
     camera.position.set(13, -10, 9)
 
-    // ── 鼠标映射：pointer profile（rhino / sap）──────────────
+    // ── 鼠标映射：与 CAD3D 同款（左键选择/框选、中键平移、右键旋转）──
     //
-    // OrbitControls 在 **pointerdown 那一刻**读 `mouseButtons`，所以修饰键
-    // （Shift/Ctrl）必须在它之前改好映射。用 window 捕获阶段监听：事件先于
-    // canvas 上的 OrbitControls 处理器到达，这是既有的、被验证过的做法。
+    // OrbitControls 在 **pointerdown 那一刻**读 `mouseButtons`，所以绘制态
+    // 的切换必须在它之前生效。用 window 捕获阶段监听：事件先于 canvas 上的
+    // OrbitControls 处理器到达，这是既有的、被验证过的做法。
     //
-    // 具体映射（含 OrbitControls 的修饰键互换）集中在纯函数
-    // `pointer-profile.js` 里，本文件只做"动作名 → THREE.MOUSE 常量"。
+    // 映射表（含 OrbitControls 的修饰键互换）集中在纯函数
+    // `pointer-profile.js` 的 `orbitMouseButtons`，本文件只做"动作名 →
+    // THREE.MOUSE 常量"。**不再按 Shift/Ctrl 改映射**：RIGHT 恒为 ROTATE，
+    // 让 OrbitControls 自己把修饰键换成平移——与 CAD3D 视口逐项一致。
     const ORBIT_ACTION = {
       rotate: THREE.MOUSE.ROTATE,
       pan: THREE.MOUSE.PAN,
@@ -943,16 +974,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const mouseButtons = {
       LEFT: null,
       MIDDLE: THREE.MOUSE.PAN,
-      RIGHT: null,
+      RIGHT: THREE.MOUSE.ROTATE,
     }
-    /** 按 profile + 当前修饰键 + 绘制态刷新 `controls.mouseButtons`。 */
-    const applyMouseButtons = (event) => {
-      const mapping = mouseButtonsFor(store.pointerProfile, {
-        shift: event?.shiftKey === true,
-        ctrl: event?.ctrlKey === true,
-        meta: event?.metaKey === true,
-        drawing: drawState.mode !== null,
-      })
+    /** 按绘制态刷新 `controls.mouseButtons`（修饰键语义由 OrbitControls 处理）。 */
+    const applyMouseButtons = () => {
+      const mapping = orbitMouseButtons({ drawing: drawState.mode !== null })
       for (const key of ['LEFT', 'MIDDLE', 'RIGHT']) {
         const action = mapping[key]
         mouseButtons[key] = action === null ? null : (ORBIT_ACTION[action] ?? null)
@@ -960,12 +986,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const onWindowPointerDown = (event) => {
       if (event.target !== renderer.domElement) return
-      applyMouseButtons(event)
+      applyMouseButtons()
     }
     const onWindowPointerUp = () => {
-      // 抬键后回到"无修饰键"的映射：否则上一次的 Shift/Ctrl 会在下一次
-      // 裸拖里继续生效（例如右键拖平移变成旋转）。
-      applyMouseButtons(null)
+      // 抬键后回到"当前绘制态"的映射：绘制态在两次手势之间可能已经变了。
+      applyMouseButtons()
     }
     window.addEventListener('pointerdown', onWindowPointerDown, true)
     window.addEventListener('pointerup', onWindowPointerUp, true)
@@ -980,6 +1005,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     controls.enableDamping = controlsOptions.enableDamping
     controls.screenSpacePanning = controlsOptions.screenSpacePanning
     controls.zoomSpeed = controlsOptions.zoomSpeed
+    controls.rotateSpeed = controlsOptions.rotateSpeed
+    controls.panSpeed = controlsOptions.panSpeed
+    // 触摸与 CAD3D 同款：单指旋转、双指缩放+平移（动作名 → THREE.TOUCH 常量）。
+    const TOUCH_ACTION = {
+      rotate: THREE.TOUCH.ROTATE,
+      pan: THREE.TOUCH.PAN,
+      'dolly-pan': THREE.TOUCH.DOLLY_PAN,
+    }
+    controls.touches = {
+      ONE: TOUCH_ACTION[controlsOptions.touches.one] ?? THREE.TOUCH.ROTATE,
+      TWO: TOUCH_ACTION[controlsOptions.touches.two] ?? THREE.TOUCH.DOLLY_PAN,
+    }
 
     // ── 光照：环境光 + 主光 + 补光 ──────────────────────────
     // 半球光沿 Y 轴取"天空/地面"，Z-up 下会把顶面照黑；方向光方向显式按 Z-up 摆。
@@ -1448,8 +1485,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 候选的屏幕 BVH + 建立时的相机签名；相机一动就要重建。 */
     let snapScreenIndex = null
     let snapScreenIndexCameraKey = null
-    // 首帧就把鼠标映射对齐当前 profile（sap 是左键旋转，rhino 是左键空）。
-    applyMouseButtons(null)
+    // 首帧就把鼠标映射对齐当前绘制态（默认态：左键空、中键平移、右键旋转）。
+    applyMouseButtons()
     /** 一次 HTTP 请求在飞：防止双击/连点产生两个构件。 */
     let drawSaving = false
     /** 对话框是否打开（Esc / 右键优先关它，再退绘制态）。 */
@@ -2795,6 +2832,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const rebuildModel = ({ fit = false, documentChanged = false } = {}) => {
+      modelRebuildCount += 1
       clearGroup(groups.members)
       clearGroup(groups.plates)
       clearGroup(groups.inactive)
@@ -5441,6 +5479,69 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * 世界点 → 画布 CSS 像素（P358 验收探针，只读）。
+     *
+     * 与 `memberScreenPointOf` 同一套相机/画布口径；用于把"支座节点 / 目标
+     * 节点"投影成可以真实点击的像素坐标。不改选择、不改相机。
+     */
+    const nodeScreenPointOf = (point) => {
+      if (!Array.isArray(point) || point.length !== 3) return null
+      const xyz = point.map((value) => Number(value))
+      if (!xyz.every(Number.isFinite)) return null
+      camera.updateMatrixWorld()
+      const projected = vec3(xyz).project(camera)
+      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return null
+      return {
+        x: ((projected.x + 1) / 2) * canvas.clientWidth,
+        y: ((1 - projected.y) / 2) * canvas.clientHeight,
+      }
+    }
+
+    /** `THREE.MOUSE.*` → 动作名（诊断用；未知值给 `null`）。 */
+    const mouseActionName = (value) => {
+      if (value === THREE.MOUSE.ROTATE) return 'rotate'
+      if (value === THREE.MOUSE.PAN) return 'pan'
+      if (value === THREE.MOUSE.DOLLY) return 'dolly'
+      if (value === null) return null
+      return `unknown:${String(value)}`
+    }
+
+    /** `THREE.TOUCH.*` → 动作名（诊断用；未知值给 `unknown:*`）。 */
+    const touchActionName = (value) => {
+      if (value === THREE.TOUCH.ROTATE) return 'rotate'
+      if (value === THREE.TOUCH.PAN) return 'pan'
+      if (value === THREE.TOUCH.DOLLY_PAN) return 'dolly-pan'
+      if (value === THREE.TOUCH.DOLLY_ROTATE) return 'dolly-rotate'
+      return `unknown:${String(value)}`
+    }
+
+    /**
+     * 相机控制的只读诊断（P358）：读 `controls` 的**生效值**。
+     *
+     * 为什么不回读 `createViewportControlsOptions()`：那只是"准备写入的值"，
+     * 宿主（ViewportHost）或别的路径可能覆盖它。验收要证明的是 OrbitControls
+     * 实例上真实生效的映射。
+     */
+    const controlsDiagnosticsSnapshot = () => ({
+      mouseButtons: {
+        left: mouseActionName(controls.mouseButtons.LEFT),
+        middle: mouseActionName(controls.mouseButtons.MIDDLE),
+        right: mouseActionName(controls.mouseButtons.RIGHT),
+      },
+      damping: controls.enableDamping === true,
+      screenSpacePanning: controls.screenSpacePanning === true,
+      zoomSpeed: controls.zoomSpeed,
+      rotateSpeed: controls.rotateSpeed,
+      panSpeed: controls.panSpeed,
+      touches: {
+        one: touchActionName(controls.touches?.ONE),
+        two: touchActionName(controls.touches?.TWO),
+      },
+      drawing: drawState.mode !== null,
+      modelRebuilds: modelRebuildCount,
+    })
+
     // ── 交互：工作平面落点读数（本阶段只显示，不绘制）──────────
     /** NDC → 工作平面上的世界点（场景米）；视线与平面平行时返回 undefined。 */
     const rayHitOnPlane = (ndc, plane) => {
@@ -5745,11 +5846,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     memberSection.style.cssText = INPUT_STYLE
     const memberMaterial = document.createElement('select')
     memberMaterial.style.cssText = INPUT_STYLE
+    /**
+     * 用户是否**真的编辑过**长度输入框。
+     *
+     * 必须单独记：长度框预填 `length.toFixed(3)`（毫米级显示），只要提交时
+     * 一律按该字符串重算终点，吸附到既有结点的终点就会被毫米级舍入推离
+     * 1e-6 m 的派生结点容差，画完变成"多出一个重合结点、支座不继承"。
+     * `input` 事件只由用户输入触发，程序化 `.value =` 不会触发。
+     */
+    let memberLengthEdited = false
     const memberLength = document.createElement('input')
     memberLength.type = 'number'
     memberLength.step = '0.001'
     memberLength.min = '0'
     memberLength.style.cssText = INPUT_STYLE
+    memberLength.addEventListener('input', () => {
+      memberLengthEdited = true
+    })
     const memberHint = document.createElement('div')
     memberHint.style.cssText = 'margin:6px 0 0;color:#7d8b9a;font-size:11px;'
     const memberError = makeErrorBox()
@@ -5788,6 +5901,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 打开构件参数对话框（两点已确定，长度可在确认前修改）。 */
     const openMemberDialog = (start, end) => {
       pendingMember = { start: [...start], end: [...end] }
+      memberLengthEdited = false
       const document = store.document
       if (document === null) {
         applyDrawState(failDraw(drawState, t('struct.viewport.member.no-document')))
@@ -5811,28 +5925,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       memberLength.focus?.()
     }
 
-    /** 用输入的长度沿起点→终点方向重算终点（长度可改是任务要求）。 */
+    /**
+     * 终点的最终值：没编辑长度就**原样用吸附端点**（保住既有结点复用），
+     * 编辑过才沿方向重算。决策与容差在纯函数 `resolveMemberEnd` 里（可单测）。
+     */
     const memberEndFromLength = () => {
       if (pendingMember === null) return undefined
-      const raw = Number(memberLength.value)
-      if (!Number.isFinite(raw) || raw <= 0) {
-        return { error: t('struct.viewport.member.length-positive') }
-      }
-      const { start, end } = pendingMember
-      const direction = [
-        end[0] - start[0],
-        end[1] - start[1],
-        end[2] - start[2],
-      ]
-      const current = Math.hypot(...direction)
-      if (!(current > 1e-6)) return { error: t('struct.viewport.member.zero-length') }
-      const unit = direction.map((value) => value / current)
-      const next = [
-        start[0] + unit[0] * raw,
-        start[1] + unit[1] * raw,
-        start[2] + unit[2] * raw,
-      ]
-      return { point: next }
+      return resolveMemberEnd({
+        start: pendingMember.start,
+        end: pendingMember.end,
+        length: memberLength.value,
+        edited: memberLengthEdited,
+      })
     }
 
     const submitMember = async () => {
@@ -5880,7 +5984,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         closeDrawDialogs()
         pendingMember = null
         if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
-        await store.refreshGeometry()
+        await store.scheduleGeometryRefresh()
         applyDrawState(exitDrawMode())
         notifyDraw(
           Number.isInteger(id) && id > 0
@@ -6575,7 +6679,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingSupport = null
         // 刚加的支座要看得见（默认图层是关的）——否则用户以为没生效。
         store.setShowSupports(true)
-        await store.refreshGeometry()
+        await store.scheduleGeometryRefresh()
         applyDrawState(exitDrawMode())
         notifyDraw(
           Number.isInteger(id) && id > 0
@@ -6786,7 +6890,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         closeDrawDialogs()
         pendingSurface = null
         if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
-        await store.refreshGeometry()
+        await store.scheduleGeometryRefresh()
         applyDrawState(exitDrawMode())
         notifyDraw(
           Number.isInteger(id) && id > 0
@@ -6946,23 +7050,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 删除一组**构件**（面也走这里：它们是 `kind: 'surface'` 的
      * `DocumentMember`，不是独立实体）。
      *
-     * ## 先查引用、再确认、最后删
+     * ## 先批量查引用、再确认、一次批量删除
      *
      * 真实模型里几乎每根构件都被荷载或支座引用，旧实现撞上服务端的引用守卫后
      * 只把用户拦下来，用户必须先去别处删引用再回来——死胡同。现在：
      *
-     *  1. 逐根 `GET /api/struct/member-references` 查"会一并删掉什么"；
+     *  1. 一条 `GET /api/struct/member-references?ids=…` 查"会一并删掉什么"；
      *  2. 无引用 → 直接删（不弹框）；有引用 → 弹**一个**确认框（批量时汇总）；
-     *  3. 取消 → 一个写请求都不发；确认 → 逐根 `cascade: true`。
+     *  3. 取消 → 一个写请求都不发；确认 → 一条
+     *     `POST /api/struct/members/batch-remove` 带 `cascade: true`。
      *
-     * ## 为什么确认后仍然逐根删、但撤销只有一步
+     * ## 为什么必须批量删，而不是"逐根删 + historyGroup 合并"
      *
-     * 服务端编辑端点只有单根删除入口，所以网络上是 N 个请求；但每个请求都带
-     * 同一个 `historyGroup`，服务端把它们合并成**一步**历史——Ctrl+Z 一次回到
-     * 删除整批之前。界面文案也据此改写（不再说"逐根一次撤销"）。
+     * 旧的逐根路径每个 POST 都会发一次 `struct/document-changed`，宿主据此
+     * 广播 `bio:struct-geometry-changed` → 视口重拉 `/api/state` 并**重建整份
+     * 几何**。1000 根构件就是 1000 次重建（P358 问题 3）。批量端点是一条
+     * `store.transaction`：一次请求 = 一步撤销 = 一次 `document-changed`，
+     * 视口只在最后 `scheduleGeometryRefresh()` 一次。
      *
-     * 失败不中断：已删掉的保留，失败项逐条列出（id + 原因）。读引用失败则整体
-     * **不做任何写入**——不知道会级联删什么时，宁可让用户重试，也不能猜着删。
+     * 失败即整批回滚：服务端事务任一失败会逆序回滚，客户端把每一根都记为失败
+     * （不存在"删了前几根"），并明确提示"整批已回滚、零改动"。读引用失败或
+     * 清单不完整同样整体不写——不知道会级联删什么时，宁可让用户重试。
      */
     const deleteMembersByIds = async (ids, { shell = false } = {}) => {
       if (deletingObjects) return false
@@ -6975,18 +7083,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return false
       }
       if (reportLocked('delete')) return false
-      // 多选 = 一次用户动作：N 个删除请求共用一个历史键，服务端记一步。
-      const historyGroup = newHistoryGroup()
-      const batchHistory =
-        wanted.length > 1
-          ? {
-              historyGroup,
-              historyLabel: t('struct.viewport.history-delete-many', {
-                count: wanted.length,
-                kind: deleteKindLabel(shell),
-              }),
-            }
-          : {}
       deletingObjects = true
       try {
         // 板/墙删除后 Link 端点可能失去唯一的宿主（悬空）：先记下当前清单，
@@ -6994,12 +7090,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const before = new Set(currentDanglingWarnings().map((warning) => `${warning.linkId}:${warning.end ?? ''}`))
         const outcome = await deleteMembersFlow({
           ids: wanted,
-          readReferences: async (id) => {
+          readReferences: async (batchIds) => {
             let response
             try {
-              response = await fetch(`/api/struct/member-references?id=${id}`, {
-                headers: { accept: 'application/json' },
-              })
+              response = await fetch(
+                `/api/struct/member-references?ids=${batchIds.join(',')}`,
+                { headers: { accept: 'application/json' } },
+              )
             } catch (error) {
               // 网络层失败不能当成"没有引用"：交给流程整体中止。
               throw new Error(
@@ -7018,12 +7115,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             return payload
           },
           confirm: (plan) => confirmDeleteWithReferences(plan, { shell }),
-          remove: async (id, { cascade }) => {
-            const result = await postDraw('/api/struct/members', {
-              action: 'remove',
-              id,
+          remove: async (batchIds, { cascade }) => {
+            const result = await postDraw('/api/struct/members/batch-remove', {
+              ids: [...batchIds],
               ...(cascade ? { cascade: true } : {}),
-              ...batchHistory,
             })
             return {
               ok: result.ok,
@@ -7045,63 +7140,46 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
           return false
         }
+        if (outcome.status === DELETE_FLOW_STATUS.failed) {
+          // 批量端点整批回滚：文档一根都没少，明确说"零改动"，别让用户以为
+          // 前几根已经删了去重试。
+          prompt.error(
+            t('struct.viewport.delete-rollback', {
+              count: wanted.length,
+              list: outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('\n'),
+            }),
+          )
+          return false
+        }
 
+        // 到这里只剩 done：批量端点要么整批写入、要么整批回滚（上面已返回）。
+        // 重建次数是**常数**：批量请求只发一次 `document-changed`（几何 +
+        // 文档两路刷新合并后模型重建两次），与构件数 N 无关；旧逐根路径是
+        // 2N 次（每个请求都触发两路刷新）。
         const removed = outcome.removed
         const cascadedTotal = removed.reduce((sum, entry) => sum + cascadeCountOf(entry.cascaded), 0)
-        if (removed.length > 0) {
-          store.select(null)
-          await store.refreshGeometry()
-          if (shell) {
-            // 连通性告警来自服务端派生 warning（不阻止删除、也不在客户端重算）。
-            await store.refreshDocument()
-            const fresh = currentDanglingWarnings().filter(
-              (warning) => !before.has(`${warning.linkId}:${warning.end ?? ''}`),
+        store.select(null)
+        await store.scheduleGeometryRefresh()
+        if (shell) {
+          // 连通性告警来自服务端派生 warning（不阻止删除、也不在客户端重算）。
+          await store.refreshDocument()
+          const fresh = currentDanglingWarnings().filter(
+            (warning) => !before.has(`${warning.linkId}:${warning.end ?? ''}`),
+          )
+          if (fresh.length > 0) {
+            prompt.error(
+              t('struct.viewport.delete-surface-dangling', {
+                count: fresh.length,
+                list: fresh.map((warning) => warning.message).join('\n'),
+              }),
             )
-            if (fresh.length > 0) {
-              prompt.error(
-                t('struct.viewport.delete-surface-dangling', {
-                  count: fresh.length,
-                  list: fresh.map((warning) => warning.message).join('\n'),
-                }),
-              )
-            }
           }
         }
-
-        if (outcome.failed.length === 0) {
-          const message = deleteDoneMessage(removed, cascadedTotal, shell)
-          // 级联提示自己已经写清撤销语义（单步 / 逐根），不再叠加通用后缀，
-          // 否则会出现「…（Ctrl+Z 撤销）（逐根一次撤销，未合并）」这种自相矛盾的句子。
-          const suffix = cascadedTotal > 0 ? '' : t('struct.viewport.delete-suffix')
-          flashSelection(message)
-          showToast(message + suffix)
-          return true
-        }
-
-        const list = outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('; ')
-        if (cascadedTotal > 0) {
-          showToast(
-            t('struct.viewport.delete-partial-cascade', {
-              removed: removed.length,
-              kind: deleteKindLabel(shell),
-              references: cascadedTotal,
-              failed: outcome.failed.length,
-              list,
-            }),
-            'warn',
-          )
-          return true
-        }
-        const suffix = removed.length > 0 ? t('struct.viewport.delete-suffix') : ''
-        showToast(
-          t(shell ? 'struct.viewport.delete-surface-partial' : 'struct.viewport.delete-partial', {
-            removed: removed.length,
-            failed: outcome.failed.length,
-            list,
-            suffix,
-          }),
-          'warn',
-        )
+        const message = deleteDoneMessage(removed, cascadedTotal, shell)
+        // 级联提示自己已经写清撤销语义（单步），不再叠加通用后缀。
+        const suffix = cascadedTotal > 0 ? '' : t('struct.viewport.delete-suffix')
+        flashSelection(message)
+        showToast(message + suffix)
         return true
       } finally {
         deletingObjects = false
@@ -7376,7 +7454,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         snapScreenIndex = null
         snapScreenIndexCameraKey = null
       }
-      applyMouseButtons(null)
+      applyMouseButtons()
       renderDraw()
       if (drawState.mode !== before) notifyDrawModeChange()
     }
@@ -7508,7 +7586,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pendingLink = null
       pendingSurface = null
       drawState = createDrawState()
-      applyMouseButtons(null)
+      applyMouseButtons()
       drawLineGeometry.dispose()
       drawBandMaterial.dispose()
       drawSurfaceGeometry.dispose()
@@ -7771,9 +7849,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ctrlKey: event.ctrlKey === true,
         metaKey: event.metaKey === true,
       }
-      // 左键框选只在 rhino profile、非绘制态、**按在空白处**时开始：
+      // 左键框选只在非绘制态、**按在空白处**时开始：
       // 按在构件上仍然是点击拾取（Rhino 里从图元上起拖不会框选）。
-      if (event.button === 0 && drawState.mode === null && store.pointerProfile === 'rhino') {
+      if (event.button === 0 && drawState.mode === null) {
         if (pickAt(event) === null) {
           const point = canvasPointOf(event)
           boxSelection = {
@@ -7803,7 +7881,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
-      // 右键：拖拽已交给 OrbitControls（旋转/平移/缩放），只有"没拖"才弹菜单。
+      // 右键：拖拽已交给 OrbitControls（旋转/平移），只有"没拖"才弹菜单。
       // 不用 contextmenu 事件定位菜单：不同浏览器在 mousedown / mouseup 上
       // 触发时机不一致，右键拖的过程中会闪出一个菜单。
       if (start.button === 2) {
@@ -7816,7 +7894,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (start.button !== 0) return
       if (isDrag(start, { x: event.clientX, y: event.clientY }, 4)) return
       // **绘制态与选择态互斥**：绘制时左键只点画、不改选中，也不触发旋转
-      // （OrbitControls 左键由 `mouseButtonsFor` 在绘制态置空）。
+      // （OrbitControls 左键由 `orbitMouseButtons` 在绘制态置空）。
       if (drawState.mode !== null) {
         drawPointerClick()
         return
@@ -8244,6 +8322,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     let syncCount = 0
+    /** `rebuildModel` 的调用次数（P358 验收：批量删除前后差值必须是 1）。 */
+    let modelRebuildCount = 0
     const sync = () => {
       syncCount += 1
       // 任何 store 变化都可能改可见性/锁定：让过滤闸门在下次拾取时重建。
@@ -8982,6 +9062,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       linkDiagnostics: linkDiagnosticsSnapshot,
       resultColorDiagnostics: resultColorDiagnosticsSnapshot,
       memberScreenPoint: (id) => memberScreenPointOf(id),
+      nodeScreenPoint: (point) => nodeScreenPointOf(point),
+      controlsDiagnostics: controlsDiagnosticsSnapshot,
       pickMemberAt: (x, y) => {
         const rect = canvas.getBoundingClientRect()
         if (!(rect.width > 0) || !(rect.height > 0)) return null

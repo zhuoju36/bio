@@ -1,5 +1,5 @@
 /**
- * 删除构件 / 板墙：**引用清单 → 确认 → 逐根删除**的纯逻辑。
+ * 删除构件 / 板墙：**批量引用清单 → 一次确认 → 一次批量删除**的纯逻辑。
  *
  * ## 为什么单独一个模块
  *
@@ -10,8 +10,13 @@
  *  - 有引用 → 先给清单、用户确认后才写；**取消时一个字节都不写**（连"无引用
  *    的那几根"也不能先删）；
  *  - 批量 → **只弹一个汇总框**，而不是每根弹一次；
- *  - 确认后逐根调 `remove`（服务端 HTTP 只有单根删除入口）；调用方给所有请求
- *    带同一个 `historyGroup`，服务端把整批合并成**一步**历史；
+ *  - 读引用**一次批量查**（`GET /api/struct/member-references?ids=…`），
+ *    删除**一次批量写**（`POST /api/struct/members/batch-remove`）：
+ *    服务端一条 `store.transaction` = 一步撤销，也只会发一次
+ *    `document-changed` → 视口只重建一次。逐根 POST 在 1000 根时是
+ *    1000 次重建（P358 问题 3 的根因）；
+ *  - 批量删除失败 → 服务端整批回滚、**整批零写入**；这里把每一根都记为失败
+ *    （不是"删了前几根"），界面据此显示"整批回滚"；
  *  - 读引用失败 → **整体不动**：不知道会级联删掉什么时，宁可让用户重试。
  *
  * 这个模块不碰 DOM、不发请求：`readReferences` / `confirm` / `remove` 都由调用方
@@ -30,7 +35,13 @@ export const DELETE_FLOW_STATUS = Object.freeze({
   blocked: 'blocked',
   /** 全部删除成功。 */
   done: 'done',
-  /** 部分成功（失败项带原因，已成功的保留）。 */
+  /**
+   * 批量删除被服务端整批拒绝：事务已回滚，**一根都没删**。
+   *
+   * 与 `partial` 不同：批量端点要么整批成功、要么整批零写入，不存在中间态。
+   */
+  failed: 'failed',
+  /** 部分成功（只可能出现在旧的逐根路径；保留以兼容调用方分支）。 */
   partial: 'partial',
 })
 
@@ -231,13 +242,22 @@ export function deletePlanNote(plan, { shell = false } = {}) {
 }
 
 /**
- * 删除流程：读引用 → 需要时确认 → 逐根删除。
+ * 删除流程：**一次批量读引用 → 需要时确认 → 一次批量删除**。
  *
  * @param {{
  *   ids: readonly unknown[],
- *   readReferences: (id: number) => Promise<{ok?: boolean, member?: object, references?: object}>,
+ *   readReferences: (ids: readonly number[]) => Promise<{
+ *     ok?: boolean,
+ *     entries?: readonly {member?: object, references?: object, [key: string]: unknown}[],
+ *     issues?: readonly object[],
+ *     message?: string,
+ *   }>,
  *   confirm: (plan: ReturnType<typeof buildDeletePlan>) => Promise<boolean>,
- *   remove: (id: number, options: {cascade: boolean}) => Promise<{ok: boolean, cascaded?: object|null, message?: string}>,
+ *   remove: (ids: readonly number[], options: {cascade: boolean}) => Promise<{
+ *     ok: boolean,
+ *     cascaded?: object|null,
+ *     message?: string,
+ *   }>,
  * }} options
  * @returns {Promise<{
  *   status: string,
@@ -252,36 +272,68 @@ export async function deleteMembersFlow({ ids, readReferences, confirm, remove }
     return { status: DELETE_FLOW_STATUS.empty, plan: null, removed: [], failed: [] }
   }
 
-  const entries = []
-  const readFailures = []
-  for (const id of wanted) {
-    try {
-      const payload = await readReferences(id)
-      if (payload !== null && typeof payload === 'object' && payload.ok === false) {
-        readFailures.push({ id, stage: 'references', message: textOf(payload.message) })
-        continue
-      }
-      // `GET /api/struct/member-references` 把清单平铺在顶层；兼容旧一层
-      // `references` 包裹只是防御，不改变流程的决策。
-      entries.push({
-        member: payload?.member ?? { id },
-        references: payload?.references ?? payload ?? {},
-      })
-    } catch (error) {
-      readFailures.push({
-        id,
-        stage: 'references',
-        message: error instanceof Error ? error.message : textOf(error),
-      })
-    }
-  }
+  // ── 一次批量读引用 ──────────────────────────────────────────
+  //
   // 读不到引用就不知道会级联删掉什么：整体不做任何写入，避免"猜着删"。
-  if (readFailures.length > 0) {
+  let payload
+  try {
+    payload = await readReferences(wanted)
+  } catch (error) {
     return {
       status: DELETE_FLOW_STATUS.blocked,
       plan: null,
       removed: [],
-      failed: readFailures,
+      failed: wanted.map((id) => ({
+        id,
+        stage: 'references',
+        message: error instanceof Error ? error.message : textOf(error),
+      })),
+    }
+  }
+  if (payload !== null && typeof payload === 'object' && payload.ok === false) {
+    const message = textOf(payload.message ?? issueTextOf(payload))
+    return {
+      status: DELETE_FLOW_STATUS.blocked,
+      plan: null,
+      removed: [],
+      failed: wanted.map((id) => ({ id, stage: 'references', message })),
+    }
+  }
+
+  // 服务端可能把清单平铺在顶层（单条形态）或包在 `entries`（批量形态）里；
+  // 两种都接受，但**必须覆盖请求里的每一个 id**——少一条就整体不动，不能拿
+  // 不完整的清单去确认"会删掉什么"。
+  const rawEntries = Array.isArray(payload?.entries) ? payload.entries : []
+  const entries = []
+  const missing = []
+  const byId = new Map()
+  for (const candidate of rawEntries) {
+    if (candidate === null || typeof candidate !== 'object') continue
+    const id = positiveId(candidate.member?.id) ?? positiveId(candidate.memberId)
+    if (id === null) continue
+    byId.set(id, {
+      member: candidate.member ?? { id },
+      references: candidate.references ?? candidate,
+    })
+  }
+  for (const id of wanted) {
+    const entry = byId.get(id)
+    if (entry === undefined) {
+      missing.push(id)
+      continue
+    }
+    entries.push(entry)
+  }
+  if (missing.length > 0) {
+    return {
+      status: DELETE_FLOW_STATUS.blocked,
+      plan: null,
+      removed: [],
+      failed: missing.map((id) => ({
+        id,
+        stage: 'references',
+        message: `引用清单里缺少构件 #${id}（服务端返回不完整），为避免误删，本次不做任何写入。`,
+      })),
     }
   }
 
@@ -293,33 +345,50 @@ export async function deleteMembersFlow({ ids, readReferences, confirm, remove }
     }
   }
 
-  const removed = []
-  const failed = []
-  for (const entry of entries) {
-    const entryTotal = referenceTotal(entry.references)
-    try {
-      const result = await remove(entry.member.id, { cascade: entryTotal > 0 })
-      if (result !== null && typeof result === 'object' && result.ok === true) {
-        removed.push({ id: entry.member.id, cascaded: result.cascaded ?? null })
-      } else {
-        failed.push({
-          id: entry.member.id,
-          stage: 'remove',
-          message: textOf(result?.message),
-        })
-      }
-    } catch (error) {
-      failed.push({
-        id: entry.member.id,
+  // ── 一次批量删除（服务端一条事务：整批成功 / 整批回滚）──────────
+  let result
+  try {
+    result = await remove(
+      entries.map((entry) => positiveId(entry.member?.id) ?? 0),
+      { cascade: plan.needed },
+    )
+  } catch (error) {
+    result = { ok: false, message: error instanceof Error ? error.message : textOf(error) }
+  }
+  if (result === null || typeof result !== 'object' || result.ok !== true) {
+    const message = textOf(result?.message ?? issueTextOf(result))
+    return {
+      status: DELETE_FLOW_STATUS.failed,
+      plan,
+      removed: [],
+      failed: entries.map((entry) => ({
+        id: positiveId(entry.member?.id) ?? 0,
         stage: 'remove',
-        message: error instanceof Error ? error.message : textOf(error),
-      })
+        message,
+      })),
     }
   }
+
+  // 成功：`cascaded` 是整批汇总（界面只显示总条数，不需要逐根明细）。
+  const cascaded = result.cascaded ?? null
   return {
-    status: failed.length > 0 ? DELETE_FLOW_STATUS.partial : DELETE_FLOW_STATUS.done,
+    status: DELETE_FLOW_STATUS.done,
     plan,
-    removed,
-    failed,
+    removed: entries.map((entry) => ({
+      id: positiveId(entry.member?.id) ?? 0,
+      cascaded,
+    })),
+    failed: [],
   }
+}
+
+/** 服务端 400 响应里的 issues → 一行可操作消息（与视口 `issueTextOf` 同口径）。 */
+function issueTextOf(payload) {
+  const issues = Array.isArray(payload?.issues) ? payload.issues : []
+  const lines = issues
+    .map((candidate) =>
+      candidate !== null && typeof candidate === 'object' ? textOf(candidate.message) : '',
+    )
+    .filter((line) => line !== '' && line !== '?')
+  return lines.length > 0 ? lines.join('\n') : '服务端返回了不可读的失败响应'
 }

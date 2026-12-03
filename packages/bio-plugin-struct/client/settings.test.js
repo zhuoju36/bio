@@ -106,15 +106,17 @@ const TOGGLE_INDEX = Object.freeze({
 
 /**
  * 下拉顺序与 settings.js 的 render 顺序一致：
- * 显示模式 / 面显示 / 鼠标 / 着色方式 / 结果视图。
+ * 显示模式 / 面显示 / 单位 / 着色方式 / 结果视图。
+ *
+ * 「鼠标习惯」下拉已移除（P358：结构视口统一为 CAD3D 的单套映射，
+ * 不再有 Rhino/SAP 两套 profile），因此索引整体前移一位。
  */
 const SELECT_INDEX = Object.freeze({
   displayMode: 0,
   surfaceMode: 1,
   unitSystem: 2,
-  pointerProfile: 3,
-  colorMode: 4,
-  resultView: 5,
+  colorMode: 3,
+  resultView: 4,
 })
 
 test('显示开关：勾选/取消都回执一句（名词取词条，不是硬编码英文）', () => {
@@ -192,7 +194,8 @@ test('显示模式：设置下拉切换后回执"已切换到实体显示"并写
   const shown = capture()
   const view = mount()
   try {
-    // 第一个 Select 是显示模式（之后是鼠标习惯、结果视图）；顺序与 render 一致。
+    // 第一个 Select 是显示模式（之后是面显示 / 单位 / 着色方式 / 结果视图）；
+    // 顺序与 render 一致。
     const mode = view.selects[0]
     mode.choose('solid')
     assert.equal(store.displayMode, 'solid')

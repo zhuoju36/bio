@@ -150,6 +150,8 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
     ['/api/struct/members', { action: 'update', id: 2, member: { releases: {} } }, '修改构件 B1（#2）的端部释放'],
     ['/api/struct/members', { action: 'remove', id: 2 }, '删除构件 #2'],
     ['/api/struct/members', { action: 'remove', id: 2, cascade: true }, '删除构件 #2（含引用）'],
+    ['/api/struct/members/batch-remove', { ids: [1, 2, 3] }, '批量删除 3 个构件'],
+    ['/api/struct/members/batch-remove', { ids: [] }, '批量删除构件'],
     ['/api/struct/nodes', { action: 'create', point: [0, 0, 7] }, '新建节点'],
     ['/api/struct/nodes', { action: 'remove', index: 0 }, '删除节点 #0'],
     ['/api/struct/restraints', { action: 'create' }, '新建支座'],
