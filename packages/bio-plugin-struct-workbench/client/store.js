@@ -495,6 +495,28 @@ export function normalizeSelectionIndexes(value) {
   return indexes
 }
 
+/**
+ * 两个 id 数组是否逐项相等（顺序敏感）。与视口 `sameIdList` 同一语义：
+ * 选择集合的顺序是"最后加入的在后"，顺序变了主选中就变了，不能当同一次。
+ */
+function sameIdSequence(left, right) {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
+
+/**
+ * 主选中是否相同。`null` 与 `null` 相等；`kind` 与 `id` 一起比（两者分属不同
+ * 命名空间，id 相同而 kind 不同就是不同的选中）。
+ */
+function sameSelection(left, right) {
+  if (left === null || left === undefined) return right === null || right === undefined
+  if (right === null || right === undefined) return false
+  return left.kind === right.kind && left.id === right.id
+}
+
 /** 单选对象 → 集合形态（树/表点击走这条路，保持与视口广播同构）。 */
 function selectionSetOf(selection) {
   const kind = typeof selection?.kind === 'string' ? selection.kind : null
@@ -1513,9 +1535,18 @@ export function createWorkbenchStore(options = {}) {
    * `store.selectMany` 同一规则，两边不会对"属性面板该显示谁"各执一词。
    * 坏载荷收敛成空集合（不抛异常：广播是跨包边界，发方可能来自旧版本）。
    *
+   * ## 一次点击不去重时面板会重绘两轮
+   *
+   * 工作台 `select()` 先 `emit()`，再派发 `bio:struct-select` → 视口写回
+   * `store.selectMany` → 广播 `bio:struct-selection-changed` → 这里。第二轮的
+   * members / nodes / 主选中与第一轮**完全相同**，再 `emit()` 就是纯冗余
+   * （10 万构件时每次都是整组面板重绘）。所以先算目标值，两项都与当前状态
+   * 逐项相等时直接返回 `false`，不写 state、不 emit。
+   *
    * @param {{members?: Iterable<number>, nodes?: Iterable<number>,
    *          links?: Iterable<number>, supports?: Iterable<number>,
    *          isolatedNodes?: Iterable<number>} | null | undefined} detail
+   * @returns {boolean} 是否真的改动了状态（`false` = 重复回播，已忽略）
    */
   function setViewportSelection(detail) {
     const source = detail !== null && typeof detail === 'object' ? detail : {}
@@ -1539,22 +1570,33 @@ export function createWorkbenchStore(options = {}) {
       members.length === groupMembersNow.length &&
       members.every((id) => groupMembersNow.includes(id))
     const keepGroup = currentGroup !== undefined && members.length > 0 && sameSet
-    state.selectionSet = { members, nodes }
     const primaryMember = members.at(-1)
     const primaryNode = nodes.at(-1)
     const primaryLink = links.at(-1)
     const primarySupport = supports.at(-1)
     const primaryIsolated = isolatedNodes.at(-1)
+    let nextSelection = null
     if (keepGroup && currentGroup !== undefined && positiveId(currentGroup.id) !== undefined) {
-      state.selection = { kind: 'group', id: positiveId(currentGroup.id) }
-    } else if (primaryMember !== undefined) state.selection = { kind: 'member', id: primaryMember }
-    else if (primaryNode !== undefined) state.selection = { kind: 'node', id: primaryNode }
-    else if (primaryLink !== undefined) state.selection = { kind: 'link', id: primaryLink }
-    else if (primarySupport !== undefined) state.selection = { kind: 'support', id: primarySupport }
+      nextSelection = { kind: 'group', id: positiveId(currentGroup.id) }
+    } else if (primaryMember !== undefined) nextSelection = { kind: 'member', id: primaryMember }
+    else if (primaryNode !== undefined) nextSelection = { kind: 'node', id: primaryNode }
+    else if (primaryLink !== undefined) nextSelection = { kind: 'link', id: primaryLink }
+    else if (primarySupport !== undefined) nextSelection = { kind: 'support', id: primarySupport }
     else if (primaryIsolated !== undefined)
-      state.selection = { kind: 'isolated-node', id: primaryIsolated }
-    else state.selection = null
+      nextSelection = { kind: 'isolated-node', id: primaryIsolated }
+    // 第二轮回播：集合与主选中都和当前相同 → 不写 state、不 emit。`keepGroup`
+    // 保留下来的 group 与当前主选中相同，也在这里被判定为"无变化"。
+    if (
+      sameIdSequence(state.selectionSet.members, members) &&
+      sameIdSequence(state.selectionSet.nodes, nodes) &&
+      sameSelection(state.selection, nextSelection)
+    ) {
+      return false
+    }
+    state.selectionSet = { members, nodes }
+    state.selection = nextSelection
     emit()
+    return true
   }
 
   /* ─────────────── 定义（材料/截面）使用情况与过滤 ─────────────── */
