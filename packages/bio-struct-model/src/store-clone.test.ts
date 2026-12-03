@@ -476,9 +476,11 @@ test('clone：未知 id / 空数组 / 刚性连接 / 非法变换都给可操作
   )
 })
 
-test('clone：一条命令一步撤销；撤销恢复 nextId 与全部附属对象，重做重放', () => {
+test('clone：一条命令一步撤销；撤销恢复 nextId / nextJointId 与全部附属对象，重做重放', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = store.snapshot()
+  // v7 文档才是真相：v6 形状装不下 `interiorJoints`，结点荷载在投影时又会退回
+  // "member id 最小、end 优先 i"的规范锚点——逐字段比较必须比 v7。
+  const before = structuredClone(store.documentV7())
   const stepsBefore = store.commands.size
 
   store.cloneSelection(
@@ -493,13 +495,13 @@ test('clone：一条命令一步撤销；撤销恢复 nextId 与全部附属对�
   assert.equal(store.snapshot().supports.length, 1)
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.snapshot(), before, '撤销后逐字段回到复制前（含 nextId）')
+  assert.deepEqual(store.documentV7(), before, '撤销后 v7 文档逐字段回到复制前（含 nextId / nextJointId）')
   assert.equal(store.commands.size, stepsBefore)
 
   assert.equal(store.redo(), true)
   assert.equal(store.snapshot().members.length, 4)
   assert.equal(store.snapshot().supports.length, 1)
-  assert.equal(store.snapshot().nextId, before.nextId + 1)
+  assert.equal(store.documentV7().nextId, before.nextId + 1)
 })
 
 test('clone：预览与执行同源，且不写文档、不占撤销步', () => {
@@ -798,17 +800,21 @@ test('array：标签与计数辅助函数口径', () => {
 
 /* ─────────────────────── 附属对象：畸形端点的跳过计数 ─────────────────────── */
 
-test('clone：锚点无法解析的支座被跳过并计数（不静默丢弃）', () => {
-  const document = furnishedDocument()
-  // 畸形支座：target.member 存在但端部写成未知值（文档来自磁盘，不是类型上可写的）。
-  const broken: Support = {
+test('clone：锚点悬空的支座被跳过并计数（不静默丢弃）', () => {
+  // v7：支座锚的是 joint id。畸形文档里可能写成不存在的 joint——v7 校验器
+  // 会报 load/support 悬空，但 editable 打开后仍要能编辑。复制时不能把它
+  // 静默丢掉，也不能猜一个 joint 顶上：跳过并计数、warning 说明。
+  const openedV7 = StructModelStore.from(furnishedDocument()).documentV7()
+  const brokenSupport = {
     id: 6,
-    // 断言安全：这里刻意构造类型系统不允许、但磁盘上的旧文档可能出现的端部值，
-    // 用来验证复制路径"跳过并计数"而不是抛 TypeError。
-    target: { kind: 'member-end', member: 2, end: 'k' } as unknown as Support['target'],
-    preset: 'pinned',
+    // 断言安全：这里刻意构造类型系统不允许、但磁盘上的旧文档可能出现的悬空锚点。
+    joint: 999,
+    preset: 'pinned' as const,
   }
-  const opened = StructModelStore.open({ ...document, supports: [broken] }, { mode: 'editable' })
+  const opened = StructModelStore.open(
+    { ...openedV7, supports: [brokenSupport] },
+    { mode: 'editable' },
+  )
   const store = opened.store
   const result = store.cloneSelection(
     clone({ targets: { memberIds: [2] }, options: { copyLoads: false } }),
