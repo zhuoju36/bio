@@ -16,14 +16,25 @@ import type { ChatMessage, ChatReply, ProviderUsage, ToolCall } from './index.ts
  * 插件包不依赖任何 HTTP 框架。
  */
 
-/** 流式请求的超时：与一次性请求同口径。 */
+/** 流式请求的超时：与一次性请求同口径（覆盖**全部重试**，不是每次重试各 120s）。 */
 const STREAM_TIMEOUT_MS = 120_000
+
+/** 最多尝试次数（首次 + 2 次重试）。 */
+const STREAM_MAX_ATTEMPTS = 3
+
+/** 指数退避基数 / 单次等待上限（毫秒）。 */
+const STREAM_RETRY_BASE_MS = 500
+const STREAM_RETRY_MAX_MS = 8_000
+
+/** `Retry-After` 的等待上限：再长就不如让用户自己稍后重试。 */
+const STREAM_RETRY_AFTER_MAX_MS = 30_000
 
 /**
  * 流式响应体。
  *
  * `body` 是真正的增量来源；`text` / `json` 只用于错误响应（供应商拒绝时
  * 仍然返回普通 JSON）。声明成可选，假 fetch 可以只给文本。
+ * `headers` 也只用于错误响应：读 `Retry-After` 决定 429/5xx 的等待时间。
  */
 export interface StreamResponse {
   readonly ok: boolean
@@ -31,6 +42,19 @@ export interface StreamResponse {
   text(): Promise<string>
   json(): Promise<unknown>
   readonly body?: ReadableStream<Uint8Array> | null
+  readonly headers?: { get(name: string): string | null }
+}
+
+/** 重试配置（单测注入，避免真的等 500ms/1s）。 */
+export interface StreamRetryOptions {
+  /** 最多尝试次数（含首次），默认 3。 */
+  readonly maxAttempts?: number
+  /** 指数退避基数（毫秒），默认 500。 */
+  readonly baseDelayMs?: number
+  /** 单次退避上限（毫秒），默认 8000。 */
+  readonly maxDelayMs?: number
+  /** 等待实现（测试注入，避免真实计时）。 */
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
 /** 流式 fetch 的最小表面（结构上兼容全局 `fetch`）。 */
@@ -214,6 +238,16 @@ export async function aggregateChatStream(
   }
 }
 
+/** 流式错误分类：调用方（客户端/服务端）按 `code` 决定提示，不匹配 message。 */
+export type StreamErrorCode = 'aborted' | 'timeout' | 'rate-limit' | 'server' | 'auth' | 'http'
+
+/** 带分类元数据的错误：message 仍是**供应商原文**，分类只用于提示/重试判断。 */
+export interface StreamError extends Error {
+  code?: StreamErrorCode
+  status?: number
+  retryable?: boolean
+}
+
 /** 中止错误：与 fetch 的 AbortError 同名，调用方按同一个判据处理。 */
 export function abortError(message = '请求已停止'): Error {
   const error = new Error(message)
@@ -221,9 +255,97 @@ export function abortError(message = '请求已停止'): Error {
   return error
 }
 
+/**
+ * 超时错误：**不是**用户点了停止。
+ *
+ * 与 `AbortError` 分开是必须的：编排层看到 `AbortError` 会认为"用户要停，
+ * 别再发起新 step"，而 120s 超时应当作为可重试的失败提示给用户。
+ */
+export function timeoutError(timeoutMs = STREAM_TIMEOUT_MS): StreamError {
+  const error = new Error(
+    `模型流式请求在 ${Math.round(timeoutMs / 1000)} 秒内没有完成：这是连接/供应商超时，` +
+      '不是你点了停止。稍后可重试；若反复超时，请检查网络、代理或接口地址。',
+  ) as StreamError
+  error.name = 'TimeoutError'
+  error.code = 'timeout'
+  error.retryable = true
+  return error
+}
+
 /** 显式检查信号（不必等 fetch 自己抛）。 */
 export function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted === true) throw abortError()
+}
+
+/** 用函数读取 `aborted`：避免 TS 把一次 false 判断当成后续不可变的类型收窄。 */
+function abortedNow(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
+}
+
+/** 用户停止优先于超时：两者同时置位时用户意图更强。 */
+function throwStopOr(error: unknown, signal: AbortSignal | undefined, combined: AbortSignal): never {
+  if (signal?.aborted === true) throw abortError()
+  if (combined.aborted === true) throw timeoutError()
+  throw error
+}
+
+/** 429 / 5xx 是唯一值得重试的 HTTP 状态；其余 4xx 重试只会重复犯错。 */
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599)
+}
+
+function errorCodeForStatus(status: number): StreamErrorCode {
+  if (status === 429) return 'rate-limit'
+  if (status === 401 || status === 403) return 'auth'
+  if (status >= 500 && status <= 599) return 'server'
+  return 'http'
+}
+
+/**
+ * HTTP 失败错误：message 保持既有格式（`模型接口返回 <status>：<供应商原文>`），
+ * 另挂 `status/code/retryable` 供客户端分类提示。**原文不裁剪/不替换**。
+ */
+export function httpStreamError(status: number, detail: string): StreamError {
+  const error = new Error(
+    detail === '' ? `模型接口返回 ${status}` : `模型接口返回 ${status}：${detail}`,
+  ) as StreamError
+  error.name = 'StreamHttpError'
+  error.status = status
+  error.code = errorCodeForStatus(status)
+  error.retryable = isRetryableStatus(status)
+  return error
+}
+
+/** 解析 `Retry-After`（秒数或 HTTP 日期）；无效/过旧返回 `undefined`。 */
+export function parseRetryAfterMs(value: string | null | undefined): number | undefined {
+  if (value === null || value === undefined) return undefined
+  const trimmed = value.trim()
+  if (trimmed === '') return undefined
+  if (/^\d+$/.test(trimmed)) {
+    return Math.min(Number(trimmed) * 1000, STREAM_RETRY_AFTER_MAX_MS)
+  }
+  const at = Date.parse(trimmed)
+  if (!Number.isFinite(at)) return undefined
+  return Math.min(Math.max(0, at - Date.now()), STREAM_RETRY_AFTER_MAX_MS)
+}
+
+/** 默认可中止等待：超时/停止时立刻退出，不把退避时间白等完。 */
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(abortError())
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(abortError())
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /** 发一轮**流式**请求并聚合；`onDelta` 在正文到达时同步回调。 */
@@ -248,6 +370,10 @@ export interface StreamCompletionOptions {
   readonly allowLocalInsecure?: boolean
   /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
   readonly lookup?: LookupLike
+  /** 整个流式请求（含重试）的超时，默认 120s；测试注入短超时。 */
+  readonly timeoutMs?: number
+  /** 429/5xx 重试策略；默认 3 次尝试、500ms 起指数退避、单次上限 8s。 */
+  readonly retry?: StreamRetryOptions
 }
 
 export async function requestChatCompletionStream(
@@ -287,7 +413,12 @@ export async function requestChatCompletionStream(
   }
 
   // 两个中止源取"或"：调用方主动停止（面板 / 关闭页面）与超时。
-  const timeout = AbortSignal.timeout(STREAM_TIMEOUT_MS)
+  // 超时信号覆盖**全部重试**：不能每重试一次就重新获得 120s。
+  const timeoutMs =
+    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : STREAM_TIMEOUT_MS
+  const timeout = AbortSignal.timeout(timeoutMs)
   const combined =
     signal === undefined
       ? timeout
@@ -295,21 +426,54 @@ export async function requestChatCompletionStream(
         ? AbortSignal.any([signal, timeout])
         : signal
 
-  let response: StreamResponse
-  try {
-    response = await fetchImpl(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify(body),
-      signal: combined,
-      // 不跟随 3xx：重定向目标不会经过下一跳校验，必须直接拒绝。
-      redirect: 'manual',
-    })
-  } catch (error) {
-    if (signal?.aborted === true) throw abortError()
-    throw error
+  const retry = options.retry ?? {}
+  const maxAttempts = Math.max(1, Math.floor(retry.maxAttempts ?? STREAM_MAX_ATTEMPTS))
+  const baseDelay = Math.max(0, retry.baseDelayMs ?? STREAM_RETRY_BASE_MS)
+  const maxDelay = Math.max(0, retry.maxDelayMs ?? STREAM_RETRY_MAX_MS)
+  const sleep = retry.sleep ?? defaultSleep
+  const url = `${baseUrl}/chat/completions`
+  const init = {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify(body),
+    signal: combined,
+    // 不跟随 3xx：重定向目标不会经过下一跳校验，必须直接拒绝。
+    redirect: 'manual' as const,
   }
 
+  let response: StreamResponse | undefined
+  for (let attempt = 1; ; attempt += 1) {
+    throwIfAborted(signal)
+    if (combined.aborted === true) throw timeoutError(timeoutMs)
+    try {
+      response = await fetchImpl(url, init)
+    } catch (error) {
+      throwStopOr(error, signal, combined)
+    }
+    // 429 / 5xx 才重试；用户停止或超时在下一轮开头/等待里立刻退出。
+    if (!isRetryableStatus(response.status) || attempt >= maxAttempts) break
+    // 丢弃错误响应体，避免重试时连接一直占着；原文只用于最后一次报错。
+    try {
+      await response.text().catch(() => '')
+    } catch (error) {
+      throwStopOr(error, signal, combined)
+    }
+    const retryAfter = parseRetryAfterMs(response.headers?.get('retry-after'))
+    const backoff = Math.min(baseDelay * 2 ** (attempt - 1), maxDelay)
+    try {
+      // 有 Retry-After 时尊重它（上限 30s），否则指数退避。
+      await sleep(retryAfter ?? backoff, combined)
+    } catch (error) {
+      throwStopOr(error, signal, combined)
+    }
+  }
+
+  if (response === undefined) {
+    throw new Error('模型流式请求没有拿到响应：这不应发生，请报告为缺陷。')
+  }
+  // 响应头已经回来，但用户停止/超时可能在读 body 前刚发生：先按停止语义退出。
+  if (abortedNow(signal)) throw abortError()
+  if (abortedNow(combined)) throw timeoutError(timeoutMs)
   if (response.status >= 300 && response.status < 400) {
     throw new Error(
       `模型接口返回重定向（HTTP ${response.status}）；为避免绕过接口地址安全校验，不会跟随重定向。` +
@@ -318,7 +482,10 @@ export async function requestChatCompletionStream(
   }
   if (!response.ok) {
     const detail = (await response.text().catch(() => '')).slice(0, 400)
-    throw new Error(`模型接口返回 ${response.status}：${detail}`)
+    // 读错误正文时超时/停止：返回超时/停止，而不是把空正文当服务商错误。
+    if (abortedNow(signal)) throw abortError()
+    if (abortedNow(combined)) throw timeoutError(timeoutMs)
+    throw httpStreamError(response.status, detail)
   }
   if (response.body === undefined || response.body === null) {
     throw new Error('模型接口没有返回流式响应体：请确认该服务商支持 stream:true（OpenAI 兼容 SSE）。')
@@ -328,8 +495,7 @@ export async function requestChatCompletionStream(
   try {
     return await aggregateChatStream(sseDataLines(chunks, combined), onDelta)
   } catch (error) {
-    if (signal?.aborted === true) throw abortError()
-    throw error
+    throwStopOr(error, signal, combined)
   }
 }
 
