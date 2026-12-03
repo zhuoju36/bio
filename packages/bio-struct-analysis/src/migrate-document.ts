@@ -1288,6 +1288,29 @@ export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
         continue
       }
       const kind: unknown = load['kind']
+      if (kind === 'strain') {
+        // v6 格式只定义 frame 标量 eps0；面内三分量 eps 是 v7 新增形态。
+        // 迁移**保留**该条（v7 能表达，丢弃等于静默删掉用户数据），但必须报告，
+        // 让"v6 文件里为什么会有面应变"有据可查。
+        const memberId: unknown = load['member']
+        const targetMember =
+          typeof memberId === 'number' ? membersById.get(memberId) : undefined
+        if (load['eps'] !== undefined || targetMember?.['kind'] === 'surface') {
+          issues.push({
+            code: 'strain-surface-in-v6',
+            severity: 'warning',
+            message:
+              `荷载样式 ${formatScalar(patternId)} 的 loads[${index}] 是面应变荷载` +
+              `（member=${describeValue(memberId)}，${load['eps'] === undefined ? '没有 eps' : '带 eps'}）：` +
+              'v6 格式不定义这种形态（v6 只有 frame 标量 eps0，且只接受 frame 构件）。' +
+              '迁移按 v7 形态**原样保留**（三分量 [εx, εy, γxy] 按壳单元局部轴解释）；' +
+              '若它来自旧编辑器，说明数据被手工改过，请确认目标构件与分量。',
+            ...(typeof patternId === 'number' ? { subject: patternId } : {}),
+          })
+        }
+        loadsV7.push({ ...load })
+        continue
+      }
       if (kind !== 'nodal' && kind !== 'displacement') {
         loadsV7.push({ ...load })
         continue

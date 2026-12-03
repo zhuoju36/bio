@@ -2568,9 +2568,10 @@ export interface TemperatureLoad {
  *
  * ## 支持范围（派生层显式拒绝，不静默忽略）
  *
- * - 只有派生为线性 `frame3d` 的梁 / 柱能承受初始应变；共旋 / 集中塑性铰 /
- *   壳 / Link / 桁架 / 实体都显式失败（内核 `setElementInitialStrain` 只对
- *   Frame2D / Frame3D / Truss / Cable 实现）；
+ * - 本类型（标量 `eps0`）只给派生为线性 `frame3d` 的梁 / 柱；共旋 / 集中塑性铰 /
+ *   Link / 桁架 / 实体都显式失败（内核 `setElementInitialStrain` 只对
+ *   Frame2D / Frame3D / Truss / Cable 实现）。壳 / 膜的面内初始应变是另一个形态
+ *   {@link SurfaceStrainLoad}（`eps` 三分量，内核 `setElementInitialStrain2D`）；
  * - 同一工况里同一单元只能有一条应变荷载（内核 `setElementInitialStrain` 是
  *   **覆盖**语义），重复会让后一条静默覆盖前一条，派生显式失败并要求合并；
  * - `eps0 = 0` 不产生任何作用，作为"存在但不生效"的状态显式拒绝。
@@ -2584,6 +2585,51 @@ export interface StrainLoad {
   readonly member: number
   /** 沿杆长均匀的初始（无应力）应变，无量纲；负值 = 预张，正值 = 预压。 */
   readonly eps0: number
+}
+
+/**
+ * **面应变荷载**：面 / 壳单元的**膜内初始（无应力）应变**（v7）。
+ *
+ * 与 frame 的 {@link StrainLoad} **共用 `kind: 'strain'`**、二选一：
+ *  - frame 只给标量 `eps0`（沿杆长均匀）；
+ *  - 面 / 壳只给三分量 `eps`（面内膜应变场），没有 `eps0`。
+ *
+ * 共用 kind 而不是新增 `kind: 'surface-strain'`：两者是**同一个物理量**
+ * （无应力初始应变）在两类单元上的不同表示，分样式 / 分工况 / 分组合时应当
+ * 一起选、一起删；拆成两个 kind 会让"把预应力从梁改到板上"变成换类型。
+ *
+ * ## 分量与局部轴
+ *
+ * `eps = [εx, εy, γxy]`，**全部无量纲**（`γxy` 是工程剪应变）：
+ *  - 分量在**壳单元局部轴**上：`εx` 沿 `e1`、`εy` 沿 `e2`、`γxy` 是 `e1`–`e2`
+ *    的工程剪应变；
+ *  - `e1` / `e2` / `e3` 由内核按单元结点顺序定（`e1 = normalize(p2−p1)`、
+ *    `e3 = normalize((p3−p1)×(p4−p2))`、`e2 = e3×e1`），与面荷载 / 温度荷载
+ *    的局部系**同一套**；
+ *  - 求解时按**单元局部轴**原样交给内核
+ *    `setElementInitialStrain2D(element, εx, εy, γxy)`，派生层不做任何投影 / 旋转。
+ *
+ * 这是**无应力应变**：自由面只产生 `u = ε0·x` 式的自由变形、应力为零；
+ * 受约束时才有内力。与温度荷载数学等价（`ε0 ↔ α·Δt`）但独立累加、互不覆盖。
+ *
+ * ## 支持范围（派生 / IR 校验 / 适配层显式拒绝，不静默忽略）
+ *
+ * 内核 `setElementInitialStrain2D` 只对 `shell4` / `shell3` / `membrane4` /
+ * `membrane3` 实现；**纯弯板**（`plate4` / `plate3`，没有膜自由度）显式拒绝并
+ * 说明原因。只导荷面（`behavior: 'none'`）不派生单元，同样拒绝。
+ *
+ * ## 重复与变化
+ *
+ * 同一工况同一单元只能有一条（内核入口是**覆盖**语义）；同一构件的多个壳 / 膜
+ * 单元各收到一份**相同**的应变（原样展开，不做面积 / 长度折算）。工况对样式的
+ * 系数会乘到三个分量上。
+ */
+export interface SurfaceStrainLoad {
+  readonly kind: 'strain'
+  /** 施加所在的面构件 id（壳 / 板 / 膜）。 */
+  readonly member: number
+  /** 面内初始应变 `[εx, εy, γxy]`（无量纲），分量在壳单元局部轴。 */
+  readonly eps: readonly [number, number, number]
 }
 
 /**
@@ -2739,6 +2785,7 @@ export type Load =
   | FacePressureLoad
   | TemperatureLoad
   | StrainLoad
+  | SurfaceStrainLoad
   | DisplacementLoad
 
 /**
@@ -2767,7 +2814,7 @@ export type Load =
  * | `dead` / `live` / `wind` / `snow` | 有：结点力 / 线荷载 / 面荷载 | 正常参与计算 |
  * | `seismic` | 仅等效：可用 `NodalLoad` 手动施加等效地震力（如底部剪力法） | **warning** `pattern-kind-seismic-manual-only`（没有反应谱 / 时程地面运动） |
  * | `temperature` | 有：`TemperatureLoad` → IR `temperatureLoads`（约束应变，不是外力） | 正常参与计算（均匀升温 / 梯度；α 与截面高度的规则见派生层） |
- * | 任意样式（`StrainLoad` 与样式 kind 无关） | 有：`StrainLoad` → IR `initialStrainLoads`（初应变，不是外力） | 正常参与计算（仅线性 frame3d；重复与单元类型由派生层拒绝） |
+ * | 任意样式（`StrainLoad` / `SurfaceStrainLoad` 与样式 kind 无关） | 有：杆系 `StrainLoad` → IR `initialStrainLoads`；面 `SurfaceStrainLoad` → IR `initialStrain2DLoads`（都是初应变，不是外力） | 正常参与计算（杆系仅线性 frame3d、面仅壳 / 膜；重复与单元类型由派生层拒绝） |
  * | `prestress` | 无：需要初应变 / 索单元 | **warning** `pattern-kind-not-implemented` + **派生期 error** |
  * | `moving` | 无：需要影响线 / 移动荷载工况 | **warning** `pattern-kind-not-implemented` + **派生期 error** |
  *
@@ -4874,8 +4921,14 @@ export type SurfaceLoadV7 = SurfaceLoad
 export type FacePressureLoadV7 = FacePressureLoad
 /** v7 温度荷载：仍锚构件（约束应变作用在单元上）。 */
 export type TemperatureLoadV7 = TemperatureLoad
-/** v7 应变荷载：仍锚构件。 */
-export type StrainLoadV7 = StrainLoad
+/**
+ * v7 应变荷载：仍锚构件，两种形态（frame 标量 `eps0` / 面三分量 `eps`）。
+ *
+ * 面形态是 **v7 起**才允许写入的（v6 编辑器只产生 frame 标量；v6 → v7
+ * 迁移遇到面形态会报告 `strain-surface-in-v6`，但保留该条，见
+ * `migrate-document.ts`）。
+ */
+export type StrainLoadV7 = StrainLoad | SurfaceStrainLoad
 
 /** v7 荷载条目联合。 */
 export type LoadV7 =

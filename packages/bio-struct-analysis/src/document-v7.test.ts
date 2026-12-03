@@ -299,6 +299,29 @@ test('迁移：重复调用幂等（同一输入逐位相同）', () => {
   assert.deepEqual(first.report, second.report)
 })
 
+test('迁移：v6 出现面应变荷载 → strain-surface-in-v6 warning，原样保留为 v7 形态', () => {
+  const v6 = fixtureV6()
+  const withStrains: ProjectDocument = {
+    ...v6,
+    patterns: v6.patterns.map((pattern) => ({
+      ...pattern,
+      loads: [
+        ...pattern.loads,
+        { kind: 'strain', member: 1, eps0: -5e-4 },
+        { kind: 'strain', member: 4, eps: [1e-3, -2e-4, 0] },
+      ],
+    })),
+  }
+  const migrated = migrateV6ToV7(withStrains)
+  const issue = migrated.issues.find((candidate) => candidate.code === 'strain-surface-in-v6')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /v6/)
+  const loads = migrated.document.patterns[0]?.loads ?? []
+  // frame 标量逐位不变；面形态保留三个分量（v7 能表达）。
+  assert.deepEqual(loads.at(-2), { kind: 'strain', member: 1, eps0: -5e-4 })
+  assert.deepEqual(loads.at(-1), { kind: 'strain', member: 4, eps: [1e-3, -2e-4, 0] })
+})
+
 test('迁移：悬空 Group.nodeRefs 报 issue 并丢弃该引用（不挡 v7 校验）', () => {
   const migrated = migrateV6ToV7(fixtureV6())
   const dangling = migrated.issues.filter((issue) => issue.code === 'group-node-ref-missing')

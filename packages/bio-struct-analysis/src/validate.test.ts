@@ -2541,6 +2541,135 @@ function withPrescribed(
   }
 }
 
+/** 在一条**面单元**工况上挂面内初始应变；分析类型按 v4 写在工况上。 */
+function withInitialStrain2D(
+  entries: readonly unknown[],
+  options: {
+    readonly analysis?: Parameters<typeof caseOfType>[0]
+    readonly elementType?: string
+  } = {},
+): AnalysisModel {
+  const base = validModel()
+  const analysis = options.analysis ?? 'linear-static'
+  return {
+    ...base,
+    dofs: 6,
+    elements: [
+      {
+        id: 1,
+        type: options.elementType ?? 'membrane4',
+        nodes: [1, 2, 4, 3],
+        props: { E: 2e11, nu: 0.3, thickness: 0.1, density: 7850 },
+      },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+      { node: 4, fixed: 0b111111 },
+      { node: 3, fixed: 0b111111 },
+    ],
+    cases: [
+      { ...caseOfType(analysis), initialStrain2DLoads: entries as never },
+      linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
+    ],
+  }
+}
+
+test('IR 面内初始应变：shell / membrane 四种单元合法，纯弯板显式拒绝', () => {
+  for (const type of ['shell4', 'shell3', 'membrane4', 'membrane3'] as const) {
+    const issues = validateAnalysisModel(
+      withInitialStrain2D([{ element: 1, ex: 1e-3, ey: -2e-4, gxy: 0 }], {
+        elementType: type,
+      }),
+    ).issues
+    assert.equal(
+      issues.some((issue) => issue.code.startsWith('initial-strain-2d-')),
+      false,
+      `${type} 应接受面内初始应变，实际：${codes(issues).join(', ')}`,
+    )
+  }
+  for (const type of ['plate4', 'plate3'] as const) {
+    const issue = validateAnalysisModel(
+      withInitialStrain2D([{ element: 1, ex: 1e-3, ey: 0, gxy: 0 }], { elementType: type }),
+    ).issues.find((candidate) => candidate.code === 'initial-strain-2d-element-unsupported')
+    assert.match(issue?.message ?? '', /纯弯板/, `${type} 的拒绝理由必须点名纯弯板`)
+  }
+  // 共旋壳 / 膜没有本入口。
+  for (const type of ['shell4-corotational', 'membrane4-corotational'] as const) {
+    const issues = validateAnalysisModel(
+      withInitialStrain2D([{ element: 1, ex: 1e-3, ey: 0, gxy: 0 }], { elementType: type }),
+    ).issues
+    assert.ok(
+      issues.some((issue) => issue.code === 'initial-strain-2d-element-unsupported'),
+      `${type} 必须显式拒绝`,
+    )
+  }
+})
+
+test('IR 面内初始应变：重复 / 分量非有限 / 全零 / 坏 id → 各自可操作 error', () => {
+  const duplicate = validateAnalysisModel(
+    withInitialStrain2D([
+      { element: 1, ex: 1e-3, ey: 0, gxy: 0 },
+      { element: 1, ex: 1e-3, ey: 0, gxy: 0 },
+    ]),
+  ).issues
+  assert.match(
+    duplicate.find((issue) => issue.code === 'initial-strain-2d-load-duplicate')?.message ?? '',
+    /覆盖/,
+  )
+
+  const invalid = validateAnalysisModel(
+    withInitialStrain2D([
+      { element: 1, ex: Number.NaN, ey: 0, gxy: 0 },
+      { element: 1, ex: 0, ey: 0, gxy: 0 },
+      { element: 99, ex: 1e-3, ey: 0, gxy: 0 },
+    ]),
+  ).issues
+  assert.ok(invalid.some((issue) => issue.code === 'initial-strain-2d-component-invalid'))
+  assert.ok(invalid.some((issue) => issue.code === 'initial-strain-2d-empty'))
+  assert.ok(invalid.some((issue) => issue.code === 'element-missing'))
+})
+
+test('IR 面内初始应变：非线性 / 模态 / 屈曲 / 时程路径 → error；linear / p-delta 允许', () => {
+  for (const analysis of [
+    'modal',
+    'buckling',
+    'nonlinear-static',
+    'arc-length',
+    'time-history',
+  ] as const) {
+    const issues = validateAnalysisModel(
+      withInitialStrain2D([{ element: 1, ex: 1e-3, ey: 0, gxy: 0 }], { analysis }),
+    ).issues
+    assert.ok(
+      issues.some((issue) => issue.code === 'initial-strain-2d-analysis-unsupported'),
+      `${analysis} 必须显式拒绝面内初始应变，实际：${codes(issues).join(', ')}`,
+    )
+  }
+  for (const analysis of ['linear-static', 'p-delta'] as const) {
+    const issues = validateAnalysisModel(
+      withInitialStrain2D([{ element: 1, ex: 1e-3, ey: 0, gxy: 0 }], { analysis }),
+    ).issues
+    assert.equal(
+      issues.some((issue) => issue.code === 'initial-strain-2d-analysis-unsupported'),
+      false,
+      `${analysis} 是支持路径`,
+    )
+  }
+})
+
+test('IR 面内初始应变：畸形输入（非数组 / 非对象 / 坏 id）→ 报问题而不是抛 TypeError', () => {
+  for (const raw of [null, 'x', { element: 1 }, [null], [{ element: 'a' }]] as const) {
+    const model = withInitialStrain2D([raw] as readonly unknown[])
+    assert.doesNotThrow(() => validateAnalysisModel(model), `畸形输入 ${JSON.stringify(raw)}`)
+    const issues = validateAnalysisModel(model).issues
+    assert.ok(
+      issues.some((issue) => issue.code.startsWith('initial-strain-2d-')),
+      `畸形输入 ${JSON.stringify(raw)} 必须报问题`,
+    )
+  }
+})
+
 test('IR 强制位移：linear-static / p-delta 合法（长度 = dofs、全部有限）', () => {
   for (const analysis of ['linear-static', 'p-delta'] as const) {
     const issues = validateAnalysisModel(

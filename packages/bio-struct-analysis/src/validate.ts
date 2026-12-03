@@ -9,6 +9,7 @@ import {
   FRAME3D_ELEMENT_TYPE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   isCorotationalPlateMembraneElementType,
+  isInitialStrain2DElementType,
   isLinearPlateMembraneElementType,
   isPlateElementType,
   isMembraneElementType,
@@ -726,6 +727,7 @@ export function validateAnalysisModel(
     checkEquivalentLoads(loadCase, elementIds, nodeIds, dofs, add)
     checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
     checkInitialStrainLoads(loadCase, declaredType, elementIds, elementById, add)
+    checkInitialStrain2DLoads(loadCase, declaredType, elementIds, elementById, add)
     checkPrescribedDisplacements(model, loadCase, declaredType, nodeIds, dofs, add)
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
     checkNonlinearLoadCase(loadCase, declaredType, elementById, add, options?.staged === true)
@@ -2686,7 +2688,8 @@ function checkInitialStrainLoads(
         'initial-strain-element-unsupported',
         `${label} 的单元 ${elementId}（${element.type}）没有初始应变入口：` +
           `内核只对 ${INITIAL_STRAIN_ELEMENT_TYPES.join(' / ')}（以及 frame2d / truss / cable）` +
-          '实现 setElementInitialStrain；共旋梁柱 / 集中塑性铰 / 壳 / Link 都不支持，' +
+          '实现 setElementInitialStrain；共旋梁柱 / 集中塑性铰 / Link 都不支持' +
+          '（壳 / 膜的面内初始应变走另一个字段 initialStrain2DLoads），' +
           '静默忽略会让"加了应变"与"没加"结果完全一样。',
         elementId,
       )
@@ -2704,6 +2707,154 @@ function checkInitialStrainLoads(
         'initial-strain-empty',
         `${label} 的 eps0 是 0：这条荷载不产生任何约束应变，` +
           '却会以"施加了初始应变"的身份进入模型。请给出非零值或删除该条。',
+        loadCase.name,
+      )
+    }
+  })
+}
+
+/**
+ * 单元**面内初始应变**（`initialStrain2DLoads`）的 IR 校验。
+ *
+ * ## 能力边界
+ *
+ * 内核 `setElementInitialStrain2D` 只对 `Shell4` / `Shell3` / `Membrane4` /
+ * `Membrane3` 实现（{@link isInitialStrain2DElementType}）；**纯弯板**
+ * `Plate4` / `Plate3` 没有膜自由度、显式 `INVALID_MODEL`，共旋壳 / 膜也没有入口。
+ * 与杆系 `initialStrainLoads` 同一口径：静默忽略会让"加了应变"与"没加"
+ * 结果完全一样。
+ *
+ * ## 分析类型
+ *
+ * 与标量初应变一致：只有 `linear` / `p-delta` 有施加位置（两者都用线性单元）。
+ * 非线性 / 弧长会把面换成共旋壳 / 膜、模态 / 屈曲 / 时程 / 反应谱不消费初应变；
+ * 施工阶段走内核 `StagedFemModel`，它没有面内初应变入口——`solveStaged` 会在
+ * 建模阶段显式拒绝（这里看到的 declaredType 是 `linear`，无法区分两者）。
+ *
+ * ## 合并与覆盖
+ *
+ * 内核 `setElementInitialStrain2D` 是**覆盖**语义，同一工况同一单元只能有一条；
+ * IR 校验显式拒绝重复，要求调用方先合并（三个分量分别相加）。
+ */
+function checkInitialStrain2DLoads(
+  loadCase: AnalysisCase,
+  declaredType: string | undefined,
+  elementIds: ReadonlySet<number>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  add: AddIssue,
+): void {
+  const raw: unknown = (loadCase as { readonly initialStrain2DLoads?: unknown })
+    .initialStrain2DLoads
+  if (raw === undefined) return
+  if (!Array.isArray(raw)) {
+    add(
+      'initial-strain-2d-loads-invalid',
+      `工况「${loadCase.name}」的 initialStrain2DLoads=${describeValue(raw)} 必须是数组；` +
+        '每一项是 { element, ex, ey, gxy }（无量纲，单元局部轴）。',
+      loadCase.name,
+    )
+    return
+  }
+  if (raw.length === 0) return
+
+  const supportedPath =
+    declaredType === undefined || declaredType === 'linear' || declaredType === 'p-delta'
+  if (!supportedPath) {
+    add(
+      'initial-strain-2d-analysis-unsupported',
+      `工况「${loadCase.name}」带 initialStrain2DLoads，但分析类型 ${describeValue(declaredType)} ` +
+        '没有面内初始应变路径：非线性 / 弧长的面是共旋壳 / 膜（内核 setElementInitialStrain2D ' +
+        '对它们没有入口），模态、屈曲、时程、反应谱入口也都不消费初应变，应变会被**静默忽略**。' +
+        '请改用 linear / p-delta，或删除应变荷载后重算。',
+      loadCase.name,
+    )
+  }
+
+  const seen = new Set<number>()
+  raw.forEach((entry, index) => {
+    const label = `工况「${loadCase.name}」的 initialStrain2DLoads 第 ${index + 1} 项`
+    if (!isRecordValue(entry)) {
+      add(
+        'initial-strain-2d-load-invalid',
+        `${label} 必须是对象（实际 ${describeValue(entry)}）；请按 { element, ex, ey, gxy } 给出。`,
+        loadCase.name,
+      )
+      return
+    }
+    const elementId: unknown = entry['element']
+    if (typeof elementId !== 'number' || !Number.isInteger(elementId) || elementId <= 0) {
+      add(
+        'initial-strain-2d-load-invalid',
+        `${label} 的 element=${describeValue(elementId)} 不是正整数；` +
+          '面内初始应变按单元 id 施加，非法 id 无法定位。',
+        loadCase.name,
+      )
+      return
+    }
+    if (!elementIds.has(elementId)) {
+      add(
+        'element-missing',
+        `${label} 引用了不存在的单元 ${elementId}；初始应变会落到一个没有单元的号上。`,
+        elementId,
+      )
+      return
+    }
+    if (seen.has(elementId)) {
+      add(
+        'initial-strain-2d-load-duplicate',
+        `${label} 重复作用于单元 ${elementId}：内核 setElementInitialStrain2D 是**覆盖**语义，` +
+          '多条会让后一条静默覆盖前一条。请合并成一条（三个分量分别相加），或删除多余的声明。',
+        elementId,
+      )
+    }
+    seen.add(elementId)
+
+    const element = elementById.get(elementId)
+    if (element === undefined) return
+    if (isPlateElementType(element.type)) {
+      add(
+        'initial-strain-2d-element-unsupported',
+        `${label} 的单元 ${elementId} 是纯弯板 ${element.type}：纯弯板没有膜自由度，` +
+          '内核 setElementInitialStrain2D 显式拒绝。请改用壳 / 膜单元（shell4 / shell3 / ' +
+          'membrane4 / membrane3），或改用温度 / 面荷载表达。',
+        elementId,
+      )
+      return
+    }
+    if (!isInitialStrain2DElementType(element.type)) {
+      add(
+        'initial-strain-2d-element-unsupported',
+        `${label} 的单元 ${elementId}（${element.type}）没有面内初始应变入口：` +
+          '内核只对 shell4 / shell3 / membrane4 / membrane3 实现 ' +
+          'setElementInitialStrain2D；共旋壳 / 膜、杆系、Link、实体都不支持，' +
+          '静默忽略会让"加了应变"与"没加"结果完全一样。',
+        elementId,
+      )
+    }
+
+    for (const [key, indexLabel] of [
+      ['ex', 'εx'],
+      ['ey', 'εy'],
+      ['gxy', 'γxy'],
+    ] as const) {
+      const value: unknown = entry[key]
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        add(
+          'initial-strain-2d-component-invalid',
+          `${label} 的 ${indexLabel}（${key}）=${describeValue(value)} 必须是有限数值（无量纲）。`,
+          loadCase.name,
+        )
+        return
+      }
+    }
+    const ex = entry['ex'] as number
+    const ey = entry['ey'] as number
+    const gxy = entry['gxy'] as number
+    if (ex === 0 && ey === 0 && gxy === 0) {
+      add(
+        'initial-strain-2d-empty',
+        `${label} 的三个分量全是 0：这条荷载不产生任何约束应变，` +
+          '却会以"施加了初始应变"的身份进入模型。请给出非零分量或删除该条。',
         loadCase.name,
       )
     }

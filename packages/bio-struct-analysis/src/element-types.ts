@@ -1,7 +1,11 @@
 import { createDisposable } from '@building-in-one/bio-core'
 import type { Disposable } from '@building-in-one/bio-core'
 
-import { FRAME3D_LOAD_COMPONENTS, LINK_STIFFNESS_KEYS } from './model.ts'
+import {
+  FRAME3D_LOAD_COMPONENTS,
+  INITIAL_STRAIN_2D_ELEMENT_TYPES,
+  LINK_STIFFNESS_KEYS,
+} from './model.ts'
 import type { AnalysisModel } from './model.ts'
 
 /**
@@ -704,6 +708,18 @@ export const SHELL3_ELEMENT_TYPE: ElementTypeSpec = {
 /** 是否是三角壳 `shell3`（P6.2 面导入的三角面单元）。 */
 export function isShell3ElementType(type: string): boolean {
   return type === SHELL3_ELEMENT_TYPE.id
+}
+
+/**
+ * 是否支持**面内初始应变**（内核 `setElementInitialStrain2D`）的单元类型。
+ *
+ * 内核实现：`Shell4` / `Shell3`（完整壳）、`Membrane4` / `Membrane3`（纯膜）。
+ * **纯弯板 `Plate4` / `Plate3` 不在其中**：它们没有膜自由度，内核显式
+ * `INVALID_MODEL`；共旋壳 / 膜也没有本入口。判断集中在这里（而不是
+ * 派生 / IR 校验 / 适配层各写一张清单），新增面单元类型时只改一处。
+ */
+export function isInitialStrain2DElementType(type: string): boolean {
+  return (INITIAL_STRAIN_2D_ELEMENT_TYPES as readonly string[]).includes(type)
 }
 
 /**
