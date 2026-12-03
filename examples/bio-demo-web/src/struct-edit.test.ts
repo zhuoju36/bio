@@ -1304,6 +1304,31 @@ test('members batch-remove：N 根一批 = 一步 undo；级联汇总含支座',
   assert.equal(store.snapshot().patterns[0]?.loads.length, 2)
 })
 
+test('members batch-remove：静默级联删除 → undo → 文档与删除前 deepEqual', () => {
+  // 界面侧（Delete 键 / 右键菜单）现在都静默级联：客户端只发这一条
+  // batch-remove { cascade:true }，不再有确认框。这里钉住服务端的撤销边界：
+  // 一次 undo 必须把构件与**所有被级联删掉的支座 / 荷载行 / 时程荷载**一起
+  // 恢复成删除前的整份文档（deepEqual，不是只数构件数）。
+  const { service, store } = createHarness(documentWithReferences())
+  const before = store.snapshot()
+  const sizeBefore = store.commands.size
+  assert.ok(
+    before.members.some((member) => member.id === 2) &&
+      before.supports.length > 0 &&
+      before.patterns.some((pattern) => pattern.loads.length > 0),
+    '夹具必须同时含构件、支座与荷载行（否则测不到级联恢复）',
+  )
+
+  const result = membersBatchRemoveRequest(service, { ids: [2, 1], cascade: true })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.deepEqual(store.snapshot().members, [], '静默级联删除先真的删掉构件')
+  assert.equal(store.commands.size, sizeBefore + 1, '一次删除只压一步撤销')
+
+  store.undo()
+  assert.deepEqual(store.snapshot(), before, '一步 undo 完整恢复删除前文档（含级联引用）')
+})
+
 test('members batch-remove：缺 id 一次 Set 检查仍整批拒绝，缺失 id 一次列全、零写入', () => {
   const { service, store } = createHarness(documentWithReferences())
   const before = store.snapshot()

@@ -1,15 +1,18 @@
 /**
- * 删除构件 / 板墙：**批量引用清单 → 一次确认 → 一次批量删除**的纯逻辑。
+ * 删除构件 / 板墙：**批量引用清单 → 一次批量删除**的纯逻辑。
  *
  * ## 为什么单独一个模块
  *
  * 真实的删除入口在 `viewport.js` 的挂载闭包里（DOM、fetch、相机都在那里），
  * Node 测试拿不到。但下面这几条都是决策点，必须逐条钉住：
  *
- *  - 没有引用 → **不弹确认框**，直接删（用户不该为一次无副作用的操作多点一次）；
- *  - 有引用 → 先给清单、用户确认后才写；**取消时一个字节都不写**（连"无引用
+ *  - **两个界面入口（Delete 键、右键菜单「删除」）都静默级联**：不弹确认框；
+ *    用户已明确表达删除意图，引用在同一事务里 `cascade: true` 级联删除
+ *    （2026-12 用户裁决：右键菜单不再保留确认框）；
+ *  - `skipConfirm` 仍是流程选项：目前两个入口都传 `true`；传 `false` 时才走
+ *    "先给清单、用户确认后才写"的旧分支，取消时一个字节都不写（连"无引用
  *    的那几根"也不能先删）；
- *  - 批量 → **只弹一个汇总框**，而不是每根弹一次；
+ *  - 批量 → **只发一次**读引用 + **一次**删除请求，而不是每根一次；
  *  - 读引用**一次批量查**（`GET /api/struct/member-references?ids=…`），
  *    删除**一次批量写**（`POST /api/struct/members/batch-remove`）：
  *    服务端一条 `store.transaction` = 一步撤销，也只会发一次
@@ -242,6 +245,26 @@ export function deletePlanNote(plan, { shell = false } = {}) {
 }
 
 /**
+ * 整批级联引用的条数。
+ *
+ * 服务端返回的 `cascaded` 是**整批汇总**（同一次请求里每根构件都带同一份，
+ * 见 {@link deleteMembersFlow} 的返回值）；逐根相加会把 N 根构件的级联数
+ * 乘成 N 倍。界面只需要一个总数，取第一份即可。
+ *
+ * @param {readonly {cascaded?: object|null}[]} removed
+ * @returns {number}
+ */
+export function removedCascadedTotal(removed) {
+  if (!Array.isArray(removed) || removed.length === 0) return 0
+  const cascaded = removed[0]?.cascaded
+  if (cascaded === null || typeof cascaded !== 'object') return 0
+  const count = (value) => (Array.isArray(value) ? value.length : 0)
+  return (
+    count(cascaded.supports) + count(cascaded.patternLoads) + count(cascaded.timeSeriesLoads)
+  )
+}
+
+/**
  * 删除流程：**一次批量读引用 → 需要时确认 → 一次批量删除**。
  *
  * @param {{
@@ -258,7 +281,11 @@ export function deletePlanNote(plan, { shell = false } = {}) {
  *     cascaded?: object|null,
  *     message?: string,
  *   }>,
+ *   skipConfirm?: boolean,
  * }} options
+ *   `skipConfirm: true` 是**两个界面删除入口**（Delete 键、右键菜单「删除」）
+ *   的路径：不弹确认框、直接带 `cascade: true` 批量删除（引用在同一事务里
+ *   级联删除，撤销仍是一步）。只有显式传 `false` 才走确认分支。
  * @returns {Promise<{
  *   status: string,
  *   plan: ReturnType<typeof buildDeletePlan> | null,
@@ -266,7 +293,13 @@ export function deletePlanNote(plan, { shell = false } = {}) {
  *   failed: {id: number, stage: 'references'|'remove', message: string}[],
  * }>}
  */
-export async function deleteMembersFlow({ ids, readReferences, confirm, remove }) {
+export async function deleteMembersFlow({
+  ids,
+  readReferences,
+  confirm,
+  remove,
+  skipConfirm = false,
+}) {
   const wanted = normalizeDeleteIds(ids)
   if (wanted.length === 0) {
     return { status: DELETE_FLOW_STATUS.empty, plan: null, removed: [], failed: [] }
@@ -338,7 +371,9 @@ export async function deleteMembersFlow({ ids, readReferences, confirm, remove }
   }
 
   const plan = buildDeletePlan(entries)
-  if (plan.needed) {
+  // Delete 键（skipConfirm）不弹确认框：有引用也直接删，引用在同一事务里
+  // 级联——用户已经用"按 Delete"表达了删除意图，再弹一次框只会挡住批量操作。
+  if (plan.needed && skipConfirm !== true) {
     const approved = await confirm(plan)
     if (approved !== true) {
       return { status: DELETE_FLOW_STATUS.cancelled, plan, removed: [], failed: [] }
@@ -350,7 +385,8 @@ export async function deleteMembersFlow({ ids, readReferences, confirm, remove }
   try {
     result = await remove(
       entries.map((entry) => positiveId(entry.member?.id) ?? 0),
-      { cascade: plan.needed },
+      // 跳过确认 = 强制级联：不能把"已确认删除"退化成服务端引用守卫的 400。
+      { cascade: skipConfirm === true || plan.needed },
     )
   } catch (error) {
     result = { ok: false, message: error instanceof Error ? error.message : textOf(error) }
