@@ -10,7 +10,7 @@
  * （校验器要同时报重复与非法，store 则直接拒绝）。
  */
 
-import type { LoadPattern } from './document.ts'
+import type { LoadPattern, LoadPatternV7 } from './document.ts'
 import { RESERVED_MASS_SOURCE_NAMES } from './document.ts'
 
 /** 一条可操作问题；`field` 指到具体输入（界面据此标红）。 */
@@ -23,7 +23,7 @@ export interface MassSourceIssue {
 /** 检查所需的上下文：样式按名索引、构件 id 集合。 */
 export interface MassSourceCheckContext {
   /** 文档里的荷载样式（按名字，第一条同名生效）。 */
-  readonly patternByName: ReadonlyMap<string, LoadPattern>
+  readonly patternByName: ReadonlyMap<string, LoadPattern | LoadPatternV7>
   /** 文档里的构件 id 集合（附加质量的锚点必须存在）。 */
   readonly memberIds: ReadonlySet<number>
 }
