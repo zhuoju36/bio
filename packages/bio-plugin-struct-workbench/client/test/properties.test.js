@@ -488,3 +488,43 @@ test('属性：框架 / 面 / 支座 / 连接都只剩只读值与「去指定�
     )
   }
 })
+
+test('属性：所有选中类型都没有编辑控件——包括分组 / 刚性连接 / 截面 / 材料', () => {
+  const withRigidLink = sampleDocument({
+    rigidLinks: [
+      {
+        id: 13,
+        positions: [
+          [0, 0, 4],
+          [6, 0, 4],
+        ],
+      },
+    ],
+  })
+  const cases = [
+    { document: sampleDocument(), selection: { kind: 'member', id: 1 } },
+    { document: surfaceDocument(), selection: { kind: 'member', id: 3 } },
+    { document: supportDocument(), selection: { kind: 'support', id: 8 } },
+    { document: sampleDocumentWithLink(), selection: { kind: 'link', id: 12 } },
+    { document: withRigidLink, selection: { kind: 'rigid-link', id: 13 } },
+    { document: sampleDocument(), selection: { kind: 'group', id: 30 } },
+    { document: sampleDocument(), selection: { kind: 'section', id: 10 } },
+    { document: sampleDocument(), selection: { kind: 'material', id: 20 } },
+  ]
+  for (const view of cases) {
+    const root = renderDom(renderProperties(view), createStubDocument())
+    const controls = collectElements(
+      root,
+      (element) =>
+        element.tagName === 'INPUT' ||
+        element.tagName === 'SELECT' ||
+        element.tagName === 'TEXTAREA' ||
+        element.tagName === 'BUTTON',
+    )
+    assert.equal(
+      controls.length,
+      0,
+      `${view.selection.kind} 面板不得有任何输入 / 下拉 / 文本域 / 按钮`,
+    )
+  }
+})
