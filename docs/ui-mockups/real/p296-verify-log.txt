@@ -47,7 +47,7 @@ PASS P331 云图禁用原因=请先运行验算
 PASS M2 真机 femrs 求解完成
 PASS P331 求解后「运行验算」解除禁用
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：钢结构设计首选项已保存 | 设计组「首层柱」已保存 | 设计覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失
+PASS P331 运行成功 toast 摘要：求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最大 D/C 0.8672
 PASS P331 验算后「D/C 云图」解除禁用
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无钢结构标签（结果不占右栏）
@@ -86,7 +86,7 @@ PASS P331 「D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 steel-utilization provider：steel-utilization
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T14-45-34-758Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T23-55-12-829Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -120,12 +120,12 @@ PASS M0/M5 基础结构包无 steel-design import
 PASS M5 基础文档 schema 仍在（无 steel 必填字段）
 PASS M5 基础文档未被写入 steelDesign 参数
 PASS M0 插件管理里出现 steel-design
-PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS M5 禁用后 /api/steel/state 503（无残留路由）
 PASS M5 禁用后基础结构 /api/struct/state 仍正常
 PASS M5 禁用后 Ribbon 无「钢结构」残留
 PASS M5 禁用后右栏无钢结构残留
-PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
+PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI
 PASS M5 重新启用后 Ribbon 恢复
 PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
 PASS M2 无结果/无文档时给出可操作失败（不是 500）：400
@@ -183,7 +183,7 @@ PASS P331 云图禁用原因=请先运行验算
 PASS M2 真机 femrs 求解完成
 PASS P331 求解后「运行验算」解除禁用
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：钢结构设计首选项已保存 | 设计组「首层柱」已保存 | 设计覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失
+PASS P331 运行成功 toast 摘要：求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最大 D/C 0.8672
 PASS P331 验算后「D/C 云图」解除禁用
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无钢结构标签（结果不占右栏）
@@ -222,7 +222,7 @@ PASS P331 「D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 steel-utilization provider：steel-utilization
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T14-45-34-758Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-02T23-55-12-829Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -256,12 +256,12 @@ PASS M0/M5 基础结构包无 steel-design import
 PASS M5 基础文档 schema 仍在（无 steel 必填字段）
 PASS M5 基础文档未被写入 steelDesign 参数
 PASS M0 插件管理里出现 steel-design
-PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS M5 禁用后 /api/steel/state 503（无残留路由）
 PASS M5 禁用后基础结构 /api/struct/state 仍正常
 PASS M5 禁用后 Ribbon 无「钢结构」残留
 PASS M5 禁用后右栏无钢结构残留
-PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
+PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI
 PASS M5 重新启用后 Ribbon 恢复
 PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
 PASS M2 无结果/无文档时给出可操作失败（不是 500）：400
