@@ -103,6 +103,8 @@ function createHarness(
   const service: StructEditService = {
     // `snapshot()` 是浅拷贝，端点只读不写；需要改时走 store 的编辑方法。
     document: () => store.snapshot(),
+    // v7 编辑端点（joints）直接读 v7 文档；测试里同样只读，不复制。
+    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -254,21 +256,27 @@ test('构件 create：kind / 坐标形状非法都指到具体字段', () => {
 
 test('构件 update / remove：走 store、可撤销；删除被引用时给可操作错误', () => {
   const { service, store } = createHarness()
+  // v7 硬切后 update 只接受 joints：先建点，再按 id 引用。
+  const currentJoints = store.memberJoints(1) ?? []
+  const [firstJoint] = currentJoints
+  const movedJoint = store.addJoint([9, 0, 0])
   const update = membersRequest(service, {
     action: 'update',
     id: 1,
-    member: {
-      kind: 'frame',
-      points: [
-        [0, 0, 0],
-        [9, 0, 0],
-      ],
-      sectionId: SECTION.id,
-      materialId: C30.id,
-    },
+    member: { joints: [firstJoint, movedJoint] },
   })
   assert.equal(update.ok, true, update.ok ? '' : JSON.stringify(update.issues))
-  assert.deepEqual(store.get(1)?.points[1], [9, 0, 0])
+  assert.deepEqual(store.memberJoints(1), [firstJoint, movedJoint])
+  assert.deepEqual(store.get(1)?.points[1], [9, 0, 0], 'v6 视图的坐标随 joint 移动')
+  // 旧几何字段被显式拒绝（不再静默换算）。
+  expectFailure(
+    membersRequest(service, {
+      action: 'update',
+      id: 1,
+      member: { points: [[0, 0, 0], [7, 0, 0]] },
+    }),
+    'member-update-geometry-removed',
+  )
 
   // 给梁的 i 端加一个支座，再删梁 → 拒绝并点名支座。
   const support = restraintsRequest(service, {
@@ -365,16 +373,13 @@ test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失
       ],
     }),
   )
-  // 界面"改截面"的请求形状：只有 kind/points/sectionId/materialId，没有 beta/offsets。
+  // 界面"改截面"的请求形状：只有属性（没有 beta/offsets，也不再带几何——
+  // v7 编辑路径几何只按 joints 引用，属性更新不需要重复几何）。
   const result = membersRequest(service, {
     action: 'update',
     id: 1,
     member: {
       kind: 'frame',
-      points: [
-        [0, 0, 0],
-        [6, 0, 0],
-      ],
       sectionId: SECTION.id,
       materialId: C30.id,
     },
@@ -702,7 +707,7 @@ test('构件 create：releases 随新构件写入；机构组合在 create 同�
   assert.equal(store.snapshot().members.length, 2, '被拒的构件不应写入')
 })
 
-test('构件：构建件时被端点取代的孤立节点在同一撤销步里删除，并写进 notes', () => {
+test('构件：构建件时被端点取代的孤立节点在同一撤销步里被复用，并写进 notes', () => {
   const { service, store } = createHarness(baseDocument({ isolatedNodes: [[6, 0, 0], [9, 9, 0]] }))
   const result = membersRequest(service, {
     action: 'create',
@@ -718,15 +723,15 @@ test('构件：构建件时被端点取代的孤立节点在同一撤销步里�
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
-  assert.ok(result.notes?.some((note) => note.includes('已删除 1 个')))
+  assert.ok(result.notes?.some((note) => note.includes('已复用 1 个')))
   assert.deepEqual(store.snapshot().isolatedNodes, [[9, 9, 0]])
 
   store.undo()
   assert.equal(store.get(2), undefined, '构件消失')
-  assert.deepEqual(store.snapshot().isolatedNodes, [
-    [6, 0, 0],
-    [9, 9, 0],
-  ])
+  // v7：孤立结点 = 没有构件引用的 joint。[6,0,0] 与构件 1 的端点坐标重合，
+  // 迁移后是**同一个 joint 身份**（不再是独立的孤立锚点），所以撤销后只剩
+  // [9,9,0]——这正是 v7 要消灭的"同一坐标两份身份"。
+  assert.deepEqual(store.snapshot().isolatedNodes, [[9, 9, 0]])
 })
 
 test('构件：当前文档已有 error 时拒绝写入并列出 error', () => {
@@ -2066,6 +2071,14 @@ test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 
 
 test('面构件 update：面截面 / 材料 / 名称 / 角点 / 面行为；角点同步锚点，一条 undo', () => {
   const { service, store } = createHarness(surfaceDocument())
+  const nextCorners = [
+    [0, 0, 1],
+    [6, 0, 1],
+    [6, 3, 1],
+    [0, 3, 1],
+  ] as const
+  // v7：角点先建成结点（独立一步），endpoint 的 update 只引用 joint id。
+  const nextJoints = store.addJoints(nextCorners, { snap: false }).map((joint) => joint.id)
   const created = membersRequest(service, {
     action: 'create',
     member: { kind: 'surface', corners: TRIANGLE, sectionId: 11, materialId: 1 },
@@ -2073,17 +2086,11 @@ test('面构件 update：面截面 / 材料 / 名称 / 角点 / 面行为；角�
   assert.equal(created.ok, true)
   if (!created.ok) return
   const id = created.id ?? 0
-  const nextCorners = [
-    [0, 0, 1],
-    [6, 0, 1],
-    [6, 3, 1],
-    [0, 3, 1],
-  ]
   const updated = membersRequest(service, {
     action: 'update',
     id,
     member: {
-      corners: nextCorners,
+      joints: nextJoints,
       sectionId: 12,
       materialId: 2,
       name: '改名板',
@@ -2116,16 +2123,35 @@ test('面构件 update：把三角面改成 none / 换成框架截面 / 非共�
   assert.equal(created.ok, true)
   if (!created.ok) return
   const id = created.id ?? 0
+  // 非法几何用例要先建好结点：`before` 必须取在**任何写入之后、断言循环之前**，
+  // 否则"失败零写入"比较的是"加了几个结点"的差异。
+  const nonPlanarJoints = store
+    .addJoints(
+      [
+        [0, 0, 0],
+        [4, 0, 0],
+        [4, 4, 1],
+        [0, 4, 0],
+      ],
+      { snap: false },
+    )
+    .map((joint) => joint.id)
+  const missingCornersJoints = store
+    .addJoints(
+      [
+        [0, 0, 0],
+        [4, 0, 0],
+      ],
+      { snap: false },
+    )
+    .map((joint) => joint.id)
   const before = store.snapshot()
   for (const entry of [
     { member: { surface: { behavior: 'none' } }, code: 'member-corners-triangle-behavior-unsupported' },
     { member: { sectionId: 1 }, code: 'member-section-missing' },
     { member: { materialId: 99 }, code: 'member-material-missing' },
-    {
-      member: { corners: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]] },
-      code: 'member-corners-non-planar',
-    },
-    { member: { corners: [[0, 0, 0], [4, 0, 0]] }, code: 'member-corners-missing' },
+    { member: { joints: nonPlanarJoints }, code: 'member-corners-non-planar' },
+    { member: { joints: missingCornersJoints }, code: 'member-joints-count-invalid' },
   ] as const) {
     expectFailure(membersRequest(service, { action: 'update', id, member: entry.member }), entry.code)
     assert.deepEqual(store.snapshot(), before, `${entry.code} 失败不得写文档`)
@@ -2200,12 +2226,15 @@ test('面构件 create / update：建模平面度 5e-10 边界（4e-10 过、6e-
     })
     expectFailure(overSolver, 'member-corners-non-planar')
 
-    // update 改角点走同一标准；失败零写入。
+    // update 改角点走同一标准；失败零写入（v7：先建点，再按 joints 引用）。
+    const overModelingJoints = store
+      .addJoints(quadAt(1.2e-9), { snap: false })
+      .map((joint) => joint.id)
     const before = store.snapshot()
     const updated = membersRequest(service, {
       action: 'update',
       id: accepted.id ?? 0,
-      member: { corners: quadAt(1.2e-9) },
+      member: { joints: overModelingJoints },
     })
     expectFailure(updated, 'member-corners-non-planar')
     assert.deepEqual(store.snapshot(), before, 'update 平面度失败不得写文档')

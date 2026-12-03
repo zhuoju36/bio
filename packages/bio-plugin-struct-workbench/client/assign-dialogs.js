@@ -141,7 +141,7 @@ export function failureMessage(result, fallback = t('workbench.assign.failed')) 
 }
 
 /** 统一的 JSON POST：不抛异常，把服务端拒绝折成 `{ ok:false, issues, error }`。 */
-async function postJson(view, url, body) {
+async function requestJson(view, url, method, body) {
   const fetchImpl = typeof view?.api?.fetch === 'function' ? view.api.fetch : globalThis.fetch
   if (typeof fetchImpl !== 'function') {
     return {
@@ -153,7 +153,7 @@ async function postJson(view, url, body) {
   let response
   try {
     response = await fetchImpl(url, {
-      method: 'POST',
+      method,
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(body),
     })
@@ -194,6 +194,37 @@ async function postJson(view, url, body) {
   return { ok: true, payload }
 }
 
+/** `POST` 便捷入口（绝大多数编辑端点都是 POST）。 */
+async function postJson(view, url, body) {
+  return requestJson(view, url, 'POST', body)
+}
+
+/**
+ * 按坐标找**结点 id**（v7：joint 是一等实体；1 µm 容差与服务端 `nodeKey` 同口径）。
+ *
+ * 只用于"界面拿到的是坐标、需要换成身份"的旧调用点；新代码应当直接带 joint id。
+ * 文档没有 `joints`（旧宿主 / 夹具）时返回 `undefined`，调用方退回坐标簇端点。
+ */
+export function jointIdAt(document, point) {
+  if (!Array.isArray(point) || point.length !== 3) return undefined
+  if (point.some((value) => typeof value !== 'number' || !Number.isFinite(value))) return undefined
+  const joints = Array.isArray(document?.joints) ? document.joints : []
+  const TOLERANCE = 1e-6
+  for (const joint of joints) {
+    const coords = Array.isArray(joint?.coords) ? joint.coords : []
+    if (coords.length !== 3) continue
+    if (
+      Math.round(coords[0] / TOLERANCE) === Math.round(point[0] / TOLERANCE) &&
+      Math.round(coords[1] / TOLERANCE) === Math.round(point[1] / TOLERANCE) &&
+      Math.round(coords[2] / TOLERANCE) === Math.round(point[2] / TOLERANCE)
+    ) {
+      const id = finiteId(joint.id)
+      if (id !== undefined) return id
+    }
+  }
+  return undefined
+}
+
 /** 生成的批量键：同一次确认里的 N 个请求共用一个（服务端合并成一步撤销）。 */
 function newHistoryGroup() {
   const cryptoObject = globalThis.crypto
@@ -231,19 +262,34 @@ export async function submitMemberUpdates(view, updates) {
 }
 
 /**
- * 移动一个节点（joint，按坐标定位的坐标簇）。
+ * 移动一个节点（joint）。
  *
- * `from` 用打开对话框时的坐标快照；`delta = 新坐标 − 快照`。服务端
- * `moveJoint` 会在一条命令里平移所有引用该坐标的对象（构件端点 / 角点 /
- * 顶点 / Link / 刚性连接 / 孤立节点），并预检"移动后新出现的 error"。
+ * v7 起结点是**一等实体**：能用 joint id 时走 `PATCH /api/struct/joints/:id`，
+ * 移动的是这一个身份，引用它的构件端点 / 支座 / 荷载 / 编组 / 刚性连接自动跟随；
+ * **不要**先把 id 换成坐标再让服务端按坐标簇找回来——那样两个同坐标、不同身份
+ * 的结点（splitJoint 之后）会被一起移动。
+ *
+ * `jointId` 缺失时按 `from` 坐标在 `view.document.joints` 里找身份；文档没有
+ * `joints`（旧宿主）才退回 `POST /api/struct/nodes {action:'move', from, delta}`。
+ *
+ * @param {{ from: number[], delta: number[], jointId?: number }} 参数同旧签名
  */
-export async function submitNodeMove(view, from, delta) {
+export async function submitNodeMove(view, from, delta, jointId) {
   if (!Array.isArray(from) || from.length !== 3 || !Array.isArray(delta) || delta.length !== 3) {
     return {
       ok: false,
       issues: [],
       error: { code: 'node-point-invalid', message: t('workbench.assign.nodeCoordinates.invalid') },
     }
+  }
+  const coords = [from[0] + delta[0], from[1] + delta[1], from[2] + delta[2]]
+  const explicit = finiteId(jointId)
+  const resolved =
+    explicit !== undefined && (view?.document?.joints ?? []).some((joint) => joint?.id === explicit)
+      ? explicit
+      : jointIdAt(view?.document, from)
+  if (resolved !== undefined) {
+    return requestJson(view, `/api/struct/joints/${resolved}`, 'PATCH', { coords })
   }
   return postJson(view, NODE_MOVE_ENDPOINT, { action: 'move', from, delta })
 }
@@ -1383,7 +1429,7 @@ export async function openNodeCoordinatesAssignDialog(api, options = {}) {
             return { ok: false, message: blockedNotice('dialog-save') }
           }
           const delta = next.map((value, index) => value - origin[index])
-          const result = await submitNodeMove(view, origin, delta)
+          const result = await submitNodeMove(view, origin, delta, nodeId)
           if (result.ok !== true) return result
           api.notify?.(
             t('workbench.assign.nodeCoordinates.done', {

@@ -322,6 +322,12 @@ import {
   groupLockedError,
   groupsRequest,
   linksRequest,
+  jointMoveRequest,
+  jointRemoveRequest,
+  jointSplitRequest,
+  jointsCreateRequest,
+  jointsJoinRequest,
+  jointsListRequest,
   memberReferencesBatchRequest,
   memberReferencesRequest,
   membersBatchPatchRequest,
@@ -6374,6 +6380,147 @@ async function handleRequest(
       const failureStatus = url.pathname === '/api/struct/restraints' ? 422 : 400
       json(response, result.ok ? 200 : failureStatus, result)
       return
+    }
+
+    // ── joints（v7 编辑路径，Phase 7）────────────────────────────────
+    //
+    //   GET    /api/struct/joints                → 结点清单（坐标 + 引用数）
+    //   POST   /api/struct/joints                { coords:[[x,y,z]...], snap?:false }
+    //   POST   /api/struct/joints/join           { target, source }
+    //   POST   /api/struct/joints/:id/split
+    //   PATCH  /api/struct/joints/:id            { coords:[x,y,z] }
+    //   DELETE /api/struct/joints/:id            （仍有引用 → 409 + 引用清单）
+    //
+    // 与构件端点同一套约定：写操作走工作台 `edit()`（可撤销 / 发 document-changed /
+    // 与求解互斥），成功后 `recordEditRequest` 压一步撤销；锁定态 422（与几何移动
+    // / groups 一致）。端点内部直接操作 store 的 v7 文档，不做整份 v6→v7 换算。
+    {
+      const jointIdMatch = /^\/api\/struct\/joints\/([^/]+)(\/split)?$/.exec(url.pathname)
+      const isJointsRoute =
+        url.pathname === '/api/struct/joints' ||
+        url.pathname === '/api/struct/joints/join' ||
+        jointIdMatch !== null
+      if (isJointsRoute) {
+        if (!capabilities.structAnalysis) {
+          json(response, 503, {
+            error: {
+              code: 'capability-missing',
+              message:
+                `当前 profile（${profileId}）没有装配结构工作台` +
+                '（bio-plugin-struct-workbench），无法编辑结点。',
+              field: 'document',
+            },
+          })
+          return
+        }
+        const method = request.method ?? 'GET'
+        const readOnly = method === 'GET' && url.pathname === '/api/struct/joints'
+        if (!readOnly && method !== 'POST' && method !== 'PATCH' && method !== 'DELETE') {
+          json(response, 405, {
+            error: {
+              code: 'method-not-allowed',
+              message: `${url.pathname} 不接受 ${method}；可用 GET / POST / PATCH / DELETE。`,
+              field: 'method',
+            },
+          })
+          return
+        }
+        if (!readOnly && respondModelLocked(response, documentSession, '编辑模型', 422)) return
+        if (!readOnly && respondSolveInProgress(response, '编辑模型')) return
+        let payload: unknown = {}
+        if (method === 'POST' || method === 'PATCH') {
+          const body = await readBody(request)
+          try {
+            payload = body ? JSON.parse(body) : {}
+          } catch {
+            json(response, 400, {
+              error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+            })
+            return
+          }
+        }
+        const service = host.ctx.structAnalysis
+        // 撤销点要记**操作前**的文档：必须在端点写入之前读，否则 Ctrl+Z 会"恢复成编辑后的状态"。
+        const previousBeforeEdit = readOnly ? undefined : readWorkbenchDocument(host.ctx)
+        let jointResult:
+          | ReturnType<typeof jointsListRequest>
+          | ReturnType<typeof jointsCreateRequest>
+          | ReturnType<typeof jointsJoinRequest>
+          | ReturnType<typeof jointMoveRequest>
+          | ReturnType<typeof jointRemoveRequest>
+          | ReturnType<typeof jointSplitRequest>
+          | { readonly ok: false; readonly issues: readonly { readonly code: string; readonly message: string; readonly field: string; readonly severity: 'error' | 'warning' }[] }
+        if (readOnly) {
+          jointResult = jointsListRequest(service)
+        } else if (url.pathname === '/api/struct/joints') {
+          jointResult = jointsCreateRequest(service, payload)
+        } else if (url.pathname === '/api/struct/joints/join') {
+          if (method !== 'POST') {
+            json(response, 405, {
+              error: { code: 'method-not-allowed', message: '/api/struct/joints/join 只接受 POST。', field: 'method' },
+            })
+            return
+          }
+          jointResult = jointsJoinRequest(service, payload)
+        } else if (jointIdMatch !== null) {
+          const id = Number(jointIdMatch[1])
+          if (!Number.isInteger(id) || id <= 0) {
+            json(response, 400, {
+              ok: false,
+              issues: [
+                {
+                  code: 'joint-id-invalid',
+                  message: `路径里的结点 id ${JSON.stringify(jointIdMatch[1])} 不是正整数。`,
+                  field: 'id',
+                  severity: 'error',
+                },
+              ],
+            })
+            return
+          }
+          if (jointIdMatch[2] === '/split') {
+            if (method !== 'POST') {
+              json(response, 405, {
+                error: {
+                  code: 'method-not-allowed',
+                  message: `/api/struct/joints/${String(id)}/split 只接受 POST。`,
+                  field: 'method',
+                },
+              })
+              return
+            }
+            jointResult = jointSplitRequest(service, id)
+          } else if (method === 'PATCH') {
+            jointResult = jointMoveRequest(service, id, payload)
+          } else if (method === 'DELETE') {
+            jointResult = jointRemoveRequest(service, id)
+          } else {
+            json(response, 405, {
+              error: {
+                code: 'method-not-allowed',
+                message: `/api/struct/joints/:id 只接受 PATCH / DELETE（拆分裂点用 POST …/split）。`,
+                field: 'method',
+              },
+            })
+            return
+          }
+        } else {
+          json(response, 405, {
+            error: { code: 'method-not-allowed', message: `${url.pathname} 的请求方法不受支持。`, field: 'method' },
+          })
+          return
+        }
+        if (!readOnly) {
+          recordEditRequest(documentSession, url.pathname, payload, previousBeforeEdit, jointResult.ok)
+        }
+        const status = jointResult.ok
+          ? 200
+          : 'status' in jointResult && jointResult.status !== undefined
+            ? jointResult.status
+            : 400
+        json(response, status, jointResult)
+        return
+      }
     }
 
     // ── 三维变换（P7.9，设计文档 §4.2）──────────────────────────────
