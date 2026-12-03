@@ -1,4 +1,4 @@
-演示服务 PID=1862277（端口 5510，数据 /tmp/p361-acc-data）
+演示服务 PID=1872257（端口 5510，数据 /tmp/p361-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5510
 演示服务已启动：http://127.0.0.1:5510/
 PASS A0 演示服务启动（BIO_PROFILE=struct）
@@ -11,25 +11,25 @@ PASS A1 页面外壳 + 功能区 + 视口加载完成
 PASS A2 node 局部轴按钮存在
 PASS A2 node 按钮文字是「显示…局部轴」：显示节点局部轴
 PASS A2 node 是小按钮：bio-shell-ribbon-button is-small
-PASS A3 node 按钮在「点显示」组：点显示
+PASS A3 node 按钮在「视图」组：视图
 PASS A4 node 初始未勾选
 PASS A4 node tooltip 写明 u/v/w：显示节点局部轴（在节点中心画 u/v/w 三色短线（u 红 / v 绿 / w 蓝）；没有自定义局部轴时按全局 X/Y/Z）
 PASS A2 frame 局部轴按钮存在
 PASS A2 frame 按钮文字是「显示…局部轴」：显示框架局部轴
 PASS A2 frame 是小按钮：bio-shell-ribbon-button is-small
-PASS A3 frame 按钮在「框架显示」组：框架显示
+PASS A3 frame 按钮在「视图」组：视图
 PASS A4 frame 初始未勾选
 PASS A4 frame tooltip 写明 u/v/w：显示框架局部轴（在框架中心画 u/v/w 三色短线（u 沿轴 i→j、v 截面横向、w 截面竖向））
 PASS A2 surface 局部轴按钮存在
 PASS A2 surface 按钮文字是「显示…局部轴」：显示面局部轴
 PASS A2 surface 是小按钮：bio-shell-ribbon-button is-small
-PASS A3 surface 按钮在「面显示」组：面显示
+PASS A3 surface 按钮在「视图」组：视图
 PASS A4 surface 初始未勾选
 PASS A4 surface tooltip 写明 u/v/w：显示面局部轴（在面中心画 u/v/w 三色短线（u 沿 1→2 边、v 面内、w 法向））
 PASS A2 solid 局部轴按钮存在
 PASS A2 solid 按钮文字是「显示…局部轴」：显示体块局部轴
 PASS A2 solid 是小按钮：bio-shell-ribbon-button is-small
-PASS A3 solid 按钮在「体块显示」组：体块显示
+PASS A3 solid 按钮在「视图」组：视图
 PASS A4 solid 初始未勾选
 PASS A4 solid tooltip 写明 u/v/w：显示体块局部轴（在体块中心画 u/v/w 三色短线（u 沿顶点 1→2、v 底面内、w 法向））
 PASS A5 四个开关默认全关：{"showNodeLocalAxes":false,"showFrameLocalAxes":false,"showSurfaceLocalAxes":false,"showSolidLocalAxes":false,"showNodes":true,"displayMode":"wire","surfaceDisplayMode":"wire","solidDisplayMode":"show","resultView":"none"}

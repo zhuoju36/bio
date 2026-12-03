@@ -304,11 +304,7 @@ const byId = (commands, id) => {
 const GROUP_LABEL_KEYS = {
   display: 'struct.group.display',
   color: 'struct.group.color',
-  points: 'struct.group.point',
-  frame: 'struct.group.frame',
   view: 'struct.group.view',
-  [SURFACE_GROUP]: 'struct.group.surface',
-  solid: 'struct.group.solid',
   workplane: 'struct.group.workplane',
 }
 
@@ -325,34 +321,12 @@ const EXPECTED = [
   ['struct.view.color.section', 'color', 21],
   ['struct.view.color.type', 'color', 22],
   ['struct.view.color.group', 'color', 23],
-  // P313 新「点显示」「框架显示」组，排在「面显示」之前。
-  ['struct.view.points.show', 'points', 40],
-  ['struct.view.points.hide', 'points', 41],
-  // P361：节点局部轴（点显示组末尾）。
-  ['struct.view.localAxes.node', 'points', 42],
-  ['struct.view.frame.wire', 'frame', 42],
-  ['struct.view.frame.solid', 'frame', 43],
-  ['struct.view.frame.hidden', 'frame', 44],
-  // P361：框架局部轴（框架显示组末尾）。
-  ['struct.view.localAxes.frame', 'frame', 45],
   ['struct.view.perspective', 'view', 30],
   ['struct.view.elevation', 'view', 31],
   ['struct.view.plan', 'view', 32],
   ['struct.view.zoom-fit', 'view', 33],
   // P304：「还原视图」大按钮（F4），排在视图组最后。
   ['struct.view.reset', 'display', 16],
-  // 面显示（P339）：独立分组四个互斥模式，默认线框；填充零厚度、实体挤出。
-  ['struct.view.surface.wire', 'surface', 50],
-  ['struct.view.surface.filled', 'surface', 51],
-  ['struct.view.surface.solid', 'surface', 52],
-  ['struct.view.surface.hidden', 'surface', 53],
-  // P361：面局部轴（面显示组末尾）。
-  ['struct.view.localAxes.surface', 'surface', 54],
-  // 体块显示（P315）：显示 / 隐藏体块与其结果。
-  ['struct.view.solid.show', 'solid', 60],
-  ['struct.view.solid.hidden', 'solid', 61],
-  // P361：体块局部轴（体块显示组末尾）。
-  ['struct.view.localAxes.solid', 'solid', 62],
 ]
 
 /** 大按钮（P304「还原视图」）：56×70，不参与"全是 small"的断言。 */
@@ -365,10 +339,10 @@ const ACTION_COMMAND_IDS = new Set([
   'struct.view.show-all',
 ])
 
-test('30 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
+test('视图页命令 + 对象页视图组 + 工作平面：分组/顺序/执行契约', () => {
   const { commands } = build()
   const viewCommands = commands.filter((command) => command.tab === 'view')
-  assert.equal(viewCommands.length, 30)
+  assert.equal(viewCommands.length, 15)
   assert.deepEqual(
     viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -382,6 +356,20 @@ test('30 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约'
       ['struct.model.workplane.zx', 'workplane', 12],
     ],
   )
+  // P362：对象显示组迁入对象页签，组 id 统一为 view，组名统一「视图」。
+  const objectView = {
+    nodes: ['struct.view.points.show', 'struct.view.points.hide', 'struct.view.localAxes.node'],
+    frames: ['struct.view.frame.wire', 'struct.view.frame.solid', 'struct.view.frame.hidden', 'struct.view.localAxes.frame'],
+    surfaces: ['struct.view.surface.wire', 'struct.view.surface.filled', 'struct.view.surface.solid', 'struct.view.surface.hidden', 'struct.view.localAxes.surface'],
+    solids: ['struct.view.solid.show', 'struct.view.solid.hidden', 'struct.view.localAxes.solid'],
+  }
+  for (const [tab, ids] of Object.entries(objectView)) {
+    const actual = commands.filter((command) => command.tab === tab && command.group === 'view')
+    assert.deepEqual(actual.map((command) => command.id), ids)
+    for (const command of actual) {
+      assert.equal(command.groupLabel(), translate('zh-CN', 'struct.group.view'))
+    }
+  }
   for (const command of viewCommands) {
     assert.equal(command.tab, VIEW_TAB)
     assert.equal(command.tab, 'view')
@@ -422,7 +410,7 @@ test('30 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约'
   }
   assert.deepEqual(
     [...groupRank.entries()].sort((left, right) => left[1] - right[1]).map(([group]) => group),
-    ['display', 'color', 'view', 'points', 'frame', 'surface', 'solid'],
+    ['display', 'color', 'view'],
   )
 })
 
@@ -822,7 +810,7 @@ test('局部轴（P361）：四个开关独立、勾选态现读 store、回执�
   ]
   for (const [category, id, field, noun] of cases) {
     const command = byId(commands, id)
-    assert.equal(command.group, category === 'node' ? 'points' : category === 'frame' ? 'frame' : category === 'surface' ? SURFACE_GROUP : 'solid')
+    assert.equal(command.group, 'view')
     assert.equal(checkedOf(command), false, `${id} 默认关`)
     assert.match(titleOf(command), /显示.*局部轴/)
     assert.ok(String(command.hint).includes('u/v/w'), `${id} 的 tooltip 写明 u/v/w`)
@@ -964,8 +952,8 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '30 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /30 条/)
+  assert.equal(warnings.length, 1, '15 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /15 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
   assert.equal(api.registered.size, 33, '占位按钮原样保留，不冒充已经接好')
@@ -974,10 +962,10 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 30, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 15, 'dispose 不能误删骨架占位的命令')
 })
 
-test('注册器：只冲突一部分时，其余 32 条照常注册（失败不拖垮整体）', () => {
+test('注册器：只冲突一部分时，其余命令照常注册（失败不拖垮整体）', () => {
   const api = createApi([{ id: 'struct.view.labels', title: '规划中' }])
   const warnings = []
   const registrar = createViewCommandRegistrar({

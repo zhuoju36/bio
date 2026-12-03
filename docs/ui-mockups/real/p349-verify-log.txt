@@ -1,4 +1,4 @@
-演示服务 PID=1862903（端口 5490，数据 /tmp/p349-acc-data）
+演示服务 PID=1886486（端口 5490，数据 /tmp/p349-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5490
 演示服务已启动：http://127.0.0.1:5490/
 PASS ① 演示服务启动（BIO_PROFILE=struct）
@@ -13,19 +13,19 @@ PASS 1.2 页签顺序：编辑 → 视图 → 节点 → 框架 → 面 → 体�
 PASS 1.3 空「指定」页签不在页签条上：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
 PASS 1.4 DOM 里没有 data-tab="assign" 的页签
 PASS 1.5 页签标题无重复：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
-PASS 2.1 节点页签：建模节点组 + 指定节点组：节点与支座 / 节点
-PASS 2.2 框架页签组顺序：截面 → 绘制 → 指定：截面 / 绘制 / 指定
-PASS 2.3 面页签组顺序：截面 → 绘制 → 指定：截面 / 绘制 / 指定
-PASS 2.4 体块页签只有「指定」组：指定
+PASS 2.1 节点页签：建模节点组 + 指定节点组：节点与支座 / 节点 / 视图
+PASS 2.2 框架页签组顺序：截面 → 绘制 → 指定：截面 / 绘制 / 指定 / 视图
+PASS 2.3 面页签组顺序：截面 → 绘制 → 指定：截面 / 绘制 / 指定 / 视图
+PASS 2.4 体块页签只有「指定」组：指定 / 视图
 PASS 2.5 连接页签：绘制 → 指定：绘制 / 指定
 PASS 2.6 nodes 页签的指定命令集合与顺序：struct.assign.node-axes,struct.assign.node-constraints,struct.assign.node-coordinates
 PASS 2.6 frames 页签的指定命令集合与顺序：struct.assign.frame-section,struct.assign.frame-material,struct.assign.frame-releases,struct.assign.frame-orientation,struct.assign.frame-segments,struct.assign.frame-taper
 PASS 2.6 surfaces 页签的指定命令集合与顺序：struct.assign.surface-section,struct.assign.surface-thickness,struct.assign.surface-behavior,struct.assign.surface-material
 PASS 2.6 solids 页签的指定命令集合与顺序：struct.assign.solid-material,struct.assign.solid-analysis-hint
 PASS 2.6 links 页签的指定命令集合与顺序：struct.assign.link-stiffness
-PASS 2.7 框架页签含框架截面 + 截面库，不含面截面：struct.assign.frame-section,struct.define.frame-section,struct.define.section-library,struct.model.member,struct.assign.frame-material,struct.assign.frame-releases,struct.assign.frame-orientation,struct.assign.frame-segments,struct.assign.frame-taper
-PASS 2.8 面页签含面截面定义，不含框架截面 / 截面库：struct.assign.surface-section,struct.define.surface-section,struct.model.surface-triangle,struct.model.surface-quad,struct.assign.surface-thickness,struct.assign.surface-behavior,struct.assign.surface-material
-PASS 2.9 同一条命令没有挂到两个页签：25
+PASS 2.7 框架页签含框架截面 + 截面库，不含面截面：struct.assign.frame-section,struct.define.frame-section,struct.define.section-library,struct.model.member,struct.assign.frame-material,struct.assign.frame-releases,struct.assign.frame-orientation,struct.assign.frame-segments,struct.assign.frame-taper,struct.view.frame.wire,struct.view.frame.solid,struct.view.frame.hidden,struct.view.localAxes.frame
+PASS 2.8 面页签含面截面定义，不含框架截面 / 截面库：struct.assign.surface-section,struct.define.surface-section,struct.model.surface-triangle,struct.model.surface-quad,struct.assign.surface-thickness,struct.assign.surface-behavior,struct.assign.surface-material,struct.view.surface.wire,struct.view.surface.filled,struct.view.surface.solid,struct.view.surface.hidden,struct.view.localAxes.surface
+PASS 2.9 同一条命令没有挂到两个页签：40
 PASS 3.x 定义页不再有 struct.define.frame-section：struct.edit.undo,struct.edit.redo,struct.define.material,struct.define.material-library,struct.model.workplane.xy,struct.model.workplane.yz,struct.model.workplane.zx,struct.model.grid,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.model.transform.translate,struct.model.transform.rotate,struct.model.transform.copy,struct.model.transform.array,struct.model.transform.mirror,struct.group.create,struct.group.rename,struct.group.delete,struct.group.assign,struct.group.color,struct.group.batch-assign,struct.group.unassign
 PASS 3.x 定义页不再有 struct.define.surface-section：struct.edit.undo,struct.edit.redo,struct.define.material,struct.define.material-library,struct.model.workplane.xy,struct.model.workplane.yz,struct.model.workplane.zx,struct.model.grid,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.model.transform.translate,struct.model.transform.rotate,struct.model.transform.copy,struct.model.transform.array,struct.model.transform.mirror,struct.group.create,struct.group.rename,struct.group.delete,struct.group.assign,struct.group.color,struct.group.batch-assign,struct.group.unassign
 PASS 3.x 定义页不再有 struct.define.section-library：struct.edit.undo,struct.edit.redo,struct.define.material,struct.define.material-library,struct.model.workplane.xy,struct.model.workplane.yz,struct.model.workplane.zx,struct.model.grid,struct.define.mass-source,struct.define.response-spectrum,struct.define.time-function,struct.model.transform.translate,struct.model.transform.rotate,struct.model.transform.copy,struct.model.transform.array,struct.model.transform.mirror,struct.group.create,struct.group.rename,struct.group.delete,struct.group.assign,struct.group.color,struct.group.batch-assign,struct.group.unassign

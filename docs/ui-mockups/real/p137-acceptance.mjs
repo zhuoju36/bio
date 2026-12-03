@@ -352,7 +352,7 @@ try {
   const tabTitles = await page
     .locator('.bio-shell-ribbon-tab')
     .evaluateAll((tabs) => tabs.map((tab) => tab.textContent ?? ''))
-  const defineIndex = tabTitles.indexOf('编辑')
+  const defineIndex = tabTitles.findIndex((title) => title === '编辑' || title === '定义')
   const loadIndex = tabTitles.indexOf('荷载')
   const objectTitles = ['节点', '框架', '面', '体块', '连接']
   const objectIndexes = objectTitles.map((title) => tabTitles.indexOf(title))
@@ -364,7 +364,8 @@ try {
   expect(
     defineIndex >= 0 &&
       loadIndex >= 0 &&
-      objectIndexes.every((index, offset) => index === defineIndex + 1 + offset) &&
+      objectIndexes.every((index, offset) => index === objectIndexes[0] + offset) &&
+      objectIndexes[0] > defineIndex &&
       loadIndex === objectIndexes.at(-1) + 1,
     '① 对象页签顺序：节点 → 框架 → 面 → 体块 → 连接，位于编辑与荷载之间',
     `${defineIndex} / ${objectIndexes.join(',')} / ${loadIndex}`,
@@ -379,10 +380,10 @@ try {
       .evaluateAll((labels) => labels.map((label) => label.textContent ?? ''))
   }
   expect(
-    JSON.stringify(objectLabels.nodes) === JSON.stringify(['节点与支座', '节点']) &&
-      JSON.stringify(objectLabels.frames) === JSON.stringify(['截面', '绘制', '指定']) &&
-      JSON.stringify(objectLabels.surfaces) === JSON.stringify(['截面', '绘制', '指定']) &&
-      JSON.stringify(objectLabels.solids) === JSON.stringify(['指定']) &&
+    JSON.stringify(objectLabels.nodes) === JSON.stringify(['节点与支座', '节点', '视图']) &&
+      JSON.stringify(objectLabels.frames) === JSON.stringify(['截面', '绘制', '指定', '视图']) &&
+      JSON.stringify(objectLabels.surfaces) === JSON.stringify(['截面', '绘制', '指定', '视图']) &&
+      JSON.stringify(objectLabels.solids) === JSON.stringify(['指定', '视图']) &&
       JSON.stringify(objectLabels.links) === JSON.stringify(['绘制', '指定']),
     '① 五个对象页签只显示对应分组（框架/面页签的「截面」组是定义入口）',
     JSON.stringify(objectLabels),

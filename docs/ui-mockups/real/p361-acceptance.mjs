@@ -282,10 +282,10 @@ function axesOnlyDocument() {
 }
 
 const OBJECT_COMMANDS = [
-  ['node', 'struct.view.localAxes.node', '点显示'],
-  ['frame', 'struct.view.localAxes.frame', '框架显示'],
-  ['surface', 'struct.view.localAxes.surface', '面显示'],
-  ['solid', 'struct.view.localAxes.solid', '体块显示'],
+  ['node', 'struct.view.localAxes.node', '视图'],
+  ['frame', 'struct.view.localAxes.frame', '视图'],
+  ['surface', 'struct.view.localAxes.surface', '视图'],
+  ['solid', 'struct.view.localAxes.solid', '视图'],
 ]
 
 const ALL_LOCAL_AXIS_IDS = OBJECT_COMMANDS.map(([, id]) => id)
@@ -454,6 +454,8 @@ try {
 
   /* ═══════════ B. 独立开关 + 批次 ═══════════ */
   // 节点：打开 → 只建节点批次。
+  await selectTab('nodes')
+  await selectTab('nodes')
   await clickCommand('struct.view.localAxes.node')
   expect((await readStore()).showNodeLocalAxes === true, 'B1 打开节点局部轴写 store')
   expect((await pressed('struct.view.localAxes.node')) === true, 'B1 节点按钮勾选')
@@ -484,6 +486,7 @@ try {
   )
   expect(orthonormalRightHanded(nodeSample.u, nodeSample.v, nodeSample.w), 'B2 节点 u/v/w 右手单位正交基')
   // 关闭节点 → 批次消失。
+  await selectTab('nodes')
   await clickCommand('struct.view.localAxes.node')
   diag = await waitDiagnostics('关闭节点局部轴', (data) => data.categories.node.drawCalls === 0)
   expect((await readStore()).showNodeLocalAxes === false, 'B3 关闭节点局部轴写 store')
@@ -491,6 +494,7 @@ try {
   expect(diag.totalDrawCalls === 0, 'B3 关闭后全场景 0 个局部轴批次')
 
   // 框架：1000+ 根仍一个批次。
+  await selectTab('frames')
   await clickCommand('struct.view.localAxes.frame')
   diag = await waitDiagnostics('框架局部轴批次', (data) => data.categories.frame.drawCalls === 1)
   expect(diag.categories.frame.count === expectedFrames, 'B4 框架批次 = 全部框架（含 1000 根附加柱）', `${diag.categories.frame.count}/${expectedFrames}`)
@@ -499,15 +503,18 @@ try {
   expect(diag.categories.node.drawCalls === 0 && diag.categories.surface.drawCalls === 0 && diag.categories.solid.drawCalls === 0, 'B4 框架开关不影响其它三类')
 
   // 面 / 体块：各一个批次，各自独立。
+  await selectTab('surfaces')
   await clickCommand('struct.view.localAxes.surface')
   diag = await waitDiagnostics('面局部轴批次', (data) => data.categories.surface.drawCalls === 1)
   expect(diag.categories.surface.count === expectedSurfaces, 'B5 面批次 = 全部面', `${diag.categories.surface.count}/${expectedSurfaces}`)
   expect(diag.categories.frame.drawCalls === 1 && diag.categories.surface.drawCalls === 1, 'B5 面与框架可同时开')
+  await selectTab('solids')
   await clickCommand('struct.view.localAxes.solid')
   diag = await waitDiagnostics('体块局部轴批次', (data) => data.categories.solid.drawCalls === 1)
   expect(diag.categories.solid.count === expectedSolids, 'B6 体块批次 = 全部体块', `${diag.categories.solid.count}/${expectedSolids}`)
   expect(diag.totalDrawCalls === 3, 'B6 三类同时开 = 3 个 draw call', String(diag.totalDrawCalls))
   // 再打开节点 → 四个批次。
+  await selectTab('nodes')
   await clickCommand('struct.view.localAxes.node')
   diag = await waitDiagnostics('四类局部轴同时开', (data) => data.totalDrawCalls === 4)
   expect(diag.totalDrawCalls === 4, 'B7 四类同时开 = 4 个 draw call（不是逐对象）', String(diag.totalDrawCalls))

@@ -391,21 +391,21 @@ try {
   await selectTab('links')
   const linkGroups = await groupLabels('links')
   expect(
-    JSON.stringify(nodesGroups) === JSON.stringify(['节点与支座', '节点']),
+    JSON.stringify(nodesGroups) === JSON.stringify(['节点与支座', '节点', '视图']),
     '2.1 节点页签：建模节点组 + 指定节点组',
     nodesGroups.join(' / '),
   )
   expect(
-    JSON.stringify(frameGroups) === JSON.stringify(['截面', '绘制', '指定']),
+    JSON.stringify(frameGroups) === JSON.stringify(['截面', '绘制', '指定', '视图']),
     '2.2 框架页签组顺序：截面 → 绘制 → 指定',
     frameGroups.join(' / '),
   )
   expect(
-    JSON.stringify(surfaceGroups) === JSON.stringify(['截面', '绘制', '指定']),
+    JSON.stringify(surfaceGroups) === JSON.stringify(['截面', '绘制', '指定', '视图']),
     '2.3 面页签组顺序：截面 → 绘制 → 指定',
     surfaceGroups.join(' / '),
   )
-  expect(JSON.stringify(solidGroups) === JSON.stringify(['指定']), '2.4 体块页签只有「指定」组', solidGroups.join(' / '))
+  expect(JSON.stringify(solidGroups) === JSON.stringify(['指定', '视图']), '2.4 体块页签只有「指定」组', solidGroups.join(' / '))
   expect(JSON.stringify(linkGroups) === JSON.stringify(['绘制', '指定']), '2.5 连接页签：绘制 → 指定', linkGroups.join(' / '))
 
   const panelIds = {}

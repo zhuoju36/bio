@@ -306,16 +306,13 @@ try {
   const viewGroups = await groupLabels('view')
   expect(
     JSON.stringify(viewGroups) ===
-      JSON.stringify(['显示', '着色', '视图', '点显示', '框架显示', '面显示', '体块显示']),
+      JSON.stringify(['显示', '着色', '视图']),
     'P313-04/05 视图页组顺序',
     viewGroups.join(' / '),
   )
-  expect(
-    viewGroups.indexOf('点显示') >= 0 &&
-      viewGroups.indexOf('框架显示') >= 0 &&
-      viewGroups.indexOf('面显示') > viewGroups.indexOf('框架显示'),
-    'P313-04 点显示 / 框架显示在面显示之前',
-  )
+  for (const tabId of ['nodes', 'frames', 'surfaces', 'solids']) {
+    expect((await groupLabels(tabId)).includes('视图'), `P313-04 ${tabId} 页有「视图」组`)
+  }
   expect((await commandCount('struct.view.display-mode')) === 0, 'P313-05 显示组不再有点线/实体开关')
   expect((await commandCount('struct.view.frame.wire')) === 1, '框架显示：线')
   expect((await commandCount('struct.view.frame.solid')) === 1, '框架显示：实体')
@@ -331,7 +328,8 @@ try {
     expect((await commandCount(id)) === 1, `P313-05 着色按钮 ${id.split('.').at(-1)} 存在`)
   }
 
-  // 点显示真正写 store.showNodes
+  // 点显示真正写 store.showNodes（P362 起在节点页签）
+  await selectTab('nodes')
   await command('struct.view.points.hide').click()
   await waitUntil(async () => (await readStore()).showNodes === false, '点隐藏写 store')
   expect((await readStore()).showNodes === false, 'P313-04 点显示「隐藏」真的生效')
@@ -340,6 +338,7 @@ try {
   expect((await readStore()).showNodes === true, 'P313-04 点显示「显示」真的生效')
 
   // 框架显示真正写 displayMode（含隐藏）
+  await selectTab('frames')
   await command('struct.view.frame.hidden').click()
   await waitUntil(async () => (await readStore()).displayMode === 'hidden', '框架隐藏写 store')
   expect((await readStore()).displayMode === 'hidden', 'P313-04 框架显示「隐藏」真的生效')
@@ -350,7 +349,8 @@ try {
   await waitUntil(async () => (await readStore()).displayMode === 'wire', '框架线写 store')
   expect((await readStore()).displayMode === 'wire', 'P313-04 框架显示「线」真的生效')
 
-  // 着色四模式
+  // 着色四模式（仍在视图页签）
+  await selectTab('view')
   await command('struct.view.color.material').click()
   await waitUntil(async () => (await readStore()).colorMode === 'material', '按材料着色')
   expect((await readStore()).colorMode === 'material', 'P313-05 按材料着色生效')
