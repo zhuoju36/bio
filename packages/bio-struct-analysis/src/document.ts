@@ -78,6 +78,17 @@ export const FORMAT_VERSION = 6
  */
 export const READABLE_FORMAT_VERSIONS = [4, 5, 6] as const
 
+/**
+ * v7 格式版本（Phase 1 **只新增**契约，不改写 {@link FORMAT_VERSION}）。
+ *
+ * v7 把结点提升为一等实体（`joints`，见 {@link ProjectDocumentV7}）：构件只存
+ * 拓扑（`joints` 引用），支座 / 结点荷载锚 joint，编组存 `jointIds`。
+ * 本分支只提供**类型 + 校验 + v6→v7 迁移 + v6 只读视图**；
+ * `ProjectDocument` / `StructModelStore` / 派生层仍按 v6 工作，写出一律 v6。
+ * 切换写入版本是 Phase 2 的事，不在本文件里偷跑。
+ */
+export const FORMAT_VERSION_V7 = 7
+
 /** 普通对象守卫（外部文档 / 磁盘 JSON 运行时不可信）。 */
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -4669,4 +4680,307 @@ export function allocateEntityId(document: Pick<ProjectDocument, 'nextId'>): IdA
     throw new Error(`文档的 id 计数器非法: ${String(id)}`)
   }
   return { id, nextId: id + 1 }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * v7 契约：joints 一等实体（Phase 1 只增不改）
+ *
+ * 目标形状见 `docs/schema-v3-joints-refactor-plan.md` §3。本段**不修改**
+ * 上面的 v6 类型：`ProjectDocument` / `DocumentMember` / `Support` / `Group`
+ * 仍是当前仓库、派生层与测试的输入。v7 只作为下一阶段的契约与迁移目标存在。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/**
+ * v7 的**结点**：唯一几何来源。
+ *
+ * v6 的结点是派生产物（构件控制点按 {@link nodeKey} 合并），文档里没有身份；
+ * v7 把它提升为一等实体后，构件只存拓扑、支座 / 结点荷载 / 编组都引用它，
+ * `0.30000000000000004` 与 `0.3` 不再需要每处各写一遍容差比较。
+ *
+ * `id` 与**派生结点编号**同序（迁移按派生遍历顺序分配，见
+ * `migrateV6ToV7`），这样"文档 joint id == 结果结点编号"成为可依赖的不变量。
+ */
+export interface Joint {
+  /** 结点编号，文档内唯一，删除不复用（独立水位线 {@link ProjectDocumentV7.nextJointId}）。 */
+  readonly id: number
+  /** 唯一几何来源（米）。 */
+  readonly coords: Point3
+  /** 可选名称，只用于显示与溯源，不参与计算。 */
+  readonly name?: string
+}
+
+/**
+ * v7 的构件种类：在 v6 的 frame / surface / solid 之外把 Link 并入 `members`。
+ *
+ * v6 里 Link 是独立实体（{@link DocumentLink}），因为它"不是构件"（没有截面、
+ * 材料、自重）。v7 把几何统一收进 `joints` 后，Link 与其它构件只剩"拓扑 +
+ * 属性"这一共同形态，单独一个实体数组只会让"所有几何引用的校验"多一条路径；
+ * 因此 v7 用 `kind: 'link'` 表达它，`stiffness` 是它独有的属性字段。
+ */
+export const MEMBER_KINDS_V7 = ['frame', 'surface', 'solid', 'link'] as const
+
+export type MemberKindV7 = (typeof MEMBER_KINDS_V7)[number]
+
+/**
+ * 每种构件允许的 joint 个数。
+ *
+ * 与 v6 的几何字段一一对应：frame `points` 2 个；surface `corners` 3 / 4 个；
+ * solid `vertices` 4（tet4）/ 8（hex8），**6 是计划 §3 预留的楔形顶点数**
+ * （当前派生层尚未接通，见 `SOLID_VERTEX_COUNTS`）；link `positions` 2 个。
+ *
+ * 写成一张表而不是散落在校验器 / 迁移 / 视图里的三元表达式：个数漂移会变成
+ * "校验说 4 点、视图按 8 点投影"这种两侧都自洽、合起来错的结果。
+ */
+export const MEMBER_JOINT_COUNTS_V7: Readonly<Record<MemberKindV7, readonly number[]>> = {
+  frame: [2],
+  surface: [3, 4],
+  solid: [4, 6, 8],
+  link: [2],
+}
+
+/** 运行时值是否是 v7 构件种类（外部文档 / 迁移输入不可信）。 */
+export function isMemberKindV7(value: unknown): value is MemberKindV7 {
+  return typeof value === 'string' && (MEMBER_KINDS_V7 as readonly string[]).includes(value)
+}
+
+/** 某种构件允许的 joint 个数（**引用同一张表**，不在调用点各写一份）。 */
+export function memberJointCountsOf(kind: MemberKindV7): readonly number[] {
+  return MEMBER_JOINT_COUNTS_V7[kind]
+}
+
+/** 该构件种类的 joint 个数是否合法。 */
+export function isMemberJointCountValid(kind: MemberKindV7, count: number): boolean {
+  return (MEMBER_JOINT_COUNTS_V7[kind] as readonly number[]).includes(count)
+}
+
+/**
+ * v7 的构件：只存**拓扑引用**与属性，几何全部来自 {@link ProjectDocumentV7.joints}。
+ *
+ * 与 v6 {@link DocumentMember} 的差别只有三处：
+ *  - `points` / `corners` / `vertices` 删除，改为 `joints`（顺序沿用原字段顺序）；
+ *  - frame 增加 `interiorJoints`（T 形 / 中段交点，见 §3.1）；
+ *  - `kind` 增加 `link`，用 `stiffness` 表达两结点之间的 6 个对角刚度。
+ *
+ * 其余属性字段（`sectionId` / `materialId` / `beta` / `offsets` / `releases` /
+ * `segments` / `taper` / `surface` / `plasticHinge` / `groupIds`）原样保留：
+ * 它们描述的是"构件是什么"，与坐标系如何存储无关。
+ */
+export interface DocumentMemberV7 {
+  /** 构件编号，文档内唯一，删除不复用（水位线 {@link ProjectDocumentV7.nextId}）。 */
+  readonly id: number
+  readonly kind: MemberKindV7
+  readonly name?: string
+  /**
+   * 构件结点的**有序**引用（见 {@link MEMBER_JOINT_COUNTS_V7}）。
+   *
+   * 顺序就是原 v6 字段的顺序：frame 是 `points`（i→j）；surface 是 `corners`
+   * 的周边顺序（三角面 3 / 四角面 4，**不新增绕向规则**，§7.0 D2）；
+   * solid 是 `vertices`（4 → tet4、8 → hex8，顺序即内核结点顺序）；
+   * link 是 `positions`（`[0]` = master、`[1]` = slave，与
+   * {@link DocumentRigidLink.positions} 同序）。
+   */
+  readonly joints: readonly number[]
+  /**
+   * 落在构件直线段**内部**的连接点（只对 frame 有意义）：
+   * T 形接头、中段交叉点，按沿杆顺序（i → j）保存。
+   *
+   * 文档层**不把被穿过的构件拆成两根**：工程对象的身份（截面赋值、构件级结果
+   * 包络、设计验算、构件荷载）仍作用在这一根构件上。派生时把每个内部连接点
+   * 投影成参数 t，与 `segments` 的等分点一起切分单元（`memberToElements`
+   * 一对多已支持）。约束（校验器负责）：
+   *  - 引用的 joint 必须存在，且落在 `joints[0]`→`joints[1]` 的直线段上
+   *    （容差 1 µm，`member-interior-joint-not-on-member`）；
+   *  - 不得与端点重合（否则等于把构件缩成 0 长度）；
+   *  - 必须按 t 严格递增保存，确定性迁移 / 撤销比较才能成立。
+   */
+  readonly interiorJoints?: readonly number[]
+  /** 面的刚度行为；只有 `kind: 'surface'` 允许出现。 */
+  readonly surface?: DocumentMemberSurface
+  /** 截面定义 id（link 不用）。 */
+  readonly sectionId?: number
+  /** 材料定义 id（link 不用）。 */
+  readonly materialId?: number
+  /**
+   * Link 的两结点之间 6 个对角刚度（**全局坐标**，N/m / N·m/rad）；
+   * 只有 `kind: 'link'` 允许出现，语义与 {@link DocumentLink.stiffness} 相同。
+   */
+  readonly stiffness?: SixDof
+  readonly groupIds?: readonly number[]
+  readonly taper?: MemberTaper
+  readonly taperSegments?: number
+  readonly segments?: number
+  readonly beta?: number
+  readonly offsets?: MemberEndOffsets
+  readonly releases?: DocumentMemberReleases
+  readonly plasticHinge?: DocumentPlasticHinge
+}
+
+/**
+ * v7 支座：锚在 **joint** 上。
+ *
+ * v6 的 `SupportTarget = {kind:'member-end', member, end}` 是"没有结点实体"的
+ * 妥协（语义等价于结点锚点，见该类型注释）。v7 有了 joint 就直接引用，省掉
+ * "多根构件共享端点时该锚哪个 member/end"的规范化规则。
+ *
+ * `fixed` / `springs` / `settlement` / `axes` 全部保留：它们是支座的力学语义，
+ * 与锚点怎么表示无关。
+ */
+export interface SupportV7 {
+  readonly id: number
+  /** 锚定的 joint id。 */
+  readonly joint: number
+  readonly preset: SupportPreset
+  readonly fixed?: number
+  readonly springs?: SixDof
+  readonly settlement?: SixDof
+  readonly axes?: SupportAxes
+}
+
+/**
+ * v7 荷载锚点的**预留**联合。
+ *
+ * 当前实现只使用 `{kind:'joint'}`：直线构件的结点锚点足够表达全部现有荷载。
+ * `{kind:'member', t}` 是给将来的 NURBS / 折线构件预留的（构件上的参数位置，
+ * `t = 0` 是 i 端、`t = 1` 是 j 端）；**本阶段不实现它的派生语义**，任何一层
+ * 都不应接受它作为已接通的能力。类型先留在这里，是为了避免将来加分支时
+ * 把 `LoadV7` 的每个成员再改一遍。
+ */
+export type LoadAnchorV7 =
+  | { readonly kind: 'joint'; readonly joint: number }
+  | { readonly kind: 'member'; readonly member: number; readonly t: number }
+
+/** v7 结点荷载：锚 joint（v6 的 `member + end` 已迁移成 joint）。 */
+export interface NodalLoadV7 {
+  readonly kind: 'nodal'
+  /** 施加所在的 joint id。 */
+  readonly joint: number
+  readonly components?: NodalLoadComponents
+  readonly direction?: 'gravity'
+  readonly q?: number
+}
+
+/** v7 强制节点位移：锚 joint（语义同 {@link DisplacementLoad}）。 */
+export interface DisplacementLoadV7 {
+  readonly kind: 'displacement'
+  readonly joint: number
+  readonly components: DisplacementLoad['components']
+}
+
+/** v7 线荷载：仍锚构件（几何在构件上，锚点不需要拆到 joint）。 */
+export type LineLoadV7 = LineLoad
+/** v7 面荷载：仍锚构件。 */
+export type SurfaceLoadV7 = SurfaceLoad
+/** v7 实体面压力：仍锚构件（面编号本身带方向）。 */
+export type FacePressureLoadV7 = FacePressureLoad
+/** v7 温度荷载：仍锚构件（约束应变作用在单元上）。 */
+export type TemperatureLoadV7 = TemperatureLoad
+/** v7 应变荷载：仍锚构件。 */
+export type StrainLoadV7 = StrainLoad
+
+/** v7 荷载条目联合。 */
+export type LoadV7 =
+  | NodalLoadV7
+  | LineLoadV7
+  | SurfaceLoadV7
+  | FacePressureLoadV7
+  | TemperatureLoadV7
+  | StrainLoadV7
+  | DisplacementLoadV7
+
+/** v7 荷载样式：荷载条目的锚点换成 v7 形状，其余字段与 v6 相同。 */
+export interface LoadPatternV7 {
+  readonly id: number
+  readonly name: string
+  readonly kind: LoadCaseKind
+  readonly selfWeightMultiplier?: number
+  readonly loads: readonly LoadV7[]
+}
+
+/**
+ * v7 分组：节点成员从**坐标**（`nodeRefs`）改为 **joint id**（`jointIds`）。
+ *
+ * v6 只能按坐标引用节点，因为结点没有持久身份；坐标必须量化后存盘，几何一改
+ * 就可能悬空。v7 有 joint 实体后，成员关系就是 id 集合，与其他成员关系同构。
+ */
+export interface GroupV7 {
+  readonly id: number
+  readonly kind: string
+  readonly name: string
+  readonly parentId?: number
+  readonly order?: number
+  readonly membership?: GroupMembership
+  /**
+   * 组的节点成员（joint id）。规范化要求：去重、**升序**、引用必须存在；
+   * 空数组合并成省略字段。
+   */
+  readonly jointIds?: readonly number[]
+  readonly attributes: Readonly<Record<string, JsonValue>>
+}
+
+/**
+ * v7 刚性连接：两端从**坐标**改为 joint id。
+ *
+ * v6 的 rigid link 按坐标锚到已派生结点上；v7 有 joint 实体后直接引用。
+ * `master` / `slave` 的顺序语义与 {@link DocumentRigidLink.positions} 相同
+ * （master = 被依附端，slave = 被绑定端）。
+ */
+export interface DocumentRigidLinkV7 {
+  readonly id: number
+  readonly name?: string
+  /** 被依附端（master）的 joint id。 */
+  readonly master: number
+  /** 被绑定端（slave）的 joint id。 */
+  readonly slave: number
+  /** 6 位自由度掩码（bit0 = uX … bit5 = θZ），1–63；省略 = 默认。 */
+  readonly dofs?: number
+}
+
+/**
+ * **v7 结构项目文档**：joints 一等实体。
+ *
+ * 与 v6 {@link ProjectDocument} 的差异（见计划 §3）：
+ *  - 新增 `joints` 与独立水位线 `nextJointId`（v6 `nextId` 继续给构件 / 支座 /
+ *    连接 / 组 / 截面 / 材料 / 荷载样式等发号，§7.0 D1）；
+ *  - `members[].points / corners / vertices` 删除，改为 `joints`；
+ *  - `supports[].target` 删除，改为 `joint`；
+ *  - `groups[].nodeRefs` 删除，改为 `jointIds`；
+ *  - `isolatedNodes` 取消：**没有被任何构件引用的 joint 就是孤立结点**；
+ *  - v6 的 `links` 并入 `members`（`kind: 'link'`）。
+ *
+ * 字段的物理含义、单位与约束直接沿用 v6（同一份 ADR-0017/0028/0045），
+ * 这里不重复抄写；将来 Phase 2 切换写入时，`ProjectDocument` 与本类型合一。
+ */
+export interface ProjectDocumentV7 {
+  readonly formatVersion: typeof FORMAT_VERSION_V7
+  readonly guid: Guid
+  readonly name: string
+  readonly units: 'SI'
+  readonly conventions: string
+  readonly specializations: readonly string[]
+  readonly codes: readonly string[]
+  /** 构件 / 支座 / 连接 / 组 / 截面 / 材料 / 荷载样式等的下一个可用 id（v6 口径）。 */
+  readonly nextId: number
+  /**
+   * 下一个可用 **joint** id（独立水位线，§7.0 D1）。
+   *
+   * 与 `nextId` 分开的理由：结点是几何实体，增删几何不应消耗构件编号；
+   * 两者合用会让"移动一个结点"推高构件编号，外部引用与结果绑定无谓变化。
+   */
+  readonly nextJointId: number
+  readonly joints: readonly Joint[]
+  readonly members: readonly DocumentMemberV7[]
+  readonly frameSections: readonly FrameSectionDef[]
+  readonly surfaceSections: readonly SurfaceSectionDef[]
+  readonly materials: readonly MaterialDef[]
+  readonly groups: readonly GroupV7[]
+  readonly supports: readonly SupportV7[]
+  /** 刚性连接（可选；缺省 = 没有）。 */
+  readonly rigidLinks?: readonly DocumentRigidLinkV7[]
+  readonly patterns: readonly LoadPatternV7[]
+  readonly timeFunctions?: readonly TimeFunction[]
+  readonly massSources?: readonly MassSourceDef[]
+  readonly responseSpectra?: readonly ResponseSpectrumDef[]
+  readonly loadCases: readonly DocumentLoadCase[]
+  readonly loadCombinations: readonly DocumentLoadCombination[]
+  readonly analysisConfig: AnalysisConfig
 }
