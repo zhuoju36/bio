@@ -138,6 +138,7 @@ import {
   formatLength,
   isConfirming,
   moveDrawCursor,
+  resolveMemberEnd,
   snapDrawPoint,
   surfaceDrawPreview,
   surfacePointLimit,
@@ -5753,11 +5754,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     memberSection.style.cssText = INPUT_STYLE
     const memberMaterial = document.createElement('select')
     memberMaterial.style.cssText = INPUT_STYLE
+    /**
+     * 用户是否**真的编辑过**长度输入框。
+     *
+     * 必须单独记：长度框预填 `length.toFixed(3)`（毫米级显示），只要提交时
+     * 一律按该字符串重算终点，吸附到既有结点的终点就会被毫米级舍入推离
+     * 1e-6 m 的派生结点容差，画完变成"多出一个重合结点、支座不继承"。
+     * `input` 事件只由用户输入触发，程序化 `.value =` 不会触发。
+     */
+    let memberLengthEdited = false
     const memberLength = document.createElement('input')
     memberLength.type = 'number'
     memberLength.step = '0.001'
     memberLength.min = '0'
     memberLength.style.cssText = INPUT_STYLE
+    memberLength.addEventListener('input', () => {
+      memberLengthEdited = true
+    })
     const memberHint = document.createElement('div')
     memberHint.style.cssText = 'margin:6px 0 0;color:#7d8b9a;font-size:11px;'
     const memberError = makeErrorBox()
@@ -5796,6 +5809,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 打开构件参数对话框（两点已确定，长度可在确认前修改）。 */
     const openMemberDialog = (start, end) => {
       pendingMember = { start: [...start], end: [...end] }
+      memberLengthEdited = false
       const document = store.document
       if (document === null) {
         applyDrawState(failDraw(drawState, t('struct.viewport.member.no-document')))
@@ -5819,28 +5833,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       memberLength.focus?.()
     }
 
-    /** 用输入的长度沿起点→终点方向重算终点（长度可改是任务要求）。 */
+    /**
+     * 终点的最终值：没编辑长度就**原样用吸附端点**（保住既有结点复用），
+     * 编辑过才沿方向重算。决策与容差在纯函数 `resolveMemberEnd` 里（可单测）。
+     */
     const memberEndFromLength = () => {
       if (pendingMember === null) return undefined
-      const raw = Number(memberLength.value)
-      if (!Number.isFinite(raw) || raw <= 0) {
-        return { error: t('struct.viewport.member.length-positive') }
-      }
-      const { start, end } = pendingMember
-      const direction = [
-        end[0] - start[0],
-        end[1] - start[1],
-        end[2] - start[2],
-      ]
-      const current = Math.hypot(...direction)
-      if (!(current > 1e-6)) return { error: t('struct.viewport.member.zero-length') }
-      const unit = direction.map((value) => value / current)
-      const next = [
-        start[0] + unit[0] * raw,
-        start[1] + unit[1] * raw,
-        start[2] + unit[2] * raw,
-      ]
-      return { point: next }
+      return resolveMemberEnd({
+        start: pendingMember.start,
+        end: pendingMember.end,
+        length: memberLength.value,
+        edited: memberLengthEdited,
+      })
     }
 
     const submitMember = async () => {
