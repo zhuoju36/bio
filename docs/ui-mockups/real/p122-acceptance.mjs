@@ -32,6 +32,7 @@ import { dirname, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { toV6View } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -251,7 +252,7 @@ function membraneDocument() {
 async function snapshotOf(model) {
   const moduleUrl = pathToFileURL(resolve(REPO, 'packages/bio-struct-model/dist/index.js')).href
   const { StructModelStore } = await import(moduleUrl)
-  return new StructModelStore(model).snapshot()
+  return new StructModelStore(model).documentV7()
 }
 
 /* ─────────────────────── 服务 / 浏览器 ─────────────────────── */
@@ -367,7 +368,7 @@ try {
     ['membrane', membrane],
   ]) {
     expect(
-      document.formatVersion === 6 && Array.isArray(document.members) && document.members.length >= 2,
+      document.formatVersion === 7 && Array.isArray(document.members) && document.members.length >= 2,
       `夹具：${label} 是 v6 且含 ≥2 构件`,
       `formatVersion=${String(document.formatVersion)}，members=${String(document.members?.length)}`,
     )
@@ -380,12 +381,13 @@ try {
   /* ───────────── 1. API 数值对拍 ───────────── */
   const tiltLinearSolve = await postJson('/api/solve', {
     workspace: 'verify-tilted-linear',
-    document: tiltedLinear,
+    // `/api/solve` 的 document 入参仍是 v6 视图；夹具是 v7，投影后求解。
+    document: toV6View(tiltedLinear),
   })
   expect(tiltLinearSolve.status === 200, '真机：倾斜板条线性静力求解成功', tiltLinearSolve.text.slice(0, 180))
   const flatLinearSolve = await postJson('/api/solve', {
     workspace: 'verify-flat-linear',
-    document: flatLinear,
+    document: toV6View(flatLinear),
   })
   expect(flatLinearSolve.status === 200, '真机：水平参照线性静力求解成功', flatLinearSolve.text.slice(0, 180))
   const tiltCase = (tiltLinearSolve.json?.cases ?? []).find((item) => item.name === '恒载')
@@ -432,11 +434,11 @@ try {
 
   const tiltedModalSolve = await postJson('/api/solve', {
     workspace: 'verify-tilted-modal',
-    document: tiltedModal,
+    document: toV6View(tiltedModal),
   })
   const flatModalSolve = await postJson('/api/solve', {
     workspace: 'verify-flat-modal',
-    document: flatModal,
+    document: toV6View(flatModal),
   })
   expect(tiltedModalSolve.status === 200, '真机：倾斜板条模态求解成功', tiltedModalSolve.text.slice(0, 180))
   const tiltedFreqs = tiltedModalSolve.json?.modal?.frequencies ?? []
@@ -461,7 +463,7 @@ try {
 
   const nonlinearSolve = await postJson('/api/solve', {
     workspace: 'verify-nonlinear',
-    document: tiltedNonlinear,
+    document: toV6View(tiltedNonlinear),
   })
   expect(nonlinearSolve.status === 200, '真机：共旋板条非线性静力求解成功', nonlinearSolve.text.slice(0, 220))
   const nonlinearCase = (nonlinearSolve.json?.cases ?? []).find((item) => item.name === '非线性')
@@ -488,7 +490,7 @@ try {
 
   const membraneSolve = await postJson('/api/solve', {
     workspace: 'verify-membrane',
-    document: membrane,
+    document: toV6View(membrane),
   })
   expect(membraneSolve.status === 200, '真机：纯膜均匀升温求解成功', membraneSolve.text.slice(0, 200))
   const membraneCase = (membraneSolve.json?.cases ?? []).find((item) => item.name === '温度')
@@ -554,9 +556,9 @@ try {
   async function waitForTree(timeout = 120_000) {
     await page.waitForFunction(
       () => {
-        const headers = document.querySelectorAll('[data-group-header]')
-        const hud = document.querySelector('.bio-viewport-hud')
-        return headers.length > 0 && hud !== null && !hud.textContent.includes('正在加载模型')
+        // P160 删除了左上 `.bio-viewport-hud`：等模型树出组头即可，
+        // 再用固定等待让视口完成首帧（不再依赖 HUD 文案）。
+        return document.querySelectorAll('[data-group-header]').length > 0
       },
       null,
       { timeout, polling: 100 },

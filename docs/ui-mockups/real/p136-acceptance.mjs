@@ -26,6 +26,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { v6BaseOf, v7FromV6, withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -125,7 +126,8 @@ async function api(path, options = {}) {
 }
 
 const stateDocument = async () => (await api('api/struct/state')).body
-const membersOf = (state) => state?.document?.members ?? []
+// `/api/struct/state.document` 是 v7；断言仍按 v6 的 points 读几何。
+const membersOf = (state) => withV6Geometry(state?.document)?.members ?? []
 const memberOf = (state, id) => membersOf(state).find((member) => Number(member?.id) === id)
 const patternsOf = (state) => state?.document?.patterns ?? []
 const patternOf = (state, id) => patternsOf(state).find((pattern) => Number(pattern?.id) === id)
@@ -182,7 +184,8 @@ async function closeDialog(page) {
  * 打点位置 0.4L = 2.4 m：数值不是整数倍，能区分"按比例插值"和"凭感觉取中间"。
  */
 function buildBeamFixture(base) {
-  const document = structuredClone(base)
+  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
+  const document = v6BaseOf(base)
   const beam = document.members.find((member) => member.id === 2) ?? document.members[0]
   document.name = '跨内集中力验收'
   document.nextId = 500
@@ -252,7 +255,7 @@ function buildBeamFixture(base) {
   ]
   document.loadCombinations = []
   document.isolatedNodes = undefined
-  return document
+  return v7FromV6(document)
 }
 
 /* ───────────────────────────── 主流程 ───────────────────────────── */

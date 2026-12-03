@@ -1,6 +1,6 @@
-演示服务 PID=1018704（端口 5450，数据 /tmp/p304-struct-data）
-SERVER BiO 最小 UI 已启动: http://127.0.0.1:5450
-演示服务已启动：http://127.0.0.1:5450/
+演示服务 PID=2544728（端口 5392，数据 /tmp/p304-struct-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5392
+演示服务已启动：http://127.0.0.1:5392/
 PASS 演示服务启动
 PASS 夹具：4 根框架 + 1 块面构件：5
 PASS 夹具：6 条荷载样式：6
@@ -19,8 +19,8 @@ PASS 「还原视图」tooltip 带快捷键 F4：还原视图（F4）
 PASS 「还原视图」按钮文案：还原视图
 PASS 荷载页出现独立「显示荷载」组
 PASS 组名 = 显示荷载：显示荷载
-PASS 组内 3 个开关 + 工况 / 方向两个下拉：struct.load.display.point,struct.load.display.frame,struct.load.display.surface,struct.load.display.case,struct.load.display.direction
-PASS 三个按钮文案 = 显示点 / 框架 / 面荷载：显示点荷载|显示框架荷载|显示面荷载|恒载 · 工况|全部方向（当前荷载方向）
+PASS 组内 3 个开关 + 工况 / 方向两个下拉：struct.load.display.case,struct.load.display.point,struct.load.display.frame,struct.load.display.surface,struct.load.display.direction
+PASS 三个按钮文案 = 显示点 / 框架 / 面荷载：恒载 · 工况|显示点荷载|显示框架荷载|显示面荷载|全部方向
 PASS 初始三类荷载都不画：{"point":0,"frame":0,"surface":0,"gravity":0}
 PASS 未选工况时显示层回落到文档第一条工况：恒载
 PASS 点「显示点荷载」写入 store
@@ -69,7 +69,7 @@ PASS j 端偏移：实体端点 = 节点 + [0,0.2,0]：[8,0.2,4]
 PASS 派生 sectionId 失效时回退文档 sectionId：H 仍是 12 点轮廓：{"shape":"h","xy":12}
 PASS 文档 sectionId 也失效时回退**截面名**：H 仍是 12 点轮廓（不是外接盒）：{"shape":"h","xy":12}
 PASS 回退路径不产生"截面非法"降级：0
-PASS 实体截面截图已生成（>50 KB）：171904
+PASS 实体截面截图已生成（>50 KB）：188939
 PASS 脏视图：变形 + 荷载 + 隐藏 + 附加信息齐全
 PASS 脏视图：1 根构件被隐藏
 PASS 点「还原视图」回到原始模型（resultView=none）
@@ -85,18 +85,18 @@ PASS 还原视图 fit all：相机 target 落在模型包围盒中心：{"target
 PASS F4 快捷键执行同一「还原视图」
 PASS F4 清除隐藏构件
 PASS F4 给出「已还原视图」回执：已还原视图：只剩原始结构
-PASS 窄屏（900px）：荷载页按钮组超出内容区、可横滚：{"clientWidth":900,"scrollWidth":920}
+PASS 窄屏（900px）：荷载页按钮组超出内容区、可横滚：{"clientWidth":900,"scrollWidth":1127}
 PASS 窄屏：五个「显示荷载」按钮都能滚到视口内：5/5
 PASS 窄屏：滚到按钮后仍可点击生效
 PASS 触屏：按钮 touch-action = manipulation（长按可滚动、不双击缩放）：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
 PASS 触屏：功能区禁止文本选中（长按不选字）：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
 PASS 触屏：样式表禁用长按 callout 菜单：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
-PASS 520px：选项卡条可横滚（页签不再被裁掉）：{"clientWidth":520,"scrollWidth":569,"overflowX":"auto","collapseVisible":true}
-PASS 520px：折叠按钮钉在视口内：{"clientWidth":520,"scrollWidth":569,"overflowX":"auto","collapseVisible":true}
-PASS 520px：滚到「视图」后「还原视图」完整落在视口内：{"x":231.5,"y":31,"width":56,"height":70}
-PASS 520px：荷载页横滚后「显示面荷载」仍可滚到视口内：{"x":265,"y":79,"width":122.5,"height":22}
-PASS 520px：滚到最右后最后一个页签完整可见：{"text":"钢结构","right":484.078125,"left":422.578125,"viewport":520}
-PASS 520px：最后一个页签是钢结构（P313 工具页已删除）：钢结构
+PASS 520px：选项卡条可横滚（页签不再被裁掉）：{"clientWidth":520,"scrollWidth":773,"overflowX":"auto","collapseVisible":true}
+PASS 520px：折叠按钮钉在视口内：{"clientWidth":520,"scrollWidth":773,"overflowX":"auto","collapseVisible":true}
+PASS 520px：滚到「视图」后「还原视图」完整落在视口内：{"x":85.5,"y":31,"width":56,"height":70}
+PASS 520px：荷载页横滚后「显示面荷载」仍可滚到视口内：{"x":390.5,"y":31,"width":110.5,"height":22}
+PASS 520px：滚到最右后最后一个页签完整可见：{"text":"混凝土","right":484.078125,"left":422.578125,"viewport":520}
+PASS 520px：最后一个页签是混凝土（工具页已删除）：混凝土
 PASS 0 pageerror：[]
 PASS 0 console error：[]
 

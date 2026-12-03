@@ -100,7 +100,7 @@ async function snapshot(members, sections, materials, loadCases, supports = SUPP
     supports,
     patterns: [PATTERN],
     loadCases,
-  }).snapshot()
+  }).documentV7()
 }
 
 async function solidDocument(loadCases = []) {
@@ -268,7 +268,7 @@ try {
   note(`演示服务已启动：${BASE}`)
 
   const document1 = await solidDocument()
-  expect(document1.formatVersion === 6, '夹具：StructModelStore 造出 v6 文档', `formatVersion=${document1.formatVersion}`)
+  expect(document1.formatVersion === 7, '夹具：StructModelStore 造出 v7 文档', `formatVersion=${document1.formatVersion}`)
   expect(document1.members.length === 2, '夹具：两个 8 顶点体块')
   expect(document1.loadCases.length === 0, '夹具：初始没有工况（工况经 UI 创建）')
   expect(document1.materials[0].fy === undefined, '夹具：材料初始未填 fy')
@@ -313,9 +313,9 @@ try {
   async function waitForTree(timeout = 120_000) {
     await page.waitForFunction(
       () => {
-        const headers = document.querySelectorAll('[data-group-header]')
-        const hud = document.querySelector('.bio-viewport-hud')
-        return headers.length > 0 && hud !== null && !hud.textContent.includes('正在加载模型')
+        // P160 删除了左上 `.bio-viewport-hud`：等模型树出组头即可，
+        // 再用固定等待让视口完成首帧（不再依赖 HUD 文案）。
+        return document.querySelectorAll('[data-group-header]').length > 0
       },
       null,
       { timeout, polling: 100 },
@@ -327,7 +327,9 @@ try {
     await waitForTree()
   }
   async function activateTab(label) {
-    await page.locator('[role="tab"]', { hasText: label }).first().click()
+    // P349：页签从 role=tab 改成 `.bio-shell-ribbon-tab`；定义 / 建模并入编辑。
+    const normalized = label === '定义' || label === '建模' ? '编辑' : label
+    await page.locator('.bio-shell-ribbon-tab', { hasText: normalized }).first().click()
     await page.waitForTimeout(250)
   }
   async function clickCommand(command) {
@@ -528,7 +530,8 @@ try {
   await closeDialog()
 
   /* ─────────── 2. 工况对话框：材料非线性 + 弧长 ─────────── */
-  await activateTab('定义')
+  // P349：工况定义入口在「荷载」页签。
+  await activateTab('荷载')
   await clickCommand('struct.define.case')
   await waitDialog('.case-dialog-root')
   await page.locator('.case-list-new').click()

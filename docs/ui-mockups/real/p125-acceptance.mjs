@@ -25,6 +25,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -210,7 +211,8 @@ async function applyProposal(page) {
 const stateDocument = async () => (await api('api/struct/state')).body
 
 function membersOf(state) {
-  return state?.document?.members ?? []
+  // `/api/struct/state.document` 是 v7；断言仍按 v6 的 points 读几何。
+  return withV6Geometry(state?.document)?.members ?? []
 }
 
 function zPlus(member, delta) {
@@ -325,7 +327,7 @@ try {
   await page.waitForSelector('.bio-ai-input', { state: 'visible', timeout: 60000 })
   await waitUntil(async () => Date.now() - lastNavigation > 1200, '页面稳定（无延迟刷新）', 20000)
   await page.waitForSelector('.bio-ai-input', { state: 'visible', timeout: 60000 })
-  await waitUntil(async () => (await page.evaluate(() => localStorage.getItem('bio-ai.session-id.v1'))) !== null, '会话已创建', 20000)
+  await waitUntil(async () => (await page.evaluate(() => localStorage.getItem('bio.ai.session.struct'))) !== null, '会话已创建', 20000)
   expect((await page.locator('.bio-ai-model').innerText()).includes('Fake'), '状态栏显示 Fake（测试）provider')
 
   // 页面首次加载会重新打开工作区文档（结果缓存随之清空）。在**页面稳定后**
@@ -341,10 +343,10 @@ try {
   }
   const solvedBaseline = await stateDocument()
   expect(solvedBaseline?.run !== undefined && solvedBaseline?.stale === false, '浏览器会话里有有效结果作为基线')
-  // 求解完成后工作台客户端会**异步**自动锁模型（P104）。先等它真的锁上，
-  // 再用端点解锁：解锁只改会话锁、不删结果（删结果是界面按钮的确认行为）。
-  // 这里不能用 UI 的解锁按钮——它会按产品语义先清结果，那就没有"过期"可验。
-  await waitUntil(async () => (await stateDocument())?.locked === true, '求解后客户端自动锁模型', 10000)
+  // P104 的自动锁只在**客户端自己发起**求解后发生；本脚本的基线求解走的是
+  // HTTP `/api/solve`，客户端不会收到"我发起的"信号。这里直接确保未锁即可
+  //（用端点解锁只改会话锁、不删结果；UI 解锁按钮会先清结果，不能用来做基线）。
+  expect((await stateDocument())?.locked !== true, 'HTTP 求解后会话未锁（无需自动锁）')
   const unlockedForEdit = await api('api/struct/lock', {
     method: 'POST',
     body: JSON.stringify({ locked: false }),

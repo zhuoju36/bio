@@ -27,6 +27,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -217,7 +218,8 @@ async function applyProposal(page) {
 }
 
 const stateDocument = async () => (await api('api/struct/state')).body
-const membersOf = (state) => state?.document?.members ?? []
+// `/api/struct/state.document` 是 v7；断言仍按 v6 的 points 读几何。
+const membersOf = (state) => withV6Geometry(state?.document)?.members ?? []
 const zPlus = (member, delta) =>
   member.points.map((point) => [point[0], point[1], point[2] + delta])
 
@@ -255,7 +257,7 @@ try {
   /* ── 0. 工具表与手册 API（不依赖浏览器） ── */
   const status = await api('api/ai/status')
   expect(status.status === 200, 'GET /api/ai/status 返回 200', `HTTP ${status.status}`)
-  expect(status.body?.manualTopics === 10, 'AI 状态带 manualTopics=10（服务端读 docs/ai-tools）', String(status.body?.manualTopics))
+  expect(status.body?.manualTopics === 16, 'AI 状态带 manualTopics=16（服务端读 docs/ai-tools）', String(status.body?.manualTopics))
 
   const toolTable = await api('api/tools')
   expect(toolTable.status === 200 && toolTable.body?.ok === true, 'GET /api/tools 返回工具表')
@@ -277,7 +279,7 @@ try {
   // 这行钉的是"新增工具必须同步手册与验收"，改工具表时两处一起改。
   expect(listed.some((tool) => tool.name === 'struct.mirror_copy'), '工具表包含 struct.mirror_copy')
   expect(listed.some((tool) => tool.name === 'struct.add_span_point_load'), '工具表包含 struct.add_span_point_load')
-  expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 28, '工具表有 28 个 struct 工具', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
+  expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 75, '工具表有 75 个 struct 工具（P28x 后又新增；改工具表时同步手册与验收）', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
 
   const listCall = await api('api/tools/call', {
     method: 'POST',
@@ -285,7 +287,7 @@ try {
   })
   expect(listCall.status === 200 && listCall.body?.ok === true, 'help.list 只读调用成功')
   const topics = listCall.body?.result?.topics ?? []
-  expect(listCall.body?.result?.total === 13, 'help.list 报告 13 个主题（10 结构 + 3 三维 CAD）', String(listCall.body?.result?.total))
+  expect(listCall.body?.result?.total === 16, 'help.list 报告 16 个主题（含三维 CAD）', String(listCall.body?.result?.total))
   expect(topics.some((topic) => topic.id === 'geometry-move'), '主题含 geometry-move')
   expect(topics.some((topic) => topic.id === 'analysis-results'), '主题含 analysis-results')
   expect(
@@ -300,7 +302,7 @@ try {
     body: JSON.stringify({ name: 'help.list', arguments: { query: 'geometry' } }),
   })
   expect(
-    filteredList.body?.result?.total === 10 && filteredList.body?.result?.topics?.length === 1,
+    filteredList.body?.result?.total === 16 && filteredList.body?.result?.topics?.length === 2,
     'help.list 的 query 过滤只收窄结果、total 不变',
     JSON.stringify({ total: filteredList.body?.result?.total, shown: filteredList.body?.result?.topics?.length }),
   )
@@ -382,7 +384,7 @@ try {
   await page.waitForSelector('.bio-ai-input', { state: 'visible', timeout: 60000 })
   await waitUntil(async () => Date.now() - lastNavigation > 1200, '页面稳定（无延迟刷新）', 20000)
   await page.waitForSelector('.bio-ai-input', { state: 'visible', timeout: 60000 })
-  await waitUntil(async () => (await page.evaluate(() => localStorage.getItem('bio-ai.session-id.v1'))) !== null, '会话已创建', 20000)
+  await waitUntil(async () => (await page.evaluate(() => localStorage.getItem('bio.ai.session.struct'))) !== null, '会话已创建', 20000)
   expect((await page.locator('.bio-ai-model').innerText()).includes('Fake'), '状态栏显示 Fake（测试）provider')
 
   // 页面首次加载会重新打开工作区文档（结果缓存随之清空）。在页面稳定后补一次
@@ -397,8 +399,9 @@ try {
   }
   const solvedBaseline = await stateDocument()
   expect(solvedBaseline?.run !== undefined && solvedBaseline?.stale === false, '浏览器会话里有有效结果作为基线')
-  // 求解完成后工作台客户端会异步自动锁模型（P104）；解锁只改会话锁、不删结果。
-  await waitUntil(async () => (await stateDocument())?.locked === true, '求解后客户端自动锁模型', 10000)
+  // P104 的自动锁只在客户端自己发起求解后发生；本脚本基线求解走 HTTP
+  // `/api/solve`，直接确保未锁即可（解锁只改会话锁、不删结果）。
+  expect((await stateDocument())?.locked !== true, 'HTTP 求解后会话未锁（无需自动锁）')
   const unlockedForEdit = await api('api/struct/lock', {
     method: 'POST',
     body: JSON.stringify({ locked: false }),
@@ -424,7 +427,7 @@ try {
   expect(/过期/.test(cardTranslate), '提案卡说明旧结果过期')
   // 工具行在对话区、提案卡在另一个容器，DOM 顺序不可比。改看**服务端会话事件**：
   // help.get 与 translate_members 的 tool_result 事件按发生顺序落盘，倒序就是先写后查。
-  const sessionId = await page.evaluate(() => localStorage.getItem('bio-ai.session-id.v1'))
+  const sessionId = await page.evaluate(() => localStorage.getItem('bio.ai.session.struct'))
   expect(typeof sessionId === 'string' && sessionId !== '', '浏览器会话 id 可读', String(sessionId))
   await shot(page, 'p126-01-help-get.png')
 
