@@ -87,8 +87,8 @@ export const workbenchMessages = {
     'workbench.group.material': '材料',
     'workbench.group.section': '截面',
     'workbench.group.assign': '指定',
-    'workbench.group.load-style': '荷载样式',
-    'workbench.group.cases-combos': '工况与组合',
+    // 荷载页「定义」组：荷载样式 / 工况 / 组合 / 生成组合同组，排在最前。
+    'workbench.group.load-definition': '定义',
     'workbench.group.generate': '轴网',
     'workbench.group.apply': '施加',
     'workbench.group.nodal': '节点荷载',
@@ -3089,8 +3089,7 @@ export const workbenchMessages = {
     'workbench.group.material': 'Materials', // needs-review
     'workbench.group.section': 'Sections', // needs-review
     'workbench.group.assign': 'Assign', // needs-review
-    'workbench.group.load-style': 'Load styles', // needs-review
-    'workbench.group.cases-combos': 'Cases & Combinations', // needs-review
+    'workbench.group.load-definition': 'Definition', // needs-review
     'workbench.group.generate': 'Grid', // needs-review
     'workbench.group.apply': 'Apply', // needs-review
     'workbench.group.nodal': 'Nodal loads', // needs-review

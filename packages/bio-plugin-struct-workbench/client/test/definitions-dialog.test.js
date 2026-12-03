@@ -527,6 +527,46 @@ test('材料对话框：未应用修改时标题栏出现「未应用」；取�
 
 /* ─────────────────────────── 截面对话框 ─────────────────────────── */
 
+test('截面对话框：特性卡在右侧一栏，尺寸/参数留在左栏（DOM = Tab 顺序），布局样式走 token', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store)
+  const injected = []
+  const { api } = makeApi(doc, source, {
+    injectStylesOnce(id, css) {
+      injected.push([id, css])
+    },
+  })
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  const columns = byClass(handle.root, 'defs-form-columns')
+  const main = byClass(handle.root, 'defs-form-main')
+  const aside = byClass(handle.root, 'defs-form-aside')
+  assert.deepEqual(columns.children, [main, aside], '主栏在前、特性栏在后')
+
+  // 特性预览（含形状轮廓）只出现在右栏；左栏保留名称 / 形状 / 参数 / 厚度 / 导入。
+  assert.equal(findByClass(aside, 'defs-preview-body').length, 1)
+  assert.equal(findByClass(aside, 'defs-outline').length, 1)
+  assert.equal(findByClass(main, 'defs-preview-body').length, 0)
+  assert.equal(findByClass(main, 'defs-outline').length, 0)
+  assert.equal(findByClass(aside, 'defs-group').length, 1, '右栏只有一个特性卡')
+  assert.equal(findByClass(main, 'defs-name').length, 1)
+  assert.equal(findByClass(main, 'defs-shape').length, 1)
+  assert.ok(findByClass(main, 'defs-param').length >= 2)
+  assert.equal(byClass(handle.root, 'defs-import').parentNode, main, '从库导入留在主栏')
+  assert.equal(byClass(handle.root, 'defs-usage').parentNode, main)
+
+  // 两栏用 flex-wrap + 最小宽度：900px 档放得下，更窄时副栏换行而不横向溢出。
+  const entry = injected.find(([id]) => id === 'bio-workbench.definitions-layout')
+  assert.ok(entry !== undefined, '应注入两栏布局样式')
+  assert.match(entry[1], /flex-wrap: wrap/)
+  assert.match(entry[1], /flex: 1 1 320px/)
+  assert.match(entry[1], /flex: 1 1 240px/)
+  assert.match(entry[1], /var\(--bio-space-3\)/)
+  assert.doesNotMatch(entry[1], /#[0-9a-f]{3,6}/i, '不写裸色值')
+})
+
 test('截面对话框：参数行完全由 spec.params 生成——矩形 2 行、H 型钢 6 行，切换保留同名值', async () => {
   const doc = createStubDocument()
   const store = createDefinitionsStore()
@@ -1042,6 +1082,9 @@ test('面截面对话框：只显示厚度（mm），不渲染形状 / 参数行
   assert.equal(findByClass(handle.root, 'defs-kind').length, 0)
   assert.equal(findByClass(handle.root, 'defs-param').length, 0, '面截面不渲染形状参数行')
   assert.equal(byClass(handle.root, 'defs-group-surface').hidden, false)
+  // 面截面同样两栏：厚度输入在左栏，右侧「特性」卡显示厚度特性。
+  assert.equal(findByClass(byClass(handle.root, 'defs-form-main'), 'defs-surface-thickness').length, 1)
+  assert.equal(findByClass(byClass(handle.root, 'defs-form-aside'), 'defs-preview-body').length, 1)
 
   const thickness = byClass(handle.root, 'defs-surface-thickness')
   assert.equal(thickness.value, '')
