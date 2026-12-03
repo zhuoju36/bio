@@ -16,8 +16,7 @@ import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
 import { migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
-import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
 import type {} from '@building-in-one/bio-plugin-cad'
 import type {} from '@building-in-one/bio-plugin-struct'
@@ -5931,8 +5930,8 @@ async function handleRequest(
       const wantsWrite = requestedAction === 'apply'
       const service = host.ctx.structAnalysis
       if (wantsWrite && service !== undefined && respondSolveInProgress(response, '导入 DXF')) return
-      // 撤销点用**写入前一刻**的快照（解析 DXF 是 await，提前读会记错文档）。
-      let writePrevious: ProjectDocument | undefined
+      // 撤销点用**写入前一刻**的 v7 快照（解析 DXF 是 await，提前读会记错文档）。
+      let writePrevious: ProjectDocument | ProjectDocumentV7 | undefined
       const result = await dxfImportRequest({
         payload,
         ...(service === undefined ? {} : { service }),
@@ -5941,9 +5940,9 @@ async function handleRequest(
         ...(wantsWrite
           ? {
               onWillWrite: (documentV7) => {
-                // 撤销点仍按 v6 形状记账（历史栈的重开入口走 `open`，会迁移回 v7）；
-                // 投影只在这里发生一次，是只读兼容边界。
-                writePrevious = projectLegacyV6Document(documentV7)
+                // 撤销点直接记 v7 快照：v6 投影装不下 joints 身份 / nextJointId，
+                // 撤销会变成"重新迁移一份等价文档"而不是全量恢复（P23）。
+                writePrevious = documentV7
               },
             }
           : {}),
@@ -5964,11 +5963,11 @@ async function handleRequest(
     //
     // 与 DXF 导入同一范式、**不同的写入语义**：
     //  - preview 只算不写（锁定 / 求解期间也能看计划）；
-    //  - apply 构建一份**全新文档**并 `service.open()`——整份替换当前模型，
-    //    不合并、不 append。它不是 edit() 命令，**不压撤销点**；旧文档的撤销
-    //    历史随替换清空（与「打开文件」一致，见 `DocumentSession.recordOpen`）。
-    //  - 写入前用 `validateProjectDocument` 校验候选文档；有 error 就 422 列
-    //    issues，一个字节都不写。
+    //  - apply 构建一份**全新 v7 文档**（joints 一等实体）并 `service.open()`——
+    //    整份替换当前模型，不合并、不 append；路由层把替换前后记成**一步**
+    //    替换历史（Ctrl+Z 回导入前，joints / nextJointId 全量恢复）。
+    //  - 写入前用 `validateDocumentForOpen`（= v7 校验器 + 内容层）校验候选文档；
+    //    有 error 就 422 列 issues，一个字节都不写。
     //  - 原始文件上限 64 MB；先按 Content-Length 挡掉明显超限的请求体
     //    （base64 后约 86 MB），避免为超限文件先读入内存。
     //  - `service.open` 自身发 `struct/document-changed`（换文档），路由不再另发。
@@ -6023,9 +6022,10 @@ async function handleRequest(
         isRecord(payload) ? payload['action'] : undefined
       const wantsWrite = requestedAction === 'apply'
       const service = host.ctx.structAnalysis
-      // 替换前 / 后的文档快照：只有真正替换成功才用来登记归属、清撤销栈。
-      let replaced: ProjectDocument | undefined
-      let replacedPrevious: ProjectDocument | undefined
+      // 替换前 / 后的 v7 文档快照：成功时记**一步**替换历史（Ctrl+Z 回导入前），
+      // 失败时不碰历史。快照用 v7 才能全量恢复 joints / nextJointId。
+      let replaced: ProjectDocumentV7 | undefined
+      let replacedPrevious: ProjectDocument | ProjectDocumentV7 | undefined
       const result = await s2kImportRequest({
         payload,
         ...(service === undefined ? {} : { service }),
@@ -6033,14 +6033,17 @@ async function handleRequest(
         solving: solveBackend.isRunning() || host.ctx.structAnalysis?.solving === true,
         ...(wantsWrite
           ? {
-              onWillReplace: (candidate: ProjectDocument, previous: ProjectDocument) => {
+              onWillReplace: (
+                candidate: ProjectDocumentV7,
+                previous: ProjectDocument | ProjectDocumentV7,
+              ) => {
                 replaced = candidate
                 replacedPrevious = previous
               },
             }
           : {}),
       })
-      // 替换成功：登记归属并把旧文档的撤销历史清掉（替换不是编辑，见 ADR-0053）。
+      // 替换成功：登记归属，并把替换前后记成一步 `replacement` 历史。
       // 失败时文档没变，历史必须原样保留。
       let responseBody: unknown = result.body
       if (
@@ -6053,11 +6056,11 @@ async function handleRequest(
           replacedPrevious,
           replaced,
           documentSession.active?.workspaceId,
-          { clear: true },
+          { label: '导入 S2K' },
         )
         responseBody = {
           ...result.body,
-          session: { ...(result.body.session ?? { undo: 'none', reason: '' }), history: 'cleared' },
+          session: { ...(result.body.session ?? { undo: 'one-step', reason: '' }), history: 'kept' },
         }
       }
       json(response, result.status, responseBody)
@@ -6191,9 +6194,29 @@ async function handleRequest(
         return
       }
       const service = host.ctx.structAnalysis
+      if (service !== undefined && typeof service.documentV7 !== 'function') {
+        json(response, 409, {
+          error: {
+            code: 'document-v7-missing',
+            message:
+              '当前结构工作台版本没有 v7 文档出口（documentV7），无法按 joints 导出 S2K。' +
+              '请升级 bio-plugin-struct-workbench 后重试。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      // 导出只消费 v7：不再为了 S2K 调 `document()` 的 v6 只读投影。
+      // bind 保住方法里的 `this`（工作台实现依赖 `this.#store`）。
+      const exportService =
+        service === undefined
+          ? undefined
+          : typeof service.documentV7 === 'function'
+            ? { documentV7: service.documentV7.bind(service) }
+            : undefined
       const result = await s2kExportRequest({
         payload,
-        ...(service === undefined ? {} : { service }),
+        ...(exportService === undefined ? {} : { service: exportService }),
         locked: documentSession.locked,
       })
       json(response, result.status, result.body)

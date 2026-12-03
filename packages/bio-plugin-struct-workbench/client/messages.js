@@ -263,7 +263,7 @@ export const workbenchMessages = {
     'workbench.s2k.choose': '选择 .s2k 文件…',
     'workbench.s2k.no-file': '尚未选择文件',
     'workbench.s2k.replace-warning':
-      '注意：导入会整份替换当前模型（不合并、不追加）；该动作不是编辑命令，不产生撤销步。',
+      '注意：导入会整份替换当前模型（不合并、不追加）；导入成功后 Ctrl+Z 一步回到导入前的模型。',
     'workbench.s2k.hint':
       '只接受 SAP2000 导出的文本 .s2k（单位由 CurrUnits 决定，文档一律换算为 SI 米 / N）。' +
       '工况 / 组合 / 隔板 / 连接单元 / 索 / 腱 / 设计属性本期不导入，导入前会在预览里逐类列出。',
@@ -274,7 +274,7 @@ export const workbenchMessages = {
     'workbench.s2k.applying': '正在导入并替换模型（可能需要数秒）…',
     'workbench.s2k.preview': '预览',
     'workbench.s2k.confirm': '确认导入（替换当前模型）',
-    'workbench.s2k.previewed': '预览完成：确认后会整份替换当前模型（不产生撤销步）。',
+    'workbench.s2k.previewed': '预览完成：确认后会整份替换当前模型（Ctrl+Z 可一步撤销）。',
     'workbench.s2k.preview-first': '请先「预览」确认计数与警告，再确认导入。',
     'workbench.s2k.need-file': '请先选择 .s2k 文件。',
     'workbench.s2k.failed-unknown': '导入请求失败，但服务端没有给出原因。',
@@ -290,7 +290,7 @@ export const workbenchMessages = {
       '还没有打开工作台文档：SAP2000 导入是整份替换当前模型，请先打开一个工作区。',
     'workbench.s2k.solving-disabled': '正在计算：求解期间不能替换模型，请等它结束后再导入。',
     'workbench.s2k.import-success':
-      '已导入 SAP2000 模型：{members} 个构件（整份替换，无撤销步）',
+      '已导入 SAP2000 模型：{members} 个构件 / {joints} 个节点（整份替换，Ctrl+Z 一步撤销）',
     'workbench.s2k.report.counts':
       '节点 {joints} · 框架 {frames} · 面 {areas} · 材料 {materials} · 框架截面 {frameSections} · ' +
       '面截面 {surfaceSections} · 支座 {supports} · 荷载样式 {patterns} · 荷载 {loads} · 编组 {groups}',
@@ -2933,7 +2933,7 @@ export const workbenchMessages = {
     'workbench.s2k.choose': 'Choose a .s2k file…', // needs-review
     'workbench.s2k.no-file': 'No file selected', // needs-review
     'workbench.s2k.replace-warning':
-      'Note: importing replaces the whole current model (no merge, no append); it is not an edit command and creates no undo step.', // needs-review
+      'Note: importing replaces the whole current model (no merge, no append); after a successful import Ctrl+Z restores the pre-import model in one step.', // needs-review
     'workbench.s2k.hint':
       'Accepts SAP2000 text .s2k files only (units come from CurrUnits; the document is converted to SI metres / newtons). ' +
       'Load cases, combinations, diaphragms, link elements, cables, tendons and design data are not imported; the preview lists them by category.', // needs-review
@@ -2944,7 +2944,7 @@ export const workbenchMessages = {
     'workbench.s2k.applying': 'Importing and replacing the model (may take several seconds)…', // needs-review
     'workbench.s2k.preview': 'Preview', // needs-review
     'workbench.s2k.confirm': 'Import (replace current model)', // needs-review
-    'workbench.s2k.previewed': 'Preview ready: confirming replaces the whole current model (no undo step).', // needs-review
+    'workbench.s2k.previewed': 'Preview ready: confirming replaces the whole current model (Ctrl+Z undoes it in one step).', // needs-review
     'workbench.s2k.preview-first': 'Preview the counts and warnings before importing.', // needs-review
     'workbench.s2k.need-file': 'Choose a .s2k file first.', // needs-review
     'workbench.s2k.failed-unknown': 'The import request failed without a server message.', // needs-review
@@ -2960,7 +2960,7 @@ export const workbenchMessages = {
       'No workbench document is open: SAP2000 import replaces the current model, so open a workspace first.', // needs-review
     'workbench.s2k.solving-disabled': 'A solve is running; the model cannot be replaced until it finishes.', // needs-review
     'workbench.s2k.import-success':
-      'SAP2000 model imported: {members} members (whole-document replacement, no undo step)', // needs-review
+      'SAP2000 model imported: {members} members / {joints} joints (whole-document replacement, Ctrl+Z undoes one step)', // needs-review
     'workbench.s2k.report.counts':
       'Joints {joints} · Frames {frames} · Surfaces {areas} · Materials {materials} · Frame sections {frameSections} · ' +
       'Surface sections {surfaceSections} · Supports {supports} · Load patterns {patterns} · Loads {loads} · Groups {groups}', // needs-review

@@ -2,9 +2,25 @@
  * SAP2000 `.s2k` 导出（P7.18，与 P7.17 的导入对称）的**纯函数层 + 请求处理**。
  *
  * ```
- * 当前文档（SI）── documentToS2k（纯函数）──▶ TABLE 文本 + 统计 + 跳过清单
- *                                            └─▶ s2kExportRequest（HTTP 帧无依赖）
+ * 当前文档 v7（SI）── documentToS2k（纯函数）──▶ TABLE 文本 + 统计 + 跳过清单
+ *                                              └─▶ s2kExportRequest（HTTP 帧无依赖）
  * ```
+ *
+ * ## v7 的 joints 直接落成 SAP 的 JOINT 表
+ *
+ * v7 文档里 `joints` 是一等实体，构件只存 `joints: number[]`。SAP 的 S2K
+ * 恰好也是"JOINT COORDINATES + 连通表引用 Joint 编号"——两者同构，所以导出
+ * **不再按构件端点坐标去重、重新编号**（P23 之前先投影 v6 再合并坐标）：直接
+ * 写文档的 joints 表，`Joint=<joint.id>`；`CONNECTIVITY - FRAME` 的
+ * `JointI/JointJ`、`CONNECTIVITY - AREA` 的 `Joint1…4` 就是文档引用。
+ * 支座（`SupportV7.joint`）与节点荷载（`NodalLoadV7.joint`）同样直接写 joint
+ * 编号，不需要再经过"最小构件 id / i 端优先"的锚点规范化——那段规则是 v6
+ * 没有节点实体时的妥协。编组的 `jointIds` 写成 `GROUPS 2` 的
+ * `ObjectType=Joint`。
+ *
+ * 文档里没有被任何构件引用的 joint（v6 的 `isolatedNodes`）也照常写出：
+ * SAP 接受孤立节点，而它确实是文档的一部分。反过来，只有"被引用但坐标非法"
+ * 的 joint 会跳过并计数。
  *
  * ## 为什么把导入器当唯一契约
  *
@@ -74,18 +90,19 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   ComputedSection,
-  DocumentMember,
+  DocumentMemberV7,
   FrameSectionDef,
-  Group,
-  Load,
-  LoadPattern,
+  GroupV7,
+  Joint,
+  LoadPatternV7,
+  LoadV7,
   MaterialDef,
   Point3,
-  ProjectDocument,
+  ProjectDocumentV7,
   ReleaseDof,
   SectionProperties,
   SectionShape,
-  Support,
+  SupportV7,
   SurfaceSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -143,7 +160,7 @@ export interface S2kExportSkipped {
 
 /** 导出规模（表 / 行 / 构件 / 荷载）。 */
 export interface S2kExportStats {
-  /** 写入 `JOINT COORDINATES` 的结点数（按容差合并后的物理结点）。 */
+  /** 写入 `JOINT COORDINATES` 的行数 = 文档 v7 的 joints 数（未被构件引用的也写）。 */
   readonly joints: number
   readonly frames: number
   readonly areas: number
@@ -496,8 +513,9 @@ function computeSectionProperties(
 /* ─────────────────────────── 主函数 ─────────────────────────── */
 
 interface ExportFrame {
-  readonly member: DocumentMember
+  readonly member: DocumentMemberV7
   readonly id: number
+  /** `CONNECTIVITY - FRAME` 的 `JointI` / `JointJ`（文档 joint id 的文本形式）。 */
   readonly joints: readonly [string, string]
   readonly point1: Point3
   readonly point2: Point3
@@ -506,8 +524,9 @@ interface ExportFrame {
 }
 
 interface ExportSurface {
-  readonly member: DocumentMember
+  readonly member: DocumentMemberV7
   readonly id: number
+  /** `CONNECTIVITY - AREA` 的 `Joint1…4`（文档 joint id 的文本形式）。 */
   readonly joints: readonly string[]
   readonly corners: readonly Point3[]
   readonly section: SurfaceSectionDef
@@ -515,17 +534,17 @@ interface ExportSurface {
 }
 
 /**
- * 文档 → `.s2k` 文本 + 统计。
+ * 文档 → `.s2k` 文本 + 统计（**只接受 v7**：joints 一等实体）。
  *
  * @throws {S2kExportError} 空模型（`s2k-nothing-to-export`）或文档里出现
  *        非有限数值等无法写成文本的情形。
  */
-export function documentToS2k(document: ProjectDocument, options: S2kExportOptions = {}): S2kExportResult {
+export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOptions = {}): S2kExportResult {
   const units: S2kExportUnit = options.units ?? 'm'
   const scale = exportScaleOf(units)
   const collector = new Collector()
 
-  const members: readonly DocumentMember[] = Array.isArray(document.members) ? document.members : []
+  const members: readonly DocumentMemberV7[] = Array.isArray(document.members) ? document.members : []
   const materials: readonly MaterialDef[] = Array.isArray(document.materials) ? document.materials : []
   const frameSectionsInput: readonly FrameSectionDef[] = Array.isArray(document.frameSections)
     ? document.frameSections
@@ -533,9 +552,9 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
   const surfaceSectionsInput: readonly SurfaceSectionDef[] = Array.isArray(document.surfaceSections)
     ? document.surfaceSections
     : []
-  const groups: readonly Group[] = Array.isArray(document.groups) ? document.groups : []
-  const patterns: readonly LoadPattern[] = Array.isArray(document.patterns) ? document.patterns : []
-  const supports: readonly Support[] = Array.isArray(document.supports) ? document.supports : []
+  const groups: readonly GroupV7[] = Array.isArray(document.groups) ? document.groups : []
+  const patterns: readonly LoadPatternV7[] = Array.isArray(document.patterns) ? document.patterns : []
+  const supports: readonly SupportV7[] = Array.isArray(document.supports) ? document.supports : []
 
   /* ── 材料 ── */
   const materialById = new Map<number, MaterialDef>()
@@ -723,25 +742,76 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
     )
   }
 
-  /* ── 构件分类 + 结点合并 ── */
-  const jointCoords: Point3[] = []
-  const jointByKey = new Map<string, string>()
-  const ensureJoint = (point: Point3): string => {
-    const key = nodeKey(point)
-    const existing = jointByKey.get(key)
-    if (existing !== undefined) return existing
-    const label = String(jointCoords.length + 1)
-    jointCoords.push(point)
-    jointByKey.set(key, label)
-    return label
+  /* ── JOINT 表：v7 joints 直出，不按构件端点重编号 ── */
+  const jointLabels = new Map<number, string>()
+  const jointPointById = new Map<number, Point3>()
+  /** 同一坐标的多个 joint（v7 允许，但重导入会按 1 µm 吸附成一个）——显式警告。 */
+  const seenJointCoords = new Set<string>()
+  /** 写进 JOINT COORDINATES 的行（文档 joints 顺序 = 表顺序，逐字节可复现）。 */
+  const jointEntries: { readonly label: string; readonly point: Point3 }[] = []
+  const jointsInput: readonly Joint[] = Array.isArray(document.joints) ? document.joints : []
+  for (const joint of jointsInput) {
+    // 运行时防御：文档可能来自外部（坏文件），不能让一个畸形条目炸掉整次导出。
+    if (joint === null || typeof joint !== 'object' || Array.isArray(joint)) {
+      collector.warn(
+        'joint-invalid',
+        `JOINT 表里有一条不是对象的条目（${describeValue(joint)}），已跳过；请修好文档里的 joints。`,
+      )
+      continue
+    }
+    const id: unknown = joint.id
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+      collector.warn(
+        'joint-id-invalid',
+        `JOINT 表里有一个 joint 的 id=${describeValue(id)} 不是正整数，已跳过；` +
+          '构件 / 支座 / 荷载都按 joint id 引用，发出去的编号必须在文档内唯一且为正。',
+      )
+      continue
+    }
+    if (jointLabels.has(id)) {
+      collector.warn(
+        'joint-id-duplicate',
+        `joint id ${id} 在 joints 表里重复，后出现的条目已跳过；` +
+          '重复编号会让构件 / 支座 / 荷载引用指向不确定的那个节点。',
+      )
+      continue
+    }
+    const point = pointOf(joint.coords)
+    if (point === undefined) {
+      collector.warn(
+        'joint-coords-invalid',
+        `joint ${id} 的 coords 不是 3 个有限数（${describeValue(joint.coords)}），已跳过；` +
+          'NaN / Infinity 会污染整张刚度矩阵。',
+      )
+      continue
+    }
+    const coordKey = nodeKey(point)
+    if (seenJointCoords.has(coordKey)) {
+      collector.warn(
+        'joint-coordinate-duplicate',
+        `joint ${id} 与另一个 joint 坐标相同（1 µm 内）；SAP 里会是两个独立节点，` +
+          '但本仓库重导入时会按容差吸附合并成一个（构件会因此相连）。需要保持分离请在 SAP 里微调坐标。',
+      )
+    }
+    seenJointCoords.add(coordKey)
+    jointLabels.set(id, String(id))
+    jointPointById.set(id, point)
+    jointEntries.push({ label: String(id), point })
   }
 
   const exportedFrames: ExportFrame[] = []
   const exportedSurfaces: ExportSurface[] = []
-  const anchorPointsById = new Map<number, { readonly i: Point3; readonly j: Point3 }>()
 
   for (const member of members) {
     if (!isRecordMember(member)) continue
+    if (member.kind === 'link') {
+      collector.skip(
+        'link-not-exported',
+        '连接单元（v7 的 link 构件）不在 s2k 导出范围：SAP 的 LINK 表与两端刚度语义需要单独映射，本期整条跳过。',
+        memberLabel(member),
+      )
+      continue
+    }
     if (member.kind === 'solid') {
       collector.skip(
         'member-solid-not-exported',
@@ -759,21 +829,25 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
         )
         continue
       }
-      const points = member.points
-      if (!Array.isArray(points) || points.length !== 2) {
+      const refs = member.joints
+      if (!Array.isArray(refs) || refs.length !== 2) {
         collector.skip(
           'member-geometry-invalid',
-          '框架的控制点不是恰好两个有限坐标，无法写进 CONNECTIVITY - FRAME，跳过。',
+          '框架的 joints 引用不是恰好两个，无法写进 CONNECTIVITY - FRAME，跳过。',
           memberLabel(member),
         )
         continue
       }
-      const point1 = pointOf(points[0])
-      const point2 = pointOf(points[1])
-      if (point1 === undefined || point2 === undefined) {
+      const jointI = refs[0]
+      const jointJ = refs[1]
+      const point1 = typeof jointI === 'number' ? jointPointById.get(jointI) : undefined
+      const point2 = typeof jointJ === 'number' ? jointPointById.get(jointJ) : undefined
+      const labelI = typeof jointI === 'number' ? jointLabels.get(jointI) : undefined
+      const labelJ = typeof jointJ === 'number' ? jointLabels.get(jointJ) : undefined
+      if (point1 === undefined || point2 === undefined || labelI === undefined || labelJ === undefined) {
         collector.skip(
-          'member-geometry-invalid',
-          '框架端点含非有限坐标（NaN / Infinity），跳过。',
+          'member-joint-missing',
+          '框架引用的 joint 不存在或坐标非法（见 JOINT 警告），无法写进 CONNECTIVITY - FRAME，跳过。',
           memberLabel(member),
         )
         continue
@@ -800,14 +874,13 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
       const frame: ExportFrame = {
         member,
         id: member.id,
-        joints: [ensureJoint(point1), ensureJoint(point2)],
+        joints: [labelI, labelJ],
         point1,
         point2,
         section,
         ...(materialLabel === undefined ? {} : { materialLabel }),
       }
       exportedFrames.push(frame)
-      anchorPointsById.set(member.id, { i: point1, j: point2 })
       if (member.offsets !== undefined) {
         collector.warn(
           'member-offsets-not-exported',
@@ -822,6 +895,14 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
           memberLabel(member),
         )
       }
+      if (Array.isArray(member.interiorJoints) && member.interiorJoints.length > 0) {
+        collector.warn(
+          'member-interior-joints-not-exported',
+          '框架的中段连接点（interiorJoints）不在 s2k 导出范围：SAP 需要把构件拆成多段才能在该处连接，' +
+            '本期保留单根框架（几何相同），这些中段连接点在 SAP 里会表现为孤立节点、不与杆件相连。',
+          memberLabel(member),
+        )
+      }
       continue
     }
     if (member.kind === 'surface') {
@@ -833,29 +914,40 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
         )
         continue
       }
-      const corners = member.corners
-      if (!Array.isArray(corners) || (corners.length !== 3 && corners.length !== 4)) {
+      const refs = member.joints
+      if (!Array.isArray(refs) || (refs.length !== 3 && refs.length !== 4)) {
         collector.skip(
           'surface-corners-invalid',
-          '面的角点数不是 3 或 4，SAP 的 AREA 连通表只接受三角 / 四角面，跳过。',
+          '面的 joints 引用数不是 3 或 4，SAP 的 AREA 连通表只接受三角 / 四角面，跳过。',
           memberLabel(member),
         )
         continue
       }
       const cornerPoints: Point3[] = []
+      const cornerLabels: string[] = []
       let invalid = false
-      for (const corner of corners) {
-        const point = pointOf(corner)
-        if (point === undefined) {
+      for (const jointId of refs) {
+        const point = typeof jointId === 'number' ? jointPointById.get(jointId) : undefined
+        const label = typeof jointId === 'number' ? jointLabels.get(jointId) : undefined
+        if (point === undefined || label === undefined) {
           invalid = true
           break
         }
         cornerPoints.push(point)
+        cornerLabels.push(label)
       }
-      if (invalid || degenerateCorners(cornerPoints)) {
+      if (invalid) {
+        collector.skip(
+          'surface-joint-missing',
+          '面引用的 joint 不存在或坐标非法（见 JOINT 警告），无法写进 CONNECTIVITY - AREA，跳过。',
+          memberLabel(member),
+        )
+        continue
+      }
+      if (degenerateCorners(cornerPoints)) {
         collector.skip(
           'surface-corners-invalid',
-          '面的角点含非有限坐标或相邻角点重合（退化面），SAP 会拒绝该面积单元，跳过。',
+          '面的相邻角点重合（退化面），SAP 会拒绝该面积单元，跳过。',
           memberLabel(member),
         )
         continue
@@ -874,18 +966,12 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
       const surface: ExportSurface = {
         member,
         id: member.id,
-        joints: cornerPoints.map((point) => ensureJoint(point)),
+        joints: cornerLabels,
         corners: cornerPoints,
         section,
         ...(materialLabel === undefined ? {} : { materialLabel }),
       }
       exportedSurfaces.push(surface)
-      const points = member.points
-      const first = Array.isArray(points) ? pointOf(points[0]) : undefined
-      const last = Array.isArray(points) ? pointOf(points[points.length - 1]) : undefined
-      if (first !== undefined && last !== undefined) {
-        anchorPointsById.set(member.id, { i: first, j: last })
-      }
       continue
     }
     collector.skip(
@@ -912,9 +998,9 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
   const surfaceById = new Map<number, ExportSurface>()
   for (const surface of exportedSurfaces) surfaceById.set(surface.id, surface)
 
-  /* ── 支座（按结点合并掩码） ── */
+  /* ── 支座（v7 直接锚 joint；同一 joint 多条按并集合并） ── */
   const supportRows: string[] = []
-  const supportMaskByNode = new Map<string, { label: string; mask: number }>()
+  const supportMaskByJoint = new Map<number, { label: string; mask: number }>()
   const supportBits: readonly (readonly [string, number])[] = [
     ['U1', 0b000001],
     ['U2', 0b000010],
@@ -924,11 +1010,15 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
     ['R3', 0b100000],
   ]
   for (const support of supports) {
-    const anchor = supportAnchorPoint(support, anchorPointsById)
-    if (anchor === undefined) {
+    const jointId: unknown = support.joint
+    const label =
+      typeof jointId === 'number' && Number.isInteger(jointId) && jointId > 0
+        ? jointLabels.get(jointId)
+        : undefined
+    if (label === undefined) {
       collector.skip(
         'support-not-exported',
-        '支座锚在未导出的构件端点上（体块 / 变截面 / 截面缺失 / 只导荷面），无法在 s2k 里找到对应节点，跳过该支座。',
+        '支座锚在不存在 / 坐标非法的 joint 上（见 JOINT 警告），s2k 里找不到对应节点，跳过该支座。',
         supportLabel(support),
       )
       continue
@@ -963,25 +1053,16 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
       )
       continue
     }
-    const key = nodeKey(anchor)
-    const existing = supportMaskByNode.get(key)
+    const numericJointId = jointId as number
+    const existing = supportMaskByJoint.get(numericJointId)
     if (existing !== undefined) {
-      // 同坐标多个支座（不同构件端点）按并集合并——与导入器对重复 joint 的处理一致。
+      // 文档允许同一 joint 上有多条支座；SAP 的 JOINT RESTRAINT 每节点一行，按并集合并。
       existing.mask |= mask
       continue
     }
-    const label = jointByKey.get(key)
-    if (label === undefined) {
-      collector.skip(
-        'support-not-exported',
-        '支座的坐标没有落在任何导出构件的端点上（节点按容差合并后找不到 joint），跳过该支座。',
-        supportLabel(support),
-      )
-      continue
-    }
-    supportMaskByNode.set(key, { label, mask })
+    supportMaskByJoint.set(numericJointId, { label, mask })
   }
-  for (const { label, mask } of supportMaskByNode.values()) {
+  for (const { label, mask } of supportMaskByJoint.values()) {
     supportRows.push(
       row([
         ['Joint', label],
@@ -1099,7 +1180,7 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
   let loadRows = 0
   for (const pattern of patterns) {
     const patternLabel = patternLabels.get(pattern.id)
-    const loads: readonly Load[] = Array.isArray(pattern.loads) ? pattern.loads : []
+    const loads: readonly LoadV7[] = Array.isArray(pattern.loads) ? pattern.loads : []
     if (patternLabel === undefined) {
       if (loads.length > 0) {
         collector.skipMany(
@@ -1113,14 +1194,16 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
     }
     for (const load of loads) {
       if (load.kind === 'nodal') {
-        const anchor = anchorPointsById.get(load.member)
-        const point = anchor?.[load.end]
-        const joint = point === undefined ? undefined : jointByKey.get(nodeKey(point))
+        const jointId: unknown = load.joint
+        const joint =
+          typeof jointId === 'number' && Number.isInteger(jointId) && jointId > 0
+            ? jointLabels.get(jointId)
+            : undefined
         if (joint === undefined) {
           collector.skip(
             'nodal-load-not-exported',
-            '节点力锚在未导出的构件端点上（体块 / 变截面 / 截面缺失），找不到对应 joint，跳过。',
-            `${memberRef(load.member)}/${load.end}`,
+            '节点力锚在不存在 / 坐标非法的 joint 上（见 JOINT 警告），找不到对应节点，跳过。',
+            jointRef(load.joint),
           )
           continue
         }
@@ -1128,19 +1211,25 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
         const components =
           load.components !== null && typeof load.components === 'object' ? load.components : {}
         const force = (value: number | undefined): number => (finite(value) ? value : 0)
-        const values = [
-          force(components.fx),
-          force(components.fy),
-          force(components.fz),
-          force(components.mx),
-          force(components.my),
-          force(components.mz),
-        ]
+        // gravity 形式：q > 0 向下 → F3 = −q（SAP 的节点力是全局分量）。
+        const gravityQ =
+          load.direction === 'gravity' && finite(load.q) ? load.q : undefined
+        const values =
+          gravityQ === undefined
+            ? [
+                force(components.fx),
+                force(components.fy),
+                force(components.fz),
+                force(components.mx),
+                force(components.my),
+                force(components.mz),
+              ]
+            : [0, 0, -gravityQ, 0, 0, 0]
         if (values.every((value) => value === 0)) {
           collector.skip(
             'nodal-load-not-exported',
             '节点力的六个分量全为 0，没有物理意义，跳过。',
-            `${memberRef(load.member)}/${load.end}`,
+            jointRef(load.joint),
           )
           continue
         }
@@ -1363,13 +1452,6 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
         ),
     )
     groupLabels.set(group.id, label)
-    if (Array.isArray(group.nodeRefs) && group.nodeRefs.length > 0) {
-      collector.warn(
-        'group-node-members-not-exported',
-        '编组的节点成员（nodeRefs）不在 s2k 导出范围：SAP 的 GROUPS 2 只能按构件 / 面归属，节点成员会丢失。',
-        group.name,
-      )
-    }
     groupDefinitionRows.push(
       row([
         ['GroupName', valueText(label)],
@@ -1417,6 +1499,31 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
         ]),
       )
     }
+    // v7 编组的 `jointIds` 与 SAP 的 GROUPS 2 `ObjectType=Joint` 同构，直接写。
+    if (Array.isArray(group.jointIds)) {
+      const seen = new Set<number>()
+      for (const jointId of group.jointIds) {
+        if (typeof jointId !== 'number' || !Number.isInteger(jointId) || jointId <= 0) continue
+        if (seen.has(jointId)) continue
+        seen.add(jointId)
+        const jointLabel = jointLabels.get(jointId)
+        if (jointLabel === undefined) {
+          collector.skip(
+            'group-joint-not-exported',
+            '编组的 joint 成员指向不存在 / 坐标非法的 joint（见 JOINT 警告），该归属不会出现在 GROUPS 2 里。',
+            `${group.name} / joint ${jointId}`,
+          )
+          continue
+        }
+        groupAssignmentRows.push(
+          row([
+            ['GroupName', valueText(groupLabel)],
+            ['ObjectType', 'Joint'],
+            ['ObjectLabel', jointLabel],
+          ]),
+        )
+      }
+    }
   }
   for (const member of members) {
     if (!Array.isArray(member.groupIds)) continue
@@ -1433,9 +1540,7 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
   /* ── 文档级排除项（整表不导出） ── */
   countTableSkip(collector, 'load-case-not-exported', document.loadCases, '工况（LOAD CASE）')
   countTableSkip(collector, 'load-combination-not-exported', document.loadCombinations, '荷载组合（COMBINATION）')
-  countTableSkip(collector, 'link-not-exported', document.links, '连接单元（Link）')
   countTableSkip(collector, 'rigid-link-not-exported', document.rigidLinks, '刚性连接（MPC）')
-  countTableSkip(collector, 'isolated-node-not-exported', document.isolatedNodes, '孤立节点（绘图锚点）')
 
   /* ── 写文本（表顺序与设计文档一致） ── */
   const base = safeFileName(typeof document.name === 'string' ? document.name : '', 'model')
@@ -1453,9 +1558,9 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
 
   writer.table(
     'JOINT COORDINATES',
-    jointCoords.map((point, index) =>
+    jointEntries.map(({ label, point }) =>
       row([
-        ['Joint', String(index + 1)],
+        ['Joint', label],
         ['CoordSys', 'GLOBAL'],
         ['CoordType', 'Cartesian'],
         ['XorR', length(point[0])],
@@ -1543,21 +1648,22 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
   writer.table('GROUPS 1 - DEFINITIONS', groupDefinitionRows)
   writer.table('GROUPS 2 - ASSIGNMENTS', groupAssignmentRows)
 
-  const bbox = bboxOf(jointCoords)
+  const bbox = bboxOf(jointEntries.map((entry) => entry.point))
   const notes: string[] = [
     `文件单位 ${units === 'mm' ? 'N, mm, C' : 'N, m, C'}；数值由文档 SI（m / N / Pa）反算，导入器可按同一套因子读回。`,
     '表名 / 列名以本仓库导入器（P7.17，ADR-0053）实际读取的键为准；表名用 SAP 完整名（带 ` - 后缀`），导入器按前缀匹配。',
+    'JOINT COORDINATES 直接写文档 v7 的 joints（`Joint` = joint id），构件 / 支座 / 节点荷载 / 编组都按同一个 joint 编号引用；重导入后 joint id 保持不变。',
     'channel / tee / angle / zed / polygon / composite、不等翼缘 H 与原生几何不成立的回退写成 SD Section：刚度由 Area/TorsConst/I33/I22 保证，重导入后显示形状降级为等效圆（P7.17 的既有行为）。',
     '一条文档线荷载在 beta ≠ 0 时可能拆成 Dir=2 / Dir=3 两条 SAP 行；重导入按方向合并后合力与文档一致（单条荷载可能变成两条分量荷载）。',
-    '支座重导入后锚在同一节点上「构件 id 最小、i 端优先」的端点；约束掩码不变，但 target 的 member/end 可能与原文档不同（文档层语义是节点约束）。',
-    '编组只写 GROUPS 1 定义与 GROUPS 2 的 Frame / Area 成员；节点成员（nodeRefs）丢失并警告。',
-    '工况 / 组合 / 体块 / Link / 刚性连接 / 变截面 / 只导荷面不在导出范围（见 skipped 明细）。',
+    '支座直接写 `Joint=<joint id>`；约束掩码不变，重导入后仍锚在同一个 joint 上（不再规范到"最小构件 id / i 端"）。',
+    '编组写 GROUPS 2 的 Frame / Area / Joint 成员（v7 的 `groupIds` 与 `jointIds`）；空组与只含未导出构件的归属不写。',
+    '工况 / 组合 / 体块 / Link / 刚性连接 / 变截面 / 只导荷面 / 结构内部连接点不在导出范围（见 skipped / warnings 明细）。',
   ]
 
   return {
     text: writer.text(),
     stats: {
-      joints: jointCoords.length,
+      joints: jointEntries.length,
       frames: exportedFrames.length,
       areas: exportedSurfaces.length,
       members: exportedMembers,
@@ -1668,21 +1774,25 @@ function frameSectionRow(
   return row(pairs)
 }
 
-function isRecordMember(value: unknown): value is DocumentMember {
+function isRecordMember(value: unknown): value is DocumentMemberV7 {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && 'kind' in value
 }
 
-function memberLabel(member: DocumentMember): string {
+function memberLabel(member: DocumentMemberV7): string {
   const name = typeof member.name === 'string' && member.name.trim() !== '' ? member.name.trim() : ''
   return name === '' ? `#${String(member.id)}` : `${name}（#${String(member.id)}）`
 }
 
-function supportLabel(support: Support): string {
+function supportLabel(support: SupportV7): string {
   return `#${String(support.id)}`
 }
 
 function memberRef(id: number): string {
   return `构件 #${String(id)}`
+}
+
+function jointRef(id: number): string {
+  return `joint #${String(id)}`
 }
 
 function pointOf(value: unknown): Point3 | undefined {
@@ -1711,22 +1821,12 @@ function degenerateCorners(corners: readonly Point3[]): boolean {
 }
 
 /** 支座固定掩码：显式 `fixed` 优先，否则按 preset 的唯一映射。 */
-function supportMaskOf(support: Support): number {
+function supportMaskOf(support: SupportV7): number {
   if (support.fixed !== undefined && Number.isInteger(support.fixed) && support.fixed >= 0) {
     return support.fixed & 0b111111
   }
   const preset = supportPresetFixed(support.preset)
   return preset === undefined ? 0 : preset & 0b111111
-}
-
-/** 支座锚点坐标（从已导出构件的端点表里取；未导出构件返回 `undefined`）。 */
-function supportAnchorPoint(
-  support: Support,
-  anchorPoints: ReadonlyMap<number, { readonly i: Point3; readonly j: Point3 }>,
-): Point3 | undefined {
-  const target = support.target
-  if (target === null || typeof target !== 'object' || target.kind !== 'member-end') return undefined
-  return anchorPoints.get(target.member)?.[target.end]
 }
 
 /** 构件材料 id → 标签（无效 / 缺失返回 `undefined`）。 */
@@ -1753,7 +1853,7 @@ function countTableSkip(
   collector.skipMany(code, list.length, `${what}不在本期 s2k 导出范围（SAP 的表结构与文档语义不同），整类不导出。`)
 }
 
-/** 结点集合的包围盒（米）。 */
+/** 节点集合的包围盒（米）。 */
 function bboxOf(points: readonly Point3[]): S2kExportBBox {
   const min: [number, number, number] = [Infinity, Infinity, Infinity]
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
@@ -1771,8 +1871,14 @@ function bboxOf(points: readonly Point3[]): S2kExportBBox {
 
 /** 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface S2kExportService {
-  /** 当前文档（深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocument
+  /**
+   * 当前 **v7** 文档（joints 一等实体，深副本）。未打开时抛可操作错误。
+   *
+   * 导出只接受 v7：v6 投影会丢掉 joint 身份 / 中段连接点，而 S2K 的 JOINT 表
+   * 恰好就是 v7 joints 的原生形状。工作台的 `documentV7()` 就是内部真相，
+   * 不再为导出做一次 `toV6View`。
+   */
+  documentV7(): ProjectDocumentV7
 }
 
 export interface S2kExportFailureBody {
@@ -1892,9 +1998,9 @@ export async function s2kExportRequest(options: S2kExportRequestOptions): Promis
     )
   }
 
-  let document: ProjectDocument
+  let document: ProjectDocumentV7
   try {
-    document = service.document()
+    document = service.documentV7()
   } catch (error) {
     return failureResponse(
       409,
