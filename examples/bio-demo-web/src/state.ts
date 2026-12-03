@@ -42,7 +42,7 @@
  * 只做版本门 + 派生一次（显示用 IR），打开动作由调用方按用户操作触发。
  */
 
-import type { AnalysisModel, AnalysisNode, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import type {
   DocumentOrigin,
@@ -69,8 +69,14 @@ export interface StateMember {
   /** 截面 / 材料的**名称**（文档里是 id 引用，显示需要名称）。 */
   readonly section: string
   readonly material: string
-  readonly from: readonly number[]
-  readonly to: readonly number[]
+  /**
+   * 单元端点结点 id（`[i, j, ...]`；板/墙单元是角点）。
+   *
+   * **坐标不在这里**：端点坐标已经随 `nodes[].coords` 下发过一次，10 万构件
+   * 每行再带一份 `from`/`to` 是纯重复载荷（`huge` 基准实测 JSON 36.9 → 33.1 MB）。
+   * 客户端在几何入口一次遍历补回
+   * （`bio-plugin-struct/client/state-members.js` 的 `hydrateStateMembers`）。
+   */
   readonly nodeIds: readonly number[]
   /** 截面宽 / 高（米）：派生 props 给出时直接用，缺省时视口回文档截面查。 */
   readonly b: number
@@ -216,18 +222,6 @@ export function indexMemberByElement(
 }
 
 /**
- * 结点 id → 结点。
- *
- * 与上面的构件反查同理：原实现是每单元 `nodes.find(...)`，即
- * O(单元数 × 结点数)；2521 个结点的网架有 9800 次全表扫描。
- */
-export function indexNodeById(nodes: readonly AnalysisNode[]): ReadonlyMap<number, AnalysisNode> {
-  const byId = new Map<number, AnalysisNode>()
-  for (const node of nodes) byId.set(node.id, node)
-  return byId
-}
-
-/**
  * 派生 IR → 传输层的构件行（`/api/state.members` 的唯一构造点）。
  *
  * 单独成函数，是为了让"反查只遍历一次映射表"能被测试**确定性地计数**
@@ -239,12 +233,10 @@ export function buildStateMembers(
   memberToElements: ReadonlyMap<number, readonly number[]>,
 ): readonly StateMember[] {
   const memberIdByElement = indexMemberByElement(memberToElements)
-  const nodeById = indexNodeById(analysis.nodes)
   return analysis.elements.map((element) => {
     // 变截面构件按段派生：一根构件对应多个单元，这里反查"这个单元属于哪根构件"。
     // 找不到映射时退回 `element.id`：与既有行为一致，且 `null` 会让底栏整行失去 id。
     const memberId = memberIdByElement.get(element.id) ?? element.id
-    const nodes = element.nodes.map((id) => nodeById.get(id))
     const props = element.props ?? {}
     const sectionId = propPositiveInteger(props, 'sectionId')
     const hDir = propVector(props, 'hDir', [])
@@ -256,8 +248,6 @@ export function buildStateMembers(
       type: element.type,
       section: propText(props, 'section'),
       material: propText(props, 'material'),
-      from: nodes[0]?.coords ?? [],
-      to: nodes[1]?.coords ?? [],
       nodeIds: element.nodes,
       b: propNumber(props, 'b', 0),
       h: propNumber(props, 'h', 0),
