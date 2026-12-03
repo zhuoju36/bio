@@ -3,17 +3,17 @@
  *
  * 钉住的是"AI 不能一上来读整份文档"这条产品约束：
  *  - 超过 500 构件 / 1000 荷载，`struct.get_document` 必须拒绝并指向三个新工具；
- *  - sample 永远只回前 N 个（上限 20）；
- *  - stats 给分组/范围/异常聚合；
- *  - query 只回一页 + 总数，参数畸形不抛异常；
- *  - 三个工具都是只读、服务端执行。
+ *  - sample 永远只回前 N 个（上限 20），v7 下 joint 样本同样受这个上限；
+ *  - stats 给分组/范围/异常聚合（包围盒来自 joints）；
+ *  - query 只回一页 + 总数，joints 集合返回 id + 坐标，参数畸形不抛异常；
+ *  - 三个工具都是只读、服务端执行，直接消费 v7 文档。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid, runTool } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentIssue, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentIssue, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
@@ -32,9 +32,9 @@ import {
   statsDocument,
 } from './document-queries.ts'
 
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocument(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7 {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_V7,
     guid: newGuid(),
     name: '大文档工具测试',
     units: 'SI',
@@ -42,6 +42,12 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     specializations: [],
     codes: [],
     nextId: 100,
+    nextJointId: 4,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [6, 3, 0] },
+    ],
     members: [
       {
         id: 1,
@@ -49,10 +55,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
         name: 'GJ-1',
         sectionId: 2,
         materialId: 3,
-        points: [
-          [0, 0, 0],
-          [6, 0, 0],
-        ],
+        joints: [1, 2],
       },
       {
         id: 2,
@@ -60,10 +63,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
         name: 'GJ-2',
         sectionId: 999,
         materialId: 888,
-        points: [
-          [6, 0, 0],
-          [6, 3, 0],
-        ],
+        joints: [2, 3],
       },
     ],
     frameSections: [{ id: 2, name: 'H400×200', shape: 'h', params: { h: 0.4, b: 0.2 } }],
@@ -71,7 +71,6 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11 }],
     groups: [],
     supports: [],
-    isolatedNodes: [[0, 0, 0]],
     patterns: [
       {
         id: 6,
@@ -113,16 +112,19 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
   }
 }
 
-function manyMembers(count: number): ProjectDocument {
+function manyMembers(count: number): ProjectDocumentV7 {
   return baseDocument({
+    joints: Array.from({ length: count * 2 }, (_unused, index) => ({
+      id: index + 1,
+      coords: [index, 0, 0] as const,
+    })),
     members: Array.from({ length: count }, (_unused, index) => ({
       id: index + 1,
       kind: 'frame' as const,
-      points: [
-        [index, 0, 0],
-        [index + 1, 0, 0],
-      ] as const,
+      joints: [index * 2 + 1, index * 2 + 2],
     })),
+    nextId: count + 1,
+    nextJointId: count * 2 + 1,
     patterns: [
       {
         id: 1000,
@@ -130,8 +132,7 @@ function manyMembers(count: number): ProjectDocument {
         kind: 'dead',
         loads: Array.from({ length: 1_500 }, (_unused, index) => ({
           kind: 'nodal' as const,
-          member: index + 1,
-          end: 'i' as const,
+          joint: index + 1,
           components: { fz: -1000 },
         })),
       },
@@ -154,7 +155,7 @@ test('阈值：500 构件 / 1000 荷载是 get_document 的硬边界', () => {
 
 test('get_document：大文档拒绝整份摘要，并指向 sample/stats/query', async () => {
   const doc = manyMembers(501)
-  const analysis = { document: () => doc } as unknown as StructAnalysisService
+  const analysis = { documentV7: () => doc } as unknown as StructAnalysisService
   const outcome = await runTool(getDocumentTool({ analysis }), {}, {
     callId: 'large-get-document',
     caller: 'agent',
@@ -168,7 +169,7 @@ test('get_document：大文档拒绝整份摘要，并指向 sample/stats/query'
   }
 
   // 小文档照常给摘要（政策只拦规模，不拦正常使用）。
-  const small = await runTool(getDocumentTool({ analysis: { document: () => baseDocument() } as unknown as StructAnalysisService }), {}, {
+  const small = await runTool(getDocumentTool({ analysis: { documentV7: () => baseDocument() } as unknown as StructAnalysisService }), {}, {
     callId: 'small-get-document',
     caller: 'agent',
   })
@@ -179,26 +180,34 @@ test('sample：只回前 N 个样本（上限 20），含计数/规模/字段特
   const doc = manyMembers(2_000)
   const sample = sampleDocument(doc, { count: 999 })
   assert.equal(sample.samples.members.length, SAMPLE_COUNT_MAX)
+  assert.equal(sample.samples.joints.length, SAMPLE_COUNT_MAX)
   assert.equal(sample.counts.members, 2_000)
+  assert.equal(sample.counts.joints, 4_000)
   assert.equal(sample.counts.loads, 1_500)
   assert.equal(sample.scale.tooLarge, true)
   assert.equal(sample.loadScale.largestPatternCount, 1_500)
-  assert.ok(sample.fields.members.includes('points'))
+  assert.ok(sample.fields.members.includes('joints'))
+  assert.ok(sample.fields.joints.includes('id'))
+  assert.equal((sample.fields.members as readonly string[]).includes('points'), false)
   assert.match(sample.hint, /不是全量/)
   // 没有把整个构件数组塞进返回。
   assert.ok(sample.samples.members.length < sample.counts.members)
 })
 
-test('stats：分组计数、长度范围、包围盒、缺失引用与 issues 聚合', () => {
+test('stats：分组计数、长度范围、包围盒（joints）、缺失引用与 issues 聚合', () => {
   const issues: readonly DocumentIssue[] = [
     { code: 'member-degenerate', message: '构件 2 退化', severity: 'error', subject: 2 },
     { code: 'member-degenerate', message: '构件 3 退化', severity: 'error', subject: 3 },
     { code: 'section-missing', message: '截面缺失', severity: 'warning', subject: 2 },
   ]
   const stats = statsDocument(baseDocument(), issues)
+  assert.equal(stats.counts.joints, 3)
   assert.equal(stats.members.byKind.frame, 2)
+  assert.equal(stats.members.byKind.link, 0)
   assert.equal(stats.members.missingSection, 1)
   assert.equal(stats.members.missingMaterial, 1)
+  assert.equal(stats.members.length.min, 3)
+  assert.equal(stats.members.length.max, 6)
   assert.deepEqual(stats.members.bbox?.min, [0, 0, 0])
   assert.deepEqual(stats.members.bbox?.max, [6, 3, 0])
   assert.equal(stats.loads.byKind.line, 2)
@@ -213,7 +222,7 @@ test('stats：分组计数、长度范围、包围盒、缺失引用与 issues �
   assert.equal(stats.anomalies[0]?.count, 2)
 })
 
-test('query：members 筛选/分页，loads 按样式定位，排序 desc 生效', () => {
+test('query：members 筛选/分页，joints 给 id + 坐标，loads 按样式定位，排序 desc 生效', () => {
   const doc = baseDocument()
   const members = queryDocument(doc, {
     collection: 'members',
@@ -226,6 +235,14 @@ test('query：members 筛选/分页，loads 按样式定位，排序 desc 生效
   assert.equal(members.returned, 1)
   assert.equal(members.hasMore, false)
   assert.equal((members.items[0] as { id: number }).id, 2)
+  assert.deepEqual((members.items[0] as { joints: number[] }).joints, [2, 3])
+  assert.equal('points' in (members.items[0] as object), false)
+
+  const joints = queryDocument(doc, { collection: 'joints', sortBy: 'id', limit: 2 })
+  assert.equal(joints.total, 3)
+  assert.equal(joints.returned, 2)
+  assert.deepEqual(joints.items[0], { id: 1, coords: [0, 0, 0] })
+  assert.deepEqual(joints.items[1], { id: 2, coords: [6, 0, 0] })
 
   const loads = queryDocument(doc, {
     collection: 'loads',
@@ -242,6 +259,28 @@ test('query：members 筛选/分页，loads 按样式定位，排序 desc 生效
     limit: 1,
   })
   assert.equal((desc.items[0] as { id: number }).id, 2)
+})
+
+test('query：supports / rigid-links 给 joint id，不再有 nodes 集合', () => {
+  const doc = baseDocument({
+    supports: [
+      { id: 7, joint: 1, preset: 'fixed' },
+      { id: 8, joint: 2, preset: 'pinned' },
+    ],
+    rigidLinks: [{ id: 9, master: 1, slave: 3, dofs: 63 }],
+  })
+  const supports = queryDocument(doc, { collection: 'supports', sortBy: 'id' })
+  assert.deepEqual(supports.items, [
+    { id: 7, joint: 1, preset: 'fixed' },
+    { id: 8, joint: 2, preset: 'pinned' },
+  ])
+  const rigidLinks = queryDocument(doc, { collection: 'rigid-links' })
+  assert.deepEqual(rigidLinks.items, [{ id: 9, master: 1, slave: 3, dofs: 63 }])
+
+  // 旧集合名 `nodes` 已退役：退回缺省集合 members，而不是抛异常。
+  const fallback = queryDocument(doc, { collection: 'nodes' as never, limit: 1 })
+  assert.equal(fallback.collection, 'members')
+  assert.equal(fallback.returned, 1)
 })
 
 test('query：畸形参数退回默认值，不抛异常', () => {
@@ -264,7 +303,7 @@ test('query：畸形参数退回默认值，不抛异常', () => {
 
 test('工具：三个新工具都是 read/server，名字稳定', () => {
   const analysis = {
-    document: () => baseDocument(),
+    documentV7: () => baseDocument(),
     documentIssues: () => [],
   } as unknown as StructAnalysisService
   for (const [tool, name] of [
@@ -282,7 +321,7 @@ test('工具：三个新工具都是 read/server，名字稳定', () => {
 test('工具：sample/stats/query 在大文档上仍可调用并返回一页/计数', async () => {
   const doc = manyMembers(501)
   const analysis = {
-    document: () => doc,
+    documentV7: () => doc,
     documentIssues: () => [],
   } as unknown as StructAnalysisService
   const sample = await runTool(getDocumentSampleTool({ analysis }), { count: 3 }, {

@@ -296,7 +296,7 @@ function listGroupsTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.list_groups',
     impact: 'read',
     description:
-      '列出当前文档的**显式编组**（id / 名称 / membership / 父组 / 三类成员计数与节点坐标）' +
+      '列出当前文档的**显式编组**（id / 名称 / membership / 父组 / 三类成员计数与节点成员 joint id）' +
       '与**施工阶段计划**（每条 staged-construction 工况的阶段名 / 激活 / 拆除 / 按组引用 / 荷载条数）。' +
       '写编组或阶段前先用它查 id 与阶段名；resolved（特化分组）的成员由规则派生，这里只报名字与计数。' +
       '只读，可安全重试。',

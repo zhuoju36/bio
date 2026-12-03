@@ -47,7 +47,7 @@
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import { LOAD_DIRECTIONS, SUPPORT_PRESETS } from '@building-in-one/bio-struct-analysis'
-import type { Load, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { Load, Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import {
   loadsRequest,
   loadsSnapshot,
@@ -198,7 +198,7 @@ export function runEdit<T extends { readonly ok: boolean }>(
 /** 当前文档构件数（编辑后的摘要；读不到时按 0，不让摘要挡住成功结果）。 */
 function memberCountOf(analysis: StructAnalysisService): number {
   try {
-    return analysis.document().members.length
+    return analysis.documentV7?.()?.members.length ?? 0
   } catch {
     return 0
   }
@@ -291,14 +291,11 @@ const MEMBER_PATCH_PARAM = {
   description:
     '构件补丁，只给要改的字段；缺键保持原值，null 清空可选字段。' +
     `可用字段：${MEMBER_UPDATE_FIELDS.join('、')}。` +
+    '几何（节点坐标）不在本工具改：移动节点用 struct.move_joint、整体平移用 struct.translate_members；' +
+    '`points / corners / vertices` 是创建专用捷径，update 显式拒绝。' +
     '不支持的字段会被明确拒绝（不会静默忽略）。',
   properties: {
     kind: { type: 'string' as const, enum: ['frame' as const], description: '构件种类；点画只支持 frame' },
-    points: {
-      type: 'array' as const,
-      items: { type: 'array' as const, items: { type: 'number' as const } },
-      description: '两个端点坐标 [[x,y,z],[x,y,z]]（米）',
-    },
     sectionId: { type: 'number' as const, integer: true, description: '截面定义 id（必须是文档里已有的）' },
     materialId: { type: 'number' as const, integer: true, description: '材料定义 id（必须是文档里已有的）' },
     name: { type: 'string' as const, description: '构件名称；null 清空' },
@@ -441,10 +438,10 @@ function asPoint3(value: readonly number[], label: string): Point3 {
   return [x, y, z]
 }
 
-/** 读当前文档；读不到时返回 `undefined`（预览 / 错误消息用，不抛给渲染路径）。 */
-function documentOf(deps: StructEditToolDeps): ProjectDocument | undefined {
+/** 读当前 v7 文档；读不到时返回 `undefined`（预览 / 错误消息用，不抛给渲染路径）。 */
+function documentOf(deps: StructEditToolDeps): ProjectDocumentV7 | undefined {
   try {
-    return requireAnalysis(deps).document()
+    return requireAnalysis(deps).documentV7?.()
   } catch {
     return undefined
   }
@@ -460,17 +457,17 @@ const MOVE_COUNT_FIELDS = {
       points: {
         type: 'number' as const,
         required: true as const,
-        description: '平移的构件控制点引用数（points / corners / vertices 每处计 1）',
+        description: '平移的构件节点引用数（member.joints 每处计 1）',
       },
       links: { type: 'number' as const, required: true as const, description: '端点被平移的连接数' },
       rigidLinks: { type: 'number' as const, required: true as const, description: '端点被平移的刚性连接数' },
-      isolatedNodes: { type: 'number' as const, required: true as const, description: '被平移的孤立节点数' },
-      // 下面四项只在走 P7.9 节点簇语义（`mode` / `struct.rotate_members`）时给出：
+      // 下面几项只在走 P7.9 节点语义（`mode` / `struct.rotate_members`）时给出：
       // 旧的"只改这些构件"平移没有共享节点概念，不能凭空报 0。
-      joints: { type: 'number' as const, description: '坐标真的变了的节点簇数（mode 变换时给出）' },
+      joints: { type: 'number' as const, description: '坐标真的变了的 joint 数（mode 变换时给出）' },
       groupRefs: { type: 'number' as const, description: '被重写的组节点引用数（mode 变换时给出）' },
       splitNodes: { type: 'number' as const, description: '被拆开的共享节点数（mode 变换时给出）' },
       mergedNodes: { type: 'number' as const, description: '与已有节点重合而合并的节点数（mode 变换时给出）' },
+      freeJoints: { type: 'number' as const, description: '没有任何构件引用的 joint 数（v7 孤立节点）' },
     },
   },
 } as const
@@ -480,10 +477,11 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.list_joints',
     impact: 'read',
     description:
-      '列出文档级**节点（joint）**：每个坐标 + 引用它的对象（构件端点 / 角点 / 顶点、' +
-      '连接、刚性连接、孤立节点）+ 锚在该节点上的支座与节点荷载。' +
-      '节点是**坐标簇**、不是实体：移动一个节点会同时移动所有引用对象，' +
-      '所以移动前先用本工具查准确坐标，再用 struct.move_joint。' +
+      '列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象' +
+      '（构件 / 连接、刚性连接 master/slave、编组成员、支座、节点荷载）。' +
+      'joint 是 v7 文档实体、有持久 id；坐标只是创建 / 显示口径，移动 / 删除 / 锚定都按 id。' +
+      '移动节点前先用本工具查 id 与坐标，再用 struct.move_joint；' +
+      '构件引用了哪些 joint 也可用 struct.get_member 的 joints 查。' +
       '分页：limit（1–200，缺省 50）+ offset。只读，可安全重试。',
     parameters: {
       limit: {
@@ -514,16 +512,17 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
             items: {
               type: 'object',
               properties: {
-                point: {
+                id: { type: 'number', required: true, description: 'joint id（持久身份，删除不复用）' },
+                coords: {
                   type: 'array',
                   required: true,
                   items: { type: 'number' },
                   description: '节点坐标 [x,y,z]（米）',
                 },
+                name: { type: 'string' },
                 members: { type: 'array', required: true, items: { type: 'object', properties: {} } },
-                links: { type: 'array', required: true, items: { type: 'object', properties: {} } },
                 rigidLinks: { type: 'array', required: true, items: { type: 'object', properties: {} } },
-                isolatedNodes: { type: 'array', required: true, items: { type: 'number' } },
+                groups: { type: 'array', required: true, items: { type: 'object', properties: {} } },
                 supports: { type: 'array', required: true, items: { type: 'object', properties: {} } },
                 nodalLoads: { type: 'array', required: true, items: { type: 'object', properties: {} } },
               },
@@ -542,12 +541,14 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
                   .map((joint) => {
                     const counts = {
                       members: joint.members.length,
-                      points: 0,
-                      links: joint.links.length,
+                      jointRefs: (joint.members as readonly { readonly jointIndexes?: readonly number[] }[]).reduce<number>(
+                        (total, member) => total + (Array.isArray(member.jointIndexes) ? member.jointIndexes.length : 0),
+                        0,
+                      ),
                       rigidLinks: joint.rigidLinks.length,
-                      isolatedNodes: joint.isolatedNodes.length,
+                      groups: joint.groups.length,
                     }
-                    return `${formatJointPoint(joint.point as Point3)}（${formatMoveCounts(counts)}` +
+                    return `#${String(joint.id)} ${formatJointPoint(joint.coords as Point3)}（${formatMoveCounts(counts)}` +
                       `${joint.supports.length === 0 ? '' : `、${joint.supports.length} 个支座`}` +
                       `${joint.nodalLoads.length === 0 ? '' : `、${joint.nodalLoads.length} 条节点荷载`}）`
                   })
@@ -559,7 +560,7 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
       const document = documentOf(deps)
       if (document === undefined) {
         throw new ToolDomainError(
-          '还没有打开项目文档：请先打开一个工作区，再查节点。',
+          '还没有打开项目文档（或宿主没有 v7 文档出口）：请先打开一个工作区，再查节点。',
         )
       }
       const all = collectDocumentJoints(document)
@@ -572,11 +573,12 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
         limit,
         returned: page.length,
         joints: page.map((joint) => ({
-          point: [joint.point[0], joint.point[1], joint.point[2]],
-          members: joint.members.map((member) => ({ ...member })),
-          links: joint.links.map((link) => ({ ...link, ends: [...link.ends] })),
-          rigidLinks: joint.rigidLinks.map((link) => ({ ...link, ends: [...link.ends] })),
-          isolatedNodes: [...joint.isolatedNodes],
+          id: joint.id,
+          coords: [joint.coords[0], joint.coords[1], joint.coords[2]],
+          ...(joint.name === undefined ? {} : { name: joint.name }),
+          members: joint.members.map((member) => ({ ...member, ends: [...member.ends] })),
+          rigidLinks: joint.rigidLinks.map((link) => ({ ...link })),
+          groups: joint.groups.map((group) => ({ ...group })),
           supports: joint.supports.map((support) => ({ ...support })),
           nodalLoads: joint.nodalLoads.map((load) => ({ ...load })),
         })),
@@ -590,8 +592,9 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.get_member',
     impact: 'read',
     description:
-      '读取**单个构件**的完整定义（截面 / 材料 / 端点 / beta / 释放 / 细分 / 面行为）' +
-      '；面构件额外返回 corners（3 / 4 个角点）与 surface（面刚度行为）。' +
+      '读取**单个构件**的完整定义（截面 / 材料 / **joints 节点 id** / beta / 释放 / 细分 / 面行为）' +
+      '；joints 是构件引用的节点身份（有序，frame 2 / surface 3|4 / solid 4|6|8 / link 2），' +
+      'jointCoords 附带这些节点的当前坐标；面构件另有 surface（面刚度行为）。' +
       '以及它当前被哪些支座 / 样式荷载 / 时程荷载引用。' +
       '改构件前先用它确认旧值；删除前用它看会连带影响什么。只读，可安全重试。',
     parameters: {
@@ -612,21 +615,33 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
               materialId: { type: 'number' },
               beta: { type: 'number' },
               segments: { type: 'number' },
-              points: {
-                type: 'array',
-                required: true,
-                items: { type: 'array', items: { type: 'number' } },
-              },
               joints: {
                 type: 'array',
                 required: true,
                 items: { type: 'number' },
                 description: 'v7 的节点身份（构件按 joint id 引用；坐标只是显示口径）',
               },
-              corners: {
+              jointCoords: {
                 type: 'array',
-                items: { type: 'array', items: { type: 'number' } },
-                description: '面构件角点（3 = 三角面，4 = 四角面；框架 / 体块没有）',
+                required: true,
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'number', required: true },
+                    coords: {
+                      type: 'array',
+                      required: true,
+                      items: { type: 'number' },
+                      description: 'joint 当前坐标 [x,y,z]（米）',
+                    },
+                  },
+                },
+                description: '与 joints 同序的节点坐标（只用于显示；改几何仍按 joint id）',
+              },
+              interiorJoints: {
+                type: 'array',
+                items: { type: 'number' },
+                description: 'frame 的内部连接点 joint id（T 形 / 中段交点，按沿杆顺序）',
               },
               surface: {
                 type: 'object',
@@ -671,16 +686,23 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
           text:
             `构件 #${value.member.id}（${value.member.kind}` +
             `${value.member.name === undefined ? '' : `「${value.member.name}」`}）：` +
-            `截面 #${value.member.sectionId ?? '?'} / 材料 #${value.member.materialId ?? '?'}` +
+            `节点 ${value.member.joints.map((id) => `#${String(id)}`).join('、') || '（无）'}` +
+            ` / 截面 #${value.member.sectionId ?? '?'} / 材料 #${value.member.materialId ?? '?'}` +
             `；被 ${value.references.total} 处引用`,
         },
       ],
     },
     execute(args) {
       const analysis = requireAnalysis(deps)
-      let document: ProjectDocument
+      let document: ProjectDocumentV7
       try {
-        document = analysis.document()
+        const v7 = analysis.documentV7?.()
+        if (v7 === undefined) {
+          throw new Error(
+            '当前编排服务没有提供 v7 文档出口（documentV7）：AI 只读工具只消费 v7。',
+          )
+        }
+        document = v7
       } catch (error) {
         throw new ToolDomainError(
           `还没有打开项目文档：${messageOf(error)}。请先打开一个工作区。`,
@@ -695,21 +717,26 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       }
       const references = memberReferencesRequest(analysis, args.id)
       if (!references.ok) throw new ToolDomainError(issuesText(references.issues))
-      const memberV7 = analysis.documentV7?.().members.find((candidate) => candidate.id === args.id)
+      const coordsById = new Map(
+        document.joints
+          .filter((joint) => typeof joint?.id === 'number' && Array.isArray(joint.coords))
+          .map((joint) => [joint.id, [joint.coords[0], joint.coords[1], joint.coords[2]]] as const),
+      )
       return {
         member: {
           id: member.id,
           kind: member.kind,
-          joints: [...(memberV7?.joints ?? [])],
+          joints: [...member.joints],
+          jointCoords: member.joints.flatMap((id) => {
+            const coords = coordsById.get(id)
+            return coords === undefined ? [] : [{ id, coords }]
+          }),
+          ...(Array.isArray(member.interiorJoints) ? { interiorJoints: [...member.interiorJoints] } : {}),
           ...(member.name === undefined ? {} : { name: member.name }),
           ...(member.sectionId === undefined ? {} : { sectionId: member.sectionId }),
           ...(member.materialId === undefined ? {} : { materialId: member.materialId }),
           ...(member.beta === undefined ? {} : { beta: member.beta }),
           ...(member.segments === undefined ? {} : { segments: member.segments }),
-          points: member.points.map((point) => [...point]),
-          ...(Array.isArray(member.corners)
-            ? { corners: member.corners.map((corner) => [...corner]) }
-            : {}),
           ...(member.surface === undefined ? {} : { surface: { ...member.surface } }),
         },
         references: {
@@ -833,9 +860,10 @@ function updateMemberTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.update_member',
     impact: 'reversible',
     description:
-      '修改**单个构件**（补丁语义）：截面 / 材料 / 名称 / 方位角 / 端部释放 / 细分段数 / ' +
-      '端点 / 面行为。只给要改的字段，缺键保持原值、null 清空可选字段；' +
-      '不支持的字段会显式报错。成功后恰好记 1 步历史，应用内 Ctrl+Z 可撤销。' +
+      '修改**单个构件**（补丁语义）：截面 / 材料 / 名称 / 方位角 / 端部释放 / 细分段数 / 面行为。' +
+      '几何（节点）不在本工具改：用 struct.move_joint / struct.translate_members。' +
+      '只给要改的字段，缺键保持原值、null 清空可选字段；' +
+      '不支持的字段（含 points / corners / vertices）会显式报错。成功后恰好记 1 步历史，应用内 Ctrl+Z 可撤销。' +
       '改完旧求解结果即过期，需要重新 struct.run。',
     parameters: {
       id: { type: 'number', integer: true, required: true, description: '构件 id' },
@@ -1168,9 +1196,9 @@ function updateSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       )
       if (!value.ok) throw new ToolDomainError('面构件更新被拒绝。')
       const analysis = requireAnalysis(deps)
-      const document = analysis.document()
-      const updated = document.members.find((candidate) => candidate.id === args.id)
-      const cornerCount = Array.isArray(updated?.corners) ? updated.corners.length : 0
+      const document = analysis.documentV7?.()
+      const updated = document?.members.find((candidate) => candidate.id === args.id)
+      const cornerCount = Array.isArray(updated?.joints) ? updated.joints.length : 0
       return {
         ...surfaceSummary(
           analysis,
@@ -1352,9 +1380,8 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
  *
  * ## 删除与修改前检查引用
  *
- * - `struct.delete_joint`：节点是坐标簇，仍被构件 / Link / 刚性连接 / 编组
- *   引用时拒绝（store `removeIsolatedNode` 在入口检查；工具先按坐标定位孤立
- *   节点，避免误删构件端点）；
+ * - `struct.delete_joint`：joint 是持久实体，仍被构件 / Link / 刚性连接 / 编组
+ *   引用时拒绝（store 在入口检查；工具先按 joint id 定位，避免误删构件节点）；
  * - 支座 / Link / 刚性连接的删除由各自端点检查存在性；它们不被其它实体引用
  *   （编组成员关系存在对象侧，删对象即消失），因此没有级联；
  * - 更新支座的锚点（member / end）不在工具能力内：文档 patch 只改
@@ -1391,10 +1418,10 @@ const SIX_DOF_PARAM = (description: string) =>
   }) as const
 
 /**
- * 支座创建定义（与 `POST /api/struct/restraints` 的 `support` 字段逐字段一致）。
+ * 支座创建定义（与 `POST /api/struct/supports` 的 `support` 字段逐字段一致）。
  *
- * 锚点是 `member + end`，不是节点 id：文档层没有节点实体（ADR-0017 §七），
- * 孤立节点不能直接加支座——先连构件，再用构件端锚定。
+ * v7 锚点是 **joint id**（ADR-0056）：joint 是文档实体，支座直接引用它，
+ * 不再有 `member + end` 的规范化问题。
  */
 const SUPPORT_DEFINITION_PARAM = {
   type: 'object' as const,
@@ -1678,7 +1705,7 @@ function runEntityWrite(
   if (!value.ok) throw new ToolDomainError('实体编辑被拒绝。')
   const analysis = requireAnalysis(deps)
   const id = value.id ?? 0
-  const idText = id === 0 ? '（孤立节点没有 id，见 index）' : `#${id}`
+  const idText = id === 0 ? '（该操作没有返回 id）' : `#${id}`
   const summary = summarize(analysis, session, {
     changed: recorded ? 1 : 0,
     ids: id === 0 ? [] : [id],
@@ -1732,10 +1759,9 @@ function addJointTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.add_joint',
     impact: 'reversible',
     description:
-      '新建一个**孤立节点（joint）**：坐标 + 后续可从它画构件 / 建 Link。' +
-      '文档层没有节点实体，孤立节点是点画锚点（不进派生、不能直接加支座或荷载）；' +
-      '重复坐标或与已有构件端点重合会被拒绝。' +
-      'v7 的节点是持久实体：返回它的 **joint id**（之后的构件 / 支座 / 荷载都按 id 引用）。' +
+      '新建一个**节点（joint）**：坐标 + 后续可从它画构件 / 建 Link；返回持久的 **joint id**。' +
+      'v7 的 joint 是文档实体：没有被任何构件 / 连接 / 编组引用的 joint 就是孤立节点（不进派生）。' +
+      '重复坐标或与已有构件端点重合会被拒绝；之后的构件 / 支座 / 荷载都按 id 引用。' +
       '一条命令 = 一步撤销。先用 struct.list_joints 查已有哪些坐标。',
     parameters: {
       point: POINT_PARAM('节点坐标 [x,y,z]（米，全局坐标）；按 1e-6 m 容差判重'),
@@ -1803,10 +1829,10 @@ function deleteJointTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.delete_joint',
     impact: 'reversible',
     description:
-      '删除一个**孤立节点（joint）**（按 joint id）。' +
-      '节点是持久实体：仍被构件控制点 / Link / 刚性连接 / 编组节点引用时' +
+      '删除一个**孤立节点（joint）**（按 joint id；孤立 = 没有被任何构件 / 连接 / 编组引用）。' +
+      'joint 是持久实体：仍被构件节点 / Link / 刚性连接 / 编组节点引用时' +
       '**整条拒绝**并列出引用方——先解除引用（删连接、移动构件、从编组移除）再删。' +
-      '本工具只删孤立节点，**不会**删除构件端点或任何结构对象；' +
+      '本工具只删孤立节点，**不会**删除构件节点或任何结构对象；' +
       '一条命令 = 一步撤销，失败不写文档、不占撤销步。',
     parameters: {
       id: {
@@ -2190,14 +2216,13 @@ function formatDelta(delta: Point3): string {
   return `(${delta.map((value) => String(Number(value.toPrecision(6)))).join(', ')}) m`
 }
 
-/** 计数 → `changed`（真正改动的实体数：构件 + 连接 + 刚性连接 + 孤立节点）。 */
+/** 计数 → `changed`（真正改动的实体数：构件 + 连接 + 刚性连接）。 */
 function changedEntitiesOf(counts: {
   readonly members: number
   readonly links: number
   readonly rigidLinks: number
-  readonly isolatedNodes: number
 }): number {
-  return counts.members + counts.links + counts.rigidLinks + counts.isolatedNodes
+  return counts.members + counts.links + counts.rigidLinks
 }
 
 function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
@@ -2205,10 +2230,9 @@ function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.move_joint',
     impact: 'reversible',
     description:
-      '移动一个**节点（joint）**：节点是**坐标簇**，不是实体——该坐标上的所有引用对象' +
-      '（构件端点 / 面角点 / 体块顶点、连接 Link、刚性连接、孤立节点）会**一起**平移；' +
-      '支座与节点荷载锚在构件端点上，随构件一起移动。' +
-      '先用 struct.list_joints 查准确坐标，再调用本工具；**禁止**用逐根 struct.update_member ' +
+      '移动一个**节点（joint）**：joint 是 v7 文档实体、有持久 id；移动它会让所有引用它的对象' +
+      '（构件节点 / 连接 Link、刚性连接、编组节点成员）**一起**平移，支座与节点荷载因锚在 joint 上也随之前移。' +
+      '先用 struct.list_joints 查 joint id 与坐标，再调用本工具；**禁止**用逐根 struct.update_member ' +
       '拼一个节点移动（会写出 N 步历史，且中途失败会留下半移动的模型）。' +
       '一条命令 = 一步撤销；移动会让文档出现零长度构件时整条拒绝。旧结果会过期。',
     parameters: {
@@ -2254,10 +2278,10 @@ function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
       }
       const counts = jointMoveCounts(joint)
       return {
-        target: `节点 ${formatJointPoint(joint.point)}`,
+        target: `节点 #${String(joint.id)} ${formatJointPoint(joint.coords)}`,
         changes: [
           { field: '平移', to: formatDelta(delta) },
-          { field: '受影响', to: `${formatMoveCounts(counts)}（${counts.points} 个控制点引用）` },
+          { field: '受影响', to: `${formatMoveCounts(counts)}（${counts.jointRefs} 个节点引用）` },
         ],
         impact:
           `将平移 ${formatMoveCounts(counts)}（Δt = ${formatDelta(delta)}）；` +
@@ -2297,13 +2321,12 @@ function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
         points: 0,
         links: 0,
         rigidLinks: 0,
-        isolatedNodes: 0,
       }
       return {
         ...summarize(analysis, session, {
           changed: changedEntitiesOf(counts),
           ids: affectedIds,
-          fields: ['points', 'corners', 'vertices', 'positions', 'isolatedNodes'],
+          fields: ['joints', 'rigidLinks', 'groupIds'],
           recorded,
           note: `已移动节点 ${formatJointPoint(from)} Δ=${formatDelta(delta)}（${formatMoveCounts(counts)}）`,
         }),
@@ -2424,11 +2447,11 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
     impact: 'reversible',
     description:
       '平移构件：**整体平移用这个**（例如"整个模型向上移动 1 m"）。' +
-      '省略 ids = 整个模型：所有构件几何 + 所有连接 Link 端点 + 所有刚性连接端点 + ' +
-      '所有孤立节点一起加增量；给定 ids = 只平移这些构件的几何，连接与孤立节点不动' +
+      '省略 ids = 整个模型：所有构件节点 + 所有连接 Link 端点 + 所有刚性连接端点 + ' +
+      '所有自由 joint 一起加增量；给定 ids = 只平移这些构件的几何，连接与自由 joint 不动' +
       '（缺省语义，等价于强制分离）。' +
-      '给 mode 才启用 P7.9 的**节点簇语义**：auto（引用该坐标的对象全选 → 整块刚性移动；' +
-      '部分选中 → 只改选中对象，共享节点被拆开并如实报数）、linked（共享坐标上的全部引用一起跟随）、' +
+      '给 mode 才启用 P7.9 的**joint 联动语义**：auto（引用该 joint 的对象全选 → 整块刚性移动；' +
+      '部分选中 → 只改选中对象，共享 joint 被拆开并如实报数）、linked（共享 joint 上的全部引用一起跟随）、' +
       'detach（只改选中对象）。此时返回值多出 joints / splitNodes / mergedNodes / groupRefs。' +
       '一条命令 = 一步撤销；移动后文档新出现零长度构件 / 连接锚点悬空时整条拒绝。' +
       '**禁止**用逐根 struct.update_member 拼整体平移（那会写出 N 步历史且无法表达逐根不同坐标）。' +
@@ -2438,7 +2461,7 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
         type: 'array',
         items: { type: 'number', integer: true },
         description:
-          '要平移的构件 id 数组（正整数、非空、不重复）；**省略 = 整个模型**（连接 / 孤立节点一起移动）',
+          '要平移的构件 id 数组（正整数、非空、不重复）；**省略 = 整个模型**（连接 / 自由 joint 一起移动）',
       },
       dx: { type: 'number', required: true, description: 'X 向平移量（米）' },
       dy: { type: 'number', required: true, description: 'Y 向平移量（米）' },
@@ -2523,7 +2546,7 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
         target,
         changes: [
           { field: '平移', to: formatDelta(parsed) },
-          { field: '受影响', to: `${formatMoveCounts(counts)}（${counts.points} 个控制点引用）` },
+          { field: '受影响', to: `${formatMoveCounts(counts)}（${counts.jointRefs} 个节点引用）` },
         ],
         impact:
           `将平移 ${formatMoveCounts(counts)}（Δt = ${formatDelta(parsed)}）；` +
@@ -2565,7 +2588,7 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
           ...summarize(analysis, session, {
             changed: changedEntitiesOf(counts),
             ids: args.ids === undefined ? [] : [...args.ids],
-            fields: ['points', 'corners', 'vertices', 'positions', 'isolatedNodes'],
+            fields: ['joints', 'rigidLinks', 'groupIds'],
             recorded,
             note:
               `已平移${args.ids === undefined ? '整个模型' : ` ${args.ids.length} 个构件`}` +
@@ -2597,13 +2620,12 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
         points: 0,
         links: 0,
         rigidLinks: 0,
-        isolatedNodes: 0,
       }
       return {
         ...summarize(analysis, session, {
           changed: changedEntitiesOf(counts),
           ids: args.ids === undefined ? [] : [...args.ids],
-          fields: ['points', 'corners', 'vertices', 'positions', 'isolatedNodes'],
+          fields: ['joints', 'rigidLinks', 'groupIds'],
           recorded,
           note:
             `已平移${args.ids === undefined ? '整个模型' : ` ${args.ids.length} 个构件`}` +
@@ -2759,7 +2781,7 @@ function rotateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
         ...summarize(analysis, session, {
           changed: changedEntitiesOf(counts),
           ids: args.ids === undefined ? [] : [...args.ids],
-          fields: ['points', 'corners', 'vertices', 'positions', 'isolatedNodes'],
+          fields: ['joints', 'rigidLinks', 'groupIds'],
           recorded,
           note:
             `已旋转${args.ids === undefined ? '整个模型' : ` ${args.ids.length} 个构件`}` +
@@ -3473,7 +3495,7 @@ function mirrorMembersTool(deps: StructEditToolDeps): ToolDescriptor {
  * 构件名要从文档里查，这里用 `#id` 保持"与工具参数一一对应"。
  */
 function transformTargetLabel(
-  document: ProjectDocument | undefined,
+  document: ProjectDocument | ProjectDocumentV7 | undefined,
   ids: readonly number[] | undefined,
 ): string {
   if (ids === undefined) return '整个模型'
@@ -3490,7 +3512,7 @@ function transformTargetLabel(
 /* ────────────────────────────── 荷载编辑 ────────────────────────────── */
 
 /**
- * v7 荷载锚点归一：结点荷载 / 强制位移按 **joint id** 存。
+ * v7 荷载锚点归一：节点荷载 / 强制位移按 **joint id** 存。
  *
  * 工具的 `LOAD_PARAM` 仍允许 AI 用"构件 + 端部"表达（`{"member":1,"end":"i"}`，
  * 面向人的写法）；这里在写文档之前换算成 joint id。已经给 `joint` 的原样使用。
