@@ -1,9 +1,11 @@
 # 结构设计数据清单
 
-> 状态：**v0.1**（2026-11-20；2026-11-23 补施工阶段 T1，见 §2 ④b）
+> 状态：**v0.2**（2026-11-20 初版；2026-11-23 补施工阶段 T1；2026-12-04 升 v7 joints）
 > 依据：[ADR-0017](adr/0017-struct-core-and-specializations.md)（三层数据与特化插件）、
-> [ADR-0007](adr/0007-engineering-model-vs-analysis-model.md)（工程模型 vs 分析模型）
+> [ADR-0007](adr/0007-engineering-model-vs-analysis-model.md)（工程模型 vs 分析模型）、
+> [ADR-0056](adr/0056-struct-document-v7-joints-first.md)（v7 joints 一等实体与硬切）
 > 用途：数据层实体的清单来源。**ADR 只放判据与决策，字段级细节放这里。**
+> 口径：文档层为 **v7**（joints 一等实体）；旧 v4–v6 文档只在打开时迁移。
 
 ---
 
@@ -40,18 +42,18 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 构件 | `id, kind, points[], corners?, surface?, sectionId?, materialId?, groupIds?` | `kind`：按几何维度 `frame` / `surface` / `solid`（ADR-0028） | ✅ 有 `points`；面的 `corners` 与 `surface.behavior` 已落；截面/材料是**定义引用**（`sectionId`/`materialId`，ADR-0017 §六） |
+| 构件 | `id, kind, joints[], interiorJoints?, surface?, sectionId?, materialId?, groupIds?` | `kind`：按几何维度 `frame` / `surface` / `solid`，链接 `link` 也并入构件（ADR-0028 / ADR-0056） | ✅ v7：几何是 `joints`（joint id 有序数组；frame 2 / surface 3\|4 / solid 4\|6\|8 / link 2），构件本身不存坐标；面的 `surface.behavior` 与 `interiorJoints`（frame 内部连接点）已落；截面/材料是**定义引用**（`sectionId`/`materialId`，ADR-0017 §六） |
 | 构件种类 | `frame, surface, solid` | 3 个几何维度；面再按 `surface.behavior` 分 `shell` / `plate` / `membrane` / `none` | ✅ `frame → frame3d`、`surface(shell) → shell4`、`surface(plate) → plate4`、`surface(membrane) → membrane4`、`surface(none)` 只导荷；🔶 `solid` 仍 fail-closed（P5）。P4.1 的纯板/纯膜**仅轴对齐面 + 线性静力/模态**；倾斜面 / 非线性 / 时程显式拒绝（P4.2） |
-| 构件级细分 | `segments?: number`（1–64 整数，**仅 frame**） | 沿杆长等分 N 段、每段一个常截面 `frame3d`；缺省 / 1 = 不细分（写出时规范化删除该键）。中间结点按 `nodeKey` 复用；释放 / 偏心只落首段 i、末段 j；自重 / 分布荷载 / 质量按段分配 | ✅ 字段 + 校验 + 派生（P2）；与 `taper` / 双向板虚面导荷切分**互斥 fail-closed**（本期不叠加），`inputHash` 随段数变化 |
-| 端部释放 | 文档 `DocumentMember.releases: { i?: ReleaseDof[], j?: ReleaseDof[] }`（每端 6 个：`ux/uy/uz/rx/ry/rz`，共 12；复用 IR 的 `ReleaseDof`）→ IR `AnalysisElement.releases` | 两端铰接 = 释放 `ry`+`rz`（**只受轴力**的通用表达；v4 的 brace/truss 迁移时自动补）；释放后该分量端力恒 0；i/j 与 `points[0]/points[last]` 同序 | ✅ 文档字段（v4 引入，v5 沿用：缺省 = 两端刚接，写出时只为有释放的构件写键）→ 派生原样映射（同端按 `ux/uy/uz/rx/ry/rz` 固定顺序；变截面 / 只导荷面分段时 i 端只落第一段、j 端只落最后一段）→ femrs 位掩码 `addFrame3D(..., release_i, release_j)`，线性静力/模态/瞬态支持。文档校验与 IR 校验共用 `releases.ts`：分量合法/去重、非 frame 构件 `member-release-type-unsupported`、两端同名平动/扭转 `member-release-mechanism`；非线性/阶段 `member-release-in-nonlinear` + 适配层 fail-closed。UI 属性面板（T4b）已落 |
+| 构件级细分 | `segments?: number`（1–64 整数，**仅 frame**） | 沿杆长等分 N 段、每段一个常截面 `frame3d`；缺省 / 1 = 不细分（写出时规范化删除该键）。v7 细分产生的内部分析结点用 `an:<n>` 命名空间（从 `maxJointId + 1` 起，不并入文档 `joints`）；释放 / 偏心只落首段 i、末段 j；自重 / 分布荷载 / 质量按段分配 | ✅ 字段 + 校验 + 派生（P2）；与 `taper` / 双向板虚面导荷切分**互斥 fail-closed**（本期不叠加），`inputHash` 随段数变化 |
+| 端部释放 | 文档 `DocumentMember.releases: { i?: ReleaseDof[], j?: ReleaseDof[] }`（每端 6 个：`ux/uy/uz/rx/ry/rz`，共 12；复用 IR 的 `ReleaseDof`）→ IR `AnalysisElement.releases` | 两端铰接 = 释放 `ry`+`rz`（**只受轴力**的通用表达；v4 的 brace/truss 迁移时自动补）；释放后该分量端力恒 0；i/j 与 `joints[0]/joints[last]` 同序 | ✅ 文档字段（v4 引入，v5 沿用：缺省 = 两端刚接，写出时只为有释放的构件写键）→ 派生原样映射（同端按 `ux/uy/uz/rx/ry/rz` 固定顺序；变截面 / 只导荷面分段时 i 端只落第一段、j 端只落最后一段）→ femrs 位掩码 `addFrame3D(..., release_i, release_j)`，线性静力/模态/瞬态支持。文档校验与 IR 校验共用 `releases.ts`：分量合法/去重、非 frame 构件 `member-release-type-unsupported`、两端同名平动/扭转 `member-release-mechanism`；非线性/阶段 `member-release-in-nonlinear` + 适配层 fail-closed。UI 属性面板（T4b）已落 |
 | 塑性铰 | `plasticHinge: { i?: {my,mz}, j?: {my,mz}, alpha? }` | 集中塑性铰容量（N·m）；`alpha` 硬化比 `[0, 0.5)`、缺省 0.02；只对 `frame` 有意义 | ✅ 文档层字段；`nonlinear-static` 下派生 `frame3d-plastic`，其它分析类型忽略并 warning。两端释放 `ry`+`rz` 的只受轴力构件不做塑铰提案/复核 |
 | 偏心 | `eccentricity: { dx, dy, dz }` | 梁柱偏心、节点偏心 | ❌ |
 | 截面朝向 | `orientation` / `bDir` + `hDir` | 局部轴的摆放 | ✅ 派生时按默认规则算 |
 | 洞口 | `hostMember, position, size` | 板/墙开洞 | ❌ |
-| 连接关系 | 谁和谁相连 | 现在隐含在"端点坐标相同"里 | 🔶 由派生合并 |
-| 孤立结点 | `isolatedNodes?: Point3[]`（只存坐标） | **点画锚点，不是分析实体**：派生不写进 IR、不能直接加支座/荷载（`SupportTarget` 只允许 `member-end`）；连上构件后同坐标条目应在同一撤销步里删除。与构件端点/另一个孤立结点重合只报 warning；坏坐标报 `node-malformed` | ✅ 文档字段 + 仓库 CRUD（可撤销）+ 视口吸附/绘制；`nodeKey` 容差 1e-6 m |
+| 连接关系 | 谁和谁相连 | 由 `joints[]` 的**同一 joint id** 直接表达（共享节点就是同一实体） | ✅ 文档层显式 |
+| 孤立节点 | 没有独立字段：**没有被任何构件 / Link / 刚性连接 / 编组引用的 joint** 就是孤立节点 | v6 的 `isolatedNodes?: Point3[]` 已删除；孤立节点有持久 joint id，可吸附、可作构件起点，也可直接加支座 / 荷载；删除前检查引用 | ✅ 文档字段（`joints[]`）+ 仓库 CRUD（可撤销）+ 视口吸附/绘制；`nodeKey` 容差 1e-6 m |
 | 分组归属（特化） | （不存）由 `GroupKindSpec.resolve()` 算 | `Group.membership` 缺省 = `resolved`；楼层/跨/节间/阵列等轴由声明该 `kind` 的特化解释（ADR-0033） | ✅ 契约与校验保留；通用层不解释成员 |
-| 通用编组（显式成员） | `Group.membership:'explicit'` + `DocumentMember.groupIds: number[]` + `DocumentLink.groupIds: number[]` + `Group.nodeRefs: Point3[]`（P7.4） | **单一真相源**：构件 / 连接成员挂对象侧；节点在文档层没有实体，只能按坐标引用（P7.4 的显式例外，ADR-0042）。写入去重升序、空集合省略；节点坐标按 `nodeKey` 量化 / 去重 / (x,y,z) 排序；删组在同一命令里清构件与连接引用、丢弃 nodeRefs，删构件 / 删连接天然清理（ADR-0035 / ADR-0042） | ✅ 契约/校验/存储命令/`POST /api/struct/groups`/模型树「编组」组（构件 + 连接 + 节点计数）+ 构件表过滤 + 属性面板分类计数（含悬空）；后续分步施工只展开构件 |
+| 通用编组（显式成员） | `Group.membership:'explicit'` + `DocumentMember.groupIds: number[]` + `Group.jointIds: number[]`（P7.4 / ADR-0056） | **单一真相源**：构件 / 连接成员挂对象侧；节点成员是组侧 **joint id 集合**（去重升序、空集合省略、引用必须存在，`group-joint-*`）。删组在同一命令里清构件 / 连接引用、丢弃 jointIds；删 joint 前检查组引用（ADR-0035 / ADR-0042 的 v7 形状） | ✅ 契约/校验/存储命令/`POST /api/struct/groups`/模型树「编组」组（构件 + 连接 + 节点计数）+ 构件表过滤 + 属性面板分类计数（含悬空）；后续分步施工只展开构件 |
 
 > **显示颜色（P153）**：本轮**不给材料 / 截面加颜色字段**（避免 schema / 校验 / 迁移改动）。原始模型的「按材料 / 按截面」着色按 id 生成确定性颜色，将来定义上若出现可选颜色字段则优先；分组仍读 `attributes.color`，没有颜色时也按组 id 生成。颜色只影响显示，不进分析 IR / `inputHash`，见 [model-color-modes.md](model-color-modes.md)。
 
@@ -77,13 +79,13 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 支座 | `target(构件端点), preset(fixed/pinned/roller/spring/one-way/custom)` | 见 ADR-0017 §七；`custom` 没有预设默认掩码（新增能力，不改变旧预设语义） | ✅ 文档 `Support` → 派生 IR `Restraint`（预设 + 固定掩码 + 弹簧 + 沉降） |
+| 支座 | `joint(joint id), preset(fixed/pinned/roller/spring/one-way/custom)` | 见 ADR-0017 §七 / ADR-0056；`custom` 没有预设默认掩码（新增能力，不改变旧预设语义） | ✅ 文档 `Support` → 派生 IR `Restraint`（预设 + 固定掩码 + 弹簧 + 沉降） |
 | 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接），位序 `[uX,uY,uZ,rX,rY,rZ]`；旧预设必须等于 `SUPPORT_PRESET_FIXED[preset]`（`support-mask-preset-mismatch`），`custom` **必须显式给出**且可任意组合（仅转动 / 单平动 / 混合），但至少一位固定、或一个正弹簧、或非零沉降（`support-custom-mask-missing` / `support-custom-empty`）；同一自由度固定 + 弹簧报 `support-springs-conflict`（派生 / store 同口径） | ✅ |
 | 弹簧刚度 | `springs: number[6]` | 弹性支座 | ✅ `Support.springs` → IR → femrs `addSpring`；**线性 / 非线性 / 弧长 / 时程 / 模态 / 屈曲 / P-Δ 全部参与**（2026-11 修复：此前 Newton 装配漏弹簧），结果含 `springForces = k·u`、`reactions = −springForces`；`struct.run` 的 `cases[].spring` 摘要给出绝对值最大者（结点 / 分量 / 单位）与参与的弹簧自由度数——**字段缺省 = 求解器没导出 springForces，不是"没有弹簧"**，全 0 才是 `activeCount: 0` |
 | 沉降 | `settlement: number[6]` | 支座沉降工况 | ✅ `Support.settlement` → IR → femrs `setConstraint`（线性/非线性）；时程分析以零初始构形积分，非零沉降**显式拒绝** |
 | 支座局部坐标轴 | `Support.axes: { x, y, z }`（`Vec3 = [number, number, number]`） | 三行 = 局部 x/y/z 轴在**全局**中的方向余弦（右手单位正交基，三行单位 / 两两正交 / det = +1）；给出后该支座的 `fixed` 掩码、`springs`、`settlement` 分量改按**局部系**解释（位序仍是 `[uX,uY,uZ,rX,rY,rZ]`），`settlement` 正方向改为沿局部轴正方向；缺省 = 全局轴（[ADR-0027](adr/0027-node-local-axes.md)） | ✅ 文档字段 + 校验 `support-axes-invalid/-not-unit/-not-orthogonal/-left-handed`（容差 1e-9，与内核同口径）+ 派生原样透传 `Restraint.axes` + store CRUD（设置/替换/清除）+ `inputHash` 覆盖；内核装配与其余分析路径的 fail-closed 由内核分支实现 |
-| 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | 🔶 `DocumentLink` 可表达两端坐标**错开**（≫ 结点容差）的弹簧连接；同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点） |
-| 线性连接（Link） | `DocumentLink: { id, name?, positions: [Point3, Point3], stiffness: SixDof, groupIds?: number[] }` | 两结点**全局坐标**对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad）；`groupIds` 与构件同构（P7.4） | ✅ 派生 `link` 单元 → 内核 `addLink`；两端坐标按容差与既有结点合并；视口绘制连接线并按组着色 / 高亮 |
+| 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | 🔶 `members[kind:'link']` 可表达两个 joint 之间的弹簧（含两个同坐标 joint 的零长度连接，v7 不再按坐标合并节点）；但质量源按面荷载角点反查 joint 时坐标重合会显式失败 `v7-derivation-coincident-joints`，需错开或用附加节点质量 |
+| 线性连接（Link） | `DocumentMemberV7(kind:'link'): { id, name?, joints: [i,j], stiffness: SixDof, groupIds?: number[] }`（v6 的顶层 `links[]` 已并入 `members`） | 两结点 **joint id**；全局坐标对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad）；`groupIds` 与构件同构（P7.4） | ✅ 派生 `link` 单元 → 内核 `addLink`；视口绘制连接线并按组着色 / 高亮 |
 | 基础 | `type, size, depth, bearingCapacity, pileType` | 地基基础（后续插件） | ➖ |
 
 ### ④ 荷载与组合
@@ -91,11 +93,11 @@
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
 | 工况 | `id, name, kind, gravity?, loads[]` | `kind`：恒/活/风/雪/地震/温度/预应力/移动 | 🔶 IR 有 `name/gravity/forces/elementLoads/equivalentLoads`；温度是**约束应变**，单独走 `temperatureLoads`（不折进外力）；`equivalentLoads` 是 gravity 线荷载轴向分量的**等效端节点力**溯源（求解不读，见线荷载行） |
-| 点荷载 | `node, dof, value` | 结点集中力/力矩 | ✅ 文档 `components`（全局六分量）或 `{direction:'gravity', q}`（q>0 向下，二者互斥） |
+| 点荷载 | `joint(joint id), components / direction` | 结点集中力/力矩 | ✅ 文档 `components`（全局六分量）或 `{direction:'gravity', q}`（q>0 向下，二者互斥）；锚点从 v6 的 `member+end` 换算为 joint |
 | 线荷载 | `member, direction('local-y'/'local-z'/'gravity'/'global-Z'), q, q2?` | 梁上均布 | 🔶 `local-y`/`local-z` 已接通；`gravity` 按世界重力 `(0,0,-1)` 逐单元**完整分解**：横向 qy/qz 进 `ElementLoad`；轴向分量（竖杆 / 斜杆）折算成**等效端节点力**写 IR `forces`，并在 `LoadCase.equivalentLoads` 逐段记录 `{kind:'line-axial', member, element, length, qx1, qx2?, nodeForces}`（一致节点荷载 `F_i=L(2qx1+qx2)/6`、`F_j=L(qx1+2qx2)/6`；静力等效，杆件轴向内力分布是近似值，派生 `warnings` 以 `line-load-gravity-axial-equivalent` 说明）。水平杆 qx=0，IR 与 P283 逐位一致；`global-*` 与 `local-x` 仍显式拒绝（femrs 只声明 qy/qz）。 |
 | 面荷载 | `member, direction, q` | 楼面/墙面 | ✅ 七个方向全部接通：`local-z` 直接法向压力、`global-Z` 只取法向分量（历史语义，竖墙投影为 0 显式失败）；`gravity` 按壳局部系**完整三维投影** `q1/q2/q3`（水平板退化为法向压力；**竖墙产生面内牵引 q1/q2**，不再因 q3≈0 失败；斜板三个分量都可能非零，`hypot(q1,q2,q3)=q`）；`local-x` / `local-y` → 面内膜牵引（`components[0]/[1]`，内核 `setShellMembraneLoad`，N/m²）；`global-X` / `global-Y` → 完整分解为 q1/q2/q3。plate / membrane 的能力边界不变且显式失败：plate 投影出非零面内分量 → `surface-load-plate-in-plane-unsupported`，membrane 投影出非零法向分量 → `surface-load-membrane-normal-unsupported`。注意：面内方向依赖壳的角点顺序（`e2 = e3 × e1`，反转角点会使 q2 与压力反号；`gravity` 的 q2/q3 随 e2/e3 反号但物理方向仍向下）。`load-only` 虚面折成周边梁线荷载（支持 `global-Z` / `local-z` / `gravity`）。点荷载 (nodal) 支持 `components` 或 `{direction:'gravity', q}`（q>0 向下，二选一）。`temperature` / `strain` / `displacement` / `face-pressure` 没有方向字段，不接受 gravity |
 | 温度荷载 | `member, dtUniform, dtGradient?, alpha?` | **约束应变**（初应变），不是外力：`dtUniform` 均匀升温（K，负值降温）；`dtGradient` 梯度（K，缺省 0），方向为 frame3d 单元**局部 +z** / shell4 **壳法向 +n**，即 `dtGradient = T(+z) − T(−z)`（正值 = +z / 法向正侧更热）；`alpha`（1/K）缺省取构件材料 `alphaT`，显式给出时覆盖材料值（校验器报 warning） | ✅ 文档 `TemperatureLoad` → 派生 IR `temperatureLoads`（`ElementTemperature`，与 `elementLoads` 并列）→ 内核 `setElementTemperature` 按约束应变求解；α 与温差都缺失/非法、同一工况同一单元重复、或 frame3d 梯度取不到截面高度 / 截面转过角（`beta + principalAngle ≠ 0`）时**派生显式拒绝** |
-| 强制节点位移 | `member, end, components { ux, uy, uz, rx, ry, rz }` | **按工况**的指定位移（不是模型级沉降）：平动 m、转动 rad，全局坐标正方向；只允许 **frame** 构件端点（`member + end`，同坐标多构件按 member id 最小、i 优先规范化）。工况 `factor` 乘到六个分量；同一工况同一结点同一自由度多来源**线性累加**；与 `Support.settlement` 同自由度时**工况值覆盖**模型级沉降；同一自由度非零弹簧 + 强制位移 → 显式错误 | ✅ 文档 `DisplacementLoad` → 派生 IR `LoadCase.prescribedDisplacements`（`PrescribedDisplacement`：`node` + 长度 = `dofs` 的 `values`）→ 适配层在 `#applyRestraints` 之后 `setConstraint`。**支持 linear-static 与 p-delta**；非线性 / 弧长 / 阶段 / 模态 / 屈曲 / 时程 / 反应谱显式拒绝（IR 校验 + 适配层双保险）。`dofs = 3` 模型的转动分量显式拒绝 |
+| 强制节点位移 | `joint, components { ux, uy, uz, rx, ry, rz }` | **按工况**的指定位移（不是模型级沉降）：平动 m、转动 rad，全局坐标正方向；v7 直接锚 **joint**（v6 的 `member + end` 迁移成 joint）。工况 `factor` 乘到六个分量；同一工况同一节点同一自由度多来源**线性累加**；与 `Support.settlement` 同自由度时**工况值覆盖**模型级沉降；同一自由度非零弹簧 + 强制位移 → 显式错误 | ✅ 文档 `DisplacementLoad` → 派生 IR `LoadCase.prescribedDisplacements`（`PrescribedDisplacement`：`node` + 长度 = `dofs` 的 `values`）→ 适配层在 `#applyRestraints` 之后 `setConstraint`。**支持 linear-static 与 p-delta**；非线性 / 弧长 / 阶段 / 模态 / 屈曲 / 时程 / 反应谱显式拒绝（IR 校验 + 适配层双保险）。`dofs = 3` 模型的转动分量显式拒绝 |
 | 自重 | `gravity` 系数 | 按容重自动施加 | ✅ 派生写入 `density`，适配层按 `gravity × g` 传给内核 |
 | 取值依据 | 风：`w0, roughness, muS`；地震：`intensity, siteCategory, group, damping, periodReduction` | **不是荷载条目**，是生成荷载的输入 | ❌（应归特化/规范插件） |
 | 组合 | `id, name, type(基本/标准/准永久/偶然), factors(caseId→系数)` | 见 §4.2 | 🔶 IR 有，按 name 索引 |
@@ -127,7 +129,7 @@
 |---|---|---|---|
 | 分析类型 | `linear / p-delta / modal / response-spectrum / time-history / buckling / pushover` | `linear` / `nonlinear-static` / `p-delta` / `modal` / `buckling` / `time-history` 已接通（文档 → 派生 → 适配层 → 工作台）；`response-spectrum` / `pushover` 只有枚举，校验器显式拒绝（不降级成静力） | ✅ |
 | 温度 × 分析类型 | 仅 `linear` / `p-delta` | 带 `temperatureLoads` 的工况只有这两类有温度求解路径；共旋（`nonlinear-static` / `arc-length`）、模态、屈曲、时程入口没有温度状态量，静默忽略会让"加了温度"与"没加"结果完全一样 | ✅ 校验器 `temperature-analysis-unsupported` **显式拒绝**（不是 warning）：派生照常产出 IR，闸门在 IR 校验 → 求解之前 |
-| 离散化 | `shellTargetSize` + 构件 `DocumentMember.segments` | 壳网格目标边长（模型级）；构件细分是**构件级**设置（模型级 `segmentsPerMember` 已从 v5 删除）。`segments` 语义见 §2 ①"构件级细分" | 🔶 `shellTargetSize` 字段保留、尚未参与派生；`segments` 已落字段 / 校验 / 派生（P2） |
+| 离散化 | `shellTargetSize` + 构件 `DocumentMemberV7.segments` | 壳网格目标边长（模型级）；构件细分是**构件级**设置（模型级 `segmentsPerMember` 已从 v5 删除）。`segments` 语义见 §2 ①"构件级细分" | 🔶 `shellTargetSize` 字段保留、尚未参与派生；`segments` 已落字段 / 校验 / 派生（P2） |
 | 假定 | `rigidDiaphragm, planeSection, slabInplaneStiffness` | 每条可勾选、进计算书 | ❌ |
 | 质量源 | `massSources[]`：`id / name / selfWeight? / loadPatterns? / addedMasses?`；工况用 `spec.massSourceName` 引用；legacy `spec.massSource` 保留只读语义 | 命名质量源真正改变质量矩阵：`selfWeight=false` 按工况把材料密度质量清零；`addedMasses` 6 分量（kg / kg·m²）经 `addNodalMass` 加节点质量（平动 + 转动；材料密度本身只产生平动 lumped mass）；`loadPatterns` 支持节点荷载（分量 `m = \|fz\|/g`，或 `gravity` 形式 `m = \|q\|/g`，加到三个平动分量）、世界竖向（`global-Z` / `gravity`）的线荷载（`\|q\|×长度/g`，两端各一半）与面荷载（`\|q\|×面积/g`，角点均分，面积用 Newell 多边形）。其它方向 / 温度 / 应变 / 强制位移显式拒绝。legacy `dead` / `dead+live` 两者都只取材料密度质量（旧文档逐位不变）。静力 / 屈曲不消费质量源（校验 warning） | ✅ 文档 / 校验 / 派生 / femrs 适配层 / 定义对话框 / 模型树 / 工况下拉；精确 tributary 分配与局部方向转质量仍留后续（见 `docs/acceptance/p105/README.md`） |
 | 阻尼 | `dampingRatio, rayleigh` | 动力分析用 | ❌ |
@@ -284,7 +286,7 @@ interface DerivedValue<T> {
 
 | 数据 | 现在在哪里 | 缺什么 |
 |---|---|---|
-| 构件 | `StructMember`（`bio-struct-model/src/model.ts`，= 文档 `DocumentMember`） | 偏心；端部释放已落（`releases` → IR，见 §2①） |
+| 构件 | `StructMember`（`bio-struct-model/src/model.ts`）与文档 `DocumentMemberV7`（`bio-struct-analysis/src/document.ts`，v7 joints） | 偏心；端部释放已落（`releases` → IR，见 §2①） |
 | 截面特性 | `section.ts`（`rectanglePrincipalMoments`） | 模量、剪切面积、塑性系数、多形状 |
 | 材料 | 构件 `props.E` 或 `DerivationRules.materialProps` | 独立 `MaterialDef`（强度、ν、密度、α） |
 | 支座 | IR `Restraint` | 工程层实体 + 预设 + 弹簧 + 沉降 + 局部轴（`Support.axes`／ADR-0027） |
@@ -312,5 +314,6 @@ interface DerivedValue<T> {
 | Q6 | 条文文本的许可证：规范插件是用户自带，核心要不要提供"条文元数据"（编号/名称/限值类型的 schema）？ | 提供 schema 不涉著作权，但会把核心拖进规范细节 |
 | Q7 | 多规范对同一构件给出相反结论时怎么呈现？ | 必须并列而非取其一，否则对拍失去意义 |
 
-> 板/墙补充：`DocumentMember.corners`（四角点，米）与 `SectionDef.params.thickness`（壳厚，米）。
+> 板/墙补充：`DocumentMemberV7.joints`（3 / 4 个 joint，米）与 `SurfaceSectionDef.params.thickness`（壳厚，米）。
 > 两者都是显式的——派生不按两角点+宽度猜矩形，也不按 b/h 推厚度。
+> v6 的 `DocumentMember.corners` 只是迁移输入，产品写路径不再产出。

@@ -1,25 +1,25 @@
 # 编组与施工阶段：显式集合、按组赋值与只激活构件
 
-> 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。
+> 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。
 
 ## 1. 编组是什么
 
 - `membership: 'explicit'` 是用户显式选择的集合；`resolved` 是特化插件按规则派生的集合，**不能当显式集合用**。
-- 构件成员存对象侧 `groupIds`；连接成员同样存 `groupIds`；节点没有实体，成员关系只能存**组侧坐标引用**。
-- 组 id 是正整数；删组时在同一条命令里清掉构件/连接上的该组，并丢弃组侧节点引用（一步撤销全恢复）。
-- 节点坐标引用按 1e-6 m 量化、去重、按 (x,y,z) 字典序排序；坐标找不到落点只报 **warning** `group-node-ref-dangling`——几何改动不能让文档打不开。
-- 变截面/细分/双向板导荷在派生期插值的中间结点不在文档几何里，不能被组引用。
+- 构件成员存对象侧 `groupIds`；连接（`members[kind:'link']`）成员同样存 `groupIds`；节点成员存**组侧 `jointIds`**（joint id 数组，v7 的节点是持久实体）。
+- 组 id 是正整数；删组时在同一条命令里清掉构件/连接上的该组，并丢弃组侧 `jointIds`（一步撤销全恢复）。
+- `jointIds` 去重、**升序**；引用不存在的 joint 报 `group-joint-missing`（error，几何改动不能留下悬空身份）。
+- 变截面/细分/双向板导荷在派生期插值的中间结点不在文档 `joints` 里，不能被组引用。
 
 ## 2. 成员语义与计数
 
-- 组的成员总数 = 构件 + 连接 + 节点引用；界面上要分类显示，不能只报一个数。
-- 组内节点引用是**坐标**，不是节点 id；增删构件后派生节点 id 会指向别处，所以不存 id。
-- 把组从 `explicit` 改成 `resolved` 时，若仍有构件/连接/节点引用会显式拒绝，并给出三类计数与清空路径。
+- 组的成员总数 = 构件 + 连接 + 节点；界面上要分类显示，不能只报一个数。
+- 组内节点成员是 **joint id**，不再是坐标；坐标只用于显示。
+- 把组从 `explicit` 改成 `resolved` 时，若仍有构件/连接/节点成员会显式拒绝，并给出三类计数与清空路径。
 
 ## 3. 编组的增改删与成员（AI 工具）
 
-- **写前先读** `struct.list_groups`：给出每个组的 id / 名称 / `membership` / 父组 / 三类成员计数与节点坐标，以及每条施工阶段工况的阶段计划。不要凭名字猜 id，也不要把组名当 id 传。
-- `struct.add_group`：新建显式编组，可同时加入三类成员——`memberIds`（构件）、`linkIds`（连接）、`jointIds`（节点 id 数组，先用 `struct.list_joints` 查）。建组 + 加成员是**一个用户动作**：一条命令、一步撤销。
+- **写前先读** `struct.list_groups`：给出每个组的 id / 名称 / `membership` / 父组 / 三类成员计数与 `jointIds`，以及每条施工阶段工况的阶段计划。不要凭名字猜 id，也不要把组名当 id 传。
+- `struct.add_group`：新建显式编组，可同时加入三类成员——`memberIds`（构件）、`linkIds`（连接）、`jointIds`（节点 id 数组；joint id 用 `struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回取）。建组 + 加成员是**一个用户动作**：一条命令、一步撤销。
 - `struct.update_group`：补丁语义，只给要改的键（`name` / `kind` / `parentId` / `order` / `attributes` / `jointIds`）；`clear` 清空可选字段。**成环被拒绝**（把组挂到自己的子组下，store 报错并指出关系）。`membership` 不可改：显式与派生是两套语义。
 - `struct.assign_group`：成员关系加入 / 移出（`mode: add | remove`），三类成员可同时给，一步撤销；对象本身不会被删除。至少要给一类，否则拒绝且不占用撤销步。
 - `struct.delete_group`：删组保留构件 / 连接，只解除关联；仍有子组时拒绝（先移走子组）；**仍被施工阶段按组引用时拒绝**（`group-in-use-by-stage`，否则阶段会留下悬空引用、静默少装构件——先用 `struct.update_stage` 去掉引用）。
@@ -36,7 +36,7 @@
 
 - 阶段字段 `activateGroups` / `deactivateGroups` 写的是**显式编组 id**；与手写 `activates` / `deactivates` **取并集**，去重升序，文档里不展开成员。
 - 展开发生在派生期：按当前文档的 `membership:'explicit'` 组展开成构件 id；组改了，下一次派生自然跟着变。
-- 阶段只激活**构件**。引用含连接或节点引用的组 → 显式拒绝 `stage-group-non-member-references`，消息点名组名与三类计数，并给改法：拆出只含构件的组，或改用构件 id。
+- 阶段只激活**构件**。引用含连接或节点成员的组 → 显式拒绝 `stage-group-non-member-references`，消息点名组名与三类计数，并给改法：拆出只含构件的组，或改用构件 id。
 - 组不存在 → `stage-group-missing`；`resolved` 组 → `stage-group-not-explicit`；空组 → `stage-group-empty`。
 - 阶段只支持 **2 结点杆系单元**（框架/桁架/索）；壳/实体组在派生前置拒绝 `stage-group-non-2node`，并给替代（改组分步 / 一次成型 / 等壳实体阶段化）。
 - 同一阶段激活与拆除同一构件 → `stage-member-both`；跨阶段重复激活 → `stage-member-duplicate`；拆除未激活成员 → `stage-deactivate-inactive-member`。

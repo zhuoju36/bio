@@ -89,7 +89,7 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 
 | 领域 | 已交付能力 |
 |---|---|
-| **结构建模与有限元** | 线性静力、重力、模态、屈曲、时程、几何非线性、弧长法、P-Δ、线性/非线性施工阶段；桁架/框架（含变截面）/壳/索/体块单元；反应谱库、全局单位换算、解析内力图与结果持久化 |
+| **结构建模与有限元** | 文档模型 **v7（joints 一等实体）**：构件只存节点 id 与属性，旧 v4–v6 文档打开时自动迁移；线性静力、重力、模态、屈曲、时程、几何非线性、弧长法、P-Δ、线性/非线性施工阶段；桁架/框架（含变截面）/壳/索/体块单元；反应谱库、全局单位换算、解析内力图与结果持久化 |
 | **规范设计插件** | **钢结构**（`bio-plugin-steel-design`，GB 50017 / JGJ 99）与 **混凝土**（`bio-plugin-concrete-design`，GB 50010 / GB 55008 / GB/T 50011 / JGJ 3）：设计组、覆盖项、3D D/C 利用率云图及 CSV/Markdown/HTML 报告 |
 | **二维 CAD 制图** | `bio-draft` + `draft-rs`（WASM）：曲线/圆/弧/多段线/填充、对象捕捉、交点打断、窗口/交叉框选、图层行内编辑、DXF 导入导出 |
 | **三维 CAD / 网格 / SDF** | OCCT WASM（与可选原生 OCCT 7.9.1 Sidecar）、NURBS / B-Rep 布尔与抽壳/混接/偏移、Gumball、Manifold 网格布尔与 QuadRemesh、libfive SDF、`STEP / IGES / .3dm / glTF` 交换 |
@@ -168,7 +168,7 @@ bio/
     │   ├── bio-sdf                ← libfive WASM 隐式场建树与 Dual Contouring
     │   └── bio-3dm / bio-gltf     ← Rhino OpenNURBS（.3dm）与 glTF/GLB 交换
     ├── 结构建模与有限元求解
-    │   ├── bio-struct-analysis / bio-struct-model ← 分析 IR 契约、派生规则与撤销栈
+    │   ├── bio-struct-analysis / bio-struct-model ← 分析 IR 契约、v7 joints 文档模型与撤销栈（旧 v4–v6 文档打开时迁移）
     │   ├── bio-struct-from-draft  ← 二维图纸 → 结构模型提取器
     │   ├── bio-struct-orchestrator← 工况依赖图编排（静力/非线性/施工阶段）
     │   └── bio-struct-solver-femrs← fem-rs Rust/WASM 求解器适配与结果溯源
