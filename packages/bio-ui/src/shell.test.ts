@@ -1878,7 +1878,7 @@ test('结构：功能区在通宽顶部槽位里，不在三栏工作行里', ()
   assert.equal(shell.ribbon.root, ribbon as unknown as HTMLElement)
   assert.deepEqual(
     byClass(ribbon, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
-    ['文件', '建模', '定义', '荷载', '分析', '结果', '视图'],
+    ['开始', '建模', '定义', '荷载', '分析', '结果', '视图'],
   )
 })
 
@@ -2246,7 +2246,7 @@ test('语言：切换到 en-US 后选项卡/栏位开关变英文，切回中文
   const { root, shell } = createHarness({ localeStore: localeStore() })
   seedPlatformTabs(shell)
   try {
-    assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图'])
+    assert.deepEqual(tabLabels(root), ['开始', '建模', '定义', '荷载', '分析', '结果', '视图'])
 
     setLocale('en-US')
     assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View'])
@@ -2255,7 +2255,7 @@ test('语言：切换到 en-US 后选项卡/栏位开关变英文，切回中文
     assert.ok(toggles.some((button) => button.textContent === 'Bottom panel'))
 
     setLocale('zh-CN')
-    assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图'])
+    assert.deepEqual(tabLabels(root), ['开始', '建模', '定义', '荷载', '分析', '结果', '视图'])
     assert.ok(
       byClass(root, 'bio-status-toggle').some((button) => button.textContent === '左栏'),
       '切回中文后栏位开关恢复',

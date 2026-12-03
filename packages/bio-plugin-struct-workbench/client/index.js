@@ -408,10 +408,10 @@ function registerCaseDefinitionCommands(api, source, disposers) {
     {
       id: 'struct.define.case',
       title: definitionTitle('workbench.define.case', 'loadCases'),
-      tab: 'define',
+      tab: 'load',
       group: 'cases-combos',
       groupLabel: () => t('workbench.group.cases-combos'),
-      order: 40,
+      order: 100,
       icon,
       enabled: canEditCase,
       disabledReason: () =>
@@ -442,10 +442,10 @@ function registerCaseDefinitionCommands(api, source, disposers) {
     {
       id: 'struct.define.combination',
       title: definitionTitle('workbench.define.combination', 'loadCombinations'),
-      tab: 'define',
+      tab: 'load',
       group: 'cases-combos',
       groupLabel: () => t('workbench.group.cases-combos'),
-      order: 41,
+      order: 101,
       icon,
       enabled: canEditCombination,
       disabledReason: () =>
@@ -483,7 +483,7 @@ function registerGenerateCommand(api, source, disposers) {
       register({
         id: 'struct.model.grid',
         title: () => t('workbench.model.grid'),
-        tab: 'model',
+        tab: 'define',
         group: 'generate',
         groupLabel: () => t('workbench.group.generate'),
         // P313 建模页组序：编辑 5 → 工作平面 10 → 轴网 20 → 节点与支座 30 →

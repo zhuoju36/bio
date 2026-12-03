@@ -460,11 +460,10 @@ export function createLoadCommands({
     {
       id: 'struct.load.style',
       title: () => t('workbench.load.style'),
-      tab: DEFINE_TAB,
+      tab: 'load',
       group: 'load-style',
       groupLabel: () => t('workbench.group.load-style'),
-      // 32：「分组」占位（30/31）之后、「工况与组合」（40/41/42）之前。
-      order: 32,
+      order: 90,
       icon: ICONS.load,
       run() {
         openEditor(dialogFns.openPatternDialog)
@@ -473,11 +472,10 @@ export function createLoadCommands({
     {
       id: 'struct.load.generate-combinations',
       title: () => t('workbench.load.generate'),
-      tab: DEFINE_TAB,
+      tab: 'load',
       group: 'cases-combos',
       groupLabel: () => t('workbench.group.cases-combos'),
-      // 42：紧跟在「工况…」（40）/「组合…」（41）之后，与它们同组。
-      order: 42,
+      order: 102,
       size: 'small',
       icon: ICONS.settings,
       run() {

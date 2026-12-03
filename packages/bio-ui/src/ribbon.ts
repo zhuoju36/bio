@@ -422,6 +422,8 @@ export interface Ribbon {
    * 只改这一个 tab 的 order，随后按 order/注册序重排；未知 id 返回 false。
    */
   setTabOrder(id: string, order: number): boolean
+  /** 改写选项卡显示标题（专业 profile 可把「定义」改名为「编辑」）。 */
+  setTabTitle(id: string, title: RibbonTabTitle): boolean
   /** 折叠/展开内容区。 */
   setCollapsed(collapsed: boolean): void
   /** 当前选项卡 id（没有选项卡时为空串）。 */
@@ -509,7 +511,7 @@ interface TabEntry {
   /** 最近一次求值后的标题（`refresh()` 会刷新函数标题）。 */
   title: string
   /** 标题来源：函数在 `refresh()` 时重新求值；字符串保持不变。 */
-  readonly titleSource: RibbonTabTitle
+  titleSource: RibbonTabTitle
   /** 可由 `setTabOrder()` 调整（仅当前 profile 的显示顺序）。 */
   order: number
   readonly seq: number
@@ -1911,6 +1913,16 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     return true
   }
 
+  const setTabTitle = (id: string, title: RibbonTabTitle): boolean => {
+    if (destroyed) return false
+    const target = tabs.find((tab) => tab.id === id)
+    if (target === undefined) return false
+    target.titleSource = title
+    target.title = resolveTabTitle(title, id, warn, new Set<string>())
+    target.button.textContent = target.title
+    return true
+  }
+
   const setCollapsed = (next: boolean): void => {
     if (destroyed) return
     const value = next === true
@@ -2228,6 +2240,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     registerTab,
     setActiveTab,
     setTabOrder,
+    setTabTitle,
     setCollapsed,
     get activeTab() {
       return activeTab

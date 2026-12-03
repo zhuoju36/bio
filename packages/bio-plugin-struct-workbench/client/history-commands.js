@@ -27,7 +27,7 @@ import { guardModelEdit } from './model-lock.js'
 import { t } from './i18n.js'
 
 /** 「编辑」组所在选项卡：与「模型」页的建模命令同页（顶层放最常用的编辑动作）。 */
-export const HISTORY_TAB = 'model'
+export const HISTORY_TAB = 'define'
 
 /** 两个稳定命令 id（功能区去重、测试与快捷键都按 id 认）。 */
 export const HISTORY_COMMAND_IDS = Object.freeze({

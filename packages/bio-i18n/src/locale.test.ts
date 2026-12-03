@@ -17,7 +17,7 @@ beforeEach(() => {
 
 test('locale：默认 zh-CN', () => {
   assert.equal(getLocale(), 'zh-CN')
-  assert.equal(t('ribbon.tab.file'), '文件')
+  assert.equal(t('ribbon.tab.file'), '开始')
 })
 
 test('setLocale：切换后 t() 用新语言，并通知订阅者', () => {

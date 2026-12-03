@@ -478,7 +478,7 @@ test('createModelLockCommand：标题「锁定模型 / 解锁模型」随状态�
   })
 
   assert.equal(command.id, 'struct.model.toggle-lock')
-  assert.equal(command.tab, 'model')
+  assert.equal(command.tab, 'define')
   assert.equal(command.group, 'edit')
   assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.edit'))
   assert.equal(command.title(), translate('zh-CN', 'workbench.lock.lock'))

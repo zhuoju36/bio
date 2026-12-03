@@ -196,13 +196,13 @@ try {
   )
   // P349：五个对象页签在定义与荷载之间；空「指定」页不渲染，也不影响专业页签。
   const objectTitles = ['节点', '框架', '面', '体块', '连接']
-  const defineAt = tabs.indexOf('定义')
+  const defineAt = tabs.indexOf('编辑')
   const loadAt = tabs.indexOf('荷载')
   expect(
     defineAt >= 0 &&
       loadAt > defineAt &&
       JSON.stringify(tabs.slice(defineAt + 1, loadAt)) === JSON.stringify(objectTitles),
-    'P349 对象页签位于定义与荷载之间',
+    'P349 对象页签位于编辑与荷载之间',
     tabs.join(' / '),
   )
   expect(!tabs.includes('指定'), 'P349 空「指定」页签已消失', tabs.join(' / '))

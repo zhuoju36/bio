@@ -179,13 +179,13 @@ async function main() {
     /* ── 1. Ribbon 页签 / 文件页 ───────────────────────────── */
     const initial = await pageRibbon(page)
     expect(
-      initial.tabs.join(',') === '文件,编辑,管理,视图,曲线,曲面,实体,网格,SDF,注释,变换',
+      initial.tabs.join(',') === '开始,编辑,管理,视图,曲线,曲面,实体,网格,SDF,注释,变换',
       'Ribbon 11 页签顺序（P313 起平台「工具」页删除）',
       initial.tabs.join(','),
     )
-    expect(initial.active === '文件', '启动落在文件页', initial.active)
+    expect(initial.active === '开始', '启动落在开始页', initial.active)
     const fileNew = initial.buttons.filter((button) => button.title === '新建')
-    expect(fileNew.length === 1, '文件页只剩一个「新建」', String(fileNew.length))
+    expect(fileNew.length === 1, '开始页只剩一个「新建」', String(fileNew.length))
     expect(fileNew[0]?.size === 'large', '保留的「新建」是 Ribbon 大按钮', fileNew[0]?.size ?? '')
     expect(
       initial.buttons.every((button) => button.id !== 'cad3d.geo.new'),
@@ -532,7 +532,7 @@ async function main() {
     )
 
     /* ── 7. 另存为：真实路径与失败提示 ───────────────────── */
-    await clickTab(page, '文件')
+    await clickTab(page, '开始')
     await page.locator('.bio-shell-ribbon-button[data-command="cad3d.geo.save-as"]').click()
     await wait(400)
     expect((await page.locator('.bio-dialog').count()) >= 1, '另存为打开真实对话框')

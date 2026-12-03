@@ -362,13 +362,13 @@ try {
       tabs.join(' / '),
     )
   }
-  const defineAt = tabs.indexOf('定义')
+  const defineAt = tabs.indexOf('编辑')
   const loadAt = tabs.indexOf('荷载')
   expect(
     defineAt >= 0 &&
       loadAt === defineAt + OBJECT_TABS.length + 1 &&
       tabIds.slice(defineAt + 1, loadAt).join(',') === OBJECT_TABS.map(([id]) => id).join(','),
-    '1.2 五页签顺序：定义 → 节点 → 框架 → 面 → 体块 → 连接 → 荷载',
+    '1.2 五页签顺序：编辑 → 节点 → 框架 → 面 → 体块 → 连接 → 荷载',
     `${defineAt} / ${loadAt} / ${tabs.join(' / ')}`,
   )
   expect(!tabs.includes('指定'), '1.3 空「指定」页签不在页签条上', tabs.join(' / '))
@@ -431,7 +431,7 @@ try {
   const allPanelCommands = Object.values(panelIds).flat()
   expect(new Set(allPanelCommands).size === allPanelCommands.length, '2.9 同一条命令没有挂到两个页签', String(allPanelCommands.length))
 
-  /* ═══════════ 3. 定义页：截面入口已移走，其余仍在 ═══════════ */
+  /* ═══════════ 3. 编辑页：截面入口已移走，其余仍在；工况/组合已移荷载 ═══════════ */
   await selectTab('define')
   const defineIds = await tabCommandIds('define')
   for (const moved of [
@@ -447,13 +447,22 @@ try {
     'struct.define.mass-source',
     'struct.define.response-spectrum',
     'struct.define.time-function',
-    'struct.define.case',
-    'struct.define.combination',
+    'struct.edit.undo',
+    'struct.edit.redo',
+    'struct.model.workplane.xy',
   ]) {
-    expect(defineIds.includes(kept), `3.x 定义页仍保留 ${kept}`, defineIds.join(','))
+    expect(defineIds.includes(kept), `3.x 编辑页仍保留 ${kept}`, defineIds.join(','))
+  }
+  for (const moved of ['struct.define.case', 'struct.define.combination']) {
+    expect(!defineIds.includes(moved), `3.x 工况/组合已移出编辑页 ${moved}`, defineIds.join(','))
+  }
+  await selectTab('load')
+  const loadIds = await tabCommandIds('load')
+  for (const moved of ['struct.define.case', 'struct.define.combination', 'struct.load.style', 'struct.load.generate-combinations']) {
+    expect(loadIds.includes(moved), `3.x 荷载页包含 ${moved}`, loadIds.join(','))
   }
   const defineGroups = await groupLabels('define')
-  expect(!defineGroups.includes('截面'), '3.x 定义页没有「截面」组', defineGroups.join(' / '))
+  expect(!defineGroups.includes('截面'), '3.x 编辑页没有「截面」组', defineGroups.join(' / '))
 
   /* ═══════════ 4. 空选：指定命令全部禁用 + 可读原因 ═══════════ */
   await select({ members: [], nodes: [], links: [], supports: [] })

@@ -479,7 +479,7 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
       store.state?.locked === true
         ? t('workbench.lock.unlock')
         : t('workbench.lock.lock'),
-    tab: 'model',
+    tab: 'define',
     group: 'edit',
     groupLabel: () => t('workbench.group.edit'),
     // 放在「模型」页末尾：「编辑」组与撤销/重做同组，是最后一条。

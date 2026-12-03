@@ -226,8 +226,8 @@ test('命令注册：3 条（定义页样式/生成组合 + 荷载页删除）�
   const byId = new Map(commands.map((command) => [command.id, command]))
   assert.equal(byId.size, 3)
   const expected = [
-    ['struct.load.style', 'define', 'load-style', 'workbench.group.load-style', 32],
-    ['struct.load.generate-combinations', 'define', 'cases-combos', 'workbench.group.cases-combos', 42],
+    ['struct.load.style', 'load', 'load-style', 'workbench.group.load-style', 90],
+    ['struct.load.generate-combinations', 'load', 'cases-combos', 'workbench.group.cases-combos', 102],
     ['struct.load.remove', 'load', 'unload', 'workbench.group.unload', 50],
   ]
   for (const [id, tab, group, labelKey, order] of expected) {
@@ -319,7 +319,7 @@ function createWholeRibbonApi() {
   }
 }
 
-test('定义入口唯一性：样式/工况/组合各一条，且都在 define 页；load 页只剩施加/卸载', () => {
+test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 load 页', () => {
   const { api, commands, notifications } = createWholeRibbonApi()
   const dispose = workbenchClient.apply(api)
   try {
@@ -328,14 +328,14 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
     const all = [...commands.values()]
     // 打开定义对话框的三类命令：按 id 判定「恰好一条 + 在 define 页 + 分组正确」。
     const dialogEntries = [
-      { label: '荷载样式', id: 'struct.load.style', group: 'load-style', order: 32 },
-      { label: '荷载工况', id: 'struct.define.case', group: 'cases-combos', order: 40 },
-      { label: '荷载组合', id: 'struct.define.combination', group: 'cases-combos', order: 41 },
+      { label: '荷载样式', id: 'struct.load.style', group: 'load-style', order: 90 },
+      { label: '荷载工况', id: 'struct.define.case', group: 'cases-combos', order: 100 },
+      { label: '荷载组合', id: 'struct.define.combination', group: 'cases-combos', order: 101 },
     ]
     for (const entry of dialogEntries) {
       const hits = all.filter((command) => command.id === entry.id)
       assert.equal(hits.length, 1, `${entry.label}对话框应恰好一个入口`)
-      assert.equal(hits[0].tab, 'define', `${entry.label}入口应在定义页`)
+      assert.equal(hits[0].tab, 'load', `${entry.label}入口应在荷载页`)
       assert.equal(hits[0].group, entry.group)
       assert.equal(hits[0].order, entry.order)
       // groupLabel 必须是函数（切语言时现算），不能是注册时冻结的字符串。
@@ -347,12 +347,13 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
     assert.equal(commands.has('struct.load.case'), false)
     assert.equal(commands.has('struct.load.combination'), false)
 
-    // 荷载页：七条施加命令（节点 / 强制位移 / 框架 / 温度 / 应变 / 跨内集中力 / 面 / 面压力）
-    // + 独立卸载组；没有任何定义入口（id 与 group 双重判定）。
+    // 荷载页：七条施加命令 + 独立卸载组 + 荷载样式/工况/组合定义入口。
     const loadCommands = all.filter((command) => command.tab === 'load')
     assert.deepEqual(
       loadCommands.map((command) => command.id).sort(),
       [
+        'struct.define.case',
+        'struct.define.combination',
         'struct.load.apply.displacement',
         'struct.load.apply.face-pressure',
         'struct.load.apply.frame',
@@ -361,24 +362,26 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
         'struct.load.apply.strain',
         'struct.load.apply.surface',
         'struct.load.apply.temperature',
+        'struct.load.generate-combinations',
         'struct.load.remove',
+        'struct.load.style',
       ],
     )
     for (const command of loadCommands) {
       assert.ok(
-        ['nodal', 'frame', 'surface', 'solid', 'unload'].includes(command.group),
+        ['nodal', 'frame', 'surface', 'solid', 'unload', 'load-style', 'cases-combos'].includes(command.group),
         `荷载页分组只能是节点 / 框架 / 面 / 卸载，实际「${command.group}」（${command.id}）`,
       )
       assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.' + command.group))
       assert.ok(
-        !['load-definition', 'load-style', 'cases-combos', 'apply'].includes(command.group),
+        !['load-definition', 'apply'].includes(command.group),
         `荷载页不应有旧组「${command.group}」（${command.id}）`,
       )
     }
     // 三个施加组按 节点 → 框架 → 面 排列；每组内按 order 排。
     const groupOrder = ['nodal', 'frame', 'surface', 'solid', 'unload']
     const ordered = loadCommands
-      .slice()
+      .filter((command) => groupOrder.includes(command.group))
       .sort((left, right) => groupOrder.indexOf(left.group) - groupOrder.indexOf(right.group))
     assert.deepEqual(
       ordered.map((command) => command.id),
@@ -414,12 +417,12 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
     // 旧的单一入口已删除：不能留下"重复/失效按钮"。
     assert.equal(commands.has('struct.load.apply'), false)
 
-    // 定义页的「工况与组合」组：工况 40 → 组合 41 → 生成组合 42（small）。
+    // 荷载页的「工况与组合」组：工况 100 → 组合 101 → 生成组合 102（small）。
     const generate = commands.get('struct.load.generate-combinations')
     assert.ok(generate !== undefined)
-    assert.equal(generate.tab, 'define')
+    assert.equal(generate.tab, 'load')
     assert.equal(generate.group, 'cases-combos')
-    assert.equal(generate.order, 42)
+    assert.equal(generate.order, 102)
     assert.equal(generate.size, 'small')
   } finally {
     dispose()

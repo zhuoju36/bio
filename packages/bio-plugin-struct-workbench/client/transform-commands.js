@@ -218,7 +218,7 @@ export function createTransformCommands({ api, source, store }) {
     {
       id: 'struct.model.transform.translate',
       title: () => t('workbench.transform.move'),
-      tab: 'model',
+      tab: 'define',
       group: 'transform',
       groupLabel: () => t('workbench.transform.group'),
       order: 50,
@@ -234,7 +234,7 @@ export function createTransformCommands({ api, source, store }) {
     {
       id: 'struct.model.transform.rotate',
       title: () => t('workbench.transform.rotate'),
-      tab: 'model',
+      tab: 'define',
       group: 'transform',
       groupLabel: () => t('workbench.transform.group'),
       order: 51,
@@ -249,7 +249,7 @@ export function createTransformCommands({ api, source, store }) {
     {
       id: 'struct.model.transform.copy',
       title: () => t('workbench.clone.title-command'),
-      tab: 'model',
+      tab: 'define',
       group: 'transform',
       groupLabel: () => t('workbench.transform.group'),
       order: 52,
@@ -264,7 +264,7 @@ export function createTransformCommands({ api, source, store }) {
     {
       id: 'struct.model.transform.array',
       title: () => t('workbench.array.title-command'),
-      tab: 'model',
+      tab: 'define',
       group: 'transform',
       groupLabel: () => t('workbench.transform.group'),
       order: 53,
@@ -279,7 +279,7 @@ export function createTransformCommands({ api, source, store }) {
     {
       id: 'struct.model.transform.mirror',
       title: () => t('workbench.mirror.title-command'),
-      tab: 'model',
+      tab: 'define',
       group: 'transform',
       groupLabel: () => t('workbench.transform.group'),
       order: 54,
