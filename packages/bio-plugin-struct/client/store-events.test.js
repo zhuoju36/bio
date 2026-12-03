@@ -206,7 +206,7 @@ test('事件名与工作台侧在同一套契约上（拼写错了工况切换�
   assert.equal(CASE_CHANGED_EVENT, 'bio:struct-case-changed')
 })
 
-test('applyResultsCleared：清空位移/模态/屈曲与工况，切回原始模型，不重拉快照', () => {
+test('applyResultsCleared：清空位移/模态/屈曲与附加显示，切回原始模型，不重拉快照', () => {
   resetStore()
   const geometry = { nodes: [{ id: 1 }], members: [] }
   store.geometry = geometry
@@ -216,6 +216,19 @@ test('applyResultsCleared：清空位移/模态/屈曲与工况，切回原始�
   store.caseName = '恒载'
   store.resultView = 'momentY'
   store.modeOrder = 2
+  // P360：解锁是**完整还原视图**，不是只清结果数字。
+  store.showPointLoads = true
+  store.showFrameLoads = true
+  store.showSurfaceLoads = true
+  store.showGravity = true
+  store.showLabels = true
+  store.showUndeformed = true
+  store.deformationContour = 'ux'
+  store.frameStressComponent = 'vonMises'
+  store.resultStep = 3
+  store.hiddenMemberIds = new Set([2, 5])
+  store.frameStress = { caseName: '恒载', members: [] }
+  const revisionBefore = store.viewResetRevision
 
   // 解锁删结果**不改几何**：不允许重新请求 /api/state 或 /api/solve。
   const originalFetch = globalThis.fetch
@@ -240,7 +253,21 @@ test('applyResultsCleared：清空位移/模态/屈曲与工况，切回原始�
   assert.equal(store.buckling, null)
   assert.equal(store.caseName, null)
   assert.equal(store.modeOrder, 1)
+  assert.equal(store.resultStep, 1)
   assert.equal(store.resultView, 'none', '结果视图回到原始模型（视口据此清结果层与色标）')
+  assert.equal(store.frameStress, null, '框架应力 payload 必须一起清（旧工况分量不能留在新模型上）')
+  assert.deepEqual(
+    [store.showPointLoads, store.showFrameLoads, store.showSurfaceLoads],
+    [false, false, false],
+    '解锁清除荷载叠加（与「还原视图」同一口径）',
+  )
+  assert.equal(store.showGravity, false)
+  assert.equal(store.showLabels, false)
+  assert.equal(store.showUndeformed, false)
+  assert.equal(store.deformationContour, 'magnitude')
+  assert.equal(store.frameStressComponent, 'axial')
+  assert.equal(store.hiddenMemberIds.size, 0, '隐藏集合清空，回到整栋结构')
+  assert.equal(store.viewResetRevision, revisionBefore + 1, '请求视口 fit all')
   assert.match(store.status, /尚未求解/)
   assert.equal(emits, 1, '必须 emit 一次让视口重绘')
   assert.equal(fetches, 0, '几何没变，不重拉 /api/state')

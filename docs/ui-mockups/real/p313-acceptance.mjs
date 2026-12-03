@@ -7,8 +7,9 @@
  * 自起演示服务（隔离 /tmp/p313-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
  *  ① 结果页不再有「原始」按钮；
- *  ② 钢结构页签排在最后；三组顺序 设计参数 → 设计 → 结果；
- *     平台页签含 P349 的五个对象页签（节点/框架/面/体块/连接），空指定页消失；
+ *  ② 专业页签 钢结构 → 混凝土 排在平台页签之后；三组顺序 设计参数 → 设计 → 结果；
+ *     平台页签顺序为 P360 的 开始 → 编辑 → 视图 → 五个对象页签
+ *     （节点/框架/面/体块/连接），空指定页消失；
  *  ③ 编辑页「反应谱」组插在质量源与时程函数之间，按钮打开反应谱工况编辑器；
  *  ④ 视图页「点显示」「框架显示」在「面显示」之前；点显示真正改 showNodes、
  *     框架显示真正改 displayMode（hidden 时框架线不建）；
@@ -217,26 +218,44 @@ try {
     30000,
   )
   await waitUntil(
-    async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'),
-    '钢结构页签',
+    async () => {
+      const titles = await page.locator('.bio-shell-ribbon-tab').allTextContents()
+      return titles.includes('钢结构') && titles.includes('混凝土')
+    },
+    '钢结构 / 混凝土页签',
     30000,
   )
+  await wait(300)
   expect(true, '外壳 + 钢结构插件加载完成')
 
   /* ─────────────── 1. 页签 / 钢结构顺序 ─────────────── */
   const tabs = await page.locator('.bio-shell-ribbon-tab').allTextContents()
   expect(!tabs.includes('工具'), 'P313-06 平台「工具」页签已移除', tabs.join(' / '))
-  expect(tabs.at(-1) === '钢结构', 'P313-02 钢结构页签排在最后', tabs.join(' / '))
+  // P327 起钢结构(1000)与混凝土(1001)是两个专业页签；P360 只改平台页签顺序。
+  expect(
+    tabs.indexOf('钢结构') > tabs.indexOf('结果') &&
+      tabs.indexOf('混凝土') === tabs.indexOf('钢结构') + 1,
+    'P313-02 专业页签：钢结构 → 混凝土（在平台页签之后）',
+    tabs.join(' / '),
+  )
   expect(tabs.indexOf('视图') < tabs.indexOf('钢结构'), '视图页在钢结构之前')
-  // P349：定义之后、荷载之前是五个对象页签；空「指定」页不挂 DOM。
+  // P349：视图页之后、荷载之前是五个对象页签；空「指定」页不挂 DOM。
+  // P360：页签顺序改为「开始 → 编辑 → 视图 → 节点…」，视图不再是紧随开始。
   const objectTitles = ['节点', '框架', '面', '体块', '连接']
+  const startAt = tabs.indexOf('开始')
   const defineAt = tabs.indexOf('编辑')
+  const viewAt = tabs.indexOf('视图')
   const loadAt = tabs.indexOf('荷载')
   expect(
-    defineAt >= 0 &&
-      loadAt > defineAt &&
-      JSON.stringify(tabs.slice(defineAt + 1, loadAt)) === JSON.stringify(objectTitles),
-    'P349 五个对象页签位于定义与荷载之间且顺序固定',
+    startAt === 0 && defineAt === startAt + 1 && viewAt === defineAt + 1,
+    'P360 页签顺序：开始 → 编辑 → 视图',
+    tabs.join(' / '),
+  )
+  expect(
+    viewAt >= 0 &&
+      loadAt > viewAt &&
+      JSON.stringify(tabs.slice(viewAt + 1, loadAt)) === JSON.stringify(objectTitles),
+    'P349 五个对象页签位于视图与荷载之间且顺序固定',
     tabs.join(' / '),
   )
   expect(!tabs.includes('指定'), 'P349 空「指定」页签已消失', tabs.join(' / '))

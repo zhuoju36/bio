@@ -8195,6 +8195,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       modeOrder: undefined,
       resultStep: undefined,
       timeHistories: undefined,
+      viewResetRevision: 0,
       inactive: '',
       hidden: '',
       // 云图签名是字符串（`''` = 没有云图）；不是布尔。
@@ -8302,6 +8303,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const scaleChanged =
         store.scale !== last.scale || store.deformationScaleMode !== last.deformationScaleMode
       const viewChanged = store.resultView !== last.resultView
+      // P360：解锁删结果 / 求解收尾的「先还原视图」只改 store；相机 fit all
+      // 必须由视口补（这两处调用拿不到视口实例）。版本号变化 → 重建完成后
+      // 再 fit，保证包围盒是清掉结果后的原始结构，而不是旧变形图。
+      const resetRevision = Number.isInteger(store.viewResetRevision)
+        ? store.viewResetRevision
+        : 0
+      const cameraReset = resetRevision !== last.viewResetRevision
       const unitsChanged = unitSystemRevision !== last.unitSystemRevision
       // 着色方式是**显示层**状态：变了只重建模型/图例，不重算结果、不求解。
       const colorModeChanged = store.colorMode !== last.colorMode
@@ -8394,6 +8402,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         modeOrder: store.modeOrder,
         resultStep: store.resultStep,
         timeHistories: store.timeHistories,
+        viewResetRevision: resetRevision,
         inactive: inactiveKey,
         hidden: hiddenSignature,
         // 云图签名（不是布尔）：provider 重跑后数据变了也要触发重画。
@@ -8500,6 +8509,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const message = error instanceof Error ? error.message : String(error)
         warnOnce(t('struct.viewport.rebuild-warning', { message }))
       }
+      // 相机放在重建之后：fit all 用的是刚更新的场景包围盒。解锁后画布只剩
+      // 原始结构，相机因此不会停在旧变形图/缩放态。
+      if (cameraReset) fitToView('all', true)
       renderLegend()
       renderNotes()
       requestRender()

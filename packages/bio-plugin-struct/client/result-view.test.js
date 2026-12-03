@@ -20,9 +20,16 @@ import { RESULT_VIEW_EVENT, listenResultView, resultViewOf } from './result-view
 
 function createStore() {
   const views = []
+  const calls = []
   return {
     views,
+    calls,
+    resetViewExtras(options) {
+      calls.push({ method: 'resetViewExtras', options })
+      return true
+    },
     setResultView(view) {
+      calls.push({ method: 'setResultView', view })
       views.push(view)
     },
   }
@@ -69,6 +76,44 @@ test('listenResultView：合法 view → store.setResultView；未知/反方向�
   dispatchView(target, { view: 'stress' })
   assert.deepEqual(store.views, ['deformation', 'stress'])
 
+  dispose()
+})
+
+test('listenResultView（P360）：先 resetViewExtras({fitCamera:true}) 再 setResultView', () => {
+  const target = new EventTarget()
+  const store = createStore()
+  const dispose = listenResultView({ store, targetWindow: target })
+
+  dispatchView(target, { view: 'deformation' })
+  assert.deepEqual(
+    store.calls.map((call) => call.method),
+    ['resetViewExtras', 'setResultView'],
+    '顺序必须是先还原视图、再进入结果视图',
+  )
+  assert.deepEqual(store.calls[0].options, { fitCamera: true }, '还原时请求视口 fit all')
+  assert.deepEqual(store.views, ['deformation'])
+
+  // 畸形载荷不触发任何还原（否则一次坏事件就会把用户视图清掉）。
+  store.calls.length = 0
+  dispatchView(target, { view: 'not-a-view' })
+  dispatchView(target, { component: 'displacement' })
+  assert.deepEqual(store.calls, [], '未知视图不还原、不切视图')
+  dispose()
+})
+
+test('listenResultView（P360）：旧 store 没有 resetViewExtras 时仍能切视图', () => {
+  const target = new EventTarget()
+  const views = []
+  const dispose = listenResultView({
+    store: {
+      setResultView(view) {
+        views.push(view)
+      },
+    },
+    targetWindow: target,
+  })
+  assert.doesNotThrow(() => dispatchView(target, { view: 'deformation' }))
+  assert.deepEqual(views, ['deformation'], '还原是增强，缺它不能挡住切视图')
   dispose()
 })
 
