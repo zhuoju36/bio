@@ -1,0 +1,478 @@
+演示服务 PID=1830139（端口 5480，数据 /tmp/p360-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5480
+演示服务已启动：http://127.0.0.1:5480/
+PASS ① 演示服务启动（BIO_PROFILE=struct）
+PASS ① 夹具：钢结构门式刚架严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS ① 页面外壳 + 功能区 + 三维视口加载完成
+PASS ① 页签 1/8：开始排第一：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS ① 页签 2/8：编辑紧随开始：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS ① 页签 3/8：视图在编辑之后：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS ① 页签 4/8：对象页签顺序 节点 → 框架 → 面 → 体块 → 连接：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS ① 页签 id 顺序与标题一致（file,define,view,nodes,frames,surfaces,solids,links）：file,define,view,nodes,frames,surfaces,solids,links,load,analysis,result,steel,concrete
+PASS ① 专业页签：钢结构 → 混凝土排在平台页签之后：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS ① 荷载在对象页签之后：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS ② 求解结果已落地（store.solution）：true
+PASS ② 求解完成自动进入变形视图：deformation
+PASS ② 状态栏报告本次求解耗时：求解 49 ms
+PASS ② 求解成功后自动锁定（最左按钮变「解锁」）
+PASS ② 自动锁定已写入服务端
+PASS ② 求解不改变文档（构件数不变）：3 → 3
+PASS ③ 钢验算运行成功：{"ok":true,"result":{"documentGuid":"2wXJ7A3hD79PMoGxsRJGTJ","inputHash":"25c9c6ee","generatedAt":"2026-12-03T04:27:31.422Z","preferences":{"codeVersion":"GB 50017-2017","structuralSystem":"框架","seism
+PASS ③ 钢验算结果存在（D/C 可画）
+PASS ③ 钢验算结果未过期
+PASS ③ 钢 D/C 云图有真实数值（非空图）：3
+PASS ③ 弄脏：荷载箭头打开
+PASS ③ 弄脏：画布确实画出了荷载箭头：1
+PASS ③ 弄脏：信息标签打开
+PASS ③ 弄脏：原始构形叠加打开
+PASS ③ 弄脏：1 根构件被隐藏
+PASS ③ 弄脏：停在 D/C 云图：resultColor
+PASS ③ 弄脏：云图 provider = steel-utilization
+PASS ③ 弄脏：相机已缩放（distance > 0）：7.462330238985364
+PASS ④ 有结果时解锁先弹确认框（结果会被删除）
+PASS ④ 解锁后服务端结果槽为空（run 不存在）
+PASS ④ 解锁已写入服务端（locked=false）
+PASS ④ 解锁后状态栏按钮回到「锁定」
+PASS ④ 位移结果不可见（solution=null）
+PASS ④ 模态结果不可见（modal=null）
+PASS ④ 屈曲结果不可见（buckling=null）
+PASS ④ 时程结果不可见（timeHistories=null）
+PASS ④ 当前工况清空（不留下已不存在的工况名）
+PASS ④ 三维视图回到原始结构（resultView=none）
+PASS ④ 框架应力结果清空
+PASS ④ 荷载显示全部清除（点/框架/面）
+PASS ④ 自重箭头清除
+PASS ④ 信息标签清除
+PASS ④ 原始构形叠加清除
+PASS ④ 隐藏集合清除（回到整栋结构）
+PASS ④ 变形着色回到默认 |u|
+PASS ④ 框架应力分量回到默认
+PASS ④ 振型阶次 / 时程步回到第 1
+PASS ④ 云图 provider 选择清空（D/C 入口不可见）
+PASS ④ D/C 云图数据不可见（valueCount=0）：{"view":"none","providerId":null,"valueCount":0,"visible":false}
+PASS ④ 荷载箭头从画布清除：0
+PASS ④ 解锁请求视口 fit all（viewResetRevision 增加）：1 → 2
+PASS ④ 相机 fit all：从缩放态回到全模型：7.462 → 11.306
+PASS ④ 相机 target 落在原始结构包围盒中心：{"target":[3,0,2],"center":[3,0,2]}
+PASS ④ 状态栏同步为「尚未求解」：结果已清空（3 条工况）：尚未求解
+PASS ④ 结果面板显示「尚未求解」：构件 #1 |  | 尚未求解 |  | 点「求解」（F5）后这里显示结果。
+PASS ④ 状态栏文字同步清空：结果已清空（3 条工况）：尚未求解
+PASS ④ 钢 D/C 验算结果清空
+PASS ④ 钢 D/C 结果标记为过期（inputHash 失效）
+PASS ④ 钢 D/C 云图按钮禁用
+PASS ④ 钢 D/C 禁用原因可读（结果已过期/请先验算）：验算结果已过期，请重新运行验算
+PASS ④ 解锁只删结果，文档 guid / 构件数不变：2wXJ7A3hD79PMoGxsRJGTJ / 2wXJ7A3hD79PMoGxsRJGTJ
+PASS ④ 再次锁定：按钮回到「解锁」（锁定语义不变）
+PASS ④ 清空结果后再解锁不弹确认框
+PASS ④ 无结果时解锁立即生效（不弹确认框）
+PASS ⑤ 第二次求解结果落地
+PASS ⑤ 第二次求解自动进入变形视图：deformation
+PASS ⑤ 第二次求解后弄脏：内力视图：momentY
+PASS ⑤ 第二次求解后弄脏：隐藏 2 根构件
+PASS ⑤ 第二次求解后弄脏：荷载箭头打开
+PASS ⑤ 求解完成先还原视图（resultView 经过 none）：["momentY","none","deformation"]
+PASS ⑤ 还原之后才进入变形视图：["momentY","none","deformation"]
+PASS ⑤ none → deformation 之间没有残留旧视图：["momentY","none","deformation"]
+PASS ⑤ 第三次求解停在新结果的变形视图
+PASS ⑤ 第三次求解不残留第二次的隐藏构件：[]
+PASS ⑤ 第三次求解不残留第二次的荷载箭头
+PASS ⑤ 第三次求解不残留第二次的信息标签
+PASS ⑤ 第三次求解不残留第二次的原始构形叠加
+PASS ⑤ 第三次求解变形着色回到默认
+PASS ⑤ 第三次求解不残留云图 provider
+PASS ⑤ 第三次求解 frameStress 为干净状态
+PASS ⑤ 新结果带 inputHash（结果版本有效）：25c9c6ee
+PASS ⑤ 第三次求解相机 fit all：不残留第二次的缩放：7.126 → 11.306
+PASS ⑥ 0 pageerror：[]
+PASS ⑥ 0 console error：[]
+PASS ⑦ 混凝土夹具打开（concrete-frame）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[{"code":"pattern-kind-seismic-manual-only","message":"荷载样式 水平地震（id 8） 的种类 seismic 被工况 地震引用；地震作用没有反应谱 / 时程地面运动，当前只能手动施加等效地震力（例如按底部剪力法算出各层水平力
+PASS ⑦ 混凝土验算运行成功：{"ok":true,"result":{"documentGuid":"0gnaH1mgH4AwiZV83GdHxt","inputHash":"ee2f1382","generatedAt":"2026-12-03T04:27:51.762Z","preferences":{"codeVersion":"GB 50010-2010（2015年版）","structuralSystem":"框架
+PASS ⑦ 混凝土验算结果存在（D/C 可画）
+PASS ⑦ 混凝土验算结果未过期
+PASS ⑦ 混凝土 D/C 云图有真实数值：3
+PASS ⑦ 解锁后混凝土 D/C 结果清空
+PASS ⑦ 混凝土 D/C 结果标记为过期（inputHash 失效）
+PASS ⑦ 解锁后混凝土画布回到原始结构
+PASS ⑦ 解锁后混凝土云图数据不可见
+PASS ⑦ 混凝土 D/C 云图按钮禁用
+
+P360 真机验收：94/94 PASS
+
+[
+  {
+    "label": "① 演示服务启动（BIO_PROFILE=struct）",
+    "pass": true
+  },
+  {
+    "label": "① 夹具：钢结构门式刚架严格打开",
+    "pass": true
+  },
+  {
+    "label": "① 页面外壳 + 功能区 + 三维视口加载完成",
+    "pass": true
+  },
+  {
+    "label": "① 页签 1/8：开始排第一",
+    "pass": true
+  },
+  {
+    "label": "① 页签 2/8：编辑紧随开始",
+    "pass": true
+  },
+  {
+    "label": "① 页签 3/8：视图在编辑之后",
+    "pass": true
+  },
+  {
+    "label": "① 页签 4/8：对象页签顺序 节点 → 框架 → 面 → 体块 → 连接",
+    "pass": true
+  },
+  {
+    "label": "① 页签 id 顺序与标题一致（file,define,view,nodes,frames,surfaces,solids,links）",
+    "pass": true
+  },
+  {
+    "label": "① 专业页签：钢结构 → 混凝土排在平台页签之后",
+    "pass": true
+  },
+  {
+    "label": "① 荷载在对象页签之后",
+    "pass": true
+  },
+  {
+    "label": "② 求解结果已落地（store.solution）",
+    "pass": true
+  },
+  {
+    "label": "② 求解完成自动进入变形视图",
+    "pass": true
+  },
+  {
+    "label": "② 状态栏报告本次求解耗时",
+    "pass": true
+  },
+  {
+    "label": "② 求解成功后自动锁定（最左按钮变「解锁」）",
+    "pass": true
+  },
+  {
+    "label": "② 自动锁定已写入服务端",
+    "pass": true
+  },
+  {
+    "label": "② 求解不改变文档（构件数不变）",
+    "pass": true
+  },
+  {
+    "label": "③ 钢验算运行成功",
+    "pass": true
+  },
+  {
+    "label": "③ 钢验算结果存在（D/C 可画）",
+    "pass": true
+  },
+  {
+    "label": "③ 钢验算结果未过期",
+    "pass": true
+  },
+  {
+    "label": "③ 钢 D/C 云图有真实数值（非空图）",
+    "pass": true
+  },
+  {
+    "label": "③ 弄脏：荷载箭头打开",
+    "pass": true
+  },
+  {
+    "label": "③ 弄脏：画布确实画出了荷载箭头",
+    "pass": true
+  },
+  {
+    "label": "③ 弄脏：信息标签打开",
+    "pass": true
+  },
+  {
+    "label": "③ 弄脏：原始构形叠加打开",
+    "pass": true
+  },
+  {
+    "label": "③ 弄脏：1 根构件被隐藏",
+    "pass": true
+  },
+  {
+    "label": "③ 弄脏：停在 D/C 云图",
+    "pass": true
+  },
+  {
+    "label": "③ 弄脏：云图 provider = steel-utilization",
+    "pass": true
+  },
+  {
+    "label": "③ 弄脏：相机已缩放（distance > 0）",
+    "pass": true
+  },
+  {
+    "label": "④ 有结果时解锁先弹确认框（结果会被删除）",
+    "pass": true
+  },
+  {
+    "label": "④ 解锁后服务端结果槽为空（run 不存在）",
+    "pass": true
+  },
+  {
+    "label": "④ 解锁已写入服务端（locked=false）",
+    "pass": true
+  },
+  {
+    "label": "④ 解锁后状态栏按钮回到「锁定」",
+    "pass": true
+  },
+  {
+    "label": "④ 位移结果不可见（solution=null）",
+    "pass": true
+  },
+  {
+    "label": "④ 模态结果不可见（modal=null）",
+    "pass": true
+  },
+  {
+    "label": "④ 屈曲结果不可见（buckling=null）",
+    "pass": true
+  },
+  {
+    "label": "④ 时程结果不可见（timeHistories=null）",
+    "pass": true
+  },
+  {
+    "label": "④ 当前工况清空（不留下已不存在的工况名）",
+    "pass": true
+  },
+  {
+    "label": "④ 三维视图回到原始结构（resultView=none）",
+    "pass": true
+  },
+  {
+    "label": "④ 框架应力结果清空",
+    "pass": true
+  },
+  {
+    "label": "④ 荷载显示全部清除（点/框架/面）",
+    "pass": true
+  },
+  {
+    "label": "④ 自重箭头清除",
+    "pass": true
+  },
+  {
+    "label": "④ 信息标签清除",
+    "pass": true
+  },
+  {
+    "label": "④ 原始构形叠加清除",
+    "pass": true
+  },
+  {
+    "label": "④ 隐藏集合清除（回到整栋结构）",
+    "pass": true
+  },
+  {
+    "label": "④ 变形着色回到默认 |u|",
+    "pass": true
+  },
+  {
+    "label": "④ 框架应力分量回到默认",
+    "pass": true
+  },
+  {
+    "label": "④ 振型阶次 / 时程步回到第 1",
+    "pass": true
+  },
+  {
+    "label": "④ 云图 provider 选择清空（D/C 入口不可见）",
+    "pass": true
+  },
+  {
+    "label": "④ D/C 云图数据不可见（valueCount=0）",
+    "pass": true
+  },
+  {
+    "label": "④ 荷载箭头从画布清除",
+    "pass": true
+  },
+  {
+    "label": "④ 解锁请求视口 fit all（viewResetRevision 增加）",
+    "pass": true
+  },
+  {
+    "label": "④ 相机 fit all：从缩放态回到全模型",
+    "pass": true
+  },
+  {
+    "label": "④ 相机 target 落在原始结构包围盒中心",
+    "pass": true
+  },
+  {
+    "label": "④ 状态栏同步为「尚未求解」",
+    "pass": true
+  },
+  {
+    "label": "④ 结果面板显示「尚未求解」",
+    "pass": true
+  },
+  {
+    "label": "④ 状态栏文字同步清空",
+    "pass": true
+  },
+  {
+    "label": "④ 钢 D/C 验算结果清空",
+    "pass": true
+  },
+  {
+    "label": "④ 钢 D/C 结果标记为过期（inputHash 失效）",
+    "pass": true
+  },
+  {
+    "label": "④ 钢 D/C 云图按钮禁用",
+    "pass": true
+  },
+  {
+    "label": "④ 钢 D/C 禁用原因可读（结果已过期/请先验算）",
+    "pass": true
+  },
+  {
+    "label": "④ 解锁只删结果，文档 guid / 构件数不变",
+    "pass": true
+  },
+  {
+    "label": "④ 再次锁定：按钮回到「解锁」（锁定语义不变）",
+    "pass": true
+  },
+  {
+    "label": "④ 清空结果后再解锁不弹确认框",
+    "pass": true
+  },
+  {
+    "label": "④ 无结果时解锁立即生效（不弹确认框）",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第二次求解结果落地",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第二次求解自动进入变形视图",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第二次求解后弄脏：内力视图",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第二次求解后弄脏：隐藏 2 根构件",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第二次求解后弄脏：荷载箭头打开",
+    "pass": true
+  },
+  {
+    "label": "⑤ 求解完成先还原视图（resultView 经过 none）",
+    "pass": true
+  },
+  {
+    "label": "⑤ 还原之后才进入变形视图",
+    "pass": true
+  },
+  {
+    "label": "⑤ none → deformation 之间没有残留旧视图",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解停在新结果的变形视图",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解不残留第二次的隐藏构件",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解不残留第二次的荷载箭头",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解不残留第二次的信息标签",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解不残留第二次的原始构形叠加",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解变形着色回到默认",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解不残留云图 provider",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解 frameStress 为干净状态",
+    "pass": true
+  },
+  {
+    "label": "⑤ 新结果带 inputHash（结果版本有效）",
+    "pass": true
+  },
+  {
+    "label": "⑤ 第三次求解相机 fit all：不残留第二次的缩放",
+    "pass": true
+  },
+  {
+    "label": "⑥ 0 pageerror",
+    "pass": true
+  },
+  {
+    "label": "⑥ 0 console error",
+    "pass": true
+  },
+  {
+    "label": "⑦ 混凝土夹具打开（concrete-frame）",
+    "pass": true
+  },
+  {
+    "label": "⑦ 混凝土验算运行成功",
+    "pass": true
+  },
+  {
+    "label": "⑦ 混凝土验算结果存在（D/C 可画）",
+    "pass": true
+  },
+  {
+    "label": "⑦ 混凝土验算结果未过期",
+    "pass": true
+  },
+  {
+    "label": "⑦ 混凝土 D/C 云图有真实数值",
+    "pass": true
+  },
+  {
+    "label": "⑦ 解锁后混凝土 D/C 结果清空",
+    "pass": true
+  },
+  {
+    "label": "⑦ 混凝土 D/C 结果标记为过期（inputHash 失效）",
+    "pass": true
+  },
+  {
+    "label": "⑦ 解锁后混凝土画布回到原始结构",
+    "pass": true
+  },
+  {
+    "label": "⑦ 解锁后混凝土云图数据不可见",
+    "pass": true
+  },
+  {
+    "label": "⑦ 混凝土 D/C 云图按钮禁用",
+    "pass": true
+  }
+]

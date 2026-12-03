@@ -1,10 +1,10 @@
-演示服务 PID=1728165（端口 5521，数据 /tmp/p337-acc-data）
-SERVER BiO 最小 UI 已启动: http://127.0.0.1:5521
-演示服务已启动：http://127.0.0.1:5521/
+演示服务 PID=1836553（端口 5491，数据 /tmp/p337-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5491
+演示服务已启动：http://127.0.0.1:5491/
 PASS 演示服务启动（BIO_PROFILE=struct）
 PASS steel-frame 工作区打开（结构 + 工作台 + 钢/混凝土客户端装配完成）
-PASS 钢结构页签存在：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS 混凝土页签存在：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS 钢结构页签存在：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS 混凝土页签存在：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
 PASS P337-01 基础包（含 client）无 steel-design import
 PASS P337-01 基础包（含 client）无 concrete-design import
 PASS provider 注册：steel-utilization：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"},{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
@@ -80,7 +80,7 @@ PASS P337-04 切 N-mm 后力单位变 N
 PASS P337-04 单位切换后控制行高亮仍在
 PASS P337-04 判据明细表有行数
 PASS P337-05 不存在的构件 detail 明确失败（不伪造）：400
-PASS P337-06 改钢设计参数 200：{"ok":true,"path":"/tmp/p337-acc-data/steel-design/2zoz7p90r07waR_1JzCPsw.json","state":{"documentGuid":"2zoz7p90r07waR_
+PASS P337-06 改钢设计参数 200：{"ok":true,"path":"/tmp/p337-acc-data/steel-design/29S2lj0UHAn9bVVLT3ZwdX.json","state":{"documentGuid":"29S2lj0UHAn9bVV
 PASS P337-06 参数变化后「D/C 云图」禁用并提示过期
 PASS P337-06 服务端把旧钢结果判为过期
 PASS P337-06 重新验算后云图恢复 3 根
@@ -133,13 +133,13 @@ PASS P337-08 条件/条文已渲染
 PASS P337-08 流程图放在横向滚动容器内
 PASS P337-08 灰显节点概要含原因
 PASS P337-09 混凝土内力表 N/M/V：站(m) 组合 N(kN) Mx(kN·m) My(kN·m) Vy(kN) Vz(kN) 控制行 
-PASS P337-11 改混凝土设计参数 200：{"ok":true,"path":"/tmp/p337-acc-data/concrete-design/3wDd5vXlf4VhoBD_25n3QW.json","state":{"documentGuid":"3wDd5vXlf4Vh
+PASS P337-11 改混凝土设计参数 200：{"ok":true,"path":"/tmp/p337-acc-data/concrete-design/10rU_pRSXCCgDUJYdtdRgI.json","state":{"documentGuid":"10rU_pRSXCCg
 PASS P337-11 参数变化后混凝土「D/C 云图」禁用并提示过期
 PASS P337-11 服务端把旧混凝土结果判为过期
 PASS P337-11 混凝土重新验算后云图恢复 3 根
 PASS P337-12 禁用混凝土插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS P337-12 禁用后 /api/concrete 503（无残留路由）
-PASS P337-12 禁用后 Ribbon 无「混凝土」页签：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
+PASS P337-12 禁用后 Ribbon 无「混凝土」页签：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
 PASS P337-12 禁用后 concrete.dc 从基础注册表注销：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"}]
 PASS P337-12 禁用混凝土不影响钢 provider
 PASS P337-12 禁用后混凝土命令消失
@@ -148,7 +148,7 @@ PASS P337-12 禁用后基础三维视口正常挂载
 PASS P337-12 重新启用混凝土插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS P337-13 禁用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS P337-13 禁用后 /api/steel 503（无残留路由）
-PASS P337-13 禁用后 Ribbon 无「钢结构」页签：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 混凝土
+PASS P337-13 禁用后 Ribbon 无「钢结构」页签：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 混凝土
 PASS P337-13 禁用后 steel-utilization 从基础注册表注销：[{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
 PASS P337-13 禁用钢不影响混凝土 provider
 PASS P337-13 禁用后钢结构命令消失
