@@ -85,6 +85,12 @@ function serveBaseline(repo) {
     'examples/bio-demo-web/node_modules/three/build',
   )
   const clientDir = resolve(repo, 'packages/bio-plugin-cad3d/client')
+  // 覆盖层（P348 起）会 import 视口内核；基线模式也要能解析这个裸模块名。
+  const bioViewportDir = resolve(REPO, 'packages/bio-viewport/dist')
+  const threeJsmDir = resolve(
+    REPO,
+    'examples/bio-demo-web/node_modules/three/examples/jsm',
+  )
   const mime = {
     '.html': 'text/html; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',
@@ -96,6 +102,14 @@ function serveBaseline(repo) {
       filePath = join(publicDir, 'bench-curves.html')
     } else if (pathname === '/bench-curves.js') {
       filePath = join(publicDir, 'bench-curves.js')
+    } else if (pathname.startsWith('/vendor/bio-viewport/')) {
+      const relative = decodeURIComponent(pathname.slice('/vendor/bio-viewport/'.length))
+      if (!relative.includes('..')) filePath = join(bioViewportDir, relative)
+    } else if (pathname.startsWith('/vendor/jsm/')) {
+      // 内核 import `three/examples/jsm/controls/OrbitControls.js`，页面 importmap
+      // 把它映射到 `/vendor/jsm/`；基线静态服务要照同一口径下发。
+      const relative = decodeURIComponent(pathname.slice('/vendor/jsm/'.length))
+      if (!relative.includes('..')) filePath = join(threeJsmDir, relative)
     } else if (pathname.startsWith('/vendor/')) {
       // three r187 的 three.module.js 会相对 import `three.core.js`：整个 build
       // 目录一起映射（与演示服务的 `/vendor/*` 口径一致）。
