@@ -485,6 +485,23 @@ test('坏 linkIds / 坏 jointIds：显式失败且不改文档', () => {
     }),
     'legacy-v6-edit-removed',
   )
+  // 嵌套在 `group` 里的 nodeRefs 同样必须拒绝：groupV7DefinitionOf 只写
+  // jointIds，若在这里静默解析再丢掉，请求会"成功但节点成员没进组"。
+  expectFailure(
+    groupsRequest(service, {
+      action: 'update',
+      id: created.id,
+      group: { nodeRefs: [[0, 0, 0]] },
+    }),
+    'legacy-v6-edit-removed',
+  )
+  expectFailure(
+    groupsRequest(service, {
+      action: 'create',
+      group: { name: '坐标节点组', nodeRefs: [[0, 0, 0]] },
+    }),
+    'legacy-v6-edit-removed',
+  )
   // 三类全空（空数组等价于省略）：不该占用撤销步，报同一个"没有对象"的错。
   expectFailure(
     groupsRequest(service, {
