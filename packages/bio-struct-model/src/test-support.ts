@@ -312,12 +312,35 @@ export function addLinkFromPositions(
   return createdId
 }
 
-/** v6 `DocumentLink` 批量 → v7（一条事务）。 */
+/** v6 `DocumentLink` 批量 → v7（一条事务 = 一步撤销；任一条非法则一条都不写）。 */
 export function addLinksFromPositions(
   store: StructModelStore,
   definitions: readonly Omit<DocumentLink, 'id'>[],
 ): readonly number[] {
-  return definitions.map((definition) => addLinkFromPositions(store, definition))
+  if (!Array.isArray(definitions) || definitions.length === 0) {
+    throw new Error(
+      '批量新建连接必须至少给出一条连接（definitions 不能是空数组）；' +
+        '没有要建的东西就不该占用一个撤销步。',
+    )
+  }
+  let createdIds: readonly number[] = []
+  store.transaction(`批量新建 ${definitions.length} 条连接`, (tx) => {
+    // 先在事务里把坐标落成 joint，再由 `addMembersV7` 一次性校验 / 写入；
+    // 它内部会先全量校验，所以刚度 / joint 个数的问题会一次列全，且不落盘。
+    const prepared: MemberV7Definition[] = definitions.map((definition) => {
+      const joints = tx.addJoints(definition.positions)
+      const { id: _id, positions: _positions, ...rest } = definition as Omit<DocumentLink, 'id'> & {
+        readonly id?: number
+      }
+      return {
+        ...(rest as Record<string, unknown>),
+        kind: 'link',
+        joints: joints.map((joint) => joint.id),
+      } as unknown as MemberV7Definition
+    })
+    createdIds = tx.addMembersV7(prepared)
+  })
+  return createdIds
 }
 
 /** v6 连接补丁（可能带 `positions`）→ v7 构件补丁。 */
@@ -443,7 +466,14 @@ export function updateGroupFromNodeRefs(
   } as never)
 }
 
-/** v6 `assignMembersToGroup` / `removeMembersFromGroup` 的 v7 对应。 */
+/**
+ * v6 `assignMembersToGroup` / `removeMembersFromGroup` 的 v7 对应。
+ *
+ * v7 删掉了这两个 store 方法（成员关系只剩 `member.groupIds` 一个真相源），
+ * 所以这里用一次事务组合 `updateMemberV7`。为保持迁移前的决策点，入口仍做
+ * 与 v6 同口径的守卫：空集合、非正整数 id、悬空构件/连接都会显式失败；
+ * **本来就不在组里的成员是无操作，不占撤销步**（与 v6 一致）。
+ */
 export function changeGroupMembersFromNodeRefs(
   store: StructModelStore,
   groupId: number,
@@ -451,7 +481,32 @@ export function changeGroupMembersFromNodeRefs(
   present: boolean,
   extra: { readonly linkIds?: readonly number[]; readonly nodeRefs?: readonly Point3[] } = {},
 ): void {
-  const jointIds = extra.nodeRefs === undefined ? [] : jointIdsOfNodeRefs(store, extra.nodeRefs)
+  const linkIds = extra.linkIds ?? []
+  const nodeRefs = extra.nodeRefs ?? []
+  if (memberIds.length === 0 && linkIds.length === 0 && nodeRefs.length === 0) {
+    throw new Error(
+      '改编组成员必须包含至少一个构件、连接或节点（memberIds / linkIds / nodeRefs 不能全为空）；' +
+        '空集合没有可执行的改动。',
+    )
+  }
+  const malformed = [...memberIds, ...linkIds].filter(
+    (id) => typeof id !== 'number' || !Number.isInteger(id) || id <= 0,
+  )
+  if (malformed.length > 0) {
+    throw new Error(
+      `改编组成员 id 含非法值：${malformed.map((id) => String(id)).join('、')}；` +
+        '构件 / 连接 id 必须是文档内唯一的正整数。',
+    )
+  }
+  // 先一次性找出全部悬空引用：与 v6 一样"错误一次列全"，而不是撞到第一条就停。
+  const missing = [...memberIds, ...linkIds].filter((id) => store.memberV7(id) === undefined)
+  if (missing.length > 0) {
+    throw new Error(
+      `未知构件/连接: ${missing.join('、')}；` +
+        '请先把它们建出来，或从成员列表里去掉已删除的对象。',
+    )
+  }
+  const jointIds = nodeRefs.length === 0 ? [] : jointIdsOfNodeRefs(store, nodeRefs)
   store.transaction(`改编组 ${groupId} 成员`, (tx) => {
     const group = tx.getGroupV7(groupId)
     if (group === undefined) throw new Error(`未知分组: ${groupId}`)
@@ -470,7 +525,7 @@ export function changeGroupMembersFromNodeRefs(
         ...(nextJointIds.length === 0 ? {} : { jointIds: nextJointIds }),
       })
     }
-    for (const id of [...memberIds, ...(extra.linkIds ?? [])]) {
+    for (const id of [...memberIds, ...linkIds]) {
       const member = tx.memberV7(id)
       if (member === undefined) throw new Error(`未知构件/连接: ${id}`)
       const currentGroupIds = member.groupIds ?? []
@@ -478,6 +533,11 @@ export function changeGroupMembersFromNodeRefs(
       if (present) ids.add(groupId)
       else ids.delete(groupId)
       const next = [...ids].sort((left, right) => left - right)
+      // 集合没变就不发命令：否则"移除一个本来就不在组里的构件"会白占一个撤销步。
+      const unchanged =
+        next.length === currentGroupIds.length &&
+        next.every((candidate) => currentGroupIds.includes(candidate))
+      if (unchanged) continue
       tx.updateMemberV7(id, { groupIds: next.length === 0 ? null : next }, 'patch')
     }
   })
