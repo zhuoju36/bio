@@ -82,7 +82,7 @@ export interface TemplateWorkspaceDefinition {
  */
 export interface DocumentWorkspaceDefinition {
   readonly info: WorkspaceInfo
-  buildDocument(): ProjectDocument
+  buildDocument(): ProjectDocumentV7
 }
 
 /** 一个演示工作区的定义：新建（v2 模板）、打开旧版（v1 原始文档）或完整文档。 */
@@ -702,8 +702,8 @@ const STAGED_STAGES: readonly StagedConstructionStage[] = [
  * 完整 v5 文档：施工阶段在 `staged-construction` 工况的 spec 里，
  * 模板装配出的文档直接就是它（不需要再补模型级字段）。
  */
-function twoStoryStagedDocument(): ProjectDocument {
-  return new StructModelStore(twoStoryStagedModel()).snapshot()
+function twoStoryStagedDocument(): ProjectDocumentV7 {
+  return new StructModelStore(twoStoryStagedModel()).documentV7()
 }
 
 /** 四边简支方板：4 m × 4 m、16 个 surface(shell4) + 边梁；用于验证面与面荷载渲染。 */
@@ -715,7 +715,7 @@ const PLATE: DocumentWorkspaceDefinition = {
       '4 m × 4 m、面厚 150 mm（4×4 网格 = 16 个 surface，派生 shell4）；四边简支、面荷载 10 kN/m²（局部法向）。' +
       '用于验证面（壳）棱柱、面荷载箭头与面端力。',
   },
-  buildDocument: () => new StructModelStore(plateModel()).snapshot(),
+  buildDocument: () => new StructModelStore(plateModel()).documentV7(),
 }
 
 /**
@@ -758,7 +758,7 @@ const SOLID_BLOCK: DocumentWorkspaceDefinition = {
       frameSections: [],
       surfaceSections: [],
     })
-    return store.snapshot()
+    return store.documentV7()
   },
 }
 
@@ -1163,7 +1163,7 @@ const STEEL_FRAME: DocumentWorkspaceDefinition = {
     description:
       '6 m 跨、4 m 高钢框架：H400×300×10×16 / Q355、柱脚固接；梁恒载 15 kN/m + 活载 8 kN/m、柱顶风载 20 kN；基本组合/风组合。用于钢结构设计（P296）真机验收。',
   },
-  buildDocument: () => new StructModelStore(steelFrameModel()).snapshot(),
+  buildDocument: () => new StructModelStore(steelFrameModel()).documentV7(),
 }
 
 /**
@@ -1294,7 +1294,7 @@ const CONCRETE_FRAME: DocumentWorkspaceDefinition = {
       '梁恒载 20 kN/m + 活载 10 kN/m、柱顶水平地震等效荷载 2×20 kN；基本组合/地震组合。' +
       '用于混凝土设计（P327）真机验收。',
   },
-  buildDocument: () => new StructModelStore(concreteFrameModel()).snapshot(),
+  buildDocument: () => new StructModelStore(concreteFrameModel()).documentV7(),
 }
 
 /**
@@ -1313,7 +1313,7 @@ const SPACE_TRUSS: DocumentWorkspaceDefinition = {
       '2521 个节点、约 9800 根构件、4 个角点铰支座；钢管 Φ180×8、仅屋面恒载 1.5 kN/m² + 活载 0.5 kN/m²（不含自重）。' +
       '仅用于前端性能检查，不是工程校核算例；杆件按刚接框架单元（frame / frame3d）建模，不是只受轴力的桁架单元。',
   },
-  buildDocument: () => new StructModelStore(spaceTrussModel()).snapshot(),
+  buildDocument: () => new StructModelStore(spaceTrussModel()).documentV7(),
 }
 
 const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
@@ -1384,7 +1384,7 @@ export function buildWorkspace(
       ? // 完整文档夹具（施工阶段 / 壳厚截面）：文档自己就是权威，不套模板覆写。
         loadProjectDocument(definition.buildDocument())
       : // 新建工作区也走同一加载器：模板装配出的文档先规范化成当前版本，再按版本门直接打开。
-        loadProjectDocument(new StructModelStore(definition.build(sections)).snapshot())
+        loadProjectDocument(new StructModelStore(definition.build(sections)).documentV7())
 
   // `from` 是严格打开入口（与工作台内部同一套校验），显示用的 IR 也从这份文档派生，
   // 保证"界面看到的节点"与"工作台要算的文档"是同一份。
