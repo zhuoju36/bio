@@ -24,6 +24,7 @@
 import { t } from './i18n.js'
 import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { jointPointOf, memberJointIds, membersById } from './nodes.js'
 
 /** 工作台 → 视口：请求打开连接刚度对话框。`detail = { link, handled }`。 */
 export const LINK_EDIT_EVENT = 'bio:struct-link-edit'
@@ -104,8 +105,8 @@ export function formatLinkPointCompact(point) {
  * 主要目的，坐标用于定位。完整文本（三位小数 + 全部非零分量）同时放在行的
  * `title` 悬停提示里，截断不丢信息。
  */
-export function linkTreeDetail(link) {
-  const positions = Array.isArray(link?.positions) ? link.positions : []
+export function linkTreeDetail(document, link) {
+  const positions = linkJointPoints(document, link)
   const first = formatLinkPointCompact(positions[0])
   const second = formatLinkPointCompact(positions[1])
   return t('workbench.link.detail', {
@@ -113,6 +114,27 @@ export function linkTreeDetail(link) {
     second,
     summary: linkStiffnessSummary(link),
   })
+}
+
+/**
+ * 按 id 找 Link：v7 把 Link 并入 `members`（`kind: 'link'`）。
+ *
+ * v6 的独立 `document.links` 已取消；调用方不要再遍历 `document.links`。
+ */
+export function linkMemberById(document, id) {
+  const member = membersById(document).get(id)
+  return member?.kind === 'link' ? member : undefined
+}
+
+/**
+ * Link 两端的坐标（v7 由 `members[].joints` → `document.joints` 解析）。
+ *
+ * 返回 `[p0, p1]`；引用缺失 / 坐标坏掉的端给 `undefined`（格式化函数显示 `—`），
+ * 不猜坐标。与 v6 的 `link.positions` 同序：`[0]` master、`[1]` slave。
+ */
+export function linkJointPoints(document, link) {
+  const joints = memberJointIds(link)
+  return [jointPointOf(document, joints[0]), jointPointOf(document, joints[1])]
 }
 
 /** 模型树条目主标题：`连接 #12`（名称另由调用方附加）。 */
@@ -168,9 +190,14 @@ export function linkWarnings(warnings, linkId) {
   )
 }
 
-/** 深拷贝一条 Link（跨包事件只传值；接收方改不动面板里的文档对象）。 */
-function copyLink(link) {
-  const positions = Array.isArray(link?.positions) ? link.positions : []
+/**
+ * 深拷贝一条 Link（跨包事件只传值；接收方改不动面板里的文档对象）。
+ *
+ * 视口编辑对话框仍收 v6 的 `positions`，所以 v7 的 `joints` 在这里换算成坐标
+ * （编辑端点本阶段未切）。id / name / stiffness 原样保留。
+ */
+function copyLink(document, link) {
+  const positions = linkJointPoints(document, link)
   const stiffness = Array.isArray(link?.stiffness) ? link.stiffness : []
   return {
     ...(finiteNumber(link?.id) === undefined ? {} : { id: finiteNumber(link.id) }),
@@ -215,7 +242,7 @@ export function requestLinkEdit(view, link, targetWindow = defaultWindow()) {
     typeof targetWindow.dispatchEvent === 'function' &&
     typeof CustomEvent === 'function'
   ) {
-    const detail = { link: copyLink(link), handled: false }
+    const detail = { link: copyLink(view?.document, link), handled: false }
     targetWindow.dispatchEvent(new CustomEvent(LINK_EDIT_EVENT, { detail }))
     if (detail.handled === true) return true
   }

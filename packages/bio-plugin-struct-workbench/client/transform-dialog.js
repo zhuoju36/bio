@@ -31,7 +31,12 @@
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
-import { derivedNodesOf, memberPoints, readPoint } from './nodes.js'
+import {
+  documentNodesOf,
+  jointPointOf,
+  memberJointIds,
+  readPoint,
+} from './nodes.js'
 
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const TRANSFORM_DIALOG_ID = 'struct-workbench.model.transform'
@@ -73,11 +78,11 @@ function positiveId(value) {
  * `selectionSet` 多选集合）：
  *
  *  - `selectionSet.members` → `targets.memberIds`；
- *  - `selectionSet.nodes`（派生结点 id）→ 用 `derivedNodesOf` 换成坐标 → `targets.points`；
+ *  - `selectionSet.nodes`（v7 joint id）→ 用 `documentNodesOf` 换成坐标 → `targets.points`；
  *  - 主选中是连接 → `targets.linkIds`（视口一次只有一条主选中连接）。
  *
- * 结点 id 只是"本次视图里的顺序号"（不是持久身份），所以这里**立刻**换成坐标，
- * 不把它写进任何请求。
+ * 结点 id 是 v7 的 joint 持久身份，但变换编辑端点仍按**坐标**收目标，所以这里
+ * 立刻换成坐标（不把 id 写进请求）。
  *
  * @returns {{ targets: object, memberCount: number, nodeCount: number, linkCount: number }}
  */
@@ -92,7 +97,7 @@ export function selectionTargets(document, selection, selectionSet) {
     const id = positiveId(candidate)
     if (id !== undefined && !nodeIds.includes(id)) nodeIds.push(id)
   }
-  const nodes = derivedNodesOf(document).nodes
+  const nodes = documentNodesOf(document).nodes
   const points = []
   for (const id of nodeIds) {
     const node = nodes.find((candidate) => candidate.id === id)
@@ -129,24 +134,29 @@ export function selectionPoints(document, targets) {
   const memberIds = new Set(Array.isArray(targets?.memberIds) ? targets.memberIds : [])
   for (const member of Array.isArray(document?.members) ? document.members : []) {
     if (!memberIds.has(Number(member?.id))) continue
-    for (const point of memberPoints(member)) points.push(point)
+    // v7：构件的全部控制点 = `member.joints` 指向的 joint 坐标。
+    for (const jointId of memberJointIds(member)) {
+      const point = jointPointOf(document, jointId)
+      if (point !== undefined) points.push(point)
+    }
   }
   for (const candidate of Array.isArray(targets?.points) ? targets.points : []) {
     const point = readPoint(candidate)
     if (point !== undefined) points.push(point)
   }
   const linkIds = new Set(Array.isArray(targets?.linkIds) ? targets.linkIds : [])
-  for (const link of Array.isArray(document?.links) ? document.links : []) {
-    if (!linkIds.has(Number(link?.id))) continue
-    for (const candidate of Array.isArray(link?.positions) ? link.positions : []) {
-      const point = readPoint(candidate)
+  // v7：Link 在 `members`（`kind:'link'`）；刚性连接两端是 joint id。
+  for (const member of Array.isArray(document?.members) ? document.members : []) {
+    if (member?.kind !== 'link' || !linkIds.has(Number(member?.id))) continue
+    for (const jointId of memberJointIds(member)) {
+      const point = jointPointOf(document, jointId)
       if (point !== undefined) points.push(point)
     }
   }
   for (const rigidLink of Array.isArray(document?.rigidLinks) ? document.rigidLinks : []) {
     if (!linkIds.has(Number(rigidLink?.id))) continue
-    for (const candidate of Array.isArray(rigidLink?.positions) ? rigidLink.positions : []) {
-      const point = readPoint(candidate)
+    for (const jointId of [rigidLink?.master, rigidLink?.slave]) {
+      const point = jointPointOf(document, jointId)
       if (point !== undefined) points.push(point)
     }
   }

@@ -295,7 +295,7 @@ export function releaseMechanismOf(state) {
  * @param {{ betaRadians: number, local: { i: number[], j: number[] } }} draft
  * @returns {{ ok: true, updates: object[] } | { ok: false, message: string }}
  */
-export function orientationUpdates(members, draft) {
+export function orientationUpdates(document, members, draft) {
   const list = Array.isArray(members) ? members : []
   if (list.length === 0) return { ok: false, message: t('workbench.assign.empty-selection') }
   const beta = draft?.betaRadians
@@ -317,7 +317,7 @@ export function orientationUpdates(members, draft) {
   for (const member of list) {
     const id = finiteId(member?.id)
     if (id === undefined) continue
-    const frame = memberLocalFrame({ ...member, beta })
+    const frame = memberLocalFrame(document, { ...member, beta })
     if (frame === undefined) {
       return { ok: false, message: t('workbench.properties.orientation.unavailable') }
     }
@@ -807,12 +807,12 @@ export async function openMemberOrientationAssignDialog(api, options = {}) {
           }
           let result
           if (ids.length === 1) {
-            const updates = orientationUpdates(members, draft)
+            const updates = orientationUpdates(view?.document, members, draft)
             if (updates.ok !== true) return { ok: false, message: updates.message }
             const patch = updates.updates[0]?.member ?? {}
             result = await submitMemberOrientation(view, ids[0], patch)
           } else {
-            const updates = orientationUpdates(members, draft)
+            const updates = orientationUpdates(view?.document, members, draft)
             if (updates.ok !== true) return { ok: false, message: updates.message }
             result = await submitMemberUpdates(view, updates.updates)
           }
@@ -1102,7 +1102,8 @@ export async function openSurfaceBehaviorAssignDialog(api, options = {}) {
     return undefined
   }
   const ids = members.map((member) => finiteId(member.id)).filter((id) => id !== undefined)
-  const triangle = members.some((member) => Array.isArray(member?.corners) && member.corners.length === 3)
+  // v7：面的角点个数 = `member.joints` 长度。
+  const triangle = members.some((member) => Array.isArray(member?.joints) && member.joints.length === 3)
   const optionsList = triangle
     ? SURFACE_BEHAVIOR_OPTIONS.filter((behavior) => behavior !== 'none')
     : SURFACE_BEHAVIOR_OPTIONS
@@ -1984,7 +1985,8 @@ export async function openLinkStiffnessAssignDialog(api, options = {}) {
 export async function openSolidAnalysisHint(api, options = {}) {
   const members = Array.isArray(options.members) ? options.members : []
   const count = members.length
-  const vertices = members.map((member) => (Array.isArray(member?.vertices) ? member.vertices.length : 0))
+  // v7：体块顶点个数 = `member.joints` 长度。
+  const vertices = members.map((member) => (Array.isArray(member?.joints) ? member.joints.length : 0))
   const hint =
     vertices.length === 0
       ? t('workbench.assign.solid.hint.none')

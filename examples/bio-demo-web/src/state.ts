@@ -42,7 +42,7 @@
  * 只做版本门 + 派生一次（显示用 IR），打开动作由调用方按用户操作触发。
  */
 
-import type { AnalysisModel, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import type {
   DocumentOrigin,
@@ -131,12 +131,16 @@ export interface StateResponse {
   /** 显示用摘要。 */
   readonly document: StateDocumentSummary
   /**
-   * 打开用正文：可**原样**放进 `POST /api/struct/open` 的 `document` 字段。
+   * 打开用正文（**v7 文档**，joints 一等实体）：可**原样**放进
+   * `POST /api/struct/open` 的 `document` 字段。
    *
-   * 版本门已经在 {@link resolveCurrentDocument} 里过了一遍（v1 已升级到当前版本），
-   * 所以这里给的是"当前版本、可直接打开"的文档；`migratedFrom` 只在摘要里。
+   * Phase 7b 起显示路径硬切 v7：`joints` / `members[].joints` /
+   * `supports[].joint` / `groups[].jointIds` 是几何与锚点的唯一表达，不再下发
+   * `points` / `corners` / `vertices` / `isolatedNodes` / `target{member,end}`。
+   * 编辑端点本阶段仍收 v6 形状，但**读路径**不再经过 `toV6View` 投影
+   * （投影会丢掉 `interiorJoints`）。
    */
-  readonly projectDocument: ProjectDocument
+  readonly projectDocument: ProjectDocumentV7
   readonly dofs: number
   readonly nodes: AnalysisModel['nodes']
   readonly members: readonly StateMember[]
@@ -410,7 +414,7 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
         guid: document.guid,
         ...(resolved.migratedFrom === undefined ? {} : { migratedFrom: resolved.migratedFrom }),
       },
-      projectDocument: document,
+      projectDocument: resolved.documentV7,
       dofs: 0,
       nodes: [],
       members: [],
@@ -435,7 +439,7 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
       guid: document.guid,
       ...(resolved.migratedFrom === undefined ? {} : { migratedFrom: resolved.migratedFrom }),
     },
-    projectDocument: document,
+    projectDocument: resolved.documentV7,
     dofs: analysis.dofs,
     nodes: analysis.nodes,
     members,

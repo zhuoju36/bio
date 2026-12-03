@@ -18,7 +18,7 @@ import {
 } from '../properties.js'
 import { LOAD_DIALOG_IDS } from '../load-editor-dialog.js'
 import { createStubDocument } from './dom-stub.js'
-import { sampleDocument } from './fixtures.js'
+import { sampleDocument, sampleDocumentV6, v7Fixture } from './fixtures.js'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -89,7 +89,7 @@ function flush(times = 8) {
 }
 
 function surfaceDocument(behavior = 'shell', corners = 4) {
-  const document = sampleDocument()
+  const document = sampleDocumentV6()
   const points =
     corners === 3
       ? [
@@ -103,24 +103,27 @@ function surfaceDocument(behavior = 'shell', corners = 4) {
           [4, 4, 0],
           [0, 4, 0],
         ]
-  document.members = [
-    {
-      id: 5,
-      kind: 'surface',
-      name: 'W1',
-      sectionId: 60,
-      materialId: 20,
-      points,
-      corners: points,
-      ...(behavior === 'shell' ? {} : { surface: { behavior } }),
-    },
-  ]
-  document.surfaceSections = [{ id: 60, name: 'Q-200', params: { thickness: 0.2 } }]
-  document.patterns = []
-  document.loads = []
-  document.loadCases = []
-  document.selection = undefined
-  return document
+  // 先按 v6 形状组装（面构件用 corners），再整体构造 v7。
+  return v7Fixture({
+    ...document,
+    members: [
+      {
+        id: 5,
+        kind: 'surface',
+        name: 'W1',
+        sectionId: 60,
+        materialId: 20,
+        points,
+        corners: points,
+        ...(behavior === 'shell' ? {} : { surface: { behavior } }),
+      },
+    ],
+    surfaceSections: [{ id: 60, name: 'Q-200', params: { thickness: 0.2 } }],
+    patterns: [],
+    loads: [],
+    loadCases: [],
+    selection: undefined,
+  })
 }
 
 /** 对话框宿主替身：与 assign-dialogs 测试同源的最小实现。 */

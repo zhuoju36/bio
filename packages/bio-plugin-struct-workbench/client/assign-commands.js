@@ -44,7 +44,7 @@ import {
   supportsOfNodes,
 } from './assign-dialogs.js'
 import { blockedNotice, blockedSolvingNotice, canEditModel, guardModelEdit } from './model-lock.js'
-import { derivedNodesOf } from './nodes.js'
+import { documentNodesOf, membersById } from './nodes.js'
 
 /**
  * 对象页签 id（P349）：与 `bio-ui` 的 `PLATFORM_RIBBON_TABS` 一一对应。
@@ -123,19 +123,16 @@ export function assignSelectionOf(store) {
     if (selection?.kind === 'node' && !nodeIds.includes(primaryId)) nodeIds.push(primaryId)
   }
   const members = Array.isArray(document?.members) ? document.members : []
-  const link =
-    selection?.kind === 'link'
-      ? (Array.isArray(document?.links) ? document.links : []).find(
-          (candidate) => Number(candidate?.id) === Number(selection.id),
-        )
-      : undefined
+  // v7 把 Link 并入 `members`（`kind: 'link'`）；编辑端点仍按同一 id 工作。
+  const selectedLink =
+    selection?.kind === 'link' ? membersById(document).get(Number(selection.id)) : undefined
+  const link = selectedLink?.kind === 'link' ? selectedLink : undefined
   /**
-   * 派生结点按需计算，**按文档身份缓存**：构件 / 连接命令与 ribbon 的每次
-   * refresh 都会问节点列表；10 万构件时一次派生就是几百毫秒，而同一份文档
-   * 在一次 refresh 里被多个命令反复问。`derivedNodesOf` 让第一问付一次成本，
-   * 其余命中缓存（文档被整体替换后自然失效，语义与逐次派生一致）。
+   * 结点列表按需计算，**按文档身份缓存**：构件 / 连接命令与 ribbon 的每次
+   * refresh 都会问节点列表；v7 直接取 `document.joints`（`documentNodesOf` 只
+   * 补反向引用），同一份文档只建一次索引。
    */
-  const nodesOf = () => derivedNodesOf(document).nodes
+  const nodesOf = () => documentNodesOf(document).nodes
   return {
     document,
     memberIds,

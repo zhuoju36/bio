@@ -33,6 +33,7 @@ import type {
   NodalLoadComponents,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SurfaceSectionDef,
 } from '@building-in-one/bio-struct-analysis'
@@ -81,7 +82,11 @@ export interface CaseResultLike {
  * 也让测试必须造十一二个字段。这里只要"文档 + 当前结果 + 过期标记"。
  */
 export interface StructSnapshotLike {
-  readonly document: ProjectDocument | null
+  /**
+   * 快照文档：生产路径恒为 v7（joints 一等实体）；结果导出只要它能派生，
+   * 所以类型上同时接受 v6（旧快照 / 测试夹具，`StructModelStore.from` 两种都认）。
+   */
+  readonly document: ProjectDocument | ProjectDocumentV7 | null
   readonly documentError?: string | null
   readonly resultError?: string | null
   readonly stale?: boolean

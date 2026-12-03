@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import {
   DocumentSession,
@@ -55,16 +55,19 @@ function generatedDocument(): ProjectDocument {
  */
 function createRecordingService(): {
   readonly service: ReturnType<typeof fakeAnalysisService>
-  current(): ProjectDocument | undefined
+  current(): ProjectDocument | ProjectDocumentV7 | undefined
 } {
-  let opened: ProjectDocument | undefined
+  let opened: ProjectDocument | ProjectDocumentV7 | undefined
   const service = fakeAnalysisService({
-    open: (document: ProjectDocument) => {
+    open: (document: ProjectDocument | ProjectDocumentV7) => {
       opened = document
     },
     document: () => {
       if (opened === undefined) throw new Error('还没有打开项目文档：请先调用 open()。')
-      return structuredClone(opened)
+      // 替身把宿主交给它的文档原样存下；本阶段宿主可能交 v7。服务面类型仍按
+      // 旧契约标 v6（真实工作台 `document()` 也确实返回 v6 视图），这里只是
+      // 测试替身的运行时形状更宽——断言按实际值断言，不按类型断言。
+      return structuredClone(opened) as unknown as ProjectDocument
     },
     // `openRequest` 会在打开成功后读这两个出口（展示口径与禁令）；替身给空清单/可分析。
     documentIssues: () => [],
@@ -78,7 +81,7 @@ function createRecordingService(): {
 function hostOpen(
   service: ReturnType<typeof fakeAnalysisService>,
   session: DocumentSession,
-  document: ProjectDocument,
+  document: ProjectDocument | ProjectDocumentV7,
 ): void {
   const previous = readWorkbenchDocument({ structAnalysis: service })
   const attempt = openRequest(

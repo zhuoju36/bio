@@ -15,6 +15,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { v7Fixture } from './fixtures.js'
 import { test } from 'node:test'
 
 import {
@@ -310,7 +311,8 @@ test('非线性类型（P5.2b）：material 写进 spec，geometric（缺省）�
 
 test('非线性类型校验（P5.2b）：材料非线性只接受实体 8 顶点 + standard / arc-length', () => {
   const base = v4Document()
-  const solidDoc = {
+  // v7 的体块顶点在 `members[].joints`；夹具由 v6 形状直接构造 v7。
+  const solidDoc = v7Fixture({
     ...base,
     members: [
       {
@@ -330,7 +332,7 @@ test('非线性类型校验（P5.2b）：材料非线性只接受实体 8 顶点
       },
     ],
     materials: [{ ...base.materials[0], fy: 355e6 }],
-  }
+  })
   const draftFor = (patch = {}) =>
     draftFromCase({
       name: '材料非线性',
@@ -373,9 +375,10 @@ test('非线性类型校验（P5.2b）：材料非线性只接受实体 8 顶点
     ),
   )
   // 4 顶点体块（tet4）→ 拒绝。
+  // v7：顶点个数 = `member.joints` 长度；换成前 4 个 joint 即 tet4。
   const tet4Doc = {
     ...solidDoc,
-    members: [{ ...solidDoc.members[0], vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]] }],
+    members: [{ ...solidDoc.members[0], joints: solidDoc.members[0].joints.slice(0, 4) }],
   }
   assert.ok(
     caseDraftErrors(draftFor(), tet4Doc).some(

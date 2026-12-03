@@ -1,23 +1,27 @@
 /**
- * 文档层的**派生结点**（只读视图）。
+ * 文档层的**结点视图**（只读）——v7 起结点是一等实体。
  *
- * 文档里没有"结点实体"：结点由构件控制点 / 板墙角点 / Link 端点按结点容差合并
- * 派生出来（ADR-0017 §七，`bio-struct-analysis` 的 `nodeKey`）。模型树要显示
- * "节点"组、属性面板要显示"这个节点上有几根构件"，都需要一份同样的合并结果。
+ * v6 的结点是派生产物：构件控制点按结点容差合并出来的"坐标簇"，文档里没有
+ * 身份。v7 把 `joints` 提升为一等实体（`id` 文档内唯一、删除不复用），构件
+ * 只存 `members[].joints` 引用，支座 / 结点荷载 / 编组 / 刚性连接都按 joint id
+ * 引用。因此这里**不再做坐标容差合并**，也不再给结点另发一套顺序号：
+ * 结点列表 = `document.joints`，结点 id = joint id。
  *
- * ## 为什么在这里重写一份 `nodeKey`
+ * ## 这里做什么、不做什么
  *
- * 浏览器里的面板不 import 服务端包（那是另一侧的 cordis 上下文），而
- * `bio-struct-analysis` 是 TS 包、需要构建产物。这里保留一份**逐轴量化**的
- * 镜像，规则与契约包一致：`round(coord / 1e-6)` 三段拼接。
- * 规则若变化，两处一起改（模型树只用于显示，不参与派生，所以镜像漂移
- * 不会改变求解结果——但会让"结点 id"对不上，必须显式知道）。
+ * 面板要的不是"文档里有哪些 joint"这一条，而是"这个 joint 上挂了什么"：
+ * 归属构件 / 支座 / 连接。这些是**由引用反向汇总**出来的只读视图，不是第二份
+ * 结点表：id / 坐标都直接取 `document.joints`，面板显示与文档是同一份事实。
  *
- * ## 结点 id 不是持久身份
+ * 构件端点的 `i` / `j` 仍按 **v6 锚点口径**取 joint：
+ *  - frame / solid / link：`joints[0]` 与 `joints[last]`；
+ *  - surface：`joints[0]` 与 `joints[2]`（v6 的 `points` 就是 `corners[0]` /
+ *    `corners[2]`，三角面 / 四角面同一条公式）。
  *
- * 结点没有文档 id，这里的 `id` 只是**本次视图里的顺序号**（按构件顺序首次出现
- * 的次序，与派生层"先到先得"的分配一致）。改构件顺序或增删构件后编号可能变化，
- * 因此它只用于界面选择，不能写进文档、结果或外部引用。
+ * 为什么面不能用 `joints[last]`：本阶段编辑端点仍收 v6 形状（`{member,end}`），
+ * 服务端会把 `end:'j'` 解释成 v6 的 `points[last]`（= corners[2]）。若显示层
+ * 按 corners[last] 归一化，用户点的角点与服务端实际落点会差一个角点——那是最
+ * 难发现的一类"看起来施加成功"的静默错误。
  *
  * 所有函数对畸形输入（缺字段、null、NaN、未知 kind）**不抛异常**：
  * 只读打开一份坏文档时，用户需要看到"哪块几何坏了"，而不是一个崩掉的界面。
@@ -26,8 +30,10 @@
 /**
  * 结点吸附容差（米）。
  *
- * 与 `bio-struct-analysis` 的 `NODE_SNAP_TOLERANCE` 一致：1 µm 远小于工程几何
- * 尺度，又足够吸收 CAD 导出的浮点尾差。
+ * 结点列表不再做容差合并（v7 的 joint 是实体）；这个常量只剩两个用途：
+ *  - `nodeKey` 把坐标折叠成可比较的键（刚性连接对话框的锚点去重、按坐标找
+ *    joint）；
+ *  - 与服务端 `NODE_SNAP_TOLERANCE` 同一口径，避免两处"同一个点"的定义漂移。
  */
 export const NODE_SNAP_TOLERANCE = 1e-6
 
@@ -50,10 +56,10 @@ export function readPoint(point) {
 }
 
 /**
- * 结点合并键（逐轴量化）。
+ * 坐标合并键（逐轴量化）。
  *
- * 与契约包 `nodeKey` 同一算法；容差非法时抛错（调用方配置错误，
- * 继续算会依赖一个无意义的量化步长）。
+ * 与契约包 `nodeKey` 同一算法；容差非法时抛错（调用方配置错误，继续算会依赖
+ * 一个无意义的量化步长）。
  */
 export function nodeKey(point, tolerance = NODE_SNAP_TOLERANCE) {
   if (!Number.isFinite(tolerance) || tolerance <= 0) {
@@ -64,212 +70,79 @@ export function nodeKey(point, tolerance = NODE_SNAP_TOLERANCE) {
     .join(',')
 }
 
+/** 构件声明的 joint id（正整数；畸形条目丢弃，不猜）。 */
+export function memberJointIds(member) {
+  const ids = []
+  for (const raw of asArray(member?.joints)) {
+    const id = finiteNumber(raw)
+    if (id === undefined || !Number.isInteger(id) || id <= 0) continue
+    ids.push(id)
+  }
+  return ids
+}
+
 /**
- * 构件端部锚点（`i` / `j`）：**镜像契约包** `bio-struct-analysis` 的
- * `memberAnchorPoints`。
+ * 构件 **i / j 端**对应的 joint id（v6 锚点口径，见文件头）。
  *
- * 为什么需要镜像：浏览器里的面板不 import 服务端 TS 包（见文件头 `nodeKey` 的
- * 同一理由），而 P5.1 起体块的 `points` 可以省略——几何来源是 `vertices`。
- * 若界面继续直接读 `member.points`，缺 `points` 的体块在属性 / 支座 / 荷载
- * 目标 / 视图拾取里会表现为"没有端点"，而不是回退到 `vertices[0]` /
- * `vertices[last]`。规则与契约包逐行一致：
- *
- *  - 显式给了非空 `points` → 以 `points` 为准（校验器负责核对它与首末顶点重合）；
- *  - 否则只有 `kind === 'solid'` 才回退到 `vertices[0]` / `vertices[last]`；
- *  - 回退点必须能读成三维有限数，否则返回 `undefined`（调用方报"读不到"）。
- *
- * 返回原数组引用（`points` 的情况）是刻意的：调用方只读，复制会在大模型上多一遍
- * 分配；`vertices` 情况返回新数组，只含首末两点。
+ * 返回 `[i, j]`；几何不足两个 joint 时返回 `undefined`（调用方报"读不到"，
+ * 不要用同一个 id 顶上，那会让荷载锚在一个两端相同的退化构件上）。
  */
-export function memberAnchorPoints(member) {
-  if (Array.isArray(member?.points) && member.points.length > 0) return member.points
-  if (member?.kind !== 'solid') return undefined
-  const vertices = asArray(member?.vertices)
-  if (vertices.length === 0) return undefined
-  const first = readPoint(vertices[0])
-  const last = readPoint(vertices[vertices.length - 1])
+export function memberEndJointIds(member) {
+  const joints = memberJointIds(member)
+  if (joints.length < 2) return undefined
+  if (member?.kind === 'surface') {
+    // v6 的 `points` = `[corners[0], corners[2]]`（三角面 / 四角面一致）。
+    const last = joints[2]
+    if (last === undefined) return undefined
+    const first = joints[0]
+    return first === undefined ? undefined : [first, last]
+  }
+  const first = joints[0]
+  const last = joints[joints.length - 1]
   if (first === undefined || last === undefined) return undefined
   return [first, last]
 }
 
-/**
- * 构件控制点（含板墙角点、体块全部顶点）里的全部有效点；畸形点被跳过而不是让
- * 整棵树崩。
- *
- * 体块的顶点是**真实的分析结点**（不像 `points` 只是端部锚点），所以每个顶点
- * 都要参与结点合并；漏掉它们会让模型树的"节点"组与派生 IR 对不上。
- */
-export function memberPoints(member) {
-  const points = []
-  for (const point of asArray(member?.points)) {
-    const read = readPoint(point)
-    if (read !== undefined) points.push(read)
-  }
-  for (const point of asArray(member?.corners)) {
-    const read = readPoint(point)
-    if (read !== undefined) points.push(read)
-  }
-  if (member?.kind === 'solid') {
-    for (const point of asArray(member?.vertices)) {
-      const read = readPoint(point)
-      if (read !== undefined) points.push(read)
-    }
-  }
-  return points
-}
+/** joint id → joint（按文档身份缓存；同 id 保留第一个）。 */
+const jointsByIdCache = new WeakMap()
 
 /**
- * 派生结点表 + 合并键索引（内部实现）。
+ * 结点 id 索引：`Map<number, joint>`，按文档身份缓存。
  *
- * `byKey` 就是合并循环里**本来就在维护**的 `Map<nodeKey, node>`：直接返回，
- * 不额外遍历。端点锚点查询据此把"每次全表扫一遍"降成"只扫该结点上的构件"。
+ * 语义与 `document.joints.find((joint) => joint.id === id)` 一致：同 id 保留
+ * 第一个；只收正整数 id（v7 的 joint id 契约）。
  *
  * @param {object | null | undefined} document
- * @returns {{ nodes: Array<{
- *   id: number, point: readonly [number, number, number],
- *   memberIds: number[], supportIds: number[], linkIds: number[]
- * }>, byKey: Map<string, {
- *   id: number, point: readonly [number, number, number],
- *   memberIds: number[], supportIds: number[], linkIds: number[]
- * }> }}
+ * @returns {Map<number, object>}
  */
-function deriveNodeIndex(document) {
-  const nodes = []
-  const byKey = new Map()
-
-  const nodeOf = (point) => {
-    const key = nodeKey(point)
-    const existing = byKey.get(key)
-    if (existing !== undefined) return existing
-    const node = {
-      id: nodes.length + 1,
-      point,
-      memberIds: [],
-      supportIds: [],
-      linkIds: [],
-    }
-    byKey.set(key, node)
-    nodes.push(node)
-    return node
+export function jointsById(document) {
+  if (document !== null && typeof document === 'object') {
+    const cached = jointsByIdCache.get(document)
+    if (cached !== undefined) return cached
   }
-
-  for (const member of asArray(document?.members)) {
-    const memberId = finiteNumber(member?.id)
-    for (const point of memberPoints(member)) {
-      const node = nodeOf(point)
-      if (memberId !== undefined && !node.memberIds.includes(memberId)) {
-        node.memberIds.push(memberId)
-      }
-    }
+  const index = new Map()
+  for (const joint of asArray(document?.joints)) {
+    if (joint === null || typeof joint !== 'object') continue
+    const id = finiteNumber(joint.id)
+    if (id === undefined || !Number.isInteger(id) || id <= 0) continue
+    if (index.has(id)) continue
+    index.set(id, joint)
   }
-
-  for (const link of asArray(document?.links)) {
-    const linkId = finiteNumber(link?.id)
-    for (const point of asArray(link?.positions)) {
-      const read = readPoint(point)
-      if (read === undefined) continue
-      const node = nodeOf(read)
-      if (linkId !== undefined && !node.linkIds.includes(linkId)) node.linkIds.push(linkId)
-    }
-  }
-
-  // 支座锚在构件端点上：把 (member, end) 落到同一个结点上，供属性/模型树显示。
-  for (const support of asArray(document?.supports)) {
-    const supportId = finiteNumber(support?.id)
-    const memberId = finiteNumber(support?.target?.member)
-    if (supportId === undefined || memberId === undefined) continue
-    const member = asArray(document?.members).find(
-      (candidate) => finiteNumber(candidate?.id) === memberId,
-    )
-    if (member === undefined) continue
-    // 体块可以没有 `points`：支座锚点同样走 `memberAnchorPoints` 的回退，
-    // 否则"缺 points 的体块"在结点表里会看不到自己的支座。
-    const anchors = memberAnchorPoints(member)
-    const point = readPoint(
-      anchors === undefined
-        ? undefined
-        : support?.target?.end === 'j'
-          ? anchors[anchors.length - 1]
-          : anchors[0],
-    )
-    if (point === undefined) continue
-    const node = nodeOf(point)
-    if (!node.supportIds.includes(supportId)) node.supportIds.push(supportId)
-  }
-
-  return { nodes, byKey }
+  if (document !== null && typeof document === 'object') jointsByIdCache.set(document, index)
+  return index
 }
 
-/**
- * 派生结点表（公开形状：`{ nodes }`；`byKey` 是查询用的内部索引，不外泄）。
- *
- * @param {object | null | undefined} document
- * @returns {{ nodes: Array<{
- *   id: number, point: readonly [number, number, number],
- *   memberIds: number[], supportIds: number[], linkIds: number[]
- * }> }}
- */
-export function deriveNodes(document) {
-  return { nodes: deriveNodeIndex(document).nodes }
-}
-/**
- * 派生结点按**文档对象身份**缓存（P2 性能）。
- *
- * 模型树每次重绘、属性面板每次刷新都会问同一份文档要结点；`deriveNodes` 要遍历
- * 全部构件/支座/Link 并按容差合并，10 万构件时是几百毫秒。宿主每次文档变更返回
- * **新的深副本**（store 的 `document()`），旧文档对象被整体替换，所以按对象身份
- * 缓存即可随快照自然失效，不需要版本号，也不会读到大模型上"改了一半"的共享数组。
- *
- * 缓存条目同时保存公开结果（`result`）与查询索引（`byKey`），两者出自同一次
- * 遍历：端点锚点查询不需要再建第二张表。
- *
- * 非对象输入（`null` / `undefined`）不缓存，直接交给 `deriveNodeIndex` 处理：
- * 畸形输入按本文件头的约定不抛异常。
- */
-const derivedNodesCache = new WeakMap()
-
-/**
- * 取（必要时建立）一份文档的派生结点缓存条目。
- *
- * @param {object | null | undefined} document
- * @returns {{ result: { nodes: Array<object> }, byKey: Map<string, object> }}
- */
-function cachedNodeIndex(document) {
-  if (document === null || typeof document !== 'object') {
-    const { nodes, byKey } = deriveNodeIndex(document)
-    return { result: { nodes }, byKey }
-  }
-  const cached = derivedNodesCache.get(document)
-  if (cached !== undefined) return cached
-  const { nodes, byKey } = deriveNodeIndex(document)
-  const entry = { result: { nodes }, byKey }
-  derivedNodesCache.set(document, entry)
-  return entry
+/** 按 id 取 joint；id 非有限或找不到时返回 `undefined`。 */
+export function findJoint(document, id) {
+  const wanted = finiteNumber(id)
+  if (wanted === undefined) return undefined
+  return jointsById(document).get(wanted)
 }
 
-/**
- * 按文档身份缓存 `deriveNodes(document)` 的结果；同一份文档只派生一次。
- *
- * 返回值与 `deriveNodes` 完全一致；调用方只读（面板不会改结点表）。
- *
- * @param {object | null | undefined} document
- * @returns {{ nodes: Array<object> }}
- */
-export function derivedNodesOf(document) {
-  return cachedNodeIndex(document).result
-}
-
-/**
- * 结点合并键 → 结点（与 `derivedNodesOf` 读同一份缓存条目，不额外遍历）。
- *
- * 只给"已知一个物理点、要问它上面挂了什么"的查询用（端点锚点）。返回的 Map
- * 只读：结点表在文档对象存活期间不变。
- *
- * @param {object | null | undefined} document
- * @returns {Map<string, object>}
- */
-export function nodesByKeyOf(document) {
-  return cachedNodeIndex(document).byKey
+/** joint 坐标；找不到 / 坐标非法时返回 `undefined`（不猜 `[0,0,0]`）。 */
+export function jointPointOf(document, id) {
+  const joint = findJoint(document, id)
+  return joint === undefined ? undefined : readPoint(joint.coords)
 }
 
 /** 构件 id → 构件（按文档身份缓存；同 id 保留第一个）。 */
@@ -302,20 +175,29 @@ export function membersById(document) {
 }
 
 /**
- * 构件端点坐标（`i` = 第一个锚点，`j` = 最后一个锚点）；读不到返回 `undefined`。
+ * 构件端点坐标（`i` / `j`）；读不到返回 `undefined`。
  *
- * 走 `memberAnchorPoints`（与派生层同一规则）：体块的 `points` 可以省略，锚点
- * 回退到 `vertices[0]` / `vertices[last]`。直接读 `member.points` 会让缺
- * `points` 的体块在荷载目标里静默变成"没有端点"。
+ * 几何唯一来源是 `document.joints`：构件只存 id。`end` 非法值按 `i` 处理——
+ * 与 v6 时期 `end === 'j' ? ... : ...` 的容忍度一致，不新增一种失败。
  *
+ * @param {object | null | undefined} document
  * @param {object | null | undefined} member
  * @param {'i' | 'j'} end
  * @returns {readonly number[] | undefined}
  */
-export function endpointPointOf(member, end) {
-  const anchors = memberAnchorPoints(member)
-  if (anchors === undefined || anchors.length === 0) return undefined
-  return readPoint(end === 'j' ? anchors[anchors.length - 1] : anchors[0])
+export function endpointPointOf(document, member, end) {
+  const ends = memberEndJointIds(member)
+  if (ends === undefined) return undefined
+  const jointId = end === 'j' ? ends[1] : ends[0]
+  return jointPointOf(document, jointId)
+}
+
+/** 构件两端坐标（`[i, j]`，v6 锚点口径）；读不到返回 `undefined`。 */
+export function memberEndpointPoints(document, member) {
+  const start = endpointPointOf(document, member, 'i')
+  const finish = endpointPointOf(document, member, 'j')
+  if (start === undefined || finish === undefined) return undefined
+  return [start, finish]
 }
 
 /** 端点锚点的排序规则：member id 升序，同 id 时 `i` 在前。 */
@@ -324,66 +206,235 @@ function compareAnchors(left, right) {
   return left.end === right.end ? 0 : left.end === 'i' ? -1 : 1
 }
 
+/** 每个 joint 上的**全部**端点锚（`{member, end}`），按 member id 升序。 */
+const anchorsByJointCache = new WeakMap()
+
 /**
- * 某个物理结点上的**全部** `(member, end)` 锚点，按 member id 升序。
+ * joint id → 该 joint 上的全部 `(member, end)` 端点锚。
+ *
+ * 只收能作为 v6 锚点的构件（frame / surface / solid）——link 在 v6 是独立实体，
+ * 不能承载支座或结点荷载；v7 的 `kind:'link'` 同样排除。
+ *
+ * 每份文档只建一次索引：模型树 / 属性 / 荷载目标 / 编组高亮都在查同一张表。
+ * 端点按 `memberEndJointIds` 的 v6 口径归一（见文件头）。
+ *
+ * @param {object | null | undefined} document
+ * @returns {Map<number, Array<{ member: object, end: 'i' | 'j' }>>}
+ */
+export function anchorsByJointOf(document) {
+  if (document !== null && typeof document === 'object') {
+    const cached = anchorsByJointCache.get(document)
+    if (cached !== undefined) return cached
+  }
+  const byJoint = new Map()
+  for (const member of asArray(document?.members)) {
+    const id = finiteNumber(member?.id)
+    if (id === undefined || !Number.isInteger(id) || id <= 0) continue
+    if (member?.kind === 'link') continue
+    const ends = memberEndJointIds(member)
+    if (ends === undefined) continue
+    for (const end of /** @type {const} */ (['i', 'j'])) {
+      const jointId = end === 'j' ? ends[1] : ends[0]
+      const list = byJoint.get(jointId)
+      const anchor = { member, end }
+      if (list === undefined) byJoint.set(jointId, [anchor])
+      else list.push(anchor)
+    }
+  }
+  for (const list of byJoint.values()) list.sort(compareAnchors)
+  if (document !== null && typeof document === 'object') anchorsByJointCache.set(document, byJoint)
+  return byJoint
+}
+
+/**
+ * 某个 joint 上的**全部** `(member, end)` 端点锚，按 member id 升序。
  *
  * 排序规则就是文档层的规范化规则（`NodalLoad` 注释：UI / 工具在结点施荷时
- * 应选 `member id` 最小的那个端点）；零长度构件的 i/j 坐标相同，两个锚点会
- * 同时出现，按 i 在前。
+ * 应选 `member id` 最小的那个端点）；零长度构件的 i/j 落在同一个 joint 上，
+ * 两个锚点会同时出现，按 i 在前。
  *
- * ## 为什么不再全表扫
+ * 与 v6 的差别：不再按坐标容差找结点，直接按 **joint 身份**查。同 id 的
+ * joint 只有一个，锚点归属因此是确定的。
  *
- * 旧实现每次查询都遍历 10 万构件重算端点，首次约 480 ms；而 `deriveNodeIndex`
- * 为了建结点表**已经**遍历过同样的构件、维护了 `Map<nodeKey, node>`，每个结点
- * 的 `memberIds` 正好是"挂在这个物理点上的构件"。这里直接查那张索引：
- * `nodeKey(point)` → `byKey.get(key)` → 只扫该结点上的构件，单点查询
- * O(该结点上的构件数)。
+ * @param {object | null | undefined} document
+ * @param {number} jointId
+ * @returns {Array<{ member: object, end: 'i' | 'j' }>}
+ */
+export function endpointAnchorsAt(document, jointId) {
+  const wanted = finiteNumber(jointId)
+  if (wanted === undefined) return []
+  // 返回副本：调用方会排序 / 截断，不能污染按文档缓存的索引。
+  return [...(anchorsByJointOf(document).get(wanted) ?? [])]
+}
+
+/** joint → 归一化锚（member id 最小、`i` 优先）；支座 / 荷载显示用。 */
+const anchorByJointCache = new WeakMap()
+
+/**
+ * 每个 joint 的**归一化**端点锚（`{memberId, end}`），与 v6 的 `toV6View`
+ * `considerAnchor` 同一规则：member id 最小、`i` 优先。
  *
- * ## 为什么"构件的 i/j 端点一定是派生结点"
+ * 支座在 v7 直接锚 joint；但显示 / 编辑端点仍要回答"这是哪根构件的哪一端"，
+ * 本表就是那个唯一映射。
  *
- * `memberAnchorPoints` 的两种来源都被 `memberPoints` 覆盖：显式 `points` 原样
- * 参与合并；缺 `points` 的体块回退到 `vertices[0]` / `vertices[last]`，而体块的
- * 全部 `vertices` 也参与合并。所以端点的 `nodeKey` 一定能在这张表里查到，
- * 不需要保留任何全表回退路径。
+ * @param {object | null | undefined} document
+ * @returns {Map<number, { memberId: number, end: 'i' | 'j' }>}
+ */
+export function anchorByJointOf(document) {
+  if (document !== null && typeof document === 'object') {
+    const cached = anchorByJointCache.get(document)
+    if (cached !== undefined) return cached
+  }
+  const result = new Map()
+  for (const [jointId, anchors] of anchorsByJointOf(document)) {
+    const first = anchors[0]
+    if (first === undefined) continue
+    result.set(jointId, { memberId: first.member.id, end: first.end })
+  }
+  if (document !== null && typeof document === 'object') anchorByJointCache.set(document, result)
+  return result
+}
+
+/** 结点视图 + 查询索引（内部实现）。 */
+function buildNodeIndex(document) {
+  const joints = jointsById(document)
+  const nodes = []
+  const byId = new Map()
+  for (const [id, joint] of joints) {
+    const point = readPoint(joint.coords)
+    // 坐标坏掉的 joint 不进视图：面板显示一个没有坐标的结点只会误导。
+    if (point === undefined) continue
+    const node = { id, point, memberIds: [], supportIds: [], linkIds: [] }
+    nodes.push(node)
+    byId.set(id, node)
+  }
+
+  const addMemberRef = (jointId, memberId) => {
+    const node = byId.get(jointId)
+    if (node === undefined) return
+    if (!node.memberIds.includes(memberId)) node.memberIds.push(memberId)
+  }
+  for (const member of asArray(document?.members)) {
+    const memberId = finiteNumber(member?.id)
+    if (memberId === undefined || !Number.isInteger(memberId) || memberId <= 0) continue
+    if (member?.kind === 'link') {
+      for (const jointId of memberJointIds(member)) {
+        const node = byId.get(jointId)
+        if (node === undefined) continue
+        if (!node.linkIds.includes(memberId)) node.linkIds.push(memberId)
+      }
+      continue
+    }
+    // 端点 + 内部连接点都算"这根构件引用该 joint"：T 形接头同时属于被穿过
+    // 的构件与分支构件，孤立的判定必须按引用而不是按"是不是端点"。
+    for (const jointId of memberJointIds(member)) addMemberRef(jointId, memberId)
+    for (const raw of asArray(member?.interiorJoints)) {
+      const jointId = finiteNumber(raw)
+      if (jointId === undefined) continue
+      addMemberRef(jointId, memberId)
+    }
+  }
+
+  for (const support of asArray(document?.supports)) {
+    const supportId = finiteNumber(support?.id)
+    const jointId = finiteNumber(support?.joint)
+    if (supportId === undefined || jointId === undefined) continue
+    const node = byId.get(jointId)
+    if (node === undefined) continue
+    if (!node.supportIds.includes(supportId)) node.supportIds.push(supportId)
+  }
+
+  return { nodes, byId }
+}
+
+/** 结点视图按**文档对象身份**缓存（与旧的派生结点缓存同一理由）。 */
+const nodeIndexCache = new WeakMap()
+
+function cachedNodeIndex(document) {
+  if (document === null || typeof document !== 'object') {
+    const { nodes, byId } = buildNodeIndex(document)
+    return { result: { nodes }, byId }
+  }
+  const cached = nodeIndexCache.get(document)
+  if (cached !== undefined) return cached
+  const { nodes, byId } = buildNodeIndex(document)
+  const entry = { result: { nodes }, byId }
+  nodeIndexCache.set(document, entry)
+  return entry
+}
+
+/**
+ * 结点视图：`document.joints` 的每个 joint + 它挂了哪些构件 / 支座 / 连接。
  *
- * 返回**新数组**（每次查询都新建）：调用方排序 / 截断不会污染任何缓存。非法
- * point 或 `nodeKey` 抛错（容差非法）时返回 `[]`，不抛异常；结点上某个构件的
- * 端点读不到坐标（畸形 `points`）时跳过它，也不抛异常。
+ * 返回值按文档身份缓存；调用方只读（面板不会改结点表）。
+ *
+ * @param {object | null | undefined} document
+ * @returns {{ nodes: Array<{
+ *   id: number, point: readonly [number, number, number],
+ *   memberIds: number[], supportIds: number[], linkIds: number[]
+ * }> }}
+ */
+export function documentNodesOf(document) {
+  return cachedNodeIndex(document).result
+}
+
+/**
+ * 坐标 → joint id（按 `nodeKey` 容差；只给"已知一个物理点、要问它是不是
+ * 某个 joint"的查询用，例如刚性连接对话框按坐标回填）。
+ *
+ * 这不是结点列表的派生：结点列表本身直接用 `document.joints`。
  *
  * @param {object | null | undefined} document
  * @param {readonly number[] | null | undefined} point
- * @returns {Array<{ member: object, end: 'i' | 'j' }>}
+ * @returns {number | undefined}
  */
-export function endpointAnchorsAt(document, point) {
+export function jointIdAtPoint(document, point) {
   const wanted = readPoint(point)
-  if (wanted === undefined) return []
+  if (wanted === undefined) return undefined
   let key
   try {
     key = nodeKey(wanted)
   } catch {
-    return []
+    return undefined
   }
-  const node = nodesByKeyOf(document).get(key)
-  if (node === undefined) return []
-  const memberById = membersById(document)
-  const anchors = []
-  for (const memberId of node.memberIds) {
-    // 旧实现只收正整数 id 的构件；派生结点表按"有限数"收 id，这里再收一次口，
-    // 0 / 负数 / 字符串 / 小数 id 不参与（与 `membersById` 的契约一致）。
-    if (!Number.isInteger(memberId) || memberId <= 0) continue
-    const member = memberById.get(memberId)
-    if (member === undefined) continue
-    for (const end of /** @type {const} */ (['i', 'j'])) {
-      const endpoint = endpointPointOf(member, end)
-      if (endpoint === undefined) continue
-      if (nodeKey(endpoint) !== key) continue
-      anchors.push({ member, end })
+  for (const node of documentNodesOf(document).nodes) {
+    try {
+      if (nodeKey(node.point) === key) return node.id
+    } catch {
+      // 单个坏结点不影响整张表：继续找。
     }
   }
-  // `memberIds` 是"首次出现"的文档顺序，不是 id 顺序：这里统一排序，输出与
-  // 旧的"全表扫描后再 sort"逐项一致。
-  anchors.sort(compareAnchors)
-  return anchors
+  return undefined
+}
+
+/**
+ * **孤立结点**的 v6 序号：`jointId → isolatedNodes[index]`。
+ *
+ * 为什么还需要这个序号：本阶段编辑端点仍是 v6 形状，视口删除孤立结点走
+ * `POST /api/struct/nodes { action:'remove', index }`，下标对应 v6 的
+ * `isolatedNodes`。`toV6View` 把"没有任何构件（含 link / interiorJoints）引用"
+ * 的 joint 投影成 `isolatedNodes`，并按坐标 `(x, y, z)` 排序；这里复刻同一
+ * 顺序，让"文档里的 joint"与"编辑端点的 index"能对上。
+ *
+ * 这是**编辑换算**，不是显示概念：显示用的结点列表仍然是 `document.joints`，
+ * 面板不再有 `isolatedNodes` 这个实体（无构件引用的 joint 就是孤立结点）。
+ *
+ * @param {object | null | undefined} document
+ * @returns {Map<number, number>} joint id → v6 isolatedNodes 下标
+ */
+export function isolatedJointIndexesOf(document) {
+  const isolated = documentNodesOf(document).nodes.filter(
+    (node) => node.memberIds.length === 0 && node.linkIds.length === 0,
+  )
+  isolated.sort(
+    (left, right) =>
+      left.point[0] - right.point[0] ||
+      left.point[1] - right.point[1] ||
+      left.point[2] - right.point[2],
+  )
+  const indexById = new Map()
+  for (const [index, node] of isolated.entries()) indexById.set(node.id, index)
+  return indexById
 }
 
 /** 按 id 找结点；id 非有限或找不到时返回 `undefined`（界面据此显示"不在视图中"）。 */

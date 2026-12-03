@@ -151,6 +151,10 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   )
 
   assert.equal(snapshot.document?.name, '门式刚架')
+  // 显示路径硬切 v7：快照的文档是 joints 一等实体，不是 v6 视图。
+  assert.equal(snapshot.document?.formatVersion, 7)
+  assert.ok((snapshot.document?.joints.length ?? 0) > 0)
+  assert.ok(snapshot.document?.members.every((member) => Array.isArray(member.joints)))
   assert.equal(snapshot.documentError, null)
   assert.deepEqual(snapshot.documentIssues, [], '假服务的 documentIssues 缺省给空数组（文档自洽）')
   assert.equal(snapshot.analysisBlocked, false, '正常文档应可分析')

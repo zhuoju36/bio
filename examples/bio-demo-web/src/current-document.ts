@@ -44,7 +44,8 @@
  * `open()` 恢复。撤销点的作用域、限制与理由见 `struct-undo.ts`。
  */
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
@@ -79,6 +80,14 @@ export type DocumentOrigin = 'workbench' | 'fixture' | 'workspace'
  */
 export interface WorkbenchDocumentService {
   readonly document?: () => ProjectDocument
+  /**
+   * 当前文档的 v7 文档（joints 一等实体，深副本）。
+   *
+   * **显示路径**（`/api/state.projectDocument` / `/api/struct/state.document`）
+   * 读它；`document()` 仍是编辑端点要的 v6 视图。可选：只有 v6 出口的测试替身
+   * 可以不提供，读路径会按 `migrateV6ToV7` 换算一次（数据迁移，不是显示投影）。
+   */
+  readonly documentV7?: () => ProjectDocumentV7
   /**
    * 当前文档的单调修订号（`StructModelStore.revision`）；未打开文档时
    * `undefined`。读路径的派生缓存以 `(工作区, revision)` 为键（见
@@ -157,6 +166,45 @@ export function readWorkbenchDocument(
   } catch {
     return undefined
   }
+}
+
+/**
+ * 读工作台当前文档的 **v7 文档**（显示路径的唯一入口）。
+ *
+ * 优先走服务面的 `documentV7()`（工作台内部就是 v7，深副本已由服务面给出）；
+ * 只有 v6 出口的旧插件 / 测试替身退回 `migrateV6ToV7` 换算一次——那是**数据
+ * 迁移**，不是 `toV6View` 那种显示投影（显示路径不得再调用 `toV6View`）。
+ *
+ * 读不到（没工作台 / 没打开 / 形状坏）返回 `undefined`，与
+ * {@link readWorkbenchDocument} 同一约定：这是正常装配状态，不是异常。
+ */
+export function readWorkbenchDocumentV7(
+  ctx: WorkbenchDocumentContext | undefined,
+): ProjectDocumentV7 | undefined {
+  const service = ctx?.structAnalysis
+  if (service === undefined) return undefined
+  try {
+    if (typeof service.documentV7 === 'function') {
+      const document: unknown = service.documentV7()
+      if (document === null || typeof document !== 'object') return undefined
+      return document as ProjectDocumentV7
+    }
+    const document = readWorkbenchDocument(ctx)
+    return document === undefined ? undefined : asDocumentV7(document)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 任意文档 → v7：已经是 v7 就原样返回（某些测试替身的 `document()` 直接返回
+ * v7），否则按 `migrateV6ToV7` 做一次数据迁移。
+ */
+function asDocumentV7(document: ProjectDocument | ProjectDocumentV7): ProjectDocumentV7 {
+  if ((document as { readonly formatVersion?: unknown }).formatVersion === 7) {
+    return document as ProjectDocumentV7
+  }
+  return migrateV6ToV7(document as ProjectDocument).document
 }
 
 /**
@@ -847,7 +895,16 @@ export class DocumentSession {
 
 /** {@link resolveCurrentDocument} 的完整结果：文档 + 来源 + 派生 + 工作区描述。 */
 export interface ResolvedDocument {
+  /** v6 视图：编辑端点 / 求解 / 会话撤销仍按它工作（本阶段不切编辑形状）。 */
   readonly document: ProjectDocument
+  /**
+   * **v7 文档**：显示路径（`/api/state.projectDocument`）下发的唯一形状。
+   *
+   * 与 {@link document} 是同一份文档状态的两种表示：
+   *  - 工作台路径：服务面 `documentV7()` 直接给（内部唯一真相）；
+   *  - 夹具 / 磁盘路径：装配仓库的 `documentV7()` / `migrateV6ToV7` 数据迁移。
+   */
+  readonly documentV7: ProjectDocumentV7
   readonly origin: DocumentOrigin
   readonly info: WorkspaceInfo
   /**
@@ -925,6 +982,24 @@ function readDerivationError(error: unknown): string {
 }
 
 /**
+ * 工作台路径的 v7 文档：优先服务面 `documentV7()`，否则把给定 v6 文档换算一次。
+ *
+ * 缓存命中时手上只有缓存里的 v6 文档，但显示路径仍要 v7；服务面能直接给
+ * （工作台内部就是 v7）时不重复换算。
+ */
+function workbenchDocumentV7Of(
+  ctx: WorkbenchDocumentContext | undefined,
+  fallback: ProjectDocument | undefined,
+): ProjectDocumentV7 {
+  const direct = readWorkbenchDocumentV7(ctx)
+  if (direct !== undefined) return direct
+  if (fallback !== undefined) return asDocumentV7(fallback)
+  throw new DocumentUnavailableError(
+    '工作台文档没有 v7 出口，也没有可换算的 v6 文档：请确认插件已打开文档。',
+  )
+}
+
+/**
  * 端点级的"当前文档"解析。
  *
  * 与 {@link currentDocument} 的唯一区别是**工作区归属**：当工作台里的文档
@@ -966,6 +1041,7 @@ export function resolveCurrentDocument(
       if (cached !== undefined) {
         return {
           document: cached.document,
+          documentV7: workbenchDocumentV7Of(ctx, cached.document),
           origin: attributed ?? 'workbench',
           info,
           derived: cached.derived,
@@ -977,6 +1053,7 @@ export function resolveCurrentDocument(
         const outcome = deriveForRead(document, key, readWorkbenchDerivation(ctx))
         return {
           ...outcome,
+          documentV7: workbenchDocumentV7Of(ctx, outcome.document),
           // 会话知道来源（夹具 / 生成）就照实说；没有会话（测试/单进程调用）时
           // 工作台文档就是"工作台里的那份"。
           origin: attributed ?? 'workbench',
@@ -991,6 +1068,7 @@ export function resolveCurrentDocument(
         const outcome = deriveForRead(document)
         return {
           ...outcome,
+          documentV7: workbenchDocumentV7Of(ctx, outcome.document),
           origin: attributed ?? 'workbench',
           info,
         }
@@ -1002,6 +1080,7 @@ export function resolveCurrentDocument(
   session?.rememberFixture(workspace, fixture.document)
   return {
     document: fixture.document,
+    documentV7: fixture.documentV7,
     origin: 'fixture',
     info,
     derived: fixture.derived,
@@ -1046,6 +1125,7 @@ function resolveDiskProjectDocument(
       if (cached !== undefined) {
         return {
           document: cached.document,
+          documentV7: workbenchDocumentV7Of(ctx, cached.document),
           // 磁盘项目恒报 'workspace'：哪怕正文取自工作台内存，它仍是这个磁盘项目的
           // 当前状态，不应该被界面当成"来路不明的工作台文档"。
           origin: 'workspace',
@@ -1057,21 +1137,35 @@ function resolveDiskProjectDocument(
       const fresh = readWorkbenchDocument(ctx)
       if (fresh !== undefined) {
         const outcome = deriveForRead(fresh, key, readWorkbenchDerivation(ctx))
-        return { ...outcome, origin: 'workspace', info, revision }
+        return {
+          ...outcome,
+          documentV7: workbenchDocumentV7Of(ctx, outcome.document),
+          origin: 'workspace',
+          info,
+          revision,
+        }
       }
     } else {
       const document = readWorkbenchDocument(ctx)
       if (document !== undefined) {
         const outcome = deriveForRead(document)
-        return { ...outcome, origin: 'workspace', info }
+        return {
+          ...outcome,
+          documentV7: workbenchDocumentV7Of(ctx, outcome.document),
+          origin: 'workspace',
+          info,
+        }
       }
     }
   }
 
   const gate = loadProjectDocument(loaded.raw)
-  const derived = StructModelStore.from(gate.document).derive()
+  const store = StructModelStore.from(gate.document)
+  const derived = store.derive()
   return {
     document: gate.document,
+    // 磁盘文件是 v6：仓库打开时已经换算成 v7 内部表示，显示路径直接用那一份。
+    documentV7: store.documentV7(),
     origin: 'workspace',
     info,
     derived,

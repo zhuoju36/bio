@@ -15,7 +15,7 @@ import {
   openUnassignGroupDialog,
 } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
-import { derivedNodesOf } from './nodes.js'
+import { documentNodesOf } from './nodes.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
 
@@ -87,11 +87,11 @@ export function createGroupCommands({ api, source, store }) {
     return Number.isInteger(id) && id > 0 ? [id] : []
   }
   /**
-   * 当前选中的派生结点 → 坐标（编组节点成员按坐标引用，不存结点 id）。
+   * 当前选中的结点 → 坐标（**编辑端点**仍按坐标收节点成员）。
    *
-   * 结点 id 是**本次视图的顺序号**（派生结点无持久身份），写进文档会在增删构件
-   * 后指向另一个结点；所以这里当场用 `derivedNodesOf` 换成坐标。与模型树节点组
-   * 同一份派生函数，树上选中的行与命令拿到的坐标不会分裂。
+   * v7 的节点成员在文档里是 `group.jointIds`（joint id 是持久身份）；但本阶段
+   * 编组编辑端点仍收 v6 的 `nodeRefs` 坐标，所以提交前把 joint id 换成坐标。
+   * 显示侧的成员计数读 `jointIds`（见属性面板 / 模型树），不再走这条换算。
    */
   const selectedNodeRefs = () => {
     const ids = new Set()
@@ -107,7 +107,7 @@ export function createGroupCommands({ api, source, store }) {
       if (Number.isInteger(id) && id > 0) ids.add(id)
     }
     if (ids.size === 0) return []
-    const derived = derivedNodesOf(store.state.document).nodes
+    const derived = documentNodesOf(store.state.document).nodes
     const byId = new Map(derived.map((node) => [node.id, node.point]))
     return [...ids]
       .map((id) => byId.get(id))

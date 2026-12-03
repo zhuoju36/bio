@@ -40,8 +40,136 @@ export const SECTION_LIBRARY = {
   },
 }
 
-/** 一份两层的演示文档。 */
+/**
+ * 测试内的 **v6 → v7 夹具构造器**（直接构造 v7，不依赖迁移函数）。
+ *
+ * 为什么不 import `migrateV6ToV7`：迁移是产品代码（带报告 / 容差合并规则），
+ * 测试夹具若依赖它，"迁移改了行为"与"面板读了错的形状"会一起红，定位不了。
+ * 这里只做测试需要的最小换算：坐标按首次出现顺序发 joint id（与迁移同序），
+ * 构件只留 `joints`，支座 / 结点荷载 / 编组 / 刚性连接换成 id 引用。
+ *
+ * @param {object} v6 仍按旧形状写的夹具文档
+ * @returns {object} v7 文档
+ */
+export function v7Fixture(v6) {
+  const joints = []
+  const jointByKey = new Map()
+  const jointOf = (point) => {
+    if (!Array.isArray(point) || point.length !== 3) {
+      throw new Error(`测试夹具：无法读成三维点（${JSON.stringify(point)}）`)
+    }
+    const key = point.map((value) => Math.round(value / 1e-6)).join(',')
+    const existing = jointByKey.get(key)
+    if (existing !== undefined) return existing
+    const id = joints.length + 1
+    jointByKey.set(key, id)
+    joints.push({ id, coords: [point[0], point[1], point[2]] })
+    return id
+  }
+  const memberById = new Map()
+  const members = []
+  for (const member of Array.isArray(v6.members) ? v6.members : []) {
+    const geometry =
+      member.kind === 'surface'
+        ? member.corners
+        : member.kind === 'solid'
+          ? member.vertices
+          : member.points
+    const ids = (Array.isArray(geometry) ? geometry : []).map(jointOf)
+    const { points: _points, corners: _corners, vertices: _vertices, ...rest } = member
+    void _points
+    void _corners
+    void _vertices
+    const next = { ...rest, joints: ids }
+    members.push(next)
+    if (Number.isInteger(member.id)) memberById.set(member.id, next)
+  }
+  for (const link of Array.isArray(v6.links) ? v6.links : []) {
+    const ids = (Array.isArray(link.positions) ? link.positions : []).map(jointOf)
+    const { positions: _positions, ...rest } = link
+    void _positions
+    const next = { ...rest, kind: 'link', joints: ids }
+    members.push(next)
+    if (Number.isInteger(link.id)) memberById.set(link.id, next)
+  }
+  /**
+   * 构件端部（v6 锚点口径）→ joint id；引用不到时返回 `undefined`。
+   *
+   * 测试常常只覆盖一部分 `members`（例如"空文档"用例），而父夹具里的
+   * 荷载 / 支座仍指向被覆盖掉的构件。这种输入本来就不是合法 v7 文档；测试
+   * 夹具按"该条引用丢掉"处理（不猜一个 joint），不因为夹具不完整而让整份
+   * 文档构造失败。
+   */
+  const anchorJoint = (memberId, end) => {
+    const member = memberById.get(memberId)
+    if (member === undefined) return undefined
+    const ids = member.joints
+    return member.kind === 'surface'
+      ? ids[end === 'j' ? 2 : 0]
+      : ids[end === 'j' ? ids.length - 1 : 0]
+  }
+  const supports = (Array.isArray(v6.supports) ? v6.supports : [])
+    .map((support) => {
+      const { target, ...rest } = support
+      const joint = anchorJoint(target?.member, target?.end)
+      return joint === undefined ? undefined : { ...rest, joint }
+    })
+    .filter((support) => support !== undefined)
+  const patterns = (Array.isArray(v6.patterns) ? v6.patterns : []).map((pattern) => ({
+    ...pattern,
+    loads: (Array.isArray(pattern.loads) ? pattern.loads : [])
+      .map((load) => {
+        if (load?.kind === 'nodal' || load?.kind === 'displacement') {
+          const { member, end, ...rest } = load
+          const joint = anchorJoint(member, end)
+          return joint === undefined ? undefined : { ...rest, joint }
+        }
+        return load
+      })
+      .filter((load) => load !== undefined),
+  }))
+  const groups = (Array.isArray(v6.groups) ? v6.groups : []).map((group) => {
+    const { nodeRefs, ...rest } = group
+    const jointIds = (Array.isArray(nodeRefs) ? nodeRefs : []).map(jointOf)
+    return { ...rest, ...(jointIds.length === 0 ? {} : { jointIds }) }
+  })
+  const rigidLinks = (Array.isArray(v6.rigidLinks) ? v6.rigidLinks : []).map((link) => {
+    const { positions, ...rest } = link
+    const master = jointOf(positions?.[0])
+    const slave = jointOf(positions?.[1])
+    return { ...rest, master, slave }
+  })
+  // 孤立结点：没有构件引用，最后追加（与迁移一致，派生不建结点）。
+  for (const point of Array.isArray(v6.isolatedNodes) ? v6.isolatedNodes : []) jointOf(point)
+  const {
+    links: _links,
+    isolatedNodes: _isolated,
+    nextJointId: _nextJointId,
+    ...rest
+  } = v6
+  void _links
+  void _isolated
+  void _nextJointId
+  return {
+    ...rest,
+    formatVersion: 7,
+    nextJointId: joints.length + 1,
+    joints,
+    members,
+    supports,
+    patterns,
+    groups,
+    ...(rigidLinks.length === 0 ? {} : { rigidLinks }),
+  }
+}
+
+/** 一份两层的演示文档（v7：joints 一等实体）。 */
 export function sampleDocument(overrides = {}) {
+  return v7Fixture(sampleDocumentV6(overrides))
+}
+
+/** 旧形状的原始夹具（只给 {@link v7Fixture} 与需要 v6 形状的用例用）。 */
+export function sampleDocumentV6(overrides = {}) {
   return {
     formatVersion: 2,
     guid: 'test-guid',

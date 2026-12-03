@@ -20,7 +20,13 @@ import { t } from './i18n.js'
 import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
 
 import { blockedNotice, canEditModel } from './model-lock.js'
-import { nodeKey } from './nodes.js'
+import {
+  documentNodesOf,
+  findNode,
+  jointIdAtPoint,
+  jointPointOf,
+  membersById,
+} from './nodes.js'
 import { openRigidLinkDialog } from './rigid-link-dialog.js'
 
 /** 6 个自由度的键（与文档掩码位序一致：bit0 = UX … bit5 = RZ）。 */
@@ -59,52 +65,49 @@ export function formatRigidLinkPoint(point) {
   return `(${normalized.map((value) => value.toFixed(3)).join(', ')})`
 }
 
-/** 坐标落在哪类构件的锚点上（`solid` / `frame` / `surface` / `unknown`）。 */
-export function rigidLinkEndpointKind(document, point) {
-  const normalized = finitePoint(point)
-  if (normalized === undefined) return 'unknown'
-  let key
-  try {
-    key = nodeKey(normalized)
-  } catch {
-    return 'unknown'
-  }
-  const same = (candidate) => {
-    const value = finitePoint(candidate)
-    if (value === undefined) return false
-    try {
-      return nodeKey(value) === key
-    } catch {
-      return false
-    }
-  }
+/**
+ * 刚性连接两端的坐标（v7 由 `master` / `slave` joint id 解析）。
+ *
+ * 编辑端点仍收 v6 的 `positions`，所以显示 / 回填都走这里换算；引用缺失时
+ * 对应端是 `undefined`（格式化显示 `—`），不猜坐标。
+ */
+export function rigidLinkJointPoints(document, link) {
+  return [jointPointOf(document, link?.master), jointPointOf(document, link?.slave)]
+}
+
+/** joint 所在的构件类型（`solid` → `surface` → `frame` 优先级，与旧实现一致）。 */
+function memberKindAtJoint(document, jointId) {
+  if (jointId === undefined) return 'unknown'
+  const node = findNode(documentNodesOf(document).nodes, jointId)
+  if (node === undefined) return 'unknown'
   let result = 'unknown'
-  const members = Array.isArray(document?.members) ? document.members : []
-  for (const member of members) {
-    if (member?.kind === 'solid') {
-      const vertices = Array.isArray(member.vertices) ? member.vertices : []
-      if (vertices.some((vertex) => same(vertex))) return 'solid'
-    }
-    if (member?.kind === 'frame') {
-      const points = Array.isArray(member.points) ? member.points : []
-      if (points.length > 0 && (same(points[0]) || same(points[points.length - 1]))) result = 'frame'
-    }
-    if (member?.kind === 'surface') {
-      const corners = Array.isArray(member.corners) ? member.corners : []
-      if (corners.some((corner) => same(corner))) result = 'surface'
-    }
+  for (const memberId of node.memberIds) {
+    const member = membersById(document).get(memberId)
+    if (member === undefined) continue
+    if (member.kind === 'solid') return 'solid'
+    if (member.kind === 'surface') result = 'surface'
+    else if (member.kind === 'frame' && result === 'unknown') result = 'frame'
   }
   return result
+}
+
+/**
+ * 坐标落在哪类构件的锚点上（`solid` / `frame` / `surface` / `unknown`）。
+ *
+ * 坐标 → joint 仍按 1 µm 容差匹配（v6 编辑端点按坐标落锚）；映射到 joint 后
+ * 再按 joint 的引用判断构件类型——不再逐构件扫旧 `points / corners / vertices`。
+ */
+export function rigidLinkEndpointKind(document, point) {
+  return memberKindAtJoint(document, jointIdAtPoint(document, point))
 }
 
 /** 有效掩码（显式 `dofs` 优先；否则按端点类型默认）。 */
 export function effectiveRigidLinkMask(link, document) {
   const explicit = link?.dofs
   if (typeof explicit === 'number' && Number.isInteger(explicit) && explicit > 0) return explicit
-  const positions = Array.isArray(link?.positions) ? link.positions : []
   const touchesSolid =
-    rigidLinkEndpointKind(document, positions[0]) === 'solid' ||
-    rigidLinkEndpointKind(document, positions[1]) === 'solid'
+    memberKindAtJoint(document, link?.master) === 'solid' ||
+    memberKindAtJoint(document, link?.slave) === 'solid'
   return defaultRigidLinkDofs(touchesSolid)
 }
 
@@ -132,7 +135,7 @@ export function rigidLinkTreeLabel(link) {
  * 左栏宽度有限，用户扫这一行主要看"绑了几个自由度"）。
  */
 export function rigidLinkTreeDetail(link, document) {
-  const positions = Array.isArray(link?.positions) ? link.positions : []
+  const positions = rigidLinkJointPoints(document, link)
   return t('workbench.rigid-link.detail', {
     dofs: rigidLinkDofSummary(effectiveRigidLinkMask(link, document)),
     first: formatRigidLinkPoint(positions[0]),
