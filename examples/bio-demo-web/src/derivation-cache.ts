@@ -107,8 +107,14 @@ export interface DerivationResultCache {
   readonly stats: DerivationResultCacheStats
 }
 
-/** 默认上限：文档本身 + 编辑前后各一版。再多只会白占内存。 */
-export const DEFAULT_DERIVATION_CACHE_ENTRIES = 3
+/**
+ * 默认上限：当前版本 + 上一版（撤销/重做会换新 revision，上一版仍可命中）。
+ *
+ * 实测（`huge` 基准 102 480 构件，`--expose-gc`）：文档 36 MB、一份 IR 83 MB，
+ * 因此上限 3 时最坏 ~360 MB 的常驻 IR；2 已覆盖"编辑 + 撤销"两条路径，
+ * 再多只会和会话自己的文档一起白占内存。
+ */
+export const DEFAULT_DERIVATION_CACHE_ENTRIES = 2
 
 /** 缓存键的字符串形式（`\u0000` 分隔，两个字段都不可能包含它）。 */
 function cacheKeyOf(key: DerivationCacheKey): string {
