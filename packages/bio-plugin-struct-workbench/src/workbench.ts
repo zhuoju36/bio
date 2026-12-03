@@ -48,6 +48,7 @@ import type {
   StructSolverRegistry,
   StructSolverService,
   StructSpecializationRegistry,
+  ValidationIssue,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore, deriveAnalysisModel, generateFrame } from '@building-in-one/bio-struct-model'
 import type {
@@ -82,7 +83,10 @@ import type {
   StagedStageResult,
   StructAnalysisService,
   StructDocumentChangedPayload,
+  ValidationCacheStats,
+  ValidationCacheTierStats,
 } from './services.ts'
+import { VALIDATION_CACHE_ENTRIES } from './services.ts'
 
 /**
  * 编排服务的依赖。
@@ -286,6 +290,34 @@ function emitSolveLog(
   }
 }
 
+/**
+ * 文档校验缓存条目。
+ *
+ * 键是 **revision + 特化注册表指纹**，不是单纯 revision：
+ * `validateProjectDocument` 的结果依赖"装了哪些特化"，而注册表是**活表**——
+ * 后装载 / 注销一个特化插件不会改变 revision，但结论会变。只按 revision
+ * 缓存会让 `check()` 看不见后装的特化，破坏"表是活的，不是快照"的既有契约
+ * （见 `plugin.test.ts` 的后装载用例）。指纹只拼接 id 与分组 kind，
+ * 与校验器实际读取的注册表信息同口径，代价是每次按几十个字符串比较。
+ */
+interface DocumentValidationEntry {
+  readonly revision: number
+  /** {@link StructWorkbench.#specializationSignature} 的输出。 */
+  readonly specializations: string
+  readonly report: DocumentValidationReport
+}
+
+/**
+ * IR 校验缓存条目。
+ *
+ * 只按 revision 做键：派生是纯函数 `(doc) => IR`，同一 revision 的 IR 与
+ * 特化注册表无关（特化不参与派生，ADR-0017），所以不需要第二个维度。
+ */
+interface AnalysisValidationEntry {
+  readonly revision: number
+  readonly issues: readonly ValidationIssue[]
+}
+
 export class StructWorkbench implements StructAnalysisService {
   readonly #deps: WorkbenchDeps
   /**
@@ -341,6 +373,27 @@ export class StructWorkbench implements StructAnalysisService {
    */
   #readDerived: DerivationResult | undefined
   #readDerivedRevision: number | undefined
+  /**
+   * 文档校验（`validateProjectDocument`）结论的 LRU 缓存。
+   *
+   * 10 万构件上一次约 984 ms，同一 revision 下结果不变；`open()` / `edit()`
+   * 的事件校验也已经算过同一份结论，`check()` 与 `derivedModel()` 直接命中，
+   * 一次编辑只校验一次。条目最多 {@link VALIDATION_CACHE_ENTRIES} 条。
+   */
+  #documentValidations: DocumentValidationEntry[] = []
+  #documentValidationHits = 0
+  #documentValidationMisses = 0
+  #documentValidationRuns = 0
+  /**
+   * IR 校验（`validateAnalysisModel`）结论的 LRU 缓存。
+   *
+   * 10 万构件上一次约 284 ms；与 IR 缓存一样按 revision 失效——派生是纯函数，
+   * 同一 revision 下 IR 与它的校验结论都不会变。条目最多 2 条。
+   */
+  #analysisValidations: AnalysisValidationEntry[] = []
+  #analysisValidationHits = 0
+  #analysisValidationMisses = 0
+  #analysisValidationRuns = 0
   /**
    * 最近一次 `open` / `edit` 之后的文档问题。
    *
@@ -468,6 +521,12 @@ export class StructWorkbench implements StructAnalysisService {
    * 不自洽时都返回 `undefined`（`run()` 在这三处都会拒绝求解，没通过校验的
    * 派生结果不该从只读出口"看起来可用"）。校验本身是纯函数，只读快照。
    *
+   * **校验结论按 revision 缓存**（10 万构件上一次文档校验 984 ms、IR 校验
+   * 284 ms）：`check()` 的 `validateProjectDocument` 与这里的
+   * `validateAnalysisModel` 都只在该 revision 第一次读时真的跑。失败结论同样
+   * 缓存（坏文档每次调用都花近 1 s 重算没有任何诊断价值），但**语义不变**：
+   * 文档 error → `undefined`；IR 有非 warning 问题 → `undefined`。
+   *
    * 失败时不抛：未打开文档或上述任一关卡不通过都返回 `undefined`。
    * 只读查询不该因为"当前文档坏到派生不了"而把调用方炸掉，
    * 与 `result()` / `stale` 对坏文档的处理同一口径。
@@ -480,19 +539,18 @@ export class StructWorkbench implements StructAnalysisService {
         readonly memberToElements: ReadonlyMap<number, readonly number[]>
       }
     | undefined {
-    if (this.#store === undefined) return undefined
+    const store = this.#store
+    if (store === undefined) return undefined
     // 宽松打开的坏文档没有"可分析的模型"：只读出口只表现为 undefined，
     // 不把分析禁令当异常抛给查询调用方（与 result() / stale 同一口径）。
     if (this.#analysisBlocked) return undefined
     try {
-      if (this.check().issues.some((issue) => issue.severity === 'error')) return undefined
+      if (this.#documentValidation(store).issues.some((issue) => issue.severity === 'error')) {
+        return undefined
+      }
       // 缓存版纯派生：同一 revision 只算一次，且绝不返回上一版文档的 IR。
       const derived = this.derivation()
-      if (
-        validateAnalysisModel(derived.model).issues.some(
-          (issue) => issue.severity !== 'warning',
-        )
-      ) {
+      if (this.#analysisValidation(store.revision, derived).some((issue) => issue.severity !== 'warning')) {
         return undefined
       }
       return {
@@ -511,9 +569,36 @@ export class StructWorkbench implements StructAnalysisService {
     const store = this.#requireStore()
     // 校验 current 文档而不是打开时的那份：`open` 之后的所有编辑都走命令栈，
     // 而命令栈只保证"引用不悬空"，不保证"物理量合法"（例如把 E 改成负数）。
-    return validateProjectDocument(store.snapshot(), {
-      specializations: this.#specializations,
-    })
+    return this.#documentValidation(store)
+  }
+
+  /**
+   * 校验缓存的命中统计（见 {@link StructAnalysisService.validationCacheStats}）。
+   *
+   * 顶层是两级之和；`document` / `analysis` 是明细。测试用"两次调用之间
+   * `validations` 是否增加"来证明没有重复校验，而不是数时间或猜实现。
+   */
+  validationCacheStats(): ValidationCacheStats {
+    const document: ValidationCacheTierStats = {
+      hits: this.#documentValidationHits,
+      misses: this.#documentValidationMisses,
+      validations: this.#documentValidationRuns,
+      entries: this.#documentValidations.length,
+    }
+    const analysis: ValidationCacheTierStats = {
+      hits: this.#analysisValidationHits,
+      misses: this.#analysisValidationMisses,
+      validations: this.#analysisValidationRuns,
+      entries: this.#analysisValidations.length,
+    }
+    return {
+      hits: document.hits + analysis.hits,
+      misses: document.misses + analysis.misses,
+      validations: document.validations + analysis.validations,
+      entries: document.entries + analysis.entries,
+      document,
+      analysis,
+    }
   }
 
   async run(options: RunOptions = {}): Promise<AnalysisRun> {
@@ -1568,10 +1653,12 @@ export class StructWorkbench implements StructAnalysisService {
     // 适配层的 `checkTypeSupport`），编排层没有、也不该有第二份声明。
     // 这里管的是与类型无关的自洽性：悬空引用、重复 id、自由度越界、组合引用坏工况。
     const model = derived.model
-    const modelReport = validateAnalysisModel(model)
+    // 与 `derivedModel()` 共用同一份 IR 校验缓存：同一 revision 下派生是纯函数，
+    // 校验结论不会变；先跑 `run()` 时算出的结论，随后的只读查询直接命中。
+    const modelIssues = this.#analysisValidation(store.revision, derived)
     // warning 不阻断求解（例如"给线性模型配了模态数"这类无意义配置），
     // 只把 error 当作"模型算不了"。校验报告本身仍保留 warning 供 check() 展示。
-    const modelErrors = modelReport.issues.filter((issue) => issue.severity !== 'warning')
+    const modelErrors = modelIssues.filter((issue) => issue.severity !== 'warning')
     if (modelErrors.length > 0) {
       throw new Error(
         `派生出的分析模型不自洽（${modelErrors.length} 项），拒绝求解：\n` +
@@ -1581,7 +1668,7 @@ export class StructWorkbench implements StructAnalysisService {
     const documentWarnings = documentReport.issues.filter(
       (issue) => issue.severity === 'warning',
     ).length
-    const modelWarnings = modelReport.issues.filter(
+    const modelWarnings = modelIssues.filter(
       (issue) => issue.severity === 'warning',
     ).length
     log(
@@ -2499,12 +2586,15 @@ export class StructWorkbench implements StructAnalysisService {
    * `check()` 仍走完整报告，因为那里还要 `ok`。校验器契约上不抛异常，
    * 但这条路径在 `edit()` 的 `finally` 里，真抛了会盖掉 mutate 的原始错误——
    * 所以这里兜住并把"校验器自己坏了"折叠成一条可操作的问题，而不是让编辑看起来失败。
+   *
+   * **与 `check()` 共用同一份校验缓存**：`edit()` 已经为当前 revision 校验过
+   * 一次（事件里的 issues 就是它），只读出口的 `check()` / `derivedModel()`
+   * 直接命中，不再花近 1 s 重算同一份结论。校验器违约抛错时**不缓存**——
+   * `check()` 下次仍会重新执行并把异常暴露出来（既有契约）。
    */
   #collectIssues(store: StructModelStore): readonly DocumentIssue[] {
     try {
-      return validateProjectDocument(store.snapshot(), {
-        specializations: this.#specializations,
-      }).issues
+      return this.#documentValidation(store).issues
     } catch (error) {
       // 走到这里说明 validateProjectDocument 违反了自己的"不抛异常"契约。
       // 不静默当成"文档没问题"：那会让损坏的校验器伪装成自洽文档。
@@ -2518,6 +2608,91 @@ export class StructWorkbench implements StructAnalysisService {
         },
       ]
     }
+  }
+
+  /**
+   * 当前文档的校验报告；同一 `(revision, 特化注册表)` 只真的跑一次校验器。
+   *
+   * 缓存键必须带注册表指纹（见 {@link DocumentValidationEntry}）：只按 revision
+   * 会让后装载的特化插件在同一个 revision 里被"看不见"，破坏活表契约。
+   *
+   * 失败（校验器抛错）不写缓存、但**计入 miss / validations**：那条路径每次都要
+   * 重新尝试，统计必须如实反映"校验器真的被调用了"。
+   */
+  #documentValidation(store: StructModelStore): DocumentValidationReport {
+    const revision = store.revision
+    const specializations = this.#specializationSignature()
+    const index = this.#documentValidations.findIndex(
+      (entry) => entry.revision === revision && entry.specializations === specializations,
+    )
+    const cached = index === -1 ? undefined : this.#documentValidations[index]
+    if (cached !== undefined) {
+      // 命中移到末尾：LRU 淘汰的是"最久没被读过"的那一版。
+      this.#documentValidations.splice(index, 1)
+      this.#documentValidations.push(cached)
+      this.#documentValidationHits += 1
+      return cached.report
+    }
+
+    this.#documentValidationMisses += 1
+    this.#documentValidationRuns += 1
+    const report = validateProjectDocument(store.snapshot(), {
+      specializations: this.#specializations,
+    })
+    this.#documentValidations.push({ revision, specializations, report })
+    while (this.#documentValidations.length > VALIDATION_CACHE_ENTRIES) {
+      this.#documentValidations.shift()
+    }
+    return report
+  }
+
+  /**
+   * IR 校验结论；同一 revision 只真的跑一次 `validateAnalysisModel`。
+   *
+   * 与 IR 缓存同键（revision）是安全的：派生是纯函数，同一 revision 下
+   * 派生出的 model 与它的校验结论都不会变。失败结论（有 error）同样缓存——
+   * 坏文档的结论在修好之前不会变，每次重算 284 ms 没有诊断价值。
+   */
+  #analysisValidation(
+    revision: number,
+    derived: DerivationResult,
+  ): readonly ValidationIssue[] {
+    const index = this.#analysisValidations.findIndex((entry) => entry.revision === revision)
+    const cached = index === -1 ? undefined : this.#analysisValidations[index]
+    if (cached !== undefined) {
+      this.#analysisValidations.splice(index, 1)
+      this.#analysisValidations.push(cached)
+      this.#analysisValidationHits += 1
+      return cached.issues
+    }
+
+    this.#analysisValidationMisses += 1
+    this.#analysisValidationRuns += 1
+    const issues = validateAnalysisModel(derived.model).issues
+    this.#analysisValidations.push({ revision, issues })
+    while (this.#analysisValidations.length > VALIDATION_CACHE_ENTRIES) {
+      this.#analysisValidations.shift()
+    }
+    return issues
+  }
+
+  /**
+   * 特化注册表的指纹（文档校验缓存的第二个键）。
+   *
+   * 只拼接校验器真正读取的信息：登记了哪些特化 id、每个特化声明了哪些分组
+   * kind。校验器用 `has(id)` / `findGroupKind(kind)` / `groupKinds()` 判断
+   * "缺插件"与"能不能解释 attributes"，这些都由指纹覆盖。
+   * 注册表通常只有个位数条目，计算代价远小于 984 ms 的文档校验。
+   */
+  #specializationSignature(): string {
+    const parts: string[] = []
+    for (const specialization of this.#specializations.list()) {
+      parts.push(specialization.id)
+      for (const groupKind of specialization.groupKinds ?? []) {
+        parts.push(`${specialization.id}/${groupKind.kind}`)
+      }
+    }
+    return parts.join('\u0000')
   }
 
   /** 当前文档派生的结果；缓存有效时直接返回。 */

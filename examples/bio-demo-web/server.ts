@@ -86,6 +86,8 @@ import { finishResponseQuietly, writeJsonResponse } from './src/http-reply.ts'
 import { caseResultsSuccess, parseCaseResultsRequest } from './src/case-results.ts'
 import { createResultPersistence } from './src/result-persistence.ts'
 import { resolveResultQuota, resolveResultsRoot } from './src/result-store.ts'
+import { defaultDerivationResultCache } from './src/derivation-cache.ts'
+import { buildHealthResponse } from './src/health.ts'
 import { listWorkspaces } from './src/model.ts'
 import {
   BENCH_PRESET_IDS,
@@ -2266,11 +2268,19 @@ async function handleRequest(
   try {
     // ── 健康检查与系统更新端点（供 CLI / 桌面端 / 设置页调用）────
     if (url.pathname === '/api/health') {
-      json(response, 200, {
-        ok: true,
-        version: BIO_SERVER_VERSION,
-        profile: activeBaseProfile()?.id ?? null,
-      })
+      // `ok` / `version` / `profile` 保持原样；`caches` 是本轮新增的诊断字段
+      // （派生 / 校验缓存计数），老客户端忽略即可。未装配结构工作台时校验统计
+      // 按零返回（形状稳定，见 src/health.ts）。
+      json(
+        response,
+        200,
+        buildHealthResponse({
+          version: BIO_SERVER_VERSION,
+          profile: activeBaseProfile()?.id ?? null,
+          derivation: defaultDerivationResultCache.stats,
+          validation: currentStructAnalysis()?.validationCacheStats?.(),
+        }),
+      )
       return
     }
 

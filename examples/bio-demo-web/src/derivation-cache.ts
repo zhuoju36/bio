@@ -116,6 +116,34 @@ export interface DerivationResultCache {
  */
 export const DEFAULT_DERIVATION_CACHE_ENTRIES = 2
 
+/** 覆盖派生缓存上限的环境变量名（见 {@link resolveDerivationCacheEntries}）。 */
+export const DERIVATION_CACHE_ENTRIES_ENV = 'BIO_DERIVATION_CACHE_ENTRIES'
+
+/**
+ * 解析派生缓存上限：只接受**十进制正整数**，其余（缺省 / 空 / 0 / 负数 /
+ * 小数 / 带单位 / 非数字）一律回落到 {@link DEFAULT_DERIVATION_CACHE_ENTRIES}。
+ *
+ * 为什么不 `parseInt`：`parseInt('3x')` 得 3、`Number(' ')` 得 0，配置写错
+ * 会被静默当成另一个值；正则整串匹配让"非法"与"合法"有唯一判据。
+ * 上限本身只是内存旋钮，配错不该让服务起不来——回落实测过的默认值并继续，
+ * 而不是抛异常把整个进程拖死。
+ *
+ * 默认参数在**调用时**读取 `process.env`（不是模块加载时定格），测试可以直接
+ * 设置环境变量再断言解析结果。
+ */
+export function resolveDerivationCacheEntries(
+  raw: string | undefined = process.env[DERIVATION_CACHE_ENTRIES_ENV],
+): number {
+  if (raw === undefined) return DEFAULT_DERIVATION_CACHE_ENTRIES
+  const trimmed = raw.trim()
+  if (!/^[1-9][0-9]*$/.test(trimmed)) return DEFAULT_DERIVATION_CACHE_ENTRIES
+  const parsed = Number(trimmed)
+  // 超过 `Number.MAX_SAFE_INTEGER` 的数字已经不能精确比较 / 计数；
+  // 这种值只可能来自手写配置，按非法处理。
+  if (!Number.isSafeInteger(parsed)) return DEFAULT_DERIVATION_CACHE_ENTRIES
+  return parsed
+}
+
 /** 缓存键的字符串形式（`\u0000` 分隔，两个字段都不可能包含它）。 */
 function cacheKeyOf(key: DerivationCacheKey): string {
   return `${key.workspaceId}\u0000${String(key.revision)}`
@@ -129,8 +157,9 @@ function deriveFromDocument(document: ProjectDocument): DerivationResult {
 /**
  * 建一个进程级派生缓存。
  *
- * @param maxEntries 最多保留几份文档的 IR（默认 3，见
- *   {@link DEFAULT_DERIVATION_CACHE_ENTRIES}）。
+ * @param maxEntries 最多保留几份文档的 IR（默认
+ *   {@link DEFAULT_DERIVATION_CACHE_ENTRIES}；默认单例的上限由
+ *   {@link resolveDerivationCacheEntries} 从环境变量解析）。
  */
 export function createDerivationResultCache(
   maxEntries = DEFAULT_DERIVATION_CACHE_ENTRIES,
@@ -195,5 +224,11 @@ export function createDerivationResultCache(
  *
  * 跨工作区共享是安全的：条目里存的是"工作区 + 文档版本 → 纯函数结果"，
  * 不同工作区 / 不同测试文档不会互相污染（revision 全局唯一，工作区也在键里）。
+ *
+ * 上限由环境变量 `BIO_DERIVATION_CACHE_ENTRIES` 配置（正整数；非法 / 缺省用
+ * 默认 2）。模块加载时解析一次——进程级单例就该在启动时定型，测试要换上限请
+ * 直接 `createDerivationResultCache(n)`。
  */
-export const defaultDerivationResultCache = createDerivationResultCache()
+export const defaultDerivationResultCache = createDerivationResultCache(
+  resolveDerivationCacheEntries(),
+)

@@ -722,6 +722,46 @@ export interface StagedAnalysisRun {
 }
 
 /**
+ * 单级校验缓存（文档校验或 IR 校验之一）的命中统计。
+ *
+ * 两级分开报，是因为"重复校验"可能只发生在其中一级（例如编辑事件已经校验过
+ * 文档，只读出口只剩 IR 校验要跑）；只给一个合计无法判断该修哪条路径。
+ */
+export interface ValidationCacheTierStats {
+  /** 命中次数（同一 `revision` + 同一特化注册表下复用已有结论）。 */
+  readonly hits: number
+  /** 未命中次数（每未命中一次就要真的跑一次校验器）。 */
+  readonly misses: number
+  /** 真正执行校验器的次数（成功与失败都计；失败结论不入缓存，下次仍会重跑）。 */
+  readonly validations: number
+  /** 当前保留的缓存条目数（每级最多 {@link VALIDATION_CACHE_ENTRIES} 条 LRU）。 */
+  readonly entries: number
+}
+
+/**
+ * 校验缓存统计（`StructAnalysisService.validationCacheStats()` 的返回形状）。
+ *
+ * 顶层 `hits` / `misses` / `validations` / `entries` 是两级之和；`document` /
+ * `analysis` 给出各自的明细。`validations` 是"校验器真的跑了几次"，
+ * 不区分成功 / 失败——失败也要跑，计数才有意义。
+ */
+export interface ValidationCacheStats extends ValidationCacheTierStats {
+  /** `validateProjectDocument` 缓存的明细。 */
+  readonly document: ValidationCacheTierStats
+  /** `validateAnalysisModel` 缓存的明细。 */
+  readonly analysis: ValidationCacheTierStats
+}
+
+/**
+ * 每级校验缓存最多保留几条（LRU）。
+ *
+ * 2 覆盖"当前 revision + 上一版"：撤销 / 重做回到上一版时可以直接命中它的
+ * 旧结论；再多只是和派生缓存一起白占内存（校验结论是小对象，条目数只是
+ * 防止无限增长，不是性能旋钮）。
+ */
+export const VALIDATION_CACHE_ENTRIES = 2
+
+/**
  * `ctx.structAnalysis` 的服务面——**编排，不含 UI**。
  *
  * 界面、CLI 与工具表（ADR-0016）三处复用同一段逻辑，靠的就是这一层里
@@ -918,6 +958,26 @@ export interface StructAnalysisService {
    * @throws 从未 `open` 过时抛出（"没有文档可查"是可操作错误，不是空报告）。
    */
   check(): DocumentValidationReport
+
+  /**
+   * 校验缓存的命中统计（诊断用，P6 Phase 0b）。
+   *
+   * `check()` 的 `validateProjectDocument` 与 `derivedModel()` 的
+   * `validateAnalysisModel` 都按 `(revision, 特化注册表)` 缓存：同一版文档的重复
+   * 读只校验一次。这里把 hits / misses / validations 以及两级缓存各自的口径
+   * 一起暴露出来——只报一个合计会让"到底哪个校验器在重算"无法判断。
+   *
+   * 不变式（测试据此断言"没有重复校验"）：
+   *  - 同一 revision、同一特化注册表下，`check()` / `derivedModel()` 重复调用
+   *    **不增加** `validations`；
+   *  - 编辑 / 撤销 / 重做 / 换文档会换 revision，`validations` 必定增加；
+   *  - 后装载 / 注销特化插件会改变注册表指纹，文档校验随之重算（`check()` 的
+   *    "表是活的，不是快照"契约不变）。
+   *
+   * 可选：只实现 `document()` 的测试替身可以不提供；`/api/health` 缺失时按
+   * 零统计返回，形状不变。
+   */
+  validationCacheStats?(): ValidationCacheStats
 
   /**
    * 跑一遍：检查 → 派生 → 校验 IR → pick 求解器 → 求解 → 缓存 → 通知。

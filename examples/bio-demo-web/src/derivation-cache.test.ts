@@ -14,7 +14,12 @@ import { test } from 'node:test'
 
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
-import { createDerivationResultCache } from './derivation-cache.ts'
+import {
+  DEFAULT_DERIVATION_CACHE_ENTRIES,
+  DERIVATION_CACHE_ENTRIES_ENV,
+  createDerivationResultCache,
+  resolveDerivationCacheEntries,
+} from './derivation-cache.ts'
 import type { DerivationCacheKey } from './derivation-cache.ts'
 import { buildWorkspace } from './model.ts'
 
@@ -145,4 +150,66 @@ test('缓存：clear 清空条目但保留统计（诊断不断档）', () => {
   assert.equal(cache.stats.entries, 0)
   assert.equal(cache.stats.derivations, 1)
   assert.equal(cache.get(keyOf('w', 601)), undefined)
+})
+
+/* ─────────────── 上限的环境变量配置（P6 Phase 0b） ─────────────── */
+
+/** 在"临时改 env"期间执行，结束后恢复原值（含原本不存在的情况）。 */
+function withEnv<T>(value: string | undefined, run: () => T): T {
+  const saved = process.env[DERIVATION_CACHE_ENTRIES_ENV]
+  try {
+    if (value === undefined) delete process.env[DERIVATION_CACHE_ENTRIES_ENV]
+    else process.env[DERIVATION_CACHE_ENTRIES_ENV] = value
+    return run()
+  } finally {
+    if (saved === undefined) delete process.env[DERIVATION_CACHE_ENTRIES_ENV]
+    else process.env[DERIVATION_CACHE_ENTRIES_ENV] = saved
+  }
+}
+
+test('环境变量：合法正整数覆盖默认上限，且真的作用到缓存条目数', () => {
+  withEnv('5', () => {
+    assert.equal(resolveDerivationCacheEntries(), 5)
+    const cache = createDerivationResultCache(resolveDerivationCacheEntries())
+    const document = documentA()
+    const source = countingDerive(document)
+    for (let revision = 701; revision < 706; revision += 1) {
+      cache.getOrDerive(keyOf('w', revision), document, source.derive)
+    }
+    assert.equal(cache.stats.entries, 5, '上限 5 时 5 个不同 revision 都保留')
+    assert.equal(cache.stats.derivations, 5)
+    cache.getOrDerive(keyOf('w', 706), document, source.derive)
+    assert.equal(cache.stats.entries, 5, '超过上限淘汰最旧的一条')
+    assert.equal(cache.get(keyOf('w', 701)), undefined)
+  })
+})
+
+test('环境变量：前后空白被接受（配置系统可能带换行）', () => {
+  withEnv(' 4\n', () => assert.equal(resolveDerivationCacheEntries(), 4))
+})
+
+test('环境变量：非法值一律回落默认 2，不抛异常', () => {
+  const invalid = ['', '   ', '0', '-1', '2.5', '3x', 'abc', 'Infinity', 'NaN', '9007199254740992']
+  for (const value of invalid) {
+    withEnv(value, () => {
+      assert.equal(
+        resolveDerivationCacheEntries(),
+        DEFAULT_DERIVATION_CACHE_ENTRIES,
+        `BIO_DERIVATION_CACHE_ENTRIES=${JSON.stringify(value)} 必须回落默认值`,
+      )
+    })
+  }
+})
+
+test('环境变量：缺省时用默认 2（不设置变量）', () => {
+  withEnv(undefined, () => {
+    assert.equal(resolveDerivationCacheEntries(), DEFAULT_DERIVATION_CACHE_ENTRIES)
+    const cache = createDerivationResultCache(resolveDerivationCacheEntries())
+    const document = documentA()
+    const source = countingDerive(document)
+    cache.getOrDerive(keyOf('w', 801), document, source.derive)
+    cache.getOrDerive(keyOf('w', 802), document, source.derive)
+    cache.getOrDerive(keyOf('w', 803), document, source.derive)
+    assert.equal(cache.stats.entries, 2, '默认上限 2')
+  })
 })
