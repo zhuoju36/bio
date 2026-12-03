@@ -43,6 +43,7 @@ import type {
 
 import { colorFromHex } from './basis.ts'
 import { buildConicNurbs } from './conic.ts'
+import { EmbindDisposer } from './dispose.ts'
 import { rhino } from './rhino.ts'
 import { Bio3dmError } from './types.ts'
 import type { Export3dmResult } from './types.ts'
@@ -76,8 +77,9 @@ function layerDepth(
 function attributesFor(
   object: GeoObjectDef,
   layerIndexById: ReadonlyMap<GeoLayerId, number>,
+  disposer: EmbindDisposer,
 ): ObjectAttributes {
-  const attributes = new rhino.ObjectAttributes()
+  const attributes = disposer.track(new rhino.ObjectAttributes())
   const layerIndex = layerIndexById.get(object.layerId)
   if (layerIndex !== undefined) attributes.layerIndex = layerIndex
   const style = object.style
@@ -99,7 +101,9 @@ function writeLayers(
   file: File3dm,
   document: ArchDocument,
   warnings: string[],
+  disposer: EmbindDisposer,
 ): Map<GeoLayerId, number> {
+  const layerTable = disposer.track(file.layers())
   const layerIndexById = new Map<GeoLayerId, number>()
   const rhinoLayerIdByBioId = new Map<GeoLayerId, string>()
   const byId = new Map(document.layers.map((layer) => [layer.id, layer]))
@@ -111,7 +115,7 @@ function writeLayers(
     return left.id.localeCompare(right.id)
   })
   for (const layer of ordered) {
-    const rhinoLayer = new rhino.Layer()
+    const rhinoLayer = disposer.track(new rhino.Layer())
     rhinoLayer.name = layer.name
     const color = layer.color === undefined ? undefined : colorFromHex(layer.color)
     if (color !== undefined) rhinoLayer.color = color
@@ -126,10 +130,10 @@ function writeLayers(
         rhinoLayer.parentLayerId = parentGuid
       }
     }
-    const index = file.layers().add(rhinoLayer)
+    const index = layerTable.add(rhinoLayer)
     layerIndexById.set(layer.id, index)
     // `new Layer()` 的 id 在 add 前是全零 GUID，add 后才分配；必须回读。
-    rhinoLayerIdByBioId.set(layer.id, file.layers().get(index).id)
+    rhinoLayerIdByBioId.set(layer.id, disposer.track(layerTable.get(index)).id)
   }
   return layerIndexById
 }
@@ -141,8 +145,11 @@ function writeLayers(
  * 矩阵按行优先写入（`m03/m13/m23` 是平移列），不做额外的轴向/尺寸换算——
  * 几何坐标已经是米，缩放是单位无关的纯比例。
  */
-function transformOfInstance(instance: GeoBlockInstanceDef): Transform {
-  const transform = rhino.Transform.identity()
+function transformOfInstance(
+  instance: GeoBlockInstanceDef,
+  disposer: EmbindDisposer,
+): Transform {
+  const transform = disposer.track(rhino.Transform.identity())
   const rotation = instance.rotation ?? 0
   const scale = instance.scale ?? [1, 1, 1]
   const cos = Math.cos(rotation)
@@ -174,12 +181,13 @@ function transformOfInstance(instance: GeoBlockInstanceDef): Transform {
 function instanceReference(
   parentIdefId: string,
   transform: Transform,
+  disposer: EmbindDisposer,
 ): InstanceReference {
   const Ctor = rhino.InstanceReference as unknown as new (
     parentIdefId: string,
     xform: Transform,
   ) => InstanceReference
-  return new Ctor(parentIdefId, transform)
+  return disposer.track(new Ctor(parentIdefId, transform))
 }
 
 /**
@@ -190,12 +198,13 @@ function geometryFor(
   object: GeoObjectDef,
   warnings: string[],
   description: string,
+  disposer: EmbindDisposer,
 ): GeometryBase | undefined {
   switch (object.kind) {
     case 'point':
-      return new rhino.Point(toArray(object.point))
+      return disposer.track(new rhino.Point(toArray(object.point)))
     case 'line':
-      return new rhino.LineCurve(toArray(object.start), toArray(object.end))
+      return disposer.track(new rhino.LineCurve(toArray(object.start), toArray(object.end)))
     case 'polyline': {
       const coordinates: Vec3[] = [...object.points]
       if (coordinates.length < 2) {
@@ -204,7 +213,7 @@ function geometryFor(
       }
       const first = coordinates[0]
       if (object.closed && first !== undefined) coordinates.push(first)
-      return new rhino.PolylineCurve(coordinates.map((point) => toArray(point)))
+      return disposer.track(new rhino.PolylineCurve(coordinates.map((point) => toArray(point))))
     }
     case 'circle': {
       const curve = buildConicNurbs(
@@ -214,6 +223,7 @@ function geometryFor(
         object.radius,
         object.radius,
         0,
+        disposer,
       )
       if (curve === undefined) {
         warnings.push(`${description} 的法向/半径无效，已跳过`)
@@ -222,16 +232,18 @@ function geometryFor(
       return curve
     }
     case 'arc': {
-      const arc = rhino.Arc.createFromPoints(
-        toArray(object.start),
-        toArray(object.through),
-        toArray(object.end),
+      const arc = disposer.track(
+        rhino.Arc.createFromPoints(
+          toArray(object.start),
+          toArray(object.through),
+          toArray(object.end),
+        ),
       )
       if (!arc.isValid) {
         warnings.push(`${description} 的三点无法构造有效圆弧（可能共线/重合），已跳过`)
         return undefined
       }
-      return rhino.ArcCurve.createFromArc(arc)
+      return disposer.track(rhino.ArcCurve.createFromArc(arc))
     }
     case 'ellipse': {
       const curve = buildConicNurbs(
@@ -241,6 +253,7 @@ function geometryFor(
         object.majorRadius,
         object.minorRadius,
         object.rotation,
+        disposer,
       )
       if (curve === undefined) {
         warnings.push(`${description} 的法向/半径无效，已跳过`)
@@ -255,10 +268,12 @@ function geometryFor(
         return undefined
       }
       const degree = Math.min(3, coordinates.length - 1)
-      const curve = rhino.NurbsCurve.create(
-        object.closed,
-        degree,
-        coordinates.map((point) => toArray(point)),
+      const curve = disposer.track(
+        rhino.NurbsCurve.create(
+          object.closed,
+          degree,
+          coordinates.map((point) => toArray(point)),
+        ),
       )
       if (curve === null) {
         warnings.push(`${description} 无法构造 NURBS 曲线，已跳过`)
@@ -277,8 +292,8 @@ function geometryFor(
         warnings.push(`${description} 没有有效顶点/三角形，已跳过`)
         return undefined
       }
-      const mesh = new rhino.Mesh()
-      const vertices = mesh.vertices()
+      const mesh = disposer.track(new rhino.Mesh())
+      const vertices = disposer.track(mesh.vertices())
       for (let index = 0; index < vertexCount; index += 1) {
         vertices.addPoint3d(
           decoded.positions[index * 3] ?? 0,
@@ -286,7 +301,7 @@ function geometryFor(
           decoded.positions[index * 3 + 2] ?? 0,
         )
       }
-      const faces = mesh.faces()
+      const faces = disposer.track(mesh.faces())
       for (let index = 0; index < triangleCount; index += 1) {
         const a = decoded.indices[index * 3]
         const b = decoded.indices[index * 3 + 1]
@@ -303,7 +318,7 @@ function geometryFor(
       }
       const normals = decoded.normals
       if (normals !== undefined && normals.length === vertexCount * 3) {
-        const normalList = mesh.normals()
+        const normalList = disposer.track(mesh.normals())
         for (let index = 0; index < vertexCount; index += 1) {
           normalList.add(
             normals[index * 3] ?? 0,
@@ -334,8 +349,8 @@ function geometryFor(
         warnings.push(`${description} 没有有效顶点/三角形，已跳过`)
         return undefined
       }
-      const mesh = new rhino.Mesh()
-      const vertices = mesh.vertices()
+      const mesh = disposer.track(new rhino.Mesh())
+      const vertices = disposer.track(mesh.vertices())
       for (let index = 0; index < vertexCount; index += 1) {
         vertices.addPoint3d(
           decoded.positions[index * 3] ?? 0,
@@ -343,7 +358,7 @@ function geometryFor(
           decoded.positions[index * 3 + 2] ?? 0,
         )
       }
-      const faces = mesh.faces()
+      const faces = disposer.track(mesh.faces())
       for (let index = 0; index < triangleCount; index += 1) {
         const a = decoded.indices[index * 3]
         const b = decoded.indices[index * 3 + 1]
@@ -353,7 +368,7 @@ function geometryFor(
         faces.addTriFace(a, b, c)
       }
       if (decoded.normals !== undefined && decoded.normals.length === vertexCount * 3) {
-        const normalList = mesh.normals()
+        const normalList = disposer.track(mesh.normals())
         for (let index = 0; index < vertexCount; index += 1) {
           normalList.add(
             decoded.normals[index * 3] ?? 0,
@@ -417,7 +432,10 @@ function writeBlockObjects(
   document: ArchDocument,
   layerIndexById: ReadonlyMap<GeoLayerId, number>,
   warnings: string[],
+  disposer: EmbindDisposer,
 ): Map<string, string> {
+  const definitionTable = disposer.track(file.instanceDefinitions())
+  const objectTable = disposer.track(file.objects())
   const guidByDefinition = new Map<string, string>()
   for (const definition of orderedDefinitions(document)) {
     const geometries: GeometryBase[] = []
@@ -432,18 +450,21 @@ function writeBlockObjects(
           )
           continue
         }
-        geometries.push(instanceReference(parentGuid, transformOfInstance(inner)))
-        attributes.push(attributesFor(inner, layerIndexById))
+        geometries.push(
+          instanceReference(parentGuid, transformOfInstance(inner, disposer), disposer),
+        )
+        attributes.push(attributesFor(inner, layerIndexById, disposer))
         continue
       }
       const geometry = geometryFor(
         inner,
         warnings,
         `块定义 ${definition.id} 的局部对象 ${inner.id}`,
+        disposer,
       )
       if (geometry === undefined) continue
       geometries.push(geometry)
-      attributes.push(attributesFor(inner, layerIndexById))
+      attributes.push(attributesFor(inner, layerIndexById, disposer))
     }
     if (geometries.length === 0) {
       warnings.push(
@@ -455,7 +476,7 @@ function writeBlockObjects(
     let index: number
     try {
       index = Number(
-        file.instanceDefinitions().add(
+        definitionTable.add(
           definition.name,
           '',
           '',
@@ -475,7 +496,7 @@ function writeBlockObjects(
       warnings.push(`块定义 ${definition.id}（${definition.name}）写入 3dm 实例定义失败，已跳过`)
       continue
     }
-    const guid = file.instanceDefinitions().get(index).id
+    const guid = disposer.track(definitionTable.get(index)).id
     if (typeof guid !== 'string' || guid === '') {
       warnings.push(`块定义 ${definition.id}（${definition.name}）的 3dm 定义 guid 无法读取，已跳过`)
       continue
@@ -495,9 +516,9 @@ function writeBlockObjects(
       )
       continue
     }
-    file.objects().addInstanceObject(
-      instanceReference(parentGuid, transformOfInstance(object)),
-      attributesFor(object, layerIndexById),
+    objectTable.addInstanceObject(
+      instanceReference(parentGuid, transformOfInstance(object, disposer), disposer),
+      attributesFor(object, layerIndexById, disposer),
     )
     warnings.push(
       `块实例 ${object.id}（block-instance）已映射为 3dm 实例引用（定义 ${object.definitionId}）`,
@@ -518,24 +539,39 @@ export function export3dm(document: ArchDocument): Export3dmResult {
   }
 
   const warnings: string[] = []
+  const disposer = new EmbindDisposer()
+  try {
+    return writeDocument(document, warnings, disposer)
+  } finally {
+    // 先把字节取出来（在 writeDocument 内），再释放所有 wasm 句柄。
+    disposer.dispose()
+  }
+}
+
+function writeDocument(
+  document: ArchDocument,
+  warnings: string[],
+  disposer: EmbindDisposer,
+): Export3dmResult {
   let file: File3dm
   try {
-    file = new rhino.File3dm()
-    file.settings().modelUnitSystem = rhino.UnitSystem.Meters
+    file = disposer.track(new rhino.File3dm())
+    disposer.track(file.settings()).modelUnitSystem = rhino.UnitSystem.Meters
   } catch (error) {
     throw new Bio3dmError('bio-3dm-invalid', `初始化 3dm 文件失败：${messageOf(error)}`)
   }
 
-  const layerIndexById = writeLayers(file, document, warnings)
+  const layerIndexById = writeLayers(file, document, warnings, disposer)
   // 块定义必须先写：顶层实例与嵌套实例都依赖定义 guid。
-  writeBlockObjects(file, document, layerIndexById, warnings)
+  writeBlockObjects(file, document, layerIndexById, warnings, disposer)
 
+  const objectTable = disposer.track(file.objects())
   for (const object of document.objects) {
     // 块定义/实例已在 writeBlockObjects 里处理；不能再按普通几何写一遍。
     if (object.kind === 'block-definition' || object.kind === 'block-instance') continue
-    const geometry = geometryFor(object, warnings, `对象 ${object.id}`)
+    const geometry = geometryFor(object, warnings, `对象 ${object.id}`, disposer)
     if (geometry === undefined) continue
-    file.objects().add(geometry, attributesFor(object, layerIndexById))
+    objectTable.add(geometry, attributesFor(object, layerIndexById, disposer))
   }
 
   return { bytes: file.toByteArray(), warnings }
