@@ -444,13 +444,45 @@ try {
     '孤立节点的禁用原因说明"不进分析 IR"',
     await commandTitle(page, nodalCommand),
   )
-  const isolatedApply = await api('api/struct/loads', {
+  // v7：节点目标只按 joint id 引用。先查孤立结点的持久 id，再用 jointIds 施加。
+  const isolatedJoints = (await api('api/struct/joints')).body?.joints ?? []
+  const isolatedJoint = isolatedJoints.find(
+    (joint) =>
+      Array.isArray(joint?.coords) &&
+      joint.coords[0] === 9 &&
+      joint.coords[1] === 9 &&
+      joint.coords[2] === 9,
+  )
+  expect(isolatedJoint !== undefined, 'GET joints 能查到夹具里的孤立结点 (9,9,9)')
+  // 旧坐标目标显式 4xx，并指向 jointIds（不再按坐标匹配）。
+  const legacyTargets = await api('api/struct/loads', {
     method: 'POST',
     body: JSON.stringify({
       action: 'apply',
       patternId: 12,
       load: { kind: 'nodal', end: 'i', components: { fz: -1000 } },
       targets: { memberIds: [], surfaceIds: [], joints: [[9, 9, 9]] },
+      mode: 'append',
+    }),
+  })
+  expect(
+    legacyTargets.status === 400 &&
+      legacyTargets.body?.error?.code === 'targets-joints-coordinates-removed' &&
+      /jointIds/.test(legacyTargets.body?.error?.message ?? ''),
+    'API：targets.joints 坐标已删除（400 + 指向 jointIds）',
+    JSON.stringify(legacyTargets.body?.error),
+  )
+  const isolatedApply = await api('api/struct/loads', {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'apply',
+      patternId: 12,
+      load: { kind: 'nodal', end: 'i', components: { fz: -1000 } },
+      targets: {
+        memberIds: [],
+        surfaceIds: [],
+        jointIds: isolatedJoint === undefined ? [] : [isolatedJoint.id],
+      },
       mode: 'append',
     }),
   })

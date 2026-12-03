@@ -71,6 +71,7 @@ import {
   rigidLinksRequest,
   transformRequest,
   unknownMemberUpdateFields,
+  MEMBER_KIND_IMMUTABLE_MESSAGE,
   MEMBER_UPDATE_FIELDS,
 } from './struct-edit.ts'
 import {
@@ -293,9 +294,9 @@ const MEMBER_PATCH_PARAM = {
     `可用字段：${MEMBER_UPDATE_FIELDS.join('、')}。` +
     '几何（节点坐标）不在本工具改：移动节点用 struct.move_joint、整体平移用 struct.translate_members；' +
     '`points / corners / vertices` 是创建专用捷径，update 显式拒绝。' +
+    '构件种类（kind）不可修改：要换种类请删除后重建。' +
     '不支持的字段会被明确拒绝（不会静默忽略）。',
   properties: {
-    kind: { type: 'string' as const, enum: ['frame' as const], description: '构件种类；点画只支持 frame' },
     sectionId: { type: 'number' as const, integer: true, description: '截面定义 id（必须是文档里已有的）' },
     materialId: { type: 'number' as const, integer: true, description: '材料定义 id（必须是文档里已有的）' },
     name: { type: 'string' as const, description: '构件名称；null 清空' },
@@ -881,6 +882,8 @@ function updateMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       ],
     },
     execute(args) {
+      // kind 已移出补丁字段集：先给可操作的专用错误，不落到"不支持字段"。
+      if ('kind' in args.member) throw new ToolDomainError(MEMBER_KIND_IMMUTABLE_MESSAGE)
       const unknown = unknownMemberUpdateFields(args.member)
       if (unknown.length > 0) {
         throw new ToolDomainError(
@@ -935,6 +938,7 @@ function updateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
       ],
     },
     execute(args) {
+      if ('kind' in args.member) throw new ToolDomainError(MEMBER_KIND_IMMUTABLE_MESSAGE)
       const unknown = unknownMemberUpdateFields(args.member)
       if (unknown.length > 0) {
         throw new ToolDomainError(
