@@ -141,7 +141,7 @@ export interface StructModel {
    * 下一个可用实体 id。
    *
    * 缺省时取"现有实体最大 id + 1"；**打开已有文档时必须原样保留**
-   * （`from(snapshot(store))` 的往返稳定性依赖这一点）。
+   * （`from(store.documentV7())` 的往返稳定性依赖这一点）。
    */
   readonly nextId?: number
 }

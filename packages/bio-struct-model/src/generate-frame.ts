@@ -9,22 +9,27 @@
  * 而这里只要两个数组。
  *
  * 更关键的是：**它不需要任何新的几何算法**。生成器只是在既有能力上做组合——
- * 用 `addMember` 写构件（梁 / 柱 / 板都是构件）、用 `addSupport` 写支座、
- * 用 `addPattern` / `updatePattern` 写楼面荷载、用 `addMaterial` / `addSection`
- * 补齐缺省定义。派生、校验、撤销、合并都复用现有实现，没有第二套真相。
+ * 用 `addJoints` 建结点、用 `addMemberV7` 写构件（梁 / 柱 / 板都是构件）、
+ * 用 `addSupportV7` 写支座、用 `addPattern` / `updatePattern` 写楼面荷载、
+ * 用 `addMaterial` / `addFrameSection` / `addSurfaceSection` 补齐缺省定义。
+ * 派生、校验、撤销、合并都复用现有实现，没有第二套真相。
  *
- * ## 结点不是文档实体
+ * ## 结点是文档实体（v7）
  *
- * 文档层没有结点表：结点是派生时按坐标容差（`NODE_SNAP_TOLERANCE`）合并出来的
- * 派生对象（ADR-0017 §七）。所以生成器**不创建结点**，它只保证：
+ * v7 的 `joints[]` 是一等实体：有持久 id，构件只存 `joints`（joint id）而不是
+ * 坐标（ADR-0056）。生成器不自己造 id，而是把"按轴网算出的坐标"交给
+ * `addJoints`——它按 1 µm 容差复用已有 joint（用户画过的端点也在此列），最后
+ * 把每个引用点的坐标换成 joint id。所以：
  *
- *  - 同一个坐标只建一个 `Point3` 实例，梁 / 柱 / 板的端点都引用它（坐标索引容差
- *    {@link NODE_INDEX_TOLERANCE}）；这样"梁与柱在节点处连接"由同一坐标保证，
- *    而不是靠派生容差碰巧把它们合并；
- *  - 报告里的 `nodes` 是**本次生成涉及的结点坐标数**，只数真正被构件用到的楼层
- *    （首层地面只有柱脚时也算一层；不生成柱时就没有首层地面结点）。
- *    重复生成同一轴网会把构件叠加两份，但派生仍按坐标合并成同一批结点——
- *    这是"结点是派生产物"的直接后果，不是生成器覆盖了旧模型。
+ *  - 同一个坐标只会得到一个 joint 身份：生成器先用 {@link NODE_INDEX_TOLERANCE}
+ *    把同一 grid 点的 `Point3` 去重，`addJoints` 再按 1 µm 容差与文档里已有的
+ *    joint 对齐；"梁与柱在结点处连接"由 joint id 相同保证，而不是靠派生容差
+ *    碰巧合并；
+ *  - 报告里的 `nodes` 是**本次生成涉及的结点数**（按 `NODE_INDEX_TOLERANCE`
+ *    去重），只数真正被构件用到的楼层（首层地面只有柱脚时也算一层；不生成柱
+ *    时就没有首层地面结点）。重复生成同一轴网会把构件叠加两份，但 `addJoints`
+ *    复用同一批 joint，不会凭空多出结点身份——这是"joint 是文档实体"的直接
+ *    后果，不是生成器覆盖了旧模型。
  *
  * ## 生成什么、生成在哪一层
  *
@@ -32,11 +37,11 @@
  *  - **梁**：每层（楼层**顶面**，不含首层地面）双向框架梁：沿 X 的每根 Y 轴线
  *    ×（`nx−1` 跨），沿 Y 同理。首层地面通常没有梁，所以梁的层数 = `stories`；
  *  - **板**：每层楼面每跨一块（`(nx−1)·(ny−1)·stories`），四角点按周边顺序
- *    1→2→3→4 给出（`Slab.corners` 的契约），`points` 取对角两点
- *    （`points[0] → corners[0]`、`points[last] → corners[2]`，派生会核对）；
- *  - **支座**：首层柱脚固定（6 向，`preset: 'fixed'`）。支座锚在**构件端点**上
- *    （ADR-0017 §七），所以每根首层柱的 `i` 端一个；同一物理结点若已有支座，
- *    **跳过而不是重复创建**（文档层禁止同结点多支座），并在 report 里说明；
+ *    1→2→3→4 给出（v7 的 `joints` 顺序即原 corners），`points` 取对角两点
+ *    （`points[0] → joints[0]`、`points[last] → joints[2]`，派生会核对）；
+ *  - **支座**：首层柱脚固定（6 向，`preset: 'fixed'`）。支座锚在**首层柱脚的
+ *    joint** 上（ADR-0056），所以每根首层柱的 `i` 端结点一个；同一 joint 若已有
+ *    支座，**跳过而不是重复创建**（文档层禁止同结点多支座），并在 report 里说明；
  *  - **荷载**：只有生成楼板且给了 `load.floorDead` 时才写。楼面恒载按
  *    `SurfaceLoad { direction: 'global-Z', q: −floorDead }` 施加——`floorDead`
  *    约定为**正值向下**，而 `SurfaceLoad.q` 是"沿 `direction` 正向为正"，
@@ -273,11 +278,11 @@ function emptyCreated(): MutableCreated {
 /** 一次生成的结果统计。 */
 export interface FrameGenerationReport {
   /**
-   * 本次生成涉及的**结点坐标数**（按 {@link NODE_INDEX_TOLERANCE} 去重）。
+   * 本次生成涉及的**结点数**（按 {@link NODE_INDEX_TOLERANCE} 去重）。
    *
-   * 结点不是文档实体（由派生按坐标合并），所以这是"这次生成了多少个不同的
-   * 节点位置"，不是"文档里存了多少结点"。只数真正被构件用到的楼层：
-   * 生成柱时含首层地面，不生成柱时只有楼层顶面。
+   * v7 的 joint 是文档实体：这是"这次生成涉及多少个不同的节点位置"，不是
+   * "新建了多少 joint"——`addJoints` 会按 1 µm 容差复用文档里已有的 joint。
+   * 只数真正被构件用到的楼层：生成柱时含首层地面，不生成柱时只有楼层顶面。
    */
   readonly nodes: number
   /** 本次新增的构件数。 */
