@@ -160,11 +160,6 @@ const ALLOWED = [
 
   // ── 只读消费者：设计验算 / 导出 / AI 查询仍读 v6 投影 ──
   {
-    file: 'packages/bio-struct-from-draft/src/export-dxf.ts',
-    token: '*',
-    reason: 'DXF 导出消费 `analysis.document()` 的 v6 只读投影（尚未迁移几何读取）。',
-  },
-  {
     file: 'packages/bio-plugin-struct-tools/src/get-document.ts',
     token: '*',
     reason: 'AI 只读摘要消费 `analysis.document()` 的 v6 投影；节点计数沿用 isolatedNodes。',
