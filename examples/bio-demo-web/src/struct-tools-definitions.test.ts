@@ -28,14 +28,13 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
 import { undoRequest } from './struct-undo.ts'
-import { projectV6 } from './test-support.ts'
 import {
   STRUCT_DEFINITION_TOOL_NAMES,
   structDefinitionTools,
@@ -45,6 +44,7 @@ import {
   sectionDefinitionRequest,
 } from './definitions.ts'
 import type { DefinitionService } from './definitions.ts'
+import { projectV6 } from './test-support.ts'
 import {
   caseRequest,
   combinationRequest,
@@ -124,7 +124,7 @@ interface Harness {
   readonly documentChangedCount: () => number
 }
 
-function createHarness(document: ProjectDocument = baseDocument()): Harness {
+function createHarness(document: ProjectDocument | ProjectDocumentV7 = baseDocument()): Harness {
   let documentChanged = 0
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
@@ -171,7 +171,7 @@ async function call(
   return { ok: true, value: outcome.value as Record<string, unknown> }
 }
 
-function documentOf(harness: Harness): ProjectDocument {
+function documentOf(harness: Harness): ProjectDocumentV7 {
   return harness.workbench.document()
 }
 
@@ -740,7 +740,7 @@ test('服务缺失：analysis 返回 undefined 时给出可操作错误，不抛
 function createStoreService(): { service: DefinitionService; store: StructModelStore } {
   const store = StructModelStore.from(baseDocument())
   const service: DefinitionService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },

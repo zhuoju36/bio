@@ -23,15 +23,14 @@ import { test } from 'node:test'
 
 import {
   CheckRegistry,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
-import { deriveAnalysisModel, StructModelStore } from '@building-in-one/bio-struct-model'
+import { deriveAnalysisModelV7, StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
@@ -59,12 +58,12 @@ function createWorkbench(): StructWorkbench {
 }
 
 /** `JSON.stringify` → `JSON.parse`：模拟浏览器真正收到的东西。 */
-function overTheWire(response: StateResponse): { projectDocument: ProjectDocument } {
-  return JSON.parse(JSON.stringify(response)) as { projectDocument: ProjectDocument }
+function overTheWire(response: StateResponse): { projectDocument: ProjectDocumentV7 } {
+  return JSON.parse(JSON.stringify(response)) as { projectDocument: ProjectDocumentV7 }
 }
 
 /** 内容层坏掉的文档：第一个材料的 E 为负（文件层字段全对）。 */
-function withInvalidMaterial(document: ProjectDocument): ProjectDocument {
+function withInvalidMaterial(document: ProjectDocumentV7): ProjectDocumentV7 {
   return {
     ...document,
     materials: document.materials.map((material, index) =>
@@ -83,7 +82,7 @@ test('state：每个演示工作区都同时给摘要与完整文档，完整文
     const response = buildStateResponse(workspace.id)
 
     // 摘要：既有客户端（视口 / 状态栏）读的就是这几个字段，不能换形状。
-    assert.equal(response.document.formatVersion, FORMAT_VERSION, workspace.id)
+    assert.equal(response.document.formatVersion, 7, workspace.id)
     assert.equal(response.document.name, response.projectDocument.name, workspace.id)
     assert.equal(response.document.guid, response.projectDocument.guid, workspace.id)
 
@@ -254,8 +253,8 @@ test('/api/struct/state：memberToElements / derivationFingerprint 与 v6 派生
   assert.ok(snapshot.derivationFingerprint !== undefined, '快照应带派生指纹')
   assert.ok(snapshot.memberToElements !== undefined, '快照应带构件→单元映射')
 
-  // 对拍基准：v6 派生（`deriveAnalysisModel(document)`，Phase 3 保持逐字段兼容）。
-  const v6 = deriveAnalysisModel(document)
+  // 对拍基准：另起一次 v7 派生（与工作台 `deriveReadOnly` 同一条实现）。
+  const v6 = deriveAnalysisModelV7(document)
   assert.equal(
     snapshot.derivationFingerprint,
     v6.fingerprint,
@@ -427,7 +426,7 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
   const base = buildWorkspace('portal-frame').document
   // 复现真实故障链：温度荷载没给 alpha，材料也没有 alphaT
   // → 文档有内容层 error → 派生失败。读路径必须仍能返回文档。
-  const broken: ProjectDocument = {
+  const broken: ProjectDocumentV7 = {
     ...base,
     // exactOptionalPropertyTypes：不能写 `alphaT: undefined`，真的删掉这个键。
     materials: base.materials.map((material) => {

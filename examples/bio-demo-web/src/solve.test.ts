@@ -23,7 +23,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { summarizeMemberForcesAcrossCases } from '@building-in-one/bio-plugin-struct-workbench/client/tables.js'
 
@@ -56,7 +56,7 @@ function createWorkbenchWithoutSolver(): StructWorkbench {
 }
 
 /** 门式刚架文档，但把第一个材料的 E 改成负数（内容层 error，不是文件层）。 */
-function documentWithInvalidMaterial(): ProjectDocument {
+function documentWithInvalidMaterial(): ProjectDocumentV7 {
   const base = buildWorkspace('portal-frame').document
   return {
     ...base,

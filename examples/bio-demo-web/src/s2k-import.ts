@@ -64,7 +64,6 @@ import {
   FORMAT_VERSION_V7,
   NODE_SNAP_TOLERANCE,
   frameAxes,
-  migrateV6ToV7,
   nodeKey,
   validateDocumentForOpen,
 } from '@building-in-one/bio-struct-analysis'
@@ -82,7 +81,6 @@ import type {
   MaterialKind,
   NodalLoadV7,
   Point3,
-  ProjectDocument,
   ProjectDocumentV7,
   ReleaseDof,
   SectionProperties,
@@ -2766,12 +2764,12 @@ function bboxOf(joints: readonly Joint[]): S2kBbox | undefined {
 
 /** 本模块真正用到的编排服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface S2kImportService {
-  /** 当前文档（深副本，v6 兼容出口；仅用于旧宿主的降级路径）。未打开时抛可操作错误。 */
-  document(): ProjectDocument
-  /** 当前 **v7** 文档（joints 一等实体）；撤销快照用它，避免 v6 投影丢 joint。 */
+  /** 当前文档的 **v7** 形状（joints 一等实体，深副本）。未打开时抛可操作错误。 */
+  document(): ProjectDocumentV7
+  /** {@link document} 的历史别名（v7）。 */
   documentV7?(): ProjectDocumentV7
-  /** 整份替换当前文档（v7 直接写入；工作台 `open` 同时接受 v6 / v7）。 */
-  open(document: ProjectDocument | ProjectDocumentV7): void
+  /** 整份替换当前文档（v7 直接写入）。 */
+  open(document: ProjectDocumentV7): void
 }
 
 /** 端点返回的一条问题（与 DXF 导入同形）。 */
@@ -2855,7 +2853,7 @@ export interface S2kImportRequestOptions {
    */
   readonly onWillReplace?: (
     candidate: ProjectDocumentV7,
-    previous: ProjectDocument | ProjectDocumentV7,
+    previous: ProjectDocumentV7,
   ) => void
 }
 
@@ -3088,7 +3086,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
 
   // apply：必须有当前文档（替换语义要求"有东西可替换"），并记录替换前后快照。
   // 快照优先走 v7（撤销要恢复 joints / nextJointId；v6 投影装不下这些）。
-  let previous: ProjectDocument | ProjectDocumentV7
+  let previous: ProjectDocumentV7
   try {
     previous =
       typeof service.documentV7 === 'function' ? service.documentV7() : service.document()
@@ -3143,9 +3141,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
   let after: ProjectDocumentV7
   try {
     after =
-      typeof service.documentV7 === 'function'
-        ? service.documentV7()
-        : migrateV6ToV7(service.document()).document
+      typeof service.documentV7 === 'function' ? service.documentV7() : service.document()
   } catch (error) {
     return failureResponse(
       500,

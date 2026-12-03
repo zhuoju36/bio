@@ -17,7 +17,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -109,7 +109,7 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   return {
     store,
     service: {
-      document: () => projectV6(store),
+      document: () => store.documentV7(),
       documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
@@ -127,7 +127,7 @@ function expectFailure(result: StructEditResult, code: string): void {
   )
 }
 
-function memberOf(document: ProjectDocument, id: number) {
+function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
   return document.members.find((member) => member.id === id)
 }
 

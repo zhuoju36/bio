@@ -47,7 +47,7 @@
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import { LOAD_DIRECTIONS, SUPPORT_PRESETS } from '@building-in-one/bio-struct-analysis'
-import type { Load, Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { Load, Point3, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import {
   loadsRequest,
   loadsSnapshot,
@@ -176,7 +176,7 @@ interface EditSummary {
  */
 export function runEdit<T extends { readonly ok: boolean }>(
   deps: StructEditToolDeps,
-  label: string | ((previous: ProjectDocument) => string),
+  label: string | ((previous: ProjectDocumentV7) => string),
   mutate: (analysis: StructAnalysisService) => T,
   describeFailure: (value: T) => string,
 ): { readonly value: T; readonly recorded: boolean; readonly session: DocumentSession } {
@@ -2423,7 +2423,7 @@ function transformCountsText(kind: 'translate' | 'rotate', counts: TransformCoun
 function transformLabelOf(
   kind: 'translate' | 'rotate',
   payload: TransformToolPayload,
-  previous: ProjectDocument,
+  previous: ProjectDocumentV7,
 ): string {
   try {
     return transformCommandLabel(kind, previewTransform(previous, payload).counts)
@@ -2917,7 +2917,7 @@ function mirrorCountsText(counts: {
 /** 复制 / 阵列的一步历史标签（与 store 的 `cloneCommandLabel` 同口径）。 */
 function copyLabelOf(
   payload: { readonly targets: { readonly memberIds?: readonly number[] } },
-  previous: ProjectDocument,
+  previous: ProjectDocumentV7,
 ): string {
   try {
     const members = previewClone(previous, payload).counts.members
@@ -3495,7 +3495,7 @@ function mirrorMembersTool(deps: StructEditToolDeps): ToolDescriptor {
  * 构件名要从文档里查，这里用 `#id` 保持"与工具参数一一对应"。
  */
 function transformTargetLabel(
-  document: ProjectDocument | ProjectDocumentV7 | undefined,
+  document: ProjectDocumentV7 | undefined,
   ids: readonly number[] | undefined,
 ): string {
   if (ids === undefined) return '整个模型'

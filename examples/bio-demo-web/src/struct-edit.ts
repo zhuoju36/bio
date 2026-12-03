@@ -83,7 +83,6 @@ import {
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
   supportPresetFixed,
-  StructSpecializationRegistry,
   DEFAULT_SURFACE_BEHAVIOR,
   isFrameKind,
   isSolidKind,
@@ -100,7 +99,6 @@ import {
   parseReleaseEnd,
   releaseMechanismIssues,
   supportAxesResiduals,
-  validateProjectDocument,
   validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -114,6 +112,7 @@ import type {
   GroupV7,
   MemberEndOffsets,
   MemberKind,
+  MemberKindV7,
   DocumentMemberV7,
   Joint,
   MemberTaper,
@@ -177,8 +176,8 @@ import { defaultDerivationCache, summarizeDerivation } from './derived-warnings.
  * 依赖整张服务面会让测试必须伪造三十个用不到的方法。
  */
 export interface StructEditService {
-  /** 当前文档（深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocument
+  /** 当前文档的 **v7** 形状（joints 一等实体，深副本）。未打开时抛可操作错误。 */
+  document(): ProjectDocumentV7
   /**
    * 当前文档的 **v7 形状**（joints 一等实体，深副本）——joints 编辑端点的读入口。
    *
@@ -349,7 +348,7 @@ export type GroupEditResult =
         readonly nodes: number
       }
       /** 改完后的完整文档；读回失败时缺省并给 `documentError`。 */
-      readonly document?: ProjectDocument
+      readonly document?: ProjectDocumentV7
       readonly documentError?: string
       readonly notes?: readonly string[]
     }
@@ -404,7 +403,7 @@ export type GroupBatchAssignResult =
       readonly skipped: readonly GroupBatchSkipped[]
       readonly issues: readonly StructEditIssue[]
       readonly notes?: readonly string[]
-      readonly document?: ProjectDocument
+      readonly document?: ProjectDocumentV7
       readonly documentError?: string
     }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
@@ -497,8 +496,8 @@ function fail(issues: readonly StructEditIssue[]): {
 /** 读当前文档；未打开时给出可操作错误。 */
 function currentDocument(
   service: StructEditService,
-): { readonly ok: true; readonly document: ProjectDocument } | { readonly ok: false; readonly result: ReturnType<typeof fail> } {
-  let document: ProjectDocument
+): { readonly ok: true; readonly document: ProjectDocumentV7 } | { readonly ok: false; readonly result: ReturnType<typeof fail> } {
+  let document: ProjectDocumentV7
   try {
     document = service.document()
   } catch (error) {
@@ -549,10 +548,8 @@ function previewDocument(
  * 新实体会让"哪一根是刚画的"更难定位，而用户应该先通过定义/文件页把文档修好。
  * 这里列出全部 error 的 code + message，而不是一句"文档无效"。
  */
-function documentErrorsOf(document: ProjectDocument): readonly StructEditIssue[] {
-  const report = validateProjectDocument(document, {
-    specializations: new StructSpecializationRegistry(),
-  })
+function documentErrorsOf(document: ProjectDocumentV7): readonly StructEditIssue[] {
+  const report = validateProjectDocumentV7(document)
   return report.issues
     .filter((candidate) => candidate.severity === 'error')
     .map((candidate) =>
@@ -580,9 +577,7 @@ function documentErrorsOfV7(document: ProjectDocumentV7): readonly StructEditIss
 /** 编辑**之后**再校验一次，把文档当前问题（含 warning）随成功响应带出。 */
 function documentIssuesAfter(service: StructEditService): readonly StructEditIssue[] {
   try {
-    const report = validateProjectDocument(service.document(), {
-      specializations: new StructSpecializationRegistry(),
-    })
+    const report = validateProjectDocumentV7(service.document())
     return report.issues.map((candidate: DocumentIssue) =>
       issue(
         candidate.code,
@@ -617,7 +612,7 @@ function documentIssuesAfter(service: StructEditService): readonly StructEditIss
 function derivedWarningsAfter(
   service: StructEditService,
 ): { readonly warnings?: readonly DerivedWarning[]; readonly warningsError?: string } {
-  let document: ProjectDocument
+  let document: ProjectDocumentV7
   try {
     document = service.document()
   } catch (error) {
@@ -664,7 +659,7 @@ function hasOwn(raw: Record<string, unknown>, key: string): boolean {
 }
 
 /** 错误文案里的构件称呼；口径与 `validateProjectDocument` 一致。 */
-function memberLabel(id: number | undefined, kind: MemberKind | undefined): string {
+function memberLabel(id: number | undefined, kind: MemberKindV7 | undefined): string {
   const kindText = kind === undefined ? '未知种类' : String(kind)
   return id === undefined ? `新建构件（${kindText}）` : `构件 ${id}（${kindText}）`
 }
@@ -681,7 +676,7 @@ function memberLabel(id: number | undefined, kind: MemberKind | undefined): stri
 function parseBetaField(
   raw: Record<string, unknown>,
   id: number | undefined,
-  kind: MemberKind | undefined,
+  kind: MemberKindV7 | undefined,
   issues: StructEditIssue[],
 ): FieldOutcome<number> {
   if (!hasOwn(raw, 'beta')) return { kind: 'absent' }
@@ -730,7 +725,7 @@ function parseBetaField(
 function parseSegmentsField(
   raw: Record<string, unknown>,
   id: number | undefined,
-  kind: MemberKind | undefined,
+  kind: MemberKindV7 | undefined,
   taper: DocumentMember['taper'],
   issues: StructEditIssue[],
 ): FieldOutcome<number> {
@@ -806,8 +801,8 @@ function parseSegmentsField(
 function parseTaperField(
   raw: Record<string, unknown>,
   id: number | undefined,
-  kind: MemberKind | undefined,
-  document: ProjectDocument,
+  kind: MemberKindV7 | undefined,
+  document: ProjectDocumentV7,
   issues: StructEditIssue[],
 ): FieldOutcome<MemberTaper> {
   if (!hasOwn(raw, 'taper')) return { kind: 'absent' }
@@ -1040,7 +1035,7 @@ function parseTaperField(
 function parseTaperSegmentsField(
   raw: Record<string, unknown>,
   id: number | undefined,
-  kind: MemberKind | undefined,
+  kind: MemberKindV7 | undefined,
   taper: MemberTaper | undefined,
   taperInvalid: boolean,
   issues: StructEditIssue[],
@@ -1110,7 +1105,7 @@ function parseTaperSegmentsField(
 function parseSurfaceField(
   raw: Record<string, unknown>,
   id: number | undefined,
-  kind: MemberKind | undefined,
+  kind: MemberKindV7 | undefined,
   issues: StructEditIssue[],
 ): FieldOutcome<DocumentMemberSurface> {
   if (!hasOwn(raw, 'surface')) return { kind: 'absent' }
@@ -1177,7 +1172,7 @@ function parseSurfaceField(
 function parseOffsetsField(
   raw: Record<string, unknown>,
   id: number | undefined,
-  kind: MemberKind | undefined,
+  kind: MemberKindV7 | undefined,
   issues: StructEditIssue[],
 ): FieldOutcome<MemberEndOffsets> {
   if (!hasOwn(raw, 'offsets')) return { kind: 'absent' }
@@ -1248,7 +1243,7 @@ function parseOffsetsField(
 function parseReleasesField(
   raw: Record<string, unknown>,
   id: number | undefined,
-  kind: MemberKind | undefined,
+  kind: MemberKindV7 | undefined,
   issues: StructEditIssue[],
 ): FieldOutcome<DocumentMemberReleases> {
   if (!hasOwn(raw, 'releases')) return { kind: 'absent' }
@@ -1449,6 +1444,26 @@ function surfaceSectionThicknessIssue(
 }
 
 /**
+ * v7 构件的角点坐标：按 `member.joints` 顺序读 `joints[]`。
+ *
+ * 只服务"更新构件属性、没给几何"时的旧 corners 回退读取（面构件的角点
+ * 存在 joints 里，构件本身不存坐标）。缺失 / 个数不是 3|4 时返回 `undefined`，
+ * 由调用方报 `member-corners-missing`，不伪造几何。
+ */
+function cornersOfMemberV7(
+  document: ProjectDocumentV7,
+  member: DocumentMemberV7,
+): readonly Point3[] | undefined {
+  const coords: Point3[] = []
+  for (const jointId of member.joints) {
+    const joint = document.joints.find((candidate) => candidate.id === jointId)
+    if (joint === undefined) return undefined
+    coords.push(joint.coords)
+  }
+  return coords.length === 3 || coords.length === 4 ? coords : undefined
+}
+
+/**
  * 解析并校验 `member` 定义。**一次收集全部问题**，不在第一条就返回。
  *
  * 这是 `action:'create'` 的完整定义入口；`action:'update'` 走
@@ -1456,7 +1471,7 @@ function surfaceSectionThicknessIssue(
  */
 function parseMemberDefinition(
   raw: unknown,
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
 ): { readonly ok: true; readonly definition: Omit<DocumentMember, 'id'>; readonly points: readonly [Point3, Point3] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   const issues: StructEditIssue[] = []
   if (!isRecord(raw)) {
@@ -1798,8 +1813,8 @@ function memberPatchContextOfV7(
  */
 function parseMemberUpdate(
   raw: unknown,
-  document: ProjectDocument,
-  previous: DocumentMember,
+  document: ProjectDocumentV7,
+  previous: DocumentMember | DocumentMemberV7,
 ): { readonly ok: true; readonly patch: MemberDefinitionPatch } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   const issues: StructEditIssue[] = []
   if (!isRecord(raw)) {
@@ -1835,7 +1850,7 @@ function parseMemberUpdate(
       patch.kind = kind as MemberKind
     }
   }
-  const effectiveKind: MemberKind = patch.kind ?? previous.kind
+  const effectiveKind: MemberKindV7 = patch.kind ?? previous.kind
 
   // ── 几何：框架 = 两个端点；面 = 3 / 4 个角点（corners）──────────────
   //
@@ -1879,7 +1894,8 @@ function parseMemberUpdate(
       // 同 kind、没改几何：沿用旧 corners，**不再做严格几何复检**。旧文档里的
       // 翘曲四角面在文档校验里只是 warning（内核会投影抹平），改材料 / 截面
       // 不应该因为几何的既有近似而被拒；严格检查只在"这次真的改了角点"时做。
-      const previousCorners = previous.corners
+      const previousCorners =
+        'joints' in previous ? cornersOfMemberV7(document, previous) : previous.corners
       if (
         Array.isArray(previousCorners) &&
         (previousCorners.length === 3 || previousCorners.length === 4)
@@ -4047,31 +4063,29 @@ function groupSuccess(
   notes: readonly string[],
   v7?: { readonly jointIds?: readonly number[] },
 ): GroupEditResult {
-  let snapshot: ProjectDocument | undefined
+  let snapshot: ProjectDocumentV7 | undefined
   let documentError: string | undefined
   try {
     snapshot = service.document()
   } catch (error) {
     documentError = messageOf(error)
   }
-  const memberCount =
+  const groupMembers =
     snapshot === undefined
-      ? 0
+      ? []
       : snapshot.members.filter((member) =>
           Array.isArray(member.groupIds) ? member.groupIds.includes(id) : false,
-        ).length
-  const linkCount =
-    snapshot === undefined
-      ? 0
-      : (snapshot.links ?? []).filter((link) =>
-          Array.isArray(link.groupIds) ? link.groupIds.includes(id) : false,
-        ).length
+        )
+  // v7：Link 也在 members 里（`kind:'link'`），构件 / 连接按 kind 分开计数；
+  // 节点成员直接读组侧 `jointIds`（v6 的坐标 `nodeRefs` 已删除）。
+  const memberCount = groupMembers.filter((member) => member.kind !== 'link').length
+  const linkCount = groupMembers.filter((member) => member.kind === 'link').length
   const nodeCount =
     v7 !== undefined
       ? (v7.jointIds ?? []).length
       : snapshot === undefined
         ? 0
-        : (snapshot.groups.find((group) => group.id === id)?.nodeRefs ?? []).length
+        : (snapshot.groups.find((group) => group.id === id)?.jointIds ?? []).length
   return {
     ok: true,
     action,
@@ -5052,7 +5066,7 @@ export function groupBatchAssignRequest(
     // 属性键与旧文档只读上下文，断言安全（几何键已在字段集合之外）。
     const parsed = parseMemberUpdate(
       rawPatch,
-      document as unknown as ProjectDocument,
+      document,
       memberPatchContextOfV7(document, member),
     )
     if (!parsed.ok) {
@@ -5119,7 +5133,7 @@ export function groupBatchAssignRequest(
     return fail([issue('group-batch-assign-failed', messageOf(error), 'groupId')])
   }
 
-  let snapshot: ProjectDocument | undefined
+  let snapshot: ProjectDocumentV7 | undefined
   let documentError: string | undefined
   try {
     snapshot = service.document()
@@ -5961,7 +5975,7 @@ function v7DefinitionFromV6(
 function createMemberWithJoints(
   service: StructEditService,
   rawMember: Record<string, unknown>,
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
 ): StructEditResult {
   const current = currentDocumentV7(service)
   if (!current.ok) return current.result
@@ -6023,8 +6037,8 @@ function updateMemberWithJoints(
   service: StructEditService,
   id: number,
   rawMember: Record<string, unknown>,
-  document: ProjectDocument,
-  previousMember: DocumentMember,
+  document: ProjectDocumentV7,
+  previousMember: DocumentMember | DocumentMemberV7,
 ): StructEditResult {
   const current = currentDocumentV7(service)
   if (!current.ok) return current.result

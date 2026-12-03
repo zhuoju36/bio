@@ -15,8 +15,7 @@ import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
-import { migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
 import type {} from '@building-in-one/bio-plugin-cad'
 import type {} from '@building-in-one/bio-plugin-struct'
@@ -5931,7 +5930,7 @@ async function handleRequest(
       const service = host.ctx.structAnalysis
       if (wantsWrite && service !== undefined && respondSolveInProgress(response, '导入 DXF')) return
       // 撤销点用**写入前一刻**的 v7 快照（解析 DXF 是 await，提前读会记错文档）。
-      let writePrevious: ProjectDocument | ProjectDocumentV7 | undefined
+      let writePrevious: ProjectDocumentV7 | undefined
       const result = await dxfImportRequest({
         payload,
         ...(service === undefined ? {} : { service }),
@@ -6025,7 +6024,7 @@ async function handleRequest(
       // 替换前 / 后的 v7 文档快照：成功时记**一步**替换历史（Ctrl+Z 回导入前），
       // 失败时不碰历史。快照用 v7 才能全量恢复 joints / nextJointId。
       let replaced: ProjectDocumentV7 | undefined
-      let replacedPrevious: ProjectDocument | ProjectDocumentV7 | undefined
+      let replacedPrevious: ProjectDocumentV7 | undefined
       const result = await s2kImportRequest({
         payload,
         ...(service === undefined ? {} : { service }),
@@ -6035,7 +6034,7 @@ async function handleRequest(
           ? {
               onWillReplace: (
                 candidate: ProjectDocumentV7,
-                previous: ProjectDocument | ProjectDocumentV7,
+                previous: ProjectDocumentV7,
               ) => {
                 replaced = candidate
                 replacedPrevious = previous
@@ -7070,10 +7069,11 @@ async function handleRequest(
       const attempt = generateRequest(payload, {
         currentDocument: () => {
           try {
-            // 生成器只消费 v7；工作台服务面提供 documentV7 出口。
+            // 生成器只消费 v7；`document()` 就是 v7 出口（旧插件的 v6 文档
+            // 由读取路径按数据迁移处理）。
             return host.ctx.structAnalysis.documentV7 !== undefined
               ? host.ctx.structAnalysis.documentV7()
-              : migrateV6ToV7(host.ctx.structAnalysis.document()).document
+              : host.ctx.structAnalysis.document()
           } catch {
             // 未打开文档：纯函数会把它翻成 missing-document 的可操作错误。
             return undefined

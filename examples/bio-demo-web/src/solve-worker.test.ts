@@ -22,7 +22,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { StructModelStore } from '@building-in-one/bio-struct-model'
-import type { Group, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { GroupV7, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { CheckRegistry, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
@@ -44,13 +44,12 @@ import { parseSolveWorkerInput } from './solve-worker-protocol.ts'
 import { SOLVE_CANCELLED, SOLVE_TIMEOUT } from './solve-worker-protocol.ts'
 import { SolveWorkerError, SolveWorkerRegistry } from './solve-worker-runner.ts'
 import { FEMRS_PATH, FEMRS_SKIP } from './struct-wiring-test-helpers.ts'
-import { projectV6 } from './test-support.ts'
 
 /** 真机用例统一从这个路径出发（与 `FEMRS_MODULE` / 仓库相对位置探测共用一份）。 */
 const KERNEL = FEMRS_PATH
 
 /** 主线程路径：与 `/api/solve` 改造前完全同一条实现（`solveRequest`）。 */
-async function mainThreadResponse(document: ProjectDocument) {
+async function mainThreadResponse(document: ProjectDocumentV7) {
   const service = await createSolveService({ modulePath: KERNEL! })
   return {
     service,
@@ -60,7 +59,7 @@ async function mainThreadResponse(document: ProjectDocument) {
 }
 
 /** worker 路径：prepare → 主线程 open → worker 求解 → solveResponseOf。 */
-async function workerResponse(document: ProjectDocument): Promise<{
+async function workerResponse(document: ProjectDocumentV7): Promise<{
   readonly response: ReturnType<typeof solveResponseOf> | undefined
   readonly run: AnalysisRun | undefined
   readonly registry: SolveWorkerRegistry
@@ -96,7 +95,7 @@ async function workerResponse(document: ProjectDocument): Promise<{
  *
  * 这条工况同时压到三种单元，足以证明"求解在哪个线程里跑"不改变数值。
  */
-function mixedDocument(): ProjectDocument {
+function mixedDocument(): ProjectDocumentV7 {
   const cube: readonly (readonly [number, number, number])[] = [
     [0, 0, 0],
     [1, 0, 0],
@@ -168,13 +167,13 @@ function mixedDocument(): ProjectDocument {
     ],
     loadCombinations: [],
   }
-  return projectV6(new StructModelStore(model))
+  return new StructModelStore(model).documentV7()
 }
 
 /** 含楼层分组的门式刚架：证明 worker 也认识 `storey`（特化一致）。 */
-function multistoryDocument(): ProjectDocument {
+function multistoryDocument(): ProjectDocumentV7 {
   const base = buildWorkspace('portal-frame').document
-  const group: Group = {
+  const group: GroupV7 = {
     id: 100,
     name: '一层',
     kind: 'storey',

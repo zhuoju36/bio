@@ -64,9 +64,12 @@ export const MAX_DXF_BYTES = 20 * 1024 * 1024
 
 /** 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface DxfImportService {
-  /** 当前文档（深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocument
-  /** v7 文档出口（joints 一等实体）；旧宿主缺省时按 `document()` 迁移。 */
+  /**
+   * 当前文档（深副本）。产品装配返回 **v7**；旧宿主可能仍返回 v6，导入端点
+   * 只在**回落路径**里按 `migrateV6ToV7` 数据迁移一次（不用于显示 / 编辑）。
+   */
+  document(): ProjectDocument | ProjectDocumentV7
+  /** v7 文档出口（joints 一等实体）；新装配直接提供。 */
   documentV7?(): ProjectDocumentV7
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
   edit(mutate: (store: StructModelStore) => void): void
@@ -790,7 +793,7 @@ export async function dxfImportRequest(
     fresh =
       typeof service.documentV7 === 'function'
         ? service.documentV7()
-        : migrateV6ToV7(service.document()).document
+        : migrateV6ToV7(service.document() as ProjectDocument).document
   } catch (error) {
     return failureResponse(
       409,
@@ -926,7 +929,7 @@ export async function dxfImportRequest(
     after =
       typeof service.documentV7 === 'function'
         ? service.documentV7()
-        : migrateV6ToV7(service.document()).document
+        : migrateV6ToV7(service.document() as ProjectDocument).document
   } catch (error) {
     return failureResponse(
       500,

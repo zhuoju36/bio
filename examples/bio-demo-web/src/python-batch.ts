@@ -20,7 +20,7 @@ import type {
   PythonBatchOp,
   PythonBatchOpRejection,
 } from '@building-in-one/bio-plugin-python-sandbox'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import type { DocumentSession } from './current-document.ts'
 import type { ProfileCapabilities } from './profile-switch.ts'
@@ -41,9 +41,9 @@ const DEFAULT_BATCH_LABEL = 'Python 批量建模'
 
 /** 批量事务执行器所需的结构编排服务最小子集。 */
 export interface PythonBatchAnalysisService {
-  document(): ProjectDocument
+  document(): ProjectDocumentV7
   open(
-    doc: ProjectDocument,
+    doc: ProjectDocumentV7,
     options?: { readonly mode?: 'strict' | 'editable'; readonly preserveResults?: boolean },
   ): void
   readonly solving?: boolean

@@ -36,7 +36,7 @@
  */
 
 import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
-import type { AnalysisModel, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisRun, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { caseResultsFailureOf } from './case-results.ts'
@@ -59,7 +59,7 @@ import type { PruneResultsReport, ResultQuota, SaveRunResult } from './result-st
  * `fingerprint` / `memberToElements`），结构兼容。
  */
 export interface ResultPersistenceService {
-  document(): ProjectDocument
+  document(): ProjectDocumentV7
   derivedModel(): { readonly model: AnalysisModel } | undefined
   result(): AnalysisRun | undefined
   adoptRun(run: AnalysisRun): AnalysisRun

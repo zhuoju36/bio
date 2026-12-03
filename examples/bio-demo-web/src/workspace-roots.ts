@@ -57,7 +57,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import {
   WorkspaceProjectError,
@@ -915,7 +915,7 @@ export interface WorkspaceProjectResolver {
   /** 读项目（列表信息里的 id 已规范成新命名空间）。 */
   readonly read: (id: string) => LoadedProjectWorkspace
   /** 原子写回项目文件；返回相对根的项目文件路径。 */
-  readonly save: (id: string, document: ProjectDocument) => string
+  readonly save: (id: string, document: ProjectDocumentV7) => string
 }
 
 /** 旧调用方式（只有根路径）→ 只认 `fs:` id 的访问面。 */
