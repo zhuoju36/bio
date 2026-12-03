@@ -5,10 +5,12 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
+  DocumentMember,
   LoadPattern,
   MaterialDef,
   ProjectDocument,
   FrameSectionDef,
+  SurfaceSectionDef,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -120,6 +122,60 @@ function createService(): LoadService & { store: StructModelStore } {
   }
 }
 
+const SLAB_SECTION: SurfaceSectionDef = {
+  id: 8,
+  name: '板 t=200',
+  params: { thickness: 0.2 },
+}
+
+/** 柱 + 一块 6×4 m 的四角面（温度入口要能落到面构件上）。 */
+function surfaceDocument(): ProjectDocument {
+  const base = baseDocument()
+  return {
+    ...base,
+    nextId: 20,
+    members: [
+      ...base.members,
+      {
+        id: 2,
+        kind: 'surface',
+        name: 'S1',
+        sectionId: SLAB_SECTION.id,
+        materialId: C30.id,
+        points: [
+          [0, 0, 0],
+          [6, 0, 4],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 0, 4],
+          [0, 0, 4],
+        ],
+      },
+    ],
+    surfaceSections: [SLAB_SECTION],
+  }
+}
+
+function createSurfaceService(): LoadService & { store: StructModelStore } {
+  const store = StructModelStore.from(surfaceDocument())
+  return {
+    store,
+    document: () => store.snapshot(),
+    edit: (mutate) => mutate(store),
+  }
+}
+
+function createServiceFrom(document: ProjectDocument): LoadService & { store: StructModelStore } {
+  const store = StructModelStore.from(document)
+  return {
+    store,
+    document: () => store.snapshot(),
+    edit: (mutate) => mutate(store),
+  }
+}
+
 /* ─────────────────────────── 快照 ─────────────────────────── */
 
 test('荷载快照：原样带出样式与各自的 loads', () => {
@@ -214,6 +270,99 @@ test('温度 / 应变荷载：走同一 POST /api/struct/loads 入口，形状�
   assert.equal(service.store.redo(), true)
   assert.equal(service.store.redo(), true)
   assert.equal(service.store.getPattern(10)?.loads.length, initial + 2)
+})
+
+test('温度荷载：apply 可落到面构件（surfaceIds），应变荷载对面构件整批拒绝', () => {
+  const service = createSurfaceService()
+  // 面 / 壳温度已经是端到端能力（文档 → 派生 → 内核 setElementTemperature）：
+  // 服务端不能再用"只接受框架 / 体块"把面目标静默过滤掉。
+  const temperature = loadsRequest(service, {
+    action: 'apply',
+    patternId: 10,
+    load: { kind: 'temperature', dtUniform: 20, dtGradient: 5, alpha: 1.2e-5 },
+    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+    mode: 'append',
+  })
+  assert.equal(temperature.ok, true, JSON.stringify(temperature))
+  if (temperature.ok && temperature.action === 'apply') {
+    assert.equal(temperature.applied, 1, '面构件必须真的成为温度荷载目标')
+    assert.deepEqual(temperature.skipped, [], '面构件不再被当作不兼容目标')
+  }
+  assert.deepEqual(loadsSnapshot(service).patterns[0]?.loads.at(-1), {
+    kind: 'temperature',
+    member: 2,
+    dtUniform: 20,
+    dtGradient: 5,
+    alpha: 1.2e-5,
+  })
+
+  // 应变：内核 setElementInitialStrain 没有壳实现，服务端不提供假入口——
+  // 面目标被跳过，整批失败并说明原因（客户端在按钮层就置灰）。
+  const strain = loadsRequest(service, {
+    action: 'apply',
+    patternId: 10,
+    load: { kind: 'strain', eps0: -5e-4 },
+    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+    mode: 'append',
+  })
+  assert.equal(strain.ok, false)
+  if (!strain.ok) {
+    assert.equal(strain.error.code, 'load-no-targets')
+    assert.match(strain.error.message, /surface/)
+    assert.match(strain.error.message, /strain/)
+  }
+})
+
+test('温度荷载：只导荷面 / 三角面不作为 apply 目标（与客户端过滤同一口径）', () => {
+  const base = surfaceDocument()
+  const loadOnly = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 2 ? { ...member, surface: { behavior: 'none' as const } } : member,
+    ),
+  }
+  const loadOnlyResult = loadsRequest(createServiceFrom(loadOnly), {
+    action: 'apply',
+    patternId: 10,
+    load: { kind: 'temperature', dtUniform: 20, alpha: 1.2e-5 },
+    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+  })
+  assert.equal(loadOnlyResult.ok, false)
+  if (!loadOnlyResult.ok) {
+    assert.equal(loadOnlyResult.error.code, 'load-no-targets')
+    assert.match(loadOnlyResult.error.message, /不接受 temperature/)
+  }
+
+  const triangle = {
+    ...base,
+    members: base.members.map((member): DocumentMember =>
+      member.id === 2
+        ? {
+            ...member,
+            points: [
+              [0, 0, 0],
+              [6, 0, 4],
+            ],
+            corners: [
+              [0, 0, 0],
+              [6, 0, 0],
+              [6, 0, 4],
+            ],
+          }
+        : member,
+    ),
+  }
+  const triangleResult = loadsRequest(createServiceFrom(triangle), {
+    action: 'apply',
+    patternId: 10,
+    load: { kind: 'temperature', dtUniform: 20, alpha: 1.2e-5 },
+    targets: { memberIds: [], surfaceIds: [2], joints: [] },
+  })
+  assert.equal(triangleResult.ok, false)
+  if (!triangleResult.ok) {
+    assert.equal(triangleResult.error.code, 'load-no-targets')
+    assert.match(triangleResult.error.message, /不接受 temperature/)
+  }
 })
 
 test('温度 / 应变荷载：字段错误被翻成带定位的 400（load.dtUniform / load.eps0）', () => {

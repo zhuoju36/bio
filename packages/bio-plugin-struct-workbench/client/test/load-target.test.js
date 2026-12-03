@@ -18,8 +18,10 @@ import {
   endpointAnchorsAt,
   loadTypeLabel,
   memberAcceptsLoad,
+  noCompatibleSelectionText,
   resolveLoadTarget,
   resolveNodeAnchor,
+  resolveSelectionTargets,
 } from '../load-target.js'
 import { jointIdAtPoint } from '../nodes.js'
 import { sampleDocument, sampleDocumentV6, v7Fixture } from './fixtures.js'
@@ -67,15 +69,18 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
   assert.equal(loadTypeLabel('surface'), '面荷载')
   assert.equal(loadTypeLabel('displacement'), '强制节点位移')
   // 构件兼容性仍按文档层的 kind 判定：面只吃面荷载；框架吃框架 / 温度 / 应变 /
-  // 节点荷载；温度与应变的入口当前只对 frame（壳的温度本表单不提供）。
+  // 节点荷载；温度同时接受面（壳 / 板 / 膜的温度内核已实现）与体块（均匀升温）。
   assert.equal(memberAcceptsLoad('frame', 'line'), true)
   assert.equal(memberAcceptsLoad('frame', 'temperature'), true)
   assert.equal(memberAcceptsLoad('frame', 'strain'), true)
   assert.equal(memberAcceptsLoad('surface', 'line'), false)
-  assert.equal(memberAcceptsLoad('surface', 'temperature'), false)
+  assert.equal(memberAcceptsLoad('surface', 'temperature'), true)
+  // 应变只到 frame3d：内核 setElementInitialStrain 对壳没有实现。
   assert.equal(memberAcceptsLoad('surface', 'strain'), false)
   assert.equal(memberAcceptsLoad('surface', 'nodal'), true)
   assert.equal(memberAcceptsLoad('solid', 'nodal'), false)
+  assert.equal(memberAcceptsLoad('solid', 'temperature'), true)
+  assert.equal(memberAcceptsLoad('solid', 'strain'), false)
   // 强制节点位移只碰 frame 端点的全局自由度：面 / 体块显式拒绝。
   assert.equal(memberAcceptsLoad('frame', 'displacement'), true)
   assert.equal(memberAcceptsLoad('surface', 'displacement'), false)
@@ -86,7 +91,8 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
   )
   assert.deepEqual(
     compatibleMembers(documentWithSurface(), 'temperature').map((member) => member.id),
-    [1, 2, 3, 4],
+    [1, 2, 3, 4, 9],
+    '温度目标 = 框架 + 面',
   )
   assert.deepEqual(
     compatibleMembers(documentWithSurface(), 'strain').map((member) => member.id),
@@ -97,6 +103,60 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
     [1, 2, 3, 4],
     '强制位移与节点荷载共用端点锚定，但只列框架',
   )
+})
+
+test('选择快照：温度接受面构件，应变对面构件仍显式报"内核未实现"', () => {
+  const document = documentWithSurface()
+  // 面 9 + 框架 3 混选：温度目标应同时含面与框架（服务端按 member / surface 合并）。
+  const temperature = resolveSelectionTargets(document, { members: [9, 3], nodes: [] }, 'temperature')
+  assert.deepEqual(temperature.targets.surfaceIds, [9])
+  assert.deepEqual(temperature.targets.memberIds, [3])
+  assert.equal(temperature.compatible, 2)
+
+  // 应变：面构件不在兼容集合里；计数仍返回（UI 静默过滤，但诊断数据保留）。
+  const strain = resolveSelectionTargets(document, { members: [9, 3], nodes: [] }, 'strain')
+  assert.deepEqual(strain.targets.surfaceIds, [])
+  assert.deepEqual(strain.targets.memberIds, [3])
+  assert.equal(strain.compatible, 1)
+  assert.equal(strain.skipped, 1, '过滤计数仍保留在返回值里（界面不播报）')
+
+  // 只选面时没有任何应变目标：原因必须点名内核 setElementInitialStrain 的能力边界，
+  // 而不是一句"没有可施加的对象"。
+  const surfaceOnly = resolveSelectionTargets(document, { members: [9], nodes: [] }, 'strain')
+  assert.equal(surfaceOnly.compatible, 0)
+  assert.match(surfaceOnly.reason, /frame3d/)
+  assert.match(surfaceOnly.reason, /setElementInitialStrain/)
+  assert.match(noCompatibleSelectionText('strain'), /壳/)
+})
+
+test('温度目标：只导荷面 / 三角壳不算可施加（避免"点了才报派生错误"）', () => {
+  // 只导荷面（behavior: 'none'）不派生单元：温度是单元级约束应变。
+  const loadOnly = documentWithMembers([
+    { ...SURFACE, id: 9, surface: { behavior: 'none' } },
+  ])
+  const loadOnlyMember = loadOnly.members.find((member) => member.id === 9)
+  assert.equal(memberAcceptsLoad('surface', 'temperature', loadOnlyMember), false)
+  assert.deepEqual(compatibleMembers(loadOnly, 'temperature'), [])
+
+  // 三角壳：内核 setShellTemperature 走默认实现、报 NOT_IMPLEMENTED。
+  const triangle = documentWithMembers([
+    {
+      ...SURFACE,
+      id: 9,
+      corners: [
+        [0, 0, 0],
+        [6, 0, 0],
+        [6, 0, 4],
+      ],
+    },
+  ])
+  const triangleMember = triangle.members.find((member) => member.id === 9)
+  assert.equal(memberAcceptsLoad('surface', 'temperature', triangleMember), false)
+  assert.deepEqual(compatibleMembers(triangle, 'temperature'), [])
+
+  // 四角壳仍是温度目标（正常入口不能被上面两条过滤器误伤）。
+  const square = documentWithMembers([SURFACE])
+  assert.deepEqual(compatibleMembers(square, 'temperature').map((member) => member.id), [9])
 })
 
 test('选中节点 + 强制位移：与节点荷载同一套规范化，但只落到框架端点', () => {

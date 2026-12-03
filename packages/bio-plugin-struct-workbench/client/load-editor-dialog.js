@@ -15,8 +15,18 @@
  *    换成面荷载，是用户最容易犯的错，而且保存后才发现类型不对；
  *  - 对话框标题就是该类型的名字，平台按**类型各一个稳定 id** 保证单实例；
  *  - 目标从 store 的选中对象预填：选中框架 → 框架 / 温度 / 应变荷载；
- *    选中面 → 面荷载；选中节点 / 支座端点 → 节点荷载的 `member + end`
- *    （按 member id 最小规范化）。
+ *    选中面 → 面荷载 / 温度荷载（壳 / 板 / 膜的温度已接通内核；应变只支持
+ *    框架，面构件的应变入口会置灰并给出原因）；选中节点 / 支座端点 →
+ *    节点荷载的 `member + end`（按 member id 最小规范化）。
+ *
+ * ## 混选时静默过滤
+ *
+ * 选中对象里混有非目标类型时，对话框**不提示**"跳过 N 个不兼容"：只对目标
+ * 类型生效（框架荷载只作用于框架、节点荷载只作用于 joint、面荷载只作用于
+ * 面 / 体块、温度只作用于框架 / 面 / 体块）。过滤计数仍保留在
+ * `resolveSelectionTargets()` 的返回值里供诊断，但界面不播报。
+ * 只有"一个目标都没有"（`compatible === 0`）才给可操作原因——否则用户会
+ * 以为按钮坏了。
  *
  * 从底栏荷载表「编辑」既有荷载时不锁定类型：那条荷载的类型已经由文档决定，
  * 编辑器要允许用户看到并修正它。
@@ -408,6 +418,21 @@ export function describeTarget(document, member) {
 }
 
 /**
+ * 新建荷载的默认坐标系。
+ *
+ * 用户裁决（P16）：面荷载与框架荷载默认按**重力方向**施加，不再默认某个坐标轴。
+ * 重力方向不需要用户再选轴（方向由世界重力唯一确定），这也是工程上最常见的
+ * 恒 / 活载输入方式；要沿整体坐标轴施加时再在「坐标系」里切到整体。
+ *
+ * 结点荷载的默认仍是全局分量：它的"方向"只有 `分量 / 重力` 两种取值，而分量
+ * 形式（fx / fy / fz）需要先看到分量下拉才填得对；强制位移 / 温度 / 应变没有
+ * 方向字段，默认值只用于满足表单契约。
+ */
+export function defaultCoordinateFor(type) {
+  return type === 'line' || type === 'surface' ? 'gravity' : 'global'
+}
+
+/**
  * 方向字段：坐标系 + 轴 → 文档层 `LoadDirection`。
  *
  * `gravity` **不需要轴**：方向由世界重力唯一确定（`(0,0,-1)`，q > 0 向下），
@@ -667,9 +692,25 @@ export function loadDraftErrors(draft, document, options = {}) {
       })
     }
   }
-  if (member !== undefined && !memberAcceptsLoad(member.kind, draft.type)) {
+  if (member !== undefined && !memberAcceptsLoad(member.kind, draft.type, member)) {
     const kind = memberKindLabel(member)
     const id = String(member.id)
+    // 面构件的温度被拒有两种"种类对、单元能力不对"的原因：只导荷面不派生单元、
+    // 三角壳内核没有温度入口。它们与"选错了构件种类"的修法不同，文案要分开。
+    const surfaceBehavior = member.surface?.behavior
+    const cornerCount = Array.isArray(member.corners)
+      ? member.corners.length
+      : Array.isArray(member.joints)
+        ? member.joints.length
+        : undefined
+    const temperatureUnsupportedDetail =
+      surfaceBehavior === 'none'
+        ? `构件 #${id} 是只导荷面（surface.behavior = 'none'），不派生单元；` +
+          '温度荷载是单元级约束应变，不能在只导荷面上施加。'
+        : cornerCount === 3
+          ? `构件 #${id} 是三角面（派生 shell3），内核 setShellTemperature 对三角壳报 NOT_IMPLEMENTED；` +
+            '请把该面补成 4 个角点，或改用框架 / 体块。'
+          : undefined
     errors.push({
       field: 'load.member',
       message:
@@ -678,8 +719,9 @@ export function loadDraftErrors(draft, document, options = {}) {
           : draft.type === 'line'
             ? `框架荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。`
             : draft.type === 'temperature'
-              ? `温度荷载只能施加在框架构件（frame）或体块（solid）上，构件 #${id} 是${kind}。` +
-                '体块只支持均匀升温（没有沿截面高度的梯度）；壳 / 板的温度入口归下一轮。'
+              ? temperatureUnsupportedDetail ??
+                `温度荷载只能施加在框架构件（frame）、面构件（surface）或体块（solid）上，` +
+                  `构件 #${id} 是${kind}。壳 / 板 / 膜的梯度沿板厚（壳法向），体块只支持均匀升温。`
               : draft.type === 'strain'
                 ? `应变荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。` +
                   '内核 setElementInitialStrain 只对杆系（frame3d）实现。'
@@ -2727,6 +2769,7 @@ export function openLoadEditorDialog(api, options = {}) {
         patternId: initialPatternId,
         type: initialType,
         end: targetResolution.end,
+        coordinate: defaultCoordinateFor(initialType),
       })
   /** 选择解析的说明（锚点规范化 / 跳过原因）；施加模式下每次 refresh 现算。 */
   let editing = editingInitial
@@ -3263,9 +3306,11 @@ export function openLoadEditorDialog(api, options = {}) {
     const nodal = draft.type === 'nodal'
 
     // 坐标系选项按类型给出可施加的组合；切类型时把旧值收敛到合法值。
+    // 面 / 框架荷载的默认是重力方向（用户裁决 P16），只有从其它类型切过来、
+    // 或旧草稿带着不适用于新类型的方向时才回落到这个默认。
     const coordinateOptions = coordinateOptionsFor(draft.type)
     if (!coordinateOptions.some((option) => option.value === draft.coordinate)) {
-      draft.coordinate = nodal ? 'global' : line ? 'local' : 'global'
+      draft.coordinate = defaultCoordinateFor(draft.type)
     }
     coordinateSelect.setOptions(coordinateOptions, draft.coordinate)
     coordinateSelect.native.title = ''
@@ -3289,6 +3334,10 @@ export function openLoadEditorDialog(api, options = {}) {
 
   function switchType() {
     if (lockType) return
+    // 换类型就是换一种物理量：方向也回到该类型的默认（面 / 框架 → 重力，
+    // 结点 → 全局分量）。保留上一类型的"重力"会让结点荷载悄悄变成 `q` 形状。
+    draft.coordinate = defaultCoordinateFor(draft.type)
+    draft.axis = 'z'
     valueUnit.textContent = unitOf(draft.type)
     signHint.textContent =
       draft.coordinate === 'gravity'
@@ -3338,7 +3387,15 @@ export function openLoadEditorDialog(api, options = {}) {
     refresh()
   }
 
-  /** 只读摘要：`已选：框架 3、面 1、体块 0、节点 2 → 本次将施加 3 个线荷载；不兼容跳过 2 个`。 */
+  /**
+   * 只读摘要：`已选：框架 3、面 1、体块 0、节点 2 → 本次将施加 3 个框架荷载`。
+   *
+   * 混选时**不提示**被过滤掉的对象（P16 用户裁决）：用户选中一批对象、点一种
+   * 荷载，就只应看到"这次作用在哪几个目标上"，"跳过 N 个不兼容"只是噪音。
+   * 过滤计数仍在 `resolveSelectionTargets()` 的返回值里（供测试 / 诊断用），
+   * 只是不往界面上写。`compatible === 0` 是另一回事——那代表这次施加**什么
+   * 都不会发生**，必须给出可操作原因，否则用户会以为按钮坏了。
+   */
   function renderSelectionSummary() {
     if (editing !== null) {
       const member = membersById(document_).get(draft.memberId)
@@ -3372,15 +3429,11 @@ export function openLoadEditorDialog(api, options = {}) {
             count: String(resolved.compatible),
             type: loadTypeLabel(draft.type),
           })
-    const skippedText =
-      resolved.skipped > 0
-        ? t('workbench.loads.selection.skipped', { count: String(resolved.skipped) })
-        : ''
     selectionSummary.textContent =
-      `${t('workbench.loads.selection.title')}：${countsText} ${appliedText}${skippedText}`
-    const detail = [...resolved.skippedReasons, ...resolved.notes]
-    selectionDetail.textContent = detail.join(' ')
-    selectionDetail.dataset.tone = resolved.skipped > 0 ? 'warn' : ''
+      `${t('workbench.loads.selection.title')}：${countsText} ${appliedText}`
+    // notes 只解释"多目标里锚点怎么规范化"，不是过滤提示；跳过原因不再显示。
+    selectionDetail.textContent = resolved.notes.join(' ')
+    selectionDetail.dataset.tone = ''
   }
 
   /** 当前 pattern 中会被 `replace` 删掉的既有条目数（与服务端同一判据）。 */
@@ -3709,6 +3762,13 @@ export function openLoadEditorDialog(api, options = {}) {
       temperature &&
       selectedTemperatureMembers.length > 0 &&
       selectedTemperatureMembers.every((candidate) => candidate?.kind === 'solid')
+    // 面构件（壳 / 板 / 膜）的温度语义与杆件不同：均匀升温是面内约束应变，
+    // 梯度沿板厚 / 壳法向。目标**全是面**时给一段专门说明，避免用户按杆件的
+    // "截面高度"理解梯度方向。
+    const surfaceTemperature =
+      temperature &&
+      selectedTemperatureMembers.length > 0 &&
+      selectedTemperatureMembers.every((candidate) => candidate?.kind === 'surface')
     if (solidTemperature && String(draft.dtGradient ?? '').trim() !== '0') {
       draft.dtGradient = '0'
       dtGradientInput.setValue('0')
@@ -3721,7 +3781,9 @@ export function openLoadEditorDialog(api, options = {}) {
     temperatureNote.textContent = solidTemperature
       ? '体块（solid）只支持**均匀升温** Δt：自由应变 ε0 = α·Δt·[1,1,1,0,0,0]，' +
         '没有沿截面高度的温度梯度（内核明确拒绝）。α 缺省取材料 alphaT。'
-      : t('workbench.loads.temperature-note')
+      : surfaceTemperature
+        ? t('workbench.loads.temperature-note-surface')
+        : t('workbench.loads.temperature-note')
     eps0Row.setVisible(draft.type === 'strain')
     strainNote.hidden = draft.type !== 'strain'
     const displacement = draft.type === 'displacement'
@@ -3769,15 +3831,16 @@ export function openLoadEditorDialog(api, options = {}) {
     refresh()
   }
 
-  /** `apply` 成功提示：施加 / 覆盖 / 跳过 / 锚点说明。 */
+  /**
+   * `apply` 成功提示：施加 / 覆盖 / 锚点说明。
+   *
+   * 不再播报"跳过 N 个不兼容目标"（P16 用户裁决）：混选时客户端已只把目标
+   * 类型送进 `targets`，服务端 skipped 只可能是畸形输入，噪音大于信息量。
+   */
   function applyResultText(result) {
     let text = t('workbench.loads.apply.result', { applied: String(result.applied ?? 0) })
     if ((result.replaced ?? 0) > 0) {
       text += t('workbench.loads.apply.result-replaced', { replaced: String(result.replaced) })
-    }
-    const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0
-    if (skipped > 0) {
-      text += t('workbench.loads.apply.result-skipped', { skipped: String(skipped) })
     }
     const notes = Array.isArray(result.notes) ? result.notes : []
     if (notes.length > 0) text += t('workbench.loads.apply.notes', { notes: notes.join('；') })
