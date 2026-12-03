@@ -50,7 +50,7 @@ import type {
   StructSpecializationRegistry,
   ValidationIssue,
 } from '@building-in-one/bio-struct-analysis'
-import { StructModelStore, deriveAnalysisModel, generateFrame } from '@building-in-one/bio-struct-model'
+import { StructModelStore, generateFrame } from '@building-in-one/bio-struct-model'
 import type {
   DerivationResult,
   DerivedStage,
@@ -514,8 +514,9 @@ export class StructWorkbench implements StructAnalysisService {
    * `/api/struct/state` 与这里各算一次，10 万构件上就是 5–7 s。
    *
    * **不写 store 状态**：刻意不调 `store.derive()`——那条路会刷新 store 的
-   * `derived` 缓存与依赖图。只读出口直接在快照上跑纯派生函数，store 的文档、
-   * 命令栈、派生缓存、依赖图都不变，也不发事件。
+   * `derived` 缓存与依赖图。只读出口走 `store.deriveReadOnly()`（直接消费仓库
+   * 内部的 v7 文档，不做 v6 投影），store 的文档、命令栈、派生缓存、依赖图都
+   * 不变，也不发事件。
    *
    * **校验口径与 `run()` 一致**：文档有 error 级问题、派生失败、或派生出的 IR
    * 不自洽时都返回 `undefined`（`run()` 在这三处都会拒绝求解，没通过校验的
@@ -2734,8 +2735,15 @@ export class StructWorkbench implements StructAnalysisService {
    * 派生一次（10 万构件全量派生 1.84 s，重复派生是首屏与刷新慢的主因）。
    *
    * **不写 store 状态**：刻意不调 `store.derive()`（那会刷新 store 的派生缓存
-   * 并重建依赖图）；这里直接调纯派生函数，store 的文档、命令栈、依赖图都不变，
-   * 也不发事件。
+   * 并重建依赖图）；这里走 `store.deriveReadOnly()`——它直接用仓库内部的 v7
+   * 文档调用 `deriveAnalysisModelV7`，store 的文档、命令栈、派生缓存、依赖图
+   * 都不变，也不发事件。
+   *
+   * 早先这里调的是 `deriveAnalysisModel(store.snapshot(), store.rules)`：先对
+   * 整份文档做一次 v6 投影（10 万构件实测约 0.35 s）、再按坐标容差重新给分析
+   * 结点发号。Phase 3 起仓库内部是 v7，本次读路径不再投影，也不再经过
+   * `snapshot()` / `toV6View`（`derivedModel()` / `/api/state` /
+   * `/api/struct/state` / 框架应力都经由本方法）。
    *
    * ## 失效口径
    *
@@ -2761,7 +2769,10 @@ export class StructWorkbench implements StructAnalysisService {
     if (this.#readDerived !== undefined && this.#readDerivedRevision === store.revision) {
       return this.#readDerived
     }
-    const derived = deriveAnalysisModel(store.snapshot(), store.rules)
+    // Phase 4：只读派生直接消费 store 内部的 v7 文档（`deriveReadOnly`），
+    // 不再 `store.snapshot()` 投影成 v6 再派生。IR 形状不变（`DerivationResult`），
+    // 读路径因此只派生一次、snapshot 0 次（10 万构件上省掉一次整份 v6 投影）。
+    const derived = store.deriveReadOnly(store.rules)
     this.#readDerived = derived
     this.#readDerivedRevision = store.revision
     return derived

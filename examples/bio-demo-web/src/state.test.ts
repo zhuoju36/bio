@@ -31,7 +31,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
-import { StructModelStore } from '@building-in-one/bio-struct-model'
+import { deriveAnalysisModel, StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
@@ -185,6 +185,62 @@ test('state → open：坏文档 editable 打开 → 200 + analysisBlocked，快
 
   // 求解入口仍然严格：宽松打开只用于编辑修复。
   await assert.rejects(solveRequest(workbench, { document: broken }), /material-E-invalid|文档不可自洽/)
+})
+
+/* ─────────── 读路径：分析结点 = joint、与 v6 派生对拍 ─────────── */
+
+test('/api/state：nodes[].id 与工作台 store.joints() 的 id 完全一致', () => {
+  const workbench = createWorkbench()
+  workbench.open(buildWorkspace('portal-frame').document)
+
+  // 取工作台**同一个 store** 的 joints：`edit` 是唯一能拿到内部仓库的公开入口，
+  // 回调只读、不改文档（不会换 revision）。
+  let jointIds: readonly number[] = []
+  workbench.edit((store) => {
+    jointIds = store.joints().map((joint) => joint.id)
+  })
+  assert.ok(jointIds.length > 0, '夹具必须真的含有 joints')
+
+  const response = buildStateResponse('portal-frame', {}, {
+    workbench: { structAnalysis: workbench },
+  })
+  assert.ok(response.nodes.length > 0, '门式刚架应派生出分析结点')
+  // 客户端拾取与结果绑定用 joint id（不是 v6 时期按坐标容差重新发的号）：
+  // 两个 id 空间必须逐位一致，否则选中 / 端力表 / 变形都会错位。
+  assert.deepEqual(
+    response.nodes.map((node) => node.id),
+    jointIds,
+    '分析结点 id 必须与文档 joint id 完全一致（含顺序）',
+  )
+})
+
+test('/api/struct/state：memberToElements / derivationFingerprint 与 v6 派生对拍一致', () => {
+  const document = buildWorkspace('portal-frame').document
+  const workbench = createWorkbench()
+  workbench.open(document)
+
+  // 生产读路径：带 workspaceId → revision 模式，派生走工作台的只读出口（v7）。
+  const snapshot = buildStructSnapshot(workbench, undefined, {
+    workspaceId: 'portal-frame',
+  })
+  assert.equal(snapshot.derivationError, null, '正常文档不应有派生错误')
+  assert.ok(snapshot.derivationFingerprint !== undefined, '快照应带派生指纹')
+  assert.ok(snapshot.memberToElements !== undefined, '快照应带构件→单元映射')
+
+  // 对拍基准：v6 派生（`deriveAnalysisModel(document)`，Phase 3 保持逐字段兼容）。
+  const v6 = deriveAnalysisModel(document)
+  assert.equal(
+    snapshot.derivationFingerprint,
+    v6.fingerprint,
+    '派生指纹不随 v7 结点身份改变（它覆盖的是求解输入）',
+  )
+  assert.deepEqual(
+    snapshot.memberToElements,
+    Object.fromEntries(
+      [...v6.memberToElements].map(([memberId, elementIds]) => [String(memberId), [...elementIds]]),
+    ),
+    '构件→单元映射必须与 v6 派生逐字段一致',
+  )
 })
 
 test('state：未知工作区报可操作错误，不返回半份响应', () => {
