@@ -2415,12 +2415,17 @@ export class FemrsSolver implements StructSolverService {
   /**
    * 线性特征值屈曲：在**参考工况**的应力状态上解 `(K + λK_g)φ = 0`。
    *
-   * 参考工况的确定规则（全部显式，绝不挑一个算）：
-   *  - 给了 `options.caseName` → 用它（名字不存在则失败）；
-   *  - 否则模型必须**恰好有一个**荷载工况；0 个或多个都显式失败并说明怎么改。
+   * 参考工况由屈曲工况自己的 `spec.referenceCase` 决定（ADR-0024 §1）；
+   * 调用方给的 `options.caseName` 只允许与它一致。
    *
-   * ⚠️ 内核 `solveBuckling` 只用 `solve_linear` 的内力，不施加重力：
-   * 参考工况带 `gravity ≠ 0` 时自重轴力会缺失，因此显式拒绝而不是悄悄少算。
+   * ## 自重（`gravity ≠ 0`）：折成等效结点力并入参考工况
+   *
+   * 内核 `solveBuckling` 只用 `solve_linear` 的内力、**没有** gravity 参数：
+   * 直接解会把自重轴力静默丢掉。这里先用 {@link #gravityEquivalentNodalLoads}
+   * 把参考工况的自重按内核 `self_weight` 折成等效结点力，再与参考工况的
+   * `forces` 合并施加到**同一个** `FemModel` 上——于是 `solveBuckling` 的
+   * 参考静力状态里含自重轴力。自重只在这一条 `solve_linear` 里出现一次
+   * （参考工况自己的静力结果是另一次独立求解，屈曲不复用、也不重复叠加）。
    */
   #solveBuckling(
     module: FemrsModule,
@@ -2428,13 +2433,22 @@ export class FemrsSolver implements StructSolverService {
     options: SolveOptions,
   ): BucklingOutcome {
     const reference = this.#referenceCase(model, options)
-    this.#assertNoGravityForBuckling(reference)
     const numModes = this.#numModes(model)
+    const gravityFactor = reference.gravity ?? 0
+    const gravityElements = this.#gravityElementFilter(model, reference)
 
     const femrsModel = new module.FemModel(model.dofs)
-    this.#buildGeometry(femrsModel, model, reference)
+    // `gravityElements` 与静力自重同一份密度过滤：只让列出的单元有密度。
+    // 屈曲自身不读密度；这里传同一口径是为了孪生模型与静力自重完全同源。
+    this.#buildGeometry(femrsModel, model, reference, 'linear', gravityElements)
     this.#applyRestraints(femrsModel, model, 'linear', rejectNodeAxes('屈曲分析（buckling）'))
-    this.#applyLoads(femrsModel, model, reference)
+
+    // 与静力路径同一条件：gravity = 0，或自重范围为空集时，没有自重可加。
+    const gravityLoads =
+      gravityFactor === 0 || (gravityElements !== undefined && gravityElements.size === 0)
+        ? undefined
+        : this.#gravityEquivalentNodalLoads(module, model, reference, gravityElements)
+    this.#applyLoads(femrsModel, model, reference, gravityLoads)
 
     const result = femrsModel.solveBuckling(numModes)
     return bucklingOutcomeOf(result)
@@ -3356,23 +3370,82 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 屈曲参考工况不能带自重。
+   * 参考工况自重的**等效结点力**（内核同一份 `Element::self_weight` 一致荷载）。
    *
-   * 内核 `solveBuckling` 的内力来自 `solve_linear`（没有 gravity 参数），
-   * 自重轴力会**静默缺失**。把重力折算成结点力是工程上可解释的做法，
-   * 但必须由调用方显式完成，不能由适配层假装做了。
+   * ## 为什么用"全约束孪生模型 + 支反力"
+   *
+   * 内核 `solveBuckling` 只接受模型上已加的荷载（`addLoad` 与单元荷载），
+   * **没有** gravity 参数；`solveStaticWithGravity` 会把自重折成结点力，但只
+   * 返回位移 / 反力，不导出荷载向量。而在全约束模型上位移恒为 0、单元内力
+   * 恒为 0，支反力 `R = Σf_int − F_applied` 就精确等于 `−F_applied`；孪生模型
+   * 不施加任何结点力或单元荷载，所以 `−R` 恰好是内核自己算出的自重一致荷载。
+   *
+   * 这样**不需要在 TS 里重写任何单元的 `self_weight`**（杆件 ρ·A·g 的 Hermite
+   * 一致荷载、含端部释放 / 刚臂凝聚；壳 ρ·t·g 的角点分配）：重写必然与内核
+   * 漂移，而漂移的后果正是"自重少算却不报错"（见 `#buildGeometry` 的注释）。
+   *
+   * 孪生模型的几何 / 材料 / 密度与屈曲模型**完全相同**：同一份 `#buildGeometry`
+   * 与同一个 `gravityElements` 过滤；但**不带 `loadCase`**——参考工况的结点力
+   * 与单元荷载不在孪生模型里施加，否则它们会混进反力、再并入屈曲工况 → 双计。
+   * 参考工况的荷载仍由 `#applyLoads` 加到屈曲模型上；重力这份经
+   * `extraNodalLoads` 与 `forces` 先按 (结点, 自由度) 求和再 `addLoad`
+   * （femrs 的 `addLoad` 是覆盖语义，逐条施加会静默丢力）。
+   *
+   * 参考工况的静力结果（若它有独立的静力工况结果）是另一次 `solve_linear`；
+   * 屈曲这里只把同一份自重**加一次**，不存在双计。
    */
-  #assertNoGravityForBuckling(
+  #gravityEquivalentNodalLoads(
+    module: FemrsModule,
+    model: CaseSolveView,
     reference: AnalysisCase,
-  ): void {
-    const factor = reference.gravity ?? 0
-    if (factor === 0) return
-    throw new Error(
-      `屈曲参考工况「${reference.name}」带 gravity=${factor}：` +
-        'femrs 的 solveBuckling 只用 solve_linear 的内力状态，不施加重力，' +
-        '自重产生的轴力会缺失且不报错。请把自重折算成结点力并入该工况，' +
-        '或把该工况的 gravity 置 0 后重算。',
-    )
+    gravityElements: ReadonlySet<number> | undefined,
+  ): readonly NodalLoadContribution[] {
+    const twin = new module.FemModel(model.dofs)
+    // 只建几何 / 密度：不传 loadCase ⇒ 不加参考工况的结点力与单元荷载。
+    this.#buildGeometry(twin, model, undefined, 'linear', gravityElements)
+    // 全部自由度固定：位移 = 0 ⇒ 反力 = −自重等效结点力（逐位等于内核装配值）。
+    const allComponents = Array.from({ length: model.dofs }, (_, comp) => comp)
+    for (const node of model.nodes) twin.fixNode(node.id, allComponents)
+
+    const gravityFactor = reference.gravity ?? 0
+    const acceleration =
+      gravityFactor * (this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION)
+    let reactions: Float64Array
+    try {
+      reactions = twin.solveStaticWithGravity(acceleration).reactions
+    } catch (error) {
+      throw new Error(
+        `屈曲参考工况「${reference.name}」带 gravity=${String(gravityFactor)}：` +
+          `提取自重等效结点力失败（${describeError(error)}）。` +
+          '屈曲的几何刚度由参考工况内力决定，自重轴力不能静默丢弃；' +
+          '请检查单元类型 / 材料密度是否支持自重，或把该工况的 gravity 置 0 后重算' +
+          '（此时屈曲结果明确不含自重）。',
+      )
+    }
+    const expected = model.nodes.length * model.dofs
+    if (reactions.length !== expected) {
+      throw new Error(
+        `屈曲参考工况「${reference.name}」的自重等效结点力提取返回 ${reactions.length} 个反力，` +
+          `但模型有 ${expected} 个自由度（${model.nodes.length} 结点 × ${model.dofs}）：` +
+          '无法把自重折算成结点力，不会静默丢弃。请报告这个缺陷。',
+      )
+    }
+    const loads: NodalLoadContribution[] = []
+    for (const [index, node] of model.nodes.entries()) {
+      for (let comp = 0; comp < model.dofs; comp++) {
+        // 全约束时 R = −F_applied ⇒ 等效结点力 = −R；`reactions` 已按上面校验长度。
+        const value = -(reactions[index * model.dofs + comp]!)
+        if (!Number.isFinite(value)) {
+          throw new Error(
+            `屈曲参考工况「${reference.name}」的自重等效结点力在结点 ${node.id}、` +
+              `自由度 ${comp} 上是 ${describeValue(value)}：非有限值会让整条屈曲荷载变成 NaN。` +
+              '不会静默丢弃自重，请检查单元密度 / 几何是否退化。',
+          )
+        }
+        if (value !== 0) loads.push({ node: node.id, dof: comp, value })
+      }
+    }
+    return loads
   }
 
   /**
@@ -3595,8 +3668,9 @@ export class FemrsSolver implements StructSolverService {
     /**
      * 自重作用范围（`LoadCase.gravityElements`）：`undefined` = 全部单元；
      * 给集合时**未列出的单元密度置 0**（不产生自重、也不产生集中质量）。
-     * 只由线性静力的 {@link #solveCase} 传——其余路径要么不走自重
-     * （非线性 / P-Δ / 屈曲 / 时程都显式拒绝 gravity），要么不读密度
+     * 由线性静力的 {@link #solveCase} 与屈曲的自重等效结点力（
+     * {@link #gravityEquivalentNodalLoads}）传——其余路径要么不走自重
+     * （非线性 / P-Δ / 时程都显式拒绝 gravity），要么不读密度
      * （模态 / 时程的密度用于质量，与自重范围无关）。
      */
     gravityElements?: ReadonlySet<number>,
