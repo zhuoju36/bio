@@ -348,3 +348,82 @@ test('历史标签：移动 / 旋转 + 拆开节点数（与执行同源）', ()
     '旋转 3 个构件',
   )
 })
+
+/* ───────────────────── v7 宿主：targets.jointIds ───────────────────── */
+
+/** 带 v7 出口的服务面（真实工作台宿主有 `documentV7`）。 */
+function createV7Harness(): { service: StructEditService; store: StructModelStore } {
+  const store = StructModelStore.from(baseDocument())
+  const service: StructEditService = {
+    document: () => store.snapshot(),
+    documentV7: () => store.documentV7(),
+    edit: (mutate) => {
+      mutate(store)
+    },
+  }
+  return { service, store }
+}
+
+test('transform targets.jointIds：v7 宿主按 joint id 选中，显式结点 = 全部引用一起动', () => {
+  const { service, store } = createV7Harness()
+  // baseDocument 的 (0,0,4) 是 joint 2（柱 1 j 端 + 梁 2 i 端共享）。
+  const result = transformRequest(service, {
+    kind: 'translate',
+    targets: { jointIds: [2] },
+    delta: [0, 0, 1],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.equal(result.counts.joints, 1)
+  assert.equal(result.counts.splitNodes, 0, '显式选中结点 → 全部引用一起动，不拆开')
+  assert.deepEqual(pointsOf(store, 1), [
+    [0, 0, 0],
+    [0, 0, 5],
+  ])
+  assert.deepEqual(pointsOf(store, 2), [
+    [0, 0, 5],
+    [6, 0, 4],
+  ])
+  assert.deepEqual(store.memberJoints(1), [1, 2], 'joint id 保持稳定')
+  assert.deepEqual(store.memberJoints(2), [2, 3])
+})
+
+test('transform dryRun + jointIds：预览读 v7 文档，与执行同源且不占撤销步', () => {
+  const { service, store } = createV7Harness()
+  const stepsBefore = store.commands.size
+  const preview = transformRequest(service, {
+    kind: 'translate',
+    targets: { jointIds: [2] },
+    delta: [0, 0, 1],
+    dryRun: true,
+  })
+  assert.equal(preview.ok, true, preview.ok ? '' : JSON.stringify(preview.issues))
+  if (!preview.ok) return
+  assert.equal(preview.dryRun, true)
+  assert.equal(preview.counts.joints, 1)
+  assert.equal(store.commands.size, stepsBefore, '预览不占撤销步')
+
+  const applied = transformRequest(service, {
+    kind: 'translate',
+    targets: { jointIds: [2] },
+    delta: [0, 0, 1],
+  })
+  assert.equal(applied.ok, true)
+  if (!applied.ok) return
+  assert.deepEqual(applied.counts, preview.counts, '预览计数 = 实际计数')
+})
+
+test('transform dryRun + jointIds：旧宿主（无 documentV7）显式拒绝，不按 v6 重发号', () => {
+  const { service, store } = createHarness()
+  const before = store.snapshot()
+  const result = transformRequest(service, {
+    kind: 'translate',
+    targets: { jointIds: [2] },
+    delta: [0, 0, 1],
+    dryRun: true,
+  })
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.match(result.issues.map((issue) => issue.code).join(','), /capability-missing/)
+  assert.deepEqual(store.snapshot(), before)
+})

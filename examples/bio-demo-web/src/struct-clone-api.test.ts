@@ -265,6 +265,10 @@ test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值
 
 test('array 线性：count 不含原件、dryRun 与执行计数一致、一步撤销', () => {
   const { service, store } = createHarness()
+  // 撤销后 `snapshot()` 是 v7 的**投影**：结点荷载 / 支座会按"member id 最小、
+  // end 优先 i"重新规范化，和构造时的原始 v6 输入可能不同（v6 形状装不下
+  // joint 身份）。逐字段比较撤销结果用 v7 文档。
+  const beforeV7 = structuredClone(store.documentV7())
   const before = store.snapshot()
   const command = {
     memberIds: [2],
@@ -303,7 +307,7 @@ test('array 线性：count 不含原件、dryRun 与执行计数一致、一步�
     [12, 0, 4],
   ])
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.snapshot(), before, '一次撤销回退整批副本')
+  assert.deepEqual(store.documentV7(), beforeV7, '一次撤销回退整批副本（含 nextId / nextJointId）')
 })
 
 test('array 圆形：角度步长 = totalAngle / count（首尾含在总角度内）', () => {

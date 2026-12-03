@@ -142,7 +142,7 @@ function byClass(root, className) {
 
 /* ───────────────────── 纯函数：选择 → targets ───────────────────── */
 
-test('selectionTargets：构件 + 派生结点 + 主选中连接 → memberIds / points / linkIds', () => {
+test('selectionTargets：构件 + 结点 + 主选中连接 → memberIds / jointIds / linkIds', () => {
   const document = sampleDocument()
   // 结点 (0,0,4) 是派生结点表里的第 2 个（顺序按构件顺序首次出现）。
   const chosen = selectionTargets(
@@ -152,7 +152,9 @@ test('selectionTargets：构件 + 派生结点 + 主选中连接 → memberIds /
   )
   assert.deepEqual(chosen.targets.memberIds, [3])
   assert.deepEqual(chosen.targets.linkIds, [9])
-  assert.deepEqual(chosen.targets.points, [[0, 0, 4]])
+  // 结点按 **joint id** 提交（不再换成坐标）：拆开后的同坐标 joint 才能分别选中。
+  assert.deepEqual(chosen.targets.jointIds, [2])
+  assert.equal('points' in chosen.targets, false)
   assert.equal(chosen.memberCount, 1)
   assert.equal(chosen.nodeCount, 1)
   assert.equal(chosen.linkCount, 1)
@@ -165,7 +167,7 @@ test('selectionTargets：畸形选择（重复 id / 非正整数 / 坏结点 id�
     { members: [3, 3, 0, -1, 'abc'], nodes: [999, null] },
   )
   assert.deepEqual(chosen.targets.memberIds, [3])
-  assert.equal('points' in chosen.targets, false, '读不到坐标的结点 id 不能变成目标')
+  assert.equal('jointIds' in chosen.targets, false, '不存在的 joint id 不能变成目标')
   assert.equal('linkIds' in chosen.targets, false)
   assert.equal(chosen.nodeCount, 0)
 })
