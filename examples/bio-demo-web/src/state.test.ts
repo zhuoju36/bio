@@ -88,6 +88,27 @@ test('state：每个演示工作区都同时给摘要与完整文档，完整文
     assert.equal(response.document.guid, response.projectDocument.guid, workspace.id)
 
     // 正文：真正的文档实体都在，不是另一份摘要。
+    // Phase 7b：显示路径硬切 **v7**（joints 一等实体）。
+    assert.equal(response.projectDocument.formatVersion, 7, workspace.id)
+    assert.ok(response.projectDocument.joints.length > 0, `${workspace.id} 没有 joints`)
+    for (const member of response.projectDocument.members) {
+      assert.ok(Array.isArray(member.joints), `${workspace.id} 构件 #${member.id} 缺 joints`)
+      assert.ok(member.joints.length >= 2, `${workspace.id} 构件 #${member.id} 的 joints 不足`)
+      assert.equal('points' in member, false, 'v7 不再有 points')
+      assert.equal('corners' in member, false, 'v7 不再有 corners')
+      assert.equal('vertices' in member, false, 'v7 不再有 vertices')
+    }
+    assert.equal('isolatedNodes' in response.projectDocument, false, 'v7 取消 isolatedNodes')
+    for (const support of response.projectDocument.supports) {
+      assert.equal(typeof support.joint, 'number', `${workspace.id} 支座必须锚 joint`)
+      assert.equal('target' in support, false, 'v7 不再有 support.target')
+    }
+    for (const group of response.projectDocument.groups) {
+      assert.equal('nodeRefs' in group, false, 'v7 编组不再有 nodeRefs')
+      if (group.jointIds !== undefined) {
+        assert.ok(Array.isArray(group.jointIds))
+      }
+    }
     assert.ok(response.projectDocument.members.length > 0, `${workspace.id} 没有构件`)
     // `solid-block` 是体块显示夹具：体块不引用截面（只引用材料），因此该工作区
     // 允许没有截面定义；其余工作区仍必须带截面。
@@ -184,7 +205,13 @@ test('state → open：坏文档 editable 打开 → 200 + analysisBlocked，快
   )
 
   // 求解入口仍然严格：宽松打开只用于编辑修复。
-  await assert.rejects(solveRequest(workbench, { document: broken }), /material-E-invalid|文档不可自洽/)
+  // `/api/solve {document}` 本阶段仍收 v6 形状（编辑端点未切），所以这里用
+  // 同一份坏文档的 v6 视图验证"严格求解拒绝坏文档"。
+  const brokenV6 = withInvalidMaterial(buildWorkspace('portal-frame').document)
+  await assert.rejects(
+    solveRequest(workbench, { document: brokenV6 }),
+    /material-E-invalid|文档不可自洽/,
+  )
 })
 
 /* ─────────── 读路径：分析结点 = joint、与 v6 派生对拍 ─────────── */
@@ -360,6 +387,7 @@ test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正
   assert.equal(response.members.length, 9800)
 
   const nodeById = new Map(response.nodes.map((node) => [node.id, node]))
+  const jointById = new Map(response.projectDocument.joints.map((joint) => [joint.id, joint]))
   const documentMemberById = new Map(
     response.projectDocument.members.map((member) => [member.id, member]),
   )
@@ -368,20 +396,23 @@ test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正
   for (const row of response.members) {
     const member = documentMemberById.get(row.id)
     assert.ok(member !== undefined, `单元 ${row.elementId} 的构件 id ${row.id} 不在文档里`)
-    // 网架每根构件派生一个 frame3d 单元，端点顺序 = 文档控制点顺序。
-    assert.equal(member.points.length, 2, `构件 ${row.id} 不是两结点杆件`)
+    // 网架每根构件派生一个 frame3d 单元，端点顺序 = 文档 joint 顺序。
+    assert.equal(member.joints.length, 2, `构件 ${row.id} 不是两结点杆件`)
+    const startJoint = jointById.get(member.joints[0])
+    const endJoint = jointById.get(member.joints[1])
+    assert.ok(startJoint !== undefined && endJoint !== undefined, `构件 ${row.id} 的 joint 缺失`)
     // 坐标不随构件行下发：客户端按 nodeIds[0] / nodeIds[1] 从 nodes 补水。
     assert.equal('from' in row, false, `构件 ${row.id} 的构件行不应含 from`)
     assert.equal('to' in row, false, `构件 ${row.id} 的构件行不应含 to`)
     assert.equal(row.nodeIds.length, 2)
     assert.deepEqual(
       nodeById.get(row.nodeIds[0]!)?.coords,
-      member.points[0],
+      startJoint.coords,
       `构件 ${row.id} 的 i 端结点`,
     )
     assert.deepEqual(
       nodeById.get(row.nodeIds[1]!)?.coords,
-      member.points[1],
+      endJoint.coords,
       `构件 ${row.id} 的 j 端结点`,
     )
     assert.equal(elementIds.has(row.elementId), false, `单元 id ${row.elementId} 重复`)
@@ -417,7 +448,12 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
   })
   assert.equal(typeof response.derivationError, 'string')
   assert.match(response.derivationError ?? '', /无法派生/)
-  assert.equal(response.projectDocument, broken, '文档必须原样返回，用户才能修正')
+  // 显示路径硬切 v7：下发的是同一份文档的 v7 形状（joints 一等实体）。
+  // 文档内容必须完整返回，用户才能修正（不再要求对象同一性）。
+  assert.equal(response.projectDocument.formatVersion, 7)
+  assert.equal(response.projectDocument.guid, broken.guid)
+  assert.equal(response.projectDocument.materials.length, broken.materials.length)
+  assert.ok(response.projectDocument.joints.length > 0)
   assert.deepEqual(response.members, [])
   assert.deepEqual(response.nodes, [])
   assert.deepEqual(response.restraints, [])

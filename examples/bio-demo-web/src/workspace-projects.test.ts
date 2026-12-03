@@ -264,9 +264,14 @@ test('打开：/api/state 的响应给 fs: 工作区完整文档 + origin=worksp
     assert.equal(response.origin, 'workspace')
     assert.equal(response.document.name, '状态测试')
     assert.equal(response.projectDocument.name, '状态测试')
-    // 完整文档经 JSON 往返仍能被工作台打开（与夹具测试同一口径）。
+    // 完整文档（v7）经 JSON 往返仍能被工作台打开。`/api/struct/open` 与
+    // `StructModelStore.open` 都接受 v7（这是当前格式）；v6 版本门只给旧文件。
     const roundTripped = JSON.parse(JSON.stringify(response.projectDocument)) as never
-    assert.doesNotThrow(() => loadProjectDocument(roundTripped))
+    assert.equal(
+      (roundTripped as { readonly formatVersion?: unknown }).formatVersion,
+      7,
+    )
+    assert.doesNotThrow(() => StructModelStore.open(roundTripped))
   } finally {
     await rm(root, { recursive: true, force: true })
   }

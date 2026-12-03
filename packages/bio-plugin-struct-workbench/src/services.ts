@@ -12,6 +12,7 @@ import type {
   LibraryRegistry,
   MetricRegistry,
   ProjectDocument,
+  ProjectDocumentV7,
   SolveResult,
   StructSolverRegistry,
   StructSpecializationRegistry,
@@ -838,7 +839,7 @@ export interface StructAnalysisService {
    * 展示校验结果，`analysisBlocked` 是打开时的分析禁令——订阅方用后者决定
    * 是否禁用"求解 / 验算"，不必自己数 error。
    */
-  open(document: ProjectDocument, options?: OpenDocumentOptions): void
+  open(document: ProjectDocument | ProjectDocumentV7, options?: OpenDocumentOptions): void
 
   /**
    * 当前文档是否**只能编辑、不能分析**。
@@ -887,6 +888,20 @@ export interface StructAnalysisService {
    * @throws 从未 `open` 过时抛出。
    */
   document(): ProjectDocument
+
+  /**
+   * 当前文档的 **v7 文档**（joints 一等实体，**深副本**）——显示路径的出口。
+   *
+   * `/api/struct/state` 的 `document` 与 `/api/state` 的 `projectDocument`
+   * 都下发它；`document()` 仍是 v6 视图（编辑端点本阶段继续收 v6 形状）。
+   * 与 `document()` 同一保证：返回深副本，调用方改不到仓库状态。
+   *
+   * 可选：只实现 `document()` 的测试替身可以不提供；读路径会按
+   * `migrateV6ToV7` 换算一次（数据迁移，不是显示投影）。
+   *
+   * @throws 从未 `open` 过时抛出（与 `document()` 同口径）。
+   */
+  documentV7?(): ProjectDocumentV7
 
   /**
    * 当前文档的单调修订号（`StructModelStore.revision`），未打开文档时 `undefined`。
