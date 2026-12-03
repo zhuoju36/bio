@@ -1,50 +1,11 @@
 {
-  "formatVersion": 6,
+  "formatVersion": 7,
   "guid": "2fPXwh9PXDNg6TEtWOxoAq",
   "name": "P358 支座节点复用",
   "units": "SI",
   "conventions": "bio/v1",
   "specializations": [],
   "codes": [],
-  "nextId": 12,
-  "members": [
-    {
-      "id": 1,
-      "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
-      "points": [
-        [
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          3.6
-        ]
-      ]
-    },
-    {
-      "id": 2,
-      "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
-      "points": [
-        [
-          0,
-          0,
-          3.6
-        ],
-        [
-          6.1234,
-          0,
-          3.6
-        ]
-      ]
-    }
-  ],
   "frameSections": [
     {
       "name": "竖向框架 500×500",
@@ -68,19 +29,6 @@
       "id": 3
     }
   ],
-  "groups": [],
-  "supports": [
-    {
-      "id": 10,
-      "target": {
-        "kind": "member-end",
-        "member": 1,
-        "end": "i"
-      },
-      "preset": "fixed"
-    }
-  ],
-  "patterns": [],
   "loadCases": [],
   "loadCombinations": [],
   "analysisConfig": {
@@ -90,5 +38,64 @@
       "planeSection": true,
       "slabInplaneStiffness": false
     }
-  }
+  },
+  "nextId": 12,
+  "nextJointId": 4,
+  "joints": [
+    {
+      "id": 1,
+      "coords": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "coords": [
+        0,
+        0,
+        3.6
+      ]
+    },
+    {
+      "id": 3,
+      "coords": [
+        6.1234,
+        0,
+        3.6
+      ]
+    }
+  ],
+  "members": [
+    {
+      "id": 1,
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "joints": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "joints": [
+        2,
+        3
+      ]
+    }
+  ],
+  "groups": [],
+  "supports": [
+    {
+      "id": 10,
+      "preset": "fixed",
+      "joint": 1
+    }
+  ],
+  "patterns": []
 }
