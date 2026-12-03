@@ -458,31 +458,13 @@ function memberAcceptsLoadKind(
   return memberKind === 'frame' || memberKind === 'surface'
 }
 
-/** 3 数坐标；畸形返回 `undefined`（调用方按"跳过并说明"处理）。 */
-function readPoint3(value: unknown): Point3 | undefined {
-  if (!Array.isArray(value) || value.length !== 3) return undefined
-  const [x, y, z] = value
-  if (
-    typeof x !== 'number' ||
-    typeof y !== 'number' ||
-    typeof z !== 'number' ||
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(z)
-  ) {
-    return undefined
-  }
-  return [x, y, z]
-}
-
-/** 解析 `targets`：memberIds / surfaceIds / joints。畸形项进入 `skipped`。 */
+/** 解析 `targets`：memberIds / surfaceIds / jointIds。畸形项进入 `skipped`。 */
 function readApplyTargets(
   raw: unknown,
   skipped: ApplyTargetSkip[],
 ): {
   readonly memberIds: readonly number[]
   readonly surfaceIds: readonly number[]
-  readonly joints: readonly Point3[]
   readonly jointIds: readonly number[]
   /** 请求体是否**显式**给了 `jointIds`（给了就按 v7 路径处理，即使数组为空）。 */
   readonly hasJointIds: boolean
@@ -496,7 +478,6 @@ function readApplyTargets(
   }
   const memberIds: number[] = []
   const surfaceIds: number[] = []
-  const joints: Point3[] = []
   const jointIds: number[] = []
   const readIds = (value: unknown, field: string, into: number[]): void => {
     if (value === undefined) return
@@ -514,29 +495,8 @@ function readApplyTargets(
   }
   readIds(record['memberIds'], 'memberIds', memberIds)
   readIds(record['surfaceIds'], 'surfaceIds', surfaceIds)
-  const rawJoints = record['joints']
-  if (rawJoints !== undefined) {
-    if (!Array.isArray(rawJoints)) {
-      skipped.push({
-        target: 'joints',
-        reason: `joints 必须是坐标数组（实际 ${describeValue(rawJoints)}）。`,
-      })
-    } else {
-      for (const item of rawJoints) {
-        const point = readPoint3(item)
-        if (point === undefined) {
-          skipped.push({
-            target: `joints 中的 ${describeValue(item)}`,
-            reason: '必须是 3 个有限数（米，全局坐标）。',
-          })
-          continue
-        }
-        joints.push(point)
-      }
-    }
-  }
-  // v7：`jointIds` 是 joint id（持久身份），与旧的 `joints` 坐标并存。
-  // 旧客户端继续送坐标（按坐标簇找规范锚点）；新客户端只送 id，不再按坐标猜身份。
+  // v7：节点目标只有 `jointIds`（持久身份）。旧的 `joints` 坐标数组已删除，
+  // 由调用方在进入解析前显式 4xx（不能静默跳过——用户会以为荷载施加了）。
   if (record['jointIds'] !== undefined) {
     if (!Array.isArray(record['jointIds'])) {
       skipped.push({
@@ -558,7 +518,7 @@ function readApplyTargets(
   // 只有**非空** jointIds 才走 v7 路径：line / surface / temperature 等仍锚构件，
   // 新客户端对它们会发 `jointIds: []`（保持形状一致），不能让空数组把请求
   // 误判成"按 joint 施加"。
-  return { memberIds, surfaceIds, joints, jointIds, hasJointIds: jointIds.length > 0 }
+  return { memberIds, surfaceIds, jointIds, hasJointIds: jointIds.length > 0 }
 }
 
 
@@ -679,6 +639,20 @@ export function loadApplyRequest(
     )
   }
 
+  // v7 硬切：节点目标只按 joint id 引用。旧 `targets.joints` 是**坐标**数组，
+  // 按坐标匹配会把结点身份换成"按容差重新合并"的新身份；仓内没有产品调用方，
+  // 直接 4xx 并指向 jointIds（不能静默跳过——用户会以为荷载已经施加）。
+  const rawTargets = payload['targets']
+  if (isRecord(rawTargets) && rawTargets['joints'] !== undefined) {
+    return fail(
+      'targets-joints-coordinates-removed',
+      'targets.joints（坐标数组）已删除：v7 的节点目标按 **joint id** 引用；' +
+        '请改用 targets.jointIds（GET /api/struct/joints 可查现有结点编号）。' +
+        '坐标选择请先在客户端解析成 joint id 再提交。',
+      'targets.joints',
+    )
+  }
+
   const skipped: ApplyTargetSkip[] = []
   const notes: string[] = []
   const targets = readApplyTargets(payload['targets'], skipped)
@@ -748,7 +722,7 @@ export function loadApplyRequest(
     )
   }
 
-  // 节点目标：v7 里按坐标匹配 joint（容差 1 µm），只接受构件端点上的 joint；
+  // 节点目标：v7 里只按 **joint id** 引用（持久身份），只接受构件端点上的 joint；
   // 有多个端点时取 joint id 最小（与旧"最低构件 id、i 优先"同一确定性口径）。
   for (const jointId of targets.jointIds) {
     if (!jointById.has(jointId)) {
@@ -765,50 +739,13 @@ export function loadApplyRequest(
     if (!endpointJointIds.has(jointId)) {
       skipped.push({
         target: `结点 #${String(jointId)}`,
-        reason: '该结点不是任何构件的端点：孤立结点不进分析 IR，不能锚结点荷载。',
+        reason: '该节点不是任何构件的端点：孤立节点不进分析 IR，不能施加节点荷载。',
       })
       continue
     }
     addResolved(
       `joint:${String(jointId)}`,
       `结点 #${String(jointId)}`,
-      { ...loadRest, joint: jointId } as unknown as LoadV7,
-    )
-  }
-  for (const point of targets.joints) {
-    const label = `节点 (${point.map((value) => formatNumber(value)).join(', ')})`
-    if (!endAnchored) {
-      skipped.push({
-        target: label,
-        reason: `节点选择只支持结点荷载 / 强制节点位移；${kind} 荷载请选构件或面。`,
-      })
-      continue
-    }
-    const key = nodeKey(point)
-    const candidates = document.joints
-      .filter((joint) => nodeKey(joint.coords) === key && endpointJointIds.has(joint.id))
-      .map((joint) => joint.id)
-      .sort((left, right) => left - right)
-    const jointId = candidates[0]
-    if (jointId === undefined) {
-      const anyJoint = document.joints.some((joint) => nodeKey(joint.coords) === key)
-      skipped.push({
-        target: label,
-        reason: anyJoint
-          ? '孤立节点不进分析 IR，不能施加结点荷载；请在构件端点施加。'
-          : '该坐标上没有可作为锚点的构件端点（结点荷载锚在构件端 i / j）。',
-      })
-      continue
-    }
-    if (candidates.length > 1) {
-      notes.push(
-        `${label} 有 ${String(candidates.length)} 个构件端，荷载锚在 joint #${String(jointId)}` +
-          '（结点编号最小）。',
-      )
-    }
-    addResolved(
-      `joint:${String(jointId)}`,
-      label,
       { ...loadRest, joint: jointId } as unknown as LoadV7,
     )
   }

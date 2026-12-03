@@ -881,6 +881,23 @@ test('update_member：不支持的字段显式拒绝，不写、不记步', asyn
   assert.equal(undoSteps(harness), 0)
 })
 
+test('update_member / update_members：kind 不可修改 → 专用错误（提示删后重建）', async () => {
+  const harness = createHarness()
+  const single = await call(harness, 'struct.update_member', {
+    id: 1,
+    member: { kind: 'surface' },
+  })
+  assert.equal(single.ok, false)
+  if (!single.ok) assert.match(single.error, /构件种类（kind）不可修改|删除该构件后按新种类重建/)
+  const batch = await call(harness, 'struct.update_members', {
+    ids: [1, 2],
+    member: { kind: 'frame' },
+  })
+  assert.equal(batch.ok, false)
+  if (!batch.ok) assert.match(batch.error, /构件种类（kind）不可修改|删除该构件后按新种类重建/)
+  assert.equal(undoSteps(harness), 0, '被拒绝的 kind 变更不记步')
+})
+
 test('update_member：改成原值（无变化）不记步', async () => {
   const harness = createHarness()
   const result = await call(harness, 'struct.update_member', {
