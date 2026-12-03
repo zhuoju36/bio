@@ -360,6 +360,109 @@ test('迁移：v6 的 links / isolatedNodes / member-end 锚点全部改写', ()
   assert.equal(displacement.joint, 2)
 })
 
+/* ───────────── 迁移：Link 与构件撞号 → 从水位线重发号 ───────────── */
+
+/** 把夹具里唯一那条 Link 的 id 改成 `id`（模拟手写 v6 的两套命名空间）。 */
+function fixtureWithLinkId(id: number, options: { readonly nextId?: number } = {}): ProjectDocument {
+  const base = fixtureV6()
+  const link = base.links?.[0]
+  assert.ok(link !== undefined, '夹具必须有 Link')
+  return {
+    ...base,
+    ...(options.nextId === undefined ? {} : { nextId: options.nextId }),
+    links: [{ ...link, id }],
+  }
+}
+
+function linkMemberOf(doc: ProjectDocumentV7): DocumentMemberV7 {
+  const link = doc.members.find((member) => member.kind === 'link')
+  assert.ok(link !== undefined, '迁移后应有 kind=link 的构件')
+  return link
+}
+
+function coordsOfJoints(
+  doc: ProjectDocumentV7,
+  jointIds: readonly number[],
+): readonly (readonly number[])[] {
+  const byId = new Map(doc.joints.map((joint) => [joint.id, joint.coords] as const))
+  return jointIds.map((id) => {
+    const coords = byId.get(id)
+    assert.ok(coords !== undefined, `joint ${id} 不存在`)
+    return coords
+  })
+}
+
+test('迁移：Link id 与构件撞号 → 从 nextId 水位线重发号，v7 / v6 视图都能通过校验', () => {
+  // 夹具 Link 原 id 是 6；改成 1 与 frame 1 撞号。nextId 故意写成 1（非法水位线，
+  // 低于现有最大 id 11），验证新号从"现有最大 id + 1"起发而不是从声明值起发。
+  const migrated = migrateV6ToV7(fixtureWithLinkId(1, { nextId: 1 }))
+  const doc = migrated.document
+
+  // ① 重发号：新 id 是 max(现有最大 11, 声明 1) + 1 = 12；构件 1 保持原 id。
+  assert.deepEqual(migrated.report.remappedLinkIds, [{ from: 1, to: 12 }])
+  const link = linkMemberOf(doc)
+  assert.equal(link.id, 12, '撞号的 Link 必须拿到新号，不能覆盖同号的框架构件')
+  assert.equal(doc.members.find((member) => member.id === 1)?.kind, 'frame')
+  // ② v7 校验通过（这正是 bug 的判定：旧实现会报 member-duplicate）。
+  assertV7Ok(doc, '撞号 Link 迁移后')
+  assert.equal(doc.nextId, 13, '重发号后水位线必须推进，下一次分配不会复用新号')
+  // ③ 几何 / 刚度 / 编组成员关系原样保留。
+  assert.deepEqual(coordsOfJoints(doc, link.joints as readonly number[]), [
+    [0, 0, 5],
+    [0, 0, 6],
+  ])
+  assert.deepEqual(link.stiffness, [1e7, 1e7, 1e7, 0, 0, 0])
+  assert.deepEqual(link.groupIds, [9])
+  const group = doc.groups.find((entry) => entry.id === 9)
+  assert.ok(group !== undefined)
+  assert.deepEqual(group.jointIds, [1, 14], '编组的节点成员不受 Link 重发号影响')
+  // ④ 报告里点名旧 → 新，用户能追溯外部引用。
+  const issue = migrated.issues.find((candidate) => candidate.code === 'link-id-remapped')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /1 → 12/)
+
+  // ⑤ 可逆投影：toV6View 把 Link 放回 links[]，几何 / 刚度 / 编组逐项保留，
+  //    且投影结果仍是合法 v6 文档（Link 与构件在 v6 里本来就是两套数组）。
+  const viewIssues: DocumentIssue[] = []
+  const view = toV6View(doc, { onIssue: (issue) => viewIssues.push(issue) })
+  assert.deepEqual(viewIssues.map((issue) => issue.code), [])
+  assertV6Ok(view, '撞号 Link 迁移后的 v6 视图')
+  const viewLink = view.links?.find((candidate) => candidate.id === 12)
+  assert.ok(viewLink !== undefined, '投影必须保留重发号后的 Link')
+  assert.deepEqual(viewLink.positions, [
+    [0, 0, 5],
+    [0, 0, 6],
+  ])
+  assert.deepEqual(viewLink.stiffness, [1e7, 1e7, 1e7, 0, 0, 0])
+  assert.deepEqual(viewLink.groupIds, [9])
+
+  // ⑥ 把投影再迁移一次：新 id 不与构件撞号，不再重发，编号稳定（可逆往返）。
+  const remigrated = migrateV6ToV7(view)
+  assert.deepEqual(remigrated.report.remappedLinkIds, [])
+  assert.equal(linkMemberOf(remigrated.document).id, 12)
+})
+
+test('迁移：连续多条 Link 撞号时按输入顺序发号，且不互相覆盖', () => {
+  const base = fixtureV6()
+  const link = base.links?.[0]
+  assert.ok(link !== undefined)
+  // 三条 Link：2 与 frame 2 撞号、3 与 frame 3 撞号、4 与 frame 4 撞号。
+  const migrated = migrateV6ToV7({
+    ...base,
+    links: [2, 3, 4].map((id) => ({ ...link, id })),
+  })
+  assert.deepEqual(migrated.report.remappedLinkIds, [
+    { from: 2, to: 12 },
+    { from: 3, to: 13 },
+    { from: 4, to: 14 },
+  ])
+  const ids = migrated.document.members.filter((member) => member.kind === 'link').map((member) => member.id)
+  assert.deepEqual(ids, [12, 13, 14])
+  assertV7Ok(migrated.document, '多条撞号 Link 迁移后')
+  assert.equal(migrated.document.nextId, 15)
+})
+
+
 /* ───────────────────────── 派生对拍 ───────────────────────── */
 
 const HERE = dirname(fileURLToPath(import.meta.url))
