@@ -25,6 +25,7 @@ import { PythonSandboxRunner } from './worker-runner.ts'
 
 export * from './types.ts'
 export * from './runtime.ts'
+export * from './downloader.ts'
 export * from './bridge-python.ts'
 export * from './worker-source.ts'
 export * from './worker-runner.ts'
