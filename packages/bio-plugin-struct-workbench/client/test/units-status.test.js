@@ -11,8 +11,68 @@ import { test } from 'node:test'
 
 import { setLocale, translate } from '../i18n.js'
 import { workbenchClient } from '../index.js'
-import { UNITS_STATUS_ITEM_ID, createUnitsStatusItem } from '../units-status.js'
+import {
+  UNITS_MENU_CLASS,
+  UNITS_MENU_ITEM_CLASS,
+  UNITS_STATUS_ITEM_ID,
+  createUnitsStatusItem,
+} from '../units-status.js'
+import { UNIT_SYSTEMS, setUnitSystem, unitSystemId } from '../units.js'
+import { createStubDocument, findByClass } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
+
+/**
+ * 菜单测试的最小环境：替身文档 + 状态栏按钮 + 可派发的 document 事件。
+ *
+ * `units-status.js` 用 `querySelector('[data-command=...]')` 定位按钮；测试直接
+ * 注入 `anchorOf`，不依赖替身没实现的 selector。
+ */
+function makeMenuEnvironment() {
+  const doc = createStubDocument()
+  doc.head = doc.createElement('head')
+  doc.body = doc.createElement('body')
+  const listeners = new Map()
+  doc.addEventListener = (type, handler) => {
+    const list = listeners.get(type) ?? []
+    list.push(handler)
+    listeners.set(type, list)
+  }
+  doc.removeEventListener = (type, handler) => {
+    const list = listeners.get(type) ?? []
+    listeners.set(
+      type,
+      list.filter((item) => item !== handler),
+    )
+  }
+  doc.dispatch = (type, extra = {}) => {
+    for (const handler of [...(listeners.get(type) ?? [])]) handler({ type, target: doc, ...extra })
+  }
+  const anchor = doc.createElement('button')
+  anchor.className = 'bio-status-item'
+  anchor.textContent = '单位：m · kN'
+  anchor.title = 'tooltip'
+  // 状态栏在窗口底部：给一个靠下的方框，验证菜单向上定位。
+  anchor.getBoundingClientRect = () => ({ left: 120, top: 700, right: 180, bottom: 720 })
+  doc.body.append(anchor)
+  return { doc, anchor }
+}
+
+/** 在给定窗口尺寸下执行（菜单定位读 `innerWidth/innerHeight`）。 */
+function withViewport(width, height, run) {
+  const previous = { width: globalThis.innerWidth, height: globalThis.innerHeight }
+  globalThis.innerWidth = width
+  globalThis.innerHeight = height
+  try {
+    return run()
+  } finally {
+    globalThis.innerWidth = previous.width
+    globalThis.innerHeight = previous.height
+  }
+}
+
+function menuOf(doc) {
+  return findByClass(doc.body, UNITS_MENU_CLASS)[0]
+}
 
 test('单位状态项：id 稳定、中英文案是函数（切语言即变）、tooltip 说明 SI 口径', () => {
   const item = createUnitsStatusItem()
@@ -108,4 +168,129 @@ test('装配：宿主没有 registerStatusItem 时照常装配（可选能力，
   })
   assert.deepEqual(notifications, [], '缺少状态栏能力不是错误，不应弹提示')
   assert.doesNotThrow(() => dispose())
+})
+
+test('上拉菜单：点击状态栏按钮列出 units.js 的全部组合，当前项打勾并向上定位', () => {
+  const { doc, anchor } = makeMenuEnvironment()
+  const item = createUnitsStatusItem({ doc, anchorOf: () => anchor })
+
+  withViewport(1280, 800, () => {
+    assert.equal(item.onClick(), true)
+  })
+
+  const menu = menuOf(doc)
+  assert.ok(menu, '点击后必须出现菜单')
+  assert.equal(menu.getAttribute('role'), 'menu')
+  assert.equal(menu.getAttribute('aria-label'), translate('zh-CN', 'workbench.units.menu'))
+  assert.equal(anchor.getAttribute('aria-expanded'), 'true')
+  assert.ok(menu.style.bottom, '菜单向上弹：用 bottom 定位')
+  assert.equal(menu.style.bottom, '104px', 'bottom = 窗口高 800 − 按钮上沿 700 + 4')
+  assert.equal(menu.style.left, '120px')
+
+  const rows = findByClass(menu, UNITS_MENU_ITEM_CLASS)
+  assert.equal(rows.length, UNIT_SYSTEMS.length, '四种组合都要列出来')
+  assert.deepEqual(
+    rows.map((row) => row.dataset.unitSystem),
+    UNIT_SYSTEMS.map((system) => system.id),
+  )
+  assert.equal(rows[0].getAttribute('aria-checked'), 'true', '缺省 kN-m 是当前项')
+  assert.equal(rows[0].textContent.includes('✓'), true)
+  for (const row of rows.slice(1)) assert.equal(row.getAttribute('aria-checked'), 'false')
+  // 每个组合都带派生量副标题（力 · 长度 · 应力），不是只有 id。
+  assert.match(rows[0].textContent, /kN · m · kPa/)
+})
+
+test('上拉菜单：选择一项调用现有切换 API、关闭菜单并更新按钮文字', () => {
+  const { doc, anchor } = makeMenuEnvironment()
+  const calls = []
+  const item = createUnitsStatusItem({
+    doc,
+    anchorOf: () => anchor,
+    applyUnitSystem: (id) => {
+      calls.push(id)
+      return true
+    },
+  })
+
+  withViewport(1280, 800, () => {
+    item.onClick()
+  })
+  const rows = findByClass(menuOf(doc), UNITS_MENU_ITEM_CLASS)
+  rows[1].dispatch('click')
+
+  assert.deepEqual(calls, ['kN-mm'], '点击第二项就切到 kN-mm')
+  assert.equal(menuOf(doc), undefined, '选择后关闭菜单')
+  assert.equal(anchor.getAttribute('aria-expanded'), 'false')
+  assert.equal(anchor.textContent, item.text(), '关闭后按钮文字立即更新')
+})
+
+test('上拉菜单：键盘 ↑↓ / Enter 选择，Esc 关闭（菜单与 document 两层都生效）', () => {
+  const { doc, anchor } = makeMenuEnvironment()
+  const calls = []
+  const item = createUnitsStatusItem({
+    doc,
+    anchorOf: () => anchor,
+    applyUnitSystem: (id) => {
+      calls.push(id)
+      return true
+    },
+  })
+
+  withViewport(1280, 800, () => {
+    item.onClick()
+  })
+  let menu = menuOf(doc)
+  const rows = findByClass(menu, UNITS_MENU_ITEM_CLASS)
+  menu.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} })
+  assert.match(rows[1].className, /is-active/)
+  menu.dispatch('keydown', { key: 'Enter', preventDefault() {} })
+  assert.deepEqual(calls, ['kN-mm'])
+  assert.equal(menuOf(doc), undefined)
+
+  // 重新打开：Esc 在菜单自身处理。
+  withViewport(1280, 800, () => {
+    item.onClick()
+  })
+  menu = menuOf(doc)
+  menu.dispatch('keydown', { key: 'Escape', preventDefault() {} })
+  assert.equal(menuOf(doc), undefined)
+
+  // 重新打开：Esc 在 document 捕获层处理（焦点不在菜单里时也能关）。
+  withViewport(1280, 800, () => {
+    item.onClick()
+  })
+  doc.dispatch('keydown', { key: 'Escape' })
+  assert.equal(menuOf(doc), undefined)
+})
+
+test('上拉菜单：没有可用组合时不显示假菜单；没有按钮也不弹', () => {
+  const { doc, anchor } = makeMenuEnvironment()
+  const empty = createUnitsStatusItem({ doc, anchorOf: () => anchor, systems: [] })
+  assert.equal(empty.onClick(), false)
+  assert.equal(menuOf(doc), undefined, '空组合不弹只有标题的菜单')
+  assert.equal(anchor.getAttribute('aria-expanded'), undefined)
+
+  const noAnchor = createUnitsStatusItem({ doc, anchorOf: () => undefined })
+  assert.equal(noAnchor.onClick(), false)
+  assert.equal(menuOf(doc), undefined, '找不到状态栏按钮时不猜位置')
+})
+
+test('上拉菜单：默认路径真的切换单位系统并持久化口径（关闭后按钮文字同步）', () => {
+  const { doc, anchor } = makeMenuEnvironment()
+  const before = unitSystemId()
+  const target = before === 'N-mm' ? 'kN-m' : 'N-mm'
+  const item = createUnitsStatusItem({ doc, anchorOf: () => anchor })
+  try {
+    withViewport(1280, 800, () => {
+      item.onClick()
+    })
+    findByClass(menuOf(doc), UNITS_MENU_ITEM_CLASS)
+      .find((row) => row.dataset.unitSystem === target)
+      .dispatch('click')
+    assert.equal(unitSystemId(), target)
+    assert.equal(anchor.textContent, item.text())
+    assert.match(anchor.textContent, /单位：/)
+  } finally {
+    setUnitSystem(before)
+  }
 })

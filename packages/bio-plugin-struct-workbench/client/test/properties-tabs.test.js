@@ -269,7 +269,7 @@ test('渲染（旧 DOM 路径）：几何 / 物理 / 荷载三块同时可见，
   assert.match(geometryText, /β/)
   assert.doesNotMatch(geometryText, /C30 #20/, '物理行不混进几何块')
   assert.match(physicalText, /C30 #20/)
-  assert.match(physicalText, /3e7 kPa/)
+  assert.match(physicalText, /3e\+7 kPa/)
   assert.doesNotMatch(physicalText, /KL-1 300×600 #10/, '几何行不混进物理块')
   assert.match(loadsText, /风载样式/)
   assert.match(loadsText, /FX 30 kN/)
@@ -335,7 +335,7 @@ test('渲染（旧 DOM 路径）：setActiveTab 只更新兼容状态，不改�
     blocksOf(materialRoot).map((block) => block.dataset.block),
     ['geometry', 'physical', 'loads'],
   )
-  assert.match(materialRoot.textContent, /3e7 kPa/)
+  assert.match(materialRoot.textContent, /3e\+7 kPa/)
 })
 
 test('无障碍：三块标题 id 唯一，section 用 aria-labelledby 指向自己的标题', () => {
@@ -538,7 +538,7 @@ test('多选：几何 / 物理表格严格按交集，表格里出现「多种�
   ui.setActiveTab('physical')
   root = renderDom(renderProperties(view), createStubDocument())
   assert.match(root.textContent, /C30 #20/)
-  assert.match(root.textContent, /3e7 kPa/)
+  assert.match(root.textContent, /3e\+7 kPa/)
 })
 
 test('单选：表格逐行给属性，不受多选交集规则影响', () => {
