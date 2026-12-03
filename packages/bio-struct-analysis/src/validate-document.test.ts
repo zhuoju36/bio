@@ -4235,6 +4235,42 @@ function withMaterialAlphaT(doc: ProjectDocument, alphaT: number | undefined): P
   }
 }
 
+/**
+ * 在恒载样式上放一条荷载，并给文档补一块 6×4 m 的四角面（id 3）。
+ *
+ * 用于锁"面构件能不能作为温度 / 应变目标"——文档层只判字段可解释性，目标
+ * 种类的能力边界（壳温度支持、壳初应变不支持）分别由派生 / IR 校验兜底，
+ * 但文档层**也不能**把面构件的温度荷载误报成非法。
+ */
+function docWithSurfaceLoads(loads: readonly unknown[]): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    // 新加的面 / 面截面占 id 3，水位线必须抬到 4（否则会多报 next-id 问题）。
+    nextId: 4,
+    members: [
+      ...base.members,
+      {
+        id: 3,
+        kind: 'surface',
+        sectionId: 3,
+        materialId: 1,
+        points: [
+          [0, 0, 0],
+          [6, 0, 4],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 0, 4],
+          [0, 0, 4],
+        ],
+      },
+    ],
+    surfaceSections: [{ id: 3, name: '板 t=150', params: { thickness: 0.15 } }],
+    patterns: [{ ...first(base.patterns), loads }, ...base.patterns.slice(1)],
+  })
+}
+
 test('温度荷载：字段合法且显式给 alpha → 无温度相关 error', () => {
   const issues = validateProjectIssues(
     docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20, dtGradient: 10, alpha: 1.2e-5 }]),
@@ -4314,6 +4350,20 @@ test('温度荷载：荷载 alpha 与材料 alphaT 不同 → warning（派生�
   ).find((candidate) => candidate.code === 'temperature-alpha-overridden')
   assert.equal(issue?.severity, 'warning')
   assert.match(issue?.message ?? '', /以荷载值为准/)
+})
+
+test('温度荷载：面构件（壳 / 板）字段合法 → 不再要求目标必须是框架', () => {
+  const issues = validateProjectIssues(
+    docWithSurfaceLoads([
+      { kind: 'temperature', member: 3, dtUniform: 20, dtGradient: 10, alpha: 1.2e-5 },
+    ]),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.filter((issue) => issue.code.startsWith('temperature-')).length,
+    0,
+    `面构件的温度荷载不应有温度字段问题，实际：${codes(issues).join(', ')}`,
+  )
 })
 
 test('温度与外力在同一样式里混用 → warning（允许，但明说结果会叠加）', () => {
@@ -4446,6 +4496,10 @@ test('应变荷载：非 frame / 非有限 / 0 → error（文档层只判字段
   )
   assert.equal(notFrame?.severity, 'error')
   assert.match(notFrame?.message ?? '', /frame/)
+  // 面构件上不给应变入口的原因必须落到内核能力边界（不是"暂未实现 UI"）：
+  // setElementInitialStrain 只实现到 Frame2D / Frame3D / Truss / Cable。
+  assert.match(notFrame?.message ?? '', /setElementInitialStrain/)
+  assert.match(notFrame?.message ?? '', /初应变状态量/)
 
   const issues = validateProjectIssues(
     docWithLoads([

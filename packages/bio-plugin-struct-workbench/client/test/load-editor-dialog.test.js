@@ -24,6 +24,7 @@ import {
   applyDialogIdFor,
   blankLoadDraft,
   buildLoadPayload,
+  defaultCoordinateFor,
   directionOf,
   draftFromLoad,
   loadDraftErrors,
@@ -341,7 +342,7 @@ test('草稿：温度荷载 → 文档 TemperatureLoad（负值允许、梯度�
   )
 })
 
-test('草稿：温度荷载接受 frame 与 solid（solid 只均匀升温）；面显式拒绝', () => {
+test('草稿：温度荷载接受 frame / surface / solid（solid 只均匀升温）；其它类型显式拒绝', () => {
   const document = sampleDocument()
   const solidDocument = {
     ...document,
@@ -383,9 +384,40 @@ test('草稿：温度荷载接受 frame 与 solid（solid 只均匀升温）；�
     loadDraftErrors({ ...draft, dtGradient: '5' }, solidDocument)[0]?.message ?? '',
     /只支持均匀升温|温度梯度/,
   )
+  // P16：面构件（壳 / 板 / 膜）也接受温度；梯度沿板厚，不在这里拦。
+  assert.deepEqual(loadDraftErrors(draft, surfaceDocument), [])
+  // 但"种类对、单元能力不对"的两类面要给出可操作的拒绝原因：
+  // 只导荷面不派生单元、三角壳内核没有温度入口。
+  const loadOnlyDocument = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3 ? { ...member, kind: 'surface', surface: { behavior: 'none' } } : member,
+    ),
+  }
   assert.match(
-    loadDraftErrors(draft, surfaceDocument)[0]?.message ?? '',
-    /只能施加在框架构件（frame）或体块（solid）上/,
+    loadDraftErrors(draft, loadOnlyDocument)[0]?.message ?? '',
+    /只导荷面/,
+  )
+  const triangleDocument = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3 ? { ...member, kind: 'surface', joints: [1, 2, 3] } : member,
+    ),
+  }
+  assert.match(
+    loadDraftErrors(draft, triangleDocument)[0]?.message ?? '',
+    /三角面/,
+  )
+  // 非目标类型（link）仍显式拒绝，并给出可用种类。
+  const linkDocument = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3 ? { ...member, kind: 'link' } : member,
+    ),
+  }
+  assert.match(
+    loadDraftErrors(draft, linkDocument)[0]?.message ?? '',
+    /只能施加在框架构件（frame）、面构件（surface）或体块（solid）上/,
   )
 })
 
@@ -465,6 +497,9 @@ test('施加荷载：线荷载默认字段就是线荷载那套（分量 / 坐�
   assert.equal(byClass(record.root, 'load-direction-row').hidden, false, '线荷载显示分量/坐标系')
   assert.equal(byClass(record.root, 'load-nodal-row').hidden, true, '线荷载不显示集中力的位置')
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN/m')
+  // P16 用户裁决：框架荷载默认重力方向，轴下拉收起（重力方向不需要轴）。
+  assert.equal(byClass(record.root, 'load-coordinate').value, 'gravity')
+  assert.equal(byClass(record.root, 'load-direction').hidden, true)
 })
 
 test('施加荷载：切到集中力只显示位置字段，单位变 kN', () => {
@@ -481,6 +516,9 @@ test('施加荷载：切到集中力只显示位置字段，单位变 kN', () =>
   assert.equal(byClass(record.root, 'load-direction-row').hidden, false)
   assert.equal(byClass(record.root, 'load-nodal-row').hidden, false)
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN')
+  // 换类型时方向回到该类型默认：结点荷载默认全局分量，不继承线荷载的重力。
+  assert.equal(byClass(record.root, 'load-coordinate').value, 'global')
+  assert.equal(byClass(record.root, 'load-component').hidden, false)
 })
 
 test('施加荷载：数值非法 → 红框 + 中文错误 + 提交禁用；改成合法后恢复', () => {
@@ -519,7 +557,7 @@ test('施加荷载「应用」：不关窗、按 SI 提交、状态栏说明箭�
   })
   const record = host.last()
 
-  byClass(record.root, 'load-value').value = '-10'
+  byClass(record.root, 'load-value').value = '10'
   byClass(record.root, 'load-value').dispatch('input')
   byClass(record.footer, 'load-apply').dispatch('click')
   await flush()
@@ -527,7 +565,8 @@ test('施加荷载「应用」：不关窗、按 SI 提交、状态栏说明箭�
   assert.equal(source.calls.applyLoad.length, 1, '应用发一次 POST')
   assert.deepEqual(source.calls.applyLoad[0], {
     patternId: 40,
-    load: { kind: 'line', direction: 'local-z', q: -10_000 },
+    // 默认重力方向：正值向下，界面上不再需要选轴。
+    load: { kind: 'line', direction: 'gravity', q: 10_000 },
     targets: { memberIds: [3], surfaceIds: [], joints: [] },
     mode: 'append',
   })
@@ -714,9 +753,10 @@ test('节点荷载入口：不存在的 joint 如实说不支持，提交禁用'
   assert.equal(byClass(record.footer, 'load-apply').disabled, true)
 })
 
-test('面荷载入口：选中面 → 目标只含面，框架跳过并计数', () => {
+test('面荷载入口：选中面 + 框架混选 → 只对目标面生效，界面不提示"跳过不兼容"', async () => {
   const doc = createStubDocument()
-  const { api, host } = makeApi(doc, createSource(documentWithSurface()))
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
   openLoadEditorDialog(api, {
     source: api.structWorkbench,
     initialType: 'surface',
@@ -727,15 +767,37 @@ test('面荷载入口：选中面 → 目标只含面，框架跳过并计数', 
   assert.equal(record.options.title, '面荷载')
   assert.equal(record.options.id, LOAD_DIALOG_IDS.applySurface)
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN/m²')
+  // 默认方向 = 重力（P16）。
+  assert.equal(byClass(record.root, 'load-coordinate').value, 'gravity')
   const summary = byClass(record.root, 'load-selection-summary').textContent
   assert.match(summary, /框架 1、面 1/)
   assert.match(summary, /本次将施加 1 个面荷载/)
-  assert.match(summary, /不兼容跳过 1 个/)
+  // 混选静默过滤：界面不出现跳过计数 / 不兼容目标提示。
+  const detail = byClass(record.root, 'load-selection-detail').textContent
+  assert.doesNotMatch(summary, /跳过|不兼容/)
+  assert.doesNotMatch(detail, /跳过|不兼容/)
+  assert.equal(byClass(record.root, 'load-selection-detail').dataset.tone, '')
+
+  byClass(record.root, 'load-value').value = '2'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'surface',
+    direction: 'gravity',
+    q: 2_000,
+  })
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [],
+    surfaceIds: [9],
+    joints: [],
+  })
 })
 
-test('框架荷载入口：选中面 + 框架 → 只对框架施加，面跳过并说明', () => {
+test('框架荷载入口：选中面 + 框架混选 → 只对框架生效，界面不提示"跳过不兼容"', async () => {
   const doc = createStubDocument()
-  const { api, host } = makeApi(doc, createSource(documentWithSurface()))
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
   openLoadEditorDialog(api, {
     source: api.structWorkbench,
     initialType: 'line',
@@ -745,9 +807,27 @@ test('框架荷载入口：选中面 + 框架 → 只对框架施加，面跳过
   const record = host.last()
   assert.equal(record.options.title, '框架荷载')
   assert.equal(record.options.id, LOAD_DIALOG_IDS.applyFrame)
+  // 默认方向 = 重力（P16）。
+  assert.equal(byClass(record.root, 'load-coordinate').value, 'gravity')
   const summary = byClass(record.root, 'load-selection-summary').textContent
   assert.match(summary, /本次将施加 1 个框架荷载/)
-  assert.match(summary, /不兼容跳过 1 个/)
+  assert.doesNotMatch(summary, /跳过|不兼容/)
+  assert.doesNotMatch(byClass(record.root, 'load-selection-detail').textContent, /跳过|不兼容/)
+
+  byClass(record.root, 'load-value').value = '10'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'line',
+    direction: 'gravity',
+    q: 10_000,
+  })
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [3],
+    surfaceIds: [],
+    joints: [],
+  })
 })
 
 test('面荷载入口：文档没有可施加的面 → 摘要说明原因、提交禁用', () => {
@@ -794,7 +874,7 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
   })
   assert.equal(record.isClosed(), true)
 
-  // 框架荷载：选中梁 #3，局部 z，-10 kN/m。
+  // 框架荷载：选中梁 #3，默认重力方向（P16），10 kN/m 向下。
   openLoadEditorDialog(api, {
     source,
     initialType: 'line',
@@ -803,17 +883,18 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
   })
   record = host.last()
   assert.equal(record.options.title, '框架荷载')
-  byClass(record.root, 'load-value').value = '-10'
+  assert.equal(byClass(record.root, 'load-coordinate').value, 'gravity')
+  byClass(record.root, 'load-value').value = '10'
   byClass(record.root, 'load-value').dispatch('input')
   byClass(record.footer, 'load-confirm').dispatch('click')
   await flush()
   assert.deepEqual(source.calls.applyLoad[1].load, {
     kind: 'line',
-    direction: 'local-z',
-    q: -10_000,
+    direction: 'gravity',
+    q: 10_000,
   })
 
-  // 面荷载：整体系 Z，-2 kN/m²。
+  // 面荷载：默认重力方向；切到整体系 Z 后按整体坐标提交 -2 kN/m²。
   const surfaceSource = createSource(documentWithSurface())
   const surfaceApi = makeApi(doc, surfaceSource)
   openLoadEditorDialog(surfaceApi.api, {
@@ -823,6 +904,7 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
     selectionSet: { members: [9], nodes: [] },
   })
   record = surfaceApi.host.last()
+  assert.equal(byClass(record.root, 'load-coordinate').value, 'gravity')
   byClass(record.root, 'load-value').value = '-2'
   byClass(record.root, 'load-value').dispatch('input')
   const coordinate = byClass(record.root, 'load-coordinate')
@@ -1121,7 +1203,72 @@ test('应变荷载入口：字段可见、科学计数法提交、锁定态类�
   assert.equal(record.isClosed(), true, '「确定」保存成功后关窗')
 })
 
-/* ─────────────────── 强制节点位移入口 ─────────────────── */
+/* ─────────── 面构件温度 / 应变：一个接通、一个明确置灰 ─────────── */
+
+test('温度荷载入口：选中面构件 → 目标为面，按壳温提交均匀升温 + 梯度', async () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'temperature',
+    lockType: true,
+    selectionSet: { members: [9], nodes: [] },
+  })
+  const record = host.last()
+
+  assert.equal(record.options.title, '温度荷载')
+  assert.equal(record.options.id, LOAD_DIALOG_IDS.applyTemperature)
+  // 面构件的说明与杆件不同：梯度沿板厚 / 壳法向。
+  assert.match(byClass(record.root, 'load-temperature-note').textContent, /板厚|壳法向/)
+  assert.equal(byClass(record.root, 'load-dt-gradient-row').hidden, false, '壳允许梯度')
+  assert.equal(byClass(record.root, 'load-value-row').hidden, true)
+
+  byClass(record.root, 'load-dt-uniform').value = '20'
+  byClass(record.root, 'load-dt-uniform').dispatch('input')
+  byClass(record.root, 'load-dt-gradient').value = '-10'
+  byClass(record.root, 'load-dt-gradient').dispatch('input')
+  byClass(record.root, 'load-alpha').value = '1.2e-5'
+  byClass(record.root, 'load-alpha').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'temperature',
+    dtUniform: 20,
+    dtGradient: -10,
+    alpha: 1.2e-5,
+  })
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [],
+    surfaceIds: [9],
+    joints: [],
+  })
+})
+
+test('应变荷载入口：选中面构件 → 界面置灰并说明壳内核没有初应变，不做点了就报错的按钮', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(documentWithSurface()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'strain',
+    lockType: true,
+    selectionSet: { members: [9], nodes: [] },
+  })
+  const record = host.last()
+
+  const summary = byClass(record.root, 'load-selection-summary').textContent
+  assert.match(summary, /没有可施加应变荷载的选中对象/)
+  assert.match(summary, /frame3d/)
+  assert.match(summary, /setElementInitialStrain/)
+  const detail = byClass(record.root, 'load-selection-detail').textContent
+  assert.match(detail, /不能施加应变荷载|面/)
+  // 没有可提交目标 → 应用 / 确定全禁用（不是等用户点了再弹派生错误）。
+  assert.equal(byClass(record.footer, 'load-apply').disabled, true)
+  assert.equal(byClass(record.footer, 'load-confirm').disabled, true)
+})
+
+
 
 test('强制节点位移入口：标题/id/锁定类型、六分量可见、数值与温度/应变行隐藏', () => {
   const doc = createStubDocument()
@@ -1264,6 +1411,16 @@ test('directionOf：gravity 不依赖轴，其余方向仍按坐标系 + 轴拼�
   assert.equal(directionOf('local', 'z'), 'local-z')
   assert.equal(directionOf('global', 'y'), 'global-Y')
   assert.equal(directionOf('local', undefined), undefined)
+})
+
+test('defaultCoordinateFor：面 / 框架荷载默认重力方向，结点与无方向类型保持全局', () => {
+  assert.equal(defaultCoordinateFor('line'), 'gravity')
+  assert.equal(defaultCoordinateFor('surface'), 'gravity')
+  assert.equal(defaultCoordinateFor('nodal'), 'global')
+  assert.equal(defaultCoordinateFor('temperature'), 'global')
+  assert.equal(defaultCoordinateFor('strain'), 'global')
+  assert.equal(defaultCoordinateFor('displacement'), 'global')
+  assert.equal(defaultCoordinateFor('face-pressure'), 'global')
 })
 
 test('面荷载：坐标系可选重力，提交 direction=gravity + 正 q（正值向下）', async () => {
