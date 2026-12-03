@@ -4242,7 +4242,10 @@ function withMaterialAlphaT(doc: ProjectDocument, alphaT: number | undefined): P
  * 种类的能力边界（壳温度支持、壳初应变不支持）分别由派生 / IR 校验兜底，
  * 但文档层**也不能**把面构件的温度荷载误报成非法。
  */
-function docWithSurfaceLoads(loads: readonly unknown[]): ProjectDocument {
+function docWithSurfaceLoads(
+  loads: readonly unknown[],
+  behavior?: 'shell' | 'plate' | 'membrane' | 'none',
+): ProjectDocument {
   const base = baseDocument()
   return imported({
     // 新加的面 / 面截面占 id 3，水位线必须抬到 4（否则会多报 next-id 问题）。
@@ -4264,6 +4267,7 @@ function docWithSurfaceLoads(loads: readonly unknown[]): ProjectDocument {
           [6, 0, 4],
           [0, 0, 4],
         ],
+        ...(behavior === undefined ? {} : { surface: { behavior } }),
       },
     ],
     surfaceSections: [{ id: 3, name: '板 t=150', params: { thickness: 0.15 } }],
@@ -4499,7 +4503,7 @@ test('应变荷载：非 frame / 非有限 / 0 → error（文档层只判字段
   // 面构件上不给应变入口的原因必须落到内核能力边界（不是"暂未实现 UI"）：
   // setElementInitialStrain 只实现到 Frame2D / Frame3D / Truss / Cable。
   assert.match(notFrame?.message ?? '', /setElementInitialStrain/)
-  assert.match(notFrame?.message ?? '', /初应变状态量/)
+  assert.match(notFrame?.message ?? '', /setElementInitialStrain2D/)
 
   const issues = validateProjectIssues(
     docWithLoads([
@@ -4510,6 +4514,85 @@ test('应变荷载：非 frame / 非有限 / 0 → error（文档层只判字段
   )
   assert.ok(issues.some((issue) => issue.code === 'strain-eps0-invalid'))
   assert.ok(issues.some((issue) => issue.code === 'strain-empty'))
+})
+
+test('面应变荷载：壳 / 膜上的 eps 三分量合法（无量纲，壳单元局部轴）', () => {
+  for (const behavior of ['shell', 'membrane'] as const) {
+    const issues = validateProjectIssues(
+      docWithSurfaceLoads([{ kind: 'strain', member: 3, eps: [1e-3, -2e-4, 0] }], behavior),
+      baseRegistries(),
+    )
+    assert.equal(
+      issues.filter((issue) => issue.code.startsWith('strain-')).length,
+      0,
+      `${behavior} 面应接受面应变，实际：${codes(issues).join(', ')}`,
+    )
+  }
+})
+
+test('面应变荷载：纯弯板 / 只导荷面 / 框架目标 / 形态混用 → 各自 error', () => {
+  const plate = validateProjectIssues(
+    docWithSurfaceLoads([{ kind: 'strain', member: 3, eps: [1e-3, 0, 0] }], 'plate'),
+    baseRegistries(),
+  ).find((issue) => issue.code === 'strain-surface-plate-unsupported')
+  assert.equal(plate?.severity, 'error')
+  assert.match(plate?.message ?? '', /膜自由度|纯弯板/)
+
+  const none = validateProjectIssues(
+    docWithSurfaceLoads([{ kind: 'strain', member: 3, eps: [1e-3, 0, 0] }], 'none'),
+    baseRegistries(),
+  ).find((issue) => issue.code === 'strain-surface-none-unsupported')
+  assert.match(none?.message ?? '', /只导荷/)
+
+  // eps 给在框架构件上 → 只接受 surface。
+  const frameTarget = validateProjectIssues(
+    docWithLoads([{ kind: 'strain', member: 1, eps: [1e-3, 0, 0] }]),
+    baseRegistries(),
+  ).find((issue) => issue.code === 'strain-surface-kind-invalid')
+  assert.match(frameTarget?.message ?? '', /surface/)
+
+  // eps0 给在面上 → 只接受 frame（仍走 setElementInitialStrain 能力边界）。
+  const surfaceTarget = validateProjectIssues(
+    docWithSurfaceLoads([{ kind: 'strain', member: 3, eps0: -1e-4 }], 'shell'),
+    baseRegistries(),
+  ).find((issue) => issue.code === 'strain-member-not-frame')
+  assert.match(surfaceTarget?.message ?? '', /setElementInitialStrain2D/)
+
+  // 两种形态同时给出 / 都没给 → 判别式缺失。
+  const conflict = validateProjectIssues(
+    docWithSurfaceLoads([{ kind: 'strain', member: 3, eps0: -1e-4, eps: [1e-3, 0, 0] }]),
+    baseRegistries(),
+  )
+  assert.ok(conflict.some((issue) => issue.code === 'strain-form-conflict'))
+  const missing = validateProjectIssues(
+    docWithSurfaceLoads([{ kind: 'strain', member: 3 }]),
+    baseRegistries(),
+  )
+  assert.ok(missing.some((issue) => issue.code === 'strain-form-missing'))
+})
+
+test('面应变荷载：分量非有限 / 个数不对 / 全零 → error；畸形输入不抛 TypeError', () => {
+  const invalid = validateProjectIssues(
+    docWithSurfaceLoads([
+      { kind: 'strain', member: 3, eps: [Number.NaN, 0, 0] },
+      { kind: 'strain', member: 3, eps: [1e-3, 0] },
+      { kind: 'strain', member: 3, eps: [0, 0, 0] },
+    ]),
+    baseRegistries(),
+  )
+  assert.ok(invalid.some((issue) => issue.code === 'strain-eps-invalid'))
+  assert.ok(invalid.some((issue) => issue.code === 'strain-eps-empty'))
+
+  for (const eps of [null, 'x', 5, { a: 1 }] as const) {
+    const doc = docWithSurfaceLoads([{ kind: 'strain', member: 3, eps }])
+    assert.doesNotThrow(() => validateProjectIssues(doc, baseRegistries()))
+    assert.ok(
+      validateProjectIssues(doc, baseRegistries()).some(
+        (issue) => issue.code === 'strain-eps-invalid',
+      ),
+      `eps=${JSON.stringify(eps)} 必须报问题`,
+    )
+  }
 })
 
 test('应变与外力混用 → warning（pattern 级与跨样式 case 级各一条）', () => {

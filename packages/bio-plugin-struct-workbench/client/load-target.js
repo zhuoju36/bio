@@ -108,9 +108,9 @@ export function loadApplyTitle(type) {
  *    后者内核 `NOT_IMPLEMENTED`，给了入口也只会派生失败；
  *  - 框架荷载 / 强制节点位移：框架
  *    （强制位移只碰 frame 端点的全局平动 / 转动自由度，壳的角点自由度语义不同）；
- *  - 应变荷载：**只有框架**。内核 `setElementInitialStrain` 只对 Frame2D / Frame3D /
- *    Truss / Cable 实现，壳没有初应变状态量——所以面构件上不给应变入口，
- *    而不是给一个点了就报错的按钮；
+ *  - 应变荷载：框架（标量 `eps0`）与壳 / 膜面（面内三分量 `eps`，内核
+ *    `setElementInitialStrain2D`）。**纯弯板**（`behavior: 'plate'`，没有膜自由度）
+ *    与**只导荷面**（`none`，不派生单元）除外：给了入口也只会派生 / 内核报错；
  *  - 节点荷载：框架与面（锚在构件端点；面取 `points[0]` / `points[last]`）。
  * 体块（P5.1 起派生 hex8 / tet4）的节点荷载入口暂不开放：本次 UI 只做体块的
  * 查看与结果，创建 / 编辑与荷载入口归 P5.1b / P6。载入的文档里已有的体块
@@ -152,10 +152,16 @@ export function memberAcceptsLoad(kind, type, member) {
     // 交给派生层在拿到真实构件后显式拒绝。
     return true
   }
-  // 应变荷载仍只接受框架：内核 `setElementInitialStrain` 只对 Frame2D / Frame3D /
-  // Truss / Cable 实现，壳 / 板 / 膜 / 实体都没有初应变状态量。面构件上不给
-  // 应变入口（UI 会置灰并说明），而不是让用户点了再看到派生失败。
-  if (type === 'line' || type === 'strain' || type === 'displacement') {
+  // 应变荷载两种形态：框架收标量 eps0；壳 / 膜收面内三分量 eps。纯弯板没有
+  // 膜自由度（内核 setElementInitialStrain2D 显式拒绝），只导荷面不派生单元，
+  // 都不提供入口——UI 会置灰并说明，而不是让用户点了再看到派生失败。
+  if (type === 'strain') {
+    if (isFrameKind(kind)) return true
+    if (!isSurfaceKind(kind)) return false
+    const behavior = member?.surface?.behavior
+    return behavior !== 'plate' && behavior !== 'none'
+  }
+  if (type === 'line' || type === 'displacement') {
     return isFrameKind(kind)
   }
   return isFrameKind(kind) || isSurfaceKind(kind)

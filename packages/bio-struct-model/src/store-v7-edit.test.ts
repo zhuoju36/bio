@@ -186,6 +186,86 @@ test('荷载 v7：结点荷载锚 joint（翻译成 member-end 复用既有守�
   assert.equal(store.patternsV7()[0]?.loads.length, 0)
 })
 
+test('荷载 v7：面应变 eps 可写 / 回填，纯弯板与框架目标显式拒绝', () => {
+  const surfaceDoc: Partial<ProjectDocumentV7> = {
+    nextId: 3,
+    nextJointId: 5,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [4, 3, 0] },
+      { id: 4, coords: [0, 3, 0] },
+    ],
+    members: [
+      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 1, materialId: 1 },
+      { id: 2, kind: 'surface', joints: [1, 2, 3, 4], sectionId: 2, materialId: 1 },
+    ],
+    surfaceSections: [{ id: 2, name: '板 t=200', params: { thickness: 0.2 } }],
+    patterns: [{ id: 1, name: 'DL', kind: 'dead', loads: [] }],
+  }
+  const store = harness(surfaceDoc)
+  const index = store.addLoadV7(1, {
+    kind: 'strain',
+    member: 2,
+    eps: [1e-3, -2e-4, 5e-5],
+  })
+  assert.equal(index, 0)
+  assert.deepEqual(store.patternsV7()[0]?.loads[0], {
+    kind: 'strain',
+    member: 2,
+    eps: [1e-3, -2e-4, 5e-5],
+  })
+  store.updateLoadV7(1, 0, { kind: 'strain', member: 2, eps: [0, 1e-3, 0] })
+  assert.deepEqual(store.patternsV7()[0]?.loads[0], {
+    kind: 'strain',
+    member: 2,
+    eps: [0, 1e-3, 0],
+  })
+  // 框架目标只收标量 eps0；面目标只收 eps。
+  assert.throws(
+    () => store.addLoadV7(1, { kind: 'strain', member: 1, eps: [1e-3, 0, 0] }),
+    /只能施加在面构件/,
+  )
+  assert.throws(
+    () => store.addLoadV7(1, { kind: 'strain', member: 2, eps0: -1e-4 }),
+    /标量 eps0 只能施加在框架构件/,
+  )
+  // 三分量全 0 / 个数不对都在入口拒绝。
+  assert.throws(
+    () => store.addLoadV7(1, { kind: 'strain', member: 2, eps: [0, 0, 0] }),
+    /全是 0/,
+  )
+  assert.throws(
+    () =>
+      store.addLoadV7(1, {
+        kind: 'strain',
+        member: 2,
+        eps: [1e-3, 0] as unknown as readonly [number, number, number],
+      }),
+    /3 个分量/,
+  )
+
+  // 纯弯板：没有膜自由度，入口拒绝。
+  const plateStore = harness({
+    ...surfaceDoc,
+    members: [
+      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 1, materialId: 1 },
+      {
+        id: 2,
+        kind: 'surface',
+        joints: [1, 2, 3, 4],
+        sectionId: 2,
+        materialId: 1,
+        surface: { behavior: 'plate' },
+      },
+    ],
+  })
+  assert.throws(
+    () => plateStore.addLoadV7(1, { kind: 'strain', member: 2, eps: [1e-3, 0, 0] }),
+    /纯弯板/,
+  )
+})
+
 test('编组 v7：jointIds 去重升序；悬空结点 / resolved 组带 jointIds 拒绝', () => {
   const store = harness({ nextId: 3 })
   const id = store.addGroupV7({

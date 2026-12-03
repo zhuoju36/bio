@@ -2177,6 +2177,14 @@ function loadValueText(load) {
       return parts.join(' · ')
     }
     case 'strain':
+      // 两种形态：面内三分量（eps 数组）或杆系标量（eps0）。
+      if (Array.isArray(load.eps)) {
+        return t('workbench.properties.loads.strain-surface', {
+          ex: formatNumber(load.eps[0]),
+          ey: formatNumber(load.eps[1]),
+          gxy: formatNumber(load.eps[2]),
+        })
+      }
       return t('workbench.properties.loads.strain', {
         value: formatNumber(load.eps0),
       })

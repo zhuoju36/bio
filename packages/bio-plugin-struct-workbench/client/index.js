@@ -546,7 +546,8 @@ const loadApplyIcon = (body) =>
  *
  * 温度按钮**也接受面构件**（P16）：选中壳 / 板 / 膜时它同样可用，目标解析把
  * 面放进 `surfaceIds`。命令仍归在框架组只是因为组标签描述的是"主荷载"位置；
- * 应变按钮则只对框架可用——壳的初应变内核未实现，按钮会置灰并给出原因
+ * 应变按钮**也接受壳 / 膜面**（P19，面内三分量 eps，内核
+ * `setElementInitialStrain2D`）；纯弯板与只导荷面仍置灰并给出原因
  * （见 `noCompatibleSelectionText` 的 strain 文案），不做"点了就报错"的假入口。
  *
  * 分组顺序由**组内最小 order** 决定（ribbon 的 `orderedGroups`）：节点 20 <

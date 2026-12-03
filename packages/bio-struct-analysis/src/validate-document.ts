@@ -112,6 +112,7 @@ import type {
   FrameSectionDef,
   SurfaceSectionDef,
   StrainLoad,
+  SurfaceStrainLoad,
   Support,
   TemperatureLoad,
   DisplacementLoad,
@@ -1420,9 +1421,19 @@ function checkLoads(
 /**
  * 单条**应变荷载**的字段校验（文档层）。
  *
+ * 应变荷载有两种形态，共用 `kind: 'strain'`、**二选一**：
+ *  - frame 标量：`{ kind: 'strain', member, eps0 }`（沿杆长均匀，无应力应变）；
+ *  - 面 / 壳三分量：`{ kind: 'strain', member, eps: [εx, εy, γxy] }`
+ *    （膜内初始应变，分量在**壳单元局部轴**、无量纲）。
+ *
  * 只判断"字段本身是否可解释"：
- *  - 目标构件存在，且种类是框架（`frame`）——初应变只有杆系单元有状态量；
- *  - `eps0` 是有限数且非零（0 不产生任何作用）。
+ *  - 目标构件存在；`eps0` 只能给框架（`frame`），`eps` 只能给面（`surface`）；
+ *  - 面形态的目标不能是"只导荷面"（不派生单元）或**纯弯板**（`behavior: 'plate'`，
+ *    没有膜自由度，内核 `setElementInitialStrain2D` 显式拒绝）；壳 / 纯膜都支持；
+ *  - 数值必须是有限数且至少一个非零（0 不产生任何作用）。
+ *
+ * 两种形态同时给出 / 都没给都是 error：判别式只有这两个字段，缺一个就无法
+ * 判断"这条荷载施加的是什么"，不能靠猜（猜错会让预应力变成另一类作用）。
  *
  * "这个单元类型 / 分析类型能不能算"（共旋 / 塑性铰 / 非线性 / 阶段）留给派生层
  * 与 IR 校验：那需要派生规则与求解路径，文档层没有这个上下文。
@@ -1433,14 +1444,40 @@ function checkLoads(
  * 单元判重：同一工况同一单元两条 → 显式失败（内核是覆盖语义）。
  */
 function checkStrainLoad(
-  load: StrainLoad,
+  load: StrainLoad | SurfaceStrainLoad,
   owner: string,
   memberIds: ReadonlySet<number>,
   memberById: ReadonlyMap<number, DocumentMember>,
   subject: number,
   add: AddIssue,
 ): void {
+  // 运行时可能来自手改 JSON：用记录访问，缺字段 / null 也走"报问题并继续"，
+  // 不靠类型断言（断言在坏数据上会读出 undefined 再当场抛 TypeError）。
+  const raw = load as unknown as Record<string, unknown>
+  const hasEps0 = raw['eps0'] !== undefined
+  const hasEps = raw['eps'] !== undefined
   const memberLabel = `构件 ${formatScalar(load.member)}`
+
+  if (hasEps0 && hasEps) {
+    add(
+      'strain-form-conflict',
+      `${owner} 的${memberLabel}应变荷载同时给了 eps0 与 eps：两种形态互斥` +
+        '（eps0 = 杆系标量、eps = 面内三分量），同时存在时无法判断该施加哪一种。' +
+        '请只保留一种：梁 / 柱用 eps0，壳 / 板 / 膜用 eps。',
+      'error',
+      subject,
+    )
+  } else if (!hasEps0 && !hasEps) {
+    add(
+      'strain-form-missing',
+      `${owner} 的${memberLabel}应变荷载既没有 eps0 也没有 eps：` +
+        '梁 / 柱的均匀初始应变请给 eps0（无量纲标量），' +
+        '壳 / 板 / 膜的面内初始应变请给 eps = [εx, εy, γxy]（无量纲，壳单元局部轴）。',
+      'error',
+      subject,
+    )
+  }
+
   if (!memberIds.has(load.member)) {
     add(
       'load-member-missing',
@@ -1449,35 +1486,128 @@ function checkStrainLoad(
       'error',
       subject,
     )
-  } else {
+  } else if (hasEps) {
+    checkSurfaceStrainTarget(load, owner, memberLabel, memberById, subject, add)
+  } else if (hasEps0) {
     const member = memberById.get(load.member)
     if (member !== undefined && member.kind !== 'frame') {
       add(
         'strain-member-not-frame',
-        `${owner} 的${memberLabel}应变荷载只能施加在框架构件（frame）上，` +
+        `${owner} 的${memberLabel}应变荷载给了标量 eps0，只能施加在框架构件（frame）上，` +
           `该构件是 ${formatScalar(member.kind)}：内核 setElementInitialStrain 只对 ` +
-          'Frame2D / Frame3D / Truss / Cable 实现，壳 / Link / 实体没有初应变状态量。' +
-          '请改选一根梁 / 柱。',
+          'Frame2D / Frame3D / Truss / Cable 实现；壳 / 板 / 膜的初始应变要用三分量 ' +
+          'eps（setElementInitialStrain2D）。请改选一根梁 / 柱，或改用 eps。',
         'error',
         subject,
       )
     }
   }
 
-  const eps0 = load.eps0
-  if (!isFiniteNumber(eps0)) {
+  if (hasEps) {
+    checkSurfaceStrainComponents(raw['eps'], owner, memberLabel, subject, add)
+  } else if (hasEps0) {
+    const eps0 = raw['eps0']
+    if (!isFiniteNumber(eps0)) {
+      add(
+        'strain-eps0-invalid',
+        `${owner} 的${memberLabel}应变荷载 eps0=${describeValue(eps0)} 必须是有限数值（无量纲）；` +
+          'NaN / Infinity 会一路流进求解，让整条工况结果变成 NaN。',
+        'error',
+        subject,
+      )
+    } else if (eps0 === 0) {
+      add(
+        'strain-empty',
+        `${owner} 的${memberLabel}应变荷载 eps0 是 0：这条荷载不产生任何约束应变，` +
+          '却会以"已施加"的身份进入模型。请给出非零应变（负值 = 预张），或删除该条荷载。',
+        'error',
+        subject,
+      )
+    }
+  }
+}
+
+/** 面形态应变荷载（`eps`）的目标构件判定：只接受真正的膜 / 壳面。 */
+function checkSurfaceStrainTarget(
+  load: StrainLoad | SurfaceStrainLoad,
+  owner: string,
+  memberLabel: string,
+  memberById: ReadonlyMap<number, DocumentMember>,
+  subject: number,
+  add: AddIssue,
+): void {
+  const member = memberById.get(load.member)
+  if (member === undefined || !isSurfaceKind(member.kind)) {
     add(
-      'strain-eps0-invalid',
-      `${owner} 的${memberLabel}应变荷载 eps0=${describeValue(eps0)} 必须是有限数值（无量纲）；` +
-        'NaN / Infinity 会一路流进求解，让整条工况结果变成 NaN。',
+      'strain-surface-kind-invalid',
+      `${owner} 的${memberLabel}应变荷载给了 eps（面内三分量），只能施加在面构件（surface）上，` +
+        `该构件是 ${formatScalar(member?.kind)}：面内初始应变作用在壳 / 膜的膜自由度上，` +
+        '梁 / 柱 / 体块没有这种状态量。请改选一块壳 / 板 / 膜，或对梁 / 柱改用 eps0。',
       'error',
       subject,
     )
-  } else if (eps0 === 0) {
+    return
+  }
+  const behavior = surfaceBehaviorOf(member)
+  if (behavior === 'plate') {
     add(
-      'strain-empty',
-      `${owner} 的${memberLabel}应变荷载 eps0 是 0：这条荷载不产生任何约束应变，` +
-        '却会以"已施加"的身份进入模型。请给出非零应变（负值 = 预张），或删除该条荷载。',
+      'strain-surface-plate-unsupported',
+      `${owner} 的${memberLabel}应变荷载的目标是纯弯板（surface.behavior = plate，` +
+        '派生为 plate4 / plate3）：纯弯板**没有膜自由度**，内核 setElementInitialStrain2D ' +
+        '对它显式拒绝。请把该面的刚度行为改成 shell（壳）或 membrane（纯膜），' +
+        '或对别的构件施加应变。',
+      'error',
+      subject,
+    )
+    return
+  }
+  if (behavior === 'none') {
+    add(
+      'strain-surface-none-unsupported',
+      `${owner} 的${memberLabel}应变荷载的目标是只导荷面（surface.behavior = none）：` +
+        '它不派生任何单元，面内初始应变没有承载它的单元。' +
+        '请把该面改成 shell / membrane，或从该工况删除这条应变。',
+      'error',
+      subject,
+    )
+  }
+}
+
+/** 面形态应变荷载的分量判定：恰好 3 个有限数、至少一个非零。 */
+function checkSurfaceStrainComponents(
+  eps: unknown,
+  owner: string,
+  memberLabel: string,
+  subject: number,
+  add: AddIssue,
+): void {
+  if (!Array.isArray(eps) || eps.length !== 3) {
+    add(
+      'strain-eps-invalid',
+      `${owner} 的${memberLabel}应变荷载 eps=${describeValue(eps)} 必须是 3 个分量 ` +
+        '[εx, εy, γxy]（无量纲，壳单元局部轴）；' +
+        '少给分量会让某个方向静默取 0，多给的分量不会被读取。',
+      'error',
+      subject,
+    )
+    return
+  }
+  const badIndex = eps.findIndex((value) => !isFiniteNumber(value))
+  if (badIndex >= 0) {
+    add(
+      'strain-eps-invalid',
+      `${owner} 的${memberLabel}应变荷载 eps 第 ${badIndex + 1} 个分量=${describeValue(eps[badIndex])} ` +
+        '必须是有限数值（无量纲）；NaN / Infinity 会让整条工况结果变成 NaN。',
+      'error',
+      subject,
+    )
+    return
+  }
+  if (eps.every((value) => value === 0)) {
+    add(
+      'strain-eps-empty',
+      `${owner} 的${memberLabel}应变荷载 eps 三个分量全是 0：这条荷载不产生任何约束应变，` +
+        '却会以"已施加"的身份进入模型。请给出非零分量，或删除该条荷载。',
       'error',
       subject,
     )

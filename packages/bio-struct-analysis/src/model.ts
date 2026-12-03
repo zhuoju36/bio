@@ -603,6 +603,23 @@ export const TEMPERATURE_ELEMENT_TYPES = [
 export const INITIAL_STRAIN_ELEMENT_TYPES = ['frame3d'] as const
 
 /**
+ * 内核**面内初始应变**（`setElementInitialStrain2D`）支持的单元类型。
+ *
+ * 内核实现：完整壳 `Shell4` / `Shell3`（膜 + 弯）与纯膜 `Membrane4` /
+ * `Membrane3`；**纯弯板** `Plate4` / `Plate3` 没有膜自由度，显式
+ * `INVALID_MODEL`（消息点名"纯弯板"）。共旋壳 / 膜没有本入口。
+ *
+ * 与 {@link INITIAL_STRAIN_ELEMENT_TYPES} 分开：标量 `eps0` 只对杆系，
+ * 面内三分量只对壳 / 膜——把两者合表会让壳收到 `eps0`、杆收到三分量。
+ */
+export const INITIAL_STRAIN_2D_ELEMENT_TYPES = [
+  'shell4',
+  'shell3',
+  'membrane4',
+  'membrane3',
+] as const
+
+/**
  * 单元**温度荷载**：均匀升温 + 温度梯度 + 线膨胀系数。
  *
  * ## 温度不是外力
@@ -679,6 +696,38 @@ export interface ElementInitialStrain {
    * `ε0 > 0` = 预压；两端固定、`u = 0` 时 `N = −E·A·ε0`。
    */
   readonly eps0: number
+}
+
+/**
+ * 壳 / 膜单元的**面内（膜）初始应变**（无应力应变，等效面内预应力）。
+ *
+ * ## 分量与坐标系
+ *
+ * `ex / ey / gxy` 是**单元局部轴**下的量（与 {@link ElementLoad.components} 的
+ * 壳面内牵引 `q1/q2` 同一套 `e1/e2`）：`ex` 沿局部 `e1`、`ey` 沿局部 `e2`、
+ * `gxy` 是工程剪应变，全部无量纲。适配层原样传给内核
+ * `setElementInitialStrain2D(element, ex, ey, gxy)`，**不做旋转**。
+ *
+ * ## 为什么与 {@link ElementInitialStrain} 并列而不是复用一个字段
+ *
+ * 杆系的 `eps0` 是沿杆长的单轴应变；面内初始应变是三分量张量。把它们合成一个
+ * 可变长度字段会让"单轴 / 面内"的判别散落在每个调用点，量纲与局部轴定义也说不清。
+ *
+ * ## 缩放与合并
+ *
+ * - 工况对样式的参与系数已经乘进三个分量；
+ * - 同一工况同一单元**只能有一条**（内核入口是覆盖语义）；
+ * - 只对 {@link INITIAL_STRAIN_2D_ELEMENT_TYPES} 生效；纯弯板 / 共旋壳 /
+ *   杆系 / 实体（实体的初应变归 P5.2）由 IR 校验显式拒绝。
+ */
+export interface ElementInitialStrain2D {
+  readonly element: number
+  /** 局部 `e1` 方向的面内初始应变（无量纲）。 */
+  readonly ex: number
+  /** 局部 `e2` 方向的面内初始应变（无量纲）。 */
+  readonly ey: number
+  /** 局部 `e1`–`e2` 的**工程剪应变**（无量纲）。 */
+  readonly gxy: number
 }
 
 /**
@@ -780,6 +829,17 @@ export interface LoadCase {
    * （不是"施加了 0 应变"）。
    */
   readonly initialStrainLoads?: readonly ElementInitialStrain[]
+  /**
+   * 单元**面内初始应变**（壳 / 膜的等效面内预应力）。
+   *
+   * 与 {@link initialStrainLoads} 并列：标量 `eps0` 只给杆系单元，面内三分量
+   * 只给壳 / 膜（{@link INITIAL_STRAIN_2D_ELEMENT_TYPES}），两条路互不覆盖。
+   * 与 {@link temperatureLoads} 也独立累加（内核把温度自由应变与 ε0 相加）。
+   *
+   * 空数组/缺省 = 没有面内初始应变；求解器**不调用**
+   * `setElementInitialStrain2D`（不是"施加了 0 应变"）。
+   */
+  readonly initialStrain2DLoads?: readonly ElementInitialStrain2D[]
   /**
    * 工况级**强制节点位移**（指定位移 / 支座移动）。
    *

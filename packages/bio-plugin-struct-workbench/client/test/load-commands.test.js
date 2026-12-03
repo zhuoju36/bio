@@ -746,14 +746,12 @@ test('命令的 enabled 由当前选择决定：无选择 / 不兼容 → 禁用
     false,
     '选中面时框架荷载禁用',
   )
-  // P16：温度接受面构件（壳 / 板 / 膜）——按钮可用；应变仍只到 frame3d，
-  // 置灰并说明内核限制（不做点了才报错的入口）。
+  // P16/P19：温度接受面构件（壳 / 板 / 膜）；应变也接受壳 / 膜面（面内三分量，
+  // 内核 setElementInitialStrain2D），纯弯板与只导荷面仍不算目标。
   const temperature = surface.find((command) => command.id === 'struct.load.apply.temperature')
   assert.equal(temperature.enabled(), true, '选中面时温度荷载可用')
   const strain = surface.find((command) => command.id === 'struct.load.apply.strain')
-  assert.equal(strain.enabled(), false, '选中面时应变荷载禁用')
-  assert.match(strain.disabledReason(), /frame3d/)
-  assert.match(strain.disabledReason(), /setElementInitialStrain/)
+  assert.equal(strain.enabled(), true, '选中壳 / 膜面时应变荷载可用')
 })
 
 test('锁定态：八条施加命令都零请求、不打开对话框、给可读提示', () => {
