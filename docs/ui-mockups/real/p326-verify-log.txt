@@ -1,8 +1,8 @@
-演示服务 PID=1439381（端口 5480，数据 /tmp/p326-acc-data）
+演示服务 PID=1728212（端口 5480，数据 /tmp/p326-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5480
 演示服务已启动：http://127.0.0.1:5480/
 PASS 演示服务启动（BIO_PROFILE=struct）
-PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
+PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
 PASS portal-frame 工作区打开（结构 + 工作台 + 钢结构客户端装配完成）
 PASS P326-01 基础 6 包 grep 无 steel-design import
 PASS P326-01 钢插件注册了 steel-utilization provider：[{"id":"steel-utilization","label":"钢结构 D/C 利用率","unit":"D/C"},{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
@@ -12,7 +12,7 @@ PASS P326-02 P333 基础结果页不再生成跨包「结果云图」命令
 PASS P326-02 结果页不再有「结果云图」组：变形与模态 / 内力 / 应力 / 框架应力 / 输出 / 工况
 PASS P326-02 云图入口只保留在「钢结构」Ribbon
 ▶ 打开 steel-frame 夹具
-PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
+PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
 PASS P326-03 未验算时钢 Ribbon 云图禁用
 PASS P326-03 禁用原因=请先运行验算
 ▶ 未验算态检查完成
@@ -23,7 +23,7 @@ PASS P326-03 无结果时不显示色条
 PASS P326-03 无结果时构件保持默认色（不拿旧值/中性色冒充云图）
 ▶ 开始真机求解
 ▶ 求解完成，开始钢验算
-PASS 钢结构运行验算 200：{"ok":true,"result":{"documentGuid":"3Jgy3XLBn5YAzfPj8C8Ed7","inputHash":"25c9c6ee","generatedAt":"2026-12-02T10:39:32.812Z","preferences":{"codeVersion":"GB 50
+PASS 钢结构运行验算 200：{"ok":true,"result":{"documentGuid":"01vsmXCkHE4gY1TAiIZh3M","inputHash":"25c9c6ee","generatedAt":"2026-12-02T23:56:29.744Z","preferences":{"codeVersion":"GB 50
 ▶ 钢验算完成，等待 provider 数据到达视口
 PASS P326-04 真机钢验算给出最大 D/C：0.8672043268061204
 ▶ 求解后工作台已自动切到变形视图，重新点「结果云图」
@@ -68,39 +68,39 @@ PASS P337-06 恢复的是类型色而非云图色
 PASS P326-06 退出云图后色条消失
 PASS P326-07 读到钢材料定义
 PASS P326-07 改材料 E（改变求解输入哈希）：{"kind":"material","action":"update","id":1}
-PASS P326-07 第二次真机求解 200：{"workspaceId":"steel-frame","origin":"fixture","document":{"formatVersion":6,"guid":"3Jgy3XLBn5YAzfPj8C8Ed7","name":"钢结构门式刚架"},"dofs":6,"nodes":[{"id":1,"coord
+PASS P326-07 第二次真机求解 200：{"workspaceId":"steel-frame","origin":"fixture","document":{"formatVersion":6,"guid":"01vsmXCkHE4gY1TAiIZh3M","name":"钢结构门式刚架"},"dofs":6,"nodes":[{"id":1,"coord
 PASS P326-07 输入哈希真的变了：25c9c6ee → 3adb58dc
 PASS P326-07 服务端把旧钢结果判为过期
 PASS P326-07 resultStale = true
-PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
+PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
 PASS P326-07 过期态钢 Ribbon 云图禁用
 PASS P326-07 禁用原因=结果已过期
 PASS P326-07 过期后不再有可着色构件：0
 PASS P326-07 过期态给出可读提示：钢结构 D/C 云图：暂无可用结果。请先在「钢结构」页点「运行验算」（结果必须对应当前求解）。
 PASS P326-07 过期态不显示旧色条
 PASS P326-07 过期后不拿旧 D/C 着色（顶点色恢复默认）
-PASS 钢结构运行验算 200：{"ok":true,"result":{"documentGuid":"3Jgy3XLBn5YAzfPj8C8Ed7","inputHash":"3adb58dc","generatedAt":"2026-12-02T10:39:42.287Z","preferences":{"codeVersion":"GB 50
+PASS 钢结构运行验算 200：{"ok":true,"result":{"documentGuid":"01vsmXCkHE4gY1TAiIZh3M","inputHash":"3adb58dc","generatedAt":"2026-12-02T23:56:43.283Z","preferences":{"codeVersion":"GB 50
 ▶ 重新验算完成，等待云图恢复
 PASS P326-07 重新运行验算后云图恢复 3 根
 PASS P326-07 恢复后色条回来
-PASS P326-08 禁用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS P326-08 禁用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS P326-08 禁用后 /api/steel 503（无残留路由）
-PASS P326-08 禁用后 Ribbon 无「钢结构」残留：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果
-PASS P326-08 禁用后 provider 从基础注册表注销：[{"id":"concrete.dc","label":"混凝土 D/C","unit":"D/C"}]
+PASS P326-08 禁用后 Ribbon 无「钢结构」残留：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果
+PASS P326-08 禁用后 provider 从基础注册表注销：[]
 PASS P326-08 禁用后基础结果页无残留云图命令
 PASS P326-08 P333 后混凝土也不在结果页注册云图命令
 PASS P326-08 禁用钢后基础结果页仍无「结果云图」组：变形与模态 / 内力 / 应力 / 框架应力 / 输出 / 工况
 PASS P326-08 禁用后基础视口正常挂载
-PASS P326-08 重新启用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
+PASS P326-08 重新启用钢插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI
 PASS P326-08 插件重新启用
-PASS P326-09 生成 20×20 轴网大模型：{"document":{"formatVersion":6,"guid":"1BLu4gzWbBUvB9_2$Ow2mk","name":"新工程","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId":2128,"m
+PASS P326-09 生成 20×20 轴网大模型：{"document":{"formatVersion":6,"guid":"1$tdMdLCv7jhh_a3ry$jxn","name":"新工程","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId":2128,"m
 PASS P326-09 框架构件 ≥1000（性能目标）：1281
 PASS P326-09 打开大模型（strict）
-PASS P326-09 大模型求解 200：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"1BLu4gzWbBUvB9_2$Ow2mk","name":
-PASS P326-09 大模型运行验算 200：{"ok":true,"result":{"documentGuid":"1BLu4gzWbBUvB9_2$Ow2mk","inputHash":"2f681dba","generatedAt":"2026-12-02T10:39:49.968Z","preferences":{"codeVersion":"GB 50
+PASS P326-09 大模型求解 200：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"1$tdMdLCv7jhh_a3ry$jxn","name":
+PASS P326-09 大模型运行验算 200：{"ok":true,"result":{"documentGuid":"1$tdMdLCv7jhh_a3ry$jxn","inputHash":"2f681dba","generatedAt":"2026-12-02T23:57:04.560Z","preferences":{"codeVersion":"GB 50
 PASS P326-09 验算覆盖 ≥1000 根钢构件：1281
-PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 视图 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 钢结构
-PASS P326-09 大模型云图在 8 s 内出来：17 ms
+PASS 钢结构插件加载完成（钢结构页签存在）：文件 / 视图 / 建模 / 定义 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构
+PASS P326-09 大模型云图在 8 s 内出来：57 ms
 PASS P326-09 云图覆盖 ≥1000 根构件：1281
 PASS P326-09 1000+ 构件仍只有 1 个线框批次（复用 batch）：1
 PASS P326-09 线框批次含 ≥1000 段构件：1281
