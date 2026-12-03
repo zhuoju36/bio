@@ -25,6 +25,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { DocumentSession } from './current-document.ts'
 import { buildStateResponse } from './state.ts'
 import { saveWorkspaceDocument } from './workspace-save.ts'
+import { projectV6 } from './test-support.ts'
 import { WorkspaceFilesError, listWorkspaceDirectory } from './workspace-files.ts'
 import {
   DEFAULT_ROOT_ID,
@@ -626,9 +627,8 @@ test('跨根创建 / 打开 / 保存：id 带根前缀，写回只影响所在�
 
     // 保存写回 work 根；default 根下同名文件不受影响。
     const session = new DocumentSession()
-    // 保存路径本阶段仍写 v6（编辑端点未切）：工作台出口 document() 返回 v6 视图。
-    // 这里用同一份 v7 文档的 v6 快照模拟那个出口，而不是把 v7 直接写盘。
-    const saveDocument = StructModelStore.from(state.projectDocument).snapshot()
+    // 保存路径本阶段仍写 v6：仓库内部是 v7，保存前取 v6 只读投影模拟工作台出口。
+    const saveDocument = projectV6(StructModelStore.from(state.projectDocument))
     session.recordOpen(undefined, saveDocument, 'work:跨根项目')
     const outcome = saveWorkspaceDocument({
       root: resolver,

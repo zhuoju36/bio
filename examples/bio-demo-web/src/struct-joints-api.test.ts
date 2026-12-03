@@ -4,7 +4,6 @@
  * 端点只做 HTTP 适配（读 body / 调纯函数）；这里直接调纯函数，钉住的是：
  *  - 请求体形状（`coords` / `joints`）与**joint id 身份**，不是坐标；
  *  - 错误码可操作（悬空结点 / 仍有引用 → 409 + 引用清单）；
- *  - 编辑一次**不整份换算**（`v6EditConversionCount` 增量为 0）；
  *  - 响应把创建出的 joints 带回，客户端下一次移动不必按坐标猜身份。
  */
 import assert from 'node:assert/strict'
@@ -13,7 +12,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
-import { StructModelStore, v6EditConversionCount } from '@building-in-one/bio-struct-model'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
   jointMoveRequest,
@@ -25,6 +24,7 @@ import {
   membersRequest,
 } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
+import { pointsOf, projectV6 } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -85,7 +85,7 @@ function sharedJointDocument(): ProjectDocument {
 function createHarness(): { readonly service: StructEditService; readonly store: StructModelStore } {
   const store = StructModelStore.from(sharedJointDocument())
   const service: StructEditService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
@@ -96,7 +96,6 @@ function createHarness(): { readonly service: StructEditService; readonly store:
 
 test('POST joints：批量建点返回 id；1 µm 内复用、snap:false 强制新建', () => {
   const { service, store } = createHarness()
-  const conversions = v6EditConversionCount()
   const result = jointsCreateRequest(service, {
     coords: [
       [0.0000002, 0, 0],
@@ -118,7 +117,6 @@ test('POST joints：批量建点返回 id；1 µm 内复用、snap:false 强制�
   assert.equal(forced.ok, true)
   if (!forced.ok) return
   assert.notEqual(forced.joints[0]?.id, 1, 'snap:false 不使用已有坐标的身份')
-  assert.equal(v6EditConversionCount() - conversions, 0, '建点不做整份 v6→v7 换算')
 })
 
 test('POST joints：坏请求一次列全（空数组 / 非三元坐标）', () => {
@@ -147,11 +145,11 @@ test('PATCH joints/:id：按 id 移动，引用它的构件端点跟着走；未
   const result = jointMoveRequest(service, 2, { coords: [8, 0, 0] })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   assert.deepEqual(store.getJoint(2)?.coords, [8, 0, 0])
-  assert.deepEqual(store.get(1)?.points, [
+  assert.deepEqual(pointsOf(store, 1), [
     [0, 0, 0],
     [8, 0, 0],
   ])
-  assert.deepEqual(store.get(2)?.points, [
+  assert.deepEqual(pointsOf(store, 2), [
     [8, 0, 0],
     [6, 0, 3],
   ], '共享该 joint 的另一根构件同样跟随')
@@ -260,7 +258,6 @@ test('GET joints：返回坐标与引用数（用于"移动前先查身份"）',
 
 test('create：只给 joints → 按身份建构件，响应带 member + joints，0 次整份换算', () => {
   const { service, store } = createHarness()
-  const conversions = v6EditConversionCount()
   const result = membersRequest(service, {
     action: 'create',
     member: { kind: 'frame', joints: [1, 3], sectionId: 1, materialId: 1 },
@@ -274,14 +271,13 @@ test('create：只给 joints → 按身份建构件，响应带 member + joints�
     result.joints?.map((joint) => joint.id),
     [1, 3],
   )
-  assert.equal(v6EditConversionCount() - conversions, 0)
   assert.equal(store.undo(), true)
   assert.equal(store.memberV7(id), undefined)
 })
 
 test('create：joints 里有悬空 id → 逐项点名，文档不动', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const result = membersRequest(service, {
     action: 'create',
     member: { kind: 'frame', joints: [1, 99], sectionId: 1, materialId: 1 },
@@ -290,12 +286,12 @@ test('create：joints 里有悬空 id → 逐项点名，文档不动', () => {
   if (result.ok) return
   assert.equal(result.issues[0]?.code, 'member-joint-missing')
   assert.equal(result.issues[0]?.field, 'member.joints[1]')
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
-test('create：仍接受 points 作为绘图捷径，但响应带回真实 joint id', () => {
+test('create：points 绘图捷径已删除 → 4xx 并指向 joints 入口', () => {
   const { service, store } = createHarness()
-  const conversions = v6EditConversionCount()
+  const before = projectV6(store)
   const result = membersRequest(service, {
     action: 'create',
     member: {
@@ -308,19 +304,11 @@ test('create：仍接受 points 作为绘图捷径，但响应带回真实 joint
       materialId: 1,
     },
   })
-  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  if (!result.ok) return
-  const id = result.id ?? 0
-  const joints = store.memberJoints(id) ?? []
-  assert.equal(joints.length, 2)
-  assert.deepEqual(
-    result.joints?.map((joint) => joint.id),
-    joints,
-    '响应里的 joints 与文档里的构件拓扑一致',
-  )
-  // 端点 (0,0,0) 落在既有 joint 1 上：复用身份，不新建重复结点。
-  assert.equal(joints[0], 1)
-  assert.equal(v6EditConversionCount() - conversions, 0, 'points 创建也直接写 v7')
+  assert.equal(result.ok, false, 'v7 硬切后 points 必须被拒绝')
+  if (result.ok) return
+  assert.equal(result.issues[0]?.code, 'legacy-v6-edit-removed')
+  assert.match(result.issues[0]?.message ?? '', /joints/)
+  assert.deepEqual(projectV6(store), before, '被拒请求不得写文档')
 })
 
 test('update：拒绝 points / corners / vertices（改按 joints 引用），错误码可操作', () => {
@@ -345,7 +333,6 @@ test('update：只给 joints + 属性 → joint 身份保持，属性与几何�
   assert.equal(created.ok, true)
   if (!created.ok) return
   const newJoint = created.joints[0]?.id ?? 0
-  const conversions = v6EditConversionCount()
   const result = membersRequest(service, {
     action: 'update',
     id: 1,
@@ -356,13 +343,12 @@ test('update：只给 joints + 属性 → joint 身份保持，属性与几何�
   assert.deepEqual(store.memberJoints(1), [1, newJoint])
   assert.equal(store.memberV7(1)?.name, '斜梁')
   assert.equal(store.memberV7(1)?.beta, 0.1)
-  assert.equal(v6EditConversionCount() - conversions, 0)
   assert.deepEqual(result.member?.joints, [1, newJoint])
 })
 
 test('update：joints 个数不对 / 悬空 → 拒绝且不写（与 create 同一套守卫）', () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const badCount = membersRequest(service, {
     action: 'update',
     id: 1,
@@ -380,5 +366,5 @@ test('update：joints 个数不对 / 悬空 → 拒绝且不写（与 create 同
     member: { joints: [1, 99] },
   })
   assert.equal(dangling.ok, false)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })

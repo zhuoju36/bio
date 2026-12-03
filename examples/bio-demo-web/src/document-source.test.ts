@@ -43,7 +43,7 @@ function generateOptions(): Record<string, unknown> {
 }
 
 /** 生成一份 105 构件的文档（纯函数，不碰任何进程内状态）。 */
-function generatedDocument(): ProjectDocument {
+function generatedDocument(): ProjectDocumentV7 {
   const attempt = generateRequest({ options: generateOptions() })
   assert.equal(attempt.ok, true, attempt.ok ? '' : JSON.stringify(attempt))
   return attempt.document

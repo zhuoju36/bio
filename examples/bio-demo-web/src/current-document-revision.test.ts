@@ -17,6 +17,7 @@ import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { DocumentSession, resolveCurrentDocument } from './current-document.ts'
 import type { WorkbenchDocumentContext, WorkbenchDocumentService } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
+import { projectV6 } from './test-support.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 interface StoreBackedWorkbench {
@@ -39,7 +40,7 @@ function storeBackedWorkbench(document: ProjectDocument): StoreBackedWorkbench {
   const service: WorkbenchDocumentService = {
     document: () => {
       documentReads += 1
-      return structuredClone(store.snapshot())
+      return projectV6(store)
     },
     // 真实工作台的面：显示路径直接读 v7，不再经过 v6 投影 / 迁移。
     documentV7: () => structuredClone(store.documentV7()),
@@ -73,7 +74,7 @@ test('缓存：同一 revision 的两次解析只派生一次，命中时也不�
 test('缓存：编辑后 revision 变化 → 重新派生，不返回旧 IR', () => {
   const workbench = storeBackedWorkbench(buildWorkspace('portal-frame').document)
   const before = resolveCurrentDocument(workbench.context, 'portal-frame')
-  workbench.store.addIsolatedNode([9, 9, 9])
+  workbench.store.addJoint([9, 9, 9])
   const after = resolveCurrentDocument(workbench.context, 'portal-frame')
 
   assert.notEqual(after.revision, before.revision, '编辑必须换修订号')
@@ -83,7 +84,7 @@ test('缓存：编辑后 revision 变化 → 重新派生，不返回旧 IR', ()
 
 test('缓存：撤销 / 重做各自换号并重新派生', () => {
   const workbench = storeBackedWorkbench(buildWorkspace('portal-frame').document)
-  workbench.store.addIsolatedNode([9, 9, 9])
+  workbench.store.addJoint([9, 9, 9])
   const edited = resolveCurrentDocument(workbench.context, 'portal-frame')
 
   workbench.store.undo()
@@ -131,7 +132,7 @@ test('旧出口（没有 revision）退回每次现算，行为与改动前一�
   const store = new StructModelStore(buildWorkspace('portal-frame').document)
   const context: WorkbenchDocumentContext = {
     structAnalysis: {
-      document: () => structuredClone(store.snapshot()),
+      document: () => projectV6(store),
       // 刻意不实现 revision / derivation：模拟旧插件与只提供 document() 的测试替身。
     },
   }

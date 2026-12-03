@@ -29,6 +29,7 @@ import {
   dxfImportRequest,
   resetDxfOpenerCache,
 } from './dxf-import.ts'
+import { projectV6 } from './test-support.ts'
 import type { DxfImportResponse, DxfImportService, DxfOpener } from './dxf-import.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
@@ -81,7 +82,9 @@ interface Harness {
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const store = StructModelStore.from(document)
   const service: DxfImportService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
+    // 导入写入口直接消费 v7（joint 身份），不按坐标二次换算。
+    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -168,7 +171,7 @@ function failureOf(response: DxfImportResponse): {
 
 test('preview：只算不写，报告给出构件数 / 跳过分类 / 吸附 / 去重 / 按层统计', async () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const response = await request(previewPayload(), {
     service,
     opener: await openerOf([BEAM_LINE]),
@@ -186,7 +189,7 @@ test('preview：只算不写，报告给出构件数 / 跳过分类 / 吸附 / �
     response.body.report.layers.map((layer) => [layer.name, layer.target, layer.frames]),
     [['BEAM', 'frame', 1]],
   )
-  assert.deepEqual(store.snapshot(), before, 'preview 不得改文档')
+  assert.deepEqual(projectV6(store), before, 'preview 不得改文档')
   assert.equal(store.undo(), false, 'preview 不得压撤销步')
 })
 
@@ -242,7 +245,7 @@ test('apply：写入构件 / 连接，坐标精确到 1e-6 m，返回前后计�
   assert.equal(response.body.applied?.frames, 17)
   assert.equal(response.body.applied?.memberIds.length, 17)
 
-  const document = store.snapshot()
+  const document = projectV6(store)
   const imported = document.members.filter((member) => member.id !== 1)
   assert.equal(imported.length, 17)
   // 坐标：图纸 3000 mm → 3 m，标高取图层映射 4 m。
@@ -293,16 +296,16 @@ test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
   const undone = store.undo()
   assert.equal(undone, true, '应当能撤销一步')
   assert.deepEqual(
-    store.snapshot().members.map((member) => member.id),
+    projectV6(store).members.map((member) => member.id),
     [1],
     '一次撤销回到导入前（构件数回原值）',
   )
-  assert.equal(store.snapshot().links ?? undefined, undefined, '连接也一起撤销，键回到不存在')
+  assert.equal(projectV6(store).links ?? undefined, undefined, '连接也一起撤销，键回到不存在')
 })
 
 test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤销步', async () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const rules = {
     ...RULES,
     layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 999, materialId: C30.id } },
@@ -320,7 +323,7 @@ test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤�
     failure.issues.some((issue) => issue.code === 'frame-section-missing'),
     `应报 frame-section-missing：${failure.issues.map((issue) => issue.code).join(', ')}`,
   )
-  assert.deepEqual(store.snapshot(), before, '失败不得改文档')
+  assert.deepEqual(projectV6(store), before, '失败不得改文档')
   assert.equal(store.undo(), false, '失败不得压撤销步')
 })
 
@@ -384,7 +387,7 @@ test('apply：没有可导入的构件 → 422，不改文档', async () => {
 
 test('锁定：422 + 解锁指引，文档不变', async () => {
   const { service, store } = createHarness()
-  const before = store.snapshot()
+  const before = projectV6(store)
   const response = await request(applyPayload(), {
     service,
     opener: await openerOf([BEAM_LINE]),
@@ -394,7 +397,7 @@ test('锁定：422 + 解锁指引，文档不变', async () => {
   const failure = failureOf(response)
   assert.equal(failure.code, 'model-locked')
   assert.match(failure.message, /解锁/)
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 
   // 锁定只拦写入：预览仍然可用（只读）。
   const preview = await request(previewPayload(), {
@@ -585,7 +588,7 @@ const FILL_FACE3D: DraftEntity = {
 
 test('preview：HATCH 单环 → 四角面，报告给出面 / 三角面 / 四角面计数与单位', async () => {
   const { service, store } = createHarness(documentWithSlabSection())
-  const before = store.snapshot()
+  const before = projectV6(store)
   const response = await request(
     {
       action: 'preview',
@@ -608,7 +611,7 @@ test('preview：HATCH 单环 → 四角面，报告给出面 / 三角面 / 四�
     report.layers.map((layer) => [layer.name, layer.target, layer.faces, layer.triangles, layer.quads]),
     [['FILL', 'surface', 2, 1, 1]],
   )
-  assert.deepEqual(store.snapshot(), before, 'preview 不得改文档')
+  assert.deepEqual(projectV6(store), before, 'preview 不得改文档')
 })
 
 test('apply：面写成 surface 构件（corners + 锚点 points），一步撤销', async () => {
@@ -629,7 +632,7 @@ test('apply：面写成 surface 构件（corners + 锚点 points），一步撤�
   assert.equal(applied?.quads, 1)
   assert.equal(applied?.triangles, 1)
   assert.equal(applied?.faceIds.length, 2)
-  const after = store.snapshot()
+  const after = projectV6(store)
   assert.equal(after.members.length, 3, '原 1 根梁 + 2 块面')
   const faces = after.members.filter((member) => member.kind === 'surface')
   assert.equal(faces.length, 2)
@@ -658,7 +661,7 @@ test('apply：面写成 surface 构件（corners + 锚点 points），一步撤�
 
   // 一步撤销：两块面 + 无连接共用一个撤销步。
   assert.equal(store.undo(), true)
-  assert.equal(store.snapshot().members.length, 1)
+  assert.equal(projectV6(store).members.length, 1)
 })
 
 test('apply：HATCH 带洞 → 整图元 skipped（归 P6.3），只写得出的面', async () => {
@@ -703,12 +706,12 @@ test('apply：HATCH 带洞 → 整图元 skipped（归 P6.3），只写得出的
   assert.ok(skip !== undefined, '带洞图元必须出现在 skipped 分类里')
   assert.equal(skip.count, 1)
   assert.match(skip.reason, /P6\.3/)
-  assert.equal(store.snapshot().members.filter((member) => member.kind === 'surface').length, 1)
+  assert.equal(projectV6(store).members.filter((member) => member.kind === 'surface').length, 1)
 })
 
 test('apply：面缺截面厚度 → 候选文档校验 422，不写文档', async () => {
   const { service, store } = createHarness(documentWithSlabSection())
-  const before = store.snapshot()
+  const before = projectV6(store)
   const response = await request(
     {
       action: 'apply',
@@ -729,7 +732,7 @@ test('apply：面缺截面厚度 → 候选文档校验 422，不写文档', asy
     failure.issues.some((issue) => issue.code === 'section-thickness-missing'),
     JSON.stringify(failure.issues),
   )
-  assert.deepEqual(store.snapshot(), before)
+  assert.deepEqual(projectV6(store), before)
 })
 
 test('import：图层面 → 三角化 n>4 轮廓，报告 triangulated 数', async () => {

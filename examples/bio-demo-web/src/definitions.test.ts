@@ -45,6 +45,7 @@ import {
 } from './definitions.ts'
 import type { DefinitionService } from './definitions.ts'
 import { buildWorkspace } from './model.ts'
+import { addMemberFromCoords, projectV6 } from './test-support.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -59,13 +60,14 @@ interface Harness {
  * 用真 store 组装一个窄服务面替身。
  *
  * `edit` 直接调 `mutate(store)`（生产实现还会发事件、清派生缓存，那些不属于
- * 本模块的职责）；`snapshot()` 给端点读文档。
+ * 本模块的职责）；`document()` 给端点读**v6 只读投影**（定义端点仍按 v6 形状
+ * 读文档；仓库内部只有 v7）。
  */
 function createHarness(document: ProjectDocument = buildWorkspace('portal-frame').document): Harness {
   const store = StructModelStore.from(document)
   const imports = { material: [], section: [] } as Harness['imports']
   const service: DefinitionService = {
-    document: () => store.snapshot(),
+    document: () => projectV6(store),
     edit: (mutate) => {
       mutate(store)
     },
@@ -884,7 +886,7 @@ test('面截面：被面构件引用时拒绝删除；被框架截面 id 混淆�
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
-  harness.store.addMember({
+  addMemberFromCoords(harness.store, {
     kind: 'surface',
     sectionId: created.id,
     materialId: 5,
@@ -899,7 +901,6 @@ test('面截面：被面构件引用时拒绝删除；被框架截面 id 混淆�
       [0, 4, 0],
     ],
   })
-
   const result = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'delete',
     id: created.id,

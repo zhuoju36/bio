@@ -37,6 +37,7 @@ import {
   validateProjectName,
 } from './workspace-projects.ts'
 import { saveWorkspaceDocument } from './workspace-save.ts'
+import { projectV6 } from './test-support.ts'
 
 /** 造一个测试根目录；结束时由调用方 rm。 */
 async function makeRoot(): Promise<string> {
@@ -378,8 +379,8 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '释放往返' })
-    // 文档层唯一的真相是 StructModelStore.snapshot()（保存路径写的就是它）。
-    const document = new StructModelStore({
+    // 保存路径仍按 v6 写盘：仓库内部是 v7，保存前取 v6 只读投影。
+    const document = projectV6(new StructModelStore({
       name: '释放往返',
       frameSections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
       surfaceSections: [],
@@ -397,7 +398,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
           releases: { i: ['ry', 'rz'] },
         },
       ],
-    }).snapshot()
+    }))
     saveProjectWorkspace(root, created.id, document)
 
     const raw = JSON.parse(

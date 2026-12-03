@@ -44,6 +44,7 @@ import { parseSolveWorkerInput } from './solve-worker-protocol.ts'
 import { SOLVE_CANCELLED, SOLVE_TIMEOUT } from './solve-worker-protocol.ts'
 import { SolveWorkerError, SolveWorkerRegistry } from './solve-worker-runner.ts'
 import { FEMRS_PATH, FEMRS_SKIP } from './struct-wiring-test-helpers.ts'
+import { projectV6 } from './test-support.ts'
 
 /** 真机用例统一从这个路径出发（与 `FEMRS_MODULE` / 仓库相对位置探测共用一份）。 */
 const KERNEL = FEMRS_PATH
@@ -167,7 +168,7 @@ function mixedDocument(): ProjectDocument {
     ],
     loadCombinations: [],
   }
-  return new StructModelStore(model).snapshot()
+  return projectV6(new StructModelStore(model))
 }
 
 /** 含楼层分组的门式刚架：证明 worker 也认识 `storey`（特化一致）。 */
