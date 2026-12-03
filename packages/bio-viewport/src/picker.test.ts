@@ -215,6 +215,13 @@ test('Picker.nearestObject / pickProviders：provider 提供 pickables 与 resol
   assert.equal(hits.length, 1)
   assert.ok(Math.abs((hits[0]?.point?.[2] ?? 0) - 1) < 1e-6, '命中点在盒子近表面 z=1')
   assert.ok((hits[0]?.distance ?? 0) > 0)
+  // Phase 2 扩展：Mesh 命中要把三角面索引带给 provider（CAD 面号解析用）。
+  assert.equal(
+    Number.isInteger(hits[0]?.faceIndex),
+    true,
+    'Mesh 命中带 faceIndex（CAD 子对象拾取）',
+  )
+  assert.ok((hits[0]?.faceIndex ?? -1) >= 0, 'faceIndex 非负')
 
   // provider 返回 null：这个命中不算，继续下一个 provider。
   const nullProvider = {

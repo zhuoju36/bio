@@ -51,6 +51,15 @@ export interface PickHit {
   readonly object: ViewportObject
   readonly point?: readonly [number, number, number]
   readonly distance?: number
+  /**
+   * 三角面索引（Phase 2 扩展，CAD 子对象拾取用）。
+   *
+   * 结构视口的构件是对象级命中，用不到它；CAD 的 B-rep 面 =
+   * tessellate 的 `faceOfTriangle[faceIndex]`，没有这个字段时
+   * `PickProvider.resolve()` 只能返回对象、拿不到面号。只有命中 `Mesh`
+   * 且 three 给出 `faceIndex` 时存在。
+   */
+  readonly faceIndex?: number
 }
 
 /**
