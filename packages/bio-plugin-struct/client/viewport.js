@@ -741,8 +741,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             container: wrapper,
             units: { length: 'm', force: 'kN' },
             rendererOptions: { antialias: true },
-            // 相机与控制器参数在下方按旧路径同一份赋值设置（见
-            // 「渲染器 / 相机 / 控制器」段），这里只给宿主通用的默认值。
+            // **必须在构造 OrbitControls 之前**给 Z-up：OrbitControls 在构造
+            // 时用 camera.up 缓存旋转基（_quat），之后再改 camera.up 不会更新，
+            // 右键旋转会绕世界 Y 轴而不是 Z 轴。
+            cameraOptions: { fov: 45, near: 0.05, far: 500, up: [0, 0, 1] },
             autoStart: true,
           })
         : null

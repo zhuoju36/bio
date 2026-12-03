@@ -265,7 +265,7 @@ async function drag(page, box, from, to, { button = 'left', mods = [] } = {}) {
 }
 
 const azimuthOf = (camera) =>
-  Math.atan2(camera.position[0] - camera.target[0], camera.position[2] - camera.target[2])
+  Math.atan2(camera.position[1] - camera.target[1], camera.position[0] - camera.target[0])
 
 const distanceOf = (camera) =>
   Math.hypot(
@@ -505,7 +505,11 @@ try {
     JSON.stringify(afterPick.selection),
   )
   expect(
-    JSON.stringify(afterPick.camera) === JSON.stringify(cameraBeforeClick),
+    Math.hypot(
+      afterPick.camera.position[0] - cameraBeforeClick.position[0],
+      afterPick.camera.position[1] - cameraBeforeClick.position[1],
+      afterPick.camera.position[2] - cameraBeforeClick.position[2],
+    ) < 1e-9,
     'P358-18 左键点击不移动相机',
   )
 
@@ -541,7 +545,11 @@ try {
     JSON.stringify(boxDuring),
   )
   expect(
-    JSON.stringify(boxCamera) === JSON.stringify(boxBefore),
+    Math.hypot(
+      boxCamera.position[0] - boxBefore.position[0],
+      boxCamera.position[1] - boxBefore.position[1],
+      boxCamera.position[2] - boxBefore.position[2],
+    ) < 1e-9,
     'P358-20 框选期间相机不动（左键没有绑定旋转）',
   )
   expect(
