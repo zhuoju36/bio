@@ -2722,7 +2722,10 @@ export function membersBatchRemoveRequest(
       ...documentErrors,
     ])
   }
-  const missing = ids.filter((id) => !document.members.some((candidate) => candidate.id === id))
+  // 一次建 Set，而不是逐 id `document.members.some(...)`：后者是 O(ids × members)，
+  // 992 个 id / 10 万构件实测 733 ms；Set 版把同一批检查压到一次遍历。
+  const present = new Set(document.members.map((member) => member.id))
+  const missing = ids.filter((id) => !present.has(id))
   if (missing.length > 0) {
     return fail([
       issue(
@@ -2733,39 +2736,38 @@ export function membersBatchRemoveRequest(
     ])
   }
 
-  // 级联倒计时按 id 累计：界面只显示"共一并删除了 N 处引用"，不需要逐根明细。
-  const cascaded: {
-    supports: number[]
-    patternLoads: { patternId: number; loadIndex: number }[]
-    timeSeriesLoads: { caseName: string; loadIndex: number; dof: number | string }[]
-  } = { supports: [], patternLoads: [], timeSeriesLoads: [] }
+  // `service.edit()` 自身**不开事务**（只负责互斥、通知订阅方、重算派生缓存），
+  // 而 `store.removeMembers()` 本身就是一条命令 / 一步撤销，所以这里不再套
+  // `store.transaction()`（`transaction` 也不支持嵌套）。批量原语在写入前整批校验
+  // 缺 id 与未确认的引用，任一失败都在写入前抛出——等价于旧事务的"整批回滚"。
+  let cascaded: MemberCascadeRemoval | undefined
   try {
     service.edit((store) => {
-      store.transaction(`删除 ${ids.length} 个构件`, (transactionStore) => {
-        for (const id of ids) {
-          const report = cascade
-            ? transactionStore.removeMember(id, { cascade: true })
-            : transactionStore.removeMember(id)
-          if (report === undefined) continue
-          cascaded.supports.push(...report.supports)
-          cascaded.patternLoads.push(...report.patternLoads)
-          cascaded.timeSeriesLoads.push(...report.timeSeriesLoads)
-        }
-      })
+      // 级联倒计时只认字面量 true 的 `cascade`：批量原语返回汇总的级联清单
+      // （按输入 id 顺序、每根内部按文档顺序），直接作为响应里的 `cascaded`。
+      const summary = store.removeMembers(ids, { cascade })
+      if (cascade) cascaded = summary
     })
   } catch (error) {
-    // 事务失败 → store 已逆序回滚：**整批零写入**。响应里不报"删了几根"，
+    // 批量原语校验失败时还没写任何字段（失败不占撤销步）：响应里不报"删了几根"，
     // 界面据此显示"整批回滚"，而不是"删了前几根"这种不存在的中间态。
     return fail([issue('members-remove-failed', messageOf(error), 'ids')])
   }
-  const removedAny =
-    cascaded.supports.length + cascaded.patternLoads.length + cascaded.timeSeriesLoads.length > 0
+  // 只有真的移除了引用才带 `cascaded`（与单条删除同一口径：空汇总不出现该字段）。
+  const cascadedRemoval =
+    cascaded !== undefined &&
+    cascaded.supports.length +
+      cascaded.patternLoads.length +
+      cascaded.timeSeriesLoads.length >
+      0
+      ? cascaded
+      : undefined
   return {
     ok: true,
     action: 'remove',
     ids,
     issues: documentIssuesAfter(service),
-    ...(removedAny ? { cascaded } : {}),
+    ...(cascadedRemoval === undefined ? {} : { cascaded: cascadedRemoval }),
   }
 }
 

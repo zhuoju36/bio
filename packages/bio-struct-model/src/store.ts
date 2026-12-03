@@ -847,6 +847,136 @@ export interface MemberReferenceReport {
   readonly total: number
 }
 
+/** 往某个 id 的桶里追加一条引用（首次出现时建桶）。 */
+function pushToBucket<T>(buckets: Map<number, T[]>, id: number, value: T): void {
+  const bucket = buckets.get(id)
+  if (bucket === undefined) buckets.set(id, [value])
+  else bucket.push(value)
+}
+
+/**
+ * 一次遍历文档，把引用按构件 id 分桶——单条与批量的**唯一实现**。
+ *
+ * 批量删除要同时回答两件事："每根构件被谁引用"（级联汇总 / 拒绝消息）和
+ * "删完后哪些行要剥离"。若对每个 id 各调一次收集，1000 根 × 整个文档 =
+ * 把 10 万条荷载行扫 1000 遍；这里只扫一遍，按 id 分桶。
+ *
+ * `bucketOf` 决定"这条引用算在哪个 id 上"，让单条路径保留严格相等语义：
+ * 单条删除用 `member === memberId`（`NaN` 永不相等），批量用 id 集合。
+ *
+ * 桶内保持**文档顺序**（支座按 `supports` 顺序、荷载行按样式 / 行下标顺序、
+ * 时程荷载按工况 / 行下标顺序）。这与逐根 `removeMember` 再拼接的顺序逐项一致
+ * ——测试用对拍锁住。
+ *
+ * 畸形输入不抛异常：与 {@link collectMemberReferences} 同一口径（不认识就跳过）。
+ */
+function collectMemberReferencesFor(
+  document: ProjectDocument,
+  bucketOf: (member: unknown) => number | undefined,
+): Map<number, MemberReferenceReport> {
+  const supports = new Map<number, MemberSupportReference[]>()
+  for (const support of document.supports) {
+    const target: unknown = support.target
+    if (!isRecord(target) || target['kind'] !== 'member-end') continue
+    const memberId = bucketOf(target['member'])
+    if (memberId === undefined) continue
+    const rawEnd = target['end']
+    const endLabel = rawEnd === 'i' || rawEnd === 'j' ? rawEnd : describeValue(rawEnd)
+    pushToBucket(supports, memberId, {
+      supportId: support.id,
+      end: endLabel,
+      label: `支座 ${support.id}（构件 ${memberId} 的 ${endLabel} 端）`,
+    })
+  }
+
+  const patternLoads = new Map<number, MemberPatternLoadReference[]>()
+  for (const pattern of document.patterns) {
+    const loads: unknown = pattern.loads
+    if (!Array.isArray(loads)) continue
+    for (const [loadIndex, load] of loads.entries()) {
+      if (!isRecord(load)) continue
+      const memberId = bucketOf(load['member'])
+      if (memberId === undefined) continue
+      const kind = load['kind']
+      const rawEnd = load['end']
+      // 端别只对结点荷载有意义：线/面/温度荷载没有 `end`，把畸形值也吞进
+      // 提示只会让用户去改一个不存在的字段。
+      const end = kind === 'nodal' && (rawEnd === 'i' || rawEnd === 'j') ? rawEnd : undefined
+      const endHint = end === undefined ? '' : `（${end} 端）`
+      pushToBucket(patternLoads, memberId, {
+        patternId: pattern.id,
+        patternName: pattern.name,
+        loadIndex,
+        kind: typeof kind === 'string' ? kind : 'unknown',
+        ...(end === undefined ? {} : { end }),
+        label: `荷载样式 ${pattern.name}（id ${pattern.id}）的${loadKindLabel(kind)}${endHint}`,
+      })
+    }
+  }
+
+  const timeSeriesLoads = new Map<number, MemberTimeSeriesLoadReference[]>()
+  for (const loadCase of document.loadCases) {
+    const spec: unknown = loadCase.spec
+    if (!isRecord(spec) || spec['type'] !== 'time-history') continue
+    const loads: unknown = spec['loads']
+    if (!Array.isArray(loads)) continue
+    for (const [loadIndex, load] of loads.entries()) {
+      if (!isRecord(load)) continue
+      const target: unknown = load['target']
+      if (!isRecord(target)) continue
+      const memberId = bucketOf(target['member'])
+      if (memberId === undefined) continue
+      const dof = load['dof']
+      pushToBucket(timeSeriesLoads, memberId, {
+        caseName: loadCase.name,
+        loadIndex,
+        dof: typeof dof === 'number' && Number.isFinite(dof) ? dof : describeValue(dof),
+        label:
+          `荷载工况「${loadCase.name}」的时程荷载` +
+          `（第 ${loadIndex + 1} 条，自由度 ${describeValue(dof)}）`,
+      })
+    }
+  }
+
+  const reports = new Map<number, MemberReferenceReport>()
+  for (const [memberId, memberSupports] of supports) {
+    const memberPatternLoads = patternLoads.get(memberId) ?? []
+    const memberTimeSeriesLoads = timeSeriesLoads.get(memberId) ?? []
+    reports.set(memberId, {
+      memberId,
+      supports: memberSupports,
+      patternLoads: memberPatternLoads,
+      timeSeriesLoads: memberTimeSeriesLoads,
+      total:
+        memberSupports.length + memberPatternLoads.length + memberTimeSeriesLoads.length,
+    })
+  }
+  // 只被荷载 / 时程引用、没有支座的构件不会在上面的循环里建报告，这里补齐。
+  for (const memberId of [...patternLoads.keys(), ...timeSeriesLoads.keys()]) {
+    if (reports.has(memberId)) continue
+    const memberPatternLoads = patternLoads.get(memberId) ?? []
+    const memberTimeSeriesLoads = timeSeriesLoads.get(memberId) ?? []
+    reports.set(memberId, {
+      memberId,
+      supports: [],
+      patternLoads: memberPatternLoads,
+      timeSeriesLoads: memberTimeSeriesLoads,
+      total: memberPatternLoads.length + memberTimeSeriesLoads.length,
+    })
+  }
+  return reports
+}
+
+/** 批量版本：只给 `memberIds` 里的构件建桶（其余构件的引用直接跳过）。 */
+function collectMemberReferencesMany(
+  document: ProjectDocument,
+  memberIds: ReadonlySet<number>,
+): Map<number, MemberReferenceReport> {
+  return collectMemberReferencesFor(document, (member) =>
+    typeof member === 'number' && memberIds.has(member) ? member : undefined,
+  )
+}
+
 /**
  * 收集"引用某构件"的全部文档实体——**纯函数，不修改文档**。
  *
@@ -862,73 +992,19 @@ export function collectMemberReferences(
   document: ProjectDocument,
   memberId: number,
 ): MemberReferenceReport {
-  const supports: MemberSupportReference[] = []
-  for (const support of document.supports) {
-    const target: unknown = support.target
-    if (!isRecord(target) || target['kind'] !== 'member-end' || target['member'] !== memberId) {
-      continue
+  // 严格相等：`NaN` 不会命中（与旧实现的 `target.member !== memberId` 逐字一致）。
+  const report = collectMemberReferencesFor(document, (member) =>
+    member === memberId ? memberId : undefined,
+  ).get(memberId)
+  return (
+    report ?? {
+      memberId,
+      supports: [],
+      patternLoads: [],
+      timeSeriesLoads: [],
+      total: 0,
     }
-    const rawEnd = target['end']
-    const endLabel = rawEnd === 'i' || rawEnd === 'j' ? rawEnd : describeValue(rawEnd)
-    supports.push({
-      supportId: support.id,
-      end: endLabel,
-      label: `支座 ${support.id}（构件 ${memberId} 的 ${endLabel} 端）`,
-    })
-  }
-
-  const patternLoads: MemberPatternLoadReference[] = []
-  for (const pattern of document.patterns) {
-    const loads: unknown = pattern.loads
-    if (!Array.isArray(loads)) continue
-    for (const [loadIndex, load] of loads.entries()) {
-      if (!isRecord(load) || load['member'] !== memberId) continue
-      const kind = load['kind']
-      const rawEnd = load['end']
-      // 端别只对结点荷载有意义：线/面/温度荷载没有 `end`，把畸形值也吞进
-      // 提示只会让用户去改一个不存在的字段。
-      const end = kind === 'nodal' && (rawEnd === 'i' || rawEnd === 'j') ? rawEnd : undefined
-      const endHint = end === undefined ? '' : `（${end} 端）`
-      patternLoads.push({
-        patternId: pattern.id,
-        patternName: pattern.name,
-        loadIndex,
-        kind: typeof kind === 'string' ? kind : 'unknown',
-        ...(end === undefined ? {} : { end }),
-        label: `荷载样式 ${pattern.name}（id ${pattern.id}）的${loadKindLabel(kind)}${endHint}`,
-      })
-    }
-  }
-
-  const timeSeriesLoads: MemberTimeSeriesLoadReference[] = []
-  for (const loadCase of document.loadCases) {
-    const spec: unknown = loadCase.spec
-    if (!isRecord(spec) || spec['type'] !== 'time-history') continue
-    const loads: unknown = spec['loads']
-    if (!Array.isArray(loads)) continue
-    for (const [loadIndex, load] of loads.entries()) {
-      if (!isRecord(load)) continue
-      const target: unknown = load['target']
-      if (!isRecord(target) || target['member'] !== memberId) continue
-      const dof = load['dof']
-      timeSeriesLoads.push({
-        caseName: loadCase.name,
-        loadIndex,
-        dof: typeof dof === 'number' && Number.isFinite(dof) ? dof : describeValue(dof),
-        label:
-          `荷载工况「${loadCase.name}」的时程荷载` +
-          `（第 ${loadIndex + 1} 条，自由度 ${describeValue(dof)}）`,
-      })
-    }
-  }
-
-  return {
-    memberId,
-    supports,
-    patternLoads,
-    timeSeriesLoads,
-    total: supports.length + patternLoads.length + timeSeriesLoads.length,
-  }
+  )
 }
 
 /** 级联删除实际移除了哪些引用（界面据此提示"已一并删除 N 处引用"）。 */
@@ -954,21 +1030,25 @@ export interface RemoveMemberOptions {
 }
 
 /**
- * 从荷载样式里移走所有指向某构件的荷载行；**空样式保留**（删样式是另一个决定）。
+ * 从荷载样式里移走所有指向这批构件的荷载行；**空样式保留**（删样式是另一个决定）。
  *
- * 返回原引用（没有任何行被删时），让调用方能按引用相等判断"这次没改"。
+ * 批量版本接受 `Set`：批量删除先建一次 id 集合，再对**整个 patterns** 扫一遍，
+ * 而不是每个 id 各扫一遍。返回原引用（没有任何行被删时），让调用方能按引用相等
+ * 判断"这次没改"。
  */
-function stripPatternLoadReferences(
+function stripPatternLoadReferencesForMembers(
   patterns: readonly LoadPattern[],
-  memberId: number,
+  memberIds: ReadonlySet<number>,
 ): readonly LoadPattern[] {
   let changed = false
   const next = patterns.map((pattern) => {
     const loads: unknown = pattern.loads
     if (!Array.isArray(loads)) return pattern
-    const kept: readonly Load[] = loads.filter(
-      (load) => !(isRecord(load) && load['member'] === memberId),
-    )
+    const kept: readonly Load[] = loads.filter((load) => {
+      if (!isRecord(load)) return true
+      const memberId = load['member']
+      return !(typeof memberId === 'number' && memberIds.has(memberId))
+    })
     if (kept.length === loads.length) return pattern
     changed = true
     // 只滤掉条目、不删样式：删样式会让工况对样式的引用一起失效，那是另一个决定。
@@ -977,16 +1057,24 @@ function stripPatternLoadReferences(
   return changed ? next : patterns
 }
 
+/** 单条删除路径：语义与 {@link stripPatternLoadReferencesForMembers} 完全一致。 */
+function stripPatternLoadReferences(
+  patterns: readonly LoadPattern[],
+  memberId: number,
+): readonly LoadPattern[] {
+  return stripPatternLoadReferencesForMembers(patterns, new Set([memberId]))
+}
+
 /**
- * 从时程工况的 `spec.loads` 里移走所有指向某构件的行。
+ * 从时程工况的 `spec.loads` 里移走所有指向这批构件的行。
  *
  * 旧文档的时程荷载没有 `target`（回退到派生结点号），无法判断属于哪根构件，
  * 因此**原样保留**：宁可让校验器报 `timeseries-target-missing`，也不按结点号
  * 猜一根构件来删——结点号随几何变化，猜错就是删掉别人的荷载。
  */
-function stripTimeSeriesReferences(
+function stripTimeSeriesReferencesForMembers(
   loadCases: readonly DocumentLoadCase[],
-  memberId: number,
+  memberIds: ReadonlySet<number>,
 ): readonly DocumentLoadCase[] {
   let changed = false
   const next = loadCases.map((loadCase) => {
@@ -996,13 +1084,31 @@ function stripTimeSeriesReferences(
     const kept: readonly DocumentTimeSeriesLoad[] = loads.filter((load) => {
       if (!isRecord(load)) return true
       const target: unknown = load['target']
-      return !(isRecord(target) && target['member'] === memberId)
+      if (!isRecord(target)) return true
+      const memberId = target['member']
+      return !(typeof memberId === 'number' && memberIds.has(memberId))
     })
     if (kept.length === loads.length) return loadCase
     changed = true
     return { ...loadCase, spec: { ...loadCase.spec, loads: kept } }
   })
   return changed ? next : loadCases
+}
+
+/** 单条删除路径：语义与 {@link stripTimeSeriesReferencesForMembers} 完全一致。 */
+function stripTimeSeriesReferences(
+  loadCases: readonly DocumentLoadCase[],
+  memberId: number,
+): readonly DocumentLoadCase[] {
+  return stripTimeSeriesReferencesForMembers(loadCases, new Set([memberId]))
+}
+
+/** `support.target` 是否锚在 `memberIds` 里的某根构件端点上。 */
+function supportAnchorsMemberIn(support: Support, memberIds: ReadonlySet<number>): boolean {
+  const target: unknown = support.target
+  if (!isRecord(target) || target['kind'] !== 'member-end') return false
+  const memberId = target['member']
+  return typeof memberId === 'number' && memberIds.has(memberId)
 }
 
 /**
@@ -5847,6 +5953,134 @@ export class StructModelStore {
       }),
     )
     return cascadeSummary
+  }
+
+  /**
+   * 批量删除构件——**一次派生、一步撤销**。
+   *
+   * 逐根 `removeMember` 的成本是 N 次全量 `derive()`（10 万构件实测约 1.8 s/根），
+   * 撤销再逐根 revert 又是一遍；事务里每根还各留一份旧文档快照。批量原语把
+   * "算删后文档"（members 一次 filter、supports 一次 filter、patterns / loadCases
+   * 各扫一遍）与"写文档"（一条命令）分开，派生只发生在命令执行/撤销各一次。
+   *
+   * ## 语义与 `removeMember` 保持一致
+   *
+   * - **归一化**：去重、保序、只认正整数（非整数 / 0 / 负数 / `NaN` 直接忽略）；
+   *   归一化后为空 → 返回空汇总，**不占撤销步**。
+   * - **缺 id**：任一 id 不在文档里 → 抛错并列出全部缺失 id；文档与撤销栈不变。
+   * - **缺省守卫**：任一构件仍有引用 → 抛与单条删除同款错误（按输入顺序报
+   *   **第一根**有引用的构件）；文档与撤销栈不变。
+   * - **`cascade: true`**：一次构造删后文档——members / supports 各一次 filter，
+   *   patterns / loadCases 用 id 集合各扫一遍，剥离指向这批构件的荷载行；
+   *   空样式保留（删样式是另一个决定）。
+   * - **一步撤销**：整份 `before` / `after` 文档各存一份，撤销一次即逐字段恢复。
+   *
+   * @returns 汇总的级联清单：按输入 id 顺序拼接，每根内部保持文档顺序——
+   *          与"逐根 `removeMember(id, { cascade: true })` 再拼接"逐项一致。
+   */
+  removeMembers(
+    ids: readonly number[],
+    options: RemoveMemberOptions = {},
+  ): MemberCascadeRemoval {
+    // ── 1. 归一化：去重、保序、只认正整数 ───────────────────────────
+    const normalized: number[] = []
+    const seen = new Set<number>()
+    for (const candidate of ids) {
+      if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) continue
+      if (seen.has(candidate)) continue
+      seen.add(candidate)
+      normalized.push(candidate)
+    }
+    if (normalized.length === 0) {
+      return { supports: [], patternLoads: [], timeSeriesLoads: [] }
+    }
+
+    // ── 2. 整批校验：任一缺失 / 任一有引用（非级联）都在写入前拒绝 ────
+    const memberById = new Map(this.#doc.members.map((member) => [member.id, member] as const))
+    const missing = normalized.filter((id) => !memberById.has(id))
+    if (missing.length > 0) {
+      throw new Error(
+        `未知构件: ${missing.join('、')}（批量删除未写入任何构件；` +
+          '请从 ids 中去掉已不存在的构件，或刷新文档后重试）。',
+      )
+    }
+
+    const targetIds = new Set(normalized)
+    const reports = collectMemberReferencesMany(this.#doc, targetIds)
+    const cascade = options.cascade === true
+    let cascadedCount = 0
+    for (const id of normalized) {
+      const report = reports.get(id)
+      if (report === undefined) continue
+      if (!cascade && report.total > 0) {
+        const member = memberById.get(id)
+        if (member === undefined) continue
+        throw new Error(this.#memberReferenceMessage(id, member, report))
+      }
+      cascadedCount += report.total
+    }
+
+    // ── 3. 一次构造删后文档（不写任何字段）──────────────────────────
+    const before = this.#doc
+    const after: ProjectDocument = {
+      ...before,
+      members: before.members.filter((member) => !targetIds.has(member.id)),
+      ...(cascade
+        ? {
+            supports: before.supports.filter(
+              (support) => !supportAnchorsMemberIn(support, targetIds),
+            ),
+            patterns: stripPatternLoadReferencesForMembers(before.patterns, targetIds),
+            loadCases: stripTimeSeriesReferencesForMembers(before.loadCases, targetIds),
+          }
+        : {}),
+    }
+
+    // ── 4. 汇总：按输入 id 顺序，每根内部按文档顺序 ───────────────────
+    const summary: {
+      supports: number[]
+      patternLoads: { patternId: number; loadIndex: number }[]
+      timeSeriesLoads: { caseName: string; loadIndex: number; dof: number | string }[]
+    } = { supports: [], patternLoads: [], timeSeriesLoads: [] }
+    for (const id of normalized) {
+      const report = reports.get(id)
+      if (report === undefined) continue
+      summary.supports.push(...report.supports.map((reference) => reference.supportId))
+      summary.patternLoads.push(
+        ...report.patternLoads.map((reference) => ({
+          patternId: reference.patternId,
+          loadIndex: reference.loadIndex,
+        })),
+      )
+      summary.timeSeriesLoads.push(
+        ...report.timeSeriesLoads.map((reference) => ({
+          caseName: reference.caseName,
+          loadIndex: reference.loadIndex,
+          dof: reference.dof,
+        })),
+      )
+    }
+
+    // ── 5. 一条命令：执行/撤销各一次 derive ──────────────────────────
+    const label =
+      cascade && cascadedCount > 0
+        ? `删构件 ${normalized.length} 根（含 ${cascadedCount} 处引用）`
+        : `删构件 ${normalized.length} 根`
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#doc = after
+        // 执行与撤销都只重建一次依赖图（`#refreshAfterMemberEdit([])`）。
+        // 不按 id 逐个 `invalidateMember`：那需要每根一次 `findBy(members)` 的
+        // 线性查找（1000 根 × 10 万构件），正是本次要消除的逐根成本；派生本身
+        // 会清边重建完整图，并已把 `result` 标脏。
+        this.#refreshAfterMemberEdit([])
+        return () => {
+          this.#doc = before
+          this.#refreshAfterMemberEdit([])
+        }
+      }),
+    )
+    return summary
   }
 
   /** 无引用（或调用方已确认级联）时的"只删构件"路径——仍占一个撤销步。 */
