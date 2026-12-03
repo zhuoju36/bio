@@ -242,6 +242,26 @@ export type MemberReferencesResult =
     })
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
+/**
+ * 批量查询构件引用（一次删 N 根前的**只读**清单）。
+ *
+ * 与单条 `MemberReferencesResult` 的区别只在形状：`entries` 每项平铺
+ * `member` + 三类引用，顺序与请求的 `ids` 一致。用一条请求代替 N 条，
+ * 是为了让"批量删除"只触发一次视口重建（P358 问题 3）。
+ */
+export type MemberReferencesBatchResult =
+  | {
+      readonly ok: true
+      readonly entries: readonly (MemberReferenceReport & {
+        readonly member: {
+          readonly id: number
+          readonly kind: string
+          readonly name?: string
+        }
+      })[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
 /** 通用编组端点的动作（构造/改名/删除 + 成员加入/移出）。 */
 export type GroupEditAction = 'create' | 'update' | 'remove' | 'assign' | 'unassign'
 
@@ -2713,19 +2733,40 @@ export function membersBatchRemoveRequest(
     ])
   }
 
+  // 级联倒计时按 id 累计：界面只显示"共一并删除了 N 处引用"，不需要逐根明细。
+  const cascaded: {
+    supports: number[]
+    patternLoads: { patternId: number; loadIndex: number }[]
+    timeSeriesLoads: { caseName: string; loadIndex: number; dof: number | string }[]
+  } = { supports: [], patternLoads: [], timeSeriesLoads: [] }
   try {
     service.edit((store) => {
       store.transaction(`删除 ${ids.length} 个构件`, (transactionStore) => {
         for (const id of ids) {
-          if (cascade) transactionStore.removeMember(id, { cascade: true })
-          else transactionStore.removeMember(id)
+          const report = cascade
+            ? transactionStore.removeMember(id, { cascade: true })
+            : transactionStore.removeMember(id)
+          if (report === undefined) continue
+          cascaded.supports.push(...report.supports)
+          cascaded.patternLoads.push(...report.patternLoads)
+          cascaded.timeSeriesLoads.push(...report.timeSeriesLoads)
         }
       })
     })
   } catch (error) {
+    // 事务失败 → store 已逆序回滚：**整批零写入**。响应里不报"删了几根"，
+    // 界面据此显示"整批回滚"，而不是"删了前几根"这种不存在的中间态。
     return fail([issue('members-remove-failed', messageOf(error), 'ids')])
   }
-  return { ok: true, action: 'remove', ids, issues: documentIssuesAfter(service) }
+  const removedAny =
+    cascaded.supports.length + cascaded.patternLoads.length + cascaded.timeSeriesLoads.length > 0
+  return {
+    ok: true,
+    action: 'remove',
+    ids,
+    issues: documentIssuesAfter(service),
+    ...(removedAny ? { cascaded } : {}),
+  }
 }
 
 /**
@@ -2778,6 +2819,57 @@ export function memberReferencesRequest(
     },
     ...report,
   }
+}
+
+/**
+ * 批量查询构件引用：一次读文档、一次返回全部清单。
+ *
+ * 与 `memberReferencesRequest` 同一套引用口径（`collectMemberReferences`），
+ * 但只读一次快照：批量删除前如果逐根 GET，N 根就是 N 次文档读 + N 次网络
+ * 往返；这条把它压成一次。**任一 id 不存在就整批拒绝**并一次列全缺失 id
+ * （与批量删除的"整批校验、整批回滚"同一语义）。
+ *
+ * 畸形输入不抛异常：非数组 / 非正整数逐项报问题，其余继续收集。
+ */
+export function memberReferencesBatchRequest(
+  service: StructEditService,
+  rawIds: unknown,
+): MemberReferencesBatchResult {
+  const idResult = parseBatchMemberIds(rawIds)
+  if (!idResult.ok) return { ok: false, issues: idResult.issues }
+  const current = currentDocument(service)
+  if (!current.ok) return { ok: false, issues: current.result.ok ? [] : current.result.issues }
+  const document = current.document
+  const missing = idResult.ids.filter(
+    (id) => !document.members.some((candidate) => candidate.id === id),
+  )
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'member-not-found',
+          `构件 id ${missing.join('、')} 不在当前文档中，可能已被删除。`,
+          'ids',
+        ),
+      ],
+    }
+  }
+  const byId = new Map(document.members.map((member) => [member.id, member]))
+  const entries = idResult.ids.map((id) => {
+    // `missing` 已保证存在；`byId.get` 的这一层判空只是类型收窄，不改变语义。
+    const member = byId.get(id)
+    const kind = typeof member?.kind === 'string' ? member.kind : 'unknown'
+    return {
+      member: {
+        id,
+        kind,
+        ...(typeof member?.name === 'string' ? { name: member.name } : {}),
+      },
+      ...collectMemberReferences(document, id),
+    }
+  })
+  return { ok: true, entries }
 }
 
 /* ─────────────────────────── 节点：请求 ─────────────────────────── */

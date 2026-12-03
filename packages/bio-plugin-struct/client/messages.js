@@ -409,15 +409,13 @@ export const structMessages = {
     'struct.viewport.draw-entered': "已进入绘制态（Esc 取消）",
     'struct.viewport.delete-none': "没有选中构件可删除：先在画布上点选或框选",
     'struct.viewport.delete-done': "已删除 {count} 个构件",
-    // 批量删除的 N 个请求共用 historyGroup，服务端记一步 → 一次撤销全部回退。
-    'struct.viewport.history-delete-many': "删除 {count} 个{kind}",
+    // 批量释放支座仍是 N 个请求共用 historyGroup（服务端记一步）；批量删除
+    // 已改走一条 batch-remove 事务（P358），不再用 historyGroup。
     'struct.viewport.history-release-many': "释放 {count} 个支座",
     'struct.viewport.delete-suffix': "（Ctrl+Z 一次撤销全部）",
-    'struct.viewport.delete-partial': "已删除 {removed} 个；失败 {failed} 个：{list}{suffix}",
     'struct.viewport.delete-nothing': "没有选中可删除的对象：先在画布上点选或框选",
     'struct.viewport.delete-surface-none': "没有选中面可删除：先在画布上点选或框选",
     'struct.viewport.delete-surface-done': "已删除 {count} 块面",
-    'struct.viewport.delete-surface-partial': "已删除 {removed} 块面；失败 {failed} 块：{list}{suffix}",
     'struct.viewport.delete-surface-dangling': "删除面后，{count} 条连接的端点不再被任何构件 / 面引用（删除已执行，未阻止）：\n{list}",
     'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
     'struct.viewport.delete-isolated-done': "已删除孤立节点 {index}（Ctrl+Z 撤销）",
@@ -437,9 +435,9 @@ export const structMessages = {
     'struct.viewport.delete-confirm-confirm': "删除（含引用）",
     'struct.viewport.delete-cancelled': "已取消删除，文档未改动",
     'struct.viewport.delete-refs-failed': "无法读取删除前要一并删除的引用清单：\n{list}\n为避免误删，未做任何写入。",
+    'struct.viewport.delete-rollback': "批量删除失败，整批已回滚（{count} 个对象一个都没删）：\n{list}",
     'struct.viewport.delete-done-cascade-one': "已删除{kind} #{id}，并一并删除 {references} 处引用（Ctrl+Z 撤销）",
     'struct.viewport.delete-done-cascade-many': "已删除 {count} 个{kind}，并一并删除 {references} 处引用（Ctrl+Z 一次撤销全部）",
-    'struct.viewport.delete-partial-cascade': "已删除 {removed} 个{kind}（并一并删除 {references} 处引用）；失败 {failed} 个：{list}",
     'struct.load.kind.nodal': "结点荷载",
     'struct.load.kind.line': "线荷载",
     'struct.load.kind.surface': "面荷载",
@@ -895,10 +893,8 @@ export const structMessages = {
     'struct.viewport.draw-entered': "Drawing mode entered (Esc to cancel)", // needs-review
     'struct.viewport.delete-none': "No member selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-done': "Deleted {count} members", // needs-review
-    'struct.viewport.history-delete-many': "Delete {count} {kind}", // needs-review
     'struct.viewport.history-release-many': "Release {count} supports", // needs-review
     'struct.viewport.delete-suffix': " (Ctrl+Z undoes the whole batch)", // needs-review
-    'struct.viewport.delete-partial': "Deleted {removed}; {failed} failed: {list}{suffix}", // needs-review
     'struct.viewport.delete-nothing': "Nothing selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-surface-none': "No surface selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-surface-done': "Deleted {count} surfaces", // needs-review
@@ -920,9 +916,9 @@ export const structMessages = {
     'struct.viewport.delete-confirm-confirm': "Delete (with references)", // needs-review
     'struct.viewport.delete-cancelled': "Deletion cancelled; the document was not changed", // needs-review
     'struct.viewport.delete-refs-failed': "Cannot read the reference list that would be deleted together:\n{list}\nNothing was written, to avoid deleting the wrong things.", // needs-review
+    'struct.viewport.delete-rollback': "Batch delete failed; the whole batch was rolled back (none of the {count} objects were deleted):\n{list}", // needs-review
     'struct.viewport.delete-done-cascade-one': "Deleted {kind} #{id} and {references} reference(s) (Ctrl+Z to undo)", // needs-review
     'struct.viewport.delete-done-cascade-many': "Deleted {count} {kind} and {references} reference(s) (Ctrl+Z undoes the whole batch)", // needs-review
-    'struct.viewport.delete-partial-cascade': "Deleted {removed} {kind} (with {references} reference(s)); {failed} failed: {list}", // needs-review
     'struct.load.kind.nodal': "Nodal load", // needs-review
     'struct.load.kind.line': "Line load", // needs-review
     'struct.load.kind.surface': "Surface load", // needs-review

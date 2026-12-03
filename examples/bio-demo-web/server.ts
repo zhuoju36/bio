@@ -319,8 +319,10 @@ import {
   groupLockedError,
   groupsRequest,
   linksRequest,
+  memberReferencesBatchRequest,
   memberReferencesRequest,
   membersBatchPatchRequest,
+  membersBatchRemoveRequest,
   membersBatchUpdateRequest,
   membersRequest,
   mirrorRequest,
@@ -5679,6 +5681,20 @@ async function handleRequest(
         })
         return
       }
+      // 批量形态：`?ids=1,2,3` → `{ ok:true, entries:[…] }`（一次读文档）。
+      //
+      // 批量删除前逐根 GET 会是 N 次网络 + N 次文档扫描；这里一条请求拿全。
+      // 单条 `?id=N` 的响应形状保持不变（旧客户端 / 脚本继续可用）。
+      const rawIds = url.searchParams.get('ids')
+      if (rawIds !== null) {
+        const ids = rawIds
+          .split(',')
+          .map((part) => part.trim())
+          .map((part) => (/^\d+$/.test(part) ? Number(part) : part))
+        const result = memberReferencesBatchRequest(host.ctx.structAnalysis, ids)
+        json(response, result.ok ? 200 : 400, result)
+        return
+      }
       // query 里的一切都是字符串：纯数字串转成 number（"02" 也接受），
       // 其余原样交给纯函数，让它给出「实际 "abc"」这种可操作错误。
       const rawId = url.searchParams.get('id')
@@ -6065,6 +6081,55 @@ async function handleRequest(
         isRecord(payload) && Array.isArray(payload['updates'])
           ? membersBatchPatchRequest(service, payload)
           : membersBatchUpdateRequest(service, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      json(response, result.ok ? 200 : 400, result)
+      return
+    }
+
+    // ── 批量删除构件（P358）──────────────────────────────────────
+    //
+    //   POST /api/struct/members/batch-remove   { ids:[1,2], cascade?:true }
+    //
+    // 一次请求 = 一条事务 = 一步撤销：N 条 removeMember 包在
+    // `store.transaction` 里，任一失败**整批回滚**（不会出现"删了前几根"）。
+    // 客户端据此只发一个请求 —— 也就只触发一次 `document-changed` /
+    // 一次 `/api/state` 重建（逐根 POST 会让 1000 根构件重建 1000 次）。
+    //
+    // 校验与单条删除同一套（`membersBatchRemoveRequest`）：锁定 409、
+    // 求解中拒绝、成功后才压撤销点；内容级失败 400 + issues。
+    if (url.pathname === '/api/struct/members/batch-remove') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法批量删除构件。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      if (respondModelLocked(response, documentSession, '批量删除', 409)) return
+      if (respondSolveInProgress(response, '批量删除')) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = membersBatchRemoveRequest(host.ctx.structAnalysis, payload)
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       json(response, result.ok ? 200 : 400, result)
       return

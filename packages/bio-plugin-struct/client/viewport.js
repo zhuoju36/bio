@@ -2804,6 +2804,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const rebuildModel = ({ fit = false, documentChanged = false } = {}) => {
+      modelRebuildCount += 1
       clearGroup(groups.members)
       clearGroup(groups.plates)
       clearGroup(groups.inactive)
@@ -5892,7 +5893,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         closeDrawDialogs()
         pendingMember = null
         if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
-        await store.refreshGeometry()
+        await store.scheduleGeometryRefresh()
         applyDrawState(exitDrawMode())
         notifyDraw(
           Number.isInteger(id) && id > 0
@@ -6587,7 +6588,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingSupport = null
         // 刚加的支座要看得见（默认图层是关的）——否则用户以为没生效。
         store.setShowSupports(true)
-        await store.refreshGeometry()
+        await store.scheduleGeometryRefresh()
         applyDrawState(exitDrawMode())
         notifyDraw(
           Number.isInteger(id) && id > 0
@@ -6798,7 +6799,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         closeDrawDialogs()
         pendingSurface = null
         if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
-        await store.refreshGeometry()
+        await store.scheduleGeometryRefresh()
         applyDrawState(exitDrawMode())
         notifyDraw(
           Number.isInteger(id) && id > 0
@@ -6958,23 +6959,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 删除一组**构件**（面也走这里：它们是 `kind: 'surface'` 的
      * `DocumentMember`，不是独立实体）。
      *
-     * ## 先查引用、再确认、最后删
+     * ## 先批量查引用、再确认、一次批量删除
      *
      * 真实模型里几乎每根构件都被荷载或支座引用，旧实现撞上服务端的引用守卫后
      * 只把用户拦下来，用户必须先去别处删引用再回来——死胡同。现在：
      *
-     *  1. 逐根 `GET /api/struct/member-references` 查"会一并删掉什么"；
+     *  1. 一条 `GET /api/struct/member-references?ids=…` 查"会一并删掉什么"；
      *  2. 无引用 → 直接删（不弹框）；有引用 → 弹**一个**确认框（批量时汇总）；
-     *  3. 取消 → 一个写请求都不发；确认 → 逐根 `cascade: true`。
+     *  3. 取消 → 一个写请求都不发；确认 → 一条
+     *     `POST /api/struct/members/batch-remove` 带 `cascade: true`。
      *
-     * ## 为什么确认后仍然逐根删、但撤销只有一步
+     * ## 为什么必须批量删，而不是"逐根删 + historyGroup 合并"
      *
-     * 服务端编辑端点只有单根删除入口，所以网络上是 N 个请求；但每个请求都带
-     * 同一个 `historyGroup`，服务端把它们合并成**一步**历史——Ctrl+Z 一次回到
-     * 删除整批之前。界面文案也据此改写（不再说"逐根一次撤销"）。
+     * 旧的逐根路径每个 POST 都会发一次 `struct/document-changed`，宿主据此
+     * 广播 `bio:struct-geometry-changed` → 视口重拉 `/api/state` 并**重建整份
+     * 几何**。1000 根构件就是 1000 次重建（P358 问题 3）。批量端点是一条
+     * `store.transaction`：一次请求 = 一步撤销 = 一次 `document-changed`，
+     * 视口只在最后 `scheduleGeometryRefresh()` 一次。
      *
-     * 失败不中断：已删掉的保留，失败项逐条列出（id + 原因）。读引用失败则整体
-     * **不做任何写入**——不知道会级联删什么时，宁可让用户重试，也不能猜着删。
+     * 失败即整批回滚：服务端事务任一失败会逆序回滚，客户端把每一根都记为失败
+     * （不存在"删了前几根"），并明确提示"整批已回滚、零改动"。读引用失败或
+     * 清单不完整同样整体不写——不知道会级联删什么时，宁可让用户重试。
      */
     const deleteMembersByIds = async (ids, { shell = false } = {}) => {
       if (deletingObjects) return false
@@ -6987,18 +6992,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return false
       }
       if (reportLocked('delete')) return false
-      // 多选 = 一次用户动作：N 个删除请求共用一个历史键，服务端记一步。
-      const historyGroup = newHistoryGroup()
-      const batchHistory =
-        wanted.length > 1
-          ? {
-              historyGroup,
-              historyLabel: t('struct.viewport.history-delete-many', {
-                count: wanted.length,
-                kind: deleteKindLabel(shell),
-              }),
-            }
-          : {}
       deletingObjects = true
       try {
         // 板/墙删除后 Link 端点可能失去唯一的宿主（悬空）：先记下当前清单，
@@ -7006,12 +6999,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const before = new Set(currentDanglingWarnings().map((warning) => `${warning.linkId}:${warning.end ?? ''}`))
         const outcome = await deleteMembersFlow({
           ids: wanted,
-          readReferences: async (id) => {
+          readReferences: async (batchIds) => {
             let response
             try {
-              response = await fetch(`/api/struct/member-references?id=${id}`, {
-                headers: { accept: 'application/json' },
-              })
+              response = await fetch(
+                `/api/struct/member-references?ids=${batchIds.join(',')}`,
+                { headers: { accept: 'application/json' } },
+              )
             } catch (error) {
               // 网络层失败不能当成"没有引用"：交给流程整体中止。
               throw new Error(
@@ -7030,12 +7024,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             return payload
           },
           confirm: (plan) => confirmDeleteWithReferences(plan, { shell }),
-          remove: async (id, { cascade }) => {
-            const result = await postDraw('/api/struct/members', {
-              action: 'remove',
-              id,
+          remove: async (batchIds, { cascade }) => {
+            const result = await postDraw('/api/struct/members/batch-remove', {
+              ids: [...batchIds],
               ...(cascade ? { cascade: true } : {}),
-              ...batchHistory,
             })
             return {
               ok: result.ok,
@@ -7057,63 +7049,46 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
           return false
         }
+        if (outcome.status === DELETE_FLOW_STATUS.failed) {
+          // 批量端点整批回滚：文档一根都没少，明确说"零改动"，别让用户以为
+          // 前几根已经删了去重试。
+          prompt.error(
+            t('struct.viewport.delete-rollback', {
+              count: wanted.length,
+              list: outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('\n'),
+            }),
+          )
+          return false
+        }
 
+        // 到这里只剩 done：批量端点要么整批写入、要么整批回滚（上面已返回）。
+        // 重建次数是**常数**：批量请求只发一次 `document-changed`（几何 +
+        // 文档两路刷新合并后模型重建两次），与构件数 N 无关；旧逐根路径是
+        // 2N 次（每个请求都触发两路刷新）。
         const removed = outcome.removed
         const cascadedTotal = removed.reduce((sum, entry) => sum + cascadeCountOf(entry.cascaded), 0)
-        if (removed.length > 0) {
-          store.select(null)
-          await store.refreshGeometry()
-          if (shell) {
-            // 连通性告警来自服务端派生 warning（不阻止删除、也不在客户端重算）。
-            await store.refreshDocument()
-            const fresh = currentDanglingWarnings().filter(
-              (warning) => !before.has(`${warning.linkId}:${warning.end ?? ''}`),
+        store.select(null)
+        await store.scheduleGeometryRefresh()
+        if (shell) {
+          // 连通性告警来自服务端派生 warning（不阻止删除、也不在客户端重算）。
+          await store.refreshDocument()
+          const fresh = currentDanglingWarnings().filter(
+            (warning) => !before.has(`${warning.linkId}:${warning.end ?? ''}`),
+          )
+          if (fresh.length > 0) {
+            prompt.error(
+              t('struct.viewport.delete-surface-dangling', {
+                count: fresh.length,
+                list: fresh.map((warning) => warning.message).join('\n'),
+              }),
             )
-            if (fresh.length > 0) {
-              prompt.error(
-                t('struct.viewport.delete-surface-dangling', {
-                  count: fresh.length,
-                  list: fresh.map((warning) => warning.message).join('\n'),
-                }),
-              )
-            }
           }
         }
-
-        if (outcome.failed.length === 0) {
-          const message = deleteDoneMessage(removed, cascadedTotal, shell)
-          // 级联提示自己已经写清撤销语义（单步 / 逐根），不再叠加通用后缀，
-          // 否则会出现「…（Ctrl+Z 撤销）（逐根一次撤销，未合并）」这种自相矛盾的句子。
-          const suffix = cascadedTotal > 0 ? '' : t('struct.viewport.delete-suffix')
-          flashSelection(message)
-          showToast(message + suffix)
-          return true
-        }
-
-        const list = outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('; ')
-        if (cascadedTotal > 0) {
-          showToast(
-            t('struct.viewport.delete-partial-cascade', {
-              removed: removed.length,
-              kind: deleteKindLabel(shell),
-              references: cascadedTotal,
-              failed: outcome.failed.length,
-              list,
-            }),
-            'warn',
-          )
-          return true
-        }
-        const suffix = removed.length > 0 ? t('struct.viewport.delete-suffix') : ''
-        showToast(
-          t(shell ? 'struct.viewport.delete-surface-partial' : 'struct.viewport.delete-partial', {
-            removed: removed.length,
-            failed: outcome.failed.length,
-            list,
-            suffix,
-          }),
-          'warn',
-        )
+        const message = deleteDoneMessage(removed, cascadedTotal, shell)
+        // 级联提示自己已经写清撤销语义（单步），不再叠加通用后缀。
+        const suffix = cascadedTotal > 0 ? '' : t('struct.viewport.delete-suffix')
+        flashSelection(message)
+        showToast(message + suffix)
         return true
       } finally {
         deletingObjects = false
@@ -8255,6 +8230,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     let syncCount = 0
+    /** `rebuildModel` 的调用次数（P358 验收：批量删除前后差值必须是 1）。 */
+    let modelRebuildCount = 0
     const sync = () => {
       syncCount += 1
       // 任何 store 变化都可能改可见性/锁定：让过滤闸门在下次拾取时重建。
