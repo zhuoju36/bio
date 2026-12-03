@@ -85,7 +85,7 @@ ProjectDocumentV7 {
 | 文档字段 | 刚性连接的 `positions` | → `master` / `slave`（joint id） |
 | 模型仓库 | `StructModelStore.snapshot()`（v6 编辑视图） | 删除；`documentV7()` 是唯一文档出口 |
 | 模型仓库 | `toV7PreservingJoints`（v6 → v7 编辑换算） | 删除；编辑方法只接受 v7 形状 |
-| 分析包主出口 | `toV6View` | 从主出口删除；只保留 `@building-in-one/bio-struct-analysis/legacy-view`（`@internal` / `@deprecated` 只读投影）与 `test-only`（迁移对拍） |
+| 分析包主出口 | `toV6View` | 从主出口删除；`legacy-view` 子路径已删除，只保留 `test-only`（迁移 / 校验对拍） |
 | HTTP | `POST /api/struct/nodes`、`POST /api/struct/restraints` | 删除；建点走 `/api/struct/joints`，支座走 `/api/struct/supports` |
 | HTTP | 编辑路径的旧字段 | 显式 4xx `legacy-v6-edit-removed`（update 的 `points/corners/vertices`、`nodeRefs`、`member-end`、刚性连接 `positions`）；不再静默换算。**例外**：成员 `create` 仍接受坐标（`points` / `corners`）作为"建点捷径"，服务端吸附成 joint 后落库，响应回带 `joints` |
 | 显示 | 客户端 `deriveNodes` 镜像 | 退役；`/api/state.projectDocument` 与 `/api/struct/state.document` 直接下发 v7 |
@@ -104,7 +104,7 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
   v7；迁移是数据转换，不是兼容层——迁移后仓库内部只有 v7 一种文档。
 - **新建 / 编辑**：只产出 v7。`StructModelStore.documentV7()` 是唯一文档出口；
   `FORMAT_VERSION`（= 6）仍作为 v6 **契约类型**的版本号存在，只服务"打开时迁移"的
-  中间形状、v6 校验器与 legacy-view 投影；对外文档出口一律 v7。迁移工具内部
+  中间形状与 v6 内容层校验器（打开 / 分析校验边界）；对外文档出口一律 v7。迁移工具内部
   可以短暂产出 v6 中间对象（`migrateProjectDocument` → `migrateV6ToV7`），但不得
   作为编辑 / 保存 / 下发的最终形状。
 - **保存**：只写 v7。demo 新建项目与 `POST /api/workspace/save` 都直接写 v7 `project.json`
@@ -119,20 +119,25 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
   旧文件一次性迁移，v7 原样打开。**不提供 v7 → v6 写回**；不要把 v6 磁盘形状当作
   现行契约（旧脚本按 v6 断言是历史记录，见设计文档 §11.2）。
 
-### D4 只读兼容边界：唯一一条，且必须可删除
+### D4 只读兼容边界：已删除
 
-仍有**只读**消费者按 v6 形状读几何：工作台内部的**设计验算**（`runChecks`）、
-组合生成、塑性铰容量提案 / 回填与打开路径的文档校验。它们统一经
-`packages/bio-struct-analysis/src/legacy-v6-view.ts` 的 `projectLegacyV6Document()`
-拿投影，不再各自换算。显示 / 编辑 / 本地推导 / 磁盘保存 / AI 只读摘要 / DXF / S2K
-已全部直读 v7，不经这条投影。纪律：
+原先按 v6 形状读几何的只读消费者已全部迁到 v7（本 ADR 的后续任务，P30）：
 
-- 只读：调用方拿到新对象，不得写回文档；
-- 只给"读几何"用：编辑 / 派生 / 显示路径一律用 v7（`documentV7()`）；
-- 每减少一个消费者，这个文件的用途少一分；消费者清空后删除，并在
-  `scripts/check-no-v6.mjs` 同步删白名单。
+- **设计验算**：`bio-plugin-steel-design` / `bio-plugin-concrete-design` 直接消费
+  `ProjectDocumentV7`，构件几何经 `members[].joints` + `joints[].coords` 在插件内做一次
+  局部适配；
+- **规范验算 / 组合 / 塑性铰**：`bio-plugin-norm-cn` 与 `bio-plugin-struct-multistory`
+  的指标、验算、组合生成与容量提案都改吃 v7；
+- **工作台**：`runChecks` / `generateCombinations` / `plasticHingeProposals` /
+  `fillPlasticHinges` 直接把 `store.documentV7()` 交给插件，不再投影；
+- **打开路径校验**：`validateDocumentForOpen` / `validateForAnalysis` 是唯一仍在
+  包内使用 `toV6View` 的地方——它是**校验边界**（v7 校验器之外，荷载 / 工况 / 组合 /
+  定义级规则仍只有 v6 实现），投影只在校验时发生，不进入编辑 / 派生 / 显示路径。
 
-当前剩余消费者与退出条件见设计文档 §11；本 ADR 不把它们的字段形状当成 v7 的一部分。
+`packages/bio-struct-analysis/src/legacy-v6-view.ts` 与 `./legacy-view` 子路径已删除；
+投影实现只留在 `migrate-document.ts`，并仅经 `test-only` 子路径暴露给迁移对拍测试。
+`scripts/check-no-v6.mjs` 的剩余白名单因此只含**真实边界**（迁移 / 校验 / 测试夹具 /
+模板输入），每条都写明了理由。
 
 ### D5 术语
 
@@ -150,8 +155,9 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
    （AGENTS §0.2 / §0.3：不为未完成的复杂度拆掉能跑的东西，也不做预防性兼容）。
 3. **一次性硬切比"双写一周期"可验证**：迁移对拍 + 全量测试 + `check:no-v6` 守卫
    把"还有谁在写 v6"变成可执行的失败，而不是靠时间表。
-4. **`legacy-view` 是收口而不是新分层**：只读投影只有一个文件、一个子路径、带
-   `@deprecated` 与白名单；它不认识写入，删除时不需要改产品契约。
+4. **兼容边界必须是临时的**：`legacy-view` 曾经是唯一收口（一个文件、一个子路径、
+   带 `@deprecated` 与白名单）；所有只读消费者迁到 v7 后它已删除，收口完成。
+   投影实现只剩在校验边界与 `test-only` 里，不再是产品导出。
 
 ## 被否方案
 
@@ -178,8 +184,7 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
 - 迁移是单点风险：v6 文档若有畸形几何（重合点、零长构件、非共面四角面），迁移必须
   报问题并继续，不能崩；对拍（fingerprint / 计数 / 坐标）是唯一可信的验收。
 - 回滚不可行（见下）；只能前向修复或丢弃切换后产生的文档。
-- 工作台内部的设计验算 / 组合生成 / 塑性铰提案仍是 v6 投影消费者（它们的插件
-  接口形状尚未迁移，属另一个任务）；产品响应不再下发 v6 文档。
+- 设计 / 规范 / 多高层插件与工作台已迁 v7；产品响应不再下发 v6 文档。
 - 文档 / 验收脚本 / 手册需要同批更新；`docs/ui-mockups/real/` 下仍有一批按 v6 形状
   断言的验收脚本由另一分支统一更新（任务书口径 49 个），本分支不改脚本。
 
@@ -213,5 +218,5 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
 - 被取代的锚点 / 编组形状：[ADR-0042](0042-group-members-links-and-nodes.md)、
   [ADR-0043](0043-geometry-move-tools-and-struct-prompt.md)、
   [ADR-0047](0047-geometry-transform-tools.md)（保留为当时的决策记录）
-- 后续（不在本 ADR 范围）：只读消费者全部迁到 v7 并删除 `legacy-view`；时间序列荷载锚点
-  改 joint；AI 只读工具直接消费 v7；磁盘 `project.json` 只写 v7。
+- 后续（不在本 ADR 范围）：时间序列荷载锚点改 joint。只读消费者迁 v7、删除
+  `legacy-view`、AI 只读工具直读 v7、磁盘 `project.json` 只写 v7 均已完成。

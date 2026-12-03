@@ -65,8 +65,8 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   LoadCaseKind,
-  LoadPattern,
-  ProjectDocument,
+  LoadPatternV7,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 // 空类型导入：`ctx.structCombinationGenerators` 的类型由 workbench 的
 // `declare module 'cordis'` 提供。`import type` 在运行时被擦除，所以本插件
@@ -126,14 +126,14 @@ function isVariableKind(kind: LoadCaseKind): kind is VariableKind {
 }
 
 /** 组合名（带主导样式名，便于用户核对"哪条是哪条"）。 */
-function fundamentalName(leading: LoadPattern): string {
+function fundamentalName(leading: LoadPatternV7): string {
   return `基本组合：${leading.name} 主导`
 }
 
 /** 恒载/可变荷载的分组结果。 */
 interface PatternGroups {
-  readonly dead: readonly LoadPattern[]
-  readonly variables: readonly (LoadPattern & { readonly kind: VariableKind })[]
+  readonly dead: readonly LoadPatternV7[]
+  readonly variables: readonly (LoadPatternV7 & { readonly kind: VariableKind })[]
 }
 
 /**
@@ -143,12 +143,12 @@ interface PatternGroups {
  * （契约要求纯函数、不抛业务异常），按空表处理即可。
  */
 function groupPatterns(
-  patterns: readonly LoadPattern[],
+  patterns: readonly LoadPatternV7[],
   notes: string[],
 ): PatternGroups {
-  const dead: LoadPattern[] = []
-  const variables: (LoadPattern & { readonly kind: VariableKind })[] = []
-  const ignored: LoadPattern[] = []
+  const dead: LoadPatternV7[] = []
+  const variables: (LoadPatternV7 & { readonly kind: VariableKind })[] = []
+  const ignored: LoadPatternV7[] = []
 
   for (const pattern of patterns) {
     if (pattern.kind === 'dead') {
@@ -156,7 +156,7 @@ function groupPatterns(
     } else if (isVariableKind(pattern.kind)) {
       // 断言说明：`isVariableKind` 是类型守卫，运行时已确认 kind 属于三类之一；
       // 这里把"已确认的事实"还给 TypeScript，避免在调用处反复断言 `kind as VariableKind`。
-      variables.push(pattern as LoadPattern & { readonly kind: VariableKind })
+      variables.push(pattern as LoadPatternV7 & { readonly kind: VariableKind })
     } else {
       ignored.push(pattern)
     }
@@ -183,7 +183,7 @@ function groupPatterns(
  */
 class CombinationBuilder {
   readonly #factors: Record<string, number> = {}
-  readonly #missing: LoadPattern[] = []
+  readonly #missing: LoadPatternV7[] = []
   readonly #caseOf: ReadonlyMap<number, string>
 
   constructor(caseOf: ReadonlyMap<number, string>) {
@@ -191,7 +191,7 @@ class CombinationBuilder {
   }
 
   /** 加入一个样式的分项；没有对应工况时记下来，不写分项。 */
-  add(pattern: LoadPattern, factor: number): this {
+  add(pattern: LoadPatternV7, factor: number): this {
     const caseName = this.#caseOf.get(pattern.id)
     if (caseName === undefined) {
       this.#missing.push(pattern)
@@ -204,7 +204,7 @@ class CombinationBuilder {
   }
 
   /** 缺失的样式（调用方据此写 notes 并跳过整条组合）。 */
-  get missing(): readonly LoadPattern[] {
+  get missing(): readonly LoadPatternV7[] {
     return this.#missing
   }
 
@@ -215,7 +215,7 @@ class CombinationBuilder {
 }
 
 /** 缺失样式的可读清单。 */
-function describeMissing(missing: readonly LoadPattern[]): string {
+function describeMissing(missing: readonly LoadPatternV7[]): string {
   return missing.map((pattern) => `${pattern.name}（id ${pattern.id}）`).join('、')
 }
 
@@ -225,11 +225,11 @@ function describeMissing(missing: readonly LoadPattern[]): string {
  * 顺序稳定：基本组合按**文档里可变样式的顺序**逐条，然后标准组合，最后准永久组合。
  * 同样输入给同样顺序，生成结果才能 diff。
  */
-function generate(doc: ProjectDocument): CombinationGeneration {
+function generate(doc: ProjectDocumentV7): CombinationGeneration {
   const notes: string[] = [COEFFICIENT_NOTE]
   const problems: string[] = []
 
-  const patterns: readonly LoadPattern[] = Array.isArray(doc.patterns) ? doc.patterns : []
+  const patterns: readonly LoadPatternV7[] = Array.isArray(doc.patterns) ? doc.patterns : []
   const loadCases: readonly DocumentLoadCase[] = Array.isArray(doc.loadCases)
     ? doc.loadCases
     : []

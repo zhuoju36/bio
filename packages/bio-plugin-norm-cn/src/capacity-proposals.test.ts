@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -70,8 +71,9 @@ function beam(overrides: Partial<DocumentMember> = {}): DocumentMember {
 function documentWith(
   members: readonly DocumentMember[],
   overrides: Partial<ProjectDocument> = {},
-): ProjectDocument {
-  return {
+): ProjectDocumentV7 {
+  // 夹具仍用 v6 坐标写法，进产品前走一次真实迁移（v7 是唯一文档形状）。
+  const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '塑性铰容量提案测试',
@@ -96,6 +98,7 @@ function documentWith(
     },
     ...overrides,
   }
+  return migrateV6ToV7(document).document
 }
 
 function relative(actual: number | undefined, expected: number, label: string): void {
@@ -417,7 +420,7 @@ test('members 不是数组 / members 项不是对象 → problems，不抛异常
   assert.equal(report.problems.length, 1)
   assert.match(report.problems[0] ?? '', /members\[0\] 不是构件对象/)
 
-  const broken = { ...documentWith([]), members: '不是数组' } as unknown as ProjectDocument
+  const broken = { ...documentWith([]), members: '不是数组' } as unknown as ProjectDocumentV7
   const brokenReport = proposePlasticHinges(broken)
   assert.equal(brokenReport.problems.length, 1)
   assert.match(brokenReport.problems[0] ?? '', /不是数组/)

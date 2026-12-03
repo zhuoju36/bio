@@ -5,6 +5,7 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  migrateV6ToV7,
   runChecks,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -16,6 +17,7 @@ import type {
   ElementLocalEndForces,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SurfaceSectionDef,
   SolveResult,
@@ -77,8 +79,9 @@ function documentWith(
   members: readonly DocumentMember[],
   options: { readonly frameSections?: readonly FrameSectionDef[]
     readonly surfaceSections?: readonly SurfaceSectionDef[]; readonly materials?: readonly MaterialDef[] } = {},
-): ProjectDocument {
-  return {
+): ProjectDocumentV7 {
+  // 夹具仍用 v6 坐标写法，进产品前走一次真实迁移（v7 是唯一文档形状）。
+  const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '强度判据测试',
@@ -102,6 +105,7 @@ function documentWith(
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
+  return migrateV6ToV7(document).document
 }
 
 /** 分析模型：梁 1 → 单元 1（frame3d，两端结点 1/2，sectionId=11）。 */
@@ -227,7 +231,7 @@ function modelWithCases(model: AnalysisModel, result: SolveResult): AnalysisMode
 }
 
 function contextWith(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   result: SolveResult,
   model: AnalysisModel = MODEL,
   memberElements?: ReadonlyMap<number, readonly number[]>,
@@ -882,7 +886,7 @@ test('抗弯多段：包络缺一段端力 → 该工况 skipped（不能拿剩�
 
 /* ─────────────────────────── 塑性铰复核：pass / fail ─────────────────────────── */
 
-function hingedDocument(hinge: NonNullable<DocumentMember['plasticHinge']>): ProjectDocument {
+function hingedDocument(hinge: NonNullable<DocumentMember['plasticHinge']>): ProjectDocumentV7 {
   return documentWith([steelBeam({ plasticHinge: hinge })])
 }
 

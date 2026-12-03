@@ -7629,11 +7629,19 @@ function isSupportedContinuationCase(loadCase: Record<string, unknown>): boolean
  * 文档级问题与这里的问题合并返回（用户一次看到全部）；`ok` 仍只表示没有 error。
  */
 export function validateForAnalysis(
-  doc: ProjectDocument,
+  document: ProjectDocument | ProjectDocumentV7,
   registries: DocumentRegistries,
 ): DocumentValidationReport {
-  const base = validateProjectDocument(doc, registries)
-  const issues: DocumentIssue[] = [...base.issues]
+  // v7 是仓库内的唯一文档形状；分析级规则（工况类型 / 续算链 / 施工阶段拆除 /
+  // 板膜与体块路径门禁）仍写在 v6 校验器上。这里在**校验边界**投影一次：
+  // 文档级问题复用打开路径 `validateDocumentForOpen`（v7 校验器 + 投影后补齐
+  // 内容层规则），分析级规则再对投影后的 v6 形状执行；投影只在只读校验里发生，
+  // 不进入编辑 / 派生 / 显示路径（ADR-0056 D4）。
+  const isV7 = (document as { readonly formatVersion?: unknown }).formatVersion === FORMAT_VERSION_V7
+  const doc: ProjectDocument = isV7
+    ? toV6View(document as ProjectDocumentV7)
+    : (document as ProjectDocument)
+  const issues: DocumentIssue[] = [...validateDocumentForOpen(document, registries)]
   const add: AddIssue = (code, message, severity, subject) => {
     issues.push(subject === undefined ? { code, message, severity } : { code, message, severity, subject })
   }
@@ -9889,11 +9897,10 @@ const MEMBER_KIND_LIST = MEMBER_KINDS_V7.join(' / ')
  */
 export function validateDocumentForOpen(
   document: ProjectDocument | ProjectDocumentV7,
+  registries: DocumentRegistries = { specializations: new StructSpecializationRegistry() },
 ): readonly DocumentIssue[] {
   if ((document as { readonly formatVersion?: unknown }).formatVersion !== FORMAT_VERSION_V7) {
-    return validateProjectDocument(document as ProjectDocument, {
-      specializations: new StructSpecializationRegistry(),
-    }).issues
+    return validateProjectDocument(document as ProjectDocument, registries).issues
   }
   const v7 = document as ProjectDocumentV7
   const issues: DocumentIssue[] = [...validateProjectDocumentV7(v7).issues]
@@ -9908,9 +9915,7 @@ export function validateDocumentForOpen(
   }
   for (const issue of [
     ...viewIssues,
-    ...validateProjectDocument(view, {
-      specializations: new StructSpecializationRegistry(),
-    }).issues,
+    ...validateProjectDocument(view, registries).issues,
   ]) {
     // v7 校验器已经接管截面 / 材料引用（含变截面桩号）：v6 投影里的旧错误码
     // 只会把同一处问题报两遍（错误码不同，下面的 signature 去重接不住）。

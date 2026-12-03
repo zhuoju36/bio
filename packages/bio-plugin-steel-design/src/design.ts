@@ -29,10 +29,11 @@ import {
 import type {
   AnalysisModel,
   CaseResult,
-  DocumentMember,
+  DocumentMemberV7,
   FrameSectionDef,
   MaterialDef,
-  ProjectDocument,
+  Point3,
+  ProjectDocumentV7,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -87,7 +88,7 @@ export interface SteelDerivedModel {
  * workbench 包，基础结构包就不可能反向 import 本插件（解耦硬约束）。
  */
 export interface SteelAnalysisPort {
-  document(): ProjectDocument
+  document(): ProjectDocumentV7
   result(): SteelAnalysisRun | undefined
   derivedModel(): SteelDerivedModel | undefined
 }
@@ -107,7 +108,9 @@ export class SteelDesignError extends Error {
 
 /** 单构件上下文（与组合无关）。 */
 interface MemberContext {
-  readonly member: DocumentMember
+  readonly member: DocumentMemberV7
+  /** 两端点（米）；由 v7 的 `member.joints` + `joints[].coords` 解析一次。 */
+  readonly points: readonly [Point3, Point3]
   readonly name: string
   readonly role: 'column' | 'beam'
   readonly section: DesignSectionGeometry
@@ -158,6 +161,37 @@ function defaultCurves(
 }
 
 /**
+ * v7 文档里 joint id → 坐标（唯一几何来源）。
+ *
+ * 插件内部只需要"构件两端点的坐标"，不再持有 v6 的 `member.points`；
+ * 这是**插件内的局部适配**（ADR-0056 D4），不是产品层的 v6 投影。
+ */
+type JointCoordinates = ReadonlyMap<number, Point3>
+
+function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
+  const coords = new Map<number, Point3>()
+  // 运行时文档可能来自手改 JSON：`joints` 不是数组时退化成"没有几何"，
+  // 由 `memberEndPointsOf` 返回 undefined 并由调用方报可操作原因，不抛 TypeError。
+  if (!Array.isArray(document.joints)) return coords
+  for (const joint of document.joints) coords.set(joint.id, joint.coords)
+  return coords
+}
+
+/** 构件两端点坐标；拓扑不是恰好两个 joint 或引用悬空时返回 `undefined`。 */
+function memberEndPointsOf(
+  coords: JointCoordinates,
+  member: DocumentMemberV7,
+): readonly [Point3, Point3] | undefined {
+  if (!Array.isArray(member.joints) || member.joints.length !== 2) return undefined
+  const startJoint = member.joints[0]
+  const endJoint = member.joints[1]
+  if (startJoint === undefined || endJoint === undefined) return undefined
+  const start = coords.get(startJoint)
+  const end = coords.get(endJoint)
+  return start === undefined || end === undefined ? undefined : [start, end]
+}
+
+/**
  * 文档级索引：截面 / 材料按 id 只建一次。
  *
  * 验算入口原先是「每构件 `document.frameSections.find` / `materials.find`」，
@@ -169,7 +203,7 @@ interface DocumentIndex {
   readonly materialById: ReadonlyMap<number, MaterialDef>
 }
 
-function indexDocument(document: ProjectDocument): DocumentIndex {
+function indexDocument(document: ProjectDocumentV7): DocumentIndex {
   const sectionById = new Map<number, FrameSectionDef>()
   for (const section of document.frameSections) {
     if (!sectionById.has(section.id)) sectionById.set(section.id, section)
@@ -181,26 +215,31 @@ function indexDocument(document: ProjectDocument): DocumentIndex {
   return { sectionById, materialById }
 }
 
-function findFrameSection(index: DocumentIndex, member: DocumentMember): FrameSectionDef | undefined {
+function findFrameSection(index: DocumentIndex, member: DocumentMemberV7): FrameSectionDef | undefined {
   if (member.sectionId === undefined) return undefined
   return index.sectionById.get(member.sectionId)
 }
 
-function findMaterial(index: DocumentIndex, member: DocumentMember): MaterialDef | undefined {
+function findMaterial(index: DocumentIndex, member: DocumentMemberV7): MaterialDef | undefined {
   if (member.materialId === undefined) return undefined
   return index.materialById.get(member.materialId)
 }
 
-function lengthOf(member: DocumentMember): number | undefined {
-  const [a, b] = member.points
-  if (a === undefined || b === undefined) return undefined
+function lengthOfPoints(points: readonly [Point3, Point3] | undefined): number | undefined {
+  if (points === undefined) return undefined
+  const [a, b] = points
   const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
   return Number.isFinite(length) && length > 0 ? length : undefined
 }
 
-function roleOf(member: DocumentMember): 'column' | 'beam' {
-  const [a, b] = member.points
-  if (a === undefined || b === undefined) return 'beam'
+function lengthOf(coords: JointCoordinates, member: DocumentMemberV7): number | undefined {
+  return lengthOfPoints(memberEndPointsOf(coords, member))
+}
+
+function roleOf(coords: JointCoordinates, member: DocumentMemberV7): 'column' | 'beam' {
+  const points = memberEndPointsOf(coords, member)
+  if (points === undefined) return 'beam'
+  const [a, b] = points
   const dz = Math.abs(b[2] - a[2])
   const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
   return length > 0 && dz / length >= 0.9 ? 'column' : 'beam'
@@ -448,14 +487,15 @@ function checkMemberAt(
     seismicGrade: context.resolved.seismicGrade,
     dcLimit: context.resolved.dcLimit,
     highRise: context.highRise,
-    length: lengthOf(context.member) ?? 0,
+    length: lengthOfPoints(context.points) ?? 0,
   }
 }
 
 /** 单构件入口检查：任何不满足范围的项都返回原因（整根跳过）。 */
 function prepareMember(
   index: DocumentIndex,
-  member: DocumentMember,
+  coords: JointCoordinates,
+  member: DocumentMemberV7,
   state: SteelSidecar,
   warnings: string[],
   highRise: boolean,
@@ -464,8 +504,12 @@ function prepareMember(
   if (member.kind !== 'frame') {
     return { ok: false, reason: `构件 ${member.id} 不是框架构件（kind=${member.kind}），钢结构设计只做一维框架构件` }
   }
-  if (member.points.length !== 2) {
-    return { ok: false, reason: `构件 ${member.id} 有 ${member.points.length} 个控制点；框架构件必须恰好两个` }
+  const points = memberEndPointsOf(coords, member)
+  if (points === undefined) {
+    return {
+      ok: false,
+      reason: `构件 ${member.id} 的 joints（${member.joints.join(', ')}）不是两个有效结点；框架构件必须恰好引用两个存在的 joint`,
+    }
   }
   if (member.beta !== undefined && Math.abs(member.beta) > 1e-12) {
     return {
@@ -481,7 +525,7 @@ function prepareMember(
       reason: `构件 ${member.id} 是变截面（taper）：首版不验算变截面构件的压弯稳定（截面属性沿杆长变化）。`,
     }
   }
-  const length = lengthOf(member)
+  const length = lengthOfPoints(points)
   if (length === undefined) {
     return { ok: false, reason: `构件 ${member.id} 的几何长度非法（两端重合或坐标非有限）` }
   }
@@ -510,7 +554,7 @@ function prepareMember(
         '首版未实现；请改用 S1–S4 截面，或等后续版本。',
     }
   }
-  const role = roleOf(member)
+  const role = roleOf(coords, member)
   const l0x = resolved.Kx * (resolved.Lx > 0 ? resolved.Lx : length)
   const l0y = resolved.Ky * (resolved.Ly > 0 ? resolved.Ly : length)
   if (!Number.isFinite(l0x) || l0x <= 0 || !Number.isFinite(l0y) || l0y <= 0) {
@@ -529,6 +573,7 @@ function prepareMember(
     ok: true,
     context: {
       member,
+      points,
       name: member.name ?? `构件 ${member.id}`,
       role,
       section: sectionResult.section,
@@ -642,7 +687,7 @@ export function runSteelDesign(
   state: SteelSidecar,
   options: RunDesignOptions = {},
 ): SteelDesignResult {
-  let document: ProjectDocument
+  let document: ProjectDocumentV7
   try {
     document = analysis.document()
   } catch (error) {
@@ -700,6 +745,7 @@ export function runSteelDesign(
   }
   const highRise = state.preferences.highRise
   const documentIndex = indexDocument(document)
+  const jointCoords = jointCoordinatesOf(document)
   // 端力表按组合只建一次（原先每构件每组合都重建一张全模型 Map，10k 构件
   // × 100 组合是 10⁹ 级插入）。这里不改变表的语义与顺序，只把重复工作提到
   // 构件循环外；同一组合的失败原因也只解析一次。
@@ -727,7 +773,7 @@ export function runSteelDesign(
   const members: SteelMemberResult[] = []
   for (const member of frameMembers) {
     const memberWarnings: string[] = []
-    const prepared = prepareMember(documentIndex, member, state, memberWarnings, highRise, sectionCache)
+    const prepared = prepareMember(documentIndex, jointCoords, member, state, memberWarnings, highRise, sectionCache)
     if (!prepared.ok) {
       skippedMembers.push({ memberId: member.id, name: member.name ?? `构件 ${member.id}`, reason: prepared.reason })
       continue
@@ -742,7 +788,7 @@ export function runSteelDesign(
       })
       continue
     }
-    const memberLength = lengthOf(member)
+    const memberLength = lengthOf(jointCoords, member)
     const stationRecords = new Map<string, StationRecord>()
     const comboContexts = new Map<string, CombinationContext>()
     const comboFailures: string[] = []
@@ -1013,8 +1059,8 @@ export function runSteelDesign(
       name: context.name,
       ...(context.resolved.groupName === undefined ? {} : { groupName: context.resolved.groupName }),
       points: [
-        [member.points[0]![0], member.points[0]![1], member.points[0]![2]],
-        [member.points[1]![0], member.points[1]![1], member.points[1]![2]],
+        [context.points[0][0], context.points[0][1], context.points[0][2]],
+        [context.points[1][0], context.points[1][1], context.points[1][2]],
       ],
       shape: context.section.shape,
       sectionLabel: context.section.label,
@@ -1081,17 +1127,18 @@ export function runSteelDesign(
 
 /** 构件摘要（`GET /api/steel/state` 用；不依赖求解结果）。 */
 export function memberSummaries(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   state: SteelSidecar,
 ): readonly import('./types.ts').SteelMemberSummary[] {
   const result: import('./types.ts').SteelMemberSummary[] = []
   const index = indexDocument(document)
+  const coords = jointCoordinatesOf(document)
   for (const member of document.members) {
     if (member.kind !== 'frame') continue
     const resolved = resolveMemberDesign(member.id, state.preferences, state.groups, state.memberOverrides)
     const section = findFrameSection(index, member)
     const material = findMaterial(index, member)
-    const length = lengthOf(member) ?? 0
+    const length = lengthOf(coords, member) ?? 0
     result.push({
       id: member.id,
       name: member.name ?? `构件 ${member.id}`,

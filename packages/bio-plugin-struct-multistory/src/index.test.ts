@@ -4,8 +4,8 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { AnalysisModel, DocumentMember, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, DocumentMember, Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import { MULTISTORY_SPECIALIZATION, MultistoryPlugin } from './index.ts'
@@ -21,8 +21,9 @@ import { storeyKind } from './storey.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  // 夹具仍用 v6 的坐标写法（可读性更好），进产品前走一次真实迁移。
+  const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '装配测试',
@@ -47,6 +48,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     },
     ...overrides,
   }
+  return migrateV6ToV7(document).document
 }
 
 function member(id: number, kind: DocumentMember['kind'], points: readonly Point3[]): DocumentMember {
