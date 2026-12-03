@@ -182,7 +182,7 @@ function createHarness({ locked = false, applyResponse = undefined } = {}) {
           materials: 13,
           membersBefore: 1,
         },
-        session: { undo: 'none', reason: '整份替换，无撤销步' },
+        session: { undo: 'one-step', reason: '整份替换，记一步撤销', history: 'kept' },
         issues: [],
       }
     },
@@ -214,7 +214,7 @@ test('对话框：选文件后自动预览，显示计数 / 单位 / 未导入�
   const warning = collectElements(handle.body, (element) => element.className === 'bio-s2k-warning')[0]
   assert.ok(warning !== undefined)
   assert.match(warning.textContent, /整份替换/)
-  assert.match(warning.textContent, /不产生撤销步/)
+  assert.match(warning.textContent, /Ctrl\+Z 一步回到导入前/)
 
   const fileInput = byRole(handle.body, 's2k-file')[0]
   assert.ok(fileInput !== undefined)
@@ -242,7 +242,7 @@ test('对话框：选文件后自动预览，显示计数 / 单位 / 未导入�
   assert.equal(result.available, true)
   assert.equal(result.applied.members, 25475)
   assert.equal(calls.at(-1).action, 'apply')
-  assert.equal(result.session.undo, 'none')
+  assert.equal(result.session.undo, 'one-step')
 })
 
 test('对话框：锁定态可预览、确认禁用并说明解锁路径', async () => {

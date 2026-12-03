@@ -60,7 +60,12 @@ import {
   documentBytes,
   sameDocument,
 } from './struct-history.ts'
-import type { HistoryEntry, HistoryScope, HistoryState } from './struct-history.ts'
+import type {
+  HistoryDocument,
+  HistoryEntry,
+  HistoryScope,
+  HistoryState,
+} from './struct-history.ts'
 import { WorkspaceProjectError } from './workspace-projects.ts'
 import {
   WorkspaceRootError,
@@ -459,7 +464,7 @@ export class DocumentSession {
   }
 
   /** 登记一份**按工作区夹具生成**的文档。 */
-  rememberFixture(workspaceId: string, document: ProjectDocument): void {
+  rememberFixture(workspaceId: string, document: HistoryDocument): void {
     const guid = document.guid
     if (typeof guid !== 'string' || guid === '') return
     this.#fixtureGuids.set(guid, workspaceId)
@@ -471,13 +476,13 @@ export class DocumentSession {
   }
 
   /** 这份文档是不是某个工作区的夹具正文（按 guid 认）。 */
-  isFixtureDocument(document: ProjectDocument): boolean {
+  isFixtureDocument(document: HistoryDocument): boolean {
     const guid = document.guid
     return typeof guid === 'string' && guid !== '' && this.#fixtureGuids.has(guid)
   }
 
   /** 这份夹具正文属于哪个工作区；不认识时 `undefined`。 */
-  fixtureWorkspaceOf(document: ProjectDocument): string | undefined {
+  fixtureWorkspaceOf(document: HistoryDocument): string | undefined {
     const guid = document.guid
     return typeof guid === 'string' ? this.#fixtureGuids.get(guid) : undefined
   }
@@ -521,7 +526,7 @@ export class DocumentSession {
    * @param workspaceId 调用方**知道**的工作区（求解路径能给出）；缺省时：
    *   夹具文档按 guid 反查，否则沿用上一次归属（生成替换走这条）。
    */
-  noteOpened(document: ProjectDocument, workspaceId?: string): void {
+  noteOpened(document: HistoryDocument, workspaceId?: string): void {
     const fixtureWorkspace = this.fixtureWorkspaceOf(document)
     if (fixtureWorkspace !== undefined) {
       this.#active = { workspaceId: fixtureWorkspace, origin: 'fixture' }
@@ -568,10 +573,10 @@ export class DocumentSession {
    * 建模动作的后半段**，生成对话框明确承诺可撤销。
    */
   recordOpen(
-    previous: ProjectDocument | undefined,
-    opened: ProjectDocument,
+    previous: HistoryDocument | undefined,
+    opened: HistoryDocument,
     workspaceId?: string,
-    options: { readonly clear?: boolean } = {},
+    options: { readonly clear?: boolean; readonly label?: string } = {},
   ): void {
     if (this.isFixtureDocument(opened)) {
       this.clearHistory()
@@ -590,7 +595,8 @@ export class DocumentSession {
       typeof previous.guid === 'string' &&
       previous.guid !== opened.guid
     ) {
-      const label = this.#lastGeneratedGuid === opened.guid ? '轴网生成' : '替换模型'
+      const label =
+        options.label ?? (this.#lastGeneratedGuid === opened.guid ? '轴网生成' : '替换模型')
       this.recordStep(label, previous, { scope: 'replacement' })
     }
     // 标记只对紧随其后的 open 有效：open 失败时也该丢弃，否则以后某次打开
@@ -600,7 +606,7 @@ export class DocumentSession {
   }
 
   /** 把 `previous` 记为一步替换历史（生成替换前调用）。 */
-  captureUndo(previous: ProjectDocument): void {
+  captureUndo(previous: HistoryDocument): void {
     this.recordStep('替换模型', previous, { scope: 'replacement' })
   }
 
@@ -617,7 +623,7 @@ export class DocumentSession {
    */
   recordStep(
     label: string,
-    previous: ProjectDocument,
+    previous: HistoryDocument,
     options: { readonly scope?: HistoryScope; readonly group?: string; readonly coalesceLabel?: string } = {},
   ): void {
     if (this.#batchDepth > 0) return
@@ -654,7 +660,7 @@ export class DocumentSession {
    * 保留这个方法名是因为既有测试与调用点都在用它；语义与
    * `recordStep(label, previous, { scope: 'edit' })` 完全相同。
    */
-  captureEdit(previous: ProjectDocument, label = '编辑模型'): void {
+  captureEdit(previous: HistoryDocument, label = '编辑模型'): void {
     this.recordStep(label, previous, { scope: 'edit' })
   }
 
@@ -774,7 +780,7 @@ export class DocumentSession {
    * 标签沿用被撤销那一步的标签——重做恢复的就是那一步之后的状态，
    * 用户看到的「已重做：删除构件 #5」才对得上。
    */
-  commitUndo(step: HistoryEntry, current: ProjectDocument): void {
+  commitUndo(step: HistoryEntry, current: HistoryDocument): void {
     this.#historySeq += 1
     this.#redoStack.push({
       label: step.label,
@@ -790,7 +796,7 @@ export class DocumentSession {
   }
 
   /** 重做成功后：把"重做前的那份文档"记回撤销栈。 */
-  commitRedo(step: HistoryEntry, current: ProjectDocument): void {
+  commitRedo(step: HistoryEntry, current: HistoryDocument): void {
     this.#historySeq += 1
     this.#undoStack.push({
       label: step.label,

@@ -38,42 +38,56 @@
  *    - `Dir=Local 2/3` 荷载：先把 SAP 的旋转轴按 beta 求出方向向量，再投影到
  *      几何 `e2/e3`（等价于"从 SAP 局部轴解释荷载、换算回全局、再分解"）。
  *
- * ## 替换语义，不是编辑
+ * ## 替换语义，不是编辑；但留**一步**撤销
  *
- * apply 构建**全新文档**（新 `guid`、`nextId` 从 1 重发）并 `service.open()`：
- * 整份替换当前模型，不合并、不 append。它不是 `edit()` 命令，所以**不压撤销点**；
- * 旧文档的撤销历史由路由层随替换清空（与"打开文件"同一语义）。UI 必须明确
- * 告诉用户"将替换当前模型"。
+ * apply 构建**全新 v7 文档**（新 `guid`、`nextId` 从 1 重发）并 `service.open()`：
+ * 整份替换当前模型，不合并、不 append。它不是 `edit()` 命令，但路由层把
+ * "替换前文档 → 替换后文档"记成**一步** `replacement` 历史：Ctrl+Z 回到导入前
+ * 的模型（含 joints / nextJointId），再按一次重做回到导入结果。失败（候选文档
+ * 有 error / open 被拒）一个字节都不写，历史也不动。
+ *
+ * ## v7：joints 是一等实体
+ *
+ * 解析 `JOINT COORDINATES` 后**直接建 v7 文档**：坐标按 1 µm 吸附成文档
+ * `joints`，构件只存 `members[].joints` 引用，支座锚 `support.joint`、节点力
+ * 锚 `nodal.joint`、编组节点成员是 `group.jointIds`。不再构造 v6 的
+ * `points / corners / target:{kind:'member-end'} / nodeRefs` 再迁移——那样会
+ * 多一次坐标合并、丢掉 joint 身份与中段连接点。
+ *
+ * 吸附（同一坐标的多条 joint 行合并成一个 joint）在报告里显式计数
+ * （`counts.mergedPoints`），不静默改拓扑；SAP 里合法的重复节点是常见的。
  */
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_V7,
   NODE_SNAP_TOLERANCE,
-  StructSpecializationRegistry,
   frameAxes,
+  migrateV6ToV7,
   nodeKey,
-  validateProjectDocument,
+  validateDocumentForOpen,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
-  DocumentMember,
+  DocumentMemberV7,
   FrameSectionDef,
-  Group,
+  GroupV7,
+  Joint,
   LineLoad,
-  Load,
   LoadCaseKind,
-  LoadPattern,
+  LoadPatternV7,
+  LoadV7,
   MaterialDef,
   MaterialKind,
-  NodalLoad,
+  NodalLoadV7,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
   ReleaseDof,
   SectionProperties,
   SectionShape,
-  Support,
+  SupportV7,
   SurfaceSectionDef,
   SurfaceLoad,
   Vector3,
@@ -514,8 +528,22 @@ export interface S2kSkipGroup {
 
 /** 导入规模（预览 / 应用共用同一份）。 */
 export interface S2kImportCounts {
-  /** `JOINT COORDINATES` 的行数（S2K joint 数，不是文档实体）。 */
+  /** `JOINT COORDINATES` 里可解析的行数（S2K 源文件 joint 数）。 */
   readonly joints: number
+  /**
+   * 吸附后写进 v7 文档的 joint 数（同一坐标的多条源行合并成一个 joint）。
+   *
+   * `documentJoints + mergedPoints === joints`（有非法行时除外，那类行既不算
+   * 源 joint 也不算文档 joint，warning 单独报告）。
+   */
+  readonly documentJoints: number
+  /**
+   * 因 1 µm 坐标吸附而合并掉的源 joint 数（同一物理节点的多条源行）。
+   *
+   * SAP 模型里重复节点很常见；v7 只有一份 joints 表，所以导入必须显式合并并
+   * 报告，而不是让两条同坐标 joint 各带一个身份（构件会看起来相连、实际断开）。
+   */
+  readonly mergedPoints: number
   readonly frames: number
   readonly areas: number
   /** 构件总数（框架 + 面）。 */
@@ -552,9 +580,9 @@ export interface S2kImportReport {
   readonly notes: readonly string[]
 }
 
-/** 计划（候选文档 + 报告）。 */
+/** 计划（候选 v7 文档 + 报告）。 */
 export interface S2kImportPlan {
-  readonly document: ProjectDocument
+  readonly document: ProjectDocumentV7
   readonly report: S2kImportReport
 }
 
@@ -1276,20 +1304,6 @@ function sapDirectionInBio(
 /* ───────────────────────── 主计划（内部数据） ───────────────────────── */
 
 /** 一个构件端点的锚（支座 / 节点荷载共用）。 */
-interface Anchor {
-  readonly member: number
-  readonly end: 'i' | 'j'
-}
-
-/** 较优锚：构件 id 最小，同 id 时 i 端优先（与 P6.5 的"规范锚点"同口径）。 */
-function betterAnchor(current: Anchor | undefined, candidate: Anchor): Anchor {
-  if (current === undefined) return candidate
-  if (candidate.member < current.member) return candidate
-  if (candidate.member > current.member) return current
-  // 同一根构件的两端落在同一坐标（零长度杆）时取 i 端。
-  return candidate.end === 'i' ? candidate : current
-}
-
 /** 已建框架的几何（线荷载投影用）。 */
 interface FrameGeometry {
   readonly memberId: number
@@ -1314,15 +1328,18 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   const materialBuild = buildMaterials(parsed, scale, used, collector)
   const sectionBuild = buildSections(parsed, scale, used, collector)
 
-  // ── 节点坐标 ──
+  // ── 节点坐标 → v7 joints（同一坐标按 1 µm 吸附成一个 joint） ──
   const jointTable = useTable(parsed, used, 'JOINT COORDINATES')
-  const jointCoords = new Map<string, Point3>()
-  let joints = 0
+  interface SourceJoint {
+    readonly name: string
+    readonly point: Point3
+  }
+  const sourceJointByName = new Map<string, SourceJoint>()
   let jointInvalid = 0
   for (const row of jointTable?.rows ?? []) {
     const name = labelOf(row, 'Joint')
     if (name === undefined) continue
-    joints += 1
+    if (sourceJointByName.has(name)) continue
     const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
     const globalX = numberField(row, 'GlobalX')
     const globalY = numberField(row, 'GlobalY')
@@ -1342,7 +1359,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       jointInvalid += 1
       continue
     }
-    if (!jointCoords.has(name)) jointCoords.set(name, point)
+    sourceJointByName.set(name, { name, point })
   }
   if (jointInvalid > 0) {
     collector.warn(
@@ -1351,6 +1368,61 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       'joints',
     )
   }
+
+  const sourceJoints = [...sourceJointByName.values()]
+  /**
+   * 源 joint 名里的正整数直接用作文档 joint id（SAP 的编号是用户可见身份，
+   * 原样保留让 round-trip 的 "joint id == 结果节点编号" 不变量成立）；
+   * 其余名字按出现顺序分配，并跳过被数字名占用的号。
+   */
+  const numericLabelId = (name: string): number | undefined => {
+    if (!/^[0-9]+$/u.test(name)) return undefined
+    const value = Number(name)
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined
+  }
+  const reservedIds = new Set<number>()
+  for (const joint of sourceJoints) {
+    const preferred = numericLabelId(joint.name)
+    if (preferred !== undefined) reservedIds.add(preferred)
+  }
+  const usedJointIds = new Set<number>()
+  let jointIdCursor = 1
+  const allocateJointId = (): number => {
+    while (usedJointIds.has(jointIdCursor) || reservedIds.has(jointIdCursor)) {
+      jointIdCursor += 1
+    }
+    const id = jointIdCursor
+    jointIdCursor += 1
+    return id
+  }
+  const jointIdByLabel = new Map<string, number>()
+  const pointByLabel = new Map<string, Point3>()
+  const jointByCoord = new Map<string, number>()
+  const joints: Joint[] = []
+  let mergedPoints = 0
+  for (const joint of sourceJoints) {
+    const key = nodeKey(joint.point)
+    const existing = jointByCoord.get(key)
+    if (existing !== undefined) {
+      // 同一物理节点在 SAP 里可以有多个编号（重复节点）；v7 只有一份 joints
+      // 表，合并后构件/支座/荷载都接到同一个 joint。显式计数，不静默改拓扑。
+      jointIdByLabel.set(joint.name, existing)
+      pointByLabel.set(joint.name, joint.point)
+      mergedPoints += 1
+      continue
+    }
+    const preferred = numericLabelId(joint.name)
+    const id =
+      preferred !== undefined && !usedJointIds.has(preferred) ? preferred : allocateJointId()
+    usedJointIds.add(id)
+    joints.push({ id, coords: joint.point })
+    jointByCoord.set(key, id)
+    jointIdByLabel.set(joint.name, id)
+    pointByLabel.set(joint.name, joint.point)
+  }
+  let nextJointId = 1
+  for (const id of usedJointIds) if (id >= nextJointId) nextJointId = id + 1
+  const documentJoints = joints.length
 
   // ── 赋值 / 释放 / 局部轴 映射 ──
   const frameAssignments = useTable(parsed, used, 'FRAME SECTION ASSIGNMENTS')
@@ -1472,9 +1544,9 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   }
 
   // ── 荷载样式 ──
-  const patterns: LoadPattern[] = []
+  const patterns: LoadPatternV7[] = []
   const patternIdByName = new Map<string, number>()
-  const patternLoads = new Map<number, Load[]>()
+  const patternLoads = new Map<number, LoadV7[]>()
   const patternTable = useTable(parsed, used, 'LOAD PATTERN DEFINITIONS')
   let unknownPatternKind = 0
   let unsupportedPatternKind = 0
@@ -1497,7 +1569,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     }
     const selfWeight = numberField(row, 'SelfWtMult')
     const id = patterns.length + 1
-    const pattern: LoadPattern = {
+    const pattern: LoadPatternV7 = {
       id,
       name,
       kind: kind ?? 'dead',
@@ -1517,15 +1589,11 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     )
   }
 
-  // ── 框架 / 面 构件 ──
-  const members: DocumentMember[] = []
+  // ── 框架 / 面 构件（v7：只存 joints 引用） ──
+  const members: DocumentMemberV7[] = []
   const frameGeometryByLabel = new Map<string, FrameGeometry>()
   const memberIdByFrameLabel = new Map<string, number>()
   const memberIdByAreaLabel = new Map<string, number>()
-  /** 每个 joint 名上最优的构件端点（按构件 id / i 优先）。 */
-  const anchorByJoint = new Map<string, Anchor>()
-  /** 坐标（nodeKey）→ 最优构件端点（跨重复 joint 名兜底）。 */
-  const anchorByNode = new Map<string, Anchor>()
   let memberCursor = 1
 
   const connectivity = useTable(parsed, used, 'CONNECTIVITY - FRAME')
@@ -1552,9 +1620,11 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     }
     const jointI = labelOf(row, 'JointI')
     const jointJ = labelOf(row, 'JointJ')
-    const p1 = jointI === undefined ? undefined : jointCoords.get(jointI)
-    const p2 = jointJ === undefined ? undefined : jointCoords.get(jointJ)
-    if (p1 === undefined || p2 === undefined) {
+    const jointIdI = jointI === undefined ? undefined : jointIdByLabel.get(jointI)
+    const jointIdJ = jointJ === undefined ? undefined : jointIdByLabel.get(jointJ)
+    const p1 = jointI === undefined ? undefined : pointByLabel.get(jointI)
+    const p2 = jointJ === undefined ? undefined : pointByLabel.get(jointJ)
+    if (jointIdI === undefined || jointIdJ === undefined || p1 === undefined || p2 === undefined) {
       unknownJointFrames += 1
       collector.skip(
         'frame-unknown-joint',
@@ -1621,13 +1691,13 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     const beta = betaByFrame.get(label)
     const id = memberCursor
     memberCursor += 1
-    const member: DocumentMember = {
+    const member: DocumentMemberV7 = {
       id,
       kind: 'frame',
       // 名称带来源前缀：SAP 的 Frame / Area 编号各自从 1 开始，两套编号会撞名
       // （同名的框架与面），带前缀才能在树/表格里无歧义地追溯回 s2k。
       name: `Frame ${label}`,
-      points: [p1, p2],
+      joints: [jointIdI, jointIdJ],
       ...(sectionId === undefined ? {} : { sectionId }),
       ...(materialId === undefined ? {} : { materialId }),
       ...(taper === undefined ? {} : { taper }),
@@ -1643,14 +1713,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     members.push(member)
     frameGeometryByLabel.set(label, { memberId: id, p1, p2, beta: beta ?? 0 })
     memberIdByFrameLabel.set(label, id)
-    if (jointI !== undefined) {
-      anchorByJoint.set(jointI, betterAnchor(anchorByJoint.get(jointI), { member: id, end: 'i' }))
-      anchorByNode.set(nodeKey(p1), betterAnchor(anchorByNode.get(nodeKey(p1)), { member: id, end: 'i' }))
-    }
-    if (jointJ !== undefined) {
-      anchorByJoint.set(jointJ, betterAnchor(anchorByJoint.get(jointJ), { member: id, end: 'j' }))
-      anchorByNode.set(nodeKey(p2), betterAnchor(anchorByNode.get(nodeKey(p2)), { member: id, end: 'j' }))
-    }
   }
   if (curvedFrames > 0) collector.warn('frame-curved', `${curvedFrames} 根曲线框架未导入。`, 'frames')
   if (zeroLengthFrames > 0) collector.warn('frame-zero-length', `${zeroLengthFrames} 根零长度框架未导入。`, 'frames')
@@ -1694,18 +1756,22 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     const label = labelOf(row, 'Area')
     if (label === undefined || memberIdByAreaLabel.has(label)) continue
     const count = numberField(row, 'NumJoints')
+    const jointIds: number[] = []
     const corners: Point3[] = []
     const cornerLimit = count !== undefined && Number.isInteger(count) && count >= 3 && count <= 4 ? count : 4
     for (let index = 0; index < cornerLimit; index += 1) {
       const joint = labelOf(row, jointKeyAt(index))
-      const point = joint === undefined ? undefined : jointCoords.get(joint)
-      if (point === undefined) {
+      const jointId = joint === undefined ? undefined : jointIdByLabel.get(joint)
+      const point = joint === undefined ? undefined : pointByLabel.get(joint)
+      if (jointId === undefined || point === undefined) {
+        jointIds.length = 0
         corners.length = 0
         break
       }
+      jointIds.push(jointId)
       corners.push(point)
     }
-    if (corners.length === 0) {
+    if (jointIds.length === 0) {
       areaUnknownJoint += 1
       collector.skip('area-unknown-joint', '面引用的节点不在 JOINT COORDINATES 里；跳过该面。', label)
       continue
@@ -1746,19 +1812,12 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     }
     const id = memberCursor
     memberCursor += 1
-    // 断言说明：上面已按 `NumJoints` 校验 `corners.length` 只能是 3 或 4，
-    // 且 `degenerateCorners` 保证了角点都非空；这里下标必然存在。
-    const cornersTuple =
-      corners.length === 3
-        ? ([corners[0]!, corners[1]!, corners[2]!] as const)
-        : ([corners[0]!, corners[1]!, corners[2]!, corners[3]!] as const)
-    const member: DocumentMember = {
+    const member: DocumentMemberV7 = {
       id,
       kind: 'surface',
       name: `Area ${label}`,
-      // 锚点口径与文档契约同一条公式：points[0]=corners[0]、points[last]=corners[2]。
-      points: [corners[0]!, corners[2]!],
-      corners: cornersTuple,
+      // v7 只存拓扑引用；角点顺序沿用 S2K 的 `Joint1…4` 顺序。
+      joints: jointIds,
       ...(sectionId === undefined ? {} : { sectionId }),
       ...(materialId === undefined ? {} : { materialId }),
     }
@@ -1789,12 +1848,11 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     collector.warn('area-material-unknown', `${areasUnknownMaterial} 个面的材料名无法解析；这些构件没有 materialId。`, 'areas')
   }
 
-  // ── 支座 ──
+  // ── 支座（v7 直接锚 joint；同一 joint 多行按并集合并） ──
   const restraintTable = useTable(parsed, used, 'JOINT RESTRAINT ASSIGNMENTS')
-  const supports: Support[] = []
-  const supportByNode = new Map<string, { mask: number; anchor: Anchor; joint: string }>()
+  const supports: SupportV7[] = []
+  const supportByJoint = new Map<number, { mask: number; label: string }>()
   let supportsUnknownJoint = 0
-  let supportsNoMember = 0
   let supportsEmpty = 0
   let supportsMerged = 0
   const supportCodes: readonly (readonly [string, number])[] = [
@@ -1806,47 +1864,36 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     ['R3', 0b100000],
   ]
   for (const row of restraintTable?.rows ?? []) {
-    const joint = labelOf(row, 'Joint')
-    if (joint === undefined) continue
+    const label = labelOf(row, 'Joint')
+    if (label === undefined) continue
     let mask = 0
     for (const [key, bit] of supportCodes) {
       if (boolField(row, key)) mask |= bit
     }
     if (mask === 0) {
       supportsEmpty += 1
-      collector.skip('support-empty', '节点的 U1…R3 全是 No（没有约束自由度）；跳过该支座。', joint)
+      collector.skip('support-empty', '节点的 U1…R3 全是 No（没有约束自由度）；跳过该支座。', label)
       continue
     }
-    const point = jointCoords.get(joint)
-    if (point === undefined) {
+    const jointId = jointIdByLabel.get(label)
+    if (jointId === undefined) {
       supportsUnknownJoint += 1
-      collector.skip('support-unknown-joint', '支座引用的节点不在 JOINT COORDINATES 里；跳过该支座。', joint)
+      collector.skip('support-unknown-joint', '支座引用的节点不在 JOINT COORDINATES 里；跳过该支座。', label)
       continue
     }
-    const key = nodeKey(point)
-    const anchor = anchorByJoint.get(joint) ?? anchorByNode.get(key)
-    if (anchor === undefined) {
-      supportsNoMember += 1
-      collector.skip(
-        'support-no-member',
-        '该节点上没有任何框架构件端点（支座锚在构件端点上）；跳过该支座。',
-        joint,
-      )
-      continue
-    }
-    const existing = supportByNode.get(key)
+    const existing = supportByJoint.get(jointId)
     if (existing !== undefined) {
       if (existing.mask !== mask) supportsMerged += 1
       existing.mask |= mask
       continue
     }
-    supportByNode.set(key, { mask, anchor, joint })
+    supportByJoint.set(jointId, { mask, label })
   }
-  for (const entry of supportByNode.values()) {
+  for (const [jointId, entry] of supportByJoint) {
     const id = supports.length + 1
-    const support: Support = {
+    const support: SupportV7 = {
       id,
-      target: { kind: 'member-end', member: entry.anchor.member, end: entry.anchor.end },
+      joint: jointId,
       preset: 'custom',
       fixed: entry.mask,
     }
@@ -1855,18 +1902,12 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   if (supportsUnknownJoint > 0) {
     collector.warn('support-unknown-joint', `${supportsUnknownJoint} 个支座引用的节点不存在；未导入。`, 'supports')
   }
-  if (supportsNoMember > 0) {
-    collector.warn(
-      'support-no-member',
-      `${supportsNoMember} 个支座所在节点没有任何框架构件端点（可能是只连面的节点）；未导入（支座只能锚在构件端点上）。`,
-      'supports',
-    )
-  }
   if (supportsEmpty > 0) collector.warn('support-empty', `${supportsEmpty} 个支座没有任何约束自由度；未导入。`, 'supports')
   if (supportsMerged > 0) {
     collector.warn(
       'support-mask-merged',
-      `${supportsMerged} 组重复节点（同坐标多个 joint）上的支座掩码不同，已按并集合并为一个支座。`,
+      `${supportsMerged} 组重复节点（同坐标多个 joint）上的支座掩码不同，已按并集合并为一个支座。` +
+        '（v7 支座锚 joint，同坐标节点在导入时已经吸附成同一个 joint。）',
       'supports',
     )
   }
@@ -1876,11 +1917,10 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   /**
    * 节点力累加器：同一物理节点 + 同一荷载样式的多条声明**求和**（SAP 的语义是
    * 叠加；不求和就会得到"看起来正常、偏小"的结果）。最后再按"至少一个非零分量"
-   * 组建成 `NodalLoad`——分量全零的荷载没有物理意义，校验器也不接受。
+   * 组建成 `NodalLoadV7`——分量全零的荷载没有物理意义，校验器也不接受。
    */
   interface NodalAccumulator {
-    readonly member: number
-    readonly end: 'i' | 'j'
+    readonly joint: number
     fx: number
     fy: number
     fz: number
@@ -1890,7 +1930,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   }
   const nodalByKey = new Map<string, NodalAccumulator>()
   let jointLoadsUnknownJoint = 0
-  let jointLoadsNoMember = 0
   let jointLoadsCoordSys = 0
   let jointLoadsZero = 0
   const forceField = (row: S2kRow, key: string): number => {
@@ -1920,16 +1959,10 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       collector.skip('joint-load-coordsys', '节点力只支持 GLOBAL 坐标系；其它坐标系本期不导入。', joint)
       continue
     }
-    const point = jointCoords.get(joint)
-    if (point === undefined) {
+    const jointId = jointIdByLabel.get(joint)
+    if (jointId === undefined) {
       jointLoadsUnknownJoint += 1
       collector.skip('joint-load-unknown-joint', '节点力引用的节点不存在；跳过。', joint)
-      continue
-    }
-    const anchor = anchorByJoint.get(joint) ?? anchorByNode.get(nodeKey(point))
-    if (anchor === undefined) {
-      jointLoadsNoMember += 1
-      collector.skip('joint-load-no-member', '节点力所在节点没有框架构件端点（荷载只能锚在构件端点上）；跳过。', joint)
       continue
     }
     const add = {
@@ -1945,7 +1978,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       collector.skip('joint-load-zero', '节点力的六个分量全为 0；跳过。', joint)
       continue
     }
-    const key = `${patternId}|${nodeKey(point)}`
+    const key = `${patternId}|${jointId}`
     const existing = nodalByKey.get(key)
     if (existing !== undefined) {
       existing.fx += add.fx
@@ -1956,21 +1989,10 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       existing.mz += add.mz
       continue
     }
-    nodalByKey.set(key, {
-      member: anchor.member,
-      end: anchor.end,
-      ...add,
-    })
+    nodalByKey.set(key, { joint: jointId, ...add })
   }
   if (jointLoadsUnknownJoint > 0) {
     collector.warn('joint-load-unknown-joint', `${jointLoadsUnknownJoint} 条节点力引用的节点不存在；未导入。`, 'loads')
-  }
-  if (jointLoadsNoMember > 0) {
-    collector.warn(
-      'joint-load-no-member',
-      `${jointLoadsNoMember} 条节点力所在节点没有框架构件端点；未导入（节点力只能锚在构件端点上）。`,
-      'loads',
-    )
   }
   if (jointLoadsCoordSys > 0) {
     collector.warn('joint-load-coordsys', `${jointLoadsCoordSys} 条节点力不是 GLOBAL 坐标系；未导入。`, 'loads')
@@ -1993,10 +2015,9 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     const patternId = Number(key.split('|')[0])
     const bucket = patternLoads.get(patternId)
     if (bucket === undefined) continue
-    const load: NodalLoad = {
+    const load: NodalLoadV7 = {
       kind: 'nodal',
-      member: accumulator.member,
-      end: accumulator.end,
+      joint: accumulator.joint,
       components: {
         ...(accumulator.fx === 0 ? {} : { fx: accumulator.fx }),
         ...(accumulator.fy === 0 ? {} : { fy: accumulator.fy }),
@@ -2251,12 +2272,12 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   }
 
   // 把荷载写回样式（保持样式顺序与 id）。
-  const finalPatterns: LoadPattern[] = patterns.map((pattern) => ({
+  const finalPatterns: LoadPatternV7[] = patterns.map((pattern) => ({
     ...pattern,
     loads: patternLoads.get(pattern.id) ?? [],
   }))
 
-  // ── 编组（GROUPS 1 定义 + GROUPS 2 Frame/Area 归属）──
+  // ── 编组（GROUPS 1 定义 + GROUPS 2 Frame/Area/Joint 归属）──
   const groupDefinition = useTable(parsed, used, 'GROUPS 1')
   const groupAssignments = useTable(parsed, used, 'GROUPS 2')
   const knownGroupNames = new Set<string>()
@@ -2265,7 +2286,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     if (name !== undefined) knownGroupNames.add(name)
   }
   const groupMembers = new Map<string, Set<number>>()
-  let groupJointAssignments = 0
+  const groupJointMembers = new Map<string, Set<number>>()
   let groupOtherAssignments = 0
   let groupMissingAssignments = 0
   for (const row of groupAssignments?.rows ?? []) {
@@ -2274,7 +2295,18 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     const objectType = (labelOf(row, 'ObjectType') ?? '').toUpperCase()
     const objectLabel = labelOf(row, 'ObjectLabel')
     if (objectType === 'JOINT') {
-      groupJointAssignments += 1
+      if (objectLabel === undefined) continue
+      const jointId = jointIdByLabel.get(objectLabel)
+      if (jointId === undefined) {
+        groupMissingAssignments += 1
+        continue
+      }
+      let set = groupJointMembers.get(groupName)
+      if (set === undefined) {
+        set = new Set()
+        groupJointMembers.set(groupName, set)
+      }
+      set.add(jointId)
       continue
     }
     if (objectType !== 'FRAME' && objectType !== 'AREA') {
@@ -2297,20 +2329,24 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     }
     set.add(memberId)
   }
-  const groups: Group[] = []
+  const groups: GroupV7[] = []
   const groupIdByName = new Map<string, number>()
-  for (const [name, memberSet] of [...groupMembers.entries()].sort(([left], [right]) =>
-    left < right ? -1 : left > right ? 1 : 0,
-  )) {
-    if (memberSet.size === 0) continue
+  const groupNames = new Set<string>([...groupMembers.keys(), ...groupJointMembers.keys()])
+  for (const name of [...groupNames].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))) {
+    const memberSet = groupMembers.get(name) ?? new Set<number>()
+    const jointSet = groupJointMembers.get(name)
+    if (memberSet.size === 0 && (jointSet === undefined || jointSet.size === 0)) continue
     const id = groups.length + 1
-    const group: Group = {
+    const group: GroupV7 = {
       id,
       // 通用编组（ADR-0035）的 kind 是自由标签；`s2k` 标明来源，便于用户区分
       // 手工编组与导入编组。核心 / 派生都不解释它。
       kind: 's2k',
       name,
       membership: 'explicit',
+      ...(jointSet === undefined
+        ? {}
+        : { jointIds: [...jointSet].sort((left, right) => left - right) }),
       attributes: {},
     }
     groups.push(group)
@@ -2327,20 +2363,12 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       else list.push(groupId)
     }
   }
-  const membersWithGroups: DocumentMember[] = members.map((member) => {
+  const membersWithGroups: DocumentMemberV7[] = members.map((member) => {
     const ids = groupIdsByMember.get(member.id)
     if (ids === undefined) return member
     const sorted = [...new Set(ids)].sort((left, right) => left - right)
     return { ...member, groupIds: sorted }
   })
-  if (groupJointAssignments > 0) {
-    collector.skipMany(
-      'group-joint-not-imported',
-      groupJointAssignments,
-      'GROUPS 2 里的 Joint 编组成员本期不导入（文档层没有独立的节点实体（节点由构件端点按容差合并））。',
-      [],
-    )
-  }
   if (groupOtherAssignments > 0) {
     collector.skipMany(
       'group-other-not-imported',
@@ -2361,7 +2389,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   if (unusedGroupNames.length > 0) {
     collector.warn(
       'group-empty-not-imported',
-      `${unusedGroupNames.length} 个编组在 GROUPS 2 里没有可导入的 Frame / Area 成员（含 SAP 的自动组 ALL），未建空组：` +
+      `${unusedGroupNames.length} 个编组在 GROUPS 2 里没有可导入的 Frame / Area / Joint 成员（含 SAP 的自动组 ALL），未建空组：` +
         `${unusedGroupNames.slice(0, 5).join('、')}${unusedGroupNames.length > 5 ? '…' : ''}。`,
       'groups',
     )
@@ -2433,8 +2461,8 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     [],
   ])
   const documentName = documentNameOf(parsed, options.name)
-  const document: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+  const document: ProjectDocumentV7 = {
+    formatVersion: FORMAT_VERSION_V7,
     guid: newGuid(),
     name: documentName,
     units: 'SI',
@@ -2442,6 +2470,8 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     specializations: options.specializations === undefined ? [] : [...options.specializations],
     codes: options.codes === undefined ? [] : [...options.codes],
     nextId: maxId + 1,
+    nextJointId,
+    joints,
     members: membersWithGroups,
     frameSections,
     surfaceSections,
@@ -2469,21 +2499,27 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   }
 
   // ── 报告 ──
-  const bbox = bboxOf(jointCoords, membersWithGroups)
+  const bbox = bboxOf(joints)
   const notes: string[] = [
     '文档一律 SI（米 / N / Pa）；数值已按 CurrUnits 换算。',
-    '这是一次整份替换：候选文档使用新 guid，导入不会与当前模型合并。',
+    '这是一次整份替换：候选文档使用新 guid，导入不会与当前模型合并；Ctrl+Z 一步回到导入前的文档。',
+    '节点坐标按 1 µm 吸附成 v7 joints：同一坐标的多条源 joint 合并为一个（counts.mergedPoints 显式计数），构件 / 支座 / 荷载都接到合并后的 joint。',
     '工况 / 组合 / 隔板 / 连接单元 / 索 / 腱 / 设计属性不在本期范围（见 skipped 明细）。',
   ]
   if (groups.length > 0) {
-    notes.push('编组按 GROUPS 2 的 Frame / Area 成员建立（explicit，kind=s2k）；Joint 组不导入。')
+    notes.push(
+      '编组按 GROUPS 2 的 Frame / Area / Joint 成员建立（explicit，kind=s2k）；' +
+        'Joint 成员写 v7 的 group.jointIds。',
+    )
   }
 
   const report: S2kImportReport = {
     source: parsed.source,
     units: scale.units.raw,
     counts: {
-      joints,
+      joints: sourceJoints.length,
+      documentJoints,
+      mergedPoints,
       frames,
       areas: importedAreas,
       members: membersWithGroups.length,
@@ -2701,21 +2737,15 @@ function maxEntityId(lists: readonly (readonly number[])[]): number {
   return max
 }
 
-function framesCount(members: readonly DocumentMember[]): number {
+function framesCount(members: readonly DocumentMemberV7[]): number {
   let count = 0
   for (const member of members) if (member.kind === 'frame') count += 1
   return count
 }
 
-/** 包围盒：优先用节点坐标（含未连构件的节点），没有时退回构件点。 */
-function bboxOf(
-  jointCoords: ReadonlyMap<string, Point3>,
-  members: readonly DocumentMember[],
-): S2kBbox | undefined {
-  const points: Point3[] = [...jointCoords.values()]
-  if (points.length === 0) {
-    for (const member of members) for (const point of member.points) points.push(point)
-  }
+/** 包围盒：用 v7 joints（含未连构件的节点）；没有 joint 时返回 `undefined`。 */
+function bboxOf(joints: readonly Joint[]): S2kBbox | undefined {
+  const points: Point3[] = joints.map((joint) => joint.coords)
   if (points.length === 0) return undefined
   const min: [number, number, number] = [Infinity, Infinity, Infinity]
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
@@ -2736,10 +2766,12 @@ function bboxOf(
 
 /** 本模块真正用到的编排服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface S2kImportService {
-  /** 当前文档（深副本）。未打开时抛可操作错误。 */
+  /** 当前文档（深副本，v6 兼容出口；仅用于旧宿主的降级路径）。未打开时抛可操作错误。 */
   document(): ProjectDocument
-  /** 整份替换当前文档（发 `struct/document-changed`）。 */
-  open(document: ProjectDocument): void
+  /** 当前 **v7** 文档（joints 一等实体）；撤销快照用它，避免 v6 投影丢 joint。 */
+  documentV7?(): ProjectDocumentV7
+  /** 整份替换当前文档（v7 直接写入；工作台 `open` 同时接受 v6 / v7）。 */
+  open(document: ProjectDocument | ProjectDocumentV7): void
 }
 
 /** 端点返回的一条问题（与 DXF 导入同形）。 */
@@ -2754,20 +2786,27 @@ export interface S2kImportIssue {
 export interface S2kImportApplied {
   readonly guid: string
   readonly name: string
+  readonly joints: number
   readonly members: number
   readonly frameSections: number
   readonly surfaceSections: number
   readonly materials: number
-  /** 替换前文档的构件数（`null` = 应用时本来没有文档）。 */
+  /** 替换前文档的 joint / 构件数（`null` = 应用时本来没有文档）。 */
+  readonly jointsBefore: number | null
   readonly membersBefore: number | null
 }
 
-/** 撤销语义说明：替换文档不是编辑，不压撤销点。 */
+/**
+ * 撤销语义说明：整份替换，但路由层记**一步**替换历史。
+ *
+ * `undo: 'one-step'` 表示 Ctrl+Z 一次回到导入前的文档（joints / nextJointId
+ * 全量恢复），Ctrl+Y 回到导入结果；不是"无撤销"。
+ */
 export interface S2kImportSession {
-  readonly undo: 'none'
+  readonly undo: 'one-step'
   readonly reason: string
-  /** 路由层是否把旧文档的撤销历史清空（与"打开文件"一致）。 */
-  readonly history?: 'cleared'
+  /** 路由层是否保留了旧文档的撤销历史（替换也压一步，所以是 `kept`）。 */
+  readonly history?: 'kept'
 }
 
 export interface S2kImportSuccessBody {
@@ -2814,7 +2853,10 @@ export interface S2kImportRequestOptions {
    * 的 `onWillWrite` 同一时序：在 `open()` 之前同步调用，期间没有 await，拿到
    * 的就是真正被替换的那一份。
    */
-  readonly onWillReplace?: (candidate: ProjectDocument, previous: ProjectDocument) => void
+  readonly onWillReplace?: (
+    candidate: ProjectDocumentV7,
+    previous: ProjectDocument | ProjectDocumentV7,
+  ) => void
 }
 
 function isRecordValue(value: unknown): value is Record<string, unknown> {
@@ -3045,9 +3087,11 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
   }
 
   // apply：必须有当前文档（替换语义要求"有东西可替换"），并记录替换前后快照。
-  let previous: ProjectDocument
+  // 快照优先走 v7（撤销要恢复 joints / nextJointId；v6 投影装不下这些）。
+  let previous: ProjectDocument | ProjectDocumentV7
   try {
-    previous = service.document()
+    previous =
+      typeof service.documentV7 === 'function' ? service.documentV7() : service.document()
   } catch (error) {
     return failureResponse(
       400,
@@ -3058,11 +3102,12 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
     )
   }
 
-  let validation: ReturnType<typeof validateProjectDocument>
+  let validation: { readonly ok: boolean; readonly issues: readonly DocumentIssue[] }
   try {
-    validation = validateProjectDocument(plan.document, {
-      specializations: new StructSpecializationRegistry(),
-    })
+    // v7 校验器管 joint / 拓扑 / 双水位线；内容层（截面 / 材料引用）只有 v6
+    // 校验器有，`validateDocumentForOpen` 一次跑两个并按 signature 去重。
+    const issues = validateDocumentForOpen(plan.document)
+    validation = { ok: !issues.some((issue) => issue.severity === 'error'), issues }
   } catch (error) {
     return failureResponse(
       422,
@@ -3095,9 +3140,12 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
     )
   }
 
-  let after: ProjectDocument
+  let after: ProjectDocumentV7
   try {
-    after = service.document()
+    after =
+      typeof service.documentV7 === 'function'
+        ? service.documentV7()
+        : migrateV6ToV7(service.document()).document
   } catch (error) {
     return failureResponse(
       500,
@@ -3107,13 +3155,17 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
     )
   }
 
+  const previousJoints =
+    'joints' in previous && Array.isArray(previous.joints) ? previous.joints.length : null
   const applied: S2kImportApplied = {
     guid: after.guid,
     name: after.name,
+    joints: after.joints.length,
     members: after.members.length,
     frameSections: after.frameSections.length,
     surfaceSections: after.surfaceSections.length,
     materials: after.materials.length,
+    jointsBefore: previousJoints,
     membersBefore: previous.members.length,
   }
   return {
@@ -3125,10 +3177,11 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
       applied,
       issues: issuesOfDocument(validation.issues),
       session: {
-        undo: 'none',
+        undo: 'one-step',
         reason:
-          '导入是整份替换当前文档，不是编辑命令，因此不产生撤销步（撤销栈由路由层随替换清空，' +
-          '与"打开文件"一致）。要回到导入前的模型请重新打开原文件。',
+          '导入是整份替换当前文档，但路由层把替换前后各记一步：Ctrl+Z 一次回到导入前的模型' +
+          '（joints / nextJointId 全量恢复），Ctrl+Y 回到导入结果。',
+        history: 'kept',
       },
     },
   }

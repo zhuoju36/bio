@@ -139,6 +139,23 @@ export interface DxfImportReport {
   readonly triangulated: number
   readonly duplicates: number
   readonly snapPairs: number
+  /**
+   * 计划坐标点按 1 µm 吸附后涉及的 document joint 数（新建 + 复用）。
+   *
+   * v7 的几何唯一来源是 `joints`：预览与写入都按同一份计划 / 同一份当前文档
+   * 算这三个数，用户可按"会新建几个结点"判断这次导入的规模。
+   */
+  readonly joints: number
+  /** 本次会**新建**的 joint 数（坐标不与当前文档任何 joint 重合）。 */
+  readonly created: number
+  /**
+   * 被吸附掉的坐标点数 = 计划坐标点总数 − `joints`。
+   *
+   * 包含两类：与当前文档已有 joint 重合（复用）与计划内部重复（多根构件共享
+   * 端点）。按 1 µm（`NODE_SNAP_TOLERANCE`）判定，与 `addJoints` 的默认吸附
+   * 同一口径。
+   */
+  readonly mergedPoints: number
   /** 圆弧 / 圆离散的最大弦高误差（米）。 */
   readonly maxChordHeight: number
   readonly skippedTotal: number
@@ -416,8 +433,42 @@ function groupSkipped(plan: DxfImportPlan): readonly DxfSkipGroup[] {
     }))
 }
 
+/** 计划 + 当前文档 → joint 吸附统计（预览与应用共用；1 µm 口径与 `addJoints` 一致）。 */
+export interface DxfJointStats {
+  readonly joints: number
+  readonly created: number
+  readonly mergedPoints: number
+}
+
+/**
+ * 计算一次导入会新建 / 复用多少 joint。
+ *
+ * 与写入路径共用 {@link plannedSpecs}：预览说"新建 3 个结点"，写入时
+ * `tx.addJoints` 在 1 µm 容差内复用已有 joint，新建数必然一致。
+ */
+export function jointStatsOfPlan(
+  plan: DxfImportPlan,
+  document: ProjectDocumentV7,
+): DxfJointStats {
+  const existing = new Set(document.joints.map((joint) => nodeKey(joint.coords)))
+  const specs = plannedSpecs(plan)
+  const seen = new Set<string>()
+  let created = 0
+  let total = 0
+  for (const spec of [...specs.frames, ...specs.faces, ...specs.links]) {
+    for (const point of spec.points) {
+      total += 1
+      const key = nodeKey(point)
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (!existing.has(key)) created += 1
+    }
+  }
+  return { joints: seen.size, created, mergedPoints: total - seen.size }
+}
+
 /** 计划 → 报告（预览与应用共用同一份，数值不会漂移）。 */
-export function reportOfPlan(plan: DxfImportPlan): DxfImportReport {
+export function reportOfPlan(plan: DxfImportPlan, jointStats: DxfJointStats): DxfImportReport {
   return {
     entities: plan.stats.entities,
     frames: plan.stats.frames,
@@ -428,6 +479,9 @@ export function reportOfPlan(plan: DxfImportPlan): DxfImportReport {
     triangulated: plan.stats.triangulated,
     duplicates: plan.stats.duplicates,
     snapPairs: plan.stats.snapPairs,
+    joints: jointStats.joints,
+    created: jointStats.created,
+    mergedPoints: jointStats.mergedPoints,
     maxChordHeight: plan.stats.maxChordHeight,
     skippedTotal: plan.stats.skipped,
     units: plan.stats.units,
@@ -725,7 +779,26 @@ export async function dxfImportRequest(
     )
   }
 
-  const report = reportOfPlan(plan)
+  // 上面的 `await opener.open()` 期间别的请求可能改了文档：候选文档与写入都
+  // 必须基于**最新**快照。这里重新读一次，之后到 `edit()` 之间没有 await，
+  // 候选校验的结论与真正写入的是同一份文档。预览也要这份快照——报告里的
+  // `joints / created / mergedPoints` 必须与 apply 时真正写入的一致。
+  let fresh: ProjectDocumentV7
+  try {
+    fresh =
+      typeof service.documentV7 === 'function'
+        ? service.documentV7()
+        : migrateV6ToV7(service.document()).document
+  } catch (error) {
+    return failureResponse(
+      409,
+      'document-changed',
+      `读取当前文档失败（可能刚被替换 / 关闭）：${messageOf(error)}。请重试导入。`,
+      'document',
+    )
+  }
+
+  const report = reportOfPlan(plan, jointStatsOfPlan(plan, fresh))
 
   if (action === 'preview') {
     return { status: 200, body: { ok: true, action, report } }
@@ -751,24 +824,6 @@ export async function dxfImportRequest(
               severity: 'error',
             },
           ],
-    )
-  }
-
-  // 上面的 `await opener.open()` 期间别的请求可能改了文档：候选文档与写入都
-  // 必须基于**最新**快照。这里重新读一次，之后到 `edit()` 之间没有 await，
-  // 候选校验的结论与真正写入的是同一份文档。
-  let fresh: ProjectDocumentV7
-  try {
-    fresh =
-      typeof service.documentV7 === 'function'
-        ? service.documentV7()
-        : migrateV6ToV7(service.document()).document
-  } catch (error) {
-    return failureResponse(
-      409,
-      'document-changed',
-      `读取当前文档失败（可能刚被替换 / 关闭）：${messageOf(error)}。请重试导入。`,
-      'document',
     )
   }
 

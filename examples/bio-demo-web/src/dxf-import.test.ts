@@ -185,6 +185,10 @@ test('preview：只算不写，报告给出构件数 / 跳过分类 / 吸附 / �
   assert.equal(response.body.report.links, 0)
   assert.equal(response.body.report.entities, 1)
   assert.equal(response.body.report.snapPairs, 0)
+  // 1 µm 吸附统计：BEAM 线两端都不在已有 joint 上 → 新建 2 个，无合并。
+  assert.equal(response.body.report.joints, 2, '计划涉及 2 个 joint')
+  assert.equal(response.body.report.created, 2, '2 个 joint 都要新建')
+  assert.equal(response.body.report.mergedPoints, 0, '没有坐标可吸附')
   assert.deepEqual(
     response.body.report.layers.map((layer) => [layer.name, layer.target, layer.frames]),
     [['BEAM', 'frame', 1]],
@@ -244,6 +248,11 @@ test('apply：写入构件 / 连接，坐标精确到 1e-6 m，返回前后计�
   assert.equal(response.body.applied?.membersAfter, 18)
   assert.equal(response.body.applied?.frames, 17)
   assert.equal(response.body.applied?.memberIds.length, 17)
+  // joint 报告与写入共用同一份计划 / 同一份当前文档：梁 2 点 + 圆 16 段点都新。
+  assert.equal(response.body.report.joints, 18)
+  assert.equal(response.body.report.created, 18)
+  // 16 段圆共享端点：计划里 34 个坐标点只有 18 个唯一 joint → 合并 16 次。
+  assert.equal(response.body.report.mergedPoints, 16)
 
   const document = projectV6(store)
   const imported = document.members.filter((member) => member.id !== 1)
@@ -266,6 +275,7 @@ test('apply：写入构件 / 连接，坐标精确到 1e-6 m，返回前后计�
 
 test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
   const { service, store } = createHarness()
+  const before = store.documentV7()
   const rules = {
     ...RULES,
     layers: {
@@ -295,12 +305,16 @@ test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
 
   const undone = store.undo()
   assert.equal(undone, true, '应当能撤销一步')
-  assert.deepEqual(
-    projectV6(store).members.map((member) => member.id),
-    [1],
-    '一次撤销回到导入前（构件数回原值）',
+  const after = store.documentV7()
+  assert.deepEqual(after.members.map((member) => member.id), [1], '一次撤销回到导入前（构件数回原值）')
+  // 全量恢复：joints / nextJointId 也回到导入前，而不只是成员数。
+  assert.deepEqual(after.joints, before.joints, '撤销恢复 joints（含新建结点的身份）')
+  assert.equal(after.nextJointId, before.nextJointId, '撤销恢复 nextJointId')
+  assert.equal(
+    after.members.some((member) => member.kind === 'link'),
+    false,
+    '连接也一起撤销',
   )
-  assert.equal(projectV6(store).links ?? undefined, undefined, '连接也一起撤销，键回到不存在')
 })
 
 test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤销步', async () => {
@@ -319,9 +333,13 @@ test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤�
   const failure = failureOf(response)
   assert.equal(failure.code, 'dxf-candidate-invalid')
   assert.ok(failure.issues.length > 0, '必须列出具体问题')
+  // v7 校验器把它报成 `member-section-missing`，旧的 v6 只读投影报
+  // `frame-section-missing`；两者都是"悬空截面引用"，脚本不绑死其中一个。
   assert.ok(
-    failure.issues.some((issue) => issue.code === 'frame-section-missing'),
-    `应报 frame-section-missing：${failure.issues.map((issue) => issue.code).join(', ')}`,
+    failure.issues.some(
+      (issue) => issue.code === 'frame-section-missing' || issue.code === 'member-section-missing',
+    ),
+    `应报悬空截面引用：${failure.issues.map((issue) => issue.code).join(', ')}`,
   )
   assert.deepEqual(projectV6(store), before, '失败不得改文档')
   assert.equal(store.undo(), false, '失败不得压撤销步')

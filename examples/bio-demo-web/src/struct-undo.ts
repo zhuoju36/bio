@@ -42,10 +42,8 @@
  */
 
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
-
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
-import type { HistoryScope } from './struct-history.ts'
+import type { HistoryDocument, HistoryScope } from './struct-history.ts'
 
 /** 撤销 / 重做成功：恢复了哪一步、各栈还剩什么。 */
 export interface HistorySuccess {
@@ -155,7 +153,7 @@ function successOf(
   scope: HistoryScope,
   entry: {
     readonly origin: DocumentOrigin
-    readonly document: ProjectDocument
+    readonly document: HistoryDocument
   },
   session: DocumentSession,
 ): HistorySuccess {
@@ -179,8 +177,19 @@ function successOf(
  * 失败原样抛出，由调用方决定"放回哪一栈"与错误文案。`preserveResults` 的
  * 理由见文件头。
  */
-function restoreDocument(service: StructAnalysisService, document: ProjectDocument): void {
+function restoreDocument(service: StructAnalysisService, document: HistoryDocument): void {
+  // v7 快照原样打开（joints / nextJointId 全量恢复）；v6 快照由 store 迁移。
+  // 两种形状都是 `open` 的合法输入，历史栈里可以共存。
   service.open(document, { mode: 'editable', preserveResults: true })
+}
+
+/** 撤销 / 重做的"当前文档"快照：优先 v7（保留 joint 身份），旧宿主退回 v6。 */
+function currentSnapshotOf(service: StructAnalysisService): HistoryDocument | undefined {
+  try {
+    return typeof service.documentV7 === 'function' ? service.documentV7() : service.document()
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -201,12 +210,7 @@ export function undoRequest(
 
   // 当前文档只用于"重做的快照"。读不到（未打开）不阻止撤销本身——撤销点
   // 里有一份完整文档，恢复它正是撤销的全部意义；只是这一步无法再重做。
-  let current: ProjectDocument | undefined
-  try {
-    current = service.document()
-  } catch {
-    current = undefined
-  }
+  const current = currentSnapshotOf(service)
 
   try {
     restoreDocument(service, step.document)
@@ -250,12 +254,7 @@ export function redoRequest(
   const step = session.takeRedo()
   if (step === undefined) return emptyFailure('redo', session)
 
-  let current: ProjectDocument | undefined
-  try {
-    current = service.document()
-  } catch {
-    current = undefined
-  }
+  const current = currentSnapshotOf(service)
 
   try {
     restoreDocument(service, step.document)

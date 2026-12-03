@@ -26,8 +26,18 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  migrateV6ToV7,
+  validateProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
+import type {
+  Point3,
+  ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 
 import {
   MAX_S2K_BYTES,
@@ -143,6 +153,20 @@ function approx(actual: number | undefined, expected: number, label: string): vo
     Math.abs(actual - expected) <= 1e-9 * scale,
     `${label}: 期望 ${expected}，实际 ${actual}`,
   )
+}
+
+/** 构件控制点坐标（v7：按 `member.joints` 从 joints 表解析）。 */
+function memberPointsOf(document: ProjectDocumentV7, memberId: number): readonly Point3[] {
+  const member = document.members.find((candidate) => candidate.id === memberId)
+  if (member === undefined) return []
+  const byId = new Map(document.joints.map((joint) => [joint.id, joint.coords] as const))
+  const points: Point3[] = []
+  for (const jointId of member.joints) {
+    const point = byId.get(jointId)
+    if (point === undefined) return []
+    points.push(point)
+  }
+  return points
 }
 
 function failureOf(response: S2kImportResponse): {
@@ -289,7 +313,7 @@ test('单位换算：N/mm 下坐标 mm→m、E N/mm²→Pa、A mm²→m²、I mm
   approx(section.properties?.WplU, 800000 * 1e-9, 'WplU')
   const frame = document.members[0]
   assert.ok(frame !== undefined)
-  approx(frame.points[1]?.[0], 6, '梁端 x')
+  approx(memberPointsOf(document, frame.id)[1]?.[0], 6, '梁端 x')
 })
 
 test('单位换算：N/m 下坐标 m、E N/m²→Pa、力 N、线荷载 N/m', () => {
@@ -316,7 +340,7 @@ test('单位换算：N/m 下坐标 m、E N/m²→Pa、力 N、线荷载 N/m', ()
   approx(section.properties?.A, 0.001, 'A')
   const frame = document.members[0]
   assert.ok(frame !== undefined)
-  approx(frame.points[1]?.[0], 6, '梁端 x')
+  approx(memberPointsOf(document, frame.id)[1]?.[0], 6, '梁端 x')
   const load = document.patterns[0]?.loads[0]
   assert.ok(load !== undefined && load.kind === 'line')
   // Gravity 直接写成文档层 `direction: 'gravity'`（q > 0 向下），
@@ -521,7 +545,7 @@ test('截面：圆管壁厚 ≥ 半径 → 跳过截面（不写出能打开但�
 
 /* ───────────────────────── 几何 / 支座 ───────────────────────── */
 
-test('几何：三角面与四角面按 corners 建，points 锚在 corners[0]/corners[2]', () => {
+test('几何：三角面与四角面按 joints 建（角点顺序 = Joint1…4）', () => {
   const text = minimal([
     ['AREA SECTION PROPERTIES', ['Section=A1   Material=Q355   Thickness=100']],
     [
@@ -540,11 +564,13 @@ test('几何：三角面与四角面按 corners 建，points 锚在 corners[0]/c
   const triangle = surfaces[0]
   const quad = surfaces[1]
   assert.ok(triangle !== undefined && quad !== undefined)
-  assert.equal(triangle.corners?.length, 3)
-  assert.equal(quad.corners?.length, 4)
-  assert.deepEqual(triangle.points, [triangle.corners?.[0], triangle.corners?.[2]])
-  assert.deepEqual(quad.points, [quad.corners?.[0], quad.corners?.[2]])
-  approx(quad.points[1]?.[1], 4, '四角面的对角角点 y')
+  assert.equal(triangle.joints.length, 3)
+  assert.equal(quad.joints.length, 4)
+  const trianglePoints = memberPointsOf(document, triangle.id)
+  const quadPoints = memberPointsOf(document, quad.id)
+  approx(quadPoints[2]?.[1], 4, '四角面的对角角点 y')
+  assert.deepEqual(trianglePoints.map((point) => point[0]), [0, 6, 6])
+  assert.deepEqual(quadPoints.map((point) => point[0]), [0, 6, 6, 0])
 })
 
 test('几何：>4 角面、未知节点、退化面都跳过并计数', () => {
@@ -569,7 +595,7 @@ test('几何：>4 角面、未知节点、退化面都跳过并计数', () => {
   assert.ok(codes.has('area-degenerate'))
 })
 
-test('支座：同坐标多节点取最低 member id（i 优先），掩码合并；无端点节点跳过', () => {
+test('支座：v7 锚 joint；同坐标多节点吸附成同一 joint，掩码并集合并', () => {
   const text = minimal([
     [
       'JOINT RESTRAINT ASSIGNMENTS',
@@ -583,18 +609,26 @@ test('支座：同坐标多节点取最低 member id（i 优先），掩码合�
     ['JOINT COORDINATES', [...JOINT_12, 'Joint=J-dup   CoordSys=GLOBAL   XorR=0   Y=0   Z=0', 'Joint=J-free   CoordSys=GLOBAL   XorR=9999   Y=0   Z=0']],
   ])
   const result = plan(text)
-  assert.equal(result.document.supports.length, 1, '同坐标的支座合并成一个')
-  const support = result.document.supports[0]
-  assert.ok(support !== undefined)
-  assert.deepEqual(support.target, { kind: 'member-end', member: 1, end: 'i' })
-  assert.equal(support.preset, 'custom')
-  assert.equal(support.fixed, 0b111111, '掩码按并集合并')
+  // Joint=1 与 J-dup 坐标相同 → 吸附成同一个 joint，支座掩码并集合并；
+  // J-free 没有构件端点，但 v7 支座直接锚 joint，照常导入。
+  assert.equal(result.document.supports.length, 2)
+  const [fixed, free] = result.document.supports
+  assert.ok(fixed !== undefined && free !== undefined)
+  assert.equal(fixed.joint, 1)
+  assert.equal(fixed.preset, 'custom')
+  assert.equal(fixed.fixed, 0b111111, '掩码按并集合并')
+  assert.equal(free.joint, 3, 'J-free 按出现顺序分配 id=3')
+  assert.ok(
+    result.document.joints.some((joint) => joint.id === 3 && Math.abs(joint.coords[0] - 9.999) < 1e-12),
+    '没有构件端点的 joint 也能锚支座',
+  )
+  assert.equal(free.fixed, 0b000001)
   const codes = new Set(result.report.skipped.map((group) => group.code))
-  assert.ok(codes.has('support-no-member'))
+  assert.equal(codes.has('support-no-member'), false)
   assert.ok(result.report.warnings.some((warning) => warning.code === 'support-mask-merged'))
 })
 
-test('支座：多个构件共用节点时锚到最小 member id，且 i 端优先于 j 端', () => {
+test('支座：多个构件共用同一个 joint 时仍只写一个支座，锚点就是该 joint', () => {
   const text = minimal([
     ['CONNECTIVITY - FRAME', ['Frame=2   JointI=2   JointJ=1', 'Frame=1   JointI=1   JointJ=2']],
     ['FRAME SECTION ASSIGNMENTS', ['Frame=1   AnalSect=P1', 'Frame=2   AnalSect=P1']],
@@ -603,8 +637,10 @@ test('支座：多个构件共用节点时锚到最小 member id，且 i 端优�
   const result = plan(text)
   const support = result.document.supports[0]
   assert.ok(support !== undefined)
-  // Frame=2 的 j 端也在 joint 1；按"最低 member id、i 优先"应选 frame 1 的 i 端。
-  assert.deepEqual(support.target, { kind: 'member-end', member: 1, end: 'i' })
+  // joint 1 同时被 Frame=1 的 i 端与 Frame=2 的 j 端引用；v7 只认 joint 身份，
+  // 不存在"锚哪根构件"的选择。
+  assert.equal(support.joint, 1)
+  assert.equal(result.document.supports.length, 1)
 })
 
 /* ───────────────────────── 释放 / beta ───────────────────────── */
@@ -702,7 +738,7 @@ test('荷载：结点力分量换算、同节点同样式合并、无端点 / �
   const nodal = loads[0]
   assert.ok(nodal !== undefined && nodal.kind === 'nodal')
   assert.deepEqual(nodal.components, { fx: 1500, fz: -2000, mz: 0.5 })
-  assert.deepEqual(nodal, { kind: 'nodal', member: 1, end: 'i', components: { fx: 1500, fz: -2000, mz: 0.5 } })
+  assert.deepEqual(nodal, { kind: 'nodal', joint: 1, components: { fx: 1500, fz: -2000, mz: 0.5 } })
   const codes = new Set(result.report.skipped.map((group) => group.code))
   assert.ok(codes.has('joint-load-coordsys'))
 })
@@ -821,7 +857,7 @@ test('荷载：面均布 Gravity → direction=gravity 正集度；Local 3 → l
 
 /* ───────────────────────── 编组 / 缺表 ───────────────────────── */
 
-test('编组：GROUPS 2 的 Frame / Area 建 explicit 组；Joint 与 GROUPS 3 不导入', () => {
+test('编组：GROUPS 2 的 Frame / Area / Joint 建 explicit 组；GROUPS 3 不导入', () => {
   const text = s2kOf([
     ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
     ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
@@ -859,8 +895,10 @@ test('编组：GROUPS 2 的 Frame / Area 建 explicit 组；Joint 与 GROUPS 3 �
   assert.deepEqual(frame1.groupIds, [g1.id])
   assert.deepEqual(area1.groupIds, [g1.id])
   assert.deepEqual(frame2.groupIds, [g2.id])
+  // Joint 成员写 v7 的 group.jointIds（与 SAP 的 GROUPS 2 ObjectType=Joint 同构）。
+  assert.deepEqual(g2.jointIds, [1])
   const codes = new Set(result.report.skipped.map((group) => group.code))
-  assert.ok(codes.has('group-joint-not-imported'))
+  assert.equal(codes.has('group-joint-not-imported'), false)
   assert.ok(codes.has('group-mass-not-imported'))
 })
 
@@ -883,6 +921,43 @@ test('空模型（没有连通表）→ S2kPlanError s2k-nothing-to-import', () 
     () => plan(text),
     (error: unknown) => error instanceof S2kPlanError && error.code === 's2k-nothing-to-import',
   )
+})
+
+/* ───────────────────────── v7 契约 / 吸附报告 ───────────────────────── */
+
+test('v7：候选文档直接是 joints 一等实体，validateProjectDocumentV7 通过', () => {
+  const { document } = plan(minimal())
+  assert.equal(document.formatVersion, 7)
+  assert.equal(document.joints.length, 2)
+  assert.ok(document.nextJointId > Math.max(...document.joints.map((joint) => joint.id)))
+  const validation = validateProjectDocumentV7(document)
+  assert.equal(validation.ok, true, validation.issues.map((issue) => issue.code).join(','))
+  const frame = document.members[0]
+  assert.ok(frame !== undefined)
+  assert.deepEqual(frame.joints, [1, 2], 'SAP 的数字 joint 名原样用作文档 joint id')
+})
+
+test('v7：同坐标多个 source joint 按 1 µm 吸附成一个，并在报告里显式计数', () => {
+  const text = minimal([
+    [
+      'JOINT COORDINATES',
+      [
+        ...JOINT_12,
+        'Joint=J-dup   CoordSys=GLOBAL   XorR=0   Y=0   Z=0',
+      ],
+    ],
+    // J-dup 与 Joint=1 同坐标：两根框架分别引用两个名字，导入后应连在同一个 joint。
+    ['CONNECTIVITY - FRAME', ['Frame=1   JointI=1   JointJ=2', 'Frame=2   JointI=J-dup   JointJ=2']],
+    ['FRAME SECTION ASSIGNMENTS', ['Frame=1   AnalSect=P1', 'Frame=2   AnalSect=P1']],
+  ])
+  const result = plan(text)
+  assert.equal(result.report.counts.joints, 3, '源文件 3 行 joint')
+  assert.equal(result.report.counts.documentJoints, 2, '合并后 2 个文档 joint')
+  assert.equal(result.report.counts.mergedPoints, 1, '1 个点因吸附合并')
+  const [frame1, frame2] = result.document.members
+  assert.ok(frame1 !== undefined && frame2 !== undefined)
+  assert.equal(frame1.joints[0], frame2.joints[0], '两个名字吸附到同一个 joint 身份')
+  assert.equal(validateProjectDocumentV7(result.document).ok, true)
 })
 
 /* ───────────────────────── 请求两阶段 ───────────────────────── */
@@ -930,16 +1005,20 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
 
 interface Harness {
   readonly service: S2kImportService
-  readonly current: () => ProjectDocument
-  readonly opened: () => readonly ProjectDocument[]
+  readonly current: () => ProjectDocument | ProjectDocumentV7
+  readonly opened: () => readonly (ProjectDocument | ProjectDocumentV7)[]
 }
 
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
-  let current = document
-  const opened: ProjectDocument[] = []
+  let current: ProjectDocument | ProjectDocumentV7 = document
+  const opened: (ProjectDocument | ProjectDocumentV7)[] = []
   return {
     service: {
-      document: () => current,
+      // 与真实工作台同一形状：document() 是 v6 只读投影，documentV7() 是内部真相。
+      document: () =>
+        current.formatVersion === 7 ? projectLegacyV6Document(current) : current,
+      documentV7: () =>
+        current.formatVersion === 7 ? current : migrateV6ToV7(current).document,
       open: (next) => {
         current = next
         opened.push(next)
@@ -987,7 +1066,7 @@ test('请求：preview 只算不写（文档与 open 都不动），并给出 co
   assert.equal(harness.current(), before, 'preview 不得改文档')
 })
 
-test('请求：apply 整份替换（新 guid、旧构件消失、不压撤销点、返回 session 说明）', async () => {
+test('请求：apply 整份替换（新 guid、旧构件消失、session 声明一步撤销）', async () => {
   const harness = createHarness()
   const previous = harness.current()
   const response = await request(
@@ -1001,14 +1080,28 @@ test('请求：apply 整份替换（新 guid、旧构件消失、不压撤销点
   assert.ok(response.body.applied !== undefined)
   assert.equal(response.body.applied.membersBefore, 1)
   assert.equal(response.body.applied.members, 1)
+  assert.equal(response.body.applied.jointsBefore, 2)
+  assert.equal(response.body.applied.joints, 2)
   assert.equal(harness.opened().length, 1)
   const after = harness.current()
   assert.notEqual(after.guid, previous.guid, '替换后必须是新文档')
   assert.equal(after.name, 'demo')
-  assert.equal(response.body.session?.undo, 'none')
+  assert.equal(response.body.session?.undo, 'one-step')
+  assert.equal(response.body.session?.history, 'kept')
   assert.ok(response.body.applied.guid === after.guid)
   // 旧文档的 300×600 截面不在新文档里（证明是替换，不是合并）。
   assert.equal(after.frameSections.some((section) => section.name === '300×600'), false)
+  // 导入后的文档必须是 v7，且 joints / 构件引用自洽。
+  assert.equal(after.formatVersion, 7)
+  if (after.formatVersion === 7) {
+    assert.equal(after.joints.length, 2)
+    for (const member of after.members) {
+      for (const jointId of member.joints) {
+        assert.ok(after.joints.some((joint) => joint.id === jointId))
+      }
+    }
+    assert.ok(after.nextJointId > Math.max(...after.joints.map((joint) => joint.id)))
+  }
 })
 
 test('请求：锁定 / 求解中只拦 apply（422），preview 照常', async () => {
@@ -1105,6 +1198,24 @@ test('请求：apply 时没有打开文档 → 400 document-missing（不静默�
   )
   assert.equal(response.status, 400)
   assert.equal(failureOf(response).code, 'document-missing')
+})
+
+test('请求：workbench 拒绝 open → 422 s2k-open-failed，当前文档不变', async () => {
+  const base = baseDocument()
+  const service: S2kImportService = {
+    document: () => base,
+    documentV7: () => migrateV6ToV7(base).document,
+    open: () => {
+      throw new Error('求解正在使用当前文档')
+    },
+  }
+  const response = await request(
+    { action: 'apply', file: { name: 'demo.s2k', dataBase64: encodeBase64(minimal()) } },
+    { service },
+  )
+  assert.equal(response.status, 422)
+  assert.equal(failureOf(response).code, 's2k-open-failed')
+  assert.equal(service.document(), base, '拒绝打开时当前文档一个字节都不变')
 })
 
 test('常量：64 MB 上限（样例 35 MB 必须能进）', () => {
