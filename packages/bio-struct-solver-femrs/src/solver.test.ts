@@ -397,6 +397,13 @@ function makeFakeModule(
      * 不能包装成"求解失败"。
      */
     readonly groundMotionError?: string
+    /**
+     * `solveStaticWithGravity` 抛出的错误文本；缺省不抛。
+     *
+     * 屈曲的自重等效结点力靠"全约束孪生模型 + `solveStaticWithGravity`"提取；
+     * 提取失败时必须显式失败并点名 gravity（不能静默按"没有自重"继续）。
+     */
+    readonly gravityError?: string
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -934,6 +941,7 @@ function makeFakeModule(
     }
     solveStaticWithGravity(gravity: number): FemrsStaticResult {
       this.gravity = gravity
+      if (options.gravityError !== undefined) throw new Error(options.gravityError)
       return this.#result()
     }
     solveModal(numModes: number): FemrsModalResult {
@@ -5125,35 +5133,191 @@ test('求解：buckling 只施加 spec.referenceCase 那条工况的荷载', asy
   assert.deepEqual(models[0]!.loads, [{ node: 2, comp: 1, value: 50 }])
 })
 
-test('求解：buckling 的参考工况带 gravity 时显式失败（内核不施加重力）', async () => {
-  const { module } = makeFakeModule({ buckling: fakeBucklingResult() })
+/**
+ * 屈曲 + **带自重的参考工况**（复现日志工况「屈曲-恒+活标准」的输入形状）：
+ * 参考工况是线性静力 + `gravity`，屈曲工况用 `spec.referenceCase` 引用它。
+ *
+ * 默认给单元加密度（自重的前提）；`withDensity=false` 用来构造"没有质量"的模型。
+ */
+function bucklingWithGravity(
+  options: {
+    readonly gravity?: number
+    readonly gravityElements?: readonly number[]
+    readonly forces?: readonly { node: number; dof: number; value: number }[]
+    readonly withDensity?: boolean
+  } = {},
+): AnalysisModel {
+  const base = columnAlongZ()
+  return {
+    ...base,
+    elements: base.elements.map((element) => ({
+      ...element,
+      props:
+        options.withDensity === false
+          ? { ...element.props }
+          : { ...element.props, density: 7850 },
+    })),
+    cases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        ...(options.gravity === undefined ? {} : { gravity: options.gravity }),
+        ...(options.gravityElements === undefined
+          ? {}
+          : { gravityElements: [...options.gravityElements] }),
+        ...(options.forces === undefined ? {} : { forces: [...options.forces] }),
+      },
+      {
+        name: '屈曲',
+        type: 'buckling',
+        spec: { type: 'buckling', numModes: 2, referenceCase: '恒载' },
+      },
+    ],
+  }
+}
+
+/** 两个单元的竖向柱（用于验证 `gravityElements` 过滤同时作用于屈曲模型与孪生模型）。 */
+function twoElementColumn(): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [0, 0, 2] },
+      { id: 3, coords: [0, 0, 4] },
+    ],
+    elements: [1, 2].map((id) => ({
+      id,
+      type: 'frame3d' as const,
+      nodes: [id, id + 1],
+      props: {
+        E: 3.0e10,
+        b: 0.4,
+        h: 0.6,
+        bDir: [1, 0, 0],
+        hDir: [0, 1, 0],
+        density: 7850,
+        nu: 0.3,
+      },
+    })),
+    restraints: [{ node: 1, fixed: 0b111111 }],
+  }
+}
+
+test('求解：buckling 参考工况带 gravity 时把自重折成等效结点力并入参考工况（不丢、不双计）', async () => {
+  // 全约束孪生模型的支反力 R = −自重等效结点力（这里给一组可手算的值）。
+  const reactions = Float64Array.from([
+    0, 0, 1000, 0, 0, 0,
+    50, 0, 1000, 0, 0, 0,
+  ])
+  const { module, models } = makeFakeModule({
+    buckling: fakeBucklingResult(),
+    // 只有孪生模型会调 solveStaticWithGravity；真实屈曲模型走 solveBuckling。
+    linearResult: () => ({ displacements: new Float64Array(12), reactions }),
+  })
   const solver = new FemrsSolver({ load: () => module as never })
-  const base = bucklingModel()
+  // 参考工况：恒载（gravity=1）+ 一个与自重**同一自由度**的结点力（node2/dof0=100），
+  // 验证合并而不是覆盖（femrs 的 addLoad 是覆盖语义）。
+  const model = bucklingWithGravity({
+    gravity: 1,
+    forces: [{ node: 2, dof: 0, value: 100 }],
+  })
+
+  const outcome = await solver.solveCase(model, '屈曲')
+  assert.equal(outcome.kind, 'buckling', '屈曲工况应返回屈曲结果')
+
+  assert.equal(models.length, 2, '屈曲模型 + 自重等效结点力孪生模型')
+  // 真实屈曲模型：不调 solveStaticWithGravity（内核 solveBuckling 没有 gravity 参数），
+  // 参考工况结点力与自重等效结点力**先合并**再 addLoad。
+  assert.equal(models[0]!.gravity, undefined, '屈曲模型不应自己施加重力参数')
+  assert.deepEqual(models[0]!.loads, [
+    // 100（参考工况 forces）+（−50）（自重等效）= 50：同一 (结点, 自由度) 合并成一条。
+    { node: 2, comp: 0, value: 50 },
+    { node: 1, comp: 2, value: -1000 },
+    { node: 2, comp: 2, value: -1000 },
+  ])
+  // 孪生模型：全约束 + 只解自重；不得把参考工况荷载再掺进来（否则双计）。
+  assert.equal(models[1]!.gravity, 9.80665, 'IR 的 gravity 是系数，要乘重力加速度')
+  assert.deepEqual(
+    [...models[1]!.fixed.entries()],
+    [
+      [1, [0, 1, 2, 3, 4, 5]],
+      [2, [0, 1, 2, 3, 4, 5]],
+    ],
+  )
+  assert.deepEqual(models[1]!.loads, [], '孪生模型只解自重，不能再加参考工况的结点力')
+  assert.deepEqual(models[0]!.bucklingCalls, [2])
+})
+
+test('求解：buckling 参考工况不带 gravity 时不做自重折算（保持旧路径）', async () => {
+  const { module, models } = makeFakeModule({ buckling: fakeBucklingResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solveCase(
+    bucklingWithGravity({ forces: [{ node: 2, dof: 2, value: -1000 }] }),
+    '屈曲',
+  )
+
+  assert.equal(models.length, 1, '没有 gravity 就不应多建孪生模型')
+  assert.equal(models[0]!.gravity, undefined)
+  assert.deepEqual(models[0]!.loads, [{ node: 2, comp: 2, value: -1000 }])
+})
+
+test('求解：buckling 的 gravityElements 过滤同时传给屈曲模型与自重孪生模型', async () => {
+  const { module, models } = makeFakeModule({ buckling: fakeBucklingResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = twoElementColumn()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+        // 只让单元 1 产生自重：单元 2 的密度必须被置 0（与静力自重同一口径）。
+        gravityElements: [1],
+      },
+      {
+        name: '屈曲',
+        type: 'buckling',
+        spec: { type: 'buckling', numModes: 2, referenceCase: '恒载' },
+      },
+    ],
+  }
+
+  await solver.solveCase(model, '屈曲')
+
+  assert.equal(models.length, 2)
+  for (const [index, label] of [
+    [0, '屈曲模型'],
+    [1, '自重孪生模型'],
+  ] as const) {
+    assert.equal(models[index]!.frames[0]!.density, 7850, `${label}：列出的单元 1 保留密度`)
+    assert.equal(models[index]!.frames[1]!.density, 0, `${label}：未列出的单元 2 密度置 0`)
+  }
+})
+
+test('求解：buckling 的自重等效结点力提取失败时显式报错，不静默按无自重继续', async () => {
+  const { module, models } = makeFakeModule({
+    buckling: fakeBucklingResult(),
+    gravityError: '内核不支持该单元的自重',
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
 
   await assert.rejects(
-    () =>
-      solver.solveCase(
-        {
-          ...base,
-          cases: [
-            {
-              name: '恒载',
-              type: 'linear-static',
-              spec: { type: 'linear-static' },
-              gravity: 1,
-              forces: [{ node: 2, dof: 2, value: -1000 }],
-            },
-            {
-              name: '屈曲',
-              type: 'buckling',
-              spec: { type: 'buckling', numModes: 2, referenceCase: '恒载' },
-            },
-          ],
-        },
-        '屈曲',
-      ),
-    /不施加重力/,
+    () => solver.solveCase(bucklingWithGravity({ gravity: 1 }), '屈曲'),
+    (error: unknown) => {
+      const message = String(error)
+      assert.match(message, /恒载/)
+      assert.match(message, /gravity=1/)
+      assert.match(message, /提取自重等效结点力失败/)
+      assert.match(message, /内核不支持该单元的自重/)
+      assert.match(message, /不能静默丢弃/)
+      return true
+    },
   )
+  assert.deepEqual(models[0]!.bucklingCalls, [], '提取失败后不应继续解屈曲')
 })
 
 test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / arc-length / p-delta / modal / buckling / time-history / response-spectrum', () => {
