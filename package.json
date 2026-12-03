@@ -32,7 +32,8 @@
     "demo:plugin": "pnpm --filter @building-in-one/bio-example-hello-plugin run demo",
     "demo:web": "pnpm --filter @building-in-one/bio-server run start",
     "lint:wording": "node scripts/check-joint-node-wording.mjs",
-    "test:coverage": "pnpm run build && c8 --reporter=text-summary --reporter=json-summary --reporter=html --reporter=lcov --report-dir coverage node --test --test-skip-pattern=\"P2b 模型树\" packages/*/src/*.test.ts packages/*/test/*.test.js packages/*/client/*.test.js packages/*/client/test/*.test.js examples/bio-demo-web/src/*.test.ts"
+    "test:coverage": "pnpm run build && c8 --reporter=text-summary --reporter=json-summary --reporter=html --reporter=lcov --report-dir coverage node --test --test-skip-pattern=\"P2b 模型树\" packages/*/src/*.test.ts packages/*/test/*.test.js packages/*/client/*.test.js packages/*/client/test/*.test.js examples/bio-demo-web/src/*.test.ts",
+    "check:no-v6": "node scripts/check-no-v6.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
