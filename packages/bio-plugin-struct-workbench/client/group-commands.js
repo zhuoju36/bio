@@ -15,7 +15,6 @@ import {
   openUnassignGroupDialog,
 } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
-import { documentNodesOf } from './nodes.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
 
@@ -87,13 +86,13 @@ export function createGroupCommands({ api, source, store }) {
     return Number.isInteger(id) && id > 0 ? [id] : []
   }
   /**
-   * 当前选中的结点 → 坐标（**编辑端点**仍按坐标收节点成员）。
+   * 当前选中的结点 → **joint id**（v7 的持久身份）。
    *
-   * v7 的节点成员在文档里是 `group.jointIds`（joint id 是持久身份）；但本阶段
-   * 编组编辑端点仍收 v6 的 `nodeRefs` 坐标，所以提交前把 joint id 换成坐标。
-   * 显示侧的成员计数读 `jointIds`（见属性面板 / 模型树），不再走这条换算。
+   * 编组编辑端点收 `jointIds`；不再像 v6 那样把 joint id 换成坐标再提交
+   * （坐标在"同坐标两个身份"时会锚到错误的结点）。混选构件 / 节点时这里只取
+   * 节点 id，构件 / 连接走各自的数组，互不干扰。
    */
-  const selectedNodeRefs = () => {
+  const selectedJointIds = () => {
     const ids = new Set()
     const nodes = store.state.selectionSet?.nodes
     if (Array.isArray(nodes)) {
@@ -106,16 +105,10 @@ export function createGroupCommands({ api, source, store }) {
       const id = Number(primary.id)
       if (Number.isInteger(id) && id > 0) ids.add(id)
     }
-    if (ids.size === 0) return []
-    const derived = documentNodesOf(store.state.document).nodes
-    const byId = new Map(derived.map((node) => [node.id, node.point]))
     return [...ids]
-      .map((id) => byId.get(id))
-      .filter((point) => Array.isArray(point))
-      .map((point) => [point[0], point[1], point[2]])
   }
   const selectedObjectCount = () =>
-    selectedMemberIds().length + selectedLinkIds().length + selectedNodeRefs().length
+    selectedMemberIds().length + selectedLinkIds().length + selectedJointIds().length
   const referenceCountsOf = (groupId) =>
     store.groupReferenceCounts?.(groupId) ?? { members: 0, links: 0, nodes: 0 }
   const totalCountOf = (groupId) => {
@@ -125,19 +118,15 @@ export function createGroupCommands({ api, source, store }) {
   const groupsContainingSelection = () => {
     const members = new Set(selectedMemberIds())
     const links = new Set(selectedLinkIds())
-    const nodeKeys = new Set(
-      selectedNodeRefs().map((point) => point.map((value) => Math.round(value / 1e-6)).join(',')),
-    )
+    const jointIds = new Set(selectedJointIds())
     return documentGroups()
       .filter((group) => {
         if (store.groupMembers?.(group.id)?.some((memberId) => members.has(memberId)) === true) {
           return true
         }
         if (store.groupLinks?.(group.id)?.some((linkId) => links.has(linkId)) === true) return true
-        const refs = store.groupNodeRefs?.(group.id) ?? []
-        return refs.some((point) =>
-          nodeKeys.has(point.map((value) => Math.round(value / 1e-6)).join(',')),
-        )
+        const groupJointIds = Array.isArray(group.jointIds) ? group.jointIds : []
+        return groupJointIds.some((jointId) => jointIds.has(jointId))
       })
       .map((group) => ({
         ...group,
@@ -201,7 +190,7 @@ export function createGroupCommands({ api, source, store }) {
             source,
             memberIds: selectedMemberIds(),
             linkIds: selectedLinkIds(),
-            nodeRefs: selectedNodeRefs(),
+            jointIds: selectedJointIds(),
             initialName: suggestGroupName(),
             onSaved: refreshAfterSave,
           })
@@ -299,7 +288,7 @@ export function createGroupCommands({ api, source, store }) {
           })),
           memberIds: selectedMemberIds(),
           linkIds: selectedLinkIds(),
-          nodeRefs: selectedNodeRefs(),
+          jointIds: selectedJointIds(),
           onSaved: refreshAfterSave,
         })
       },
@@ -388,7 +377,7 @@ export function createGroupCommands({ api, source, store }) {
           groups: groupsContainingSelection(),
           memberIds: selectedMemberIds(),
           linkIds: selectedLinkIds(),
-          nodeRefs: selectedNodeRefs(),
+          jointIds: selectedJointIds(),
           onSaved: refreshAfterSave,
         })
       },

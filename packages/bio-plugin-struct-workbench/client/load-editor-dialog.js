@@ -77,7 +77,6 @@ import { resolveConfirm } from './dialog-confirm.js'
 
 import { memberKindLabel, sectionLabel } from './labels.js'
 import {
-  anchorByJointOf,
   jointIdAtPoint,
   memberEndpointPoints,
   membersById,
@@ -332,6 +331,13 @@ export function spanPointOf(document, member, at) {
 export function blankLoadDraft(overrides = {}) {
   return {
     memberId: '',
+    /**
+     * v7 结点荷载 / 强制位移的锚定 joint id（编辑既有荷载时回填）。
+     *
+     * 新建（apply）时为空：目标来自当前选择解析出的 `targets.jointIds`，
+     * 由服务端逐目标填入；这里只用于"编辑既有条目"这一条路径。
+     */
+    jointId: undefined,
     patternId: '',
     type: 'line',
     axis: 'z',
@@ -498,14 +504,8 @@ export function fromSIValue(type, value) {
  */
 export function draftFromLoad(document, patternId, loadIndex, load) {
   if (load === null || typeof load !== 'object') return blankLoadDraft({ patternId, loadIndex })
-  // v7 的结点荷载 / 强制位移锚 joint；编辑端点仍收 v6 的 member + end。
-  const anchorOf = () => {
-    if (load.kind !== 'nodal' && load.kind !== 'displacement') return undefined
-    if (Number.isFinite(load.member)) {
-      return { memberId: load.member, end: load.end === 'j' ? 'j' : 'i' }
-    }
-    return anchorByJointOf(document).get(load.joint)
-  }
+  // v7 的结点荷载 / 强制位移锚 joint：编辑既有条目时直接回填 joint id。
+  const jointIdOf = () => (typeof load.joint === 'number' ? load.joint : undefined)
   if (load.kind === 'nodal') {
     // 重力形式：方向与 q 一起回填，编辑时能直接看到"正值向下"，不要把 q 丢掉。
     if (load.direction === 'gravity') {
@@ -513,8 +513,7 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
         patternId,
         loadIndex,
         type: 'nodal',
-        memberId: anchorOf()?.memberId ?? '',
-        end: anchorOf()?.end ?? 'i',
+        jointId: jointIdOf(),
         coordinate: 'gravity',
         component: 'fz',
         value:
@@ -529,8 +528,7 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
       patternId,
       loadIndex,
       type: 'nodal',
-      memberId: anchorOf()?.memberId ?? '',
-      end: anchorOf()?.end ?? 'i',
+      jointId: jointIdOf(),
       coordinate: 'global',
       component: key ?? 'fz',
       value: key === undefined ? '' : fromSIValue('nodal', components[key]),
@@ -586,8 +584,7 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
       patternId,
       loadIndex,
       type: 'displacement',
-      memberId: anchorOf()?.memberId ?? '',
-      end: anchorOf()?.end ?? 'i',
+      jointId: jointIdOf(),
       ux: componentText('ux'),
       uy: componentText('uy'),
       uz: componentText('uz'),
@@ -682,7 +679,9 @@ export function loadDraftErrors(draft, document, options = {}) {
   }
 
   const member = membersById(document).get(draft.memberId)
-  if (editing) {
+  // v7：结点荷载 / 强制位移的目标是 joint id（`draft.jointId`），不是构件 id。
+  const jointAnchored = draft.type === 'nodal' || draft.type === 'displacement'
+  if (editing && !jointAnchored) {
     if (draft.memberId === '' || draft.memberId === undefined) {
       errors.push({ field: 'load.member', message: '请选择目标构件：荷载必须施加在某根构件上。' })
     } else if (member === undefined) {
@@ -948,11 +947,22 @@ export function loadDraftErrors(draft, document, options = {}) {
     if (directionOf(draft.coordinate, draft.axis) === undefined) {
       errors.push({ field: 'load.direction', message: '请选择坐标系与分量方向。' })
     }
-  } else if (draft.end !== 'i' && draft.end !== 'j') {
-    errors.push({
-      field: 'load.end',
-      message: '节点荷载只能施加在构件端点（起点 i / 终点 j）。',
-    })
+  } else if (
+    draft.type === 'nodal' || draft.type === 'displacement'
+  ) {
+    // 编辑既有条目时目标已定（joint id）；新建施加的目标来自当前选择，
+    // 由 `targets.jointIds` 决定，不在这里要求草稿先有值。
+    if (
+      draft.loadIndex !== undefined &&
+      (!Number.isInteger(draft.jointId) || draft.jointId <= 0)
+    ) {
+      errors.push({
+        field: 'load.joint',
+        message:
+          '编辑既有节点荷载 / 强制位移时找不到目标节点：原条目已没有有效的 joint id。' +
+          '请删除后重新施加，或刷新荷载面板。',
+      })
+    }
   }
   return errors
 }
@@ -1023,7 +1033,11 @@ export function buildLoadPayload(draft) {
         'buildLoadPayload：强制位移六个分量全为零，调用方必须先跑 loadDraftErrors。',
       )
     }
-    return { kind: 'displacement', member, end: draft.end, components }
+    return {
+      kind: 'displacement',
+      ...(draft.jointId === undefined ? {} : { joint: draft.jointId }),
+      components,
+    }
   }
   const si = toSIValue(draft.type, draft.value)
   if (si === undefined) {
@@ -1033,9 +1047,18 @@ export function buildLoadPayload(draft) {
     // 重力形式不写 components：文档层两种形式互斥，写空对象会变成
     // `nodal-load-form-conflict`。
     if (draft.coordinate === 'gravity') {
-      return { kind: 'nodal', member, end: draft.end, direction: 'gravity', q: si }
+      return {
+        kind: 'nodal',
+        ...(draft.jointId === undefined ? {} : { joint: draft.jointId }),
+        direction: 'gravity',
+        q: si,
+      }
     }
-    return { kind: 'nodal', member, end: draft.end, components: { [draft.component]: si } }
+    return {
+      kind: 'nodal',
+      ...(draft.jointId === undefined ? {} : { joint: draft.jointId }),
+      components: { [draft.component]: si },
+    }
   }
   const direction = directionOf(draft.coordinate, draft.axis)
   if (direction === undefined) {
@@ -1064,9 +1087,12 @@ export function buildLoadPayload(draft) {
  */
 export function buildApplyLoadPayload(draft) {
   const payload = buildLoadPayload(draft)
-  const { member: _member, ...rest } = payload
-  // 结点荷载 / 强制位移的端部由用户选（选中框架时作用于该端）；目标来自节点时
-  // 服务端按规范锚点覆盖。
+  // 目标由 `targets` 决定：构件 / 面荷载由服务端填 member；结点荷载 / 强制位移
+  // 由服务端逐目标填 **joint**（v7 的持久身份）。草稿里的目标字段一律去掉。
+  const { member: _member, joint: _joint, end: _end, ...rest } = payload
+  void _member
+  void _joint
+  void _end
   return rest
 }
 
@@ -3365,7 +3391,12 @@ export function openLoadEditorDialog(api, options = {}) {
       resolvedSelection = null
       return null
     }
-    resolvedSelection = resolveSelectionTargets(document_, selectionSnapshot, draft.type)
+    resolvedSelection = resolveSelectionTargets(
+      document_,
+      selectionSnapshot,
+      draft.type,
+      draft.end,
+    )
     return resolvedSelection
   }
 
@@ -3398,11 +3429,18 @@ export function openLoadEditorDialog(api, options = {}) {
    */
   function renderSelectionSummary() {
     if (editing !== null) {
-      const member = membersById(document_).get(draft.memberId)
-      selectionSummary.textContent =
-        member === undefined
-          ? `编辑既有荷载：目标构件 #${String(draft.memberId)}（已不在文档中）`
-          : `编辑既有荷载：${describeTarget(document_, member)}`
+      if (draft.type === 'nodal' || draft.type === 'displacement') {
+        selectionSummary.textContent =
+          Number.isInteger(draft.jointId) && draft.jointId > 0
+            ? `编辑既有荷载：目标节点 #${String(draft.jointId)}`
+            : '编辑既有荷载：目标节点已丢失（请删除后重新施加）'
+      } else {
+        const member = membersById(document_).get(draft.memberId)
+        selectionSummary.textContent =
+          member === undefined
+            ? `编辑既有荷载：目标构件 #${String(draft.memberId)}（已不在文档中）`
+            : `编辑既有荷载：${describeTarget(document_, member)}`
+      }
       selectionDetail.textContent = ''
       selectionDetail.dataset.tone = ''
       return
@@ -3444,31 +3482,20 @@ export function openLoadEditorDialog(api, options = {}) {
     if (pattern === undefined) return 0
     const keys = new Set()
     const loadKind = draft.type === SPAN_POINT_TYPE ? 'nodal' : draft.type
-    for (const memberId of resolved.targets.memberIds) {
-      keys.add(`member:${String(memberId)}`)
-      if (loadKind === 'nodal' || loadKind === 'displacement') {
-        keys.add(`member:${String(memberId)}:end:${draft.end}`)
-      }
-    }
+    for (const memberId of resolved.targets.memberIds) keys.add(`member:${String(memberId)}`)
     for (const memberId of resolved.targets.surfaceIds) keys.add(`member:${String(memberId)}`)
-    // 节点目标在服务端解析成锚点；客户端用 v7 的 joint → 归一化锚做同一换算。
-    for (const point of resolved.targets.joints) {
-      const jointId = jointIdAtPoint(document_, point)
-      const anchor = jointId === undefined ? undefined : anchorByJointOf(document_).get(jointId)
-      if (anchor !== undefined) keys.add(`member:${String(anchor.memberId)}:end:${anchor.end}`)
-    }
+    // v7：结点荷载按 joint id 判重，不再换算成"构件 + 端"。
+    for (const jointId of resolved.targets.jointIds) keys.add(`joint:${String(jointId)}`)
     let count = 0
     for (const load of Array.isArray(pattern.loads) ? pattern.loads : []) {
       if (load?.kind !== loadKind) continue
-      let key
-      if (load.kind === 'nodal' || load.kind === 'displacement') {
-        const anchor = anchorByJointOf(document_).get(load.joint)
-        if (anchor === undefined) continue
-        key = `member:${String(anchor.memberId)}:end:${anchor.end}`
-      } else {
-        key = `member:${String(load.member)}`
-      }
-      if (keys.has(key)) count += 1
+      const key =
+        load.kind === 'nodal' || load.kind === 'displacement'
+          ? typeof load.joint === 'number'
+            ? `joint:${String(load.joint)}`
+            : undefined
+          : `member:${String(load.member)}`
+      if (key !== undefined && keys.has(key)) count += 1
     }
     return count
   }
@@ -3932,7 +3959,7 @@ export function openLoadEditorDialog(api, options = {}) {
           targets: {
             memberIds: [...(resolvedSelection?.targets.memberIds ?? [])],
             surfaceIds: [...(resolvedSelection?.targets.surfaceIds ?? [])],
-            joints: (resolvedSelection?.targets.joints ?? []).map((point) => [...point]),
+            jointIds: [...(resolvedSelection?.targets.jointIds ?? [])],
           },
           mode: draft.mode,
         })

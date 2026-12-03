@@ -29,14 +29,13 @@ import { t } from './i18n.js'
 
 import { createDialogKit, ensureDialogFormStyles, messageOf } from './load-editor-dialog.js'
 import { resolveConfirm } from './dialog-confirm.js'
-import { documentNodesOf, nodeKey } from './nodes.js'
+import { documentNodesOf } from './nodes.js'
 import {
   RIGID_LINK_DOF_KEYS,
   defaultRigidLinkDofs,
   effectiveRigidLinkMask,
   formatRigidLinkPoint,
   rigidLinkDofLabels,
-  rigidLinkJointPoints,
 } from './rigid-link-model.js'
 
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
@@ -48,32 +47,66 @@ const DIALOG_SIZE = { size: 'wide', height: 520 }
 /**
  * 可作刚性连接端点的锚点 = 文档里的全部 joint。
  *
- * v7 的 joint 就是持久身份：刚性连接直接引用 `master` / `slave` 两个 joint id。
- * 对话框的写入口仍收 v6 的 `positions`（编辑端点本阶段未切），所以锚点值用
- * **坐标键**（`nodeKey`）承载；label 用 joint id，用户能对上属性面板里的结点号。
+ * v7 的 joint 就是持久身份：刚性连接直接引用 `master` / `slave` 两个 joint id，
+ * 对话框下拉值就是 joint id（字符串形式，供 `<select>` 使用）。显示坐标从
+ * `document.joints` 取；不再把坐标当成身份（同坐标两个结点会选错对象）。
  *
  * @param {object | null | undefined} document
- * @returns {Array<{ key: string, label: string, point: readonly number[], kind: string }>}
+ * @returns {Array<{ key: string, id: number, label: string, point: readonly number[], kind: string }>}
  */
 export function rigidLinkAnchors(document) {
   const anchors = []
   for (const node of documentNodesOf(document).nodes) {
-    let key
-    try {
-      key = nodeKey(node.point)
-    } catch {
-      continue
-    }
+    if (!Number.isInteger(node.id) || node.id <= 0) continue
+    if (!Array.isArray(node.point)) continue
     const kind =
       node.memberIds.length > 0 ? 'member' : node.linkIds.length > 0 ? 'link' : 'isolated'
     anchors.push({
-      key,
+      key: String(node.id),
+      id: node.id,
       label: `节点 #${String(node.id)}`,
       point: [node.point[0], node.point[1], node.point[2]],
       kind,
     })
   }
   return anchors
+}
+
+/**
+ * 对话框草稿 → `saveRigidLink` 的请求体（v7：两端是 joint id）。
+ *
+ * 抽成纯函数是为了可测：对话框本体依赖 DOM，而"提交的是 masterJoint / slaveJoint
+ * 还是 positions"正是本任务要钉住的契约。
+ *
+ * @param {{editing: boolean, id?: number, master: number, slave: number,
+ *   name?: string, dofs?: number}} input
+ * @returns {object}
+ */
+export function buildRigidLinkSaveBody(input) {
+  const name = typeof input?.name === 'string' && input.name.trim() !== '' ? input.name.trim() : undefined
+  const dofs = typeof input?.dofs === 'number' ? input.dofs : undefined
+  if (input?.editing === true) {
+    return {
+      action: 'update',
+      id: input.id,
+      patch: {
+        // 清空名称 = 显式 null（`undefined` 会被 JSON.stringify 丢掉，等于不改）。
+        name: name === undefined ? null : name,
+        masterJoint: input.master,
+        slaveJoint: input.slave,
+        dofs: dofs === undefined ? null : dofs,
+      },
+    }
+  }
+  return {
+    action: 'create',
+    rigidLink: {
+      masterJoint: input?.master,
+      slaveJoint: input?.slave,
+      ...(name === undefined ? {} : { name }),
+      ...(dofs === undefined ? {} : { dofs }),
+    },
+  }
 }
 
 /** 掩码 → 界面选项值（`auto` / `mask:63` / `mask:7` / `mask:N`）。 */
@@ -138,22 +171,15 @@ export function openRigidLinkDialog(api, options = {}) {
 
   const editing = options.rigidLink !== null && typeof options.rigidLink === 'object'
   const link = editing ? options.rigidLink : undefined
-  const anchorFor = (point) => {
-    if (!Array.isArray(point)) return undefined
-    let key
-    try {
-      key = nodeKey([point[0], point[1], point[2]])
-    } catch {
-      return undefined
-    }
-    return anchors.find((candidate) => candidate.key === key)
+  const anchorFor = (jointId) => {
+    if (typeof jointId !== 'number' || !Number.isInteger(jointId)) return undefined
+    return anchors.find((candidate) => candidate.id === jointId)
   }
 
-  // v7 刚性连接两端是 joint id；写成坐标键去匹配上面的锚点。
-  const positions = editing ? rigidLinkJointPoints(document, link) : []
-  const masterInitial = anchorFor(positions[0]) ?? anchors[0]
+  // v7 刚性连接两端就是 joint id，直接按 id 预选；不必回头按坐标找身份。
+  const masterInitial = anchorFor(link?.master) ?? anchors[0]
   const slaveInitial =
-    anchorFor(positions[1]) ?? anchors.find((candidate) => candidate !== masterInitial)
+    anchorFor(link?.slave) ?? anchors.find((candidate) => candidate !== masterInitial)
 
   let draft = {
     name: typeof link?.name === 'string' ? link.name : '',
@@ -347,25 +373,15 @@ export function openRigidLinkDialog(api, options = {}) {
     const slave = currentAnchor(draft.slave)
     if (master === undefined || slave === undefined) return false
     const dofs = rigidLinkMaskPayload(draft.dofs)
-    const body = editing
-      ? {
-          action: 'update',
-          id: link.id,
-          patch: {
-            name: draft.name.trim() === '' ? null : draft.name.trim(),
-            positions: [master.point, slave.point],
-            // `undefined` = 不修改；`null` = 回到自动。edit 时用户选 auto 必须发 null。
-            dofs: dofs === undefined ? null : dofs,
-          },
-        }
-      : {
-          action: 'create',
-          rigidLink: {
-            positions: [master.point, slave.point],
-            ...(draft.name.trim() === '' ? {} : { name: draft.name.trim() }),
-            ...(dofs === undefined ? {} : { dofs }),
-          },
-        }
+    // v7：两端是 joint id（`masterJoint` / `slaveJoint`），坐标只用于显示。
+    const body = buildRigidLinkSaveBody({
+      editing,
+      ...(editing ? { id: link.id } : {}),
+      master: master.id,
+      slave: slave.id,
+      name: draft.name,
+      ...(dofs === undefined ? {} : { dofs }),
+    })
     let result
     try {
       result = await source.saveRigidLink(body)

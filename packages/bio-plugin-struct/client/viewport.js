@@ -7097,37 +7097,30 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 端点 → `(构件, i/j)`。
+     * 点击点 → joint id（v7 的持久身份）。
      *
-     * 优先用吸附候选自带的 endpoint ref；如果命中派生结点（共享结点没有成员信息），
-     * 就在文档构件端点里找同坐标者——有当前选中构件时优先它，避免多根构件共用
-     * 一个结点时"选 A、加到 B 上"。
+     * 吸附候选自带的 endpoint ref 提供"构件 + i/j"，据此取该构件对应端的
+     * `joints[0]` / `joints[last]`；否则在 `document.joints` 里找同坐标结点。
+     * v7 支座直接锚 joint，不再把"哪根构件的哪一端"写进请求——多根构件共用
+     * 端点时，锚到哪根构件本来就是同一个结点，不存在"选 A、加到 B 上"。
      */
     const resolveSupportAnchor = (ref, point) => {
       const document = store.document
       if (document === null) return undefined
       if (ref !== null && typeof ref === 'object' && ref.kind === 'endpoint') {
         const member = document.members.find((candidate) => candidate.id === ref.memberId)
-        if (member !== undefined && Array.isArray(member.points)) {
-          return { member: member.id, end: ref.end, point }
-        }
+        const joints = member !== undefined && Array.isArray(member.joints) ? member.joints : []
+        const jointId =
+          ref.end === 'j' ? joints[joints.length - 1] : joints[0]
+        if (typeof jointId === 'number') return { joint: jointId, point }
       }
-      const endpoints = []
-      for (const member of document.members) {
-        if (!Array.isArray(member.points) || member.points.length === 0) continue
-        const first = member.points[0]
-        const last = member.points[member.points.length - 1]
-        if (Array.isArray(first)) endpoints.push({ member: member.id, end: 'i', point: first })
-        if (Array.isArray(last) && member.points.length > 1) {
-          endpoints.push({ member: member.id, end: 'j', point: last })
-        }
-      }
-      const matches = endpoints.filter(
-        (candidate) => distance3(candidate.point, point) < 1e-6,
+      const joints = Array.isArray(document.joints) ? document.joints : []
+      const matches = joints.filter(
+        (candidate) =>
+          Array.isArray(candidate.coords) && distance3(candidate.coords, point) < 1e-6,
       )
       if (matches.length === 0) return undefined
-      const preferred = matches.find((candidate) => candidate.member === store.selection)
-      return preferred ?? matches[0]
+      return { joint: matches[0].id, point }
     }
 
     const openSupportDialog = (point, ref) => {
@@ -7143,8 +7136,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       pendingSupport = anchor
       supportAnchorLabel.textContent = t('struct.viewport.support.anchor', {
-        id: anchor.member,
-        end: anchor.end,
+        id: anchor.joint,
       })
       supportPreset.value = 'fixed'
       writeSupportMask(SUPPORT_PRESET_MASKS.fixed)
@@ -7175,7 +7167,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       drawSaving = true
       supportFooter.confirm.disabled = true
       try {
-        const result = await postDraw('/api/struct/restraints', built.payload)
+        const result = await postDraw('/api/struct/supports', built.payload)
         if (!result.ok) {
           showSupportError(issueTextOf(result.payload))
           applyDrawState(
@@ -7425,12 +7417,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /** POST JSON；不抛异常，失败折成 `{ ok:false, payload }` 供提示条统一展示。 */
-    const postDraw = async (url, body) => {
+    /**
+     * 画布写操作的统一 HTTP 封装（POST / PATCH / DELETE）。
+     *
+     * 支座删除走后端 PATCH / DELETE 语义（id 在路径里），不再像 v6 那样把
+     * `action + id` 塞进 POST body；批量释放仍要带 `historyGroup`，所以
+     * DELETE 也发 JSON body。
+     */
+    const requestDraw = async (url, method, body) => {
       try {
         const response = await fetch(url, {
-          method: 'POST',
+          method,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
+          body: JSON.stringify(body ?? {}),
         })
         let payload = null
         try {
@@ -7455,6 +7454,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
     }
+    const postDraw = (url, body) => requestDraw(url, 'POST', body)
+    const deleteDraw = (url, body) => requestDraw(url, 'DELETE', body)
 
     const notifyDraw = (text) => {
       const message =
@@ -7667,11 +7668,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       let removed = 0
       try {
         for (const id of wanted) {
-          const result = await postDraw('/api/struct/restraints', {
-            action: 'remove',
-            id,
-            ...batchHistory,
-          })
+          const result = await deleteDraw(
+            `/api/struct/supports/${String(id)}`,
+            { ...batchHistory },
+          )
           if (result.ok) removed += 1
           else failed.push(`#${id}（${issueTextOf(result.payload)}）`)
         }

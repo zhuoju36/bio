@@ -443,8 +443,14 @@ export function formatLocalOffsets(local) {
 
 /* ─────────────── 支座局部坐标轴（ADR-0027） ─────────────── */
 
-/** 支座更新端点（与点画/删除同一个入口；patch 语义见 demo 的 struct-edit.ts）。 */
-export const SUPPORT_EDIT_ENDPOINT = '/api/struct/restraints'
+/**
+ * 支座更新端点（v7：`PATCH /api/struct/supports/:id`）。
+ *
+ * 与点画 / 删除同一个入口；patch 语义（省略不动、`null` 清除可选字段）见
+ * demo 的 struct-edit.ts。旧 `POST /api/struct/restraints {action:'update'}`
+ * 仍保留，但新客户端只走这里。
+ */
+export const SUPPORT_EDIT_ENDPOINT = '/api/struct/supports'
 
 /**
  * 「模型几何变了」的跨插件窗口事件（工作台 → 结构视口）。
@@ -744,7 +750,7 @@ export function buildSupportDofsEdit(support) {
 }
 
 /**
- * `POST /api/struct/restraints { action:'update', id, patch:{ axes } }`。
+ * `PATCH /api/struct/supports/:id`（body = `{ axes }`）。
  *
  * 与构件 β/偏心同一个理由：写文档的唯一入口在服务端 `edit()`（撤销、事件、
  * 与求解互斥都在那一侧），客户端插件直接 fetch。patch 只带 `axes`——服务端按
@@ -772,10 +778,10 @@ export async function submitSupportPatch(view, supportId, patch) {
   }
   let response
   try {
-    response = await fetchImpl(SUPPORT_EDIT_ENDPOINT, {
-      method: 'POST',
+    response = await fetchImpl(`${SUPPORT_EDIT_ENDPOINT}/${String(supportId)}`, {
+      method: 'PATCH',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ action: 'update', id: supportId, patch }),
+      body: JSON.stringify(patch),
     })
   } catch (error) {
     return {
