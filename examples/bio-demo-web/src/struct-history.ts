@@ -44,7 +44,7 @@
  * 让上限在任何文档形状下都说得通。
  */
 
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import {
   arrayCommandLabel,
   cloneCommandLabel,
@@ -80,14 +80,24 @@ export const MAX_HISTORY_LABEL_LENGTH = 80
 export type HistoryScope = 'edit' | 'replacement'
 
 /**
+ * 历史快照的文档形状。
+ *
+ * 多数编辑端点仍按 v6 形状记快照（`document()` 的只读出口）；**S2K / DXF 导入**
+ * 这类 v7 原生写路径直接记 v7 快照——v6 投影装不下 `joints` 身份 / `nextJointId`，
+ * 撤销会退化成"重新迁移一份等价文档"，而不是"全量恢复"。两种形状都由
+ * `service.open()` 接受，所以栈里可以共存。
+ */
+export type HistoryDocument = ProjectDocument | ProjectDocumentV7
+
+/**
  * 一步历史：**操作前**的文档快照 + 用户看得懂的操作名。
  *
- * `document` 必须是深副本（`service.document()`）；调用方不得再改它。
+ * `document` 必须是深副本（`service.document()` / `documentV7()`）；调用方不得再改它。
  */
 export interface HistoryEntry {
   /** 用户看到的中文名：`删除构件 #5` / `修改 B1（#5）的细分段数`。 */
   readonly label: string
-  readonly document: ProjectDocument
+  readonly document: HistoryDocument
   readonly workspaceId: string | undefined
   readonly origin: DocumentOrigin
   readonly scope: HistoryScope
@@ -669,7 +679,7 @@ export function readHistoryLabel(payload: unknown): string | undefined {
 }
 
 /** 一份文档快照的估算字节数（UTF-8）。序列化失败按 0 记，不因统计挡住编辑。 */
-export function documentBytes(document: ProjectDocument): number {
+export function documentBytes(document: HistoryDocument): number {
   try {
     const text = JSON.stringify(document)
     return typeof text === 'string' ? Buffer.byteLength(text, 'utf8') : 0
@@ -688,7 +698,7 @@ export function documentBytes(document: ProjectDocument): number {
  */
 export function recordHistoryStep(
   session: DocumentSession,
-  previous: ProjectDocument | undefined,
+  previous: HistoryDocument | undefined,
   label: string,
   options: RecordStepOptions = {},
 ): boolean {
@@ -710,13 +720,19 @@ export function recordEditRequest(
   session: DocumentSession,
   endpoint: string,
   payload: unknown,
-  previous: ProjectDocument | undefined,
+  previous: HistoryDocument | undefined,
   ok: boolean,
 ): boolean {
   if (!ok || previous === undefined) return false
   const group = readHistoryGroup(payload)
   const clientLabel = readHistoryLabel(payload)
-  const label = clientLabel ?? describeOperation(endpoint, payload, previous)
+  // `describeOperation` 的标签公式（成员名 / 复制计数）仍由 v6 只读形状提供；
+  // v7 快照只在 S2K / DXF 导入出现，那两条端点走固定标签，不需要读文档。
+  const v6Previous =
+    (previous as { readonly formatVersion?: unknown }).formatVersion === 7
+      ? undefined
+      : (previous as ProjectDocument)
+  const label = clientLabel ?? describeOperation(endpoint, payload, v6Previous)
   return recordHistoryStep(session, previous, label, {
     scope: 'edit',
     ...(group === undefined ? {} : { group }),

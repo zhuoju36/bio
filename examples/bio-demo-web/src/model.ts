@@ -1395,9 +1395,13 @@ export function buildWorkspace(
 
   return {
     info: definition.info,
-    // 过渡：v6 只读投影——仅 design / 导出 / 工作台旧消费者（编辑端点、求解、
+    // 过渡：v6 只读投影——仅 design / 工作台旧消费者（编辑端点、求解、
     // 会话撤销、保存路径）仍按 v6 形状读文档；显示路径一律用 `documentV7`。
     // 来源是 analysis 的 legacy-view 子路径（不是公共 toV6View 出口，也不是 snapshot）。
+    //
+    // S2K 导出 / S2K 导入 / DXF 导入与 DXF 撤销点（P23）都已改为直接消费 /
+    // 记录 v7，**不再读这条投影**；这里的剩余消费者是工作台 `document()` 的编辑
+    // 端点与磁盘保存路径，跨多个包，下一批统一迁移后删除。
     document: structuredClone(projectLegacyV6Document(store.documentV7())),
     // v7 由装配仓库直接给出（内部唯一真相），避免再跑一次 v6 坐标合并。
     documentV7: store.documentV7(),

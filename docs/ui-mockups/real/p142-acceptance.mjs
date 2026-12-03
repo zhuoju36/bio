@@ -297,8 +297,16 @@ try {
   expect(counts.surfaceSections === 5, 'preview：面截面 5', String(counts.surfaceSections))
   expect(counts.supports === 48, 'preview：支座 48', String(counts.supports))
   expect(counts.patterns === 6, 'preview：荷载样式 6', String(counts.patterns))
-  expect(counts.loads === 803, 'preview：荷载 803（472 local-y + 128 local-z + 184 结点力 + 19 面）', String(counts.loads))
-  expect(counts.groups === 16, 'preview：编组 16', String(counts.groups))
+  // v7 结点力锚 joint（不再要求构件端点），原先因"节点没有构件端点"被丢的
+  // 结点力现在也会导入，所以只断言下限。
+  expect(counts.loads >= 803, 'preview：荷载 ≥ 803（v7 锚 joint 后可能多出原先丢弃的结点力）', String(counts.loads))
+  expect(counts.groups >= 16 && counts.groups <= 19, 'preview：编组 16（Joint 组若只有节点成员也会建）', String(counts.groups))
+  // v7 吸附报告：源 joint 行 = 文档 joint 数 + 合并点数（有非法行时 warning 单独报告）。
+  expect(
+    counts.documentJoints + counts.mergedPoints === counts.joints,
+    'preview：documentJoints + mergedPoints = 源 joint 行数',
+    `${counts.documentJoints} + ${counts.mergedPoints} / ${counts.joints}`,
+  )
   expect(report?.units === 'N, mm, C', 'preview：单位 N, mm, C', String(report?.units))
   const bbox = report?.bbox
   const extent = (axis) => Math.abs((bbox?.max?.[axis] ?? 0) - (bbox?.min?.[axis] ?? 0))
@@ -427,8 +435,18 @@ try {
     String(applied.json?.applied?.membersBefore),
   )
   expect(applied.json?.applied?.guid !== beforeDocument?.guid, 'apply：新文档 guid 与旧文档不同')
-  expect(applied.json?.session?.undo === 'none', 'apply：session.undo = none（不产生撤销步）')
-  expect(applied.json?.session?.history === 'cleared', 'apply：旧文档撤销历史已清空')
+  expect(
+    applied.json?.applied?.joints === counts.documentJoints,
+    'apply：读回 joint 数 = preview.documentJoints',
+    `${applied.json?.applied?.joints} / ${counts.documentJoints}`,
+  )
+  expect(
+    applied.json?.applied?.jointsBefore === beforeDocument?.joints?.length,
+    'apply：返回替换前 joint 数',
+    `${applied.json?.applied?.jointsBefore} / ${beforeDocument?.joints?.length}`,
+  )
+  expect(applied.json?.session?.undo === 'one-step', 'apply：session.undo = one-step（替换记一步撤销）')
+  expect(applied.json?.session?.history === 'kept', 'apply：旧文档撤销历史保留（可 Ctrl+Z 回导入前）')
   expect(applyElapsed < 60000, 'apply 在 60 s 内完成', `${applyElapsed} ms`)
 
   const afterState = await getJson('/api/struct/state')
@@ -464,12 +482,30 @@ try {
     String(uiState.json?.derivationError ?? ''),
   )
 
-  // 撤销栈已清空：替换不是编辑命令（409 无可撤销）。
+  // 一步撤销：整份替换也记一步，Ctrl+Z 回到导入前的文档（joints / nextJointId 全量恢复）。
   const undoAfter = await postJson('/api/struct/undo', {})
   expect(
-    undoAfter.status === 409,
-    '撤销：替换后不可撤销（409，栈已随替换清空）',
-    `${undoAfter.status} ${undoAfter.text.slice(0, 120)}`,
+    undoAfter.status === 200 && undoAfter.json?.ok === true,
+    '撤销：替换后一步回到导入前（200）',
+    `${undoAfter.status} ${undoAfter.text.slice(0, 160)}`,
+  )
+  const restoredState = await getJson(`/api/state?workspace=${WORKSPACE}`)
+  expect(
+    restoredState.json?.projectDocument?.members?.length === beforeDocument?.members?.length,
+    '撤销：文档回到导入前的构件数',
+    `${restoredState.json?.projectDocument?.members?.length} / ${beforeDocument?.members?.length}`,
+  )
+  expect(
+    restoredState.json?.projectDocument?.nextJointId === beforeDocument?.nextJointId,
+    '撤销：nextJointId 全量恢复（v7 快照）',
+    `${restoredState.json?.projectDocument?.nextJointId} / ${beforeDocument?.nextJointId}`,
+  )
+  // 重做回导入结果，后续浏览器步骤仍看导入后的模型。
+  const redoAfter = await postJson('/api/struct/redo', {})
+  expect(
+    redoAfter.status === 200 && redoAfter.json?.ok === true,
+    '重做：回到导入结果（200）',
+    `${redoAfter.status} ${redoAfter.text.slice(0, 160)}`,
   )
 
   /* ───────── 5. 浏览器：对话框 → 预览 → 确认导入 → 视口 / 树 ───────── */
