@@ -359,6 +359,8 @@ test('命令：新建编组把当前选中构件与默认名交给对话框，�
     action: 'create',
     group: { name: '屋面管理组' },
     memberIds: [1, 2],
+    // 新客户端总是显式发 jointIds（空数组 = 没有节点成员），让服务端明确走 v7 路径。
+    jointIds: [],
   })
   assert.equal(dialog.isClosed(), true, '保存成功后关窗')
 })
@@ -409,7 +411,7 @@ test('命令：加入 / 移出编组对话框提交正确的 action / id / membe
   )[0]
   assignConfirm.dispatch('click')
   await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.deepEqual(harness.calls[0], { action: 'assign', id: 50, memberIds: [1, 2] })
+  assert.deepEqual(harness.calls[0], { action: 'assign', id: 50, memberIds: [1, 2], jointIds: [] })
 
   harness.store.select({ kind: 'member', id: 1 })
   harness.store.state.selectionSet = { members: [1, 2], nodes: [] }
@@ -424,7 +426,12 @@ test('命令：加入 / 移出编组对话框提交正确的 action / id / membe
   )[0]
   unassignConfirm.dispatch('click')
   await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.deepEqual(harness.calls[1], { action: 'unassign', id: 50, memberIds: [1, 2] })
+  assert.deepEqual(harness.calls[1], {
+    action: 'unassign',
+    id: 50,
+    memberIds: [1, 2],
+    jointIds: [],
+  })
   harness.dispose()
 })
 
@@ -568,7 +575,7 @@ test('命令：只选中派生结点也能加入编组，载荷带 nodeRefs（�
   assert.ok(confirm)
   confirm.dispatch('click')
   await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.deepEqual(harness.calls[0]?.nodeRefs, [[0, 0, 0]], '结点 id 当场换成坐标')
+  assert.deepEqual(harness.calls[0]?.jointIds, [1], '结点 id 就是 joint id，不再换成坐标')
   assert.deepEqual(harness.calls[0]?.memberIds, [])
 })
 

@@ -400,15 +400,16 @@ async function openGroupDialog(api, options) {
       if (color !== '') base.color = color
       return base
     }
-    // 三类成员（构件 / 连接 / 节点引用，P7.4）。节点成员按坐标提交，服务端
-    // 与 store 会再量化 / 去重 / 排序；空数组不发（省略 = 没有该类成员）。
+    // 三类成员（构件 / 连接 / 节点，P7.4）。节点成员按 **joint id** 提交
+    // （v7 的持久身份），服务端与 store 会去重 / 升序；空数组不发
+    // （省略 = 没有该类成员）。
     const extraSelection = {
       ...(Array.isArray(options.linkIds) && options.linkIds.length > 0
         ? { linkIds: options.linkIds }
         : {}),
-      ...(Array.isArray(options.nodeRefs) && options.nodeRefs.length > 0
-        ? { nodeRefs: options.nodeRefs }
-        : {}),
+      // 即使为空也发 `jointIds: []`：让服务端明确走 v7 路径（节点成员按 id），
+      // 而不是按"没有节点成员"退回旧的坐标语义。
+      jointIds: Array.isArray(options.jointIds) ? options.jointIds : [],
     }
     const payload =
       options.mode === 'create'
@@ -521,11 +522,11 @@ function selectionLeadText(counts) {
 export function openCreateGroupDialog(api, options = {}) {
   const memberIds = Array.isArray(options.memberIds) ? options.memberIds : []
   const linkIds = Array.isArray(options.linkIds) ? options.linkIds : []
-  const nodeRefs = Array.isArray(options.nodeRefs) ? options.nodeRefs : []
+  const jointIds = Array.isArray(options.jointIds) ? options.jointIds : []
   const selectionText = selectionLeadText({
     members: memberIds.length,
     links: linkIds.length,
-    nodes: nodeRefs.length,
+    nodes: jointIds.length,
   })
   return openGroupDialog(api, {
     mode: 'create',
@@ -533,7 +534,7 @@ export function openCreateGroupDialog(api, options = {}) {
     source: options.source,
     memberIds,
     linkIds,
-    nodeRefs,
+    jointIds,
     initialColor: options.initialColor,
     initialName: options.initialName ?? t('workbench.group.default-name', { index: 1 }),
     lead:
@@ -579,7 +580,7 @@ export function openDeleteGroupDialog(api, options = {}) {
 export function openAssignGroupDialog(api, options = {}) {
   const memberIds = Array.isArray(options.memberIds) ? options.memberIds : []
   const linkIds = Array.isArray(options.linkIds) ? options.linkIds : []
-  const nodeRefs = Array.isArray(options.nodeRefs) ? options.nodeRefs : []
+  const jointIds = Array.isArray(options.jointIds) ? options.jointIds : []
   return openGroupDialog(api, {
     mode: 'assign',
     title: t('workbench.group.assign-title'),
@@ -587,9 +588,9 @@ export function openAssignGroupDialog(api, options = {}) {
     groups: options.groups ?? [],
     memberIds,
     linkIds,
-    nodeRefs,
+    jointIds,
     lead: t('workbench.group.assign-lead-objects', {
-      objects: selectionLeadText({ members: memberIds.length, links: linkIds.length, nodes: nodeRefs.length }),
+      objects: selectionLeadText({ members: memberIds.length, links: linkIds.length, nodes: jointIds.length }),
     }),
     onSaved: options.onSaved,
   })
@@ -599,7 +600,7 @@ export function openAssignGroupDialog(api, options = {}) {
 export function openUnassignGroupDialog(api, options = {}) {
   const memberIds = Array.isArray(options.memberIds) ? options.memberIds : []
   const linkIds = Array.isArray(options.linkIds) ? options.linkIds : []
-  const nodeRefs = Array.isArray(options.nodeRefs) ? options.nodeRefs : []
+  const jointIds = Array.isArray(options.jointIds) ? options.jointIds : []
   return openGroupDialog(api, {
     mode: 'unassign',
     title: t('workbench.group.unassign-title'),
@@ -607,9 +608,9 @@ export function openUnassignGroupDialog(api, options = {}) {
     groups: options.groups ?? [],
     memberIds,
     linkIds,
-    nodeRefs,
+    jointIds,
     lead: t('workbench.group.unassign-lead-objects', {
-      objects: selectionLeadText({ members: memberIds.length, links: linkIds.length, nodes: nodeRefs.length }),
+      objects: selectionLeadText({ members: memberIds.length, links: linkIds.length, nodes: jointIds.length }),
     }),
     onSaved: options.onSaved,
   })
