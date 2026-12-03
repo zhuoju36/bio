@@ -275,7 +275,11 @@ import {
 import { store } from './store.js'
 import { createReusableResultBatch } from './result-reuse.js'
 import { solidDisplayPath } from './solid-display.js'
-import { surfaceDisplayPath, surfaceMeshData } from './surface-display.js'
+import {
+  TRANSLUCENT_SURFACE_MATERIAL,
+  surfaceDisplayPath,
+  surfaceMeshData,
+} from './surface-display.js'
 import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire.js'
 import { createSnapCandidateCache } from './snap-cache.js'
 import {
@@ -1351,14 +1355,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const material of colorMaterialCache.values()) material.dispose()
       colorMaterialCache.clear()
     }
-    const colorMaterialFor = (rgb) => {
-      const key = rgb.map((value) => Number(value).toFixed(6)).join(',')
+    const colorMaterialFor = (rgb, translucent = false) => {
+      // 半透与不透明各占一个缓存键：同一个颜色在两种模式下不能共用材质，
+      // 否则切换模式时会把另一半对象一起改透明/改实心。
+      const key = `${translucent ? 't:' : ''}${rgb.map((value) => Number(value).toFixed(6)).join(',')}`
       const cached = colorMaterialCache.get(key)
       if (cached !== undefined) return cached
       const material = new THREE.MeshStandardMaterial({
         color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2]),
         metalness: 0.16,
         roughness: 0.58,
+        ...(translucent
+          ? {
+              side: THREE.DoubleSide,
+              transparent: TRANSLUCENT_SURFACE_MATERIAL.transparent,
+              opacity: TRANSLUCENT_SURFACE_MATERIAL.opacity,
+              depthWrite: TRANSLUCENT_SURFACE_MATERIAL.depthWrite,
+            }
+          : {}),
       })
       colorMaterialCache.set(key, material)
       return material
@@ -2068,10 +2082,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const baseMaterialFor = (mesh) => {
       // 模型着色：未激活 / 选中仍走原来的材质（前者是幽灵、后者是选中色），
       // 其余构件按当前着色方式；颜色材质按颜色缓存（见 `colorMaterialFor`）。
+      //
+      // P14：半透面在取消选中 / 切换着色后必须回到**半透明**材质，不能落回
+      // `palette.plate`（否则"选中一下再取消"就把半透变成实心填充）。
+      const translucent = mesh.userData.translucent === true
       const modelColor =
         modelColoring === null ? undefined : modelColoring.colors.get(mesh.userData.memberId)
-      if (Array.isArray(modelColor) && modelColor.length >= 3) return colorMaterialFor(modelColor)
-      if (mesh.userData.plate) return palette.plate
+      if (Array.isArray(modelColor) && modelColor.length >= 3) {
+        return colorMaterialFor(modelColor, translucent)
+      }
+      if (mesh.userData.plate) return translucent ? palette.translucentPlate : palette.plate
       return palette.beam
     }
 
@@ -2540,13 +2560,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       })
     }
 
-    const paintCloud = (mesh, memberId) => {
+    const paintCloud = (mesh, memberId, material = palette.cloud) => {
       if (cloudValues === null) return
       const value = cloudValues.map.get(memberId)
       if (value === undefined) return
       // 同一份 `resultColorColor` 同时服务实体顶点色与线框；D/C 的固定
       // 0–1 绿→黄→红色阶由 payload.palette 决定，不在这里各写一套。
-      paintUtilization(mesh, resultColorColor(value, cloudValues), palette.cloud)
+      paintUtilization(mesh, resultColorColor(value, cloudValues), material)
     }
 
     /**
@@ -2624,6 +2644,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               offsetJ: [...solid.frame.offsetJ],
             },
           })
+        }
+        return mesh
+      },
+      /**
+       * `translucent`（P14）：零厚度面 + 半透明材质。
+       *
+       * 与 `filled` 的几何完全相同（`buildFlatPlateMesh`，不显示板厚），区别
+       * 只在材质：半透明、不写深度，能看见板/墙背后的框架与构件。
+       * `userData.translucent` 让取消选中 / 切着色时 `baseMaterialFor` 仍回到
+       * 半透明材质，而不是不透明填充。
+       */
+      translucentPlate: (visual) => {
+        const mesh = buildFlatPlateMesh(visual.corners, palette.translucentPlate, visual.member.id)
+        if (mesh === null) return null
+        mesh.userData.plate = true
+        mesh.userData.kind = 'surface'
+        mesh.userData.translucent = true
+        mesh.material = baseMaterialFor(mesh)
+        // 应力 / 结果色：保持半透明（不透明 `cloud` 会把半透变回填充）。
+        if (displayPath(store.displayMode) === 'solid') {
+          paintCloud(mesh, visual.member.id, palette.translucentCloud)
         }
         return mesh
       },
@@ -4349,10 +4390,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 四个角点各自的云图值（与框架结点用同一份 values / range / mode）。
           const cornerValues =
             range === null ? null : [0, 1, 2, 3].map((index) => values[nodeIds[index] - 1])
-          // 填充模式：按**位移后的角点**建面，顶点色与框架变形线同源。
+          // 半透 / 填充 / 实体：按**位移后的角点**建面，顶点色与框架变形线同源。
           // 不在这里乘 `scale`——`displacedPoint` 已经乘过，再乘会双重放大。
-          if (surfacePath === 'filled' || surfacePath === 'solid') {
-            // 实体面：按该块面的实际板厚向两侧挤出；填充面保持零厚度。
+          // 半透在变形图里与填充共用已半透明的 `deformedSurface` 材质。
+          if (
+            surfacePath === 'translucent' ||
+            surfacePath === 'filled' ||
+            surfacePath === 'solid'
+          ) {
+            // 实体面：按该块面的实际板厚向两侧挤出；半透/填充保持零厚度。
             const thickness =
               surfacePath === 'solid' ? thicknessOf(member).thickness : 0
             const data = surfaceMeshData(points, cornerValues, range, { mode, thickness })
@@ -9199,6 +9245,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               object.material?.color !== undefined
                 ? `#${object.material.color.getHexString()}`
                 : null,
+            // P14 半透验收：材质是否透明 / 透明度 / 是否写深度。只读快照，
+            // 让验收能证明"三角形真的是半透明材质"，而不是只看到勾选态。
+            transparent: object.material?.transparent === true,
+            opacity: typeof object.material?.opacity === 'number' ? object.material.opacity : 1,
+            depthWrite: object.material?.depthWrite !== false,
           })),
         // 框架批次的 uuid：切面显示模式**不能**重建框架（10 万构件是秒级成本）。
         frameBatchUuid: wireObjects.members?.object.uuid ?? null,

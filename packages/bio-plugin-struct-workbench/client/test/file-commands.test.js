@@ -267,9 +267,9 @@ function buildHarness({
 test('文件命令：11 条的 id / tab / 分组 / order 与任务表一致', () => {
   const { controller } = buildHarness()
   const expected = [
-    ['struct.file.open', 'file', 10, 'workbench.file.open', 'large', 'workbench.group.file'],
-    ['struct.file.save', 'file', 20, 'workbench.file.save', 'large', 'workbench.group.file'],
-    ['struct.file.save-as', 'file', 30, 'workbench.file.saveAs', 'large', 'workbench.group.file'],
+    ['struct.file.open', 'file', 10, 'workbench.file.open', 'small', 'workbench.group.file'],
+    ['struct.file.save', 'file', 20, 'workbench.file.save', 'small', 'workbench.group.file'],
+    ['struct.file.save-as', 'file', 30, 'workbench.file.saveAs', 'small', 'workbench.group.file'],
     ['struct.file.import', 'import', 40, 'workbench.file.import', 'small', 'workbench.group.import'],
     ['struct.file.import-dxf', 'import', 45, 'workbench.file.importDxf', 'small', 'workbench.group.import'],
     ['struct.file.import-s2k', 'import', 47, 'workbench.file.importS2k', 'small', 'workbench.group.import'],

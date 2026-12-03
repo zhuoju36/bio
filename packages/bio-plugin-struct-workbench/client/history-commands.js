@@ -173,8 +173,9 @@ export function createHistoryCommands({ api, source, store }) {
       group: 'edit',
       groupLabel: () => t('workbench.group.edit'),
       // 「编辑」组排在最前：撤销 / 重做是任何编辑之后第一个要找的动作。
+      // P14 用户裁决：撤销 / 重做改小按钮，与「编辑」组其它命令同一密度。
       order: isUndo ? 5 : 6,
-      size: 'large',
+      size: 'small',
       icon: isUndo ? ICONS.undo : ICONS.redo,
       enabled: () => canRun(direction),
       disabledReason: () => disabledReasonOf(direction),

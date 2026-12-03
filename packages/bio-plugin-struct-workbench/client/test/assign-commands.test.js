@@ -163,7 +163,7 @@ test('对象页签：注册 16 条命令，五组各归对应页签，顺序与�
     commands.map((command) => command.id),
     EXPECTED_COMMANDS,
   )
-  // P349：每组独占一个对象页签；P357：组按截面/绘制/指定收口。
+  // P349：每组独占一个对象页签；P14：「指定截面」并入「指定」组。
   const tabOf = (id) => {
     if (id.startsWith('struct.assign.node-')) return OBJECT_TABS.nodes
     if (id.startsWith('struct.assign.frame-')) return OBJECT_TABS.frames
@@ -173,20 +173,45 @@ test('对象页签：注册 16 条命令，五组各归对应页签，顺序与�
   }
   for (const command of commands) {
     assert.equal(command.tab, tabOf(command.id), `${command.id} 页签`)
-    assert.ok(['assign.nodes', 'section', 'assign'].includes(command.group))
+    assert.ok(['assign.nodes', 'assign'].includes(command.group), `${command.id} 分组`)
   }
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-axes').groupLabel(), '节点')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '截面')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').groupLabel(), '指定')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').groupLabel(), '截面')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 12)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 35)
+  // P14：order 回到页签槽位本身；指定截面是该页签最小的 order（组内第一）。
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').order, 20)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 25)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').order, 30)
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').order, 33)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 31)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').order, 30)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 41)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').order, 50)
+})
+
+test('P14：框架 / 面的「指定截面」在「指定」组第一个，且是大按钮；其余仍是 small', () => {
+  const { commands } = commandsOf(createStore({}))
+  for (const tab of [OBJECT_TABS.frames, OBJECT_TABS.surfaces]) {
+    const group = commands
+      .filter((command) => command.tab === tab && command.group === 'assign')
+      .sort((a, b) => a.order - b.order)
+    assert.ok(group.length >= 4, `${tab} 的指定组应有多个命令`)
+    assert.ok(group[0].id.endsWith('-section'), `${tab} 的指定组首位应是指定截面`)
+    assert.equal(group[0].size, 'large', `${tab} 的指定截面应是大按钮`)
+    for (const command of group.slice(1)) {
+      assert.equal(command.size, 'small', `${command.id} 应保持小按钮`)
+    }
+    // 指定组的组序（组内最小 order）必须排在「截面」（定义）组之前，
+    // 两个页签口径一致（框架定义组 26 / 面定义组 34）。
+    const defineSectionOrder = tab === OBJECT_TABS.frames ? 26 : 34
+    assert.ok(
+      group[0].order < defineSectionOrder,
+      `${tab} 的指定组应排在定义截面组之前`,
+    )
+  }
 })
 
 test('指定页：空选时每条命令都禁用，并给出"先选择…"的可读原因', () => {
