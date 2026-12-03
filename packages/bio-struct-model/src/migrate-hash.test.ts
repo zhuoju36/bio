@@ -21,7 +21,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { hashAnalysisModel, migrateProjectDocument } from '@building-in-one/bio-struct-analysis'
+import {
+  FORMAT_VERSION_V7,
+  hashAnalysisModel,
+  migrateProjectDocument,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
   ProjectDocument,
@@ -190,7 +194,8 @@ test('StructModelStore.open(v4) 自动迁移并暴露迁移 issue；derive() 可
   const result = StructModelStore.open(v4Document())
   const issues = result.issues.map((issue) => issue.code)
   assert.ok(issues.includes('document-migrated'), '打开路径必须暴露迁移汇总')
-  assert.equal(result.store.snapshot().formatVersion, 6)
-  assert.equal(result.store.snapshot().members[0]?.kind, 'frame')
+  // v4 打开即迁移到 v7（store 只保留一种文档表示），格式版本升到 7。
+  assert.equal(result.store.documentV7().formatVersion, FORMAT_VERSION_V7)
+  assert.equal(result.store.documentV7().members[0]?.kind, 'frame')
   assert.doesNotThrow(() => result.store.derive())
 })

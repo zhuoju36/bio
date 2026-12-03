@@ -5553,7 +5553,7 @@ test('temperature 样式被工况引用：文档能打开、能派生，温度�
   )
 
   const store = StructModelStore.from(doc)
-  assert.equal(store.patterns()[0]?.kind, 'temperature')
+  assert.equal(store.patternsV7()[0]?.kind, 'temperature')
   assert.equal(store.getCase('温度工况')?.loads?.[0]?.pattern, firstPattern(doc).name, '工况引用原样保留')
 
   const derived = store.derive()
