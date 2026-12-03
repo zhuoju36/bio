@@ -264,3 +264,271 @@ test('requestChatCompletionStream：已中止的信号不会再发请求', async
   )
   assert.equal(called, false)
 })
+
+/* ─────────────────── P354：超时 / 重试 / 尾字节 ─────────────────── */
+
+/** 成功 SSE 响应（默认一个 delta + finish + [DONE]）。 */
+function okStream(content = '成功', finish = 'stop'): StreamResponse {
+  const bytes = new TextEncoder().encode(
+    sse(delta(content, finish)) + sse('[DONE]'),
+  )
+  return {
+    ok: true,
+    status: 200,
+    text: async () => '',
+    json: async () => ({}),
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    }),
+  }
+}
+
+/** 错误响应（可带 Retry-After）。 */
+function errorResponse(status: number, detail: string, retryAfter?: string): StreamResponse {
+  return {
+    ok: false,
+    status,
+    text: async () => detail,
+    json: async () => ({}),
+    ...(retryAfter === undefined
+      ? {}
+      : { headers: { get: (name: string) => (name.toLowerCase() === 'retry-after' ? retryAfter : null) } }),
+  }
+}
+
+test('重试：429 + Retry-After 等待后重试成功，错误原文只在最终失败时抛出', async () => {
+  const delays: number[] = []
+  let calls = 0
+  const fetchImpl: StreamFetchLike = async () => {
+    calls += 1
+    if (calls === 1) return errorResponse(429, 'rate limited', '2')
+    return okStream('好后')
+  }
+  const reply = await requestChatCompletionStream({
+    baseUrl: 'https://example.test',
+    apiKey: 'secret',
+    model: 'fake-model',
+    request: { messages: [] },
+    fetchImpl,
+    retry: {
+      maxAttempts: 3,
+      baseDelayMs: 1,
+      maxDelayMs: 10,
+      sleep: async (ms) => {
+        delays.push(ms)
+      },
+    },
+  })
+  assert.equal(calls, 2)
+  assert.deepEqual(delays, [2000], 'Retry-After: 2 应等待 2000ms，而不是指数退避的 1ms')
+  assert.equal(reply.message.content, '好后')
+})
+
+test('重试：5xx 指数退避且最多 3 次；最终错误保留 status/retryable 与供应商原文', async () => {
+  const delays: number[] = []
+  let calls = 0
+  const fetchImpl: StreamFetchLike = async () => {
+    calls += 1
+    return errorResponse(500, 'upstream down')
+  }
+  await assert.rejects(
+    () =>
+      requestChatCompletionStream({
+        baseUrl: 'https://example.test',
+        apiKey: 'secret',
+        model: 'fake-model',
+        request: { messages: [] },
+        fetchImpl,
+        retry: {
+          maxAttempts: 3,
+          baseDelayMs: 5,
+          maxDelayMs: 10,
+          sleep: async (ms) => {
+            delays.push(ms)
+          },
+        },
+      }),
+    (error: unknown) => {
+      const streamError = error as { message: string; status?: number; retryable?: boolean; code?: string }
+      assert.match(streamError.message, /模型接口返回 500：upstream down/u)
+      assert.equal(streamError.status, 500)
+      assert.equal(streamError.retryable, true)
+      assert.equal(streamError.code, 'server')
+      return true
+    },
+  )
+  assert.equal(calls, 3, '首次 + 2 次重试')
+  assert.deepEqual(delays, [5, 10], '指数退避 5ms → 10ms（上限 10ms）')
+})
+
+test('重试：401 不重试（避免重复送坏 Key）', async () => {
+  let calls = 0
+  const fetchImpl: StreamFetchLike = async () => {
+    calls += 1
+    return errorResponse(401, 'invalid key')
+  }
+  await assert.rejects(
+    () =>
+      requestChatCompletionStream({
+        baseUrl: 'https://example.test',
+        apiKey: 'secret',
+        model: 'fake-model',
+        request: { messages: [] },
+        fetchImpl,
+        retry: { maxAttempts: 3, sleep: async () => {} },
+      }),
+    /模型接口返回 401：invalid key/u,
+  )
+  assert.equal(calls, 1)
+})
+
+test('重试：等待期间用户停止 → AbortError，且不再发下一次请求', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const fetchImpl: StreamFetchLike = async () => {
+    calls += 1
+    return errorResponse(429, 'slow down')
+  }
+  await assert.rejects(
+    () =>
+      requestChatCompletionStream({
+        baseUrl: 'https://example.test',
+        apiKey: 'secret',
+        model: 'fake-model',
+        request: { messages: [] },
+        signal: controller.signal,
+        fetchImpl,
+        retry: {
+          maxAttempts: 3,
+          sleep: async () => {
+            controller.abort()
+            const error = new Error('已停止')
+            error.name = 'AbortError'
+            throw error
+          },
+        },
+      }),
+    (error: unknown) => (error as Error).name === 'AbortError',
+  )
+  assert.equal(calls, 1, '停止后不能再发重试请求')
+})
+
+test('超时：fetch 卡住 → TimeoutError（不是用户停止的 AbortError）', async () => {
+  const fetchImpl: StreamFetchLike = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      init.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason ?? new Error('aborted')),
+        { once: true },
+      )
+    })
+  await assert.rejects(
+    () =>
+      requestChatCompletionStream({
+        baseUrl: 'https://example.test',
+        apiKey: 'secret',
+        model: 'fake-model',
+        request: { messages: [] },
+        fetchImpl,
+        timeoutMs: 20,
+      }),
+    (error: unknown) => {
+      const value = error as { name: string; code?: string; message: string }
+      assert.equal(value.name, 'TimeoutError')
+      assert.equal(value.code, 'timeout')
+      assert.match(value.message, /超时/u)
+      assert.doesNotMatch(value.message, /请求已停止/u)
+      return true
+    },
+  )
+})
+
+test('超时：响应体读取卡住也报 TimeoutError，不被折叠成 AbortError', async () => {
+  const fetchImpl: StreamFetchLike = async (_url, init) => ({
+    ok: true,
+    status: 200,
+    text: async () => '',
+    json: async () => ({}),
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        init.signal?.addEventListener(
+          'abort',
+          () => controller.error(init.signal?.reason ?? new Error('aborted')),
+          { once: true },
+        )
+      },
+    }),
+  })
+  await assert.rejects(
+    () =>
+      requestChatCompletionStream({
+        baseUrl: 'https://example.test',
+        apiKey: 'secret',
+        model: 'fake-model',
+        request: { messages: [] },
+        fetchImpl,
+        timeoutMs: 20,
+      }),
+    (error: unknown) => (error as Error).name === 'TimeoutError',
+  )
+})
+
+test('尾字节：最后一块没有 SSE 空行、且多字节字符跨块时也不丢字', async () => {
+  const frame = `data: ${JSON.stringify(delta('你好', 'stop'))}` // 故意没有 \n\n 收尾
+  const bytes = new TextEncoder().encode(frame)
+  // 切在“好”字中间：decoder 必须把尾字节 flush 出来，聚合层才能看见完整字符。
+  const cut = frame.indexOf('好') + 1
+  const fetchImpl: StreamFetchLike = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => '',
+    json: async () => ({}),
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, cut))
+        controller.enqueue(bytes.slice(cut))
+        controller.close()
+      },
+    }),
+  })
+  const reply = await requestChatCompletionStream({
+    baseUrl: 'https://example.test',
+    apiKey: 'secret',
+    model: 'fake-model',
+    request: { messages: [] },
+    fetchImpl,
+  })
+  assert.equal(reply.message.content, '你好')
+  assert.equal(reply.finishReason, 'stop')
+})
+
+test('超时：读取错误响应体卡住也报 TimeoutError，不把空正文冒充服务商错误', async () => {
+  const fetchImpl: StreamFetchLike = async (_url, init) => ({
+    ok: false,
+    status: 500,
+    json: async () => ({}),
+    text: () =>
+      new Promise<string>((_resolve, reject) => {
+        init.signal?.addEventListener(
+          'abort',
+          () => reject(init.signal?.reason ?? new Error('aborted')),
+          { once: true },
+        )
+      }),
+  })
+  await assert.rejects(
+    () =>
+      requestChatCompletionStream({
+        baseUrl: 'https://example.test',
+        apiKey: 'secret',
+        model: 'fake-model',
+        request: { messages: [] },
+        fetchImpl,
+        timeoutMs: 20,
+      }),
+    (error: unknown) => (error as Error).name === 'TimeoutError',
+  )
+})

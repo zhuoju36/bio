@@ -233,7 +233,21 @@ export async function runChatStream(options: ChatStreamOptions): Promise<ChatStr
     const aborted = signal?.aborted === true || (error instanceof Error && error.name === 'AbortError')
     if (text !== '') lifecycle?.delta(text)
     lifecycle?.finish({ aborted })
-    emit({ type: 'error', error: messageOf(error), ...(aborted ? { aborted: true } : {}) })
+    // 把错误分类原样带给客户端：客户端只按 `code/status/retryable` 提示，
+    // `error` 字段仍是供应商/传输层原文（不在这里改写文案）。
+    const meta =
+      error !== null && typeof error === 'object'
+        ? (error as { status?: unknown; code?: unknown; retryable?: unknown; name?: unknown })
+        : {}
+    emit({
+      type: 'error',
+      error: messageOf(error),
+      ...(aborted ? { aborted: true } : {}),
+      ...(typeof meta.status === 'number' ? { status: meta.status } : {}),
+      ...(typeof meta.code === 'string' ? { code: meta.code } : {}),
+      ...(typeof meta.retryable === 'boolean' ? { retryable: meta.retryable } : {}),
+      ...(meta.name === 'TimeoutError' ? { timeout: true } : {}),
+    })
     return { status: aborted ? 'aborted' : 'error', error: messageOf(error) }
   }
 }
