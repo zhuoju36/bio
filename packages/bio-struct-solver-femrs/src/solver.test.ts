@@ -237,6 +237,8 @@ interface RecordedModel {
   temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[]
   /** `setElementInitialStrain` 收到的初始应变（按调用顺序）。 */
   initialStrains: { id: number; eps0: number }[]
+  /** `setElementInitialStrain2D` 收到的面内初始应变（按调用顺序）。 */
+  initialStrains2D: { id: number; ex: number; ey: number; gxy: number }[]
   /** `setFrameSectionDepth` 收到的截面高度（按调用顺序）。 */
   sectionDepths: { id: number; depth: number }[]
   gravity: number | undefined
@@ -391,6 +393,11 @@ function makeFakeModule(
      */
     readonly withSetElementInitialStrain?: boolean
     /**
+     * 是否提供 `setElementInitialStrain2D`（面内初应变入口）；缺省 `true`。
+     * `false` 用来模拟没有面内初应变入口的旧 femrs 产物。
+     */
+    readonly withSetElementInitialStrain2D?: boolean
+    /**
      * `setGroundMotion` 抛出的错误文本；缺省不抛。
      *
      * 模拟内核 `[INVALID_MODEL]`（例如无密度）：适配层必须**原样透传**，
@@ -454,6 +461,7 @@ function makeFakeModule(
     frameLoads: { id: number; comp: string; q1: number; q2: number }[] = []
     temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[] = []
     initialStrains: { id: number; eps0: number }[] = []
+    initialStrains2D: { id: number; ex: number; ey: number; gxy: number }[] = []
     sectionDepths: { id: number; depth: number }[] = []
     gravity: number | undefined
     modalCalls: number[] = []
@@ -499,6 +507,11 @@ function makeFakeModule(
       if (options.withSetElementInitialStrain === false) {
         // 同上：模拟没有初应变入口的旧产物。
         ;(this as unknown as { setElementInitialStrain?: unknown }).setElementInitialStrain =
+          undefined
+      }
+      if (options.withSetElementInitialStrain2D === false) {
+        // 同上：模拟没有面内初应变入口的旧产物。
+        ;(this as unknown as { setElementInitialStrain2D?: unknown }).setElementInitialStrain2D =
           undefined
       }
       if (options.withSolidStresses === false) {
@@ -586,6 +599,9 @@ function makeFakeModule(
     }
     setElementInitialStrain(id: number, eps0: number): void {
       this.initialStrains.push({ id, eps0 })
+    }
+    setElementInitialStrain2D(id: number, ex: number, ey: number, gxy: number): void {
+      this.initialStrains2D.push({ id, ex, ey, gxy })
     }
     setFrameSectionDepth(id: number, depth: number): void {
       this.sectionDepths.push({ id, depth })
@@ -9084,6 +9100,141 @@ test('初始应变：旧 femrs 产物没有 setElementInitialStrain → 显式�
         .then(toLegacyResult),
     /initial-strain-kernel-missing[\s\S]*setElementInitialStrain/,
   )
+})
+
+/* ───────────────────── 面内初始应变：setElementInitialStrain2D 接线 ───────────────────── */
+
+/** 在纯膜上挂一个面内初始应变工况（linear-static）。 */
+function withInitialStrain2D(
+  base: AnalysisModel,
+  strains: readonly unknown[],
+): AnalysisModel {
+  return {
+    ...base,
+    cases: [
+      {
+        name: '面应变工况',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        initialStrain2DLoads: strains as never,
+      },
+    ],
+  }
+}
+
+test('面内初始应变：membrane4 三分量原样交给 setElementInitialStrain2D', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver
+    .solve(
+      withInitialStrain2D(plateMembraneModel('membrane4'), [
+        { element: 1, ex: 1e-3, ey: -2e-4, gxy: 5e-5 },
+      ]),
+    )
+    .then(toLegacyResult)
+  assert.deepEqual(models[0]?.initialStrains2D, [
+    { id: 1, ex: 1e-3, ey: -2e-4, gxy: 5e-5 },
+  ])
+  assert.deepEqual(models[0]?.initialStrains, [], '面形态不得走杆系入口')
+})
+
+test('面内初始应变：没有 initialStrain2DLoads 时不调用', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(plateMembraneModel('membrane4')).then(toLegacyResult)
+  assert.deepEqual(models[0]?.initialStrains2D, [])
+})
+
+test('面内初始应变：温度与应变各自施加（互不覆盖）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...plateMembraneModel('membrane4'),
+    cases: [
+      {
+        name: '温度 + 面应变',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }],
+        initialStrain2DLoads: [{ element: 1, ex: 1e-3, ey: 0, gxy: 0 }],
+      },
+    ],
+  }
+  await solver.solve(model).then(toLegacyResult)
+  assert.deepEqual(models[0]?.temperatures, [
+    { id: 1, dtUniform: 20, dtGradient: 0, alpha: 1.2e-5 },
+  ])
+  assert.deepEqual(models[0]?.initialStrains2D, [{ id: 1, ex: 1e-3, ey: 0, gxy: 0 }])
+})
+
+test('面内初始应变：旧 femrs 产物没有入口 → 显式失败，不按无应变求解', async () => {
+  const { module } = makeFakeModule({ withSetElementInitialStrain2D: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver
+        .solve(
+          withInitialStrain2D(plateMembraneModel('membrane4'), [
+            { element: 1, ex: 1e-3, ey: 0, gxy: 0 },
+          ]),
+        )
+        .then(toLegacyResult),
+    /initial-strain-2d-kernel-missing[\s\S]*setElementInitialStrain2D/,
+  )
+})
+
+test('面内初始应变：纯弯板 / 共旋壳 → 显式失败并点名原因', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  for (const type of ['plate4', 'membrane4-corotational'] as const) {
+    await assert.rejects(
+      () =>
+        solver
+          .solve(
+            withInitialStrain2D(plateMembraneModel(type), [
+              { element: 1, ex: 1e-3, ey: 0, gxy: 0 },
+            ]),
+          )
+          .then(toLegacyResult),
+      /initial-strain-2d-element-unsupported/,
+    )
+  }
+})
+
+test('面内初始应变：p-delta 是支持路径（线性单元 + 几何刚度迭代）', async () => {
+  const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = plateMembraneModel('membrane4')
+  const model: AnalysisModel = {
+    ...base,
+    // P-Δ 需要壳的几何刚度入口：纯膜没有 K_g 路径（IR 校验显式拒绝）。
+    elements: [
+      {
+        id: 1,
+        type: 'shell4',
+        nodes: [1, 2, 3, 4],
+        props: { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+      },
+    ],
+    cases: [
+      {
+        name: 'P-Δ',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-8,
+          maxIterations: 50,
+          loadApplication: 'full',
+          solution: 'p-delta',
+          pDelta: { maxIterations: 20, tolerance: 1e-6 },
+        },
+        initialStrain2DLoads: [{ element: 1, ex: 1e-3, ey: 0, gxy: 0 }],
+      },
+    ],
+  }
+  await solver.solve(model).then(toLegacyResult)
+  assert.deepEqual(models[0]?.initialStrains2D, [{ id: 1, ex: 1e-3, ey: 0, gxy: 0 }])
 })
 
 /* ────────── 非线性 / 弧长：单元荷载（内核 fix/nl-load-double 之后） ────────── */

@@ -2549,7 +2549,7 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
   const surfacePattern = surfaceStore.addPattern(newPattern())
   assert.throws(
     () => surfaceStore.addLoad(surfacePattern, { kind: 'strain', member: 4, eps0: -1e-4 }),
-    /应变荷载只能施加在框架构件（frame）上/,
+    /标量 eps0 只能施加在框架构件（frame）上/,
   )
   assert.throws(
     () =>

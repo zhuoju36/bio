@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   ElementLoad,
@@ -233,6 +234,72 @@ test('派生：壳（shell4）同时接受均匀升温与梯度，写进 IR temp
   assert.deepEqual(gradient.model.cases?.[0]?.temperatureLoads, [
     { element: 1, dtUniform: 0, dtGradient: 12, alpha: 1.2e-5 },
   ])
+})
+
+/** 面应变荷载的样式 + 工况（可带样式系数）。 */
+function strainCase(
+  eps: readonly [number, number, number],
+  factor = 1,
+): Pick<StructModel, 'patterns' | 'loadCases'> {
+  const strain: Load = { kind: 'strain', member: 1, eps }
+  return {
+    patterns: [{ id: 10, name: '应变样式', kind: 'dead', loads: [strain] }],
+    loadCases: [
+      {
+        name: '应变',
+        type: 'linear-static',
+        loads: [{ pattern: '应变样式', factor }],
+        spec: { type: 'linear-static' },
+      },
+    ],
+  }
+}
+
+test('派生：面应变荷载按 memberToElements 展开到壳 / 膜，写进 initialStrain2DLoads', () => {
+  for (const behavior of ['shell', 'membrane'] as const) {
+    const result = deriveAnalysisModel(surfaceModel(behavior, HORIZONTAL, strainCase([1e-3, -2e-4, 5e-5])))
+    const element = result.model.elements[0]
+    assert.ok(element)
+    assert.deepEqual(result.model.cases?.[0]?.initialStrain2DLoads, [
+      { element: element.id, ex: 1e-3, ey: -2e-4, gxy: 5e-5 },
+    ])
+    // 与杆系标量初应变分属两个字段，互不覆盖。
+    assert.equal(result.model.cases?.[0]?.initialStrainLoads, undefined)
+  }
+})
+
+test('派生：面应变乘以样式系数；eps 全 0 / 非有限 / 纯弯板显式失败', () => {
+  const scaled = deriveAnalysisModel(surfaceModel('shell', HORIZONTAL, strainCase([1e-3, 0, 0], 2)))
+  assert.equal(scaled.model.cases?.[0]?.initialStrain2DLoads?.[0]?.ex, 2e-3)
+  assert.equal(scaled.model.cases?.[0]?.initialStrain2DLoads?.[0]?.ey, 0)
+
+  assert.throws(
+    () => deriveAnalysisModel(surfaceModel('shell', HORIZONTAL, strainCase([0, 0, 0]))),
+    /strain-eps-empty/,
+  )
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        surfaceModel('shell', HORIZONTAL, strainCase([Number.NaN, 0, 0])),
+      ),
+    /strain-eps-invalid/,
+  )
+  // 纯弯板没有膜自由度：派生期显式拒绝并点名原因，不静默当"没有应变"。
+  assert.throws(
+    () => deriveAnalysisModel(surfaceModel('plate', HORIZONTAL, strainCase([1e-3, 0, 0]))),
+    /strain-surface-plate-unsupported[\s\S]*纯弯板/,
+  )
+})
+
+test('派生：面应变进 inputHash（换分量 = 换输入）', () => {
+  const first = deriveAnalysisModel(surfaceModel('shell', HORIZONTAL, strainCase([1e-3, 0, 0])))
+  const second = deriveAnalysisModel(surfaceModel('shell', HORIZONTAL, strainCase([1e-3, 0, 1e-5])))
+  assert.notEqual(hashAnalysisModel(first.model), hashAnalysisModel(second.model))
+  assert.equal(
+    hashAnalysisModel(first.model),
+    hashAnalysisModel(deriveAnalysisModel(surfaceModel('shell', HORIZONTAL, strainCase([1e-3, 0, 0]))).model),
+    '同一输入两次派生哈希必须一致',
+  )
 })
 
 test('派生：非线性 / 弧长派生共旋板 / 膜（P4.2 选型）', () => {

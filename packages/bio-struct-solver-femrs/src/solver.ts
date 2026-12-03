@@ -41,6 +41,7 @@ import {
   projectShearAreas,
   sectionAxesProblem,
   isCorotationalPlateMembraneElementType,
+  isInitialStrain2DElementType,
   isLinearPlateMembraneElementType,
   isMembraneElementType,
   isPlateElementType,
@@ -81,6 +82,7 @@ import type {
   ElementEndDisplacements,
   ElementEndForceBasis,
   ElementInitialStrain,
+  ElementInitialStrain2D,
   ElementSolidStress,
   ElementSolidStressSkip,
   ElementLoad,
@@ -1593,6 +1595,14 @@ export class FemrsSolver implements StructSolverService {
             '请把应变荷载放到一次性分析，或从阶段工况里去掉。',
         )
       }
+      if ((incrementalCase?.initialStrain2DLoads ?? []).length > 0) {
+        throw new Error(
+          `施工阶段「${stage.name}」带面内初始应变荷载（面应变 / 面内预应力）：` +
+            '内核的阶段建模器没有壳 / 膜面内初应变入口（`StagedFemModel` 没有 ' +
+            '`setElementInitialStrain2D`），阶段化面内预应力无法表达。' +
+            '请把面应变荷载放到一次性分析，或从阶段工况里去掉。',
+        )
+      }
 
       // 坐标表（单元构造与死荷载折算都要）。
       const coords = new Map<number, Vector3>()
@@ -1953,6 +1963,14 @@ export class FemrsSolver implements StructSolverService {
             '非线性链的梁柱是共旋 / 集中塑性铰单元，内核 setElementInitialStrain 对它们报 ' +
             'NOT_IMPLEMENTED；阶段建模器也没有初应变入口。请改用 linear-static 链，' +
             '或从链上工况删除应变荷载。不会静默忽略。',
+        )
+      }
+      if ((loadCase.initialStrain2DLoads ?? []).length > 0) {
+        throw new Error(
+          `非线性续算链 ${label} 的工况 ${JSON.stringify(loadCase.name)} 带面内初始应变荷载：` +
+            '非线性链的面是共旋壳 / 膜，内核 setElementInitialStrain2D 对它们没有入口；' +
+            '阶段建模器也没有面内初应变入口。请改用 linear-static 链，' +
+            '或从链上工况删除面应变荷载。不会静默忽略。',
         )
       }
       // 阶段建模器只有零位移约束，没有"按工况指定位移"的入口。
@@ -5328,6 +5346,7 @@ export class FemrsSolver implements StructSolverService {
     }
     this.#applyTemperatures(femrsModel, model, loadCase)
     this.#applyInitialStrains(femrsModel, model, loadCase)
+    this.#applyInitialStrains2D(femrsModel, model, loadCase)
   }
 
   /**
@@ -5636,6 +5655,91 @@ export class FemrsSolver implements StructSolverService {
     }
   }
 
+  /**
+   * 单元**面内初始应变** → 内核 `setElementInitialStrain2D`。
+   *
+   * ## 与标量初应变的关系
+   *
+   * 两条入口并列、互不覆盖：`setElementInitialStrain` 只处理杆系单轴 `eps0`，
+   * `setElementInitialStrain2D` 处理壳 / 膜的面内三分量 `(ex, ey, gxy)`。
+   * 内核把两者的一致节点荷载与温度一起相加。
+   *
+   * ## 为什么在几何之后
+   *
+   * 入口要求单元已存在（`addShell4` / `addMembrane4` 之后），且是**覆盖**语义。
+   * IR 校验已保证同一工况同一单元只有一条；这里不再合并。
+   *
+   * ## 能力边界（显式失败，不静默）
+   *
+   * 内核只对 shell4 / shell3 / membrane4 / membrane3 实现。纯弯板没有膜自由度、
+   * 共旋壳 / 膜没有本入口、杆系 / Link / 实体也没有——遇到不支持的类型显式失败，
+   * 静默跳过会让"加了应变"与"没加"结果完全一样。
+   *
+   * ## 旧内核产物
+   *
+   * 没有 `setElementInitialStrain2D` 时显式失败，不静默按"没有面内应变"算。
+   */
+  #applyInitialStrains2D(
+    femrsModel: FemrsModel,
+    model: AnalysisModel,
+    loadCase: AnalysisCase,
+  ): void {
+    const strains: readonly ElementInitialStrain2D[] = loadCase.initialStrain2DLoads ?? []
+    if (strains.length === 0) return
+
+    const setStrain = femrsModel.setElementInitialStrain2D
+    if (typeof setStrain !== 'function') {
+      throw new Error(
+        'initial-strain-2d-kernel-missing: 当前 femrs WASM 产物没有 `setElementInitialStrain2D` 入口，' +
+          '无法施加面内初始应变（面应变 / 面内预应力）荷载。请升级并重建 femrs 产物' +
+          '（需要 `setElementInitialStrain2D(id, ex, ey, gxy)`）。' +
+          '不会静默按"没有初始应变"求解——那会把零应变结果当成预应力结果。',
+      )
+    }
+
+    const elementById = new Map<number, AnalysisElement>()
+    for (const element of model.elements) elementById.set(element.id, element)
+
+    for (const strain of strains) {
+      const element = elementById.get(strain.element)
+      if (element === undefined) {
+        throw new Error(
+          `面内初始应变荷载引用了不存在的单元 ${strain.element}：无法施加初始应变。` +
+            '请检查派生结果 / IR 的 initialStrain2DLoads。',
+        )
+      }
+      if (isPlateElementType(element.type)) {
+        throw new Error(
+          `initial-strain-2d-element-unsupported: 单元 ${strain.element}（${element.type}）是纯弯板：` +
+            '纯弯板没有膜自由度，内核 setElementInitialStrain2D 对它显式拒绝。' +
+            '请改用壳 / 膜单元，或改用温度 / 面荷载表达。不会静默按"没有初始应变"求解。',
+        )
+      }
+      if (!isInitialStrain2DElementType(element.type)) {
+        throw new Error(
+          `initial-strain-2d-element-unsupported: 单元 ${strain.element}（${element.type}）` +
+            '没有面内初始应变入口：内核 setElementInitialStrain2D 只对 shell4 / shell3 / ' +
+            'membrane4 / membrane3 实现；共旋壳 / 膜、杆系、Link 都不支持。' +
+            '请改用 linear / p-delta，或从工况删除面应变荷载。' +
+            '不会静默按"没有初始应变"求解。',
+        )
+      }
+      for (const [key, value] of [
+        ['ex', strain.ex],
+        ['ey', strain.ey],
+        ['gxy', strain.gxy],
+      ] as const) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          throw new Error(
+            `initial-strain-2d-component-invalid: 单元 ${strain.element} 的 ${key}=${String(value)} ` +
+              '必须是有限数值（无量纲）。IR 校验本应拦下；请重新派生。',
+          )
+        }
+      }
+      setStrain.call(femrsModel, strain.element, strain.ex, strain.ey, strain.gxy)
+    }
+  }
+
   async #load(): Promise<FemrsModule> {
     this.#module ??= await this.#options.load()
     return this.#module
@@ -5863,6 +5967,7 @@ function emptyCases(): Record<string, CaseResult> {
  * | `elementLoads` | 按链上顺序**拼接** | 求解侧（`elementDistributedLoadByElement`）逐分量求和，每条自己的 `ramp` 语义不能丢 |
  * | `temperatureLoads` | 按单元求和（Δt / ΔTg） | 温度是**应变增量**，线性叠加；但 α 与截面高度必须一致，否则不是同一个温度场 |
  * | `initialStrainLoads` | 按单元求和（ε0） | 初应变也是**应变增量**，线性叠加（预应力可分步张拉） |
+ * | `initialStrain2DLoads` | 按单元求和（ex / ey / gxy） | 面内初应变同样是**应变增量**，三个分量分别叠加 |
  * | `gravity` | 系数**求和** | 自重也是一种荷载样式；链上第 2 步再施加 50% 自重 = 累计 100% |
  *
  * 温度与自重都只能是"链上各步的贡献之和"，不能"后者覆盖前者"：覆盖会把前一步
@@ -5873,6 +5978,7 @@ interface AccumulatedChainLoads {
   readonly elementLoads: readonly ElementLoad[]
   readonly temperatureLoads: readonly ElementTemperature[]
   readonly initialStrainLoads: readonly ElementInitialStrain[]
+  readonly initialStrain2DLoads: readonly ElementInitialStrain2D[]
   readonly gravity: number
   /**
    * 自重作用范围（`gravityElements`）。
@@ -5891,6 +5997,7 @@ const NO_CHAIN_LOADS: AccumulatedChainLoads = {
   elementLoads: [],
   temperatureLoads: [],
   initialStrainLoads: [],
+  initialStrain2DLoads: [],
   gravity: 0,
 }
 
@@ -5981,6 +6088,31 @@ function accumulateChainLoads(
     initialStrainLoads[at] = { element: existing.element, eps0: existing.eps0 + strain.eps0 }
   }
 
+  // ── 面内初始应变：按单元求和（三分量分别叠加）────────────────────
+  const initialStrain2DLoads: ElementInitialStrain2D[] = previous.initialStrain2DLoads.map(
+    (strain) => ({ ...strain }),
+  )
+  const strain2DIndex = new Map<number, number>()
+  for (const [index, strain] of initialStrain2DLoads.entries()) {
+    strain2DIndex.set(strain.element, index)
+  }
+  for (const strain of loadCase.initialStrain2DLoads ?? []) {
+    const at = strain2DIndex.get(strain.element)
+    if (at === undefined) {
+      strain2DIndex.set(strain.element, initialStrain2DLoads.length)
+      initialStrain2DLoads.push({ ...strain })
+      continue
+    }
+    const existing = initialStrain2DLoads[at]
+    if (existing === undefined) continue
+    initialStrain2DLoads[at] = {
+      element: existing.element,
+      ex: existing.ex + strain.ex,
+      ey: existing.ey + strain.ey,
+      gxy: existing.gxy + strain.gxy,
+    }
+  }
+
   // ── 自重：系数求和 + 范围合并 ───────────────────────────────────
   const gravity = previous.gravity + (loadCase.gravity ?? 0)
   const gravityElements = combineGravityElements(previous, loadCase)
@@ -5990,6 +6122,7 @@ function accumulateChainLoads(
     elementLoads,
     temperatureLoads,
     initialStrainLoads,
+    initialStrain2DLoads,
     gravity,
     ...(gravityElements === undefined ? {} : { gravityElements }),
   }
@@ -6082,6 +6215,9 @@ function caseWithChainLoads(
     ...(loads.initialStrainLoads.length === 0
       ? {}
       : { initialStrainLoads: loads.initialStrainLoads }),
+    ...(loads.initialStrain2DLoads.length === 0
+      ? {}
+      : { initialStrain2DLoads: loads.initialStrain2DLoads }),
     ...(loads.gravity === 0 ? {} : { gravity: loads.gravity }),
     ...(loads.gravityElements === undefined ? {} : { gravityElements: loads.gravityElements }),
   }

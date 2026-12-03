@@ -596,3 +596,197 @@ test('真机：轴对齐纯板旧结果逐位不变（autoLocalAxes 缺省 + 位
     )
   }
 })
+
+/* ─────────────── 面内初始应变：setElementInitialStrain2D（真机） ─────────────── */
+
+/**
+ * n×n 纯膜网格（L×L，XY 平面），可挂面内初始应变 / 均匀升温。
+ *
+ * 全部结点固接 → 约束应变：σ = −D·ε0（平面应力）；只约束刚体模态 →
+ * 自由变形：u = ε0·x（应力为零）。两种工况用同一个网格，便于对拍。
+ */
+function membraneGridModel(options: {
+  readonly initialStrain2D?: readonly [number, number, number]
+  readonly dtUniform?: number
+  readonly fixAll: boolean
+}): {
+  readonly model: AnalysisModel
+  readonly id: (i: number, j: number) => number
+  readonly n: number
+  readonly length: number
+  readonly thickness: number
+} {
+  const n = 2
+  const length = 2
+  const thickness = 0.1
+  const e = 200e9
+  const nu = 0.3
+  const alpha = 1.2e-5
+  const id = (i: number, j: number): number => j * (n + 1) + i + 1
+  const nodes: AnalysisNode[] = []
+  for (let j = 0; j <= n; j += 1) {
+    for (let i = 0; i <= n; i += 1) {
+      nodes.push({ id: id(i, j), coords: [(i * length) / n, (j * length) / n, 0] })
+    }
+  }
+  const elements: AnalysisElement[] = []
+  for (let j = 0; j < n; j += 1) {
+    for (let i = 0; i < n; i += 1) {
+      elements.push({
+        id: j * n + i + 1,
+        type: 'membrane4',
+        nodes: [id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)],
+        props: { E: e, nu, thickness, density: 7850 },
+      })
+    }
+  }
+  // fixAll：四个边界结点全固定（面内约束应变）；否则只约束刚体模态
+  // （u(0,0)=v(0,0)=0、v(l,0)=0），剩余自由度由内核零刚度自动约束。
+  const restraints: Restraint[] = options.fixAll
+    ? nodes.map((node) => ({ node: node.id, fixed: 0b111111 }))
+    : [
+        { node: id(0, 0), fixed: 0b11 },
+        { node: id(n, 0), fixed: 0b10 },
+      ]
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints,
+    cases: [
+      {
+        name: '面应变',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        ...(options.initialStrain2D === undefined
+          ? {}
+          : {
+              initialStrain2DLoads: elements.map((element) => ({
+                element: element.id,
+                ex: options.initialStrain2D![0],
+                ey: options.initialStrain2D![1],
+                gxy: options.initialStrain2D![2],
+              })),
+            }),
+        ...(options.dtUniform === undefined
+          ? {}
+          : {
+              temperatureLoads: elements.map((element) => ({
+                element: element.id,
+                dtUniform: options.dtUniform!,
+                alpha,
+              })),
+            }),
+      },
+    ],
+  }
+  return { model, id, n, length, thickness }
+}
+
+test('真机：固定纯膜面内初始应变 → σ = −D·ε0（三面内分量，相对 < 1e-9）', { skip: SKIP }, async () => {
+  const eps = [1e-3, -2e-4, 5e-5] as const
+  const { model, id, n, length, thickness } = membraneGridModel({
+    fixAll: true,
+    initialStrain2D: eps,
+  })
+  const caseResult = staticResultOf((await solver().solve(model)).cases['面应变'])
+  assert.ok(caseResult?.reactions)
+
+  const e = 200e9
+  const nu = 0.3
+  const d11 = e / (1 - nu * nu)
+  const d12 = (nu * e) / (1 - nu * nu)
+  const d33 = e / (2 * (1 + nu))
+  const expectedSigmaX = -(d11 * eps[0] + d12 * eps[1])
+  const expectedSigmaY = -(d12 * eps[0] + d11 * eps[1])
+  const expectedTau = -(d33 * eps[2])
+
+  let fxRight = 0
+  let fyTop = 0
+  let fxTop = 0
+  for (let k = 0; k <= n; k += 1) {
+    fxRight += caseResult.reactions[(id(n, k) - 1) * 6] ?? 0
+    fyTop += caseResult.reactions[(id(k, n) - 1) * 6 + 1] ?? 0
+    fxTop += caseResult.reactions[(id(k, n) - 1) * 6] ?? 0
+  }
+  const area = thickness * length
+  const sigmaX = fxRight / area
+  const sigmaY = fyTop / area
+  const tau = fxTop / area
+  const relative = (actual: number, expected: number): number =>
+    Math.abs((actual - expected) / expected)
+  assert.ok(relative(sigmaX, expectedSigmaX) < 1e-9, `σx=${sigmaX} vs ${expectedSigmaX}`)
+  assert.ok(relative(sigmaY, expectedSigmaY) < 1e-9, `σy=${sigmaY} vs ${expectedSigmaY}`)
+  assert.ok(relative(tau, expectedTau) < 1e-9, `τxy=${tau} vs ${expectedTau}`)
+})
+
+test('真机：自由纯膜面内初始应变 → u = ε0·x、v = ε0·y、应力为零', { skip: SKIP }, async () => {
+  const eps = [1e-3, -2e-4, 0] as const
+  const { model, id, n, length } = membraneGridModel({
+    fixAll: false,
+    initialStrain2D: eps,
+  })
+  const caseResult = staticResultOf((await solver().solve(model)).cases['面应变'])
+  assert.ok(caseResult?.displacements && caseResult.reactions)
+
+  for (let j = 0; j <= n; j += 1) {
+    for (let i = 0; i <= n; i += 1) {
+      const x = (i * length) / n
+      const y = (j * length) / n
+      const at = (id(i, j) - 1) * 6
+      assert.ok(
+        Math.abs(caseResult.displacements[at]! - eps[0] * x) < 1e-15,
+        `结点 (${i},${j}) 的 u 应等于 ${eps[0] * x}`,
+      )
+      assert.ok(
+        Math.abs(caseResult.displacements[at + 1]! - eps[1] * y) < 1e-15,
+        `结点 (${i},${j}) 的 v 应等于 ${eps[1] * y}`,
+      )
+    }
+  }
+  // 自由变形不产生内力：反力应全部为 0（只保留约束反力的数值噪声容差）。
+  for (let index = 0; index < caseResult.reactions.length; index += 1) {
+    assert.ok(
+      Math.abs(caseResult.reactions[index]!) < 1e-6,
+      `自由膜的反力第 ${index} 个分量不是 0：${caseResult.reactions[index]}`,
+    )
+  }
+})
+
+test('真机：同一膜单元温度 + 面内初始应变线性叠加（u = (αΔt + ε0)·x）', { skip: SKIP }, async () => {
+  const eps = [1e-3, -2e-4, 0] as const
+  const dt = 25
+  const alpha = 1.2e-5
+  const thermal = membraneGridModel({ fixAll: false, dtUniform: dt })
+  const strain = membraneGridModel({ fixAll: false, initialStrain2D: eps })
+  const combined = membraneGridModel({ fixAll: false, dtUniform: dt, initialStrain2D: eps })
+
+  const thermalResult = staticResultOf((await solver().solve(thermal.model)).cases['面应变'])
+  const strainResult = staticResultOf((await solver().solve(strain.model)).cases['面应变'])
+  const combinedResult = staticResultOf((await solver().solve(combined.model)).cases['面应变'])
+  assert.ok(
+    thermalResult?.displacements && strainResult?.displacements && combinedResult?.displacements,
+  )
+  // 线性叠加：combined = thermal + strain（逐自由度）。
+  for (let index = 0; index < combinedResult.displacements.length; index += 1) {
+    const expected = thermalResult.displacements[index]! + strainResult.displacements[index]!
+    const actual = combinedResult.displacements[index]!
+    assert.ok(
+      Math.abs(actual - expected) < 1e-15,
+      `自由度 ${index} 的组合位移 ${actual} 应等于 ${expected}`,
+    )
+  }
+  // 与解析场一致：u = (αΔt + ε0x)·x。
+  const { id, n, length } = combined
+  const totalX = alpha * dt + eps[0]
+  for (let j = 0; j <= n; j += 1) {
+    for (let i = 0; i <= n; i += 1) {
+      const x = (i * length) / n
+      const at = (id(i, j) - 1) * 6
+      assert.ok(
+        Math.abs(combinedResult.displacements[at]! - totalX * x) < 1e-15,
+        `组合工况 uv 场与 (αΔt + ε0)·x 不一致（结点 ${id(i, j)}）`,
+      )
+    }
+  }
+})
