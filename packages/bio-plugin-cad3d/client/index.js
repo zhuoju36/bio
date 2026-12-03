@@ -13109,6 +13109,14 @@ export default {
       setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
       /** P294：视口布局只读快照（坐标轴 gizmo 落点/画布尺寸；调试与验收用）。 */
       viewportDiagnostics: () => (view === null ? null : view.viewportDiagnostics?.() ?? null),
+      /**
+       * P353：宿主 / provider 只读诊断（mode=host|legacy、三类 provider id、
+       * 各 provider 调用计数、frameCount/width/height/pixelRatio）。
+       * 验收脚本据此断言"CAD3D 真的接进 ViewportHost"，不读内部字段。
+       */
+      hostDiagnostics: () => (view === null ? null : view.hostDiagnostics?.() ?? null),
+      /** P353：请求重绘一帧（验收测按需渲染；与视口内部同一入口）。 */
+      requestRender: () => view?.requestRender?.() ?? null,
       // P212 命名视图：本机存储槽 + 当前加载名；三个入口与命令同一函数。
       namedView: () => ({
         activeName: activeViewName,
