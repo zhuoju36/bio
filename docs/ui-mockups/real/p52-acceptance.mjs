@@ -1,27 +1,34 @@
 /**
- * p52 验收：删除构件/板墙的「引用清单 + 确认 + 级联删除（单步撤销）」。
+ * p52 验收：删除构件的「引用清单 + 级联删除 + 一步撤销」。
  *
  * 用法：先在 5511 起演示服务（本 worktree 代码），再
  *   node docs/ui-mockups/real/p52-acceptance.mjs
  *
+ * ## v7 语义（ADR-0056）
+ *
+ *  - 支座锚 `support.joint`、结点荷载锚 `nodal.joint`：删构件**不会**让它们
+ *    悬空，因此它们不再计入「构件引用」；
+ *  - 会被级联删除的只有**构件级荷载行**（line / surface / temperature /
+ *    strain）与时程荷载；本脚本用线荷载构造该场景；
+ *  - 界面上 Delete / 右键删除已改为**静默级联**（P358：先批量查引用、
+ *    一次批量删除，不再弹确认框）；确认分支的文案与取消语义由
+ *    `packages/bio-plugin-struct/client/delete-flow.test.js` 单测覆盖。
+ *
  * ## 走的是真实 UI
  *
- * 画布/模型树的选中、`Delete` 键、确认框按钮、`Ctrl+Z` 全部由浏览器事件触发；
+ * 画布/模型树的选中、`Delete` 键、`Ctrl+Z` 全部由浏览器事件触发；
  * 断言读 `/api/struct/state` 与 `GET /api/struct/member-references` 的实际数据。
- * 批量删除的"选中两根被引用构件"用工作台本来就有的反向选择通道
- * （`bio:struct-select-request`，detail 带 `members`）——树只能单选，画布框选
- * 依赖相机位置，这条通道正是模型树批量选择的生产路径（P51 已用它验收）。
+ * 批量删除用工作台本来就有的反向选择通道（`bio:struct-select-request`，
+ * detail 带 `members`）——树只能单选，画布框选依赖相机位置。
  *
  * ## 覆盖
  *
- *  ① 门式刚架：梁 B1（#2）被恒载样式的结点荷载引用 → 删除弹确认（列 1 处荷载）
- *    → 确认 → 构件 4→3、荷载行消失 → 一次 Ctrl+Z 全部恢复；
- *  ② 无引用构件（B2 #3）→ 不弹确认框，直接删除；
- *  ③ 批量选 C1/C2（#1、#4 都被引用）→ **一个**汇总确认框 → 确认 → 两根都删，
- *    逐根一次撤销；
- *  ④ 取消 → 文档逐字节不变；
- *  ⑤ 板工作区：板被面荷载引用 → 确认框列「面荷载」→ 确认删除；
- *  ⑥ 控制台 0 错误 + 截图落盘。
+ *  ① 门式刚架：给梁 B1（#2）补一条线荷载 → Delete 直接级联删除 →
+ *     构件 4→3、线荷载行消失、结点荷载与支座保留 → 一次 Ctrl+Z 全部恢复；
+ *  ② 无引用构件（B2 #3）→ 直接删除，无确认框；
+ *  ③ 批量选 C1/C2（各补一条线荷载）→ 一次批量删除 = 一步撤销；
+ *  ④ 板工作区：板被面荷载引用 → 删除 → 面荷载行同步减少 → 撤销恢复；
+ *  ⑤ 控制台 0 错误 + 截图落盘。
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -61,6 +68,7 @@ const screenshot = async (name) => {
 }
 
 const state = () => page.evaluate(async () => (await fetch('/api/struct/state')).json())
+// `/api/struct/state.document` 是完整 v7 文档（与 `/api/state` 的显示摘要不同）。
 const documentOf = async () => (await state())?.document
 const counts = async () => {
   const document = await documentOf()
@@ -72,7 +80,6 @@ const counts = async () => {
     patterns: (document?.patterns ?? []).map((pattern) => ({
       name: pattern.name,
       loads: Array.isArray(pattern.loads) ? pattern.loads.length : 0,
-      members: (pattern.loads ?? []).map((load) => load.member),
     })),
   }
 }
@@ -87,6 +94,19 @@ const waitFor = async (predicate, label, timeout = 8000) => {
   throw new Error(`验收失败：等待「${label}」超时，最后计数 ${JSON.stringify(last)}`)
 }
 
+const postJson = (path, body) =>
+  page.evaluate(
+    async ({ path, body }) => {
+      const response = await fetch(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return { status: response.status, body: await response.json().catch(() => null) }
+    },
+    { path, body },
+  )
+
 const references = (id) =>
   page.evaluate(async (memberId) => {
     const response = await fetch(`/api/struct/member-references?id=${memberId}`)
@@ -98,14 +118,19 @@ const references = (id) =>
 const treeRow = (kind, id) =>
   page.locator(`.bio-slot-left .bio-tree-row[data-item-kind="${kind}"][data-item-id="${id}"]`)
 
+/** P7.7 起模型树分组默认折叠：先展开（已展开时不要再点，否则会折叠）。 */
 const expandGroup = async (key) => {
-  const header = page.locator(`.bio-slot-left .bio-tree-row[data-group-header="${key}"]`)
-  await header.click()
-  await page.waitForTimeout(200)
+  const header = page.locator(`.bio-slot-left [data-group-header="${key}"]`).first()
+  if ((await header.count()) === 0) return
+  if ((await header.getAttribute('aria-expanded')) !== 'true') {
+    await header.click()
+    await page.waitForTimeout(250)
+  }
 }
 
 const selectTreeRow = async (kind, id) => {
-  await treeRow(kind, id).click()
+  await expandGroup(kind === 'member' ? 'members' : 'supports')
+  await treeRow(kind, id).first().click()
   await page.waitForTimeout(250)
 }
 
@@ -119,24 +144,19 @@ const selectMembers = async (members, primary) => {
   await page.waitForTimeout(350)
 }
 
-const confirmDialog = () => page.locator('.bio-vdelete-confirm')
-const dialogVisible = async () => (await confirmDialog().count()) > 0
-const dialogText = async () =>
-  (await dialogVisible()) ? confirmDialog().innerText() : ''
-const clickDialogButton = async (label) => {
-  await confirmDialog().locator('button', { hasText: label }).first().click()
-  await page.waitForTimeout(500)
+const deleteSelection = async () => {
+  await page.keyboard.press('Delete')
+  await page.waitForTimeout(900)
 }
-const toastText = () =>
-  page.evaluate(() => document.querySelector('.bio-vtoast')?.textContent ?? '')
 const undo = async () => {
   await page.keyboard.press('Control+z')
   await page.waitForTimeout(900)
 }
-const deleteSelection = async () => {
-  await page.keyboard.press('Delete')
-  await page.waitForTimeout(700)
-}
+const toastText = () =>
+  page.evaluate(() => document.querySelector('.bio-vtoast')?.textContent ?? '')
+
+/** 当前 UI 的 Delete 是静默级联：不应出现任何确认框。 */
+const confirmDialogCount = () => page.locator('.bio-vdelete-confirm').count()
 
 /* ─────────────────────── ⓪ 门式刚架 ─────────────────────── */
 
@@ -145,163 +165,149 @@ await page.goto(BASE, { waitUntil: 'load', timeout: 60000 })
 await page.waitForTimeout(4000)
 const portal = await waitFor((current) => current.members === 4, '门式刚架打开')
 expect(portal.members === 4, '门式刚架 4 根构件', String(portal.members))
+expect((await confirmDialogCount()) === 0, '首屏没有删除确认框（当前 UI 静默级联）')
+
+// v7：支座锚 joint、结点荷载锚 joint——删构件不会让它们悬空，因此都不再算
+// 「构件引用」。B1 本身的引用应为 0；下面补一条线荷载，构成级联删除场景。
 const b1 = await references(2)
 expect(
-  b1.status === 200 &&
-    b1.body?.total === 1 &&
-    b1.body.patternLoads.length === 1 &&
-    b1.body.patternLoads[0].patternName === '恒载样式' &&
-    b1.body.patternLoads[0].kind === 'nodal' &&
-    b1.body.patternLoads[0].end === 'j' &&
-    b1.body.supports.length === 0,
-  'GET member-references：B1 只被恒载样式的结点荷载（j 端）引用',
+  b1.status === 200 && b1.body?.total === 0 && b1.body.supports.length === 0,
+  'v7：B1 没有构件级引用（结点荷载 / 支座锚 joint，不再计入构件引用）',
   JSON.stringify(b1.body),
 )
-note(`  ✓ B1 引用：${JSON.stringify(b1.body)}`)
+const lineAdded = await postJson('/api/struct/loads', {
+  action: 'add',
+  patternId: 10,
+  load: { kind: 'line', member: 2, direction: 'gravity', q: 5000 },
+})
+expect(lineAdded.status === 200 && lineAdded.body?.ok === true, '构造：给 B1 补一条线荷载', JSON.stringify(lineAdded.body))
+const b1Referenced = await references(2)
+expect(
+  b1Referenced.body?.total === 1 &&
+    b1Referenced.body.patternLoads.length === 1 &&
+    b1Referenced.body.patternLoads[0].patternName === '恒载样式' &&
+    b1Referenced.body.patternLoads[0].kind === 'line' &&
+    b1Referenced.body.supports.length === 0,
+  'GET member-references：B1 被恒载样式的线荷载引用',
+  JSON.stringify(b1Referenced.body),
+)
+note(`  ✓ B1 引用：${JSON.stringify(b1Referenced.body)}`)
 
-/* ─────────────── ① 有引用 → 确认框 → 级联删除 → 一次撤销全恢复 ─────────────── */
+/* ─────────────── ① 有引用 → Delete 静默级联 → 一次撤销全恢复 ─────────────── */
 
-note('\n① 树里选梁 B1（#2）→ Delete → 确认框列 1 处荷载 → 确认 → 构件 4→3、荷载行消失')
+note('\n① 树里选梁 B1（#2）→ Delete → 构件 4→3、线荷载行消失、结点荷载/支座保留')
 await selectTreeRow('member', 2)
 await deleteSelection()
-expect(await dialogVisible(), '有引用时弹出删除确认框')
-const dialog = await dialogText()
-note(`  确认框原文：\n${dialog.split('\n').map((line) => `    ${line}`).join('\n')}`)
-expect(dialog.includes('删除构件 #2（B1）'), '确认框标题写明构件 #2（B1）', dialog.split('\n')[0] ?? '')
-expect(dialog.includes('会一并删除 1 处引用'), '确认框写明会一并删除 1 处引用')
-expect(dialog.includes('（单步撤销可全部恢复）'), '单根删除写明单步撤销')
-expect(dialog.includes('荷载：恒载样式 · 结点荷载（j 端）'), '明细列出恒载样式 · 结点荷载（j 端）')
-expect(dialog.includes('删除（含引用）'), '确认按钮是「删除（含引用）」')
-await screenshot('p52-01-confirm-dialog.png')
-
-await clickDialogButton('删除（含引用）')
+expect((await confirmDialogCount()) === 0, 'Delete 有引用时也不弹确认框（静默级联）')
 const afterCascade = await waitFor((current) => current.members === 3, '级联删除 B1')
-const loadPattern = afterCascade.patterns.find((pattern) => pattern.name === '恒载样式')
 expect(afterCascade.members === 3, '构件数 4 → 3', String(afterCascade.members))
 expect(
   afterCascade.supports === portal.supports,
-  'B1 上没有支座，支座数不变（没有被误删）',
+  'v7：支座锚 joint，删梁不删支座',
   `${portal.supports} → ${afterCascade.supports}`,
 )
+const loadPattern = afterCascade.patterns.find((pattern) => pattern.name === '恒载样式')
 expect(
-  loadPattern !== undefined && loadPattern.loads === 0,
-  '恒载样式里的结点荷载行被一并删除（空样式保留）',
+  loadPattern !== undefined && loadPattern.loads === 1,
+  '线荷载行被级联删除；结点荷载行保留（锚 joint，不随构件消失）',
   JSON.stringify(loadPattern),
 )
 const doneToast = await toastText()
 expect(
-  doneToast.includes('已删除构件 #2') && doneToast.includes('并一并删除 1 处引用'),
-  '完成提示：已删除构件 #2，并一并删除 1 处引用',
+  doneToast.includes('已删除 1 个构件') && doneToast.includes('含 1 处引用'),
+  '完成提示：已删除 1 个构件（含 1 处引用）',
   doneToast,
 )
-await screenshot('p52-02-cascade-deleted.png')
+await screenshot('p52-01-cascade-deleted.png')
 
 await undo()
 const afterUndo = await waitFor((current) => current.members === 4, 'Ctrl+Z 恢复 B1')
 const restoredPattern = afterUndo.patterns.find((pattern) => pattern.name === '恒载样式')
 expect(afterUndo.members === 4, '一次 Ctrl+Z 恢复构件')
 expect(
-  restoredPattern !== undefined && restoredPattern.loads === 1,
-  '同一次 Ctrl+Z 也恢复被级联删除的荷载行（单步撤销边界）',
+  restoredPattern !== undefined && restoredPattern.loads === 2,
+  '同一次 Ctrl+Z 也恢复被级联删除的线荷载行（单步撤销边界）',
   JSON.stringify(restoredPattern),
 )
-note('  ✓ 一次 Ctrl+Z：构件与荷载行一起回来')
+note('  ✓ 一次 Ctrl+Z：构件与线荷载行一起回来')
 
-/* ─────────────── ② 无引用 → 直接删除，不弹确认框 ─────────────── */
+/* ─────────────── ② 无引用 → 直接删除 ─────────────── */
 
-note('\n② 选无引用的梁 B2（#3）→ Delete → 不弹确认框、直接删')
+note('\n② 选无引用的梁 B2（#3）→ Delete → 直接删（无确认框）')
 const b2 = await references(3)
 expect(b2.body?.total === 0, 'B2 没有任何引用', JSON.stringify(b2.body))
 await selectTreeRow('member', 3)
 await deleteSelection()
-expect(!(await dialogVisible()), '无引用时不弹确认框（直接删除）')
+expect((await confirmDialogCount()) === 0, '无引用时同样不弹确认框')
 const afterDirect = await waitFor((current) => current.members === 3, '直接删除 B2')
 expect(afterDirect.members === 3, '构件数 4 → 3（无确认）', String(afterDirect.members))
+const directToast = await toastText()
+expect(
+  directToast.includes('已删除 1 个构件') && !directToast.includes('引用'),
+  '无引用时完成提示不带「含 N 处引用」',
+  directToast,
+)
 await undo()
 await waitFor((current) => current.members === 4, 'Ctrl+Z 恢复 B2')
 
-/* ─────────────── ③ 取消 → 文档逐字节不变 ─────────────── */
+/* ─────────────── ③ 批量：一次删除 = 一步撤销 ─────────────── */
 
-note('\n③ 选 B1 → Delete → 取消 → /api/struct/state 的 document 前后逐字节一致')
-const beforeCancel = JSON.stringify(await documentOf())
-await selectTreeRow('member', 2)
-await deleteSelection()
-expect(await dialogVisible(), '取消前确认框已出现')
-const cancelDialog = await dialogText()
-expect(cancelDialog.includes('会一并删除 1 处引用'), '取消用例同样列出引用清单')
-await screenshot('p52-03-confirm-before-cancel.png')
-await clickDialogButton('取消')
-expect(!(await dialogVisible()), '取消后确认框关闭')
-const afterCancel = JSON.stringify(await documentOf())
-expect(beforeCancel === afterCancel, '取消不做任何写入（document 前后完全一致）')
-expect(
-  (await toastText()).includes('已取消删除，文档未改动'),
-  '取消提示：已取消删除，文档未改动',
-  await toastText(),
-)
-await screenshot('p52-04-cancelled.png')
-
-/* ─────────────── ④ 批量：一个汇总确认框 ─────────────── */
-
-note('\n④ 批量选 C1（#1，支座+风载）与 C2（#4，支座）→ 一个汇总确认框 → 两根都删')
+note('\n③ 批量选 C1（#1）与 C2（#4）→ Delete → 两根都删（一次撤销）')
+// v7：柱脚支座锚 joint、风载结点荷载锚 joint，都不再是「构件引用」；
+// 各补一条线荷载，让批量删除真的带上级联清单。
+for (const memberId of [1, 4]) {
+  const added = await postJson('/api/struct/loads', {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'line', member: memberId, direction: 'gravity', q: 5000 },
+  })
+  expect(added.status === 200 && added.body?.ok === true, `构造：给构件 #${memberId} 补一条线荷载`)
+}
 await selectMembers([1, 4], 1)
-const viewportText = await page.locator('.bio-viewport').innerText()
-expect(viewportText.includes('已选 2 个构件'), '反向选择通道选中 2 根构件', viewportText.slice(0, 120))
 await deleteSelection()
-expect(await dialogVisible(), '批量删除弹出确认框')
-const batchDialog = await dialogText()
-note(`  汇总确认框原文：\n${batchDialog.split('\n').map((line) => `    ${line}`).join('\n')}`)
-expect(
-  batchDialog.includes('删除 2 个构件'),
-  '批量确认框标题写明 2 个构件',
-  batchDialog.split('\n')[0] ?? '',
-)
-expect(batchDialog.includes('会一并删除 3 处引用'), '批量确认框写明 3 处引用（C1 两处 + C2 一处）')
-expect(batchDialog.includes('逐根一次撤销，未合并'), '批量确认框如实写明逐根一次撤销')
-expect(
-  batchDialog.includes('#1（C1）：荷载：风载样式 · 结点荷载（j 端）') &&
-    batchDialog.includes('#1（C1）：支座：构件 #1 的 i 端') &&
-    batchDialog.includes('#4（C2）：支座：构件 #4 的 i 端'),
-  '汇总框按构件分组列出每根被一并删除的引用',
-)
-await screenshot('p52-05-batch-confirm.png')
-await clickDialogButton('删除（含引用）')
+expect((await confirmDialogCount()) === 0, '批量删除同样不弹确认框')
 const afterBatch = await waitFor(
   (current) => !current.memberIds.includes(1) && !current.memberIds.includes(4),
   '批量级联删除 C1/C2',
 )
 expect(afterBatch.members === 2, '构件数 4 → 2（两根都被删除）', String(afterBatch.members))
 expect(
-  afterBatch.supports === 0,
-  '两根柱端点上的支座被一并删除',
+  afterBatch.supports === 2,
+  'v7：支座锚 joint，删构件不会删除支座',
   String(afterBatch.supports),
 )
 const windPattern = afterBatch.patterns.find((pattern) => pattern.name === '风载样式')
 expect(
-  windPattern !== undefined && windPattern.loads === 0,
-  '风载样式里的结点荷载行被一并删除（空样式保留）',
+  windPattern !== undefined && windPattern.loads === 1,
+  'v7：风载结点荷载锚 joint，删构件不会删除它',
   JSON.stringify(windPattern),
 )
-await screenshot('p52-06-batch-deleted.png')
-await undo()
-const afterOneUndo = await waitFor((current) => current.members === 3, 'Ctrl+Z 恢复 C2')
-expect(afterOneUndo.members === 3, '批量删除是一根一个撤销步：第一次撤销恢复 1 根', String(afterOneUndo.members))
-await undo()
-const afterTwoUndo = await waitFor((current) => current.members === 4, 'Ctrl+Z 恢复 C1')
-expect(afterTwoUndo.members === 4, '第二次撤销恢复另一根（撤销未合并）')
-const restoredWind = afterTwoUndo.patterns.find((pattern) => pattern.name === '风载样式')
+const batchToast = await toastText()
 expect(
-  restoredWind !== undefined && restoredWind.loads === 1,
-  '恢复 C1 时风载样式里被级联删掉的荷载行也回来',
-  JSON.stringify(restoredWind),
+  batchToast.includes('已删除 2 个构件') && batchToast.includes('含 2 处引用'),
+  '批量完成提示：已删除 2 个构件（含 2 处引用）',
+  batchToast,
+)
+await screenshot('p52-02-batch-deleted.png')
+
+// 批量删除是一条 store 命令 = 一步撤销（P51 起不再逐根记历史）。
+await undo()
+const afterOneUndo = await waitFor((current) => current.members === 4, 'Ctrl+Z 恢复整批')
+expect(afterOneUndo.members === 4, '一次 Ctrl+Z 恢复整批两根构件', String(afterOneUndo.members))
+const restoredLines = afterOneUndo.patterns.find((pattern) => pattern.name === '恒载样式')
+expect(
+  restoredLines !== undefined && restoredLines.loads === 4,
+  '同一次撤销也恢复两条被级联删除的线荷载（B1 线荷载 + 2 条结点荷载一直在）',
+  JSON.stringify(restoredLines),
 )
 
-/* ─────────────── ⑤ 板工作区：面荷载引用同样走确认 ─────────────── */
+/* ─────────────── ④ 板工作区：面荷载引用同样级联 ─────────────── */
 
-note('\n⑤ 打开板工作区（16 块板，全部被面荷载引用）→ 删一块板 → 确认框列面荷载')
+note('\n④ 打开板工作区（16 块板，全部被面荷载引用）→ 删一块板 → 面荷载行 -1')
 await page.goto(`${BASE}?workspace=plate`, { waitUntil: 'load', timeout: 60000 })
 await page.waitForTimeout(4500)
 const plate = await waitFor((current) => current.members === 32, '打开板工作区（16 板 + 16 边梁）')
+expect(plate.members === 32, '板工作区 32 根构件', String(plate.members))
 const slabRow = await references(5)
 expect(slabRow.body?.total === 1, '板 #5 被 1 处面荷载引用', JSON.stringify(slabRow.body))
 expect(
@@ -309,16 +315,10 @@ expect(
   '引用种类是面荷载（surface）',
   JSON.stringify(slabRow.body?.patternLoads),
 )
-await expandGroup('slabs')
-await selectTreeRow('member', 5)
+// 面构件行在虚拟树里要滚动才进 DOM；反向选择通道是同一份选择状态的生产路径。
+await selectMembers([5], 5)
 await deleteSelection()
-expect(await dialogVisible(), '删除板同样弹出确认框')
-const plateDialog = await dialogText()
-note(`  板确认框原文：\n${plateDialog.split('\n').map((line) => `    ${line}`).join('\n')}`)
-expect(plateDialog.includes('删除板/墙'), '板/墙用独立量词（删除板/墙）', plateDialog.split('\n')[0] ?? '')
-expect(plateDialog.includes('荷载：面荷载样式 · 面荷载'), '明细列出面荷载样式 · 面荷载')
-await screenshot('p52-07-plate-confirm.png')
-await clickDialogButton('删除（含引用）')
+expect((await confirmDialogCount()) === 0, '删板同样不弹确认框（静默级联）')
 const afterPlate = await waitFor((current) => current.members === 31, '删除板 #5')
 expect(afterPlate.members === 31, '构件数 32 → 31', String(afterPlate.members))
 const surfacePattern = afterPlate.patterns.find((pattern) => pattern.name === '面荷载样式')
@@ -335,13 +335,12 @@ expect(
   '一次 Ctrl+Z 恢复板与面荷载行',
   JSON.stringify(restoredSurface?.loads),
 )
-await screenshot('p52-08-plate-restored.png')
+await screenshot('p52-03-plate-restored.png')
 
-/* ─────────────── ⑥ 控制台 0 错误 + 落盘 ─────────────── */
+/* ─────────────── ⑤ 控制台 0 错误 + 落盘 ─────────────── */
 
-note('')
 const failed = checks.filter((check) => check.pass !== true)
-note(`⑥ 断言 ${checks.length} 条，失败 ${failed.length} 条；控制台错误 ${consoleErrors.length} 条`)
+note(`\n⑤ 断言 ${checks.length} 条，失败 ${failed.length} 条；控制台错误 ${consoleErrors.length} 条`)
 writeFileSync(resolve(SHOT, 'p52-console-errors.txt'), `${JSON.stringify(consoleErrors, null, 1)}\n`)
 writeFileSync(resolve(SHOT, 'p52-verify-log.txt'), `${log.join('\n')}\n`)
 await browser.close()

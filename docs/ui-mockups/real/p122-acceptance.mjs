@@ -32,7 +32,6 @@ import { dirname, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { toV6View } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -369,7 +368,7 @@ try {
   ]) {
     expect(
       document.formatVersion === 7 && Array.isArray(document.members) && document.members.length >= 2,
-      `夹具：${label} 是 v6 且含 ≥2 构件`,
+      `夹具：${label} 是 v7 且含 ≥2 构件`,
       `formatVersion=${String(document.formatVersion)}，members=${String(document.members?.length)}`,
     )
   }
@@ -379,15 +378,15 @@ try {
   )
 
   /* ───────────── 1. API 数值对拍 ───────────── */
+  // `/api/solve` 直接接受 v7 文档（P29 起）：夹具就是 v7，不再需要 toV6View 投影。
   const tiltLinearSolve = await postJson('/api/solve', {
     workspace: 'verify-tilted-linear',
-    // `/api/solve` 的 document 入参仍是 v6 视图；夹具是 v7，投影后求解。
-    document: toV6View(tiltedLinear),
+    document: tiltedLinear,
   })
   expect(tiltLinearSolve.status === 200, '真机：倾斜板条线性静力求解成功', tiltLinearSolve.text.slice(0, 180))
   const flatLinearSolve = await postJson('/api/solve', {
     workspace: 'verify-flat-linear',
-    document: toV6View(flatLinear),
+    document: flatLinear,
   })
   expect(flatLinearSolve.status === 200, '真机：水平参照线性静力求解成功', flatLinearSolve.text.slice(0, 180))
   const tiltCase = (tiltLinearSolve.json?.cases ?? []).find((item) => item.name === '恒载')
@@ -434,11 +433,11 @@ try {
 
   const tiltedModalSolve = await postJson('/api/solve', {
     workspace: 'verify-tilted-modal',
-    document: toV6View(tiltedModal),
+    document: tiltedModal,
   })
   const flatModalSolve = await postJson('/api/solve', {
     workspace: 'verify-flat-modal',
-    document: toV6View(flatModal),
+    document: flatModal,
   })
   expect(tiltedModalSolve.status === 200, '真机：倾斜板条模态求解成功', tiltedModalSolve.text.slice(0, 180))
   const tiltedFreqs = tiltedModalSolve.json?.modal?.frequencies ?? []
@@ -463,7 +462,7 @@ try {
 
   const nonlinearSolve = await postJson('/api/solve', {
     workspace: 'verify-nonlinear',
-    document: toV6View(tiltedNonlinear),
+    document: tiltedNonlinear,
   })
   expect(nonlinearSolve.status === 200, '真机：共旋板条非线性静力求解成功', nonlinearSolve.text.slice(0, 220))
   const nonlinearCase = (nonlinearSolve.json?.cases ?? []).find((item) => item.name === '非线性')
@@ -490,7 +489,7 @@ try {
 
   const membraneSolve = await postJson('/api/solve', {
     workspace: 'verify-membrane',
-    document: toV6View(membrane),
+    document: membrane,
   })
   expect(membraneSolve.status === 200, '真机：纯膜均匀升温求解成功', membraneSolve.text.slice(0, 200))
   const membraneCase = (membraneSolve.json?.cases ?? []).find((item) => item.name === '温度')
@@ -579,8 +578,13 @@ try {
         await confirm.click({ force: true }).catch(() => {})
       }
     }
+    // 求解日志对话框先出现（P93 起求解完成 = 对话框里「求解完成」）；它盖住
+    // 画布 / 模型树，也会把结果页签挡在外面。P349 起结果独立成「结果」页签，
+    // 所以顺序是：等求解完成 → 关对话框 → 切结果页签 → 等 `.bio-results` ready。
     await page.waitForFunction(
-      () => document.querySelector('.bio-results')?.dataset.state === 'ready',
+      () =>
+        (document.body.textContent ?? '').includes('求解完成') ||
+        document.querySelector('.bio-results')?.dataset.state === 'ready',
       null,
       { timeout: 240_000, polling: 200 },
     )
@@ -591,7 +595,44 @@ try {
       await close.click({ force: true }).catch(() => {})
       await page.waitForTimeout(300)
     }
+    // 结果面板在**右栏**（属性 / 分析 / 结果 / 工作区 页签）；切到「结果」再等 ready。
+    const rightResultsTab = page.locator('.bio-slot-right .bio-tab', { hasText: '结果' }).first()
+    if ((await rightResultsTab.count()) > 0) {
+      await rightResultsTab.click()
+      await page.waitForTimeout(400)
+    } else {
+      // 旧布局：右栏是堆叠分区，展开 results 分区。
+      const resultsHead = page
+        .locator('.bio-stack-section[data-section="results"] > .bio-stack-section-head')
+        .first()
+      if ((await resultsHead.count()) > 0 && (await resultsHead.getAttribute('aria-expanded')) !== 'true') {
+        await resultsHead.click()
+        await page.waitForTimeout(250)
+      }
+    }
+    // 结果就绪以服务端工作台登记的 run 为准（UI 结果面板只在切到「结果」页签时挂载）。
+    await page.waitForFunction(
+      async () => {
+        const response = await fetch('/api/struct/state', {
+          headers: { accept: 'application/json' },
+        })
+        const state = await response.json()
+        return state.run !== undefined && state.stale === false
+      },
+      null,
+      { timeout: 60_000, polling: 300 },
+    )
+    await page.waitForTimeout(400)
     note('UI 求解完成')
+  }
+
+  /** 右栏切到「属性」页签（求解后默认停在「结果」，属性面板不会挂载）。 */
+  async function showProperties() {
+    const tab = page.locator('.bio-slot-right .bio-tab', { hasText: '属性' }).first()
+    if ((await tab.count()) > 0) {
+      await tab.click()
+      await page.waitForTimeout(300)
+    }
   }
 
   async function propertyRows() {
@@ -680,6 +721,7 @@ try {
   const uiTilted = await openWorkspace('plate', tiltedLinear)
   expect(uiTilted.json?.cases?.[0]?.name === '恒载', 'UI：倾斜工作区结果含「恒载」')
   await selectTreeMember(1)
+  await showProperties()
   const tiltedProperty = await page.locator('.bio-properties').textContent()
   expect(tiltedProperty.includes('板条 1'), '属性面板：选中面构件 板条 1')
   const elementType = await propertyValue('单元类型')
@@ -747,6 +789,7 @@ try {
     '属性面板：非线性板条单元类型 = plate4-corotational',
     nonlinearElementType,
   )
+  await showProperties()
   const nonlinearProperty = (await page.locator('.bio-properties').textContent()) ?? ''
   expect(
     nonlinearProperty.includes('共旋'),

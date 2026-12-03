@@ -40,7 +40,7 @@
  *  1. **id 漂移**：构件 / 支座 / 编组 / 样式的 id 由 store 的 `nextId` 分配。
  *     手写一份后，任何人往模型里加一根梁都要重排一堆引用；脚本按几何查 id，
  *     改参数不会让引用悄悄指错对象。
- *  2. **校验失真**：示例必须能被 `validateProjectDocument` 与 `derive` 接受。
+ *  2. **校验失真**：示例必须能被 `validateProjectDocumentV7` 与 `derive` 接受。
  *     脚本在写盘前**真的**跑这两道门，失败就不产出文件——而不是生成一份
  *     "看起来完整、打开才发现坏"的 JSON。
  *  3. **口径分叉**：工作区实例与仓库样本必须同源。脚本一次生成两份样本与
@@ -95,7 +95,7 @@ import { fileURLToPath } from 'node:url'
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 import {
   StructSpecializationRegistry,
-  validateProjectDocument,
+  validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore, generateFrame } from '@building-in-one/bio-struct-model'
 
@@ -191,6 +191,9 @@ function storyLevels(heights) {
  * 不靠 id 顺序——id 随 store 的 nextId 变化，写死在脚本里迟早错位。
  */
 function classifyMembers(document) {
+  // v7 的几何唯一来源是 `document.joints`：构件只存 joint id，没有 points。
+  // 分类（柱 / 梁 / 面）按构件两端 joint 的坐标判断，不靠 id 顺序。
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint.coords]))
   const columns = []
   const beams = []
   const slabs = []
@@ -200,9 +203,16 @@ function classifyMembers(document) {
       continue
     }
     if (member.kind !== 'frame') continue
-    const [a, b] = member.points
-    if (Math.abs(a[2] - b[2]) > 1e-9) columns.push(member)
-    else beams.push(member)
+    const coords = member.joints.map((id) => {
+      const point = jointById.get(id)
+      if (point === undefined) {
+        throw new Error(`构件 ${member.id} 引用的 joint ${id} 不在 document.joints 里`)
+      }
+      return point
+    })
+    const [a, b] = coords
+    if (Math.abs(a[2] - b[2]) > 1e-9) columns.push({ ...member, points: coords })
+    else beams.push({ ...member, points: coords })
   }
   return { columns, beams, slabs }
 }
@@ -243,13 +253,13 @@ function installWorkspace(root, name, text) {
 
 /** 校验 + 派生：两份文档都过同一道门；失败直接退出（不写任何文件）。 */
 function checkDocument(label, store, document) {
-  const validation = validateProjectDocument(document, {
-    specializations: new StructSpecializationRegistry(),
-  })
+  // 入参是 v7 文档：v7 校验器只覆盖引用层与拓扑（v6 校验器的几何检查读不到
+  // joints），所以这里必须用 v7 入口而不是 `validateProjectDocument`。
+  const validation = validateProjectDocumentV7(document)
   const errors = validation.issues.filter((issue) => issue.severity === 'error')
   const warnings = validation.issues.filter((issue) => issue.severity === 'warning')
   if (errors.length > 0) {
-    console.error(`✗ ${label}：validateProjectDocument 失败（${errors.length} 条 error）：`)
+    console.error(`✗ ${label}：validateProjectDocumentV7 失败（${errors.length} 条 error）：`)
     for (const issue of errors) console.error(`  - [${issue.code}] ${issue.message}`)
     process.exit(1)
   }
@@ -356,21 +366,38 @@ function buildFrame(config) {
   const xs = axisCoordinates(SPANS)
   const ys = [...xs]
   const zs = storyLevels(STORY_HEIGHTS)
-  const document = store.snapshot()
+  // v7 的唯一文档出口（`snapshot()` 的 v6 编辑视图已删除）。
+  const document = store.documentV7()
   const { columns, beams, slabs } = classifyMembers(document)
   const columnByKey = new Map()
+  // 风荷载锚在**柱顶** joint 上（v7 的结点荷载直接引用 joint，不再写 member-end）。
+  const columnTopJointByKey = new Map()
   for (const column of columns) {
     const [a] = column.points
+    const topJoint = column.joints[column.joints.length - 1]
     columnByKey.set(columnKey(a[0], a[1], a[2]), column.id)
+    columnTopJointByKey.set(columnKey(a[0], a[1], a[2]), topJoint)
   }
-  return { store, report, document, xs, ys, zs, columns, beams, slabs, columnByKey }
+  return {
+    store,
+    report,
+    document,
+    xs,
+    ys,
+    zs,
+    columns,
+    beams,
+    slabs,
+    columnByKey,
+    columnTopJointByKey,
+  }
 }
 
 /** 每层一个显式编组（1F/2F/3F）：成员是柱 + 该层梁（2 结点单元）。 */
 function addStoryGroups(editable, frame, out) {
   const storyGroups = []
   for (let story = 0; story < STORY_HEIGHTS.length; story++) {
-    const groupId = editable.addGroup({
+    const groupId = editable.addGroupV7({
       kind: 'storey',
       name: `${story + 1}F`,
       membership: 'explicit',
@@ -388,7 +415,7 @@ function addStoryGroups(editable, frame, out) {
         .map((beam) => beam.id),
     ]
     for (const memberId of memberIds) {
-      editable.updateMember(memberId, { groupIds: [groupId] }, 'patch')
+      editable.updateMemberV7(memberId, { groupIds: [groupId] }, 'patch')
     }
     out.push({ name: `${story + 1}F`, id: groupId, members: memberIds.length })
   }
@@ -405,23 +432,23 @@ function addCommonPatterns(editable, frame, slabIds, frameIds, out) {
 
   addPattern({ name: '活载', kind: 'live', loads: surfaceLoads(slabIds, -FLOOR_LIVE) })
 
-  // 风：每层 36 kN 均分到该层 9 个节点。结点荷载锚在**构件端点**上
-  //（文档层没有结点实体），这里取该层下方柱的 j 端。
+  // 风：每层 36 kN 均分到该层 9 个节点。v7 的结点荷载直接锚 **joint**
+  //（几何唯一来源），这里取该层下方柱的柱顶 joint。
   const windLoad = (component) => {
     const loads = []
     for (let level = 1; level < frame.zs.length; level++) {
       for (const x of frame.xs) {
         for (const y of frame.ys) {
-          const columnId = frame.columnByKey.get(columnKey(x, y, frame.zs[level - 1]))
-          if (columnId === undefined) {
+          const key = columnKey(x, y, frame.zs[level - 1])
+          const topJoint = frame.columnTopJointByKey.get(key)
+          if (topJoint === undefined) {
             throw new Error(
               `找不到 ${x},${y} 处第 ${level} 层的柱：几何分类与 generateFrame 不一致`,
             )
           }
           loads.push({
             kind: 'nodal',
-            member: columnId,
-            end: 'j',
+            joint: topJoint,
             components: { [component]: WIND_STORY_FORCE / (frame.xs.length * frame.ys.length) },
           })
         }
@@ -616,7 +643,7 @@ function buildMainDocument() {
     summary.combinations = combinations.map((combination) => combination.name)
   })
 
-  const document = store.snapshot()
+  const document = store.documentV7()
   // 汇总从**最终文档**读，而不是手工 push：generateFrame 建的「恒载」样式 /
   // 工况不在本函数里，手工记会漏（报告里的数字必须与文档一致）。
   summary.members = document.members.length
@@ -684,7 +711,7 @@ function buildNonlinearDocument() {
     summary.cases.push({ name: '几何非线性', type: 'nonlinear-static' })
   })
 
-  const document = store.snapshot()
+  const document = store.documentV7()
   summary.members = document.members.length
   summary.supports = document.supports.length
   summary.slabs = slabIds.length
@@ -739,14 +766,20 @@ function buildStagedDocument() {
           const c3 = [frame.xs[i], frame.ys[j + 1], z]
           surfaceDefinitions.push({
             kind: 'surface',
-            points: [c0, c2],
             corners: [c0, c1, c2, c3],
             surface: { behavior: 'none' },
           })
         }
       }
     }
-    const surfaceIds = editable.addMembers(surfaceDefinitions, { refresh: false })
+    // v6 的 `addMembers(points/corners)` 已删除：先把角点落成 joint（按容差
+    // 复用柱梁已有的结点），再用 joint 引用建 v7 构件。
+    const surfaceMembers = surfaceDefinitions.map((definition) => {
+      // `corners` 是脚本的中间量：v7 构件定义只接受 joints（未知字段会被拒）。
+      const { corners, ...rest } = definition
+      return { ...rest, joints: editable.addJoints(corners).map((joint) => joint.id) }
+    })
+    const surfaceIds = editable.addMembersV7(surfaceMembers, { refresh: false })
     summary.slabs = surfaceIds.length
     const slabByLevel = new Map()
     for (const [index, id] of surfaceIds.entries()) {
@@ -822,7 +855,7 @@ function buildStagedDocument() {
     })
   })
 
-  const document = store.snapshot()
+  const document = store.documentV7()
   summary.members = document.members.length
   summary.supports = document.supports.length
   summary.patterns = document.patterns.map((pattern) => ({ name: pattern.name, kind: pattern.kind }))
