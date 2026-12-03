@@ -152,6 +152,18 @@ const structState = () => getJson('/api/struct/state')
 
 /* ─────────────────────────── 夹具：五种对象都有 ─────────────────────────── */
 
+/** 往 v7 文档里追加 joints（夹具坐标 → joint id），返回按顺序的 id。 */
+function addJoints(document, points) {
+  const ids = []
+  for (const coords of points) {
+    const id = document.nextJointId
+    document.joints.push({ id, coords })
+    document.nextJointId = id + 1
+    ids.push(id)
+  }
+  return ids
+}
+
 /**
  * 在门式刚架（4 根框架 + 2 个固定支座）上补：面 / 面截面 / 体块 / 连接 / 第二材料。
  *
@@ -178,28 +190,19 @@ function acceptanceDocument() {
       name: 'S1',
       sectionId: 60,
       materialId: material.id,
-      points: [
-        [10, 0, 0],
-        [11, 1, 0],
-      ],
-      corners: [
+      joints: addJoints(document, [
         [10, 0, 0],
         [11, 0, 0],
         [11, 1, 0],
         [10, 1, 0],
-      ],
+      ]),
     },
     {
       id: 6,
       kind: 'solid',
       name: 'V1',
       materialId: material.id,
-      // 体块也有端部锚点（文档契约：points 必须至少 2 个控制点）。
-      points: [
-        [20, 0, 0],
-        [20, 1, 1],
-      ],
-      vertices: [
+      joints: addJoints(document, [
         [20, 0, 0],
         [21, 0, 0],
         [21, 1, 0],
@@ -208,20 +211,20 @@ function acceptanceDocument() {
         [21, 0, 1],
         [21, 1, 1],
         [20, 1, 1],
-      ],
+      ]),
     },
   )
-  document.links = [
-    {
-      id: 12,
-      name: 'L1',
-      positions: [
-        [30, 0, 0],
-        [30, 0, 1],
-      ],
-      stiffness: [0, 0, 1e6, 0, 0, 0],
-    },
-  ]
+  // v7：连接并入 members（kind:'link'），用 joints + stiffness 表达。
+  document.members.push({
+    id: 12,
+    kind: 'link',
+    name: 'L1',
+    joints: addJoints(document, [
+      [30, 0, 0],
+      [30, 0, 1],
+    ]),
+    stiffness: [0, 0, 1e6, 0, 0, 0],
+  })
   document.nextId = 100
   return document
 }
@@ -559,7 +562,9 @@ try {
   await linkDialog.locator('.assign-link-k3').fill('3000000')
   await screenshot('p137-05-link-dialog.png')
   await confirmDialog()
-  const link = (await documentNow()).links.find((candidate) => candidate.id === 12)
+  const link = (await documentNow()).members.find(
+    (candidate) => candidate.kind === 'link' && candidate.id === 12,
+  )
   expect(link?.stiffness?.[2] === 3_000_000, '⑧ 连接刚度 k3 = 3e6 N/m 写入', JSON.stringify(link?.stiffness))
 
   /* ═══════════ ⑨ 体块材料（第二材料）═══════════ */

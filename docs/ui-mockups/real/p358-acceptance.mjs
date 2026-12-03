@@ -28,7 +28,6 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -143,22 +142,23 @@ async function stopServer() {
  * 用于批量删除基准/验收；写进隔离工作区，不落仓库。
  */
 function syntheticDocument(n) {
+  const joints = []
   const members = []
   for (let index = 0; index < n; index += 1) {
     const x = index * 1
+    const i = index * 2 + 1
+    const j = index * 2 + 2
+    joints.push({ id: i, coords: [x, 0, 0] }, { id: j, coords: [x, 0, 3.6] })
     members.push({
       id: index + 1,
       kind: 'frame',
       sectionId: 1,
       materialId: 1,
-      points: [
-        [x, 0, 0],
-        [x, 0, 3.6],
-      ],
+      joints: [i, j],
     })
   }
   return {
-    formatVersion: 6,
+    formatVersion: 7,
     // 固定 21 字符 Guid（与 `newGuid()` 同形）：验收夹具不依赖随机值。
     guid: `P358BENCH${String(n).padStart(4, '0')}AAAAAAAA`,
     name: `P358 批量删除 ${n}`,
@@ -167,6 +167,8 @@ function syntheticDocument(n) {
     specializations: [],
     codes: [],
     nextId: n + 1,
+    nextJointId: n * 2 + 1,
+    joints,
     members,
     frameSections: [{ id: 1, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
     surfaceSections: [],
@@ -635,10 +637,13 @@ try {
   await wait(2000)
 
   const afterDraw = await readState(page)
-  // 断言按 v6 的 points 读端点；document 本身仍是 v7。
-  const newMember = withV6Geometry(afterDraw.document)?.members?.find(
-    (member) => member.id === memberBody.id,
+  // document 是 v7：端点坐标按 `members[].joints` → `joints[].coords` 读。
+  const drawDocument = afterDraw.document
+  const drawCoords = new Map(
+    (drawDocument?.joints ?? []).map((joint) => [joint.id, joint.coords]),
   )
+  const newMember = drawDocument?.members?.find((member) => member.id === memberBody.id)
+  const newMemberPoints = (newMember?.joints ?? []).map((id) => drawCoords.get(id))
   expect(
     afterDraw.nodes.length === initial.nodes.length,
     'P358-28 派生结点数不增加（没有新建重合结点）',
@@ -651,9 +656,9 @@ try {
   )
   expect(
     newMember !== undefined &&
-      JSON.stringify(newMember.points) === JSON.stringify([[0, 0, 0], [6.1234, 0, 3.6]]),
+      JSON.stringify(newMemberPoints) === JSON.stringify([[0, 0, 0], [6.1234, 0, 3.6]]),
     'P358-30 新构件端点坐标与既有结点逐位相同（未被长度预填值推离）',
-    JSON.stringify(newMember?.points),
+    JSON.stringify(newMemberPoints),
   )
   const derivedNodes = afterDraw.members
   const columnMember = derivedNodes.find((member) => member.id === 1)

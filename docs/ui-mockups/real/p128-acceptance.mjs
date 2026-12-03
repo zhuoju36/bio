@@ -3,8 +3,8 @@
  *
  * 一个真实浏览器 + 真实演示服务（真 femrs 内核求解），覆盖任务书第 6 节：
  *
- *   ① 打开**旧 v5 夹具**（单一 `sections` 数组，框架 + 面混合）→ 自动迁到 v6
- *      两个数组、id 与 nextId 不变、构件仍能求解；
+ *   ① 直接打开 **v7 夹具**（`frameSections` / `surfaceSections` 两个数组），
+ *      id 与 nextId 原样保留、构件仍能求解；
  *   ② 模型树「框架截面」「面截面」两组计数各自正确；
  *   ③ 点画框架构件的截面下拉只列框架截面（面截面不可选）；
  *   ④ 把面截面 id 赋给框架构件 → 编辑期 4xx 可操作错误（不等求解）；
@@ -26,10 +26,9 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { toV6View } from '../../../packages/bio-struct-analysis/dist/migrate-document.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -76,55 +75,57 @@ async function pickPort() {
 const PORT = await pickPort()
 const BASE = `http://127.0.0.1:${PORT}/`
 
-/* ─────────────────────────── 夹具（v5 混合截面） ─────────────────────────── */
+/* ─────────────────────────── 夹具（v7 混合截面） ─────────────────────────── */
 
 const C30 = { id: 1, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }
 const FRAME_SECTION = { id: 10, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
-/** 旧 v5 的面截面：显式 kind，带一个不参与计算的 shape（迁移会丢弃它）。 */
-const SURFACE_SECTION_V5 = {
-  id: 11,
-  name: '板 t=150',
-  kind: 'surface',
-  shape: 'rect',
-  params: { thickness: 0.15 },
-}
+/** v7 的面截面：只有厚度；用途由所在集合表达，不再带 kind / shape。 */
+const SURFACE_SECTION = { id: 11, name: '板 t=150', params: { thickness: 0.15 } }
 
 /**
- * v5 夹具：**单一 `sections` 数组**混着框架截面与面截面。
+ * v7 夹具：门式刚架 + 一块壳，框架截面与面截面分属两个集合。
  *
- * 用 `StructModelStore.documentV7()` 生成 v7，再经契约包 `toV6View` 投影成
- * v6、翻回 v5 形状：
- * 手写 JSON 会随 schema 漂移，而这里要验的正是"旧文档能自动迁移"。
+ * 直接给出 joints + `members[].joints` + `supports[].joint`，不经过任何
+ * 旧版本文档迁移；验收的是"v7 文档能打开 / 编辑 / 求解"。
  */
-async function legacyV5Document() {
-  const moduleUrl = pathToFileURL(resolve(REPO, 'packages/bio-struct-model/dist/index.js')).href
-  const { StructModelStore } = await import(moduleUrl)
-  const model = {
-    name: 'P128 旧 v5 混合截面',
+function fixtureDocument() {
+  return {
+    formatVersion: 7,
+    guid: 'P128V7MIXEDSECTIONAAAA',
+    name: 'P128 v7 混合截面',
+    units: 'SI',
+    conventions: 'bio/v1',
+    specializations: [],
+    codes: [],
+    nextId: 21,
+    nextJointId: 9,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [0, 0, 3] },
+      { id: 3, coords: [3, 0, 3] },
+      { id: 4, coords: [3, 0, 0] },
+      { id: 5, coords: [6, 0, 0] },
+      { id: 6, coords: [7, 0, 0] },
+      { id: 7, coords: [7, 1, 0] },
+      { id: 8, coords: [6, 1, 0] },
+    ],
     members: [
       // 门式刚架（两根柱 + 一根梁）：引用框架截面 10。
-      { id: 1, kind: 'frame', name: 'C1', sectionId: 10, materialId: 1, points: [[0, 0, 0], [0, 0, 3]] },
-      { id: 2, kind: 'frame', name: 'B1', sectionId: 10, materialId: 1, points: [[0, 0, 3], [3, 0, 3]] },
-      { id: 3, kind: 'frame', name: 'C2', sectionId: 10, materialId: 1, points: [[3, 0, 3], [3, 0, 0]] },
+      { id: 1, kind: 'frame', name: 'C1', sectionId: 10, materialId: 1, joints: [1, 2] },
+      { id: 2, kind: 'frame', name: 'B1', sectionId: 10, materialId: 1, joints: [2, 3] },
+      { id: 3, kind: 'frame', name: 'C2', sectionId: 10, materialId: 1, joints: [3, 4] },
       // 一块壳：引用面截面 11（对角两角点有固定支座）。
-      {
-        id: 4,
-        kind: 'surface',
-        name: 'S1',
-        sectionId: 11,
-        materialId: 1,
-        points: [[6, 0, 0], [7, 1, 0]],
-        corners: [[6, 0, 0], [7, 0, 0], [7, 1, 0], [6, 1, 0]],
-      },
+      { id: 4, kind: 'surface', name: 'S1', sectionId: 11, materialId: 1, joints: [5, 6, 7, 8] },
     ],
     frameSections: [FRAME_SECTION],
-    surfaceSections: [{ id: 11, name: '板 t=150', params: { thickness: 0.15 } }],
+    surfaceSections: [SURFACE_SECTION],
     materials: [C30],
+    groups: [],
     supports: [
-      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
-      { id: 2, target: { kind: 'member-end', member: 3, end: 'j' }, preset: 'fixed' },
-      { id: 3, target: { kind: 'member-end', member: 4, end: 'i' }, preset: 'fixed' },
-      { id: 4, target: { kind: 'member-end', member: 4, end: 'j' }, preset: 'fixed' },
+      { id: 1, joint: 1, preset: 'fixed' },
+      { id: 2, joint: 4, preset: 'fixed' },
+      { id: 3, joint: 5, preset: 'fixed' },
+      { id: 4, joint: 7, preset: 'fixed' },
     ],
     patterns: [
       {
@@ -132,7 +133,7 @@ async function legacyV5Document() {
         name: 'P128 恒载',
         kind: 'dead',
         selfWeightMultiplier: 0,
-        loads: [{ kind: 'nodal', member: 2, end: 'j', components: { fz: -10000 } }],
+        loads: [{ kind: 'nodal', joint: 3, components: { fz: -10000 } }],
       },
     ],
     loadCases: [
@@ -143,18 +144,12 @@ async function legacyV5Document() {
         spec: { type: 'linear-static' },
       },
     ],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
   }
-  // P21 删除了 v6 编辑视图 / snapshot：这里直接生成 v7，再用契约包自己的
-  // `toV6View` 投影出 v6，最后翻成 v5 形状验证旧文档迁移。
-  const v6 = toV6View(new StructModelStore(model).documentV7())
-  const legacy = {
-    ...v6,
-    formatVersion: 5,
-    sections: [FRAME_SECTION, SURFACE_SECTION_V5],
-  }
-  delete legacy.frameSections
-  delete legacy.surfaceSections
-  return legacy
 }
 
 /* ─────────────────────────── 演示服务 ─────────────────────────── */
@@ -267,45 +262,49 @@ try {
   await waitForServer(120_000)
   note(`演示服务已启动：${BASE}`)
 
-  /* ─────────────── 1. 旧 v5 夹具自动迁移 ─────────────── */
-  const legacy = await legacyV5Document()
-  expect(legacy.formatVersion === 5, '夹具：旧文档是 v5', String(legacy.formatVersion))
+  /* ─────────────── 1. v7 夹具直接打开 ─────────────── */
+  const fixture = fixtureDocument()
+  expect(fixture.formatVersion === 7, '夹具：文档是 v7', String(fixture.formatVersion))
   expect(
-    Array.isArray(legacy.sections) && legacy.sections.length === 2,
-    '夹具：v5 只有单一 sections 数组（2 条，框架 + 面混合）',
-    String(legacy.sections?.length),
+    Array.isArray(fixture.frameSections) && fixture.frameSections.length === 1,
+    '夹具：v7 的 frameSections 有 1 条',
+    String(fixture.frameSections?.length),
   )
-  expect('frameSections' in legacy === false, '夹具：v5 没有 frameSections 字段')
-  expect('surfaceSections' in legacy === false, '夹具：v5 没有 surfaceSections 字段')
+  expect(
+    Array.isArray(fixture.surfaceSections) && fixture.surfaceSections.length === 1,
+    '夹具：v7 的 surfaceSections 有 1 条',
+    String(fixture.surfaceSections?.length),
+  )
+  expect(!('sections' in fixture), '夹具：v7 没有单一 sections 数组')
 
   const opened = await postJson('/api/struct/open', {
-    document: legacy,
+    document: fixture,
     mode: 'strict',
     workspace: WORKSPACE,
   })
   expect(
     opened.status === 200 && opened.json?.ok === true,
-    '① 旧 v5 文档严格打开成功（自动迁移）',
+    '① v7 文档严格打开成功',
     opened.text.slice(0, 200),
   )
 
   const state = await structState()
   const document = state.projectDocument ?? state.document
-  expect(document?.formatVersion === 7, '① 迁移后 formatVersion = 7', String(document?.formatVersion))
-  expect(!('sections' in (document ?? {})), '① 迁移后不再有 sections 字段')
+  expect(document?.formatVersion === 7, '① 打开后 formatVersion = 7', String(document?.formatVersion))
+  expect(!('sections' in (document ?? {})), '① 没有 sections 字段')
   expect(
     Array.isArray(document?.frameSections) && document.frameSections.length === 1,
-    '① frameSections 拆出 1 条框架截面',
+    '① frameSections 有 1 条框架截面',
     String(document?.frameSections?.length),
   )
   expect(
     Array.isArray(document?.surfaceSections) && document.surfaceSections.length === 1,
-    '① surfaceSections 拆出 1 条面截面',
+    '① surfaceSections 有 1 条面截面',
     String(document?.surfaceSections?.length),
   )
   expect(document?.frameSections?.[0]?.id === 10, '① 框架截面 id 原样保留 10')
   expect(document?.surfaceSections?.[0]?.id === 11, '① 面截面 id 原样保留 11')
-  expect(document?.nextId === legacy.nextId, '① nextId 不被迁移改动', `${document?.nextId} vs ${legacy.nextId}`)
+  expect(document?.nextId === fixture.nextId, '① nextId 原样保留', `${document?.nextId} vs ${fixture.nextId}`)
   expect(
     document?.frameSections?.[0]?.shape === 'rect' &&
       document?.frameSections?.[0]?.params?.b === 0.3,
@@ -323,7 +322,7 @@ try {
     '① 面截面没有 shape / kind（用途由集合表达）',
     JSON.stringify(document?.surfaceSections?.[0]),
   )
-  expect(document?.members?.length === 4, '① 迁移不丢构件（4 根）', String(document?.members?.length))
+  expect(document?.members?.length === 4, '① 构件不丢（4 根）', String(document?.members?.length))
   expect(
     document.frameSections.some((section) => section.id === document.members[0]?.sectionId) &&
       document.surfaceSections.some((section) => section.id === document.members[3]?.sectionId),
@@ -331,12 +330,12 @@ try {
   )
   expect(
     issueCodesOf(state).filter((code) => !String(code).endsWith('-warning')).length === 0,
-    '① 迁移后文档无 error（documentIssues 干净）',
+    '① 文档无 error（documentIssues 干净）',
     issueCodesOf(state).join(','),
   )
 
   const solve = await postJson('/api/solve', { workspace: WORKSPACE })
-  expect(solve.status === 200, '① 迁移后的文档仍能求解（真 femrs）', solve.text.slice(0, 160))
+  expect(solve.status === 200, '① 文档仍能求解（真 femrs）', solve.text.slice(0, 160))
   const solvedCases = solve.json?.cases ?? []
   expect(Array.isArray(solvedCases) && solvedCases.length === 1, '① 求解结果含 1 个工况')
   expect(solvedCases[0]?.name === '恒载', '① 求解结果工况名 = 恒载')
@@ -463,7 +462,7 @@ try {
 
   await page.goto(`${BASE}?workspace=${WORKSPACE}`, { waitUntil: 'load', timeout: 240_000 })
   await waitForTree()
-  expect(true, '② 页面加载：迁移后的文档进入工作台（树 / 画布就绪）')
+  expect(true, '② 页面加载：v7 文档进入工作台（树 / 画布就绪）')
 
   // 定义组默认展开（与材料一致）；不主动点组头，避免把已展开的组折叠掉。
   expect(

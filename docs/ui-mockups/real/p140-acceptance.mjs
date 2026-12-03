@@ -32,7 +32,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { v6BaseOf, v7FromV6 } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -157,46 +156,32 @@ const stateDocument = async (base) => (await api(base, 'api/struct/state')).body
  *   「有 warning 时状态项显示警告、点击打开校验问题」。
  */
 function buildBeamFixture(base, options = {}) {
-  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
-  const documentFixture = v6BaseOf(base)
+  // base 是 `/api/state.projectDocument`（v7）：直接写 joints / joint 锚点。
+  const documentFixture = structuredClone(base)
   const beam =
     documentFixture.members.find((member) => member.id === 2) ?? documentFixture.members[0]
   documentFixture.name = 'P140 状态栏验收'
   documentFixture.nextId = 500
+  documentFixture.nextJointId = 3
+  documentFixture.joints = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [6, 0, 0] },
+  ]
   documentFixture.members = [
     {
-      ...beam,
       id: 1,
+      kind: 'frame',
       name: 'SS1',
-      points: [
-        [0, 0, 0],
-        [6, 0, 0],
-      ],
+      sectionId: beam?.sectionId,
+      materialId: beam?.materialId,
+      joints: [1, 2],
       groupIds: [],
-      ...(options.warn === true
-        ? {
-            vertices: [
-              [0, 0, 0],
-              [1, 1, 1],
-            ],
-          }
-        : {}),
     },
   ]
   documentFixture.groups = []
   documentFixture.supports = [
-    {
-      id: 1,
-      target: { kind: 'member-end', member: 1, end: 'i' },
-      preset: 'custom',
-      fixed: 0b001111,
-    },
-    {
-      id: 2,
-      target: { kind: 'member-end', member: 1, end: 'j' },
-      preset: 'custom',
-      fixed: 0b001111,
-    },
+    { id: 1, joint: 1, preset: 'custom', fixed: 0b001111 },
+    { id: 2, joint: 2, preset: 'custom', fixed: 0b001111 },
   ]
   documentFixture.patterns = [
     {
@@ -215,12 +200,10 @@ function buildBeamFixture(base, options = {}) {
     },
   ]
   documentFixture.loadCombinations = []
-  documentFixture.isolatedNodes = undefined
-  const migrated = v7FromV6(documentFixture)
-  // v7 没有 vertices；`warn` 分支仍要触发 `member-vertices-ignored`，
-  // 迁移会丢掉这个 v6 字段，所以在迁移结果上显式补回（校验器仍会报 warning）。
-  if (options.warn === true) migrated.members[0].vertices = [[0, 0, 0], [1, 1, 1]]
-  return migrated
+  // v7 没有 vertices；`warn` 分支显式补一个 v6 才认识的字段，
+  // 让校验器报 `member-vertices-ignored`（不阻止求解）。
+  if (options.warn === true) documentFixture.members[0].vertices = [[0, 0, 0], [1, 1, 1]]
+  return documentFixture
 }
 
 async function openFixture(base, documentFixture) {

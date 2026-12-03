@@ -1,11 +1,12 @@
+import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
+  DocumentMemberV7,
   StagedConstructionStage,
   LoadPattern,
   MaterialDef,
   NodalLoad,
-  NodalLoadComponents,
   Point3,
   ProjectDocumentV7,
   FrameSectionDef,
@@ -13,6 +14,7 @@ import type {
   Support,
   SurfaceLoad,
 } from '@building-in-one/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-core'
 import { StructModelStore, parseSection } from '@building-in-one/bio-struct-model'
 import type { DerivationResult, StructMember, StructModel } from '@building-in-one/bio-struct-model'
 
@@ -36,14 +38,13 @@ import type { DerivationResult, StructMember, StructModel } from '@building-in-o
  *
  * 工作区不再把 `'300x600'` 直接挂在构件上：每个工作区自带 `sections` / `materials`，
  * 构件通过 `sectionId` / `materialId` 引用。演示里的覆写仍然按"毫米记号"输入
- * （界面习惯），在 {@link assemble} 里一次性换算成米的 `SectionDef`。
+ * （界面习惯），在 {@link frameMembers} 里一次性换算成米的 `SectionDef`。
  *
  * ## 支座与荷载也在文档里（ADR-0017 §一/§七）
  *
- * 演示**不再事后手工拼 `restraints` / `loadCases`**：支座与结点荷载都按
- * `{ member, end }` 锚在构件端点上，和构件、截面一样是文档的一部分。
- * 派生（`StructModelStore.derive()`）按端点坐标把它们落到共享结点上，
- * 调用方拿到的就是完整 IR——手工拼的那一份必然会和文档漂移。
+ * 演示**不再事后手工拼 `restraints` / `loadCases`**：支座与结点荷载直接锚
+ * joint id，和构件、截面一样是文档的一部分。派生（`StructModelStore.derive()`）
+ * 从 joint 表读几何，调用方拿到的就是完整 IR——手工拼的那一份必然会和文档漂移。
  *
  * ## 荷载分两级（`样式 → 工况 → 组合`）
  *
@@ -58,34 +59,30 @@ export interface WorkspaceInfo {
   readonly description: string
 }
 
-/** 由 v2 构件模板装配的工作区。 */
-export interface TemplateWorkspaceDefinition {
-  readonly info: WorkspaceInfo
-  /** 构件与边界条件（可被截面覆写：成员 id → 毫米记号，如 `{ '1': '500x500' }`）。 */
-  build(sections?: Readonly<Record<string, string>>): StructModel
-}
-
 /**
- * 以**完整当前版本（v5）文档**为输入的工作区。
+ * 以**完整 v7 文档**为输入的工作区。
  *
- * 模板装配（{@link TemplateWorkspaceDefinition}）走 `StructModelStore` 的
- * "最小模型 → 规范化文档"路径；板 / 墙的壳厚截面（`params.thickness`）不在
- * "毫米记号"覆写接口里。
- * 这些字段只能由一份完整文档表达，所以单独一条入口——**不是**绕开版本门：
- * 加载照样过 {@link normalizeOpenDocument}，校验照样由工作台 `open` 负责。
+ * 所有模板（门式刚架 / 悬臂梁 / 板 / 施工阶段 / 钢与混凝土刚架 / 网架）都直接
+ * 产出 v7：joints 是唯一几何来源，构件只存 `joints`、支座锚 `joint`。文档里
+ * 的壳厚截面（`params.thickness`）也由 `buildDocument` 直接写入，不经过
+ * "毫米记号"覆写以外的任何 v6 形状。
  *
  * `buildDocument` 每次调用新建一份：工作区切换 / 测试会在同一进程里多次装配，
  * 共享同一个文档对象（连同 guid）会让"两份文档"变成同一份。
  */
 export interface DocumentWorkspaceDefinition {
   readonly info: WorkspaceInfo
-  buildDocument(): ProjectDocumentV7
+  /**
+   * 装配一份 v7 文档。
+   *
+   * `sections` 只对仍支持"成员 id → 毫米记号"覆写的模板（门式刚架 / 悬臂梁）
+   * 有意义；其余模板忽略它。
+   */
+  buildDocument(sections?: Readonly<Record<string, string>>): ProjectDocumentV7
 }
 
-/** 一个演示工作区的定义：新建（v2 模板）、打开旧版（v1 原始文档）或完整文档。 */
-export type DemoWorkspaceDefinition =
-  | TemplateWorkspaceDefinition
-  | DocumentWorkspaceDefinition
+/** 一个演示工作区的定义。 */
+export type DemoWorkspaceDefinition = DocumentWorkspaceDefinition
 
 /** 材料定义固定 id：与构件 id（1–4）错开，文档用单一计数器发号。 */
 const MATERIAL_ID = 5
@@ -115,16 +112,6 @@ const CONCRETE_C30: MaterialDef = {
   alphaT: 1.0e-5,
 }
 
-/** 构件模板：截面用**毫米记号**（界面习惯），装配时换算成米的 SectionDef。 */
-interface MemberSpec {
-  readonly id: number
-  readonly kind: 'frame'
-  readonly name: string
-  /** 默认截面记号（毫米），可被 `build(sections)` 覆写。 */
-  readonly section: string
-  readonly points: readonly (readonly [number, number, number])[]
-}
-
 /** 截面记号 → 米制框架截面 `FrameSectionDef`；换算只在装配处发生一次。 */
 function sectionDefinition(id: number, notation: string): FrameSectionDef {
   const { b, h } = parseSection(notation)
@@ -136,20 +123,74 @@ function sectionDefinition(id: number, notation: string): FrameSectionDef {
   }
 }
 
+/** 模板文档的固定分析假定：演示模型都按"平截面、无刚性楼板"派生。 */
+function templateAnalysisConfig(): ProjectDocumentV7['analysisConfig'] {
+  return {
+    discretization: {},
+    assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+  }
+}
+
+/** 模板文档里由装配方决定、其余字段（guid / 版本 / 单位 / 分析假定）统一补齐。 */
+type TemplateDocumentFields = Pick<
+  ProjectDocumentV7,
+  | 'nextId'
+  | 'nextJointId'
+  | 'joints'
+  | 'members'
+  | 'frameSections'
+  | 'materials'
+  | 'supports'
+  | 'patterns'
+  | 'loadCases'
+  | 'loadCombinations'
+>
+
 /**
- * 把构件模板装配成带定义引用的 `StructModel`。
+ * 一份新模板文档的公共外壳（v7）。
+ *
+ * 每次调用都发新 guid：工作区切换 / 测试会在同一进程里多次装配，共享同一份
+ * 文档对象（连同 guid）会让"两份文档"变成同一份。
+ */
+function templateDocument(name: string, fields: TemplateDocumentFields): ProjectDocumentV7 {
+  return {
+    formatVersion: FORMAT_VERSION_V7,
+    guid: newGuid(),
+    name,
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    groups: [],
+    surfaceSections: [],
+    ...fields,
+    analysisConfig: templateAnalysisConfig(),
+  }
+}
+
+/** 一根框架构件的装配参数：几何只给 joint id，不重复写坐标。 */
+interface FrameSpec {
+  readonly id: number
+  readonly name: string
+  /** 默认截面记号（毫米），可被 `buildDocument(sections)` 覆写。 */
+  readonly section: string
+  /** `[i, j]` 两个 joint id（joint 表由调用方写）。 */
+  readonly joints: readonly [number, number]
+}
+
+/**
+ * 按构件模板生成 v7 构件与截面定义。
  *
  * 同一种截面记号在同一个工作区里只生成**一个** `SectionDef`——
  * 这正是引用化的意义：改一处定义，引用它的构件一起变。
  */
-function assemble(
-  name: string,
-  specs: readonly MemberSpec[],
+function frameMembers(
+  specs: readonly FrameSpec[],
   overrides: Readonly<Record<string, string>>,
-): StructModel {
+): { readonly members: readonly DocumentMemberV7[]; readonly frameSections: readonly FrameSectionDef[] } {
   const frameSections: FrameSectionDef[] = []
   const sectionIdByNotation = new Map<string, number>()
-  const members: StructMember[] = []
+  const members: DocumentMemberV7[] = []
 
   for (const spec of specs) {
     const notation = overrides[String(spec.id)] ?? spec.section
@@ -161,47 +202,19 @@ function assemble(
     }
     members.push({
       id: spec.id,
-      kind: spec.kind,
+      kind: 'frame',
       name: spec.name,
       sectionId,
       materialId: MATERIAL_ID,
-      points: spec.points,
+      joints: spec.joints,
     })
   }
 
-  return { name, members, frameSections, surfaceSections: [], materials: [CONCRETE_C30] }
-}
-
-/** 固接支座：锚在构件端点上，派生时落到共享结点（ADR-0017 §七）。 */
-function fixedSupport(id: number, member: number, end: 'i' | 'j'): Support {
-  return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
+  return { members, frameSections }
 }
 
 /**
- * 一个只含单条结点荷载的**荷载样式**。
- *
- * `components` 是**全局**坐标下的分量（N / N·m）——派生按 `fx/fy/fz/mx/my/mz`
- * → 自由度 `0..5` 映射，再乘工况引用时的系数。同一工况展开后
- * **一个物理节点只能声明一次**，所以演示也按"一节点一条"来写。
- */
-function nodalPattern(
-  id: number,
-  name: string,
-  kind: LoadPattern['kind'],
-  member: number,
-  end: 'i' | 'j',
-  components: NodalLoadComponents,
-): LoadPattern {
-  return {
-    id,
-    name,
-    kind,
-    loads: [{ kind: 'nodal', member, end, components }],
-  }
-}
-
-/**
- * 荷载工况 = 对样式的加权引用（v5：按**样式名**引用，自带分析类型）。
+ * 荷载工况 = 对样式的加权引用（按**样式名**引用，自带分析类型）。
  *
  * 演示的工况都是 `linear-static`；模态 / 时程等类型的对话框属于 P3。
  * `factor` 缺省 1（演示里显式写出来更清楚）。
@@ -214,69 +227,56 @@ function linearCase(
 }
 
 /** 门式刚架：跨中受竖向恒载，柱顶受水平风载。 */
-const PORTAL_FRAME: TemplateWorkspaceDefinition = {
+const PORTAL_FRAME: DocumentWorkspaceDefinition = {
   info: {
     id: 'portal-frame',
     name: '门式刚架',
     description: '6 m 跨、4 m 高；梁分两段以产生跨中节点',
   },
-  build(sections = {}) {
-    return {
-      ...assemble(
-        '门式刚架',
-        [
-          {
-            id: 1,
-            kind: 'frame',
-            name: 'C1',
-            section: '400x400',
-            points: [
-              [0, 0, 0],
-              [0, 0, 4],
-            ],
-          },
-          {
-            id: 2,
-            kind: 'frame',
-            name: 'B1',
-            section: '300x600',
-            points: [
-              [0, 0, 4],
-              [3, 0, 4],
-            ],
-          },
-          {
-            id: 3,
-            kind: 'frame',
-            name: 'B2',
-            section: '300x600',
-            points: [
-              [3, 0, 4],
-              [6, 0, 4],
-            ],
-          },
-          {
-            id: 4,
-            kind: 'frame',
-            name: 'C2',
-            section: '400x400',
-            points: [
-              [6, 0, 0],
-              [6, 0, 4],
-            ],
-          },
-        ],
-        sections,
-      ),
+  buildDocument(sections = {}) {
+    // joint 1–5：左柱脚、左柱顶、跨中、右柱顶、右柱脚。柱与梁共享端点，
+    // 所以 B1 的 i 端就是 C1 的 j 端（joint 2），不需要再按坐标合并一次。
+    const { members, frameSections } = frameMembers(
+      [
+        { id: 1, name: 'C1', section: '400x400', joints: [1, 2] },
+        { id: 2, name: 'B1', section: '300x600', joints: [2, 3] },
+        { id: 3, name: 'B2', section: '300x600', joints: [3, 4] },
+        { id: 4, name: 'C2', section: '400x400', joints: [5, 4] },
+      ],
+      sections,
+    )
+    return templateDocument('门式刚架', {
+      nextId: 12,
+      nextJointId: 6,
+      joints: [
+        { id: 1, coords: [0, 0, 0] },
+        { id: 2, coords: [0, 0, 4] },
+        { id: 3, coords: [3, 0, 4] },
+        { id: 4, coords: [6, 0, 4] },
+        { id: 5, coords: [6, 0, 0] },
+      ],
+      members,
+      frameSections,
+      materials: [CONCRETE_C30],
       supports: [
-        fixedSupport(SUPPORT_LEFT_ID, 1, 'i'),
-        fixedSupport(SUPPORT_RIGHT_ID, 4, 'i'),
+        { id: SUPPORT_LEFT_ID, joint: 1, preset: 'fixed' },
+        { id: SUPPORT_RIGHT_ID, joint: 5, preset: 'fixed' },
       ],
       patterns: [
-        // 跨中节点 = B1 的 j 端；60 kN 竖向向下。
-        nodalPattern(PATTERN_DEAD_ID, '恒载样式', 'dead', 2, 'j', { fz: -60_000 }),
-        // 左柱顶 = C1 的 j 端；30 kN 水平向 +X。
-        nodalPattern(PATTERN_WIND_ID, '风载样式', 'wind', 1, 'j', { fx: 30_000 }),
+        // 跨中节点 = B1 的 j 端（joint 3）；60 kN 竖向向下。
+        {
+          id: PATTERN_DEAD_ID,
+          name: '恒载样式',
+          kind: 'dead',
+          loads: [{ kind: 'nodal', joint: 3, components: { fz: -60_000 } }],
+        },
+        // 左柱顶 = C1 的 j 端（joint 2）；30 kN 水平向 +X。
+        {
+          id: PATTERN_WIND_ID,
+          name: '风载样式',
+          kind: 'wind',
+          loads: [{ kind: 'nodal', joint: 2, components: { fx: 30_000 } }],
+        },
       ],
       loadCases: [
         linearCase('恒载', [{ pattern: '恒载样式', factor: 1 }]),
@@ -286,42 +286,44 @@ const PORTAL_FRAME: TemplateWorkspaceDefinition = {
         // 门式刚架的基准组合：1.2 恒 + 1.4 风（界面验收按这个名字取结果）。
         { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
       ],
-    }
+    })
   },
 }
 
 /** 悬臂梁：一端固结，端部受竖向集中力。 */
-const CANTILEVER: TemplateWorkspaceDefinition = {
+const CANTILEVER: DocumentWorkspaceDefinition = {
   info: {
     id: 'cantilever',
     name: '悬臂梁',
     description: '6 m 悬臂，端部 20 kN；解析解 δ = PL³/3EI',
   },
-  build(sections = {}) {
-    return {
-      ...assemble(
-        '悬臂梁',
-        [
-          {
-            id: 1,
-            kind: 'frame',
-            name: 'B1',
-            section: '300x600',
-            points: [
-              [0, 0, 4],
-              [6, 0, 4],
-            ],
-          },
-        ],
-        sections,
-      ),
-      supports: [fixedSupport(SUPPORT_LEFT_ID, 1, 'i')],
+  buildDocument(sections = {}) {
+    const { members, frameSections } = frameMembers(
+      [{ id: 1, name: 'B1', section: '300x600', joints: [1, 2] }],
+      sections,
+    )
+    return templateDocument('悬臂梁', {
+      nextId: 11,
+      nextJointId: 3,
+      joints: [
+        { id: 1, coords: [0, 0, 4] },
+        { id: 2, coords: [6, 0, 4] },
+      ],
+      members,
+      frameSections,
+      materials: [CONCRETE_C30],
+      supports: [{ id: SUPPORT_LEFT_ID, joint: 1, preset: 'fixed' }],
       patterns: [
-        nodalPattern(PATTERN_DEAD_ID, '端部荷载样式', 'live', 1, 'j', { fz: -20_000 }),
+        {
+          id: PATTERN_DEAD_ID,
+          name: '端部荷载样式',
+          kind: 'live',
+          loads: [{ kind: 'nodal', joint: 2, components: { fz: -20_000 } }],
+        },
       ],
       loadCases: [linearCase('端部荷载', [{ pattern: '端部荷载样式', factor: 1 }])],
       loadCombinations: [],
-    }
+    })
   },
 }
 
@@ -1341,16 +1343,10 @@ export interface WorkspaceModel {
   /**
    * 可以交给工作台打开的 **v7 文档**（joints 一等实体）。
    *
-   * 由装配用的 `StructModelStore` 直接给出（它就是 v7 内部表示），不再做
-   * v6 投影；编辑、求解、会话撤销与 `/api/state.projectDocument` 用同一份。
+   * 编辑、求解、会话撤销与 `/api/state.projectDocument` 用同一份；装配不再
+   * 经过任何 v6 投影，也不再额外暴露一个 `StructModelStore` 句柄。
    */
   readonly document: ProjectDocumentV7
-  /**
-   * 来源版本（**当前装配恒为 undefined**）：装配出的工作区文档由仓库直接产出 v7，
-   * 不存在"从旧版本打开"这件事。字段保留只是响应形状位。
-   */
-  readonly migratedFrom?: 4 | 5
-  readonly store: StructModelStore
   readonly derived: DerivationResult
   /** 供界面显示用的 IR（`derived.model` 本身）。 */
   readonly analysis: AnalysisModel
@@ -1359,12 +1355,12 @@ export interface WorkspaceModel {
 /**
  * 按 id 装配一个工作区。
  *
- * **装配不做版本门**：模板与完整文档夹具都由各自的 `StructModelStore` 产出
- * **v7**（内部唯一真相），`StructModelStore.from` 就是打开入口；{@link normalizeOpenDocument}
+ * **装配不做版本门**：所有模板都直接 `buildDocument()` 产出 **v7**（joints 一等
+ * 实体），`StructModelStore.from` 只是严格打开 / 派生入口；{@link loadProjectDocument}
  * 那道版本门留给磁盘上的 v4 / v5 / v6 文件，装配路径不再把 v7 喂给它。
  *
- * `document` 字段就是仓库内部的 v7 文档（joints 一等实体）；编辑端点 / 求解 /
- * 会话撤销 / 显示路径读同一份，不再为任何消费者做 v6 投影。
+ * `document` 字段就是仓库内部的 v7 文档；编辑端点 / 求解 / 会话撤销 / 显示
+ * 路径读同一份，不再为任何消费者做 v6 投影。
  *
  * 支座、荷载与组合都来自**文档 + 派生规则**：这里不再有第二份"边界条件"
  * 需要和文档手工同步，`analysis` 就是 `derived.model` 本身。
@@ -1377,12 +1373,7 @@ export function buildWorkspace(
   const definition = DEFINITIONS.find((d) => d.info.id === workspaceId)
   if (!definition) throw new Error(`未知工作区：${workspaceId}`)
 
-  const source =
-    'buildDocument' in definition
-      ? // 完整文档夹具（施工阶段 / 壳厚截面）：文档自己就是权威，不套模板覆写。
-        definition.buildDocument()
-      : // 新建工作区：模板先装配成仓库（v7），再按严格入口打开。
-        new StructModelStore(definition.build(sections)).documentV7()
+  const source = definition.buildDocument(sections)
 
   // `from` 是严格打开入口（与工作台内部同一套校验），显示用的 IR 也从这份文档派生，
   // 保证"界面看到的节点"与"工作台要算的文档"是同一份。
@@ -1391,9 +1382,7 @@ export function buildWorkspace(
 
   return {
     info: definition.info,
-    // v7 由装配仓库直接给出（内部唯一真相），不再跑一次 v6 坐标合并。
     document: store.documentV7(),
-    store,
     derived,
     analysis: derived.model,
   }
