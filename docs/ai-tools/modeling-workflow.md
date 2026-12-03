@@ -12,7 +12,7 @@
 
 - **先判断规模**：`struct.get_document_sample` 给计数、前 N 个样本与字段特征；`struct.get_document_stats` 给分组/范围/异常。大文档不要一上来 `struct.get_document`：超过 **500 构件或 1000 条荷载**会被拒绝。
 - 定位具体对象用 `struct.query_document`：`collection` + `where`（kind/sectionId/materialId/patternId…）+ `sortBy`/`order` + 分页；只回一页与总数。让用户给出“按什么特征/分组看”，不要用循环翻页把整份文档拉进上下文。
-- 小文档才用 `struct.get_document`：构件 id/kind/sectionId/materialId/points、荷载样式、工况与组合清单、各类计数；`kind` 只看一类，需要节点/支座/荷载汇总时用 `include`。
+- 小文档才用 `struct.get_document`：构件 id/kind/sectionId/materialId/points（显示坐标）、荷载样式、工况与组合清单、各类计数；`kind` 只看一类，需要节点/支座/荷载汇总时用 `include`。构件的 **joint id** 用 `struct.get_member` 的 `joints` 取。
 - 不要凭“用户说有一根 3 号梁”直接写；以真实 id 与坐标为唯一依据。
 
 ## 2. 校验文档（`struct.validate`）
@@ -33,14 +33,14 @@
 ## 4. 几何（AI 可写，但能力有限）
 
 - `struct.add_member` **只支持新建 frame（两点框架构件）**；面、体块、连接、刚性连接要用工作台或导入。
-- 端点会按 1e-6 m 容差对齐到已有节点；落点上的孤立节点在同一步被取代。
-- 先想清楚“节点是坐标簇”：同一坐标上的柱顶/梁端会共享节点；移动一个节点会带走所有引用。
+- 新建时给 `points` 两个端点即可：服务端按 1e-6 m 容差复用 / 新建 **joint**，落库是 joint 身份（响应带 `joints`）。之后的改几何只能按 joint id，不再接受 `points` 补丁。
+- 同一坐标上的柱顶/梁端会复用同一个 joint；移动 / 删除一个 joint 会带走所有引用。构件的 joint id 用 `struct.get_member` 的 `joints` 查，节点清单用 `struct.list_joints` 看坐标与引用。
 - 新建一根构件 = 一步撤销；批量新建请一次一条命令，不要留下半成品。
 
 ## 5. 支座（AI 可写）
 
-- 支座锚在 **joint id**：`struct.add_support` / `struct.update_support` / `struct.delete_support`；一次一条、一步撤销。先 `struct.list_joints` 查节点 id，再用 `struct.get_document` 的 `include:['supports']` 核对现有支座。
-- 读不到某个节点的支座，不等于“没约束”：模型级支座可能锚在另一根共享同坐标的构件端上。
+- 支座锚在 **joint id**：`struct.add_support` / `struct.update_support` / `struct.delete_support`；一次一条、一步撤销。joint id 用 `struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回值取，再用 `struct.get_document` 的 `include:['supports']` 核对现有支座。
+- 读不到某个节点的支座，不等于“没约束”：模型级支座可能锚在另一根共享同一个 joint 的构件端上。
 - Link / 刚性连接同理：`struct.add_link` / `update_link` / `delete_link`、`struct.add_rigid_link` / `update_rigid_link` / `delete_rigid_link`；细节见 `supports-links-rigidlinks`。
 
 ## 6. 荷载样式（AI 可写）

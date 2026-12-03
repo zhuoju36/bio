@@ -6,6 +6,11 @@
 
 这里只保留**与当前代码一致**的验收截图。
 
+> **2026-12-04 v7 joints 硬切**：现行文档模型是 v7（`joints` 一等实体，ADR-0056）。
+> 本目录里 `p*-acceptance.md` 与脚本若仍出现 `points/corners/vertices`、`nodeRefs`、
+> `isolatedNodes`、`member-end`，属于**该验收编写时的历史口径**；按 v6 形状断言的
+> 脚本由另一分支统一迁移（任务书口径 49 个），本分支不改脚本。
+
 > **2026-11-26 术语 P3 迁移后（ADR-0028）**：`MemberKind` 只剩
 > `frame/surface/solid`，模型级 `segmentsPerMember` 已删除，文档只写 v5（读 v4|v5）。
 > 本目录的脚本分两类：

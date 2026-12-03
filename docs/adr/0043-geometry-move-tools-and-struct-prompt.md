@@ -1,6 +1,9 @@
 # ADR-0043 几何移动命令、写工具参数校验与结构专业提示词
 
 - 状态：**accepted（P7.5 范围，2026-11-27）**
+- 后续：**节点 / 构件几何形状已被 [ADR-0056](0056-struct-document-v7-joints-first.md) 取代**
+  （v7 起文档有 joint 实体，编辑按 joint id；本 ADR 里的 `points/corners/vertices`、
+  `isolatedNodes` 与 `member-end` 描述是 v6 口径，保留为当时的决策记录）
 - 关联：ADR-0016（LLM 是一等调用方）、ADR-0017（三层数据 / inputHash 过期）、
   ADR-0019（术语：节点 joint vs 结点 node）、ADR-0035（通用编组）、
   ADR-0036（施工阶段只激活构件）、ADR-0039（AI 会话运行时与角色）

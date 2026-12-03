@@ -1,5 +1,10 @@
 # 建筑方案 profile（arch-scheme）AI 提示词快照
 
+> **历史快照（2026-11-29，v6 口径）**：文中提示词正文里的 `points/corners/vertices`、
+> `isolatedNodes`、`positions` 是当时的文档模型；v7 起以 `joints` / `jointIds` 为准
+> （ADR-0056）。快照保留原样，不代表现行提示词；现行提示词以
+> `packages/bio-plugin-ai/client/prompts/*.js` 为准。
+
 > 快照时间：2026-11-29；对应 main `c02c560d` 之后的工作树。
 > 来源：`packages/bio-plugin-ai/client/agent.js`（DEFAULT_SYSTEM_PROMPT）、
 > `packages/bio-plugin-ai/client/prompts/struct-domain.js`（STRUCT_DOMAIN_PROMPT / buildDynamicContext）、

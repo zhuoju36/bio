@@ -16,7 +16,7 @@
 | 组合截面（CFST/SRC） | 🔨 | T15 | `SectionDef.parts` + 换算截面 |
 | 框架单元 | ✅ | `femrs` frame3d | Timoshenko 默认 |
 | 桁架/索单元 | ⚠️ | `femrs` truss | 内核有，BiO 未接 |
-| 壳单元（板/墙） | ✅ | `femrs` shell4 / shell4-corotational | 板/墙→shell4 已接通（`corners` 四角点 + `params.thickness`）；几何非线性分析（`nonlinear-static` / `arc-length`）下自动派生为共旋 MITC4 壳；quad4/tri3 未接 |
+| 壳单元（板/墙） | ✅ | `femrs` shell4 / shell4-corotational | 板/墙→shell4 已接通（`joints` 3 / 4 个节点 + `params.thickness`，v7）；几何非线性分析（`nonlinear-static` / `arc-length`）下自动派生为共旋 MITC4 壳；quad4/tri3 未接 |
 | 实体单元 | ⚠️ | `femrs` hex8/tet4 | 内核有，BiO 未接 |
 | 支座：固定/铰/滚动 | ✅ | `SUPPORT_PRESET_FIXED` | |
 | 支座：弹簧 | ✅ | 文档 `Support.springs` → IR → `addSpring`；**线性 / 模态 / 屈曲 / 时程 / P-Δ / 非线性静力 / 弧长法**的装配都包含节点弹簧，反力含 `springForces`（弧长法取末态 `finalSpringForces`）；同自由度约束+弹簧在打开文档时即报错 |
