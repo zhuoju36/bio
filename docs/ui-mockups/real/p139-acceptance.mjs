@@ -26,7 +26,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { v6BaseOf, v7FromV6 } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -137,37 +136,31 @@ const stateDocument = async () => (await api('api/struct/state')).body
  * 一次 SSE 往返内到达，不会因为 30 s 求解让 toast 断言因超时假红。
  */
 function buildBeamFixture(base) {
-  // 按 v6 形状改夹具，再走产品迁移生成 v7（写接口只收 v7）。
-  const documentFixture = v6BaseOf(base)
+  // base 是 `/api/state.projectDocument`（v7）：直接写 joints / joint 锚点。
+  const documentFixture = structuredClone(base)
   const beam = documentFixture.members.find((member) => member.id === 2) ?? documentFixture.members[0]
   documentFixture.name = 'P139 顶部 toast 验收'
   documentFixture.nextId = 500
+  documentFixture.nextJointId = 3
+  documentFixture.joints = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [6, 0, 0] },
+  ]
   documentFixture.members = [
     {
-      ...beam,
       id: 1,
+      kind: 'frame',
       name: 'SS1',
-      points: [
-        [0, 0, 0],
-        [6, 0, 0],
-      ],
+      sectionId: beam?.sectionId,
+      materialId: beam?.materialId,
+      joints: [1, 2],
       groupIds: [],
     },
   ]
   documentFixture.groups = []
   documentFixture.supports = [
-    {
-      id: 1,
-      target: { kind: 'member-end', member: 1, end: 'i' },
-      preset: 'custom',
-      fixed: 0b001111,
-    },
-    {
-      id: 2,
-      target: { kind: 'member-end', member: 1, end: 'j' },
-      preset: 'custom',
-      fixed: 0b001111,
-    },
+    { id: 1, joint: 1, preset: 'custom', fixed: 0b001111 },
+    { id: 2, joint: 2, preset: 'custom', fixed: 0b001111 },
   ]
   documentFixture.patterns = [
     {
@@ -186,8 +179,7 @@ function buildBeamFixture(base) {
     },
   ]
   documentFixture.loadCombinations = []
-  documentFixture.isolatedNodes = undefined
-  return v7FromV6(documentFixture)
+  return documentFixture
 }
 
 /* ─────────────────────────── 浏览器辅助 ─────────────────────────── */

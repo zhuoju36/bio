@@ -25,7 +25,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -88,8 +87,24 @@ const getJson = (path) => requestJson(path, { headers: { accept: 'application/js
 
 async function stateDocument() {
   const state = await getJson('/api/struct/state')
-  // 断言仍按 v6 几何读面构件角点 / 锚点：只在脚本边界投影，不写回文档。
-  return withV6Geometry(state.json?.projectDocument ?? state.json?.document ?? null)
+  const document = state.json?.projectDocument ?? state.json?.document ?? null
+  if (document === null || typeof document !== 'object' || !Array.isArray(document.joints)) {
+    return document
+  }
+  // `/api/struct/state.document` 是 v7：角点 / 锚点从 `joints` 读，不经过迁移投影。
+  const coords = new Map(document.joints.map((joint) => [joint.id, joint.coords]))
+  const memberCoords = (member) =>
+    (member?.joints ?? []).map((id) => coords.get(id)).filter((point) => Array.isArray(point))
+  return {
+    ...document,
+    members: (document.members ?? []).map((member) => {
+      const corners = memberCoords(member)
+      // v6 的面构件 `points` 是两个锚点：corners[0] 与 corners[2]。
+      const points =
+        member?.kind === 'surface' ? [corners[0], corners[2]].filter(Boolean) : corners
+      return { ...member, corners, points }
+    }),
+  }
 }
 async function surfaces() {
   const document = await stateDocument()

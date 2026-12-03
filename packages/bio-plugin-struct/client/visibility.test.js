@@ -133,9 +133,13 @@ test('store.setHiddenMembers：写集合、只认正整数、没变不 emit', ()
 
 test('隐藏集合不是文档状态：不进 document、不写 localStorage', () => {
   resetStore()
-  store.document = { formatVersion: 5, members: [{ id: 1 }, { id: 2 }] }
+  store.document = { formatVersion: 7, joints: [], members: [{ id: 1 }, { id: 2 }] }
   store.setHiddenMembers([1])
-  assert.deepEqual(store.document, { formatVersion: 5, members: [{ id: 1 }, { id: 2 }] })
+  assert.deepEqual(store.document, {
+    formatVersion: 7,
+    joints: [],
+    members: [{ id: 1 }, { id: 2 }],
+  })
   assert.equal(JSON.stringify(store.document).includes('hiddenMemberIds'), false)
   // 隐藏集合只挂在视图状态上（`store` 的字段），不属于文档；显示偏好持久化
   // 只写显示开关，刷新页面即恢复全部可见。

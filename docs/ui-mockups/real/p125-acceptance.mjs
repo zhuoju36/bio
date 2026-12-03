@@ -25,7 +25,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -211,8 +210,14 @@ async function applyProposal(page) {
 const stateDocument = async () => (await api('api/struct/state')).body
 
 function membersOf(state) {
-  // `/api/struct/state.document` 是 v7；断言仍按 v6 的 points 读几何。
-  return withV6Geometry(state?.document)?.members ?? []
+  // `/api/struct/state.document` 是 v7：坐标从 `joints` 读，不经过迁移投影。
+  const document = state?.document
+  if (document === undefined || document === null) return []
+  const coords = new Map((document.joints ?? []).map((joint) => [joint.id, joint.coords]))
+  return (document.members ?? []).map((member) => ({
+    ...member,
+    points: (member.joints ?? []).map((id) => coords.get(id)),
+  }))
 }
 
 function zPlus(member, delta) {

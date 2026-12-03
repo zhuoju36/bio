@@ -28,7 +28,6 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
-import { withV6Geometry } from './v7-compat.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -538,54 +537,64 @@ try {
   await waitUntil(async () => (await dxfRoot.count()) === 0, '导入后对话框关闭', 30000)
   await wait(1500)
   const afterApply = await api(`api/state?workspace=${WORKSPACE}`)
-  // 断言按 v6 几何/连接读；写接口仍用下面的 raw v7 文档。
-  const afterApplyRaw = afterApply.body?.projectDocument
-  const afterApplyDocument = withV6Geometry(afterApplyRaw)
-  expect(
-    afterApplyDocument?.members?.length === 30,
-    '浏览器确认导入后：4 + 26 = 30 构件',
-    String(afterApplyDocument?.members?.length),
+  // `/api/state.projectDocument` 是 v7：几何从 `joints` 读，连接是 `kind:'link'` 构件。
+  const afterApplyDocument = afterApply.body?.projectDocument
+  const afterApplyCoords = new Map(
+    (afterApplyDocument?.joints ?? []).map((joint) => [joint.id, joint.coords]),
   )
-  expect((afterApplyDocument?.links ?? []).length === 1, '浏览器确认导入后：1 条连接')
-  const imported = afterApplyDocument.members.filter((member) => member.id > 4)
+  const pointsOfMember = (member) => (member?.joints ?? []).map((id) => afterApplyCoords.get(id))
+  const afterApplyMembers = afterApplyDocument?.members ?? []
+  expect(
+    afterApplyMembers.length === 31,
+    '浏览器确认导入后：4 + 26 + 1 连接 = 31 构件',
+    String(afterApplyMembers.length),
+  )
+  const afterApplyLinks = afterApplyMembers.filter((member) => member.kind === 'link')
+  expect(afterApplyLinks.length === 1, '浏览器确认导入后：1 条连接')
+  const imported = afterApplyMembers.filter((member) => member.kind === 'frame' && member.id > 4)
   expect(imported.length === 26, '新增构件 id 连续分配（26 根）', String(imported.length))
   const beamF1 = imported.find((member) => member.name === 'BEAM-F1')
+  const beamF1Points = pointsOfMember(beamF1)
   expect(
     beamF1 !== undefined &&
-      Math.abs(beamF1.points[0][0] - 20) < 1e-6 &&
-      Math.abs(beamF1.points[0][1] - 0) < 1e-6 &&
-      Math.abs(beamF1.points[0][2] - 0) < 1e-6 &&
-      Math.abs(beamF1.points[1][0] - 23) < 1e-6,
+      Math.abs(beamF1Points[0][0] - 20) < 1e-6 &&
+      Math.abs(beamF1Points[0][1] - 0) < 1e-6 &&
+      Math.abs(beamF1Points[0][2] - 0) < 1e-6 &&
+      Math.abs(beamF1Points[1][0] - 23) < 1e-6,
     '坐标精确到 1e-6 m：BEAM-F1 = (20,0,0)-(23,0,0)',
-    JSON.stringify(beamF1?.points),
+    JSON.stringify(beamF1Points),
   )
   const circleFirst = imported.find((member) => member.name === 'CIRCLE-F1')
+  const circlePoints = pointsOfMember(circleFirst)
   expect(
     circleFirst !== undefined &&
-      Math.abs(circleFirst.points[0][0] - 25.5) < 1e-6 &&
-      Math.abs(circleFirst.points[1][0] - (25 + 0.5 * Math.cos(Math.PI / 8))) < 1e-6 &&
-      Math.abs(circleFirst.points[1][1] - (2 + 0.5 * Math.sin(Math.PI / 8))) < 1e-6,
+      Math.abs(circlePoints[0][0] - 25.5) < 1e-6 &&
+      Math.abs(circlePoints[1][0] - (25 + 0.5 * Math.cos(Math.PI / 8))) < 1e-6 &&
+      Math.abs(circlePoints[1][1] - (2 + 0.5 * Math.sin(Math.PI / 8))) < 1e-6,
     '圆弧离散坐标精确到 1e-6 m（CIRCLE-F1 首段）',
-    JSON.stringify(circleFirst?.points),
+    JSON.stringify(circlePoints),
   )
   const polyFirst = imported.find((member) => member.name === 'POLY-F1')
   const polyClosing = imported.find((member) => member.name === 'POLY-F4')
+  const polyFirstPoints = pointsOfMember(polyFirst)
+  const polyClosingPoints = pointsOfMember(polyClosing)
   expect(
     polyFirst !== undefined &&
-      Math.abs(polyFirst.points[0][0] - 27) < 1e-6 &&
+      Math.abs(polyFirstPoints[0][0] - 27) < 1e-6 &&
       polyClosing !== undefined &&
-      Math.abs(polyClosing.points[1][0] - 27) < 1e-6 &&
-      Math.abs(polyClosing.points[1][1] - 0) < 1e-6,
+      Math.abs(polyClosingPoints[1][0] - 27) < 1e-6 &&
+      Math.abs(polyClosingPoints[1][1] - 0) < 1e-6,
     '闭合多段线含闭合段（POLY-F1 起点 = POLY-F4 终点）',
-    JSON.stringify(polyClosing?.points),
+    JSON.stringify(polyClosingPoints),
   )
-  const importedLink = (afterApplyDocument.links ?? [])[0]
+  const importedLink = afterApplyLinks[0]
+  const importedLinkPositions = (importedLink?.joints ?? []).map((id) => afterApplyCoords.get(id))
   expect(
     importedLink !== undefined &&
-      Math.abs(importedLink.positions[1][1] - 0) < 1e-6 &&
+      Math.abs(importedLinkPositions[1][1] - 0) < 1e-6 &&
       importedLink.stiffness[5] === 1e6,
     '连接按图层规则写入（F–E，k6 = 1e6 N·m/rad）',
-    JSON.stringify(importedLink),
+    JSON.stringify({ positions: importedLinkPositions, stiffness: importedLink?.stiffness }),
   )
   expect(
     imported.every((member) => member.sectionId === sectionId && member.materialId === materialId),
@@ -596,8 +605,8 @@ try {
   // 那会让"一次撤销"无法验证——顺序因此是"先看树/表、再撤销、最后 reload 截图"）。
   try {
     await waitUntil(
-      async () => /框架\s*31/.test(await page.locator('.bio-model-tree').first().textContent()),
-      '模型树构件组显示 31（v7 连接并入 members）',
+      async () => /框架\s*30/.test(await page.locator('.bio-model-tree').first().textContent()),
+      '模型树构件组显示 30 根框架（4 + 26 导入）',
       60000,
     )
   } catch (error) {
@@ -606,7 +615,7 @@ try {
     throw error
   }
   const treeText = await page.locator('.bio-model-tree').first().textContent()
-  expect(/框架\s*31/.test(treeText), '模型树构件组显示 30 根框架')
+  expect(/框架\s*30/.test(treeText), '模型树构件组显示 30 根框架')
   // 树是虚拟列表（DOM 只渲染可见行）：折叠上方各组，让构件行进入可视区。
   // P336 起展开态用 aria-expanded（箭头符号改成 +/−），不再按文本前缀判断。
   const isExpanded = async (header) => (await header.getAttribute('aria-expanded')) === 'true'
@@ -647,11 +656,12 @@ try {
   expect(undo.body?.members === 4, '撤销后成员数回到 4（导入前）', String(undo.body?.members))
   expect(undo.body?.label === '导入 DXF', '撤销标签是「导入 DXF」', String(undo.body?.label))
   const afterUndo = await api(`api/state?workspace=${WORKSPACE}`)
+  const afterUndoMembers = afterUndo.body?.projectDocument?.members ?? []
   expect(
-    afterUndo.body?.projectDocument?.members?.length === 4 &&
-      (afterUndo.body?.projectDocument?.links ?? []).length === 0,
+    afterUndoMembers.length === 4 &&
+      afterUndoMembers.filter((member) => member.kind === 'link').length === 0,
     '一次撤销把 26 构件 + 1 连接全部回退（连接键消失）',
-    `${afterUndo.body?.projectDocument?.members?.length}/${(afterUndo.body?.projectDocument?.links ?? []).length}`,
+    `${afterUndoMembers.length}/${afterUndoMembers.filter((member) => member.kind === 'link').length}`,
   )
   await reloadPage(page)
   await waitUntil(
@@ -682,17 +692,21 @@ try {
     String(applyB.body?.report?.skippedTotal),
   )
   const stateB = await api(`api/state?workspace=${WORKSPACE}`)
-  const documentBRaw = stateB.body.projectDocument
-  const documentB = withV6Geometry(documentBRaw)
-  expect(documentB.members.length === 10 && (documentB.links ?? []).length === 1, '第二次导入后 10 构件 + 1 连接')
-  const memberByName = (name) => documentB.members.find((member) => member.name === name)
+  const documentB = stateB.body.projectDocument
+  const documentBMembers = documentB.members ?? []
+  expect(
+    documentBMembers.length === 11 &&
+      documentBMembers.filter((member) => member.kind === 'link').length === 1,
+    '第二次导入后 10 构件 + 1 连接（v7 连接并入 members）',
+  )
+  const memberByName = (name) => documentBMembers.find((member) => member.name === name)
   const beamA = memberByName('BEAM-F1')
   const beamB = memberByName('BEAM-F2')
   const beamTop = memberByName('BEAM-F3')
   expect(beamA !== undefined && beamB !== undefined && beamTop !== undefined, '第二次导入的构件按名字可定位')
 
   // v7 支座锚 joint（旧的 /api/struct/restraints 已 404）。
-  const rawMemberByName = (name) => documentBRaw.members.find((member) => member.name === name)
+  const rawMemberByName = (name) => documentBMembers.find((member) => member.name === name)
   const jointAt = (name, end) => {
     const member = rawMemberByName(name)
     if (member === undefined) return undefined
