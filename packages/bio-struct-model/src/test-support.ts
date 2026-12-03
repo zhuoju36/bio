@@ -10,7 +10,7 @@
  *  - 断言读 `store.documentV7()` / `store.memberV7()`。
  *
  * 这些助手只被 `*.test.ts` import；不是产品 API，也不导出到包主出口。
- * 它们不恢复 `snapshot()`，也不做整份 v6 → v7 编辑换算。
+ * 它们不恢复 `snapshot()`（该 API 已删除），也不做整份 v6 → v7 编辑换算。
  */
 import type {
   DocumentLink,
