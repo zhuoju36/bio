@@ -4567,6 +4567,26 @@ export interface OpenResult {
 }
 
 /**
+ * 进程级的修订号发号器。
+ *
+ * 为什么不是每个仓库从 0 开始：读路径的派生缓存以 `(工作区, revision)` 为键
+ * （见 `examples/bio-demo-web/src/derivation-cache.ts`）。**打开 / 撤销 / 重做 /
+ * 切换工作区都是"新建一个仓库"**（`StructModelStore.open` 换 store），若每个
+ * 仓库的 revision 都从 1 数起，另一份文档在同一个工作区里会拿到相同的键，
+ * 缓存就会把旧 IR 当成新文档的答案——这正是必须避免的静默错误。
+ *
+ * 进程级发号器让任何两个仓库实例的 revision 都不可能相同：同一进程里
+ * `revision` 就是"这份文档状态"的全局唯一版本号，跨仓库也不会撞键。
+ */
+let revisionSequence = 0
+
+/** 下一个全局唯一的修订号（只增不减）。 */
+function nextRevision(): number {
+  revisionSequence += 1
+  return revisionSequence
+}
+
+/**
  * 结构模型仓库。
  *
  * 持有三样东西：
@@ -4598,6 +4618,16 @@ export class StructModelStore {
 
   #doc: ProjectDocument
   #derived: DerivationResult | undefined
+  /**
+   * 文档状态的单调修订号（见文件头的 {@link nextRevision} 与
+   * {@link StructModelStore.revision}）。
+   *
+   * 只在**文档真的可能变**的地方换号（从进程级发号器取）：
+   * 命令执行、撤销、重做、事务提交；新建仓库时也取一个新号。
+   * 用发号器而不是仓库内 `+1`，是为了让"另一个仓库编辑后的号"与
+   * "新仓库的初始号"也绝不会相同——否则撤销/打开另一份文档会撞上旧缓存键。
+   */
+  #revision = nextRevision()
   /**
    * 正在收集的事务子命令；`undefined` 表示当前不在事务里。
    *
@@ -4639,6 +4669,28 @@ export class StructModelStore {
     } catch {
       // 失败原因保留给显式调用 `derive()` 时的同一条错误；不要在构造器里吞掉提示。
     }
+  }
+
+  /**
+   * 文档状态的**单调修订号**。
+   *
+   * 语义：同一个仓库实例内，只要这个数没变，说明**文档一个字节都没变**；
+   * 变了一次，就说明文档可能变了。它同时是**进程内全局唯一**的文档状态身份
+   * （两个仓库不会拿到同一个号）。读路径的派生缓存以它为键
+   * （见 `examples/bio-demo-web/src/derivation-cache.ts`），因此它必须在
+   * 每一个改变文档的入口 +1：
+   *
+   *  - 命令执行（普通编辑）：+1；
+   *  - 撤销 / 重做：各 +1（撤销本身也是对"当前文档状态"的修改）；
+   *  - 事务提交：整批只 +1（一次用户动作 = 一次文档版本）；
+   *  - 打开 / 替换文档：新仓库从进程级发号器取号，绝不会与旧仓库相同。
+   *
+   * 为什么不复用依赖图 / `derived` 的失效标记：那两者回答的是"哪部分要重算"，
+   * 而缓存键需要的是"这份文档状态的身份"，两者粒度不同（改一根梁与整份替换
+   * 都可能只让 `result` 失效，但文档版本显然不同）。
+   */
+  get revision(): number {
+    return this.#revision
   }
 
   /**
@@ -4815,6 +4867,9 @@ export class StructModelStore {
 
     if (parts.length === 0) return
     this.commands.run(appliedCommand(label, parts))
+    // 整批只换一次号：事务是"一次用户动作"，读路径的缓存不能因为内部拆成
+    // N 条子命令就认为文档换了 N 个版本（否则一次批量编辑会让派生结果反复失效）。
+    this.#revision = nextRevision()
   }
 
   /**
@@ -4826,6 +4881,8 @@ export class StructModelStore {
   #runCommand(entry: CommandEntry): void {
     if (this.#batch === undefined) {
       this.commands.run(entry)
+      // 命令已执行并入栈：文档状态换了，读路径的派生缓存必须知道。
+      this.#revision = nextRevision()
       return
     }
     entry.execute()
@@ -8868,7 +8925,10 @@ export class StructModelStore {
           '请等事务结束后再撤销。',
       )
     }
-    return this.commands.undo()
+    if (!this.commands.undo()) return false
+    // 撤销改的是"当前文档"，也是新版本：缓存不能把撤销前的 IR 继续当成答案。
+    this.#revision = nextRevision()
+    return true
   }
 
   /** 重做最近一次被撤销的操作。 */
@@ -8879,7 +8939,9 @@ export class StructModelStore {
           '请等事务结束后再重做。',
       )
     }
-    return this.commands.redo()
+    if (!this.commands.redo()) return false
+    this.#revision = nextRevision()
+    return true
   }
 
   /** 用新构件替换同 id 构件（保持数组顺序，便于快照 diff）。 */
