@@ -61,6 +61,10 @@ function createStore(initial = {}) {
     showSupports: false,
     showGrid: true,
     showNodes: true,
+    showNodeLocalAxes: false,
+    showFrameLocalAxes: false,
+    showSurfaceLocalAxes: false,
+    showSolidLocalAxes: false,
     colorMode: 'default',
     colorByGroup: false,
     // 隐藏集合相关：选中集合 + 瞬态隐藏集合（命令的唯一写入口是 setHiddenMembers）
@@ -96,6 +100,18 @@ function createStore(initial = {}) {
     get showNodes() {
       return values.showNodes
     },
+    get showNodeLocalAxes() {
+      return values.showNodeLocalAxes
+    },
+    get showFrameLocalAxes() {
+      return values.showFrameLocalAxes
+    },
+    get showSurfaceLocalAxes() {
+      return values.showSurfaceLocalAxes
+    },
+    get showSolidLocalAxes() {
+      return values.showSolidLocalAxes
+    },
     get colorMode() {
       return values.colorMode
     },
@@ -129,6 +145,10 @@ function createStore(initial = {}) {
     setShowNodes(value) {
       calls.push(`setShowNodes:${String(value)}`)
       values.showNodes = Boolean(value)
+    },
+    setShowLocalAxes(category, value) {
+      calls.push(`setShowLocalAxes:${String(category)}:${String(value)}`)
+      values[`show${category[0].toUpperCase()}${category.slice(1)}LocalAxes`] = Boolean(value)
     },
     setColorMode(mode) {
       calls.push(`setColorMode:${String(mode)}`)
@@ -308,9 +328,13 @@ const EXPECTED = [
   // P313 新「点显示」「框架显示」组，排在「面显示」之前。
   ['struct.view.points.show', 'points', 40],
   ['struct.view.points.hide', 'points', 41],
+  // P361：节点局部轴（点显示组末尾）。
+  ['struct.view.localAxes.node', 'points', 42],
   ['struct.view.frame.wire', 'frame', 42],
   ['struct.view.frame.solid', 'frame', 43],
   ['struct.view.frame.hidden', 'frame', 44],
+  // P361：框架局部轴（框架显示组末尾）。
+  ['struct.view.localAxes.frame', 'frame', 45],
   ['struct.view.perspective', 'view', 30],
   ['struct.view.elevation', 'view', 31],
   ['struct.view.plan', 'view', 32],
@@ -322,9 +346,13 @@ const EXPECTED = [
   ['struct.view.surface.filled', 'surface', 51],
   ['struct.view.surface.solid', 'surface', 52],
   ['struct.view.surface.hidden', 'surface', 53],
+  // P361：面局部轴（面显示组末尾）。
+  ['struct.view.localAxes.surface', 'surface', 54],
   // 体块显示（P315）：显示 / 隐藏体块与其结果。
   ['struct.view.solid.show', 'solid', 60],
   ['struct.view.solid.hidden', 'solid', 61],
+  // P361：体块局部轴（体块显示组末尾）。
+  ['struct.view.localAxes.solid', 'solid', 62],
 ]
 
 /** 大按钮（P304「还原视图」）：56×70，不参与"全是 small"的断言。 */
@@ -337,10 +365,10 @@ const ACTION_COMMAND_IDS = new Set([
   'struct.view.show-all',
 ])
 
-test('26 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
+test('30 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
   const { commands } = build()
   const viewCommands = commands.filter((command) => command.tab === 'view')
-  assert.equal(viewCommands.length, 26)
+  assert.equal(viewCommands.length, 30)
   assert.deepEqual(
     viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -784,9 +812,43 @@ test('createViewCommands：缺 store / 视口直接给出可操作错误（装�
   assert.throws(() => createViewCommands({ store: createStore() }), /viewportCommands/)
 })
 
+test('局部轴（P361）：四个开关独立、勾选态现读 store、回执写名词', () => {
+  const { store, commands, reports } = build()
+  const cases = [
+    ['node', 'struct.view.localAxes.node', 'showNodeLocalAxes', '节点局部轴'],
+    ['frame', 'struct.view.localAxes.frame', 'showFrameLocalAxes', '框架局部轴'],
+    ['surface', 'struct.view.localAxes.surface', 'showSurfaceLocalAxes', '面局部轴'],
+    ['solid', 'struct.view.localAxes.solid', 'showSolidLocalAxes', '体块局部轴'],
+  ]
+  for (const [category, id, field, noun] of cases) {
+    const command = byId(commands, id)
+    assert.equal(command.group, category === 'node' ? 'points' : category === 'frame' ? 'frame' : category === 'surface' ? SURFACE_GROUP : 'solid')
+    assert.equal(checkedOf(command), false, `${id} 默认关`)
+    assert.match(titleOf(command), /显示.*局部轴/)
+    assert.ok(String(command.hint).includes('u/v/w'), `${id} 的 tooltip 写明 u/v/w`)
+    assert.equal(command.run(), `已显示${noun}`)
+    assert.equal(store[field], true, `${id} 打开自己的字段`)
+    assert.equal(checkedOf(command), true, '勾选态现读 store')
+    // 其它三个开关不能被连带打开。
+    for (const [otherCategory, , otherField] of cases) {
+      if (otherField !== field) assert.equal(store[otherField], false, `${category} 不影响 ${otherCategory}`)
+    }
+    assert.equal(command.run(), `已隐藏${noun}`)
+    assert.equal(store[field], false)
+  }
+  assert.equal(reports.length, 8)
+  // 旧 store 替身没有 setShowLocalAxes 时也不抛（可选调用）。
+  const legacy = createViewCommands({
+    store: { displayMode: 'wire', showLoads: false },
+    viewport: createViewport(),
+    report: () => {},
+  })
+  assert.equal(byId(legacy, 'struct.view.localAxes.node').run(), '已显示节点局部轴')
+})
+
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 29 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 33 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -796,11 +858,11 @@ test('注册器：首次 sync 注册 29 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 29)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 29)
+  assert.equal(api.registered.size, 33)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 33)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 29, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 33, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -838,11 +900,11 @@ test('注册器：勾选态变化只 refresh（不重注册），按钮集合不
   store.setShowLabels(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(29), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(33), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.labels').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
-  assert.equal(api.registered.size, 29)
+  assert.equal(api.registered.size, 33)
 
   registrar.dispose()
 })
@@ -858,7 +920,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(29), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(33), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -883,7 +945,7 @@ test('注册器：工作平面变化只 refresh 勾选态，不重建三个按�
   // 模拟 W / 相机预设 / 换工作区后 index 重跑 sync：轴变了，checked 变化只 refresh。
   viewport.setWorkplane('yz')
   registrar.sync()
-  assert.deepEqual(api.calls.slice(29), [])
+  assert.deepEqual(api.calls.slice(33), [])
   assert.ok(api.refreshes.length >= 1)
   assert.equal(api.registered.get('struct.model.workplane.xy').checked(), false)
   assert.equal(api.registered.get('struct.model.workplane.yz').checked(), true)
@@ -902,20 +964,20 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '26 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /26 条/)
+  assert.equal(warnings.length, 1, '30 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /30 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 29, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 33, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.reset').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 26, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 30, 'dispose 不能误删骨架占位的命令')
 })
 
-test('注册器：只冲突一部分时，其余 28 条照常注册（失败不拖垮整体）', () => {
+test('注册器：只冲突一部分时，其余 32 条照常注册（失败不拖垮整体）', () => {
   const api = createApi([{ id: 'struct.view.labels', title: '规划中' }])
   const warnings = []
   const registrar = createViewCommandRegistrar({
@@ -927,7 +989,7 @@ test('注册器：只冲突一部分时，其余 28 条照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 29)
+  assert.equal(api.registered.size, 33)
   assert.equal(api.registered.get('struct.view.labels').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.grid')), zh('struct.view.grid'))
   registrar.dispose()

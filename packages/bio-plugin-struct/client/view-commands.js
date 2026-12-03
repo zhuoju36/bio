@@ -138,6 +138,8 @@ const ICONS = {
   // 「点显示」：结点圆点 / 划掉的圆点。
   pointShow: svg('<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/>'),
   pointHide: svg('<circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/>'),
+  // 「局部轴」（P361）：从同一点出发的三支短线。
+  localAxes: svg('<path d="M7 17V6M7 17h11M7 17l7 4"/>'),
   // 「框架显示」：单线 / 实体盒 / 隐藏。
   frameWire: svg('<path d="M4 19L20 5M4 19h6M14 5h6"/>'),
   frameSolid: svg('<path d="M4 6h16v12H4zM4 6l4-2h16l-4 2M20 6l-4 2v12"/>'),
@@ -698,6 +700,49 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const frameHidden = frameMode('hidden', 'struct.view.frame.hidden', 44, ICONS.frameHidden)
 
   /**
+   * P361：四类对象的**局部坐标轴显示**开关（各自独立）。
+   *
+   * 放在各自对象「显示」组的末尾：节点 →「点显示」、框架 →「框架显示」、
+   * 面 →「面显示」、体块 →「体块显示」。四个开关互不影响，状态走 store 的
+   * `setShowLocalAxes(category, value)` 并进 `localStorage`（刷新保持）。
+   *
+   * 标题是纯名称（`显示节点局部轴`），勾选态由 bio-ui 的恒定 1em 勾选槽
+   * 表达——与其它图层开关同一纪律，不把 ✓ 写进标题（会改变按钮宽度）。
+   * `hint` 只进 tooltip：画出来的短线**不带文字**，方向说明靠这里。
+   */
+  const LOCAL_AXIS_STORE_FIELDS = Object.freeze({
+    node: 'showNodeLocalAxes',
+    frame: 'showFrameLocalAxes',
+    surface: 'showSurfaceLocalAxes',
+    solid: 'showSolidLocalAxes',
+  })
+  const localAxisToggle = (category, group, groupLabelKey, order) => ({
+    id: `struct.view.localAxes.${category}`,
+    title: () => t(`struct.view.localAxes.${category}`),
+    checked: () => store[LOCAL_AXIS_STORE_FIELDS[category]] === true,
+    tab: VIEW_TAB,
+    group,
+    groupLabel: () => t(groupLabelKey),
+    order,
+    size: 'small',
+    icon: ICONS.localAxes,
+    hint: t(`struct.view.localAxes.${category}.hint`),
+    run() {
+      const next = !(store[LOCAL_AXIS_STORE_FIELDS[category]] === true)
+      store.setShowLocalAxes?.(category, next)
+      return say(
+        t(next ? 'struct.view.toggle.shown' : 'struct.view.toggle.hidden', {
+          label: t(`struct.view.noun.${category}LocalAxes`),
+        }),
+      )
+    },
+  })
+  const nodeLocalAxes = localAxisToggle('node', 'points', 'struct.group.point', 42)
+  const frameLocalAxes = localAxisToggle('frame', 'frame', 'struct.group.frame', 45)
+  const surfaceLocalAxes = localAxisToggle('surface', SURFACE_GROUP, 'struct.group.surface', 54)
+  const solidLocalAxes = localAxisToggle('solid', SOLID_GROUP, 'struct.group.solid', 62)
+
+  /**
    * P313：「着色」组（按材料 / 按截面 / 按类型 / 按组），互斥勾选。
    *
    * 复用 store 已有的 `colorMode`（P153 的设置下拉也是它）：这里是同一个
@@ -741,9 +786,11 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     // P313：「点显示」「框架显示」在「面显示」之前（用户指定顺序）。
     pointsShow,
     pointsHide,
+    nodeLocalAxes,
     frameWire,
     frameSolid,
     frameHidden,
+    frameLocalAxes,
     perspective,
     elevation,
     plan,
@@ -757,9 +804,13 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     surfaceFilled,
     surfaceSolid,
     surfaceHidden,
+    // P361：面局部轴显示（组 `surface`，order 54）。
+    surfaceLocalAxes,
     // 体块显示（P315，组 `solid`，order 60–61）：显示 / 隐藏体块与其结果。
     solidShow,
     solidHidden,
+    // P361：体块局部轴显示（组 `solid`，order 62）。
+    solidLocalAxes,
   ]
 }
 

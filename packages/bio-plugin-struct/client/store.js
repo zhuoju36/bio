@@ -52,6 +52,7 @@ import {
   listResultColorProviders,
   resolveResultColorPayload,
 } from './result-color.js'
+import { isLocalAxisCategory } from './local-axes.js'
 import { isSolidDisplayMode } from './solid-display.js'
 import { isSurfaceDisplayMode } from './surface-display.js'
 import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibility.js'
@@ -66,6 +67,14 @@ const storedDisplay = displayPersistence.load()
 
 /** 结果视图白名单：唯一来源是 `loads.js` 的 `RESULT_VIEWS`（Ribbon/设置同源）。 */
 const VIEWS = new Set(RESULT_VIEWS)
+
+/** 局部轴类别 → store 字段（写入只走 `setShowLocalAxes`，避免四个 setter 各写一份）。 */
+const LOCAL_AXIS_FIELDS = Object.freeze({
+  node: 'showNodeLocalAxes',
+  frame: 'showFrameLocalAxes',
+  surface: 'showSurfaceLocalAxes',
+  solid: 'showSolidLocalAxes',
+})
 
 /**
  * 包围盒对角线缓存：几何**引用**变了才重算。
@@ -295,6 +304,17 @@ export const store = {
    * 显示偏好，不进文档、不参与求解。
    */
   showNodes: storedDisplay.showNodes,
+  /**
+   * 局部坐标轴显示（P361）：节点 / 框架 / 面 / 体块四个**独立**开关。
+   *
+   * 与 `showNodes` / 显示模式同一层（本地显示偏好，不进文档、不参与求解）。
+   * 默认全关；视口在对象中心画 u 红 / v 绿 / w 蓝三条短线，只画原始结构
+   * （结果 / 变形视图不画，见 `viewport.js` 的 `rebuildLocalAxes`）。
+   */
+  showNodeLocalAxes: storedDisplay.showNodeLocalAxes,
+  showFrameLocalAxes: storedDisplay.showFrameLocalAxes,
+  showSurfaceLocalAxes: storedDisplay.showSurfaceLocalAxes,
+  showSolidLocalAxes: storedDisplay.showSolidLocalAxes,
   /**
    * 面的独立显示模式（P157）：`'wire'` 线框（默认）/ `'filled'` 填充 /
    * `'hidden'` 隐藏。
@@ -1208,6 +1228,28 @@ export const store = {
   },
 
   /**
+   * 局部轴显示开关（P361）：`category` 是 `node|frame|surface|solid` 之一。
+   *
+   * 四个开关互相独立：打开框架局部轴不影响节点/面/体块。非法类别忽略；
+   * 同一值不 emit（视口不会为一次重复点击重建轴批次）。只改显示，不重建
+   * 模型、不重新求解。
+   *
+   * @param {'node'|'frame'|'surface'|'solid'} category
+   * @param {unknown} value
+   * @returns {boolean} 是否真的改了
+   */
+  setShowLocalAxes(category, value) {
+    if (!isLocalAxisCategory(category)) return false
+    const field = LOCAL_AXIS_FIELDS[category]
+    const next = Boolean(value)
+    if (this[field] === next) return false
+    this[field] = next
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /**
    * 切面的显示模式（线框 / 填充 / 实体 / 隐藏）。非法值直接忽略，同一值不 emit。
    *
    * 与 `setDisplayMode` 同一条纪律：切换面模式**不重建框架、不求解**，
@@ -1404,6 +1446,10 @@ export const store = {
       showLabels: this.showLabels,
       showSupports: this.showSupports,
       showGrid: this.showGrid,
+      showNodeLocalAxes: this.showNodeLocalAxes,
+      showFrameLocalAxes: this.showFrameLocalAxes,
+      showSurfaceLocalAxes: this.showSurfaceLocalAxes,
+      showSolidLocalAxes: this.showSolidLocalAxes,
       colorMode: this.colorMode,
       pointerProfile: this.pointerProfile,
       deformationScaleMode: this.deformationScaleMode,

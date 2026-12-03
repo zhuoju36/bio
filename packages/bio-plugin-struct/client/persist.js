@@ -59,6 +59,15 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   showSupports: false,
   showGrid: true,
   /**
+   * 局部坐标轴显示（P361）：节点 / 框架 / 面 / 体块四个**独立**开关，
+   * 默认全关。与显示模式 / 面/体块显示同一层（本地偏好，不进文档、不参与
+   * 求解）；刷新后保持。
+   */
+  showNodeLocalAxes: false,
+  showFrameLocalAxes: false,
+  showSurfaceLocalAxes: false,
+  showSolidLocalAxes: false,
+  /**
    * 非结果视图的着色方式（P153）：`default` 用原默认色；结果视图永远用自己
    * 的色阶，这个偏好只在 `resultView === 'none'` 生效。颜色是**显示偏好**，
    * 与显示模式同一层；文档里的组颜色才进文档。
@@ -83,7 +92,18 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   previewCaseName: null,
 })
 
-const BOOLEAN_KEYS = ['showNodes', 'showGravity', 'showLabels', 'showSupports', 'showGrid']
+const BOOLEAN_KEYS = [
+  'showNodes',
+  'showGravity',
+  'showLabels',
+  'showSupports',
+  'showGrid',
+  // P361：四类对象的局部轴开关（各自独立；旧偏好没有这些字段时默认关）。
+  'showNodeLocalAxes',
+  'showFrameLocalAxes',
+  'showSurfaceLocalAxes',
+  'showSolidLocalAxes',
+]
 
 /** 荷载显示的三个独立开关（P304）；旧偏好只有总开关 `showLoads`。 */
 const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads']
@@ -108,6 +128,8 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
  *            loadDirectionFilter:'all'|'gravity'|'global'|'local',
  *            showGravity:boolean,
  *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
+ *            showNodeLocalAxes:boolean, showFrameLocalAxes:boolean,
+ *            showSurfaceLocalAxes:boolean, showSolidLocalAxes:boolean,
  *            colorMode:'default'|'material'|'section'|'type'|'group',
  *            pointerProfile:'rhino'|'sap',
  *            deformationScaleMode:'auto'|'custom', scale:number,
