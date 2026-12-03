@@ -2451,9 +2451,14 @@ function parseBatchMemberIds(
 /**
  * **同一补丁批量修改 N 个构件**（AI 工具 `struct.update_members` 的端点）。
  *
- * 一次调用 = 一条撤销命令 / 一步历史：`store.transaction` 把 N 条
- * `updateMember` 合成一条，任一失败**逆序回滚**——不会出现"第 1 根改了、
- * 第 2 根报错"的半成品（那会让工具无法诚实地报告"改了哪些"）。
+ * 一次调用 = **一条命令 / 一步撤销 / 一次派生**：校验全部通过后只调一次
+ * `store.updateMemberPatches(...)`。它内部先全量校验再一条命令写入，任一失败
+ * 一条都不写、不占撤销步——不会出现"第 1 根改了、第 2 根报错"的半成品
+ * （那会让工具无法诚实地报告"改了哪些"）。
+ *
+ * 为什么不在这里逐根 `updateMember`：每条都会对整份文档重新派生，十万级模型
+ * 一次派生约 2 s，N 根就是 N 次派生。批量入口把 N 次编辑收进一条命令，
+ * 依赖图只重建一次（撤销同样只派生一次）。
  *
  * 字段校验与单条 `update` 完全同一套（复用 `parseMemberUpdate`），唯一的额外
  * 规则是"不支持的字段显式报错"：工具契约要求如此，静默忽略会让模型以为改成功了。
@@ -2509,9 +2514,12 @@ export function membersBatchUpdateRequest(
   }
 
   const issues: StructEditIssue[] = []
-  const patches: MemberDefinitionPatch[] = []
+  // 一次建索引：逐 id `document.members.find` 是 O(ids × members)，
+  // 992 个 id × 10 万构件实测 ~0.7 s，全部耗在这一次线性扫描上。
+  const memberById = new Map(document.members.map((member) => [member.id, member] as const))
+  const updates: { readonly id: number; readonly patch: MemberDefinitionPatch }[] = []
   for (const id of ids) {
-    const previousMember = document.members.find((candidate) => candidate.id === id)
+    const previousMember = memberById.get(id)
     if (previousMember === undefined) {
       issues.push(
         issue('member-not-found', `构件 id ${id} 不在当前文档中，可能已被删除。`, 'ids'),
@@ -2523,21 +2531,15 @@ export function membersBatchUpdateRequest(
       issues.push(...parsed.issues)
       continue
     }
-    patches.push(parsed.patch)
+    updates.push({ id, patch: parsed.patch })
   }
   if (issues.length > 0) return fail(issues)
 
   try {
     service.edit((store) => {
-      store.transaction(`批量修改 ${ids.length} 个构件`, (transactionStore) => {
-        for (const [index, id] of ids.entries()) {
-          const patch = patches[index]
-          // 循环上界与 ids 一致，patches 与 ids 同序同长（校验阶段已对齐）；
-          // 这里仍防御性地跳过缺项，而不是用非空断言。
-          if (patch === undefined) continue
-          transactionStore.updateMember(id, patch, 'patch')
-        }
-      })
+      // 一条命令 = 一步撤销 + 一次派生；`store.transaction` 再包一层只会多一个
+      // 单子命令的空壳事务，撤销步数不变，所以这里直接调批量原语。
+      store.updateMemberPatches(updates)
     })
   } catch (error) {
     return fail([issue('members-update-failed', messageOf(error), 'member')])
@@ -2557,8 +2559,9 @@ export function membersBatchUpdateRequest(
  * 写入，否则"一次确认"会退化成 N 步撤销。
  *
  * 校验与单条 `update` 完全同一套（复用 `parseMemberUpdate`）；**全部校验通过才
- * `edit()`**，任一失败整批拒绝、零写入、零撤销步。N 条 `updateMember` 包在
- * `store.transaction` 里 = 一步撤销。
+ * `edit()`**，任一失败整批拒绝、零写入、零撤销步。写入只调一次
+ * `updateMemberPatches(...)` = 一条命令 / 一步撤销 / 一次派生（理由同
+ * {@link membersBatchUpdateRequest}：逐根 `updateMember` 会对整份文档重复派生）。
  */
 export function membersBatchPatchRequest(
   service: StructEditService,
@@ -2596,7 +2599,9 @@ export function membersBatchPatchRequest(
 
   const issues: StructEditIssue[] = []
   const ids: number[] = []
-  const patches: MemberDefinitionPatch[] = []
+  const updates: { readonly id: number; readonly patch: MemberDefinitionPatch }[] = []
+  // 一次建索引：逐条 `document.members.find` 是 O(updates × members)，见表头注释。
+  const memberById = new Map(document.members.map((member) => [member.id, member] as const))
   for (const [index, entry] of raw.entries()) {
     if (!isRecord(entry)) {
       issues.push(
@@ -2648,7 +2653,7 @@ export function membersBatchPatchRequest(
       )
       continue
     }
-    const previousMember = document.members.find((candidate) => candidate.id === id)
+    const previousMember = memberById.get(id)
     if (previousMember === undefined) {
       issues.push(
         issue(
@@ -2667,19 +2672,14 @@ export function membersBatchPatchRequest(
       continue
     }
     ids.push(id)
-    patches.push(parsed.patch)
+    updates.push({ id, patch: parsed.patch })
   }
   if (issues.length > 0) return fail(issues)
 
   try {
     service.edit((store) => {
-      store.transaction(`批量指定 ${ids.length} 个构件`, (transactionStore) => {
-        for (const [index, id] of ids.entries()) {
-          const patch = patches[index]
-          if (patch === undefined) continue
-          transactionStore.updateMember(id, patch, 'patch')
-        }
-      })
+      // 一条命令 = 一步撤销 + 一次派生（理由同 `membersBatchUpdateRequest`）。
+      store.updateMemberPatches(updates)
     })
   } catch (error) {
     return fail([issue('members-update-failed', messageOf(error), 'updates')])
@@ -5601,10 +5601,11 @@ function batchFieldSkipReason(
  * { groupId: 12, field: 'sectionId'|'materialId'|'releases'|'surface', value: … }
  * ```
  *
- * ## 一条 store.edit = 一步撤销
+ * ## 一条 store.edit = 一步撤销 + 一次派生
  *
- * N 条 `updateMember` 包在 `store.transaction` 里：撤销一次回到整批动作之前。
- * 逐条 edit 会让 Ctrl+Z 一次只退一根，用户看到的"按组赋值"变成了 N 次操作。
+ * 一次 `store.updateMemberPatches(...)`：撤销一次回到整批动作之前，依赖图与结果
+ * 失效只处理一次。逐条 `updateMember` 会让 Ctrl+Z 一次只退一根，而且每根都会对
+ * 整份文档重新派生（十万级模型一次约 2 s）——用户看到的"按组赋值"就变成了 N 次操作。
  *
  * ## 适用构件种类过滤（如实报告跳过）
  *
@@ -5868,9 +5869,8 @@ export function groupBatchAssignRequest(
 
   try {
     service.edit((store) => {
-      store.transaction(`按组赋值 ${String(group.name ?? `#${groupId}`)}（${patches.length} 个构件）`, (transactionStore) => {
-        for (const entry of patches) transactionStore.updateMember(entry.id, entry.patch, 'patch')
-      })
+      // 一条命令 = 一步撤销 + 一次派生；补丁已逐根校验过，这里整批交给批量原语。
+      store.updateMemberPatches(patches)
     })
   } catch (error) {
     return fail([issue('group-batch-assign-failed', messageOf(error), 'groupId')])
