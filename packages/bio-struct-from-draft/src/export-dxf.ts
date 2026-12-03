@@ -19,12 +19,17 @@
  *
  * | 模型实体 | DXF 表达 | 说明 |
  * |---|---|---|
- * | 框架 `frame` | `line`（1 条） | 两端点 x,y |
- * | 面 `surface` | 闭合 `polyline` | 3 / 4 角点按顺序闭合（重复首点） |
- * | 体块 `solid` | 线框 `line` | hex8 12 条棱、tet4 6 条棱 |
- * | 连接 `link` | `line` | 单独 `LINK` 图层 |
- * | 支座 `support` | `point` | 锚在构件端点上（与派生结点同坐标） |
- * | 结点 `node` | `point` | 可选；派生结点去重后写出 |
+ * | 框架 `frame` | `line`（1 条） | `member.joints` 两个 joint 的 x,y |
+ * | 面 `surface` | 闭合 `polyline` | 3 / 4 个 joint 按顺序闭合（重复首点） |
+ * | 体块 `solid` | 线框 `line` | hex8 12 条棱、tet4 6 条棱（顺序 = joints 顺序） |
+ * | 连接 `link`（v7 是 `members[kind:'link']`） | `line` | 两个 joint；单独 `LINK` 图层 |
+ * | 支座 `support` | `point` | 锚在 `support.joint` 上 |
+ * | 结点 `joint` | `point` | 可选；按三维坐标去重后写出 |
+ *
+ * **v7 的几何唯一来源是 `document.joints`**：构件只存有序的 joint id
+ * （`member.joints`），支座锚 `support.joint`。本文件不再读
+ * `member.points / corners / vertices` 或 `support.target`——那是 v6 的字段，
+ * 只有打开旧文档时的一次性迁移还认得（ADR-0056 D2/D3）。
  *
  * **明确不写**（ADR-0037 §不可表达项）：3DFACE / 面网格 / 体块面、图层样式
  * （颜色 / 线型）、DWG。无法表达的项进入 `skipped` 或 `notes`，**不静默丢**。
@@ -40,21 +45,26 @@
  *  - 每个图层的 Z 另外收集到 `layerInfo[].elevationM`（米）随报告返回，
  *    同一图层多个 Z 时为 `null`。
  *
- * 用户若把文件重新导入 BiO（P6.1），Z 仍由**图层规则的 `z`** 给出——导入层
- * 暂不消费 `points3d`；但对任何支持三维的 CAD，`points3d` 里的标高是真的。
- * 这条边界写进 ADR-0037，而不是靠"看起来有 Z"糊过去。
+ * 用户若把文件重新导入 BiO，导入层按 `points3d` 读**真实 Z**（P6.2 起，
+ * `entityLineSegments3d`）；只有二维图元（没有 `points3d`）才回落到
+ * "z = 图层规则的 `zOffset`"。对任何支持三维的 CAD，`points3d` 里的标高也是真的。
  *
  * ## 确定性
  *
- * - 构件按文档顺序、连接 / 支座 / 结点按各自数组顺序处理；
+ * - 构件按文档顺序、支座 / joint 按各自数组顺序处理；
  * - 图层名排序后输出，统计的键也排序；
  * - 无随机数、无 `Set`/`Map` 迭代顺序参与决策。
  *
  * 同输入两次调用 `JSON.stringify` 逐位相同（单测钉住）。
  */
 
-import type { DocumentMember, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
-import { memberAnchorPoints, nodeKey } from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentMemberV7,
+  Joint,
+  Point3,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
+import { nodeKey } from '@building-in-one/bio-struct-analysis'
 
 /* ───────────────────────────── 选项 ───────────────────────────── */
 
@@ -140,12 +150,12 @@ export interface DxfExportEntity {
 /** 跳过原因码（报告按 code + kind 聚合）。 */
 export type DxfExportSkipCode =
   | 'member-kind-unsupported'
-  | 'frame-points-invalid'
-  | 'surface-corners-unsupported'
-  | 'solid-vertices-unsupported'
-  | 'link-positions-invalid'
-  | 'support-anchor-missing'
-  | 'node-invalid'
+  | 'frame-joints-invalid'
+  | 'surface-joints-unsupported'
+  | 'solid-joints-unsupported'
+  | 'link-joints-invalid'
+  | 'support-joint-missing'
+  | 'joint-invalid'
   | 'solid-face-not-exported'
 
 /** 一类被跳过 / 未写出的内容。 */
@@ -287,18 +297,6 @@ function finitePoint(value: unknown): Point3 | undefined {
   return [x, y, z]
 }
 
-/** 点数组；任何一项不是有限三维点 → `undefined`（整项几何作废，不半写）。 */
-function finitePoints(value: unknown): readonly Point3[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const points: Point3[] = []
-  for (const item of value) {
-    const point = finitePoint(item)
-    if (point === undefined) return undefined
-    points.push(point)
-  }
-  return points
-}
-
 /** 正整数 id；畸形值 → `undefined`（报告里统一写 0）。 */
 function positiveId(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
@@ -422,7 +420,6 @@ interface Accumulator {
   readonly byKind: Map<string, number>
   readonly bySource: Map<string, number>
   readonly skipBuckets: Map<string, { code: DxfExportSkipCode; kind: string; count: number; ids: Set<number>; reason: string }>
-  readonly selectedNodeKeys: Set<string>
   readonly notes: string[]
   membersExported: number
   mixedElevationLayers: Set<string>
@@ -441,7 +438,6 @@ function createAccumulator(): Accumulator {
     byKind: new Map(),
     bySource: new Map(),
     skipBuckets: new Map(),
-    selectedNodeKeys: new Set(),
     notes: [],
     membersExported: 0,
     mixedElevationLayers: new Set(),
@@ -495,9 +491,12 @@ function emit(
 /** 一个构件导出的图层名（同时记录"多组取第一个"的构件）。 */
 function memberLayer(
   state: Accumulator,
-  member: DocumentMember,
+  member: DocumentMemberV7,
   options: NormalizedOptions,
 ): string {
+  // 连接在 v7 里是 `members[kind:'link']`，但 DXF 侧仍固定写 LINK 图层：
+  // 图层名是导出契约（重新导入按图层映射），不随 kind / section / group 模式漂移。
+  if (member.kind === 'link') return LAYER_LINK
   if (options.layerMode === 'section') {
     const sectionId = positiveId(member.sectionId)
     if (member.kind === 'frame') {
@@ -533,31 +532,105 @@ function memberLayer(
       : LAYER_SOLID
 }
 
-/** 导出每个构件的几何。 */
+/* ───────────────────────────── 几何解析（v7 joints） ───────────────────────────── */
+
+/** joint id → 坐标（文档 joints 表；只收合法条目，见主函数）。 */
+type JointLookup = ReadonlyMap<number, Point3>
+
+type MemberJoints =
+  | { readonly ok: true; readonly points: readonly Point3[] }
+  | { readonly ok: false; readonly reason: string }
+
+/**
+ * 构件的 `joints` 引用 → 坐标数组（按引用顺序）。
+ *
+ * v7 的构件只存 joint id；任何一处引用不可解析（非正整数 / joint 不存在 /
+ * `coords` 不是有限三维点）就整项失败——半写一个构件等于伪造几何。
+ * 返回原因而不是抛异常：这份导出计划要把"哪些构件写不了、为什么"报给用户。
+ */
+function resolveMemberJoints(member: DocumentMemberV7, jointsById: JointLookup): MemberJoints {
+  const id = positiveId(member.id) ?? 0
+  const raw: unknown = member.joints
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return {
+      ok: false,
+      reason: `构件 #${id} 没有可用的 joints 引用（实际 ${describeValue(raw)}）`,
+    }
+  }
+  const points: Point3[] = []
+  const invalid: string[] = []
+  for (const value of raw) {
+    const jointId = positiveId(value)
+    if (jointId === undefined) {
+      invalid.push(`非正整数 ${describeValue(value)}`)
+      continue
+    }
+    const point = finitePoint(jointsById.get(jointId))
+    if (point === undefined) {
+      invalid.push(`joint #${jointId} 不存在或坐标非法`)
+      continue
+    }
+    points.push(point)
+  }
+  if (invalid.length > 0) {
+    const shown = invalid.slice(0, 4).join('、')
+    const rest = invalid.length > 4 ? ` 等 ${invalid.length} 处` : ''
+    return {
+      ok: false,
+      reason: `构件 #${id} 的 joints 引用无法解析：${shown}${rest}`,
+    }
+  }
+  return { ok: true, points }
+}
+
+/** 导出每个构件（frame / surface / solid）的几何。 */
 function exportMember(
   state: Accumulator,
-  member: DocumentMember,
+  member: DocumentMemberV7,
+  jointsById: JointLookup,
   options: NormalizedOptions,
 ): boolean {
   const id = positiveId(member.id) ?? 0
+  const rawKind: unknown = (member as { readonly kind?: unknown }).kind
+  if (rawKind !== 'frame' && rawKind !== 'surface' && rawKind !== 'solid') {
+    addSkip(
+      state,
+      'member-kind-unsupported',
+      String(rawKind),
+      id,
+      `构件 #${id} 的种类不是 frame / surface / solid / link（实际 ${describeValue(rawKind)}），` +
+        'DXF 导出只认识这四类构件。',
+    )
+    return false
+  }
   const layer = memberLayer(state, member, options)
   const scale = options.scale
   const precision = options.precision
 
-  if (member.kind === 'frame') {
-    const points = finitePoints(member.points)
-    if (points === undefined || points.length !== 2) {
+  if (rawKind === 'frame') {
+    const resolved = resolveMemberJoints(member, jointsById)
+    if (!resolved.ok) {
       addSkip(
         state,
-        'frame-points-invalid',
+        'frame-joints-invalid',
         'frame',
         id,
-        `框架 #${id} 的控制点不是恰好 2 个有限三维点（实际 ${describePointCount(member.points)}），` +
-          '无法写成一条线；请修正构件几何后重新导出。',
+        `${resolved.reason}；框架需要 2 个 joint 才能写成一条线，请修正构件拓扑后重新导出。`,
       )
       return false
     }
-    const [start, end] = points
+    if (resolved.points.length !== 2) {
+      addSkip(
+        state,
+        'frame-joints-invalid',
+        'frame',
+        id,
+        `框架 #${id} 的 joints 不是恰好 2 个（实际 ${resolved.points.length} 个），` +
+          '无法写成一条线；v7 的框架必须引用 2 个 joint。',
+      )
+      return false
+    }
+    const [start, end] = resolved.points
     emit(
       state,
       {
@@ -575,22 +648,32 @@ function exportMember(
       },
       [start![2], end![2]],
     )
-    registerNodeKeys(state, points)
     return true
   }
 
-  if (member.kind === 'surface') {
-    // 文档契约当前是 4 角点元组；运行时仍可能收到 P6.2 的 3 角点（或坏数据）。
-    // 3 角点按任务书"先按 3 点闭合"处理，并记一条限制说明。
-    const corners = finitePoints(member.corners)
-    if (corners === undefined || (corners.length !== 3 && corners.length !== 4)) {
+  if (rawKind === 'surface') {
+    // v7 的 surface 允许 3 / 4 个 joint（顺序 = 原 corners 顺序，不新增绕向规则）。
+    // 3 角点按 3 点闭合导出，并记一条 note 说明与四角面的差别。
+    const resolved = resolveMemberJoints(member, jointsById)
+    if (!resolved.ok) {
       addSkip(
         state,
-        'surface-corners-unsupported',
+        'surface-joints-unsupported',
         'surface',
         id,
-        `面 #${id} 的角点不是 3 或 4 个有限三维点（实际 ${describePointCount(member.corners)}）；` +
-          'P6.4 只把 3 / 4 角点写成闭合多段线，其它形状请先拆成合法面。',
+        `${resolved.reason}；面需要 3 / 4 个可解析的 joint 角点，请修正构件拓扑后重新导出。`,
+      )
+      return false
+    }
+    const corners = resolved.points
+    if (corners.length !== 3 && corners.length !== 4) {
+      addSkip(
+        state,
+        'surface-joints-unsupported',
+        'surface',
+        id,
+        `面 #${id} 的 joints 不是 3 或 4 个（实际 ${corners.length} 个）；` +
+          'DXF 导出只把 3 / 4 角点写成闭合多段线，其它形状请先拆成合法面。',
       )
       return false
     }
@@ -619,85 +702,67 @@ function exportMember(
       corners.map((corner) => corner[2]),
     )
     if (!uniform) state.nonPlanarSurfaces.push(id)
-    registerNodeKeys(state, corners)
     return true
   }
 
-  if (member.kind === 'solid') {
-    const vertices = finitePoints(member.vertices)
-    if (vertices === undefined || (vertices.length !== 4 && vertices.length !== 8)) {
-      addSkip(
-        state,
-        'solid-vertices-unsupported',
-        'solid',
-        id,
-        `体块 #${id} 的顶点不是 4（tet4）或 8（hex8）个有限三维点（实际 ${describePointCount(member.vertices)}）；` +
-          'P6.4 只导出这两类实体的线框。',
-      )
-      return false
-    }
-    const edges = vertices.length === 8 ? HEX8_EDGES : TET4_EDGES
-    for (const [fromIndex, toIndex] of edges) {
-      const from = vertices[fromIndex]!
-      const to = vertices[toIndex]!
-      emit(
-        state,
-        {
-          kind: 'line',
-          layer,
-          points: [
-            coordinate(from[0], scale, precision),
-            coordinate(from[1], scale, precision),
-            coordinate(to[0], scale, precision),
-            coordinate(to[1], scale, precision),
-          ],
-          points3d: linearPoints3d([from, to], scale, precision),
-          source: 'solid',
-          sourceId: id,
-        },
-        [from[2], to[2]],
-      )
-    }
-    // 体块的面/网格不在 draft-rs writer 能力内：按"没写出的面"计数，避免
-    // 用户以为导出了实心体。线框本身已导出，所以这是补充报告而非整项跳过。
+  // solid：joints 顺序即内核结点顺序（tet4 4 / hex8 8）。
+  const resolved = resolveMemberJoints(member, jointsById)
+  if (!resolved.ok) {
     addSkip(
       state,
-      'solid-face-not-exported',
+      'solid-joints-unsupported',
       'solid',
       id,
-      `体块 #${id} 按线框导出：draft-rs writer 只支持 line/polyline/arc/circle/point/text，` +
-        '体块的面 / 网格没有 DXF 表达（3DFACE 也不在 writer 能力内）。',
-      vertices.length === 8 ? HEX8_FACES : TET4_FACES,
+      `${resolved.reason}；体块需要 4（tet4）/ 8（hex8）个可解析的 joint 顶点。`,
     )
-    registerNodeKeys(state, vertices)
-    return true
+    return false
   }
-
+  const vertices = resolved.points
+  if (vertices.length !== 4 && vertices.length !== 8) {
+    addSkip(
+      state,
+      'solid-joints-unsupported',
+      'solid',
+      id,
+      `体块 #${id} 的 joints 不是 4（tet4）或 8（hex8）个（实际 ${vertices.length} 个）；` +
+        'DXF 导出只写这两类实体的线框（6 顶点楔形暂不导出）。',
+    )
+    return false
+  }
+  const edges = vertices.length === 8 ? HEX8_EDGES : TET4_EDGES
+  for (const [fromIndex, toIndex] of edges) {
+    const from = vertices[fromIndex]!
+    const to = vertices[toIndex]!
+    emit(
+      state,
+      {
+        kind: 'line',
+        layer,
+        points: [
+          coordinate(from[0], scale, precision),
+          coordinate(from[1], scale, precision),
+          coordinate(to[0], scale, precision),
+          coordinate(to[1], scale, precision),
+        ],
+        points3d: linearPoints3d([from, to], scale, precision),
+        source: 'solid',
+        sourceId: id,
+      },
+      [from[2], to[2]],
+    )
+  }
+  // 体块的面/网格不在 draft-rs writer 能力内：按"没写出的面"计数，避免
+  // 用户以为导出了实心体。线框本身已导出，所以这是补充报告而非整项跳过。
   addSkip(
     state,
-    'member-kind-unsupported',
-    String((member as { kind?: unknown }).kind),
+    'solid-face-not-exported',
+    'solid',
     id,
-    `构件 #${id} 的种类不是 frame / surface / solid（实际 ${describeValue((member as { kind?: unknown }).kind)}），` +
-      'P6.4 只导出这三类构件。',
+    `体块 #${id} 按线框导出：draft-rs writer 只支持 line/polyline/arc/circle/point/text，` +
+      '体块的面 / 网格没有 DXF 表达（3DFACE 也不在 writer 能力内）。',
+    vertices.length === 8 ? HEX8_FACES : TET4_FACES,
   )
-  return false
-}
-
-/** 把几何点加入"选中范围"的结点集合（供选择范围的连接归属判断）。 */
-function registerNodeKeys(state: Accumulator, points: readonly Point3[]): void {
-  for (const point of points) {
-    try {
-      state.selectedNodeKeys.add(nodeKey(point))
-    } catch {
-      // nodeKey 只在容差非法时抛；默认容差不会走到这里。畸形点已在上游挡掉。
-    }
-  }
-}
-
-/** 几何个数的人类可读描述（报告用；不抛异常）。 */
-function describePointCount(value: unknown): string {
-  return Array.isArray(value) ? String(value.length) : `非数组（${describeValue(value)}）`
+  return true
 }
 
 /** 运行时未知值 → 短文本（JSON 不可表示时退回类型名）。 */
@@ -712,37 +777,52 @@ function describeValue(value: unknown): string {
   return `<${typeof value}>`
 }
 
-/** 导出连接（可选；选择范围只保留两端都在所选构件结点上的连接）。 */
+/** 选择范围的"连接归属"：两端 joint 都在所选构件引用集合里。 */
+function linkOwnedBySelection(refs: unknown, selectedJointIds: ReadonlySet<number>): boolean {
+  if (!Array.isArray(refs) || refs.length !== 2) return false
+  return refs.every((value) => {
+    const jointId = positiveId(value)
+    return jointId !== undefined && selectedJointIds.has(jointId)
+  })
+}
+
+/** 导出连接（v7 的 `members[kind:'link']`；可选）。 */
 function exportLink(
   state: Accumulator,
-  link: { readonly id?: unknown; readonly positions?: unknown },
+  member: DocumentMemberV7,
+  jointsById: JointLookup,
+  selectedJointIds: ReadonlySet<number> | null,
   options: NormalizedOptions,
 ): boolean {
-  const id = positiveId(link.id) ?? 0
-  const points = finitePoints(link.positions)
-  if (points === undefined || points.length !== 2) {
+  const id = positiveId(member.id) ?? 0
+  // 选择范围下"连接锚在未选中的 joint 上"是正常省略，不报 skipped。
+  if (selectedJointIds !== null && !linkOwnedBySelection(member.joints, selectedJointIds)) {
+    return false
+  }
+  const resolved = resolveMemberJoints(member, jointsById)
+  if (!resolved.ok) {
     if (options.scope === 'selection') return false
     addSkip(
       state,
-      'link-positions-invalid',
+      'link-joints-invalid',
       'link',
       id,
-      `连接 #${id} 的端点不是恰好 2 个有限三维点（实际 ${describePointCount(link.positions)}），无法写成线。`,
+      `${resolved.reason}；连接需要 2 个可解析的 joint 才能写成线。`,
     )
     return false
   }
-  if (options.scope === 'selection') {
-    const [from, to] = points
-    let owns = false
-    try {
-      owns =
-        state.selectedNodeKeys.has(nodeKey(from!)) && state.selectedNodeKeys.has(nodeKey(to!))
-    } catch {
-      owns = false
-    }
-    if (!owns) return false
+  if (resolved.points.length !== 2) {
+    if (options.scope === 'selection') return false
+    addSkip(
+      state,
+      'link-joints-invalid',
+      'link',
+      id,
+      `连接 #${id} 的 joints 不是恰好 2 个（实际 ${resolved.points.length} 个），无法写成线。`,
+    )
+    return false
   }
-  const [from, to] = points
+  const [from, to] = resolved.points
   emit(
     state,
     {
@@ -760,87 +840,42 @@ function exportLink(
     },
     [from![2], to![2]],
   )
-  registerNodeKeys(state, points)
   return true
 }
 
-/** 支座锚点（与派生结点同一坐标）；解析不了 → `undefined`。 */
-function supportAnchorPoint(
-  member: DocumentMember,
-  end: 'i' | 'j',
-): Point3 | undefined {
-  const anchors = memberAnchorPoints(member)
-  if (anchors === undefined || anchors.length === 0) return undefined
-  const point = end === 'i' ? anchors[0] : anchors[anchors.length - 1]
-  return point === undefined ? undefined : finitePoint(point)
-}
-
-/** 导出支座（可选）。 */
+/** 导出支座（可选）：锚点直接读 `support.joint`（v7，不再有 `target`）。 */
 function exportSupport(
   state: Accumulator,
-  support: { readonly id?: unknown; readonly target?: unknown },
-  membersById: ReadonlyMap<number, DocumentMember>,
+  support: { readonly id?: unknown; readonly joint?: unknown },
+  jointsById: JointLookup,
+  selectedJointIds: ReadonlySet<number> | null,
   options: NormalizedOptions,
 ): boolean {
   const id = positiveId(support.id) ?? 0
-  const target = support.target
-  if (target === null || typeof target !== 'object' || Array.isArray(target)) {
-    if (options.scope !== 'selection') {
-      addSkip(
-        state,
-        'support-anchor-missing',
-        'support',
-        id,
-        `支座 #${id} 没有可解析的 target（实际 ${describeValue(target)}），无法定位到结点。`,
-      )
-    }
+  const jointId = positiveId(support.joint)
+  // 选择范围下"支座锚在未选中的 joint 上"是正常省略，不报 skipped。
+  if (selectedJointIds !== null && (jointId === undefined || !selectedJointIds.has(jointId))) {
     return false
   }
-  const record = target as { readonly kind?: unknown; readonly member?: unknown; readonly end?: unknown }
-  if (record.kind !== 'member-end') {
-    if (options.scope !== 'selection') {
-      addSkip(
-        state,
-        'support-anchor-missing',
-        'support',
-        id,
-        `支座 #${id} 的 target.kind=${describeValue(record.kind)}，P6.4 只认识 member-end。`,
-      )
-    }
-    return false
-  }
-  const memberId = positiveId(record.member)
-  const member = memberId === undefined ? undefined : membersById.get(memberId)
-  if (member === undefined) {
-    // 选择范围下"支座锚在未选中的构件上"是正常的省略，不算跳过。
-    if (options.scope === 'selection') return false
+  if (jointId === undefined) {
     addSkip(
       state,
-      'support-anchor-missing',
+      'support-joint-missing',
       'support',
       id,
-      `支座 #${id} 指向的构件 #${describeValue(record.member)} 不存在或没有导出，锚点无法定位。`,
+      `支座 #${id} 的 joint=${describeValue(support.joint)} 不是正整数；` +
+        'v7 的支座必须锚在一个 joint 上。',
     )
     return false
   }
-  if (record.end !== 'i' && record.end !== 'j') {
-    addSkip(
-      state,
-      'support-anchor-missing',
-      'support',
-      id,
-      `支座 #${id} 的 target.end=${describeValue(record.end)} 不是 i / j，锚点无法定位。`,
-    )
-    return false
-  }
-  const anchor = supportAnchorPoint(member, record.end)
+  const anchor = finitePoint(jointsById.get(jointId))
   if (anchor === undefined) {
     addSkip(
       state,
-      'support-anchor-missing',
+      'support-joint-missing',
       'support',
       id,
-      `支座 #${id} 锚在构件 #${memberId} 的 ${record.end} 端，但该构件没有可用的端点坐标。`,
+      `支座 #${id} 锚定的 joint #${jointId} 不存在或坐标非法，锚点无法定位。`,
     )
     return false
   }
@@ -906,41 +941,116 @@ function exportNodes(
  * 不能当成"文档里某个构件写不了"来静默降级。
  */
 export function documentToDraftJson(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   options?: DxfExportOptions,
 ): DxfExportResult {
   const normalized = normalizeOptions(options)
   const state = createAccumulator()
 
-  const source = document !== null && typeof document === 'object' ? document : undefined
-  const membersRaw = source !== undefined && Array.isArray(source.members) ? source.members : []
-  const linksRaw = source !== undefined && Array.isArray(source.links) ? source.links : []
-  const supportsRaw = source !== undefined && Array.isArray(source.supports) ? source.supports : []
-  const isolatedRaw =
-    source !== undefined && Array.isArray(source.isolatedNodes) ? source.isolatedNodes : []
+  // 运行时不可信：null / 非对象 / 缺数组都按空模型处理（畸形输入不抛异常）。
+  const source: unknown = document
+  const record =
+    source !== null && typeof source === 'object' && !Array.isArray(source)
+      ? (source as Record<string, unknown>)
+      : undefined
+  const jointsRaw = record !== undefined && Array.isArray(record['joints']) ? record['joints'] : []
+  const membersRaw: readonly DocumentMemberV7[] =
+    record !== undefined && Array.isArray(record['members'])
+      ? (record['members'] as readonly DocumentMemberV7[])
+      : []
+  const supportsRaw: readonly { readonly id?: unknown; readonly joint?: unknown }[] =
+    record !== undefined && Array.isArray(record['supports'])
+      ? (record['supports'] as readonly { readonly id?: unknown; readonly joint?: unknown }[])
+      : []
 
+  // ── joints 表：唯一几何来源；非法条目报 skipped，不静默丢 ──────────
+  const jointsById = new Map<number, Point3>()
+  const orderedJoints: Joint[] = []
+  for (const raw of jointsRaw) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      addSkip(
+        state,
+        'joint-invalid',
+        'joint',
+        0,
+        `joints 表里有非对象条目 ${describeValue(raw)}，已跳过。`,
+      )
+      continue
+    }
+    const entry = raw as { readonly id?: unknown; readonly coords?: unknown }
+    const id = positiveId(entry.id)
+    if (id === undefined) {
+      addSkip(
+        state,
+        'joint-invalid',
+        'joint',
+        0,
+        `joints 表里有 id=${describeValue(entry.id)} 不是正整数，已跳过。`,
+      )
+      continue
+    }
+    if (jointsById.has(id)) {
+      addSkip(
+        state,
+        'joint-invalid',
+        'joint',
+        id,
+        `joint id #${id} 在 joints 表里重复；只保留第一条，其余忽略。`,
+      )
+      continue
+    }
+    const coords = finitePoint(entry.coords)
+    if (coords === undefined) {
+      addSkip(
+        state,
+        'joint-invalid',
+        'joint',
+        id,
+        `joint #${id} 的 coords=${describeValue(entry.coords)} 不是有限三维点，已跳过。`,
+      )
+      continue
+    }
+    jointsById.set(id, coords)
+    orderedJoints.push({ id, coords })
+  }
+
+  // ── 选择范围：构件 id → 构件 + 其引用的 joint 集合 ──────────────────
   const selected = normalized.memberIds
-  const members = selected === null ? membersRaw : membersRaw.filter((member) => {
+  const isSelectedMember = (member: DocumentMemberV7): boolean => {
+    if (selected === null) return true
     const id = positiveId(member.id)
     return id !== undefined && selected.has(id)
-  })
-
-  const membersById = new Map<number, DocumentMember>()
-  for (const member of members) {
-    const id = positiveId(member.id)
-    if (id !== undefined) membersById.set(id, member)
   }
+  // v7 把连接并入 members；导出顺序沿用 v6 的"先构件、后连接"（实体顺序稳定）。
+  // 非选择范围下所有连接都参与；选择范围下连接按"两端 joint 都在所选集合里"归属。
+  const geometryMembers = membersRaw.filter(
+    (member) => member.kind !== 'link' && isSelectedMember(member),
+  )
+  const linkMembers = membersRaw.filter((member) => member.kind === 'link')
 
-  // 先登记所选构件的结点：选择判断连接是否属于当前选择时要用。
+  // 选择范围的 joint 集合：
+  //  - 所选几何构件的全部 joint（连接按"两端都在集合里"归属）；
+  //  - 显式选中的连接，其两端 joint 也纳入（v7 里连接是普通构件，能被选中）。
+  const selectedJointIds = new Set<number>()
   if (selected !== null) {
-    for (const member of members) {
-      const points = memberPoints(member)
-      if (points !== undefined) registerNodeKeys(state, points)
+    const register = (member: DocumentMemberV7): void => {
+      const refs: unknown = member.joints
+      if (!Array.isArray(refs)) return
+      for (const value of refs) {
+        const id = positiveId(value)
+        if (id !== undefined) selectedJointIds.add(id)
+      }
+    }
+    for (const member of geometryMembers) register(member)
+    for (const member of linkMembers) {
+      if (isSelectedMember(member)) register(member)
     }
   }
+  const selectionSet: ReadonlySet<number> | null = selected === null ? null : selectedJointIds
 
-  for (const member of members) {
-    if (exportMember(state, member, normalized)) {
+  // ── 构件：frame / surface / solid 各写几何；link 是独立图层的一条线 ──
+  for (const member of geometryMembers) {
+    if (exportMember(state, member, jointsById, normalized)) {
       state.membersExported += 1
       state.bySource.set(
         String(member.kind),
@@ -953,49 +1063,28 @@ export function documentToDraftJson(
     }
   }
 
-  const linkNodePoints: Point3[] = []
-
   if (normalized.includeLinks) {
-    for (const link of linksRaw) {
-      if (exportLink(state, link, normalized)) {
+    for (const member of linkMembers) {
+      if (exportLink(state, member, jointsById, selectionSet, normalized)) {
         state.bySource.set('link', (state.bySource.get('link') ?? 0) + 1)
-        const points = finitePoints((link as { positions?: unknown }).positions)
-        if (points !== undefined) linkNodePoints.push(...points)
       }
     }
   }
 
   if (normalized.includeSupports) {
     for (const support of supportsRaw) {
-      if (exportSupport(state, support, membersById, normalized)) {
+      if (exportSupport(state, support, jointsById, selectionSet, normalized)) {
         state.bySource.set('support', (state.bySource.get('support') ?? 0) + 1)
       }
     }
   }
 
   if (normalized.includeNodes) {
+    // v7 的结点就是 document.joints：不再"从构件控制点推坐标 + 补 isolatedNodes"。
+    // 选择范围只导所选构件引用到的 joint；未引用的 joint 视为"未选中"。
     const nodePoints: Point3[] = []
-    for (const member of members) {
-      const points = memberPoints(member)
-      if (points !== undefined) nodePoints.push(...points)
-    }
-    nodePoints.push(...linkNodePoints)
-    // 选择范围只导出所选构件的结点：孤立结点不属于任何构件，按"未选中"处理。
-    if (selected === null) {
-      for (const raw of isolatedRaw) {
-        const point = finitePoint(raw)
-        if (point === undefined) {
-          addSkip(
-            state,
-            'node-invalid',
-            'node',
-            0,
-            `孤立结点 ${describeValue(raw)} 不是有限三维点，已跳过。`,
-          )
-          continue
-        }
-        nodePoints.push(point)
-      }
+    for (const joint of orderedJoints) {
+      if (selectionSet === null || selectionSet.has(joint.id)) nodePoints.push(joint.coords)
     }
     const exportedNodes = exportNodes(state, nodePoints, normalized)
     if (exportedNodes > 0) state.bySource.set('node', exportedNodes)
@@ -1018,7 +1107,7 @@ export function documentToDraftJson(
   state.notes.push(
     '图元同时写二维 points 与（draft-rs 产物支持时）三维 points3d：框架 / 连接 / 体块棱' +
       '保留真实 Z；面写闭合多段线，角点同 Z 时用 OCS elevation。' +
-      '重新导入 BiO（P6.1）时 Z 仍按图层规则的 z 给出，导入层暂不消费 points3d。',
+      '重新导入 BiO 时按 points3d 读真实 Z；没有 points3d 的二维图元才回落到图层规则 zOffset。',
   )
   if (normalized.units === 'mm') {
     state.notes.push('坐标与标高单位为毫米：源模型（米）按 ×1000 换算，并按 precision 取整。')
@@ -1033,7 +1122,7 @@ export function documentToDraftJson(
   if (state.threeCornerSurfaces.length > 0) {
     state.notes.push(
       `面 ${[...state.threeCornerSurfaces].sort((left, right) => left - right).map((id) => `#${id}`).join('、')} ` +
-        '是 3 角点：按 3 点闭合多段线导出（P6.2 的 3 角点面尚未进入文档契约）。',
+        '是 3 角点：按 3 点闭合多段线导出（v7 的 surface 允许 3 / 4 个 joint）。',
     )
   }
   if (state.nonPlanarSurfaces.length > 0) {
@@ -1059,7 +1148,7 @@ export function documentToDraftJson(
   }
   if (selected !== null) {
     state.notes.push(
-      `导出范围为当前选中：${members.length} 根构件；连接仅在两端的构件结点都属于所选构件时才导出。`,
+      `导出范围为当前选中：${geometryMembers.length} 根构件；连接仅在两端的 joint 都属于所选构件时才导出。`,
     )
   }
 
@@ -1096,14 +1185,6 @@ export function documentToDraftJson(
       skipped: state.skippedCount,
     },
   }
-}
-
-/** 构件 → 用于结点去重 / 连接归属判断的几何点（按种类）。 */
-function memberPoints(member: DocumentMember): readonly Point3[] | undefined {
-  if (member.kind === 'frame') return finitePoints(member.points)
-  if (member.kind === 'surface') return finitePoints(member.corners)
-  if (member.kind === 'solid') return finitePoints(member.vertices)
-  return undefined
 }
 
 /** 全部图元的二维包围盒（导出单位）；没有图元 → `null`。 */
