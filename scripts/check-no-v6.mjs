@@ -33,6 +33,10 @@
  * 下面的 `ALLOWED` 每一条都必须写**文件 + token + 原因**；能窄到"只放行
  * 某个调用"的（`allow` 正则）就不整文件放行。新增白名单等于承认一个已知的
  * v6 兼容边界，应当在迁移完成后删除对应条目。
+ *
+ * 反过来，**每一条白名单都必须有真实命中**（去注释后按 token 匹配）：条目对应
+ * 的文件已经没有该 token 时脚本直接失败。否则白名单会静默腐烂——文件改了名、
+ * 旧边界早已消失，条目却一直留着；等以后同类写法真的回潮，它又替新命中放行。
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
@@ -311,6 +315,12 @@ function allowanceFor(file, token) {
   )
 }
 
+/** 去注释后的源码里某条规则是否有任何命中（不区分是否被 `allow` 放行）。 */
+function hasMatch(source, pattern) {
+  for (const _match of source.matchAll(pattern)) return true
+  return false
+}
+
 /** 把被 `allow` 正则覆盖的命中剔掉，返回其余行号。 */
 function remainingLines(source, pattern, allow) {
   const covered = new Set()
@@ -328,7 +338,10 @@ function remainingLines(source, pattern, allow) {
 }
 
 const findings = []
+/** 有真实命中的白名单条目（对象身份）；用于"未使用白名单即失败"。 */
 const usedAllowances = new Set()
+/** 命中的 `文件 + token` 组合数（只用于报告，不是条目数）。 */
+const hitPairs = new Set()
 
 for (const absolute of scopeFiles()) {
   const file = relative(ROOT, absolute).split(sep).join('/')
@@ -336,10 +349,15 @@ for (const absolute of scopeFiles()) {
   const source = stripComments(original)
   for (const rule of BANNED) {
     const allowance = allowanceFor(file, rule.token)
+    // "是否命中"按**去注释后的原始命中**算：窄白名单（`allow`）覆盖的命中不报错，
+    // 但白名单条目本身仍然是在用的，不能算腐烂。
+    if (allowance !== undefined && hasMatch(source, rule.pattern)) {
+      usedAllowances.add(allowance)
+      hitPairs.add(`${file}\0${rule.token}`)
+    }
     const lines = remainingLines(source, rule.pattern, allowance?.allow)
     if (lines.length === 0) continue
     if (allowance !== undefined) {
-      usedAllowances.add(`${file}\0${rule.token}`)
       // 整文件白名单（无 `allow`）直接放行；窄白名单只放行正则覆盖的那几处，
       // 残余命中仍然报出来。
       if (allowance.allow === undefined) continue
@@ -348,26 +366,42 @@ for (const absolute of scopeFiles()) {
   }
 }
 
-if (findings.length === 0) {
-  const allowedCount = usedAllowances.size
+// 白名单腐烂：条目对应的文件里已经没有任何该 token 的命中（迁移完成 / 文件改名 /
+// 条目手滑）。静默留着它，以后同类写法回潮时会被它悄悄放行。
+const unusedAllowances = ALLOWED.filter((entry) => !usedAllowances.has(entry))
+
+if (findings.length === 0 && unusedAllowances.length === 0) {
   console.log(
     `[check:no-v6] 通过：扫描 ${scopeFiles().length} 个结构域产品文件；` +
-      `v6 编辑视图标识 0 处` +
-      (allowedCount > 0 ? `（${allowedCount} 个已批准白名单文件/标识）` : '') +
-      '。',
+      `v6 编辑视图标识 0 处（白名单 ${ALLOWED.length} 条 / 命中 ${hitPairs.size} 个文件·标识）。`,
   )
   process.exit(0)
 }
 
-console.error('[check:no-v6] 发现 v6 编辑视图标识（产品代码不得使用）：')
-for (const finding of findings) {
-  console.error(`  ${finding.file}:${finding.lines.join(',')}  ${finding.token}`)
-  console.error(`      ${finding.why}`)
-  if (finding.reason !== undefined) console.error(`      已批准白名单：${finding.reason}`)
+if (unusedAllowances.length > 0) {
+  console.error('[check:no-v6] 白名单条目没有任何命中（腐烂的白名单会掩盖真实的 v6 回潮）：')
+  for (const entry of unusedAllowances) {
+    console.error(`  ${entry.file}  token=${entry.token}`)
+    console.error(`      原因：${entry.reason}`)
+  }
+  console.error(
+    '\n修法：边界已消失就删除该条目；文件改名 / 移位就更新 file 与 token——' +
+      '不要留下不命中的白名单。',
+  )
 }
-console.error(
-  '\n修法：按 joint id 编辑（PATCH /api/struct/joints/:id、DELETE /api/struct/joints/:id）；' +
-    '显示 / 派生读 documentV7()。确属只读兼容边界时，在 scripts/check-no-v6.mjs 的 ' +
-    'ALLOWED 里写明文件、标识与原因。',
-)
+
+if (findings.length > 0) {
+  console.error('[check:no-v6] 发现 v6 编辑视图标识（产品代码不得使用）：')
+  for (const finding of findings) {
+    console.error(`  ${finding.file}:${finding.lines.join(',')}  ${finding.token}`)
+    console.error(`      ${finding.why}`)
+    if (finding.reason !== undefined) console.error(`      已批准白名单：${finding.reason}`)
+  }
+  console.error(
+    '\n修法：按 joint id 编辑（PATCH /api/struct/joints/:id、DELETE /api/struct/joints/:id）；' +
+      '显示 / 派生读 documentV7()。确属只读兼容边界时，在 scripts/check-no-v6.mjs 的 ' +
+      'ALLOWED 里写明文件、标识与原因。',
+  )
+}
+
 process.exit(1)

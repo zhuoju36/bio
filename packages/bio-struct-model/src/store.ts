@@ -1145,8 +1145,8 @@ function normalizeDocument(model: StructModel): ProjectDocument {
     codes: model.codes ?? [],
     // 新建时把高水位顶到"现有最大 id + 1"，避免第一次分配就撞上已有实体。
     nextId: model.nextId ?? maxEntityId(model) + 1,
-    // `segments: 1` 与省略等价：新建最小模型时也按写入路径规范化，保证
-    // `snapshot()` 里不会出现两种"等价的空"。
+    // `segments: 1` 与省略等价：新建最小模型时也按写入路径规范化，保证迁移到
+    // v7 后 `members[].segments` 不会出现两种"等价的空"写法。
     members: requireCollection<StructMember>(model.members, 'members').map((member) => ({
       ...normalizeMemberDefinition(member),
       id: member.id,
@@ -1165,14 +1165,15 @@ function normalizeDocument(model: StructModel): ProjectDocument {
     groups: model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
     supports: model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
     // 与 `isolatedNodes` 同一取舍：缺省 = 没有 Link；写进来是为了新建最小模型
-    // 也能带初始 Link 且 `snapshot()` 往返不丢字段。
+    // 也能带初始 Link（打开迁移把它并入 `members[kind:'link']`）。
     ...(model.links === undefined ? {} : { links: requireCollection(model.links, 'links') }),
     // 可选字段：缺省 = 没有刚性连接；给了就原样保留（往返不丢）。
     ...(model.rigidLinks === undefined
       ? {}
       : { rigidLinks: requireCollection(model.rigidLinks, 'rigidLinks') }),
-    // 可选字段：缺省 = 没有孤立结点。写进来是为了"新建最小模型 → snapshot()"
-    // 往返时字段不丢（打开已有文档的路径由 isProjectDocument 分支原样保留）。
+    // 可选字段：缺省 = 没有孤立结点。写进来是为了"新建最小模型 → 打开迁移"
+    // 时把这些坐标落成没有被引用的 joint（打开已有文档的路径由 isProjectDocument
+    // 分支原样保留）。
     ...(model.isolatedNodes === undefined
       ? {}
       : { isolatedNodes: requireCollection(model.isolatedNodes, 'isolatedNodes') }),
@@ -4184,7 +4185,7 @@ function unknownMemberV7Fields(record: Readonly<Record<string, unknown>>): reado
  *
  * 与 `maxEntityId` 的区别：v7 把 Link 并进 `members`、没有 `links` 字段，
  * 且支座 / 刚性连接 / 编组都是 v7 形状；这里按 `ProjectDocumentV7` 的实际
- * 集合读，**不经过 v6 视图**（避免发号前先做一次 O(M) 投影）。
+ * 集合读，**不经过（已删除的）v6 投影**（避免发号前先做一次 O(M) 投影）。
  */
 function maxV7EntityId(document: ProjectDocumentV7): number {
   const collections: readonly (readonly { readonly id: number }[])[] = [
@@ -4446,7 +4447,7 @@ export class StructModelStore {
    *     仍应能只读查看（ADR-0017 §五）。
    *
    * 与构造函数不同：**不做任何补齐**。文档里的 `guid`、`conventions`、
-   * `nextId` 原样保留，`from(snapshot(store))` 才能稳定往返。
+   * `nextId` 原样保留，`from(store.documentV7())` 才能稳定往返。
    *
    * **拒绝不可自洽的文档**。需要打开**有 error 的文档**以修复时，改用
    * `open(document, { mode: 'editable' })`——它返回的仓库禁止 `derive()`，
@@ -4479,7 +4480,7 @@ export class StructModelStore {
    * 严格模式与 `from` 逐位一致（连拒绝消息都相同）。
    *
    * editable 打开后是否恢复可分析，由**重新打开**决定：修好后用
-   * `open(store.snapshot(), { mode: 'editable' })` 重新校验。本入口刻意不做
+   * `open(store.documentV7(), { mode: 'editable' })` 重新校验。本入口刻意不做
    * 原地 `revalidate()`：那会让"当前是否可分析"出现两个判定口径。
    *
    * @param document 待打开数据；可以是运行时读入的、类型系统之外的畸形对象
@@ -4552,11 +4553,11 @@ export class StructModelStore {
   /**
    * 当前文档的 **v7 文档**（joints 一等实体）——**显示路径的唯一出口**。
    *
-   * 与 {@link snapshot} 的关系：`snapshot()` 返回 v6 视图（编辑端点 / 派生层
-   * 的过渡口径）；本方法直接交出仓库内部的 v7 文档，`/api/state` 的
-   * `projectDocument` 与 `/api/struct/state` 的 `document` 都读它。显示路径
-   * **不得**再经过 `toV6View` 投影：v7 的 `interiorJoints`、`joints` 一等实体
-   * 会在投影里丢失（`toV6View` 自己也会报 `view-interior-joints-unsupported`）。
+   * `snapshot()`（v6 视图投影）已在 P21 删除，编辑 / 显示路径只剩 v7：本方法
+   * 直接交出仓库内部的 v7 文档，`/api/state` 的 `projectDocument` 与
+   * `/api/struct/state` 的 `document` 都读它。显示路径**不得**再经过 `toV6View`
+   * 投影：v7 的 `interiorJoints`、`joints` 一等实体会在投影里丢失
+   * （`toV6View` 自己也会报 `view-interior-joints-unsupported`）。
    *
    * ⚠️ 返回的是内部对象（不是副本）：调用方**只读**，不得修改。需要独立副本
    * 的服务出口（例如工作台 `documentV7()`）自行 `structuredClone`。
@@ -4726,39 +4727,6 @@ export class StructModelStore {
 
   /* ─────────────────────── 几何移动（P7.5） ─────────────────────── */
 
-  /**
-   * 移动一个**节点（joint）**——按坐标定位，把所有引用该坐标的对象一起平移。
-   *
-   * ## 两种入口：按坐标（本命令）与按 id（{@link updateJoint} / `moveJoint(id, coords)`）
-   *
-   * 本重载保留 v6 时代的**按坐标**语义：坐标簇 = 当前 v6 视图里落在同一
-   * `nodeKey` 上的全部引用。它是 AI 工具与既有验收脚本的入口（它们只知道坐标），
-   * 一次调用就是"把这个位置的所有引用一起平移"——只改一根构件的端点会让原本
-   * 共享的节点裂成两个，用户看到的是"移动了，但梁和柱脱开了"。
-   *
-   * Phase 2 起内部已有 joint 实体：精确地"只移动一个结点身份"请用
-   * `moveJoint(id, coords)`（等价于 {@link updateJoint}）；坐标入口在它之上按
-   * 坐标簇做批量平移，两者都在同一条命令栈上。
-   *
-   * ## 语义
-   *
-   *  - 按 `nodeKey`（1e-6 m 容差，与派生合并结点同一口径）找 `from` 对应的节点；
-   *  - 平移该坐标上的**全部**引用：构件 `points` 端点、面 `corners` 角点、
-   *    体块 `vertices` 顶点、`DocumentLink.positions`、`DocumentRigidLink.positions`、
-   *    `isolatedNodes`；支座 / 结点荷载锚在构件端点上，随构件一起移动；
-   *  - **一条命令 = 一步撤销**；
-   *  - 移动前对候选文档做 `validateProjectDocument` 预检：移动会**新引入**
-   *    error（零长度构件 / 面退化等）时整条拒绝，不写坏文档。
-   *
-   * ## 错误
-   *
-   *  - `from` / `delta` 不是 3 个有限数：显式错误；
-   *  - 节点不存在：显式错误并列出可用节点坐标，提示用 `struct.list_joints`；
-   *  - 增量全 0：无变化，返回全零计数、不占撤销步。
-   *
-   * @returns 受影响对象分类计数（口径见 {@link GeometryMoveCounts}）。
-   * @throws 参数非法 / 节点不存在 / 移动后文档新出现 error / 预检读不到文档时抛出。
-   */
   /**
    * 移动一个**节点（joint）**——按坐标定位，把该坐标上的 joint 一起平移。
    *
@@ -5033,7 +5001,7 @@ export class StructModelStore {
     }
     // 没有生成任何对象（例如只选了连接、两端都不在副本集合内）不占撤销步。
     if (!plan.changed) return { counts: plan.counts, warnings: plan.warnings }
-    this.#assertNextIdFreshV7()
+    this.#assertNextIdFresh()
     const before = this.#doc
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
@@ -5072,7 +5040,7 @@ export class StructModelStore {
       throw copyRejected(arrayCommandLabel(command.kind, counts), plan.blocked)
     }
     if (!plan.changed) return { counts, warnings: plan.warnings }
-    this.#assertNextIdFreshV7()
+    this.#assertNextIdFresh()
     const before = this.#doc
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
@@ -5119,7 +5087,7 @@ export class StructModelStore {
     }
     // 没有生成任何对象（例如只选了连接、两端都不在副本集合内）不占撤销步。
     if (!plan.changed) return { counts: plan.counts, warnings: plan.warnings }
-    this.#assertNextIdFreshV7()
+    this.#assertNextIdFresh()
     const before = this.#doc
     const createdIds = [...plan.createdMemberIds]
     this.#runCommand(
@@ -5187,22 +5155,6 @@ export class StructModelStore {
     }
     if (member.materialId === materialId) return
     this.updateMemberV7(id, { materialId: materialId === undefined ? null : materialId }, 'patch')
-  }
-
-  /**
-   * 只读：某构件当前被哪些文档实体引用（荷载样式里的构件级荷载行 / 时程荷载）。
-   *
-   * 界面在弹"删除确认框"之前查这里——**先给清单、再让用户确认**，而不是让用户
-   * 撞一次拒绝消息再自己去别处找引用者。与拒绝消息、级联删除共用
-   * {@link collectMemberReferences}，三处不会各算一套。
-   *
-   * v7 的支座锚在 joint 上，不再引用构件（`supports` 恒为空）。
-   *
-   * @throws 构件不存在时抛出（未知 id 是**调用方错误**，不是"零引用"）。
-   */
-  memberReferences(id: number): MemberReferenceReport {
-    if (this.memberV7(id) === undefined) throw new Error(`未知构件: ${id}`)
-    return collectMemberReferences(this.#doc, id)
   }
 
   /**
@@ -5594,8 +5546,8 @@ export class StructModelStore {
    * 全部结点（v7 的 `joints`，文档顺序）。
    *
    * Phase 2 起结点是**文档实体**：`id` 文档内唯一、删除不复用、独立水位线
-   * `nextJointId`。构件只存对它们的引用（`#doc` 的 v7 形状），
-   * {@link snapshot} 把同一份状态投影回 v6 形状供既有消费者使用。
+   * `nextJointId`。构件只存对它们的引用（`#doc` 的 v7 形状）；消费者
+   * （界面 / AI 工具 / 派生）直接读 `joints()` / `documentV7()`，不再有 v6 投影。
    */
   joints(): readonly Joint[] {
     return this.#doc.joints
@@ -5639,7 +5591,7 @@ export class StructModelStore {
   /**
    * 构件的**内部连接点** joint id（按 i→j 的 t 升序；没有时返回空数组）。
    *
-   * v6 视图没有这个字段，所以它是从 v7 文档读的唯一口径（界面 / AI 工具用）。
+   * 已删除的 v6 视图没有这个字段，所以它是从 v7 文档读的唯一口径（界面 / AI 工具用）。
    */
   memberInteriorJoints(memberId: number): readonly number[] {
     const member = this.#doc.members.find((candidate) => candidate.id === memberId)
@@ -5653,8 +5605,8 @@ export class StructModelStore {
    * 不产生重复结点——`0.30000000000000004` 与 `0.3` 在 v7 里只能是同一个结点。
    * 需要"同一坐标两个独立结点"（T 形连接断开）时用 {@link splitJoint}。
    *
-   * 新结点还没有任何引用：它在 v6 视图里表现为一个**孤立结点**
-   * （`snapshot().isolatedNodes`），与点画锚点同一语义。
+   * 新结点还没有任何引用：它在 v7 文档里就是"没有被任何实体引用的 joint"
+   * （派生口径的**孤立结点**），与点画锚点同一语义。
    */
   addJoint(coords: Point3, name?: string): number {
     const point = assertJointCoords(coords, '新建结点')
@@ -5822,8 +5774,8 @@ export class StructModelStore {
       ...(nextRigidLinks === undefined ? {} : { rigidLinks: nextRigidLinks }),
     }
     // 同一结点上出现两个支座：v7 校验器只管锚点存在，但两个约束叠在同一结点上
-    // 在工程语义里是"重复约束"（v6 视图会投影成同一 member-end 上的两条支座，
-    // v6 校验器报 support-target-duplicate）。这里显式拒绝，让用户先合并支座。
+    // 在工程语义里是"重复约束"（已删除的 v6 视图曾投影成同一 member-end 上的
+    // 两条支座，v6 校验器报 support-target-duplicate）。这里显式拒绝，让用户先合并支座。
     const supportJoints = new Set<number>()
     for (const support of nextSupports) {
       if (supportJoints.has(support.joint)) {
@@ -5859,7 +5811,7 @@ export class StructModelStore {
    * joint。这正是"两根梁在柱顶共用一个结点，现在要把其中一根从这里断开"的语义：
    * 断开后移动一根梁不会带走另一根。
    *
-   * 坐标不变、只改身份，所以几何 / 派生结果不变（v6 视图里它们仍然是同一个坐标）。
+   * 坐标不变、只改身份，所以几何 / 派生结果不变（拆出来的 joint 仍然落在同一坐标）。
    * 引用点少于 2 个时没有可拆的东西，返回空数组、不占撤销步。
    *
    * @throws 结点不存在时抛出。
@@ -6199,8 +6151,8 @@ export class StructModelStore {
   /**
    * 写一份新的 v7 文档 = 一条命令 = 一步撤销（joint 操作共用）。
    *
-   * 写入后 v6 视图失效（下次读时投影一次）；撤销恢复**原 v7 文档本身**，
-   * 因此 joint id 与内部连接点在撤销 / 重做之间逐字段稳定。
+   * 写入后 `documentV7()` 直接返回新文档（没有 v6 投影缓存要失效）；撤销恢复
+   * **原 v7 文档本身**，因此 joint id 与内部连接点在撤销 / 重做之间逐字段稳定。
    */
   #applyJointCommand(
     label: string,
@@ -6227,7 +6179,7 @@ export class StructModelStore {
    * 几何变换 / 复制类命令的统一写入口：一份新 v7 文档 = 一条命令 = 一步撤销。
    *
    * 与 {@link #applyJointCommand} 的差别是回写后的依赖图同步走 **v7 路径**
-   * （`#refreshAfterV7MemberEdit`）：它不经过 v6 视图投影，10 万构件上不会为
+   * （`#refreshAfterV7MemberEdit`）：它不经过（已删除的）v6 投影，10 万构件上不会为
    * 一次编辑多付一份 O(M) 的 `toV6View`。
    *
    * 即使 `affectedMemberIds` 为空也**派生一次**：只移动刚性连接 / 支座锚点时
@@ -6257,11 +6209,12 @@ export class StructModelStore {
    *
    * Phase 7 起**编辑路径**也直接写 v7：构件定义只给 `joints`，支座只给 `joint`，
    * 结点荷载 / 强制位移只给 `joint`，编组只给 `jointIds`，刚性连接只给
-   * `master` / `slave`。这一节的方法都直接改 `#doc`，**不读也不写 v6 视图**，
-   * 所以一次编辑不会触发整份 `toV7PreservingJoints` 换算（10 万构件约 1 s）。
+   * `master` / `slave`。这一节的方法都直接改 `#doc`，**不做任何 v6 投影 / 换算**
+   * （v6 编辑视图与 `toV7PreservingJoints` 都已在 P21 删除），一次编辑只是写一份
+   * 新 v7 文档。
    *
-   * 与旧入口的关系：`addMember` / `addSupport` / …（v6 形状）是过渡期实现，
-   * Phase 8 删除；新代码（HTTP joints 端点、客户端编辑路径）只走这里。
+   * v6 形状的 `addMember` / `addSupport` / … 过渡入口已在 Phase 8 删除；
+   * HTTP joints 端点与客户端编辑路径只走这里。
    * ═══════════════════════════════════════════════════════════════════════ */
 
   /**
@@ -6352,7 +6305,7 @@ export class StructModelStore {
   ): number {
     const normalized = normalizeMemberV7Definition(definition)
     this.#assertMemberV7Definition(normalized)
-    this.#assertNextIdFreshV7()
+    this.#assertNextIdFresh()
     const refresh = options.refresh !== false
     let createdId = 0
     this.#runCommand(
@@ -6460,7 +6413,7 @@ export class StructModelStore {
           '\n请修正上述定义后重试；文档与撤销栈都没有变化。',
       )
     }
-    this.#assertNextIdFreshV7()
+    this.#assertNextIdFresh()
     const refresh = options.refresh !== false
     let createdIds: readonly number[] = []
     this.#runCommand(
@@ -6654,7 +6607,7 @@ export class StructModelStore {
   /** 新建支座（`{ joint, preset, axes? }`），返回分配到的 id。 */
   addSupportV7(definition: Omit<SupportV7, 'id'>): number {
     this.#assertSupportV7Definition(definition)
-    this.#assertNextIdFreshV7()
+    this.#assertNextIdFresh()
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建支座（${String(definition.preset)}）`, () => {
@@ -6730,7 +6683,7 @@ export class StructModelStore {
   addGroupV7(definition: Omit<GroupV7, 'id'>): number {
     const normalized = this.#normalizeGroupV7Definition(definition)
     this.#assertParentExistsV7(normalized.parentId)
-    this.#assertNextIdFreshV7()
+    this.#assertNextIdFresh()
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建分组 ${normalized.name}`, () => {
@@ -6876,7 +6829,7 @@ export class StructModelStore {
   /** 新建刚性连接（`{ master, slave, dofs? }`，两端都是 joint id）。 */
   addRigidLinkV7(definition: Omit<DocumentRigidLinkV7, 'id'>): number {
     this.#assertRigidLinkV7Definition(definition)
-    this.#assertNextIdFreshV7()
+    this.#assertNextIdFresh()
     let createdId = 0
     this.#runCommand(
       defineCommand('新建刚性连接', () => {
@@ -6940,23 +6893,10 @@ export class StructModelStore {
 
   /* ── v7 编辑面的内部支撑 ─────────────────────────────────── */
 
-  /** 发号前检查 v7 文档的 `nextId` 高水位（理由同 {@link #assertNextIdFresh}）。 */
-  #assertNextIdFreshV7(): void {
-    const max = maxV7EntityId(this.#doc)
-    const nextId = this.#doc.nextId
-    if (!Number.isInteger(nextId) || nextId <= max) {
-      throw new Error(
-        `文档的 id 计数器 nextId=${String(nextId)} 不大于现有最大实体 id ${max}；` +
-          `据此分配会发出已占用的编号，新实体会不可达。请把 nextId 提到 ${max + 1} 以上` +
-          '（删除实体时不要回退这个计数器）。',
-      )
-    }
-  }
-
   /**
    * 构件增删改之后的依赖图同步（v7 版本）。
    *
-   * 与 {@link #refreshAfterMemberEdit} 的差别只有"查活构件"不经过 v6 视图：
+   * 与 {@link #refreshAfterMemberEdit} 的差别只有"查活构件"不经过（已删除的）v6 投影：
    * 投影一次 10 万构件约 0.35 s，而这里只查 `#doc.members`。
    */
   #refreshAfterV7MemberEdit(changedIds: readonly number[]): void {
@@ -7494,7 +7434,7 @@ export class StructModelStore {
     }
   }
 
-  /** 父编组必须存在（v7 版本；不经过 v6 视图）。 */
+  /** 父编组必须存在（v7 版本；直接读 `#doc`）。 */
   #assertParentExistsV7(parentId: number | undefined): void {
     if (parentId === undefined) return
     if (!Number.isInteger(parentId) || parentId <= 0) {
@@ -9260,8 +9200,8 @@ export class StructModelStore {
    */
   derive(): DerivationResult {
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
-    // Phase 3：派生**直接消费内部 v7 文档**（joints 一等实体），不再先
-    // `snapshot()` 投影成 v6 再派生——那条路会丢掉 `interiorJoints`，也会把
+    // 派生**直接消费内部 v7 文档**（joints 一等实体）；`snapshot()` 投影成 v6
+    // 的旧路已在 P21 删除——那条路会丢掉 `interiorJoints`，也会把
     // "分析结点编号 == joint id"退化成按坐标容差重新发号。
     // 对外的 IR 形状不变（`DerivationResult`），v7 额外的映射表按子类型可读。
     //
@@ -9283,14 +9223,14 @@ export class StructModelStore {
    * 与 {@link derive} 的区别只有"写不写"：
    *  - 不写 `#derived`（`derived` 仍是上一次 {@link derive} 的结果）；
    *  - 不重建纵向依赖图；
-   *  - 不换 revision、不发事件、**不触碰 v6 视图缓存**
-   *    （所以既不做 `toV6View` 投影，也不把投影结果留下来）。
+   *  - 不换 revision、不发事件、**不做任何 v6 投影**
+   *    （`snapshot()` 已删除，所以也不存在"投影缓存"）。
    *
    * 为什么需要它：只读读路径（`workbench.derivation()` → `/api/state`、
    * `/api/struct/state`、框架应力、设计插件）只需要一份 IR，不需要"提交一次
    * 派生"。Phase 3 起仓库内部就是 v7，`deriveAnalysisModelV7` 可以直接消费
-   * `#doc`；再走 `snapshot()` + v6 `deriveAnalysisModel` 会先做一次整份 v6
-   * 投影（10 万构件实测约 0.35 s），然后按坐标容差重新给分析结点发号——
+   * `#doc`；已删除的 `snapshot()` + v6 `deriveAnalysisModel` 路径曾先做一次整份
+   * v6 投影（10 万构件实测约 0.35 s），然后按坐标容差重新给分析结点发号——
    * 既慢，也丢掉"分析结点编号 == joint id"这个不变量。
    *
    * `skipValidation` 的理由与 {@link derive} 相同：写入 / 打开路径已经校验过
