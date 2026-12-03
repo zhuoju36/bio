@@ -107,22 +107,25 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
   中间形状、v6 校验器与 legacy-view 投影；对外文档出口一律 v7。迁移工具内部
   可以短暂产出 v6 中间对象（`migrateProjectDocument` → `migrateV6ToV7`），但不得
   作为编辑 / 保存 / 下发的最终形状。
-- **保存**：目标是只写 v7。当前 demo 的磁盘落盘仍是遗留项，见下面「磁盘项目（现状偏差）」。
+- **保存**：只写 v7。demo 新建项目与 `POST /api/workspace/save` 都直接写 v7 `project.json`
+  （`workspace-projects.ts`），打开时 v4 / v5 / v6 一次性迁移。
 - **编号稳定**：v6 → v7 迁移按 v6 派生时的节点顺序分配 joint id（1 µm 合并），
   保证迁移后重新派生的 IR fingerprint / 结点数 / 单元数 / 荷载与支座数量与 v6 一致；
   迁移报告列出合并组数与样本（设计文档 §7.0 / §9）。
 - **不提供降级**：没有 v7 → v6 的写回实现。`toV6View` 只是只读投影，不能当文件格式用。
-- **磁盘项目（现状偏差）**：`StructModelStore`、S2K 导入导出与 DXF **导入**已只产出 v7；
-  但 demo 新建项目与 `POST /api/workspace/save` 仍经 legacy-view 投影写 **v6**
-  `project.json`（`examples/bio-demo-web/src/workspace-projects.ts`），打开时再迁移；
-  DXF **导出**也仍读 v6 投影（`dxf-export.ts` / `bio-struct-from-draft`）。
-  这些是已知遗留，不是本 ADR 的长期形态；迁移完成前不得把 v6 磁盘形状当作现行契约。
+- **磁盘项目（已切 v7）**：`StructModelStore`、S2K 导入导出、DXF 导入 / 导出与
+  demo 新建 / 保存都只产出 v7；`project.json` 落盘形状为 `formatVersion: 7` +
+  `joints[]` / `nextJointId`。打开入口（`normalizeOpenDocument`）接受 v4 / v5 / v6 / v7：
+  旧文件一次性迁移，v7 原样打开。**不提供 v7 → v6 写回**；不要把 v6 磁盘形状当作
+  现行契约（旧脚本按 v6 断言是历史记录，见设计文档 §11.2）。
 
 ### D4 只读兼容边界：唯一一条，且必须可删除
 
-仍有一批**只读**消费者按 v6 形状读几何（设计验算、部分导出、AI 只读摘要、求解前校验等）。
-它们统一经 `packages/bio-struct-analysis/src/legacy-v6-view.ts` 的
-`projectLegacyV6Document()` 拿投影，不再各自换算。纪律：
+仍有**只读**消费者按 v6 形状读几何：工作台内部的**设计验算**（`runChecks`）、
+组合生成、塑性铰容量提案 / 回填与打开路径的文档校验。它们统一经
+`packages/bio-struct-analysis/src/legacy-v6-view.ts` 的 `projectLegacyV6Document()`
+拿投影，不再各自换算。显示 / 编辑 / 本地推导 / 磁盘保存 / AI 只读摘要 / DXF / S2K
+已全部直读 v7，不经这条投影。纪律：
 
 - 只读：调用方拿到新对象，不得写回文档；
 - 只给"读几何"用：编辑 / 派生 / 显示路径一律用 v7（`documentV7()`）；
@@ -175,8 +178,8 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
 - 迁移是单点风险：v6 文档若有畸形几何（重合点、零长构件、非共面四角面），迁移必须
   报问题并继续，不能崩；对拍（fingerprint / 计数 / 坐标）是唯一可信的验收。
 - 回滚不可行（见下）；只能前向修复或丢弃切换后产生的文档。
-- 一批只读消费者暂时仍按 v6 投影读几何（设计验算 / DXF 导出 / AI 只读摘要 / demo
-  磁盘保存）；在它们迁移前，v6 字段仍会出现在**响应**里，容易被误读成"文档仍是 v6"。
+- 工作台内部的设计验算 / 组合生成 / 塑性铰提案仍是 v6 投影消费者（它们的插件
+  接口形状尚未迁移，属另一个任务）；产品响应不再下发 v6 文档。
 - 文档 / 验收脚本 / 手册需要同批更新；`docs/ui-mockups/real/` 下仍有一批按 v6 形状
   断言的验收脚本由另一分支统一更新（任务书口径 49 个），本分支不改脚本。
 
