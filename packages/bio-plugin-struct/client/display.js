@@ -61,9 +61,11 @@ function isWireSegment(member) {
 /**
  * 按显示模式构建**面**的图元（板 / 墙 / 壳）。
  *
- * 与框架解耦后，面有四种路径（P339 用户裁决）：
+ * 与框架解耦后，面有五种路径（P339 / P14 用户裁决）：
  *  - `wire`：只建轮廓批次（一个带索引 `LineSegments`，与 P156 之前一致）；
- *  - `filled`：逐块建**零厚度**填充面（不显示板厚）；
+ *  - `translucent`：逐块建**零厚度**填充面，但用半透明材质（P14）——能看见
+ *    板/墙背后的框架，又保留面的三角形；
+ *  - `filled`：逐块建**零厚度**不透明填充面（不显示板厚）；
  *  - `solid`：逐块按实际板厚挤出棱柱（看到厚度/侧面）；
  *  - `hidden`：面不建任何图元，也不进拾取/包围盒（数据与模型树不动）。
  *
@@ -84,14 +86,16 @@ function isWireSegment(member) {
  *   groupColors?: Map<number, number[]>,
  * }} input `visuals` 只应包含面；框架图元由调用方自己建
  * @param {{
+ *   translucentPlate?: (visual: object) => object|null,
  *   filledPlate?: (visual: object) => object|null,
  *   solidPlate?: (visual: object) => object|null,
  *   markInactive?: (object: object) => void,
  *   wirePlates?: (plates: readonly object[], options: object) => object|null,
  * }} builders 真实实现由视口注入；测试用计数替身。
- *   `filled` 用 `filledPlate`（零厚度），`solid` 用 `solidPlate`（按板厚挤出）。
+ *   `translucent` / `filled` 都是零厚度面，但材质不同：前者半透明、后者不透明；
+ *   `solid` 用 `solidPlate`（按板厚挤出）。
  * @returns {{
- *   surfacePath: 'wire'|'filled'|'solid'|'hidden',
+ *   surfacePath: 'wire'|'translucent'|'filled'|'solid'|'hidden',
  *   plateObjects: object[], inactiveObjects: object[],
  *   wirePlates: object|null,
  *   skipped: number, hidden: number, surfaceHidden: number,
@@ -179,9 +183,9 @@ export function buildSurfaceDisplay(input, builders) {
       continue
     }
     const inactiveHere = inactive.has(member.id) || visual.inactive === true
-    if (path === 'filled' || path === 'solid') {
-      // 填充与实体都接受三角 / 四角面。`filled` 是零厚度平面；`solid`
-      // 才按 `visual.thickness` 挤出（P339：填充不再显示厚度）。
+    if (path === 'translucent' || path === 'filled' || path === 'solid') {
+      // 半透 / 填充 / 实体都接受三角 / 四角面。半透与填充是零厚度平面，
+      // 只有 `solid` 才按 `visual.thickness` 挤出（P339：填充不显示厚度）。
       const surfaceCorners = Array.isArray(visual.corners) ? visual.corners : null
       if (
         surfaceCorners === null ||
@@ -190,7 +194,12 @@ export function buildSurfaceDisplay(input, builders) {
         result.skipped += 1
         continue
       }
-      const build = path === 'solid' ? deps.solidPlate : deps.filledPlate
+      const build =
+        path === 'solid'
+          ? deps.solidPlate
+          : path === 'translucent'
+            ? deps.translucentPlate
+            : deps.filledPlate
       const object = build?.(visual)
       if (object === null || object === undefined) {
         result.skipped += 1
@@ -230,8 +239,9 @@ export function buildSurfaceDisplay(input, builders) {
  *
  * `wire` 路径的**框架/节点**只调 `builders.wire*`，一次也不调
  * `builders.solidMember`——10 万构件时的 draw call 与几何数量由这一点保证。
- * **面**则按独立的 `surfaceMode` 走 `buildSurfaceDisplay`：`filled` 时会调
- * `solidPlate`（这是 P157 有意为之：框架仍然轻量，面单独填充）。
+ * **面**则按独立的 `surfaceMode` 走 `buildSurfaceDisplay`：`translucent` /
+ * `filled` 建零厚度面（材质不同），`solid` 才挤棱柱（P157 / P339 有意为之：
+ * 框架仍然轻量，面单独填充）。
  *
  * @param {{
  *   mode?: unknown,
@@ -258,6 +268,7 @@ export function buildSurfaceDisplay(input, builders) {
  *
  * @param {{
  *   solidMember?: (visual: object) => object|null,
+ *   translucentPlate?: (visual: object) => object|null,
  *   solidPlate?: (visual: object) => object|null,
  *   markInactive?: (object: object) => void,
  *   wireMembers?: (members: readonly object[], options: object) => object|null,
@@ -266,7 +277,7 @@ export function buildSurfaceDisplay(input, builders) {
  * }} builders 真实实现由视口注入；测试用计数替身
  * @returns {{
  *   path: 'wire'|'solid'|'hidden',
- *   surfacePath: 'wire'|'filled'|'hidden',
+ *   surfacePath: 'wire'|'translucent'|'filled'|'solid'|'hidden',
  *   memberObjects: object[], plateObjects: object[], inactiveObjects: object[],
  *   wire: {members:object|null, nodes:object|null, plates:object|null},
  *   skipped: number,

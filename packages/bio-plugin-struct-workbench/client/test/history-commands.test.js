@@ -81,7 +81,7 @@ function commandById(commands, id) {
 
 /* ───────────────────────────── 注册契约 ───────────────────────────── */
 
-test('注册契约：撤销 / 重做同在「模型」页的编辑组，id 稳定、大按钮', () => {
+test('注册契约：撤销 / 重做同在「模型」页的编辑组，id 稳定、小按钮', () => {
   const { api } = createApi()
   const { source } = createSource()
   const store = createStore({
@@ -95,7 +95,7 @@ test('注册契约：撤销 / 重做同在「模型」页的编辑组，id 稳�
   for (const command of [undo, redo]) {
     assert.equal(command.tab, HISTORY_TAB)
     assert.equal(command.group, 'edit')
-    assert.equal(command.size, 'large')
+    assert.equal(command.size, 'small')
     assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.edit'))
     assert.equal(typeof command.icon, 'string')
     assert.match(command.icon, /^<svg/)

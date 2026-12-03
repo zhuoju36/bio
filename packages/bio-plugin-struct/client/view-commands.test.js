@@ -160,8 +160,14 @@ function createStore(initial = {}) {
     },
     setSurfaceDisplayMode(mode) {
       calls.push(`setSurfaceDisplayMode:${String(mode)}`)
-      // 与真实 store 一样：三种合法值之外一律忽略（不回写、不 emit）。
-      if (mode === 'wire' || mode === 'filled' || mode === 'solid' || mode === 'hidden') {
+      // 与真实 store 一样：五种合法值之外一律忽略（不回写、不 emit）。
+      if (
+        mode === 'wire' ||
+        mode === 'translucent' ||
+        mode === 'filled' ||
+        mode === 'solid' ||
+        mode === 'hidden'
+      ) {
         values.surfaceDisplayMode = mode
       }
     },
@@ -360,7 +366,7 @@ test('视图页命令 + 对象页视图组 + 工作平面：分组/顺序/执行
   const objectView = {
     nodes: ['struct.view.points.show', 'struct.view.points.hide', 'struct.view.localAxes.node'],
     frames: ['struct.view.frame.wire', 'struct.view.frame.solid', 'struct.view.frame.hidden', 'struct.view.localAxes.frame'],
-    surfaces: ['struct.view.surface.wire', 'struct.view.surface.filled', 'struct.view.surface.solid', 'struct.view.surface.hidden', 'struct.view.localAxes.surface'],
+    surfaces: ['struct.view.surface.wire', 'struct.view.surface.translucent', 'struct.view.surface.filled', 'struct.view.surface.solid', 'struct.view.surface.hidden', 'struct.view.localAxes.surface'],
     solids: ['struct.view.solid.show', 'struct.view.solid.hidden', 'struct.view.localAxes.solid'],
   }
   for (const [tab, ids] of Object.entries(objectView)) {
@@ -442,10 +448,12 @@ test('displayModeTitle / workplaneTitle：文案是本插件唯一来源', () =>
   assert.equal(displayModeTitle('solid'), '显示模式：实体')
   // 面显示：与框架显示是两套文案（标题写名字，不写勾选态）。
   assert.equal(surfaceDisplayModeLabel('wire'), '线框')
+  assert.equal(surfaceDisplayModeLabel('translucent'), '半透')
   assert.equal(surfaceDisplayModeLabel('filled'), '填充')
   assert.equal(surfaceDisplayModeLabel('solid'), '实体')
   assert.equal(surfaceDisplayModeLabel('hidden'), '隐藏')
   assert.equal(surfaceDisplayModeLabel('bogus'), '线框', '坏值回落默认线框')
+  assert.equal(surfaceDisplayModeTitle('translucent'), '面显示：半透')
   assert.equal(surfaceDisplayModeTitle('filled'), '面显示：填充')
   assert.equal(surfaceDisplayModeTitle(null), '面显示：线框')
   // 工作平面标题直接写当前平面 + 标高（画布上方的下拉已删除）。
@@ -527,34 +535,43 @@ test('着色（P313）：按材料 / 按截面 / 按类型 / 按组互斥，写 
   assert.deepEqual(store.calls, ['setColorMode:group', 'refreshDocument'])
 })
 
-test('面显示四态：写 surfaceDisplayMode、互斥勾选、不碰框架 displayMode', () => {
+test('面显示五态：写 surfaceDisplayMode、互斥勾选、不碰框架 displayMode', () => {
   const { store, reports, commands } = build()
   const wire = byId(commands, 'struct.view.surface.wire')
+  const translucent = byId(commands, 'struct.view.surface.translucent')
   const filled = byId(commands, 'struct.view.surface.filled')
   const solid = byId(commands, 'struct.view.surface.solid')
   const hidden = byId(commands, 'struct.view.surface.hidden')
+  // 菜单顺序 = SURFACE_DISPLAY_MODES：线框 → 半透 → 填充 → 实体 → 隐藏。
+  const order = (command) => command.order
+  assert.ok(order(wire) < order(translucent), '半透排在线框之后')
+  assert.ok(order(translucent) < order(filled), '半透排在填充之前')
+  assert.ok(order(filled) < order(solid), '填充排在实体之前')
+  assert.ok(order(solid) < order(hidden), '实体排在隐藏之前')
   // 标题是纯名称；当前状态只由勾选槽表达。
   assert.equal(titleOf(wire), '线框')
+  assert.equal(titleOf(translucent), '半透')
   assert.equal(titleOf(filled), '填充')
   assert.equal(titleOf(solid), '实体')
   assert.equal(titleOf(hidden), '隐藏')
   assert.equal(checkedOf(wire), true, '默认线框')
+  assert.equal(checkedOf(translucent), false)
   assert.equal(checkedOf(filled), false)
   assert.equal(checkedOf(solid), false)
   assert.equal(checkedOf(hidden), false)
 
+  assert.equal(translucent.run(), '面显示：半透')
+  assert.equal(store.surfaceDisplayMode, 'translucent')
+  assert.equal(checkedOf(wire), false, '五个模式互斥：勾选态现读 store')
+  assert.equal(checkedOf(translucent), true)
+  assert.equal(store.displayMode, 'wire', '切面模式不能顺手改框架显示模式')
+  assert.deepEqual(store.calls, ['setSurfaceDisplayMode:translucent'])
+  assert.deepEqual(reports, ['面显示：半透'])
+
   assert.equal(filled.run(), '面显示：填充')
   assert.equal(store.surfaceDisplayMode, 'filled')
-  assert.equal(checkedOf(wire), false, '三个模式互斥：勾选态现读 store')
+  assert.equal(checkedOf(translucent), false)
   assert.equal(checkedOf(filled), true)
-  assert.equal(store.displayMode, 'wire', '切面模式不能顺手改框架显示模式')
-  assert.deepEqual(store.calls, ['setSurfaceDisplayMode:filled'])
-  assert.deepEqual(reports, ['面显示：填充'])
-
-  assert.equal(solid.run(), '面显示：实体')
-  assert.equal(store.surfaceDisplayMode, 'solid')
-  assert.equal(checkedOf(filled), false)
-  assert.equal(checkedOf(solid), true)
 
   assert.equal(hidden.run(), '面显示：隐藏')
   assert.equal(store.surfaceDisplayMode, 'hidden')
@@ -837,7 +854,7 @@ test('局部轴（P361）：四个开关独立、勾选态现读 store、回执�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 33 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 34 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -847,11 +864,11 @@ test('注册器：首次 sync 注册 33 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 33)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 33)
+  assert.equal(api.registered.size, 34)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 34)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 33, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 34, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -889,11 +906,11 @@ test('注册器：勾选态变化只 refresh（不重注册），按钮集合不
   store.setShowLabels(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(33), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(34), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.labels').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
-  assert.equal(api.registered.size, 33)
+  assert.equal(api.registered.size, 34)
 
   registrar.dispose()
 })
@@ -909,7 +926,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(33), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(34), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -934,7 +951,7 @@ test('注册器：工作平面变化只 refresh 勾选态，不重建三个按�
   // 模拟 W / 相机预设 / 换工作区后 index 重跑 sync：轴变了，checked 变化只 refresh。
   viewport.setWorkplane('yz')
   registrar.sync()
-  assert.deepEqual(api.calls.slice(33), [])
+  assert.deepEqual(api.calls.slice(34), [])
   assert.ok(api.refreshes.length >= 1)
   assert.equal(api.registered.get('struct.model.workplane.xy').checked(), false)
   assert.equal(api.registered.get('struct.model.workplane.yz').checked(), true)
@@ -957,7 +974,7 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   assert.match(warnings[0], /15 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 33, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 34, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.reset').title, '规划中')
 
   registrar.sync()
@@ -978,7 +995,7 @@ test('注册器：只冲突一部分时，其余命令照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 33)
+  assert.equal(api.registered.size, 34)
   assert.equal(api.registered.get('struct.view.labels').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.grid')), zh('struct.view.grid'))
   registrar.dispose()

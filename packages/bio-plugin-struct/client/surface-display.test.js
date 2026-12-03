@@ -3,7 +3,7 @@
  *
  * 这里钉住 P157 的**决策点**，而不是只覆盖行：
  *
- *  1. 模式三态与默认 `wire`：旧偏好 / 坏值只能回落到线框，不能把面变没或变实；
+ *  1. 五种模式与默认 `wire`：旧偏好 / 坏值只能回落到线框，不能把面变没或变实；
  *  2. 面片数据只认 3 / 4 个角点：坏输入返回 `null`（不把 NaN 写进 GPU 缓冲）；
  *  3. **位移后角点原样进几何**：`surfaceMeshData` 不重复乘放大倍数；
  *  4. **顶点色与框架同源**：同一份 `range` / `mode` 走同一个
@@ -16,6 +16,7 @@ import {
   DEFORMED_SURFACE_FALLBACK_COLOR,
   DEFAULT_SURFACE_DISPLAY_MODE,
   SURFACE_DISPLAY_MODES,
+  TRANSLUCENT_SURFACE_MATERIAL,
   isSurfaceDisplayMode,
   surfaceDisplayPath,
   surfaceMeshData,
@@ -55,21 +56,36 @@ const uniqueColorCount = (colors) => {
   return seen.size
 }
 
-test('四种面显示模式：线框在前（默认），填充 / 实体 / 隐藏；坏值一律回落线框', () => {
-  assert.deepEqual([...SURFACE_DISPLAY_MODES], ['wire', 'filled', 'solid', 'hidden'])
+test('五种面显示模式：线框在前（默认），半透 / 填充 / 实体 / 隐藏；坏值一律回落线框', () => {
+  assert.deepEqual(
+    [...SURFACE_DISPLAY_MODES],
+    ['wire', 'translucent', 'filled', 'solid', 'hidden'],
+    'P14 半透必须插在线框与填充之间',
+  )
   assert.equal(DEFAULT_SURFACE_DISPLAY_MODE, 'wire')
   assert.equal(isSurfaceDisplayMode('wire'), true)
+  assert.equal(isSurfaceDisplayMode('translucent'), true)
   assert.equal(isSurfaceDisplayMode('filled'), true)
   assert.equal(isSurfaceDisplayMode('solid'), true)
   assert.equal(isSurfaceDisplayMode('hidden'), true)
-  for (const bad of ['', 'WIRE', 'SOLID', null, undefined, 0, {}, ['filled']]) {
+  for (const bad of ['', 'WIRE', 'TRANSLUCENT', 'SOLID', null, undefined, 0, {}, ['filled']]) {
     assert.equal(isSurfaceDisplayMode(bad), false)
     // 坏偏好不能凭空建填充面/实体面，也不能把面"变没"。
     assert.equal(surfaceDisplayPath(bad), 'wire')
   }
+  assert.equal(surfaceDisplayPath('translucent'), 'translucent')
   assert.equal(surfaceDisplayPath('filled'), 'filled')
   assert.equal(surfaceDisplayPath('solid'), 'solid')
   assert.equal(surfaceDisplayPath('hidden'), 'hidden')
+})
+
+test('半透材质参数：透明、opacity 0.45、不写深度、双面', () => {
+  assert.equal(TRANSLUCENT_SURFACE_MATERIAL.transparent, true)
+  assert.equal(TRANSLUCENT_SURFACE_MATERIAL.opacity, 0.45)
+  assert.equal(TRANSLUCENT_SURFACE_MATERIAL.depthWrite, false, '半透面不能写深度挡住后排面/框架')
+  assert.equal(TRANSLUCENT_SURFACE_MATERIAL.side, 'double')
+  // 只读快照：视口与设置共用同一份参数，不能被调用方改掉。
+  assert.equal(Object.isFrozen(TRANSLUCENT_SURFACE_MATERIAL), true)
 })
 
 test('surfaceMeshData：给定 thickness 时按板厚向两侧挤出（填充 = 0 = 平面）', () => {

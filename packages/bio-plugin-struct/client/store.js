@@ -368,8 +368,8 @@ export const store = {
   showSurfaceLocalAxes: storedDisplay.showSurfaceLocalAxes,
   showSolidLocalAxes: storedDisplay.showSolidLocalAxes,
   /**
-   * 面的独立显示模式（P157）：`'wire'` 线框（默认）/ `'filled'` 填充 /
-   * `'hidden'` 隐藏。
+   * 面的独立显示模式（P157 / P14）：`'wire'` 线框（默认）/ `'translucent'`
+   * 半透 / `'filled'` 填充 / `'solid'` 实体 / `'hidden'` 隐藏。
    *
    * 与上面的 `displayMode`（框架/节点的点线⇄实体）**互不影响**：用户要
    * "实体框架 + 面只画轮廓"或"点线框架 + 面填充"都是合法组合。默认 `wire`
