@@ -215,8 +215,33 @@ function documentWithSurface() {
   }
 }
 
-/* ─────────────────────────── 纯函数 ─────────────────────────── */
+/** 样例文档 + 把构件 3 换成缺 `points` 的体块：验证"目标全是体块"的渲染。 */
+function documentWithSolid() {
+  const base = sampleDocument()
+  return {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 3
+        ? {
+            ...member,
+            kind: 'solid',
+            vertices: [
+              [0, 0, 0],
+              [1, 0, 0],
+              [1, 1, 0],
+              [0, 1, 0],
+              [0, 0, 1],
+              [1, 0, 1],
+              [1, 1, 1],
+              [0, 1, 1],
+            ],
+          }
+        : member,
+    ),
+  }
+}
 
+/* ─────────────────────────── 纯函数 ─────────────────────────── */
 test('草稿：界面数值按类型转 SI，非法输入不折成 0', () => {
   const line = draftFromLoad(40, 0, LINE_LOAD)
   assert.equal(line.type, 'line')
@@ -1038,6 +1063,29 @@ test('温度荷载入口：填温差 / 梯度 / alpha → POST 形状与文档�
     dtGradient: -10,
     alpha: 1.2e-5,
   })
+})
+
+test('多选目标渲染：全为体块时温度梯度归零并禁用（成员索引不改变选择语义）', () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithSolid())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'temperature',
+    lockType: true,
+    // 重复 id / 缺失 id / 非法 id 混在一起：索引跳过无效项，与旧 find 语义一致。
+    selectionSet: { members: [3, 3, 999, 0], nodes: [] },
+  })
+  const record = host.last()
+
+  assert.equal(
+    byClass(record.root, 'load-dt-gradient-row').hidden,
+    true,
+    '目标全是体块时梯度行收起',
+  )
+  assert.equal(byClass(record.root, 'load-dt-gradient').value, '0', '残留梯度被归零')
+  assert.equal(byClass(record.root, 'load-dt-gradient').disabled, true)
+  assert.match(byClass(record.root, 'load-temperature-note').textContent, /均匀升温/)
 })
 
 test('应变荷载入口：字段可见、科学计数法提交、锁定态类型只读', async () => {
