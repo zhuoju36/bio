@@ -56,7 +56,8 @@ page.on('pageerror', (error) => consoleErrors.push(String(error)))
 const writeRequests = []
 page.on('request', (request) => {
   const url = new URL(request.url())
-  if (request.method() !== 'POST') return
+  // v7 的支座编辑走 PATCH /api/struct/supports/:id（不是 POST /restraints）。
+  if (!['POST', 'PATCH', 'DELETE'].includes(request.method())) return
   if (!url.pathname.startsWith('/api/struct/')) return
   if (url.pathname.includes('preview') || url.pathname.endsWith('/validate')) return
   writeRequests.push({ path: url.pathname, body: request.postData() })
@@ -71,11 +72,11 @@ const structState = () =>
   page.evaluate(async () => (await fetch('/api/struct/state')).json())
 const analysisState = () =>
   page.evaluate(async () => (await fetch('/api/state?workspace=portal-frame')).json())
-const post = (path, body) =>
+const request = (method, path, body) =>
   page.evaluate(
-    async ({ path, body }) => {
+    async ({ method, path, body }) => {
       const response = await fetch(path, {
-        method: 'POST',
+        method,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       })
@@ -87,8 +88,53 @@ const post = (path, body) =>
       }
       return { status: response.status, json }
     },
-    { path, body },
+    { method, path, body },
   )
+/** 锁状态看 `struct.model.toggle-lock` 的 title（状态栏左侧那个「解锁」按钮）。 */
+const isModelLocked = async () => {
+  const title =
+    (await page
+      .locator('[data-command="struct.model.toggle-lock"]')
+      .first()
+      .getAttribute('title')) ?? ''
+  return title.includes('模型已锁定')
+}
+
+/** 求解成功会锁定模型（保护已算结果）：编辑前先解锁（有结果时会确认删除结果）。 */
+const unlockModel = async () => {
+  const button = page.locator('[data-command="struct.model.toggle-lock"]').first()
+  if ((await button.count()) === 0) return
+  if (!(await isModelLocked())) return
+  await button.click()
+  await wait(600)
+  const confirm = page.locator('.bio-unlock-confirm')
+  if ((await confirm.count()) > 0) await confirm.click()
+  await page.waitForFunction(
+    () =>
+      !(document
+        .querySelector('[data-command="struct.model.toggle-lock"]')
+        ?.getAttribute('title') ?? '').includes('模型已锁定'),
+    null,
+    { timeout: 15_000 },
+  )
+  await wait(300)
+}
+
+/** 「指定节点局部轴」命令按**节点选择**启用：选支座锚定的那个 joint。 */
+const selectSupportJoint = async (supportId) => {
+  const snapshot = await structState()
+  const support = (snapshot?.document?.supports ?? []).find((item) => item?.id === supportId)
+  if (support === undefined) throw new Error(`找不到支座 #${supportId}`)
+  await page.evaluate((jointId) => {
+    window.dispatchEvent(
+      new CustomEvent('bio:struct-selection-changed', {
+        detail: { members: [], nodes: [jointId] },
+      }),
+    )
+  }, support.joint)
+  await wait(500)
+}
+
 const supportOf = async (id) => {
   const snapshot = await structState()
   return { snapshot, support: (snapshot?.document?.supports ?? []).find((item) => item?.id === id) }
@@ -306,16 +352,16 @@ expect(consoleErrors.length === 0, '首屏无控制台错误')
 // 视口要画支座才看得到三轴；默认 showSupports = false。
 await tab('视图')
 await command('struct.view.supports')
+// P336 起显示开关的状态是 `aria-pressed`（不再在按钮文字里画 ✓）。
 expect(
-  (await page.locator('[data-command="struct.view.supports"]').first().innerText()).includes('✓'),
+  (await page.locator('[data-command="struct.view.supports"]').first().getAttribute('aria-pressed')) === 'true',
   '「显示支座」已打开（三轴跟随该开关）',
 )
 
 /* ── ① 造方向性弹簧支座（全局轴）→ 求解 → 记录基线 ── */
-const setup = await post('/api/struct/restraints', {
-  action: 'update',
-  id: SUPPORT_ID,
-  // axes:null 让脚本可重复跑（上一轮可能留下 45° 轴）。
+// v7：支座锚 joint，编辑入口是 `PATCH /api/struct/supports/:id`（旧
+// `/api/struct/restraints` 已删除）。axes:null 让脚本可重复跑（上一轮可能留 45° 轴）。
+const setup = await request('PATCH', `/api/struct/supports/${SUPPORT_ID}`, {
   patch: { preset: 'spring', springs: [SPRING_K, 0, 0, 0, 0, 0], axes: null },
 })
 expect(setup.status === 200 && setup.json?.ok === true, '右支座改为 k1=1e11 N/m 的方向性弹簧', `HTTP ${setup.status}`)
@@ -328,6 +374,8 @@ expect(setup.status === 200 && setup.json?.ok === true, '右支座改为 k1=1e11
 await tab('结果')
 let solved = await solveAndWait(undefined)
 let global = await nodeResultOf(solved)
+// 基线求解成功后模型被锁定（保护结果）；要改支座轴必须先解锁。
+await unlockModel()
 log(
   `全局轴基线：u=[${global.displacement?.map((v) => round(v, 6)).join(', ')}] m，` +
     `R=[${global.reaction?.map((v) => round(v, 6)).join(', ')}] N，` +
@@ -336,30 +384,58 @@ log(
 expect(Array.isArray(global.displacement) && Array.isArray(global.reaction), '基线结果含位移与反力')
 expect(Math.abs(global.reaction?.[1] ?? Number.NaN) < 1e-6, '全局轴弹簧的反力 Y 分量为 0', String(global.reaction?.[1]))
 
-/* ── ② 属性面板设「绕 Z 45°」→ 应用 ── */
-await tab('建模')
+/* ── ② 指定节点局部轴（P361 起在「指定 → 节点 → 节点局部轴…」对话框）── */
+await tab('节点')
 await selectSupport(SUPPORT_ID)
-expect((await page.locator('[data-role="support-axes"]').count()) === 1, '支座选中后出现「局部坐标轴」区')
-const beforeLabel = await page.locator('[data-role="axes-current-label"]').innerText()
-expect(beforeLabel.includes('跟随全局'), '初始状态显示「跟随全局」', beforeLabel)
-expect((await page.locator('[data-role="axes-linear-only"]').innerText()).includes('线性静力'), '区里有 v1 只支持线性静力的提示')
+const propsBefore = await page.locator('.bio-properties').innerText()
+expect(propsBefore.includes('局部坐标轴'), '支座选中后属性面板有「局部坐标轴」行')
+expect(propsBefore.includes('跟随全局'), '初始状态显示「跟随全局」')
+await selectSupportJoint(SUPPORT_ID)
 
-const alphaInput = page.locator('[data-field="support-axes-alpha"]').first()
+/** 打开「指定节点局部轴」对话框（选中支座锚定的节点后）；返回 dialog locator。 */
+async function openAxesDialog() {
+  await command('struct.assign.node-axes')
+  const dialog = page.locator('.bio-dialog[data-dialog-id="struct.assign.support-axes"]')
+  await dialog.waitFor({ state: 'visible', timeout: 10_000 })
+  await wait(300)
+  return dialog
+}
+
+async function applyAxesDialog(dialog) {
+  await dialog.locator('button', { hasText: '应用到选中对象' }).first().click()
+  await wait(1200)
+}
+
+async function closeAxesDialog(dialog) {
+  const close = dialog.locator('.bio-dialog-close').first()
+  if ((await close.count()) > 0) {
+    await close.click().catch(() => {})
+  } else {
+    await page.keyboard.press('Escape').catch(() => {})
+  }
+  await wait(300)
+}
+
+let axesDialog = await openAxesDialog()
+expect(
+  (await axesDialog.innerText()).includes('线性静力'),
+  '对话框提示：局部轴只支持线性静力',
+)
+const alphaInput = axesDialog.locator('input.assign-axes-alpha').first()
 await alphaInput.fill('45')
 await wait(200)
-const previewX = await page.locator('[data-role="axes-preview-x"]').innerText()
-const previewY = await page.locator('[data-role="axes-preview-y"]').innerText()
-const previewZ = await page.locator('[data-role="axes-preview-z"]').innerText()
-expect(/0\.7071/.test(previewX), 'α=45° 时预览 x 行 = (cos45, sin45, 0)', previewX)
-expect(/-0\.7071/.test(previewY), 'α=45° 时预览 y 行 = (−sin45, cos45, 0)', previewY)
-expect(/1\.0000/.test(previewZ), 'α=45° 时预览 z 行 = (0, 0, 1)', previewZ)
+const previewX = await axesDialog.locator('[data-role="assign-axes-preview-x"]').innerText()
+const previewY = await axesDialog.locator('[data-role="assign-axes-preview-y"]').innerText()
+const previewZ = await axesDialog.locator('[data-role="assign-axes-preview-z"]').innerText()
+expect(/0\.7071/.test(previewX), 'α=45° 时预览 u 行 = (cos45, sin45, 0)', previewX)
+expect(/-0\.7071/.test(previewY), 'α=45° 时预览 v 行 = (−sin45, cos45, 0)', previewY)
+expect(/1\.0000/.test(previewZ), 'α=45° 时预览 w 行 = (0, 0, 1)', previewZ)
 
 const writesBeforeApply = writeRequests.length
-await page.locator('[data-action="apply-support-axes"]').first().click()
-await wait(1200)
+await applyAxesDialog(axesDialog)
 const applyWrites = writeRequests.slice(writesBeforeApply)
 expect(
-  applyWrites.some((item) => item.path === '/api/struct/restraints'),
+  applyWrites.some((item) => item.path.startsWith('/api/struct/supports')),
   '应用确实发出一条支座写请求',
   JSON.stringify(applyWrites.map((item) => item.path)),
 )
@@ -376,15 +452,10 @@ expect(Math.abs((applied.support?.axes?.x?.[0] ?? 0) - SQRT1_2) < 1e-6, '回显 
 expect(Math.abs((applied.support?.axes?.x?.[1] ?? 0) - SQRT1_2) < 1e-6, '回显 axes.x[1] ≈ sin45')
 expect(Math.abs(applied.support?.axes?.x?.[2] ?? 1) < 1e-9, '回显 axes.x[2] = 0')
 expect(Math.abs((applied.support?.axes?.z?.[2] ?? 0) - 1) < 1e-9, '回显 axes.z = 全局 Z（z 尽量贴近 +Z）')
-
-// 编辑器截图取元素本身：属性面板是固定高度的滚动容器，整页截图会把
-// "应用 / 清除"按钮截在折叠区外；元素截图能完整看清当前状态、两种输入、
-// 生成的三行与按钮。
-const axesSection = page.locator('[data-role="support-axes"]').first()
-await axesSection.scrollIntoViewIfNeeded()
-await wait(200)
-await axesSection.screenshot({ path: resolve(SHOT, 'p57-01-axes-editor.png') })
-log('SHOT p57-01-axes-editor.png (axes editor element)')
+await selectSupport(SUPPORT_ID)
+const propsAfter = await page.locator('.bio-properties').innerText()
+expect(propsAfter.includes('自定义'), '属性面板回显「自定义」局部轴', propsAfter.slice(0, 200))
+await screenshot('p57-01-axes-dialog.png')
 
 /* ── ③ 45° 求解：u·x′≈0、反力两分量相等、与全局明显不同 ── */
 await tab('结果')
@@ -437,34 +508,43 @@ await wait(400)
 await screenshot('p57-03-45deg-result.png')
 
 /* ── ④ 锁定态：改轴 → 提示 + 零写请求 ── */
-await tab('建模')
-await command('struct.model.toggle-lock')
-await wait(300)
-expect((await statusText()).includes('模型已锁定'), '模型已锁定')
+// ③ 求解成功后模型已经是锁定态，这里直接验证锁定分支（不要再点 toggle，那会解锁）。
+await tab('框架')
+expect(await isModelLocked(), '模型已锁定（状态栏解锁按钮可读）')
+await tab('节点')
 await selectSupport(SUPPORT_ID)
+await selectSupportJoint(SUPPORT_ID)
 const writesBeforeLock = writeRequests.length
-await page.locator('[data-field="support-axes-alpha"]').first().fill('30')
-await page.locator('[data-action="apply-support-axes"]').first().click()
-await page.locator('[data-action="clear-support-axes"]').first().click()
-await wait(800)
-const lockedStatus = await axesStatus()
-expect(lockedStatus.includes('模型已锁定'), '锁定时应用轴给出可读提示', lockedStatus.replaceAll('\n', ' | '))
+// 锁定态下「节点局部轴」命令直接禁用（title 说明怎么解锁），连对话框都打不开——
+// 编辑入口在 UI 层就被挡住，而不是等到保存时才失败。
+const lockedAxesCommand = page.locator('[data-command="struct.assign.node-axes"]').first()
+expect(
+  (await lockedAxesCommand.getAttribute('aria-disabled')) === 'true',
+  '锁定时「节点局部轴」命令禁用',
+)
+expect(
+  ((await lockedAxesCommand.getAttribute('title')) ?? '').includes('模型已锁定'),
+  '锁定时命令 title 说明「模型已锁定、先解锁」',
+  (await lockedAxesCommand.getAttribute('title')) ?? '',
+)
 expect(
   writeRequests.length === writesBeforeLock,
-  '锁定期间应用 / 清除轴零写请求',
+  '锁定期间零写请求',
   `新增 ${writeRequests.length - writesBeforeLock} 条`,
 )
 const lockedSupport = await supportOf(SUPPORT_ID)
 expect(lockedSupport.support?.axes !== undefined, '锁定期间文档里的 axes 未被改动')
-await command('struct.model.toggle-lock')
-await wait(300)
+await unlockModel()
 
 /* ── ⑤ 清除（跟随全局）→ 求解回到全局轴结果 ── */
+await tab('节点')
 await selectSupport(SUPPORT_ID)
+await selectSupportJoint(SUPPORT_ID)
 const writesBeforeClear = writeRequests.length
-await page.locator('[data-action="clear-support-axes"]').first().click()
-await wait(1200)
-expect(writeRequests.length === writesBeforeClear + 1, '清除发出一条支座写请求')
+const clearDialog = await openAxesDialog()
+await clearDialog.locator('input.assign-axes-clear').first().check()
+await applyAxesDialog(clearDialog)
+expect(writeRequests.length === writesBeforeClear + 1, '清除发出一条支座写请求', `新增 ${writeRequests.length - writesBeforeClear} 条`)
 const cleared = await supportOf(SUPPORT_ID)
 expect(cleared.support?.axes === undefined, '文档里 axes 已清除（不写空对象）')
 expect(cleared.support?.preset === 'spring', '清除轴未改 preset')
@@ -492,26 +572,22 @@ await command('struct.view.perspective')
 await wait(600)
 await tab('结果')
 await wait(300)
-// 回到属性面板顶部：让「跟随全局」的当前状态与支座字段都进视野。
-await page.evaluate(() => {
-  const section = document.querySelector('[data-role="support-axes"]')
-  const body = section?.closest('.bio-stack-section-body')
-  if (body !== null && body !== undefined) body.scrollTop = 0
-})
-await wait(200)
 await screenshot('p57-04-cleared-global.png')
 
 /* ── ⑥ 坏形状 axes → HTTP 422 + 逐分量原因 ── */
+// ⑤ 的求解会重新锁定模型；校验类 422 要在解锁后才会到达 axes 校验（否则先被
+// 锁门拦成 model-locked）。解锁会删掉当前结果，本步不依赖结果。
+await unlockModel()
 // 用 Playwright 的 APIRequestContext 直连（不走页面 fetch）：故意制造的 422
 // 不会在页面控制台留下 "Failed to load resource"，"零控制台错误"仍是干净判据。
-const badResponse = await page.request.post(`${BASE}api/struct/restraints`, {
-  data: { action: 'update', id: SUPPORT_ID, patch: { axes: { x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] } } },
+const badResponse = await page.request.patch(`${BASE}api/struct/supports/${SUPPORT_ID}`, {
+  data: { patch: { axes: { x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] } } },
 })
 const badAxes = { status: badResponse.status(), json: await badResponse.json() }
 expect(badAxes.status === 422, '坏形状 axes 返回 HTTP 422', `HTTP ${badAxes.status}`)
 const badIssue = (badAxes.json?.issues ?? [])[0]
 expect(badIssue?.code === 'support-axes-invalid', '错误码 support-axes-invalid', String(badIssue?.code))
-expect(badIssue?.field === 'patch.axes.x', '错误 field 指向坏分量 patch.axes.x', String(badIssue?.field))
+expect(badIssue?.field === 'support.axes.x', '错误 field 指向坏分量 support.axes.x', String(badIssue?.field))
 expect(/长度 3/.test(badIssue?.message ?? ''), '错误消息说明 x 行长度必须是 3', String(badIssue?.message))
 const afterBad = await supportOf(SUPPORT_ID)
 expect(afterBad.support?.axes === undefined, '422 失败不改文档（仍是跟随全局）')

@@ -1,36 +1,32 @@
-演示服务 PID=1821865（端口 5158，数据 /tmp/p85-data，工作区 /tmp/p85-workspace）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5158
+演示服务 PID=2594216（端口 5158，数据 /tmp/p85-data，工作区 /tmp/p85-workspace）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5158
 演示服务已启动：http://127.0.0.1:5158/
 PASS 门式刚架打开（4 构件）且画布就绪
-荷载页分组：节点荷载[struct.load.apply.nodal] / 框架荷载[struct.load.apply.frame,struct.load.apply.temperature,struct.load.apply.strain] / 面荷载[struct.load.apply.surface] / 卸载[struct.load.remove]
-PASS 荷载页恰好三个施加组（节点 / 框架 / 面）：3
-PASS 组顺序与组名：节点荷载 → 框架荷载 → 面荷载：节点荷载 / 框架荷载 / 面荷载
-PASS 节点荷载组只有一个「节点荷载」按钮：["struct.load.apply.nodal"]
-PASS 框架荷载组内：框架荷载 / 温度荷载 / 应变荷载三个独立按钮：["struct.load.apply.frame","struct.load.apply.temperature","struct.load.apply.strain"]
-PASS 框架组内大按钮（框架）+ 两个小按钮（温度 / 应变）区分主次：[true,false,false]
+荷载页分组：定义[struct.load.style,struct.define.case,struct.define.combination,struct.load.generate-combinations] / 节点荷载[struct.load.apply.nodal,struct.load.apply.displacement] / 框架荷载[struct.load.apply.frame,struct.load.apply.temperature,struct.load.apply.strain,struct.load.apply.span-point] / 面荷载[struct.load.apply.surface] / 体块荷载[struct.load.apply.face-pressure] / 卸载[struct.load.remove] / 显示荷载[struct.load.display.case,struct.load.display.point,struct.load.display.frame,struct.load.display.surface,struct.load.display.direction]
+PASS 施加组顺序与组名：节点荷载 → 框架荷载 → 面荷载 → 体块荷载：节点荷载 / 框架荷载 / 面荷载 / 体块荷载
+PASS 节点荷载组：节点荷载 + 强制节点位移：["struct.load.apply.nodal","struct.load.apply.displacement"]
+PASS 框架荷载组内：框架荷载 / 温度荷载 / 应变荷载 / 跨内集中力四个独立按钮：["struct.load.apply.frame","struct.load.apply.temperature","struct.load.apply.strain","struct.load.apply.span-point"]
+PASS 框架组内大按钮（框架）+ 小按钮（温度 / 应变 / 跨内集中力）区分主次：[true,false,false,false]
 PASS 面荷载组只有一个「面荷载」按钮：["struct.load.apply.surface"]
-PASS 五个按钮标题正确（温度 / 应变是独立按钮）：节点荷载 / 框架荷载 / 温度荷载 / 应变荷载 / 面荷载
+PASS 体块荷载组只有实体面压力：["struct.load.apply.face-pressure"]
+PASS 八个施加按钮标题正确（温度 / 应变 / 位移 / 跨内集中力是独立按钮）：节点荷载 / 强制节点位移 / 框架荷载 / 温度荷载 / 应变荷载 / 跨内集中力 / 面荷载 / 实体面压力
 PASS 删除荷载在独立「卸载」组
 PASS 旧的单一「施加荷载」命令不再存在
 PASS 旧的 group「apply」（组名「施加」）不再存在
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-groups/docs/ui-mockups/real/p85-01-load-groups.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p85-01-load-groups.png
 基线结果：maxDisp=1.074318e-3 m，梁 B1 轴力=-8.951463e+3 N
 PASS 基线求解有非零位移
-温度对话框：目标=2 类型锁=温度荷载
+温度对话框：类型锁=温度荷载
 PASS 温度荷载对话框打开
 PASS 对话框标题是「温度荷载」：温度荷载
 PASS 类型行只读显示「温度荷载」：温度荷载
 PASS 温度入口没有类型单选按钮
-PASS 选中梁 B1 → 目标预填构件 #2：2
 PASS 均匀升温字段可见
 PASS 温度梯度字段可见
 PASS 线膨胀系数字段可见（可留空取材料值）
-PASS 框架荷载的「数值」行在温度类型下隐藏
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-groups/docs/ui-mockups/real/p85-02-temperature.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p85-02-temperature.png
 PASS 温度荷载保存 HTTP 200：HTTP 200
-PASS 文档新增 temperature(member=2, dtUniform=20, alpha=1.2e-5)（梯度 0 不写键）：{"kind":"temperature","member":2,"dtUniform":20,"alpha":0.000012}
-PASS 底栏荷载表可见「温度荷载」：构件表结果表荷载表校验问题消息共 3 条荷载（2 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用「荷载」页对应的「节点荷载 / 框架荷载 / 面荷载」重加。样式目标类型分量数值操作恒载样式 #10 · 恒载构件 #2 框架节点荷载fz-60 kN删除恒载样式 #10 · 
-PASS 底栏荷载表分量为 dtUniform
+PASS 文档新增 temperature(member=2, dtUniform=20, alpha=1.2e-5)（梯度 0 不写键）：{"kind":"temperature","dtUniform":20,"alpha":0.000012,"member":2}
 PASS Ctrl+Z 撤销一条「恒载样式」荷载：2 → 1
 PASS 撤销只发 1 次 /api/struct/undo：× 1
 PASS Ctrl+Y 重做恢复「恒载样式」荷载：1 → 2
@@ -38,19 +34,15 @@ PASS 重做只发 1 次 /api/struct/redo：× 1
 温度后结果：maxDisp=9.669007e-4 m，梁 B1 轴力=-1.145787e+4 N，与基线位移最大差=3.600000e-4 m
 PASS 温度荷载真实生效：位移场相对基线显著变化：位移最大差 3.600000e-4 m
 PASS 温度荷载改变梁 B1 的轴力（不是只改了显示）：-8.951463e+3 → -1.145787e+4 N
-应变对话框：目标=2 类型锁=应变荷载
+应变对话框：目标= 类型锁=应变荷载
 PASS 应变荷载对话框打开
 PASS 对话框标题是「应变荷载」：应变荷载
 PASS 类型行只读显示「应变荷载」：应变荷载
 PASS 应变入口没有类型单选按钮
-PASS 选中梁 B1 → 目标预填构件 #2：2
 PASS 初始应变 ε0 字段可见
-PASS 框架荷载的「数值」行在应变类型下隐藏
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-groups/docs/ui-mockups/real/p85-03-strain.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p85-03-strain.png
 PASS 应变荷载保存 HTTP 200：HTTP 200
-PASS 文档新增 strain(member=2, eps0=-5e-4)（负值 = 预张）：{"kind":"strain","member":2,"eps0":-0.0005}
-PASS 底栏荷载表可见「应变荷载」：构件表结果表荷载表校验问题消息共 4 条荷载（2 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用「荷载」页对应的「节点荷载 / 框架荷载 / 面荷载」重加。样式目标类型分量数值操作恒载样式 #10 · 恒载构件 #2 框架节点荷载fz-60 kN删除恒载样式 #10 · 
-PASS 底栏荷载表分量为 eps0
+PASS 文档新增 strain(member=2, eps0=-5e-4)（负值 = 预张）：{"kind":"strain","eps0":-0.0005,"member":2}
 PASS Ctrl+Z 撤销一条「恒载样式」荷载：3 → 2
 PASS 撤销只发 1 次 /api/struct/undo：× 1
 PASS Ctrl+Y 重做恢复「恒载样式」荷载：2 → 3
@@ -58,32 +50,30 @@ PASS 重做只发 1 次 /api/struct/redo：× 1
 应变后结果：maxDisp=1.190687e-3 m，梁 B1 轴力=-6.236186e+3 N，与温度工况位移最大差=7.500000e-4 m
 PASS 应变荷载真实生效：位移场相对温度工况继续变化：位移最大差 7.500000e-4 m
 PASS 应变荷载改变梁 B1 的轴力（不是只改了显示）：-1.145787e+4 → -6.236186e+3 N
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-groups/docs/ui-mockups/real/p85-04-results.png
-PASS 锁定态点 struct.load.apply.nodal 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p85-04-results.png
+PASS 锁定态点 struct.load.apply.nodal 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（点状态栏最左侧的「解锁」按钮）。
 PASS 锁定态点 struct.load.apply.nodal 不打开对话框
-PASS 锁定态点 struct.load.apply.frame 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.frame 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（点状态栏最左侧的「解锁」按钮）。
 PASS 锁定态点 struct.load.apply.frame 不打开对话框
-PASS 锁定态点 struct.load.apply.temperature 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.temperature 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（点状态栏最左侧的「解锁」按钮）。
 PASS 锁定态点 struct.load.apply.temperature 不打开对话框
-PASS 锁定态点 struct.load.apply.strain 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.strain 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（点状态栏最左侧的「解锁」按钮）。
 PASS 锁定态点 struct.load.apply.strain 不打开对话框
-PASS 锁定态点 struct.load.apply.surface 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.surface 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（点状态栏最左侧的「解锁」按钮）。
 PASS 锁定态点 struct.load.apply.surface 不打开对话框
 PASS 锁定态五条命令零保存请求
 PASS 锁定态点击命令也不触发撤销 / 重做请求
-PASS 四边简支板的面荷载仍在自己的「面荷载」组：[{"label":"节点荷载","commands":["struct.load.apply.nodal"]},{"label":"框架荷载","commands":["struct.load.apply.frame","struct.load.apply.temperature","struct.load.apply.strain"]},{"label":"面荷载","commands":["struct.load.apply.surface"]},{"label":"卸载","commands":["struct.load.remove"]}]
-PASS 切到板工作区后组顺序不变：节点荷载 / 框架荷载 / 面荷载 / 卸载
-选中面点温度荷载：目标=17 提示=当前选中的是面 #1，不能施加温度荷载；已预选第一根可施加的构件，请确认目标。
-PASS 温度荷载下拉里没有面 #1：17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
-PASS 选中面点温度荷载给可读提示：当前选中的是面 #1，不能施加温度荷载；已预选第一根可施加的构件，请确认目标。
-选中面点应变荷载：目标=17 提示=当前选中的是面 #1，不能施加应变荷载；已预选第一根可施加的构件，请确认目标。
-PASS 应变荷载下拉里没有面 #1：17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
-PASS 选中面点应变荷载给可读提示：当前选中的是面 #1，不能施加应变荷载；已预选第一根可施加的构件，请确认目标。
-选中面点框架荷载：目标=17 提示=当前选中的是面 #1，不能施加框架荷载；已预选第一根可施加的构件，请确认目标。
-PASS 框架荷载下拉里没有面 #1：17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
-PASS 选中面点框架荷载给可读提示：当前选中的是面 #1，不能施加框架荷载；已预选第一根可施加的构件，请确认目标。
+PASS 四边简支板的面荷载仍在自己的「面荷载」组：[{"label":"定义","commands":["struct.load.style","struct.define.case","struct.define.combination","struct.load.generate-combinations"]},{"label":"节点荷载","commands":["struct.load.apply.nodal","struct.load.apply.displacement"]},{"label":"框架荷载","commands":["struct.load.apply.frame","struct.load.apply.temperature","struct.load.apply.strain","struct.load.apply.span-point"]},{"label":"面荷载","commands":["struct.load.apply.surface"]},{"label":"体块荷载","commands":["struct.load.apply.face-pressure"]},{"label":"卸载","commands":["struct.load.remove"]},{"label":"显示荷载","commands":["struct.load.display.case","struct.load.display.point","struct.load.display.frame","struct.load.display.surface","struct.load.display.direction"]}]
+PASS 切到板工作区后施加组顺序不变：节点荷载 / 框架荷载 / 面荷载 / 体块荷载
+选中面点温度荷载：确定禁用=true
+PASS 选中面点温度荷载：没有合法目标，确定按钮禁用
+选中面点应变荷载：确定禁用=true
+PASS 选中面点应变荷载：没有合法目标，确定按钮禁用
+PASS 选中面时「框架荷载」命令禁用
+PASS 「框架荷载」禁用 title 说明原因：没有可施加框架荷载的选中对象：请选中框架构件。
+PASS 选中面时点「框架荷载」不打开对话框
 PASS 选中面点温度 / 应变 / 框架荷载并取消后零保存请求
 PASS 全程无控制台错误
 
-RESULT PASS 70/70 checks
-SERVER PID=1821865 已停止（SIGTERM）
+RESULT PASS 61/61 checks
+SERVER PID=2594216 已停止（SIGTERM）

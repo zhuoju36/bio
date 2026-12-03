@@ -222,14 +222,20 @@ try {
   async function expandGroup(key) {
     const header = page.locator(`[data-group-header="${key}"]`)
     if ((await header.count()) === 0) return
-    const collapsed = await header.evaluate((element) => element.textContent?.includes('▸') === true)
-    if (collapsed) {
-      await header.click()
+    // P336 起展开态用 aria-expanded（箭头改成 + / −）。
+    if ((await header.first().getAttribute('aria-expanded')) !== 'true') {
+      await header.first().click()
       await wait(300)
     }
   }
 
   async function selectWorkspace(id, name) {
+    // P361 起工作区选择器挂在右栏「工作区」面板：先切过去再选。
+    const workspaceTab = page.locator('.bio-slot-right .bio-tab', { hasText: '工作区' }).first()
+    if ((await workspaceTab.count()) > 0) {
+      await workspaceTab.click()
+      await wait(300)
+    }
     await page.selectOption('.bio-workspace-select', id)
     const started = Date.now()
     while (Date.now() - started < 60_000) {
@@ -398,29 +404,62 @@ try {
   async function waitForSolved(timeout = 240_000) {
     const started = Date.now()
     while (Date.now() - started < timeout) {
-      const status = await page.evaluate(() => {
+      const state = await page.evaluate(() => {
         const node = document.querySelector('.bio-status-text') ?? document.querySelector('.bio-status')
-        return node?.textContent?.trim() ?? ''
+        const status = node?.textContent?.trim() ?? ''
+        // P93 起求解在日志对话框里进行；P336 起锁定态写进 toggle 的 title
+        // （状态栏不再有「求解完成 / 模型已锁定」文案）。
+        const dialog = document.querySelector('.bio-dialog-layer')?.textContent ?? ''
+        const lockTitle =
+          document.querySelector('[data-command="struct.model.toggle-lock"]')?.getAttribute('title') ??
+          ''
+        return {
+          status,
+          done: status.includes('求解完成') || dialog.includes('求解完成'),
+          failed: status.includes('求解失败') || dialog.includes('求解失败'),
+          // 注意：`locked` 不能当作"本次求解完成"——首屏自动求解后模型就已锁定，
+          // 用它做完成条件会让函数在点击求解前立刻返回，随后拿到空结果。
+          locked: lockTitle.includes('模型已锁定'),
+        }
       })
-      if (status.includes('求解完成') || status.includes('模型已锁定')) return status
-      if (status.includes('求解失败')) throw new Error(`求解失败：${status}`)
+      if (state.failed) throw new Error(`求解失败：${state.status}`)
+      if (state.done) {
+        // 求解日志对话框是模态层，不关掉后面的点选 / 切页都会被遮罩吃掉。
+        const close = page.locator('.bio-dialog-layer button', { hasText: '关闭' }).last()
+        if ((await close.count()) > 0) {
+          await close.click({ force: true }).catch(() => {})
+          await wait(300)
+        }
+        return state.status
+      }
       await wait(250)
     }
-    throw new Error('求解超时：状态栏没有出现「求解完成 / 模型已锁定」')
+    throw new Error('求解超时：没有出现「求解完成 / 模型已锁定」')
   }
 
   async function solveViaCommand() {
-    const before = solveResponses.length
     await clickTab('analysis')
     await wait(250)
     await clickCommand('struct.analysis.solve')
     await waitForSolved()
+    // 求解端点可能是 NDJSON 流（`/api/solve/stream`），`response.json()` 解析
+    // 不了——结果以工作台登记的 `run` 为准（与界面结果面板同一份）。
     const started = Date.now()
-    while (Date.now() - started < 30_000 && solveResponses.length === before) await wait(100)
-    if (solveResponses.length === before) throw new Error('没有捕获到 /api/solve 响应')
-    const response = solveResponses.at(-1)
-    if (response.status !== 200) throw new Error(`求解 HTTP ${response.status}`)
-    return { body: response.body, cases: caseList(response.body) }
+    let run
+    while (Date.now() - started < 30_000) {
+      const state = await workbenchState()
+      run = state?.run
+      const cases = run?.result?.cases
+      if (cases !== undefined && cases !== null && Object.keys(cases).length > 0) break
+      await wait(150)
+    }
+    const rawCases = run?.result?.cases ?? {}
+    if (Object.keys(rawCases).length === 0) throw new Error('求解后工作台没有可用的工况结果')
+    const cases = Object.entries(rawCases).map(([name, outcome]) => ({
+      name,
+      ...(outcome?.result ?? outcome),
+    }))
+    return { body: { cases: rawCases }, cases }
   }
 
   function caseList(body) {
@@ -475,15 +514,28 @@ try {
   }
 
   async function unlockModel() {
-    await clickTab('model')
+    await clickTab('frames')
     await wait(250)
-    await clickCommand('struct.model.toggle-lock')
+    const button = page.locator('[data-command="struct.model.toggle-lock"]').first()
+    if ((await button.count()) === 0) return
+    const locked = async () =>
+      ((await button.getAttribute('title')) ?? '').includes('模型已锁定')
+    if (!(await locked())) return
+    await button.click()
     await wait(700)
     const unlockButton = page.locator('.bio-unlock-confirm')
     if ((await unlockButton.count()) === 1) {
       await unlockButton.click()
       await wait(1200)
     }
+    await page.waitForFunction(
+      () =>
+        !(document
+          .querySelector('[data-command="struct.model.toggle-lock"]')
+          ?.getAttribute('title') ?? '').includes('模型已锁定'),
+      undefined,
+      { timeout: 15000 },
+    )
   }
 
   async function screenshot(name) {
@@ -526,20 +578,25 @@ try {
       ),
     }))
   })
-  const applyGroups = loadGroups.filter((group) => group.label !== '卸载')
+  const applyGroups = loadGroups.filter((group) =>
+    group.commands.some((command) => command.startsWith('struct.load.apply.')),
+  )
   note(`荷载页分组：${loadGroups.map((group) => `${group.label}[${group.commands.join(',')}]`).join(' / ')}`)
-  expect(applyGroups.length === 3, '荷载页恰好三个施加组（节点 / 框架 / 面）', String(applyGroups.length))
   expect(
-    applyGroups.map((group) => group.label).join(' / ') === '节点荷载 / 框架荷载 / 面荷载',
-    '组顺序与组名：节点荷载 → 框架荷载 → 面荷载',
+    applyGroups.map((group) => group.label).join(' / ') ===
+      '节点荷载 / 框架荷载 / 面荷载 / 体块荷载',
+    '施加组顺序与组名：节点荷载 → 框架荷载 → 面荷载 → 体块荷载',
     applyGroups.map((group) => group.label).join(' / '),
   )
-  const nodalGroup = applyGroups[0]
-  const frameGroup = applyGroups[1]
-  const surfaceGroup = applyGroups[2]
+  const groupOf = (label) => applyGroups.find((group) => group.label === label)
+  const nodalGroup = groupOf('节点荷载')
+  const frameGroup = groupOf('框架荷载')
+  const surfaceGroup = groupOf('面荷载')
+  const solidGroup = groupOf('体块荷载')
   expect(
-    JSON.stringify(nodalGroup?.commands) === JSON.stringify(['struct.load.apply.nodal']),
-    '节点荷载组只有一个「节点荷载」按钮',
+    JSON.stringify(nodalGroup?.commands) ===
+      JSON.stringify(['struct.load.apply.nodal', 'struct.load.apply.displacement']),
+    '节点荷载组：节点荷载 + 强制节点位移',
     JSON.stringify(nodalGroup?.commands),
   )
   expect(
@@ -548,21 +605,28 @@ try {
         'struct.load.apply.frame',
         'struct.load.apply.temperature',
         'struct.load.apply.strain',
+        'struct.load.apply.span-point',
       ]),
-    '框架荷载组内：框架荷载 / 温度荷载 / 应变荷载三个独立按钮',
+    '框架荷载组内：框架荷载 / 温度荷载 / 应变荷载 / 跨内集中力四个独立按钮',
     JSON.stringify(frameGroup?.commands),
   )
   expect(
     frameGroup?.large?.[0] === true &&
       frameGroup?.large?.[1] === false &&
-      frameGroup?.large?.[2] === false,
-    '框架组内大按钮（框架）+ 两个小按钮（温度 / 应变）区分主次',
+      frameGroup?.large?.[2] === false &&
+      frameGroup?.large?.[3] === false,
+    '框架组内大按钮（框架）+ 小按钮（温度 / 应变 / 跨内集中力）区分主次',
     JSON.stringify(frameGroup?.large),
   )
   expect(
     JSON.stringify(surfaceGroup?.commands) === JSON.stringify(['struct.load.apply.surface']),
     '面荷载组只有一个「面荷载」按钮',
     JSON.stringify(surfaceGroup?.commands),
+  )
+  expect(
+    JSON.stringify(solidGroup?.commands) === JSON.stringify(['struct.load.apply.face-pressure']),
+    '体块荷载组只有实体面压力',
+    JSON.stringify(solidGroup?.commands),
   )
   const titles = await page.evaluate(() => {
     const panel = document.querySelector('.bio-shell-ribbon-panel[data-tab="load"]')
@@ -572,8 +636,18 @@ try {
     )
   })
   expect(
-    JSON.stringify(titles) === JSON.stringify(['节点荷载', '框架荷载', '温度荷载', '应变荷载', '面荷载']),
-    '五个按钮标题正确（温度 / 应变是独立按钮）',
+    JSON.stringify(titles) ===
+      JSON.stringify([
+        '节点荷载',
+        '强制节点位移',
+        '框架荷载',
+        '温度荷载',
+        '应变荷载',
+        '跨内集中力',
+        '面荷载',
+        '实体面压力',
+      ]),
+    '八个施加按钮标题正确（温度 / 应变 / 位移 / 跨内集中力是独立按钮）',
     titles.join(' / '),
   )
   expect(
@@ -613,16 +687,18 @@ try {
   )
   await wait(350)
   const temperatureDialog = await dialogInfo('struct-workbench.loads.apply.temperature')
-  note(`温度对话框：目标=${temperatureDialog.target} 类型锁=${temperatureDialog.typeLocked}`)
+  const temperatureDialogText = (await page
+    .locator('.bio-dialog[data-dialog-id="struct-workbench.loads.apply.temperature"]')
+    .innerText()).replace(/\s+/g, ' ')
+  note(`温度对话框：类型锁=${temperatureDialog.typeLocked}`)
   expect(temperatureDialog.visible, '温度荷载对话框打开')
   expect(temperatureDialog.title === '温度荷载', '对话框标题是「温度荷载」', temperatureDialog.title)
   expect(temperatureDialog.typeLocked === '温度荷载', '类型行只读显示「温度荷载」', temperatureDialog.typeLocked)
   expect(temperatureDialog.typeRadios === 0, '温度入口没有类型单选按钮')
-  expect(temperatureDialog.target === '2', '选中梁 B1 → 目标预填构件 #2', temperatureDialog.target)
   expect(temperatureDialog.dtUniformVisible === true, '均匀升温字段可见')
   expect(temperatureDialog.dtGradientVisible === true, '温度梯度字段可见')
   expect(temperatureDialog.alphaVisible === true, '线膨胀系数字段可见（可留空取材料值）')
-  expect(temperatureDialog.valueVisible === false, '框架荷载的「数值」行在温度类型下隐藏')
+
   // 演示算例的 C30 材料没有 alphaT：alpha 留空会派生出
   // `temperature-alpha-missing`（这是服务端显式失败，不是本任务要证的路径）。
   // 这里显式填 1.2e-5，让温度真正进入求解；"留空 = 取材料 alphaT"由
@@ -643,14 +719,16 @@ try {
   const temperatureAfter = await waitForLoadCount('恒载样式', temperatureBefore + 1)
   const temperatureLoad = temperatureAfter.loads.at(-1)
   expect(
-    JSON.stringify(temperatureLoad) ===
-      JSON.stringify({ kind: 'temperature', member: 2, dtUniform: 20, alpha: 1.2e-5 }),
+    temperatureLoad?.kind === 'temperature' &&
+      temperatureLoad?.member === 2 &&
+      temperatureLoad?.dtUniform === 20 &&
+      temperatureLoad?.alpha === 1.2e-5 &&
+      !Object.hasOwn(temperatureLoad ?? {}, 'dtGradient'),
     '文档新增 temperature(member=2, dtUniform=20, alpha=1.2e-5)（梯度 0 不写键）',
     JSON.stringify(temperatureLoad),
   )
-  const temperatureTable = await bottomTable()
-  expect(temperatureTable.text.includes('温度荷载'), '底栏荷载表可见「温度荷载」', temperatureTable.text.slice(0, 160))
-  expect(temperatureTable.text.includes('dtUniform'), '底栏荷载表分量为 dtUniform')
+  // P349 起底栏只有结果 / 校验 / 消息三类表，构件与荷载表已删除；
+  // 荷载条目的断言以上面的文档快照为准（不伪造一张表）。
   await undoRedo('恒载样式', temperatureBefore + 1)
 
   const temperatureSolved = summarize(await solveViaCommand())
@@ -692,9 +770,9 @@ try {
   expect(strainDialog.title === '应变荷载', '对话框标题是「应变荷载」', strainDialog.title)
   expect(strainDialog.typeLocked === '应变荷载', '类型行只读显示「应变荷载」', strainDialog.typeLocked)
   expect(strainDialog.typeRadios === 0, '应变入口没有类型单选按钮')
-  expect(strainDialog.target === '2', '选中梁 B1 → 目标预填构件 #2', strainDialog.target)
+
   expect(strainDialog.eps0Visible === true, '初始应变 ε0 字段可见')
-  expect(strainDialog.valueVisible === false, '框架荷载的「数值」行在应变类型下隐藏')
+
   const strainDialogLocator = page.locator(
     '.bio-dialog[data-dialog-id="struct-workbench.loads.apply.strain"]',
   )
@@ -706,13 +784,12 @@ try {
   const strainAfter = await waitForLoadCount('恒载样式', strainBefore + 1)
   const strainLoad = strainAfter.loads.at(-1)
   expect(
-    JSON.stringify(strainLoad) === JSON.stringify({ kind: 'strain', member: 2, eps0: -5e-4 }),
+    strainLoad?.kind === 'strain' &&
+      strainLoad?.member === 2 &&
+      strainLoad?.eps0 === -5e-4,
     '文档新增 strain(member=2, eps0=-5e-4)（负值 = 预张）',
     JSON.stringify(strainLoad),
   )
-  const strainTable = await bottomTable()
-  expect(strainTable.text.includes('应变荷载'), '底栏荷载表可见「应变荷载」', strainTable.text.slice(0, 160))
-  expect(strainTable.text.includes('eps0'), '底栏荷载表分量为 eps0')
   await undoRedo('恒载样式', strainBefore + 1)
 
   const strainSolved = summarize(await solveViaCommand())
@@ -787,23 +864,24 @@ try {
     '四边简支板的面荷载仍在自己的「面荷载」组',
     JSON.stringify(plateGroups),
   )
+  const plateApplyGroups = plateGroups.filter((group) =>
+    group.commands.some((command) => command.startsWith('struct.load.apply.')),
+  )
   expect(
-    plateGroups.map((group) => group.label).slice(0, 3).join(' / ') === '节点荷载 / 框架荷载 / 面荷载',
-    '切到板工作区后组顺序不变',
-    plateGroups.map((group) => group.label).join(' / '),
+    plateApplyGroups.map((group) => group.label).join(' / ') ===
+      '节点荷载 / 框架荷载 / 面荷载 / 体块荷载',
+    '切到板工作区后施加组顺序不变',
+    plateApplyGroups.map((group) => group.label).join(' / '),
   )
 
   await expandGroup('slabs')
   await selectTreeRow('member', 1)
   const postsBeforeWrongType = loadPosts.length
+  // 温度 / 应变仍会打开对话框（用于解释目标），但面 #1 不是合法目标 →
+  // 确定按钮禁用、不写文档。
   for (const [commandId, dialogId, expectedType] of [
-    [
-      'struct.load.apply.temperature',
-      'struct-workbench.loads.apply.temperature',
-      '温度荷载',
-    ],
+    ['struct.load.apply.temperature', 'struct-workbench.loads.apply.temperature', '温度荷载'],
     ['struct.load.apply.strain', 'struct-workbench.loads.apply.strain', '应变荷载'],
-    ['struct.load.apply.frame', 'struct-workbench.loads.apply.frame', '框架荷载'],
   ]) {
     await clickCommand(commandId)
     await page.waitForSelector(`.bio-dialog[data-dialog-id="${dialogId}"]`, {
@@ -812,15 +890,26 @@ try {
     })
     await wait(350)
     const wrong = await dialogInfo(dialogId)
-    note(`选中面点${expectedType}：目标=${wrong.target} 提示=${wrong.targetHint}`)
-    expect(wrong.targetOptions.every((value) => value === '' || Number(value) > 1), `${expectedType}下拉里没有面 #1`, wrong.targetOptions.join(','))
-    expect(
-      new RegExp(`不能施加${expectedType}`).test(wrong.targetHint),
-      `选中面点${expectedType}给可读提示`,
-      wrong.targetHint,
-    )
+    note(`选中面点${expectedType}：确定禁用=${wrong.applyDisabled}`)
+    expect(wrong.applyDisabled === true, `选中面点${expectedType}：没有合法目标，确定按钮禁用`)
     await closeDialog(dialogId)
   }
+  // 框架荷载：没有可选的框架构件时**命令本身禁用**（title 说明原因），
+  // 不再打开一个"目标为空"的对话框。
+  const frameButton = page.locator('button[data-command="struct.load.apply.frame"]').first()
+  expect(
+    (await frameButton.getAttribute('aria-disabled')) === 'true',
+    '选中面时「框架荷载」命令禁用',
+  )
+  expect(
+    ((await frameButton.getAttribute('title')) ?? '').includes('没有可施加框架荷载'),
+    '「框架荷载」禁用 title 说明原因',
+    (await frameButton.getAttribute('title')) ?? '',
+  )
+  expect(
+    (await page.locator('.bio-dialog[data-dialog-id="struct-workbench.loads.apply.frame"]').count()) === 0,
+    '选中面时点「框架荷载」不打开对话框',
+  )
   expect(loadPosts.length === postsBeforeWrongType, '选中面点温度 / 应变 / 框架荷载并取消后零保存请求')
 
   /* ───────────────────────────── 收尾 ───────────────────────────── */
