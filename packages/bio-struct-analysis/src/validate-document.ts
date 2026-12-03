@@ -32,7 +32,12 @@ import {
   DEFAULT_SURFACE_BEHAVIOR,
   DISPLACEMENT_COMPONENT_KEYS,
   FORMAT_VERSION,
+  FORMAT_VERSION_V7,
   GROUND_MOTION_DOFS,
+  isMemberJointCountValid,
+  isMemberKindV7,
+  MEMBER_KINDS_V7,
+  memberJointCountsOf,
   NONLINEAR_SOLUTIONS,
   NONLINEARITY_MODES,
   isNonlinearityMode,
@@ -110,6 +115,13 @@ import type {
   Support,
   TemperatureLoad,
   DisplacementLoad,
+  DocumentMemberV7,
+  DocumentRigidLinkV7,
+  GroupV7,
+  Joint,
+  LoadPatternV7,
+  ProjectDocumentV7,
+  SupportV7,
   TimeFunction,
 } from './document.ts'
 // 面压力的"面编号合法范围"必须与**派生 / IR 校验 / 适配层**同一份实现：
@@ -8754,3 +8766,720 @@ function isSpringVector(value: unknown): boolean {
     value.every((component) => isFiniteNumber(component))
   )
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * v7 校验：joints 一等实体
+ *
+ * 独立函数而不是给 v6 校验器加分支：v6 校验器所有几何检查都直接读
+ * `member.points / corners / vertices`，在同一个函数里再叠一套"joints 引用"
+ * 会把两套形状判断混在一个 8000 行函数里，任一处早退都会让另一套漏检。
+ * v7 的检查只覆盖**新增的引用层与拓扑规则**；荷载 / 截面 / 工况等字段的
+ * 深层校验在 Phase 2 切换写入时并入主校验器（当前由 `toV6View` 后跑 v6
+ * 校验器兜住，见 `document-v7.test.ts` 的对拍）。
+ *
+ * **承诺不抛异常**：外部 v7 文档与 v6 一样可能缺字段 / 是 null / 含 NaN。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** 点到线段的最近点参数与距离（三维）；线段退化为点时返回 `undefined`。 */
+function pointOnSegmentResidual(
+  point: Point3,
+  start: Point3,
+  end: Point3,
+): { readonly t: number; readonly distance: number } | undefined {
+  const abx = end[0] - start[0]
+  const aby = end[1] - start[1]
+  const abz = end[2] - start[2]
+  const lengthSq = abx * abx + aby * aby + abz * abz
+  if (!(lengthSq > 0)) return undefined
+  const apx = point[0] - start[0]
+  const apy = point[1] - start[1]
+  const apz = point[2] - start[2]
+  // 未截断的 t 用于判"在不在段内 / 与端点重合"；截到 [0,1] 后算到线段的距离。
+  const t = (apx * abx + apy * aby + apz * abz) / lengthSq
+  const clamped = t < 0 ? 0 : t > 1 ? 1 : t
+  const dx = apx - abx * clamped
+  const dy = apy - aby * clamped
+  const dz = apz - abz * clamped
+  return { t, distance: Math.hypot(dx, dy, dz) }
+}
+
+/** v7 构件所有 joint 的坐标；任一条引用缺失/畸形时返回 `undefined`。 */
+function memberJointCoords(
+  member: DocumentMemberV7,
+  jointById: ReadonlyMap<number, Point3>,
+): readonly Point3[] | undefined {
+  const raw: unknown = member.joints
+  if (!Array.isArray(raw)) return undefined
+  const coords: Point3[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'number' || !Number.isInteger(entry)) return undefined
+    const point = jointById.get(entry)
+    if (point === undefined) return undefined
+    coords.push(point)
+  }
+  return coords
+}
+
+/**
+ * 校验 **v7 文档**（joints 一等实体）。
+ *
+ * 检查范围（对应计划 Phase 1 的 Gate）：
+ *  - 引用完整性：members / supports / 荷载 / groups / rigidLinks 引用的 joint
+ *    必须存在，joint id 不得重复；
+ *  - 构件拓扑：frame 2、surface 3|4、solid 4|6|8、link 2；零长构件；
+ *    面退化 / 共线 / 自交；体块体积非正；
+ *  - `interiorJoints`：引用存在、落在直线段上（1 µm 容差）、按 t 严格递增、
+ *    不与端点重合；
+ *  - 双 id 水位线：`nextJointId` / `nextId` 都不得小于已用最大 id + 1。
+ *
+ * 错误码刻意与 v6 对齐（`member-degenerate` / `member-corners-*` /
+ * `member-vertices-degenerate`），新概念才用新码（`*-joint-missing`）。
+ *
+ * @returns `{ ok, issues }`；`ok` 表示没有 error 级问题。
+ */
+export function validateProjectDocumentV7(
+  doc: ProjectDocumentV7,
+): DocumentValidationReport {
+  const issues: DocumentIssue[] = []
+  const add: AddIssue = (code, message, severity, subject) => {
+    issues.push(subject === undefined ? { code, message, severity } : { code, message, severity, subject })
+  }
+  const report = (): DocumentValidationReport => ({
+    ok: !issues.some((issue) => issue.severity === 'error'),
+    issues,
+  })
+
+  if (!isRecord(doc)) {
+    add('document-malformed', 'v7 文档根必须是对象；已拒绝继续解释。', 'error')
+    return report()
+  }
+  if (doc.formatVersion !== FORMAT_VERSION_V7) {
+    add(
+      'format-version-unsupported',
+      `文档格式版本 ${formatScalar(doc.formatVersion)} 不是 v${FORMAT_VERSION_V7}；` +
+        `v7 校验器只接受 v${FORMAT_VERSION_V7}（v6 文档先跑 migrateV6ToV7）。` +
+        '校验器不做迁移：迁移只有一个实现，避免出现"校验器认旧版、加载器却迁移失败"的中间态。',
+      'error',
+      'formatVersion',
+    )
+    return report()
+  }
+
+  const joints = arrayOf<Joint>(doc.joints, 'joints', add)
+  const members = arrayOf<DocumentMemberV7>(doc.members, 'members', add)
+  const supports = arrayOf<SupportV7>(doc.supports, 'supports', add)
+  const groups = arrayOf<GroupV7>(doc.groups, 'groups', add)
+  const patterns = arrayOf<LoadPatternV7>(doc.patterns, 'patterns', add)
+  const frameSections = arrayOf<FrameSectionDef>(doc.frameSections, 'frameSections', add)
+  const surfaceSections = arrayOf<SurfaceSectionDef>(doc.surfaceSections, 'surfaceSections', add)
+  const materials = arrayOf<MaterialDef>(doc.materials, 'materials', add)
+  const timeFunctions =
+    doc.timeFunctions === undefined ? [] : arrayOf<TimeFunction>(doc.timeFunctions, 'timeFunctions', add)
+  const massSources =
+    doc.massSources === undefined ? [] : arrayOf<MassSourceDef>(doc.massSources, 'massSources', add)
+  const responseSpectra =
+    doc.responseSpectra === undefined
+      ? []
+      : arrayOf<ResponseSpectrumDef>(doc.responseSpectra, 'responseSpectra', add)
+  // `rigidLinks` 是可选字段；显式 `null` / 标量仍是坏数据。保留未过滤条目，
+  // 让下面的逐条检查对 `null` 报问题而不是抛 TypeError。
+  const rawRigidLinks =
+    doc.rigidLinks === undefined ? [] : arrayOf<unknown>(doc.rigidLinks, 'rigidLinks', add)
+  const rigidLinks = rawRigidLinks.filter((entry): entry is DocumentRigidLinkV7 => isRecord(entry))
+
+  // ── joints：id 唯一、坐标有限 ───────────────────────────────────
+  const jointById = new Map<number, Point3>()
+  for (const [index, joint] of joints.entries()) {
+    const id: unknown = joint['id']
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+      add(
+        'joint-id-invalid',
+        `结点[${formatScalar(index)}] 的 id=${describeValue(id)} 不是正整数；` +
+          'joint id 是 v7 的身份键（构件 / 支座 / 荷载 / 编组都按它引用），删除不复用。',
+        'error',
+        `joints[${index}]`,
+      )
+      continue
+    }
+    const coords: unknown = joint['coords']
+    if (!isPoint3(coords)) {
+      add(
+        'joint-coords-invalid',
+        `结点 ${id} 的 coords=${describeValue(coords)} 不是 3 个有限数（米）；` +
+          'NaN / Infinity 会污染整张刚度矩阵，孤立结点也会吸附到不可用的位置。',
+        'error',
+        id,
+      )
+      continue
+    }
+    if (jointById.has(id)) {
+      add(
+        'joint-duplicate',
+        `joint id ${id} 重复；构件 / 支座 / 荷载都按 joint id 引用，` +
+          '重复编号会让锚点静默指向其中一个结点。请改成文档内唯一编号。',
+        'error',
+        id,
+      )
+      continue
+    }
+    jointById.set(id, coords)
+  }
+
+  // ── members：拓扑计数、引用、退化几何 ───────────────────────────
+  collectIds<DocumentMemberV7>(members, 'member-duplicate', 'member-id-invalid', '构件', add)
+  const memberById = new Map<number, DocumentMemberV7>()
+  for (const member of members) {
+    const id: unknown = member['id']
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
+    if (!memberById.has(id)) memberById.set(id, member)
+  }
+
+  for (const member of members) {
+    const id: unknown = member['id']
+    const label = `构件 ${formatScalar(id)}（${formatScalar(member['kind'])}）`
+    const kind: unknown = member['kind']
+    if (!isMemberKindV7(kind)) {
+      add(
+        'member-kind-unknown',
+        `${label} 的 kind=${describeValue(kind)} 不是 v7 已知构件种类（${MEMBER_KIND_LIST}）；` +
+          '未知种类无法决定几何个数与派生方式，请改成 frame / surface / solid / link。',
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+      continue
+    }
+    const rawJoints: unknown = member['joints']
+    if (!Array.isArray(rawJoints)) {
+      add(
+        'member-joints-missing',
+        `${label} 缺少 joints（构件拓扑引用数组）；v7 的几何唯一来源是 ProjectDocumentV7.joints，` +
+          `构件只存引用。${kind === 'frame' || kind === 'link' ? '2' : kind === 'surface' ? '3 或 4' : '4 / 6 / 8'} ` +
+          '个 joint id 按几何顺序写出。',
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+      continue
+    }
+    if (!isMemberJointCountValid(kind, rawJoints.length)) {
+      add(
+        'member-joints-count-invalid',
+        `${label} 的 joints 个数是 ${formatScalar(rawJoints.length)}，` +
+          `但 ${kind} 只接受 ${memberJointCountsOf(kind).join(' / ')} 个；` +
+          '个数决定派生单元类型（frame3d / shell3|4 / tet4|hex8 / link），不能静默按最近的形状解释。',
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+    }
+    const refs: number[] = []
+    let referencesBroken = false
+    for (const [index, entry] of rawJoints.entries()) {
+      if (typeof entry !== 'number' || !Number.isInteger(entry) || entry <= 0) {
+        add(
+          'member-joint-invalid',
+          `${label} 的 joints[${index}]=${describeValue(entry)} 不是正整数 joint id；` +
+            '请检查几何引用是否被手改成字符串 / 浮点数。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        referencesBroken = true
+        continue
+      }
+      if (!jointById.has(entry)) {
+        add(
+          'member-joint-missing',
+          `${label} 引用的 joint ${entry} 不存在；请先创建该结点（或把引用改成已存在的 joint id）。` +
+            '构件几何只由 joints 表提供，悬空引用会让派生拿不到坐标。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        referencesBroken = true
+      }
+      refs.push(entry)
+    }
+
+    // 同一构件内重复引用同一个 joint = 零长度单元 / 退化面。
+    if (new Set(refs).size !== refs.length) {
+      add(
+        'member-joint-duplicate',
+        `${label} 的 joints 里出现重复的 joint id（${refs.join(', ')}）：` +
+          '同一个结点不能在单元里出现两次，否则会得到零长度单元或零面积面。',
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+      referencesBroken = true
+    }
+
+    const coords = memberJointCoords(member, jointById)
+    if (!referencesBroken && coords !== undefined) {
+      if (kind === 'frame' || kind === 'link') {
+        const first = coords[0]
+        const last = coords[coords.length - 1]
+        if (
+          first !== undefined &&
+          last !== undefined &&
+          nodeKey(first, NODE_SNAP_TOLERANCE) === nodeKey(last, NODE_SNAP_TOLERANCE)
+        ) {
+          add(
+            'member-degenerate',
+            `${label} 两端 joint 的坐标 ${formatPoint(first)} 与 ${formatPoint(last)} 在结点容差` +
+              `（${NODE_SNAP_TOLERANCE} m）内重合；派生会得到零长度单元。请修正结点坐标或引用。`,
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        }
+      }
+      if (kind === 'surface' && (coords.length === 3 || coords.length === 4)) {
+        const quality = inspectSurface(coords, { nodeTolerance: NODE_SNAP_TOLERANCE })
+        for (const pathology of quality.pathologies) {
+          const code =
+            pathology.code === 'duplicate-corners'
+              ? 'member-corners-duplicate'
+              : pathology.code === 'degenerate-area'
+                ? 'member-corners-degenerate'
+                : pathology.code === 'self-intersecting'
+                  ? 'member-corners-self-intersecting'
+                  : pathology.code === 'extreme-corner-angle'
+                    ? 'member-corners-extreme-angle'
+                    : 'member-corners-extreme-edge-ratio'
+          add(code, `${label}的 ${pathology.message}`, pathology.severity, typeof id === 'number' ? id : undefined)
+        }
+      }
+      if (kind === 'solid' && coords.length !== 6) {
+        // 6 点是计划 §3 预留的楔形顶点数：当前派生层没有 wedge 单元，
+        // 这里只校验个数（上面的 count 检查），不假装能算体积。
+        const volume = solidSignedVolume(coords)
+        if (volume === undefined || !(volume > 0)) {
+          add(
+            'member-vertices-degenerate',
+            `${label} 的体块几何退化` +
+              (volume === undefined
+                ? '（顶点数或坐标不满足 tet4 / hex8 的定义）'
+                : volume <= 0
+                  ? '（有符号体积 ≤ 0：顶点顺序反了或共面 / 共线）'
+                  : '') +
+              '。femrs 对 Jacobian 取绝对值、不会报错，但结果不可解释；' +
+              '请按右手法则重排顶点（tet4 基面 1-2-3 自顶点 4 看逆时针；hex8 底面自外法向看逆时针）。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        }
+      }
+      if (kind === 'link') {
+        const stiffness: unknown = member['stiffness']
+        if (!isSpringVector(stiffness)) {
+          add(
+            'member-stiffness-invalid',
+            `${label} 缺少合法的 6 分量刚度 stiffness（N/m、N·m/rad）；` +
+              'v7 的 link 是 members 的一种，必须有 6 个有限非负对角刚度，' +
+              '否则它既不是弹簧也不是构件。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        }
+      }
+    }
+
+    // ── interiorJoints：T 形 / 中段交点 ─────────────────────────
+    const rawInterior: unknown = member['interiorJoints']
+    if (rawInterior === undefined) continue
+    if (kind !== 'frame') {
+      add(
+        'member-interior-joints-unsupported',
+        `${label} 带了 interiorJoints，但内部连接点只对 frame 有"沿杆长参数 t"的语义；` +
+          '面 / 体块 / link 没有可切分的直线段。请删除该字段，或把构件改成 frame。',
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+      continue
+    }
+    if (!Array.isArray(rawInterior)) {
+      add(
+        'member-interior-joints-invalid',
+        `${label} 的 interiorJoints=${describeValue(rawInterior)} 必须是 joint id 数组（按 i→j 顺序）。`,
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+      continue
+    }
+    const start = coords?.[0]
+    const end = coords?.[coords.length - 1]
+    if (start === undefined || end === undefined) continue
+    let previousT = -Infinity
+    for (const [index, entry] of rawInterior.entries()) {
+      const at = `interiorJoints[${index}]`
+      if (typeof entry !== 'number' || !Number.isInteger(entry) || entry <= 0) {
+        add(
+          'member-interior-joint-invalid',
+          `${label} 的 ${at}=${describeValue(entry)} 不是正整数 joint id。`,
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        continue
+      }
+      const point = jointById.get(entry)
+      if (point === undefined) {
+        add(
+          'member-interior-joint-missing',
+          `${label} 的 ${at} 引用的 joint ${entry} 不存在；内部连接点必须是一个已存在的 joint。`,
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        continue
+      }
+      if (refs.includes(entry)) {
+        add(
+          'member-interior-joint-at-endpoint',
+          `${label} 的 ${at} 引用的 joint ${entry} 已经是构件端点；` +
+            '内部连接点必须落在两端之间，否则等于把构件缩成 0 长度。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        continue
+      }
+      const residual = pointOnSegmentResidual(point, start, end)
+      if (residual === undefined) continue
+      const nearEndpoint =
+        Math.hypot(point[0] - start[0], point[1] - start[1], point[2] - start[2]) <=
+          NODE_SNAP_TOLERANCE ||
+        Math.hypot(point[0] - end[0], point[1] - end[1], point[2] - end[2]) <= NODE_SNAP_TOLERANCE
+      if (nearEndpoint || residual.t <= 0 || residual.t >= 1) {
+        add(
+          'member-interior-joint-at-endpoint',
+          `${label} 的 ${at}（joint ${entry}，${formatPoint(point)}）落在构件端点上` +
+            `（参数 t=${residual.t.toPrecision(6)}）；内部连接点必须严格在两端之间。`,
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        continue
+      }
+      if (!(residual.distance <= NODE_SNAP_TOLERANCE)) {
+        add(
+          'member-interior-joint-not-on-member',
+          `${label} 的 ${at}（joint ${entry}，${formatPoint(point)}）不在构件直线段上：` +
+            `到线段的距离 ${residual.distance.toExponential(3)} m 超过容差 ${NODE_SNAP_TOLERANCE} m。` +
+            '内部连接点必须落在 i→j 的直线上（将来的折线 / 曲线构件再放宽）。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        continue
+      }
+      if (!(residual.t > previousT)) {
+        add(
+          'member-interior-joint-unsorted',
+          `${label} 的 ${at} 参数 t=${residual.t.toPrecision(6)} 没有严格大于前一个内部连接点` +
+            `（t=${previousT === -Infinity ? '−∞' : previousT.toPrecision(6)}）；` +
+            '内部连接点必须按 i→j 顺序保存：派生按 t 切分单元，乱序会让单元边界不稳定，' +
+            '等价模型也会得到两个不同的 JSON。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        continue
+      }
+      previousT = residual.t
+    }
+  }
+
+  // ── supports：锚 joint 存在、id 唯一 ───────────────────────────
+  for (const support of supports) {
+    const id: unknown = support['id']
+    const label = `支座 ${formatScalar(id)}`
+    const joint: unknown = support['joint']
+    if (typeof joint !== 'number' || !Number.isInteger(joint) || joint <= 0) {
+      add(
+        'support-joint-invalid',
+        `${label} 的 joint=${describeValue(joint)} 不是正整数 joint id；v7 的支座必须锚在结点上。`,
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+    } else if (!jointById.has(joint)) {
+      add(
+        'support-joint-missing',
+        `${label} 锚定的 joint ${joint} 不存在；支座会落空（派生无法把约束加到任何结点）。` +
+          '请选择已存在的 joint，或先创建该结点。',
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+    }
+    if (!includesValue(SUPPORT_PRESETS, support['preset'])) {
+      add(
+        'support-preset-unknown',
+        `${label} 的 preset=${describeValue(support['preset'])} 不是已知预设` +
+          `（${SUPPORT_PRESETS.join(' / ')}）；未知预设无法决定约束掩码。`,
+        'warning',
+        typeof id === 'number' ? id : undefined,
+      )
+    }
+  }
+  collectIds<SupportV7>(supports, 'support-duplicate', 'support-id-invalid', '支座', add)
+
+  // ── groups：jointIds 引用与规范化 ─────────────────────────────
+  collectIds<GroupV7>(groups, 'group-duplicate', 'group-id-invalid', '分组', add)
+  for (const group of groups) {
+    const id: unknown = group['id']
+    const label = `编组 ${formatScalar(id)}（${formatScalar(group['name'])}）`
+    const raw: unknown = group['jointIds']
+    if (raw === undefined) continue
+    if (!Array.isArray(raw)) {
+      add(
+        'group-joint-ids-invalid',
+        `${label} 的 jointIds=${describeValue(raw)} 必须是 joint id 数组。`,
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
+      continue
+    }
+    const seen = new Set<number>()
+    let previous = -Infinity
+    let broken = false
+    for (const [index, entry] of raw.entries()) {
+      if (typeof entry !== 'number' || !Number.isInteger(entry) || entry <= 0) {
+        add(
+          'group-joint-ids-invalid',
+          `${label} 的 jointIds[${index}]=${describeValue(entry)} 不是正整数 joint id。`,
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        broken = true
+        continue
+      }
+      if (!jointById.has(entry)) {
+        add(
+          'group-joint-missing',
+          `${label} 的 jointIds 引用不存在的 joint ${entry}；` +
+            'v6 的坐标引用已改成 joint id，悬空引用不再只是"几何改了"的 warning，而是坏引用。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        broken = true
+        continue
+      }
+      if (seen.has(entry)) {
+        add(
+          'group-joint-ids-duplicate',
+          `${label} 的 jointIds 里 joint ${entry} 重复：成员关系是集合，重复项会让节点数被数两次。`,
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        broken = true
+        continue
+      }
+      seen.add(entry)
+      if (!(entry > previous)) {
+        add(
+          'group-joint-ids-unsorted',
+          `${label} 的 jointIds 未按升序排列（${raw.join(', ')}）：写入路径会排序，` +
+            '非规范顺序会让等价的组出现两种 JSON（撤销 / diff 误报改动）。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+        broken = true
+      }
+      previous = entry
+    }
+    if (broken) continue
+  }
+
+  // ── 荷载锚点：nodal / displacement → joint；其余 → member ─────
+  collectIds<LoadPatternV7>(patterns, 'pattern-duplicate', 'pattern-id-invalid', '荷载样式', add)
+  for (const pattern of patterns) {
+    const patternLabel = `荷载样式 ${formatScalar(pattern['id'])}`
+    const rawLoads: unknown = pattern['loads']
+    if (!Array.isArray(rawLoads)) {
+      add(
+        'pattern-loads-invalid',
+        `${patternLabel} 的 loads=${describeValue(rawLoads)} 必须是荷载数组。`,
+        'error',
+        typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
+      )
+      continue
+    }
+    for (const [index, rawLoad] of rawLoads.entries()) {
+      if (!isRecord(rawLoad)) {
+        add(
+          'load-malformed',
+          `${patternLabel} 的 loads[${index}] 必须是对象；已跳过该条。`,
+          'error',
+          typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
+        )
+        continue
+      }
+      const loadLabel = `${patternLabel} 的 loads[${index}]`
+      const kind: unknown = rawLoad['kind']
+      if (kind === 'nodal' || kind === 'displacement') {
+        const joint: unknown = rawLoad['joint']
+        if (typeof joint !== 'number' || !Number.isInteger(joint) || joint <= 0) {
+          add(
+            'load-joint-invalid',
+            `${loadLabel}（${formatScalar(kind)}）的 joint=${describeValue(joint)} 不是正整数 joint id；` +
+              'v7 的结点荷载 / 强制位移必须锚在结点上。',
+            'error',
+            typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
+          )
+        } else if (!jointById.has(joint)) {
+          add(
+            'load-joint-missing',
+            `${loadLabel}（${formatScalar(kind)}）锚定的 joint ${joint} 不存在；` +
+              '荷载会落空（派生时找不到施加结点）。',
+            'error',
+            typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
+          )
+        }
+      } else if (
+        kind === 'line' ||
+        kind === 'surface' ||
+        kind === 'temperature' ||
+        kind === 'strain' ||
+        kind === 'face-pressure'
+      ) {
+        const member: unknown = rawLoad['member']
+        if (typeof member !== 'number' || !Number.isInteger(member) || member <= 0) {
+          add(
+            'load-member-invalid',
+            `${loadLabel}（${formatScalar(kind)}）的 member=${describeValue(member)} 不是正整数构件 id。`,
+            'error',
+            typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
+          )
+        } else if (!memberById.has(member)) {
+          add(
+            'load-member-missing',
+            `${loadLabel}（${formatScalar(kind)}）引用的构件 ${member} 不存在；` +
+              '线 / 面 / 温度 / 应变 / 实体面压力仍锚在构件上，悬空引用会让荷载静默丢失。',
+            'error',
+            typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
+          )
+        }
+      } else {
+        add(
+          'load-kind-unknown',
+          `${loadLabel} 的 kind=${describeValue(kind)} 不是 v7 已知荷载种类。`,
+          'error',
+          typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
+        )
+      }
+    }
+  }
+
+  // ── rigidLinks：两端 joint 存在且不同 ─────────────────────────
+  const rigidLinkIds = new Set<number>()
+  for (const [index, link] of rawRigidLinks.entries()) {
+    if (!isRecord(link)) {
+      add(
+        'rigid-link-malformed',
+        `rigidLinks[${index}] 必须是对象；已跳过该条。`,
+        'error',
+        `rigidLinks[${index}]`,
+      )
+      continue
+    }
+    const id: unknown = link['id']
+    const label = `刚性连接 ${formatScalar(id)}`
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+      add(
+        'rigid-link-id-invalid',
+        `rigidLinks[${index}] 的 id=${describeValue(id)} 不是正整数。`,
+        'error',
+        `rigidLinks[${index}]`,
+      )
+      continue
+    }
+    if (rigidLinkIds.has(id)) {
+      add('rigid-link-duplicate', `刚性连接 id ${id} 重复。`, 'error', id)
+      continue
+    }
+    rigidLinkIds.add(id)
+    const master: unknown = link['master']
+    const slave: unknown = link['slave']
+    for (const [role, value] of [
+      ['master', master],
+      ['slave', slave],
+    ] as const) {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+        add(
+          'rigid-link-joint-invalid',
+          `${label} 的 ${role}=${describeValue(value)} 不是正整数 joint id。`,
+          'error',
+          id,
+        )
+      } else if (!jointById.has(value)) {
+        add(
+          'rigid-link-joint-missing',
+          `${label} 的 ${role} 引用的 joint ${value} 不存在；刚性连接会落空。`,
+          'error',
+          id,
+        )
+      }
+    }
+    if (
+      typeof master === 'number' &&
+      typeof slave === 'number' &&
+      Number.isInteger(master) &&
+      Number.isInteger(slave) &&
+      master === slave
+    ) {
+      add(
+        'rigid-link-self',
+        `${label} 的两端是同一个 joint ${master}：自连接（u = u）没有意义，` +
+          '实现会把 slave 方程替换成恒等式、什么也约束不住。',
+        'error',
+        id,
+      )
+    }
+  }
+
+  // ── 双水位线 ──────────────────────────────────────────────────
+  let maxJointId = 0
+  for (const id of jointById.keys()) maxJointId = Math.max(maxJointId, id)
+  if (!Number.isInteger(doc.nextJointId) || doc.nextJointId < 1) {
+    add(
+      'next-joint-id-invalid',
+      `joint 计数器 nextJointId=${formatScalar(doc.nextJointId)} 必须是 ≥1 的整数；` +
+        '它与 nextId 是两个独立水位线（§7.0 D1），非法值会让后续结点编号撞号。',
+      'error',
+      'nextJointId',
+    )
+  } else if (maxJointId > 0 && doc.nextJointId <= maxJointId) {
+    add(
+      'next-joint-id-too-small',
+      `joint 计数器 nextJointId=${formatScalar(doc.nextJointId)} 不大于现有最大 joint id ${maxJointId}；` +
+        `请把它提到 ${maxJointId + 1} 以上。删除结点时不要回退这个计数器。`,
+      'error',
+      'nextJointId',
+    )
+  }
+
+  const maxEntity = maxEntityId([
+    members,
+    frameSections,
+    surfaceSections,
+    materials,
+    groups,
+    supports,
+    patterns,
+    timeFunctions,
+    massSources,
+    responseSpectra,
+    rigidLinks,
+  ])
+  if (!Number.isInteger(doc.nextId) || doc.nextId < 1) {
+    add(
+      'next-id-invalid',
+      `实体 id 计数器 nextId=${formatScalar(doc.nextId)} 必须是 ≥1 的整数；` +
+        '非法值会让后续分配撞号。',
+      'error',
+      'nextId',
+    )
+  } else if (maxEntity > 0 && doc.nextId <= maxEntity) {
+    add(
+      'next-id-too-small',
+      `实体 id 计数器 nextId=${formatScalar(doc.nextId)} 不大于现有最大实体 id ${maxEntity}；` +
+        `请把它提到 ${maxEntity + 1} 以上。构件 / 支座 / 连接 / 组 / 截面 / 材料共用这一条水位线。`,
+      'error',
+      'nextId',
+    )
+  }
+
+  return report()
+}
+
+/** v7 构件种类清单（拼进消息；只在运行期读取，避免消息里手写漏一种）。 */
+const MEMBER_KIND_LIST = MEMBER_KINDS_V7.join(' / ')
