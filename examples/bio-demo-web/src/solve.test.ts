@@ -23,8 +23,9 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { summarizeMemberForcesAcrossCases } from '@building-in-one/bio-plugin-struct-workbench/client/tables.js'
 
 import { buildWorkspace } from './model.ts'
@@ -135,6 +136,43 @@ test('求解：未传 mode / 显式 mode="strict" 时 notes 为空（不制造�
     mode: 'strict',
   })
   assert.deepEqual(explicitStrict.notes, [], '显式 strict 与缺省同义，不需要说明')
+})
+
+/** 把 v6 夹具归一成 v7 文档（与 `open` / 求解链路同一份数据迁移）。 */
+function fixtureV7(): ProjectDocumentV7 {
+  return StructModelStore.from(buildWorkspace('portal-frame').document).documentV7()
+}
+
+test('求解：显式提交 v7 文档原样接受，v6 文档迁移成 v7 后打开', async () => {
+  const opened: unknown[] = []
+  const service = fakeAnalysisService({
+    open: (document) => {
+      opened.push(document)
+    },
+    run: async () => sampleRun(),
+  })
+
+  const v7 = fixtureV7()
+  const fromV7 = await solveRequest(service, { document: v7 })
+  assert.equal(fromV7.document.formatVersion, 7, 'v7 文档不该被降级成 v6 视图')
+  const openedV7 = opened.at(-1) as ProjectDocumentV7
+  assert.equal(openedV7.formatVersion, 7, '工作台打开的就是调用方提交的 v7 文档')
+  assert.equal(openedV7.joints.length, v7.joints.length)
+  assert.ok(Array.isArray(openedV7.members))
+  // v7 里 Link 已并入 members；调用方不再需要 toV6View 投影。
+  assert.equal('links' in openedV7, false)
+
+  // 旧文档仍然接受，但归一后交给工作台的必须是 v7（迁移只在打开时做一次）。
+  const v6 = buildWorkspace('portal-frame').document
+  const fromV6 = await solveRequest(service, { document: v6 })
+  assert.equal(fromV6.document.formatVersion, 7, 'v6 入参求解后文档是 v7')
+  const openedV6 = opened.at(-1) as ProjectDocumentV7
+  assert.equal(openedV6.formatVersion, 7)
+  assert.equal(openedV6.joints.length, v7.joints.length, 'v6 迁移出的 joint 表与该文档的 v7 形状一致')
+  assert.deepEqual(
+    openedV6.members.map((member) => member.joints),
+    v7.members.map((member) => member.joints),
+  )
 })
 
 test('求解：note 只在响应里说明一次，不改变文档/结果字段', async () => {
