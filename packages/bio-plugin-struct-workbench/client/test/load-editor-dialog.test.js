@@ -1354,7 +1354,7 @@ test('编辑既有重力荷载：draftFromLoad 回填方向与 q，不需要猜�
 
 /* ───────────── P339：框架线荷载支持整体 X/Y/Z ───────────── */
 
-test('线荷载草稿：整体 X/Y/Z 通过校验并生成 global-* 方向；局部 x 仍拒绝', () => {
+test('线荷载草稿：整体 X/Y/Z 通过校验并生成 global-* 方向；局部 u 仍拒绝', () => {
   const document = sampleDocument()
   for (const [axis, direction] of [
     ['x', 'global-X'],
@@ -1378,7 +1378,7 @@ test('线荷载草稿：整体 X/Y/Z 通过校验并生成 global-* 方向；局
     })
   }
 
-  // 局部 x 是轴向均布，femrs frame3d 没有 qx 入口：入口仍要拦住并给出路。
+  // 局部 u 是轴向均布，femrs frame3d 没有 qu 入口：入口仍要拦住并给出路。
   const localX = blankLoadDraft({
     type: 'line',
     patternId: 40,
@@ -1390,5 +1390,5 @@ test('线荷载草稿：整体 X/Y/Z 通过校验并生成 global-* 方向；局
   const errors = loadDraftErrors(localX, document)
   assert.equal(errors.length, 1)
   assert.equal(errors[0]?.field, 'load.direction')
-  assert.match(errors[0]?.message ?? '', /局部 x/)
+  assert.match(errors[0]?.message ?? '', /局部 u/)
 })
