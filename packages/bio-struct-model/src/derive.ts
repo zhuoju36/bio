@@ -163,10 +163,10 @@ import type { MemberKind, StructMember, StructModel } from './model.ts'
 /**
  * 派生入口接受的模型形状。
  *
- * 结构上就是 {@link StructModel}。Link 是文档层实体（`DocumentLink`），但
- * "模型里有哪些连接"也是工程模型的一部分：`StructModelStore` 的 Link CRUD
- * 需要它在文档快照里，所以 `links` 已声明在 `model.ts` 的 {@link StructModel}
- * 上（`StructModelStore.snapshot()` 因此能原样往返）。
+ * 结构上就是 {@link StructModel}。Link 是文档层实体：v7 文档里它并入
+ * `members[kind:'link']`，而 v6 派生入口（{@link deriveAnalysisModel} 仍接受
+ * `StructModel`）按 `links` 读连接，所以 `links` 声明在 `model.ts` 的
+ * {@link StructModel} 上；`StructModelStore` 的 v7 派生直接读 `members`。
  *
  * 完整的 `ProjectDocument` 结构上满足本类型；没有 `links` 的旧文档与既有测试的
  * 最小模型也照常派生（缺省 = 没有 Link，派生结果与引入 Link 之前逐位一致）。
