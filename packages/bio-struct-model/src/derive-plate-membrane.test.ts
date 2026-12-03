@@ -76,7 +76,7 @@ function single(id: number, name: string, loads: readonly Load[]): Pick<StructMo
 }
 
 function surfaceModel(
-  behavior: 'plate' | 'membrane',
+  behavior: 'shell' | 'plate' | 'membrane',
   corners: readonly [Point3, Point3, Point3, Point3] = HORIZONTAL,
   patch: Partial<StructModel> = {},
 ): StructModel {
@@ -214,6 +214,25 @@ test('派生：纯板只接受温度梯度、纯膜只接受均匀升温，另�
       ),
     /temperature-membrane-gradient-unsupported/,
   )
+})
+
+test('派生：壳（shell4）同时接受均匀升温与梯度，写进 IR temperatureLoads', () => {
+  // 面构件的默认行为是 shell：均匀升温 → 面内约束应变；梯度 → 沿板厚曲率。
+  // 两者内核 setElementTemperature 都已实现，派生不得把它们误拒。
+  const uniform = deriveAnalysisModel(
+    surfaceModel('shell', HORIZONTAL, temperatureCase({ dtUniform: 20 })),
+  )
+  assert.equal(uniform.model.elements[0]?.type, 'shell4')
+  assert.deepEqual(uniform.model.cases?.[0]?.temperatureLoads, [
+    { element: 1, dtUniform: 20, alpha: 1.2e-5 },
+  ])
+
+  const gradient = deriveAnalysisModel(
+    surfaceModel('shell', HORIZONTAL, temperatureCase({ dtUniform: 0, dtGradient: 12 })),
+  )
+  assert.deepEqual(gradient.model.cases?.[0]?.temperatureLoads, [
+    { element: 1, dtUniform: 0, dtGradient: 12, alpha: 1.2e-5 },
+  ])
 })
 
 test('派生：非线性 / 弧长派生共旋板 / 膜（P4.2 选型）', () => {

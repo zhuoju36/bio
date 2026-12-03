@@ -102,22 +102,59 @@ export function loadApplyTitle(type) {
  * 构件种类是否适合该荷载类型。
  *
  *  - 面荷载：面（含 `behavior: 'none'` 的只导荷面）；
- *  - 框架荷载 / 温度荷载 / 应变荷载 / 强制节点位移：框架
- *    （温度梯度与初应变都沿杆系单元定义；强制位移只碰 frame 端点的全局
- *    平动 / 转动自由度，壳的角点自由度语义不同）；
+ *  - 温度荷载：框架、面与体块——框架梯度沿截面高度、壳/板梯度沿板厚
+ *    （内核 `setElementTemperature` 都接通），体块只支持均匀升温；
+ *    **只导荷面**（`behavior: 'none'`）与**三角壳**除外：前者不派生单元，
+ *    后者内核 `NOT_IMPLEMENTED`，给了入口也只会派生失败；
+ *  - 框架荷载 / 强制节点位移：框架
+ *    （强制位移只碰 frame 端点的全局平动 / 转动自由度，壳的角点自由度语义不同）；
+ *  - 应变荷载：**只有框架**。内核 `setElementInitialStrain` 只对 Frame2D / Frame3D /
+ *    Truss / Cable 实现，壳没有初应变状态量——所以面构件上不给应变入口，
+ *    而不是给一个点了就报错的按钮；
  *  - 节点荷载：框架与面（锚在构件端点；面取 `points[0]` / `points[last]`）。
  * 体块（P5.1 起派生 hex8 / tet4）的节点荷载入口暂不开放：本次 UI 只做体块的
  * 查看与结果，创建 / 编辑与荷载入口归 P5.1b / P6。载入的文档里已有的体块
  * 节点荷载仍会求解（派生层支持平动分量），这里只是不提供新的施加入口。
+ *
+ * 第三个参数 `member` 是可选的：只传 `kind` 的旧调用点（以及"问某种 kind 收不收
+ * 某类荷载"的测试）仍按种类判定；传了构件对象时，温度还会看 **面的行为与角点数**
+ * ——这两件事只有构件对象上有，单凭 kind 无法判断。
+ *
+ * @param {string | undefined} kind
+ * @param {string} type
+ * @param {{ corners?: readonly unknown[], joints?: readonly unknown[], surface?: { behavior?: string } } | undefined} [member]
  */
-export function memberAcceptsLoad(kind, type) {
+export function memberAcceptsLoad(kind, type, member) {
+  // 面荷载只作用于面（`behavior: 'none'` 的只导荷面也收：它按周边导荷）。
   if (type === 'surface') return isSurfaceKind(kind)
   // P5.2：实体面压力只作用于体块（solid）。它按**面编号**定方向，与壳的
   // 方向投影是两套语义，所以不能落到框架 / 面上。
   if (type === 'face-pressure') return kind === 'solid'
-  // P5.2：温度荷载也接受体块（**均匀升温**，`setSolidTemperature`）；梯度对
-  // 实体没有定义，对话框按目标类型隐藏梯度行。
-  if (type === 'temperature') return isFrameKind(kind) || kind === 'solid'
+  // 温度荷载接受框架、面与体块：内核 `setElementTemperature` 对 frame3d、线性
+  // shell4 / plate / membrane 都有温度状态量（shell 的梯度沿板厚），体块走
+  // `setSolidTemperature`（只有均匀升温）。
+  if (type === 'temperature') {
+    if (isFrameKind(kind) || kind === 'solid') return true
+    if (!isSurfaceKind(kind)) return false
+    // 只导荷面不派生单元：温度是单元级约束应变，没有承载它的单元，
+    // 派生会报 temperature-member-not-derived。这里就不算作可用目标。
+    if (member?.surface?.behavior === 'none') return false
+    // 三角壳（surface 3 个角点 → shell3）内核 setShellTemperature 走默认实现
+    // 报 NOT_IMPLEMENTED；同样的"目标种类对、单元能力不对"不提供假入口。
+    // v7 构件的角点在 `joints`，v6 形状在 `corners`。
+    const corners = Array.isArray(member?.corners)
+      ? member.corners
+      : Array.isArray(member?.joints)
+        ? member.joints
+        : undefined
+    if (corners !== undefined && corners.length === 3) return false
+    // 没有构件对象（旧调用点）时按种类接受：无法判断行为 / 角点数，
+    // 交给派生层在拿到真实构件后显式拒绝。
+    return true
+  }
+  // 应变荷载仍只接受框架：内核 `setElementInitialStrain` 只对 Frame2D / Frame3D /
+  // Truss / Cable 实现，壳 / 板 / 膜 / 实体都没有初应变状态量。面构件上不给
+  // 应变入口（UI 会置灰并说明），而不是让用户点了再看到派生失败。
   if (type === 'line' || type === 'strain' || type === 'displacement') {
     return isFrameKind(kind)
   }
@@ -127,7 +164,7 @@ export function memberAcceptsLoad(kind, type) {
 /** 该类型可选的构件（文档顺序）。 */
 export function compatibleMembers(document, type) {
   const members = Array.isArray(document?.members) ? document.members : []
-  return members.filter((member) => memberAcceptsLoad(member?.kind, type))
+  return members.filter((member) => memberAcceptsLoad(member?.kind, type, member))
 }
 
 /**
@@ -189,7 +226,9 @@ export function resolveNodeAnchor(document, nodeId, type = 'nodal') {
   }
   // v7 按 joint **身份**找锚点：同一个坐标只属于一个 joint，不再做容差合并。
   const allAnchors = endpointAnchorsAt(document, node.id)
-  const anchors = allAnchors.filter((anchor) => memberAcceptsLoad(anchor.member.kind, type))
+  const anchors = allAnchors.filter((anchor) =>
+    memberAcceptsLoad(anchor.member.kind, type, anchor.member),
+  )
   const memberIds = Array.isArray(node.memberIds) ? node.memberIds : []
   const linkIds = Array.isArray(node.linkIds) ? node.linkIds : []
   if (anchors.length > 0) {
@@ -251,7 +290,7 @@ export function resolveLoadTarget(document, selection, type) {
       target.problem = t('workbench.loads.target.member-missing', { id: String(read.id) })
       return target
     }
-    if (!memberAcceptsLoad(member.kind, type)) {
+    if (!memberAcceptsLoad(member.kind, type, member)) {
       target.note = t('workbench.loads.target.incompatible', {
         kind: memberKindLabel(member),
         id: String(read.id),
@@ -328,7 +367,7 @@ export function resolveLoadTarget(document, selection, type) {
       target.problem = t('workbench.loads.target.support-missing', { id: String(read.id) })
       return target
     }
-    if (!memberAcceptsLoad(member.kind, type)) {
+    if (!memberAcceptsLoad(member.kind, type, member)) {
       target.note = t('workbench.loads.target.incompatible', {
         kind: memberKindLabel(member),
         id: String(memberId),
@@ -366,7 +405,7 @@ export function resolveNodeMember(document, nodeId, type) {
     .sort((left, right) => left - right)
   for (const id of memberIds) {
     const member = membersById(document).get(id)
-    if (member !== undefined && memberAcceptsLoad(member.kind, type)) {
+    if (member !== undefined && memberAcceptsLoad(member.kind, type, member)) {
       return { memberId: id, member, node }
     }
   }
@@ -486,7 +525,7 @@ export function resolveSelectionTargets(document, selectionSet, type) {
     const accepts =
       type === SPAN_POINT_TYPE
         ? member.kind === 'frame'
-        : memberAcceptsLoad(member.kind, type)
+        : memberAcceptsLoad(member.kind, type, member)
     if (!accepts) {
       skipped += 1
       skippedReasons.push(

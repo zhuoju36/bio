@@ -411,11 +411,42 @@ export interface SpanPointApplyResult {
 /** 结点荷载 / 强制位移的六个分量名（与文档层 `components` 同序）。 */
 const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
 
-/** 构件种类是否接受某类荷载（与客户端 `load-target.js` 同一份判定）。 */
-function memberAcceptsLoadKind(memberKind: string | undefined, loadKind: string): boolean {
+/**
+ * 构件是否接受某类荷载（与客户端 `load-target.js` 同一份判定）。
+ *
+ * 温度接受框架 / 面 / 体块：内核 `setElementTemperature` 对 frame3d、线性
+ * shell4 / plate / membrane 都有温度状态量，体块走 `setSolidTemperature`
+ * （仅均匀升温）。**只导荷面**（`behavior: 'none'`，不派生单元）与**三角壳**
+ * （内核 `NOT_IMPLEMENTED`）不算温度目标：派生会显式失败，服务端不把它们
+ * 当成"可施加"再让写入后的文档报错。应变仍只接受框架：内核
+ * `setElementInitialStrain` 只对 Frame2D / Frame3D / Truss / Cable 实现。
+ */
+function memberAcceptsLoadKind(
+  member:
+    | {
+        readonly kind?: string
+        readonly surface?: { readonly behavior?: string }
+        readonly corners?: readonly unknown[]
+        /** v7 形状：面的角点在 `joints` 上（服务端只做兼容读取）。 */
+        readonly joints?: readonly unknown[]
+      }
+    | undefined,
+  loadKind: string,
+): boolean {
+  const memberKind = member?.kind
   if (loadKind === 'surface') return memberKind === 'surface'
   if (loadKind === 'face-pressure') return memberKind === 'solid'
-  if (loadKind === 'temperature') return memberKind === 'frame' || memberKind === 'solid'
+  if (loadKind === 'temperature') {
+    if (memberKind === 'frame' || memberKind === 'solid') return true
+    if (memberKind !== 'surface') return false
+    if (member?.surface?.behavior === 'none') return false
+    const corners = Array.isArray(member?.corners)
+      ? member.corners
+      : Array.isArray(member?.joints)
+        ? member.joints
+        : undefined
+    return corners === undefined || corners.length !== 3
+  }
   if (loadKind === 'line' || loadKind === 'strain' || loadKind === 'displacement') {
     return memberKind === 'frame'
   }
@@ -459,7 +490,7 @@ function canonicalEndpointAt(
   for (const anchor of endpointAnchorsAt(document, point)) {
     const member = document.members.find((candidate) => candidate.id === anchor.memberId)
     if (member === undefined) continue
-    if (memberAcceptsLoadKind(member.kind, loadKind)) return anchor
+    if (memberAcceptsLoadKind(member, loadKind)) return anchor
   }
   return undefined
 }
@@ -682,7 +713,7 @@ export function loadApplyRequest(
       skipped.push({ target: `构件 #${String(memberId)}`, reason: '不在当前文档中。' })
       continue
     }
-    if (!memberAcceptsLoadKind(member.kind, kind)) {
+    if (!memberAcceptsLoadKind(member, kind)) {
       skipped.push({
         target: `构件 #${String(memberId)}`,
         reason: `${member.kind} 构件不接受 ${kind} 荷载。`,

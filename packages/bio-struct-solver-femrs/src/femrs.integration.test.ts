@@ -4,13 +4,19 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { StructModelStore, rectanglePrincipalMoments } from '@building-in-one/bio-struct-model'
-import { elementStressExtremes } from '@building-in-one/bio-struct-analysis'
+import {
+  deriveAnalysisModelV7,
+  rectanglePrincipalMoments,
+  StructModelStore,
+} from '@building-in-one/bio-struct-model'
+import { CONVENTIONS, FORMAT_VERSION_V7, elementStressExtremes } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
   GroundMotionLoad,
+  Point3,
+  ProjectDocumentV7,
   Restraint,
   FrameSectionDef,
   SectionProperties,
@@ -3274,6 +3280,131 @@ test(
     const local = Array.from(caseResult.localEndForces!.values)
     nearThermal(-(local[0] ?? Number.NaN), expected, 'P-Δ 轴力 N（温度不能丢）')
     assert.equal(result.pDelta?.converged, true)
+  },
+)
+
+/**
+ * 面构件温度全链路夹具（v7）：2×1 m 的 shell4。
+ *
+ * 约束为什么是"一个角点全固定 + 对角点只约束 uX"，而不是四角全固定：
+ *
+ *  - 文档层支座只能锚在构件端点，而面构件只有 corners[0] / corners[2] 两个
+ *    可锚端点——四角全固定在文档层根本表达不出来（v6 / v7 都一样）；
+ *  - 平壳的膜分量有**面内刚体转动**零能模态，drilling 转角与它解耦：只固定一个
+ *    角点（6 个自由度）仍留下该模态，自由膨胀的解会叠加一个任意转角。所以在
+ *    对角角点再约束 uX，并把该点的 uX **指定**为自由膨胀值 αΔt·x——这既消掉
+ *    零能模态，又不引入任何约束应力。
+ *
+ * 精确解因此是 u = αΔt·(x−x₀)、v = αΔt·(y−y₀)、w = θ = 0，反力 0。
+ * 四角全固定的**约束应力**对拍（σ = −EαΔt/(1−ν)）由同文件的 IR 级
+ * `thermalShellModel` 用例覆盖：那里可以直接给 IR 的 4 个结点加约束。
+ */
+function thermalShellDocumentV7(): ProjectDocumentV7 {
+  const strain = 1e-5 * 20
+  const joints: readonly { readonly id: number; readonly coords: Point3 }[] = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [2, 0, 0] },
+    { id: 3, coords: [2, 1, 0] },
+    { id: 4, coords: [0, 1, 0] },
+  ]
+  return {
+    formatVersion: FORMAT_VERSION_V7,
+    guid: 'thermal-shell-v7' as ProjectDocumentV7['guid'],
+    name: '单角固定壳温度',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 100,
+    nextJointId: 5,
+    joints,
+    members: [{ id: 1, kind: 'surface', sectionId: 7, materialId: 6, joints: [1, 2, 3, 4] }],
+    frameSections: [],
+    surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
+    materials: [{ id: 6, name: 'C30', kind: 'concrete', E: 30e9, nu: 0.2, alphaT: 1e-5 }],
+    groups: [],
+    supports: [
+      { id: 1, joint: 1, preset: 'fixed' },
+      {
+        id: 2,
+        joint: 3,
+        preset: 'custom',
+        fixed: 0b000001,
+        settlement: [strain * 2, 0, 0, 0, 0, 0],
+      },
+    ],
+    patterns: [
+      {
+        id: 10,
+        name: '整体升温',
+        kind: 'temperature',
+        loads: [{ kind: 'temperature', member: 1, dtUniform: 20 }],
+      },
+    ],
+    loadCases: [
+      {
+        name: '温度',
+        type: 'linear-static',
+        loads: [{ pattern: '整体升温', factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
+    ],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+test(
+  '真机温度：面构件文档（shell4）→ 派生 → 求解：均匀升温自由膨胀 u = αΔt·x（1e-12）',
+  { skip: SKIP },
+  async () => {
+    const alpha = 1e-5
+    const deltaT = 20
+    const derived = deriveAnalysisModelV7(thermalShellDocumentV7())
+    assert.equal(derived.model.elements[0]?.type, 'shell4', '面构件必须派生为线性壳')
+    assert.deepEqual(derived.model.cases?.[0]?.temperatureLoads, [
+      { element: 1, dtUniform: deltaT, alpha },
+    ])
+    const restraints = derived.model.restraints ?? []
+    assert.deepEqual(
+      restraints.map((restraint) => restraint.node),
+      [1, 3],
+      '角点全固定 + 对角点约束 uX（消掉平壳的面内刚体转动零能模态）',
+    )
+    assert.deepEqual(restraints[1]?.settlement, [alpha * deltaT * 2, 0, 0, 0, 0, 0])
+
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve(derived.model).then(toLegacyResult)
+    const caseResult = result.cases['温度']!
+    const displacements = Array.from(caseResult.displacements ?? [])
+    const strain = alpha * deltaT
+    const points: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [2, 0],
+      [2, 1],
+      [0, 1],
+    ]
+    for (const [index, [x, y]] of points.entries()) {
+      const base = index * 6
+      nearThermal(displacements[base] ?? Number.NaN, strain * x, `结点 ${index + 1} 的 uX`, 1e-12)
+      nearThermal(displacements[base + 1] ?? Number.NaN, strain * y, `结点 ${index + 1} 的 uY`, 1e-12)
+      nearThermal(displacements[base + 2] ?? Number.NaN, 0, `结点 ${index + 1} 的 uZ`, 1e-12)
+      // 平面内自由膨胀没有转动（温度沿板厚均匀，没有自由曲率）。
+      for (let dof = 3; dof < 6; dof += 1) {
+        nearThermal(displacements[base + dof] ?? Number.NaN, 0, `结点 ${index + 1} 的转角 ${dof}`, 1e-12)
+      }
+    }
+
+    // 自由膨胀：约束点反力为 0（温度是约束应变，不是外力）。
+    for (const [index, reaction] of Array.from(caseResult.reactions ?? []).entries()) {
+      nearThermal(reaction, 0, `反力分量 ${index}（自由膨胀）`, 1e-6)
+    }
   },
 )
 

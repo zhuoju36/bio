@@ -1305,7 +1305,9 @@ export const workbenchMessages = {
     'workbench.loads.field.ry': 'ry（绕 Y 转动）',
     'workbench.loads.field.rz': 'rz（绕 Z 转动）',
     'workbench.loads.temperature-note':
-      '梯度 ΔT = T(局部 +z) − T(局部 −z)，正值表示 +z 侧更热；α 留空则取构件材料的 alphaT。需选择已有荷载样式，工况系数会乘到温差上。',
+      '杆件梯度 ΔT = T(局部 +z) − T(局部 −z)，正值表示 +z 侧更热；α 留空则取构件材料的 alphaT。需选择已有荷载样式，工况系数会乘到温差上。',
+    'workbench.loads.temperature-note-surface':
+      '面构件（壳 / 板 / 膜）的温度是面内约束应变：均匀升温 dtUniform 产生面内应力，梯度 dtGradient 沿**板厚 / 壳法向**（正值表示 +n 侧更热）。α 留空则取构件材料的 alphaT；工况系数会乘到温差上。',
     'workbench.loads.strain-note':
       'ε0 是沿杆长均匀的初始（无应力）应变，无量纲：负值 = 预张（受约束时轴力 N>0），正值 = 预压；内核按 N = −E·A·ε0（两端固定）计算。支持科学计数法（如 -5e-4）。',
     'workbench.loads.displacement-note':
@@ -1325,7 +1327,6 @@ export const workbenchMessages = {
     'workbench.loads.selection.empty': '没有选中任何对象：请先在视口 / 模型树里选中构件、面或节点。',
     'workbench.loads.selection.counts': '框架 {frames}、面 {surfaces}、体块 {solids}、节点 {nodes}',
     'workbench.loads.selection.applied': '→ 本次将施加 {count} 个{type}',
-    'workbench.loads.selection.skipped': '；不兼容跳过 {count} 个',
     'workbench.loads.selection.targets': '{targets}',
     'workbench.loads.selection.no-targets':
       '没有兼容的选中对象：{reason}',
@@ -1363,14 +1364,16 @@ export const workbenchMessages = {
     'workbench.loads.span.split-note': '已打断构件 #{member}（新 #{newId}，打断点 {point}）',
     'workbench.loads.apply.result': '已施加 {applied} 条荷载',
     'workbench.loads.apply.result-replaced': '，覆盖 {replaced} 条',
-    'workbench.loads.apply.result-skipped': '，跳过 {skipped} 个不兼容目标',
     'workbench.loads.apply.notes': '（{notes}）',
     'workbench.loads.select.nodal-empty':
       '没有可施加节点荷载的选中对象：请选中框架 / 面构件，或选中构件端点节点（体块与孤立节点不支持）。',
     'workbench.loads.select.line-empty': '没有可施加框架荷载的选中对象：请选中框架构件。',
     'workbench.loads.select.temperature-empty':
-      '没有可施加温度荷载的选中对象：请选中框架构件（或体块做均匀升温）。',
-    'workbench.loads.select.strain-empty': '没有可施加应变荷载的选中对象：请选中框架构件。',
+      '没有可施加温度荷载的选中对象：请选中框架 / 面构件（或体块做均匀升温）。',
+    'workbench.loads.select.strain-empty':
+      '没有可施加应变荷载的选中对象：应变荷载只支持线性框架构件（frame3d）——' +
+      '内核 setElementInitialStrain 只对 Frame2D / Frame3D / Truss / Cable 实现，' +
+      '壳 / 板 / 膜没有初应变状态量。面构件请改用温度荷载表达均匀自由应变。',
     'workbench.loads.select.surface-empty': '没有可施加面荷载的选中对象：请选中面构件。',
     'workbench.loads.select.face-pressure-empty': '没有可施加面压力的选中对象：请选中体块构件。',
     'workbench.loads.select.displacement-empty':
@@ -1381,7 +1384,7 @@ export const workbenchMessages = {
     'workbench.loads.no-compatible.line':
       '当前文档没有可施加框架荷载的框架构件。请先在「建模」页创建框架。',
     'workbench.loads.no-compatible.temperature':
-      '当前文档没有可施加温度荷载的框架构件：本表单的温度入口只支持框架（壳的温度暂未提供）。请先在「建模」页创建框架。',
+      '当前文档没有可施加温度荷载的构件：温度入口支持框架、面（壳 / 板 / 膜）与体块（仅均匀升温）。请先在「建模」页创建框架或面。',
     'workbench.loads.no-compatible.strain':
       '当前文档没有可施加应变荷载的框架构件：内核的初应变入口只对杆系单元（frame3d）实现。请先在「建模」页创建框架。',
     'workbench.loads.no-compatible.surface':
@@ -4067,7 +4070,9 @@ export const workbenchMessages = {
     'workbench.loads.field.ry': 'ry (rotation Y)', // needs-review
     'workbench.loads.field.rz': 'rz (rotation Z)', // needs-review
     'workbench.loads.temperature-note':
-      'Gradient ΔT = T(local +z) − T(local −z); a positive value means the +z side is hotter. Leave α empty to use the member material alphaT. A load style is required, and the case factor multiplies the temperature difference.', // needs-review
+      'Member gradient ΔT = T(local +z) − T(local −z); a positive value means the +z side is hotter. Leave α empty to use the member material alphaT. A load style is required, and the case factor multiplies the temperature difference.', // needs-review
+    'workbench.loads.temperature-note-surface':
+      'For surface members (shell / plate / membrane) temperature is an in-plane constrained strain: uniform dtUniform produces in-plane stress, while the gradient dtGradient acts through the plate thickness / shell normal (positive = the +n side is hotter). Leave α empty to use the member material alphaT; the case factor multiplies the temperature difference.', // needs-review
     'workbench.loads.strain-note':
       'ε0 is the uniform initial (stress-free) strain along the member, dimensionless: negative = pre-tension (axial force N>0 when restrained), positive = pre-compression; the kernel uses N = −E·A·ε0 for a member fixed at both ends. Scientific notation is supported (e.g. -5e-4).', // needs-review
     'workbench.loads.displacement-note':
@@ -4088,7 +4093,6 @@ export const workbenchMessages = {
     'workbench.loads.selection.counts':
       'frames {frames}, surfaces {surfaces}, solids {solids}, joints {nodes}', // needs-review
     'workbench.loads.selection.applied': '→ apply {count} × {type}', // needs-review
-    'workbench.loads.selection.skipped': '; skip {count} incompatible', // needs-review
     'workbench.loads.selection.targets': '{targets}', // needs-review
     'workbench.loads.selection.no-targets': 'No compatible selection: {reason}', // needs-review
     'workbench.loads.mode': 'Apply mode', // needs-review
@@ -4130,14 +4134,14 @@ export const workbenchMessages = {
     'workbench.loads.span.split-note': 'Split member #{member} (new #{newId}, at {point})', // needs-review
     'workbench.loads.apply.result': 'Applied {applied} load(s)', // needs-review
     'workbench.loads.apply.result-replaced': ', replaced {replaced}', // needs-review
-    'workbench.loads.apply.result-skipped': ', skipped {skipped} incompatible target(s)', // needs-review
     'workbench.loads.apply.notes': ' ({notes})', // needs-review
     'workbench.loads.select.nodal-empty':
       'No selected object can take a nodal load: select frame / surface members, or a member end joint (solids and isolated nodes are not supported).', // needs-review
     'workbench.loads.select.line-empty': 'No selected object can take a frame load: select frame members.', // needs-review
     'workbench.loads.select.temperature-empty':
-      'No selected object can take a temperature load: select frame members (or a solid for uniform heating).', // needs-review
-    'workbench.loads.select.strain-empty': 'No selected object can take a strain load: select frame members.', // needs-review
+      'No selected object can take a temperature load: select frame / surface members (or a solid for uniform heating).', // needs-review
+    'workbench.loads.select.strain-empty':
+      'No selected object can take a strain load: strain loads support linear frame members (frame3d) only — the kernel setElementInitialStrain is implemented only for Frame2D / Frame3D / Truss / Cable, and shells / plates / membranes have no initial-strain state. Use a temperature load to express uniform free strain on a surface.', // needs-review
     'workbench.loads.select.surface-empty': 'No selected object can take a surface load: select surface members.', // needs-review
     'workbench.loads.select.face-pressure-empty': 'No selected object can take a face pressure: select solid members.', // needs-review
     'workbench.loads.select.displacement-empty':
@@ -4149,7 +4153,7 @@ export const workbenchMessages = {
     'workbench.loads.no-compatible.line':
       'This document has no frame member that can take a frame load. Create a frame on the Model tab first.', // needs-review
     'workbench.loads.no-compatible.temperature':
-      'This document has no frame member that can take a temperature load: this form supports frames only (surface temperature is not offered yet). Create a frame on the Model tab first.', // needs-review
+      'This document has no member that can take a temperature load: the temperature entry supports frames, surfaces (shell / plate / membrane) and solids (uniform heating only). Create a frame or surface on the Model tab first.', // needs-review
     'workbench.loads.no-compatible.strain':
       'This document has no frame member that can take a strain load: the kernel initial-strain entry is implemented only for frame elements (frame3d). Create a frame on the Model tab first.', // needs-review
     'workbench.loads.no-compatible.surface':
