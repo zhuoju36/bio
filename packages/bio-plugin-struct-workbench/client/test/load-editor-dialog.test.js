@@ -34,7 +34,7 @@ import {
 } from '../load-editor-dialog.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { createTestDialogUi } from './dialog-ui-stub.js'
-import { sampleDocument } from './fixtures.js'
+import { sampleDocument, sampleDocumentV6, v7Fixture } from './fixtures.js'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -189,8 +189,9 @@ const LINE_LOAD = { kind: 'line', member: 3, direction: 'local-z', q: -30_000 }
 
 /** 样例文档 + 一块 6×4 m 的面：验证面荷载入口与"选中面时点框架荷载"。 */
 function documentWithSurface() {
-  const base = sampleDocument()
-  return {
+  // 先按 v6 形状组装，再一次性构造 v7（v7 的构件只存 joint 引用）。
+  const base = sampleDocumentV6()
+  return v7Fixture({
     ...base,
     members: [
       ...base.members,
@@ -212,13 +213,13 @@ function documentWithSurface() {
         ],
       },
     ],
-  }
+  })
 }
 
-/** 样例文档 + 把构件 3 换成缺 `points` 的体块：验证"目标全是体块"的渲染。 */
+/** 样例文档 + 把构件 3 换成体块：验证"目标全是体块"的渲染。 */
 function documentWithSolid() {
-  const base = sampleDocument()
-  return {
+  const base = sampleDocumentV6()
+  return v7Fixture({
     ...base,
     members: base.members.map((member) =>
       member.id === 3
@@ -238,12 +239,12 @@ function documentWithSolid() {
           }
         : member,
     ),
-  }
+  })
 }
 
 /* ─────────────────────────── 纯函数 ─────────────────────────── */
 test('草稿：界面数值按类型转 SI，非法输入不折成 0', () => {
-  const line = draftFromLoad(40, 0, LINE_LOAD)
+  const line = draftFromLoad(null, 40, 0, LINE_LOAD)
   assert.equal(line.type, 'line')
   assert.equal(line.value, '-30')
   assert.deepEqual(buildLoadPayload({ ...line, value: '-10' }), {
@@ -253,7 +254,7 @@ test('草稿：界面数值按类型转 SI，非法输入不折成 0', () => {
     q: -10_000,
   })
 
-  const nodal = draftFromLoad(40, 1, {
+  const nodal = draftFromLoad(null, 40, 1, {
     kind: 'nodal',
     member: 3,
     end: 'j',
@@ -279,14 +280,14 @@ test('草稿：界面数值按类型转 SI，非法输入不折成 0', () => {
 
 test('草稿：面荷载只能落在面上（样例文档没有面 → 明确报错）', () => {
   const document = sampleDocument()
-  const draft = draftFromLoad(40, 0, LINE_LOAD)
+  const draft = draftFromLoad(null, 40, 0, LINE_LOAD)
   const errors = loadDraftErrors({ ...draft, type: 'surface', value: '-2' }, document)
   assert.match(errors[0]?.message ?? '', /面荷载只能施加在面构件（surface）上/)
 })
 
 test('草稿：集中力六个分量全零 / 缺目标也在提交前拦下', () => {
   const document = sampleDocument()
-  const draft = draftFromLoad(40, 0, {
+  const draft = draftFromLoad(null, 40, 0, {
     kind: 'nodal',
     member: 3,
     end: 'i',
@@ -424,7 +425,7 @@ test('草稿：应变荷载只接受 frame（壳 / Link 没有初应变状态量
 })
 
 test('草稿：编辑既有温度 / 应变荷载时回填原文，不丢字段', () => {
-  const temperature = draftFromLoad(40, 2, {
+  const temperature = draftFromLoad(null, 40, 2, {
     kind: 'temperature',
     member: 3,
     dtUniform: 20,
@@ -443,7 +444,7 @@ test('草稿：编辑既有温度 / 应变荷载时回填原文，不丢字段',
     alpha: 1.2e-5,
   })
 
-  const strain = draftFromLoad(40, 3, { kind: 'strain', member: 3, eps0: -5e-4 })
+  const strain = draftFromLoad(null, 40, 3, { kind: 'strain', member: 3, eps0: -5e-4 })
   assert.equal(strain.type, 'strain')
   assert.equal(strain.eps0, '-0.0005')
   assert.deepEqual(buildLoadPayload(strain), { kind: 'strain', member: 3, eps0: -5e-4 })
@@ -698,19 +699,18 @@ test('节点荷载入口：空选择 → 摘要给可操作提示、提交禁用
   assert.equal(byClass(record.footer, 'load-apply').disabled, true)
 })
 
-test('节点荷载入口：孤立节点如实说不支持（不进分析 IR），提交禁用', () => {
+test('节点荷载入口：不存在的 joint 如实说不支持，提交禁用', () => {
   const doc = createStubDocument()
-  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  const { api, host } = makeApi(doc, createSource(v7Fixture(sampleDocumentV6())))
   openLoadEditorDialog(api, {
     source: api.structWorkbench,
     initialType: 'nodal',
     lockType: true,
-    target: { kind: 'isolated-node', id: 0 },
+    target: { kind: 'node', id: 999 },
   })
   const record = host.last()
   const summary = byClass(record.root, 'load-selection-summary').textContent
-  assert.match(summary, /孤立节点 #1/)
-  assert.match(summary, /不进分析 IR/)
+  assert.match(summary, /没有可施加节点荷载的选中对象/)
   assert.equal(byClass(record.footer, 'load-apply').disabled, true)
 })
 
@@ -1212,7 +1212,7 @@ test('强制节点位移：全空 / 非法数值 → 行内错误、提交禁用
 })
 
 test('强制节点位移：编辑既有荷载时回填六个分量，不丢 rx/ry/rz', () => {
-  const draft = draftFromLoad(40, 0, {
+  const draft = draftFromLoad(null, 40, 0, {
     kind: 'displacement',
     member: 3,
     end: 'j',
@@ -1381,7 +1381,7 @@ test('编辑既有荷载：轴方向可切到重力，提交按新方向而不�
 })
 
 test('编辑既有重力荷载：draftFromLoad 回填方向与 q，不需要猜正负号', () => {
-  const draft = draftFromLoad(40, 0, {
+  const draft = draftFromLoad(null, 40, 0, {
     kind: 'nodal',
     member: 3,
     end: 'i',

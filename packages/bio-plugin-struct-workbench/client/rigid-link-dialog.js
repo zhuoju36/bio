@@ -29,13 +29,14 @@ import { t } from './i18n.js'
 
 import { createDialogKit, ensureDialogFormStyles, messageOf } from './load-editor-dialog.js'
 import { resolveConfirm } from './dialog-confirm.js'
-import { nodeKey } from './nodes.js'
+import { documentNodesOf, nodeKey } from './nodes.js'
 import {
   RIGID_LINK_DOF_KEYS,
   defaultRigidLinkDofs,
   effectiveRigidLinkMask,
   formatRigidLinkPoint,
   rigidLinkDofLabels,
+  rigidLinkJointPoints,
 } from './rigid-link-model.js'
 
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
@@ -44,58 +45,33 @@ export const RIGID_LINK_DIALOG_ID = 'struct-workbench.model.rigid-link'
 const DIALOG_SIZE = { size: 'wide', height: 520 }
 
 /** 一个可选锚点：`{ key, label, point, kind }`。 */
+/**
+ * 可作刚性连接端点的锚点 = 文档里的全部 joint。
+ *
+ * v7 的 joint 就是持久身份：刚性连接直接引用 `master` / `slave` 两个 joint id。
+ * 对话框的写入口仍收 v6 的 `positions`（编辑端点本阶段未切），所以锚点值用
+ * **坐标键**（`nodeKey`）承载；label 用 joint id，用户能对上属性面板里的结点号。
+ *
+ * @param {object | null | undefined} document
+ * @returns {Array<{ key: string, label: string, point: readonly number[], kind: string }>}
+ */
 export function rigidLinkAnchors(document) {
   const anchors = []
-  const seen = new Set()
-  const push = (point, label, kind) => {
-    if (
-      !Array.isArray(point) ||
-      point.length !== 3 ||
-      !point.every((value) => typeof value === 'number' && Number.isFinite(value))
-    ) {
-      return
-    }
+  for (const node of documentNodesOf(document).nodes) {
     let key
     try {
-      key = nodeKey([point[0], point[1], point[2]])
+      key = nodeKey(node.point)
     } catch {
-      return
-    }
-    // 同一结点上的锚点只留第一条：选哪个都落到同一个派生结点，列两遍只会让下拉变长。
-    if (seen.has(key)) return
-    seen.add(key)
-    anchors.push({ key, label, point: [point[0], point[1], point[2]], kind })
-  }
-  const members = Array.isArray(document?.members) ? document.members : []
-  for (const member of members) {
-    if (member?.kind === 'solid') {
-      const vertices = Array.isArray(member.vertices) ? member.vertices : []
-      for (const [index, vertex] of vertices.entries()) {
-        push(vertex, `体块 #${String(member.id)} 顶点 ${index + 1}`, 'solid')
-      }
       continue
     }
-    if (member?.kind === 'frame') {
-      const points = Array.isArray(member.points) ? member.points : []
-      if (points.length >= 2) {
-        push(points[0], `构件 #${String(member.id)} i 端`, 'frame')
-        push(points[points.length - 1], `构件 #${String(member.id)} j 端`, 'frame')
-      }
-      continue
-    }
-    if (member?.kind === 'surface') {
-      const corners = Array.isArray(member.corners) ? member.corners : []
-      for (const [index, corner] of corners.entries()) {
-        push(corner, `面 #${String(member.id)} 角点 ${index + 1}`, 'surface')
-      }
-    }
-  }
-  const links = Array.isArray(document?.links) ? document.links : []
-  for (const link of links) {
-    const positions = Array.isArray(link?.positions) ? link.positions : []
-    for (const [index, position] of positions.entries()) {
-      push(position, `Link #${String(link.id)} 端点 ${index + 1}`, 'link')
-    }
+    const kind =
+      node.memberIds.length > 0 ? 'member' : node.linkIds.length > 0 ? 'link' : 'isolated'
+    anchors.push({
+      key,
+      label: `结点 #${String(node.id)}`,
+      point: [node.point[0], node.point[1], node.point[2]],
+      kind,
+    })
   }
   return anchors
 }
@@ -173,9 +149,11 @@ export function openRigidLinkDialog(api, options = {}) {
     return anchors.find((candidate) => candidate.key === key)
   }
 
-  const masterInitial = anchorFor(link?.positions?.[0]) ?? anchors[0]
+  // v7 刚性连接两端是 joint id；写成坐标键去匹配上面的锚点。
+  const positions = editing ? rigidLinkJointPoints(document, link) : []
+  const masterInitial = anchorFor(positions[0]) ?? anchors[0]
   const slaveInitial =
-    anchorFor(link?.positions?.[1]) ?? anchors.find((candidate) => candidate !== masterInitial)
+    anchorFor(positions[1]) ?? anchors.find((candidate) => candidate !== masterInitial)
 
   let draft = {
     name: typeof link?.name === 'string' ? link.name : '',

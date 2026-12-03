@@ -125,13 +125,13 @@ export function isFrameKind(kind) {
 }
 
 /**
- * 体块顶点数（`vertices` 长度；缺 / 非数组记 0，不抛异常）。
+ * 体块顶点数（v7 `joints` 长度；缺 / 非数组记 0，不抛异常）。
  *
  * 4 → `tet4`、8 → `hex8`，由派生层按点数决定；界面只**展示**这个事实，
- * 不另算一遍几何。
+ * 不另算一遍几何。v7 起几何唯一来源是 joint 引用，`vertices` 坐标已不存在。
  */
 export function solidVertexCount(member) {
-  return Array.isArray(member?.vertices) ? member.vertices.length : 0
+  return Array.isArray(member?.joints) ? member.joints.length : 0
 }
 
 /**
@@ -148,9 +148,9 @@ export function solidElementTypeOf(member) {
   return undefined
 }
 
-/** 面构件的角点个数（`corners` 缺省 / 畸形时 0）。 */
+/** 面构件的角点个数（v7 `joints` 长度；缺省 / 畸形时 0）。 */
 export function surfaceCornerCountOf(member) {
-  return Array.isArray(member?.corners) ? member.corners.length : 0
+  return Array.isArray(member?.joints) ? member.joints.length : 0
 }
 
 /**

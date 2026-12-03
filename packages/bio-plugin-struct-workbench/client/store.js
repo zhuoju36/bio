@@ -59,6 +59,7 @@
  */
 
 import { announceInfo } from './announce.js'
+import { documentNodesOf } from './nodes.js'
 import { t } from './i18n.js'
 
 import {
@@ -1450,7 +1451,7 @@ export function createWorkbenchStore(options = {}) {
   /** 选择目标是否被隐藏（结点：点显示关闭即整类不可选）。 */
   function selectionHidden(selection) {
     const kind = typeof selection?.kind === 'string' ? selection.kind : ''
-    if (kind === 'node' || kind === 'isolated-node') {
+    if (kind === 'node') {
       return state.viewportVisibility.showNodes === false
     }
     if (kind !== 'member') return false
@@ -1544,8 +1545,7 @@ export function createWorkbenchStore(options = {}) {
    * 逐项相等时直接返回 `false`，不写 state、不 emit。
    *
    * @param {{members?: Iterable<number>, nodes?: Iterable<number>,
-   *          links?: Iterable<number>, supports?: Iterable<number>,
-   *          isolatedNodes?: Iterable<number>} | null | undefined} detail
+   *          links?: Iterable<number>, supports?: Iterable<number>} | null | undefined} detail
    * @returns {boolean} 是否真的改动了状态（`false` = 重复回播，已忽略）
    */
   function setViewportSelection(detail) {
@@ -1554,10 +1554,9 @@ export function createWorkbenchStore(options = {}) {
     // 旧版本视口 / 迟到的事件不能把隐藏 id 写回工作台选择。
     const members = visibleMembers(normalizeSelectionIds(source.members))
     const nodes = visibleNodes(normalizeSelectionIds(source.nodes))
-    // 以下三个是视口新增的可选字段：旧版视口的广播没有它们，按"没有"处理。
+    // 以下两个是视口新增的可选字段：旧版视口的广播没有它们，按"没有"处理。
     const links = normalizeSelectionIds(source.links)
     const supports = normalizeSelectionIds(source.supports)
-    const isolatedNodes = normalizeSelectionIndexes(source.isolatedNodes)
     // 点编组行会先写 `selection.kind='group'`，再请求视口选中成员；视口回播
     // `bio:struct-selection-changed` 时若把主选中改回"最后一根构件"，属性面板
     // 就从"编组"跳成"构件"——用户点的是组，看到的却是某根梁。这里做一次对齐：
@@ -1574,7 +1573,6 @@ export function createWorkbenchStore(options = {}) {
     const primaryNode = nodes.at(-1)
     const primaryLink = links.at(-1)
     const primarySupport = supports.at(-1)
-    const primaryIsolated = isolatedNodes.at(-1)
     let nextSelection = null
     if (keepGroup && currentGroup !== undefined && positiveId(currentGroup.id) !== undefined) {
       nextSelection = { kind: 'group', id: positiveId(currentGroup.id) }
@@ -1582,8 +1580,6 @@ export function createWorkbenchStore(options = {}) {
     else if (primaryNode !== undefined) nextSelection = { kind: 'node', id: primaryNode }
     else if (primaryLink !== undefined) nextSelection = { kind: 'link', id: primaryLink }
     else if (primarySupport !== undefined) nextSelection = { kind: 'support', id: primarySupport }
-    else if (primaryIsolated !== undefined)
-      nextSelection = { kind: 'isolated-node', id: primaryIsolated }
     // 第二轮回播：集合与主选中都和当前相同 → 不写 state、不 emit。`keepGroup`
     // 保留下来的 group 与当前主选中相同，也在这里被判定为"无变化"。
     if (
@@ -1782,6 +1778,8 @@ export function createWorkbenchStore(options = {}) {
     const ids = []
     const seen = new Set()
     for (const member of members) {
+      // v7 的 Link 也在 members 里，但它是"连接成员"，由 groupLinks 单独计数。
+      if (member?.kind === 'link') continue
       const belongs =
         Array.isArray(member?.groupIds) && member.groupIds.some((groupId) => positiveId(groupId) === wanted)
       if (!belongs) continue
@@ -1802,14 +1800,17 @@ export function createWorkbenchStore(options = {}) {
   function groupLinks(id) {
     const wanted = positiveId(id)
     if (wanted === undefined || explicitGroupById(wanted) === undefined) return []
-    const links = Array.isArray(state.document?.links) ? state.document.links : []
+    // v7 把 Link 并入 `members`（`kind: 'link'`），成员关系仍存在对象侧 `groupIds`。
+    const members = Array.isArray(state.document?.members) ? state.document.members : []
     const ids = []
     const seen = new Set()
-    for (const link of links) {
+    for (const member of members) {
+      if (member?.kind !== 'link') continue
       const belongs =
-        Array.isArray(link?.groupIds) && link.groupIds.some((groupId) => positiveId(groupId) === wanted)
+        Array.isArray(member?.groupIds) &&
+        member.groupIds.some((groupId) => positiveId(groupId) === wanted)
       if (!belongs) continue
-      const linkId = positiveId(link?.id)
+      const linkId = positiveId(member?.id)
       if (linkId === undefined || seen.has(linkId)) continue
       seen.add(linkId)
       ids.push(linkId)
@@ -1818,22 +1819,27 @@ export function createWorkbenchStore(options = {}) {
   }
 
   /**
-   * 某个通用编组的**节点引用**（按坐标；组里存的就是规范顺序）。
+   * 某个通用编组的**节点成员坐标**（v7 按 joint id 引用，这里换成坐标）。
    *
-   * 只读宽容：非 3 个有限数的条目跳过（校验器报 `group-node-refs-invalid`），
-   * 界面不因一条手改坏数据整组不显示。
+   * 为什么返回坐标而不是 id：跨包高亮事件 `bio:struct-group-highlight` 的
+   * `nodeRefs` 是视口契约（按坐标画标记），本阶段视口尚未切 joint id；显示层
+   * 自己的成员列表仍用 `group.jointIds`（见属性面板）。引用不存在的 joint
+   * 直接跳过（校验器报 `group-joint-missing`），界面不因一条坏数据整组不显示。
    */
   function groupNodeRefs(id) {
     const wanted = positiveId(id)
     if (wanted === undefined) return []
     const group = explicitGroupById(wanted)
     if (group === undefined) return []
-    const raw = Array.isArray(group.nodeRefs) ? group.nodeRefs : []
+    const raw = Array.isArray(group.jointIds) ? group.jointIds : []
     const refs = []
-    for (const point of raw) {
-      if (!Array.isArray(point) || point.length !== 3) continue
-      if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
-      refs.push([point[0], point[1], point[2]])
+    const nodesById = new Map(documentNodesOf(state.document).nodes.map((node) => [node.id, node]))
+    for (const jointId of raw) {
+      const joint = positiveId(jointId)
+      if (joint === undefined) continue
+      const node = nodesById.get(joint)
+      if (node === undefined) continue
+      refs.push([node.point[0], node.point[1], node.point[2]])
     }
     return refs
   }
@@ -1842,7 +1848,10 @@ export function createWorkbenchStore(options = {}) {
   function groupReferenceCounts(id) {
     const members = groupMembers(id)
     const links = groupLinks(id)
-    const nodes = groupNodeRefs(id)
+    // 计数读 `group.jointIds`（文档里的真实成员关系）；`groupNodeRefs` 是给
+    // 视口高亮用的坐标投影，悬空 joint 会被跳过，不能拿来计数。
+    const group = explicitGroupById(id)
+    const nodes = group === undefined ? [] : Array.isArray(group.jointIds) ? group.jointIds : []
     return { members: members.length, links: links.length, nodes: nodes.length }
   }
 

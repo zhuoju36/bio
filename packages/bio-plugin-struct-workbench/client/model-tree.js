@@ -37,8 +37,9 @@
  * 阶段活动集 = 前 k 阶段 `activates` 的并集（见 `stages.js`，不是本阶段增量）。
  * 点阶段只改**视图**：树/底栏构件表过滤到活动集，不求解、不改文档。
  *
- * 结点是派生产物（文档没有结点实体），由 `nodes.js` 按结点容差合并；
- * 结点 id 只是本次视图的顺序号，不是持久身份。
+ * 结点是 **v7 文档实体**（`document.joints`）：id 是文档内唯一、删除不复用的
+ * 持久身份，列表直接取 `document.joints`，不再按坐标容差合并、也不再另发顺序号。
+ * 没有被任何构件引用的 joint 就是"孤立结点"（点画锚点），行上单独标出。
  */
 
 import { canOpenDialog } from './dialog-open.js'
@@ -83,7 +84,12 @@ import {
 } from './rigid-link-model.js'
 import { requestIsolatedNodeDelete, requestSupportDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
-import { derivedNodesOf, readPoint } from './nodes.js'
+import {
+  anchorByJointOf,
+  documentNodesOf,
+  isolatedJointIndexesOf,
+  readPoint,
+} from './nodes.js'
 import { hasMemberReleases } from './releases.js'
 import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
@@ -446,14 +452,18 @@ function memberBadge(document, member) {
   return label === t('workbench.unspecified') ? undefined : label
 }
 
-/** 支座目标的可读写法：`构件 #3 j 端`。 */
-function supportTargetText(support) {
-  const member = finiteNumber(support?.target?.member)
-  const end = support?.target?.end
-  if (member === undefined) return t('workbench.tree.support-target-missing')
+/**
+ * 支座目标的可读写法：`构件 #3 j 端`。
+ *
+ * v7 支座锚 joint；编辑端点仍收 v6 的 `{member,end}`，显示时按归一化锚
+ * （member id 最小、i 优先）换回构件端部。
+ */
+function supportTargetText(support, anchorByJoint) {
+  const anchor = anchorByJoint.get(finiteNumber(support?.joint))
+  if (anchor === undefined) return t('workbench.tree.support-target-missing')
   return t('workbench.tree.support-target', {
-    member: String(member),
-    end: typeof end === 'string' ? end : '?',
+    member: String(anchor.memberId),
+    end: anchor.end,
   })
 }
 
@@ -617,42 +627,37 @@ export function buildModelTree(view) {
     else frameMembers.push(member)
   }
 
-  // ── 节点 ────────────────────────────────────────────────────
-  const derivedNodes = derivedNodesOf(document).nodes
+  // ── 节点（v7：joints 是文档实体）────────────────────────────
+  // 结点列表**直接**取 `document.joints`（`documentNodesOf` 只补"挂了哪些
+  // 构件 / 支座 / 连接"的反向引用，不再做坐标容差合并）。
+  const documentNodes = documentNodesOf(document).nodes
   const visibleNodes =
     activeIds === null
-      ? derivedNodes
-      : derivedNodes.filter((node) => node.memberIds.some((id) => activeIds.has(id)))
-  // 孤立节点（`document.isolatedNodes`）没有持久 id，按下标标识；它们不属于
-  // 派生结点表（不连构件），但用户能创建就必须能在同一组里看到并删除。
-  const isolatedNodes = asArray(document.isolatedNodes)
+      ? documentNodes
+      : documentNodes.filter((node) => node.memberIds.some((id) => activeIds.has(id)))
+  // 没有构件引用的 joint 就是孤立结点（点画锚点）：它不属于分析 IR，但用户
+  // 能创建就必须能在同一组里看到并删除。删除仍走 v6 编辑端点的
+  // `isolatedNodes[index]` 下标，所以这里按 `toV6View` 的排序口径取序号。
+  const isolatedIndexById = isolatedJointIndexesOf(document)
+  const isIsolatedNode = (node) => isolatedIndexById.has(node.id)
 
   // 惰性数组：10 万结点/构件只在真正显示（或遍历）时构造条目对象。
   // 组行/计数只读 `length`，展开时扁平化也只取前 500 个（见 flattenModelTree）。
-  // 先派生结点、后孤立节点：派生结点是结构本身，孤立节点是待连的锚点。
-  const nodeItems = createLazyArray(visibleNodes.length + isolatedNodes.length, (index) => {
-    if (index >= visibleNodes.length) {
-      const isolatedIndex = index - visibleNodes.length
-      const point = isolatedNodes[isolatedIndex]
-      const coords = Array.isArray(point) ? readPoint(point) : undefined
-      return {
-        kind: 'isolated',
-        // `id` 只用做行身份；删除走 `index`（下标 0 合法）。
-        id: isolatedIndex,
-        index: isolatedIndex,
-        label: t('workbench.tree.isolated-node', { index: isolatedIndex + 1 }),
-        detail: coords === undefined ? undefined : toDisplayPoint(coords),
-        badge: t('workbench.tree.isolated-badge'),
-        selected: isSelected('isolated-node', isolatedIndex),
-      }
-    }
+  const nodeItems = createLazyArray(visibleNodes.length, (index) => {
     const node = visibleNodes[index]
+    const isolatedIndex = isolatedIndexById.get(node.id)
     return {
       kind: 'node',
       id: node.id,
       label: `#${String(node.id)}`,
       detail: toDisplayPoint(node.point),
-      badge: node.supportIds.length > 0 ? '支座' : undefined,
+      badge: isIsolatedNode(node)
+        ? t('workbench.tree.isolated-badge')
+        : node.supportIds.length > 0
+          ? '支座'
+          : undefined,
+      // 行内删除动作只对孤立结点出现；下标是 v6 编辑端点的 `isolatedNodes` 序号。
+      ...(isolatedIndex === undefined ? {} : { index: isolatedIndex, isolated: true }),
       selected: isSelected('node', node.id),
     }
   })
@@ -815,18 +820,21 @@ export function buildModelTree(view) {
     groupMemberCounts.set(wanted, current)
   }
   for (const member of members) {
+    // v7 的 Link 也在 members 里，但它是"连接成员"，由下面的 links 单独计数。
+    if (member?.kind === 'link') continue
     if (!Array.isArray(member?.groupIds)) continue
     for (const groupId of member.groupIds) bumpCount(groupId, 'members')
   }
-  for (const link of asArray(document.links)) {
-    if (!Array.isArray(link?.groupIds)) continue
-    for (const groupId of link.groupIds) bumpCount(groupId, 'links')
+  for (const member of members) {
+    if (member?.kind !== 'link' || !Array.isArray(member.groupIds)) continue
+    for (const groupId of member.groupIds) bumpCount(groupId, 'links')
   }
   for (const group of explicitGroups) {
     const id = finiteNumber(group?.id)
     if (id === undefined) continue
-    const nodeRefs = Array.isArray(group?.nodeRefs) ? group.nodeRefs : []
-    for (let index = 0; index < nodeRefs.length; index += 1) bumpCount(id, 'nodes')
+    // v7：节点成员是 joint id（`group.jointIds`），不再是坐标。
+    const jointIds = Array.isArray(group?.jointIds) ? group.jointIds : []
+    for (let index = 0; index < jointIds.length; index += 1) bumpCount(id, 'nodes')
   }
   const activeGroupFilter =
     view?.groupFilter !== null && typeof view?.groupFilter === 'object'
@@ -935,10 +943,12 @@ export function buildModelTree(view) {
   }
 
   // ── 支座 ────────────────────────────────────────────────────
+  const anchorByJoint = anchorByJointOf(document)
   const supports = asArray(document.supports).filter((support) => {
     if (activeIds === null) return true
-    const memberId = finiteNumber(support?.target?.member)
-    return memberId !== undefined && activeIds.has(memberId)
+    // v7 支座锚 joint；阶段过滤要回答"它挂在哪个构件上"。
+    const anchor = anchorByJoint.get(finiteNumber(support?.joint))
+    return anchor !== undefined && activeIds.has(anchor.memberId)
   })
   const supportItems = supports.map((support) => {
     const id = finiteNumber(support?.id) ?? 0
@@ -947,7 +957,7 @@ export function buildModelTree(view) {
       id,
       label: `#${String(finiteNumber(support?.id) ?? '?')} ${supportPresetText(support)}`,
       title: supportDofSummary(support, t),
-      detail: supportTargetText(support),
+      detail: supportTargetText(support, anchorByJoint),
       // 行右侧的「删除」与连接行同一套样式/二次确认；点行本身也能选中，
       // 让画布右键菜单给出「释放约束…」。
       support,
@@ -957,7 +967,8 @@ export function buildModelTree(view) {
 
   // ── 约束（刚性楼板假定 + 两结点 Link） ───────────────────────
   const rigidDiaphragm = document?.analysisConfig?.assumptions?.rigidDiaphragm === true
-  const links = asArray(document.links)
+  // v7 把 Link 并入 `members`（`kind: 'link'`）；不再有独立的 `document.links`。
+  const links = members.filter((member) => member?.kind === 'link')
   const constraintItems = [
     ...(rigidDiaphragm
       ? [
@@ -978,7 +989,7 @@ export function buildModelTree(view) {
         kind: 'link',
         id,
         label: `${linkTreeLabel(link)}${name === undefined ? '' : ` · ${name}`}`,
-        detail: linkTreeDetail(link),
+        detail: linkTreeDetail(document, link),
         selected: isSelected('link', id),
         // 行本身不带编辑/删除逻辑：点击时把这条 Link 原样交给事件（跨包只传值）。
         link,
@@ -1253,7 +1264,7 @@ export function buildModelTree(view) {
   return {
     empty: false,
     message:
-      members.length === 0 && derivedNodes.length === 0 && asArray(document.supports).length === 0
+      members.length === 0 && documentNodes.length === 0 && asArray(document.supports).length === 0
         ? t('workbench.tree.empty-everything')
         : '',
     stage,
@@ -1645,7 +1656,6 @@ function handleTreeRowClick(row, view) {
   }
   if (typeof view?.onSelect !== 'function') return
   if (item.kind === 'node') view.onSelect({ kind: 'node', id: item.id })
-  else if (item.kind === 'isolated') view.onSelect({ kind: 'isolated-node', id: item.index })
   else if (item.kind === 'member') view.onSelect({ kind: 'member', id: item.id })
   else if (item.kind === 'support') view.onSelect({ kind: 'support', id: item.id })
   else if (item.kind === 'link') {
@@ -1701,7 +1711,12 @@ function createTreeRowFactory(ownerDocument, rows, view) {
           requestSupportDelete(view, row.item.support ?? { id: row.item.id })
           return
         }
-        if (action === 'delete-isolated' && row?.kind === 'item' && row.item?.kind === 'isolated') {
+        if (
+          action === 'delete-isolated' &&
+          row?.kind === 'item' &&
+          row.item?.kind === 'node' &&
+          row.item?.isolated === true
+        ) {
           event.stopPropagation()
           requestIsolatedNodeDelete(view, row.item)
           return
@@ -1814,7 +1829,6 @@ function createTreeRowFactory(ownerDocument, rows, view) {
         item.kind === 'link' ||
         item.kind === 'rigid-link' ||
         item.kind === 'support' ||
-        item.kind === 'isolated' ||
         // 截面/材料行只读但可点击（选中引用它的构件），没有编辑/删除动作。
         item.kind === 'section' ||
         item.kind === 'material'
@@ -1883,8 +1897,8 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       action.dataset.itemId = String(item.id)
       action.title = t('workbench.support.delete-title', { id: String(item.id) })
       element.title = `${label.textContent}${item.detail === undefined ? '' : ` · ${item.detail}`}`
-    } else if (item.kind === 'isolated') {
-      badge.hidden = true
+    } else if (item.kind === 'node' && item.isolated === true) {
+      badge.hidden = false
       action.className = 'bio-tree-row-action is-visible'
       action.textContent = t('workbench.isolated.delete')
       action.dataset.action = 'delete-isolated'
@@ -2045,7 +2059,7 @@ export function renderModelTree(view) {
 function selectionGroupKey(document, selection) {
   const kind = typeof selection?.kind === 'string' ? selection.kind : undefined
   if (kind === undefined) return undefined
-  if (kind === 'node' || kind === 'isolated-node') return 'nodes'
+  if (kind === 'node') return 'nodes'
   if (kind === 'support') return 'supports'
   if (kind === 'link') return 'constraints'
   if (kind === 'rigid-link') return 'rigid-links'

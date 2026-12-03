@@ -75,7 +75,7 @@ import {
   stageSpecFromRows,
   validateStageRows,
 } from './stage-editor.js'
-import { memberAnchorPoints } from './nodes.js'
+import { memberEndpointPoints } from './nodes.js'
 import { formatNumber } from './units.js'
 import {
   MAX_TIME_SERIES_TABLE_POINTS,
@@ -852,10 +852,10 @@ function memberChoicesOf(document) {
     const kindLabel = memberKindLabel(member)
     const name = typeof member.name === 'string' && member.name !== '' ? ` · ${member.name}` : ''
     // 端点坐标写成简短文本：用户要能认出"这根是左边那根柱"。
-    // 走 memberAnchorPoints：体块的 points 可省略，锚点回退到首末顶点。
-    const points = memberAnchorPoints(member) ?? []
-    const first = Array.isArray(points[0]) ? points[0] : undefined
-    const last = Array.isArray(points[points.length - 1]) ? points[points.length - 1] : undefined
+    // v7 由 `member.joints` 指向的 joint 坐标解析（i/j 仍按 v6 锚点口径）。
+    const points = memberEndpointPoints(document, member)
+    const first = points?.[0]
+    const last = points?.[1]
     const coordinates =
       first !== undefined && last !== undefined
         ? ` (${first.map((value) => formatNumber(value)).join(',')})→(${last
@@ -1712,7 +1712,7 @@ export function caseDraftErrors(draft, document, options = {}) {
           push('spec.nonlinearity', t('workbench.case.spec.material-no-solid'))
         } else if (
           solids.some(
-            (member) => Array.isArray(member?.vertices) && member.vertices.length !== 8,
+            (member) => Array.isArray(member?.joints) && member.joints.length !== 8,
           )
         ) {
           push('spec.nonlinearity', t('workbench.case.spec.material-tet4'))

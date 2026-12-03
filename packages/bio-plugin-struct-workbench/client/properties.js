@@ -30,6 +30,8 @@ import {
 import { solidIssueCodeText, solidIssuesFrom } from './solid-diagnostics.js'
 import {
   formatLinkPoint,
+  linkJointPoints,
+  linkMemberById,
   linkStiffnessRows,
   linkTreeLabel,
   linkWarnings,
@@ -40,13 +42,21 @@ import {
   formatRigidLinkPoint,
   requestRigidLinkEdit,
   rigidLinkDofSummary,
+  rigidLinkJointPoints,
   rigidLinkTreeLabel,
   rigidLinkWarnings,
 } from './rigid-link-model.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { openGroupColorDialog, normalizeGroupColorInput } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
-import { derivedNodesOf, findNode, nodeKey } from './nodes.js'
+import {
+  anchorByJointOf,
+  documentNodesOf,
+  findJoint,
+  findNode,
+  jointPointOf,
+  memberJointIds,
+} from './nodes.js'
 import {
   SUPPORT_DOF_NAMES,
   SUPPORT_PRESET_MASKS as SUPPORT_PRESET_MASKS_LOCAL,
@@ -282,7 +292,7 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
       }),
     )
   }
-  const { nodes } = derivedNodesOf(document)
+  const { nodes } = documentNodesOf(document)
   for (const nodeId of nodeIds) {
     const id = finiteNumber(nodeId)
     if (id === undefined || findNode(nodes, id) === undefined) continue
@@ -1298,8 +1308,8 @@ export function buildMemberReleasesEdit(view, members) {
  */
 export function buildMemberOrientation(view, member) {
   if (!isFrameKind(member?.kind)) return undefined
-  const frame = memberLocalFrame(member)
-  const local = memberLocalOffsets(member)
+  const frame = memberLocalFrame(view?.document, member)
+  const local = memberLocalOffsets(view?.document, member)
   const analysisType = view?.document?.analysisConfig?.type
   const nonlinear = analysisType === 'nonlinear-static' || analysisType === 'arc-length'
   const beta = typeof member?.beta === 'number' && Number.isFinite(member.beta) ? member.beta : 0
@@ -1349,7 +1359,7 @@ export function buildMemberOrientation(view, member) {
     // 保留上次提交值，这一点在报告里说明，不假装能检测历史编辑）。
     staleNote:
       member?.offsets !== undefined && hasNonzeroOffsets
-        ? view?.ui?.orientationNote?.(member, view?.document?.guid) ?? undefined
+        ? view?.ui?.orientationNote?.(view?.document, member, view?.document?.guid) ?? undefined
         : undefined,
   }
 }
@@ -1541,8 +1551,18 @@ function memberSurfaceBehaviorOf(member) {
 }
 
 /** 角点个数（非数组按 0；只用于区分三角面 / 四角面）。 */
+/** 面的角点坐标（v7 `member.joints` → `document.joints`；坏引用跳过）。 */
+function surfaceJointPoints(document, member) {
+  const points = []
+  for (const jointId of memberJointIds(member)) {
+    const point = jointPointOf(document, jointId)
+    if (point !== undefined) points.push(point)
+  }
+  return points
+}
+
 function surfaceCornerCountOf(member) {
-  return Array.isArray(member?.corners) ? member.corners.length : 0
+  return Array.isArray(member?.joints) ? member.joints.length : 0
 }
 
 /**
@@ -1615,9 +1635,9 @@ export function buildSurfaceBehaviorEdit(view, member) {
     derivationError.includes(`构件 ${String(memberId)} `)
       ? derivationError
       : undefined
-  const corners = Array.isArray(member?.corners) ? member.corners.length : 0
+  const corners = surfaceCornerCountOf(member)
   const triangle = corners === 3
-  const orientation = surfaceOrientationInfo(member)
+  const orientation = surfaceOrientationInfo(view?.document, member)
   return {
     memberId,
     value: normalizeSurfaceBehavior(member?.surface?.behavior),
@@ -1711,9 +1731,10 @@ function surfaceBehaviorNotices(edit) {
   ]
 }
 
-export function surfaceOrientationInfo(member) {
+export function surfaceOrientationInfo(document, member) {
   if (!isSurfaceKind(member?.kind)) return undefined
-  const corners = Array.isArray(member?.corners) ? member.corners : []
+  // v7：面的角点坐标来自 `member.joints` → `document.joints`。
+  const corners = surfaceJointPoints(document, member)
   if (corners.length !== 3 && corners.length !== 4) return undefined
   const points = []
   for (const corner of corners) {
@@ -1753,9 +1774,9 @@ export function surfaceOrientationInfo(member) {
   }
 }
 
-export function buildSurfaceGeometryInfo(member) {
+export function buildSurfaceGeometryInfo(document, member) {
   if (!isSurfaceKind(member?.kind)) return undefined
-  const corners = Array.isArray(member?.corners) ? member.corners : []
+  const corners = surfaceJointPoints(document, member)
   if (corners.length !== 3 && corners.length !== 4) return undefined
   const points = corners.map((corner) =>
     Array.isArray(corner)
@@ -1785,7 +1806,7 @@ export function buildSurfaceGeometryInfo(member) {
     }
     doubleArea = Math.hypot(nx, ny, nz)
   }
-  const orientation = surfaceOrientationInfo(member)
+  const orientation = surfaceOrientationInfo(document, member)
   return {
     cornerCount: corners.length,
     triangle: corners.length === 3,
@@ -2261,32 +2282,53 @@ function memberText(memberId) {
   return t('workbench.properties.loads.member', { id: String(memberId) })
 }
 
-/** 荷载是否作用在这个目标上；返回 `{ memberId, end }` 作为行内的目标说明。 */
-function matchLoadTarget(load, target) {
+/**
+ * 荷载是否作用在这个目标上；返回 `{ memberId, end }` 作为行内的目标说明。
+ *
+ * v7 的结点荷载 / 强制位移锚在 **joint** 上，显示时要换回 `member + end`
+ * （编辑端点仍收 v6 形状）。换算走与 v6 投影同一套归一化锚
+ * （`anchorByJointOf`：member id 最小、i 优先），所以面板写的"构件 #3 j 端"
+ * 与服务端实际落点一致。
+ */
+function matchLoadTarget(document, load, target) {
   if (load === null || typeof load !== 'object') return undefined
+  if (load.kind === 'nodal' || load.kind === 'displacement') {
+    const jointId = finiteNumber(load.joint)
+    if (jointId === undefined) return undefined
+    // v7 的结点荷载锚在 joint 上：同一个 joint 可能是多根构件的端点。显示时
+    // 只要目标构件在这个 joint 上有端点就算命中（与 v6 的 `member + end` 相比，
+    // v7 不再能区分"当初写的是哪一根构件的端点"——这正是 joint 锚点的语义）。
+    const anchors = endpointAnchorsAt(document, jointId)
+    if (target.kind === 'member') {
+      const hit = anchors.find((anchor) => anchor.member.id === target.memberId)
+      return hit === undefined ? undefined : { memberId: hit.member.id, end: hit.end }
+    }
+    if (target.kind === 'support') {
+      // 端部荷载只命中同一端的支座。
+      const hit = anchors.find(
+        (anchor) => anchor.member.id === target.memberId && anchor.end === target.end,
+      )
+      return hit === undefined ? undefined : { memberId: hit.member.id, end: hit.end }
+    }
+    if (target.kind === 'node') {
+      const hit = target.anchors.find((item) =>
+        anchors.some(
+          (anchor) => anchor.member.id === item.memberId && anchor.end === item.end,
+        ),
+      )
+      return hit === undefined ? undefined : { memberId: hit.memberId, end: hit.end }
+    }
+    return undefined
+  }
   const memberId = finiteNumber(load.member)
   if (memberId === undefined) return undefined
   if (target.kind === 'member') {
     return target.memberId === memberId ? { memberId, end: load.end } : undefined
   }
   if (target.kind === 'support') {
-    if (target.memberId !== memberId) return undefined
-    // 端部荷载只命中同一端的支座；沿杆长的分布荷载作用在整个构件上。
-    if (load.kind === 'nodal' || load.kind === 'displacement') {
-      return load.end === target.end ? { memberId, end: target.end } : undefined
-    }
-    return { memberId, end: undefined }
+    return target.memberId === memberId ? { memberId, end: undefined } : undefined
   }
-  if (target.kind === 'node') {
-    // 结点目标只收锚在端点上的荷载；分布荷载没有“只作用于某结点”的文档表达。
-    if (load.kind !== 'nodal' && load.kind !== 'displacement') return undefined
-    const end = load.end === 'j' ? 'j' : load.end === 'i' ? 'i' : undefined
-    if (end === undefined) return undefined
-    const anchor = target.anchors.find(
-      (item) => item.memberId === memberId && item.end === end,
-    )
-    return anchor === undefined ? undefined : { memberId, end }
-  }
+  // 结点目标只收锚在端点上的荷载；分布荷载没有“只作用于某结点”的文档表达。
   return undefined
 }
 
@@ -2324,15 +2366,16 @@ function loadTargetsOf(view) {
   }
   if (selection.kind === 'support') {
     const support = findDocumentById(document, 'supports', id)
-    const target = support?.target
-    const memberId = finiteNumber(target?.member)
-    if (memberId === undefined) return []
+    // v7 支座锚 joint；显示 / 编辑仍要回答"哪根构件的哪一端"。
+    const jointId = finiteNumber(support?.joint)
+    const anchor = jointId === undefined ? undefined : anchorByJointOf(document).get(jointId)
+    if (anchor === undefined) return []
     return [
       {
         kind: 'support',
         supportId: id,
-        memberId,
-        end: target?.end === 'j' ? 'j' : 'i',
+        memberId: anchor.memberId,
+        end: anchor.end,
       },
     ]
   }
@@ -2343,9 +2386,10 @@ function loadTargetsOf(view) {
 
 function nodeLoadTarget(document, nodeId) {
   if (nodeId === undefined) return undefined
-  const node = findNode(derivedNodesOf(document).nodes, nodeId)
+  const node = findNode(documentNodesOf(document).nodes, nodeId)
   if (node === undefined) return undefined
-  const anchors = endpointAnchorsAt(document, node.point).map((anchor) => ({
+  // v7 按 joint **身份**查锚点，不再按坐标容差合并。
+  const anchors = endpointAnchorsAt(document, node.id).map((anchor) => ({
     memberId: anchor.member.id,
     end: anchor.end,
   }))
@@ -2476,7 +2520,7 @@ export function buildLoadTab(view) {
       const load = group.loads[index]
       let matched
       for (const target of targets) {
-        matched = matchLoadTarget(load, target)
+        matched = matchLoadTarget(document, load, target)
         if (matched !== undefined) break
       }
       if (matched === undefined) continue
@@ -2617,12 +2661,13 @@ function buildPropertiesCore(view) {
       const elementType = solidElementTypeForView(member, view)
       rows.push(row(t('workbench.properties.solid.element'), elementType ?? '—'))
       rows.push(row(t('workbench.properties.solid.vertices'), String(vertexCount)))
-      const vertices = asArray(member.vertices)
+      // v7：顶点坐标来自 `member.joints` → `document.joints`（只读、按引用顺序）。
+      const vertices = memberJointIds(member)
       for (let index = 0; index < vertices.length; index += 1) {
         rows.push(
           row(
             t('workbench.properties.solid.vertex', { index: String(index + 1) }),
-            toDisplayPoint(vertices[index]),
+            toDisplayPoint(jointPointOf(document, vertices[index])),
           ),
         )
       }
@@ -2790,7 +2835,7 @@ function buildPropertiesCore(view) {
       surfaceBehaviorEdit === undefined
         ? undefined
         : surfaceBehaviorNotices(surfaceBehaviorEdit).map((notice) => notice.text)
-    const surfaceGeometry = buildSurfaceGeometryInfo(member)
+    const surfaceGeometry = buildSurfaceGeometryInfo(document, member)
     // 体块的能力边界与连接假定：UI 必须写清"实体无转动自由度、共结点是铰接"，
     // 不能让用户按刚接假定读结果。诊断来自同一份 documentIssues（服务端原文
     // 逐字显示，code 经 solid-diagnostics 映射成人话）——不再从派生错误字符串
@@ -2837,7 +2882,9 @@ function buildPropertiesCore(view) {
   }
 
   if (kind === 'node') {
-    const { nodes } = derivedNodesOf(document)
+    // 结点列表直接来自 `document.joints`；没有构件引用的 joint 就是孤立结点，
+    // 面板同样显示坐标（用户需要能确认自己点画在哪）。
+    const { nodes } = documentNodesOf(document)
     const node = findNode(nodes, id)
     if (node === undefined) {
       return {
@@ -2892,14 +2939,16 @@ function buildPropertiesCore(view) {
         rows: [],
       }
     }
-    const target = support.target
+    // v7 支座锚 joint；编辑端点仍收 v6 形状，显示时按归一化锚换回「构件 #id 端」。
+    const jointId = finiteNumber(support.joint)
+    const anchor = jointId === undefined ? undefined : anchorByJointOf(document).get(jointId)
     const targetText =
-      target !== undefined && finiteNumber(target.member) !== undefined
-        ? t('workbench.tree.support-target', {
-            member: String(finiteNumber(target.member)),
-            end: String(target.end),
+      anchor === undefined
+        ? t('workbench.tree.support-target-missing')
+        : t('workbench.tree.support-target', {
+            member: String(anchor.memberId),
+            end: anchor.end,
           })
-        : t('workbench.tree.support-target-missing')
     const preset = typeof support.preset === 'string' ? support.preset : undefined
     // 文档层的 preset 是唯一真相；掩码缺省 = 由预设解析（与派生同一条映射）。
     // `custom` 没有默认掩码，所以掩码只能取显式 `fixed`（缺失时校验器报错）。
@@ -2997,7 +3046,8 @@ function buildPropertiesCore(view) {
   }
 
   if (kind === 'link') {
-    const link = findDocumentById(document, 'links', id)
+    // v7 把 Link 并入 `members`（`kind: 'link'`）；不再有独立的 `document.links`。
+    const link = linkMemberById(document, id)
     if (link === undefined) {
       return {
         empty: false,
@@ -3007,7 +3057,7 @@ function buildPropertiesCore(view) {
         warnings: [],
       }
     }
-    const positions = Array.isArray(link.positions) ? link.positions : []
+    const positions = linkJointPoints(document, link)
     const name = typeof link.name === 'string' && link.name.length > 0 ? link.name : '—'
     const rows = [
       row(t('workbench.link.id'), `#${String(finiteNumber(link.id) ?? '?')}`),
@@ -3043,7 +3093,7 @@ function buildPropertiesCore(view) {
         warnings: [],
       }
     }
-    const positions = Array.isArray(rigidLink.positions) ? rigidLink.positions : []
+    const positions = rigidLinkJointPoints(document, rigidLink)
     const mask = effectiveRigidLinkMask(rigidLink, document)
     const name =
       typeof rigidLink.name === 'string' && rigidLink.name.length > 0 ? rigidLink.name : '—'
@@ -3088,8 +3138,10 @@ function buildPropertiesCore(view) {
       // 通用编组（ADR-0035）：成员是用户显式选择集，面板只回答"组是什么、
       // 有谁、什么类型分布"。不出现「标高 / 层高」这类特化字段——通用层对
       // 分组零语义（ADR-0033 D1）。
+      // v7 的 Link 也在 members 里；它由下面的 `links` 单独计数，不能算两遍。
       const members = asArray(document.members).filter(
         (member) =>
+          member?.kind !== 'link' &&
           Array.isArray(member?.groupIds) &&
           member.groupIds.some((groupId) => finiteNumber(groupId) === group.id),
       )
@@ -3099,36 +3151,25 @@ function buildPropertiesCore(view) {
           counts[member.kind] += 1
         }
       }
-      // 连接成员（P7.4）：与构件同构，挂在连接侧 groupIds。
-      const links = asArray(document.links).filter(
-        (link) =>
-          Array.isArray(link?.groupIds) &&
-          link.groupIds.some((groupId) => finiteNumber(groupId) === group.id),
+      // 连接成员（P7.4）：v7 把 Link 并入 `members`（`kind: 'link'`），与构件同构。
+      const links = asArray(document.members).filter(
+        (member) =>
+          member?.kind === 'link' &&
+          Array.isArray(member?.groupIds) &&
+          member.groupIds.some((groupId) => finiteNumber(groupId) === group.id),
       )
-      // 节点成员（P7.4）：按坐标引用。悬空数 = 文档几何锚点 + 孤立结点里都找不到的
-      // 条目数——与校验器 `group-node-ref-dangling` 同一口径，面板显示"其中 M 悬空"。
-      const nodeRefs = Array.isArray(group.nodeRefs) ? group.nodeRefs : []
-      const anchorKeys = new Set(
-        derivedNodesOf(document).nodes.map((node) => nodeKey(node.point)),
-      )
-      for (const point of asArray(document.isolatedNodes)) {
-        if (!Array.isArray(point) || point.length < 3) continue
-        if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
-        anchorKeys.add(nodeKey([point[0], point[1], point[2]]))
-      }
+      // 节点成员（P7.4）：v7 按 **joint id** 引用（`group.jointIds`）；悬空数 =
+      // 引用了文档里不存在的 joint，与校验器同一口径。
+      const jointIds = Array.isArray(group.jointIds) ? group.jointIds : []
       let danglingNodes = 0
-      for (const point of nodeRefs) {
-        if (!Array.isArray(point) || point.length !== 3) {
+      for (const jointId of jointIds) {
+        if (finiteNumber(jointId) === undefined) {
           danglingNodes += 1
           continue
         }
-        if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) {
-          danglingNodes += 1
-          continue
-        }
-        if (!anchorKeys.has(nodeKey([point[0], point[1], point[2]]))) danglingNodes += 1
+        if (findJoint(document, jointId) === undefined) danglingNodes += 1
       }
-      const totalMembers = members.length + links.length + nodeRefs.length
+      const totalMembers = members.length + links.length + jointIds.length
       const note = typeof attributes['note'] === 'string' ? attributes['note'] : ''
       // 显示颜色（P7.3）：只影响显示；非法值读成"未设置"，报错责任在校验器 /
       // 颜色对话框（属性面板是只读的，不在这里替用户猜一个颜色）。
@@ -3149,13 +3190,13 @@ function buildPropertiesCore(view) {
               surface: counts.surface,
               solid: counts.solid,
               links: links.length,
-              nodes: nodeRefs.length,
+              nodes: jointIds.length,
             }),
           ),
           row(
             t('workbench.group.node-count'),
             t('workbench.group.node-count-value', {
-              count: nodeRefs.length,
+              count: jointIds.length,
               dangling: danglingNodes,
             }),
           ),
@@ -3477,7 +3518,8 @@ function validateSurfaceBehaviorValue(view, member, value) {
 }
 
 function surfaceBehaviorOptionsOf(member) {
-  const triangle = Array.isArray(member?.corners) && member.corners.length === 3
+  // v7：面的角点个数 = `member.joints` 长度。
+  const triangle = Array.isArray(member?.joints) && member.joints.length === 3
   return triangle
     ? SURFACE_BEHAVIOR_OPTIONS.filter((behavior) => behavior !== 'none')
     : [...SURFACE_BEHAVIOR_OPTIONS]
@@ -3498,8 +3540,8 @@ async function commitBetaValue(view, member, value) {
 
 async function commitOffsetValue(view, member, end, axisIndex, value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return false
-  const frame = memberLocalFrame(member)
-  const local = memberLocalOffsets(member)
+  const frame = memberLocalFrame(view?.document, member)
+  const local = memberLocalOffsets(view?.document, member)
   const rowId = `offset-${end}-${['x', 'y', 'z'][axisIndex]}`
   if (frame === undefined || local === undefined) {
     setInspectorError(view, rowId, t('workbench.properties.orientation.unavailable'))
@@ -4608,11 +4650,11 @@ export function createPropertiesUi(repaint) {
      * 返回 `undefined` = 没有基线 / 没变 / 算不出局部系（父面板不会显示提示，
      * 也不会把"不知道"说成"没变"）。
      */
-    orientationNote(member, documentGuid) {
+    orientationNote(document, member, documentGuid) {
       const record = lastSubmitted.get(member?.id)
       if (record === undefined) return undefined
       if (record.guid !== documentGuid) return undefined
-      const current = memberLocalOffsets(member)
+      const current = memberLocalOffsets(document, member)
       if (current === undefined) return undefined
       const changed = ['i', 'j'].some((end) =>
         [0, 1, 2].some(

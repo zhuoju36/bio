@@ -14,7 +14,7 @@ import {
   createAssignCommands,
 } from '../assign-commands.js'
 import { createStubDocument } from './dom-stub.js'
-import { sampleDocument } from './fixtures.js'
+import { sampleDocumentV6, v7Fixture } from './fixtures.js'
 
 
 test('对象页签每条命令都有 SVG 图标，且不是"标题首字"占位', () => {
@@ -52,7 +52,8 @@ const EXPECTED_COMMANDS = [
 
 /** 一份用来测命令的文档：框架 + 面 + 体块 + 支座 + 连接。 */
 function commandDocument() {
-  const document = sampleDocument()
+  // 先用 v6 形状组装（含面 / 体块 / 支座 / 连接），最后一次性构造 v7 夹具。
+  const document = sampleDocumentV6()
   document.members = [
     ...document.members,
     {
@@ -99,7 +100,7 @@ function commandDocument() {
       stiffness: [0, 0, 1e6, 0, 0, 0],
     },
   ]
-  return document
+  return v7Fixture(document)
 }
 
 function createStore({ document = commandDocument(), selection, selectionSet, ...overrides }) {

@@ -21,7 +21,8 @@ import {
   resolveLoadTarget,
   resolveNodeAnchor,
 } from '../load-target.js'
-import { sampleDocument } from './fixtures.js'
+import { jointIdAtPoint } from '../nodes.js'
+import { sampleDocument, sampleDocumentV6, v7Fixture } from './fixtures.js'
 
 /** 一个 6×4 m 的四角面（节点荷载只认 points[0] / points[last]）。 */
 const SURFACE = {
@@ -42,8 +43,20 @@ const SURFACE = {
   ],
 }
 
+/**
+ * 用给定的 v6 形状构件替换文档成员（其余定义 / 工况保留）。
+ *
+ * 不能把 `sampleDocument()`（已是 v7）的 members 再塞回 `sampleDocument({...})`：
+ * 那个 v7 成员的 `joints` 属于另一份文档，外层文档不会重新分配 joint。
+ */
+function documentWithMembers(members) {
+  const v6 = sampleDocumentV6()
+  return v7Fixture({ ...v6, members })
+}
+
 function documentWithSurface() {
-  return sampleDocument({ members: [...sampleDocument().members, SURFACE] })
+  const v6 = sampleDocumentV6()
+  return v7Fixture({ ...v6, members: [...v6.members, SURFACE] })
 }
 
 test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', () => {
@@ -96,7 +109,7 @@ test('选中节点 + 强制位移：与节点荷载同一套规范化，但只�
   assert.match(target.note, /构件 #1/)
 
   // 只有面构件的节点（面角点）不能施加位移：如实说没有可施加的框架。
-  const surfaceOnly = sampleDocument({ members: [SURFACE] })
+  const surfaceOnly = documentWithMembers([SURFACE])
   const rejected = resolveLoadTarget(surfaceOnly, { kind: 'node', id: 1 }, 'displacement')
   assert.equal(rejected.memberId, '')
   assert.ok(rejected.problem.length > 0, '面构件节点必须给出可读原因')
@@ -109,13 +122,14 @@ test('选中节点 + 强制位移：与节点荷载同一套规范化，但只�
 
 test('端点锚点：同一坐标上的全部 (member, end) 按 member id 升序', () => {
   const document = sampleDocument()
-  // [0,0,4]：构件 1 的 j 端、构件 3 的 i 端。
+  // v7：按 joint 身份查；[0,0,4] 是构件 1 的 j 端、构件 3 的 i 端。
+  const sharedJoint = jointIdAtPoint(document, [0, 0, 4])
   assert.deepEqual(
-    endpointAnchorsAt(document, [0, 0, 4]).map((anchor) => `${anchor.member.id}:${anchor.end}`),
+    endpointAnchorsAt(document, sharedJoint).map((anchor) => `${anchor.member.id}:${anchor.end}`),
     ['1:j', '3:i'],
   )
   assert.deepEqual(endpointAnchorsAt(document, undefined), [])
-  assert.deepEqual(endpointAnchorsAt(document, [Number.NaN, 0, 0]), [])
+  assert.deepEqual(endpointAnchorsAt(document, Number.NaN), [])
 })
 
 test('选中构件：同类型直接预填；不兼容选中落到第一根可施加构件并给提示', () => {
@@ -155,32 +169,25 @@ test('选中节点：共结点按 member id 最小规范化到 i/j，并在说�
 })
 
 test('选中节点：中间控制点 / 孤立节点 / 连接端点如实说不支持，且不伪造目标', () => {
-  const polyline = sampleDocument({
-    members: [
-      {
-        id: 5,
-        kind: 'frame',
-        name: '折线',
-        sectionId: 10,
-        materialId: 20,
-        points: [
-          [0, 0, 0],
-          [1, 0, 0],
-          [2, 0, 0],
-        ],
-      },
-    ],
-  })
+  const polyline = documentWithMembers([
+    {
+      id: 5,
+      kind: 'frame',
+      name: '折线',
+      sectionId: 10,
+      materialId: 20,
+      points: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [2, 0, 0],
+      ],
+    },
+  ])
   // 只有这一根构件时：[0,0,0] = 1、[1,0,0] = 2（中间控制点）、[2,0,0] = 3。
   const middle = resolveLoadTarget(polyline, { kind: 'node', id: 2 }, 'nodal')
   assert.equal(middle.memberId, '')
   assert.match(middle.problem, /中间控制点或非端点角点/)
   assert.match(middle.problem, /构件 #5/)
-
-  const isolated = resolveLoadTarget(sampleDocument(), { kind: 'isolated-node', id: 0 }, 'nodal')
-  assert.equal(isolated.memberId, '')
-  assert.match(isolated.problem, /孤立节点 #1/)
-  assert.match(isolated.problem, /不进分析 IR/)
 
   const link = resolveLoadTarget(sampleDocument(), { kind: 'link', id: 3 }, 'nodal')
   assert.equal(link.memberId, '')
@@ -195,7 +202,7 @@ test('选中节点：框架荷载取该结点所属的可施加框架（member i
 })
 
 test('选中只有面的节点 + 框架荷载：不给错类型目标，说明该节点没有可施加的框架', () => {
-  const surfaceOnly = sampleDocument({ members: [SURFACE] })
+  const surfaceOnly = documentWithMembers([SURFACE])
   const target = resolveLoadTarget(surfaceOnly, { kind: 'node', id: 1 }, 'line')
   assert.equal(target.memberId, '')
   assert.match(target.problem, /只属于不能施加框架荷载的构件/)

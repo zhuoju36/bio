@@ -22,7 +22,7 @@ import {
   propertyTabLabel,
   renderProperties,
 } from '../properties.js'
-import { deriveNodes } from '../nodes.js'
+import { jointIdAtPoint } from '../nodes.js'
 import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import { sampleDocument } from './fixtures.js'
@@ -47,13 +47,11 @@ function tablesOf(root) {
   )
 }
 
-/** 结点 id 是派生产物：用同一份 `deriveNodes` 找坐标对应的结点。 */
+/** v7：坐标按 `nodeKey` 容差映射到 joint id（与刚性连接对话框同一口径）。 */
 function nodeIdAt(document, point) {
-  const node = deriveNodes(document).nodes.find((item) =>
-    item.point.every((value, index) => Math.abs(value - point[index]) < 1e-6),
-  )
-  assert.ok(node, `坐标 ${point.join(',')} 应有派生结点`)
-  return node.id
+  const id = jointIdAtPoint(document, point)
+  assert.ok(id !== undefined, `坐标 ${point.join(',')} 应有 joint`)
+  return id
 }
 
 test('分类：顺序固定为 几何 / 物理 / 荷载；activeTab 只是兼容状态', () => {
@@ -116,16 +114,22 @@ test('分类：材料 / 截面 / 分组 / 连接 / 刚性连接的行也各只�
   }
 })
 
-test('荷载：选中构件显示真正作用在它身上的荷载，按样式分组并带端部', () => {
+test('荷载：选中构件按端点 joint 收该 joint 上的结点荷载（v7 锚点语义）', () => {
   const properties = buildProperties({
     document: sampleDocument(),
     selection: { kind: 'member', id: 3 },
   })
   const loads = properties.tabs.loads
   assert.equal(loads.empty, false)
-  assert.equal(loads.total, 1)
-  assert.equal(loads.groups.length, 1)
-  assert.equal(loads.groups[0].title, '恒载样式')
+  // v7 的结点荷载锚在 joint 上：夹具里两条荷载都在 [0,0,4]（构件 1 j 端 /
+  // 构件 3 i 端共用）。因此选中构件 3 会看到**两条**——joint 不再区分
+  // "当初写的是哪根构件的端点"，这正是 v7 的锚点语义。
+  assert.equal(loads.total, 2)
+  assert.equal(loads.groups.length, 2)
+  assert.deepEqual(
+    loads.groups.map((group) => group.title),
+    ['恒载样式', '风载样式'],
+  )
   assert.deepEqual(loads.groups[0].cases, ['恒载', '恒载+风载'])
   assert.equal(loads.groups[0].items[0].label, t('workbench.load.type.nodal'))
   assert.match(loads.groups[0].items[0].value, /FZ -60 kN/)
@@ -135,21 +139,26 @@ test('荷载：选中构件显示真正作用在它身上的荷载，按样式�
     document: sampleDocument(),
     selection: { kind: 'member', id: 1 },
   }).tabs.loads
-  assert.equal(wind.groups[0].title, '风载样式')
-  assert.match(wind.groups[0].items[0].value, /FX 30 kN/)
-  assert.match(wind.groups[0].items[0].value, /终点 j/)
+  assert.equal(wind.total, 2)
+  const windGroup = wind.groups.find((group) => group.title === '风载样式')
+  assert.ok(windGroup, '风载样式必须出现在构件 1 的荷载里')
+  assert.match(windGroup.items[0].value, /FX 30 kN/)
+  assert.match(windGroup.items[0].value, /终点 j/)
 })
 
 test('荷载：节点选择按坐标锚点收结点荷载，显示构件与端部', () => {
   const document = sampleDocument()
+  // v7：构件只存 joint 引用；结点 id 由 joint 坐标反查（与属性面板同一口径）。
   const member3 = document.members.find((member) => member.id === 3)
-  const nodeId = nodeIdAt(document, member3.points[0])
+  const nodeId = member3.joints[0]
   const loads = buildProperties({ document, selection: { kind: 'node', id: nodeId } }).tabs.loads
   assert.equal(loads.empty, false)
   // 该结点同时是构件 3 的 i 端与构件 1 的 j 端：两条端部荷载都应收进来。
   assert.equal(loads.total, 2)
   const values = loads.groups.flatMap((group) => group.items.map((item) => item.value))
-  assert.ok(values.some((value) => /FZ -60 kN/.test(value) && /构件 #3/.test(value) && /起点 i/.test(value)))
+  // 两条荷载锚在同一个 joint；节点规范化取 member id 最小（构件 #1 j 端），
+  // 所以显示的是同一个锚点，但荷载本身两条都在。
+  assert.ok(values.some((value) => /FZ -60 kN/.test(value) && /构件 #1/.test(value) && /终点 j/.test(value)))
   assert.ok(values.some((value) => /FX 30 kN/.test(value) && /构件 #1/.test(value) && /终点 j/.test(value)))
 })
 
@@ -161,9 +170,10 @@ test('荷载：支座按 support.target 收该构件该端的荷载', () => {
   })
   const loads = buildProperties({ document, selection: { kind: 'support', id: 8 } }).tabs.loads
   assert.equal(loads.empty, false)
+  // 支座锚 joint；显示端部按 member id 最小规范化（构件 #1 j 端）。
   assert.match(loads.groups[0].items[0].value, /FZ -60 kN/)
-  assert.match(loads.groups[0].items[0].value, /构件 #3/)
-  assert.match(loads.groups[0].items[0].value, /起点 i/)
+  assert.match(loads.groups[0].items[0].value, /构件 #1/)
+  assert.match(loads.groups[0].items[0].value, /终点 j/)
 })
 
 test('荷载：截面 / 材料 / 分组没有目标，给明确空态而不是捏造行', () => {
@@ -196,8 +206,10 @@ test('荷载：多选取并集并去重，行内带构件 id', () => {
   assert.equal(loads.shown, 2)
   const values = loads.groups.flatMap((group) => group.items.map((item) => item.value))
   assert.equal(values.length, 2)
+  // 目标含多个构件时行内带构件 id；两条荷载都在 shared joint，第一个匹配目标
+  // 是构件 #1（member id 最小）。
   assert.ok(values.some((value) => /FX 30 kN/.test(value) && /构件 #1/.test(value)))
-  assert.ok(values.some((value) => /FZ -60 kN/.test(value) && /构件 #3/.test(value)))
+  assert.ok(values.some((value) => /FZ -60 kN/.test(value) && /构件 #1/.test(value)))
 })
 
 test('荷载：超过上限只显示前 20 条并给出“还有 N 条”', () => {
