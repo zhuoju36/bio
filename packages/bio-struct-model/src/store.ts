@@ -95,7 +95,7 @@ function sameNodePoint(
   return true
 }
 
-import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
+import { DEFAULT_RULES, deriveAnalysisModelV7 } from './derive.ts'
 import type { DerivationResult, DerivationRules } from './derive.ts'
 import { isProjectDocument } from './model.ts'
 import type { StructMember, StructModel } from './model.ts'
@@ -10410,7 +10410,17 @@ export class StructModelStore {
    */
   derive(): DerivationResult {
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
-    const result = deriveAnalysisModel(this.#v6, this.rules)
+    // Phase 3：派生**直接消费内部 v7 文档**（joints 一等实体），不再先
+    // `snapshot()` 投影成 v6 再派生——那条路会丢掉 `interiorJoints`，也会把
+    // "分析结点编号 == joint id"退化成按坐标容差重新发号。
+    // 对外的 IR 形状不变（`DerivationResult`），v7 额外的映射表按子类型可读。
+    //
+    // `skipValidation`：仓库的写入 / 打开路径已经校验过文档，逐次全量校验会让
+    // 每次编辑多付一份 O(M)。而且 v6 迁移出的 v7 在极少数**派生仍然支持**的
+    // 语义上会被 v7 校验器判成 error（例如两端同坐标的 Link：v6 明确允许并给
+    // `link-self-connection` warning，v7 的 `member-joint-duplicate` 更严），
+    // 在派生入口再拦一次会把既有合法模型挡在门外。派生自身的能力检查不受影响。
+    const result = deriveAnalysisModelV7(this.#doc, this.rules, { skipValidation: true })
     this.#derived = result
     this.#rebuildGraph(result)
     return result
