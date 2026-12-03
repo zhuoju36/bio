@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { DocumentMember, GroupV7, Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import {
@@ -25,7 +25,7 @@ import {
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
 function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前走一次真实迁移。
+  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -51,7 +51,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     },
     ...overrides,
   }
-  return migrateV6ToV7(document).document
+  return documentV7FromV6Shape(document).document
 }
 
 function member(id: number, kind: DocumentMember['kind'], points: readonly Point3[]): DocumentMember {

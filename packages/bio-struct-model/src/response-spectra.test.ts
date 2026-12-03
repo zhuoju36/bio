@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
+  documentV7FromV6Shape,
   CONVENTIONS,
   FORMAT_VERSION,
   analysisOptionsOf,
@@ -13,6 +14,7 @@ import type {
   ProjectDocument,
   ResponseSpectrumCaseSpec,
   ResponseSpectrumDef,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel, deriveAnalysisModelV7 } from './derive.ts'
@@ -28,7 +30,7 @@ import { StructModelStore } from './store.ts'
  *  - 缺失的 `spectrumId` 在打开 / 派生时**显式失败**，不静默空谱。
  */
 
-function baseDocument(): ProjectDocument {
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -96,6 +98,11 @@ function spectrumDefinition(): Omit<ResponseSpectrumDef, 'id'> {
     damping: 0.05,
     unit: 'm/s²',
   }
+}
+
+/** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
 }
 
 test('store：谱 CRUD 可撤销；改名后 spectrumId 不变；被工况引用不可删', () => {
@@ -172,13 +179,13 @@ test('派生：spectrumId 解析成内联点列；换谱点列改变 inputHash�
   assert.notEqual(hashAnalysisModel(second.model), firstHash)
 
   // 缺失谱：打开就被文档校验拒绝（不是等求解才失败）。
-  const dangling = { ...baseDocument(), loadCases: [MODAL, spectrumCase(999)] }
+  const dangling = { ...baseDocumentV6(), loadCases: [MODAL, spectrumCase(999)] }
   assert.throws(() => StructModelStore.from(dangling), /case-spectrum-not-found/)
 })
 
 test('打开：legacy 内联谱被迁移成命名谱，派生结果与迁移前一致', () => {
   const direct: ProjectDocument = {
-    ...baseDocument(),
+    ...baseDocumentV6(),
     loadCases: [
     MODAL,
     {

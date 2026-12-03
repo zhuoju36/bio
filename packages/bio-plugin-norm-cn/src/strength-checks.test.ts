@@ -5,7 +5,7 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  migrateV6ToV7,
+  documentV7FromV6Shape,
   runChecks,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -80,7 +80,7 @@ function documentWith(
   options: { readonly frameSections?: readonly FrameSectionDef[]
     readonly surfaceSections?: readonly SurfaceSectionDef[]; readonly materials?: readonly MaterialDef[] } = {},
 ): ProjectDocumentV7 {
-  // 夹具仍用 v6 坐标写法，进产品前走一次真实迁移（v7 是唯一文档形状）。
+  // 夹具仍用 v6 坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -105,7 +105,7 @@ function documentWith(
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
-  return migrateV6ToV7(document).document
+  return documentV7FromV6Shape(document).document
 }
 
 /** 分析模型：梁 1 → 单元 1（frame3d，两端结点 1/2，sectionId=11）。 */

@@ -11,7 +11,7 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   caseResultOf,
-  migrateV6ToV7,
+  documentV7FromV6Shape,
   runChecks,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -162,9 +162,9 @@ function simplySupportedDocument(options: {
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations?: readonly DocumentLoadCombination[]
 }): ProjectDocumentV7 {
-  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前走一次**真实迁移**：
+  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）：
   // 被测路径必须是 v7 文档（ADR-0056），而不是测试里再投影回 v6。
-  return migrateV6ToV7(baseDocument(
+  return documentV7FromV6Shape(baseDocument(
     [beamMember(options.segments ?? 1)],
     [FIXED_LEFT, FIXED_RIGHT],
     options.patterns,
@@ -246,7 +246,7 @@ test('真机：6 m 悬臂端部 100 kN、segments=1 → 根部 |M|=600 kN·m（�
   const norm = await ctx.plugin(NormCnPlugin)
   try {
     const tipLoad = 100_000
-    const document = migrateV6ToV7(baseDocument(
+    const document = documentV7FromV6Shape(baseDocument(
       [
         {
           id: 1,
@@ -297,7 +297,7 @@ function portalFrameDocument(segments: number): ProjectDocumentV7 {
       ...(segments > 1 ? { segments } : {}),
     },
   ]
-  return migrateV6ToV7(baseDocument(
+  return documentV7FromV6Shape(baseDocument(
     members,
     [
       { id: 7, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -459,7 +459,7 @@ const UNIT_MODEL: AnalysisModel = {
   ],
 }
 
-const UNIT_DOCUMENT: ProjectDocumentV7 = migrateV6ToV7(
+const UNIT_DOCUMENT: ProjectDocumentV7 = documentV7FromV6Shape(
   baseDocument([beamMember()], [FIXED_LEFT, FIXED_RIGHT], [], []),
 ).document
 

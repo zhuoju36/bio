@@ -969,6 +969,18 @@ function maxV6EntityId(document: Record<string, unknown>): number {
 }
 
 /**
+ * v6 → v7 的**打开的迁移入口**（历史文件格式）。
+ *
+ * 只做版本前置条件（由 {@link documentV7FromV6Shape} 内的检查承担）并复用同一份
+ * "坐标形状 → joints" 构造核心。后者也被最小模型构造（`normalizeDocumentV7`）
+ * 与测试夹具复用——它不是版本兼容层，而是构造 v7 文档的唯一实现；将来的
+ * v4/v5/v6 打开路径删除后，这个核心保留。
+ */
+export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
+  return documentV7FromV6Shape(document)
+}
+
+/**
  * 把 **v6 文档迁移到 v7**（joints 一等实体）。
  *
  * 纯函数、确定性：同一输入永远得到逐位相同的输出（重复调用幂等）；不改调用方
@@ -1020,7 +1032,7 @@ function maxV6EntityId(document: Record<string, unknown>): number {
  * @throws 文档不是对象、或 `formatVersion` 不是 6 时（v4/v5 请先跑
  *         {@link migrateProjectDocument}）。
  */
-export function migrateV6ToV7(document: ProjectDocument): MigratedV7Document {
+export function documentV7FromV6Shape(document: ProjectDocument): MigratedV7Document {
   if (!isRecord(document)) {
     throw new Error(
       `document-malformed: 文档必须是对象（实际 ${describeValue(document)}）；无法迁移，请检查文件内容。`,

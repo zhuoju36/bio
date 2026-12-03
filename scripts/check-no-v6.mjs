@@ -154,6 +154,13 @@ const ALLOWED = [
     reason: 'v6 派生兼容路径 + v7→v6 只读投影（Restraint.target 仍是 member-end）。',
   },
   {
+    file: 'packages/bio-struct-model/src/document-build.ts',
+    token: 'isolatedNodes',
+    reason:
+      '最小模型 → v7 的**构造**入口：把 v6 形状的 isolatedNodes 落成"没有构件引用的 joint"，' +
+      '产出仍是 v7；不提供按坐标编辑 / 显示路径。',
+  },
+  {
     file: 'packages/bio-struct-model/src/test-support.ts',
     token: '*',
     reason: '测试助手把 v6 夹具（member-end / nodeRefs）转成 v7 入口。',
