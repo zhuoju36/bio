@@ -78,6 +78,7 @@ import {
 } from '@building-in-one/bio-viewport'
 
 import { createViewportControlsOptions } from './controls.js'
+import { createGeometryMemberIndex } from './member-index.js'
 import {
   createStructOverlayProvider,
   STRUCT_OVERLAY_PROVIDER_ID,
@@ -1801,6 +1802,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       plateCornerCache = new Map()
     }
 
+    /**
+     * 构件 id → 构件：按 `store.geometry` 对象身份缓存的惰性 Map。
+     *
+     * 10 万构件的几何表上，`.find` 是"选中端点/拾取/验收探针"的共同成本；
+     * 几何换了就重建（引用比较），与 `indexNodes()` 的失效条件相同，所以
+     * 不需要在 `indexNodes()` 里手动清。
+     */
+    const geometryMemberById = createGeometryMemberIndex(() => store.geometry)
+
     const docMemberOf = (member) => docMembers.get(member?.id)
 
     const isPlateMember = (member) => {
@@ -2639,9 +2649,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const selectedNodeIdsOf = (memberId) => {
       if (memberId === null || memberId === undefined) return []
-      const member = (store.geometry?.members ?? []).find(
-        (item) => item !== null && typeof item === 'object' && item.id === memberId,
-      )
+      const member = geometryMemberById(memberId)
       if (member === undefined || isPlateMember(member)) return []
       if (!Array.isArray(member.nodeIds)) return []
       return member.nodeIds.slice(0, 2).filter((nodeId) => Number.isFinite(nodeId))
@@ -2677,15 +2685,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         push(nodeId, coordsByNodeId.get(nodeId))
       }
       for (const memberId of selectedMemberIds()) {
-        const member = (store.geometry?.members ?? []).find(
-          (item) => item !== null && typeof item === 'object' && item.id === memberId,
-        )
+        const member = geometryMemberById(memberId)
         if (member === undefined || isPlateMember(member)) continue
-        for (const nodeId of selectedNodeIdsOf(memberId)) {
+        // 每根构件只查一次端点 id：push 与"是否为空"判断共用同一个结果。
+        const nodeIds = selectedNodeIdsOf(memberId)
+        for (const nodeId of nodeIds) {
           push(nodeId, coordsByNodeId.get(nodeId))
         }
         // 派生 IR 没有 nodeIds 时退回端点坐标：这里的 id 只用于"整批置亮"。
-        if (selectedNodeIdsOf(memberId).length === 0) {
+        if (nodeIds.length === 0) {
           push(-1, member.from)
           push(-2, member.to)
         }
@@ -5318,9 +5326,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const positions = edges.getAttribute('position')
         if (positions !== null && positions !== undefined) glowChunks.push(positions.array)
 
-        const member = (store.geometry?.members ?? []).find(
-          (item) => item.id === mesh.userData.memberId,
-        )
+        const member = geometryMemberById(mesh.userData.memberId)
         if (member !== undefined) {
           if (isPlateMember(member)) {
             const corners = cornersOf(member)
@@ -5882,7 +5888,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const memberScreenPointOf = (id) => {
       const wanted = Number(id)
       if (!Number.isInteger(wanted) || wanted <= 0) return null
-      const member = (store.geometry?.members ?? []).find((entry) => entry?.id === wanted)
+      const member = geometryMemberById(wanted)
       if (member === undefined || member === null) return null
       let point = null
       if (isPlateMember(member)) {
