@@ -35,13 +35,14 @@
 所有写工具都是 `reversible`：一条调用 = 恰好一步历史，失败（校验拒绝 / 引用保护 /
 锁定）不改文档、不占撤销步；成功摘要返回实体 `id`，节点 / 连接 / 刚性连接
 同时返回 `joint` / `joints`（持久身份）与派生 warning。**先读再写**：joint id 用
-`struct.list_joints` 查，实体 id 用 `struct.get_document` 查，不要猜。
+`struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回值取（`struct.list_joints`
+给坐标与引用清单），实体 id 用 `struct.get_document` 查，不要猜。
 
 ### 4.1 节点（joint）
 
 | 工具 | 行为 |
 |---|---|
-| `struct.add_joint` | 新建节点并返回 **joint id**；同一坐标（1 µm 容差）/ 构件端点会**复用已有节点身份**，不产生重复结点。节点不参与派生、不能直接加支座/荷载，后续可从它画构件 / 建 Link。 |
+| `struct.add_joint` | 新建节点并返回 **joint id**；同一坐标（1 µm 容差）/ 构件端点会**复用已有节点身份**，不产生重复节点。节点是 v7 文档实体：可以画构件、建 Link、作为支座 / 荷载锚点；没被任何对象引用时就是孤立节点。 |
 | `struct.delete_joint` | 按 **joint id** 删除（`{"id":3}`）。只删孤立节点，**不会**删构件端点；仍被构件 / Link / 刚性连接 / 编组节点引用时整条拒绝并列出引用方，先解除引用再删。 |
 
 节点是持久实体（有 id）：之后的构件、支座、结点荷载、编组节点成员、Link / 刚性连接

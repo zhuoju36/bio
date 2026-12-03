@@ -4,19 +4,21 @@
 
 ## 1. 构件长什么样
 
-- `kind` 分三类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）。梁/柱/墙/板是特化角色，不是 kind。
-- frame 几何在 `points`（两个端点）；面构件的 3 / 4 个角点在 `corners`，锚点 `points` 由 `[corners[0], corners[2]]` 派生。
-- `struct.get_document` 的构件摘要对 face 返回 `corners` 与 `surfaceBehavior`；`struct.get_member` 返回 `corners` 与 `surface`。
+- `kind` 分四类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）、`link`（两点连接，单独见 `supports-links-rigidlinks`）。梁/柱/墙/板是特化角色，不是 kind。
+- **v7 的几何身份是 `joints`（joint id 数组）**：frame 2 个、surface 3 / 4 个、solid 4 / 6 / 8 个、link 2 个。文档里没有 `members[].points / corners / vertices` 字段；坐标只存在 `joints[]` 里。
+- AI 工具的坐标参数是**创建 / 显示捷径**：`struct.add_member` 的 `points`（2 个端点）、`struct.add_surface_member` / `update_surface_member` 的 `points`（3 / 4 个角点）都由服务端吸附成 joint；`struct.get_document` 的构件摘要返回 `points` / `corners` 作为显示坐标，`struct.get_member` 额外返回 `joints`（身份）。
+- 改几何不再接受坐标补丁：移动 / 旋转 / 复制用 `translate_members` / `move_joint` / `rotate_members` / `copy_members`，或按 joint id 重建。
 - 截面与材料用 `sectionId` / `materialId` 正整数引用；引用必须指向当前文档里存在的定义。
-- 可选字段：`name`、`beta`（截面绕杆轴转角）、端部释放、细分段数、面行为、变截面（`taper` + `taperSegments`）。变截面只对 frame 有意义，与 `sectionId` 同时给出时以 taper 为准（校验器给 warning，引用不删除）。
+- 可选字段：`name`、`beta`（截面绕杆轴转角）、端部释放、细分段数、面行为、变截面（`taper` + `taperSegments`）、`interiorJoints`（frame 的内部连接点，按沿杆顺序）。变截面只对 frame 有意义，与 `sectionId` 同时给出时以 taper 为准（校验器给 warning，引用不删除）。
 
-## 2. 新建（`struct.add_member`）
+## 2. 新建（`struct.add_member` / `struct.add_surface_member`）
 
 1. 先 `struct.get_document` 找到可复用的 `sectionId` / `materialId`（摘要只给数量与既有构件引用的 id，不列定义清单）。
 2. 给完整构件定义，例如
    `{ "kind": "frame", "points": [[0,0,0],[6,0,0]], "sectionId": 1, "materialId": 1, "name": "梁1" }`。
-3. 端点按 1e-6 m 容差对齐到已有节点；落点上的孤立节点在同一步被取代。
-4. 只支持 `kind: frame`；需要面/体块时请用户在工作台建或走 DXF 导入。
+   两个端点按 1e-6 m 容差复用 / 新建 **joint**，落库是 joint 身份，响应带 `joints`。
+3. 也可以直接给 `joints:[i,j]`（先 `struct.add_joint` 建点），走 `POST /api/struct/members` 的 v7 分支。
+4. `struct.add_member` 只支持 `kind: frame`；面构件用 `struct.add_surface_member`（3 / 4 个角点）；体块仍需在工作台建或走导入。
 5. 成功恰好记 1 步历史（可撤销）；不要为了“多建几根”循环调用到一半停下。
 
 ## 3. 更新（`struct.update_member` / `struct.update_members`）
@@ -24,15 +26,15 @@
 - 补丁语义：**只给要改的字段**，缺键保持原值；可选字段传 `null` 清空。
 - 改前先 `struct.get_member` 看旧值与引用（支座/样式荷载/时程荷载），避免改出悬空引用。
 - 单根用 `struct.update_member`；多根应用**同一补丁**用 `struct.update_members`（一次一步历史）。
-- 每根坐标不同时不能用 `struct.update_members`；整体/节点移动用 `translate_members` / `move_joint`。
+- **几何不在这里改**：补丁字段只有截面 / 材料 / 名称 / beta / 释放 / 细分 / 面行为 / 变截面；给 `points` 或 `joints` 会被 `member-field-unsupported` 拒绝。移动用 `translate_members` / `move_joint` / `rotate_members`。
 - 不支持的字段会显式拒绝并列出可用字段（`member-field-unsupported`），不要换字段名硬试。
 - 变截面写 `taper:{kind:'linear'|'stepped',stations:[{at:0,sectionId},{at:1,sectionId}]}`（至少 2 个桩号、严格升序、必须精确含 0 与 1）；`taperSegments` 是 1–64 的整数且必须与 taper 同时存在。清除写 `taper:null` 与 `taperSegments:null`，不要删 `sectionId`。
 - 把字段改成原值通常不记历史；不要据此判断“调用没生效”。
 
 ### 3b. 修改面构件（`struct.update_surface_member`）
 
-- 补丁字段：`points`（整体替换 3 / 4 个角点，不能只换一个点）、`surfaceSectionId`、`materialId`、`name`、`surface`；缺键保持原值。
-- 改角点时锚点同步重算；退化 / 非共面 / 自交同样拒绝且不写文档。
+- 补丁字段：`points`（3 / 4 个角点，整体替换轮廓，不能只换一个点）、`surfaceSectionId`、`materialId`、`name`、`surface`；缺键保持原值。服务端把角点吸附成 joint，写入后仍以 `joints` 为身份。
+- 退化 / 非共面 / 自交同样拒绝且不写文档。
 - 改面截面 / 材料 / 行为后旧结果过期，需要重新 `struct.run`。
 
 ## 4. 删除（`struct.delete_members`）
@@ -50,8 +52,12 @@
 | `member-section-invalid` / `member-material-invalid` | 不是正整数 | 用正整数 id，不要传 0/字符串 |
 | `section-kind-surface-used-by-frame` | 面截面给了框架构件 | 换框架截面；面构件用面截面 |
 | `member-degenerate` | 零长度构件（两端重合） | 给不同坐标；检查平移/节点移动是否造成端点重合 |
+| `member-joints-missing` | 构件没有 `joints`（v7 几何唯一来源） | 用 `joints:[id...]` 或坐标创建入口；不要写 `points/corners/vertices` 字段 |
+| `member-joints-count-invalid` | `joints` 个数与 kind 不符（frame 2 / surface 3 或 4 / solid 4 / 6 / 8 / link 2） | 按 kind 补足或删掉多余 joint；个数决定派生单元类型 |
+| `member-joint-missing` / `member-joint-invalid` | 引用的 joint 不存在 / id 非法 | 先 `struct.get_member` 或 `struct.add_joint` 拿有效 id，不要猜 |
+| `member-interior-joint-not-on-member` | frame 的内部连接点不在杆轴上 | 把该 joint 移到杆轴直线上，或删掉 `interiorJoints` 引用 |
 | `member-corners-missing` | 面构件缺 3 / 4 个角点 | 用 `struct.add_surface_member` / `update_surface_member` 给 `points` |
-| `member-corners-duplicate` | 两个角点落在同一结点容差（1e-6 m）内 | 换位置；不要重复点同一个点 |
+| `member-corners-duplicate` | 两个角点落在同一节点容差（1e-6 m）内 | 换位置；不要重复点同一个点 |
 | `member-corners-degenerate` | 角点共线 / 面积 0（相对阈值 1e-12×最长边²） | 重选不共线的 3 / 4 个角点 |
 | `member-corners-non-planar` | 四角面平面度超限：**建模** `\|e1·e3\| > 5e-10`（创建 / 改角点直接拒绝）；文档校验里 `shell` 超 1e-9 只 warning、`plate` / `membrane` 超 1e-9 是 error | 放到同一工作平面；曲面壳不在支持范围。既有翘曲壳仍可打开 / 求解，纯板膜会被派生 / 内核拒绝 |
 | `member-corners-self-intersecting` | 四角面自交（蝴蝶结）；Q4 面积 / 法向互相抵消 | 按周边顺序重排角点 |

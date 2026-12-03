@@ -1,5 +1,8 @@
 # P5.1 UI：体块的模型树 / 属性 / 表格 / 实体应力
 
+> **历史记录（v6 口径）**：本文的 `vertices` / `points` / `member-vertices-*` 是
+> P5.1 UI 交付时的 v6 字段；v7 起体块几何是 `joints`（ADR-0056）。呈现层结构仍有效。
+
 > 范围：结构工作台（`packages/bio-plugin-struct-workbench/client`）与演示 web
 > （`examples/bio-demo-web`）的**只读呈现层**。数据层（IR / 派生 / 校验 /
 > 求解 / `solidStresses`）已由 P5.1 合并（main `6928737`），本轮只做“让它
