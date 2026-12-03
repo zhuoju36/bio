@@ -236,12 +236,18 @@ test('事件：钢验算 / 求解 / 换工况 / 换文档都会触发重拉，�
   assert.deepEqual(target.names.sort(), [
     'bio:document-replaced',
     'bio:steel-changed',
+    'bio:struct-results-cleared',
     'bio:struct-set-case',
     'bio:struct-solved',
   ])
   await handle.refresh()
   assert.equal(calls, 1)
-  for (const name of ['bio:steel-changed', 'bio:struct-solved', 'bio:struct-set-case']) {
+  for (const name of [
+    'bio:steel-changed',
+    'bio:struct-solved',
+    'bio:struct-set-case',
+    'bio:struct-results-cleared',
+  ]) {
     target.dispatch(name)
   }
   // 在飞去重：同一轮三个事件只合并成**一次**新请求（总计 2）。

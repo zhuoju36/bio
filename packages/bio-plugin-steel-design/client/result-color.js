@@ -237,8 +237,15 @@ export function createSteelUtilizationProvider({ api = steelApi, targetWindow = 
   }
 
   // 结果/文档/求解变化都重拉一次：钢验算完成、重新求解（旧 D/C 过期）、
-  // 切换工况、换文档都会改变"是否可用"。事件名与结果对话框保持同一组。
-  const events = ['bio:steel-changed', 'bio:struct-solved', 'bio:struct-set-case', 'bio:document-replaced']
+  // 切换工况、换文档都会改变"是否可用"。P360：解锁删结果后 D/C 结果同时
+  // 失效，必须重拉——否则 provider 缓存里还留着上一份验算数据。
+  const events = [
+    'bio:steel-changed',
+    'bio:struct-solved',
+    'bio:struct-set-case',
+    'bio:struct-results-cleared',
+    'bio:document-replaced',
+  ]
   const onEvent = () => {
     void refresh()
   }

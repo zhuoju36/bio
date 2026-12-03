@@ -195,6 +195,64 @@ export function resultViewNeedsSolution(view) {
   return view !== 'none'
 }
 
+/**
+ * 清掉**附加显示**（「还原视图」的状态部分）：不动选择、不动结果数据、不 emit。
+ *
+ * 解锁删结果（`applyResultsCleared`）与求解收尾（`result-view.js` 先还原再进
+ * 变形）都要走同一份口径，抽成一个函数是为了避免两处各写一遍、日后只改一处
+ * 留下"解锁清荷载、求解不清"的半截行为。
+ *
+ * @param {object} target `store`
+ * @returns {boolean} 是否真的改了状态
+ */
+function clearViewExtrasState(target) {
+  const hadHidden =
+    target.hiddenMemberIds instanceof Set ? target.hiddenMemberIds.size > 0 : false
+  const changed =
+    target.resultView !== 'none' ||
+    target.resultColorProviderId !== null ||
+    target.showPointLoads === true ||
+    target.showFrameLoads === true ||
+    target.showSurfaceLoads === true ||
+    target.showGravity === true ||
+    target.showLabels === true ||
+    target.showUndeformed === true ||
+    target.deformationContour !== 'magnitude' ||
+    target.frameStressComponent !== DEFAULT_FRAME_STRESS_COMPONENT ||
+    target.modeOrder !== 1 ||
+    target.resultStep !== 1 ||
+    hadHidden
+  target.resultView = 'none'
+  target.resultColorProviderId = null
+  target.showPointLoads = false
+  target.showFrameLoads = false
+  target.showSurfaceLoads = false
+  target.showGravity = false
+  target.showLabels = false
+  target.showUndeformed = false
+  target.deformationContour = 'magnitude'
+  target.frameStressComponent = DEFAULT_FRAME_STRESS_COMPONENT
+  target.modeOrder = 1
+  target.resultStep = 1
+  if (hadHidden) target.hiddenMemberIds = new Set()
+  return changed
+}
+
+/**
+ * 请求视口把相机 fit all（P360）。
+ *
+ * 为什么要经 store 传：解锁 / 求解收尾发生在**工作台 / 事件监听**里，
+ * 拿不到视口实例；`resetViewExtras()` 只清状态不碰相机。递增一个版本号，
+ * 视口在订阅回调里看到版本变化就补最后一步 `fitToView('all')`——与
+ * 「还原视图」命令（`viewportCommands.resetView`）同一套相机实现。
+ *
+ * @param {object} target `store`
+ */
+function requestViewCameraFit(target) {
+  const current = Number.isInteger(target.viewResetRevision) ? target.viewResetRevision : 0
+  target.viewResetRevision = current + 1
+}
+
 
 export const store = {
   workspaceId: null,
@@ -374,6 +432,15 @@ export const store = {
    * 却被勾选的变形视图），与「尚未求解」的事实矛盾。
    */
   resultView: 'none',
+  /**
+   * 「相机 fit all」请求版本号（P360）：只增不减，**不进** `localStorage`。
+   *
+   * 解锁删结果、求解收尾都要"先还原视图"——状态由 `resetViewExtras()` 清，
+   * 相机由视口补；但这两处调用发生在工作台/事件监听里，拿不到视口实例。
+   * 版本号变化时视口在 `sync()` 里补 `fitToView('all')`，与「还原视图」命令
+   * 共用同一套相机实现；手动切视图 / 普通编辑不会改它，不会乱动相机。
+   */
+  viewResetRevision: 0,
   /**
    * 通用结果云图（`resultView === 'resultColor'`）当前选中的 provider id。
    *
@@ -1529,39 +1596,17 @@ export const store = {
    *
    * 一次 emit：逐项调用 setter 会触发多次重画（10 万构件场景下是秒级 × N）。
    *
+   * @param {{fitCamera?: boolean}|undefined} [options]
+   *   `fitCamera: true` 时额外请求视口把相机 fit all（解锁删结果、求解收尾
+   *   这类**程序触发**的还原没有视口实例，见 `viewResetRevision`）；手动
+   *   「还原视图」命令自己会 fit，不传这个选项，行为与 P304 完全一致。
    * @returns {boolean} 是否真的改了状态（没改就不 emit，不白重建一帧）
    */
-  resetViewExtras() {
-    const hadHidden =
-      this.hiddenMemberIds instanceof Set ? this.hiddenMemberIds.size > 0 : false
-    const changed =
-      this.resultView !== 'none' ||
-      this.resultColorProviderId !== null ||
-      this.showPointLoads === true ||
-      this.showFrameLoads === true ||
-      this.showSurfaceLoads === true ||
-      this.showGravity === true ||
-      this.showLabels === true ||
-      this.showUndeformed === true ||
-      this.deformationContour !== 'magnitude' ||
-      this.frameStressComponent !== DEFAULT_FRAME_STRESS_COMPONENT ||
-      this.modeOrder !== 1 ||
-      this.resultStep !== 1 ||
-      hadHidden
-    this.resultView = 'none'
-    this.resultColorProviderId = null
-    this.showPointLoads = false
-    this.showFrameLoads = false
-    this.showSurfaceLoads = false
-    this.showGravity = false
-    this.showLabels = false
-    this.showUndeformed = false
-    this.deformationContour = 'magnitude'
-    this.frameStressComponent = DEFAULT_FRAME_STRESS_COMPONENT
-    this.modeOrder = 1
-    this.resultStep = 1
-    if (hadHidden) this.hiddenMemberIds = new Set()
-    if (!changed) return false
+  resetViewExtras(options) {
+    const fitCamera = options !== null && typeof options === 'object' && options.fitCamera === true
+    const changed = clearViewExtrasState(this)
+    if (fitCamera) requestViewCameraFit(this)
+    if (!changed && !fitCamera) return false
     this.persistDisplay()
     this.emit()
     return true
@@ -2249,12 +2294,15 @@ export const RESULTS_CLEARED_EVENT = 'bio:struct-results-cleared'
 /**
  * 应用「结果已清空」：把视口从"有结果"退回"尚未求解"。
  *
- * 清四样东西，缺一样都会留下"看起来还有结果"的痕迹：
+ * 这是解锁的**完整清理**（P360），不是只清结果数字：
  *
- *  - `solution` / `modal` / `buckling`：位移、振型、屈曲因子；
+ *  - `solution` / `modal` / `buckling` / `timeHistories`：位移 / 振型 / 屈曲 /
+ *    时程，一次全丢；
  *  - `caseName`：当前工况；留着会让结果下拉显示一个已经不存在的工况；
- *  - `resultView` → `'none'`（原始模型）：结果图层与色标由视口的
- *    `rebuildResults()` 按这个字段清（`none` 分支不画任何叠加图元）；
+ *  - `frameStress`：框架应力 payload（旧工况的分量贴到新模型上比不画更危险）；
+ *  - `resultView` → `'none'` 并清掉荷载 / 标签 / 原始构形 / 隐藏 / 振型阶次等
+ *    **附加显示**（与「还原视图」同一口径，见 `clearViewExtrasState`）；
+ *  - `viewResetRevision` +1：视口据此把相机 fit all，回到原始结构；
  *  - `status`：状态栏如实回到「尚未求解」。
  *
  * **不重拉 `/api/state`、不重新求解**：解锁删的是结果，不是几何；多一次请求只会
@@ -2268,6 +2316,11 @@ export const RESULTS_CLEARED_EVENT = 'bio:struct-results-cleared'
  */
 export function applyResultsCleared(detail) {
   const cleared = isRecord(detail) && typeof detail.cleared === 'number' ? detail.cleared : 0
+  // 先按「还原视图」清附加显示（荷载 / 标签 / 隐藏 / 云图入口…），再清结果
+  // 镜像。顺序不影响最终状态，但把"画面回到原始结构"写成与命令同一条路径，
+  // 日后加一种附加显示不会只漏掉解锁这一处。
+  clearViewExtrasState(store)
+  requestViewCameraFit(store)
   store.solution = null
   store.timeHistories = null
   store.modal = null
@@ -2281,6 +2334,9 @@ export function applyResultsCleared(detail) {
   // 通用结果云图的选择也清掉：provider 的数据以 inputHash 绑定，结果没了
   // 就只剩一个贴不上任何数的旧入口。
   store.resultColorProviderId = null
+  // 附加显示已经改了（荷载开关等），偏好要一起落盘：否则刷新后开关会按旧值
+  // 回来，而结果已经不存在了。
+  store.persistDisplay()
   store.setStatus(cleared > 0 ? `结果已清空（${cleared} 条工况）：尚未求解` : '结果已清空：尚未求解')
   store.emit()
   return true

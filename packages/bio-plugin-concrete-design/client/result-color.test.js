@@ -248,11 +248,17 @@ test('事件：混凝土验算 / 求解 / 换文档都会触发重拉，注销�
   assert.deepEqual(target.names.sort(), [
     'bio:concrete-changed',
     'bio:document-replaced',
+    'bio:struct-results-cleared',
     'bio:struct-solved',
   ])
   await handle.refresh()
   assert.equal(calls, 1)
-  for (const name of ['bio:concrete-changed', 'bio:struct-solved', 'bio:document-replaced']) {
+  for (const name of [
+    'bio:concrete-changed',
+    'bio:struct-solved',
+    'bio:struct-results-cleared',
+    'bio:document-replaced',
+  ]) {
     target.dispatch(name)
   }
   // 在飞去重：同一轮三个事件只合并成**一次**新请求（总计 2）。

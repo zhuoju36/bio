@@ -107,7 +107,13 @@ export default {
     const designState = createDesignStateCache({
       load: () => concreteApi.state(),
       targetWindow: typeof window === 'undefined' ? null : window,
-      events: ['bio:concrete-changed', 'bio:struct-solved', 'bio:document-replaced'],
+      // P360：解锁删结果后验算结果同时失效，D/C 云图入口必须立刻回到禁用态。
+      events: [
+        'bio:concrete-changed',
+        'bio:struct-solved',
+        'bio:struct-results-cleared',
+        'bio:document-replaced',
+      ],
       onChange: () => api.shell?.ribbon?.refresh?.(),
     })
     disposers.push(() => designState.dispose())

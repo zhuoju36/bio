@@ -218,8 +218,14 @@ export function createConcreteDcProvider({ api = concreteApi, targetWindow = glo
   }
 
   // 混凝土验算完成、重新求解（旧 D/C 过期）、换文档都会改变"是否可用"。
-  // 事件名与结果对话框 / P327 的数据刷新通道保持一致。
-  const events = ['bio:concrete-changed', 'bio:struct-solved', 'bio:document-replaced']
+  // 事件名与结果对话框 / P327 的数据刷新通道保持一致。P360：解锁删结果后
+  // D/C 结果同时失效，必须重拉，provider 缓存不能留上一份验算数据。
+  const events = [
+    'bio:concrete-changed',
+    'bio:struct-solved',
+    'bio:struct-results-cleared',
+    'bio:document-replaced',
+  ]
   const onEvent = () => {
     void refresh()
   }

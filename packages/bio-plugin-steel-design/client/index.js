@@ -116,6 +116,8 @@ export default {
         'bio:steel-changed',
         'bio:struct-solved',
         'bio:struct-set-case',
+        // P360：解锁删结果后验算结果同时失效，D/C 云图入口必须立刻回到禁用态。
+        'bio:struct-results-cleared',
         'bio:document-replaced',
       ],
       onChange: () => api.shell?.ribbon?.refresh?.(),
