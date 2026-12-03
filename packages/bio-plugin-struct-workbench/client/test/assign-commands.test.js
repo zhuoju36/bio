@@ -162,47 +162,30 @@ test('对象页签：注册 16 条命令，五组各归对应页签，顺序与�
     commands.map((command) => command.id),
     EXPECTED_COMMANDS,
   )
-  // P349：每组独占一个对象页签；组 id / 组标题保持不变，只换 tab 与页内 order。
-  const expectedTabs = {
-    'assign.nodes': OBJECT_TABS.nodes,
-    'assign.frames': OBJECT_TABS.frames,
-    'assign.surfaces': OBJECT_TABS.surfaces,
-    'assign.solids': OBJECT_TABS.solids,
-    'assign.links': OBJECT_TABS.links,
+  // P349：每组独占一个对象页签；P357：组按截面/绘制/指定收口。
+  const tabOf = (id) => {
+    if (id.startsWith('struct.assign.node-')) return OBJECT_TABS.nodes
+    if (id.startsWith('struct.assign.frame-')) return OBJECT_TABS.frames
+    if (id.startsWith('struct.assign.surface-')) return OBJECT_TABS.surfaces
+    if (id.startsWith('struct.assign.solid-')) return OBJECT_TABS.solids
+    return OBJECT_TABS.links
   }
   for (const command of commands) {
-    assert.equal(command.tab, expectedTabs[command.group], `${command.id} 页签`)
-    assert.ok(
-      ['assign.nodes', 'assign.frames', 'assign.surfaces', 'assign.solids', 'assign.links'].includes(command.group),
-    )
+    assert.equal(command.tab, tabOf(command.id), `${command.id} 页签`)
+    assert.ok(['assign.nodes', 'section', 'assign'].includes(command.group))
   }
-  const groups = [...new Set(commands.map((command) => command.group))]
-  assert.deepEqual(groups, [
-    'assign.nodes',
-    'assign.frames',
-    'assign.surfaces',
-    'assign.solids',
-    'assign.links',
-  ])
-  assert.deepEqual(OBJECT_TABS, {
-    nodes: 'nodes',
-    frames: 'frames',
-    surfaces: 'surfaces',
-    solids: 'solids',
-    links: 'links',
-  })
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-axes').groupLabel(), '节点')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').groupLabel(), '节点')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '框架')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').groupLabel(), '框架')
-  // 页内顺序：节点坐标排在局部轴 / 约束之后（order 12），变截面排在细分之后（25）；
-  // 面 30–33、体块 40–41、连接 50 是 P349 约定的新顺序。
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '截面')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').groupLabel(), '指定')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').groupLabel(), '截面')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').groupLabel(), '指定')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').groupLabel(), '指定')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 12)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 25)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').order, 30)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 35)
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').order, 33)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 41)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').order, 50)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 31)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').order, 30)
 })
 
 test('指定页：空选时每条命令都禁用，并给出"先选择…"的可读原因', () => {

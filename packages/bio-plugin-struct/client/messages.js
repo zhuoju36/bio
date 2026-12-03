@@ -43,6 +43,7 @@ export const structMessages = {
     // P313：分组名改为「框架构件」（与「面构件」并列，不再用"框架与面"，
     // 后者会让人以为这组同时管面）。
     'struct.group.members': '框架构件',
+    'struct.group.draw': '绘制',
     'struct.group.surface-members': '面构件',
     'struct.group.nodes-supports': '节点与支座',
     'struct.group.deformation': '变形与模态',
@@ -561,6 +562,7 @@ export const structMessages = {
   'en-US': {
     'struct.panel.viewport': 'Structural viewport', // needs-review
     'struct.group.members': 'Frame members', // needs-review
+    'struct.group.draw': 'Draw', // needs-review
     'struct.group.surface-members': 'Surface members', // needs-review
     'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
     'struct.group.deformation': 'Deformation & Modes', // needs-review

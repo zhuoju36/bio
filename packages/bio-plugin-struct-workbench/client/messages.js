@@ -86,6 +86,7 @@ export const workbenchMessages = {
     'workbench.group.export': '导出',
     'workbench.group.material': '材料',
     'workbench.group.section': '截面',
+    'workbench.group.assign': '指定',
     'workbench.group.load-style': '荷载样式',
     'workbench.group.cases-combos': '工况与组合',
     'workbench.group.generate': '轴网',
@@ -3085,6 +3086,7 @@ export const workbenchMessages = {
     'workbench.group.export': 'Export', // needs-review
     'workbench.group.material': 'Materials', // needs-review
     'workbench.group.section': 'Sections', // needs-review
+    'workbench.group.assign': 'Assign', // needs-review
     'workbench.group.load-style': 'Load styles', // needs-review
     'workbench.group.cases-combos': 'Cases & Combinations', // needs-review
     'workbench.group.generate': 'Grid', // needs-review
