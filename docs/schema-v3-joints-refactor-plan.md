@@ -1,6 +1,7 @@
 # 文档模型 v7（joints 一等实体）重构计划
 
-> 状态：**已拍板，按阶段实施中**。决策见 §7.0。
+> 状态：**Phase 0–4 已完成并推送**（774f555e / 654fedf9 / ba3eace5 / bc8c223c / 32c874ed / b4efedbb）；
+> Phase 5–6 已并入 Phase 7（对外切换与清理）。决策见 §7.0。
 > 目标：把结构文档模型从"坐标内联"改为"结点（joints）一等实体 + 构件只存拓扑与属性"（formatVersion 6 → 7），
 > 同时把"分析模型生成 + 映射表"固化为求解期契约。
 > 明确不含：NURBS 自由曲线/曲面与等几何分析（长期路线，本计划只预留扩展点）。
@@ -160,12 +161,12 @@ solve(document):
 - 视口/面板/拾取改用 joint id 内部表示；`deriveNodes` 镜像退役（或降级为投影）。
 - **Gate**：画布/树/属性/表格/框选回归；113 个结构验收脚本不改也通过（依赖 Phase 1 的 v6 视图 + 旧响应形状）。
 
-### Phase 5 — AI 工具与验收脚本
+### Phase 5（已并入 Phase 7）— AI 工具与验收脚本
 - 结构类 AI 工具 schema：新增 joint 引用（`jointIds`），旧 `points` 入参保留适配；手册重新生成（`pnpm run docs:ai-tools`）。
 - 验收脚本更新：优先补 joint 断言，移除对 `points` 的重复断言；新增"迁移后旧项目仍可打开"用例。
 - **Gate**：`check:ai-tools`、AI 工具测试、38 个断言 points 的脚本全部更新并通过。
 
-### Phase 6 — 清理与文档
+### Phase 6（已并入 Phase 7）— 清理与文档
 - 删除 `toV6View` 适配器、`member+end` 锚点、`Group.nodeRefs`、`isolatedNodes` 遗留分支。
 - 新增 ADR（v7 决策、锚点模型、分析层映射契约）；更新 `AGENTS.md` 相关段落。
 - **Gate**：全量测试 + 全量验收 + 文档格式往返（v7 保存/重开）。
@@ -216,7 +217,8 @@ solve(document):
 
 ## 8.1 新增 Phase 7：对外接口简化（文档改造完成后）
 
-在 Phase 0–6 全部完成、v7 成为唯一文档格式之后，再单独做一轮**对外契约简化**：
+Phase 0–4 完成后，v7 已是内部唯一格式（读路径也直吃 v7）。本阶段一次性切换对外形状并清理：
+
 - \`/api/state\` 的 \`members\` 去掉重复的 \`from/to\`（坐标只随 \`nodes\` 下发一次），响应体积可降约 10 MB/100k；
 - 编辑端点与 AI 工具直接接受/返回 \`joints\` / \`jointIds\`（坐标入参保留为兼容捷径）；
 - S2K 导出直接用 joints 表；DXF 导入的吸附报告进入响应；
