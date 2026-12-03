@@ -1,8 +1,9 @@
 /**
- * `POST /api/struct/export-dxf` 的**契约测试**（P6.4）。
+ * `POST /api/struct/export-dxf` 的**契约测试**（P6.4，v7 joints）。
  *
  * 锁的是"一次导出能不能被信任"的决策点：
  *
+ *  - 服务面只消费 `documentV7()`（几何来自 `document.joints`），不再走 v6 投影；
  *  - 成功返回的 base64 字节可被 `draft_io.read_drawing` **原样读回**，图元 /
  *    图层 / 坐标与转换层一致；
  *  - 锁定态**允许**导出（只读命令，不占撤销栈、不改文档）；
@@ -21,8 +22,13 @@ import { fileURLToPath } from 'node:url'
 
 import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
 import type { DraftDocument } from '@building-in-one/bio-draft'
-import type { Point3, ProjectDocument, SixDof } from '@building-in-one/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentMemberV7,
+  Point3,
+  ProjectDocumentV7,
+  SixDof,
+} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
 
 import {
   DXF_EXPORT_ENDPOINT,
@@ -70,59 +76,76 @@ const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, d
 const FRAME_SECTION = { id: 10, name: '400×400', shape: 'rect' as const, params: { b: 0.4, h: 0.4 } }
 const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, params: { thickness: 0.2 } }
 
-function fixtureDocument(): ProjectDocument {
+function fixtureDocument(): ProjectDocumentV7 {
+  const joints = [
+    // 1 / 2：框架 1；(0,0,0) 同时是面的第一个角点。
+    { id: 1, coords: [0, 0, 0] as Point3 },
+    { id: 2, coords: [6, 0, 0] as Point3 },
+    // 3..6：面的四个角点。
+    ...SURFACE_CORNERS.map((coords, index) => ({ id: 3 + index, coords })),
+    // 7..14：hex8。
+    ...CUBE.map((coords, index) => ({ id: 7 + index, coords })),
+    // 15 / 16：连接；17：孤立 joint；18 / 19：框架 2。
+    { id: 15, coords: [10, 0, 0] as Point3 },
+    { id: 16, coords: [13, 0, 0] as Point3 },
+    { id: 17, coords: [20, 0, 0] as Point3 },
+    { id: 18, coords: [6, 0, 4] as Point3 },
+    { id: 19, coords: [6, 3, 4] as Point3 },
+  ]
+  const members: DocumentMemberV7[] = [
+    {
+      id: 1,
+      kind: 'frame',
+      name: 'F1',
+      joints: [1, 2],
+      sectionId: FRAME_SECTION.id,
+      materialId: C30.id,
+      groupIds: [1, 2],
+    },
+    {
+      id: 2,
+      kind: 'surface',
+      name: 'S1',
+      joints: [3, 4, 5, 6],
+      sectionId: SURFACE_SECTION.id,
+      materialId: C30.id,
+      groupIds: [1],
+    },
+    {
+      id: 3,
+      kind: 'solid',
+      name: 'V1',
+      joints: [7, 8, 9, 10, 11, 12, 13, 14],
+      materialId: C30.id,
+      groupIds: [2],
+    },
+    {
+      id: 4,
+      kind: 'frame',
+      name: 'F2',
+      joints: [18, 19],
+      materialId: C30.id,
+    },
+    {
+      id: 5,
+      kind: 'link',
+      name: 'L1',
+      joints: [15, 16],
+      stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
+    },
+  ]
   return {
-    formatVersion: FORMAT_VERSION,
-    guid: '0123456789012345678901' as ProjectDocument['guid'],
+    formatVersion: FORMAT_VERSION_V7,
+    guid: '0123456789012345678901' as ProjectDocumentV7['guid'],
     name: 'P6.4 混合模型',
     units: 'SI',
     conventions: CONVENTIONS,
     specializations: [],
     codes: [],
     nextId: 10,
-    members: [
-      {
-        id: 1,
-        kind: 'frame',
-        name: 'F1',
-        points: [
-          [0, 0, 0],
-          [6, 0, 0],
-        ],
-        sectionId: FRAME_SECTION.id,
-        materialId: C30.id,
-        groupIds: [1, 2],
-      },
-      {
-        id: 2,
-        kind: 'surface',
-        name: 'S1',
-        points: [SURFACE_CORNERS[0], SURFACE_CORNERS[2]],
-        corners: SURFACE_CORNERS,
-        sectionId: SURFACE_SECTION.id,
-        materialId: C30.id,
-        groupIds: [1],
-      },
-      {
-        id: 3,
-        kind: 'solid',
-        name: 'V1',
-        points: [CUBE[0]!, CUBE[7]!],
-        vertices: CUBE,
-        materialId: C30.id,
-        groupIds: [2],
-      },
-      {
-        id: 4,
-        kind: 'frame',
-        name: 'F2',
-        points: [
-          [6, 0, 4],
-          [6, 3, 4],
-        ],
-        materialId: C30.id,
-      },
-    ],
+    nextJointId: 20,
+    joints,
+    members,
     frameSections: [FRAME_SECTION, SURFACE_SECTION],
     surfaceSections: [],
     materials: [C30],
@@ -130,19 +153,7 @@ function fixtureDocument(): ProjectDocument {
       { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },
       { id: 2, kind: 'zone', name: 'B 区', membership: 'explicit', attributes: {} },
     ],
-    supports: [{ id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
-    links: [
-      {
-        id: 1,
-        name: 'L1',
-        positions: [
-          [10, 0, 0],
-          [13, 0, 0],
-        ],
-        stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
-      },
-    ],
-    isolatedNodes: [[20, 0, 0]],
+    supports: [{ id: 1, joint: 1, preset: 'fixed' }],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -158,16 +169,17 @@ interface Harness {
   readonly writer: DxfWriter
 }
 
-function harness(document: ProjectDocument = fixtureDocument()): Harness {
+function harness(document: ProjectDocumentV7 = fixtureDocument()): Harness {
   return {
-    service: { document: () => document },
+    // 只提供 v7 出口：导出必须从 joints 读几何（v6 `document()` 已不是入口）。
+    service: { documentV7: () => document },
     writer: createDxfWriter({ DXF_MODULE: MODULE_PATH ?? '<missing>' }),
   }
 }
 
 function request(
   payload: unknown,
-  options: Partial<DxfExportRequestOptions> & { readonly writer?: DxfWriter; readonly doc?: ProjectDocument } = {},
+  options: Partial<DxfExportRequestOptions> & { readonly writer?: DxfWriter; readonly doc?: ProjectDocumentV7 } = {},
 ): Promise<DxfExportResponse> {
   const base = harness(options.doc ?? fixtureDocument())
   return dxfExportRequest({
@@ -261,9 +273,9 @@ test('选择范围：只导所选构件；未知 id → 400', { skip: SKIP }, as
   assert.equal(selected.body.stats.bySource.frame, 1)
   assert.equal(selected.body.stats.bySource.surface, undefined)
   assert.equal(selected.body.stats.bySource.solid, undefined)
-  // L1 两端不在框架 1 的结点上（10,0 / 13,0），连接不导出
+  // L1 两端 joint 15 / 16 不在框架 1 上，连接不导出
   assert.equal(selected.body.stats.bySource.link, undefined)
-  // 支座 1 锚在框架 1 的 i 端
+  // 支座 1 锚在框架 1 的 joint 1
   assert.equal(selected.body.stats.bySource.support, 1)
 
   const unknown = await request({ ...ALL, scope: 'selection', memberIds: [9999] })
@@ -390,7 +402,7 @@ test('能力缺失 / 没有文档：503 / 409', async () => {
 
   const noDocument = await request(ALL, {
     service: {
-      document: () => {
+      documentV7: () => {
         throw new Error('还没有打开文档')
       },
     },
@@ -400,12 +412,11 @@ test('能力缺失 / 没有文档：503 / 409', async () => {
 })
 
 test('空模型 / 无几何可导出 → 422 dxf-nothing-to-export + 跳过原因', async () => {
-  const empty: ProjectDocument = {
+  const empty: ProjectDocumentV7 = {
     ...fixtureDocument(),
+    joints: [],
     members: [],
-    links: [],
     supports: [],
-    isolatedNodes: [],
   }
   const response = await request(ALL, {
     doc: empty,

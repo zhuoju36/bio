@@ -268,7 +268,7 @@ test('对话框：服务端拒绝 → 显示原文 + issues，不下载、不关
       status: 422,
       message: '当前模型没有可写出的几何',
       issues: [{ code: 'dxf-nothing-to-export', message: '请先建构件' }],
-      skipped: [{ code: 'surface-corners-unsupported', reason: '面 #3 的角点不是 3 或 4 个' }],
+      skipped: [{ code: 'surface-joints-unsupported', reason: '面 #3 的 joints 不是 3 或 4 个' }],
     },
   })
   await flush(1)

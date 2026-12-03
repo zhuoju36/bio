@@ -6126,10 +6126,31 @@ async function handleRequest(
         })
         return
       }
+      // 导出只消费 v7：不再为了 DXF 调 `document()` 的 v6 只读投影。
+      // 宿主若没有 v7 出口，显式 409，不静默降级到 v6 几何。
       const service = host.ctx.structAnalysis
+      if (service !== undefined && typeof service.documentV7 !== 'function') {
+        json(response, 409, {
+          error: {
+            code: 'document-v7-missing',
+            message:
+              '当前结构工作台版本没有 v7 文档出口（documentV7），无法按 joints 导出 DXF。' +
+              '请升级 bio-plugin-struct-workbench 后重试。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      // bind 保住方法里的 `this`（工作台实现依赖 `#store`）。
+      const exportService =
+        service === undefined
+          ? undefined
+          : typeof service.documentV7 === 'function'
+            ? { documentV7: service.documentV7.bind(service) }
+            : undefined
       const result = await dxfExportRequest({
         payload,
-        ...(service === undefined ? {} : { service }),
+        ...(exportService === undefined ? {} : { service: exportService }),
         writer: createDxfWriter(),
         locked: documentSession.locked,
       })
