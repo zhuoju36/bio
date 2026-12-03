@@ -509,6 +509,12 @@ export function createProjectWorkspace(
   try {
     // 过渡：磁盘格式仍写 v6（legacy-view 只读投影，仅磁盘兼容消费者使用）；
     // 内部真相是 v7，打开时再迁移。
+    //
+    // **为什么不能现在就写 v7**：读盘入口 `loadProjectDocument` 的版本门只接受
+    // v4 / v5 / v6（v7 由 `normalizeOpenDocument` 另行直通），写到磁盘的
+    // project.json 如果直接是 v7，旧读盘路径会拒绝打开。S2K / DXF 导入导出已
+    // 全部切 v7，不再经过这条投影；剩余消费者是磁盘保存 / 读盘与工作台 open。
+    // 下一批把磁盘格式切 v7 时，这条投影与 `createEmptyProjectDocument` 一起删。
     const document = projectLegacyV6Document(createEmptyProjectDocument(name))
     writeProjectFile(projectFile, `${JSON.stringify(document, null, 2)}\n`)
   } catch (error) {

@@ -1970,7 +1970,11 @@ export function createFileCommands({
         ...(typeof applied.guid === 'string' ? { guid: applied.guid } : {}),
         analysisBlocked: false,
       })
-      const message = t('workbench.s2k.import-success', { members })
+      const joints = Number(applied.joints)
+      const message = t('workbench.s2k.import-success', {
+        members,
+        joints: Number.isFinite(joints) ? joints : 0,
+      })
       notify(message, 'info')
       setStatus(message)
       return true

@@ -22,12 +22,14 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   createBuiltinSectionShapeRegistry,
+  migrateV6ToV7,
   nodeKey,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   ComputedSection,
   DocumentLink,
   DocumentMember,
+  DocumentMemberV7,
   DocumentRigidLink,
   FrameSectionDef,
   Group,
@@ -35,6 +37,7 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
   Support,
   SurfaceSectionDef,
 } from '@building-in-one/bio-struct-analysis'
@@ -396,6 +399,17 @@ function makeDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
   return { ...base, ...overrides }
 }
 
+/**
+ * 同一份夹具的 **v7** 形状。
+ *
+ * 导出只接受 v7（joints 一等实体）；夹具仍按坐标写（可读性），经
+ * `migrateV6ToV7` 做一次**数据迁移**——这与导出器内部"先投影 v6 再合并坐标"
+ * 是两件事：迁移只发生在测试夹具边界，导出读到的就是真实的 joints 表。
+ */
+function makeDocumentV7(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return migrateV6ToV7(makeDocument(overrides)).document
+}
+
 /* ───────────────────────────── 小工具 ───────────────────────────── */
 
 function rowsOf(text: string, table: string) {
@@ -446,22 +460,34 @@ function computedOf(shape: FrameSectionDef['shape'], params: Readonly<Record<str
   return spec.compute(params)
 }
 
-function memberById(document: ProjectDocument, id: number): DocumentMember | undefined {
+function memberById(document: ProjectDocumentV7, id: number): DocumentMemberV7 | undefined {
   return document.members.find((member) => member.id === id)
 }
 
-/** 构件端点坐标（与文档契约一致：面用 points[0] / points[last]）。 */
-function anchorPointOf(document: ProjectDocument, memberId: number, end: 'i' | 'j'): Point3 | undefined {
+/** 构件的控制点坐标（v7：按 `member.joints` 从 joints 表解析）。 */
+function memberPointsOf(document: ProjectDocumentV7, memberId: number): readonly Point3[] {
   const member = memberById(document, memberId)
-  if (member === undefined) return undefined
-  const points = member.points
-  if (!Array.isArray(points) || points.length === 0) return undefined
-  const point = end === 'i' ? points[0] : points[points.length - 1]
-  return point === undefined ? undefined : [point[0], point[1], point[2]]
+  if (member === undefined) return []
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  const points: Point3[] = []
+  for (const jointId of member.joints) {
+    const joint = jointById.get(jointId)
+    if (joint === undefined) return []
+    points.push(joint.coords)
+  }
+  return points
+}
+
+/** 结点荷载的锚点坐标（v7 直接给 joint id）。 */
+function nodalPointOf(
+  document: ProjectDocumentV7,
+  load: { readonly joint: number },
+): Point3 | undefined {
+  return document.joints.find((joint) => joint.id === load.joint)?.coords
 }
 
 function roundTrip(units: 'm' | 'mm' = 'm') {
-  const document = makeDocument()
+  const document = makeDocumentV7()
   const exported = documentToS2k(document, { units })
   const parsed = parseS2k(exported.text)
   const plan = planS2kImport(parsed, { name: 'roundtrip' })
@@ -471,7 +497,7 @@ function roundTrip(units: 'm' | 'mm' = 'm') {
 /* ─────────────────────────── 文本格式 ─────────────────────────── */
 
 test('表：19 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表名可被导入器前缀匹配', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const parsed = parseS2k(result.text)
   assert.deepEqual(parsed.tableNames, [
     'PROGRAM CONTROL',
@@ -503,7 +529,7 @@ test('表：19 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表�
 })
 
 test('表：行数 / 列名与导入器读取的键一致；空表也写出', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const joints = rowsOf(result.text, 'JOINT COORDINATES')
   assert.equal(joints.length, result.stats.joints)
   const first = joints[0]
@@ -532,30 +558,25 @@ test('表：行数 / 列名与导入器读取的键一致；空表也写出', ()
 
   assert.equal(rowsOf(result.text, 'AREA LOADS - UNIFORM').length > 0, true)
   // 空表（如某类荷载没有）仍写出表头，导入器不会报"缺表"。
-  const emptyDoc = makeDocument({
-    patterns: [],
-    supports: [],
-    groups: [],
-  })
-  const empty = documentToS2k(emptyDoc)
+  const empty = documentToS2k(makeDocumentV7({ patterns: [], supports: [], groups: [] }))
   assert.equal(rowsOf(empty.text, 'JOINT RESTRAINT ASSIGNMENTS').length, 0)
   assert.equal(rowsOf(empty.text, 'GROUPS 1 - DEFINITIONS').length, 0)
 })
 
 test('单位 m：坐标 / E / 密度 / α / 面积 / 线荷载按 SI 原值写', () => {
-  const result = documentToS2k(makeDocument(), { units: 'm' })
-  assert.equal(result.stats.joints, 11)
+  const result = documentToS2k(makeDocumentV7(), { units: 'm' })
+  assert.equal(result.stats.joints, 19)
   assert.equal(result.stats.frames, 9)
   assert.equal(result.stats.areas, 1)
   assert.equal(result.stats.members, 10)
   assert.equal(result.stats.materials, 2)
   assert.equal(result.stats.frameSections, 8)
   assert.equal(result.stats.surfaceSections, 1)
-  assert.equal(result.stats.supports, 3)
+  assert.equal(result.stats.supports, 4)
   assert.equal(result.stats.releases, 1)
   assert.equal(result.stats.localAxes, 1)
   assert.equal(result.stats.patterns, 3)
-  assert.equal(result.stats.loads, 10)
+  assert.equal(result.stats.loads, 11)
   assert.equal(result.stats.groups, 4)
 
   const program = rowsOf(result.text, 'PROGRAM CONTROL')[0]
@@ -587,12 +608,13 @@ test('单位 m：坐标 / E / 密度 / α / 面积 / 线荷载按 SI 原值写',
 
   const bbox = result.bbox
   assertPoint(bbox.min, [0, 0, 0], 'bbox.min')
-  assertPoint(bbox.max, [12, 4, 6], 'bbox.max')
+  // v7 的孤立结点（原 isolatedNodes 的 [0,0,10]）也是 joint，进 JOINT 表与 bbox。
+  assertPoint(bbox.max, [12, 4, 10], 'bbox.max')
 })
 
 test('单位 mm：坐标 ×1000、E 用 N/mm²、密度用 N·s²/mm⁴、线荷载 N/mm', () => {
-  const result = documentToS2k(makeDocument(), { units: 'mm' })
-  assert.equal(result.stats.joints, 11)
+  const result = documentToS2k(makeDocumentV7(), { units: 'mm' })
+  assert.equal(result.stats.joints, 19)
   const program = rowsOf(result.text, 'PROGRAM CONTROL')[0]
   assert.ok(program !== undefined)
   assert.equal(field(program, 'CurrUnits'), 'N, mm, C')
@@ -630,8 +652,8 @@ test('单位 mm：坐标 ×1000、E 用 N/mm²、密度用 N·s²/mm⁴、线荷
 })
 
 test('文本：同一份文档两次导出逐字节一致（文件头不写时间戳）', () => {
-  const first = documentToS2k(makeDocument())
-  const second = documentToS2k(makeDocument())
+  const first = documentToS2k(makeDocumentV7())
+  const second = documentToS2k(makeDocumentV7())
   // guid 不参与导出（实体按 id 引用），所以只有文档内容影响文本。
   assert.equal(first.text, second.text)
 })
@@ -639,7 +661,7 @@ test('文本：同一份文档两次导出逐字节一致（文件头不写时�
 /* ─────────────────────────── 形状映射 ─────────────────────────── */
 
 test('截面：ring→Pipe、box→Box/Tube、rect→Rectangular、circle→Circle、等翼缘 h→I/Wide Flange', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'FRAME SECTION PROPERTIES 01')
   const byName = (name: string) => rowBy(rows, 'SectionName', name)
 
@@ -673,7 +695,7 @@ test('截面：ring→Pipe、box→Box/Tube、rect→Rectangular、circle→Circ
 })
 
 test('截面：channel / tee / angle 写 SD Section + 完整特性，并有降级警告', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'FRAME SECTION PROPERTIES 01')
   for (const name of ['CH', 'TEE', 'ANG']) {
     const row = rowBy(rows, 'SectionName', name)
@@ -697,7 +719,7 @@ test('截面：原生几何不成立时回退 SD；无特性可算则跳过并�
     properties: { A: 0.01, Iu: 1e-6, Iv: 1e-6, J: 2e-6 },
   }
   const result = documentToS2k(
-    makeDocument({
+    makeDocumentV7({
       frameSections: [badRing, goodRing],
       members: [
         {
@@ -728,7 +750,7 @@ test('截面：不等翼缘 H（bb/tb）走 SD 并警告（SAP 行没有 bb/tb �
     params: { h: 0.4, b: 0.2, tw: 0.008, tf: 0.012, bb: 0.25, tb: 0.016 },
   }
   const result = documentToS2k(
-    makeDocument({
+    makeDocumentV7({
       frameSections: [unequal],
       members: [
         {
@@ -752,13 +774,24 @@ test('截面：不等翼缘 H（bb/tb）走 SD 并警告（SAP 行没有 bb/tb �
 
 /* ───────────────────── 支座 / 释放 / β ───────────────────── */
 
-test('支座：按结点合并掩码，写 U1…R3=Yes/No；弹簧支座跳过并计数', () => {
-  const result = documentToS2k(makeDocument())
+test('支座：v7 直接写 Joint=<joint id>，掩码 U1…R3=Yes/No；弹簧支座跳过并计数', () => {
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'JOINT RESTRAINT ASSIGNMENTS')
-  assert.equal(rows.length, 3)
-  const fixed = rowBy(rows, 'Joint', '1')
+  assert.equal(rows.length, 4, '固定 / 铰接 / 滚动 / 锚在变截面端点上的固定支座都写出')
+  const jointRows = rowsOf(result.text, 'JOINT COORDINATES')
+  const jointAt = (x: number, y: number, z: number): string => {
+    const found = jointRows.find(
+      (joint) =>
+        num(joint, 'GlobalX') === x && num(joint, 'GlobalY') === y && num(joint, 'GlobalZ') === z,
+    )
+    assert.ok(found !== undefined, `缺少坐标 (${x}, ${y}, ${z}) 的 joint`)
+    const label = field(found, 'Joint')
+    assert.ok(label !== undefined)
+    return label
+  }
+  const fixed = rowBy(rows, 'Joint', jointAt(0, 0, 0))
   for (const key of ['U1', 'U2', 'U3', 'R1', 'R2', 'R3']) assert.equal(field(fixed, key), 'Yes')
-  const pinned = rowBy(rows, 'Joint', '3')
+  const pinned = rowBy(rows, 'Joint', jointAt(6, 0, 3))
   assert.deepEqual(['U1', 'U2', 'U3', 'R1', 'R2', 'R3'].map((key) => field(pinned, key)), [
     'Yes',
     'Yes',
@@ -767,15 +800,19 @@ test('支座：按结点合并掩码，写 U1…R3=Yes/No；弹簧支座跳过�
     'No',
     'No',
   ])
-  const roller = rowBy(rows, 'Joint', '4')
+  const roller = rowBy(rows, 'Joint', jointAt(12, 0, 3))
   assert.equal(field(roller, 'U3'), 'Yes')
   assert.equal(field(roller, 'U1'), 'No')
+  // 锚在变截面构件端点上的支座：joint 本身在 JOINT 表里（只是构件被跳过），
+  // v7 支座直接锚 joint，所以可以写出；旧 v6 锚点规则会连它一起丢。
+  const taperEnd = rowBy(rows, 'Joint', jointAt(0, 0, 6))
+  assert.equal(field(taperEnd, 'U1'), 'Yes')
   assert.ok(result.warnings.some((warning) => warning.code === 'support-springs-not-exported'))
-  assert.equal(result.skipped.find((group) => group.code === 'support-not-exported')?.count, 2)
+  assert.equal(result.skipped.find((group) => group.code === 'support-not-exported')?.count, 1)
 })
 
 test('释放：两端 6 自由度按导入器 RELEASE_KEYS 写 Yes/No', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'FRAME RELEASE ASSIGNMENTS 1')
   assert.equal(rows.length, 1)
   const row = rows[0]
@@ -800,7 +837,7 @@ test('释放：两端 6 自由度按导入器 RELEASE_KEYS 写 Yes/No', () => {
 })
 
 test('释放：两端同时释放同一平动 / 扭转（机构）跳过并计数，不写半截释放', () => {
-  const mechanism = makeDocument({
+  const mechanism = makeDocumentV7({
     members: [
       {
         id: 1040,
@@ -824,7 +861,7 @@ test('释放：两端同时释放同一平动 / 扭转（机构）跳过并计�
 })
 
 test('β：只对 β≠0 的框架写 FRAME LOCAL AXES，角度从弧度换算为度', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'FRAME LOCAL AXES ASSIGNMENTS 1')
   assert.equal(rows.length, 1)
   const row = rows[0]
@@ -836,10 +873,10 @@ test('β：只对 β≠0 的框架写 FRAME LOCAL AXES，角度从弧度换算�
 
 /* ─────────────────────────── 荷载 ─────────────────────────── */
 
-test('结点力：六个分量直写 GLOBAL；全零 / 锚在未导出构件 → 计数跳过', () => {
-  const result = documentToS2k(makeDocument())
+test('结点力：v7 直接写 Joint=<joint id>，六个分量直写 GLOBAL', () => {
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'JOINT LOADS - FORCE')
-  assert.equal(rows.length, 2)
+  assert.equal(rows.length, 3, 'D / L / W 三条结点力都锚在存在的 joint 上，可以写出')
   const nodal = rows.find((row) => field(row, 'LoadPat') === 'D')
   assert.ok(nodal !== undefined)
   assert.equal(field(nodal, 'CoordSys'), 'GLOBAL')
@@ -847,12 +884,16 @@ test('结点力：六个分量直写 GLOBAL；全零 / 锚在未导出构件 →
   assert.equal(num(nodal, 'F3'), -25000)
   assert.equal(num(nodal, 'M2'), 500)
   assert.equal(num(nodal, 'M1'), 0)
-  // W 样式的结点力锚在被跳过的变截面构件上。
-  assert.equal(result.skipped.find((group) => group.code === 'nodal-load-not-exported')?.count, 1)
+  // W 样式的结点力原先锚在被跳过的变截面构件上；v7 里 joint 是独立实体，
+  // 支座 / 荷载直接锚 joint，所以该力保留（不再随构件一起丢）。
+  const wind = rows.find((row) => field(row, 'LoadPat') === 'W')
+  assert.ok(wind !== undefined)
+  assert.equal(num(wind, 'F1'), 1)
+  assert.equal(result.skipped.find((group) => group.code === 'nodal-load-not-exported'), undefined)
 })
 
 test('线荷载：局部 y / z 反解为 SAP Local 2 / 3；beta≠0 拆两行；全局方向跳过', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'FRAME LOADS - DISTRIBUTED')
   const forFrame = (id: string) => rows.filter((row) => field(row, 'Frame') === id)
 
@@ -889,7 +930,7 @@ test('线荷载：局部 y / z 反解为 SAP Local 2 / 3；beta≠0 拆两行；
 })
 
 test('面荷载：global-Z → Gravity（符号反解）；local-z → Local 3；其它方向跳过', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'AREA LOADS - UNIFORM')
   const gravity = rows.find((row) => field(row, 'Dir') === 'Gravity')
   assert.ok(gravity !== undefined)
@@ -906,7 +947,7 @@ test('面荷载：global-Z → Gravity（符号反解）；local-z → Local 3�
 })
 
 test('荷载样式：Dead/Live/Wind 映射 DesignType；prestress 整条跳过并计数', () => {
-  const result = documentToS2k(makeDocument())
+  const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'LOAD PATTERN DEFINITIONS')
   assert.deepEqual(
     rows.map((row) => [field(row, 'LoadPat'), field(row, 'DesignType')]),
@@ -921,8 +962,8 @@ test('荷载样式：Dead/Live/Wind 映射 DesignType；prestress 整条跳过�
   assert.equal(result.skipped.find((group) => group.code === 'load-not-exported')?.count, 1)
 })
 
-test('编组：GROUPS 1 写全部组名，GROUPS 2 只写 Frame / Area 成员；节点成员警告', () => {
-  const result = documentToS2k(makeDocument())
+test('编组：GROUPS 1 写全部组名，GROUPS 2 写 Frame / Area / Joint 成员', () => {
+  const result = documentToS2k(makeDocumentV7())
   const definitions = rowsOf(result.text, 'GROUPS 1 - DEFINITIONS')
   assert.deepEqual(
     definitions.map((row) => field(row, 'GroupName')),
@@ -931,34 +972,40 @@ test('编组：GROUPS 1 写全部组名，GROUPS 2 只写 Frame / Area 成员；
   const assignments = rowsOf(result.text, 'GROUPS 2 - ASSIGNMENTS')
   const pairs = assignments.map((row) => [field(row, 'GroupName'), field(row, 'ObjectType'), field(row, 'ObjectLabel')])
   // 变截面构件 1009 被跳过，它的编组归属也随之跳过（skipped 里计数）。
-  assert.deepEqual(pairs, [
+  // v7 的 group.jointIds 与 SAP 的 ObjectType=Joint 同构，节点成员不再丢失。
+  assert.deepEqual(pairs.slice(0, 4), [
     ['结构主体', 'Frame', '1001'],
     ['结构主体', 'Area', '1011'],
     ['屋面', 'Frame', '1001'],
     ['屋面', 'Frame', '1008'],
   ])
-  assert.ok(result.warnings.some((warning) => warning.code === 'group-node-members-not-exported'))
+  const jointMembers = pairs.filter((pair) => pair[1] === 'Joint')
+  assert.deepEqual(jointMembers.map((pair) => pair[0]), ['节点组'])
+  assert.equal(jointMembers[0]?.[2], '1', '节点组成员写 joint id')
   assert.equal(result.skipped.find((group) => group.code === 'group-member-not-exported')?.count, 1)
 })
 
 /* ───────────────────── 排除项 / 错误路径 ───────────────────── */
 
-test('排除项：体块 / 变截面 / 只导荷面 / Link / 刚性连接 / 孤立节点逐类计数', () => {
-  const result = documentToS2k(makeDocument())
+test('排除项：体块 / 变截面 / 只导荷面 / Link / 刚性连接逐类计数', () => {
+  const result = documentToS2k(makeDocumentV7())
   const skipped = new Map(result.skipped.map((group) => [group.code, group.count]))
   assert.equal(skipped.get('member-solid-not-exported'), 1)
   assert.equal(skipped.get('frame-taper-not-exported'), 1)
   assert.equal(skipped.get('surface-load-only-not-exported'), 1)
   assert.equal(skipped.get('link-not-exported'), 1)
   assert.equal(skipped.get('rigid-link-not-exported'), 1)
-  assert.equal(skipped.get('isolated-node-not-exported'), 1)
+  // v7 的孤立结点就是"没有被任何构件引用的 joint"，照常写进 JOINT 表；
+  // 不再有 isolated-node-not-exported 这一类跳过。
+  assert.equal(skipped.get('isolated-node-not-exported'), undefined)
+  assert.ok(result.text.includes('GlobalZ'))
   // 刚臂偏移不是"跳过构件"，而是保留几何 + 明确警告。
   assert.ok(result.warnings.some((warning) => warning.code === 'member-offsets-not-exported'))
   assert.equal(result.stats.members, 10)
 })
 
 test('空模型：只有体块 / 只导荷面 → S2kExportError s2k-nothing-to-export（含 skipped）', () => {
-  const document = makeDocument({
+  const document = makeDocumentV7({
     members: MEMBERS.filter((member) => member.id === 1010 || member.id === 1012),
     supports: [],
     patterns: [],
@@ -980,8 +1027,8 @@ test('空模型：只有体块 / 只导荷面 → S2kExportError s2k-nothing-to-
 })
 
 test('请求：units 非法 400、无 service 503、读不到文档 409、非对象 400', async () => {
-  const document = makeDocument()
-  const service = { document: () => document }
+  const document = makeDocumentV7()
+  const service = { documentV7: () => document }
 
   const badUnits = await s2kExportRequest({ payload: { units: 'ft' }, service })
   assert.equal(badUnits.status, 400)
@@ -995,7 +1042,7 @@ test('请求：units 非法 400、无 service 503、读不到文档 409、非对
   const missing = await s2kExportRequest({
     payload: {},
     service: {
-      document: () => {
+      documentV7: () => {
         throw new Error('未打开项目')
       },
     },
@@ -1009,10 +1056,10 @@ test('请求：units 非法 400、无 service 503、读不到文档 409、非对
 })
 
 test('请求：成功 200 返回 text / bytes / filename / stats / bbox；locked=true 仍然 200（只读）', async () => {
-  const document = makeDocument({ name: '门式刚架/方案 A' })
+  const document = makeDocumentV7({ name: '门式刚架/方案 A' })
   const options: S2kExportRequestOptions = {
     payload: { units: 'mm' },
-    service: { document: () => document },
+    service: { documentV7: () => document },
     locked: true,
   }
   const response = await s2kExportRequest(options)
@@ -1032,7 +1079,7 @@ test('请求：成功 200 返回 text / bytes / filename / stats / bbox；locked
 })
 
 test('请求：空模型 422 并带 skipped 明细', async () => {
-  const onlySolid = makeDocument({
+  const onlySolid = makeDocumentV7({
     members: MEMBERS.filter((member) => member.id === 1010),
     supports: [],
     patterns: [],
@@ -1040,7 +1087,7 @@ test('请求：空模型 422 并带 skipped 明细', async () => {
   })
   const response = await s2kExportRequest({
     payload: {},
-    service: { document: () => onlySolid },
+    service: { documentV7: () => onlySolid },
   })
   assert.equal(response.status, 422)
   assert.equal(response.body.ok, false)
@@ -1094,8 +1141,10 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
     const original = memberById(document, id)
     const reimported = imported.members.find((member) => member.name === `Frame ${id}`)
     assert.ok(original !== undefined && reimported !== undefined, `缺少构件 ${id}`)
-    assertPoint(reimported.points[0], original.points[0] ?? [], `Frame ${id} i 端`)
-    assertPoint(reimported.points[1], original.points[1] ?? [], `Frame ${id} j 端`)
+    const originalPoints = memberPointsOf(document, id)
+    const reimportedPoints = memberPointsOf(imported, reimported.id)
+    assertPoint(reimportedPoints[0], originalPoints[0] ?? [], `Frame ${id} i 端`)
+    assertPoint(reimportedPoints[1], originalPoints[1] ?? [], `Frame ${id} j 端`)
     const importedSection = imported.frameSections.find((section) => section.id === reimported.sectionId)
     const originalSection = document.frameSections.find((section) => section.id === original.sectionId)
     assert.equal(importedSection?.name, originalSection?.name, `Frame ${id} 截面引用`)
@@ -1106,8 +1155,10 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   const area = imported.members.find((member) => member.name === 'Area 1011')
   const areaOriginal = memberById(document, 1011)
   assert.ok(area !== undefined && areaOriginal !== undefined)
+  const areaPoints = memberPointsOf(imported, area.id)
+  const areaOriginalPoints = memberPointsOf(document, areaOriginal.id)
   for (let index = 0; index < 4; index += 1) {
-    assertPoint(area.corners?.[index], areaOriginal.corners?.[index] ?? [], `Area 1011 角点 ${index}`)
+    assertPoint(areaPoints[index], areaOriginalPoints[index] ?? [], `Area 1011 角点 ${index}`)
   }
 
   // 材料：E / ν / 密度 / αT（相对 1e-6）。
@@ -1152,15 +1203,19 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   assert.ok(slab !== undefined)
   assertRel(slab.params['thickness'], 0.12, '面厚度')
 
-  // 支座：按结点坐标 + 掩码比较（导入器把锚点规范到最小构件 id / i 端）。
+  // 支座：v7 直接锚 joint，按结点坐标 + 掩码比较（joint id 也可能原样保真）。
+  const jointPointOf = (doc: ProjectDocumentV7, jointId: number): Point3 | undefined =>
+    doc.joints.find((joint) => joint.id === jointId)?.coords
   const importedSupports = imported.supports.map((support) => {
-    const point = anchorPointOf(imported, support.target.member, support.target.end)
+    const point = jointPointOf(imported, support.joint)
     return { key: point === undefined ? '?' : nodeKey(point), mask: support.fixed ?? 0 }
   })
   const originalSupports = document.supports
-    .filter((support) => support.id <= 3)
+    // id=4 是纯弹簧（固定掩码 0），导出时跳过；其余（含锚在变截面上的 id=5，
+    // 现在 joint 在 JOINT 表里，支座可以写出）都应往返。
+    .filter((support) => support.id !== 4)
     .map((support) => {
-      const point = anchorPointOf(document, support.target.member, support.target.end)
+      const point = jointPointOf(document, support.joint)
       return { key: point === undefined ? '?' : nodeKey(point), mask: support.fixed ?? 0 }
     })
   assert.deepEqual(importedSupports, originalSupports)
@@ -1173,7 +1228,7 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   assertRel(released.beta, 0.5, 'Frame 1001 β', 1e-9)
   assert.equal(imported.members.find((member) => member.name === 'Frame 1002')?.beta, undefined)
 
-  // 编组：201 / 202 的成员关系保真；空组与节点组不建空组（导入器既有行为）。
+  // 编组：201 / 202 的构件成员与 203 的 joint 成员都保真；空组不建。
   const groupNames = new Map(imported.groups.map((group) => [group.id, group.name]))
   const groupsOf = (memberName: string): string[] => {
     const member = imported.members.find((candidate) => candidate.name === memberName)
@@ -1181,6 +1236,13 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   }
   assert.deepEqual(groupsOf('Frame 1001'), ['屋面', '结构主体'].sort())
   assert.deepEqual(groupsOf('Area 1011'), ['结构主体'])
+  const jointGroup = imported.groups.find((group) => group.name === '节点组')
+  assert.ok(jointGroup !== undefined, '只含 joint 成员的编组也应导入')
+  assert.equal(jointGroup.jointIds?.length, 1)
+  const jointOfOrigin = document.joints.find(
+    (joint) => nodeKey(joint.coords) === nodeKey([0, 0, 0]),
+  )
+  assert.equal(jointGroup.jointIds?.[0], jointOfOrigin?.id, '编组 joint 成员按 id 原样保真')
 
   // 荷载：按 pattern + member/结点 + direction 聚合后比较（beta≠0 会拆成两条 SAP 行）。
   // 只比较"本应导出"的荷载：全局方向 / 未导出构件 / 未导出样式的原始条目本来就会被跳过。
@@ -1236,8 +1298,10 @@ test('round-trip（mm）：坐标 / 材料 / 截面 / 荷载与 m 单位导出�
   for (const member of millimetres.imported.members) {
     const reference = metres.imported.members.find((candidate) => candidate.name === member.name)
     assert.ok(reference !== undefined)
+    const points = memberPointsOf(millimetres.imported, member.id)
+    const referencePoints = memberPointsOf(metres.imported, reference.id)
     for (let index = 0; index < 2; index += 1) {
-      assertPoint(member.points[index], reference.points[index] ?? [], `${member.name} 点 ${index}`)
+      assertPoint(points[index], referencePoints[index] ?? [], `${member.name} 点 ${index}`)
     }
   }
   const q355 = millimetres.imported.materials.find((material) => material.name === 'Q355')
@@ -1252,8 +1316,8 @@ test('round-trip（mm）：坐标 / 材料 / 截面 / 荷载与 m 单位导出�
 /* ───────────────────── gravity 往返（P286） ───────────────────── */
 
 /** 只有 gravity 荷载的最小文档：水平 / 竖杆 / 斜杆线荷载 + 水平板 / 竖墙面荷载。 */
-function gravityDocument(): ProjectDocument {
-  return makeDocument({
+function gravityDocument(): ProjectDocumentV7 {
+  return makeDocumentV7({
     members: [
       { id: 2001, kind: 'frame', points: [[0, 0, 0], [6, 0, 0]], sectionId: 10, materialId: 1 },
       { id: 2002, kind: 'frame', points: [[0, 0, 0], [0, 0, 4]], sectionId: 10, materialId: 1 },
@@ -1321,15 +1385,13 @@ test('gravity 往返：线 / 面荷载都写 Dir=Gravity（正集度），重导
     assert.ok(num(row, 'UnifLoad') > 0)
   }
 
-  // ── 重导入：方向回到 gravity，q / q2 保真（按构件几何匹配，id 会重发） ──
+  // ── 重导入：方向回到 gravity，q / q2 保真（按构件几何匹配） ──
   const importedLoads = imported.patterns[0]?.loads ?? []
-  const byMember = new Map(
-    importedLoads.map((load) => {
-      const member = imported.members.find((candidate) => candidate.id === load.member)
-      assert.ok(member !== undefined)
-      return [memberKeyOf(imported, member.id), load] as const
-    }),
-  )
+  const byMember = new Map<string, (typeof importedLoads)[number]>()
+  for (const load of importedLoads) {
+    if (load.kind !== 'line' && load.kind !== 'surface') continue
+    byMember.set(memberKeyOf(imported, load.member), load)
+  }
   const originalLine = document.patterns[0]?.loads.filter((load) => load.kind === 'line') ?? []
   for (const original of originalLine) {
     if (original.kind !== 'line') continue
@@ -1369,14 +1431,10 @@ interface ExportFilter {
   readonly patternIds: ReadonlySet<number>
 }
 
-/** 构件在聚合键里的稳定身份：用两端坐标而不是 id（重导入会重发 id）。 */
-function memberKeyOf(document: ProjectDocument, memberId: number): string {
-  const member = memberById(document, memberId)
-  if (member === undefined) return `#${memberId}`
-  if (member.kind === 'surface' && Array.isArray(member.corners)) {
-    return member.corners.map((corner) => nodeKey(corner)).join('~')
-  }
-  const points = member.points
+/** 构件在聚合键里的稳定身份：用控制点坐标而不是 id（导入会重新发构件 id）。 */
+function memberKeyOf(document: ProjectDocumentV7, memberId: number): string {
+  const points = memberPointsOf(document, memberId)
+  if (points.length === 0) return `#${memberId}`
   return points.map((point) => nodeKey(point)).join('~')
 }
 
@@ -1388,7 +1446,7 @@ function memberKeyOf(document: ProjectDocument, memberId: number): string {
  * **两者都回到 `gravity`**——物理荷载相同，方向名以 gravity 为准。
  */
 function lineAggregates(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   filter?: ExportFilter,
 ): Map<string, LineAggregate> {
   const map = new Map<string, LineAggregate>()
@@ -1420,7 +1478,7 @@ type NodalComponents = Record<'fx' | 'fy' | 'fz' | 'mx' | 'my' | 'mz', number>
 
 /** 结点力按 `pattern + 物理结点` 求和（导入器把锚点规范到最小构件 id / i 端）。 */
 function nodalAggregates(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   filter?: ExportFilter,
 ): Map<string, NodalComponents> {
   const map = new Map<string, NodalComponents>()
@@ -1428,10 +1486,7 @@ function nodalAggregates(
     if (filter !== undefined && !filter.patternIds.has(pattern.id)) continue
     for (const load of pattern.loads) {
       if (load.kind !== 'nodal') continue
-      if (filter !== undefined && !filter.frameIds.has(load.member) && !filter.surfaceIds.has(load.member)) {
-        continue
-      }
-      const point = anchorPointOf(document, load.member, load.end)
+      const point = nodalPointOf(document, load)
       if (point === undefined) continue
       const key = `${pattern.name}|${nodeKey(point)}`
       const existing =
@@ -1455,7 +1510,7 @@ function nodalAggregates(
  * 所以统一按 `gravity` 的符号口径（向下为正）聚合；`local-z` 单独保留。
  */
 function surfaceAggregates(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   filter?: ExportFilter,
 ): Map<string, number> {
   const map = new Map<string, number>()

@@ -321,6 +321,25 @@ try {
    * 一条荷载样式，所以新 id 必须接在**现有最大值之后**，而不是接在 `nextId` 上
    * （夹具的 nextId 只覆盖构件，样式 / 工况的 id 可能更大）。
    */
+  /**
+   * v7 文档 → 断言用只读视图：把 `members[].joints` 解析回 `corners / points`。
+   *
+   * `/api/state.projectDocument` 在 P21 之后是 **v7**（joints 一等实体）；本脚本
+   * 仍按 v6 的几何字段断言，所以在脚本边界补一次投影。这是验收脚本的展示层，
+   * 不写回文档、也不代表产品路径。
+   */
+  const withV6Geometry = (document) => {
+    if (document === undefined) return document
+    const jointById = new Map((document.joints ?? []).map((joint) => [joint.id, joint.coords]))
+    const members = (document.members ?? []).map((member) => {
+      const corners = (member.joints ?? []).map((id) => jointById.get(id)).filter(Boolean)
+      if (member.kind === 'surface') {
+        return { ...member, corners, points: [corners[0], corners[2]] }
+      }
+      return { ...member, points: [corners[0], corners[corners.length - 1]] }
+    })
+    return { ...document, members }
+  }
   const maxEntityIdOf = (document) => {
     const collections = [
       'members',
@@ -452,7 +471,7 @@ try {
     String(apply.body.applied?.faceIds?.length),
   )
   const afterApply = await api(`api/state?workspace=${WORKSPACE}`)
-  const document = afterApply.body.projectDocument
+  const document = withV6Geometry(afterApply.body.projectDocument)
   const surfaces = document.members.filter((member) => member.kind === 'surface')
   const frames = document.members.filter((member) => member.kind === 'frame')
   expect(surfaces.length === 7, '文档：7 块面构件', String(surfaces.length))
@@ -530,6 +549,13 @@ try {
   expect(undo.status === 200 && undo.body?.members === 0, '一步撤销把面 + 框架全部回退', String(undo.body?.members))
   const afterUndo = await api(`api/state?workspace=${WORKSPACE}`)
   expect((afterUndo.body?.projectDocument?.members ?? []).length === 0, '撤销后文档回到空模型')
+  // 撤销点是 v7 快照：joints / nextJointId 也全量恢复（不是重新迁移出来的等价文档）。
+  const restored = afterUndo.body?.projectDocument
+  expect(
+    Array.isArray(restored?.joints) && restored?.nextJointId === preparedDocument.nextJointId,
+    '撤销恢复 joints / nextJointId（v7 快照）',
+    `${String(restored?.nextJointId)} / ${String(preparedDocument.nextJointId)}`,
+  )
 
   // 再导入一次，用于求解与对拍。
   const applyAgain = await api('api/struct/import-dxf', {
@@ -538,7 +564,7 @@ try {
   })
   expect(applyAgain.status === 200, '再次 apply 200', String(applyAgain.status))
   const afterReapply = await api(`api/state?workspace=${WORKSPACE}`)
-  const workingDocument = afterReapply.body.projectDocument
+  const workingDocument = withV6Geometry(afterReapply.body.projectDocument)
 
   // ── 3. 支座 + 荷载 + 求解（面参与刚度） ────────────────────────
   const beam = workingDocument.members.find((member) => member.name === 'BEAM-F1')
@@ -620,7 +646,8 @@ try {
   // 同几何、同属性、同顺序，只把 7 块面**手写**成文档（corners 与锚点手工给出）。
   // 必须基于**加了支座 / 荷载之后**的文档：对拍的是"求解输入完全一致，只有面的
   // 写法不同"，少了约束就变成另一个模型（求解会报无约束）。
-  const solvedDocument = (await api(`api/state?workspace=${WORKSPACE}`)).body.projectDocument
+  const solvedRaw = (await api(`api/state?workspace=${WORKSPACE}`)).body.projectDocument
+  const solvedDocument = withV6Geometry(solvedRaw)
   const HAND_CORNERS = {
     'FILL4-S1': [
       [0, 0, 1.2],
@@ -673,27 +700,68 @@ try {
     const index = Number(String(member.name).replace('FILLN-S', '')) - 1
     return HAND_L_TRIANGLES[index]
   }
-  const handDocument = {
-    ...solvedDocument,
-    members: solvedDocument.members.map((member) => {
-      if (member.kind !== 'surface') return member
-      const corners = handCornersOf(member)
-      return {
-        ...member,
-        corners,
-        points: [corners[0], corners[2]],
-      }
-    }),
+  // 手建文档必须**从手写角点重建几何**：v7 的几何唯一来源是 joints，不能只往
+  // 成员上塞 v6 的 corners / points（那会被当成未知字段）。这里按手写角点
+  // 重发 joint id，并把支座 / 结点荷载 / 编组按坐标重映射。
+  const rawJointById = new Map((solvedRaw.joints ?? []).map((joint) => [joint.id, joint.coords]))
+  const coordKeyOf = (point) => point.map((value) => value.toFixed(12)).join(',')
+  const handJoints = []
+  const handJointByKey = new Map()
+  const addHandJoint = (point) => {
+    const key = coordKeyOf(point)
+    const existing = handJointByKey.get(key)
+    if (existing !== undefined) return existing
+    const id = handJoints.length + 1
+    handJoints.push({ id, coords: point })
+    handJointByKey.set(key, id)
+    return id
   }
-  // 手建文档的几何必须与导入结果一致（否则"对拍"没有意义）——逐块核对。
+  const remapJoint = (oldId) => {
+    const point = rawJointById.get(oldId)
+    if (point === undefined) return oldId
+    const mapped = handJointByKey.get(coordKeyOf(point))
+    return mapped ?? oldId
+  }
+  const handMembers = solvedRaw.members.map((member) => {
+    if (member.kind !== 'surface') {
+      return { ...member, joints: member.joints.map((id) => addHandJoint(rawJointById.get(id))) }
+    }
+    const corners = handCornersOf(member)
+    return { ...member, joints: corners.map(addHandJoint) }
+  })
+  // 先建完所有 hand joint，再重映射锚点（remapJoint 依赖完整的 handJointByKey）。
+  const handSupports = (solvedRaw.supports ?? []).map((support) => ({
+    ...support,
+    joint: remapJoint(support.joint),
+  }))
+  const handPatterns = (solvedRaw.patterns ?? []).map((pattern) => ({
+    ...pattern,
+    loads: (pattern.loads ?? []).map((load) =>
+      typeof load.joint === 'number' ? { ...load, joint: remapJoint(load.joint) } : load,
+    ),
+  }))
+  const handGroups = (solvedRaw.groups ?? []).map((group) =>
+    Array.isArray(group.jointIds)
+      ? { ...group, jointIds: group.jointIds.map(remapJoint).sort((left, right) => left - right) }
+      : group,
+  )
+  const handDocument = {
+    ...solvedRaw,
+    joints: handJoints,
+    nextJointId: handJoints.length + 1,
+    members: handMembers,
+    supports: handSupports,
+    patterns: handPatterns,
+    groups: handGroups,
+  }
+  // 手建几何必须与导入结果一致（否则"对拍"没有意义）——逐块核对。
   const geometryMatches = solvedDocument.members
     .filter((member) => member.kind === 'surface')
-    .every((member, index) => {
-      const hand = handDocument.members.filter((entry) => entry.kind === 'surface')[index]
+    .every((member) => {
+      const hand = handCornersOf(member)
       return (
-        hand !== undefined &&
-        hand.corners.length === member.corners.length &&
-        hand.corners.every((corner, cornerIndex) =>
+        hand.length === member.corners.length &&
+        hand.every((corner, cornerIndex) =>
           corner.every((value, axis) => Math.abs(value - member.corners[cornerIndex][axis]) < 1e-12),
         )
       )
@@ -856,7 +924,7 @@ try {
   await waitUntil(async () => (await dialog.count()) === 0, '导入后对话框关闭', 30000)
   await wait(1500)
   const browserState = await api(`api/state?workspace=${WORKSPACE}`)
-  const browserDocument = browserState.body?.projectDocument
+  const browserDocument = withV6Geometry(browserState.body?.projectDocument)
   const browserSurfaces = (browserDocument?.members ?? []).filter((member) => member.kind === 'surface')
   expect(browserSurfaces.length === 7, '浏览器确认导入后：7 块面', String(browserSurfaces.length))
   expect(
