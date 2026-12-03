@@ -1,7 +1,7 @@
 /**
- * 鼠标指针 profile 的单元测试（node --test，无 DOM、无 three）。
+ * 鼠标映射的单元测试（node --test，无 DOM、无 three）。
  *
- * 钉住的都是**决策点**：两个 profile 下左键/右键/修饰键分别做什么、
+ * 钉住的都是**决策点**：与 CAD3D 同款映射下左键/中键/右键分别做什么、
  * 绘制态是否优先、拖多远才算拖拽、框选方向是窗口还是交叉。真实相机行为
  * 由视口 + 截图验收；这里只钉"映射表"，不冒充。
  */
@@ -9,68 +9,32 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  DEFAULT_POINTER_PROFILE,
-  POINTER_PROFILES,
   boxMode,
   isDrag,
-  isPointerProfile,
-  mouseButtonsFor,
+  orbitMouseButtons,
   selectionModeFor,
 } from './pointer-profile.js'
 
-test('POINTER_PROFILES：rhino 在前（默认），sap 保留', () => {
-  assert.deepEqual([...POINTER_PROFILES], ['rhino', 'sap'])
-  assert.equal(DEFAULT_POINTER_PROFILE, 'rhino')
-  assert.equal(isPointerProfile('rhino'), true)
-  assert.equal(isPointerProfile('sap'), true)
-  assert.equal(isPointerProfile('autocad'), false)
-  assert.equal(isPointerProfile(null), false)
-})
-
-test('rhino：左键恒为 null（点击拾取、拖拽框选，永不旋转）', () => {
-  for (const modifiers of [{}, { shift: true }, { ctrl: true }, { meta: true }]) {
-    const buttons = mouseButtonsFor('rhino', modifiers)
-    assert.equal(buttons.LEFT, null, `LEFT 必须是 null：${JSON.stringify(modifiers)}`)
-    assert.equal(buttons.MIDDLE, 'pan')
-  }
-})
-
-test('rhino：右键拖＝旋转，Shift 仍给 rotate（OrbitControls 才会换成平移）', () => {
-  assert.equal(mouseButtonsFor('rhino').RIGHT, 'rotate')
-  // 关键：不能写成 'pan'——OrbitControls 的 PAN+Shift 会反变成旋转。
-  assert.equal(mouseButtonsFor('rhino', { shift: true }).RIGHT, 'rotate')
-  assert.equal(mouseButtonsFor('rhino', { ctrl: true }).RIGHT, 'dolly')
-  assert.equal(mouseButtonsFor('rhino', { meta: true }).RIGHT, 'dolly')
-})
-
-test('sap：旧映射保留（左键旋转、Shift+左键改 PAN、右键无相机动作）', () => {
-  assert.deepEqual(mouseButtonsFor('sap'), { LEFT: 'rotate', MIDDLE: 'pan', RIGHT: null })
-  assert.deepEqual(mouseButtonsFor('sap', { shift: true }), {
-    LEFT: 'pan',
-    MIDDLE: 'pan',
-    RIGHT: null,
-  })
-  // sap 下右键始终不做相机动作：右键是菜单（与旧方案一致）。
-  assert.equal(mouseButtonsFor('sap', { ctrl: true }).RIGHT, null)
+test('默认映射与 CAD3D 同款：左键 null（选择/框选）、中键平移、右键旋转', () => {
+  assert.deepEqual(orbitMouseButtons(), { LEFT: null, MIDDLE: 'pan', RIGHT: 'rotate' })
+  // 修饰键**不改映射**：Shift/Ctrl/Meta 的互换交给 OrbitControls 自己。
+  // 这只是同一条固定映射的重复断言，防止有人又把 Ctrl+右键改成 dolly。
+  assert.deepEqual(orbitMouseButtons({}), { LEFT: null, MIDDLE: 'pan', RIGHT: 'rotate' })
+  assert.deepEqual(orbitMouseButtons(null), { LEFT: null, MIDDLE: 'pan', RIGHT: 'rotate' })
 })
 
 test('绘制态优先：左键归点画（null），右键也不抢（右键=取消绘制）', () => {
-  for (const profile of POINTER_PROFILES) {
-    for (const modifiers of [{}, { shift: true }, { ctrl: true }, { meta: true }]) {
-      const buttons = mouseButtonsFor(profile, { ...modifiers, drawing: true })
-      assert.equal(buttons.LEFT, null, `${profile} 绘制态 LEFT 必须 null`)
-      assert.equal(buttons.RIGHT, null, `${profile} 绘制态 RIGHT 必须 null`)
-      assert.equal(buttons.MIDDLE, 'pan')
-    }
-  }
-})
-
-test('坏 profile / 坏修饰键：不抛异常，按 rhino 默认处理', () => {
-  assert.deepEqual(mouseButtonsFor('autocad'), mouseButtonsFor('rhino'))
-  assert.deepEqual(mouseButtonsFor(null), mouseButtonsFor('rhino'))
-  // 畸形 modifiers（字符串真值）不应被当成"按住了 Shift"。
-  assert.deepEqual(mouseButtonsFor('rhino', { shift: 'yes', ctrl: 1 }), mouseButtonsFor('rhino'))
-  assert.deepEqual(mouseButtonsFor('rhino', null), mouseButtonsFor('rhino'))
+  assert.deepEqual(orbitMouseButtons({ drawing: true }), {
+    LEFT: null,
+    MIDDLE: 'pan',
+    RIGHT: null,
+  })
+  // 畸形 state（字符串 / 数字）不能把相机映射弄坏。
+  assert.deepEqual(orbitMouseButtons('drawing'), {
+    LEFT: null,
+    MIDDLE: 'pan',
+    RIGHT: 'rotate',
+  })
 })
 
 test('isDrag：严格大于阈值才算拖拽', () => {

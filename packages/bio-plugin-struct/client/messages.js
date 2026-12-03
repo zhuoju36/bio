@@ -273,7 +273,6 @@ export const structMessages = {
     'struct.settings.modeHelp': '点线更轻；实体按真实截面尺寸绘制。',
     'struct.settings.surfaceMode': '面显示',
     'struct.settings.surfaceModeHelp': '线框只画轮廓；填充画平面（不显示厚度，变形图按位移着色）；实体按板厚挤出；隐藏不画面，数据与模型树保留。',
-    'struct.settings.pointerHelp': '左键拖拽与右键菜单的手感，切换立即生效。',
     'struct.settings.gridHelp': '在工作平面上显示网格，便于点画时捕捉。',
     'struct.settings.undeformedHelp': '把原始叠在变形图上，便于比较。',
     'struct.settings.loadsHelp': '显示集中力 / 均布 / 面荷载的方向箭头。',
@@ -766,7 +765,6 @@ export const structMessages = {
     'struct.settings.modeHelp': 'Wireframe is lighter; solid draws real section sizes.', // needs-review
     'struct.settings.surfaceMode': 'Surface display', // needs-review
     'struct.settings.surfaceModeHelp': 'Wireframe draws outlines only; filled draws flat faces (no thickness, displacement-coloured in deformation views); solid extrudes the slab thickness; hidden draws nothing while keeping the data and model tree.', // needs-review
-    'struct.settings.pointerHelp': 'Left-drag and right-menu feel; applies immediately.', // needs-review
     'struct.settings.gridHelp': 'Show the work-plane grid for picking and snapping.', // needs-review
     'struct.settings.undeformedHelp': 'Overlay the original on the deformation plot.', // needs-review
     'struct.settings.loadsHelp': 'Show arrows for point, distributed and surface loads.', // needs-review
