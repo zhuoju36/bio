@@ -24,8 +24,9 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  migrateV6ToV7,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
@@ -103,7 +104,7 @@ interface Harness {
   readonly documentChangedCount: () => number
 }
 
-function createHarness(document: ProjectDocument = baseDocument()): Harness {
+function createHarness(document: ProjectDocument | ProjectDocumentV7 = baseDocument()): Harness {
   let documentChanged = 0
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
@@ -210,7 +211,13 @@ test('只读：get_member 返回完整字段与引用；list_loads 给出 patter
   assert.equal(member.ok, true)
   if (member.ok) {
     const value = member.value as {
-      member: { id: number; name?: string; sectionId?: number }
+      member: {
+        id: number
+        name?: string
+        sectionId?: number
+        joints: readonly number[]
+        jointCoords: readonly { id: number; coords: readonly number[] }[]
+      }
       references: { total: number; patternLoads: readonly unknown[] }
       sections: readonly { id: number; category: 'frame' | 'surface' }[]
       materials: readonly { id: number }[]
@@ -218,6 +225,16 @@ test('只读：get_member 返回完整字段与引用；list_loads 给出 patter
     assert.equal(value.member.id, 1)
     assert.equal(value.member.name, 'B1')
     assert.equal(value.member.sectionId, 1)
+    assert.deepEqual(value.member.joints, [1, 2], '构件按 joint id 引用，不是坐标')
+    assert.deepEqual(
+      value.member.jointCoords.map((joint) => joint.coords),
+      [
+        [0, 0, 0],
+        [6, 0, 0],
+      ],
+    )
+    assert.equal('points' in value.member, false, 'v7 摘要不再返回 points')
+    assert.equal('corners' in value.member, false, 'v7 摘要不再返回 corners')
     assert.equal(value.references.total, 1)
     assert.equal(value.references.patternLoads.length, 1)
     assert.deepEqual(
@@ -913,8 +930,11 @@ test('工具 schema：move_joint / translate_members / list_joints 的必填参�
   assert.equal(translate.parameters['dz']?.required, true)
   assert.notEqual(translate.parameters['ids']?.required, true, 'ids 省略 = 整个模型')
   assert.match(move.description, /节点/)
-  assert.match(move.description, /坐标簇/)
+  assert.match(move.description, /实体/)
+  assert.match(move.description, /joint id/)
   assert.match(move.description, /struct\.list_joints/)
+  assert.doesNotMatch(move.description, /坐标簇/)
+  assert.doesNotMatch(move.description, /不是实体/)
   assert.doesNotMatch(move.description, /结点/)
   assert.match(translate.description, /整体平移/)
   assert.match(translate.description, /省略 ids/)
@@ -953,24 +973,27 @@ test('preview：move_joint 给出节点坐标与受影响对象；不存在的�
   const tool = toolNamed(harness, 'struct.move_joint')
   const preview = tool.preview?.({ from: [0, 0, 0], delta: [0, 0, 1] })
   assert.ok(preview)
-  assert.match(preview.target ?? '', /节点 \(0, 0, 0\)/)
+  assert.match(preview.target ?? '', /节点 #1 \(0, 0, 0\)/)
   assert.match(preview.impact ?? '', /1 个构件/)
   const missing = tool.preview?.({ from: [1, 2, 3], delta: [0, 0, 1] })
   assert.ok(missing)
   assert.match(missing.warning ?? '', /struct\.list_joints/)
 })
 
-test('list_joints：列出节点坐标 + 引用对象，分页与上限生效', async () => {
+test('list_joints：列出 joint id + 坐标 + 引用对象，分页与上限生效', async () => {
   const harness = createHarness()
   const all = await call(harness, 'struct.list_joints')
   assert.equal(all.ok, true, all.ok ? '' : all.error)
   if (!all.ok) return
-  assert.equal(all.value['total'], 4, '两根梁共 4 个端点')
+  assert.equal(all.value['total'], 4, '两根梁共 4 个节点')
   assert.equal(all.value['returned'], 4)
   const joints = all.value['joints'] as Array<Record<string, unknown>>
-  assert.deepEqual(joints[0]?.['point'], [0, 0, 0])
+  assert.equal(joints[0]?.['id'], 1, 'joint 是实体：必须返回持久 id')
+  assert.deepEqual(joints[0]?.['coords'], [0, 0, 0])
+  assert.equal('point' in (joints[0] ?? {}), false)
   const members = joints[0]?.['members'] as Array<Record<string, unknown>>
   assert.equal(members[0]?.['id'], 1)
+  assert.deepEqual(members[0]?.['jointIndexes'], [0])
   assert.deepEqual(members[0]?.['ends'], ['i'])
 
   const page = await call(harness, 'struct.list_joints', { limit: 2, offset: 2 })
@@ -981,23 +1004,17 @@ test('list_joints：列出节点坐标 + 引用对象，分页与上限生效', 
   assert.equal((page.value['joints'] as unknown[]).length, 2)
 })
 
-test('list_joints：支座 / 结点荷载按构件端点归到节点（AI 移动前能看到锚了什么）', async () => {
-  const document = baseDocument()
-  const withAnchors: ProjectDocument = {
-    ...document,
-    supports: [
-      {
-        id: 3,
-        target: { kind: 'member-end', member: 1, end: 'i' },
-        preset: 'fixed' as const,
-      },
-    ],
+test('list_joints：支座 / 结点荷载按 joint id 归到节点（AI 移动前能看到锚了什么）', async () => {
+  const migrated = migrateV6ToV7(baseDocument()).document
+  const withAnchors: ProjectDocumentV7 = {
+    ...migrated,
+    supports: [{ id: 3, joint: 1, preset: 'fixed' }],
     patterns: [
       {
         id: 10,
         name: '恒载',
         kind: 'dead',
-        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+        loads: [{ kind: 'nodal', joint: 2, components: { fz: -1000 } }],
       },
     ],
   }
@@ -1006,11 +1023,13 @@ test('list_joints：支座 / 结点荷载按构件端点归到节点（AI 移动
   assert.equal(result.ok, true, result.ok ? '' : result.error)
   if (!result.ok) return
   const joints = result.value['joints'] as Array<Record<string, unknown>>
-  const start = joints.find((joint) => JSON.stringify(joint['point']) === JSON.stringify([0, 0, 0]))
+  const start = joints.find((joint) => joint['id'] === 1)
   assert.ok(start)
+  assert.deepEqual(start['coords'], [0, 0, 0])
   assert.equal((start['supports'] as unknown[]).length, 1)
-  const end = joints.find((joint) => JSON.stringify(joint['point']) === JSON.stringify([6, 0, 0]))
+  const end = joints.find((joint) => joint['id'] === 2)
   assert.ok(end)
+  assert.deepEqual(end['coords'], [6, 0, 0])
   assert.equal((end['nodalLoads'] as unknown[]).length, 1)
 })
 
@@ -1342,7 +1361,7 @@ function aiSurfaceDocument(): ProjectDocument {
   return { ...baseDocument(), nextId: 12, surfaceSections: [AI_SURFACE_SECTION] }
 }
 
-test('struct.add_surface_member：建三角面、一条 undo、get_member 返回 corners / surface', async () => {
+test('struct.add_surface_member：建三角面、一条 undo、get_member 返回 joints / surface', async () => {
   const harness = createHarness(aiSurfaceDocument())
   const beforeUndo = undoSteps(harness)
   const created = await call(harness, 'struct.add_surface_member', {
@@ -1373,7 +1392,12 @@ test('struct.add_surface_member：建三角面、一条 undo、get_member 返回
   assert.equal(read.ok, true)
   if (!read.ok) return
   const readMember = read.value['member'] as Record<string, unknown>
-  assert.equal((readMember['corners'] as unknown[]).length, 3)
+  assert.equal((readMember['joints'] as unknown[]).length, 3)
+  assert.deepEqual(
+    (readMember['jointCoords'] as Array<{ coords: readonly number[] }>).map((joint) => joint.coords),
+    AI_SURFACE_TRIANGLE,
+  )
+  assert.equal('corners' in readMember, false, 'v7 摘要不再返回 corners')
   assert.equal(readMember['surface'], undefined, '缺省 shell 不是文档字段')
 })
 

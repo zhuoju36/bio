@@ -9,6 +9,13 @@
  * 最后按特征**定位少量对象**（query）。三者都只返回少量样本 + 总数，任何一条
  * 都不会把整份文档塞进上下文。
  *
+ * ## v7：joints 是唯一几何来源
+ *
+ * 文档模型是 v7（ADR-0056）：`joints[]` 存坐标，构件只存 `joints`（joint id
+ * 的有序数组），支座锚 `joint`，编组节点成员是 `jointIds`，刚性连接用
+ * `master` / `slave`。三个工具都直接消费 `ProjectDocumentV7`，不再经过 v6
+ * 投影；`query_document` 的 `joints` 集合是取坐标与 joint id 的入口。
+ *
  * ## 阈值由谁执行
  *
  * `get_document` 在 tools 层拒绝超过阈值的大文档；sample/stats/query 不拒绝——
@@ -18,7 +25,7 @@
  * ## 纯函数边界
  *
  * 本文件的 summarize 函数不读时钟、不碰 DOM、不调求解；只有 tool 的 `execute`
- * 读一次 `analysis.document()`（深副本）与 `documentIssues()`。畸形文档按
+ * 读一次 `analysis.documentV7()`（深副本）与 `documentIssues()`。畸形文档按
  * "跳过坏条目并计数"处理，不抛 TypeError。
  */
 
@@ -26,13 +33,23 @@ import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import type {
   DocumentIssue,
-  MemberKind,
-  ProjectDocument,
+  MemberKindV7,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { StructToolDeps } from './tools.ts'
-import { documentCounts, documentScale, memberSummary } from './get-document.ts'
-import type { DocumentScale, MemberSummary } from './get-document.ts'
+import {
+  documentCounts,
+  documentScale,
+  jointSummary,
+  memberSummary,
+} from './get-document.ts'
+import type {
+  DocumentCounts,
+  DocumentScale,
+  JointSummary,
+  MemberSummary,
+} from './get-document.ts'
 
 /** 样本条数默认值 / 上限：始终只回"前 N 个"，不随文档规模放大。 */
 export const SAMPLE_COUNT_DEFAULT = 10
@@ -44,15 +61,17 @@ export const QUERY_LIMIT_MAX = 200
 
 /** 样本块允许的类型（字段特征说明用）。 */
 export const SAMPLE_FIELDS = Object.freeze({
-  members: ['id', 'kind', 'name', 'sectionId', 'materialId', 'points', 'corners', 'surfaceBehavior'],
+  joints: ['id', 'coords', 'name'],
+  members: ['id', 'kind', 'name', 'sectionId', 'materialId', 'joints', 'interiorJoints', 'surfaceBehavior'],
   patterns: ['id', 'name', 'kind', 'selfWeightMultiplier', 'loads'],
   cases: ['name', 'type', 'loads', 'spec', 'continuesFrom'],
   combinations: ['name', 'kind', 'category', 'factors'],
   materials: ['id', 'name', 'kind', 'E', 'nu', 'density', 'alphaT'],
   frameSections: ['id', 'name', 'shape', 'params'],
   surfaceSections: ['id', 'name', 'params'],
-  supports: ['id', 'target', 'preset', 'fixed'],
-  groups: ['id', 'name', 'kind', 'attributes'],
+  supports: ['id', 'joint', 'preset', 'fixed'],
+  groups: ['id', 'name', 'kind', 'jointIds', 'attributes'],
+  rigidLinks: ['id', 'name', 'master', 'slave', 'dofs'],
 } as const)
 
 /** 样本的规范值。 */
@@ -62,9 +81,10 @@ export interface DocumentSample {
   readonly formatVersion: number
   readonly units: string
   readonly scale: DocumentScale
-  readonly counts: ReturnType<typeof documentCounts>
+  readonly counts: DocumentCounts
   readonly fields: typeof SAMPLE_FIELDS
   readonly samples: {
+    readonly joints: readonly JointSummary[]
     readonly members: readonly MemberSummary[]
     readonly patterns: readonly {
       readonly id: number
@@ -98,7 +118,7 @@ export interface DocumentSample {
   readonly hint: string
 }
 
-function asArray<T>(value: readonly T[] | undefined): readonly T[] {
+function asArray<T>(value: readonly T[] | undefined | null): readonly T[] {
   return Array.isArray(value) ? value : []
 }
 
@@ -110,7 +130,7 @@ function pageCount(value: unknown, fallback: number, max: number): number {
 
 /** 文档样本（计数 + 前 N 个样本 + 字段特征 + 规模）。 */
 export function sampleDocument(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   options: { readonly count?: number } = {},
 ): DocumentSample {
   const count = pageCount(options.count, SAMPLE_COUNT_DEFAULT, SAMPLE_COUNT_MAX)
@@ -137,6 +157,10 @@ export function sampleDocument(
     counts: documentCounts(document),
     fields: SAMPLE_FIELDS,
     samples: {
+      joints: asArray(document.joints)
+        .slice(0, count)
+        .map(jointSummary)
+        .filter((joint): joint is JointSummary => joint !== undefined),
       members: asArray(document.members).slice(0, count).map(memberSummary),
       patterns: patterns.slice(0, count).map((pattern) => ({
         id: typeof pattern?.id === 'number' ? pattern.id : 0,
@@ -191,7 +215,7 @@ export function sampleDocument(
     },
     hint:
       '这是样本，不是全量：先用 counts/loadScale 判断规模，再用 struct.query_document 按 kind/sectionId/materialId/patternId 等特征筛选；' +
-      '要改定义/构件前，用 struct.list_definitions / struct.get_member 取真实 id。',
+      '要改定义/构件/节点前，用 struct.list_definitions / struct.get_member / struct.list_joints 取真实 id。',
   }
 }
 
@@ -207,10 +231,10 @@ export interface AnomalyGroup {
 
 /** 文档统计 + 异常。 */
 export interface DocumentStats {
-  readonly counts: ReturnType<typeof documentCounts>
+  readonly counts: DocumentCounts
   readonly scale: DocumentScale
   readonly members: {
-    readonly byKind: Readonly<Record<MemberKind, number>>
+    readonly byKind: Readonly<Record<MemberKindV7, number>>
     readonly length: { readonly min: number; readonly max: number; readonly total: number }
     readonly zeroLength: number
     readonly missingSection: number
@@ -294,41 +318,36 @@ function issueGroups(issues: readonly DocumentIssue[]): AnomalyGroup[] {
     .sort((left, right) => right.count - left.count || left.code.localeCompare(right.code))
 }
 
-/** 点坐标：框架端点 / 面角点 / 体块顶点。 */
-function pointsOfMember(member: ProjectDocument['members'][number]): readonly (readonly [number, number, number])[] {
-  const points = asArray(member?.points)
-    .filter(
-      (point): point is readonly [number, number, number] =>
-        Array.isArray(point) &&
-        point.length === 3 &&
-        point.every((value) => typeof value === 'number' && Number.isFinite(value)),
-    )
-  const corners = asArray(member?.corners).filter(
-    (point): point is readonly [number, number, number] =>
-      Array.isArray(point) &&
-      point.length === 3 &&
-      point.every((value) => typeof value === 'number' && Number.isFinite(value)),
-  )
-  return [...points, ...corners]
+/** joint id → 坐标；坏条目跳过（统计只回答"能读到什么"）。 */
+function jointCoordsById(document: ProjectDocumentV7): ReadonlyMap<number, readonly [number, number, number]> {
+  const out = new Map<number, readonly [number, number, number]>()
+  for (const joint of asArray(document.joints)) {
+    const summary = jointSummary(joint)
+    if (summary !== undefined && !out.has(summary.id)) out.set(summary.id, summary.coords)
+  }
+  return out
 }
 
-/** 构件长度：frame 取两端点距离；面/体块没有单一长度，按 0 计。 */
-function frameLength(member: ProjectDocument['members'][number]): number {
+/** 构件长度：frame 取两端 joint 坐标距离；面/体块/连接没有单一长度，按 0 计。 */
+function frameLength(
+  member: ProjectDocumentV7['members'][number],
+  coords: ReadonlyMap<number, readonly [number, number, number]>,
+): number {
   if (member?.kind !== 'frame') return 0
-  const points = asArray(member.points)
-  const start = points[0]
-  const end = points[1]
-  if (!Array.isArray(start) || !Array.isArray(end) || start.length !== 3 || end.length !== 3) return 0
-  const dx = Number(end[0]) - Number(start[0])
-  const dy = Number(end[1]) - Number(start[1])
-  const dz = Number(end[2]) - Number(start[2])
+  const joints = asArray(member.joints)
+  const start = typeof joints[0] === 'number' ? coords.get(joints[0]) : undefined
+  const end = typeof joints[1] === 'number' ? coords.get(joints[1]) : undefined
+  if (start === undefined || end === undefined) return 0
+  const dx = end[0] - start[0]
+  const dy = end[1] - start[1]
+  const dz = end[2] - start[2]
   if (![dx, dy, dz].every(Number.isFinite)) return 0
   return Math.hypot(dx, dy, dz)
 }
 
 /** 文档统计（范围 + 引用完整性 + issues 聚合）。 */
 export function statsDocument(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   issues: readonly DocumentIssue[] = [],
 ): DocumentStats {
   const members = asArray(document.members)
@@ -340,43 +359,49 @@ export function statsDocument(
   for (const material of asArray(document.materials)) {
     if (typeof material?.id === 'number') materialIds.add(material.id)
   }
+  const coords = jointCoordsById(document)
 
-  const memberKinds = { frame: 0, surface: 0, solid: 0 } as Record<MemberKind, number>
+  const memberKinds: Record<MemberKindV7, number> = { frame: 0, surface: 0, solid: 0, link: 0 }
   let minLength = Number.POSITIVE_INFINITY
   let maxLength = 0
   let totalLength = 0
   let zeroLength = 0
   let missingSection = 0
   let missingMaterial = 0
-  let minPoint: [number, number, number] | null = null
-  let maxPoint: [number, number, number] | null = null
 
   for (const member of members) {
     if (member !== null && typeof member === 'object' && member.kind in memberKinds) {
       memberKinds[member.kind] += 1
     }
-    const length = frameLength(member)
+    const length = frameLength(member, coords)
     if (member?.kind === 'frame') {
       minLength = Math.min(minLength, length)
       maxLength = Math.max(maxLength, length)
       totalLength += length
       if (length <= 1e-9) zeroLength += 1
     }
-    if (typeof member?.sectionId !== 'number' || !sectionIds.has(member.sectionId)) missingSection += 1
-    if (typeof member?.materialId !== 'number' || !materialIds.has(member.materialId)) missingMaterial += 1
-    for (const point of pointsOfMember(member)) {
-      if (minPoint === null) minPoint = [point[0], point[1], point[2]]
-      else {
-        minPoint[0] = Math.min(minPoint[0], point[0])
-        minPoint[1] = Math.min(minPoint[1], point[1])
-        minPoint[2] = Math.min(minPoint[2], point[2])
-      }
-      if (maxPoint === null) maxPoint = [point[0], point[1], point[2]]
-      else {
-        maxPoint[0] = Math.max(maxPoint[0], point[0])
-        maxPoint[1] = Math.max(maxPoint[1], point[1])
-        maxPoint[2] = Math.max(maxPoint[2], point[2])
-      }
+    // Link 没有截面 / 材料（ADR-0056 D1），不能把它算成"缺引用"。
+    if (member?.kind !== 'link') {
+      if (typeof member?.sectionId !== 'number' || !sectionIds.has(member.sectionId)) missingSection += 1
+      if (typeof member?.materialId !== 'number' || !materialIds.has(member.materialId)) missingMaterial += 1
+    }
+  }
+
+  // 包围盒用 joints（唯一几何来源）而不是构件坐标：孤立 joint 也算文档范围。
+  let minPoint: [number, number, number] | null = null
+  let maxPoint: [number, number, number] | null = null
+  for (const point of coords.values()) {
+    if (minPoint === null) minPoint = [point[0], point[1], point[2]]
+    else {
+      minPoint[0] = Math.min(minPoint[0], point[0])
+      minPoint[1] = Math.min(minPoint[1], point[1])
+      minPoint[2] = Math.min(minPoint[2], point[2])
+    }
+    if (maxPoint === null) maxPoint = [point[0], point[1], point[2]]
+    else {
+      maxPoint[0] = Math.max(maxPoint[0], point[0])
+      maxPoint[1] = Math.max(maxPoint[1], point[1])
+      maxPoint[2] = Math.max(maxPoint[2], point[2])
     }
   }
 
@@ -515,7 +540,7 @@ export function statsDocument(
     },
     anomalies: groupedIssues,
     hint:
-      '这里只有分组计数、范围与异常样例，没有逐对象清单。需要定位对象时用 struct.query_document 或 struct.get_member / struct.list_loads；' +
+      '这里只有分组计数、范围与异常样例，没有逐对象清单。需要定位对象时用 struct.query_document 或 struct.get_member / struct.list_joints / struct.list_loads；' +
       '恢复被截断的异常明细用 struct.validate。',
   }
 }
@@ -524,6 +549,7 @@ export function statsDocument(
 
 export const QUERY_COLLECTIONS = [
   'members',
+  'joints',
   'loads',
   'patterns',
   'cases',
@@ -532,7 +558,7 @@ export const QUERY_COLLECTIONS = [
   'frame-sections',
   'surface-sections',
   'supports',
-  'nodes',
+  'rigid-links',
 ] as const
 export type QueryCollection = (typeof QUERY_COLLECTIONS)[number]
 
@@ -572,8 +598,8 @@ function offsetOf(value: unknown): number {
   return value
 }
 
-/** 扁平化一条荷载：`patternId/patternName/loadIndex` 是定位键。 */
-function flattenLoads(document: ProjectDocument): Record<string, unknown>[] {
+/** 扁平化一条荷载：`patternId/patternName/loadIndex` 是定位键；节点荷载另给 `joint`。 */
+function flattenLoads(document: ProjectDocumentV7): Record<string, unknown>[] {
   const rows: Record<string, unknown>[] = []
   const patterns = asArray(document.patterns)
   for (const pattern of patterns) {
@@ -590,6 +616,7 @@ function flattenLoads(document: ProjectDocument): Record<string, unknown>[] {
         loadIndex: index,
         kind: typeof record['kind'] === 'string' ? record['kind'] : '?',
         ...(typeof record['member'] === 'number' ? { member: record['member'] } : {}),
+        ...(typeof record['joint'] === 'number' ? { joint: record['joint'] } : {}),
         ...(typeof record['direction'] === 'string' ? { direction: record['direction'] } : {}),
         load,
       })
@@ -634,7 +661,7 @@ function compare(left: unknown, right: unknown): number {
  * 不认识 / 参数畸形时退回默认值并继续，不抛异常（工具层要让模型能修参数）。
  */
 export function queryDocument(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   options: QueryDocumentOptions,
 ): QueryDocumentResult {
   const collection = isCollection(options.collection) ? options.collection : 'members'
@@ -648,6 +675,11 @@ export function queryDocument(
   switch (collection) {
     case 'members':
       rows = asArray(document.members).map(memberSummary)
+      break
+    case 'joints':
+      rows = asArray(document.joints)
+        .map(jointSummary)
+        .filter((joint): joint is JointSummary => joint !== undefined)
       break
     case 'loads':
       rows = flattenLoads(document)
@@ -714,14 +746,18 @@ export function queryDocument(
     case 'supports':
       rows = asArray(document.supports).map((support) => ({
         id: typeof support?.id === 'number' ? support.id : 0,
+        joint: support?.joint,
         preset: typeof support?.preset === 'string' ? support.preset : '?',
-        target: support?.target,
+        ...(typeof support?.fixed === 'number' ? { fixed: support.fixed } : {}),
       }))
       break
-    case 'nodes':
-      rows = asArray(document.isolatedNodes).map((point, index) => ({
-        index,
-        point,
+    case 'rigid-links':
+      rows = asArray(document.rigidLinks).map((link) => ({
+        id: typeof link?.id === 'number' ? link.id : 0,
+        ...(typeof link?.name === 'string' ? { name: link.name } : {}),
+        master: link?.master,
+        slave: link?.slave,
+        ...(typeof link?.dofs === 'number' ? { dofs: link.dofs } : {}),
       }))
       break
   }
@@ -743,7 +779,7 @@ export function queryDocument(
     items: slice,
     hint:
       '一页样本，不是全量。继续读下一页用 offset；按特征缩小范围用 where（如 { kind:"frame", sectionId:3 }）；' +
-      '需要全部对象时请让用户提供分组/筛选条件，不要循环拉完整份文档。',
+      'joint 的 id 与坐标用 collection:"joints" 取，不要循环拉完整份文档。',
   }
 }
 
@@ -757,6 +793,18 @@ function safeIssues(analysis: StructToolDeps['analysis']): readonly DocumentIssu
   }
 }
 
+/** 读 v7 文档；宿主没有 v7 出口时给出可操作错误（不退回 v6 投影）。 */
+function documentV7Of(deps: StructToolDeps): ProjectDocumentV7 {
+  const document = deps.analysis.documentV7?.()
+  if (document === undefined) {
+    throw new Error(
+      '当前编排服务没有提供 v7 文档出口（documentV7）：AI 只读工具只消费 v7。' +
+        '请在宿主里实现 documentV7()（StructWorkbench 已内置），不要退回 v6 投影。',
+    )
+  }
+  return document
+}
+
 /** `struct.get_document_sample`：计数 + 前 N 个样本 + 字段特征。 */
 export function getDocumentSampleTool(deps: StructToolDeps): ToolDescriptor {
   return defineTool({
@@ -764,7 +812,7 @@ export function getDocumentSampleTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     execution: 'server',
     description:
-      '看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、构件/样式/工况/组合样本、字段特征、荷载与组合规模。' +
+      '看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、节点 joint / 构件 / 样式 / 工况 / 组合样本、字段特征、荷载与组合规模。' +
       '大文档**先调它**，不要直接 struct.get_document（超过 500 构件 / 1000 荷载会被拒绝）。' +
       '它不返回全量对象，也不返回求解结果。',
     parameters: {
@@ -784,8 +832,8 @@ export function getDocumentSampleTool(deps: StructToolDeps): ToolDescriptor {
           {
             type: 'text',
             text:
-              `文档规模：${sample.counts.members} 构件 / ${sample.counts.loads} 荷载 / ` +
-              `${sample.counts.cases} 工况 / ${sample.counts.combinations} 组合；` +
+              `文档规模：${sample.counts.joints} 个节点 joint / ${sample.counts.members} 构件 / ` +
+              `${sample.counts.loads} 荷载 / ${sample.counts.cases} 工况 / ${sample.counts.combinations} 组合；` +
               `样本每类最多 ${SAMPLE_COUNT_DEFAULT} 个（不是全量）。`,
           },
         ]
@@ -793,7 +841,7 @@ export function getDocumentSampleTool(deps: StructToolDeps): ToolDescriptor {
     },
     execute(args) {
       return sampleDocument(
-        deps.analysis.document(),
+        documentV7Of(deps),
         args.count === undefined ? {} : { count: args.count },
       )
     },
@@ -807,8 +855,9 @@ export function getDocumentStatsTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     execution: 'server',
     description:
-      '按类型统计当前文档：构件 byKind / 长度范围 / 包围盒 / 缺截面材料、荷载 byKind/方向/样式与 q 范围、' +
-      '工况按类型与缺失引用、组合按种类与缺失工况、材料/截面重复名，以及 issues 按 code 聚合的异常。' +
+      '按类型统计当前文档：joint 数 / 构件 byKind（含 link） / 长度范围 / 包围盒 / 缺截面材料、' +
+      '荷载 byKind/方向/样式与 q 范围、工况按类型与缺失引用、组合按种类与缺失工况、材料/截面重复名，' +
+      '以及 issues 按 code 聚合的异常。' +
       '大文档用它看分布与异常样例；逐对象定位用 struct.query_document。只读，不返回求解结果。',
     parameters: {},
     output: {
@@ -819,7 +868,7 @@ export function getDocumentStatsTool(deps: StructToolDeps): ToolDescriptor {
           {
             type: 'text',
             text:
-              `文档统计：${stats.counts.members} 构件 / ${stats.loads.total} 荷载；` +
+              `文档统计：${stats.counts.joints} 个节点 / ${stats.counts.members} 构件 / ${stats.loads.total} 荷载；` +
               `异常 ${stats.issues.errorCount} error / ${stats.issues.warningCount} warning。`,
           },
         ]
@@ -827,7 +876,7 @@ export function getDocumentStatsTool(deps: StructToolDeps): ToolDescriptor {
     },
     execute() {
       const analysis = deps.analysis
-      return statsDocument(analysis.document(), safeIssues(analysis))
+      return statsDocument(documentV7Of(deps), safeIssues(analysis))
     },
   })
 }
@@ -839,8 +888,9 @@ export function queryDocumentTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     execution: 'server',
     description:
-      '按集合筛选/排序/分页读取少量对象：collection = members / loads / patterns / cases / combinations / ' +
-      'materials / frame-sections / surface-sections / supports / nodes。' +
+      '按集合筛选/排序/分页读取少量对象：collection = members / joints / loads / patterns / cases / combinations / ' +
+      'materials / frame-sections / surface-sections / supports / rigid-links。' +
+      'nodes 是 **joints**：返回 {id, coords}，是取 joint id 与坐标的主入口。' +
       'where 按字段相等筛选（如 {kind:"frame"}），nameContains 按名字子串；结果只返回一页（默认 50、上限 200）与总数。' +
       '这是大文档定位对象的主入口，不要用 struct.get_document 读整份。',
     parameters: {
@@ -886,7 +936,7 @@ export function queryDocumentTool(deps: StructToolDeps): ToolDescriptor {
       },
     },
     execute(args) {
-      return queryDocument(deps.analysis.document(), {
+      return queryDocument(documentV7Of(deps), {
         collection: args.collection,
         ...(args.limit === undefined ? {} : { limit: args.limit }),
         ...(args.offset === undefined ? {} : { offset: args.offset }),
