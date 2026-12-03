@@ -120,6 +120,27 @@ export const structMessages = {
     'struct.solid.show': '显示',
     'struct.solid.hidden': '隐藏',
     'struct.view.solidMode.toast': '体块显示：{mode}',
+
+    // ── 局部坐标轴显示（P361）─────────────────────────────────────────
+    // 四个开关各在自己对应对象的「显示」组里；标题是纯名称，勾选态由按钮
+    // 的恒定 1em 勾选槽表达。u 红 / v 绿 / w 蓝与全局 X/Y/Z 同一套颜色，
+    // 但方向按各自对象的局部基。**不写文字标签**，方向说明只进 tooltip。
+    'struct.view.localAxes.node': '显示节点局部轴',
+    'struct.view.localAxes.frame': '显示框架局部轴',
+    'struct.view.localAxes.surface': '显示面局部轴',
+    'struct.view.localAxes.solid': '显示体块局部轴',
+    'struct.view.noun.nodeLocalAxes': '节点局部轴',
+    'struct.view.noun.frameLocalAxes': '框架局部轴',
+    'struct.view.noun.surfaceLocalAxes': '面局部轴',
+    'struct.view.noun.solidLocalAxes': '体块局部轴',
+    'struct.view.localAxes.node.hint':
+      '在节点中心画 u/v/w 三色短线（u 红 / v 绿 / w 蓝）；没有自定义局部轴时按全局 X/Y/Z',
+    'struct.view.localAxes.frame.hint':
+      '在框架中心画 u/v/w 三色短线（u 沿轴 i→j、v 截面横向、w 截面竖向）',
+    'struct.view.localAxes.surface.hint':
+      '在面中心画 u/v/w 三色短线（u 沿 1→2 边、v 面内、w 法向）',
+    'struct.view.localAxes.solid.hint':
+      '在体块中心画 u/v/w 三色短线（u 沿顶点 1→2、v 底面内、w 法向）',
     'struct.view.perspective.done': '已切换到透视视图',
     'struct.view.elevation.done': '已切换到立面视图',
     'struct.view.plan.done': '已切换到平面视图',
@@ -625,6 +646,24 @@ export const structMessages = {
     'struct.solid.show': 'Show', // needs-review
     'struct.solid.hidden': 'Hide', // needs-review
     'struct.view.solidMode.toast': 'Solid display: {mode}', // needs-review
+
+    // P361: local coordinate axes display (u red / v green / w blue).
+    'struct.view.localAxes.node': 'Show node local axes', // needs-review
+    'struct.view.localAxes.frame': 'Show frame local axes', // needs-review
+    'struct.view.localAxes.surface': 'Show surface local axes', // needs-review
+    'struct.view.localAxes.solid': 'Show solid local axes', // needs-review
+    'struct.view.noun.nodeLocalAxes': 'node local axes', // needs-review
+    'struct.view.noun.frameLocalAxes': 'frame local axes', // needs-review
+    'struct.view.noun.surfaceLocalAxes': 'surface local axes', // needs-review
+    'struct.view.noun.solidLocalAxes': 'solid local axes', // needs-review
+    'struct.view.localAxes.node.hint':
+      'Draw u/v/w short lines at each node centre (u red / v green / w blue); with no custom local axes they follow global X/Y/Z', // needs-review
+    'struct.view.localAxes.frame.hint':
+      'Draw u/v/w short lines at each frame centre (u along i→j, v transverse, w vertical)', // needs-review
+    'struct.view.localAxes.surface.hint':
+      'Draw u/v/w short lines at each surface centre (u along edge 1→2, v in-plane, w normal)', // needs-review
+    'struct.view.localAxes.solid.hint':
+      'Draw u/v/w short lines at each solid centre (u along vertices 1→2, v in the base, w normal)', // needs-review
     'struct.view.perspective.done': 'Switched to perspective view', // needs-review
     'struct.view.elevation.done': 'Switched to elevation view', // needs-review
     'struct.view.plan.done': 'Switched to plan view', // needs-review

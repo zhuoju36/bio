@@ -108,6 +108,17 @@ export function createPalette() {
     // P313：荷载箭头改线段后用**顶点色**（按量值着色），整批共享一个材质。
     // 旧的实体箭头材质已移除：荷载层不再建 Mesh，避免大规模模型的 draw call。
     loadArrows: make(new THREE.LineBasicMaterial({ vertexColors: true })),
+    // P361：局部坐标轴短线（一个类别一个批次，顶点色 u 红 / v 绿 / w 蓝）。
+    // 不写深（深度测试关闭）是为了让短轴不被截面挡住；不参与拾取。
+    localAxes: make(
+      new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false,
+      }),
+    ),
     deformed: make(
       new THREE.LineBasicMaterial({
         color: 0xffb454,
