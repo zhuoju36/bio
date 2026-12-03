@@ -220,14 +220,14 @@ test('selectedLoadOf：优先读专门的 loadSelection，回退兼容通用 sel
 
 /* ────────────────────────────── 注册与对话框 ────────────────────────────── */
 
-test('命令注册：3 条（定义页样式/生成组合 + 荷载页删除）的 id / tab / group / order', () => {
+test('命令注册：3 条（荷载页定义组样式/生成组合 + 卸载组删除）的 id / tab / group / order', () => {
   const { api } = createApi()
   const { commands } = createLoadCommands({ api, source: {}, store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
   assert.equal(byId.size, 3)
   const expected = [
-    ['struct.load.style', 'load', 'load-style', 'workbench.group.load-style', 90],
-    ['struct.load.generate-combinations', 'load', 'cases-combos', 'workbench.group.cases-combos', 102],
+    ['struct.load.style', 'load', 'load-definition', 'workbench.group.load-definition', 10],
+    ['struct.load.generate-combinations', 'load', 'load-definition', 'workbench.group.load-definition', 13],
     ['struct.load.remove', 'load', 'unload', 'workbench.group.unload', 50],
   ]
   for (const [id, tab, group, labelKey, order] of expected) {
@@ -326,11 +326,11 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     assert.deepEqual(notifications, [], '装配期间不应有注册失败/连接失败提示')
 
     const all = [...commands.values()]
-    // 打开定义对话框的三类命令：按 id 判定「恰好一条 + 在 define 页 + 分组正确」。
+    // 打开定义对话框的三类命令：按 id 判定「恰好一条 + 在 load 页 + 分组正确」。
     const dialogEntries = [
-      { label: '荷载样式', id: 'struct.load.style', group: 'load-style', order: 90 },
-      { label: '荷载工况', id: 'struct.define.case', group: 'cases-combos', order: 100 },
-      { label: '荷载组合', id: 'struct.define.combination', group: 'cases-combos', order: 101 },
+      { label: '荷载样式', id: 'struct.load.style', group: 'load-definition', order: 10 },
+      { label: '荷载工况', id: 'struct.define.case', group: 'load-definition', order: 11 },
+      { label: '荷载组合', id: 'struct.define.combination', group: 'load-definition', order: 12 },
     ]
     for (const entry of dialogEntries) {
       const hits = all.filter((command) => command.id === entry.id)
@@ -369,12 +369,12 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     )
     for (const command of loadCommands) {
       assert.ok(
-        ['nodal', 'frame', 'surface', 'solid', 'unload', 'load-style', 'cases-combos'].includes(command.group),
-        `荷载页分组只能是节点 / 框架 / 面 / 卸载，实际「${command.group}」（${command.id}）`,
+        ['load-definition', 'nodal', 'frame', 'surface', 'solid', 'unload'].includes(command.group),
+        `荷载页分组只能是定义 / 节点 / 框架 / 面 / 体块 / 卸载，实际「${command.group}」（${command.id}）`,
       )
       assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.' + command.group))
       assert.ok(
-        !['load-definition', 'apply'].includes(command.group),
+        !['load-style', 'cases-combos', 'apply'].includes(command.group),
         `荷载页不应有旧组「${command.group}」（${command.id}）`,
       )
     }
@@ -417,13 +417,17 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     // 旧的单一入口已删除：不能留下"重复/失效按钮"。
     assert.equal(commands.has('struct.load.apply'), false)
 
-    // 荷载页的「工况与组合」组：工况 100 → 组合 101 → 生成组合 102（small）。
+    // 荷载页「定义」组：样式 10 → 工况 11 → 组合 12 → 生成组合 13（small），
+    // 组秩按最小 order 10 计，排在整个荷载页最前。
     const generate = commands.get('struct.load.generate-combinations')
     assert.ok(generate !== undefined)
     assert.equal(generate.tab, 'load')
-    assert.equal(generate.group, 'cases-combos')
-    assert.equal(generate.order, 102)
+    assert.equal(generate.group, 'load-definition')
+    assert.equal(generate.order, 13)
     assert.equal(generate.size, 'small')
+    assert.equal(commands.get('struct.load.style')?.group, 'load-definition')
+    assert.equal(commands.get('struct.define.case')?.group, 'load-definition')
+    assert.equal(commands.get('struct.define.combination')?.group, 'load-definition')
   } finally {
     dispose()
   }

@@ -81,6 +81,51 @@ const MATERIAL_DIALOG_SIZE = { size: 'wide', height: 800 }
 // 截面窗口比材料高：参数行 + 形状预览 + 特性预览要同屏，预览区不遮参数行。
 const SECTION_DIALOG_SIZE = { size: 'xwide', height: 820 }
 
+/**
+ * 截面定义窗口的**表单两栏**样式。
+ *
+ * 为什么单独注入而不写进 `load-editor-dialog.js` 的 DIALOG_FORM_STYLES：
+ * 两栏只服务定义窗口（材料窗口仍是单栏），并且另一个并行分支正在改
+ * `load-editor-dialog.js`；把布局留在本文件可以把冲突面收敛到零。
+ *
+ * `flex-wrap` 而不是宽度媒体查询：对话框本身是固定 900 档，用户把浏览器缩到
+ * 700 时媒体查询仍可能认为"够宽"，而 flex 是按**实际可用宽度**换行。主栏
+ * 最小 320px、副栏最小 240px；装不下时副栏落到下方，主栏永远占满整行，
+ * 不会把输入框挤出对话框。纵向滚动由 `.defs-form-pane` 已有的 overflow:auto
+ * 负责，所以两栏都只设 `min-width: 0`，不设固定高度。
+ */
+const DEFINITIONS_LAYOUT_STYLES_ID = 'bio-workbench.definitions-layout'
+const DEFINITIONS_LAYOUT_STYLES = `
+.defs-form-columns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--bio-space-2) var(--bio-space-3);
+  min-width: 0;
+}
+.defs-form-main,
+.defs-form-aside {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+}
+.defs-form-main { flex: 1 1 320px; }
+.defs-form-aside { flex: 1 1 240px; max-width: 320px; }
+`
+
+/** 懒注入两栏样式；旧宿主没有 `injectStylesOnce` 时只失去布局，行为不变。 */
+function ensureDefinitionsLayoutStyles(api, doc) {
+  if (doc === null || doc === undefined) return
+  const inject = api?.injectStylesOnce
+  if (typeof inject !== 'function') return
+  try {
+    inject(DEFINITIONS_LAYOUT_STYLES_ID, DEFINITIONS_LAYOUT_STYLES, { doc })
+  } catch (error) {
+    console.warn('[bio-workbench-client] definitions layout style injection failed', error)
+  }
+}
+
 /* ─────────────────────── 截面形状预览（SVG） ─────────────────────── */
 
 /** SVG 命名空间：`doc.createElement('svg')` 在 HTML 文档里不是 SVG，必须用 NS。 */
@@ -1017,6 +1062,7 @@ export function openSectionDialog(api, options = {}) {
   })
   const kit = frame.kit
   const doc = frame.doc
+  ensureDefinitionsLayoutStyles(api, doc)
 
   /* ── 字段 ─────────────────────────────────────────────── */
 
@@ -1089,17 +1135,25 @@ export function openSectionDialog(api, options = {}) {
   const previewCard = kit.card({ title: '特性', className: 'defs-group' })
   previewCard.body.append(outlineBox, previewBox)
 
-  frame.formPane.append(
+  // 左栏 = 尺寸 / 参数等主要输入；右栏 = 「特性」预览卡（面截面时是厚度预览）。
+  // DOM 顺序即 Tab 顺序：先填名字与参数（形状 → 参数行），再从库导入；
+  // 预览卡没有可聚焦控件，放右栏不会把焦点拉走。
+  const formColumns = kit.element('div', 'defs-form-columns')
+  const formMain = kit.element('div', 'defs-form-main')
+  const formAside = kit.element('div', 'defs-form-aside')
+  formAside.append(previewCard.element)
+  formMain.append(
     nameField.element,
     shapeField.element,
     materialNote,
     paramsCard.element,
     surfaceThicknessCard.element,
-    previewCard.element,
     importButton.element,
     importArea,
     usageText,
   )
+  formColumns.append(formMain, formAside)
+  frame.formPane.append(formColumns)
 
   /** 参数输入框：`key → 控件句柄`（红框定位 & 读值）。 */
   let paramInputs = new Map()

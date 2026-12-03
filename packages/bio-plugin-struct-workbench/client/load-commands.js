@@ -1,16 +1,17 @@
 /**
- * 荷载相关命令：**定义页**的「荷载样式…」「生成组合」，以及**荷载页**的删除。
+ * 荷载相关命令：荷载页「定义」组的「荷载样式…」「生成组合」，以及「卸载」组的删除。
  *
  * | id | tab | 行为 |
  * |---|---|---|
- * | `struct.load.style` | define | 打开「荷载样式」对话框（旧右栏荷载面板移除后，这里是唯一定义入口） |
- * | `struct.load.generate-combinations` | define | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
+ * | `struct.load.style` | load | 打开「荷载样式」对话框（旧右栏荷载面板移除后，这里是唯一定义入口） |
+ * | `struct.load.generate-combinations` | load | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
  * | `struct.load.remove` | load | 删除**选中的**那条荷载（独立「卸载」组）；没有选中就提示去哪选 |
  *
  * 工况/组合的「定义」入口只有 `index.js` 的 `struct.define.case` /
  * `struct.define.combination` 两条；这里曾注册过 `struct.load.case` /
- * `struct.load.combination`，与定义页重复，已删除（定义页每个对话框恰好一个
- * 入口）。荷载页现在只剩施加/卸载，不再有"打开定义对话框"的命令。
+ * `struct.load.combination`，与定义页重复，已删除（每个对话框恰好一个入口）。
+ * 它们的 group / order 与本文件的两条共用 `load-definition`（组名「定义」），
+ * 组秩按组内最小 order（10）计，因此排在整个荷载页最前。
  *
  * ## 为什么荷载样式留在这个文件（而不是挪去 index.js）
  *
@@ -461,9 +462,11 @@ export function createLoadCommands({
       id: 'struct.load.style',
       title: () => t('workbench.load.style'),
       tab: 'load',
-      group: 'load-style',
-      groupLabel: () => t('workbench.group.load-style'),
-      order: 90,
+      // 与 `struct.define.case` / `struct.define.combination` 同组（index.js 注册）：
+      // 用户找"定义"时不该在荷载页的三个组里分头找。组秩按本组最小 order 计。
+      group: 'load-definition',
+      groupLabel: () => t('workbench.group.load-definition'),
+      order: 10,
       icon: ICONS.load,
       run() {
         openEditor(dialogFns.openPatternDialog)
@@ -473,9 +476,10 @@ export function createLoadCommands({
       id: 'struct.load.generate-combinations',
       title: () => t('workbench.load.generate'),
       tab: 'load',
-      group: 'cases-combos',
-      groupLabel: () => t('workbench.group.cases-combos'),
-      order: 102,
+      // 生成组合也是"定义组合"的一种入口，放在同一「定义」组末尾。
+      group: 'load-definition',
+      groupLabel: () => t('workbench.group.load-definition'),
+      order: 13,
       size: 'small',
       icon: ICONS.settings,
       run() {

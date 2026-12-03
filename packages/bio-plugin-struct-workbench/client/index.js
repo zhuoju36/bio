@@ -382,8 +382,8 @@ function registerDefinitionCommands(api, source, disposers) {
  *
  * 这是工况/组合**唯一的定义入口**：`load-commands.js` 曾注册的
  * `struct.load.case` / `struct.load.combination`（荷载页）已删除，避免同一
- * 对话框在两页各有一个入口。定义页的「荷载样式…」「生成组合」由
- * `registerLoadCommands`（`load-commands.js`）注册，同页不同组。
+ * 对话框在荷载页各有一个入口。荷载页的「荷载样式…」「生成组合」由
+ * `registerLoadCommands`（`load-commands.js`）注册，同属「定义」组。
  *
  * 与材料 / 截面命令同构：数据源能力检查 → 禁用 + 可操作原因；打开失败只提示，
  * 不影响其它命令装配。id 用 `struct.define.*` 命名空间，骨架里没有同名占位
@@ -409,9 +409,11 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       id: 'struct.define.case',
       title: definitionTitle('workbench.define.case', 'loadCases'),
       tab: 'load',
-      group: 'cases-combos',
-      groupLabel: () => t('workbench.group.cases-combos'),
-      order: 100,
+      // 与荷载样式 / 生成组合共用「定义」组（load-commands.js 注册那两条），
+      // 组秩 10 < 施加组 20，因此「定义」排在荷载页最前。
+      group: 'load-definition',
+      groupLabel: () => t('workbench.group.load-definition'),
+      order: 11,
       icon,
       enabled: canEditCase,
       disabledReason: () =>
@@ -443,9 +445,9 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       id: 'struct.define.combination',
       title: definitionTitle('workbench.define.combination', 'loadCombinations'),
       tab: 'load',
-      group: 'cases-combos',
-      groupLabel: () => t('workbench.group.cases-combos'),
-      order: 101,
+      group: 'load-definition',
+      groupLabel: () => t('workbench.group.load-definition'),
+      order: 12,
       icon,
       enabled: canEditCombination,
       disabledReason: () =>

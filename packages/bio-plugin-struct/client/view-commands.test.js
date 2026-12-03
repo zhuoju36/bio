@@ -812,8 +812,9 @@ test('局部轴（P361）：四个开关独立、勾选态现读 store、回执�
     const command = byId(commands, id)
     assert.equal(command.group, 'view')
     assert.equal(checkedOf(command), false, `${id} 默认关`)
-    assert.match(titleOf(command), /显示.*局部轴/)
-    assert.ok(String(command.hint).includes('u/v/w'), `${id} 的 tooltip 写明 u/v/w`)
+    // P361 后续：标题统一为「局部轴」，对象由页签说明；tooltip 仍写 u/v/w 方向。
+    assert.equal(titleOf(command), '局部轴')
+    assert.ok(String(command.hint).includes('在 u/v/w 方向显示'), `${id} 的 tooltip 写明 u/v/w 方向`)
     assert.equal(command.run(), `已显示${noun}`)
     assert.equal(store[field], true, `${id} 打开自己的字段`)
     assert.equal(checkedOf(command), true, '勾选态现读 store')
