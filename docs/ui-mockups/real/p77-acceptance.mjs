@@ -146,20 +146,25 @@ function activePanelSelector() {
 try {
   await waitReady()
 
-  /* ── 1. 左栏：没有 ⚙，只剩收起按钮 ─────────────────────────── */
+  /* ── 1. 左栏：没有 ⚙ 设置入口（设置已迁到「文件 → 系统」）─────────── */
   const leftRail = await page.evaluate(() => {
-    const rail = document.querySelector('.bio-slot-left .bio-rail-actions')
-    const buttons = [...(rail?.querySelectorAll('.bio-icon-button') ?? [])]
+    const left = document.querySelector('.bio-slot-left')
+    const buttons = [...(left?.querySelectorAll('button') ?? [])]
+    const activityTabs = [...(left?.querySelectorAll('.bio-left-tab') ?? [])].map((tab) => ({
+      title: tab.title,
+      text: tab.textContent?.trim() ?? '',
+    }))
     return {
-      count: buttons.length,
-      texts: buttons.map((button) => button.textContent),
-      titles: buttons.map((button) => button.title),
       hasSettingsTitle: buttons.some((button) => /设置|Settings/.test(button.title)),
+      activityTabs,
     }
   })
-  expect(leftRail.count === 1, '左栏顶行只有 1 个图标按钮（收起）', JSON.stringify(leftRail.texts))
-  expect(leftRail.texts[0] === '−', '左栏那个按钮是「−」收起')
   expect(leftRail.hasSettingsTitle === false, '左栏没有 ⚙ 设置按钮')
+  expect(
+    leftRail.activityTabs.length <= 1 && leftRail.activityTabs.every((tab) => /模型树/.test(tab.title)),
+    '左栏活动栏只有模型树（不再有设置等多余入口）',
+    JSON.stringify(leftRail.activityTabs),
+  )
 
   /* ── 2. 文件页：新建在前、系统组最后 ───────────────────────── */
   await openTab('file')
@@ -254,6 +259,13 @@ try {
   /* ── 5. 创建成功：左栏出现并自动打开；磁盘文件合法 v5 ───────── */
   await page.waitForSelector('.bio-file-new-name', { state: 'detached', timeout: 15000 })
   await page.waitForTimeout(2500)
+  // P361 起工作区选择器挂在**右栏「工作区」面板**（不再固定在左栏顶行）；
+  // 先切到该面板再读 select。
+  const workspaceTab = page.locator('.bio-slot-right .bio-tab', { hasText: '工作区' }).first()
+  if ((await workspaceTab.count()) > 0) {
+    await workspaceTab.click()
+    await page.waitForTimeout(400)
+  }
   const workspaceState = await page.evaluate((name) => {
     const select = document.querySelector('.bio-workspace-select')
     const options = [...(select?.querySelectorAll('option') ?? [])].map((option) => ({
@@ -279,7 +291,9 @@ try {
   )
 
   const createdDocument = JSON.parse(readFileSync(PROJECT_FILE, 'utf8'))
-  expect(createdDocument.formatVersion === 5, '磁盘 project.json 是 formatVersion 5')
+  // 当前分支磁盘仍是过渡 v6（内部真相 v7，写盘经 legacy-view 投影）：
+  // 磁盘格式切 v7 是后续任务；这里断言真实的落盘版本，不提前写死未来口径。
+  expect(createdDocument.formatVersion === 6, '磁盘 project.json 是 formatVersion 6')
   expect(createdDocument.name === PROJECT_NAME, '磁盘文档 name 是项目名')
   expect(Array.isArray(createdDocument.members) && createdDocument.members.length === 0, '新项目是空模型')
   expect(
@@ -287,39 +301,37 @@ try {
     '新项目带默认材料 C30',
   )
   expect(
-    createdDocument.sections?.some(
+    createdDocument.frameSections?.some(
       (section) => section.shape === 'rect' && section.params?.b === 0.4 && section.params?.h === 0.4,
     ) === true,
-    '新项目带默认截面 400×400',
+    '新项目带默认框架截面 400×400（v7 起分为 frameSections / surfaceSections）',
   )
   const createdGuid = createdDocument.guid
   await page.screenshot({ path: join(HERE, 'p77-03-workspace-created.png') })
 
   /* ── 6. 改变模型（轴网生成）→ 保存写回项目 ─────────────────── */
-  await openTab('model')
+  await openTab('frames')
   // 首屏自动求解后模型会被锁：结构软件语义是"锁定保护算过的结果"。
   // 要改模型必须先解锁（有结果时会先确认并清结果）。
   const lockButton = page.locator('[data-command="struct.model.toggle-lock"]')
-  const lockTitle = await lockButton.getAttribute('title')
-  if (lockTitle === '解锁模型') {
+  // P336 起锁状态看 title 里的「模型已锁定」，按钮文字是「解锁」/「锁定」。
+  const lockedByTitle = async () =>
+    ((await lockButton.getAttribute('title')) ?? '').includes('模型已锁定')
+  if (await lockedByTitle()) {
     await lockButton.click()
     await page.waitForTimeout(600)
-    if ((await page.locator('.bio-unlock-confirm').count()) > 0) {
-      await page.locator('.bio-unlock-confirm').click()
-    }
+    const confirm = page.locator('.bio-unlock-confirm')
+    if ((await confirm.count()) > 0) await confirm.click()
     await page.waitForFunction(
-      () => {
-        const button = document.querySelector('[data-command="struct.model.toggle-lock"]')
-        return button !== null && button.getAttribute('title') === '锁定模型'
-      },
+      () =>
+        !(document
+          .querySelector('[data-command="struct.model.toggle-lock"]')
+          ?.getAttribute('title') ?? '').includes('模型已锁定'),
       undefined,
       { timeout: 15000 },
     )
   }
-  expect(
-    (await lockButton.getAttribute('title')) === '锁定模型',
-    '生成前模型处于可编辑（已解锁）状态',
-  )
+  expect(!(await lockedByTitle()), '生成前模型处于可编辑（已解锁）状态')
 
   // 真正用「构件」工具画一根：两次点击 + 参数对话框（P54 的真实路径）。
   // 点画写请求走 `/api/struct/members`，与工作台数据源代理无关。
@@ -421,12 +433,13 @@ try {
   await page.locator('.bio-file-new-cancel').click()
   await page.waitForSelector('.bio-file-new-name', { state: 'detached', timeout: 5000 })
 
-  /* ── 8. F9/F10/F11 与切选项卡 ──────────────────────────────── */
+  /* ── 8. 状态栏 左栏/底栏/右栏 开关与切选项卡 ──────────────── */
   const hiddenOf = (selector) =>
     page.evaluate(
       (target) => document.querySelector(target)?.classList.contains('is-hidden') === true,
       selector,
     )
+  // 当前契约：F9/F10/F11 **不再**折叠三栏（只保留状态栏开关，见 shell.test.ts）。
   for (const [key, selector, label] of [
     ['F9', '.bio-slot-left', '左栏'],
     ['F10', '.bio-slot-bottom', '底栏'],
@@ -435,12 +448,39 @@ try {
     const before = await hiddenOf(selector)
     await page.keyboard.press(key)
     await page.waitForTimeout(250)
-    const after = await hiddenOf(selector)
-    expect(before !== after, `${key} 切换${label}折叠状态`, `${String(before)} → ${String(after)}`)
-    await page.keyboard.press(key)
-    await page.waitForTimeout(250)
-    const restored = await hiddenOf(selector)
-    expect(restored === before, `${label}再按 ${key} 恢复`, `${String(after)} → ${String(restored)}`)
+    expect(
+      (await hiddenOf(selector)) === before,
+      `${key} 不再切换${label}折叠（快捷键已移到状态栏开关）`,
+    )
+  }
+  // 状态栏开关：先断言按钮自身的 is-active 翻转（这是开关的契约）；
+  // 左/右栏再断言槽位的 is-hidden 同步。底栏在 P361 布局里被底部 dock 取代，
+  // 槽位保持隐藏是**设计**（`replacedByDock`），不能拿它判开关失效。
+  for (const [label, selector] of [
+    ['左栏', '.bio-slot-left'],
+    ['底栏', '.bio-slot-bottom'],
+    ['右栏', '.bio-slot-right'],
+  ]) {
+    const toggle = page.locator('.bio-status-toggle', { hasText: label }).first()
+    const activeOf = async () =>
+      ((await toggle.getAttribute('class')) ?? '').split(/\s+/).includes('is-active')
+    const beforeActive = await activeOf()
+    const beforeHidden = await hiddenOf(selector)
+    await toggle.click()
+    await page.waitForTimeout(300)
+    expect(beforeActive !== (await activeOf()), `状态栏「${label}」开关状态翻转`)
+    if (label !== '底栏') {
+      expect(
+        beforeHidden !== (await hiddenOf(selector)),
+        `状态栏「${label}」同步槽位可见性`,
+      )
+    }
+    await toggle.click()
+    await page.waitForTimeout(300)
+    expect((await activeOf()) === beforeActive, `再点「${label}」恢复开关状态`)
+    if (label !== '底栏') {
+      expect((await hiddenOf(selector)) === beforeHidden, `再点「${label}」恢复槽位可见性`)
+    }
   }
 
   const ribbonHeightBefore = await page.evaluate(

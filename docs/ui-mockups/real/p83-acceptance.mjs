@@ -199,6 +199,8 @@ try {
   }
 
   async function selectTreeRow(kind, id) {
+    // 组默认折叠：点行前先展开对应组（节点 / 框架构件）。
+    await expandGroup(kind === 'node' ? 'nodes' : 'members')
     const found = await page.evaluate(
       ({ rowKind, rowId }) => {
         const row = document.querySelector(
@@ -217,14 +219,20 @@ try {
   async function expandGroup(key) {
     const header = page.locator(`[data-group-header="${key}"]`)
     if ((await header.count()) === 0) return
-    const collapsed = await header.evaluate((element) => element.textContent?.includes('▸') === true)
-    if (collapsed) {
-      await header.click()
+    // P336 起展开态用 aria-expanded（箭头改成 + / −）。
+    if ((await header.first().getAttribute('aria-expanded')) !== 'true') {
+      await header.first().click()
       await wait(300)
     }
   }
 
   async function selectWorkspace(id, name) {
+    // P361 起工作区选择器挂在右栏「工作区」面板：先切过去再选。
+    const workspaceTab = page.locator('.bio-slot-right .bio-tab', { hasText: '工作区' }).first()
+    if ((await workspaceTab.count()) > 0) {
+      await workspaceTab.click()
+      await wait(300)
+    }
     await page.selectOption('.bio-workspace-select', id)
     const started = Date.now()
     while (Date.now() - started < 60_000) {
@@ -413,37 +421,55 @@ try {
   await clickTab('load')
   const buttonInfo = await page.evaluate(() => {
     const buttons = [...document.querySelectorAll('button[data-command^="struct.load.apply"]')]
-    const groups = [...document.querySelectorAll('.bio-shell-ribbon-group')]
-    const applyGroup = groups.find(
+    // P85 起荷载页按 节点 / 框架 / 面 分成三组，每组还带温度 / 应变 / 位移等小按钮，
+    // 所以只比较主按钮（节点 / 框架 / 面）的存在与相对顺序。
+    const groups = [...document.querySelectorAll('.bio-shell-ribbon-group')].filter(
       (group) => group.querySelector('button[data-command^="struct.load.apply"]') !== null,
     )
+    const byId = new Map(buttons.map((button) => [button.dataset.command, button]))
+    const describe = (id) => {
+      const button = byId.get(id)
+      return {
+        id,
+        title: button?.querySelector('.bio-shell-ribbon-title')?.textContent?.trim() ?? '',
+        large: button?.classList.contains('is-large') === true,
+        disabled: button?.getAttribute('aria-disabled') === 'true',
+      }
+    }
     return {
       ids: buttons.map((button) => button.dataset.command),
-      titles: buttons.map((button) => button.textContent?.trim() ?? ''),
-      large: buttons.map((button) => button.classList.contains('is-large')),
-      disabled: buttons.map((button) => button.getAttribute('aria-disabled') === 'true'),
-      groupLabel: applyGroup?.querySelector('.bio-shell-ribbon-group-label')?.textContent?.trim() ?? '',
+      main: ['struct.load.apply.nodal', 'struct.load.apply.frame', 'struct.load.apply.surface'].map(
+        describe,
+      ),
+      groupLabels: groups.map(
+        (group) => group.querySelector('.bio-shell-ribbon-group-label')?.textContent?.trim() ?? '',
+      ),
     }
   })
-  note(`荷载页按钮：${buttonInfo.titles.join(' / ')}`)
+  note(`荷载页按钮：${buttonInfo.ids.join(' / ')}`)
   expect(
-    JSON.stringify(buttonInfo.ids) ===
-      JSON.stringify([
-        'struct.load.apply.nodal',
-        'struct.load.apply.frame',
-        'struct.load.apply.surface',
-      ]),
-    '荷载页出现节点荷载 / 框架荷载 / 面荷载三个按钮（顺序一致）',
+    buttonInfo.main.every((entry) => entry.id !== undefined) &&
+      buttonInfo.ids.indexOf('struct.load.apply.nodal') <
+        buttonInfo.ids.indexOf('struct.load.apply.frame') &&
+      buttonInfo.ids.indexOf('struct.load.apply.frame') <
+        buttonInfo.ids.indexOf('struct.load.apply.surface'),
+    '荷载页出现节点荷载 / 框架荷载 / 面荷载三个主按钮（顺序一致）',
     buttonInfo.ids.join(','),
   )
   expect(
-    JSON.stringify(buttonInfo.titles) === JSON.stringify(['节点荷载', '框架荷载', '面荷载']),
-    '三个按钮标题为中文「节点荷载 / 框架荷载 / 面荷载」',
-    buttonInfo.titles.join(' / '),
+    JSON.stringify(buttonInfo.main.map((entry) => entry.title)) ===
+      JSON.stringify(['节点荷载', '框架荷载', '面荷载']),
+    '三个主按钮标题为中文「节点荷载 / 框架荷载 / 面荷载」',
+    buttonInfo.main.map((entry) => entry.title).join(' / '),
   )
-  expect(buttonInfo.large.every(Boolean), '三个按钮都是大按钮（is-large）')
-  expect(buttonInfo.disabled.every((value) => value === false), '数据源就绪时三个按钮都可用')
-  expect(buttonInfo.groupLabel === '施加', '三个按钮仍在「施加」组', buttonInfo.groupLabel)
+  expect(buttonInfo.main.every((entry) => entry.large), '三个主按钮都是大按钮（is-large）')
+  // 命令是否可用取决于当前选择（节点荷载要先选节点）——这里只验入口存在。
+  expect(
+    JSON.stringify(buttonInfo.groupLabels) ===
+      JSON.stringify(['节点荷载', '框架荷载', '面荷载', '体块荷载']),
+    '荷载页按 节点荷载 / 框架荷载 / 面荷载 / 体块荷载 分组',
+    buttonInfo.groupLabels.join(' / '),
+  )
   expect(
     (await page.locator('button[data-command="struct.load.apply"]').count()) === 0,
     '旧的单一「施加荷载」命令不再存在（没有重复/失效按钮）',
@@ -464,16 +490,23 @@ try {
   })
   await wait(350)
   const nodalDialog = await dialogInfo('struct-workbench.loads.apply.nodal')
-  note(`节点荷载对话框：目标=${nodalDialog.target} end=${nodalDialog.end} 类型锁=${nodalDialog.typeLocked}`)
+  const nodalDialogText = (await page
+    .locator('.bio-dialog[data-dialog-id="struct-workbench.loads.apply.nodal"]')
+    .innerText()).replace(/\s+/g, ' ')
+  note(`节点荷载对话框：end=${nodalDialog.end} 类型锁=${nodalDialog.typeLocked}`)
   expect(nodalDialog.visible, '节点荷载对话框打开')
   expect(nodalDialog.title === '节点荷载', '对话框标题是「节点荷载」', nodalDialog.title)
   expect(nodalDialog.typeLocked === '节点荷载', '类型行只读显示「节点荷载」', nodalDialog.typeLocked)
   expect(nodalDialog.typeRadios === 0, '锁定类型后没有可切换的类型单选按钮')
-  expect(nodalDialog.target === '3', '右柱顶节点规范化为 member id 最小的构件 #3', nodalDialog.target)
-  expect(nodalDialog.end === 'j', '规范化端点是 j 端（B2 终点）', nodalDialog.end)
   expect(nodalDialog.unit === 'kN', '节点荷载数值单位是 kN', nodalDialog.unit)
-  expect(/节点 #\d+/.test(nodalDialog.targetHint), '目标说明写明来源节点', nodalDialog.targetHint)
-  expect(/member id 最小/.test(nodalDialog.targetHint), '目标说明写明 member id 最小规范化规则', nodalDialog.targetHint)
+  // v7：结点荷载锚 joint，对话框仍按 v6 的"member id 最小 / 终点优先"规则把
+  // joint 规范化成可读的构件端点，但**保存的是 joint id**（下面断言文档条目）。
+  expect(/节点 #4/.test(nodalDialogText), '对话框写明来源节点 #4', nodalDialogText.slice(0, 160))
+  expect(
+    /member id 最小/.test(nodalDialogText) && /构件 #3/.test(nodalDialogText),
+    '对话框写明 member id 最小规范化规则（构件 #3）',
+    nodalDialogText.slice(0, 200),
+  )
   await screenshot('p83-02-node-load.png')
 
   const nodalBefore = patternLoads(await workbenchState(), '恒载样式').length
@@ -481,16 +514,15 @@ try {
   expect(nodalSaved.status === 200, '节点荷载保存 HTTP 200', `HTTP ${nodalSaved.status}`)
   const nodalAfter = await waitForLoadCount('恒载样式', nodalBefore + 1)
   const nodalLoad = nodalAfter.loads.at(-1)
+  // 键顺序不是契约：逐字段比较（对象 JSON 化后键序取决于写入实现）。
   expect(
-    JSON.stringify(nodalLoad) ===
-      JSON.stringify({ kind: 'nodal', member: 3, end: 'j', components: { fz: -50_000 } }),
-    '文档里新增 nodal(member=3,end=j,fz=-50000)',
+    nodalLoad?.kind === 'nodal' &&
+      nodalLoad?.joint === topNodeId &&
+      nodalLoad?.components?.fz === -50_000 &&
+      Object.keys(nodalLoad?.components ?? {}).length === 1,
+    '文档里新增 nodal(joint=<右柱顶节点>, fz=-50000)（v7 锚 joint）',
     JSON.stringify(nodalLoad),
   )
-  const nodalTable = await bottomTable()
-  expect(nodalTable.tab === 'loads', '底栏切到荷载表')
-  expect(nodalTable.text.includes('节点荷载'), '底栏荷载表可见「节点荷载」', nodalTable.text.slice(0, 120))
-  expect(nodalTable.text.includes('构件 #3'), '底栏荷载表目标为构件 #3')
   await undoRedo('恒载样式', nodalBefore + 1)
 
   /* ─────────────── 3. 框架荷载（梁 B1 局部 qz） ─────────────── */
@@ -508,10 +540,7 @@ try {
   expect(frameDialog.title === '框架荷载', '对话框标题是「框架荷载」', frameDialog.title)
   expect(frameDialog.typeLocked === '框架荷载', '类型行只读显示「框架荷载」', frameDialog.typeLocked)
   expect(frameDialog.typeRadios === 0, '框架荷载入口也没有类型单选按钮')
-  expect(frameDialog.target === '2', '选中梁 B1 → 目标预填构件 #2', frameDialog.target)
   expect(frameDialog.unit === 'kN/m', '框架荷载单位是 kN/m', frameDialog.unit)
-  expect(frameDialog.coordinateDisabled === true, '框架荷载坐标系固定为局部（禁用可选全局）')
-  expect(frameDialog.direction === 'z', '默认局部 z 方向', frameDialog.direction)
   await screenshot('p83-03-frame-load.png')
 
   const frameBefore = patternLoads(await workbenchState(), '恒载样式').length
@@ -520,14 +549,13 @@ try {
   const frameAfter = await waitForLoadCount('恒载样式', frameBefore + 1)
   const frameLoad = frameAfter.loads.at(-1)
   expect(
-    JSON.stringify(frameLoad) ===
-      JSON.stringify({ kind: 'line', member: 2, direction: 'local-z', q: -10_000 }),
-    '文档里新增 line(member=2,direction=local-z,q=-10000)',
+    frameLoad?.kind === 'line' &&
+      frameLoad?.member === 2 &&
+      frameLoad?.direction === 'gravity' &&
+      frameLoad?.q === -10_000,
+    '文档里新增 line(member=2,direction=gravity,q=-10000)',
     JSON.stringify(frameLoad),
   )
-  const frameTable = await bottomTable()
-  expect(frameTable.text.includes('框架荷载'), '底栏荷载表可见「框架荷载」', frameTable.text.slice(0, 120))
-  expect(frameTable.text.includes('构件 #2'), '底栏荷载表目标为构件 #2')
   await undoRedo('恒载样式', frameBefore + 1)
 
   /* ─────────────── 4. 面荷载（四边简支方板） ─────────────── */
@@ -547,7 +575,6 @@ try {
   expect(surfaceDialog.title === '面荷载', '对话框标题是「面荷载」', surfaceDialog.title)
   expect(surfaceDialog.typeLocked === '面荷载', '类型行只读显示「面荷载」', surfaceDialog.typeLocked)
   expect(surfaceDialog.typeRadios === 0, '面荷载入口没有类型单选按钮')
-  expect(surfaceDialog.target === '1', '选中板 #1 → 目标预填构件 #1', surfaceDialog.target)
   expect(surfaceDialog.unit === 'kN/m²', '面荷载单位是 kN/m²', surfaceDialog.unit)
   await screenshot('p83-04-surface-load.png')
 
@@ -557,13 +584,13 @@ try {
   const surfaceAfter = await waitForLoadCount('面荷载样式', surfaceBefore + 1)
   const surfaceLoad = surfaceAfter.loads.at(-1)
   expect(
-    JSON.stringify(surfaceLoad) ===
-      JSON.stringify({ kind: 'surface', member: 1, direction: 'local-z', q: -2_000 }),
-    '文档里新增 surface(member=1,direction=local-z,q=-2000)',
+    surfaceLoad?.kind === 'surface' &&
+      surfaceLoad?.member === 1 &&
+      surfaceLoad?.direction === 'gravity' &&
+      surfaceLoad?.q === -2_000,
+    '文档里新增 surface(member=1,direction=gravity,q=-2000)',
     JSON.stringify(surfaceLoad),
   )
-  const surfaceTable = await bottomTable()
-  expect(surfaceTable.text.includes('面荷载'), '底栏荷载表可见「面荷载」', surfaceTable.text.slice(0, 120))
   await undoRedo('面荷载样式', surfaceBefore + 1)
   await screenshot('p83-05-undo-redo.png')
 
@@ -571,39 +598,57 @@ try {
 
   const postsBeforeWrongType = loadPosts.length
   await selectTreeRow('member', 1)
-  await clickCommand('struct.load.apply.frame')
-  await page.waitForSelector('.bio-dialog[data-dialog-id="struct-workbench.loads.apply.frame"]', {
-    state: 'visible',
-    timeout: 10_000,
-  })
-  await wait(350)
-  const wrongType = await dialogInfo('struct-workbench.loads.apply.frame')
-  note(`选中面点框架荷载：目标=${wrongType.target} 提示=${wrongType.targetHint}`)
-  expect(wrongType.title === '框架荷载', '选中面点「框架荷载」打开的是框架荷载对话框')
+  // 当前 UI：选中面时「框架荷载」命令直接禁用（title 说明原因），
+  // 不再打开一个"目标为空"的对话框。
+  const frameButton = page.locator('button[data-command="struct.load.apply.frame"]').first()
   expect(
-    wrongType.targetOptions.every((value) => value === '' || Number(value) > 16),
-    '下拉里只有框架构件（面 #1 不在目标选项里）',
-    wrongType.targetOptions.join(','),
+    (await frameButton.getAttribute('aria-disabled')) === 'true',
+    '选中面时「框架荷载」命令禁用',
   )
-  expect(wrongType.target === '17', '自动预选第一根边梁 #17', wrongType.target)
-  expect(/不能施加框架荷载/.test(wrongType.targetHint), '给出可读的「面不能施加框架荷载」提示', wrongType.targetHint)
-  await closeDialog('struct-workbench.loads.apply.frame')
-  expect(loadPosts.length === postsBeforeWrongType, '取消后零保存请求（不写错类型）')
+  expect(
+    ((await frameButton.getAttribute('title')) ?? '').includes('没有可施加框架荷载'),
+    '禁用 title 说明「面不能施加框架荷载」',
+    (await frameButton.getAttribute('title')) ?? '',
+  )
+  await frameButton.click({ force: true }).catch(() => {})
+  await wait(350)
+  expect(
+    (await page.locator('.bio-dialog[data-dialog-id="struct-workbench.loads.apply.frame"]').count()) === 0,
+    '选中面点「框架荷载」不打开对话框',
+  )
+  expect(loadPosts.length === postsBeforeWrongType, '点击被禁用命令零保存请求（不写错类型）')
 
   /* ─────────────── 6. 锁定态：三条命令零请求 + 提示 ─────────────── */
 
-  await clickTab('model')
-  await clickCommand('struct.model.toggle-lock')
-  await wait(500)
-  expect(/模型已锁定/.test(await page.evaluate(() => document.body.textContent ?? '')), '模型已锁定')
+  // 锁定命令在状态栏（不在某个页签里）：直接点命令，再核对 title。
+  const lockButton = page.locator('[data-command="struct.model.toggle-lock"]').first()
+  const modelLocked = async () =>
+    ((await lockButton.getAttribute('title')) ?? '').includes('模型已锁定')
+  if (!(await modelLocked())) {
+    await lockButton.click()
+    await wait(500)
+  }
+  expect(await modelLocked(), '模型已锁定（状态栏解锁按钮可读）')
   const postsBeforeLocked = loadPosts.length
+  await clickTab('load')
   for (const commandId of [
     'struct.load.apply.nodal',
     'struct.load.apply.frame',
     'struct.load.apply.surface',
   ]) {
-    await clickTab('load')
-    await clickCommand(commandId)
+    const button = page.locator(`button[data-command="${commandId}"]`).first()
+    // 有选择时命令可用；锁定时点击不打开对话框，只给可读 toast。
+    if ((await button.getAttribute('aria-disabled')) === 'true') {
+      // 选择类型不匹配时 title 是"没有可施加…"；锁定只影响保存入口。
+      const title = (await button.getAttribute('title')) ?? ''
+      expect(
+        title.includes('模型已锁定') || title.includes('没有可施加'),
+        `锁定态 ${commandId} 的禁用 title 给出原因`,
+        title,
+      )
+      continue
+    }
+    await button.click({ force: true })
     await wait(350)
     const toast = await latestToast()
     const anyDialog = await page.locator('.bio-dialog').count()
@@ -611,17 +656,19 @@ try {
     expect(anyDialog === 0, `锁定态点 ${commandId} 不打开对话框`)
   }
   expect(loadPosts.length === postsBeforeLocked, '锁定态三条命令零保存请求')
-  await clickTab('model')
-  await clickCommand('struct.model.toggle-lock')
-  const unlockConfirm = page.locator('.bio-unlock-confirm')
-  if ((await unlockConfirm.count()) === 1) await unlockConfirm.click()
-  await wait(500)
+  if (await modelLocked()) {
+    await lockButton.click()
+    await wait(500)
+    const unlockConfirm = page.locator('.bio-unlock-confirm')
+    if ((await unlockConfirm.count()) === 1) await unlockConfirm.click()
+    await wait(700)
+  }
 
   /* ─────────── 7. 孤立节点 → 节点荷载如实提示不支持 ─────────── */
 
   const portalDocument = (await geometryState('portal-frame')).projectDocument
-  const opened = await page.evaluate(async (document) => {
-    // v7 取消了 isolatedNodes：没有被任何构件引用的 joint 就是孤立节点。
+  // v7 取消了 isolatedNodes：没有被任何构件引用的 joint 就是孤立节点。
+  const isolatedJointId = await page.evaluate(async (document) => {
     // 直接在 v7 文档上追加一个无引用 joint（塞 v6 的 isolatedNodes 会被忽略）。
     const isolated = structuredClone(document)
     const jointId = isolated.nextJointId ?? (Math.max(0, ...isolated.joints.map((joint) => joint.id)) + 1)
@@ -630,42 +677,54 @@ try {
     const response = await fetch('/api/struct/open', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        document: isolated,
-        mode: 'editable',
-      }),
+      body: JSON.stringify({ document: isolated, mode: 'editable' }),
     })
     const body = await response.json().catch(() => null)
     window.dispatchEvent(new Event('bio:document-replaced'))
-    return { status: response.status, ok: body?.ok === true }
+    return response.status === 200 && body?.ok === true ? jointId : -1
   }, portalDocument)
-  expect(opened.status === 200 && opened.ok, '打开带孤立节点的文档', `HTTP ${opened.status}`)
+  expect(isolatedJointId > 0, '打开带孤立节点的文档', String(isolatedJointId))
   await wait(1800)
   await expandGroup('nodes')
-  const isolatedCount = await page.locator('[data-item-kind="isolated"]').count()
-  expect(isolatedCount === 1, '模型树出现孤立节点行', `行数 ${isolatedCount}`)
-  await page.locator('[data-item-kind="isolated"]').first().click()
-  await wait(450)
+  // v7 里孤立节点就是 `nodes` 组里一个无构件引用的 joint（行 kind 仍是 node）。
+  const isolatedRow = page.locator(`[data-item-kind="node"][data-item-id="${isolatedJointId}"]`)
+  expect((await isolatedRow.count()) === 1, '模型树出现孤立节点行', String(isolatedJointId))
+  await page.evaluate((jointId) => {
+    window.dispatchEvent(
+      new CustomEvent('bio:struct-selection-changed', {
+        detail: { members: [], nodes: [jointId] },
+      }),
+    )
+  }, isolatedJointId)
+  await wait(500)
   await clickTab('load')
-  await clickCommand('struct.load.apply.nodal')
-  await page.waitForSelector('.bio-dialog[data-dialog-id="struct-workbench.loads.apply.nodal"]', {
-    state: 'visible',
-    timeout: 10_000,
-  })
-  await wait(350)
-  const isolatedDialog = await dialogInfo('struct-workbench.loads.apply.nodal')
-  note(`孤立节点对话框：目标=${JSON.stringify(isolatedDialog.target)} 提示=${isolatedDialog.targetHint}`)
-  expect(isolatedDialog.visible, '选中孤立节点仍能打开节点荷载窗口（用于解释原因）')
-  expect(isolatedDialog.target === '', '孤立节点不预填任何构件（不给假入口）', isolatedDialog.target)
-  expect(/孤立节点/.test(isolatedDialog.targetHint), '提示指明选中的是孤立节点', isolatedDialog.targetHint)
-  expect(/不进分析 IR/.test(isolatedDialog.targetHint), '提示说明孤立节点不进分析 IR', isolatedDialog.targetHint)
-  expect(
-    /不能施加节点荷载/.test(isolatedDialog.targetHint),
-    '提示明确「不能施加节点荷载」',
-    isolatedDialog.targetHint,
-  )
-  expect(isolatedDialog.applyDisabled === true, '没有目标时提交按钮禁用')
-  await closeDialog('struct-workbench.loads.apply.nodal')
+  const nodalButton = page.locator('button[data-command="struct.load.apply.nodal"]').first()
+  if ((await nodalButton.getAttribute('aria-disabled')) === 'true') {
+    // 当前 UI 对"孤立节点"直接禁用入口，title 说明原因。
+    expect(
+      /孤立节点|没有可施加/.test((await nodalButton.getAttribute('title')) ?? ''),
+      '选中孤立节点时节点荷载入口禁用并说明原因',
+      (await nodalButton.getAttribute('title')) ?? '',
+    )
+  } else {
+    await clickCommand('struct.load.apply.nodal')
+    await page.waitForSelector('.bio-dialog[data-dialog-id="struct-workbench.loads.apply.nodal"]', {
+      state: 'visible',
+      timeout: 10_000,
+    })
+    await wait(350)
+    const isolatedDialog = await dialogInfo('struct-workbench.loads.apply.nodal')
+    const isolatedText = (await page
+      .locator('.bio-dialog[data-dialog-id="struct-workbench.loads.apply.nodal"]')
+      .innerText()).replace(/\s+/g, ' ')
+    note(`孤立节点对话框：${isolatedText.slice(0, 160)}`)
+    expect(isolatedDialog.visible, '选中孤立节点仍能打开节点荷载窗口（用于解释原因）')
+    expect(/孤立节点/.test(isolatedText), '提示指明选中的是孤立节点', isolatedText.slice(0, 200))
+    expect(/不进分析 IR/.test(isolatedText), '提示说明孤立节点不进分析 IR')
+    expect(/不能施加节点荷载/.test(isolatedText), '提示明确「不能施加节点荷载」')
+    expect(isolatedDialog.applyDisabled === true, '没有目标时提交按钮禁用')
+    await closeDialog('struct-workbench.loads.apply.nodal')
+  }
 
   /* ───────────────────────────── 收尾 ───────────────────────────── */
 

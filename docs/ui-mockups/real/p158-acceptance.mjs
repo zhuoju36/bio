@@ -424,6 +424,13 @@ try {
       decodeURIComponent(response.url()).includes(WORKSPACE_NAME),
     { timeout: 60_000 },
   )
+  // P361 起工作区选择器挂在右栏「工作区」面板：先切过去再选。
+  const workspaceTab = page.locator('.bio-slot-right .bio-tab', { hasText: '工作区' }).first()
+  if ((await workspaceTab.count()) > 0) {
+    await workspaceTab.click()
+    await wait(500)
+  }
+  await page.waitForSelector('select.bio-workspace-select', { timeout: 15_000 })
   await page.selectOption('select.bio-workspace-select', { label: WORKSPACE_NAME })
   await projectState.catch(() => {})
   await wait(3000)

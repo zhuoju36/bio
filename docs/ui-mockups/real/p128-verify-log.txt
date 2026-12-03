@@ -1,12 +1,12 @@
-演示服务 PID=2958871（端口 5228，数据 /tmp/p128-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5228
+演示服务 PID=2583512（端口 5228，数据 /tmp/p128-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5228
 演示服务已启动：http://127.0.0.1:5228/
 PASS 夹具：旧文档是 v5：5
 PASS 夹具：v5 只有单一 sections 数组（2 条，框架 + 面混合）：2
 PASS 夹具：v5 没有 frameSections 字段
 PASS 夹具：v5 没有 surfaceSections 字段
 PASS ① 旧 v5 文档严格打开成功（自动迁移）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[{"code":"document-migrated","message":"文档已从 v5 迁移到 v6（框架截面与面截面拆成两个集合，ADR-0045）：已把 sections 拆成 frameSections（1 条）与 surfaceSections（1 条），id 与
-PASS ① 迁移后 formatVersion = 6：6
+PASS ① 迁移后 formatVersion = 7：7
 PASS ① 迁移后不再有 sections 字段
 PASS ① frameSections 拆出 1 条框架截面：1
 PASS ① surfaceSections 拆出 1 条面截面：1
@@ -19,7 +19,7 @@ PASS ① 面截面没有 shape / kind（用途由集合表达）：{"id":11,"nam
 PASS ① 迁移不丢构件（4 根）：4
 PASS ① 构件 sectionId 未重写、仍指向对应集合
 PASS ① 迁移后文档无 error（documentIssues 干净）
-PASS ① 迁移后的文档仍能求解（真 femrs）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"0efmrJcdPFChpvN0TmlkYp","name":"P128 旧 v5 混合截面"},"dofs":6,"nodes":[{"id
+PASS ① 迁移后的文档仍能求解（真 femrs）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":7,"guid":"0o6IxCwXDDzBPf7ujfc1Ta","name":"P128 旧 v5 混合截面"},"dofs":6,"nodes":[{"id
 PASS ① 求解结果含 1 个工况
 PASS ① 求解结果工况名 = 恒载
 PASS ① 求解结果带位移向量（真求解过，不是空结果）：48
@@ -31,31 +31,31 @@ PASS ① 面截面使用计数 = 1（一块壳）：{"11":1}
 PASS ② 页面加载：迁移后的文档进入工作台（树 / 画布就绪）
 PASS ② 模型树有「框架截面」组
 PASS ② 模型树有「面截面」组
-PASS ② 「框架截面」组标题正确：▸框架截面1
-PASS ② 「面截面」组标题正确：▸面截面1
-PASS ② 「框架截面」组计数 = 1：▸框架截面1
-PASS ② 「面截面」组计数 = 1：▸面截面1
+PASS ② 「框架截面」组标题正确：+框架截面1
+PASS ② 「面截面」组标题正确：+面截面1
+PASS ② 「框架截面」组计数 = 1：+框架截面1
+PASS ② 「面截面」组计数 = 1：+面截面1
 PASS ② 框架截面行存在（id 10）
 PASS ② 面截面行存在（id 11）
 PASS ② 框架截面行标签 = 300×600：300×600被 3 根引用
 PASS ② 面截面行标签 = t=150 mm：板 t=150 · t=150 mm被 1 根引用
 PASS ② 面截面不在框架组（标签不串）：300×600被 3 根引用
 PASS ② 框架截面不在面组（标签不串）：板 t=150 · t=150 mm被 1 根引用
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p128-01-tree-two-groups.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p128-01-tree-two-groups.png
 PASS ③ 两点构件对话框打开：1
 PASS ③ 框架构件截面下拉含框架截面 #10：#10 300×600
 PASS ③ 框架构件截面下拉不含面截面 #11：#10 300×600
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p128-02-frame-member-dropdown.png
-PASS ⑦ 面构件属性面板有厚度行：属性 ▾ 属性 构件 #4 · S1 种类 面 单元类型 shell4 截面 板 t=150 #11 厚度 150 mm 材料 C30 #1 面行为 决定这个面派生什么：壳派生 shell4（三角面派生 shell3）；板派生 plate4 / plate3（纯弯曲，非线性时用共旋 plate4-corotational / plate3-corotational）；膜派生 membrane4 /
-PASS ⑦ 厚度 = 150 mm（来自 surfaceSections）：属性 ▾ 属性 构件 #4 · S1 种类 面 单元类型 shell4 截面 板 t=150 #11 厚度 150 mm 材料 C30 #1 面行为 决定这个面派生什么：壳派生 shell4（三角面派生 shell3）；板派生 plate4 / plate3（纯弯曲，非线性时用共旋 plate4-corotational / plate3-corotational）；膜派生 membrane4 /
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p128-03-surface-property-thickness.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p128-02-frame-member-dropdown.png
+PASS ⑦ 面构件属性面板有厚度行：属性 分析 结果 工作区 几何 属性 值 实体 构件 #4 名称 S1 种类 面 单元类型 shell4 截面 板 t=150 #11 尺寸 thickness 150 mm 几何（只读） 四角面 · 4 个角点 面积：1.000 m² 法向：(0.0000, 0.0000, 1.0000) 1: (6, 0, 0) 2: (7, 0, 0) 3: (7, 1, 0) 4: (6, 1, 0) 三
+PASS ⑦ 厚度 = 150 mm（来自 surfaceSections）：属性 分析 结果 工作区 几何 属性 值 实体 构件 #4 名称 S1 种类 面 单元类型 shell4 截面 板 t=150 #11 尺寸 thickness 150 mm 几何（只读） 四角面 · 4 个角点 面积：1.000 m² 法向：(0.0000, 0.0000, 1.0000) 1: (6, 0, 0) 2: (7, 0, 0) 3: (7, 1, 0) 4: (6, 1, 0) 三
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p128-03-surface-property-thickness.png
 PASS ⑤ 面截面定义窗口打开：1
 PASS ⑤ 面截面窗口的列表有面截面：板 t=150（1）
 PASS ⑤ 面截面窗口不列框架截面（不能跨类编辑）：板 t=150（1）
 PASS ⑤ 面截面窗口只编辑厚度（有「厚度」字段）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p128-04-surface-definition-dialog.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p128-04-surface-definition-dialog.png
 PASS ④ 面截面 id 赋给新建框架构件 → 4xx：400
-PASS ④ 错误可操作（点名框架截面 / 面截面）：截面 id 11 不是当前文档里的框架截面（可能已被删除，或它是面截面）。可用框架截面：#10 300×600。
+PASS ④ 错误可操作（点名框架截面 / 面截面）：截面 id 11 不是当前文档里的框架截面（可能已被删除，或它是另一类截面）。可用框架截面：#10 300×600。框架构件只能引用框架截面（frameSections）：面截面只有厚度、派生不出 A/Iu/Iv/J。
 PASS ④ 把框架构件的截面改成面截面 → 4xx：400
 PASS ④ 把面构件的截面改成框架截面 → 4xx：400
 PASS ⑤ 删除被引用的框架截面被拒（400）：400
@@ -73,9 +73,9 @@ PASS ⑤ 面截面编辑已落盘（t = 0.3）
 PASS ⑤ 两类截面各 2 条（新建的都进了对应集合）：2 / 2
 PASS ⑤ 删除未被引用的面截面成功
 PASS ⑤ 删除未被引用的框架截面成功
-PASS ⑤ 删除后框架截面组计数回到 1：▸框架截面1
-PASS ⑤ 删除后面截面组计数回到 1：▸面截面1
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p128-05-sections-after-create.png
+PASS ⑤ 删除后框架截面组计数回到 1：+框架截面1
+PASS ⑤ 删除后面截面组计数回到 1：+面截面1
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p128-05-sections-after-create.png
 PASS ⑥ DXF 导出（section 模式）200：{"ok":true,"format":"dxf","filename":"P128 旧 v5 混合截面.dxf","bytesBase64":"ICAwDQpTRUNUSU9ODQogIDINCkhFQURFUg0KICA5DQokQUNBRFZFUg0KICAxDQpBQzEwMzINCiAgOQ0KJEFDQUR
 PASS ⑥ section 图层含 FRAME-10：FRAME-10,NODE,SUPPORT,SURFACE-11
 PASS ⑥ section 图层含 SURFACE-11：FRAME-10,NODE,SUPPORT,SURFACE-11
@@ -84,4 +84,4 @@ PASS ⑧ 控制台：0 非预期 error
 PASS ⑧ 网络：没有非预期失败请求
 
 结果：76/76 PASS
-日志：/home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p128-verify-log.txt
+日志：/home/zhuoju36/software-automation/bio-wt/p29-fix/docs/ui-mockups/real/p128-verify-log.txt

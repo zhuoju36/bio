@@ -175,9 +175,8 @@ try {
   async function waitForTree(timeout = 120_000) {
     await page.waitForFunction(
       () => {
-        const headers = document.querySelectorAll('[data-group-header]')
-        const hud = document.querySelector('.bio-viewport-hud')
-        return headers.length > 0 && hud !== null && !hud.textContent.includes('正在加载模型')
+        // P160 删除了左上 `.bio-viewport-hud`：等模型树出组头即可。
+        return document.querySelectorAll('[data-group-header]').length > 0
       },
       null,
       { timeout, polling: 100 },
@@ -190,7 +189,27 @@ try {
     await waitForTree()
   }
 
+  /** 清掉残留的模态层（取消生成时的确认框 / 旧对话框），避免 backdrop 挡住后续点击。 */
+  async function dismissDialogs() {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if ((await page.locator('.bio-dialog-layer').count()) === 0) return
+      for (const label of ['确定', '关闭', '取消']) {
+        const button = page
+          .locator('.bio-dialog-layer .bio-dialog:visible button', { hasText: label })
+          .last()
+        if ((await button.count()) > 0) {
+          await button.click({ force: true }).catch(() => {})
+          await page.waitForTimeout(350)
+          break
+        }
+      }
+      await page.keyboard.press('Escape').catch(() => {})
+      await page.waitForTimeout(250)
+    }
+  }
+
   async function activateTab(label) {
+    await dismissDialogs()
     await page.locator('[role="tab"]', { hasText: label }).first().click()
     await page.waitForTimeout(250)
   }
@@ -259,7 +278,7 @@ try {
   await openWorkspace()
 
   /* ─────────────── 1. 轴网生成：字段 / 单位 / 联动 ─────────────── */
-  await activateTab('建模')
+  await activateTab('编辑')
   await clickCommand('struct.model.grid')
   await waitDialog('.gen-root')
   expect((await textOf('.bio-dialog-title')).includes('轴网生成'), '生成：标题为轴网生成')
@@ -312,13 +331,27 @@ try {
   await screenshot('p109-01-generate.png')
 
   // 取消：不写文档、窗口关闭。
-  await page.locator('.gen-cancel').click()
-  await page.waitForTimeout(400)
-  expect((await page.locator('.gen-root').count()) === 0, '生成：取消关闭窗口')
+  // 只点**可见**对话框里的取消（旧对话框可能仍挂在 DOM 里）。
+  const visibleCancel = page
+    .locator('.bio-dialog-layer .bio-dialog:visible .gen-cancel')
+    .last()
+  await visibleCancel.click()
+  await page.waitForTimeout(500)
+  // 参数改过之后取消会弹「参数未应用，确定关闭？」确认框：点确定才会真的关。
+  const discardConfirm = page.locator(
+    '.bio-dialog[data-dialog-id="bio-ui.message.confirm"] button',
+    { hasText: '确定' },
+  ).last()
+  if ((await discardConfirm.count()) > 0) {
+    await discardConfirm.click()
+    await page.waitForTimeout(500)
+  }
+  await dismissDialogs()
+  expect((await page.locator('.gen-root:visible').count()) === 0, '生成：取消关闭窗口')
   expect(generateRequests === 0, '生成：取消零 /api/struct/generate 写请求', `POST × ${generateRequests}`)
 
   /* ─────────────── 2. 生成锁定态：footer 报错、零写请求 ─────────────── */
-  await activateTab('建模')
+  await activateTab('编辑')
   await clickCommand('struct.model.grid')
   await waitDialog('.gen-root')
   await toggleLock()
@@ -339,7 +372,7 @@ try {
   expect((await textOf('.bio-status-text')).includes('已解锁'), '锁定：解锁后状态栏恢复', await textOf('.bio-status-text'))
 
   /* ─────────────── 3. 荷载组合：字段 / 校验 / 保存 ─────────────── */
-  await activateTab('定义')
+  await activateTab('编辑')
   await clickCommand('struct.define.combination')
   await waitDialog('.combination-dialog-root')
   expect((await page.locator('.combination-kind option').count()) === 4, '组合：叠加方式 4 项')
@@ -374,7 +407,7 @@ try {
   // 重开（先刷新工作区，确保数据源读到新工况/组合）：组合名与工况名共用一个
   // 结果索引，填一个已存在的工况名 → 就地报「已被占用」、确定禁用。
   await openWorkspace()
-  await activateTab('定义')
+  await activateTab('编辑')
   await clickCommand('struct.define.combination')
   await waitDialog('.combination-dialog-root')
   await fill('.combination-name', 'P109 工况A')
@@ -386,7 +419,7 @@ try {
   expect((await page.locator('.combination-dialog-root').count()) === 0, '组合：取消关闭窗口')
 
   /* ─────────────── 4. 定义-材料：字段 / 只读 / 错误 / 保存 / 删除保护 ─────────────── */
-  await activateTab('定义')
+  await activateTab('编辑')
   await clickCommand('struct.define.material')
   await waitDialog('.defs-root')
   expect((await page.locator('.defs-list-item').count()) >= 1, '材料：左侧定义列表非空')
@@ -437,7 +470,7 @@ try {
   await closeDialog()
 
   /* ─────────────── 5. 定义-截面：参数 / 预览 / 缺参 / 保存 / 删除保护 ─────────────── */
-  await activateTab('定义')
+  await activateTab('编辑')
   await clickCommand('struct.define.section')
   await waitDialog('.defs-root')
   expect((await page.locator('.defs-param').count()) === 2, '截面：矩形参数行 2 个')
@@ -473,10 +506,11 @@ try {
   await page.locator('.defs-apply').click()
   await page.waitForTimeout(900)
   const afterSection = await state()
-  const sections = afterSection.projectDocument.sections ?? []
+  // ADR-0045：截面拆成 frameSections / surfaceSections；这里是框架截面对话框。
+  const sections = afterSection.projectDocument?.frameSections ?? []
   expect(
     sections.some((item) => item.name === 'P109-截面' && item.shape === 'rect'),
-    '截面：保存请求体写入文档',
+    '截面：保存请求体写入文档（frameSections）',
     JSON.stringify(sections.map((item) => item.name)),
   )
 
@@ -492,11 +526,11 @@ try {
   await closeDialog()
 
   /* ─────────────── 6. 锁定只读态：材料保存被拒 ─────────────── */
-  await activateTab('定义')
+  await activateTab('编辑')
   await clickCommand('struct.define.material')
   await waitDialog('.defs-root')
   // 锁定命令在「建模」页：切页不关非模态窗口。
-  await activateTab('建模')
+  await activateTab('编辑')
   await toggleLock()
   await fill('.defs-E', '31')
   await page.locator('.defs-apply').click()
@@ -505,7 +539,7 @@ try {
   expect(/锁定|model-locked/.test(lockedMaterialError), '锁定：材料保存被拒并给出原因', lockedMaterialError)
   expect((await page.locator('.defs-root').count()) === 1, '锁定：保存失败不关窗')
   await toggleLock()
-  await activateTab('定义')
+  await activateTab('编辑')
   await closeDialog()
 
   /* ─────────────── 7. 控制台 / 网络 ─────────────── */
