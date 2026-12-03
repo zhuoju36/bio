@@ -158,25 +158,18 @@ const ALLOWED = [
     reason: '测试助手把 v6 夹具（member-end / nodeRefs）转成 v7 入口。',
   },
 
-  // ── 只读消费者：DXF 导出仍读 v6 投影（AI 只读工具已迁 v7） ──
-  {
-  },
-
   // ── demo：已批准的夹具 / 只读兼容 ──
-  {
-    file: 'examples/bio-demo-web/src/model.ts',
-    token: '*',
-    reason: 'demo 内置示例模型仍是 v6 夹具；打开时由 migrateV6ToV7 一次性升级。',
-  },
-  {
-    file: 'examples/bio-demo-web/src/workspace-projects.ts',
-    token: '*',
-    reason: '演示工程落盘用 v6 夹具 / snapshot 语义（只读打开时再迁移）。',
-  },
   {
     file: 'examples/bio-demo-web/src/test-support.ts',
     token: '*',
     reason: '测试夹具助手：只把 v6 nodeRefs 等投影成 v7 identifier。',
+  },
+  {
+    file: 'examples/bio-demo-web/src/model.ts',
+    token: 'member-end',
+    reason:
+      '示例工作区的**模板输入**仍以构件端锚点描述支座，装配时由 StructModelStore ' +
+      '一次性迁移成 joint（输出文档是 v7，不再有 v6 编辑 / 显示 / 保存路径）。',
   },
   {
     file: 'examples/bio-demo-web/src/struct-edit.ts',
