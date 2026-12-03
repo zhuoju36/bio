@@ -1,0 +1,53 @@
+{
+  "generatedAt": "2026-12-03T04:38:53.032Z",
+  "port": 5359,
+  "rows": [
+    {
+      "path": "new",
+      "count": 100,
+      "timeMs": 1995,
+      "removeRequests": 1,
+      "referenceRequests": 0,
+      "stateRequests": 1,
+      "modelRebuilds": 2,
+      "status": 200,
+      "remainingMembers": 0,
+      "undoStatus": 200,
+      "restoredMembers": 100
+    },
+    {
+      "path": "old",
+      "count": 100,
+      "timeMs": 7872,
+      "removeRequests": 100,
+      "referenceRequests": 100,
+      "stateRequests": 59,
+      "modelRebuilds": 128,
+      "remainingMembers": 0
+    },
+    {
+      "path": "new",
+      "count": 1000,
+      "timeMs": 10534,
+      "removeRequests": 1,
+      "referenceRequests": 0,
+      "stateRequests": 1,
+      "modelRebuilds": 2,
+      "status": 200,
+      "remainingMembers": 0,
+      "undoStatus": 200,
+      "restoredMembers": 1000
+    },
+    {
+      "path": "old",
+      "count": 1000,
+      "timeMs": 119059,
+      "removeRequests": 1000,
+      "referenceRequests": 1000,
+      "stateRequests": 493,
+      "modelRebuilds": 1052,
+      "remainingMembers": 0
+    }
+  ],
+  "errors": []
+}

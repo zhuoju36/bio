@@ -1,0 +1,94 @@
+{
+  "formatVersion": 6,
+  "guid": "2fPXwh9PXDNg6TEtWOxoAq",
+  "name": "P358 支座节点复用",
+  "units": "SI",
+  "conventions": "bio/v1",
+  "specializations": [],
+  "codes": [],
+  "nextId": 12,
+  "members": [
+    {
+      "id": 1,
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "points": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          3.6
+        ]
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "frame",
+      "sectionId": 1,
+      "materialId": 3,
+      "points": [
+        [
+          0,
+          0,
+          3.6
+        ],
+        [
+          6.1234,
+          0,
+          3.6
+        ]
+      ]
+    }
+  ],
+  "frameSections": [
+    {
+      "name": "竖向框架 500×500",
+      "shape": "rect",
+      "params": {
+        "b": 0.5,
+        "h": 0.5
+      },
+      "id": 1
+    }
+  ],
+  "surfaceSections": [],
+  "materials": [
+    {
+      "name": "C30",
+      "kind": "concrete",
+      "E": 30000000000,
+      "nu": 0.2,
+      "density": 2500,
+      "alphaT": 0.00001,
+      "id": 3
+    }
+  ],
+  "groups": [],
+  "supports": [
+    {
+      "id": 10,
+      "target": {
+        "kind": "member-end",
+        "member": 1,
+        "end": "i"
+      },
+      "preset": "fixed"
+    }
+  ],
+  "patterns": [],
+  "loadCases": [],
+  "loadCombinations": [],
+  "analysisConfig": {
+    "discretization": {},
+    "assumptions": {
+      "rigidDiaphragm": false,
+      "planeSection": true,
+      "slabInplaneStiffness": false
+    }
+  }
+}
