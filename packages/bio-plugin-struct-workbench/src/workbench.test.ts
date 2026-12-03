@@ -26,12 +26,14 @@ import type {
   CheckResult,
   CheckSpec,
   MaterialDef,
+  DocumentMember,
   MetricResult,
   ModalOutcome,
   NonlinearOutcome,
   PDeltaOutcome,
   MetricValue,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SolveOptions,
   SolveResult,
@@ -42,6 +44,7 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from '@building-in-one/bio-struct-model'
+import { projectLegacyV6Document } from '@building-in-one/bio-struct-analysis/legacy-view'
 
 import type {
   AnalysisRun,
@@ -374,7 +377,9 @@ test('open 成功后 document() 返回等价快照（每次都是新对象）', 
   const document = beamDocument()
   workbench.open(document)
 
-  assert.deepEqual(workbench.document(), document)
+  // `document()` 是 v7 出口：打开 v6 输入后，快照应与"同一份文档迁移成 v7"
+  // 逐字段一致（joint 发号 / 坐标只出现一次）。
+  assert.deepEqual(workbench.document(), StructModelStore.from(document).documentV7())
   assert.notEqual(workbench.document(), workbench.document(), '每次返回新对象，避免调用方原地改到仓库')
 })
 
@@ -935,10 +940,12 @@ test('核心缺口：把两个支座并进同一结点 → 命令层拒绝并给
   const payload = documentChanged.at(-1)
   assert.ok(payload)
   assert.equal(payload.issues.some((issue) => issue.code === 'support-target-duplicate'), false)
-  // 失败零写入：几何、支座、命令栈都不变。
-  assert.deepEqual(workbench.document().members[1]?.points.at(-1), [6, 0, 1], '端点没有被移动')
+  // 失败零写入：几何、支座、命令栈都不变。用 v6 只读投影断言控制点 / 端点锚
+  // （测试专用；产品代码不再走这条投影）。
+  const legacy = projectLegacyV6Document(workbench.document())
+  assert.deepEqual(legacy.members[1]?.points.at(-1), [6, 0, 1], '端点没有被移动')
   assert.deepEqual(
-    workbench.document().supports.map((support) => support.target),
+    legacy.supports.map((support) => support.target),
     [
       { kind: 'member-end', member: 1, end: 'j' },
       { kind: 'member-end', member: 2, end: 'j' },
@@ -3014,13 +3021,16 @@ test('run：p-delta 但求解器没返回 pDelta 字段 → 显式失败（契�
 /* ────────────────────── open：editable 宽松打开（分析禁令） ────────────────────── */
 
 /** 取第 index 个构件；夹具缺数据时显式失败，不用非空断言。 */
-function memberAt(doc: ProjectDocument, index: number): ProjectDocument['members'][number] {
+function memberAt(doc: ProjectDocument, index: number): DocumentMember {
   const member = doc.members[index]
   if (member === undefined) throw new Error(`测试夹具缺少第 ${index} 个构件`)
   return member
 }
 
-function materialAt(doc: ProjectDocument, index: number): ProjectDocument['materials'][number] {
+function materialAt(
+  doc: ProjectDocument | ProjectDocumentV7,
+  index: number,
+): MaterialDef {
   const material = doc.materials[index]
   if (material === undefined) throw new Error(`测试夹具缺少第 ${index} 个材料`)
   return material
@@ -3049,8 +3059,9 @@ function multiErrorDocument(): ProjectDocument {
 }
 
 /** 把 {@link multiErrorDocument} 修好（用于"重新打开才恢复分析"）。 */
-function repairedDocument(doc: ProjectDocument): ProjectDocument {
-  const member = memberAt(doc, 0)
+function repairedDocument(doc: ProjectDocumentV7): ProjectDocumentV7 {
+  const member = doc.members[0]
+  if (member === undefined) throw new Error('测试夹具缺少第 0 个构件')
   const material = materialAt(doc, 0)
   return {
     ...doc,

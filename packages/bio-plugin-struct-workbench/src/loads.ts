@@ -44,8 +44,7 @@ import {
   isCombinationCategory,
   LOAD_CASE_KINDS,
   nodeKey,
-  StructSpecializationRegistry,
-  validateProjectDocument,
+  validateDocumentForOpen,
   validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -59,7 +58,6 @@ import type {
   LoadV7,
   MemberEnd,
   Point3,
-  ProjectDocument,
   ProjectDocumentV7,
   StagedConstructionStage,
 } from '@building-in-one/bio-struct-analysis'
@@ -72,12 +70,11 @@ import type { SplitMemberResult, StructModelStore } from '@building-in-one/bio-s
  * 依赖整张服务面会让测试必须伪造三十个用不到的方法。
  */
 export interface LoadService {
-  /** 当前文档（深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocument
+  /** 当前文档的 **v7 形状**（joints 一等实体，深副本）。未打开时抛可操作错误。 */
+  document(): ProjectDocumentV7
   /**
-   * 当前文档的 **v7 形状**（joints 一等实体）。v7 荷载端点直接读写它，
-   * 不经过 v6 换算；旧宿主可以没有这个方法（新形状请求会显式报
-   * `capability-missing`，不静默退回按坐标猜身份）。
+   * {@link document} 的历史别名；旧宿主（只提供 `documentV7`）也能被本模块
+   * 接受，但产品装配一律走 `document()`。
    */
   documentV7?(): ProjectDocumentV7
   /** 一次可撤销编辑；回调里抛错时不吞异常（`edit` 的 finally 仍会发事件）。 */
@@ -185,7 +182,7 @@ function fail(code: string, message: string, field: string): { readonly ok: fals
 function currentDocument(
   service: LoadService,
 ):
-  | { readonly ok: true; readonly document: ProjectDocument }
+  | { readonly ok: true; readonly document: ProjectDocumentV7 }
   | { readonly ok: false; readonly error: LoadError } {
   try {
     return { ok: true, document: service.document() }
@@ -246,13 +243,8 @@ function codeOfLoadMessage(message: string): string {
 
 /** 读一次荷载快照（全部样式 + 各自的荷载）。 */
 export function loadsSnapshot(service: LoadService): LoadsSnapshot {
-  // 显示 / 编辑都按 v7：结点荷载锚 joint id。旧宿主没有 v7 出口时才退回
-  // v6 投影（那条路只会出现在未升级的宿主上，Phase 8 删除）。
-  if (typeof service.documentV7 === 'function') {
-    return { patterns: service.documentV7().patterns }
-  }
-  const document = service.document()
-  return { patterns: document.patterns as unknown as readonly LoadPatternV7[] }
+  // 显示 / 编辑都按 v7：结点荷载锚 joint id，深副本由服务面保证。
+  return { patterns: service.document().patterns }
 }
 
 /* ─────────────────────────── 荷载条目 ─────────────────────────── */
@@ -319,7 +311,7 @@ export function loadsRequest(
     loadIndex = rawIndex
   }
 
-  const current = currentDocumentV7Load(service)
+  const current = currentDocument(service)
   if (!current.ok) return current
   const pattern = current.document.patterns.find((candidate) => candidate.id === patternId)
   if (pattern === undefined) {
@@ -434,8 +426,7 @@ function memberAcceptsLoadKind(
     | {
         readonly kind?: string
         readonly surface?: { readonly behavior?: string }
-        readonly corners?: readonly unknown[]
-        /** v7 形状：面的角点在 `joints` 上（服务端只做兼容读取）。 */
+        /** v7 形状：面的角点是 joint id，三角面 = 3 个。 */
         readonly joints?: readonly unknown[]
       }
     | undefined,
@@ -448,12 +439,8 @@ function memberAcceptsLoadKind(
     if (memberKind === 'frame' || memberKind === 'solid') return true
     if (memberKind !== 'surface') return false
     if (member?.surface?.behavior === 'none') return false
-    const corners = Array.isArray(member?.corners)
-      ? member.corners
-      : Array.isArray(member?.joints)
-        ? member.joints
-        : undefined
-    return corners === undefined || corners.length !== 3
+    const joints = Array.isArray(member?.joints) ? member.joints : undefined
+    return joints === undefined || joints.length !== 3
   }
   if (loadKind === 'strain') {
     // 应变荷载两种形态：frame 收标量 eps0；面收面内三分量 eps。
@@ -580,47 +567,23 @@ function isEndAnchoredKind(kind: string): boolean {
   return kind === 'nodal' || kind === 'displacement'
 }
 
-/** 读 v7 文档（v7 荷载端点专用；旧宿主缺出口时给可操作错误，不静默退回）。 */
-function currentDocumentV7Load(
-  service: LoadService,
-):
-  | { readonly ok: true; readonly document: ProjectDocumentV7 }
-  | { readonly ok: false; readonly error: LoadError } {
-  if (typeof service.documentV7 !== 'function') {
-    return fail(
-      'capability-missing',
-      '当前宿主没有提供 v7 文档出口（documentV7）：按 joint 编辑荷载需要直接读写 v7 文档，' +
-        '不能退回 v6 换算（那会按坐标猜结点身份）。请升级结构工作台插件。',
-      'document',
-    )
-  }
-  try {
-    return { ok: true, document: service.documentV7() }
-  } catch (error) {
-    return fail(
-      'document-missing',
-      `还没有打开项目文档，无法编辑荷载：${messageOf(error)}。`,
-      'document',
-    )
-  }
-}
-
-/** v7 文档编辑后的"新增 error"清单（与 v6 `newDocumentErrors` 同一口径）。 */
-function newDocumentErrorsV7(
+/** 两次校验结果里"本次编辑新增的 error"（按 code + subject 计数比较）。 */
+function addedErrors(
   before: ProjectDocumentV7,
   after: ProjectDocumentV7,
+  issuesOf: (document: ProjectDocumentV7) => readonly DocumentIssue[],
 ): readonly DocumentIssue[] {
   const keyOf = (issue: DocumentIssue): string =>
     `${issue.code}\u0000${issue.subject === undefined ? '' : String(issue.subject)}`
   const beforeCounts = new Map<string, number>()
-  for (const issue of validateProjectDocumentV7(before).issues) {
+  for (const issue of issuesOf(before)) {
     if (issue.severity !== 'error') continue
     const key = keyOf(issue)
     beforeCounts.set(key, (beforeCounts.get(key) ?? 0) + 1)
   }
   const added: DocumentIssue[] = []
   const seen = new Map<string, number>()
-  for (const issue of validateProjectDocumentV7(after).issues) {
+  for (const issue of issuesOf(after)) {
     if (issue.severity !== 'error') continue
     const key = keyOf(issue)
     const index = seen.get(key) ?? 0
@@ -629,6 +592,34 @@ function newDocumentErrorsV7(
     added.push(issue)
   }
   return added
+}
+
+/**
+ * 荷载写入后的"新增 error"清单：只跑 **v7 校验器**。
+ *
+ * 荷载条目按 joint id 锚定，同一坐标可能有两个不同 joint（分离后重合）；
+ * v6 投影会把它们合并成同一个坐标簇并误报"同一结点多条荷载"，所以写荷载
+ * 不能用打开路径的双校验器。
+ */
+function newDocumentErrorsV7(
+  before: ProjectDocumentV7,
+  after: ProjectDocumentV7,
+): readonly DocumentIssue[] {
+  return addedErrors(before, after, (document) => validateProjectDocumentV7(document).issues)
+}
+
+/**
+ * 工况 / 组合 / 施工阶段写入后的"新增 error"清单：v7 + v6 内容规则。
+ *
+ * 这些实体（续算参考工况、阶数、混类续算、linear-add 引用非线性工况、阶段组
+ * 引用）的内容层规则仍只有 v6 实现；只跑 v7 会把非法写入放行，到派生 / 求解
+ * 才炸。这里不会受上面的"同坐标 joint"影响，因为数量 / 引用规则不按坐标合并。
+ */
+function newContentErrorsV7(
+  before: ProjectDocumentV7,
+  after: ProjectDocumentV7,
+): readonly DocumentIssue[] {
+  return addedErrors(before, after, (document) => validateDocumentForOpen(document))
 }
 
 /**
@@ -676,7 +667,7 @@ export function loadApplyRequest(
     )
   }
 
-  const current = currentDocumentV7Load(service)
+  const current = currentDocument(service)
   if (!current.ok) return current
   const document = current.document
   const pattern = document.patterns.find((candidate) => candidate.id === patternId)
@@ -1001,7 +992,7 @@ export function spanPointApplyRequest(
     )
   }
 
-  const current = currentDocumentV7Load(service)
+  const current = currentDocument(service)
   if (!current.ok) return current
   const pattern = current.document.patterns.find((candidate) => candidate.id === patternId)
   if (pattern === undefined) {
@@ -1316,35 +1307,6 @@ class LoadFieldError extends Error {
  * error 才拒绝。`subject` 不用 `message`：校验消息里带 `loadCases[3]` 这类下标，
  * 插入一条就会整体后移，会误判成"新增错误"。
  */
-function newDocumentErrors(
-  before: ProjectDocument,
-  after: ProjectDocument,
-): readonly DocumentIssue[] {
-  const registries = { specializations: new StructSpecializationRegistry() }
-  const keyOf = (issue: DocumentIssue): string =>
-    `${issue.code}\u0000${issue.subject === undefined ? '' : String(issue.subject)}`
-
-  const beforeCounts = new Map<string, number>()
-  for (const issue of validateProjectDocument(before, registries).issues) {
-    if (issue.severity !== 'error') continue
-    const key = keyOf(issue)
-    beforeCounts.set(key, (beforeCounts.get(key) ?? 0) + 1)
-  }
-
-  const added: DocumentIssue[] = []
-  const seen = new Map<string, number>()
-  for (const issue of validateProjectDocument(after, registries).issues) {
-    if (issue.severity !== 'error') continue
-    const key = keyOf(issue)
-    const index = seen.get(key) ?? 0
-    seen.set(key, index + 1)
-    // 编辑前已有同样多条 → 不是本次编辑造成的，放行。
-    if (index < (beforeCounts.get(key) ?? 0)) continue
-    added.push(issue)
-  }
-  return added
-}
-
 /** 校验错误 → 请求体字段路径（客户端据此把红框打在对应控件上）。 */
 function fieldOfDocumentIssue(issue: DocumentIssue): string {
   switch (issue.code) {
@@ -1657,7 +1619,7 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
     } as unknown as DocumentLoadCase
     // 校验前置：候选文档不允许引入新的 error（样式悬空、参考工况不存在、
     // 阶数不是正整数、续算类型不合法……全部由 validateProjectDocument 判定）。
-    const added = newDocumentErrors(current.document, {
+    const added = newContentErrorsV7(current.document, {
       ...current.document,
       loadCases: [...current.document.loadCases, definition],
     })
@@ -1719,7 +1681,7 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
         : { continuesFrom: parsed.definition.continuesFrom }),
     } as DocumentLoadCase
     // 同 create：只在候选文档**新增** error 时拒绝（坏文档仍允许修）。
-    const added = newDocumentErrors(current.document, {
+    const added = newContentErrorsV7(current.document, {
       ...current.document,
       loadCases: current.document.loadCases.map((candidate) =>
         candidate.name === caseName ? next : candidate,
@@ -1984,7 +1946,7 @@ interface StagedCaseRef {
  * "修"成只剩本次新增的阶段，丢掉用户原来的阶段序列。
  */
 function stagedCaseRefs(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
 ):
   | { readonly ok: true; readonly cases: readonly StagedCaseRef[] }
   | { readonly ok: false; readonly error: LoadError } {
@@ -2027,7 +1989,7 @@ function stagedCaseRefs(
 
 /** 选择目标施工阶段工况；`caseName` 省略时只在唯一一条时自动选中。 */
 function resolveStagedCase(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   requestedCaseName: string | undefined,
 ):
   | { readonly ok: true; readonly stagedCase: StagedCaseRef | undefined }
@@ -2081,10 +2043,10 @@ function resolveStagedCase(
 
 /** 用新的阶段序列替换一条施工阶段工况的 spec。 */
 function withStageSpec(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   caseName: string,
   stages: readonly StagedConstructionStage[],
-): ProjectDocument {
+): ProjectDocumentV7 {
   const loadCases: readonly DocumentLoadCase[] = Array.isArray(document.loadCases)
     ? document.loadCases
     : []
@@ -2202,7 +2164,7 @@ export function stageRequest(service: LoadService, payload: unknown): StageMutat
         type: 'staged-construction',
         spec: { type: 'staged-construction', stages: [stage] },
       } as DocumentLoadCase
-      const added = newDocumentErrors(document, {
+      const added = newContentErrorsV7(document, {
         ...document,
         loadCases: [...existingCases, definition],
       })
@@ -2234,7 +2196,7 @@ export function stageRequest(service: LoadService, payload: unknown): StageMutat
     }
     const nextStages = [...stagedCase.stages, stage]
     const candidate = withStageSpec(document, stagedCase.name, nextStages)
-    const added = newDocumentErrors(document, candidate)
+    const added = newContentErrorsV7(document, candidate)
     if (added.length > 0) return stageErrorsToFailure(added)
     try {
       service.edit((store) => {
@@ -2315,7 +2277,7 @@ export function stageRequest(service: LoadService, payload: unknown): StageMutat
     }
     const nextStages = stagedCase.stages.filter((_stage, index) => index !== matched)
     const candidate = withStageSpec(document, stagedCase.name, nextStages)
-    const added = newDocumentErrors(document, candidate)
+    const added = newContentErrorsV7(document, candidate)
     if (added.length > 0) return stageErrorsToFailure(added)
     try {
       service.edit((store) => {
@@ -2371,7 +2333,7 @@ export function stageRequest(service: LoadService, payload: unknown): StageMutat
   }
   const nextStages = stagedCase.stages.map((stage, index) => (index === matched ? nextStage : stage))
   const candidate = withStageSpec(document, stagedCase.name, nextStages)
-  const added = newDocumentErrors(document, candidate)
+  const added = newContentErrorsV7(document, candidate)
   if (added.length > 0) return stageErrorsToFailure(added)
   try {
     service.edit((store) => {
@@ -2501,7 +2463,7 @@ export function combinationRequest(service: LoadService, payload: unknown): Comb
     if (!parsed.ok) return parsed
     // 校验前置：`linear-add` 引用非线性 / 时程工况是 **error**（ADR-0024 §4），
     // 由 validateProjectDocument 判定；这里只比较是否**新增**了 error。
-    const added = newDocumentErrors(current.document, {
+    const added = newContentErrorsV7(current.document, {
       ...current.document,
       loadCombinations: [...current.document.loadCombinations, parsed.definition],
     })
@@ -2537,7 +2499,7 @@ export function combinationRequest(service: LoadService, payload: unknown): Comb
   if (action === 'update') {
     const parsed = readCombinationDefinition(payload['combination'])
     if (!parsed.ok) return parsed
-    const added = newDocumentErrors(current.document, {
+    const added = newContentErrorsV7(current.document, {
       ...current.document,
       loadCombinations: current.document.loadCombinations.map((candidate) =>
         candidate.name === combinationName ? parsed.definition : candidate,

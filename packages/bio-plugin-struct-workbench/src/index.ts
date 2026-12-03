@@ -403,7 +403,7 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.documentIssues()
   }
 
-  document(): ProjectDocument {
+  document(): ProjectDocumentV7 {
     return this.impl.document()
   }
 
