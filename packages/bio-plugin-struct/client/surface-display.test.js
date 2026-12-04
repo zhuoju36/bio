@@ -16,7 +16,9 @@ import {
   DEFORMED_SURFACE_FALLBACK_COLOR,
   DEFAULT_SURFACE_DISPLAY_MODE,
   SURFACE_DISPLAY_MODES,
+  SURFACE_BACK_FACE_DIM,
   TRANSLUCENT_SURFACE_MATERIAL,
+  backFaceDimChunk,
   isSurfaceDisplayMode,
   surfaceDisplayPath,
   surfaceMeshData,
@@ -223,4 +225,19 @@ test('surfaceMeshData：坏 range / 坏 options 按"无色阶"处理，不抛', 
   assert.deepEqual(round(withFallback.colors.slice(0, 3)), custom)
   const withBadFallback = surfaceMeshData(DISPLACED_QUAD, null, null, { fallbackColor: 'oops' })
   assert.deepEqual(round(withBadFallback.colors.slice(0, 3)), FALLBACK_RGB)
+})
+
+test('面背面压暗：系数在 (0,1) 且 GLSL 片段用 gl_FrontFacing 判断', () => {
+  assert.ok(SURFACE_BACK_FACE_DIM > 0 && SURFACE_BACK_FACE_DIM < 1, '系数必须是 0–1 之间的压暗值')
+  const chunk = backFaceDimChunk()
+  assert.match(chunk, /gl_FrontFacing/, '必须按正反面区分')
+  assert.match(chunk, new RegExp(SURFACE_BACK_FACE_DIM.toFixed(3)), '系数应写进 GLSL')
+  assert.match(chunk, /gl_FragColor\.rgb \*=/, '压暗的是颜色通道')
+})
+
+test('面背面压暗：非法系数退回默认值，不生成 0/负/NaN 的 GLSL', () => {
+  for (const bad of [0, -1, NaN, 2]) {
+    const chunk = backFaceDimChunk(bad)
+    assert.match(chunk, new RegExp(SURFACE_BACK_FACE_DIM.toFixed(3)), `非法值 ${String(bad)} 应退回默认`)
+  }
 })
