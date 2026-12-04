@@ -183,10 +183,10 @@ function restoreDocument(service: StructAnalysisService, document: HistoryDocume
   service.open(document, { mode: 'editable', preserveResults: true })
 }
 
-/** 撤销 / 重做的"当前文档"快照：优先 v7（保留 joint 身份），旧宿主退回 v6。 */
+/** 撤销 / 重做的"当前文档"快照（`document()` 已是唯一 v7 出口）。 */
 function currentSnapshotOf(service: StructAnalysisService): HistoryDocument | undefined {
   try {
-    return typeof service.documentV7 === 'function' ? service.documentV7() : service.document()
+    return service.document()
   } catch {
     return undefined
   }

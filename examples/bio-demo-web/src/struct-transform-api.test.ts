@@ -350,23 +350,10 @@ test('历史标签：移动 / 旋转 + 拆开节点数（与执行同源）', ()
   )
 })
 
-/* ───────────────────── v7 宿主：targets.jointIds ───────────────────── */
-
-/** 带 v7 出口的服务面（真实工作台宿主有 `documentV7`）。 */
-function createV7Harness(): { service: StructEditService; store: StructModelStore } {
-  const store = openStore(baseDocument())
-  const service: StructEditService = {
-    document: () => store.documentV7(),
-    documentV7: () => store.documentV7(),
-    edit: (mutate) => {
-      mutate(store)
-    },
-  }
-  return { service, store }
-}
+/* ───────────────────── targets.jointIds（v7 唯一形状） ───────────────────── */
 
 test('transform targets.jointIds：v7 宿主按 joint id 选中，显式结点 = 全部引用一起动', () => {
-  const { service, store } = createV7Harness()
+  const { service, store } = createHarness()
   // baseDocument 的 (0,0,4) 是 joint 2（柱 1 j 端 + 梁 2 i 端共享）。
   const result = transformRequest(service, {
     kind: 'translate',
@@ -390,7 +377,7 @@ test('transform targets.jointIds：v7 宿主按 joint id 选中，显式结点 =
 })
 
 test('transform dryRun + jointIds：预览读 v7 文档，与执行同源且不占撤销步', () => {
-  const { service, store } = createV7Harness()
+  const { service, store } = createHarness()
   const stepsBefore = store.commands.size
   const preview = transformRequest(service, {
     kind: 'translate',
@@ -412,19 +399,4 @@ test('transform dryRun + jointIds：预览读 v7 文档，与执行同源且不�
   assert.equal(applied.ok, true)
   if (!applied.ok) return
   assert.deepEqual(applied.counts, preview.counts, '预览计数 = 实际计数')
-})
-
-test('transform dryRun + jointIds：旧宿主（无 documentV7）显式拒绝，不按 v6 重发号', () => {
-  const { service, store } = createHarness()
-  const before = projectV6(store)
-  const result = transformRequest(service, {
-    kind: 'translate',
-    targets: { jointIds: [2] },
-    delta: [0, 0, 1],
-    dryRun: true,
-  })
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.match(result.issues.map((issue) => issue.code).join(','), /capability-missing/)
-  assert.deepEqual(projectV6(store), before)
 })

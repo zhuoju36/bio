@@ -492,23 +492,15 @@ function serviceDerivationOf(service: StructAnalysisService): DerivationSource |
 /**
  * 读当前文档的 **v7 形状**（显示路径）。
  *
- * 优先走服务面的 `documentV7()`；只有 `document()` 出口时，必须是 v7 文档
- * （v4 / v5 / v6 已不再支持读取，不在这里做换算）。读不到或格式不对时把原因
- * 折成 `documentError`，而不是让整份快照 500——面板要能看到"这份文档读不了"
- * 的具体原因。
+ * `document()` 是唯一出口，且必须返回 v7（v4 / v5 / v6 已不再支持读取，不在这里
+ * 做换算）。读不到或格式不对时把原因折成 `documentError`，而不是让整份快照
+ * 500——面板要能看到"这份文档读不了"的具体原因。
  */
 function readDocumentV7(service: StructAnalysisService): {
   readonly document: ProjectDocumentV7 | null
   readonly error: string | null
 } {
   try {
-    if (typeof service.documentV7 === 'function') {
-      const document: unknown = service.documentV7()
-      if (document === null || typeof document !== 'object') {
-        return { document: null, error: '结构工作台返回的文档不是对象。' }
-      }
-      return { document: document as ProjectDocumentV7, error: null }
-    }
     const source: unknown = service.document()
     if (source === null || typeof source !== 'object') {
       return { document: null, error: '结构工作台返回的文档不是对象。' }

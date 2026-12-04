@@ -61,13 +61,13 @@ export const DXF_IMPORT_ENDPOINT = '/api/struct/import-dxf'
 export const MAX_DXF_BYTES = 20 * 1024 * 1024
 
 /**
- * 读当前 **v7** 文档：优先 `documentV7()`；只有 `document()` 时必须正好是 v7。
+ * 读当前 **v7** 文档（`document()` 是唯一出口）。
  *
  * v4 / v5 / v6 文件已不再支持读取（ADR-0056），这里不做换算——静默迁移会让
  * DXF 导入基于一份"看起来是当前文档、实际被改写过"的数据做候选判定。
+ * 运行时仍检查格式版本：插件版本错配时宁可显式拒绝，也不把旧形状当 v7 用。
  */
 function currentV7Document(service: DxfImportService): ProjectDocumentV7 {
-  if (typeof service.documentV7 === 'function') return service.documentV7()
   const document: unknown = service.document()
   if (
     document === null ||
@@ -86,8 +86,6 @@ function currentV7Document(service: DxfImportService): ProjectDocumentV7 {
 export interface DxfImportService {
   /** 当前文档（深副本，**v7**）。旧格式已不再支持读取。 */
   document(): ProjectDocumentV7
-  /** v7 文档出口（joints 一等实体）；新装配直接提供。 */
-  documentV7?(): ProjectDocumentV7
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
   edit(mutate: (store: StructModelStore) => void): void
 }
@@ -757,10 +755,8 @@ export async function dxfImportRequest(
   }
 
   // 先确认"文档已打开"（快速失败）；真正写入前会用**重新读到的**文档拼候选。
-  // v7 出口优先：这一步只是探活，没必要为旧宿主白投影一份 v6 文档。
   try {
-    if (typeof service.documentV7 === 'function') service.documentV7()
-    else service.document()
+    service.document()
   } catch (error) {
     return failureResponse(
       400,

@@ -406,7 +406,7 @@ function resolveInput(
   }
   return {
     workspaceId: resolved.info.id,
-    document: resolved.documentV7,
+    document: resolved.document,
     // 派生已经由解析器做了（夹具路径复用 `buildWorkspace` 那一份），
     // 这里只取 IR 用于响应的结点表与自由度。
     analysis: resolved.derived.model,

@@ -506,17 +506,6 @@ export class StructWorkbench implements StructAnalysisService {
   }
 
   /**
-   * {@link document} 的别名（joints 一等实体，**深副本**）。
-   *
-   * @deprecated 用 `document()`；显示路径（`/api/struct/state` 的 `document`
-   * 与 `/api/state` 的 `projectDocument`）继续调用它只是为了不改现有装配，
-   * 返回值与 `document()` 相同。
-   */
-  documentV7(): ProjectDocumentV7 {
-    return this.document()
-  }
-
-  /**
    * 当前文档的派生结果（只读出口）。
    *
    * **按 `store.revision` 缓存**（与 {@link derivation} 共用同一份 IR）：同一版

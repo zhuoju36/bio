@@ -72,11 +72,6 @@ import type { SplitMemberResult, StructModelStore } from '@building-in-one/bio-s
 export interface LoadService {
   /** 当前文档的 **v7 形状**（joints 一等实体，深副本）。未打开时抛可操作错误。 */
   document(): ProjectDocumentV7
-  /**
-   * {@link document} 的历史别名；旧宿主（只提供 `documentV7`）也能被本模块
-   * 接受，但产品装配一律走 `document()`。
-   */
-  documentV7?(): ProjectDocumentV7
   /** 一次可撤销编辑；回调里抛错时不吞异常（`edit` 的 finally 仍会发事件）。 */
   edit(mutate: (store: StructModelStore) => void): void
 }

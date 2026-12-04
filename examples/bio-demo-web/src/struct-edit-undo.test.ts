@@ -79,7 +79,7 @@ function hostOpenWorkspace(
   session: DocumentSession,
   workspaceId: string,
 ): void {
-  const state = buildStateResponse(workspaceId, {}, {
+  const state = buildStateResponse(workspaceId, {
     workbench: { structAnalysis: workbench },
     session,
   })

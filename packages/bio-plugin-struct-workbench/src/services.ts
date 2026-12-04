@@ -894,15 +894,6 @@ export interface StructAnalysisService {
   document(): ProjectDocumentV7
 
   /**
-   * {@link document} 的历史别名（joints 一等实体，**深副本**）。
-   *
-   * @deprecated 用 `document()`；两者返回同一份 v7 文档。
-   *
-   * @throws 从未 `open` 过时抛出（与 `document()` 同口径）。
-   */
-  documentV7?(): ProjectDocumentV7
-
-  /**
    * 当前文档的单调修订号（`StructModelStore.revision`），未打开文档时 `undefined`。
    *
    * 读路径的派生缓存以 `(工作区, revision)` 为键：同一个 revision 下文档不会变，
@@ -964,10 +955,11 @@ export interface StructAnalysisService {
   /**
    * 模型检查：返回问题清单，**不抛异常**。
    *
-   * 与 `open` 用的是同一套校验器（`validateProjectDocument`），但用的是**当前**
-   * 注入的特化注册表（展示口径）；`run` 之前再查一次，是为了挡住**打开之后编辑出来的**
-   * 问题。`editable` 打开的坏文档在这里仍会列出 error——那正是用户需要看到的清单，
-   * 它**不**表示分析禁令可以解除。
+   * 与 `open` 用的是同一条校验边界（`validateDocumentForOpen`：v7 校验器 +
+   * 投影后补齐的内容层规则），但用的是**当前**注入的特化注册表（展示口径）；
+   * `run` 之前再查一次，是为了挡住**打开之后编辑出来的**问题。`editable` 打开
+   * 的坏文档在这里仍会列出 error——那正是用户需要看到的清单，它**不**表示分析
+   * 禁令可以解除。
    *
    * @throws 从未 `open` 过时抛出（"没有文档可查"是可操作错误，不是空报告）。
    */
@@ -976,7 +968,7 @@ export interface StructAnalysisService {
   /**
    * 校验缓存的命中统计（诊断用，P6 Phase 0b）。
    *
-   * `check()` 的 `validateProjectDocument` 与 `derivedModel()` 的
+   * `check()` 的 `validateDocumentForOpen` 与 `derivedModel()` 的
    * `validateAnalysisModel` 都按 `(revision, 特化注册表)` 缓存：同一版文档的重复
    * 读只校验一次。这里把 hits / misses / validations 以及两级缓存各自的口径
    * 一起暴露出来——只报一个合计会让"到底哪个校验器在重算"无法判断。

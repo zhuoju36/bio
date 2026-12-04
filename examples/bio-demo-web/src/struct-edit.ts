@@ -98,7 +98,6 @@ import {
   releaseMechanismIssues,
   supportAxesResiduals,
   validateProjectDocumentV7,
-  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
@@ -177,13 +176,6 @@ import { defaultDerivationCache, summarizeDerivation } from './derived-warnings.
 export interface StructEditService {
   /** 当前文档的 **v7** 形状（joints 一等实体，深副本）。未打开时抛可操作错误。 */
   document(): ProjectDocumentV7
-  /**
-   * 当前文档的 **v7 形状**（joints 一等实体，深副本）——joints 编辑端点的读入口。
-   *
-   * 旧宿主 / 测试替身可能没有这个方法：v7 端点会显式返回 `capability-missing`
-   * 而不是静默退回 v6 换算（那会让"编辑路径已切 joints"变成一句空话）。
-   */
-  documentV7?(): ProjectDocumentV7
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
   edit(mutate: (store: StructModelStore) => void): void
   /**
@@ -503,7 +495,7 @@ function currentDocument(
       result: fail([
         issue(
           'document-missing',
-          `还没有打开项目文档，无法点画建模：${messageOf(error)}。` +
+          `还没有打开项目文档：${messageOf(error)}。` +
             '请先在演示页打开一个工作区（或调用 POST /api/struct/open）。',
           'document',
         ),
@@ -514,28 +506,17 @@ function currentDocument(
 }
 
 /**
- * 预览读文档：**优先 v7**（joints 一等实体），旧宿主退回 v6 快照。
+ * 预览读文档：与执行读**同一份** v7 文档（`document()` 已是唯一出口）。
  *
- * 变换 / 复制 / 阵列 / 镜像的预览必须与执行读**同一份**文档形状：
- *  - v7 预览直接按 joint id 判定（`targets.jointIds` 只有 v7 能表达）；
- *  - 旧宿主没有 `documentV7` 时退回 v6 快照，预览函数会一次性迁移到 v7 再算
- *    （历史标签 / 旧工具仍能工作，但不接受 joint id 目标）。
- *
- * 调用点把 `document` 断言成 v6 签名，只为兼容工作树共享 node_modules 解析到
- * 的主仓旧 `d.ts`（它的参数只声明 v6）；预览函数实现里同时接受 v6 / v7，内部
- * 用 `asV7Document` 分派，断言不改变运行时输入。
+ * 变换 / 复制 / 阵列 / 镜像的预览都按 joint id 判定（`targets.jointIds`），
+ * 不再为"旧宿主只有 v6 快照"留换算分支——v6 编辑视图已删除（ADR-0056）。
  */
 function previewDocument(
   service: StructEditService,
 ):
-  | { readonly ok: true; readonly document: ProjectDocument | ProjectDocumentV7 }
+  | { readonly ok: true; readonly document: ProjectDocumentV7 }
   | { readonly ok: false; readonly result: ReturnType<typeof fail> } {
-  if (typeof service.documentV7 === 'function') {
-    const v7 = currentDocumentV7(service)
-    return v7.ok ? { ok: true, document: v7.document } : { ok: false, result: v7.result }
-  }
-  const current = currentDocument(service)
-  return current.ok ? { ok: true, document: current.document } : { ok: false, result: current.result }
+  return currentDocument(service)
 }
 
 /**
@@ -2735,7 +2716,7 @@ export function memberReferencesRequest(
       ],
     }
   }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) {
     return { ok: false, issues: current.result.issues }
   }
@@ -2780,7 +2761,7 @@ export function memberReferencesBatchRequest(
 ): MemberReferencesBatchResult {
   const idResult = parseBatchMemberIds(rawIds)
   if (!idResult.ok) return { ok: false, issues: idResult.issues }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return { ok: false, issues: current.result.issues }
   const document = current.document
   const missing = idResult.ids.filter(
@@ -2946,29 +2927,13 @@ export function transformRequest(
   if (!current.ok) return current.result
 
   if (dryRun) {
-    // `targets.jointIds` 只有 v7 文档能表达：旧宿主（没有 documentV7）退回 v6
-    // 快照会把 joint id 重新发号，预览与执行会分叉——显式拒绝，不静默算错。
-    if (
-      typeof service.documentV7 !== 'function' &&
-      isRecord(command['targets']) &&
-      Array.isArray(command['targets']['jointIds'])
-    ) {
-      return fail([
-        issue(
-          'capability-missing',
-          'targets.jointIds 需要宿主提供 v7 文档出口（documentV7）：旧宿主只有 v6 快照，' +
-            'joint id 会在预览时被重新发号。请升级结构工作台插件，或改用 targets.points（坐标）。',
-          'targets.jointIds',
-        ),
-      ])
-    }
     const previewSource = previewDocument(service)
     if (!previewSource.ok) return previewSource.result
     let preview: TransformPreview
     try {
       // 断言说明：命令来自运行时 JSON，字段级校验在 `previewTransform` 内部
       // 完成；这里断言成命令类型只为匹配签名，不因此跳过校验。
-      preview = previewTransform(documentV7FromV6Shape(previewSource.document).document, command as unknown as TransformCommand)
+      preview = previewTransform(previewSource.document, command as unknown as TransformCommand)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('transform-preview-failed', message, transformIssueField(message))])
@@ -3188,7 +3153,7 @@ export function cloneRequest(service: StructEditService, payload: unknown): Clon
     if (!previewSource.ok) return previewSource.result
     let preview: ClonePreview
     try {
-      preview = previewClone(documentV7FromV6Shape(previewSource.document).document, command as unknown)
+      preview = previewClone(previewSource.document, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('clone-preview-failed', message, copyIssueField(message))])
@@ -3287,7 +3252,7 @@ export function arrayRequest(service: StructEditService, payload: unknown): Arra
     if (!previewSource.ok) return previewSource.result
     let preview: ArrayPreview
     try {
-      preview = previewArray(documentV7FromV6Shape(previewSource.document).document, command as unknown)
+      preview = previewArray(previewSource.document, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('array-preview-failed', message, arrayIssueField(message))])
@@ -3379,7 +3344,7 @@ export function mirrorRequest(service: StructEditService, payload: unknown): Mir
     if (!previewSource.ok) return previewSource.result
     let preview: MirrorPreview
     try {
-      preview = previewMirrorCopy(documentV7FromV6Shape(previewSource.document).document, command as unknown)
+      preview = previewMirrorCopy(previewSource.document, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('mirror-preview-failed', message, mirrorIssueField(message))])
@@ -3621,7 +3586,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
   if (payload['nodeRefs'] !== undefined) {
     return fail([groupNodeRefsRemovedIssue('nodeRefs')])
   }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
   const documentErrors = documentErrorsOf(document)
@@ -3653,7 +3618,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
       service.edit((store) => {
         store.transaction(`新建编组 ${parsed.definition.name}`, (transactionStore) => {
           createdId = transactionStore.addGroupV7(
-            groupV7DefinitionOf(parsed.definition, jointIds.jointIds),
+            withGroupJointIds(parsed.definition, jointIds.jointIds),
           )
           applyGroupMembersV7(
             transactionStore,
@@ -3670,7 +3635,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
     } catch (error) {
       return fail([issue('group-create-failed', messageOf(error), 'group')])
     }
-    const created = currentDocumentV7(service)
+    const created = currentDocument(service)
     const v7Group = created.ok
       ? created.document.groups.find((candidate) => candidate.id === createdId)
       : undefined
@@ -3743,7 +3708,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
     const nextJointIds = jointIds.jointIds ?? group.jointIds
     try {
       service.edit((store) => {
-        store.updateGroupV7(id, groupV7DefinitionOf(parsed.definition, nextJointIds))
+        store.updateGroupV7(id, withGroupJointIds(parsed.definition, nextJointIds))
       })
     } catch (error) {
       return fail([issue('group-update-failed', messageOf(error), 'group')])
@@ -3789,7 +3754,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
       ),
     ])
   }
-  const after = currentDocumentV7(service)
+  const after = currentDocument(service)
   const afterGroup = after.ok ? after.document.groups.find((candidate) => candidate.id === id) : undefined
   const counts = {
     members: memberIds.ids.length,
@@ -3932,15 +3897,14 @@ function groupSuccess(
  *
  * v6 的节点成员是**坐标**（`Group.nodeRefs`），量化后存盘、几何一改就可能悬空；
  * v7 的 joint 是持久身份，节点成员直接存 `jointIds`。三条编组写路径
- * （create / update / assign·unassign）在真实服务面（有 `documentV7`）上走 v7：
+ * （create / update / assign·unassign）只接受 v7 文档（`document()` 是唯一出口）：
  *
  *  - 建组：`store.addGroupV7`（+ 同一事务里写构件 / 连接 / 节点成员）；
  *  - 改组：`store.updateGroupV7`，**保留**已有 `jointIds`（改名不能顺手清成员）；
  *  - 加 / 移除成员：`updateGroupV7` 改节点集合 + `updateMemberV7` 改构件侧
  *    `groupIds`，同一个 `transaction` 里提交 = 一步撤销。
  *
- * 没有 `documentV7` 的宿主直接报 `capability-missing`（不退回坐标换算）；
- * 客户端只发 `jointIds`，请求体里出现 `nodeRefs` 一律 4xx。
+ * 客户端只发 `jointIds`，请求体里出现 `nodeRefs` 一律 4xx（v6 编辑视图已删除）。
  * ─────────────────────────────────────────────────────────────────── */
 
 /** 解析请求体里的 `jointIds`（可省略；给了就必须是正整数节点编号数组）。 */
@@ -3997,9 +3961,9 @@ function parseGroupJointIds(
   return { ok: true, jointIds: [...new Set(ids)].sort((left, right) => left - right) }
 }
 
-/** v6 编组定义 → v7 定义（节点成员使用调用方给的 joint id）。 */
-function groupV7DefinitionOf(
-  definition: Omit<Group, 'id'>,
+/** v7 编组定义 + 节点成员（joint id）；空数组 = 没有节点成员（合并成省略字段）。 */
+function withGroupJointIds(
+  definition: Omit<GroupV7, 'id'>,
   jointIds: readonly number[] | undefined,
 ): Omit<GroupV7, 'id'> {
   return {
@@ -4109,7 +4073,7 @@ function applyGroupMembersV7(
     nextJoints.length !== currentJoints.length ||
     nextJoints.some((jointId, index) => jointId !== currentJoints[index])
   if (jointsChanged) {
-    tx.updateGroupV7(groupId, groupV7DefinitionOf(group, nextJoints))
+    tx.updateGroupV7(groupId, withGroupJointIds(group, nextJoints))
   }
   for (const [ids, label] of [
     [selection.memberIds, '构件'],
@@ -4138,7 +4102,7 @@ function applyGroupMembersV7(
 function parseGroupCreate(
   raw: unknown,
 ):
-  | { readonly ok: true; readonly definition: Omit<Group, 'id'> }
+  | { readonly ok: true; readonly definition: Omit<GroupV7, 'id'> }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   if (!isRecord(raw)) {
     return {
@@ -4228,9 +4192,9 @@ function parseGroupCreate(
  */
 function parseGroupUpdate(
   raw: unknown,
-  previous: Group,
+  previous: GroupV7,
 ):
-  | { readonly ok: true; readonly definition: Omit<Group, 'id'> }
+  | { readonly ok: true; readonly definition: Omit<GroupV7, 'id'> }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   if (!isRecord(raw)) {
     return {
@@ -4697,7 +4661,7 @@ export function groupBatchAssignRequest(
   }
   const value: unknown = payload['value']
 
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
   const documentErrors = documentErrorsOf(document)
@@ -5086,7 +5050,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
     ])
   }
 
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
   const documentErrors = documentErrorsOf(document)
@@ -5269,42 +5233,6 @@ export type JointsEditResult =
 export type JointsListResult =
   | { readonly ok: true; readonly joints: readonly JointV7Info[]; readonly issues: readonly StructEditIssue[] }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
-
-/** 读 v7 文档（能力检查 + 可操作错误）。 */
-function currentDocumentV7(
-  service: StructEditService,
-):
-  | { readonly ok: true; readonly document: ProjectDocumentV7 }
-  | { readonly ok: false; readonly result: { readonly ok: false; readonly issues: readonly StructEditIssue[] } } {
-  if (typeof service.documentV7 !== 'function') {
-    return {
-      ok: false,
-      result: fail([
-        issue(
-          'capability-missing',
-          '当前宿主没有提供 v7 文档出口（documentV7）：joints 编辑端点需要直接读写 v7 文档，' +
-            '不能退回 v6 换算（那会让每次编辑都重建整份 joints 表）。请升级结构工作台插件。',
-          'document',
-        ),
-      ]),
-    }
-  }
-  try {
-    return { ok: true, document: service.documentV7() }
-  } catch (error) {
-    return {
-      ok: false,
-      result: fail([
-        issue(
-          'document-missing',
-          `还没有打开项目文档，无法编辑节点：${messageOf(error)}。` +
-            '请先在演示页打开一个工作区（或调用 POST /api/struct/open）。',
-          'document',
-        ),
-      ]),
-    }
-  }
-}
 
 /** 节点 → 响应形状（坐标复制成元组，避免把内部对象漏出去）。 */
 function jointInfoOf(joint: Joint, extra: { readonly created?: boolean; readonly references?: number } = {}): JointV7Info {
@@ -5496,7 +5424,7 @@ function jointReferenceCountsV7(document: ProjectDocumentV7): Map<number, number
 
 /** `GET /api/struct/joints`：列出节点（坐标 + 引用数）。 */
 export function jointsListRequest(service: StructEditService): JointsListResult {
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
   const counts = jointReferenceCountsV7(document)
@@ -5545,7 +5473,7 @@ export function jointsCreateRequest(service: StructEditService, payload: unknown
     points.push(candidate)
   }
   if (issues.length > 0) return { ok: false, issues }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const existing = new Set(current.document.joints.map((joint) => joint.id))
   // `snap` 只有**字面量 false** 才强制新建：脚本传 "false" / 0 之类真值时不静默
@@ -5596,7 +5524,7 @@ export function jointMoveRequest(
       ],
     }
   }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const joint = current.document.joints.find((candidate) => candidate.id === id)
   if (joint === undefined) {
@@ -5639,7 +5567,7 @@ export function jointRemoveRequest(service: StructEditService, id: unknown): Joi
       issues: [issue('joint-id-invalid', `删除节点需要正整数 id，实际 ${describeValue(id)}。`, 'id')],
     }
   }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const joint = current.document.joints.find((candidate) => candidate.id === id)
   if (joint === undefined) {
@@ -5702,7 +5630,7 @@ export function jointsJoinRequest(service: StructEditService, payload: unknown):
     }
     return { ok: false, issues }
   }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   try {
     service.edit((store) => {
@@ -5711,7 +5639,7 @@ export function jointsJoinRequest(service: StructEditService, payload: unknown):
   } catch (error) {
     return { ok: false, issues: [issue('joints-join-failed', messageOf(error), 'target')] }
   }
-  const after = currentDocumentV7(service)
+  const after = currentDocument(service)
   const kept = after.ok ? after.document.joints.find((joint) => joint.id === target) : undefined
   return {
     ok: true,
@@ -5730,7 +5658,7 @@ export function jointSplitRequest(service: StructEditService, id: unknown): Join
       issues: [issue('joint-id-invalid', `拆分裂点需要正整数 id，实际 ${describeValue(id)}。`, 'id')],
     }
   }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   if (!current.document.joints.some((joint) => joint.id === id)) {
     return {
@@ -5747,7 +5675,7 @@ export function jointSplitRequest(service: StructEditService, id: unknown): Join
   } catch (error) {
     return { ok: false, issues: [issue('joint-split-failed', messageOf(error), 'id')] }
   }
-  const after = currentDocumentV7(service)
+  const after = currentDocument(service)
   const joints =
     after.ok
       ? after.document.joints
@@ -5783,7 +5711,7 @@ function createMemberWithJoints(
   rawMember: Record<string, unknown>,
   document: ProjectDocumentV7,
 ): StructEditResult {
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const parsedJoints = parseJointIds(rawMember['joints'], 'member.joints')
   if (!parsedJoints.ok) return fail(parsedJoints.issues)
@@ -5823,7 +5751,7 @@ function createMemberWithJoints(
   } catch (error) {
     return fail([issue('create-member-failed', messageOf(error), 'member')])
   }
-  const after = currentDocumentV7(service)
+  const after = currentDocument(service)
   const member = after.ok ? after.document.members.find((candidate) => candidate.id === createdId) : undefined
   return {
     ok: true,
@@ -5846,7 +5774,7 @@ function updateMemberWithJoints(
   document: ProjectDocumentV7,
   previousMember: DocumentMemberV7,
 ): StructEditResult {
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const attributes: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(rawMember)) {
@@ -5939,7 +5867,7 @@ function updateMemberWithJoints(
   } catch (error) {
     return fail([issue('member-update-failed', messageOf(error), 'member')])
   }
-  const after = currentDocumentV7(service)
+  const after = currentDocument(service)
   const member = after.ok ? after.document.members.find((candidate) => candidate.id === id) : undefined
   return {
     ok: true,
@@ -6040,7 +5968,7 @@ export function createMemberFromCoordsRequest(
   } catch (error) {
     return fail([issue('create-member-failed', messageOf(error), 'member')])
   }
-  const after = currentDocumentV7(service)
+  const after = currentDocument(service)
   const member = after.ok
     ? after.document.members.find((candidate) => candidate.id === createdId)
     : undefined
@@ -6141,7 +6069,7 @@ export function updateMemberFromCoordsRequest(
   } catch (error) {
     return fail([issue('member-update-failed', messageOf(error), 'member')])
   }
-  const after = currentDocumentV7(service)
+  const after = currentDocument(service)
   const member = after.ok ? after.document.members.find((candidate) => candidate.id === id) : undefined
   return {
     ok: true,
@@ -6241,7 +6169,7 @@ function supportV7InfoOf(support: SupportV7): SupportV7Info {
 
 /** `GET /api/struct/supports`：全部支座（按文档顺序，含锚点 joint id）。 */
 export function supportsListRequest(service: StructEditService): SupportsListResult {
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   return {
     ok: true,
@@ -6448,7 +6376,7 @@ export function supportsCreateRequest(
   // 允许 `{ support: {...} }` 包装，与既有 restraints 端点的习惯一致；
   // 顶层字段同样可用（任务契约写的是 `{joint, preset}`）。
   const raw = isRecord(payload['support']) ? payload['support'] : payload
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const parsed = parseSupportV7Definition(raw, current.document, 'support')
   if (!parsed.ok) {
@@ -6466,7 +6394,7 @@ export function supportsCreateRequest(
   } catch (error) {
     return supportFailureOf(error, 'support')
   }
-  const created = currentDocumentV7(service)
+  const created = currentDocument(service)
   const support = created.ok
     ? created.document.supports.find((candidate) => candidate.id === createdId)
     : undefined
@@ -6497,7 +6425,7 @@ export function supportPatchRequest(
   }
   // 兼容 `{ patch: {...} }` 包装（与 restraints 的 update 同习惯）。
   const patch = isRecord(payload['patch']) ? payload['patch'] : payload
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const existing = current.document.supports.find((candidate) => candidate.id === id)
   if (existing === undefined) {
@@ -6573,7 +6501,7 @@ export function supportPatchRequest(
   } catch (error) {
     return supportFailureOf(error, 'patch')
   }
-  const after = currentDocumentV7(service)
+  const after = currentDocument(service)
   const support = after.ok
     ? after.document.supports.find((candidate) => candidate.id === id)
     : undefined
@@ -6595,7 +6523,7 @@ export function supportRemoveRequest(service: StructEditService, id: unknown): S
       issues: [issue('support-id-invalid', `路径里的支座 id ${describeValue(id)} 不是正整数。`, 'id')],
     }
   }
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   if (current.document.supports.every((candidate) => candidate.id !== id)) {
     return {
@@ -6886,7 +6814,7 @@ function linkSuccess(
   id: number,
   extra: { readonly joints?: readonly number[] },
 ): StructEditResult {
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   const member = current.ok
     ? current.document.members.find((candidate) => candidate.id === id && candidate.kind === 'link')
     : undefined
@@ -6923,7 +6851,7 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     if (!isEntityId(id)) {
       return fail([issue('id-invalid', `删除连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
     }
-    const current = currentDocumentV7(service)
+    const current = currentDocument(service)
     if (!current.ok) return current.result
     if (!current.document.members.some((member) => member.id === id && member.kind === 'link')) {
       return fail([issue('link-not-found', `连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
@@ -6938,7 +6866,7 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     return { ok: true, action: 'remove', id, issues: documentIssuesAfter(service) }
   }
 
-  const current = currentDocumentV7(service)
+  const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
 

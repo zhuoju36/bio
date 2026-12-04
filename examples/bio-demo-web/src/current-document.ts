@@ -86,12 +86,6 @@ export interface WorkbenchDocumentService {
   /** 当前文档（深副本，**v7**）。旧格式工作台不再支持。 */
   readonly document?: () => ProjectDocumentV7
   /**
-   * {@link document} 的历史别名（v7，深副本）。
-   *
-   * 可选：新装配一律用 `document()`；保留它只为兼容只实现 v7 别名出口的旧宿主。
-   */
-  readonly documentV7?: () => ProjectDocumentV7
-  /**
    * 当前文档的单调修订号（`StructModelStore.revision`）；未打开文档时
    * `undefined`。读路径的派生缓存以 `(工作区, revision)` 为键（见
    * `derivation-cache.ts`），没有它时退回"每次现算"。
@@ -109,15 +103,6 @@ export interface WorkbenchDocumentService {
 /** `ctx` 的结构子集：只关心"能不能读到当前文档"。 */
 export interface WorkbenchDocumentContext {
   readonly structAnalysis?: WorkbenchDocumentService
-}
-
-/** 工作台尚未打开文档、又没有可退回的夹具时抛它（调用方转 404）。 */
-export class DocumentUnavailableError extends Error {
-  override readonly name = 'DocumentUnavailableError'
-
-  constructor(message: string) {
-    super(message)
-  }
 }
 
 /** 工作区 id 不认识时抛它（调用方转 400）。 */
@@ -163,32 +148,6 @@ export function readWorkbenchDocument(
     const document: unknown = service.document()
     if (document === null || typeof document !== 'object') return undefined
     return asDocumentV7(document)
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * 读工作台当前文档的 **v7 文档**（显示路径的入口）。
- *
- * 优先走服务面的 `documentV7()` / `document()`（工作台内部就是 v7，深副本已由
- * 服务面给出）；非 v7 出口视为"没有文档"（旧格式已不再支持读取）。
- *
- * 读不到（没工作台 / 没打开 / 形状坏）返回 `undefined`，与
- * {@link readWorkbenchDocument} 同一约定：这是正常装配状态，不是异常。
- */
-export function readWorkbenchDocumentV7(
-  ctx: WorkbenchDocumentContext | undefined,
-): ProjectDocumentV7 | undefined {
-  const service = ctx?.structAnalysis
-  if (service === undefined) return undefined
-  try {
-    if (typeof service.documentV7 === 'function') {
-      const document: unknown = service.documentV7()
-      if (document === null || typeof document !== 'object') return undefined
-      return asDocumentV7(document)
-    }
-    return readWorkbenchDocument(ctx)
   } catch {
     return undefined
   }
@@ -820,12 +779,6 @@ export class DocumentSession {
 export interface ResolvedDocument {
   /** **v7 文档**（joints 一等实体）：编辑 / 求解 / 会话撤销 / 显示共用这一份。 */
   readonly document: ProjectDocumentV7
-  /**
-   * {@link document} 的别名，保留给既有调用点（`/api/state.projectDocument`）。
-   *
-   * @deprecated 用 `document`；两者是同一份 v7 文档。
-   */
-  readonly documentV7: ProjectDocumentV7
   readonly origin: DocumentOrigin
   readonly info: WorkspaceInfo
   /**
@@ -898,24 +851,6 @@ function readDerivationError(error: unknown): string {
 }
 
 /**
- * 工作台路径的 v7 文档：优先服务面 `documentV7()`，否则把给定 v6 文档换算一次。
- *
- * 缓存命中时手上只有缓存里的 v6 文档，但显示路径仍要 v7；服务面能直接给
- * （工作台内部就是 v7）时不重复换算。
- */
-function workbenchDocumentV7Of(
-  ctx: WorkbenchDocumentContext | undefined,
-  fallback: ProjectDocumentV7 | undefined,
-): ProjectDocumentV7 {
-  const direct = readWorkbenchDocumentV7(ctx)
-  if (direct !== undefined) return direct
-  if (fallback !== undefined) return fallback
-  throw new DocumentUnavailableError(
-    '工作台文档没有可用的 v7 出口：请确认插件已打开文档。',
-  )
-}
-
-/**
  * 端点级的"当前文档"解析（工作台 / 夹具 / 磁盘项目的唯一入口）。
  *
  * **工作区归属**是它与"只要能读文档"的旧纯函数的关键区别：当工作台里的文档
@@ -957,7 +892,6 @@ export function resolveCurrentDocument(
       if (cached !== undefined) {
         return {
           document: cached.document,
-          documentV7: workbenchDocumentV7Of(ctx, cached.document),
           origin: attributed ?? 'workbench',
           info,
           derived: cached.derived,
@@ -969,7 +903,6 @@ export function resolveCurrentDocument(
         const outcome = deriveForRead(document, key, readWorkbenchDerivation(ctx))
         return {
           ...outcome,
-          documentV7: workbenchDocumentV7Of(ctx, outcome.document),
           // 会话知道来源（夹具 / 生成）就照实说；没有会话（测试/单进程调用）时
           // 工作台文档就是"工作台里的那份"。
           origin: attributed ?? 'workbench',
@@ -984,7 +917,6 @@ export function resolveCurrentDocument(
         const outcome = deriveForRead(document)
         return {
           ...outcome,
-          documentV7: workbenchDocumentV7Of(ctx, outcome.document),
           origin: attributed ?? 'workbench',
           info,
         }
@@ -996,7 +928,6 @@ export function resolveCurrentDocument(
   session?.rememberFixture(workspace, fixture.document)
   return {
     document: fixture.document,
-    documentV7: fixture.document,
     origin: 'fixture',
     info,
     derived: fixture.derived,
@@ -1041,7 +972,6 @@ function resolveDiskProjectDocument(
       if (cached !== undefined) {
         return {
           document: cached.document,
-          documentV7: workbenchDocumentV7Of(ctx, cached.document),
           // 磁盘项目恒报 'workspace'：哪怕正文取自工作台内存，它仍是这个磁盘项目的
           // 当前状态，不应该被界面当成"来路不明的工作台文档"。
           origin: 'workspace',
@@ -1055,7 +985,6 @@ function resolveDiskProjectDocument(
         const outcome = deriveForRead(fresh, key, readWorkbenchDerivation(ctx))
         return {
           ...outcome,
-          documentV7: workbenchDocumentV7Of(ctx, outcome.document),
           origin: 'workspace',
           info,
           revision,
@@ -1067,7 +996,6 @@ function resolveDiskProjectDocument(
         const outcome = deriveForRead(document)
         return {
           ...outcome,
-          documentV7: workbenchDocumentV7Of(ctx, outcome.document),
           origin: 'workspace',
           info,
         }
@@ -1081,7 +1009,6 @@ function resolveDiskProjectDocument(
   const derived = store.derive()
   return {
     document,
-    documentV7: document,
     origin: 'workspace',
     info,
     derived,

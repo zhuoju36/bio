@@ -130,7 +130,6 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
     store,
     service: {
       document: () => store.documentV7(),
-      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -342,7 +341,6 @@ test('按组赋值：文档不自洽时拒绝（不叠加在不自洽的模型�
   let wrote = false
   const service: StructEditService = {
     document: () => broken,
-    documentV7: () => broken,
     edit: () => {
       wrote = true
       throw new Error('端点不应在坏文档上调用 edit')
