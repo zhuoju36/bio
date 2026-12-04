@@ -3783,7 +3783,10 @@ async function handleRequest(
       const deriveMs = performance.now() - deriveStarted
       const solveStarted = performance.now()
       try {
-        const solved = await solveRequest(host.ctx.structAnalysis, { document })
+        // 基准文档仍按坐标形状书写；求解入口只认 v7（ADR-0056），这里一次性落成 joints。
+      const solved = await solveRequest(host.ctx.structAnalysis, {
+        document: documentV7FromV6Shape(document).document,
+      })
         const solveMs = performance.now() - solveStarted
         json(response, 200, {
           benchmark: true,
