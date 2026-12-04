@@ -2766,8 +2766,6 @@ function bboxOf(joints: readonly Joint[]): S2kBbox | undefined {
 export interface S2kImportService {
   /** 当前文档的 **v7** 形状（joints 一等实体，深副本）。未打开时抛可操作错误。 */
   document(): ProjectDocumentV7
-  /** {@link document} 的历史别名（v7）。 */
-  documentV7?(): ProjectDocumentV7
   /** 整份替换当前文档（v7 直接写入）。 */
   open(document: ProjectDocumentV7): void
 }
@@ -3089,7 +3087,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
   let previous: ProjectDocumentV7
   try {
     previous =
-      typeof service.documentV7 === 'function' ? service.documentV7() : service.document()
+      service.document()
   } catch (error) {
     return failureResponse(
       400,
@@ -3141,7 +3139,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
   let after: ProjectDocumentV7
   try {
     after =
-      typeof service.documentV7 === 'function' ? service.documentV7() : service.document()
+      service.document()
   } catch (error) {
     return failureResponse(
       500,

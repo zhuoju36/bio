@@ -163,7 +163,7 @@ function documentOf(harness: Harness): ProjectDocumentV7 {
 /** 按坐标取 joint id（v7：编组的节点成员是 joint id，不是坐标）。 */
 function jointIdAt(harness: Harness, point: readonly [number, number, number]): number {
   const joint = harness.workbench
-    .documentV7()
+    .document()
     .joints.find(
       (candidate) =>
         candidate.coords[0] === point[0] &&
@@ -348,7 +348,7 @@ test('add_group：建组 + 三类成员 = 一个用户动作；一步撤销全�
   assert.deepEqual(document.members.find((member) => member.id === 1)?.groupIds, [groupId])
   assert.deepEqual(document.members.find((member) => member.id === 2)?.groupIds, undefined)
   assert.deepEqual(linksOf(document)[0]?.groupIds, [groupId])
-  assert.deepEqual(harness.workbench.documentV7().groups.find((g) => g.id === groupId)?.jointIds, [
+  assert.deepEqual(harness.workbench.document().groups.find((g) => g.id === groupId)?.jointIds, [
     jointIdAt(harness, [0, 0, 3]),
   ])
 
@@ -768,7 +768,6 @@ function createStoreService(document: ProjectDocument | ProjectDocumentV7): {
     store,
     service: {
       document: () => store.documentV7(),
-      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },

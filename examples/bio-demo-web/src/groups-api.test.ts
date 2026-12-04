@@ -72,7 +72,6 @@ function createHarness(): Harness {
     store,
     service: {
       document: () => store.documentV7(),
-      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -365,7 +364,6 @@ function createLinkedHarness(): Harness {
     store,
     service: {
       document: () => store.documentV7(),
-      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },

@@ -1131,8 +1131,7 @@ function groupNamesOf(
   if (!results.some((result) => result.target?.kind === 'group')) return undefined
   try {
     // v7 是唯一文档出口；分组名与几何形状无关，直接读 v7 不再经 v6 投影。
-    const document = analysis.documentV7?.()
-    if (document === undefined) return undefined
+    const document = analysis.document()
     return new Map(document.groups.map((group) => [group.id, group.name]))
   } catch {
     return undefined

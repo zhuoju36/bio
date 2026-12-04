@@ -70,7 +70,6 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const store = openStore(document)
   const service: StructEditService = {
     document: () => store.documentV7(),
-    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },

@@ -2380,6 +2380,36 @@ export interface DerivationResult {
    */
   readonly memberToNodes: ReadonlyMap<number, readonly number[]>
   /**
+   * 单元 id → 所属构件 id（{@link memberToElements} 的逆映射）。
+   *
+   * 与 `memberToElements` 严格互逆：一个单元只属于一个构件。Link 单元不在
+   * `memberToElements` 里（v6 的 Link 不是构件，v7 的 link 构件也保持这一口径），
+   * 因此也不出现在本表。
+   *
+   * v6 派生入口（`deriveAnalysisModel`）没有 joint 身份，但这张表只依赖
+   * `memberToElements`，两条入口都能给出同一份结果。
+   */
+  readonly elementToMember: ReadonlyMap<number, number>
+  /**
+   * 文档 joint id → 它派生出的分析结点（含权重）。
+   *
+   * 分析结点编号**就是 joint id**（除非该 joint 没有派生任何单元，见
+   * {@link memberToAnalysisNodes} 与未被任何单元使用的 joint）。
+   * 荷载 / 支座将来要按这一层摊派到分析结点（计划 §4）。
+   *
+   * 只有 v7 派生入口有 joint 身份；v6 入口（`deriveAnalysisModel`）输入里根本
+   * 没有 joint，因此返回**空表**——不伪造编号，也不改变 v6 的结点编号结果。
+   */
+  readonly jointToAnalysisNodes: ReadonlyMap<number, readonly AnalysisNodeWeight[]>
+  /**
+   * 构件 id → 该构件派生出的分析结点 id（沿杆长顺序）。
+   *
+   * 与 {@link memberToNodes} 同值；单独给一张表是为了让"joint → 分析结点"与
+   * "构件 → 分析结点"两个视角都有稳定入口，调用方不必关心 `memberToNodes` 的
+   * 历史语义（v6 的 Link 不是构件，v7 的 link 构件在本表补齐）。
+   */
+  readonly memberToAnalysisNodes: ReadonlyMap<number, readonly number[]>
+  /**
    * 派生过程中产生的**非阻断**警告。
    *
    * 这些问题不改变"能不能算"，但会改变"结果是不是用户以为的那一份"——典型是
@@ -2441,41 +2471,20 @@ export interface AnalysisNodeWeight {
 }
 
 /**
- * **v7 派生结果**：在 {@link DerivationResult} 之上**只增**求解期映射表。
+ * 派生**核心**：对外的 `DerivationResult` 去掉三张映射表。
  *
- * 形状与 v6 派生结果完全兼容（`DerivationResultV7` 是 `DerivationResult` 的
- * 子类型），因此调用方可以按旧接口消费，也可以读下面三张表。
+ * 内部实现只算 IR 与两侧的结点 / 单元映射；三张表由入口补齐：
+ *  - v7 入口用真实的 joint 身份表，与派生同时构建；
+ *  - v6 入口（`deriveAnalysisModel`）没有 joint，只补能由核心直接得到的两张表，
+ *    `jointToAnalysisNodes` 为空。
  *
- * 为什么不改 {@link DerivationResult}：v6 的 `deriveAnalysisModel` 仍是旧调用方
- * 与对拍的基线，给它加必填字段会逼所有构造点一起改，且 v6 没有 joint 身份，
- * `jointToAnalysisNodes` 只能填一个假值——那是静默的语义漂移。
+ * 保留这个内部别名是为了让"核心"与"对外结果"的差异只有一处定义，不会在
+ * 几十个 return 点各写一份三张表的空值。
  */
-export interface DerivationResultV7 extends DerivationResult {
-  /**
-   * 单元 id → 所属构件 id（{@link DerivationResult.memberToElements} 的逆映射）。
-   *
-   * 与 `memberToElements` 严格互逆：一个单元只属于一个构件。Link 单元不在
-   * `memberToElements` 里（v6 的 Link 不是构件，v7 的 link 构件也保持这一口径），
-   * 因此也不出现在本表——两套派生结果才能逐字段对拍。
-   */
-  readonly elementToMember: ReadonlyMap<number, number>
-  /**
-   * 文档 joint id → 它派生出的分析结点（含权重）。
-   *
-   * 分析结点编号**就是 joint id**（除非该 joint 没有派生任何单元，见
-   * {@link DerivationResultV7.memberToAnalysisNodes} 与未被任何单元使用的 joint）。
-   * 荷载 / 支座将来要按这一层摊派到分析结点（计划 §4）。
-   */
-  readonly jointToAnalysisNodes: ReadonlyMap<number, readonly AnalysisNodeWeight[]>
-  /**
-   * 构件 id → 该构件派生出的分析结点 id（沿杆长顺序）。
-   *
-   * 与 {@link DerivationResult.memberToNodes} 同值；单独给一张表是为了让
-   * "joint → 分析结点"与"构件 → 分析结点"两个视角都有稳定入口，调用方不必
-   * 关心 v6 的 `memberToNodes` 历史语义。
-   */
-  readonly memberToAnalysisNodes: ReadonlyMap<number, readonly number[]>
-}
+type DerivationCore = Omit<
+  DerivationResult,
+  'elementToMember' | 'jointToAnalysisNodes' | 'memberToAnalysisNodes'
+>
 
 /**
  * v7 派生入口的选项。
@@ -10147,7 +10156,7 @@ interface DerivationJoints {
 
 /** 内部派生实现的返回：结果 + v7 的 joint → 分析结点登记表（v6 为空）。 */
 interface InternalDerivation {
-  readonly result: DerivationResult
+  readonly result: DerivationCore
   /** joint id → 分析结点 id（只含真正被单元使用、且未被剔除的 joint）。 */
   readonly jointNodes: ReadonlyMap<number, number>
   /** Link 构件 id → 两端分析结点 id（v7 的 link 是构件；v6 为空）。 */
@@ -10155,10 +10164,35 @@ interface InternalDerivation {
 }
 
 /**
- * 由工程模型派生分析模型。
+ * 把派生核心补成对外的 `DerivationResult`（只给 v6 坐标形状入口用）。
+ *
+ * v6 输入没有 joint 身份，所以 `jointToAnalysisNodes` 是空表；`elementToMember`
+ * 由 `memberToElements` 反向写入，`memberToAnalysisNodes` 与 `memberToNodes` 同值。
+ * v7 入口在派生时已经有真实 joint 表，不走这里。
+ */
+function derivationResultOf(core: DerivationCore): DerivationResult {
+  const elementToMember = new Map<number, number>()
+  for (const [member, elementIds] of core.memberToElements) {
+    for (const element of elementIds) elementToMember.set(element, member)
+  }
+  return {
+    ...core,
+    elementToMember,
+    // v6 没有 joint 身份：空表就是事实，不伪造编号（见 DerivationResult 字段说明）。
+    jointToAnalysisNodes: new Map(),
+    memberToAnalysisNodes: core.memberToNodes,
+  }
+}
+
+/**
+ * 由工程模型派生分析模型（**v6 坐标形状入口**）。
  *
  * 这是文档层 → 分析层的**唯一一条链**（ADR-0017 §一）：输入只有文档与规则，
  * 不读 store、不写回文档，可随时重建。
+ *
+ * 产品路径只消费 v7（{@link deriveAnalysisModelV7}）；本函数保留给坐标形状构造 /
+ * 历史对拍。输入没有 joint 身份，因此 `jointToAnalysisNodes` 返回空表；其余字段
+ * 与 v7 结果同构（同一套 `DerivationResult`），调用方不必为两条入口分两套类型。
  *
  * 结点合并规则：**坐标在容差内的点视为同一结点**。
  * 这实现了"工程节点 → 计算结点"的一种常见映射：
@@ -10187,7 +10221,7 @@ export function deriveAnalysisModel(
   documentV4: DerivationSource,
   rules: DerivationRules = DEFAULT_RULES,
 ): DerivationResult {
-  return deriveInternal(documentV4, rules).result
+  return derivationResultOf(deriveInternal(documentV4, rules).result)
 }
 
 /** {@link deriveAnalysisModel} 与 {@link deriveAnalysisModelV7} 共用的实现。 */
@@ -11877,7 +11911,7 @@ function deriveInternal(
  *    虚面导荷折点一起切分单元；
  *  - 细分产生的内部结点用独立命名空间 `an:<n>`（编号从 `maxJointId + 1` 起），
  *    绝不占用文档 joint id；
- *  - 结果在 {@link DerivationResult} 之上**只增**映射表（{@link DerivationResultV7}）。
+ *  - 结果补齐 {@link DerivationResult} 的三张映射表（joint ↔ 分析结点、单元 ↔ 构件）。
  *
  * 实现复用同一条派生链（{@link deriveInternal}），把"结点身份"参数化：v7 先把
  * 文档投影成 v6 形状（几何 / 锚点），再让共用实现按 joint 身份落结点。这样
@@ -12247,7 +12281,7 @@ export function deriveAnalysisModelV7(
   documentV7: ProjectDocumentV7,
   rules: DerivationRules = DEFAULT_RULES,
   options: V7DerivationOptions = {},
-): DerivationResultV7 {
+): DerivationResult {
   if (options.skipValidation !== true) {
     const report = validateProjectDocumentV7(documentV7)
     if (!report.ok) throw v7DerivationFailure('validate', report.issues)

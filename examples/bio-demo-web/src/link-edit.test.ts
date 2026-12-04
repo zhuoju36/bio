@@ -80,7 +80,6 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const service: StructEditService = {
     // 连接端点读 v7（joint 身份）；`document()` 只为派生 warning 的旧缓存出口。
     document: () => store.documentV7(),
-    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -449,7 +448,6 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
   }).store
   const brokenService: StructEditService = {
     document: () => store.documentV7(),
-    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -471,7 +469,6 @@ test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互�
   const before = projectV6(store)
   const solvingService: StructEditService = {
     document: () => store.documentV7(),
-    documentV7: () => store.documentV7(),
     edit: () => {
       // 与 `StructAnalysisService.edit()` 同语义：求解进行中拒绝编辑。
       throw new Error('求解进行中，暂时不能编辑：等这次计算结束后再试。')

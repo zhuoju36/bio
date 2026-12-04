@@ -270,10 +270,10 @@ test('摘要：畸形参数退回缺省并继续，不抛 TypeError', () => {
   assert.notEqual(summary.joints, undefined)
 })
 
-test('工具：注册名/影响面/参数 schema，调用走 analysis.documentV7()', async () => {
+test('工具：注册名/影响面/参数 schema，调用走 analysis.document()', async () => {
   const doc = document()
-  // 只需服务面里的 documentV7()；本用例不触发编排/求解，所以断言是安全的。
-  const analysis = { documentV7: () => doc } as unknown as StructAnalysisService
+  // 只需服务面里的 document()；本用例不触发编排/求解，所以断言是安全的。
+  const analysis = { document: () => doc } as unknown as StructAnalysisService
   const tool = getDocumentTool({ analysis })
 
   assert.equal(tool.name, 'struct.get_document')
@@ -298,7 +298,7 @@ test('工具：注册名/影响面/参数 schema，调用走 analysis.documentV7
 
 test('工具：未打开文档时把编排层的错误原样回给模型', async () => {
   const analysis = {
-    documentV7: () => {
+    document: () => {
       throw new Error('还没有打开文档：请先打开一个项目')
     },
   } as unknown as StructAnalysisService

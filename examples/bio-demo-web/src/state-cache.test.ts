@@ -5,7 +5,7 @@
  * 10 万构件的一次响应要派生 1.84 s 并拼 10 万行构件表。缓存的是**构建好的响应
  * 对象**（不是 TTL）：文档 revision 一变就再也命中不到，不会把旧几何发出去。
  *
- * 这里不启 HTTP：`buildCachedStateResponse` 就是端点的响应构造，`server.ts`
+ * 这里不启 HTTP：`buildStateResponse` 就是端点的响应构造，`server.ts`
  * 只负责把它的结果交给 `json()`。
  */
 
@@ -17,7 +17,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { DocumentSession } from './current-document.ts'
 import type { WorkbenchDocumentContext } from './current-document.ts'
-import { buildCachedStateResponse, buildStateResponse, createStateResponseCache } from './state.ts'
+import { buildStateResponse, createStateResponseCache } from './state.ts'
 import { buildWorkspace } from './model.ts'
 
 interface FakeWorkbench {
@@ -66,8 +66,8 @@ test('响应缓存：同一 revision 的重复请求只构建一次，返回同�
   const cache = createStateResponseCache()
   const context = { workbench: workbench.context }
 
-  const first = buildCachedStateResponse('portal-frame', cache, {}, context)
-  const second = buildCachedStateResponse('portal-frame', cache, {}, context)
+  const first = buildStateResponse('portal-frame', context, cache)
+  const second = buildStateResponse('portal-frame', context, cache)
 
   assert.equal(workbench.derives(), 1, '第二次必须命中响应缓存，不得重新派生')
   assert.equal(second, first, '缓存返回的是同一个响应对象（拼表也只做一次）')
@@ -82,9 +82,9 @@ test('响应缓存：revision 变化后重建（编辑 / 撤销 / 重做 / 换�
   const cache = createStateResponseCache()
   const context = { workbench: workbench.context }
 
-  const before = buildCachedStateResponse('portal-frame', cache, {}, context)
+  const before = buildStateResponse('portal-frame', context, cache)
   workbench.bump()
-  const after = buildCachedStateResponse('portal-frame', cache, {}, context)
+  const after = buildStateResponse('portal-frame', context, cache)
 
   assert.equal(workbench.derives(), 2, 'revision 变了必须重新派生')
   assert.notEqual(after, before, '不能把旧 revision 的响应对象复用')
@@ -96,10 +96,10 @@ test('响应缓存：换文档后返回新文档的几何，不返回旧 IR', ()
   const workbench = fakeWorkbench(buildWorkspace('portal-frame').document, revisionFor(8301))
   const cache = createStateResponseCache()
 
-  const before = buildCachedStateResponse('portal-frame', cache, {}, { workbench: workbench.context })
+  const before = buildStateResponse('portal-frame', { workbench: workbench.context }, cache)
   const replaced = buildWorkspace('cantilever').document
   workbench.bump(replaced)
-  const after = buildCachedStateResponse('portal-frame', cache, {}, { workbench: workbench.context })
+  const after = buildStateResponse('portal-frame', { workbench: workbench.context }, cache)
 
   assert.equal(after.projectDocument.guid, replaced.guid, '下发的是替换后的文档正文')
   assert.notEqual(after.projectDocument.guid, before.projectDocument.guid)
@@ -112,7 +112,7 @@ test('响应缓存：同一 revision 下归属变化时重建，旧 origin 的�
   const cache = createStateResponseCache()
   const context = { workbench: workbench.context }
 
-  const first = buildCachedStateResponse('portal-frame', cache, {}, context)
+  const first = buildStateResponse('portal-frame', context, cache)
   assert.equal(first.origin, 'workbench')
 
   const session = new DocumentSession()
@@ -120,16 +120,16 @@ test('响应缓存：同一 revision 下归属变化时重建，旧 origin 的�
   session.noteOpened(document)
   assert.equal(session.originFor('portal-frame'), 'fixture')
 
-  const second = buildCachedStateResponse('portal-frame', cache, {}, { ...context, session })
+  const second = buildStateResponse('portal-frame', { ...context, session }, cache)
   assert.equal(second.origin, 'fixture', '同一 revision 也不能发旧 origin')
-  const third = buildCachedStateResponse('portal-frame', cache, {}, { ...context, session })
+  const third = buildStateResponse('portal-frame', { ...context, session }, cache)
   assert.equal(third, second, '重建后的响应进入缓存，且不会先命中旧条目')
 })
 
 test('响应缓存：夹具路径不缓存（夹具每次装配都会生成新 guid）', () => {
   const cache = createStateResponseCache()
-  const first = buildCachedStateResponse('portal-frame', cache)
-  const second = buildCachedStateResponse('portal-frame', cache)
+  const first = buildStateResponse('portal-frame', {}, cache)
+  const second = buildStateResponse('portal-frame', {}, cache)
   assert.equal(first.origin, 'fixture')
   assert.equal(second.origin, 'fixture')
   assert.notEqual(
@@ -142,8 +142,8 @@ test('响应缓存：夹具路径不缓存（夹具每次装配都会生成新 g
 
 test('响应缓存：不带缓存的旧入口仍每次现算（行为不变的证据）', () => {
   const workbench = fakeWorkbench(buildWorkspace('portal-frame').document, revisionFor(8401))
-  buildStateResponse('portal-frame', {}, { workbench: workbench.context })
-  buildStateResponse('portal-frame', {}, { workbench: workbench.context })
+  buildStateResponse('portal-frame', { workbench: workbench.context })
+  buildStateResponse('portal-frame', { workbench: workbench.context })
   assert.equal(workbench.derives(), 1, '派生缓存仍会命中（与响应缓存无关）')
 })
 

@@ -100,13 +100,13 @@ test('生成 105 构件后：/api/state 与 /api/solve 都读工作台文档（o
   const context = { workbench: { structAnalysis: recorder.service }, session }
 
   // ① 首屏：工作台没有文档 → 夹具。
-  const fixtureState = buildStateResponse('portal-frame', {}, context)
+  const fixtureState = buildStateResponse('portal-frame', context)
   assert.equal(fixtureState.origin, 'fixture')
   assert.equal(fixtureState.projectDocument.members.length, 4, '门式刚架夹具是 4 根构件')
 
   // ② 宿主把夹具交给工作台打开；此后的 /api/state 读工作台里的那一份。
   hostOpen(recorder.service, session, fixtureState.projectDocument)
-  const opened = buildStateResponse('portal-frame', {}, context)
+  const opened = buildStateResponse('portal-frame', context)
   assert.equal(opened.origin, 'fixture', '工作台里是夹具正文，来源就是夹具')
   assert.equal(opened.document.guid, fixtureState.document.guid)
 
@@ -125,7 +125,7 @@ test('生成 105 构件后：/api/state 与 /api/solve 都读工作台文档（o
   hostOpen(recorder.service, session, generated)
 
   // ⑤ /api/state：几何来自生成后的工作台文档，而不是门式刚架夹具。
-  const state = buildStateResponse('portal-frame', {}, context)
+  const state = buildStateResponse('portal-frame', context)
   assert.equal(state.origin, 'workbench')
   assert.equal(state.document.guid, generated.guid)
   assert.equal(state.projectDocument.guid, generated.guid)
@@ -148,29 +148,29 @@ test('切换工作区到 plate：来源变回 fixture，几何回到方板（不
   const context = { workbench: { structAnalysis: recorder.service }, session }
 
   // 先打开门户夹具，再换成生成后的 105 构件模型。
-  const fixtureState = buildStateResponse('portal-frame', {}, context)
+  const fixtureState = buildStateResponse('portal-frame', context)
   hostOpen(recorder.service, session, fixtureState.projectDocument)
   const generated = generatedDocument()
   hostOpen(recorder.service, session, generated)
-  assert.equal(buildStateResponse('portal-frame', {}, context).origin, 'workbench')
+  assert.equal(buildStateResponse('portal-frame', context).origin, 'workbench')
 
   // 用户在下拉里选 plate：宿主读 /api/state 时**必须**拿回 plate 夹具，
   // 否则它会原样重开那份生成文档，工作区永远切不过去。
-  const plateState = buildStateResponse('plate', {}, context)
+  const plateState = buildStateResponse('plate', context)
   assert.equal(plateState.origin, 'fixture')
   assert.equal(plateState.projectDocument.name, '四边简支方板')
   assert.notEqual(plateState.projectDocument.guid, generated.guid)
 
   // 宿主把 plate 夹具交给工作台打开，归属随之更新。
   hostOpen(recorder.service, session, plateState.projectDocument)
-  const plateOpened = buildStateResponse('plate', {}, context)
+  const plateOpened = buildStateResponse('plate', context)
   assert.equal(plateOpened.origin, 'fixture')
   assert.equal(plateOpened.document.guid, plateState.document.guid)
   assert.equal(plateOpened.projectDocument.name, '四边简支方板')
 
   // 再请求 portal-frame：工作台里是 plate 的文档 → 退回 portal-frame 夹具，
   // 而不是那份已经不属于当前工作区的生成模型。
-  const backToPortal = buildStateResponse('portal-frame', {}, context)
+  const backToPortal = buildStateResponse('portal-frame', context)
   assert.equal(backToPortal.origin, 'fixture')
   assert.notEqual(backToPortal.projectDocument.guid, generated.guid)
   assert.equal(backToPortal.projectDocument.members.length, 4)

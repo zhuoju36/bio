@@ -17,7 +17,7 @@
  *
  * ## 三条边界
  *
- * 1. **只读**：只调 `analysis.documentV7()`（深副本），不碰 edit / run / 缓存。
+ * 1. **只读**：只调 `analysis.document()`（深副本），不碰 edit / run / 缓存。
  * 2. **不吐求解结果**：结果仍由 `struct.run` / `struct.query_result` 提供；
  *    这里只描述"输入长什么样"，避免把过期结果混进上下文。
  * 3. **大文档不读整份**：构件默认 100、上限 500；joint/支座这类"短列表"另有
@@ -453,13 +453,7 @@ export function getDocumentTool(deps: StructToolDeps): ToolDescriptor {
       render: () => [{ type: 'text', text: '已读取当前结构文档 v7 摘要（joints / 构件清单 / 工况 / 组合）' }],
     },
     execute(args) {
-      const document = deps.analysis.documentV7?.()
-      if (document === undefined) {
-        throw new Error(
-          '当前编排服务没有提供 v7 文档出口（documentV7）：AI 只读工具只消费 v7。' +
-            '请在宿主里实现 documentV7()（StructWorkbench 已内置），不要退回 v6 投影。',
-        )
-      }
+      const document = deps.analysis.document()
       const scale = documentScale(document)
       if (scale.tooLarge) {
         throw new Error(

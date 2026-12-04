@@ -77,7 +77,6 @@ interface Harness {
   readonly service: StructEditService
   readonly loads: {
     document: () => ProjectDocumentV7
-    documentV7: () => ReturnType<StructModelStore['documentV7']>
     edit: (mutate: (store: StructModelStore) => void) => void
   }
   readonly store: StructModelStore
@@ -87,7 +86,6 @@ function createHarness(): Harness {
   const store = openStore(baseDocument())
   const service: StructEditService = {
     document: () => store.documentV7(),
-    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -97,7 +95,6 @@ function createHarness(): Harness {
     store,
     loads: {
       document: () => store.documentV7(),
-      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },

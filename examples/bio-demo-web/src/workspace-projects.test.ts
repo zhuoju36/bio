@@ -259,7 +259,7 @@ test('打开：/api/state 的响应给 fs: 工作区完整文档 + origin=worksp
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '状态测试' })
-    const response = buildStateResponse(created.id, {}, { workspaceRoot: root })
+    const response = buildStateResponse(created.id, { workspaceRoot: root })
     assert.equal(response.workspace.id, created.id)
     assert.equal(response.origin, 'workspace')
     assert.equal(response.document.name, '状态测试')

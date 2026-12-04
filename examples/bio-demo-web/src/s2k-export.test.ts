@@ -1028,7 +1028,7 @@ test('空模型：只有体块 / 只导荷面 → S2kExportError s2k-nothing-to-
 
 test('请求：units 非法 400、无 service 503、读不到文档 409、非对象 400', async () => {
   const document = makeDocumentV7()
-  const service = { documentV7: () => document }
+  const service = { document: () => document }
 
   const badUnits = await s2kExportRequest({ payload: { units: 'ft' }, service })
   assert.equal(badUnits.status, 400)
@@ -1042,7 +1042,7 @@ test('请求：units 非法 400、无 service 503、读不到文档 409、非对
   const missing = await s2kExportRequest({
     payload: {},
     service: {
-      documentV7: () => {
+      document: () => {
         throw new Error('未打开项目')
       },
     },
@@ -1059,7 +1059,7 @@ test('请求：成功 200 返回 text / bytes / filename / stats / bbox；locked
   const document = makeDocumentV7({ name: '门式刚架/方案 A' })
   const options: S2kExportRequestOptions = {
     payload: { units: 'mm' },
-    service: { documentV7: () => document },
+    service: { document: () => document },
     locked: true,
   }
   const response = await s2kExportRequest(options)
@@ -1087,7 +1087,7 @@ test('请求：空模型 422 并带 skipped 明细', async () => {
   })
   const response = await s2kExportRequest({
     payload: {},
-    service: { documentV7: () => onlySolid },
+    service: { document: () => onlySolid },
   })
   assert.equal(response.status, 422)
   assert.equal(response.body.ok, false)
