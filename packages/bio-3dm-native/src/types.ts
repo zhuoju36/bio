@@ -1,0 +1,270 @@
+/**
+ * 原生 3dm 导入（Python sidecar）的公开契约与**线协议**类型。
+ *
+ * 为什么单独成包：`bio-3dm` 的 wasm 路径在解析前就把输入上限钉死在 64 MiB，
+ * 而 1.73 GiB 的 Rhino 文件在 wasm 里会因 4 GB 地址空间直接 `Aborted()`。
+ * 原生 Python `rhino3dm`（MIT）能读同一份文件（实测 68 s / 113,988 对象），
+ * 所以这里用“子进程 + 逐行 NDJSON”把解析能力借出来，同时让 Node 只持有
+ * ArchDocument 本身（对象层，不含原始文件字节）。
+ *
+ * 错误是**值的一部分**：sidecar 起不来（没装 Python / 没装 rhino3dm）与
+ * “文件坏了”是两种完全不同的处置，调用方按 `code` 分支，不要匹配 message。
+ * “文件能读、但某些对象类型不支持”仍属于部分成功，写在 `warnings` 里。
+ */
+
+import type { ArchDocument } from '@building-in-one/bio-geo'
+
+/** NDJSON 线协议版本。sidecar 与解析器都写死 1；升级协议时两边一起改。 */
+export const BIO_3DM_NATIVE_PROTOCOL_VERSION = 1
+
+/**
+ * 默认整体超时（毫秒）。
+ *
+ * 1.73 GiB 文件实测原生读取约 68 s；300 s 给慢磁盘/更大文件留余量，同时
+ * 避免一个卡死的 sidecar 永远占住 HTTP 请求。调用方可以按文件大小调大。
+ */
+export const DEFAULT_SIDECAR_TIMEOUT_MS = 300_000
+
+/** 原生 3dm 导入的可选参数。 */
+export interface Import3dmFromPathOptions {
+  /**
+   * Python 解释器路径。缺省按 `BIO_3DM_NATIVE_PYTHON` → 开发用 venv →
+   * `python3` → `python` 的顺序探测（见 `resolveNative3dm`）。
+   */
+  readonly pythonPath?: string
+  /** sidecar 脚本路径。缺省指向仓库内 `tools/rhino3dm-sidecar/import_3dm.py`。 */
+  readonly sidecarPath?: string
+  /** 整体超时（毫秒），从 spawn 到进程退出；默认 `DEFAULT_SIDECAR_TIMEOUT_MS`。 */
+  readonly timeoutMs?: number
+  /** 追加/覆盖传给 sidecar 的环境变量（不会清空继承的 `process.env`）。 */
+  readonly env?: Readonly<Record<string, string>>
+  /**
+   * 进度回调：每解析 N 个对象调用一次（当前 N=500），用于长任务日志/HTTP
+   * 流式提示。回调抛错会终止导入（调用方负责不抛）。
+   */
+  readonly onProgress?: (progress: Native3dmProgress) => void
+}
+
+/** 进度快照（只在解析期间有意义，不写进最终 stats）。 */
+export interface Native3dmProgress {
+  /** 已经处理的对象记录数。 */
+  readonly objects: number
+  /** 从 spawn 到此刻的毫秒数。 */
+  readonly elapsedMs: number
+}
+
+/** 原生导入的统计数字。服务端原样放进响应，便于验收与排障。 */
+export interface Import3dmNativeStats {
+  /** 实际读取的绝对路径（相对路径会按服务端 cwd 解析）。 */
+  readonly filePath: string
+  /** 文件字节数（`fs.stat`）。 */
+  readonly bytes: number
+  /** 文件里声明的对象总数（sidecar header）。 */
+  readonly objectCount: number
+  /** 成功写进 ArchDocument 的对象数。 */
+  readonly importedObjects: number
+  /** 被 sidecar 跳过的对象数（不支持的几何类型；含 Brep/Extrusion）。 */
+  readonly skippedObjects: number
+  /**
+   * 被映射层拒掉的对象数：sidecar 读出来了，但坐标重合/法线非法等让
+   * ArchDocument 校验无法接受（每个对象都有对应 warning）。用它核对
+   * `objectCount = importedObjects + skippedObjects + rejectedObjects + failedObjects`。
+   */
+  readonly rejectedObjects: number
+  /** 按 sidecar 的 Rhino 类型名统计的跳过数，如 `{ Brep: 30552, Extrusion: 332 }`。 */
+  readonly skippedByKind: Readonly<Record<string, number>>
+  /** sidecar 逐对象读取失败的数量（几何损坏/权限等问题，仍继续处理其余对象）。 */
+  readonly failedObjects: number
+  /** 导入后的文档图层数。 */
+  readonly layerCount: number
+  /** 源文件的单位短名（`m`/`mm`/`ft`/`unknown`），已换算到米。 */
+  readonly sourceUnits: string
+  /** 1 个源单位 = 多少米（未知单位按 1）。 */
+  readonly metersPerUnit: number
+  /** sidecar 自己报告的解析耗时（毫秒）。 */
+  readonly sidecarElapsedMs: number
+  /** Node 侧从开始到返回的总耗时（毫秒）。 */
+  readonly elapsedMs: number
+  /** sidecar 进程的峰值 RSS（字节；取不到时为 0）。 */
+  readonly sidecarRssBytes: number
+}
+
+/** 导入结果：合法 ArchDocument v3 + 逐条可读的告警 + 统计。 */
+export interface Import3dmNativeResult {
+  readonly document: ArchDocument
+  readonly warnings: string[]
+  readonly stats: Import3dmNativeStats
+}
+
+/** 原生 sidecar 的可用性探测结果（服务端据此返回 503 + 安装说明）。 */
+export interface Native3dmAvailability {
+  readonly available: boolean
+  /** 探测成功时的解释器路径。 */
+  readonly pythonPath?: string
+  /** sidecar 脚本路径（无论是否可用都会给出，便于报错里说明）。 */
+  readonly sidecarPath: string
+  /** rhino3dm 版本（探测成功时）。 */
+  readonly rhino3dmVersion?: string
+  /** 不可用的原因（中文，可直接展示给用户）。 */
+  readonly reason?: string
+}
+
+/** 错误码。调用方按 code 分支，不要匹配 message。 */
+export const BIO_3DM_NATIVE_ERROR_CODES = [
+  /** 找不到 Python / rhino3dm / sidecar 脚本，无法开始解析。 */
+  'bio-3dm-native-unavailable',
+  /** 路径不是可读的普通文件（不存在/是目录/为空）。 */
+  'bio-3dm-native-invalid-path',
+  /** 解释器存在但无法 spawn（权限、架构不匹配等）。 */
+  'bio-3dm-native-spawn-failed',
+  /** 整体超时，sidecar 已被强杀。 */
+  'bio-3dm-native-timeout',
+  /** 进程非零退出，且没有先给出可读的 error 行。 */
+  'bio-3dm-native-exit',
+  /** sidecar 主动报告的读取失败（坏文件/不支持的 3dm 版本）。 */
+  'bio-3dm-native-sidecar-error',
+  /** NDJSON 协议错误：坏 JSON、首行不是 header、缺 done、done 后还有记录。 */
+  'bio-3dm-native-protocol',
+  /** 映射出的 ArchDocument 没通过 `bio-geo` 校验。 */
+  'bio-3dm-native-invalid-document',
+] as const
+
+export type Bio3dmNativeErrorCode = (typeof BIO_3DM_NATIVE_ERROR_CODES)[number]
+
+/**
+ * 原生 sidecar 错误。
+ *
+ * `details` 只放排障用的结构化信息（退出码、stderr 尾部、sidecar 原始 code），
+ * 不进用户可见文案；message 负责可读解释。
+ */
+export class Bio3dmNativeError extends Error {
+  readonly code: Bio3dmNativeErrorCode
+  readonly details?: Readonly<Record<string, unknown>>
+
+  constructor(
+    code: Bio3dmNativeErrorCode,
+    message: string,
+    details?: Readonly<Record<string, unknown>>,
+  ) {
+    super(message)
+    this.name = 'Bio3dmNativeError'
+    this.code = code
+    if (details !== undefined) this.details = details
+  }
+}
+
+/* ─────────────────────────── NDJSON 线协议 ───────────────────────────
+ *
+ * 首行 header（单位/图层/对象总数），之后每个可导入对象一行 object，
+ * 最后一行 done（告警 + 统计）。sidecar 侧的硬失败写 error 行后以非零退出。
+ *
+ * 不支持的几何（Brep/Extrusion/块实例…）**不逐行输出**：1.73 GiB 文件里有
+ * 10 万+ 个 Brep，逐行会把“跳过”变成几十 MB 的噪声。sidecar 只在
+ * `done.stats.skippedByKind` 里给按类型汇总的计数，Node 侧生成一条聚合 warning。
+ */
+
+/** header 里的单条图层记录；`index` 就是数组下标，对象用 `layerIndex` 指回来。 */
+export interface Native3dmLayerRecord {
+  /** 3dm 图层 GUID；可能为空串（没有图层表的导出器）。 */
+  readonly id?: string | null
+  readonly name?: string
+  readonly fullPath?: string
+  /** 父图层 GUID；根图层为 null/全零。 */
+  readonly parentId?: string | null
+  /** `#RRGGBB`；缺省表示跟随主题。 */
+  readonly color?: string | null
+  readonly visible?: boolean
+  readonly locked?: boolean
+}
+
+/** 首行：单位、图层表、对象总数。 */
+export interface Native3dmHeaderRecord {
+  readonly type: 'header'
+  readonly protocol?: number
+  /** 单位短名（`m`/`mm`/…）；无法识别时为 `unknown`。 */
+  readonly units?: string
+  /** 1 个源单位 = 多少米；无法识别时为 null（调用方按米处理并告警）。 */
+  readonly metersPerUnit?: number | null
+  /** 3dm 对象表里的对象总数（含被跳过的 Brep/Extrusion）。 */
+  readonly objectCount?: number
+  readonly layers?: readonly Native3dmLayerRecord[]
+}
+
+/**
+ * 一条对象记录。
+ *
+ * 字段按 kind 取用；解析器只校验“当前 kind 需要的字段”，其余字段忽略。
+ * 坐标一律是**文件单位**（未换算），换算发生在 Node 侧，这样 sidecar 不需要
+ * 知道 ArchDocument 只支持米。
+ */
+export interface Native3dmObjectRecord {
+  readonly type: 'object'
+  /** Rhino 类型名的小写形式：point/line/polyline/arc/spline/circle/mesh；
+   * 不支持的模块（brep/extrusion/instance-reference/…）也会给出，便于聚合统计。 */
+  readonly kind: string
+  /** 3dm 对象 GUID；仅用于排障，ArchDocument 的 id 由计数器重新编号。 */
+  readonly id?: string
+  /** 1-based 对象序号，用于 warning 里的“第 N 个对象”。 */
+  readonly index?: number
+  /** 对象所属图层 GUID。 */
+  readonly layerId?: string | null
+  /** 对象所属图层下标（与 header.layers 对应；优先于 GUID）。 */
+  readonly layerIndex?: number
+  readonly name?: string
+  /** 仅当 Rhino 颜色来源是“对象颜色”时给出。 */
+  readonly color?: string | null
+  readonly visible?: boolean
+  readonly locked?: boolean
+
+  /** point。 */
+  readonly point?: readonly number[]
+  /** line。 */
+  readonly start?: readonly number[]
+  readonly end?: readonly number[]
+  /** polyline / spline：拟合点/控制点（文件单位）。 */
+  readonly points?: readonly (readonly number[])[]
+  readonly closed?: boolean
+  /** arc：经过点（端点用 start/end）。 */
+  readonly through?: readonly number[]
+  /** circle。 */
+  readonly center?: readonly number[]
+  readonly normal?: readonly number[]
+  readonly radius?: number
+  /** mesh：扁平数组，positions 为 x,y,z 连续；indices 每 3 个一三角。 */
+  readonly positions?: readonly number[]
+  readonly indices?: readonly number[]
+  readonly normals?: readonly number[] | null
+}
+
+/** done 行里的统计（sidecar 侧）。字段都可缺省，解析器按 0 兜底。 */
+export interface Native3dmDoneStats {
+  readonly objectCount?: number
+  readonly importedObjects?: number
+  readonly elapsedMs?: number
+  readonly skippedByKind?: Readonly<Record<string, number>>
+  readonly failedObjects?: number
+  readonly layerCount?: number
+  readonly unitSystem?: string
+  readonly maxRssBytes?: number
+}
+
+/** 末行：sidecar 级告警（单位识别、读对象失败等）+ 统计。 */
+export interface Native3dmDoneRecord {
+  readonly type: 'done'
+  readonly warnings?: readonly string[]
+  readonly stats?: Native3dmDoneStats
+}
+
+/** 硬失败：sidecar 已无法继续，写完本行后以非零码退出。 */
+export interface Native3dmErrorRecord {
+  readonly type: 'error'
+  readonly code?: string
+  readonly message?: string
+}
+
+/** 一行反序列化后的值（外部输入，必须当 unknown 校验）。 */
+export type Native3dmRecord =
+  | Native3dmHeaderRecord
+  | Native3dmObjectRecord
+  | Native3dmDoneRecord
+  | Native3dmErrorRecord

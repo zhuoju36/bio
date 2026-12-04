@@ -1,0 +1,1044 @@
+/**
+ * sidecar NDJSON → `ArchDocument`。
+ *
+ * 映射规则刻意与 `packages/bio-3dm/src/import.ts`（wasm 路径）保持同一套语义：
+ *
+ *  1. **单位**：ArchDocument 只支持米。sidecar 给的是文件单位，这里乘
+ *     `metersPerUnit` 并写 warning；无法识别单位时按米处理并告警。
+ *  2. **图层**：GUID 树 → `ly-N` + `parentId`；名称按 ArchDocument 约束清洗
+ *     （非空、≤64、大小写不敏感唯一）；`header.layers` 的下标就是对象
+ *     `layerIndex` 的取值。
+ *  3. **对象 id**：一律用 `bio-geo` 的计数器重新编号（`pt-1`/`cv-1`/`msh-1`…），
+ *     不沿用 3dm GUID——GUID 只用于排障。
+ *  4. **不支持的几何不静默消失**：Brep/Extrusion 在原生库侧就没有三角化，
+ *     这里按类型聚合成一条 warning（10 万+ 个 Brep 逐条告警只会淹没响应）。
+ *
+ * 与 wasm 路径的**已知差异**（报告里如实写）：
+ *  - 原生 `rhino3dm` 没有 `Mesh.CreateFromBrep`，Brep/Extrusion 一律跳过；
+ *  - NurbsCurve 只识别“精确圆 / 精确弧 / degree-1 折线 / 其余控制点样条”，
+ *    没有 wasm 的 `conic.ts` 有理二次椭圆检测，椭圆会退化成控制点样条；
+ *  - 3dm 块（InstanceDefinition/InstanceReference）不支持，整块跳过并聚合告警。
+ */
+
+import { stat as statFile } from 'node:fs/promises'
+import { resolve as resolvePath } from 'node:path'
+
+import {
+  ARCH_DOCUMENT_VERSION,
+  encodeMesh,
+  hasGeoErrors,
+  nextGeoObjectId,
+  validateArchDocument,
+  withCounterBumped,
+} from '@building-in-one/bio-geo'
+import type {
+  ArchDocument,
+  GeoCounters,
+  GeoLayerId,
+  GeoObjectDef,
+  GeoObjectId,
+  GeoStyle,
+  LayerDef,
+  Vec3,
+} from '@building-in-one/bio-geo'
+
+import { defaultSidecarPath, probeNative3dm, runSidecar } from './sidecar.ts'
+import {
+  BIO_3DM_NATIVE_PROTOCOL_VERSION,
+  Bio3dmNativeError,
+  DEFAULT_SIDECAR_TIMEOUT_MS,
+} from './types.ts'
+import type {
+  Import3dmFromPathOptions,
+  Import3dmNativeResult,
+  Import3dmNativeStats,
+  Native3dmDoneStats,
+  Native3dmLayerRecord,
+} from './types.ts'
+
+/** 文档容差（米）：与 `emptyArchDocument` 的默认值一致。 */
+const DEFAULT_TOLERANCE = 1e-6
+
+/** ArchDocument 图层名上限（见 bio-geo 校验器）。 */
+const LAYER_NAME_MAX_LENGTH = 64
+
+/** 空 GUID：3dm 用全零 GUID 表示“没有父图层”。 */
+const EMPTY_GUID = '00000000-0000-0000-0000-000000000000'
+
+/** 进度回调的粒度：对象记录数达到这个倍数时报告一次。 */
+const PROGRESS_INTERVAL = 500
+
+interface LayerInput {
+  readonly index: number
+  readonly guid: string
+  readonly name: string
+  readonly fullPath: string
+  readonly parentGuid: string
+  readonly color?: string
+  readonly visible: boolean
+  readonly locked: boolean
+}
+
+interface ImportedLayers {
+  readonly layers: LayerDef[]
+  readonly byIndex: readonly GeoLayerId[]
+  readonly idByGuid: ReadonlyMap<string, GeoLayerId>
+  readonly defaultLayerId: GeoLayerId
+}
+
+interface ParsedHeader {
+  readonly units: string
+  readonly metersPerUnit: number | null
+  readonly objectCount: number
+  readonly layers: readonly Native3dmLayerRecord[]
+}
+
+interface MapContext {
+  readonly warnings: string[]
+  readonly metersPerUnit: number
+  readonly tolerance: number
+  readonly layers: ImportedLayers
+  counters: GeoCounters
+  readonly objects: GeoObjectDef[]
+  /** 没有出现在图层表里的对象数（聚合告警，避免 10 万条重复 warning）。 */
+  missingLayerObjects: number
+  /** sidecar 里出现的未知 kind 计数（正常路径下只有 Brep/Extrusion 在 done 里）。 */
+  readonly skippedObserved: Map<string, number>
+  /** 控制点近似成样条的曲线数（聚合告警）。 */
+  splineApproximations: number
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function protocolError(message: string): Bio3dmNativeError {
+  return new Bio3dmNativeError('bio-3dm-native-protocol', message)
+}
+
+/** 有限数字；`Number.isFinite` 会同时挡掉 NaN/Infinity 与字符串。 */
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** 读取 `[x, y, z]`；长度/数值不对返回 undefined（不静默补 0）。 */
+function readTriple(value: unknown): Vec3 | undefined {
+  if (!Array.isArray(value) || value.length < 3) return undefined
+  const x = finiteNumber(value[0])
+  const y = finiteNumber(value[1])
+  const z = finiteNumber(value[2])
+  if (x === undefined || y === undefined || z === undefined) return undefined
+  return [x, y, z]
+}
+
+/** 读取点序列；任何一项非法就整条拒绝（几何不接受“部分正确”）。 */
+function readTriples(value: unknown): Vec3[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const points: Vec3[] = []
+  for (const item of value) {
+    const point = readTriple(item)
+    if (point === undefined) return undefined
+    points.push(point)
+  }
+  return points
+}
+
+/** 乘单位系数；坐标不是有限数时返回 undefined。 */
+function scaledPoint(context: MapContext, value: unknown): Vec3 | undefined {
+  const point = readTriple(value)
+  if (point === undefined) return undefined
+  const factor = context.metersPerUnit
+  return [point[0] * factor, point[1] * factor, point[2] * factor]
+}
+
+function scaledPoints(context: MapContext, value: unknown): Vec3[] | undefined {
+  const points = readTriples(value)
+  if (points === undefined) return undefined
+  const factor = context.metersPerUnit
+  return points.map((point): Vec3 => [point[0] * factor, point[1] * factor, point[2] * factor])
+}
+
+function normalizeVec(value: Vec3): Vec3 | undefined {
+  const length = Math.hypot(value[0], value[1], value[2])
+  if (!Number.isFinite(length) || length <= 0) return undefined
+  return [value[0] / length, value[1] / length, value[2] / length]
+}
+
+/** 两点是否在容差内重合（与 wasm 路径同口径）。 */
+function samePoint(a: Vec3, b: Vec3, tolerance: number): boolean {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= tolerance
+}
+
+function hexColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  return /^#[0-9a-fA-F]{6}$/.test(value) ? value.toUpperCase() : undefined
+}
+
+/** 与 `bio-3dm` 的 `sanitizeLayerName` 同口径（bio-3dm 未导出该函数，故复制）。 */
+function sanitizeLayerName(
+  rawName: string,
+  index: number,
+  used: Set<string>,
+  warnings: string[],
+): string {
+  let name = rawName.replace(/\p{Cc}/gu, ' ').trim()
+  if (name.length === 0) {
+    name = `图层 ${index + 1}`
+    warnings.push(`图层 ${index + 1} 名称为空，已改用「${name}」`)
+  }
+  if (name.length > LAYER_NAME_MAX_LENGTH) {
+    name = name.slice(0, LAYER_NAME_MAX_LENGTH)
+    warnings.push(`图层 ${index + 1} 名称超过 ${LAYER_NAME_MAX_LENGTH} 字符，已截断为「${name}」`)
+  }
+  let candidate = name
+  let suffix = 2
+  while (used.has(candidate.toLowerCase())) {
+    const tail = ` (${suffix})`
+    candidate = `${name.slice(0, LAYER_NAME_MAX_LENGTH - tail.length)}${tail}`
+    suffix += 1
+  }
+  if (candidate !== rawName) {
+    warnings.push(`图层 ${index + 1} 名称「${rawName}」已改为「${candidate}」（不能为空/重复/超长）`)
+  }
+  used.add(candidate.toLowerCase())
+  return candidate
+}
+
+/** 取 fullPath 的父路径；Rhino 用 `::`，少数导出器用 `/`。 */
+function parentPathOf(fullPath: string): string | undefined {
+  const separator = fullPath.includes('::') ? '::' : fullPath.includes('/') ? '/' : undefined
+  if (separator === undefined) return undefined
+  const cut = fullPath.lastIndexOf(separator)
+  if (cut <= 0) return undefined
+  return fullPath.slice(0, cut)
+}
+
+function readLayerInputs(records: readonly Native3dmLayerRecord[]): LayerInput[] {
+  return records.map((record, index) => {
+    const name = typeof record.name === 'string' ? record.name : ''
+    const fullPath = typeof record.fullPath === 'string' ? record.fullPath : name
+    const guid = typeof record.id === 'string' ? record.id : ''
+    const rawParent = typeof record.parentId === 'string' ? record.parentId : ''
+    const color = hexColor(record.color)
+    return {
+      index,
+      guid,
+      name,
+      fullPath,
+      parentGuid: rawParent,
+      ...(color !== undefined ? { color } : {}),
+      visible: record.visible !== false,
+      locked: record.locked === true,
+    }
+  })
+}
+
+/** 图层表 → ArchDocument 图层；没有图层表时给默认层，保证文档合法。 */
+function importLayers(
+  records: readonly Native3dmLayerRecord[],
+  warnings: string[],
+): ImportedLayers {
+  if (records.length === 0) {
+    const layer: LayerDef = {
+      id: 'ly-1',
+      name: '默认图层',
+      visible: true,
+      locked: false,
+      order: 0,
+    }
+    return {
+      layers: [layer],
+      byIndex: [],
+      idByGuid: new Map(),
+      defaultLayerId: layer.id,
+    }
+  }
+
+  const inputs = readLayerInputs(records)
+  const usedNames = new Set<string>()
+  const idByGuid = new Map<string, GeoLayerId>()
+  for (const input of inputs) {
+    if (input.guid !== '' && input.guid !== EMPTY_GUID && !idByGuid.has(input.guid)) {
+      idByGuid.set(input.guid, `ly-${input.index + 1}`)
+    }
+  }
+
+  const layers: LayerDef[] = []
+  const byIndex: GeoLayerId[] = []
+  for (const input of inputs) {
+    const id: GeoLayerId = `ly-${input.index + 1}`
+    const name = sanitizeLayerName(input.name, input.index, usedNames, warnings)
+    let parentId: GeoLayerId | undefined
+    if (input.parentGuid !== '' && input.parentGuid !== EMPTY_GUID) {
+      parentId = idByGuid.get(input.parentGuid)
+      if (parentId === undefined) {
+        warnings.push(`图层「${name}」的父图层（${input.parentGuid}）不在图层表中，已作为根图层`)
+      }
+    }
+    if (parentId === undefined) {
+      const parentPath = parentPathOf(input.fullPath)
+      if (parentPath !== undefined) {
+        const parent = inputs.find((candidate) => candidate.fullPath === parentPath)
+        if (parent !== undefined) parentId = `ly-${parent.index + 1}`
+      }
+    }
+    layers.push({
+      id,
+      name,
+      ...(input.color !== undefined ? { color: input.color } : {}),
+      visible: input.visible,
+      locked: input.locked,
+      order: input.index,
+      ...(parentId !== undefined ? { parentId } : {}),
+    })
+    byIndex.push(id)
+  }
+  return {
+    layers,
+    byIndex,
+    idByGuid,
+    defaultLayerId: layers[0]?.id ?? 'ly-1',
+  }
+}
+
+/** 分配 curve/mesh 等对象的 id 并推进计数器（与 wasm 路径同一份实现）。 */
+function nextObjectId(context: MapContext, kind: GeoObjectDef['kind']): GeoObjectId {
+  const id = nextGeoObjectId(kind, context.counters)
+  context.counters = withCounterBumped(context.counters, kind)
+  return id
+}
+
+function layerFor(context: MapContext, record: Record<string, unknown>): GeoLayerId {
+  const index = finiteNumber(record['layerIndex'])
+  if (index !== undefined && Number.isInteger(index) && index >= 0) {
+    const layerId = context.layers.byIndex[index]
+    if (layerId !== undefined) return layerId
+  }
+  const guid = record['layerId']
+  if (typeof guid === 'string') {
+    const layerId = context.layers.idByGuid.get(guid)
+    if (layerId !== undefined) return layerId
+  }
+  // 不逐对象告警：坏文件可能让每个对象都缺图层；结束时聚合一条。
+  context.missingLayerObjects += 1
+  return context.layers.defaultLayerId
+}
+
+/** 对象级样式：只带 ArchDocument 认识的字段，字段全空时返回 undefined。 */
+function readStyle(record: Record<string, unknown>): GeoStyle | undefined {
+  const style: GeoStyle = {}
+  const name = record['name']
+  if (typeof name === 'string' && name.trim().length > 0) style.name = name.trim()
+  const color = hexColor(record['color'])
+  if (color !== undefined) style.color = color
+  if (record['visible'] === false) style.visible = false
+  if (record['locked'] === true) style.locked = true
+  return Object.keys(style).length === 0 ? undefined : style
+}
+
+/** 连续重复点合并（折线闭合判定/退化段都依赖它）。 */
+function dedupeConsecutive(points: readonly Vec3[], tolerance: number): Vec3[] {
+  const result: Vec3[] = []
+  for (const point of points) {
+    const previous = result[result.length - 1]
+    if (previous !== undefined && samePoint(previous, point, tolerance)) continue
+    result.push(point)
+  }
+  return result
+}
+
+/** 去掉任意位置重复的坐标（保留首次出现）；验证器不允许样条重复引用点。 */
+function dedupeAll(
+  points: readonly Vec3[],
+  tolerance: number,
+): { points: Vec3[]; removed: number } {
+  const result: Vec3[] = []
+  let removed = 0
+  for (const point of points) {
+    if (result.some((candidate) => samePoint(candidate, point, tolerance))) {
+      removed += 1
+      continue
+    }
+    result.push(point)
+  }
+  return { points: result, removed }
+}
+
+function pushPolyline(
+  context: MapContext,
+  coordinates: readonly Vec3[],
+  closed: boolean,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  const cleaned = dedupeConsecutive(coordinates, context.tolerance)
+  let isClosed = closed
+  const first = cleaned[0]
+  const last = cleaned[cleaned.length - 1]
+  if (first !== undefined && last !== undefined && cleaned.length >= 2) {
+    if (samePoint(first, last, context.tolerance)) {
+      cleaned.pop()
+      isClosed = true
+    }
+  }
+  // 闭合折线至少 3 点：2 点“闭合”等于原路折返，没有面积语义（见 bio-geo 契约）。
+  if (isClosed && cleaned.length < 3) isClosed = false
+  if (cleaned.length < 2) {
+    context.warnings.push(`${description} 的有效点不足 2 个，已跳过`)
+    return false
+  }
+  const id = nextObjectId(context, 'polyline')
+  context.objects.push(
+    style === undefined
+      ? { kind: 'polyline', id, layerId, points: cleaned, closed: isClosed }
+      : { kind: 'polyline', id, layerId, points: cleaned, closed: isClosed, style },
+  )
+  return true
+}
+
+function pushSpline(
+  context: MapContext,
+  coordinates: readonly Vec3[],
+  closed: boolean,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  const deduped = dedupeAll(coordinates, context.tolerance)
+  if (deduped.removed > 0) {
+    context.warnings.push(
+      `${description} 有 ${deduped.removed} 个重复控制点，已去重（ArchDocument 的拟合点不允许重复坐标）`,
+    )
+  }
+  const cleaned = dedupeConsecutive(deduped.points, context.tolerance)
+  let isClosed = closed
+  const first = cleaned[0]
+  const last = cleaned[cleaned.length - 1]
+  if (first !== undefined && last !== undefined && cleaned.length >= 2) {
+    if (samePoint(first, last, context.tolerance)) {
+      cleaned.pop()
+      isClosed = true
+    }
+  }
+  if (isClosed && cleaned.length < 3) isClosed = false
+  if (cleaned.length < 2) {
+    context.warnings.push(`${description} 的有效控制点不足 2 个，已跳过`)
+    return false
+  }
+  const id = nextObjectId(context, 'spline')
+  context.objects.push(
+    style === undefined
+      ? { kind: 'spline', id, layerId, fitPoints: cleaned, closed: isClosed }
+      : { kind: 'spline', id, layerId, fitPoints: cleaned, closed: isClosed, style },
+  )
+  return true
+}
+
+function pushCircle(
+  context: MapContext,
+  center: Vec3,
+  normal: Vec3,
+  radius: number,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+): boolean {
+  const unitNormal = normalizeVec(normal)
+  if (unitNormal === undefined) {
+    context.warnings.push('圆的法向为零向量，已跳过该圆')
+    return false
+  }
+  if (!(radius > context.tolerance)) {
+    context.warnings.push(`圆的半径 ${radius} 不大于文档容差，已跳过该圆`)
+    return false
+  }
+  const id = nextObjectId(context, 'circle')
+  context.objects.push(
+    style === undefined
+      ? { kind: 'circle', id, layerId, center, normal: unitNormal, radius }
+      : { kind: 'circle', id, layerId, center, normal: unitNormal, radius, style },
+  )
+  return true
+}
+
+function pushArc(
+  context: MapContext,
+  start: Vec3,
+  through: Vec3,
+  end: Vec3,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+): boolean {
+  if (
+    samePoint(start, through, context.tolerance) ||
+    samePoint(through, end, context.tolerance) ||
+    samePoint(start, end, context.tolerance)
+  ) {
+    context.warnings.push('弧的起点/经过点/终点有重合，已跳过该弧')
+    return false
+  }
+  const id = nextObjectId(context, 'arc')
+  context.objects.push(
+    style === undefined
+      ? { kind: 'arc', id, layerId, start, through, end }
+      : { kind: 'arc', id, layerId, start, through, end, style },
+  )
+  return true
+}
+
+/**
+ * 网格：sidecar 已经三角化（四边形按 (a,b,c)+(a,c,d) 拆好），这里只做
+ * 越界索引过滤与长度校验。法线数量对不上时**忽略法线**（与 wasm 路径一致：
+ * 法线是可选优化，不影响几何）。
+ */
+function importMesh(
+  context: MapContext,
+  record: Record<string, unknown>,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): void {
+  const rawPositions = record['positions']
+  const rawIndices = record['indices']
+  if (!Array.isArray(rawPositions) || rawPositions.length < 9 || rawPositions.length % 3 !== 0) {
+    context.warnings.push(`${description} 的网格顶点不是有效的 x,y,z 序列，已跳过`)
+    return
+  }
+  if (!Array.isArray(rawIndices) || rawIndices.length === 0 || rawIndices.length % 3 !== 0) {
+    context.warnings.push(`${description} 的网格索引不是有效的三角形序列，已跳过`)
+    return
+  }
+  const vertexCount = rawPositions.length / 3
+  const positions = new Float32Array(rawPositions.length)
+  const factor = context.metersPerUnit
+  for (let index = 0; index < rawPositions.length; index += 1) {
+    const value = finiteNumber(rawPositions[index])
+    if (value === undefined) {
+      context.warnings.push(`${description} 的网格顶点不是有限数，已跳过`)
+      return
+    }
+    positions[index] = value * factor
+  }
+
+  const indices: number[] = []
+  let skippedFaces = 0
+  for (let index = 0; index < rawIndices.length; index += 3) {
+    const a = rawIndices[index]
+    const b = rawIndices[index + 1]
+    const c = rawIndices[index + 2]
+    const valid = (value: unknown): value is number =>
+      typeof value === 'number' &&
+      Number.isInteger(value) &&
+      value >= 0 &&
+      value < vertexCount
+    if (!valid(a) || !valid(b) || !valid(c)) {
+      skippedFaces += 1
+      continue
+    }
+    indices.push(a, b, c)
+  }
+  if (indices.length === 0) {
+    context.warnings.push(`${description} 的面全部无效，已跳过`)
+    return
+  }
+  if (skippedFaces > 0) {
+    context.warnings.push(`${description} 有 ${skippedFaces} 个三角形引用了越界顶点，已跳过这些面`)
+  }
+
+  const rawNormals = record['normals']
+  let normals: Float32Array | undefined
+  if (Array.isArray(rawNormals) && rawNormals.length > 0) {
+    if (rawNormals.length !== rawPositions.length) {
+      context.warnings.push(`${description} 的法线数量与顶点不一致，已忽略法线`)
+    } else {
+      const candidate = new Float32Array(rawNormals.length)
+      let valid = true
+      for (let index = 0; index < rawNormals.length; index += 1) {
+        const value = finiteNumber(rawNormals[index])
+        if (value === undefined) {
+          valid = false
+          break
+        }
+        candidate[index] = value
+      }
+      if (valid) normals = candidate
+      else context.warnings.push(`${description} 的法线不是有限数，已忽略法线`)
+    }
+  }
+
+  const encoded = encodeMesh(positions, Uint32Array.from(indices), normals)
+  const id = nextObjectId(context, 'mesh')
+  context.objects.push(
+    style === undefined
+      ? { kind: 'mesh', id, layerId, ...encoded }
+      : { kind: 'mesh', id, layerId, ...encoded, style },
+  )
+}
+
+function recordSkip(context: MapContext, kind: string): void {
+  context.skippedObserved.set(kind, (context.skippedObserved.get(kind) ?? 0) + 1)
+}
+
+/**
+ * 一条 object 记录 → 文档对象。
+ *
+ * 数据形状错误按**单个对象**处理（warning + 跳过），只有 sidecar 协议本身
+ * 坏掉（不是 JSON 对象 / 未知记录类型）才抛错。
+ */
+function mapObject(context: MapContext, record: Record<string, unknown>): void {
+  const kindValue = record['kind']
+  if (typeof kindValue !== 'string' || kindValue === '') {
+    throw protocolError('object 记录缺少 kind')
+  }
+  const kind = kindValue
+  const indexValue = finiteNumber(record['index'])
+  const description = `第 ${
+    indexValue !== undefined && Number.isInteger(indexValue) && indexValue > 0
+      ? indexValue
+      : context.objects.length + 1
+  } 个对象`
+  const layerId = layerFor(context, record)
+  const style = readStyle(record)
+
+  switch (kind) {
+    case 'point': {
+      const position = scaledPoint(context, record['point'])
+      if (position === undefined) {
+        context.warnings.push(`${description} 的点坐标不是有限数，已跳过`)
+        return
+      }
+      const id = nextObjectId(context, 'point')
+      context.objects.push(
+        style === undefined
+          ? { kind: 'point', id, layerId, point: position }
+          : { kind: 'point', id, layerId, point: position, style },
+      )
+      return
+    }
+    case 'line': {
+      const start = scaledPoint(context, record['start'])
+      const end = scaledPoint(context, record['end'])
+      if (start === undefined || end === undefined) {
+        context.warnings.push(`${description} 的直线端点不是有限数，已跳过`)
+        return
+      }
+      if (samePoint(start, end, context.tolerance)) {
+        context.warnings.push(`${description} 的直线两端点重合，已跳过`)
+        return
+      }
+      const id = nextObjectId(context, 'line')
+      context.objects.push(
+        style === undefined
+          ? { kind: 'line', id, layerId, start, end }
+          : { kind: 'line', id, layerId, start, end, style },
+      )
+      return
+    }
+    case 'polyline': {
+      const coordinates = scaledPoints(context, record['points'])
+      if (coordinates === undefined) {
+        context.warnings.push(`${description} 的折线顶点不是有限数，已跳过`)
+        return
+      }
+      pushPolyline(context, coordinates, record['closed'] === true, layerId, style, description)
+      return
+    }
+    case 'arc': {
+      const start = scaledPoint(context, record['start'])
+      const through = scaledPoint(context, record['through'])
+      const end = scaledPoint(context, record['end'])
+      if (start === undefined || through === undefined || end === undefined) {
+        context.warnings.push(`${description} 的弧参数不是有限数，已跳过`)
+        return
+      }
+      pushArc(context, start, through, end, layerId, style)
+      return
+    }
+    case 'circle': {
+      const center = scaledPoint(context, record['center'])
+      const normal = readTriple(record['normal'])
+      const radius = finiteNumber(record['radius'])
+      if (center === undefined || normal === undefined || radius === undefined) {
+        context.warnings.push(`${description} 的圆参数不是有限数，已跳过`)
+        return
+      }
+      const metersRadius = radius * context.metersPerUnit
+      pushCircle(context, center, normal, metersRadius, layerId, style)
+      return
+    }
+    case 'spline': {
+      const coordinates = scaledPoints(context, record['points'])
+      if (coordinates === undefined) {
+        context.warnings.push(`${description} 的控制点不是有限数，已跳过`)
+        return
+      }
+      const pushed = pushSpline(
+        context,
+        coordinates,
+        record['closed'] === true,
+        layerId,
+        style,
+        description,
+      )
+      // 只有真的落成 spline 才计入“近似”告警：被跳过的曲线另有 warning。
+      if (pushed) context.splineApproximations += 1
+      return
+    }
+    case 'mesh': {
+      importMesh(context, record, layerId, style, description)
+      return
+    }
+    default:
+      // brep/extrusion/instance-reference 等：sidecar 正常不会逐行输出，
+      // 但保留这条路径让“协议里出现未知 kind”也能被统计而不是崩溃。
+      recordSkip(context, kind)
+  }
+}
+
+function createContext(header: ParsedHeader): MapContext {
+  const warnings: string[] = []
+  const metersPerUnit = header.metersPerUnit
+  if (metersPerUnit === null || !(metersPerUnit > 0)) {
+    warnings.push('无法识别 3dm 模型单位，按米处理（坐标未换算）')
+  } else if (metersPerUnit !== 1) {
+    warnings.push(
+      `3dm 模型单位为 ${header.units}，已把坐标换算为米（ArchDocument 只支持 m）`,
+    )
+  }
+  const layers = importLayers(header.layers, warnings)
+  return {
+    warnings,
+    metersPerUnit: metersPerUnit !== null && metersPerUnit > 0 ? metersPerUnit : 1,
+    tolerance: DEFAULT_TOLERANCE,
+    layers,
+    counters: {
+      point: 0,
+      curve: 0,
+      surface: 0,
+      mesh: 0,
+      annotation: 0,
+      block: 0,
+      layer: layers.layers.length,
+    },
+    objects: [],
+    missingLayerObjects: 0,
+    skippedObserved: new Map(),
+    splineApproximations: 0,
+  }
+}
+
+function parseHeader(value: Record<string, unknown>): ParsedHeader {
+  const protocol = finiteNumber(value['protocol'])
+  if (protocol !== undefined && protocol > BIO_3DM_NATIVE_PROTOCOL_VERSION) {
+    throw protocolError(
+      `sidecar 协议版本 ${protocol} 高于本包支持的 ${BIO_3DM_NATIVE_PROTOCOL_VERSION}；请升级 @building-in-one/bio-3dm-native`,
+    )
+  }
+  const units = typeof value['units'] === 'string' && value['units'] !== '' ? value['units'] : 'unknown'
+  const rawMetersPerUnit = value['metersPerUnit']
+  const metersPerUnit =
+    typeof rawMetersPerUnit === 'number' && Number.isFinite(rawMetersPerUnit) && rawMetersPerUnit > 0
+      ? rawMetersPerUnit
+      : null
+  const rawObjectCount = finiteNumber(value['objectCount'])
+  const objectCount =
+    rawObjectCount !== undefined && Number.isInteger(rawObjectCount) && rawObjectCount >= 0
+      ? rawObjectCount
+      : 0
+  const rawLayers = value['layers']
+  const layers: Native3dmLayerRecord[] = []
+  if (Array.isArray(rawLayers)) {
+    for (const item of rawLayers) {
+      if (!isRecord(item)) continue
+      layers.push({
+        ...(typeof item['id'] === 'string' ? { id: item['id'] } : {}),
+        ...(typeof item['name'] === 'string' ? { name: item['name'] } : {}),
+        ...(typeof item['fullPath'] === 'string' ? { fullPath: item['fullPath'] } : {}),
+        ...(typeof item['parentId'] === 'string' ? { parentId: item['parentId'] } : {}),
+        ...(typeof item['color'] === 'string' ? { color: item['color'] } : {}),
+        ...(typeof item['visible'] === 'boolean' ? { visible: item['visible'] } : {}),
+        ...(typeof item['locked'] === 'boolean' ? { locked: item['locked'] } : {}),
+      })
+    }
+  }
+  return { units, metersPerUnit, objectCount, layers }
+}
+
+function parseDoneStats(value: Record<string, unknown>): Native3dmDoneStats {
+  const skippedByKind: Record<string, number> = {}
+  const rawSkipped = value['skippedByKind']
+  if (isRecord(rawSkipped)) {
+    for (const [kind, count] of Object.entries(rawSkipped)) {
+      const number = finiteNumber(count)
+      if (number !== undefined && Number.isInteger(number) && number > 0) {
+        skippedByKind[kind] = number
+      }
+    }
+  }
+  const readFinite = (key: string): number | undefined => {
+    const number = finiteNumber(value[key])
+    return number !== undefined && number >= 0 ? number : undefined
+  }
+  const elapsedMs = readFinite('elapsedMs')
+  const failedObjects = readFinite('failedObjects')
+  const layerCount = readFinite('layerCount')
+  const maxRssBytes = readFinite('maxRssBytes')
+  const importedObjects = readFinite('importedObjects')
+  const objectCount = readFinite('objectCount')
+  return {
+    ...(objectCount !== undefined ? { objectCount } : {}),
+    ...(importedObjects !== undefined ? { importedObjects } : {}),
+    ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+    ...(Object.keys(skippedByKind).length > 0 ? { skippedByKind } : {}),
+    ...(failedObjects !== undefined ? { failedObjects } : {}),
+    ...(layerCount !== undefined ? { layerCount } : {}),
+    ...(typeof value['unitSystem'] === 'string' ? { unitSystem: value['unitSystem'] } : {}),
+    ...(maxRssBytes !== undefined ? { maxRssBytes } : {}),
+  }
+}
+
+/** 合并 sidecar 汇总与解析器观察到的跳过计数；取 max 防止同一种被算两遍。 */
+function mergeSkipped(
+  observed: ReadonlyMap<string, number>,
+  summarized: Readonly<Record<string, number>> | undefined,
+): Record<string, number> {
+  const merged: Record<string, number> = {}
+  for (const [kind, count] of observed) merged[kind] = count
+  if (summarized !== undefined) {
+    for (const [kind, count] of Object.entries(summarized)) {
+      merged[kind] = Math.max(merged[kind] ?? 0, count)
+    }
+  }
+  return merged
+}
+
+/** 把聚合后的跳过计数翻译成可读 warning。 */
+function pushSkippedWarnings(warnings: string[], skipped: Readonly<Record<string, number>>): void {
+  const blockKinds = new Set(['InstanceReference', 'InstanceDefinitionObject'])
+  let blockCount = 0
+  for (const kind of Object.keys(skipped).sort()) {
+    const count = skipped[kind] ?? 0
+    if (!(count > 0)) continue
+    if (kind === 'Brep') {
+      warnings.push(
+        `3dm 中有 ${count} 个 Brep（多重曲面）对象：原生 rhino3dm 不提供 Brep 三角化，已跳过；` +
+          '如需在 BiO 中查看，请先在 Rhino 中把多重曲面转成网格（Mesh）再保存',
+      )
+    } else if (kind === 'Extrusion') {
+      warnings.push(
+        `3dm 中有 ${count} 个 Extrusion（挤出曲面）对象：原生 rhino3dm 不提供三角化，已跳过；` +
+          '请先在 Rhino 中“转为网格”再导出',
+      )
+    } else if (blockKinds.has(kind)) {
+      blockCount += count
+    } else {
+      warnings.push(`3dm 中有 ${count} 个 ${kind} 对象暂不支持导入，已跳过`)
+    }
+  }
+  if (blockCount > 0) {
+    warnings.push(
+      `3dm 中有 ${blockCount} 个块定义/块实例内部对象：原生导入尚不支持 3dm 块（InstanceDefinition），已跳过`,
+    )
+  }
+}
+
+/**
+ * 按文件路径导入 3dm。
+ *
+ * 流程：校验路径 → 定位解释器（显式 > 环境变量 > 开发 venv > PATH）→
+ * spawn sidecar → 逐行解析并映射 → 校验文档。任何一步失败都不返回半成品文档。
+ */
+export async function import3dmFromPath(
+  path: string,
+  options: Import3dmFromPathOptions = {},
+): Promise<Import3dmNativeResult> {
+  const started = Date.now()
+  if (typeof path !== 'string' || path.trim() === '') {
+    throw new Bio3dmNativeError('bio-3dm-native-invalid-path', '3dm 路径不能为空')
+  }
+  const filePath = resolvePath(path)
+  let fileStat
+  try {
+    fileStat = await statFile(filePath)
+  } catch (error) {
+    throw new Bio3dmNativeError(
+      'bio-3dm-native-invalid-path',
+      `无法读取 3dm 文件：${filePath}（${messageOf(error)}）`,
+      { filePath },
+    )
+  }
+  if (!fileStat.isFile()) {
+    throw new Bio3dmNativeError('bio-3dm-native-invalid-path', `不是普通文件：${filePath}`, {
+      filePath,
+    })
+  }
+  if (fileStat.size === 0) {
+    throw new Bio3dmNativeError('bio-3dm-native-invalid-path', `3dm 文件为空：${filePath}`, {
+      filePath,
+    })
+  }
+
+  const sidecarPath = options.sidecarPath ?? defaultSidecarPath()
+  let pythonPath = options.pythonPath
+  if (pythonPath === undefined) {
+    // 没有显式解释器时先探测；这样“没装 rhino3dm”会得到 503 可读原因，
+    // 而不是一个伪装成“坏文件”的非零退出码。
+    const availability = await probeNative3dm({ sidecarPath })
+    if (!availability.available || availability.pythonPath === undefined) {
+      throw new Bio3dmNativeError(
+        'bio-3dm-native-unavailable',
+        availability.reason ?? 'Python + rhino3dm 不可用',
+      )
+    }
+    pythonPath = availability.pythonPath
+  }
+
+  let header: ParsedHeader | undefined
+  let context: MapContext | undefined
+  let doneWarnings: readonly string[] = []
+  let doneStats: Native3dmDoneStats = {}
+  let sawDone = false
+  let objectRecords = 0
+
+  const onRecord = (value: unknown): void => {
+    if (!isRecord(value)) throw protocolError('sidecar 每一行必须是 JSON 对象')
+    if (sawDone) throw protocolError('done 之后不应再有记录')
+    const type = value['type']
+    if (type === 'header') {
+      if (header !== undefined) throw protocolError('header 只能出现一次')
+      header = parseHeader(value)
+      context = createContext(header)
+      return
+    }
+    if (type === 'object') {
+      if (context === undefined) throw protocolError('首行必须是 header，object 不能先出现')
+      objectRecords += 1
+      mapObject(context, value)
+      if (options.onProgress !== undefined && objectRecords % PROGRESS_INTERVAL === 0) {
+        options.onProgress({ objects: objectRecords, elapsedMs: Date.now() - started })
+      }
+      return
+    }
+    if (type === 'done') {
+      if (context === undefined) throw protocolError('done 之前没有 header')
+      sawDone = true
+      const warningsValue = value['warnings']
+      doneWarnings = Array.isArray(warningsValue)
+        ? warningsValue.filter((item): item is string => typeof item === 'string')
+        : []
+      const statsValue = value['stats']
+      doneStats = isRecord(statsValue) ? parseDoneStats(statsValue) : {}
+      return
+    }
+    if (type === 'error') {
+      const message =
+        typeof value['message'] === 'string' && value['message'].trim() !== ''
+          ? value['message']
+          : 'sidecar 报告了一个没有 message 的错误'
+      const sidecarCode = typeof value['code'] === 'string' ? value['code'] : ''
+      throw new Bio3dmNativeError('bio-3dm-native-sidecar-error', message, {
+        sidecarCode,
+      })
+    }
+    throw protocolError(`未知记录类型：${String(type)}`)
+  }
+
+  const outcome = await runSidecar({
+    filePath,
+    pythonPath,
+    sidecarPath,
+    timeoutMs: options.timeoutMs ?? DEFAULT_SIDECAR_TIMEOUT_MS,
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    onRecord,
+  })
+
+  if (context === undefined) {
+    throw protocolError(`sidecar 没有输出 header（stderr：${outcome.stderrTail.trim() || '空'}）`)
+  }
+  if (!sawDone) {
+    throw protocolError(
+      `sidecar 没有输出 done，可能中途崩溃（stderr：${outcome.stderrTail.trim() || '空'}）`,
+    )
+  }
+  const mapContext = context
+  const parsedHeader = header
+  if (parsedHeader === undefined) {
+    // 逻辑上 context 存在就意味着 header 存在；这里只是让类型收窄。
+    throw protocolError('sidecar 没有输出 header')
+  }
+
+  const skippedByKind = mergeSkipped(mapContext.skippedObserved, doneStats.skippedByKind)
+  const skippedObjects = Object.values(skippedByKind).reduce((sum, count) => sum + count, 0)
+  // sidecar 读出来但映射层拒掉的对象（坐标重合/非法法线等）：单独计数，
+  // 让 objectCount 的四项分解可核对，而不是看起来“少了几个对象”。
+  const rejectedObjects = Math.max(
+    0,
+    parsedHeader.objectCount -
+      mapContext.objects.length -
+      skippedObjects -
+      (doneStats.failedObjects ?? 0),
+  )
+  const warnings = [...mapContext.warnings]
+  if (mapContext.splineApproximations > 0) {
+    warnings.push(
+      `${mapContext.splineApproximations} 条 NurbsCurve 以控制点近似导入为样条` +
+        '（fitPoints 保存控制点，曲线形状不是原 NURBS）',
+    )
+  }
+  pushSkippedWarnings(warnings, skippedByKind)
+  if (mapContext.missingLayerObjects > 0) {
+    warnings.push(
+      `有 ${mapContext.missingLayerObjects} 个对象引用了不存在的图层，` +
+        `已归入默认图层（${mapContext.layers.defaultLayerId}）`,
+    )
+  }
+  if ((doneStats.failedObjects ?? 0) > 0) {
+    warnings.push(`sidecar 读取失败 ${doneStats.failedObjects ?? 0} 个对象，已跳过`)
+  }
+  for (const warning of doneWarnings) warnings.push(warning)
+
+  const document: ArchDocument = {
+    format: 'bio-arch',
+    version: ARCH_DOCUMENT_VERSION,
+    units: 'm',
+    tolerance: DEFAULT_TOLERANCE,
+    layers: mapContext.layers.layers,
+    currentLayerId: mapContext.layers.defaultLayerId,
+    counters: mapContext.counters,
+    objects: mapContext.objects,
+  }
+  const issues = validateArchDocument(document)
+  if (hasGeoErrors(issues)) {
+    const detail = issues
+      .filter((issue) => issue.severity === 'error')
+      .map((issue) => issue.message)
+      .join('；')
+    throw new Bio3dmNativeError(
+      'bio-3dm-native-invalid-document',
+      `原生 3dm 导入结果未通过文档校验：${detail}`,
+      { issues: issues.length },
+    )
+  }
+
+  const stats: Import3dmNativeStats = {
+    filePath,
+    bytes: fileStat.size,
+    objectCount: parsedHeader.objectCount,
+    importedObjects: mapContext.objects.length,
+    skippedObjects,
+    rejectedObjects,
+    skippedByKind,
+    failedObjects: doneStats.failedObjects ?? 0,
+    layerCount: mapContext.layers.layers.length,
+    sourceUnits: parsedHeader.units,
+    metersPerUnit: mapContext.metersPerUnit,
+    sidecarElapsedMs: doneStats.elapsedMs ?? 0,
+    elapsedMs: Date.now() - started,
+    sidecarRssBytes: doneStats.maxRssBytes ?? 0,
+  }
+  return { document, warnings, stats }
+}

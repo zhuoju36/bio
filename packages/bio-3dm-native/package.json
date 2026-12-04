@@ -1,0 +1,40 @@
+{
+  "name": "@building-in-one/bio-3dm-native",
+  "version": "0.1.1",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "3dm（Rhino/OpenNURBS）原生 sidecar 导入：按文件路径交给 Python rhino3dm 解析，再把 NDJSON 映射成 ArchDocument（绕开 wasm 的 4 GB 地址空间与 64 MiB 上限）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-3dm-native"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-3dm-native#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@building-in-one/bio-geo": "workspace:*"
+  }
+}

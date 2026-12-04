@@ -113,6 +113,9 @@
       "path": "packages/bio-3dm"
     },
     {
+      "path": "packages/bio-3dm-native"
+    },
+    {
       "path": "packages/bio-gltf"
     },
     {

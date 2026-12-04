@@ -31,6 +31,7 @@
   ],
   "dependencies": {
     "@building-in-one/bio-3dm": "workspace:*",
+    "@building-in-one/bio-3dm-native": "workspace:*",
     "@building-in-one/bio-bundle": "workspace:*",
     "@building-in-one/bio-bundle-arch-scheme": "workspace:*",
     "@building-in-one/bio-core": "workspace:*",

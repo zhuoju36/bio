@@ -47,6 +47,7 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 | [`Boost`](https://www.boost.org) | 1.74.0（headers） | **BSL-1.0** | libfive 的 header-only 依赖（`-idirafter`） | 编进 wasm | 保留版权与 BSL-1.0 全文：`packages/bio-sdf/vendor/libfive/LICENSE-boost` |
 | [`Emscripten runtime`](https://github.com/emscripten-core/emscripten) | 4.0.14 | **MIT/UIUC** | wasm runtime + ESM glue | 编进 wasm / 随包 `.mjs` | 保留版权与 MIT 全文：`packages/bio-sdf/vendor/libfive/LICENSE-emscripten` |
 | [`rhino3dm`](https://github.com/mcneel/rhino3dm) | 8.35.0 | **MIT** | `bio-3dm`（3dm 读写） | npm 依赖 + wasm | 保留 LICENSE；注意它是 McNeel 的商标，见 §7 |
+| [`rhino3dm`（Python / PyPI）](https://pypi.org/project/rhino3dm/) | 8.35.0 | **MIT** | `tools/rhino3dm-sidecar`（原生 3dm 导入，`/api/geo/import-3dm-path`） | PyPI 依赖，装在 venv（开发约定 `/tmp/bio-3dm-native-venv`），**不入库** | 保留 LICENSE；与 npm 包同一上游、同一商标注意（见 §7）；交付镜像若一并分发 venv 需随附 MIT 文本 |
 | [`opencascade.js`](https://github.com/donalffons/opencascade.js)（内含 **OCCT** V7_4_0p1） | 1.1.1 | **LGPL-2.1-only**（上游 OCCT 为 LGPL-2.1 + 附例外条款） | `examples/bio-demo-web`（三维实体内核，`/api/solid/*`） | npm 依赖；运行时从 `dist/` 读取 `opencascade.wasm.js`（330 KB）+ `opencascade.wasm.wasm`（65.8 MB） | **最需要留意的一项**，见 §4 |
 | [`OpenCASCADE Technology (OCCT)`](https://github.com/Open-Cascade-SAS/OCCT) | 7.9.1（K2 实测） | **LGPL-2.1 + exception** | `native/occt-sidecar`（原生后端 sidecar，K2） | 构建脚本下载固定 tag 源码，动态链接共享库；仓库不提交源码/二进制 | 见 §4.4；提供源码获取方式与可替换库 |
 | [`nlohmann/json`](https://github.com/nlohmann/json) | 3.11.3 | **MIT** | `native/occt-sidecar`（sidecar 线协议） | 单头文件 vendored：`native/occt-sidecar/third_party/nlohmann/` | 保留 `LICENSE.MIT`（版权行） |
