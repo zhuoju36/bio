@@ -36,7 +36,6 @@ import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio
 import type { DraftDocument } from '@building-in-one/bio-draft'
 import {
   allocateEntityId,
-  migrateV6ToV7,
   nodeKey,
   validateDocumentForOpen,
 } from '@building-in-one/bio-struct-analysis'
@@ -44,7 +43,6 @@ import type {
   DocumentIssue,
   Joint,
   Point3,
-  ProjectDocument,
   ProjectDocumentV7,
   SixDof,
 } from '@building-in-one/bio-struct-analysis'
@@ -62,13 +60,32 @@ export const DXF_IMPORT_ENDPOINT = '/api/struct/import-dxf'
 /** 原始 DXF 字节上限：20 MB（超过直接 413，不进 JSON 解析）。 */
 export const MAX_DXF_BYTES = 20 * 1024 * 1024
 
+/**
+ * 读当前 **v7** 文档：优先 `documentV7()`；只有 `document()` 时必须正好是 v7。
+ *
+ * v4 / v5 / v6 文件已不再支持读取（ADR-0056），这里不做换算——静默迁移会让
+ * DXF 导入基于一份"看起来是当前文档、实际被改写过"的数据做候选判定。
+ */
+function currentV7Document(service: DxfImportService): ProjectDocumentV7 {
+  if (typeof service.documentV7 === 'function') return service.documentV7()
+  const document: unknown = service.document()
+  if (
+    document === null ||
+    typeof document !== 'object' ||
+    (document as { readonly formatVersion?: unknown }).formatVersion !== 7
+  ) {
+    throw new Error(
+      'format-version-unsupported: 结构工作台返回的文档不是 v7；' +
+        'v4 / v5 / v6 文件已不再支持读取（ADR-0056），请把文档重建 / 导出为 v7 后再导入。',
+    )
+  }
+  return document as ProjectDocumentV7
+}
+
 /** 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface DxfImportService {
-  /**
-   * 当前文档（深副本）。产品装配返回 **v7**；旧宿主可能仍返回 v6，导入端点
-   * 只在**回落路径**里按 `migrateV6ToV7` 数据迁移一次（不用于显示 / 编辑）。
-   */
-  document(): ProjectDocument | ProjectDocumentV7
+  /** 当前文档（深副本，**v7**）。旧格式已不再支持读取。 */
+  document(): ProjectDocumentV7
   /** v7 文档出口（joints 一等实体）；新装配直接提供。 */
   documentV7?(): ProjectDocumentV7
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
@@ -790,10 +807,7 @@ export async function dxfImportRequest(
   // `joints / created / mergedPoints` 必须与 apply 时真正写入的一致。
   let fresh: ProjectDocumentV7
   try {
-    fresh =
-      typeof service.documentV7 === 'function'
-        ? service.documentV7()
-        : migrateV6ToV7(service.document() as ProjectDocument).document
+    fresh = currentV7Document(service)
   } catch (error) {
     return failureResponse(
       409,
@@ -926,10 +940,7 @@ export async function dxfImportRequest(
 
   let after: ProjectDocumentV7
   try {
-    after =
-      typeof service.documentV7 === 'function'
-        ? service.documentV7()
-        : migrateV6ToV7(service.document() as ProjectDocument).document
+    after = currentV7Document(service)
   } catch (error) {
     return failureResponse(
       500,

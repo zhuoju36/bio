@@ -235,7 +235,6 @@ export function documentOpenResponse(
     ok: true,
     issues: attempt.issues,
     analysisBlocked: attempt.analysisBlocked,
-    ...(attempt.migratedFrom === undefined ? {} : { migratedFrom: attempt.migratedFrom }),
   })
 }
 
@@ -246,14 +245,12 @@ export function documentOpenResponse(
  * （见 `struct-open.ts` 的两个问题清单说明）。它不会调用 `service.open`，
  * 因此不会替换当前文档、不发事件、不留撤销点。
  *
- * 版本门与打开一致：非 v4 显式拒绝；旧版本由
- * 校验器给出 `format-version-unsupported`，仍然 200（校验本身就是一次成功回答）。
+ * 版本门与打开一致：只接受 v7；旧版本由校验器给出
+ * `format-version-unsupported`，仍然 200（校验本身就是一次成功回答）。
  */
 export interface DocumentValidationResult {
   readonly ok: boolean
   readonly issues: readonly DocumentIssue[]
-  /** 来源版本（v4 起恒为 undefined；兼容位，P3 删除）。 */
-  readonly migratedFrom?: 4 | 5
 }
 
 export function validateDocumentRequest(raw: unknown): DocumentValidationResult {
@@ -267,14 +264,12 @@ export function validateDocumentRequest(raw: unknown): DocumentValidationResult 
   }
 
   try {
-    // v7 是当前格式；v4 / v5 / v6 旧文件先一次性迁移，再用打开路径的校验器
-    // （v7 + v6 投影合并去重）给出问题清单。
-    const loaded = normalizeOpenDocument(raw)
-    const issues = validateDocumentForOpen(loaded.document)
+    // 只接受 v7；再用打开路径的校验器（v7 + v6 投影合并去重）给出问题清单。
+    const document = normalizeOpenDocument(raw)
+    const issues = validateDocumentForOpen(document)
     return {
       ok: !issues.some((issue) => issue.severity === 'error'),
       issues: serializeDocumentIssues(issues),
-      ...(loaded.migratedFrom === undefined ? {} : { migratedFrom: loaded.migratedFrom }),
     }
   } catch {
     // 版本门就拒绝了：对**原始值**校验以给出具体问题（非对象 → document-malformed，
