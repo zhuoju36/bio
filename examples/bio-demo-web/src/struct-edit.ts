@@ -98,6 +98,7 @@ import {
   releaseMechanismIssues,
   supportAxesResiduals,
   validateProjectDocumentV7,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
@@ -2967,7 +2968,7 @@ export function transformRequest(
     try {
       // 断言说明：命令来自运行时 JSON，字段级校验在 `previewTransform` 内部
       // 完成；这里断言成命令类型只为匹配签名，不因此跳过校验。
-      preview = previewTransform(previewSource.document as ProjectDocument, command as unknown as TransformCommand)
+      preview = previewTransform(documentV7FromV6Shape(previewSource.document).document, command as unknown as TransformCommand)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('transform-preview-failed', message, transformIssueField(message))])
@@ -3187,7 +3188,7 @@ export function cloneRequest(service: StructEditService, payload: unknown): Clon
     if (!previewSource.ok) return previewSource.result
     let preview: ClonePreview
     try {
-      preview = previewClone(previewSource.document as ProjectDocument, command as unknown)
+      preview = previewClone(documentV7FromV6Shape(previewSource.document).document, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('clone-preview-failed', message, copyIssueField(message))])
@@ -3286,7 +3287,7 @@ export function arrayRequest(service: StructEditService, payload: unknown): Arra
     if (!previewSource.ok) return previewSource.result
     let preview: ArrayPreview
     try {
-      preview = previewArray(previewSource.document as ProjectDocument, command as unknown)
+      preview = previewArray(documentV7FromV6Shape(previewSource.document).document, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('array-preview-failed', message, arrayIssueField(message))])
@@ -3378,7 +3379,7 @@ export function mirrorRequest(service: StructEditService, payload: unknown): Mir
     if (!previewSource.ok) return previewSource.result
     let preview: MirrorPreview
     try {
-      preview = previewMirrorCopy(previewSource.document as ProjectDocument, command as unknown)
+      preview = previewMirrorCopy(documentV7FromV6Shape(previewSource.document).document, command as unknown)
     } catch (error) {
       const message = messageOf(error)
       return fail([issue('mirror-preview-failed', message, mirrorIssueField(message))])

@@ -199,7 +199,7 @@ function undo(harness: Harness): void {
 
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
-function openStore(document: ProjectDocument): StructModelStore {
+function openStore(document: ProjectDocument | ProjectDocumentV7): StructModelStore {
   return StructModelStore.from(documentV7FromV6Shape(document).document)
 }
 

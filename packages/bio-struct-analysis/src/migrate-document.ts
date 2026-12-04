@@ -270,7 +270,24 @@ function maxV6EntityId(document: Record<string, unknown>): number {
  *
  * @throws 文档不是对象、或 `formatVersion` 不是 6（坐标形状合同的版本号）时。
  */
-export function documentV7FromV6Shape(document: ProjectDocument): V6ShapeToV7Result {
+export function documentV7FromV6Shape(
+  document: ProjectDocument | ProjectDocumentV7,
+): V6ShapeToV7Result {
+  // v7 原样通过：已经构造好的文档不需要再落一次 joints（测试夹具/调用方常把
+  // `documentV7FromV6Shape` 当“确保是 v7”的幂等入口用）。
+  if (isRecord(document) && document['formatVersion'] === FORMAT_VERSION_V7) {
+    const v7 = document as unknown as ProjectDocumentV7
+    return {
+      document: v7,
+      issues: [],
+      report: {
+        mergedPointCount: 0,
+        jointCount: v7.joints.length,
+        remappedLinkIds: [],
+        issues: [],
+      },
+    }
+  }
   if (!isRecord(document)) {
     throw new Error(
       `document-malformed: 文档必须是对象（实际 ${describeValue(document)}）；无法构造 v7 文档，请检查文件内容。`,

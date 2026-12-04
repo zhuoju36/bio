@@ -13,7 +13,6 @@ import {
   documentV7FromV6Shape,
   caseResultOf,
   firstOutcomeOfKind,
-  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
