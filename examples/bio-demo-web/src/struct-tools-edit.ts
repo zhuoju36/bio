@@ -2050,6 +2050,73 @@ function setJointCsysTool(deps: StructEditToolDeps): ToolDescriptor {
   })
 }
 
+function renameJointTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.rename_joint',
+    impact: 'reversible',
+    description:
+      '设置或清除一个**节点的显示名称**（按 joint id）：名称只用于显示与溯源，不参与计算、' +
+      '不影响任何引用，因此**不让结果过期**（这点与 set_joint_support / set_joint_csys 不同）。' +
+      'name 给空串表示清除名称；同名重复提交不占撤销步。一条命令 = 一步撤销。' +
+      '先用 struct.list_joints 查现有节点与它们的名称。',
+    parameters: {
+      joint: {
+        type: 'number' as const,
+        required: true as const,
+        integer: true,
+        minimum: 1,
+        description: '目标 joint id（先用 struct.list_joints 查现有节点）',
+      },
+      name: {
+        type: 'string' as const,
+        required: true as const,
+        description: '新名称（只用于显示与溯源）；空串表示清除名称',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ...EDIT_SUMMARY_FIELDS,
+          id: {
+            type: 'number',
+            required: true,
+            description: '被改名的 joint id（名称是节点属性）',
+          },
+        },
+      },
+      render: (args, value) => [
+        { type: 'text', text: `节点 #${String(value.id)} ${value.note}` },
+      ],
+    },
+    execute(args) {
+      const name = args.name.trim() === '' ? null : args.name
+      const { value, recorded, session } = runEdit(
+        deps,
+        name === null
+          ? `清除节点 #${String(args.joint)} 的名称`
+          : `重命名节点 #${String(args.joint)} → ${name}`,
+        (analysis) => jointPatchRequest(analysis, args.joint, { name }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('重命名节点被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const joint = analysis.document().joints.find((candidate) => candidate.id === args.joint)
+      const summary = summarize(analysis, session, {
+        changed: recorded ? 1 : 0,
+        ids: [args.joint],
+        fields: ['joints'],
+        recorded,
+        note:
+          joint?.name === undefined
+            ? `节点 #${String(args.joint)} 的名称已清除`
+            : `节点 #${String(args.joint)} 现在叫「${joint.name}」（只用于显示，不影响计算）`,
+      })
+      return { ...summary, id: args.joint }
+    },
+  })
+}
+
 function addLinkTool(deps: StructEditToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.add_link',
@@ -3954,6 +4021,7 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     deleteJointTool(deps),
     setJointSupportTool(deps),
     setJointCsysTool(deps),
+    renameJointTool(deps),
     addLinkTool(deps),
     updateLinkTool(deps),
     deleteLinkTool(deps),
