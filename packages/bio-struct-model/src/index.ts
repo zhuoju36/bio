@@ -10,6 +10,7 @@
  */
 export * from './model.ts'
 export { normalizeDocumentV7 } from './document-build.ts'
+export * from './entity-ids.ts'
 export * from './section.ts'
 export * from './derive.ts'
 export * from './surface-quality.ts'

@@ -54,6 +54,12 @@ import type { DerivationCacheKey } from './derivation-cache.ts'
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import type { WorkspaceInfo } from './model.ts'
 import {
+  readWorkbenchDerivationOf,
+  readWorkbenchDocumentOf,
+  readWorkbenchRevisionOf,
+} from './workbench-read.ts'
+import type { WorkbenchDocumentService } from './workbench-read.ts'
+import {
   DEFAULT_HISTORY_BYTES,
   DEFAULT_HISTORY_STEPS,
   documentBytes,
@@ -73,32 +79,10 @@ import {
 } from './workspace-roots.ts'
 import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 
+export type { WorkbenchDocumentService } from './workbench-read.ts'
+
 /** 文档来源：工作台里的文档（生成/编辑而来）、演示夹具，或磁盘项目。 */
 export type DocumentOrigin = 'workbench' | 'fixture' | 'workspace'
-
-/**
- * 工作台当前文档的**只读出口**（`ctx.structAnalysis` 的结构子集）。
- *
- * `document()` 是深副本（见工作台 `document()` 的说明），调用方可以安全序列化。
- * 这里只要这个子集，测试替身不必实现整个编排服务面。
- */
-export interface WorkbenchDocumentService {
-  /** 当前文档（深副本，**v7**）。旧格式工作台不再支持。 */
-  readonly document?: () => ProjectDocumentV7
-  /**
-   * 当前文档的单调修订号（`StructModelStore.revision`）；未打开文档时
-   * `undefined`。读路径的派生缓存以 `(工作区, revision)` 为键（见
-   * `derivation-cache.ts`），没有它时退回"每次现算"。
-   */
-  readonly revision?: () => number | undefined
-  /**
-   * 完整派生结果（工作台按 revision 缓存，与 `derivedModel()` 共用同一次派生）。
-   *
-   * 有了它，`/api/state` 与 `/api/struct/state` 就不必各自用新仓库重算一次：
-   * 10 万构件一次全量派生 1.84 s，重复 3–4 次正是首屏慢的主因。
-   */
-  readonly derivation?: () => DerivationResult
-}
 
 /** `ctx` 的结构子集：只关心"能不能读到当前文档"。 */
 export interface WorkbenchDocumentContext {
@@ -133,58 +117,23 @@ function messageOf(error: unknown): string {
  * 读工作台当前文档（**v7**）；**未打开文档是正常状态**，返回 `undefined` 而不是抛。
  *
  * 只有工作台自己的 `document()` 会抛"还没有打开文档"——对"要不要退回夹具"
- * 这个判断来说，它和"根本没装工作台"是同一件事。
- *
- * 运行时防御：进程内插件版本错配时，服务面可能返回 `null` / 非对象 / 旧格式
- * 文档。这些都不算"有文档"——v4 / v5 / v6 已不再支持读取，读路径宁可空白，
- * 也不把旧形状静默换算成 v7。
+ * 这个判断来说，它和"根本没装工作台"是同一件事。读取与版本门在
+ * `workbench-read.ts`（与快照共用一份）；这里只把"读不到"折成 `undefined`。
  */
 export function readWorkbenchDocument(
   ctx: WorkbenchDocumentContext | undefined,
 ): ProjectDocumentV7 | undefined {
-  const service = ctx?.structAnalysis
-  if (service === undefined || typeof service.document !== 'function') return undefined
-  try {
-    const document: unknown = service.document()
-    if (document === null || typeof document !== 'object') return undefined
-    return asDocumentV7(document)
-  } catch {
-    return undefined
-  }
-}
-
-/** 任意文档值 → v7：只有 `formatVersion === 7` 才是文档，其它一律视为"没有"。 */
-function asDocumentV7(document: unknown): ProjectDocumentV7 | undefined {
-  if (document === null || typeof document !== 'object') return undefined
-  if ((document as { readonly formatVersion?: unknown }).formatVersion === 7) {
-    return document as ProjectDocumentV7
-  }
-  return undefined
+  return readWorkbenchDocumentOf(ctx?.structAnalysis).document ?? undefined
 }
 
 /**
  * 读工作台当前文档的修订号；没有工作台 / 没打开文档 / 出口版本太旧都返回
  * `undefined`（调用方退回"每次现算"）。
- *
- * 运行时要防御：`ctx.structAnalysis` 来自进程内插件，版本错配时方法可能不存在，
- * 也可能返回 `null` / 非整数。**读不到修订号不是错误**，只意味着不能安全地
- * 用 `(工作区, revision)` 做缓存键。
  */
 export function readWorkbenchRevision(
   ctx: WorkbenchDocumentContext | undefined,
 ): number | undefined {
-  const service = ctx?.structAnalysis
-  if (service === undefined || typeof service.revision !== 'function') return undefined
-  try {
-    const revision: unknown = service.revision()
-    // revision 是正整数计数器（`StructModelStore`）；其余形状一律当作"读不到"，
-    // 不能让 NaN / 字符串变成缓存键的一部分。
-    return typeof revision === 'number' && Number.isInteger(revision) && revision > 0
-      ? revision
-      : undefined
-  } catch {
-    return undefined
-  }
+  return readWorkbenchRevisionOf(ctx?.structAnalysis)
 }
 
 /**
@@ -194,11 +143,7 @@ export function readWorkbenchRevision(
 function readWorkbenchDerivation(
   ctx: WorkbenchDocumentContext | undefined,
 ): (() => DerivationResult) | undefined {
-  const service = ctx?.structAnalysis
-  if (service === undefined || typeof service.derivation !== 'function') return undefined
-  // 断言说明：上一行的 `typeof` 已经确认它是函数；这里保留方法调用形式
-  // （`service.derivation()`），不在外面先解构——编排服务的实现依赖 `this`。
-  return () => service.derivation!()
+  return readWorkbenchDerivationOf(ctx?.structAnalysis)
 }
 
 /* ─────────────────────────── 工作区归属 ─────────────────────────── */

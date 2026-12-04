@@ -427,28 +427,37 @@ test('缓存：文档不变不重算派生（命中缓存），编辑后失效�
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const cache = createDerivationCache()
-  const service = fakeAnalysisService({ document: () => store.documentV7(), documentIssues: () => [] })
+  // 缓存键是 `(工作区, 文档 revision)`：编辑会换 revision，这正是失效机制。
+  let revision = 9701
+  const workspaceId = 'snapshot-cache-test'
+  const service = fakeAnalysisService({
+    document: () => store.documentV7(),
+    documentIssues: () => [],
+    revision: () => revision,
+  })
+  const options = () => ({ workspaceId, revision })
 
-  const first = buildStructSnapshot(service, cache)
+  const first = buildStructSnapshot(service, cache, options())
   assert.equal(cache.stats.misses, 1)
   assert.equal(cache.stats.derivations, 1)
   assert.equal(cache.stats.hits, 0)
   assert.equal(first.memberToElements?.['1']?.length, 1, '缓存不影响 memberToElements')
 
-  // `/api/struct/state` 的第二次调用（轮询/首屏重复读）：完整文档未变 → 命中。
-  const second = buildStructSnapshot(service, cache)
+  // `/api/struct/state` 的第二次调用（轮询/首屏重复读）：同一 revision → 命中。
+  const second = buildStructSnapshot(service, cache, options())
   assert.equal(cache.stats.hits, 1)
   assert.equal(cache.stats.derivations, 1, '文档不变不重算派生')
   assert.deepEqual(second.warnings, first.warnings)
 
-  // 编辑后端点连到另一根柱顶：文档变 → 缓存失效，warning 消失。
+  // 编辑后端点连到另一根柱顶：revision 换号 → 缓存失效，warning 消失。
   patchMemberFromCoords(store, linkId, {
     positions: [
       [0, 0, 4],
       [6, 0, 4],
     ],
   })
-  const third = buildStructSnapshot(service, cache)
+  revision += 1
+  const third = buildStructSnapshot(service, cache, options())
   assert.equal(cache.stats.misses, 2)
   assert.deepEqual(
     (third.warnings ?? []).filter((warning) => warning.code === 'link-dangling-endpoint'),
