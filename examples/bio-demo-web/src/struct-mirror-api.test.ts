@@ -16,18 +16,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
-  DocumentMemberV7,
   FrameSectionDef,
   LoadPattern,
   ProjectDocument,
   Support,
-  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -51,11 +45,7 @@ const CHANNEL: FrameSectionDef = {
 const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10, alphaT: 1.2e-5 }
 
 /** 门式刚架 + 锚在梁 i 端的支座 + 引用梁的荷载样式。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
-}
-
-function baseDocumentV6(): ProjectDocument {
+function baseDocument(): ProjectDocument {
   const support: Support = {
     id: 20,
     target: { kind: 'member-end', member: 2, end: 'i' },
@@ -130,16 +120,16 @@ function baseDocumentV6(): ProjectDocument {
 }
 
 /** 文档里第 index 个构件；测试夹具固定有序，缺失是夹具写错了（显式抛错）。 */
-function memberAt(document: ProjectDocumentV7, index: number): DocumentMemberV7 {
+function memberAt(document: ProjectDocument, index: number): ProjectDocument['members'][number] {
   const member = document.members[index]
   if (member === undefined) throw new Error(`夹具没有第 ${String(index)} 个构件`)
   return member
 }
 
 function createHarness(
-  document: ProjectDocumentV7 = baseDocument(),
+  document: ProjectDocument = baseDocument(),
 ): { service: StructEditService; store: StructModelStore } {
-  const store = StructModelStore.from(document)
+  const store = openStore(document)
   const service: StructEditService = {
     document: () => store.documentV7(),
     edit: (mutate) => {
@@ -151,6 +141,12 @@ function createHarness(
 
 /** 远离模型的竖直平面 x = −10：副本不会与原有结点重合（避开同结点冲突校验）。 */
 const PLANE_X_FAR = { point: [-10, 0, 0], normal: [1, 0, 0] } as const
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤销', () => {
   const { service, store } = createHarness()
@@ -306,7 +302,9 @@ test('mirror：平面 / 目标 / 实体内镜像 → 4xx 字段级 issues，文�
 test('mirror：实体内镜像被拒绝（4xx 可操作，文档不变）', () => {
   const document = baseDocument()
   const opened = StructModelStore.open(
-    {
+    // 断言说明：`vertices` 是 v6 体块几何；这里故意构造类型系统之外的畸形成员，
+    // 只为验证镜像端点的 4xx 拒绝，不会进入任何计算路径。
+    documentV7FromV6Shape({
       ...document,
       members: [
         {
@@ -321,7 +319,7 @@ test('mirror：实体内镜像被拒绝（4xx 可操作，文档不变）', () =
           ],
         },
       ],
-    },
+    } as unknown as ProjectDocument).document,
     { mode: 'editable' },
   )
   const store = opened.store
@@ -351,10 +349,10 @@ test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写
   // 源构件引用不存在的截面（editable 打开）：镜像副本会再引入一个同名 error。
   const document = baseDocument()
   const broken = StructModelStore.open(
-    {
+    documentV7FromV6Shape({
       ...document,
       members: [{ ...memberAt(document, 1), sectionId: 999 }],
-    },
+    }).document,
     { mode: 'editable' },
   )
   const store = broken.store
@@ -388,7 +386,7 @@ test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写
 })
 
 test('历史标签：镜像复制（与执行同源）', () => {
-  const document = StructModelStore.from(baseDocument()).documentV7()
+  const document = openStore(baseDocument()).documentV7()
   assert.equal(
     describeOperation('/api/struct/mirror-copy', { targets: { memberIds: [2] }, plane: PLANE_X_FAR }, document),
     '镜像复制 1 个构件',

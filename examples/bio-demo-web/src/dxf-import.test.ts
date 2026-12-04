@@ -19,15 +19,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
-import type {
-  ProjectDocument,
-  ProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { createDraftService, createMemoryBackend } from '@building-in-one/bio-draft'
 import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -43,11 +36,7 @@ const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 
 const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
 /** 一根已有梁 (0,0,0)–(6,0,0)，可派生。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
-}
-
-function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -90,10 +79,12 @@ interface Harness {
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
+function createHarness(
+  document: ProjectDocumentV7 = documentV7FromV6Shape(baseDocument()).document,
+): Harness {
   const store = StructModelStore.from(document)
   const service: DxfImportService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     // 导入写入口直接消费 v7（joint 身份），不按坐标二次换算。
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
@@ -570,20 +561,18 @@ test('请求体畸形：非对象 / 未知 action / 缺 rules / 缺 file 都是�
 
 /** 带一块面截面的文档：面构件要 `params.thickness`，且需要材料 E。 */
 function documentWithSlabSection(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(documentWithSlabSectionV6()).document
-}
-
-function documentWithSlabSectionV6(): ProjectDocument {
-  return baseDocumentV6({
-    nextId: 5,
-    frameSections: [SECTION],
-    // 面截面只有厚度（ADR-0045）：不再带 shape / kind。
-    surfaceSections: [
-      { id: 3, name: '板 t=200', params: { thickness: 0.2 } },
-      // 故意缺厚度的面截面：用来验证候选文档校验会在写盘前拦下它。
-      { id: 4, name: '无厚度面', params: {} },
-    ],
-  })
+  return documentV7FromV6Shape(
+    baseDocument({
+      nextId: 5,
+      frameSections: [SECTION],
+      // 面截面只有厚度（ADR-0045）：不再带 shape / kind。
+      surfaceSections: [
+        { id: 3, name: '板 t=200', params: { thickness: 0.2 } },
+        // 故意缺厚度的面截面：用来验证候选文档校验会在写盘前拦下它。
+        { id: 4, name: '无厚度面', params: {} },
+      ],
+    }),
+  ).document
 }
 
 const FILL_RULES = {

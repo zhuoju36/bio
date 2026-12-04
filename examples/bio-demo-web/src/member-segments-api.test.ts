@@ -12,16 +12,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
-import type {
-  DocumentMember,
-  ProjectDocument,
-  ProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest } from './struct-edit.ts'
@@ -31,11 +23,7 @@ import { memberBodyWithJoints } from './test-support.ts'
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
-function baseDocument(memberOverrides: Partial<DocumentMember> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(memberOverrides)).document
-}
-
-function baseDocumentV6(memberOverrides: Partial<DocumentMember> = {}): ProjectDocument {
+function baseDocument(memberOverrides: Partial<DocumentMember> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -73,18 +61,13 @@ function baseDocumentV6(memberOverrides: Partial<DocumentMember> = {}): ProjectD
   }
 }
 
-/** v7 夹具：v6 坐标写法进服务前由构造核心落成 joints。 */
-function v7(document: ProjectDocument): ProjectDocumentV7 {
-  return documentV7FromV6Shape(document).document
-}
-
 interface Harness {
   readonly service: StructEditService
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
-  const store = StructModelStore.from(document)
+function createHarness(document: ProjectDocument = baseDocument()): Harness {
+  const store = openStore(document)
   const service: StructEditService = {
     document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
@@ -93,6 +76,12 @@ function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
     },
   }
   return { service, store }
+}
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
 }
 
 test('segments=4：写入文档、一次 undo 回到 1（键消失）', () => {
@@ -150,7 +139,7 @@ test('segments 非法（0 / 65 / 2.5 / 文本）→ 写入前拒绝，文档不�
 })
 
 test('非 frame 带 segments → member-segments-not-applicable（写入前拒绝）', () => {
-  const base = baseDocumentV6()
+  const base = baseDocument()
   const document: ProjectDocument = {
     ...base,
     frameSections: [...base.frameSections],
@@ -175,7 +164,7 @@ test('非 frame 带 segments → member-segments-not-applicable（写入前拒�
       },
     ],
   }
-  const { service, store } = createHarness(v7(document))
+  const { service, store } = createHarness(document)
   const result = membersRequest(service, {
     action: 'update',
     id: 2,

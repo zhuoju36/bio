@@ -7,7 +7,7 @@
  * 这组测试要钉住的地方。
  *
  * P21 口径：v6 编辑视图与 `snapshot()` 已删除；`splitMember` 仍工作在内核的 v7
- * 文档上。夹具可继续用 v6 形状（`StructModelStore.from` 会迁移），但断言读
+ * 文档上。夹具仍用 v6 坐标形状（由构造核心落成 v7），断言读
  * `memberV7` / `pointsOf` / `supportsV7` / `patternsV7` / `documentV7`：
  * 支座与结点 / 强制位移荷载在 v7 里锚 **joint id**，不再写 `{member, end}`。
  */
@@ -16,12 +16,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type {
-  DocumentMember,
-  LoadPattern,
-  ProjectDocument,
-  ProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, LoadPattern, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { jointIdAtMemberEnd, pointsOf } from './test-support.ts'
@@ -99,7 +94,7 @@ const BEAM: DocumentMember = {
 }
 
 function serviceFor(member: DocumentMember = BEAM, extras: Partial<ProjectDocument> = {}) {
-  return StructModelStore.from(documentWith(member, extras))
+  return StructModelStore.from(documentV7FromV6Shape(documentWith(member, extras)).document)
 }
 
 /** 按 id 读 v7 构件；不存在直接让测试失败。 */

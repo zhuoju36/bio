@@ -145,6 +145,7 @@ solve(document):
   `member+end` → joint id；`Group.nodeRefs` → joint id；`isolatedNodes` → 无构件 joints；`nextId` 重算。
 - 只读适配器 `toV6View(documentV7)`：把 v7 投影回旧形状，供**尚未迁移**的代码与验收脚本使用（标 `@deprecated`）。
 - 打开旧文档自动迁移（v4 / v5 / v6 / v7）；保存只写 v7（demo 磁盘落盘已切，见 §11.2）；
+  **P36 修订**：迁移层已删除，打开只接受 v7（v4 / v5 / v6 显式拒绝）；
   v4|v5|v6 只在打开时迁移一次，**不保留一个版本周期的只读兼容**（§7.0 的用户裁决）。
 - **Gate**：迁移对拍——同一 v6 文档迁移后，重新派生出的 IR `fingerprint`、结点数、单元数、荷载/支座数量与 v6 派生完全一致；全量测试通过。
 
@@ -276,12 +277,13 @@ Phase 0–4 完成后，v7 已是内部唯一格式（读路径也直吃 v7）�
 
 | # | 遗留 | 现状 / 退出条件 |
 |---|---|---|
-| 1 | `legacy-view` 只读投影 | **已删除**（P30）：`bio-struct-analysis/src/legacy-v6-view.ts` 与 `./legacy-view` 子路径移除；投影实现只在 `migrate-document.ts`，经 `test-only` 暴露给迁移对拍。`check-no-v6` 白名单只剩迁移 / 校验 / 测试夹具 / 模板输入等真实边界 |
+| 1 | `legacy-view` 只读投影 | **已删除**（P30）：`bio-struct-analysis/src/legacy-v6-view.ts` 与 `./legacy-view` 子路径移除；投影实现只在 `migrate-document.ts`（与坐标形状构造核心同文件），经 `test-only` 暴露给校验 / 测试对拍。`check-no-v6` 白名单只剩构造 / 校验 / 测试夹具 / 模板输入等真实边界 |
 | 1a | `bio-plugin-struct-workbench/src/workbench.ts` 的内部设计路径 | **已迁 v7**（P30）：`runChecks` 的 `CheckContext.document`、组合生成、塑性铰提案 / 回填直接吃 `store.documentV7()`；打开路径校验走 `validateDocumentForOpen(store.documentV7())`（投影只在校验边界） |
-| 1b | `examples/bio-demo-web/src/model.ts` / `workspace-projects.ts` | 已迁 v7：工作区 `document` 字段、磁盘 `project.json` 只写 v7；提交的模板输入仍以构件端锚点描述支座，装配时一次性迁移 |
+| 1b | `examples/bio-demo-web/src/model.ts` / `workspace-projects.ts` | 已迁 v7：工作区 `document` 字段、磁盘 `project.json` 只写 v7；提交的模板输入仍以构件端锚点描述支座，装配时由 `documentV7FromV6Shape` 落成 joint |
 | 1c | AI 只读工具与 demo 只读索引 | **已迁 v7**（P28/P29）：`bio-plugin-struct-tools` 与 demo 只读索引直接消费 `documentV7()`；`struct.list_joints` 返回 joint id |
 | 1d | DXF 导出 | 已直切 v7（`documentV7()`）；S2K 导入 / 导出与 DXF **导入**同样是 v7 |
 | 1e | 时间序列荷载锚点 | `DocumentTimeSeriesLoad.target` 仍是 `{member, end}`（稳定的构件端锚点，不是派生结点号）；v7 尚无 joint 版本，属唯一保留的 `member-end` 语义 |
+| 1f | v4–v6 打开 / 迁移层 | **已删除**（P36）：`migrateProjectDocument` / `migrateV6ToV7` / `migrateLegacyResponseSpectra` / `migratedFrom` 全链移除；打开只接受 v7（v4 / v5 / v6 显式报 `format-version-unsupported`），legacy 内联谱由 v7 校验器报 `case-spectrum-legacy-unsupported`。`documentV7FromV6Shape` 降为"最小模型构造 / 测试夹具"的坐标形状构造核心 |
 | 2 | 验收脚本 | `docs/ui-mockups/real/` 下仍有一批按 v6 字段（`points` / `formatVersion`）断言的脚本（任务书口径 **49 个**）在另一分支统一更新；本分支不改验收脚本 |
 | 3 | `docs/` 历史文档 | `p*.md` 交付说明、`docs/acceptance/*`、`docs/ui-mockups/real/*.md` 是**当时的**记录；其中涉及 v6 文档字段的已在文件头标注「历史记录（v6 口径）」（验收目录另见 `docs/acceptance/README.md`），其余 `points` 是 DXF / 曲线几何，与文档模型无关。现行契约见 ADR-0056 与 `docs/struct-data-inventory.md` |
 | 4 | 源码注释 | 少量 v6 注释（如 `struct-edit.ts` 头部的「文档层没有结点实体」）仍在；不属于产品行为，按"代码为准"在后续清理，不在本计划范围 |

@@ -4,7 +4,6 @@ import type { CommandEntry } from '@building-in-one/bio-core'
 import {
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
-  FORMAT_VERSION,
   FORMAT_VERSION_V7,
   isCombinationCategory,
   NODE_SNAP_TOLERANCE,
@@ -21,8 +20,6 @@ import {
   DISPLACEMENT_COMPONENT_KEYS,
   massSourceDefinitionIssues,
   memberJointCountsOf,
-  migrateProjectDocument,
-  migrateV6ToV7,
   nodeKey,
   responseSpectrumDefinitionIssues,
   responseSpectrumReferenceNames,
@@ -55,7 +52,6 @@ import type {
   MemberEnd,
   MemberTaper,
   Point3,
-  ProjectDocument,
   ProjectDocumentV7,
   ResponseSpectrumDef,
   FrameSectionDef,
@@ -895,19 +891,19 @@ const DOCUMENT_COLLECTIONS_V7 = [...DOCUMENT_COLLECTIONS, 'joints'] as const
  *
  * 只回答"这份数据像不像我们支持的文档"：
  *  - 根必须是对象；
- *  - `formatVersion` 必须是本程序支持的版本（v7 当前版本 / v4|v5|v6 迁移入口；
- *    不支持就显式拒绝，不猜着读）；
+ *  - `formatVersion` 必须正好是 v7（v4 / v5 / v6 文件已不再支持读取；不支持就
+ *    显式拒绝，不猜着读）；
  *  - `units` 必须是 SI（把 mm 文档按 SI 算会静默差 1000 倍）；
- *  - 对应版本的顶层集合必须都是数组（v7 多 `joints`）。
+ *  - v7 的顶层集合必须都是数组（多 `joints`）。
  *
- * 业务自洽（重复 id、悬空引用、`nextId` 水位）由 `validateProjectDocument` /
- * `validateProjectDocumentV7` 负责，两者错误码/文案风格一致。**本函数只抛错，
- * 不返回报告**——打开路径需要"要么开、要么给出为什么"。它报的这三种 code 与
- * `FILE_LEVEL_ERROR_CODES` 同一口径，属于文件层不可解释，连 `editable` 也不放宽。
+ * 业务自洽（重复 id、悬空引用、`nextId` 水位）由 `validateDocumentForOpen`
+ * 负责。**本函数只抛错，不返回报告**——打开路径需要"要么开、要么给出为什么"。
+ * 它报的这三种 code 与 `FILE_LEVEL_ERROR_CODES` 同一口径，属于文件层不可解释，
+ * 连 `editable` 也不放宽。
  */
 export function assertOpenable(
   document: unknown,
-): asserts document is ProjectDocument | ProjectDocumentV7 {
+): asserts document is ProjectDocumentV7 {
   if (!isRecord(document)) {
     throw new Error(
       `document-malformed: 文档根必须是对象（实际 ${describeValue(document)}）；` +
@@ -915,13 +911,12 @@ export function assertOpenable(
     )
   }
   const version = document['formatVersion']
-  if (version !== FORMAT_VERSION && version !== FORMAT_VERSION_V7) {
+  if (version !== FORMAT_VERSION_V7) {
     throw new Error(
-      `format-version-unsupported: 文档格式版本 ${describeValue(version)} 不受支持` +
-        `（当前格式 v${FORMAT_VERSION_V7}，迁移入口可读 v4 | v5 | v6）；已拒绝打开，` +
-        '避免按错误结构读取数据后仍然算出结果。' +
-        'v4 / v5 / v6 文档请经由 `StructModelStore.open` / `migrateProjectDocument` 迁移；' +
-        '更早的版本是破坏性变更（ADR-0024），需要重建。',
+      `format-version-unsupported: 文档格式版本 ${describeValue(version)} 不受支持；` +
+        `打开只接受 v${FORMAT_VERSION_V7}（v4 / v5 / v6 文件已不再支持读取，ADR-0056）。` +
+        '请把旧文档重建 / 导出为 v7 后再打开；更早的版本是破坏性变更（ADR-0024）。' +
+        '已拒绝打开，避免按错误结构读取数据后仍然算出结果。',
     )
   }
   if (document['units'] !== 'SI') {
@@ -930,7 +925,7 @@ export function assertOpenable(
         '混用单位不会报错，只会让刚度与荷载差若干个数量级。已拒绝打开，请先换算或迁移。',
     )
   }
-  const collections = version === FORMAT_VERSION_V7 ? DOCUMENT_COLLECTIONS_V7 : DOCUMENT_COLLECTIONS
+  const collections = DOCUMENT_COLLECTIONS_V7
   for (const field of collections) {
     if (!Array.isArray(document[field])) {
       throw new Error(
@@ -968,34 +963,6 @@ const FILE_LEVEL_ERROR_CODES: ReadonlySet<string> = new Set([
  * 版本 / 单位 / 集合形状），这里跑业务自洽。注册表与 `from` 的历史行为一致：
  * 内置特化一个都不装，没装配的项目特化只报 warning（ADR-0017 §五）。
  */
-/**
- * 打开路径的版本迁移：v4 → v5 → v6 → v7（ADR-0028 + ADR-0045 + v7 计划 §7.0）。
- *
- * **迁移是数据转换，不是兼容层**：仓库内部只有 v7 一种表示，打开旧文档时一次性
- * 升级；迁移之后所有读写都直接作用于 joints 一等实体，不再保留 v6 视图。
- *
- * 迁移错误（非对象 / 版本不在 4 | 5 | 6）原样抛给调用方：错误码 / 文案与
- * `assertOpenable` 的 `document-malformed` / `format-version-unsupported` 同一口径，
- * 且迁移函数不做业务校验，畸形集合仍由 `validateProjectDocument` 报告。
- */
-function migrateOpenDocument(document: unknown): {
-  readonly document: unknown
-  readonly issues: readonly DocumentIssue[]
-} {
-  if (!isRecord(document)) return { document, issues: [] }
-  const version: unknown = document['formatVersion']
-  // 只把"可能是 v4 / v5 / v6"的输入交给迁移；其余版本（含缺失）保持原样，
-  // 让 `assertOpenable` 报出与既有行为一致的文件层错误。
-  if (version !== 4 && version !== 5 && version !== FORMAT_VERSION) {
-    return { document, issues: [] }
-  }
-  const legacy = migrateProjectDocument(document)
-  const v6 = legacy.document
-  // v6 → v7 属数据转换：迁移后仓库只认 joints，编辑 / 派生 / 接口都不再换算。
-  const migrated = migrateV6ToV7(v6)
-  return { document: migrated.document, issues: [...legacy.issues, ...migrated.issues] }
-}
-
 /** 严格打开的拒绝消息（`from` 的历史文案，逐字保留）。 */
 function consistencyError(errors: readonly DocumentIssue[]): Error {
   return new Error(
@@ -2227,27 +2194,16 @@ function transformRejected(action: string, errors: readonly DocumentIssue[]): Er
  * 与 `transformSelection` 共用 {@link planTransformV7}：UI 的"移动 N 构件；拆开
  * M 处共享节点；与 K 个节点合并"必须与真正执行同源，否则预览与实际结果迟早分叉。
  *
- * `document` 可以是 v7（仓库内部文档），也可以是 v6（历史快照 / 旧工具）——
- * v6 会先迁移成 v7 再走同一份计划，保证两侧口径仍然只有一个实现。
+ * `document` 必须是 v7：仓库内部只有这一种文档表示，旧格式已不再支持打开。
  *
  * @throws 参数非法 / 目标不存在 / 选中对象没有可用几何时抛出（与执行同一条消息）。
  */
 export function previewTransform(
-  document: ProjectDocument | ProjectDocumentV7,
+  document: ProjectDocumentV7,
   command: unknown,
 ): TransformPreview {
-  const plan = planTransformV7(asV7Document(document), command)
+  const plan = planTransformV7(document, command)
   return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
-}
-
-/** 把 v6 文档（历史快照 / 旧工具入参）一次性迁移成 v7；v7 原样返回。 */
-function asV7Document(document: ProjectDocument | ProjectDocumentV7): ProjectDocumentV7 {
-  if (
-    (document as { readonly formatVersion?: unknown }).formatVersion === FORMAT_VERSION_V7
-  ) {
-    return document as ProjectDocumentV7
-  }
-  return migrateV6ToV7(document as ProjectDocument).document
 }
 /* ─────────────────────── 复制 / 阵列（P7.10） ─────────────────────── */
 
@@ -3628,19 +3584,19 @@ function planArrayV7(
  * @throws 参数非法 / 目标不存在 / 变换非法时抛出（与执行同一条消息）。
  */
 export function previewClone(
-  document: ProjectDocument | ProjectDocumentV7,
+  document: ProjectDocumentV7,
   command: unknown,
 ): ClonePreview {
-  const plan = planCloneV7(asV7Document(document), command)
+  const plan = planCloneV7(document, command)
   return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
 }
 
 /** 预览一次阵列（不写文档、不占撤销步）；与执行共用 {@link planArrayV7}。 */
 export function previewArray(
-  document: ProjectDocument | ProjectDocumentV7,
+  document: ProjectDocumentV7,
   command: unknown,
 ): ArrayPreview {
-  const plan = planArrayV7(asV7Document(document), command)
+  const plan = planArrayV7(document, command)
   return {
     counts: { ...plan.counts, copies: plan.copies },
     warnings: plan.warnings,
@@ -3690,10 +3646,10 @@ function planMirrorV7(document: ProjectDocumentV7, command: unknown): MirrorPlan
  * @throws 参数非法 / 目标不存在 / 平面非法 / 实体内镜像时抛出（与执行同一条消息）。
  */
 export function previewMirrorCopy(
-  document: ProjectDocument | ProjectDocumentV7,
+  document: ProjectDocumentV7,
   command: unknown,
 ): MirrorPreview {
-  const plan = planMirrorV7(asV7Document(document), command)
+  const plan = planMirrorV7(document, command)
   return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
 }
 
@@ -4163,7 +4119,8 @@ export class StructModelStore {
    *
    * 仓库只有这一种文档表示：构件只存 `joints` 引用、支座 / 结点荷载 / 编组 /
    * 刚性连接都按 joint id 引用；编辑、派生、HTTP 与客户端都直接消费 v7。
-   * 打开 v4 / v5 / v6 时 `migrateOpenDocument` 一次升级到 v7（数据转换）。
+   * 打开路径只接受 v7（v4 / v5 / v6 文件显式拒绝，ADR-0056）；最小模型由
+   * `normalizeDocumentV7` 直接构造成 v7。
    */
   #doc: ProjectDocumentV7
   #derived: DerivationResult | undefined
@@ -4206,13 +4163,17 @@ export class StructModelStore {
           '请传入 { name, members, … } 形式的文档或最小模型。',
       )
     }
-    // v7 输入原样接收；v6 / 更小的"最小模型"走**数据迁移**进 v7。
-    // 迁移是唯一保留的 v6 处理：它把坐标换成 joints，之后仓库里已经没有 v6 形状。
+    // v7 输入原样接收；没有 `formatVersion` 的"最小模型"走**构造**路径落成 v7。
+    // 完整旧文档（v4 / v5 / v6）不再接受：打开 / 构造都只认 v7（ADR-0056）。
     const declaredVersion: unknown = (model as { readonly formatVersion?: unknown }).formatVersion
     if (declaredVersion === FORMAT_VERSION_V7) {
       this.#doc = model as unknown as ProjectDocumentV7
     } else if (isProjectDocument(model as unknown as StructModel)) {
-      this.#doc = migrateV6ToV7(model as unknown as ProjectDocument).document
+      throw new Error(
+        `format-version-unsupported: 文档格式版本 ${describeValue(declaredVersion)} 不受支持；` +
+          `仓库只接收 v${FORMAT_VERSION_V7} 文档（v4 / v5 / v6 文件已不再支持读取，ADR-0056）。` +
+          '请用 `StructModelStore.open` 打开 v7 文档，或传入不含 formatVersion 的最小工程模型来新建。',
+      )
     } else {
       // 最小模型（无 formatVersion）：走**构造**路径直接产 v7，不再把
       // 默认值补齐成 v6 中间文档再迁移——迁移层删除后这是唯一的新建路径。
@@ -4332,23 +4293,17 @@ export class StructModelStore {
     rules: DerivationRules,
     mode: 'strict' | 'editable',
   ): OpenResult {
-    // 版本迁移（ADR-0028）：**工作台打开的唯一入口**也是这里（`Workbench.open`
-    // → `StructModelStore.open`），所以在进 `assertOpenable` 之前先迁移 v4 文档。
-    // v5 幂等原样返回；更早的版本仍由 `assertOpenable` 显式拒绝。
-    // 迁移 issue 并进 `issues`，调用方（打开响应 / 问题面板）能看到哪些构件被
-    // 改名、哪些 brace/truss 补了只受轴力释放、哪些文档因此需要重算。
-    const migrated = migrateOpenDocument(document)
-    const migratedDocument: unknown = migrated.document
-    assertOpenable(migratedDocument)
-    const issues = [...migrated.issues, ...validateDocumentForOpen(migratedDocument)]
+    // 打开只接受 v7（ADR-0056）：v4 / v5 / v6 文件在 `assertOpenable` 处显式拒绝，
+    // 不再有"打开时自动迁移"这条路径。
+    assertOpenable(document)
+    const issues = validateDocumentForOpen(document)
     const errors = issues.filter((issue) => issue.severity === 'error')
 
     if (mode === 'strict') {
       if (errors.length > 0) throw consistencyError(errors)
+      // 断言说明：`assertOpenable` 已确认根对象、版本 v7、单位与顶层集合形状。
       return {
-        // 断言说明：`migrateOpenDocument` 已把 v4 / v5 / v6 一次性升级到 v7，
-        // `assertOpenable` 又确认了 v7 的顶层集合形状；构造函数只接收 v7。
-        store: new StructModelStore(migratedDocument as ProjectDocumentV7, rules),
+        store: new StructModelStore(document, rules),
         issues,
         analysisBlocked: false,
       }
@@ -4358,8 +4313,7 @@ export class StructModelStore {
     const fileLevelErrors = errors.filter((issue) => FILE_LEVEL_ERROR_CODES.has(issue.code))
     if (fileLevelErrors.length > 0) throw fileLevelError(fileLevelErrors)
 
-    // 同 strict 分支：`migrateOpenDocument` 保证这里已是 v7 文档。
-    const store = new StructModelStore(migratedDocument as ProjectDocumentV7, rules)
+    const store = new StructModelStore(document, rules)
     // 构造函数总会尝试派生一次（新建路径需要），这里把那次派生的残留撤掉，
     // 保证"只能编辑"的仓库不带任何看似可用的分析态。
     if (errors.length > 0) store.#enterAnalysisBlocked(errors)

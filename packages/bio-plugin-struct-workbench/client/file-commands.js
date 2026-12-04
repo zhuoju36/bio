@@ -565,7 +565,6 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
       // 与 store.js / struct-workbench-bridge.js 同一口径）。
       analysisBlocked: payload.analysisBlocked !== false,
       issues,
-      ...(payload.migratedFrom === undefined ? {} : { migratedFrom: payload.migratedFrom }),
     }
   }
 
@@ -598,7 +597,6 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
       ok: true,
       valid: payload.ok === true,
       issues,
-      ...(payload.migratedFrom === undefined ? {} : { migratedFrom: payload.migratedFrom }),
     }
   }
 
@@ -1583,9 +1581,6 @@ export function createFileCommands({
       notify(t('workbench.file.opened', { name: fileName }), 'info')
       setStatus(t('workbench.file.opened', { name: fileName }))
     }
-    if (opened.migratedFrom !== undefined) {
-      notify(t('workbench.file.migrated', { version: opened.migratedFrom }), 'info')
-    }
     return true
   }
 
@@ -1722,9 +1717,6 @@ export function createFileCommands({
         'info',
       )
     }
-      }
-      if (validation.migratedFrom !== undefined) {
-        notify(t('workbench.file.validate-migrated', { version: validation.migratedFrom }), 'info')
       }
 
       let copy

@@ -285,27 +285,19 @@ test('端到端：editable 打开坏文档 → 快照 analysisBlocked=true → s
   )
 })
 
-test('open：v4 文档自动迁移，响应带 migratedFrom=4 与迁移汇总 issue', () => {
-  // v4 夹具按 v6 只读投影构造（**仅测试**：迁移对拍需要真正的旧几何形状）。
+test('open：v4 / v5 / v6 文档一律 400（不再支持读取）', () => {
+  // 用 v7 → v6 只读投影造出旧形状（仅测试：产品路径不产生 v6 文档）。
   const current = toV6View(portalFrame())
-  const { frameSections, surfaceSections, ...rest } = current
-  const v4 = {
-    ...rest,
-    formatVersion: 4,
-    sections: [...frameSections, ...surfaceSections],
-    members: current.members.map((member, index) =>
-      index === 0 ? { ...member, kind: 'beam' as const } : member,
-    ),
-  } as unknown as ProjectDocument
-
-  const workbench = createWorkbench()
-  const attempt = openRequest(workbench, { document: v4 })
-  const opened = expectOk(attempt)
-  assert.equal(opened.migratedFrom, 4)
-  assert.ok(hasCode(opened.issues, 'document-migrated'), '打开响应必须带迁移汇总')
-  assert.ok(hasCode(opened.documentIssues, 'document-migrated'), '展示口径同样可见')
-  // 显示路径硬切 v7：快照的 document 是 v7（v4 先迁移到 v6，再由仓库换成 v7）。
-  assert.equal(buildStructSnapshot(workbench).document?.formatVersion, 7)
+  for (const version of [4, 5, 6]) {
+    const legacy = { ...current, formatVersion: version } as unknown as ProjectDocument
+    const failure = expectFailure(openRequest(createWorkbench(), { document: legacy }))
+    assert.match(failure.error, /format-version-unsupported/)
+    assert.match(failure.error, /只支持 v7/)
+    assert.ok(
+      hasCode(failure.issues, 'format-version-unsupported'),
+      `v${version} 的 issues 必须点名 format-version-unsupported`,
+    )
+  }
 })
 
 test('端到端：strict 打开好文档 → 快照 analysisBlocked=false（可分析）', async () => {

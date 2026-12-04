@@ -7,22 +7,25 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   StructSpecializationRegistry,
-  migrateProjectDocument,
+  documentV7FromV6Shape,
   responseSpectrumDefinitionIssues,
   responseSpectrumReferenceNames,
   resolveCaseSpectrumSpec,
+  validateDocumentForOpen,
   validateProjectDocument,
+  validateProjectDocumentV7,
 } from './index.ts'
 import type { DocumentLoadCase, ProjectDocument, ResponseSpectrumCaseSpec } from './index.ts'
 
 /**
- * 命名反应谱库（P315）的**定义校验 / 引用解析 / 迁移**单测。
+ * 命名反应谱库（P315）的**定义校验 / 引用解析**单测。
  *
  * 三条不变量是这里要钉住的：
  *  1. 定义只认一种规则（`responseSpectrumDefinitionIssues`）——点列升序、值非负、
  *     阻尼 0 ≤ ζ < 1、单位 m/s² / m；
  *  2. 工况 `spec.spectrumId` **必须解析到一条谱**，缺失是 error，不静默空谱；
- *  3. legacy 内联谱在打开路径被机械迁移成命名谱，点列逐位保留、幂等。
+ *  3. v7 文档里的 legacy 内联谱**被显式拒绝**（`case-spectrum-legacy-unsupported`），
+ *     不再静默迁移；工况只能用 `spec.spectrumId` 引用命名谱。
  */
 
 const REGISTRIES = { specializations: new StructSpecializationRegistry() }
@@ -284,9 +287,9 @@ test('引用清单：只统计 spectrumId 引用，legacy 内联谱不计入', (
   assert.deepEqual(responseSpectrumReferenceNames(cases, 9 + 1), [])
 })
 
-/* ─────────────────────────── 迁移 ─────────────────────────── */
+/* ───────────────── 迁移层删除：legacy 内联谱被拒绝 ───────────────── */
 
-test('迁移：v6 的内联谱 → 命名谱定义 + spectrumId；点列逐位保留、幂等', () => {
+test('v7 校验：legacy 内联谱不再被接受，报可操作错误码', () => {
   const legacyCase: DocumentLoadCase = {
     name: '旧反应谱',
     type: 'response-spectrum',
@@ -306,53 +309,21 @@ test('迁移：v6 的内联谱 → 命名谱定义 + spectrumId；点列逐位�
       },
     },
   }
-  const before = baseDocument([MODAL_CASE, legacyCase])
-  const migrated = migrateProjectDocument(before)
-  const document = migrated.document
-  const spectra = document.responseSpectra ?? []
-  assert.equal(spectra.length, 1)
-  assert.equal(spectra[0]!.name, '旧反应谱 谱')
-  assert.equal(spectra[0]!.unit, 'm/s²')
-  assert.equal(spectra[0]!.damping, 0.08)
-  assert.equal(spectra[0]!.interpolation, 'log-log')
-  assert.deepEqual(spectra[0]!.points, [
-    { period: 0.05, value: 3 },
-    { period: 2, value: 0.2 },
-  ])
-  const migratedCase = document.loadCases[1]!
-  if (migratedCase.type !== 'response-spectrum') {
-    throw new Error('迁移后的工况类型变了；用例夹具应保持 response-spectrum')
-  }
-  assert.equal(migratedCase.spec.spectrum, undefined)
-  assert.equal(migratedCase.spec.spectrumId, spectra[0]!.id)
-  assert.equal(document.nextId, 11)
-  assert.ok(migrated.issues.some((issue) => issue.code === 'document-migrated'))
+  // 构造核心不会改写 loadCases，所以这份 v7 文档仍带 legacy 内联谱。
+  const document = documentV7FromV6Shape(baseDocument([MODAL_CASE, legacyCase])).document
+  const report = validateProjectDocumentV7(document)
+  assert.equal(report.ok, false, 'v7 文档带 legacy 内联谱必须不可打开')
+  const issue = report.issues.find((candidate) => candidate.code === 'case-spectrum-legacy-unsupported')
+  assert.ok(issue, `实际：${report.issues.map((candidate) => candidate.code).join('、')}`)
+  assert.equal(issue.severity, 'error')
+  assert.match(issue.message, /spectrumId/, '错误信息必须告诉用户改成命名谱引用')
+  assert.match(issue.message, /旧反应谱/, '错误信息必须点名是哪条工况')
 
-  // 幂等：再迁移一次不再新增定义、不再报迁移 issue。
-  const again = migrateProjectDocument(document)
-  assert.equal((again.document.responseSpectra ?? []).length, 1)
-  assert.equal(again.issues.length, 0)
-})
-
-test('迁移：引用谱 / 非法点列保持 legacy 原样（不"修好"坏数据），迁移后文档仍自洽', () => {
-  const referenceCase: DocumentLoadCase = {
-    name: '具名引用',
-    type: 'response-spectrum',
-    spec: {
-      type: 'response-spectrum',
-      modalCase: '模态',
-      combination: 'srss',
-      damping: 0.05,
-      spectrum: { kind: 'reference', name: 'P2 谱函数' },
-    },
-  }
-  const migrated = migrateProjectDocument(baseDocument([MODAL_CASE, referenceCase]))
-  assert.equal(migrated.document.responseSpectra, undefined)
-  const keptCase = migrated.document.loadCases[1]!
-  if (keptCase.type !== 'response-spectrum') {
-    throw new Error('迁移后的工况类型变了；用例夹具应保持 response-spectrum')
-  }
-  assert.equal(keptCase.spec.spectrumId, undefined)
-  // legacy 具名引用仍可保存（校验按旧规则接受），派生时才显式拒绝。
-  assert.equal(validateProjectDocument(migrated.document, REGISTRIES).ok, true)
+  // 打开边界（store.open → validateDocumentForOpen）也必须拒绝：v7 校验器与
+  // 只读投影后的 v6 内容规则都跑到这条错误。
+  const openIssues = validateDocumentForOpen(document)
+  assert.ok(
+    openIssues.some((candidate) => candidate.code === 'case-spectrum-legacy-unsupported'),
+    '打开边界必须把 legacy 内联谱报成 error（不再静默迁移）',
+  )
 })

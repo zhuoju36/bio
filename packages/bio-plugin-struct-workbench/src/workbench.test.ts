@@ -11,10 +11,10 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
   analysisOptionsOf,
+  documentV7FromV6Shape,
   staticResultOf,
   firstOutcomeOfKind,
   primaryAnalysisTypeOf,
-  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
@@ -75,9 +75,9 @@ const SECTION: FrameSectionDef = {
 
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
-/** v7 夹具：v6 坐标 / 荷载写法进产品前由构造核心落成 joints。 */
-function v7(document: ProjectDocument): ProjectDocumentV7 {
-  return documentV7FromV6Shape(document).document
+/** v7 文档（构造核心把坐标落成 joints）。 */
+function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(beamDocumentV6(overrides)).document
 }
 
 /**
@@ -86,11 +86,7 @@ function v7(document: ProjectDocument): ProjectDocumentV7 {
  *  - `恒载组合` 只引用 恒载（单工况求解时仍成立，必须保留）。
  */
 function loadedDocument(): ProjectDocumentV7 {
-  return v7(loadedDocumentV6())
-}
-
-function loadedDocumentV6(): ProjectDocument {
-  return beamDocumentV6({
+  return documentV7FromV6Shape(beamDocumentV6({
     nextId: 9,
     patterns: [
       {
@@ -114,14 +110,10 @@ function loadedDocumentV6(): ProjectDocument {
       { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
       { name: '恒载组合', kind: 'linear-add', factors: { 恒载: 1.0 } },
     ],
-  })
+  })).document
 }
 
-/** 一根 6 m 悬臂梁：能派生、能求解，但不含支座/荷载（编排不关心这些）。 */
-function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return v7({ ...beamDocumentV6(), ...overrides })
-}
-
+/** 一根 6 m 悬臂梁（v6 坐标形状）：能派生、能求解，但不含支座/荷载。 */
 function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -842,11 +834,7 @@ test('编辑后 document-changed 的 invalidated 用依赖图命名且非空，�
  * （它们各自有结点唯一性守卫）的情况下制造出同一物理结点上的冲突。
  */
 function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return v7({ ...parallelMembersDocumentV6(), ...overrides })
-}
-
-function parallelMembersDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return beamDocumentV6({
+  return documentV7FromV6Shape(beamDocumentV6({
     nextId: 20,
     members: [
       {
@@ -873,7 +861,7 @@ function parallelMembersDocumentV6(overrides: Partial<ProjectDocument> = {}): Pr
       },
     ],
     ...overrides,
-  })
+  })).document
 }
 
 /**
@@ -1195,7 +1183,7 @@ test('clearResults：模态结果没有工况名也能清空（丢槽），clear
       solve: async () => modalResult('modal-solver'),
     }),
   )
-  workbench.open(withLegacyAnalysis(beamDocumentV6(), MODAL_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
   const run = await workbench.run()
   assert.ok(outcomeOf(run.result, 'modal', '应缓存模态结果').modal)
 
@@ -1633,18 +1621,10 @@ interface LegacyAnalysisConfig {
   }
 }
 
-/** v7 夹具：legacy 分析配置仍按 v6 形状组装，交给构造核心落成 v7。 */
 function withLegacyAnalysis(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   config: LegacyAnalysisConfig,
 ): ProjectDocumentV7 {
-  return v7(withLegacyAnalysisV6(document, config))
-}
-
-function withLegacyAnalysisV6(
-  document: ProjectDocument,
-  config: LegacyAnalysisConfig,
-): ProjectDocument {
   const baseConfig: ProjectDocument['analysisConfig'] = {
     discretization: document.analysisConfig.discretization,
     assumptions: document.analysisConfig.assumptions,
@@ -1652,7 +1632,7 @@ function withLegacyAnalysisV6(
   const type = config.type ?? 'linear'
   const firstCaseName = document.loadCases[0]?.name
 
-  const appendCase = (loadCase: ProjectDocument['loadCases'][number]): ProjectDocument => ({
+  const appendCase = (loadCase: ProjectDocumentV7['loadCases'][number]): ProjectDocumentV7 => ({
     ...document,
     analysisConfig: baseConfig,
     loadCases: [...document.loadCases, loadCase],
@@ -1686,12 +1666,24 @@ function withLegacyAnalysisV6(
       const spectrumConfig = config.responseSpectrum
       const direction = spectrumConfig?.directions?.[0]?.spectrum
       const method = spectrumConfig?.method ?? 'SRSS'
-      return appendCase({
-        name: '模态',
-        type: 'modal',
-        spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
-      }) && {
+      const damping = spectrumConfig?.dampingRatio ?? 0.05
+      // v7 只接受命名谱引用：夹具把点列提升成 `responseSpectra` 定义，工况按 id 引用。
+      // 迁移层删除后，内联 `spec.spectrum` 会被 v7 校验器显式拒绝。
+      const spectrumId = document.nextId ?? 100
+      const namedSpectrum = {
+        id: spectrumId,
+        name: '测试反应谱',
+        points: direction?.points ?? [],
+        damping,
+        unit: direction?.kind === 'displacement' ? ('m' as const) : ('m/s²' as const),
+        ...(direction?.interpolation === 'log-log'
+          ? { interpolation: 'log-log' as const }
+          : {}),
+      }
+      return {
         ...document,
+        nextId: spectrumId + 1,
+        responseSpectra: [...(document.responseSpectra ?? []), namedSpectrum],
         analysisConfig: baseConfig,
         loadCases: [
           ...document.loadCases,
@@ -1707,15 +1699,8 @@ function withLegacyAnalysisV6(
               type: 'response-spectrum',
               modalCase: '模态',
               combination: method === 'CQC' ? 'cqc' : method === 'ABS' ? 'abs' : 'srss',
-              damping: spectrumConfig?.dampingRatio ?? 0.05,
-              spectrum: {
-                kind: 'inline',
-                valueKind: direction?.kind === 'displacement' ? 'displacement' : 'acceleration',
-                points: direction?.points ?? [],
-                ...(direction?.interpolation === 'log-log'
-                  ? { interpolation: 'log-log' as const }
-                  : {}),
-              },
+              damping,
+              spectrumId,
             },
           },
         ],
@@ -1840,7 +1825,7 @@ test('run：modal 模型走同一条管线，返回模态结果、cases 为空�
     solve: async () => modalResult('modal-solver'),
   })
   solvers.register(solver)
-  workbench.open(withLegacyAnalysis(beamDocumentV6(), MODAL_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
 
   const run = await workbench.run()
 
@@ -1856,7 +1841,7 @@ test('run：modal 模型走同一条管线，返回模态结果、cases 为空�
 test('run：只支持 linear 的求解器遇到 modal 模型显式失败（no-solver，消息含 modal）', async () => {
   const { workbench, solvers } = createHarness()
   solvers.register(fakeSolver({ solverId: 'static-only', supportedTypes: ['frame3d'] }))
-  workbench.open(withLegacyAnalysis(beamDocumentV6(), MODAL_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
 
   await assert.rejects(workbench.run(), (error: unknown) => {
     assert.match(String(error), /no-solver/)
@@ -1876,7 +1861,7 @@ test('run：只解某条工况时，请求的工况必须存在且类型与主�
     solve: async () => modalResult('modal-solver'),
   })
   solvers.register(solver)
-  workbench.open(withLegacyAnalysis(beamDocumentV6(), MODAL_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
 
   // 该夹具里只有一条「模态」工况：请求别的名字 → 可操作的"不存在"错误。
   await assert.rejects(workbench.run({ caseName: '不存在的工况' }), /不存在，无法只解该工况/)
@@ -1956,7 +1941,7 @@ test('run：response-spectrum 缓存结果、组合不交给求解器并如实�
   })
   solvers.register(solver)
   // loadedDocument 的 type 是 linear；用同内容文档替换分析设置（文档不可变，不能打开后改）。
-  workbench.open(withLegacyAnalysis(loadedDocumentV6(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   const run = await workbench.run()
 
@@ -1988,7 +1973,7 @@ test('run：反应谱的求解器警告原样带进 AnalysisRun.warnings（阶�
     solve: async () => spectrumResult('spectrum-solver', [warning]),
   })
   solvers.register(solver)
-  workbench.open(withLegacyAnalysis(loadedDocumentV6(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   const run = await workbench.run()
 
@@ -2012,7 +1997,7 @@ test('run：求解器没给参与比警告时，编排层自己核对累计参�
       legacyResult({ responseSpectrum: low, provenance: result.provenance }),
   })
   solvers.register(solver)
-  workbench.open(withLegacyAnalysis(loadedDocumentV6(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   const run = await workbench.run()
 
@@ -2030,7 +2015,7 @@ test('run：response-spectrum 但求解器没返回 responseSpectrum 字段 → 
     solve: async () => fakeResult('spectrum-solver'),
   })
   solvers.register(solver)
-  workbench.open(withLegacyAnalysis(loadedDocumentV6(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   await assert.rejects(workbench.run(), /没有返回 responseSpectrum/)
 })
@@ -2043,7 +2028,7 @@ test('run：response-spectrum 传 caseName 显式失败（谱与荷载工况无�
     solve: async () => spectrumResult('spectrum-solver'),
   })
   solvers.register(solver)
-  workbench.open(withLegacyAnalysis(loadedDocumentV6(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   await assert.rejects(workbench.run({ caseName: '不存在的工况' }), /不存在，无法只解该工况/)
   assert.equal(solver.calls.length, 0, '校验必须在调用求解器之前拒绝')
@@ -2058,7 +2043,7 @@ test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且�
   })
   solvers.register(solver)
   workbench.open(
-    withLegacyAnalysis(loadedDocumentV6(), { ...MODAL_ANALYSIS_CONFIG, type: 'buckling' }),
+    withLegacyAnalysis(loadedDocument(), { ...MODAL_ANALYSIS_CONFIG, type: 'buckling' }),
   )
 
   const run = await workbench.run({ caseName: '恒载' })
@@ -2103,7 +2088,7 @@ const TIME_HISTORY_ANALYSIS_CONFIG = {
  * 恒载工况同时保留 patterns 只是让"静态部分被忽略"这条 warning 有来源。
  */
 function timeHistoryDocument(): ProjectDocumentV7 {
-  return withLegacyAnalysis(loadedDocumentV6(), TIME_HISTORY_ANALYSIS_CONFIG)
+  return withLegacyAnalysis(loadedDocument(), TIME_HISTORY_ANALYSIS_CONFIG)
 }
 
 /** 时程结果替身：时程不按工况叠加，cases 为空。 */
@@ -2224,7 +2209,7 @@ const NONLINEAR_ANALYSIS_CONFIG = {
  */
 function nonlinearDocument(): ProjectDocumentV7 {
   return withLegacyAnalysis(
-    beamDocumentV6({
+    beamDocument({
       nextId: 6,
       patterns: [
         {
@@ -2595,7 +2580,7 @@ const ARC_LENGTH_ANALYSIS_CONFIG = {
  */
 function arcLengthDocument(): ProjectDocumentV7 {
   return withLegacyAnalysis(
-    beamDocumentV6({
+    beamDocument({
       nextId: 6,
       patterns: [
         {
@@ -2839,7 +2824,7 @@ const PDELTA_ANALYSIS_CONFIG = {
 /** 一份能通过 P-Δ IR 校验的文档：一条工况、只有结点集中力、无自重。 */
 function pDeltaDocument(): ProjectDocumentV7 {
   return withLegacyAnalysis(
-    beamDocumentV6({
+    beamDocument({
       nextId: 6,
       patterns: [
         {
@@ -3100,7 +3085,7 @@ function repairedDocument(doc: ProjectDocumentV7): ProjectDocumentV7 {
 /** 调一次 open 并返回拒绝消息；没抛就断言失败。 */
 function openErrorMessage(
   workbench: StructWorkbench,
-  document: ProjectDocument | ProjectDocumentV7,
+  document: ProjectDocumentV7,
   options?: OpenDocumentOptions,
 ): string {
   try {

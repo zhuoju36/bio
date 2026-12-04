@@ -21,14 +21,8 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV7FromV6Shape,
-  CONVENTIONS,
-  FORMAT_VERSION,
-} from '@building-in-one/bio-struct-analysis'
-import type {
-  Joint,
-  Point3,
-  ProjectDocument,
+  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { Joint, Point3, ProjectDocument,
   ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -170,8 +164,8 @@ test('removeJoint：按下标删除；撤销插回原下标（顺序可见）', 
 
 test('removeJoint：仍被 Link / 刚性连接 / 编组引用时整条拒绝（不占撤销步）', () => {
   const point: Point3 = [0, 3, 0]
-  // v6 坐标夹具经构造核心落成 v7：`links` / `rigidLinks` / `groups.nodeRefs`
-  // 归到同一个 joint 身份上（按坐标先到先得），正好用来验证 v7 的引用守卫。
+  // v6 坐标形状构造：`links` / `rigidLinks` / `groups.nodeRefs` 在构造时落到
+  // 同一个 joint 身份上（按坐标先到先得），正好用来验证 v7 的引用守卫。
   const store = StructModelStore.from(documentV7FromV6Shape({
     ...baseDocumentV6(),
     nextId: 11,

@@ -272,7 +272,7 @@ function resolveBase(
     let loaded: ProjectDocumentV7
     try {
       // v7 原样接受；v4 / v5 / v6 先过版本门与数据迁移（生成器只消费 v7）。
-      loaded = normalizeOpenDocument(request.document).document
+      loaded = normalizeOpenDocument(request.document)
     } catch (error) {
       return failure('invalid-document', messageOf(error), 'document')
     }

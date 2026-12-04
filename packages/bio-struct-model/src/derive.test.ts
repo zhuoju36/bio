@@ -17,10 +17,10 @@ import {
   frameAxes,
   hashAnalysisModel,
   hashStagedAnalysis,
+  documentV7FromV6Shape,
   staticResultOf,
   validateAnalysisModel,
   validateProjectDocument,
-  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   CaseType,
@@ -33,6 +33,7 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SurfaceSectionDef,
   SectionProperties,
@@ -1165,7 +1166,7 @@ test('surface.behavior：只导荷面用在框架上 / 旧 behavior 字段 → �
       member.id === 2 ? { ...member, behavior: 'load-only' } : member,
     ),
   } as unknown as StructModel
-  assert.throws(() => deriveAnalysisModel(legacy), /member-behavior-removed[\s\S]*migrateProjectDocument/)
+  assert.throws(() => deriveAnalysisModel(legacy), /member-behavior-removed[\s\S]*v4 文档已不再支持打开/)
 
   const unknown = {
     ...base,
@@ -5542,6 +5543,13 @@ function errorMessage(run: () => void): string {
   return ''
 }
 
+/**
+ * v6 坐标形状 → v7 文档（仓库打开只认 v7；校验仍用 v6 形状夹具）。
+ */
+function openableV7(document: ProjectDocument): ProjectDocumentV7 {
+  return documentV7FromV6Shape(document).document
+}
+
 test('temperature 样式被工况引用：文档能打开、能派生，温度写进 IR 的 temperatureLoads', () => {
   const doc = fullDocumentWithPatternKind('temperature')
 
@@ -5553,9 +5561,7 @@ test('temperature 样式被工况引用：文档能打开、能派生，温度�
     '温度不再是"有词无实现"',
   )
 
-  // 夹具仍用 v6 形状（下面要跑 validateProjectDocument / deriveAnalysisModel 的 v6
-  // 基线断言）；进 store 前由构造核心落成 v7，不再走打开迁移。
-  const store = StructModelStore.from(documentV7FromV6Shape(doc).document)
+  const store = StructModelStore.from(openableV7(doc))
   assert.equal(store.patternsV7()[0]?.kind, 'temperature')
   assert.equal(store.getCase('温度工况')?.loads?.[0]?.pattern, firstPattern(doc).name, '工况引用原样保留')
 
@@ -5840,9 +5846,7 @@ test('派生拒绝：多个工况引用同一条未实现样式时一次点名�
 })
 
 test('修复路径：把 kind 改成 dead 后，from 与 derive 都成功（改完就能算）', () => {
-  const store = StructModelStore.from(
-    documentV7FromV6Shape(fullDocumentWithPatternKind('dead')).document,
-  )
+  const store = StructModelStore.from(openableV7(fullDocumentWithPatternKind('dead')))
   const derived = store.derive()
 
   assert.equal(derived.model.cases?.[0]?.name, '温度工况')
@@ -5878,9 +5882,7 @@ test('未被工况引用的 temperature 样式不阻止打开，也不阻止派�
     '未参与计算的样式不该被拦',
   )
 
-  // 夹具仍用 v6 形状（下面要跑 validateProjectDocument / deriveAnalysisModel 的 v6
-  // 基线断言）；进 store 前由构造核心落成 v7，不再走打开迁移。
-  const store = StructModelStore.from(documentV7FromV6Shape(doc).document)
+  const store = StructModelStore.from(openableV7(doc))
   assert.equal(store.derive().model.cases?.[0]?.name, '恒载工况')
 })
 
@@ -5894,17 +5896,13 @@ test('seismic 仍只在校验层报 warning，派生照常进行（可手动施�
     '仍要提示"没有反应谱，只能手动等效"',
   )
 
-  // 夹具仍用 v6 形状（下面要跑 validateProjectDocument / deriveAnalysisModel 的 v6
-  // 基线断言）；进 store 前由构造核心落成 v7，不再走打开迁移。
-  const store = StructModelStore.from(documentV7FromV6Shape(doc).document)
+  const store = StructModelStore.from(openableV7(doc))
   assert.equal(store.derive().model.cases?.[0]?.name, '温度工况')
 })
 
 test('回归：dead / live / wind / snow 被引用时可打开、可派生，不误伤', () => {
   for (const kind of ['dead', 'live', 'wind', 'snow'] as const) {
-    const store = StructModelStore.from(
-      documentV7FromV6Shape(fullDocumentWithPatternKind(kind)).document,
-    )
+    const store = StructModelStore.from(openableV7(fullDocumentWithPatternKind(kind)))
     const derived = store.derive()
 
     assert.equal(derived.model.cases?.length, 1, kind)

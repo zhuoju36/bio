@@ -82,61 +82,45 @@ function summarize(result: SolveResult, name: string): {
 
 /* ─────────────────────────── 版本门（无需 femrs） ─────────────────────────── */
 
-test('版本门：v7 文档直接打开（migratedFrom 恒为 undefined）', () => {
+test('版本门：v7 文档原样打开', () => {
   const workspace = buildWorkspace('portal-frame')
-  const loaded = normalizeOpenDocument(workspace.document)
+  const document = normalizeOpenDocument(workspace.document)
 
-  assert.equal(loaded.document.formatVersion, FORMAT_VERSION_V7)
-  assert.equal(loaded.migratedFrom, undefined, '当前版本直接打开，没有"已升级"这回事')
+  assert.equal(document.formatVersion, FORMAT_VERSION_V7)
+  assert.equal(document, workspace.document, 'v7 文档原样返回，不做任何改写')
 })
 
-test('版本门：v4 文档自动迁移到 v7，migratedFrom=4、迁移 issue 可见、纯改名哈希不变', () => {
+test('版本门：v4 / v5 / v6 文档显式拒绝（不再支持读取）', () => {
   const current = buildWorkspace('portal-frame')
-  // v4 夹具按 v6 只读投影构造（**仅测试**：这是迁移对拍，不是产品路径）。
-  const currentV6 = toV6View(current.document)
-  const { frameSections, surfaceSections, ...rest } = currentV6
-  const v4 = {
-    ...rest,
-    formatVersion: 4,
-    // v4/v5 是单一 sections 数组；v6 才拆成两个集合。
-    sections: [...frameSections, ...surfaceSections],
-    // 真实 v4 文档是旧 kind；这里把一根一维构件改回 beam，验证演示路径真的迁移。
-    members: currentV6.members.map((member, index) =>
-      index === 0 ? { ...member, kind: 'beam' as const } : member,
-    ),
-  } as unknown as typeof currentV6
-
-  const loaded = normalizeOpenDocument(v4)
-  assert.equal(loaded.document.formatVersion, FORMAT_VERSION_V7)
-  assert.equal(loaded.migratedFrom, 4, '迁移来源版本要带出（文件页提示"已升级"）')
-  assert.ok(
-    loaded.issues.some((issue) => issue.code === 'document-migrated'),
-    '迁移汇总 issue 必须随加载结果可见',
-  )
-  assert.equal(loaded.document.members[0]?.kind, 'frame')
-
-  // 纯改名：同一几何的派生 IR 与当前版本工作区逐位相同（同一 inputHash）。
-  const migratedModel = StructModelStore.from(loaded.document).derive().model
-  assert.equal(
-    hashAnalysisModel(migratedModel),
-    hashAnalysisModel(current.derived.model),
-    'v4 → v5 纯改名必须保持 inputHash，旧结果继续有效',
-  )
+  const v6Shape = toV6View(current.document)
+  for (const version of [4, 5, 6]) {
+    assert.throws(
+      () => normalizeOpenDocument({ ...v6Shape, formatVersion: version }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.match(error.message, /format-version-unsupported/)
+        assert.match(error.message, /只支持 v7/)
+        assert.match(error.message, /v4 \/ v5 \/ v6 文件已不再支持读取/)
+        return true
+      },
+      `v${version} 文档必须被拒绝`,
+    )
+  }
+  assert.throws(() => normalizeOpenDocument(null), /document-malformed/)
 })
 
-test('版本门：v3 文档显式拒绝，文案说明迁移入口与重建要求', () => {
+test('版本门：v3 文档显式拒绝，文案说明只支持 v7', () => {
   assert.throws(
-    // v3 及更早是破坏性变更（ADR-0024），迁移入口只读 v4 | v5。
+    // v3 及更早是破坏性变更（ADR-0024），不提供迁移。
     () => normalizeOpenDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /format-version-unsupported/)
-      assert.match(error.message, /v4 \| v5/)
-      assert.match(error.message, /不提供迁移/)
+      assert.match(error.message, /只支持 v7/)
+      assert.match(error.message, /破坏性变更/)
       return true
     },
   )
-  assert.throws(() => normalizeOpenDocument(null), /document-malformed/)
 })
 
 /* ─────────────────────── 真机：两个演示工作区 + v1 升级 ─────────────────────── */
@@ -184,8 +168,8 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
 
   /** 从演示文档派生 IR；`eulerBernoulli` 时把主方向剪切面积显式设为 ∞。 */
   const modelOf = (workspace: string, eulerBernoulli: boolean): AnalysisModel => {
-    const loaded = normalizeOpenDocument(buildWorkspace(workspace).document)
-    const derived = StructModelStore.from(loaded.document).derive()
+    const document = normalizeOpenDocument(buildWorkspace(workspace).document)
+    const derived = StructModelStore.from(document).derive()
     if (!eulerBernoulli) return derived.model
     return {
       ...derived.model,
@@ -281,8 +265,8 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
 
   // 旧 inputHash 对拍：删掉新增的 nu/Asu/Asv 后，哈希必须逐位回到旧值。
   for (const [workspace, oldHash] of Object.entries(EULER_ERA_INPUT_HASHES)) {
-    const loaded = normalizeOpenDocument(buildWorkspace(workspace).document)
-    const derived = StructModelStore.from(loaded.document).derive()
+    const document = normalizeOpenDocument(buildWorkspace(workspace).document)
+    const derived = StructModelStore.from(document).derive()
     const stripped: AnalysisModel = {
       ...derived.model,
       elements: derived.model.elements.map((element) => {

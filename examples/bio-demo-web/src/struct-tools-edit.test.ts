@@ -24,7 +24,7 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  migrateV6ToV7,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
@@ -118,7 +118,12 @@ function createHarness(document: ProjectDocument | ProjectDocumentV7 = baseDocum
     },
     emitResultChanged: () => {},
   })
-  workbench.open(document, { mode: 'editable' })
+  // 夹具可能是 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
+  const opened =
+    (document as { readonly formatVersion?: unknown }).formatVersion === 7
+      ? (document as ProjectDocumentV7)
+      : documentV7FromV6Shape(document as ProjectDocument).document
+  workbench.open(opened, { mode: 'editable' })
   const session = new DocumentSession()
   return {
     workbench,
@@ -1060,7 +1065,7 @@ test('list_joints：列出 joint id + 坐标 + 引用对象，分页与上限生
 })
 
 test('list_joints：支座 / 结点荷载按 joint id 归到节点（AI 移动前能看到锚了什么）', async () => {
-  const migrated = migrateV6ToV7(baseDocument()).document
+  const migrated = documentV7FromV6Shape(baseDocument()).document
   const withAnchors: ProjectDocumentV7 = {
     ...migrated,
     supports: [{ id: 3, joint: 1, preset: 'fixed' }],

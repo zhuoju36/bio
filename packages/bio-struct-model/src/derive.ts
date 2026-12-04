@@ -621,8 +621,8 @@ function assertMemberKindFields(member: StructMember): void {
     throw new Error(
       `member-behavior-removed: 构件 ${member.id}（${member.kind}）仍带 v4 的 behavior=` +
         `${describeValue(legacyBehavior)}；v5 删除了该字段（` +
-        "load-only 并入 surface.behavior = 'none'）。请先用 migrateProjectDocument 迁移文档，" +
-        '不要手写旧字段——静默丢弃会丢掉"只导荷"的意图。',
+        "load-only 并入 surface.behavior = 'none'）。v4 文档已不再支持打开——" +
+        '请把手写旧字段改成 surface.behavior，静默丢弃会丢掉"只导荷"的意图。',
     )
   }
 }

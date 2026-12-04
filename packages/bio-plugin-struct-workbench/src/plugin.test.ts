@@ -13,10 +13,10 @@ import type {
   AnalysisModel,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SolveResult,
   StructSolverService,
-  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 
@@ -40,11 +40,7 @@ const SECTION: FrameSectionDef = {
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
 function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(beamDocumentV6(overrides)).document
-}
-
-function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '悬臂梁',
@@ -84,7 +80,7 @@ function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
       },
     },
     ...overrides,
-  }
+  }).document
 }
 
 /** 最小替身求解器：只验证装配，不关心数值。 */

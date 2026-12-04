@@ -7,21 +7,15 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  caseResultOf,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisType,
   DocumentLoadCase,
   LoadPattern,
   MaterialDef,
-  ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   Support,
-  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
@@ -116,10 +110,6 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
 }
 
 function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDocumentV7 {
-  return documentV7FromV6Shape(cantileverDocumentV6(analysisType, load)).document
-}
-
-function cantileverDocumentV6(analysisType: AnalysisType, load: number): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -153,7 +143,7 @@ function cantileverDocumentV6(analysisType: AnalysisType, load: number): Project
           },
         ]
 
-  return {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '悬臂钢梁（容量提案 → 回填 → 屈服）',
@@ -197,7 +187,7 @@ function cantileverDocumentV6(analysisType: AnalysisType, load: number): Project
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }
+  }).document
 }
 
 /** IR 结点按构件端点顺序创建：梁 i 端是结点 1、j 端是结点 2。 */

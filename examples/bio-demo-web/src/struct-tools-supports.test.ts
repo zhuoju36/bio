@@ -117,7 +117,7 @@ function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
-  workbench.open(document, { mode: 'editable' })
+  workbench.open(documentV7FromV6Shape(document).document, { mode: 'editable' })
   const session = new DocumentSession()
   return {
     workbench,
