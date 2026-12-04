@@ -25,7 +25,7 @@
  * ## 纯函数边界
  *
  * 本文件的 summarize 函数不读时钟、不碰 DOM、不调求解；只有 tool 的 `execute`
- * 读一次 `analysis.documentV7()`（深副本）与 `documentIssues()`。畸形文档按
+ * 读一次 `analysis.document()`（深副本）与 `documentIssues()`。畸形文档按
  * "跳过坏条目并计数"处理，不抛 TypeError。
  */
 
@@ -793,16 +793,9 @@ function safeIssues(analysis: StructToolDeps['analysis']): readonly DocumentIssu
   }
 }
 
-/** 读 v7 文档；宿主没有 v7 出口时给出可操作错误（不退回 v6 投影）。 */
-function documentV7Of(deps: StructToolDeps): ProjectDocumentV7 {
-  const document = deps.analysis.documentV7?.()
-  if (document === undefined) {
-    throw new Error(
-      '当前编排服务没有提供 v7 文档出口（documentV7）：AI 只读工具只消费 v7。' +
-        '请在宿主里实现 documentV7()（StructWorkbench 已内置），不要退回 v6 投影。',
-    )
-  }
-  return document
+/** 读当前 v7 文档（`document()` 已是唯一出口；未打开时抛可操作错误）。 */
+function documentOf(deps: StructToolDeps): ProjectDocumentV7 {
+  return deps.analysis.document()
 }
 
 /** `struct.get_document_sample`：计数 + 前 N 个样本 + 字段特征。 */
@@ -841,7 +834,7 @@ export function getDocumentSampleTool(deps: StructToolDeps): ToolDescriptor {
     },
     execute(args) {
       return sampleDocument(
-        documentV7Of(deps),
+        documentOf(deps),
         args.count === undefined ? {} : { count: args.count },
       )
     },
@@ -876,7 +869,7 @@ export function getDocumentStatsTool(deps: StructToolDeps): ToolDescriptor {
     },
     execute() {
       const analysis = deps.analysis
-      return statsDocument(documentV7Of(deps), safeIssues(analysis))
+      return statsDocument(documentOf(deps), safeIssues(analysis))
     },
   })
 }
@@ -936,7 +929,7 @@ export function queryDocumentTool(deps: StructToolDeps): ToolDescriptor {
       },
     },
     execute(args) {
-      return queryDocument(documentV7Of(deps), {
+      return queryDocument(documentOf(deps), {
         collection: args.collection,
         ...(args.limit === undefined ? {} : { limit: args.limit }),
         ...(args.offset === undefined ? {} : { offset: args.offset }),

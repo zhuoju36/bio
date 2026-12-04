@@ -615,7 +615,7 @@ test('跨根创建 / 打开 / 保存：id 带根前缀，写回只影响所在�
     assert.equal(resolver.read('fs:默认项目').info.id, 'default:默认项目')
 
     // `/api/state` 同一条解析路径。
-    const state = buildStateResponse('work:跨根项目', {}, {
+    const state = buildStateResponse('work:跨根项目', {
       workspaceRoot: resolver,
       session: new DocumentSession(),
     })
@@ -646,7 +646,7 @@ test('跨根创建 / 打开 / 保存：id 带根前缀，写回只影响所在�
     // 未知根：state 给可操作 400 原因。
     assert.throws(
       () =>
-        buildStateResponse('nope:项目', {}, {
+        buildStateResponse('nope:项目', {
           workspaceRoot: resolver,
           session: new DocumentSession(),
         }),

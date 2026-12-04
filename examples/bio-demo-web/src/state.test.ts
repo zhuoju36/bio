@@ -227,7 +227,7 @@ test('/api/state：nodes[].id 与工作台 store.joints() 的 id 完全一致', 
   })
   assert.ok(jointIds.length > 0, '夹具必须真的含有 joints')
 
-  const response = buildStateResponse('portal-frame', {}, {
+  const response = buildStateResponse('portal-frame', {
     workbench: { structAnalysis: workbench },
   })
   assert.ok(response.nodes.length > 0, '门式刚架应派生出分析结点')
@@ -442,7 +442,7 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
         : pattern,
     ),
   }
-  const response = buildStateResponse('portal-frame', {}, {
+  const response = buildStateResponse('portal-frame', {
     workbench: { structAnalysis: { document: () => broken } },
   })
   assert.equal(typeof response.derivationError, 'string')

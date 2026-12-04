@@ -407,10 +407,6 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.document()
   }
 
-  documentV7(): ProjectDocumentV7 {
-    return this.impl.documentV7()
-  }
-
   revision(): number | undefined {
     return this.impl.revision()
   }

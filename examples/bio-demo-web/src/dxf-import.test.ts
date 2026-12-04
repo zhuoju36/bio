@@ -86,7 +86,6 @@ function createHarness(
   const service: DxfImportService = {
     document: () => store.documentV7(),
     // 导入写入口直接消费 v7（joint 身份），不按坐标二次换算。
-    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },

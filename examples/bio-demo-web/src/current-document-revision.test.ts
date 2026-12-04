@@ -42,7 +42,6 @@ function storeBackedWorkbench(document: ProjectDocumentV7): StoreBackedWorkbench
       return store.documentV7()
     },
     // 真实工作台的面：显示路径直接读 v7，不再经过 v6 投影 / 迁移。
-    documentV7: () => structuredClone(store.documentV7()),
     revision: () => store.revision,
     derivation: () => {
       derives += 1

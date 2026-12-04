@@ -90,7 +90,7 @@ export type HistoryDocument = ProjectDocumentV7
 /**
  * 一步历史：**操作前**的文档快照 + 用户看得懂的操作名。
  *
- * `document` 必须是深副本（`service.document()` / `documentV7()`）；调用方不得再改它。
+ * `document` 必须是深副本（`service.document()`）；调用方不得再改它。
  */
 export interface HistoryEntry {
   /** 用户看到的中文名：`删除构件 #5` / `修改 B1（#5）的细分段数`。 */

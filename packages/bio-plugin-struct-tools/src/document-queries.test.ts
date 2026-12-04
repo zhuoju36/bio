@@ -155,7 +155,7 @@ test('阈值：500 构件 / 1000 荷载是 get_document 的硬边界', () => {
 
 test('get_document：大文档拒绝整份摘要，并指向 sample/stats/query', async () => {
   const doc = manyMembers(501)
-  const analysis = { documentV7: () => doc } as unknown as StructAnalysisService
+  const analysis = { document: () => doc } as unknown as StructAnalysisService
   const outcome = await runTool(getDocumentTool({ analysis }), {}, {
     callId: 'large-get-document',
     caller: 'agent',
@@ -169,7 +169,7 @@ test('get_document：大文档拒绝整份摘要，并指向 sample/stats/query'
   }
 
   // 小文档照常给摘要（政策只拦规模，不拦正常使用）。
-  const small = await runTool(getDocumentTool({ analysis: { documentV7: () => baseDocument() } as unknown as StructAnalysisService }), {}, {
+  const small = await runTool(getDocumentTool({ analysis: { document: () => baseDocument() } as unknown as StructAnalysisService }), {}, {
     callId: 'small-get-document',
     caller: 'agent',
   })
@@ -303,7 +303,7 @@ test('query：畸形参数退回默认值，不抛异常', () => {
 
 test('工具：三个新工具都是 read/server，名字稳定', () => {
   const analysis = {
-    documentV7: () => baseDocument(),
+    document: () => baseDocument(),
     documentIssues: () => [],
   } as unknown as StructAnalysisService
   for (const [tool, name] of [
@@ -321,7 +321,7 @@ test('工具：三个新工具都是 read/server，名字稳定', () => {
 test('工具：sample/stats/query 在大文档上仍可调用并返回一页/计数', async () => {
   const doc = manyMembers(501)
   const analysis = {
-    documentV7: () => doc,
+    document: () => doc,
     documentIssues: () => [],
   } as unknown as StructAnalysisService
   const sample = await runTool(getDocumentSampleTool({ analysis }), { count: 3 }, {

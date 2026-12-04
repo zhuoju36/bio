@@ -472,7 +472,7 @@ test(
     assert.equal(before, 0)
 
     // ── ③ 加一条端部集中力（v7：结点荷载锚 joint id）────────────────
-    const tipJoints = workbench.documentV7().members.find((member) => member.id === 8)?.joints
+    const tipJoints = workbench.document().members.find((member) => member.id === 8)?.joints
     const tipJoint = tipJoints?.[tipJoints.length - 1]
     assert.ok(tipJoint !== undefined, '构件 8 必须有 j 端 joint')
     const added = loadsRequest(workbench, {
@@ -538,7 +538,7 @@ test(
     const baseRun = await workbench.run()
 
     // v7：更新同一条结点荷载，锚点仍是它的 joint id。
-    const existing = workbench.documentV7().patterns.find((pattern) => pattern.id === 4)?.loads[0]
+    const existing = workbench.document().patterns.find((pattern) => pattern.id === 4)?.loads[0]
     assert.ok(existing !== undefined && existing.kind === 'nodal')
     const nodeJoint = existing.joint
     const updated = loadsRequest(workbench, {
