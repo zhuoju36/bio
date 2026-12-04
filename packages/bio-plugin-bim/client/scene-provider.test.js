@@ -106,6 +106,24 @@ test('v2：一页两个 chunk 只建一个 mesh；faceIndex → elementId', () =
   assert.equal(ownership.size > 0, true, '资源由宿主 ownership 释放，provider.dispose 不越权释放')
 })
 
+test('PickProvider.bounds：页级世界 AABB，隐藏页不返回', () => {
+  const { provider, modelMeshes } = createProvider()
+  provider.setPages([samplePage()], sampleIndex())
+  const [mesh] = modelMeshes()
+
+  const [bound] = provider.bounds()
+  assert.equal(provider.bounds().length, 1, '一页一个 AABB（合并后最小 raycast 单位是页）')
+  assert.equal(bound.object, mesh)
+  assert.deepEqual(bound.min, [0, 0, 0])
+  assert.deepEqual(bound.max, [3, 1, 0])
+  // 与「缩放到全部」的合并包围盒区分：那是单个 Box3，不是 PickBound[]。
+  assert.equal(provider.visibleBounds().min.toArray().join(','), '0,0,0')
+
+  const view = { hiddenStoreys: new Set(['L1', 'L2']) }
+  provider.applyView(view, sampleIndex())
+  assert.deepEqual(provider.bounds(), [], '整页隐藏后不参与粗筛')
+})
+
 test('v2：楼层过滤只改 index，不重建 mesh；面号映射同步收缩', () => {
   const view = {}
   const { provider, modelMeshes } = createProvider({ getView: () => view })
@@ -177,7 +195,8 @@ test('v2：逐构件隐藏参与可见性过滤，恢复后索引回到完整', 
   view.hiddenElements = new Set(['40', '41'])
   provider.applyView(view, sampleIndex())
   assert.equal(mesh.visible, false)
-  assert.equal(provider.bounds(), null)
+  assert.equal(provider.visibleBounds(), null)
+  assert.deepEqual(provider.bounds(), [], '隐藏页不参与拾取粗筛')
 
   view.hiddenElements = new Set()
   provider.applyView(view, sampleIndex())

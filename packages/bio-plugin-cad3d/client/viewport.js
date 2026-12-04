@@ -216,6 +216,31 @@ export function createSolidViewportPanel(session, options = {}) {
 
       /** bodyKey → { object, meshObject, body, geometry, material, edgeGeometry, edgeMaterial }。 */
       const entries = new Map()
+
+      /**
+       * 拾取条目快照：`getEntries()` 返回的**稳定数组**。
+       *
+       * 为什么不在每次拾取时 `[...entries.values()]`：`createCad3dBodyPickProvider`
+       * 以数组引用判断"entry 索引 / 可见列表 / 世界 AABB 是否还新鲜"；每次都
+       * 新建数组会让缓存永远失效（上千 body 时等于没缓存）。快照变化、显隐
+       * 变化、销毁时把它置空，下一次拾取重建。
+       */
+      let pickEntriesSnapshot = null
+      function invalidatePickEntries() {
+        pickEntriesSnapshot = null
+      }
+      function pickEntries() {
+        if (pickEntriesSnapshot === null) {
+          pickEntriesSnapshot = [...entries.values()].map((entry) => ({
+            bodyId: entry.body?.bodyId,
+            object: entry.object,
+            meshObject: entry.meshObject,
+            faceOfTriangle: entry.body?.mesh?.faceOfTriangle ?? null,
+          }))
+        }
+        return pickEntriesSnapshot
+      }
+
       const bodiesGroup = new THREE.Group()
 
       /** brepId → 结果 overlay 对象；结果**不替换**源 body，只是叠一层。 */
@@ -677,6 +702,9 @@ export function createSolidViewportPanel(session, options = {}) {
 
       /** 选中体换色 + 源/结果显示模式；每次快照变化都重算（体/结果数量小）。 */
       function applySelectionAppearance() {
+        // 这里会同步体的显隐；拾取缓存必须跟着换代，否则隐藏体仍被 AABB 粗筛
+        // 选中、或显示回来的体不在缓存里（都是"眼睛点了没反应"）。
+        invalidatePickEntries()
         const selected = new Set(
           (Array.isArray(lastSolid?.selectedBodyIds) ? lastSolid.selectedBodyIds : []).map(String),
         )
@@ -1012,13 +1040,9 @@ export function createSolidViewportPanel(session, options = {}) {
        */
       const bodyPickProvider = createCad3dBodyPickProvider({
         id: CAD3D_PICK_PROVIDER_ID,
-        getEntries: () =>
-          [...entries.values()].map((entry) => ({
-            bodyId: entry.body?.bodyId,
-            object: entry.object,
-            meshObject: entry.meshObject,
-            faceOfTriangle: entry.body?.mesh?.faceOfTriangle ?? null,
-          })),
+        // 稳定快照：同一代际内数组引用不变，provider 的 entry 索引 / 可见列表 /
+        // 世界 AABB 缓存才真正命中（否则每次悬停都 O(体数) 重建）。
+        getEntries: pickEntries,
       })
       if (viewportHost !== null) viewportHost.addPickProvider(bodyPickProvider)
 
@@ -1310,6 +1334,7 @@ export function createSolidViewportPanel(session, options = {}) {
         picker.dispose()
         for (const entry of entries.values()) disposeEntry(entry)
         entries.clear()
+        invalidatePickEntries()
         for (const entry of resultEntries.values()) disposeResultEntry(entry)
         resultEntries.clear()
         clearFaceHighlight()

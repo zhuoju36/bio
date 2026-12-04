@@ -83,7 +83,9 @@ export function createViewportPanel(store, api) {
           api?.notify?.('视口还没有准备好，暂时不能缩放到全部。', 'warn')
           return false
         }
-        const box = provider.bounds()
+        // `visibleBounds()` = 合并可见内容后的单个 Box3；`bounds()` 是拾取粗筛
+        // 的页级 AABB 数组，不能拿来 fit。
+        const box = provider.visibleBounds()
         if (box === null) {
           api?.notify?.('当前没有可见几何可缩放（可能被楼层过滤或隔离了）。', 'warn')
           return false
@@ -221,7 +223,7 @@ export function createViewportPanel(store, api) {
           // 而不是"一次拿不到就永远不 fit"。
           const attempt = () => {
             try {
-              if (provider.bounds() === null) {
+              if (provider.visibleBounds() === null) {
                 fitAttempts += 1
                 if (fitAttempts < 10) globalThis.setTimeout?.(attempt, 60)
                 return

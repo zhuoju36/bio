@@ -2,15 +2,19 @@
  * 三维视口内核的**公开契约**（Phase 0 只有类型与骨架，不含 three 实现）。
  *
  * 边界（见包 README 与 `docs/viewport-core-migration.md`）：
- *  - 本包不 import `three`、`bio-ui`、任何 `bio-plugin-*` 或领域模型；
+ *  - 本包运行时不 import `three`、`bio-ui`、任何 `bio-plugin-*` 或领域模型；
  *  - three 对象在契约里一律是 `unknown` 不透明句柄，避免把 three 的类型
  *    泄漏进公开 API，也避免现在就把 three 变成 peerDependency；
+ *  - 唯一例外是拾取粗筛的 `PickBound.object`：它必须是 `Object3D` 句柄
+ *    （调用方要保证 `matrixWorld` 新鲜），用 `import type` 引入、运行时不带 three；
  *  - 领域层（结构 / CAD3D）只实现 provider 契约，不反向依赖内核实现。
  *
  * 这些类型是 Phase 1 抽取 `ViewportHost` 时的**靶子**：先钉语义，再写实现。
  * 现在任何字段改名都还没有真实消费方，但契约测试（`src/fake-host.test.ts`）
  * 已经按这里的语义跑通，Phase 1 只替换实现、不重写测试口径。
  */
+
+import type * as THREE from 'three'
 
 import type { ProviderOwnership } from './provider-ownership.ts'
 
@@ -156,6 +160,29 @@ export interface SceneProvider {
 }
 
 /**
+ * 拾取 AABB 粗筛：一个可拾取对象的**世界坐标**包围盒。
+ *
+ * 为什么需要（P 拾取性能）：BIM 63 个合并 mesh / 242 万三角形一次点选要
+ * 230 ms，CAD 上千体同样全量 raycast。内核先用射线 × AABB（`Ray.intersectBox`）
+ * 把候选压到"射线真的穿过包围盒"的少数对象，再只对它们做三角形求交。
+ *
+ * 口径（provider 负责）：
+ *  - `min` / `max` 是世界坐标，且 `min ≤ max`；`object.matrixWorld` 必须已由
+ *    调用方（渲染循环 / 领域层）更新到当前帧；
+ *  - **隐藏对象不返回**（与 `pickables()` 同一可见性口径）；
+ *  - `bounds()` 覆盖的对象集合必须是 `pickables()` 的子集；两者顺序一致，
+ *    这样粗筛不会改变"同距离时先到先得"的命中顺序。
+ *
+ * 边界例外：这是契约里唯一出现 three 类型的地方（`Object3D` 句柄）；
+ * 仍然是 `import type`，不会把 three 带进运行时依赖。
+ */
+export interface PickBound {
+  readonly object: THREE.Object3D
+  readonly min: readonly [number, number, number]
+  readonly max: readonly [number, number, number]
+}
+
+/**
  * 拾取 provider：只声明自己的可拾取对象与命中解析，**不共享** resolve 实现。
  *
  * 结构（对象级）与 CAD（对象 + 子对象）语义不同，所以内核逐个 provider
@@ -169,6 +196,14 @@ export interface PickProvider {
   readonly id: string
   pickables(): readonly ViewportObject[]
   resolve(hit: PickHit): ViewportSelectionItem | null
+  /**
+   * 可选：拾取 AABB 粗筛（见 `PickBound`）。
+   *
+   * 不提供时内核保持旧路径（对 `pickables()` 全量 `intersectObjects`），
+   * 完全向后兼容；提供时内核**只**对射线穿过的包围盒对象求交，
+   * `pickables()` 不再参与该 provider 的这次拾取。
+   */
+  bounds?(): readonly PickBound[]
   /** 场景变更广播（与 `SceneProvider.update` 同一个 `SceneChange`）。 */
   update?(change: SceneChange): void
   /** 可选释放；宿主保证最多调用一次。 */

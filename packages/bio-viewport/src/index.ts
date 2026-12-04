@@ -24,6 +24,7 @@ export type {
   OverlayProvider,
   OverlayProviderContext,
   OverlayRenderContext,
+  PickBound,
   PickHit,
   PickProvider,
   ProviderKind,

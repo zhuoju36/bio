@@ -21,7 +21,12 @@
 
 import * as THREE from 'three'
 
-import type { PickHit, PickProvider, ViewportSelectionItem } from './contracts.ts'
+import type {
+  PickBound,
+  PickHit,
+  PickProvider,
+  ViewportSelectionItem,
+} from './contracts.ts'
 import { selectInBox } from './box-select.ts'
 import type { BoxActors, BoxSelection, ScreenBox } from './box-select.ts'
 import { buildScreenPointIndex, buildScreenSegmentIndex } from './screen-index.ts'
@@ -106,6 +111,45 @@ const isObject3D = (value: unknown): value is THREE.Object3D =>
   value !== null &&
   typeof value === 'object' &&
   (value as { readonly isObject3D?: unknown }).isObject3D === true
+
+/**
+ * 射线 × provider 的 AABB 列表 → 候选对象（保持 provider 声明的顺序）。
+ *
+ * 为什么用 `Ray.intersectBox` 而不是包围球：`intersectObjects` 的 Mesh 层
+ * 本来就会先测包围球，但 BIM 页/大构件批次的**包围球**往往覆盖整栋楼，
+ * 几乎每条射线都"命中"，于是三角形循环照样全量跑（实测 230 ms 的来源）。
+ * AABB 比包围球紧得多，能把远处/侧面的页直接剔掉。
+ *
+ * 只做粗筛：AABB 相交 ≠ 三角形相交，最终命中仍由 `intersectObjects` 给出，
+ * 语义（最近命中优先）与旧路径完全一致。
+ */
+function boundObjectsAlongRay(
+  ray: THREE.Ray,
+  bounds: readonly PickBound[],
+  box: THREE.Box3,
+  point: THREE.Vector3,
+): THREE.Object3D[] {
+  const candidates: THREE.Object3D[] = []
+  for (const bound of bounds) {
+    if (bound === null || typeof bound !== 'object') continue
+    const object = bound.object
+    if (!isObject3D(object)) continue
+    const { min, max } = bound
+    // AABB 由 provider 计算；非法值不能让整条拾取管线抛错，直接跳过该对象
+    // （最坏情况是它这一帧不可拾取，与"raycast 没命中"同一可接受结果）。
+    if (
+      !Number.isFinite(min[0]) || !Number.isFinite(min[1]) || !Number.isFinite(min[2]) ||
+      !Number.isFinite(max[0]) || !Number.isFinite(max[1]) || !Number.isFinite(max[2])
+    ) {
+      continue
+    }
+    box.min.set(min[0], min[1], min[2])
+    box.max.set(max[0], max[1], max[2])
+    if (ray.intersectBox(box, point) === null) continue
+    candidates.push(object)
+  }
+  return candidates
+}
 
 /**
  * 相机 + 画布的**投影签名**：相机矩阵或画布尺寸一变，屏幕索引就失效。
@@ -242,6 +286,9 @@ export class Picker {
   private readonly camera: THREE.Camera
   private readonly pointer = new THREE.Vector2()
   private domElement: HTMLElement | null
+  /** AABB 粗筛的复用对象（每次 `pickProviders` 复用，避免逐候选分配）。 */
+  private readonly boundBox = new THREE.Box3()
+  private readonly boundPoint = new THREE.Vector3()
 
   constructor(options: PickerOptions) {
     this.camera = options.camera
@@ -343,18 +390,37 @@ export class Picker {
   }
 
   /**
-   * provider 点选：逐个 provider 用其 `pickables()` 求交，再问它的 `resolve()`。
+   * provider 点选：逐个 provider 求交，再问它的 `resolve()`。
+   *
+   * 两条路径（语义一致，都是"最近命中优先"）：
+   *  - provider 有 `bounds()`：先用射线 × AABB 粗筛出候选对象，只对候选
+   *    `intersectObjects`。大模型（BIM 合并页 / 上千 CAD 体）靠这一步把
+   *    三角形循环从"全量"压到"射线真的穿过的那几个"；
+   *  - 没有 `bounds()`：保持旧路径，对 `pickables()` 全量求交（完全向后兼容）。
    *
    * provider 的 `resolve` 返回 `null` 表示"这个命中不是真实可选项"（例如拾取
    * 代理、填充面背后的辅助对象），继续看下一个命中/下一个 provider。
    */
   pickProviders(providers: readonly PickProvider[]): PickerProviderHit | null {
     for (const provider of providers) {
-      const pickables: THREE.Object3D[] = []
-      for (const candidate of provider.pickables()) {
-        if (isObject3D(candidate)) pickables.push(candidate)
+      const bounds = typeof provider.bounds === 'function' ? provider.bounds() : null
+      let candidates: readonly THREE.Object3D[]
+      if (Array.isArray(bounds)) {
+        // bounds() 返回空数组 = 当前没有可拾取对象；连 raycast 都不发起。
+        candidates = boundObjectsAlongRay(
+          this.raycaster.ray,
+          bounds,
+          this.boundBox,
+          this.boundPoint,
+        )
+      } else {
+        const pickables: THREE.Object3D[] = []
+        for (const candidate of provider.pickables()) {
+          if (isObject3D(candidate)) pickables.push(candidate)
+        }
+        candidates = pickables
       }
-      for (const intersection of this.intersectObjects(pickables, false)) {
+      for (const intersection of this.intersectObjects(candidates, false)) {
         const hit = toPickHit(intersection)
         const selection = provider.resolve(hit)
         if (selection !== null) {
