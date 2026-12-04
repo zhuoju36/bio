@@ -58,6 +58,8 @@
 |---|---|
 | `struct.set_joint_support` | 在 **joint id** 上设 / 换支座（`{"joint":3,"support":{"preset":"fixed"}}`）；输出 `id` 是 joint id。`remove:true` 移除该结点的支座（`support` 与 `remove` 不能同时给）。 |
 | `struct.set_joint_csys` | 设置 / 清除结点的局部坐标系（`{"joint":3,"csys":{"x":[...],"y":[...],"z":[...]}}`）；`remove:true` 回到全局轴。 |
+| `struct.join_joints` | 把 source 节点并入 target（保留 target 的 id / 坐标），所有引用一次改指；合并会引入问题的（零长度构件、两套支座 / 局部系、刚性连接两端变同一点）整条拒绝。 |
+| `struct.split_joint` | 把一个共享节点拆成两个同坐标身份；**原节点保留支座 / 局部坐标系、新节点不继承**（响应 note 会说明）。 |
 | `struct.rename_joint` | 设置 / 清除结点的**显示名称**（`{"joint":3,"name":"柱顶"}`；空串 = 清除）。名称不参与计算、不影响引用，**不让结果过期**（与上面两个工具不同）。 |
 
 - `preset` 与 `fixed` 是两套真相：掩码省略时由 preset 解析；**给了就必须与 preset
@@ -123,6 +125,7 @@
 `struct.get_document`、`struct.list_joints`、`struct.get_member`、`struct.query_result`、
 `struct.add_joint`、`struct.delete_joint`、`struct.move_joint`、
 `struct.set_joint_support`、`struct.set_joint_csys`、`struct.rename_joint`、
+`struct.join_joints`、`struct.split_joint`、
 `struct.add_link`、`struct.update_link`、`struct.delete_link`、
 `struct.add_rigid_link`、`struct.update_rigid_link`、`struct.delete_rigid_link`、
 `struct.undo`、`struct.redo`

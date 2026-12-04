@@ -67,6 +67,8 @@ import {
   updateMemberFromCoordsRequest,
   mirrorRequest,
   jointPatchRequest,
+  jointsJoinRequest,
+  jointSplitRequest,
   nodesRequest,
   rigidLinksRequest,
   transformRequest,
@@ -2117,6 +2119,150 @@ function renameJointTool(deps: StructEditToolDeps): ToolDescriptor {
   })
 }
 
+function joinJointsTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.join_joints',
+    impact: 'reversible',
+    description:
+      '把 **source 节点合并进 target 节点**（保留 target 的 id 与坐标，source 删除）：' +
+      '所有对 source 的引用（构件端点 / 内部连接点、节点荷载、强制位移、编组节点成员、' +
+      '刚性连接两端）**一次改指 target**。一条命令 = 一步撤销。' +
+      '合并会新引入问题的整条拒绝并说明原因（例如：同一构件两端合并成零长度、' +
+      '两个节点各有一套不同的支座或局部坐标系、刚性连接两端变成同一个点）。' +
+      '⚠️ 这是**改拓扑**的操作：构件数量不变，但重合的节点身份合并成一个。' +
+      '只想让两个重合点连起来（保留两个身份）请用 struct.add_link 或 struct.add_rigid_link；' +
+      '想把一个节点拆成两个同坐标身份请用 struct.split_joint。',
+    parameters: {
+      target: {
+        type: 'number' as const,
+        required: true as const,
+        integer: true,
+        minimum: 1,
+        description: '保留的 joint id（合并后所有引用指向它）',
+      },
+      source: {
+        type: 'number' as const,
+        required: true as const,
+        integer: true,
+        minimum: 1,
+        description: '被并入并删除的 joint id',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ...EDIT_SUMMARY_FIELDS,
+          id: {
+            type: 'number',
+            required: true,
+            description: '保留的 joint id（= target）',
+          },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text: `已把节点 #${String(args.source)} 并入节点 #${String(value.id)}；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const { value, recorded, session } = runEdit(
+        deps,
+        `合并节点 #${String(args.source)} → #${String(args.target)}`,
+        (analysis) => jointsJoinRequest(analysis, { target: args.target, source: args.source }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('合并节点被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const summary = summarize(analysis, session, {
+        changed: recorded ? 1 : 0,
+        ids: [args.target],
+        fields: ['joints'],
+        recorded,
+        note: `节点 #${String(args.source)} 已并入 #${String(args.target)}（引用全部改指保留节点）`,
+      })
+      return { ...summary, id: args.target }
+    },
+  })
+}
+
+function splitJointTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.split_joint',
+    impact: 'reversible',
+    description:
+      '把一个**共享节点拆成两个同坐标、不同身份**的节点（按 joint id）：用于"两个重合端点' +
+      '必须分开建模"（零长度 Link、只在一侧加支座 / 局部系、解除刚性连接带来的共享）。' +
+      '一条命令 = 一步撤销。' +
+      '⚠️ 拆分会做一个用户看不见但影响结果的裁决：**原节点保留支座与局部坐标系，' +
+      '新节点不继承**。返回值里的 note 会说明这一点——不要忽略。' +
+      '想反过来把两个同坐标节点合成一个请用 struct.join_joints。',
+    parameters: {
+      joint: {
+        type: 'number' as const,
+        required: true as const,
+        integer: true,
+        minimum: 1,
+        description: '要拆分的 joint id（先用 struct.list_joints 查）',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ...EDIT_SUMMARY_FIELDS,
+          id: {
+            type: 'number',
+            required: true,
+            description: '被拆分的原 joint id（它保留支座 / 局部系）',
+          },
+          created: {
+            type: 'array',
+            required: true,
+            items: { type: 'number' },
+            description: '新建出来的 joint id（同坐标、不继承支座 / 局部系）',
+          },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `节点 #${String(value.id)} 已拆分，新节点 ` +
+            `${value.created.length === 0 ? '（无）' : value.created.map((id) => `#${String(id)}`).join('、')}；` +
+            `${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const { value, recorded, session } = runEdit(
+        deps,
+        `拆分节点 #${String(args.joint)}`,
+        (analysis) => jointSplitRequest(analysis, args.joint),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('拆分节点被拒绝。')
+      const created = value.joints.filter((joint) => joint.created === true).map((joint) => joint.id)
+      const notes = value.notes ?? []
+      const analysis = requireAnalysis(deps)
+      const summary = summarize(analysis, session, {
+        changed: recorded ? 1 : 0,
+        ids: [args.joint],
+        fields: ['joints'],
+        recorded,
+        note:
+          (created.length === 0
+            ? '没有新建节点（该节点没有可拆分的共享引用）'
+            : `新建 ${String(created.length)} 个同坐标节点；原节点保留支座 / 局部坐标系，新节点不继承`) +
+          (notes.length === 0 ? '' : `；${notes.join('；')}`),
+      })
+      return { ...summary, id: args.joint, created }
+    },
+  })
+}
+
 function addLinkTool(deps: StructEditToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.add_link',
@@ -4022,6 +4168,8 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     setJointSupportTool(deps),
     setJointCsysTool(deps),
     renameJointTool(deps),
+    joinJointsTool(deps),
+    splitJointTool(deps),
     addLinkTool(deps),
     updateLinkTool(deps),
     deleteLinkTool(deps),
