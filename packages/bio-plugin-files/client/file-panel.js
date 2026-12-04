@@ -84,7 +84,7 @@ const STYLES = `
   height: 22px;
   padding: 0 4px;
   border: 1px solid #2a3a49;
-  border-radius: 3px;
+  border-radius: var(--bio-radius-md);
   background: #101922;
   color: var(--bio-text, #d7e2ec);
   font: inherit;
@@ -107,7 +107,7 @@ const STYLES = `
   height: 22px;
   padding: 0 9px;
   border: 1px solid #2f6b8a;
-  border-radius: 3px;
+  border-radius: var(--bio-radius-md);
   background: #17384a;
   color: var(--bio-text, #d7e2ec);
   font: inherit;

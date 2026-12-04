@@ -345,7 +345,7 @@ export const GEO_PANEL_STYLES = `
   width: 10px;
   height: 10px;
   border: 1px solid var(--bio-line);
-  border-radius: 2px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-layer-color, transparent);
 }
 .bio-geo-layer-swatch.is-theme {

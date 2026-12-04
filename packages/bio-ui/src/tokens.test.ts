@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import {
   COLOR_TOKEN_NAMES,
   CONTROL_TOKEN_NAMES,
+  DIALOG_TOKEN_NAMES,
   DURATION_TOKEN_NAMES,
   FONT_TOKEN_NAMES,
   RADIUS_TOKEN_NAMES,
@@ -78,7 +79,7 @@ test('token：字号 11/12/12.5/14/16/20', () => {
   )
 })
 
-test('token：控件高 26/30/32、圆角 4/6/8、动效 120/180ms', () => {
+test('token：控件高 26/30/32、圆角 1/2/2、对话框 padding 12、动效 120/180ms', () => {
   const tokens = designTokens()
   assert.deepEqual(
     CONTROL_TOKEN_NAMES.map((name) => tokens.control[name]),
@@ -86,8 +87,16 @@ test('token：控件高 26/30/32、圆角 4/6/8、动效 120/180ms', () => {
   )
   assert.deepEqual(
     RADIUS_TOKEN_NAMES.map((name) => tokens.radius[name]),
-    ['4px', '6px', '8px'],
+    ['1px', '2px', '2px'],
   )
+  // 圆角统一 ≤2px：任何 token 超过 2px 都视为回归（例外只在 CSS 里用
+  // 50% / 999px 表达圆形/胶囊，不经过 radius token）。
+  for (const name of RADIUS_TOKEN_NAMES) {
+    assert.ok(Number.parseFloat(tokens.radius[name]) <= 2, `--bio-radius-${name} 必须 ≤2px`)
+  }
+  assert.equal(tokens.dialog.padding, '12px')
+  assert.equal(tokens.dialog.padding, tokens.space['3'], 'dialog padding 必须等于 space-3')
+  assert.deepEqual(DIALOG_TOKEN_NAMES, ['padding'])
   assert.deepEqual(
     DURATION_TOKEN_NAMES.map((name) => tokens.duration[name]),
     ['120ms', '180ms'],
@@ -105,6 +114,7 @@ test('tokensCss：默认挂在 .bio-root，含全部变量且不重复', () => {
   for (const name of FONT_TOKEN_NAMES) expected.push(`--bio-font-${name}`)
   for (const name of CONTROL_TOKEN_NAMES) expected.push(`--bio-control-${name}`)
   for (const name of RADIUS_TOKEN_NAMES) expected.push(`--bio-radius-${name}`)
+  for (const name of DIALOG_TOKEN_NAMES) expected.push(`--bio-dialog-${name}`)
   for (const name of DURATION_TOKEN_NAMES) expected.push(`--bio-dur-${name}`)
   for (const name of expected) {
     // 用行首锚定：`--bio-panel` 是 `--bio-panel-hover` 的前缀，纯 substring

@@ -275,7 +275,7 @@ export const GEO_BROWSER_STYLES = `
   width: 10px;
   height: 10px;
   border: 1px solid var(--bio-line);
-  border-radius: 2px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-layer-color, transparent);
 }
 .bio-browser-layer-swatch.is-theme {
@@ -655,7 +655,7 @@ export const GEO_BROWSER_STYLES = `
   height: 18px;
   padding: 0;
   border: 1px solid var(--bio-line);
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-swatch-color, var(--bio-text-dim));
   cursor: pointer;
 }

@@ -17,7 +17,7 @@ import { tokensCss } from './tokens.ts'
 /** 取包含关键字的样式段落（从"滚动条"小节到字符串末尾）。 */
 const scrollbarSection = SHELL_STYLES.slice(SHELL_STYLES.indexOf('── 滚动条'))
 
-test('全局滚动条：WebKit 伪元素存在，宽/高 8px、圆角 3px、滑块用 --bio-line', () => {
+test('全局滚动条：WebKit 伪元素存在，宽/高 8px、圆角走 radius-sm、滑块用 --bio-line', () => {
   assert.notEqual(SHELL_STYLES.indexOf('── 滚动条'), -1, 'styles.ts 里必须保留滚动条小节')
   assert.match(scrollbarSection, /::-webkit-scrollbar\s*\{[^}]*width:\s*8px/)
   assert.match(scrollbarSection, /::-webkit-scrollbar\s*\{[^}]*height:\s*8px/)
@@ -26,7 +26,10 @@ test('全局滚动条：WebKit 伪元素存在，宽/高 8px、圆角 3px、滑�
     scrollbarSection,
     /::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*var\(--bio-line\)/,
   )
-  assert.match(scrollbarSection, /::-webkit-scrollbar-thumb\s*\{[^}]*border-radius:\s*3px/)
+  assert.match(
+    scrollbarSection,
+    /::-webkit-scrollbar-thumb\s*\{[^}]*border-radius:\s*var\(--bio-radius-sm\)/,
+  )
   assert.match(
     scrollbarSection,
     /::-webkit-scrollbar-thumb:hover\s*\{[^}]*background:\s*var\(--bio-muted\)/,

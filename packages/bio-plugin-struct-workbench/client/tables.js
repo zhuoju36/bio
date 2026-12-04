@@ -760,7 +760,7 @@ function renderTabStrip(view, activeTab) {
           style:
             'padding:5px 11px;border:1px solid ' +
             (active ? 'var(--bio-line)' : 'transparent') +
-            ';border-bottom:none;border-radius:6px 6px 0 0;cursor:pointer;font-size:12px;' +
+            ';border-bottom:none;border-radius:var(--bio-radius-md) var(--bio-radius-md) 0 0;cursor:pointer;font-size:12px;' +
             'margin-bottom:' +
             (active ? '-1px' : '0') +
             ';background:' +

@@ -23,6 +23,7 @@ import {
   Field,
   FormRow,
   IconButton,
+  NumberInput,
   SearchBox,
   Section,
   Select,
@@ -46,6 +47,10 @@ class StubStyle {
 
   getPropertyValue(name: string): string {
     return this.properties.get(name) ?? ''
+  }
+
+  removeProperty(name: string): void {
+    this.properties.delete(name)
   }
 }
 
@@ -235,9 +240,38 @@ class StubDocument {
   readonly body = new StubElement('body', this)
   activeElement: StubElement | null = null
   readonly defaultView = null
+  private readonly listeners = new Map<string, Listener[]>()
 
   createElement(tagName: string): StubElement {
     return new StubElement(tagName, this)
+  }
+
+  addEventListener(type: string, handler: Listener): void {
+    const list = this.listeners.get(type) ?? []
+    list.push(handler)
+    this.listeners.set(type, list)
+  }
+
+  removeEventListener(type: string, handler: Listener): void {
+    this.listeners.set(
+      type,
+      (this.listeners.get(type) ?? []).filter((item) => item !== handler),
+    )
+  }
+
+  /** 文档级事件（tooltip 的 Esc 关闭挂在 document 上）。 */
+  dispatch(type: string, props: Record<string, unknown> = {}): StubEvent {
+    const event: StubEvent = {
+      type,
+      target: this.body,
+      defaultPrevented: false,
+      preventDefault: () => {
+        event.defaultPrevented = true
+      },
+      ...props,
+    }
+    for (const handler of [...(this.listeners.get(type) ?? [])]) handler(event)
+    return event
   }
 
   getElementById(id: string): StubElement | null {
@@ -933,4 +967,143 @@ test('SearchBox（A7）：destroy 幂等，重复销毁不误删别人的样式�
   assert.equal(b.value, '荷载', 'B 仍然可用')
   b.destroy()
   assert.equal(doc.getElementById('bio-ui.primitives'), null, '最后一个实例释放才移除样式')
+})
+
+
+/* ── 行内字段 / 「?」说明 / 显式宽度（UI 七条原则） ─────────── */
+
+test('Field inline：标签与控件同一行，labelWidth/width 落到 CSS 变量', (t) => {
+  const harness = createHarness(t)
+  const number = NumberInput({ unit: 'mm', value: 5 }, harness.options)
+  const field = Field(
+    { label: '长度', layout: 'inline', labelWidth: 72, width: 56, control: number.element },
+    harness.options,
+  )
+  const root = stub(field.element)
+  assert.ok(hasClass(root, 'bio-ui-field--inline'), 'inline 必须加布局类')
+  assert.equal(root.style.getPropertyValue('--bio-field-label-width'), '72px')
+  assert.equal(root.style.getPropertyValue('--bio-field-width'), '56px')
+  // 同一行的机制：flex 行 + 垂直居中；hint/error 换到整行下方（不挤进参数行）。
+  assert.match(
+    PRIMITIVES_STYLES,
+    /\.bio-ui-field--inline \{[^}]*display: flex;[^}]*align-items: center;/,
+  )
+  assert.match(PRIMITIVES_STYLES, /\.bio-ui-field--inline \.bio-ui-field-hint,\s*\n\.bio-ui-field--inline \.bio-ui-field-error \{[^}]*flex: 1 0 100%/)
+  assert.equal(number.element.parentNode, stub(field.controlSlot), '控件在字段槽内')
+  // 单位后缀由 NumberInput 渲染在控件内，视觉上与标签/输入同一行（第三列）。
+  assert.equal(byClassOne(root, 'bio-ui-number-unit')?.textContent, 'mm')
+
+  // 缺省 stack 行为不变：没有 inline 类、没有宽度变量（其它页面不受影响）。
+  const stacked = Field({ label: '材料' }, harness.options)
+  assert.equal(hasClass(stub(stacked.element), 'bio-ui-field--inline'), false)
+  assert.equal(stub(stacked.element).style.getPropertyValue('--bio-field-width'), '')
+
+  field.update({ layout: 'stack', labelWidth: null, width: null })
+  assert.equal(hasClass(root, 'bio-ui-field--inline'), false)
+  assert.equal(root.style.getPropertyValue('--bio-field-label-width'), '')
+  assert.equal(root.style.getPropertyValue('--bio-field-width'), '')
+})
+
+test('Field help：「?」按钮可聚焦、点击开 tooltip、aria-describedby 关联、Esc 关闭', (t) => {
+  const harness = createHarness(t)
+  const field = Field({ label: '弹性模量', help: '按材料规范取值' }, harness.options)
+  const button = field.helpButton
+  assert.ok(button !== null, '有 help 时必须渲染「?」按钮')
+  const label = byClassOne(stub(field.element), 'bio-ui-field-label')
+  assert.equal(button?.parentNode, label, '按钮在标签行内（标签之后）')
+  assert.equal(button?.getAttribute('aria-label'), '字段说明', '按钮要有可读名称')
+  assert.equal(button?.hidden, false)
+
+  const tooltip = field.helpTooltip
+  assert.ok(tooltip !== null)
+  assert.equal(stub(tooltip.element).getAttribute('role'), 'tooltip')
+  assert.equal(stub(tooltip.element).textContent, '按材料规范取值')
+
+  // 点击路径服务触屏/键盘：打开后按钮 aria-describedby 指向 tooltip id。
+  stub(button).dispatch('click')
+  assert.equal(tooltip.visible, true)
+  assert.equal(button?.getAttribute('aria-describedby'), tooltip.id)
+
+  // Esc 关闭，且不留下悬挂的 aria-describedby。
+  harness.doc.dispatch('keydown', { key: 'Escape' })
+  assert.equal(tooltip.visible, false)
+  assert.equal(button?.getAttribute('aria-describedby'), null)
+
+  // update 清空 help：按钮收起、tooltip 销毁（不留挂在 body 上的浮层）。
+  field.update({ help: null })
+  assert.equal(field.helpButton, null)
+  assert.equal(field.helpTooltip, null)
+  assert.equal(button?.hidden, true)
+})
+
+test('TextInput / Select 显式宽度：默认 100% 不回归，update(null) 清掉内联宽度', (t) => {
+  const harness = createHarness(t)
+  const text = TextInput({ width: 56 }, harness.options)
+  const textRoot = stub(text.element)
+  assert.equal(textRoot.style.getPropertyValue('width'), '56px')
+  text.update({ width: 80 })
+  assert.equal(textRoot.style.getPropertyValue('width'), '80px')
+  text.update({ width: null })
+  assert.equal(textRoot.style.getPropertyValue('width'), '', '清空后交还给 CSS 的 width:100%')
+
+  const select = Select({ options: [{ value: 'c30', label: 'C30' }], width: 90 }, harness.options)
+  assert.equal(stub(select.element).style.getPropertyValue('width'), '90px')
+  select.update({ width: null })
+  assert.equal(stub(select.element).style.getPropertyValue('width'), '')
+})
+
+test('NumberInput 显式宽度：只钉输入框，单位后缀保留在右侧', (t) => {
+  const harness = createHarness(t)
+  const number = NumberInput({ value: 12, unit: 'kN', width: 56 }, harness.options)
+  const root = stub(number.element)
+  assert.ok(hasClass(root, 'bio-ui-number--fixed'))
+  assert.equal(root.style.getPropertyValue('--bio-number-width'), '56px')
+  assert.equal(number.unit.textContent, 'kN')
+  assert.equal(number.unit.hidden, false)
+
+  number.update({ width: null })
+  assert.equal(hasClass(root, 'bio-ui-number--fixed'), false)
+  assert.equal(root.style.getPropertyValue('--bio-number-width'), '')
+})
+
+test('FormRow：help 触发 tooltip/aria，labelWidth 固定标签列，width 固定控件列', (t) => {
+  const harness = createHarness(t)
+  const input = TextInput({ width: 180 }, harness.options)
+  const row = FormRow(
+    {
+      label: '弹性模量',
+      help: '按材料规范取值',
+      labelWidth: 96,
+      width: 200,
+      control: input.element,
+    },
+    harness.options,
+  )
+  const root = stub(row.element)
+  assert.ok(hasClass(root, 'bio-ui-form-row--fixed-label'))
+  assert.equal(root.style.getPropertyValue('--bio-form-label-width'), '96px')
+  assert.equal(root.style.getPropertyValue('--bio-form-width'), '200px')
+
+  const button = row.helpButton
+  assert.ok(button !== null)
+  assert.equal(button?.parentNode, byClassOne(root, 'bio-ui-form-row-label'))
+  const tooltip = row.helpTooltip
+  assert.ok(tooltip !== null)
+  stub(button).dispatch('click')
+  assert.equal(tooltip.visible, true)
+  assert.equal(button?.getAttribute('aria-describedby'), tooltip.id)
+  harness.doc.dispatch('keydown', { key: 'Escape' })
+  assert.equal(tooltip.visible, false)
+
+  // 缺省不改变设置页现有行为：没有固定列类，也没有宽度变量。
+  const plain = FormRow({ label: '名称' }, harness.options)
+  const plainRoot = stub(plain.element)
+  assert.equal(hasClass(plainRoot, 'bio-ui-form-row--fixed-label'), false)
+  assert.equal(plainRoot.style.getPropertyValue('--bio-form-label-width'), '')
+  assert.equal(plainRoot.style.getPropertyValue('--bio-form-width'), '')
+
+  row.update({ help: null, labelWidth: null, width: null })
+  assert.equal(row.helpButton, null)
+  assert.equal(hasClass(root, 'bio-ui-form-row--fixed-label'), false)
+  assert.equal(root.style.getPropertyValue('--bio-form-width'), '')
 })

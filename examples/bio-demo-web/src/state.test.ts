@@ -34,7 +34,7 @@ import { deriveAnalysisModelV7, StructModelStore } from '@building-in-one/bio-st
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
-import { buildStateMembers, buildStateResponse, indexMemberByElement } from './state.ts'
+import { annotateJointNodes, buildStateMembers, buildStateResponse, indexMemberByElement } from './state.ts'
 import type { StateResponse } from './state.ts'
 import { openRequest } from './struct-open.ts'
 import { buildStructSnapshot } from './struct-snapshot.ts'
@@ -73,6 +73,24 @@ function withInvalidMaterial(document: ProjectDocumentV7): ProjectDocumentV7 {
 }
 
 /* ─────────────────────── 完整文档：能反序列化 ─────────────────────── */
+
+
+test('annotateJointNodes：只有文档节点 isJoint:true，派生结点（an: 命名空间）不算节点', () => {
+  const nodes = [
+    { id: 1, coords: [0, 0, 0] as const },
+    { id: 2, coords: [0, 0, 4] as const },
+    { id: 99, coords: [0, 0, 1] as const },
+    { id: 100, coords: [0, 0, 2] as const },
+    { id: 101, coords: [0, 0, 3] as const },
+  ]
+  const annotated = annotateJointNodes(nodes, { joints: [{ id: 1 }, { id: 2 }] })
+  assert.deepEqual(
+    annotated.map((node) => [node.id, node.isJoint]),
+    [[1, true], [2, true], [99, false], [100, false], [101, false]],
+    '分段结点（an: 命名空间）只用于求解，不能冒充可选节点',
+  )
+  assert.equal(annotated.length, nodes.length, '不裁剪数组：变形 / 包围盒 / 拾取按完整结点列表索引')
+})
 
 test('state：每个演示工作区都同时给摘要与完整文档，完整文档可反序列化', () => {
   const workspaces = listWorkspaces()

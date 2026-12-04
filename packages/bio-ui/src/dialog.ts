@@ -26,6 +26,7 @@
 import { t } from './i18n.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import type { StylesDisposer } from './inject-styles.ts'
+import { hasVisibleTooltip } from './tooltip.ts'
 
 import { IconButton } from './primitives.ts'
 import type { PrimitiveHandle } from './primitives.ts'
@@ -36,31 +37,44 @@ import {
   createShellLayout,
 } from './layout.ts'
 
-/** 缺省宽度（CSS px）：够放"左列表 + 右表单"两栏，又不至于在小屏上盖满画布。 */
-export const DIALOG_DEFAULT_WIDTH = 760
-
-/** 缺省高度（CSS px）。 */
-export const DIALOG_DEFAULT_HEIGHT = 520
+/**
+ * 缺省宽度（CSS px）：未传 `size` 时用 `wide` 档。
+ *
+ * 不做第五档：四档已经覆盖"紧凑参数表 → 宽表格"；缺省就是 wide，避免
+ * 出现 760 这种档位外的宽度，让设计稿/截图验收能按档位对表。
+ */
+export const DIALOG_DEFAULT_WIDTH = 720
 
 /**
- * 对话框尺寸档位（P155 统一）。
+ * 对话框尺寸档位（P155 统一；2026-12 起只约束**宽度**）。
  *
  * 为什么会按档位而不是让每个调用方写 px：P155 审查时 20 个结构工作台对话框
  * 的宽度是 460–1080 的散点（同一种"紧凑参数表"有的 520、有的 680），用户会把
  * "窗口不一样大"读成"事情不一样重要"。四档覆盖全部既有形态，档位内宽度固定，
  * 窄屏由 CSS 的 `max-width: 92vw` 再夹一次。
+ *
+ * 高度不再分档：固定高度会让短表单剩下半屏空白、长表单在 body 里挤成一条
+ * 滚动缝。现在高度由内容决定（`min-height:160px`、`max-height:88vh`），
+ * 需要整窗定高的特殊窗口仍可显式传 `height`。
  */
 export type DialogSize = 'compact' | 'standard' | 'wide' | 'xwide'
 
-/** 档位 → 缺省宽高（CSS px）。`compact` 单列表单、`xwide` 双列表格。 */
-export const DIALOG_SIZES: Readonly<
-  Record<DialogSize, { readonly width: number; readonly height: number }>
-> = {
-  compact: { width: 400, height: 340 },
-  standard: { width: 520, height: 440 },
-  wide: { width: 720, height: 600 },
-  xwide: { width: 900, height: 660 },
+/** 档位 → 宽度（CSS px）。`compact` 单列表单、`xwide` 双列表格。 */
+export const DIALOG_SIZES: Readonly<Record<DialogSize, { readonly width: number }>> = {
+  compact: { width: 400 },
+  standard: { width: 520 },
+  wide: { width: 720 },
+  xwide: { width: 900 },
 }
+
+/**
+ * 自动高度窗口的纵向锚点（视口高度的比例）。
+ *
+ * 自动高度在打开瞬间还没有内容、量不到真实高度，"居中"无从算起；固定
+ * 比例（12.5%，800px 视口约 100px）得到的观感与旧版 520px 高窗口
+ * "居中偏上"一致，内容向下生长时标题栏不跳。用户拖过之后以记忆坐标为准。
+ */
+export const DIALOG_AUTO_TOP_RATIO = 0.125
 
 /**
  * 打开时把焦点放在哪里。
@@ -112,10 +126,17 @@ export interface DialogOptions {
    * 校验文案。有说明就别再在正文第一行重复一遍。
    */
   readonly description?: string
-  /** 尺寸档位；给了 `size` 时用档位宽高，给了 `width/height` 时后者优先。 */
+  /** 尺寸档位；给了 `size` 时用档位宽度，给了 `width` 时后者优先。 */
   readonly size?: DialogSize
-  /** 缺省 760×520（CSS px）。 */
+  /** 缺省 720px（`wide` 档）。高度默认随内容自适应。 */
   readonly width?: number
+  /**
+   * 固定高度（CSS px）：只给"必须整窗定高"的特殊窗口用。
+   *
+   * 新对话框不要再传：缺省高度 auto 会包住内容，短内容不留大片空白、
+   * 长内容在 body 内滚动。传了就等于声明"用户/业务已经定过尺寸"，打开时
+   * 按它钉住（layout store 里记过的固定高度同样优先于 auto）。
+   */
   readonly height?: number
   /** 缺省 false：非模态（画布仍可交互）。 */
   readonly modal?: boolean
@@ -234,6 +255,15 @@ export const DIALOG_STYLES = `
   position: absolute;
   display: flex;
   flex-direction: column;
+  /* 高度包内容：短表单不留半屏空白，长表单在 body 里滚动。
+     min-height 保证"一个输入框 + 页脚"的确认框不会被压成一条；
+     max-height 与窄屏兜底共用 88vh，footer 永远留在视口内。
+     用户显式传 height / layout store 里记过固定高度的窗口由 JS 写内联
+     height 覆盖 auto（记忆尺寸优先，见 openDialog 的取值顺序）。 */
+  height: auto;
+  /* border-box：max-height:88vh 必须包含边框与内边距，否则内容区拿满
+     88vh 再加边框/内边距就溢出视口——1280×720 下页脚会被裁掉几像素。 */
+  box-sizing: border-box;
   min-width: 200px;
   min-height: 160px;
   /* P333：每个窗口自成一个层叠上下文。窗口内容里任何 sticky/定位元素
@@ -248,7 +278,8 @@ export const DIALOG_STYLES = `
   background: var(--bio-panel);
   color: var(--bio-text);
   border: 1px solid var(--bio-line);
-  border-radius: var(--bio-radius-md);
+  /* 圆角规则 ≤2px：对话框是大面积容器，取 lg（2px）已足够柔和。 */
+  border-radius: var(--bio-radius-lg);
   box-shadow: 0 18px 48px var(--bio-shadow-strong);
   overflow: hidden;
 }
@@ -270,7 +301,10 @@ export const DIALOG_STYLES = `
   display: flex;
   align-items: center;
   gap: var(--bio-space-2);
-  padding: var(--bio-space-1) var(--bio-space-1) var(--bio-space-1) 10px;
+  /* header / body / errorStrip / statusStrip / footer 的水平内边距统一为
+     --bio-dialog-padding（12px）：标题、正文、错误条、页脚按钮的左边缘
+     必须落在同一条竖线上。上下用 space-2（8px），比正文行距略松。 */
+  padding: var(--bio-space-2) var(--bio-dialog-padding);
   background: var(--bio-surface);
   border-bottom: 1px solid var(--bio-line);
   cursor: move;
@@ -314,7 +348,7 @@ export const DIALOG_STYLES = `
 .bio-dialog-error {
   flex: 0 0 auto;
   margin: 0;
-  padding: var(--bio-space-1) var(--bio-space-3);
+  padding: var(--bio-space-1) var(--bio-dialog-padding);
   border-bottom: 1px solid var(--bio-line);
   border-left: 2px solid var(--bio-error);
   background: var(--bio-surface);
@@ -332,7 +366,7 @@ export const DIALOG_STYLES = `
 .bio-dialog-status {
   flex: 0 0 auto;
   margin: 0;
-  padding: var(--bio-space-1) var(--bio-space-3);
+  padding: var(--bio-space-1) var(--bio-dialog-padding);
   border-bottom: 1px solid var(--bio-line);
   background: var(--bio-surface);
   color: var(--bio-muted);
@@ -360,6 +394,8 @@ export const DIALOG_STYLES = `
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+  /* body 自己滚动（footer 不随内容滚走）；水平内边距与 header/footer 对齐。 */
+  padding: var(--bio-dialog-padding);
   overflow: auto;
 }
 
@@ -387,13 +423,16 @@ export const DIALOG_STYLES = `
  * 变体（primary/danger/ghost）——两套按钮共存时谁都不该改对方的皮肤。
  */
 .bio-dialog-footer {
+  /* 44px 固定条（含上下 8px 内边距）：按钮 26px + space-2*2 = 42 < 44，
+     高度稳定，body 滚动时 footer 始终贴在窗口底部（等价 sticky）。 */
+  box-sizing: border-box;
   flex: 0 0 44px;
   height: 44px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: var(--bio-space-2);
-  padding: 0 var(--bio-space-3);
+  padding: var(--bio-space-2) var(--bio-dialog-padding);
   background: var(--bio-surface);
   border-top: 1px solid var(--bio-line);
 }
@@ -532,6 +571,8 @@ interface DialogRecord {
   /** 处理中时状态条上的说明（缺省为"正在处理…"）。 */
   busyReason: string
   flashTimer: ReturnType<typeof setTimeout> | null
+  /** 高度是否由内容决定；auto 时几何里的 height 只是占位/上次测量值。 */
+  readonly autoHeight: boolean
   geometry: DialogGeometry
 }
 
@@ -742,41 +783,78 @@ export function openDialog(options: DialogOptions): DialogHandle {
 
   /* ── 布局：记忆位置 → 夹进视口 ──────────────────────────── */
 
-  // 尺寸取值顺序：显式 px > 本 id 记过的几何 > 尺寸档位 > 平台缺省。
-  // 档位排在"记忆"之后：用户手动拖/改过的大小要能覆盖档位，否则每次打开
-  // 都把窗口弹回档位高度，等于没记住。
+  // 宽度取值顺序：显式 px > 本 id 记过的宽度 > 尺寸档位 > 平台缺省。
+  // 档位排在"记忆"之后：用户手动拖过的大小要能覆盖档位，否则每次打开
+  // 都把窗口弹回档位宽度，等于没记住。
   const sizeSpec = options.size !== undefined ? DIALOG_SIZES[options.size] : undefined
   if (options.size !== undefined) root.classList.add(`bio-dialog--${options.size}`)
   const preferredWidth =
     positiveSize(options.width) ??
     stored?.width ??
     (sizeSpec !== undefined ? sizeSpec.width : DIALOG_DEFAULT_WIDTH)
-  const preferredHeight =
-    positiveSize(options.height) ??
-    stored?.height ??
-    (sizeSpec !== undefined ? sizeSpec.height : DIALOG_DEFAULT_HEIGHT)
-  // 没记过的窗口居中偏上（1/3 处视线最舒服）；多个窗口依次错开，避免完全重叠
+
+  // 高度优先级：显式 height > 记忆里"用户定过"的高度 > **auto**。
+  // `autoHeight` 的记忆跳过：自动高度窗口拖动后在 store 里也能看到高度，
+  // 但它只是上次渲染结果，不能当成用户选择的固定高度，否则窗口再也不伸缩。
+  const explicitHeight = positiveSize(options.height)
+  const rememberedHeight =
+    stored !== undefined && stored.autoHeight !== true ? positiveSize(stored.height) : null
+  const fixedHeight = explicitHeight ?? rememberedHeight
+  const autoHeight = fixedHeight === null
+
+  // 没记过的窗口居中偏上（1/3 处视线最舒服）；多个窗口依次错开，避免完全重叠。
+  // 自动高度没有可用的高度来算居中，用视口比例锚定（见 DIALOG_AUTO_TOP_RATIO）。
   const cascade = dialogs.size * 24
   const preferredLeft =
     stored?.left ?? Math.round((viewport.width - preferredWidth) / 2) + cascade
   const preferredTop =
-    stored?.top ?? Math.round((viewport.height - preferredHeight) / 3) + cascade
+    stored?.top ??
+    (autoHeight
+      ? Math.round(viewport.height * DIALOG_AUTO_TOP_RATIO) + cascade
+      : Math.round((viewport.height - (fixedHeight ?? DIALOG_MIN_SIZE.height)) / 3) + cascade)
 
-  const geometry = clampDialogGeometry(
-    { left: preferredLeft, top: preferredTop, width: preferredWidth, height: preferredHeight },
+  const clamped = clampDialogGeometry(
+    {
+      left: preferredLeft,
+      top: preferredTop,
+      width: preferredWidth,
+      // auto 时 height 只是几何结构里的占位（夹取/拖动需要正数），
+      // 不会写进样式；真实高度由内容和 max-height 决定。
+      height: fixedHeight ?? DIALOG_MIN_SIZE.height,
+    },
     viewport,
   )
+  const geometry: DialogGeometry = {
+    ...clamped,
+    ...(autoHeight ? { autoHeight: true } : {}),
+  }
 
   const applyGeometry = (target: DialogGeometry): void => {
     root.style.setProperty('left', `${target.left}px`)
     root.style.setProperty('top', `${target.top}px`)
     root.style.setProperty('width', `${target.width}px`)
-    root.style.setProperty('height', `${target.height}px`)
+    if (target.autoHeight === true) {
+      // 高度交给内容：清掉内联高度，否则窗口会保留上一次的固定高度，
+      // "高度包内容"就失效了（包括同一个 DOM 被 update/重新夹取的情况）。
+      root.style.removeProperty('height')
+      // 视口兜底：CSS 的 max-height:88vh 不知道窗口被放在哪，auto 高度
+      // 按 12.5% 视口锚定 top 时，88vh + top 会越过视口下沿（1280×720
+      // 实测页脚被裁 3px）。这里按"视口高 − top − 8px 余量"实时夹取；
+      // 拖动改变 top 也会重新计算（拖拽走同一个 applyGeometry）。
+      const live = resolveViewport(doc)
+      const available = Math.max(DIALOG_MIN_SIZE.height, live.height - target.top - 8)
+      root.style.setProperty('max-height', `${available}px`)
+    } else {
+      root.style.setProperty('height', `${target.height}px`)
+      // 固定高度窗口的夹取由 fitDialogGeometry 负责；清掉 auto 留下的
+      // 内联上限，避免"先开 auto、再开定高"时继承一个过小的上限。
+      root.style.removeProperty('max-height')
+    }
   }
 
   const persistGeometry = (): void => {
     try {
-      record.layout.setDialogGeometry(id, record.geometry)
+      record.layout.setDialogGeometry(id, geometrySnapshotFor(record))
     } catch (error) {
       // 持久化失败（隐私模式/配额）不该让拖动把窗口卡住
       console.warn(t('bio-ui.dialog.7'), error)
@@ -807,6 +885,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
     busyReason: '',
     guardPending: false,
     flashTimer: null,
+    autoHeight,
     geometry,
   }
 
@@ -842,7 +921,16 @@ export function openDialog(options: DialogOptions): DialogHandle {
     const onResize = (): void => {
       // 视口变小：把窗口**完整**放回视口（拖动时允许只留 40px 标题栏，
       // 但"浏览器窗口变小"不是用户意图，露出半个窗口等于内容被裁掉）。
-      const next = fitDialogGeometry(record.geometry, resolveViewport(doc))
+      const viewport = resolveViewport(doc)
+      // auto 窗口要用**实测高度**参与夹取：几何里的占位高度（160）会把
+      // "窗口实际多高"算小，夹完仍可能有一截在视口外。
+      const renderHeight = record.autoHeight
+        ? measureRenderedHeight(record.root) ?? record.geometry.height
+        : record.geometry.height
+      const fitted = fitDialogGeometry({ ...record.geometry, height: renderHeight }, viewport)
+      const next: DialogGeometry = record.autoHeight
+        ? { ...fitted, height: record.geometry.height, autoHeight: true }
+        : fitted
       const changed =
         next.left !== record.geometry.left ||
         next.top !== record.geometry.top ||
@@ -982,6 +1070,32 @@ function resolveResizeTarget(doc: Document): DialogResizeTarget | null {
   return view === null || view === undefined ? null : (view as unknown as DialogResizeTarget)
 }
 
+/* ── 几何快照 / 测量 ────────────────────────────────────────── */
+
+/**
+ * 写进 layout store 的几何快照。
+ *
+ * auto 窗口额外记录 `autoHeight:true` 与本次**实测**高度：位置/宽度照常
+ * 记忆，高度标记保证下次打开继续自适应（不会被"上次偶然高度"钉死）。
+ * 实测不到（Node 替身/未渲染）就退回几何占位值；该字段在 auto 下不参与
+ * 下次布局，只是让持久化结构保持完整。
+ */
+function geometrySnapshotFor(record: DialogRecord): DialogGeometry {
+  if (!record.autoHeight) return record.geometry
+  return {
+    ...record.geometry,
+    height: measureRenderedHeight(record.root) ?? record.geometry.height,
+    autoHeight: true,
+  }
+}
+
+/** 当前渲染高度；Node/替身没有布局时返回 null（调用方退回几何值）。 */
+function measureRenderedHeight(root: HTMLElement): number | null {
+  if (typeof root.getBoundingClientRect !== 'function') return null
+  const rect = root.getBoundingClientRect()
+  return Number.isFinite(rect.height) && rect.height > 0 ? Math.round(rect.height) : null
+}
+
 /* ── 层 / 关闭 / 层级 ───────────────────────────────────────── */
 
 function ensureLayer(doc: Document, container: HTMLElement): HTMLElement {
@@ -1000,6 +1114,10 @@ function ensureLayer(doc: Document, container: HTMLElement): HTMLElement {
     // Esc 一律关最上层（不看焦点在不在输入框——用户按 Esc 就是"关窗"）
     const keyboard = event as KeyboardEvent
     if (keyboard.key !== 'Escape') return
+    // tooltip 打开时把 Esc 让给它：字段「?」说明就在对话框里，用户按 Esc 的
+    // 意图是收起说明，不是关掉整个窗口。tooltip 自己的 document 监听会在
+    // 本函数返回后关闭它。
+    if (hasVisibleTooltip()) return
     const topId = stack[stack.length - 1]
     if (topId === undefined) return
     const top = dialogs.get(topId)
@@ -1236,9 +1354,10 @@ function beginDrag(record: DialogRecord, event: Event): void {
 
   const onUp = (): void => {
     release()
-    // 拖动结束才写 store：每一帧都落盘既没必要，也会和布局订阅互相触发
+    // 拖动结束才写 store：每一帧都落盘既没必要，也会和布局订阅互相触发。
+    // 走 geometrySnapshot：auto 窗口不能把占位高度当成用户选定的固定高度。
     try {
-      record.layout.setDialogGeometry(record.options.id, record.geometry)
+      record.layout.setDialogGeometry(record.options.id, geometrySnapshotFor(record))
     } catch (error) {
       console.warn(t('bio-ui.dialog.7'), error)
     }

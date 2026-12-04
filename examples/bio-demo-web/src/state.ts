@@ -275,6 +275,24 @@ export function buildStateMembers(
  * @throws 未知工作区（`UnknownWorkspaceError`）、工作台文档无法派生时抛出；
  *         由 HTTP 层分别转成 400 / 500，消息原样透出（不做笼统包装）。
  */
+/**
+ * 给每个派生结点打上"是不是文档节点"的标记（见 `buildStateResponse` 里的说明）。
+ *
+ * 抽成独立函数是为了能直接单测：视口把结点画成可点方块，派生结点（`an:<n>`）
+ * 绝不能冒充 joint。`isJoint` 只影响**显示**，`nodes` 数组本身不裁剪——
+ * 变形 / 包围盒 / 拾取都按完整结点列表索引。
+ */
+export function annotateJointNodes(
+  nodes: readonly { readonly id: number; readonly coords: readonly [number, number, number] }[],
+  document: { readonly joints: readonly { readonly id: number }[] },
+): readonly { readonly id: number; readonly coords: readonly [number, number, number]; readonly isJoint: boolean }[] {
+  const jointIds = new Set<number>()
+  for (const joint of document.joints) jointIds.add(joint.id)
+  return nodes.map((node) =>
+    jointIds.has(node.id) ? { ...node, isJoint: true } : { ...node, isJoint: false },
+  )
+}
+
 export function buildStateResponse(
   workspaceId: string,
   context: StateContext = {},
@@ -406,6 +424,18 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
   }
   const analysis = derived.model
 
+  /**
+   * 哪些派生结点**同时是文档节点**（`joints[]`）。
+   *
+   * v7 的派生结点编号有两类：文档节点直接复用 joint id；构件细分 / 导荷折点走
+   * `an:<n>` 命名空间（从 `maxJointId + 1` 起）。视口把结点画成可点的方块，
+   * 若不区分，给一根构件设 `segments: 4` 就会在杆上多出 3 个"节点"——用户会
+   * 以为新建了 joint（实际文档里一个都没多）。所以下发时打显式标记，视口只把
+   * `isJoint: true` 的画成节点标记；派生结点仍留在 `nodes` 里（变形 / 拾取 /
+   * 包围盒需要完整列表，索引不能少）。
+   */
+  const nodes = annotateJointNodes(analysis.nodes, resolved.document)
+
   const members = buildStateMembers(analysis, derived.memberToElements)
 
   return {
@@ -418,7 +448,7 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
     },
     projectDocument: resolved.document,
     dofs: analysis.dofs,
-    nodes: analysis.nodes,
+    nodes,
     members,
     restraints: analysis.restraints,
     loadCases: (analysis.cases ?? []).map((item) => item.name),

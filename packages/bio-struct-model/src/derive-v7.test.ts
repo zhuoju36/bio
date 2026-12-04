@@ -655,7 +655,7 @@ test('v7 有 csys 的 joint → model.nodeAxes（node == joint id）', () => {
   assert.equal(derived.jointToAnalysisNodes.get(1)?.[0]?.nodeId, 1, '分析结点编号 == joint id')
 })
 
-test('v7 支座锚在非构件端点的 joint 上：显式失败，文案点名“结点 N 的支座”', () => {
+test('v7 支座锚在非构件端点的 joint 上：跳过并给警告，其余构件照常派生', () => {
   const base = axesV7Document([])
   const extraJointId = Math.max(...base.joints.map((joint) => joint.id)) + 1
   const extra: Joint = {
@@ -669,11 +669,15 @@ test('v7 支座锚在非构件端点的 joint 上：显式失败，文案点名�
     nextJointId: extraJointId + 1,
   }
   assert.ok(validateProjectDocumentV7(document).ok, '文档层允许支座挂在孤立 joint 上')
-  assert.throws(
-    () => deriveAnalysisModelV7(document),
-    new RegExp(
-      `v7-derivation-project-failed[\\s\\S]*结点 ${extraJointId} 的支座[\\s\\S]*不是任何构件的端点`,
-    ),
-    'v6 派生链只支持构件端点锚点，找不到时必须显式失败而不是静默丢约束',
+  const result = deriveAnalysisModelV7(document)
+  // 孤立结点不进分析 IR：这条支座没有自由度可约束 → 跳过，但**必须**留警告
+  // （跳过而不报 = 静默降级，契约禁止）。文档里的支座属性一个字都不丢。
+  assert.equal(
+    (result.model.restraints ?? []).some((restraint) => restraint.node === extraJointId),
+    false,
+    '孤立 joint 上的支座不产生 IR 约束',
   )
+  const warning = result.warnings.find((entry) => entry.code === 'anchor-not-on-member-endpoint')
+  assert.ok(warning !== undefined, '必须给出 anchor-not-on-member-endpoint 警告')
+  assert.match(warning.message, new RegExp(`结点 ${extraJointId} 的支座`))
 })

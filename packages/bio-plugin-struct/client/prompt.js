@@ -70,12 +70,12 @@ const STATE_STYLE = Object.freeze({
 })
 
 const OPTION_STYLE =
-  'height:22px;padding:0 8px;border:1px solid #33414e;border-radius:3px;' +
+  'height:22px;padding:0 8px;border:1px solid #33414e;border-radius:var(--bio-radius-md);' +
   'background:#16202b;color:#cfe0ee;font:11px ui-sans-serif,system-ui,sans-serif;' +
   'cursor:pointer;outline:none;flex:0 0 auto;'
 const OPTION_DANGER_STYLE = 'border-color:#5c3438;background:#241417;color:#ffb4b8;'
 const STEP_STYLE =
-  'flex:0 0 auto;padding:0 6px;border:1px solid #2f3d4b;border-radius:3px;' +
+  'flex:0 0 auto;padding:0 6px;border:1px solid #2f3d4b;border-radius:var(--bio-radius-md);' +
   'background:rgba(22,32,43,.9);color:#9fb0c0;font-variant-numeric:tabular-nums;'
 
 /**
@@ -198,7 +198,7 @@ export function createPromptBar(host) {
   host.style.whiteSpace = 'nowrap'
   host.style.pointerEvents = 'auto'
   host.style.userSelect = 'none'
-  host.style.borderRadius = '4px'
+  host.style.borderRadius = 'var(--bio-radius-md)'
   host.style.font = '11px/1.5 ui-sans-serif,system-ui,sans-serif'
 
   const clear = () => {

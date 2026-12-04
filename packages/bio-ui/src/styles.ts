@@ -396,7 +396,7 @@ export const SHELL_STYLES = `${themeCss()}
   min-width: 0;
   padding: 4px 7px;
   border: 1px solid var(--bio-line);
-  border-radius: 5px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-control-bg);
   color: var(--bio-text);
   font: inherit;
@@ -524,7 +524,7 @@ button.bio-tab:disabled {
   width: 22px;
   height: 22px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--bio-radius-sm);
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
@@ -694,7 +694,7 @@ button.bio-tab:disabled {
   max-width: 96px;
   padding: 0 2px;
   border: 1px solid var(--bio-line);
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-muted);
   font: inherit;
@@ -783,7 +783,7 @@ button.bio-tab:disabled {
   height: 19px;
   padding: 0 7px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--bio-radius-sm);
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
@@ -849,7 +849,7 @@ button.bio-tab:disabled {
 .bio-status-toggle {
   padding: 1px 6px;
   border: 1px solid var(--bio-line);
-  border-radius: 4px;
+  border-radius: var(--bio-radius-sm);
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
@@ -973,7 +973,7 @@ ${TOAST_STYLES}
 
 .bio-viewport-notice-item {
   padding: 4px 8px;
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-viewport-notice-bg);
   border: 1px solid var(--bio-viewport-notice-border);
   color: var(--bio-viewport-notice-text);
@@ -1093,7 +1093,7 @@ ${TOAST_STYLES}
   flex-direction: column;
   background: var(--bio-panel);
   border: 1px solid var(--bio-line);
-  border-radius: 10px;
+  border-radius: var(--bio-radius-lg);
   overflow: hidden;
   box-shadow: 0 24px 64px var(--bio-shadow-strong);
 }
@@ -1143,7 +1143,7 @@ ${TOAST_STYLES}
   width: 26px;
   height: 26px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
@@ -1206,7 +1206,7 @@ ${TOAST_STYLES}
   height: 28px;
   padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
@@ -1309,7 +1309,7 @@ ${TOAST_STYLES}
   height: var(--bio-control-sm);
   padding: 0 var(--bio-space-3);
   border: 1px solid var(--bio-accent-dim);
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
   background: var(--bio-accent);
   color: var(--bio-on-accent);
   font: inherit;
@@ -1670,7 +1670,7 @@ ${TOAST_STYLES}
   width: 100%;
   padding: 6px 8px;
   border: 1px solid var(--bio-line);
-  border-radius: 4px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-text);
   font: inherit;
@@ -1700,7 +1700,7 @@ ${TOAST_STYLES}
 .bio-root textarea {
   padding: 4px 6px;
   border: 1px solid var(--bio-line);
-  border-radius: 4px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-text);
   font: inherit;
@@ -1745,7 +1745,7 @@ ${TOAST_STYLES}
   height: 32px;
   padding: 0 14px;
   border: 1px solid var(--bio-line);
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
   background: transparent;
   color: var(--bio-text);
   font: inherit;
@@ -1859,7 +1859,7 @@ ${TOAST_STYLES}
 
 ::-webkit-scrollbar-thumb {
   background: var(--bio-line);
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -1882,7 +1882,7 @@ ${TOAST_STYLES}
 
 .bio-scroll-x::-webkit-scrollbar-thumb {
   background: var(--bio-line);
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
 }
 
 .bio-scroll-x::-webkit-scrollbar-thumb:hover {

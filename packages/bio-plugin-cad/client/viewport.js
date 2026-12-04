@@ -70,13 +70,13 @@ export const draftViewportPanel = {
 
     const hud = document.createElement('div')
     hud.style.cssText =
-      'position:absolute;right:12px;top:12px;padding:5px 9px;border-radius:4px;' +
+      'position:absolute;right:12px;top:12px;padding:5px 9px;border-radius:var(--bio-radius-md);' +
       'background:rgba(13,18,24,.82);border:1px solid #26313d;color:#7d8b9a;font-size:11px'
     area.append(hud)
 
     const status = document.createElement('div')
     status.style.cssText =
-      'position:absolute;left:12px;bottom:12px;padding:5px 9px;border-radius:4px;' +
+      'position:absolute;left:12px;bottom:12px;padding:5px 9px;border-radius:var(--bio-radius-md);' +
       'background:rgba(13,18,24,.82);border:1px solid #26313d;color:#7d8b9a;font-size:11px'
     area.append(status)
 

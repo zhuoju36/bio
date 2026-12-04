@@ -30,6 +30,10 @@ class StubStyle {
   getPropertyValue(name: string): string {
     return this.properties.get(name) ?? ''
   }
+
+  removeProperty(name: string): void {
+    this.properties.delete(name)
+  }
 }
 
 class StubClassList {

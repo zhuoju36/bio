@@ -177,7 +177,7 @@ export function openDeformationScaleDialog({ api, value, onConfirm } = /** @type
   input.min = '0'
   input.value = formatDeformationScale(value)
   input.style.cssText =
-    'width:130px;height:24px;padding:0 6px;border:1px solid #33414e;border-radius:3px;' +
+    'width:130px;height:24px;padding:0 6px;border:1px solid #33414e;border-radius:var(--bio-radius-md);' +
     'background:#16202b;color:#d8e2ec;font:12px ui-sans-serif,system-ui,sans-serif;'
   field.append(caption, input)
 
@@ -214,7 +214,7 @@ export function openDeformationScaleDialog({ api, value, onConfirm } = /** @type
   ok.type = 'button'
   ok.style.cssText =
     'border-color:#2f6b8a;background:#173244;color:#cfe9ff;height:26px;padding:0 12px;' +
-    'border:1px solid #33414e;border-radius:3px;cursor:pointer;'
+    'border:1px solid #33414e;border-radius:var(--bio-radius-md);cursor:pointer;'
   ok.addEventListener('click', confirm)
   input.addEventListener('keydown', (event) => {
     if (event?.key === 'Enter') confirm()
@@ -224,7 +224,7 @@ export function openDeformationScaleDialog({ api, value, onConfirm } = /** @type
   if (footer !== null && footer !== undefined && typeof footer.append === 'function') {
     footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;padding:8px 12px;'
     const cancelStyle =
-      'height:26px;padding:0 12px;border:1px solid #33414e;border-radius:3px;' +
+      'height:26px;padding:0 12px;border:1px solid #33414e;border-radius:var(--bio-radius-md);' +
       'background:#16202b;color:#cfe0ee;cursor:pointer;'
     cancel.style.cssText = cancelStyle
     footer.append(cancel, ok)

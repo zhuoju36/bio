@@ -73,13 +73,43 @@ export const DEFINITIONS_DIALOG_IDS = {
   surfaceSection: 'struct-workbench.definitions.surface-section',
 }
 
-/** 对话框尺寸（CSS px）：左列表 200 + 右表单，材料比截面窄一档。 */
-// 材料表单有 6 个字段 + 两张卡；wide 档默认 600 高会在首屏把「硬化模量 H」
-// 压到 sticky footer 下方。这里用同一档宽度、加高到 720，保证 1000px 视口下
-// 整张表单可见；矮视口仍由对话框 shell 的 max-height/滚动兜底。
-const MATERIAL_DIALOG_SIZE = { size: 'wide', height: 800 }
-// 截面窗口比材料高：参数行 + 形状预览 + 特性预览要同屏，预览区不遮参数行。
-const SECTION_DIALOG_SIZE = { size: 'xwide', height: 820 }
+/**
+ * 对话框尺寸档位（CSS px）。
+ *
+ * 只给宽度档位，**不写 height**：定义表单的字段数随材料/形状变化（矩形 2 行、
+ * H 型钢 6 行），写死高度要么短表单留下半屏空白、要么长表单把最后一行压到
+ * footer 下方。交给对话框壳的 auto 高度（min 160 / max 88vh、body 滚动、
+ * footer sticky）后，两种形态都由内容决定窗口高度。
+ *
+ * 宽度：材料表单单列，`wide`（720）；截面是"参数 + 特性预览"两栏，`xwide`（900）。
+ */
+const MATERIAL_DIALOG_SIZE = { size: 'wide' }
+const SECTION_DIALOG_SIZE = { size: 'xwide' }
+
+/**
+ * 定义类表单的列宽（CSS px）。
+ *
+ * 为什么在调用方写死、而不是交给浏览器按内容自适应：一行一个参数的表单，
+ * 标签列与控件列必须**跨行对齐**；用同一个 `labelWidth` 钉住标签列，控件
+ * 左边缘才会落在同一条竖线上（见 Field/FormRow 的 labelWidth 契约）。
+ * 数值列取该列可能出现的**包络宽度**（而不是让 30 与 2500 的输入框宽度
+ * 各按当前值变化），否则垂直扫读时右边缘会一格一格跳。
+ */
+const MATERIAL_LABEL_WIDTH = 104
+const SECTION_LABEL_WIDTH = 120
+/** 材料数值列（E GPa / ν / ρ kg/m³ / αT 1/K / fy MPa）：按最长值取包络。 */
+const MATERIAL_NUMBER_WIDTH = 88
+/**
+ * 截面尺寸列（界面单位 m，工程习惯填到 0.001 级；切到 mm 时最长约 5 位）。
+ * 5 位数字 + 小数点约 42px，加输入框左右内边距与边框取 72px。
+ */
+const SECTION_NUMBER_WIDTH = 72
+/** 名称/牌号类文本按常见命名给宽；下拉按最长选项给宽。 */
+const MATERIAL_NAME_WIDTH = 184
+const MATERIAL_KIND_WIDTH = 120
+const MATERIAL_NORM_WIDTH = 240
+const SECTION_NAME_WIDTH = 200
+const SECTION_SHAPE_WIDTH = 168
 
 /**
  * 截面定义窗口的**表单两栏**样式。
@@ -488,24 +518,31 @@ export function openMaterialDialog(api, options = {}) {
 
   /* ── 字段 ─────────────────────────────────────────────── */
 
-  const nameInput = kit.text({ className: 'defs-name', placeholder: '如 C30 / Q355' })
+  const nameInput = kit.text({
+    className: 'defs-name',
+    placeholder: '如 C30 / Q355',
+    width: MATERIAL_NAME_WIDTH,
+  })
   const kindSelect = kit.select({
     className: 'defs-kind',
     options: MATERIAL_KIND_OPTIONS,
     value: 'concrete',
+    width: MATERIAL_KIND_WIDTH,
   })
-  const eInput = kit.number({ className: 'defs-E' })
+  // 数值控件一律 `row:true` + 按内容宽（见上面的列宽常量）：不撑满整列，
+  // 单位后缀才会留在输入框右侧而不是换到下一行。
+  const eInput = kit.number({ className: 'defs-E', width: MATERIAL_NUMBER_WIDTH })
   eInput.native.step = '0.1'
-  const nuInput = kit.number({ className: 'defs-nu' })
+  const nuInput = kit.number({ className: 'defs-nu', width: MATERIAL_NUMBER_WIDTH })
   nuInput.native.step = '0.01'
-  const densityInput = kit.number({ className: 'defs-density' })
+  const densityInput = kit.number({ className: 'defs-density', width: MATERIAL_NUMBER_WIDTH })
   densityInput.native.step = '1'
-  const alphaInput = kit.number({ className: 'defs-alphaT' })
+  const alphaInput = kit.number({ className: 'defs-alphaT', width: MATERIAL_NUMBER_WIDTH })
   alphaInput.native.step = 'any'
   // J2 本构参数（P5.2b）：文档层 Pa，界面按 MPa 输入 / 显示。
-  const fyInput = kit.number({ className: 'defs-fy' })
+  const fyInput = kit.number({ className: 'defs-fy', width: MATERIAL_NUMBER_WIDTH })
   fyInput.native.step = '1'
-  const hardeningInput = kit.number({ className: 'defs-hardening' })
+  const hardeningInput = kit.number({ className: 'defs-hardening', width: MATERIAL_NUMBER_WIDTH })
   hardeningInput.native.step = '1'
 
   const fields = new Map([
@@ -526,13 +563,18 @@ export function openMaterialDialog(api, options = {}) {
     options: [{ value: '', label: '未指定（装规范插件后可填）' }],
     value: '',
     disabled: true,
+    width: MATERIAL_NORM_WIDTH,
   })
-  const normRow = kit.field({ label: '牌号', control: normSelect, row: true })
-  const normNote = kit.note(
-    'defs-norm-note',
-    '当前 profile 未装配规范插件：牌号只做标注，不影响求解。',
-    'muted',
-  )
+  // 为什么把"为什么灰显"从卡片下方的常显说明迁进 `help`：卡片标题已经写了
+  // 「只做标注，不影响求解」，再常显一句话只是重复；但"当前 profile 没装规范
+  // 插件"是用户想了解才展开的补充，放在「?」里既不占参数行，也仍可键盘到达。
+  const normRow = kit.field({
+    label: '牌号',
+    control: normSelect,
+    row: true,
+    labelWidth: MATERIAL_LABEL_WIDTH,
+    help: '当前 profile 未装配规范插件：牌号只做标注，不影响求解。',
+  })
 
   const usageText = kit.note('defs-usage', '')
 
@@ -550,10 +592,10 @@ export function openMaterialDialog(api, options = {}) {
   // 分组用 Card 原语：标题/边框/内边距统一由卡片提供，不再手写分隔线。
   const physicalCard = kit.card({ title: '物理属性（驱动分析）', className: 'defs-group' })
   physicalCard.body.append(
-    kit.field({ label: '弹性模量 E', control: eInput, unit: 'GPa', row: true }).element,
-    kit.field({ label: '泊松比 ν', control: nuInput, unit: '—', row: true }).element,
-    kit.field({ label: '密度 ρ', control: densityInput, unit: 'kg/m³', row: true }).element,
-    kit.field({ label: '线膨胀系数 αT', control: alphaInput, unit: '1/K', row: true }).element,
+    kit.field({ label: '弹性模量 E', control: eInput, unit: 'GPa', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: '泊松比 ν', control: nuInput, unit: '—', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: '密度 ρ', control: densityInput, unit: 'kg/m³', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: '线膨胀系数 αT', control: alphaInput, unit: '1/K', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
   )
   // 材料非线性（J2 实体，P5.2b）：可选参数。填了 fy 才能做材料非线性分析；
   // 只做弹性分析可以不填，所以不放在"必填物理属性"卡片里。
@@ -567,19 +609,28 @@ export function openMaterialDialog(api, options = {}) {
     className: 'defs-group',
   })
   nonlinearCard.body.append(
-    kit.field({ label: '屈服强度 fy', control: fyInput, unit: 'MPa', row: true }).element,
-    kit.field({ label: '硬化模量 H', control: hardeningInput, unit: 'MPa（缺省 0 = 理想塑性）', row: true }).element,
+    kit.field({ label: '屈服强度 fy', control: fyInput, unit: 'MPa', row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    // 「缺省 0 = 理想塑性」是补充说明（不是必须常显的取值约束）：收进「?」
+    // 后单位后缀只剩 MPa，参数行不会被括号里的长解释撑宽/换行。
+    kit.field({
+      label: '硬化模量 H',
+      control: hardeningInput,
+      unit: 'MPa',
+      help: '缺省 0 = 理想塑性：不设硬化段，屈服后应力不再提高。',
+      row: true,
+      labelWidth: MATERIAL_LABEL_WIDTH,
+    }).element,
     fyNote,
   )
   const normCard = kit.card({
     title: '规范身份（只做标注，不影响求解）',
     className: 'defs-group',
   })
-  normCard.body.append(normRow.element, normNote)
+  normCard.body.append(normRow.element)
 
   frame.formPane.append(
-    kit.field({ label: '名称', control: nameInput, row: true }).element,
-    kit.field({ label: '种类', control: kindSelect, row: true }).element,
+    kit.field({ label: '名称', control: nameInput, row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
+    kit.field({ label: '种类', control: kindSelect, row: true, labelWidth: MATERIAL_LABEL_WIDTH }).element,
     physicalCard.element,
     nonlinearCard.element,
     fieldsError,
@@ -1066,8 +1117,15 @@ export function openSectionDialog(api, options = {}) {
 
   /* ── 字段 ─────────────────────────────────────────────── */
 
-  const nameInput = kit.text({ className: 'defs-name', placeholder: '如 400×400 / HW300×300 / 面 200' })
-  const shapeControl = kit.select({ className: 'defs-shape' })
+  const nameInput = kit.text({
+    className: 'defs-name',
+    // 占位示例必须与**当前类别**一致：面截面没有 400×400 / HW300×300 这种尺寸，
+    // 之前两种窗口共用同一句占位，面截面用户看到的是框架示例（误导）。
+    // 面截面填厚度后会自动生成名字（`面 <t>`），这里只给一个短示例。
+    placeholder: surfaceMode ? '如 板 120' : '如 400×400 / HW300×300',
+    width: SECTION_NAME_WIDTH,
+  })
+  const shapeControl = kit.select({ className: 'defs-shape', width: SECTION_SHAPE_WIDTH })
   const shapeSelect = shapeControl.element
   const materialNote = kit.note(
     'defs-material',
@@ -1080,14 +1138,21 @@ export function openSectionDialog(api, options = {}) {
   // 面截面的**唯一**可编辑参数：厚度（界面 mm、草稿/文档 m）。单独一块而不是
   // 复用形状参数行——形状参数表里没有 thickness，硬塞进去会让"参数行完全由
   // SectionShapeSpec.params 生成"这条不变量失效。
-  const surfaceThicknessInput = kit.number({ className: 'defs-surface-thickness' })
+  const surfaceThicknessInput = kit.number({
+    className: 'defs-surface-thickness',
+    width: SECTION_NUMBER_WIDTH,
+  })
   surfaceThicknessInput.native.step = 'any'
+  // 「壳只用厚度」的解释（膜刚度/弯曲刚度公式、材料在哪选）属于"想了解再
+  // 展开"的补充；常显的是单位 mm 与校验错误。原文案整段 40+ 字，常显会把
+  // 参数行撑成三行高。
   const surfaceThicknessField = kit.field({
     label: '厚度 t',
     control: surfaceThicknessInput,
     unit: 'mm',
-    hint: '壳只用厚度：膜刚度 E·t、弯曲刚度 E·t³/(12(1−ν²))。材料在构件上选，不在截面里。',
+    help: '壳只用厚度：膜刚度 E·t、弯曲刚度 E·t³/(12(1−ν²))。材料在构件上选，不在截面里。',
     row: true,
+    labelWidth: SECTION_LABEL_WIDTH,
   }).element
   const surfaceThicknessCard = kit.card({
     title: '厚度（面截面只用厚度，mm 输入）',
@@ -1125,8 +1190,18 @@ export function openSectionDialog(api, options = {}) {
   const importArea = kit.element('div', 'defs-import-area')
   const usageText = kit.note('defs-usage', '')
 
-  const nameField = kit.field({ label: '名称', control: nameInput, row: true })
-  const shapeField = kit.field({ label: '形状', control: shapeControl, row: true })
+  const nameField = kit.field({
+    label: '名称',
+    control: nameInput,
+    row: true,
+    labelWidth: SECTION_LABEL_WIDTH,
+  })
+  const shapeField = kit.field({
+    label: '形状',
+    control: shapeControl,
+    row: true,
+    labelWidth: SECTION_LABEL_WIDTH,
+  })
   const paramsCard = kit.card({
     title: '参数（由 SectionShapeSpec.params 自动生成）',
     className: 'defs-group',
@@ -1537,6 +1612,7 @@ export function openSectionDialog(api, options = {}) {
       const input = kit.number({
         className: `defs-param defs-param-${row.key}`,
         value: row.value,
+        width: SECTION_NUMBER_WIDTH,
       })
       input.native.step = 'any'
       input.native.dataset['param'] = row.key
@@ -1552,8 +1628,12 @@ export function openSectionDialog(api, options = {}) {
           label,
           control: input,
           unit: row.unit,
-          hint: row.description,
+          // 参数的几何解释（"h 方向"、"含上下翼缘"…）是补充说明；必须常显的
+          // 只有单位与校验错误，因此从 hint 迁到 help，参数列表才不会每行
+          // 都多出一行同样长度的灰字。
+          help: row.description,
           row: true,
+          labelWidth: SECTION_LABEL_WIDTH,
         }).element,
       )
     }

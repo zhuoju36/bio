@@ -1142,11 +1142,12 @@ export function toV6View(
     if (anchor === undefined) {
       emit({
         code: 'view-support-anchor-missing',
-        severity: 'error',
+        severity: 'warning',
         message:
           `结点 ${jointId} 的支座在 v6 视图里找不到构件端点锚：v6 的支座只能锚在构件端点上；` +
-          '已丢弃该支座（不造假锚点）。派生仍按 v7 的结点属性使用它，' +
-          '但打开校验会少掉这条支座的力学规则。请给该结点接一根构件，或直接在 v7 里工作。',
+          '视图已丢弃该支座（不造假锚点）。v7 派生会把这条支座**跳过并给出警告**：' +
+          '该结点不属于任何构件（孤立 / 只被内部连接点引用），没有自由度可约束；' +
+          '给该结点接一根构件后支座自动生效，文档里的支座没有被删除。',
         subject: jointId,
       })
       continue
@@ -1220,11 +1221,12 @@ export function toV6View(
       if (anchor === undefined) {
         emit({
           code: 'view-load-anchor-missing',
-          severity: 'error',
+          severity: 'warning',
           message:
             `荷载样式 ${formatScalar(pattern.id)} 的 loads[${index}]（${formatScalar(kind)}）锚定的 joint ` +
             `${formatScalar(joint)} 不是任何构件的端点：v6 的结点荷载只能锚在构件端点上；` +
-            '已丢弃该条（不造假锚点）。',
+            '视图已丢弃该条（不造假锚点）。v7 派生会跳过它并给出警告——' +
+            '给该结点接一根构件后这条荷载自动生效，文档里的荷载行没有被删除。',
           ...(typeof pattern.id === 'number' ? { subject: pattern.id } : {}),
         })
         continue

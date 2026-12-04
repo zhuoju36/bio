@@ -42,8 +42,24 @@ export const GROUP_DIALOG_IDS = Object.freeze({
   color: 'struct.group.color',
 })
 
-/** 对话框缺省尺寸（CSS px）：单字段表单不需要两栏。 */
+/** 对话框缺省尺寸（档位）：单字段表单不需要两栏。 */
 const DIALOG_SIZE = 'compact'
+/**
+ * 带色板的对话框（新建 / 颜色）用标准档：8 个 26px 色块 + 标签列在 compact
+ * 的 400px 里会挤到第二行（「灰」单独掉下去），标准档刚好一行放完。
+ */
+const DIALOG_SIZE_WITH_PALETTE = 'standard'
+
+/**
+ * 行内表单的标签列宽 / 控件宽。
+ *
+ * 编组对话框只有「名称」「编组」「显示颜色」几个短标签，统一 96px 标签列；
+ * 名称与下拉按内容给宽（不撑满整列），色板一行放得下 8 个色块。
+ */
+const GROUP_LABEL_WIDTH = 96
+const GROUP_NAME_WIDTH = 240
+const GROUP_TARGET_WIDTH = 260
+const GROUP_HEX_WIDTH = 110
 
 /**
  * 编组预设色板（P7.3）。
@@ -90,14 +106,14 @@ export { GROUP_COLOR_PATTERN, normalizeGroupColorInput }
 const GROUP_COLOR_STYLES = `
 .group-dialog-color { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
 .group-dialog-color-swatch {
-  width: 26px; height: 22px; padding: 0; border: 1px solid var(--bio-line); border-radius: 3px;
+  width: 26px; height: 22px; padding: 0; border: 1px solid var(--bio-line); border-radius: var(--bio-radius-sm);
   background: var(--bio-group-swatch, transparent); cursor: pointer;
 }
 .group-dialog-color-swatch.is-selected { outline: 2px solid var(--bio-accent-border); outline-offset: 1px; }
 .group-dialog-color-row { display: flex; align-items: center; gap: 6px; }
 .group-dialog-color-hex { width: 110px; }
 .group-dialog-color-current {
-  width: 22px; height: 22px; border: 1px solid var(--bio-line); border-radius: 3px;
+  width: 22px; height: 22px; border: 1px solid var(--bio-line); border-radius: var(--bio-radius-sm);
   background: var(--bio-group-swatch, transparent);
 }
 `
@@ -113,6 +129,22 @@ function ensureGroupColorStyles(api, doc) {
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 焦点落到正文第一个输入 / 下拉，而不是标签后的「?」按钮。
+ *
+ * 原因与 assign-dialogs 的同名函数一致：help 按钮在 tab 顺序里排在控件前面，
+ * 平台 `focusInitial()` 会选中它；此时 Esc 被 tooltip 拦下，对话框不关，
+ * 反而触发全局"清空选择"。颜色模式没有名称 / 下拉字段，必须靠这个兜底。
+ */
+function focusFirstControl(root) {
+  // 单测的 DOM 替身只有 append/remove 等最小面，不实现 querySelector；
+  // 这里静默跳过——真实浏览器一定有，测试不需要焦点。
+  if (root === null || root === undefined || typeof root.querySelector !== 'function') return
+  const control = root.querySelector('input:not([type="hidden"]), select, textarea')
+  if (control === null || typeof control.focus !== 'function') return
+  control.focus({ preventScroll: true })
 }
 
 /** 加 class（多 token 拆分；元素可能是原语 wrapper，className 是字符串）。 */
@@ -178,7 +210,10 @@ async function openGroupDialog(api, options) {
     handle = openWorkbenchDialog(api, {
       id: GROUP_DIALOG_IDS[options.mode],
       title: options.title,
-      size: DIALOG_SIZE,
+      size:
+        options.mode === 'create' || options.mode === 'color'
+          ? DIALOG_SIZE_WITH_PALETTE
+          : DIALOG_SIZE,
       // 关闭时把等待方放行（返回 undefined = 取消），调用方不会永远挂着。
       onClose: () => {
         if (settled) return
@@ -203,8 +238,11 @@ async function openGroupDialog(api, options) {
     void submit()
   })
 
-  const lead = kit.element('p', 'group-dialog-lead', options.lead ?? '')
-  root.append(lead)
+  // 说明行只在有文案时创建：颜色对话框的说明已迁进「?」，空 <p> 仍会带
+  // 浏览器默认外边距，白白在表单上方留下一段空隙。
+  if (typeof options.lead === 'string' && options.lead !== '') {
+    root.append(kit.element('p', 'group-dialog-lead', options.lead))
+  }
 
   let nameInput = null
   let selectInput = null
@@ -213,6 +251,7 @@ async function openGroupDialog(api, options) {
       value: options.initialName ?? '',
       className: 'group-dialog-name',
       placeholder: t('workbench.group.name-placeholder'),
+      width: GROUP_NAME_WIDTH,
       onInput: () => {
         field.setError('')
       },
@@ -222,6 +261,8 @@ async function openGroupDialog(api, options) {
       label: t('workbench.group.name'),
       control: nameInput,
       className: 'group-dialog-name-field',
+      row: true,
+      labelWidth: GROUP_LABEL_WIDTH,
     })
     nameInput.native.value = options.initialName ?? ''
     root.append(field.element)
@@ -236,12 +277,15 @@ async function openGroupDialog(api, options) {
       options: selectOptions,
       value: selectOptions[0]?.value,
       className: 'group-dialog-select',
+      width: GROUP_TARGET_WIDTH,
     })
     selectInput.native.dataset.field = 'group-target'
     const field = kit.field({
       label: t('workbench.group.target'),
       control: selectInput,
       className: 'group-dialog-target-field',
+      row: true,
+      labelWidth: GROUP_LABEL_WIDTH,
     })
     root.append(field.element)
   }
@@ -257,8 +301,10 @@ async function openGroupDialog(api, options) {
   const initialColor = normalizeGroupColorInput(options.initialColor)
   let color = initialColor
   if (options.mode === 'create' || options.mode === 'color') {
-    const colorField = kit.element('div', 'group-dialog-color-field')
-    colorField.append(kit.element('span', 'bio-form-label', t('workbench.group.color')))
+    // 色板与自定义 hex 放在同一个 FormRow 控件槽里：标签列与名称 / 编组行
+    // 对齐；「颜色只影响显示」是解释性长文（颜色对话框原来作为 lead 常显），
+    // 收进标签后的「?」后，正文只剩色块本身。
+    const colorControl = kit.element('div', 'group-dialog-color-control')
     const swatchRow = kit.element('div', 'group-dialog-color')
     const current = kit.element('span', 'group-dialog-color-current')
     current.style.setProperty('--bio-group-swatch', color === '' ? 'transparent' : color)
@@ -292,6 +338,7 @@ async function openGroupDialog(api, options) {
       value: initialColor,
       className: 'group-dialog-color-hex',
       placeholder: t('workbench.group.color-hex-placeholder'),
+      width: GROUP_HEX_WIDTH,
       onInput: () => {
         const text = colorInput.native.value.trim()
         if (text === '') {
@@ -322,8 +369,16 @@ async function openGroupDialog(api, options) {
       },
     })
     customRow.append(current, colorInput.element, clear.element)
-    colorField.append(swatchRow, customRow)
-    root.append(colorField)
+    colorControl.append(swatchRow, customRow)
+    const colorField = kit.field({
+      label: t('workbench.group.color'),
+      control: { element: colorControl },
+      className: 'group-dialog-color-field',
+      row: true,
+      labelWidth: GROUP_LABEL_WIDTH,
+      help: t('workbench.group.color-lead'),
+    })
+    root.append(colorField.element)
     refreshColor()
   }
 
@@ -479,6 +534,9 @@ async function openGroupDialog(api, options) {
   selectInput?.focus?.()
   nameInput?.focus?.()
   nameInput?.native?.select?.()
+  // 颜色 / 删除模式没有名称与目标下拉：兜底聚焦第一个真实控件，别把焦点
+  // 留在「?」上（见 focusFirstControl 的说明）。
+  if (nameInput === null && selectInput === null) focusFirstControl(root)
 
   return done
 }
@@ -633,7 +691,9 @@ export function openGroupColorDialog(api, options = {}) {
     source: options.source,
     group,
     initialColor: options.color ?? '',
-    lead: t('workbench.group.color-lead'),
+    // 颜色只影响显示的解释已挂到「显示颜色」标签的「?」上（见 openGroupDialog），
+    // 不再作为正文说明行重复一遍。
+    lead: '',
     onSaved: options.onSaved,
   })
 }

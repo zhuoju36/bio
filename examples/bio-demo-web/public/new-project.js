@@ -611,7 +611,7 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
     'div',
     undefined,
     'flex:1 1 auto;min-height:180px;max-height:260px;overflow:auto;border:1px solid #2a3644;' +
-      'border-radius:4px;background:#0f151c;padding:4px;margin:0 0 8px',
+      'border-radius:var(--bio-radius-md);background:#0f151c;padding:4px;margin:0 0 8px',
   )
   list.className = 'bio-file-new-dirs'
 

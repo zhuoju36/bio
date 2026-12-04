@@ -60,7 +60,7 @@
 
       ::-webkit-scrollbar-thumb {
         background: var(--bio-line);
-        border-radius: 3px;
+        border-radius: var(--bio-radius-sm);
       }
 
       .bio-ui-kit-shell {
@@ -137,6 +137,7 @@
         padding: 14px 0 4px;
       }
 
+      /* 胶囊例外：导航标签是胶囊形，保留 999px。 */
       .bio-ui-kit-nav-link {
         padding: 3px 10px;
         border: 1px solid var(--bio-line);

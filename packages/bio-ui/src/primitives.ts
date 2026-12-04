@@ -33,7 +33,8 @@ import type { CommandDock } from './command-dock.ts'
 import type { EmptyState } from './empty-state.ts'
 import type { createMenu } from './menu.ts'
 import type { createPopover } from './popover.ts'
-import type { attachTooltip } from './tooltip.ts'
+import { attachTooltip } from './tooltip.ts'
+import type { TooltipHandle } from './tooltip.ts'
 import type { PropertyInspector } from './property-inspector.ts'
 import type { Table } from './table.ts'
 import type { Tree } from './tree.ts'
@@ -233,6 +234,87 @@ let idSequence = 0
 function nextId(prefix: string): string {
   idSequence += 1
   return `${prefix}-${idSequence}`
+}
+
+/**
+ * 有限正数才当作像素宽度；`0` / `NaN` / 负数视为"不设置"。
+ *
+ * 宽度来自调用方配置（对话框迁移时的字符数估算），坏值不应该写出
+ * `width: NaNpx` 这种让整列布局失效的样式；退回"不设置"最安全。
+ */
+function positivePx(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
+  return Math.round(value)
+}
+
+/**
+ * 「?」说明按钮 + tooltip 的共享实现（`Field` 与 `FormRow` 共用）。
+ *
+ * 为什么要抽出来：行内字段是 `Field`、设置页与定义类对话框的 `row:true`
+ * 行是 `FormRow`，两者都需要"标签后一个可聚焦问号 + hover/聚焦 tooltip +
+ * `aria-describedby` + Esc 关闭"。各写一份的话，无障碍行为迟早漂移；这里
+ * 把按钮、tooltip 生命周期和点击开合集中在一处。
+ *
+ * 按钮常驻 DOM 并靠 `hidden` 收起：help 文案在 `update()` 里增删时不需要
+ * 重建节点，标签行的顺序与焦点也不会跳。
+ */
+interface HelpControl {
+  readonly button: HTMLButtonElement
+  readonly tooltip: TooltipHandle | null
+  setText(text: string | null): void
+  destroy(): void
+}
+
+function createHelpControl(doc: Document, className: string): HelpControl {
+  const button = makeElement(doc, 'button', className)
+  button.type = 'button'
+  button.textContent = '?'
+  button.setAttribute('aria-label', t('bio-ui.field.help'))
+  button.hidden = true
+
+  let tooltip: TooltipHandle | null = null
+
+  const handleClick = (): void => {
+    if (tooltip === null) return
+    // 点击同时服务触屏（没有 hover）与键盘 Space/Enter：第一次打开、
+    // 再点关闭。hover/聚焦仍走 attachTooltip 自己的延迟显示。
+    if (tooltip.visible) tooltip.hide()
+    else tooltip.show()
+  }
+  button.addEventListener('click', handleClick)
+
+  return {
+    button,
+    get tooltip(): TooltipHandle | null {
+      return tooltip
+    },
+    setText(text: string | null): void {
+      if (text === null || text === '') {
+        if (tooltip !== null) {
+          tooltip.destroy()
+          tooltip = null
+        }
+        button.hidden = true
+        return
+      }
+      button.hidden = false
+      if (tooltip === null) {
+        tooltip = attachTooltip(button, { doc, label: text, placement: 'top' })
+      } else {
+        // TooltipHandle 的文案在创建时固定；更新时直接改它的元素文本，
+        // 不重建（重建会丢掉正在显示的浮层与 aria-describedby 关联）。
+        tooltip.element.textContent = text
+      }
+    },
+    destroy(): void {
+      if (tooltip !== null) {
+        tooltip.destroy()
+        tooltip = null
+      }
+      button.removeEventListener('click', handleClick)
+      button.remove()
+    },
+  }
 }
 
 /* ── Button / IconButton ──────────────────────────────────── */
@@ -527,7 +609,17 @@ export function IconButton(
 
 /* ── Field ────────────────────────────────────────────────── */
 
-/** {@link Field} 的创建参数：纵向布局（label 置顶、hint/error 在下）。 */
+/**
+ * `Field` 的布局。
+ *
+ * `stack`（缺省）是 label 置顶、hint/error 在下的纵向表单；`inline` 用于
+ * "定义 / 设置 / 指定"类对话框的一行参数：标签、控件、（NumberInput 自带的）
+ * 单位后缀排在同一行并垂直居中。其它表单继续用 `stack`，不要为了"看起来
+ * 紧凑"把设置页也改成行内——设置项的长说明需要整行宽度。
+ */
+export type FieldLayout = 'stack' | 'inline'
+
+/** {@link Field} 的创建参数。 */
 export interface FieldProps {
   readonly label: string
   readonly hint?: string
@@ -545,10 +637,40 @@ export interface FieldProps {
    * label[for] 关联，只是同一行的展示元素。
    */
   readonly labelExtra?: HTMLElement | readonly HTMLElement[] | null
+  /** 布局；缺省 `stack`。见 {@link FieldLayout}。 */
+  readonly layout?: FieldLayout
+  /**
+   * 字段说明，渲染为标签后的「?」按钮。
+   *
+   * 为什么不是把所有说明都塞进 hint：定义类对话框一行一个参数，常驻 hint
+   * 会把行高撑成两倍，用户扫一眼看不到几行；但"必须常显"的约束（单位、
+   * 取值范围、校验失败原因）不能藏进 tooltip，所以两者分工：`help` 放
+   * "想了解再展开"的解释，`hint`/`error` 放必须一直看得见的说明与校验。
+   *
+   * 无障碍：按钮可聚焦、可点击（触屏），hover/键盘聚焦显示 tooltip，
+   * Esc 关闭，tooltip 与按钮通过 `aria-describedby` 关联；它永远不是唯一
+   * 操作入口。
+   */
+  readonly help?: string
+  /**
+   * 行内布局的标签列宽（px）。
+   *
+   * 同一列传同一个值，标签左对齐、控件左边缘才对得齐；不传时按各自标签
+   * 内容宽度，短标签的长控件会形成锯齿。
+   */
+  readonly labelWidth?: number
+  /**
+   * 控件列宽（px）。
+   *
+   * 缺省行为不变：纵向时控件撑满所在列；行内时控件按内容宽。**行内布局
+   * 必须按预期内容给宽**（如 5 位数字约 56px），不要默认填满整列；同一列
+   * 取所需宽度的包络值，列与列之间才会对齐。
+   */
+  readonly width?: number
   readonly className?: string
 }
 
-/** {@link Field.update} 的参数；`hint`/`error` 传 `null` 清除。 */
+/** {@link Field.update} 的参数；`hint`/`error`/`help` 传 `null` 清除。 */
 export interface FieldUpdate {
   readonly label?: string | undefined
   readonly hint?: string | null | undefined
@@ -558,6 +680,10 @@ export interface FieldUpdate {
   readonly control?: HTMLElement | null | undefined
   readonly children?: readonly HTMLElement[] | undefined
   readonly labelExtra?: HTMLElement | readonly HTMLElement[] | null | undefined
+  readonly layout?: FieldLayout | undefined
+  readonly help?: string | null | undefined
+  readonly labelWidth?: number | null | undefined
+  readonly width?: number | null | undefined
   readonly className?: string | undefined
 }
 
@@ -565,6 +691,10 @@ export interface FieldHandle extends PrimitiveHandle {
   update(props: FieldUpdate): void
   /** 当前关联的控件（label/aria-describedby 已同步）；只读用途。 */
   readonly controlSlot: HTMLElement
+  /** 当前「?」按钮；没有 `help` 时为 `null`。 */
+  readonly helpButton: HTMLButtonElement | null
+  /** 当前 help 的 tooltip 句柄；没有 `help` 时为 `null`（测试/迁移可直接 show）。 */
+  readonly helpTooltip: TooltipHandle | null
 }
 
 interface FieldState {
@@ -575,11 +705,15 @@ interface FieldState {
   htmlFor: string
   controls: readonly HTMLElement[]
   labelExtras: readonly HTMLElement[]
+  layout: FieldLayout
+  help: string | null
+  labelWidth: number | null
+  width: number | null
   className: string
 }
 
 /**
- * 表单字段容器（纵向）。
+ * 表单字段容器。
  *
  * 无障碍关联是这一层的核心职责，而不是"包一层 div"：
  *
@@ -587,6 +721,13 @@ interface FieldState {
  *  - hint/error 各有稳定 id，可见时写入控件的 `aria-describedby`；
  *  - 控件被 `update()` 换掉时，旧控件的 `aria-describedby` 会被清掉，
  *    不留悬挂引用。
+ *
+ * 行内布局为什么用 flat DOM + CSS flex-wrap 而不是加一层 row 容器：
+ * 业务侧（workbench 的 load-editor 等）已有 `.bio-form-field > .bio-ui-field-control`
+ * 这类**直接子元素**选择器，插一层 wrapper 会静默失效；用 `flex-wrap` 让
+ * hint/error `flex-basis: 100%` 换行，既保持直接子元素结构，又能做到
+ * "标签 | 控件 | 单位后缀同一行"。这里的单位后缀由 NumberInput 自己的
+ * `.bio-ui-number-unit` 渲染在控件格内，仍然与标签同一行。
  */
 export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandle {
   const runtime = createRuntime(options)
@@ -600,6 +741,10 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
     htmlFor: props.htmlFor ?? '',
     controls: toNodeList([...(props.control != null ? [props.control] : []), ...(props.children ?? [])]),
     labelExtras: toNodeList(props.labelExtra),
+    layout: props.layout === 'inline' ? 'inline' : 'stack',
+    help: props.help !== undefined && props.help !== '' ? props.help : null,
+    labelWidth: positivePx(props.labelWidth),
+    width: positivePx(props.width),
     className: props.className ?? '',
   }
 
@@ -610,12 +755,6 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
   const requiredMark = makeElement(doc, 'span', 'bio-ui-field-required')
   requiredMark.setAttribute('aria-hidden', 'true')
   requiredMark.textContent = '*'
-  labelElement.append(labelText, requiredMark)
-
-  const renderLabelExtras = (): void => {
-    for (const extra of state.labelExtras) labelElement.append(extra)
-  }
-  renderLabelExtras()
 
   const controlSlot = makeElement(doc, 'div', 'bio-ui-field-control')
   const hintElement = makeElement(doc, 'p', 'bio-ui-field-hint')
@@ -627,6 +766,41 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
   errorIcon.textContent = '⚠'
   const errorText = makeElement(doc, 'span', 'bio-ui-field-error-text')
   errorElement.append(errorIcon, errorText)
+
+  const help = createHelpControl(doc, 'bio-ui-field-help')
+
+  /**
+   * 重新按固定顺序排标签行：文字 → 必填星号 → 调用方的 chip → 「?」。
+   *
+   * 用 append 重排而不是清空重建：labelText/requiredMark/help.button 都可能在
+   * update 中保留身份（焦点、tooltip 监听不丢），只是顺序需要跟着 labelExtra
+   * 的替换重新收敛。
+   */
+  const renderLabel = (): void => {
+    labelElement.append(labelText, requiredMark)
+    for (const extra of state.labelExtras) labelElement.append(extra)
+    labelElement.append(help.button)
+  }
+
+  const syncHelp = (): void => {
+    help.setText(state.help)
+  }
+
+  const syncLayout = (): void => {
+    element.classList.toggle('bio-ui-field--inline', state.layout === 'inline')
+  }
+
+  const setPxProperty = (property: string, value: number | null): void => {
+    // 动态尺寸走 style.setProperty（不写内联颜色），与 §11.4 的约定一致；
+    // CSS 侧只读 --bio-field-* 变量，组件不各自拼 width 规则。
+    if (value === null) element.style.removeProperty(property)
+    else element.style.setProperty(property, `${value}px`)
+  }
+
+  const syncSizing = (): void => {
+    setPxProperty('--bio-field-label-width', state.labelWidth)
+    setPxProperty('--bio-field-width', state.width)
+  }
 
   element.append(labelElement, controlSlot, hintElement, errorElement)
   addExtraClasses(element, state.className)
@@ -681,8 +855,12 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
     for (const control of state.controls) controlSlot.append(control)
   }
 
+  renderLabel()
   renderControls()
   syncMessages()
+  syncHelp()
+  syncLayout()
+  syncSizing()
   syncAssociation()
 
   let destroyed = false
@@ -690,6 +868,12 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
   return {
     element,
     controlSlot,
+    get helpButton(): HTMLButtonElement | null {
+      return state.help === null ? null : help.button
+    },
+    get helpTooltip(): TooltipHandle | null {
+      return state.help === null ? null : help.tooltip
+    },
     update(patch: FieldUpdate): void {
       if (patch.label !== undefined) {
         state.label = patch.label
@@ -699,6 +883,12 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
       if (patch.error !== undefined) state.error = patch.error
       if (patch.required !== undefined) state.required = patch.required
       if (patch.htmlFor !== undefined) state.htmlFor = patch.htmlFor
+      if (patch.layout !== undefined) state.layout = patch.layout
+      if (patch.help !== undefined) {
+        state.help = patch.help === null || patch.help === '' ? null : patch.help
+      }
+      if (patch.labelWidth !== undefined) state.labelWidth = positivePx(patch.labelWidth)
+      if (patch.width !== undefined) state.width = positivePx(patch.width)
       if (patch.className !== undefined) {
         state.className = setExtraClasses(element, state.className, patch.className)
       }
@@ -714,14 +904,19 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
       if (patch.labelExtra !== undefined) {
         for (const extra of state.labelExtras) extra.remove()
         state.labelExtras = toNodeList(patch.labelExtra)
-        renderLabelExtras()
       }
       syncMessages()
+      // help 变化可能增删「?」按钮：重排标签行保证它始终紧跟最后一项。
+      syncHelp()
+      renderLabel()
+      syncLayout()
+      syncSizing()
       syncAssociation()
     },
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      help.destroy()
       for (const control of described) control.removeAttribute('aria-describedby')
       element.remove()
       runtime.disposeStyles?.()
@@ -746,6 +941,13 @@ export interface TextInputProps {
   readonly readOnly?: boolean
   /** 仅 `password` 生效：右侧显示"显示/隐藏"切换。 */
   readonly reveal?: boolean
+  /**
+   * 显式宽度（px）。缺省保持 `width:100%`（撑满所在列/字段槽）。
+   *
+   * 行内布局或"按内容宽"的表单必须给这个值（如 5 位数字约 56px），
+   * 否则浏览器会按默认字符数给出一个与内容无关的宽度。
+   */
+  readonly width?: number
   readonly autocomplete?: string
   readonly ariaLabel?: string
   readonly className?: string
@@ -764,6 +966,7 @@ export interface TextInputUpdate {
   readonly disabled?: boolean | undefined
   readonly readOnly?: boolean | undefined
   readonly reveal?: boolean | undefined
+  readonly width?: number | null | undefined
   readonly autocomplete?: string | null | undefined
   readonly ariaLabel?: string | null | undefined
   readonly className?: string | undefined
@@ -783,6 +986,7 @@ interface TextInputState {
   disabled: boolean
   readOnly: boolean
   reveal: boolean
+  width: number | null
   className: string
   onInput: ((value: string) => void) | null
   onChange: ((value: string) => void) | null
@@ -808,6 +1012,7 @@ export function TextInput(
     disabled: props.disabled === true,
     readOnly: props.readOnly === true,
     reveal: props.reveal === true,
+    width: positivePx(props.width),
     className: props.className ?? '',
     onInput: props.onInput ?? null,
     onChange: props.onChange ?? null,
@@ -840,6 +1045,19 @@ export function TextInput(
     // 输入框禁用时，显示/隐藏按钮也不能继续操作：否则用户能"查看"一个
     // 当前上下文不允许编辑的密钥。TextInput 只有这一个附属控件，直接同步。
     if (revealButton !== null) revealButton.disabled = state.disabled
+  }
+
+  /**
+   * 显式宽度：写到根容器（`.bio-ui-input`）而不是内部 `<input>`。
+   *
+   * 密码可见按钮是根容器的绝对定位子元素，只有根容器有宽度时它才会停在
+   * 输入框右边缘；写到 input 上会留出一条"按钮浮在空白里"的错位。缺省
+   * 不设置，让 CSS 的 `width:100%` 继续生效（其它页面不受影响）。
+   */
+  const syncWidth = (): void => {
+    const width = state.width
+    if (width === null) element.style.removeProperty('width')
+    else element.style.setProperty('width', `${width}px`)
   }
 
   const handleReveal = (): void => {
@@ -890,6 +1108,7 @@ export function TextInput(
   input.addEventListener('change', handleChange)
 
   syncInvalid()
+  syncWidth()
   // 先建 reveal 按钮再同步 disabled：syncDisabled 会同时禁用那个按钮。
   syncReveal()
   syncDisabled()
@@ -925,6 +1144,10 @@ export function TextInput(
       if (patch.reveal !== undefined) {
         state.reveal = patch.reveal
         syncReveal()
+      }
+      if (patch.width !== undefined) {
+        state.width = positivePx(patch.width)
+        syncWidth()
       }
       if (patch.autocomplete !== undefined) {
         if (patch.autocomplete === null) input.removeAttribute('autocomplete')
@@ -975,6 +1198,15 @@ export interface NumberInputProps {
   readonly ariaLabel?: string
   /** 是否渲染步进按钮；缺省 true。 */
   readonly stepper?: boolean
+  /**
+   * 数字输入框（**不含**单位后缀与步进按钮）的显式宽度（px）。
+   *
+   * 为什么只设输入框：单位与步进按钮是输入框的附属信息，如果按整行设宽，
+   * "5 位数字 ≈ 56px"会把单位/步进一起算进去，导致同样 5 位数字在不同
+   * 单位下宽度不一致。行内布局里 Field 的 `width` 应该留给无附属控件的
+   * 输入；带单位/步进的数字用这里的 `width`。
+   */
+  readonly width?: number
   readonly className?: string
   readonly onInput?: (value: number | null, text: string) => void
   readonly onChange?: (value: number | null, text: string) => void
@@ -998,6 +1230,7 @@ export interface NumberInputUpdate {
   readonly invalid?: boolean | undefined
   readonly ariaLabel?: string | null | undefined
   readonly stepper?: boolean | undefined
+  readonly width?: number | null | undefined
   readonly className?: string | undefined
   readonly onInput?: ((value: number | null, text: string) => void) | null | undefined
   readonly onChange?: ((value: number | null, text: string) => void) | null | undefined
@@ -1034,6 +1267,7 @@ interface NumberInputState {
   readOnly: boolean
   invalid: boolean
   stepper: boolean
+  width: number | null
   className: string
   onInput: ((value: number | null, text: string) => void) | null
   onChange: ((value: number | null, text: string) => void) | null
@@ -1071,6 +1305,7 @@ export function NumberInput(
     readOnly: props.readOnly === true,
     invalid: props.invalid === true,
     stepper: props.stepper !== false,
+    width: positivePx(props.width),
     className: props.className ?? '',
     onInput: props.onInput ?? null,
     onChange: props.onChange ?? null,
@@ -1155,6 +1390,20 @@ export function NumberInput(
   const syncUnit = (): void => {
     unitElement.textContent = state.unit ?? ''
     unitElement.hidden = state.unit === null
+  }
+
+  /**
+   * 显式宽度：只钉住输入框本身，单位与步进按钮留在它右侧。
+   *
+   * 变量挂在根节点、规则写在样式表（`--bio-number-width`），这样
+   * `update()` 不用重建节点；class 只在有宽度时出现，避免无谓地改变
+   * 现有调用方的 flex 行为（缺省仍是 `flex: 1 1 auto` 撑满）。
+   */
+  const syncWidth = (): void => {
+    const width = state.width
+    element.classList.toggle('bio-ui-number--fixed', width !== null)
+    if (width !== null) element.style.setProperty('--bio-number-width', `${width}px`)
+    else element.style.removeProperty('--bio-number-width')
   }
 
   const syncStepper = (): void => {
@@ -1261,6 +1510,7 @@ export function NumberInput(
   lastCommitted = input.value
 
   syncUnit()
+  syncWidth()
   syncDisabled()
   syncError()
   syncStepper()
@@ -1315,6 +1565,10 @@ export function NumberInput(
       if (patch.readOnly !== undefined) state.readOnly = patch.readOnly
       if (patch.invalid !== undefined) state.invalid = patch.invalid
       if (patch.stepper !== undefined) state.stepper = patch.stepper
+      if (patch.width !== undefined) {
+        state.width = positivePx(patch.width)
+        syncWidth()
+      }
       if (patch.className !== undefined) {
         state.className = setExtraClasses(element, state.className, patch.className)
       }
@@ -1546,6 +1800,11 @@ export interface SelectProps {
   readonly id?: string
   readonly name?: string
   readonly ariaLabel?: string
+  /**
+   * 显式宽度（px）。缺省保持 `width:100%`（撑满所在列/字段槽）；
+   * 行内布局与"按内容宽"的表单必须给值，否则下拉会占满整行。
+   */
+  readonly width?: number
   readonly className?: string
   readonly onChange?: (value: string) => void
 }
@@ -1560,6 +1819,7 @@ export interface SelectUpdate {
   readonly id?: string | undefined
   readonly name?: string | undefined
   readonly ariaLabel?: string | null | undefined
+  readonly width?: number | null | undefined
   readonly className?: string | undefined
   readonly onChange?: ((value: string) => void) | null | undefined
 }
@@ -1574,6 +1834,7 @@ interface SelectState {
   placeholder: string | null
   disabled: boolean
   invalid: boolean
+  width: number | null
   className: string
   onChange: ((value: string) => void) | null
 }
@@ -1589,6 +1850,7 @@ export function Select(props: SelectProps, options?: PrimitiveOptions): SelectHa
     placeholder: props.placeholder ?? null,
     disabled: props.disabled === true,
     invalid: props.invalid === true,
+    width: positivePx(props.width),
     className: props.className ?? '',
     onChange: props.onChange ?? null,
   }
@@ -1630,6 +1892,13 @@ export function Select(props: SelectProps, options?: PrimitiveOptions): SelectHa
     else element.removeAttribute('aria-invalid')
   }
 
+  /** 显式宽度写在原生 select 上：它本身就是控件根节点，无需外层容器。 */
+  const syncWidth = (): void => {
+    const width = state.width
+    if (width === null) element.style.removeProperty('width')
+    else element.style.setProperty('width', `${width}px`)
+  }
+
   const handleChange = (): void => {
     state.onChange?.(element.value)
   }
@@ -1637,6 +1906,7 @@ export function Select(props: SelectProps, options?: PrimitiveOptions): SelectHa
 
   renderOptions()
   syncInvalid()
+  syncWidth()
 
   let destroyed = false
 
@@ -1668,6 +1938,10 @@ export function Select(props: SelectProps, options?: PrimitiveOptions): SelectHa
       if (patch.ariaLabel !== undefined) {
         if (patch.ariaLabel === null) element.removeAttribute('aria-label')
         else element.setAttribute('aria-label', patch.ariaLabel)
+      }
+      if (patch.width !== undefined) {
+        state.width = positivePx(patch.width)
+        syncWidth()
       }
       if (patch.className !== undefined) {
         state.className = setExtraClasses(element, state.className, patch.className)
@@ -2250,15 +2524,30 @@ export function StatusChip(
 
 /* ── FormRow ──────────────────────────────────────────────── */
 
-/** {@link FormRow} 的创建参数：横向布局（设置页用）。 */
+/** {@link FormRow} 的创建参数：横向布局（设置页与"定义/设置"类对话框用）。 */
 export interface FormRowProps {
   readonly label: string
   readonly hint?: string
+  /** 字段说明（标签后的「?」按钮 + tooltip）；语义与 `Field.help` 相同。 */
+  readonly help?: string
   readonly htmlFor?: string
   readonly control?: HTMLElement | null
   readonly children?: readonly HTMLElement[] | null
   readonly required?: boolean
   readonly disabled?: boolean
+  /**
+   * 标签列固定宽（px）。同一组行传同一个值，控件左边缘才对得齐；
+   * 缺省按内容宽（短标签的长控件会形成锯齿）。
+   */
+  readonly labelWidth?: number
+  /**
+   * 控件列宽（px）。缺省 auto（由控件自身宽度决定）。
+   *
+   * 与 `Field.width` 同一口径：按预期内容给宽，不要默认填满；具体的
+   * `TextInput`/`NumberInput`/`Select` 还各自有 `width`，两者任选一处即可
+   * （同时给时控件自身的 width 优先，因为它在内层）。
+   */
+  readonly width?: number
   readonly className?: string
 }
 
@@ -2266,26 +2555,36 @@ export interface FormRowProps {
 export interface FormRowUpdate {
   readonly label?: string | undefined
   readonly hint?: string | null | undefined
+  readonly help?: string | null | undefined
   readonly htmlFor?: string | undefined
   readonly control?: HTMLElement | null | undefined
   readonly children?: readonly HTMLElement[] | null | undefined
   readonly required?: boolean | undefined
   readonly disabled?: boolean | undefined
+  readonly labelWidth?: number | null | undefined
+  readonly width?: number | null | undefined
   readonly className?: string | undefined
 }
 
 export interface FormRowHandle extends PrimitiveHandle {
   readonly controlSlot: HTMLElement
+  /** 当前「?」按钮；没有 `help` 时为 `null`。 */
+  readonly helpButton: HTMLButtonElement | null
+  /** 当前 help 的 tooltip 句柄；没有 `help` 时为 `null`。 */
+  readonly helpTooltip: TooltipHandle | null
   update(props: FormRowUpdate): void
 }
 
 interface FormRowState {
   label: string
   hint: string | null
+  help: string | null
   htmlFor: string
   controls: readonly HTMLElement[]
   required: boolean
   disabled: boolean
+  labelWidth: number | null
+  width: number | null
   className: string
 }
 
@@ -2309,10 +2608,13 @@ export function FormRow(
   const state: FormRowState = {
     label: props.label,
     hint: props.hint ?? null,
+    help: props.help !== undefined && props.help !== '' ? props.help : null,
     htmlFor: props.htmlFor ?? '',
     controls,
     required: props.required === true,
     disabled: props.disabled === true,
+    labelWidth: positivePx(props.labelWidth),
+    width: positivePx(props.width),
     className: props.className ?? '',
   }
 
@@ -2325,7 +2627,8 @@ export function FormRow(
   const requiredMark = makeElement(doc, 'span', 'bio-ui-form-row-label-required')
   requiredMark.setAttribute('aria-hidden', 'true')
   requiredMark.textContent = '*'
-  labelElement.append(labelText, requiredMark)
+  const help = createHelpControl(doc, 'bio-ui-form-row-help')
+  labelElement.append(labelText, requiredMark, help.button)
   const hintElement = makeElement(doc, 'span', 'bio-ui-form-row-hint')
   hintElement.id = nextId('bio-ui-form-hint')
   textBlock.append(labelElement, hintElement)
@@ -2334,11 +2637,22 @@ export function FormRow(
 
   let described: HTMLElement | null = null
 
+  const syncSizing = (): void => {
+    const labelWidth = state.labelWidth
+    element.classList.toggle('bio-ui-form-row--fixed-label', labelWidth !== null)
+    if (labelWidth !== null) element.style.setProperty('--bio-form-label-width', `${labelWidth}px`)
+    else element.style.removeProperty('--bio-form-label-width')
+    const width = state.width
+    if (width !== null) element.style.setProperty('--bio-form-width', `${width}px`)
+    else element.style.removeProperty('--bio-form-width')
+  }
+
   const sync = (): void => {
     labelText.textContent = state.label
     requiredMark.hidden = !state.required
     hintElement.hidden = state.hint === null || state.hint === ''
     hintElement.textContent = state.hint ?? ''
+    help.setText(state.help)
     element.classList.toggle('is-disabled', state.disabled)
 
     const firstControl = state.controls[0] ?? null
@@ -2368,18 +2682,30 @@ export function FormRow(
 
   renderControls()
   sync()
+  syncSizing()
 
   let destroyed = false
 
   return {
     element,
     controlSlot,
+    get helpButton(): HTMLButtonElement | null {
+      return state.help === null ? null : help.button
+    },
+    get helpTooltip(): TooltipHandle | null {
+      return state.help === null ? null : help.tooltip
+    },
     update(patch: FormRowUpdate): void {
       if (patch.label !== undefined) state.label = patch.label
       if (patch.hint !== undefined) state.hint = patch.hint
+      if (patch.help !== undefined) {
+        state.help = patch.help === null || patch.help === '' ? null : patch.help
+      }
       if (patch.htmlFor !== undefined) state.htmlFor = patch.htmlFor
       if (patch.required !== undefined) state.required = patch.required
       if (patch.disabled !== undefined) state.disabled = patch.disabled
+      if (patch.labelWidth !== undefined) state.labelWidth = positivePx(patch.labelWidth)
+      if (patch.width !== undefined) state.width = positivePx(patch.width)
       if (patch.className !== undefined) {
         state.className = setExtraClasses(element, state.className, patch.className)
       }
@@ -2393,10 +2719,12 @@ export function FormRow(
         renderControls()
       }
       sync()
+      syncSizing()
     },
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      help.destroy()
       if (described !== null) described.removeAttribute('aria-describedby')
       element.remove()
       runtime.disposeStyles?.()

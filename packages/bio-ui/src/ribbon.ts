@@ -2485,7 +2485,7 @@ export const RIBBON_STYLES = `
   align-self: center;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: transparent;
   color: var(--bio-ribbon-muted);
   font: inherit;
@@ -2664,7 +2664,7 @@ export const RIBBON_STYLES = `
   align-items: center;
   justify-content: center;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: transparent;
   color: var(--bio-ribbon-text);
   font: inherit;
@@ -2892,7 +2892,7 @@ export const RIBBON_STYLES = `
   box-sizing: border-box;
   background: var(--bio-panel, #161d26);
   border: 1px solid var(--bio-line, #26313d);
-  border-radius: 4px;
+  border-radius: var(--bio-radius-md);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
   color: var(--bio-text, #d8e2ec);
   font: inherit;
@@ -2907,7 +2907,7 @@ export const RIBBON_STYLES = `
   width: 100%;
   padding: 5px 10px;
   border: none;
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: transparent;
   color: inherit;
   font: inherit;

@@ -12127,8 +12127,20 @@ function rotateNodalComponentsToGlobal(
  * @throws v7 文档里支座 / 结点荷载锚在"不是任何构件端点"的 joint 上时——
  *         v6 派生没有对应的锚点形状，必须显式失败，不能静默丢掉一条约束 / 荷载。
  */
-function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSource {
+function derivationDocumentFromV7(
+  documentV7: ProjectDocumentV7,
+): { readonly document: DerivationSource; readonly warnings: readonly DerivationWarning[] } {
   const jointById = new Map<number, Point3>()
+  /**
+   * 投影期跳过的锚点（支座 / 结点荷载 / 强制位移）：
+   *
+   * 派生链读的是 v6 形状，而 v6 只认"构件端点"锚点。v7 里结点可以因为**删构件**
+   * 或手工建点而暂时不属于任何构件——这类结点不进分析 IR，锚在上面的约束 / 荷载
+   * 也就没有自由度可作用。以前这里**抛错**，后果是整份文档派生不出来（视口空白）；
+   * 现在改成**跳过 + 警告**：其余构件照常派生，用户补一根构件后约束自动重新生效
+   * （文档数据一个字都不丢）。
+   */
+  const skippedAnchors: DerivationWarning[] = []
   /** joint id → 局部轴基（v7 的轴挂在结点上：`Joint.csys`）。 */
   const axesById = new Map<number, LocalAxes>()
   for (const joint of documentV7.joints) {
@@ -12278,15 +12290,9 @@ function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSour
     considerAnchor(memberJoints[memberJoints.length - 1], member.id, 'j')
   }
 
-  const anchorOf = (joint: number, label: string): { member: number; end: MemberEnd } => {
-    const anchor = anchorByJoint.get(joint)
-    if (anchor !== undefined) return anchor
-    throw new Error(
-      `v7-derivation-project-failed: ${label} 锚定的 joint ${joint} 不是任何构件的端点：` +
-        'v6 派生只支持"构件端点"锚点，派生不会为一个孤立 / 只被内部连接点引用的 joint ' +
-        '造一条约束或荷载。请把锚点移到构件端点（或让某个构件以该 joint 为端点）。',
-    )
-  }
+  const anchorOrNull = (
+    joint: number,
+  ): { member: number; end: MemberEnd } | undefined => anchorByJoint.get(joint)
 
   // 支座是结点属性（ADR-0057）：来源是 `joints[].support`，不再有独立支座实体。
   // 合成一条 v6 形状的 `Support` 只是"喂给共用派生链"的载体：局部轴**不**写回
@@ -12296,7 +12302,17 @@ function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSour
   for (const joint of documentV7.joints) {
     const support = joint.support
     if (support === undefined) continue
-    const anchor = anchorOf(joint.id, `结点 ${joint.id} 的支座`)
+    const anchor = anchorOrNull(joint.id)
+    if (anchor === undefined) {
+      skippedAnchors.push({
+        code: 'anchor-not-on-member-endpoint',
+        message:
+          `结点 ${joint.id} 的支座被跳过：该结点不属于任何构件（孤立 / 只被内部连接点引用），` +
+          '不进分析 IR，支座没有自由度可约束。给该结点接一根构件后支座自动生效；' +
+          '这条只是跳过，文档里的支座没有被删除。',
+      })
+      continue
+    }
     supports.push({
       id: joint.id,
       target: { kind: 'member-end', ...anchor },
@@ -12315,10 +12331,17 @@ function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSour
         loads.push(load as Load)
         continue
       }
-      const anchor = anchorOf(
-        load.joint,
-        `荷载样式 ${pattern.id} 的 loads[${index}]（${load.kind}）`,
-      )
+      const anchor = anchorOrNull(load.joint)
+      if (anchor === undefined) {
+        skippedAnchors.push({
+          code: 'anchor-not-on-member-endpoint',
+          message:
+            `荷载样式 ${pattern.id} 的 loads[${index}]（${load.kind}）被跳过：` +
+            `锚定的结点 ${load.joint} 不属于任何构件（孤立 / 只被内部连接点引用），` +
+            '不进分析 IR。给该结点接一根构件后这条荷载自动生效；文档里的荷载行没有被删除。',
+        })
+        continue
+      }
       if (load.kind === 'nodal') {
         // 结点荷载分量在投影时旋转到全局（IR 的 `LoadEntry` 恒全局）；
         // `direction: 'gravity'` 没有分量、也不受 `csys` 影响，原样透传。
@@ -12377,7 +12400,7 @@ function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSour
     throw v7DerivationFailure('project', issues)
   }
 
-  return {
+  const projected: DerivationSource = {
     name: documentV7.name,
     members,
     frameSections: documentV7.frameSections,
@@ -12395,6 +12418,7 @@ function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSour
     loadCombinations: documentV7.loadCombinations,
     analysisConfig: documentV7.analysisConfig,
   } as unknown as DerivationSource
+  return { document: projected, warnings: skippedAnchors }
 }
 
 /** v7 校验 / 投影错误的统一措辞：列前几条，说清下一步。 */
@@ -12491,9 +12515,9 @@ export function deriveAnalysisModelV7(
   // `points / corners / vertices` 与 `{kind:'member-end'}` 锚点。投影不丢信息
   // （v7 有 error 时上面已经拒绝）；`interiorJoints` 不在 v6 形状里，由
   // `buildDerivationJoints` 单独携带。
-  const derivationDocument = derivationDocumentFromV7(documentV7)
+  const projection = derivationDocumentFromV7(documentV7)
   const joints = buildDerivationJoints(documentV7)
-  const internal = deriveInternal(derivationDocument, rules, joints)
+  const internal = deriveInternal(projection.document, rules, joints)
   // v7 的局部轴不在 v6 形状的 support 上（投影时已刻意不写回），派生链看不到；
   // 这里按 joint id 汇总成 IR `nodeAxes` 再附加，并补跑一次互斥守卫。
   const nodeAxes = nodeAxesFromV7(documentV7, internal.jointNodes)
@@ -12524,6 +12548,11 @@ export function deriveAnalysisModelV7(
   }
   return {
     ...result,
+    // 投影期跳过的孤立锚点必须一路传到调用方（结果标签 / 计算书要能披露
+    // "这条约束没参与分析"）——跳过而不报 = 静默降级，正是契约禁止的。
+    ...(projection.warnings.length === 0
+      ? {}
+      : { warnings: [...projection.warnings, ...result.warnings] }),
     elementToMember,
     jointToAnalysisNodes,
     memberToAnalysisNodes,

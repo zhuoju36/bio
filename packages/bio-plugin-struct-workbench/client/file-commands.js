@@ -1180,7 +1180,7 @@ function dialogButton(doc, label, { primary = false, className = '' } = {}) {
   if (className !== '') button.className = className
   if (primary) button.className = `${button.className} is-primary`.trim()
   button.style.cssText =
-    'height:26px;padding:0 14px;border:1px solid #1d4a63;border-radius:4px;' +
+    'height:26px;padding:0 14px;border:1px solid #1d4a63;border-radius:var(--bio-radius-md);' +
     (primary ? 'background:#17384a;color:#d8e2ec;' : 'background:#111a22;color:#c7d5e2;') +
     'font:12px system-ui,sans-serif;cursor:pointer'
   return button

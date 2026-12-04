@@ -25,6 +25,7 @@ export const bioUiMessages = {
     'bio-ui.config-form.7': "隐藏",
     'bio-ui.config-form.8': "显示密钥明文（仅本机界面）",
     'bio-ui.config-form.9': "隐藏密钥明文",
+    'bio-ui.field.help': "字段说明",
     'bio-ui.menu.1': "菜单",
     'bio-ui.tree.1': "展开",
     'bio-ui.tree.2': "折叠",
@@ -249,6 +250,7 @@ export const bioUiMessages = {
     'bio-ui.config-form.2': 'This value is not the default; someone edited it', // needs-review
     'bio-ui.config-form.3': 'Not configured', // needs-review
     'bio-ui.config-form.4': 'Configured (hidden; type a new value to replace)', // needs-review
+    'bio-ui.field.help': 'Field help', // needs-review
     'bio-ui.ribbon.25': 'Not selected', // needs-review
     'bio-ui.ribbon.27': 'Coming soon', // needs-review
     'bio-ui.ribbon.39': 'No options', // needs-review

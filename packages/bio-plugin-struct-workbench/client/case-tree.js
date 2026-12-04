@@ -377,7 +377,7 @@ function statusChip(badge, className) {
       class: `bio-case-status ${className ?? ''}`.trim(),
       title: badge.title,
       style:
-        `display:inline-block;padding:0 6px;border-radius:8px;font:11px system-ui,sans-serif;` +
+        `display:inline-block;padding:0 6px;border-radius:var(--bio-radius-sm);font:11px system-ui,sans-serif;` +
         `color:${badge.color};border:1px solid ${badge.color};white-space:nowrap`,
     },
     badge.label,
@@ -461,7 +461,7 @@ function smallButton({ className, label, icon, onClick, title, disabled = false 
         // P334：右栏按钮改走 token——浅色主题下浅底深字、深色主题下深底浅字；
         // 不再写死深色底/浅色字（那会在浅色面板上变成一块深色补丁）。
         'height:20px;width:20px;padding:0;display:inline-flex;align-items:center;' +
-        'justify-content:center;border:1px solid var(--bio-line);border-radius:3px;' +
+        'justify-content:center;border:1px solid var(--bio-line);border-radius:var(--bio-radius-md);' +
         'background:var(--bio-control-bg);color:var(--bio-text);cursor:pointer' +
         (disabled ? ';opacity:.5;cursor:default' : ''),
       onClick: disabled ? () => {} : onClick,
@@ -536,7 +536,7 @@ function renderNode(view, node, ui) {
   const expandable = node.dependencies.length > 0
   const expanded = expandable && ui.isExpanded?.(node) === true
   const rowStyle =
-    'display:flex;align-items:center;gap:6px;min-height:24px;padding:2px 4px;border-radius:3px;' +
+    'display:flex;align-items:center;gap:6px;min-height:24px;padding:2px 4px;border-radius:var(--bio-radius-md);' +
     (selected ? 'background:var(--bio-sel);outline:1px solid var(--bio-accent-border)' : '')
   // 箭头与叶子占位同宽（10px），展开后依赖行的缩进才不会随有无箭头跳动。
   const toggle = expandable

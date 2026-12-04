@@ -316,7 +316,7 @@ export const MODEL_TREE_STYLES = `
   flex: none;
   width: 9px;
   height: 9px;
-  border-radius: 2px;
+  border-radius: var(--bio-radius-sm);
   border: 1px solid var(--bio-line);
   background: var(--bio-tree-swatch, transparent);
 }
