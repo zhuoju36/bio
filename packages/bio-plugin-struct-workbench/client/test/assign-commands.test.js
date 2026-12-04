@@ -183,9 +183,9 @@ test('对象页签：注册 16 条命令，五组各归对应页签，顺序与�
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 12)
-  // P14：order 回到页签槽位本身；指定截面是该页签最小的 order（组内第一）。
-  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').order, 20)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 25)
+  // 需求 3：指定组从 30 起排（绘制组占 20），组内「指定截面」仍是最小 order。
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').order, 30)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 35)
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').order, 30)
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').order, 33)
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 41)
@@ -204,12 +204,11 @@ test('P14：框架 / 面的「指定截面」在「指定」组第一个，且�
     for (const command of group.slice(1)) {
       assert.equal(command.size, 'small', `${command.id} 应保持小按钮`)
     }
-    // 指定组的组序（组内最小 order）必须排在「截面」（定义）组之前，
-    // 两个页签口径一致（框架定义组 26 / 面定义组 34）。
-    const defineSectionOrder = tab === OBJECT_TABS.frames ? 26 : 34
+    // 需求 3：框架 / 面页签的分组顺序固定为 截面(10) → 绘制(20) → 指定(30)
+    // → 视图(40)。指定组从 30 起，排在绘制之后、视图之前；截面组在最前。
     assert.ok(
-      group[0].order < defineSectionOrder,
-      `${tab} 的指定组应排在定义截面组之前`,
+      group[0].order >= 30 && group[0].order < 40,
+      `${tab} 的指定组应落在 30–39（绘制之后、视图之前）`,
     )
   }
 })

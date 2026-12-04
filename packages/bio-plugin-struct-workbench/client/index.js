@@ -36,6 +36,9 @@
 
 import { createAnalysisCommands } from './analysis-commands.js'
 import { createAssignCommands } from './assign-commands.js'
+import { SECTION_GROUP_ORDER } from './object-tab-order.js'
+import { createResultTabGate } from './result-tabs.js'
+import { createReleaseDisplayCommand } from './release-display.js'
 import { createCaseCommands } from './case-commands.js'
 import { openCaseDialog } from './case-dialog.js'
 import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
@@ -300,9 +303,11 @@ function registerDefinitionCommands(api, source, disposers) {
       tab: 'frames',
       group: 'section',
       groupLabel: () => t('workbench.group.section'),
-      // 框架页签的「框架」组（指定命令 20–25）在前，「截面」组在后：
-      // 主操作是给选中构件指定属性，定义入口放在组尾。
-      order: 26,
+      // 用户需求 3：框架 / 面页签的分组顺序统一为
+      // **截面(10) → 绘制(20) → 指定(30) → 视图(40)**。
+      // 数值来自 `object-tab-order.js`，不靠注册顺序；「绘制」「视图」由
+      // `bio-plugin-struct` 注册，本包只用 10 与 30–39 的槽位。
+      order: SECTION_GROUP_ORDER,
       icon: SECTION_ICON,
       enabled: canEditSection,
       disabledReason: () => missingReason,
@@ -332,8 +337,8 @@ function registerDefinitionCommands(api, source, disposers) {
       tab: 'surfaces',
       group: 'section',
       groupLabel: () => t('workbench.group.section'),
-      // 面页签的「面」组（指定命令 30–33）在前，「截面」组在后（34）。
-      order: 34,
+      // 与框架页签同一套槽位：截面 10 在最前（用户需求 3）。
+      order: SECTION_GROUP_ORDER,
       icon: SECTION_ICON,
       enabled: canEditSection,
       disabledReason: () => missingReason,
@@ -929,6 +934,15 @@ export const workbenchClient = {
     // 这里不再注册功能区按钮；动作实现仍在 model-lock.js（见下面的状态项）。
     registerGenerateCommand(api, source, disposers)
     registerDefinitionCommands(api, source, disposers)
+
+    // 需求 8：「释放」开关（框架页签「视图」组）。本插件只负责按钮与窗口事件，
+    // 渲染与状态在视口（`bio:struct-show-releases` / `detail = { visible }`）。
+    const releaseDisplay = createReleaseDisplayCommand({ api })
+    registerRibbonCommands(api, [releaseDisplay.command], { label: '释放显示', disposers })
+    disposers.push(releaseDisplay.dispose)
+    // 刷新页面后按钮按 localStorage 恢复按下态，把同一意图补发一次，视口
+    // 若已装配就能立刻画出释放标记（视口侧自己也会持久化，两处一致）。
+    releaseDisplay.sync()
     registerCaseDefinitionCommands(api, source, disposers)
     registerApplyLoadCommands(api, source, disposers)
 
@@ -1014,6 +1028,12 @@ export const workbenchClient = {
     // 骨架里没有文件页占位，这里不存在 id 冲突；若宿主重复注册，注册器会告警。
     const fileCommands = createFileCommands({ api, source, store })
     registerRibbonCommands(api, fileCommands.commands, { label: '文件', disposers })
+
+    // 需求 9：结果 / 钢结构 / 混凝土三个页签按"有没有可用结果"启用或禁用。
+    // 判据复用 store 的 `stale` + 结果内容（见 `result-tabs.js`），不另算哈希；
+    // 订阅 store 后，求解完成 / 文档编辑 / 切换文档都会自动恢复或重新禁用。
+    const resultTabGate = createResultTabGate({ api, store })
+    disposers.push(() => resultTabGate.dispose())
 
     // 「结果 → 结果表」命令在 bio-plugin-struct 里（视图命令与它同一页），
     // 但表标签属于本插件的底栏面板：用一条平台窗口事件把两边接起来。

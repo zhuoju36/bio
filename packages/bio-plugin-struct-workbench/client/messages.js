@@ -99,6 +99,13 @@ export const workbenchMessages = {
     'workbench.group.solve': '求解',
     'workbench.group.check': '检查',
     'workbench.group.case': '工况',
+    // 框架 / 面页签的「视图」组（需求 3 的四组之一；显示类按钮由
+    // `bio-plugin-struct` 注册，本包只加「释放」开关）。
+    'workbench.group.view': '视图',
+    // 框架端部释放标记开关（需求 8）。标题不带 ✓：按下态由功能区勾选槽表达。
+    'workbench.view.releases': '释放',
+    'workbench.view.releases.shown': '释放标记：显示',
+    'workbench.view.releases.hidden': '释放标记：隐藏',
 
     // ── 模型锁（Set Model Lock）：会话级，不进文档、不持久化 ──────────
     'workbench.group.edit': '编辑',
@@ -3109,6 +3116,10 @@ export const workbenchMessages = {
     'workbench.group.solve': 'Solve', // needs-review
     'workbench.group.check': 'Check', // needs-review
     'workbench.group.case': 'Cases', // needs-review
+    'workbench.group.view': 'View', // needs-review
+    'workbench.view.releases': 'Releases', // needs-review
+    'workbench.view.releases.shown': 'Release markers: shown', // needs-review
+    'workbench.view.releases.hidden': 'Release markers: hidden', // needs-review
 
     'workbench.group.edit': 'Edit', // needs-review
     'workbench.edit.undo': 'Undo', // needs-review

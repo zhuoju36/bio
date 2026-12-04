@@ -125,6 +125,14 @@ export function createPalette() {
     axisX: make(new THREE.MeshBasicMaterial({ color: 0xff5a5a })),
     axisY: make(new THREE.MeshBasicMaterial({ color: 0x4dd25a })),
     axisZ: make(new THREE.MeshBasicMaterial({ color: 0x5a9bff })),
+    /**
+     * 端部释放标记（用户裁决：绿色箭头，不区分释放了哪个自由度）。
+     *
+     * 用 `MeshBasicMaterial` 而不是受光材质：绿色是"释放"的语义色，不能被
+     * 光照的明暗改变色相；开启深度测试（默认 true）与支座 / 荷载箭头一致，
+     * 被构件挡住时该看不见就看不见。
+     */
+    release: make(new THREE.MeshBasicMaterial({ color: 0x35d17c })),
     // P313：荷载箭头改线段后用**顶点色**（按量值着色），整批共享一个材质。
     // 旧的实体箭头材质已移除：荷载层不再建 Mesh，避免大规模模型的 draw call。
     loadArrows: make(new THREE.LineBasicMaterial({ vertexColors: true })),
@@ -808,6 +816,45 @@ export function buildArrow(arrow, material, palette) {
   head.position.set(0, shaftLength + headLength / 2, 0)
   group.add(head)
   return group
+}
+
+/**
+ * 一个**端部释放标记**：绿色三维箭头，沿构件轴线从端部朝外指。
+ *
+ * 数据来自 `releases.js` 的纯函数 `releaseMarkerRecords`（只回答"哪些端部、
+ * 点在哪儿、朝哪"）；这里只负责把它变成 three 对象。`unit` 由视口按模型
+ * 包围盒算（与支座 / 局部轴同一口径），因此缩放模型时标记随模型一起缩放，
+ * 不依赖固定像素。
+ *
+ * @param {{memberId:number, end:'i'|'j', point:number[], direction:number[]}} record
+ * @param {number} unit 箭头长度（米，随模型尺度）
+ * @param {ReturnType<typeof createPalette>} palette
+ * @returns {THREE.Group|null} 坏记录返回 null（视口不因一个标记白屏）
+ */
+export function buildReleaseMarker(record, unit, palette) {
+  if (record === null || typeof record !== 'object') return null
+  const point = record.point
+  const direction = normalize(record.direction, [0, 0, 1])
+  if (!Array.isArray(point) || point.length < 3) return null
+  const length = Number.isFinite(unit) && unit > 0 ? unit : 0.2
+  const arrow = buildArrow(
+    {
+      tip: [
+        point[0] + direction[0] * length,
+        point[1] + direction[1] * length,
+        point[2] + direction[2] * length,
+      ],
+      origin: [...point],
+      direction,
+      length,
+    },
+    palette.release,
+    palette,
+  )
+  if (arrow === null) return null
+  // 标记身份留在 userData 里：诊断 / 将来做悬停时不必再从几何反推。
+  arrow.userData.release = { memberId: record.memberId, end: record.end }
+  return arrow
 }
 
 /**

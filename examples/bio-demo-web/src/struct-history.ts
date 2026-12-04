@@ -561,6 +561,12 @@ export function describeOperation(
       const ids = Array.isArray(record?.['ids']) ? record['ids'] : []
       return ids.length === 0 ? '批量删除构件' : `批量删除 ${ids.length} 个构件`
     }
+    // 批量删节点：一条请求 = 一条事务 = 一步撤销；标签写清"删了几个"，
+    // 否则会落进 default 的 `修改或删除节点 #batch-remove`（路径段被当成 id）。
+    case '/api/struct/joints/batch-remove': {
+      const ids = Array.isArray(record?.['ids']) ? record['ids'] : []
+      return ids.length === 0 ? '批量删除节点' : `批量删除 ${ids.length} 个节点`
+    }
     case '/api/struct/nodes':
       return nodesLabel(action, record)
     // 节点端点：POST /joints 建点、PATCH /:id 改属性、DELETE /:id 删、

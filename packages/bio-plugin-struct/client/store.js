@@ -32,11 +32,8 @@ import {
 } from '@building-in-one/bio-viewport'
 import { installDerivedWarnings } from './link.js'
 import { installLockMirror } from './lock-guard.js'
-import {
-  RESULT_VIEWS,
-  isLoadDirectionFilter,
-  loadCaseNames,
-} from './loads.js'
+import { RESULT_VIEWS, isLoadDirectionFilter } from './loads.js'
+import { resolveLoadPatternSelection } from './load-patterns.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import {
   normalizeTimeHistories,
@@ -294,20 +291,20 @@ export const store = {
   /**
    * 结果页/求解用的当前工况（`/api/solve` 的 `cases` / 时程键）。
    *
-   * **不是**荷载显示工况：荷载页读写 `previewCaseName`（P308 用户裁决），
-   * 两个选择互不影响。
+   * **不是**荷载显示选择：荷载页读写 `loadDisplayPatternId`（需求 5 起按
+   * 荷载样式显示），两个选择互不影响。
    */
   caseName: null,
   /**
-   * 荷载页预览工况（P308）：只决定画哪条工况的荷载符号。
+   * 荷载显示选中的**荷载样式**（需求 5，替代旧的预览工况）。
    *
-   * 为什么与 `caseName` 分开：切荷载显示工况不该改变结果当前工况（会让
-   * 变形/内力图突然换一份结果），切结果工况也不该改变荷载预览。`null` =
-   * 尚未选过，`loadDisplayCaseName()` 回落到 `caseName` / 第一条工况。
-   * 本地界面偏好，随显示偏好进 `localStorage`（页签切换/刷新不丢），
-   * 不写文档、不参与求解。
+   * `number` = 某条样式；`'all'` = 全部样式；`null` = 还没收到工作台事件，
+   * 显示时回落到文档第一条样式（用户要求「没有收到事件时默认第一个样式」）。
+   * 与结果 `caseName` 完全独立：切荷载样式不会改变变形 / 内力图的当前工况。
+   * **会话态、不持久化**：需求要求"没有收到工作台事件时默认第一个样式"，
+   * 所以刷新后仍从第一条样式开始，等下拉 / 工作台事件再改写。不写文档。
    */
-  previewCaseName: storedDisplay.previewCaseName,
+  loadDisplayPatternId: null,
   /**
    * 变形放大模式：`'auto'` 自适应（默认）/ `'custom'` 用户指定。
    *
@@ -401,6 +398,14 @@ export const store = {
   showLabels: storedDisplay.showLabels,
   /** 支座符号开关；默认关（用户裁决），点线模式与实体模式共用这个开关。 */
   showSupports: storedDisplay.showSupports,
+  /**
+   * 框架端部释放标记开关（需求 8）：默认关。
+   *
+   * 工作台的「释放」按钮派发 `bio:struct-show-releases`（`detail.visible`），
+   * 视口监听后写这里；本设置页的复选框也直接写它。与其他显示偏好同一层：
+   * 只影响绘制，不进文档、不参与求解；进 `localStorage`，刷新后保持。
+   */
+  showReleases: storedDisplay.showReleases,
   /** 工作平面网格开关；默认开（属于交互反馈，不是模型信息）。 */
   showGrid: storedDisplay.showGrid,
   /**
@@ -770,8 +775,8 @@ export const store = {
         // 快照换了文档：上一份文档的当前工况若已不存在，清掉选择。
         // 放在 applySnapshotRun 之后，让"快照自带结果"的工况名先进入候选集合。
         this.reconcileCaseName()
-        // 荷载预览只认文档工况/组合；换了文档也要清掉悬空预览。
-        this.reconcilePreviewCaseName()
+        // 荷载样式只认文档 `patterns`；换了文档也要清掉悬空选择。
+        this.reconcileLoadDisplayPattern()
       }
     } catch (error) {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
@@ -899,7 +904,7 @@ export const store = {
       // "当前结果不在 loadCases / loadCombinations 中"——AI 只加一个样式时
       // 这就是一条与事实无关的警告。
       this.reconcileCaseName()
-      this.reconcilePreviewCaseName()
+      this.reconcileLoadDisplayPattern()
       this.setStatus(
         hadResult
           ? '模型已修改：结果已失效，按 F5 重新求解'
@@ -1038,19 +1043,28 @@ export const store = {
   },
 
   /**
-   * 设置荷载页的**预览工况**（P308）。
+   * 选择荷载显示样式（需求 5）。
    *
-   * 只改 `previewCaseName`：不动 `caseName` / `resultStep` / `frameStress`，
+   * 只改 `loadDisplayPatternId`：不动 `caseName` / `resultStep` / `frameStress`，
    * 所以求解结果、结果页当前工况、云图都不会因为这个选择变化；画布按
-   * `loadDisplayCaseName()` 重画荷载箭头。空串 / 非字符串直接忽略。
+   * `loadDisplayPatternOf()` 重画荷载箭头。非法值（0 / 负数 / 坏字符串）忽略；
+   * `null` 表示回到"默认第一个样式"。
    *
-   * @param {unknown} name
+   * @param {unknown} selection number | 'all' | null
    * @returns {boolean} 是否真的改了（同值不 emit）
    */
-  setPreviewCase(name) {
-    if (typeof name !== 'string' || name.trim() === '') return false
-    if (this.previewCaseName === name) return false
-    this.previewCaseName = name
+  setLoadDisplayPatternId(selection) {
+    const next =
+      selection === 'all'
+        ? 'all'
+        : selection === null
+          ? null
+          : Number.isInteger(Number(selection)) && Number(selection) > 0
+            ? Number(selection)
+            : undefined
+    if (next === undefined) return false
+    if (this.loadDisplayPatternId === next) return false
+    this.loadDisplayPatternId = next
     this.persistDisplay()
     this.emit()
     return true
@@ -1097,23 +1111,24 @@ export const store = {
   },
 
   /**
-   * 荷载预览工况在新文档里是否仍存在；不存在就清空（回落到第一条工况）。
+   * 选中的荷载样式在新文档里是否仍存在；不存在就清空（回落到第一条样式）。
    *
-   * 只按**文档**的工况/组合校验：预览只用于画荷载，不认求解结果 / 时程键
-   * （那是结果页 `reconcileCaseName` 的口径）。坏文档不抛，保持原选择。
+   * 只按**文档**的 `patterns` 校验：荷载显示与结果工况是两条语义。坏文档 /
+   * 缺字段不抛，保持原选择。
    *
-   * @returns {boolean} 是否真的清掉了预览（调用方负责 emit）
+   * @returns {boolean} 是否真的清掉了选择（调用方负责 emit）
    */
-  reconcilePreviewCaseName() {
-    const name = this.previewCaseName
-    if (typeof name !== 'string' || name === '') return false
+  reconcileLoadDisplayPattern() {
+    const selection = this.loadDisplayPatternId
+    if (selection === null || selection === 'all') return false
     const document = this.document
     if (document === null || typeof document !== 'object') return false
-    // 荷载显示只认工况：预览若指向一条组合（旧版本 / 结果页写入过），
-    // 新口径下它已经不在下拉里，清掉才能让标题回落到第一条工况。
-    const names = new Set(loadCaseNames(document))
-    if (names.has(name)) return false
-    this.previewCaseName = null
+    const patterns = Array.isArray(document.patterns) ? document.patterns : []
+    const exists = patterns.some(
+      (pattern) => pattern !== null && typeof pattern === 'object' && Number(pattern.id) === selection,
+    )
+    if (exists) return false
+    this.loadDisplayPatternId = null
     this.persistDisplay()
     return true
   },
@@ -1402,28 +1417,15 @@ export const store = {
   },
 
   /**
-   * 荷载显示用的**当前工况名**：预览工况优先，其次结果工况，最后文档第一条。
+   * 荷载显示当前应展开的**样式**：选中值优先，无效/未选回落到第一条样式。
    *
-   * P308 起荷载页读写独立的 `previewCaseName`；`caseName` 只作为"没有预览
-   * 选择时的兼容回落"（老工作区 / 刚打开尚未点过荷载工况下拉）。两者都必须
-   * **是文档里的荷载工况**（P339 用户裁决：荷载组合不出现在「显示荷载」的
-   * 工况下拉）；组合是结果 / 结果筛选的口径，不能借 `caseName` 混进荷载层。
-   * 都不命中时回落到文档第一条工况——荷载符号不依赖求解，用户打开开关就该
-   * 看到东西。
+   * `'all'` 原样返回（全部样式）；文档没有样式时返回 `null`。这里**不写回**
+   * 任何字段：回退是显示层的默认值，不是"用户选了样式"。
    *
-   * 这里**不写回**任何字段：回退是显示层的默认值，不是"用户选了工况"。
-   *
-   * @returns {string|null}
+   * @returns {number|'all'|null}
    */
-  loadDisplayCaseName() {
-    const cases = loadCaseNames(this.document)
-    if (typeof this.previewCaseName === 'string' && cases.includes(this.previewCaseName)) {
-      return this.previewCaseName
-    }
-    if (typeof this.caseName === 'string' && cases.includes(this.caseName)) {
-      return this.caseName
-    }
-    return cases.length > 0 ? cases[0] : null
+  loadDisplayPatternOf() {
+    return resolveLoadPatternSelection(this.document, this.loadDisplayPatternId)
   },
 
   /** 荷载方向过滤（P304）：白名单外的值忽略，同值不 emit。 */
@@ -1446,6 +1448,15 @@ export const store = {
     this.showSupports = Boolean(value)
     this.persistDisplay()
     this.emit()
+  },
+
+  setShowReleases(value) {
+    const next = Boolean(value)
+    if (this.showReleases === next) return false
+    this.showReleases = next
+    this.persistDisplay()
+    this.emit()
+    return true
   },
 
   setShowGrid(value) {
@@ -1498,6 +1509,7 @@ export const store = {
       showGravity: this.showGravity,
       showLabels: this.showLabels,
       showSupports: this.showSupports,
+      showReleases: this.showReleases,
       showGrid: this.showGrid,
       showNodeLocalAxes: this.showNodeLocalAxes,
       showFrameLocalAxes: this.showFrameLocalAxes,
@@ -1506,7 +1518,6 @@ export const store = {
       colorMode: this.colorMode,
       deformationScaleMode: this.deformationScaleMode,
       scale: this.scale,
-      previewCaseName: this.previewCaseName,
     })
   },
 

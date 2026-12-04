@@ -155,6 +155,25 @@ const ICONS = {
  *
  * 选项卡：model 建模 / define 定义 / load 荷载 / analysis 分析 /
  *         result 结果 / view 视图 / tools 工具。
+ *
+ * ## 框架 / 面页签的分组槽位（需求 3，占位也**必须**遵守）
+ *
+ * 用户裁决：框架与面两个标签页的分组顺序统一为
+ * **截面 → 绘制 → 指定 → 视图**。功能区按"组内最小 order"排组，所以将来往
+ * `frames` / `surfaces` 页签补占位时，必须用下面这套数值（与
+ * `packages/bio-plugin-struct-workbench/client/object-tab-order.js` 同源），
+ * 不能用注册先后或随手写的 order 把顺序带偏：
+ *
+ * | group | 组名 | order |
+ * |---|---|---|
+ * | `section` | 截面 | 10 |
+ * | `draw` | 绘制 | 20 |
+ * | `assign` | 指定 | 30 |
+ * | `view` | 视图 | 40 |
+ *
+ * 当前这批占位只落在 `model` 页签（构件 / 节点 / 轴网），没有 `frames` /
+ * `surfaces` 条目——真实命令由 `bio-plugin-struct`（绘制 / 视图）与
+ * `bio-plugin-struct-workbench`（截面 / 指定）注册。
  */
 export const RIBBON_SKELETON_COMMANDS = [
   // ── 建模 ──────────────────────────────────────────────────

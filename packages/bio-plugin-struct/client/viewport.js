@@ -70,6 +70,7 @@ import {
   createProviderOwnership,
   gridLayout,
   legendGradientCss,
+  legendTicks,
   nearestScreenPoint,
   nearestScreenSegment,
   normalizeBox,
@@ -120,7 +121,7 @@ import {
 import {
   FRAME_STRESS_COMPONENT_KEYS,
   frameStressEndpointColors,
-  frameStressLegendTicks,
+  formatFrameStressValue,
   frameStressRange,
   isFrameStressComponent,
 } from './frame-stress.js'
@@ -235,7 +236,17 @@ import {
   normalizeModeDisplacements,
 } from './mode.js'
 import { createViewportPanel } from './panel-meta.js'
+import {
+  RELEASE_VISIBILITY_EVENT,
+  releaseMarkerRecords,
+  releaseVisibilityFromEvent,
+} from './releases.js'
 import { boxMode, isDrag, orbitMouseButtons, selectionModeFor } from './pointer-profile.js'
+import {
+  LOAD_DISPLAY_PATTERN_EVENT,
+  expandPatternLoads,
+  loadPatternSelectionFromEvent,
+} from './load-patterns.js'
 import { createPromptBar } from './prompt.js'
 import {
   UTILIZATION_PALETTE,
@@ -258,6 +269,7 @@ import {
   buildMemberMesh,
   buildNodalArrowLine,
   buildPlateMesh,
+  buildReleaseMarker,
   buildSupportAxesTriad,
   buildSupportGroup,
   buildWireMembers,
@@ -1111,6 +1123,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'draw',
       // P361：节点 / 框架 / 面 / 体块的局部轴短线（每类一个 LineSegments）。
       'localAxes',
+      // 框架端部释放标记（绿色箭头；需求 8）。单独一组，开关只重建它。
+      'releases',
     ]) {
       groups[name] = new THREE.Group()
     }
@@ -1141,6 +1155,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'links',
       'draw',
       'localAxes',
+      'releases',
     ]
     /** 模型方案 provider 拥有的组（诊断 + 销毁时清理）。 */
     const MODEL_SCENE_GROUPS = [
@@ -1153,6 +1168,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'anchors',
       'links',
       'localAxes',
+      'releases',
     ]
     /** 结果/荷载方案 provider 拥有的组。 */
     const RESULT_SCENE_GROUPS = ['loads', 'deformed', 'internalForces', 'resultsReuse']
@@ -2823,6 +2839,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 框架端部**释放标记**（需求 8）：绿色箭头，开关默认关。
+     *
+     * 为什么单独一组、单独重建：释放标记只跟随一个开关，没理由让勾选它去重跑
+     * 10 万构件的线框。箭头长度按模型包围盒（`extent`）定，与支座符号同一
+     * 口径——缩放模型时标记跟着缩放，不用固定像素。
+     *
+     * 隐藏构件上的释放标记一并隐藏：构件都看不见了，端部还飘着一支箭头会
+     * 让人以为那里有一根被隐藏的构件。数据源是文档 `members[].releases`
+     * （只画 frame），见 `releases.js` 的纯函数。
+     */
+    const rebuildReleases = () => {
+      clearGroup(groups.releases)
+      if (store.geometry === null || store.showReleases !== true) return
+      const hidden = hiddenMemberSet()
+      const records = releaseMarkerRecords(store.document).filter(
+        (record) => !hidden.has(record.memberId),
+      )
+      if (records.length === 0) return
+      // 与 `rebuildRestraints` 同一尺度口径：0.16–1.2 m 的视觉尺寸，随模型
+      // 包围盒线性变化；不写死像素。
+      const unit = Math.max(0.16, Math.min(1.2, extent * 0.05))
+      for (const record of records) {
+        const marker = buildReleaseMarker(record, unit, palette)
+        if (marker !== null) groups.releases.add(marker)
+      }
+    }
+
+    /**
      * 孤立结点（v7：没有被任何构件引用的 joint）→ 一个 `Points` 批次。
      *
      * 它们**不在派生 IR 里**（无单元结点会让刚度矩阵奇异，派生会剔除），所以
@@ -3541,6 +3585,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 支座：实体模式画墩/锥/滚轴/弹簧，线框模式只画极简线标记。
       rebuildRestraints()
 
+      // 框架端部释放标记（需求 8）：单独一组，开关变化时只重建这一组。
+      rebuildReleases()
+
       // 孤立节点：文档层锚点，两种显示模式都画（它不属于分析模型）。
       rebuildIsolatedNodes()
 
@@ -3888,43 +3935,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
 
       /**
-       * 荷载显示用的当前工况：显式选中的 `caseName` 优先，否则回落到文档
-       * 第一条工况（未求解时 `caseName` 是 null）。结果层仍按 `caseName`
-       * 判断"有没有结果"，两条语义不混——见 store 的 `loadDisplayCaseName`。
+       * 荷载显示用的当前**样式**（需求 5）：`loadDisplayPatternOf()` 优先，
+       * 无效/未选回落到文档第一条样式；`'all'` = 全部样式。结果层仍按
+       * `caseName` 判断"有没有结果"，两条语义不混。
        */
-      const loadCaseName =
-        typeof store.loadDisplayCaseName === 'function'
-          ? store.loadDisplayCaseName()
-          : store.caseName
-      const expanded = L.expandCaseLoads(store.document, loadCaseName)
+      const loadPatternSelection =
+        typeof store.loadDisplayPatternOf === 'function'
+          ? store.loadDisplayPatternOf()
+          : null
+      const expanded = expandPatternLoads(store.document, loadPatternSelection)
       loadEntries = expanded.entries
       loadStats.expandedEntries = expanded.entries.length
-      if (expanded.error !== null) {
-        // "还没选工况"不是"当前结果缺引用"：文档里一条工况/组合都没有时，
-        // 只给一句中性的下一步；有结果、有候选却选不中时才显示错误原文。
-        const documentCases = Array.isArray(store.document.loadCases)
-          ? store.document.loadCases.length
-          : 0
-        const documentCombinations = Array.isArray(store.document.loadCombinations)
-          ? store.document.loadCombinations.length
-          : 0
-        if (
-          expanded.code === 'no-selection' &&
-          documentCases === 0 &&
-          documentCombinations === 0 &&
-          store.solution === null
-        ) {
-          notes.loads.push('尚未定义荷载工况/组合：荷载箭头暂不显示（先在「定义」页新建工况）')
-        } else {
-          notes.loads.push(expanded.error)
-        }
-      }
+      if (expanded.error !== null) notes.loads.push(expanded.error)
       if (expanded.entries.length === 0) {
         loadStats.notes = [...notes.loads]
         return
       }
 
       const maxima = L.maxLoadMagnitudes(expanded.entries)
+      // 需求 7：颜色**不再按各类归一**。N / N·m / N/m / N/m² 共用同一个
+      // 物理最大值作为色阶上界，色条刻度因此能直接写荷载数值（脚注仍按类
+      // 给出各自最大值与单位）。箭头长度仍按类内相对缩放（长度只表达
+      // "同类里谁大"，与颜色语义分开）。
+      const loadMax = Math.max(maxima.nodal, maxima.line, maxima.surface)
       const maxArrow = Math.max(0.22, extent * 0.09)
       const labelHeight = Math.max(0.12, extent * 0.028)
       const memberById = new Map((store.geometry?.members ?? []).map((item) => [item.id, item]))
@@ -4003,9 +4036,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                   (size.h / 2)
               tip = G.sub(point, G.mul(direction, tipOffset))
             }
-            // P313：荷载箭头改线段，并按**该荷载数值**在本类最大值里的比例
-            // 取色（色阶与应力云图同一套 `colorScale`）。
-            const arrowColor = G.colorScale(magnitude * Math.abs(scale), 0, maxima.nodal)
+            // P313：荷载箭头改线段，按**该荷载数值**在全部显示荷载最大值里的
+            // 比例取色（需求 7：不再按各类分别归一，色条因此能直接标物理值）。
+            const arrowColor = G.colorScale(magnitude * Math.abs(scale), 0, loadMax)
             const arrow = buildNodalArrowLine(tip, direction, length, arrowColor, palette)
             if (arrow !== null) {
               loadStats.drawn.point += 1
@@ -4068,7 +4101,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           loadStats.drawn.frame += 1
           const lineArrow = buildArrowLineRow(
             arrows,
-            G.colorScale(magnitude, 0, maxima.line),
+            G.colorScale(magnitude, 0, loadMax),
             palette,
           )
           if (lineArrow !== null) groups.loads.add(lineArrow)
@@ -4121,7 +4154,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           loadStats.drawn.surface += 1
           const surfaceArrow = buildArrowLineRow(
             arrows,
-            G.colorScale(magnitude, 0, maxima.surface),
+            G.colorScale(magnitude, 0, loadMax),
             palette,
           )
           if (surfaceArrow !== null) groups.loads.add(surfaceArrow)
@@ -4141,7 +4174,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         filters.direction === 'all' || filters.direction === 'gravity'
       let gravityMax = 0
       if (filters.frame && store.showGravity && gravityDirectionAllowed) {
-        const selfWeight = L.selfWeightEntries(store.document, loadCaseName, documentMembers)
+        // 需求 5 起自重系数来自所选样式之和（不再展开工况系数）；换算逻辑
+        // 仍走 loads.js 的同一个纯函数，避免视口再写一份自重算法。
+        const selfWeight = L.selfWeightEntriesForMultiplier(
+          store.document,
+          expanded.selfWeightMultiplier,
+          documentMembers,
+          expanded.error,
+        )
         if (selfWeight.multiplier > 0) {
           const maxWeight = Math.max(...selfWeight.entries.map((item) => item.weight), 0)
           gravityMax = maxWeight
@@ -4181,6 +4221,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (drawnTotal > 0) {
         loadArrowLegend = {
           maxima: { ...maxima },
+          max: loadMax,
           gravityMax,
         }
       }
@@ -5484,18 +5525,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 色标：云图有数据时才显示（HTML 图例允许，模型本身仍是三维）。
       //
       // **竖直条**在画布右缘，大值在上（`legendGradientCss` 的 `to top`），
-      // 刻度在条右侧（3 档，含最小/最大）。变形视图写**位移 (mm)**：内部米、
-      // 显示 mm、三位小数；退化（全 0）时只留一个 0.000 刻度 + 脚注说明。
+      // 刻度在条右侧（需求 7：3 + 2 = 5 档，含最小/最大；`legendTicks` 的
+      // 默认档数就是 5，调用方不再手拼三档）。变形视图写**位移 (mm)**：内部
+      // 米、显示 mm；退化（全 0）时只留一个刻度 + 脚注说明。
       if (store.resultView === 'deformation' && deformationLegend !== null) {
         const { range, mode } = deformationLegend
         const legend = formatContourLegend(range, { mode })
-        // 幅值：0 / 中点 / max；分量：-r / 0 / +r（0 在竖直条中点）。
-        const midText = legend.symmetric
-          ? (legend.midText ?? legend.minText)
-          : formatContourValue((range.min + range.max) / 2)
         const ticks = legend.degenerate
           ? [legend.maxText]
-          : [legend.maxText, midText, legend.minText]
+          : // 领域单位换算走 `formatContourValue`（米 → mm），刻度值仍由
+            // 布局函数的默认档数决定；退化时上面只给一个刻度。
+            legendTicks(range, { format: formatContourValue })
         paintColorbar({
           title: legend.title,
           ticks,
@@ -5510,18 +5550,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         //  - ux/uy/uz：对称发散色阶，色标中点永远是 0（正端在上）。
         const mode = isContourMode(modeLegend.mode) ? modeLegend.mode : 'magnitude'
         const modeInfo = contourModeInfo(mode)
-        const symmetric = modeLegend.range?.symmetric === true
-        const low = Number.isFinite(modeLegend.range?.min) ? modeLegend.range.min : 0
-        const high = Number.isFinite(modeLegend.range?.max) ? modeLegend.range.max : 0
-        const ticks = modeLegend.range?.degenerate === true
-          ? [formatNormalizedValue(high)]
-          : symmetric
-            ? [t('struct.viewport.mode.positive'), '0', t('struct.viewport.mode.negative')]
-            : [
-                formatNormalizedValue(high),
-                formatNormalizedValue((low + high) / 2),
-                formatNormalizedValue(low),
-              ]
+        // 需求 7：数值刻度统一 5 档。振型幅值是无量纲的，格式用
+        // `formatNormalizedValue`（不乘 1000），对称模式自然给出负 → 0 → 正
+        // 五档；过小/过大的显示口径留给 `legend.ts` 的默认格式（本视图用
+        // 领域格式化 hook，保持既有精度）。
+        const ticks = legendTicks(modeLegend.range, { format: formatNormalizedValue })
         const frequency = modeLegend.frequency
         const hz = frequency === undefined ? '—' : `${formatReadout(frequency, { digits: 3 })} Hz`
         paintColorbar({
@@ -5531,14 +5564,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           note: t('struct.viewport.mode.note', { order: modeLegend.order, hz }),
         })
       } else if (store.resultView === 'stress' && cloudValues !== null && anyResultCategoryVisible()) {
-        const mid = (cloudValues.min + cloudValues.max) / 2
         paintColorbar({
           title: t('struct.viewport.stress.title'),
-          ticks: [
-            formatDisplayNumber(cloudValues.max, { significantDigits: 3 }),
-            formatDisplayNumber(mid, { significantDigits: 3 }),
-            formatDisplayNumber(cloudValues.min, { significantDigits: 3 }),
-          ],
+          // 面应力的既有数值口径（3 位有效数字）不变，只把档数交给
+          // `legendTicks` 的默认 5 档（需求 7：再增加 2 个刻度标签）。
+          ticks: legendTicks(
+            { min: cloudValues.min, max: cloudValues.max },
+            { format: (value) => formatDisplayNumber(value, { significantDigits: 3 }) },
+          ),
           gradient: legendGradientFor({ min: cloudValues.min, max: cloudValues.max }),
         })
       } else if (store.resultView === 'frameStress' && frameStressLegend !== null) {
@@ -5550,7 +5583,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             component: t(FRAME_STRESS_COMPONENT_KEYS[component]),
             unit: stressUnit(),
           }),
-          ticks: frameStressLegendTicks(range, component),
+          ticks: legendTicks(range, { format: formatFrameStressValue }),
           gradient: legendGradientFor(range),
           note: range.degenerate ? t('struct.viewport.frameStress.degenerate') : '',
         })
@@ -5582,10 +5615,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           note: '',
         })
       } else if (store.resultView === 'none' && loadArrowLegend !== null && store.showLoads) {
-        // P313：荷载箭头按量值着色，右缘同时给色条。三类量纲不同（N / N/m /
-        // N/m²），不能共用绝对刻度；色条刻度是**各类分别归一后的相对量值**
-        // （1.0 = 本类最大值），脚注写出各类最大值的工程单位读数。
+        // P313：荷载箭头按量值着色，右缘同时给色条。
+        //
+        // 需求 7：色条**不再做各类归一**（不再固定 1.0/0.5/0），直接把物理
+        // 最大值交给刻度函数：颜色与箭头都用同一个 `loadArrowLegend.max`，
+        // 所以读数是荷载数值本身（4 位小数 / 极端量级科学计数法）。脚注仍
+        // 逐类写最大值与单位——N / N/m / N/m² 的量纲信息不能丢。
         const maxima = loadArrowLegend.maxima
+        const loadMax = Number.isFinite(loadArrowLegend.max) ? loadArrowLegend.max : 0
         const parts = []
         if (maxima.nodal > 0) {
           parts.push(t('struct.viewport.loadLegend.point', {
@@ -5607,8 +5644,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         paintColorbar({
           title: t('struct.viewport.loadLegend.title'),
-          ticks: ['1.0', '0.5', '0'],
-          gradient: legendGradientFor({ min: 0, max: 1 }),
+          // 默认 5 档（3 + 2）且右对齐，见 `legend.ts` / `colorbar.ts`。
+          ticks: legendTicks({ min: 0, max: loadMax }),
+          gradient: legendGradientFor({ min: 0, max: loadMax }),
           note: parts.join(' · '),
         })
       } else {
@@ -6846,7 +6884,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // v7：Link 是 `members[].kind === 'link'`，两端由 joint id 解析。
       const points = memberPointList(store.document, link)
       if (points.length < 2) {
-        prompt.error(t('struct.link.error.positions'))
+        // 连接编辑被拒（端点几何读不到）是一次性回执：短暂 toast，不占常驻
+        // 提示条。提示条只留给"命令进行中 / 等下一步输入"。
+        showToast(t('struct.link.error.positions'), 'error')
         return false
       }
       const positions = [points[0], points[points.length - 1]]
@@ -6964,8 +7004,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (warnings.length > 0) {
           // 悬空端点不阻止保存（文档本身自洽），但必须让用户知道"这条连接
           // 之后很可能算不出结果"——否则用户拿 MATRIX_SINGULAR 去猜。
-          prompt.error(
+          showToast(
             warnings.map((warning) => `${warning.code}\n${warning.message}`).join('\n\n'),
+            'warn',
           )
         }
       } finally {
@@ -7014,8 +7055,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         try {
           const result = await postDraw('/api/struct/links', { action: 'remove', id })
           if (!result.ok) {
-            prompt.error(
+            showToast(
               t('struct.link.error.deleteFailed', { reason: issueTextOf(result.payload) }),
+              'error',
             )
             return
           }
@@ -7077,7 +7119,40 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       updateSelection()
       requestRender()
     }
+    /**
+     * 工作台「释放」按钮（需求 8）→ 显示状态。
+     *
+     * 跨插件契约：`bio:struct-show-releases`，`detail = { visible: boolean }`。
+     * 工作台只派发意图，状态与持久化在本插件（`showReleases` 进 localStorage），
+     * 所以刷新后按钮即使还没派发事件，画布也保持上次的选择。事件格式不合法
+     * 时忽略（`releaseVisibilityFromEvent` 返回 `undefined`），不把缺字段当成
+     * "关掉"。
+     */
+    const onShowReleasesRequest = (event) => {
+      const detail = event?.detail
+      const visible = releaseVisibilityFromEvent(detail)
+      if (visible === undefined) return
+      if (detail !== null && typeof detail === 'object') detail.handled = true
+      store.setShowReleases(visible)
+    }
+    /**
+     * 工作台样式下拉（需求 5）→ 荷载显示样式。
+     *
+     * 跨插件契约：`bio:struct-load-display-pattern`，
+     * `detail = { patternId: number | null }`；`null` 表示**全部样式**
+     * （不是关闭：关闭仍由三个分类开关表达）。事件格式不合法时忽略；
+     * 合法事件只有在值真的变了时才写 store（避免重复重建荷载层）。
+     */
+    const onLoadDisplayPatternRequest = (event) => {
+      const detail = event?.detail
+      const selection = loadPatternSelectionFromEvent(detail)
+      if (selection === undefined) return
+      if (detail !== null && typeof detail === 'object') detail.handled = true
+      store.setLoadDisplayPatternId(selection)
+    }
     window.addEventListener(GROUP_HIGHLIGHT_EVENT, onGroupHighlight)
+    window.addEventListener(RELEASE_VISIBILITY_EVENT, onShowReleasesRequest)
+    window.addEventListener(LOAD_DISPLAY_PATTERN_EVENT, onLoadDisplayPatternRequest)
     window.addEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
     window.addEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
     window.addEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
@@ -7608,21 +7683,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           return false
         }
         if (outcome.status === DELETE_FLOW_STATUS.blocked) {
-          prompt.error(
+          showToast(
             t('struct.viewport.delete-refs-failed', {
               list: outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('\n'),
             }),
+            'error',
           )
           return false
         }
         if (outcome.status === DELETE_FLOW_STATUS.failed) {
           // 批量端点整批回滚：文档一根都没少，明确说"零改动"，别让用户以为
           // 前几根已经删了去重试。
-          prompt.error(
+          showToast(
             t('struct.viewport.delete-rollback', {
               count: wanted.length,
               list: outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('\n'),
             }),
+            'error',
           )
           return false
         }
@@ -7643,11 +7720,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             (warning) => !before.has(`${warning.linkId}:${warning.end ?? ''}`),
           )
           if (fresh.length > 0) {
-            prompt.error(
+            showToast(
               t('struct.viewport.delete-surface-dangling', {
                 count: fresh.length,
                 list: fresh.map((warning) => warning.message).join('\n'),
               }),
+              'warn',
             )
           }
         }
@@ -7673,7 +7751,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       try {
         const result = await postDraw('/api/struct/links', { action: 'remove', id: wanted })
         if (!result.ok) {
-          prompt.error(t('struct.link.error.deleteFailed', { reason: issueTextOf(result.payload) }))
+          showToast(
+            t('struct.link.error.deleteFailed', { reason: issueTextOf(result.payload) }),
+            'error',
+          )
           return
         }
         if (store.selectionRef?.kind === 'link' && store.selectionRef.id === wanted) store.select(null)
@@ -7700,7 +7781,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       if (reportLocked('delete')) return
       if (jointIsReferenced(store.document, wanted)) {
-        prompt.error(t('struct.viewport.menu.derived-node'))
+        // 用户点名的场景：被引用节点不能删，是一句"刚才那一下没生效"的回执，
+        // 用短暂 toast（warn）而不是顶部常驻红条。
+        showToast(t('struct.viewport.menu.derived-node'), 'warn')
         return
       }
       deletingObjects = true
@@ -7709,7 +7792,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const result = await requestDraw(request.url, request.method, request.body)
         if (!result.ok) {
           // 被构件/板引用时服务端应拒绝：原文显示，不吞成"删除失败"。
-          prompt.error(issueTextOf(result.payload))
+          showToast(issueTextOf(result.payload), 'error')
           return
         }
         if (store.selectionRef?.kind === 'node' && store.selectionRef.id === wanted) {
@@ -7921,7 +8004,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       if (store.document === null) {
         const message = t('struct.viewport.no-document')
-        prompt.error(message)
+        showToast(message, 'warn')
         return { changed: false, active: false, message }
       }
       const result = toggleDrawMode(drawState, mode)
@@ -8014,6 +8097,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const disposeDraw = () => {
       window.clearTimeout(drawNoticeTimer)
       window.removeEventListener(GROUP_HIGHLIGHT_EVENT, onGroupHighlight)
+      window.removeEventListener(RELEASE_VISIBILITY_EVENT, onShowReleasesRequest)
+      window.removeEventListener(LOAD_DISPLAY_PATTERN_EVENT, onLoadDisplayPatternRequest)
       window.removeEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
       window.removeEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
       window.removeEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
@@ -8706,7 +8791,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       document: undefined,
       solution: undefined,
       caseName: undefined,
-      loadDisplayCase: undefined,
+      loadDisplayPattern: undefined,
       scale: undefined,
       deformationScaleMode: undefined,
       surfaceDisplayMode: undefined,
@@ -8721,6 +8806,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       showFrameLoads: undefined,
       showSurfaceLoads: undefined,
       loadDirectionFilter: undefined,
+      showReleases: undefined,
       showGravity: undefined,
       colorMode: undefined,
       resultView: undefined,
@@ -8777,6 +8863,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (plan.wireCloud === true) repaintWireCloud()
       if (plan.loads === true) rebuildLoads()
       if (plan.restraints === true) rebuildRestraints()
+      if (plan.releases === true) rebuildReleases()
       if (plan.grid === true) rebuildGrid()
       if (plan.selection === true) updateSelection()
       if (plan.visibility === true) updateVisibility()
@@ -8831,14 +8918,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hiddenChanged = hiddenSignature !== last.hidden
       const solutionChanged = store.solution !== last.solution
       const caseChanged = store.caseName !== last.caseName
-      // 荷载显示工况（P308）：与结果 `caseName` 是两个独立选择。荷载层只看
-      // `loadDisplayCaseName()`（预览优先）；换预览必须重建荷载箭头，否则
-      // 画布停在上一工况的符号上（`loadDiagnostics.caseName` 却已是新值）。
-      const loadDisplayCase =
-        typeof store.loadDisplayCaseName === 'function'
-          ? store.loadDisplayCaseName()
-          : store.caseName
-      const loadCaseChanged = loadDisplayCase !== last.loadDisplayCase
+      // 荷载显示样式（需求 5）：与结果 `caseName` 是两个独立选择。荷载层只看
+      // `loadDisplayPatternOf()`（选中样式优先，回落第一条）；换样式必须重建
+      // 荷载箭头，否则画布停在上一份样式的符号上（诊断里 patternId 却已是新值）。
+      const loadDisplayPattern =
+        typeof store.loadDisplayPatternOf === 'function'
+          ? store.loadDisplayPatternOf()
+          : null
+      const loadPatternChanged = loadDisplayPattern !== last.loadDisplayPattern
       // 放大：用户指定倍数或模式（auto ⇄ custom）变了都要重画；自适应模式下
       // 几何/工况变化本身已由 geometryChanged/caseChanged 触发。
       const scaleChanged =
@@ -8905,6 +8992,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const surfaceModeChanged = store.surfaceDisplayMode !== last.surfaceDisplayMode
       const labelsToggle = store.showLabels !== last.showLabels
       const supportsToggle = store.showSupports !== last.showSupports
+      const releasesToggle = store.showReleases !== last.showReleases
       const gridToggle = store.showGrid !== last.showGrid
       // 云图签名（值 + 来源 + 结果/提供者版本）：provider 重跑后数据变了但
       // "有没有云图"仍为真，只比布尔会拿旧值着色。静态数据下签名稳定。
@@ -8920,7 +9008,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         document: store.document,
         solution: store.solution,
         caseName: store.caseName,
-        loadDisplayCase,
+        loadDisplayPattern,
         scale: store.scale,
         deformationScaleMode: store.deformationScaleMode,
         surfaceDisplayMode: store.surfaceDisplayMode,
@@ -8937,6 +9025,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showFrameLoads: store.showFrameLoads,
         showSurfaceLoads: store.showSurfaceLoads,
         loadDirectionFilter: store.loadDirectionFilter,
+        showReleases: store.showReleases,
         showGravity: store.showGravity,
         showLabels: store.showLabels,
         showSupports: store.showSupports,
@@ -9014,7 +9103,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const loadRebuild =
         solutionChanged ||
         caseChanged ||
-        loadCaseChanged ||
+        loadPatternChanged ||
         loadToggles ||
         loadDirectionChanged ||
         gravityToggle ||
@@ -9034,6 +9123,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           displayPath(store.displayMode) === 'wire',
         loads: fullModelRebuild || loadRebuild,
         restraints: !fullModelRebuild && supportsToggle,
+        releases: !fullModelRebuild && releasesToggle,
         grid: !fullModelRebuild && gridToggle,
         selection: fullModelRebuild || (!fullModelRebuild && selectionChanged),
         visibility: !fullModelRebuild && ghostToggle,
@@ -9480,12 +9570,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       showFrameLoads: store.showFrameLoads === true,
       showSurfaceLoads: store.showSurfaceLoads === true,
       showLoads: store.showLoads === true,
-      caseName:
-        typeof store.loadDisplayCaseName === 'function'
-          ? store.loadDisplayCaseName()
-          : typeof store.caseName === 'string'
-            ? store.caseName
-            : null,
+      loadPattern:
+        typeof store.loadDisplayPatternOf === 'function'
+          ? store.loadDisplayPatternOf()
+          : null,
       loadDirectionFilter: L.isLoadDirectionFilter(store.loadDirectionFilter)
         ? store.loadDirectionFilter
         : 'all',
@@ -9501,7 +9589,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       legend:
         loadArrowLegend === null
           ? null
-          : { maxima: { ...loadArrowLegend.maxima }, gravityMax: loadArrowLegend.gravityMax },
+          : {
+              maxima: { ...loadArrowLegend.maxima },
+              max: loadArrowLegend.max,
+              gravityMax: loadArrowLegend.gravityMax,
+            },
       objectCount: groups.loads.children.length,
       notes: [...loadStats.notes],
     })

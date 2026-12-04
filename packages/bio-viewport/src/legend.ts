@@ -245,20 +245,69 @@ export function legendLayout(input?: LegendLayoutInput | null): LegendLayout {
   return cachedLayout
 }
 
-/** 数值格式化选项：`format` 优先，其次 `digits`，最后三位有效数字兜底。 */
+/** 色条刻度的默认档数：3 + 2 = 5（用户 2026-12 裁决「再增加 2 个刻度标签」）。 */
+export const LEGEND_TICK_COUNT = 5
+
+/** 色条刻度的固定小数位：用户要求数值近似到 4 位小数。 */
+export const LEGEND_TICK_DIGITS = 4
+
+/** 改用科学计数法的量级上界（含）：`|v| >= 1e5`。 */
+export const LEGEND_TICK_SCIENTIFIC_HIGH = 1e5
+
+/** 改用科学计数法的量级下界（不含）：`0 < |v| < 1e-3`。 */
+export const LEGEND_TICK_SCIENTIFIC_LOW = 1e-3
+
+/** 数值格式化选项：`format` 优先，其次 `digits`，最后 4 位小数兜底。 */
 export interface LegendValueFormat {
-  /** 领域格式化 hook（例如位移 mm 三位小数、D/C 四位小数）。 */
+  /** 领域格式化 hook（例如位移 mm、D/C 的控制值）。 */
   readonly format?: (value: number) => string
   /** `toFixed(digits)` 的位数（0–8）；`format` 缺省时生效。 */
   readonly digits?: number
-  /** `Intl.NumberFormat` 的 locale；只影响兜底格式。 */
-  readonly locale?: string
 }
 
 /** 刻度数量选项。 */
 export interface LegendTicksOptions extends LegendValueFormat {
-  /** 刻度档数（2–9，默认 3）。 */
+  /** 刻度档数（2–9，默认 {@link LEGEND_TICK_COUNT} = 5）。 */
   readonly count?: number
+}
+
+/**
+ * 科学计数法：尾数固定 4 位小数，指数**补足两位**（`1.2345e+06`）。
+ *
+ * `toExponential(4)` 给出的是 `1.2345e+6`，指数少一位；色条刻度是等宽数字
+ * 右对齐的，指数位数不一致会让一列数字的视觉长度跳动，所以这里统一补零。
+ * 负零 / 非有限值在调用方处理，本函数只收有限非零值。
+ */
+function scientificLegendText(value: number): string {
+  const [mantissa = '0', exponent = '+0'] = value.toExponential(LEGEND_TICK_DIGITS).split('e')
+  const sign = exponent.startsWith('-') ? '-' : '+'
+  const digits = exponent.replace(/^[+-]/, '').padStart(2, '0')
+  return `${mantissa}e${sign}${digits}`
+}
+
+/**
+ * 色条刻度的**唯一**数值格式（4 位小数；过大/过小用科学计数法）。
+ *
+ * 规则：
+ *  - 非有限值 → `—`（色条上不能出现 `NaN`）；
+ *  - `0`（含 `-0`）→ `0.0000`；
+ *  - `|v| >= 1e5` 或 `< 1e-3` → 科学计数法，尾数 4 位小数（`1.2345e+06`）；
+ *  - 其余 → `toFixed(4)`。
+ *
+ * 为什么不用有效数字：荷载量值跨 N / N·m / N/m / N/m²，有效数字会让
+ * 同一列的位数不固定；固定 4 位小数 + 极端量级换科学计数法才能保证
+ * 「等宽数字右对齐」不跳列。
+ */
+export function formatLegendTickValue(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  if (value === 0) return '0.0000'
+  const magnitude = Math.abs(value)
+  if (magnitude >= LEGEND_TICK_SCIENTIFIC_HIGH || magnitude < LEGEND_TICK_SCIENTIFIC_LOW) {
+    return scientificLegendText(value)
+  }
+  const text = value.toFixed(LEGEND_TICK_DIGITS)
+  // 四舍五入可能把极小的负数写成 `-0.0000`；负零不是有效读数。
+  return text === '-0.0000' ? '0.0000' : text
 }
 
 /** 有限数 → 字符串；非有限值统一给 `—`，绝不把 `NaN` 写进图例。 */
@@ -277,11 +326,7 @@ export function formatLegendValue(value: number, options: LegendValueFormat = {}
     const clamped = Math.max(0, Math.min(8, Math.trunc(digits)))
     return value.toFixed(clamped)
   }
-  try {
-    return new Intl.NumberFormat(options.locale, { maximumSignificantDigits: 3 }).format(value)
-  } catch {
-    return String(value)
-  }
+  return formatLegendTickValue(value)
 }
 
 /**
@@ -300,7 +345,7 @@ export function legendTicks(
   if (range?.degenerate === true || !(high > low)) {
     return [formatLegendValue(high, options)]
   }
-  const rawCount = finiteOr(options.count, 3)
+  const rawCount = finiteOr(options.count, LEGEND_TICK_COUNT)
   const count = Math.max(2, Math.min(9, Math.trunc(rawCount)))
   const ticks: string[] = []
   for (let index = 0; index < count; index += 1) {

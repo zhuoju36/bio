@@ -289,12 +289,12 @@ test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇�
   assert.deepEqual(documentOf(store), before, '一次撤销恢复被剥离的荷载行 / 时程荷载')
 })
 
-test('批量删除（非级联）：任一构件仍有引用 → 整批拒绝，文档与撤销栈都不变', () => {
+test('批量删除（显式 cascade:false）：任一构件仍有引用 → 整批拒绝，文档与撤销栈都不变', () => {
   const store = createStore(cascadeDocument())
   const before = documentOf(store)
   const commandsBefore = store.commands.size
 
-  const message = errorMessage(() => store.removeMembers([4, 2]))
+  const message = errorMessage(() => store.removeMembers([4, 2], { cascade: false }))
   // 按输入顺序报第一根有引用的构件：构件 4 有 2 条构件级荷载行 + 1 条时程荷载。
   assert.match(message, /构件 4（frame）仍被 3 处引用/)
   assert.match(message, /荷载样式 恒载样式（id 21）的线荷载/)
@@ -306,8 +306,49 @@ test('批量删除（非级联）：任一构件仍有引用 → 整批拒绝，
   assert.equal(store.undo(), false)
 
   // 换一个输入顺序，报的就是第一根（构件 2），仍整批拒绝。
-  const otherMessage = errorMessage(() => store.removeMembers([2, 4]))
+  const otherMessage = errorMessage(() => store.removeMembers([2, 4], { cascade: false }))
   assert.match(otherMessage, /构件 2（frame）仍被 1 处引用/)
+})
+
+test('批量删除（默认）：引用自动修正，不再因为"仍有引用"拒绝', () => {
+  const store = createStore(cascadeDocument())
+  const before = documentOf(store)
+  const commandsBefore = store.commands.size
+
+  // 缺省 = 自动修正（本次行为变更）：荷载行 / 时程荷载随构件删除，一步撤销。
+  const summary = store.removeMembers([4, 2])
+  assert.deepEqual(store.membersV7().map((member) => member.id), [1, 3, 5, 6])
+  assert.deepEqual(summary.patternLoads, [
+    { patternId: 21, loadIndex: 2 },
+    { patternId: 22, loadIndex: 0 },
+  ])
+  assert.deepEqual(summary.timeSeriesLoads, [
+    { caseName: '地震时程', loadIndex: 2, dof: 1 },
+    { caseName: '地震时程', loadIndex: 0, dof: 0 },
+  ])
+  assert.equal(store.commands.size, commandsBefore + 1)
+  assert.equal(store.undo(), true)
+  assert.deepEqual(documentOf(store), before, '一次撤销恢复构件与全部被剥离的引用')
+})
+
+test('批量删除（默认）：构件侧编组成员关系随构件消失，组 id 进 groups 汇总', () => {
+  // v7 的成员关系只存在构件一侧（members[].groupIds）：删构件即解除，
+  // 不需要改写 groups；汇总里的 groups 让界面能说清"顺带从哪些组移除了成员"。
+  const document = baseDocumentV6({
+    members: frameMembers(3).map((member, index) =>
+      index < 2 ? { ...member, groupIds: [5, 7] } : member,
+    ),
+    groups: [
+      { id: 5, kind: 'storey', name: '一层', membership: 'explicit', attributes: {} },
+      { id: 7, kind: 'storey', name: '二层', membership: 'explicit', attributes: {} },
+    ],
+  })
+  const store = createStore(documentV7FromV6Shape(document).document)
+  const summary = store.removeMembers([1, 2])
+  assert.deepEqual(summary.groups, [5, 7], '组 id 升序去重、可断言')
+  assert.deepEqual(summary.patternLoads, [])
+  assert.deepEqual(summary.timeSeriesLoads, [])
+  assert.deepEqual(store.membersV7().map((member) => member.id), [3])
 })
 
 test('批量删除：未知 id 一次列全并整批拒绝；空数组不占撤销步', () => {

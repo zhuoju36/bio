@@ -1,7 +1,7 @@
 /**
  * 设置分区「显示」的**回执**契约（P7.13）。
  *
- * 设置里的显示开关（网格 / 原始构形 / 荷载 / 标签 / 支座 / 自重）、显示模式
+ * 设置里的显示开关（网格 / 原始构形 / 荷载 / 标签 / 支座 / 端部释放 / 自重）、显示模式
  * 与 P153 的「着色方式」下拉都只是视图偏好：改完立刻生效、没有下一步，所以
  * 必须在画布顶部的短回声里回执一句，而不是悄无声息或落到右下角通知。
  *
@@ -83,6 +83,7 @@ function prepare() {
   store.setShowLoads(false)
   store.setShowLabels(false)
   store.setShowSupports(false)
+  store.setShowReleases(false)
   store.setShowGravity(false)
   store.setColorMode('default')
 }
@@ -101,7 +102,8 @@ const TOGGLE_INDEX = Object.freeze({
   loads: 2,
   labels: 3,
   supports: 4,
-  gravity: 5,
+  releases: 5,
+  gravity: 6,
 })
 
 /**
@@ -148,14 +150,22 @@ test('显示开关：勾选/取消都回执一句（名词取词条，不是硬�
     grid.toggle(false)
     assert.equal(shown[5], '已隐藏网格')
 
+    const releases = view.checkboxes[TOGGLE_INDEX.releases]
+    releases.toggle(true)
+    assert.equal(store.showReleases, true)
+    assert.equal(shown[6], '已显示端部释放标记')
+    releases.toggle(false)
+    assert.equal(store.showReleases, false)
+    assert.equal(shown[7], '已隐藏端部释放标记')
+
     const gravity = view.checkboxes[TOGGLE_INDEX.gravity]
     gravity.toggle(true)
-    assert.equal(shown[6], '已显示自重')
+    assert.equal(shown[8], '已显示自重')
 
     const undeformed = view.checkboxes[TOGGLE_INDEX.undeformed]
     undeformed.toggle(true)
-    assert.equal(shown[7], '已显示原始')
-    assert.equal(shown.length, 8, '每次开关只回执一条（不重复、不叠加）')
+    assert.equal(shown[9], '已显示原始')
+    assert.equal(shown.length, 10, '每次开关只回执一条（不重复、不叠加）')
   } finally {
     view.dispose()
     installInfoNotice(null)

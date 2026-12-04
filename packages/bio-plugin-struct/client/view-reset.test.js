@@ -22,7 +22,7 @@ function snapshot() {
     showLabels: store.showLabels,
     showUndeformed: store.showUndeformed,
     loadDirectionFilter: store.loadDirectionFilter,
-    previewCaseName: store.previewCaseName,
+    loadDisplayPatternId: store.loadDisplayPatternId,
     caseName: store.caseName,
     deformationContour: store.deformationContour,
     frameStressComponent: store.frameStressComponent,
@@ -45,7 +45,7 @@ function restore(saved) {
   store.showLabels = saved.showLabels
   store.showUndeformed = saved.showUndeformed
   store.loadDirectionFilter = saved.loadDirectionFilter
-  store.previewCaseName = saved.previewCaseName
+  store.loadDisplayPatternId = saved.loadDisplayPatternId
   store.caseName = saved.caseName
   store.deformationContour = saved.deformationContour
   store.frameStressComponent = saved.frameStressComponent
@@ -127,61 +127,74 @@ test('方向过滤：白名单 all/gravity/global/local，坏值不改状态、�
   }
 })
 
-test('loadDisplayCaseName：只认荷载工况，预览优先、其次结果工况、最后第一条（不写回）', () => {
+test('loadDisplayPatternOf：选中样式优先，未选/失效回落到第一条（不写回）', () => {
   const saved = snapshot()
   try {
     store.caseName = '风载'
     store.document = {
+      patterns: [
+        { id: 10, name: '恒载样式' },
+        { id: 11, name: '风载样式' },
+      ],
       loadCases: [{ name: '恒载' }, { name: '风载' }],
       loadCombinations: [{ name: '基本组合' }],
     }
-    assert.equal(store.loadDisplayCaseName(), '风载', '没有预览选择时用结果工况')
+    store.loadDisplayPatternId = null
+    assert.equal(store.loadDisplayPatternOf(), 10, '没收到事件时回落第一条样式')
 
-    // P308：预览工况与结果工况是两个独立选择，预览优先。
-    store.previewCaseName = null
-    assert.equal(store.setPreviewCase('恒载'), true)
-    assert.equal(store.caseName, '风载', '设预览工况不改结果当前工况')
-    assert.equal(store.loadDisplayCaseName(), '恒载', '预览选择优先于结果工况')
-    assert.equal(store.setPreviewCase('恒载'), false, '同值不 emit')
+    // 需求 5：样式选择与结果工况是两个独立选择。
+    assert.equal(store.setLoadDisplayPatternId(11), true)
+    assert.equal(store.caseName, '风载', '设样式不改结果当前工况')
+    assert.equal(store.loadDisplayPatternOf(), 11, '选中样式优先')
+    assert.equal(store.setLoadDisplayPatternId(11), false, '同值不 emit')
 
     store.caseName = '基本组合'
-    assert.equal(store.loadDisplayCaseName(), '恒载', '结果换工况不影响荷载预览')
+    assert.equal(store.loadDisplayPatternOf(), 11, '结果换工况不影响荷载样式')
 
-    store.previewCaseName = null
+    store.loadDisplayPatternId = null
     store.caseName = null
-    assert.equal(store.loadDisplayCaseName(), '恒载', '未求解时用第一条工况画荷载')
+    assert.equal(store.loadDisplayPatternOf(), 10, '未求解时用第一条样式画荷载')
     assert.equal(store.caseName, null, '回退是显示层默认值，不冒充用户选择')
 
-    // P339：荷载组合不出现在「显示荷载」口径里；只有组合时没有可显示工况。
-    store.document = { loadCases: [], loadCombinations: [{ name: '基本组合' }] }
-    assert.equal(store.loadDisplayCaseName(), null)
+    // 'all' = 全部样式（不是第一条，也不是关闭）。
+    store.loadDisplayPatternId = 'all'
+    assert.equal(store.loadDisplayPatternOf(), 'all')
 
-    store.document = { loadCases: [], loadCombinations: [] }
-    assert.equal(store.loadDisplayCaseName(), null)
+    store.document = { patterns: [], loadCases: [], loadCombinations: [] }
+    store.loadDisplayPatternId = null
+    assert.equal(store.loadDisplayPatternOf(), null)
   } finally {
     restore(saved)
   }
 })
 
-test('setPreviewCase：非法值忽略，换文档时 reconcilePreviewCaseName 清掉悬空预览', () => {
+test('setLoadDisplayPatternId：非法值忽略，换文档时 reconcileLoadDisplayPattern 清掉悬空选择', () => {
   const saved = snapshot()
   try {
-    store.document = { loadCases: [{ name: '恒载' }, { name: '风载' }], loadCombinations: [] }
+    store.document = {
+      patterns: [{ id: 10, name: '恒载样式' }, { id: 11, name: '风载样式' }],
+      loadCases: [{ name: '恒载' }],
+      loadCombinations: [],
+    }
     store.caseName = '恒载'
-    store.previewCaseName = null
-    for (const bad of ['', '   ', null, 1, {}]) {
-      assert.equal(store.setPreviewCase(bad), false)
-      assert.equal(store.previewCaseName, null)
+    store.loadDisplayPatternId = null
+    for (const bad of ['', '   ', 0, -1, 1.5, {}]) {
+      assert.equal(store.setLoadDisplayPatternId(bad), false)
+      assert.equal(store.loadDisplayPatternId, null)
     }
 
-    assert.equal(store.setPreviewCase('风载'), true)
-    assert.equal(store.previewCaseName, '风载')
+    assert.equal(store.setLoadDisplayPatternId('11'), true, '字符串数字（下拉原值）也接受')
+    assert.equal(store.loadDisplayPatternId, 11)
     assert.equal(store.caseName, '恒载')
 
-    store.document = { loadCases: [{ name: '恒载' }], loadCombinations: [] }
-    assert.equal(store.reconcilePreviewCaseName(), true, '新文档没有风载 → 清空预览')
-    assert.equal(store.previewCaseName, null)
-    assert.equal(store.reconcilePreviewCaseName(), false, '已经合法/为空时不动')
+    assert.equal(store.setLoadDisplayPatternId('all'), true)
+    assert.equal(store.loadDisplayPatternId, 'all')
+
+    store.loadDisplayPatternId = 11
+    store.document = { patterns: [{ id: 10, name: '恒载样式' }], loadCases: [], loadCombinations: [] }
+    assert.equal(store.reconcileLoadDisplayPattern(), true, '新文档没有 #11 → 清空选择')
+    assert.equal(store.loadDisplayPatternId, null)
+    assert.equal(store.reconcileLoadDisplayPattern(), false, '已经合法/为空时不动')
   } finally {
     restore(saved)
   }

@@ -7,14 +7,15 @@
  * | 分组 | 成员 |
  * |---|---|
  * | 变形与模态 | 原始模型、变形、振型、阶次下拉 |
- * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T |
- * | 应力 | 应力 |
+ * | 框架内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T |
+ * | 框架应力 | 轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力 |
+ * | 面应力 | 面应力（壳 / 膜面内应力） |
  * | 输出 | 结果表、报告…（本轮不变） |
  * | 工况 | 工况 / 组合下拉（workbench，跨包，不在本测试范围） |
  *
  * bio-ui 的组顺序 = 组内**最小 order**（见 `ribbon.ts` 的 `orderedGroups`），
- * 所以这里同时钉住"组名/成员"和"组序"，防止以后调 order 把「应力」排到
- * 「内力」前面。命令分散在两个模块（静态视图 vs 数据依赖的振型），测试把
+ * 所以这里同时钉住"组名/成员"和"组序"，防止以后调 order 把「面应力」排到
+ * 「框架应力」前面。命令分散在两个模块（静态视图 vs 数据依赖的振型），测试把
  * 两边合并后按功能区真实规则分组。
  */
 import assert from 'node:assert/strict'
@@ -126,12 +127,22 @@ test('结果页分组：四个物理量组 id 与成员集合', () => {
   assert.equal(labelOf('output'), translate('zh-CN', 'struct.group.output'))
 })
 
-test('结果页分组顺序：变形与模态 → 内力 → 应力 → 框架应力 → 输出（跨包工况 90 排最后）', () => {
+test('结果页分组顺序：变形与模态 → 框架内力 → 框架应力 → 面应力 → 输出（跨包工况 90 排最后）', () => {
   const grouped = groupOf(resultCommands())
-  assert.deepEqual(grouped.names, ['deformation', 'internal-force', 'stress', 'frame-stress', 'output'])
+  assert.deepEqual(grouped.names, ['deformation', 'internal-force', 'frame-stress', 'stress', 'output'])
   const ranks = grouped.names.map((name) => grouped.rank(name))
-  // P313 删除「原始」后，变形与模态组从「变形」的 order 10 起。
-  assert.deepEqual(ranks, [10, 20, 30, 31, 40])
+  const commands = resultCommands()
+  const labelOf = (group) => {
+    const command = commands.find((item) => item.group === group)
+    assert.ok(command !== undefined, `缺少 ${group} 组命令`)
+    return command.groupLabel()
+  }
+  // P313 删除「原始」后，变形与模态组从「变形」的 order 10 起；
+  // 需求 10 起「面应力」排到「框架应力」（31–34）之后，取 35。
+  assert.deepEqual(ranks, [10, 20, 31, 35, 40])
+  // 中文分组名按需求 10 改名（英文由 `messages.js` 成对提供）。
+  assert.equal(labelOf('internal-force'), '框架内力')
+  assert.equal(labelOf('stress'), '面应力')
   // 组序必须严格递增；相等/逆序都会让功能区换位置。
   assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b))
   assert.equal(new Set(ranks).size, ranks.length, '组最小 order 不能相同')

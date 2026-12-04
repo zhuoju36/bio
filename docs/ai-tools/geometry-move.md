@@ -9,7 +9,7 @@
 | 整个模型平移（如“整体向上 1 m”） | `struct.translate_members`，省略 `ids` | 全部构件（joint 引用）+ 全部 Link / 刚性连接 + 全部孤立节点 |
 | 指定一批构件平移 | `struct.translate_members` + `ids` | 只平移这些构件的 joint；连接与孤立节点**不动** |
 | 移动一个节点（joint） | `struct.move_joint` | 该 joint 上的所有引用一起移动 |
-| 新建 / 删除**孤立节点** | `struct.add_joint` / `struct.delete_joint` | 新建返回 joint id；删除按 joint id，被引用时整条拒绝 |
+| 新建 / 删除**孤立节点** | `struct.add_joint` / `struct.delete_joint` / `struct.delete_joints` | 新建返回 joint id；删除按 joint id；缺省自动修正非构件引用，批量用 `delete_joints`（一步撤销） |
 | 绕任意轴旋转（角度用度） | `struct.rotate_members` | 指定构件（或整个模型）；共享 joint 按 `mode` 联动或拆开 |
 | 复制一份并偏移（原件不动） | `struct.copy_members` | 指定构件；新 id 副本，可选复制支座 / 荷载 / 编组 |
 | 线性 / 圆形排列多份 | `struct.array_members` | 指定构件；`count` 份副本**不含原件**，上限 200 |
@@ -34,9 +34,15 @@
 4. 一条命令 = 一步撤销，历史标签是“移动节点 (x, y, z)”。
 
 **新建 / 删除节点**：`struct.add_joint` 新建一个**孤立节点**并返回 **joint id**（重复坐标或
-与已有 joint 重合会被拒绝）；`struct.delete_joint` 按 **joint id** 删除孤立节点，
-**只删无引用的 joint、不删构件节点**，仍被构件 / Link / 刚性连接 / 编组引用时整条
-拒绝并列出引用方。先 `struct.list_joints` 确认 id、坐标与引用，不要把坐标当 id 传。
+与已有 joint 重合会被拒绝）；`struct.delete_joint` 按 **joint id** 删除一个节点，
+`struct.delete_joints` 批量删除（`{"joints":[3,4]}`，一次调用 = **一步撤销**）。
+
+删除缺省**自动修正引用**（本次行为变更）：锚在该节点上的节点荷载 / 强制位移行、
+编组节点成员、一端落在该节点的刚性连接、时程荷载行一并删除，响应 `cascaded`
+列出顺带删了什么（荷载行 / 编组 / 刚性连接 + notes）。构件端点 / 内部连接点
+（含 Link）仍**整条拒绝**——构件不能没有节点，先改构件几何 / 删连接 / 用
+`struct.join_joints` 合并。`cascade:false` 时任何引用都整批拒绝并列出（确认对话框用）。
+先 `struct.list_joints` 确认 id、坐标与引用，不要把坐标当 id 传。
 
 ## 4. 旋转（`struct.rotate_members`）
 
@@ -146,6 +152,6 @@
 ## 相关工具（真实名）
 
 `struct.translate_members`、`struct.rotate_members`、`struct.copy_members`、`struct.array_members`、
-`struct.mirror_copy`、`struct.move_joint`、`struct.add_joint`、`struct.delete_joint`、
+`struct.mirror_copy`、`struct.move_joint`、`struct.add_joint`、`struct.delete_joint`、`struct.delete_joints`、
 `struct.list_joints`、`struct.update_member`、`struct.update_members`、`struct.undo`、
 `struct.redo`、`struct.query_result`

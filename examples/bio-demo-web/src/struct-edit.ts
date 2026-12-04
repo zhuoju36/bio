@@ -2130,15 +2130,14 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     if (member === undefined) {
       return fail([issue('member-not-found', `构件 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
     }
-    // `cascade` **只有字面量 true** 才级联：脚本传 "true" / 1 之类真值时不静默
-    // 删掉用户的支座与荷载——旧语义（拒绝并给引用清单）才是安全缺省。
-    const cascade = payload['cascade'] === true
-    let cascaded: MemberCascadeRemoval | undefined
+    // 默认自动修正引用（本次行为变更）：荷载行 / 时程荷载一并删，编组成员关系
+    // 随构件消失。只有**字面量 false** 才走显式拒绝（给确认对话框看清单）。
+    const cascade = payload['cascade'] !== false
+    let summary: MemberCascadeRemoval | undefined
     try {
       service.edit((store) => {
-        cascaded = cascade
-          ? store.removeMember(id, { cascade: true })
-          : store.removeMember(id)
+        const removed = store.removeMember(id, { cascade })
+        if (cascadeRemovalHasContent(removed)) summary = removed
       })
     } catch (error) {
       return fail([issue('member-remove-failed', messageOf(error), 'id')])
@@ -2148,7 +2147,7 @@ export function membersRequest(service: StructEditService, payload: unknown): St
       action,
       id,
       issues: documentIssuesAfter(service),
-      ...(cascaded === undefined ? {} : { cascaded }),
+      ...(summary === undefined ? {} : { cascaded: summary }),
     }
   }
 
@@ -2273,9 +2272,15 @@ export function unknownMemberUpdateFields(value: unknown): readonly string[] {
   return Object.keys(value).filter((key) => !allowed.includes(key))
 }
 
-/** 解析批量请求的 `ids`：正整数、非空、不重复，一次列全问题。 */
+/**
+ * 解析批量请求的 `ids`：正整数、非空、不重复，一次列全问题。
+ *
+ * `noun` 只影响错误文案（构件 / 节点）：两种批量删除的 id 规则完全一样，
+ * 分开实现会让"节点允许重复、构件不允许"这类口径迟早分叉。
+ */
 function parseBatchMemberIds(
   raw: unknown,
+  noun = '构件',
 ): { readonly ok: true; readonly ids: readonly number[] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   if (!Array.isArray(raw) || raw.length === 0) {
     return {
@@ -2283,7 +2288,7 @@ function parseBatchMemberIds(
       issues: [
         issue(
           'ids-invalid',
-          `批量编辑需要非空 ids 数组（正整数构件 id），实际 ${describeValue(raw)}。`,
+          `批量编辑需要非空 ids 数组（正整数${noun} id），实际 ${describeValue(raw)}。`,
           'ids',
         ),
       ],
@@ -2296,7 +2301,7 @@ function parseBatchMemberIds(
       issues.push(
         issue(
           'id-invalid',
-          `ids[${index}]=${describeValue(candidate)} 不是正整数构件 id。`,
+          `ids[${index}]=${describeValue(candidate)} 不是正整数${noun} id。`,
           `ids[${index}]`,
         ),
       )
@@ -2306,7 +2311,7 @@ function parseBatchMemberIds(
       issues.push(
         issue(
           'ids-duplicate',
-          `ids[${index}]=${candidate} 与同一批的另一条重复：一次编辑里同一根构件只能出现一次。`,
+          `ids[${index}]=${candidate} 与同一批的另一条重复：一次编辑里同一个${noun}只能出现一次。`,
           `ids[${index}]`,
         ),
       )
@@ -2316,6 +2321,18 @@ function parseBatchMemberIds(
   }
   if (issues.length > 0) return { ok: false, issues }
   return { ok: true, ids }
+}
+
+/** 本次删除是否顺带移除了引用（决定响应里是否带 `cascaded` 字段）。 */
+function cascadeRemovalHasContent(summary: MemberCascadeRemoval | undefined): boolean {
+  if (summary === undefined) return false
+  return (
+    summary.patternLoads.length +
+      summary.timeSeriesLoads.length +
+      (summary.groups?.length ?? 0) +
+      (summary.rigidLinks?.length ?? 0) >
+    0
+  )
 }
 
 /**
@@ -2575,8 +2592,9 @@ export function membersBatchPatchRequest(
 /**
  * **按 id 批量删除构件**（AI 工具 `struct.delete_members` 的端点）。
  *
- * 与单条删除同一套引用守卫（`store.removeMember`）：默认**不级联**，有引用就
- * 拒绝并列出引用清单；`cascade: true` 时一并删除支座 / 样式行 / 时程荷载。
+ * 与单条删除同一套 store 原语（`store.removeMembers`）。**缺省自动修正引用**
+ * （本次行为变更）：构件级荷载行 / 时程荷载行一并删除，构件侧的编组成员关系
+ * 随构件消失并计入 `cascaded`；`cascade:false` 才走旧的"列出引用并整批拒绝"。
  * 批量删除在一条事务里执行，任一失败整批回滚。
  */
 export function membersBatchRemoveRequest(
@@ -2589,8 +2607,8 @@ export function membersBatchRemoveRequest(
   const idResult = parseBatchMemberIds(payload['ids'])
   if (!idResult.ok) return fail(idResult.issues)
   const ids = idResult.ids
-  // 与单条删除一致：只有字面量 true 才级联（"true" / 1 不静默删引用）。
-  const cascade = payload['cascade'] === true
+  // 默认自动修正引用；只有**字面量 false** 才走显式拒绝（"false" / 0 不改变默认）。
+  const cascade = payload['cascade'] !== false
 
   const current = currentDocument(service)
   if (!current.ok) return current.result
@@ -2628,28 +2646,23 @@ export function membersBatchRemoveRequest(
   let cascaded: MemberCascadeRemoval | undefined
   try {
     service.edit((store) => {
-      // 级联倒计时只认字面量 true 的 `cascade`：批量原语返回汇总的级联清单
-      // （按输入 id 顺序、每根内部按文档顺序），直接作为响应里的 `cascaded`。
+      // 批量原语返回汇总的级联清单（按输入 id 顺序、每根内部按文档顺序），
+      // 直接作为响应里的 `cascaded`；拒绝模式下能删成功说明没有引用，汇总为空。
       const summary = store.removeMembers(ids, { cascade })
-      if (cascade) cascaded = summary
+      if (cascadeRemovalHasContent(summary)) cascaded = summary
     })
   } catch (error) {
     // 批量原语校验失败时还没写任何字段（失败不占撤销步）：响应里不报"删了几根"，
     // 界面据此显示"整批回滚"，而不是"删了前几根"这种不存在的中间态。
     return fail([issue('members-remove-failed', messageOf(error), 'ids')])
   }
-  // 只有真的移除了引用才带 `cascaded`（与单条删除同一口径：空汇总不出现该字段）。
-  const cascadedRemoval =
-    cascaded !== undefined &&
-    cascaded.patternLoads.length + cascaded.timeSeriesLoads.length > 0
-      ? cascaded
-      : undefined
+  // 只有真的移除了引用才带 `cascaded`（空汇总不出现该字段）。
   return {
     ok: true,
     action: 'remove',
     ids,
     issues: documentIssuesAfter(service),
-    ...(cascadedRemoval === undefined ? {} : { cascaded: cascadedRemoval }),
+    ...(cascaded === undefined ? {} : { cascaded }),
   }
 }
 
@@ -5177,8 +5190,30 @@ export type JointsEditResult =
       readonly joints: readonly JointV7Info[]
       /** `move` / `remove` / `split` 的目标节点 id。 */
       readonly id?: number
+      /**
+       * 批量删除涉及的节点 id（顺序同请求、已去重）。单条编辑不出现本字段。
+       * 与构件批量删除的 `ids` 同一口径，界面不必为节点另写一套解析。
+       */
+      readonly ids?: readonly number[]
+      /**
+       * 批量删除**实际移除**的节点 id。
+       *
+       * 与 `ids` 同值：批量删除要么整批成功、要么整批零写入，不存在中间态。
+       * 单独给 `removed` 是为了让调用方（脚本 / 界面）不必先读请求参数就能
+       * 知道"删掉了哪些"——与 `POST /api/struct/members/batch-remove` 的响应
+       * 形状对齐（那里也有 `ids`）。
+       */
+      readonly removed?: readonly number[]
       /** 对用户可见的动作说明（`split` 会说明节点属性留在原节点）。 */
       readonly notes?: readonly string[]
+      /**
+       * 本次删除**顺带修正**了哪些引用（荷载行 / 编组 / 刚性连接）。
+       *
+       * 缺省 = 没有移除任何引用。与构件删除共用 {@link MemberCascadeRemoval}
+       * 形状，前端删除流程读同一套字段（`patternLoads` / `timeSeriesLoads` /
+       * `groups` / `rigidLinks`）。
+       */
+      readonly cascaded?: MemberCascadeRemoval
       readonly issues: readonly StructEditIssue[]
     }
   | {
@@ -5187,6 +5222,9 @@ export type JointsEditResult =
       /** 建议的 HTTP 状态：404 = 节点不存在；409 = 节点仍被引用。 */
       readonly status?: 404 | 409
     }
+
+/** `POST /api/struct/joints/batch-remove` 的结果（与 `JointsEditResult` 同构）。 */
+export type JointsBatchRemoveResult = JointsEditResult
 
 /** `GET /api/struct/joints` 的结果。 */
 export type JointsListResult =
@@ -5300,22 +5338,34 @@ function parseJointName(
 }
 
 /**
- * 一个 joint 被哪些文档实体引用（删除前的 409 清单）。
+ * 一个 joint 被哪些文档实体引用（删除前的 409 清单 / 默认自动修正的说明）。
  *
  * 与 store `jointReferences` 同一口径（构件端点 / 内部连接点 / 节点荷载 /
  * 编组 / 刚性连接），但这里只读 v7 文档、**不写、不占用撤销步**——DELETE 的
  * 拒绝要在 `edit()` 之外先算出来，才能带上完整引用清单。
+ *
+ * `blocking` 是本次"自动修正引用"的边界：构件端点 / 内部连接点无法自动修正
+ * （构件不能没有结点），其余几类在缺省模式下会随结点删除一起清掉。单条 DELETE
+ * 只拦 blocking 项；`cascade:false` 的批量请求才把所有项都当拒绝理由。
  */
+interface JointReferenceIssue {
+  readonly code: string
+  readonly message: string
+  readonly field: string
+  readonly blocking: boolean
+}
+
 function jointReferencesInV7(
   document: ProjectDocumentV7,
   jointId: number,
-): readonly { readonly code: string; readonly message: string; readonly field: string }[] {
-  const issues: { code: string; message: string; field: string }[] = []
+): readonly JointReferenceIssue[] {
+  const issues: JointReferenceIssue[] = []
   for (const member of document.members) {
     for (const [index, entry] of member.joints.entries()) {
       if (entry !== jointId) continue
       issues.push({
         code: 'joint-referenced',
+        blocking: true,
         message:
           `节点 ${jointId} 是构件 ${member.id} 的${index === 0 ? ' i' : index === member.joints.length - 1 ? ' j' : '中间'} 端点；` +
           '删除它会让构件引用悬空。请先改构件几何（joints）或删除该构件。',
@@ -5326,6 +5376,7 @@ function jointReferencesInV7(
       if (entry !== jointId) continue
       issues.push({
         code: 'joint-referenced',
+        blocking: true,
         message:
           `节点 ${jointId} 是构件 ${member.id} 的内部连接点[${index}]；` +
           '请先用 removeInteriorJoint（或断开 T 形连接）再删除节点。',
@@ -5342,9 +5393,10 @@ function jointReferencesInV7(
       if (load['joint'] !== jointId) continue
       issues.push({
         code: 'joint-referenced',
+        blocking: false,
         message:
           `节点 ${jointId} 上锚有荷载样式「${pattern.name}」的 loads[${loadIndex}]（${String(load['kind'])}）；` +
-          '请先删除该荷载再删除节点。',
+          '默认会随节点删除一并删除该荷载行。',
         field: 'id',
       })
     }
@@ -5354,7 +5406,8 @@ function jointReferencesInV7(
     if (!Array.isArray(jointIds) || !jointIds.includes(jointId)) continue
     issues.push({
       code: 'joint-referenced',
-      message: `节点 ${jointId} 是编组 ${group.id}（${group.name}）的节点成员；请先把它移出编组。`,
+      blocking: false,
+      message: `节点 ${jointId} 是编组 ${group.id}（${group.name}）的节点成员；默认会自动把它移出编组。`,
       field: 'id',
     })
   }
@@ -5362,7 +5415,10 @@ function jointReferencesInV7(
     if (link.master !== jointId && link.slave !== jointId) continue
     issues.push({
       code: 'joint-referenced',
-      message: `节点 ${jointId} 是刚性连接 ${link.id} 的 ${link.master === jointId ? 'master' : 'slave'} 端；请先删除该连接。`,
+      blocking: false,
+      message:
+        `节点 ${jointId} 是刚性连接 ${link.id} 的 ${link.master === jointId ? 'master' : 'slave'} 端；` +
+        '默认会整条删除该连接（一端不存在即无法成立）。',
       field: 'id',
     })
   }
@@ -5680,7 +5736,14 @@ export function jointPatchRequest(
   }
 }
 
-/** `DELETE /api/struct/joints/:id`：删除节点（有引用 → 409 + 引用清单）。 */
+/**
+ * `DELETE /api/struct/joints/:id`：删除节点。
+ *
+ * 缺省**自动修正**非构件引用（节点荷载 / 强制位移行、编组节点成员、刚性连接、
+ * 时程荷载行），响应里的 `cascaded` 说明顺带删了什么；构件端点 / 内部连接点
+ * 仍拦删除（构件不能没有结点）→ 409 + 逐条清单。单条端点没有请求体，因此不提供
+ * `cascade:false`；需要"先看清单再决定"的调用方用批量端点显式传 `cascade:false`。
+ */
 export function jointRemoveRequest(service: StructEditService, id: unknown): JointsEditResult {
   if (!isEntityId(id)) {
     return {
@@ -5701,24 +5764,30 @@ export function jointRemoveRequest(service: StructEditService, id: unknown): Joi
     }
   }
   const references = jointReferencesInV7(current.document, joint.id)
-  if (references.length > 0) {
+  const blocking = references.filter((entry) => entry.blocking)
+  if (blocking.length > 0) {
     return {
       ok: false,
       status: 409,
       issues: [
         issue(
           'joint-still-referenced',
-          `节点 ${id}（[${joint.coords.join(', ')}]）仍被 ${references.length} 处引用；` +
-            '删除它会让这些引用悬空。请先处理下列引用（改锚 / 删除 / 用 joinJoints 合并），再删除节点。',
+          `节点 ${id}（[${joint.coords.join(', ')}]）仍被 ${blocking.length} 处构件引用；` +
+            '构件不能没有它的节点：请先改构件几何 / 用 joinJoints 合并 / 显式删除这些构件。' +
+            (references.length === blocking.length
+              ? ''
+              : '其余非构件引用（荷载 / 编组 / 刚性连接）默认会随节点删除自动清掉。'),
           'id',
         ),
-        ...references.map((entry) => issue(entry.code, entry.message, entry.field)),
+        ...blocking.map((entry) => issue(entry.code, entry.message, entry.field)),
       ],
     }
   }
+  let summary: MemberCascadeRemoval | undefined
   try {
     service.edit((store) => {
-      store.removeJoint(joint.id)
+      const removed = store.removeJoint(joint.id)
+      if (cascadeRemovalHasContent(removed)) summary = removed
     })
   } catch (error) {
     return { ok: false, issues: [issue('joint-remove-failed', messageOf(error), 'id')] }
@@ -5729,6 +5798,77 @@ export function jointRemoveRequest(service: StructEditService, id: unknown): Joi
     id: joint.id,
     joints: [],
     issues: documentIssuesAfter(service),
+    ...(summary === undefined ? {} : { cascaded: summary }),
+  }
+}
+
+/**
+ * `POST /api/struct/joints/batch-remove`：批量删除节点（**一次扫描、一步撤销**）。
+ *
+ * 请求体 `{ ids:[1,2], cascade?:boolean }`：
+ *  - 缺省 `cascade` = 自动修正引用（与单条 DELETE 同语义）：`groups[].jointIds`
+ *    移除、节点荷载 / 强制位移行删除、刚性连接整条删除、时程荷载行删除；
+ *  - `cascade:false`：任何引用都整批拒绝并列全（确认对话框用），零写入；
+ *  - 构件端点 / 内部连接点任何模式下都拒绝（构件不能没有结点）。
+ *
+ * 响应与 `members/batch-remove` 同构：`{ ok, action:'remove', ids, removed,
+ * joints, issues, cascaded?, notes? }`。批量端点只发一次 `document-changed`，
+ * 视口只重建一次——逐条 DELETE 在 1000 节点时是 1000 次重建。
+ */
+export function jointsBatchRemoveRequest(
+  service: StructEditService,
+  payload: unknown,
+): JointsBatchRemoveResult {
+  if (!isRecord(payload)) {
+    return { ok: false, issues: [issue('request-invalid', '请求体必须是 JSON 对象。', 'body')] }
+  }
+  const idResult = parseBatchMemberIds(payload['ids'], '节点')
+  if (!idResult.ok) return { ok: false, issues: idResult.issues }
+  const ids = idResult.ids
+  // 默认自动修正引用；只有**字面量 false** 才走显式拒绝。
+  const cascade = payload['cascade'] !== false
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const present = new Set(current.document.joints.map((joint) => joint.id))
+  const missing = ids.filter((id) => !present.has(id))
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      status: 404,
+      issues: [
+        issue('joint-not-found', `节点 id ${missing.join('、')} 不在当前文档中，可能已被删除。`, 'ids'),
+      ],
+    }
+  }
+
+  // `store.removeJoints` 在写入前整批校验（缺 id / 构件引用 / cascade:false 的引用），
+  // 任一失败都在写入前抛出：批量端点要么整批成功、要么零写入，不存在"删了前几个"。
+  let summary: MemberCascadeRemoval | undefined
+  try {
+    service.edit((store) => {
+      const removed = store.removeJoints(ids, { cascade })
+      if (cascadeRemovalHasContent(removed)) summary = removed
+    })
+  } catch (error) {
+    const message = messageOf(error)
+    // 两类失败都是"文档状态不允许这次删除"（构件引用 / cascade:false 有引用）→ 409，
+    // 与单条 DELETE 的状态码同一口径；payload 语法错误在更早就返回 400 了。
+    const conflict = /仍被 .*引用/.test(message)
+    return {
+      ok: false,
+      ...(conflict ? { status: 409 as const } : {}),
+      issues: [issue('joints-remove-failed', message, 'ids')],
+    }
+  }
+  return {
+    ok: true,
+    action: 'remove',
+    ids,
+    removed: ids,
+    joints: [],
+    issues: documentIssuesAfter(service),
+    ...(summary === undefined ? {} : { cascaded: summary }),
   }
 }
 
@@ -6568,12 +6708,22 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
         ),
       ])
     }
+    let summary: MemberCascadeRemoval | undefined
     try {
-      service.edit((store) => store.removeJoint(id))
+      service.edit((store) => {
+        const removed = store.removeJoint(id)
+        if (cascadeRemovalHasContent(removed)) summary = removed
+      })
     } catch (error) {
       return fail([issue('joint-remove-failed', messageOf(error), 'id')])
     }
-    return { ok: true, action: 'remove', id, issues: documentIssuesAfter(service) }
+    return {
+      ok: true,
+      action: 'remove',
+      id,
+      issues: documentIssuesAfter(service),
+      ...(summary === undefined ? {} : { cascaded: summary }),
+    }
   }
   if (action === 'move') {
     const from = payload['from']

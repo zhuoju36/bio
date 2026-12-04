@@ -104,6 +104,21 @@ export interface RibbonTabSpec {
 }
 
 /**
+ * 选项卡的**只读视图**（`Ribbon.tabs` 的条目）。
+ *
+ * 为什么要把 `enabled` 暴露成查询而不是让调用方读 DOM：宿主（结构工作台 /
+ * 专业插件）需要判断"我是不是该把用户从这个页签挪走"，而 `aria-disabled`
+ * 是渲染结果、不是契约。这里给出与真实可点击状态同源的布尔值。
+ */
+export interface RibbonTab {
+  readonly id: string
+  /** 最近一次求值后的标题（函数标题在 `refresh()` 后更新）。 */
+  readonly title: string
+  /** `false` = 页签被 `setTabEnabled()` 禁用：灰显、不可点击。 */
+  readonly enabled: boolean
+}
+
+/**
  * 分组标题：字符串（注册时快照）或函数（`refresh()` 时重新求值）。
  *
  * 与 `group` 分开是必须的：`group` 是**分组键**，切语言后必须保持不变，
@@ -424,6 +439,27 @@ export interface Ribbon {
   setTabOrder(id: string, order: number): boolean
   /** 改写选项卡显示标题（专业 profile 可把「定义」改名为「编辑」）。 */
   setTabTitle(id: string, title: RibbonTabTitle): boolean
+  /**
+   * 启用 / 禁用选项卡头。返回是否命中该选项卡（未知 id 返回 `false`）。
+   *
+   * 禁用态：灰显、原生 `disabled`（点不动）、`aria-disabled="true"`。
+   * 恢复时还原可点。**禁用当前激活页签会自动退到最近可用的页签**——否则
+   * 用户停在一块已经不该看的面板上（结果过期时正是如此），功能区内容区
+   * 会变成一页不该存在的按钮。
+   */
+  setTabEnabled(id: string, enabled: boolean): boolean
+  /**
+   * 订阅"选项卡集合发生变化"（注册 / 注销）。
+   *
+   * 为什么需要它：页签可能由**别的插件**在装配晚期才注册（钢结构 / 混凝土），
+   * 而按"有没有结果"禁用页签的调用方在更早时就已同步过一次。没有这条通知，
+   * 它只能靠定时重试猜注册时机——猜早了漏禁用，猜晚了白烧定时器。
+   *
+   * 返回取消订阅函数。销毁后订阅返回空操作。
+   */
+  onTabsChanged(listener: () => void): () => void
+  /** 选项卡快照（按当前显示顺序）；`enabled` 与真实可点击状态同源。 */
+  readonly tabs: readonly RibbonTab[]
   /** 折叠/展开内容区。 */
   setCollapsed(collapsed: boolean): void
   /** 当前选项卡 id（没有选项卡时为空串）。 */
@@ -523,6 +559,13 @@ interface TabEntry {
   readonly panel: HTMLElement
   /** 当前是否显示（有命令、keepEmpty 或 empty）；`syncTabVisibility()` 维护。 */
   visible: boolean
+  /**
+   * 是否可用（`setTabEnabled()` 维护）。
+   *
+   * 与 `visible` 分开：禁用页签仍然**存在**（用户要知道"这里有个结果页，
+   * 但现在不能看"），只是不可点、灰显。空页签则是根本不存在。
+   */
+  enabled: boolean
 }
 
 /**
@@ -894,6 +937,13 @@ export function createRibbon(options: RibbonOptions): Ribbon {
    * CAD「开始」页，而不是空的结构页。
    */
   let userPinned = false
+  /**
+   * 上一个激活页签（不是当前页）。
+   *
+   * 只服务"当前页签被禁用"这一种情况：用户停在结果页而结果刚过期时，
+   * 把他送回刚才待过的那一页，比跳回第一个页签更接近他的上下文。
+   */
+  let previousActiveTab = ''
   let collapsed = options.collapsed === true
   let destroyed = false
 
@@ -941,9 +991,15 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       const active = tab.id === activeTab
       tab.button.classList.toggle('is-active', active)
       tab.button.setAttribute('aria-selected', String(active))
-      tab.button.setAttribute('tabindex', active ? '0' : '-1')
+      // 禁用页签不参与 Tab 键序（原生 disabled 也已经点不到）。
+      tab.button.setAttribute('tabindex', active && tab.enabled ? '0' : '-1')
       tab.panel.hidden = !active
     }
+  }
+
+  /** 记录"从哪一页切走"，供禁用当前页时回退（只记不同且非空的两页）。 */
+  const rememberPreviousTab = (next: string): void => {
+    if (activeTab !== '' && activeTab !== next) previousActiveTab = activeTab
   }
 
   const applyCollapsed = (): void => {
@@ -1000,21 +1056,31 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const chooseActiveTab = (): string => {
     if (userPinned) {
       const pinned = tabs.find((tab) => tab.id === activeTab)
-      if (pinned?.visible === true) return pinned.id
+      if (pinned?.visible === true && pinned.enabled) return pinned.id
     }
     if (preferredTab !== null) {
       const preferred = tabs.find((tab) => tab.id === preferredTab)
-      if (preferred?.visible === true) return preferred.id
+      if (preferred?.visible === true && preferred.enabled) return preferred.id
     }
-    const firstWithCommands = tabs.find((tab) => tab.visible && hasCommands(tab.id))
-    const firstVisible = firstWithCommands ?? tabs.find((tab) => tab.visible)
+    const firstWithCommands = tabs.find((tab) => tab.visible && tab.enabled && hasCommands(tab.id))
+    const firstVisible = firstWithCommands ?? tabs.find((tab) => tab.visible && tab.enabled)
     return firstVisible?.id ?? ''
+  }
+
+  /** 禁用当前页时退回哪一页：最近可用页 → 第一个有命令的可用页 → 第一个可用页。 */
+  const fallbackTabId = (): string => {
+    if (previousActiveTab !== '' && previousActiveTab !== activeTab) {
+      const previous = tabs.find((tab) => tab.id === previousActiveTab)
+      if (previous !== undefined && previous.visible && previous.enabled) return previous.id
+    }
+    return chooseActiveTab()
   }
 
   /** 让激活页跟上可见性变化；`emit` 在初始化阶段关掉，避免写回临时状态。 */
   const syncActiveTab = (emit = true): void => {
     const next = chooseActiveTab()
     const changed = next !== activeTab
+    if (changed) rememberPreviousTab(next)
     activeTab = next
     updateActiveTabUi()
     if (changed && emit) emitState()
@@ -1035,6 +1101,9 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     const initialTitle = resolveTabTitle(spec.title, spec.id, warn, tabWarnings)
     button.textContent = initialTitle
     button.setAttribute('role', 'tab')
+    // 与 `setTabEnabled()` 写入的值同源：可点的页签也显式声明 aria-disabled=false，
+    // 读屏/检查脚本不需要把"没有这个属性"再解释一次。
+    button.setAttribute('aria-disabled', 'false')
     button.addEventListener('click', () => setActiveTab(spec.id))
     // 双击选项卡 = 折叠/展开（Office/SAP2000 的习惯）
     button.addEventListener('dblclick', () => setCollapsed(!collapsed))
@@ -1058,6 +1127,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       panel,
       // 初始一律按不可见登记：命令要等注册后才到，由 syncTabVisibility() 定案。
       visible: false,
+      enabled: true,
     }
     return entry
   }
@@ -1864,8 +1934,9 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const onTabBarKeyDown = (event: Event): void => {
     const keyboard = event as KeyboardEvent
     if (keyboard.key !== 'ArrowLeft' && keyboard.key !== 'ArrowRight') return
-    // 只在**可见**选项卡之间循环：空选项卡不渲染，键盘也不能停在看不见的页上。
-    const visibleTabs = tabs.filter((tab) => tab.visible)
+    // 只在**可见且可用**的选项卡之间循环：空选项卡不渲染；禁用页签虽然还在
+    // 选项卡条上，但键盘不能停在一个点不动的页上。
+    const visibleTabs = tabs.filter((tab) => tab.visible && tab.enabled)
     if (visibleTabs.length === 0) return
     if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
     const currentIndex = visibleTabs.findIndex((tab) => tab.id === activeTab)
@@ -1893,8 +1964,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       warn(t('bio-ui.ribbon.78', { p0: String(id) }))
       return
     }
+    if (!target.enabled) {
+      // 可见但被禁用（结果过期等）：页签还在，点它不该打开一页不该看的内容。
+      warn(t('bio-ui.ribbon.79', { p0: String(id) }))
+      return
+    }
     userPinned = true
     preferredTab = null
+    rememberPreviousTab(id)
     activeTab = id
     updateActiveTabUi()
     // 命令的 enabled()/disabledReason() 可能依赖当前选项卡（例如"显示荷载"
@@ -1920,6 +1997,41 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     target.titleSource = title
     target.title = resolveTabTitle(title, id, warn, new Set<string>())
     target.button.textContent = target.title
+    return true
+  }
+
+  const setTabEnabled = (id: string, enabled: boolean): boolean => {
+    if (destroyed) return false
+    const target = tabs.find((tab) => tab.id === id)
+    if (target === undefined) return false
+    const next = enabled === true
+    if (target.enabled === next) return true
+    target.enabled = next
+    // 原生 disabled 同时负责"点不动"与 CSS 的灰显（`.bio-tab:disabled`）；
+    // aria-disabled 给读屏，"命中"与"被禁用"从此可区分。
+    target.button.disabled = !next
+    target.button.classList.toggle('is-disabled', !next)
+    target.button.setAttribute('aria-disabled', String(!next))
+    if (!next) {
+      if (activeTab === id) {
+        // 当前页被禁用：内容区留在这一页等于展示一份不该看的按钮。退回最近
+        // 可用页；没有则退回第一个可用页。`refresh()` 让新页的命令状态立即
+        // 按当前上下文重算。
+        activeTab = fallbackTabId()
+        // 回退到的是"上一页/第一个可用页"，不是用户主动点选的新页；
+        // 但留在这一页是明确结果，后续自动落位不应把用户再挪走。
+        userPinned = activeTab !== ''
+        preferredTab = null
+        updateActiveTabUi()
+        refresh()
+        emitState()
+      }
+      return true
+    }
+    // 恢复：页签重新可点。若此刻没有任何激活页（所有页签都被禁用过），
+    // 自动落位到第一个可用页，而不是停在空内容区。
+    updateActiveTabUi()
+    if (activeTab === '') syncActiveTab()
     return true
   }
 
@@ -2108,6 +2220,19 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     }
   }
 
+  /** 选项卡集合变化的订阅者（见 `RibbonApi.onTabsChanged`）。 */
+  const tabsChangedListeners = new Set<() => void>()
+  const notifyTabsChanged = (): void => {
+    for (const listener of [...tabsChangedListeners]) {
+      try {
+        listener()
+      } catch (error) {
+        // 订阅者自己的异常不能打断页签注册（注册方是无辜的）。
+        warn(`ribbon.onTabsChanged 订阅者抛异常：${String(error)}`)
+      }
+    }
+  }
+
   const registerTab = (tab: RibbonTabSpec): (() => void) => {
     if (destroyed) throw new Error(t('bio-ui.ribbon.57'))
     if (typeof tab !== 'object' || tab === null) {
@@ -2142,6 +2267,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     renderAll()
     syncTabVisibility()
     syncActiveTab()
+    notifyTabsChanged()
 
     return () => {
       const index = tabs.indexOf(entry)
@@ -2150,6 +2276,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       entry.button.remove()
       entry.panel.remove()
       syncTabBar()
+      notifyTabsChanged()
 
       // 选项卡没了，它的命令不能"静默消失"：改挂到最后一个选项卡并告警
       const fallback = tabs[tabs.length - 1]
@@ -2241,7 +2368,25 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     setActiveTab,
     setTabOrder,
     setTabTitle,
+    setTabEnabled,
+    onTabsChanged: (listener: () => void): (() => void) => {
+      if (typeof listener !== 'function') {
+        throw new Error('ribbon.onTabsChanged 需要函数订阅者。')
+      }
+      if (destroyed) return () => {}
+      tabsChangedListeners.add(listener)
+      return () => {
+        tabsChangedListeners.delete(listener)
+      }
+    },
     setCollapsed,
+    get tabs() {
+      return tabs.map((tab) => ({
+        id: tab.id,
+        title: tab.title,
+        enabled: tab.enabled,
+      }))
+    },
     get activeTab() {
       return activeTab
     },

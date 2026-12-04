@@ -29,6 +29,7 @@
 
 import { t } from './i18n.js'
 import { ASSIGN_ICONS } from './assign-icons.js'
+import { ASSIGN_GROUP_ORDER } from './object-tab-order.js'
 import {
   openFrameSectionAssignDialog,
   openFrameTaperAssignDialog,
@@ -68,11 +69,15 @@ export const OBJECT_TABS = Object.freeze({
  *
  * 每个组现在独占一个页签，`order` 只用于命令在页签内的先后；组 id（`assign.*`）
  * 保持稳定，避免切语言/改布局时把命令拆错组。
+ *
+ * 框架 / 面页签另有**页签内分组**（`section` / `draw` / `assign` / `view`）：
+ * 用户需求 3 要求顺序固定为 截面 → 绘制 → 指定 → 视图，由
+ * `object-tab-order.js` 的数值保证（见 {@link groupFor}）。
  */
 const GROUPS = Object.freeze({
   nodes: { id: 'assign.nodes', tab: OBJECT_TABS.nodes, order: 10 },
-  frames: { id: 'assign.frames', tab: OBJECT_TABS.frames, order: 20 },
-  surfaces: { id: 'assign.surfaces', tab: OBJECT_TABS.surfaces, order: 30 },
+  frames: { id: 'assign.frames', tab: OBJECT_TABS.frames, order: ASSIGN_GROUP_ORDER },
+  surfaces: { id: 'assign.surfaces', tab: OBJECT_TABS.surfaces, order: ASSIGN_GROUP_ORDER },
   solids: { id: 'assign.solids', tab: OBJECT_TABS.solids, order: 40 },
   links: { id: 'assign.links', tab: OBJECT_TABS.links, order: 50 },
 })
@@ -88,15 +93,24 @@ function groupLabelOf(group) {
  * 组，作为该组**第一个按钮并放大**（主操作是给选中构件指定截面，定义入口
  * 不该和它抢首位）。「截面」组此后只剩框架 / 面截面定义。
  *
- * `order` 直接用 spec 的页签内槽位：`指定截面` 是 20 / 30，比同页签其它
- * 指定命令（21–25 / 31–33）都小，所以在该组内排第一；「截面」组（定义）
- * 的 26 / 34 因此都排在「指定」组之后，组序在框架 / 面两个页签上一致。
+ * `order` 直接用 spec 的页签内槽位：框架是 30–35、面是 30–33（都从
+ * {@link ASSIGN_GROUP_ORDER} 起算）。指定截面的 30 比同组其它命令都小，排第一。
+ *
+ * 为什么从 20 提到 30（用户需求 3）：「绘制」组（`bio-plugin-struct` 的
+ * 构件 / 三角形面 / 四边形面）占 20，旧值 20 与它撞车，`orderedGroups()`
+ * 会退化成按组 id 字母序（assign < draw）。现在 截面 10 < 绘制 20 <
+ * 指定 30 < 视图 40，顺序由数值显式保证，与注册先后无关。
  */
 function groupFor(spec) {
   if (spec.groupKey === 'nodes') {
     return { id: spec.group.id, tab: spec.group.tab, label: groupLabelOf(spec.groupKey), order: spec.order }
   }
-  return { id: 'assign', tab: spec.group.tab, label: () => t('workbench.group.assign'), order: spec.order }
+  return {
+    id: 'assign',
+    tab: spec.group.tab,
+    label: () => t('workbench.group.assign'),
+    order: spec.order,
+  }
 }
 
 /** 写文档的动作名：与其它对话框保存同一口径（锁定 / 求解文案一致）。 */
@@ -330,7 +344,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.frame-section',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 20,
+    order: 30,
     icon: ASSIGN_ICONS.frameSection,
     kind: 'frame',
     open: (options) => openFrameSectionAssignDialog(api, options),
@@ -340,7 +354,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.material',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 21,
+    order: 31,
     icon: ASSIGN_ICONS.material,
     kind: 'frame',
     open: (options) =>
@@ -351,7 +365,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.releases',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 22,
+    order: 32,
     icon: ASSIGN_ICONS.releases,
     kind: 'frame',
     open: (options) => openMemberReleasesAssignDialog(api, options),
@@ -361,7 +375,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.orientation',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 23,
+    order: 33,
     icon: ASSIGN_ICONS.orientation,
     kind: 'frame',
     open: (options) => openMemberOrientationAssignDialog(api, options),
@@ -371,7 +385,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.segments',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 24,
+    order: 34,
     icon: ASSIGN_ICONS.segments,
     kind: 'frame',
     open: (options) => openMemberSegmentsAssignDialog(api, options),
@@ -381,7 +395,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.taper',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 25,
+    order: 35,
     icon: ASSIGN_ICONS.variableSection,
     kind: 'frame',
     open: (options) => openFrameTaperAssignDialog(api, options),

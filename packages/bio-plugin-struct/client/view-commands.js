@@ -839,8 +839,12 @@ export const RESULT_TAB = 'result'
  * 「结果」页的分组名（用户裁决：按**物理量**拆成三组，不再全塞「显示」）。
  *
  * 组顺序由 bio-ui 的 `orderedGroups` 决定：**组内最小 order** 即组序。所以
- * 下面的 order 段位就是可见顺序（变形与模态 10s → 内力 20s → 应力 30 →
- * 输出 40s；跨包的「工况」保持 90 排最后）。
+ * 下面的 order 段位就是可见顺序（变形与模态 10s → 框架内力 20s → 框架应力
+ * 31s → 面应力 35 → 输出 40s；跨包的「工况」保持 90 排最后）。
+ *
+ * 「面应力」不能排在「框架应力」之前：用户 2026-12 明确要求
+ * 「应力分组名称改为面应力，放在框架应力分组之后」。组序由组内最小 order
+ * 决定，所以面应力取 35（框架应力 31–34 之后），而不是靠注册顺序碰运气。
  */
 export const RESULT_GROUP_DEFORMATION = 'deformation'
 export const RESULT_GROUP_FORCE = 'internal-force'
@@ -890,9 +894,9 @@ function forceViewCommand(id, view, order, icon) {
  * | 分组 | 命令 | order |
  * |---|---|---|
  * | 变形与模态 | 变形 / 振型 / 阶次 / **放大** / **着色** | 10–14 |
- * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
- * | 应力 | 应力 | 30 |
+ * | 框架内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
  * | 框架应力 | 轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力 | 31–34 |
+ * | 面应力 | 面应力（壳 / 膜面内应力） | 35 |
  * | 输出 | 结果表 / 报告… | 40–41 |
  * | 工况 | 工况 / 组合下拉（workbench） | 90 |
  *
@@ -927,7 +931,8 @@ export const RESULT_VIEW_COMMANDS = [
     titleKey: 'struct.result.stress',
     group: RESULT_GROUP_STRESS,
     groupLabel: () => t('struct.group.stress'),
-    order: 30,
+    // 35：排在「框架应力」（31–34）之后，见上方组序注释。
+    order: 35,
     icon: ICONS.stress,
   },
   {

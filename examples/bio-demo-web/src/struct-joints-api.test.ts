@@ -19,6 +19,7 @@ import {
   jointPatchRequest,
   jointRemoveRequest,
   jointSplitRequest,
+  jointsBatchRemoveRequest,
   jointsCreateRequest,
   jointsJoinRequest,
   jointsListRequest,
@@ -197,6 +198,115 @@ test('DELETE joints/:id：仍有引用 → 409 + 逐条引用清单；无引用�
   assert.equal(store.getJoint(id), undefined)
   assert.equal(store.undo(), true)
   assert.notEqual(store.getJoint(id), undefined)
+})
+
+test('POST joints/batch-remove：批量删节点 = 一步撤销，缺省自动修正编组 / 荷载 / 刚性连接', () => {
+  const { service, store } = createHarness()
+  const created = store.addJoints(
+    [
+      [20, 0, 0],
+      [22, 0, 0],
+    ],
+    { snap: false },
+  )
+  const [first, second] = created
+  assert.notEqual(first, undefined)
+  assert.notEqual(second, undefined)
+  if (first === undefined || second === undefined) return
+
+  const groupId = store.addGroupV7({
+    kind: 'point',
+    name: '锚点组',
+    membership: 'explicit',
+    jointIds: [first.id],
+    attributes: {},
+  })
+  const patternId = store.addPattern({ name: '恒载', kind: 'dead', loads: [] })
+  const linkId = store.addRigidLinkV7({ master: first.id, slave: second.id, dofs: 7 })
+  // 节点荷载的入口守卫要求锚点是构件端点：先建一根临时构件把这两个节点接上，
+  // 借它把节点荷载写进文档，再删构件——荷载留在 joint 上（真实地"构件没了、
+  // 荷载还锚在孤立节点上"），正好是删结点要自动修正的场景。
+  const temporaryMember = store.addMemberV7({
+    kind: 'frame',
+    joints: [first.id, second.id],
+    sectionId: 1,
+    materialId: 1,
+  })
+  store.addLoadV7(patternId, { kind: 'nodal', joint: first.id, components: { fz: -1000 } })
+  store.removeMember(temporaryMember)
+  assert.notEqual(store.getJoint(first.id), undefined, '删构件不回收 joint，节点荷载仍锚在它上面')
+  const sizeBefore = store.commands.size
+
+  const result = jointsBatchRemoveRequest(service, { ids: [first.id, second.id] })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.deepEqual(result.ids, [first.id, second.id])
+  assert.deepEqual(result.removed, [first.id, second.id])
+  assert.deepEqual(result.cascaded?.groups, [groupId])
+  assert.deepEqual(result.cascaded?.rigidLinks, [linkId])
+  assert.deepEqual(result.cascaded?.patternLoads, [{ patternId, loadIndex: 0 }])
+  assert.ok((result.cascaded?.notes?.length ?? 0) >= 1, 'notes 说明删了哪条刚性连接')
+
+  assert.equal(store.getJoint(first.id), undefined)
+  assert.equal(store.getJoint(second.id), undefined)
+  assert.deepEqual(store.documentV7().groups[0]?.jointIds, undefined, '组里的节点成员被移除')
+  assert.equal(store.rigidLinksV7().length, 0)
+  assert.equal(store.commands.size, sizeBefore + 1, '两个节点 + 全部引用修正 = 一步撤销')
+
+  assert.equal(store.undo(), true)
+  assert.ok(store.getJoint(first.id))
+  assert.equal(store.rigidLinksV7().length, 1)
+  assert.deepEqual(store.documentV7().groups[0]?.jointIds, [first.id])
+})
+
+test('POST joints/batch-remove：cascade:false / 构件引用 → 409 + 引用清单，零写入', () => {
+  const { service, store } = createHarness()
+  const created = store.addJoints([[30, 0, 0]], { snap: false })
+  const joint = created[0]
+  assert.notEqual(joint, undefined)
+  if (joint === undefined) return
+  const groupId = store.addGroupV7({
+    kind: 'point',
+    name: '锚点组',
+    membership: 'explicit',
+    jointIds: [joint.id],
+    attributes: {},
+  })
+  const patternId = store.addPattern({ name: '恒载', kind: 'dead', loads: [] })
+  // 同上：借临时构件把节点荷载写进文档，再删构件（荷载留在 joint 上）。
+  const companion = store.addJoints([[32, 0, 0]], { snap: false })[0]
+  assert.notEqual(companion, undefined)
+  if (companion === undefined) return
+  const temporaryMember = store.addMemberV7({
+    kind: 'frame',
+    joints: [joint.id, companion.id],
+    sectionId: 1,
+    materialId: 1,
+  })
+  store.addLoadV7(patternId, { kind: 'nodal', joint: joint.id, components: { fz: -1000 } })
+  store.removeMember(temporaryMember)
+  const before = structuredClone(store.documentV7())
+  const sizeBefore = store.commands.size
+
+  const blocked = jointsBatchRemoveRequest(service, { ids: [joint.id], cascade: false })
+  assert.equal(blocked.ok, false)
+  if (blocked.ok) return
+  assert.equal(blocked.status, 409)
+  assert.equal(blocked.issues[0]?.code, 'joints-remove-failed')
+  assert.match(blocked.issues[0]?.message ?? '', /编组/)
+  assert.match(blocked.issues[0]?.message ?? '', /荷载样式/)
+  assert.deepEqual(store.documentV7(), before, '拒绝时零写入')
+  assert.equal(store.commands.size, sizeBefore, '拒绝不占撤销步')
+  assert.ok(groupId > 0)
+
+  // 构件端点：任何模式都拒绝（构件不能没有结点）。
+  const memberJoint = store.memberJoints(1)?.[0]
+  assert.notEqual(memberJoint, undefined)
+  if (memberJoint === undefined) return
+  const memberBlocked = jointsBatchRemoveRequest(service, { ids: [memberJoint] })
+  assert.equal(memberBlocked.ok, false)
+  if (memberBlocked.ok) return
+  assert.equal(memberBlocked.status, 409)
 })
 
 test('POST joints/join：合并两端会得到零长度单元时整条拒绝', () => {

@@ -172,7 +172,7 @@ export default {
     // 「结果」页（12 条结果视图 + 结果表 + 报告占位，按物理量分为
     // 「变形与模态 / 内力 / 应力 / 输出」四组）：与视图命令共用注册器逻辑
     // （标题变了才重注册；同 id 骨架占位只告警一次）。
-    // 「荷载 · 显示」（P304）：三个独立开关 + 工况/方向下拉。命令注册在荷载页
+    // 「荷载 · 显示」（P304 / 需求 5）：三个独立开关 + 样式/方向下拉。命令注册在荷载页
     // （`tab: 'load'`），但读写的是本包的 store / 视口状态，因此归本插件。
     const loadDisplayCommands = createRibbonCommandRegistrar({
       api,
@@ -206,8 +206,8 @@ export default {
     modelCommands.sync()
 
     /**
-     * P339：AI / 脚本改文档后，荷载页「显示荷载」的工况下拉必须**即时**反映
-     * 新增 / 改名 / 删除的工况。
+     * 需求 5：AI / 脚本改文档后，荷载页「显示荷载」的样式下拉必须**即时**反映
+     * 新增 / 改名 / 删除的样式。
      *
      * 宿主（`app.js`）在 `struct/document-changed` 上统一 `ribbon.refresh()`，
      * 但那一刻视口的文档快照还是旧的：快照由 `bio:struct-geometry-changed`
