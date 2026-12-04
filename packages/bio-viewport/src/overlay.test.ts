@@ -22,8 +22,10 @@ import {
   createMenuSlot,
   createOverlayHost,
   createResultToast,
+  clampToastText,
   createToast,
   createToastSlot,
+  TOAST_MAX_CHARS as VTOAST_MAX_CHARS,
   normalizeTone,
 } from './overlay.ts'
 import {
@@ -116,6 +118,19 @@ test('show → hold 3600ms → fade 250ms → hide：顺序与次数固定', () 
   assert.equal(host.style.display, 'none')
   assert.equal(host.dataset.state, 'idle')
   assert.equal(toast.visible, false)
+})
+
+test('长回执压成单行：换行折叠、截断，完整文本留在 title', () => {
+  assert.equal(clampToastText('a\nb'), 'a b')
+  const many = Array.from({ length: 200 }, (_, index) => `#${index + 1}`).join('、')
+  const clamped = clampToastText(many)
+  assert.ok(clamped.length <= VTOAST_MAX_CHARS)
+  assert.ok(clamped.endsWith('…'))
+  const host = makeToastHost()
+  const toast = createToast(asHost(host), { timers: new FakeTimers() })
+  toast.show(many)
+  assert.equal(host.textContent, clamped)
+  assert.equal(host.title, many)
 })
 
 test('连续 show 重置计时并替换文本；空串/非字符串不打断旧消息', () => {

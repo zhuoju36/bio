@@ -68,6 +68,8 @@ export class FakeElement {
   className = ''
   id = ''
   textContent = ''
+  /** `title`：toast 截断后把完整文本挂在悬停提示上（DOM 语义同浏览器）。 */
+  title = ''
   /** 浏览器读它会强制布局；替身固定 0，模块只用于推动过渡。 */
   offsetWidth = 0
 

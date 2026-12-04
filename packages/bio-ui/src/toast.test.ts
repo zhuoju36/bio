@@ -14,8 +14,10 @@ import { test } from 'node:test'
 import {
   TOAST_FADE_MS,
   TOAST_HOLD_MS,
+  TOAST_MAX_CHARS,
   TOAST_MAX_VISIBLE,
   TOAST_STYLES,
+  clampToastText,
   createToastHost,
 } from './toast.ts'
 import { StubDocument, byClass } from './test-dom.ts'
@@ -118,6 +120,20 @@ test('提示：未知 tone 落回 info（不产生没有样式的 class）', () 
   host.show('怪 kind', 'fatal' as 'info')
   const toast = byClass(host.element, 'bio-toast')[0]
   assert.equal(toast?.className, 'bio-toast bio-toast-info')
+})
+
+test('长回执压成单行：换行折叠、超长截断并保留 title', () => {
+  assert.equal(clampToastText('第一行\n第二行'), '第一行 第二行')
+  const many = Array.from({ length: 200 }, (_, index) => `#${index + 1}`).join('、')
+  const clamped = clampToastText(many)
+  assert.ok(clamped.length <= TOAST_MAX_CHARS, `截断后长度 ${clamped.length}`)
+  assert.ok(clamped.endsWith('…'), '截断必须带省略号')
+
+  const { host } = makeHost()
+  host.show(many)
+  const toast = host.visible[0]
+  assert.equal(toast?.textContent, clamped)
+  assert.equal(toast?.title, many, '完整文本留在 title，悬停仍可查看')
 })
 
 test('提示：队列上限移除最旧一条，并清掉它的计时器', () => {

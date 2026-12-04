@@ -16,6 +16,16 @@
 
 /** 顶部 toast 的默认保持时长（ms）。用户反馈 1200ms 太短；契约下限 3200。 */
 export const TOAST_HOLD_MS = 3600
+/** 画布顶部短回声的单行上限（字符）；理由同 bio-ui toast：列表类回执不该糊满画布。 */
+export const TOAST_MAX_CHARS = 120
+
+/** 折成单行并截断；超长时补省略号。 */
+export function clampToastText(message: string): string {
+  const flat = message.replace(/\s*[\r\n]+\s*/g, ' ').replace(/ {2,}/g, ' ').trim()
+  if (flat.length <= TOAST_MAX_CHARS) return flat
+  return `${flat.slice(0, TOAST_MAX_CHARS - 1)}…`
+}
+
 /** 淡出等待（ms）：必须 ≥ `.bio-vtoast` 的 CSS opacity 过渡 250ms。 */
 export const TOAST_FADE_MS = 250
 /** 允许的严重程度；未知值一律回落到 info。 */
@@ -145,7 +155,10 @@ export function createToast(host: HTMLElement, options: ToastOptions = {}): Toas
 
     // 连续 show：先撤掉上一轮的 hold/fade，再从这一条重新计时。
     clearTimers()
-    host.textContent = message
+    // 单行截断：完整文本留在 title，长清单不会把画布顶部的回声撑成一面墙。
+    const text = clampToastText(message)
+    host.textContent = text
+    if (text !== message) host.title = message
     shown = true
     setState('shown')
     setTone(normalizeTone(tone))
