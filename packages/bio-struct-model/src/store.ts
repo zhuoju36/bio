@@ -91,6 +91,7 @@ function sameNodePoint(
 
 import { DEFAULT_RULES, deriveAnalysisModelV7 } from './derive.ts'
 import type { DerivationResult, DerivationRules } from './derive.ts'
+import { parseEntityIdList } from './entity-ids.ts'
 import { isProjectDocument } from './model.ts'
 import type { StructModel } from './model.ts'
 import { describeValue, normalizeDocumentV7 } from './document-build.ts'
@@ -1289,29 +1290,33 @@ function parseTransformPoints(raw: unknown, field: string): readonly Point3[] | 
   return points
 }
 
-/** 把未知值读成**非空、不重复的正整数 id** 列表；省略返回 `undefined`。 */
+/**
+ * 把未知值读成**非空、不重复的正整数 id** 列表；省略返回 `undefined`。
+ *
+ * 扫描骨架与 demo 的 `parseJointIds` / `parseGroupJointIds` 共用
+ * `parseEntityIdList`（见该函数头）；这里保留"变换目标一个对象只能出现一次"的
+ * 拒绝语义与原有错误文案。
+ */
 function parseTransformIds(raw: unknown, field: string): readonly number[] | undefined {
   if (raw === undefined) return undefined
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error(
-      `${field} 必须是非空正整数数组，实际 ${describeValue(raw)}；` +
-        '省略该字段表示"不按这一类选择"（空数组不是"什么都不动"）。',
-    )
-  }
-  const ids: number[] = []
-  for (const [index, candidate] of raw.entries()) {
-    if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) {
-      throw new Error(
-        `${field}[${index}]=${describeValue(candidate)} 不是正整数 id；` +
+  const parsed = parseEntityIdList<Error>(raw, {
+    field,
+    duplicates: 'reject',
+    onNotArray: (value) =>
+      new Error(
+        `${field} 必须是非空正整数数组，实际 ${describeValue(value)}；` +
+          '省略该字段表示"不按这一类选择"（空数组不是"什么都不动"）。',
+      ),
+    onInvalid: (value, index) =>
+      new Error(
+        `${field}[${index}]=${describeValue(value)} 不是正整数 id；` +
           '请先用 struct.get_document 查真实 id。',
-      )
-    }
-    if (ids.includes(candidate)) {
-      throw new Error(`${field}[${index}]=${candidate} 与同一批的另一条重复：同一个对象只能出现一次。`)
-    }
-    ids.push(candidate)
-  }
-  return ids
+      ),
+    onDuplicate: (id, index) =>
+      new Error(`${field}[${index}]=${id} 与同一批的另一条重复：同一个对象只能出现一次。`),
+  })
+  if (!parsed.ok) throw parsed.issues[0]
+  return parsed.ids
 }
 
 /** 把未知值读成结点坐标键数组（`nodeKey` 的字符串形式）。 */
@@ -2529,38 +2534,41 @@ type CopyChirality =
   | { readonly kind: 'rigid' }
   | { readonly kind: 'mirror'; readonly plane: MirrorPlane; readonly normal: Point3 }
 
-/** id 列表的通用解析：非空、正整数、不重复（消息带字段名与用法）。 */
-function parseEntityIdList(
+/**
+ * 复制 / 阵列 / 镜像目标的 id 列表：非空、正整数、不重复（消息带字段名与用法）。
+ *
+ * 扫描骨架与变换目标（{@link parseTransformIds}）共用 `parseEntityIdList`；
+ * 这条入口的 `noun` / `hint` 是给用户看的领域措辞，原样保留。
+ */
+function parseCopyEntityIdList(
   value: unknown,
   field: string,
   noun: string,
   hint: string,
 ): readonly number[] | undefined {
   if (value === undefined) return undefined
-  if (!Array.isArray(value) || value.length === 0) {
-    throw new Error(
-      `${field} 必须是${noun} id 的非空数组（正整数），实际 ${describeValue(value)}；` +
-        '单条也请写成数组，例如 [3]。',
-    )
-  }
-  const ids: number[] = []
-  for (const [index, candidate] of value.entries()) {
-    if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) {
-      throw new Error(
+  const parsed = parseEntityIdList<Error>(value, {
+    field,
+    duplicates: 'reject',
+    onNotArray: (raw) =>
+      new Error(
+        `${field} 必须是${noun} id 的非空数组（正整数），实际 ${describeValue(raw)}；` +
+          '单条也请写成数组，例如 [3]。',
+      ),
+    onInvalid: (candidate, index) =>
+      new Error(
         `${field}[${index}]=${describeValue(candidate)} 不是正整数${noun} id；` +
           '请用文档里的真实编号。' +
           hint,
-      )
-    }
-    if (ids.includes(candidate)) {
-      throw new Error(
-        `${field}[${index}]=${String(candidate)} 与同一批的另一条重复：` +
+      ),
+    onDuplicate: (id, index) =>
+      new Error(
+        `${field}[${index}]=${String(id)} 与同一批的另一条重复：` +
           `一次复制里同一个${noun}只能出现一次。`,
-      )
-    }
-    ids.push(candidate)
-  }
-  return ids
+      ),
+  })
+  if (!parsed.ok) throw parsed.issues[0]
+  return parsed.ids
 }
 
 /** 结构构件 id 的可用值提示（v7：Link 在 members 里但走 linkIds）。 */
@@ -2627,13 +2635,13 @@ function resolveCopySources(
         `实际 ${describeValue(rawTargets)}。`,
     )
   }
-  const memberIds = parseEntityIdList(
+  const memberIds = parseCopyEntityIdList(
     rawTargets['memberIds'],
     'targets.memberIds',
     '构件',
     cloneMemberIdHint(document),
   )
-  const linkIds = parseEntityIdList(
+  const linkIds = parseCopyEntityIdList(
     rawTargets['linkIds'],
     'targets.linkIds',
     '连接',
@@ -3453,7 +3461,7 @@ function planArrayV7(
         `实际 ${describeValue(command)}。`,
     )
   }
-  const memberIds = parseEntityIdList(
+  const memberIds = parseCopyEntityIdList(
     command['memberIds'],
     'memberIds',
     '构件',
