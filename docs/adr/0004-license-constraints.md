@@ -25,7 +25,7 @@
 
 | 用途 | 选型 | 版本 | 许可 | 结论 |
 |---|---|---|---|---|
-| IFC 解析（浏览器） | `web-ifc` | 0.0.79 | MPL-2.0 | ✅ 文件级 copyleft，未修改即不影响下游 |
+| IFC 解析（Node / WASM） | `web-ifc` | 0.0.81 | MPL-2.0 | ✅ 文件级 copyleft，未修改即不影响下游；**已于 ADR-0058 接入**（`packages/bio-ifc-webifc`） |
 | IFC 解析（Node / 原生） | `ifcopenshell` | 0.9.0 | LGPL-3.0-or-later | ✅ |
 | 三维渲染 | `three` | 0.187.0 | MIT | ✅ |
 | 三维渲染（备选） | `@babylonjs/core` | 9.37.0 | Apache-2.0 | ✅ |

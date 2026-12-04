@@ -129,6 +129,18 @@
     },
     {
       "path": "packages/bio-plugin-python-sandbox"
+    },
+    {
+      "path": "packages/bio-ifc"
+    },
+    {
+      "path": "packages/bio-ifc-webifc"
+    },
+    {
+      "path": "packages/bio-plugin-ifc"
+    },
+    {
+      "path": "packages/bio-plugin-bim"
     }
   ]
 }

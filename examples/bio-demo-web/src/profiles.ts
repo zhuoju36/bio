@@ -114,6 +114,18 @@ const AI_LAYER = {
   ],
 }
 
+/** 文件管理器清单：struct 与 bim 都装它，抽出来避免两处字段漂移。 */
+const FILES_MANIFEST = {
+  id: 'bio-plugin-files',
+  entry: '@building-in-one/bio-plugin-files',
+  name: '文件管理器',
+  trustLevel: 'official' as const,
+  // 纯客户端面板插件：服务端不注册任何能力，数据来自 server.ts 的只读
+  // `/api/workspace/files`。不声明 provides/capabilities——它不向其它插件
+  // 承诺服务面，也不改变任何文档/求解行为。
+  client: './client/index.js',
+}
+
 /**
  * 结构专业的装配层（ADR-0017 §四 / §十）。
  *
@@ -221,16 +233,7 @@ const STRUCT_LAYER = {
       // 独立 Ribbon「混凝土」+ 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
-    {
-      id: 'bio-plugin-files',
-      entry: '@building-in-one/bio-plugin-files',
-      name: '文件管理器',
-      trustLevel: 'official' as const,
-      // 纯客户端面板插件：服务端不注册任何能力，数据来自 server.ts 的只读
-      // `/api/workspace/files`。不声明 provides/capabilities——它不向其它插件
-      // 承诺服务面，也不改变任何文档/求解行为。
-      client: './client/index.js',
-    },
+    FILES_MANIFEST,
   ],
 }
 
@@ -249,6 +252,69 @@ export const STRUCT_PROFILE: BioProfile = {
   // 视口薄插件在结构层之前：装配报告先看到 viewport3d 能力，再看到消费视口的
   // 结构插件。顺序不是硬依赖（结构插件直接依赖内核库），只是让能力声明可审计。
   layers: [AI_LAYER, VIEWPORT_LAYER, STRUCT_LAYER],
+}
+
+/**
+ * IFC 查看（ADR-0058）：**宿主解析 + 浏览器渲染**的只读套件。
+ *
+ * `bio-plugin-ifc` 提供 `/api/ifc/*` 会话（Node 侧 web-ifc），
+ * `bio-plugin-bim` 提供客户端面板与 `SceneProvider`。两者必须一起装：
+ * 只有解析器时没有界面，只有界面时所有请求都 503。`requires` 让它成为
+ * 装配报告里可读的硬依赖，而不是运行时才发现。
+ *
+ * 不含 CAD / 结构 / 图纸：IFC 是外部文件的交换视图，不是项目文档（ADR-0003）。
+ * 也不含命令运行时：BIM 没有 2D 命令坞，装了只会多一个空标签。
+ */
+const IFC_LAYER = {
+  bundle: '@building-in-one/bio-bundle-bim',
+  manifests: [
+    {
+      id: 'bio-plugin-ifc',
+      entry: '@building-in-one/bio-plugin-ifc',
+      name: 'IFC 解析',
+      trustLevel: 'official' as const,
+      // 服务端槽位：`ctx.ifc`（一次一个会话）。客户端不直接用它。
+      provides: ['ifc'],
+      capabilities: ['ifc.read', 'ifc.geometry'],
+    },
+  ],
+}
+
+const BIM_LAYER = {
+  bundle: '@building-in-one/bio-bundle-bim',
+  manifests: [
+    {
+      id: 'bio-plugin-bim',
+      entry: '@building-in-one/bio-plugin-bim',
+      name: 'BIM 查看',
+      trustLevel: 'official' as const,
+      // 客户端能力：树/属性/视口/功能区。宿主侧没有服务，provides 只用于
+      // 装配报告与依赖表达（客户端模块从 `/plugins/<id>/` 静态下发）。
+      provides: ['bim'],
+      capabilities: ['bim.view'],
+      client: './client/index.js',
+      requires: ['bio-plugin-ifc'],
+    },
+  ],
+}
+
+/**
+ * BIM 查看 profile：AI（可选）+ 三维视口 + IFC 解析 + BIM 界面 + 文件面板。
+ *
+ * 层顺序：先声明视口能力，再装解析器，最后装消费它的客户端插件。
+ * AI 对具体专业只有软依赖，没有 BIM 工具时也能如实说明（M3 才接只读工具）。
+ */
+export const BIM_PROFILE: BioProfile = {
+  id: 'bim',
+  name: 'BIM 查看',
+  description: '只读查看 IFC：模型树 / 属性 / 三维视口；不做建模、荷载与求解',
+  layers: [
+    AI_LAYER,
+    VIEWPORT_LAYER,
+    IFC_LAYER,
+    BIM_LAYER,
+    { bundle: '@building-in-one/bio-bundle-files', manifests: [FILES_MANIFEST] },
+  ],
 }
 
 /** 只装 CAD，不装任何专业。 */
@@ -314,6 +380,7 @@ export const PROFILES: readonly BioProfile[] = [
   MODELING_PROFILE,
   ARCH_SCHEME_PROFILE,
   STRUCT_PROFILE,
+  BIM_PROFILE,
 ]
 
 /** 按 id 找 profile。 */

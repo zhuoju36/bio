@@ -1,0 +1,103 @@
+/**
+ * `@building-in-one/bio-plugin-bim` 的客户端模块。
+ *
+ * 三个只读面板 + 一个「BIM 查看」功能区页签：
+ *
+ * | 面板 id | 槽位 | 内容 |
+ * |---|---|---|
+ * | `bio-plugin-bim.model-tree` | left | 项目→场地→建筑→楼层→构件；搜索/楼层显隐 |
+ * | `bio-plugin-bim.properties` | right(properties) | 类型/名称/GUID/楼层 + 属性集分组表 |
+ * | `bio-plugin-bim.viewport` | main | three 场景 + `SceneProvider` + 拖拽打开 |
+ *
+ * ## 边界
+ *
+ * 不 import `bio-plugin-struct-workbench`（另一个专业，不能互相耦合），
+ * 不 import `bio-ui`（客户端插件唯一契约是宿主 facade），不写文档、
+ * 不做编辑/撤销/求解。`/api/ifc/*` 是唯一数据源。
+ *
+ * ## 调试句柄
+ *
+ * `globalThis.__bioBim` 暴露 store 与插件元数据，供浏览器冒烟测试
+ * （Playwright 读 chunk 数/选中构件）与现场排查使用；卸载时摘掉。
+ */
+
+import { createBimStore } from './bim-store.js'
+import { createModelTreePanel, TREE_PANEL_ID } from './tree-panel.js'
+import { createPropertiesPanel, PROPERTIES_PANEL_ID } from './properties-panel.js'
+import { registerBimRibbon } from './ribbon.js'
+import { createViewportPanel, VIEWPORT_PANEL_ID } from './viewport-panel.js'
+
+/** 与 `src/index.ts` 的 `BIM_PLUGIN_ID` 保持一致（由服务端测试钉住）。 */
+export const PLUGIN_ID = 'bio-plugin-bim'
+
+/** 三个面板的稳定 id（宿主/验收脚本按它查找）。 */
+export const BIM_PANEL_IDS = Object.freeze({
+  tree: TREE_PANEL_ID,
+  properties: PROPERTIES_PANEL_ID,
+  viewport: VIEWPORT_PANEL_ID,
+})
+
+/** 调试句柄键。 */
+export const BIM_GLOBAL_KEY = '__bioBim'
+
+const plugin = {
+  id: PLUGIN_ID,
+  apply(api) {
+    if (api === null || typeof api !== 'object' || typeof api.registerPanel !== 'function') {
+      // 开发期错误用英文：这是宿主契约缺失，不是终端用户会看到的界面文案。
+      throw new Error('bio-plugin-bim: host facade must provide api.registerPanel(panel)')
+    }
+    const store = createBimStore({
+      notify: (message, kind) => {
+        if (typeof api.notify === 'function') api.notify(message, kind ?? 'info')
+      },
+    })
+
+    const disposers = [
+      api.registerPanel(createModelTreePanel(store, api)),
+      api.registerPanel(createPropertiesPanel(store, api)),
+      api.registerPanel(createViewportPanel(store, api)),
+      registerBimRibbon(api, store),
+    ]
+
+    // 功能区按钮的 enabled/下拉选项是读 store 的**函数**；store 变化后必须
+    // 让外壳重算一次。否则"打开文件前注册的按钮"会一直保持禁用态，直到下
+    // 一次无关的 refresh（真实浏览器里表现为「缩放到全部」点不动）。
+    if (typeof api.refreshRibbon === 'function') {
+      disposers.push(store.subscribe(() => {
+        try {
+          api.refreshRibbon()
+        } catch (error) {
+          console.warn('[bio-plugin-bim] 刷新功能区失败', error)
+        }
+      }))
+    }
+
+    const debugHandle = {
+      pluginId: PLUGIN_ID,
+      panelIds: BIM_PANEL_IDS,
+      store,
+      // 便于 Playwright / 控制台直接驱动，不必模拟 DOM 点击。
+      openPath: (path) => store.openPath(path),
+      fitAll: () => store.fitAll(),
+      getState: () => store.getState(),
+    }
+    if (typeof globalThis === 'object' && globalThis !== null) {
+      globalThis[BIM_GLOBAL_KEY] = debugHandle
+    }
+
+    return () => {
+      for (const dispose of disposers) {
+        try {
+          dispose()
+        } catch (error) {
+          console.warn('[bio-plugin-bim] 卸载组件失败', error)
+        }
+      }
+      store.dispose()
+      if (globalThis?.[BIM_GLOBAL_KEY] === debugHandle) delete globalThis[BIM_GLOBAL_KEY]
+    }
+  },
+}
+
+export default plugin

@@ -35,6 +35,8 @@ import PythonSandboxPlugin, { installPyodideRuntime } from '@building-in-one/bio
 import { resolveFemrsSidecarBinary } from '@building-in-one/bio-struct-solver-femrs'
 import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sandbox'
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
+import { IFC_OPEN_BODY_LIMIT_BYTES, handleIfcApi } from '@building-in-one/bio-plugin-ifc'
+import type { IfcViewerService } from '@building-in-one/bio-plugin-ifc'
 import { pluginContext } from '@building-in-one/bio-sdk'
 import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import {
@@ -1319,6 +1321,26 @@ function json(response: import('node:http').ServerResponse, status: number, payl
     // 流式接口已经写出 200 后异常：不再写第二个状态行，只记录并收尾。
     console.warn('[bio-demo] 响应头已发送，忽略后续 JSON 写入')
   }
+}
+
+/** 二进制响应（IFC 几何）：只在这里写状态行，避免 JSON 的 gzip 路径误处理。 */
+function binary(
+  response: import('node:http').ServerResponse,
+  status: number,
+  body: Uint8Array,
+  headers: Readonly<Record<string, string>>,
+): void {
+  if (response.headersSent) {
+    response.end()
+    return
+  }
+  response.writeHead(status, {
+    'content-type': 'application/octet-stream',
+    'cache-control': 'no-store',
+    'content-length': String(body.byteLength),
+    ...headers,
+  })
+  response.end(body)
 }
 
 /** `/api/geo/*` 的响应帧：判定与响应体在 `src/geo-api.ts`（可单测），这里只写 HTTP。 */
@@ -5418,6 +5440,61 @@ async function handleRequest(
         body,
       })
       json(response, result.status, result.json)
+      return
+    }
+
+    // ── IFC 查看（ADR-0058 M1）：只读会话与几何 chunk ─────────────
+    //
+    // 解析在宿主（bio-plugin-ifc 的 ctx.ifc），客户端 `bio-plugin-bim` 只
+    // 通过 `/api/ifc/*` 拿树/属性/几何。几何走二进制（见插件 geometry.ts），
+    // 这里只负责读 body 与写响应；状态码/错误码全在插件的纯函数路由里。
+    //
+    // 未装配 IFC 插件（非 bim profile）时明确 503：客户端插件只有在 bim
+    // profile 里才加载，但 curl / 旧标签页仍可能打到这些端点。
+    if (url.pathname === '/api/ifc' || url.pathname.startsWith('/api/ifc/')) {
+      const ifc = (host.ctx as unknown as { readonly ifc?: IfcViewerService }).ifc
+      if (ifc === undefined) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配 IFC 查看插件` +
+              '（bio-plugin-ifc）；请切换到 bim profile 再打开 IFC。',
+          },
+        })
+        return
+      }
+      let body: unknown
+      if (request.method === 'POST') {
+        // 打开 base64 时请求体可能远大于默认 32 MiB；插件的单文件上限（默认
+        // 512 MiB）在解码后再判，这里给 base64 文本留出 256 MiB 的读入上限。
+        const text = await readBody(request, IFC_OPEN_BODY_LIMIT_BYTES)
+        if (text.trim() !== '') {
+          try {
+            body = JSON.parse(text)
+          } catch {
+            json(response, 400, {
+              ok: false,
+              error: { code: 'ifc-invalid-json', message: '请求体不是合法 JSON。' },
+            })
+            return
+          }
+        } else {
+          body = {}
+        }
+      }
+      const result = await handleIfcApi(ifc, {
+        method: request.method ?? 'GET',
+        pathname: url.pathname,
+        search: url.searchParams,
+        body,
+      })
+      if ('binary' in result) {
+        binary(response, result.status, result.binary, result.headers)
+      } else {
+        json(response, result.status, result.json)
+      }
       return
     }
 

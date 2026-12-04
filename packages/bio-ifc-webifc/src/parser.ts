@@ -1,0 +1,1109 @@
+/**
+ * `bio-ifc` 的 web-ifc 适配器（Node 侧）。
+ *
+ * 为什么单独成包：bio-ifc 契约不许碰 three/DOM/Node，而 web-ifc 是 WASM +
+ * Node 文件系统加载，必须待在一个允许 Node 的适配器包里。视图层（M1）只依赖
+ * `bio-ifc`；将来若做浏览器静态形态，只新增另一个适配器即可（ADR-0058 §3）。
+ *
+ * 几个实现事实（M1/M2 会用到，写在这里免得重复踩）：
+ *
+ * - **单位**：web-ifc 0.0.81 的 `StreamAllMeshes` 默认
+ *   `applyLinearScalingFactor = true`，`flatTransformation` 已经带上了
+ *   IfcProject 的单位换算（本项目 fixture 是 mm，矩阵里能看到 0.001）。
+ *   所以本适配器**不再乘第二次**，直接烘焙矩阵后就是米。
+ * - **轴向**：web-ifc 的模型系是 **Y 轴向上**（它把 IFC 的 Z-up 旋转了），
+ *   这是 three.js/视口的自然系。契约里写明了这一点。
+ * - **大坐标**：M0 不重定原点。场地坐标系下几十万米的模型会照原样返回，
+ *   坐标绝对值超过 100 km 时记一条 `geometry.large-coordinates` 诊断，
+ *   留给 M2 做重定（ADR-0058 §6）。
+ * - **WASM 初始化**：Node 下 `new IfcAPI()` + `Init()` 即可，wasm 由
+ *   `web-ifc` 的 node 构建按自身目录解析；这里额外用
+ *   `require.resolve('web-ifc')` 得到包目录并 `SetWasmPath(..., true)`，
+ *   避免将来打包/换工作目录后找不到 `web-ifc-node.wasm`。
+ */
+import { createRequire } from 'node:module'
+import { dirname } from 'node:path'
+
+import { IfcParseError } from '@building-in-one/bio-ifc'
+import type {
+  IfcDiagnostic,
+  IfcElement,
+  IfcMeshChunk,
+  IfcParser,
+  IfcProperty,
+  IfcPropertySet,
+  IfcSchema,
+  IfcSession,
+  IfcSpatialNode,
+  IfcStorey,
+  IfcSummary,
+} from '@building-in-one/bio-ifc'
+import { GEOM_TRIANGLES, IfcAPI } from 'web-ifc'
+
+/** 适配器选项。M0 只有一个：覆盖 wasm 目录（用于测试或非常规部署）。 */
+export interface WebIfcParserOptions {
+  /**
+   * 含 `web-ifc-node.wasm` 的目录，**以 `/` 结尾**或由本适配器补上。
+   * 只在进程内第一次初始化 WASM 时生效；之后创建解析器会复用同一个 WASM 实例。
+   */
+  wasmPath?: string
+}
+
+/** 创建解析器。解析器无状态（WASM 实例进程内共享），可以复用。 */
+export function createWebIfcParser(options: WebIfcParserOptions = {}): IfcParser {
+  return {
+    open: (bytes: Uint8Array) => openSession(bytes, options),
+  }
+}
+
+// ── WASM 实例 ───────────────────────────────────────────────────────
+
+/** web-ifc 的 wasm 实例很大（内存 + 模型表），进程内只初始化一次。 */
+let sharedApi: IfcAPI | undefined
+let sharedInit: Promise<IfcAPI> | undefined
+
+/**
+ * 取共享 IfcAPI。
+ *
+ * 为什么共享：每次 Init 都会新载入一份 1.6 MB wasm 和独立内存；M1 的 host
+ * 会反复打开文件，按解析器实例初始化会线性吃内存。web-ifc 的模型用 modelID
+ * 区分，单实例完全可以承载"打开 N 个文件"。
+ */
+async function getApi(options: WebIfcParserOptions): Promise<IfcAPI> {
+  if (sharedApi !== undefined) return sharedApi
+  if (sharedInit === undefined) {
+    sharedInit = (async () => {
+      const api = new IfcAPI()
+      const wasmPath = options.wasmPath ?? defaultWasmPath()
+      if (wasmPath !== undefined) {
+        // 第二个参数 true = 绝对路径。web-ifc 会在该前缀后拼 wasm 文件名。
+        api.SetWasmPath(wasmPath.endsWith('/') ? wasmPath : `${wasmPath}/`, true)
+      }
+      await api.Init()
+      sharedApi = api
+      return api
+    })()
+  }
+  try {
+    return await sharedInit
+  } catch (error) {
+    // 初始化失败不能让失败 promise 永远缓存，否则一次环境问题会让整个进程不可用。
+    sharedInit = undefined
+    throw new IfcParseError(
+      `web-ifc WASM 初始化失败：${describeError(error)}`,
+      'wasm-init-failed',
+    )
+  }
+}
+
+/**
+ * web-ifc 的 node 构建默认按自身脚本目录找 `web-ifc-node.wasm`；这里显式
+ * 解析出包目录，避免调用方 cwd 或打包产物改变后失效。
+ */
+function defaultWasmPath(): string | undefined {
+  try {
+    const require = createRequire(import.meta.url)
+    // exports 的 "require"/"node" 条件指向 web-ifc-api-node.js，旁边就是 wasm。
+    return dirname(require.resolve('web-ifc'))
+  } catch {
+    return undefined
+  }
+}
+
+// ── 打开流程 ────────────────────────────────────────────────────────
+
+async function openSession(bytes: Uint8Array, options: WebIfcParserOptions): Promise<IfcSession> {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+    throw new IfcParseError('IFC 输入为空：没有任何字节可供解析。', 'empty-input')
+  }
+
+  // 先做文本级预检：坏文件不应该让 WASM 去猜，也不该抛出无法归类的 TypeError。
+  const head = decodeHead(bytes)
+  if (!head.includes('ISO-10303-21')) {
+    throw new IfcParseError(
+      '不是 STEP/ISO-10303-21 文件：文件头里找不到 "ISO-10303-21"。',
+      'not-step-ifc',
+    )
+  }
+  const declaredRaw = detectDeclaredSchema(head)
+  if (declaredRaw !== undefined && normalizeSchema(declaredRaw) === undefined) {
+    throw new IfcParseError(
+      `不支持的 IFC schema：${declaredRaw}（只支持 IFC2X3 / IFC4 / IFC4X3）。`,
+      'schema-unsupported',
+    )
+  }
+  const declaredSchema = declaredRaw === undefined ? undefined : normalizeSchema(declaredRaw)
+
+  const api = await getApi(options)
+
+  let modelID: number
+  try {
+    modelID = api.OpenModel(bytes)
+  } catch (error) {
+    throw new IfcParseError(`IFC 打开失败：${describeError(error)}`, 'parse-failed')
+  }
+  if (!Number.isInteger(modelID) || modelID < 0) {
+    throw new IfcParseError(
+      'IFC 打开失败：web-ifc 未能建立模型（文件可能被截断或结构非法）。',
+      'parse-failed',
+    )
+  }
+
+  try {
+    let schema: IfcSchema | undefined
+    try {
+      schema = normalizeSchema(api.GetModelSchema(modelID))
+    } catch (error) {
+      throw new IfcParseError(`读取 IFC schema 失败：${describeError(error)}`, 'parse-failed')
+    }
+    if (schema === undefined) {
+      throw new IfcParseError(
+        `不支持的 IFC schema：${safeSchemaText(api, modelID)}（只支持 IFC2X3 / IFC4 / IFC4X3）。`,
+        'schema-unsupported',
+      )
+    }
+    const state = buildState(api, modelID, schema)
+    if (!hasStepTrailer(bytes)) {
+      // 截断的 STEP 文件常常仍能被 web-ifc 勉强打开；这不是"正常文件"，必须留下 error。
+      pushDiagnostic(
+        state,
+        'file.truncated',
+        '文件缺少 STEP 结束标记 "END-ISO-10303-21"：文件被截断或写入不完整，读到的模型可能缺构件。',
+        'error',
+      )
+    }
+    if (declaredSchema !== undefined && declaredSchema !== schema) {
+      state.diagnosticsList.push({
+        code: 'schema.header-mismatch',
+        message: `文件头声明 ${declaredSchema}，web-ifc 实际解析为 ${schema}；按实际 schema 处理。`,
+        severity: 'warning',
+      })
+    }
+    return new WebIfcSession(state)
+  } catch (error) {
+    // 建会话失败必须把模型还回 WASM，否则反复打开坏文件会泄漏模型槽位。
+    try {
+      api.CloseModel(modelID)
+    } catch {
+      // 关闭失败没有补救手段，原始错误更重要。
+    }
+    throw error instanceof IfcParseError
+      ? error
+      : new IfcParseError(`IFC 解析失败：${describeError(error)}`, 'parse-failed')
+  }
+}
+
+/** 只解码文件头，避免把整个大文件复制成字符串（M0 文件小，但接口不为此退化）。 */
+function decodeHead(bytes: Uint8Array): string {
+  const limit = Math.min(bytes.byteLength, 1 << 20)
+  return Buffer.from(bytes.buffer, bytes.byteOffset, limit).toString('latin1')
+}
+
+/** 从 `FILE_SCHEMA(('IFC4'));` 提取原始 schema 字符串；没有声明返回 undefined。 */
+function detectDeclaredSchema(text: string): string | undefined {
+  const match = /FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'/i.exec(text)
+  return match?.[1]
+}
+
+/** STEP 文件必须以 END-ISO-10303-21; 收尾；用于识别截断文件（web-ifc 对此很宽容）。 */
+function hasStepTrailer(bytes: Uint8Array): boolean {
+  const tailStart = Math.max(0, bytes.byteLength - 4096)
+  const tail = Buffer.from(bytes.buffer, bytes.byteOffset + tailStart, bytes.byteLength - tailStart).toString('latin1')
+  return tail.includes('END-ISO-10303-21')
+}
+
+/** IFC4X3_ADD2 之类的补丁版本归一化到主版本；IFC5 等返回 undefined。 */
+function normalizeSchema(raw: string): IfcSchema | undefined {
+  const schema = raw.trim().replace(/^'+|'+$/g, '').toUpperCase()
+  if (schema.startsWith('IFC2X3')) return 'IFC2X3'
+  if (schema.startsWith('IFC4X3')) return 'IFC4X3'
+  if (schema.startsWith('IFC4')) return 'IFC4'
+  return undefined
+}
+
+function safeSchemaText(api: IfcAPI, modelID: number): string {
+  try {
+    return api.GetModelSchema(modelID)
+  } catch {
+    return '未知'
+  }
+}
+
+// ── 会话状态 ────────────────────────────────────────────────────────
+
+interface SessionState {
+  api: IfcAPI
+  modelID: number
+  schema: IfcSchema
+  /** 本模型的 typeID → 大写 STEP 名（如 `IFCWALL`）。 */
+  typeNames: ReadonlyMap<number, string>
+  /** 大写 STEP 名 → 本模型的 typeID。 */
+  typeIds: ReadonlyMap<string, number>
+  summaryValue: IfcSummary
+  treeValue: IfcSpatialNode
+  elementList: readonly IfcElement[]
+  elementByExpress: ReadonlyMap<string, IfcElement>
+  elementByGuid: ReadonlyMap<string, IfcElement>
+  diagnosticsList: IfcDiagnostic[]
+  /** 构件 expressID → 属性集 expressID 列表；首次 properties() 时构建。 */
+  propertySetIds: Map<number, number[]> | undefined
+  propertySetsByElement: Map<string, readonly IfcPropertySet[]>
+  /** 几何 chunk；首次 geometry() 才生成（WASM 三角化不便宜）。 */
+  geometryChunks: readonly IfcMeshChunk[] | undefined
+  /** 诊断去重：同一个构件/同一类问题只记一条，避免大模型刷屏。 */
+  diagnosticKeys: Set<string>
+  closed: boolean
+}
+
+function buildState(api: IfcAPI, modelID: number, schema: IfcSchema): SessionState {
+  const { names, ids } = buildTypeMaps(api, modelID)
+
+  const state: SessionState = {
+    api,
+    modelID,
+    schema,
+    typeNames: names,
+    typeIds: ids,
+    summaryValue: {
+      schema,
+      units: { length: 'm' },
+      storeys: [],
+      elementCount: 0,
+    },
+    treeValue: { id: '0', kind: 'other', children: [] },
+    elementList: [],
+    elementByExpress: new Map(),
+    elementByGuid: new Map(),
+    diagnosticsList: [],
+    propertySetIds: undefined,
+    propertySetsByElement: new Map(),
+    geometryChunks: undefined,
+    diagnosticKeys: new Set(),
+    closed: false,
+  }
+
+  const projects = lineIds(state, 'IFCPROJECT')
+  const projectID = projects[0]
+  if (projectID === undefined) {
+    throw new IfcParseError(
+      'IFC 里没有 IFCPROJECT：文件可能被截断，或根本不是建筑模型。',
+      'no-project',
+    )
+  }
+  if (projects.length > 1) {
+    pushDiagnostic(state, 'hierarchy.multiple-projects', `文件包含 ${projects.length} 个 IfcProject，只使用第一个（expressID ${projectID}）。`, 'warning')
+  }
+
+  const projectLine = readLine(state, projectID)
+  if (projectLine === undefined) {
+    throw new IfcParseError(`读不到 IFCPROJECT #${projectID} 的实体行。`, 'no-project')
+  }
+
+  const units = readUnits(state, projectLine)
+  state.summaryValue = {
+    schema,
+    units: units.force === undefined ? { length: 'm' } : { length: 'm', force: units.force },
+    storeys: [],
+    elementCount: 0,
+  }
+  if (units.sourceLengthUnit !== undefined) {
+    state.summaryValue.sourceLengthUnit = units.sourceLengthUnit
+  } else {
+    pushDiagnostic(state, 'units.length-missing', 'IfcProject.UnitsInContext 里没有长度单位；几何仍按 web-ifc 的缩放因子输出为米。', 'warning')
+  }
+  const projectName = stringValue(projectLine.Name)
+  if (projectName !== undefined) state.summaryValue.projectName = projectName
+
+  const hierarchy = buildHierarchy(state)
+  const seen = new Set<number>()
+  const storeyOfElement = new Map<number, string>()
+  const elements: IfcElement[] = []
+  const tree = buildNode(state, projectID, hierarchy, undefined, seen, elements, storeyOfElement)
+  if (tree === undefined) {
+    throw new IfcParseError('无法从 IFCPROJECT 构建空间树。', 'parse-failed')
+  }
+  state.treeValue = tree
+  state.elementList = elements
+  const byExpress = new Map<string, IfcElement>()
+  const byGuid = new Map<string, IfcElement>()
+  for (const element of elements) {
+    byExpress.set(element.id, element)
+    if (element.guid !== undefined) byGuid.set(element.guid, element)
+    const storeyId = storeyOfElement.get(Number(element.id))
+    if (storeyId !== undefined) element.storeyId = storeyId
+  }
+  state.elementByExpress = byExpress
+  state.elementByGuid = byGuid
+
+  const storeys: IfcStorey[] = []
+  for (const storeyID of hierarchy.storeyIds) {
+    const line = readLine(state, storeyID)
+    if (line === undefined) continue
+    const storey: IfcStorey = {
+      id: String(storeyID),
+      name: stringValue(line.Name) ?? '',
+    }
+    const guid = stringValue(line.GlobalId)
+    if (guid !== undefined) storey.guid = guid
+    storeys.push(storey)
+  }
+  state.summaryValue.storeys = storeys
+  state.summaryValue.elementCount = elements.length
+
+  return state
+}
+
+/** 本模型的实体类型表。用模型自身的类型表而不是全量常量表，跨 schema 更稳。 */
+function buildTypeMaps(
+  api: IfcAPI,
+  modelID: number,
+): { names: Map<number, string>; ids: Map<string, number> } {
+  const names = new Map<number, string>()
+  const ids = new Map<string, number>()
+  for (const type of api.GetAllTypesOfModel(modelID)) {
+    const name = String(type.typeName).toUpperCase()
+    names.set(type.typeID, name)
+    if (!ids.has(name)) ids.set(name, type.typeID)
+  }
+  return { names, ids }
+}
+
+// ── 空间结构 ────────────────────────────────────────────────────────
+
+interface Hierarchy {
+  decomposed: Map<number, number[]>
+  contained: Map<number, number[]>
+  storeyIds: number[]
+}
+
+function buildHierarchy(state: SessionState): Hierarchy {
+  const decomposed = new Map<number, number[]>()
+  for (const relationID of lineIds(state, 'IFCRELAGGREGATES')) {
+    const line = readLine(state, relationID)
+    if (line === undefined) continue
+    const parent = refId(line.RelatingObject)
+    if (parent === undefined) continue
+    const children = decomposed.get(parent) ?? []
+    children.push(...refIds(line.RelatedObjects))
+    decomposed.set(parent, children)
+  }
+
+  const contained = new Map<number, number[]>()
+  for (const relationID of lineIds(state, 'IFCRELCONTAINEDINSPATIALSTRUCTURE')) {
+    const line = readLine(state, relationID)
+    if (line === undefined) continue
+    const parent = refId(line.RelatingStructure)
+    if (parent === undefined) continue
+    const children = contained.get(parent) ?? []
+    children.push(...refIds(line.RelatedElements))
+    contained.set(parent, children)
+  }
+
+  return {
+    decomposed,
+    contained,
+    storeyIds: lineIds(state, 'IFCBUILDINGSTOREY'),
+  }
+}
+
+function buildNode(
+  state: SessionState,
+  expressID: number,
+  hierarchy: Hierarchy,
+  parentStorey: string | undefined,
+  seen: Set<number>,
+  elements: IfcElement[],
+  storeyOfElement: Map<number, string>,
+): IfcSpatialNode | undefined {
+  if (seen.has(expressID)) return undefined
+  seen.add(expressID)
+
+  const line = readLine(state, expressID)
+  if (line === undefined) return undefined
+
+  const type = state.typeNames.get(line.type) ?? 'UNKNOWN'
+  const kind = spatialKind(type)
+  const currentStorey = kind === 'storey' ? String(expressID) : parentStorey
+
+  const children: IfcSpatialNode[] = []
+  const childIDs = [
+    ...(hierarchy.decomposed.get(expressID) ?? []),
+    ...(hierarchy.contained.get(expressID) ?? []),
+  ]
+  for (const childID of childIDs) {
+    const child = buildNode(state, childID, hierarchy, currentStorey, seen, elements, storeyOfElement)
+    if (child !== undefined) children.push(child)
+  }
+
+  if (kind === 'element') {
+    const element = toElement(state, expressID, line, type)
+    elements.push(element)
+    if (currentStorey !== undefined) storeyOfElement.set(expressID, currentStorey)
+  }
+
+  const node: IfcSpatialNode = { id: String(expressID), kind, children }
+  const name = stringValue(line.Name)
+  if (name !== undefined) node.name = name
+  if (type !== 'UNKNOWN') node.type = type
+  const guid = stringValue(line.GlobalId)
+  if (guid !== undefined) node.guid = guid
+  return node
+}
+
+function spatialKind(type: string): IfcSpatialNode['kind'] {
+  switch (type) {
+    case 'IFCPROJECT':
+      return 'project'
+    case 'IFCSITE':
+      return 'site'
+    case 'IFCBUILDING':
+      return 'building'
+    case 'IFCBUILDINGSTOREY':
+      return 'storey'
+    default:
+      return 'element'
+  }
+}
+
+function toElement(
+  state: SessionState,
+  expressID: number,
+  line: IfcLine,
+  type: string,
+): IfcElement {
+  const element: IfcElement = { id: String(expressID), type }
+  const name = stringValue(line.Name)
+  if (name !== undefined) element.name = name
+  const guid = stringValue(line.GlobalId)
+  if (guid !== undefined) element.guid = guid
+  return element
+}
+
+// ── 单位 ────────────────────────────────────────────────────────────
+
+const SI_UNIT_SYMBOLS: Readonly<Record<string, string>> = {
+  METRE: 'm',
+  SQUARE_METRE: 'm²',
+  CUBIC_METRE: 'm³',
+  GRAM: 'g',
+  SECOND: 's',
+  AMPERE: 'A',
+  KELVIN: 'K',
+  MOLE: 'mol',
+  CANDELA: 'cd',
+  NEWTON: 'N',
+  PASCAL: 'Pa',
+  JOULE: 'J',
+  WATT: 'W',
+  RADIAN: 'rad',
+  STERADIAN: 'sr',
+  HERTZ: 'Hz',
+  COULOMB: 'C',
+  VOLT: 'V',
+  FARAD: 'F',
+  OHM: 'Ω',
+  SIEMENS: 'S',
+  WEBER: 'Wb',
+  TESLA: 'T',
+  HENRY: 'H',
+  LUMEN: 'lm',
+  LUX: 'lx',
+  BECQUEREL: 'Bq',
+  GRAY: 'Gy',
+  SIEVERT: 'Sv',
+  DEGREE_CELSIUS: '°C',
+}
+
+const SI_PREFIXES: Readonly<Record<string, string>> = {
+  EXA: 'E',
+  PETA: 'P',
+  TERA: 'T',
+  GIGA: 'G',
+  MEGA: 'M',
+  KILO: 'k',
+  HECTO: 'h',
+  DECA: 'da',
+  DECI: 'd',
+  CENTI: 'c',
+  MILLI: 'm',
+  MICRO: 'µ',
+  NANO: 'n',
+  PICO: 'p',
+  FEMTO: 'f',
+  ATTO: 'a',
+}
+
+interface UnitInfo {
+  symbol?: string
+  unitType?: string
+}
+
+function readUnits(
+  state: SessionState,
+  projectLine: IfcLine,
+): { sourceLengthUnit?: string; force?: string } {
+  const assignmentID = refId(projectLine.UnitsInContext)
+  if (assignmentID === undefined) return {}
+  const assignment = readLine(state, assignmentID)
+  if (assignment === undefined) return {}
+
+  const result: { sourceLengthUnit?: string; force?: string } = {}
+  for (const unitID of refIds(assignment.Units)) {
+    const unit = unitInfo(state, unitID)
+    if (unit === undefined) continue
+    if (unit.unitType === 'LENGTHUNIT' && result.sourceLengthUnit === undefined) {
+      if (unit.symbol !== undefined) result.sourceLengthUnit = unit.symbol
+    } else if (unit.unitType === 'FORCEUNIT' && result.force === undefined) {
+      if (unit.symbol !== undefined) result.force = unit.symbol
+    }
+  }
+  return result
+}
+
+function unitInfo(state: SessionState, unitID: number): UnitInfo | undefined {
+  const line = readLine(state, unitID)
+  if (line === undefined) return undefined
+  const type = state.typeNames.get(line.type) ?? ''
+  if (type === 'IFCSIUNIT') {
+    const unitType = stringValue(line.UnitType)?.toUpperCase()
+    const name = stringValue(line.Name)?.toUpperCase()
+    const prefix = stringValue(line.Prefix)?.toUpperCase()
+    const symbol = unitSymbol(name, prefix)
+    const info: UnitInfo = {}
+    if (unitType !== undefined) info.unitType = unitType
+    if (symbol !== undefined) info.symbol = symbol
+    return info
+  }
+  if (type === 'IFCCONVERSIONBASEDUNIT') {
+    // M0 只报告名字（如 FEET）；真正的换算由 web-ifc 的线性缩放因子负责。
+    const info: UnitInfo = {}
+    const symbol = stringValue(line.Name)?.toLowerCase()
+    const unitType = stringValue(line.UnitType)?.toUpperCase()
+    if (symbol !== undefined) info.symbol = symbol
+    if (unitType !== undefined) info.unitType = unitType
+    return info
+  }
+  return undefined
+}
+
+function unitSymbol(name: string | undefined, prefix: string | undefined): string | undefined {
+  if (name === undefined) return undefined
+  const base = SI_UNIT_SYMBOLS[name]
+  if (base === undefined) return name.toLowerCase()
+  return `${prefix === undefined ? '' : SI_PREFIXES[prefix] ?? ''}${base}`
+}
+
+// ── 属性集 ──────────────────────────────────────────────────────────
+
+function ensurePropertyIndex(state: SessionState): Map<number, number[]> {
+  if (state.propertySetIds !== undefined) return state.propertySetIds
+  const map = new Map<number, number[]>()
+  for (const relationID of lineIds(state, 'IFCRELDEFINESBYPROPERTIES')) {
+    const line = readLine(state, relationID)
+    if (line === undefined) continue
+    const propertySetID = refId(line.RelatingPropertyDefinition)
+    if (propertySetID === undefined) continue
+    for (const elementID of refIds(line.RelatedObjects)) {
+      const ids = map.get(elementID) ?? []
+      ids.push(propertySetID)
+      map.set(elementID, ids)
+    }
+  }
+  state.propertySetIds = map
+  return map
+}
+
+function propertySetsFor(state: SessionState, element: IfcElement): readonly IfcPropertySet[] {
+  const cached = state.propertySetsByElement.get(element.id)
+  if (cached !== undefined) return cached
+
+  const sets: IfcPropertySet[] = []
+  const expressID = Number(element.id)
+  for (const propertySetID of ensurePropertyIndex(state).get(expressID) ?? []) {
+    const propertySet = buildPropertySet(state, propertySetID)
+    if (propertySet !== undefined) sets.push(propertySet)
+  }
+  state.propertySetsByElement.set(element.id, sets)
+  return sets
+}
+
+function buildPropertySet(
+  state: SessionState,
+  propertySetID: number,
+): IfcPropertySet | undefined {
+  const line = readLine(state, propertySetID)
+  if (line === undefined) return undefined
+  const type = state.typeNames.get(line.type) ?? ''
+  // IfcElementQuantity 等也是 IfcPropertySetDefinition，但没有 IfcProperty 列表。
+  if (type !== 'IFCPROPERTYSET') return undefined
+
+  const properties: IfcProperty[] = []
+  for (const propertyID of refIds(line.HasProperties)) {
+    const property = buildProperty(state, propertyID)
+    if (property !== undefined) properties.push(property)
+  }
+  return {
+    name: stringValue(line.Name) ?? type,
+    properties,
+  }
+}
+
+function buildProperty(state: SessionState, propertyID: number): IfcProperty | undefined {
+  const line = readLine(state, propertyID)
+  if (line === undefined) return undefined
+  const type = state.typeNames.get(line.type) ?? ''
+  const name = stringValue(line.Name) ?? ''
+
+  let value: string
+  switch (type) {
+    case 'IFCPROPERTYSINGLEVALUE': {
+      value = formatValue(line.NominalValue)
+      const unitID = refId(line.Unit)
+      const unit = unitID === undefined ? undefined : unitInfo(state, unitID)?.symbol
+      return unit === undefined ? { name, value } : { name, value, unit }
+    }
+    case 'IFCPROPERTYENUMERATEDVALUE':
+      value = formatValueList(line.EnumerationValues)
+      return { name, value }
+    case 'IFCPROPERTYBOUNDEDVALUE': {
+      const lower = formatValue(line.LowerBoundValue)
+      const upper = formatValue(line.UpperBoundValue)
+      value = lower !== '' && upper !== '' ? `${lower} .. ${upper}` : lower !== '' ? lower : upper
+      return { name, value }
+    }
+    default:
+      pushDiagnostic(
+        state,
+        'properties.unsupported',
+        `属性 #${propertyID} 的类型 ${type || '未知'} 暂不支持展开（M0 只处理单值/枚举/区间），已跳过。`,
+        'warning',
+      )
+      return undefined
+  }
+}
+
+function formatValueList(value: unknown): string {
+  if (!Array.isArray(value)) return formatValue(value)
+  return value.map((item) => formatValue(item)).join(', ')
+}
+
+/**
+ * 把 IFC 的 typed value 变成 UI 能直接显示的字符串。
+ * 为什么不用 JSON.stringify：typed value 里 `_internalValue` 之类的实现细节
+ * 会泄漏到界面上，而且真实模型里会看到 `[object Object]`。
+ */
+function formatValue(value: unknown): string {
+  if (value === undefined || value === null) return ''
+  if (typeof value === 'string') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (Array.isArray(value)) return formatValueList(value)
+  if (typeof value !== 'object') return ''
+
+  const record = value as Record<string, unknown>
+  const raw = record.value
+  if (typeof raw === 'string') return raw
+  if (typeof raw === 'boolean') return raw ? 'true' : 'false'
+  if (typeof raw === 'number') return String(raw)
+  // measure 类的真实数值在 _representationValue（例如 IfcReal）。
+  const representation = record._representationValue
+  if (typeof representation === 'number') return String(representation)
+  const typeName = record.name
+  return typeof typeName === 'string' ? `<${typeName}>` : ''
+}
+
+// ── 几何 ────────────────────────────────────────────────────────────
+
+/**
+ * M0 一次性三角化整个模型。
+ *
+ * 为什么先把矩阵烘焙进顶点：契约承诺 positions 是米制世界坐标；把
+ * `flatTransformation` 留给调用方只会让 M1 每个渲染路径都重复一遍矩阵乘法，
+ * 而 M2 要做的实例化会自己按 geometryExpressID 重建局部几何，不依赖 M0 的
+ * chunk 切分方式。
+ */
+function ensureGeometry(state: SessionState): readonly IfcMeshChunk[] {
+  if (state.geometryChunks !== undefined) return state.geometryChunks
+  const chunks: IfcMeshChunk[] = []
+  const largeCoordinateReported = new Set<string>()
+  // 同一 geometryExpressID 常被多个构件共享（标准层、重复门窗）。缓存解出来的
+  // 局部顶点/索引，既避免重复进 WASM，也避免拿共享 geometry 反复 delete。
+  const geometryCache = new Map<number, GeometryBuffers>()
+
+  try {
+    state.api.StreamAllMeshes(
+      state.modelID,
+      (mesh) => {
+        const elementId = String(mesh.expressID)
+        const count = mesh.geometries.size()
+        if (count === 0) {
+          pushDiagnostic(
+            state,
+            'geometry.empty',
+            `构件 #${elementId} 没有可三角化的几何（可能是纯属性构件或表达方式未支持）。`,
+            'warning',
+          )
+          return
+        }
+        for (let index = 0; index < count; index += 1) {
+          const placed = mesh.geometries.get(index)
+          try {
+            const buffers = geometryBuffers(state, placed.geometryExpressID, geometryCache)
+            if (buffers === undefined) continue
+            const chunk = buildChunk(
+              state,
+              mesh.expressID,
+              placed,
+              buffers,
+              largeCoordinateReported,
+            )
+            if (chunk !== undefined) chunks.push(chunk)
+          } catch (error) {
+            pushDiagnostic(
+              state,
+              'geometry.chunk-failed',
+              `构件 #${elementId} 的几何片段 ${placed.geometryExpressID} 提取失败：${describeError(error)}`,
+              'error',
+            )
+          }
+        }
+      },
+      true,
+    )
+  } catch (error) {
+    pushDiagnostic(
+      state,
+      'geometry.stream-failed',
+      `整模型几何提取中断：${describeError(error)}；已返回中断前的 ${chunks.length} 个 chunk。`,
+      'error',
+    )
+  }
+
+  state.geometryChunks = chunks
+  return chunks
+}
+
+interface GeometryBuffers {
+  vertexData: Float32Array
+  indexData: Uint32Array
+}
+
+/**
+ * 取一个 geometryExpressID 的局部几何，**复制**出 WASM 内存。
+ *
+ * 为什么必须复制：`GetVertexArray` 返回的是 WASM heap 上的视图，`GetGeometry`
+ * 对象 delete 之后指针失效；不复制就可能在后续内存增长时读到脏数据。
+ */
+function geometryBuffers(
+  state: SessionState,
+  geometryExpressID: number,
+  cache: Map<number, GeometryBuffers>,
+): GeometryBuffers | undefined {
+  const cached = cache.get(geometryExpressID)
+  if (cached !== undefined) return cached
+
+  let geometry
+  try {
+    geometry = state.api.GetGeometry(state.modelID, geometryExpressID)
+  } catch (error) {
+    pushDiagnostic(
+      state,
+      'geometry.get-failed',
+      `几何 ${geometryExpressID} 读取失败：${describeError(error)}`,
+      'error',
+    )
+    return undefined
+  }
+
+  try {
+    const buffers: GeometryBuffers = {
+      vertexData: new Float32Array(
+        state.api.GetVertexArray(geometry.GetVertexData(), geometry.GetVertexDataSize()),
+      ),
+      indexData: new Uint32Array(
+        state.api.GetIndexArray(geometry.GetIndexData(), geometry.GetIndexDataSize()),
+      ),
+    }
+    cache.set(geometryExpressID, buffers)
+    return buffers
+  } catch (error) {
+    pushDiagnostic(
+      state,
+      'geometry.read-failed',
+      `几何 ${geometryExpressID} 的顶点/索引读取失败：${describeError(error)}`,
+      'error',
+    )
+    return undefined
+  } finally {
+    // IfcGeometry 是 WASM 对象，必须显式 delete，否则 M1 反复打开文件会泄漏。
+    geometry.delete()
+  }
+}
+
+function buildChunk(
+  state: SessionState,
+  expressID: number,
+  placed: { geometryExpressID: number; geomType: number; flatTransformation: Array<number>; hasColor: boolean; color: { x: number; y: number; z: number; w: number } },
+  buffers: GeometryBuffers,
+  largeCoordinateReported: Set<string>,
+): IfcMeshChunk | undefined {
+  if (placed.geomType !== GEOM_TRIANGLES) {
+    pushDiagnostic(
+      state,
+      'geometry.unsupported-representation',
+      `构件 #${expressID} 的几何 ${placed.geometryExpressID} 不是三角网格（geomType ${placed.geomType}），已跳过；M0 只渲染实体/面。`,
+      'warning',
+    )
+    return undefined
+  }
+
+  const matrix = placed.flatTransformation
+  if (matrix.length !== 16 || !matrix.every((component) => Number.isFinite(component))) {
+    pushDiagnostic(
+      state,
+      'geometry.invalid-transform',
+      `构件 #${expressID} 的几何 ${placed.geometryExpressID} 变换矩阵非法（长度 ${matrix.length}），已跳过。`,
+      'error',
+    )
+    return undefined
+  }
+
+  const { vertexData, indexData } = buffers
+
+  const stride = vertexData.length % 6 === 0 ? 6 : vertexData.length % 3 === 0 ? 3 : 0
+  if (stride === 0) {
+    pushDiagnostic(
+      state,
+      'geometry.invalid-vertices',
+      `构件 #${expressID} 的几何 ${placed.geometryExpressID} 顶点数据长度 ${vertexData.length} 不是 3/6 的倍数，已跳过。`,
+      'error',
+    )
+    return undefined
+  }
+  if (indexData.length === 0 || indexData.length % 3 !== 0) {
+    pushDiagnostic(
+      state,
+      'geometry.invalid-indices',
+      `构件 #${expressID} 的几何 ${placed.geometryExpressID} 索引数量 ${indexData.length} 不是非零 3 的倍数，已跳过。`,
+      'error',
+    )
+    return undefined
+  }
+
+  const vertexCount = vertexData.length / stride
+  for (const index of indexData) {
+    if (index >= vertexCount) {
+      pushDiagnostic(
+        state,
+        'geometry.invalid-indices',
+        `构件 #${expressID} 的几何 ${placed.geometryExpressID} 索引 ${index} 超出顶点数 ${vertexCount}，已跳过。`,
+        'error',
+      )
+      return undefined
+    }
+  }
+
+  const positions = new Float32Array(vertexCount * 3)
+  const normals = stride === 6 ? new Float32Array(vertexCount * 3) : undefined
+  const m = (index: number): number => matrix[index] ?? 0
+  const maxAbs = Math.max(
+    Math.abs(m(12)),
+    Math.abs(m(13)),
+    Math.abs(m(14)),
+    Math.abs(m(0)),
+    Math.abs(m(5)),
+    Math.abs(m(10)),
+  )
+  if (maxAbs > LARGE_COORDINATE_LIMIT && !largeCoordinateReported.has(String(expressID))) {
+    largeCoordinateReported.add(String(expressID))
+    pushDiagnostic(
+      state,
+      'geometry.large-coordinates',
+      `构件 #${expressID} 的坐标绝对值约 ${Math.round(maxAbs)} m，M0 原样返回、不重定原点；M2 再做场地原点归一（ADR-0058 §6）。`,
+      'warning',
+    )
+  }
+
+  for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+    const offset = vertex * stride
+    const x = vertexData[offset] ?? 0
+    const y = vertexData[offset + 1] ?? 0
+    const z = vertexData[offset + 2] ?? 0
+    const target = vertex * 3
+    positions[target] = m(0) * x + m(4) * y + m(8) * z + m(12)
+    positions[target + 1] = m(1) * x + m(5) * y + m(9) * z + m(13)
+    positions[target + 2] = m(2) * x + m(6) * y + m(10) * z + m(14)
+
+    if (normals !== undefined) {
+      const nx = vertexData[offset + 3] ?? 0
+      const ny = vertexData[offset + 4] ?? 0
+      const nz = vertexData[offset + 5] ?? 1
+      // 只旋转不平移；单位换算对法线是均匀缩放，归一化即可。
+      const rx = m(0) * nx + m(4) * ny + m(8) * nz
+      const ry = m(1) * nx + m(5) * ny + m(9) * nz
+      const rz = m(2) * nx + m(6) * ny + m(10) * nz
+      const length = Math.hypot(rx, ry, rz)
+      if (length > 0 && Number.isFinite(length)) {
+        normals[target] = rx / length
+        normals[target + 1] = ry / length
+        normals[target + 2] = rz / length
+      }
+    }
+  }
+
+  const chunk: IfcMeshChunk = {
+    elementId: String(expressID),
+    positions,
+    indices: new Uint32Array(indexData),
+  }
+  if (normals !== undefined) chunk.normals = normals
+  if (placed.hasColor) {
+    chunk.color = [placed.color.x, placed.color.y, placed.color.z]
+  }
+  return chunk
+}
+
+/** 超过 100 km 就认为落在"场地坐标系"里，不是局部坐标。 */
+const LARGE_COORDINATE_LIMIT = 100_000
+
+// ── 会话实现 ────────────────────────────────────────────────────────
+
+class WebIfcSession implements IfcSession {
+  private readonly state: SessionState
+
+  constructor(state: SessionState) {
+    this.state = state
+  }
+
+  summary(): IfcSummary {
+    this.assertOpen()
+    return this.state.summaryValue
+  }
+
+  tree(): IfcSpatialNode {
+    this.assertOpen()
+    return this.state.treeValue
+  }
+
+  elements(offset?: number, limit?: number): readonly IfcElement[] {
+    this.assertOpen()
+    return paginate(this.state.elementList, offset, limit)
+  }
+
+  element(id: string): IfcElement | undefined {
+    this.assertOpen()
+    const key = id.trim()
+    if (key === '') return undefined
+    return this.state.elementByExpress.get(key) ?? this.state.elementByGuid.get(key)
+  }
+
+  properties(id: string): readonly IfcPropertySet[] {
+    this.assertOpen()
+    const element = this.element(id)
+    if (element === undefined) return []
+    return propertySetsFor(this.state, element)
+  }
+
+  geometry(offset?: number, limit?: number): readonly IfcMeshChunk[] {
+    this.assertOpen()
+    return paginate(ensureGeometry(this.state), offset, limit)
+  }
+
+  diagnostics(): readonly IfcDiagnostic[] {
+    this.assertOpen()
+    return this.state.diagnosticsList
+  }
+
+  close(): void {
+    if (this.state.closed) return
+    this.state.closed = true
+    try {
+      this.state.api.CloseModel(this.state.modelID)
+    } catch {
+      // 释放失败无补救手段；关闭语义"尽力而为"，不能让调用方崩在收尾上。
+    }
+  }
+
+  private assertOpen(): void {
+    if (this.state.closed) {
+      throw new IfcParseError('IFC 会话已关闭，不能再读取数据。', 'session-closed')
+    }
+  }
+}
+
+// ── 行读取 / 类型守卫 ───────────────────────────────────────────────
+
+type IfcLine = Record<string, unknown> & { expressID: number; type: number }
+
+function readLine(state: SessionState, expressID: number): IfcLine | undefined {
+  try {
+    const raw: unknown = state.api.GetLine(state.modelID, expressID, false)
+    return isIfcLine(raw) ? raw : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function isIfcLine(value: unknown): value is IfcLine {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return typeof record.expressID === 'number' && typeof record.type === 'number'
+}
+
+/** 取 expressID 类型的引用（web-ifc 非 flatten 模式下是 `{ value, type }`）。 */
+function refId(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const raw = (value as Record<string, unknown>).value
+  return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : undefined
+}
+
+function refIds(value: unknown): number[] {
+  if (Array.isArray(value)) {
+    const ids: number[] = []
+    for (const item of value) ids.push(...refIds(item))
+    return ids
+  }
+  const id = refId(value)
+  return id === undefined ? [] : [id]
+}
+
+/** IfcLabel / IfcIdentifier / IfcText 等字符串型属性。 */
+function stringValue(value: unknown): string | undefined {
+  if (typeof value === 'string') return value
+  if (typeof value !== 'object' || value === null) return undefined
+  const raw = (value as Record<string, unknown>).value
+  return typeof raw === 'string' ? raw : undefined
+}
+
+function lineIds(state: SessionState, typeName: string): number[] {
+  const typeID = state.typeIds.get(typeName)
+  if (typeID === undefined) return []
+  try {
+    return Array.from(state.api.GetLineIDsWithType(state.modelID, typeID))
+  } catch {
+    return []
+  }
+}
+
+function pushDiagnostic(
+  state: SessionState,
+  code: string,
+  message: string,
+  severity: IfcDiagnostic['severity'],
+): void {
+  // 同一 code + 同一 message 只留一条；构件 id 在 message 里，天然按构件去重。
+  const key = `${code}\u0000${message}`
+  if (state.diagnosticKeys.has(key)) return
+  state.diagnosticKeys.add(key)
+  state.diagnosticsList.push({ code, message, severity })
+}
+
+function paginate<T>(items: readonly T[], offset?: number, limit?: number): readonly T[] {
+  const start = offset === undefined || !Number.isFinite(offset) ? 0 : Math.max(0, Math.trunc(offset))
+  if (limit === undefined || !Number.isFinite(limit)) return items.slice(start)
+  return items.slice(start, start + Math.max(0, Math.trunc(limit)))
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
