@@ -14,7 +14,7 @@
  *
  *  | 字段 | 用途 |
  *  |---|---|
- *  | `document` | 显示用摘要：版本、名称、`migratedFrom`（ADR-0020 §五） |
+ *  | `document` | 显示用摘要：版本、名称 |
  *  | `projectDocument` | 打开用正文：原样可被 `POST /api/struct/open` 接受 |
  *
  * **不把摘要换成正文**：`document` 是既有客户端（视口 / 状态栏）读的形状，
@@ -108,13 +108,11 @@ export interface StateMember {
   readonly offJ?: readonly number[]
 }
 
-/** 显示用文档摘要。字段与派生它的 `ProjectDocument` / 迁移信息一一对应。 */
+/** 显示用文档摘要（v7）。 */
 export interface StateDocumentSummary {
   readonly formatVersion: number
   readonly name: string
   readonly guid: string
-  /** 出现即"这份文档由 v1 自动升级而来"（ADR-0020 §五）。 */
-  readonly migratedFrom?: 4 | 5
 }
 
 /** `GET /api/state` 的完整响应体。 */
@@ -412,7 +410,6 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
         formatVersion: document.formatVersion,
         name: document.name,
         guid: document.guid,
-        ...(resolved.migratedFrom === undefined ? {} : { migratedFrom: resolved.migratedFrom }),
       },
       projectDocument: resolved.documentV7,
       dofs: 0,
@@ -431,13 +428,10 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
   return {
     workspace: info,
     origin: resolved.origin,
-    // 文档版本随几何一起下发：客户端拿到 `document.migratedFrom`
-    // 就能提示"这份文档已升级"，不需要再发一次请求。
     document: {
       formatVersion: document.formatVersion,
       name: document.name,
       guid: document.guid,
-      ...(resolved.migratedFrom === undefined ? {} : { migratedFrom: resolved.migratedFrom }),
     },
     projectDocument: resolved.documentV7,
     dofs: analysis.dofs,

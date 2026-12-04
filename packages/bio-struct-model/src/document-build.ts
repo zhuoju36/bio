@@ -4,8 +4,8 @@
  * 为什么单独成文件：`StructModel`（新建输入）仍用**坐标**描述几何（可读性最好，
  * 图纸提取 / 参数化生成也天然产出坐标），而仓库内部只认 v7 的 `joints` 一等实体。
  * 所以"新建"必须有一条**构造**路径：补齐默认值 → 坐标落成 joint → 引用改 joint id。
- * 它不是 v4/v5/v6 的兼容层——不读 `formatVersion`、不做旧字段改名；完整 v6 文档
- * 的打开迁移仍走 `migrateOpenDocument`（本路径只服务最小模型与测试夹具）。
+ * 它不是 v4/v5/v6 的兼容层——不读 `formatVersion`、不做旧字段改名；旧文件格式的
+ * 打开路径已删除（打开只接受 v7），本路径只服务最小模型与测试夹具。
  *
  * `normalizeDocument` 产出的是 v6 形状的**中间文档**（`StructModel` 的成员类型
  * 就是 v6 `DocumentMember`），再由 `documentV7FromV6Shape` 投影成 v7。中间形状

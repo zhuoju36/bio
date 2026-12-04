@@ -2254,7 +2254,6 @@ export const workbenchMessages = {
     'workbench.file.opened': "已打开 {name}",
     'workbench.file.opened-disabled': "已打开 {name}（求解已禁用，{count} 条问题）",
     'workbench.file.opened-disabled-notify': "文档已打开，但求解已禁用：{details}",
-    'workbench.file.migrated': "文档格式已从 v{version} 自动升级。",
     'workbench.file.saved-to-disk': "已保存到磁盘：{name}",
     'workbench.file.saved-to-project': "已保存到项目目录",
     'workbench.file.saved-to-project-notify': "已保存到项目目录：{path}",
@@ -2297,7 +2296,6 @@ export const workbenchMessages = {
     'workbench.file.library-section': "截面库",
     'workbench.file.validate-blocked': "文档校验未通过（{count} 条问题）。另存为会写出这份内容；保存后的副本可能无法求解。仍要保存吗？",
     'workbench.file.validate-ok': "文档校验通过（{count} 条提示）：{warning}",
-    'workbench.file.validate-migrated': "校验时文档格式已从 v{version} 自动升级（保存的内容仍是当前工作台文档）。",
     'workbench.file.save-anyway': "仍然保存",
     'workbench.file.open-missing-ok': "打开响应缺少 ok:true，服务端与客户端版本可能不一致；文档未确认已打开。",
     'workbench.file.validate-missing-ok': "校验响应缺少 ok 布尔值，无法判断文档是否可保存；已取消另存为。",
@@ -5027,7 +5025,6 @@ export const workbenchMessages = {
     'workbench.file.opened': "Opened {name}", // needs-review
     'workbench.file.opened-disabled': "Opened {name} (solving disabled, {count} issues)", // needs-review
     'workbench.file.opened-disabled-notify': "Document opened, but solving is disabled: {details}", // needs-review
-    'workbench.file.migrated': "Document format was upgraded automatically from v{version}.", // needs-review
     'workbench.file.saved-to-disk': "Saved to disk: {name}", // needs-review
     'workbench.file.saved-to-project': "Saved to the project folder", // needs-review
     'workbench.file.saved-to-project-notify': "Saved to the project folder: {path}", // needs-review
@@ -5070,7 +5067,6 @@ export const workbenchMessages = {
     'workbench.file.library-section': "Section library", // needs-review
     'workbench.file.validate-blocked': "Document validation failed ({count} issues). Save-as writes this content; the saved copy may not be solvable. Save anyway?", // needs-review
     'workbench.file.validate-ok': "Document validation passed ({count} hints): {warning}", // needs-review
-    'workbench.file.validate-migrated': "During validation the document format was upgraded from v{version} (the saved content is still the current workbench document).", // needs-review
     'workbench.file.save-anyway': "Save anyway", // needs-review
     'workbench.file.open-missing-ok': "The open response lacks ok:true; server and client versions may differ, and the document is not confirmed open.", // needs-review
     'workbench.file.validate-missing-ok': "The validation response lacks an ok boolean, so it cannot be decided whether the document is savable; save-as cancelled.", // needs-review

@@ -44,8 +44,7 @@
  * `open()` 恢复。撤销点的作用域、限制与理由见 `struct-undo.ts`。
  */
 
-import { migrateV6ToV7 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
@@ -84,17 +83,14 @@ export type DocumentOrigin = 'workbench' | 'fixture' | 'workspace'
  * 这里只要这个子集，测试替身不必实现整个编排服务面。
  */
 export interface WorkbenchDocumentService {
-  /**
-   * 当前文档（深副本）。产品工作台返回 **v7**；旧插件可能仍返回 v6，
-   * 读取路径按 `migrateV6ToV7` 做一次数据迁移（不是 `toV6View` 显示投影）。
-   */
-  readonly document?: () => ProjectDocument | ProjectDocumentV7
+  /** 当前文档（深副本，**v7**）。旧格式工作台不再支持。 */
+  readonly document?: () => ProjectDocumentV7
   /**
    * {@link document} 的历史别名（v7，深副本）。
    *
    * 可选：新装配一律用 `document()`；保留它只为兼容只实现 v7 别名出口的旧宿主。
    */
-  readonly documentV7?: () => ProjectDocument | ProjectDocumentV7
+  readonly documentV7?: () => ProjectDocumentV7
   /**
    * 当前文档的单调修订号（`StructModelStore.revision`）；未打开文档时
    * `undefined`。读路径的派生缓存以 `(工作区, revision)` 为键（见
@@ -154,9 +150,9 @@ function messageOf(error: unknown): string {
  * 只有工作台自己的 `document()` 会抛"还没有打开文档"——对"要不要退回夹具"
  * 这个判断来说，它和"根本没装工作台"是同一件事。
  *
- * 运行时防御：进程内插件版本错配时，服务面可能返回 `null` / 非对象，也可能还是
- * 旧版 v6 形状（旧工作台）。前者不算"有文档"；后者按 `migrateV6ToV7` 做一次
- * 数据迁移（不是 `toV6View` 显示投影），让读路径不至于因插件没升级而空白。
+ * 运行时防御：进程内插件版本错配时，服务面可能返回 `null` / 非对象 / 旧格式
+ * 文档。这些都不算"有文档"——v4 / v5 / v6 已不再支持读取，读路径宁可空白，
+ * 也不把旧形状静默换算成 v7。
  */
 export function readWorkbenchDocument(
   ctx: WorkbenchDocumentContext | undefined,
@@ -176,8 +172,7 @@ export function readWorkbenchDocument(
  * 读工作台当前文档的 **v7 文档**（显示路径的入口）。
  *
  * 优先走服务面的 `documentV7()` / `document()`（工作台内部就是 v7，深副本已由
- * 服务面给出）；旧插件的 v6 出口退回 `migrateV6ToV7` 换算一次——那是**数据
- * 迁移**，不是 `toV6View` 那种显示投影（显示路径不得再调用 `toV6View`）。
+ * 服务面给出）；非 v7 出口视为"没有文档"（旧格式已不再支持读取）。
  *
  * 读不到（没工作台 / 没打开 / 形状坏）返回 `undefined`，与
  * {@link readWorkbenchDocument} 同一约定：这是正常装配状态，不是异常。
@@ -199,13 +194,13 @@ export function readWorkbenchDocumentV7(
   }
 }
 
-/** 任意文档值 → v7：已经是 v7 就原样返回，否则按 `migrateV6ToV7` 数据迁移。 */
+/** 任意文档值 → v7：只有 `formatVersion === 7` 才是文档，其它一律视为"没有"。 */
 function asDocumentV7(document: unknown): ProjectDocumentV7 | undefined {
   if (document === null || typeof document !== 'object') return undefined
   if ((document as { readonly formatVersion?: unknown }).formatVersion === 7) {
     return document as ProjectDocumentV7
   }
-  return migrateV6ToV7(document as ProjectDocument).document
+  return undefined
 }
 
 /**
@@ -470,7 +465,7 @@ export class DocumentSession {
    * `POST /api/struct/open`。这里只留一个"这份文档是刚生成出来的"标记，
    * open 时据此把标签写成「轴网生成」，而不是笼统的「替换模型」。
    */
-  noteGenerated(document: ProjectDocument | ProjectDocumentV7): void {
+  noteGenerated(document: ProjectDocumentV7): void {
     const guid = document.guid
     this.#lastGeneratedGuid = typeof guid === 'string' && guid !== '' ? guid : undefined
   }
@@ -851,11 +846,6 @@ export interface ResolvedDocument {
    * 只有同一版文档的响应才允许复用。
    */
   readonly revision?: number
-  /**
-   * 来源版本（**v4 起恒为 undefined**）：v3 → v4 不做迁移（ADR-0024）。
-   * 保留为响应形状的兼容位，P3 重做入口时删除。
-   */
-  readonly migratedFrom?: 4 | 5
 }
 
 /**
@@ -1085,16 +1075,15 @@ function resolveDiskProjectDocument(
     }
   }
 
-  // 磁盘写 v7；旧 v4 / v5 / v6 文件在这里一次性迁移成 v7（不做 v6 投影）。
-  const gate = normalizeOpenDocument(loaded.raw)
-  const store = StructModelStore.from(gate.document)
+  // 磁盘写 v7；旧 v4 / v5 / v6 文件在这里显式拒绝（`format-version-unsupported`）。
+  const document = normalizeOpenDocument(loaded.raw)
+  const store = StructModelStore.from(document)
   const derived = store.derive()
   return {
-    document: gate.document,
-    documentV7: gate.document,
+    document,
+    documentV7: document,
     origin: 'workspace',
     info,
     derived,
-    ...(gate.migratedFrom === undefined ? {} : { migratedFrom: gate.migratedFrom }),
   }
 }

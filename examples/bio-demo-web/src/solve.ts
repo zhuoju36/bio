@@ -74,8 +74,8 @@ export interface SolveRequest {
    * 给了它就忽略 `workspace`/`sections`：文档自己描述几何与荷载，
    * 再叠工作区的截面覆写只会产生一份"谁也没配置过"的混合输入。
    *
-   * 版本归一在 {@link normalizeOpenDocument} 里（v7 原样接受；v4 / v5 / v6
-   * 走同一道版本门迁移到 v7），不在 HTTP 层重复实现。
+   * 版本归一在 {@link normalizeOpenDocument} 里（只接受 v7；v4 / v5 / v6 文件
+   * 显式拒绝），不在 HTTP 层重复实现。
    */
   readonly document?: unknown
   /**
@@ -158,12 +158,6 @@ export interface SolvedDocument {
   readonly formatVersion: number
   readonly guid: string
   readonly name: string
-  /**
-   * 来源版本：出现即"这份文档已由 v1 自动升级为 v2"。
-   *
-   * 界面要据此提示"这份文档已升级"——静默升级等于让用户以为打开的仍是原文件。
-   */
-  readonly migratedFrom?: 4 | 5
 }
 
 /** 一次求解的完整响应。 */
@@ -276,9 +270,9 @@ export interface PreparedSolveRequest {
   /**
    * 归一后的 **v7 文档**（joints 一等实体）。
    *
-   * 显式提交的文档在 {@link normalizeOpenDocument} 里归一：v7 原样接受，
-   * v4 / v5 / v6 迁移过来。工作台 / worker 只认 v7，求解链路因此不再需要
-   * 调用方先 `toV6View` 投影。
+   * 显式提交的文档在 {@link normalizeOpenDocument} 里归一（只接受 v7；旧格式
+   * 显式拒绝）。工作台 / worker 只认 v7，求解链路因此不再需要调用方先
+   * `toV6View` 投影。
    */
   readonly document: ProjectDocumentV7
   readonly analysis: AnalysisModel
@@ -291,7 +285,6 @@ export interface PreparedSolveRequest {
    * 把它记成"当前工作区文档"会让 `/api/state` 认错归属。
    */
   readonly fromWorkspace: boolean
-  readonly migratedFrom?: 4 | 5
   /** 本次只解这一条工况；缺省 = 全部（worker 启动时需要它）。 */
   readonly caseName?: string
   /**
@@ -368,8 +361,8 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
  * 把请求解析成一份可打开的 **v7** 文档。
  *
  * 两条入口共用同一道归一：工作区解析（`resolveCurrentDocument`）直接给 v7；
- * 显式提交的原始文档走 {@link normalizeOpenDocument}（v7 原样接受，v4 / v5 /
- * v6 迁移）。求解链路只消费 v7，调用方不必再 `toV6View` 投影。
+ * 显式提交的原始文档走 {@link normalizeOpenDocument}（只接受 v7；旧格式显式拒绝）。
+ * 求解链路只消费 v7，调用方不必再 `toV6View` 投影。
  *
  * **工作区入口不再直接读夹具**：它走 `/api/state` 同一条解析（工作台文档优先），
  * 所以"生成之后求解还是旧模型"不会再发生。
@@ -381,19 +374,18 @@ function resolveInput(
   workspaceRoot: string | WorkspaceProjectResolver | undefined,
 ): Omit<PreparedSolveRequest, 'notes'> {
   if (request.document !== undefined) {
-    // v7 优先；v4 / v5 / v6 由同一道版本门迁移到 v7（唯一实现）。
-    const opened = normalizeOpenDocument(request.document)
+    // 版本门只接受 v7；v4 / v5 / v6 文件显式拒绝（`format-version-unsupported`）。
+    const document = normalizeOpenDocument(request.document)
     // 严格打开 + 派生一次：这份 IR 只用于响应里的结点表与自由度，
     // 真正的求解输入由工作台自己从同一份文档派生。
-    const derived = StructModelStore.from(opened.document).derive()
+    const derived = StructModelStore.from(document).derive()
     return {
-      workspaceId: request.workspace ?? opened.document.name,
-      document: opened.document,
+      workspaceId: request.workspace ?? document.name,
+      document,
       analysis: derived.model,
       // 调用方显式提交的文档就是"工作台要用的那份文档"：来源按工作台记。
       origin: 'workbench',
       fromWorkspace: false,
-      ...(opened.migratedFrom === undefined ? {} : { migratedFrom: opened.migratedFrom }),
     }
   }
 
@@ -420,7 +412,6 @@ function resolveInput(
     analysis: resolved.derived.model,
     origin: resolved.origin,
     fromWorkspace: true,
-    ...(resolved.migratedFrom === undefined ? {} : { migratedFrom: resolved.migratedFrom }),
   }
 }
 
