@@ -56,6 +56,8 @@ export const structMessages = {
     'struct.group.resultColor': '结果云图',
     'struct.group.output': '输出',
     'struct.group.display': '显示',
+    // 对象捕捉（2026-12-05）：建模页的「捕捉」小按钮组。
+    'struct.group.snap': '捕捉',
     // P313：视图页新增三组；顺序为 显示 → 着色 → 点显示 → 框架显示 → 面显示。
     'struct.group.color': '着色',
     'struct.group.point': '点显示',
@@ -161,6 +163,23 @@ export const structMessages = {
     'struct.view.noun.grid': '网格',
     'struct.view.noun.gravity': '自重',
     'struct.view.noun.undeformed': '原始',
+    // 对象捕捉（2026-12-05）：捕捉开关 / 类型开关的回执名词。用户能选中、
+    // 能画的点是「节点」，不是有限元侧的「结点」。
+    'struct.view.noun.snap': '对象捕捉',
+    'struct.view.noun.snapEndpoint': '端点捕捉',
+    'struct.view.noun.snapNode': '节点捕捉',
+    'struct.view.noun.snapMidpoint': '中点捕捉',
+    'struct.view.noun.snapGrid': '网格捕捉',
+    // 建模页「捕捉」组：总开关 + 网格 + 三类几何 + 半径下拉。
+    'struct.model.snap': '捕捉',
+    'struct.model.snap.enabled': '已开启对象捕捉（半径 {radius} px）',
+    'struct.model.snap.disabled': '已关闭对象捕捉：恢复直接拾取',
+    'struct.model.snap.grid': '网格',
+    'struct.model.snap.endpoint': '端点',
+    'struct.model.snap.node': '节点',
+    'struct.model.snap.midpoint': '中点',
+    'struct.model.snap.radius': '半径：{radius} px',
+    'struct.model.snap.radiusChanged': '捕捉半径：{radius} px',
     // P304：视图页大按钮「还原视图」（F4）——清附加显示、fit all、回原始结构。
     'struct.view.reset': '还原视图',
     'struct.view.reset.hint': '清除荷载 / 变形 / 内力图 / 云图 / 振型 / 屈曲 / 时程，回到原始结构（F4）',
@@ -220,7 +239,7 @@ export const structMessages = {
     'struct.model.link': '连接',
     'struct.link.prompt.start': '点取连接端点 1（Esc / 右键取消）',
     'struct.link.prompt.end': '点取连接端点 2（Esc / 右键取消）',
-    'struct.link.prompt.snap': '吸附：节点 > 构件端点 > 网格',
+    'struct.link.prompt.snap': '吸附：端点 > 节点 > 中点 > 网格',
     'struct.link.prompt.stiffness': '填写 6 个对角刚度（0 = 该方向不连接）',
     'struct.prompt.cancel': '取消 Esc',
     'struct.prompt.retry': '重试',
@@ -322,6 +341,23 @@ export const structMessages = {
     'struct.color.type.solid': '体块',
     'struct.color.type.link': '连接',
     'struct.settings.resultViewHelp': '只切换显示，不重新求解。',
+    // 设置「显示」分区：对象捕捉（2026-12-05）。默认开、网格关、半径 10 px。
+    'struct.settings.snap': '对象捕捉',
+    'struct.settings.snapHelp':
+      '鼠标靠近节点 / 构件端点 / 构件中点时显示标记；点选时优先选中节点，绘制时用捕捉点作为输入点。',
+    'struct.settings.snapEnabled': '开启对象捕捉',
+    'struct.settings.snapEnabledHelp': '关闭后恢复原来的射线拾取，也不显示捕捉标记。',
+    'struct.settings.snapGrid': '吸附到网格',
+    'struct.settings.snapGridHelp':
+      '开启后绘制落点按网格间距取整；关闭时用光标在工作平面上的原始落点（与 CAD3D 同一口径）。',
+    'struct.settings.snapGridSpacing': '网格间距',
+    'struct.settings.snapGridSpacingHelp': '只影响捕捉取整，不改变工作平面网格的显示密度。',
+    'struct.settings.snapGridSpacingToast': '网格间距：{spacing} m',
+    'struct.settings.snapRadius': '捕捉半径',
+    'struct.settings.snapRadiusHelp': '屏幕像素半径（5–30）：缩放后手感不变。',
+    'struct.settings.snapRadiusToast': '捕捉半径：{radius} px',
+    'struct.settings.snapKindsHelp':
+      '关掉的类型不再生成标记与吸附点；构件交点捕捉尚未实现（内核已支持，结构候选源后续补）。',
 
     // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
     'struct.draw.no-snap': "没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角",
@@ -333,7 +369,7 @@ export const structMessages = {
     'struct.draw.prompt.node': "点取孤立节点位置（Esc / 右键取消）",
     'struct.draw.prompt.node-hint': "孤立节点只作绘图锚点：不参与分析；连上构件后可到「指定」里给它加支座",
     'struct.draw.prompt.start': "点取构件起点（Esc / 右键取消）",
-    'struct.draw.prompt.start-hint': "吸附优先级：节点 > 构件端点 > 网格",
+    'struct.draw.prompt.start-hint': "吸附优先级：端点 > 节点 > 中点 > 网格",
     'struct.draw.prompt.confirm': "确认构件类型 / 截面 / 材料",
     'struct.draw.prompt.confirm-hint': "长度可直接修改",
     'struct.draw.prompt.end': "点取构件终点（Esc / 右键取消）",
@@ -558,6 +594,7 @@ export const structMessages = {
     'struct.group.resultColor': 'Result contour', // needs-review
     'struct.group.output': 'Output', // needs-review
     'struct.group.display': 'Display', // needs-review
+    'struct.group.snap': 'Snap', // needs-review
     'struct.group.color': 'Coloring', // needs-review
     'struct.group.point': 'Point display', // needs-review
     'struct.group.frame': 'Frame display', // needs-review
@@ -648,6 +685,20 @@ export const structMessages = {
     'struct.view.noun.grid': 'grid', // needs-review
     'struct.view.noun.gravity': 'self-weight', // needs-review
     'struct.view.noun.undeformed': 'original', // needs-review
+    'struct.view.noun.snap': 'object snap', // needs-review
+    'struct.view.noun.snapEndpoint': 'endpoint snap', // needs-review
+    'struct.view.noun.snapNode': 'node snap', // needs-review
+    'struct.view.noun.snapMidpoint': 'midpoint snap', // needs-review
+    'struct.view.noun.snapGrid': 'grid snap', // needs-review
+    'struct.model.snap': 'Snap', // needs-review
+    'struct.model.snap.enabled': 'Object snap on (radius {radius} px)', // needs-review
+    'struct.model.snap.disabled': 'Object snap off: direct picking restored', // needs-review
+    'struct.model.snap.grid': 'Grid', // needs-review
+    'struct.model.snap.endpoint': 'Endpoint', // needs-review
+    'struct.model.snap.node': 'Node', // needs-review
+    'struct.model.snap.midpoint': 'Midpoint', // needs-review
+    'struct.model.snap.radius': 'Radius: {radius} px', // needs-review
+    'struct.model.snap.radiusChanged': 'Snap radius: {radius} px', // needs-review
     'struct.view.reset': 'Reset view', // needs-review
     'struct.view.reset.hint': 'Clear loads, deformation, force diagrams, contours, modes, buckling and time history; back to the original structure (F4)', // needs-review
     'struct.view.reset.done': 'View reset: original structure only', // needs-review
@@ -700,7 +751,7 @@ export const structMessages = {
     'struct.model.link': 'Link', // needs-review
     'struct.link.prompt.start': 'Pick link endpoint 1 (Esc / right-click to cancel)', // needs-review
     'struct.link.prompt.end': 'Pick link endpoint 2 (Esc / right-click to cancel)', // needs-review
-    'struct.link.prompt.snap': 'Snap: joint > member end > grid', // needs-review
+    'struct.link.prompt.snap': 'Snap: endpoint > node > midpoint > grid', // needs-review
     'struct.link.prompt.stiffness': 'Set the 6 diagonal stiffness values (0 = not connected)', // needs-review
     'struct.prompt.cancel': 'Cancel Esc', // needs-review
     'struct.prompt.retry': 'Retry', // needs-review
@@ -790,6 +841,24 @@ export const structMessages = {
     'struct.color.type.solid': 'Solids', // needs-review
     'struct.color.type.link': 'Links', // needs-review
     'struct.settings.resultViewHelp': 'Changes the view only; it does not re-solve.', // needs-review
+    'struct.settings.snap': 'Object snap', // needs-review
+    'struct.settings.snapHelp':
+      'Shows a marker near nodes / member endpoints / member midpoints; clicking selects the node, drawing uses the snapped point.', // needs-review
+    'struct.settings.snapEnabled': 'Enable object snap', // needs-review
+    'struct.settings.snapEnabledHelp':
+      'When off, direct ray picking is restored and no snap marker is shown.', // needs-review
+    'struct.settings.snapGrid': 'Snap to grid', // needs-review
+    'struct.settings.snapGridHelp':
+      'When on, drawing points are rounded to the grid; when off, the raw work-plane hit is used (same as CAD3D).', // needs-review
+    'struct.settings.snapGridSpacing': 'Grid spacing', // needs-review
+    'struct.settings.snapGridSpacingHelp':
+      'Affects snap rounding only, not the work-plane grid display density.', // needs-review
+    'struct.settings.snapGridSpacingToast': 'Grid spacing: {spacing} m', // needs-review
+    'struct.settings.snapRadius': 'Snap radius', // needs-review
+    'struct.settings.snapRadiusHelp': 'Screen-space radius in pixels (5–30), so the feel does not change with zoom.', // needs-review
+    'struct.settings.snapRadiusToast': 'Snap radius: {radius} px', // needs-review
+    'struct.settings.snapKindsHelp':
+      'Disabled types produce no marker or snap point. Member intersection snap is not implemented yet (the kernel supports it; the struct candidate source will follow).', // needs-review
 
     'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
     'struct.draw.no-snap-short': "No point on the work plane was snapped", // needs-review
@@ -800,7 +869,7 @@ export const structMessages = {
     'struct.draw.prompt.node': "Pick the isolated node position (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.node-hint': "An isolated node is only a drawing anchor: it takes no part in analysis, and a support can be added only after a member connects to it", // needs-review
     'struct.draw.prompt.start': "Pick the member start (Esc / right-click to cancel)", // needs-review
-    'struct.draw.prompt.start-hint': "Snap priority: node > member end > grid", // needs-review
+    'struct.draw.prompt.start-hint': "Snap priority: endpoint > node > midpoint > grid", // needs-review
     'struct.draw.prompt.confirm': "Confirm member type / section / material", // needs-review
     'struct.draw.prompt.confirm-hint': "The length can be edited directly", // needs-review
     'struct.draw.prompt.end': "Pick the member end point (Esc / right-click to cancel)", // needs-review

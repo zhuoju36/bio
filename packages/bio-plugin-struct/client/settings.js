@@ -22,6 +22,11 @@ import { t } from './i18n.js'
 import { notifyInfo } from './info.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 import { COLOR_MODES } from './model-color.js'
+import {
+  SNAP_GEOMETRY_KINDS,
+  SNAP_GRID_SPACINGS,
+  SNAP_RADIUS_PRESETS,
+} from './snap-source.js'
 import { SURFACE_DISPLAY_MODES, surfaceDisplayPath } from './surface-display.js'
 import { store } from './store.js'
 import { UNIT_SYSTEMS, setUnitSystem, unitSystem } from './units.js'
@@ -60,6 +65,20 @@ const DISPLAY_MODE_OPTIONS = [
   ['solid', '实体（按真实截面尺寸）'],
   ['hidden', '隐藏（不画框架，只留节点/面）'],
 ]
+
+/** 捕捉类型 → 设置页复选框标题（与「建模 → 捕捉」组的按钮同词条）。 */
+const SNAP_KIND_LABEL_KEYS = Object.freeze({
+  endpoint: 'struct.model.snap.endpoint',
+  node: 'struct.model.snap.node',
+  midpoint: 'struct.model.snap.midpoint',
+})
+
+/** 捕捉类型 → 开关回执里的名词（「已显示端点捕捉」）。 */
+const SNAP_KIND_NOUN_KEYS = Object.freeze({
+  endpoint: 'struct.view.noun.snapEndpoint',
+  node: 'struct.view.noun.snapNode',
+  midpoint: 'struct.view.noun.snapMidpoint',
+})
 
 /** 显示相关的设置。 */
 export const displaySettings = {
@@ -264,6 +283,128 @@ export const displaySettings = {
       control: viewSelect.element,
     })
 
+    // ── 对象捕捉（2026-12-05 用户需求：参照三维建模专业做捕捉）────────
+    //
+    // 与「建模 → 捕捉」组写同一批 store 字段：两处入口不是两份状态。设置页
+    // 给完整一行（标题 + 说明），功能区给紧凑小按钮；两边都通过 store 的
+    // `setSnap*` 落到 localStorage。
+    const snapEnabledCheckbox = Checkbox({
+      id: 'bio-struct-snap-enabled',
+      checked: store.snapEnabled === true,
+      onChange: (checked) => {
+        if (!store.setSnapEnabled(checked)) return
+        notifyInfo(
+          t(checked ? 'struct.model.snap.enabled' : 'struct.model.snap.disabled', {
+            radius: String(store.snapRadius),
+          }),
+        )
+      },
+    })
+    handles.push(snapEnabledCheckbox)
+    const snapEnabledRow = FormRow({
+      label: t('struct.settings.snapEnabled'),
+      hint: t('struct.settings.snapEnabledHelp'),
+      control: snapEnabledCheckbox.element,
+    })
+
+    const snapGridCheckbox = Checkbox({
+      id: 'bio-struct-snap-grid',
+      checked: store.snapGrid === true,
+      onChange: (checked) => {
+        if (!store.setSnapGrid(checked)) return
+        notifyInfo(
+          t(checked ? 'struct.view.toggle.shown' : 'struct.view.toggle.hidden', {
+            label: t('struct.view.noun.snapGrid'),
+          }),
+        )
+      },
+    })
+    handles.push(snapGridCheckbox)
+    const snapGridRow = FormRow({
+      label: t('struct.settings.snapGrid'),
+      hint: t('struct.settings.snapGridHelp'),
+      control: snapGridCheckbox.element,
+    })
+
+    // 网格间距：0.1 / 1 m 两档（需求只要求网格开关，间距是点画精度的配套项）。
+    const snapSpacingSelect = Select({
+      id: 'bio-struct-snap-grid-spacing',
+      options: SNAP_GRID_SPACINGS.map((spacing) => ({
+        value: String(spacing),
+        label: `${spacing} m`,
+      })),
+      value: String(store.snapGridSpacing),
+      onChange: (value) => {
+        if (!store.setSnapGridSpacing(Number(value))) return
+        notifyInfo(
+          t('struct.settings.snapGridSpacingToast', { spacing: String(store.snapGridSpacing) }),
+        )
+      },
+    })
+    handles.push(snapSpacingSelect)
+    const snapSpacingRow = FormRow({
+      label: t('struct.settings.snapGridSpacing'),
+      hint: t('struct.settings.snapGridSpacingHelp'),
+      control: snapSpacingSelect.element,
+    })
+
+    // 半径：5 / 10 / 20 px 三档；store 会 clamp 到内核允许的 5–30。旧偏好
+    // 可能存着 15 / 30 这类非预设值——把当前值补进候选，下拉才不会显示空白。
+    const snapRadiusValues = SNAP_RADIUS_PRESETS.includes(store.snapRadius)
+      ? [...SNAP_RADIUS_PRESETS]
+      : [...SNAP_RADIUS_PRESETS, store.snapRadius].sort((left, right) => left - right)
+    const snapRadiusSelect = Select({
+      id: 'bio-struct-snap-radius',
+      options: snapRadiusValues.map((radius) => ({
+        value: String(radius),
+        label: `${radius} px`,
+      })),
+      value: String(store.snapRadius),
+      onChange: (value) => {
+        if (!store.setSnapRadius(Number(value))) return
+        notifyInfo(t('struct.settings.snapRadiusToast', { radius: String(store.snapRadius) }))
+      },
+    })
+    handles.push(snapRadiusSelect)
+    const snapRadiusRow = FormRow({
+      label: t('struct.settings.snapRadius'),
+      hint: t('struct.settings.snapRadiusHelp'),
+      control: snapRadiusSelect.element,
+    })
+
+    // 逐类型开关：只列结构候选源真正会生成的类型（交点尚未实现，见
+    // `snap-source.js` 的 TODO；不提供一个"打开也永远没有候选"的开关）。
+    const snapKindEnabled = (kind) =>
+      Array.isArray(store.snapKinds)
+        ? store.snapKinds.includes(kind)
+        : SNAP_GEOMETRY_KINDS.includes(kind)
+    const snapKindRows = SNAP_GEOMETRY_KINDS.map((kind) => {
+      const checkbox = Checkbox({
+        id: `bio-struct-snap-kind-${kind}`,
+        checked: snapKindEnabled(kind),
+        onChange: (checked) => {
+          if (!store.setSnapKind(kind, checked)) return
+          notifyInfo(
+            t(checked ? 'struct.view.toggle.shown' : 'struct.view.toggle.hidden', {
+              label: t(SNAP_KIND_NOUN_KEYS[kind]),
+            }),
+          )
+        },
+      })
+      handles.push(checkbox)
+      return {
+        kind,
+        checkbox,
+        row: FormRow({
+          label: t(SNAP_KIND_LABEL_KEYS[kind]),
+          // 三个类型不各写一段说明：通用解释只放第一行（交点 TODO 也在那里），
+          // 后续两行只给名称，设置页才不会变成三倍长的文字墙。
+          hint: kind === 'endpoint' ? t('struct.settings.snapKindsHelp') : '',
+          control: checkbox.element,
+        }),
+      }
+    })
+
     const rows = [
       mode,
       surface,
@@ -271,12 +412,28 @@ export const displaySettings = {
       ...toggles.map((entry) => entry.row),
       colorMode,
       view,
+      snapEnabledRow,
+      snapGridRow,
+      snapSpacingRow,
+      snapRadiusRow,
+      ...snapKindRows.map((entry) => entry.row),
     ]
     const card = Card({ children: rows.map((row) => row.element) })
     container.append(card.element)
 
     const unsubscribe = store.subscribe(() => {
       for (const entry of toggles) entry.sync()
+      snapEnabledCheckbox.update({ checked: store.snapEnabled === true })
+      snapGridCheckbox.update({ checked: store.snapGrid === true })
+      for (const entry of snapKindRows) {
+        entry.checkbox.update({ checked: snapKindEnabled(entry.kind) })
+      }
+      if (snapSpacingSelect.element.value !== String(store.snapGridSpacing)) {
+        snapSpacingSelect.update({ value: String(store.snapGridSpacing) })
+      }
+      if (snapRadiusSelect.element.value !== String(store.snapRadius)) {
+        snapRadiusSelect.update({ value: String(store.snapRadius) })
+      }
       if (modeSelect.element.value !== store.displayMode) {
         modeSelect.update({ value: store.displayMode })
       }

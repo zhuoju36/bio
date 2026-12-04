@@ -3,30 +3,16 @@
  *
  * 视口（`viewport.js`）只负责三件事：把鼠标位置算成工作平面上的世界点、
  * 把候选点投影到屏幕、把状态机返回的 `effect` 变成 HTTP 请求 / 对话框。
- * 吸附优先级、像素容差、橡皮筋几何、两次点击的合法性与取消清理都在这里，
+ * 本模块只保留**与渲染无关的决策点**：橡皮筋几何、两次点击的合法性、取消清理，
  * 因此可以在 Node 里逐条钉住（与 `workplane.js` / `wire.js` 同一分层）。
  *
- * ## 吸附优先级
+ * ## 吸附在哪里
  *
- * **已有节点 > 构件端点 > 网格点**。
- *
- *  - "已有节点"= 派生 IR 的结点（构件端点已经按 `nodeKey` 合并过）+ 文档里的
- *    孤立节点（点画锚点）。点在节点上时用户想要的是"连到这个点"，而不是
- *    "在同一个位置新建一个点"；
- *  - "构件端点"= 文档构件的 `points` 首末点。它与派生结点常常重合；单独列出
- *    是为了端点吸附不依赖"该端点是否已经生成派生结点"（文档刚改、派生还没跟上
- *    时仍然吸得住）；
- *  - "网格点"= 工作平面上按格距取整的落点（始终可用，不受像素容差限制）。
- *
- * 像素容差的**判定顺序**是"优先级优先、距离次之"：一个 9 px 外的节点仍然胜过
- * 1 px 外的构件端点。这与任务的优先级要求一致；两者本来就常在同一位置，
- * 真正的区别只在"节点 vs 网格点"——用户靠近节点时不会又吸附到网格上去。
- *
- * ## 为什么容差是**屏幕像素**
- *
- * 世界坐标固定容差（例如 0.1 m）在近处太小、远处太大：缩放到整栋楼时 0.1 m
- * 只有半个像素，根本吸不上；放大到一根梁端时又会把半米外的东西吸过来。
- * 10 px 是手感阈值（与线框拾取的 6/9 px 同一量级），随缩放自动换算。
+ * 自 2026-12-05 用户需求「参照三维建模专业做捕捉」起，屏幕吸附不再由本模块
+ * 负责：候选生成在 `snap-source.js`、命中判定/优先级/半径/网格取整在
+ * `@building-in-one/bio-viewport` 的 `snap.ts`。状态机只消费
+ * `{kind, point, ref}` 形态的吸附结果（`clickDraw` / `moveDrawCursor`），
+ * 不关心它是端点、节点、中点还是网格点——换捕捉内核时状态机不需要改。
  *
  * ## 橡皮筋预览
  *
@@ -36,11 +22,6 @@
  */
 
 import { t } from './i18n.js'
-import {
-  isolatedJointsOf,
-  jointPointOf,
-  memberJointIds,
-} from './joints.js'
 
 /** 绘制模式（与建模命令一一对应；支座不是绘制命令，它是结点属性）。 */
 export const DRAW_MODES = Object.freeze({
@@ -72,12 +53,6 @@ export function surfacePointLimit(mode) {
   return undefined
 }
 
-/** 吸附容差（CSS 像素）：与视口线框拾取同一量级。 */
-export const DRAW_PIXEL_TOLERANCE = 10
-
-/** 网格吸附的基础格距（米）。楼层锁定默认 1 m 网格，视口按工作平面覆盖。 */
-export const DRAW_GRID_SPACING = 1
-
 /** 结点合并容差（米），与契约包的 `NODE_SNAP_TOLERANCE` 同值。 */
 export const DRAW_NODE_TOLERANCE = 1e-6
 
@@ -88,12 +63,6 @@ export const DRAW_STAGES = Object.freeze({
   awaitingEnd: 'awaiting-end',
   confirming: 'confirming',
 })
-
-/** 吸附来源的优先级（越小越优先）。 */
-const SNAP_RANK = Object.freeze({ node: 0, endpoint: 1, grid: 2 })
-
-/** 距离比较的浮点容差（像素）。 */
-const PIXEL_EPS = 1e-9
 
 /** 三维有限坐标；畸形输入返回 `undefined`（鼠标事件里不能抛异常）。 */
 export function normalizePoint(value) {
@@ -182,265 +151,6 @@ export function resolveMemberEnd(input = {}) {
   const unit = direction.map((value) => value / current)
   return {
     point: [start[0] + unit[0] * raw, start[1] + unit[1] * raw, start[2] + unit[2] * raw],
-  }
-}
-
-/**
- * 收集吸附候选。
- *
- * 三类来源（优先级由 `snapDrawPoint` 决定，这里只负责收集）：
- *  1. 派生 IR 结点（`nodes`，id 就是 joint id：v7 派生按 joint 身份建结点）；
- *  2. 文档孤立结点（没有被任何构件引用的 joint，持久 id）；
- *  3. 构件 **i / j 端**（v7 由 `member.joints` → `document.joints` 解析；
- *     面构件的 j 端按 v6 锚点口径取 `joints[2]`）。
- *
- * @param {{
- *   nodes?: readonly unknown[],  // 派生 IR 结点：{ id, coords }
- *   document?: object | null,    // v7 文档：{ joints, members }
- * }} source
- * @returns {{kind:'node'|'endpoint', point:number[], ref:object}[]}
- */
-export function collectSnapCandidates(source = {}) {
-  const candidates = []
-  const nodes = Array.isArray(source.nodes) ? source.nodes : []
-  const document = source.document !== null && typeof source.document === 'object' ? source.document : null
-  const members = Array.isArray(document?.members) ? document.members : []
-
-  for (const node of nodes) {
-    if (node === null || typeof node !== 'object') continue
-    const point = normalizePoint(node.coords)
-    if (point === undefined) continue
-    candidates.push({ kind: 'node', point, ref: { kind: 'node', id: node.id } })
-  }
-  for (const joint of isolatedJointsOf(document)) {
-    const point = normalizePoint(joint.coords)
-    if (point === undefined) continue
-    candidates.push({ kind: 'node', point, ref: { kind: 'joint', jointId: joint.id } })
-  }
-  for (const member of members) {
-    if (member === null || typeof member !== 'object') continue
-    const joints = memberJointIds(member)
-    if (joints.length === 0) continue
-    const first = normalizePoint(jointPointOf(document, joints[0]))
-    const lastIndex = member.kind === 'surface' ? 2 : joints.length - 1
-    const last = normalizePoint(jointPointOf(document, joints[lastIndex]))
-    if (first !== undefined) {
-      candidates.push({
-        kind: 'endpoint',
-        point: first,
-        ref: { kind: 'endpoint', memberId: member.id, end: 'i' },
-      })
-    }
-    // 单点构件（畸形）不重复加 j 端：同一个点两个入口没有意义。
-    if (last !== undefined && lastIndex !== 0) {
-      candidates.push({
-        kind: 'endpoint',
-        point: last,
-        ref: { kind: 'endpoint', memberId: member.id, end: 'j' },
-      })
-    }
-  }
-  return candidates
-}
-
-/** 投影函数返回值归一化成 `[x, y]`（接受 `{x,y}` 或数组；NaN 视为不可见）。 */
-function screenOf(projected) {
-  if (Array.isArray(projected) && projected.length >= 2) {
-    const x = projected[0]
-    const y = projected[1]
-    return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)
-      ? [x, y]
-      : undefined
-  }
-  if (projected !== null && typeof projected === 'object') {
-    const { x, y } = projected
-    return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)
-      ? [x, y]
-      : undefined
-  }
-  return undefined
-}
-
-/**
- * 屏幕空间的吸附：在容差内按"优先级 → 距离"选一个候选。
- *
- * @param {{
- *   cursor: number[],                                  // 屏幕坐标 [x, y]（或 {x,y}）
- *   candidates: readonly object[],
- *   project: (point:number[]) => unknown,              // 世界点 → 屏幕点
- *   tolerancePx?: number,
- * }} options
- * @returns {{kind:string, point:number[], screen:number[], ref:object, distance:number}|undefined}
- */
-export function snapToScreen({ cursor, candidates, project, tolerancePx = DRAW_PIXEL_TOLERANCE } = {}) {
-  const cursorScreen = screenOf(cursor)
-  if (cursorScreen === undefined || typeof project !== 'function') return undefined
-  if (!Array.isArray(candidates)) return undefined
-  const tolerance =
-    typeof tolerancePx === 'number' && Number.isFinite(tolerancePx) && tolerancePx >= 0
-      ? tolerancePx
-      : DRAW_PIXEL_TOLERANCE
-
-  let best
-  let bestRank = Infinity
-  let bestDistance = Infinity
-  for (const candidate of candidates) {
-    if (candidate === null || typeof candidate !== 'object') continue
-    const point = normalizePoint(candidate.point)
-    if (point === undefined) continue
-    const screen = screenOf(project(point))
-    if (screen === undefined) continue
-    const distance = Math.hypot(screen[0] - cursorScreen[0], screen[1] - cursorScreen[1])
-    if (distance > tolerance + PIXEL_EPS) continue
-    const rank = SNAP_RANK[candidate.kind] ?? SNAP_RANK.grid
-    // 优先级优先：节点永远赢过端点（即使端点像素距离更近）。
-    if (rank < bestRank || (rank === bestRank && distance < bestDistance)) {
-      best = { ...candidate, point, screen, distance }
-      bestRank = rank
-      bestDistance = distance
-    }
-  }
-  return best
-}
-
-/**
- * 同 {@link snapToScreen}，但先用**屏幕索引**粗筛。
- *
- * 索引由 `bio-viewport` 的 `buildScreenPointIndex`（屏幕空间 AABB BVH） 建立：它把候选点投影到
- * 画布像素并建二维 AABB 树，`queryWithin` 只返回容差附近的候选（按下标升序）。
- * 这里对返回的少量候选重新投影并做与全量扫描**完全相同**的"优先级 → 距离"
- * 比较——排序键、严格 `<`、容差边界都复用同一套逻辑，因此结果与
- * `snapToScreen` 逐位一致（单测用同一批光标位置断言 `deepEqual`）。
- *
- * 为什么不直接用索引里缓存的屏幕坐标：重新投影的成本只落在"光标附近几条
- * 候选"上，却让返回的 `screen` / `distance` 与旧路径完全同源；一旦相机或
- * 画布尺寸变化、索引还没来得及重建，也不会把旧坐标当成新坐标返回。
- *
- * @param {{
- *   cursor: number[],
- *   index: { queryWithin: (screen: number[], tolerance: number) => readonly object[] },
- *   project: (point:number[]) => unknown,
- *   tolerancePx?: number,
- * }} options
- * @returns {object|undefined} 与 {@link snapToScreen} 同构
- */
-export function snapToScreenIndexed({ cursor, index, project, tolerancePx = DRAW_PIXEL_TOLERANCE } = {}) {
-  const cursorScreen = screenOf(cursor)
-  if (cursorScreen === undefined) return undefined
-  if (index === null || typeof index !== 'object' || typeof index.queryWithin !== 'function') {
-    return undefined
-  }
-  const tolerance =
-    typeof tolerancePx === 'number' && Number.isFinite(tolerancePx) && tolerancePx >= 0
-      ? tolerancePx
-      : DRAW_PIXEL_TOLERANCE
-
-  if (typeof project !== 'function') return undefined
-  let hits
-  try {
-    hits = index.queryWithin(cursorScreen, tolerance)
-  } catch {
-    // 索引实现是注入的：它抛异常时退回"没有候选"而不是让 mousemove 崩掉。
-    return undefined
-  }
-  if (!Array.isArray(hits) || hits.length === 0) return undefined
-
-  let best
-  let bestRank = Infinity
-  let bestDistance = Infinity
-  for (const hit of hits) {
-    if (hit === null || typeof hit !== 'object') continue
-    const candidate = hit.item
-    if (candidate === null || typeof candidate !== 'object') continue
-    const point = normalizePoint(candidate.point)
-    if (point === undefined) continue
-    const screen = screenOf(project(point))
-    if (screen === undefined) continue
-    const distance = Math.hypot(screen[0] - cursorScreen[0], screen[1] - cursorScreen[1])
-    if (distance > tolerance + PIXEL_EPS) continue
-    const rank = SNAP_RANK[candidate.kind] ?? SNAP_RANK.grid
-    if (rank < bestRank || (rank === bestRank && distance < bestDistance)) {
-      best = { ...candidate, point, screen, distance }
-      bestRank = rank
-      bestDistance = distance
-    }
-  }
-  return best
-}
-
-/**
- * 工作平面上的网格吸附：把落点投影到平面坐标，按 `spacing` 取整再还原世界点。
- *
- * @param {{origin:number[], u:number[], v:number[]}} plane
- * @param {number[]} point 工作平面上的世界点（米）
- * @param {number} [spacing=1] 格距（米）
- * @returns {number[]|undefined}
- */
-export function snapToGrid(plane, point, spacing = DRAW_GRID_SPACING) {
-  const world = normalizePoint(point)
-  if (world === undefined) return undefined
-  if (plane === null || typeof plane !== 'object') return undefined
-  const origin = normalizePoint(plane.origin)
-  const u = normalizePoint(plane.u)
-  const v = normalizePoint(plane.v)
-  if (origin === undefined || u === undefined || v === undefined) return undefined
-  const step =
-    typeof spacing === 'number' && Number.isFinite(spacing) && spacing > 0
-      ? spacing
-      : DRAW_GRID_SPACING
-
-  const offset = [world[0] - origin[0], world[1] - origin[1], world[2] - origin[2]]
-  const a = offset[0] * u[0] + offset[1] * u[1] + offset[2] * u[2]
-  const b = offset[0] * v[0] + offset[1] * v[1] + offset[2] * v[2]
-  const snappedA = Math.round(a / step) * step
-  const snappedB = Math.round(b / step) * step
-  return [
-    origin[0] + snappedA * u[0] + snappedB * v[0],
-    origin[1] + snappedA * u[1] + snappedB * v[1],
-    origin[2] + snappedA * u[2] + snappedB * v[2],
-  ]
-}
-
-/**
- * 一次鼠标位置的总吸附：先在屏幕容差内找节点/端点，都没有才落到网格点。
- *
- * @param {{
- *   cursor: number[],                     // 屏幕坐标
- *   candidates: readonly object[],
- *   project: (point:number[]) => unknown,
- *   planePoint?: number[],                // 光标在工作平面上的世界点（米）
- *   plane?: object,                       // 工作平面（scene 口径，米）
- *   gridSpacing?: number,
- *   tolerancePx?: number,
- *   projectGrid?: boolean,                // 网格点是否也要屏幕投影（默认 true）
- * }} options
- * @returns {{kind:'node'|'endpoint'|'grid', point:number[], screen?:number[], ref?:object, distance?:number}|undefined}
- */
-export function snapDrawPoint({
-  cursor,
-  candidates,
-  project,
-  planePoint,
-  plane,
-  gridSpacing = DRAW_GRID_SPACING,
-  tolerancePx = DRAW_PIXEL_TOLERANCE,
-  projectGrid = true,
-  screenIndex,
-} = {}) {
-  const hit =
-    screenIndex === undefined || screenIndex === null
-      ? snapToScreen({ cursor, candidates, project, tolerancePx })
-      : snapToScreenIndexed({ cursor, index: screenIndex, project, tolerancePx })
-  if (hit !== undefined) return hit
-
-  const gridPoint = snapToGrid(plane, planePoint, gridSpacing)
-  if (gridPoint === undefined) return undefined
-  const screen =
-    projectGrid && typeof project === 'function' ? screenOf(project(gridPoint)) : undefined
-  return {
-    kind: 'grid',
-    point: gridPoint,
-    ...(screen === undefined ? {} : { screen }),
   }
 }
 

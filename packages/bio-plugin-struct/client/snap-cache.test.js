@@ -72,9 +72,13 @@ test('invalidate：主动失效后下一次 get 重建；连续失效不重复�
   assert.equal(cache.buildCount, 2)
 })
 
-test('畸形来源：缺字段 / null 都当作"没有候选"，不抛异常', () => {
-  const cache = createSnapCandidateCache()
+test('畸形来源：缺字段 / null 都交给收集函数，不抛异常', () => {
+  const cache = createSnapCandidateCache({ collect: () => [] })
   assert.deepEqual(cache.get({}), [])
   assert.deepEqual(cache.get({ nodes: null, document: undefined }), [])
   assert.deepEqual(cache.get(), [])
+})
+
+test('缺少 collect：构造时抛错（避免静默拿到"永远空候选"的缓存）', () => {
+  assert.throws(() => createSnapCandidateCache(), /需要 collect\(source\)/)
 })

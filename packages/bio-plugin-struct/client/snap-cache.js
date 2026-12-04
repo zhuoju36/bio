@@ -1,37 +1,26 @@
 /**
- * 点画吸附候选的**缓存**（纯数据结构，不依赖 DOM / three）。
+ * 捕捉候选的**缓存**（纯数据结构，不依赖 DOM / three）。
  *
  * ## 为什么需要
  *
- * `snapAtCursor()` 每次 `pointermove` 都调 `collectSnapCandidates(...)`：
- * 2250 构件的模型一次收集约 3000+ 个候选（派生结点 + 文档孤立结点 + 每根
- * 构件两端点），每个候选项都要分配对象。鼠标划过 20 次就是 6 万次分配——
- * 这些数据在"进入绘制态到离开绘制态"之间**根本没有变化**。
+ * `snapAtCursor()` 每次 `pointermove` 都要求一份候选列表：2250 构件的模型
+ * 约 3000+ 个节点/端点候选（再加每根构件一个中点），每个候选项都要分配对象。
+ * 鼠标划过 20 次就是几万次分配——这些数据在"文档/派生几何没变"时**根本
+ * 没有变化**。
  *
  * 缓存键是两个**引用**（`nodes` / `document`）：store 在文档或派生几何变化时
  * 整份替换对象，引用一变缓存就失效。不用长度/内容哈希：那既要遍历一遍
  * （等于没省），又会在"长度相同但内容不同"时静默命中旧数据。
  *
- * ## 与屏幕索引的分工
+ * ## 收集函数由调用方注入
  *
- * 本模块只负责"候选列表本身"；候选的屏幕坐标索引由
- * `bio-viewport` 的 `buildScreenPointIndex` 建立，视口在相机变化时重建。
- * 两者分开是因为失效条件不同：候选只随几何/文档变，屏幕索引还随相机变。
- */
-import { collectSnapCandidates } from './draw.js'
-
-/** `nodes` / `document` 都按引用比较；其余字段不参与缓存键。 */
-function sameSourceKey(left, right) {
-  if (left === null || right === null) return false
-  return left.nodes === right.nodes && left.document === right.document
-}
-
-/**
- * 建一个候选缓存。
+ * 本模块不 import 任何专业/内核模块：视口把 `buildSnapCandidates` 包成
+ * `collect(source)` 注入。这样缓存的生命周期与"候选长什么样"解耦，单测也
+ * 不需要构造真实文档。
  *
  * @param {{
- *   collect?: (source: object) => readonly object[], // 测试注入；缺省是真实的收集函数
- * }} [options]
+ *   collect: (source: object) => readonly object[], // 必填：真实收集函数
+ * }} options
  * @returns {{
  *   get: (source?: object) => readonly object[],
  *   invalidate: () => void,
@@ -40,8 +29,18 @@ function sameSourceKey(left, right) {
  *   readonly cached: boolean,
  * }}
  */
-export function createSnapCandidateCache({ collect = collectSnapCandidates } = {}) {
-  const collector = typeof collect === 'function' ? collect : collectSnapCandidates
+
+/** `nodes` / `document` 都按引用比较；其余字段不参与缓存键。 */
+function sameSourceKey(left, right) {
+  if (left === null || right === null) return false
+  return left.nodes === right.nodes && left.document === right.document
+}
+
+export function createSnapCandidateCache({ collect } = {}) {
+  if (typeof collect !== 'function') {
+    throw new TypeError('createSnapCandidateCache 需要 collect(source)：候选收集函数')
+  }
+  const collector = collect
   let candidates = null
   let key = null
   let buildCount = 0
