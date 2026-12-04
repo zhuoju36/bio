@@ -4132,6 +4132,8 @@ export class StructModelStore {
    */
   #doc: ProjectDocumentV7
   #derived: DerivationResult | undefined
+  /** `#derived` 是**哪一份文档**算出来的（`#doc` 对象身份，见 {@link derive}）。 */
+  #derivedDoc: ProjectDocumentV7 | undefined
   /**
    * 文档状态的单调修订号（见文件头的 {@link nextRevision} 与
    * {@link StructModelStore.revision}）。
@@ -6317,6 +6319,9 @@ export class StructModelStore {
         : `批量改 ${updates.length} 个构件`
     const byId = new Map<number, DocumentMemberV7>()
     for (const member of this.#doc.members) byId.set(member.id, member)
+    // 索引只建一次：入口守卫原本每条补丁都重建 joint Map —— 1000 条 × 3.5 万
+    // joint 是千万级开销（10 万构件实测从 10.4 s 降下来）。
+    const jointIndex = new Map(this.#doc.joints.map((joint) => [joint.id, joint] as const))
     const problems: string[] = []
     const seen = new Set<number>()
     const nextById = new Map<number, DocumentMemberV7>()
@@ -6345,7 +6350,7 @@ export class StructModelStore {
         const definition = normalizeMemberV7Definition(
           applyMemberV7Patch(previous, update['patch'] as MemberV7Patch),
         )
-        this.#assertMemberV7Definition(definition)
+        this.#assertMemberV7Definition(definition, jointIndex)
         nextById.set(id, { ...definition, id })
       } catch (error) {
         problems.push(
@@ -8978,6 +8983,13 @@ export class StructModelStore {
    */
   derive(): DerivationResult {
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
+    // 同一份文档（`#doc` 对象身份未变）重复调用直接复用上一份 IR：
+    // `#setV7` 每次写入都换新对象，所以对象身份就是"文档版本"；
+    // 不能用 revision 做键——编辑链路里 `#refreshAfterV7MemberEdit` 在
+    // revision 递增**之前**派生，用它记账会让紧随其后的读再算一遍。
+    if (this.#derived !== undefined && this.#derivedDoc === this.#doc) {
+      return this.#derived
+    }
     // 派生**直接消费内部 v7 文档**（joints 一等实体）；`snapshot()` 投影成 v6
     // 的旧路已在 P21 删除——那条路会丢掉 `interiorJoints`，也会把
     // "分析结点编号 == joint id"退化成按坐标容差重新发号。
@@ -8991,6 +9003,7 @@ export class StructModelStore {
     const result = deriveAnalysisModelV7(this.#doc, this.rules, { skipValidation: true })
     derivationCallTotal += 1
     this.#derived = result
+    this.#derivedDoc = this.#doc
     this.#rebuildGraph(result)
     return result
   }
