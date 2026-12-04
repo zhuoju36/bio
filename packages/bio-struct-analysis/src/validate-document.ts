@@ -2862,17 +2862,16 @@ export function validateProjectDocument(
     return report()
   }
 
-  // ── 格式版本：校验器只接受**当前写入版本**，不猜着读 ──────────────
-  // v4 文档必须先在加载入口过 `migrateProjectDocument`（读 4 | 5、写 5，
-  // ADR-0028）。校验器不自己迁移：迁移只有一个实现，校验保持纯只读；
-  // 否则"校验器认 v4、加载器不迁移"会形成一个能算出结果的中间态。
+  // ── 格式版本：v6 校验器只认**坐标形状合同的版本号** ─────────────────
+  // 打开路径已只接受 v7（`format-version-unsupported` 拒绝 v4 / v5 / v6）；
+  // 这里的 v6 形状是**内存里的中间形状**（v7 → 只读投影、最小模型构造），
+  // 不来自文件。校验器不做迁移，保持纯只读；格式不对就直接返回。
   if (doc.formatVersion !== FORMAT_VERSION) {
     add(
       'format-version-unsupported',
-      `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（本程序写入 v${FORMAT_VERSION}，` +
-        '迁移入口可读 v4 | v5 | v6）。请先调用 migrateProjectDocument 把旧文档迁移到 v6' +
-        '（加载入口已自动迁移）；v3 及更早版本是破坏性变更（ADR-0024），需要重建。' +
-        '校验器不做迁移：它只校验"已经是当前版本"的文档，避免迁移出现第二个实现。',
+      `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（v6 内容校验只认 v${FORMAT_VERSION} 形状）。` +
+        '打开路径只接受 v7 文档；v4 / v5 / v6 文件已不再支持读取（ADR-0056），' +
+        'v3 及更早版本是破坏性变更（ADR-0024），请在对应版本里重建。',
       'error',
       'formatVersion',
     )
@@ -2931,8 +2930,8 @@ export function validateProjectDocument(
     doc.massSources === undefined
       ? []
       : arrayOf<MassSourceDef>(doc.massSources, 'massSources', add)
-  // `responseSpectra` 同样是**可选**字段：旧文档没有它，缺省 = 没有命名谱；
-  // 这类文档的 legacy 内联谱由打开路径迁移成命名谱（见 migrate-document.ts）。
+  // `responseSpectra` 同样是**可选**字段：缺省 = 没有命名谱；v7 只接受
+  // `spec.spectrumId` 引用，legacy 内联谱由 v7 校验器显式拒绝。
   const responseSpectra =
     doc.responseSpectra === undefined
       ? []
@@ -4059,7 +4058,7 @@ export function validateProjectDocument(
         'member-kind-unknown',
         `构件 ${formatScalar(member.id)} 的种类 ${describeValue(member.kind)} 不被本程序识别；` +
           `可用值：${MEMBER_KINDS.join(' / ')}。` +
-          '旧版本（v4）的 kind 由 migrateProjectDocument 机械迁移，校验器只认新值；' +
+          '旧版本（v4）的 kind 不再支持读取；校验器只认新值；' +
           '若这是手改的文档，请改成几何维度（框架 / 面 / 体块）。',
         'warning',
         member.id,
@@ -4122,7 +4121,7 @@ export function validateProjectDocument(
         `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）仍带 v4 的 behavior=` +
           `${describeValue(legacyBehavior)}；` +
           "v5 删除了该字段（load-only 并入 surface.behavior = 'none'）。" +
-          '请用 migrateProjectDocument 迁移文档；静默丢弃会丢掉"只导荷"的意图。',
+          '请把它改成 surface（surface.behavior = none）；v4 文档不再支持打开，静默丢弃会丢掉"只导荷"的意图。',
         'warning',
         member.id,
       )
@@ -6139,7 +6138,7 @@ export function validateProjectDocument(
         'analysis-segments-per-member-removed',
         `离散化设置 segmentsPerMember=${describeValue(discretization['segmentsPerMember'])} ` +
           '已从 v5 删除：构件细分将是**构件级**设置（后续任务实现），模型级字段既不生效、' +
-          '也不参与派生或 inputHash。请删除该键；旧版文档由 migrateProjectDocument 迁移时自动丢弃。',
+          '也不参与派生或 inputHash。请删除该键。',
         'warning',
         'analysisConfig.discretization.segmentsPerMember',
       )
@@ -8996,8 +8995,8 @@ export function validateProjectDocumentV7(
     add(
       'format-version-unsupported',
       `文档格式版本 ${formatScalar(doc.formatVersion)} 不是 v${FORMAT_VERSION_V7}；` +
-        `v7 校验器只接受 v${FORMAT_VERSION_V7}（v6 文档先跑 migrateV6ToV7）。` +
-        '校验器不做迁移：迁移只有一个实现，避免出现"校验器认旧版、加载器却迁移失败"的中间态。',
+        `v7 校验器只接受 v${FORMAT_VERSION_V7}；v4 / v5 / v6 文件已不再支持打开（ADR-0056）。` +
+        '校验器不做格式换算，请先把文档重建 / 导出为 v7 后再打开。',
       'error',
       'formatVersion',
     )
@@ -9025,6 +9024,31 @@ export function validateProjectDocumentV7(
   const rawRigidLinks =
     doc.rigidLinks === undefined ? [] : arrayOf<unknown>(doc.rigidLinks, 'rigidLinks', add)
   const rigidLinks = rawRigidLinks.filter((entry): entry is DocumentRigidLinkV7 => isRecord(entry))
+
+  // ── 反应谱工况：只接受命名谱引用（`spec.spectrumId`）──────────────
+  // legacy 内联谱（`spec.spectrum`）曾在打开时被自动迁移成命名谱；迁移层删除后
+  // 不再接受——静默换算会让"文档里存着一种谱、求解按另一种谱算"。
+  // 同时给了 spectrumId 与 spectrum 的冲突留给 v6 内容规则报
+  // `case-spectrum-conflict`，这里只拦"只有内联谱"的 v7 文档。
+  if (Array.isArray(doc.loadCases)) {
+    for (const [index, loadCase] of doc.loadCases.entries()) {
+      if (!isRecord(loadCase) || loadCase['type'] !== 'response-spectrum') continue
+      const spec: unknown = loadCase['spec']
+      if (!isRecord(spec) || spec['spectrumId'] !== undefined) continue
+      if (!Object.hasOwn(spec, 'spectrum')) continue
+      const rawName: unknown = loadCase['name']
+      const caseName = typeof rawName === 'string' ? rawName : `loadCases[${index}]`
+      add(
+        'case-spectrum-legacy-unsupported',
+        `工况 ${JSON.stringify(caseName)} 的 spec.spectrum 是 v6 的 legacy 内联谱；` +
+          'v7 文档只接受 spec.spectrumId 引用命名谱。请在「定义 → 反应谱」新建一条谱、' +
+          '把点列 / 插值 / 量纲原样搬过去，再让工况改引用 spectrumId' +
+          '（v7 不再支持打开时自动迁移）。',
+        'error',
+        caseName,
+      )
+    }
+  }
 
   // ── joints：id 唯一、坐标有限 ───────────────────────────────────
   const jointById = new Map<number, Point3>()
