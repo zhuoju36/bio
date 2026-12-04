@@ -869,7 +869,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     cursorReadout.style.cssText =
       'flex:0 0 auto;display:flex;flex-direction:column;' +
       'align-items:flex-start;gap:2px;' +
-      'padding:5px 9px;border-radius:4px;background:rgba(13,18,24,.9);border:1px solid #26313d;' +
+      'padding:5px 9px;border-radius:var(--bio-radius-md);background:rgba(13,18,24,.9);border:1px solid #26313d;' +
       'color:#7d8b9a;font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
       'font-variant-numeric:tabular-nums;pointer-events:none;white-space:nowrap;'
     /** X/Y/Z 一行；浮层宽度只由它决定。 */
@@ -938,7 +938,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 框选模式标签：贴在矩形左上角上方，"窗口选择"/"交叉选择"。 */
     const boxLabel = document.createElement('div')
     boxLabel.style.cssText =
-      'position:absolute;left:0;top:-20px;padding:2px 7px;border-radius:3px;' +
+      'position:absolute;left:0;top:-20px;padding:2px 7px;border-radius:var(--bio-radius-sm);' +
       'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:nowrap;color:#dcecff;' +
       'background:rgba(13,18,24,.92);border:1px solid #33414e;'
     boxOverlay.append(boxLabel)
@@ -3511,8 +3511,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           showNodes: store.showNodes !== false,
           surfaceMode: store.surfaceDisplayMode,
           visuals,
+          // 只把**文档节点**画成节点标记：派生结点（细分 / 导荷折点，`an:<n>`）
+          // 只是求解用的离散点，不应冒充可选的 joint（`isJoint === false`）。
+          // 旧宿主没下发该字段时按"是节点"处理，保持向后兼容。
           nodes: (geometry.nodes ?? []).filter(
-            (node) => node !== null && typeof node === 'object' && Array.isArray(node.coords),
+            (node) =>
+              node !== null &&
+              typeof node === 'object' &&
+              node.isJoint !== false &&
+              Array.isArray(node.coords),
           ),
           // 多选：实体高亮按集合着色（`updateSelection` 再按集合换材质），
           // 线框模式把集合直接交给颜色数组（`selectedIds`）。
@@ -6155,7 +6162,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     drawReadout.className = 'bio-vdraw-readout'
     drawReadout.style.cssText =
       'position:absolute;display:none;pointer-events:none;z-index:15;padding:3px 7px;' +
-      'border-radius:3px;background:rgba(13,18,24,.92);border:1px solid #35506b;' +
+      'border-radius:var(--bio-radius-md);background:rgba(13,18,24,.92);border:1px solid #35506b;' +
       'color:#d8e2ec;font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
       'font-variant-numeric:tabular-nums;white-space:nowrap;'
     wrapper.append(drawReadout)
@@ -6307,15 +6314,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     const DIALOG_STYLE =
       'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:22;display:none;' +
-      'min-width:290px;max-width:min(380px,calc(100% - 32px));padding:14px 16px;border-radius:6px;' +
+      'min-width:290px;max-width:min(380px,calc(100% - 32px));padding:14px 16px;border-radius:var(--bio-radius-md);' +
       'background:rgba(13,18,24,.98);border:1px solid #33414e;box-shadow:0 12px 40px rgba(0,0,0,.55);' +
       'color:#d8e2ec;font:12px/1.55 ui-sans-serif,system-ui,sans-serif;'
     const FIELD_STYLE = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin:7px 0;'
     const INPUT_STYLE =
-      'width:170px;height:24px;padding:0 6px;border:1px solid #33414e;border-radius:3px;' +
+      'width:170px;height:24px;padding:0 6px;border:1px solid #33414e;border-radius:var(--bio-radius-md);' +
       'background:#16202b;color:#d8e2ec;font:12px ui-sans-serif,system-ui,sans-serif;'
     const DIALOG_BUTTON_STYLE =
-      'height:26px;padding:0 12px;border:1px solid #33414e;border-radius:3px;' +
+      'height:26px;padding:0 12px;border:1px solid #33414e;border-radius:var(--bio-radius-md);' +
       'background:#16202b;color:#cfe0ee;font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer;'
 
     /**
@@ -6342,7 +6349,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const makeErrorBox = () => {
       const box = document.createElement('div')
       box.style.cssText =
-        'display:none;margin:8px 0 0;padding:6px 8px;border-radius:3px;' +
+        'display:none;margin:8px 0 0;padding:6px 8px;border-radius:var(--bio-radius-md);' +
         'background:rgba(40,16,18,.9);border:1px solid #7a2f35;color:#ffb4b8;' +
         'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:pre-wrap;max-height:120px;overflow:auto;'
       return box
@@ -6580,7 +6587,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     supportSummary.dataset.role = 'support-dof-summary'
     applyStyle(
       supportSummary,
-      'margin-top:6px;padding:5px 8px;border-radius:3px;background:var(--bio-panel);' +
+      'margin-top:6px;padding:5px 8px;border-radius:var(--bio-radius-md);background:var(--bio-panel);' +
         'border:1px solid var(--bio-line);color:var(--bio-text);' +
         'font:11px/1.6 ui-sans-serif,system-ui,sans-serif;',
     )
@@ -6792,7 +6799,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const selfNote = document.createElement('div')
       selfNote.className = 'bio-link-self-note'
       selfNote.style.cssText =
-        'display:none;margin-top:6px;padding:5px 8px;border-radius:3px;' +
+        'display:none;margin-top:6px;padding:5px 8px;border-radius:var(--bio-radius-md);' +
         'background:rgba(46,36,14,.9);border:1px solid #7a5a25;color:#ffd9a0;font-size:11px;'
       selfNote.textContent = t('struct.link.note.self')
 
@@ -8493,7 +8500,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ? 'var(--bio-viewport-menu-item,var(--bio-text))'
           : 'var(--bio-viewport-menu-item-disabled,var(--bio-muted))'
         button.style.cssText =
-          `padding:7px 10px;border-radius:3px;cursor:${item.enabled ? 'pointer' : 'default'};` +
+          `padding:7px 10px;border-radius:var(--bio-radius-md);cursor:${item.enabled ? 'pointer' : 'default'};` +
           `color:${color};`
         button.addEventListener('mouseenter', () => {
           if (item.enabled) {

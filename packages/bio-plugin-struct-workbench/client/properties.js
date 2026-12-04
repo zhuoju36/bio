@@ -3100,7 +3100,7 @@ export function buildProperties(view) {
 
 /** 派生警告行：红框正文原样显示（例如 `link-dangling-endpoint`）。 */
 const WARNING_STYLE =
-  'margin:8px 0 0;padding:6px 8px;border:1px solid var(--bio-error);border-radius:4px;' +
+  'margin:8px 0 0;padding:6px 8px;border:1px solid var(--bio-error);border-radius:var(--bio-radius-md);' +
   'background:var(--bio-row);color:var(--bio-error-text);font-size:11.5px;line-height:1.5;white-space:pre-wrap'
 
 /* ───────────────────── P2：bio-ui 原语渲染 ─────────────────────

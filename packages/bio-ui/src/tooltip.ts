@@ -73,6 +73,20 @@ export const TOOLTIP_STYLES = `
 
 let tooltipSequence = 0
 
+/**
+ * 当前可见的 tooltip 数量。
+ *
+ * 对话框的 Esc 监听挂在 document 捕获阶段，会先于 tooltip 的关闭监听执行；
+ * 没有这个计数，用户在字段「?」说明打开时按 Esc 会关掉整个对话框，而不是
+ * 先收起说明。`dialog.ts` 在计数 > 0 时不处理 Esc，把这次按键留给 tooltip。
+ */
+let visibleTooltips = 0
+
+/** 是否有 tooltip 正在显示（供对话框等更上层的 Esc 处理避让）。 */
+export function hasVisibleTooltip(): boolean {
+  return visibleTooltips > 0
+}
+
 function resolveDocument(options: TooltipOptions): Document {
   if (options.doc !== undefined) return options.doc
   const doc = (globalThis as { document?: Document }).document
@@ -172,6 +186,7 @@ export function attachTooltip(anchor: HTMLElement, options: TooltipOptions): Too
   const show = (): void => {
     if (open) return
     open = true
+    visibleTooltips += 1
     if (element.parentNode === null) doc.body.append(element)
     element.hidden = false
     reposition()
@@ -184,6 +199,7 @@ export function attachTooltip(anchor: HTMLElement, options: TooltipOptions): Too
     timer = null
     if (!open) return
     open = false
+    visibleTooltips = Math.max(0, visibleTooltips - 1)
     element.hidden = true
     if (typeof anchor.getAttribute === 'function' && anchor.getAttribute('aria-describedby') === id) {
       anchor.removeAttribute('aria-describedby')
@@ -221,6 +237,12 @@ export function attachTooltip(anchor: HTMLElement, options: TooltipOptions): Too
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      // destroy 可能在提示仍显示时被调用（字段被移除/help 文案清空）：
+      // 先把可见计数还回去，否则对话框会永远认为"还有 tooltip 开着"而吞掉 Esc。
+      if (open) {
+        open = false
+        visibleTooltips = Math.max(0, visibleTooltips - 1)
+      }
       clearTimer(timer)
       timer = null
       anchor.removeEventListener('mouseenter', onEnter)

@@ -125,7 +125,7 @@ export const DRAFT_LAYERS_STYLES = `
   height: 14px;
   padding: 0;
   border: 1px solid var(--bio-line);
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-layer-color, var(--bio-text-dim));
   cursor: pointer;
 }
@@ -219,7 +219,7 @@ export const DRAFT_LAYERS_STYLES = `
   height: 18px;
   padding: 0;
   border: 1px solid var(--bio-line);
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-swatch-color, var(--bio-text-dim));
   cursor: pointer;
 }

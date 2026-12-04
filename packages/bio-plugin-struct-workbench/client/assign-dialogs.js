@@ -90,6 +90,33 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
   linkStiffness: 'struct.assign.link-stiffness',
 })
 
+/**
+ * 行内表单的标签列 / 控件宽（CSS px）。
+ *
+ * 为什么按「每个对话框」而不是全局一套：标签列按该对话框**最长标签**取整，
+ * 控件按内容取宽——同一个 96px 标签列放进「每两桩号细分」会贴边，放进
+ * 「截面」又会留下一条明显的空地。数值控件只按内容给宽（尺寸 / 角度 / 刚度
+ * 分别取包络），不撑满整列：只有输入框窄到内容宽，单位后缀才会留在它右侧，
+ * 而不是被 flex 换行到底下（见 `kit.number` 的注释）。
+ */
+const ASSIGN_LABEL_WIDTH = 96
+/** 「变截面」的最长标签「每两桩号细分」6 字，96 会贴边，取 112。 */
+const ASSIGN_LABEL_WIDTH_WIDE = 112
+/** 「局部 u 方向」「固定自由度」「i 端偏心」等 5–6 字标签。 */
+const ASSIGN_LABEL_WIDTH_LONG = 104
+/** 尺寸 / 坐标类：m 或 mm，按 5 位有效数字取包络。 */
+const ASSIGN_NUMBER_WIDTH = 80
+/** 计数 / 角度类：整数或百分度，内容更短。 */
+const ASSIGN_SHORT_WIDTH = 72
+/** 截面下拉：`#id 名称 尺寸` 比材料名长，取更宽的包络。 */
+const ASSIGN_SECTION_WIDTH = 280
+/** 材料 / 面行为下拉：`#id 名称`。 */
+const ASSIGN_SELECT_WIDTH = 220
+/** 支座预设下拉：四个 2 字预设名。 */
+const ASSIGN_PRESET_WIDTH = 160
+/** 刚度分量：可达 10 位有效数字 + 科学计数。 */
+const ASSIGN_STIFFNESS_WIDTH = 96
+
 /** 批量构件编辑端点（一次事务 = 一步撤销；见 `membersBatchPatchRequest`）。 */
 export const MEMBER_BATCH_ENDPOINT = '/api/struct/members/batch-update'
 
@@ -103,6 +130,16 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * 去掉 i18n 文案里残留的 Markdown 强调标记（`**…**`）。
+ *
+ * 这些词条同时被文本界面（说明行 / tooltip）使用，纯文本节点不会渲染 Markdown，
+ * 直接显示会变成「**覆盖**」这样的字面星号。这里只做展示层清理，不改词条本身。
+ */
+function plainHint(text) {
+  return typeof text === 'string' ? text.replace(/\*\*/g, '') : ''
+}
+
 function finiteId(value) {
   const id = Number(value)
   return Number.isInteger(id) && id > 0 ? id : undefined
@@ -114,6 +151,24 @@ function parseDisplayNumber(text) {
   if (trimmed === '') return undefined
   const value = Number(trimmed)
   return Number.isFinite(value) ? value : undefined
+}
+
+/**
+ * 把焦点放到正文第一个真实控件，而不是 FormRow 标签后的「?」按钮。
+ *
+ * 平台 `focusInitial()` 取的是第一个可聚焦元素；行式字段把「?」放在标签里、
+ * 位于控件之前，于是焦点落在它上面。此时按 Esc 只会被 tooltip 的键盘处理
+ * 接住（关闭浮层），对话框不关，同一次 Esc 还会被全局快捷键当成"清空选择"
+ * ——用户下一次打开「指定」命令就发现按钮全灰了。这里显式跳过按钮，聚焦
+ * 真正的输入框 / 下拉，Esc 才会回到对话框自己的关闭路径。
+ */
+function focusFirstControl(root) {
+  // 单测的 DOM 替身只有 append/remove 等最小面，不实现 querySelector；
+  // 这里静默跳过——真实浏览器一定有，测试不需要焦点。
+  if (root === null || root === undefined || typeof root.querySelector !== 'function') return
+  const control = root.querySelector('input:not([type="hidden"]), select, textarea')
+  if (control === null || typeof control.focus !== 'function') return
+  control.focus({ preventScroll: true })
 }
 
 /** 从服务端拒绝里取**可读原文**：优先 issues 的 message，其次 error.message。 */
@@ -523,6 +578,7 @@ async function openAssignDialog(api, spec) {
   })
 
   handle.focusInitial?.()
+  focusFirstControl(root)
   handle.setOnSubmit?.(() => {
     void submit()
   })
@@ -764,6 +820,7 @@ export async function openMemberOrientationAssignDialog(api, options = {}) {
       const beta = kit.number({
         value: first?.betaText ?? '0',
         className: 'assign-orientation-beta',
+        width: ASSIGN_NUMBER_WIDTH,
       })
       inputs.beta = beta.native
       root.append(
@@ -772,32 +829,45 @@ export async function openMemberOrientationAssignDialog(api, options = {}) {
           control: beta,
           unit: '°',
           row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH_LONG,
+          // 「绕构件自身轴转角」是解释，不是校验规则：收进「?」后 β 行只剩
+          // 标签 / 输入框 / 单位，行高稳定，也不会把单位挤到下一行。
+          help: t('workbench.properties.orientation.beta-hint'),
         }).element,
       )
       for (const end of ['i', 'j']) {
-        const row = kit.element('div', 'assign-orientation-offsets')
-        row.append(
-          kit.element('span', 'assign-orientation-end', t(`workbench.assign.orientation.end.${end}`)),
-        )
+        // 三个局部偏心分量放在同一行：Toolbar 原语自带横向 flex + gap，不另写
+        // CSS。每个输入框按内容宽（mm，5 位），单位挂在整行末尾——如果三行
+        // 各占一个字段，标签列会把控件推到右边，单位还会单独掉到下一行。
+        const offsetInputs = []
         for (const [index, axis] of ['x', 'y', 'z'].entries()) {
           const input = kit.number({
             value: first?.localInputs?.[end]?.[index] ?? '0',
             className: `assign-orientation-${end}-${axis}`,
+            width: ASSIGN_NUMBER_WIDTH,
           })
           inputs[end][index] = input.native
-          row.append(
-            kit.field({ label: axis, control: input, row: true, className: 'assign-orientation-axis' })
-              .element,
-          )
+          offsetInputs.push(input.element)
         }
-        row.append(kit.element('span', 'assign-orientation-unit', 'mm'))
-        root.append(row)
+        const offsets = kit.toolbar({
+          className: 'assign-orientation-offsets',
+          children: offsetInputs,
+        })
+        root.append(
+          kit.field({
+            label: `${t(`workbench.assign.orientation.end.${end}`)}偏心`,
+            control: { element: offsets.element },
+            unit: 'mm',
+            row: true,
+            labelWidth: ASSIGN_LABEL_WIDTH_LONG,
+            help: t('workbench.assign.orientation.hint'),
+          }).element,
+        )
         const line = kit.element('p', 'assign-orientation-preview')
         line.dataset.role = `assign-orientation-global-${end}`
         preview[end] = line
         root.append(line)
       }
-      root.append(kit.note('assign-orientation-hint', t('workbench.assign.orientation.hint')))
       if (members.length > 1) {
         root.append(kit.note('assign-orientation-mixed', t('workbench.assign.orientation.mixed')))
       }
@@ -895,22 +965,21 @@ export async function openMemberSegmentsAssignDialog(api, options = {}) {
       const input = kit.number({
         value: String(typeof current === 'number' ? current : MEMBER_SEGMENTS_MIN),
         className: 'assign-segments-input',
+        width: ASSIGN_SHORT_WIDTH,
       })
       root.append(
         kit.field({
           label: t('workbench.assign.segments.value'),
           control: input,
           row: true,
-        }).element,
-      )
-      root.append(
-        kit.note(
-          'assign-segments-hint',
-          t('workbench.assign.segments.hint', {
+          labelWidth: ASSIGN_LABEL_WIDTH,
+          // 「1–64 的整数；1 表示不细分」是取值说明而不是错误：收进「?」，
+          // 校验失败仍走 footer 的 error 行就地显示。
+          help: t('workbench.assign.segments.hint', {
             min: MEMBER_SEGMENTS_MIN,
             max: MEMBER_SEGMENTS_MAX,
           }),
-        ),
+        }).element,
       )
       if (tapered.length > 0) {
         root.append(kit.note('assign-segments-taper', t('workbench.properties.segments.taper')))
@@ -998,14 +1067,16 @@ async function openSectionAssignDialog(api, options, spec) {
   const choices = sectionOptionsOf(document, spec.kind)
   const common = new Set(members.map((member) => finiteId(member.sectionId)))
   const initial = common.size === 1 ? String([...common][0]) : choices[0]?.value
+  const dialogTitle = t(
+    `workbench.assign.${spec.kind === 'surface' ? 'surfaceSection' : 'frameSection'}.title`,
+  )
   return openAssignDialog(api, {
     id: spec.dialogId,
-    title: t(`workbench.assign.${spec.kind === 'surface' ? 'surfaceSection' : 'frameSection'}.title`),
-    description: lead(
-      spec.kind === 'surface' ? '面' : '框架',
-      ids.length,
-      t('workbench.assign.section.action'),
-    ),
+    title: dialogTitle,
+    // `workbench.assign.section.action` 这个 key 在词条表里不存在（历史遗留），
+    // 直接把它当参数会原样渲染成 "将workbench.assign.section.action."；标题本身
+    // 就是动宾短语（指定框架截面 / 指定面截面），复用它做说明既连贯也不新增词条。
+    description: lead(spec.kind === 'surface' ? '面' : '框架', ids.length, dialogTitle),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       if (choices.length === 0) {
@@ -1022,15 +1093,18 @@ async function openSectionAssignDialog(api, options, spec) {
         options: choices,
         value: initial,
         className: 'assign-section-select',
+        width: ASSIGN_SECTION_WIDTH,
       })
       root.append(
         kit.field({
           label: t('workbench.assign.section.value'),
           control: select,
           row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH,
+          // 「为什么只列出这一类截面」是解释；空清单的提示仍是 note（可操作）。
+          help: t('workbench.assign.section.hint'),
         }).element,
       )
-      root.append(kit.note('assign-section-hint', t('workbench.assign.section.hint')))
       return {
         validate() {
           const id = finiteId(select.value)
@@ -1100,15 +1174,17 @@ export async function openMaterialAssignDialog(api, options = {}) {
         options: choices,
         value: initial,
         className: 'assign-material-select',
+        width: ASSIGN_SELECT_WIDTH,
       })
       root.append(
         kit.field({
           label: t('workbench.assign.material.value'),
           control: select,
           row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH,
+          help: t('workbench.assign.material.hint'),
         }).element,
       )
-      root.append(kit.note('assign-material-hint', t('workbench.assign.material.hint')))
       return {
         validate() {
           const id = finiteId(select.value)
@@ -1173,16 +1249,18 @@ export async function openSurfaceBehaviorAssignDialog(api, options = {}) {
         })),
         value: initial,
         className: 'assign-surface-behavior',
+        width: ASSIGN_SELECT_WIDTH,
       })
       root.append(
         kit.field({
           label: t('workbench.assign.surfaceBehavior.value'),
           control: select,
           row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH,
+          // 三种行为派生什么单元、支持哪些分析，是选择依据（长文）；
+          // 收进「?」后单选行不会被一段说明撑高。
+          help: t('workbench.properties.surfaceBehavior.hint'),
         }).element,
-      )
-      root.append(
-        kit.note('assign-surface-behavior-hint', t('workbench.properties.surfaceBehavior.hint')),
       )
       if (triangle) {
         root.append(
@@ -1276,6 +1354,7 @@ export async function openSurfaceThicknessAssignDialog(api, options = {}) {
             ? ''
             : String(Number((first.value * 1000).toPrecision(6))),
         className: 'assign-thickness-input',
+        width: ASSIGN_NUMBER_WIDTH,
       })
       root.append(
         kit.field({
@@ -1283,6 +1362,10 @@ export async function openSurfaceThicknessAssignDialog(api, options = {}) {
           control: input,
           unit: 'mm',
           row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH,
+          // 「厚度属于截面定义、改一个截面会带动同截面的面」是解释；覆盖范围
+          // 仍是下面的 targets note（它会随选择变化，不能塞进静态 tooltip）。
+          help: t('workbench.properties.thickness.hint'),
         }).element,
       )
       root.append(
@@ -1399,15 +1482,22 @@ export async function openNodeCoordinatesAssignDialog(api, options = {}) {
         const input = kit.number({
           value: coordinateText(origin[index]),
           className: `assign-node-coordinate-${axis}`,
+          width: ASSIGN_NUMBER_WIDTH,
         })
         root.append(
-          kit.field({ label: t(labelKey), control: input, unit: 'm', row: true }).element,
+          kit.field({
+            label: t(labelKey),
+            control: input,
+            unit: 'm',
+            row: true,
+            labelWidth: ASSIGN_LABEL_WIDTH,
+            // 三个分量共享同一条说明（单位 / 连带移动 / 撤销语义）；每行都挂
+            // 「?」是为了从任意一个分量看都能读到，而不是只在 X 行藏着。
+            help: t('workbench.assign.nodeCoordinates.hint'),
+          }).element,
         )
         return input
       })
-      root.append(
-        kit.note('assign-node-coordinates-hint', t('workbench.assign.nodeCoordinates.hint')),
-      )
       return {
         validate() {
           const next = inputs.map((input) => parseDisplayNumber(input.value))
@@ -1553,12 +1643,14 @@ export async function openFrameTaperAssignDialog(api, options = {}) {
         options: choices,
         value: initialI,
         className: 'assign-taper-i',
+        width: ASSIGN_SECTION_WIDTH,
       })
       iSelect.element.dataset.role = 'assign-taper-i'
       const jSelect = kit.select({
         options: choices,
         value: initialJ,
         className: 'assign-taper-j',
+        width: ASSIGN_SECTION_WIDTH,
       })
       jSelect.element.dataset.role = 'assign-taper-j'
       const kindSelect = kit.select({
@@ -1568,34 +1660,49 @@ export async function openFrameTaperAssignDialog(api, options = {}) {
         ],
         value: initialKind,
         className: 'assign-taper-kind',
+        width: ASSIGN_SELECT_WIDTH,
       })
       const segmentsInput = kit.number({
         value: String(initialSegments),
         className: 'assign-taper-segments',
+        width: ASSIGN_SHORT_WIDTH,
       })
+      const taperHelp = plainHint(t('workbench.assign.taper.hint'))
       root.append(
-        kit.field({ label: t('workbench.assign.taper.i-section'), control: iSelect, row: true })
-          .element,
-        kit.field({ label: t('workbench.assign.taper.j-section'), control: jSelect, row: true })
-          .element,
-        kit.field({ label: t('workbench.assign.taper.kind'), control: kindSelect, row: true })
-          .element,
+        kit.field({
+          label: t('workbench.assign.taper.i-section'),
+          control: iSelect,
+          row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH_WIDE,
+          help: taperHelp,
+        }).element,
+        kit.field({
+          label: t('workbench.assign.taper.j-section'),
+          control: jSelect,
+          row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH_WIDE,
+          help: taperHelp,
+        }).element,
+        kit.field({
+          label: t('workbench.assign.taper.kind'),
+          control: kindSelect,
+          row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH_WIDE,
+        }).element,
         kit.field({
           label: t('workbench.assign.taper.segments'),
           control: segmentsInput,
           unit: t('workbench.assign.taper.segments-unit-label'),
           row: true,
-        }).element,
-        kit.note(
-          'assign-taper-segments-hint',
-          t('workbench.assign.taper.segments-hint', {
+          labelWidth: ASSIGN_LABEL_WIDTH_WIDE,
+          help: t('workbench.assign.taper.segments-hint', {
             min: TAPER_MIN_SEGMENTS,
             max: TAPER_MAX_SEGMENTS,
             default: TAPER_DEFAULT_SEGMENTS,
           }),
-        ),
+        }).element,
+        // 当前值只读回显：它随选择变化，不能塞进静态 tooltip。
         kit.note('assign-taper-current', currentText),
-        kit.note('assign-taper-hint', t('workbench.assign.taper.hint')),
       )
       const clearCheckbox = kit.checkbox({
         label: t('workbench.assign.taper.clear'),
@@ -1770,23 +1877,48 @@ export async function openJointCsysAssignDialog(api, options = {}) {
     description: lead('节点', ids.length, t('workbench.assign.jointCsys.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
-      const directionRow = kit.element('div', 'assign-axes-direction')
-      directionRow.append(
-        kit.element('span', 'assign-axes-label', t('workbench.properties.axes.direction-label')),
-      )
+      // 三个方向余弦挤在同一行：Toolbar 原语负责横向排列，输入框按 4 位小数
+      // 取 80px；不再用自定义 label 列 + 裸 input 拼行（那样标签与控件不成列）。
+      const directionInputs = []
       for (const [index, axis] of ['x', 'y', 'z'].entries()) {
         const input = kit.number({
           value: first.directionTexts[index],
           className: `assign-axes-direction-${axis}`,
+          width: ASSIGN_NUMBER_WIDTH,
         })
         direction[index] = input.native
-        directionRow.append(input.element)
+        directionInputs.push(input.element)
       }
-      root.append(directionRow)
-      const alphaInput = kit.number({ value: first.alphaText, className: 'assign-axes-alpha' })
+      const directionGroup = kit.toolbar({
+        className: 'assign-axes-direction',
+        children: directionInputs,
+      })
+      root.append(
+        kit.field({
+          label: t('workbench.properties.axes.direction-label'),
+          control: { element: directionGroup.element },
+          row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH_LONG,
+          // 方向约定 + v1 只支持线性静力，都是"为什么这样填"的解释；
+          // 真实错误仍由 validate() 走 footer 就地显示。
+          help: `${plainHint(t('workbench.properties.axes.direction-hint'))} ${plainHint(t('workbench.properties.axes.linear-only'))}`,
+        }).element,
+      )
+      const alphaInput = kit.number({
+        value: first.alphaText,
+        className: 'assign-axes-alpha',
+        width: ASSIGN_SHORT_WIDTH,
+      })
       alpha = alphaInput.native
       root.append(
-        kit.field({ label: 'α', control: alphaInput, unit: '°', row: true }).element,
+        kit.field({
+          label: 'α',
+          control: alphaInput,
+          unit: '°',
+          row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH_LONG,
+          help: plainHint(t('workbench.properties.axes.alpha-hint')),
+        }).element,
       )
       const previewBlock = kit.element('div', 'assign-axes-preview')
       previewBlock.append(
@@ -1804,7 +1936,6 @@ export async function openJointCsysAssignDialog(api, options = {}) {
         className: 'assign-axes-clear',
       })
       root.append(clearCheckbox.element)
-      root.append(kit.note('assign-axes-hint', t('workbench.properties.axes.linear-only')))
 
       direction[0]?.addEventListener('input', onDirection)
       direction[1]?.addEventListener('input', onDirection)
@@ -1889,15 +2020,19 @@ export async function openJointSupportAssignDialog(api, options = {}) {
         options: presets.map((entry) => ({ value: entry.value, label: t(entry.labelKey) })),
         value: 'custom',
         className: 'assign-support-preset',
+        width: ASSIGN_PRESET_WIDTH,
       })
       root.append(
         kit.field({
-          label: t('workbench.assign.supportConstraints.preset'),
+          // `workbench.assign.supportConstraints.preset` 这个 key 不存在（历史拼写），
+          // 用词条表里已有的节点支座预设名，避免界面显示原始 key。
+          label: t('workbench.assign.jointSupport.preset'),
           control: preset,
           row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH_LONG,
         }).element,
       )
-      const grid = kit.element('div', 'assign-support-dofs')
+      const dofBoxes = []
       for (const [index, name] of SUPPORT_DOF_NAMES.entries()) {
         const box = kit.checkbox({
           label: name,
@@ -1905,17 +2040,23 @@ export async function openJointSupportAssignDialog(api, options = {}) {
           className: `assign-support-dof-${name}`,
         })
         boxes.set(name, box)
-        grid.append(box.element)
+        dofBoxes.push(box.element)
       }
-      root.append(grid)
+      const dofRow = kit.toolbar({ className: 'assign-support-dofs', children: dofBoxes })
       root.append(
-        kit.note(
-          'assign-support-springs',
-          first.springSummary === ''
-            ? t('workbench.properties.support.dofs-hint')
-            : `${t('workbench.properties.support.dofs-hint')}\n${first.springSummary}`,
-        ),
+        kit.field({
+          label: t('workbench.properties.support.dofs'),
+          control: { element: dofRow.element },
+          row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH_LONG,
+          // 「手动组合会切到自定义 / 固定 + 弹簧冲突」是规则说明；当前支座的
+          // 弹簧清单是状态回显，仍留在下面的 note。
+          help: t('workbench.properties.support.dofs-hint'),
+        }).element,
       )
+      if (first.springSummary !== '') {
+        root.append(kit.note('assign-support-springs', first.springSummary))
+      }
       clearCheckbox = kit.checkbox({
         label: t('workbench.assign.jointSupport.clear'),
         className: 'assign-support-clear',
@@ -1990,12 +2131,12 @@ export async function openLinkStiffnessAssignDialog(api, options = {}) {
     description: lead('连接', 1, t('workbench.assign.link.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
-      root.append(kit.note('assign-link-hint', t('workbench.assign.link.hint')))
       for (const [index, spec] of specs.entries()) {
         const value = stiffness[index]
         const input = kit.number({
           value: typeof value === 'number' && Number.isFinite(value) ? String(value) : '0',
           className: `assign-link-${spec.key}`,
+          width: ASSIGN_STIFFNESS_WIDTH,
         })
         inputs.push(input)
         root.append(
@@ -2004,6 +2145,10 @@ export async function openLinkStiffnessAssignDialog(api, options = {}) {
             control: input,
             unit: spec.unit,
             row: true,
+            labelWidth: ASSIGN_LABEL_WIDTH,
+            // 6 个分量共用同一条解释（全局坐标 / 0 = 不连接 / 不能全 0），
+            // 挂在第一行；每行都放一遍「?」会变成 6 个相同的悬浮说明。
+            ...(index === 0 ? { help: t('workbench.assign.link.hint') } : {}),
           }).element,
         )
       }

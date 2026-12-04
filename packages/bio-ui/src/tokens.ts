@@ -159,6 +159,19 @@ export const RADIUS_TOKEN_NAMES = ['sm', 'md', 'lg'] as const
 /** 圆角 token 名。 */
 export type RadiusTokenName = (typeof RADIUS_TOKEN_NAMES)[number]
 
+/**
+ * 对话框尺寸 token 名。
+ *
+ * 目前只有内边距：对话框的高度/宽度已由 `dialog.ts` 的档位与内容自适应
+ * 决定，唯一需要全局一致的是"四周留白"。单独给它一个 token，而不是让每个
+ * 对话框自己写 `--bio-space-3`，是为了让文档、迁移子代理和 `check:styles`
+ * 有同一个可引用的名字。
+ */
+export const DIALOG_TOKEN_NAMES = ['padding'] as const
+
+/** 对话框尺寸 token 名。 */
+export type DialogTokenName = (typeof DIALOG_TOKEN_NAMES)[number]
+
 /** 动效时长 token 名。 */
 export const DURATION_TOKEN_NAMES = ['fast', 'base'] as const
 
@@ -374,11 +387,30 @@ const CONTROL: Readonly<Record<ControlTokenName, string>> = Object.freeze({
   lg: '32px',
 })
 
-/** 圆角：4 / 6 / 8。 */
+/**
+ * 圆角：1 / 2 / 2。
+ *
+ * 工程工具是"密集的矩形界面"，大圆角会让面板看起来像消费级卡片，也会在
+ * 相邻控件之间留出视觉缝隙。规则是 **border-radius ≤2px**；只有形状本身
+ * 是圆/胶囊的指示元素（状态圆点、复选框/单选圆点、开关滑块、标签/徽标）
+ * 才允许 `50%` / `999px`，见 `docs/ui-design-spec.md` §2.3 的例外说明。
+ */
 const RADIUS: Readonly<Record<RadiusTokenName, string>> = Object.freeze({
-  sm: '4px',
-  md: '6px',
-  lg: '8px',
+  sm: '1px',
+  md: '2px',
+  lg: '2px',
+})
+
+/**
+ * 对话框内边距：12px。
+ *
+ * 与 `space['3']` 同值（测试钉住，避免两处漂移）。header / body /
+ * errorStrip / statusStrip / footer 的**水平**内边距统一用它；header/footer
+ * 的上下留白用 `--bio-space-2`。统一的是"对齐线"：标题、正文、错误条和
+ * 页脚按钮的左边缘必须落在同一条竖线上，否则对话框看起来是拼起来的。
+ */
+const DIALOG: Readonly<Record<DialogTokenName, string>> = Object.freeze({
+  padding: '12px',
 })
 
 /** 动效：快 120ms / 常规 180ms。 */
@@ -394,6 +426,7 @@ export interface DesignTokens {
   readonly font: Readonly<Record<FontTokenName, string>>
   readonly control: Readonly<Record<ControlTokenName, string>>
   readonly radius: Readonly<Record<RadiusTokenName, string>>
+  readonly dialog: Readonly<Record<DialogTokenName, string>>
   readonly duration: Readonly<Record<DurationTokenName, string>>
 }
 
@@ -408,6 +441,7 @@ export const BASE_TOKENS = Object.freeze({
   font: FONT,
   control: CONTROL,
   radius: RADIUS,
+  dialog: DIALOG,
   duration: DURATION,
 })
 
@@ -431,6 +465,7 @@ export function designTokens(theme: ResolvedTheme = 'dark'): DesignTokens {
     font: FONT,
     control: CONTROL,
     radius: RADIUS,
+    dialog: DIALOG,
     duration: DURATION,
   }
 }
@@ -461,6 +496,8 @@ function baseDeclarations(): string[] {
     ...declarations('control-', CONTROL),
     '  /* radii */',
     ...declarations('radius-', RADIUS),
+    '  /* dialog metrics */',
+    ...declarations('dialog-', DIALOG),
     '  /* durations */',
     ...declarations('dur-', DURATION),
   ]

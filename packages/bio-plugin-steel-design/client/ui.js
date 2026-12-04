@@ -133,6 +133,7 @@ export const STEEL_STYLES = `
 .bio-steel-table tr.is-clickable{cursor:pointer}
 .bio-steel-table tr.is-clickable:focus-visible{outline:2px solid var(--bio-focus-ring-soft);outline-offset:-2px}
 .bio-steel-table td.num{text-align:right;font-variant-numeric:tabular-nums}
+/* 胶囊例外：状态徽标是胶囊形标签，保留 999px。 */
 .bio-steel-chip{display:inline-block;padding:0 var(--bio-space-2);border-radius:999px;border:1px solid var(--bio-line);font-size:var(--bio-font-xs);color:var(--bio-muted)}
 .bio-steel-chip.ok{color:var(--bio-ok);border-color:var(--bio-ok)}
 .bio-steel-chip.warn{color:var(--bio-warn);border-color:var(--bio-warn)}
@@ -140,6 +141,7 @@ export const STEEL_STYLES = `
 .bio-steel-chip.muted{color:var(--bio-muted)}
 .bio-steel-field{position:relative}
 .bio-steel-label-row{display:flex;align-items:center;gap:var(--bio-space-2);min-height:18px}
+/* 圆形例外：帮助图标是圆形按钮，保留 50%。 */
 .bio-steel-hint{flex:none;width:16px;height:16px;padding:0;border:1px solid var(--bio-line);border-radius:50%;background:var(--bio-control-bg);color:var(--bio-muted);font:11px/14px system-ui,sans-serif;line-height:14px;text-align:center;cursor:help}
 .bio-steel-hint:hover,.bio-steel-hint:focus-visible{color:var(--bio-text);border-color:var(--bio-line-hover);outline:2px solid var(--bio-focus-ring-soft);outline-offset:1px}
 .bio-steel-hint[aria-expanded="true"]{color:var(--bio-accent-text);border-color:var(--bio-accent-border);background:var(--bio-sel)}
@@ -161,14 +163,16 @@ export const STEEL_STYLES = `
 .bio-steel-tabs{flex:none;padding:0 var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
 /* 标签按钮的度量/激活态由 bio-ui 的共享 .bio-tab 给。 */
 .bio-steel-legend{display:flex;gap:var(--bio-space-3);align-items:center;color:var(--bio-muted);font-size:var(--bio-font-xs);margin-bottom:var(--bio-space-2)}
-.bio-steel-legend i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:var(--bio-space-1);vertical-align:middle}
+.bio-steel-legend i{display:inline-block;width:18px;height:3px;border-radius:var(--bio-radius-md);margin-right:var(--bio-space-1);vertical-align:middle}
 .bio-steel-cloud{width:100%;height:auto;background:var(--bio-surface);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm)}
 .bio-steel-empty{color:var(--bio-muted);padding:var(--bio-space-4);text-align:center;line-height:1.7}
 /* P333：运行验算进度（不确定进度 + 已用时间）。 */
 .bio-steel-progress{display:flex;flex-direction:column;gap:var(--bio-space-3);min-width:320px;padding:var(--bio-space-2) 0}
 .bio-steel-progress-title{font-size:var(--bio-font-sm);font-weight:600}
 .bio-steel-progress-stage,.bio-steel-progress-elapsed{color:var(--bio-muted);font-size:var(--bio-font-xs)}
+/* 胶囊例外：进度轨道是胶囊形，保留 999px。 */
 .bio-steel-progress-track{height:6px;border-radius:999px;background:var(--bio-surface);overflow:hidden}
+/* 胶囊例外：进度条贴合胶囊轨道，保留 999px。 */
 .bio-steel-progress-bar{width:35%;height:100%;border-radius:999px;background:var(--bio-accent);animation:bio-steel-progress-slide 1.2s ease-in-out infinite}
 @keyframes bio-steel-progress-slide{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}
 @media (prefers-reduced-motion:reduce){.bio-steel-progress-bar{animation:none;width:100%;opacity:.55}}

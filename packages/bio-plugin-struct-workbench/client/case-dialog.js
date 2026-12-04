@@ -4080,7 +4080,7 @@ const STAGE_EDITOR_STYLES = `
 .bio-dialog .case-stage-list { display: flex; flex-direction: column; gap: 8px; }
 .bio-dialog .case-stage-card {
   display: flex; flex-direction: column; gap: 6px;
-  padding: 8px; border: 1px solid var(--bio-line); border-radius: 4px;
+  padding: 8px; border: 1px solid var(--bio-line); border-radius: var(--bio-radius-md);
   background: var(--bio-row);
 }
 .bio-dialog .case-stage-header { display: flex; align-items: center; gap: 6px; }
@@ -4091,9 +4091,10 @@ const STAGE_EDITOR_STYLES = `
 .bio-dialog .case-stage-groups-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .bio-dialog .case-stage-field-label { color: var(--bio-muted); white-space: nowrap; }
 .bio-dialog .case-stage-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+/* 胶囊例外：阶段 chip 是胶囊形标签，保留 999px。 */
 .bio-dialog .case-stage-chip {
   display: inline-flex; align-items: center; gap: 2px;
-  padding: 0 2px 0 6px; border: 1px solid var(--bio-line); border-radius: 10px;
+  padding: 0 2px 0 6px; border: 1px solid var(--bio-line); border-radius: 999px;
 }
 .bio-dialog .case-stage-chip-remove { height: 18px; padding: 0 4px; }
 .bio-dialog .case-stage-chip-empty { color: var(--bio-muted); }

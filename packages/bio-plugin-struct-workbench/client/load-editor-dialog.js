@@ -1310,7 +1310,7 @@ export function button(doc, className, text, onClick) {
   const node = el(doc, 'button', className, text)
   node.type = 'button'
   node.style.cssText =
-    'height:24px;padding:0 10px;border:1px solid #26313d;border-radius:4px;' +
+    'height:24px;padding:0 10px;border:1px solid #26313d;border-radius:var(--bio-radius-md);' +
     'background:#121922;color:#d8e2ec;font:inherit;font-size:12px;cursor:pointer'
   node.addEventListener('click', onClick)
   return node
@@ -1478,7 +1478,13 @@ export const DIALOG_FORM_STYLES = `
   min-height: 26px;
   padding: 0;
 }
-.bio-form-field--row .bio-ui-form-row-text { flex: 0 0 96px; }
+.bio-form-field--row .bio-ui-form-row-text {
+  /* 缺省 96px 保持既有对话框观感；调用方给 FormRow 传 labelWidth 时，
+     原语会在行元素上写 --bio-form-label-width。这里读同一个变量，避免
+     这条旧规则（与 .bio-ui-form-row--fixed-label 同优先级、但通常后注入）
+     把新能力静默盖掉。 */
+  flex: 0 0 var(--bio-form-label-width, 96px);
+}
 .bio-form-field--row .bio-ui-form-row-control {
   flex: 1 1 auto;
   justify-content: flex-start;
@@ -1499,6 +1505,16 @@ export const DIALOG_FORM_STYLES = `
 .bio-form-field--row .bio-ui-form-row-control > .bio-ui-select {
   flex: 1 1 180px;
   width: auto;
+}
+/* 显式宽度（kit.select({width}) / kit.text({width})）：
+   行式字段的 flex-basis 非 auto 时，原语写在元素上的 width 会被忽略；
+   带这个标记类时改回 flex:0 0 auto，让"按内容宽度"真正生效。
+   没给宽度的下拉/输入不受影响，继续按原规则自适应。 */
+.bio-form-field--row .bio-ui-form-row-control > .bio-ui-select.bio-form-fixed-width,
+.bio-form-field--row .bio-ui-form-row-control > .bio-ui-input.bio-form-fixed-width {
+  flex: 0 0 auto;
+  /* 窄屏/窄栏兜底：按内容给的宽度不能把参数行顶出对话框。 */
+  max-width: 100%;
 }
 .bio-form-field--row .bio-form-control {
   flex-wrap: nowrap;
@@ -1701,7 +1717,7 @@ export const DIALOG_FORM_STYLES = `
   align-items: center;
   gap: 4px;
 }
-.bio-form-table-row.is-invalid { outline: 1px solid var(--bio-error); border-radius: 2px; }
+.bio-form-table-row.is-invalid { outline: 1px solid var(--bio-error); border-radius: var(--bio-radius-md); }
 .bio-form-table-index {
   min-width: 32px;
   color: var(--bio-muted);
@@ -1921,7 +1937,11 @@ export const DIALOG_FORM_STYLES = `
      最后一个字段（硬化模量 H）藏在页脚底下，用户以为表单只有这么长。 */
   height: 100%;
   min-height: 0;
-  padding: var(--bio-space-2) var(--bio-space-3);
+  /* 对话框 body 现在统一有 --bio-dialog-padding（12px）内边距，这里不再
+     叠加自己的留白——定义窗口是"左列表 + 右表单"的全出血布局，双份
+     padding 会白吃掉 20px 且让两栏的边框离窗口边更远。留白由 body 一份
+     提供；不要为这个对话框全局改 dialog 样式。 */
+  padding: 0;
   box-sizing: border-box;
 }
 .defs-list-pane {
@@ -2107,7 +2127,14 @@ function removeClass(element, className) {
     .join(' ')
 }
 
-/** 原生控件兜底：元素/句柄形状与用到的原语子集保持一致。 */
+/**
+ * 原生控件兜底：元素/句柄形状与用到的原语子集保持一致。
+ *
+ * 旧宿主看不到 `FormRow/Field/TextInput/Select` 的新能力（`help` /
+ * `labelWidth` / `width`）：这里的实现**接受并忽略**这些字段，不抛错、也
+ * 不伪造「?」按钮（没有 tooltip 机制时，凭空放一个按钮反而让用户点了没反应）。
+ * 业务侧因此可以无条件透传新参数，不必在每个调用点写能力判断。
+ */
 function createNativeUi(doc) {
   const button = (props = {}) => {
     const element = el(doc, 'button', 'bio-ui-btn')
@@ -2357,6 +2384,19 @@ export function createDialogKit(api, doc) {
   const primitives = has('TextInput') && has('Select') && has('Button') && has('Field') && has('FormRow')
   const kit = primitives ? ui : createNativeUi(doc)
 
+  /**
+   * 字段包装。
+   *
+   * `help` / `labelWidth` / `width` 是 2026-12 新增的原语能力：说明文字收进
+   * 标签后的「?」（长解释不占参数行高）、同一列表单用同一个 `labelWidth`
+   * 对齐控件左边缘、控件按内容宽度而不是撑满整列。旧宿主没有这些能力时，
+   * 下面的 `createNativeUi` 兜底会**接受并忽略**它们（观感降级，行为不变），
+   * 所以这里无条件透传，不做能力探测——分支越少，迁移越不容易漏字段。
+   *
+   * 为什么 `row:true` 时不把 `error` 交给 FormRow：FormRow 原语目前只有
+   * hint/help，没有错误行；既有调用方用 `setError()` 写入 controlSlot 里的
+   * `.bio-form-error`，这条路径继续保留。
+   */
   const wrapField = (opts) => {
     const controlElement = opts.control.element
     const unitElement = opts.unit === undefined || opts.unit === ''
@@ -2370,6 +2410,9 @@ export function createDialogKit(api, doc) {
         {
           label: opts.label,
           hint: opts.hint,
+          help: opts.help,
+          labelWidth: opts.labelWidth,
+          width: opts.width,
           children: controlSlotNodes,
           className: `bio-form-field bio-form-field--row${opts.className === undefined ? '' : ` ${opts.className}`}`,
         },
@@ -2381,6 +2424,9 @@ export function createDialogKit(api, doc) {
           label: opts.label,
           hint: opts.hint,
           error: opts.error,
+          help: opts.help,
+          labelWidth: opts.labelWidth,
+          width: opts.width,
           control: controlElement,
           children: unitElement === null ? [] : [unitElement],
           className: `bio-form-field${opts.className === undefined ? '' : ` ${opts.className}`}`,
@@ -2430,12 +2476,16 @@ export function createDialogKit(api, doc) {
           id: opts.id,
           name: opts.name,
           ariaLabel: opts.ariaLabel,
+          // 宽度按内容给（如 5 位数字约 72px）：行内/定义类表单里让输入框
+          // 撑满整列会把单位后缀挤到下一行，也让同列输入框右边缘参差。
+          width: opts.width,
           className: 'bio-form-input',
           onInput: opts.onInput,
           onChange: opts.onChange,
         },
         { doc },
       )
+      if (opts.width !== undefined) addClass(handle.element, 'bio-form-fixed-width')
       if (opts.className !== undefined) addClass(handle.input, opts.className)
       const native = handle.input
       return {
@@ -2481,6 +2531,15 @@ export function createDialogKit(api, doc) {
     }
   }
 
+  /**
+   * 数字输入：仍走 `TextInput({type:'number'})`，而不是 `NumberInput` 原语。
+   *
+   * 为什么不在这一批换成 NumberInput：全仓 20 多个对话框用 `kit.number`
+   * 建控件、再由 `kit.field` 追加 `unit` 后缀；NumberInput 会自己渲染单位与
+   * 步进按钮，直接替换会出现两份单位并改变 `onInput` 回调签名。这一批只做
+   * **宽度透传**，`width` 经 `text()` 落到 `TextInput` 上；等后续批次统一
+   * 数值控件时再迁移，避免同一次改动里叠两种行为变化。
+   */
   const number = (opts = {}) => text({ ...opts, type: 'number' })
 
   const select = (opts = {}) => {
@@ -2493,10 +2552,15 @@ export function createDialogKit(api, doc) {
           id: opts.id,
           name: opts.name,
           ariaLabel: opts.ariaLabel,
+          // 宽度只透传原语的 `width`；行式字段的旧 flex 规则会用 flex-basis
+          // 盖掉元素自身的 width，所以同时打一个标记类（见 DIALOG_FORM_STYLES
+          // 里的 `.bio-form-fixed-width`），让"给了宽度"时真正按内容宽排版。
+          width: opts.width,
           onChange: opts.onChange,
         },
         { doc },
       )
+      if (opts.width !== undefined) addClass(handle.element, 'bio-form-fixed-width')
       if (opts.className !== undefined) addClass(handle.element, opts.className)
       const native = handle.element
       return {
@@ -4707,7 +4771,7 @@ function openReferenceDialog(api, options) {
 
   const list = el(doc, 'div', 'load-ref-list')
   list.style.cssText =
-    'display:flex;flex-direction:column;gap:2px;border:1px solid #26313d;border-radius:4px;' +
+    'display:flex;flex-direction:column;gap:2px;border:1px solid #26313d;border-radius:var(--bio-radius-md);' +
     'padding:4px;max-height:170px;overflow:auto'
   root.append(noteLine(doc, 'load-ref-title', options.listTitle))
   root.append(list)

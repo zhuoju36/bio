@@ -203,7 +203,7 @@ export const ASSISTANT_STYLES = `
 .bio-ai-btn {
   padding: 5px 12px;
   border: 1px solid var(--bio-line, #26313d);
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
   background: var(--bio-control-bg);
   color: var(--bio-text, #d8e2ec);
   font: inherit;
@@ -349,7 +349,7 @@ export const ASSISTANT_STYLES = `
   flex: none;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
   display: grid;
   place-items: center;
   font-size: 12px;
@@ -488,7 +488,7 @@ export const ASSISTANT_STYLES = `
 .bio-ai-md-inline-code {
   padding: 0 3px;
   border: 1px solid var(--bio-line);
-  border-radius: 3px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-chip-bg);
   color: var(--bio-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -499,7 +499,7 @@ export const ASSISTANT_STYLES = `
   margin: 6px 0 8px;
   overflow: hidden;
   border: 1px solid var(--bio-line);
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
   background: var(--bio-field);
 }
 
@@ -528,7 +528,7 @@ export const ASSISTANT_STYLES = `
   margin-left: auto;
   padding: 0 6px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--bio-radius-md);
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
@@ -567,7 +567,7 @@ export const ASSISTANT_STYLES = `
   margin: 6px 0 8px;
   overflow-x: auto;
   border: 1px solid var(--bio-line);
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
 }
 
 .bio-ai-md-table {
@@ -678,7 +678,7 @@ export const ASSISTANT_STYLES = `
 .bio-ai-tool-chip {
   padding: 4px 7px;
   border: 1px solid var(--bio-line, #26313d);
-  border-radius: 5px;
+  border-radius: var(--bio-radius-sm);
   background: var(--bio-chip-bg);
   color: var(--bio-text-dim);
   font: var(--bio-font-ui) / 1 ui-monospace, Menlo, Consolas, monospace;
@@ -1129,7 +1129,7 @@ export const ASSISTANT_STYLES = `
 }
 .bio-ai-py-card {
   border: 1px solid var(--bio-line);
-  border-radius: 8px;
+  border-radius: var(--bio-radius-md);
   background: var(--bio-panel);
   padding: 8px 10px;
   margin: 6px 0;
@@ -1159,7 +1159,7 @@ export const ASSISTANT_STYLES = `
 .bio-ai-py-copy {
   padding: 2px 8px;
   border: 1px solid var(--bio-line);
-  border-radius: 5px;
+  border-radius: var(--bio-radius-md);
   background: transparent;
   color: var(--bio-text-dim);
   font-size: var(--bio-font-ui);
@@ -1179,7 +1179,7 @@ export const ASSISTANT_STYLES = `
   margin: 6px 0 0;
   padding: 6px 8px;
   border: 1px solid var(--bio-line);
-  border-radius: 6px;
+  border-radius: var(--bio-radius-md);
   background: var(--bio-chip-bg);
   color: var(--bio-text);
   font: var(--bio-font-ui) / 1.45 ui-monospace, Menlo, Consolas, monospace;

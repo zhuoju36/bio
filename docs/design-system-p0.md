@@ -85,7 +85,8 @@ P0 交付四件事：
 | 间距 | `--bio-space-0..8` | `0 / 4 / 8 / 12 / 16 / 24 / 32 / 40 / 48px` |
 | 字号 | `--bio-font-xs/sm/md/lg/xl/xxl` | `11 / 12 / 12.5 / 14 / 16 / 20px` |
 | 控件高 | `--bio-control-sm/md/lg` | `26 / 30 / 32px` |
-| 圆角 | `--bio-radius-sm/md/lg` | `4 / 6 / 8px` |
+| 圆角 | `--bio-radius-sm/md/lg` | `1 / 2 / 2px`（只允许 ≤2px；圆形/胶囊例外见 `ui-design-spec.md` §2.3） |
+| 对话框内边距 | `--bio-dialog-padding` | `12px`（= `--bio-space-3`；`dialog.ts` 统一样式用） |
 | 动效 | `--bio-dur-fast/base` | `120 / 180ms` |
 
 两点口径说明：
@@ -297,8 +298,8 @@ Top 10 文件（完整榜用 `pnpm run report:styles`）：
 （抗锯齿），面板外差异集中在背景右栏的工作区路径文本；面板尺寸、颜色、间距
 无视觉回退。主界面左树/画布/右栏/底栏/AI 条/状态栏配色与密度不变。运行时读取
 的 token 实测：`--bio-bg=#10151c`、`--bio-panel=#161d26`、`--bio-space-2=8px`、
-`--bio-font-md=12.5px`、`--bio-control-lg=32px`、`--bio-radius-md=6px`、
-`--bio-dur-fast=120ms`。
+`--bio-font-md=12.5px`、`--bio-control-lg=32px`、`--bio-radius-md=2px`、
+`--bio-dialog-padding=12px`、`--bio-dur-fast=120ms`。
 
 ## 6. 现状审计：哪些文件必须迁移
 

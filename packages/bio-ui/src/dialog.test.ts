@@ -3,7 +3,6 @@ import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 
 import {
-  DIALOG_DEFAULT_HEIGHT,
   fitDialogGeometry,
   DIALOG_DEFAULT_WIDTH,
   DIALOG_MIN_VISIBLE,
@@ -17,7 +16,8 @@ import {
   openDialog,
 } from './dialog.ts'
 import { alertDialog, confirmDialog, promptDialog } from './message-dialogs.ts'
-import { createMemoryLayoutStore, createShellLayout } from './layout.ts'
+import { Field } from './primitives.ts'
+import { DIALOG_MIN_SIZE, createMemoryLayoutStore, createShellLayout } from './layout.ts'
 import type { ShellLayout, ShellLayoutStore } from './layout.ts'
 import { createShell } from './shell.ts'
 
@@ -106,6 +106,8 @@ class StubElement {
   hidden = false
   tabIndex = 0
   id = ''
+  /** 模拟布局：auto 高度窗口要靠实测高度参与"整窗放回视口"的夹取。 */
+  renderedHeight: number | null = null
   readonly style = new StubStyle()
   readonly dataset: Record<string, string> = {}
   readonly classList: StubClassList
@@ -121,6 +123,10 @@ class StubElement {
 
   get firstChild(): StubElement | StubText | null {
     return this.childNodes[0] ?? null
+  }
+
+  getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+    return { left: 0, top: 0, width: 0, height: this.renderedHeight ?? 0 }
   }
 
   get textContent(): string {
@@ -410,7 +416,11 @@ test('对话框：默认 760×520、非模态无遮罩，带 role/aria 并聚焦
   assert.match(title?.textContent ?? '', /定义截面/)
 
   assert.equal(stub(handle.root).style.getPropertyValue('width'), `${DIALOG_DEFAULT_WIDTH}px`)
-  assert.equal(stub(handle.root).style.getPropertyValue('height'), `${DIALOG_DEFAULT_HEIGHT}px`)
+  assert.equal(
+    stub(handle.root).style.getPropertyValue('height'),
+    '',
+    '高度 auto：不写内联 height，由内容撑开（CSS min/max-height 兜底）',
+  )
   assert.equal(byClass(harness.container, 'bio-dialog-backdrop').length, 0, '非模态不该有遮罩')
   // P155：正文为空时焦点落在**窗口本身**，不再落到标题栏的 ✕——
   // 用户按 Enter（以为在提交）会把窗口关掉。填完正文后使用方调 focusInitial()。
@@ -481,7 +491,10 @@ test('对话框：拖动标题栏移动，松手后位置与尺寸写进 layout 
     left: beforeLeft + 60,
     top: beforeTop + 40,
     width: DIALOG_DEFAULT_WIDTH,
-    height: DIALOG_DEFAULT_HEIGHT,
+    // auto 高度：几何里的 height 是占位（夹取/拖动需要正数），
+    // autoHeight 标记保证下次打开继续自适应，而不是钉死这个值。
+    height: DIALOG_MIN_SIZE.height,
+    autoHeight: true,
   }
   assert.deepEqual(harness.layout.state.dialogs['drag'], expected)
   assert.equal(stub(handle.root).style.getPropertyValue('left'), `${expected.left}px`)
@@ -545,6 +558,8 @@ test('对话框：浏览器窗口变小时夹进视口，并更新 layout store'
   harness.doc.dispatch('mousemove', { clientX: 10000, clientY: 10000 })
   harness.doc.dispatch('mouseup')
 
+  // 模拟"内容已渲染"：auto 高度窗口用实测高度参与整窗放回视口的夹取。
+  stub(handle.root).renderedHeight = 280
   harness.viewport.width = 400
   harness.viewport.height = 300
   harness.resize.dispatch()
@@ -552,11 +567,15 @@ test('对话框：浏览器窗口变小时夹进视口，并更新 layout store'
   const geometry = harness.layout.state.dialogs['shrink']
   assert.ok(geometry !== undefined)
   assert.equal(geometry.width, 400, '宽度要缩到视口内')
-  assert.equal(geometry.height, 300, '高度要缩到视口内')
+  // auto 窗口几何里的 height 只是占位（160），真实高度由内容 + CSS
+  // max-height:88vh 决定；但"整窗放回视口"要按**实测**高度算 top。
+  assert.equal(geometry.height, 280, '持久化的是实测高度，不是占位值')
+  assert.equal(geometry.autoHeight, true)
+  assert.equal(stub(handle.root).style.getPropertyValue('height'), '', '仍然不写内联高度')
   // P155：视口变小不是用户意图，窗口要**完整**放回视口（不再只留 40px 标题栏），
   // 否则右侧字段和页脚按钮会被裁掉。
   assert.equal(geometry.left, 0)
-  assert.equal(geometry.top, 0)
+  assert.equal(geometry.top, 20, '300 - 280：整窗（按实测高度）放回视口')
   assert.equal(stub(handle.root).style.getPropertyValue('width'), '400px')
 })
 
@@ -830,17 +849,14 @@ test('对话框 P2b：样式只引用 token，footer 原生按钮与 Button 同�
 
 // ── P155：统一对话框壳（尺寸档位 / 说明 / 错误条 / 处理中 / 焦点 / Enter） ──
 
-test('对话框 P155：size 档位给定宽高与类名，显式 width/height 优先', (t) => {
+test('对话框 P155：size 档位给定宽度与类名，高度默认 auto，显式 width/height 优先', (t) => {
   const harness = createHarness()
   cleanup(t, harness)
 
   const compact = openDialog({ id: 'p155-compact', title: '确认', size: 'compact' })
   assert.equal(stub(compact.root).classList.contains('bio-dialog--compact'), true)
   assert.equal(stub(compact.root).style.getPropertyValue('width'), `${DIALOG_SIZES.compact.width}px`)
-  assert.equal(
-    stub(compact.root).style.getPropertyValue('height'),
-    `${DIALOG_SIZES.compact.height}px`,
-  )
+  assert.equal(stub(compact.root).style.getPropertyValue('height'), '', '档位不再含高度')
   compact.close()
 
   const xwide = openDialog({ id: 'p155-xwide', title: '导入', size: 'xwide' })
@@ -870,9 +886,10 @@ test('对话框 P155：尺寸档位按 compact < standard < wide < xwide 递增�
     const width = DIALOG_SIZES[size].width
     assert.ok(width >= min && width <= max, `${size} 宽 ${width} 应落在 ${min}–${max}`)
   }
-  assert.ok(DIALOG_SIZES.compact.height < DIALOG_SIZES.standard.height)
-  assert.ok(DIALOG_SIZES.standard.height < DIALOG_SIZES.wide.height)
-  assert.ok(DIALOG_SIZES.wide.height < DIALOG_SIZES.xwide.height)
+  // 高度不再分档：四档只有 width，避免"窗口高度不一样大 = 事情不一样重要"。
+  for (const [size] of bands) {
+    assert.deepEqual(Object.keys(DIALOG_SIZES[size]), ['width'])
+  }
 })
 
 test('对话框 P155：结构顺序是 header → 错误条 → 状态条 → body → footer（footer 永远在最下）', (t) => {
@@ -1307,4 +1324,103 @@ test('对话框（A4）：关闭后焦点回到打开它的控件', (t) => {
   assert.notEqual(harness.doc.activeElement, opener, '打开时焦点进对话框')
   handle.close()
   assert.equal(harness.doc.activeElement, opener, '关闭后焦点回到触发控件')
+})
+
+
+/* ── 高度自适应 / 统一内边距（UI 七条原则） ──────────────────── */
+
+test('对话框：高度 auto 包内容——不写内联 height，body 滚动、footer 不随内容滚走', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+  const handle = openDialog({ id: 'auto-height', title: '定义材料' })
+  assert.equal(stub(handle.root).style.getPropertyValue('height'), '', 'auto 不写内联高度')
+  assert.match(DIALOG_STYLES, /\.bio-dialog \{[^}]*height: auto/)
+  assert.match(DIALOG_STYLES, /\.bio-dialog \{[^}]*min-height: 160px/)
+  assert.match(DIALOG_STYLES, /\.bio-dialog \{[^}]*max-height: 88vh/)
+  // 长内容在 body 内滚动；footer 是 body 的兄弟（不参与滚动）。
+  assert.match(DIALOG_STYLES, /\.bio-dialog-body \{[^}]*overflow: auto/)
+  assert.match(DIALOG_STYLES, /\.bio-dialog-footer \{[^}]*flex: 0 0 44px/)
+})
+
+test('对话框：layout store 里记过的固定高度优先于 auto', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+  // 旧版本/用户显式定过的尺寸：没有 autoHeight 标记，打开时应钉住这个高度。
+  harness.layout.setDialogGeometry('remember-fixed', {
+    left: 120,
+    top: 80,
+    width: 640,
+    height: 500,
+  })
+  const handle = openDialog({ id: 'remember-fixed', title: '定义截面' })
+  assert.equal(stub(handle.root).style.getPropertyValue('width'), '640px')
+  assert.equal(stub(handle.root).style.getPropertyValue('height'), '500px')
+  assert.equal(stub(handle.root).style.getPropertyValue('left'), '120px')
+})
+
+test('对话框：记忆里的 autoHeight 不被当成固定高度（继续随内容伸缩）', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+  harness.layout.setDialogGeometry('remember-auto', {
+    left: 100,
+    top: 60,
+    width: 720,
+    height: 420,
+    autoHeight: true,
+  })
+  const handle = openDialog({ id: 'remember-auto', title: '定义截面' })
+  assert.equal(stub(handle.root).style.getPropertyValue('width'), '720px')
+  assert.equal(stub(handle.root).style.getPropertyValue('left'), '100px')
+  assert.equal(
+    stub(handle.root).style.getPropertyValue('height'),
+    '',
+    'autoHeight 记忆只保留位置/宽度，高度继续 auto',
+  )
+})
+
+test('对话框：统一内边距 --bio-dialog-padding 覆盖 header/body/error/status/footer', () => {
+  for (const selector of [
+    'bio-dialog-header',
+    'bio-dialog-body',
+    'bio-dialog-error',
+    'bio-dialog-status',
+    'bio-dialog-footer',
+  ]) {
+    const rule = new RegExp(`\\.${selector} \\{[^}]*var\\(--bio-dialog-padding\\)`)
+    assert.match(DIALOG_STYLES, rule, `${selector} 的水平内边距必须用统一 token`)
+  }
+  // header / footer 上下用 space-2（8px）。
+  assert.match(
+    DIALOG_STYLES,
+    /\.bio-dialog-header \{[^}]*padding: var\(--bio-space-2\) var\(--bio-dialog-padding\)/,
+  )
+  assert.match(
+    DIALOG_STYLES,
+    /\.bio-dialog-footer \{[^}]*padding: var\(--bio-space-2\) var\(--bio-dialog-padding\)/,
+  )
+})
+
+
+test('对话框：tooltip 打开时 Esc 先关 tooltip，不误关对话框', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+  const handle = openDialog({ id: 'esc-tooltip', title: '定义材料' })
+  const field = Field(
+    { label: '弹性模量', help: '按材料规范取值' },
+    { doc: harness.doc as unknown as Document },
+  )
+  stub(handle.body).append(stub(field.element))
+  const button = field.helpButton
+  assert.ok(button !== null && field.helpTooltip !== null)
+
+  stub(button).dispatch('click')
+  assert.equal(field.helpTooltip?.visible, true)
+
+  harness.doc.dispatch('keydown', { key: 'Escape' })
+  assert.equal(field.helpTooltip?.visible, false, '第一次 Esc 只收起 tooltip')
+  assert.deepEqual([...listDialogs()], ['esc-tooltip'], '对话框必须还在')
+
+  harness.doc.dispatch('keydown', { key: 'Escape' })
+  assert.deepEqual([...listDialogs()], [], '第二次 Esc 才关对话框')
+  field.destroy()
 })

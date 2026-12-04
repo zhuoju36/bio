@@ -746,7 +746,7 @@ function createWorkbenchBanner() {
       // 与"客户端插件加载失败"横幅错开：那条在顶部，这条在状态栏上方。
       node.style.cssText =
         'position:fixed;left:50%;bottom:48px;transform:translateX(-50%);z-index:40;' +
-        'padding:8px 14px;border-radius:4px;background:#2e2415;border:1px solid #e0a23c;' +
+        'padding:8px 14px;border-radius:var(--bio-radius-md);background:#2e2415;border:1px solid #e0a23c;' +
         'color:#ffe6b8;font:12px system-ui,sans-serif;max-width:70vw'
       document.body.append(node)
     }
@@ -1048,7 +1048,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
         'gap:8px;height:84px;min-width:0;padding:8px 6px;box-sizing:border-box;' +
         'border:1px solid ' +
         (current ? 'var(--bio-accent)' : 'var(--bio-line)') +
-        ';border-radius:6px;background:' +
+        ';border-radius:var(--bio-radius-md);background:' +
         (current ? 'var(--bio-accent)' : 'var(--bio-control-bg)') +
         ';color:' +
         (current ? 'var(--bio-on-accent)' : 'var(--bio-text-dim)') +
@@ -1641,7 +1641,7 @@ async function assemble() {
     const banner = document.createElement('div')
     banner.style.cssText =
       'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:50;' +
-      'padding:8px 14px;border-radius:4px;background:#3a1d1d;border:1px solid #ff6b6b;' +
+      'padding:8px 14px;border-radius:var(--bio-radius-md);background:#3a1d1d;border:1px solid #ff6b6b;' +
       'color:#ffd7d7;font:12px system-ui,sans-serif;max-width:70vw'
     banner.textContent =
       `${result.failed.length} 个客户端插件加载失败：` +

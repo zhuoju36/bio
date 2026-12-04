@@ -155,6 +155,7 @@ export const COMMAND_DOCK_STYLES = `
   flex-wrap: wrap;
   gap: var(--bio-space-0);
 }
+/* 胶囊例外：命令坞标签是胶囊形，保留 999px。 */
 .bio-cmd-dock-chip {
   padding: 1px 7px;
   border: 1px solid var(--bio-line);
@@ -248,6 +249,7 @@ export const COMMAND_DOCK_STYLES = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 胶囊例外：命令坞徽标是胶囊形，保留 999px。 */
 .bio-cmd-dock-badge {
   flex: none;
   padding: 0 6px;

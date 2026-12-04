@@ -29,6 +29,18 @@ import { createDialogKit } from './load-editor-dialog.js'
 /** 对话框稳定 id。 */
 export const GROUP_BATCH_DIALOG_ID = 'struct.group.batch-assign'
 
+/**
+ * 行内表单的标签列 / 控件宽（CSS px）。
+ *
+ * 「编组」「属性」「目标值」都是 2–3 字短标签，按 96px 一列对齐；下拉按
+ * 内容给宽——编组选项带成员数（`名称（N 根）`），取比材料更宽的包络。
+ * 释放勾选行用 FormRow 的标签列，与上面三行控件左边缘对齐。
+ */
+const GROUP_BATCH_LABEL_WIDTH = 96
+const GROUP_BATCH_GROUP_WIDTH = 280
+const GROUP_BATCH_FIELD_WIDTH = 200
+const GROUP_BATCH_VALUE_WIDTH = 260
+
 /** 可选属性（顺序即下拉顺序）。 */
 export const GROUP_BATCH_FIELD_OPTIONS = Object.freeze([
   { value: 'sectionId', labelKey: 'workbench.group.batch.field.section' },
@@ -92,6 +104,22 @@ function messageOf(error) {
 }
 
 /**
+ * 焦点放到正文第一个输入 / 下拉，而不是 FormRow 标签后的「?」按钮。
+ *
+ * 同 assign-dialogs：平台 `focusInitial()` 选中的是 DOM 里第一个可聚焦元素，
+ * help 按钮排在控件前面；落在「?」上时 Esc 会被 tooltip 吃掉，对话框不关，
+ * 还会误触全局"清空选择"。
+ */
+function focusFirstControl(root) {
+  // 单测的 DOM 替身只有 append/remove 等最小面，不实现 querySelector；
+  // 这里静默跳过——真实浏览器一定有，测试不需要焦点。
+  if (root === null || root === undefined || typeof root.querySelector !== 'function') return
+  const control = root.querySelector('input:not([type="hidden"]), select, textarea')
+  if (control === null || typeof control.focus !== 'function') return
+  control.focus({ preventScroll: true })
+}
+
+/**
  * 打开「按组赋值…」对话框。
  *
  * @param {object} api 客户端插件 facade（必须有 `openDialog`）
@@ -137,8 +165,9 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
     handle = openWorkbenchDialog(api, {
       id: GROUP_BATCH_DIALOG_ID,
       title: t('workbench.group.batch-title'),
+      // 高度交给对话框的 auto 档位：正文没有依赖定高的图表 / 滚动区，
+      // 释放模式会额外长出两行勾选，写死 480 只会在短表单下留大片空白。
       size: 'standard',
-      height: 480,
       onClose: () => {
         if (settled) return
         settled = true
@@ -160,7 +189,9 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
   handle.setOnSubmit?.(() => {
     void submit()
   })
-  root.append(kit.element('p', 'group-dialog-lead', t('workbench.group.batch-lead')))
+  // 「选组 → 属性 → 值 → 一步撤销」是对话框级说明，保留在正文首行：它是两行
+  // 文案，放标题下的 description 会被单行省略号截断（520px 档实测）。
+  root.append(kit.note('group-dialog-lead', t('workbench.group.batch-lead')))
 
   const status = kit.element('p', 'group-dialog-status')
   status.hidden = true
@@ -182,14 +213,21 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
   const groupSelect = kit.select({
     className: 'group-batch-group',
     options: groupOptions,
+    width: GROUP_BATCH_GROUP_WIDTH,
     value:
       preferred !== undefined && groupOptions.some((option) => option.value === String(preferred))
         ? String(preferred)
         : groupOptions[0]?.value,
   })
-  root.append(
-    kit.field({ label: t('workbench.group.batch.group'), control: groupSelect, row: true }).element,
-  )
+  const groupField = kit.field({
+    label: t('workbench.group.batch.group'),
+    control: groupSelect,
+    row: true,
+    labelWidth: GROUP_BATCH_LABEL_WIDTH,
+  })
+  root.append(groupField.element)
+  // 成员数随下拉变化，是**状态回显**而非字段说明：留在正文一行 note。
+  // 塞进 FormRow 的 hint 会被 96px 标签列压成 4 行小字（实测），反而更难读。
   const groupHint = kit.note('group-batch-hint', '')
   root.append(groupHint)
   const refreshGroupHint = () => {
@@ -210,9 +248,15 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
       label: t(option.labelKey),
     })),
     value: 'sectionId',
+    width: GROUP_BATCH_FIELD_WIDTH,
   })
   root.append(
-    kit.field({ label: t('workbench.group.batch.field'), control: fieldSelect, row: true }).element,
+    kit.field({
+      label: t('workbench.group.batch.field'),
+      control: fieldSelect,
+      row: true,
+      labelWidth: GROUP_BATCH_LABEL_WIDTH,
+    }).element,
   )
 
   /* ── 目标值（随属性重建） ───────────────────────────────────── */
@@ -248,24 +292,37 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
   const releaseRows = () => {
     const rows = {}
     for (const end of ['i', 'j']) {
-      const row = kit.element('div', `group-batch-releases-${end}`)
-      row.append(kit.element('span', 'case-stage-field-label', t(`workbench.group.batch.end.${end}`)))
       const inputs = []
+      const boxes = []
       for (const dof of GROUP_BATCH_RELEASE_DOFS) {
         const box = kit.checkbox({
           label: dof,
           className: `group-batch-release-${end}-${dof}`,
         })
         inputs.push({ dof, box })
-        row.append(box.element)
+        boxes.push(box.element)
       }
+      // 勾选组走 Toolbar（横向 flex + gap）；行本身仍是 FormRow，标签列与
+      // 上面「编组 / 属性 / 目标值」对齐。释放语义是解释，收进「?」。
+      const group = kit.toolbar({
+        className: `group-batch-releases-${end}`,
+        children: boxes,
+      })
+      valueHost.append(
+        kit.field({
+          label: t(`workbench.group.batch.end.${end}`),
+          control: { element: group.element },
+          row: true,
+          labelWidth: GROUP_BATCH_LABEL_WIDTH,
+          help: t('workbench.group.batch.releases-hint'),
+        }).element,
+      )
       rows[end] = inputs.map((entry) => ({
         dof: entry.dof,
         get checked() {
           return entry.box.checked === true
         },
       }))
-      valueHost.append(row)
     }
     return {
       get(end) {
@@ -285,12 +342,14 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
         className: 'group-batch-section',
         options: sectionOptions,
         value: sectionOptions[0]?.value,
+        width: GROUP_BATCH_VALUE_WIDTH,
       })
       valueHost.append(
         kit.field({
           label: t('workbench.group.batch.value'),
           control: controls.section,
           row: true,
+          labelWidth: GROUP_BATCH_LABEL_WIDTH,
         }).element,
       )
       if (sectionOptions.length === 0) {
@@ -303,12 +362,14 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
         className: 'group-batch-material',
         options: materialOptions,
         value: materialOptions[0]?.value,
+        width: GROUP_BATCH_VALUE_WIDTH,
       })
       valueHost.append(
         kit.field({
           label: t('workbench.group.batch.value'),
           control: controls.material,
           row: true,
+          labelWidth: GROUP_BATCH_LABEL_WIDTH,
         }).element,
       )
       if (materialOptions.length === 0) {
@@ -324,18 +385,19 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
           label: t(`workbench.group.batch.behavior.${behavior}`),
         })),
         value: 'shell',
+        width: GROUP_BATCH_VALUE_WIDTH,
       })
       valueHost.append(
         kit.field({
           label: t('workbench.group.batch.value'),
           control: controls.behavior,
           row: true,
+          labelWidth: GROUP_BATCH_LABEL_WIDTH,
         }).element,
       )
       return
     }
     releases = releaseRows()
-    valueHost.append(kit.note('group-batch-releases-hint', t('workbench.group.batch.releases-hint')))
   }
 
   fieldSelect.native.addEventListener('change', () => {
@@ -347,8 +409,7 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
     refreshGroupHint()
   })
   renderValue()
-
-  /* ── footer ─────────────────────────────────────────────────── */
+  focusFirstControl(root)
   const cancel = kit.button({
     label: t('dialog.cancel'),
     className: 'group-batch-cancel',

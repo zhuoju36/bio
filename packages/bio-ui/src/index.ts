@@ -303,7 +303,6 @@ export { renderConfigForm } from './config-form.ts'
 export type { ConfigFormHandle, ConfigFormOptions } from './config-form.ts'
 export type { SettingsSectionContext, SettingsUi } from './types.ts'
 export {
-  DIALOG_DEFAULT_HEIGHT,
   DIALOG_DEFAULT_WIDTH,
   DIALOG_MIN_VISIBLE,
   DIALOG_STYLES,

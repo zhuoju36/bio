@@ -30,6 +30,16 @@ export interface DialogGeometry {
   readonly top: number
   readonly width: number
   readonly height: number
+  /**
+   * 高度是否"由内容决定"。
+   *
+   * 对话框高度改成 auto 后，拖动/关闭时仍要把几何写进同一个 layout key；
+   * 如果只存一个 height，下次打开会把"上次渲染偶然得到的高度"当成用户
+   * 手动拖出的固定高度，窗口再也不会随内容伸缩。这个标记让下次打开继续
+   * 走 auto；只有**用户显式给过高度**（或旧版本遗留的固定尺寸）才在打开时
+   * 钉住 height。
+   */
+  readonly autoHeight?: boolean
 }
 
 /**
@@ -287,6 +297,7 @@ function readDialogGeometry(value: unknown): DialogGeometry | null {
     top: Math.round(top),
     width: Math.max(DIALOG_MIN_SIZE.width, Math.round(width)),
     height: Math.max(DIALOG_MIN_SIZE.height, Math.round(height)),
+    ...(record['autoHeight'] === true ? { autoHeight: true } : {}),
   }
 }
 
@@ -636,7 +647,8 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
         previous.left === normalized.left &&
         previous.top === normalized.top &&
         previous.width === normalized.width &&
-        previous.height === normalized.height
+        previous.height === normalized.height &&
+        (previous.autoHeight === true) === (normalized.autoHeight === true)
       ) {
         return
       }

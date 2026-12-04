@@ -701,7 +701,7 @@ test('toV6View：joints[].support 展开成 supports[]（反查构件端点）�
   assert.ok(view.nextId > maxSupportId, '视图 nextId 必须抬到新支座号之上')
 })
 
-test('toV6View：有 support 但反查不到构件端点 → error view-support-anchor-missing（不造假锚点）', () => {
+test('toV6View：有 support 但反查不到构件端点 → warning view-support-anchor-missing（不造假锚点）', () => {
   const base = migratedDoc()
   const doc: ProjectDocumentV7 = {
     ...base,
@@ -711,8 +711,10 @@ test('toV6View：有 support 但反查不到构件端点 → error view-support-
   const issues: DocumentIssue[] = []
   const view = toV6View(doc, { onIssue: (issue) => issues.push(issue) })
   const issue = issues.find((candidate) => candidate.code === 'view-support-anchor-missing')
-  assert.ok(issue, '反查不到端点必须报 error')
-  assert.equal(issue.severity, 'error')
+  assert.ok(issue, '反查不到端点必须报问题（不静默丢）')
+  // v7 允许支座挂在暂时不属于任何构件的结点上（删构件后必然出现）。
+  // 这只是 v6 视图表达不了 → warning；v7 派生会跳过并给警告，接回构件后自动生效。
+  assert.equal(issue.severity, 'warning')
   assert.equal(issue.subject, 15)
   assert.equal(
     view.supports.some((support) => support.target.member === 15),

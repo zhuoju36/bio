@@ -156,7 +156,7 @@ export const PRIMITIVES_STYLES = `
   }
 }
 
-/* ── Field（纵向：label 置顶，hint/error 在下） ────────────── */
+/* ── Field（纵向 / 行内两种布局） ─────────────────────────────── */
 
 .bio-ui-field {
   display: flex;
@@ -189,6 +189,96 @@ export const PRIMITIVES_STYLES = `
   flex-direction: column;
   gap: var(--bio-space-1);
   min-width: 0;
+  /* 显式宽度只钉控件槽：纵向布局未设置时 width:auto 仍会被 flex 拉伸，
+     即"缺省撑满所在列"，不改变现有页面；行内布局由下面的规则按内容宽。 */
+  width: var(--bio-field-width, auto);
+}
+
+/*
+ * 行内布局：标签 | 控件 | 单位后缀 同一行、垂直居中。
+ *
+ * 为什么用 flex-wrap 而不是新增 row 包装层：业务侧已有
+ * .bio-form-field > .bio-ui-field-control 的直接子元素选择器；插一层 wrapper
+ * 会让这些既有样式静默失效。hint/error 用 flex-basis:100% 换到下一行，
+ * 既保住了"同一行"的视觉，也保住了"说明在字段下方"的语义。
+ */
+.bio-ui-field--inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--bio-space-3);
+  row-gap: var(--bio-space-1);
+}
+
+.bio-ui-field--inline .bio-ui-field-label {
+  flex: 0 0 var(--bio-field-label-width, auto);
+  width: var(--bio-field-label-width, auto);
+  min-width: 0;
+}
+
+.bio-ui-field--inline .bio-ui-field-control {
+  flex: 0 0 var(--bio-field-width, auto);
+  width: var(--bio-field-width, auto);
+}
+
+/* hint/error 必须整行在字段下方：行内布局也不把校验文案挤进参数行。 */
+.bio-ui-field--inline .bio-ui-field-hint,
+.bio-ui-field--inline .bio-ui-field-error {
+  flex: 1 0 100%;
+}
+
+/* help 为空时按钮靠 hidden 收起：UA 的 [hidden] 会因下面的 flex 规则被覆盖，
+   所以显式给一条（与对话框 hidden 元素同一教训）。 */
+.bio-ui-field-help[hidden],
+.bio-ui-form-row-help[hidden] {
+  display: none;
+}
+
+/*
+ * 字段说明「?」按钮。
+ *
+ * 视觉只有 16×16（不能比一行参数更高，否则行距被它顶开），但用 ::after
+ * 把**指针命中区域**扩到 24×24，满足 §10 的指针目标下限；键盘聚焦时
+ * 2px focus ring 与其它控件一致。方形小按钮（1px 圆角）比圆形更贴工程
+ * 界面的矩形语言，也避免把"圆形"用在与状态/开关无关的地方。
+ */
+.bio-ui-field-help,
+.bio-ui-form-row-help {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  line-height: 1;
+  cursor: help;
+}
+
+.bio-ui-field-help::after,
+.bio-ui-form-row-help::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.bio-ui-field-help:hover,
+.bio-ui-form-row-help:hover {
+  border-color: var(--bio-accent);
+  color: var(--bio-accent);
+}
+
+.bio-ui-field-help:focus-visible,
+.bio-ui-form-row-help:focus-visible {
+  outline: none;
+  border-color: var(--bio-accent);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
+  color: var(--bio-accent);
 }
 
 .bio-ui-field-hint {
@@ -691,6 +781,14 @@ export const PRIMITIVES_STYLES = `
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  width: var(--bio-form-label-width, auto);
+}
+
+/* 固定标签列：flex-basis 与 width 都钉住，行与行之间控件左边缘对齐。
+   未设置 labelWidth 时不加这个类，保持现有设置页"标签吃剩余宽度"的行为。 */
+.bio-ui-form-row--fixed-label .bio-ui-form-row-text {
+  flex: 0 0 var(--bio-form-label-width, auto);
+  width: var(--bio-form-label-width, auto);
 }
 
 .bio-ui-form-row-label {
@@ -716,6 +814,9 @@ export const PRIMITIVES_STYLES = `
   justify-content: flex-end;
   gap: var(--bio-space-2);
   min-width: 0;
+  /* 控件列宽：缺省 auto（由控件自身撑开）；给 width 时整列固定，
+     列内的 TextInput/Select 仍按自身 100% 填满这一列。 */
+  width: var(--bio-form-width, auto);
 }
 
 /* ── Toolbar / Spacer ───────────────────────────────────── */
@@ -767,6 +868,13 @@ export const PRIMITIVES_STYLES = `
   font: inherit;
   font-size: var(--bio-font-sm);
   font-variant-numeric: tabular-nums;
+}
+
+/* 显式宽度只作用于输入框：单位/步进是附属信息，不跟着"5 位数字 ≈ 56px"
+   一起缩放，否则同一个数值在不同单位下宽度不一致。 */
+.bio-ui-number--fixed .bio-ui-number-control {
+  flex: 0 0 var(--bio-number-width, auto);
+  width: var(--bio-number-width, auto);
 }
 
 .bio-ui-number-control::placeholder {

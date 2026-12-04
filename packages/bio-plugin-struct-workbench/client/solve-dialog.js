@@ -198,6 +198,7 @@ export const SOLVE_STYLES = `
 }
 
 /* 状态 chip 的旧宿主兜底（有 api.ui 时用原语 StatusChip）。 */
+/* 胶囊例外：状态 chip 是胶囊形，保留 999px。 */
 .bio-solve-chip {
   display: inline-flex;
   align-items: center;
