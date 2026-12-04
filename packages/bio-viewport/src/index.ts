@@ -13,6 +13,8 @@
  *    （`grid.ts`）、剖切/裁剪（`section.ts`）、变换手柄（`gizmo.ts`）；
  *  - Phase 4 色条布局/刻度/渐变（`legend.ts`）、色条 DOM 渲染
  *    （`colorbar.ts`）、HUD/toast/右键菜单浮层宿主（`overlay.ts`）；
+ *  - 对象捕捉（osnap）通用内核（`snap.ts`）：候选契约、屏幕最近命中、
+ *    类型开关/半径、网格吸附与中文类型名；
  *  - 契约错误类（重复 provider id、已销毁、非法交互模式）。
  *
  * 边界：本包是内核，不 import `bio-ui`、任何 `bio-plugin-*` 或领域模型；
@@ -365,6 +367,37 @@ export {
   createToastSlot,
   normalizeTone,
 } from './overlay.ts'
+
+/* ── 对象捕捉（osnap）通用内核 ─────────────────────────────────────────── */
+
+export type {
+  SnapCandidate,
+  SnapCandidateSource,
+  SnapHit,
+  SnapKind,
+  SnapPoint,
+  SnapPointer,
+  SnapProject,
+  SnapScreenPoint,
+  SnapSettings,
+  SnapViewportSize,
+} from './snap.ts'
+
+export {
+  SNAP_DISTANCE_BAND_PX,
+  SNAP_KINDS,
+  SNAP_KIND_LABELS,
+  SNAP_KIND_PRIORITY,
+  SNAP_RADIUS_DEFAULT,
+  SNAP_RADIUS_MAX,
+  SNAP_RADIUS_MIN,
+  createSnapSettings,
+  isSnapKind,
+  pickSnapCandidate,
+  snapKindLabel,
+  snapPointToGrid,
+  snapRadius,
+} from './snap.ts'
 
 /** 包版本锚点；`src/boundary.test.ts` 钉住它与 `package.json` 一致。 */
 export const BIO_VIEWPORT_VERSION = '0.1.1'
