@@ -13,6 +13,7 @@ import {
   documentV7FromV6Shape,
   caseResultOf,
   firstOutcomeOfKind,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
@@ -216,7 +217,7 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
   const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
 
   try {
-    ctx.structAnalysis.open(portalFrameDocument())
+    ctx.structAnalysis.open(documentV7FromV6Shape(portalFrameDocument()).document)
 
     const report = ctx.structAnalysis.check()
     assert.equal(report.ok, true, `打开文档不应有 error：${JSON.stringify(report.issues)}`)
@@ -424,13 +425,13 @@ test('真机：P-Δ 端到端（文档 → 派生 → 求解），放大系数�
 
   try {
     // 先跑同一几何的线性解，作为放大系数的基准。
-    ctx.structAnalysis.open(pDeltaColumnDocument('linear', 0.5))
+    ctx.structAnalysis.open(documentV7FromV6Shape(pDeltaColumnDocument('linear', 0.5)).document)
     const linear = await ctx.structAnalysis.run()
     const uLinear = Math.abs(
       caseResultOf(linear.result, '柱顶荷载')?.displacements?.[6] ?? Number.NaN,
     )
 
-    ctx.structAnalysis.open(pDeltaColumnDocument('p-delta', 0.5))
+    ctx.structAnalysis.open(documentV7FromV6Shape(pDeltaColumnDocument('p-delta', 0.5)).document)
     const run = await ctx.structAnalysis.run()
     const pd = firstOutcomeOfKind(run.result, 'p-delta')?.pDelta
     assert.ok(pd !== undefined, 'P-Δ 结果必须带 pDelta 诊断')

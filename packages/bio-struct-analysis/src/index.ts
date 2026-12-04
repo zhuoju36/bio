@@ -43,18 +43,8 @@ export * from './element-forces.ts'
 export * from './stress.ts'
 export * from './solvers.ts'
 export * from './document.ts'
-export {
-  documentV7FromV6Shape,
-  migrateLegacyResponseSpectra,
-  migrateProjectDocument,
-  migrateV6ToV7,
-} from './migrate-document.ts'
-export type {
-  ReadableFormatVersion,
-  MigratedDocument,
-  V6ToV7MigrationReport,
-  MigratedV7Document,
-} from './migrate-document.ts'
+export { documentV7FromV6Shape } from './migrate-document.ts'
+export type { V6ShapeToV7Report, V6ShapeToV7Result } from './migrate-document.ts'
 export * from './case-graph.ts'
 export * from './section-shapes.ts'
 export * from './specialization.ts'

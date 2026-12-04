@@ -10,15 +10,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
-import type {
-  ProjectDocument,
-  ProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -42,11 +35,7 @@ const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
  * 迁移后 joint：1 = (0,0,0)、2 = (6,0,0)、3 = (6,0,3)；构件 1 用 [1,2]、
  * 构件 2 用 [2,3]。共享结点 2 正好用来验证 join / split 与"删除有引用结点"。
  */
-function sharedJointDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(sharedJointDocumentV6()).document
-}
-
-function sharedJointDocumentV6(): ProjectDocument {
+function sharedJointDocument(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -94,7 +83,7 @@ function sharedJointDocumentV6(): ProjectDocument {
 }
 
 function createHarness(): { readonly service: StructEditService; readonly store: StructModelStore } {
-  const store = StructModelStore.from(sharedJointDocument())
+  const store = openStore(sharedJointDocument())
   const service: StructEditService = {
     document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
@@ -103,6 +92,12 @@ function createHarness(): { readonly service: StructEditService; readonly store:
     },
   }
   return { service, store }
+}
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
 }
 
 test('POST joints：批量建点返回 id；1 µm 内复用、snap:false 强制新建', () => {

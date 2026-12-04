@@ -742,8 +742,8 @@ test('旧版本文档：v3 被显式拒绝，错误文案说明迁移入口与�
   const report = validateProjectDocument(v3, REGISTRIES)
   assertHasError(report, 'format-version-unsupported', 'v3 文档')
   const message = report.issues.find((issue) => issue.code === 'format-version-unsupported')?.message ?? ''
-  assert.match(message, /migrateProjectDocument/)
-  assert.match(message, /v4 \| v5/)
+  assert.match(message, /不再支持读取/)
+  assert.match(message, /v4 \/ v5 \/ v6/)
 })
 
 /* ── 分析级：续算链 / 阶段拆除尚未实现（ADR §5） ─────────────────── */

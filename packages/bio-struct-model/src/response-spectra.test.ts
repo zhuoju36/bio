@@ -17,7 +17,7 @@ import type {
   ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
-import { deriveAnalysisModel, deriveAnalysisModelV7 } from './derive.ts'
+import { deriveAnalysisModelV7 } from './derive.ts'
 import { StructModelStore } from './store.ts'
 
 /**
@@ -179,46 +179,9 @@ test('派生：spectrumId 解析成内联点列；换谱点列改变 inputHash�
   assert.notEqual(hashAnalysisModel(second.model), firstHash)
 
   // 缺失谱：打开就被文档校验拒绝（不是等求解才失败）。
-  const dangling = { ...baseDocumentV6(), loadCases: [MODAL, spectrumCase(999)] }
-  assert.throws(() => StructModelStore.from(dangling), /case-spectrum-not-found/)
-})
-
-test('打开：legacy 内联谱被迁移成命名谱，派生结果与迁移前一致', () => {
-  const direct: ProjectDocument = {
+  const dangling = documentV7FromV6Shape({
     ...baseDocumentV6(),
-    loadCases: [
-    MODAL,
-    {
-      name: '旧反应谱',
-      type: 'response-spectrum',
-      spec: {
-        type: 'response-spectrum',
-        modalCase: '模态',
-        combination: 'srss',
-        damping: 0.05,
-        spectrum: {
-          kind: 'inline',
-          valueKind: 'acceleration',
-          points: [
-            { period: 0.1, value: 2 },
-            { period: 1, value: 0.5 },
-          ],
-        },
-      },
-    },
-    ],
-  }
-  const directHash = hashAnalysisModel(deriveAnalysisModel(direct).model)
-
-  const opened = StructModelStore.open(direct)
-  assert.ok(opened.issues.some((issue) => issue.code === 'document-migrated'))
-  const migrated = opened.store.documentV7()
-  assert.equal(migrated.responseSpectra?.length, 1)
-  const migratedCase = migrated.loadCases[1]
-  if (migratedCase?.type !== 'response-spectrum') {
-    throw new Error('迁移后的工况类型变了；用例夹具应保持 response-spectrum')
-  }
-  assert.equal(migratedCase.spec.spectrum, undefined)
-  assert.equal(migratedCase.spec.spectrumId, migrated.responseSpectra?.[0]?.id)
-  assert.equal(hashAnalysisModel(opened.store.derive().model), directHash)
+    loadCases: [MODAL, spectrumCase(999)],
+  }).document
+  assert.throws(() => StructModelStore.from(dangling), /case-spectrum-not-found/)
 })

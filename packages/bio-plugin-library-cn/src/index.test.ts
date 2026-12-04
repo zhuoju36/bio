@@ -39,13 +39,8 @@ import {
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-/** v7 夹具：override 仍按 v6 写法给，进产品前由构造核心落成 v7。 */
 function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(blankDocumentV6(overrides)).document
-}
-
-function blankDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '内置库导入测试',
@@ -73,7 +68,7 @@ function blankDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocum
       },
     },
     ...overrides,
-  }
+  }).document
 }
 
 /** 取材料条目；测试夹具用，找不到直接失败而不是继续跑一个空断言。 */

@@ -185,7 +185,7 @@ export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/fem-wt/<task>/target
 |---|---|
 | [ADR-0017](docs/adr/0017-struct-core-and-specializations.md) | 三层数据（文档/分析/结果）、通用分组 + 特化插件、截面引用化、符号约定固定 |
 | [ADR-0018](docs/adr/0018-norm-checks-as-plugins.md) | 规范验算独立成插件、指标 id 依赖、`skipped` 三态 |
-| [ADR-0056](docs/adr/0056-struct-document-v7-joints-first.md) | **文档模型 v7**：joint 一等实体、joints-first 硬切、删除 v6 编辑视图、只在打开时迁移 |
+| [ADR-0056](docs/adr/0056-struct-document-v7-joints-first.md) | **文档模型 v7**：joint 一等实体、joints-first 硬切、删除 v6 编辑视图、**不再支持 v4–v6 读取** |
 | [struct-data-inventory.md](docs/struct-data-inventory.md) | 九类数据的字段级清单与现状 |
 | [ADR-0016](docs/adr/0016-llm-as-caller.md) | 工具契约、影响面与确认闸门 |
 
@@ -194,9 +194,9 @@ export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/fem-wt/<task>/target
 - **文档模型是 v7（joints-first）**：`joints[]` 是唯一几何来源，构件只存 `joints`
   （joint id）与属性；支座锚 `joint`，编组节点成员存 `jointIds`，Link 并入
   `members[kind:'link']`。`snapshot()` / `toV6View` / `toV7PreservingJoints` 等 v6
-  编辑出口已删除，`documentV7()` 是唯一文档出口。旧 v4/v5/v6 文档**只在打开时**
-  迁移一次，新文档只写 v7；不保留 v6 兼容层（ADR-0056；demo 磁盘保存的
-  legacy-view 遗留见该 ADR D3）；
+  编辑出口已删除，`documentV7()` 是唯一文档出口。打开路径**只接受 v7**：旧
+  v4/v5/v6 文件显式报 `format-version-unsupported`，不再自动迁移（ADR-0056）；
+  `documentV7FromV6Shape` 只服务最小模型构造与测试夹具；
 - 文档层一律 **SI**（N、m、Pa）；只有 UI 层做工程单位换算；
 - 实体 id 用**数字**（文档内唯一、删除不复用、`nextId` 持久化），文档用 `Guid`；
 - 跨专业引用用 `{ docGuid, memberId }` 复合键，**不给每个构件发 Guid**；

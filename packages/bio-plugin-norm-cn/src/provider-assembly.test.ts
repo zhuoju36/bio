@@ -4,18 +4,8 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import {
-  CheckRegistry,
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
-import type {
-  MaterialDef,
-  ProjectDocument,
-  FrameSectionDef,
-  ProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import { CheckRegistry, CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import type { MaterialDef, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 import type {
   FillPlasticHingesOptions,
@@ -79,11 +69,7 @@ const SECTION: FrameSectionDef = {
 /** 材料名故意写成一个"看起来像牌号"的字符串：装配测试顺带钉住"不解析名字"。 */
 const STEEL: MaterialDef = { id: 2, name: 'Q355B', kind: 'steel', E: 2.06e11, nu: 0.3 }
 
-function document(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(documentV6()).document
-}
-
-function documentV6(): ProjectDocument {
+function document(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -126,7 +112,7 @@ test('只装 workbench：提案为空 + 说明缺 provider；回填显式失败'
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
   try {
-    ctx.structAnalysis.open(document())
+    ctx.structAnalysis.open(documentV7FromV6Shape(document()).document)
     assert.deepEqual(capacityProviders(ctx.structAnalysis), [])
 
     const proposals = capacityProposals(ctx.structAnalysis)
@@ -148,7 +134,7 @@ test('装 norm-cn：provider 登记进活表；回填写入一次编辑；注销
   const workbench = await ctx.plugin(structWorkbenchPlugin)
   const norm = await ctx.plugin(NormCnPlugin)
   try {
-    ctx.structAnalysis.open(document())
+    ctx.structAnalysis.open(documentV7FromV6Shape(document()).document)
     assert.deepEqual(
       capacityProviders(ctx.structAnalysis).map((provider) => provider.id),
       [PLASTIC_HINGE_CAPACITY_PROVIDER_ID],

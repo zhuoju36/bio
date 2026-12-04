@@ -7,12 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  caseResultOf,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
@@ -20,7 +15,6 @@ import type {
   ProjectDocument,
   FrameSectionDef,
   Support,
-  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
@@ -113,11 +107,7 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
   return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
 }
 
-function cantileverDocument(load: number): ProjectDocumentV7 {
-  return documentV7FromV6Shape(cantileverDocumentV6(load)).document
-}
-
-function cantileverDocumentV6(load: number): ProjectDocument {
+function cantileverDocument(load: number): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -217,7 +207,7 @@ test(
     try {
       /* ── 1. 线性：规范抗弯判据超限 ─────────────────────────── */
 
-      ctx.structAnalysis.open(document)
+      ctx.structAnalysis.open(documentV7FromV6Shape(document).document)
       const linearCheck = ctx.structAnalysis.check()
       assert.equal(linearCheck.ok, true, `文档不应有 error：${JSON.stringify(linearCheck.issues)}`)
 
@@ -249,7 +239,7 @@ test(
 
       /* ── 2. 填塑性铰 + 非线性静力 ─────────────────────────── */
 
-      const nonlinearDocument: ProjectDocumentV7 = {
+      const nonlinearDocument: ProjectDocument = {
         ...document,
         // v4：非线性是工况属性（塑性铰端到端需要 nonlinear-static 工况）。
         loadCases: document.loadCases.map((loadCase) => ({
@@ -279,7 +269,7 @@ test(
         ),
       }
 
-      ctx.structAnalysis.open(nonlinearDocument)
+      ctx.structAnalysis.open(documentV7FromV6Shape(nonlinearDocument).document)
       const nonlinearCheck = ctx.structAnalysis.check()
       assert.equal(nonlinearCheck.ok, true, `非线性文档不应有 error：${JSON.stringify(nonlinearCheck.issues)}`)
 

@@ -6,17 +6,16 @@ import {
   CheckRegistry,
   CONVENTIONS,
   FORMAT_VERSION,
-  documentV7FromV6Shape,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   MaterialDef,
-  ProjectDocument,
-  FrameSectionDef,
   ProjectDocumentV7,
+  FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -56,11 +55,7 @@ const STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E: 2.06e11
 const CAPACITY = { myI: 5.1998625e5, mzI: 2.4202125e5, myJ: 5.1998625e5, mzJ: 2.4202125e5 } as const
 
 function document(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(documentV6()).document
-}
-
-function documentV6(): ProjectDocument {
-  return {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '容量提案编排测试',
@@ -87,7 +82,7 @@ function documentV6(): ProjectDocument {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }
+  }).document
 }
 
 function proposal(

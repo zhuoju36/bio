@@ -34,7 +34,6 @@
 
 import type {
   DocumentIssue,
-  ProjectDocument,
   ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { validateDocumentForOpen, validateProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
@@ -83,13 +82,6 @@ export interface OpenSuccess {
   readonly issues: readonly DocumentIssue[]
   /** 展示口径的问题清单（workbench 注入的特化注册表）。 */
   readonly documentIssues: readonly DocumentIssue[]
-  /**
-   * 出现即"这份文档由 v1 自动升级而来"（与 `/api/solve` 响应的同名字段同口径）。
-   *
-   * 文件页的「打开」要提示用户"已升级"，所以打开逻辑把版本门的结论带出来；
-   * 静默升级等于让用户以为自己打开的还是原文件（ADR-0020 §五）。
-   */
-  readonly migratedFrom?: 4 | 5
 }
 
 /** 打开失败：请求不可解释、文件层 error、或 strict 下存在内容层 error。 */
@@ -166,12 +158,25 @@ function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return validateProjectDocumentV7(raw as unknown as ProjectDocumentV7).issues
   }
+  // 版本门本身也要进 issues：v4 / v5 / v6 不再是"内容有问题的文档"，而是
+  // 打开路径根本不接受的格式；只跑内容校验会把它们报成一堆字段级 warning。
+  try {
+    normalizeOpenDocument(raw)
+  } catch (error) {
+    return [
+      {
+        code: 'format-version-unsupported',
+        severity: 'error',
+        message: messageOf(error),
+      },
+    ]
+  }
   // 断言说明：入参来自请求体，运行时形状不可信；两个校验器的契约正是
   // "接受畸形输入、报问题而不抛异常"，所以这里不需要先证明它是哪个版本——
   // 断言只用于过类型检查，不改变运行时的守卫行为。
   // 打开边界要同时看 v7 契约与仍只有 v6 实现的内容层规则（材料 E、荷载 /
   // 工况 / 组合等）；只跑 v7 校验器会让这些 error 在 issues 里消失。
-  return validateDocumentForOpen(raw as unknown as ProjectDocument | ProjectDocumentV7)
+  return validateDocumentForOpen(raw as unknown as ProjectDocumentV7)
 }
 
 /**
@@ -209,19 +214,11 @@ export function openRequest(
     }
   }
 
-  // 版本门：**v7 是当前格式**，原样打开；v4 / v5 / v6 走一次数据迁移
-  // （`normalizeOpenDocument` → `migrateV6ToV7`），其它版本显式拒绝。
-  // 迁移是数据转换，不是 v6 兼容层：打开后工作台内部只有 v7。
+  // 版本门：**只接受 v7**（ADR-0056）；v4 / v5 / v6 文件已不再支持读取，
+  // `normalizeOpenDocument` 会给出可操作的 `format-version-unsupported`。
   let loaded: ProjectDocumentV7
-  let migratedFrom: 4 | 5 | undefined
-  let migrationIssues: readonly DocumentIssue[] = []
   try {
-    const gate = normalizeOpenDocument(request.document)
-    loaded = gate.document
-    migratedFrom = gate.migratedFrom
-    // 迁移汇总（哪些构件被改名 / 补释放 / 模型级细分设置被删）：随打开响应带出，
-    // 让调用方（问题面板 / 验收脚本）能看到"这份文档已经不是磁盘上那份 v4 了"。
-    migrationIssues = serializeDocumentIssues(gate.issues)
+    loaded = normalizeOpenDocument(request.document)
   } catch (error) {
     return {
       ok: false,
@@ -240,14 +237,14 @@ export function openRequest(
     return {
       ok: false,
       error: messageOf(error),
-      issues: [...migrationIssues, ...serializeDocumentIssues(collectDecisionIssues(loaded))],
+      issues: serializeDocumentIssues(collectDecisionIssues(loaded)),
     }
   }
 
   // 打开已经成功：把实际交给工作台的文档交给旁路观察者（归属/撤销点记账）。
   // 记账口径与工作台一致是 **v7**：读 `document()`（服务面返回 v7 深副本），
-  // 而不是把刚 POST 进来的原文递出去——原文可能还是 v6，混合形状会让撤销/重做
-  // 按不同版本恢复。记账失败不能反过来否定一次成功的打开——文档已经在工作台里了。
+  // 而不是把刚 POST 进来的原文递出去。记账失败不能反过来否定一次成功的打开——
+  // 文档已经在工作台里了。
   if (observer.opened !== undefined) {
     try {
       observer.opened(service.document())
@@ -270,8 +267,7 @@ export function openRequest(
     ok: true,
     mode,
     analysisBlocked,
-    issues: [...migrationIssues, ...serializeDocumentIssues(collectDecisionIssues(loaded))],
-    documentIssues: [...migrationIssues, ...serializeDocumentIssues(service.documentIssues())],
-    ...(migratedFrom === undefined ? {} : { migratedFrom }),
+    issues: serializeDocumentIssues(collectDecisionIssues(loaded)),
+    documentIssues: serializeDocumentIssues(service.documentIssues()),
   }
 }

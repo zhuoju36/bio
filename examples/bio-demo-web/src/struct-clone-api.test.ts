@@ -15,17 +15,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   FrameSectionDef,
   LoadPattern,
   ProjectDocument,
   Support,
-  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -50,11 +45,7 @@ function frame(
 }
 
 /** 门式刚架 + 一个支座 + 一个荷载样式（恒载里三条荷载，含节点 / 温度荷载）。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
-}
-
-function baseDocumentV6(): ProjectDocument {
+function baseDocument(): ProjectDocument {
   const support: Support = {
     id: 4,
     target: { kind: 'member-end', member: 2, end: 'j' },
@@ -111,7 +102,7 @@ function baseDocumentV6(): ProjectDocument {
 }
 
 function createHarness(): { service: StructEditService; store: StructModelStore } {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   const service: StructEditService = {
     document: () => store.documentV7(),
     edit: (mutate) => {
@@ -119,6 +110,12 @@ function createHarness(): { service: StructEditService; store: StructModelStore 
     },
   }
   return { service, store }
+}
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
 }
 
 test('clone dryRun：只算影响预览，不写文档、不占撤销步', () => {
@@ -226,8 +223,7 @@ test('clone：未知 id / 空数组 / 非法变换 → 400 形状的字段级 is
 test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值且不写文档', () => {
   // 目标文档里已经有一个零长度构件（editable 打开）：复制它 → 新副本的同名
   // error 是"本次新引入"的（subject 不同），预览必须报 blocked。
-  const document = baseDocumentV6()
-  // v6 坐标写法（含零长度构件）由构造核心落成 v7；零长度在 v7 校验里同样是 error。
+  const document = baseDocument()
   const broken = StructModelStore.open(
     documentV7FromV6Shape({
       ...document,
@@ -400,7 +396,7 @@ test('array：数量超限 / 缺 count / 非法 kind / 零间距 → 字段级 i
 })
 
 test('历史标签：复制 / 线性阵列 / 圆形阵列（与执行同源）', () => {
-  const document = StructModelStore.from(baseDocument()).documentV7()
+  const document = openStore(baseDocument()).documentV7()
   assert.equal(
     describeOperation(
       '/api/struct/clone',

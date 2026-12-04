@@ -81,11 +81,6 @@ const ANALYSIS_CONFIG = {
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
 } as const
 
-/** v7 夹具：v6 坐标文档进 store 前由构造核心落成 joints。 */
-function v7(document: ProjectDocument): ProjectDocumentV7 {
-  return documentV7FromV6Shape(document).document
-}
-
 const X0: MirrorPlane = { point: [0, 0, 0], normal: [1, 0, 0] }
 const Z0: MirrorPlane = { point: [0, 0, 0], normal: [0, 0, 1] }
 /**
@@ -102,11 +97,7 @@ function frame(
   return { id, kind: 'frame', sectionId, materialId: C30.id, points }
 }
 
-function baseDocument(): ProjectDocumentV7 {
-  return v7(baseDocumentV6())
-}
-
-/** v6 形状的基本文档（测试里再加工时用）。 */
+/** v6 坐标形状夹具（构造输入；产品路径不产生它）。 */
 function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -143,13 +134,13 @@ function baseDocumentV6(): ProjectDocument {
   }
 }
 
-/** 带手性字段 / 支座 / 荷载 / 编组的构件（梁 #2 上有全部端部信息）。 */
-function furnishedDocument(): ProjectDocumentV7 {
-  return v7(furnishedDocumentV6())
+/** v7 文档（构造核心把坐标落成 joints）。 */
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
 }
 
-/** v6 形状的富文档。 */
-function furnishedDocumentV6(): ProjectDocument {
+/** 带手性字段 / 支座 / 荷载 / 编组的构件（梁 #2 上有全部端部信息）。 */
+function furnishedDocument(): ProjectDocumentV7 {
   const support: Support = {
     id: 20,
     target: { kind: 'member-end', member: 2, end: 'i' },
@@ -176,7 +167,7 @@ function furnishedDocumentV6(): ProjectDocument {
       ],
     },
   ]
-  return {
+  return documentV7FromV6Shape({
     ...baseDocumentV6(),
     nextId: 30,
     members: [
@@ -221,15 +212,10 @@ function furnishedDocumentV6(): ProjectDocument {
         groupIds: [group.id],
       },
     ],
-  }
+  }).document
 }
 
 /** 面构件文档：四角面（可镜像并保持两个对角锚点）。 */
-function surfaceDocument(): ProjectDocumentV7 {
-  return v7(surfaceDocumentV6())
-}
-
-/** v6 形状的面构件文档。 */
 function surfaceDocumentV6(): ProjectDocument {
   return {
     ...baseDocumentV6(),
@@ -256,20 +242,20 @@ function surfaceDocumentV6(): ProjectDocument {
   }
 }
 
-/** 面构件文档：三角面（反转角点后原 j 端不再是端点）。 */
-function triangleDocument(): ProjectDocumentV7 {
-  return v7(triangleDocumentV6())
+/** 面构件文档（v7）。 */
+function surfaceDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(surfaceDocumentV6()).document
 }
 
-/** v6 形状的三角面文档。 */
-function triangleDocumentV6(): ProjectDocument {
+/** 面构件文档：三角面（反转角点后原 j 端不再是端点）。 */
+function triangleDocument(): ProjectDocumentV7 {
   const document = surfaceDocumentV6()
   const support: Support = {
     id: 40,
     target: { kind: 'member-end', member: 1, end: 'j' },
     preset: 'pinned',
   }
-  return {
+  return documentV7FromV6Shape({
     ...document,
     nextId: 50,
     members: [
@@ -301,7 +287,7 @@ function triangleDocumentV6(): ProjectDocument {
         ],
       },
     ],
-  }
+  }).document
 }
 
 function errorMessage(run: () => void): string {
@@ -403,7 +389,7 @@ test('mirror：frame 交换 i/j —— 释放 / 刚臂偏移 / 塑性铰换端�
 })
 
 test('mirror：变截面桩号反序（at′ = 1 − at，截面列表同步反序）', () => {
-  const document = {
+  const document = documentV7FromV6Shape({
     ...baseDocumentV6(),
     nextId: 30,
     members: [
@@ -423,8 +409,8 @@ test('mirror：变截面桩号反序（at′ = 1 − at，截面列表同步反�
       },
     ],
     frameSections: [RECT, CHANNEL],
-  }
-  const store = StructModelStore.from(v7(document))
+  }).document
+  const store = StructModelStore.from(document)
   store.mirrorCopySelection(
     mirror({
       targets: { memberIds: [2] },
@@ -516,7 +502,7 @@ test('mirror：三角面反转角点后，角点上的支座 / 节点荷载仍�
 
 test('mirror：实体内镜像显式拒绝，文档 / 撤销栈都不动', () => {
   const document = {
-    ...baseDocumentV6(),
+    ...baseDocument(),
     members: [
       {
         id: 2,
@@ -531,10 +517,7 @@ test('mirror：实体内镜像显式拒绝，文档 / 撤销栈都不动', () =>
       },
     ],
   }
-  // 畸形夹具：solid 故意缺 points，按 unknown 过类型后由迁移 / 校验报告问题。
-  const opened = StructModelStore.open(v7(document as unknown as ProjectDocument), {
-    mode: 'editable',
-  })
+  const opened = StructModelStore.open(document, { mode: 'editable' })
   const store = opened.store
   const before = structuredClone(store.documentV7())
   const stepsBefore = store.commands.size
@@ -549,7 +532,7 @@ test('mirror：实体内镜像显式拒绝，文档 / 撤销栈都不动', () =>
 
 test('mirror：非双对称截面给 warning 并计数；双对称截面不报', () => {
   // channel（单轴对称）两根构件 → warning 一次、计数 2。
-  const channelDocument = {
+  const channelDocument = documentV7FromV6Shape({
     ...baseDocumentV6(),
     nextId: 30,
     members: [
@@ -563,8 +546,8 @@ test('mirror：非双对称截面给 warning 并计数；双对称截面不报',
       ], CHANNEL.id),
     ],
     frameSections: [RECT, CHANNEL],
-  }
-  const store = StructModelStore.from(v7(channelDocument))
+  }).document
+  const store = StructModelStore.from(channelDocument)
   const result = store.mirrorCopySelection(
     mirror({ targets: { memberIds: [1, 2] }, plane: X0, options: { copySupports: false, copyLoads: false } }),
   )
@@ -584,7 +567,7 @@ test('mirror：非双对称截面给 warning 并计数；双对称截面不报',
     { section: RECT, unsafe: false },
   ]
   for (const entry of cases) {
-    const document = {
+    const document = documentV7FromV6Shape({
       ...baseDocumentV6(),
       nextId: 30,
       members: [
@@ -594,8 +577,8 @@ test('mirror：非双对称截面给 warning 并计数；双对称截面不报',
         ], entry.section.id),
       ],
       frameSections: [entry.section],
-    }
-    const opened = StructModelStore.from(v7(document))
+    }).document
+    const opened = StructModelStore.from(document)
     const outcome = opened.mirrorCopySelection(
       mirror({ targets: { memberIds: [2] }, plane: X0, options: { copySupports: false, copyLoads: false } }),
     )
@@ -753,15 +736,15 @@ test('mirror：预览与执行同源，不写文档、不占撤销步', () => {
 
 test('mirror：预览能报出"写入会被拒绝"的新引入 error', () => {
   // 源构件引用不存在的截面：该 error 已经存在（原件），镜像副本会再引入一个。
-  const document = {
+  const document = documentV7FromV6Shape({
     ...baseDocumentV6(),
     members: [frame(2, [
       [0, 0, 4],
       [6, 0, 4],
     ], 999)],
     frameSections: [RECT],
-  }
-  const opened = StructModelStore.open(v7(document), { mode: 'editable' })
+  }).document
+  const opened = StructModelStore.open(document, { mode: 'editable' })
   const store = opened.store
   const preview = store.previewMirrorCopy(mirror({ targets: { memberIds: [2] }, plane: X0 }))
   assert.ok(preview.blocked.length > 0, '预览 blocked 应列出新引入的 error')
@@ -858,15 +841,17 @@ test('mirror：非对象命令 / 缺 plane 给出可操作说明（镜像只是�
 
 test('mirror：镜像平面上的构件与原件重合时给 warning（mergedNodes 计数）', () => {
   // 梁位于 Z=0 平面内 → 关于 Z=0 镜像后坐标不变（两份几何重叠）。
-  const store = StructModelStore.from(v7({
-    ...baseDocumentV6(),
-    members: [
-      frame(2, [
-        [0, 0, 0],
-        [6, 0, 0],
-      ]),
-    ],
-  }))
+  const store = StructModelStore.from(
+    documentV7FromV6Shape({
+      ...baseDocumentV6(),
+      members: [
+        frame(2, [
+          [0, 0, 0],
+          [6, 0, 0],
+        ]),
+      ],
+    }).document,
+  )
   const result = store.mirrorCopySelection(
     mirror({ targets: { memberIds: [2] }, plane: Z0, options: { copySupports: false, copyLoads: false } }),
   )

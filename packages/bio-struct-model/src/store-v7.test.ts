@@ -21,7 +21,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  migrateV6ToV7,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
@@ -55,8 +55,8 @@ function frame(id: number, points: readonly [readonly [number, number, number], 
   return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
 }
 
-/** 一个最小的可派生 v6 文档：一根梁 (0,0,0)–(6,0,0)。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+/** 一个最小的可派生 v6 坐标形状文档：一根梁 (0,0,0)–(6,0,0)。 */
+function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -80,8 +80,13 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
   }
 }
 
+/** 最小 v7 文档（构造核心把坐标落成 joints）。 */
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
+}
+
 /** 两根梁 + 支座 + 结点荷载 + 编组 + 刚性连接：用来验 node 引用重映射。 */
-function furnishedDocument(): ProjectDocument {
+function furnishedDocument(): ProjectDocumentV7 {
   return baseDocument({
     nextId: 20,
     members: [frame(1, [[0, 0, 0], [3, 0, 0]]), frame(2, [[3.5, 0, 0], [6, 0, 0]])],
@@ -136,70 +141,13 @@ function coordsOfMember(store: StructModelStore, memberId: number): readonly Poi
   })
 }
 
-/** 两根梁在 (3,0,0) **共享**一个 joint（v6 输入里是同一个坐标）。 */
-function sharedJointDocument(): ProjectDocument {
+/** 两根梁在 (3,0,0) **共享**一个 joint（同一个坐标）。 */
+function sharedJointDocument(): ProjectDocumentV7 {
   return baseDocument({
     nextId: 3,
     members: [frame(1, [[0, 0, 0], [3, 0, 0]]), frame(2, [[3, 0, 0], [6, 0, 0]])],
   })
 }
-
-/* ───────────────────── 1. 打开 v6 → 迁移 v7：文档是 v7 形状且不污染输入 ───────────────────── */
-
-test('v7：from(v6) / open(v6) 迁移到 v7（joints 引用），输入文档不被改写', () => {
-  const document = furnishedDocument()
-  const original = structuredClone(document)
-
-  const fromStore = StructModelStore.from(document)
-  assert.deepEqual(document, original, 'from 不得改写输入文档（迁移只影响内部表示）')
-  const migrated = fromStore.documentV7()
-  assert.deepEqual(
-    migrated.joints.map((joint) => joint.coords),
-    [
-      [0, 0, 0],
-      [3, 0, 0],
-      [3.5, 0, 0],
-      [6, 0, 0],
-    ],
-    '迁移按 v6 派生遍历顺序分配 joint：构件端点 → 共享点只出现一次',
-  )
-  // v7 形状：构件只存 joint id、支座锚 joint、编组写 jointIds、刚性连接用 master/slave。
-  assert.deepEqual(
-    migrated.members.map((member) => [member.id, member.joints]),
-    [
-      [1, [1, 2]],
-      [2, [3, 4]],
-    ],
-  )
-  assert.equal(migrated.supports[0]?.joint, 3)
-  assert.deepEqual(migrated.groups[0]?.jointIds, [3])
-  assert.equal(migrated.rigidLinks?.[0]?.master, 3)
-  assert.equal(migrated.rigidLinks?.[0]?.slave, 4)
-  assert.equal(migrated.patterns[0]?.loads[0]?.kind, 'nodal')
-  if (migrated.patterns[0]?.loads[0]?.kind === 'nodal') {
-    assert.equal(migrated.patterns[0].loads[0].joint, 3)
-  }
-
-  const opened = StructModelStore.open(document, { mode: 'strict' })
-  assert.deepEqual(opened.store.documentV7(), fromStore.documentV7())
-  assert.deepEqual(document, original, 'open 同样不得改写输入文档')
-  // 迁移报告里的 warning 不应冒充 error：严格打开照常成功。
-  assert.equal(
-    opened.issues.filter((issue) => issue.severity === 'error').length,
-    0,
-    'v6 输入的自洽文档迁移后不应产生新 error',
-  )
-})
-
-test('v7：open(v6) 迁移后派生结果与预期一致（v7 文档是派生输入）', () => {
-  const document = furnishedDocument()
-  const store = StructModelStore.from(document)
-  const derived = store.derive()
-  assert.equal(derived.model.nodes.length, 4, '四个结点：0 / 3 / 3.5 / 6')
-  assert.equal(derived.model.elements.length, 2)
-  assert.deepEqual(store.memberJoints(1), [1, 2])
-  assert.deepEqual(store.memberJoints(2), [3, 4])
-})
 
 /* ───────────────────── 2. 画构件：端点吸附 / 新建 joint；删构件保留 joint ───────────────────── */
 
@@ -584,7 +532,7 @@ function countDerivations(store: StructModelStore): { count: number } {
   return stats
 }
 
-function manyMembersDocument(count: number): ProjectDocument {
+function manyMembersDocument(count: number): ProjectDocumentV7 {
   const members: DocumentMember[] = []
   for (let index = 0; index < count; index += 1) {
     members.push(frame(index + 1, [[index, 0, 0], [index, 3, 0]]))
@@ -644,23 +592,19 @@ test('v7：updateMemberPatchesV7 批量补丁在 v7 下仍是"一次派生、一
   assert.equal(store.memberV7(1)?.beta, undefined)
 })
 
-/* ───────────────────── 8. 10 万构件：迁移一次、documentV7() 稳定 ───────────────────── */
+/* ───────────────────── 8. 10 万构件：documentV7() 同一代际稳定 ───────────────────── */
 
-test('v7：10 万构件从 v6 迁移一次；documentV7() 同一代际是同一份文档，编辑后换代', () => {
+test('v7：10 万构件构造一次；documentV7() 同一代际是同一份文档，编辑后换代', () => {
   const count = 100_000
   const members: DocumentMember[] = []
   for (let index = 0; index < count; index += 1) {
     members.push(frame(index + 1, [[index, 0, 0], [index, 3, 0]]))
   }
-  const document = baseDocument({ nextId: count + 1, members })
-
-  // 迁移耗时（冷路径）。测试不把墙钟写成硬断言（会随宿主机负载抖动），
-  // 只在失败时把数字带进断言消息；真正的性能数字见 Phase 2 交付报告。
-  const migrationStart = performance.now()
-  const migrated: ProjectDocumentV7 = migrateV6ToV7(document).document
-  const migrationMs = performance.now() - migrationStart
-  assert.equal(migrated.members.length, count)
-  assert.equal(migrated.joints.length, count * 2, '每根构件两个独立端点 joint')
+  const started = performance.now()
+  const document = documentV7FromV6Shape(baseDocumentV6({ nextId: count + 1, members })).document
+  const constructMs = performance.now() - started
+  assert.equal(document.members.length, count)
+  assert.equal(document.joints.length, count * 2, '每根构件两个独立端点 joint')
 
   const store = StructModelStore.from(document)
   const first = store.documentV7()
@@ -672,7 +616,7 @@ test('v7：10 万构件从 v6 迁移一次；documentV7() 同一代际是同一�
     first,
     second,
     `同一代际的 documentV7() 必须返回同一份 v7 文档（不逐次重算 / 重新分配）；` +
-      `迁移 ${migrationMs.toFixed(0)} ms，二次读取 ${readMs.toFixed(3)} ms`,
+      `构造 ${constructMs.toFixed(0)} ms，二次读取 ${readMs.toFixed(3)} ms`,
   )
   assert.equal(first.members.length, count)
 

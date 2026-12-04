@@ -282,7 +282,7 @@ function unsavedStateOf(
     let onDisk: ProjectDocumentV7
     try {
       const loaded = access.read(workspaceId)
-      onDisk = normalizeOpenDocument(loaded.raw).document
+      onDisk = normalizeOpenDocument(loaded.raw)
     } catch (error) {
       return {
         dirty: true,

@@ -202,7 +202,7 @@ POST /api/workspace/save                      # 按会话当前项目原子写�
 前端只负责画和点。所有数值来自 `/api/solve`：
 
 ```
-文档（ProjectDocument v5；v4 在读取时自动迁移到 v5 并回传 migratedFrom）
+文档（ProjectDocument v7；v4 / v5 / v6 文件已不再支持打开）
   → ctx.structAnalysis.open(document)      ← 编排归工作台，服务端不缓存结果
   → 模型检查 → 派生规则（结点合并、截面方向）→ 分析模型 IR
   → 求解器注册表 pick() → femrs WASM 内核（逐工况求解，组合按叠加原理）

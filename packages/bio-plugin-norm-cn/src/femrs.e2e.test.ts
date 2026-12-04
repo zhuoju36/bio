@@ -7,18 +7,13 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
   MaterialDef,
-  ProjectDocument,
-  FrameSectionDef,
   ProjectDocumentV7,
+  FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 import { MultistoryPlugin } from '@building-in-one/bio-plugin-struct-multistory'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
@@ -84,10 +79,6 @@ const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, dens
  * （恒载对称、水平位移约为 0 → pass；风载与基本组合 → fail）。
  */
 function portalFrameDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(portalFrameDocumentV6()).document
-}
-
-function portalFrameDocumentV6(): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -107,7 +98,7 @@ function portalFrameDocumentV6(): ProjectDocument {
     { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
-  return {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '门式刚架（规范验算真机端到端）',
@@ -172,7 +163,7 @@ function portalFrameDocumentV6(): ProjectDocument {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }
+  }).document
 }
 
 test('真机：门式刚架 run() → runChecks() 得到逐工况判据', { skip: SKIP }, async (t) => {

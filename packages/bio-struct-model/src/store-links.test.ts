@@ -93,6 +93,11 @@ function baseDocumentV6(links?: readonly DocumentLink[]): ProjectDocument {
   }
 }
 
+/** v7 文档（坐标形状由构造核心落成 joints；Link 并入 members）。 */
+function baseDocument(links?: readonly DocumentLink[]): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6(links)).document
+}
+
 /** 一条把悬臂端点连到下方 1 mm 处自由点的竖向弹簧（最自然的"半刚性"写法）。 */
 function newLink(overrides: Partial<Omit<DocumentLink, 'id'>> = {}): Omit<DocumentLink, 'id'> {
   return {
@@ -319,9 +324,9 @@ test('Link：v7 原生写入允许自连接，派生给 link-self-connection war
   )
 })
 
-test('Link：v6 文档里的同坐标自连接迁移后仍能打开（校验只给 warning）', () => {
-  // 回归：v6 允许同坐标 Link。迁移把两个坐标合并成同一个 joint（`joints:[x,x]`），
-  // 如果 v7 校验器把"重复 joint"判成 error，这类既有文档会**打不开**——而派生
+test('Link：同坐标自连接构造后仍能打开（校验只给 warning）', () => {
+  // 回归：v6 形状允许同坐标 Link。构造把两个坐标合并成同一个 joint（`joints:[x,x]`），
+  // 如果 v7 校验器把"重复 joint"判成 error，这类文档会**打不开**——而派生
   // 明明能算（只给 link-self-connection warning）。这条测试锁住三处同口径。
   const store = StructModelStore.from(
     baseDocument([
@@ -337,7 +342,7 @@ test('Link：v6 文档里的同坐标自连接迁移后仍能打开（校验只�
   )
   const link = store.membersV7().find((member) => member.kind === 'link')
   assert.ok(link)
-  assert.equal(link.joints[0], link.joints[1], '迁移后两端的 joint 是同一个')
+  assert.equal(link.joints[0], link.joints[1], '构造后两端的 joint 是同一个')
   assert.ok(
     store.derive().warnings.some((warning) => warning.code === 'link-self-connection'),
     '派生仍要报告自连接刚度贡献为零',

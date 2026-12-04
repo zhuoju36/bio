@@ -20,15 +20,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
-import type {
-  ProjectDocument,
-  ProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { linksRequest } from './struct-edit.ts'
@@ -39,11 +32,7 @@ const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 
 const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
 /** 一根梁 (0,0,4)–(6,0,4)，可派生。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
-}
-
-function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -81,18 +70,13 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
   }
 }
 
-/** v7 夹具：v6 坐标 / 连接写法进服务前由构造核心落成 joints。 */
-function v7(document: ProjectDocument): ProjectDocumentV7 {
-  return documentV7FromV6Shape(document).document
-}
-
 interface Harness {
   readonly service: StructEditService
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
-  const store = StructModelStore.from(document)
+function createHarness(document: ProjectDocument = baseDocument()): Harness {
+  const store = openStore(document)
   const service: StructEditService = {
     // 连接端点读 v7（joint 身份）；`document()` 只为派生 warning 的旧缓存出口。
     document: () => store.documentV7(),
@@ -144,6 +128,12 @@ function linkJoints(store: StructModelStore): readonly [number, number] {
 }
 
 const VALID_STIFFNESS = [0, 0, 1e6, 0, 0, 0]
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('Link create：写入文档、返回新 id、issues 带文档校验结果，一次 undo 消失', () => {
   const { service, store } = createHarness()
@@ -437,7 +427,7 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
   expectIssue(linksRequest(service, { action: 'add' }), 'action-invalid', 'action 非法')
 
   // 当前文档有 error（重复构件 id）时必须先修文档，不叠加新连接。
-  const broken = baseDocumentV6()
+  const broken = baseDocument()
   const badDocument: ProjectDocument = {
     ...broken,
     members: [
@@ -454,7 +444,9 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
       },
     ],
   }
-  const store = StructModelStore.open(v7(badDocument), { mode: 'editable' }).store
+  const store = StructModelStore.open(documentV7FromV6Shape(badDocument).document, {
+    mode: 'editable',
+  }).store
   const brokenService: StructEditService = {
     document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
@@ -474,7 +466,7 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
 
 test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互斥"的文案，文档不变', () => {
   const document = baseDocument()
-  const store = StructModelStore.from(document)
+  const store = openStore(document)
   const joints = linkJoints(store)
   const before = projectV6(store)
   const solvingService: StructEditService = {

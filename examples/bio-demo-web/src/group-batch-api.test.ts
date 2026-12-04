@@ -14,11 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -65,11 +61,7 @@ const CORNERS: [Point3, Point3, Point3, Point3] = [
  * 三种构件同时在组里，才能验证"只对适用构件种类赋值"：截面 → 只该改两根框架；
  * 材料 → 三根都改；端部释放 → 只改两根框架；面行为 → 只改那块面。
  */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
-}
-
-function baseDocumentV6(): ProjectDocument {
+function baseDocument(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -127,18 +119,13 @@ function baseDocumentV6(): ProjectDocument {
   }
 }
 
-/** v7 夹具：v6 坐标 / 连接写法进服务前由构造核心落成 joints。 */
-function v7(document: ProjectDocument): ProjectDocumentV7 {
-  return documentV7FromV6Shape(document).document
-}
-
 interface Harness {
   readonly service: StructEditService
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
-  const store = StructModelStore.from(document)
+function createHarness(document: ProjectDocument = baseDocument()): Harness {
+  const store = openStore(document)
   return {
     store,
     service: {
@@ -165,6 +152,12 @@ function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
 }
 
 /* ───────────────────── 1. 截面：只改框架，跳过面 ───────────────────── */
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('按组赋值-截面：两根框架改为新截面，面构件如实跳过', () => {
   const { service } = createHarness()
@@ -249,7 +242,7 @@ test('按组赋值-面行为：只作用面，框架跳过且原因说明不是�
 
 test('按组赋值：resolved 组被拒（成员由派生规则算，不是用户选择集）', () => {
   const document = baseDocument()
-  const resolved: ProjectDocumentV7 = {
+  const resolved: ProjectDocument = {
     ...document,
     groups: [
       ...document.groups,
@@ -279,7 +272,7 @@ test('按组赋值：空组 / 组不存在 / 坏字段 / 缺 value 都显式失�
     groupBatchAssignRequest(service, { groupId: 999, field: 'materialId', value: 2 }),
     'group-not-found',
   )
-  const emptyDocument: ProjectDocumentV7 = {
+  const emptyDocument: ProjectDocument = {
     ...baseDocument(),
     members: baseDocument().members.map((member) => {
       const { groupIds: _groupIds, ...rest } = member
@@ -324,7 +317,7 @@ test('按组赋值：非法端部释放值 → 报 member-release-invalid（文�
 
 test('按组赋值：组里没有适用构件 → group-no-applicable-members（不产生空事务）', () => {
   const document = baseDocument()
-  const surfaceOnly: ProjectDocumentV7 = {
+  const surfaceOnly: ProjectDocument = {
     ...document,
     members: document.members.filter((member) => member.id === 3),
     groups: [{ id: 1, kind: 'group', name: '板组', membership: 'explicit', attributes: {} }],
@@ -338,7 +331,7 @@ test('按组赋值：组里没有适用构件 → group-no-applicable-members（
 })
 
 test('按组赋值：文档不自洽时拒绝（不叠加在不自洽的模型上）', () => {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   // 重复构件 id 是内容层 error（v7 校验器一定报）。
   const broken = {
     ...store.documentV7(),
@@ -426,7 +419,7 @@ test('编组颜色：update 用部分补丁改颜色，成员关系不动', () =
 
 test('编组颜色：resolved 组的 attributes 不由颜色口径校验（归特化 schema）', () => {
   const document = baseDocument()
-  const withResolved: ProjectDocumentV7 = {
+  const withResolved: ProjectDocument = {
     ...document,
     groups: [
       ...document.groups,
@@ -451,8 +444,8 @@ test('编组颜色：resolved 组的 attributes 不由颜色口径校验（归�
 
 test('按组赋值：组里的连接与节点引用逐项计入 skipped，只改构件', () => {
   const document = baseDocument()
-  const withLink = v7({
-    ...baseDocumentV6(),
+  const withLink: ProjectDocument = {
+    ...document,
     nextId: 10,
     groups: [
       {
@@ -474,7 +467,7 @@ test('按组赋值：组里的连接与节点引用逐项计入 skipped，只改
         groupIds: [1],
       },
     ],
-  })
+  }
   const { service } = createHarness(withLink)
   const result = groupBatchAssignRequest(service, {
     groupId: 1,

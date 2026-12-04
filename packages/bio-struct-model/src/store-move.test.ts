@@ -25,16 +25,8 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV7FromV6Shape,
-  CONVENTIONS,
-  FORMAT_VERSION,
-} from '@building-in-one/bio-struct-analysis'
-import type {
-  DocumentLink,
-  DocumentRigidLink,
-  Point3,
-  ProjectDocument,
-  FrameSectionDef,
+  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, Point3, ProjectDocument, FrameSectionDef,
   ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
@@ -432,7 +424,9 @@ test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 p
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
-  const store = StructModelStore.from(documentV7FromV6Shape(solidDocument).document)
+  const store = StructModelStore.from(
+    documentV7FromV6Shape(solidDocument as unknown as ProjectDocument).document,
+  )
   const counts = store.translateMembers({ delta: [0, 0, 1] })
   assert.deepEqual(counts, { members: 1, points: 8, links: 0, rigidLinks: 0, isolatedNodes: 0 })
   const member = store.memberV7(1)

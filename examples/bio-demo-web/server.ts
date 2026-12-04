@@ -15,6 +15,7 @@ import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
+import { documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
 import type {} from '@building-in-one/bio-plugin-cad'
@@ -3774,7 +3775,7 @@ async function handleRequest(
       // 单独测一次派生：`solveRequest` 内部还会再派生一次（工作台的唯一入口），
       // 所以下面的 `solveMs` 包含它自己的派生，两个数字不能相加当总耗时。
       const deriveStarted = performance.now()
-      const derived = StructModelStore.from(document).derive()
+      const derived = StructModelStore.from(documentV7FromV6Shape(document).document).derive()
       const deriveMs = performance.now() - deriveStarted
       const solveStarted = performance.now()
       try {
@@ -7315,7 +7316,7 @@ async function handleRequest(
       let job: SolveBackendJob
       try {
         // 求解链路的唯一入口：**文档**（P9 起文档在主线程解析，求解在后端）。
-        // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）；
+        // 请求体里的 `document` 走同一道版本门（只接受 v7；旧格式显式拒绝）；
         // `mode` 不改变求解路径（永远严格打开），由 prepare 忽略并在 notes 里说明。
         prepared = prepareSolveRequest(
           host.ctx.structAnalysis,

@@ -35,12 +35,7 @@ import { StructModelStore } from './store.ts'
 
 const EMPTY_SUMMARY = { supports: [], patternLoads: [], timeSeriesLoads: [] } as const
 
-/** 一份可派生的空文档骨架（材料 E + 矩形框架截面齐全）。 */
-/** v7 夹具：override 仍按 v6 写法给，进 store 前由构造核心落成 v7。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
-}
-
+/** 一份可派生的空文档骨架（v6 坐标形状；材料 E + 矩形框架截面齐全）。 */
 function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -66,6 +61,11 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     },
     ...overrides,
   }
+}
+
+/** v7 文档（坐标形状由构造核心落成 joints）。 */
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
 }
 
 /** `count` 根互不重合、端点唯一的平行框架梁：id 1..count。 */
@@ -162,13 +162,8 @@ test('批量删除：删除与撤销各只支付一次 derive()', () => {
  * 结点荷载迁移后锚 joint，不是构件引用；所以构件 4 有 2 条构件级荷载行 + 1 条
  * 时程荷载 = 3 处引用，构件 2 只有 1 条时程荷载。
  */
-/** v7 夹具（v6 坐标 / member-end 写入，构造核心负责改写 joint 引用）。 */
 function cascadeDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(cascadeDocumentV6()).document
-}
-
-function cascadeDocumentV6(): ProjectDocument {
-  return baseDocumentV6({
+  return documentV7FromV6Shape(baseDocumentV6({
     members: frameMembers(6),
     supports: [
       { id: 11, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' },
@@ -214,7 +209,7 @@ function cascadeDocumentV6(): ProjectDocument {
         },
       },
     ],
-  })
+  })).document
 }
 
 test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇总顺序与逐根拼接一致', () => {

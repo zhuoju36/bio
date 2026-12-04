@@ -55,12 +55,7 @@ function frame(
   return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
 }
 
-/** 两根首尾相接的梁（3 个物理结点）——能派生、能区分 joint id 与 v6 发号。 */
-/** v7 夹具：override 仍按 v6 写法给，进 store 前由构造核心落成 v7。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
-}
-
+/** 两根首尾相接的梁（3 个物理结点，v6 坐标形状）——能派生。 */
 function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -83,6 +78,11 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     analysisConfig: ANALYSIS_CONFIG,
     ...overrides,
   }
+}
+
+/** v7 文档（构造核心把坐标落成 joints）。 */
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
 }
 
 test('deriveReadOnly：结果与构造时的 v7 派生一致，分析结点 id == joint id', () => {

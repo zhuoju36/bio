@@ -73,19 +73,19 @@ test('创建：返回 fs: id，磁盘上有目录与合法 v7 文档（默认材
     assert.equal(created.path, '测试项目')
 
     const raw = await readFile(join(root, '测试项目', 'project.json'), 'utf8')
-    const loaded = normalizeOpenDocument(JSON.parse(raw))
-    assert.equal(loaded.document.formatVersion, 7)
-    assert.equal(loaded.document.name, '测试项目')
-    assert.equal(loaded.document.units, 'SI')
-    assert.match(loaded.document.guid, /^[0-9A-Za-z_$]{22}$/u)
-    assert.deepEqual(loaded.document.members, [])
-    assert.deepEqual(loaded.document.loadCases, [])
+    const document = normalizeOpenDocument(JSON.parse(raw))
+    assert.equal(document.formatVersion, 7)
+    assert.equal(document.name, '测试项目')
+    assert.equal(document.units, 'SI')
+    assert.match(document.guid, /^[0-9A-Za-z_$]{22}$/u)
+    assert.deepEqual(document.members, [])
+    assert.deepEqual(document.loadCases, [])
     assert.deepEqual(
-      loaded.document.materials.map((material) => [material.name, material.kind, material.E, material.density]),
+      document.materials.map((material) => [material.name, material.kind, material.E, material.density]),
       [['C30', 'concrete', 3.0e10, 2500]],
     )
     assert.deepEqual(
-      loaded.document.frameSections.map((section) => [section.name, section.shape, section.params]),
+      document.frameSections.map((section) => [section.name, section.shape, section.params]),
       [['400×400', 'rect', { b: 0.4, h: 0.4 }]],
     )
   } finally {
@@ -410,8 +410,8 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
     assert.deepEqual(raw.members[0]?.releases, { i: ['ry', 'rz'] }, '写出必须保留 releases')
 
     // 读回同一通道（normalizeOpenDocument）→ 严格打开 → 派生：释放不能在中途丢掉。
-    const loaded = normalizeOpenDocument(raw)
-    const derived = StructModelStore.from(loaded.document).derive()
+    const readDocument = normalizeOpenDocument(raw)
+    const derived = StructModelStore.from(readDocument).derive()
     assert.deepEqual(
       derived.model.elements.map((element) => element.releases),
       [{ i: ['ry', 'rz'] }],

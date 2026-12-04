@@ -33,7 +33,6 @@
 
 import {
   firstOutcomeOfKind,
-  migrateV6ToV7,
   staticResultOf,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -493,8 +492,8 @@ function serviceDerivationOf(service: StructAnalysisService): DerivationSource |
 /**
  * 读当前文档的 **v7 形状**（显示路径）。
  *
- * 优先走服务面的 `documentV7()`；只有 v6 出口的测试替身 / 旧插件退回
- * `migrateV6ToV7` **数据迁移**（不是 `toV6View` 显示投影）。迁移失败时把原因
+ * 优先走服务面的 `documentV7()`；只有 `document()` 出口时，必须是 v7 文档
+ * （v4 / v5 / v6 已不再支持读取，不在这里做换算）。读不到或格式不对时把原因
  * 折成 `documentError`，而不是让整份快照 500——面板要能看到"这份文档读不了"
  * 的具体原因。
  */
@@ -510,13 +509,19 @@ function readDocumentV7(service: StructAnalysisService): {
       }
       return { document: document as ProjectDocumentV7, error: null }
     }
-    const source = service.document()
-    // 有的测试替身 / 新版本出口直接给 v7：不要再跑 v6 → v7 迁移。
-    const document =
-      (source as { readonly formatVersion?: unknown }).formatVersion === 7
-        ? (source as unknown as ProjectDocumentV7)
-        : migrateV6ToV7(source as unknown as ProjectDocument).document
-    return { document, error: null }
+    const source: unknown = service.document()
+    if (source === null || typeof source !== 'object') {
+      return { document: null, error: '结构工作台返回的文档不是对象。' }
+    }
+    if ((source as { readonly formatVersion?: unknown }).formatVersion !== 7) {
+      return {
+        document: null,
+        error:
+          '结构工作台返回的文档不是 v7；v4 / v5 / v6 文件已不再支持读取（ADR-0056），' +
+          '请把文档重建 / 导出为 v7 后再打开。',
+      }
+    }
+    return { document: source as unknown as ProjectDocumentV7, error: null }
   } catch (error) {
     return { document: null, error: messageOf(error) }
   }

@@ -32,10 +32,7 @@ import {
   StructSpecializationRegistry,
   documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
-import type {
-  ProjectDocument,
-  ProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
@@ -64,11 +61,7 @@ const FULL_STRUCT_CAPS: ProfileCapabilities = {
   viewport3d: true,
 }
 
-function emptyStructDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(emptyStructDocumentV6()).document
-}
-
-function emptyStructDocumentV6(): ProjectDocument {
+function emptyStructDocument(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -94,7 +87,7 @@ function emptyStructDocumentV6(): ProjectDocument {
   }
 }
 
-function createWorkbench(doc: ProjectDocumentV7 = emptyStructDocument()): StructWorkbench {
+function createWorkbench(doc: ProjectDocument = emptyStructDocument()): StructWorkbench {
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
     specializations: new StructSpecializationRegistry(),
@@ -104,7 +97,7 @@ function createWorkbench(doc: ProjectDocumentV7 = emptyStructDocument()): Struct
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
-  workbench.open(doc, { mode: 'editable' })
+  workbench.open(documentV7FromV6Shape(doc).document, { mode: 'editable' })
   return workbench
 }
 
@@ -127,7 +120,7 @@ function makeAddMemberOp(index: number, sectionId = SECTION_1.id): PythonBatchOp
 }
 
 function createWorkbenchHarness(options: {
-  readonly doc?: ProjectDocumentV7
+  readonly doc?: ProjectDocument
   readonly capabilities?: ProfileCapabilities
   readonly isSolving?: () => boolean
   readonly extraTools?: readonly ToolDescriptor[]
