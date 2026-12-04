@@ -76,6 +76,7 @@ import {
   normalizeBox,
   normalizeCameraPreset,
   pickScreenBox,
+  snapKindLabel,
 } from '@building-in-one/bio-viewport'
 
 import { createViewportControlsOptions } from './controls.js'
@@ -142,11 +143,19 @@ import {
   isConfirming,
   moveDrawCursor,
   resolveMemberEnd,
-  snapDrawPoint,
   surfaceDrawPreview,
   surfacePointLimit,
   toggleDrawMode,
 } from './draw.js'
+import {
+  buildSnapCandidates,
+  collectSnapNodes,
+  gridSnapCandidate,
+  pickStructSnap,
+  snapLabelText,
+  snapPointerAction,
+  snapSettingsFromPrefs,
+} from './snap-source.js'
 import { syncDrawPrompt } from './draw-hint.js'
 import {
   DELETE_FLOW_STATUS,
@@ -651,6 +660,18 @@ export const viewportCommands = {
    */
   selectionDiagnostics() {
     return activeViewportCommands?.selectionDiagnostics?.() ?? null
+  },
+  /**
+   * 对象捕捉的只读诊断快照（真机验收用）。
+   *
+   * 返回**画面里真实生效**的设置（类型/半径/网格间距）、候选数量、悬停命中
+   * 的世界点/屏幕点、标记与类型文字的可见性、绘制态当前吸附点。未挂载视口
+   * 时返回 `null`。
+   *
+   * @returns {object|null}
+   */
+  snapDiagnostics() {
+    return activeViewportCommands?.snapDiagnostics?.() ?? null
   },
   /**
    * 视口布局只读快照（P160 真机验收用）。
@@ -1558,13 +1579,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     let drawState = createDrawState()
     /**
-     * 点画吸附候选缓存：进入绘制态时收集一次，几何/文档变化时失效。
-     * 2250 构件 ≈ 3000+ 候选；旧实现每次 mousemove 都重收集并分配一遍。
+     * 点画吸附候选缓存：几何/文档引用不变时复用（2250 构件 ≈ 3000+ 节点与
+     * 端点候选 + 每根构件一个中点）。缓存键由 `snap-cache.js` 比较
+     * `nodes` / `document` 两个引用，几何或文档整份替换才重建。
      */
-    const snapCandidateCache = createSnapCandidateCache()
-    /** 候选的屏幕 BVH + 建立时的相机签名；相机一动就要重建。 */
-    let snapScreenIndex = null
-    let snapScreenIndexCameraKey = null
+    const snapCandidateCache = createSnapCandidateCache({
+      // 输出 `bio-viewport/snap.ts` 的候选契约（带 kind 优先级与 ref）。
+      collect: (source) => buildSnapCandidates({ nodes: source.nodes, members: source.members }),
+    })
+    /**
+     * 当前文档 → 候选源的三元组 `{nodes, members}`（按 document / geometry
+     * 引用缓存）。节点用「文档 joints + 派生 nodes」合并，保证构件端点与
+     * 节点候选共用同一份坐标。
+     */
+    let snapSourceCacheDocument
+    let snapSourceCacheGeometry
+    let snapSourceCacheValue = null
+    /**
+     * 复用几何候选数组 + 动态网格候选：`pickSnapCandidate` 只读列表，热路径上
+     * 不必每次 `[...candidates, grid]` 复制几千项。
+     */
+    let snapPickList = []
+    let snapPickBase = null
+    /** store 偏好 → 内核 SnapSettings 的缓存（按字段签名，pointermove 不重建 Set）。 */
+    let snapSettingsCacheKey = ''
+    let snapSettingsCache = snapSettingsFromPrefs()
     // 首帧就把鼠标映射对齐当前绘制态（默认态：左键空、中键平移、右键旋转）。
     applyMouseButtons()
     /** 一次 HTTP 请求在飞：防止双击/连点产生两个构件。 */
@@ -2392,6 +2431,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let hoverMemberId = null
     /** 悬停拾取的节流时间戳（pointermove 每个事件都射线求交太贵）。 */
     let hoverPickAt = 0
+    /**
+     * 最近一次**悬停捕捉**结果（`pickStructSnap` 的返回值；`null` = 没有命中）。
+     *
+     * 与绘制态的 `drawState.cursor` 分开：空闲时鼠标移动也要显示标记与状态栏
+     * 类型，而绘制态由状态机 `moveDrawCursor` 持有同一份语义。两条通道互不
+     * 覆盖——绘制时 `onPointerMove` 只走 `drawPointerMove()`。
+     */
+    let hoverSnap = null
 
     const resultColorContext = () =>
       typeof store.resultColorContext === 'function'
@@ -6109,6 +6156,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 左下角第二行的**捕捉类型**：空闲悬停命中时显示「端点 12」「节点」
+     * 「中点」，复用现有状态栏通道（结果云图悬停值优先，不抢同一条提示）。
+     *
+     * @returns {string} 没有悬停捕捉 / 正在绘制时为空串
+     */
+    const snapReadoutText = () => {
+      if (hoverSnap === null || drawState.mode !== null) return ''
+      return snapLabelText(hoverSnap)
+    }
+
+    /**
      * 左下角落点读数：把鼠标位置还原成射线，与**当前工作平面**求交。
      *
      * 显示的是**吸附前**的世界坐标（mm，固定 1 位小数 / ≥10 m 用科学计数法）；
@@ -6117,16 +6175,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const updateCursorReadout = () => {
       // 通用结果云图视图下第二行优先显示**悬停构件的值**（用户要求）；
-      // 没有命中时回落到原来的工作平面提示。
+      // 没有命中时回落到捕捉类型 / 原来的工作平面提示。
       const hoverText = resultColorHoverText()
+      const snapText = snapReadoutText()
       const point = pointerOnPlane()
       if (point === undefined) {
+        const fallback = lastPointer === null ? '' : t('struct.viewport.cursor.parallel')
         for (const axis of ['X', 'Y', 'Z']) readoutValues[axis].textContent = DASH
-        readoutHint.textContent =
-          hoverText ?? (lastPointer === null ? '' : t('struct.viewport.cursor.parallel'))
+        readoutHint.textContent = hoverText ?? (snapText !== '' ? snapText : fallback)
         return
       }
-      readoutHint.textContent = hoverText ?? ''
+      readoutHint.textContent = hoverText ?? snapText
       const axes = ['X', 'Y', 'Z']
       for (let index = 0; index < axes.length; index += 1) {
         // 定宽格式化：1 位小数 / 超 10 m 用科学计数法，避免浮层随位数跳宽。
@@ -6182,13 +6241,70 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     drawBandMaterial.userData.shared = true
     const drawSnapMaterial = new THREE.MeshBasicMaterial({ color: 0x4cc2ff })
     drawSnapMaterial.userData.shared = true
-    const drawGridSnapMaterial = new THREE.MeshBasicMaterial({ color: 0xffc857 })
-    drawGridSnapMaterial.userData.shared = true
     const drawMarkerGeometry = new THREE.SphereGeometry(0.06, 10, 8)
     drawMarkerGeometry.userData.shared = true
     const drawLineGeometry = new THREE.BufferGeometry()
     drawLineGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3))
     drawLineGeometry.userData.shared = true
+
+    // ── 捕捉标记：屏幕大小恒定的「小方块」 + 类型文字 ─────────────
+    //
+    // 为什么用 `THREE.Points` 而不是 Mesh：PointsMaterial 的 `size` 是**像素**
+    // （`sizeAttenuation:false`），缩放相机时标记不会变大变小；一个点就是一个
+    // 小方块。对象只建一次，移动只改 position，不在每帧重建场景。
+    const snapMarkerGeometry = new THREE.BufferGeometry()
+    snapMarkerGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3))
+    snapMarkerGeometry.userData.shared = true
+    const snapPointMaterial = new THREE.PointsMaterial({
+      color: 0x4cc2ff,
+      size: 9,
+      sizeAttenuation: false,
+      depthTest: false,
+    })
+    snapPointMaterial.userData.shared = true
+    const snapGridPointMaterial = new THREE.PointsMaterial({
+      color: 0xffc857,
+      size: 9,
+      sizeAttenuation: false,
+      depthTest: false,
+    })
+    snapGridPointMaterial.userData.shared = true
+    const snapMarker = new THREE.Points(snapMarkerGeometry, snapPointMaterial)
+    snapMarker.frustumCulled = false
+    // 压在模型之上：捕捉标记是交互反馈，被构件挡住就失去意义。
+    snapMarker.renderOrder = 20
+    snapMarker.visible = false
+
+    /**
+     * 标记旁的**类型文字**（DOM，不是模型图元）。
+     *
+     * 样式一次性写入：`style.setProperty()` 不走 `style.xxx =` 的写法，不增加
+     * 设计 token 检查的内联样式基线；颜色/字号/圆角全部走 `--bio-*` token，
+     * 不新增裸色值。位置每次移动只改 left/top。
+     */
+    const snapLabel = document.createElement('div')
+    snapLabel.className = 'bio-vsnap-label'
+    snapLabel.dataset.role = 'struct-snap-label'
+    snapLabel.hidden = true
+    const SNAP_LABEL_STYLE = Object.freeze({
+      position: 'absolute',
+      'pointer-events': 'none',
+      'z-index': '16',
+      padding: '2px 6px',
+      'border-radius': 'var(--bio-radius-md)',
+      border: '1px solid var(--bio-accent-border)',
+      background: 'var(--bio-panel)',
+      color: 'var(--bio-text)',
+      'font-size': 'var(--bio-font-xs)',
+      'font-family': 'ui-sans-serif,system-ui,sans-serif',
+      'line-height': '1.4',
+      'white-space': 'nowrap',
+      'font-variant-numeric': 'tabular-nums',
+    })
+    for (const [property, value] of Object.entries(SNAP_LABEL_STYLE)) {
+      snapLabel.style.setProperty(property, value)
+    }
+    wrapper.append(snapLabel)
 
     const drawLine = new THREE.Line(drawLineGeometry, drawBandMaterial)
     drawLine.frustumCulled = false
@@ -6212,9 +6328,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     drawSurfaceLine.visible = false
     const drawStartMarker = new THREE.Mesh(drawMarkerGeometry, drawSnapMaterial)
     drawStartMarker.visible = false
-    const drawSnapMarker = new THREE.Mesh(drawMarkerGeometry, drawSnapMaterial)
-    drawSnapMarker.visible = false
-    groups.draw.add(drawLine, drawSurfaceLine, drawStartMarker, drawSnapMarker)
+    groups.draw.add(drawLine, drawSurfaceLine, drawStartMarker, snapMarker)
 
     /** 世界点 → 画布局部像素（与 `lastClientPointer` 同一坐标系）。 */
     const projectToCanvas = (point) => {
@@ -6226,76 +6340,200 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 吸附候选的来源：缓存按 `nodes` 与 `document` 两个**引用**判定是否需要重建。
+     * 把捕捉结果画到画布上：方块在**世界捕捉点**、文字在光标旁。
      *
-     * 缺省值必须是**同一个常量空数组**：`?? []` 每次新建一个数组，引用比较
-     * 会永远不命中，缓存等于没做（这正是单测要防的回归）。构件 / 孤立结点的
-     * 坐标统一从 `document.joints` 取（v7），所以只需要文档这一个引用。
+     * 标记位置用捕捉点（不是鼠标像素）才能让用户看到"真正会落到哪里"；
+     * 文字贴近鼠标，避免和捕捉点本身重叠。
      */
-    const EMPTY_SNAP_LIST = Object.freeze([])
-    const snapSource = () => ({
-      nodes: store.geometry?.nodes ?? EMPTY_SNAP_LIST,
-      document: store.document,
-    })
-
-    /** 当前候选（命中缓存时零分配；几何/文档引用变了才重新收集）。 */
-    const drawCandidates = () => snapCandidateCache.get(snapSource())
-
-    /**
-     * 建立（或复用）候选的屏幕索引。
-     *
-     * 进入绘制态时预先建好，之后 mousemove 只查询；相机/画布变化时重建一次。
-     * 投影函数在这里缓存 `getBoundingClientRect()`：候选有 3000+ 个，逐个
-     * 读布局会把"省下来的投影"又还回去。
-     */
-    const ensureSnapScreenIndex = () => {
-      const candidates = drawCandidates()
-      const cameraKey = cameraProjectionKey()
-      if (snapScreenIndex !== null && snapScreenIndexCameraKey === cameraKey) {
-        return snapScreenIndex
+    const showSnapMarker = (snap) => {
+      if (snap === null || snap === undefined || !Array.isArray(snap.point)) return
+      const position = snapMarkerGeometry.getAttribute('position')
+      position.setXYZ(0, snap.point[0], snap.point[1], snap.point[2])
+      position.needsUpdate = true
+      snapMarker.material = snap.kind === 'grid' ? snapGridPointMaterial : snapPointMaterial
+      snapMarker.visible = true
+    }
+    const showSnapLabel = (snap, screen) => {
+      if (snap === null || snap === undefined || !Array.isArray(screen)) {
+        snapLabel.hidden = true
+        return
       }
-      const rect = canvas.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return null
-      const inverse = camera.matrixWorldInverse
-      // 粗筛半径必须覆盖"世界阈值在最靠近相机的那根构件上折算出的像素数"；
-      // 否则近处构件命中会被屏幕半径提前剪掉。深度取端点/节点的相机空间 -z。
-      let minDepth = Infinity
-      const trackDepth = (point) => {
-        const depth = -vec3(point).applyMatrix4(inverse).z
-        if (Number.isFinite(depth) && depth > 1e-3 && depth < minDepth) minDepth = depth
-      }
-      const project = (point) => {
-        const projected = vec3(point).project(camera)
-        if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return undefined
-        return [
-          ((projected.x + 1) / 2) * rect.width,
-          ((1 - projected.y) / 2) * rect.height,
-          projected.z,
-        ]
-      }
-      snapScreenIndex = buildScreenPointIndex(candidates, project)
-      snapScreenIndexCameraKey = cameraKey
-      return snapScreenIndex
+      snapLabel.textContent = snapLabelText(snap)
+      snapLabel.dataset.kind = String(snap.kind)
+      snapLabel.style.setProperty('left', `${screen[0] + 12}px`)
+      snapLabel.style.setProperty('top', `${screen[1] + 12}px`)
+      snapLabel.hidden = false
+    }
+    const hideSnapMarker = () => {
+      const wasVisible = snapMarker.visible || snapLabel.hidden === false
+      snapMarker.visible = false
+      snapLabel.hidden = true
+      // 只在真的收起时触发一帧：空闲 pointermove 大部分时候都没有命中，
+      // 不能每移动一次就请求渲染。
+      if (wasVisible) requestRender()
     }
 
-    /** 当前光标下的吸附结果（世界米）。没有落点 / 不在绘制态返回 undefined。 */
+    /**
+     * 候选源：`{nodes, members}` 按 document / geometry 引用缓存。
+     *
+     * 节点 = 文档 joints + 派生 nodes（`collectSnapNodes` 去重、文档优先）；
+     * 构件端点按 `member.joints` 去解析，所以构件与节点共用同一份坐标，
+     * 端点/节点候选投影后才真正重合。
+     */
+    const snapSourceModel = () => {
+      const document = store.document ?? null
+      const geometry = store.geometry ?? null
+      if (
+        snapSourceCacheValue !== null &&
+        snapSourceCacheDocument === document &&
+        snapSourceCacheGeometry === geometry
+      ) {
+        return snapSourceCacheValue
+      }
+      const nodes = collectSnapNodes({ document, nodes: geometry?.nodes })
+      const members = Array.isArray(document?.members) ? document.members : []
+      snapSourceCacheDocument = document
+      snapSourceCacheGeometry = geometry
+      snapSourceCacheValue = { nodes, members, document }
+      return snapSourceCacheValue
+    }
+
+    /** 当前几何候选（命中缓存时零分配；几何/文档引用变了才重新收集）。 */
+    const snapCandidates = () => snapCandidateCache.get(snapSourceModel())
+
+    /**
+     * store 偏好 → 内核 `SnapSettings`（按字段签名缓存，pointermove 不重建 Set）。
+     */
+    const snapSettings = () => {
+      const key = [
+        store.snapEnabled === true ? '1' : '0',
+        store.snapGrid === true ? '1' : '0',
+        String(store.snapRadius),
+        Array.isArray(store.snapKinds) ? store.snapKinds.join(',') : '',
+      ].join('|')
+      if (key !== snapSettingsCacheKey) {
+        snapSettingsCache = snapSettingsFromPrefs({
+          enabled: store.snapEnabled,
+          grid: store.snapGrid,
+          radiusPx: store.snapRadius,
+          kinds: store.snapKinds,
+        })
+        snapSettingsCacheKey = key
+      }
+      return snapSettingsCache
+    }
+
+    /** 复用几何候选数组，只在末尾挂一个动态网格候选。 */
+    const snapPickListFor = (base, grid) => {
+      if (snapPickBase !== base) {
+        snapPickBase = base
+        snapPickList = base.slice()
+      }
+      snapPickList.length = base.length
+      if (grid !== null) snapPickList.push(grid)
+      return snapPickList
+    }
+
+    /** world→clip 矩阵（与渲染/拾取同一条相机换算）；复用对象，不每帧 new。 */
+    const snapViewMatrix = new THREE.Matrix4()
+    const snapViewProjection = () => {
+      camera.updateMatrixWorld()
+      return snapViewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    }
+
+    /**
+     * 当前光标下的吸附结果（世界米）。
+     *
+     * 返回形态兼容点画状态机 `clickDraw` / `moveDrawCursor` 的输入契约
+     * （`kind` / `point` / `screen` / `ref`），额外带 `snapped`：`true` = 内核命中的捕捉点，
+     * `false` = 工作平面兜底点（视口据此决定要不要画标记 / 短路拾取）。
+     *
+     * 绘制态在几何候选全部落空时仍用网格点兜底（网格开启时不受捕捉半径
+     * 限制，与 CAD3D 一致）；空闲悬停不兜底，否则格子之间也会一直显示标记。
+     */
     const snapAtCursor = () => {
       if (lastPointer === null || lastClientPointer === null) return undefined
+      const settings = snapSettings()
       const plane = scenePlaneOf(activeWorkplane())
       // `rayHitOnPlane` 返回的是**点**（不是 `{point}`）；把点直接喂给网格吸附。
       const planePoint = rayHitOnPlane(lastPointer, plane)
-      const spacingMillimetres =
-        workplaneState.axis === 'xy' ? (activeWorkplane().gridSpacing ?? 1000) : 1000
-      const screenIndex = drawState.mode === null ? null : ensureSnapScreenIndex()
-      return snapDrawPoint({
-        cursor: lastClientPointer,
-        candidates: drawCandidates(),
-        ...(screenIndex === null ? {} : { screenIndex }),
-        project: projectToCanvas,
-        plane,
-        planePoint,
-        gridSpacing: spacingMillimetres / MM_PER_METRE,
+      if (settings.enabled === false) {
+        // 捕捉关闭：绘制仍需要一个落点，但不吸附、不画标记。
+        return planePoint === undefined
+          ? undefined
+          : { kind: 'plane', point: planePoint, snapped: false }
+      }
+      const rect = canvas.getBoundingClientRect()
+      if (!(rect.width > 0) || !(rect.height > 0)) return undefined
+      const gridOn = settings.kinds.has('grid')
+      const grid =
+        gridOn && planePoint !== undefined
+          ? gridSnapCandidate({
+              plane,
+              point: planePoint,
+              spacing: store.snapGridSpacing,
+            })
+          : null
+      const hit = pickStructSnap({
+        candidates: snapPickListFor(snapCandidates(), grid),
+        view: snapViewProjection(),
+        pointer: {
+          x: lastClientPointer[0],
+          y: lastClientPointer[1],
+          width: rect.width,
+          height: rect.height,
+        },
+        settings,
       })
+      if (hit !== null) {
+        const screen = Array.isArray(hit.screen) ? hit.screen : projectToCanvas(hit.point)
+        return { ...hit, ...(screen === undefined ? {} : { screen }) }
+      }
+      if (drawState.mode !== null && grid !== null) {
+        const screen = projectToCanvas(grid.point)
+        return {
+          kind: 'grid',
+          point: grid.point,
+          ...(screen === undefined ? {} : { screen }),
+          snapped: true,
+          label: snapKindLabel('grid'),
+          ref: grid.ref,
+        }
+      }
+      return planePoint === undefined
+        ? undefined
+        : { kind: 'plane', point: planePoint, snapped: false }
+    }
+
+    /**
+     * 空闲悬停：更新捕捉标记 / 类型文字（绘制态由 `renderDraw` 统一处理）。
+     *
+     * 不做节流：候选已缓存、投影走矩阵（不分配 Vector3），3000+ 候选在
+     * pointermove 里是毫秒级以内；射线求交才是真正贵的路径，这里不用它。
+     */
+    const syncHoverSnap = () => {
+      if (drawState.mode !== null || pointerDown !== null) {
+        hoverSnap = null
+        hideSnapMarker()
+        return
+      }
+      if (snapSettings().enabled === false) {
+        hoverSnap = null
+        hideSnapMarker()
+        return
+      }
+      const hit = snapAtCursor()
+      if (hit === undefined || hit.snapped !== true) {
+        hoverSnap = null
+        hideSnapMarker()
+        return
+      }
+      hoverSnap = hit
+      showSnapMarker(hit)
+      const screen = Array.isArray(hit.screen) ? hit.screen : projectToCanvas(hit.point)
+      if (screen !== undefined) showSnapLabel(hit, screen)
+      else snapLabel.hidden = true
+      requestRender()
     }
 
     /* ───────────── 对话框（参数确认） ───────────── */
@@ -7671,13 +7909,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         drawSurfaceLine.visible = false
       }
 
+      // 捕捉标记：绘制态用状态机里的 `cursor`（含 kind / point / screen），
+      // 与空闲悬停共用同一个方块 + 类型文字。`kind:'plane'` 表示捕捉关闭
+      // 或没有命中，只画橡皮筋、不画标记。
       const snap = drawState.cursor
-      if (drawState.mode !== null && snap !== null && snap !== undefined) {
-        drawSnapMarker.visible = true
-        drawSnapMarker.position.set(snap.point[0], snap.point[1], snap.point[2])
-        drawSnapMarker.material = snap.kind === 'grid' ? drawGridSnapMaterial : drawSnapMaterial
+      if (drawState.mode !== null && snap !== null && snap !== undefined && snap.kind !== 'plane') {
+        showSnapMarker(snap)
+        const screen = Array.isArray(snap.screen) ? snap.screen : projectToCanvas(snap.point)
+        if (screen !== undefined) showSnapLabel(snap, screen)
+        else snapLabel.hidden = true
       } else {
-        drawSnapMarker.visible = false
+        hideSnapMarker()
       }
       updateDrawPrompt()
       requestRender()
@@ -7700,15 +7942,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingSurface = null
       }
       drawState = next
-      // 进入绘制态时把候选收集与屏幕索引**一次做好**：之后的 mousemove 只
-      // 查询索引。离开时丢掉索引（相机可能在非绘制态转过）。
-      if (next.mode !== null && next.mode !== before) {
-        drawCandidates()
-        ensureSnapScreenIndex()
-      } else if (next.mode === null) {
-        snapScreenIndex = null
-        snapScreenIndexCameraKey = null
-      }
+      // 进入 / 退出绘制态时丢掉悬停捕捉：绘制标记由 `renderDraw()` 从
+      // `drawState.cursor` 统一画，空闲标记不能和它同时挂在画布上。
+      if (next.mode !== before) hoverSnap = null
       applyMouseButtons()
       renderDraw()
       if (drawState.mode !== before) notifyDrawModeChange()
@@ -7845,7 +8081,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       drawSurfaceMaterial.dispose()
       drawMarkerGeometry.dispose()
       drawSnapMaterial.dispose()
-      drawGridSnapMaterial.dispose()
+      // 捕捉标记是屏幕大小恒定的小方块（Points + PointsMaterial），与绘制
+      // 橡皮筋共用同一份生命周期：卸载面板时一起释放，不在组里留几何。
+      snapMarkerGeometry.dispose()
+      snapPointMaterial.dispose()
+      snapGridPointMaterial.dispose()
+      snapLabel.remove()
       drawReadout.remove()
       memberDialog.remove()
     }
@@ -8087,6 +8328,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else {
         hoverMemberId = null
       }
+      // 捕捉：空闲时更新悬停标记（绘制态由 `drawPointerMove` 的状态机负责）。
+      // 必须在 `updateCursorReadout` 之前——状态栏第二行要显示刚命中的类型。
+      if (drawState.mode === null) syncHoverSnap()
       updateCursorReadout()
       // 绘制态：每个 pointermove 都重算吸附并更新橡皮筋（状态机在 draw.js）。
       if (drawState.mode !== null) drawPointerMove()
@@ -8095,6 +8339,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       lastPointer = null
       lastClientPointer = null
       hoverMemberId = null
+      hoverSnap = null
+      hideSnapMarker()
       updateCursorReadout()
       if (drawState.mode !== null) {
         const snap = drawState.cursor
@@ -8117,6 +8363,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         shiftKey: event.shiftKey === true,
         ctrlKey: event.ctrlKey === true,
         metaKey: event.metaKey === true,
+      }
+      // 按下左键先收起悬停标记：拖拽/框选过程中标记不该跟着残影走，
+      // 真正的点选结果在 `pointerup` 里重新算一次捕捉。
+      if (event.button === 0) {
+        hoverSnap = null
+        hideSnapMarker()
       }
       // 左键框选只在非绘制态、**按在空白处**时开始：
       // 按在构件上仍然是点击拾取（Rhino 里从图元上起拖不会框选）。
@@ -8169,6 +8421,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (drawState.mode !== null) {
         drawPointerClick()
         return
+      }
+      // 点选优先吸附（用户 2026-12-05 需求）：光标在捕捉半径内命中节点 /
+      // 构件端点时，直接选中端点所属节点并**短路**射线拾取——画布拾取只选
+      // 构件，节点以前只能在模型树里点。闸门仍会把"节点显示=隐藏"等不可选
+      // 情况挡掉，此时回落到原射线拾取。
+      const snap = snapAtCursor()
+      const snapAction = snapPointerAction(snap)
+      if (snapAction.type === 'select-node') {
+        const gate = refreshSelectionGate()
+        if (gate.isSelectableId('node', snapAction.id)) {
+          clearSelectionFlash()
+          const change = viewportSelection.apply(
+            [{ kind: 'node', id: snapAction.id }],
+            { mode: selectionModeFor(event), source: 'pointer' },
+          )
+          writeSelectionToStore(change.selected)
+          return
+        }
       }
       const id = pickAt(event)
       clearSelectionFlash()
@@ -8437,9 +8707,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 胖线的 linewidth 口径是 CSS px，`LineMaterial` 靠 resolution 把它
       // 换算到裁剪空间；窗口/面板尺寸一变必须同步，否则发光粗细会错乱。
       palette.setLineResolution(width, height)
-      // 画布尺寸变了，屏幕索引的像素坐标也变了：丢掉，下次需要时重建。
-      snapScreenIndex = null
-      snapScreenIndexCameraKey = null
+      // 画布尺寸变了，捕捉标记的屏幕位置也变了：先收起，下一次 pointermove
+      // 按新尺寸重算（避免标记停在旧像素上）。
+      hoverSnap = null
+      hideSnapMarker()
       // 色标是绝对定位的 HTML：画布/窗口尺寸变了必须按新尺寸重排，
       // 否则变窄时它还停在旧位置（越出画布右缘）。
       if (store.geometry !== null) renderLegend()
@@ -8863,10 +9134,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       try {
         // 候选缓存按引用失效；主动清一次是为了覆盖"同一数组引用被就地改写"
         // 的防御路径（正常编辑会整份替换数组，引用比较即可）。
-        if (geometryChanged || documentChanged) {
-          snapCandidateCache.invalidate()
-          snapScreenIndex = null
-          snapScreenIndexCameraKey = null
+        if (geometryChanged || documentChanged || fullModelRebuild || cameraReset) {
+          if (geometryChanged || documentChanged) snapCandidateCache.invalidate()
+          // 几何/相机变了：旧的悬停捕捉点与屏幕位置都作废，等下一次移动重算。
+          hoverSnap = null
+          hideSnapMarker()
         }
         const change = { kind: 'rebuild', detail: plan }
         if (viewportHost !== null) {
@@ -9102,6 +9374,51 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         },
         filter: selectionGate.snapshot(),
         box: lastBoxSelection,
+      }
+    }
+
+    /**
+     * 对象捕捉的只读诊断快照（真机验收用）。
+     *
+     * 只读：不改选择、不动相机、不重建场景。返回的是**画面里真实生效**的
+     * 状态（标记可见性 / 类型文字 / 悬停命中的世界点），不是 store 字段；
+     * 验收据此证明"鼠标移到节点附近真的出现了标记"，而不是只写了偏好。
+     */
+    const snapDiagnosticsSnapshot = () => {
+      const settings = snapSettings()
+      const hover =
+        hoverSnap === null
+          ? null
+          : {
+              kind: hoverSnap.kind,
+              snapped: hoverSnap.snapped === true,
+              label: hoverSnap.label ?? snapKindLabel(hoverSnap.kind),
+              point: Array.isArray(hoverSnap.point) ? [...hoverSnap.point] : null,
+              screen: Array.isArray(hoverSnap.screen) ? [...hoverSnap.screen] : null,
+            }
+      const drawCursor = drawState.cursor
+      return {
+        settings: {
+          enabled: settings.enabled !== false,
+          radiusPx: settings.radiusPx,
+          kinds: [...settings.kinds],
+          gridSpacing: store.snapGridSpacing,
+        },
+        candidateCount: snapCandidates().length,
+        hover,
+        markerVisible: snapMarker.visible,
+        label:
+          snapLabel.hidden || snapLabel.textContent === ''
+            ? null
+            : { text: snapLabel.textContent, kind: snapLabel.dataset.kind ?? null },
+        draw:
+          drawCursor === null || drawCursor === undefined
+            ? null
+            : {
+                kind: drawCursor.kind ?? null,
+                snapped: drawCursor.snapped === true,
+                point: Array.isArray(drawCursor.point) ? [...drawCursor.point] : null,
+              },
       }
     }
 
@@ -9358,6 +9675,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       surfaceDiagnostics: surfaceDiagnosticsSnapshot,
       viewportDiagnostics: viewportDiagnosticsSnapshot,
       selectionDiagnostics: selectionDiagnosticsSnapshot,
+      snapDiagnostics: snapDiagnosticsSnapshot,
       solidDiagnostics: solidDiagnosticsSnapshot,
       loadDiagnostics: loadDiagnosticsSnapshot,
       linkDiagnostics: linkDiagnosticsSnapshot,

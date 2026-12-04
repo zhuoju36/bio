@@ -41,7 +41,12 @@ import {
   timeHistoryFramesOf,
   timeHistoryOf,
 } from './result-step.js'
-import { createDefaultDisplayPersistence } from './persist.js'
+import {
+  createDefaultDisplayPersistence,
+  normalizeSnapGridSpacing,
+  normalizeSnapKinds,
+  normalizeSnapRadius,
+} from './persist.js'
 import { isColorMode } from './model-color.js'
 import {
   getResultColorProvider,
@@ -50,6 +55,7 @@ import {
 } from './result-color.js'
 import { isLocalAxisCategory } from './local-axes.js'
 import { isSolidDisplayMode } from './solid-display.js'
+import { SNAP_GEOMETRY_KINDS } from './snap-source.js'
 import { isSurfaceDisplayMode } from './surface-display.js'
 import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibility.js'
 import { t } from './i18n.js'
@@ -408,6 +414,20 @@ export const store = {
   showReleases: storedDisplay.showReleases,
   /** 工作平面网格开关；默认开（属于交互反馈，不是模型信息）。 */
   showGrid: storedDisplay.showGrid,
+  /**
+   * 对象捕捉（2026-12-05 用户需求）：总开关 / 网格吸附 / 半径 / 网格间距 /
+   * 逐类型开关。与显示模式同属**本地界面偏好**：不进文档、不参与求解，
+   * 由 `persist.js` 落到 `localStorage`，刷新后保持。
+   *
+   * `snapKinds` 只存结构候选源能生成的类型（端点 / 节点 / 中点）；交点由
+   * 内核支持、结构源尚未生成（见 `snap-source.js` 的 TODO），因此不在这里
+   * 提供一个"打开也永远没有候选"的开关。
+   */
+  snapEnabled: storedDisplay.snapEnabled,
+  snapGrid: storedDisplay.snapGrid,
+  snapRadius: storedDisplay.snapRadius,
+  snapGridSpacing: storedDisplay.snapGridSpacing,
+  snapKinds: storedDisplay.snapKinds,
   /**
    * 非结果视图的着色方式（P153）：`default` / `material` / `section` /
    * `type` / `group`。
@@ -1465,6 +1485,90 @@ export const store = {
     this.emit()
   },
 
+  /**
+   * 对象捕捉总开关（2026-12-05）：关闭后视口回到原来的射线拾取、不画标记。
+   *
+   * 与显示开关一样是纯视图状态：默认开、进 `localStorage`、同值不 emit。
+   *
+   * @param {unknown} value
+   * @returns {boolean} 状态是否真的变了（命令据此决定要不要回执）
+   */
+  setSnapEnabled(value) {
+    const next = Boolean(value)
+    if (this.snapEnabled === next) return false
+    this.snapEnabled = next
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /** 网格吸附开关（默认关；开启后绘制落点按 `snapGridSpacing` 取整）。 */
+  setSnapGrid(value) {
+    const next = Boolean(value)
+    if (this.snapGrid === next) return false
+    this.snapGrid = next
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /**
+   * 捕捉半径（CSS px）：交给 `normalizeSnapRadius` clamp 到 5–30。
+   *
+   * 设置页只给 5 / 10 / 20 三档，但 store/命令入口仍接受任意合法值——旧偏好
+   * 或脚本不该因为"不是预设档位"被静默改回默认。
+   */
+  setSnapRadius(value) {
+    const next = normalizeSnapRadius(value)
+    if (this.snapRadius === next) return false
+    this.snapRadius = next
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /** 网格间距（米）：只认 0.1 / 1，其它值回落默认 1。 */
+  setSnapGridSpacing(value) {
+    const next = normalizeSnapGridSpacing(value)
+    if (this.snapGridSpacing === next) return false
+    this.snapGridSpacing = next
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /**
+   * 逐类型捕捉开关（端点 / 节点 / 中点）。
+   *
+   * `snapKinds` 存数组（可读、可持久化），顺序固定为 `SNAP_GEOMETRY_KINDS`，
+   * 这样设置页/命令按钮不会因为 Set 迭代顺序在刷新后换位。未知类型忽略。
+   *
+   * @param {string} kind
+   * @param {unknown} enabled
+   * @returns {boolean} 是否真的变了
+   */
+  setSnapKind(kind, enabled) {
+    if (!SNAP_GEOMETRY_KINDS.includes(kind)) return false
+    const current = normalizeSnapKinds(this.snapKinds)
+    const nextSet = new Set(current)
+    if (enabled === true) nextSet.add(kind)
+    else nextSet.delete(kind)
+    const next = SNAP_GEOMETRY_KINDS.filter((entry) => nextSet.has(entry))
+    if (next.length === current.length && next.every((entry, index) => entry === current[index])) {
+      return false
+    }
+    this.snapKinds = next
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /** 反转一个类型的捕捉开关（功能区按钮用）。 */
+  toggleSnapKind(kind) {
+    const current = normalizeSnapKinds(this.snapKinds)
+    return this.setSnapKind(kind, !current.includes(kind))
+  },
+
   setShowGravity(value) {
     this.showGravity = Boolean(value)
     this.persistDisplay()
@@ -1515,6 +1619,11 @@ export const store = {
       showFrameLocalAxes: this.showFrameLocalAxes,
       showSurfaceLocalAxes: this.showSurfaceLocalAxes,
       showSolidLocalAxes: this.showSolidLocalAxes,
+      snapEnabled: this.snapEnabled,
+      snapGrid: this.snapGrid,
+      snapRadius: this.snapRadius,
+      snapGridSpacing: this.snapGridSpacing,
+      snapKinds: this.snapKinds,
       colorMode: this.colorMode,
       deformationScaleMode: this.deformationScaleMode,
       scale: this.scale,

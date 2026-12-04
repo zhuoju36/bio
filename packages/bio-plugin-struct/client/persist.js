@@ -15,8 +15,15 @@
  * 标签、不显示支座；网格保留），所以集中写在这里而不是各调用点。
  */
 /** 结构化模型着色方式的白名单来自纯函数模块，避免设置 / store 各写一份。 */
+import { snapRadius } from '@building-in-one/bio-viewport'
+
 import { isLoadDirectionFilter } from './loads.js'
 import { isColorMode } from './model-color.js'
+import {
+  SNAP_DEFAULT_GRID_SPACING,
+  SNAP_GEOMETRY_KINDS,
+  SNAP_GRID_SPACINGS,
+} from './snap-source.js'
 import { DEFAULT_SOLID_DISPLAY_MODE, isSolidDisplayMode } from './solid-display.js'
 import { DEFAULT_SURFACE_DISPLAY_MODE, isSurfaceDisplayMode } from './surface-display.js'
 
@@ -75,6 +82,19 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
    */
   colorMode: 'default',
   /**
+   * 对象捕捉（2026-12-05 用户需求「参照三维建模专业做捕捉」）：
+   *  - `snapEnabled`：总开关，默认开（捕捉是点选/点画的基本手感）；
+   *  - `snapGrid`：网格吸附，默认关（与 CAD3D 一致：网格会把自由取点吸到格点）；
+   *  - `snapRadius`：屏幕像素半径，默认 10（内核 clamp 5–30）；
+   *  - `snapGridSpacing`：网格间距（米），0.1 / 1 两档，默认 1；
+   *  - `snapKinds`：逐类型开关，默认端点 / 节点 / 中点；交点候选尚未实现。
+   */
+  snapEnabled: true,
+  snapGrid: false,
+  snapRadius: 10,
+  snapGridSpacing: SNAP_DEFAULT_GRID_SPACING,
+  snapKinds: Object.freeze([...SNAP_GEOMETRY_KINDS]),
+  /**
    * 变形放大模式：`auto` 自适应（默认，按包围盒与最大位移算）/
    * `custom` 用户指定倍数。旧 localStorage 没有这个字段时按 auto 处理。
    */
@@ -95,10 +115,61 @@ const BOOLEAN_KEYS = [
   'showFrameLocalAxes',
   'showSurfaceLocalAxes',
   'showSolidLocalAxes',
+  // 对象捕捉（2026-12-05）：总开关默认开、网格吸附默认关。
+  'snapEnabled',
+  'snapGrid',
 ]
 
 /** 荷载显示的三个独立开关（P304）；旧偏好只有总开关 `showLoads`。 */
 const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads']
+
+/** 结构捕捉源真正会生成候选的几何类型；逐类型开关只认这几个。 */
+const SNAP_GEOMETRY_KIND_SET = new Set(SNAP_GEOMETRY_KINDS)
+
+/** 网格间距白名单（0.1 / 1 m）；其它值（含旧偏好坏值）回落默认 1 m。 */
+const SNAP_GRID_SPACING_SET = new Set(SNAP_GRID_SPACINGS)
+
+/**
+ * 逐类型开关归一化：只保留结构源能生成的类型、去重、保持默认顺序。
+ *
+ * 非数组（旧偏好 / 手改坏值）回落默认集合；**空数组是合法配置**（几何类型
+ * 全关、只剩网格），不能当成"没设置"。
+ *
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+export function normalizeSnapKinds(value) {
+  if (!Array.isArray(value)) return [...SNAP_GEOMETRY_KINDS]
+  const kinds = []
+  for (const kind of value) {
+    if (typeof kind !== 'string' || !SNAP_GEOMETRY_KIND_SET.has(kind)) continue
+    if (!kinds.includes(kind)) kinds.push(kind)
+  }
+  return kinds
+}
+
+/**
+ * 捕捉半径归一化：交给内核 `snapRadius`（clamp 5–30、非法回 10）。
+ *
+ * 不在设置层另写一套 min/max：状态栏、视口、设置页必须显示同一个值。
+ *
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function normalizeSnapRadius(value) {
+  return snapRadius(typeof value === 'number' ? value : Number(value))
+}
+
+/**
+ * 网格间距归一化：只认 0.1 / 1 m 两档，其它值回落默认 1 m。
+ *
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function normalizeSnapGridSpacing(value) {
+  const numeric = Number(value)
+  return SNAP_GRID_SPACING_SET.has(numeric) ? numeric : SNAP_DEFAULT_GRID_SPACING
+}
 
 /**
  * 任意输入 → 合法的显示偏好（不抛异常）。
@@ -123,6 +194,8 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
  *            showGrid:boolean,
  *            showNodeLocalAxes:boolean, showFrameLocalAxes:boolean,
  *            showSurfaceLocalAxes:boolean, showSolidLocalAxes:boolean,
+ *            snapEnabled:boolean, snapGrid:boolean, snapRadius:number,
+ *            snapGridSpacing:number, snapKinds:string[],
  *            colorMode:'default'|'material'|'section'|'type'|'group',
  *            deformationScaleMode:'auto'|'custom', scale:number}}
  */
@@ -172,6 +245,11 @@ export function normalizeDisplaySettings(raw) {
   if (typeof source.scale === 'number' && Number.isFinite(source.scale) && source.scale > 0) {
     settings.scale = source.scale
   }
+  // 对象捕捉（2026-12-05）：布尔项已由 BOOLEAN_KEYS 处理；半径 / 间距 / 类型
+  // 各自归一化，坏偏好不会让 pointermove 里出现 NaN 半径或未知类型。
+  settings.snapRadius = normalizeSnapRadius(source.snapRadius)
+  settings.snapGridSpacing = normalizeSnapGridSpacing(source.snapGridSpacing)
+  settings.snapKinds = normalizeSnapKinds(source.snapKinds)
   return settings
 }
 

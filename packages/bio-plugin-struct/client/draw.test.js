@@ -3,8 +3,7 @@
  *
  * 这里钉的是**决策点**，不是渲染外观：
  *
- *  - 吸附优先级（节点 > 构件端点 > 网格）与**像素**容差；
- *  - 网格取整在工作平面坐标系里做（不是世界轴硬编码）；
+ *  - 吸附结果只作为状态机输入（候选/命中在内核与 `snap-source.js`）；
  *  - 橡皮筋几何（长度 / 中点 / 零长度返回 undefined）；
  *  - 两次点击的状态转换、终点=起点的拒绝、取消后状态与预览一起清空；
  *  - 支座拒绝孤立节点（可操作消息）、构件按钮标题 `✓ 绘制中`；
@@ -14,11 +13,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  DRAW_GRID_SPACING,
   DRAW_MODE_LIST,
   DRAW_MODES,
-  DRAW_PIXEL_TOLERANCE,
-  collectSnapCandidates,
   createDrawState,
   clickDraw,
   completeSurfaceDraw,
@@ -37,144 +33,14 @@ import {
   resolveMemberEnd,
   rubberBand,
   sameNodeKey,
-  snapDrawPoint,
-  snapToGrid,
-  snapToScreen,
   surfaceDrawPreview,
   surfacePointLimit,
   toggleDrawMode,
 } from './draw.js'
-import { WORKPLANE_PRESETS } from './workplane.js'
 
 const close = (actual, expected, tolerance = 1e-9) => {
   assert.ok(Math.abs(actual - expected) <= tolerance, `期望 ${expected}，实际 ${actual}`)
 }
-
-/**
- * 假投影：把世界 XZ 平面线映射到屏幕像素（与相机距离无关）。
- * 这里只需要"可预测的相对位置"，不模拟透视——优先级/容差才是被测对象。
- */
-const project = ([x, y]) => [x * 100, y * 100]
-
-/* ─────────────────────────── 吸附 ─────────────────────────── */
-
-test('collectSnapCandidates：派生结点 / 孤立结点算 node，构件首末点算 endpoint；畸形条目跳过', () => {
-  const candidates = collectSnapCandidates({
-    nodes: [{ id: 1, coords: [0, 0, 0] }, { id: 2, coords: [Number.NaN, 0, 0] }],
-    document: {
-      joints: [
-        { id: 1, coords: [0, 0, 0] },
-        { id: 2, coords: [0, 3, 0] },
-        { id: 3, coords: [5, 3, 0] },
-        { id: 4, coords: [Number.NaN, 0, 0] },
-        { id: 5, coords: [6, 0, 0] },
-      ],
-      members: [
-        { id: 7, kind: 'frame', joints: [1, 5] },
-        { id: 8, kind: 'frame', joints: [5] },
-        null,
-      ],
-    },
-  })
-  // 1 个有效派生结点 + 2 个孤立结点（joint 2/3）+ 构件 7 的 i/j + 构件 8 的 i = 6。
-  assert.equal(candidates.length, 6)
-  assert.deepEqual(
-    candidates.map((candidate) => `${candidate.kind}:${candidate.ref.kind}`),
-    [
-      'node:node',
-      'node:joint',
-      'node:joint',
-      'endpoint:endpoint',
-      'endpoint:endpoint',
-      'endpoint:endpoint',
-    ],
-  )
-  // 单点构件只出 i 端（不重复加 j）。
-  assert.equal(candidates.filter((candidate) => candidate.ref.memberId === 8).length, 1)
-})
-
-test('snapToScreen：容差按屏幕像素——同一点在缩放下远近都命中，超出 10px 不命中', () => {
-  const candidates = [{ kind: 'node', point: [1, 0, 0], ref: { kind: 'node', id: 1 } }]
-  assert.ok(snapToScreen({ cursor: [100, 0], candidates, project }) !== undefined)
-  assert.ok(snapToScreen({ cursor: [109.9, 0], candidates, project }) !== undefined)
-  const outside = snapToScreen({ cursor: [110.1, 0], candidates, project })
-  assert.equal(outside, undefined)
-
-  // 同一个世界点、放大 10 倍后屏幕距离也放大：旧落点不该再吸附。
-  const zoomed = (point) => [point[0] * 1000, point[2] * 1000]
-  assert.equal(snapToScreen({ cursor: [100, 0], candidates, project: zoomed }), undefined)
-  assert.ok(snapToScreen({ cursor: [1000, 0], candidates, project: zoomed }) !== undefined)
-})
-
-test('snapToScreen：优先级 节点 > 构件端点（即使端点像素距离更近）', () => {
-  const candidates = [
-    { kind: 'endpoint', point: [5, 0, 0], ref: { kind: 'endpoint', memberId: 3, end: 'j' } },
-    { kind: 'node', point: [5.05, 0, 0], ref: { kind: 'node', id: 9 } },
-  ]
-  // 光标在构件端点正上（距离 0），结点偏 0.05 m = 5px，仍在 10px 容差内。
-  const hit = snapToScreen({ cursor: [500, 0], candidates, project })
-  assert.equal(hit?.kind, 'node', '节点应赢过端点')
-  assert.equal(hit?.ref.id, 9)
-})
-
-test('snapToScreen：同优先级取更近；超出容差全都不吸', () => {
-  const candidates = [
-    { kind: 'node', point: [1, 0, 0], ref: { kind: 'node', id: 1 } },
-    { kind: 'node', point: [1.05, 0, 0], ref: { kind: 'node', id: 2 } },
-  ]
-  const hit = snapToScreen({ cursor: [104, 0], candidates, project })
-  assert.equal(hit?.ref.id, 2)
-  assert.equal(
-    snapToScreen({ cursor: [200, 0], candidates, project }),
-    undefined,
-  )
-})
-
-test('snapDrawPoint：优先吸附节点；没有候选时落到工作平面网格点', () => {
-  const plane = WORKPLANE_PRESETS.worldXY
-  // 光标在 XY 平面上的 (3.2, 4.4, 0)，没有候选 → 网格 (3, 4, 0)。
-  const grid = snapDrawPoint({
-    cursor: [320, 440],
-    candidates: [],
-    project,
-    plane,
-    planePoint: [3.2, 4.4, 0],
-    gridSpacing: 1,
-  })
-  assert.equal(grid?.kind, 'grid')
-  assert.deepEqual(grid?.point, [3, 4, 0])
-
-  const hit = snapDrawPoint({
-    cursor: [320, 440],
-    candidates: [{ kind: 'node', point: [3.2, 4.4, 0], ref: { kind: 'node', id: 5 } }],
-    project,
-    plane,
-    planePoint: [3.2, 4.4, 0],
-    gridSpacing: 1,
-  })
-  assert.equal(hit?.kind, 'node')
-})
-
-test('snapToGrid：按工作平面的 u/v 取整（XZ 立面也正确，不硬编码世界轴）', () => {
-  const plane = WORKPLANE_PRESETS.worldXZ // u = −X, v = +Z
-  // (2.2, 0, 3.7)：u 坐标 = −2.2 → 取整 −2 → 世界 X = +2；v = 3.7 → 4。
-  assert.deepEqual(snapToGrid(plane, [2.2, 0, 3.7], 1), [2, 0, 4])
-  // 畸形输入返回 undefined，不抛异常。
-  assert.equal(snapToGrid(null, [0, 0, 0], 1), undefined)
-  assert.equal(snapToGrid(plane, [Number.NaN, 0, 0], 1), undefined)
-  // 非法格距**回退到默认 1 m**（不让一次坏配置把吸附功能整个关掉）。
-  assert.deepEqual(snapToGrid(plane, [0, 0, 0], 0), [0, 0, 0])
-})
-
-test('normalizePoint / sameNodeKey：畸形输入不抛异常；容差与派生 nodeKey 一致', () => {
-  assert.deepEqual(normalizePoint([1, 2, 3]), [1, 2, 3])
-  for (const bad of [null, [1, 2], [1, 2, Number.NaN], 'x', {}]) {
-    assert.equal(normalizePoint(bad), undefined)
-  }
-  assert.equal(sameNodeKey([0, 0, 0], [0, 0, 0.0000001]), true)
-  assert.equal(sameNodeKey([0, 0, 0], [0, 0, 0.001]), false)
-  assert.equal(sameNodeKey(null, [0, 0, 0]), false)
-})
 
 /* ─────────────────────────── 橡皮筋 ─────────────────────────── */
 
@@ -366,10 +232,9 @@ test('drawCommandTitle：当前模式显示 ✓ 绘制中，其它按钮保持�
   assert.equal(drawCommandTitle('future-mode', createDrawState()), '', '白名单外不冒用别的工具名')
 })
 
-test('常量：容差 10px、默认格距 1m（与视口/楼层网格同口径）', () => {
-  assert.equal(DRAW_PIXEL_TOLERANCE, 10)
-  assert.equal(DRAW_GRID_SPACING, 1)
+test('distance3：三维距离', () => {
   close(distance3([0, 0, 0], [1, 2, 2]), 3)
+  assert.ok(Number.isNaN(distance3(null, [0, 0, 0])), '畸形输入返回 NaN（调用方用 isFinite 挡）')
 })
 
 /* ─────────────────────────── 连接（Link） ─────────────────────────── */
@@ -426,7 +291,7 @@ test('连接：橡皮筋预览与提示条（含吸附优先级）', () => {
 
   const firstPrompt = drawPrompt(toggleDrawMode(createDrawState(), DRAW_MODES.link).state)
   assert.match(firstPrompt.message, /连接端点 1/)
-  assert.match(firstPrompt.hint, /节点 > 构件端点 > 网格/)
+  assert.match(firstPrompt.hint, /端点 > 节点 > 中点 > 网格/)
   const secondPrompt = drawPrompt(state)
   assert.match(secondPrompt.message, /连接端点 2/)
   const confirming = drawPrompt({
