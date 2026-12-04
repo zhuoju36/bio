@@ -2641,10 +2641,7 @@ export function membersBatchRemoveRequest(
   // 只有真的移除了引用才带 `cascaded`（与单条删除同一口径：空汇总不出现该字段）。
   const cascadedRemoval =
     cascaded !== undefined &&
-    cascaded.supports.length +
-      cascaded.patternLoads.length +
-      cascaded.timeSeriesLoads.length >
-      0
+    cascaded.patternLoads.length + cascaded.timeSeriesLoads.length > 0
       ? cascaded
       : undefined
   return {
@@ -2691,7 +2688,7 @@ export function memberReferencesRequest(
       ],
     }
   }
-  // 引用清单**平铺**在响应顶层（supports / patternLoads / timeSeriesLoads / total）：
+  // 引用清单**平铺**在响应顶层（patternLoads / timeSeriesLoads / total）：
   // 契约就是"我删这根构件会连带删掉什么"，多套一层 references 只会让每个消费方
   // 多写一次解包；member 是给人看的标签，不参与引用计数。
   const report = collectMemberReferences(document, rawId)

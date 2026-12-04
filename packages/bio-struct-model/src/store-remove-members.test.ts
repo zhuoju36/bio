@@ -14,7 +14,7 @@
  *
  * v7 的引用口径与 v6 不同，本文件按新口径锁：
  *  - 支座锚在 **joint** 上，删构件不会让支座悬空，所以**不算构件引用**、
- *    也不进级联汇总（`supports` 恒空）；joint 保留，支座原样还在；
+ *    也不进级联汇总（汇总里没有支座一类）；joint 保留，支座原样还在；
  *  - 结点荷载迁移后锚 joint（同样不算构件引用）；只有构件级荷载行
  *    （`line` / `surface` / `temperature` / `strain`）和时程荷载
  *    （`target.member`）会被级联剥离。
@@ -33,7 +33,7 @@ import type {
 
 import { StructModelStore } from './store.ts'
 
-const EMPTY_SUMMARY = { supports: [], patternLoads: [], timeSeriesLoads: [] } as const
+const EMPTY_SUMMARY = { patternLoads: [], timeSeriesLoads: [] } as const
 
 /** 一份可派生的空文档骨架（v6 坐标形状；材料 E + 矩形框架截面齐全）。 */
 function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
@@ -224,7 +224,6 @@ test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇�
   const second = sequentialStore.removeMember(2, { cascade: true })
   assert.ok(first && second, '逐根级联删除必须返回明细')
   const expected = {
-    supports: [...first.supports, ...second.supports],
     patternLoads: [...first.patternLoads, ...second.patternLoads],
     timeSeriesLoads: [...first.timeSeriesLoads, ...second.timeSeriesLoads],
   }
@@ -234,7 +233,6 @@ test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇�
   assert.deepEqual(documentOf(store), documentOf(sequentialStore), '最终文档必须与逐根删除一致')
 
   // 顺序：输入 [4, 2] → 构件 4 的桶在前，构件 2 的桶在后。
-  assert.deepEqual(summary.supports, [], 'v7 支座锚 joint，不属于构件引用 / 级联汇总')
   assert.deepEqual(summary.patternLoads, [
     { patternId: 21, loadIndex: 2 },
     { patternId: 22, loadIndex: 0 },

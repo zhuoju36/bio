@@ -1137,7 +1137,7 @@ test('member-references：荷载行 / 时程荷载都返回，支座不计（锚
   assert.deepEqual(result.member, { id: 2, kind: 'frame' })
   assert.equal(result.total, 3)
   // v7：支座锚在 joint 上，删构件不会让它悬空，所以不是构件引用。
-  assert.deepEqual(result.supports, [])
+  assert.equal('supports' in result, false, '引用清单不再有支座一类（ADR-0057）')
   assert.deepEqual(
     result.patternLoads.map((entry) => [entry.patternId, entry.loadIndex, entry.kind]),
     [
@@ -1152,7 +1152,7 @@ test('member-references：荷载行 / 时程荷载都返回，支座不计（锚
   // 无引用构件返回空清单（不是错误）：界面据此直接删、不弹确认框。
   const empty = expectReferencesOk(memberReferencesRequest(createHarness().service, 1))
   assert.equal(empty.total, 0)
-  assert.deepEqual(empty.supports, [])
+  assert.equal('supports' in empty, false, '空引用清单同样没有支座一类')
   assert.deepEqual(empty.patternLoads, [])
   assert.deepEqual(empty.timeSeriesLoads, [])
 
@@ -1187,7 +1187,7 @@ test('member-references 批量：一次返回多根、顺序与请求一致，�
   const batch = expectBatchReferencesOk(memberReferencesBatchRequest(service, [2, 1]))
   assert.deepEqual(batch.entries.map((entry) => entry.member.id), [2, 1])
   assert.equal(batch.entries[0]?.total, 3)
-  assert.deepEqual(batch.entries[0]?.supports, [])
+  assert.equal('supports' in (batch.entries[0] ?? {}), false, '批量引用清单同样没有支座一类')
   // 构件 1 只被时程荷载引用（夹具里的对照项），引用口径必须与单条一致。
   assert.equal(batch.entries[1]?.total, 1)
   const singleTwo = expectReferencesOk(memberReferencesRequest(service, 2))
@@ -1226,8 +1226,7 @@ test('members batch-remove：N 根一批 = 一步 undo；级联汇总含荷载�
   assert.deepEqual(result.ids, [2, 1])
   // 汇总按**请求 id 顺序**拼接，每根内部按文档顺序（与逐根 removeMember 一致）。
   assert.deepEqual(result.cascaded, {
-    // 支座是结点属性，永远不在构件级联里（字段保留但恒为空）。
-    supports: [],
+    // 支座是结点属性，构件级联汇总里没有支座一类（ADR-0057）。
     patternLoads: [
       { patternId: 2, loadIndex: 0 },
       { patternId: 2, loadIndex: 1 },
@@ -1329,7 +1328,6 @@ test('members remove：cascade:true 返回 cascaded 明细，删构件 + 荷载�
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(result.cascaded, {
-    supports: [],
     patternLoads: [
       { patternId: 2, loadIndex: 0 },
       { patternId: 2, loadIndex: 1 },
