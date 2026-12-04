@@ -903,11 +903,13 @@ export const workbenchMessages = {
     'workbench.properties.support.no-dofs': '无（弹簧支座）',
     'workbench.properties.support.spring-dofs': '弹簧自由度',
     'workbench.properties.support.dofs-edit': '自由度（勾选 = 固定）',
-    'workbench.properties.support.dofs-hint': '任一手动组合会切换到「自定义」预设；同一自由度固定 + 弹簧会报冲突。',
+    'workbench.properties.support.dofs-hint':
+      '任一手动组合会切换到「自定义」预设；同一自由度固定 + 弹簧会报冲突（弹簧在「节点弹簧」里编辑）。',
     'workbench.properties.support.dofs-apply': '应用自由度',
     'workbench.properties.support.dofs-saved': '已更新自由度',
     'workbench.properties.support.dofs-unchanged': '没有改动',
-    'workbench.properties.support.dofs-empty': '至少勾选一个自由度，或给该支座保留弹簧刚度。',
+    'workbench.properties.support.dofs-empty':
+      '至少勾选一个固定自由度；只做弹性约束请用「节点弹簧」。',
     'workbench.properties.support.springs': '弹簧刚度（N/m、N·m/rad）',
     'workbench.properties.support.settlement': '沉降（m、rad）',
     'workbench.properties.axes.title': '局部坐标轴',
@@ -2642,6 +2644,7 @@ export const workbenchMessages = {
     'workbench.assign.command.node-axes': '局部坐标系',
     'workbench.assign.command.node-coordinates': '坐标',
     'workbench.assign.command.node-constraints': '支座约束',
+    'workbench.assign.command.joint-spring': '节点弹簧',
     'workbench.assign.command.frame-section': '截面',
     'workbench.assign.command.material': '材料',
     'workbench.assign.command.releases': '释放',
@@ -2820,6 +2823,25 @@ export const workbenchMessages = {
     'workbench.assign.jointSupport.clear': '清除支座（自由节点）',
     'workbench.assign.jointSupport.done': '已对 {count} 个节点指定支座。',
     'workbench.assign.jointSupport.history': '指定节点支座（{count} 个）',
+    'workbench.assign.support.spring-note':
+      '弹簧（{dofs}）在「节点弹簧」里编辑；本对话框只改预设 / 固定自由度。',
+    'workbench.assign.support.spring-conflict':
+      '自由度 {dofs} 已在「节点弹簧」里设了刚度，不能再在这里固定：请二选一（先清掉弹簧，或取消勾选）。',
+
+    // 结点弹簧（与支座独立的指定命令）
+    'workbench.assign.jointSpring.title': '指定节点弹簧',
+    'workbench.assign.jointSpring.action': '指定节点弹簧刚度',
+    'workbench.assign.jointSpring.hint':
+      '0 或留空 = 不设弹簧；平动 N/m、转动 N·m/rad。清空全部弹簧后，只靠弹簧约束的支座会被移除（节点回到自由）。',
+    'workbench.assign.jointSpring.mixed': '已选节点的弹簧刚度不一致：确认后统一为下列值。',
+    'workbench.assign.jointSpring.fixed-note':
+      '节点已固定 {dofs}：这些自由度不能再加弹簧；请先在「支座」里释放。',
+    'workbench.assign.jointSpring.conflict':
+      '自由度 {dofs} 已在「支座」里固定，不能再加弹簧：请二选一（先在「支座」里释放，或把该刚度改为 0）。',
+    'workbench.assign.jointSpring.invalid': '弹簧刚度必须是 6 个有限非负数（0 / 留空 = 不设）。',
+    'workbench.assign.jointSpring.noop': '该节点没有弹簧，无需清除。',
+    'workbench.assign.jointSpring.done': '已更新 {count} 个节点的弹簧。',
+    'workbench.assign.jointSpring.history': '指定节点弹簧（{count} 个）',
 
     // 连接刚度
     'workbench.assign.link.title': '指定连接刚度',
@@ -3689,11 +3711,13 @@ export const workbenchMessages = {
     'workbench.properties.support.no-dofs': 'None (spring support)', // needs-review
     'workbench.properties.support.spring-dofs': 'Spring DOFs', // needs-review
     'workbench.properties.support.dofs-edit': 'DOFs (checked = fixed)', // needs-review
-    'workbench.properties.support.dofs-hint': 'Any manual combination switches the preset to Custom; fixing and springing the same DOF is reported as a conflict.', // needs-review
+    'workbench.properties.support.dofs-hint':
+      'Any manual combination switches the preset to Custom; fixing and springing the same DOF is reported as a conflict (springs are edited in "Joint springs").', // needs-review
     'workbench.properties.support.dofs-apply': 'Apply DOFs', // needs-review
     'workbench.properties.support.dofs-saved': 'DOFs updated', // needs-review
     'workbench.properties.support.dofs-unchanged': 'No change', // needs-review
-    'workbench.properties.support.dofs-empty': 'Check at least one DOF, or keep a spring stiffness on this support.', // needs-review
+    'workbench.properties.support.dofs-empty':
+      'Check at least one fixed DOF; for spring-only restraint use "Joint springs".', // needs-review
     'workbench.properties.support.springs': 'Spring stiffness (N/m, N·m/rad)', // needs-review
     'workbench.properties.support.settlement': 'Settlement (m, rad)', // needs-review
     'workbench.properties.axes.title': 'Local axes', // needs-review
@@ -5409,6 +5433,7 @@ export const workbenchMessages = {
     'workbench.assign.command.node-axes': 'Local axes', // needs-review
     'workbench.assign.command.node-coordinates': 'Coordinates', // needs-review
     'workbench.assign.command.node-constraints': 'Restraints…', // needs-review
+    'workbench.assign.command.joint-spring': 'Joint springs', // needs-review
     'workbench.assign.command.frame-section': 'Section', // needs-review
     'workbench.assign.command.material': 'Material', // needs-review
     'workbench.assign.command.releases': 'Releases', // needs-review
@@ -5589,6 +5614,27 @@ export const workbenchMessages = {
     'workbench.assign.jointSupport.clear': 'Clear support (free joint)', // needs-review
     'workbench.assign.jointSupport.done': 'Assigned supports on {count} joints.', // needs-review
     'workbench.assign.jointSupport.history': 'Assign joint supports ({count})', // needs-review
+    'workbench.assign.support.spring-note':
+      'Springs ({dofs}) are edited in "Joint springs"; this dialog only changes the preset / fixed DOFs.', // needs-review
+    'workbench.assign.support.spring-conflict':
+      'DOF {dofs} already has a spring in "Joint springs" and cannot be fixed here: clear the spring first, or uncheck it.', // needs-review
+
+    // Joint springs (a separate assign command from supports)
+    'workbench.assign.jointSpring.title': 'Assign joint springs', // needs-review
+    'workbench.assign.jointSpring.action': 'assign joint spring stiffness', // needs-review
+    'workbench.assign.jointSpring.hint':
+      '0 or blank = no spring; translation N/m, rotation N·m/rad. Clearing every spring removes a support that only had springs (the node becomes free).', // needs-review
+    'workbench.assign.jointSpring.mixed':
+      'Selected joints have different spring stiffness; confirming unifies them to the values below.', // needs-review
+    'workbench.assign.jointSpring.fixed-note':
+      'The node is fixed in {dofs}: no spring can be added there; release it in "Supports" first.', // needs-review
+    'workbench.assign.jointSpring.conflict':
+      'DOF {dofs} is fixed in "Supports"; a spring cannot be added there: release it first, or set that stiffness to 0.', // needs-review
+    'workbench.assign.jointSpring.invalid':
+      'Spring stiffness must be six finite non-negative numbers (0 / blank = none).', // needs-review
+    'workbench.assign.jointSpring.noop': 'This joint has no springs; nothing to clear.', // needs-review
+    'workbench.assign.jointSpring.done': 'Updated springs on {count} joints.', // needs-review
+    'workbench.assign.jointSpring.history': 'Assign joint springs ({count})', // needs-review
 
     // Link stiffness
     'workbench.assign.link.title': 'Assign link stiffness', // needs-review

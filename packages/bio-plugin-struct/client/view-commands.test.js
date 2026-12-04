@@ -1015,8 +1015,9 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
  * （顺序即 order 20–35；面应力 35 排在框架应力 31–34 之后）。框架应力按
  * 分量拆成 4 个按钮，共用 frameStress 视图。
  * P313：不再有「原始」按钮（与还原视图重复）。
- * 2026-12-05：「变形」不再是视图按钮，与「振型」合并为
- * `struct.result.deformation` 下拉（契约在 `result-commands.test.js`）。
+ * 2026-12-05 二次裁决：「变形」是**变形族按钮**（勾选态同时覆盖
+ * `deformation` 与 `mode`，契约在 `result-commands.test.js`），因此不在本
+ * 通用「一个视图 = 一个按钮」清单里；振型由统一下拉切换。
  */
 const RESULT_VIEW_COMMANDS = [
   ['struct.result.moment-my', 'momentY', '弯矩 M_y'],
@@ -1058,7 +1059,7 @@ test('结果视图：11 条命令注册，id / tab / group / order 与用户裁�
   assert.equal(
     byId.size,
     17,
-    '11 个视图按钮（框架应力 4 个分量按钮）+ 变形/振型合并下拉 + 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位',
+    '11 个视图按钮（框架应力 4 个分量按钮）+ 变形族按钮 + 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位',
   )
   const expected = [
     ['struct.result.moment-my', RESULT_GROUP_FORCE, 20],
@@ -1077,7 +1078,8 @@ test('结果视图：11 条命令注册，id / tab / group / order 与用户裁�
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少结果视图命令 ${id}`)
     // 标题是纯名称（分量在视图表里，run 的枚举在下一组测试里钉住）；勾选态由
-    // checked() 表达：夹具 store 初始视图是 deformation，所以只有「变形」勾选。
+    // checked() 表达：夹具 store 初始视图是 deformation，这 11 条视图按钮都
+    // 不勾选（变形族按钮由 `result-commands.test.js` 单独钉住）。
     const [, view, label, component] = RESULT_VIEW_COMMANDS.find(
       ([commandId]) => commandId === id,
     )

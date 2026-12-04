@@ -34,6 +34,7 @@ test('对象页签每条命令都有 SVG 图标，且不是"标题首字"占位'
 const EXPECTED_COMMANDS = [
   'struct.assign.node-axes',
   'struct.assign.node-constraints',
+  'struct.assign.joint-spring',
   'struct.assign.node-coordinates',
   'struct.assign.frame-section',
   'struct.assign.frame-material',
@@ -157,7 +158,7 @@ function commandsOf(store) {
   return { api, commands, byId }
 }
 
-test('对象页签：注册 16 条命令，五组各归对应页签，顺序与组标题稳定', () => {
+test('对象页签：注册 17 条命令，五组各归对应页签，顺序与组标题稳定', () => {
   const { commands } = commandsOf(createStore({}))
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -165,7 +166,9 @@ test('对象页签：注册 16 条命令，五组各归对应页签，顺序与�
   )
   // P349：每组独占一个对象页签；P14：「指定截面」并入「指定」组。
   const tabOf = (id) => {
-    if (id.startsWith('struct.assign.node-')) return OBJECT_TABS.nodes
+    if (id.startsWith('struct.assign.node-') || id.startsWith('struct.assign.joint-')) {
+      return OBJECT_TABS.nodes
+    }
     if (id.startsWith('struct.assign.frame-')) return OBJECT_TABS.frames
     if (id.startsWith('struct.assign.surface-')) return OBJECT_TABS.surfaces
     if (id.startsWith('struct.assign.solid-')) return OBJECT_TABS.solids
@@ -182,7 +185,14 @@ test('对象页签：注册 16 条命令，五组各归对应页签，顺序与�
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').groupLabel(), '指定')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 12)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 13)
+  // 弹簧与支座相邻：同在节点页「节点」组，order 紧接支座。
+  const support = commands.find((command) => command.id === 'struct.assign.node-constraints')
+  const spring = commands.find((command) => command.id === 'struct.assign.joint-spring')
+  assert.equal(spring.tab, OBJECT_TABS.nodes)
+  assert.equal(spring.group, 'assign.nodes')
+  assert.equal(spring.title(), '节点弹簧')
+  assert.equal(spring.order, support.order + 1)
   // 需求 3：指定组从 30 起排（绘制组占 20），组内「指定截面」仍是最小 order。
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').order, 30)
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 35)
@@ -249,7 +259,7 @@ test('指定页：选中框架只启用框架组，其它组仍禁用', () => {
   assert.equal(byId.get('struct.assign.node-axes').enabled(), false)
 })
 
-test('指定页：选中节点即可启用节点组（支座 / 局部系都是结点属性）', () => {
+test('指定页：选中节点即可启用节点组（支座 / 局部系 / 弹簧都是结点属性）', () => {
   const store = createStore({
     selection: { kind: 'node', id: 1 },
     selectionSet: { members: [], nodes: [1] },
@@ -258,8 +268,9 @@ test('指定页：选中节点即可启用节点组（支座 / 局部系都是�
   // 自由结点也能指定局部坐标系 / 加支座：不再要求"结点已有支座"。
   assert.equal(byId.get('struct.assign.node-axes').enabled(), true)
   assert.equal(byId.get('struct.assign.node-constraints').enabled(), true)
+  assert.equal(byId.get('struct.assign.joint-spring').enabled(), true)
 
-  // 没有选中节点 → 两条命令都禁用，并给出可操作原因。
+  // 没有选中节点 → 节点组命令都禁用，并给出可操作原因（与其他指定命令一致）。
   const noNode = commandsOf(createStore({ selection: null, selectionSet: { members: [], nodes: [] } }))
   assert.equal(noNode.byId.get('struct.assign.node-axes').enabled(), false)
   assert.match(noNode.byId.get('struct.assign.node-axes').disabledReason(), /先选择节点/)

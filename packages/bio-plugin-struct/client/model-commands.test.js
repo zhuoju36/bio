@@ -1,5 +1,7 @@
 /**
- * 「建模」页四条点画命令的**注册契约**。
+ * 「建模」页五条点画命令的**注册契约**。
+ *
+ * 支座不在其中：它是结点属性，编辑入口在「指定」页（见 assign-commands 测试）。
  *
  * 锁的是用户能看到的：按钮 id 与骨架占位一致、绘制态由 checked() 画勾选槽
  * （标题始终是工具名，不因勾选变宽/截断）、再次点击同一命令退出、视口未挂载/
@@ -44,7 +46,7 @@ function createFakeViewport() {
   }
 }
 
-test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
+test('五条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
   const viewport = createFakeViewport()
   const commands = createModelCommands({ viewport })
   assert.deepEqual(
@@ -54,11 +56,10 @@ test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
       'struct.model.surface-triangle',
       'struct.model.surface-quad',
       'struct.model.node',
-      'struct.model.support',
       'struct.model.link',
     ],
   )
-  const expectedTabs = ['frames', 'surfaces', 'surfaces', 'nodes', 'nodes', 'links']
+  const expectedTabs = ['frames', 'surfaces', 'surfaces', 'nodes', 'links']
   for (const [index, command] of commands.entries()) {
     assert.equal(command.tab, expectedTabs[index])
     assert.equal(command.size, 'large')
@@ -69,8 +70,7 @@ test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
   assert.equal(commands[1].title(), '三角形面')
   assert.equal(commands[2].title(), '四边形面')
   assert.equal(commands[3].title(), '节点')
-  assert.equal(commands[4].title(), '支座')
-  assert.equal(commands[5].title(), '连接')
+  assert.equal(commands[4].title(), '连接')
   assert.equal(MODEL_ICONS.node.includes('<circle'), true)
   assert.equal(MODEL_ICONS.link.includes('<path'), true)
 })
@@ -160,7 +160,7 @@ test('进入绘制态不调用 report（提示条由视口维护下一步指引�
   assert.deepEqual(reported, [])
 })
 
-test('注册器：注册六条命令；绘制态变化只 refresh（不重注册），同 id 占位只告警一次', () => {
+test('注册器：注册五条命令；绘制态变化只 refresh（不重注册），同 id 占位只告警一次', () => {
   const viewport = createFakeViewport()
   const registered = new Map()
   const warns = []
@@ -194,7 +194,6 @@ test('注册器：注册六条命令；绘制态变化只 refresh（不重注册
     'struct.model.surface-triangle',
     'struct.model.surface-quad',
     'struct.model.node',
-    'struct.model.support',
     'struct.model.link',
   ])
   const firstSeq = registered.get('struct.model.member').seq
@@ -223,7 +222,7 @@ test('注册器：同 id 骨架占位挡住时告警一次，其它命令照常�
   const warns = []
   const api = {
     registerRibbonCommand(command) {
-      // 模拟主分支尚未删除占位：member / node / support 三个 id 已被占。
+      // 模拟主分支尚未删除占位：`struct.model.*` 全部已被占。
       if (command.id.startsWith('struct.model.')) {
         throw new Error(`功能区命令 id 重复：${command.id}`)
       }

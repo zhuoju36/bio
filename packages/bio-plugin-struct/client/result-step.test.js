@@ -18,7 +18,6 @@ import {
   normalizeTimeHistories,
   parseStepValue,
   stepAvailability,
-  stepOptionsOf,
   stepTimeText,
   timeHistoryFrameCount,
   timeHistoryFramesOf,
@@ -179,30 +178,6 @@ test('stepAvailability：模态工况在变形视图要引导去振型；非变�
 })
 
 /* ──────────────────────────── 选项 ──────────────────────────── */
-
-test('stepOptionsOf：时程选项带 t；静力单步；无选项时为空', () => {
-  const time = stepAvailability({
-    resultView: 'deformation',
-    caseType: 'time-history',
-    timeHistory: HISTORY['时程'],
-  })
-  assert.deepEqual(stepOptionsOf(time, { timeHistory: HISTORY['时程'] }), [
-    { value: '1', label: '第 1 步 · t = 0 s' },
-    { value: '2', label: '第 2 步 · t = 0.01 s' },
-    { value: '3', label: '第 3 步 · t = 0.02 s' },
-  ])
-
-  const staticStep = stepAvailability({ resultView: 'deformation', caseType: 'linear-static' })
-  assert.deepEqual(stepOptionsOf(staticStep), [{ value: '1', label: '第 1 步（终态）' }])
-
-  const none = stepAvailability({ resultView: 'deformation', caseType: 'time-history', timeHistory: null })
-  assert.deepEqual(stepOptionsOf(none), [])
-
-  const modal = stepAvailability({ resultView: 'mode', modal: MODAL })
-  const modalOptions = stepOptionsOf(modal, { modal: MODAL })
-  assert.equal(modalOptions.length, 2)
-  assert.match(modalOptions[0].label, /第 1 阶/)
-})
 
 test('parseStepValue：只接受 1 起整数；空串/0/负数/小数/非字符串忽略', () => {
   assert.equal(parseStepValue('1'), 1)

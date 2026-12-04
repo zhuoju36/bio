@@ -77,11 +77,6 @@ const WHITELIST = [
     reason: '画布左下角的结果告警（变形/振型/荷载锚点）用结点 = 有限元结果',
   },
   {
-    file: 'packages/bio-plugin-struct/client/draw.js',
-    lines: [/文档层没有结点实体/],
-    reason: '“文档层没有结点实体”陈述的是派生层 schema 事实：结点由构件端点按容差合并产生',
-  },
-  {
     file: 'examples/bio-demo-web/src/struct-edit.ts',
     lines: [/派生不会多出结点/, /同一结点容差/, /文档层没有结点实体/],
     reason: '派生结点数 / 结点容差 / 文档层没有结点实体：都是派生层概念，不是用户可操作的模型实体',

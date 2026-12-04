@@ -4,8 +4,9 @@
  * 11 条结果**视图**按钮（注册、标题随当前视图变化、点击落到正确枚举）在
  * `view-commands.test.js`；本文件覆盖同一模块的其余部分：
  *
- *  1. 「变形 / 振型」合并下拉（用户 2026-12-05 裁决）：options / selected /
- *     select / enabled，以及无模态数据时的提示；
+ *  1. 「变形」按钮（用户 2026-12-05 二次裁决）：勾选态覆盖变形族
+ *     （`deformation` / `mode`），点击切回 deformation；统一「阶次 / 步」
+ *     下拉在 `mode-commands.test.js`；
  *  2. 结果表命令只在宿主真的切了标签时宣布成功，否则提示用户点底栏
  *     ——**不假装切换**；
  *  3. 「报告…」是无 `run` 的显式占位（`planned: '后续阶段'`）；
@@ -32,17 +33,17 @@ import {
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
-function createStore(initial = 'deformation') {
+function createStore(initial = 'deformation', available = true) {
   const calls = []
   return {
     resultView: initial,
     showUndeformed: false,
     frameStressComponent: 'axial',
-    // 「变形 / 振型」下拉的提示要用到：模态数据 + 当前阶次 + 屈曲结果。
-    modal: null,
-    buckling: null,
-    modeOrder: 1,
     calls,
+    /** 变形族是否有可用结果（「变形」按钮的回执按它决定说不说「已切换」）。 */
+    hasAvailableResult() {
+      return available
+    },
     setResultView(view) {
       calls.push(view)
       this.resultView = view
@@ -95,20 +96,6 @@ const titleOf = (command) => (typeof command.title === 'function' ? command.titl
 /** 取勾选态：没有声明 checked 的命令返回 undefined。 */
 const checkedOf = (command) =>
   typeof command.checked === 'function' ? command.checked() : undefined
-
-/** 取下拉当前选中值：不是下拉/没有 selected 的命令返回 undefined。 */
-const selectedOf = (command) =>
-  typeof command.selected === 'function' ? command.selected() : undefined
-
-/** 有模态数据的替身结果（频率用于短文案断言）。 */
-const MODAL = {
-  frequencies: [8.2, 3.417, 12.5],
-  modes: [
-    [3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  ],
-  converged: true,
-}
 
 /* ────────────────────────────── 纯函数 ────────────────────────────── */
 
@@ -192,123 +179,68 @@ test('结果表：宿主切换成功时宣布成功；没有入口时提示用�
 })
 
 
-/* ─────────────────────── 「变形 / 振型」合并下拉 ─────────────────────── */
+/* ─────────────────────── 「变形」按钮（变形族） ─────────────────────── */
 
-/** 从一组结果命令里取「变形」下拉（合并后的唯一视图入口）。 */
+/** 从一组结果命令里取「变形」按钮（变形族的唯一入口）。 */
 const deformationOf = (commands) =>
   commands.find((command) => command.id === 'struct.result.deformation')
 
-test('变形下拉：kind / id / order / options 契约（用户 2026-12-05 裁决）', () => {
+test('变形按钮：id / order / 勾选槽契约（用户 2026-12-05 二次裁决）', () => {
   const byId = new Map(
     createResultCommands({ store: createStore() }).map((command) => [command.id, command]),
   )
   const deformation = byId.get('struct.result.deformation')
   assert.ok(deformation !== undefined)
-  assert.equal(deformation.kind, 'dropdown')
+  assert.equal(deformation.kind, undefined, '回到普通按钮，不再是下拉')
   assert.equal(deformation.tab, RESULT_TAB)
   assert.equal(deformation.group, RESULT_GROUP_DEFORMATION)
   assert.equal(deformation.groupLabel(), translate('zh-CN', 'struct.group.deformation'))
-  assert.equal(deformation.order, 10, '合并后 order 仍是 10，不挪组')
+  assert.equal(deformation.order, 10, '按钮仍是 order 10，不挪组')
   assert.equal(deformation.size, 'small')
   assert.match(deformation.icon, /^<svg /)
-  assert.equal(deformation.run, undefined, '下拉没有 run；选择走 select()')
-  assert.equal(
-    deformation.checked,
-    undefined,
-    '下拉的选中态由 selected() 的按钮文字表达，不再有勾选槽',
-  )
-  assert.deepEqual(deformation.options(), [
-    { value: 'deformation', label: '变形' },
-    { value: 'mode', label: '振型' },
-  ])
-  assert.equal(deformation.selected(), 'deformation')
-  assert.equal(deformation.enabled(), true, '无结果也允许切：不能因为没模态数据就禁用')
-  // 独立「振型」按钮已删除；命令总数不变（原来两个按钮 = 现在一条下拉）。
+  assert.equal(typeof deformation.run, 'function')
+  assert.equal(typeof deformation.checked, 'function')
+  assert.equal(deformation.options, undefined, '不再有下拉选项')
+  assert.equal(deformation.selected, undefined, '不再有下拉选中值')
+  assert.equal(deformation.select, undefined, '不再有下拉回调')
+  assert.equal(deformation.enabled, undefined, '无结果也必须可点：视口会写「暂无」')
+  // 独立「振型」按钮 / 「变形 · 振型」下拉都不再存在。
   assert.equal(byId.has('struct.result.mode'), false)
   assert.equal(byId.size, 17)
 })
 
-test('变形下拉：selected() 现读 resultView——振型 → mode，其余 → deformation', () => {
+test('变形按钮：checked 覆盖变形族——deformation 与 mode 都勾选', () => {
   for (const [view, expected] of [
-    ['deformation', 'deformation'],
-    ['mode', 'mode'],
-    ['momentY', 'deformation'],
-    ['none', 'deformation'],
+    ['deformation', true],
+    ['mode', true],
+    ['momentY', false],
+    ['none', false],
   ]) {
     const deformation = deformationOf(createResultCommands({ store: createStore(view) }))
-    assert.equal(deformation.selected(), expected, `当前视图 ${view} 时下拉应显示 ${expected}`)
+    assert.equal(deformation.checked(), expected, `当前视图 ${view} 时勾选态应为 ${expected}`)
   }
 })
 
-test('变形下拉：选「变形」切回 deformation 并刷新功能区，非法值忽略', () => {
+test('变形按钮：点击切回 deformation 并回执；无结果时不追加提示', () => {
   const store = createStore('mode')
-  const refresh = createApi()
-  const deformation = deformationOf(createResultCommands({ store, api: refresh.api }))
-
-  deformation.select('deformation')
+  const reports = []
+  const deformation = deformationOf(
+    createResultCommands({ store, report: (message) => reports.push(message) }),
+  )
+  assert.equal(deformation.run(), '结果视图：变形')
   assert.equal(store.resultView, 'deformation')
   assert.deepEqual(store.calls, ['deformation'])
-  assert.equal(refresh.refreshes.length, 1, 'select 后刷新功能区（按钮文字跟着变）')
+  assert.deepEqual(reports, ['结果视图：变形'])
 
-  for (const bad of ['', 'none', undefined, null, { value: 'mode' }]) deformation.select(bad)
-  assert.deepEqual(store.calls, ['deformation'], '非法值不写 resultView')
-  assert.equal(refresh.refreshes.length, 1)
-})
-
-test('变形下拉：选「振型」切视图并按当前阶次给短文案（不追加「结果视图：X」）', () => {
-  const store = createStore('deformation')
-  store.modal = MODAL
-  store.modeOrder = 2
-  const refresh = createApi()
-  const reports = []
-  const deformation = deformationOf(
-    createResultCommands({ store, report: (message) => reports.push(message), api: refresh.api }),
+  // 无可用结果：store 会弹「暂无结果…」，命令不再追加一句把它盖掉。
+  const emptyStore = createStore('none', false)
+  const emptyReports = []
+  const empty = deformationOf(
+    createResultCommands({ store: emptyStore, report: (message) => emptyReports.push(message) }),
   )
-
-  deformation.select('mode')
-  assert.equal(store.resultView, 'mode')
-  assert.deepEqual(store.calls, ['mode'])
-  assert.equal(reports.at(-1), '第 2 阶振型：f = 3.417 Hz', '短文案只保留阶次与频率')
-  assert.equal(reports.length, 1)
-  assert.equal(refresh.refreshes.length, 1)
-})
-
-test('变形下拉：无模态数据选「振型」仍切视图并明确说原因（下拉不禁用）', () => {
-  const store = createStore('deformation')
-  const reports = []
-  const deformation = deformationOf(
-    createResultCommands({ store, report: (message) => reports.push(message) }),
-  )
-  deformation.select('mode')
-  assert.equal(store.resultView, 'mode', '无模态数据也允许切：视口会写「暂无结果」')
-  assert.equal(reports.at(-1), '当前结果没有模态数据（先做模态分析）')
-})
-
-test('变形下拉：无可用结果时不追加提示（不盖掉 store 的求解指路 toast）', () => {
-  const store = createStore('none')
-  store.hasAvailableResult = () => false
-  const reports = []
-  const refresh = createApi()
-  const deformation = deformationOf(
-    createResultCommands({ store, report: (message) => reports.push(message), api: refresh.api }),
-  )
-  deformation.select('mode')
-  assert.deepEqual(reports, [], '报告通道保持安静：store 已经弹了「暂无结果…」')
-  assert.equal(store.resultView, 'mode', '视图状态照常切换')
-  assert.equal(refresh.refreshes.length, 1)
-})
-
-test('变形下拉：有屈曲结果但无模态数据时，提示补「屈曲只有因子、没有模态向量」', () => {
-  const store = createStore('deformation')
-  store.buckling = { factors: [2.31], referenceCase: '恒载' }
-  const reports = []
-  const deformation = deformationOf(
-    createResultCommands({ store, report: (message) => reports.push(message) }),
-  )
-  deformation.select('mode')
-  assert.match(reports.at(-1), /^当前结果没有模态数据（先做模态分析）/)
-  assert.match(reports.at(-1), /屈曲结果只有屈曲因子/)
-  assert.match(reports.at(-1), /没有屈曲模态向量/)
+  assert.equal(empty.run(), '')
+  assert.deepEqual(emptyReports, [])
+  assert.equal(emptyStore.resultView, 'deformation', '视图状态照常切换')
 })
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
@@ -325,7 +257,7 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
   assert.equal(commands.size, 17)
   assert.equal(calls.filter((call) => call.startsWith('register:')).length, 17)
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
-  assert.equal(selectedOf(commands.get('struct.result.deformation')), 'deformation')
+  assert.equal(checkedOf(commands.get('struct.result.deformation')), true, '变形族按钮随当前视图勾选')
 
   // 状态没变：重复 sync 不重建，也不刷新。
   registrar.sync()
@@ -339,7 +271,7 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
   assert.deepEqual(calls.slice(17), [], '切视图不应注销/重注册任何命令')
   assert.equal(refreshes.length, 1)
   assert.equal(checkedOf(commands.get('struct.result.moment-mz')), true)
-  assert.equal(selectedOf(commands.get('struct.result.deformation')), 'deformation')
+  assert.equal(checkedOf(commands.get('struct.result.deformation')), false, '切到弯矩后变形族按钮不再勾选')
   assert.equal(titleOf(commands.get('struct.result.moment-mz')), '弯矩 M_z')
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
 

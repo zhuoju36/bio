@@ -15,6 +15,7 @@ import test from 'node:test'
 
 import {
   DRAW_GRID_SPACING,
+  DRAW_MODE_LIST,
   DRAW_MODES,
   DRAW_PIXEL_TOLERANCE,
   collectSnapCandidates,
@@ -338,28 +339,14 @@ test('节点：单击产生 create-node，且模式保持（可连续放点）',
   assert.equal(result.state.mode, 'node')
 })
 
-test('支座：点端点产生 pick-support；点孤立节点 / 网格点都明确拒绝', () => {
-  const { state } = toggleDrawMode(createDrawState(), DRAW_MODES.support)
-  const endpoint = clickDraw(state, {
-    kind: 'endpoint',
-    point: [0, 0, 0],
-    ref: { kind: 'endpoint', memberId: 3, end: 'i' },
-  })
-  assert.equal(endpoint.effect.type, 'pick-support')
-  assert.deepEqual(endpoint.effect.ref, { kind: 'endpoint', memberId: 3, end: 'i' })
-
-  const isolated = clickDraw(state, {
-    kind: 'node',
-    point: [0, 3, 0],
-    ref: { kind: 'joint', jointId: 2 },
-  })
-  assert.equal(isolated.effect.type, 'reject')
-  assert.match(isolated.effect.message, /孤立节点不能直接加支座/)
-  assert.match(isolated.effect.message, /请先.*连一根构件/)
-
-  const grid = clickDraw(state, snapAt([1, 0, 1], 'grid'))
-  assert.equal(grid.effect.type, 'reject')
-  assert.match(grid.effect.message, /构件端点/)
+test('支座不是绘制模式：没有 support 模式，toggleDrawMode 忽略它', () => {
+  // ADR-0057：支座是结点属性，编辑入口是「指定」页；3D 点画命令已删除。
+  // 这条把"删除"钉住，防止从别处再漏回一个 support 绘制分支。
+  assert.equal(Object.hasOwn(DRAW_MODES, 'support'), false)
+  assert.equal(DRAW_MODE_LIST.includes('support'), false)
+  const { changed, state } = toggleDrawMode(createDrawState(), 'support')
+  assert.equal(changed, false)
+  assert.equal(state.mode, null)
 })
 
 test('drawPrompt：每一步都有可操作提示；构件有读长度', () => {
@@ -375,8 +362,8 @@ test('drawCommandTitle：当前模式显示 ✓ 绘制中，其它按钮保持�
   const { state } = toggleDrawMode(createDrawState(), DRAW_MODES.member)
   assert.equal(drawCommandTitle(DRAW_MODES.member, state), '✓ 绘制中')
   assert.equal(drawCommandTitle(DRAW_MODES.node, state), '节点')
-  assert.equal(drawCommandTitle(DRAW_MODES.support, state), '支座')
   assert.equal(drawCommandTitle(DRAW_MODES.member, createDrawState()), '框架')
+  assert.equal(drawCommandTitle('future-mode', createDrawState()), '', '白名单外不冒用别的工具名')
 })
 
 test('常量：容差 10px、默认格距 1m（与视口/楼层网格同口径）', () => {

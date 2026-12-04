@@ -2,12 +2,12 @@
  * 「结果」页分组契约的单元测试（node --test）。
  *
  * 用户裁决（2026-11-24，2026-11-25 增「原始模型」，P72 增放大/着色，
- * 2026-12-05 「变形 / 振型」合并成一条下拉）把结果页命令 + 下拉按**物理量**
- * 拆成五组：
+ * 2026-12-05 二次裁决「变形按钮 + 统一阶次 / 步下拉」）把结果页命令 + 下拉按
+ * **物理量**拆成五组：
  *
  * | 分组 | 成员 |
  * |---|---|
- * | 变形与模态 | 变形/振型下拉、阶次下拉、放大、着色、原始构形 |
+ * | 变形与模态 | 变形按钮、统一阶次 / 步下拉、放大、着色、原始构形 |
  * | 框架内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T |
  * | 框架应力 | 轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力 |
  * | 面应力 | 面应力（壳 / 膜面内应力） |
@@ -16,8 +16,8 @@
  *
  * bio-ui 的组顺序 = 组内**最小 order**（见 `ribbon.ts` 的 `orderedGroups`），
  * 所以这里同时钉住"组名/成员"和"组序"，防止以后调 order 把「面应力」排到
- * 「框架应力」前面。命令分散在两个模块（静态视图 + 合并下拉 vs 数据依赖的
- * 阶次下拉），测试把两边合并后按功能区真实规则分组。
+ * 「框架应力」前面。命令分散在两个模块（静态视图 vs 数据依赖的统一下拉），
+ * 测试把两边合并后按功能区真实规则分组。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -61,8 +61,8 @@ function groupOf(commands) {
 /**
  * 结果页全部命令（静态视图命令 + 振型命令组，两模块合并）。
  *
- * 按 **order 排序**后再分组：两模块各自 append（放大/着色在
- * `createResultCommands` 里，振型/阶次在 `createModeCommands` 里），注册数组的
+ * 按 **order 排序**后再分组：两模块各自 append（变形按钮 / 放大 / 着色在
+ * `createResultCommands` 里，统一下拉在 `createModeCommands` 里），注册数组的
  * 拼接顺序并不等于功能区真实顺序——bio-ui 的 `orderedGroups` 按 order 排。
  * 这里按平台规则排一次，断言才钉的是「组内 order 递增」，而不是模块拼接顺序。
  */
@@ -85,7 +85,8 @@ test('结果页分组：四个物理量组 id 与成员集合', () => {
   assert.equal(grouped.names.includes('display'), false)
 
   assert.deepEqual(new Set(grouped.ids('deformation')), new Set([
-    // 「变形 / 振型」合并后只有一条下拉（独立振型按钮已删除）。
+    // 2026-12-05 二次裁决：变形是按钮（变形族），振型由统一下拉切换；
+    // 独立振型按钮与「变形 / 振型」下拉都不存在。
     'struct.result.deformation',
     'struct.result.mode-order',
     'struct.result.scale-mode',

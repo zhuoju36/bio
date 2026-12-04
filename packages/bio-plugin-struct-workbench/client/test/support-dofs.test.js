@@ -24,6 +24,14 @@ import {
   supportFixedMaskOf,
   supportSpringDofNamesOf,
 } from '../support-display.js'
+import {
+  jointSpringSupportOf,
+  jointSpringValuesOf,
+  parseJointSpringInputs,
+  supportConstraintPatch,
+  supportSpringConflictDofs,
+  supportWithConstraint,
+} from '../assign-dialogs.js'
 import { t } from '../i18n.js'
 import { renderDom } from '../vdom.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
@@ -150,8 +158,7 @@ test('数据层：buildSupportDofsEdit 仍给对话框当前掩码 / 预设 / �
   assert.equal(buildSupportDofsEdit({ ...FIXED_SUPPORT, preset: 'pinned' }).presetDefault, 0b111)
 })
 
-test('指定对话框的约束 patch：预设回显与 custom 切换同一口径', async () => {
-  const { supportConstraintPatch } = await import('../assign-dialogs.js')
+test('指定对话框的约束 patch：预设回显与 custom 切换同一口径', () => {
   assert.deepEqual(
     supportConstraintPatch({ mask: 0b111111, presetDefault: 0b111111 }).patch,
     { fixed: 0b111111 },
@@ -160,4 +167,110 @@ test('指定对话框的约束 patch：预设回显与 custom 切换同一口径
   assert.deepEqual(supportConstraintPatch({ mask: 0b100 }).patch, { preset: 'roller' })
   assert.deepEqual(supportConstraintPatch({ mask: 0b011 }).patch, { preset: 'custom', fixed: 0b011 })
   assert.equal(supportConstraintPatch({ mask: 0 }).ok, false, '空组合必须拒绝')
+})
+
+/* ─────────────────── 支座 / 节点弹簧：共享冲突判据 ─────────────────── */
+
+test('冲突判据：固定掩码 ∩ 弹簧自由度，两个对话框共用同一份', () => {
+  assert.deepEqual(
+    supportSpringConflictDofs({ mask: 0b110, springDofs: ['UY', 'RX'] }),
+    ['UY'],
+    '只报真正冲突的自由度',
+  )
+  assert.deepEqual(
+    supportSpringConflictDofs({ mask: 0b110, springDofs: ['RX', 'RY'] }),
+    [],
+    '不冲突时为空',
+  )
+  assert.deepEqual(supportSpringConflictDofs({ mask: 0, springDofs: ['UX'] }), [])
+  // 「支座」对话框：固定会撞上已有弹簧 → 拒绝，并指向「节点弹簧」。
+  const conflict = supportConstraintPatch({ mask: 0b110, springDofs: ['UY'] })
+  assert.equal(conflict.ok, false)
+  assert.match(conflict.message, /节点弹簧/)
+  assert.match(conflict.message, /UY/)
+})
+
+test('支座对话框写值：只换预设 / 掩码，弹簧与沉降原样保留', () => {
+  const current = {
+    preset: 'custom',
+    fixed: 0,
+    springs: [0, 0, 0, 5e4, 0, 0],
+    settlement: [0.001, 0, 0, 0, 0, 0],
+  }
+  assert.deepEqual(supportWithConstraint(current, { preset: 'pinned' }), {
+    preset: 'pinned',
+    springs: [0, 0, 0, 5e4, 0, 0],
+    settlement: [0.001, 0, 0, 0, 0, 0],
+  })
+  assert.deepEqual(supportWithConstraint(current, { preset: 'custom', fixed: 0b100 }), {
+    preset: 'custom',
+    fixed: 0b100,
+    springs: [0, 0, 0, 5e4, 0, 0],
+    settlement: [0.001, 0, 0, 0, 0, 0],
+  })
+  assert.equal(supportWithConstraint(current, null), null, '清除 = null，不合并别的字段')
+})
+
+test('节点弹簧：读值 / 解析 / 写值（无支座创建、有支座只改 springs、清空移除）', () => {
+  assert.deepEqual(jointSpringValuesOf(CUSTOM_SUPPORT).values, [
+    '0',
+    '0',
+    '1000000',
+    '0',
+    '0',
+    '0',
+  ])
+  assert.equal(jointSpringValuesOf(CUSTOM_SUPPORT).hasSprings, true)
+  assert.deepEqual(jointSpringValuesOf(FIXED_SUPPORT), {
+    values: ['0', '0', '0', '0', '0', '0'],
+    hasSprings: false,
+  })
+
+  assert.deepEqual(parseJointSpringInputs(['1000', '', '0', '0', '0', '0']), [
+    1000, 0, 0, 0, 0, 0,
+  ])
+  assert.equal(parseJointSpringInputs(['-1', '0', '0', '0', '0', '0']), undefined)
+  assert.equal(parseJointSpringInputs(['abc', '0', '0', '0', '0', '0']), undefined)
+  assert.equal(parseJointSpringInputs(['0', '0', '0']), undefined, '必须 6 个分量')
+
+  const springs = [1000, 0, 0, 0, 0, 0]
+  // 无支座 + 有刚度 → custom + fixed 0（custom 没有默认掩码，必须显式写 0）。
+  assert.deepEqual(jointSpringSupportOf(undefined, springs), {
+    support: { preset: 'custom', fixed: 0, springs },
+  })
+  // 已有支座 → 只替换 springs，不动预设。
+  assert.deepEqual(jointSpringSupportOf({ preset: 'pinned', springs: [0, 0, 0, 1, 0, 0] }, springs), {
+    support: { preset: 'pinned', springs },
+  })
+  // 清空：custom + fixed 0 + 无沉降 = 只靠弹簧的支座 → 移除整个 support。
+  assert.deepEqual(
+    jointSpringSupportOf({ preset: 'custom', fixed: 0, springs }, undefined),
+    { support: null },
+  )
+  assert.deepEqual(
+    jointSpringSupportOf({ preset: 'spring', springs }, undefined),
+    { support: null },
+    '弹性预设同样只靠弹簧：清空后不能留下空支座',
+  )
+  // 清空但仍有固定自由度 / 沉降 / 非弹簧预设 → 只删 springs。
+  assert.deepEqual(
+    jointSpringSupportOf({ preset: 'custom', fixed: 0b100, springs }, undefined),
+    { support: { preset: 'custom', fixed: 0b100 } },
+  )
+  assert.deepEqual(
+    jointSpringSupportOf(
+      { preset: 'custom', fixed: 0, springs, settlement: [0.001, 0, 0, 0, 0, 0] },
+      undefined,
+    ),
+    { support: { preset: 'custom', fixed: 0, settlement: [0.001, 0, 0, 0, 0, 0] } },
+    '沉降还约束着这个结点：不能顺手删掉',
+  )
+  assert.deepEqual(
+    jointSpringSupportOf({ preset: 'pinned', springs }, undefined),
+    { support: { preset: 'pinned' } },
+  )
+  // 无支座 + 全 0 = 无变化。
+  assert.deepEqual(jointSpringSupportOf(undefined, [0, 0, 0, 0, 0, 0]), {
+    support: undefined,
+  })
 })

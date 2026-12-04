@@ -727,7 +727,8 @@ export function buildJointCsys(joint) {
  *
  * `mask` 是文档当前的**有效**掩码（显式 fixed 优先，否则按预设解析）；
  * `presetDefault` 用于"手改后又勾回预设默认组合时不要无意义地改预设"。
- * 弹簧自由度只读展示：刚度输入在新建对话框里，属性面板不重复一套入口。
+ * 弹簧自由度只读展示：刚度输入在「节点弹簧」对话框（`struct.assign.joint-spring`）里，
+ * 属性面板不重复一套入口（ADR-0057：`springs` 是独立于固定掩码的约束方式）。
  */
 export function buildSupportDofsEdit(support) {
   const preset = typeof support?.preset === 'string' ? support.preset : undefined
@@ -744,10 +745,6 @@ export function buildSupportDofsEdit(support) {
     names: [...SUPPORT_DOF_NAMES],
     title: t('workbench.properties.support.dofs-edit'),
     hint: t('workbench.properties.support.dofs-hint'),
-    springSummary:
-      springDofs.length === 0
-        ? ''
-        : t('workbench.properties.support.spring-dofs') + ' ' + springDofs.join(' '),
   }
 }
 

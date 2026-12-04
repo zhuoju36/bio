@@ -8,15 +8,17 @@
  *  - 自振模态工况有**多阶振型**；
  *  - 非线性静力在界面上也应当能逐步看——但当前内核只导出**末态**位移
  *    （`NonlinearOutcome.displacements` 只有最终构形，`loadSteps` 只是
- *    诊断计数）。这里如实给「1 步（仅末态）」并在标题里写明限制，不拿
- *    诊断计数伪造多步。
+ *    诊断计数）。这里如实给「1 步（仅末态）」，由功能区在选择时说明限制，
+ *    不拿诊断计数伪造多步。
  *
  * ## 为什么单独一个模块
  *
- * 台阶（resultStep）与阶次（modeOrder）是两种语义，但**共用同一个下拉**：
- * 下拉的选项、禁用原因、标题、选中值都取决于「当前结果视图 + 当前工况类型」。
- * 把这套判断写成无 DOM、无 store 的纯函数，功能区命令与视口都按同一口径
- * 读它；写成两套分支必然出现「下拉说 5 步、画布只画末态」。
+ * 台阶（resultStep）与阶次（modeOrder）是两种语义，但统一下拉要同时表达两者：
+ * 选项、禁用原因、选中值都取决于「数据有没有、是不是时程」；把“有几步 / 几阶”
+ * 的判断写成无 DOM、无 store 的纯函数，功能区命令与视口都按同一口径读它；
+ * 写成两套分支必然出现「下拉说 5 步、画布只画末态」。选项 label 由
+ * `mode-commands.js` 拼（它才认识 i18n 与族前缀），本模块只负责**可用性**与
+ * 时程时刻这类可复用数值。
  *
  * ## 数据来源与不变量
  *
@@ -28,11 +30,7 @@
  *    历史被截断，都要给出可操作原因，而不是让下拉显示一个假的「第 1 步」。
  */
 
-import { modeAvailability, modeCount, modeOptions } from './mode.js'
-import { t } from './i18n.js'
-
-/** 结果视图里**用得到**步 / 阶次下拉的两个视图。 */
-const STEP_VIEWS = new Set(['deformation', 'mode'])
+import { modeAvailability, modeCount } from './mode.js'
 
 /** `timeHistories` 里的一条历史是不是可用对象。 */
 function isRecord(value) {
@@ -135,7 +133,7 @@ export function stepTimeText(history, index) {
  *
  * 单步（线性静力）`count = 1` 且 `reason = null`：下拉可用但只有一项，
  * 这正是「只有一步可选」。非线性/施工阶段 `count = 1` 且带 `reason`——
- * 标题会写「步（仅末态）」，说明为什么不是多步。
+ * 功能区在选择时把原因说出来，让用户知道为什么不是多步。
  *
  * @param {{
  *   resultView?: unknown,
@@ -185,7 +183,7 @@ export function stepAvailability(input = {}) {
   }
 
   if (caseType === 'nonlinear-static' || caseType === 'arc-length' || caseType === 'p-delta' || caseType === 'pushover') {
-    // 内核只返回末态位移：如实显示 1 步，并在标题/原因里写明，不伪造多步。
+    // 内核只返回末态位移：如实显示 1 步，并在 reason 里写明，不伪造多步。
     return {
       kind: 'static',
       count: 1,
@@ -203,37 +201,6 @@ export function stepAvailability(input = {}) {
 
   // linear-static / gravity / 组合 / 未知：静力结果只有一个终态。
   return { kind: 'static', count: 1, reason: null }
-}
-
-/**
- * 下拉选项（`value` 是字符串化的 1 起序号，与功能区下拉契约一致）。
- *
- * 时程工况的标签带时间 `t = k × dt`：只给「第 N 步」时，用户无法把画面
- * 与时间轴对上。501 帧会有 501 个选项——这是时程结果的真实粒度，不抽样，
- * 否则「第 300 步」可能不存在。
- *
- * @param {ReturnType<typeof stepAvailability>} availability
- * @param {{ modal?: unknown, timeHistory?: unknown }} [context]
- * @returns {{ value: string, label: string }[]}
- */
-export function stepOptionsOf(availability, { modal, timeHistory } = {}) {
-  if (availability === null || typeof availability !== 'object') return []
-  if (availability.kind === 'mode') return modeOptions(modal)
-  if (availability.count <= 0) return []
-  if (availability.kind === 'time') {
-    const options = []
-    for (let index = 0; index < availability.count; index += 1) {
-      options.push({
-        value: String(index + 1),
-        label: t('struct.result.stepOption.time', {
-          n: index + 1,
-          t: stepTimeText(timeHistory, index),
-        }),
-      })
-    }
-    return options
-  }
-  return [{ value: '1', label: t('struct.result.stepOption.final') }]
 }
 
 /** 把下拉的字符串值收成 1 起整数；非法返回 `null`。 */
