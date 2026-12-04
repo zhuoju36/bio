@@ -110,7 +110,6 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
     store,
     service: {
       document: () => store.documentV7(),
-      documentV7: () => store.documentV7(),
       edit: (mutate) => {
         mutate(store)
       },

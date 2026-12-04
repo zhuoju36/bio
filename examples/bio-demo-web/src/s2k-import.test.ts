@@ -1013,10 +1013,8 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const opened: (ProjectDocument | ProjectDocumentV7)[] = []
   return {
     service: {
-      // 与真实工作台同一形状：document() 是 v7 出口，documentV7() 是别名。
+      // `document()` 是唯一出口，返回值必须正好是 v7。
       document: () => (current.formatVersion === 7 ? current : documentV7FromV6Shape(current).document),
-      documentV7: () =>
-        current.formatVersion === 7 ? current : documentV7FromV6Shape(current).document,
       open: (next) => {
         current = next
         opened.push(next)
@@ -1202,7 +1200,6 @@ test('请求：workbench 拒绝 open → 422 s2k-open-failed，当前文档不�
   const base = baseDocument()
   const service: S2kImportService = {
     document: () => documentV7FromV6Shape(base).document,
-    documentV7: () => documentV7FromV6Shape(base).document,
     open: () => {
       throw new Error('求解正在使用当前文档')
     },

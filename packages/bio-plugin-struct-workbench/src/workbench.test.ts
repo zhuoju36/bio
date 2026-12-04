@@ -532,6 +532,39 @@ test('check 如实报告 warning（缺特化插件）且不阻断打开', () => 
   assert.equal(warning.severity, 'warning')
 })
 
+test('check 与打开路径同口径：内容层 error 打开时报、编辑后也报', () => {
+  const { workbench } = createHarness()
+  // v7 校验器不管组合；`combination-case-missing` 只有 v6 内容层规则会报。
+  // 打开 / check 必须走同一条 `validateDocumentForOpen`，否则"打开时报、编辑后
+  // 看不见"——那正是用户最难定位的一类问题。
+  const bad = beamDocument({
+    loadCombinations: [
+      { name: '坏组合', kind: 'linear-add', factors: { 不存在的工况: 1 } },
+    ],
+  })
+  workbench.open(bad, { mode: 'editable' })
+  const signatureOf = (issue: { code: string; subject?: unknown; message: string }): string =>
+    `${issue.code}\u0000${String(issue.subject ?? '')}\u0000${issue.message}`
+  const openIssues = workbench.documentIssues()
+  assert.ok(
+    openIssues.some((issue) => issue.code === 'combination-case-missing'),
+    '打开路径必须报告组合引用了不存在的工况',
+  )
+  assert.deepEqual(
+    workbench.check().issues.map(signatureOf).sort(),
+    openIssues.map(signatureOf).sort(),
+    '同一 revision 下 check 与打开路径是同一份结论',
+  )
+
+  // 编辑一个与组合无关的字段：revision 换号后重新校验，问题集合必须不变。
+  workbench.edit((store) => store.updateMaterial(3, { ...MATERIAL, name: 'C35' }))
+  assert.deepEqual(
+    workbench.check().issues.map(signatureOf).sort(),
+    openIssues.map(signatureOf).sort(),
+    '编辑后 check 仍报告打开时那条内容层 error（同一套口径）',
+  )
+})
+
 /* ─────────────────────────── run：完整链 ─────────────────────────── */
 
 test('run 走完整链：检查 → 派生 → 校验 IR → pick → 求解 → 缓存', async () => {

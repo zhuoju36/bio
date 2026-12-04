@@ -86,7 +86,6 @@ function createHarness(): { readonly service: StructEditService; readonly store:
   const store = openStore(sharedJointDocument())
   const service: StructEditService = {
     document: () => store.documentV7(),
-    documentV7: () => store.documentV7(),
     edit: (mutate) => {
       mutate(store)
     },

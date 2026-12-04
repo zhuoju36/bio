@@ -244,7 +244,7 @@ import {
   solveInProgressBody,
   writeSolveInProgress,
 } from './src/solve-in-progress.ts'
-import { buildCachedStateResponse, createStateResponseCache } from './src/state.ts'
+import { buildStateResponse, createStateResponseCache } from './src/state.ts'
 import { createInFlight } from './src/in-flight.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
 import { WorkspaceProjectError, createProjectWorkspace } from './src/workspace-projects.ts'
@@ -2089,11 +2089,15 @@ const stateResponses = createInFlight((workspaceId: string) => {
   // 放大好几倍；只看墙钟会把"机器忙"误判成"代码慢"，两个数字放在一起才看得清。
   const cpuStarted = process.cpuUsage()
   const before = stateResponseCache.stats
-  const payload = buildCachedStateResponse(workspaceId, stateResponseCache, {}, {
-    workbench: host.ctx,
-    session: documentSession,
-    workspaceRoot: workspaceProjects,
-  })
+  const payload = buildStateResponse(
+    workspaceId,
+    {
+      workbench: host.ctx,
+      session: documentSession,
+      workspaceRoot: workspaceProjects,
+    },
+    stateResponseCache,
+  )
   const cpu = process.cpuUsage(cpuStarted)
   const after = stateResponseCache.stats
   const hit = after.hits > before.hits
@@ -6126,28 +6130,11 @@ async function handleRequest(
         })
         return
       }
-      // 导出只消费 v7：不再为了 DXF 调 `document()` 的 v6 只读投影。
-      // 宿主若没有 v7 出口，显式 409，不静默降级到 v6 几何。
+      // 导出只消费 v7：`document()` 就是唯一出口，不再经 v6 只读投影。
       const service = host.ctx.structAnalysis
-      if (service !== undefined && typeof service.documentV7 !== 'function') {
-        json(response, 409, {
-          error: {
-            code: 'document-v7-missing',
-            message:
-              '当前结构工作台版本没有 v7 文档出口（documentV7），无法按 joints 导出 DXF。' +
-              '请升级 bio-plugin-struct-workbench 后重试。',
-            field: 'document',
-          },
-        })
-        return
-      }
       // bind 保住方法里的 `this`（工作台实现依赖 `#store`）。
       const exportService =
-        service === undefined
-          ? undefined
-          : typeof service.documentV7 === 'function'
-            ? { documentV7: service.documentV7.bind(service) }
-            : undefined
+        service === undefined ? undefined : { document: service.document.bind(service) }
       const result = await dxfExportRequest({
         payload,
         ...(exportService === undefined ? {} : { service: exportService }),
@@ -6214,27 +6201,11 @@ async function handleRequest(
         })
         return
       }
-      const service = host.ctx.structAnalysis
-      if (service !== undefined && typeof service.documentV7 !== 'function') {
-        json(response, 409, {
-          error: {
-            code: 'document-v7-missing',
-            message:
-              '当前结构工作台版本没有 v7 文档出口（documentV7），无法按 joints 导出 S2K。' +
-              '请升级 bio-plugin-struct-workbench 后重试。',
-            field: 'document',
-          },
-        })
-        return
-      }
-      // 导出只消费 v7：不再为了 S2K 调 `document()` 的 v6 只读投影。
+      // 导出只消费 v7：`document()` 就是唯一出口，不再经 v6 只读投影。
       // bind 保住方法里的 `this`（工作台实现依赖 `this.#store`）。
+      const service = host.ctx.structAnalysis
       const exportService =
-        service === undefined
-          ? undefined
-          : typeof service.documentV7 === 'function'
-            ? { documentV7: service.documentV7.bind(service) }
-            : undefined
+        service === undefined ? undefined : { document: service.document.bind(service) }
       const result = await s2kExportRequest({
         payload,
         ...(exportService === undefined ? {} : { service: exportService }),
@@ -7070,11 +7041,8 @@ async function handleRequest(
       const attempt = generateRequest(payload, {
         currentDocument: () => {
           try {
-            // 生成器只消费 v7；`document()` 就是 v7 出口（旧插件的 v6 文档
-            // 由读取路径按数据迁移处理）。
-            return host.ctx.structAnalysis.documentV7 !== undefined
-              ? host.ctx.structAnalysis.documentV7()
-              : host.ctx.structAnalysis.document()
+            // 生成器只消费 v7；`document()` 就是唯一出口。
+            return host.ctx.structAnalysis.document()
           } catch {
             // 未打开文档：纯函数会把它翻成 missing-document 的可操作错误。
             return undefined

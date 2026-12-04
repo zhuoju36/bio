@@ -199,7 +199,7 @@ export function runEdit<T extends { readonly ok: boolean }>(
 /** 当前文档构件数（编辑后的摘要；读不到时按 0，不让摘要挡住成功结果）。 */
 function memberCountOf(analysis: StructAnalysisService): number {
   try {
-    return analysis.documentV7?.()?.members.length ?? 0
+    return analysis.document().members.length
   } catch {
     return 0
   }
@@ -442,7 +442,7 @@ function asPoint3(value: readonly number[], label: string): Point3 {
 /** 读当前 v7 文档；读不到时返回 `undefined`（预览 / 错误消息用，不抛给渲染路径）。 */
 function documentOf(deps: StructEditToolDeps): ProjectDocumentV7 | undefined {
   try {
-    return requireAnalysis(deps).documentV7?.()
+    return requireAnalysis(deps).document()
   } catch {
     return undefined
   }
@@ -697,13 +697,7 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       const analysis = requireAnalysis(deps)
       let document: ProjectDocumentV7
       try {
-        const v7 = analysis.documentV7?.()
-        if (v7 === undefined) {
-          throw new Error(
-            '当前编排服务没有提供 v7 文档出口（documentV7）：AI 只读工具只消费 v7。',
-          )
-        }
-        document = v7
+        document = analysis.document()
       } catch (error) {
         throw new ToolDomainError(
           `还没有打开项目文档：${messageOf(error)}。请先打开一个工作区。`,
@@ -1200,7 +1194,7 @@ function updateSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       )
       if (!value.ok) throw new ToolDomainError('面构件更新被拒绝。')
       const analysis = requireAnalysis(deps)
-      const document = analysis.documentV7?.()
+      const document = documentOf(deps)
       const updated = document?.members.find((candidate) => candidate.id === args.id)
       const cornerCount = Array.isArray(updated?.joints) ? updated.joints.length : 0
       return {
@@ -1878,9 +1872,8 @@ function deleteJointTool(deps: StructEditToolDeps): ToolDescriptor {
     },
     execute(args) {
       const analysis = requireAnalysis(deps)
-      const documentV7 =
-        typeof analysis.documentV7 === 'function' ? analysis.documentV7() : undefined
-      const joint = documentV7?.joints.find((candidate) => candidate.id === args.id)
+      const document = analysis.document()
+      const joint = document.joints.find((candidate) => candidate.id === args.id)
       const { value, recorded, session } = runEdit(
         deps,
         `删除节点 #${args.id}`,
@@ -1978,7 +1971,7 @@ function updateSupportTool(deps: StructEditToolDeps): ToolDescriptor {
           }),
       })
       const joint = requireAnalysis(deps)
-        .documentV7?.()
+        .document()
         .supports.find((support) => support.id === args.id)?.joint
       return { ...summary, ...(joint === undefined ? {} : { joint }) }
     },
@@ -3532,8 +3525,8 @@ function loadWithJointOf(
   const memberId = load['member']
   const end = load['end']
   if (typeof memberId !== 'number' || (end !== 'i' && end !== 'j')) return load
-  const document = analysis.documentV7?.()
-  const member = document?.members.find((candidate) => candidate.id === memberId)
+  const document = analysis.document()
+  const member = document.members.find((candidate) => candidate.id === memberId)
   if (member === undefined) {
     throw new ToolDomainError(
       `构件 ${memberId} 不在当前文档中：${kind} 荷载不能锚到它。` +

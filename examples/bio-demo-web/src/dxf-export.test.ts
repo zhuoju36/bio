@@ -3,7 +3,7 @@
  *
  * 锁的是"一次导出能不能被信任"的决策点：
  *
- *  - 服务面只消费 `documentV7()`（几何来自 `document.joints`），不再走 v6 投影；
+ *  - 服务面只消费 `document()`（几何来自 `document.joints`），不再走 v6 投影；
  *  - 成功返回的 base64 字节可被 `draft_io.read_drawing` **原样读回**，图元 /
  *    图层 / 坐标与转换层一致；
  *  - 锁定态**允许**导出（只读命令，不占撤销栈、不改文档）；
@@ -172,7 +172,7 @@ interface Harness {
 function harness(document: ProjectDocumentV7 = fixtureDocument()): Harness {
   return {
     // 只提供 v7 出口：导出必须从 joints 读几何（v6 `document()` 已不是入口）。
-    service: { documentV7: () => document },
+    service: { document: () => document },
     writer: createDxfWriter({ DXF_MODULE: MODULE_PATH ?? '<missing>' }),
   }
 }
@@ -402,7 +402,7 @@ test('能力缺失 / 没有文档：503 / 409', async () => {
 
   const noDocument = await request(ALL, {
     service: {
-      documentV7: () => {
+      document: () => {
         throw new Error('还没有打开文档')
       },
     },

@@ -103,7 +103,7 @@ function openPortalFrame(
   workbench: StructWorkbench,
   session: DocumentSession,
 ): ProjectDocument | ProjectDocumentV7 {
-  const state = buildStateResponse('portal-frame', {}, { workbench: { structAnalysis: workbench }, session })
+  const state = buildStateResponse('portal-frame', { workbench: { structAnalysis: workbench }, session })
   hostOpen(workbench, session, state.projectDocument)
   return state.projectDocument
 }
@@ -128,7 +128,7 @@ test('生成 105 构件后撤销：工作台文档回到 4 构件的门式刚架
   assert.equal(memberCount(workbench), 4, '树/表格读的文档必须回到生成前')
 
   // /api/state 也跟着回到生成前：origin=fixture、4 根构件。
-  const state = buildStateResponse('portal-frame', {}, { workbench: { structAnalysis: workbench }, session })
+  const state = buildStateResponse('portal-frame', { workbench: { structAnalysis: workbench }, session })
   assert.equal(state.origin, 'fixture')
   assert.equal(state.projectDocument.members.length, 4)
   assert.equal(state.members.length, 4)
@@ -160,7 +160,7 @@ test('连续生成两次后撤销：回到上一次生成的模型（origin 仍�
   assert.equal(attempt.members, 105)
   assert.equal(memberCount(workbench), 105)
 
-  const state = buildStateResponse('portal-frame', {}, { workbench: { structAnalysis: workbench }, session })
+  const state = buildStateResponse('portal-frame', { workbench: { structAnalysis: workbench }, session })
   assert.equal(state.origin, 'workbench')
   assert.equal(state.projectDocument.guid, first.guid)
 })
@@ -173,7 +173,7 @@ test('切换工作区不产生撤销点：Ctrl+Z 不会把用户"撤"回旧工�
   assert.equal(session.undoAvailable, true)
 
   // 切到 plate：宿主读 /api/state（plate 夹具）→ 打开。这是换场景，不是替换模型。
-  const plateState = buildStateResponse('plate', {}, { workbench: { structAnalysis: workbench }, session })
+  const plateState = buildStateResponse('plate', { workbench: { structAnalysis: workbench }, session })
   assert.equal(plateState.origin, 'fixture')
   hostOpen(workbench, session, plateState.projectDocument)
   assert.equal(session.undoAvailable, false)

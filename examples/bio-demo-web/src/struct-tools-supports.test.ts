@@ -205,7 +205,7 @@ test('工具表：11 个节点/支座/连接写工具全部 reversible 且服务
 /** 按构件端读 joint id（v7：支座 / 荷载 / 连接都按 joint 身份）。 */
 function memberJointId(harness: Harness, memberId: number, end: 'i' | 'j'): number {
   const member = harness.workbench
-    .documentV7()
+    .document()
     .members.find((candidate) => candidate.id === memberId)
   assert.notEqual(member, undefined, `构件 ${memberId} 应存在`)
   if (member === undefined) throw new Error(`缺少构件 ${memberId}`)

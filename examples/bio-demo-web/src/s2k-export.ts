@@ -1875,10 +1875,10 @@ export interface S2kExportService {
    * 当前 **v7** 文档（joints 一等实体，深副本）。未打开时抛可操作错误。
    *
    * 导出只接受 v7：v6 投影会丢掉 joint 身份 / 中段连接点，而 S2K 的 JOINT 表
-   * 恰好就是 v7 joints 的原生形状。工作台的 `documentV7()` 就是内部真相，
+   * 恰好就是 v7 joints 的原生形状。工作台的 `document()` 就是内部真相，
    * 不再为导出做一次 `toV6View`。
    */
-  documentV7(): ProjectDocumentV7
+  document(): ProjectDocumentV7
 }
 
 export interface S2kExportFailureBody {
@@ -2000,7 +2000,7 @@ export async function s2kExportRequest(options: S2kExportRequestOptions): Promis
 
   let document: ProjectDocumentV7
   try {
-    document = service.documentV7()
+    document = service.document()
   } catch (error) {
     return failureResponse(
       409,

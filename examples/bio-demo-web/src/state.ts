@@ -266,23 +266,46 @@ export function buildStateMembers(
 /**
  * 一个工作区的 `/api/state` 响应。
  *
+ * `cache` 给出时按 `(工作区, 文档修订号)` 复用**整份响应对象**：同一 revision
+ * 的重复请求（首屏宿主 + 视口各拉一次、刷新、轮询）连 100k 行构件表都不再拼。
+ * 只有工作台文档路径带 revision，夹具 / 纯磁盘项目每次都现算（夹具每次
+ * `buildWorkspace` 都会生成新 guid，缓存会把旧正文发出去）。
+ *
  * @throws 未知工作区（`UnknownWorkspaceError`）、工作台文档无法派生时抛出；
  *         由 HTTP 层分别转成 400 / 500，消息原样透出（不做笼统包装）。
  */
 export function buildStateResponse(
   workspaceId: string,
-  sections: Readonly<Record<string, string>> = {},
   context: StateContext = {},
+  cache?: StateResponseCache,
 ): StateResponse {
-  return stateResponseOf(
-    resolveCurrentDocument(
-      context.workbench,
-      workspaceId,
-      sections,
-      context.session,
-      context.workspaceRoot,
-    ),
+  if (cache !== undefined) {
+    const revision = readWorkbenchRevision(context.workbench)
+    const attributed =
+      context.session === undefined ? 'workbench' : context.session.originFor(workspaceId)
+    if (revision !== undefined && (context.session === undefined || attributed !== undefined)) {
+      const cached = cache.get(workspaceId, revision)
+      // 归属可能在同一 revision 内被会话改写（求解路径会 `noteOpened`）：响应里的
+      // `origin` 是界面判断"画布与面板是不是同一份文档"的依据，不能发旧值。
+      if (cached !== undefined && (attributed === undefined || cached.origin === attributed)) {
+        return cached
+      }
+    }
+  }
+
+  const resolved = resolveCurrentDocument(
+    context.workbench,
+    workspaceId,
+    {},
+    context.session,
+    context.workspaceRoot,
   )
+  const response = stateResponseOf(resolved)
+  // 只有工作台文档路径带 revision；夹具 / 纯磁盘项目读路径不缓存（见上）。
+  if (cache !== undefined && resolved.revision !== undefined) {
+    cache.set(workspaceId, resolved.revision, response)
+  }
+  return response
 }
 
 /**
@@ -349,47 +372,6 @@ export function createStateResponseCache(maxEntries = 2): StateResponseCache {
   }
 }
 
-/**
- * 带响应缓存的 `/api/state` 构造：同一 `(工作区, revision)` 只拼一次、只派生一次。
- *
- * 缓存只对**工作台当前文档**生效（工作台有文档 + 会话归属于该工作区）：
- * 夹具每次 `buildWorkspace` 都会生成新 guid，缓存响应会把旧 guid 发出去，
- * 那会改变既有行为（宿主会拿着一份"已经不存在"的夹具正文）。`sections` 参数
- * 也只在缺省（`{}`）时缓存——端点目前恒传 `{}`，非空参数是理论上的第二份输入。
- */
-export function buildCachedStateResponse(
-  workspaceId: string,
-  cache: StateResponseCache,
-  sections: Readonly<Record<string, string>> = {},
-  context: StateContext = {},
-): StateResponse {
-  if (Object.keys(sections).length > 0) return buildStateResponse(workspaceId, sections, context)
-
-  const revision = readWorkbenchRevision(context.workbench)
-  const attributed =
-    context.session === undefined ? 'workbench' : context.session.originFor(workspaceId)
-  if (revision !== undefined && (context.session === undefined || attributed !== undefined)) {
-    const cached = cache.get(workspaceId, revision)
-    // 归属可能在同一 revision 内被会话改写（求解路径会 `noteOpened`）：响应里的
-    // `origin` 是界面判断"画布与面板是不是同一份文档"的依据，不能发旧值。
-    if (cached !== undefined && (attributed === undefined || cached.origin === attributed)) {
-      return cached
-    }
-  }
-
-  const resolved = resolveCurrentDocument(
-    context.workbench,
-    workspaceId,
-    sections,
-    context.session,
-    context.workspaceRoot,
-  )
-  const response = stateResponseOf(resolved)
-  // 只有工作台文档路径带 revision；夹具 / 纯磁盘项目读路径不缓存（见上）。
-  if (resolved.revision !== undefined) cache.set(workspaceId, resolved.revision, response)
-  return response
-}
-
 /** `resolveCurrentDocument` 的结果 → 响应体（唯一构造点，缓存与现算共用）。 */
 function stateResponseOf(resolved: ResolvedDocument): StateResponse {
   const { document, info } = resolved
@@ -411,7 +393,7 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
         name: document.name,
         guid: document.guid,
       },
-      projectDocument: resolved.documentV7,
+      projectDocument: resolved.document,
       dofs: 0,
       nodes: [],
       members: [],
@@ -433,7 +415,7 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
       name: document.name,
       guid: document.guid,
     },
-    projectDocument: resolved.documentV7,
+    projectDocument: resolved.document,
     dofs: analysis.dofs,
     nodes: analysis.nodes,
     members,
