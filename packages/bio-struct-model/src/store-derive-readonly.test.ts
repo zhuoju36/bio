@@ -18,6 +18,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
@@ -25,6 +26,7 @@ import type {
   FrameSectionDef,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
@@ -54,7 +56,12 @@ function frame(
 }
 
 /** 两根首尾相接的梁（3 个物理结点）——能派生、能区分 joint id 与 v6 发号。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+/** v7 夹具：override 仍按 v6 写法给，进 store 前由构造核心落成 v7。 */
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
+}
+
+function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),

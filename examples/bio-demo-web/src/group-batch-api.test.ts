@@ -14,7 +14,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -61,7 +65,11 @@ const CORNERS: [Point3, Point3, Point3, Point3] = [
  * 三种构件同时在组里，才能验证"只对适用构件种类赋值"：截面 → 只该改两根框架；
  * 材料 → 三根都改；端部释放 → 只改两根框架；面行为 → 只改那块面。
  */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -119,12 +127,17 @@ function baseDocument(): ProjectDocument {
   }
 }
 
+/** v7 夹具：v6 坐标 / 连接写法进服务前由构造核心落成 joints。 */
+function v7(document: ProjectDocument): ProjectDocumentV7 {
+  return documentV7FromV6Shape(document).document
+}
+
 interface Harness {
   readonly service: StructEditService
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocument = baseDocument()): Harness {
+function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
   const store = StructModelStore.from(document)
   return {
     store,
@@ -236,7 +249,7 @@ test('按组赋值-面行为：只作用面，框架跳过且原因说明不是�
 
 test('按组赋值：resolved 组被拒（成员由派生规则算，不是用户选择集）', () => {
   const document = baseDocument()
-  const resolved: ProjectDocument = {
+  const resolved: ProjectDocumentV7 = {
     ...document,
     groups: [
       ...document.groups,
@@ -266,7 +279,7 @@ test('按组赋值：空组 / 组不存在 / 坏字段 / 缺 value 都显式失�
     groupBatchAssignRequest(service, { groupId: 999, field: 'materialId', value: 2 }),
     'group-not-found',
   )
-  const emptyDocument: ProjectDocument = {
+  const emptyDocument: ProjectDocumentV7 = {
     ...baseDocument(),
     members: baseDocument().members.map((member) => {
       const { groupIds: _groupIds, ...rest } = member
@@ -311,7 +324,7 @@ test('按组赋值：非法端部释放值 → 报 member-release-invalid（文�
 
 test('按组赋值：组里没有适用构件 → group-no-applicable-members（不产生空事务）', () => {
   const document = baseDocument()
-  const surfaceOnly: ProjectDocument = {
+  const surfaceOnly: ProjectDocumentV7 = {
     ...document,
     members: document.members.filter((member) => member.id === 3),
     groups: [{ id: 1, kind: 'group', name: '板组', membership: 'explicit', attributes: {} }],
@@ -413,7 +426,7 @@ test('编组颜色：update 用部分补丁改颜色，成员关系不动', () =
 
 test('编组颜色：resolved 组的 attributes 不由颜色口径校验（归特化 schema）', () => {
   const document = baseDocument()
-  const withResolved: ProjectDocument = {
+  const withResolved: ProjectDocumentV7 = {
     ...document,
     groups: [
       ...document.groups,
@@ -438,8 +451,8 @@ test('编组颜色：resolved 组的 attributes 不由颜色口径校验（归�
 
 test('按组赋值：组里的连接与节点引用逐项计入 skipped，只改构件', () => {
   const document = baseDocument()
-  const withLink: ProjectDocument = {
-    ...document,
+  const withLink = v7({
+    ...baseDocumentV6(),
     nextId: 10,
     groups: [
       {
@@ -461,7 +474,7 @@ test('按组赋值：组里的连接与节点引用逐项计入 skipped，只改
         groupIds: [1],
       },
     ],
-  }
+  })
   const { service } = createHarness(withLink)
   const result = groupBatchAssignRequest(service, {
     groupId: 1,

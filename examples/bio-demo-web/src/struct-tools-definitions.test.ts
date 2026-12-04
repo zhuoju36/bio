@@ -27,6 +27,7 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
@@ -63,7 +64,11 @@ const FRAME_SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params:
  * 工况被组合引用。删除保护只有在"仍被引用"时才触发，少了任一环，用例会
  * 变成"删得掉"的假通过。
  */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),

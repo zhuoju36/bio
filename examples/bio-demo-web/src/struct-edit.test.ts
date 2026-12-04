@@ -22,8 +22,13 @@ import {
   SUPPORT_PRESET_FIXED,
   TAPER_MAX_SEGMENTS,
   TAPER_STATION_MAX,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
-import type { Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type {
+  Point3,
+  ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -48,8 +53,17 @@ import type {
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
+/** v7 夹具：v6 坐标 / 引用写法进服务前由构造核心落成 joints。 */
+function v7(document: ProjectDocument): ProjectDocumentV7 {
+  return documentV7FromV6Shape(document).document
+}
+
 /** 一根梁 (0,0,0)–(6,0,0)，可派生。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
+}
+
+function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -93,7 +107,7 @@ interface Harness {
 }
 
 function createHarness(
-  document: ProjectDocument = baseDocument(),
+  document: ProjectDocumentV7 = baseDocument(),
   options: { readonly editable?: boolean } = {},
 ): Harness {
   // 坏文档必须用 editable 打开（strict 会拒绝，那正是"要修文档先得能打开"的语义）。
@@ -345,14 +359,18 @@ const WALL_SECTION = {
 }
 
 /** 一块四面墙 + 一根梁的合法文档（墙用来验证"板/墙不接受 β/offsets"）。 */
-function wallDocument(): ProjectDocument {
+function wallDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(wallDocumentV6()).document
+}
+
+function wallDocumentV6(): ProjectDocument {
   const corners: [Point3, Point3, Point3, Point3] = [
     [0, 0, 0],
     [4, 0, 0],
     [4, 0, 3],
     [0, 0, 3],
   ]
-  return baseDocument({
+  return baseDocumentV6({
     members: [
       {
         id: 1,
@@ -797,10 +815,11 @@ test('构件：构建件时被端点取代的孤立节点在同一撤销步里�
 test('构件：当前文档已有 error 时拒绝写入并列出 error', () => {
   // 重复构件 id 是内容层 error（editable 打开：允许修，但写入口仍拒绝叠加）。
   const seed = baseDocument()
-  const broken = baseDocument({
+  const broken: ProjectDocumentV7 = {
+    ...seed,
     members: [...seed.members, { ...seed.members[0]!, id: 1 }],
     nextId: 3,
-  })
+  }
   const { service, store } = createHarness(broken, { editable: true })
   const result = createMember(service, store, {
     kind: 'frame',
@@ -1157,7 +1176,11 @@ test('支座 axes：store 入口守卫与端点同一判据（端点先给出逐
  * 结点荷载也迁到 joint 上，不再按 member 计数。能按构件引用的只剩构件级荷载行
  * 与时程工况的 `target.member`——夹具按这两类造。
  */
-function documentWithReferences(): ProjectDocument {
+function documentWithReferences(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(documentWithReferencesV6()).document
+}
+
+function documentWithReferencesV6(): ProjectDocument {
   const column = {
     id: 2,
     kind: 'frame' as const,
@@ -1168,9 +1191,9 @@ function documentWithReferences(): ProjectDocument {
     sectionId: SECTION.id,
     materialId: C30.id,
   }
-  return baseDocument({
+  return baseDocumentV6({
     nextId: 4,
-    members: [...baseDocument().members, column],
+    members: [...baseDocumentV6().members, column],
     supports: [{ id: 3, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' }],
     patterns: [
       {
@@ -1450,8 +1473,12 @@ test('members remove：已删除 / 未知 id 明确报错，cascade 也不写入
 /* ─────────────────────── 批量指定（P7.3.2「指定」页）─────────────────────── */
 
 /** 两根梁：用于"每根补丁不同"的批量事务测试。 */
-function twoMemberDocument(): ProjectDocument {
-  const document = baseDocument()
+function twoMemberDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(twoMemberDocumentV6()).document
+}
+
+function twoMemberDocumentV6(): ProjectDocument {
+  const document = baseDocumentV6()
   return {
     ...document,
     members: [
@@ -1527,8 +1554,12 @@ test('批量指定：重复 id / 未知字段 / 空 updates 都明确报错', ()
 /* ─────────────── 变截面：P166 解析器矩阵与批量原子性 ─────────────── */
 
 /** 两根梁 + 两个框架截面：用于变截面"i / j 不同截面"的用例。 */
-function taperDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  const document = twoMemberDocument()
+function taperDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(taperDocumentV6(overrides)).document
+}
+
+function taperDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  const document = twoMemberDocumentV6()
   return {
     ...document,
     frameSections: [
@@ -1641,7 +1672,7 @@ test('变截面 update：缺 0 / 1 端点、重复 at、倒序各自拒绝且文
 })
 
 test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都拒绝', () => {
-  const cases: readonly { document?: ProjectDocument; member: object; code: string }[] = [
+  const cases: readonly { document?: ProjectDocumentV7; member: object; code: string }[] = [
     {
       member: {
         taper: {
@@ -1691,7 +1722,7 @@ test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都�
     )
   }
   // 非框架构件（面）不能写 taper。
-  const surfaceDoc = baseDocument({
+  const surfaceDoc = baseDocumentV6({
     members: [
       {
         id: 1,
@@ -1713,7 +1744,7 @@ test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都�
     surfaceSections: [{ id: 60, name: '板', params: { thickness: 0.15 } }],
     nextId: 100,
   })
-  const { service } = createHarness(surfaceDoc)
+  const { service } = createHarness(v7(surfaceDoc))
   expectFailure(
     membersRequest(service, { action: 'update', id: 1, member: { taper: VALID_TAPER } }),
     'member-taper-not-applicable',
@@ -1818,11 +1849,10 @@ test('变截面 batch-update：任一构件非法 → 整批拒绝、零写入',
 })
 
 test('变截面 batch-update：面构件与非框架混批 → member-taper-not-applicable', () => {
-  const document = taperDocument()
-  const withSurface: ProjectDocument = {
-    ...document,
+  const withSurface: ProjectDocumentV7 = documentV7FromV6Shape({
+    ...taperDocumentV6(),
     members: [
-      ...document.members,
+      ...taperDocumentV6().members,
       {
         id: 3,
         kind: 'surface',
@@ -1842,7 +1872,7 @@ test('变截面 batch-update：面构件与非框架混批 → member-taper-not-
     ],
     surfaceSections: [{ id: 60, name: '板', params: { thickness: 0.15 } }],
     nextId: 100,
-  }
+  }).document
   const { service } = createHarness(withSurface)
   expectFailure(
     membersBatchUpdateRequest(service, {
@@ -1946,8 +1976,12 @@ const SURFACE_SECTION_NO_THICKNESS = { id: 13, name: '无厚度面', params: {} 
 const C40 = { id: 2, name: 'C40', kind: 'concrete' as const, E: 3.25e10 }
 
 /** 一根框架 + 面截面 / 材料；面构件由用例自己创建。 */
-function surfaceDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return baseDocument({
+function surfaceDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(surfaceDocumentV6(overrides)).document
+}
+
+function surfaceDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  return baseDocumentV6({
     nextId: 14,
     surfaceSections: [SURFACE_SECTION, SURFACE_SECTION_THICK, SURFACE_SECTION_NO_THICKNESS],
     materials: [C30, C40],

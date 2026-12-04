@@ -14,7 +14,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -25,7 +29,11 @@ import { projectV6 } from './test-support.ts'
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   const frame = (id: number, x: number) => ({
     id,
     kind: 'frame' as const,
@@ -336,9 +344,13 @@ test('成功响应：issues 是文档校验结果（空数组 = 文档自洽）�
 /* ───────────────── P7.4：连接 / 节点成员 ───────────────── */
 
 /** 在基础夹具上加一条连接（id 9，端点 (0,0,0)–(0,4,0)，都落在构件 1 的端点上）。 */
-function linkedDocument(): ProjectDocument {
+function linkedDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(linkedDocumentV6()).document
+}
+
+function linkedDocumentV6(): ProjectDocument {
   return {
-    ...baseDocument(),
+    ...baseDocumentV6(),
     nextId: 10,
     links: [
       {

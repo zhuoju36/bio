@@ -6,8 +6,14 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { caseResultOf } from '@building-in-one/bio-struct-analysis'
-import type { SolveResult } from '@building-in-one/bio-struct-analysis'
+import {
+  caseResultOf,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
+import type {
+  SolveResult,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -87,7 +93,11 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
  *
  * 每个样式都配一个"只引用它、系数 1"的工况——这是自动组合生成的前置约定。
  */
-function portalFrameDocument(): ProjectDocument {
+function portalFrameDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(portalFrameDocumentV6()).document
+}
+
+function portalFrameDocumentV6(): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,

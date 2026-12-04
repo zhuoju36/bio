@@ -20,8 +20,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
+import type {
+  ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { linksRequest } from './struct-edit.ts'
@@ -32,7 +39,11 @@ const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 
 const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
 /** 一根梁 (0,0,4)–(6,0,4)，可派生。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
+}
+
+function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -70,12 +81,17 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
   }
 }
 
+/** v7 夹具：v6 坐标 / 连接写法进服务前由构造核心落成 joints。 */
+function v7(document: ProjectDocument): ProjectDocumentV7 {
+  return documentV7FromV6Shape(document).document
+}
+
 interface Harness {
   readonly service: StructEditService
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocument = baseDocument()): Harness {
+function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
   const store = StructModelStore.from(document)
   const service: StructEditService = {
     // 连接端点读 v7（joint 身份）；`document()` 只为派生 warning 的旧缓存出口。
@@ -421,7 +437,7 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
   expectIssue(linksRequest(service, { action: 'add' }), 'action-invalid', 'action 非法')
 
   // 当前文档有 error（重复构件 id）时必须先修文档，不叠加新连接。
-  const broken = baseDocument()
+  const broken = baseDocumentV6()
   const badDocument: ProjectDocument = {
     ...broken,
     members: [
@@ -438,7 +454,7 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
       },
     ],
   }
-  const store = StructModelStore.open(badDocument, { mode: 'editable' }).store
+  const store = StructModelStore.open(v7(badDocument), { mode: 'editable' }).store
   const brokenService: StructEditService = {
     document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
