@@ -24,6 +24,10 @@
     "./cache": {
       "types": "./dist/cache.d.ts",
       "default": "./dist/cache.js"
+    },
+    "./partition": {
+      "types": "./dist/partition.d.ts",
+      "default": "./dist/partition.js"
     }
   },
   "files": [

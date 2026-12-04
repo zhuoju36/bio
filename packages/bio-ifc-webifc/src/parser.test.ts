@@ -149,6 +149,82 @@ test('打开 fixture：schema/单位/楼层/构件数正确', async () => {
   }
 })
 
+test('metadata:false（M3-L2）：summary 不变、元数据明确不可用、几何流逐块可用', async () => {
+  const parser = createWebIfcParser()
+  const full = await parser.open(FIXTURE_BYTES)
+  const geometryOnly = await parser.open(FIXTURE_BYTES, { metadata: false })
+  try {
+    // 1) summary 的字段/取值必须与默认模式完全一致（元数据分离不改变对外契约）。
+    assert.deepEqual(geometryOnly.summary(), full.summary())
+    // 2) 元数据明确不可用：树是空占位、列表空、查不到构件、属性空。
+    const tree = geometryOnly.tree()
+    assert.deepEqual(tree.children, [])
+    assert.equal(tree.id, '0')
+    assert.equal(tree.kind, 'other')
+    assert.deepEqual(geometryOnly.elements(), [])
+    assert.deepEqual(geometryOnly.elements(0, 10), [])
+    assert.equal(geometryOnly.element('40'), undefined)
+    assert.equal(geometryOnly.element(WALL_GUID), undefined)
+    assert.deepEqual(geometryOnly.properties('40'), [])
+    assert.doesNotThrow(() => geometryOnly.primeProperties())
+    // 3) 几何流完全可用（含分区）：与默认模式逐块字节一致。
+    const expected = await drain(full)
+    const actual = await drain(geometryOnly)
+    assert.ok(actual.length >= 1)
+    assert.equal(actual.length, expected.length)
+    for (let index = 0; index < expected.length; index += 1) {
+      const left = expected[index]
+      const right = actual[index]
+      assert.ok(left !== undefined && right !== undefined)
+      assert.equal(right.elementId, left.elementId)
+      assert.deepEqual(Array.from(right.positions), Array.from(left.positions))
+      assert.deepEqual(Array.from(right.indices), Array.from(left.indices))
+      assert.deepEqual(right.color, left.color)
+    }
+    // 4) 分区流同样可用（元数据关闭不影响分区筛产品）。
+    const partitioned: IfcMeshChunk[] = []
+    for await (const chunk of geometryOnly.streamGeometry({
+      partition: { index: 0, total: 4 },
+    })) {
+      partitioned.push(chunk)
+    }
+    assert.ok(partitioned.length >= 1, '分区 0 应拿到 fixture 唯一的墙')
+    // 5) 诊断口径不变（只有同一批解析诊断，不因跳过元数据多/少）。
+    assert.deepEqual(
+      geometryOnly.diagnostics().map((item) => `${item.code}|${item.message}`),
+      full.diagnostics().map((item) => `${item.code}|${item.message}`),
+    )
+  } finally {
+    full.close()
+    geometryOnly.close()
+  }
+})
+
+test('metadata:false 的 elementCount 与建树口径一致（合成 1000 墙）', async () => {
+  const bytes = syntheticWalls(1000)
+  const full = await createWebIfcParser().open(bytes)
+  const geometryOnly = await createWebIfcParser().open(bytes, { metadata: false })
+  try {
+    assert.equal(geometryOnly.summary().elementCount, 1000)
+    assert.deepEqual(geometryOnly.summary(), full.summary())
+    // 几何流逐块一致（只抽首/中/尾，1000 块全比在这条用例里没有必要）。
+    const expected = await drain(full)
+    const actual = await drain(geometryOnly)
+    assert.equal(actual.length, expected.length)
+    for (const index of [0, Math.floor(expected.length / 2), expected.length - 1]) {
+      const left = expected[index]
+      const right = actual[index]
+      assert.ok(left !== undefined && right !== undefined)
+      assert.equal(right.elementId, left.elementId)
+      assert.deepEqual(Array.from(right.positions), Array.from(left.positions))
+      assert.deepEqual(Array.from(right.indices), Array.from(left.indices))
+    }
+  } finally {
+    full.close()
+    geometryOnly.close()
+  }
+})
+
 test('空间树至少 5 层：project → site → building → storey → element', async () => {
   const session = await openFixture()
   try {

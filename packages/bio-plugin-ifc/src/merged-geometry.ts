@@ -3,7 +3,8 @@
  *
  * ## 为什么需要它
  *
- * N 个进程各自只三角化 1/N 的产品（见 `bio-ifc-webifc` 的 `partition.ts`），
+ * N 个进程各自只三角化一份产品（默认均分；生产用 `[1,2,…]` 权重让主进程少拿，
+ * 见 `bio-ifc-webifc` 的 `partition.ts`），
  * 但对外只有一份几何缓存：`geometry(offset, limit)` 的分页语义、`geometryStatus()`
  * 的 `cached/complete`、以及写磁盘缓存的 `writeIfcCache()` 全都要求"一个会话、
  * 一份有序 chunk 列表"。本类就是把 N 条分区流归并成那一份列表的会话实现：
@@ -14,8 +15,8 @@
  * 键 = （全局产品序号 `order`，构件内 chunk 序号 `chunkIndex`）：
  *
  *  - `order` 是产品在 `geometryProductIDs()` 里的下标，也就是**单进程流会按什么
- *    顺序吐出这个构件**。每个分区流内部已经按 `order` 升序（分区是按下标取模
- *    切的），所以合并就是一个 k 路归并；
+ *    顺序吐出这个构件**。每个分区流内部已经按 `order` 升序（分区是按下标均分
+ *    或加权轮询切的，两种都保持下标顺序），所以合并就是一个 k 路归并；
  *  - `chunkIndex` 只在"同一个构件的多个 chunk"之间起作用，并且只用于回退重做
  *    时的去重（见下）。
  *

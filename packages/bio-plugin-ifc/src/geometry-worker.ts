@@ -48,7 +48,7 @@
  * 缓存不会无限增长。
  */
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { parentPort, workerData } from 'node:worker_threads'
 import type { MessagePort } from 'node:worker_threads'
 
@@ -59,7 +59,7 @@ import type {
   IfcParser,
   IfcSession,
 } from '@building-in-one/bio-ifc'
-import { productOrdinalMap } from '@building-in-one/bio-ifc-webifc'
+import { partitionWeights, productOrdinalMap } from '@building-in-one/bio-ifc-webifc'
 import {
   defaultIfcCacheDir,
   hashBytes,
@@ -378,6 +378,13 @@ function push(message: WorkerResponse): void {
  * 路径打开分两段 I/O：先流式哈希（命中时到此为止，不分配 149 MiB），未命中
  * 才整文件读入交给 web-ifc。文件在两步之间被替换的概率极低；真发生时会用
  * 实际读到的字节重算 key，避免把 A 的解析结果写成 B 的缓存。
+ *
+ * M3-L2：这个"二次校验"不再对 149 MiB 字节重算一遍 sha256，而是比较哈希前后
+ * 的**文件身份**（dev/ino/size/mtime）。原因不只是省 0.6 s：实测在主 Worker
+ * 里同步 sha256 149 MiB 会与辅助 Worker 的 `OpenModel` 抢内存带宽，把三个辅助
+ * 分区的解析从 ~3.0 s 拖到 ~5.5 s（全量几何 +2 s）。身份不变 ⇒ 两次读到的是
+ * 同一份内容 ⇒ 首遍哈希就是字节哈希，key 仍然"等于字节内容"；只有身份变化
+ * （替换/追加/改写）才回退到重算，冷路径不会再走上这条兜底。
  */
 async function handleOpen(
   message: Extract<WorkerRequest, { type: 'open' }>,
@@ -390,11 +397,16 @@ async function handleOpen(
   let bytes: Uint8Array | undefined
   let key: IfcCacheKey | undefined
   let hashMs: number | undefined
+  /** 哈希那一遍看到的文件身份；用于判断两次 I/O 之间文件有没有变化。 */
+  let keySourceIdentity: string | undefined
 
   if (message.source.kind === 'path') {
     if (cacheEnabled) {
       const hashStarted = Date.now()
       try {
+        // 先记身份再哈希：若文件在哈希前已被替换，身份会停留在旧值，与读入后
+        // 的身份不一致，从而走后面那条"重算哈希"的兜底。
+        keySourceIdentity = fileIdentity(await stat(message.source.path))
         key = await hashFile(message.source.path)
       } catch (error) {
         // 路径错误在这里才暴露（主线程只 stat 过）：保留主线程的 400 语义。
@@ -438,10 +450,15 @@ async function handleOpen(
   }
   if (cacheEnabled && key !== undefined && message.source.kind === 'path') {
     // 路径打开时 key 来自"哈希那一遍"的文件，真正交给 web-ifc 的字节是第二遍
-    // 读到的。两次读之间文件被替换/改写的概率极低，但一旦发生，按旧 key 写缓存
-    // 会把 A 的内容存成 B 的名字。用实际字节重算一次（冷路径多 ~0.6 s），
-    // 保证"缓存 key 永远等于字节内容"。
-    key = { sha256: hashBytes(bytes), size: bytes.byteLength }
+    // 读到的。两次 I/O 之间文件被替换/改写的概率极低；用身份比较来证明"没变"，
+    // 变了才用实际字节重算（见文件头 M3-L2 说明）。
+    const identity = await stat(message.source.path).then(
+      (info) => fileIdentity(info),
+      () => undefined,
+    )
+    if (keySourceIdentity === undefined || identity !== keySourceIdentity) {
+      key = { sha256: hashBytes(bytes), size: bytes.byteLength }
+    }
   } else if (cacheEnabled && key !== undefined && key.size !== bytes.byteLength) {
     // 字节来源理论上不会走到这里；保留兜底，避免 size 与 key 不一致。
     key = { sha256: hashBytes(bytes), size: bytes.byteLength }
@@ -730,8 +747,11 @@ async function streamPartition(
   let chunkIndex = -1
   let delivered = 0
   let pending = 0
+  // 权重必须与辅助 Worker 用同一套（`partitionWeights`），否则主/辅拿到的是
+  // 互相重叠或漏掉的子集，合并结果会缺块/重块。
+  const weights = partitionWeights(target.total)
   for await (const chunk of base.streamGeometry({
-    partition: { index, total: target.total },
+    partition: { index, total: target.total, weights },
   })) {
     const order = map.get(Number(chunk.elementId))
     if (order === undefined) {
@@ -806,7 +826,15 @@ async function runPendingFallbacks(active: IfcSession, forGeneration: number): P
   }
 }
 
-/** 辅助 Worker 交付的一批 chunk（主线程转发）。 */
+/**
+ * 辅助 Worker 交付的一批 chunk（主线程转发）。
+ *
+ * chunk 的 `positions/indices/normals` 底层 ArrayBuffer 已经由辅助 Worker
+ * **transfer** 给主线程、再由主线程 transfer 进来（见 `partition-worker.ts`
+ * 的 `flush()` 与 `service.ts` 的 `transferListOf()`），这里收到的就是唯一
+ * 所有权，直接进合并缓存——**不要再复制**，否则 81 MiB 的顶点/索引会被无谓
+ * 复制一遍，转移也就失去意义。
+ */
 function handlePartitionChunks(
   message: Extract<WorkerRequest, { type: 'partition-chunks' }>,
 ): { readonly accepted: boolean } {
@@ -1099,6 +1127,16 @@ port.on('message', (message: WorkerRequest) => {
 
 /** 握手：主线程收到 ready 之后才发第一条请求（见 worker-protocol.ts 的注释）。 */
 reply({ id: 0, type: 'ready' })
+
+/** 文件身份：dev+ino+size+mtime。任一项变化都说明两次 I/O 之间文件变了。 */
+function fileIdentity(info: {
+  readonly dev: number | bigint
+  readonly ino: number | bigint
+  readonly size: number
+  readonly mtimeMs: number
+}): string {
+  return `${String(info.dev)}:${String(info.ino)}:${info.size}:${info.mtimeMs}`
+}
 
 function formatBytes(value: number): string {
   if (!Number.isFinite(value) || value < 0) return '0 B'

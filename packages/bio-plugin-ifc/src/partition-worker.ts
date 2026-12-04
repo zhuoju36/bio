@@ -10,8 +10,9 @@
  *
  * ## 它做什么、不做什么
  *
- *  - 做：读文件 → `OpenModel` → `streamGeometry({ partition })` → 把 chunk
- *    **transfer** 给主线程（主线程再转发给主 Worker 合并）；
+ *  - 做：读文件 → `OpenModel`（**metadata:false**，跳过空间树/构件列表/属性
+ *    索引构建）→ `streamGeometry({ partition })` → 把 chunk **transfer** 给
+ *    主线程（主线程再转发给主 Worker 合并）；
  *  - 不做：summary/tree/elements/properties、磁盘缓存、分页——那些都在主 Worker
  *    （`geometry-worker.ts`），辅助 Worker 只需要"算得快 + 交付得准"；
  *  - 一个辅助 Worker 只服务一个分区、一次 open：分区交付完就被主线程 terminate，
@@ -30,7 +31,15 @@ import type { MessagePort } from 'node:worker_threads'
 
 import type { IfcDiagnostic, IfcMeshChunk, IfcParser, IfcSession } from '@building-in-one/bio-ifc'
 
-import { productOrdinalMap } from '@building-in-one/bio-ifc-webifc'
+// 注意：这里刻意从 `./partition` 子路径导入，而不是包根入口。
+// 包根会连带加载 parser → web-ifc（实测 ~470 ms 模块解析）；那会推迟辅助 Worker
+// 处理 `start` 消息的时刻，而这段时间正落在冷打开的关键路径上（M3-L2）。
+// 只做纯函数划分/序号计算，不需要 web-ifc。
+import {
+  partitionWeights,
+  productOrdinalMap,
+  selectPartitionIds,
+} from '@building-in-one/bio-ifc-webifc/partition'
 
 import type {
   AuxWorkerData,
@@ -133,9 +142,15 @@ function toPartitionChunk(
 
 async function run(source: WorkerOpenSource): Promise<void> {
   const openStarted = Date.now()
+  // 读文件与 web-ifc 模块加载并行：模块加载 ~0.47 s、读 149 MiB ~0.35 s，串行
+  // 就是白等，并行后 `parser.open` 可以提前 ~0.3 s 开始（M3-L2 实测）。
+  const parserPromise = getParser()
   const bytes = await readSource(source)
-  const parser = await getParser()
-  const session: IfcSession = await parser.open(bytes)
+  const parser = await parserPromise
+  // metadata:false（M3-L2）：辅助 Worker 从不对外提供 summary/tree/elements，
+  // 跳过元数据构建可省掉一次"逐产品读行"（本机 148.5 MiB 模型约 0.9 s），
+  // 几何流（含分区）完全不受影响。
+  const session: IfcSession = await parser.open(bytes, { metadata: false })
   const openMs = Date.now() - openStarted
   sampleRss()
 
@@ -153,7 +168,10 @@ async function run(source: WorkerOpenSource): Promise<void> {
     const allIds = session.geometryProductIDs()
     productCount = allIds.length
     const ordinals = productOrdinalMap(allIds)
-    partitionCount = allIds.filter((_, position) => position % TOTAL === INDEX).length
+    // 划分规则必须与主 Worker 完全一致（均分或加权轮询都走 selectPartitionIds），
+    // 否则"本分区产品数"只是日志里的错数字，真正的流还用错权重切分。
+    const weights = partitionWeights(TOTAL)
+    partitionCount = selectPartitionIds(allIds, { index: INDEX, total: TOTAL, weights }).length
     reply({ type: 'aux-open', index: INDEX, openMs, productCount, partitionCount })
     log(
       `分区就绪：产品=${productCount}，本分区=${partitionCount}，解析=${openMs}ms`,
@@ -162,7 +180,9 @@ async function run(source: WorkerOpenSource): Promise<void> {
     const batch: Batch = { chunks: [], bytes: 0 }
     let lastElement = ''
     let chunkIndex = -1
-    for await (const chunk of session.streamGeometry({ partition: { index: INDEX, total: TOTAL } })) {
+    for await (const chunk of session.streamGeometry({
+      partition: { index: INDEX, total: TOTAL, weights },
+    })) {
       const order = ordinals.get(Number(chunk.elementId))
       if (order === undefined) {
         // 正常情况下不可能发生（chunk 的 elementId 一定来自产品表）；真发生了
