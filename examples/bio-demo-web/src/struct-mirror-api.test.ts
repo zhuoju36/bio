@@ -16,12 +16,18 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
 import type {
+  DocumentMemberV7,
   FrameSectionDef,
   LoadPattern,
   ProjectDocument,
   Support,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -45,7 +51,11 @@ const CHANNEL: FrameSectionDef = {
 const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10, alphaT: 1.2e-5 }
 
 /** 门式刚架 + 锚在梁 i 端的支座 + 引用梁的荷载样式。 */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   const support: Support = {
     id: 20,
     target: { kind: 'member-end', member: 2, end: 'i' },
@@ -120,14 +130,14 @@ function baseDocument(): ProjectDocument {
 }
 
 /** 文档里第 index 个构件；测试夹具固定有序，缺失是夹具写错了（显式抛错）。 */
-function memberAt(document: ProjectDocument, index: number): ProjectDocument['members'][number] {
+function memberAt(document: ProjectDocumentV7, index: number): DocumentMemberV7 {
   const member = document.members[index]
   if (member === undefined) throw new Error(`夹具没有第 ${String(index)} 个构件`)
   return member
 }
 
 function createHarness(
-  document: ProjectDocument = baseDocument(),
+  document: ProjectDocumentV7 = baseDocument(),
 ): { service: StructEditService; store: StructModelStore } {
   const store = StructModelStore.from(document)
   const service: StructEditService = {

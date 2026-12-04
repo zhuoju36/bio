@@ -16,7 +16,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -37,7 +41,11 @@ const SECTION_2 = { id: 2, name: '400×800', shape: 'rect' as const, params: { b
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
 /** 三根框架同属一个显式编组（组 1）；两根带 beta/offsets 以验证补丁不抹字段。 */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -104,7 +112,7 @@ interface Harness {
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocument = baseDocument()): Harness {
+function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
   const store = StructModelStore.from(document)
   return {
     store,

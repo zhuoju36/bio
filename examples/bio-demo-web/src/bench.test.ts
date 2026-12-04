@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -108,9 +109,10 @@ test('次梁：分点打断 Y 向主梁，构件 / 结点数仍与公式一致',
 test('结点数与真实派生一致：small / medium 用工作台同一套派生打开', () => {
   for (const preset of ['small', 'medium'] as const) {
     const { document, stats } = buildAndStats(preset)
-    // `open` 是生产路径的严格入口：校验 + 派生；能打开说明支座 / 荷载 /
-    // 截面 / 材料引用都自洽，不是"只有数对"。
-    const opened = StructModelStore.open(document)
+    // 基准模型仍由 `buildBenchDocument` 按 v6 坐标书写（统计 / 几何编码都读 v6 形状），
+    // 在**夹具边界**用构造核心落成 v7 再走生产打开入口：`open` 仍是严格的校验 + 派生
+    // 入口，能打开说明支座 / 荷载 / 截面 / 材料引用都自洽，不是"只有数对"。
+    const opened = StructModelStore.open(documentV7FromV6Shape(document).document)
     assert.equal(opened.issues.filter((issue) => issue.severity === 'error').length, 0)
     const derived = opened.store.derive()
     assert.equal(
