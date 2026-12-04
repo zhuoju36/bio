@@ -5839,6 +5839,57 @@ async function handleRequest(
     // 让客户端去 `/api/struct/state` 里自己扫荷载样式与时程工况等于把引用规则
     // 抄第二份（支座锚 `member-end`、时程锚 `target.member`），迟早与删除守卫漂移。
     // 复用 `src/struct-edit.ts` 的纯函数 → store 的 `collectMemberReferences`。
+    // POST 变体：大选择集（框选几千根构件）时 `?ids=` 会把 URL 撑到
+    // 服务器/代理的请求头上限（实测 9600 根 → HTTP 431），删除流程直接中断。
+    // 批量删除的引用清单改走 body，形状与 GET 批量完全一致。
+    if (url.pathname === '/api/struct/member-references' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），读不到构件引用。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(request)
+      } catch {
+        json(response, 400, {
+          ok: false,
+          error: {
+            code: 'invalid-json',
+            message: '/api/struct/member-references 的请求体必须是 { ids:[正整数] }。',
+            field: 'ids',
+          },
+        })
+        return
+      }
+      const rawIds =
+        typeof body === 'object' && body !== null && Array.isArray((body as { ids?: unknown }).ids)
+          ? (body as { ids: unknown[] }).ids
+          : null
+      if (rawIds === null) {
+        json(response, 400, {
+          ok: false,
+          error: {
+            code: 'invalid-parameter',
+            message: '/api/struct/member-references 的请求体必须是 { ids:[正整数] }。',
+            field: 'ids',
+          },
+        })
+        return
+      }
+      const ids = rawIds.map((part) => (typeof part === 'string' && /^\d+$/.test(part) ? Number(part) : part))
+      const result = memberReferencesBatchRequest(host.ctx.structAnalysis, ids)
+      json(response, result.ok ? 200 : 400, result)
+      return
+    }
+
     if (url.pathname === '/api/struct/member-references' && request.method === 'GET') {
       if (!capabilities.structAnalysis) {
         json(response, 503, {

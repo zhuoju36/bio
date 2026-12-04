@@ -42,7 +42,7 @@
       "E": 30000000000,
       "nu": 0.2,
       "density": 2500,
-      "alphaT": 0.00001,
+      "alphaT": 1e-05,
       "id": 3
     }
   ],
@@ -140,59 +140,9 @@
       "spec": {
         "type": "response-spectrum",
         "modalCase": "模态",
-        "spectrum": {
-          "kind": "inline",
-          "valueKind": "acceleration",
-          "interpolation": "linear",
-          "points": [
-            {
-              "period": 0,
-              "value": 1.5
-            },
-            {
-              "period": 0.1,
-              "value": 3
-            },
-            {
-              "period": 0.2,
-              "value": 3.2
-            },
-            {
-              "period": 0.3,
-              "value": 3
-            },
-            {
-              "period": 0.5,
-              "value": 2.2
-            },
-            {
-              "period": 0.75,
-              "value": 1.5
-            },
-            {
-              "period": 1,
-              "value": 1.1
-            },
-            {
-              "period": 1.5,
-              "value": 0.7
-            },
-            {
-              "period": 2,
-              "value": 0.5
-            },
-            {
-              "period": 3,
-              "value": 0.3
-            },
-            {
-              "period": 4,
-              "value": 0.2
-            }
-          ]
-        },
         "combination": "cqc",
-        "damping": 0.05
+        "damping": 0.05,
+        "spectrumId": 98
       }
     },
     {
@@ -270,7 +220,7 @@
       "slabInplaneStiffness": false
     }
   },
-  "nextId": 98,
+  "nextId": 99,
   "nextJointId": 37,
   "joints": [
     {
@@ -2550,6 +2500,61 @@
           "q": -5000
         }
       ]
+    }
+  ],
+  "responseSpectra": [
+    {
+      "id": 98,
+      "name": "反应谱",
+      "points": [
+        {
+          "period": 0,
+          "value": 1.5
+        },
+        {
+          "period": 0.1,
+          "value": 3
+        },
+        {
+          "period": 0.2,
+          "value": 3.2
+        },
+        {
+          "period": 0.3,
+          "value": 3
+        },
+        {
+          "period": 0.5,
+          "value": 2.2
+        },
+        {
+          "period": 0.75,
+          "value": 1.5
+        },
+        {
+          "period": 1,
+          "value": 1.1
+        },
+        {
+          "period": 1.5,
+          "value": 0.7
+        },
+        {
+          "period": 2,
+          "value": 0.5
+        },
+        {
+          "period": 3,
+          "value": 0.3
+        },
+        {
+          "period": 4,
+          "value": 0.2
+        }
+      ],
+      "damping": 0.05,
+      "unit": "m/s²",
+      "interpolation": "linear"
     }
   ]
 }
