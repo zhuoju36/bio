@@ -40,7 +40,27 @@ import {
   wireSupportGeometry,
   writeWireMemberColors,
 } from './wire.js'
-import { TRANSLUCENT_SURFACE_MATERIAL } from './surface-display.js'
+import { TRANSLUCENT_SURFACE_MATERIAL, backFaceDimChunk } from './surface-display.js'
+
+/**
+ * 给面材质注入"背面压暗"：`DoubleSide` 下 `gl_FrontFacing` 为 false 时把颜色
+ * 压一档（系数见 `SURFACE_BACK_FACE_DIM`），用来区分板 / 墙的正反方向。
+ *
+ * 只用于面材质（plate / translucentPlate）：框架杆件是闭合体，背面本来就看不见，
+ * 不需要多一层 shader 判断。
+ */
+function withBackFaceDim(material) {
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `#include <opaque_fragment>\n${backFaceDimChunk()}`,
+    )
+  }
+  // 三个面材质注入的是同一段 GLSL，共用一个缓存键即可；不写这个键时 three
+  // 也能按 onBeforeCompile 源码区分，但显式声明更稳。
+  material.customProgramCacheKey = () => 'bio-surface-back-face-dim'
+  return material
+}
 
 /** 统一材质。`shared` 标记让 `disposeObject` 在清空组时跳过它们。 */
 export function createPalette() {
@@ -53,12 +73,14 @@ export function createPalette() {
     beam: make(new THREE.MeshStandardMaterial({ color: 0x8fb8d8, metalness: 0.16, roughness: 0.58 })),
     // 板/墙：双面渲染，否则从下方看会"消失"（真软件里板永远可见）。
     plate: make(
-      new THREE.MeshStandardMaterial({
-        color: 0x6f93b5,
-        metalness: 0.1,
-        roughness: 0.82,
-        side: THREE.DoubleSide,
-      }),
+      withBackFaceDim(
+        new THREE.MeshStandardMaterial({
+          color: 0x6f93b5,
+          metalness: 0.1,
+          roughness: 0.82,
+          side: THREE.DoubleSide,
+        }),
+      ),
     ),
     /**
      * P14「半透」面：与 `plate` 同色同光照，但半透明且不写深度。
@@ -68,16 +90,18 @@ export function createPalette() {
      * 的背面三角形与背后的框架线仍按深度正确显示，而不是被先画的半透面挡住。
      */
     translucentPlate: make(
-      new THREE.MeshStandardMaterial({
-        color: 0x6f93b5,
-        metalness: 0.1,
-        roughness: 0.82,
-        side:
-          TRANSLUCENT_SURFACE_MATERIAL.side === 'double' ? THREE.DoubleSide : THREE.FrontSide,
-        transparent: TRANSLUCENT_SURFACE_MATERIAL.transparent,
-        opacity: TRANSLUCENT_SURFACE_MATERIAL.opacity,
-        depthWrite: TRANSLUCENT_SURFACE_MATERIAL.depthWrite,
-      }),
+      withBackFaceDim(
+        new THREE.MeshStandardMaterial({
+          color: 0x6f93b5,
+          metalness: 0.1,
+          roughness: 0.82,
+          side:
+            TRANSLUCENT_SURFACE_MATERIAL.side === 'double' ? THREE.DoubleSide : THREE.FrontSide,
+          transparent: TRANSLUCENT_SURFACE_MATERIAL.transparent,
+          opacity: TRANSLUCENT_SURFACE_MATERIAL.opacity,
+          depthWrite: TRANSLUCENT_SURFACE_MATERIAL.depthWrite,
+        }),
+      ),
     ),
     selected: make(
       new THREE.MeshStandardMaterial({

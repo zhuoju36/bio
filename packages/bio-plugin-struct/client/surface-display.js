@@ -48,6 +48,36 @@ export const TRANSLUCENT_SURFACE_MATERIAL = Object.freeze({
   side: 'double',
 })
 
+/**
+ * 面构件**背面**的亮度系数（0–1）。
+ *
+ * 用户裁决（2026-12-05）：板 / 墙 / 壳在三维视图里必须**双面可见**，但背面要
+ * 压暗，否则从背面看和正面一模一样，用户分不清板的正反方向。
+ *
+ * 为什么用 shader 注入而不是"两个网格（FrontSide + BackSide）"：面在结构模型里
+ * 可能几十上百块，拆两套网格会让 draw call 翻倍；`gl_FrontFacing` 在同一个
+ * draw 里就能区分正反面，代价只是一行 GLSL。
+ *
+ * 0.62 是"能看出暗一档、但不至于像阴影"的取值：再低会把背面的材质色/应力云图
+ * 压得看不清，再高则与正面难以区分。
+ */
+export const SURFACE_BACK_FACE_DIM = 0.62
+
+/**
+ * 背面压暗的 GLSL 片段（`MeshStandardMaterial` 的 `onBeforeCompile` 注入）。
+ *
+ * 为什么插在 `<opaque_fragment>` 之后：那时 `gl_FragColor` 已经是材质求值后的
+ * 线性颜色，乘一个系数不会破坏光照/透明/顶点色（应力云图）的计算；放在
+ * tonemapping 之前，背面与正面走同一条色彩管线。
+ *
+ * 纯字符串函数，Node 单测可以直接断言"包含 gl_FrontFacing 且系数正确"，
+ * 不必加载 three。
+ */
+export function backFaceDimChunk(dim = SURFACE_BACK_FACE_DIM) {
+  const value = Number.isFinite(dim) && dim > 0 && dim <= 1 ? dim : SURFACE_BACK_FACE_DIM
+  return `if (!gl_FrontFacing) { gl_FragColor.rgb *= ${value.toFixed(3)}; }`
+}
+
 /** `value` 是否是合法面显示模式。 */
 export function isSurfaceDisplayMode(value) {
   return (
