@@ -38,7 +38,7 @@ import {
   deriveAnalysisModel,
   deriveAnalysisModelV7,
 } from './derive.ts'
-import type { DerivationResult, DerivationResultV7 } from './derive.ts'
+import type { DerivationResult } from './derive.ts'
 import { StructModelStore } from './store.ts'
 
 const FRAME_SECTION: FrameSectionDef = {
@@ -507,7 +507,7 @@ test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并
   let v6Ms = Number.POSITIVE_INFINITY
   let v7Ms = Number.POSITIVE_INFINITY
   let v6: DerivationResult | undefined
-  let v7: DerivationResultV7 | undefined
+  let v7: DerivationResult | undefined
   for (let round = 0; round < 2; round += 1) {
     const startV6 = performance.now()
     const measuredV6 = deriveAnalysisModel(document)

@@ -90,7 +90,7 @@ function sameNodePoint(
 }
 
 import { DEFAULT_RULES, deriveAnalysisModelV7 } from './derive.ts'
-import type { DerivationResult, DerivationResultV7, DerivationRules } from './derive.ts'
+import type { DerivationResult, DerivationRules } from './derive.ts'
 import { isProjectDocument } from './model.ts'
 import type { StructModel } from './model.ts'
 import { describeValue, normalizeDocumentV7 } from './document-build.ts'
@@ -8973,7 +8973,7 @@ export class StructModelStore {
     // 派生**直接消费内部 v7 文档**（joints 一等实体）；`snapshot()` 投影成 v6
     // 的旧路已在 P21 删除——那条路会丢掉 `interiorJoints`，也会把
     // "分析结点编号 == joint id"退化成按坐标容差重新发号。
-    // 对外的 IR 形状不变（`DerivationResult`），v7 额外的映射表按子类型可读。
+    // 对外结果就是 v7 形态的 `DerivationResult`（含三张映射表）。
     //
     // `skipValidation`：仓库的写入 / 打开路径已经校验过文档，逐次全量校验会让
     // 每次编辑多付一份 O(M)。而且 v6 迁移出的 v7 在极少数**派生仍然支持**的
@@ -9009,7 +9009,7 @@ export class StructModelStore {
    * @param rules 派生规则；缺省用仓库自己的 `rules`。
    * @throws 文档处于分析禁令下（与 {@link derive} 同一判据），或派生能力检查失败。
    */
-  deriveReadOnly(rules: DerivationRules = this.rules): DerivationResultV7 {
+  deriveReadOnly(rules: DerivationRules = this.rules): DerivationResult {
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
     return deriveAnalysisModelV7(this.#doc, rules, { skipValidation: true })
   }
