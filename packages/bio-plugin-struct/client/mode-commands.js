@@ -1,6 +1,14 @@
 /**
- * 「结果」页的**变形 / 振型**数据依赖命令：振型视图按钮
- * `struct.result.mode` + 步/阶次下拉 `struct.result.mode-order`。
+ * 「结果」页的**数据依赖**命令：步 / 阶次下拉 `struct.result.mode-order`。
+ *
+ * ## 「变形 / 振型」已合并成一条下拉（用户 2026-12-05 裁决）
+ *
+ * 2026-11-27 的裁决是「变形 / 振型 / 步阶三个控件」；用户 2026-12-05 更新为
+ * 「变形与振型合并为一个下拉」，减少控件数量。合并后的
+ * `struct.result.deformation`（id 不变、order 10、size 仍 small、恒可用）注册在
+ * `view-commands.js` 的 `createResultCommands`：同一个下拉里选「变形 / 振型」，
+ * 选项文案复用 `struct.result.deformation` / `struct.result.modeShape`。
+ * 因此本模块**不再注册** `struct.result.mode`，只保留下面这条按数据自适应的下拉。
  *
  * ## 下拉跟着当前工况类型走（用户 2026-11-27 裁决）
  *
@@ -21,18 +29,18 @@
  *
  * ## 为什么单独一个模块（而不是加进 `createResultCommands`）
  *
- * 其它结果视图的可用性与数据无关（无结果也允许切，视口写"暂无结果"）；
- * 振型 / 时程不同：
+ * 「变形 / 振型」下拉的选项是静态两条，可以留在 `createResultCommands` 里；
+ * 阶次下拉不同：选项必须按模态 / 时程 / 静力数据动态生成，没有数据时禁用并
+ * 说明原因，还要在 `modal` / `timeHistories` 异步到达时刷新功能区。把这份
+ * 数据依赖留在本模块，`view-commands.js` 不必订阅结果数据。
  *
- *  - **下拉**必须按当前数据动态生成选项，没有数据时禁用并说明原因；
- *  - 振型按钮点击后的提示要引用 `modal` / `buckling`（频率、归一化说明、
- *    "屈曲只有因子"），逻辑集中在本模块，`view-commands.js` 不必认识模态数据。
- *
- * ## 视图按钮为什么不禁用
+ * ## 合并后的「变形」下拉为什么不禁用
  *
  * 与既有结果视图命令同一取舍：`enabled: false` 在 bio-ui 里是"禁用"，
  * 按钮会灰掉、tooltip 变成"当前不可用"，用户会以为振型功能坏了。没有模态
- * 数据时按钮照常可点，点击后明确说「当前结果没有模态数据（先做模态分析）」。
+ * 数据时下拉照常可点，选「振型」后明确说「当前结果没有模态数据（先做模态分析）」。
+ * 该提示的拼接（`modeUnavailablePrompt` / `modeToastText`）复用 `mode.js` 的
+ * 纯函数，本模块只负责阶次下拉自己的禁用。
  *
  * ## 下拉的禁用
  *
@@ -40,7 +48,7 @@
  * 数据自身原因（截断 / 没有时程结果 / `modesOmitted`）→ 视图不适用。
  */
 import { t } from './i18n.js'
-import { modePromptText, modeUnavailablePrompt } from './mode.js'
+import { modeToastText, modeUnavailablePrompt } from './mode.js'
 import {
   parseStepValue,
   stepAvailability,
@@ -52,52 +60,21 @@ import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 /** 结果视图枚举（store 白名单见 `loads.js` 的 `RESULT_VIEWS`）。 */
 export const MODE_RESULT_VIEW = 'mode'
 
-export const MODE_VIEW_COMMAND_ID = 'struct.result.mode'
 export const MODE_ORDER_COMMAND_ID = 'struct.result.mode-order'
 /** 与「变形」同组：用户裁决把变形/振型/步阶放在「变形与模态」组。 */
 export const MODE_COMMAND_GROUP = RESULT_GROUP_DEFORMATION
 /** 分组标题（函数）：切语言后由 `refresh()` 现算，不在注册时冻结。 */
 export const MODE_COMMAND_GROUP_LABEL = () => t('struct.group.deformation')
-/** 变形 = 10；振型紧跟其后 = 11，步/阶次下拉 = 12（原始构形开关 = 15）。 */
-export const MODE_VIEW_ORDER = 11
-/** 步/阶次下拉是「变形与模态」组里紧跟振型的一条（下一组「内力」从 20 起）。 */
+/**
+ * 步 / 阶次下拉的 order：12。
+ *
+ * 变形下拉（「变形 / 振型」合并后）= 10（`view-commands.js`），本下拉紧随其后；
+ * 原振型按钮占的 11 已随合并删除（放大 = 13、着色 = 14、原始构形 = 15）。
+ */
 export const MODE_ORDER_ORDER = 12
 
-/** 24×24 Inline SVG：一条带结点的振型曲线（与视图页图标同一套画法）。 */
-const MODE_ICON =
-  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
-  'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
-  'stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M2 12c3.5-9 6.5-9 10 0s6.5 9 10 0"/>' +
-  '<path d="M2 19h20" opacity=".5"/>' +
-  '<circle cx="7" cy="6.2" r="1.3"/><circle cx="12" cy="12" r="1.3"/>' +
-  '<circle cx="17" cy="17.8" r="1.3"/>' +
-  '</svg>'
-
 /**
- * 振型切换成功的 **toast 短文案**（`第 1 阶振型：f = 8.200 Hz`）。
- *
- * 为什么不再把 `modePromptText()` 的完整说明写进回声：结果页回声已经改走
- * 顶部居中的单行 pill（`bio-viewport` 的 `overlay.ts`，最宽 360px），完整说明会被省略号截掉，
- * 反而看不到阶次与频率。归一化说明仍由画布图例（`struct.viewport.legend.mode`）
- * 与色标标题承担；未收敛警告由工作台结果面板的
- * `workbench.results.modal-unconverged` 承担，信息没有丢。
- *
- * 实现上从完整文案**截到第一个逗号**，不另写一套阶次/频率拼接：避免与
- * `modePromptText()` 的口径（缺频率不编造 Hz）漂移，也不再新增中文字面量。
- *
- * @param {unknown} modal
- * @param {number} order 1 起的阶次
- * @returns {string}
- */
-export function modeToastText(modal, order) {
-  const full = modePromptText(modal, order)
-  const cut = full.indexOf('，')
-  return cut === -1 ? full : full.slice(0, cut)
-}
-
-/**
- * 生成振型 / 步阶命令组。
+ * 生成步 / 阶次下拉命令（「变形 / 振型」下拉在 `createResultCommands` 里）。
  *
  * @param {{
  *   store: object,
@@ -159,41 +136,6 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     } catch (error) {
       console.warn('[bio-plugin-struct] 刷新功能区失败', error)
     }
-  }
-
-  /**
-   * 「振型」视图按钮。
-   *
-   * 标题是**纯名称**（`振型`）；勾选态由 `checked()` 现读 `store.resultView`，
-   * bio-ui 用恒定 1em 的勾选槽显示 ✓——不写进标题，切视图不会改变按钮宽度。
-   * 注册器只在标题变化时重注册；勾选变化只调 `refresh()` 就地换槽。
-   */
-  const view = {
-    id: MODE_VIEW_COMMAND_ID,
-    title: () => t('struct.result.modeShape'),
-    checked: () => store.resultView === MODE_RESULT_VIEW,
-    tab: RESULT_TAB,
-    group: MODE_COMMAND_GROUP,
-    groupLabel: MODE_COMMAND_GROUP_LABEL,
-    order: MODE_VIEW_ORDER,
-    size: 'small',
-    icon: MODE_ICON,
-    run() {
-      // 无模态数据也允许切：视口会写"暂无振型数据"，用户能看到原因；
-      // 禁用按钮反而会被误读成"振型功能没做"。
-      //
-      // 没有可用模态数据时 store 已经弹「暂无结果：请先在「分析」页点求解」；
-      // 这里不再追加"暂无振型数据"——同一个 toast 会被后一句盖掉，指路信息
-      // 反而丢了。
-      const available =
-        typeof store.hasAvailableResult === 'function'
-          ? store.hasAvailableResult(MODE_RESULT_VIEW)
-          : true
-      store.setResultView(MODE_RESULT_VIEW)
-      if (!available) return ''
-      const reason = modeUnavailablePrompt(modalOf(), store.buckling)
-      return say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
-    },
   }
 
   /**
@@ -303,7 +245,8 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   }
 
   return {
-    commands: [view, order],
+    // 「变形 / 振型」合并后本模块只剩阶次下拉；见文件头 2026-12-05 裁决。
+    commands: [order],
     dispose: () => {
       disposeStore()
     },
