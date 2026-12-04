@@ -1,5 +1,5 @@
 /**
- * 几何/会话 Worker（M2）。
+ * 几何/会话 Worker（M2；M3-L 起兼任**分区协调器**）。
  *
  * ## 为什么必须隔离到 worker_threads
  *
@@ -10,10 +10,33 @@
  * 那个线程：整个 `IfcSession`（解析 + 几何 + 属性索引）都住在这里，主线程只
  * 做消息转发与二进制编码。
  *
+ * ## M3-L：1 个主 Worker + N-1 个辅助 Worker
+ *
+ * 单线程三角化 17.6 s 是首次打开的瓶颈。实测把产品按下标取模切成 4 份、4 个
+ * 进程各自解析同一份文件并只 `StreamMeshes` 自己的分区，墙钟降到 9.65 s。
+ * 于是：
+ *
+ *  - **本 Worker（主）**：metadata（summary/tree/elements/properties）+ 第 0 分区
+ *    + **合并** N 个分区的 chunk 成一份有序缓存 + 写磁盘缓存；
+ *  - **辅助 Worker**（`partition-worker.ts`，由主线程起）：只做各自分区，
+ *    chunk 用 transfer 交给主线程再转发进来；
+ *  - 主线程负责起/停辅助 Worker、看门狗、以及"辅助 Worker 崩溃/超时 → 通知本
+ *    Worker 补做"（见 `partition-fallback`）。
+ *
+ * 为什么合并放在本 Worker 而不是主线程：合并结果必须同时服务三件事——几何分页、
+ * `geometryStatus()`、以及写磁盘缓存（`writeIfcCache` 要在同一个会话上展开
+ * 110 万个属性并 `JSON.stringify` 60 MB manifest）。这三件事今天都在本 Worker
+ * 里；把合并搬到主线程要么多留一份 81 MiB 几何，要么把 60 MB 的 JSON 序列化压
+ * 到 HTTP 线程上。合并本身只是 k 路归并（CPU 可忽略），放在这里没有额外代价。
+ *
  * ## 启动顺序（为什么 open 之后才开流）
  *
- * 1. 收到 `open` → 解析 → 回 `open` 结果（主线程这才拿到 summary/tree/elements）；
- * 2. `setImmediate` 启动 `streamGeometry()`，chunk 边产出边进会话缓存；
+ * 1. 收到 `open` → 算缓存 key → 命中则直接装缓存会话（**不起任何辅助 Worker**，
+ *    命中路径完全不碰 web-ifc）；未命中则先回一条 `open-stage: cache-miss`
+ *    让主线程起辅助 Worker（它们的解析与本 Worker 的解析并行，这是墙钟能压到
+ *    ~10 s 的关键），再解析 → 回 `open` 结果（主线程这才拿到 summary/tree/elements）；
+ * 2. `setImmediate` 启动流式三角化（分区模式下是第 0 分区），chunk 边产出边进
+ *    合并缓存；
  * 3. **首个几何页真正发出之后**才排属性索引（`primeProperties()`）：
  *    索引要同步 1.4 s，排在首包之后才不会把"<2 s 返回第一批"的目标拖垮；
  *    用户第一次点构件时索引通常已建好，未建好时请求会自然排在索引之后（同线程）。
@@ -36,6 +59,7 @@ import type {
   IfcParser,
   IfcSession,
 } from '@building-in-one/bio-ifc'
+import { productOrdinalMap } from '@building-in-one/bio-ifc-webifc'
 import {
   defaultIfcCacheDir,
   hashBytes,
@@ -45,6 +69,8 @@ import {
 } from '@building-in-one/bio-ifc-webifc/cache'
 import type { IfcCacheKey } from '@building-in-one/bio-ifc-webifc/cache'
 
+import { MergedGeometrySession } from './merged-geometry.ts'
+import type { PartitionDoneInfo, PartitionReport } from './merged-geometry.ts'
 import type {
   SerializedChunk,
   WorkerErrorPayload,
@@ -116,6 +142,23 @@ function getParser(): Promise<IfcParser> {
 
 /** 当前会话；一次只保留一个（与宿主"单模型"语义一致）。 */
 let session: IfcSession | undefined
+/**
+ * 读接口用的会话：单 Worker 时就是 `session`；分区模式下是合并会话
+ * （`MergedGeometrySession`），它把元数据/属性委托给 `session`、几何走合并缓存。
+ */
+let view: IfcSession | undefined
+/** 分区模式下的合并会话；单 Worker 时为 undefined。 */
+let merged: MergedGeometrySession | undefined
+/** 本次打开的 epoch；分区消息必须带同一个 epoch 才会被接受。 */
+let epoch = 0
+/** 全局产品序号表（分区流的排序键来源）。 */
+let ordinals: ReadonlyMap<number, number> | undefined
+/** 主 Worker 自己的第 0 分区是否已交付完。 */
+let ownPartitionDone = false
+/** 等待补做的分区（辅助 Worker 崩溃/超时后由主线程通知）。 */
+const pendingFallbacks: number[] = []
+/** 补做是否正在跑（补做是串行的：主 Worker 只有一个线程）。 */
+let fallbackRunning = false
 /** 每 open 一次 +1：迟到的流/等待者据此判断自己是不是"上一代"。 */
 let generation = 0
 /** 后台属性索引是否已建好。 */
@@ -132,6 +175,8 @@ let firstPageAt = 0
 /** 三角化开始时的内存基线，用于统计差值与日志。 */
 let streamRssBefore = 0
 let streamHeapBefore = 0
+/** 本 Worker 的峰值 RSS（分区报告里要给"主进程 + 各 worker"的峰值）。 */
+let peakRss = 0
 
 interface ProgressWaiter {
   readonly generation: number
@@ -150,9 +195,17 @@ function log(message: string): void {
   if (!LOG_ENABLED) return
   // Worker 默认把 stdout 转发到父进程，宿主日志里能和 [bio-plugin-ifc] 对上时间线。
   const usage = process.memoryUsage()
+  if (usage.rss > peakRss) peakRss = usage.rss
   console.log(
     `[bio-ifc-worker] ${message}；RSS=${formatBytes(usage.rss)}，heap=${formatBytes(usage.heapUsed)}`,
   )
+}
+
+/** 采样一次 RSS 并返回历史峰值（分区报告要的是"峰值"而不是"当前值"）。 */
+function samplePeakRss(): number {
+  const rss = process.memoryUsage().rss
+  if (rss > peakRss) peakRss = rss
+  return peakRss
 }
 
 function notifyProgress(forGeneration: number): void {
@@ -188,7 +241,7 @@ function waitForProgress(forGeneration: number, timeoutMs: number): Promise<void
 async function waitUntilCached(offset: number, forGeneration: number, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (true) {
-    const active = session
+    const active = view
     if (active === undefined) return
     if (generation !== forGeneration) return
     const status = active.geometryStatus()
@@ -203,7 +256,7 @@ async function waitUntilCached(offset: number, forGeneration: number, timeoutMs:
 async function waitUntilComplete(forGeneration: number, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (true) {
-    const active = session
+    const active = view
     if (active === undefined) return
     if (generation !== forGeneration) return
     if (active.geometryStatus().complete) return
@@ -222,6 +275,11 @@ function serializeChunk(chunk: IfcMeshChunk, withNormals: boolean): SerializedCh
     ...(withNormals && chunk.normals !== undefined ? { normals: chunk.normals } : {}),
     ...(chunk.color === undefined ? {} : { color: chunk.color }),
   }
+}
+
+/** 分区报告（单 Worker 时没有合并会话，返回 undefined）。 */
+function partitionReport(): PartitionReport | undefined {
+  return merged?.report()
 }
 
 /** 会话缓存里的一页 + 进度；两个版本（v1/v2）共用。 */
@@ -245,6 +303,7 @@ function readGeometryPage(
     maybeScheduleProperties()
   }
   const stats = statsFor(status)
+  const report = partitionReport()
   return {
     chunks: chunks.map((chunk) => serializeChunk(chunk, withNormals)),
     cached: status.cached,
@@ -254,6 +313,7 @@ function readGeometryPage(
     ...(stats === undefined ? {} : { stats }),
     diagnostics: active.diagnostics(),
     waitedForComplete,
+    ...(report === undefined ? {} : { partitions: report }),
   }
 }
 
@@ -282,6 +342,17 @@ function requireSession(): IfcSession {
   return session
 }
 
+function requireView(): IfcSession {
+  const active = view
+  if (active === undefined) {
+    throw new IfcParseError(
+      '当前没有打开的 IFC 文件；请先 POST /api/ifc/open（body.path 或 body.bytesBase64）。',
+      'no-session',
+    )
+  }
+  return active
+}
+
 function toErrorPayload(error: unknown): WorkerErrorPayload {
   if (error instanceof IfcParseError) {
     // 与 http.ts 的映射保持同一口径：会话已关闭是"状态变了"（409），其余是输入问题（400）。
@@ -290,6 +361,11 @@ function toErrorPayload(error: unknown): WorkerErrorPayload {
   }
   const message = error instanceof Error ? error.message : String(error)
   return { code: 'ifc-worker-failed', status: 500, message: `IFC Worker 处理失败：${message}` }
+}
+
+/** 主动推送（不 resolve 任何在途请求）。 */
+function push(message: WorkerResponse): void {
+  port.postMessage(message)
 }
 
 /**
@@ -308,6 +384,9 @@ async function handleOpen(
 ): Promise<WorkerOpenResult> {
   const started = Date.now()
   const cacheEnabled = CACHE_DIR !== undefined
+  const requestedPartitions = normalizePartitions(message.partitions)
+  epoch = message.epoch ?? epoch + 1
+  const openEpoch = epoch
   let bytes: Uint8Array | undefined
   let key: IfcCacheKey | undefined
   let hashMs: number | undefined
@@ -336,8 +415,15 @@ async function handleOpen(
   if (cacheEnabled && CACHE_DIR !== undefined && key !== undefined) {
     const cached = await openIfcCache({ dir: CACHE_DIR, key, log: cacheLog })
     if (cached !== undefined) {
+      // 命中：主线程一个辅助 Worker 都不起，命中路径与 M3-P 完全一致。
+      push({ id: message.id, type: 'open-stage', stage: 'cache-hit', epoch: openEpoch })
       return installCachedSession(message, cached.session, key, hashMs, started)
     }
+  }
+  // 未命中：立刻告诉主线程起辅助 Worker。它们的读文件 + OpenModel 与本 Worker
+  // 接下来的读文件 + 解析并行，否则墙钟会多出整整一次解析（~3.6 s）。
+  if (requestedPartitions > 1) {
+    push({ id: message.id, type: 'open-stage', stage: 'cache-miss', epoch: openEpoch })
   }
 
   if (bytes === undefined) {
@@ -370,7 +456,14 @@ async function handleOpen(
   const parseMs = Date.now() - started
 
   const previous = session
+  const previousView = view
   session = next
+  view = next
+  merged = undefined
+  ordinals = undefined
+  ownPartitionDone = false
+  pendingFallbacks.length = 0
+  fallbackRunning = false
   generation += 1
   propertiesReady = false
   propertiesScheduled = false
@@ -382,6 +475,28 @@ async function handleOpen(
   streamRssBefore = 0
   streamHeapBefore = 0
   const currentGeneration = generation
+  previousView?.close()
+  if (previousView !== previous) previous?.close()
+
+  // 分区是否可行：枚举不到产品（极端文件）时分区没有意义，改用单进程全量兜底。
+  let partitioned = false
+  if (requestedPartitions > 1) {
+    const ids = next.geometryProductIDs?.() ?? []
+    if (ids.length === 0) {
+      push({
+        id: message.id,
+        type: 'partition-reset',
+        epoch: openEpoch,
+        reason: '枚举不到可三角化的产品，分区无意义；改用单进程全量兜底。',
+      })
+      log('分区放弃：枚举不到可三角化的产品，改用单进程全量兜底')
+    } else {
+      ordinals = productOrdinalMap(ids)
+      merged = new MergedGeometrySession(next, requestedPartitions)
+      view = merged
+      partitioned = true
+    }
+  }
 
   // 先回复 open：主线程要拿 summary/tree/elements 才能画第一帧；三角化随后台任务跑。
   const result: WorkerOpenResult = {
@@ -394,15 +509,17 @@ async function handleOpen(
     cacheHit: false,
     ...(key === undefined ? {} : { cacheKey: key }),
     ...(hashMs === undefined ? {} : { hashMs }),
+    geometryWorkers: partitioned ? requestedPartitions : 1,
+    partitioned,
   }
   const usage = process.memoryUsage()
   log(
     `打开 ${message.source.kind === 'path' ? message.source.path : (message.source.name ?? '内联字节')}：` +
       `${formatBytes(result.sourceBytes)}，${result.summary.schema}，构件=${result.summary.elementCount}，` +
       `解析=${parseMs}ms${hashMs === undefined ? '' : `（含哈希 ${hashMs}ms）`}，` +
-      `缓存=未命中，堆增量=${formatBytes(usage.heapUsed)}`,
+      `缓存=未命中，几何 Worker=${result.geometryWorkers}，堆增量=${formatBytes(usage.heapUsed)}`,
   )
-  previous?.close()
+
   // 后台开始流式三角化（不 await，open 的返回不被它拖住）。
   setImmediate(() => {
     void startStreaming(next, currentGeneration, key)
@@ -410,14 +527,19 @@ async function handleOpen(
   return result
 }
 
-/** 兜底：缓存关闭时没有 key，sourceBytes 仍由实际读到的字节数提供（见 handleOpen）。 */
+/** `partitions` 归一：非整数/≤1 都当单 Worker；不设上限（上限由主线程的决策负责）。 */
+function normalizePartitions(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 1
+  const wanted = Math.trunc(value)
+  return wanted <= 1 ? 1 : wanted
+}
 
 /**
  * 缓存命中的安装流程。
  *
  * 与冷路径的关键差别：`propertiesReady = true`（属性随 manifest 落盘）、
  * `streamComplete = true`（几何已完整），且**不排任何后台任务**——命中路径
- * 没有任何 WASM 工作。
+ * 没有任何 WASM 工作，也没有任何辅助 Worker。
  */
 function installCachedSession(
   message: Extract<WorkerRequest, { type: 'open' }>,
@@ -427,7 +549,14 @@ function installCachedSession(
   started: number,
 ): WorkerOpenResult {
   const previous = session
+  const previousView = view
   session = cached
+  view = cached
+  merged = undefined
+  ordinals = undefined
+  ownPartitionDone = false
+  pendingFallbacks.length = 0
+  fallbackRunning = false
   generation += 1
   propertiesReady = true
   propertiesScheduled = false
@@ -451,6 +580,8 @@ function installCachedSession(
     cacheHit: true,
     cacheKey: key,
     ...(hashMs === undefined ? {} : { hashMs }),
+    geometryWorkers: 0,
+    partitioned: false,
   }
   log(
     `打开（缓存命中）${message.source.kind === 'path' ? message.source.path : (message.source.name ?? '内联字节')}：` +
@@ -458,7 +589,8 @@ function installCachedSession(
       `准备=${parseMs}ms${hashMs === undefined ? '' : `（含哈希 ${hashMs}ms）`}，` +
       `RSS=${formatBytes(process.memoryUsage().rss)}`,
   )
-  previous?.close()
+  previousView?.close()
+  if (previousView !== previous) previous?.close()
   return result
 }
 
@@ -470,8 +602,11 @@ function cacheLog(message: string): void {
 /**
  * 后台流式三角化：消费会话的 `streamGeometry()`。
  *
- * 消费动作只是"数数 + 定期让出"，chunk 由解析器直接推进会话缓存
+ * 单 Worker：消费动作只是"数数 + 定期让出"，chunk 由解析器直接推进会话缓存
  * （`geometry()` 读的就是它），因此不存在第二份缓存。
+ *
+ * 分区模式：只消费第 0 分区，把 chunk 按排序键推进合并会话；辅助 Worker 的
+ * chunk 从消息通道进来；全部完成（或补做完成）后才置 `streamComplete` 并写缓存。
  */
 async function startStreaming(
   active: IfcSession,
@@ -484,46 +619,251 @@ async function startStreaming(
   streamRssBefore = process.memoryUsage().rss
   streamHeapBefore = process.memoryUsage().heapUsed
   const startedAt = streamStartedAt
-  let chunks = 0
   try {
-    for await (const _chunk of active.streamGeometry()) {
-      chunks += 1
-      if (chunks === 1) {
-        firstChunkAt = Date.now()
-        log(
-          `首次三角化产出：chunks=1，开流后 ${firstChunkAt - startedAt}ms，` +
-            `cached=${active.geometryStatus().cached}`,
-        )
-      }
-      if (chunks % 1000 === 0) {
-        log(
-          `三角化进度：cached=${active.geometryStatus().cached}，` +
-            `已耗时 ${Date.now() - startedAt}ms`,
-        )
-      }
-      notifyProgress(forGeneration)
-      // 让出事件循环：消息（几何页/属性/状态）与定时器在这里得到处理。
-      if (chunks % YIELD_EVERY_CHUNKS === 0) {
-        await new Promise<void>((resolve) => setImmediate(resolve))
-      }
+    if (merged !== undefined) {
+      await streamPartition(active, merged, 0, 'main', forGeneration)
+      ownPartitionDone = true
+      // 辅助 Worker 在第 0 分区跑的时候崩了：现在补做（串行，主 Worker 只有一个线程）。
+      await runPendingFallbacks(active, forGeneration)
+      // 主分区（以及补做）完成后才排属性索引：索引是同步 1.4 s，跑在主分区的
+      // 三角化中途会把主 Worker 变成关键路径（实测主分区 8.1 s vs 辅助 5.6 s）。
+      // 此时辅助 Worker 还在跑，1.4 s 的索引与它们的三角化并行，不再拖总时长。
       maybeScheduleProperties()
+    } else {
+      let chunks = 0
+      for await (const _chunk of active.streamGeometry()) {
+        chunks += 1
+        if (chunks === 1) {
+          firstChunkAt = Date.now()
+          log(
+            `首次三角化产出：chunks=1，开流后 ${firstChunkAt - startedAt}ms，` +
+              `cached=${active.geometryStatus().cached}`,
+          )
+        }
+        if (chunks % 1000 === 0) {
+          log(
+            `三角化进度：cached=${active.geometryStatus().cached}，` +
+              `已耗时 ${Date.now() - startedAt}ms`,
+          )
+        }
+        notifyProgress(forGeneration)
+        // 让出事件循环：消息（几何页/属性/状态）与定时器在这里得到处理。
+        if (chunks % YIELD_EVERY_CHUNKS === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+        maybeScheduleProperties()
+      }
     }
   } catch (error) {
     log(`三角化异常中断：${error instanceof Error ? error.message : String(error)}`)
   } finally {
-    streaming = false
-    streamComplete = true
-    const elapsedMs = Date.now() - startedAt
-    const status = active.geometryStatus()
-    log(
-      `三角化完成：chunk=${status.cached}，顶点=${status.stats?.vertexCount ?? 0}，` +
-        `三角形=${status.stats?.triangleCount ?? 0}，耗时=${elapsedMs}ms，` +
-        `RSS ${formatBytes(streamRssBefore)}→${formatBytes(process.memoryUsage().rss)}`,
-    )
-    if (!propertiesScheduled) scheduleProperties(active, forGeneration)
-    notifyProgress(forGeneration)
-    if (cacheKey !== undefined) scheduleCacheWrite(active, forGeneration, cacheKey)
+    await finishStreaming(active, forGeneration, cacheKey, startedAt)
   }
+}
+
+/** 流结束收尾：置完成、唤醒等待者、写缓存。分区模式下只有全部分区完成才算结束。 */
+async function finishStreaming(
+  active: IfcSession,
+  forGeneration: number,
+  cacheKey: IfcCacheKey | undefined,
+  startedAt: number,
+): Promise<void> {
+  // 分区模式：第 0 分区做完后可能还有辅助分区没交付；此时不能收尾。
+  // `merged.complete` 由 `markDone`/`push` 维护，这里等到它真的完成或会话换代。
+  if (merged !== undefined) {
+    const deadline = Date.now() + GEOMETRY_COMPLETE_WAIT_MS
+    while (session === active && generation === forGeneration && !merged.complete) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      await waitForProgress(forGeneration, Math.min(remaining, 1_000))
+    }
+    if (session !== active || generation !== forGeneration) return
+  }
+  streaming = false
+  streamComplete = true
+  const elapsedMs = Date.now() - startedAt
+  const status = active.geometryStatus()
+  const report = partitionReport()
+  log(
+    `三角化完成：chunk=${status.cached}，顶点=${status.stats?.vertexCount ?? 0}，` +
+      `三角形=${status.stats?.triangleCount ?? 0}，耗时=${elapsedMs}ms，` +
+      `RSS ${formatBytes(streamRssBefore)}→${formatBytes(process.memoryUsage().rss)}` +
+      (report === undefined ? '' : `；分区=${formatPartitionReport(report)}`),
+  )
+  if (!propertiesScheduled) scheduleProperties(active, forGeneration)
+  notifyProgress(forGeneration)
+  if (cacheKey !== undefined) scheduleCacheWrite(active, forGeneration, cacheKey)
+}
+
+/** 人类可读的分区报告（日志/验收用）。 */
+function formatPartitionReport(report: PartitionReport): string {
+  return report.partitions
+    .map(
+      (partition) =>
+        `#${partition.index}/${partition.source ?? '?'}:${partition.state}` +
+        `(chunk=${partition.chunks},三角化=${partition.triangulateMs ?? 0}ms` +
+        `${partition.peakRssBytes === undefined ? '' : `,峰值RSS=${formatBytes(partition.peakRssBytes)}`})`,
+    )
+    .join(' ')
+}
+
+/**
+ * 把一个分区的流推进合并会话。
+ *
+ * `source`：主 Worker 自己的第 0 分区是 `main`；补做是 `fallback`。
+ * 补做前必须 `restart(index)`：清掉那个分区还在排队的 chunk（重做流会重新
+ * 交付），已经合并出去的部分由合并器的键去重挡住。
+ */
+async function streamPartition(
+  base: IfcSession,
+  target: MergedGeometrySession,
+  index: number,
+  source: 'main' | 'fallback',
+  forGeneration: number,
+): Promise<void> {
+  const map = ordinals
+  if (map === undefined) throw new Error('分区流缺少全局产品序号表')
+  const started = Date.now()
+  target.restart(index, source)
+  target.markStarted(index, { source })
+  let lastElement = ''
+  let chunkIndex = -1
+  let delivered = 0
+  let pending = 0
+  for await (const chunk of base.streamGeometry({
+    partition: { index, total: target.total },
+  })) {
+    const order = map.get(Number(chunk.elementId))
+    if (order === undefined) {
+      // 正常不可能发生；真发生必须留下诊断而不是悄悄乱序。
+      target.addDiagnostics([
+        {
+          code: 'geometry.partition-order-missing',
+          message: `构件 #${chunk.elementId} 不在产品表里，无法计算合并排序键；该 chunk 已跳过。`,
+          severity: 'error',
+        },
+      ])
+      continue
+    }
+    if (chunk.elementId !== lastElement) {
+      lastElement = chunk.elementId
+      chunkIndex = 0
+    } else {
+      chunkIndex += 1
+    }
+    pending += target.push(index, order, chunkIndex, chunk)
+    delivered += 1
+    if (delivered === 1) {
+      firstChunkAt = Date.now()
+      log(
+        `首次三角化产出：分区 #${index}，开流后 ${firstChunkAt - streamStartedAt}ms，` +
+          `已合并=${target.mergedCount}`,
+      )
+    }
+    if (pending > 0) {
+      pending = 0
+      notifyProgress(forGeneration)
+      maybeScheduleProperties()
+    }
+    if (delivered % YIELD_EVERY_CHUNKS === 0) {
+      // 让出事件循环：辅助 Worker 的 chunk 批次、几何页/属性/状态请求在这里进来。
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+  }
+  const emitted = target.markDone(index, {
+    triangulateMs: Date.now() - started,
+    peakRssBytes: samplePeakRss(),
+  })
+  log(
+    `分区 #${index}（${source}）交付完成：chunk=${delivered}，三角化=${Date.now() - started}ms，` +
+      `本次合并出=${emitted}，累计合并=${target.mergedCount}`,
+  )
+  notifyProgress(forGeneration)
+}
+
+/** 串行补做主线程通知的分区。 */
+async function runPendingFallbacks(active: IfcSession, forGeneration: number): Promise<void> {
+  if (fallbackRunning) return
+  fallbackRunning = true
+  try {
+    while (pendingFallbacks.length > 0) {
+      const index = pendingFallbacks.shift()
+      if (index === undefined) continue
+      if (session !== active || generation !== forGeneration) return
+      if (merged === undefined) return
+      if (index < 0 || index >= merged.total) continue
+      log(`开始补做分区 #${index}（辅助 Worker 崩溃/超时）`)
+      try {
+        await streamPartition(active, merged, index, 'fallback', forGeneration)
+      } catch (error) {
+        log(`补做分区 #${index} 失败：${error instanceof Error ? error.message : String(error)}`)
+        // 补做也失败：仍然标记完成，避免整次打开永远 pending；缺的 chunk 已经有诊断。
+        merged.markDone(index, { diagnostics: active.diagnostics() })
+      }
+    }
+  } finally {
+    fallbackRunning = false
+  }
+}
+
+/** 辅助 Worker 交付的一批 chunk（主线程转发）。 */
+function handlePartitionChunks(
+  message: Extract<WorkerRequest, { type: 'partition-chunks' }>,
+): { readonly accepted: boolean } {
+  if (merged === undefined || message.epoch !== epoch) return { accepted: false }
+  let emitted = 0
+  for (const chunk of message.chunks) {
+    emitted += merged.push(message.index, chunk.order, chunk.chunkIndex, chunk)
+  }
+  samplePeakRss()
+  if (emitted > 0) {
+    notifyProgress(generation)
+    maybeScheduleProperties()
+  }
+  return { accepted: true }
+}
+
+/** 辅助 Worker 交付完毕。 */
+function handlePartitionDone(
+  message: Extract<WorkerRequest, { type: 'partition-done' }>,
+): { readonly accepted: boolean } {
+  if (merged === undefined || message.epoch !== epoch) return { accepted: false }
+  const info: PartitionDoneInfo = message.info
+  merged.markDone(message.index, info)
+  log(
+    `分区 #${message.index}（aux）完成：已合并=${merged.mergedCount}，` +
+      `解析=${info.openMs ?? 0}ms，三角化=${info.triangulateMs ?? 0}ms` +
+      `${info.peakRssBytes === undefined ? '' : `，峰值RSS=${formatBytes(info.peakRssBytes)}`}`,
+  )
+  notifyProgress(generation)
+  return { accepted: true }
+}
+
+/** 主线程要求补做某个分区（辅助 Worker 崩溃/超时）。 */
+function handlePartitionFallback(
+  message: Extract<WorkerRequest, { type: 'partition-fallback' }>,
+): { readonly accepted: boolean } {
+  if (merged === undefined || message.epoch !== epoch) return { accepted: false }
+  const base = session
+  if (base === undefined) return { accepted: false }
+  // 第 0 分区是主 Worker 自己的，不存在"辅助 Worker 崩了"这回事。
+  if (message.index <= 0 || message.index >= merged.total) return { accepted: false }
+  if (merged.report().partitions[message.index]?.state === 'done') {
+    // 已经交付完（例如辅助 Worker 只是在发 done 之后才被判定超时）：不需要补做。
+    return { accepted: false }
+  }
+  merged.addDiagnostics([
+    {
+      code: 'geometry.partition-fallback',
+      message: `分区 #${message.index} 的辅助 Worker 异常（${message.reason}），已由主 Worker 单独补做。`,
+      severity: 'warning',
+    },
+  ])
+  if (!pendingFallbacks.includes(message.index)) pendingFallbacks.push(message.index)
+  if (ownPartitionDone) {
+    void runPendingFallbacks(base, generation)
+  }
+  return { accepted: true }
 }
 
 /**
@@ -531,6 +871,9 @@ async function startStreaming(
  *
  * 为什么用 `setImmediate` 而不是直接 await：写 81 MiB + 序列化属性需要数秒，
  * 放进后台任务，`open`/几何页请求不会被它拖慢；写失败只告警。
+ *
+ * 分区模式下写的是**合并后**的会话（`view`），格式与单 Worker 完全一致：
+ * chunk 顺序相同 → 同一条目在"分区冷跑"与"单 Worker 冷跑"之间可以互换。
  */
 function scheduleCacheWrite(
   active: IfcSession,
@@ -538,13 +881,14 @@ function scheduleCacheWrite(
   key: IfcCacheKey,
 ): void {
   if (CACHE_DIR === undefined) return
+  const source = view ?? active
   setImmediate(() => {
     if (generation !== forGeneration || session !== active) return
     const started = Date.now()
     void writeIfcCache({
       dir: CACHE_DIR,
       key,
-      session: active,
+      session: source,
       log: cacheLog,
     }).then((result) => {
       if (generation !== forGeneration || session !== active) return
@@ -570,11 +914,14 @@ function scheduleCacheWrite(
  */
 function maybeScheduleProperties(): void {
   if (propertiesScheduled || propertiesReady || session === undefined) return
-  // 首个几何页优先；没有页面请求时最多等 PROPERTIES_AFTER_MS 就把索引排上，
-  // 免得用户一直没点几何、第一次点属性时还在等索引。
+  // 分区模式：必须等主 Worker 自己的分区跑完（见 startStreaming 里的说明）；
+  // 单 Worker 模式：沿用"首个几何页之后"（没有别的分区在等，早建索引对首包
+  // 的影响只发生在页面已返回之后）。
   const due =
-    firstPageAt > 0 ||
-    (streamStartedAt > 0 && Date.now() - streamStartedAt >= PROPERTIES_AFTER_MS)
+    merged !== undefined
+      ? ownPartitionDone
+      : firstPageAt > 0 ||
+        (streamStartedAt > 0 && Date.now() - streamStartedAt >= PROPERTIES_AFTER_MS)
   if (!due) return
   scheduleProperties(session, generation)
 }
@@ -603,7 +950,7 @@ async function handleGeometry(
 ): Promise<WorkerGeometryPage> {
   const started = Date.now()
   const forGeneration = generation
-  const active = requireSession()
+  const active = requireView()
   let waited = false
   if (message.waitComplete) {
     // BIFC1 旧语义：整模型三角化完再分页（老客户端就是这么用的）。
@@ -617,7 +964,7 @@ async function handleGeometry(
     }
   }
   // 等待期间可能换了会话：以回复时刻的会话为准。
-  const current = requireSession()
+  const current = requireView()
   return readGeometryPage(
     current,
     message.offset,
@@ -659,27 +1006,38 @@ async function handleProperties(
 }
 
 function handleStatus(): WorkerStatusResult {
-  const active = requireSession()
+  const active = requireView()
   const status = active.geometryStatus()
+  const report = partitionReport()
   return {
     status,
     pending: !status.complete,
     diagnostics: active.diagnostics(),
     streaming,
+    ...(report === undefined ? {} : { partitions: report }),
   }
 }
 
 function handleClose(): { closed: boolean } {
   const had = session !== undefined
   generation += 1
+  epoch += 1
   streamStartedAt = 0
   const previous = session
+  const previousView = view
   session = undefined
+  view = undefined
+  merged = undefined
+  ordinals = undefined
+  ownPartitionDone = false
+  pendingFallbacks.length = 0
+  fallbackRunning = false
   propertiesReady = false
   propertiesScheduled = false
   streaming = false
   streamComplete = false
-  previous?.close()
+  previousView?.close()
+  if (previousView !== previous) previous?.close()
   // 唤醒所有等待者：它们会在下一轮看到 session===undefined 后收尾。
   notifyProgress(0)
   return { closed: had }
@@ -709,9 +1067,29 @@ async function dispatch(message: WorkerRequest): Promise<void> {
       reply({ id: message.id, type: 'geometry', ok: true, result: await handleGeometry(message) })
       return
     }
+    if (message.type === 'partition-chunks') {
+      reply({ id: message.id, type: 'partition-ack', ok: true, result: handlePartitionChunks(message) })
+      return
+    }
+    if (message.type === 'partition-done') {
+      reply({ id: message.id, type: 'partition-ack', ok: true, result: handlePartitionDone(message) })
+      return
+    }
+    if (message.type === 'partition-fallback') {
+      reply({ id: message.id, type: 'partition-ack', ok: true, result: handlePartitionFallback(message) })
+      return
+    }
     reply({ id: message.id, type: 'status', ok: true, result: handleStatus() })
   } catch (error) {
-    reply({ id: message.id, type: message.type, ok: false, error: toErrorPayload(error) })
+    // 分区通道的失败不能冒充 open/geometry 的失败：它只是"这条分区消息没处理"，
+    // 协调器会按超时/崩溃走补做。错误类型统一报成 status，由主线程记日志。
+    const type =
+      message.type === 'partition-chunks' ||
+      message.type === 'partition-done' ||
+      message.type === 'partition-fallback'
+        ? 'status'
+        : message.type
+    reply({ id: message.id, type, ok: false, error: toErrorPayload(error) })
   }
 }
 

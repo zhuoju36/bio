@@ -29,6 +29,11 @@
  *    已经流出来的 chunk，**绝不**再触发一次整模型三角化；生产由
  *    `streamGeometry()` 这个单消费者异步流负责。这样宿主可以把消费端放进
  *    Worker，HTTP 线程任何时候都不会被 20 s 的 WASM 三角化堵住。
+ *
+ * 4. **三角化可以分区并行（M3-L 起）**：`streamGeometry({ partition })` 只做
+ *    一个分区的活，N 个进程各开一次同一份文件就能把 17–20 s 的单线程三角化压
+ *    到 ~5 s。分区只切"三角化范围"，解析结果不变；合并顺序的稳定排序键是
+ *    `geometryProductIDs()` 给出的全局产品序号（见该方法注释）。
  */
 
 /** IFC 版本。会话只接受这三个；其他（如 IFC4X3_ADD2）会被归一化到主版本。 */
@@ -126,6 +131,29 @@ export interface IfcMeshChunk {
 }
 
 /**
+ * 几何分区（M3-L）：把"需要三角化的产品列表"按下标取模切成 `total` 份，
+ * 一个进程/Worker 只三角化其中一份。
+ *
+ * 为什么按**下标取模**而不是按 expressID 区间：区间切分会让"同一个楼层/同一类
+ * 构件"整片落进一个分区，真实模型里几何量极不均匀（一个分区全是幕墙、另一个
+ * 全是家具），墙钟会被最重的分区拖住；取模把重构件打散到各分区，实测 4 分区
+ * 的三角化耗时差 <10%。
+ *
+ * 约定：`index ∈ [0, total)`、`total ≥ 1`，都必须是整数。实现方对非法值抛
+ * `IfcParseError('geometry-partition-invalid')`。
+ *
+ * 分区只影响**三角化范围**，不影响解析结果：每个进程都要完整 `OpenModel`
+ * 同一份文件（web-ifc 没有"只解析一部分实体"的入口），因此
+ * `summary()/tree()/elements()/properties()` 在任何分区下都与不分区的会话一致。
+ */
+export interface IfcGeometryPartition {
+  /** 本分区在 `total` 份里的序号，从 0 开始。 */
+  readonly index: number
+  /** 分区总数；1 等价于不分区的旧行为。 */
+  readonly total: number
+}
+
+/**
  * 后台流式三角化的进度统计（M2）。
  *
  * 为什么把它和 `IfcGeometryStatus` 分开：状态是"现在能不能读"，统计是"已经
@@ -206,8 +234,36 @@ export interface IfcSession {
    *    三角化，因此慢消费者不会把内存撑爆。
    *  - **顺序稳定**：同一份模型重复打开，产出的 chunk 顺序一致。
    *  - 消费者提前 `break` 时流即结束（`complete` 置位），剩余几何不再产出。
+   *
+   * `options.partition`（M3-L）：只三角化 `geometryProductIDs()[i % total === index]`
+   * 这些产品。**跳过规则、批大小策略、诊断口径与不分区的流完全一致**，差别只有
+   * "产品列表被取模筛过一遍"。因此把 `total` 个分区的产物按
+   * （全局产品序号 → 构件内 chunk 顺序）归并，就得到与不分区的流**逐块相同**的
+   * 序列——这是分区结果可以等价替换单进程结果、并且能写进同一份磁盘缓存的基础。
+   *
+   * 分区流与普通流的两个语义差别：
+   *  - **不写会话缓存**：chunk 只交给调用方，`geometry()/geometryStatus()` 仍反映
+   *    会话自己的缓存（分区模式下恒为空），合并结果由宿主持有；
+   *  - **可按分区多次调用**（"单消费者"只约束那条写缓存的普通流）：主进程除了
+   *    自己的分区，还可能要给崩溃的辅助进程补做别的分区。
    */
-  streamGeometry(): AsyncIterable<IfcMeshChunk>
+  streamGeometry(options?: {
+    readonly partition?: IfcGeometryPartition
+  }): AsyncIterable<IfcMeshChunk>
+  /**
+   * 需要三角化的产品 expressID 列表（M3-L）。
+   *
+   * 为什么放进契约：分区与合并都依赖"全局产品序号"这个稳定排序键，而序号只有
+   * 解析器自己知道（`GetLineIDsWithType(IFCPRODUCT, true)` 的枚举顺序 + 跳过
+   * 规则）。调用方拿到这张表才能给每个 chunk 算出排序键，从而把 N 个分区的
+   * 产物归并成与单进程一致的顺序。
+   *
+   *  - 顺序稳定：同一份字节重复打开，列表完全相同；
+   *  - 不触发三角化（只做一次枚举），可以在 `streamGeometry()` 之前调用；
+   *  - 可选：磁盘缓存会话等"没有解析器"的实现可以不提供（返回 undefined 的
+   *    能力），调用方必须先判存在再使用。
+   */
+  geometryProductIDs?(): readonly number[]
   /** 读几何缓存进度；不会触发三角化。 */
   geometryStatus(): IfcGeometryStatus
   /**

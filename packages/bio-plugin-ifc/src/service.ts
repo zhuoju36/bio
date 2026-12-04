@@ -51,9 +51,16 @@ import type {
 } from '@building-in-one/bio-ifc'
 import { defaultIfcCacheDir } from '@building-in-one/bio-ifc-webifc/cache'
 
+import { resolveGeometryWorkers } from './geometry-workers.ts'
+import type { GeometryWorkerPlan } from './geometry-workers.ts'
+import type { PartitionReport } from './merged-geometry.ts'
 import type {
+  AuxWorkerData,
+  AuxWorkerResponse,
+  PartitionChunk,
   WorkerGeometryPage,
   WorkerOpenResult,
+  WorkerOpenSource,
   WorkerPropertiesResult,
   WorkerRequest,
   WorkerResponse,
@@ -95,6 +102,11 @@ export interface IfcOpenResult {
   readonly cacheHit: boolean
   /** 文件身份（sha256 + 大小）；缓存关闭时不返回。 */
   readonly cacheKey?: { readonly sha256: string; readonly size: number }
+  /**
+   * 实际参与三角化的几何 Worker 数（M3-L）。0 = 命中缓存（没有三角化）；
+   * 1 = 单 Worker（与 M2 行为一致）；>1 = 主 Worker + 辅助 Worker。
+   */
+  readonly geometryWorkers: number
 }
 
 /** 摘要响应。几何/属性在后台跑，诊断会继续变多，所以每次现取快照。 */
@@ -142,6 +154,8 @@ export interface IfcGeometryPage {
   readonly chunks: readonly IfcMeshChunk[]
   readonly stats?: IfcGeometryStats
   readonly diagnostics: readonly IfcDiagnostic[]
+  /** 分区进度/耗时快照（M3-L；单 Worker 时省略）。 */
+  readonly partitions?: PartitionReport
 }
 
 /** BIFC2 分页（M2 新契约：不等完成，有多少给多少）。 */
@@ -154,6 +168,8 @@ export interface IfcGeometryV2Page {
   readonly chunks: readonly IfcMeshChunk[]
   readonly stats?: IfcGeometryStats
   readonly elapsedMs: number
+  /** 分区进度/耗时快照（M3-L；单 Worker 时省略）。 */
+  readonly partitions?: PartitionReport
 }
 
 /** `GET /api/ifc/geometry/status` 的响应体。 */
@@ -162,6 +178,10 @@ export interface IfcGeometryStatusPayload extends IfcGeometryStatus {
   readonly pending: boolean
   /** 后台流是否正在跑。 */
   readonly streaming: boolean
+  /** 实际参与三角化的几何 Worker 数（M3-L；命中缓存为 0）。 */
+  readonly geometryWorkers: number
+  /** 分区进度/耗时快照（M3-L；单 Worker 时省略）。 */
+  readonly partitions?: PartitionReport
 }
 
 /** 构造选项。测试/嵌入可控制日志、时钟、Worker 入口与文件上限。 */
@@ -196,6 +216,33 @@ export interface IfcViewerServiceOptions {
    * 缓存是纯优化：目录不可写、manifest 损坏、.bin 截断都只会回退冷路径。
    */
   readonly cacheDir?: string | false
+  /**
+   * 几何 Worker 数（M3-L）；缺省自适应（见 `geometry-workers.ts`）。
+   *
+   * - 省略：按文件大小 + 核数 + 可用内存自适应（50 MiB 以下恒为 1，上限 4）；
+   * - `0` / `1`：强制单 Worker（与 M2 行为完全一致，不起任何辅助 Worker）；
+   * - `n > 1`：`min(n, 4)`（实测 N=6 比 N=4 更慢），内存不足时仍会自动降级。
+   */
+  readonly geometryWorkers?: number
+  /**
+   * 覆盖辅助 Worker 的入口 URL（只给测试/非常规部署用）。
+   *
+   * 默认按 `import.meta.url` 找同目录的 `partition-worker.js`（dist）或
+   * `partition-worker.ts`（源码直跑）。
+   */
+  readonly auxWorkerUrl?: URL
+  /**
+   * 辅助 Worker 多久没有任何消息就算"卡死"（毫秒，缺省 120 s）。
+   *
+   * 卡死/崩溃的分区会由主 Worker 单独补做（保证最终完整），不会让整次打开失败。
+   * 单测把它调到几百毫秒来验证补做路径。
+   */
+  readonly partitionStallTimeoutMs?: number
+  /**
+   * 仅测试用：让辅助 Worker 交付 N 个 chunk 后崩溃，用来验证回退补做。
+   * 生产路径不要设置。
+   */
+  readonly auxFaultInjection?: { readonly crashAfterChunks?: number }
 }
 
 interface MemorySnapshot {
@@ -220,6 +267,26 @@ interface PendingRequest {
   readonly timer: ReturnType<typeof setTimeout>
 }
 
+/** 一个辅助 Worker 的句柄（一个分区一个）。 */
+interface AuxHandle {
+  readonly index: number
+  readonly epoch: number
+  readonly worker: Worker
+  /** `running` = 还在交付；`done` = 已收到 done；`abandoned` = 已判定崩溃/超时。 */
+  state: 'running' | 'done' | 'abandoned'
+  stallTimer: ReturnType<typeof setTimeout> | undefined
+  /** 已转发给主 Worker 的 chunk 数（日志/诊断用）。 */
+  forwarded: number
+}
+
+/** 分区通道上待转发给主 Worker 的消息（open 结果回来之前先攒着）。 */
+interface QueuedPartitionMessage {
+  readonly message:
+    | Extract<WorkerRequest, { type: 'partition-chunks' }>
+    | Extract<WorkerRequest, { type: 'partition-done' }>
+  readonly transfer: readonly ArrayBuffer[]
+}
+
 const DEFAULT_MAX_FILE_BYTES = 512 * 1024 * 1024
 /** Worker 启动握手超时；Node + web-ifc 加载在慢机器上也要几秒。 */
 const WORKER_START_TIMEOUT_MS = 30_000
@@ -231,6 +298,14 @@ const STATUS_TIMEOUT_MS = 10_000
 const GEOMETRY_PAGE_TIMEOUT_MS = 30_000
 /** BIFC1：旧语义要等整模型三角化完成（实测 ~20 s，给到 5 分钟）。 */
 const GEOMETRY_V1_TIMEOUT_MS = 300_000
+/**
+ * 辅助 Worker 的默认"卡死"阈值。
+ *
+ * 为什么是 120 s：解析阶段（3.6 s）辅助 Worker 是一条消息都不发的；三角化阶段
+ * 每 ≤64 个 chunk 就发一批。单个病态构件（巨大的布尔运算）可能让某一批卡十几
+ * 秒，但 120 s 足够宽——它的代价只是"真的卡死时晚 2 分钟才开始补做"。
+ */
+const PARTITION_STALL_TIMEOUT_MS = 120_000
 
 /** 去掉 id 的请求类型（泛型分发后再补 id）。 */
 type RequestPayload<K extends WorkerRequest['type']> = Omit<
@@ -256,6 +331,11 @@ export class IfcViewerService {
   readonly #workerLog: boolean
   /** 磁盘缓存目录；`undefined` = 关闭（见 `IfcViewerServiceOptions.cacheDir`）。 */
   readonly #cacheDir: string | undefined
+  /** 几何 Worker 数配置；`undefined` = 自适应。 */
+  readonly #geometryWorkers: number | undefined
+  readonly #auxWorkerUrl: URL | undefined
+  readonly #partitionStallTimeoutMs: number
+  readonly #auxFaultInjection: { readonly crashAfterChunks?: number } | undefined
 
   /** Worker 就在第一次 open 时才启动：没打开过 IFC 的进程不该多一个线程。 */
   #worker: Worker | undefined
@@ -279,6 +359,24 @@ export class IfcViewerService {
   /** 第一次 BIFC1 全量三角化的日志只打一次。 */
   #geometryLogged = false
 
+  // ── M3-L：分区辅助 Worker ──────────────────────────────────────────
+  /** 本次打开的 epoch（分区消息靠它对齐；每次 open +1）。 */
+  #openEpoch = 0
+  /** 当前打开的分区计划；没有分区时为 undefined。 */
+  #auxPlan:
+    | { readonly epoch: number; readonly total: number; readonly source: WorkerOpenSource }
+    | undefined
+  /** 辅助 Worker 句柄（key = 分区序号）。 */
+  readonly #aux = new Map<number, AuxHandle>()
+  /** open 结果回来之前收到的分区消息；结果确认 `partitioned` 后按序转发。 */
+  #auxQueue: QueuedPartitionMessage[] = []
+  /** 分区通道是否已经可以转发（open 结果已确认分区模式）。 */
+  #auxForwarding = false
+  /** open 结果回来之前就要补做的分区；结果确认后按序发出。 */
+  #auxFallbackQueue: { readonly index: number; readonly epoch: number; readonly reason: string }[] = []
+  /** 最近一次打开实际用的几何 Worker 数（0 = 命中缓存）。 */
+  #geometryWorkersUsed = 0
+
   constructor(options: IfcViewerServiceOptions = {}) {
     this.#log = options.log ?? ((message) => console.log(message))
     this.#now = options.now ?? (() => performance.now())
@@ -289,11 +387,20 @@ export class IfcViewerService {
       options.cacheDir === false
         ? undefined
         : options.cacheDir ?? defaultIfcCacheDir()
+    this.#geometryWorkers = options.geometryWorkers
+    this.#auxWorkerUrl = options.auxWorkerUrl
+    this.#partitionStallTimeoutMs = options.partitionStallTimeoutMs ?? PARTITION_STALL_TIMEOUT_MS
+    this.#auxFaultInjection = options.auxFaultInjection
   }
 
   /** 当前会话 id；没有打开文件时为 undefined。 */
   get sessionId(): string | undefined {
     return this.#sessionId
+  }
+
+  /** 最近一次打开实际参与三角化的几何 Worker 数（0 = 命中缓存 / 还没打开）。 */
+  get geometryWorkers(): number {
+    return this.#geometryWorkersUsed
   }
 
   /** 当前会话来源；没有打开文件时为 undefined。 */
@@ -339,6 +446,8 @@ export class IfcViewerService {
       { kind: 'path', path: absolute },
       basename(absolute),
       { kind: 'path', path: absolute },
+      undefined,
+      this.#plan(info.size),
     )
   }
 
@@ -347,6 +456,10 @@ export class IfcViewerService {
    *
    * 字节会**复制一份**再转移给 Worker：调用方的 `Uint8Array` 不能被 detach
    * （它可能还指向 HTTP 请求的缓冲区，别处还要用）。
+   *
+   * M3-L：分区时辅助 Worker 也要拿到字节，而转移给主 Worker 的那份会被
+   * detach，所以这里给主 Worker 的是**再复制一份**，原始副本留给辅助 Worker
+   * 各自 `slice`（只在缓存未命中时才会真的复制）。
    */
   async openBytes(
     bytes: Uint8Array,
@@ -365,12 +478,22 @@ export class IfcViewerService {
     }
     // 复制到独立 ArrayBuffer：既不改调用方的视图，又能把它 transfer 给 Worker。
     const copy = new Uint8Array(bytes)
+    const plan = this.#plan(copy.byteLength)
+    const partitioned = plan.workers > 1
+    const workerBuffer = partitioned ? copy.buffer.slice(0) : copy.buffer
     return this.#open(
-      { kind: 'bytes', bytes: copy.buffer, ...(name === undefined ? {} : { name }) },
+      { kind: 'bytes', bytes: workerBuffer, ...(name === undefined ? {} : { name }) },
       name,
       { kind: source?.kind ?? 'bytes', ...(source?.path === undefined ? {} : { path: source.path }) },
-      [copy.buffer],
+      [workerBuffer],
+      plan,
+      partitioned ? { kind: 'bytes', bytes: copy.buffer, ...(name === undefined ? {} : { name }) } : undefined,
     )
+  }
+
+  /** 按文件大小/核数/可用内存决定几何 Worker 数（见 `geometry-workers.ts`）。 */
+  #plan(bytes: number): GeometryWorkerPlan {
+    return resolveGeometryWorkers({ bytes, configured: this.#geometryWorkers })
   }
 
   /** 摘要 + 当前诊断快照。几何/属性诊断在 Worker 里追加，这里可能略滞后。 */
@@ -479,6 +602,7 @@ export class IfcViewerService {
       chunks: page.chunks,
       ...(page.stats === undefined ? {} : { stats: page.stats }),
       diagnostics: page.diagnostics,
+      ...(page.partitions === undefined ? {} : { partitions: page.partitions }),
     }
   }
 
@@ -510,6 +634,7 @@ export class IfcViewerService {
       chunks: page.chunks,
       ...(page.stats === undefined ? {} : { stats: page.stats }),
       elapsedMs: roundMs(this.#now() - started),
+      ...(page.partitions === undefined ? {} : { partitions: page.partitions }),
     }
   }
 
@@ -528,6 +653,8 @@ export class IfcViewerService {
       ...(result.status.stats === undefined ? {} : { stats: result.status.stats }),
       pending: result.pending,
       streaming: result.streaming,
+      geometryWorkers: this.#geometryWorkersUsed,
+      ...(result.partitions === undefined ? {} : { partitions: result.partitions }),
     }
   }
 
@@ -545,6 +672,13 @@ export class IfcViewerService {
     this.#sessionId = undefined
     this.#source = undefined
     this.#geometryLogged = false
+    this.#geometryWorkersUsed = 0
+    // 辅助 Worker 也必须停：它们各自持有一份 WASM 堆（~600 MB）。
+    this.#terminateAux('关闭会话')
+    this.#auxPlan = undefined
+    this.#auxQueue = []
+    this.#auxFallbackQueue = []
+    this.#auxForwarding = false
     const worker = this.#worker
     this.#worker = undefined
     this.#workerReady = undefined
@@ -570,6 +704,8 @@ export class IfcViewerService {
     name: string | undefined,
     openSource: { readonly kind: 'path' | 'bytes'; readonly path?: string },
     transfer?: readonly ArrayBuffer[],
+    plan?: GeometryWorkerPlan,
+    auxSource?: WorkerOpenSource,
   ): Promise<IfcOpenResult> {
     // token 在**调用时刻**取，而不是真正开始的时刻：排队期间用户点了关闭，
     // 排队的打开也应该作废，而不是关闭之后又悄悄装上一个模型。
@@ -581,7 +717,7 @@ export class IfcViewerService {
     })
     try {
       await waitFor
-      return await this.#openNow(token, source, name, openSource, transfer)
+      return await this.#openNow(token, source, name, openSource, transfer, plan, auxSource)
     } finally {
       release()
     }
@@ -593,13 +729,36 @@ export class IfcViewerService {
     name: string | undefined,
     openSource: { readonly kind: 'path' | 'bytes'; readonly path?: string },
     transfer?: readonly ArrayBuffer[],
+    plan?: GeometryWorkerPlan,
+    auxSource?: WorkerOpenSource,
   ): Promise<IfcOpenResult> {
     const started = this.#now()
+    // 上一次打开的辅助 Worker 必须先停：它们的 chunk 带旧 epoch，主 Worker 会
+    // 丢弃，但让它们继续跑只会白占 CPU 和 ~600 MB 内存。
+    this.#terminateAux('新的打开')
+    const epoch = ++this.#openEpoch
+    const workers = plan?.workers ?? 1
+    this.#auxPlan =
+      workers > 1 ? { epoch, total: workers, source: auxSource ?? source } : undefined
+    this.#auxForwarding = false
+    this.#auxQueue = []
+    this.#auxFallbackQueue = []
+    this.#geometryWorkersUsed = 0
+
     let result: WorkerOpenResult
     try {
-      result = await this.#send('open', { source }, OPEN_TIMEOUT_MS, transfer)
+      result = await this.#send(
+        'open',
+        { source, partitions: workers, epoch },
+        OPEN_TIMEOUT_MS,
+        transfer,
+      )
     } catch (error) {
-      // 解析失败：保留旧会话（用户可能正看着上一份模型）。
+      // 解析失败：保留旧会话（用户可能正看着上一份模型），并停掉这次起的辅助 Worker。
+      this.#terminateAux('打开失败')
+      this.#auxPlan = undefined
+      this.#auxQueue = []
+      this.#auxFallbackQueue = []
       throw toPublicError(error)
     }
 
@@ -607,6 +766,10 @@ export class IfcViewerService {
     // 注意这里**不要**给 Worker 发 close：串行队列保证 Worker 的会话随下一次
     // open 被替换，而关闭流程已经直接 terminate 了线程。
     if (token !== this.#openToken) {
+      this.#terminateAux('打开被取代')
+      this.#auxPlan = undefined
+      this.#auxQueue = []
+      this.#auxFallbackQueue = []
       throw new IfcApiError('这次打开已被更新的打开/关闭请求取代。', 'open-superseded', 409)
     }
 
@@ -637,12 +800,27 @@ export class IfcViewerService {
     this.#sessionId = sessionId
     this.#source = nextSource
     this.#geometryLogged = false
+    this.#geometryWorkersUsed = result.geometryWorkers
+
+    // 分区通道现在可以放行了：主 Worker 已经装好合并会话（`partitioned`），
+    // 或者它放弃了分区（辅助 Worker 白跑，停掉）。
+    if (result.partitioned && this.#auxPlan?.epoch === epoch) {
+      this.#auxForwarding = true
+      this.#flushAuxQueue()
+      this.#flushAuxFallbacks()
+    } else {
+      this.#terminateAux('主 Worker 未启用分区')
+      this.#auxPlan = undefined
+      this.#auxQueue = []
+      this.#auxFallbackQueue = []
+    }
 
     this.#log(
       `[bio-plugin-ifc] 打开 IFC：${describeSource(nextSource)}，` +
         `schema=${result.summary.schema}，楼层=${result.summary.storeys.length}，构件=${result.summary.elementCount}，` +
         `主线程总耗时=${elapsedMs}ms（Worker 内准备=${result.parseMs}ms，` +
         `${result.cacheHit ? '磁盘缓存命中' : '缓存未命中'}），` +
+        `几何 Worker=${result.geometryWorkers}${describePlan(plan)}，` +
         `RSS=${formatBytes(this.memory().rss)}`,
     )
     return {
@@ -653,7 +831,242 @@ export class IfcViewerService {
       source: nextSource,
       cacheHit: result.cacheHit,
       ...(result.cacheKey === undefined ? {} : { cacheKey: result.cacheKey }),
+      geometryWorkers: result.geometryWorkers,
     }
+  }
+
+  // ── 辅助 Worker（M3-L）──────────────────────────────────────────────
+
+  /**
+   * 主 Worker 报告"确定走冷路径"：起 N-1 个辅助 Worker。
+   *
+   * 为什么在这个时机起：辅助 Worker 要各自读文件 + `OpenModel`（3.6 s），只有
+   * 与主 Worker 的解析**重叠**，墙钟才是 9.65 s 而不是 13 s。而"要不要冷跑"
+   * 只有主 Worker 算完哈希才知道——命中缓存时一个辅助 Worker 都不起，命中路径
+   * 与 M3-P 完全一致。
+   */
+  #spawnAuxWorkers(epoch: number): void {
+    const plan = this.#auxPlan
+    if (plan === undefined || plan.epoch !== epoch) return
+    for (let index = 1; index < plan.total; index += 1) {
+      if (this.#aux.has(index)) continue
+      const handle = this.#startAuxWorker(index, plan)
+      if (handle !== undefined) this.#aux.set(index, handle)
+    }
+  }
+
+  #startAuxWorker(
+    index: number,
+    plan: { readonly epoch: number; readonly total: number; readonly source: WorkerOpenSource },
+  ): AuxHandle | undefined {
+    let worker: Worker
+    try {
+      const workerData: AuxWorkerData = {
+        log: this.#workerLog,
+        index,
+        total: plan.total,
+        ...(this.#auxFaultInjection?.crashAfterChunks === undefined
+          ? {}
+          : { crashAfterChunks: this.#auxFaultInjection.crashAfterChunks }),
+      }
+      worker = new Worker(this.#resolveAuxWorkerUrl(), { name: `bio-ifc-aux-${index}`, workerData })
+    } catch (error) {
+      this.#log(
+        `[bio-plugin-ifc] 辅助 Worker #${index} 启动失败：${describeError(error)}；该分区将由主 Worker 补做。`,
+      )
+      this.#requestFallback(index, plan.epoch, `启动失败：${describeError(error)}`)
+      return undefined
+    }
+    const handle: AuxHandle = {
+      index,
+      epoch: plan.epoch,
+      worker,
+      state: 'running',
+      stallTimer: undefined,
+      forwarded: 0,
+    }
+    this.#armStallTimer(handle)
+    worker.on('message', (message: AuxWorkerResponse) => {
+      this.#onAuxMessage(handle, message)
+    })
+    worker.on('error', (error) => {
+      this.#abandonAux(handle, `Worker 异常：${describeError(error)}`)
+    })
+    worker.on('exit', (code) => {
+      if (handle.state !== 'running') return
+      this.#abandonAux(handle, `Worker 意外退出（exit code ${code}）`)
+    })
+
+    // 字节来源：每个辅助 Worker 拿一份独立副本（structured clone 会复制；
+    // 用 slice 显式分配，便于在日志里看清内存去向）。
+    const source = plan.source
+    if (source.kind === 'bytes') {
+      const copy = source.bytes.slice(0)
+      worker.postMessage({ type: 'start', source: { kind: 'bytes', bytes: copy, ...(source.name === undefined ? {} : { name: source.name }) } }, [copy])
+    } else {
+      worker.postMessage({ type: 'start', source })
+    }
+    return handle
+  }
+
+  /** 看门狗：太久没有任何消息就判定卡死（与崩溃同样处理：主 Worker 补做）。 */
+  #armStallTimer(handle: AuxHandle): void {
+    if (handle.stallTimer !== undefined) clearTimeout(handle.stallTimer)
+    handle.stallTimer = setTimeout(() => {
+      handle.stallTimer = undefined
+      if (handle.state !== 'running') return
+      this.#abandonAux(handle, `超过 ${this.#partitionStallTimeoutMs} ms 没有任何消息`)
+    }, this.#partitionStallTimeoutMs)
+    // 不让看门狗拖住进程退出（测试/关闭时线程已经要走了）。
+    handle.stallTimer.unref?.()
+  }
+
+  #onAuxMessage(handle: AuxHandle, message: AuxWorkerResponse): void {
+    if (handle.state !== 'running') return
+    this.#armStallTimer(handle)
+    if (message.type === 'aux-open') {
+      this.#log(
+        `[bio-plugin-ifc] 辅助 Worker #${handle.index} 就绪：产品=${message.productCount}，` +
+          `本分区=${message.partitionCount}，解析=${message.openMs}ms`,
+      )
+      return
+    }
+    if (message.type === 'aux-chunks') {
+      const chunks: readonly PartitionChunk[] = message.chunks
+      handle.forwarded += chunks.length
+      this.#forwardPartition(
+        {
+          id: this.#nextRequestId++,
+          type: 'partition-chunks',
+          epoch: handle.epoch,
+          index: handle.index,
+          chunks,
+        },
+        transferListOf(chunks),
+      )
+      return
+    }
+    if (message.type === 'aux-done') {
+      handle.state = 'done'
+      if (handle.stallTimer !== undefined) clearTimeout(handle.stallTimer)
+      handle.stallTimer = undefined
+      this.#forwardPartition(
+        {
+          id: this.#nextRequestId++,
+          type: 'partition-done',
+          epoch: handle.epoch,
+          index: handle.index,
+          info: {
+            openMs: message.openMs,
+            triangulateMs: message.triangulateMs,
+            peakRssBytes: message.peakRssBytes,
+            diagnostics: message.diagnostics,
+          },
+        },
+        [],
+      )
+      this.#log(
+        `[bio-plugin-ifc] 辅助 Worker #${handle.index} 完成：chunk=${message.chunks}，` +
+          `解析=${message.openMs}ms，三角化=${message.triangulateMs}ms，` +
+          `峰值 RSS=${formatBytes(message.peakRssBytes)}`,
+      )
+      // 分区交付完就 terminate：WASM 堆（~600 MB）立刻还给系统。
+      void handle.worker.terminate().catch(() => {})
+      this.#aux.delete(handle.index)
+      return
+    }
+    // aux-failed
+    this.#abandonAux(handle, `辅助 Worker 报告失败：${message.message}`)
+  }
+
+  /** 把分区消息转发给主 Worker；open 结果回来之前先排队（主 Worker 还没有合并会话）。 */
+  #forwardPartition(
+    message: QueuedPartitionMessage['message'],
+    transfer: readonly ArrayBuffer[],
+  ): void {
+    if (!this.#auxForwarding) {
+      this.#auxQueue.push({ message, transfer })
+      return
+    }
+    const worker = this.#worker
+    if (worker === undefined) return
+    worker.postMessage(message, [...transfer])
+  }
+
+  #flushAuxQueue(): void {
+    const queue = this.#auxQueue
+    this.#auxQueue = []
+    const worker = this.#worker
+    if (worker === undefined) return
+    for (const item of queue) worker.postMessage(item.message, [...item.transfer])
+  }
+
+  /** 判定辅助 Worker 不可用：停线程 + 通知主 Worker 补做这个分区。 */
+  #abandonAux(handle: AuxHandle, reason: string): void {
+    if (handle.state !== 'running') return
+    handle.state = 'abandoned'
+    if (handle.stallTimer !== undefined) clearTimeout(handle.stallTimer)
+    handle.stallTimer = undefined
+    this.#aux.delete(handle.index)
+    void handle.worker.terminate().catch(() => {})
+    this.#log(
+      `[bio-plugin-ifc] 辅助 Worker #${handle.index} 不可用（${reason}）；` +
+        '该分区改由主 Worker 单独补做。',
+    )
+    this.#requestFallback(handle.index, handle.epoch, reason)
+  }
+
+  /** 请主 Worker 补做分区（合并器按键去重，已交付的 chunk 不会重复）。 */
+  #requestFallback(index: number, epoch: number, reason: string): void {
+    if (this.#auxPlan?.epoch !== epoch) return
+    if (!this.#auxForwarding) {
+      // 主 Worker 还没装好合并会话（open 结果未回）：先排队，结果回来后一起发。
+      // 直接发会被主 Worker 以"没有合并会话"拒绝，补做就丢了。
+      this.#auxFallbackQueue.push({ index, epoch, reason })
+      return
+    }
+    const worker = this.#worker
+    if (worker === undefined) return
+    worker.postMessage({
+      id: this.#nextRequestId++,
+      type: 'partition-fallback',
+      epoch,
+      index,
+      reason,
+    })
+  }
+
+  #flushAuxFallbacks(): void {
+    const queue = this.#auxFallbackQueue
+    this.#auxFallbackQueue = []
+    for (const item of queue) this.#requestFallback(item.index, item.epoch, item.reason)
+  }
+
+  /** 终止全部辅助 Worker（关闭/重开/主 Worker 崩溃）。 */
+  #terminateAux(reason: string): void {
+    if (this.#aux.size === 0) return
+    for (const handle of this.#aux.values()) {
+      handle.state = 'abandoned'
+      if (handle.stallTimer !== undefined) clearTimeout(handle.stallTimer)
+      handle.stallTimer = undefined
+      void handle.worker.terminate().catch(() => {})
+    }
+    this.#log(`[bio-plugin-ifc] 终止 ${this.#aux.size} 个辅助 Worker（${reason}）。`)
+    this.#aux.clear()
+  }
+
+  /** 默认入口：dist 里是 `.js`，`node --test` 直接跑源码时是 `.ts`。 */
+  #resolveAuxWorkerUrl(): URL {
+    if (this.#auxWorkerUrl !== undefined) return this.#auxWorkerUrl
+    for (const candidate of ['partition-worker.js', 'partition-worker.ts']) {
+      const url = new URL(candidate, import.meta.url)
+      if (existsSync(fileURLToPath(url))) return url
+    }
+    throw new IfcApiError(
+      '找不到辅助 Worker 入口（partition-worker.js/.ts）；构建产物不完整。',
+      'ifc-worker-missing',
+      500,
+    )
   }
 
   // ── Worker 生命周期 ───────────────────────────────────────────────
@@ -784,6 +1197,12 @@ export class IfcViewerService {
     this.#sessionId = undefined
     this.#source = undefined
     this.#geometryLogged = false
+    this.#geometryWorkersUsed = 0
+    this.#terminateAux('主 Worker 崩溃')
+    this.#auxPlan = undefined
+    this.#auxQueue = []
+    this.#auxFallbackQueue = []
+    this.#auxForwarding = false
   }
 
   #failAll(error: IfcApiError): void {
@@ -796,6 +1215,21 @@ export class IfcViewerService {
 
   #onResponse(message: WorkerResponse): void {
     if (message.type === 'ready') return
+    if (message.type === 'open-stage') {
+      // 主 Worker 的阶段通知：不 resolve 任何请求，只决定要不要起辅助 Worker。
+      if (message.stage === 'cache-miss') this.#spawnAuxWorkers(message.epoch)
+      return
+    }
+    if (message.type === 'partition-reset') {
+      // 主 Worker 放弃分区（枚举不到产品等）：辅助 Worker 白跑了，停掉。
+      this.#log(`[bio-plugin-ifc] 主 Worker 放弃分区：${message.reason}`)
+      this.#terminateAux('主 Worker 放弃分区')
+      this.#auxPlan = undefined
+      this.#auxQueue = []
+      this.#auxFallbackQueue = []
+      this.#auxForwarding = false
+      return
+    }
     const pending = this.#pending.get(message.id)
     if (pending === undefined) return
     this.#pending.delete(message.id)
@@ -837,10 +1271,14 @@ export class IfcViewerService {
       this.#pending.set(id, { type, resolve: resolvePromise, reject: rejectPromise, timer })
       worker.postMessage(message, transfer === undefined ? [] : [...transfer])
     })
-    if (response.type === 'ready') {
-      // 握手消息不应该路由到请求：协议实现有 bug，明确报出来而不是静默挂起。
+    if (
+      response.type === 'ready' ||
+      response.type === 'open-stage' ||
+      response.type === 'partition-reset'
+    ) {
+      // 握手/阶段通知不应该路由到请求：协议实现有 bug，明确报出来而不是静默挂起。
       throw new IfcApiError(
-        'IFC Worker 的握手消息出现在请求上下文里。',
+        `IFC Worker 的 ${response.type} 消息出现在请求上下文里。`,
         'ifc-worker-protocol',
         500,
       )
@@ -880,6 +1318,31 @@ function describeSource(source: IfcOpenSource | undefined): string {
   if (source === undefined) return '未知来源'
   const label = source.name ?? source.path ?? '内联字节'
   return `${source.kind === 'path' ? 'path' : 'bytes'}=${label}（${formatBytes(source.bytes)}）`
+}
+
+/** 分区计划的日志后缀：说明"为什么是这个 Worker 数"。 */
+function describePlan(plan: GeometryWorkerPlan | undefined): string {
+  if (plan === undefined) return ''
+  const reason =
+    plan.reason === 'configured'
+      ? '配置指定'
+      : plan.reason === 'small-file'
+        ? '小文件'
+        : plan.reason === 'memory-cap'
+          ? `可用内存不足，已从 ${plan.workers + plan.reducedByMemory} 降级`
+          : '自适应'
+  return `（${reason}）`
+}
+
+/** 一批分区 chunk 的 transfer 列表（去重：同一个 buffer 只能 transfer 一次）。 */
+function transferListOf(chunks: readonly PartitionChunk[]): readonly ArrayBuffer[] {
+  const buffers = new Set<ArrayBuffer>()
+  for (const chunk of chunks) {
+    buffers.add(chunk.positions.buffer as ArrayBuffer)
+    buffers.add(chunk.indices.buffer as ArrayBuffer)
+    if (chunk.normals !== undefined) buffers.add(chunk.normals.buffer as ArrayBuffer)
+  }
+  return [...buffers]
 }
 
 function describeError(error: unknown): string {
