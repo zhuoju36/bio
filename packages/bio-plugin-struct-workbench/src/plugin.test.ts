@@ -7,6 +7,7 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
@@ -15,6 +16,7 @@ import type {
   FrameSectionDef,
   SolveResult,
   StructSolverService,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 
@@ -37,7 +39,11 @@ const SECTION: FrameSectionDef = {
 
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
-function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(beamDocumentV6(overrides)).document
+}
+
+function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),

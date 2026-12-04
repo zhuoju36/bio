@@ -10,6 +10,7 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  documentV7FromV6Shape,
   caseResultOf,
   firstOutcomeOfKind,
 } from '@building-in-one/bio-struct-analysis'
@@ -21,6 +22,7 @@ import type {
   FrameSectionDef,
   SolveResult,
   Support,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 
@@ -95,7 +97,11 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
  *  - 风载：ΣRx = −20 000 N，ΣRz = 0；
  *  - 基本组合：ΣRz = 1.2 × 180 000 = 216 000 N，ΣRx = 1.4 × (−20 000) = −28 000 N。
  */
-function portalFrameDocument(): ProjectDocument {
+function portalFrameDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(portalFrameDocumentV6()).document
+}
+
+function portalFrameDocumentV6(): ProjectDocument {
   const loadPatterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -305,6 +311,13 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
  * 分析类型按参数切换（同一几何分别跑 linear 与 p-delta，用于对拍）。
  */
 function pDeltaColumnDocument(
+  analysisType: 'linear' | 'p-delta',
+  ratio: number,
+): ProjectDocumentV7 {
+  return documentV7FromV6Shape(pDeltaColumnDocumentV6(analysisType, ratio)).document
+}
+
+function pDeltaColumnDocumentV6(
   analysisType: 'linear' | 'p-delta',
   ratio: number,
 ): ProjectDocument {

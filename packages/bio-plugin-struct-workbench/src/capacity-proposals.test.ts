@@ -6,6 +6,7 @@ import {
   CheckRegistry,
   CONVENTIONS,
   FORMAT_VERSION,
+  documentV7FromV6Shape,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
@@ -15,6 +16,7 @@ import type {
   MaterialDef,
   ProjectDocument,
   FrameSectionDef,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -53,7 +55,11 @@ const STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E: 2.06e11
 
 const CAPACITY = { myI: 5.1998625e5, mzI: 2.4202125e5, myJ: 5.1998625e5, mzJ: 2.4202125e5 } as const
 
-function document(): ProjectDocument {
+function document(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(documentV6()).document
+}
+
+function documentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -302,7 +308,7 @@ test('回填：只写 unset + differs，consistent 进 skipped；一次撤销全
 
 test('回填：已有容量被覆盖时 notes 记录"旧值 → 新值"，并保留 alpha', () => {
   const doc = document()
-  const withAlpha: ProjectDocument = {
+  const withAlpha: ProjectDocumentV7 = {
     ...doc,
     members: doc.members.map((member) =>
       member.id === 2
@@ -390,7 +396,7 @@ test('回填：provider 违约修改传入文档，不污染写入内容', () =>
 
 test('回填：只设一端（differs）→ 补齐两端，旧值只有已声明的那端出现在 notes', () => {
   const doc = document()
-  const partial: ProjectDocument = {
+  const partial: ProjectDocumentV7 = {
     ...doc,
     members: doc.members.map((member) =>
       member.id === 1
