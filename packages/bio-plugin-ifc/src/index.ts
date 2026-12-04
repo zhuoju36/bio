@@ -54,6 +54,13 @@ export interface IfcPluginConfig {
    * 或者反过来为大型项目放大上限。超限返回 400，不会先去分配内存。
    */
   readonly maxFileBytes?: number
+  /**
+   * 磁盘几何缓存目录（M3-P）；缺省 `${BIO_DATA_DIR:-<tmp>}/ifc-cache`。
+   *
+   * 命中缓存时二次打开不再启动 web-ifc（148.5 MiB 实测 <3 s）。默认目录
+   * 刻意不落在仓库里：缓存是由内容派生的可再生成数据，不属于源代码。
+   */
+  readonly cacheDir?: string
 }
 
 export interface IfcPluginComponent {
@@ -75,8 +82,10 @@ const plugin: IfcPluginComponent = {
   provides: [IFC_SERVICE_NAME],
   capabilities: IFC_PLUGIN_CAPABILITIES,
   apply(ctx: Context, config: IfcPluginConfig = {}): void {
-    const options: IfcViewerServiceOptions =
-      config.maxFileBytes === undefined ? {} : { maxFileBytes: config.maxFileBytes }
+    const options: IfcViewerServiceOptions = {
+      ...(config.maxFileBytes === undefined ? {} : { maxFileBytes: config.maxFileBytes }),
+      ...(config.cacheDir === undefined ? {} : { cacheDir: config.cacheDir }),
+    }
     const service = new IfcViewerService(options)
     ctx.provide(IFC_SERVICE_NAME, service)
     // 切换 profile / 热重载时释放 WASM 模型槽位；否则反复切换会累积模型。

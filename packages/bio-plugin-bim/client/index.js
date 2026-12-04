@@ -80,7 +80,12 @@ const plugin = {
       // 便于 Playwright / 控制台直接驱动，不必模拟 DOM 点击。
       openPath: (path) => store.openPath(path),
       fitAll: () => store.fitAll(),
+      fitSelected: () => store.fitSelected(),
+      hideSelected: () => store.hideSelected(),
+      showAll: () => store.showAll(),
       getState: () => store.getState(),
+      // 相机/控制器姿态：冒烟测试验证"右键旋转真的动了相机"。
+      getViewportDebug: () => store.getViewportDebug(),
     }
     if (typeof globalThis === 'object' && globalThis !== null) {
       globalThis[BIM_GLOBAL_KEY] = debugHandle

@@ -363,7 +363,12 @@ export function createBimSceneProvider(options = {}) {
     const hidden = view?.hiddenStoreys instanceof Set
       ? [...view.hiddenStoreys].sort().join(',')
       : ''
-    return `${view?.isolatedId ?? ''}|${view?.soloStoreyId ?? ''}|${hidden}`
+    // 逐构件隐藏也参与 key：漏掉它会让「隐藏选中」只在第一次生效，
+    // 因为 applyView 会按"状态没变"直接跳过整页重算。
+    const hiddenElements = view?.hiddenElements instanceof Set
+      ? [...view.hiddenElements].sort().join(',')
+      : ''
+    return `${view?.isolatedId ?? ''}|${view?.soloStoreyId ?? ''}|${hidden}|${hiddenElements}`
   }
 
   function applyViewToPage(record, view) {
@@ -404,14 +409,51 @@ export function createBimSceneProvider(options = {}) {
     if (group === null || disposed) return
     if (index !== undefined) indexRef = index ?? null
     const key = viewKeyOf(view)
+    let dirty = false
     for (const record of pageRecords) {
       if (record.viewKey === key) continue
       record.viewKey = key
       applyViewToPage(record, view)
+      dirty = true
     }
     for (const record of chunkRecords) {
-      record.mesh.visible = isElementVisibleById(record.elementId, view, indexRef)
+      const visible = isElementVisibleById(record.elementId, view, indexRef)
+      if (record.mesh.visible !== visible) {
+        record.mesh.visible = visible
+        dirty = true
+      }
     }
+    // 宿主是按需渲染（OrbitControls change / provider 请求才画一帧）：
+    // 只改 mesh.visible/index 不请求重绘，用户会看到"状态条说隐藏了、
+    // 画面还是旧帧"的假成功。这是隐藏选中/楼层过滤都必须显式 request 的原因。
+    if (dirty) requestRender?.()
+  }
+
+  /**
+   * 一个构件的世界坐标包围盒（高亮与「缩放到选择」共用）。
+   *
+   * 用建页时缓存的 chunk 包围盒：24k 构件量级下若每次都扫顶点，点一次
+   * 「缩放到选择」就是 O(百万顶点)；这里只做 O(chunk)。
+   */
+  function elementBox(id) {
+    const box = new THREE.Box3()
+    if (typeof id !== 'string' || id === '') return box
+    for (const record of pageRecords) {
+      const ranges = record.merged.ranges
+      for (let index = 0; index < ranges.length; index += 1) {
+        if (ranges[index].elementId !== id) continue
+        const chunkBox = record.chunkBoxes[index]
+        if (chunkBox === null) continue
+        box.expandByPoint(new THREE.Vector3(chunkBox.min[0], chunkBox.min[1], chunkBox.min[2]))
+        box.expandByPoint(new THREE.Vector3(chunkBox.max[0], chunkBox.max[1], chunkBox.max[2]))
+      }
+    }
+    for (const record of chunkRecords) {
+      if (record.elementId !== id || record.box === null) continue
+      box.expandByPoint(new THREE.Vector3(record.box.min[0], record.box.min[1], record.box.min[2]))
+      box.expandByPoint(new THREE.Vector3(record.box.max[0], record.box.max[1], record.box.max[2]))
+    }
+    return box
   }
 
   /** 选中高亮：用一个 Box3Helper 画构件包围盒（合并后不再改材质色）。 */
@@ -421,33 +463,36 @@ export function createBimSceneProvider(options = {}) {
     const helper = ensureHighlightHelper()
     if (helper === null) return
     if (selectedId === null) {
+      const wasVisible = helper.visible
       helper.visible = false
+      if (wasVisible) requestRender?.()
       return
     }
-    const box = new THREE.Box3()
-    for (const record of pageRecords) {
-      const ranges = record.merged.ranges
-      for (let index = 0; index < ranges.length; index += 1) {
-        if (ranges[index].elementId !== selectedId) continue
-        const chunkBox = record.chunkBoxes[index]
-        if (chunkBox === null) continue
-        box.expandByPoint(new THREE.Vector3(chunkBox.min[0], chunkBox.min[1], chunkBox.min[2]))
-        box.expandByPoint(new THREE.Vector3(chunkBox.max[0], chunkBox.max[1], chunkBox.max[2]))
-      }
+    // 构件被隐藏（逐构件/楼层/隔离过滤）时，选中包围盒也必须一起消失：
+    // 否则用户点了「隐藏选中」还看到一个黄色空盒子，会以为隐藏没生效。
+    if (!isElementVisibleById(selectedId, getView(), indexRef)) {
+      const wasVisible = helper.visible
+      helper.visible = false
+      if (wasVisible) requestRender?.()
+      return
     }
-    for (const record of chunkRecords) {
-      if (record.elementId !== selectedId || record.box === null) continue
-      box.expandByPoint(new THREE.Vector3(record.box.min[0], record.box.min[1], record.box.min[2]))
-      box.expandByPoint(new THREE.Vector3(record.box.max[0], record.box.max[1], record.box.max[2]))
-    }
+    const box = elementBox(selectedId)
     if (box.isEmpty()) {
       helper.visible = false
+      requestRender?.()
       return
     }
     highlightBox.copy(box)
     helper.visible = true
     helper.updateMatrixWorld(true)
     requestRender?.()
+  }
+
+  /** 「缩放到选择」用：构件包围盒；没有几何（或构件不在当前模型里）返回 null。 */
+  function elementBounds(id) {
+    if (group === null) return null
+    const box = elementBox(id)
+    return box.isEmpty() ? null : box
   }
 
   function pickables() {
@@ -574,6 +619,7 @@ export function createBimSceneProvider(options = {}) {
     resolve,
     // 诊断
     bounds,
+    elementBounds,
     stats,
   }
 }

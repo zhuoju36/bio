@@ -146,6 +146,7 @@ export function createModelTreePanel(store, api) {
           query: state.query,
           collapsed: state.collapsed,
           hidden: view.hiddenStoreys,
+          hiddenElements: view.hiddenElements,
           solo: view.soloStoreyId,
           isolated: view.isolatedId,
         }
@@ -156,6 +157,7 @@ export function createModelTreePanel(store, api) {
           cachedKey.query === key.query &&
           cachedKey.collapsed === key.collapsed &&
           cachedKey.hidden === key.hidden &&
+          cachedKey.hiddenElements === key.hiddenElements &&
           cachedKey.solo === key.solo &&
           cachedKey.isolated === key.isolated
         ) {
@@ -166,6 +168,7 @@ export function createModelTreePanel(store, api) {
               query: state.query,
               collapsed: state.collapsed,
               hiddenStoreys: view.hiddenStoreys,
+              hiddenElements: view.hiddenElements,
               soloStoreyId: view.soloStoreyId,
               isolatedId: view.isolatedId,
             })
@@ -218,6 +221,10 @@ export function createModelTreePanel(store, api) {
           text = '正在打开 IFC 文件…'
         } else if (state.sessionId === null) {
           text = '尚未打开 IFC 文件。输入路径后点「打开」，或把 .ifc 文件拖进视口。'
+        } else if (currentRows.length > 0) {
+          // 有行就不该再挂"没有空间结构"的说明：默认折叠后首屏只有楼层行，
+          // 曾经的实现会在这时误报空树（截图里能看到行和空态同时出现）。
+          text = ''
         } else if (state.query.trim() !== '') {
           text = `没有名称或 GUID 匹配「${state.query.trim()}」的构件。`
         } else {

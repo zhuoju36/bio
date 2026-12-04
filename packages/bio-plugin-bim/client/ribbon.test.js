@@ -8,7 +8,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { createBimStore } from './bim-store.js'
-import { BIM_RIBBON_TAB, createBimRibbonCommands, registerBimRibbon, ribbonStatusText } from './ribbon.js'
+import {
+  BIM_FILE_TAB_ID,
+  BIM_RIBBON_TAB,
+  HOST_FILE_COMMAND_IDS,
+  createBimRibbonCommands,
+  hostFileCommandHideStyles,
+  registerBimRibbon,
+  ribbonStatusText,
+} from './ribbon.js'
 import {
   LEVEL1_ID,
   LEVEL2_ID,
@@ -35,7 +43,7 @@ function commandById(commands, id) {
   return command
 }
 
-test('页签与命令清单：六个查看动作，没有建模/荷载/分析命令', () => {
+test('页签与命令清单：八个查看动作，没有建模/荷载/分析命令', () => {
   return (async () => {
     const { store } = await openStore()
     const commands = createBimRibbonCommands({ store, api: {} })
@@ -43,10 +51,23 @@ test('页签与命令清单：六个查看动作，没有建模/荷载/分析命
     assert.equal(BIM_RIBBON_TAB.title, 'BIM 查看')
     assert.deepEqual(
       commands.map((command) => command.id),
-      ['bim.open', 'bim.close', 'bim.storey-filter', 'bim.isolate', 'bim.show-all', 'bim.zoom-all'],
+      [
+        'bim.open',
+        'bim.close',
+        'bim.storey-filter',
+        'bim.isolate',
+        'bim.hide-selected',
+        'bim.show-all',
+        'bim.zoom-selection',
+        'bim.zoom-all',
+      ],
     )
+    // 文件动作住「开始」页签，显示动作住「BIM 查看」：页签语义不混。
+    for (const id of ['bim.open', 'bim.close']) {
+      assert.equal(commandById(commands, id).tab, BIM_FILE_TAB_ID)
+      assert.equal(commandById(commands, id).group, 'file')
+    }
     for (const command of commands) {
-      assert.equal(command.tab, 'bim')
       assert.ok(typeof command.title === 'string' && command.title.length > 0)
     }
     // 只读边界：命令 id 里不允许出现 model/load/analysis/solve 这些词。
@@ -57,6 +78,26 @@ test('页签与命令清单：六个查看动作，没有建模/荷载/分析命
   })()
 })
 
+test('「开始」文件组：只有 BIM 的打开/关闭，宿主文件命令按 id 隐藏', () => {
+  const store = createBimStore({ client: createFakeClient() })
+  const commands = createBimRibbonCommands({ store, api: {} })
+  const fileGroup = commands.filter((command) => command.tab === BIM_FILE_TAB_ID && command.group === 'file')
+  assert.deepEqual(fileGroup.map((command) => command.id), ['bim.open', 'bim.close'])
+  assert.deepEqual(fileGroup.map((command) => command.title), ['打开 IFC', '关闭'])
+
+  // 宿主的新建/保存/另存为/导入/导出都必须在「开始」页签里隐藏。
+  for (const id of ['bio.file.new-project', 'bio.file.save', 'bio.file.save-as', 'bio.file.import', 'bio.file.export']) {
+    assert.ok(HOST_FILE_COMMAND_IDS.includes(id), `隐藏清单应含 ${id}`)
+  }
+  const css = hostFileCommandHideStyles()
+  assert.match(css, /\.bio-shell-ribbon-panel\[data-tab="file"\]/)
+  assert.match(css, /data-command="bio\.file\.new-project"\]\{display:none/)
+  assert.match(css, /data-command="bio\.file\.save"\]/)
+  assert.doesNotMatch(css, /bim\.open/, 'BIM 自己的命令不能被隐藏')
+  assert.doesNotMatch(css, /bio\.file\.settings/, '设置是系统命令，不能一起隐藏')
+  store.dispose()
+})
+
 test('可用性：关闭/过滤/缩放只在打开后可用；隔离还要求有选中构件', () => {
   return (async () => {
     const store = createBimStore({ client: createFakeClient() })
@@ -65,6 +106,8 @@ test('可用性：关闭/过滤/缩放只在打开后可用；隔离还要求有
     assert.equal(commandById(commands, 'bim.close').enabled(), false)
     assert.equal(commandById(commands, 'bim.storey-filter').enabled(), false)
     assert.equal(commandById(commands, 'bim.isolate').enabled(), false)
+    assert.equal(commandById(commands, 'bim.hide-selected').enabled(), false)
+    assert.equal(commandById(commands, 'bim.zoom-selection').enabled(), false)
 
     await store.openPath('/tmp/minimal-IFC4.ifc')
     assert.ok(await waitFor(() => store.getState().chunks.length > 0))
@@ -72,9 +115,18 @@ test('可用性：关闭/过滤/缩放只在打开后可用；隔离还要求有
     assert.equal(commandById(commands, 'bim.close').enabled(), true)
     assert.equal(commandById(commands, 'bim.zoom-all').enabled(), true)
     assert.equal(commandById(commands, 'bim.isolate').enabled(), false)
+    assert.equal(commandById(commands, 'bim.hide-selected').enabled(), false)
+    assert.equal(commandById(commands, 'bim.zoom-selection').enabled(), false)
 
     await store.selectElement(WALL_ID)
     assert.equal(commandById(commands, 'bim.isolate').enabled(), true)
+    assert.equal(commandById(commands, 'bim.hide-selected').enabled(), true)
+    assert.equal(commandById(commands, 'bim.zoom-selection').enabled(), true)
+
+    // 已隐藏的构件不能再点「隐藏选中」；恢复入口是「显示全部」。
+    store.hideSelected()
+    assert.equal(commandById(commands, 'bim.hide-selected').enabled(), false)
+    assert.match(commandById(commands, 'bim.hide-selected').disabledReason(), /显示全部/)
     store.dispose()
   })()
 })
@@ -124,6 +176,35 @@ test('隔离 / 显示全部 / 缩放到全部：动作落到 store 与已注册�
   })()
 })
 
+test('隐藏选中 / 缩放到选择：落到 store 的 hiddenElements 与已注册视口', () => {
+  return (async () => {
+    const { store, notifications } = await openStore()
+    const commands = createBimRibbonCommands({ store, api: {} })
+    let fitElementId = null
+    store.registerViewport({
+      fitAll: () => true,
+      fitElement: (id) => { fitElementId = id; return true },
+    })
+
+    commandById(commands, 'bim.hide-selected').run()
+    assert.match(notifications.at(-1).message, /选择一个构件/, '没有选中时隐藏要提示')
+    commandById(commands, 'bim.zoom-selection').run()
+    assert.match(notifications.at(-1).message, /选择一个构件/, '没有选中时缩放到选择要提示')
+
+    await store.selectElement(WALL_ID)
+    commandById(commands, 'bim.hide-selected').run()
+    assert.equal(store.getState().hiddenElements.has(WALL_ID), true)
+    assert.match(ribbonStatusText(store), /已隐藏 1 个构件/)
+
+    commandById(commands, 'bim.zoom-selection').run()
+    assert.equal(fitElementId, WALL_ID)
+
+    commandById(commands, 'bim.show-all').run()
+    assert.equal(store.getState().hiddenElements.size, 0, '显示全部恢复被隐藏的构件')
+    store.dispose()
+  })()
+})
+
 test('打开命令：有宿主 prompt 时走输入路径，没有时提示去左栏', () => {
   return (async () => {
     const { store, client, notifications } = await openStore()
@@ -144,7 +225,7 @@ test('打开命令：有宿主 prompt 时走输入路径，没有时提示去左
   })()
 })
 
-test('registerBimRibbon：注册一个页签 + 六个命令，注销时全部释放', () => {
+test('registerBimRibbon：注册一个页签 + 八个命令，注销时全部释放', () => {
   return (async () => {
     const { store } = await openStore()
     const registered = { tabs: [], commands: [], disposed: 0 }
@@ -163,9 +244,9 @@ test('registerBimRibbon：注册一个页签 + 六个命令，注销时全部释
     const off = registerBimRibbon(api, store)
     assert.equal(registered.tabs.length, 1)
     assert.equal(registered.tabs[0].id, 'bim')
-    assert.equal(registered.commands.length, 6)
+    assert.equal(registered.commands.length, 8)
     off()
-    assert.equal(registered.disposed, 7)
+    assert.equal(registered.disposed, 9)
     store.dispose()
   })()
 })

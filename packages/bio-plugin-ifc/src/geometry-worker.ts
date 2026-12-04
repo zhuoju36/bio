@@ -30,8 +30,20 @@ import { parentPort, workerData } from 'node:worker_threads'
 import type { MessagePort } from 'node:worker_threads'
 
 import { IfcParseError } from '@building-in-one/bio-ifc'
-import type { IfcGeometryStatus, IfcMeshChunk, IfcSession } from '@building-in-one/bio-ifc'
-import { createWebIfcParser } from '@building-in-one/bio-ifc-webifc'
+import type {
+  IfcGeometryStatus,
+  IfcMeshChunk,
+  IfcParser,
+  IfcSession,
+} from '@building-in-one/bio-ifc'
+import {
+  defaultIfcCacheDir,
+  hashBytes,
+  hashFile,
+  openIfcCache,
+  writeIfcCache,
+} from '@building-in-one/bio-ifc-webifc/cache'
+import type { IfcCacheKey } from '@building-in-one/bio-ifc-webifc/cache'
 
 import type {
   SerializedChunk,
@@ -60,7 +72,47 @@ if (parentPort === null) {
 /** 收窄一次，后续闭包里就不用再判 null。 */
 const port: MessagePort = parentPort
 
-const parser = createWebIfcParser()
+/**
+ * 磁盘缓存目录；`undefined` = 调用方显式关闭缓存（测试/受限部署）。
+ *
+ * 目录由主线程通过 `workerData.cacheDir` 传进来：Worker 不能读插件的
+ * `IfcViewerServiceOptions`，但缓存写入发生在这里。缺省回退
+ * `${BIO_DATA_DIR:-<tmp>}/ifc-cache`，与主线程同一规则。
+ */
+const CACHE_DIR: string | undefined = readCacheDir()
+
+function readCacheDir(): string | undefined {
+  const raw =
+    typeof workerData === 'object' && workerData !== null
+      ? (workerData as { cacheDir?: unknown }).cacheDir
+      : undefined
+  if (raw === false) return undefined
+  if (typeof raw === 'string' && raw.trim() !== '') return raw
+  return defaultIfcCacheDir()
+}
+
+/**
+ * web-ifc 解析器懒加载。
+ *
+ * 为什么用动态 import：命中磁盘缓存时**完全不需要** web-ifc。静态 import 会
+ * 在 Worker 启动时就加载 web-ifc 的 JS/Node 绑定；动态 import 让"二次打开"
+ * 的模块解析也省掉，严格做到"命中缓存不启动 web-ifc"。
+ */
+let parserPromise: Promise<IfcParser> | undefined
+
+function getParser(): Promise<IfcParser> {
+  if (parserPromise === undefined) {
+    parserPromise = (async () => {
+      const { createWebIfcParser } = await import('@building-in-one/bio-ifc-webifc')
+      return createWebIfcParser()
+    })().catch((error: unknown) => {
+      // 初始化失败不能把失败 promise 永久缓存，否则一次环境问题会让 Worker 不可用。
+      parserPromise = undefined
+      throw error
+    })
+  }
+  return parserPromise
+}
 
 /** 当前会话；一次只保留一个（与宿主"单模型"语义一致）。 */
 let session: IfcSession | undefined
@@ -240,24 +292,78 @@ function toErrorPayload(error: unknown): WorkerErrorPayload {
   return { code: 'ifc-worker-failed', status: 500, message: `IFC Worker 处理失败：${message}` }
 }
 
+/**
+ * 打开文件（M3-P：先算缓存 key，命中则完全不启动 web-ifc）。
+ *
+ * 为什么哈希在 Worker 里算：148.5 MiB 文件流式 sha256 约 0.2–0.4 s，放在主线程
+ * 会让 HTTP 事件循环停顿；放在这里，`POST /api/ifc/open` 仍然是一个普通
+ * `await`，其它请求不受影响。
+ *
+ * 路径打开分两段 I/O：先流式哈希（命中时到此为止，不分配 149 MiB），未命中
+ * 才整文件读入交给 web-ifc。文件在两步之间被替换的概率极低；真发生时会用
+ * 实际读到的字节重算 key，避免把 A 的解析结果写成 B 的缓存。
+ */
 async function handleOpen(
   message: Extract<WorkerRequest, { type: 'open' }>,
 ): Promise<WorkerOpenResult> {
   const started = Date.now()
-  let bytes: Uint8Array
+  const cacheEnabled = CACHE_DIR !== undefined
+  let bytes: Uint8Array | undefined
+  let key: IfcCacheKey | undefined
+  let hashMs: number | undefined
+
   if (message.source.kind === 'path') {
-    try {
-      bytes = new Uint8Array(await readFile(message.source.path))
-    } catch (error) {
-      // 路径错误在这里才暴露（主线程只 stat 过）：保留主线程的 400 语义。
-      const reason = error instanceof Error ? error.message : String(error)
-      throw new IfcParseError(`读取 IFC 文件失败：${reason}。`, 'file-read-failed')
+    if (cacheEnabled) {
+      const hashStarted = Date.now()
+      try {
+        key = await hashFile(message.source.path)
+      } catch (error) {
+        // 路径错误在这里才暴露（主线程只 stat 过）：保留主线程的 400 语义。
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new IfcParseError(`读取 IFC 文件失败：${reason}。`, 'file-read-failed')
+      }
+      hashMs = Date.now() - hashStarted
     }
   } else {
     bytes = new Uint8Array(message.source.bytes)
+    if (cacheEnabled) {
+      const hashStarted = Date.now()
+      key = { sha256: hashBytes(bytes), size: bytes.byteLength }
+      hashMs = Date.now() - hashStarted
+    }
   }
-  const sourceBytes = bytes.byteLength
 
+  if (cacheEnabled && CACHE_DIR !== undefined && key !== undefined) {
+    const cached = await openIfcCache({ dir: CACHE_DIR, key, log: cacheLog })
+    if (cached !== undefined) {
+      return installCachedSession(message, cached.session, key, hashMs, started)
+    }
+  }
+
+  if (bytes === undefined) {
+    try {
+      // 只有 path 分支会走到这里；类型收窄后仍显式判断，避免以后改分支时静默出错。
+      if (message.source.kind !== 'path') throw new Error('打开来源缺少字节')
+      bytes = new Uint8Array(await readFile(message.source.path))
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new IfcParseError(`读取 IFC 文件失败：${reason}。`, 'file-read-failed')
+    }
+  }
+  if (cacheEnabled && key !== undefined && message.source.kind === 'path') {
+    // 路径打开时 key 来自"哈希那一遍"的文件，真正交给 web-ifc 的字节是第二遍
+    // 读到的。两次读之间文件被替换/改写的概率极低，但一旦发生，按旧 key 写缓存
+    // 会把 A 的内容存成 B 的名字。用实际字节重算一次（冷路径多 ~0.6 s），
+    // 保证"缓存 key 永远等于字节内容"。
+    key = { sha256: hashBytes(bytes), size: bytes.byteLength }
+  } else if (cacheEnabled && key !== undefined && key.size !== bytes.byteLength) {
+    // 字节来源理论上不会走到这里；保留兜底，避免 size 与 key 不一致。
+    key = { sha256: hashBytes(bytes), size: bytes.byteLength }
+    hashMs = 0
+  }
+
+  const parser = await getParser()
+  const sourceBytes = bytes.byteLength
   const next = await parser.open(bytes)
   // OpenModel 已把数据拷进 WASM 堆；释放 JS 侧的大 buffer，避免 RAM 双份驻留。
   bytes = new Uint8Array(0)
@@ -285,19 +391,80 @@ async function handleOpen(
     diagnostics: next.diagnostics(),
     sourceBytes,
     parseMs,
+    cacheHit: false,
+    ...(key === undefined ? {} : { cacheKey: key }),
+    ...(hashMs === undefined ? {} : { hashMs }),
   }
   const usage = process.memoryUsage()
   log(
     `打开 ${message.source.kind === 'path' ? message.source.path : (message.source.name ?? '内联字节')}：` +
-      `${formatBytes(sourceBytes)}，${result.summary.schema}，构件=${result.summary.elementCount}，` +
-      `解析=${parseMs}ms，堆增量=${formatBytes(usage.heapUsed)}`,
+      `${formatBytes(result.sourceBytes)}，${result.summary.schema}，构件=${result.summary.elementCount}，` +
+      `解析=${parseMs}ms${hashMs === undefined ? '' : `（含哈希 ${hashMs}ms）`}，` +
+      `缓存=未命中，堆增量=${formatBytes(usage.heapUsed)}`,
   )
   previous?.close()
   // 后台开始流式三角化（不 await，open 的返回不被它拖住）。
   setImmediate(() => {
-    void startStreaming(next, currentGeneration)
+    void startStreaming(next, currentGeneration, key)
   })
   return result
+}
+
+/** 兜底：缓存关闭时没有 key，sourceBytes 仍由实际读到的字节数提供（见 handleOpen）。 */
+
+/**
+ * 缓存命中的安装流程。
+ *
+ * 与冷路径的关键差别：`propertiesReady = true`（属性随 manifest 落盘）、
+ * `streamComplete = true`（几何已完整），且**不排任何后台任务**——命中路径
+ * 没有任何 WASM 工作。
+ */
+function installCachedSession(
+  message: Extract<WorkerRequest, { type: 'open' }>,
+  cached: IfcSession,
+  key: IfcCacheKey,
+  hashMs: number | undefined,
+  started: number,
+): WorkerOpenResult {
+  const previous = session
+  session = cached
+  generation += 1
+  propertiesReady = true
+  propertiesScheduled = false
+  streaming = false
+  streamComplete = true
+  streamStartedAt = 0
+  firstChunkAt = 0
+  firstPageAt = 0
+  // 让 stats 的堆增量从"命中时"起算，而不是从 0 起算。
+  streamRssBefore = process.memoryUsage().rss
+  streamHeapBefore = process.memoryUsage().heapUsed
+
+  const parseMs = Date.now() - started
+  const result: WorkerOpenResult = {
+    summary: cached.summary(),
+    tree: cached.tree(),
+    elements: cached.elements(),
+    diagnostics: cached.diagnostics(),
+    sourceBytes: key.size,
+    parseMs,
+    cacheHit: true,
+    cacheKey: key,
+    ...(hashMs === undefined ? {} : { hashMs }),
+  }
+  log(
+    `打开（缓存命中）${message.source.kind === 'path' ? message.source.path : (message.source.name ?? '内联字节')}：` +
+      `${formatBytes(key.size)}，${result.summary.schema}，构件=${result.summary.elementCount}，` +
+      `准备=${parseMs}ms${hashMs === undefined ? '' : `（含哈希 ${hashMs}ms）`}，` +
+      `RSS=${formatBytes(process.memoryUsage().rss)}`,
+  )
+  previous?.close()
+  return result
+}
+
+/** Worker 侧缓存日志（与主线程日志不同前缀，便于从时间线区分线程）。 */
+function cacheLog(message: string): void {
+  log(message)
 }
 
 /**
@@ -306,7 +473,11 @@ async function handleOpen(
  * 消费动作只是"数数 + 定期让出"，chunk 由解析器直接推进会话缓存
  * （`geometry()` 读的就是它），因此不存在第二份缓存。
  */
-async function startStreaming(active: IfcSession, forGeneration: number): Promise<void> {
+async function startStreaming(
+  active: IfcSession,
+  forGeneration: number,
+  cacheKey: IfcCacheKey | undefined,
+): Promise<void> {
   if (streaming || streamComplete) return
   streaming = true
   streamStartedAt = Date.now()
@@ -351,7 +522,44 @@ async function startStreaming(active: IfcSession, forGeneration: number): Promis
     )
     if (!propertiesScheduled) scheduleProperties(active, forGeneration)
     notifyProgress(forGeneration)
+    if (cacheKey !== undefined) scheduleCacheWrite(active, forGeneration, cacheKey)
   }
+}
+
+/**
+ * 三角化完成后异步写磁盘缓存。
+ *
+ * 为什么用 `setImmediate` 而不是直接 await：写 81 MiB + 序列化属性需要数秒，
+ * 放进后台任务，`open`/几何页请求不会被它拖慢；写失败只告警。
+ */
+function scheduleCacheWrite(
+  active: IfcSession,
+  forGeneration: number,
+  key: IfcCacheKey,
+): void {
+  if (CACHE_DIR === undefined) return
+  setImmediate(() => {
+    if (generation !== forGeneration || session !== active) return
+    const started = Date.now()
+    void writeIfcCache({
+      dir: CACHE_DIR,
+      key,
+      session: active,
+      log: cacheLog,
+    }).then((result) => {
+      if (generation !== forGeneration || session !== active) return
+      if (result.written) {
+        log(
+          `磁盘缓存已写入：${formatBytes(result.jsonBytes ?? 0)}（manifest）+ ` +
+            `${formatBytes(result.binBytes ?? 0)}（几何），chunk=${result.chunkCount ?? 0}，` +
+            `总耗时=${Date.now() - started}ms（属性/元数据=${result.buildMs ?? 0}ms，` +
+            `.bin=${result.binMs ?? 0}ms，JSON=${result.jsonMs ?? 0}ms）`,
+        )
+      } else {
+        log(`磁盘缓存未写入（${result.reason ?? '未知原因'}）`)
+      }
+    })
+  })
 }
 
 /**

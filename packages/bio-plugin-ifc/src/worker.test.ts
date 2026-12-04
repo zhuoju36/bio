@@ -27,7 +27,8 @@ const FIXTURE_PATH = fileURLToPath(
 
 /** 静默日志 + 静默 Worker：测试关心契约，不关心时间线噪声。 */
 function createService(): IfcViewerService {
-  return new IfcViewerService({ log: () => {}, workerLog: false })
+  // M3-P：单测不读全局 /tmp 缓存，避免测试之间互相命中（缓存行为在 cache.test.ts 专门覆盖）。
+  return new IfcViewerService({ log: () => {}, workerLog: false, cacheDir: false })
 }
 
 /**
