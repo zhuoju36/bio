@@ -46,15 +46,15 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 
 | 维度 | 传统工程软件 | BiO（Building in One） |
 |---|---|---|
-| **授权与生态** | 封闭商用、高昂年费、难二次开发 | **MIT OR Apache-2.0** 双许可开源，npm 一键分发 |
+| **授权与生态** | 封闭商用、高昂年费、难二次开发 | 开源免费，按需定制你自己的插件和套件 |
 | **多专业协同** | 臃肿大一统或割裂的文件导来导去 | **组合式插件架构**（Cordis + `bio-sdk`），按 Profile 热插拔装配 |
-| **AI 融合方式** | 外挂聊天框、易产生幻觉、无法撤销 | **266 条注册工具**原生接入，与界面共享同一份 `Ctrl+Z` 撤销栈，支持一键「撤销本轮」 |
+| **AI 融合方式** | 外挂聊天框、易产生幻觉、无法撤销 | AI工具原生接入，与界面共享所有操作，自由选择模型|
 | **数值可靠性** | 黑盒求解或脆弱脚本 | **Rust/WASM 确定性内核**（`fem-rs` / `draft-rs` / OCCT），所有结果附带 `inputHash` 溯源 |
 | **安装与更新** | 数 GB 安装包、平台绑定 | **`npx` 10 秒启动**、跨平台 Web 工作台、内置自更新与快照回滚 |
 
 ---
 
-## 四大官方工作台套件
+## 基本工作台套件
 
 <table>
   <tr>
@@ -156,7 +156,7 @@ bio/
     │   ├── bio-core               ← @building-in-one/bio-core：共享契约与工具接口，零运行时依赖
     │   ├── bio-host               ← Cordis 宿主适配、清单加载与生命周期控制
     │   ├── bio-sdk                ← @building-in-one/bio-sdk：第三方插件唯一依赖入口
-    │   ├── bio-bundle / bio-bundle-arch-scheme ← Bundle 清单校验、装配与官方建筑方案清单
+    │   ├── bio-bundle / bio-bundle-arch-scheme ← Bundle 清单校验、装配与基本建筑方案清单
     │   ├── bio-cli                ← @building-in-one/bio 一键启动 CLI、守护器与插件命令
     │   ├── bio-updater            ← 受控检查更新、快照回滚与外部插件管理引擎
     │   ├── bio-settings / bio-i18n / bio-ui ← 三层配置、双语词条与桌面级 UI 组件库

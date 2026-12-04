@@ -624,21 +624,12 @@ export interface MemberTimeSeriesLoadReference {
   readonly label: string
 }
 
-/** 一条锚在某构件端点上的**支座**。 */
-export interface MemberSupportReference {
-  readonly supportId: number
-  /** 端别（`i` / `j`）；畸形文档里保留原始值的字符串形式。 */
-  readonly end: string
-  readonly label: string
-}
-
 /** "某构件被谁引用"的只读清单（拒绝删除的提示与界面确认框共用）。 */
 export interface MemberReferenceReport {
   readonly memberId: number
-  readonly supports: readonly MemberSupportReference[]
   readonly patternLoads: readonly MemberPatternLoadReference[]
   readonly timeSeriesLoads: readonly MemberTimeSeriesLoadReference[]
-  /** 三类引用之和（拒绝消息里的"仍被 N 处引用"）。 */
+  /** 两类引用之和（拒绝消息里的"仍被 N 处引用"）。 */
   readonly total: number
 }
 
@@ -692,8 +683,8 @@ function memberEndCoords(
  *  - 时程工况 `spec.loads[].target.member`（时程锚点仍是构件端点，契约未改）。
  *
  * **支座不再算作构件引用**：v7 的支座锚在 joint 上，删构件不会让支座悬空
- * （joint 身份保留）。所以 `supports` 恒为空数组——保留字段是为了响应形状稳定，
- * 客户端不需要为"v6 里可能非空、v7 里恒空"写两套解析。
+ * （joint 身份保留）。因此引用清单里**没有支座一类**：删构件不会连带删支座，
+ * 也不需要在响应里保留一个恒空数组（ADR-0057 后已删除该字段）。
  *
  * 畸形输入不抛异常：外部 JSON / 手工改坏的文档里 `pattern.loads`、`target`
  * 可能不是数组或对象；这里按"不认识就跳过"处理，由校验器负责报文档问题。
@@ -750,7 +741,6 @@ function collectMemberReferencesFor(
     const memberTimeSeriesLoads = timeSeriesLoads.get(memberId) ?? []
     reports.set(memberId, {
       memberId,
-      supports: [],
       patternLoads: memberPatternLoads,
       timeSeriesLoads: memberTimeSeriesLoads,
       total: memberPatternLoads.length + memberTimeSeriesLoads.length,
@@ -761,7 +751,6 @@ function collectMemberReferencesFor(
     if (reports.has(memberId)) continue
     reports.set(memberId, {
       memberId,
-      supports: [],
       patternLoads: [],
       timeSeriesLoads: memberTimeSeriesLoads,
       total: memberTimeSeriesLoads.length,
@@ -799,7 +788,6 @@ export function collectMemberReferences(
   return (
     report ?? {
       memberId,
-      supports: [],
       patternLoads: [],
       timeSeriesLoads: [],
       total: 0,
@@ -808,7 +796,6 @@ export function collectMemberReferences(
 }
 
 export interface MemberCascadeRemoval {
-  readonly supports: readonly number[]
   readonly patternLoads: readonly { readonly patternId: number; readonly loadIndex: number }[]
   readonly timeSeriesLoads: readonly {
     readonly caseName: string
@@ -5179,7 +5166,6 @@ export class StructModelStore {
       loadCases: stripTimeSeriesReferences(this.#doc.loadCases, id),
     }
     const summary: MemberCascadeRemoval = {
-      supports: [],
       patternLoads: report.patternLoads.map((reference) => ({
         patternId: reference.patternId,
         loadIndex: reference.loadIndex,
@@ -5229,7 +5215,7 @@ export class StructModelStore {
       normalized.push(candidate)
     }
     if (normalized.length === 0) {
-      return { supports: [], patternLoads: [], timeSeriesLoads: [] }
+      return { patternLoads: [], timeSeriesLoads: [] }
     }
 
     const memberById = new Map(this.#doc.members.map((member) => [member.id, member] as const))
@@ -5269,10 +5255,9 @@ export class StructModelStore {
     }
 
     const summary: {
-      supports: number[]
       patternLoads: { patternId: number; loadIndex: number }[]
       timeSeriesLoads: { caseName: string; loadIndex: number; dof: number | string }[]
-    } = { supports: [], patternLoads: [], timeSeriesLoads: [] }
+    } = { patternLoads: [], timeSeriesLoads: [] }
     for (const id of normalized) {
       const report = reports.get(id)
       if (report === undefined) continue
