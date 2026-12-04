@@ -6,7 +6,7 @@
  * 缓存键从"整份文档 JSON"换成工作台修订号：
  *  - 同一版文档只派生一次，与 `/api/state` 共用；
  *  - revision 变了（编辑 / 撤销 / 换文档）重新派生；
- *  - 不传 workspaceId 的旧调用仍走原逻辑（逐字段不变）。
+ *  - 不传 workspaceId 的调用不缓存、直接现算（旧的文档 JSON 键已退役）。
  */
 
 import assert from 'node:assert/strict'
@@ -87,15 +87,15 @@ test('快照 revision 模式：revision 变化后重新派生，返回新文档�
   assert.notDeepEqual(after.memberToElements, before.memberToElements, '几何换了一份，映射不能沿用')
 })
 
-test('快照旧调用（不传 workspaceId）：仍走原逻辑，同一文档只派生一次', () => {
+test('快照无 workspaceId：不建第二套缓存，直接现算（结果一致、不调用服务派生出口）', () => {
   const document = buildWorkspace('portal-frame').document
   const fake = fakeSnapshotService(() => document, () => 9301)
   const first = buildStructSnapshot(fake.service)
   const second = buildStructSnapshot(fake.service)
   assert.equal(first.derivationError, null)
-  // 旧路径不经过服务面的 `derivation()`，由 `DerivationCache` 内部用新仓库派生；
-  // 这里能断言的是"结果一致"与"旧调用不因改动而失效"。
-  assert.equal(fake.derives(), 0, '旧路径不调用服务派生出口（行为与改动前一致）')
+  // 没有可靠 revision 就不缓存：`JSON.stringify(document)` 当键的旧模式已退役。
+  // 派生由快照自己用 `StructModelStore.from(document).derive()` 现算，不走服务出口。
+  assert.equal(fake.derives(), 0, '无 revision 的调用不占用工作台派生出口')
   assert.deepEqual(second.memberToElements, first.memberToElements)
   assert.equal(second.derivationFingerprint, first.derivationFingerprint)
 })

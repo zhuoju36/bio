@@ -128,9 +128,11 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 import {
   SURFACE_MODELING_PLANARITY_TOLERANCE,
+  StructModelStore,
   collectMemberReferences,
   describeSurfacePlanarity,
   inspectSurface,
+  parseEntityIdList,
   previewArray,
   previewClone,
   previewMirrorCopy,
@@ -157,7 +159,6 @@ import type {
   MemberV7Definition,
   MemberV7Patch,
   MemberReferenceReport,
-  StructModelStore,
   TransformCommand,
   TransformCounts,
   TransformPreview,
@@ -165,7 +166,7 @@ import type {
 } from '@building-in-one/bio-struct-model'
 
 import type { DerivedWarning } from './derived-warnings.ts'
-import { defaultDerivationCache, summarizeDerivation } from './derived-warnings.ts'
+import { summarizeDerivation } from './derived-warnings.ts'
 
 /**
  * 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。
@@ -358,11 +359,11 @@ export type GroupBatchField = (typeof GROUP_BATCH_FIELDS)[number]
  *
  * P7.4 起编组可以含连接与节点引用，而批量赋值只作用于构件：连接逐条、节点逐项
  * 记进 `skipped`（`target` 区分是哪一类），不静默跳过——否则用户会以为整组都改了。
- * 节点按 joint id 引用，`id` 用它在编组 `jointIds` 里的 1 基序号（响应给人看，
- * 不是文档实体 id），`point` 给出坐标。
+ * 节点在 v7 有持久 joint id，`id` 就是该 **joint id**（此前用编组 `jointIds` 的
+ * 1 基下标，编组顺序一变身份就漂移）；`point` 仍给坐标便于回显。
  */
 export interface GroupBatchSkipped {
-  /** 构件 / 连接 id；节点引用用 1 基序号。 */
+  /** 构件 / 连接 id；节点引用为 **joint id**（文档实体 id）。 */
   readonly id: number
   /** `frame` / `surface` / `solid` / `link` / `node`。 */
   readonly kind: string
@@ -594,15 +595,17 @@ function derivedWarningsAfter(
       // 派生失败的原因由下方历史路径给出（与旧行为同一条文案）。
     }
   }
-  const summary = defaultDerivationCache.summarize(document)
-  if (summary === undefined) {
+  // 没有工作台派生出口（测试替身 / 旧装配）时现算一次；不再用"整份文档 JSON
+  // 当缓存键"的旧 DerivationCache 模式（10 万构件命中仍要 193 ms）。
+  try {
+    return { warnings: summarizeDerivation(StructModelStore.from(document).derive()).warnings }
+  } catch {
     return {
       warningsError:
         '编辑已写入，但当前文档派生产不出 warning 清单（文档可能暂不可派生）。' +
         '请先修好文档校验里的 error，或刷新页面重试；这不等于"没有悬空端点"。',
     }
   }
-  return { warnings: summary.warnings }
 }
 
 /* ───────────────────── 构件：解析 / 端点复用 / 请求 ───────────────────── */
@@ -2031,6 +2034,11 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     ])
   }
 
+  // create 有两条几何来源（`joints` / 坐标）且要在**一次**文档读取里完成校验与
+  // 写入；它单独一个实现（{@link createMember}）。这里在读取文档前直接分派，
+  // 避免 create 走完本函数再读第二份深副本。
+  if (action === 'create') return createMember(service, payload)
+
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
@@ -2215,65 +2223,15 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     return { ok: true, action, id: rawId, issues: documentIssuesAfter(service) }
   }
 
-  // ── create：完整定义 ──────────────────────────────────────────────
-  //
-  // `joints` 分支：客户端已经建好结点（`POST /api/struct/joints`）时只提交引用，
-  // 服务端按 joint 身份建构件——**不再把 id 换成坐标再换算回来**。`points` /
-  // `corners` 仍是绘图捷径（服务端吸附/新建结点），响应会把创建出的 joints 带回。
-  const rawCreate = payload['member']
-  if (!isRecord(rawCreate)) {
-    return fail([
-      issue(
-        'member-invalid',
-        `新建构件需要 member 对象（实际 ${describeValue(rawCreate)}）：` +
-          '{"kind":"frame","joints":[1,2],"sectionId":1,"materialId":2}。',
-        'member',
-      ),
-    ])
-  }
-  // v7 硬切：几何只接受 `joints`（节点 id）。旧 `points / corners / vertices`
-  // 请求体显式拒绝——按坐标建点会让节点身份变成"按坐标合并"的新身份，
-  // 编组 / 支座 / 荷载的引用会跟着漂移。
-  const removedGeometry = REMOVED_MEMBER_GEOMETRY_FIELDS.filter(
-    (key) => rawCreate[key] !== undefined,
-  )
-  if (removedGeometry.length > 0) {
-    return fail([
-      issue(
-        'legacy-v6-edit-removed',
-        `新建构件不再接受 ${removedGeometry.join(' / ')}：v7 编辑路径只按 **joints**（节点 id）建构件；` +
-          '请先 POST /api/struct/joints 建点（返回 joint id），再用 {"joints":[...]} 新建构件。',
-        'member',
-      ),
-    ])
-  }
-  // 未知字段显式拒绝（与 update 分支同一理由）：新建也要挡住拼错的键，不能
-  // 让 `parseMemberDefinition` 静默丢掉它们。`kind` 是**创建**字段（update
-  // 的补丁字段集里没有它），所以这里额外放行。
-  const unknownCreateFields = unknownMemberUpdateFields(rawCreate).filter(
-    (key) => key !== 'joints' && key !== 'kind',
-  )
-  if (unknownCreateFields.length > 0) {
-    return fail([
-      issue(
-        'member-field-unsupported',
-        `不支持的构件字段：${unknownCreateFields.join('、')}。` +
-          `可用字段：kind、${MEMBER_UPDATE_FIELDS.join('、')}、joints（节点 id 数组）。`,
-        'member',
-      ),
-    ])
-  }
-  if (rawCreate['joints'] === undefined) {
-    return fail([
-      issue(
-        'member-joints-missing',
-        '新建构件需要 member.joints（节点 id 数组）：可以先 POST /api/struct/joints 建点；' +
-          '坐标不再是构件定义的一部分。',
-        'member.joints',
-      ),
-    ])
-  }
-  return createMemberWithJoints(service, rawCreate, document)
+  // 四个 action 在上面都已逐一 return（create 提前分派）；显式兜底让类型与
+  // 运行时都不依赖"最后一个 if 恰好覆盖"的隐式假设。
+  return fail([
+    issue(
+      'action-invalid',
+      `action=${describeValue(action)} 不受支持；可用值：create / update / remove / translate。`,
+      'action',
+    ),
+  ])
 }
 
 /* ─────────────────────────── 构件：批量编辑 ─────────────────────────── */
@@ -3907,7 +3865,13 @@ function groupSuccess(
  * 客户端只发 `jointIds`，请求体里出现 `nodeRefs` 一律 4xx（v6 编辑视图已删除）。
  * ─────────────────────────────────────────────────────────────────── */
 
-/** 解析请求体里的 `jointIds`（可省略；给了就必须是正整数节点编号数组）。 */
+/**
+ * 解析请求体里的 `jointIds`（可省略；给了就必须是正整数节点编号数组）。
+ *
+ * 节点成员是**集合**语义：去重并按 id 升序（同组成员不应因请求顺序不同而
+ * 产生不同的文档）。扫描骨架与构件 / 连接 / 变换目标共用 `parseEntityIdList`，
+ * 错误码与文案仍按编组端点的契约逐项给出。
+ */
 function parseGroupJointIds(
   raw: unknown,
   document: ProjectDocumentV7,
@@ -3916,49 +3880,36 @@ function parseGroupJointIds(
   | { readonly ok: true; readonly jointIds: readonly number[] | undefined }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   if (raw === undefined) return { ok: true, jointIds: undefined }
-  if (!Array.isArray(raw)) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'group-joint-ids-invalid',
-          `${field} 必须是节点 id 数组（实际 ${describeValue(raw)}）；` +
-            'v7 的节点成员按 joint id 引用，不再按坐标（nodeRefs）。',
-          field,
-        ),
-      ],
-    }
-  }
-  const issues: StructEditIssue[] = []
-  const ids: number[] = []
   const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
-  for (const [index, candidate] of raw.entries()) {
-    if (!isEntityId(candidate)) {
-      issues.push(
-        issue(
-          'group-joint-id-invalid',
-          `${field}[${index}]=${describeValue(candidate)} 不是正整数节点编号；` +
-            '请使用文档里已有的 joint id（GET /api/struct/joints 可查）。',
-          `${field}[${index}]`,
-        ),
-      )
-      continue
-    }
-    if (!jointById.has(candidate)) {
-      issues.push(
-        issue(
-          'joint-not-found',
-          `${field}[${index}] 引用的节点 ${candidate} 不在当前文档中，可能已被删除；` +
-            '请先建点（POST /api/struct/joints），或从 jointIds 里删掉它。',
-          `${field}[${index}]`,
-        ),
-      )
-      continue
-    }
-    ids.push(candidate)
-  }
-  if (issues.length > 0) return { ok: false, issues }
-  return { ok: true, jointIds: [...new Set(ids)].sort((left, right) => left - right) }
+  const parsed = parseEntityIdList<StructEditIssue>(raw, {
+    field,
+    exists: (id) => jointById.has(id),
+    duplicates: 'dedupe',
+    allowEmpty: true,
+    onNotArray: (value) =>
+      issue(
+        'group-joint-ids-invalid',
+        `${field} 必须是节点 id 数组（实际 ${describeValue(value)}）；` +
+          'v7 的节点成员按 joint id 引用，不再按坐标（nodeRefs）。',
+        field,
+      ),
+    onInvalid: (candidate, index) =>
+      issue(
+        'group-joint-id-invalid',
+        `${field}[${index}]=${describeValue(candidate)} 不是正整数节点编号；` +
+          '请使用文档里已有的 joint id（GET /api/struct/joints 可查）。',
+        `${field}[${index}]`,
+      ),
+    onMissing: (id, index) =>
+      issue(
+        'joint-not-found',
+        `${field}[${index}] 引用的节点 ${id} 不在当前文档中，可能已被删除；` +
+          '请先建点（POST /api/struct/joints），或从 jointIds 里删掉它。',
+        `${field}[${index}]`,
+      ),
+  })
+  if (!parsed.ok) return parsed
+  return { ok: true, jointIds: parsed.ids }
 }
 
 /** v7 编组定义 + 节点成员（joint id）；空数组 = 没有节点成员（合并成省略字段）。 */
@@ -4842,10 +4793,12 @@ export function groupBatchAssignRequest(
   }
   const jointIds = Array.isArray(group.jointIds) ? group.jointIds : []
   const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
-  for (const [index, jointId] of jointIds.entries()) {
+  for (const jointId of jointIds) {
     const joint = jointById.get(jointId)
     skipped.push({
-      id: index + 1,
+      // 身份用 joint id（v7 稳定实体 id），不用编组内下标：排序 / 增删成员
+      // 会让同一个节点在下一次响应里换号，客户端无法把它与界面对象对应。
+      id: jointId,
       kind: 'node',
       target: 'node',
       ...(joint === undefined ? {} : { point: joint.coords }),
@@ -5256,41 +5209,33 @@ function memberV7Info(member: DocumentMemberV7): MemberV7Info {
   }
 }
 
-/** 解析 `[jointId...]`；逐项列问题（不抛）。 */
+/**
+ * 解析 `[jointId...]`；逐项列问题（不抛）。
+ *
+ * 存在性不在这里查：create 还要按 id 取坐标、并按 `member.joints[index]`
+ * 逐项点名（`member-joint-missing`），所以由调用方后续处理。扫描骨架见
+ * `@building-in-one/bio-struct-model` 的 `parseEntityIdList`。
+ */
 function parseJointIds(
   raw: unknown,
   field: string,
 ): { readonly ok: true; readonly ids: readonly number[] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'joint-ids-invalid',
-          `${field} 必须是非空的节点 id 数组（正整数 joint id），实际 ${describeValue(raw)}；` +
-            'v7 构件只存 joints 引用，几何来自文档的 joints 表。',
-          field,
-        ),
-      ],
-    }
-  }
-  const issues: StructEditIssue[] = []
-  const ids: number[] = []
-  for (const [index, candidate] of raw.entries()) {
-    if (!isEntityId(candidate)) {
-      issues.push(
-        issue(
-          'joint-id-invalid',
-          `${field}[${index}]=${describeValue(candidate)} 不是正整数节点编号。`,
-          `${field}[${index}]`,
-        ),
-      )
-      continue
-    }
-    ids.push(candidate)
-  }
-  if (issues.length > 0) return { ok: false, issues }
-  return { ok: true, ids }
+  return parseEntityIdList<StructEditIssue>(raw, {
+    field,
+    onNotArray: (value) =>
+      issue(
+        'joint-ids-invalid',
+        `${field} 必须是非空的节点 id 数组（正整数 joint id），实际 ${describeValue(value)}；` +
+          'v7 构件只存 joints 引用，几何来自文档的 joints 表。',
+        field,
+      ),
+    onInvalid: (candidate, index) =>
+      issue(
+        'joint-id-invalid',
+        `${field}[${index}]=${describeValue(candidate)} 不是正整数节点编号。`,
+        `${field}[${index}]`,
+      ),
+  })
 }
 
 /**
@@ -5705,18 +5650,23 @@ function v7DefinitionFromV6(
   return rest as unknown as MemberV7Definition
 }
 
-/** create 的 joints 分支：按 joint id 建构件（不把坐标再换算回去）。 */
+/**
+ * create 的 joints 分支：按 joint id 建构件（不把坐标再换算回去）。
+ *
+ * `document` 由调用方（{@link createMember}）读一次后传进来：此前这里又调了
+ * `currentDocument(service)`，同一请求要付两份深副本（10 万构件 ~36 MB）。
+ * 现在只读一次，引用存在性检查与响应里的 joint 清单都基于同一份文档。
+ */
 function createMemberWithJoints(
   service: StructEditService,
   rawMember: Record<string, unknown>,
   document: ProjectDocumentV7,
 ): StructEditResult {
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
   const parsedJoints = parseJointIds(rawMember['joints'], 'member.joints')
   if (!parsedJoints.ok) return fail(parsedJoints.issues)
-  const jointById = new Map(current.document.joints.map((joint) => [joint.id, joint] as const))
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
   const coords: Point3[] = []
+  const infos: JointV7Info[] = []
   const issues: StructEditIssue[] = []
   for (const [index, id] of parsedJoints.ids.entries()) {
     const joint = jointById.get(id)
@@ -5732,6 +5682,7 @@ function createMemberWithJoints(
       continue
     }
     coords.push([joint.coords[0], joint.coords[1], joint.coords[2]])
+    infos.push(jointInfoOf(joint, { created: false }))
   }
   if (issues.length > 0) return fail(issues)
   const kind = rawMember['kind']
@@ -5758,10 +5709,9 @@ function createMemberWithJoints(
     action: 'create',
     id: createdId,
     ...(member === undefined ? {} : { member: memberV7Info(member) }),
-    joints: parsedJoints.ids.map((id) => {
-      const joint = jointById.get(id)
-      return joint === undefined ? { id, coords: [0, 0, 0] as Point3 } : jointInfoOf(joint, { created: false })
-    }),
+    // 上面的存在性检查已保证每个 id 都有 joint，所以这里不再需要"假坐标兜底"
+    // （`{ id, coords: [0,0,0] }`）——它会把"数据不一致"伪装成一个合法响应。
+    joints: infos,
     issues: documentIssuesAfter(service),
   }
 }
@@ -5881,17 +5831,29 @@ function updateMemberWithJoints(
 
 
 /**
- * v7 内部辅助：用**坐标**新建构件（AI 工具 / 绘图对话框的坐标入口）。
+ * create 的唯一实现：**一次**读文档、一次校验，内部分派两条几何来源。
  *
- * HTTP create 只接受 `joints`（按身份）；但"给两个坐标画一根梁"是最自然的
- * 建模动作。这里在**写文档之前**先用与 HTTP create 同一套解析器复检几何 /
- * 属性，通过后再在一个事务里"建点 + 按 joint id 建构件"：失败零写入、
- * 成功一步历史。请求体里已经给 `joints` 时直接委托 {@link membersRequest}。
+ *  - `joints`：按节点身份建构件（HTTP 客户端已经建好点时）；
+ *  - 坐标（`points` / `corners` / `vertices`）：绘图对话框与 AI 工具的坐标入口，
+ *    服务端建点后写 joint 引用。
+ *
+ * 为什么要合成一个：此前 `/members` create 的调用链是
+ * `createMemberFromCoordsRequest → membersRequest → createMemberWithJoints`，
+ * 同一个请求要读 2–3 份文档深副本（10 万构件约 36 MB/份），且 `joints` 分支与
+ * 坐标分支的"文档自洽"守卫、未知字段检查各写一遍。现在这些检查只在这里做；
+ * 两条几何来源共享同一份文档与同一次 `parseMemberDefinition` 校验。
+ *
+ * 入口差异只有一处：`membersRequest` 的 create 分支是**只收 joints** 的编辑
+ * 端点（v7 已删除按坐标改几何），而 HTTP `/api/struct/members` create 与 AI
+ * 工具从坐标画构件是便利入口。用 `allowCoordinates` 显式区分，错误码 / 文案
+ * 按各自契约保留。
  */
-export function createMemberFromCoordsRequest(
+export function createMember(
   service: StructEditService,
   payload: unknown,
+  options: { readonly allowCoordinates?: boolean } = {},
 ): StructEditResult {
+  const allowCoordinates = options.allowCoordinates === true
   if (!isRecord(payload)) {
     return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
   }
@@ -5903,19 +5865,6 @@ export function createMemberFromCoordsRequest(
         `新建构件需要 member 对象（实际 ${describeValue(rawCreate)}）：` +
           '坐标写法 {"kind":"frame","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}；' +
           'joint 写法 {"kind":"frame","joints":[1,2],"sectionId":1,"materialId":2}。',
-        'member',
-      ),
-    ])
-  }
-  // 已经是 joint id 的请求体：与 POST /api/struct/members 同一入口。
-  if (rawCreate['joints'] !== undefined) return membersRequest(service, payload)
-  const removed = REMOVED_MEMBER_GEOMETRY_FIELDS.filter((key) => rawCreate[key] !== undefined)
-  if (removed.length === 0) {
-    return fail([
-      issue(
-        'member-points-invalid',
-        '新建构件需要 points / corners（坐标，米）或 joints（节点 id）；' +
-          `实际既没有几何坐标也没有 joints。`,
         'member',
       ),
     ])
@@ -5935,6 +5884,84 @@ export function createMemberFromCoordsRequest(
       ...documentErrors,
     ])
   }
+
+  const hasJoints = rawCreate['joints'] !== undefined
+  const removedGeometry = REMOVED_MEMBER_GEOMETRY_FIELDS.filter(
+    (key) => rawCreate[key] !== undefined,
+  )
+  // 同时给 joints 与旧几何字段没有无歧义语义（按哪个建？）：按 v7 硬切口径
+  // 显式拒绝，不静默挑一个。直接的坐标入口则把那三个字段当作几何来源。
+  if (hasJoints && removedGeometry.length > 0) {
+    return fail([legacyCreateGeometryIssue(removedGeometry)])
+  }
+  // 未知字段显式拒绝（与 update 分支同一理由）：新建也要挡住拼错的键，不能
+  // 让 `parseMemberDefinition` 静默丢掉它们。`kind` / `joints` / 坐标字段是
+  // 创建入口的一部分，不算未知。
+  const unknownCreateFields = unknownMemberUpdateFields(rawCreate).filter(
+    (key) =>
+      key !== 'joints' &&
+      key !== 'kind' &&
+      !(REMOVED_MEMBER_GEOMETRY_FIELDS as readonly string[]).includes(key),
+  )
+  if (unknownCreateFields.length > 0) {
+    return fail([
+      issue(
+        'member-field-unsupported',
+        `不支持的构件字段：${unknownCreateFields.join('、')}。` +
+          `可用字段：kind、${MEMBER_UPDATE_FIELDS.join('、')}、joints（节点 id 数组）。`,
+        'member',
+      ),
+    ])
+  }
+
+  if (hasJoints) return createMemberWithJoints(service, rawCreate, document)
+
+  // 没有 joints：坐标入口走坐标分支；只收 joints 的编辑端点保留原错误码，
+  // 让调用方知道该先建点而不是继续传坐标。
+  if (!allowCoordinates) {
+    if (removedGeometry.length > 0) return fail([legacyCreateGeometryIssue(removedGeometry)])
+    return fail([
+      issue(
+        'member-joints-missing',
+        '新建构件需要 member.joints（节点 id 数组）：可以先 POST /api/struct/joints 建点；' +
+          '坐标不再是构件定义的一部分。',
+        'member.joints',
+      ),
+    ])
+  }
+  if (removedGeometry.length === 0) {
+    return fail([
+      issue(
+        'member-points-invalid',
+        '新建构件需要 points / corners（坐标，米）或 joints（节点 id）；' +
+          `实际既没有几何坐标也没有 joints。`,
+        'member',
+      ),
+    ])
+  }
+  return createMemberFromCoordinates(service, rawCreate, document)
+}
+
+/** create 里"给了 joints 又给旧几何字段 / 只收 joints 的入口收到坐标"的统一 4xx。 */
+function legacyCreateGeometryIssue(removed: readonly string[]): StructEditIssue {
+  return issue(
+    'legacy-v6-edit-removed',
+    `新建构件不再接受 ${removed.join(' / ')}：v7 编辑路径只按 **joints**（节点 id）建构件；` +
+      '请先 POST /api/struct/joints 建点（返回 joint id），再用 {"joints":[...]} 新建构件。',
+    'member',
+  )
+}
+
+/**
+ * create 的坐标分支：先用与 joints 分支同一套 `parseMemberDefinition` 复检
+ * 几何 / 属性，再在一个事务里"建点 + 按 joint id 建构件"：失败零写入、
+ * 成功一步历史。`document` 由 {@link createMember} 读一次后传入。
+ */
+function createMemberFromCoordinates(
+  service: StructEditService,
+  rawCreate: Record<string, unknown>,
+  document: ProjectDocumentV7,
+): StructEditResult {
   // 与 HTTP create 同一套解析器：几何 / 截面 / 材料 / 释放 / 分段都在这里判。
   const parsed = parseMemberDefinition(rawCreate, document)
   if (!parsed.ok) return fail(parsed.issues)
@@ -5980,6 +6007,20 @@ export function createMemberFromCoordsRequest(
     joints,
     issues: documentIssuesAfter(service),
   }
+}
+
+/**
+ * 坐标便利入口（AI 工具 / 绘图对话框使用）。
+ *
+ * 与 `/api/struct/members` create 是**同一个实现**：{@link createMember}。
+ * 保留这个函数名只是为了让调用点读起来仍像"从坐标建构件"；它同时接受
+ * `joints` 请求体，行为与 HTTP create 逐字段一致。
+ */
+export function createMemberFromCoordsRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructEditResult {
+  return createMember(service, payload, { allowCoordinates: true })
 }
 
 /**
@@ -6749,48 +6790,55 @@ function parseLinkStiffness(
   return { ok: true, stiffness: values as unknown as SixDof }
 }
 
-/** 连接的两端 joint id：恰 2 个、存在、不重合。 */
+/**
+ * 连接的两端 joint id：恰 2 个、存在。
+ *
+ * 与构件 / 编组共用 `parseEntityIdList`：个数检查排在存在性之前（三个 id 的
+ * 请求应报"个数不对"，而不是两条"节点不存在"），错误码与文案保持连接端点
+ * 原契约。"不重合"不在这里拒绝——自连接是 v6 迁移会产生的合法文档，派生给
+ * `link-self-connection` warning。
+ */
 function parseLinkJoints(
   raw: unknown,
   document: ProjectDocumentV7,
   field: string,
 ): { readonly ok: true; readonly joints: readonly [number, number] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
-  const parsed = parseJointIds(raw, field)
-  if (!parsed.ok) return parsed
-  if (parsed.ids.length !== 2) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'link-joints-count-invalid',
-          `${field} 必须恰有 2 个 joint id（连接的两端），实际 ${parsed.ids.length} 个：${parsed.ids.join(', ')}。`,
-          field,
-        ),
-      ],
-    }
-  }
   const byId = new Map(document.joints.map((joint) => [joint.id, joint] as const))
-  const issues: StructEditIssue[] = []
-  for (const [index, id] of parsed.ids.entries()) {
-    if (!byId.has(id)) {
-      issues.push(
-        issue(
-          'joint-not-found',
-          `${field}[${index}]=${id} 不在当前文档中；请先 POST /api/struct/joints 建点。`,
-          `${field}[${index}]`,
-        ),
-      )
-    }
-  }
-  if (issues.length > 0) return { ok: false, issues }
+  const parsed = parseEntityIdList<StructEditIssue>(raw, {
+    field,
+    exists: (id) => byId.has(id),
+    exactLength: 2,
+    onNotArray: (value) =>
+      issue(
+        'joint-ids-invalid',
+        `${field} 必须是非空的节点 id 数组（正整数 joint id），实际 ${describeValue(value)}；` +
+          'v7 构件只存 joints 引用，几何来自文档的 joints 表。',
+        field,
+      ),
+    onInvalid: (candidate, index) =>
+      issue(
+        'joint-id-invalid',
+        `${field}[${index}]=${describeValue(candidate)} 不是正整数节点编号。`,
+        `${field}[${index}]`,
+      ),
+    onMissing: (id, index) =>
+      issue(
+        'joint-not-found',
+        `${field}[${index}]=${id} 不在当前文档中；请先 POST /api/struct/joints 建点。`,
+        `${field}[${index}]`,
+      ),
+    onLength: (ids) =>
+      issue(
+        'link-joints-count-invalid',
+        `${field} 必须恰有 2 个 joint id（连接的两端），实际 ${ids.length} 个：${ids.join(', ')}。`,
+        field,
+      ),
+  })
+  if (!parsed.ok) return parsed
   const [firstId, secondId] = parsed.ids
   if (firstId === undefined || secondId === undefined) {
     return { ok: false, issues: [issue('link-joints-count-invalid', `${field} 缺少两端。`, field)] }
   }
-  // 两端同一个 joint = 自连接：v6 文档允许、迁移会产生（同坐标端点合并成同一个
-  // joint）、派生只给 `link-self-connection` warning（刚度贡献为零）。v7 编辑面
-  // 与迁移 / 派生同口径——允许写入，由文档校验 / 派生把结论报给用户，而不是
-  // 在这里拒绝（否则同一类文档"能迁移打开、不能再建一条"）。
   return { ok: true, joints: [firstId, secondId] }
 }
 

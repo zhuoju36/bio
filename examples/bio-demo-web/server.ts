@@ -318,7 +318,7 @@ import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import {
   arrayRequest,
   cloneRequest,
-  createMemberFromCoordsRequest,
+  createMember,
   groupBatchAssignLockedError,
   groupBatchAssignRequest,
   groupLockedError,
@@ -6383,14 +6383,14 @@ async function handleRequest(
       const service = host.ctx.structAnalysis
       if (respondSolveInProgress(response, '编辑模型')) return
       const previous = readWorkbenchDocument(host.ctx)
-      // v7：`members` 的 create 走坐标便利入口（`points / corners /
-      // vertices` 由服务端建点后写 joint 引用）；其它 action 仍是成员编辑
-      // 端点。连接（Link）是 `members[].kind:'link'`，但创建 / 改刚度带
+      // v7：`members` 的 create 由 `createMember` 统一分派两条几何来源
+      // （`joints` 按身份引用；`points / corners / vertices` 由服务端建点后
+      // 写 joint 引用）；其它 action 仍是成员编辑端点。连接（Link）是 `members[].kind:'link'`，但创建 / 改刚度带
       // 2 个 joint id 与刚度，仍走专用 `linksRequest`（只收 v7 请求体）。
       const result =
         url.pathname === '/api/struct/members'
           ? action === 'create'
-            ? createMemberFromCoordsRequest(service, payload)
+            ? createMember(service, payload, { allowCoordinates: true })
             : membersRequest(service, payload)
           : url.pathname === '/api/struct/links'
             ? linksRequest(service, payload)

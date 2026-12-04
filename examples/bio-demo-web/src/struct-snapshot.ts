@@ -49,9 +49,10 @@ import type {
   SkippedCombination,
   StructAnalysisService,
 } from '@building-in-one/bio-plugin-struct-workbench'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
-import type { DerivedWarning, DerivationCache } from './derived-warnings.ts'
-import { defaultDerivationCache } from './derived-warnings.ts'
+import type { DerivedSummary, DerivedWarning, DerivationCache } from './derived-warnings.ts'
+import { defaultDerivationCache, summarizeDerivation } from './derived-warnings.ts'
 import type { DerivationCacheKey, DerivationSource } from './derivation-cache.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
@@ -62,6 +63,11 @@ import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
 import { serializeTimeHistories } from './time-history.ts'
 import type { SerializedTimeHistories } from './time-history.ts'
 import { serializeDocumentIssues } from './struct-events.ts'
+import {
+  readWorkbenchDerivationOf,
+  readWorkbenchDocumentOf,
+  readWorkbenchRevisionOf,
+} from './workbench-read.ts'
 
 /**
  * 一个工况的位移/反力/端力，已转成普通数组（`Float64Array` / `Uint32Array`
@@ -440,9 +446,9 @@ export function serializeCheckSpecs(specs: readonly CheckSpec[]): readonly Seria
 /**
  * 快照的可选读路径参数：**按 `(工作区, revision)` 复用派生结果**。
  *
- * 旧调用（不传）走 `DerivationCache` 的历史逻辑（整份文档 JSON 当键），行为与
- * 以前逐字段一致；新调用传入 `workspaceId`（+ 可选 `revision`）后，缓存键换成
- * `/api/state` 用的同一个 revision，同一版文档在快照 / 画布 / 工作台之间只派生一次。
+ * 传入 `workspaceId`（+ 可选 `revision`）时，缓存键是 `/api/state` 用的同一个
+ * revision，同一版文档在快照 / 画布 / 工作台之间只派生一次；不传则**不缓存**，
+ * 直接现算一次（脚本 / 测试替身没有可靠 revision，不能拿文档 JSON 当键）。
  */
 export interface StructSnapshotOptions {
   /** 请求/当前工作区 id；与 revision 组成缓存键。 */
@@ -453,70 +459,10 @@ export interface StructSnapshotOptions {
    * 派生实现（通常是工作台的 `derivation()`）。
    *
    * 传了它，快照的"第一次派生"就会落到工作台的 revision 缓存里，
-   * `derivedModel()` 与 `/api/state` 随后都能直接命中；不传则由缓存用
-   * `StructModelStore.from(document).derive()` 自己算一次。
+   * `derivedModel()` 与 `/api/state` 随后都能直接命中；不传则由缓存（有 revision）
+   * 或 `StructModelStore.from(document).derive()`（无 revision）自己算一次。
    */
   readonly derive?: DerivationSource
-}
-
-/**
- * 从服务读修订号；没有工作台 / 没打开文档 / 出口版本太旧都返回 `undefined`。
- *
- * 运行时防御与 `current-document.ts` 的 `readWorkbenchRevision` 同一口径：
- * 版本错配时方法可能不存在，返回值也可能是 `null` / 非整数。
- */
-function serviceRevisionOf(service: StructAnalysisService): number | undefined {
-  if (typeof service.revision !== 'function') return undefined
-  try {
-    const revision: unknown = service.revision()
-    return typeof revision === 'number' && Number.isInteger(revision) && revision > 0
-      ? revision
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * 服务面的完整派生出口（若可用）。revision 模式下缓存未命中时优先用它——
- * 这样快照的"第一次派生"就落在工作台的 revision 缓存里，`/api/state` 与
- * `derivedModel()` 随后都命中同一次计算。
- */
-function serviceDerivationOf(service: StructAnalysisService): DerivationSource | undefined {
-  if (typeof service.derivation !== 'function') return undefined
-  // 断言说明：上一行的 `typeof` 已确认它是函数；保留方法调用形式（不要在
-  // 外面提前解构），编排服务的实现依赖 `this`。
-  return () => service.derivation!()
-}
-
-/**
- * 读当前文档的 **v7 形状**（显示路径）。
- *
- * `document()` 是唯一出口，且必须返回 v7（v4 / v5 / v6 已不再支持读取，不在这里
- * 做换算）。读不到或格式不对时把原因折成 `documentError`，而不是让整份快照
- * 500——面板要能看到"这份文档读不了"的具体原因。
- */
-function readDocumentV7(service: StructAnalysisService): {
-  readonly document: ProjectDocumentV7 | null
-  readonly error: string | null
-} {
-  try {
-    const source: unknown = service.document()
-    if (source === null || typeof source !== 'object') {
-      return { document: null, error: '结构工作台返回的文档不是对象。' }
-    }
-    if ((source as { readonly formatVersion?: unknown }).formatVersion !== 7) {
-      return {
-        document: null,
-        error:
-          '结构工作台返回的文档不是 v7；v4 / v5 / v6 文件已不再支持读取（ADR-0056），' +
-          '请把文档重建 / 导出为 v7 后再打开。',
-      }
-    }
-    return { document: source as unknown as ProjectDocumentV7, error: null }
-  } catch (error) {
-    return { document: null, error: messageOf(error) }
-  }
 }
 
 /**
@@ -533,7 +479,7 @@ export function buildStructSnapshot(
   cache: DerivationCache = defaultDerivationCache,
   options: StructSnapshotOptions = {},
 ): StructSnapshot {
-  const v7 = readDocumentV7(service)
+  const v7 = readWorkbenchDocumentOf(service)
   const document: ProjectDocumentV7 | null = v7.document
   // 尚未打开文档是**正常装配状态**，不是崩溃：客户端据此显示"没有打开"。
   const documentError: string | null = v7.error
@@ -542,14 +488,15 @@ export function buildStructSnapshot(
    * 派生缓存键：文档刚读出来就紧跟着取修订号——两者之间没有 await，单线程下
    * 不可能插进一次编辑，所以"文档 ↔ revision"一定同源。
    */
-  const revision = options.revision ?? serviceRevisionOf(service)
+  const revision = options.revision ?? readWorkbenchRevisionOf(service)
   const derivationKey: DerivationCacheKey | undefined =
     options.workspaceId === undefined || revision === undefined
       ? undefined
       : { workspaceId: options.workspaceId, revision }
   // 显式传入的派生实现优先；否则在 revision 模式下复用服务面的派生出口
   // （旧调用没有 revision 时两者都为空，行为不变）。
-  const derive = options.derive ?? (derivationKey === undefined ? undefined : serviceDerivationOf(service))
+  const derive =
+    options.derive ?? (derivationKey === undefined ? undefined : readWorkbenchDerivationOf(service))
 
   let documentIssues: readonly DocumentIssue[] | undefined
   try {
@@ -575,16 +522,27 @@ export function buildStructSnapshot(
    * 构件 → 单元的映射与派生 warning：**一次派生、同一份缓存**。
    *
    * 只在"有文档且可分析"时派生；读不到一律 `undefined`（不补空对象/空数组）。
-   * 传了 `options.workspaceId` 时走进程级 revision 缓存（与 `/api/state` 共用）；
-   * 否则沿用旧逻辑（整份文档 JSON 当键），保证既有调用逐字段不变。
+   * 有 `(工作区, revision)` 时走进程级 revision 缓存（与 `/api/state` 共用）；
+   * 没有 revision 的调用（脚本 / 测试替身）**不建第二套缓存**，直接现算一次。
    */
   let memberToElements: Readonly<Record<string, readonly number[]>> | undefined
   let derivationFingerprint: string | undefined
   let warnings: readonly DerivedWarning[] | undefined
   let derivationError: string | undefined
   if (document !== null && !analysisBlocked) {
-    const summary = cache.summarize(document, derivationKey, derive)
-    if (summary === undefined) derivationError = cache.errorOf(document, derivationKey, derive)
+    let summary: DerivedSummary | undefined
+    if (derivationKey !== undefined) {
+      summary = cache.summarize(document, derivationKey, derive)
+      if (summary === undefined) derivationError = cache.errorOf(document, derivationKey, derive)
+    } else {
+      // 没有缓存键就只算这一次：旧实现用整份文档 JSON 当键（10 万构件命中
+      // 仍要 193 ms 序列化），该模式已退役；这里不假装有缓存。
+      try {
+        summary = summarizeDerivation(StructModelStore.from(document).derive())
+      } catch (error) {
+        derivationError = messageOf(error)
+      }
+    }
     if (summary !== undefined) {
       derivationFingerprint = summary.fingerprint
       memberToElements = Object.fromEntries(
