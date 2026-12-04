@@ -21,7 +21,13 @@ import test from 'node:test'
 
 import { IfcParseError, type IfcMeshChunk, type IfcSession } from '@building-in-one/bio-ifc'
 
-import { createWebIfcParser, productOrdinalMap, selectPartitionIds } from './index.ts'
+import {
+  createWebIfcParser,
+  partitionSchedule,
+  partitionWeights,
+  productOrdinalMap,
+  selectPartitionIds,
+} from './index.ts'
 
 /**
  * 合成含 `count` 堵墙的 IFC4。
@@ -100,14 +106,17 @@ function syntheticWalls(count: number, itemsPerWall: 1 | 2 = 1): Uint8Array {
   return new TextEncoder().encode(lines.join('\n'))
 }
 
-/** 把一条流完整拉完。 */
+/** 把一条流完整拉完（`weights` 省略 = 均分，与 M3-L 行为一致）。 */
 async function drainPartition(
   session: IfcSession,
   index: number,
   total: number,
+  weights?: readonly number[],
 ): Promise<IfcMeshChunk[]> {
   const chunks: IfcMeshChunk[] = []
-  for await (const chunk of session.streamGeometry({ partition: { index, total } })) {
+  for await (const chunk of session.streamGeometry({
+    partition: weights === undefined ? { index, total } : { index, total, weights },
+  })) {
     chunks.push(chunk)
   }
   return chunks
@@ -199,6 +208,57 @@ test('selectPartitionIds：不重不漏，长度是 floor/ceil，total=1 返回�
   assert.notEqual(single, ids)
 })
 
+test('加权分区（M3-L2）：并集=全量、两两不相交、大小与权重成比例（±1）', () => {
+  // 生产权重：主进程 1、辅助各 2；另测几组通用权重与"全 1 退化回均分"。
+  const cases: { readonly total: number; readonly weights: readonly number[] }[] = [
+    { total: 4, weights: partitionWeights(4) },
+    { total: 2, weights: partitionWeights(2) },
+    { total: 3, weights: [3, 1, 2] },
+    { total: 4, weights: [1, 1, 1, 1] },
+  ]
+  assert.deepEqual(partitionWeights(4), [1, 2, 2, 2])
+  assert.deepEqual(partitionWeights(1), [1])
+  // 权重全 1 的调度表必须与旧的按下标取模逐位相同。
+  assert.deepEqual(partitionSchedule([1, 1, 1, 1]), [0, 1, 2, 3])
+
+  for (const { total, weights } of cases) {
+    const weightSum = weights.reduce((acc, weight) => acc + weight, 0)
+    for (const length of [0, 1, 2, 3, 5, 37, 100, 1000]) {
+      const ids = Array.from({ length }, (_, index) => index + 1)
+      const perPartition: number[][] = []
+      const seen = new Map<number, number>()
+      for (let index = 0; index < total; index += 1) {
+        const mine = selectPartitionIds(ids, { index, total, weights })
+        perPartition.push(mine)
+        for (const id of mine) seen.set(id, (seen.get(id) ?? 0) + 1)
+      }
+      const union = perPartition.reduce((acc, mine) => acc + mine.length, 0)
+      assert.equal(union, ids.length, `total=${total} len=${length}: 交付总数=全量`)
+      assert.equal(seen.size, ids.length, `total=${total} len=${length}: 每个产品都出现`)
+      for (const [id, times] of seen) {
+        assert.equal(times, 1, `产品 ${id} 出现了 ${times} 次`)
+      }
+      for (let index = 0; index < total; index += 1) {
+        const expected = (length * (weights[index] ?? 0)) / weightSum
+        const actual = perPartition[index]?.length ?? 0
+        assert.ok(
+          Math.abs(actual - expected) <= 1 + 1e-9,
+          `total=${total} len=${length} index=${index}: ${actual} 与权重比例 ${expected} 偏差应 ≤1`,
+        )
+      }
+    }
+  }
+
+  // 权重省略（undefined）必须与"全 1 权重"逐位相同：M3-L 的既有调用方不受影响。
+  const ids = Array.from({ length: 37 }, (_, index) => index + 1)
+  for (let index = 0; index < 4; index += 1) {
+    assert.deepEqual(
+      selectPartitionIds(ids, { index, total: 4 }),
+      selectPartitionIds(ids, { index, total: 4, weights: [1, 1, 1, 1] }),
+    )
+  }
+})
+
 test('selectPartitionIds：非法分区参数抛 geometry-partition-invalid', () => {
   const ids = [1, 2, 3]
   for (const partition of [
@@ -208,6 +268,11 @@ test('selectPartitionIds：非法分区参数抛 geometry-partition-invalid', ()
     { index: -1, total: 2 },
     { index: 2, total: 2 },
     { index: 0.5, total: 2 },
+    // M3-L2：权重长度/取值非法同样必须拒绝。
+    { index: 0, total: 2, weights: [1] },
+    { index: 0, total: 2, weights: [1, 0] },
+    { index: 0, total: 2, weights: [1, -2] },
+    { index: 0, total: 2, weights: [1, Number.NaN] },
   ]) {
     assert.throws(
       () => selectPartitionIds(ids, partition),
@@ -263,7 +328,7 @@ test('分区流不写会话缓存，且可按分区多次调用（主 Worker 补
   }
 })
 
-test('4 分区流与单进程流等价：总数一致、逐块字节一致、合并顺序一致', async () => {
+test('加权 4 分区流（[1,2,2,2]）与单进程流等价：总数一致、逐块字节一致、合并顺序一致', async () => {
   // 每个构件 2 个 chunk：这样"构件内 chunk 顺序"也进入比对。
   const bytes = syntheticWalls(1000, 2)
   const parser = createWebIfcParser()
@@ -273,9 +338,18 @@ test('4 分区流与单进程流等价：总数一致、逐块字节一致、合
     const expected = await drainAll(single)
     assert.equal(expected.length, 2000, '1000 堵墙 × 2 个 chunk')
 
+    // 生产权重：主进程 1/7、辅助各 2/7。合并结果必须与单进程逐块一致。
+    const weights = partitionWeights(4)
     const perPartition: IfcMeshChunk[][] = []
     for (let index = 0; index < 4; index += 1) {
-      perPartition.push(await drainPartition(partitioned, index, 4))
+      perPartition.push(await drainPartition(partitioned, index, 4, weights))
+      // 每个产品固定 2 个 chunk：按"产品数"比较权重比例（chunk 粒度会放大 2 倍偏差）。
+      const products = (perPartition[index]?.length ?? 0) / 2
+      const idealProducts = (1000 * (weights[index] ?? 0)) / 7
+      assert.ok(
+        Math.abs(products - idealProducts) <= 1,
+        `分区 ${index} 的产品数 ${products} 应与权重比例 ${idealProducts} 相差 ≤1`,
+      )
     }
     // 分区之间不重叠。
     const keys = perPartition.map(keyOf)
@@ -354,9 +428,10 @@ test('真实文件对拍（可选）：设置 BIO_IFC_PARITY_FILE 后在真实�
     const ids = partitioned.geometryProductIDs?.() ?? []
     const ordinals = productOrdinalMap(ids)
     const merged: { chunk: IfcMeshChunk; order: number; chunkIndex: number }[] = []
+    const weights = partitionWeights(4)
     for (let index = 0; index < 4; index += 1) {
       const counters = new Map<string, number>()
-      for (const chunk of await drainPartition(partitioned, index, 4)) {
+      for (const chunk of await drainPartition(partitioned, index, 4, weights)) {
         const chunkIndex = counters.get(chunk.elementId) ?? 0
         counters.set(chunk.elementId, chunkIndex + 1)
         merged.push({

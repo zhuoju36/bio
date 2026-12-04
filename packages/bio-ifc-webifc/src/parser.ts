@@ -31,6 +31,7 @@ import type {
   IfcGeometryPartition,
   IfcGeometryStatus,
   IfcMeshChunk,
+  IfcOpenOptions,
   IfcParser,
   IfcProperty,
   IfcPropertySet,
@@ -40,7 +41,21 @@ import type {
   IfcStorey,
   IfcSummary,
 } from '@building-in-one/bio-ifc'
-import { GEOM_TRIANGLES, IFCPRODUCT, IfcAPI } from 'web-ifc'
+import {
+  GEOM_TRIANGLES,
+  IFCBUILDING,
+  IFCBUILDINGSTOREY,
+  IFCCONVERSIONBASEDUNIT,
+  IFCELEMENTASSEMBLY,
+  IFCOPENINGELEMENT,
+  IFCPRODUCT,
+  IFCPROJECT,
+  IFCRELAGGREGATES,
+  IFCRELCONTAINEDINSPATIALSTRUCTURE,
+  IFCSIUNIT,
+  IFCSITE,
+  IfcAPI,
+} from 'web-ifc'
 
 import { assertValidPartition, selectPartitionIds } from './partition.ts'
 
@@ -56,7 +71,10 @@ export interface WebIfcParserOptions {
 /** 创建解析器。解析器无状态（WASM 实例进程内共享），可以复用。 */
 export function createWebIfcParser(options: WebIfcParserOptions = {}): IfcParser {
   return {
-    open: (bytes: Uint8Array) => openSession(bytes, options),
+    // `openOptions.metadata` 缺省 true（与 M0–M3-L 行为一致）；M3-L2 的辅助几何
+    // Worker 传 false，跳过树/构件/属性索引构建。
+    open: (bytes: Uint8Array, openOptions?: IfcOpenOptions) =>
+      openSession(bytes, options, openOptions),
   }
 }
 
@@ -116,7 +134,11 @@ function defaultWasmPath(): string | undefined {
 
 // ── 打开流程 ────────────────────────────────────────────────────────
 
-async function openSession(bytes: Uint8Array, options: WebIfcParserOptions): Promise<IfcSession> {
+async function openSession(
+  bytes: Uint8Array,
+  options: WebIfcParserOptions,
+  openOptions?: IfcOpenOptions,
+): Promise<IfcSession> {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
     throw new IfcParseError('IFC 输入为空：没有任何字节可供解析。', 'empty-input')
   }
@@ -166,7 +188,8 @@ async function openSession(bytes: Uint8Array, options: WebIfcParserOptions): Pro
         'schema-unsupported',
       )
     }
-    const state = buildState(api, modelID, schema)
+    const metadata = openOptions?.metadata !== false
+    const state = buildState(api, modelID, schema, metadata)
     if (!hasStepTrailer(bytes)) {
       // 截断的 STEP 文件常常仍能被 web-ifc 勉强打开；这不是"正常文件"，必须留下 error。
       pushDiagnostic(
@@ -239,6 +262,14 @@ interface SessionState {
   api: IfcAPI
   modelID: number
   schema: IfcSchema
+  /**
+   * 是否构建了元数据（M3-L2）。
+   *
+   * `false` = `open(bytes, { metadata: false })`：空间树/构件列表/GUID 索引/
+   * 属性索引都没有建，`tree()/elements()/element()/properties()` 返回空结果，
+   * `primeProperties()` 是空操作。`summary()` 与几何流（含分区）完全可用。
+   */
+  metadata: boolean
   /** 本模型的 typeID → 大写 STEP 名（如 `IFCWALL`）。 */
   typeNames: ReadonlyMap<number, string>
   /** 大写 STEP 名 → 本模型的 typeID。 */
@@ -259,13 +290,23 @@ interface SessionState {
   closed: boolean
 }
 
-function buildState(api: IfcAPI, modelID: number, schema: IfcSchema): SessionState {
-  const { names, ids } = buildTypeMaps(api, modelID)
+function buildState(
+  api: IfcAPI,
+  modelID: number,
+  schema: IfcSchema,
+  metadata: boolean,
+): SessionState {
+  // 元数据关闭时只建"几何流 + summary 真正会用到的类型名"（单位/空间容器/跳过
+  // 规则），不再调用 `GetAllTypesOfModel` 拿本模型的完整类型表。后者实测只有
+  // 24 ms / 68 个类型，但少一层依赖，也让"这个模式不需要元数据"这件事在代码里
+  // 是显式的。
+  const { names, ids } = metadata ? buildTypeMaps(api, modelID) : buildMinimalTypeMaps()
 
   const state: SessionState = {
     api,
     modelID,
     schema,
+    metadata,
     typeNames: names,
     typeIds: ids,
     summaryValue: {
@@ -274,6 +315,7 @@ function buildState(api: IfcAPI, modelID: number, schema: IfcSchema): SessionSta
       storeys: [],
       elementCount: 0,
     },
+    // metadata:false 时保持这个空占位（不建树）；metadata:true 会在下面换成真树。
     treeValue: { id: '0', kind: 'other', children: [] },
     elementList: [],
     elementByExpress: new Map(),
@@ -329,28 +371,49 @@ function buildState(api: IfcAPI, modelID: number, schema: IfcSchema): SessionSta
   if (projectName !== undefined) state.summaryValue.projectName = projectName
 
   const hierarchy = buildHierarchy(state)
-  const seen = new Set<number>()
-  const storeyOfElement = new Map<number, string>()
-  const elements: IfcElement[] = []
-  const tree = buildNode(state, projectID, hierarchy, undefined, seen, elements, storeyOfElement)
-  if (tree === undefined) {
-    throw new IfcParseError('无法从 IFCPROJECT 构建空间树。', 'parse-failed')
+  if (metadata) {
+    const seen = new Set<number>()
+    const storeyOfElement = new Map<number, string>()
+    const elements: IfcElement[] = []
+    const tree = buildNode(state, projectID, hierarchy, undefined, seen, elements, storeyOfElement)
+    if (tree === undefined) {
+      throw new IfcParseError('无法从 IFCPROJECT 构建空间树。', 'parse-failed')
+    }
+    state.treeValue = tree
+    state.elementList = elements
+    const byExpress = new Map<string, IfcElement>()
+    const byGuid = new Map<string, IfcElement>()
+    for (const element of elements) {
+      byExpress.set(element.id, element)
+      if (element.guid !== undefined) byGuid.set(element.guid, element)
+      const storeyId = storeyOfElement.get(Number(element.id))
+      if (storeyId !== undefined) element.storeyId = storeyId
+    }
+    state.elementByExpress = byExpress
+    state.elementByGuid = byGuid
+    state.summaryValue.storeys = buildStoreys(state, hierarchy.storeyIds)
+    state.summaryValue.elementCount = elements.length
+  } else {
+    // metadata:false：不建树、不建构件对象，但 summary 的字段口径必须与
+    // metadata:true 完全相同（"元数据分离不改变 summary"）。
+    //
+    // 注意这里**没有**直接用 `GetLineIDsWithType(IFCPRODUCT, true)` 计数：
+    // IFCPRODUCT 是继承展开，会把洞口（本机 148.5 MiB 模型里多出 3581 个）和
+    // site/building/storey 这些空间容器一起算进来（28387 vs 真实构件 24803），
+    // 直接用它会让两种模式的 elementCount 不一致。改为只遍历空间关系
+    // （IFCRELAGGREGATES / IFCRELCONTAINEDINSPATIALSTRUCTURE，实测 ~40 ms），
+    // 用 ID 判断空间容器、**不读任何产品行**，计数口径与 buildNode 逐行等价。
+    state.summaryValue.storeys = buildStoreys(state, hierarchy.storeyIds)
+    state.summaryValue.elementCount = countElements(state, projectID, hierarchy)
   }
-  state.treeValue = tree
-  state.elementList = elements
-  const byExpress = new Map<string, IfcElement>()
-  const byGuid = new Map<string, IfcElement>()
-  for (const element of elements) {
-    byExpress.set(element.id, element)
-    if (element.guid !== undefined) byGuid.set(element.guid, element)
-    const storeyId = storeyOfElement.get(Number(element.id))
-    if (storeyId !== undefined) element.storeyId = storeyId
-  }
-  state.elementByExpress = byExpress
-  state.elementByGuid = byGuid
 
+  return state
+}
+
+/** 楼层摘要（两条路径共用）：只读 IfcBuildingStorey 自身，与产品遍历无关。 */
+function buildStoreys(state: SessionState, storeyIds: readonly number[]): IfcStorey[] {
   const storeys: IfcStorey[] = []
-  for (const storeyID of hierarchy.storeyIds) {
+  for (const storeyID of storeyIds) {
     const line = readLine(state, storeyID)
     if (line === undefined) continue
     const storey: IfcStorey = {
@@ -361,10 +424,44 @@ function buildState(api: IfcAPI, modelID: number, schema: IfcSchema): SessionSta
     if (guid !== undefined) storey.guid = guid
     storeys.push(storey)
   }
-  state.summaryValue.storeys = storeys
-  state.summaryValue.elementCount = elements.length
+  return storeys
+}
 
-  return state
+/**
+ * metadata:false 的构件计数：与 `buildNode` 同一套空间关系遍历，但**不读产品行**。
+ *
+ * 规则（与 buildNode 一致）：从 IFCPROJECT 出发沿聚合/空间包含关系走，凡是
+ * 类型不是 project/site/building/storey 的节点都算构件；`seen` 去重防环。
+ * 空间容器按"整模型里该类实体的 ID 集合"判定，因此每个节点只需一次 Set 查询，
+ * 不会产生逐个产品的 WASM 调用。
+ */
+function countElements(
+  state: SessionState,
+  projectID: number,
+  hierarchy: Hierarchy,
+): number {
+  const spatial = new Set<number>()
+  for (const id of lineIds(state, 'IFCPROJECT')) spatial.add(id)
+  for (const typeName of ['IFCSITE', 'IFCBUILDING', 'IFCBUILDINGSTOREY']) {
+    for (const id of lineIds(state, typeName)) spatial.add(id)
+  }
+  const seen = new Set<number>()
+  const stack: number[] = [projectID]
+  let count = 0
+  while (stack.length > 0) {
+    const expressID = stack.pop()
+    if (expressID === undefined || seen.has(expressID)) continue
+    seen.add(expressID)
+    if (!spatial.has(expressID)) count += 1
+    const children = [
+      ...(hierarchy.decomposed.get(expressID) ?? []),
+      ...(hierarchy.contained.get(expressID) ?? []),
+    ]
+    for (const child of children) {
+      if (!seen.has(child)) stack.push(child)
+    }
+  }
+  return count
 }
 
 /** 本模型的实体类型表。用模型自身的类型表而不是全量常量表，跨 schema 更稳。 */
@@ -378,6 +475,43 @@ function buildTypeMaps(
     const name = String(type.typeName).toUpperCase()
     names.set(type.typeID, name)
     if (!ids.has(name)) ids.set(name, type.typeID)
+  }
+  return { names, ids }
+}
+
+/**
+ * `metadata:false` 会话的最小类型表（M3-L2）。
+ *
+ * 只登记几何流与 summary 真正会用到的类型：
+ *  - 空间容器/空间关系 → `countElements()` 的走查；
+ *  - 单位识别 → `readUnits()`；
+ *  - 几何跳过规则 → `geometryProductIDs()`。
+ *
+ * 数值直接用 web-ifc 的 schema 常量。常量与 `GetAllTypesOfModel` 返回的
+ * `typeID` 是同一套编码（`partition.test.ts` 的真实文件用例间接锁住了这一点：
+ * 任意漏掉一个跳过类型，分区合并结果就会与单进程流不一致）。
+ */
+function buildMinimalTypeMaps(): {
+  names: Map<number, string>
+  ids: Map<string, number>
+} {
+  const entries: ReadonlyArray<readonly [number, string]> = [
+    [IFCPROJECT, 'IFCPROJECT'],
+    [IFCSITE, 'IFCSITE'],
+    [IFCBUILDING, 'IFCBUILDING'],
+    [IFCBUILDINGSTOREY, 'IFCBUILDINGSTOREY'],
+    [IFCRELAGGREGATES, 'IFCRELAGGREGATES'],
+    [IFCRELCONTAINEDINSPATIALSTRUCTURE, 'IFCRELCONTAINEDINSPATIALSTRUCTURE'],
+    [IFCSIUNIT, 'IFCSIUNIT'],
+    [IFCCONVERSIONBASEDUNIT, 'IFCCONVERSIONBASEDUNIT'],
+    [IFCOPENINGELEMENT, 'IFCOPENINGELEMENT'],
+    [IFCELEMENTASSEMBLY, 'IFCELEMENTASSEMBLY'],
+  ]
+  const names = new Map<number, string>()
+  const ids = new Map<string, number>()
+  for (const [typeID, name] of entries) {
+    names.set(typeID, name)
+    ids.set(name, typeID)
   }
   return { names, ids }
 }
@@ -798,8 +932,8 @@ const GEOMETRY_SKIP_TYPES: ReadonlySet<string> = new Set([
  * 事件循环在整个调用期间被堵死。`StreamMeshes(expressIDs)` 可以按批调用，
  * 批与批之间就能让出线程。
  *
- * 这张表同时是 M3-L 分区与合并的基准：分区按它的下标取模切分，合并按它的下标
- * 排序，所以它必须稳定且被缓存（同一个会话里多次调用返回同一份）。
+ * 这张表同时是 M3-L 分区与合并的基准：分区按它的下标（均分或加权轮询）切分，
+ * 合并按它的下标排序，所以它必须稳定且被缓存（同一个会话里多次调用返回同一份）。
  */
 function geometryProductIDs(state: SessionState): number[] {
   const cached = state.geometry.productIds
@@ -1111,16 +1245,22 @@ class WebIfcSession implements IfcSession {
     return this.state.summaryValue
   }
 
+  /**
+   * 空间树。`metadata:false` 会话返回空占位节点（`id:'0'`, `kind:'other'`,
+   * `children:[]`）——这类会话不提供元数据，调用方应先看 `summary()` 与几何。
+   */
   tree(): IfcSpatialNode {
     this.assertOpen()
     return this.state.treeValue
   }
 
+  /** 构件分页。`metadata:false` 会话恒为 `[]`（不建构件列表）。 */
   elements(offset?: number, limit?: number): readonly IfcElement[] {
     this.assertOpen()
     return paginate(this.state.elementList, offset, limit)
   }
 
+  /** 按 expressID/GUID 查构件。`metadata:false` 会话恒为 `undefined`。 */
   element(id: string): IfcElement | undefined {
     this.assertOpen()
     const key = id.trim()
@@ -1128,6 +1268,7 @@ class WebIfcSession implements IfcSession {
     return this.state.elementByExpress.get(key) ?? this.state.elementByGuid.get(key)
   }
 
+  /** 构件属性集。`metadata:false` 会话恒为 `[]`（不建 GUID/属性索引）。 */
   properties(id: string): readonly IfcPropertySet[] {
     this.assertOpen()
     const element = this.element(id)
@@ -1149,8 +1290,9 @@ class WebIfcSession implements IfcSession {
    * HTTP/Worker 侧消费得慢时，WASM 也不会无限往前跑（背压），内存上界约为
    * "已产出 chunk + 当前批次"。
    *
-   * `options.partition`（M3-L）只把产品列表取模筛一遍，之后的批次循环、
-   * 跳过规则、诊断与单分区**逐行相同**——这是"分区结果与单进程等价"的保证。
+   * `options.partition`（M3-L；M3-L2 起支持 `weights`）只把产品列表筛一遍，
+   * 之后的批次循环、跳过规则、诊断与单分区**逐行相同**——这是"分区结果与
+   * 单进程等价"的保证。
    *
    * 分区流与普通流的两个语义差别（都是"合并由宿主负责"的直接后果）：
    *  - **不写会话缓存**：chunk 只 yield 给调用方，`geometry()/geometryStatus()`
@@ -1288,6 +1430,9 @@ class WebIfcSession implements IfcSession {
 
   primeProperties(): void {
     this.assertOpen()
+    // metadata:false 会话不提供属性（也没有构件索引），预建索引无从谈起；显式
+    // 空操作，而不是悄悄建一份"查不到元素"的索引。
+    if (!this.state.metadata) return
     // 幂等：已经有索引就直接返回。宿主用 setImmediate 调它，把 1.4 s 的
     // IFCRELDEFINESBYPROPERTIES 遍历挪出"用户第一次点构件"的关键路径。
     ensurePropertyIndex(this.state)

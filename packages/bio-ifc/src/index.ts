@@ -34,6 +34,11 @@
  *    一个分区的活，N 个进程各开一次同一份文件就能把 17–20 s 的单线程三角化压
  *    到 ~5 s。分区只切"三角化范围"，解析结果不变；合并顺序的稳定排序键是
  *    `geometryProductIDs()` 给出的全局产品序号（见该方法注释）。
+ *
+ * 5. **元数据可以只要几何（M3-L2 起）**：`open(bytes, { metadata: false })` 跳过
+ *    空间树/构件列表/属性索引的构建，只保留 `summary()` 所需的最小信息。分区
+ *    辅助进程只三角化自己那份、从不对外提供元数据，因此一律用它换掉一次
+ *    "读 2.4 万条产品行"的开销；几何流（含分区）在任何模式下完全一致。
  */
 
 /** IFC 版本。会话只接受这三个；其他（如 IFC4X3_ADD2）会被归一化到主版本。 */
@@ -131,15 +136,25 @@ export interface IfcMeshChunk {
 }
 
 /**
- * 几何分区（M3-L）：把"需要三角化的产品列表"按下标取模切成 `total` 份，
+ * 几何分区（M3-L）：把"需要三角化的产品列表"切成 `total` 份，
  * 一个进程/Worker 只三角化其中一份。
  *
- * 为什么按**下标取模**而不是按 expressID 区间：区间切分会让"同一个楼层/同一类
- * 构件"整片落进一个分区，真实模型里几何量极不均匀（一个分区全是幕墙、另一个
- * 全是家具），墙钟会被最重的分区拖住；取模把重构件打散到各分区，实测 4 分区
- * 的三角化耗时差 <10%。
+ * 划分规则：`weights` 缺省时是按下标取模的均分（`ids[i % total === index]`）；
+ * 给 `weights` 时按权重做**平滑加权轮询**（smooth weighted round-robin）——
+ * 权重都是 1 时恰好退化成均分，`[1,2,2,2]` 则是"主分区 1/7、每个辅助分区
+ * 2/7"。两个不变量（单测锁死）：N 个分区的并集恰好是全量、两两不相交；
+ * 每个分区的长度与它的权重成比例（偏差 ≤1）。
  *
- * 约定：`index ∈ [0, total)`、`total ≥ 1`，都必须是整数。实现方对非法值抛
+ * 为什么按**下标轮询**而不是按 expressID 区间：区间切分会让"同一个楼层/同一类
+ * 构件"整片落进一个分区，真实模型里几何量极不均匀（一个分区全是幕墙、另一个
+ * 全是家具），墙钟会被最重的分区拖住；轮询把重构件打散到各分区。
+ *
+ * 为什么需要权重（M3-L2）：主进程除了三角化，还要解析元数据并合并 N 份产物，
+ * 它天然比辅助进程晚开始；让主进程拿更小的一份（1/7）才能把"主进程的关键路径"
+ * （open 6.9 s + 三角化）压下来。实测总时长从 14.0 s 降到 ~11 s。
+ *
+ * 约定：`index ∈ [0, total)`、`total ≥ 1`，都必须是整数；`weights` 一旦给出，
+ * 长度必须等于 `total`、每项必须是正的有限数。实现方对非法值抛
  * `IfcParseError('geometry-partition-invalid')`。
  *
  * 分区只影响**三角化范围**，不影响解析结果：每个进程都要完整 `OpenModel`
@@ -151,6 +166,13 @@ export interface IfcGeometryPartition {
   readonly index: number
   /** 分区总数；1 等价于不分区的旧行为。 */
   readonly total: number
+  /**
+   * 每个分区分到的权重；省略 = 全 1（均分，与 M3-L 行为完全一致）。
+   *
+   * 宿主的生产配置是 `[1, 2, 2, …]`（主进程 1、辅助进程各 2）：主进程要额外
+   * 解析元数据、合并产物并写缓存，少分一点才不成为关键路径。
+   */
+  readonly weights?: readonly number[]
 }
 
 /**
@@ -207,6 +229,12 @@ export interface IfcDiagnostic {
  *    缓存；`geometry()` 只读缓存，任何时刻都可以安全调用。
  *  - 属性：`primeProperties()` 幂等预建索引，宿主可以在 open 成功后用
  *    `setImmediate` 调一次，避免用户第一次点构件时卡 1.4 s。
+ *
+ * **`metadata: false` 会话（M3-L2）**：`tree()`/`elements()`/`element()`/
+ * `properties()` 一律返回空结果（树是空节点、列表是 `[]`、查不到构件、
+ * 属性是 `[]`），`primeProperties()` 是空操作——这类会话只承诺 `summary()`
+ * 与几何流可用。分区辅助进程只做三角化，不需要元数据，用它可以省掉一次
+ * 全产品行遍历。
  */
 export interface IfcSession {
   summary(): IfcSummary
@@ -235,9 +263,10 @@ export interface IfcSession {
    *  - **顺序稳定**：同一份模型重复打开，产出的 chunk 顺序一致。
    *  - 消费者提前 `break` 时流即结束（`complete` 置位），剩余几何不再产出。
    *
-   * `options.partition`（M3-L）：只三角化 `geometryProductIDs()[i % total === index]`
-   * 这些产品。**跳过规则、批大小策略、诊断口径与不分区的流完全一致**，差别只有
-   * "产品列表被取模筛过一遍"。因此把 `total` 个分区的产物按
+   * `options.partition`（M3-L）：只三角化划分给本分区的产品。划分默认按下标
+   * 取模均分，给了 `partition.weights` 则按权重做平滑加权轮询（见
+   * `IfcGeometryPartition`）。**跳过规则、批大小策略、诊断口径与不分区的流
+   * 完全一致**，差别只有"产品列表被筛过一遍"。因此把 `total` 个分区的产物按
    * （全局产品序号 → 构件内 chunk 顺序）归并，就得到与不分区的流**逐块相同**的
    * 序列——这是分区结果可以等价替换单进程结果、并且能写进同一份磁盘缓存的基础。
    *
@@ -280,14 +309,39 @@ export interface IfcSession {
   close(): void
 }
 
+/**
+ * `IfcParser.open()` 的选项（M3-L2）。
+ *
+ * 默认值刻意选成"元数据可用"：M0–M3-L 的调用方都依赖 `tree()/elements()`，
+ * 新增开关不能改变既有行为。
+ */
+export interface IfcOpenOptions {
+  /**
+   * 是否构建元数据（空间树、构件列表、GUID 索引、属性索引）。缺省 `true`。
+   *
+   * `false` 时只保留 `summary()` 需要的最小信息（schema、单位、项目名、
+   * 楼层列表、构件数），**几何流（含 `partition`）完全可用**；
+   * `tree()` 返回空节点、`elements()` 返回 `[]`、`element()` 恒为 `undefined`、
+   * `properties()` 返回 `[]`、`primeProperties()` 是空操作。
+   *
+   * 语义取舍：这是"省一次全产品行遍历"的性能开关，不是能力降级——需要元数据
+   * 的调用方（宿主主 Worker）必须用默认值。辅助几何进程只三角化自己那份，
+   * 因此一律传 `false`。
+   */
+  readonly metadata?: boolean
+}
+
 /** 解析入口。一个实例可以反复 open（每次返回独立会话）。 */
 export interface IfcParser {
   /**
    * 解析内存中的 IFC 字节。
    * 文件结构坏到无法建立模型时抛 `IfcParseError`（带稳定 code）；
    * 单个构件几何失败不抛，记进 `diagnostics()`。
+   *
+   * `options.metadata: false` 时跳过元数据构建（见 {@link IfcOpenOptions}），
+   * 只保证 `summary()` 与几何流可用。
    */
-  open(bytes: Uint8Array): Promise<IfcSession>
+  open(bytes: Uint8Array, options?: IfcOpenOptions): Promise<IfcSession>
 }
 
 /** 解析器/会话的显式错误。`code` 是稳定的机器码（见适配器的错误码表）。 */

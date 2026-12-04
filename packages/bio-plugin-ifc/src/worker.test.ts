@@ -19,7 +19,9 @@ import { performance } from 'node:perf_hooks'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { IfcViewerService } from './service.ts'
+import type { IfcMeshChunk } from '@building-in-one/bio-ifc'
+
+import { IfcViewerService, type IfcGeometryStatusPayload } from './service.ts'
 
 const FIXTURE_PATH = fileURLToPath(
   new URL('../../bio-ifc-webifc/test/fixtures/minimal-IFC4.ifc', import.meta.url),
@@ -189,6 +191,70 @@ test('Worker 生效：BIFC1 请求在 Worker 里等三角化时，主线程读�
   }
 })
 
+test('分区 Worker（transfer 通道）：4 worker 合并结果与单 worker 逐块字节一致', async () => {
+  // M3-L2 的 transfer 通道只在"辅助 Worker 真的产出 batch"时才会走到：
+  // 600 堵墙 > BATCH_CHUNKS(64)，因此至少一次 `postMessage(..., transfer)`。
+  const dir = mkdtempSync(join(tmpdir(), 'bio-ifc-partition-'))
+  const path = join(dir, 'walls-600.ifc')
+  writeFileSync(path, syntheticWalls(600))
+  const single = new IfcViewerService({
+    log: () => {},
+    workerLog: false,
+    cacheDir: false,
+    geometryWorkers: 1,
+  })
+  const partitioned = new IfcViewerService({
+    log: () => {},
+    workerLog: false,
+    cacheDir: false,
+    geometryWorkers: 4,
+  })
+  try {
+    const singleOpen = await single.openPath(path)
+    assert.equal(singleOpen.geometryWorkers, 1)
+    const singleStatus = await waitForComplete(single)
+    assert.equal(singleStatus.partitions, undefined, '单 Worker 不应有分区报告')
+
+    const partitionedOpen = await partitioned.openPath(path)
+    assert.equal(partitionedOpen.geometryWorkers, 4)
+    // summary 来自主 Worker（metadata:true），与单 Worker 完全一致。
+    assert.deepEqual(partitionedOpen.summary, singleOpen.summary)
+    const partitionedStatus = await waitForComplete(partitioned)
+    assert.equal(partitionedStatus.partitions?.total, 4)
+    assert.equal(partitionedStatus.complete, true)
+
+    assert.equal(partitionedStatus.cached, singleStatus.cached)
+    const singleStats = (await single.geometryStatus()).stats
+    const partitionedStats = (await partitioned.geometryStatus()).stats
+    assert.equal(partitionedStats?.chunkCount, singleStats?.chunkCount)
+    assert.equal(partitionedStats?.vertexCount, singleStats?.vertexCount)
+    assert.equal(partitionedStats?.triangleCount, singleStats?.triangleCount)
+
+    const expected = await collectChunks(single)
+    const actual = await collectChunks(partitioned)
+    assert.equal(actual.length, expected.length)
+    for (let index = 0; index < expected.length; index += 1) {
+      const left = expected[index]
+      const right = actual[index]
+      assert.ok(left !== undefined && right !== undefined)
+      assert.equal(right.elementId, left.elementId, `chunk ${index}: elementId`)
+      assert.deepEqual(Array.from(right.positions), Array.from(left.positions), `chunk ${index}: positions`)
+      assert.deepEqual(Array.from(right.indices), Array.from(left.indices), `chunk ${index}: indices`)
+      assert.deepEqual(right.color, left.color, `chunk ${index}: color`)
+    }
+    // 每个分区的 chunk 数之和 = 合并总数（transfer 没有丢块/重复块）。
+    const perPartition = partitionedStatus.partitions?.partitions ?? []
+    assert.equal(
+      perPartition.reduce((sum, item) => sum + item.chunks, 0),
+      partitionedStats?.chunkCount,
+    )
+  } finally {
+    single.close()
+    partitioned.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('并发 open：串行化后"最后一次赢"，先发起的返回 open-superseded', async () => {
   const service = createService()
   try {
@@ -209,10 +275,23 @@ test('并发 open：串行化后"最后一次赢"，先发起的返回 open-supe
   }
 })
 
+/** 一页一页把几何缓存完整取回来（BIFC2；主线程视角的拷贝）。 */
+async function collectChunks(service: IfcViewerService) {
+  const chunks: IfcMeshChunk[] = []
+  let offset = 0
+  while (true) {
+    const page = await service.geometryPageV2(offset, 512, { normals: false })
+    if (page.chunks.length === 0) break
+    for (const chunk of page.chunks) chunks.push(chunk)
+    offset += page.chunks.length
+  }
+  return chunks
+}
+
 /** 轮询几何状态直到后台流完成（最多 30 s）。 */
 async function waitForComplete(
   service: IfcViewerService,
-): Promise<{ readonly complete: boolean; readonly cached: number }> {
+): Promise<IfcGeometryStatusPayload> {
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
     const status = await service.geometryStatus()
