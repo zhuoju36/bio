@@ -56,10 +56,10 @@ import {
 } from './struct-history.ts'
 import { redoRequest, undoRequest } from './struct-undo.ts'
 import {
+  jointPatchRequest,
   linksRequest,
   membersRequest,
   nodesRequest,
-  restraintsRequest,
 } from './struct-edit.ts'
 import { fakeAnalysisService } from './struct-wiring-test-helpers.ts'
 import { addMemberFromCoords, jointIdAtMemberEnd, memberBodyWithJoints } from './test-support.ts'
@@ -163,8 +163,10 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
     ['/api/struct/members/batch-remove', { ids: [] }, '批量删除构件'],
     ['/api/struct/nodes', { action: 'create', point: [0, 0, 7] }, '新建节点'],
     ['/api/struct/nodes', { action: 'remove', index: 0 }, '删除节点 #0'],
-    ['/api/struct/supports', { action: 'create', support: { preset: 'fixed' } }, '新建支座（fixed）'],
-    ['/api/struct/supports/8', {}, '修改或删除支座 #8'],
+    ['/api/struct/joints', { coords: [[0, 0, 7]] }, '新建节点'],
+    ['/api/struct/joints/8', { support: null }, '修改或删除节点 #8'],
+    ['/api/struct/joints/8/split', {}, '拆分节点 #8'],
+    ['/api/struct/joints/join', { target: 1, source: 2 }, '合并节点'],
     ['/api/struct/links', { action: 'update', id: 3 }, '修改连接 #3'],
     ['/api/struct/loads', { action: 'add', load: { kind: 'nodal' } }, '施加荷载（nodal）'],
     ['/api/struct/patterns', { action: 'create', pattern: { name: '风载' } }, '新建荷载样式「风载」'],
@@ -290,32 +292,42 @@ test('孤立节点：create / remove → undo/redo', () => {
   assert.equal(redoRequest(workbench, session).ok, true)
 })
 
-test('支座：create / update / remove → undo/redo', () => {
-  // v7：支座锚 joint id，不再是 `{member,end}`。
-  const prepareJoint = (memberId: number, end: 'i' | 'j') => (workbench: StructWorkbench): unknown => {
-    let jointId = 0
-    workbench.edit((store) => {
-      jointId = jointIdAtMemberEnd(store, memberId, end)
-    })
-    return { action: 'create', support: { joint: jointId, preset: 'pinned' } }
+test('结点属性：支座设 / 移、局部系设 / 清 → undo/redo', () => {
+  // ADR-0057：支座与局部系是结点属性，走 PATCH /api/struct/joints/:id。
+  // 端点路径里的 id 只用于历史标签，真正的目标从当前文档按构件端点解析。
+  const jointOf = (service: StructWorkbench, memberId: number): number => {
+    const member = service.document().members.find((candidate) => candidate.id === memberId)
+    assert.notEqual(member, undefined, `构件 ${memberId} 应存在`)
+    if (member === undefined) throw new Error(`缺少构件 ${memberId}`)
+    const jointId = member.joints[0]
+    assert.notEqual(jointId, undefined)
+    if (jointId === undefined) throw new Error(`构件 ${memberId} 没有端点`)
+    return jointId
   }
-  expectUndoRedo(
-    '支座 create',
-    '/api/struct/restraints',
-    { action: 'create', support: { joint: 0, preset: 'pinned' } },
-    (service, payload) => restraintsRequest(service, payload),
-    { prepare: prepareJoint(2, 'i') },
-  )
+  const patchJoint = (payload: unknown) => (service: StructWorkbench) =>
+    jointPatchRequest(service, jointOf(service, 1), (payload ?? {}) as Record<string, unknown>)
 
-  const updatePayload = { action: 'update', id: 8, patch: { preset: 'pinned' } }
-  expectUndoRedo('支座 update', '/api/struct/restraints', updatePayload, (service) =>
-    restraintsRequest(service, updatePayload),
-  )
+  const setPayload = { support: { preset: 'pinned' } }
+  expectUndoRedo('结点支座 set', '/api/struct/joints/2', setPayload, patchJoint(setPayload), {
+    expectLabel: '修改或删除节点 #2',
+  })
 
-  const removePayload = { action: 'remove', id: 9 }
-  expectUndoRedo('支座 remove', '/api/struct/restraints', removePayload, (service) =>
-    restraintsRequest(service, removePayload),
-  )
+  // remove 的前置（先有支座）不记账：它在"操作前快照"之前完成。
+  const { workbench, session } = setup()
+  const jointId = jointOf(workbench, 1)
+  workbench.edit((store) => store.setJointSupport(jointId, { preset: 'fixed' }))
+  const before = workbench.document()
+  const removePayload = { support: null }
+  const removed = jointPatchRequest(workbench, jointId, removePayload)
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  recordEditRequest(session, `/api/struct/joints/${jointId}`, removePayload, before, removed.ok)
+  assert.equal(undoRequest(workbench, session).ok, true)
+  assert.deepEqual(workbench.document(), before)
+  assert.equal(redoRequest(workbench, session).ok, true)
+
+  const axes = { x: [1, 0, 0], y: [0, 0, 1], z: [0, -1, 0] }
+  const csysPayload = { csys: axes }
+  expectUndoRedo('结点局部系 set', '/api/struct/joints/2', csysPayload, patchJoint(csysPayload))
 })
 
 test('连接（Link）：create / remove → undo/redo', () => {

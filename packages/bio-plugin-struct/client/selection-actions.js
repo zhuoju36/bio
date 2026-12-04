@@ -20,27 +20,23 @@
  * 可读的提示项（而不是空菜单，空菜单看起来像界面坏了）。
  */
 
-import {
-  jointIsReferenced,
-  memberJointIdSet,
-  memberPointList,
-  supportJointOf,
-} from './joints.js'
+import { jointIsReferenced, memberPointList } from './joints.js'
 
 /**
- * 工作台 → 视口：请求删除一个支座 / 一个孤立节点。
+ * 工作台 → 视口：请求删除一个**孤立节点**。
  *
  * 与 `bio:struct-link-delete` 同一约定：HTTP 写入口在视口插件，工作台树行只
  * 派发意图并读 `detail.handled`（没装视口时如实提示"删不了"，不假装成功）。
+ *
+ * 支座没有删除事件（ADR-0057）：支座是结点属性，删结点即删支座；清支座走
+ * 结点属性对话框，不经过视口选择。
  */
-export const SUPPORT_DELETE_EVENT = 'bio:struct-support-delete'
 export const ISOLATED_NODE_DELETE_EVENT = 'bio:struct-isolated-node-delete'
 
 /** 菜单/删除动作的稳定 id（不翻译；文案由词条表决定）。 */
 export const SELECTION_ACTIONS = Object.freeze({
   deleteMembers: 'delete-members',
   deleteShells: 'delete-shells',
-  releaseSupports: 'release-supports',
   deleteLink: 'delete-link',
   deleteIsolated: 'delete-isolated',
   none: 'none',
@@ -57,7 +53,6 @@ export const SELECTION_ACTIONS = Object.freeze({
  *   selectedMembers?: readonly unknown[],
  *   selectedNodes?: readonly unknown[],
  *   selectedLink?: unknown,
- *   selectedSupport?: unknown,
  * }} store
  */
 export function readSelection(store) {
@@ -71,7 +66,6 @@ export function readSelection(store) {
     memberIds: positiveIds(store?.selectedMembers),
     nodeIds: positiveIds(store?.selectedNodes),
     linkId: positiveId(store?.selectedLink),
-    supportId: positiveId(store?.selectedSupport),
   }
 }
 
@@ -109,41 +103,16 @@ function shellKindSet(document) {
 }
 
 /**
- * 选中构件时，锚在它**任一 joint**（端点或内部连接点）上的支座可以被
- * 「释放约束…」删掉。v7 的支座直接锚 joint id，不再有 `target.member/end`。
- */
-export function supportsOnMembers(document, memberIds) {
-  const wanted = new Set(positiveIds(memberIds))
-  if (wanted.size === 0) return []
-  const jointIds = new Set()
-  for (const member of asArray(document?.members)) {
-    const id = positiveId(member?.id)
-    if (id === null || !wanted.has(id)) continue
-    for (const jointId of memberJointIdSet(member)) jointIds.add(jointId)
-  }
-  if (jointIds.size === 0) return []
-  const ids = []
-  for (const support of asArray(document?.supports)) {
-    const id = positiveId(support?.id)
-    const jointId = supportJointOf(support)
-    if (id === null || jointId === undefined || !jointIds.has(jointId)) continue
-    ids.push(id)
-  }
-  return ids
-}
-
-/**
  * 选中集合归类。
  *
  * 结点选择里可能同时含派生结点（构件端点）与孤立结点：只有**没有被任何
  * 构件引用**的 joint 才能直接删除；派生结点不是文档实体，删除入口给原因。
  *
  * @returns {{
- *   kind: 'none'|'members'|'nodes'|'support'|'link',
+ *   kind: 'none'|'members'|'nodes'|'link',
  *   memberIds: number[], frameIds: number[], shellIds: number[],
  *   nodeIds: number[], isolatedNodeIds: number[],
- *   linkId: number|null, supportId: number|null,
- *   attachedSupportIds: number[],
+ *   linkId: number|null,
  * }}
  */
 export function summarizeSelection(selection, document) {
@@ -157,12 +126,10 @@ export function summarizeSelection(selection, document) {
     if (shells.has(id)) shellIds.push(id)
     else frameIds.push(id)
   }
-  const attachedSupportIds = supportsOnMembers(document, memberIds)
   const nodeIds = selection.nodeIds
   const isolatedNodeIds = nodeIds.filter((id) => !jointIsReferenced(document, id))
   let kind = 'none'
-  if (selection.supportId !== null) kind = 'support'
-  else if (selection.linkId !== null) kind = 'link'
+  if (selection.linkId !== null) kind = 'link'
   else if (memberIds.length > 0) kind = 'members'
   else if (nodeIds.length > 0) kind = 'nodes'
   return {
@@ -173,8 +140,6 @@ export function summarizeSelection(selection, document) {
     nodeIds,
     isolatedNodeIds,
     linkId: selection.linkId,
-    supportId: selection.supportId,
-    attachedSupportIds,
   }
 }
 
@@ -185,9 +150,6 @@ export function summarizeSelection(selection, document) {
  * 取词（切语言后不会留旧词）；`enabled:false` 只用于"没有可删对象"的说明项。
  */
 export function contextMenuFor(summary) {
-  if (summary.kind === 'support') {
-    return [{ action: SELECTION_ACTIONS.releaseSupports, labelKey: 'struct.viewport.menu.release', enabled: true }]
-  }
   if (summary.kind === 'link') {
     return [{ action: SELECTION_ACTIONS.deleteLink, labelKey: 'struct.viewport.menu.delete-link', enabled: true }]
   }
@@ -199,9 +161,6 @@ export function contextMenuFor(summary) {
     if (summary.shellIds.length > 0) {
       items.push({ action: SELECTION_ACTIONS.deleteShells, labelKey: 'struct.viewport.menu.delete-surface', enabled: true })
     }
-    // 选中构件时始终给「释放约束…」：用户按的是画布，但想删的可能是这根
-    // 构件端点的支座；没有支座时点击给明确提示（不隐藏入口）。
-    items.push({ action: SELECTION_ACTIONS.releaseSupports, labelKey: 'struct.viewport.menu.release', enabled: true })
     return items
   }
   if (summary.kind === 'nodes') {
@@ -223,9 +182,6 @@ export function contextMenuFor(summary) {
  * 不替用户顺手释放，避免一次按键造成多处不可预期的修改。
  */
 export function deleteOperationsFor(summary) {
-  if (summary.kind === 'support') {
-    return [{ action: SELECTION_ACTIONS.releaseSupports, ids: [summary.supportId] }]
-  }
   if (summary.kind === 'link') {
     return [{ action: SELECTION_ACTIONS.deleteLink, ids: [summary.linkId] }]
   }

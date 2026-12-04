@@ -1879,23 +1879,29 @@ export type SixDof = readonly [number, number, number, number, number, number]
  * 边界约定：残差**恰好等于** 1e-9 视为通过（判据写 `> 容差` 才报错）；
  * 行列式判据是 `≤ 容差`（+1e-9）视为退化 / 左手，因为合法右手基的行列式是 +1。
  */
-export const SUPPORT_AXES_TOLERANCE = 1e-9
+export const LOCAL_AXES_TOLERANCE = 1e-9
 
 /**
- * 支座约束方向的局部坐标轴（ADR-0027）。
+ * **结点局部坐标系**（ADR-0027 / ADR-0057）。
  *
  * 三行分别是**局部 x / y / z 轴在全局中的方向余弦**（旋转矩阵 R 的行 = 局部轴），
  * 因此三行必须是右手单位正交基：`x × y = z`、`|x| = |y| = |z| = 1`、两两点积为 0。
  *
- * 给出后同一个支座里的 `fixed` 掩码、`springs`、`settlement` 的分量含义**全部
- * 变成该局部系**（位序仍是 `[uX, uY, uZ, rX, rY, rZ]`，但分量沿对应的局部轴）；
+ * 它挂在**结点**上（`Joint.csys`），同时决定三组分量的含义（ADR-0057 §2）：
+ *  - `Joint.support.fixed / springs / settlement`；
+ *  - `NodalLoadV7.components`（`direction: 'gravity'` 例外，恒全局）；
+ *  - `DisplacementLoadV7.components`。
+ *
  * 缺省 = 全局坐标轴。例：局部 x 取 45° 方向、`roller` 固定第 3 个平动，
  * 表达的就是"45° 斜面滚动支座"。
  *
- * 本类型**不引入第二套表示**：派生原样透传进 IR 的 `Restraint.axes`，
+ * 旋转口径：`v_global = Rᵀ·v_local` = `c_x·x + c_y·y + c_z·z`；力与力矩同为向量，
+ * 右手单位基（det = +1）下力矩按同一变换旋转。
+ *
+ * 本类型**不引入第二套表示**：派生原样汇总成 IR 的 `AnalysisModel.nodeAxes`，
  * 适配层交给内核的结点旋转，任何一层都不重新构造 / 归一化轴基。
  */
-export interface SupportAxes {
+export interface LocalAxes {
   /** 局部 x 轴在全局中的方向余弦。 */
   readonly x: Vector3
   /** 局部 y 轴在全局中的方向余弦。 */
@@ -1917,9 +1923,9 @@ function isFiniteTriple(value: unknown): value is Vector3 {
  * 运行时形状守卫：`{ x, y, z }` 三个键都是长度 3 的有限数。
  *
  * **只查形状**，不查单位性 / 正交性 / 右手性——几何判据见
- * {@link supportAxesResiduals}，两层（校验器与 store 入口守卫）共用同一份判定。
+ * {@link localAxesResiduals}，两层（校验器与 store 入口守卫）共用同一份判定。
  */
-export function isSupportAxesShape(value: unknown): value is SupportAxes {
+export function isLocalAxesShape(value: unknown): value is LocalAxes {
   return (
     isRecordValue(value) &&
     isFiniteTriple(value['x']) &&
@@ -1949,17 +1955,17 @@ function dotTriple(a: Vector3, b: Vector3): number {
  * - `dots`：两两点积 `[x·y, y·z, z·x]`（合法 ≈ 0）；
  * - `determinant`：`x·(y×z)`（合法右手基 = +1，左手 = −1，退化 ≈ 0）。
  *
- * 调用方必须先过 {@link isSupportAxesShape}：非有限数会让残差变成 NaN，
+ * 调用方必须先过 {@link isLocalAxesShape}：非有限数会让残差变成 NaN，
  * 而 NaN 比较恒假会把坏轴基静默放行。
  */
-export interface SupportAxesResiduals {
+export interface LocalAxesResiduals {
   readonly norms: Vector3
   readonly dots: Vector3
   readonly determinant: number
 }
 
-/** 计算局部轴基的几何残差（判定容差见 {@link SUPPORT_AXES_TOLERANCE}）。 */
-export function supportAxesResiduals(axes: SupportAxes): SupportAxesResiduals {
+/** 计算局部轴基的几何残差（判定容差见 {@link LOCAL_AXES_TOLERANCE}）。 */
+export function localAxesResiduals(axes: LocalAxes): LocalAxesResiduals {
   const { x, y, z } = axes
   return {
     norms: [Math.hypot(...x), Math.hypot(...y), Math.hypot(...z)],
@@ -2014,9 +2020,12 @@ export interface Support {
    * 给出后本支座的 `fixed` 掩码 / `springs` / `settlement` 分量含义全部变成
    * 该局部系（位序不变）。三行必须是右手单位正交基，校验器对形状、单位性、
    * 正交性、右手性分别报 `support-axes-invalid` / `-not-unit` /
-   * `-not-orthogonal` / `-left-handed`，容差见 {@link SUPPORT_AXES_TOLERANCE}。
+   * `-not-orthogonal` / `-left-handed`，容差见 {@link LOCAL_AXES_TOLERANCE}。
+   *
+   * v6 形状里局部轴挂在**支座**上；v7 把它上移到结点（`Joint.csys`），
+   * `documentV7FromV6Shape` 折叠时写进目标 joint 的 `csys`。
    */
-  readonly axes?: SupportAxes
+  readonly axes?: LocalAxes
 }
 
 /**
@@ -4722,6 +4731,31 @@ export function allocateEntityId(document: Pick<ProjectDocument, 'nextId'>): IdA
  * ═══════════════════════════════════════════════════════════════════════ */
 
 /**
+ * 结点上的**支座属性**（ADR-0057 §1）；缺省 = 自由结点。
+ *
+ * 支座不再是独立实体：它只是结点的一个属性，**删除结点即删除支座**。
+ * 力学字段与 v6 `Support` / v7 曾经的 `SupportV7` 逐项相同，唯一被移走的是
+ * 局部轴——它上移成了结点的 `csys`（一个结点只有一套坐标系，支座 / 节点荷载 /
+ * 强制位移共用它）。
+ *
+ * 分量含义：结点有 `csys` → `fixed` / `springs` / `settlement` 的分量沿**局部轴**；
+ * 否则沿全局轴。
+ */
+export interface JointSupport {
+  readonly preset: SupportPreset
+  /**
+   * 固定自由度掩码（6 位，`0b111111` = 固接）。
+   *
+   * 缺省时由 `preset` 决定（`custom` **必须**给出）；给出时必须是 0–63 的整数。
+   */
+  readonly fixed?: number
+  /** 弹簧刚度，6 个分量；`preset: 'spring'` 时必须给出。 */
+  readonly springs?: SixDof
+  /** 支座沉降，6 个分量（m / rad），按 `uX, uY, uZ, θX, θY, θZ` 顺序。 */
+  readonly settlement?: SixDof
+}
+
+/**
  * v7 的**结点**：唯一几何来源。
  *
  * v6 的结点是派生产物（构件控制点按 {@link nodeKey} 合并），文档里没有身份；
@@ -4738,6 +4772,17 @@ export interface Joint {
   readonly coords: Point3
   /** 可选名称，只用于显示与溯源，不参与计算。 */
   readonly name?: string
+  /**
+   * 结点局部坐标系；缺省 = 全局坐标轴。
+   *
+   * 它同时决定本结点上三组分量的含义：支座（`support`）、节点荷载
+   * （`NodalLoadV7.components`）、强制节点位移（`DisplacementLoadV7.components`）。
+   * 三行必须是右手单位正交基；校验器对形状 / 单位 / 正交 / 右手分别报
+   * `joint-csys-invalid` / `-not-unit` / `-not-orthogonal` / `-left-handed`。
+   */
+  readonly csys?: LocalAxes
+  /** 支座；缺省 = 自由结点。删除结点即删除支座。 */
+  readonly support?: JointSupport
 }
 
 /**
@@ -4847,40 +4892,18 @@ export interface DocumentMemberV7 {
 }
 
 /**
- * v7 支座：锚在 **joint** 上。
+ * v7 结点荷载：锚 joint，**没有位置概念**（ADR-0057 §1）。
  *
- * v6 的 `SupportTarget = {kind:'member-end', member, end}` 是"没有结点实体"的
- * 妥协（语义等价于结点锚点，见该类型注释）。v7 有了 joint 就直接引用，省掉
- * "多根构件共享端点时该锚哪个 member/end"的规范化规则。
+ * 节点荷载作用在**结点**上，不是构件上的某个点：v6 的 `member + end` 只是"没有
+ * 结点实体"时的妥协锚点。任何 `member` / `end` / `at` / `t` / `position` 语义
+ * 在 v7 一律不存在——带着这些键的文档会被校验器与 store 入口守卫**显式拒绝**
+ * （不静默丢弃：丢一条荷载的结果会看起来正常却偏小）。
  *
- * `fixed` / `springs` / `settlement` / `axes` 全部保留：它们是支座的力学语义，
- * 与锚点怎么表示无关。
+ * 分量含义：
+ *  - `components`（fx…mz）：结点有 `csys` → **局部系**；否则全局。派生在投影时
+ *    把它们旋转到全局（IR / 内核的结点力恒全局）。
+ *  - `direction: 'gravity'` + `q`：**恒全局**（重力方向与坐标系无关）。
  */
-export interface SupportV7 {
-  readonly id: number
-  /** 锚定的 joint id。 */
-  readonly joint: number
-  readonly preset: SupportPreset
-  readonly fixed?: number
-  readonly springs?: SixDof
-  readonly settlement?: SixDof
-  readonly axes?: SupportAxes
-}
-
-/**
- * v7 荷载锚点的**预留**联合。
- *
- * 当前实现只使用 `{kind:'joint'}`：直线构件的结点锚点足够表达全部现有荷载。
- * `{kind:'member', t}` 是给将来的 NURBS / 折线构件预留的（构件上的参数位置，
- * `t = 0` 是 i 端、`t = 1` 是 j 端）；**本阶段不实现它的派生语义**，任何一层
- * 都不应接受它作为已接通的能力。类型先留在这里，是为了避免将来加分支时
- * 把 `LoadV7` 的每个成员再改一遍。
- */
-export type LoadAnchorV7 =
-  | { readonly kind: 'joint'; readonly joint: number }
-  | { readonly kind: 'member'; readonly member: number; readonly t: number }
-
-/** v7 结点荷载：锚 joint（v6 的 `member + end` 已迁移成 joint）。 */
 export interface NodalLoadV7 {
   readonly kind: 'nodal'
   /** 施加所在的 joint id。 */
@@ -4890,7 +4913,12 @@ export interface NodalLoadV7 {
   readonly q?: number
 }
 
-/** v7 强制节点位移：锚 joint（语义同 {@link DisplacementLoad}）。 */
+/**
+ * v7 强制节点位移：锚 joint，**没有位置概念**（语义同 {@link DisplacementLoad}）。
+ *
+ * 分量含义：结点有 `csys` → **局部系**；否则全局。派生**原样透传**（局部语义
+ * 交给内核：`setConstraint` 的分量按结点局部系解释），因此派生是唯一换算点。
+ */
 export interface DisplacementLoadV7 {
   readonly kind: 'displacement'
   readonly joint: number
@@ -4976,10 +5004,12 @@ export interface DocumentRigidLinkV7 {
  * **v7 结构项目文档**：joints 一等实体。
  *
  * 与 v6 {@link ProjectDocument} 的差异（见计划 §3）：
- *  - 新增 `joints` 与独立水位线 `nextJointId`（v6 `nextId` 继续给构件 / 支座 /
+ *  - 新增 `joints` 与独立水位线 `nextJointId`（v6 `nextId` 继续给构件 /
  *    连接 / 组 / 截面 / 材料 / 荷载样式等发号，§7.0 D1）；
  *  - `members[].points / corners / vertices` 删除，改为 `joints`；
- *  - `supports[].target` 删除，改为 `joint`；
+ *  - `supports[]` **整体删除**：支座是结点属性（`joints[].support`），局部轴是
+ *    `joints[].csys`（ADR-0057）；仍带 `supports` 字段的文档会被校验器以
+ *    `joint-support-attribute-required` 拒绝（绝不静默忽略——那会悄悄丢掉约束）；
  *  - `groups[].nodeRefs` 删除，改为 `jointIds`；
  *  - `isolatedNodes` 取消：**没有被任何构件引用的 joint 就是孤立结点**；
  *  - v6 的 `links` 并入 `members`（`kind: 'link'`）。
@@ -4996,7 +5026,7 @@ export interface ProjectDocumentV7 {
   readonly conventions: string
   readonly specializations: readonly string[]
   readonly codes: readonly string[]
-  /** 构件 / 支座 / 连接 / 组 / 截面 / 材料 / 荷载样式等的下一个可用 id（v6 口径）。 */
+  /** 构件 / 连接 / 组 / 截面 / 材料 / 荷载样式等的下一个可用 id（v6 口径）。 */
   readonly nextId: number
   /**
    * 下一个可用 **joint** id（独立水位线，§7.0 D1）。
@@ -5011,7 +5041,6 @@ export interface ProjectDocumentV7 {
   readonly surfaceSections: readonly SurfaceSectionDef[]
   readonly materials: readonly MaterialDef[]
   readonly groups: readonly GroupV7[]
-  readonly supports: readonly SupportV7[]
   /** 刚性连接（可选；缺省 = 没有）。 */
   readonly rigidLinks?: readonly DocumentRigidLinkV7[]
   readonly patterns: readonly LoadPatternV7[]

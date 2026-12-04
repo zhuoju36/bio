@@ -102,7 +102,8 @@ test('generateFrame：报告数量、check() 无 error、派生得到 48 结点 
 
   const document = workbench.document()
   assert.equal(document.members.length, 105)
-  assert.equal(document.supports.length, 12)
+  // 支座是结点属性（ADR-0057）：报告计数 == 带支座的结点数。
+  assert.equal(document.joints.filter((joint) => joint.support !== undefined).length, 12)
   assert.equal(document.patterns[0]?.loads.length, 18)
 
   // check() 是现算的文档校验；生成出来的文档必须能直接进入分析入口。

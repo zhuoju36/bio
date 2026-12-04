@@ -70,7 +70,6 @@ function baseDocument(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocume
     surfaceSections: [],
     materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11 }],
     groups: [],
-    supports: [],
     patterns: [
       {
         id: 6,
@@ -261,18 +260,20 @@ test('query：members 筛选/分页，joints 给 id + 坐标，loads 按样式�
   assert.equal((desc.items[0] as { id: number }).id, 2)
 })
 
-test('query：supports / rigid-links 给 joint id，不再有 nodes 集合', () => {
+test('query：supports 从结点属性读（无支座 id），rigid-links 给 joint id，不再有 nodes 集合', () => {
   const doc = baseDocument({
-    supports: [
-      { id: 7, joint: 1, preset: 'fixed' },
-      { id: 8, joint: 2, preset: 'pinned' },
+    joints: [
+      { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
+      { id: 2, coords: [6, 0, 0], support: { preset: 'pinned' } },
+      { id: 3, coords: [6, 3, 0] },
     ],
     rigidLinks: [{ id: 9, master: 1, slave: 3, dofs: 63 }],
   })
-  const supports = queryDocument(doc, { collection: 'supports', sortBy: 'id' })
+  // 排序键是 joint（没有支座 id）；一行 = 一个带支座的结点。
+  const supports = queryDocument(doc, { collection: 'supports', sortBy: 'joint' })
   assert.deepEqual(supports.items, [
-    { id: 7, joint: 1, preset: 'fixed' },
-    { id: 8, joint: 2, preset: 'pinned' },
+    { joint: 1, preset: 'fixed' },
+    { joint: 2, preset: 'pinned' },
   ])
   const rigidLinks = queryDocument(doc, { collection: 'rigid-links' })
   assert.deepEqual(rigidLinks.items, [{ id: 9, master: 1, slave: 3, dofs: 63 }])

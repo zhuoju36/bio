@@ -1,11 +1,11 @@
 /**
- * 支座局部坐标轴（ADR-0027）：属性面板编辑器与纯几何。
+ * 结点局部坐标系（ADR-0057）：属性面板回显与纯几何。
  *
  * 只钉**决策点**：
  *  - 由局部 X 方向生成右手单位正交基（z 尽量贴近全局 +Z，禁止左手）；
  *  - α 快捷输入与方向输入互相同步、往返一致；
- *  - 应用 / 清除都走 `/api/struct/restraints` 的 patch（只带 axes，不碰 preset 等）；
- *  - 零向量 / 非有限 / 锁定态**不发写请求**；与当前值相同也不写。
+ *  - 保存走 `PATCH /api/struct/joints/:id` 的 `{ csys }`（不再有支座实体端点）；
+ *  - 零向量 / 非有限 / 锁定态**不发写请求**。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -15,20 +15,20 @@ import { SUPPORT_PRESET_FIXED } from '@building-in-one/bio-struct-analysis'
 import { t } from '../i18n.js'
 import {
   GLOBAL_AXES,
-  SUPPORT_EDIT_ENDPOINT,
+  JOINT_EDIT_ENDPOINT,
   SUPPORT_PRESET_MASKS,
   buildProperties,
-  buildSupportAxes,
-  formatSupportAxesRows,
+  buildJointCsys,
+  formatLocalAxesRows,
   formatSupportDofs,
-  isValidSupportAxes,
+  isValidLocalAxes,
   renderProperties,
-  supportAxesAlphaDegrees,
-  supportAxesAlphaText,
-  supportAxesClose,
-  supportAxesDirectionTexts,
-  supportAxesFromAlpha,
-  supportAxesFromDirection,
+  localAxesAlphaDegrees,
+  localAxesAlphaText,
+  localAxesClose,
+  localAxesDirectionTexts,
+  localAxesFromAlpha,
+  localAxesFromDirection,
 } from '../properties.js'
 import { renderDom } from '../vdom.js'
 import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
@@ -54,7 +54,11 @@ const AXES_45 = {
   z: [0, 0, 1],
 }
 
-function supportDocument(support) {
+/**
+ * 带结点属性的文档：v6 夹具里 member 1 的 i 端是 joint #1。
+ * `supports` 是 v6 形状输入，夹具会把它折叠成 `joints[].support`（axes → csys）。
+ */
+function jointDocument(support) {
   return sampleDocument({ supports: [support] })
 }
 
@@ -74,7 +78,7 @@ test('方向 → 轴基：单位 + 两两正交 + 右手（det = +1），z 贴�
     [1, 2, 3],
     [-0.3, 0.7, 0.2],
   ]) {
-    const axes = supportAxesFromDirection(direction)
+    const axes = localAxesFromDirection(direction)
     assert.ok(axes, `方向 ${direction.join(',')} 应生成轴基`)
     if (axes === undefined) continue
     const rows = [axes.x, axes.y, axes.z]
@@ -91,9 +95,9 @@ test('方向 → 轴基：单位 + 两两正交 + 右手（det = +1），z 贴�
 })
 
 test('方向 → 轴基：水平 x 时 z 就是全局 +Z（与 frameAxes 约定一致）', () => {
-  const axes = supportAxesFromDirection([1, 0, 0])
+  const axes = localAxesFromDirection([1, 0, 0])
   assert.deepEqual(axes, { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] })
-  const rotated = supportAxesFromDirection([0, 1, 0])
+  const rotated = localAxesFromDirection([0, 1, 0])
   assert.ok(rotated)
   if (rotated === undefined) return
   close(rotated.x[0], 0)
@@ -104,13 +108,13 @@ test('方向 → 轴基：水平 x 时 z 就是全局 +Z（与 frameAxes 约定�
 })
 
 test('方向 → 轴基：竖直输入退化到 y = 全局 +X，仍是右手基', () => {
-  const up = supportAxesFromDirection([0, 0, 1])
+  const up = localAxesFromDirection([0, 0, 1])
   assert.ok(up)
   if (up === undefined) return
   assert.deepEqual(up.y, [1, 0, 0])
   assert.deepEqual(up.z, [0, 1, 0])
 
-  const down = supportAxesFromDirection([0, 0, -2])
+  const down = localAxesFromDirection([0, 0, -2])
   assert.ok(down)
   if (down === undefined) return
   assert.deepEqual(down.y, [1, 0, 0])
@@ -119,14 +123,14 @@ test('方向 → 轴基：竖直输入退化到 y = 全局 +X，仍是右手基'
 })
 
 test('方向 → 轴基：零向量 / 非有限 / 缺分量返回 undefined，不生成 NaN 基', () => {
-  assert.equal(supportAxesFromDirection([0, 0, 0]), undefined)
-  assert.equal(supportAxesFromDirection([Number.NaN, 0, 1]), undefined)
-  assert.equal(supportAxesFromDirection([0, 0]), undefined)
-  assert.equal(supportAxesFromDirection(null), undefined)
+  assert.equal(localAxesFromDirection([0, 0, 0]), undefined)
+  assert.equal(localAxesFromDirection([Number.NaN, 0, 1]), undefined)
+  assert.equal(localAxesFromDirection([0, 0]), undefined)
+  assert.equal(localAxesFromDirection(null), undefined)
 })
 
 test('α ↔ 方向：45° 生成 (cos,sin,0)，方位角往返一致', () => {
-  const axes = supportAxesFromAlpha(45)
+  const axes = localAxesFromAlpha(45)
   assert.ok(axes)
   if (axes === undefined) return
   close(axes.x[0], Math.SQRT1_2, 1e-15)
@@ -135,38 +139,38 @@ test('α ↔ 方向：45° 生成 (cos,sin,0)，方位角往返一致', () => {
   close(axes.y[0], -Math.SQRT1_2, 1e-15)
   close(axes.y[1], Math.SQRT1_2, 1e-15)
   close(axes.z[2], 1, 1e-15)
-  close(supportAxesAlphaDegrees(axes), 45, 1e-12)
-  close(supportAxesAlphaDegrees(supportAxesFromAlpha(390)), 30, 1e-12)
+  close(localAxesAlphaDegrees(axes), 45, 1e-12)
+  close(localAxesAlphaDegrees(localAxesFromAlpha(390)), 30, 1e-12)
 
   // 无定义：竖直局部 X 轴没有"绕 Z 方位角"，不能冒充 0°。
-  const vertical = supportAxesFromDirection([0, 0, 1])
-  assert.equal(supportAxesAlphaDegrees(vertical), undefined)
-  assert.equal(supportAxesAlphaText(vertical), '')
-  assert.equal(supportAxesFromAlpha(Number.NaN), undefined)
+  const vertical = localAxesFromDirection([0, 0, 1])
+  assert.equal(localAxesAlphaDegrees(vertical), undefined)
+  assert.equal(localAxesAlphaText(vertical), '')
+  assert.equal(localAxesFromAlpha(Number.NaN), undefined)
 })
 
-test('isValidSupportAxes：非单位 / 非正交 / 左手 / 缺行都是非法', () => {
-  assert.equal(isValidSupportAxes(AXES_45), true)
-  assert.equal(isValidSupportAxes(GLOBAL_AXES), true)
+test('isValidLocalAxes：非单位 / 非正交 / 左手 / 缺行都是非法', () => {
+  assert.equal(isValidLocalAxes(AXES_45), true)
+  assert.equal(isValidLocalAxes(GLOBAL_AXES), true)
   assert.equal(
-    isValidSupportAxes({ x: [2, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }),
+    isValidLocalAxes({ x: [2, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }),
     false,
   )
   assert.equal(
-    isValidSupportAxes({
+    isValidLocalAxes({
       x: [Math.SQRT1_2, Math.SQRT1_2, 0],
       y: [Math.SQRT1_2, Math.SQRT1_2, 0],
       z: [0, 0, 1],
     }),
     false,
   )
-  assert.equal(isValidSupportAxes({ x: [1, 0, 0], y: [0, 0, 1], z: [0, 1, 0] }), false)
-  assert.equal(isValidSupportAxes({ x: [1, 0, 0], y: [0, 1] }), false)
-  assert.equal(isValidSupportAxes(null), false)
+  assert.equal(isValidLocalAxes({ x: [1, 0, 0], y: [0, 0, 1], z: [0, 1, 0] }), false)
+  assert.equal(isValidLocalAxes({ x: [1, 0, 0], y: [0, 1] }), false)
+  assert.equal(isValidLocalAxes(null), false)
 })
 
 test('只读三行：4 位小数、负零归一；坏轴不生成"看起来正常"的数字', () => {
-  const rows = formatSupportAxesRows(AXES_45)
+  const rows = formatLocalAxesRows(AXES_45)
   assert.deepEqual(rows, [
     'u  [0.7071, 0.7071, 0.0000]',
     'v  [-0.7071, 0.7071, 0.0000]',
@@ -174,22 +178,22 @@ test('只读三行：4 位小数、负零归一；坏轴不生成"看起来正�
   ])
   // -1e-17 不许显示成 -0.0000。
   assert.equal(
-    formatSupportAxesRows({ x: [1, 0, -1e-17], y: [0, 1, 0], z: [0, 0, 1] })?.[0],
+    formatLocalAxesRows({ x: [1, 0, -1e-17], y: [0, 1, 0], z: [0, 0, 1] })?.[0],
     'u  [1.0000, 0.0000, 0.0000]',
   )
-  assert.equal(formatSupportAxesRows({ x: [1, 0] }), undefined)
+  assert.equal(formatLocalAxesRows({ x: [1, 0] }), undefined)
 })
 
 test('方向输入框初值 / 轴基相等判定（用于"没有改动"不写文档）', () => {
-  assert.deepEqual(supportAxesDirectionTexts(AXES_45), [
+  assert.deepEqual(localAxesDirectionTexts(AXES_45), [
     '0.707107',
     '0.707107',
     '0',
   ])
-  assert.deepEqual(supportAxesDirectionTexts(undefined), ['1', '0', '0'])
-  assert.equal(supportAxesClose(AXES_45, AXES_45), true)
-  assert.equal(supportAxesClose(AXES_45, supportAxesFromAlpha(30)), false)
-  assert.equal(supportAxesClose(GLOBAL_AXES, { x: [1, 0, 0], y: [0, 1] }), false)
+  assert.deepEqual(localAxesDirectionTexts(undefined), ['1', '0', '0'])
+  assert.equal(localAxesClose(AXES_45, AXES_45), true)
+  assert.equal(localAxesClose(AXES_45, localAxesFromAlpha(30)), false)
+  assert.equal(localAxesClose(GLOBAL_AXES, { x: [1, 0, 0], y: [0, 1] }), false)
 })
 
 test('固定自由度：掩码 → 分量清单；预设镜像与数据层逐值一致', () => {
@@ -203,55 +207,55 @@ test('固定自由度：掩码 → 分量清单；预设镜像与数据层逐值
 
 /* ─────────────────────────── 属性面板 ─────────────────────────── */
 
-test('属性：选中支座显示锚点 / 预设 / 固定自由度 / 弹簧 / 沉降', () => {
+test('属性：结点页显示支座 / 预设 / 固定自由度 / 弹簧 / 沉降', () => {
   const properties = buildProperties({
-    document: supportDocument({
+    document: jointDocument({
       ...FIXED_SUPPORT,
       preset: 'spring',
       springs: [1e7, 0, 0, 0, 0, 0],
       settlement: [0.001, 0, 0, 0, 0, 0],
     }),
-    selection: { kind: 'support', id: 8 },
+    // v6 夹具把 member 1 的 i 端落成 joint #1。
+    selection: { kind: 'node', id: 1 },
   })
   assert.equal(properties.empty, false)
-  assert.match(properties.title, /支座 #8/)
+  assert.match(properties.title, /节点 #1/)
   const valueOf = (label) => properties.rows.find((row) => row.label === label)?.value
-  assert.equal(valueOf(t('workbench.properties.support.target')), '构件 #1 i 端')
-  assert.equal(valueOf(t('workbench.properties.support.preset')), t('workbench.support.spring'))
+  assert.equal(valueOf(t('workbench.node-support')), t('workbench.support.spring'))
   // 弹簧预设不固定任何自由度。
   assert.equal(valueOf(t('workbench.properties.support.dofs')), t('workbench.properties.support.no-dofs'))
   assert.equal(valueOf(t('workbench.properties.support.springs')), '10000000 / 0 / 0 / 0 / 0 / 0')
   assert.equal(valueOf(t('workbench.properties.support.settlement')), '0.001 / 0 / 0 / 0 / 0 / 0')
 })
 
-test('属性：支座局部轴只读回显——跟随全局 / 自定义三行', () => {
+test('属性：结点局部坐标系只读回显——跟随全局 / 自定义三行', () => {
   const global = buildProperties({
-    document: supportDocument(FIXED_SUPPORT),
-    selection: { kind: 'support', id: 8 },
+    document: jointDocument(FIXED_SUPPORT),
+    selection: { kind: 'node', id: 1 },
   })
   const rowsOf = (properties) =>
     properties.rows.find((row) => row.label === t('workbench.properties.axes'))?.value
   assert.equal(rowsOf(global), t('workbench.properties.axes.none'))
 
   const custom = buildProperties({
-    document: supportDocument({ ...FIXED_SUPPORT, axes: AXES_45 }),
-    selection: { kind: 'support', id: 8 },
+    document: jointDocument({ ...FIXED_SUPPORT, axes: AXES_45 }),
+    selection: { kind: 'node', id: 1 },
   })
   assert.match(rowsOf(custom) ?? '', /0\.7071/)
   assert.match(rowsOf(custom) ?? '', /1\.0000|0\.7071/)
 
-  // 数据层（对话框复用）仍给方向 / α 的输入初值。
-  const edit = buildSupportAxes({ ...FIXED_SUPPORT, axes: AXES_45 })
-  assert.equal(edit.hasAxes, true)
-  assert.deepEqual(edit.currentRows, formatSupportAxesRows(AXES_45))
+  // 数据层（对话框复用）仍给方向 / α 的输入初值；读的是 `joint.csys`。
+  const edit = buildJointCsys({ id: 1, csys: AXES_45 })
+  assert.equal(edit.hasCsys, true)
+  assert.deepEqual(edit.currentRows, formatLocalAxesRows(AXES_45))
   assert.deepEqual(edit.directionTexts, ['0.707107', '0.707107', '0'])
   assert.equal(edit.alphaText, '45')
-  assert.equal(buildSupportAxes(FIXED_SUPPORT).hasAxes, false)
+  assert.equal(buildJointCsys({ id: 1 }).hasCsys, false)
 })
 
-test('属性：支座面板没有任何输入控件 / 保存按钮（编辑在「指定」页）', () => {
+test('属性：结点面板没有任何输入控件 / 保存按钮（编辑在「指定」页）', () => {
   for (const support of [FIXED_SUPPORT, { ...FIXED_SUPPORT, axes: AXES_45 }]) {
-    const view = { document: supportDocument(support), selection: { kind: 'support', id: 8 } }
+    const view = { document: jointDocument(support), selection: { kind: 'node', id: 1 } }
     const root = renderDom(renderProperties(view), createStubDocument())
     const controls = collectElements(root, (element) => {
       if (element.tagName === 'INPUT' || element.tagName === 'SELECT' || element.tagName === 'TEXTAREA') {
@@ -259,21 +263,21 @@ test('属性：支座面板没有任何输入控件 / 保存按钮（编辑在�
       }
       return /^save-|^apply-|^clear-/.test(element.dataset?.action ?? '')
     })
-    assert.equal(controls.length, 0, '支座面板不得有写控件')
+    assert.equal(controls.length, 0, '结点面板不得有写控件')
     assert.doesNotMatch(vnodeText(renderProperties(view)), /去「指定」修改/)
   }
 })
 
-test('属性：支座已删除时明确说"不在当前文档中"', () => {
+test('属性：结点不存在时明确说"不在当前文档中"', () => {
   const properties = buildProperties({
-    document: supportDocument(FIXED_SUPPORT),
-    selection: { kind: 'support', id: 99 },
+    document: jointDocument(FIXED_SUPPORT),
+    selection: { kind: 'node', id: 99 },
   })
-  assert.match(properties.message, /不在当前文档中/)
+  assert.match(properties.message, /不在当前文档/)
 })
 
-test('支座局部轴闸门：submitSupportAxes 锁定态零请求（「指定」对话框复用）', async () => {
-  const { submitSupportAxes } = await import('../properties.js')
+test('结点局部坐标系：submitJointCsys 锁定态零请求', async () => {
+  const { submitJointCsys } = await import('../properties.js')
   const requests = []
   const view = {
     locked: true,
@@ -284,8 +288,28 @@ test('支座局部轴闸门：submitSupportAxes 锁定态零请求（「指定�
       },
     },
   }
-  const result = await submitSupportAxes(view, 8, { axes: AXES_45 })
+  const result = await submitJointCsys(view, 8, AXES_45)
   assert.equal(result.ok, false)
   assert.equal(result.error.code, 'model-locked')
   assert.equal(requests.length, 0)
+})
+
+test('结点局部坐标系：保存 = PATCH /api/struct/joints/:id { csys }（含清除为 null）', async () => {
+  const { submitJointCsys } = await import('../properties.js')
+  const requests = []
+  const view = {
+    locked: false,
+    api: {
+      fetch: async (url, options) => {
+        requests.push({ url, method: options.method, body: JSON.parse(options.body) })
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      },
+    },
+  }
+  assert.equal((await submitJointCsys(view, 8, AXES_45)).ok, true)
+  assert.equal((await submitJointCsys(view, 8, null)).ok, true)
+  assert.deepEqual(requests, [
+    { url: `${JOINT_EDIT_ENDPOINT}/8`, method: 'PATCH', body: { csys: AXES_45 } },
+    { url: `${JOINT_EDIT_ENDPOINT}/8`, method: 'PATCH', body: { csys: null } },
+  ])
 })

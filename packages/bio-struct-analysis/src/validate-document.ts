@@ -54,7 +54,7 @@ import {
   NOT_IMPLEMENTED_PATTERN_KINDS,
   SHELL_THICKNESS_PARAM,
   SURFACE_BEHAVIORS,
-  SUPPORT_AXES_TOLERANCE,
+  LOCAL_AXES_TOLERANCE,
   SUPPORT_PRESETS,
   supportPresetFixed,
   TAPER_DEFAULT_SEGMENTS,
@@ -76,7 +76,7 @@ import {
   isSolidKind,
   isSurfaceBehavior,
   isSurfaceKind,
-  isSupportAxesShape,
+  isLocalAxesShape,
   isTimeSeriesKind,
   memberAnchorKindAt,
   memberAnchorPoints,
@@ -85,7 +85,7 @@ import {
   solidElementTypeForVertexCount,
   solidSignedVolume,
   solidVolumeIssue,
-  supportAxesResiduals,
+  localAxesResiduals,
   sectionCategoryOfMemberKind,
   surfaceBehaviorOf,
   surfaceCornerCount,
@@ -120,9 +120,9 @@ import type {
   DocumentRigidLinkV7,
   GroupV7,
   Joint,
+  JointSupport,
   LoadPatternV7,
   ProjectDocumentV7,
-  SupportV7,
   TimeFunction,
 } from './document.ts'
 // 面压力的"面编号合法范围"必须与**派生 / IR 校验 / 适配层**同一份实现：
@@ -5033,52 +5033,15 @@ export function validateProjectDocument(
       }
     }
 
-    const rawPreset: unknown = support.preset
-    const presetKnown = includesValue(SUPPORT_PRESETS, rawPreset)
-    if (!presetKnown) {
-      add(
-        'support-preset-unknown',
-        `支座 ${formatScalar(support.id)} 的预设 ${describeValue(rawPreset)} 不被本程序识别；` +
-          `可用值：${SUPPORT_PRESETS.join(' / ')}。请升级程序或修正该值。`,
-        'warning',
-        support.id,
-      )
-    }
-
-    // `custom` 没有预设默认掩码：六个自由度由 `fixed` 显式给出。
-    // 这是"预设 ↔ 掩码唯一映射"规则的唯一例外（见 `Support` 契约注释）。
-    const presetIsCustom = presetKnown && rawPreset === 'custom'
-
-    const fixed = support.fixed
-    if (fixed !== undefined) {
-      if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
-        add(
-          'support-mask-out-of-range',
-          `支座 ${formatScalar(support.id)} 的固定掩码 ${formatScalar(fixed)} 超出 6 位范围（0–63）；` +
-            '6 个自由度之外没有位可固定，越界掩码会被当作别的自由度解释。',
-          'error',
-          support.id,
-        )
-      } else if (presetKnown && !presetIsCustom) {
-        const expected = supportPresetFixed(support.preset)
-        if (fixed !== expected) {
-          add(
-            'support-mask-preset-mismatch',
-            `支座 ${formatScalar(support.id)} 的预设是 ${formatScalar(support.preset)}，按唯一映射应为 ${expected ?? 0}` +
-              `（0b${(expected ?? 0).toString(2).padStart(6, '0')}），实际 fixed=${formatScalar(fixed)}` +
-              `（0b${fixed.toString(2).padStart(6, '0')}）；两套真相会让派生结果取决于读哪一边，` +
-              '请改正掩码或改预设。',
-            'error',
-            support.id,
-          )
-        }
-      }
-    }
+    // 力学字段（预设 / 掩码 / 弹簧 / 沉降 / 自定义空支座）与 v7 共用同一份
+    // 实现：两套锚点（构件端点 / 结点）只有标签与 subject 不同，规则必须一致，
+    // 否则同一个掩码会在 v6 放过、v7 拒收（或反过来）。
+    checkSupportMechanics(support, `支座 ${formatScalar(support.id)}`, support.id, add)
 
     // ── 局部坐标轴（ADR-0027）：形状 → 单位 → 正交 → 右手 ────────
     // 顺序是判据的一部分：形状不对时长度 / 点积 / 行列式可能是 NaN，而任何与
     // NaN 的比较都是 false——先算几何会把坏轴基"静默放行"。
-    // 容差见 `SUPPORT_AXES_TOLERANCE`（1e-9，与 femrs 内核同口径）：
+    // 容差见 `LOCAL_AXES_TOLERANCE`（1e-9，与 femrs 内核同口径）：
     // 单位 / 正交是 `> 容差` 才报错，行列式是 `≤ 容差` 即视为非右手。
     // 局部轴改变 `fixed` / `springs` / `settlement` 的解释方向，所以这里的每条
     // 都是 error：方向错一个角度，反力大小可能看不出异常而方向已经错了。
@@ -5100,7 +5063,7 @@ export function validateProjectDocument(
           support.id,
         )
       }
-      if (!isSupportAxesShape(rawAxes)) {
+      if (!isLocalAxesShape(rawAxes)) {
         add(
           'support-axes-invalid',
           `支座 ${formatScalar(support.id)} 的 axes 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
@@ -5110,11 +5073,11 @@ export function validateProjectDocument(
           support.id,
         )
       } else {
-        const residuals = supportAxesResiduals(rawAxes)
+        const residuals = localAxesResiduals(rawAxes)
         const axisNames = ['x', 'y', 'z'] as const
         const nonUnit = axisNames
           .map((name, index) => ({ name, norm: residuals.norms[index] ?? Number.NaN }))
-          .filter((row) => Math.abs(row.norm - 1) > SUPPORT_AXES_TOLERANCE)
+          .filter((row) => Math.abs(row.norm - 1) > LOCAL_AXES_TOLERANCE)
         if (nonUnit.length > 0) {
           add(
             'support-axes-not-unit',
@@ -5122,7 +5085,7 @@ export function validateProjectDocument(
               nonUnit
                 .map(
                   (row) =>
-                    `${row.name} 行长度 ${formatNumber(row.norm)}（判据 |‖r‖−1| > ${SUPPORT_AXES_TOLERANCE}）`,
+                    `${row.name} 行长度 ${formatNumber(row.norm)}（判据 |‖r‖−1| > ${LOCAL_AXES_TOLERANCE}）`,
                 )
                 .join('、') +
               '。方向余弦必须归一化：未归一化的轴会把约束 / 弹簧刚度按长度比例' +
@@ -5135,7 +5098,7 @@ export function validateProjectDocument(
         const pairNames = ['x·y', 'y·z', 'z·x'] as const
         const nonOrthogonal = pairNames
           .map((pair, index) => ({ pair, dot: residuals.dots[index] ?? Number.NaN }))
-          .filter((row) => Math.abs(row.dot) > SUPPORT_AXES_TOLERANCE)
+          .filter((row) => Math.abs(row.dot) > LOCAL_AXES_TOLERANCE)
         if (nonOrthogonal.length > 0) {
           add(
             'support-axes-not-orthogonal',
@@ -5143,7 +5106,7 @@ export function validateProjectDocument(
               nonOrthogonal
                 .map(
                   (row) =>
-                    `${row.pair} = ${formatNumber(row.dot)}（判据 |dot| > ${SUPPORT_AXES_TOLERANCE}）`,
+                    `${row.pair} = ${formatNumber(row.dot)}（判据 |dot| > ${LOCAL_AXES_TOLERANCE}）`,
                 )
                 .join('、') +
               '。局部轴必须两两垂直：不正交时三个局部自由度会互相耦合，' +
@@ -5153,11 +5116,11 @@ export function validateProjectDocument(
           )
         }
 
-        if (residuals.determinant <= SUPPORT_AXES_TOLERANCE) {
+        if (residuals.determinant <= LOCAL_AXES_TOLERANCE) {
           add(
             'support-axes-left-handed',
             `支座 ${formatScalar(support.id)} 的局部轴基不是右手基：det = ${formatNumber(residuals.determinant)}` +
-              `（判据 det ≤ ${SUPPORT_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
+              `（判据 det ≤ ${LOCAL_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
               '左手基会把局部 y 轴方向翻 180°，转动约束与弯矩反力的符号随之反号。' +
               '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
             'error',
@@ -5167,165 +5130,6 @@ export function validateProjectDocument(
       }
     }
 
-    // 有效固定掩码：给了 fixed 以它为准，否则按预设的唯一映射解析。
-    // 下面的"约束 + 弹簧"冲突检查要用它——`preset: 'pinned'` 本身就意味着
-    // 三个平动被固定，只看 `support.fixed` 会漏掉未显式写掩码的支座。
-    const effectiveFixed =
-      fixed !== undefined
-        ? Number.isInteger(fixed) && fixed >= 0 && fixed <= 0b111111
-          ? fixed
-          : undefined
-        : presetKnown
-          ? supportPresetFixed(support.preset)
-          : undefined
-
-    const springs = support.springs
-    if (springs !== undefined) {
-      if (!isSpringVector(springs)) {
-        add(
-          'support-springs-invalid',
-          `支座 ${formatScalar(support.id)} 的弹簧刚度必须是 6 个有限数值（N/m、N·m/rad）；` +
-            '非法值会污染刚度矩阵。',
-          'error',
-          support.id,
-        )
-      } else if (springs.some((stiffness) => stiffness < 0)) {
-        add(
-          'support-springs-negative',
-          `支座 ${formatScalar(support.id)} 的弹簧刚度 ${describeValue(springs)} 含负值：` +
-            '负刚度会让结构自激失稳、刚度矩阵非正定，刚度分量必须 ≥ 0。' +
-            '若本意是让该自由度自由，请填 0（0 = 不连接，不是无穷大刚度）。',
-          'error',
-          support.id,
-        )
-      } else if (support.preset === 'spring' && springs.every((stiffness) => stiffness === 0)) {
-        add(
-          'support-springs-missing',
-          `支座 ${formatScalar(support.id)} 的预设是弹性（spring），但 springs 的 6 个分量全为 0：` +
-            '六向都不连接等于一个什么都不约束的空支座（模型可能奇异）。' +
-            '请给至少一个有刚度的分量，或把预设改为固定类。',
-          'error',
-          support.id,
-        )
-      }
-    } else if (support.preset === 'spring') {
-      add(
-        'support-springs-missing',
-        `支座 ${formatScalar(support.id)} 的预设是弹性（spring），但没有给出弹簧刚度；` +
-          '请补 6 个分量，或把预设改为不带刚度的形式。',
-        'error',
-        support.id,
-      )
-    }
-
-    const settlement = support.settlement
-    const settlementValid = settlement !== undefined && isSpringVector(settlement)
-    if (settlement !== undefined && !settlementValid) {
-      add(
-        'support-settlement-invalid',
-        `支座 ${formatScalar(support.id)} 的沉降必须是 6 个有限数值（平动 m、转动 rad）；` +
-          '非法值会变成无法解释的强制位移。' +
-          '注意符号：缺省（无 axes）时值沿该分量的**全局正方向**，' +
-          '给了 axes 时沿对应**局部轴的正方向**——向下沉降 δ（全局 Z 向上、无 axes）请写 -δ，' +
-          '派生不会替用户翻转符号。',
-        'error',
-        support.id,
-      )
-    }
-
-    // 自定义预设的空掩码 / 空模型：`custom` 的意义就是显式给出约束组合，
-    // `fixed: 0` 且没有正弹簧 / 非零沉降等于一个什么都不约束的空支座
-    // （求解时模型可能奇异）。这里报 error 而不是让派生在求解时抛 `support-empty`。
-    if (presetIsCustom) {
-      if (fixed === undefined) {
-        add(
-          'support-custom-mask-missing',
-          `支座 ${formatScalar(support.id)} 的预设是自定义（custom），但没有给出 fixed 掩码：` +
-            '自定义预设没有默认映射，必须显式写出 6 个自由度里哪些被固定（0–63 整数）。' +
-            '如果只想加弹簧，请写 fixed: 0 并给出非零弹簧刚度；如果只想固定部分自由度，' +
-            '请按 [uX,uY,uZ,rX,rY,rZ] 位序给出掩码（例如只固定 uX 与 rZ = 33）。',
-          'error',
-          support.id,
-        )
-      } else if (
-        Number.isInteger(fixed) &&
-        fixed >= 0 &&
-        fixed <= 0b111111 &&
-        fixed === 0 &&
-        !(springs !== undefined && isSpringVector(springs) && springs.some((value) => value > 0)) &&
-        !(
-          settlement !== undefined &&
-          isSpringVector(settlement) &&
-          settlement.some((value) => value !== 0)
-        )
-      ) {
-        add(
-          'support-custom-empty',
-          `支座 ${formatScalar(support.id)} 的预设是自定义（custom），但 fixed=0 且没有正弹簧 / 非零沉降：` +
-            '不约束任何自由度，等于一个空支座（求解时会被当成没有约束，模型可能奇异）。' +
-            '请至少勾选一个自由度（fixed > 0），或给出至少一个正弹簧刚度 / 非零沉降。',
-          'error',
-          support.id,
-        )
-      }
-    }
-
-    // 同一自由度既约束（fixed 位为 1，或非零沉降）又带非零弹簧 → 物理矛盾。
-    // 与 femrs 内核同口径（`INVALID_MODEL`），但必须**打开文档就报**：
-    // 等到求解才失败会把"文档写错"表现成"软件算不了"。
-    if (springs !== undefined && isSpringVector(springs) && effectiveFixed !== undefined) {
-      const conflicts: string[] = []
-      for (let dof = 0; dof < 6; dof++) {
-        const constrainedByMask = ((effectiveFixed >> dof) & 1) === 1
-        const constrainedBySettlement =
-          settlement !== undefined &&
-          isSpringVector(settlement) &&
-          (settlement[dof] ?? 0) !== 0
-        const stiffness = springs[dof] ?? 0
-        if ((constrainedByMask || constrainedBySettlement) && stiffness !== 0) {
-          const sources: string[] = []
-          if (constrainedByMask) sources.push('固定掩码')
-          if (constrainedBySettlement) sources.push('沉降')
-          conflicts.push(
-            `自由度 ${dof}（被${sources.join(' + ')}约束，弹簧 k=${formatScalar(stiffness)}）`,
-          )
-        }
-      }
-      if (conflicts.length > 0) {
-        add(
-          'support-springs-conflict',
-          `支座 ${formatScalar(support.id)} 在${conflicts.join('、')}上既约束又加弹簧：` +
-            '被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL），' +
-            '请二选一。同一结点的不同自由度可以分别固定 / 加弹簧，' +
-            '例如 pinned + 转动弹簧（半刚性支座）是允许的。',
-          'error',
-          support.id,
-        )
-      }
-    }
-
-    // 非 spring 预设给了非零弹簧：**warning 而不是 error**。
-    // 理由：约束与弹簧可以落在同一结点的**不同自由度**上（如 pinned 固定三个平动、
-    // 转动自由度给弹簧 = 半刚性支座），这是内核支持且工程上常见的组合，
-    // 一刀切报错会把它禁掉。真正矛盾的情况（同一自由度两者都有）已由上面的
-    // `support-springs-conflict` 报 error。这里只提示"预设与刚度可能意图不一致"。
-    if (
-      support.preset !== 'spring' &&
-      support.preset !== 'custom' &&
-      springs !== undefined &&
-      isSpringVector(springs) &&
-      springs.some((stiffness) => stiffness !== 0)
-    ) {
-      add(
-        'support-springs-with-fixed-preset',
-        `支座 ${formatScalar(support.id)} 的预设是 ${formatScalar(support.preset)}（固定类），` +
-          '却又给了非零弹簧刚度：未被固定掩码约束的自由度上弹簧会生效；' +
-          '若本意是固定支座，请删除 springs；若本意是半刚性支座，可保留，' +
-          '但请确认弹簧只落在未固定的自由度上（同一自由度两者都有会报 support-springs-conflict）。',
-        'warning',
-        support.id,
-      )
-    }
   }
 
   // 同一物理结点上多个支座 → 冲突（与结点荷载同一套坐标键）。
@@ -8905,6 +8709,226 @@ function isSpringVector(value: unknown): boolean {
   )
 }
 
+/**
+ * **支座力学字段**的共享校验（预设 / 掩码 / 弹簧 / 沉降 / 自定义空支座）。
+ *
+ * v6 `Support`（挂在构件端点上）与 v7 `JointSupport`（挂在结点上）的力学语义
+ * 逐项相同——ADR-0057 只把锚点从"支座实体"搬成"结点属性"。两套校验器**必须**
+ * 复用同一份实现：各写一遍迟早漂移成"v6 放过、v7 拒收"（或反过来），用户无法
+ * 判断该信哪一层。
+ *
+ * 标签与 subject 由调用方给：v6 是「支座 7」+ 支座 id；v7 是「结点 3 的支座」+
+ * joint id（ADR-0057 §7 要求 subject = joint id）。错误码一律 `support-*`：
+ * 规则本身没变，变的只是锚点。
+ */
+function checkSupportMechanics(
+  support: JointSupport,
+  label: string,
+  subject: number | undefined,
+  add: AddIssue,
+): void {
+  const rawPreset: unknown = support.preset
+  const presetKnown = includesValue(SUPPORT_PRESETS, rawPreset)
+  if (!presetKnown) {
+    add(
+      'support-preset-unknown',
+      `${label}：预设 ${describeValue(rawPreset)} 不被本程序识别；` +
+        `可用值：${SUPPORT_PRESETS.join(' / ')}。请升级程序或修正该值。`,
+      'warning',
+      subject,
+    )
+  }
+
+  // `custom` 没有预设默认掩码：六个自由度由 `fixed` 显式给出。
+  // 这是"预设 ↔ 掩码唯一映射"规则的唯一例外（见 `Support` / `JointSupport` 契约）。
+  const presetIsCustom = presetKnown && rawPreset === 'custom'
+
+  const fixed = support.fixed
+  if (fixed !== undefined) {
+    if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
+      add(
+        'support-mask-out-of-range',
+        `${label}：固定掩码 ${formatScalar(fixed)} 超出 6 位范围（0–63）；` +
+          '6 个自由度之外没有位可固定，越界掩码会被当作别的自由度解释。',
+        'error',
+        subject,
+      )
+    } else if (presetKnown && !presetIsCustom) {
+      const expected = supportPresetFixed(support.preset)
+      if (fixed !== expected) {
+        add(
+          'support-mask-preset-mismatch',
+          `${label}：预设是 ${formatScalar(support.preset)}，按唯一映射应为 ${expected ?? 0}` +
+            `（0b${(expected ?? 0).toString(2).padStart(6, '0')}），实际 fixed=${formatScalar(fixed)}` +
+            `（0b${fixed.toString(2).padStart(6, '0')}）；两套真相会让派生结果取决于读哪一边，` +
+            '请改正掩码或改预设。',
+          'error',
+          subject,
+        )
+      }
+    }
+  }
+
+  // 有效固定掩码：给了 fixed 以它为准，否则按预设的唯一映射解析。
+  // 下面的"约束 + 弹簧"冲突检查要用它——`preset: 'pinned'` 本身就意味着
+  // 三个平动被固定，只看显式 `fixed` 会漏掉未写掩码的支座。
+  const effectiveFixed =
+    fixed !== undefined
+      ? Number.isInteger(fixed) && fixed >= 0 && fixed <= 0b111111
+        ? fixed
+        : undefined
+      : presetKnown
+        ? supportPresetFixed(support.preset)
+        : undefined
+
+  const springs = support.springs
+  if (springs !== undefined) {
+    if (!isSpringVector(springs)) {
+      add(
+        'support-springs-invalid',
+        `${label}：弹簧刚度必须是 6 个有限数值（N/m、N·m/rad）；非法值会污染刚度矩阵。`,
+        'error',
+        subject,
+      )
+    } else if (springs.some((stiffness) => stiffness < 0)) {
+      add(
+        'support-springs-negative',
+        `${label}：弹簧刚度 ${describeValue(springs)} 含负值：` +
+          '负刚度会让结构自激失稳、刚度矩阵非正定，刚度分量必须 ≥ 0。' +
+          '若本意是让该自由度自由，请填 0（0 = 不连接，不是无穷大刚度）。',
+        'error',
+        subject,
+      )
+    } else if (support.preset === 'spring' && springs.every((stiffness) => stiffness === 0)) {
+      add(
+        'support-springs-missing',
+        `${label}：预设是弹性（spring），但 springs 的 6 个分量全为 0：` +
+          '六向都不连接等于一个什么都不约束的空支座（模型可能奇异）。' +
+          '请给至少一个有刚度的分量，或把预设改为固定类。',
+        'error',
+        subject,
+      )
+    }
+  } else if (support.preset === 'spring') {
+    add(
+      'support-springs-missing',
+      `${label}：预设是弹性（spring），但没有给出弹簧刚度；` +
+        '请补 6 个分量，或把预设改为不带刚度的形式。',
+      'error',
+      subject,
+    )
+  }
+
+  const settlement = support.settlement
+  const settlementValid = settlement !== undefined && isSpringVector(settlement)
+  if (settlement !== undefined && !settlementValid) {
+    add(
+      'support-settlement-invalid',
+      `${label}：沉降必须是 6 个有限数值（平动 m、转动 rad）；` +
+        '非法值会变成无法解释的强制位移。' +
+        '注意符号：结点没有局部基时值沿该分量的**全局正方向**，' +
+        '有局部基时沿对应**局部轴的正方向**——向下沉降 δ（全局 Z 向上、无局部基）请写 -δ，' +
+        '派生不会替用户翻转符号。',
+      'error',
+      subject,
+    )
+  }
+
+  // 自定义预设的空掩码 / 空模型：`custom` 的意义就是显式给出约束组合，
+  // `fixed: 0` 且没有正弹簧 / 非零沉降等于一个什么都不约束的空支座
+  // （求解时模型可能奇异）。这里报 error 而不是让派生在求解时抛 `support-empty`。
+  if (presetIsCustom) {
+    if (fixed === undefined) {
+      add(
+        'support-custom-mask-missing',
+        `${label}：预设是自定义（custom），但没有给出 fixed 掩码：` +
+          '自定义预设没有默认映射，必须显式写出 6 个自由度里哪些被固定（0–63 整数）。' +
+          '如果只想加弹簧，请写 fixed: 0 并给出非零弹簧刚度；如果只想固定部分自由度，' +
+          '请按 [uX,uY,uZ,rX,rY,rZ] 位序给出掩码（例如只固定 uX 与 rZ = 33）。',
+        'error',
+        subject,
+      )
+    } else if (
+      Number.isInteger(fixed) &&
+      fixed >= 0 &&
+      fixed <= 0b111111 &&
+      fixed === 0 &&
+      !(springs !== undefined && isSpringVector(springs) && springs.some((value) => value > 0)) &&
+      !(
+        settlement !== undefined &&
+        isSpringVector(settlement) &&
+        settlement.some((value) => value !== 0)
+      )
+    ) {
+      add(
+        'support-custom-empty',
+        `${label}：预设是自定义（custom），但 fixed=0 且没有正弹簧 / 非零沉降：` +
+          '不约束任何自由度，等于一个空支座（求解时会被当成没有约束，模型可能奇异）。' +
+          '请至少勾选一个自由度（fixed > 0），或给出至少一个正弹簧刚度 / 非零沉降。',
+        'error',
+        subject,
+      )
+    }
+  }
+
+  // 同一自由度既约束（fixed 位为 1，或非零沉降）又带非零弹簧 → 物理矛盾。
+  // 与 femrs 内核同口径（`INVALID_MODEL`），但必须**打开文档就报**：
+  // 等到求解才失败会把"文档写错"表现成"软件算不了"。
+  if (springs !== undefined && isSpringVector(springs) && effectiveFixed !== undefined) {
+    const conflicts: string[] = []
+    for (let dof = 0; dof < 6; dof++) {
+      const constrainedByMask = ((effectiveFixed >> dof) & 1) === 1
+      const constrainedBySettlement =
+        settlement !== undefined &&
+        isSpringVector(settlement) &&
+        (settlement[dof] ?? 0) !== 0
+      const stiffness = springs[dof] ?? 0
+      if ((constrainedByMask || constrainedBySettlement) && stiffness !== 0) {
+        const sources: string[] = []
+        if (constrainedByMask) sources.push('固定掩码')
+        if (constrainedBySettlement) sources.push('沉降')
+        conflicts.push(
+          `自由度 ${dof}（被${sources.join(' + ')}约束，弹簧 k=${formatScalar(stiffness)}）`,
+        )
+      }
+    }
+    if (conflicts.length > 0) {
+      add(
+        'support-springs-conflict',
+        `${label}在${conflicts.join('、')}上既约束又加弹簧：` +
+          '被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL），' +
+          '请二选一。同一结点的不同自由度可以分别固定 / 加弹簧，' +
+          '例如 pinned + 转动弹簧（半刚性支座）是允许的。',
+        'error',
+        subject,
+      )
+    }
+  }
+
+  // 非 spring 预设给了非零弹簧：**warning 而不是 error**。
+  // 理由：约束与弹簧可以落在同一结点的**不同自由度**上（如 pinned 固定三个平动、
+  // 转动自由度给弹簧 = 半刚性支座），这是内核支持且工程上常见的组合，
+  // 一刀切报错会把它禁掉。真正矛盾的情况（同一自由度两者都有）已由上面的
+  // `support-springs-conflict` 报 error。这里只提示"预设与刚度可能意图不一致"。
+  if (
+    support.preset !== 'spring' &&
+    support.preset !== 'custom' &&
+    springs !== undefined &&
+    isSpringVector(springs) &&
+    springs.some((stiffness) => stiffness !== 0)
+  ) {
+    add(
+      'support-springs-with-fixed-preset',
+      `${label}：预设是 ${formatScalar(support.preset)}（固定类），` +
+        '却又给了非零弹簧刚度：未被固定掩码约束的自由度上弹簧会生效；' +
+        '若本意是固定支座，请删除 springs；若本意是半刚性支座，可保留，' +
+        '但请确认弹簧只落在未固定的自由度上（同一自由度两者都有会报 support-springs-conflict）。',
+      'warning',
+      subject,
+    )
+  }
+}
+
 /* ═══════════════════════════════════════════════════════════════════════
  * v7 校验：joints 一等实体
  *
@@ -8962,8 +8986,13 @@ function memberJointCoords(
  * 校验 **v7 文档**（joints 一等实体）。
  *
  * 检查范围（对应计划 Phase 1 的 Gate）：
- *  - 引用完整性：members / supports / 荷载 / groups / rigidLinks 引用的 joint
- *    必须存在，joint id 不得重复；
+ *  - 引用完整性：members / 荷载 / groups / rigidLinks 引用的 joint 必须存在，
+ *    joint id 不得重复；支座是结点属性（`joints[].support`，ADR-0057），
+ *    局部轴是 `joints[].csys`；
+ *  - 支座 / 局部轴：力学规则与 v6 同一份实现（`support-*`，subject = joint id）；
+ *    `csys` 形状 / 单位 / 正交 / 右手（`joint-csys-*`）；仍带 `supports` 字段
+ *    的文档直接报 `joint-support-attribute-required`（绝不静默忽略）；
+ *  - 节点荷载 / 强制位移不得带任何位置键（`*-load-position-removed`）；
  *  - 构件拓扑：frame 2、surface 3|4、solid 4|6|8、link 2；零长构件；
  *    面退化 / 共线 / 自交；体块体积非正；
  *  - `interiorJoints`：引用存在、落在直线段上（1 µm 容差）、按 t 严格递增、
@@ -8991,6 +9020,20 @@ export function validateProjectDocumentV7(
     add('document-malformed', 'v7 文档根必须是对象；已拒绝继续解释。', 'error')
     return report()
   }
+  // **硬门禁**：仍带 `supports` 字段（哪怕空数组）就是旧写法的文档。静默忽略
+  // 会让"文件里明明有支座"与"算出来没有约束"同时成立——约束被悄悄丢掉，
+  // 结果偏小却不报错。ADR-0057 明确要求显式拒绝。
+  if (Object.hasOwn(doc as unknown as object, 'supports')) {
+    add(
+      'joint-support-attribute-required',
+      '文档仍带 supports 字段：支座已改为结点属性（joints[].support），局部轴是 joint.csys。' +
+        '校验器**不会**静默忽略旧字段——那会让约束悄悄消失。' +
+        '请把每条支座的 preset / fixed / springs / settlement 写到它锚定结点的 support 上，' +
+        '把 axes 写到该结点的 csys 上（删除独立支座数组）。',
+      'error',
+      'supports',
+    )
+  }
   if (doc.formatVersion !== FORMAT_VERSION_V7) {
     add(
       'format-version-unsupported',
@@ -9005,7 +9048,6 @@ export function validateProjectDocumentV7(
 
   const joints = arrayOf<Joint>(doc.joints, 'joints', add)
   const members = arrayOf<DocumentMemberV7>(doc.members, 'members', add)
-  const supports = arrayOf<SupportV7>(doc.supports, 'supports', add)
   const groups = arrayOf<GroupV7>(doc.groups, 'groups', add)
   const patterns = arrayOf<LoadPatternV7>(doc.patterns, 'patterns', add)
   const frameSections = arrayOf<FrameSectionDef>(doc.frameSections, 'frameSections', add)
@@ -9050,7 +9092,21 @@ export function validateProjectDocumentV7(
     }
   }
 
-  // ── joints：id 唯一、坐标有限 ───────────────────────────────────
+  // ── 纯板 / 纯膜面清单：结点局部轴与内核自动局部基互斥的判据 ─────
+  // 与 v6 的 `support-axes-plate-membrane-unsupported` 同一判据，只是数据源
+  // 从"支座 axes"改成"结点 csys"（ADR-0057 §7）。先扫一遍构件，下面逐 joint 用。
+  const plateMembraneMemberIds: number[] = []
+  for (const member of members) {
+    if (member['kind'] !== 'surface') continue
+    const surface: unknown = member['surface']
+    if (!isRecord(surface)) continue
+    const behavior: unknown = surface['behavior']
+    if (behavior !== 'plate' && behavior !== 'membrane') continue
+    const memberId: unknown = member['id']
+    if (typeof memberId === 'number') plateMembraneMemberIds.push(memberId)
+  }
+
+  // ── joints：id 唯一、坐标有限、支座属性 / 局部坐标系 ────────────
   const jointById = new Map<number, Point3>()
   for (const [index, joint] of joints.entries()) {
     const id: unknown = joint['id']
@@ -9086,6 +9142,113 @@ export function validateProjectDocumentV7(
       continue
     }
     jointById.set(id, coords)
+
+    // ── 结点局部坐标系（ADR-0057 §2）：形状 → 单位 → 正交 → 右手 ──
+    // 顺序是判据的一部分：形状不对时长度 / 点积 / 行列式可能是 NaN，而任何与
+    // NaN 的比较都是 false——先算几何会把坏轴基**静默放行**。几何判据与 v6 的
+    // `support-axes-*` 共用同一份 `localAxesResiduals` + `LOCAL_AXES_TOLERANCE`：
+    // 两层用不同容差会出现"文档通过、内核拒绝"。
+    const rawCsys: unknown = joint['csys']
+    if (rawCsys !== undefined) {
+      if (plateMembraneMemberIds.length > 0) {
+        add(
+          'joint-csys-plate-membrane-unsupported',
+          `结点 ${id} 带局部坐标系（csys），但文档里有纯板 / 纯膜面` +
+            `（构件 ${plateMembraneMemberIds.slice(0, 5).map((memberId) => formatScalar(memberId)).join('、')}` +
+            `${plateMembraneMemberIds.length > 5 ? ' 等' : ''}）：` +
+            '内核自动局部基与用户结点局部轴互斥；请去掉该结点的 csys 或改用 shell。' +
+            '倾斜纯板 / 纯膜的结点局部基由内核按面法向自动生成（无需输入、结果里以 ' +
+            'autoLocalAxes 透出），用户 csys 会与它冲突（内核报 NOT_IMPLEMENTED，' +
+            '不会静默覆盖任意一套）。需要斜向支座时请把方向分解到全局分量，' +
+            '或把该面改成 shell（完整壳支持倾斜面、且不与自动基冲突）。',
+          'error',
+          id,
+        )
+      }
+      if (!isLocalAxesShape(rawCsys)) {
+        add(
+          'joint-csys-invalid',
+          `结点 ${id} 的局部坐标系 csys 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
+            `（局部 x/y/z 轴在全局中的方向余弦）；实际 ${describeValue(rawCsys)}。` +
+            '形状不对就无法确定支座 / 节点荷载 / 强制位移的分量方向，' +
+            '请补齐三个分量或删掉 csys（缺省 = 全局轴）。',
+          'error',
+          id,
+        )
+      } else {
+        const residuals = localAxesResiduals(rawCsys)
+        const axisNames = ['x', 'y', 'z'] as const
+        const nonUnit = axisNames
+          .map((name, axisIndex) => ({ name, norm: residuals.norms[axisIndex] ?? Number.NaN }))
+          .filter((row) => Math.abs(row.norm - 1) > LOCAL_AXES_TOLERANCE)
+        if (nonUnit.length > 0) {
+          add(
+            'joint-csys-not-unit',
+            `结点 ${id} 的局部坐标轴基不是单位基：` +
+              nonUnit
+                .map(
+                  (row) =>
+                    `${row.name} 行长度 ${formatNumber(row.norm)}（判据 |‖r‖−1| > ${LOCAL_AXES_TOLERANCE}）`,
+                )
+                .join('、') +
+              '。方向余弦必须归一化：未归一化的轴会把约束 / 弹簧刚度 / 荷载按长度比例' +
+              '放大或缩小，结果看似算完、量值已偏。请把每行除以自身长度（同时保持右手性）。',
+            'error',
+            id,
+          )
+        }
+        const pairNames = ['x·y', 'y·z', 'z·x'] as const
+        const nonOrthogonal = pairNames
+          .map((pair, pairIndex) => ({ pair, dot: residuals.dots[pairIndex] ?? Number.NaN }))
+          .filter((row) => Math.abs(row.dot) > LOCAL_AXES_TOLERANCE)
+        if (nonOrthogonal.length > 0) {
+          add(
+            'joint-csys-not-orthogonal',
+            `结点 ${id} 的局部坐标轴基不是正交基：` +
+              nonOrthogonal
+                .map(
+                  (row) =>
+                    `${row.pair} = ${formatNumber(row.dot)}（判据 |dot| > ${LOCAL_AXES_TOLERANCE}）`,
+                )
+                .join('、') +
+              '。局部轴必须两两垂直：不正交时三个局部自由度会互相耦合，' +
+              '而约束仍逐分量施加，同一组位移在两层解释不同。请重新构造右手正交基。',
+            'error',
+            id,
+          )
+        }
+        if (residuals.determinant <= LOCAL_AXES_TOLERANCE) {
+          add(
+            'joint-csys-left-handed',
+            `结点 ${id} 的局部坐标轴基不是右手基：det = ${formatNumber(residuals.determinant)}` +
+              `（判据 det ≤ ${LOCAL_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
+              '左手基会把局部 y 轴方向翻 180°，转动约束 / 弯矩荷载的符号随之反号。' +
+              '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
+            'error',
+            id,
+          )
+        }
+      }
+    }
+
+    // ── 结点支座（ADR-0057 §1）：力学规则与 v6 完全同一份实现 ─────
+    // 写入口已经拒绝旧 `supports` 数组（见函数开头的硬门禁）；这里逐结点校验
+    // `support`，subject 用 joint id，文案改成"结点 N 的支座…"。
+    const rawSupport: unknown = joint['support']
+    if (rawSupport !== undefined) {
+      if (!isRecord(rawSupport)) {
+        add(
+          'joint-support-invalid',
+          `结点 ${id} 的 support=${describeValue(rawSupport)} 不是对象；` +
+            '支座是结点属性，必须是 { preset, fixed?, springs?, settlement? }。' +
+            '形状不对就无法确定约束，请补齐或删掉 support（缺省 = 自由结点）。',
+          'error',
+          id,
+        )
+      } else {
+        checkSupportMechanics(rawSupport as unknown as JointSupport, `结点 ${id} 的支座`, id, add)
+      }
+    }
   }
 
   // ── members：拓扑计数、引用、退化几何 ───────────────────────────
@@ -9556,38 +9719,9 @@ export function validateProjectDocumentV7(
     }
   }
 
-  // ── supports：锚 joint 存在、id 唯一 ───────────────────────────
-  for (const support of supports) {
-    const id: unknown = support['id']
-    const label = `支座 ${formatScalar(id)}`
-    const joint: unknown = support['joint']
-    if (typeof joint !== 'number' || !Number.isInteger(joint) || joint <= 0) {
-      add(
-        'support-joint-invalid',
-        `${label} 的 joint=${describeValue(joint)} 不是正整数 joint id；v7 的支座必须锚在结点上。`,
-        'error',
-        typeof id === 'number' ? id : undefined,
-      )
-    } else if (!jointById.has(joint)) {
-      add(
-        'support-joint-missing',
-        `${label} 锚定的 joint ${joint} 不存在；支座会落空（派生无法把约束加到任何结点）。` +
-          '请选择已存在的 joint，或先创建该结点。',
-        'error',
-        typeof id === 'number' ? id : undefined,
-      )
-    }
-    if (!includesValue(SUPPORT_PRESETS, support['preset'])) {
-      add(
-        'support-preset-unknown',
-        `${label} 的 preset=${describeValue(support['preset'])} 不是已知预设` +
-          `（${SUPPORT_PRESETS.join(' / ')}）；未知预设无法决定约束掩码。`,
-        'warning',
-        typeof id === 'number' ? id : undefined,
-      )
-    }
-  }
-  collectIds<SupportV7>(supports, 'support-duplicate', 'support-id-invalid', '支座', add)
+  // 支座不再是独立实体数组：`support-*` / `joint-csys-*` 已在上面的 joints
+  // 循环里逐结点报出（subject = joint id）。旧 `supports[]` 的读取与 id 唯一性
+  // 检查随之删除——字段本身由函数开头的硬门禁拒绝。
 
   // ── groups：jointIds 引用与规范化 ─────────────────────────────
   collectIds<GroupV7>(groups, 'group-duplicate', 'group-id-invalid', '分组', add)
@@ -9683,6 +9817,21 @@ export function validateProjectDocumentV7(
       const loadLabel = `${patternLabel} 的 loads[${index}]`
       const kind: unknown = rawLoad['kind']
       if (kind === 'nodal' || kind === 'displacement') {
+        // **去位置硬门禁**（ADR-0057 §1）：节点荷载 / 强制位移作用在结点上，
+        // 没有"构件 + 端部 / 参数位置"的概念。带着这些键的文档一律拒绝——
+        // 静默忽略会让用户以为位置语义生效，或在迁移时把锚点算到错误结点。
+        const positionKeys = ['member', 'end', 'at', 't', 'position'] as const
+        const presentKeys = positionKeys.filter((key) => Object.hasOwn(rawLoad, key))
+        if (presentKeys.length > 0) {
+          add(
+            kind === 'nodal' ? 'nodal-load-position-removed' : 'displacement-load-position-removed',
+            `${loadLabel}（${formatScalar(kind)}）带了位置键 ${presentKeys.join(' / ')}：` +
+              '节点荷载 / 强制位移没有位置概念，只锚 joint——v7 起任何 member / end / at / t / position ' +
+              '语义都不存在。请删除这些键，并把施加位置改成 joint（结点编号）。',
+            'error',
+            typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
+          )
+        }
         const joint: unknown = rawLoad['joint']
         if (typeof joint !== 'number' || !Number.isInteger(joint) || joint <= 0) {
           add(
@@ -9866,7 +10015,6 @@ export function validateProjectDocumentV7(
     surfaceSections,
     materials,
     groups,
-    supports,
     patterns,
     timeFunctions,
     massSources,
@@ -9885,7 +10033,7 @@ export function validateProjectDocumentV7(
     add(
       'next-id-too-small',
       `实体 id 计数器 nextId=${formatScalar(doc.nextId)} 不大于现有最大实体 id ${maxEntity}；` +
-        `请把它提到 ${maxEntity + 1} 以上。构件 / 支座 / 连接 / 组 / 截面 / 材料共用这一条水位线。`,
+        `请把它提到 ${maxEntity + 1} 以上。构件 / 连接 / 组 / 截面 / 材料共用这一条水位线（支座不再是独立实体）。`,
       'error',
       'nextId',
     )

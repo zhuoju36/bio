@@ -42,7 +42,6 @@ function blankDocument(): ProjectDocumentV7 {
     surfaceSections: [],
     materials: [],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],

@@ -108,13 +108,23 @@ export function v7Fixture(v6) {
       ? ids[end === 'j' ? 2 : 0]
       : ids[end === 'j' ? ids.length - 1 : 0]
   }
-  const supports = (Array.isArray(v6.supports) ? v6.supports : [])
-    .map((support) => {
-      const { target, ...rest } = support
-      const joint = anchorJoint(target?.member, target?.end)
-      return joint === undefined ? undefined : { ...rest, joint }
-    })
-    .filter((support) => support !== undefined)
+  /**
+   * v6 支座 → **结点属性**（ADR-0057）：`support` 挂到目标 joint 上，
+   * `axes` 上移成该 joint 的 `csys`。文档里不再有 `supports[]`。
+   * 同一 joint 出现多条（v6 允许的重复锚点）时取第一条并在夹具里忽略其余：
+   * 夹具只构造"合法 v7 形状"，重复约束由专门的用例构造。
+   */
+  const jointById = new Map(joints.map((joint) => [joint.id, joint]))
+  for (const support of Array.isArray(v6.supports) ? v6.supports : []) {
+    const jointId = anchorJoint(support?.target?.member, support?.target?.end)
+    if (jointId === undefined) continue
+    const joint = jointById.get(jointId)
+    if (joint === undefined || joint.support !== undefined) continue
+    const { target: _target, axes, ...rest } = support
+    void _target
+    joint.support = rest
+    if (axes !== undefined && joint.csys === undefined) joint.csys = axes
+  }
   const patterns = (Array.isArray(v6.patterns) ? v6.patterns : []).map((pattern) => ({
     ...pattern,
     loads: (Array.isArray(pattern.loads) ? pattern.loads : [])
@@ -156,7 +166,6 @@ export function v7Fixture(v6) {
     nextJointId: joints.length + 1,
     joints,
     members,
-    supports,
     patterns,
     groups,
     ...(rigidLinks.length === 0 ? {} : { rigidLinks }),

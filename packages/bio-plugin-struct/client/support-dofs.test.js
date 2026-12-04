@@ -76,15 +76,16 @@ test('弹簧输入：空串按 0，负值 / 非数在摘要里按 0（不污染�
   assert.deepEqual(supportSpringDofs(['', '', '100', '', '1', '']), ['UZ', 'RY'])
 })
 
-test('保存 payload：旧预设显式带 fixed，弹簧只在正刚度时出现', () => {
-  // v7：支座直接锚 joint（请求体就是 {joint,preset,...}，不再包 action/support）。
+test('保存 payload：PATCH 结点属性的 {support}，弹簧只在正刚度时出现', () => {
+  // ADR-0057：支座是结点属性——body = {support:{preset,fixed,springs?}}，
+  // 寻址用 URL 里的 joint id，请求体里不再有 joint / 支座 id。
   const fixed = buildSupportCreatePayload(
     { joint: 3 },
     { preset: 'pinned', fixed: 0b111, springs: ['0', '0', '0', '0', '0', '0'] },
   )
   assert.equal(fixed.ok, true)
   if (!fixed.ok) return
-  assert.deepEqual(fixed.payload, { joint: 3, preset: 'pinned', fixed: 0b111 })
+  assert.deepEqual(fixed.payload, { support: { preset: 'pinned', fixed: 0b111 } })
 
   const custom = buildSupportCreatePayload(
     { joint: 1 },
@@ -92,7 +93,7 @@ test('保存 payload：旧预设显式带 fixed，弹簧只在正刚度时出现
   )
   assert.equal(custom.ok, true)
   if (!custom.ok) return
-  assert.equal(custom.payload.fixed, 0b100001)
+  assert.equal(custom.payload.support.fixed, 0b100001)
 
   const mixed = buildSupportCreatePayload(
     { joint: 2 },
@@ -100,26 +101,26 @@ test('保存 payload：旧预设显式带 fixed，弹簧只在正刚度时出现
   )
   assert.equal(mixed.ok, true)
   if (!mixed.ok) return
-  assert.deepEqual(mixed.payload.springs, [0, 0, 5e5, 0, 0, 0])
+  assert.deepEqual(mixed.payload.support.springs, [0, 0, 5e5, 0, 0, 0])
 })
 
 test('保存 payload：空自定义 / 弹簧预设无刚度 / 负刚度被前置拦下', () => {
   const empty = buildSupportCreatePayload(
-    { member: 1, end: 'i' },
+    { joint: 1 },
     { preset: 'custom', fixed: 0 },
   )
   assert.equal(empty.ok, false)
   if (!empty.ok) assert.equal(empty.code, 'support-custom-empty')
 
   const noSpring = buildSupportCreatePayload(
-    { member: 1, end: 'i' },
+    { joint: 1 },
     { preset: 'spring', fixed: 0 },
   )
   assert.equal(noSpring.ok, false)
   if (!noSpring.ok) assert.equal(noSpring.code, 'support-springs-missing')
 
   const negative = buildSupportCreatePayload(
-    { member: 1, end: 'i' },
+    { joint: 1 },
     { preset: 'spring', fixed: 0, springs: ['0', '-1', '0', '0', '0', '0'] },
   )
   assert.equal(negative.ok, false)

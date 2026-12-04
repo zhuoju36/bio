@@ -19,7 +19,6 @@ import {
   memberEndPointsOf,
   memberJointIds,
   memberPointList,
-  supportJointOf,
 } from './joints.js'
 
 function sampleDocument() {
@@ -85,11 +84,6 @@ test('linkSegmentsOf：v7 连接 = members[].kind:"link"，两端由 joint id �
   assert.deepEqual(linkSegmentsOf(sampleDocument()), [
     { id: 12, from: [6, 0, 0], to: [6, 0, 3], groupIds: [7] },
   ])
-})
-
-test('supportJointOf：支座直接锚 joint id（v6 的 target.member/end 不认）', () => {
-  assert.equal(supportJointOf({ joint: 3 }), 3)
-  assert.equal(supportJointOf({ target: { kind: 'member-end', member: 1, end: 'i' } }), undefined)
 })
 
 test('请求体：建点 / 按 id 删除，绝不退回 v6 的 points / action+index', () => {

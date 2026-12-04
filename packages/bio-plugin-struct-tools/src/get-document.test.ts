@@ -38,7 +38,8 @@ function document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7
     nextId: 20,
     nextJointId: 5,
     joints: [
-      { id: 1, coords: [0, 0, 0] },
+      // 支座是结点属性（ADR-0057）：文档里没有 supports[]，只有 joint.support。
+      { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
       { id: 2, coords: [6, 0, 0] },
       { id: 3, coords: [0, 0, 1] },
       { id: 4, coords: [0, 1, 1] },
@@ -63,7 +64,6 @@ function document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7
     surfaceSections: [],
     materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11 }],
     groups: [],
-    supports: [{ id: 4, joint: 1, preset: 'fixed' }],
     patterns: [
       {
         id: 6,
@@ -178,13 +178,14 @@ test('摘要：include 返回 joints（id + 坐标）、支座（joint id）与�
     returned: 4,
     truncated: false,
     items: [
-      { id: 1, coords: [0, 0, 0] },
+      // 支座 / 局部坐标系是结点属性：有才输出，自由结点不多带字段。
+      { id: 1, coords: [0, 0, 0], support: 'fixed' },
       { id: 2, coords: [6, 0, 0] },
       { id: 3, coords: [0, 0, 1] },
       { id: 4, coords: [0, 1, 1] },
     ],
   })
-  assert.deepEqual(summary.supports?.items, [{ id: 4, joint: 1, preset: 'fixed' }])
+  assert.deepEqual(summary.supports?.items, [{ joint: 1, preset: 'fixed' }])
   assert.equal(summary.loads?.total, 2)
   assert.deepEqual(summary.loads?.byKind, { dead: 1, wind: 1 })
   assert.deepEqual(summary.loads?.byPattern, [
@@ -241,12 +242,16 @@ test('摘要：大文档只吐一页（默认 100 / 上限 500）', () => {
 })
 
 test('摘要：joints/支座列表有硬上限，超出时显式 truncated', () => {
-  const supports = Array.from({ length: SHORT_LIST_CAP + 5 }, (_unused, index) => ({
+  // 支座是结点属性：要造 N 个支座就得有 N 个带 support 的结点。
+  const supportedJoints = Array.from({ length: SHORT_LIST_CAP + 5 }, (_unused, index) => ({
     id: index + 1,
-    joint: 1,
-    preset: 'fixed' as const,
+    coords: [index, 0, 0] as const,
+    support: { preset: 'fixed' as const },
   }))
-  const summary = summarizeDocument(document({ supports }), { include: ['supports'] })
+  const summary = summarizeDocument(
+    document({ joints: supportedJoints, nextJointId: SHORT_LIST_CAP + 6 }),
+    { include: ['supports'] },
+  )
 
   assert.equal(summary.supports?.total, SHORT_LIST_CAP + 5)
   assert.equal(summary.supports?.returned, SHORT_LIST_CAP)

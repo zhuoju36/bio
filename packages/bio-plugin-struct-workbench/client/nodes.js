@@ -10,8 +10,12 @@
  * ## 这里做什么、不做什么
  *
  * 面板要的不是"文档里有哪些 joint"这一条，而是"这个 joint 上挂了什么"：
- * 归属构件 / 支座 / 连接。这些是**由引用反向汇总**出来的只读视图，不是第二份
- * 结点表：id / 坐标都直接取 `document.joints`，面板显示与文档是同一份事实。
+ * 归属构件 / 连接，以及**结点属性**（支座 `support` / 局部坐标系 `csys`）。
+ * 这些都是从 `document.joints` 直接读出的只读视图，不是第二份结点表：
+ * id / 坐标 / 属性都直接取 `joint`，面板显示与文档是同一份事实。
+ *
+ * 支座没有独立实体（ADR-0057）：`node.support` 就是 `joint.support`，
+ * `node.hasSupport` 是它的布尔摘要；`node.csys` 是局部坐标系（缺省 = 全局）。
  *
  * 构件端点的 `i` / `j` 仍按 **v6 锚点口径**取 joint：
  *  - frame / solid / link：`joints[0]` 与 `joints[last]`；
@@ -304,7 +308,17 @@ function buildNodeIndex(document) {
     const point = readPoint(joint.coords)
     // 坐标坏掉的 joint 不进视图：面板显示一个没有坐标的结点只会误导。
     if (point === undefined) continue
-    const node = { id, point, memberIds: [], supportIds: [], linkIds: [] }
+    // 支座 / 局部坐标系是结点属性（ADR-0057）：直接随结点带出，不再有
+    // "supportIds 反向引用"这一步（那会让支座重新获得独立身份）。
+    const node = {
+      id,
+      point,
+      memberIds: [],
+      linkIds: [],
+      hasSupport: joint.support !== undefined,
+      support: joint.support,
+      csys: joint.csys,
+    }
     nodes.push(node)
     byId.set(id, node)
   }
@@ -335,15 +349,6 @@ function buildNodeIndex(document) {
     }
   }
 
-  for (const support of asArray(document?.supports)) {
-    const supportId = finiteNumber(support?.id)
-    const jointId = finiteNumber(support?.joint)
-    if (supportId === undefined || jointId === undefined) continue
-    const node = byId.get(jointId)
-    if (node === undefined) continue
-    if (!node.supportIds.includes(supportId)) node.supportIds.push(supportId)
-  }
-
   return { nodes, byId }
 }
 
@@ -371,7 +376,8 @@ function cachedNodeIndex(document) {
  * @param {object | null | undefined} document
  * @returns {{ nodes: Array<{
  *   id: number, point: readonly [number, number, number],
- *   memberIds: number[], supportIds: number[], linkIds: number[]
+ *   memberIds: number[], linkIds: number[],
+ *   hasSupport: boolean, support: object | undefined, csys: object | undefined
  * }> }}
  */
 export function documentNodesOf(document) {

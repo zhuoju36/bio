@@ -15,8 +15,8 @@ import type {
   CaseSpecFor,
   CaseType,
   DocumentLoadCombination,
+  LocalAxes,
   SpectrumCombineOptions,
-  SupportAxes,
   TimeSeriesPoint,
 } from './document.ts'
 
@@ -153,6 +153,32 @@ export interface AnalysisElement {
 }
 
 /**
+ * **结点局部坐标系**（IR 形态；ADR-0057 §3）。
+ *
+ * 与文档层 `Joint.csys` / v6 `Support.axes` **同一表示**（不引入第二套）：
+ * 三行是局部 x/y/z 轴在全局中的方向余弦，派生原样汇总、不归一化不重构。
+ *
+ * ## 与 femrs 内核逐条一致的语义
+ *
+ * 结点出现在本表中时，**约束类量按局部系解释**：
+ *  - {@link Restraint.fixed} / {@link Restraint.springs} / {@link Restraint.settlement}；
+ *  - `LoadCase.prescribedDisplacements[].values`。
+ *
+ * 而 **{@link LoadEntry}（结点集中力 / 力矩）恒全局**——内核的结点力入口没有
+ * 旋转概念，派生在投影文档时已经把它旋转到全局（ADR-0057 §4）。两层共用同一
+ * 口径，适配层不得再旋转一次。
+ *
+ * 缺省（或结点不在本表中）= 全局坐标轴。同一结点**至多一条**记录：坐标基是
+ * 结点属性，两套轴就是两套真相。
+ */
+export interface NodeLocalAxes {
+  /** 结点 id（与 `model.nodes[].id` 同一空间）。 */
+  readonly node: number
+  /** 局部 x/y/z 轴在全局中的方向余弦（右手单位正交基）。 */
+  readonly axes: LocalAxes
+}
+
+/**
  * 结点自由度约束。
  *
  * 三条约束来源同属一个结构，而不是拆成 `Restraint[]` + `SupportSpring[]` +
@@ -163,11 +189,17 @@ export interface AnalysisElement {
  *    拆表就要在每个求解器里重新做"按节点+自由度对齐"，迟早会有一处漏掉；
  *  - 三者都是**机械量**（掩码 / 刚度 / 位移值），不是工程层的意图，
  *    一起进 `inputHash` 才能保证"改了沉降就失效旧结果"；
- *  - 派生层的一个 `Support` 正好产出一条 `Restraint`，拆表会让"一个支座"
+ *  - 派生层的一个 `JointSupport` 正好产出一条 `Restraint`，拆表会让"一个支座"
  *    在 IR 里变成两条互不知情的记录。
  *
  * 三者可以**同时出现**，但同一自由度上不能既是"约束"（`fixed` 位或非零
  * `settlement`）又带非零 `springs`。
+ *
+ * ## 坐标系
+ *
+ * 约束分量按**全局**轴解释；若该结点在 {@link AnalysisModel.nodeAxes} 中给出
+ * 局部基，则 `fixed` 掩码 / `springs` / `settlement` 的分量改按**该局部系**
+ * 解释（与 femrs 内核 `setNodeAxes` 的顺序语义一致：先设轴、再下约束）。
  */
 export interface Restraint {
   /** 约束作用的结点。 */
@@ -202,12 +234,12 @@ export interface Restraint {
   /**
    * 指定位移（支座沉降 / 强制位移），按自由度给出（长度 = 模型自由度）。
    *
-   * 单位随自由度：平动为 **m**、转动为 **rad**。正方向由 {@link Restraint.axes}
-   * 决定：缺省时沿该分量的**全局正方向**，给了 axes 时沿对应的**局部轴正方向**；
-   * 派生**不替用户翻转符号**：
+   * 单位随自由度：平动为 **m**、转动为 **rad**。正方向由**结点局部系**决定
+   * （{@link AnalysisModel.nodeAxes}）：结点没有局部基时沿该分量的**全局正方向**，
+   * 有局部基时沿对应的**局部轴正方向**；派生**不替用户翻转符号**：
    *
-   * > 全局 Z 向上、无 axes 时，向下沉降 `δ` 应写 `settlement[2] = -δ`；
-   * > 水平沉降沿 +X 写正值。文档层 `Support.settlement` 用的是同一约定，
+   * > 全局 Z 向上、无局部基时，向下沉降 `δ` 应写 `settlement[2] = -δ`；
+   * > 水平沉降沿 +X 写正值。文档层 `JointSupport.settlement` 用的是同一约定，
    * > 派生原样转写。
    *
    * 非零分量表示该自由度的位移被**强约束**为该值（等价于 `fixed` 位 + 指定的
@@ -222,23 +254,19 @@ export interface Restraint {
    * 所有分量必须有限：`NaN` / `Infinity` 会让整张位移向量变成 NaN。
    */
   readonly settlement?: readonly number[]
-  /**
-   * 约束作用的局部坐标轴（ADR-0027）；缺省 = 全局坐标轴。
-   *
-   * 与文档层 `Support.axes` **同一表示**（不引入第二套）：三行是局部 x/y/z 轴在
-   * 全局中的方向余弦，`fixed` 掩码 / `springs` / `settlement` 的分量随之解释为
-   * 该局部系。派生原样透传、不归一化不重构——重新构造轴基会让"文档里的基"与
-   * "算出来的基"差一次舍入，却仍能算出结果。
-   *
-   * 进 `inputHash`：换轴 = 换输入，旧结果必须失效。
-   */
-  readonly axes?: SupportAxes
 }
 
-/** 结点集中力/力矩。 */
+/**
+ * 结点集中力/力矩。
+ *
+ * **恒全局**：分量沿全局轴，且**不受** {@link AnalysisModel.nodeAxes} 影响。
+ * 这与 femrs 内核一致（结点力入口没有旋转概念）；文档层的结点荷载分量可能在
+ * 结点局部系里书写，但派生是唯一换算点——投影进 IR 时已经旋转到全局
+ * （ADR-0057 §4）。适配层不得再按 `nodeAxes` 旋转一次，否则方向错两次。
+ */
 export interface LoadEntry {
   readonly node: number
-  /** 作用的自由度序号，从 0 开始。 */
+  /** 作用的自由度序号，从 0 开始（全局自由度基）。 */
   readonly dof: number
   readonly value: number
 }
@@ -769,8 +797,10 @@ export interface PrescribedDisplacement {
   /**
    * 每个自由度的指定位移，长度 = `model.dofs`；平动 m、转动 rad。
    *
-   * 正值沿**全局**坐标正方向 / 右手定则（与 `Restraint.settlement` 同一约定；
-   * 文档层 `DisplacementLoad.components` 用它自己的 `ux…` 键名表达同一含义）。
+   * 方向由**结点局部系**决定（与 `Restraint.settlement` 同一约定）：
+   * 结点在 {@link AnalysisModel.nodeAxes} 中给出局部基时，分量沿**局部轴**
+   * 解释（内核 `setConstraint` 按结点旋转换算到全局）；否则沿**全局**正方向 /
+   * 右手定则。派生**原样透传**，不提前旋转——提前转一次、内核再转一次就错了。
    */
   readonly values: readonly number[]
 }
@@ -1395,6 +1425,22 @@ export interface AnalysisModel {
   readonly nodes: readonly AnalysisNode[]
   readonly elements: readonly AnalysisElement[]
   readonly restraints?: readonly Restraint[]
+  /**
+   * **结点局部坐标系**（ADR-0057 §3）：每个结点至多一条，缺省 = 全局轴。
+   *
+   * 语义与 femrs 内核**逐条一致**（不引入第二套换算）：
+   *  - {@link Restraint.fixed} / {@link Restraint.springs} /
+   *    {@link Restraint.settlement} 与 `PrescribedDisplacement.values`
+   *    ——结点出现在本表中时按**局部系**解释，否则全局；
+   *  - {@link LoadEntry}（结点集中力 / 力矩）——**恒全局**，本表不影响它。
+   *
+   * 派生是唯一换算点：v7 的 `joints[].csys` 原样汇总到这里，提供给内核的
+   * `setNodeAxes`；适配层**不**旋转结点荷载、也不重构轴基。
+   *
+   * 进 `inputHash`：整个 IR 由 `canonicalizeIr` 规范化序列化，**换轴 = 换输入**，
+   * 旧结果（按全局轴算出来的反力 / 位移）必须失效。
+   */
+  readonly nodeAxes?: readonly NodeLocalAxes[]
   /**
    * **多点约束（MPC）**：刚性连接的自由度相等约束（P5.2，ADR-0040）。
    *

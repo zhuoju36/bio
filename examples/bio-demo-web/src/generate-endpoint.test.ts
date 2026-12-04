@@ -63,7 +63,7 @@ test('replace（缺省）：从零生成 48 节点 / 87 构件 / 12 支座，且
   // 没有基准文档 → 新工程；身份由端点创建，不是从某份文档抄来的。
   assert.equal(result.document.name, NEW_DOCUMENT_NAME)
   assert.equal(result.document.members.length, 87)
-  assert.equal(result.document.supports.length, 12)
+  assert.equal(result.document.joints.filter((joint) => joint.support !== undefined).length, 12)
   // 生成器缺省只补 C30 / 柱 / 梁，不建板（want.slabs 缺省 false）。
   assert.deepEqual(
     result.document.materials.map((material) => material.name),
@@ -122,7 +122,9 @@ test('append：在已有文档上追加（构件叠加两份），身份与旧�
   // 首层柱脚已有支座：生成器**跳过**而不是重复创建（同节点不允许两个支座），
   // 所以本次 supports 是 0、文档里的支座数不变，报告里说明跳过了多少个。
   assert.equal(appended.report.supports, 0)
-  assert.equal(appended.document.supports.length, before.supports.length)
+  const supportCount = (doc: { readonly joints: readonly { readonly support?: unknown }[] }): number =>
+    doc.joints.filter((joint) => joint.support !== undefined).length
+  assert.equal(supportCount(appended.document), supportCount(before))
   assert.match(appended.report.notes.join('\n'), /跳过这些支座/)
   // `from` 是严格打开：已有文档没有被端点就地改写（请求体里的对象只读）。
   assert.equal(before.members.length, 87)
@@ -195,22 +197,21 @@ test('坏参数：未知 mode / 缺 options / 坏文档都显式 400，不猜不
 
 test('replace 可以拿一份"有内容错误"的基准文档从零重建（清空后不再受旧错误拖累）', () => {
   const first = expectSuccess(generateRequest({ options: baseOptions() })).document
-  const firstSupport = first.supports[0]
-  assert.ok(firstSupport !== undefined, '生成的文档应当有首层柱脚支座')
-  // 人为弄坏：悬空的支座引用（打开会报 error），但 replace 不保留实体。
+  const supportedJoint = first.joints.find((joint) => joint.support !== undefined)
+  assert.ok(supportedJoint !== undefined, '生成的文档应当有首层柱脚支座')
+  // 人为弄坏：支座预设非法（打开会报 error），但 replace 不保留实体。
   const broken = {
     ...first,
-    supports: [
-      {
-        ...firstSupport,
-        target: { kind: 'member-end', member: 999_999, end: 'i' },
-      },
-    ],
+    joints: first.joints.map((joint) =>
+      joint.id === supportedJoint.id
+        ? { ...joint, support: { preset: 'not-a-preset' } }
+        : joint,
+    ),
   } as unknown as ProjectDocument
 
   const replaced = expectSuccess(generateRequest({ document: broken, options: baseOptions() }))
   assert.equal(replaced.document.members.length, 87)
-  assert.equal(replaced.document.supports.length, 12)
+  assert.equal(replaced.document.joints.filter((joint) => joint.support !== undefined).length, 12)
   assert.equal(replaced.analysisBlocked, false)
 })
 

@@ -161,7 +161,7 @@ export interface DxfImportReport {
    * 计划坐标点按 1 µm 吸附后涉及的 document joint 数（新建 + 复用）。
    *
    * v7 的几何唯一来源是 `joints`：预览与写入都按同一份计划 / 同一份当前文档
-   * 算这三个数，用户可按"会新建几个结点"判断这次导入的规模。
+   * 算这三个数，用户可按"会新建几个节点"判断这次导入的规模。
    */
   readonly joints: number
   /** 本次会**新建**的 joint 数（坐标不与当前文档任何 joint 重合）。 */
@@ -461,7 +461,7 @@ export interface DxfJointStats {
 /**
  * 计算一次导入会新建 / 复用多少 joint。
  *
- * 与写入路径共用 {@link plannedSpecs}：预览说"新建 3 个结点"，写入时
+ * 与写入路径共用 {@link plannedSpecs}：预览说"新建 3 个节点"，写入时
  * `tx.addJoints` 在 1 µm 容差内复用已有 joint，新建数必然一致。
  */
 export function jointStatsOfPlan(
@@ -620,7 +620,7 @@ function definitionsV7(
  * 候选文档：当前文档（v7）+ 计划新增的构件 / 连接（id 按同一发号器预分配）。
  *
  * 与写入共用 {@link plannedSpecs} / {@link definitionsV7}，几何只解析一次坐标、
- * joint id 只在候选与写入各解析一次（写入时 `addJoints` 会复用已有结点）。
+ * joint id 只在候选与写入各解析一次（写入时 `addJoints` 会复用已有节点）。
  */
 function candidateDocument(
   document: ProjectDocumentV7,

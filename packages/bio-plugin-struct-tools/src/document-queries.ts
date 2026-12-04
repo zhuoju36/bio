@@ -61,7 +61,7 @@ export const QUERY_LIMIT_MAX = 200
 
 /** 样本块允许的类型（字段特征说明用）。 */
 export const SAMPLE_FIELDS = Object.freeze({
-  joints: ['id', 'coords', 'name'],
+  joints: ['id', 'coords', 'name', 'support', 'csys'],
   members: ['id', 'kind', 'name', 'sectionId', 'materialId', 'joints', 'interiorJoints', 'surfaceBehavior'],
   patterns: ['id', 'name', 'kind', 'selfWeightMultiplier', 'loads'],
   cases: ['name', 'type', 'loads', 'spec', 'continuesFrom'],
@@ -69,7 +69,7 @@ export const SAMPLE_FIELDS = Object.freeze({
   materials: ['id', 'name', 'kind', 'E', 'nu', 'density', 'alphaT'],
   frameSections: ['id', 'name', 'shape', 'params'],
   surfaceSections: ['id', 'name', 'params'],
-  supports: ['id', 'joint', 'preset', 'fixed'],
+  supports: ['joint', 'preset', 'fixed'],
   groups: ['id', 'name', 'kind', 'jointIds', 'attributes'],
   rigidLinks: ['id', 'name', 'master', 'slave', 'dofs'],
 } as const)
@@ -744,12 +744,17 @@ export function queryDocument(
       }))
       break
     case 'supports':
-      rows = asArray(document.supports).map((support) => ({
-        id: typeof support?.id === 'number' ? support.id : 0,
-        joint: support?.joint,
-        preset: typeof support?.preset === 'string' ? support.preset : '?',
-        ...(typeof support?.fixed === 'number' ? { fixed: support.fixed } : {}),
-      }))
+      // 支座是结点属性（ADR-0057）：一行 = 一个带支座的结点，没有支座 id。
+      rows = asArray(document.joints)
+        .filter((joint) => joint !== null && typeof joint === 'object' && joint.support !== undefined)
+        .map((joint) => {
+          const support = joint.support!
+          return {
+            joint: joint.id,
+            preset: typeof support.preset === 'string' ? support.preset : '?',
+            ...(typeof support.fixed === 'number' ? { fixed: support.fixed } : {}),
+          }
+        })
       break
     case 'rigid-links':
       rows = asArray(document.rigidLinks).map((link) => ({

@@ -179,7 +179,12 @@ test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤
     [0, 0, 4],
     [6, 0, 4],
   ])
-  const copySupport = projectV6(store).supports.find((candidate) => candidate.id !== 20)
+  // v6 视图的支座 id 是**新发**的（v7 的 JointSupport 不存旧 id），所以按锚点
+  // 找副本那条，而不是按 id != 原件 id 猜。
+  const copySupport = projectV6(store).supports.find(
+    (candidate) =>
+      candidate.target.kind === 'member-end' && candidate.target.member === 30,
+  )
   assert.ok(copySupport !== undefined)
   assert.deepEqual(copySupport.target, { kind: 'member-end', member: 30, end: 'j' })
   const copyNodal = projectV6(store)

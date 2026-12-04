@@ -56,7 +56,6 @@ import type {
   LoadCaseKind,
   LoadPatternV7,
   LoadV7,
-  MemberEnd,
   Point3,
   ProjectDocumentV7,
   StagedConstructionStage,
@@ -206,7 +205,9 @@ export function fieldOfLoadMessage(message: string, fallback = 'load'): string {
   if (component !== null) return `${fallback}.components.${component[1]}`
   if (message.includes('集度 q=')) return `${fallback}.q`
   if (message.includes('方向 direction=')) return `${fallback}.direction`
-  if (message.includes('端部 end=')) return `${fallback}.end`
+  // 节点荷载 / 强制位移没有位置概念（ADR-0057）：store 拒绝 `member`/`end`/
+  // `at`/`t`/`position` 时，红框打在 `load` 上而不是某个位置字段（那字段已不存在）。
+  if (message.includes('不接受位置字段')) return fallback
   if (message.includes('joint') || message.includes('结点荷载锚定') || message.includes('结点编号')) {
     return `${fallback}.joint`
   }
@@ -446,11 +447,12 @@ function memberAcceptsLoadKind(
     const behavior = member?.surface?.behavior
     return behavior !== 'plate' && behavior !== 'none'
   }
-  if (loadKind === 'line' || loadKind === 'displacement') {
+  if (loadKind === 'line') {
     return memberKind === 'frame'
   }
-  // nodal：框架与面都锚在构件端点（面取 corners[0] / corners[2]）。
-  return memberKind === 'frame' || memberKind === 'surface'
+  // 节点荷载 / 强制位移不锚构件（ADR-0057）：调用方已在入口拒绝构件目标，
+  // 这里返回 false 只是让"漏网"的请求走同一条跳过路径，不会被当成可施加。
+  return false
 }
 
 /** 解析 `targets`：memberIds / surfaceIds / jointIds。畸形项进入 `skipped`。 */
@@ -517,10 +519,25 @@ function readApplyTargets(
 }
 
 
-/** 荷载 kind 是否只锚在构件端点上（决定目标解析与 replace 键）。 */
-function isEndAnchoredKind(kind: string): boolean {
+/**
+ * 荷载 kind 是否只锚在**结点**上（节点荷载 / 强制节点位移）。
+ *
+ * ADR-0057 起这两种荷载没有位置概念：只能按 `targets.jointIds` 施加，文档
+ * 条目的锚点就是 `{ joint, components }`。它们与仍锚构件的线 / 面 / 温度 /
+ * 应变 / 面压力分成两条目标解析路径。
+ */
+function isNodeAnchoredKind(kind: string): boolean {
   return kind === 'nodal' || kind === 'displacement'
 }
+
+/**
+ * 节点荷载 / 强制位移身上**不允许出现**的位置键。
+ *
+ * 与 store 的入口守卫同一份清单：这里提前 4xx 是为了给出"该改成 jointIds"
+ * 的可操作文案，而不是把请求交给 store 后得到一句通用报错。`member` / `end`
+ * 是 v6 没有结点实体时的妥协表达，保留它们等于两套锚点语义并存。
+ */
+const NODE_LOAD_POSITION_KEYS = ['member', 'end', 'at', 't', 'position'] as const
 
 /** 两次校验结果里"本次编辑新增的 error"（按 code + subject 计数比较）。 */
 function addedErrors(
@@ -580,10 +597,12 @@ function newContentErrorsV7(
 /**
  * `action:'apply'`：把一条荷载施加到**当前选择解析出的目标**上（P6.5）。
  *
- * 目标解析（与设计文档 §1 一致）：
- *  - `memberIds` / `surfaceIds`：直接按构件 id，逐目标检查种类兼容；
- *  - `joints`：按坐标簇找**规范锚点**（最低构件 id、i 优先），只能承载
- *    结点荷载 / 强制位移；孤立节点显式拒绝（不进分析 IR）。
+ * 目标解析（ADR-0057 §9）：
+ *  - 线 / 面 / 温度 / 应变 / 面压力：按 `memberIds` / `surfaceIds` 的构件 id，
+ *    逐目标检查种类兼容；
+ *  - 节点荷载 / 强制位移：**只接受 `jointIds`**（持久身份，锚 `joint`）。
+ *    `memberIds` / `surfaceIds` 对这两种 kind **显式拒绝**——节点荷载没有
+ *    位置概念，没有"构件的哪一端"可填；孤立节点同样显式拒绝（不进分析 IR）。
  *
  * 一条命令 = 一步撤销：`replace` 的删除 + 新增在同一个 `store.transaction` 里
  * 提交，失败整体回滚；写之前先用 `validateProjectDocument` 比较"新增 error"。
@@ -634,6 +653,11 @@ export function loadApplyRequest(
     )
   }
 
+  const nodeAnchored = isNodeAnchoredKind(kind)
+  const kindLabel = kind === 'nodal' ? '节点荷载' : '强制节点位移'
+  const positionCode =
+    kind === 'nodal' ? 'nodal-load-position-removed' : 'displacement-load-position-removed'
+
   // v7 硬切：节点目标只按 joint id 引用。旧 `targets.joints` 是**坐标**数组，
   // 按坐标匹配会把结点身份换成"按容差重新合并"的新身份；仓内没有产品调用方，
   // 直接 4xx 并指向 jointIds（不能静默跳过——用户会以为荷载已经施加）。
@@ -646,6 +670,42 @@ export function loadApplyRequest(
         '坐标选择请先在客户端解析成 joint id 再提交。',
       'targets.joints',
     )
+  }
+
+  // 节点荷载 / 强制位移没有位置概念：请求体里带构件 / 面目标或位置键一律拒绝，
+  // 不静默改锚。静默改锚会让用户以为荷载落在"A 构件的 i 端"，实际是结点；
+  // 结点漂移后两者结果不同却看不出哪里错了。
+  if (nodeAnchored) {
+    const rawLoad = load as unknown as Record<string, unknown>
+    const positionalLoad = NODE_LOAD_POSITION_KEYS.filter(
+      (key) => Object.hasOwn(rawLoad, key) && rawLoad[key] !== undefined,
+    )
+    if (positionalLoad.length > 0) {
+      return fail(
+        positionCode,
+        `${kindLabel}没有位置概念，只能施加到结点：` +
+          `load.${positionalLoad.join(' / load.')} 已删除。` +
+          'v7 里它作用在整条结点上（{ joint, components }）；请删掉这些键，' +
+          '要作用在构件上的某一点请改用线荷载或先在该处建结点。',
+        'load',
+      )
+    }
+    if (isRecord(rawTargets)) {
+      for (const field of ['memberIds', 'surfaceIds'] as const) {
+        const value = rawTargets[field]
+        // 空数组允许（新客户端为保持请求形状会发 `memberIds: []`）；只要
+        // 出现任何构件 / 面目标（甚至不是数组）就显式拒绝，不静默忽略。
+        if (value === undefined) continue
+        if (Array.isArray(value) && value.length === 0) continue
+        return fail(
+          positionCode,
+          `${kindLabel}没有位置概念，只能施加到结点：` +
+            `targets.${field} 对 ${kind} 不适用（它描述"构件的哪个位置"）。` +
+            '请改用 targets.jointIds（GET /api/struct/joints 可查现有结点编号）。',
+          `targets.${field}`,
+        )
+      }
+    }
   }
 
   const skipped: ApplyTargetSkip[] = []
@@ -661,7 +721,6 @@ export function loadApplyRequest(
     if (first !== undefined) endpointJointIds.add(first)
     if (last !== undefined) endpointJointIds.add(last)
   }
-  const endAnchored = isEndAnchoredKind(kind)
   const loadRest: Record<string, unknown> = { ...(load as unknown as Record<string, unknown>) }
   delete loadRest['member']
   delete loadRest['end']
@@ -674,12 +733,19 @@ export function loadApplyRequest(
     resolved.push({ key, label, next })
   }
 
-  // 构件 / 面目标：端锚荷载（结点荷载 / 强制位移）解析到该端的 joint id；
-  // 其余荷载（线 / 面 / 温度 / 应变 / 面压力）仍锚构件 id。
+  // 构件 / 面目标：只承载线 / 面 / 温度 / 应变 / 面压力（仍锚构件 id）。
+  // 节点荷载 / 强制位移在上面已被显式拒绝，不会走到这里。
   for (const memberId of [...targets.memberIds, ...targets.surfaceIds]) {
     const member = memberById.get(memberId)
     if (member === undefined) {
       skipped.push({ target: `构件 #${String(memberId)}`, reason: '不在当前文档中。' })
+      continue
+    }
+    if (nodeAnchored) {
+      skipped.push({
+        target: `构件 #${String(memberId)}`,
+        reason: `${kindLabel}没有位置概念，只能施加到结点。`,
+      })
       continue
     }
     if (!memberAcceptsLoadKind(member, kind)) {
@@ -689,42 +755,20 @@ export function loadApplyRequest(
       })
       continue
     }
-    if (!endAnchored) {
-      addResolved(
-        `member:${String(memberId)}`,
-        `构件 #${String(memberId)}`,
-        { ...loadRest, member: memberId } as unknown as LoadV7,
-      )
-      continue
-    }
-    const end = readEnd(load)
-    if (end === undefined) {
-      skipped.push({
-        target: `构件 #${String(memberId)}`,
-        reason: `${kind === 'nodal' ? '结点荷载' : '强制节点位移'}必须指明端部 i / j（跨内位置请用「跨内集中力」）。`,
-      })
-      continue
-    }
-    const jointId = end === 'i' ? member.joints[0] : member.joints[member.joints.length - 1]
-    if (jointId === undefined) {
-      skipped.push({ target: `构件 #${String(memberId)}`, reason: '没有可锚定的端部结点。' })
-      continue
-    }
     addResolved(
-      `joint:${String(jointId)}`,
-      `构件 #${String(memberId)} 的 ${end} 端（joint #${String(jointId)}）`,
-      { ...loadRest, joint: jointId } as unknown as LoadV7,
+      `member:${String(memberId)}`,
+      `构件 #${String(memberId)}`,
+      { ...loadRest, member: memberId } as unknown as LoadV7,
     )
   }
 
-  // 节点目标：v7 里只按 **joint id** 引用（持久身份），只接受构件端点上的 joint；
-  // 有多个端点时取 joint id 最小（与旧"最低构件 id、i 优先"同一确定性口径）。
+  // 节点目标：v7 里只按 **joint id** 引用（持久身份），只接受构件端点上的 joint。
   for (const jointId of targets.jointIds) {
     if (!jointById.has(jointId)) {
       skipped.push({ target: `结点 #${String(jointId)}`, reason: '不在当前文档中。' })
       continue
     }
-    if (!endAnchored) {
+    if (!nodeAnchored) {
       skipped.push({
         target: `结点 #${String(jointId)}`,
         reason: `节点选择只支持结点荷载 / 强制节点位移；${kind} 荷载请选构件或面。`,
@@ -820,12 +864,6 @@ function existingLoadTargetKeyV7(load: LoadV7): string | undefined {
   }
   const member = load['member']
   return typeof member === 'number' ? `member:${String(member)}` : undefined
-}
-
-/** 读请求体里 `load.end`（只接受 i / j；其余按"没给"处理）。 */
-function readEnd(load: Load): MemberEnd | undefined {
-  if (load.kind !== 'nodal' && load.kind !== 'displacement') return undefined
-  return load.end === 'i' || load.end === 'j' ? load.end : undefined
 }
 
 /**

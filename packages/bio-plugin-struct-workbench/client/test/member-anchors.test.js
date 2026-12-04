@@ -109,7 +109,7 @@ test('结点视图：全部顶点参与（体块 8 点 + 四面体 4 点），�
   assert.equal(owned.length, 8)
 })
 
-test('支座：锚在 joint 上（v7 `support.joint`），节点视图给出 supportIds', () => {
+test('支座：结点属性，节点视图给出 support / hasSupport（无支座实体 id）', () => {
   const document = v7Fixture({
     members: [
       {
@@ -126,8 +126,10 @@ test('支座：锚在 joint 上（v7 `support.joint`），节点视图给出 sup
   })
   const origin = node([0, 0, 0], document)
   const last = node([0, 1, 1], document)
-  assert.deepEqual(origin?.supportIds, [7])
-  assert.deepEqual(last?.supportIds, [8])
+  assert.equal(origin?.hasSupport, true)
+  assert.equal(origin?.support?.preset, 'fixed')
+  assert.equal(last?.hasSupport, true)
+  assert.equal(last?.support?.preset, 'pinned')
 })
 
 test('荷载目标：体块端点可解析（joint → 坐标），不抛异常', () => {

@@ -388,7 +388,7 @@ test('属性：选中的 joint 显示结点坐标与引用计数（v7 joints 一
     '属性面板必须直接显示 document.joints 里的坐标',
   )
   assert.equal(rows.get(t('workbench.node-members')), t('workbench.count-roots', { count: 2 }))
-  assert.equal(rows.get(t('workbench.node-supports')), t('workbench.count-items', { count: 0 }))
+  assert.equal(rows.get(t('workbench.node-support')), t('workbench.node-support-free'))
   // 孤立 joint：没有构件引用，仍显示坐标（用户要能确认自己点画在哪）。
   const isolatedId = document.joints.length + 1
   const withIsolated = {
@@ -463,20 +463,20 @@ function surfaceDocument() {
   return document
 }
 
-/** 一个固定支座（挂在构件 1 的 i 端）。 */
+/** 一个固定支座（v6 夹具输入 → 折叠成构件 1 i 端 joint 的结点属性）。 */
 function supportDocument() {
-  const document = sampleDocument()
-  document.supports = [
-    { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
-  ]
-  return document
+  return sampleDocument({
+    supports: [
+      { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+    ],
+  })
 }
 
 test('属性：框架 / 面 / 支座 / 连接都只剩只读值与「去指定」引导', () => {
   const cases = [
     { document: sampleDocument(), selection: { kind: 'member', id: 3 } },
     { document: surfaceDocument(), selection: { kind: 'member', id: 3 } },
-    { document: supportDocument(), selection: { kind: 'support', id: 8 } },
+    { document: supportDocument(), selection: { kind: 'node', id: 1 } },
     { document: sampleDocumentWithLink(), selection: { kind: 'link', id: 12 } },
   ]
   for (const view of cases) {
@@ -504,7 +504,7 @@ test('属性：所有选中类型都没有编辑控件——包括分组 / 刚�
   const cases = [
     { document: sampleDocument(), selection: { kind: 'member', id: 1 } },
     { document: surfaceDocument(), selection: { kind: 'member', id: 3 } },
-    { document: supportDocument(), selection: { kind: 'support', id: 8 } },
+    { document: supportDocument(), selection: { kind: 'node', id: 1 } },
     { document: sampleDocumentWithLink(), selection: { kind: 'link', id: 12 } },
     { document: withRigidLink, selection: { kind: 'rigid-link', id: 13 } },
     { document: sampleDocument(), selection: { kind: 'group', id: 30 } },

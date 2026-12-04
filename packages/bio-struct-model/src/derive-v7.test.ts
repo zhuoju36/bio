@@ -27,6 +27,9 @@ import type {
   DocumentMember,
   DocumentMemberV7,
   FrameSectionDef,
+  Joint,
+  Load,
+  LocalAxes,
   MaterialDef,
   Point3,
   ProjectDocument,
@@ -539,5 +542,138 @@ test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并
     v7Ms <= budget,
     `v7 派生 ${v7Ms.toFixed(0)} ms 必须不慢于 v6 ${v6Ms.toFixed(0)} ms（预算 ${budget.toFixed(0)} ms）；` +
       `v7 校验单独耗时 ${validateMs.toFixed(0)} ms`,
+  )
+})
+
+
+/* ═════════════ 结点局部坐标系（ADR-0057）：旋转 / nodeAxes / 守卫 ═════════════ */
+
+/** 绕全局 Z 转 45° 的右手单位正交基（行 = 局部轴在全局中的方向余弦）。 */
+const AXES_45: LocalAxes = {
+  x: [Math.SQRT1_2, Math.SQRT1_2, 0],
+  y: [-Math.SQRT1_2, Math.SQRT1_2, 0],
+  z: [0, 0, 1],
+}
+
+/** 单根 3 m 悬臂梁 + 一套 v6 结点荷载，迁移成 v7 文档（joints[].support/csys 齐全）。 */
+function axesV7Document(loads: readonly Load[]): ProjectDocumentV7 {
+  const migrated = documentV7FromV6Shape(
+    baseDocument({
+      members: [
+        frameMember(1, [
+          [0, 0, 0],
+          [3, 0, 0],
+        ]),
+      ],
+      patterns: [{ id: 10, name: '恒载', kind: 'dead', loads }],
+      loadCases: [
+        {
+          name: '恒载工况',
+          type: 'linear-static',
+          loads: [{ pattern: '恒载' }],
+          spec: { type: 'linear-static' },
+        } as DocumentLoadCase,
+      ],
+    }),
+  )
+  assert.deepEqual(migrated.issues, [], '夹具本身必须能无损迁移到 v7')
+  return migrated.document
+}
+
+/** 给 i 端（joint 1）挂局部坐标系。 */
+function withIEndCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocumentV7 {
+  return {
+    ...document,
+    joints: document.joints.map((joint) => (joint.id === 1 ? { ...joint, csys } : joint)),
+  }
+}
+
+/** 数值断言：浮点旋转结果按 1e-15 相对/绝对容差比较。 */
+function closeTo(actual: number | undefined, expected: number, label: string): void {
+  assert.ok(actual !== undefined, `${label} 缺失`)
+  assert.ok(
+    Math.abs(actual - expected) <= 1e-15,
+    `${label} = ${String(actual)}，期望 ${String(expected)}`,
+  )
+}
+
+test('v7 结点荷载分量在 45° csys 下旋转到全局：局部 fx=1 → (√2/2, √2/2, 0)，力矩同一变换', () => {
+  const document = withIEndCsys(
+    axesV7Document([{ kind: 'nodal', member: 1, end: 'i', components: { fx: 1, mx: 1 } }]),
+    AXES_45,
+  )
+  assert.ok(validateProjectDocumentV7(document).ok, '夹具应是合法 v7 文档')
+  const derived = deriveAnalysisModelV7(document)
+  const forces = derived.model.cases?.[0]?.forces ?? []
+  const byDof = new Map(forces.map((entry) => [entry.dof, entry.value]))
+  closeTo(byDof.get(0), Math.SQRT1_2, '全局 FX')
+  closeTo(byDof.get(1), Math.SQRT1_2, '全局 FY')
+  assert.equal(byDof.get(2), undefined, '局部 FZ=0，全局 FZ 也必须是 0')
+  closeTo(byDof.get(3), Math.SQRT1_2, '全局 MX（力矩与力同一变换）')
+  closeTo(byDof.get(4), Math.SQRT1_2, '全局 MY（力矩与力同一变换）')
+  assert.equal(byDof.get(5), undefined, '局部 MZ=0，全局 MZ 也必须是 0')
+})
+
+test('v7 结点荷载 direction: gravity 不受 csys 影响（恒全局）', () => {
+  const document = withIEndCsys(
+    axesV7Document([{ kind: 'nodal', member: 1, end: 'i', direction: 'gravity', q: 10 }]),
+    AXES_45,
+  )
+  assert.ok(validateProjectDocumentV7(document).ok)
+  const derived = deriveAnalysisModelV7(document)
+  const forces = derived.model.cases?.[0]?.forces ?? []
+  const byDof = new Map(forces.map((entry) => [entry.dof, entry.value]))
+  closeTo(byDof.get(2), -10, '重力结点荷载必须沿全局 −Z')
+  assert.equal(byDof.get(0), undefined, '重力形式不能被旋转出水平分量')
+  assert.equal(byDof.get(1), undefined, '重力形式不能被旋转出水平分量')
+})
+
+test('v7 强制位移分量不被旋转：局部透传，方向交给内核按 nodeAxes 解释', () => {
+  const document = withIEndCsys(
+    axesV7Document([{ kind: 'displacement', member: 1, end: 'i', components: { ux: 0.01 } }]),
+    AXES_45,
+  )
+  assert.ok(validateProjectDocumentV7(document).ok)
+  const derived = deriveAnalysisModelV7(document)
+  const prescribed = derived.model.cases?.[0]?.prescribedDisplacements ?? []
+  assert.equal(prescribed.length, 1)
+  const values = prescribed[0]?.values ?? []
+  assert.equal(values[0], 0.01, '局部 ux 必须原样进 IR.values[0]')
+  for (let dof = 1; dof < values.length; dof += 1) {
+    assert.equal(values[dof], 0, `第 ${dof} 个分量不能被旋转出来`)
+  }
+})
+
+test('v7 有 csys 的 joint → model.nodeAxes（node == joint id）', () => {
+  const document = withIEndCsys(
+    axesV7Document([{ kind: 'nodal', member: 1, end: 'i', components: { fx: 1 } }]),
+    AXES_45,
+  )
+  assert.ok(validateProjectDocumentV7(document).ok)
+  const derived = deriveAnalysisModelV7(document)
+  assert.deepEqual(derived.model.nodeAxes, [{ node: 1, axes: AXES_45 }])
+  assert.equal(derived.jointToAnalysisNodes.get(1)?.[0]?.nodeId, 1, '分析结点编号 == joint id')
+})
+
+test('v7 支座锚在非构件端点的 joint 上：显式失败，文案点名“结点 N 的支座”', () => {
+  const base = axesV7Document([])
+  const extraJointId = Math.max(...base.joints.map((joint) => joint.id)) + 1
+  const extra: Joint = {
+    id: extraJointId,
+    coords: [9, 9, 9],
+    support: { preset: 'fixed' },
+  }
+  const document: ProjectDocumentV7 = {
+    ...base,
+    joints: [...base.joints, extra],
+    nextJointId: extraJointId + 1,
+  }
+  assert.ok(validateProjectDocumentV7(document).ok, '文档层允许支座挂在孤立 joint 上')
+  assert.throws(
+    () => deriveAnalysisModelV7(document),
+    new RegExp(
+      `v7-derivation-project-failed[\\s\\S]*结点 ${extraJointId} 的支座[\\s\\S]*不是任何构件的端点`,
+    ),
+    'v6 派生链只支持构件端点锚点，找不到时必须显式失败而不是静默丢约束',
   )
 })

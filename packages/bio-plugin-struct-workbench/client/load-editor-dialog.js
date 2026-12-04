@@ -16,8 +16,8 @@
  *  - 对话框标题就是该类型的名字，平台按**类型各一个稳定 id** 保证单实例；
  *  - 目标从 store 的选中对象预填：选中框架 → 框架 / 温度 / 应变荷载；
  *    选中面 → 面荷载 / 温度荷载 / 面应变（壳 / 膜的面内三分量 eps 已接通内核；
- *    纯弯板的应变入口会置灰并给出原因）；选中节点 / 支座端点 →
- *    节点荷载的 `member + end`（按 member id 最小规范化）。
+ *    纯弯板的应变入口会置灰并给出原因）；选中节点 → 节点荷载 / 强制位移
+ *    （目标就是 **joint id**，ADR-0057）。
  *
  * ## 混选时静默过滤
  *
@@ -35,7 +35,7 @@
  *
  * | 对话框 | 字段 | 调用端点 |
  * |---|---|---|
- * | 施加荷载 | 目标构件 / 样式 / 类型 / 分量 / 数值 / 坐标系 / 位置 / 温差 / 初应变 | `POST /api/struct/loads` |
+ * | 施加荷载 | 目标（构件 / 结点）/ 样式 / 类型 / 分量 / 数值 / 坐标系 / 温差 / 初应变 | `POST /api/struct/loads` |
  * | 样式 | 名称 / 种类 / 自重系数（荷载条目在底栏荷载表查看/删除） | `POST /api/struct/patterns` |
  * | 工况 | 名称 + 样式引用清单（勾选 + 系数） | `POST /api/struct/load-cases` |
  * | 组合 | 名称 / 种类 + 工况引用清单（勾选 + 系数） | `POST /api/struct/load-combinations` |
@@ -60,15 +60,16 @@
  * - 服务端错误（构件不存在、样式被工况引用不能删…）→ footer 原样显示，**不关窗**；
  * - 「应用」不关窗（连续施加多条），「确定」保存后关闭。
  *
- * ## 目标与"位置"的现实约束
+ * ## 节点荷载没有"位置"
  *
- * 文档层的 `NodalLoad` 锚在**构件端点**（`member + end`），不锚在任意节点/比例位置。
- * 因此节点荷载的位置只提供「起点 i / 终点 j」；「跨中 / 按比例」在文档层无法表达，
- * 界面上把它们**显式标注为不可用并说明修法**（先把构件在跨中打断），
- * 而不是悄悄映射到 i 端——那会让用户以为荷载施加在了跨中。
+ * ADR-0057：节点荷载 / 强制节点位移只锚 **joint**，没有"构件 + 端部 i/j"的位置
+ * 概念。界面上**不再有位置行**，目标只按结点选择；分量按该结点的局部坐标系
+ * （`joint.csys`）解释，`direction: 'gravity'` 恒全局。把结点映射到"某根构件
+ * 的哪一端"会让用户以为荷载落在杆端某处，而实际身份是结点——所以那条路径
+ * 整段删除，而不是保留成兼容入口。
  *
- * 结点 / 支座选中可以映射到构件端点；**没有构件引用的 joint（孤立结点）不进
- * 分析 IR**，本对话框明确说"不能施加节点荷载"，不给假入口（见 `load-target.js`）。
+ * **没有构件引用的 joint（孤立结点）不进分析 IR**，本对话框明确说"不能施加
+ * 节点荷载"，不给假入口（见 `load-target.js`）。
  */
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
@@ -88,7 +89,6 @@ import {
   SPAN_POINT_TYPE,
   compatibleMembers,
   countSelection,
-  endLabelKey,
   endpointAnchorsAt,
   loadApplyTitle,
   loadTypeLabel,
@@ -97,6 +97,7 @@ import {
   noCompatibleSelectionText,
   normalizeLoadType,
   resolveLoadTarget,
+  resolveNodeTarget,
   resolveSelectionTargets,
 } from './load-target.js'
 import {
@@ -260,7 +261,17 @@ function coordinateOptionsFor(type) {
       return t('workbench.loads.coordinate-local')
     },
   }
-  if (type === 'nodal') return [global, GRAVITY_COORDINATE_OPTION]
+  if (type === 'nodal') {
+    // 节点荷载没有"局部 / 全局"二选一：分量永远按**结点局部坐标系**解释
+    // （若结点定义了 `csys`），否则全局。重力方向仍然恒全局。
+    const jointLocal = {
+      value: 'global',
+      get label() {
+        return t('workbench.loads.coordinate-joint-local')
+      },
+    }
+    return [jointLocal, GRAVITY_COORDINATE_OPTION]
+  }
   if (type === 'line') return [local, global, GRAVITY_COORDINATE_OPTION]
   return [global, local, GRAVITY_COORDINATE_OPTION]
 }
@@ -354,7 +365,6 @@ export function blankLoadDraft(overrides = {}) {
     axis: 'z',
     coordinate: 'local',
     component: 'fz',
-    end: 'i',
     value: '',
     /** 实体面压力：面编号（1–6 / 1–4），保留用户键入原文；从 1 开始。 */
     face: '',
@@ -734,7 +744,7 @@ export function loadDraftErrors(draft, document, options = {}) {
       })
     }
   }
-  if (member !== undefined && !memberAcceptsLoad(member.kind, draft.type, member)) {
+  if (!jointAnchored && member !== undefined && !memberAcceptsLoad(member.kind, draft.type, member)) {
     const kind = memberKindLabel(member)
     const id = String(member.id)
     // 面构件的温度被拒有两种"种类对、单元能力不对"的原因：只导荷面不派生单元、
@@ -772,6 +782,32 @@ export function loadDraftErrors(draft, document, options = {}) {
                     '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同，不能混用。'
                   : `节点荷载只能施加在框架或面构件上（锚在构件端点 i / j），构件 #${id} 是${kind}。`,
     })
+  }
+
+  // 目标结点校验（节点荷载 / 强制位移）：编辑既有条目时目标已定（joint id），
+  // 校验该结点是否存在、且是该荷载类型可施加的构件端点。新建施加的目标来自
+  // 当前选择（`targets.jointIds`），不在这里要求草稿先有值。
+  if (jointAnchored && draft.loadIndex !== undefined) {
+    if (!Number.isInteger(draft.jointId) || draft.jointId <= 0) {
+      errors.push({
+        field: 'load.joint',
+        message:
+          '编辑既有节点荷载 / 强制位移时找不到目标节点：原条目已没有有效的 joint id。' +
+          '请删除后重新施加，或刷新荷载面板。',
+      })
+    } else {
+      const resolved = resolveNodeTarget(document, draft.jointId, draft.type)
+      if (!resolved.ok) {
+        errors.push({
+          field: 'load.joint',
+          message:
+            `目标节点 #${String(draft.jointId)} 不是可施加${draft.type === 'displacement' ? '强制节点位移' : '节点荷载'}的构件端点：` +
+            '节点荷载 / 强制位移锚在节点上，且该节点必须是构件端点；' +
+            '强制位移还要求是框架构件端点（面角点 / 体块顶点的自由度语义不同）。' +
+            '请改选框架端点，或删除该条荷载。',
+        })
+      }
+    }
   }
 
   if (draft.patternId === '' || draft.patternId === undefined) {
@@ -1021,25 +1057,12 @@ export function loadDraftErrors(draft, document, options = {}) {
         }
       }
     }
-  } else if (draft.type !== 'nodal') {
+  } else if (draft.type === 'nodal' || draft.type === 'displacement') {
+    // 节点荷载 / 强制位移**没有方向 / 位置字段**：分量按结点局部系解释，
+    // 目标结点校验已在类型分支之前完成（见上）。
+  } else {
     if (directionOf(draft.coordinate, draft.axis) === undefined) {
       errors.push({ field: 'load.direction', message: '请选择坐标系与分量方向。' })
-    }
-  } else if (
-    draft.type === 'nodal' || draft.type === 'displacement'
-  ) {
-    // 编辑既有条目时目标已定（joint id）；新建施加的目标来自当前选择，
-    // 由 `targets.jointIds` 决定，不在这里要求草稿先有值。
-    if (
-      draft.loadIndex !== undefined &&
-      (!Number.isInteger(draft.jointId) || draft.jointId <= 0)
-    ) {
-      errors.push({
-        field: 'load.joint',
-        message:
-          '编辑既有节点荷载 / 强制位移时找不到目标节点：原条目已没有有效的 joint id。' +
-          '请删除后重新施加，或刷新荷载面板。',
-      })
     }
   }
   return errors
@@ -2881,14 +2904,13 @@ export function openLoadEditorDialog(api, options = {}) {
         : { members: [], nodes: [] }
   // 编辑既有荷载：目标就是那条荷载引用的构件，与当前选择无关。
   const targetResolution = editingInitial
-    ? { memberId: '', end: 'i', note: '', problem: '' }
-    : { memberId: '', end: 'i', note: '', problem: '' }
+    ? { memberId: '', jointId: '', note: '', problem: '' }
+    : { memberId: '', jointId: '', note: '', problem: '' }
   let draft = editingInitial
     ? draftFromLoad(document_, options.initial.patternId, options.initial.loadIndex, options.initial.load)
     : blankLoadDraft({
         patternId: initialPatternId,
         type: initialType,
-        end: targetResolution.end,
         coordinate: defaultCoordinateFor(initialType),
       })
   /** 选择解析的说明（锚点规范化 / 跳过原因）；施加模式下每次 refresh 现算。 */
@@ -3048,32 +3070,20 @@ export function openLoadEditorDialog(api, options = {}) {
     options: NODAL_COMPONENT_OPTIONS,
     value: draft.component,
   })
-  const endSelect = kit.select({
-    className: 'load-end',
-    options: [
-      { value: 'i', label: t('workbench.loads.end-i') },
-      { value: 'j', label: t('workbench.loads.end-j') },
-      { value: 'mid', label: '跨中（不可用）', disabled: true },
-      { value: 'ratio', label: '按比例（不可用）', disabled: true },
-    ],
-    value: draft.end,
-  })
+  // 节点荷载 / 强制位移**没有位置行**（ADR-0057）：目标只按结点选择，
+  // 这里只剩分量（或重力方向下的 q）。
   const nodalControls = el(doc, 'div', 'bio-form-control')
-  nodalControls.append(
-    componentSelect.element,
-    el(doc, 'span', 'bio-form-unit', '位置'),
-    endSelect.element,
-  )
+  nodalControls.append(componentSelect.element)
   const nodalRow = kit.field({
-    label: '分量 / 位置',
+    label: '分量',
     row: true,
     control: { element: nodalControls },
     className: 'load-nodal-row',
   })
   const nodalNote = kit.note(
     'load-nodal-note',
-    '节点荷载只能锚在构件端点（起点 i / 终点 j）。跨中施加请先把构件在跨中打断。' +
-      '孤立节点不进分析 IR，不能施加节点荷载。',
+    '节点荷载直接作用在节点上，没有位置 / 端部选择。分量按该节点的局部坐标系解释' +
+      '（若定义了局部坐标系，否则全局）；重力方向恒全局。孤立节点不进分析 IR，不能施加节点荷载。',
   )
 
   /* ── 实体面压力：面编号 ───────────────────────────────────── */
@@ -3402,15 +3412,6 @@ export function openLoadEditorDialog(api, options = {}) {
     dirty = true
     refresh()
   })
-  endSelect.native.addEventListener('change', () => {
-    if (endSelect.value !== 'i' && endSelect.value !== 'j') {
-      endSelect.setValue(draft.end)
-      return
-    }
-    draft.end = endSelect.value
-    dirty = true
-    refresh()
-  })
   faceInput.native.addEventListener('input', () => {
     draft.face = faceInput.value
     dirty = true
@@ -3519,12 +3520,7 @@ export function openLoadEditorDialog(api, options = {}) {
       resolvedSelection = null
       return null
     }
-    resolvedSelection = resolveSelectionTargets(
-      document_,
-      selectionSnapshot,
-      draft.type,
-      draft.end,
-    )
+    resolvedSelection = resolveSelectionTargets(document_, selectionSnapshot, draft.type)
     return resolvedSelection
   }
 
@@ -3808,7 +3804,6 @@ export function openLoadEditorDialog(api, options = {}) {
     const fields = new Map([
       ['patternId', styleSelect],
       ['load.direction', directionSelect],
-      ['load.end', endSelect],
       ['load.dtUniform', dtUniformInput],
       ['load.dtGradient', dtGradientInput],
       ['load.alpha', alphaInput],
@@ -3842,7 +3837,6 @@ export function openLoadEditorDialog(api, options = {}) {
     valueRow.setError(valueError)
     styleField.setError(firstByField.get('patternId') ?? '')
     directionRow.setError(firstByField.get('load.direction') ?? '')
-    nodalRow.setError(firstByField.get('load.end') ?? '')
     dtUniformRow.setError(firstByField.get('load.dtUniform') ?? '')
     dtGradientRow.setError(firstByField.get('load.dtGradient') ?? '')
     alphaRow.setError(firstByField.get('load.alpha') ?? '')

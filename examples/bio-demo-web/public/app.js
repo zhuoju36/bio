@@ -1388,6 +1388,10 @@ async function assemble() {
         const document = structWorkbench.document()
         if (document === null || document === undefined) return undefined
         const count = (value) => (Array.isArray(value) ? value.length : -1)
+        // ADR-0057：支座是节点属性，没有 supports 数组。这里数"带支座的节点数"
+        // 让"改支座"也进入文档签名（否则保存状态会误判为干净）。
+        const supportCount = (joints) =>
+          Array.isArray(joints) ? joints.reduce((total, joint) => total + (joint && joint.support ? 1 : 0), 0) : -1
         return [
           String(document.guid ?? ''),
           typeof document.name === 'string' ? document.name : '',
@@ -1397,7 +1401,7 @@ async function assemble() {
           count(document.surfaceSections),
           count(document.materials),
           count(document.groups),
-          count(document.supports),
+          supportCount(document.joints),
           count(document.links),
           count(document.patterns),
           count(document.loadCases),

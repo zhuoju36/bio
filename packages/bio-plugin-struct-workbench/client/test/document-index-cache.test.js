@@ -259,7 +259,8 @@ test('documentNodesOf：端点 / 内部连接点 / 支座 / Link 的反向引用
 
   const nodes = documentNodesOf(document).nodes
   const node = (point) => findNode(nodes, jointOf(document, point))
-  assert.deepEqual(node([0, 0, 0])?.supportIds, [7])
+  assert.equal(node([0, 0, 0])?.hasSupport, true)
+  assert.equal(node([0, 0, 0])?.support?.preset, 'fixed')
   assert.deepEqual(node([0, 0, 0])?.linkIds, [9])
   assert.deepEqual(node([0, 0, 2])?.memberIds, [1], '内部连接点也算构件引用')
   const isolated = nodes.find(
@@ -300,18 +301,19 @@ test('resolveSelectionTargets：按 joint id 解析，构件按种类分类', ()
     },
     'nodal',
   )
-  // v7：结点荷载 / 强制位移的目标一律是 **joint id**（构件端部也换算成 joint），
-  // 不再把构件 / 面留在 memberIds / surfaceIds 里让服务端按坐标猜锚点。
+  // v7：结点荷载 / 强制位移的目标一律是 **joint id**（ADR-0057：没有位置概念），
+  // 构件选择不是目标，显式计入跳过；构件 / 面不会留在 memberIds / surfaceIds 里。
   assert.deepEqual(nodal.targets.memberIds, [])
   assert.deepEqual(nodal.targets.surfaceIds, [])
   assert.deepEqual(
     [...nodal.targets.jointIds].sort((left, right) => left - right),
     [originId, sharedId].sort((left, right) => left - right),
   )
-  // 成员 1 / 2 / 3 的端部与节点 origin / shared 去重后落成 2 个 joint；
-  // 成员 6 没有几何（夹具缺 points）→ 没有可锚 joint，按不兼容跳过。
-  assert.equal(nodal.compatible, 5)
-  assert.ok(nodal.notes.length > 0)
+  // 构件 1 / 2 / 3 / 4 / 6（有 id 的全部 5 个）都不是节点荷载目标 → 跳过 5 个；
+  // 节点里只有 origin / shared 是构件端点（middleVertex 不是端点、99 不存在）。
+  assert.equal(nodal.compatible, 2)
+  assert.equal(nodal.skipped, 9)
+  assert.deepEqual(nodal.notes, [], '节点荷载没有"规范化锚点"，不再产生说明')
 
   const line = resolveSelectionTargets(document, { members: [1, 4, 999], nodes: [originId] }, 'line')
   assert.deepEqual(line.targets.memberIds, [1])

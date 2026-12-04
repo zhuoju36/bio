@@ -4,10 +4,9 @@
  * 三个组的五条施加入口（节点 / 框架 / 温度 / 应变 / 面荷载）都要回答同一个问题：
  * "用户现在选中的东西，能作为这类荷载的目标吗？" 答案不能靠功能区各自猜：
  *
- *  - 文档（v7）的结点荷载锚在 **joint** 上；但本阶段编辑端点仍收 v6 形状，
- *    对话框提交的是 `member + end: 'i' | 'j'`。所以从选中的 joint 映射到端点时
- *    要按 **member id 最小、i 优先** 规范化（与服务端 `toV6View` 的
- *    `considerAnchor` 同一规则）。
+ *  - 节点荷载 / 强制节点位移**只锚 joint**（ADR-0057）：它们没有位置概念，
+ *    目标就是 `{ joint, components }`，只接受 `targets.jointIds`。任何
+ *    "构件 + 端部"的目标解析都已删除（那是 v6 没有结点实体时的妥协）。
  *  - `LineLoad` / `SurfaceLoad` 的 `member` 是一根框架 / 一个面；选中节点时
  *    可以落到"该结点所属的可施加构件"，但不能把面当成框架写进文档。
  *  - 没有构件引用的 joint（孤立结点）不进分析 IR，**没有**任何可施加的荷载
@@ -106,12 +105,12 @@ export function loadApplyTitle(type) {
  *    （内核 `setElementTemperature` 都接通），体块只支持均匀升温；
  *    **只导荷面**（`behavior: 'none'`）与**三角壳**除外：前者不派生单元，
  *    后者内核 `NOT_IMPLEMENTED`，给了入口也只会派生失败；
- *  - 框架荷载 / 强制节点位移：框架
- *    （强制位移只碰 frame 端点的全局平动 / 转动自由度，壳的角点自由度语义不同）；
+ *  - 框架荷载：框架；
+ *  - 节点荷载 / 强制节点位移：**不是构件目标**（它们只锚 joint，见
+ *    {@link resolveSelectionTargets}），本函数对它们恒返回 false；
  *  - 应变荷载：框架（标量 `eps0`）与壳 / 膜面（面内三分量 `eps`，内核
  *    `setElementInitialStrain2D`）。**纯弯板**（`behavior: 'plate'`，没有膜自由度）
  *    与**只导荷面**（`none`，不派生单元）除外：给了入口也只会派生 / 内核报错；
- *  - 节点荷载：框架与面（锚在构件端点；面取 `points[0]` / `points[last]`）。
  * 体块（P5.1 起派生 hex8 / tet4）的节点荷载入口暂不开放：本次 UI 只做体块的
  * 查看与结果，创建 / 编辑与荷载入口归 P5.1b / P6。载入的文档里已有的体块
  * 节点荷载仍会求解（派生层支持平动分量），这里只是不提供新的施加入口。
@@ -161,10 +160,12 @@ export function memberAcceptsLoad(kind, type, member) {
     const behavior = member?.surface?.behavior
     return behavior !== 'plate' && behavior !== 'none'
   }
-  if (type === 'line' || type === 'displacement') {
+  if (type === 'line') {
     return isFrameKind(kind)
   }
-  return isFrameKind(kind) || isSurfaceKind(kind)
+  // 节点荷载 / 强制节点位移只锚 joint：它们不是"构件上的荷载"，
+  // 目标解析走 `jointIds` 分支（见 resolveSelectionTargets）。
+  return false
 }
 
 /** 该类型可选的构件（文档顺序）。 */
@@ -198,30 +199,29 @@ export function membersOfSelection(document, ids) {
 }
 
 /**
- * 派生结点 → 节点荷载 / 强制节点位移的规范化锚点。
+ * 结点能否作为节点荷载 / 强制节点位移的目标。
  *
- * `type` 只用于筛选"该类型可施加的构件"：结点荷载接受框架与面，
- * 强制节点位移只接受框架（与 `memberAcceptsLoad` 同一份判定）。
+ * ADR-0057：这两种荷载只锚 **joint id**，没有"构件 + 端部"的位置概念。可施加
+ * 的判据与服务端一致：joint 存在、并且是某根构件的端点（孤立结点 / 纯内部
+ * 连接点不进分析 IR 的端点约束，施加了也不会作用到结构上）。
  *
  * @param {object | null | undefined} document
  * @param {number} nodeId
- * @param {'nodal' | 'displacement'} [type]
+ * @param {'nodal' | 'displacement'} [type] 强制位移只碰框架端点的自由度
  * @returns {{
  *   ok: true,
  *   node: object,
- *   anchors: Array<{ member: object, end: 'i' | 'j' }>,
- *   memberId: number,
- *   end: 'i' | 'j',
+ *   nodeId: number,
  * } | {
  *   ok: false,
- *   reason: 'node-missing' | 'not-an-endpoint' | 'not-loadable' | 'link-only',
+ *   reason: 'node-missing' | 'not-an-endpoint' | 'not-loadable' | 'link-only' | 'isolated',
  *   node: object | undefined,
  *   nodeId: number,
  *   memberIds: number[],
  *   linkIds: number[],
  * }}
  */
-export function resolveNodeAnchor(document, nodeId, type = 'nodal') {
+export function resolveNodeTarget(document, nodeId, type = 'nodal') {
   const wanted = Number(nodeId)
   if (!Number.isInteger(wanted) || wanted < 0) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
@@ -231,25 +231,25 @@ export function resolveNodeAnchor(document, nodeId, type = 'nodal') {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
   }
   // v7 按 joint **身份**找锚点：同一个坐标只属于一个 joint，不再做容差合并。
-  const allAnchors = endpointAnchorsAt(document, node.id)
-  const anchors = allAnchors.filter((anchor) =>
-    memberAcceptsLoad(anchor.member.kind, type, anchor.member),
-  )
+  const anchors = endpointAnchorsAt(document, node.id)
   const memberIds = Array.isArray(node.memberIds) ? node.memberIds : []
   const linkIds = Array.isArray(node.linkIds) ? node.linkIds : []
   if (anchors.length > 0) {
-    const first = anchors[0]
-    return { ok: true, node, anchors, memberId: first.member.id, end: first.end }
-  }
-  if (allAnchors.length > 0) {
-    return { ok: false, reason: 'not-loadable', node, nodeId: wanted, memberIds, linkIds }
+    // 强制位移只作用于 frame 端点的全局自由度；面角点 / 体块顶点的自由度语义不同。
+    if (type === 'displacement' && !anchors.some((anchor) => isFrameKind(anchor.member.kind))) {
+      return { ok: false, reason: 'not-loadable', node, nodeId: node.id, memberIds, linkIds }
+    }
+    return { ok: true, node, nodeId: node.id }
   }
   if (memberIds.length > 0) {
     // 结点由构件控制点派生，但不是首/末端点（多段构件的中间点、或面的
-    // corners[1] / corners[3]）。文档层 NodalLoad 没有更强的锚点表达。
-    return { ok: false, reason: 'not-an-endpoint', node, nodeId: wanted, memberIds, linkIds }
+    // corners[1] / corners[3]）：服务端只接受构件端点上的 joint。
+    return { ok: false, reason: 'not-an-endpoint', node, nodeId: node.id, memberIds, linkIds }
   }
-  return { ok: false, reason: 'link-only', node, nodeId: wanted, memberIds, linkIds }
+  if (linkIds.length > 0) {
+    return { ok: false, reason: 'link-only', node, nodeId: node.id, memberIds, linkIds }
+  }
+  return { ok: false, reason: 'isolated', node, nodeId: node.id, memberIds, linkIds }
 }
 
 /** 构件 id 列表 → 可读文本（`#1、#3`），畸形项跳过。 */
@@ -273,24 +273,42 @@ export function readSelection(selection) {
 /**
  * 选中对象 → 施加目标（+ 可读说明）。
  *
+ * - 节点荷载 / 强制位移：返回 `jointId`（结点目标），**没有位置字段**；
+ *   选中构件时明确提示"节点荷载没有位置概念，只能施加到结点"。
+ * - 其余荷载：返回 `memberId`（构件 / 面目标）。
+ *
  * @param {object | null | undefined} document
  * @param {{ kind?: string, id?: number } | null | undefined} selection
  * @param {'nodal' | 'line' | 'temperature' | 'strain' | 'surface' | 'displacement'} type
  * @returns {{
  *   memberId: number | '',
- *   end: 'i' | 'j',
+ *   jointId: number | '',
  *   note: string,
  *   problem: string,
  * }}
  */
 export function resolveLoadTarget(document, selection, type) {
+  const nodeAnchored = type === 'nodal' || type === 'displacement'
   const compatible = compatibleMembers(document, type)
   const fallbackId = compatible[0]?.id ?? ''
-  const target = { memberId: fallbackId, end: /** @type {'i' | 'j'} */ ('i'), note: '', problem: '' }
+  const target = {
+    memberId: /** @type {number | ''} */ (fallbackId),
+    jointId: /** @type {number | ''} */ (''),
+    note: '',
+    problem: '',
+  }
   const read = readSelection(selection)
   if (read === undefined) return target
 
   if (read.kind === 'member') {
+    // 节点荷载 / 强制位移没有位置概念：选中构件不构成目标。
+    if (nodeAnchored) {
+      target.memberId = ''
+      target.problem = t('workbench.loads.target.position-removed', {
+        type: loadTypeLabel(type),
+      })
+      return target
+    }
     const member = membersById(document).get(read.id)
     if (member === undefined) {
       target.problem = t('workbench.loads.target.member-missing', { id: String(read.id) })
@@ -309,25 +327,16 @@ export function resolveLoadTarget(document, selection, type) {
   }
 
   if (read.kind === 'node') {
-    // 结点荷载与强制节点位移都锚在构件端点：同一套规范化（member id 最小、
-    // i 优先）与同一套"孤立节点不能施加"的说明。
-    if (type === 'nodal' || type === 'displacement') {
-      const anchor = resolveNodeAnchor(document, read.id, type)
-      if (!anchor.ok) {
+    // 节点荷载 / 强制位移：目标就是 joint id，选中结点即目标。
+    if (nodeAnchored) {
+      const resolved = resolveNodeTarget(document, read.id, type)
+      if (!resolved.ok) {
         target.memberId = ''
-        target.problem = nodeProblemText(anchor)
+        target.jointId = ''
+        target.problem = nodeProblemText(resolved)
         return target
       }
-      target.memberId = anchor.memberId
-      target.end = anchor.end
-      if (anchor.anchors.length > 1) {
-        target.note = t('workbench.loads.target.node-normalized', {
-          node: String(read.id),
-          count: String(anchor.anchors.length),
-          member: String(anchor.memberId),
-          end: t(endLabelKey(anchor.end)),
-        })
-      }
+      target.jointId = read.id
       return target
     }
     // 框架 / 面荷载：结点所属的可施加构件（member id 最小）作为目标。
@@ -357,34 +366,6 @@ export function resolveLoadTarget(document, selection, type) {
       member: String(resolved.memberId),
       type: loadTypeLabel(type),
     })
-    return target
-  }
-
-  if (read.kind === 'support') {
-    const supports = Array.isArray(document?.supports) ? document.supports : []
-    const support = supports.find((candidate) => candidate?.id === read.id)
-    // v7 支座直接锚 joint；显示 / 编辑端点要回答"哪根构件的哪一端"，
-    // 走与 v6 投影同一套归一化锚（member id 最小、i 优先）。
-    const jointId = Number(support?.joint)
-    const anchor = Number.isInteger(jointId) ? anchorByJointOf(document).get(jointId) : undefined
-    const memberId = anchor?.memberId
-    const member = memberId === undefined ? undefined : membersById(document).get(memberId)
-    if (member === undefined) {
-      target.problem = t('workbench.loads.target.support-missing', { id: String(read.id) })
-      return target
-    }
-    if (!memberAcceptsLoad(member.kind, type, member)) {
-      target.note = t('workbench.loads.target.incompatible', {
-        kind: memberKindLabel(member),
-        id: String(memberId),
-        type: loadTypeLabel(type),
-      })
-      return target
-    }
-    target.memberId = memberId
-    if (type === 'nodal' || type === 'displacement') {
-      target.end = anchor?.end === 'j' ? 'j' : 'i'
-    }
     return target
   }
 
@@ -423,10 +404,16 @@ function nodeProblemText(problem) {
   if (problem.reason === 'node-missing') {
     return t('workbench.loads.target.node-missing', { node: String(problem.nodeId ?? '?') })
   }
+  if (problem.reason === 'isolated') {
+    return t('workbench.loads.target.node-isolated', {
+      node: String(problem.nodeId ?? '?'),
+    })
+  }
   if (problem.reason === 'not-loadable') {
-    return t('workbench.loads.target.node-solid', {
+    return t('workbench.loads.target.node-not-applicable', {
       node: String(problem.nodeId ?? '?'),
       members: memberIdsText(problem.memberIds),
+      type: loadTypeLabel('displacement'),
     })
   }
   if (problem.reason === 'not-an-endpoint') {
@@ -439,11 +426,6 @@ function nodeProblemText(problem) {
     node: String(problem.nodeId ?? '?'),
     links: memberIdsText(problem.linkIds),
   })
-}
-
-/** `i` / `j` 的 i18n key（`end` 非法时按 `i`，不显示 undefined）。 */
-export function endLabelKey(end) {
-  return end === 'j' ? 'workbench.loads.end-j' : 'workbench.loads.end-i'
 }
 
 /* ─────────────── P6.5：目标来自"当前选择"（快照） ─────────────── */
@@ -510,10 +492,11 @@ export function countSelection(document, selectionSet) {
  *   reason: string,
  * }}
  */
-export function resolveSelectionTargets(document, selectionSet, type, end = 'i') {
+export function resolveSelectionTargets(document, selectionSet, type) {
   const counts = countSelection(document, selectionSet)
+  const nodeAnchored = type === 'nodal' || type === 'displacement'
   const targets = { memberIds: [], surfaceIds: [], jointIds: [] }
-  /** joint id 去重（同一结点被构件端 + 节点选择同时命中时只算一个目标）。 */
+  /** joint id 去重（同一结点被重复选中时只算一个目标）。 */
   const pushJoint = (jointId) => {
     if (!Number.isInteger(jointId) || jointId <= 0) return
     if (!targets.jointIds.includes(jointId)) targets.jointIds.push(jointId)
@@ -532,6 +515,16 @@ export function resolveSelectionTargets(document, selectionSet, type, end = 'i')
       skippedReasons.push(t('workbench.loads.target.member-missing', { id: String(id) }))
       continue
     }
+    // 节点荷载 / 强制位移没有位置概念（ADR-0057）：选中构件不是目标，
+    // 如实计入跳过并且**不改锚**——静默换算成构件端点会让用户以为荷载
+    // 落在某根杆的端部，而实际身份是结点。
+    if (nodeAnchored) {
+      skipped += 1
+      skippedReasons.push(
+        t('workbench.loads.target.position-removed', { type: loadTypeLabel(type) }),
+      )
+      continue
+    }
     // 跨内集中力只作用于框架（要沿杆长打断）；其它类型按种类兼容性判定。
     const accepts =
       type === SPAN_POINT_TYPE
@@ -548,59 +541,30 @@ export function resolveSelectionTargets(document, selectionSet, type, end = 'i')
       )
       continue
     }
-    // v7：结点荷载 / 强制位移按 **joint id** 提交（持久身份），不再把构件
-    // 端点换算成坐标再让服务端猜。选中构件时用端点下拉（i / j）决定锚哪个 joint。
-    if (type === 'nodal' || type === 'displacement') {
-      const joints = Array.isArray(member.joints) ? member.joints : []
-      const jointId = end === 'j' ? joints[joints.length - 1] : joints[0]
-      if (typeof jointId !== 'number') {
-        skipped += 1
-        skippedReasons.push(
-          t('workbench.loads.target.incompatible', {
-            kind: memberKindLabel(member),
-            id: String(id),
-            type: loadTypeLabel(type),
-          }),
-        )
-        continue
-      }
-      pushJoint(jointId)
-      compatible += 1
-      continue
-    }
     if (member.kind === 'surface') targets.surfaceIds.push(id)
     else targets.memberIds.push(id)
     compatible += 1
   }
-  // 节点只在"结点荷载 / 强制位移"下有意义：v7 的结点 id 就是 joint id。
   const nodeIds = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
-  if (type === 'nodal' || type === 'displacement' || type === SPAN_POINT_TYPE) {
+  if (nodeAnchored) {
+    // 节点荷载 / 强制位移：只接受结点，目标就是 joint id（持久身份）。
     for (const nodeId of nodeIds) {
       if (typeof nodeId !== 'number' || !Number.isInteger(nodeId) || nodeId < 0) continue
-      if (type === SPAN_POINT_TYPE) {
-        // 跨内集中力不接受"节点"目标：它描述的是构件跨内位置，不是既有节点。
+      const resolved = resolveNodeTarget(document, nodeId, type)
+      if (!resolved.ok) {
         skipped += 1
-        continue
-      }
-      const anchor = resolveNodeAnchor(document, nodeId, type)
-      if (!anchor.ok) {
-        skipped += 1
-        if (anchor.reason === 'link-only') isolated += 1
-        skippedReasons.push(nodeProblemText(anchor))
+        if (resolved.reason === 'isolated' || resolved.reason === 'link-only') isolated += 1
+        skippedReasons.push(nodeProblemText(resolved))
         continue
       }
       pushJoint(nodeId)
       compatible += 1
-      if (anchor.anchors.length > 1) {
-        notes.push(
-          t('workbench.loads.target.node-normalized', {
-            node: String(nodeId),
-            count: String(anchor.anchors.length),
-            member: String(anchor.memberId),
-            end: t(endLabelKey(anchor.end)),
-          }),
-        )
-      }
+    }
+  } else if (type === SPAN_POINT_TYPE) {
+    // 跨内集中力不接受"节点"目标：它描述的是构件跨内位置，不是既有节点。
+    for (const nodeId of nodeIds) {
+      if (typeof nodeId !== 'number' || !Number.isInteger(nodeId) || nodeId < 0) continue
+      skipped += 1
     }
   } else if (counts.nodes > 0) {
     // 节点选择对线 / 面 / 温度没有可用锚点：如实计入跳过。

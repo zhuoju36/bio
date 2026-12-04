@@ -2,7 +2,7 @@
  * 支座**逐自由度**符号的纯几何（不 import three、不碰 DOM）。
  *
  * 需求：约束状态一眼可读，而不是"一个墩子按预设猜"。因此支座符号不再由
- * `supportKindOf` 的粗分类决定，而是直接由 IR 的 `Restraint.fixed` 掩码与
+ * `supportKindOf` 的粗分类决定，而是直接由结点支座属性的 `fixed` 掩码与
  * `springs` 生成：
  *
  *  - **平动固定**（掩码位 0–2）：沿对应轴一支直箭头，箭头根部贴一小块挡板
@@ -19,8 +19,10 @@
  * 坐标：节点坐标是米，`unit` 是随模型尺寸变化的符号尺度（米）。所有尺寸
  * 都乘以 `unit`，模型放大后符号不会缩成一个点。
  *
- * 局部轴只查**形状**（三行长度为 3 的有限数）：单位性 / 正交性 / 右手性由
- * 文档校验器负责；形状坏掉时退回全局轴，绝不把 NaN 带进 three 的矩阵。
+ * 数据源是**结点属性**（ADR-0057）：输入的 `record = { joint, support, csys }`，
+ * 约束掩码 / 弹簧来自 `support`，局部轴来自 `csys`。局部轴只查**形状**
+ * （三行长度为 3 的有限数）：单位性 / 正交性 / 右手性由文档校验器负责；
+ * 形状坏掉时退回全局轴，绝不把 NaN 带进 three 的矩阵。
  */
 
 /** 六个自由度的短名（与 UI 复选框、图例一致；不翻译）。 */
@@ -41,7 +43,7 @@ function isVec3(value) {
   )
 }
 
-/** 局部轴形状守卫：只查三行是不是三个有限数。 */
+/** 结点局部坐标系的形状守卫：只查三行是不是三个有限数。 */
 export function supportLocalAxes(axes) {
   if (
     axes !== null &&
@@ -117,8 +119,9 @@ export function rotationArcTangent(symbol, theta) {
 /**
  * 一个支座 → 逐自由度符号列表。
  *
- * @param {{fixed?:number, springs?:readonly number[], axes?:{x:number[],y:number[],z:number[]}}} restraint
- *   IR 的 `Restraint`（只读这里声明到的字段）
+ * @param {{joint?:number, support?:{fixed?:number, springs?:readonly number[]},
+ *   csys?:{x:number[],y:number[],z:number[]}}} record
+ *   结点支座记录（只读这里声明到的字段）
  * @param {number[]} node 节点坐标（米）
  * @param {number} unit 符号尺度（米）
  * @returns {{
@@ -129,13 +132,15 @@ export function rotationArcTangent(symbol, theta) {
  *   symbols: object[],
  * }} `symbols` 每项 `kind` ∈ `translation` / `rotation` / `spring`，`dof` 0–5。
  */
-export function supportDofSymbols(restraint, node, unit) {
+export function supportDofSymbols(record, node, unit) {
   const safeUnit = Number.isFinite(unit) && unit > 0 ? unit : 0.3
   const anchor = isVec3(node) ? node : [0, 0, 0]
-  const axes = supportLocalAxes(restraint?.axes)
+  // 支座是结点属性：掩码 / 弹簧在 `support` 上，局部轴在 `csys` 上。
+  const support = record?.support
+  const axes = supportLocalAxes(record?.csys)
   const axisRows = [axes.x, axes.y, axes.z]
-  const mask = supportFixedMask(restraint?.fixed)
-  const springs = supportSpringValues(restraint?.springs)
+  const mask = supportFixedMask(support?.fixed)
+  const springs = supportSpringValues(support?.springs)
   const symbols = []
 
   // ── 平动固定：直箭头沿轴向外；uZ 朝下（−z）───────────────
@@ -218,6 +223,32 @@ export function supportDofSymbols(restraint, node, unit) {
   }
 
   return { axes, mask, springs, unit: safeUnit, symbols }
+}
+
+/**
+ * 文档 → 视口要画的**结点支座记录**（ADR-0057）。
+ *
+ * 支座不再是独立实体：每条记录的身份是 **joint id**，属性在 `support`，
+ * 局部轴在 `csys`。只返回真正带支座的结点；坐标由调用方按 joint id 从
+ * 派生结点表 / 文档 joint 里取（这里不做几何索引）。
+ *
+ * @param {{joints?: readonly {id?:number, support?:object, csys?:object}[]} | null | undefined} document
+ * @returns {Array<{joint:number, support:object, csys?:object}>}
+ */
+export function supportJointsOf(document) {
+  const joints = Array.isArray(document?.joints) ? document.joints : []
+  const records = []
+  for (const joint of joints) {
+    if (joint === null || typeof joint !== 'object') continue
+    if (joint.support === undefined) continue
+    if (!Number.isInteger(joint.id) || joint.id <= 0) continue
+    records.push({
+      joint: joint.id,
+      support: joint.support,
+      ...(joint.csys === undefined ? {} : { csys: joint.csys }),
+    })
+  }
+  return records
 }
 
 /**

@@ -19,7 +19,7 @@ import type {
   FrameSectionDef,
   SurfaceSectionDef,
   Support,
-  SupportAxes,
+  LocalAxes,
 } from './document.ts'
 import { StructSpecializationRegistry } from './specialization.ts'
 import type { DocumentIssue, DocumentRegistries } from './validate-document.ts'
@@ -1009,7 +1009,7 @@ test('沉降落在固定自由度上被允许（指定位移覆盖 0 值约束�
  * 这正是"45° 斜面滚动支座"的轴基（ADR-0027 的验收判据用它），
  * 三行是**局部轴在全局中的方向余弦**（R 的行 = 局部轴）。
  */
-function r45Axes(): SupportAxes {
+function r45Axes(): LocalAxes {
   const c = Math.SQRT1_2
   return { x: [c, c, 0], y: [-c, c, 0], z: [0, 0, 1] }
 }
@@ -1039,7 +1039,7 @@ test('局部轴：非单位基报 support-axes-not-unit，文案含支座号与�
   const support = first(doc.supports)
   const axes = r45Axes()
   // 只把 x 行放大 1e-6：归一化偏差恰好越过 1e-9 的容差。
-  const scaled: SupportAxes = {
+  const scaled: LocalAxes = {
     ...axes,
     x: [axes.x[0] * (1 + 1e-6), axes.x[1] * (1 + 1e-6), axes.x[2]],
   }
@@ -1065,7 +1065,7 @@ test('局部轴：非正交基报 support-axes-not-orthogonal，文案给出点�
   const doc = baseDocument()
   const support = first(doc.supports)
   // y 直接用全局 Y：|y| = 1，但 x·y = 1/√2 ≈ 0.707 > 1e-9。
-  const skewed: SupportAxes = { ...r45Axes(), y: [0, 1, 0] }
+  const skewed: LocalAxes = { ...r45Axes(), y: [0, 1, 0] }
   const issues = validateProjectIssues(
     { ...doc, supports: [{ ...support, axes: skewed }] },
     baseRegistries(),
@@ -1083,7 +1083,7 @@ test('局部轴：左手基报 support-axes-left-handed，文案给出 det 与�
   const doc = baseDocument()
   const support = first(doc.supports)
   // 右手基把 y 取反 → det = −1，但三行仍单位且两两正交：只有"手性"坏了。
-  const leftHanded: SupportAxes = { ...r45Axes(), y: [Math.SQRT1_2, -Math.SQRT1_2, 0] }
+  const leftHanded: LocalAxes = { ...r45Axes(), y: [Math.SQRT1_2, -Math.SQRT1_2, 0] }
   const issues = validateProjectIssues(
     { ...doc, supports: [{ ...support, axes: leftHanded }] },
     baseRegistries(),

@@ -1,13 +1,13 @@
 /**
- * v7 引用类编辑端点（Phase 7）的契约测试：支座 / 结点荷载 / 编组 / 刚性连接。
+ * v7 引用类编辑端点的契约测试：**结点属性（支座 / 局部系）** / 结点荷载 / 编组 / 刚性连接。
  *
  * 锁住的决策点：
- *  - 请求体按 **joint id** 表达（`{joint}` / `{masterJoint,slaveJoint}` / `jointIds`），
- *    不再是 `{member,end}` / `positions` / `nodeRefs`；
+ *  - 请求体按 **joint id** 表达（`{joint}` / `{support}` / `{csys}` /
+ *    `{masterJoint,slaveJoint}` / `jointIds`），不再是 `{member,end}` / `positions` / `nodeRefs`；
+ *  - 支座是**结点属性**（ADR-0057）：没有独立支座实体，`null` = 清除；
  *  - 服务端直接走 store 的 v7 方法（一次编辑不做整份 v6→v7 换算）；
- *  - 错误码可操作：引用的 joint / 支座不存在 → 404，重复约束 → 409；
- *  - 一次请求 = 一步撤销；
- *  - 旧 v6 入口仍保留（本任务不删除），但新形状不经过它。
+ *  - 错误码可操作：引用的 joint 不存在 → 404；
+ *  - 一次请求 = 一步撤销。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -20,11 +20,8 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { loadsRequest } from '@building-in-one/bio-plugin-struct-workbench'
 import {
   groupsRequest,
+  jointPatchRequest,
   rigidLinksRequest,
-  supportPatchRequest,
-  supportRemoveRequest,
-  supportsCreateRequest,
-  supportsListRequest,
 } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
 
@@ -102,92 +99,74 @@ function createHarness(): Harness {
   }
 }
 
-/* ─────────────────────────── 支座 ─────────────────────────── */
-
+/* ─────────────────────── 结点属性（支座 / 局部系，ADR-0057） ─────────────────────── */
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
   return StructModelStore.from(documentV7FromV6Shape(document).document)
 }
 
-test('POST supports：{joint,preset} 建支座、按 joint 读回、一步撤销且不做 v6 换算', () => {
+test('PATCH joints：{support} 写结点支座、按 joint 读回、一步撤销且不做 v6 换算', () => {
   const { service, store } = createHarness()
 
-  const created = supportsCreateRequest(service, { joint: 2, preset: 'fixed' })
+  const created = jointPatchRequest(service, 2, { support: { preset: 'fixed' } })
   assert.equal(created.ok, true, JSON.stringify(created))
   if (!created.ok) return
-  assert.equal(created.action, 'create')
-  assert.equal(created.support?.joint, 2)
-  assert.equal(created.support?.preset, 'fixed')
-  assert.deepEqual(store.supportsV7().map((support) => support.joint), [2])
-
-  const listed = supportsListRequest(service)
-  assert.equal(listed.ok, true)
-  if (listed.ok) assert.deepEqual(listed.supports.map((support) => support.joint), [2])
+  assert.equal(created.action, 'update')
+  assert.equal(created.joints[0]?.id, 2)
+  assert.equal(created.joints[0]?.support?.preset, 'fixed')
+  assert.equal(store.getJoint(2)?.support?.preset, 'fixed')
+  // 支座不再是独立实体：文档里没有 supports 数组、也没有支座 id。
+  assert.equal('supports' in store.documentV7(), false)
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.supportsV7(), [])
+  assert.equal(store.getJoint(2)?.support, undefined)
 })
 
-test('POST supports：joint 不存在 → 404；同一结点第二个支座 → 409', () => {
-  const { service } = createHarness()
-  const missing = supportsCreateRequest(service, { joint: 99, preset: 'fixed' })
+test('PATCH joints：未知结点 → 404；同一结点再写支座 = 替换（不是第二条）', () => {
+  const { service, store } = createHarness()
+  const missing = jointPatchRequest(service, 99, { support: { preset: 'fixed' } })
   assert.equal(missing.ok, false)
   if (!missing.ok) {
     assert.equal(missing.status, 404)
     assert.equal(missing.issues[0]?.code, 'joint-not-found')
   }
 
-  assert.equal(supportsCreateRequest(service, { joint: 2, preset: 'fixed' }).ok, true)
-  const conflict = supportsCreateRequest(service, { joint: 2, preset: 'pinned' })
-  assert.equal(conflict.ok, false)
-  if (conflict.ok) return
-  assert.equal(conflict.status, 409)
-  assert.equal(conflict.issues[0]?.code, 'support-joint-conflict')
+  assert.equal(jointPatchRequest(service, 2, { support: { preset: 'fixed' } }).ok, true)
+  const replaced = jointPatchRequest(service, 2, { support: { preset: 'pinned' } })
+  assert.equal(replaced.ok, true)
+  assert.equal(store.getJoint(2)?.support?.preset, 'pinned')
 })
 
-test('PATCH supports：只改预设时丢弃旧 fixed 掩码（fixed 63 + pinned 不能冲突）', () => {
-  const { service } = createHarness()
-  // 客户端创建时显式带 fixed 掩码；只改预设（不带 fixed）必须丢掉旧掩码，
-  // 否则 preset 与掩码冲突会让属性面板的「铰接」永远改不了。
-  const masked = supportsCreateRequest(service, { joint: 1, preset: 'fixed', fixed: 0b111111 })
-  assert.equal(masked.ok, true, JSON.stringify(masked))
-  if (!masked.ok) return
-  const toPinned = supportPatchRequest(service, masked.id, { preset: 'pinned' })
-  assert.equal(toPinned.ok, true, JSON.stringify(toPinned))
-  if (!toPinned.ok) return
-  assert.equal(toPinned.support?.preset, 'pinned')
-  assert.equal(toPinned.support?.fixed, undefined, '旧掩码必须被丢弃')
-})
-
-test('PATCH / DELETE supports：补丁保留 joint、空补丁 / 未知 id 拒绝、删除可撤销', () => {
+test('PATCH joints：只给 preset 时不会把旧 fixed 掩码带过来（preset 与掩码不能冲突）', () => {
   const { service, store } = createHarness()
-  const created = supportsCreateRequest(service, { joint: 2, preset: 'fixed' })
-  assert.equal(created.ok, true)
-  if (!created.ok) return
+  const masked = jointPatchRequest(service, 1, {
+    support: { preset: 'fixed', fixed: 0b111111 },
+  })
+  assert.equal(masked.ok, true, JSON.stringify(masked))
+  // 支座定义是**整体替换**（属性只有一条）：新 preset 不带 fixed 就按预设解析，
+  // 不会残留上一条的 63 掩码。
+  const toPinned = jointPatchRequest(service, 1, { support: { preset: 'pinned' } })
+  assert.equal(toPinned.ok, true, JSON.stringify(toPinned))
+  assert.equal(store.getJoint(1)?.support?.preset, 'pinned')
+  assert.equal(store.getJoint(1)?.support?.fixed, undefined)
+})
 
-  const patched = supportPatchRequest(service, created.id, { preset: 'pinned' })
-  assert.equal(patched.ok, true, JSON.stringify(patched))
-  if (patched.ok) {
-    assert.equal(patched.support?.joint, 2, '改预设不能丢锚点')
-    assert.equal(patched.support?.preset, 'pinned')
-  }
+test('PATCH joints：support:null 移除支座、可撤销；空补丁 / 未知 id 拒绝', () => {
+  const { service, store } = createHarness()
+  assert.equal(jointPatchRequest(service, 2, { support: { preset: 'fixed' } }).ok, true)
 
-  const empty = supportPatchRequest(service, created.id, {})
+  const empty = jointPatchRequest(service, 2, {})
   assert.equal(empty.ok, false)
-  if (!empty.ok) assert.equal(empty.issues[0]?.code, 'support-patch-empty')
+  if (!empty.ok) assert.equal(empty.issues[0]?.code, 'joint-patch-empty')
 
-  const missing = supportPatchRequest(service, 999, { preset: 'fixed' })
-  assert.equal(missing.ok, false)
-  if (!missing.ok) assert.equal(missing.status, 404)
-
-  const removed = supportRemoveRequest(service, created.id)
-  assert.equal(removed.ok, true)
-  assert.deepEqual(store.supportsV7(), [])
+  const removed = jointPatchRequest(service, 2, { support: null })
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  assert.equal(store.getJoint(2)?.support, undefined)
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.supportsV7().map((support) => support.joint), [2])
+  assert.equal(store.getJoint(2)?.support?.preset, 'fixed')
 
-  const removeMissing = supportRemoveRequest(service, 999)
+  const removeMissing = jointPatchRequest(service, 999, { support: null })
   assert.equal(removeMissing.ok, false)
   if (!removeMissing.ok) assert.equal(removeMissing.status, 404)
 })

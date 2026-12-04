@@ -117,7 +117,8 @@ export const VIEWPORT_SELECT_EVENT = 'bio:struct-select-request'
  */
 export const GROUP_HIGHLIGHT_EVENT = 'bio:struct-group-highlight'
 
-const VIEWPORT_SELECT_KINDS = new Set(['member', 'node', 'link', 'support'])
+// 支座没有独立身份（ADR-0057）：视口不再广播支座选择，选中支座就是选中结点。
+const VIEWPORT_SELECT_KINDS = new Set(['member', 'node', 'link'])
 
 /** 规范化正整数 id；非法返回 `undefined`（不抛异常，跨包边界不信任输入）。 */
 function positiveId(value) {
@@ -1513,7 +1514,7 @@ export function createWorkbenchStore(options = {}) {
    * 逐项相等时直接返回 `false`，不写 state、不 emit。
    *
    * @param {{members?: Iterable<number>, nodes?: Iterable<number>,
-   *          links?: Iterable<number>, supports?: Iterable<number>} | null | undefined} detail
+   *          links?: Iterable<number>} | null | undefined} detail
    * @returns {boolean} 是否真的改动了状态（`false` = 重复回播，已忽略）
    */
   function setViewportSelection(detail) {
@@ -1522,9 +1523,9 @@ export function createWorkbenchStore(options = {}) {
     // 旧版本视口 / 迟到的事件不能把隐藏 id 写回工作台选择。
     const members = visibleMembers(normalizeSelectionIds(source.members))
     const nodes = visibleNodes(normalizeSelectionIds(source.nodes))
-    // 以下两个是视口新增的可选字段：旧版视口的广播没有它们，按"没有"处理。
+    // 视口新增的可选字段：旧版视口的广播没有它们，按"没有"处理。
+    // 支座选择已删除（ADR-0057）：支座是结点属性，选中它就是选中结点。
     const links = normalizeSelectionIds(source.links)
-    const supports = normalizeSelectionIds(source.supports)
     // 点编组行会先写 `selection.kind='group'`，再请求视口选中成员；视口回播
     // `bio:struct-selection-changed` 时若把主选中改回"最后一根构件"，属性面板
     // 就从"编组"跳成"构件"——用户点的是组，看到的却是某根梁。这里做一次对齐：
@@ -1540,14 +1541,12 @@ export function createWorkbenchStore(options = {}) {
     const primaryMember = members.at(-1)
     const primaryNode = nodes.at(-1)
     const primaryLink = links.at(-1)
-    const primarySupport = supports.at(-1)
     let nextSelection = null
     if (keepGroup && currentGroup !== undefined && positiveId(currentGroup.id) !== undefined) {
       nextSelection = { kind: 'group', id: positiveId(currentGroup.id) }
     } else if (primaryMember !== undefined) nextSelection = { kind: 'member', id: primaryMember }
     else if (primaryNode !== undefined) nextSelection = { kind: 'node', id: primaryNode }
     else if (primaryLink !== undefined) nextSelection = { kind: 'link', id: primaryLink }
-    else if (primarySupport !== undefined) nextSelection = { kind: 'support', id: primarySupport }
     // 第二轮回播：集合与主选中都和当前相同 → 不写 state、不 emit。`keepGroup`
     // 保留下来的 group 与当前主选中相同，也在这里被判定为"无变化"。
     if (

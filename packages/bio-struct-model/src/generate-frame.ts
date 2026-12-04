@@ -10,7 +10,7 @@
  *
  * 更关键的是：**它不需要任何新的几何算法**。生成器只是在既有能力上做组合——
  * 用 `addJoints` 建结点、用 `addMemberV7` 写构件（梁 / 柱 / 板都是构件）、
- * 用 `addSupportV7` 写支座、用 `addPattern` / `updatePattern` 写楼面荷载、
+ * 用 `setJointSupport` 写结点支座、用 `addPattern` / `updatePattern` 写楼面荷载、
  * 用 `addMaterial` / `addFrameSection` / `addSurfaceSection` 补齐缺省定义。
  * 派生、校验、撤销、合并都复用现有实现，没有第二套真相。
  *
@@ -939,11 +939,10 @@ function planLoadLayer(
  */
 function occupiedSupportNodes(document: ProjectDocumentV7): ReadonlySet<string> {
   const keys = new Set<string>()
-  if (document.supports.length === 0) return keys
-  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
-  for (const support of document.supports) {
-    const joint = jointById.get(support.joint)
-    if (joint === undefined) continue
+  // 支座是结点属性（ADR-0057）：没有 `supports` 数组，"已有支座"就是
+  // `joints[].support !== undefined`。只看坐标集合即可判断生成时是否跳过。
+  for (const joint of document.joints) {
+    if (joint.support === undefined) continue
     keys.add(nodeKey(joint.coords, NODE_SNAP_TOLERANCE))
   }
   return keys
@@ -1181,8 +1180,10 @@ export function generateFrame(
 
     if (config.wantSupports) {
       for (const slot of plan.baseColumns) {
-        // 支座锚在柱脚 joint 上（v7）：用生成时建好的坐标 → joint 映射定位。
-        editable.addSupportV7({ joint: jointIdAt(slot.point), preset: 'fixed' })
+        // 支座是柱脚 joint 的属性（ADR-0057）：用生成时建好的坐标 → joint 映射
+        // 定位，再写 `support`。走 store 的 `setJointSupport` 命令，撤销 / 重做
+        // 才能把支座一起重放（生成 = 一步撤销）。
+        editable.setJointSupport(jointIdAt(slot.point), { preset: 'fixed' })
         report.supports += 1
       }
       const skipped = nx * ny - plan.supports

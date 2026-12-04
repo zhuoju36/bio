@@ -290,14 +290,7 @@ export const store = {
    * `bio:struct-selection-changed` 的 `links` 字段知道"当前选的是哪条连接"。
    */
   selectedLink: null,
-  /**
-   * 单独选中的支座 id（`null` = 没有选中支座）。
-   *
-   * 支座没有可拾取的三维几何（符号开关默认关，且不是分析实体），选择只能
-   * 从模型树发起。保留这一份是为了让**画布右键菜单**知道"用户选的是支座"，
-   * 从而给出「释放约束…」而不是「删除构件」。
-   */
-  selectedSupport: null,
+  // 支座没有独立选择（ADR-0057）：支座是结点属性，选中支座 = 选中结点。
   /**
    * 结果页/求解用的当前工况（`/api/solve` 的 `cases` / 时程键）。
    *
@@ -990,9 +983,8 @@ export const store = {
     }
     this.selectedMembers = nextMembers
     this.selectedNodes = nextNodes
-    // 选构件/结点会清掉连接/支座/孤立节点选中：同一时刻只有一个"主选中"。
+    // 选构件/结点会清掉连接选中：同一时刻只有一个"主选中"。
     this.selectedLink = null
-    this.selectedSupport = null
 
     const primaryMember = this.selectedMembers.at(-1)
     const primaryNode = this.selectedNodes.at(-1)
@@ -1024,29 +1016,7 @@ export const store = {
     this.selectedNodes = []
     this.selection = null
     this.selectedLink = wanted
-    this.selectedSupport = null
     this.selectionRef = { kind: 'link', id: wanted }
-    this.emit()
-    broadcastSelectionChanged()
-    return true
-  },
-
-  /**
-   * 选中一个支座（模型树 → 视口反向同步）。
-   *
-   * 为什么支座也要进视口 store：右键菜单按"当前选中的对象类型"决定给哪些项，
-   * 而菜单在视口里。没有这一份时，用户在树里点了支座、再到画布右键，菜单
-   * 只能按"没有选中构件"处理，释放约束的入口又消失了。
-   */
-  selectSupport(id) {
-    const wanted = Number(id)
-    if (!Number.isInteger(wanted) || wanted <= 0) return false
-    this.selectedMembers = []
-    this.selectedNodes = []
-    this.selectedLink = null
-    this.selection = null
-    this.selectedSupport = wanted
-    this.selectionRef = { kind: 'support', id: wanted }
     this.emit()
     broadcastSelectionChanged()
     return true
@@ -2084,11 +2054,10 @@ export function broadcastSelectionChanged(targetWindow = globalThis.window) {
         detail: {
           members: [...store.selectedMembers],
           nodes: [...store.selectedNodes],
-          // 连接 / 支座各一条：接收方（工作台 store）据此把主选中设成对应
-          // kind。构件与结点（含孤立结点，其 id 就是 joint id）仍是主集合，
-          // 顺序不变。
+          // 连接一条：接收方（工作台 store）据此把主选中设成 link。
+          // 构件与结点（含孤立结点，其 id 就是 joint id）仍是主集合；
+          // 支座没有独立选择（ADR-0057），不再广播 supports。
           links: store.selectedLink === null ? [] : [store.selectedLink],
-          supports: store.selectedSupport === null ? [] : [store.selectedSupport],
           primary: store.selectionRef === null ? null : { ...store.selectionRef },
         },
       }),
@@ -2154,7 +2123,7 @@ export const SELECTION_CHANGED_EVENT = 'bio:struct-selection-changed'
 export const SELECT_REQUEST_EVENT = 'bio:struct-select-request'
 
 /** 只有这些 kind 是视口能表示的选择；其它（截面/材料/工况…）不是几何选择。 */
-const VIEWPORT_KINDS = new Set(['member', 'node', 'link', 'support'])
+const VIEWPORT_KINDS = new Set(['member', 'node', 'link'])
 
 /**
  * 应用工作台发来的"选中某个对象"请求。
@@ -2191,11 +2160,6 @@ export function applySelectRequest(detail) {
   if (kind === undefined || !VIEWPORT_KINDS.has(kind)) return false
   const id = Number(detail.id)
   if (!Number.isInteger(id) || id <= 0) return false
-  if (kind === 'support') {
-    store.selectSupport(id)
-    detail.handled = true
-    return true
-  }
   if (kind === 'link') {
     store.selectLink(id)
     detail.handled = true

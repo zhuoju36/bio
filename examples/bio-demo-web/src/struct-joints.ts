@@ -3,8 +3,10 @@
  * 可查询清单。
  *
  * v7 里 joint 是**一等实体**（ADR-0056）：坐标只在 `joints[].coords` 出现一次，
- * 构件存 `joints`（joint id 数组），支座锚 `support.joint`，编组节点成员是
- * `group.jointIds`，刚性连接用 `master` / `slave`。AI 要在"把节点 #3 向上移 1 m"
+ * 构件存 `joints`（joint id 数组），编组节点成员是 `group.jointIds`，刚性连接用
+ * `master` / `slave`。支座与局部系是**节点属性**（`joints[].support` /
+ * `joints[].csys`，ADR-0057）——它们不是"引用节点的对象"，就挂在该节点上。
+ * AI 要在"把节点 #3 向上移 1 m"
  * 这类请求里先查 id / 坐标，就不能靠猜——本模块给 `struct.list_joints` 与移动
  * 工具的提案预览提供同一份只读索引。
  *
@@ -16,6 +18,8 @@ import { nodeKey } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentRigidLinkV7,
   Joint,
+  JointSupport,
+  LocalAxes,
   MemberEnd,
   MemberKindV7,
   Point3,
@@ -46,12 +50,6 @@ export interface JointGroupReference {
   readonly kind: string
 }
 
-/** 锚在该 joint 上的支座。 */
-export interface JointSupportReference {
-  readonly id: number
-  readonly preset: string
-}
-
 /** 锚在该 joint 上的节点荷载 / 强制位移（样式 id + 数组下标 + 类别）。 */
 export interface JointNodalLoadReference {
   readonly patternId: number
@@ -68,7 +66,10 @@ export interface DocumentJoint {
   readonly members: readonly JointMemberReference[]
   readonly rigidLinks: readonly JointRigidLinkReference[]
   readonly groups: readonly JointGroupReference[]
-  readonly supports: readonly JointSupportReference[]
+  /** 该节点的局部坐标系；缺省 = 全局轴。 */
+  readonly csys?: LocalAxes
+  /** 该节点的支座属性；缺省 = 自由节点（支座不是可寻址实体）。 */
+  readonly support?: JointSupport
   readonly nodalLoads: readonly JointNodalLoadReference[]
 }
 
@@ -89,7 +90,8 @@ interface MutableJoint {
   readonly members: JointMemberReference[]
   readonly rigidLinks: JointRigidLinkReference[]
   readonly groups: JointGroupReference[]
-  readonly supports: JointSupportReference[]
+  readonly csys?: LocalAxes
+  readonly support?: JointSupport
   readonly nodalLoads: JointNodalLoadReference[]
 }
 
@@ -114,7 +116,8 @@ export function collectDocumentJoints(document: ProjectDocumentV7): readonly Doc
       members: [],
       rigidLinks: [],
       groups: [],
-      supports: [],
+      ...(joint.csys === undefined ? {} : { csys: joint.csys }),
+      ...(joint.support === undefined ? {} : { support: joint.support }),
       nodalLoads: [],
     })
   }
@@ -171,17 +174,6 @@ export function collectDocumentJoints(document: ProjectDocumentV7): readonly Doc
         kind: typeof group.kind === 'string' ? group.kind : '?',
       })
     }
-  }
-
-  const supports = Array.isArray(document.supports) ? document.supports : []
-  for (const support of supports) {
-    if (support === null || typeof support !== 'object') continue
-    const joint = typeof support.joint === 'number' ? byId.get(support.joint) : undefined
-    if (joint === undefined) continue
-    joint.supports.push({
-      id: support.id,
-      preset: typeof support.preset === 'string' ? support.preset : '?',
-    })
   }
 
   const patterns = Array.isArray(document.patterns) ? document.patterns : []

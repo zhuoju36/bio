@@ -188,8 +188,8 @@ test('原语路径（真实检查器）：三块同时挂载，输入框 / 下�
   )
   assert.equal(
     elements.filter((element) => element.classList.contains('bio-ui-inspector')).length,
-    3,
-    '三块各一个检查器（同时挂载）',
+    2,
+    '几何 / 物理各一个检查器；荷载块空态用 note（节点荷载不属于构件）',
   )
   assert.equal(editableControls(root).length, 0, '面板 DOM 中不得有任何可编辑控件或按钮')
   assert.equal(elements.filter((element) => element.tagName === 'INPUT').length, 0)
@@ -201,8 +201,7 @@ test('原语路径（真实检查器）：三块同时挂载，输入框 / 下�
   assert.match(text, /\d+°/)
   assert.match(text, /C30 #20/)
   assert.match(text, /3e\+7 kPa/)
-  assert.match(text, /风载样式/)
-  assert.match(text, /FX 30 kN/)
+  assert.match(text, /当前选择没有可显示的荷载/)
 })
 
 test('原语路径：重绘只更新只读表，不会重新长出输入框', () => {
@@ -264,5 +263,5 @@ test('旧 DOM 路径：没有输入框 / 下拉 / 按钮，表行仍逐行显示
   assert.equal(editableControls(root).length, 0)
   assert.match(root.textContent, /KL-1 300×600 #10/)
   assert.match(root.textContent, /3e\+7 kPa/)
-  assert.match(root.textContent, /风载样式/)
+  assert.match(root.textContent, /当前选择没有可显示的荷载/)
 })

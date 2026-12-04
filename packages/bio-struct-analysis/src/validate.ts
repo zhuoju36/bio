@@ -1,8 +1,11 @@
 import {
+  LOCAL_AXES_TOLERANCE,
   MAX_MODAL_COUNT,
   SPECTRUM_METHODS,
   isCaseType,
+  isLocalAxesShape,
   isNotImplementedCaseType,
+  localAxesResiduals,
 } from './document.ts'
 import type { CaseType } from './document.ts'
 import {
@@ -294,6 +297,122 @@ export function validateAnalysisModel(
     }
   }
 
+  // ── 结点局部坐标系（IR / ADR-0057 §3）────────────────────────────
+  // 与 femrs 内核同口径：形状 → 单位 → 正交 → 右手，容差 LOCAL_AXES_TOLERANCE。
+  // 顺序是判据的一部分：形状不对时长度 / 点积 / 行列式可能是 NaN，而任何与
+  // NaN 的比较都是 false——先算几何会把坏轴基**静默放行**（与文档校验器同一
+  // 理由）。同一结点多套轴是坏数据：坐标基是结点属性，"最后一条生效"只是碰巧
+  // 的实现细节，不是契约。
+  const rawNodeAxes: unknown = (model as { readonly nodeAxes?: unknown }).nodeAxes
+  /** 声明过局部基的结点（含几何非法的条目；互斥守卫按"有没有声明"判）。 */
+  const declaredNodeAxesNodes = new Set<number>()
+  if (rawNodeAxes !== undefined) {
+    if (!Array.isArray(rawNodeAxes)) {
+      add(
+        'node-axes-invalid',
+        `nodeAxes 必须是数组（每个结点至多一条），实际 ${describeValue(rawNodeAxes)}；` +
+          '非数组无法逐条解析，局部坐标系会整体失效。',
+      )
+    } else {
+      for (const [index, entry] of rawNodeAxes.entries()) {
+        if (!isRecordValue(entry)) {
+          add(
+            'node-axes-invalid',
+            `nodeAxes[${index}]=${describeValue(entry)} 不是对象；每条必须是 { node, axes }。`,
+          )
+          continue
+        }
+        const rawNode: unknown = entry['node']
+        const rawAxes: unknown = entry['axes']
+        if (typeof rawNode !== 'number' || !Number.isInteger(rawNode) || rawNode <= 0) {
+          add(
+            'node-axes-invalid',
+            `nodeAxes[${index}] 的 node=${describeValue(rawNode)} 不是正整数结点编号；` +
+              '局部基只能挂在已定义的结点上。',
+          )
+          continue
+        }
+        if (!nodeIds.has(rawNode)) {
+          add(
+            'node-axes-node-missing',
+            `nodeAxes 里的结点 ${rawNode} 不存在：局部坐标系只能挂在 model.nodes 的结点上，` +
+              '悬空记录会被适配层静默忽略（约束仍按全局轴解释）。',
+            rawNode,
+          )
+        }
+        if (declaredNodeAxesNodes.has(rawNode)) {
+          add(
+            'node-axes-duplicate',
+            `结点 ${rawNode} 在 nodeAxes 里出现多次：一个结点只能有一套局部坐标基，` +
+              '两套轴会让"约束按哪个基解释"取决于遍历顺序。',
+            rawNode,
+          )
+          continue
+        }
+        declaredNodeAxesNodes.add(rawNode)
+        if (!isLocalAxesShape(rawAxes)) {
+          add(
+            'node-axes-invalid',
+            `结点 ${rawNode} 的局部坐标基 axes 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
+              `（局部 x/y/z 轴在全局中的方向余弦）；实际 ${describeValue(rawAxes)}。` +
+              '形状不对就无法确定约束方向，请补齐三个分量或删掉该条（缺省 = 全局轴）。',
+            rawNode,
+          )
+          continue
+        }
+        const residuals = localAxesResiduals(rawAxes)
+        const axisNames = ['x', 'y', 'z'] as const
+        const nonUnit = axisNames
+          .map((name, axisIndex) => ({ name, norm: residuals.norms[axisIndex] ?? Number.NaN }))
+          .filter((row) => Math.abs(row.norm - 1) > LOCAL_AXES_TOLERANCE)
+        if (nonUnit.length > 0) {
+          add(
+            'node-axes-not-unit',
+            `结点 ${rawNode} 的局部轴基不是单位基：` +
+              nonUnit
+                .map(
+                  (row) =>
+                    `${row.name} 行长度 ${formatResidual(row.norm)}（判据 |‖r‖−1| > ${LOCAL_AXES_TOLERANCE}）`,
+                )
+                .join('、') +
+              '。方向余弦必须归一化：未归一化的轴会把约束 / 弹簧刚度按长度比例' +
+              '放大或缩小，结果看似算完、量值已偏。请把每行除以自身长度（同时保持右手性）。',
+            rawNode,
+          )
+        }
+        const pairNames = ['x·y', 'y·z', 'z·x'] as const
+        const nonOrthogonal = pairNames
+          .map((pair, pairIndex) => ({ pair, dot: residuals.dots[pairIndex] ?? Number.NaN }))
+          .filter((row) => Math.abs(row.dot) > LOCAL_AXES_TOLERANCE)
+        if (nonOrthogonal.length > 0) {
+          add(
+            'node-axes-not-orthogonal',
+            `结点 ${rawNode} 的局部轴基不是正交基：` +
+              nonOrthogonal
+                .map(
+                  (row) =>
+                    `${row.pair} = ${formatResidual(row.dot)}（判据 |dot| > ${LOCAL_AXES_TOLERANCE}）`,
+                )
+                .join('、') +
+              '。局部轴必须两两垂直：不正交时三个局部自由度会互相耦合，' +
+              '而约束仍逐分量施加，同一组位移在两层解释不同。请重新构造右手正交基。',
+            rawNode,
+          )
+        }
+        if (residuals.determinant <= LOCAL_AXES_TOLERANCE) {
+          add(
+            'node-axes-left-handed',
+            `结点 ${rawNode} 的局部轴基不是右手基：det = ${formatResidual(residuals.determinant)}` +
+              `（判据 det ≤ ${LOCAL_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
+              '左手基会把局部 y 轴方向翻 180°，转动约束与弯矩反力的符号随之反号。' +
+              '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
+            rawNode,
+          )
+        }
+      }
+    }
+  }
+
   // ── 质量源（IR）────────────────────────────────────────────────
   // 派生已把"自重开关 + 节点集中质量"解析进 IR；手写 IR 也可能带它，
   // 所以这里按运行时数据逐字段检查。质量源只对需要质量矩阵的工况有意义。
@@ -459,18 +578,17 @@ export function validateAnalysisModel(
   )
   // 实体 + 结点局部坐标轴互斥：自动约束按全局分量判定，局部轴会改变自由度基
   // （内核在装配阶段直接拒绝）。这里先给 IR 级 error，用户不必等求解；
-  // 判据与内核一致：只要有实体单元、且任一约束带 axes 就冲突。
+  // 判据与内核一致：只要有实体单元、且模型任一声明了 nodeAxes 就冲突。
   if (solidElementIds.size > 0) {
-    for (const restraint of model.restraints ?? []) {
-      if (restraint.axes === undefined) continue
+    for (const node of declaredNodeAxesNodes) {
       add(
         'solid-restraint-axes-unsupported',
-        `结点 ${restraint.node} 的支座带局部坐标轴（axes），但模型里有实体单元（hex8 / tet4）：` +
+        `结点 ${node} 带局部坐标轴（nodeAxes），但模型里有实体单元（hex8 / tet4）：` +
           '实体结点没有转动自由度，其 rx/ry/rz 靠内核"零刚度自动约束"隐式固定，' +
           '而自动约束按**全局分量**判定；结点局部轴会改变自由度基，两者互斥。' +
-          '请删除该支座的 axes（把斜向约束分解到全局分量），或把该结点改用框架 / 壳承接；' +
+          '请删除该结点的 nodeAxes（把斜向约束分解到全局分量），或把该结点改用框架 / 壳承接；' +
           '斜向方向约束归 P5.2。',
-        restraint.node,
+        node,
       )
     }
   }
@@ -479,24 +597,23 @@ export function validateAnalysisModel(
   // 倾斜纯板 / 纯膜由内核按面法向**自动生成结点局部基**；用户 `setNodeAxes`
   // 也在改变同一批结点的自由度基。两套基会互相覆盖，内核显式报
   // NOT_IMPLEMENTED、绝不静默选择其中一套。IR 层先给可操作消息，
-  // 用户不必等求解；判据与内核一致：只要有纯板 / 纯膜、且任一约束带 axes。
+  // 用户不必等求解；判据与内核一致：只要有纯板 / 纯膜、且模型任一声明 nodeAxes。
   const plateMembraneElementIds = model.elements
     .filter((element) => isPlateMembraneElementType(element.type))
     .map((element) => element.id)
   if (plateMembraneElementIds.length > 0) {
-    for (const restraint of model.restraints ?? []) {
-      if (restraint.axes === undefined) continue
+    for (const node of declaredNodeAxesNodes) {
       add(
         'plate-membrane-restraint-axes-unsupported',
-        `结点 ${restraint.node} 的支座带局部坐标轴（axes），但模型里有纯板 / 纯膜单元` +
+        `结点 ${node} 带局部坐标轴（nodeAxes），但模型里有纯板 / 纯膜单元` +
           `（${plateMembraneElementIds.slice(0, 5).join('、')}` +
           `${plateMembraneElementIds.length > 5 ? ' 等' : ''}）：` +
-          '内核自动局部基与用户结点局部轴互斥；请去掉 axes 或改用 shell。' +
+          '内核自动局部基与用户结点局部轴互斥；请去掉该结点的 nodeAxes 或改用 shell。' +
           '倾斜纯板 / 纯膜的结点局部基由内核按面法向自动生成（无需输入），' +
-          '用户 axes 会与它冲突（内核报 NOT_IMPLEMENTED，不会静默覆盖）。' +
+          '用户 nodeAxes 会与它冲突（内核报 NOT_IMPLEMENTED，不会静默覆盖）。' +
           '需要斜向支座时请把方向分解到全局分量，或把该面改成 shell（完整壳支持倾斜面且' +
           '不与自动基冲突）。',
-        restraint.node,
+        node,
       )
     }
   }
@@ -3509,6 +3626,16 @@ function describeValue(value: unknown): string {
   } catch {
     return '<无法格式化的值>'
   }
+}
+
+/**
+ * 局部轴残差的短格式（只用于校验文案）。
+ *
+ * 轴向残差正常在 1e-16 量级、非法时可能远大于 1；固定的 6 位有效数字既能
+ * 让用户看出"差多少"，又不会把浮点尾数整串刷进消息。
+ */
+function formatResidual(value: number): string {
+  return Number.isFinite(value) ? String(Number(value.toPrecision(6))) : String(value)
 }
 
 /**

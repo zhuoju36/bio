@@ -2865,3 +2865,61 @@ test('IR 质量源：静力 / 屈曲工况带 massSource → warning（不参与
   const issue = report.issues.find((candidate) => candidate.code === 'masssource-not-applicable')
   assert.equal(issue?.severity, 'warning')
 })
+
+/* ─────────────────── 结点局部坐标系（IR / ADR-0057）─────────────────── */
+
+/** R45 基：绕全局 Z 转 45° 的右手单位正交基。 */
+function r45Axes() {
+  return {
+    x: [Math.SQRT1_2, Math.SQRT1_2, 0],
+    y: [-Math.SQRT1_2, Math.SQRT1_2, 0],
+    z: [0, 0, 1],
+  } as const
+}
+
+function withNodeAxes(nodeAxes: readonly unknown[]): AnalysisModel {
+  return { ...validModel(), nodeAxes: nodeAxes as NonNullable<AnalysisModel['nodeAxes']> }
+}
+
+test('IR nodeAxes：合法的结点局部基不报 node-axes-*', () => {
+  const report = validateAnalysisModel(withNodeAxes([{ node: 1, axes: r45Axes() }]), types())
+  assert.deepEqual(
+    report.issues.filter((issue) => issue.code.startsWith('node-axes-')).map((issue) => issue.code),
+    [],
+  )
+})
+
+test('IR nodeAxes：形状错 / 结点不存在 / 同一 node 重复 → 各自可操作错误码', () => {
+  const malformed = withNodeAxes([{ node: 1, axes: { x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] } }])
+  assert.ok(codes(validateAnalysisModel(malformed, types()).issues).includes('node-axes-invalid'))
+
+  const dangling = withNodeAxes([{ node: 99, axes: r45Axes() }])
+  const missing = validateAnalysisModel(dangling, types()).issues.find(
+    (issue) => issue.code === 'node-axes-node-missing',
+  )
+  assert.ok(missing, '结点不存在的 nodeAxes 必须报 node-axes-node-missing')
+  assert.equal(missing.subject, 99)
+
+  const duplicate = withNodeAxes([
+    { node: 1, axes: r45Axes() },
+    { node: 1, axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } },
+  ])
+  assert.ok(codes(validateAnalysisModel(duplicate, types()).issues).includes('node-axes-duplicate'))
+})
+
+test('IR nodeAxes：非单位 / 非正交 / 左手 → 三个几何错误码（与文档层同容差）', () => {
+  const axes = r45Axes()
+  const scaled = { ...axes, x: [axes.x[0] * (1 + 1e-6), axes.x[1] * (1 + 1e-6), axes.x[2]] }
+  const notUnit = validateAnalysisModel(withNodeAxes([{ node: 1, axes: scaled }]), types())
+  assert.ok(codes(notUnit.issues).includes('node-axes-not-unit'))
+
+  const skewed = { ...axes, y: [0, 1, 0] }
+  const notOrthogonal = validateAnalysisModel(withNodeAxes([{ node: 1, axes: skewed }]), types())
+  assert.ok(codes(notOrthogonal.issues).includes('node-axes-not-orthogonal'))
+  assert.equal(codes(notOrthogonal.issues).includes('node-axes-not-unit'), false)
+
+  const leftHanded = { ...axes, y: [Math.SQRT1_2, -Math.SQRT1_2, 0] }
+  const left = validateAnalysisModel(withNodeAxes([{ node: 1, axes: leftHanded }]), types())
+  assert.ok(codes(left.issues).includes('node-axes-left-handed'))
+  assert.equal(codes(left.issues).includes('node-axes-not-orthogonal'), false)
+})

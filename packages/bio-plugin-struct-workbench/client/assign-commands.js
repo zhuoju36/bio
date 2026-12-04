@@ -37,14 +37,14 @@ import {
   openMemberOrientationAssignDialog,
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
+  openJointCsysAssignDialog,
+  openJointSupportAssignDialog,
   openNodeCoordinatesAssignDialog,
   openSolidAnalysisHint,
-  openSupportAxesAssignDialog,
-  openSupportConstraintsAssignDialog,
   openSurfaceBehaviorAssignDialog,
   openSurfaceSectionAssignDialog,
   openSurfaceThicknessAssignDialog,
-  supportsOfNodes,
+  jointsOfNodes,
 } from './assign-dialogs.js'
 import { blockedNotice, blockedSolvingNotice, canEditModel, guardModelEdit } from './model-lock.js'
 import { documentNodesOf, membersById } from './nodes.js'
@@ -149,8 +149,12 @@ export function assignSelectionOf(store) {
         (member) => wanted.has(Number(member?.id)) && (kinds ?? []).includes(member?.kind),
       )
     },
-    supports() {
-      return supportsOfNodes(document, nodeIds, nodesOf())
+    /**
+     * 已选结点（文档实体）。支座 / 局部坐标系都是结点属性（ADR-0057）：
+     * 命令作用于结点本身，自由结点也能被指定支座 / 局部系。
+     */
+    joints() {
+      return jointsOfNodes(document, nodeIds)
     },
     /** 已选且**能解析到当前派生结点**的节点；用于"一次只能改一个坐标"的判定。 */
     selectedNodes() {
@@ -188,8 +192,8 @@ export function assignDisabledReason(store, kind) {
       return t('workbench.assign.disabled.solid')
     }
   } else if (kind === 'node') {
+    // 支座 / 局部系是结点属性：选中结点即可指定，不再要求"结点已有支座"。
     if (selection.nodeIds.length === 0) return t('workbench.assign.disabled.node')
-    if (selection.supports().length === 0) return t('workbench.assign.disabled.node-support')
   } else if (kind === 'node-coordinate') {
     // 绝对坐标只对**一个**节点有确定语义：多选时同一个新坐标会把多个节点叠到
     // 一起，因此命令直接禁用，而不是打开对话框再逐节点尝试。
@@ -252,7 +256,7 @@ export function createAssignCommands({ api, source, store }) {
       return
     }
     if (kind === 'node') {
-      open({ ...options, supports: selection.supports(), nodes: selection.nodes })
+      open({ ...options, joints: selection.joints(), nodes: selection.nodes })
       return
     }
     if (kind === 'node-coordinate') {
@@ -297,7 +301,7 @@ export function createAssignCommands({ api, source, store }) {
     order: 10,
     icon: ASSIGN_ICONS.nodeAxes,
     kind: 'node',
-    open: (options) => openSupportAxesAssignDialog(api, options),
+    open: (options) => openJointCsysAssignDialog(api, options),
   })
   add({
     id: 'struct.assign.node-constraints',
@@ -307,7 +311,7 @@ export function createAssignCommands({ api, source, store }) {
     order: 11,
     icon: ASSIGN_ICONS.nodeConstraints,
     kind: 'node',
-    open: (options) => openSupportConstraintsAssignDialog(api, options),
+    open: (options) => openJointSupportAssignDialog(api, options),
   })
   add({
     id: 'struct.assign.node-coordinates',

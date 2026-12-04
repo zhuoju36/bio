@@ -35,7 +35,6 @@ import type {
   Joint,
   MemberKindV7,
   ProjectDocumentV7,
-  SupportV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { StructToolDeps } from './tools.ts'
@@ -120,11 +119,13 @@ export function documentCounts(document: ProjectDocumentV7): DocumentCounts {
     }
   }
   const patterns = asArray(document.patterns)
+  const joints = asArray(document.joints)
   return {
-    joints: asArray(document.joints).length,
+    joints: joints.length,
     members: members.length,
     membersByKind,
-    supports: asArray(document.supports).length,
+    // 支座是结点属性：计数口径是"带支座的结点数"（ADR-0057），不是实体条数。
+    supports: joints.filter((joint) => joint?.support !== undefined).length,
     rigidLinks: asArray(document.rigidLinks).length,
     loads: patterns.reduce((sum, pattern) => sum + asArray(pattern?.loads).length, 0),
     patterns: patterns.length,
@@ -155,11 +156,25 @@ export interface MemberSummary {
   readonly surfaceBehavior?: string
 }
 
-/** joint 摘要：身份 + 坐标。 */
+/** joint 摘要：身份 + 坐标 + 结点属性（支座 / 局部坐标系，ADR-0057）。 */
 export interface JointSummary {
   readonly id: number
   readonly coords: readonly [number, number, number]
   readonly name?: string
+  /**
+   * 支座预设（`fixed` / `pinned` / …）；缺省 = 自由结点。
+   *
+   * 支座是**结点属性**而不是独立实体（ADR-0057），所以这里只给预设名，
+   * 位置由 `id` 本身表达；力学细节用 `struct.query_document` 的 `supports` 集合。
+   */
+  readonly support?: string
+  /**
+   * 结点定义了局部坐标系（`joint.csys`）。
+   *
+   * 有这个标记时，该结点的支座分量 / 节点荷载分量 / 强制位移分量都按**局部系**
+   * 解释（重力的方向除外，恒全局）；读文档的模型必须知道这件事。
+   */
+  readonly csys?: true
 }
 
 /** `struct.get_document` 的参数（已归一化）。 */
@@ -215,8 +230,11 @@ export interface DocumentSummary {
     readonly total: number
     readonly returned: number
     readonly truncated: boolean
+    /**
+     * 支座**不是独立实体**（ADR-0057）：每一行是一个带支座的结点
+     * （`joint`），没有支座 id 可引用。改 / 清支座走结点更新端点。
+     */
     readonly items: readonly {
-      readonly id: number
       readonly joint: number
       readonly preset: string
       readonly fixed?: number
@@ -291,6 +309,8 @@ export function jointSummary(joint: Joint): JointSummary | undefined {
     id: joint.id,
     coords: pointOf(coords),
     ...(typeof joint.name === 'string' ? { name: joint.name } : {}),
+    ...(joint.support === undefined ? {} : { support: joint.support.preset }),
+    ...(joint.csys === undefined ? {} : { csys: true }),
   }
 }
 
@@ -371,19 +391,28 @@ function summarizeJoints(document: ProjectDocumentV7): NonNullable<DocumentSumma
   }
 }
 
-/** 支座摘要（硬上限 {@link SHORT_LIST_CAP}）：v7 锚在 joint id 上。 */
+/**
+ * 支座摘要（硬上限 {@link SHORT_LIST_CAP}）：**从结点属性读**（ADR-0057）。
+ *
+ * 没有 `supports[]` 实体，也没有支座 id：一行 = 一个带支座的结点。顺序按
+ * `joints[]` 文档顺序（稳定、可复现），不另加排序口径。
+ */
 function summarizeSupports(document: ProjectDocumentV7): NonNullable<DocumentSummary['supports']> {
-  const supports = asArray(document.supports)
-  const items = supports.slice(0, SHORT_LIST_CAP).map((support: SupportV7) => ({
-    id: support.id,
-    joint: support.joint,
-    preset: support.preset,
-    ...(support.fixed === undefined ? {} : { fixed: support.fixed }),
-  }))
+  const supported = asArray(document.joints).filter(
+    (joint) => joint !== null && typeof joint === 'object' && joint.support !== undefined,
+  )
+  const items = supported.slice(0, SHORT_LIST_CAP).map((joint) => {
+    const support = joint.support!
+    return {
+      joint: joint.id,
+      preset: support.preset,
+      ...(support.fixed === undefined ? {} : { fixed: support.fixed }),
+    }
+  })
   return {
-    total: supports.length,
+    total: supported.length,
     returned: items.length,
-    truncated: items.length < supports.length,
+    truncated: items.length < supported.length,
     items,
   }
 }
@@ -442,7 +471,9 @@ export function getDocumentTool(deps: StructToolDeps): ToolDescriptor {
       include: {
         type: 'array',
         items: { type: 'string', enum: DOCUMENT_INCLUDES },
-        description: '附加块：joints 节点清单（id + 坐标）/ supports 支座 / loads 荷载汇总（缺省不含）',
+        description:
+          '附加块：joints 节点清单（id + 坐标 + 支座 / 局部坐标系标记）/ ' +
+          'supports 带支座的结点（结点属性，无支座 id）/ loads 荷载汇总（缺省不含）',
       },
     },
     output: {

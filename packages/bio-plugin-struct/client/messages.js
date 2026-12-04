@@ -419,7 +419,6 @@ export const structMessages = {
     'struct.viewport.support.anchor': "锚点：构件 #{id} 的 {end} 端",
     'struct.viewport.support.create-failed': "创建支座失败：{message}",
     'struct.viewport.support.created-id': "已创建支座 #{id}",
-    'struct.viewport.support.created': "已创建支座",
     'struct.viewport.node.create-failed': "创建孤立节点失败：{message}",
     'struct.viewport.node.created': "已创建孤立节点 ({coords})；继续点击可再加，Esc 退出",
     'struct.viewport.request-failed': "请求失败（服务端没有给出原因）",
@@ -434,7 +433,6 @@ export const structMessages = {
     'struct.viewport.delete-done': "已删除 {count} 个构件",
     // 批量释放支座仍是 N 个请求共用 historyGroup（服务端记一步）；批量删除
     // 已改走一条 batch-remove 事务（P358），不再用 historyGroup。
-    'struct.viewport.history-release-many': "释放 {count} 个支座",
     'struct.viewport.delete-nothing': "没有选中可删除的对象：先在画布上点选或框选",
     'struct.viewport.delete-surface-none': "没有选中面可删除：先在画布上点选或框选",
     'struct.viewport.delete-surface-done': "已删除 {count} 块面",
@@ -445,10 +443,9 @@ export const structMessages = {
     // ── 删除（含引用）的确认与明细（P52）──────────────────────────────
     // 有引用时先弹确认框列出"会一并删掉什么"；确认后用同一条级联命令删除。
     // 每条引用一行，按「荷载 / 时程荷载 / 支座」的顺序分组。
-    'struct.viewport.delete-ref-pattern-load': "荷载：{pattern} · {kind}{end}",
+    'struct.viewport.delete-ref-pattern-load': "荷载：{pattern} · {kind}",
     'struct.viewport.delete-ref-time-series': "荷载：时程荷载（工况 {case}，第 {index} 条，自由度 {dof}）",
-    'struct.viewport.delete-ref-support': "支座：构件 #{member} 的 {end} 端",
-    'struct.viewport.delete-ref-end-suffix': "（{end} 端）",
+
     'struct.viewport.delete-kind.member': "框架",
     'struct.viewport.delete-kind.surface': "面",
     'struct.viewport.delete-confirm-title-one': "删除{kind} {label}，会一并删除 {count} 处引用（单步撤销可全部恢复）：",
@@ -464,9 +461,6 @@ export const structMessages = {
     'struct.load.kind.surface': "面荷载",
     'struct.load.kind.temperature': "温度荷载",
     'struct.load.kind.unknown': "种类为 {kind} 的荷载",
-    'struct.viewport.release-none': "该端点没有支座可释放",
-    'struct.viewport.release-done': "已释放 {count} 个支座（Ctrl+Z 撤销）",
-    'struct.viewport.release-partial': "已释放 {removed} 个支座；失败 {failed} 个：{list}",
     'struct.viewport.box.window': "窗口选择",
     'struct.viewport.box.crossing': "交叉选择",
     'struct.viewport.box.selected': "{mode} · 选中 {parts}",
@@ -476,7 +470,6 @@ export const structMessages = {
     // 隐藏数量与"选中了隐藏构件"的提示：HUD 常驻显示，`show-all` 后消失。
     'struct.viewport.hidden.summary': "已隐藏 {count} 个构件",
     'struct.viewport.hidden.selected': "其中 {count} 个不可见但仍可编辑",
-    'struct.viewport.menu.release': "释放约束…",
     'struct.viewport.menu.delete-member': "删除框架",
     'struct.viewport.menu.delete-surface': "删除面",
     'struct.viewport.menu.delete-link': "删除连接",
@@ -921,7 +914,6 @@ export const structMessages = {
     'struct.viewport.support.anchor': "Anchor: member #{id}, end {end}", // needs-review
     'struct.viewport.support.create-failed': "Failed to create the support: {message}", // needs-review
     'struct.viewport.support.created-id': "Created support #{id}", // needs-review
-    'struct.viewport.support.created': "Support created", // needs-review
     'struct.viewport.node.create-failed': "Failed to create the isolated node: {message}", // needs-review
     'struct.viewport.node.created': "Created isolated node ({coords}); keep clicking to add more, Esc to exit", // needs-review
     'struct.viewport.request-failed': "Request failed (the server gave no reason)", // needs-review
@@ -934,7 +926,6 @@ export const structMessages = {
     'struct.viewport.draw-entered': "Drawing mode entered (Esc to cancel)", // needs-review
     'struct.viewport.delete-none': "No member selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-done': "Deleted {count} members", // needs-review
-    'struct.viewport.history-release-many': "Release {count} supports", // needs-review
     'struct.viewport.delete-nothing': "Nothing selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-surface-none': "No surface selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-surface-done': "Deleted {count} surfaces", // needs-review
@@ -943,10 +934,8 @@ export const structMessages = {
     'struct.viewport.delete-isolated-done': "Deleted isolated node #{id} (Ctrl+Z to undo)", // needs-review
 
     // Delete-with-references confirmation: list what will be removed together, then delete. // needs-review
-    'struct.viewport.delete-ref-pattern-load': "Load: {pattern} · {kind}{end}", // needs-review
+    'struct.viewport.delete-ref-pattern-load': "Load: {pattern} · {kind}", // needs-review
     'struct.viewport.delete-ref-time-series': "Load: time-series load (case {case}, item {index}, DOF {dof})", // needs-review
-    'struct.viewport.delete-ref-support': "Support: member #{member}, {end} end", // needs-review
-    'struct.viewport.delete-ref-end-suffix': " ({end} end)", // needs-review
     'struct.viewport.delete-kind.member': "frame", // needs-review
     'struct.viewport.delete-kind.surface': "surface", // needs-review
     'struct.viewport.delete-confirm-title-one': "Deleting {kind} {label} will also delete {count} reference(s) (a single undo restores everything):", // needs-review
@@ -962,9 +951,6 @@ export const structMessages = {
     'struct.load.kind.surface': "Surface load", // needs-review
     'struct.load.kind.temperature': "Temperature load", // needs-review
     'struct.load.kind.unknown': "Load of kind {kind}", // needs-review
-    'struct.viewport.release-none': "No support on that endpoint to release", // needs-review
-    'struct.viewport.release-done': "Released {count} supports (Ctrl+Z to undo)", // needs-review
-    'struct.viewport.release-partial': "Released {removed} supports; {failed} failed: {list}", // needs-review
     'struct.viewport.box.window': "Window selection", // needs-review
     'struct.viewport.box.crossing': "Crossing selection", // needs-review
     'struct.viewport.box.selected': "{mode} · selected {parts}", // needs-review
@@ -973,7 +959,6 @@ export const structMessages = {
     'struct.viewport.selection.summary': "{parts} selected", // needs-review
     'struct.viewport.hidden.summary': "{count} hidden member(s)", // needs-review
     'struct.viewport.hidden.selected': "{count} of them invisible but still editable", // needs-review
-    'struct.viewport.menu.release': "Release restraints…", // needs-review
     'struct.viewport.menu.delete-member': "Delete frame", // needs-review
     'struct.viewport.menu.delete-surface': "Delete surface", // needs-review
     'struct.viewport.menu.delete-link': "Delete link", // needs-review

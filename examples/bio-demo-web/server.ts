@@ -323,7 +323,7 @@ import {
   groupBatchAssignRequest,
   groupLockedError,
   groupsRequest,
-  jointMoveRequest,
+  jointPatchRequest,
   jointRemoveRequest,
   jointSplitRequest,
   jointsCreateRequest,
@@ -338,10 +338,6 @@ import {
   membersRequest,
   mirrorRequest,
   rigidLinksRequest,
-  supportPatchRequest,
-  supportRemoveRequest,
-  supportsCreateRequest,
-  supportsListRequest,
   transformRequest,
 } from './src/struct-edit.ts'
 import { redoRequest, undoRequest } from './src/struct-undo.ts'
@@ -6377,7 +6373,8 @@ async function handleRequest(
     //   POST /api/struct/rigid-links { action:'create'|'update'|'remove', rigidLink?, id?, patch? }
     //
     // v7 硬切：旧的 /nodes、/restraints、/links 已删除——建点走 /joints，
-    // 支座走 /supports，连接（Link）走 members（kind:'link' + joints）。
+    // 连接（Link）走 members（kind:'link' + joints）；支座是结点属性
+    // （`joints[].support`，ADR-0057），走 PATCH /api/struct/joints/:id。
     //
     // 全部走工作台 `edit()`（可撤销、发 `struct/document-changed`、与求解互斥）；
     // 校验与端点复用写在 `src/struct-edit.ts`（纯函数，可直接测）。HTTP 层只做
@@ -6467,7 +6464,7 @@ async function handleRequest(
     //   POST   /api/struct/joints                { coords:[[x,y,z]...], snap?:false }
     //   POST   /api/struct/joints/join           { target, source }
     //   POST   /api/struct/joints/:id/split
-    //   PATCH  /api/struct/joints/:id            { coords:[x,y,z] }
+    //   PATCH  /api/struct/joints/:id            { name?, coords?, csys?, support? }（null = 清除）
     //   DELETE /api/struct/joints/:id            （仍有引用 → 409 + 引用清单）
     //
     // 与构件端点同一套约定：写操作走工作台 `edit()`（可撤销 / 发 document-changed /
@@ -6525,7 +6522,7 @@ async function handleRequest(
           | ReturnType<typeof jointsListRequest>
           | ReturnType<typeof jointsCreateRequest>
           | ReturnType<typeof jointsJoinRequest>
-          | ReturnType<typeof jointMoveRequest>
+          | ReturnType<typeof jointPatchRequest>
           | ReturnType<typeof jointRemoveRequest>
           | ReturnType<typeof jointSplitRequest>
           | { readonly ok: false; readonly issues: readonly { readonly code: string; readonly message: string; readonly field: string; readonly severity: 'error' | 'warning' }[] }
@@ -6570,7 +6567,7 @@ async function handleRequest(
             }
             jointResult = jointSplitRequest(service, id)
           } else if (method === 'PATCH') {
-            jointResult = jointMoveRequest(service, id, payload)
+            jointResult = jointPatchRequest(service, id, payload)
           } else if (method === 'DELETE') {
             jointResult = jointRemoveRequest(service, id)
           } else {
@@ -6598,144 +6595,6 @@ async function handleRequest(
             ? jointResult.status
             : 400
         json(response, status, jointResult)
-        return
-      }
-    }
-
-    // ── supports（v7 支座编辑路径，Phase 7）───────────────────────────
-    //
-    //   GET    /api/struct/supports       → 支座清单（锚 joint id）
-    //   POST   /api/struct/supports       { joint, preset, fixed?, springs?, settlement?, axes? }
-    //   PATCH  /api/struct/supports/:id   部分补丁（省略的键不动，null 清除）
-    //   DELETE /api/struct/supports/:id
-    //
-    // 与 joints 端点同一套约定：写操作走工作台 `edit()`（可撤销 / 发
-    // document-changed / 与求解互斥），成功后压一步撤销。失败状态码：
-    // 404 = 引用的 joint / 支座不存在，409 = 同一结点已有支座（重复约束），
-    // 其余内容级失败 422（与旧 restraints 端点一致）。
-    // 旧 `POST /api/struct/restraints { support:{member,end} }` 本阶段仍保留。
-    {
-      const supportIdMatch = /^\/api\/struct\/supports\/([^/]+)$/.exec(url.pathname)
-      const isSupportsRoute =
-        url.pathname === '/api/struct/supports' || supportIdMatch !== null
-      if (isSupportsRoute) {
-        if (!capabilities.structAnalysis) {
-          json(response, 503, {
-            error: {
-              code: 'capability-missing',
-              message:
-                `当前 profile（${profileId}）没有装配结构工作台` +
-                '（bio-plugin-struct-workbench），无法编辑支座。',
-              field: 'document',
-            },
-          })
-          return
-        }
-        const method = request.method ?? 'GET'
-        const readOnly = method === 'GET' && url.pathname === '/api/struct/supports'
-        if (!readOnly && method !== 'POST' && method !== 'PATCH' && method !== 'DELETE') {
-          json(response, 405, {
-            error: {
-              code: 'method-not-allowed',
-              message: `${url.pathname} 不接受 ${method}；可用 GET / POST / PATCH / DELETE。`,
-              field: 'method',
-            },
-          })
-          return
-        }
-        if (!readOnly && respondModelLocked(response, documentSession, '编辑模型', 422)) return
-        if (!readOnly && respondSolveInProgress(response, '编辑模型')) return
-        let payload: unknown = {}
-        // DELETE 也读 body：批量释放支座时客户端用它带 `historyGroup` /
-        // `historyLabel`（一次用户动作 = 一步撤销）。缺 body 时按 {} 处理。
-        if (method === 'POST' || method === 'PATCH' || method === 'DELETE') {
-          const body = await readBody(request)
-          try {
-            payload = body ? JSON.parse(body) : {}
-          } catch {
-            json(response, 400, {
-              error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
-            })
-            return
-          }
-        }
-        const service = host.ctx.structAnalysis
-        // 撤销点记**操作前**文档：必须在端点写入之前读。
-        const previousBeforeEdit = readOnly ? undefined : readWorkbenchDocument(host.ctx)
-        let supportResult:
-          | ReturnType<typeof supportsListRequest>
-          | ReturnType<typeof supportsCreateRequest>
-          | ReturnType<typeof supportPatchRequest>
-          | ReturnType<typeof supportRemoveRequest>
-        if (readOnly) {
-          supportResult = supportsListRequest(service)
-        } else if (url.pathname === '/api/struct/supports') {
-          if (method !== 'POST') {
-            json(response, 405, {
-              error: { code: 'method-not-allowed', message: '/api/struct/supports 只接受 GET / POST。', field: 'method' },
-            })
-            return
-          }
-          supportResult = supportsCreateRequest(service, payload)
-        } else if (supportIdMatch !== null) {
-          const id = Number(supportIdMatch[1])
-          if (!Number.isInteger(id) || id <= 0) {
-            json(response, 404, {
-              ok: false,
-              issues: [
-                {
-                  code: 'support-id-invalid',
-                  message: `路径里的支座 id ${JSON.stringify(supportIdMatch[1])} 不是正整数。`,
-                  field: 'id',
-                  severity: 'error',
-                },
-              ],
-            })
-            return
-          }
-          if (method === 'PATCH') supportResult = supportPatchRequest(service, id, payload)
-          else if (method === 'DELETE') supportResult = supportRemoveRequest(service, id)
-          else {
-            json(response, 405, {
-              error: {
-                code: 'method-not-allowed',
-                message: `/api/struct/supports/:id 只接受 PATCH / DELETE。`,
-                field: 'method',
-              },
-            })
-            return
-          }
-        } else {
-          json(response, 405, {
-            error: { code: 'method-not-allowed', message: `${url.pathname} 的请求方法不受支持。`, field: 'method' },
-          })
-          return
-        }
-        if (!readOnly) {
-          // 历史标签要能区分建 / 改 / 删：把路径里的 action / id 补进记账载荷
-          // （端点本身不需要这两个字段，`supportPatchRequest` / `supportRemoveRequest`
-          // 的约定是 PATCH/DELETE 语义由 HTTP 方法决定）。
-          const historyPayload: Record<string, unknown> = isRecord(payload) ? { ...payload } : {}
-          if (supportIdMatch !== null) {
-            historyPayload['action'] = method === 'DELETE' ? 'remove' : 'update'
-            historyPayload['id'] = Number(supportIdMatch[1])
-          } else {
-            historyPayload['action'] = 'create'
-          }
-          recordEditRequest(
-            documentSession,
-            url.pathname,
-            historyPayload,
-            previousBeforeEdit,
-            supportResult.ok,
-          )
-        }
-        const status = supportResult.ok
-          ? 200
-          : 'status' in supportResult && supportResult.status !== undefined
-            ? supportResult.status
-            : 422
-        json(response, status, supportResult)
         return
       }
     }

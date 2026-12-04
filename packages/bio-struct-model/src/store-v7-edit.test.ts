@@ -44,7 +44,6 @@ function v7Document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocument
     surfaceSections: [],
     materials: [C30],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -133,33 +132,227 @@ test('updateMemberV7：按 joint id 改几何；一步撤销恢复原文档', ()
   assert.deepEqual(store.memberJoints(1), [1, 2], '撤销恢复原 joint 引用')
 })
 
-test('支座 v7：锚 joint、同结点唯一、可改可删可撤销', () => {
+/* ───────────────── 结点属性：支座 / 局部坐标系（ADR-0057 §6） ───────────────── */
+
+/** 绕全局 z 轴转 90° 的右手单位基（精确 0 / ±1，数值断言不会有浮点尾巴）。 */
+const CSYS_90 = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] } as const
+
+test('setJointSupport：设置 / 覆写 / 清除都走一条命令，撤销重做逐字段往返', () => {
   const store = harness()
-  const id = store.addSupportV7({ joint: 1, preset: 'fixed' })
-  assert.equal(store.supportsV7().length, 1)
-  assert.throws(() => store.addSupportV7({ joint: 1, preset: 'pinned' }), /已有支座/)
-  store.updateSupportV7(id, { joint: 2, preset: 'pinned' })
-  assert.equal(store.supportsV7()[0]?.joint, 2)
+  const before = structuredClone(store.documentV7())
+  const stepsBefore = store.commands.size
+
+  store.setJointSupport(1, { preset: 'fixed' })
+  assert.deepEqual(store.getJoint(1)?.support, { preset: 'fixed' })
+  assert.equal(store.commands.size, stepsBefore + 1, '一步撤销')
+
+  store.setJointSupport(1, { preset: 'spring', springs: [1e6, 0, 0, 0, 0, 0] })
+  assert.deepEqual(store.getJoint(1)?.support, {
+    preset: 'spring',
+    springs: [1e6, 0, 0, 0, 0, 0],
+  })
+
+  // 无变化不占撤销步：重复设置同一个值不该留下空命令。
+  const stepsAfterSet = store.commands.size
+  store.setJointSupport(1, { preset: 'spring', springs: [1e6, 0, 0, 0, 0, 0] })
+  assert.equal(store.commands.size, stepsAfterSet)
+
+  store.setJointSupport(1, undefined)
+  assert.equal(store.getJoint(1)?.support, undefined, '清除 = 没有该属性（不是 null）')
+  assert.equal('support' in (store.getJoint(1) ?? {}), false)
+
   assert.equal(store.undo(), true)
-  assert.equal(store.supportsV7()[0]?.joint, 1, '撤销恢复锚点')
-  assert.equal(store.removeSupportV7(id), true)
-  assert.equal(store.supportsV7().length, 0)
-  assert.equal(store.undo(), true, '撤销删除')
-  assert.equal(store.supportsV7().length, 1)
+  assert.deepEqual(store.getJoint(1)?.support, { preset: 'spring', springs: [1e6, 0, 0, 0, 0, 0] })
+  assert.equal(store.redo(), true)
+  assert.equal(store.getJoint(1)?.support, undefined)
+
+  // 一路撤销回到初始：支座属性也随之消失。
+  while (store.undo()) {
+    // all the way back
+  }
+  assert.deepEqual(store.documentV7(), before)
 })
 
-test('支座 v7：joint 不存在 / 预设非法（与 v6 共用同一套力学守卫）', () => {
+test('setJointSupport：预设 / 掩码 / 弹簧 / 沉降非法时拒绝且不占撤销步', () => {
   const store = harness()
-  assert.throws(() => store.addSupportV7({ joint: 99, preset: 'fixed' }), /不存在/)
+  const before = store.documentV7()
+  const stepsBefore = store.commands.size
   assert.throws(
-    () => store.addSupportV7({ joint: 1, preset: 'bogus' as unknown as 'fixed' }),
+    () => store.setJointSupport(1, { preset: 'bogus' as unknown as 'fixed' }),
     /预设/,
   )
   assert.throws(
-    () => store.addSupportV7({ joint: 1, preset: 'custom', fixed: 0 }),
+    () => store.setJointSupport(1, { preset: 'custom', fixed: 0 }),
     /不约束任何自由度/,
   )
-  assert.equal(store.supportsV7().length, 0)
+  assert.throws(
+    () => store.setJointSupport(1, { preset: 'fixed', fixed: 0b111 }),
+    /应为/,
+  )
+  assert.throws(() => store.setJointSupport(99, { preset: 'fixed' }), /不存在/)
+  assert.deepEqual(store.documentV7(), before)
+  assert.equal(store.commands.size, stepsBefore)
+})
+
+test('setJointCsys：写入 / 清除可撤销，守卫与校验器 joint-csys-* 同口径', () => {
+  const store = harness()
+  const before = structuredClone(store.documentV7())
+  const stepsBefore = store.commands.size
+
+  store.setJointCsys(1, CSYS_90)
+  assert.deepEqual(store.getJoint(1)?.csys, CSYS_90)
+  assert.equal(store.commands.size, stepsBefore + 1)
+  assert.equal(store.undo(), true)
+  assert.equal(store.getJoint(1)?.csys, undefined, '撤销清掉局部坐标系')
+  assert.equal(store.redo(), true)
+  assert.deepEqual(store.getJoint(1)?.csys, CSYS_90, '重做恢复同一套轴基')
+  store.setJointCsys(1, undefined)
+  assert.equal(store.getJoint(1)?.csys, undefined)
+
+  // 非法轴基逐类拒绝；每一次都不占撤销步、不改文档。
+  const stepsAfterValid = store.commands.size
+  const documentAfterValid = store.documentV7()
+  assert.throws(
+    () => store.setJointCsys(1, { x: [1, 0] as unknown as Point3, y: [0, 1, 0], z: [0, 0, 1] }),
+    /csys 必须是/,
+  )
+  assert.throws(
+    () => store.setJointCsys(1, { x: [2, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }),
+    /单位基/,
+  )
+  assert.throws(
+    () => store.setJointCsys(1, { x: [1, 0, 0], y: [1, 0, 0], z: [0, 0, 1] }),
+    /正交基/,
+  )
+  assert.throws(
+    () => store.setJointCsys(1, { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, -1] }),
+    /右手基/,
+  )
+  assert.deepEqual(store.documentV7(), documentAfterValid)
+  assert.equal(store.commands.size, stepsAfterValid)
+
+  while (store.undo()) {
+    // all the way back
+  }
+  assert.deepEqual(store.documentV7(), before)
+})
+
+test('setJointName：改名可撤销、空串=清除、无变化不占步、不让结果过期', () => {
+  const store = harness()
+  const before = structuredClone(store.documentV7())
+  const stepsBefore = store.commands.size
+
+  store.setJointName(1, '柱底')
+  assert.equal(store.getJoint(1)?.name, '柱底')
+  assert.equal(store.commands.size, stepsBefore + 1)
+  assert.equal(store.undo(), true)
+  assert.equal(store.getJoint(1)?.name, undefined, '撤销恢复原名')
+  assert.equal(store.redo(), true)
+  assert.equal(store.getJoint(1)?.name, '柱底', '重做恢复新名')
+
+  // 同名重复提交不占撤销步（界面重复渲染不该污染撤销栈）。
+  const stepsAfterRename = store.commands.size
+  store.setJointName(1, '柱底')
+  assert.equal(store.commands.size, stepsAfterRename)
+
+  // 空串 / undefined 都是清除。
+  store.setJointName(1, '')
+  assert.equal(store.getJoint(1)?.name, undefined)
+  store.setJointName(1, '   ')
+  assert.equal(store.getJoint(1)?.name, undefined)
+  assert.throws(() => store.setJointName(99, '不存在'), /不存在/)
+
+  while (store.undo()) {
+    // all the way back
+  }
+  assert.deepEqual(store.documentV7(), before)
+})
+
+test('addJoint：name / csys / support 与结点同一条命令写入（一步撤销）', () => {
+  const store = harness()
+  const stepsBefore = store.commands.size
+  const id = store.addJoint([0, 3, 0], {
+    name: '柱顶',
+    csys: CSYS_90,
+    support: { preset: 'pinned' },
+  })
+  assert.equal(store.commands.size, stepsBefore + 1, '属性不是第二次编辑')
+  const joint = store.getJoint(id)
+  assert.equal(joint?.name, '柱顶')
+  assert.deepEqual(joint?.csys, CSYS_90)
+  assert.deepEqual(joint?.support, { preset: 'pinned' })
+  assert.equal(store.undo(), true)
+  assert.equal(store.getJoint(id), undefined, '一步撤销把结点与属性一起删掉')
+
+  // 非法属性在写入前就拒绝（与 setJointSupport / setJointCsys 同一份判据）。
+  assert.throws(
+    () => store.addJoint([0, 5, 0], { support: { preset: 'bogus' as unknown as 'fixed' } }),
+    /预设/,
+  )
+  assert.throws(
+    () => store.addJoint([0, 5, 0], { csys: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, -1] } }),
+    /右手基/,
+  )
+  assert.equal(store.getJoint(store.jointAt([0, 5, 0])?.id ?? 0), undefined)
+})
+
+test('addJoint：吸附已有结点时**不改**它的属性（新建不是"改造成我要的样子"）', () => {
+  const store = harness()
+  store.setJointSupport(1, { preset: 'fixed' })
+  const stepsBefore = store.commands.size
+  const reused = store.addJoint([0, 0, 0], {
+    csys: CSYS_90,
+    support: { preset: 'pinned' },
+  })
+  assert.equal(reused, 1, '容差内复用已有结点')
+  assert.deepEqual(store.getJoint(1)?.support, { preset: 'fixed' }, '已有支座不被覆盖')
+  assert.equal(store.getJoint(1)?.csys, undefined, '已有结点也不会被塞一套 csys')
+  assert.equal(store.commands.size, stepsBefore, '纯吸附不占撤销步')
+})
+
+test('addJoints：属性与 addJoint 同口径，施加在这一批新建的每个结点上', () => {
+  const store = harness()
+  const joints = store.addJoints(
+    [
+      [0, 3, 0],
+      [0, 6, 0],
+    ],
+    { support: { preset: 'pinned' }, csys: CSYS_90 },
+  )
+  assert.equal(joints.length, 2)
+  for (const joint of joints) {
+    assert.deepEqual(store.getJoint(joint.id)?.support, { preset: 'pinned' })
+    assert.deepEqual(store.getJoint(joint.id)?.csys, CSYS_90)
+  }
+  assert.equal(store.undo(), true)
+  assert.equal(store.getJoint(joints[0]!.id), undefined, '一条命令撤销整批')
+})
+
+/* ───────────────── 删除结点即删除支座（无需先删支座） ───────────────── */
+
+test('removeJoint：支座随结点一起消失，不再拦删除', () => {
+  const store = harness()
+  const id = store.addJoint([0, 3, 0], { support: { preset: 'fixed' } })
+  assert.deepEqual(store.getJoint(id)?.support, { preset: 'fixed' })
+  // 支座不是"引用"：不该出现在引用清单里，也不该出现在拒绝消息里。
+  assert.deepEqual(store.jointReferences(id), [])
+  store.removeJoint(id)
+  assert.equal(store.getJoint(id), undefined, '结点与它的支座一起消失')
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getJoint(id)?.support, { preset: 'fixed' }, '撤销把支座一起恢复')
+})
+
+test('removeJoint：只有构件引用时拒绝，消息不提支座（支座不是删除障碍）', () => {
+  const store = harness()
+  store.setJointSupport(1, { preset: 'fixed' })
+  let message = ''
+  try {
+    store.removeJoint(1)
+  } catch (error) {
+    message = (error as Error).message
+  }
+  assert.match(message, /构件 1 的 i 端点/)
+  assert.doesNotMatch(message, /支座/, '支座是结点属性，不该成为"先删引用"的一项')
 })
 
 test('荷载 v7：结点荷载锚 joint（翻译成 member-end 复用既有守卫）；悬空结点拒绝', () => {
@@ -185,6 +378,54 @@ test('荷载 v7：结点荷载锚 joint（翻译成 member-end 复用既有守�
   )
   assert.equal(store.undo(), true)
   assert.equal(store.patternsV7()[0]?.loads.length, 0)
+})
+
+test('结点荷载 / 强制位移：带位置键（member / end / at / t / position）显式拒绝', () => {
+  const store = harness({
+    patterns: [{ id: 1, name: 'DL', kind: 'dead', loads: [] }],
+    nextId: 3,
+  })
+  const stepsBefore = store.commands.size
+  // 节点荷载没有位置概念（ADR-0057 §1）：位置键必须报错，不静默忽略。
+  for (const positional of [
+    { member: 1 },
+    { end: 'i' },
+    { at: 0.5 },
+    { t: 0.5 },
+    { position: [0.5, 0, 0] },
+  ]) {
+    assert.throws(
+      () =>
+        store.addLoadV7(1, {
+          kind: 'nodal',
+          joint: 1,
+          components: { fz: -1 },
+          ...positional,
+        } as unknown as Parameters<typeof store.addLoadV7>[1]),
+      /没有位置概念，只锚 joint/,
+      `位置键 ${Object.keys(positional).join()} 必须被拒绝`,
+    )
+    assert.throws(
+      () =>
+        store.addLoadV7(1, {
+          kind: 'displacement',
+          joint: 1,
+          components: { ux: -0.01 },
+          ...positional,
+        } as unknown as Parameters<typeof store.addLoadV7>[1]),
+      /没有位置概念，只锚 joint/,
+    )
+  }
+  assert.equal(store.patternsV7()[0]?.loads.length, 0, '全部拒绝，一条都没写')
+  assert.equal(store.commands.size, stepsBefore, '拒绝不占撤销步')
+
+  // 去掉位置键后同一条荷载照常写入。
+  assert.equal(store.addLoadV7(1, { kind: 'nodal', joint: 1, components: { fz: -1 } }), 0)
+  assert.deepEqual(store.patternsV7()[0]?.loads[0], {
+    kind: 'nodal',
+    joint: 1,
+    components: { fz: -1 },
+  })
 })
 
 test('荷载 v7：面应变 eps 可写 / 回填，纯弯板与框架目标显式拒绝', () => {

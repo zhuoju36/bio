@@ -87,11 +87,8 @@ export function normalizeDeleteIds(ids) {
  */
 export function referenceTotal(references) {
   if (references === null || typeof references !== 'object') return 0
-  return (
-    asArray(references.patternLoads).length +
-    asArray(references.timeSeriesLoads).length +
-    asArray(references.supports).length
-  )
+  // 支座不再出现在构件引用里（ADR-0057）：支座锚结点，删构件不会级联删支座。
+  return asArray(references.patternLoads).length + asArray(references.timeSeriesLoads).length
 }
 
 /** 荷载条目种类 → 词条 key；未知种类退回"种类为 X 的荷载"（畸形文档不抛异常）。 */
@@ -113,29 +110,24 @@ function loadKindLabel(kind) {
  * 引用明细的可读行（不带构件前缀）：
  *
  * ```
- * 荷载：恒载样式 · 结点荷载（j 端）
+ * 荷载：恒载样式 · 结点荷载
  * 荷载：时程荷载（工况 地震，第 1 条，自由度 0）
- * 支座：构件 #2 的 i 端
  * ```
  *
+ * 节点荷载没有位置概念（ADR-0057）：行内不再写"构件的哪一端"；支座也不再
+ * 是构件引用（支座锚结点），`references.supports` 字段已删除。
+ *
  * @param {object|null|undefined} references `GET /api/struct/member-references` 的 references
- * @param {number} memberId 被删构件 id（支座行的"构件 #N"）
  * @returns {string[]}
  */
-export function referenceLines(references, memberId) {
+export function referenceLines(references) {
   if (references === null || typeof references !== 'object') return []
   const lines = []
   for (const entry of asArray(references.patternLoads)) {
-    const rawEnd = entry?.end
-    const end =
-      rawEnd === 'i' || rawEnd === 'j'
-        ? t('struct.viewport.delete-ref-end-suffix', { end: rawEnd })
-        : ''
     lines.push(
       t('struct.viewport.delete-ref-pattern-load', {
         pattern: textOf(entry?.patternName),
         kind: loadKindLabel(entry?.kind),
-        end,
       }),
     )
   }
@@ -146,15 +138,6 @@ export function referenceLines(references, memberId) {
         case: textOf(entry?.caseName),
         index: Number.isInteger(index) && index >= 0 ? index + 1 : '?',
         dof: textOf(entry?.dof),
-      }),
-    )
-  }
-  const member = positiveId(memberId)
-  for (const entry of asArray(references.supports)) {
-    lines.push(
-      t('struct.viewport.delete-ref-support', {
-        member: member === null ? '?' : member,
-        end: textOf(entry?.end),
       }),
     )
   }
@@ -201,7 +184,7 @@ export function buildDeletePlan(entries) {
       continue
     }
     totalReferences += total
-    affected.push({ id, member, total, lines: referenceLines(references, id) })
+    affected.push({ id, member, total, lines: referenceLines(references) })
   }
   return { needed: affected.length > 0, affected, unreferenced, totalReferences }
 }
@@ -259,9 +242,8 @@ export function removedCascadedTotal(removed) {
   const cascaded = removed[0]?.cascaded
   if (cascaded === null || typeof cascaded !== 'object') return 0
   const count = (value) => (Array.isArray(value) ? value.length : 0)
-  return (
-    count(cascaded.supports) + count(cascaded.patternLoads) + count(cascaded.timeSeriesLoads)
-  )
+  // `cascaded.supports` 已随 ADR-0057 删除：支座锚结点，不属于构件级联。
+  return count(cascaded.patternLoads) + count(cascaded.timeSeriesLoads)
 }
 
 /**

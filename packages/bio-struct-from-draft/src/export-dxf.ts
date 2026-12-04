@@ -23,13 +23,13 @@
  * | 面 `surface` | 闭合 `polyline` | 3 / 4 个 joint 按顺序闭合（重复首点） |
  * | 体块 `solid` | 线框 `line` | hex8 12 条棱、tet4 6 条棱（顺序 = joints 顺序） |
  * | 连接 `link`（v7 是 `members[kind:'link']`） | `line` | 两个 joint；单独 `LINK` 图层 |
- * | 支座 `support` | `point` | 锚在 `support.joint` 上 |
+ * | 支座 `support` | `point` | 支座是**结点属性**（`joint.support`），锚点就是该结点 |
  * | 结点 `joint` | `point` | 可选；按三维坐标去重后写出 |
  *
  * **v7 的几何唯一来源是 `document.joints`**：构件只存有序的 joint id
- * （`member.joints`），支座锚 `support.joint`。本文件不再读
- * `member.points / corners / vertices` 或 `support.target`——那是 v6 的字段，
- * 只有打开旧文档时的一次性迁移还认得（ADR-0056 D2/D3）。
+ * （`member.joints`），支座是结点属性（`joint.support`，ADR-0057）。本文件不再读
+ * `member.points / corners / vertices`，也没有独立的 `supports[]` 与 `support.target`
+ * ——那是 v6 的字段，只有打开旧文档时的一次性迁移还认得（ADR-0056 D2/D3）。
  *
  * **明确不写**（ADR-0037 §不可表达项）：3DFACE / 面网格 / 体块面、图层样式
  * （颜色 / 线型）、DWG。无法表达的项进入 `skipped` 或 `notes`，**不静默丢**。
@@ -154,7 +154,6 @@ export type DxfExportSkipCode =
   | 'surface-joints-unsupported'
   | 'solid-joints-unsupported'
   | 'link-joints-invalid'
-  | 'support-joint-missing'
   | 'joint-invalid'
   | 'solid-face-not-exported'
 
@@ -843,42 +842,16 @@ function exportLink(
   return true
 }
 
-/** 导出支座（可选）：锚点直接读 `support.joint`（v7，不再有 `target`）。 */
+/**
+ * 导出支座（可选）：支座是**结点属性**（`joint.support`，ADR-0057），
+ * 锚点就是该结点自身的坐标，`sourceId` 用结点 id（支座已经没有独立身份）。
+ */
 function exportSupport(
   state: Accumulator,
-  support: { readonly id?: unknown; readonly joint?: unknown },
-  jointsById: JointLookup,
-  selectedJointIds: ReadonlySet<number> | null,
+  joint: Joint,
   options: NormalizedOptions,
 ): boolean {
-  const id = positiveId(support.id) ?? 0
-  const jointId = positiveId(support.joint)
-  // 选择范围下"支座锚在未选中的 joint 上"是正常省略，不报 skipped。
-  if (selectedJointIds !== null && (jointId === undefined || !selectedJointIds.has(jointId))) {
-    return false
-  }
-  if (jointId === undefined) {
-    addSkip(
-      state,
-      'support-joint-missing',
-      'support',
-      id,
-      `支座 #${id} 的 joint=${describeValue(support.joint)} 不是正整数；` +
-        'v7 的支座必须锚在一个 joint 上。',
-    )
-    return false
-  }
-  const anchor = finitePoint(jointsById.get(jointId))
-  if (anchor === undefined) {
-    addSkip(
-      state,
-      'support-joint-missing',
-      'support',
-      id,
-      `支座 #${id} 锚定的 joint #${jointId} 不存在或坐标非法，锚点无法定位。`,
-    )
-    return false
-  }
+  const anchor = joint.coords
   emit(
     state,
     {
@@ -890,7 +863,7 @@ function exportSupport(
       ],
       points3d: linearPoints3d([anchor], options.scale, options.precision),
       source: 'support',
-      sourceId: id,
+      sourceId: joint.id,
     },
     [anchor[2]],
   )
@@ -958,10 +931,6 @@ export function documentToDraftJson(
     record !== undefined && Array.isArray(record['members'])
       ? (record['members'] as readonly DocumentMemberV7[])
       : []
-  const supportsRaw: readonly { readonly id?: unknown; readonly joint?: unknown }[] =
-    record !== undefined && Array.isArray(record['supports'])
-      ? (record['supports'] as readonly { readonly id?: unknown; readonly joint?: unknown }[])
-      : []
 
   // ── joints 表：唯一几何来源；非法条目报 skipped，不静默丢 ──────────
   const jointsById = new Map<number, Point3>()
@@ -1011,7 +980,12 @@ export function documentToDraftJson(
       continue
     }
     jointsById.set(id, coords)
-    orderedJoints.push({ id, coords })
+    // 保留 `support` / `csys`：支座是结点属性（ADR-0057），轮廓重建时不能丢。
+    orderedJoints.push({
+      ...(entry as unknown as Joint),
+      id,
+      coords,
+    })
   }
 
   // ── 选择范围：构件 id → 构件 + 其引用的 joint 集合 ──────────────────
@@ -1072,8 +1046,12 @@ export function documentToDraftJson(
   }
 
   if (normalized.includeSupports) {
-    for (const support of supportsRaw) {
-      if (exportSupport(state, support, jointsById, selectionSet, normalized)) {
+    // 支座是结点属性：遍历已校验的 joint 表，带 `support` 的才写点。
+    for (const joint of orderedJoints) {
+      if (joint.support === undefined) continue
+      // 选择范围下"支座的结点未被选中"是正常省略，不报 skipped。
+      if (selectionSet !== null && !selectionSet.has(joint.id)) continue
+      if (exportSupport(state, joint, normalized)) {
         state.bySource.set('support', (state.bySource.get('support') ?? 0) + 1)
       }
     }

@@ -610,16 +610,15 @@ test('支座：v7 锚 joint；同坐标多节点吸附成同一 joint，掩码�
   const result = plan(text)
   // Joint=1 与 J-dup 坐标相同 → 吸附成同一个 joint，支座掩码并集合并；
   // J-free 没有构件端点，但 v7 支座直接锚 joint，照常导入。
-  assert.equal(result.document.supports.length, 2)
-  const [fixed, free] = result.document.supports
+  // ADR-0057：支座是结点属性（joints[].support），没有独立支座数组。
+  const fixed = result.document.joints.find((joint) => joint.id === 1)?.support
+  const free = result.document.joints.find((joint) => joint.id === 3)?.support
   assert.ok(fixed !== undefined && free !== undefined)
-  assert.equal(fixed.joint, 1)
   assert.equal(fixed.preset, 'custom')
   assert.equal(fixed.fixed, 0b111111, '掩码按并集合并')
-  assert.equal(free.joint, 3, 'J-free 按出现顺序分配 id=3')
   assert.ok(
     result.document.joints.some((joint) => joint.id === 3 && Math.abs(joint.coords[0] - 9.999) < 1e-12),
-    '没有构件端点的 joint 也能锚支座',
+    '没有构件端点的 joint 也能带支座',
   )
   assert.equal(free.fixed, 0b000001)
   const codes = new Set(result.report.skipped.map((group) => group.code))
@@ -634,12 +633,11 @@ test('支座：多个构件共用同一个 joint 时仍只写一个支座，锚�
     ['JOINT RESTRAINT ASSIGNMENTS', ['Joint=1   U1=Yes   U2=Yes   U3=Yes']],
   ])
   const result = plan(text)
-  const support = result.document.supports[0]
+  const support = result.document.joints.find((joint) => joint.id === 1)?.support
   assert.ok(support !== undefined)
   // joint 1 同时被 Frame=1 的 i 端与 Frame=2 的 j 端引用；v7 只认 joint 身份，
-  // 不存在"锚哪根构件"的选择。
-  assert.equal(support.joint, 1)
-  assert.equal(result.document.supports.length, 1)
+  // 不存在"锚哪根构件"的选择；支座就挂在这个结点上。
+  assert.equal(result.document.joints.filter((joint) => joint.support !== undefined).length, 1)
 })
 
 /* ───────────────────────── 释放 / beta ───────────────────────── */

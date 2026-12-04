@@ -1407,8 +1407,8 @@ export interface StructAnalysisService {
    * ## 编辑后跑一次文档校验，但**不回滚**
    *
    * 命令栈只保证"引用不悬空"，不保证"物理量合法"或"拓扑仍自洽"：
-   * `updateMember` 挪动端点后，两个原本分处不同结点的支座可能落进同一个结点容差，
-   * 于是 `derive()` 报 `support-target-duplicate`、`from(snapshot())` 拒绝重开——
+   * `updateMember` 把构件端点挪到与另一端点重合，可能造出零长度构件（派生报
+   * `member-degenerate`），也可能让一份物性字段越界（如 `material-E-invalid`）——
    * 而用户看到的顺序会是"编辑成功 → 计算失败 → 文档存不下来"，中间的因果完全隐形。
    *
    * 所以编辑生效后立刻校验一次，把 `issues`（error + warning）随

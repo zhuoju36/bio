@@ -78,8 +78,8 @@ const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, par
 
 function fixtureDocument(): ProjectDocumentV7 {
   const joints = [
-    // 1 / 2：框架 1；(0,0,0) 同时是面的第一个角点。
-    { id: 1, coords: [0, 0, 0] as Point3 },
+    // 1 / 2：框架 1；(0,0,0) 同时是面的第一个角点，柱脚固定（结点属性）。
+    { id: 1, coords: [0, 0, 0] as Point3, support: { preset: 'fixed' as const } },
     { id: 2, coords: [6, 0, 0] as Point3 },
     // 3..6：面的四个角点。
     ...SURFACE_CORNERS.map((coords, index) => ({ id: 3 + index, coords })),
@@ -153,7 +153,6 @@ function fixtureDocument(): ProjectDocumentV7 {
       { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },
       { id: 2, kind: 'zone', name: 'B 区', membership: 'explicit', attributes: {} },
     ],
-    supports: [{ id: 1, joint: 1, preset: 'fixed' }],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -416,7 +415,6 @@ test('空模型 / 无几何可导出 → 422 dxf-nothing-to-export + 跳过原�
     ...fixtureDocument(),
     joints: [],
     members: [],
-    supports: [],
   }
   const response = await request(ALL, {
     doc: empty,

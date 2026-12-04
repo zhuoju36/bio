@@ -451,25 +451,25 @@ test('真机：失败路径消息——非线性 / 分布荷载 / 实体结点�
     /solid-rotational-load-unsupported[\s\S]*平动/,
   )
 
-  // 4) 实体 + 支座局部轴：自动约束按全局分量判定，互斥。
+  // 4) 实体 + 结点局部坐标系（nodeAxes）：自动约束按全局分量判定，互斥。
   const axes: AnalysisModel = {
     ...model,
-    restraints: [
+    restraints: [{ node: 1, fixed: 0b111 }],
+    nodeAxes: [
       {
         node: 1,
-        fixed: 0b111,
         axes: {
           x: [1, 0, 0],
           y: [0, 1, 0],
           z: [0, 0, 1],
         },
-      } as Restraint,
+      },
     ],
   }
   const report = validateAnalysisModel(axes)
   assert.ok(
     report.issues.some((issue) => issue.code === 'solid-restraint-axes-unsupported'),
-    'IR 校验必须报 solid-restraint-axes-unsupported',
+    'IR 校验必须报 solid-restraint-axes-unsupported（数据源改为 model.nodeAxes）',
   )
   await assert.rejects(
     () => solver().solve(axes),

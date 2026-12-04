@@ -38,7 +38,7 @@ import type {
   SurfaceSectionDef,
   SectionProperties,
   Support,
-  SupportAxes,
+  LocalAxes,
   SurfaceLoad,
   TimeHistorySettings,
 } from '@building-in-one/bio-struct-analysis'
@@ -4011,13 +4011,13 @@ test('派生：settlement / springs 参与 inputHash（换沉降必须让旧结�
 /* ─────────── 支座局部坐标轴（ADR-0027）─────────── */
 
 /** 绕全局 Z 转 `theta` 的右手单位正交基（行 = 局部轴在全局中的方向余弦）。 */
-function rotationAboutZ(theta: number): SupportAxes {
+function rotationAboutZ(theta: number): LocalAxes {
   const c = Math.cos(theta)
   const s = Math.sin(theta)
   return { x: [c, s, 0], y: [-s, c, 0], z: [0, 0, 1] }
 }
 
-test('派生：axes 原样进 IR 的 Restraint（不归一化、不重构）', () => {
+test('派生：v6 支座 axes 汇总成 IR 的 nodeAxes（不归一化、不重构）', () => {
   const axes = rotationAboutZ(Math.PI / 6)
   const result = deriveAnalysisModel(
     restraintCantilever({
@@ -4031,13 +4031,18 @@ test('派生：axes 原样进 IR 的 Restraint（不归一化、不重构）', (
   assert.ok(restraint)
   assert.equal(restraint.fixed, 0b100, 'roller 固定第 3 个平动分量：给了局部轴后就是局部 z')
   assert.deepEqual(
-    restraint.axes,
-    axes,
-    '派生必须逐位透传：重新构造 / 归一化会引入一次舍入，却仍能算出结果',
+    result.model.nodeAxes,
+    [{ node: restraint.node, axes }],
+    '派生必须把轴汇总成结点属性并逐位透传：重新构造 / 归一化会引入一次舍入',
+  )
+  assert.equal(
+    Object.hasOwn(restraint, 'axes'),
+    false,
+    'Restraint 已删除 axes（ADR-0057）：局部轴只能在 nodeAxes 里',
   )
 })
 
-test('派生：无 axes 时 IR 里没有 axes 键（保持旧 JSON / 哈希形态）', () => {
+test('派生：无 axes 时 IR 里没有 nodeAxes 键（保持旧 JSON / 哈希形态）', () => {
   const result = deriveAnalysisModel(
     restraintCantilever({
       id: 1,
@@ -4048,11 +4053,11 @@ test('派生：无 axes 时 IR 里没有 axes 键（保持旧 JSON / 哈希形�
   const restraint = result.model.restraints?.[0]
   assert.ok(restraint)
   assert.equal(
-    Object.hasOwn(restraint, 'axes'),
+    Object.hasOwn(result.model, 'nodeAxes'),
     false,
-    '缺省必须"没有该键"，不是 axes: undefined——否则旧结果的哈希形态会变',
+    '缺省必须"没有该键"，不是 nodeAxes: []——否则旧结果的哈希形态会变',
   )
-  assert.doesNotMatch(JSON.stringify(restraint), /"axes"/)
+  assert.doesNotMatch(JSON.stringify(result.model), /"nodeAxes"/)
 })
 
 test('派生：axes 形状错显式失败（单位/正交/手性由文档校验器裁决）', () => {
@@ -4063,7 +4068,7 @@ test('派生：axes 形状错显式失败（单位/正交/手性由文档校验�
           id: 1,
           target: { kind: 'member-end', member: 1, end: 'i' },
           preset: 'fixed',
-          axes: { x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] } as unknown as SupportAxes,
+          axes: { x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] } as unknown as LocalAxes,
         }),
       ),
     /axes 必须是 \{ x, y, z \} 三个长度为 3 的有限数值向量/,
@@ -4092,7 +4097,7 @@ test('派生：确定性随机右手正交基逐一透传，JSON 往返后不漂
     const x = a * Math.sin(2 * Math.PI * u2)
     const y = b * Math.cos(2 * Math.PI * u3)
     const z = b * Math.sin(2 * Math.PI * u3)
-    const axes: SupportAxes = {
+    const axes: LocalAxes = {
       x: [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
       y: [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
       z: [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
@@ -4105,11 +4110,15 @@ test('派生：确定性随机右手正交基逐一透传，JSON 往返后不漂
     })
     const derived = deriveAnalysisModel(doc)
     const restraint = derived.model.restraints?.[0]
-    assert.deepEqual(restraint?.axes, axes, `第 ${index} 组轴基必须逐位透传`)
+    assert.deepEqual(
+      derived.model.nodeAxes,
+      [{ node: restraint?.node ?? -1, axes }],
+      `第 ${index} 组轴基必须逐位透传`,
+    )
 
     // 存盘的真实形态：JSON 文本往返后再派生，轴与 inputHash 都不漂移。
     const reopened = deriveAnalysisModel(JSON.parse(JSON.stringify(doc)))
-    assert.deepEqual(reopened.model.restraints?.[0]?.axes, axes)
+    assert.deepEqual(reopened.model.nodeAxes, derived.model.nodeAxes)
     assert.equal(
       hashAnalysisModel(reopened.model),
       hashAnalysisModel(derived.model),

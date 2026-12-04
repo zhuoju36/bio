@@ -16,7 +16,7 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
   createMemberFromCoordsRequest,
-  jointMoveRequest,
+  jointPatchRequest,
   jointRemoveRequest,
   jointSplitRequest,
   jointsCreateRequest,
@@ -146,9 +146,9 @@ test('POST joints：坏请求一次列全（空数组 / 非三元坐标）', () 
   )
 })
 
-test('PATCH joints/:id：按 id 移动，引用它的构件端点跟着走；未知 id → 404', () => {
+test('PATCH joints/:id：按 id 移动，引用它的构件端点跟着走；响应回带最新结点', () => {
   const { service, store } = createHarness()
-  const result = jointMoveRequest(service, 2, { coords: [8, 0, 0] })
+  const result = jointPatchRequest(service, 2, { coords: [8, 0, 0] })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   assert.deepEqual(store.getJoint(2)?.coords, [8, 0, 0])
   assert.deepEqual(pointsOf(store, 1), [
@@ -160,7 +160,10 @@ test('PATCH joints/:id：按 id 移动，引用它的构件端点跟着走；未
     [6, 0, 3],
   ], '共享该 joint 的另一根构件同样跟随')
 
-  const missing = jointMoveRequest(service, 99, { coords: [0, 0, 0] })
+  assert.deepEqual(result.joints[0]?.coords, [8, 0, 0])
+  assert.equal(result.joints[0]?.id, 2)
+
+  const missing = jointPatchRequest(service, 99, { coords: [0, 0, 0] })
   assert.equal(missing.ok, false)
   if (missing.ok) return
   assert.equal(missing.status, 404)
@@ -237,6 +240,8 @@ test('POST joints/join：source 并入 target，引用全部重映射（可撤�
 
 test('POST joints/:id/split：共享结点按引用点拆成同坐标多身份', () => {
   const { service, store } = createHarness()
+  // 结点属性留在原结点、新结点不继承——把属性放上去才能在响应里看到这条说明。
+  store.setJointSupport(2, { preset: 'pinned' })
   const split = jointSplitRequest(service, 2)
   assert.equal(split.ok, true, split.ok ? '' : JSON.stringify(split.issues))
   if (!split.ok) return
@@ -247,6 +252,32 @@ test('POST joints/:id/split：共享结点按引用点拆成同坐标多身份',
   )
   assert.deepEqual(store.getJoint(4)?.coords, [6, 0, 0], '拆出来的身份坐标相同')
   assert.notDeepEqual(store.memberJoints(1), store.memberJoints(2))
+  // 拆分对结点属性做了用户看不见的裁决（原结点保留、新结点不继承）。
+  // 响应必须把 notes 透出，否则用户只看到"拆完以后其中一个结点没有支座了"。
+  assert.ok(Array.isArray(split.notes) && split.notes.length > 0, '响应必须带 notes')
+})
+
+test('PATCH joints/:id：结点属性 patch 后响应回带 support / csys（GET 也读得到）', () => {
+  const { service } = createHarness()
+  const csys = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }
+  const patched = jointPatchRequest(service, 2, {
+    support: { preset: 'pinned' },
+    csys,
+    name: '共享节点',
+  })
+  assert.equal(patched.ok, true, patched.ok ? '' : JSON.stringify(patched.issues))
+  if (!patched.ok) return
+  assert.equal(patched.joints[0]?.support?.preset, 'pinned')
+  assert.deepEqual(patched.joints[0]?.csys, csys)
+  assert.equal(patched.joints[0]?.name, '共享节点')
+
+  const listed = jointsListRequest(service)
+  assert.equal(listed.ok, true)
+  if (!listed.ok) return
+  const joint = listed.joints.find((candidate) => candidate.id === 2)
+  assert.equal(joint?.support?.preset, 'pinned')
+  assert.deepEqual(joint?.csys, csys)
+  assert.equal(joint?.name, '共享节点')
 })
 
 test('GET joints：返回坐标与引用数（用于"移动前先查身份"）', () => {

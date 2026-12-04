@@ -6,19 +6,22 @@
  * ```
  * POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
  * POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
- * POST /api/struct/restraints  { action:'create'|'update'|'remove', support?, id?, patch? }
  * POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
  * ```
  *
- * Phase 7 起另有 **v7 引用类端点**（支座 / 结点荷载 / 编组 / 刚性连接按 joint id）：
+ * Phase 7 起另有 **v7 引用类端点**（节点 / 节点荷载 / 编组 / 刚性连接按 joint id）：
  *
  * ```
- * GET/POST /api/struct/supports      { joint, preset, … }
- * PATCH/DELETE /api/struct/supports/:id
- * POST /api/struct/loads             { action, patternId, load:{ joint, … }, targets:{ jointIds } }
- * POST /api/struct/groups            { action, group, memberIds, linkIds, jointIds }
- * POST /api/struct/rigid-links       { action, rigidLink:{ masterJoint, slaveJoint } }
+ * GET/POST /api/struct/joints         { coords, snap?, name?, csys?, support? }
+ * PATCH    /api/struct/joints/:id     { name?, coords?, csys?, support? }（null = 清除）
+ * POST /api/struct/loads              { action, patternId, load:{ joint, … }, targets:{ jointIds } }
+ * POST /api/struct/groups             { action, group, memberIds, linkIds, jointIds }
+ * POST /api/struct/rigid-links        { action, rigidLink:{ masterJoint, slaveJoint } }
  * ```
+ *
+ * 支座自 ADR-0057 起是**节点属性**（`joints[].support`）：没有 `/api/struct/supports`
+ * 端点，也不再有独立支座 id。局部坐标系同样上移到节点（`joints[].csys`），
+ * 它决定该节点上支座分量 / 节点荷载分量 / 强制位移分量的坐标系。
  *
  * 旧 v6 形状（`{member,end}` / `positions` / `nodeRefs`）已删除：请求里出现这些
  * 字段一律 4xx，并指向 v7 的 joint id 入口。v7 引用缺失回 404、同一节点重复约束回 409。
@@ -53,12 +56,12 @@
  * `validateProjectDocument`，把"改完的文档还有哪些问题"随成功响应带出去
  * （编辑本身不回滚，撤销是一条命令）。
  *
- * ## 文档 schema 里"结点"怎么表达
+ * ## 文档 schema 里"节点"怎么表达
  *
- * 文档层**没有结点实体**：构件用 `points` 坐标，派生时按 `nodeKey`
- * （1e-6 m 容差）把重合端点合并成结点。所以"共享端点复用"不是"引用同一个结点
+ * 文档层**没有节点实体**：构件用 `points` 坐标，派生时按 `nodeKey`
+ * （1e-6 m 容差）把重合端点合并成节点。所以"共享端点复用"不是"引用同一个节点
  * id"，而是**把端点坐标对齐到已有控制点**——坐标量化到同一个 `nodeKey` 后，
- * 派生自然只产生一个结点。本模块在写入前做这一步对齐（客户端已按 10 px 吸附，
+ * 派生自然只产生一个节点。本模块在写入前做这一步对齐（客户端已按 10 px 吸附，
  * 这里再做一次量化兜底），并把"已删除被端点取代的孤立节点"写进 `notes`。
  *
  * 孤立节点（`ProjectDocument.isolatedNodes`）是**点画锚点**，不是分析实体：
@@ -73,7 +76,7 @@ import {
   MEMBER_SEGMENTS_MAX,
   MEMBER_SEGMENTS_MIN,
   NODE_SNAP_TOLERANCE,
-  SUPPORT_AXES_TOLERANCE,
+  LOCAL_AXES_TOLERANCE,
   SUPPORT_PRESETS,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_KINDS,
@@ -96,7 +99,7 @@ import {
   nodeKey,
   parseReleaseEnd,
   releaseMechanismIssues,
-  supportAxesResiduals,
+  localAxesResiduals,
   validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -119,9 +122,9 @@ import type {
   ProjectDocumentV7,
   ReleaseDof,
   SixDof,
-  SupportAxes,
+  JointSupport,
+  LocalAxes,
   SupportPreset,
-  SupportV7,
   SurfaceBehavior,
   SurfaceCorners,
   TaperStation,
@@ -251,7 +254,7 @@ export type StructEditResult =
        */
       readonly member?: MemberV7Info
       /**
-       * v7 端点成功后的**结点明细**（吸附复用的既有结点也会列出）。
+       * v7 端点成功后的**节点明细**（吸附复用的既有节点也会列出）。
        *
        * 客户端画完一根构件后要能立刻知道"这次用的是哪几个 joint"，否则下一次
        * 移动只能按坐标猜身份——那正是 v7 要消灭的东西。
@@ -327,7 +330,7 @@ export type GroupEditResult =
       /** 改完之后该组的节点成员数（组侧 `jointIds`）。 */
       readonly nodeCount: number
       /**
-       * 节点成员（joint id，升序）。客户端按 id 读，不再把"坐标"当成结点身份。
+       * 节点成员（joint id，升序）。客户端按 id 读，不再把"坐标"当成节点身份。
        */
       readonly jointIds?: readonly number[]
       /** 分类计数（树行 / 属性面板的"成员总数 = 构件 + 连接 + 节点"同一口径）。 */
@@ -1572,7 +1575,7 @@ function parseMemberDefinition(
             issue(
               'member-zero-length',
               `两端点重合（长度 0）：(${first.join(', ')}) 与 (${second.join(', ')}) 落在` +
-                `同一结点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度；` +
+                `同一节点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度；` +
                 '请点两个不同的位置，或先改用「节点」放置锚点。',
               'member.points',
             ),
@@ -3345,33 +3348,33 @@ export function mirrorRequest(service: StructEditService, payload: unknown): Mir
   }
 }
 
-/* ─────────────────────────── 支座：请求 ─────────────────────────── */
+/* ─────────────────────────── 节点局部坐标系：请求 ─────────────────────────── */
 
-/** 局部轴的三行名（与 `SupportAxes` 的键、`support-axes-*` 的文案逐字一致）。 */
-const SUPPORT_AXES_ROWS = ['x', 'y', 'z'] as const
+/** 局部轴的三行名（与 `LocalAxes` 的键、`joint-csys-*` 的文案逐字一致）。 */
+const LOCAL_AXES_ROWS = ['x', 'y', 'z'] as const
 
 /**
- * 严格解析一个支座局部轴基：**形状**（x/y/z 各 3 个有限数）与**几何**
+ * 严格解析一个节点局部坐标系：**形状**（x/y/z 各 3 个有限数）与**几何**
  * （单位、正交、右手）都在这里裁决，一次列全部问题、并指明坏在哪一行/哪个分量。
  *
  * 为什么几何也在这里查：store 入口守卫会拒绝非单位/左手基，但错误是整条一句话
- * （`support-update-failed`），属性面板没法把红框打在具体分量上。这里用与数据层
- * **同一份**判定（`supportAxesResiduals` + `SUPPORT_AXES_TOLERANCE`）提前给出
+ * （`joint-update-failed`），属性面板没法把红框打在具体分量上。这里用与数据层
+ * **同一份**判定（`localAxesResiduals` + `LOCAL_AXES_TOLERANCE`）提前给出
  * 逐行问题；两层容差不同会造出"端点拒绝、store 接受"的分裂结论。
  */
-function parseSupportAxes(
+function parseLocalAxes(
   raw: unknown,
   prefix: string,
 ):
-  | { readonly ok: true; readonly axes: SupportAxes }
+  | { readonly ok: true; readonly axes: LocalAxes }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   if (!isRecord(raw)) {
     return {
       ok: false,
       issues: [
         issue(
-          'support-axes-invalid',
-          `支座局部坐标轴 axes 必须是对象 { x: [3], y: [3], z: [3] }` +
+          'joint-csys-invalid',
+          `节点局部坐标系 csys 必须是对象 { x: [3], y: [3], z: [3] }` +
             `（三行 = 局部 x/y/z 在全局中的方向余弦），实际 ${describeValue(raw)}。`,
           prefix,
         ),
@@ -3381,27 +3384,27 @@ function parseSupportAxes(
 
   const issues: StructEditIssue[] = []
   const unknownKeys = Object.keys(raw).filter(
-    (key) => !(SUPPORT_AXES_ROWS as readonly string[]).includes(key),
+    (key) => !(LOCAL_AXES_ROWS as readonly string[]).includes(key),
   )
   if (unknownKeys.length > 0) {
     issues.push(
       issue(
-        'support-axes-unknown-field',
-        `axes 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
+        'joint-csys-unknown-field',
+        `csys 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
           '只允许 x / y / z 三行（每行 3 个方向余弦）。',
         prefix,
       ),
     )
   }
 
-  const rows = new Map<(typeof SUPPORT_AXES_ROWS)[number], [number, number, number]>()
-  for (const name of SUPPORT_AXES_ROWS) {
+  const rows = new Map<(typeof LOCAL_AXES_ROWS)[number], [number, number, number]>()
+  for (const name of LOCAL_AXES_ROWS) {
     const row: unknown = raw[name]
     if (!Array.isArray(row) || row.length !== 3) {
       issues.push(
         issue(
-          'support-axes-invalid',
-          `axes.${name} 必须是长度 3 的数值数组（局部 ${name} 轴在全局 X/Y/Z 上的` +
+          'joint-csys-invalid',
+          `csys.${name} 必须是长度 3 的数值数组（局部 ${name} 轴在全局 X/Y/Z 上的` +
             `方向余弦），实际 ${describeValue(row)}。`,
           `${prefix}.${name}`,
         ),
@@ -3414,8 +3417,8 @@ function parseSupportAxes(
     if (badIndex >= 0) {
       issues.push(
         issue(
-          'support-axes-invalid',
-          `axes.${name}[${badIndex}] 不是有限数值（实际 ${describeValue(row[badIndex])}）：` +
+          'joint-csys-invalid',
+          `csys.${name}[${badIndex}] 不是有限数值（实际 ${describeValue(row[badIndex])}）：` +
             '方向余弦的三个分量都必须是有限数，NaN / Infinity 无法确定约束方向。',
           `${prefix}.${name}[${badIndex}]`,
         ),
@@ -3436,25 +3439,25 @@ function parseSupportAxes(
     return {
       ok: false,
       issues: [
-        issue('support-axes-invalid', 'axes 必须同时给出 x / y / z 三行。', prefix),
+        issue('joint-csys-invalid', 'csys 必须同时给出 x / y / z 三行。', prefix),
       ],
     }
   }
-  const axes: SupportAxes = { x, y, z }
-  const residuals = supportAxesResiduals(axes)
+  const axes: LocalAxes = { x, y, z }
+  const residuals = localAxesResiduals(axes)
 
-  const nonUnit = SUPPORT_AXES_ROWS.map((name, index) => ({
+  const nonUnit = LOCAL_AXES_ROWS.map((name, index) => ({
     name,
     // `norms` 恒为三元组；`?? NaN` 只是 `noUncheckedIndexedAccess` 下的显式出口，
     // 真走到它时比较恒假、不会静默放行。
     norm: residuals.norms[index] ?? Number.NaN,
-  })).filter((row) => Math.abs(row.norm - 1) > SUPPORT_AXES_TOLERANCE)
+  })).filter((row) => Math.abs(row.norm - 1) > LOCAL_AXES_TOLERANCE)
   for (const row of nonUnit) {
     issues.push(
       issue(
-        'support-axes-not-unit',
-        `axes.${row.name} 不是单位向量（长度 ${String(row.norm)}；判据 ` +
-          `|‖r‖−1| > ${SUPPORT_AXES_TOLERANCE}）：方向余弦必须归一化，` +
+        'joint-csys-not-unit',
+        `csys.${row.name} 不是单位向量（长度 ${String(row.norm)}；判据 ` +
+          `|‖r‖−1| > ${LOCAL_AXES_TOLERANCE}）：方向余弦必须归一化，` +
           '否则约束会按长度比例缩放。',
         `${prefix}.${row.name}`,
       ),
@@ -3468,12 +3471,12 @@ function parseSupportAxes(
     { label: 'z·x', dot: residuals.dots[2], field: 'x' },
   ] as const
   for (const pair of pairs) {
-    if (Math.abs(pair.dot) > SUPPORT_AXES_TOLERANCE) {
+    if (Math.abs(pair.dot) > LOCAL_AXES_TOLERANCE) {
       issues.push(
         issue(
-          'support-axes-not-orthogonal',
-          `axes 的 ${pair.label} = ${String(pair.dot)}（判据 ` +
-            `|dot| > ${SUPPORT_AXES_TOLERANCE}）：三行必须两两垂直，` +
+          'joint-csys-not-orthogonal',
+          `csys 的 ${pair.label} = ${String(pair.dot)}（判据 ` +
+            `|dot| > ${LOCAL_AXES_TOLERANCE}）：三行必须两两垂直，` +
             '否则三个局部自由度会互相耦合。',
           `${prefix}.${pair.field}`,
         ),
@@ -3481,12 +3484,12 @@ function parseSupportAxes(
     }
   }
 
-  if (residuals.determinant <= SUPPORT_AXES_TOLERANCE) {
+  if (residuals.determinant <= LOCAL_AXES_TOLERANCE) {
     issues.push(
       issue(
-        'support-axes-left-handed',
-        `axes 不是右手单位基：det = ${String(residuals.determinant)}（判据 ` +
-          `det ≤ ${SUPPORT_AXES_TOLERANCE}；右手基为 +1、左手为 −1）。` +
+        'joint-csys-left-handed',
+        `csys 不是右手单位基：det = ${String(residuals.determinant)}（判据 ` +
+          `det ≤ ${LOCAL_AXES_TOLERANCE}；右手基为 +1、左手为 −1）。` +
           '请交换 y / z 两行或把某一行取反后重新核对。',
         prefix,
       ),
@@ -5131,9 +5134,9 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
  * 编辑路径从 v6 形状（`points / corners / vertices`、`{member,end}` 支座、
  * `nodeRefs` 编组）硬切到 **v7 joints**（旧形状请求一律 4xx）：
  *
- *   GET    /api/struct/joints            结点清单（坐标 + 引用数）
+ *   GET    /api/struct/joints            节点清单（坐标 + 引用数）
  *   POST   /api/struct/joints            批量建点 `{ coords:[[x,y,z]...], snap?:false }`
- *   PATCH  /api/struct/joints/:id        按 id 移动 `{ coords:[x,y,z] }`
+ *   PATCH  /api/struct/joints/:id        节点属性补丁 `{ name?, coords?, csys?, support? }`
  *   DELETE /api/struct/joints/:id        删除（仍有引用 → 409 + 引用清单）
  *   POST   /api/struct/joints/join       合并 `{ target, source }`
  *   POST   /api/struct/joints/:id/split  拆分（同坐标多身份）
@@ -5148,9 +5151,13 @@ export interface JointV7Info {
   readonly id: number
   readonly coords: Point3
   readonly name?: string
+  /** 节点局部坐标系（三行方向余弦）；缺省 = 全局轴。 */
+  readonly csys?: LocalAxes
+  /** 节点支座属性；缺省 = 自由节点（ADR-0057：支座不再是独立实体）。 */
+  readonly support?: JointSupport
   /** 本次请求是否**新建**了它（`false` = 1 µm 内吸附复用了已有节点）。 */
   readonly created?: boolean
-  /** 引用它的文档实体数（构件端点 / 内部连接点 / 支座 / 荷载 / 编组 / 刚性连接）。 */
+  /** 引用它的文档实体数（构件端点 / 内部连接点 / 荷载 / 编组 / 刚性连接）。 */
   readonly references?: number
 }
 
@@ -5163,7 +5170,7 @@ export interface MemberV7Info {
 }
 
 /** joints 端点的编辑动作。 */
-export type JointsEditAction = 'create' | 'move' | 'remove' | 'join' | 'split'
+export type JointsEditAction = 'create' | 'update' | 'move' | 'remove' | 'join' | 'split'
 
 /** `POST/PATCH/DELETE/BATCH /api/struct/joints*` 的结果。 */
 export type JointsEditResult =
@@ -5173,6 +5180,8 @@ export type JointsEditResult =
       readonly joints: readonly JointV7Info[]
       /** `move` / `remove` / `split` 的目标节点 id。 */
       readonly id?: number
+      /** 对用户可见的动作说明（`split` 会说明节点属性留在原节点）。 */
+      readonly notes?: readonly string[]
       readonly issues: readonly StructEditIssue[]
     }
   | {
@@ -5187,6 +5196,29 @@ export type JointsListResult =
   | { readonly ok: true; readonly joints: readonly JointV7Info[]; readonly issues: readonly StructEditIssue[] }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
+/** 局部坐标系 → 响应形状（逐行复制，不把文档内部对象漏出去）。 */
+function localAxesCopy(axes: LocalAxes): LocalAxes {
+  return {
+    x: [axes.x[0], axes.x[1], axes.x[2]],
+    y: [axes.y[0], axes.y[1], axes.y[2]],
+    z: [axes.z[0], axes.z[1], axes.z[2]],
+  }
+}
+
+/** 支座属性 → 响应形状（数组逐项复制；`id` 已不存在——支座只是节点属性）。 */
+function jointSupportCopy(support: JointSupport): JointSupport {
+  return {
+    preset: support.preset,
+    ...(support.fixed === undefined ? {} : { fixed: support.fixed }),
+    ...(support.springs === undefined
+      ? {}
+      : { springs: [...support.springs] as unknown as SixDof }),
+    ...(support.settlement === undefined
+      ? {}
+      : { settlement: [...support.settlement] as unknown as SixDof }),
+  }
+}
+
 /** 节点 → 响应形状（坐标复制成元组，避免把内部对象漏出去）。 */
 function jointInfoOf(joint: Joint, extra: { readonly created?: boolean; readonly references?: number } = {}): JointV7Info {
   const coords: Point3 = [joint.coords[0], joint.coords[1], joint.coords[2]]
@@ -5194,6 +5226,8 @@ function jointInfoOf(joint: Joint, extra: { readonly created?: boolean; readonly
     id: joint.id,
     coords,
     ...(joint.name === undefined ? {} : { name: joint.name }),
+    ...(joint.csys === undefined ? {} : { csys: localAxesCopy(joint.csys) }),
+    ...(joint.support === undefined ? {} : { support: jointSupportCopy(joint.support) }),
     ...(extra.created === undefined ? {} : { created: extra.created }),
     ...(extra.references === undefined ? {} : { references: extra.references }),
   }
@@ -5239,9 +5273,39 @@ function parseJointIds(
 }
 
 /**
+ * 解析节点名称补丁：`undefined`（未给）/ `null`（清除）/ 非空字符串。
+ *
+ * 返回 `present` 区分"字段省略"与"cleared"：两者在 store 调用上都是
+ * `name = undefined`，但省略时**不该调用**改名（否则会把一次纯坐标移动
+ * 变成一条多余命令/撤销步）。
+ */
+function parseJointName(
+  raw: unknown,
+  field: string,
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: string | undefined }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (raw === undefined) return { ok: true, present: false, value: undefined }
+  if (raw === null) return { ok: true, present: true, value: undefined }
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'joint-name-invalid',
+          `${field} 必须是非空字符串或 null（清除），实际 ${describeValue(raw)}。`,
+          field,
+        ),
+      ],
+    }
+  }
+  return { ok: true, present: true, value: raw }
+}
+
+/**
  * 一个 joint 被哪些文档实体引用（删除前的 409 清单）。
  *
- * 与 store `jointReferences` 同一口径（构件端点 / 内部连接点 / 支座 / 节点荷载 /
+ * 与 store `jointReferences` 同一口径（构件端点 / 内部连接点 / 节点荷载 /
  * 编组 / 刚性连接），但这里只读 v7 文档、**不写、不占用撤销步**——DELETE 的
  * 拒绝要在 `edit()` 之外先算出来，才能带上完整引用清单。
  */
@@ -5271,14 +5335,6 @@ function jointReferencesInV7(
         field: 'id',
       })
     }
-  }
-  for (const support of document.supports) {
-    if (support.joint !== jointId) continue
-    issues.push({
-      code: 'joint-referenced',
-      message: `节点 ${jointId} 上锚有支座 ${support.id}；请先删除该支座再删除节点。`,
-      field: 'id',
-    })
   }
   for (const pattern of document.patterns) {
     const loads: unknown = pattern.loads
@@ -5319,7 +5375,7 @@ function jointReferencesInV7(
 /**
  * **单遍**统计每个 joint 被哪些文档实体引用（GET /api/struct/joints 的 `references`）。
  *
- * v7 的引用来源只有六处：构件端点 / 内部连接点、支座、节点荷载（nodal /
+ * v7 的引用来源只有五处：构件端点 / 内部连接点、节点荷载（nodal /
  * displacement）、编组节点成员、刚性连接两端。一次遍历全部文档实体，把计数累加
  * 到 Map 上，复杂度 O(joints + members + loads + groups + links)。
  *
@@ -5338,7 +5394,6 @@ function jointReferenceCountsV7(document: ProjectDocumentV7): Map<number, number
     for (const jointId of member.joints) add(jointId)
     for (const jointId of member.interiorJoints ?? []) add(jointId)
   }
-  for (const support of document.supports) add(support.joint)
   for (const pattern of document.patterns) {
     const loads: unknown = pattern.loads
     if (!Array.isArray(loads)) continue
@@ -5382,7 +5437,7 @@ export function jointsListRequest(service: StructEditService): JointsListResult 
   }
 }
 
-/** `POST /api/struct/joints`：批量建点（吸附复用 / `snap:false` 强制新建）。 */
+/** `POST /api/struct/joints`：批量建点（吸附复用 / `snap:false` 强制新建，可带节点属性）。 */
 export function jointsCreateRequest(service: StructEditService, payload: unknown): JointsEditResult {
   if (!isRecord(payload)) {
     return { ok: false, issues: [issue('request-invalid', '请求体必须是 JSON 对象。', 'body')] }
@@ -5418,6 +5473,34 @@ export function jointsCreateRequest(service: StructEditService, payload: unknown
     points.push(candidate)
   }
   if (issues.length > 0) return { ok: false, issues }
+  // 节点属性（name / csys / support）与建点在同一批里写入（store.addJoints 的
+  // options 就是为此设的）：一步撤销，不留"先建点再补属性"的中间态。
+  const name = parseJointName(payload['name'], 'name')
+  if (!name.ok) return { ok: false, issues: name.issues }
+  let csys: LocalAxes | undefined
+  if (payload['csys'] !== undefined) {
+    if (payload['csys'] === null) {
+      return {
+        ok: false,
+        issues: [issue('joint-csys-invalid', '新建节点时 csys 不能是 null：省略字段即表示"没有局部坐标系"。', 'csys')],
+      }
+    }
+    const parsed = parseLocalAxes(payload['csys'], 'csys')
+    if (!parsed.ok) return { ok: false, issues: parsed.issues }
+    csys = parsed.axes
+  }
+  let support: JointSupport | undefined
+  if (payload['support'] !== undefined) {
+    if (payload['support'] === null) {
+      return {
+        ok: false,
+        issues: [issue('support-invalid', '新建节点时 support 不能是 null：省略字段即表示"自由节点"。', 'support')],
+      }
+    }
+    const parsed = parseJointSupport(payload['support'], 'support')
+    if (!parsed.ok) return { ok: false, issues: parsed.issues }
+    support = parsed.support
+  }
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const existing = new Set(current.document.joints.map((joint) => joint.id))
@@ -5427,7 +5510,12 @@ export function jointsCreateRequest(service: StructEditService, payload: unknown
   let created: readonly Joint[] = []
   try {
     service.edit((store) => {
-      created = store.addJoints(points, { snap })
+      created = store.addJoints(points, {
+        snap,
+        ...(name.value === undefined ? {} : { name: name.value }),
+        ...(csys === undefined ? {} : { csys }),
+        ...(support === undefined ? {} : { support }),
+      })
     })
   } catch (error) {
     return { ok: false, issues: [issue('joint-create-failed', messageOf(error), 'coords')] }
@@ -5440,8 +5528,25 @@ export function jointsCreateRequest(service: StructEditService, payload: unknown
   }
 }
 
-/** `PATCH /api/struct/joints/:id`：按 id 移动节点。 */
-export function jointMoveRequest(
+/** 节点补丁允许的字段（`PATCH /api/struct/joints/:id`；ADR-0057 §9）。 */
+export const JOINT_PATCH_FIELDS = ['name', 'coords', 'csys', 'support'] as const
+
+/**
+ * `PATCH /api/struct/joints/:id`：**节点属性补丁**（ADR-0057 §9）。
+ *
+ * 契约：
+ *  - 字段省略 = 不改；`name` / `csys` / `support` 给 `null` = 清除该属性；
+ *  - `coords` 按 joint id 移动（引用自动跟随，与旧"移动节点"语义一致）；
+ *  - `csys` / `support` 的形状与力学规则复用文档层守卫（`joint-csys-*` /
+ *    `support-*`），错误带字段定位；
+ *  - 一次请求 = **一步撤销**：多字段在 `store.transaction` 里一起写，
+ *    任一项失败整批回滚（不会留下"改了坐标没改支座"的半截状态）。
+ *
+ * 为什么要显式区分"省略"与"null"：`undefined` 在 JSON 里不存在，`null` 是
+ * 用户明确表达"把这个属性拿掉"。把两者混为一谈会让"只改坐标"的请求顺手
+ * 清掉支座。
+ */
+export function jointPatchRequest(
   service: StructEditService,
   id: unknown,
   payload: unknown,
@@ -5449,26 +5554,91 @@ export function jointMoveRequest(
   if (!isEntityId(id)) {
     return {
       ok: false,
-      issues: [issue('joint-id-invalid', `移动节点需要正整数 id，实际 ${describeValue(id)}。`, 'id')],
+      issues: [issue('joint-id-invalid', `修改节点需要正整数 id，实际 ${describeValue(id)}。`, 'id')],
     }
   }
   if (!isRecord(payload)) {
     return { ok: false, issues: [issue('request-invalid', '请求体必须是 JSON 对象。', 'body')] }
   }
-  const coords = payload['coords']
-  if (!isPoint3(coords)) {
+  const unknown = Object.keys(payload).filter(
+    (key) => !(JOINT_PATCH_FIELDS as readonly string[]).includes(key),
+  )
+  if (unknown.length > 0) {
     return {
       ok: false,
       issues: [
         issue(
-          'joint-coords-invalid',
-          `coords=${describeValue(coords)} 不是 3 个有限数（米）；` +
-            '例如 {"coords": [6, 0, 3]}（全局坐标）。',
-          'coords',
+          'joint-patch-unknown-field',
+          `节点补丁含未知字段 ${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
+            `可用字段：${JOINT_PATCH_FIELDS.join(' / ')}。` +
+            '支座与局部坐标系都挂在节点上；删除节点即删除其支座。',
+          unknown[0] ?? 'body',
         ),
       ],
     }
   }
+  const present = JOINT_PATCH_FIELDS.filter((key) => Object.hasOwn(payload, key))
+  if (present.length === 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'joint-patch-empty',
+          `请求体没有给出任何要修改的字段（可用 ${JOINT_PATCH_FIELDS.join(' / ')} 至少给一个）：` +
+            '空更新会压一个没有内容的撤销步，也让用户以为改动生效了。',
+          'body',
+        ),
+      ],
+    }
+  }
+
+  // coords：与旧"移动节点"同一份校验（3 个有限数，米）。
+  let coords: Point3 | undefined
+  if (Object.hasOwn(payload, 'coords')) {
+    const candidate = payload['coords']
+    if (!isPoint3(candidate)) {
+      return {
+        ok: false,
+        issues: [
+          issue(
+            'joint-coords-invalid',
+            `coords=${describeValue(candidate)} 不是 3 个有限数（米）；` +
+              '例如 {"coords": [6, 0, 3]}（全局坐标）。',
+            'coords',
+          ),
+        ],
+      }
+    }
+    coords = candidate
+  }
+
+  const name = parseJointName(payload['name'], 'name')
+  if (!name.ok) return { ok: false, issues: name.issues }
+
+  let csys: LocalAxes | undefined
+  if (Object.hasOwn(payload, 'csys')) {
+    const candidate = payload['csys']
+    if (candidate === null) {
+      csys = undefined
+    } else {
+      const parsed = parseLocalAxes(candidate, 'csys')
+      if (!parsed.ok) return { ok: false, issues: parsed.issues }
+      csys = parsed.axes
+    }
+  }
+
+  let support: JointSupport | undefined
+  if (Object.hasOwn(payload, 'support')) {
+    const candidate = payload['support']
+    if (candidate === null) {
+      support = undefined
+    } else {
+      const parsed = parseJointSupport(candidate, 'support')
+      if (!parsed.ok) return { ok: false, issues: parsed.issues }
+      support = parsed.support
+    }
+  }
+
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const joint = current.document.joints.find((candidate) => candidate.id === id)
@@ -5487,19 +5657,28 @@ export function jointMoveRequest(
   }
   try {
     service.edit((store) => {
-      store.updateJoint(id, coords)
+      store.transaction(`修改节点 ${id}`, (tx) => {
+        if (coords !== undefined) tx.updateJoint(id, coords)
+        if (name.present) tx.setJointName(id, name.value)
+        if (Object.hasOwn(payload, 'csys')) tx.setJointCsys(id, csys)
+        if (Object.hasOwn(payload, 'support')) tx.setJointSupport(id, support)
+      })
     })
   } catch (error) {
-    return { ok: false, issues: [issue('joint-move-failed', messageOf(error), 'coords')] }
+    return {
+      ok: false,
+      issues: [issue('joint-update-failed', messageOf(error), 'joint')],
+    }
   }
+  const after = currentDocument(service)
+  const updated = after.ok
+    ? after.document.joints.find((candidate) => candidate.id === id)
+    : undefined
   return {
     ok: true,
-    action: 'move',
+    action: 'update',
     id,
-    joints: [jointInfoOf(joint, {})].map((info) => ({
-      ...info,
-      coords: [coords[0], coords[1], coords[2]] as Point3,
-    })),
+    joints: updated === undefined ? [] : [jointInfoOf(updated, {})],
     issues: documentIssuesAfter(service),
   }
 }
@@ -5613,9 +5792,12 @@ export function jointSplitRequest(service: StructEditService, id: unknown): Join
     }
   }
   let created: readonly number[] = []
+  let notes: readonly string[] = []
   try {
     service.edit((store) => {
-      created = store.splitJoint(id)
+      const result = store.splitJoint(id)
+      created = result.created
+      notes = result.notes
     })
   } catch (error) {
     return { ok: false, issues: [issue('joint-split-failed', messageOf(error), 'id')] }
@@ -5627,7 +5809,17 @@ export function jointSplitRequest(service: StructEditService, id: unknown): Join
           .filter((joint) => joint.id === id || created.includes(joint.id))
           .map((joint) => jointInfoOf(joint, { created: created.includes(joint.id) }))
       : []
-  return { ok: true, action: 'split', id, joints, issues: documentIssuesAfter(service) }
+  return {
+    ok: true,
+    action: 'split',
+    id,
+    joints,
+    // 拆分对节点属性做了一个用户看不见但影响结果的裁决（原节点保留 support /
+    // csys、新节点不继承）。notes 必须透出到响应，否则用户只看到"拆完以后
+    // 其中一个节点没有支座了"。
+    ...(notes.length === 0 ? {} : { notes }),
+    issues: documentIssuesAfter(service),
+  }
 }
 
 /* ── 构件 create/update 的 joints 分支（Phase 7） ─────────────────── */
@@ -6147,77 +6339,25 @@ function legacyGeometryIssue(removed: readonly string[]): StructEditIssue {
   )
 }
 
-/* ═══════════════ v7 支座 / 编组 / 刚性连接编辑端点（Phase 7） ═══════════════
+/* ═══════════ v7 节点属性（支座 / 局部系） / 编组 / 刚性连接编辑端点 ═══════════
  *
- * 支座、节点荷载、编组、刚性连接在 v7 里都按 **joint id** 引用：
+ * ADR-0057 起支座与局部坐标系都是**节点属性**：没有独立支座实体，也没有
+ * `/api/struct/supports` 端点。写入口只有 `PATCH /api/struct/joints/:id`
+ * （`{ name?, coords?, csys?, support? }`，null = 清除）与
+ * `POST /api/struct/joints`（建点时一并带上属性）。
  *
- *   GET    /api/struct/supports      → 支座清单（锚 joint）
- *   POST   /api/struct/supports      { joint, preset, fixed?, springs?, settlement?, axes? }
- *   PATCH  /api/struct/supports/:id  { preset?, fixed?, springs?, settlement?, axes? }（部分补丁）
- *   DELETE /api/struct/supports/:id
+ * 下面保留的只是**支座 / 局部系的字段校验**（与文档层 `joint-csys-*` /
+ * `support-*` 同一份判据），供节点端点复用；支座不再是可寻址实体，因此没有
+ * 任何按 id 的 create/patch/remove 入口。
  *
- * 旧的 `POST /api/struct/restraints { action, support:{member,end} }` 本阶段仍保留
- * （Phase 8 统一删除），但新客户端只走这里：`member + end` 是对"文档层没有结点
- * 实体"的妥协，v7 的 joint 才是持久身份。端点直接调 store 的 v7 方法
- * （`addSupportV7` / `updateSupportV7` / `removeSupportV7`），一次编辑 = 一步撤销，
- * 不触发 `toV7PreservingJoints` 整份换算。
+ * ## 统一校验：为什么字段级错误在这里先查一遍
+ *
+ * store 的 `setJointSupport` / `setJointCsys` 会拒绝非法内容，但错误是整条一句话
+ * （`joint-update-failed`），属性面板没法把红框打在 `support.fixed` 或
+ * `csys.x[2]` 上。这里用与数据层**同一份**判据（`#assertSupportMechanics` /
+ * `#assertJointCsys` 的输入形状 / 单位 / 正交 / 右手、预设与掩码唯一映射）
+ * 提前给出逐字段问题；两层容差不同会造成"端点拒绝、store 接受"的分裂结论。
  * ═══════════════════════════════════════════════════════════════════════════ */
-
-/** 一个 v7 支座（响应形状；`joint` 是锚定的结点编号）。 */
-export interface SupportV7Info {
-  readonly id: number
-  readonly joint: number
-  readonly preset: SupportPreset
-  readonly fixed?: number
-  readonly springs?: SixDof
-  readonly settlement?: SixDof
-  readonly axes?: SupportAxes
-}
-
-/** `GET /api/struct/supports` 的结果。 */
-export type SupportsListResult =
-  | { readonly ok: true; readonly supports: readonly SupportV7Info[]; readonly issues: readonly StructEditIssue[] }
-  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
-
-/** `POST/PATCH/DELETE /api/struct/supports*` 的结果。 */
-export type SupportsEditResult =
-  | {
-      readonly ok: true
-      readonly action: 'create' | 'update' | 'remove'
-      readonly id: number
-      readonly support?: SupportV7Info
-      readonly issues: readonly StructEditIssue[]
-    }
-  | {
-      readonly ok: false
-      readonly issues: readonly StructEditIssue[]
-      /** 404 = 引用的 joint / 支座不存在；409 = 同一结点已有支座（重复约束）。 */
-      readonly status?: 404 | 409
-    }
-
-/** 支座 → 响应形状（字段逐项拷贝，不把内部对象漏出去）。 */
-function supportV7InfoOf(support: SupportV7): SupportV7Info {
-  return {
-    id: support.id,
-    joint: support.joint,
-    preset: support.preset,
-    ...(support.fixed === undefined ? {} : { fixed: support.fixed }),
-    ...(support.springs === undefined ? {} : { springs: support.springs }),
-    ...(support.settlement === undefined ? {} : { settlement: support.settlement }),
-    ...(support.axes === undefined ? {} : { axes: support.axes }),
-  }
-}
-
-/** `GET /api/struct/supports`：全部支座（按文档顺序，含锚点 joint id）。 */
-export function supportsListRequest(service: StructEditService): SupportsListResult {
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
-  return {
-    ok: true,
-    supports: current.document.supports.map((support) => supportV7InfoOf(support)),
-    issues: [],
-  }
-}
 
 /** 六个有限数（沉降 / 弹簧的请求形状）；不是就返回 undefined。 */
 function sixFiniteOrUndefined(raw: unknown): SixDof | undefined {
@@ -6231,64 +6371,45 @@ function sixFiniteOrUndefined(raw: unknown): SixDof | undefined {
 }
 
 /**
- * 解析 v7 支座定义（新建的完整定义 / 补丁合并后的整条定义）。
+ * 解析一个**节点支座属性**（`JointSupport`，不再带 `joint` 锚点）。
  *
- * 只做**信封级**检查并把问题一次列全；力学语义（自定义掩码、弹簧、重复约束）
- * 交给 store 的 `addSupportV7` / `updateSupportV7`（与工具表、界面共用同一套守卫）。
- * 引用不存在的 joint 单独标 `jointMissing`，HTTP 层据此回 404 而不是 422：
- * "这个结点不存在"和"这个支座定义不合法"是两类失败。
+ * 只做字段级检查并把问题一次列全；力学语义（自定义掩码、弹簧非负 / 预设要求）
+ * 与 store 的 `setJointSupport` 共用同一套规则，这里提前给出字段定位。
+ * 锚点就是节点本身，因此没有"joint 是否存在"这一层（由节点端点负责 404）。
  */
-function parseSupportV7Definition(
+function parseJointSupport(
   raw: unknown,
-  document: ProjectDocumentV7,
   fieldPrefix: string,
-): {
-  readonly ok: true
-  readonly definition: Omit<SupportV7, 'id'>
-} | {
-  readonly ok: false
-  readonly issues: readonly StructEditIssue[]
-  readonly jointMissing: boolean
-} {
+):
+  | { readonly ok: true; readonly support: JointSupport }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   if (!isRecord(raw)) {
     return {
       ok: false,
-      jointMissing: false,
       issues: [
         issue(
           'support-invalid',
           `${fieldPrefix} 必须是对象（实际 ${describeValue(raw)}）：` +
-            '请求体应形如 {"joint":3,"preset":"fixed"}。',
+            '请求体应形如 {"preset":"fixed"} 或 {"preset":"spring","springs":[1e8,1e8,1e8,0,0,0]}。' +
+            '给 null 表示清除该节点的支座。',
           fieldPrefix,
         ),
       ],
     }
   }
   const issues: StructEditIssue[] = []
-  let jointMissing = false
-  const joint = raw['joint']
-  let jointId = 0
-  if (!isEntityId(joint)) {
+  const unknown = Object.keys(raw).filter(
+    (key) => !(['preset', 'fixed', 'springs', 'settlement'] as readonly string[]).includes(key),
+  )
+  if (unknown.length > 0) {
     issues.push(
       issue(
-        'support-joint-invalid',
-        `支座的 joint=${describeValue(joint)} 不是正整数节点编号；` +
-          '请使用文档里已有的 joint id（GET /api/struct/joints 可查）。',
-        `${fieldPrefix}.joint`,
+        'support-unknown-field',
+        `${fieldPrefix} 含未知字段 ${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
+          '支座只有 preset / fixed / springs / settlement（局部轴已上移成节点的 csys）。',
+        `${fieldPrefix}.${unknown[0] ?? ''}`,
       ),
     )
-  } else if (!document.joints.some((candidate) => candidate.id === joint)) {
-    jointMissing = true
-    issues.push(
-      issue(
-        'joint-not-found',
-        `支座锚定的节点 ${joint} 不在当前文档中，可能已被删除。` +
-          '请先在目标位置建点（POST /api/struct/joints），或改用已有节点编号。',
-        `${fieldPrefix}.joint`,
-      ),
-    )
-  } else {
-    jointId = joint
   }
 
   const preset = raw['preset']
@@ -6304,7 +6425,7 @@ function parseSupportV7Definition(
   }
 
   const fixed = raw['fixed']
-  if (fixed !== undefined) {
+  if (fixed !== undefined && fixed !== null) {
     if (typeof fixed !== 'number' || !Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
       issues.push(
         issue(
@@ -6353,9 +6474,27 @@ function parseSupportV7Definition(
           `${fieldPrefix}.springs`,
         ),
       )
+    } else if (parsed.some((value) => value < 0)) {
+      issues.push(
+        issue(
+          'support-springs-invalid',
+          'springs 的六个分量必须非负（负刚度会让结构自激失稳），' +
+            `实际 ${describeValue(raw['springs'])}。`,
+          `${fieldPrefix}.springs`,
+        ),
+      )
     } else {
       springs = parsed
     }
+  }
+  if (preset === 'spring' && springs === undefined) {
+    issues.push(
+      issue(
+        'support-springs-missing',
+        '预设 spring 必须给出 6 个弹簧刚度 springs（0 = 该分量不约束，不是"缺省无穷大"）。',
+        `${fieldPrefix}.springs`,
+      ),
+    )
   }
 
   let settlement: SixDof | undefined
@@ -6374,216 +6513,16 @@ function parseSupportV7Definition(
     }
   }
 
-  let axes: SupportAxes | undefined
-  if (raw['axes'] !== undefined && raw['axes'] !== null) {
-    const parsed = parseSupportAxes(raw['axes'], `${fieldPrefix}.axes`)
-    if (!parsed.ok) issues.push(...parsed.issues)
-    else axes = parsed.axes
-  }
-
-  if (issues.length > 0) return { ok: false, issues, jointMissing }
+  if (issues.length > 0) return { ok: false, issues }
   return {
     ok: true,
-    definition: {
-      joint: jointId,
+    support: {
       preset: preset as SupportPreset,
       ...(typeof fixed === 'number' ? { fixed } : {}),
       ...(springs === undefined ? {} : { springs }),
       ...(settlement === undefined ? {} : { settlement }),
-      ...(axes === undefined ? {} : { axes }),
     },
   }
-}
-
-/** 把 store 的拒绝翻成可操作结果：同一结点已有支座 = 409（重复约束）。 */
-function supportFailureOf(error: unknown, field: string): SupportsEditResult {
-  const message = messageOf(error)
-  const conflict = message.includes('已有支座') || message.includes('只允许一个支座')
-  return {
-    ok: false,
-    issues: [issue(conflict ? 'support-joint-conflict' : 'support-rejected', message, field)],
-    ...(conflict ? { status: 409 as const } : {}),
-  }
-}
-
-/** `POST /api/struct/supports`：新建支座（`{ joint, preset, … }`）。 */
-export function supportsCreateRequest(
-  service: StructEditService,
-  payload: unknown,
-): SupportsEditResult {
-  if (!isRecord(payload)) {
-    return { ok: false, issues: [issue('request-invalid', '请求体必须是 JSON 对象。', 'body')] }
-  }
-  // 允许 `{ support: {...} }` 包装，与既有 restraints 端点的习惯一致；
-  // 顶层字段同样可用（任务契约写的是 `{joint, preset}`）。
-  const raw = isRecord(payload['support']) ? payload['support'] : payload
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
-  const parsed = parseSupportV7Definition(raw, current.document, 'support')
-  if (!parsed.ok) {
-    return {
-      ok: false,
-      issues: [...parsed.issues],
-      ...(parsed.jointMissing ? { status: 404 as const } : {}),
-    }
-  }
-  let createdId = 0
-  try {
-    service.edit((store) => {
-      createdId = store.addSupportV7(parsed.definition)
-    })
-  } catch (error) {
-    return supportFailureOf(error, 'support')
-  }
-  const created = currentDocument(service)
-  const support = created.ok
-    ? created.document.supports.find((candidate) => candidate.id === createdId)
-    : undefined
-  return {
-    ok: true,
-    action: 'create',
-    id: createdId,
-    ...(support === undefined ? {} : { support: supportV7InfoOf(support) }),
-    issues: documentIssuesAfter(service),
-  }
-}
-
-/** `PATCH /api/struct/supports/:id`：部分补丁（省略的键不动，`null` 清除可选字段）。 */
-export function supportPatchRequest(
-  service: StructEditService,
-  id: unknown,
-  payload: unknown,
-): SupportsEditResult {
-  if (!isEntityId(id)) {
-    return {
-      ok: false,
-      status: 404,
-      issues: [issue('support-id-invalid', `路径里的支座 id ${describeValue(id)} 不是正整数。`, 'id')],
-    }
-  }
-  if (!isRecord(payload)) {
-    return { ok: false, issues: [issue('request-invalid', '请求体必须是 JSON 对象。', 'body')] }
-  }
-  // 兼容 `{ patch: {...} }` 包装（与 restraints 的 update 同习惯）。
-  const patch = isRecord(payload['patch']) ? payload['patch'] : payload
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
-  const existing = current.document.supports.find((candidate) => candidate.id === id)
-  if (existing === undefined) {
-    return {
-      ok: false,
-      status: 404,
-      issues: [issue('support-not-found', `支座 id ${id} 不在当前文档中，可能已被删除。`, 'id')],
-    }
-  }
-  const known = ['joint', 'preset', 'fixed', 'springs', 'settlement', 'axes'] as const
-  const unknown = Object.keys(patch).filter(
-    (key) => !(known as readonly string[]).includes(key),
-  )
-  if (unknown.length > 0) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'support-patch-unknown-field',
-          `补丁含未知字段 ${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
-            `可用字段：${known.join(' / ')}。`,
-          `patch.${unknown[0] ?? ''}`,
-        ),
-      ],
-    }
-  }
-  const changed = known.filter((key) => Object.hasOwn(patch, key))
-  if (changed.length === 0) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'support-patch-empty',
-          `patch 没有任何可改字段（${known.join(' / ')} 至少给一个）：` +
-            '空更新会压一个没有内容的撤销步，也让用户以为改动生效了。',
-          'patch',
-        ),
-      ],
-    }
-  }
-  // 合并成整条定义再写：store 的 updateSupportV7 是**整体替换**，漏掉的字段会被清掉。
-  const merged: Record<string, unknown> = {
-    joint: existing.joint,
-    preset: existing.preset,
-    ...(existing.fixed === undefined ? {} : { fixed: existing.fixed }),
-    ...(existing.springs === undefined ? {} : { springs: existing.springs }),
-    ...(existing.settlement === undefined ? {} : { settlement: existing.settlement }),
-    ...(existing.axes === undefined ? {} : { axes: existing.axes }),
-  }
-  for (const key of changed) {
-    const value = patch[key]
-    if (value === null) delete merged[key]
-    else merged[key] = value
-  }
-  // 只改预设时**丢弃旧掩码**：预设与掩码是同一事实的两套写法，保留旧 fixed
-  // 会与预设的唯一映射冲突（fixed 63 + pinned → support-mask-preset-mismatch）。
-  // 同理 custom 必须显式带 fixed，由下面的解析给出可操作错误。
-  if (changed.includes('preset') && !changed.includes('fixed') && patch['preset'] !== 'custom') {
-    delete merged['fixed']
-  }
-  const parsed = parseSupportV7Definition(merged, current.document, 'support')
-  if (!parsed.ok) {
-    return {
-      ok: false,
-      issues: [...parsed.issues],
-      ...(parsed.jointMissing ? { status: 404 as const } : {}),
-    }
-  }
-  try {
-    service.edit((store) => {
-      store.updateSupportV7(id, parsed.definition)
-    })
-  } catch (error) {
-    return supportFailureOf(error, 'patch')
-  }
-  const after = currentDocument(service)
-  const support = after.ok
-    ? after.document.supports.find((candidate) => candidate.id === id)
-    : undefined
-  return {
-    ok: true,
-    action: 'update',
-    id,
-    ...(support === undefined ? {} : { support: supportV7InfoOf(support) }),
-    issues: documentIssuesAfter(service),
-  }
-}
-
-/** `DELETE /api/struct/supports/:id`：删除支座（一步撤销）。 */
-export function supportRemoveRequest(service: StructEditService, id: unknown): SupportsEditResult {
-  if (!isEntityId(id)) {
-    return {
-      ok: false,
-      status: 404,
-      issues: [issue('support-id-invalid', `路径里的支座 id ${describeValue(id)} 不是正整数。`, 'id')],
-    }
-  }
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
-  if (current.document.supports.every((candidate) => candidate.id !== id)) {
-    return {
-      ok: false,
-      status: 404,
-      issues: [issue('support-not-found', `支座 id ${id} 不在当前文档中，可能已被删除。`, 'id')],
-    }
-  }
-  try {
-    service.edit((store) => {
-      store.removeSupportV7(id)
-    })
-  } catch (error) {
-    return {
-      ok: false,
-      issues: [issue('support-remove-failed', messageOf(error), 'id')],
-    }
-  }
-  return { ok: true, action: 'remove', id, issues: documentIssuesAfter(service) }
 }
 
 /* ═══════════════ v6 名称的兼容入口（v7 语义，旧请求体 4xx） ═══════════════
@@ -6670,39 +6609,6 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
     issue(
       'action-invalid',
       `action=${describeValue(action)} 不受支持；可用值：create / remove / move（v7 语义）。`,
-      'action',
-    ),
-  ])
-}
-
-/** 旧 `restraints` 名称：委托 v7 支座端点（请求体给 joint）。 */
-export function restraintsRequest(service: StructEditService, payload: unknown): StructEditResult {
-  if (!isRecord(payload)) {
-    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
-  }
-  const action = payload['action']
-  if (action === 'create') {
-    const result = supportsCreateRequest(service, payload['support'] ?? payload)
-    return result.ok
-      ? { ok: true, action: 'create', id: result.id, issues: result.issues }
-      : { ok: false, issues: result.issues, ...(result.status === undefined ? {} : { status: result.status }) }
-  }
-  if (action === 'update') {
-    const result = supportPatchRequest(service, payload['id'], payload['patch'] ?? payload)
-    return result.ok
-      ? { ok: true, action: 'update', id: result.id, issues: result.issues }
-      : { ok: false, issues: result.issues, ...(result.status === undefined ? {} : { status: result.status }) }
-  }
-  if (action === 'remove') {
-    const result = supportRemoveRequest(service, payload['id'])
-    return result.ok
-      ? { ok: true, action: 'remove', id: result.id, issues: result.issues }
-      : { ok: false, issues: result.issues, ...(result.status === undefined ? {} : { status: result.status }) }
-  }
-  return fail([
-    issue(
-      'action-invalid',
-      `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
       'action',
     ),
   ])

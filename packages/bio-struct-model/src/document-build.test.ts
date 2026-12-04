@@ -93,7 +93,11 @@ test('构造：缺省字段补齐，产出是 v7（joints / nextJointId / 无 li
   assert.equal(document.nextId, 5)
   assert.equal(document.nextJointId, 3)
   assert.deepEqual(document.groups, [])
-  assert.deepEqual(document.supports, [])
+  // 支座不再是顶层集合（ADR-0057）：它只是 `joints[].support`，缺省为无。
+  assert.deepEqual(
+    document.joints.filter((joint) => joint.support !== undefined),
+    [],
+  )
   assert.deepEqual(document.patterns, [])
   assert.deepEqual(document.loadCases, [])
   assert.deepEqual(document.loadCombinations, [])
@@ -195,7 +199,10 @@ test('构造：v6 引用形状改写成 joint id（支座 / 编组 / Link / 刚�
   const jointOf = (id: number): readonly number[] =>
     document.members.find((member) => member.id === id)?.joints ?? []
   const beam = jointOf(1)
-  assert.deepEqual(document.supports, [{ id: 7, preset: 'fixed', joint: beam[0] }])
+  // v6 的 `supports[]` 折叠成目标 joint 的 `support` 属性（ADR-0057 §8）。
+  assert.deepEqual(document.joints.find((joint) => joint.id === beam[0])?.support, {
+    preset: 'fixed',
+  })
   assert.deepEqual(document.groups, [{ id: 8, name: '一层', kind: 'storey', attributes: {}, jointIds: [beam[0]] }])
 
   const jointAt = (x: number, z: number): number => {

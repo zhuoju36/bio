@@ -167,6 +167,7 @@ test('树里选中几何对象 → 派发反向事件给视口（P0：选中后�
     store.select({ kind: 'member', id: 2 })
     store.select({ kind: 'node', id: 7 })
     store.select({ kind: 'link', id: 12 })
+    // 支座选择已删除（ADR-0057）：支座随结点，选中支座行 = 选中结点。
     store.select({ kind: 'support', id: 5 })
     // 孤立结点就是 node 选择（id = joint id），不再有 isolated-node 下标 kind。
     store.select({ kind: 'node', id: 8 })
@@ -175,14 +176,13 @@ test('树里选中几何对象 → 派发反向事件给视口（P0：选中后�
       { kind: 'member', id: 2 },
       { kind: 'node', id: 7 },
       { kind: 'link', id: 12 },
-      { kind: 'support', id: 5 },
       { kind: 'node', id: 8 },
     ])
 
     // 材料/截面/工况不是视口能表示的几何选择：不派发（否则会误清画布选中）。
     store.select({ kind: 'material', id: 3 })
     store.select({ kind: 'section', id: 4 })
-    assert.equal(received.length, 5)
+    assert.equal(received.length, 4)
   } finally {
     if (originalWindow === undefined) delete globalThis.window
     else globalThis.window = originalWindow
@@ -205,10 +205,11 @@ test('requestViewportSelection：畸形载荷/没装视口都不抛、不伪造�
   }
 })
 
-test('setViewportSelection：支座 / 结点广播落地为主选中', () => {
+test('setViewportSelection：结点广播落地为主选中；supports 字段已删除', () => {
   const store = createWorkbenchStore()
+  // 支座不是独立选择（ADR-0057）：旧视口若还播 supports 字段，直接忽略。
   store.setViewportSelection({ members: [], nodes: [], supports: [9] })
-  assert.deepEqual(store.state.selection, { kind: 'support', id: 9 })
+  assert.equal(store.state.selection, null, '支座选择已删除：支座随结点')
   // v7：结点是 joint 实体，按 id 广播；孤立结点不再有单独的下标选择。
   store.setViewportSelection({ members: [], nodes: [0] })
   assert.equal(store.state.selection, null, 'joint id 必须是正整数')
@@ -245,7 +246,7 @@ test('setViewportSelection：同一回播不写 state 不 emit，换一个 id / 
   assert.equal(notifications, 3)
 })
 
-test('setViewportSelection：links / supports 单独回播按原规则更新并去重', () => {
+test('setViewportSelection：links 单独回播按原规则更新并去重', () => {
   const store = createWorkbenchStore()
   let notifications = 0
   store.subscribe(() => {
@@ -257,12 +258,12 @@ test('setViewportSelection：links / supports 单独回播按原规则更新并�
   assert.equal(store.setViewportSelection({ members: [], nodes: [], links: [12] }), false)
   assert.equal(notifications, 1)
 
+  // supports 字段不再参与主选中：这一帧等于"没有选中任何几何对象"。
   assert.equal(store.setViewportSelection({ members: [], nodes: [], supports: [9] }), true)
-  assert.deepEqual(store.state.selection, { kind: 'support', id: 9 })
-  assert.equal(store.setViewportSelection({ members: [], nodes: [], supports: [9] }), false)
+  assert.equal(store.state.selection, null, 'supports 不再参与主选中')
   assert.equal(notifications, 2)
 
-  // 上一个主选中是 support，只有 links 变了也要更新（旧版视口不送其他字段）。
+  // 只有 links 变了也要更新（旧版视口不送其他字段）。
   assert.equal(store.setViewportSelection({ members: [], nodes: [], links: [13] }), true)
   assert.deepEqual(store.state.selection, { kind: 'link', id: 13 })
   assert.equal(notifications, 3)

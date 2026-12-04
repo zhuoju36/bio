@@ -34,6 +34,7 @@ import type {
   FrameSectionDef,
   Group,
   LoadPattern,
+  LocalAxes,
   ProjectDocument,
   ProjectDocumentV7,
   Support,
@@ -214,6 +215,19 @@ function assertPoint(
 
 const clone = (command: CloneCommand): CloneCommand => command
 
+/** 绕全局 z 轴转 90° 的右手单位基（精确 0 / ±1，数值断言没有浮点尾巴）。 */
+const CSYS_90: LocalAxes = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }
+/** 绕全局 z 轴转 180° 的右手单位基。 */
+const CSYS_180: LocalAxes = { x: [-1, 0, 0], y: [0, -1, 0], z: [0, 0, 1] }
+
+/** 给每个结点挂同一套局部坐标系（验证 csys 随结点一起复制 / 变换）。 */
+function withCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocumentV7 {
+  return {
+    ...document,
+    joints: document.joints.map((joint) => ({ ...joint, csys })),
+  }
+}
+
 /* ─────────────────────────── clone：基本语义 ─────────────────────────── */
 
 test('clone：新 id、原件不动、几何按偏移复制', () => {
@@ -329,14 +343,20 @@ test('clone：支座与荷载缺省一起复制，荷载进入同一荷载样式
     clone({ targets: { memberIds: [2] }, transform: { kind: 'translate', delta: [1, 1, 1] } }),
   )
 
-  // 支座：锚在构件 2 的 j 端（v7 是 joint id）→ 复制一个锚在副本 j 端的新支座。
-  assert.equal(result.counts.supports, 1)
-  const supports = store.documentV7().supports
-  assert.equal(supports.length, 2)
-  const copiedSupport = supports.find((candidate) => candidate.id !== 6)
+  // 支座是结点属性（ADR-0057）：原件 j 端结点带 `pinned`，副本 j 端结点也带一份。
+  assert.equal(result.counts.supports, 1, 'counts.supports = 复制的带支座结点数')
+  const supported = store.joints().filter((joint) => joint.support !== undefined)
+  assert.equal(supported.length, 2, '原件 + 副本各一个带支座的结点')
+  const originalJointId = jointIdAtMemberEnd(store, 2, 'j')
+  const copiedSupport = supported.find((joint) => joint.id !== originalJointId)
   assert.ok(copiedSupport !== undefined)
-  assert.equal(copiedSupport.joint, jointIdAtMemberEnd(store, 12, 'j'))
-  assert.equal(copiedSupport.preset, 'pinned')
+  assert.equal(copiedSupport.id, jointIdAtMemberEnd(store, 12, 'j'))
+  assert.deepEqual(copiedSupport.support, { preset: 'pinned' })
+  assert.deepEqual(
+    store.getJoint(originalJointId)?.support,
+    { preset: 'pinned' },
+    '原件支座逐位不动',
+  )
 
   // 荷载：构件 2 上的 3 条（line / nodal / temperature）复制到同一 pattern；
   // 构件 3 的 surface 荷载不复制。
@@ -375,7 +395,11 @@ test('clone：copySupports / copyLoads 显式 false 时只复制几何', () => {
   )
   assert.equal(result.counts.supports, 0)
   assert.equal(result.counts.loads, 0)
-  assert.equal(store.documentV7().supports.length, 1)
+  assert.equal(
+    store.joints().filter((joint) => joint.support !== undefined).length,
+    1,
+    'copySupports: false 时副本结点是自由结点，只有原件那个支座',
+  )
   assert.equal(store.documentV7().patterns[0]?.loads.length, 4)
 })
 
@@ -528,7 +552,7 @@ test('clone：一条命令一步撤销；撤销恢复 nextId / nextJointId 与�
   assert.equal(store.commands.size, stepsBefore + 1)
   // v7 把 Link 并入 members：复制前是 3 根构件 + 1 条连接，复制后多 1 根构件。
   assert.equal(store.documentV7().members.length, before.members.length + 1)
-  assert.equal(store.documentV7().supports.length, 1)
+  assert.equal(store.joints().filter((joint) => joint.support !== undefined).length, 1)
 
   assert.equal(store.undo(), true)
   assert.deepEqual(store.documentV7(), before, '撤销后 v7 文档逐字段回到复制前（含 nextId / nextJointId）')
@@ -536,7 +560,7 @@ test('clone：一条命令一步撤销；撤销恢复 nextId / nextJointId 与�
 
   assert.equal(store.redo(), true)
   assert.equal(store.documentV7().members.length, before.members.length + 1)
-  assert.equal(store.documentV7().supports.length, 1)
+  assert.equal(store.joints().filter((joint) => joint.support !== undefined).length, 1)
   assert.equal(store.documentV7().nextId, before.nextId + 1)
 })
 
@@ -712,16 +736,43 @@ test('array：支座与荷载按每份副本各复制一次', () => {
   assert.equal(result.counts.loads, 6, '构件 2 上的 3 条荷载 × 2 份')
   // 连接只有一端在副本几何内（另一端落在未复制的构件 1）→ 每份各跳过 1 条。
   assert.equal(result.counts.skippedLinks, 2)
-  assert.equal(store.documentV7().supports.length, 3)
-  // v7 支座锚 joint：原支座在构件 2 的 j 端，两份副本各在 12 / 13 的 j 端。
+  assert.equal(store.joints().filter((joint) => joint.support !== undefined).length, 3)
+  // 支座锚 joint：原支座在构件 2 的 j 端，两份副本各在 12 / 13 的 j 端。
   const expectedSupportJoints = [2, 12, 13]
     .map((id) => jointIdAtMemberEnd(store, id, 'j'))
     .sort((left, right) => left - right)
   const supportJoints = store
-    .documentV7()
-    .supports.map((support) => support.joint)
+    .joints()
+    .filter((joint) => joint.support !== undefined)
+    .map((joint) => joint.id)
     .sort((left, right) => left - right)
   assert.deepEqual(supportJoints, expectedSupportJoints)
+})
+
+test('array：每份副本结点都带走 csys 与支座（属性随结点走，逐份独立）', () => {
+  const store = StructModelStore.from(withCsys(portalDocument(), CSYS_90))
+  const pivot = store.jointAt([0, 0, 4])
+  assert.ok(pivot !== undefined)
+  store.setJointSupport(pivot.id, { preset: 'pinned' })
+  const result = store.arraySelection({
+    memberIds: [2],
+    kind: 'linear',
+    direction: [1, 0, 0],
+    spacing: 2,
+    count: 3,
+    options: { copyLoads: false },
+  })
+  assert.equal(result.counts.supports, 3, '三份副本各有一个带支座的结点')
+  for (const memberId of [10, 11, 12]) {
+    const joints = (store.memberV7(memberId)?.joints ?? []).map((id) => store.getJoint(id)!)
+    assert.equal(joints.length, 2)
+    for (const joint of joints) assert.deepEqual(joint.csys, CSYS_90, '平移阵列不改轴基')
+    assert.equal(
+      joints.filter((joint) => joint.support !== undefined).length,
+      1,
+      '每份副本各带一份支座（原件那份留在原点）',
+    )
+  }
 })
 
 test('array：count 上限 200，超限显式拒绝；界内 200 可执行且整批一步', () => {
@@ -838,28 +889,122 @@ test('array：标签与计数辅助函数口径', () => {
   )
 })
 
-/* ─────────────────────── 附属对象：畸形端点的跳过计数 ─────────────────────── */
+/* ─────────────────────── 附属对象：支座 / csys 随结点复制 ─────────────────────── */
 
-test('clone：锚点悬空的支座被跳过并计数（不静默丢弃）', () => {
-  // v7：支座锚的是 joint id。畸形文档里可能写成不存在的 joint——v7 校验器
-  // 会报 load/support 悬空，但 editable 打开后仍要能编辑。复制时不能把它
-  // 静默丢掉，也不能猜一个 joint 顶上：跳过并计数、warning 说明。
-  const openedV7 = StructModelStore.from(furnishedDocument()).documentV7()
-  const brokenSupport = {
-    id: 6,
-    // 断言安全：这里刻意构造类型系统不允许、但磁盘上的旧文档可能出现的悬空锚点。
-    joint: 999,
-    preset: 'pinned' as const,
-  }
-  const opened = StructModelStore.open(
-    { ...openedV7, supports: [brokenSupport] },
-    { mode: 'editable' },
+test('clone：副本结点连同 csys + support 复制；平移不改轴基、旋转把三行一起转', () => {
+  const document = withCsys(portalDocument(), CSYS_90)
+  const store = StructModelStore.from(document)
+  const pivotJoint = store.jointAt([0, 0, 4])
+  assert.ok(pivotJoint !== undefined)
+  store.setJointSupport(pivotJoint.id, { preset: 'pinned' })
+
+  // 平移复制：副本两个结点都带 csys（属性随结点走），只有原件带支座的那个带 support。
+  const translated = store.cloneSelection(
+    clone({
+      targets: { memberIds: [2] },
+      transform: { kind: 'translate', delta: [0, 1, 0] },
+      options: { copyLoads: false },
+    }),
   )
-  const store = opened.store
+  assert.equal(translated.counts.supports, 1, 'counts.supports = 复制的带支座结点数')
+  const copyJoints = (store.memberV7(10)?.joints ?? []).map((id) => store.getJoint(id)!)
+  assert.deepEqual(
+    copyJoints.map((joint) => joint.coords),
+    [
+      [0, 1, 4],
+      [6, 1, 4],
+    ],
+  )
+  // 平移没有线性部分：轴基逐位不变。
+  assert.deepEqual(copyJoints[0]?.csys, CSYS_90)
+  assert.deepEqual(copyJoints[1]?.csys, CSYS_90)
+  assert.deepEqual(copyJoints[0]?.support, { preset: 'pinned' }, '支座随结点复制')
+  assert.equal(copyJoints[1]?.support, undefined, '原件没有支座的结点，副本也没有')
+
+  // 旋转复制：轴基三行跟着转 90°。
+  const rotated = StructModelStore.from(document)
+  const rotatedPivot = rotated.jointAt([0, 0, 4])
+  assert.ok(rotatedPivot !== undefined)
+  rotated.setJointSupport(rotatedPivot.id, { preset: 'pinned' })
+  rotated.cloneSelection(
+    clone({
+      targets: { memberIds: [2] },
+      transform: { kind: 'rotate', pivot: [0, 0, 4], axis: [0, 0, 1], angle: 90 },
+      options: { copyLoads: false },
+    }),
+  )
+  const rotatedJoints = (rotated.memberV7(10)?.joints ?? []).map((id) => rotated.getJoint(id)!)
+  // 副本几何：(0,0,4) 在轴上不动，(6,0,4) → (0,6,4)。
+  assert.deepEqual(
+    rotatedJoints.map((joint) => joint.coords),
+    [
+      [0, 0, 4],
+      [0, 6, 4],
+    ],
+  )
+  // x=(0,1,0) → (−1,0,0)；y=(−1,0,0) → (0,−1,0)；z 在转轴上不变。
+  for (const joint of rotatedJoints) {
+    assert.deepEqual(joint.csys, { x: [-1, 0, 0], y: [0, -1, 0], z: [0, 0, 1] })
+  }
+  assert.deepEqual(rotatedJoints[0]?.support, { preset: 'pinned' }, '旋转不改力学分量')
+})
+
+test('clone：副本与已有结点同坐标时**不覆盖**已有结点的属性（零偏移复制）', () => {
+  const store = StructModelStore.from(withCsys(portalDocument(), CSYS_90))
+  const source = store.jointAt([0, 0, 4])
+  assert.ok(source !== undefined)
+  store.setJointSupport(source.id, { preset: 'pinned' })
+  store.cloneSelection(clone({ targets: { memberIds: [2] }, options: { copyLoads: false } }))
+  // 原件结点逐位不变（id、坐标、属性都不动）。
+  assert.deepEqual(store.getJoint(source.id)?.coords, [0, 0, 4])
+  assert.deepEqual(store.getJoint(source.id)?.csys, CSYS_90)
+  assert.deepEqual(store.getJoint(source.id)?.support, { preset: 'pinned' })
+  // 副本是两个**新身份**（同坐标），各自带一份 csys / support。
+  const copyJoints = (store.memberV7(10)?.joints ?? []).map((id) => store.getJoint(id)!)
+  assert.equal(copyJoints.length, 2)
+  for (const joint of copyJoints) {
+    assert.notEqual(joint.id, source.id)
+    assert.deepEqual(joint.csys, CSYS_90)
+  }
+  assert.equal(copyJoints.filter((joint) => joint.support !== undefined).length, 1)
+})
+
+test('clone：批内同坐标合并到已发出的副本结点时，先到的属性不被后到的覆盖', () => {
+  const store = StructModelStore.from(portalDocument())
+  // 拆开共享结点 (0,0,4)：构件 1 的 j 端与构件 2 的 i 端各拿一个身份（同坐标）。
+  const original = jointIdAtMemberEnd(store, 1, 'j')
+  const { created } = store.splitJoint(original)
+  const second = created[0]
+  assert.ok(second !== undefined)
+  store.setJointSupport(original, { preset: 'fixed' })
+  store.setJointCsys(original, CSYS_90)
+  store.setJointSupport(second, { preset: 'pinned' })
+  store.setJointCsys(second, CSYS_180)
+  // 两根构件一起复制：两个源结点映射到同一坐标，副本只发一个结点。
+  const result = store.cloneSelection(
+    clone({
+      targets: { memberIds: [1, 2] },
+      transform: { kind: 'translate', delta: [0, 1, 0] },
+      options: { copyLoads: false },
+    }),
+  )
+  const copied = store.joints().filter((joint) => joint.coords[0] === 0 && joint.coords[1] === 1 && joint.coords[2] === 4)
+  assert.equal(copied.length, 1, '同一坐标只发一个副本结点')
+  assert.deepEqual(copied[0]?.support, { preset: 'fixed' }, '先到的支座不被覆盖')
+  assert.deepEqual(copied[0]?.csys, CSYS_90, '先到的 csys 不被覆盖')
+  assert.equal(result.counts.supports, 1, '只数真正带支座的副本结点')
+  // 原文档两个结点各自的属性也没有被覆盖。
+  assert.deepEqual(store.getJoint(original)?.support, { preset: 'fixed' })
+  assert.deepEqual(store.getJoint(second)?.support, { preset: 'pinned' })
+})
+
+test('clone：支座是结点属性——副本结点各拿一份，skip 计数恒 0（悬空锚点不可能）', () => {
+  const store = StructModelStore.from(furnishedDocument())
   const result = store.cloneSelection(
     clone({ targets: { memberIds: [2] }, options: { copyLoads: false } }),
   )
-  assert.equal(result.counts.supports, 0)
-  assert.equal(result.counts.skippedSupports, 1)
-  assert.match(result.warnings.join('\n'), /1 个支座（锚点无法解析）/)
+  assert.equal(result.counts.supports, 1)
+  // 支座挂在 joint 对象上：不存在"锚点无法解析"的支座可跳过，这个计数恒 0。
+  assert.equal(result.counts.skippedSupports, 0)
+  assert.equal(result.counts.skipped, 0)
 })

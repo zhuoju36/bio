@@ -250,22 +250,20 @@ test('指定页：选中框架只启用框架组，其它组仍禁用', () => {
   assert.equal(byId.get('struct.assign.node-axes').enabled(), false)
 })
 
-test('指定页：选中节点必须能解析到支座才启用节点组', () => {
+test('指定页：选中节点即可启用节点组（支座 / 局部系都是结点属性）', () => {
   const store = createStore({
     selection: { kind: 'node', id: 1 },
     selectionSet: { members: [], nodes: [1] },
   })
   const { byId } = commandsOf(store)
+  // 自由结点也能指定局部坐标系 / 加支座：不再要求"结点已有支座"。
   assert.equal(byId.get('struct.assign.node-axes').enabled(), true)
   assert.equal(byId.get('struct.assign.node-constraints').enabled(), true)
 
-  const document = commandDocument()
-  document.supports = []
-  const noSupport = commandsOf(
-    createStore({ document, selection: { kind: 'node', id: 1 }, selectionSet: { members: [], nodes: [1] } }),
-  )
-  assert.equal(noSupport.byId.get('struct.assign.node-axes').enabled(), false)
-  assert.match(noSupport.byId.get('struct.assign.node-axes').disabledReason(), /没有支座/)
+  // 没有选中节点 → 两条命令都禁用，并给出可操作原因。
+  const noNode = commandsOf(createStore({ selection: null, selectionSet: { members: [], nodes: [] } }))
+  assert.equal(noNode.byId.get('struct.assign.node-axes').enabled(), false)
+  assert.match(noNode.byId.get('struct.assign.node-axes').disabledReason(), /先选择节点/)
 })
 
 test('指定页：锁定 / 求解中禁用所有写命令，并给出解锁 / 等待原因', () => {

@@ -34,11 +34,13 @@ import {
   membersBatchRemoveRequest,
   membersBatchUpdateRequest,
   membersRequest,
+  jointPatchRequest,
+  jointsCreateRequest,
   nodesRequest,
-  restraintsRequest,
 } from './struct-edit.ts'
-import { addJointsFromCoords, isolatedJointCoords, loadsOfPattern, memberBodyWithJoints, pointsOf, projectV6, supportV7Of, jointIdAtMemberEnd } from './test-support.ts'
+import { addJointsFromCoords, isolatedJointCoords, loadsOfPattern, memberBodyWithJoints, pointsOf, projectV6, supportOfJoint, jointIdAtMemberEnd } from './test-support.ts'
 import type {
+  JointsEditResult,
   MemberReferencesBatchResult,
   MemberReferencesResult,
   StructEditIssue,
@@ -119,7 +121,7 @@ function issueCodes(result: StructEditResult): string[] {
   return result.ok ? result.issues.map((candidate: StructEditIssue) => candidate.code) : result.issues.map((candidate) => candidate.code)
 }
 
-function expectFailure(result: StructEditResult, code: string): void {
+function expectFailure(result: StructEditResult | JointsEditResult, code: string): void {
   assert.equal(result.ok, false, `应当被拒绝（${code}），实际成功`)
   if (result.ok) return
   assert.ok(
@@ -300,9 +302,8 @@ test('构件 update / remove：走 store、可撤销；删除被引用时给可�
   )
 
   // v7：支座锚在 joint 上，**不算构件引用**——删梁不会让支座悬空，所以不阻塞删除。
-  const support = restraintsRequest(service, {
-    action: 'create',
-    support: { joint: jointIdAtMemberEnd(store, 1, 'i'), preset: 'fixed' },
+  const support = jointPatchRequest(service, jointIdAtMemberEnd(store, 1, 'i'), {
+    support: { preset: 'fixed' },
   })
   assert.equal(support.ok, true, support.ok ? '' : JSON.stringify(support.issues))
   // 真正的构件引用是荷载行：给梁加一条线荷载后再删 → 拒绝并点名荷载。
@@ -853,104 +854,7 @@ test('节点：坏坐标 / 旧下标入口 / 未知 action 都报明确问题', 
   expectFailure(nodesRequest(service, { action: 'update', point: [0, 3, 0] }), 'action-invalid')
 })
 
-/* ─────────────────────────── 支座 ─────────────────────────── */
-
-/** 按构件端点的 joint id 发 v7 支座请求（v6 的 `{member,end}` 已被删除）。 */
-function createSupport(
-  service: StructEditService,
-  store: StructModelStore,
-  memberId: number,
-  end: 'i' | 'j',
-  extra: Record<string, unknown> = {},
-): StructEditResult {
-  return restraintsRequest(service, {
-    action: 'create',
-    support: { joint: jointIdAtMemberEnd(store, memberId, end), ...extra },
-  })
-}
-
-test('支座 create：固定 / 铰接 / 滚动三种预设掩码正确，可撤销', () => {
-  const expected = { fixed: 0b111111, pinned: 0b111, roller: 0b100 }
-  for (const [preset, mask] of Object.entries(expected)) {
-    const { service, store } = createHarness()
-    const result = createSupport(service, store, 1, 'j', { preset })
-    assert.equal(result.ok, true, `${preset}: ${result.ok ? '' : JSON.stringify(result.issues)}`)
-    if (!result.ok) continue
-    const support = supportV7Of(store, result.id ?? 0)
-    assert.ok(support, `${preset}: 支座应写入`)
-    assert.equal(support?.preset, preset)
-    // 掩码缺省 = 由预设解析；文档里若显式给就必须与表一致。
-    assert.equal(
-      support?.fixed ?? SUPPORT_PRESET_FIXED[preset as 'fixed' | 'pinned' | 'roller'],
-      mask,
-    )
-    assert.equal(store.undo(), true)
-    assert.equal(store.supportsV7().length, 0)
-  }
-})
-
-test('支座 create：掩码与预设不一致时拒绝并给出两个掩码', () => {
-  const { service, store } = createHarness()
-  const result = createSupport(service, store, 1, 'i', { preset: 'pinned', fixed: 0b111111 })
-  expectFailure(result, 'support-mask-preset-mismatch')
-  if (!result.ok) {
-    assert.match(result.issues[0]?.message ?? '', /0b000111/)
-    assert.match(result.issues[0]?.message ?? '', /0b111111/)
-  }
-})
-
-test('支座 create：同一 joint 第二个支座拒绝；joint 不存在给出可操作提示', () => {
-  const { service, store } = createHarness()
-  const first = createSupport(service, store, 1, 'i', { preset: 'fixed' })
-  assert.equal(first.ok, true, first.ok ? '' : JSON.stringify(first.issues))
-  const second = createSupport(service, store, 1, 'i', { preset: 'pinned' })
-  expectFailure(second, 'support-joint-conflict')
-
-  const missing = restraintsRequest(service, {
-    action: 'create',
-    support: { joint: 99, preset: 'fixed' },
-  })
-  expectFailure(missing, 'joint-not-found')
-  if (!missing.ok) {
-    assert.match(missing.issues[0]?.message ?? '', /节点 99/)
-  }
-
-  // 弹性预设缺弹簧：物理上什么都没约束，必须拒绝。
-  expectFailure(createSupport(service, store, 1, 'j', { preset: 'spring' }), 'support-rejected')
-})
-
-test('支座 remove：按 id 删除、可撤销；不存在时明确拒绝', () => {
-  const { service, store } = createHarness()
-  const created = createSupport(service, store, 1, 'j', { preset: 'pinned' })
-  assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
-  if (!created.ok || created.id === undefined) return
-
-  const removed = restraintsRequest(service, { action: 'remove', id: created.id })
-  assert.equal(removed.ok, true)
-  assert.equal(store.supportsV7().length, 0)
-  store.undo()
-  assert.equal(store.supportsV7().length, 1)
-
-  expectFailure(restraintsRequest(service, { action: 'remove', id: 99 }), 'support-not-found')
-})
-
-test('支座 create：弹性预设带 6 个非负刚度才是合法；负刚度拒绝', () => {
-  const { service, store } = createHarness()
-  const negative = createSupport(service, store, 1, 'j', {
-    preset: 'spring',
-    springs: [1, 1, 1, 1, 1, -1],
-  })
-  expectFailure(negative, 'support-rejected')
-  if (!negative.ok) assert.match(negative.issues[0]?.message ?? '', /负值/)
-  const ok = createSupport(service, store, 1, 'j', {
-    preset: 'spring',
-    springs: [1e7, 1e7, 1e7, 0, 0, 0],
-  })
-  assert.equal(ok.ok, true, ok.ok ? '' : JSON.stringify(ok.issues))
-})
-
-
-/* ───────── 支座局部坐标轴（ADR-0027）：端点解析 / 回显 / patch ───────── */
+/* ─────────────────────── 结点属性：支座 / 局部坐标系 ─────────────────────── */
 
 /** 绕全局 Z 转 45° 的右手单位正交基（三行 = 局部 x/y/z 在全局中的方向余弦）。 */
 const AXES_45 = {
@@ -959,194 +863,207 @@ const AXES_45 = {
   z: [0, 0, 1],
 }
 
-test('支座 create：带 axes 写入文档并在快照里回显（不缺斤少两）', () => {
-  const { service, store } = createHarness()
-  const result = createSupport(service, store, 1, 'j', { preset: 'pinned', axes: AXES_45 })
-  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  if (!result.ok || result.id === undefined) return
-  const support = supportV7Of(store, result.id)
-  assert.ok(support, '带轴支座应写入')
-  assert.deepEqual(support?.axes, AXES_45)
-  // 快照（同一份 `document()` 给 /api/struct/state 与界面）必须原样带出三行：
-  // 只回显 state 的 preset 而把 axes 挑掉，界面会显示"跟随全局"，与求解不一致。
-  const snapshot = service.document()
-  assert.deepEqual(snapshot.supports[0]?.axes, AXES_45)
+/** 带支座的结点数（ADR-0057：支座是结点属性，没有独立数组）。 */
+function supportedJointCount(store: StructModelStore): number {
+  return store.documentV7().joints.filter((joint) => joint.support !== undefined).length
+}
+
+test('结点支座：固定 / 铰接 / 滚动三种预设掩码正确，可撤销', () => {
+  const expected = { fixed: 0b111111, pinned: 0b111, roller: 0b100 }
+  for (const [preset, mask] of Object.entries(expected)) {
+    const { service, store } = createHarness()
+    const jointId = jointIdAtMemberEnd(store, 1, 'j')
+    const result = jointPatchRequest(service, jointId, { support: { preset } })
+    assert.equal(result.ok, true, `${preset}: ${result.ok ? '' : JSON.stringify(result.issues)}`)
+    if (!result.ok) continue
+    // 响应必须回带该 joint 的最新属性（客户端属性面板据此直接刷新）。
+    assert.equal(result.joints[0]?.id, jointId)
+    assert.equal(result.joints[0]?.support?.preset, preset)
+    const support = supportOfJoint(store, jointId)
+    assert.equal(support?.preset, preset)
+    assert.equal(
+      support?.fixed ?? SUPPORT_PRESET_FIXED[preset as 'fixed' | 'pinned' | 'roller'],
+      mask,
+    )
+    assert.equal(store.undo(), true)
+    assert.equal(supportedJointCount(store), 0)
+  }
 })
 
-test('支座 create：axes 缺省时文档里不出现该键（缺省 = 全局轴）', () => {
+test('结点支座：掩码与预设不一致时拒绝并给出两个掩码', () => {
   const { service, store } = createHarness()
-  const result = createSupport(service, store, 1, 'i', { preset: 'fixed' })
-  assert.equal(result.ok, true)
-  if (!result.ok) return
-  const snapshot = service.document()
-  assert.equal(Object.hasOwn(snapshot.supports[0] ?? {}, 'axes'), false)
+  const jointId = jointIdAtMemberEnd(store, 1, 'i')
+  const result = jointPatchRequest(service, jointId, {
+    support: { preset: 'pinned', fixed: 0b111111 },
+  })
+  expectFailure(result, 'support-mask-preset-mismatch')
+  if (!result.ok) {
+    assert.match(result.issues[0]?.message ?? '', /0b000111/)
+    assert.match(result.issues[0]?.message ?? '', /0b111111/)
+  }
 })
 
-test('支座 update：只改 axes 不丢 preset / springs / settlement', () => {
+test('结点支座：未知结点 404；预设非法 / spring 缺刚度 / 负刚度都拒绝', () => {
   const { service, store } = createHarness()
-  const created = createSupport(service, store, 1, 'j', {
-    preset: 'spring',
-    springs: [1e7, 2e7, 3e7, 0, 0, 0],
-    settlement: [0, 0, 0, 0.001, 0, 0],
+  const missing = jointPatchRequest(service, 99, { support: { preset: 'fixed' } })
+  expectFailure(missing, 'joint-not-found')
+  if (!missing.ok) assert.equal(missing.status, 404)
+
+  const jointId = jointIdAtMemberEnd(store, 1, 'i')
+  expectFailure(
+    jointPatchRequest(service, jointId, { support: { preset: 'not-a-preset' } }),
+    'support-preset-invalid',
+  )
+  expectFailure(
+    jointPatchRequest(service, jointId, { support: { preset: 'spring' } }),
+    'support-springs-missing',
+  )
+  const negative = jointPatchRequest(service, jointId, {
+    support: { preset: 'spring', springs: [1, 1, 1, 1, 1, -1] },
+  })
+  expectFailure(negative, 'support-springs-invalid')
+  if (!negative.ok) assert.match(negative.issues[0]?.message ?? '', /非负/)
+  assert.equal(supportedJointCount(store), 0, '校验失败不得写入文档')
+
+  const ok = jointPatchRequest(service, jointId, {
+    support: { preset: 'spring', springs: [1e7, 1e7, 1e7, 0, 0, 0] },
+  })
+  assert.equal(ok.ok, true, ok.ok ? '' : JSON.stringify(ok.issues))
+})
+
+test('结点支座：support=null 清除；字段省略不动其它属性', () => {
+  const { service, store } = createHarness()
+  const jointId = jointIdAtMemberEnd(store, 1, 'j')
+  const created = jointPatchRequest(service, jointId, {
+    support: { preset: 'fixed' },
+    csys: AXES_45,
   })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
-  if (!created.ok || created.id === undefined) return
+  assert.equal(supportOfJoint(store, jointId)?.preset, 'fixed')
+  assert.deepEqual(store.getJoint(jointId)?.csys, AXES_45)
 
-  const updated = restraintsRequest(service, {
-    action: 'update',
-    id: created.id,
-    patch: { axes: AXES_45 },
+  // 只改支座：csys 必须原样保留（"省略 = 不改"）。
+  const switched = jointPatchRequest(service, jointId, {
+    support: { preset: 'pinned' },
   })
-  assert.equal(updated.ok, true, updated.ok ? '' : JSON.stringify(updated.issues))
-  const support = supportV7Of(store, created.id)
-  assert.deepEqual(support?.axes, AXES_45)
-  assert.equal(support?.preset, 'spring', 'patch 不得把预设改掉')
-  assert.deepEqual(support?.springs, [1e7, 2e7, 3e7, 0, 0, 0], 'patch 不得丢弹簧刚度')
-  assert.deepEqual(support?.settlement, [0, 0, 0, 0.001, 0, 0], 'patch 不得丢沉降')
+  assert.equal(switched.ok, true)
+  assert.equal(supportOfJoint(store, jointId)?.preset, 'pinned')
+  assert.deepEqual(store.getJoint(jointId)?.csys, AXES_45)
 
-  // 一次 update = 一个撤销步：撤销回到"无轴"，再撤销回到"没有支座"。
-  assert.equal(store.undo(), true)
-  assert.equal(supportV7Of(store, created.id)?.axes, undefined)
-  assert.equal(store.undo(), true)
-  assert.equal(supportV7Of(store, created.id), undefined)
-})
-
-test('支座 update：axes=null 清除轴，其余字段原样保留', () => {
-  const { service, store } = createHarness()
-  const created = createSupport(service, store, 1, 'i', { preset: 'fixed', axes: AXES_45 })
-  assert.equal(created.ok, true)
-  if (!created.ok || created.id === undefined) return
-
-  const cleared = restraintsRequest(service, {
-    action: 'update',
-    id: created.id,
-    patch: { axes: null },
-  })
+  // null = 明确清除；csys 仍然保留。
+  const cleared = jointPatchRequest(service, jointId, { support: null })
   assert.equal(cleared.ok, true, cleared.ok ? '' : JSON.stringify(cleared.issues))
-  const support = supportV7Of(store, created.id)
-  assert.equal(support?.axes, undefined, 'null 应清除 axes（不是写一个空对象）')
-  assert.equal(support?.preset, 'fixed')
-  assert.equal(support?.fixed ?? SUPPORT_PRESET_FIXED.fixed, SUPPORT_PRESET_FIXED.fixed)
+  assert.equal(supportOfJoint(store, jointId), undefined)
+  assert.deepEqual(store.getJoint(jointId)?.csys, AXES_45)
 })
 
-test('支座 update：preset / springs 也可 patch（E2E 造斜向弹簧支座的入口）', () => {
+test('结点局部系：写入回显三行；null 清除；缺省不出现该键', () => {
   const { service, store } = createHarness()
-  const created = createSupport(service, store, 1, 'i', { preset: 'fixed' })
-  assert.equal(created.ok, true)
-  if (!created.ok || created.id === undefined) return
+  const jointId = jointIdAtMemberEnd(store, 1, 'j')
+  const set = jointPatchRequest(service, jointId, { csys: AXES_45 })
+  assert.equal(set.ok, true, set.ok ? '' : JSON.stringify(set.issues))
+  // 快照（同一份 `document()` 给 /api/struct/state 与界面）必须原样带出三行。
+  assert.deepEqual(service.document().joints.find((joint) => joint.id === jointId)?.csys, AXES_45)
 
-  const switched = restraintsRequest(service, {
-    action: 'update',
-    id: created.id,
-    patch: { preset: 'spring', springs: [1e9, 0, 0, 0, 0, 0], axes: AXES_45 },
-  })
-  assert.equal(switched.ok, true, switched.ok ? '' : JSON.stringify(switched.issues))
-  const support = supportV7Of(store, created.id)
-  assert.equal(support?.preset, 'spring')
-  assert.deepEqual(support?.springs, [1e9, 0, 0, 0, 0, 0])
-  assert.deepEqual(support?.axes, AXES_45)
+  const cleared = jointPatchRequest(service, jointId, { csys: null })
+  assert.equal(cleared.ok, true)
+  assert.equal(
+    Object.hasOwn(service.document().joints.find((joint) => joint.id === jointId) ?? {}, 'csys'),
+    false,
+  )
 })
 
-test('支座 axes：坏形状拒绝并点名坏分量（端点 422 的内容级原因）', () => {
+test('结点局部系：非单位 / 不正交 / 左手分别用 joint-csys-* 拒绝并定位字段', () => {
   const { service, store } = createHarness()
-  const bad = createSupport(service, store, 1, 'j', {
-    preset: 'pinned',
-    // y 只有两个分量：必须指出坏在 y 这一行，而不是笼统"axes 非法"。
-    axes: { x: [1, 0, 0], y: [-1, 0], z: [0, 0, 1] },
+  const jointId = jointIdAtMemberEnd(store, 1, 'j')
+  const cases: readonly [Record<string, unknown>, string, string][] = [
+    [{ x: [2, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, 'joint-csys-not-unit', 'csys.x'],
+    [
+      { x: [Math.SQRT1_2, Math.SQRT1_2, 0], y: [Math.SQRT1_2, Math.SQRT1_2, 0], z: [0, 0, 1] },
+      'joint-csys-not-orthogonal',
+      'csys.y',
+    ],
+    [
+      { x: [1, 0, 0], y: [0, 0, 1], z: [0, 1, 0] },
+      'joint-csys-left-handed',
+      'csys',
+    ],
+  ]
+  for (const [csys, code, field] of cases) {
+    const result = jointPatchRequest(service, jointId, { csys })
+    expectFailure(result, code)
+    if (!result.ok) assert.equal(result.issues[0]?.field, field)
+  }
+  // 坏形状：点名坏分量，而不是笼统"csys 非法"。
+  const bad = jointPatchRequest(service, jointId, {
+    csys: { x: [1, 0, 0], y: [-1, 0], z: [0, 0, 1] },
   })
-  expectFailure(bad, 'support-axes-invalid')
+  expectFailure(bad, 'joint-csys-invalid')
   if (!bad.ok) {
-    const axesIssue = bad.issues.find((candidate) => candidate.code === 'support-axes-invalid')
-    assert.equal(axesIssue?.field, 'support.axes.y')
-    assert.match(axesIssue?.message ?? '', /axes\.y/)
-    assert.match(axesIssue?.message ?? '', /长度 3/)
+    const csysIssue = bad.issues.find((candidate) => candidate.code === 'joint-csys-invalid')
+    assert.equal(csysIssue?.field, 'csys.y')
+    assert.match(csysIssue?.message ?? '', /长度 3/)
   }
-  assert.equal(store.supportsV7().length, 0, '校验失败不得写入文档')
+  assert.equal(store.getJoint(jointId)?.csys, undefined, '校验失败不得写入文档')
+})
 
-  // 非有限分量同样点名到具体下标。
-  const nan = createSupport(service, store, 1, 'j', {
-    preset: 'pinned',
-    axes: { x: [1, 0, 0], y: [0, Number.NaN, 0], z: [0, 0, 1] },
+test('结点补丁：未知字段 / 空 patch / 非正整数 id 都明确拒绝', () => {
+  const { service, store } = createHarness()
+  const jointId = jointIdAtMemberEnd(store, 1, 'i')
+  expectFailure(jointPatchRequest(service, jointId, { axis: AXES_45 }), 'joint-patch-unknown-field')
+  expectFailure(jointPatchRequest(service, jointId, {}), 'joint-patch-empty')
+  expectFailure(jointPatchRequest(service, 999, { support: null }), 'joint-not-found')
+  expectFailure(jointPatchRequest(service, 'x', { support: null }), 'joint-id-invalid')
+})
+
+test('结点补丁：一次请求多字段 = 一步撤销', () => {
+  const { service, store } = createHarness()
+  const jointId = jointIdAtMemberEnd(store, 1, 'j')
+  const stepsBefore = store.commands.size
+  const result = jointPatchRequest(service, jointId, {
+    coords: [6, 0.5, 3],
+    support: { preset: 'pinned' },
+    csys: AXES_45,
+    name: '柱顶节点',
   })
-  expectFailure(nan, 'support-axes-invalid')
-  if (!nan.ok) {
-    const axesIssue = nan.issues.find((candidate) => candidate.code === 'support-axes-invalid')
-    assert.equal(axesIssue?.field, 'support.axes.y[1]')
-    assert.match(axesIssue?.message ?? '', /不是有限数值/)
-  }
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  assert.equal(store.commands.size, stepsBefore + 1, '多字段同一次请求只占一步撤销')
+  assert.deepEqual(store.getJoint(jointId)?.coords, [6, 0.5, 3])
+  assert.equal(store.getJoint(jointId)?.support?.preset, 'pinned')
+  assert.deepEqual(store.getJoint(jointId)?.csys, AXES_45)
+  assert.equal(store.getJoint(jointId)?.name, '柱顶节点')
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getJoint(jointId)?.coords, [6, 0, 0])
+  assert.equal(store.getJoint(jointId)?.support, undefined)
+  assert.equal(store.getJoint(jointId)?.name, undefined)
 })
 
-test('支座 axes：非单位 / 不交 / 左手分别用稳定错误码拒绝', () => {
+test('结点补丁：name 可设置 / null 清除；非法名称拒绝', () => {
   const { service, store } = createHarness()
-  expectFailure(
-    createSupport(service, store, 1, 'j', {
-      preset: 'pinned',
-      axes: { x: [2, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
-    }),
-    'support-axes-not-unit',
-  )
-  expectFailure(
-    createSupport(service, store, 1, 'j', {
-      preset: 'pinned',
-      axes: {
-        x: [Math.SQRT1_2, Math.SQRT1_2, 0],
-        y: [Math.SQRT1_2, Math.SQRT1_2, 0],
-        z: [0, 0, 1],
-      },
-    }),
-    'support-axes-not-orthogonal',
-  )
-  expectFailure(
-    createSupport(service, store, 1, 'j', {
-      preset: 'pinned',
-      // 交换 y / z：右手变左手（det = −1）。
-      axes: { x: [1, 0, 0], y: [0, 0, 1], z: [0, 1, 0] },
-    }),
-    'support-axes-left-handed',
-  )
+  const jointId = jointIdAtMemberEnd(store, 1, 'i')
+  const set = jointPatchRequest(service, jointId, { name: '柱脚' })
+  assert.equal(set.ok, true, set.ok ? '' : JSON.stringify(set.issues))
+  assert.equal(store.getJoint(jointId)?.name, '柱脚')
+  const cleared = jointPatchRequest(service, jointId, { name: null })
+  assert.equal(cleared.ok, true)
+  assert.equal(store.getJoint(jointId)?.name, undefined)
+  expectFailure(jointPatchRequest(service, jointId, { name: '' }), 'joint-name-invalid')
 })
 
-test('支座 update：未知字段 / 空 patch / 不存在的 id 都明确拒绝', () => {
+test('结点创建：可带 name / csys / support，同批写入一步撤销', () => {
   const { service, store } = createHarness()
-  const created = createSupport(service, store, 1, 'i', { preset: 'fixed' })
-  assert.equal(created.ok, true)
-  if (!created.ok || created.id === undefined) return
-
-  expectFailure(
-    restraintsRequest(service, {
-      action: 'update',
-      id: created.id,
-      patch: { axis: AXES_45 },
-    }),
-    'support-patch-unknown-field',
-  )
-  expectFailure(
-    restraintsRequest(service, { action: 'update', id: created.id, patch: {} }),
-    'support-patch-empty',
-  )
-  expectFailure(
-    restraintsRequest(service, { action: 'update', id: 999, patch: { axes: null } }),
-    'support-not-found',
-  )
-  expectFailure(
-    restraintsRequest(service, { action: 'update', patch: { axes: null } }),
-    'support-id-invalid',
-  )
-  // 失败不得留下半截写入。
-  assert.deepEqual(supportV7Of(store, created.id)?.axes, undefined)
-})
-
-test('支座 axes：store 入口守卫与端点同一判据（端点先给出逐分量原因）', () => {
-  const { service, store } = createHarness()
-  // 端点拒绝后 store 里没有写入；这条断言防"端点放过、store 抛原生错误"的回归。
-  const leftHanded = {
-    x: [1, 0, 0],
-    y: [0, 0, 1],
-    z: [0, 1, 0],
-  }
-  const result = createSupport(service, store, 1, 'j', { preset: 'pinned', axes: leftHanded })
-  expectFailure(result, 'support-axes-left-handed')
-  assert.equal(store.supportsV7().length, 0)
+  const result = jointsCreateRequest(service, {
+    coords: [[20, 0, 0]],
+    name: '新节点',
+    csys: AXES_45,
+    support: { preset: 'pinned' },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  const id = result.joints[0]?.id ?? 0
+  assert.equal(store.getJoint(id)?.name, '新节点')
+  assert.deepEqual(store.getJoint(id)?.csys, AXES_45)
+  assert.equal(store.getJoint(id)?.support?.preset, 'pinned')
 })
 
 /* ───────── 删除构件的引用清单与级联（P52） ───────── */
@@ -1309,6 +1226,7 @@ test('members batch-remove：N 根一批 = 一步 undo；级联汇总含荷载�
   assert.deepEqual(result.ids, [2, 1])
   // 汇总按**请求 id 顺序**拼接，每根内部按文档顺序（与逐根 removeMember 一致）。
   assert.deepEqual(result.cascaded, {
+    // 支座是结点属性，永远不在构件级联里（字段保留但恒为空）。
     supports: [],
     patternLoads: [
       { patternId: 2, loadIndex: 0 },
@@ -1322,7 +1240,7 @@ test('members batch-remove：N 根一批 = 一步 undo；级联汇总含荷载�
   assert.equal(store.commands.size, sizeBefore + 1, 'N 根删除只压一步历史')
   assert.deepEqual(projectV6(store).members, [])
   // 支座锚在 joint 上：删构件不删支座（joint 身份保留；v6 投影装不下，读 v7）。
-  assert.equal(store.supportsV7().length, 1)
+  assert.equal(supportedJointCount(store), 1)
   // 一次 undo 全部回来（含级联删掉的荷载行）。
   store.undo()
   assert.deepEqual(projectV6(store).members.map((member) => member.id), [1, 2])
@@ -1404,6 +1322,8 @@ test('members remove：cascade:true 返回 cascaded 明细，删构件 + 荷载�
   const { service, store } = createHarness(documentWithReferences())
   const snapshotBefore = projectV6(store)
   const sizeBefore = store.commands.size
+  // 支座是结点属性：锚点就是这个 joint 身份，删构件不会动它。
+  const supportJoint = jointIdAtMemberEnd(store, 2, 'j')
 
   const result = membersRequest(service, { action: 'remove', id: 2, cascade: true })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
@@ -1418,7 +1338,7 @@ test('members remove：cascade:true 返回 cascaded 明细，删构件 + 荷载�
   })
   assert.equal(store.memberV7(2), undefined)
   // 支座锚在 joint 上：删构件后它仍然有效（不是悬空引用）。
-  assert.ok(supportV7Of(store, 3), '支座不随构件删除：joint 身份保留')
+  assert.ok(supportOfJoint(store, supportJoint), '支座不随构件删除：joint 身份保留')
   assert.deepEqual(loadsOfPattern(store, 2), [])
   const loadCase = store.getCase('地震时程')
   assert.ok(loadCase && loadCase.type === 'time-history')
@@ -1434,7 +1354,7 @@ test('members remove：cascade:true 返回 cascaded 明细，删构件 + 荷载�
   assert.equal(store.undo(), true)
   assert.deepEqual(projectV6(store), snapshotBefore)
   assert.ok(store.memberV7(2))
-  assert.ok(supportV7Of(store, 3))
+  assert.ok(supportOfJoint(store, supportJoint))
   assert.equal(loadsOfPattern(store, 2).length, 2)
 })
 

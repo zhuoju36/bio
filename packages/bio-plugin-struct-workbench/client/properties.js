@@ -48,7 +48,6 @@ import {
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { normalizeGroupColorInput } from './group-dialog.js'
 import {
-  anchorByJointOf,
   documentNodesOf,
   findJoint,
   findNode,
@@ -63,7 +62,7 @@ import {
 } from './support-display.js'
 import { memberLocalFrame, memberLocalOffsets } from './offsets-local.js'
 import { createPanel } from './panel.js'
-import { endpointAnchorsAt, loadTypeLabel } from './load-target.js'
+import { loadTypeLabel } from './load-target.js'
 import { store as defaultStore } from './store.js'
 import { NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
@@ -441,23 +440,23 @@ export function formatLocalOffsets(local) {
   return formatOffsets({ i: local.i, j: local.j })
 }
 
-/* ─────────────── 支座局部坐标轴（ADR-0027） ─────────────── */
+/* ─────────────── 结点属性：支座 / 局部坐标系（ADR-0057） ─────────────── */
 
 /**
- * 支座更新端点（v7：`PATCH /api/struct/supports/:id`）。
+ * 结点属性更新端点：`PATCH /api/struct/joints/:id`。
  *
- * 与点画 / 删除同一个入口；patch 语义（省略不动、`null` 清除可选字段）见
- * demo 的 struct-edit.ts。旧 `POST /api/struct/restraints {action:'update'}`
- * 仍保留，但新客户端只走这里。
+ * 支座（`support`）与局部坐标系（`csys`）都是**结点属性**（ADR-0057），没有
+ * 独立的支座实体与 `/api/struct/supports` 端点。patch 语义：字段省略 = 不改，
+ * `null` = 清除（`support:null` = 释放约束，`csys:null` = 跟随全局）。
  */
-export const SUPPORT_EDIT_ENDPOINT = '/api/struct/supports'
+export const JOINT_EDIT_ENDPOINT = '/api/struct/joints'
 
 /**
  * 「模型几何变了」的跨插件窗口事件（工作台 → 结构视口）。
  *
  * 视口的节点/构件/支座来自 `/api/state`，与工作台快照是**两条通道**；属性面板
- * 改完支座轴后如果不广播，树里已经是新值、画布上的三轴箭头却要等下次打开工作区
- * 才出现。事件只让视口**重拉几何**（`store.refreshGeometry`，不自动重新求解，
+ * 改完结点局部坐标系（`joint.csys`）后如果不广播，树里已经是新值、画布上的
+ * 三轴箭头却要等下次打开工作区才出现。事件只让视口**重拉几何**（`store.refreshGeometry`，不自动重新求解，
  * 编辑不自动重算的边界不变），与新画构件/删除后视口自己的刷新同一语义。
  */
 export const GEOMETRY_CHANGED_EVENT = 'bio:struct-geometry-changed'
@@ -465,7 +464,7 @@ export const GEOMETRY_CHANGED_EVENT = 'bio:struct-geometry-changed'
 /** 广播几何变化（Node 测试没有 window 时安静跳过）。 */
 function broadcastGeometryChanged() {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
-  const detail = { reason: 'support-axes' }
+  const detail = { reason: 'joint-attribute' }
   const event =
     typeof CustomEvent === 'function'
       ? new CustomEvent(GEOMETRY_CHANGED_EVENT, { detail })
@@ -490,7 +489,7 @@ const SUPPORT_PRESET_LABELS = {
 /**
  * 三行轴名与六个自由度标签：符号，不翻译。
  *
- * 文档字段仍是 x/y/z（`Support.axes` 的键），但**显示名是 u/v/w**（P361
+ * 文档字段仍是 x/y/z（`joint.csys` 的键），但**显示名是 u/v/w**（P361
  * 用户裁决：局部轴与全局 X/Y/Z 明显区分）。只读回显按行序映射，不把
  * `axes[name]` 的键也改掉——那会改数据口径。
  */
@@ -544,7 +543,7 @@ function normalize3(vector) {
  * 显示坏轴时要敢说"读不出来"：把左手/非单位基当正常轴画出去，用户会以为
  * 约束真的在那个方向。
  */
-export function isValidSupportAxes(axes) {
+export function isValidLocalAxes(axes) {
   if (axes === null || typeof axes !== 'object') return false
   const rows = [axes.x, axes.y, axes.z]
   if (!rows.every((row) => isFiniteVector3(row))) return false
@@ -577,7 +576,7 @@ export function isValidSupportAxes(axes) {
  *
  * @returns {{x: number[], y: number[], z: number[]} | undefined} 零向量 / 非有限 → undefined
  */
-export function supportAxesFromDirection(direction) {
+export function localAxesFromDirection(direction) {
   const normalized = normalize3(direction)
   if (normalized === undefined) return undefined
   const h = Math.hypot(normalized[0], normalized[1])
@@ -603,10 +602,10 @@ export function supportAxesFromDirection(direction) {
  *
  * @returns {{x: number[], y: number[], z: number[]} | undefined}
  */
-export function supportAxesFromAlpha(degrees) {
+export function localAxesFromAlpha(degrees) {
   if (typeof degrees !== 'number' || !Number.isFinite(degrees)) return undefined
   const radians = (degrees * Math.PI) / 180
-  return supportAxesFromDirection([Math.cos(radians), Math.sin(radians), 0])
+  return localAxesFromDirection([Math.cos(radians), Math.sin(radians), 0])
 }
 
 /**
@@ -615,8 +614,8 @@ export function supportAxesFromAlpha(degrees) {
  * 局部 X 轴接近竖直（水平分量 ≤ 1e-12）时方位角没有定义 → `undefined`，
  * 输入框留空而不是写一个看起来像"0°"的假值。
  */
-export function supportAxesAlphaDegrees(axes) {
-  if (!isValidSupportAxes(axes)) return undefined
+export function localAxesAlphaDegrees(axes) {
+  if (!isValidLocalAxes(axes)) return undefined
   const [x, y] = axes.x
   if (Math.hypot(x, y) <= AXES_VERTICAL_TOLERANCE) return undefined
   const degrees = (Math.atan2(y, x) * 180) / Math.PI
@@ -633,14 +632,14 @@ function inputText(value) {
 }
 
 /** 方向输入框的初值（无轴 = 全局基的 X 行）。 */
-export function supportAxesDirectionTexts(axes) {
-  const source = isValidSupportAxes(axes) ? axes.x : GLOBAL_AXES.x
+export function localAxesDirectionTexts(axes) {
+  const source = isValidLocalAxes(axes) ? axes.x : GLOBAL_AXES.x
   return source.map(inputText)
 }
 
 /** α 输入框的初值；方位角无定义时给空串（不冒充 0°）。 */
-export function supportAxesAlphaText(axes) {
-  const degrees = supportAxesAlphaDegrees(axes)
+export function localAxesAlphaText(axes) {
+  const degrees = localAxesAlphaDegrees(axes)
   return degrees === undefined ? '' : inputText(degrees)
 }
 
@@ -657,14 +656,14 @@ function axesRowText(name, row) {
  * 三行只读文本（4 位小数）。坏轴 / 缺行 → `undefined`：宁可不显示，也不把
  * 一个读不出来的基画成"看起来正常"的三行数字。
  */
-export function formatSupportAxesRows(axes) {
-  if (!isValidSupportAxes(axes)) return undefined
+export function formatLocalAxesRows(axes) {
+  if (!isValidLocalAxes(axes)) return undefined
   return AXIS_KEYS.map((name, index) => axesRowText(AXIS_LABELS[index], axes[name]))
 }
 
 /** 两个轴基是否在容差内相同（用于"没有改动"判定，避免压空撤销步）。 */
-export function supportAxesClose(a, b, tolerance = 1e-9) {
-  if (!isValidSupportAxes(a) || !isValidSupportAxes(b)) return false
+export function localAxesClose(a, b, tolerance = 1e-9) {
+  if (!isValidLocalAxes(a) || !isValidLocalAxes(b)) return false
   return AXIS_KEYS.every((name) =>
     [0, 1, 2].every((index) => Math.abs(a[name][index] - b[name][index]) <= tolerance),
   )
@@ -686,18 +685,22 @@ function formatSixDof(values) {
 }
 
 /**
- * 属性面板给一个支座准备的编辑数据（纯函数，不碰 DOM）。
+ * 属性面板给一个**结点**准备的局部坐标系编辑数据（纯函数，不碰 DOM）。
+ *
+ * 局部坐标系属结点（`joint.csys`，ADR-0057），不再挂在支座上：没有支座的结点
+ * 也能定义局部系，并让节点荷载 / 强制位移按它解释。编辑器沿用旧的轴编辑器：
+ * 三行方向余弦 + 方位角 α，保存为 `{ csys }`。
  *
  * 当前状态与草稿分开：`current*` 是文档里**已保存**的轴基，输入框是待应用的
  * 草稿。用户切走再回来看到的仍是文档真相，不是上次没保存的输入。
  */
-export function buildSupportAxes(support) {
-  const axes = support?.axes
-  const custom = isValidSupportAxes(axes)
+export function buildJointCsys(joint) {
+  const axes = joint?.csys
+  const custom = isValidLocalAxes(axes)
   const invalid = axes !== undefined && !custom
   return {
-    supportId: support?.id,
-    hasAxes: axes !== undefined,
+    jointId: joint?.id,
+    hasCsys: axes !== undefined,
     axes: custom ? axes : undefined,
     currentLabel:
       axes === undefined
@@ -705,14 +708,14 @@ export function buildSupportAxes(support) {
         : custom
           ? t('workbench.properties.axes.custom')
           : t('workbench.properties.axes.invalid'),
-    currentRows: custom ? formatSupportAxesRows(axes) : [],
-    directionTexts: supportAxesDirectionTexts(axes),
+    currentRows: custom ? formatLocalAxesRows(axes) : [],
+    directionTexts: localAxesDirectionTexts(axes),
     // 无轴 = 全局基，方位角 0°（用户看到的初值就是"当前方向"）；
     // 轴坏掉时留空，不把"读不出来"装成 0°。
     alphaText: custom
-      ? supportAxesAlphaText(axes)
+      ? localAxesAlphaText(axes)
       : axes === undefined
-        ? supportAxesAlphaText(GLOBAL_AXES)
+        ? localAxesAlphaText(GLOBAL_AXES)
         : '',
     invalid,
     linearOnlyNote: t('workbench.properties.axes.linear-only'),
@@ -734,7 +737,6 @@ export function buildSupportDofsEdit(support) {
       : undefined
   const springDofs = supportSpringDofNamesOf(support)
   return {
-    supportId: support?.id,
     preset,
     mask: supportFixedMaskOf(support),
     presetDefault,
@@ -750,16 +752,17 @@ export function buildSupportDofsEdit(support) {
 }
 
 /**
- * `PATCH /api/struct/supports/:id`（body = `{ axes }`）。
+ * `PATCH /api/struct/joints/:id`（body = `{ support }` 或 `{ csys }`）。
  *
  * 与构件 β/偏心同一个理由：写文档的唯一入口在服务端 `edit()`（撤销、事件、
- * 与求解互斥都在那一侧），客户端插件直接 fetch。patch 只带 `axes`——服务端按
- * **patch 语义**合并，preset / fixed / springs / settlement 原样保留。
+ * 与求解互斥都在那一侧），客户端插件直接 fetch。patch 只带本次要改的那个
+ * 结点属性——服务端按 **patch 语义**合并，省略的字段原样保留；
+ * `null` 表示清除（释放支座 / 跟随全局坐标轴）。
  *
  * @returns {Promise<{ ok: true, payload: object } |
  *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
  */
-export async function submitSupportPatch(view, supportId, patch) {
+async function patchJointAttribute(view, jointId, body) {
   // 模型锁：写文档的入口统一走判定；锁定期间**连 fetch 都不发**。
   if (!canEditModel(view, 'property-apply')) {
     return {
@@ -778,10 +781,10 @@ export async function submitSupportPatch(view, supportId, patch) {
   }
   let response
   try {
-    response = await fetchImpl(`${SUPPORT_EDIT_ENDPOINT}/${String(supportId)}`, {
+    response = await fetchImpl(`${JOINT_EDIT_ENDPOINT}/${String(jointId)}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify(patch),
+      body: JSON.stringify(body),
     })
   } catch (error) {
     return {
@@ -822,13 +825,22 @@ export async function submitSupportPatch(view, supportId, patch) {
 }
 
 /**
- * 兼容入口：局部轴编辑器只发 `{axes}` / `{axes:null}`。
+ * 写结点支座：`{ support }` / `{ support: null }`（清除 = 自由结点）。
  *
- * 真正的请求体构造在 {@link submitSupportPatch}——六自由度编辑器发
- * `{preset, fixed}`，两者共用同一套端点、锁定判定与错误折叠，不各写一遍。
+ * 支座是结点属性（ADR-0057）：请求体里没有支座 id，寻址用 **joint id**。
  */
-export async function submitSupportAxes(view, supportId, axesPatch) {
-  return submitSupportPatch(view, supportId, axesPatch)
+export async function submitJointSupport(view, jointId, support) {
+  return patchJointAttribute(view, jointId, { support })
+}
+
+/**
+ * 写结点局部坐标系：`{ csys }` / `{ csys: null }`（清除 = 跟随全局）。
+ *
+ * 局部系与支座共用同一套端点、锁定判定与错误折叠；保存后它同时决定该结点上
+ * 支座分量 / 节点荷载分量 / 强制位移分量的坐标系。
+ */
+export async function submitJointCsys(view, jointId, csys) {
+  return patchJointAttribute(view, jointId, { csys })
 }
 
 /**
@@ -2195,62 +2207,29 @@ function loadValueText(load) {
   }
 }
 
-function endText(end) {
-  return end === 'j' ? t('workbench.loads.end-j') : t('workbench.loads.end-i')
-}
-
 function memberText(memberId) {
   return t('workbench.properties.loads.member', { id: String(memberId) })
 }
 
 /**
- * 荷载是否作用在这个目标上；返回 `{ memberId, end }` 作为行内的目标说明。
+ * 荷载是否作用在这个目标上；返回 `{ memberId? , end?, jointId? }` 作为行内说明。
  *
- * v7 的结点荷载 / 强制位移锚在 **joint** 上，显示时要换回 `member + end`
- * （编辑端点仍收 v6 形状）。换算走与 v6 投影同一套归一化锚
- * （`anchorByJointOf`：member id 最小、i 优先），所以面板写的"构件 #3 j 端"
- * 与服务端实际落点一致。
+ * - 节点荷载 / 强制位移：只按 **joint id** 精确匹配结点目标（ADR-0057：它们
+ *   没有位置概念，不可能"属于构件的某一端"，所以构件行不再显示它们）；
+ * - 其余荷载（线 / 面 / 温度 / 应变 / 面压力）：只匹配构件目标。
  */
 function matchLoadTarget(document, load, target) {
   if (load === null || typeof load !== 'object') return undefined
   if (load.kind === 'nodal' || load.kind === 'displacement') {
     const jointId = finiteNumber(load.joint)
     if (jointId === undefined) return undefined
-    // v7 的结点荷载锚在 joint 上：同一个 joint 可能是多根构件的端点。显示时
-    // 只要目标构件在这个 joint 上有端点就算命中（与 v6 的 `member + end` 相比，
-    // v7 不再能区分"当初写的是哪一根构件的端点"——这正是 joint 锚点的语义）。
-    const anchors = endpointAnchorsAt(document, jointId)
-    if (target.kind === 'member') {
-      const hit = anchors.find((anchor) => anchor.member.id === target.memberId)
-      return hit === undefined ? undefined : { memberId: hit.member.id, end: hit.end }
-    }
-    if (target.kind === 'support') {
-      // 端部荷载只命中同一端的支座。
-      const hit = anchors.find(
-        (anchor) => anchor.member.id === target.memberId && anchor.end === target.end,
-      )
-      return hit === undefined ? undefined : { memberId: hit.member.id, end: hit.end }
-    }
-    if (target.kind === 'node') {
-      const hit = target.anchors.find((item) =>
-        anchors.some(
-          (anchor) => anchor.member.id === item.memberId && anchor.end === item.end,
-        ),
-      )
-      return hit === undefined ? undefined : { memberId: hit.memberId, end: hit.end }
-    }
-    return undefined
+    return target.kind === 'node' && target.nodeId === jointId ? { jointId } : undefined
   }
+  if (target.kind !== 'member') return undefined
   const memberId = finiteNumber(load.member)
   if (memberId === undefined) return undefined
-  if (target.kind === 'member') {
-    return target.memberId === memberId ? { memberId, end: load.end } : undefined
-  }
-  if (target.kind === 'support') {
-    return target.memberId === memberId ? { memberId, end: undefined } : undefined
-  }
-  // 结点目标只收锚在端点上的荷载；分布荷载没有“只作用于某结点”的文档表达。
-  return undefined
+  // 线荷载没有端部锚点（`load.end` 是 v6 遗留键，v7 文档里不存在）。
+  return target.memberId === memberId ? { memberId } : undefined
 }
 
 function loadTargetsOf(view) {
@@ -2285,23 +2264,9 @@ function loadTargetsOf(view) {
     const target = nodeLoadTarget(document, id)
     return target === undefined ? [] : [target]
   }
-  if (selection.kind === 'support') {
-    const support = findDocumentById(document, 'supports', id)
-    // v7 支座锚 joint；显示 / 编辑仍要回答"哪根构件的哪一端"。
-    const jointId = finiteNumber(support?.joint)
-    const anchor = jointId === undefined ? undefined : anchorByJointOf(document).get(jointId)
-    if (anchor === undefined) return []
-    return [
-      {
-        kind: 'support',
-        supportId: id,
-        memberId: anchor.memberId,
-        end: anchor.end,
-      },
-    ]
-  }
   // 截面 / 材料 / 分组 / 连接 / 刚性连接 / 其它：文档里没有“作用在它们身上”的荷载，
-  // 明确返回空，让渲染层显示空态而不是捏造几行。
+  // 明确返回空，让渲染层显示空态而不是捏造几行。支座也不是一种选择（ADR-0057）：
+  // 选中支座行 = 选中结点，走上面的 `selection.kind === 'node'`。
   return []
 }
 
@@ -2309,13 +2274,8 @@ function nodeLoadTarget(document, nodeId) {
   if (nodeId === undefined) return undefined
   const node = findNode(documentNodesOf(document).nodes, nodeId)
   if (node === undefined) return undefined
-  // v7 按 joint **身份**查锚点，不再按坐标容差合并。
-  const anchors = endpointAnchorsAt(document, node.id).map((anchor) => ({
-    memberId: anchor.member.id,
-    end: anchor.end,
-  }))
-  if (anchors.length === 0) return undefined
-  return { kind: 'node', nodeId: node.id, point: node.point, anchors }
+  // v7 按 joint **身份**匹配：节点荷载只锚 `joint`，不再猜"构件的哪一端"。
+  return { kind: 'node', nodeId: node.id, point: node.point }
 }
 
 /** 工况引用样式的两种历史形状：`loads[].pattern`（名字）与 `patterns[].patternId`。 */
@@ -2418,12 +2378,11 @@ function emptyLoadTab() {
 /**
  * 构造荷载标签。
  *
- * 目标规则（与「荷载」页的施加目标同一套文档锚定，见 ADR-0017 §七）：
- *  - 构件：`load.member === 构件 id`，全部 7 种 kind；
- *  - 结点：只收锚在该结点坐标的 **节点荷载 / 强制节点位移**（`member + end`），
- *    分布荷载没有“只作用于结点”的文档表达；
- *  - 支座：按 `support.target` 的构件 + 端部收端部荷载，沿杆长的分布荷载也计入
- *    该构件（它确实作用在支座上）；
+ * 目标规则（与「荷载」页的施加目标同一套文档锚定，ADR-0057）：
+ *  - 构件：`load.member === 构件 id`，线 / 面 / 温度 / 应变 / 面压力 5 种 kind；
+ *  - 节点：只收锚在该 **joint id** 的 **节点荷载 / 强制节点位移**（它们没有
+ *    位置概念，不属于任何构件行）；分布荷载没有“只作用于节点”的文档表达；
+ *  - 支座不是独立选择：选中带支座的结点行即 `kind:'node'`，走同一套 joint 匹配；
  *  - 截面 / 材料 / 分组 / 连接：没有荷载目标，返回空态。
  *
  * 多选取并集；同一 `pattern + 下标` 的荷载只出现一次。上限 20 条，剩下只报数量。
@@ -2454,9 +2413,8 @@ export function buildLoadTab(view) {
   if (entries.length === 0) return emptyLoadTab()
 
   const selection = view?.selection
-  // 多选、结点、支座必须写清荷载作用在哪一根构件上；单根构件不重复写自己。
-  const includeMember =
-    targets.length > 1 || selection?.kind === 'node' || selection?.kind === 'support'
+  // 多选、结点必须写清荷载作用在哪一根构件上；单根构件不重复写自己。
+  const includeMember = targets.length > 1 || selection?.kind === 'node'
   const shownEntries = entries.slice(0, PROPERTY_LOAD_LIMIT)
   const groups = []
   for (const entry of shownEntries) {
@@ -2472,9 +2430,9 @@ export function buildLoadTab(view) {
       groups.push(group)
     }
     const parts = [loadValueText(entry.load)]
-    if (includeMember) parts.push(memberText(entry.matched.memberId))
-    if (entry.matched.end === 'i' || entry.matched.end === 'j') {
-      parts.push(endText(entry.matched.end))
+    // 节点荷载的 matched 只有 jointId：它不"落在某根构件上"，不写构件说明。
+    if (includeMember && typeof entry.matched.memberId === 'number') {
+      parts.push(memberText(entry.matched.memberId))
     }
     group.items.push({
       key: `${entry.group.key}:${entry.index}`,
@@ -2818,11 +2776,49 @@ function buildPropertiesCore(view) {
     const connected = node.memberIds
       .map((memberId) => findDocumentById(document, 'members', memberId))
       .filter((item) => item !== undefined)
+    // 支座 / 局部坐标系是**结点属性**（ADR-0057）：结点页直接显示，不再有
+    // "关联支座 N 个"这种独立实体计数（一个结点最多一个支座）。
+    const support = node.support
+    const csys = buildJointCsys({ id: node.id, csys: node.csys })
+    const supportRows =
+      support === undefined
+        ? [row(t('workbench.node-support'), t('workbench.node-support-free'))]
+        : [
+            row(t('workbench.node-support'), labelFor(SUPPORT_PRESET_LABELS, support.preset)),
+            row(t('workbench.properties.support.dofs'), formatSupportDofs(supportFixedMaskOf(support))),
+            ...(supportSpringDofNamesOf(support).length === 0
+              ? []
+              : [
+                  row(
+                    t('workbench.properties.support.spring-dofs'),
+                    supportSpringDofNamesOf(support).join(' '),
+                  ),
+                ]),
+            ...(support.springs === undefined
+              ? []
+              : [row(t('workbench.properties.support.springs'), formatSixDof(support.springs))]),
+            ...(support.settlement === undefined
+              ? []
+              : [
+                  row(
+                    t('workbench.properties.support.settlement'),
+                    formatSixDof(support.settlement),
+                  ),
+                ]),
+          ]
     const rows = [
       row(t('workbench.entity'), t('workbench.entity-node', { id: String(node.id) })),
       row(t('workbench.coordinates'), `${toDisplayPoint(node.point)} m`),
       row(t('workbench.node-members'), t('workbench.count-roots', { count: node.memberIds.length })),
-      row(t('workbench.node-supports'), t('workbench.count-items', { count: node.supportIds.length })),
+      ...supportRows,
+      // 局部坐标系只读回显：跟随全局时写明，自定义时逐行给出三行局部基。
+      // 编辑走「指定 → 节点 → 节点局部轴…」（写的是 `joint.csys`，不再写支座）。
+      row(
+        t('workbench.properties.axes'),
+        csys.currentRows.length === 0
+          ? t('workbench.properties.axes.none')
+          : `${csys.currentLabel}  ${csys.currentRows.join(' / ')}`,
+      ),
       ...(node.linkIds.length === 0
         ? []
         : [row(t('workbench.node-links'), t('workbench.count-items', { count: node.linkIds.length }))]),
@@ -2847,66 +2843,6 @@ function buildPropertiesCore(view) {
       message: '',
       title: t('workbench.node-title', { id: String(node.id) }),
       rows,
-    }
-  }
-
-  if (kind === 'support') {
-    const support = findDocumentById(document, 'supports', id)
-    if (support === undefined) {
-      return {
-        empty: false,
-        message: t('workbench.properties.support-missing', { id: String(id ?? '?') }),
-        title: t('workbench.properties.title'),
-        rows: [],
-      }
-    }
-    // v7 支座锚 joint；编辑端点仍收 v6 形状，显示时按归一化锚换回「构件 #id 端」。
-    const jointId = finiteNumber(support.joint)
-    const anchor = jointId === undefined ? undefined : anchorByJointOf(document).get(jointId)
-    const targetText =
-      anchor === undefined
-        ? t('workbench.tree.support-target-missing')
-        : t('workbench.tree.support-target', {
-            member: String(anchor.memberId),
-            end: anchor.end,
-          })
-    const preset = typeof support.preset === 'string' ? support.preset : undefined
-    // 文档层的 preset 是唯一真相；掩码缺省 = 由预设解析（与派生同一条映射）。
-    // `custom` 没有默认掩码，所以掩码只能取显式 `fixed`（缺失时校验器报错）。
-    const mask = supportFixedMaskOf(support)
-    const springDofs = supportSpringDofNamesOf(support)
-    const rows = [
-      row(t('workbench.entity'), t('workbench.entity-support', { id: String(support.id) })),
-      row(t('workbench.properties.support.target'), targetText),
-      row(t('workbench.properties.support.preset'), labelFor(SUPPORT_PRESET_LABELS, preset)),
-      row(t('workbench.properties.support.dofs'), formatSupportDofs(mask)),
-    ]
-    if (springDofs.length > 0) {
-      rows.push(row(t('workbench.properties.support.spring-dofs'), springDofs.join(' ')))
-    }
-    if (support.springs !== undefined) {
-      rows.push(row(t('workbench.properties.support.springs'), formatSixDof(support.springs)))
-    }
-    if (support.settlement !== undefined) {
-      rows.push(row(t('workbench.properties.support.settlement'), formatSixDof(support.settlement)))
-    }
-    // 局部坐标轴只读回显：跟随全局时写明，自定义时逐行给出三行局部基。
-    // 编辑在「指定 → 节点 → 节点局部轴…」（写文档仍在同一端点）。
-    const axes = buildSupportAxes(support)
-    rows.push(
-      row(
-        t('workbench.properties.axes'),
-        axes.currentRows.length === 0
-          ? t('workbench.properties.axes.none')
-          : `${axes.currentLabel}  ${axes.currentRows.join(' / ')}`,
-      ),
-    )
-    return {
-      empty: false,
-      message: '',
-      title: t('workbench.properties.support-title', { id: String(support.id) }),
-      rows,
-      guidance: true,
     }
   }
 

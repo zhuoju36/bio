@@ -9994,7 +9994,7 @@ test('求解：模态结果同样映射 autoLocalAxes（P4.2）', async () => {
   assert.deepEqual(result.modal?.autoLocalAxes, [{ node: 3, axes: Array.from(axes) }])
 })
 
-test('求解：纯板 / 纯膜 + 支座局部轴（axes）在装配前显式拒绝（P4.2）', async () => {
+test('求解：纯板 / 纯膜 + 结点局部坐标系（nodeAxes）在装配前显式拒绝（P4.2）', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   for (const type of ['plate4', 'membrane4'] as const) {
@@ -10005,16 +10005,13 @@ test('求解：纯板 / 纯膜 + 支座局部轴（axes）在装配前显式拒�
           .solve({
             ...model,
             restraints: [
-              {
-                node: 1,
-                fixed: 0b111111,
-                axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
-              },
+              { node: 1, fixed: 0b111111 },
               { node: 2, fixed: 0b111111 },
             ],
+            nodeAxes: [{ node: 1, axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } }],
           })
           .then(toLegacyResult),
-      /自动局部基与用户结点局部轴互斥；请去掉 axes 或改用 shell/,
+      /自动局部基与用户结点局部轴互斥；请去掉 nodeAxes 或改用 shell/,
     )
   }
 })

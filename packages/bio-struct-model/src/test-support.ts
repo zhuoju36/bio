@@ -247,7 +247,15 @@ export function jointIdAtMemberEnd(
   return jointId
 }
 
-/** v6 `Support`（`target: member-end`）→ v7 `addSupportV7`。 */
+/**
+ * v6 `Support`（`target: member-end`）→ v7 结点支座属性。
+ *
+ * v7 没有独立支座实体（ADR-0057）：`target` 反查成 joint，力学字段原样写进
+ * `joint.support`；返回的是**结点 id**（支座不再有自己的 id）。
+ *
+ * v6 的 `axes` 在 v7 里上移成 `joint.csys`，只能改文档、不能走支座入口；
+ * 本垫片显式拒绝而不是静默丢掉——丢掉局部轴的约束方向会从局部悄悄变成全局。
+ */
 export function addSupportForMemberEnd(
   store: StructModelStore,
   definition: Omit<Support, 'id'>,
@@ -256,13 +264,18 @@ export function addSupportForMemberEnd(
   if (target.kind !== 'member-end') {
     throw new Error('测试助手只支持 member-end 支座目标')
   }
-  const { target: _target, id: _id, ...rest } = definition as Omit<Support, 'id'> & {
+  const { target: _target, id: _id, axes, ...mechanics } = definition as Omit<Support, 'id'> & {
     readonly id?: number
   }
-  return store.addSupportV7({
-    ...(rest as Omit<Support, 'id'>),
-    joint: jointIdAtMemberEnd(store, target.member, target.end),
-  } as never)
+  if (axes !== undefined) {
+    throw new Error(
+      '测试垫片不写 v6 的支座 axes：v7 里局部轴是结点的 csys（ADR-0057），' +
+        '请在 v7 文档上直接写 joint.csys，或改用不带 axes 的支座。',
+    )
+  }
+  const jointId = jointIdAtMemberEnd(store, target.member, target.end)
+  store.setJointSupport(jointId, mechanics)
+  return jointId
 }
 
 /** v6 `Support` 批量 → v7（一条事务 = 一步撤销）。 */
@@ -273,7 +286,7 @@ export function addSupportsForMemberEnds(
   return definitions.map((definition) => addSupportForMemberEnd(store, definition))
 }
 
-/** v6 `Support` 整体替换 → v7。 */
+/** v6 `Support` 整体替换 → v7 结点支座属性（`id` 即结点 id）。 */
 export function updateSupportFromMemberEnd(
   store: StructModelStore,
   id: number,
@@ -283,13 +296,15 @@ export function updateSupportFromMemberEnd(
   if (target.kind !== 'member-end') {
     throw new Error('测试助手只支持 member-end 支座目标')
   }
-  const { target: _target, id: _id, ...rest } = definition as Omit<Support, 'id'> & {
+  const { target: _target, id: _id, axes, ...mechanics } = definition as Omit<Support, 'id'> & {
     readonly id?: number
   }
-  store.updateSupportV7(id, {
-    ...(rest as Omit<Support, 'id'>),
-    joint: jointIdAtMemberEnd(store, target.member, target.end),
-  } as never)
+  if (axes !== undefined) {
+    throw new Error(
+      '测试垫片不写 v6 的支座 axes：v7 里局部轴是结点的 csys（ADR-0057）。',
+    )
+  }
+  store.setJointSupport(jointIdAtMemberEnd(store, target.member, target.end), mechanics)
 }
 
 /** v6 `DocumentLink`（positions）→ v7 的 `kind: 'link'` 构件。 */

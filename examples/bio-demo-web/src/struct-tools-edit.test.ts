@@ -193,7 +193,7 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：31 个编辑工具，名字与顺序稳定；三个只读 + 二十八个可逆（含 undo/redo）', () => {
+test('工具表：30 个编辑工具，名字与顺序稳定；三个只读 + 二十七个可逆（含 undo/redo）', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
@@ -215,9 +215,8 @@ test('工具表：31 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.add_surface_member:reversible',
       'struct.add_joint:reversible',
       'struct.delete_joint:reversible',
-      'struct.add_support:reversible',
-      'struct.update_support:reversible',
-      'struct.delete_support:reversible',
+      'struct.set_joint_support:reversible',
+      'struct.set_joint_csys:reversible',
       'struct.add_link:reversible',
       'struct.update_link:reversible',
       'struct.delete_link:reversible',
@@ -776,25 +775,52 @@ test('add_load：gravity 线荷载 / 结点重力写入文档，方向与 q 原�
   assert.equal(line.ok, true, line.ok ? '' : line.error)
   if (line.ok) assert.equal(line.value['kind'], 'line')
 
+  // 节点荷载只接受 joint（ADR-0057：它没有位置概念）。
+  const member2Joint = harness.workbench
+    .document()
+    .members.find((member) => member.id === 2)?.joints[0]
+  assert.notEqual(member2Joint, undefined)
   const nodal = await call(harness, 'struct.add_load', {
     patternId: 10,
-    load: { kind: 'nodal', member: 2, end: 'i', direction: 'gravity', q: 5000 },
+    load: { kind: 'nodal', joint: member2Joint, direction: 'gravity', q: 5000 },
   })
   assert.equal(nodal.ok, true, nodal.ok ? '' : nodal.error)
 
   const document = harness.workbench.document()
   const loads = document.patterns[0]?.loads ?? []
-  const member2 = document.members.find((member) => member.id === 2)
-  assert.ok(member2 !== undefined)
   assert.deepEqual(loads.at(-2), { kind: 'line', member: 1, direction: 'gravity', q: 10_000 })
-  // v7：结点荷载锚 joint id（v6 的 member+end 在写入时换算成 joint）。
   assert.deepEqual(loads.at(-1), {
     kind: 'nodal',
-    joint: member2.joints[0],
+    joint: member2Joint,
     direction: 'gravity',
     q: 5000,
   })
   assert.equal(undoSteps(harness), 2, '两次 add 各一步历史')
+})
+
+test('add_load：节点荷载 / 强制位移带 member / end / at / position 被显式拒绝', async () => {
+  const harness = createHarness()
+  const stepsBefore = undoSteps(harness)
+  for (const load of [
+    { kind: 'nodal', member: 2, end: 'i', direction: 'gravity', q: 5000 },
+    { kind: 'nodal', member: 2, at: 0.5, components: { fz: -1 } },
+    { kind: 'displacement', member: 2, end: 'j', components: { ux: 0.01 } },
+    { kind: 'displacement', position: 0.25, components: { ux: 0.01 } },
+  ]) {
+    const rejected = await call(harness, 'struct.add_load', { patternId: 10, load })
+    assert.equal(rejected.ok, false, `${load.kind} 带位置字段必须拒绝`)
+    if (!rejected.ok) assert.match(rejected.error, /没有位置概念/)
+  }
+  // 只给 joint 而完全不给位置字段时正常写入。
+  const joint = harness.workbench.document().members[0]?.joints[0]
+  assert.notEqual(joint, undefined)
+  const ok = await call(harness, 'struct.add_load', {
+    patternId: 10,
+    load: { kind: 'nodal', joint, components: { fz: -1 } },
+  })
+  assert.equal(ok.ok, true, ok.ok ? '' : ok.error)
+  assert.equal(undoSteps(harness), stepsBefore + 1)
+  assert.equal(harness.workbench.document().patterns[0]?.loads.at(-1)?.kind, 'nodal')
 })
 
 test('add_load：目标构件不存在 → 领域失败、不写、不记步', async () => {
@@ -1068,7 +1094,10 @@ test('list_joints：支座 / 结点荷载按 joint id 归到节点（AI 移动�
   const migrated = documentV7FromV6Shape(baseDocument()).document
   const withAnchors: ProjectDocumentV7 = {
     ...migrated,
-    supports: [{ id: 3, joint: 1, preset: 'fixed' }],
+    // ADR-0057：支座是结点属性，不是独立实体。
+    joints: migrated.joints.map((joint) =>
+      joint.id === 1 ? { ...joint, support: { preset: 'fixed' } } : joint,
+    ),
     patterns: [
       {
         id: 10,
@@ -1086,7 +1115,7 @@ test('list_joints：支座 / 结点荷载按 joint id 归到节点（AI 移动�
   const start = joints.find((joint) => joint['id'] === 1)
   assert.ok(start)
   assert.deepEqual(start['coords'], [0, 0, 0])
-  assert.equal((start['supports'] as unknown[]).length, 1)
+  assert.equal((start['support'] as { preset?: unknown } | undefined)?.preset, 'fixed')
   const end = joints.find((joint) => joint['id'] === 2)
   assert.ok(end)
   assert.deepEqual(end['coords'], [6, 0, 0])

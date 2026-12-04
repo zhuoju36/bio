@@ -13,7 +13,7 @@
  * **不再按构件端点坐标去重、重新编号**（P23 之前先投影 v6 再合并坐标）：直接
  * 写文档的 joints 表，`Joint=<joint.id>`；`CONNECTIVITY - FRAME` 的
  * `JointI/JointJ`、`CONNECTIVITY - AREA` 的 `Joint1…4` 就是文档引用。
- * 支座（`SupportV7.joint`）与节点荷载（`NodalLoadV7.joint`）同样直接写 joint
+ * 支座（`joints[].support`，ADR-0057）与节点荷载（`NodalLoadV7.joint`）都写 joint
  * 编号，不需要再经过"最小构件 id / i 端优先"的锚点规范化——那段规则是 v6
  * 没有节点实体时的妥协。编组的 `jointIds` 写成 `GROUPS 2` 的
  * `ObjectType=Joint`。
@@ -101,8 +101,8 @@ import type {
   ProjectDocumentV7,
   ReleaseDof,
   SectionProperties,
+  JointSupport,
   SectionShape,
-  SupportV7,
   SurfaceSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -554,8 +554,6 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
     : []
   const groups: readonly GroupV7[] = Array.isArray(document.groups) ? document.groups : []
   const patterns: readonly LoadPatternV7[] = Array.isArray(document.patterns) ? document.patterns : []
-  const supports: readonly SupportV7[] = Array.isArray(document.supports) ? document.supports : []
-
   /* ── 材料 ── */
   const materialById = new Map<number, MaterialDef>()
   for (const material of materials) {
@@ -998,9 +996,8 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
   const surfaceById = new Map<number, ExportSurface>()
   for (const surface of exportedSurfaces) surfaceById.set(surface.id, surface)
 
-  /* ── 支座（v7 直接锚 joint；同一 joint 多条按并集合并） ── */
+  /* ── 支座（ADR-0057：读 joints[].support；JOINT RESTRAINT 每节点一行） ── */
   const supportRows: string[] = []
-  const supportMaskByJoint = new Map<number, { label: string; mask: number }>()
   const supportBits: readonly (readonly [string, number])[] = [
     ['U1', 0b000001],
     ['U2', 0b000010],
@@ -1009,60 +1006,51 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
     ['R2', 0b010000],
     ['R3', 0b100000],
   ]
-  for (const support of supports) {
-    const jointId: unknown = support.joint
-    const label =
-      typeof jointId === 'number' && Number.isInteger(jointId) && jointId > 0
-        ? jointLabels.get(jointId)
-        : undefined
+  for (const joint of document.joints ?? []) {
+    const support = joint.support
+    if (support === undefined) continue
+    const label = jointLabels.get(joint.id)
     if (label === undefined) {
       collector.skip(
         'support-not-exported',
-        '支座锚在不存在 / 坐标非法的 joint 上（见 JOINT 警告），s2k 里找不到对应节点，跳过该支座。',
-        supportLabel(support),
+        '支座挂在不存在 / 坐标非法的 joint 上（见 JOINT 警告），s2k 里找不到对应节点，跳过该支座。',
+        jointRef(joint.id),
       )
       continue
     }
     const mask = supportMaskOf(support)
-    if (Array.isArray(support.springs) && support.springs.some((value) => finite(value) && value !== 0)) {
+    const springs = support.springs
+    if (springs !== undefined && springs.some((value) => finite(value) && value !== 0)) {
       collector.warn(
         'support-springs-not-exported',
         '支座的弹簧刚度（springs）不在 s2k 导出范围；该支座只写出 U1…R3 的固定掩码，弹簧在 SAP 里需要重新定义。',
-        supportLabel(support),
+        jointRef(joint.id),
       )
     }
-    if (Array.isArray(support.settlement) && support.settlement.some((value) => finite(value) && value !== 0)) {
+    const settlement = support.settlement
+    if (settlement !== undefined && settlement.some((value) => finite(value) && value !== 0)) {
       collector.warn(
         'support-settlement-not-exported',
         '支座的沉降（settlement）不在 s2k 导出范围；固定掩码照常写出，沉降需要再 SAP 里重新施加。',
-        supportLabel(support),
+        jointRef(joint.id),
       )
     }
-    if (support.axes !== undefined) {
+    if (joint.csys !== undefined) {
       collector.warn(
-        'support-axes-not-exported',
-        '支座的局部轴（axes）不在 s2k 导出范围；U1…R3 按全局方向写出，斜向约束需要再 SAP 里重建。',
-        supportLabel(support),
+        'joint-csys-not-exported',
+        '节点局部坐标系（csys）不在 s2k 导出范围：s2k 的 JOINT RESTRAINT 只有全局 U1…R3，' +
+          '斜向约束需要再 SAP 里重建（或改用框架局部轴）。',
+        jointRef(joint.id),
       )
     }
     if (mask === 0) {
       collector.skip(
         'support-not-exported',
         '支座没有任何固定的 U1…R3 自由度（例如 preset=spring：固定掩码为空）；s2k 的 JOINT RESTRAINT 表达不了纯弹簧，跳过该支座。',
-        supportLabel(support),
+        jointRef(joint.id),
       )
       continue
     }
-    const numericJointId = jointId as number
-    const existing = supportMaskByJoint.get(numericJointId)
-    if (existing !== undefined) {
-      // 文档允许同一 joint 上有多条支座；SAP 的 JOINT RESTRAINT 每节点一行，按并集合并。
-      existing.mask |= mask
-      continue
-    }
-    supportMaskByJoint.set(numericJointId, { label, mask })
-  }
-  for (const { label, mask } of supportMaskByJoint.values()) {
     supportRows.push(
       row([
         ['Joint', label],
@@ -1783,10 +1771,6 @@ function memberLabel(member: DocumentMemberV7): string {
   return name === '' ? `#${String(member.id)}` : `${name}（#${String(member.id)}）`
 }
 
-function supportLabel(support: SupportV7): string {
-  return `#${String(support.id)}`
-}
-
 function memberRef(id: number): string {
   return `构件 #${String(id)}`
 }
@@ -1821,7 +1805,7 @@ function degenerateCorners(corners: readonly Point3[]): boolean {
 }
 
 /** 支座固定掩码：显式 `fixed` 优先，否则按 preset 的唯一映射。 */
-function supportMaskOf(support: SupportV7): number {
+function supportMaskOf(support: JointSupport): number {
   if (support.fixed !== undefined && Number.isInteger(support.fixed) && support.fixed >= 0) {
     return support.fixed & 0b111111
   }

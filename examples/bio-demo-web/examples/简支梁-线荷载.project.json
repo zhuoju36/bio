@@ -88,7 +88,11 @@
         0,
         0,
         0
-      ]
+      ],
+      "support": {
+        "preset": "custom",
+        "fixed": 15
+      }
     },
     {
       "id": 2,
@@ -96,7 +100,11 @@
         6,
         0,
         0
-      ]
+      ],
+      "support": {
+        "preset": "custom",
+        "fixed": 4
+      }
     }
   ],
   "members": [
@@ -112,20 +120,6 @@
     }
   ],
   "groups": [],
-  "supports": [
-    {
-      "preset": "custom",
-      "fixed": 15,
-      "id": 2,
-      "joint": 1
-    },
-    {
-      "preset": "custom",
-      "fixed": 4,
-      "id": 3,
-      "joint": 2
-    }
-  ],
   "patterns": [
     {
       "name": "恒载",

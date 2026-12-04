@@ -372,7 +372,7 @@ test('属性（原语路径）：几何 / 物理 / 荷载三块同时可见，�
       typeof element.className === 'string' &&
       element.className.split(/\s+/).includes('bio-properties-table'),
   )
-  assert.equal(tables.length, 3, '三块各一张属性表')
+  assert.equal(tables.length, 2, '几何 / 物理各一张表；荷载块空态用 note（节点荷载不属于构件）')
   for (const table of tables) {
     assert.equal(table.tagName, 'TABLE')
     assert.match(table.textContent, /属性/)
@@ -386,8 +386,8 @@ test('属性（原语路径）：几何 / 物理 / 荷载三块同时可见，�
   // 物理 / 荷载的内容与几何同时可见（不需要切标签）。
   assert.match(root.textContent, /C30 #20/)
   assert.match(root.textContent, /3e\+7 kPa/)
-  assert.match(root.textContent, /风载样式/)
-  assert.match(root.textContent, /FX 30 kN/)
+  // 节点荷载锚结点（ADR-0057）：选中构件时荷载块如实空态。
+  assert.match(root.textContent, /当前选择没有可显示的荷载/)
   // β / 偏心的值仍然可见，但只是文本（没有输入框）。
   assert.match(root.textContent, /β/)
   assert.match(root.textContent, /\d+°/)

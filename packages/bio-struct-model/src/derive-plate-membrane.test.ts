@@ -463,7 +463,7 @@ test('派生：支座 axes 与纯板 / 纯膜互斥（点名去掉 axes 或改�
   })
   assert.throws(
     () => deriveAnalysisModel(model),
-    /plate-membrane-restraint-axes-unsupported[\s\S]*自动局部基[\s\S]*去掉 axes 或改用 shell/,
+    /plate-membrane-restraint-axes-unsupported[\s\S]*自动局部基[\s\S]*去掉 axes（csys）或改用 shell/,
   )
 })
 

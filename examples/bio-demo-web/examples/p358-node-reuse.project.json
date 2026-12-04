@@ -48,7 +48,10 @@
         0,
         0,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 2,
@@ -90,12 +93,5 @@
     }
   ],
   "groups": [],
-  "supports": [
-    {
-      "id": 10,
-      "preset": "fixed",
-      "joint": 1
-    }
-  ],
   "patterns": []
 }

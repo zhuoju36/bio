@@ -21,9 +21,9 @@ import {
   openMemberOrientationAssignDialog,
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
+  openJointCsysAssignDialog,
+  openJointSupportAssignDialog,
   openNodeCoordinatesAssignDialog,
-  openSupportAxesAssignDialog,
-  openSupportConstraintsAssignDialog,
   openSurfaceBehaviorAssignDialog,
   openSurfaceSectionAssignDialog,
   openSurfaceThicknessAssignDialog,
@@ -141,12 +141,18 @@ function surfaceDocument(behavior = 'shell') {
   return document
 }
 
+/** v6 夹具输入：支座折叠成 joint #1 的结点属性（ADR-0057）。 */
 function supportDocument() {
-  const document = sampleDocument()
-  document.supports = [
-    { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
-  ]
-  return document
+  return sampleDocument({
+    supports: [
+      { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+    ],
+  })
+}
+
+/** 带支座的结点列表（命令的目标身份是 joint）。 */
+function supportedJoints(document) {
+  return document.joints.filter((joint) => joint.support !== undefined)
 }
 
 function linkDocument() {
@@ -367,35 +373,35 @@ test('面厚度对话框：改 200 mm → 写截面定义（不是构件字段�
 
 /* ─────────────────────────── 支座 / 连接 ─────────────────────────── */
 
-test('支座局部轴对话框：α = 45° → patch {axes} 写支座', async () => {
+test('节点局部坐标系对话框：α = 45° → patch {csys} 写结点', async () => {
   const document = supportDocument()
-  const supports = document.supports
+  const joints = supportedJoints(document)
   const { fetch, requests } = createFetch()
   const { api, host } = createApi(createStubDocument())
   const view = viewOf(document, { fetchBox: { fetch } })
-  const dialog = openSupportAxesAssignDialog(api, { view, supports })
+  const dialog = openJointCsysAssignDialog(api, { view, joints })
   typeInto(byClass(host.last().handle.root, 'assign-axes-alpha'), '45')
   await confirmDialog(host)
   await dialog
-  // v7：PATCH /api/struct/supports/:id，body 直接是补丁（不再 {action,id,patch}）。
-  assert.equal(requests[0].url, '/api/struct/supports/8')
-  const axes = requests[0].body.axes
+  // v7：局部系属结点（ADR-0057）：PATCH /api/struct/joints/:id body `{ csys }`。
+  assert.equal(requests[0].url, `/api/struct/joints/${String(joints[0].id)}`)
+  const axes = requests[0].body.csys
   assert.ok(Math.abs(axes.x[0] - Math.SQRT1_2) < 1e-6)
   assert.ok(Math.abs(axes.x[1] - Math.SQRT1_2) < 1e-6)
 })
 
-test('支座约束对话框：选「铰接」→ patch {preset:pinned}', async () => {
+test('节点支座对话框：选「铰接」→ patch {support:{preset:pinned}}', async () => {
   const document = supportDocument()
-  const supports = document.supports
+  const joints = supportedJoints(document)
   const { fetch, requests } = createFetch()
   const { api, host } = createApi(createStubDocument())
   const view = viewOf(document, { fetchBox: { fetch } })
-  const dialog = openSupportConstraintsAssignDialog(api, { view, supports })
+  const dialog = openJointSupportAssignDialog(api, { view, joints })
   byClass(host.last().handle.root, 'assign-support-preset').value = 'pinned'
   await confirmDialog(host)
   await dialog
-  assert.equal(requests[0].url, '/api/struct/supports/8')
-  assert.deepEqual(requests[0].body, { preset: 'pinned' })
+  assert.equal(requests[0].url, `/api/struct/joints/${String(joints[0].id)}`)
+  assert.deepEqual(requests[0].body, { support: { preset: 'pinned' } })
 })
 
 test('连接刚度对话框：改 k3 → patch {stiffness} 写连接', async () => {

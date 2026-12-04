@@ -70,7 +70,7 @@ export interface StateMember {
   readonly section: string
   readonly material: string
   /**
-   * 单元端点结点 id（`[i, j, ...]`；板/墙单元是角点）。
+   * 单元端点节点 id（`[i, j, ...]`；板/墙单元是角点）。
    *
    * **坐标不在这里**：端点坐标已经随 `nodes[].coords` 下发过一次，10 万构件
    * 每行再带一份 `from`/`to` 是纯重复载荷（`huge` 基准实测 JSON 36.9 → 33.1 MB）。
@@ -133,7 +133,8 @@ export interface StateResponse {
    * `POST /api/struct/open` 的 `document` 字段。
    *
    * Phase 7b 起显示路径硬切 v7：`joints` / `members[].joints` /
-   * `supports[].joint` / `groups[].jointIds` 是几何与锚点的唯一表达，不再下发
+   * `joints[].support` / `joints[].csys` / `groups[].jointIds` 是几何、支座与局部系
+   * 的唯一表达（ADR-0057），不再下发
    * `points` / `corners` / `vertices` / `isolatedNodes` / `target{member,end}`。
    * 编辑端点本阶段仍收 v6 形状，但**读路径**不再经过 `toV6View` 投影
    * （投影会丢掉 `interiorJoints`）。
@@ -311,7 +312,7 @@ export function buildStateResponse(
 /**
  * `/api/state` 的**响应对象缓存**（键 = 工作区 + 文档修订号）。
  *
- * 为什么不是"只缓存派生结果"：响应还要拼 100k 行构件表与结点表，那本身也是
+ * 为什么不是"只缓存派生结果"：响应还要拼 100k 行构件表与节点表，那本身也是
  * 几十毫秒；同一 revision 的重复请求（首屏宿主 + 视口各拉一次、刷新、轮询）
  * 拿到的是**同一个对象**，拼表一次都不再做。响应内容逐字段与现算一致
  * （它就是现算出来的那一份，只是被留下来复用）。

@@ -325,7 +325,7 @@ export function resultsCsvResponse(snapshot: StructSnapshotLike, caseName: strin
   return csvResponse(fileName, result.csv)
 }
 
-/** `GET /api/struct/export/model.csv`：当前文档的结点/构件/荷载表。 */
+/** `GET /api/struct/export/model.csv`：当前文档的节点/构件/荷载表。 */
 export function modelCsvResponse(
   document: ProjectDocumentV7 | null | undefined,
 ): ApiResponse {

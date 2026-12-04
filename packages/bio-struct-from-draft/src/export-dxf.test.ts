@@ -104,7 +104,14 @@ function fixtureJoints(): readonly Joint[] {
     // v6 的 isolatedNodes = 没有被任何构件引用的 joint；这里只有一个新坐标。
     { id: 24, coords: [30, 0, 0] },
   )
-  return joints
+  // 支座是结点属性（ADR-0057）：joint 1 与面角点 joint 8 各一个。
+  return joints.map((joint) =>
+    joint.id === 1
+      ? { ...joint, support: { preset: 'fixed' } as const }
+      : joint.id === 8
+        ? { ...joint, support: { preset: 'fixed' } as const }
+        : joint,
+  )
 }
 
 /**
@@ -192,11 +199,6 @@ function fixtureDocument(): ProjectDocumentV7 {
     surfaceSections: [],
     materials: [C30],
     groups: GROUPS,
-    supports: [
-      { id: 1, joint: 1, preset: 'fixed' },
-      // 原 v6 target 是面 3 的 j 端 = corners[2] = joint 8。
-      { id: 2, joint: 8, preset: 'fixed' },
-    ],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -284,16 +286,16 @@ test('连接（members[kind:link]）→ 单独 LINK 图层的 line；支座 / �
   assert.deepEqual(entitiesOn(result, 'LINK')[1]!.points, [100, 0, 101, 0])
 })
 
-test('支座 → point：直接锚 support.joint 的坐标', () => {
+test('支座 → point：支座是结点属性，锚点就是该结点坐标（sourceId = joint id）', () => {
   const result = exportWith({ includeSupports: true })
   const points = entitiesOn(result, 'SUPPORT')
   assert.equal(points.length, 2)
   const byId = new Map(points.map((entity) => [entity.sourceId, entity]))
   assert.deepEqual(byId.get(1)!.points, [0, 0])
   assert.deepEqual(byId.get(1)!.points3d, [0, 0, 0])
-  assert.deepEqual(byId.get(2)!.points, [4, 3])
-  // 面端支座：joint 8 = corners[2]，z = 4。
-  assert.deepEqual(byId.get(2)!.points3d, [4, 3, 4])
+  assert.deepEqual(byId.get(8)!.points, [4, 3])
+  // joint 8 = 面角点 corners[2]，z = 4。
+  assert.deepEqual(byId.get(8)!.points3d, [4, 3, 4])
 })
 
 test('结点 → point：document.joints 去重写出（孤立 joint 不重复）', () => {
@@ -388,7 +390,6 @@ test('precision：默认 6 位；显式给 2 位时按 mm 取整', () => {
       { id: 100, coords: [1 / 3, 0, 0] },
     ],
     members: [oneThird],
-    supports: [],
     groups: [],
   }
   const meters = documentToDraftJson(withThird, {})
@@ -419,7 +420,6 @@ test('空模型：0 图元、无图层、bbox=null、skipped=[]', () => {
     ...fixtureDocument(),
     joints: [],
     members: [],
-    supports: [],
   }
   const result = documentToDraftJson(empty, ALL_OPTIONS)
   assert.deepEqual(result.entities, [])
@@ -460,7 +460,6 @@ test('不可表达项进 skipped：坏 joints / 未知种类，不静默丢', ()
       { id: 24, kind: 'beam' as DocumentMemberV7['kind'], joints: [1, 2], materialId: 1 },
       { id: 31, kind: 'link', joints: [1], stiffness: [1, 0, 0, 0, 0, 0] as SixDof },
     ],
-    supports: [{ id: 41, joint: 999, preset: 'fixed' }],
   }
   const result = documentToDraftJson(broken, ALL_OPTIONS)
   assert.equal(skipSum(result, 'frame-joints-invalid'), 2)
@@ -468,7 +467,6 @@ test('不可表达项进 skipped：坏 joints / 未知种类，不静默丢', ()
   assert.equal(skipSum(result, 'solid-joints-unsupported'), 1)
   assert.equal(skipSum(result, 'member-kind-unsupported'), 1)
   assert.equal(skipSum(result, 'link-joints-invalid'), 1)
-  assert.equal(skipSum(result, 'support-joint-missing'), 1)
   assert.equal(skipSum(result, 'joint-invalid'), 2)
   assert.ok(result.skipped.every((entry) => entry.reason.length > 0))
 })

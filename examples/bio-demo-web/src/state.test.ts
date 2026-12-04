@@ -98,9 +98,11 @@ test('state：每个演示工作区都同时给摘要与完整文档，完整文
       assert.equal('vertices' in member, false, 'v7 不再有 vertices')
     }
     assert.equal('isolatedNodes' in response.projectDocument, false, 'v7 取消 isolatedNodes')
-    for (const support of response.projectDocument.supports) {
-      assert.equal(typeof support.joint, 'number', `${workspace.id} 支座必须锚 joint`)
-      assert.equal('target' in support, false, 'v7 不再有 support.target')
+    assert.equal('supports' in response.projectDocument, false, 'v7 不再有 supports 数组（ADR-0057）')
+    for (const joint of response.projectDocument.joints) {
+      if (joint.support === undefined) continue
+      assert.equal(typeof joint.support.preset, 'string', `${workspace.id} 支座必须有 preset`)
+      assert.equal('target' in joint.support, false, 'v7 不再有 support.target')
     }
     for (const group of response.projectDocument.groups) {
       assert.equal('nodeRefs' in group, false, 'v7 编组不再有 nodeRefs')

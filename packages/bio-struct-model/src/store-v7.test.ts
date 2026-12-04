@@ -28,6 +28,7 @@ import type {
   DocumentMember,
   FrameSectionDef,
   Joint,
+  LocalAxes,
   MaterialDef,
   Point3,
   ProjectDocument,
@@ -141,6 +142,11 @@ function coordsOfMember(store: StructModelStore, memberId: number): readonly Poi
   })
 }
 
+/** 绕全局 z 轴转 90° 的右手单位基（精确 0 / ±1）。 */
+const CSYS_90: LocalAxes = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }
+/** 绕全局 z 轴转 180° 的右手单位基（与 {@link CSYS_90} 不同）。 */
+const CSYS_180: LocalAxes = { x: [-1, 0, 0], y: [0, -1, 0], z: [0, 0, 1] }
+
 /** 两根梁在 (3,0,0) **共享**一个 joint（同一个坐标）。 */
 function sharedJointDocument(): ProjectDocumentV7 {
   return baseDocument({
@@ -243,8 +249,8 @@ test('v7：joinJoints 重映射构件端点 / 支座 / 荷载 / 编组 / 刚性�
   const sites = store.jointReferences(keep)
   assert.deepEqual(
     sites.map((site) => site.kind).sort(),
-    ['group', 'load', 'member-endpoint', 'member-endpoint', 'rigid-link', 'support'],
-    '合并后的 joint 被六处引用：两根构件端点 + 支座 + 荷载 + 编组 + 刚性连接',
+    ['group', 'load', 'member-endpoint', 'member-endpoint', 'rigid-link'],
+    '合并后的 joint 被五处引用：两根构件端点 + 荷载 + 编组 + 刚性连接（支座不是引用）',
   )
 
   const after = store.documentV7()
@@ -260,7 +266,12 @@ test('v7：joinJoints 重映射构件端点 / 支座 / 荷载 / 编组 / 刚性�
   assert.deepEqual(after.groups[0]?.jointIds, [keep], '编组节点成员跟着重映射')
   assert.equal(after.rigidLinks?.[0]?.master, keep, '刚性连接 master 跟着重映射')
   assert.equal(after.rigidLinks?.[0]?.slave, tail, '刚性连接 slave 跟着重映射')
-  assert.equal(after.supports[0]?.joint, keep, '支座锚点跟着重映射')
+  // 支座是结点属性：target 没有、source 有 → 继承（ADR-0057 §6）。
+  assert.deepEqual(
+    store.getJoint(keep)?.support,
+    { preset: 'pinned' },
+    'source 的支座被 target 继承',
+  )
   assert.deepEqual(after.patterns[0]?.loads[0], {
     kind: 'nodal',
     joint: keep,
@@ -294,6 +305,73 @@ test('v7：joinJoints 会造零长度构件 / 重复 joint / 自连刚性连接�
   assert.equal(store.commands.size, stepsBefore, '拒绝时不占撤销步')
 })
 
+test('v7：joinJoints 的 support / csys 合并三条规则（继承 / 都相同 / 冲突拒绝）', () => {
+  // 1) target 没有 → 继承 source 的属性。
+  const inherit = StructModelStore.from(baseDocument())
+  const keepInherit = jointId(inherit, [0, 0, 0])
+  const sourceInherit = inherit.addJoint([0, 3, 0])
+  inherit.setJointSupport(sourceInherit, { preset: 'pinned' })
+  inherit.setJointCsys(sourceInherit, CSYS_90)
+  inherit.joinJoints(keepInherit, sourceInherit)
+  assert.deepEqual(inherit.getJoint(keepInherit)?.support, { preset: 'pinned' })
+  assert.deepEqual(inherit.getJoint(keepInherit)?.csys, CSYS_90)
+
+  // 2) 两者都有且**逐字段相同** → 视为同一个，合并成功、保留 target 的身份。
+  const equal = StructModelStore.from(baseDocument())
+  const keepEqual = jointId(equal, [0, 0, 0])
+  const sourceEqual = equal.addJoint([0, 3, 0])
+  for (const id of [keepEqual, sourceEqual]) {
+    equal.setJointSupport(id, { preset: 'pinned' })
+    equal.setJointCsys(id, CSYS_90)
+  }
+  equal.joinJoints(keepEqual, sourceEqual)
+  assert.equal(equal.getJoint(sourceEqual), undefined)
+  assert.deepEqual(equal.getJoint(keepEqual)?.support, { preset: 'pinned' })
+  assert.deepEqual(equal.getJoint(keepEqual)?.csys, CSYS_90)
+
+  // 3) 两者都有且不同 → 整批拒绝（合并不替用户在两条约束里做选择）。
+  const supportConflict = StructModelStore.from(baseDocument())
+  const keepConflict = jointId(supportConflict, [0, 0, 0])
+  const sourceConflict = supportConflict.addJoint([0, 3, 0])
+  supportConflict.setJointSupport(keepConflict, { preset: 'pinned' })
+  supportConflict.setJointSupport(sourceConflict, { preset: 'fixed' })
+  const beforeConflict = supportConflict.documentV7()
+  const stepsConflict = supportConflict.commands.size
+  assert.throws(
+    () => supportConflict.joinJoints(keepConflict, sourceConflict),
+    (error: unknown) =>
+      error instanceof Error &&
+      /会丢掉一个支座/.test(error.message) &&
+      /被拒绝/.test(error.message),
+  )
+  assert.deepEqual(supportConflict.documentV7(), beforeConflict, '拒绝时不改文档')
+  assert.equal(supportConflict.commands.size, stepsConflict, '拒绝时不占撤销步')
+
+  const csysConflict = StructModelStore.from(baseDocument())
+  const keepCsys = jointId(csysConflict, [0, 0, 0])
+  const sourceCsys = csysConflict.addJoint([0, 3, 0])
+  csysConflict.setJointCsys(keepCsys, CSYS_90)
+  csysConflict.setJointCsys(sourceCsys, CSYS_180)
+  assert.throws(
+    () => csysConflict.joinJoints(keepCsys, sourceCsys),
+    /局部坐标系 csys/,
+  )
+  assert.equal(csysConflict.getJoint(sourceCsys)?.id, sourceCsys, '拒绝后 source 仍在')
+})
+
+test('v7：splitJoint 的新结点不继承 csys（只继承"没有"），原结点保留', () => {
+  const store = StructModelStore.from(sharedJointDocument())
+  const shared = jointId(store, [3, 0, 0])
+  store.setJointCsys(shared, CSYS_90)
+
+  const { created, notes } = store.splitJoint(shared)
+  const second = created[0]
+  assert.ok(second !== undefined)
+  assert.deepEqual(store.getJoint(shared)?.csys, CSYS_90, '原结点保留局部坐标系')
+  assert.equal(store.getJoint(second)?.csys, undefined, '新结点不继承 csys')
+  assert.match(notes.join('\n'), /局部坐标系/)
+})
+
 /* ───────────────────────────── 4. removeJoint：引用守卫 ───────────────────────────── */
 
 test('v7：removeJoint 有引用时拒绝并列出全部引用方，文档不变', () => {
@@ -308,7 +386,7 @@ test('v7：removeJoint 有引用时拒绝并列出全部引用方，文档不变
       error instanceof Error &&
       /结点 3/.test(error.message) &&
       /构件 2 的 i 端点/.test(error.message) &&
-      /支座 6/.test(error.message) &&
+      !/支座/.test(error.message) &&
       /荷载样式「恒载」的 loads\[0\]/.test(error.message) &&
       /编组 10/.test(error.message) &&
       /刚性连接 8/.test(error.message),
@@ -339,7 +417,7 @@ test('v7：splitJoint 把共享 joint 拆成每构件一个（坐标不变、身
   const shared = jointId(store, [3, 0, 0])
   const stepsBefore = store.commands.size
 
-  const created = store.splitJoint(shared)
+  const { created } = store.splitJoint(shared)
   assert.equal(created.length, 1, '两个引用点 → 新建一个 joint，第一个保留原 id')
   const second = created[0]
   assert.ok(second)
@@ -389,14 +467,18 @@ test('v7：拆分出来的 joint 在后续非几何编辑中保持独立（不�
     }),
   )
   const shared = jointId(store, [3, 0, 0])
-  // 迁移后支座锚在 shared joint 上（v6 的 member 2 i 端 → joint id）。
-  assert.equal(store.documentV7().supports[0]?.joint, shared)
+  // 迁移后支座是 shared joint 的属性（v6 的 member 2 i 端 → joint id）。
+  assert.deepEqual(store.getJoint(shared)?.support, { preset: 'pinned' })
 
-  const [second] = store.splitJoint(shared)
+  const { created, notes } = store.splitJoint(shared)
+  const [second] = created
   assert.ok(second)
   assert.notEqual(shared, second)
-  // 支座 / 荷载 / 编组按"第一个引用点保留原 joint"留在 shared 上。
-  assert.ok(store.jointReferences(shared).some((site) => site.kind === 'support'))
+  // 支座 / 荷载 / 编组按"第一个引用点保留原 joint"留在 shared 上；
+  // 新结点**不继承**支座 / csys（凭空多一个支座是错的），并在 notes 里写明。
+  assert.deepEqual(store.getJoint(shared)?.support, { preset: 'pinned' })
+  assert.equal(store.getJoint(second)?.support, undefined, '新结点不继承支座')
+  assert.match(notes.join('\n'), /不继承支座/)
   assert.ok(store.jointReferences(shared).some((site) => site.kind === 'load'))
   assert.ok(store.jointReferences(shared).some((site) => site.kind === 'group'))
 
@@ -411,7 +493,11 @@ test('v7：拆分出来的 joint 在后续非几何编辑中保持独立（不�
   const document = store.documentV7()
   assert.deepEqual(coordsOfMember(store, 1), [[0, 0, 0], [3, 0, 0]])
   assert.deepEqual(coordsOfMember(store, 2), [[4, 0, 0], [6, 0, 0]])
-  assert.equal(document.supports[0]?.joint, shared, '支座仍锚在未移动的 joint 上')
+  assert.deepEqual(
+    store.getJoint(shared)?.support,
+    { preset: 'pinned' },
+    '支座仍在未移动的原 joint 上',
+  )
   assert.deepEqual(document.patterns[0]?.loads[0], {
     kind: 'nodal',
     joint: shared,
@@ -424,7 +510,7 @@ test('v7：只有一个引用点（或没有）的 joint 拆分是空操作，�
   const store = StructModelStore.from(baseDocument())
   const stepsBefore = store.commands.size
   const solo = jointId(store, [0, 0, 0])
-  assert.deepEqual(store.splitJoint(solo), [])
+  assert.deepEqual(store.splitJoint(solo).created, [])
   assert.equal(store.commands.size, stepsBefore)
 })
 

@@ -851,7 +851,6 @@ test('释放：两端同时释放同一平动 / 扭转（机构）跳过并计�
         releases: { i: ['ux'], j: ['ux'] },
       },
     ],
-    supports: [],
     patterns: [],
     groups: [],
   })
@@ -1007,7 +1006,6 @@ test('排除项：体块 / 变截面 / 只导荷面 / Link / 刚性连接逐类�
 test('空模型：只有体块 / 只导荷面 → S2kExportError s2k-nothing-to-export（含 skipped）', () => {
   const document = makeDocumentV7({
     members: MEMBERS.filter((member) => member.id === 1010 || member.id === 1012),
-    supports: [],
     patterns: [],
     groups: [],
     links: [],
@@ -1081,7 +1079,6 @@ test('请求：成功 200 返回 text / bytes / filename / stats / bbox；locked
 test('请求：空模型 422 并带 skipped 明细', async () => {
   const onlySolid = makeDocumentV7({
     members: MEMBERS.filter((member) => member.id === 1010),
-    supports: [],
     patterns: [],
     groups: [],
   })
@@ -1111,7 +1108,11 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   assert.equal(imported.frameSections.length, exported.stats.frameSections)
   assert.equal(imported.surfaceSections.length, exported.stats.surfaceSections)
   assert.equal(imported.materials.length, exported.stats.materials)
-  assert.equal(imported.supports.length, exported.stats.supports)
+  // ADR-0057：支座是结点属性——统计"带支座的结点数"。
+  assert.equal(
+    imported.joints.filter((joint) => joint.support !== undefined).length,
+    exported.stats.supports,
+  )
   assert.equal(imported.patterns.length, exported.stats.patterns)
   assert.equal(report.counts.joints, exported.stats.joints)
   assert.equal(report.counts.frames, exported.stats.frames)
@@ -1204,20 +1205,17 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   assertRel(slab.params['thickness'], 0.12, '面厚度')
 
   // 支座：v7 直接锚 joint，按结点坐标 + 掩码比较（joint id 也可能原样保真）。
-  const jointPointOf = (doc: ProjectDocumentV7, jointId: number): Point3 | undefined =>
-    doc.joints.find((joint) => joint.id === jointId)?.coords
-  const importedSupports = imported.supports.map((support) => {
-    const point = jointPointOf(imported, support.joint)
-    return { key: point === undefined ? '?' : nodeKey(point), mask: support.fixed ?? 0 }
-  })
-  const originalSupports = document.supports
-    // id=4 是纯弹簧（固定掩码 0），导出时跳过；其余（含锚在变截面上的 id=5，
-    // 现在 joint 在 JOINT 表里，支座可以写出）都应往返。
-    .filter((support) => support.id !== 4)
-    .map((support) => {
-      const point = jointPointOf(document, support.joint)
-      return { key: point === undefined ? '?' : nodeKey(point), mask: support.fixed ?? 0 }
-    })
+  const supportsOf = (doc: ProjectDocumentV7) =>
+    doc.joints
+      .filter((joint) => joint.support !== undefined)
+      .map((joint) => ({
+        key: nodeKey(joint.coords),
+        mask: joint.support?.fixed ?? 0,
+      }))
+  // 纯弹簧（固定掩码 0）导出时跳过；其余（含锚在变截面构件端点上的那条，
+  // 现在 joint 在 JOINT 表里，支座可以写出）都应往返。
+  const importedSupports = supportsOf(imported)
+  const originalSupports = supportsOf(document).filter((entry) => entry.mask !== 0)
   assert.deepEqual(importedSupports, originalSupports)
 
   // 释放 / β。
@@ -1354,7 +1352,6 @@ function gravityDocument(): ProjectDocumentV7 {
         ],
       },
     ],
-    supports: [],
     groups: [],
     links: [],
     rigidLinks: [],

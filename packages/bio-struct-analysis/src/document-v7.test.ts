@@ -11,10 +11,17 @@ import { test } from 'node:test'
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
 import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
-import type { DocumentMemberV7, ProjectDocument, ProjectDocumentV7 } from './document.ts'
-import { documentV7FromV6Shape } from './migrate-document.ts'
-import type { DocumentValidationReport } from './validate-document.ts'
-import { validateProjectDocumentV7 } from './validate-document.ts'
+import type {
+  DocumentMemberV7,
+  LocalAxes,
+  ProjectDocument,
+  ProjectDocumentV7,
+  Support,
+} from './document.ts'
+import { documentV7FromV6Shape, toV6View } from './migrate-document.ts'
+import type { DocumentIssue, DocumentValidationReport } from './validate-document.ts'
+import { validateProjectDocument, validateProjectDocumentV7 } from './validate-document.ts'
+import { StructSpecializationRegistry } from './specialization.ts'
 
 const GUID = encodeIfcGuid('00000000-0000-4000-8000-000000000007')
 
@@ -245,16 +252,8 @@ test('v7 校验：构件引用不存在的 joint → member-joint-missing', () =
   assert.ok(codesOf(report).includes('member-joint-missing'))
 })
 
-test('v7 校验：支座 / 结点荷载 / 编组引用不存在的 joint → 各自的可操作错误码', () => {
+test('v7 校验：结点荷载 / 编组引用不存在的 joint → 各自的可操作错误码', () => {
   const base = migratedDoc()
-  const support = base.supports[0]
-  assert.ok(support !== undefined)
-  const withBadSupport: ProjectDocumentV7 = {
-    ...base,
-    supports: [{ ...support, joint: 999 }, ...base.supports.slice(1)],
-  }
-  assert.ok(codesInV7(withBadSupport).includes('support-joint-missing'))
-
   const pattern = base.patterns[0]
   assert.ok(pattern !== undefined)
   const nodal = pattern.loads.find((load) => load.kind === 'nodal')
@@ -364,7 +363,6 @@ test('v7 校验：非法 / 缺失输入只报问题，不抛异常（畸形文�
     formatVersion: 7,
     joints: null,
     members: {},
-    supports: 'x',
     groups: [null],
     patterns: [{ id: 'bad', loads: [null, { kind: 'nodal', joint: 'x' }] }],
     nextId: Number.NaN,
@@ -533,4 +531,236 @@ test('v7 校验：solid 6 个 joint 是计划预留的楔形个数，契约层�
     false,
     '6 点是契约层预留值，不应报个数错误',
   )
+})
+
+/* ═══════════════════ ADR-0057：支座 = 结点属性 + 结点局部轴 ═══════════════════ */
+
+/** R45 基：绕全局 Z 转 45° 的右手单位正交基。 */
+function r45Axes(): LocalAxes {
+  return {
+    x: [Math.SQRT1_2, Math.SQRT1_2, 0],
+    y: [-Math.SQRT1_2, Math.SQRT1_2, 0],
+    z: [0, 0, 1],
+  }
+}
+
+function v7Registries() {
+  return { specializations: new StructSpecializationRegistry() }
+}
+
+test('v7 校验：残留 supports 字段 → joint-support-attribute-required（空数组也拒绝）', () => {
+  const base = migratedDoc()
+  for (const supports of [[], [{ id: 7, joint: 1, preset: 'fixed' }]] as const) {
+    const doc = { ...base, supports } as unknown as ProjectDocumentV7
+    const issue = v7Report(doc).issues.find(
+      (candidate) => candidate.code === 'joint-support-attribute-required',
+    )
+    assert.ok(issue, `supports=${JSON.stringify(supports)} 必须被显式拒绝，不能静默忽略`)
+    assert.equal(issue.severity, 'error')
+    assert.equal(issue.subject, 'supports')
+    assert.match(issue.message, /支座已改为结点属性/u)
+  }
+})
+
+test('v7 校验：节点荷载 / 强制位移带位置键 → nodal-load-position-removed / displacement-load-position-removed', () => {
+  const base = migratedDoc()
+  const pattern = base.patterns[0]
+  assert.ok(pattern !== undefined)
+  const doc = {
+    ...base,
+    patterns: [
+      {
+        ...pattern,
+        loads: [
+          { kind: 'nodal', joint: 1, components: { fz: -1000 }, member: 1, end: 'j' },
+          { kind: 'displacement', joint: 1, components: { ux: 0.001 }, at: 0.5 },
+        ],
+      },
+    ],
+  } as unknown as ProjectDocumentV7
+  const codes = codesInV7(doc)
+  assert.ok(codes.includes('nodal-load-position-removed'), `实际 ${codes.join('、')}`)
+  assert.ok(codes.includes('displacement-load-position-removed'), `实际 ${codes.join('、')}`)
+})
+
+test('v7 校验：joint csys 形状 / 单位 / 正交 / 右手 → joint-csys-* 四类错误', () => {
+  const base = migratedDoc()
+  const withCsys = (csys: unknown): ProjectDocumentV7 =>
+    ({
+      ...base,
+      joints: base.joints.map((joint) =>
+        joint.id === 1 ? { ...joint, csys: csys as LocalAxes } : joint,
+      ),
+    }) as ProjectDocumentV7
+
+  const malformed = codesInV7(withCsys({ x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] }))
+  assert.ok(malformed.includes('joint-csys-invalid'), `实际 ${malformed.join('、')}`)
+
+  const axes = r45Axes()
+  const scaled = { ...axes, x: [axes.x[0] * (1 + 1e-6), axes.x[1] * (1 + 1e-6), axes.x[2]] }
+  const notUnit = codesInV7(withCsys(scaled))
+  assert.ok(notUnit.includes('joint-csys-not-unit'), `实际 ${notUnit.join('、')}`)
+  assert.equal(notUnit.includes('joint-csys-not-orthogonal'), false, '等比例放大不改变点积')
+
+  const skewed = { ...axes, y: [0, 1, 0] as const }
+  assert.ok(codesInV7(withCsys(skewed)).includes('joint-csys-not-orthogonal'))
+
+  const leftHanded = { ...axes, y: [Math.SQRT1_2, -Math.SQRT1_2, 0] as const }
+  const left = codesInV7(withCsys(leftHanded))
+  assert.ok(left.includes('joint-csys-left-handed'), `实际 ${left.join('、')}`)
+  assert.equal(left.includes('joint-csys-not-orthogonal'), false, '取反一轴不破坏正交性')
+})
+
+test('v7 校验：纯板 / 纯膜 + joint csys → joint-csys-plate-membrane-unsupported', () => {
+  const base = migratedDoc()
+  const doc: ProjectDocumentV7 = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 4 ? { ...member, surface: { behavior: 'plate' as const } } : member,
+    ),
+    joints: base.joints.map((joint) =>
+      joint.id === 1 ? { ...joint, csys: r45Axes() } : joint,
+    ),
+  }
+  const codes = codesInV7(doc)
+  assert.ok(codes.includes('joint-csys-plate-membrane-unsupported'), `实际 ${codes.join('、')}`)
+})
+
+test('documentV7FromV6Shape：v6 supports 折叠成 joint.support / joint.csys，产出不再有 supports', () => {
+  const v6 = fixtureV6()
+  const axes = r45Axes()
+  const withAxes: ProjectDocument = {
+    ...v6,
+    supports: v6.supports.map((support) => (support.id === 7 ? { ...support, axes } : support)),
+  }
+  const result = documentV7FromV6Shape(withAxes)
+  assert.equal(
+    Object.hasOwn(result.document as unknown as object, 'supports'),
+    false,
+    '产出不得再带 supports 字段',
+  )
+  assert.deepEqual(
+    result.issues.filter((issue) => issue.severity === 'error'),
+    [],
+    '合法 v6 支座的折叠不应产生 error',
+  )
+  const fixedJoint = result.document.joints.find((joint) => joint.support?.preset === 'fixed')
+  assert.ok(fixedJoint, 'fixed 支座必须折叠到目标 joint')
+  assert.deepEqual(fixedJoint.support, { preset: 'fixed' })
+  assert.deepEqual(fixedJoint.csys, axes, 'v6 的 axes 上移成该 joint 的 csys')
+  const pinnedJoint = result.document.joints.find((joint) => joint.support?.preset === 'pinned')
+  assert.ok(pinnedJoint, 'pinned 支座必须折叠到目标 joint')
+  assert.equal(pinnedJoint.csys, undefined, '没有 axes 的支座不给 joint 造 csys')
+})
+
+test('documentV7FromV6Shape：同一 joint 多条 v6 支座 → support-target-duplicate（不静默取其一）', () => {
+  const v6 = fixtureV6()
+  const first = v6.supports[0]
+  assert.ok(first !== undefined)
+  const duplicate: Support = { id: 99, target: first.target, preset: 'pinned' }
+  const result = documentV7FromV6Shape({
+    ...v6,
+    nextId: 100,
+    supports: [first, duplicate],
+  })
+  const issue = result.issues.find((candidate) => candidate.code === 'support-target-duplicate')
+  assert.ok(issue, '同一 joint 的两条 v6 支座必须显式报告')
+  assert.equal(issue.severity, 'error')
+  assert.match(issue.message, /不.*静默合并|不会.*静默合并/u)
+  const folded = result.document.joints.filter((joint) => joint.support !== undefined)
+  assert.equal(folded.length, 1, '一个结点只能有一条 support')
+  assert.deepEqual(folded[0]?.support, { preset: 'fixed' }, '保留先出现的一条并显式报告')
+})
+
+test('toV6View：joints[].support 展开成 supports[]（反查构件端点），csys → axes', () => {
+  const base = migratedDoc()
+  const axes = r45Axes()
+  // joint 1 有支座（fixed）→ 展开成 supports[]；joint 2 只有 csys → 不可表达 warning。
+  const doc: ProjectDocumentV7 = {
+    ...base,
+    joints: base.joints.map((joint) => {
+      if (joint.id === 1) return { ...joint, csys: axes }
+      if (joint.id === 2) return { ...joint, csys: axes }
+      return joint
+    }),
+  }
+  const issues: DocumentIssue[] = []
+  const view = toV6View(doc, { onIssue: (issue) => issues.push(issue) })
+
+  const fixedSupport = view.supports.find((support) => support.preset === 'fixed')
+  assert.ok(fixedSupport, 'joint.support 必须展开成 v6 支座')
+  assert.deepEqual(fixedSupport.target, { kind: 'member-end', member: 1, end: 'i' })
+  assert.deepEqual(fixedSupport.axes, axes, 'joint.csys 写进该支座的 axes')
+
+  const warning = issues.find((issue) => issue.code === 'view-joint-csys-not-representable')
+  assert.ok(warning, '有 csys 无 support 的 joint 必须报 warning')
+  assert.equal(warning.severity, 'warning')
+  assert.equal(warning.subject, 2)
+
+  const maxSupportId = Math.max(...view.supports.map((support) => support.id))
+  assert.ok(view.nextId > maxSupportId, '视图 nextId 必须抬到新支座号之上')
+})
+
+test('toV6View：有 support 但反查不到构件端点 → error view-support-anchor-missing（不造假锚点）', () => {
+  const base = migratedDoc()
+  const doc: ProjectDocumentV7 = {
+    ...base,
+    nextJointId: 16,
+    joints: [...base.joints, { id: 15, coords: [50, 50, 50], support: { preset: 'fixed' } }],
+  }
+  const issues: DocumentIssue[] = []
+  const view = toV6View(doc, { onIssue: (issue) => issues.push(issue) })
+  const issue = issues.find((candidate) => candidate.code === 'view-support-anchor-missing')
+  assert.ok(issue, '反查不到端点必须报 error')
+  assert.equal(issue.severity, 'error')
+  assert.equal(issue.subject, 15)
+  assert.equal(
+    view.supports.some((support) => support.target.member === 15),
+    false,
+    '不能为了展开而造一个假锚点',
+  )
+})
+
+test('nodal-load-conflict：每条分量先按各自 joint 的 csys 旋转到全局再求和', () => {
+  const base = migratedDoc()
+  const pattern = base.patterns[0]
+  assert.ok(pattern !== undefined)
+  // 两个**坐标重合、身份不同**的 joint：joint 1（全局基）与 joint 15（R45 基）。
+  // 两者都是构件端点，v6 视图能把它们各自锚回 member-end；v6 校验器按坐标键
+  // 把它们并成同一物理结点，合力必须按旋转后的全局分量求和。
+  const doc: ProjectDocumentV7 = {
+    ...base,
+    nextId: 19,
+    nextJointId: 17,
+    joints: [
+      ...base.joints.map((joint) =>
+        joint.id === 1
+          ? { ...joint, csys: { x: [1, 0, 0] as const, y: [0, 1, 0] as const, z: [0, 0, 1] as const } }
+          : joint,
+      ),
+      { id: 15, coords: [0, 0, 0], csys: r45Axes() },
+      { id: 16, coords: [0, 1, 0] },
+    ],
+    members: [
+      ...base.members,
+      { id: 18, kind: 'frame', joints: [15, 16], sectionId: 1, materialId: 1 },
+    ],
+    patterns: [
+      {
+        ...pattern,
+        selfWeightMultiplier: 0,
+        loads: [
+          { kind: 'nodal', joint: 1, components: { fx: 1 } },
+          { kind: 'nodal', joint: 15, components: { fy: 1 } },
+        ],
+      },
+    ],
+  }
+  const view = toV6View(doc)
+  const report = validateProjectDocument(view, v7Registries())
+  const conflict = report.issues.find((issue) => issue.code === 'nodal-load-conflict')
+  assert.ok(conflict, `实际 ${report.issues.map((issue) => issue.code).join('、')}`)
+  // 全局 fx=1；R45 基下的局部 fy=1 → 全局 (−√½, √½, 0)；合力 (0.292893, 0.707107, 0)。
+  // 若忘了旋转，会得到 (1, 1, 0)——方向就错了。
+  assert.match(conflict.message, /\(0\.292893, 0\.707107, 0\)/u)
 })
