@@ -42,7 +42,7 @@ test('openPath：摘要/树/索引/几何分页都进入状态', () => {
     assert.equal(state.geometry.generated, true)
     assert.equal(state.geometry.stats?.triangleCount, 2)
     assert.deepEqual(client.calls.openPath, ['/tmp/minimal-IFC4.ifc'])
-    assert.deepEqual(client.calls.geometry, [{ offset: 0, limit: 64 }], '一页就取完，不该多请求')
+    assert.deepEqual(client.calls.geometry, [{ offset: 0, limit: 512 }], '一页就取完，不该多请求')
     store.dispose()
   })()
 })

@@ -24,6 +24,11 @@
  *
  *    大坐标（场地坐标系里动辄几十万米）M0 **不做原点重定**，原样带回来，
  *    最多在诊断里记录；重定是 M2 的任务（ADR-0058 §6）。
+ *
+ * 3. **几何是"后台流式生产、前端按页读缓存"（M2 起）**：`geometry()` 只读
+ *    已经流出来的 chunk，**绝不**再触发一次整模型三角化；生产由
+ *    `streamGeometry()` 这个单消费者异步流负责。这样宿主可以把消费端放进
+ *    Worker，HTTP 线程任何时候都不会被 20 s 的 WASM 三角化堵住。
  */
 
 /** IFC 版本。会话只接受这三个；其他（如 IFC4X3_ADD2）会被归一化到主版本。 */
@@ -120,6 +125,42 @@ export interface IfcMeshChunk {
   matrix?: readonly number[]
 }
 
+/**
+ * 后台流式三角化的进度统计（M2）。
+ *
+ * 为什么把它和 `IfcGeometryStatus` 分开：状态是"现在能不能读"，统计是"已经
+ * 做了多少活"。HTTP 头/日志只带统计，客户端翻页逻辑只看状态，两者互不干扰。
+ */
+export interface IfcGeometryStats {
+  /** 已缓存 chunk 数。 */
+  readonly chunkCount: number
+  /** 已缓存顶点数（positions.length / 3 之和）。 */
+  readonly vertexCount: number
+  /** 已缓存三角形数（indices.length / 3 之和）。 */
+  readonly triangleCount: number
+  /** 从开始三角化到"现在"（未完成）或"完成时"的毫秒数。 */
+  readonly elapsedMs: number
+  /** 是否已完成，等价于 `geometryStatus().complete`。 */
+  readonly complete: boolean
+}
+
+/**
+ * 几何缓存的当前状态。
+ *
+ * 语义约定：`ready` 是"已经有东西可渲染"，不是"全部就绪"；客户端应在
+ * `ready:true` 后边画边等，用 `complete` 判断还要不要继续翻页。
+ */
+export interface IfcGeometryStatus {
+  /** 是否已经产出至少一个 chunk（有的模型确实没有几何，此时恒为 false）。 */
+  readonly ready: boolean
+  /** 已缓存 chunk 数（= `geometry()` 当前能给出的总条数）。 */
+  readonly cached: number
+  /** 后台流式三角化是否已结束（结束后 `cached` 不会再增长）。 */
+  readonly complete: boolean
+  /** 还没开始三角化时为 undefined。 */
+  readonly stats?: IfcGeometryStats
+}
+
 /** 一条可展示给用户的诊断。解析失败不静默：失败项逐条记录在这里。 */
 export interface IfcDiagnostic {
   /** 稳定的机器码，例如 `'geometry.empty'`；UI/AI 可以据此分类。 */
@@ -129,8 +170,15 @@ export interface IfcDiagnostic {
 }
 
 /**
- * 打开后的只读会话。所有方法同步；`open()` 已经完成了模型解析与索引构建，
- * 只有几何可以惰性生成（`geometry()` 第一次调用时才跑 WASM 三角化）。
+ * 打开后的只读会话。
+ *
+ * `open()` 已经完成模型解析与空间树/构件索引构建；属性索引与几何三角化是
+ * **惰性/后台**的：
+ *
+ *  - 几何：调用方（宿主 Worker）消费 `streamGeometry()`，chunk 边产出边进入
+ *    缓存；`geometry()` 只读缓存，任何时刻都可以安全调用。
+ *  - 属性：`primeProperties()` 幂等预建索引，宿主可以在 open 成功后用
+ *    `setImmediate` 调一次，避免用户第一次点构件时卡 1.4 s。
  */
 export interface IfcSession {
   summary(): IfcSummary
@@ -139,10 +187,37 @@ export interface IfcSession {
   elements(offset?: number, limit?: number): readonly IfcElement[]
   /** 按 expressID 字符串或 GUID 查单个构件；查不到返回 undefined。 */
   element(id: string): IfcElement | undefined
-  /** 构件挂的属性集；没有则返回空数组。 */
+  /** 构件挂的属性集；没有则返回空数组。索引没建好时会就地建（同步）。 */
   properties(id: string): readonly IfcPropertySet[]
-  /** 分页取几何 chunk；第一次调用触发整模型三角化。 */
+  /**
+   * **只读**已缓存的 chunk；绝不触发三角化。
+   *
+   * 这是 M2 的语义变更：M0/M1 的 `geometry()` 第一次调用会同步跑完整模型
+   * 三角化（20 s 级），M2 改成后台流式生产，读接口只负责切片。
+   */
   geometry(offset?: number, limit?: number): readonly IfcMeshChunk[]
+  /**
+   * 逐块流式三角化。
+   *
+   * 契约：
+   *  - **单消费者**：会话生命周期内只允许启动一次；第二个并发调用抛
+   *    `IfcParseError('geometry-already-streaming')`。
+   *  - **背压**：生成器在 `yield` 处暂停，消费者不取下一个值就不再往下
+   *    三角化，因此慢消费者不会把内存撑爆。
+   *  - **顺序稳定**：同一份模型重复打开，产出的 chunk 顺序一致。
+   *  - 消费者提前 `break` 时流即结束（`complete` 置位），剩余几何不再产出。
+   */
+  streamGeometry(): AsyncIterable<IfcMeshChunk>
+  /** 读几何缓存进度；不会触发三角化。 */
+  geometryStatus(): IfcGeometryStatus
+  /**
+   * 同步预建属性索引（幂等）。
+   *
+   * 为什么是同步：索引构建本身是一次 WASM 遍历，在宿主 Worker 里跑不会挡
+   * HTTP；接口做成同步是为了让调用方用 `setImmediate` 或定时器"排到后台"，
+   * 而不必为它再造一套 Promise 生命周期。
+   */
+  primeProperties(): void
   /** 解析过程中的非致命问题 + 几何失败；只读快照。 */
   diagnostics(): readonly IfcDiagnostic[]
   /** 释放 WASM 侧模型；重复调用无副作用。之后调用其它方法会抛 IfcParseError('session-closed')。 */

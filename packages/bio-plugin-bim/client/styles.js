@@ -93,11 +93,24 @@ export const BIM_STYLES = `
   overflow: auto;
   padding: var(--bio-space-1) 0 var(--bio-space-3);
 }
+/*
+ * 虚拟化：inner 撑开总高度（行数 × 行高），行绝对定位在内容坐标系。
+ * 行高必须与 tree-window.js 的 TREE_ROW_HEIGHT（23）一致——固定行高是
+ * scrollTop ↔ 行号 O(1) 映射的前提。
+ */
+.bio-bim-rows-inner {
+  position: relative;
+  width: 100%;
+}
 .bio-bim-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 5px;
-  min-height: 23px;
+  height: 23px;
   padding-right: var(--bio-space-2);
   white-space: nowrap;
   cursor: default;

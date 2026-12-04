@@ -219,3 +219,53 @@ export function findByData(node, key, value) {
   visit(node)
   return result
 }
+
+/**
+ * 大规模空间树（虚拟化测试/性能基准用）。
+ *
+ * 形状与真实 IFC 一致：项目→场地→建筑→N 个楼层→每层 M 个构件。默认
+ * 20 × 50 = 1000 构件；性能基准可传 47 × 528 ≈ 24800（148 MB 模型量级）。
+ */
+export function largeTree(storeys = 20, perStorey = 50) {
+  let nextId = 100
+  const buildingChildren = []
+  for (let storey = 0; storey < storeys; storey += 1) {
+    const elements = []
+    for (let index = 0; index < perStorey; index += 1) {
+      nextId += 1
+      elements.push({
+        id: String(nextId),
+        kind: 'element',
+        type: index % 4 === 0 ? 'IFCWALL' : index % 4 === 1 ? 'IFCSLAB' : index % 4 === 2 ? 'IFCCOLUMN' : 'IFCBEAM',
+        name: `构件 ${nextId}`,
+        guid: `GUID-${nextId}`,
+        children: [],
+      })
+    }
+    buildingChildren.push({
+      id: `L${storey + 1}`,
+      kind: 'storey',
+      name: `Level ${storey + 1}`,
+      type: 'IFCBUILDINGSTOREY',
+      guid: `STOREY-${storey + 1}`,
+      children: elements,
+    })
+  }
+  return {
+    id: '16',
+    kind: 'project',
+    name: 'Large IFC',
+    type: 'IFCPROJECT',
+    children: [
+      {
+        id: '18',
+        kind: 'site',
+        name: 'Site',
+        type: 'IFCSITE',
+        children: [
+          { id: '20', kind: 'building', name: 'Building', type: 'IFCBUILDING', children: buildingChildren },
+        ],
+      },
+    ],
+  }
+}

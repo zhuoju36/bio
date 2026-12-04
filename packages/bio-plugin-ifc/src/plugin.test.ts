@@ -49,18 +49,20 @@ test('配置 maxFileBytes 生效：超过上限在分配字节前就 400', async
   }
 })
 
-test('未打开文件时读接口给 no-session 409（不是空 200）', () => {
+test('未打开文件时读接口给 no-session 409（不是空 200）', async () => {
   const service = new IfcViewerService({ log: () => {} })
-  assert.throws(
-    () => service.summary(),
-    (error: unknown) =>
-      error instanceof Error &&
-      (error as { code?: string }).code === 'no-session' &&
-      (error as { status?: number }).status === 409,
-  )
+  const isNoSession = (error: unknown): boolean =>
+    error instanceof Error &&
+    (error as { code?: string }).code === 'no-session' &&
+    (error as { status?: number }).status === 409
+  assert.throws(() => service.summary(), isNoSession)
   assert.throws(() => service.tree())
   assert.throws(() => service.elements(0, 10))
   assert.throws(() => service.element('40'))
-  assert.throws(() => service.properties('40'))
-  assert.throws(() => service.geometryPage(0, 10))
+  // M2：properties / geometry 走 Worker，是异步方法，拒绝也要带同样的 code/status。
+  await assert.rejects(() => service.properties('40'), isNoSession)
+  await assert.rejects(() => service.geometryPage(0, 10), isNoSession)
+  await assert.rejects(() => service.geometryPageV2(0, 10, { normals: false }), isNoSession)
+  // 没打开过文件时不应该起 Worker 线程（dispose 不报错）。
+  service.dispose()
 })

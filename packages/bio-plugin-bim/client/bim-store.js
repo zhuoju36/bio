@@ -22,8 +22,17 @@
 import { buildSpatialIndex, bytesToBase64 } from './logic.js'
 import { createIfcClient } from './bim-api.js'
 
-/** 几何分页大小：chunk 粒度；M1 一页 64 个 chunk，足以覆盖 fixture。 */
-export const GEOMETRY_PAGE_LIMIT = 64
+/**
+ * 几何分页大小。
+ *
+ * v2 契约 `limit` 最大 512：一页最多 512 个 chunk 合并成一份 buffer，页数从
+ * "32031 个 chunk" 降到约 63 页（148 MB 模型）。旧 v1 服务端同样接受 512
+ * （`bio-plugin-ifc/src/http.ts` 的 `limit` 上限），所以两条路径共用一个值。
+ */
+export const GEOMETRY_PAGE_LIMIT = 512
+
+/** v2 空页但 pending 时的重试次数上限：服务端还在三角化时不要空转请求。 */
+const PENDING_EMPTY_RETRIES = 3
 
 /** 初始状态（关闭/未打开）。 */
 export function createInitialState() {
@@ -38,10 +47,20 @@ export function createInitialState() {
     tree: null,
     index: null,
     chunks: [],
+    /**
+     * v2 合并分页（BIFC2）。store 每收到一页就把**新数组**放进 state，视口据
+     * 前缀身份增量入场景；v1 旧服务端时始终为空，走 `chunks`。
+     */
+    pages: [],
     geometry: {
       loading: false,
       loadedChunks: 0,
       totalChunks: 0,
+      /** 'BIFC1' | 'BIFC2' | null：首包魔数探测出来的格式。 */
+      format: null,
+      /** v2 服务端还有未生成完的 chunk（`meta.pending`）。 */
+      pending: false,
+      loadedPages: 0,
       generated: false,
       elapsedMs: null,
       stats: null,
@@ -140,10 +159,14 @@ export function createBimStore(options = {}) {
       tree: null,
       index: null,
       chunks: [],
+      pages: [],
       geometry: {
         loading: true,
         loadedChunks: 0,
         totalChunks: 0,
+        format: null,
+        pending: false,
+        loadedPages: 0,
         generated: false,
         elapsedMs: null,
         stats: null,
@@ -179,43 +202,129 @@ export function createBimStore(options = {}) {
     return tree
   }
 
+  /**
+   * 拉几何分页（v2 合并页优先，v1 兼容）。
+   *
+   * ## 为什么 v2 每页都 set 一次
+   *
+   * 旧实现把全部 chunk 收进数组，最后一次性 set → 视口要等所有页到齐才
+   * 开始建几何（148 MB 模型 200 s 才完成 4480 chunk 的观感）。v2 契约的
+   * 合并页本身就能独立渲染，所以每页到达就推进状态：视口分帧入场景、进度条
+   * 实时走动，用户先看到已到达的部分。
+   *
+   * 分页循环按任务契约：
+   * `offset >= total && pending === false` 才停；`limit=512`。
+   *
+   * ## 格式探测
+   *
+   * 首包解码结果的 `format` 决定后续路径（BIFC2 → 合并页；BIFC1 → 旧 chunk
+   * 列表）。探测放在客户端而不是版本协商：旧服务端会忽略 `merge=1`，返回的
+   * 仍是 BIFC1，客户端不需要"新服务端才可用"的开关。
+   */
   async function loadGeometry(seq) {
-    setGeometry({ loading: true, error: null })
-    const collected = []
+    setGeometry({
+      loading: true,
+      loadedChunks: 0,
+      totalChunks: 0,
+      format: null,
+      pending: false,
+      loadedPages: 0,
+      generated: false,
+      elapsedMs: null,
+      stats: null,
+      error: null,
+    })
+    set({ pages: [], chunks: [] })
+
+    const pages = []
+    const collectedChunks = []
     let offset = 0
     let firstMeta = null
+    let format = null
     let guard = 0
+    let pendingEmptyRetries = 0
     try {
       for (;;) {
         guard += 1
         if (guard > 10000) {
           throw new Error('几何分页次数超过 10000，已中止（服务端 total 可能不稳定）。')
         }
-        const page = await client.geometry(offset, GEOMETRY_PAGE_LIMIT)
+        const page = await client.geometry(offset, GEOMETRY_PAGE_LIMIT, { merge: true, normals: false })
         if (seq !== openSeq) return
-        if (firstMeta === null) firstMeta = page.meta ?? null
-        const chunks = Array.isArray(page.chunks) ? page.chunks : []
-        collected.push(...chunks)
-        offset += chunks.length
-        const total = Number.isFinite(page.meta?.total) ? page.meta.total : offset
+        if (format === null) {
+          format = page.format === 'BIFC2' ? 'BIFC2' : 'BIFC1'
+          firstMeta = page.meta ?? null
+        }
+        const pageChunks = Array.isArray(page.chunks) ? page.chunks : []
+        const meta = page.meta ?? {}
+        const total = Number.isFinite(meta.total) ? Number(meta.total) : offset + pageChunks.length
+        const elapsedMs = meta.elapsedMs ?? firstMeta?.elapsedMs ?? null
+        const generated = Boolean(meta.generated ?? firstMeta?.generated)
+
+        if (format === 'BIFC2') {
+          // 合并页保留完整解码结果（positions/indices/区间），视口增量建 mesh。
+          pages.push(page)
+          offset += pageChunks.length
+          const pending = meta.pending === true
+          set({
+            pages: [...pages],
+            geometry: {
+              ...state.geometry,
+              loading: true,
+              loadedChunks: offset,
+              totalChunks: Math.max(total, offset),
+              format,
+              pending,
+              loadedPages: pages.length,
+              generated,
+              elapsedMs,
+              stats: meta.stats ?? state.geometry.stats,
+              error: null,
+            },
+          })
+          if (!pending && offset >= total) break
+          if (pageChunks.length === 0) {
+            // pending=true 但这一页没有新 chunk：给服务端几次机会，避免空转。
+            pendingEmptyRetries += 1
+            if (!pending || pendingEmptyRetries > PENDING_EMPTY_RETRIES) break
+            await new Promise((resolve) => setTimeout(resolve, 0))
+            continue
+          }
+          pendingEmptyRetries = 0
+          continue
+        }
+
+        // v1：收集所有 chunk，最后一次性交给视口（旧路径，不改变 M1 行为）。
+        collectedChunks.push(...pageChunks)
+        offset += pageChunks.length
         setGeometry({
-          loadedChunks: collected.length,
-          totalChunks: total,
-          generated: Boolean(page.meta?.generated ?? firstMeta?.generated),
-          elapsedMs: page.meta?.elapsedMs ?? firstMeta?.elapsedMs ?? null,
+          loading: true,
+          loadedChunks: collectedChunks.length,
+          totalChunks: Math.max(total, offset),
+          format,
+          pending: false,
+          loadedPages: 0,
+          generated,
+          elapsedMs,
+          stats: meta.stats ?? state.geometry.stats,
         })
-        if (chunks.length === 0 || offset >= total) break
+        if (pageChunks.length === 0 || offset >= total) break
       }
       if (seq !== openSeq) return
+      const stats = firstMeta?.stats ?? state.geometry.stats ?? null
       set({
-        chunks: collected,
+        chunks: format === 'BIFC1' ? collectedChunks : [],
+        pages: format === 'BIFC2' ? pages : [],
         geometry: {
           loading: false,
-          loadedChunks: collected.length,
-          totalChunks: collected.length,
-          generated: Boolean(firstMeta?.generated),
-          elapsedMs: firstMeta?.elapsedMs ?? null,
-          stats: firstMeta?.stats ?? null,
+          loadedChunks: format === 'BIFC1' ? collectedChunks.length : offset,
+          totalChunks: format === 'BIFC1' ? collectedChunks.length : offset,
+          format,
+          pending: false,
+          loadedPages: format === 'BIFC2' ? pages.length : 0,
+          generated: Boolean(firstMeta?.generated ?? state.geometry.generated),
+          elapsedMs: firstMeta?.elapsedMs ?? state.geometry.elapsedMs ?? null,
+          stats,
           error: null,
         },
       })

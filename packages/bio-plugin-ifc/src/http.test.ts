@@ -27,7 +27,7 @@ const WALL_GUID = '7YvctVUKr0kugbFTf53O9L'
 
 /** 静默日志 + 真实时钟/内存：测试关心契约，不关心日志噪声。 */
 function createService(): IfcViewerService {
-  return new IfcViewerService({ log: () => {} })
+  return new IfcViewerService({ log: () => {}, workerLog: false })
 }
 
 async function request(
@@ -119,6 +119,103 @@ function decodeContainer(body: Uint8Array): {
   })
   assert.equal(cursor - payloadStart, payloadLength)
   return { magic, meta, chunks }
+}
+
+/**
+ * 独立解码 BIFC2（与 `geometry.ts` 的文件头说明对照，刻意不复用服务端编码器）。
+ *
+ * `hasNormals` 时 payload 是 positions + normals + indices 三段；`merged:false`
+ * 时按 chunk 顺序逐块读 `positions, [normals], indices`。
+ */
+function decodeV2(body: Uint8Array): {
+  meta: Record<string, any>
+  chunks: Array<{
+    meta: Record<string, any>
+    positions: Float32Array
+    indices: Uint32Array
+    indicesLocal: Uint32Array
+  }>
+  rawPositions: Float32Array
+  rawIndices: Uint32Array
+  normals: Float32Array | undefined
+} {
+  assert.equal(body.byteOffset, 0, 'body 必须独立于 Node Buffer pool，保证视图对齐')
+  const buffer = body.buffer
+  const view = new DataView(buffer, body.byteOffset, body.byteLength)
+  assert.equal(Buffer.from(buffer, body.byteOffset, 6).toString('latin1'), 'BIFC2\n')
+  const metaLength = view.getUint32(6, true)
+  const payloadLength = view.getUint32(10, true)
+  const meta = JSON.parse(
+    Buffer.from(buffer, body.byteOffset + 14, metaLength).toString('utf8'),
+  ) as Record<string, any>
+  const payloadStart = body.byteOffset + 14 + metaLength + ((4 - ((14 + metaLength) % 4)) % 4)
+  assert.equal(payloadStart % 4, 0)
+  assert.equal(body.byteLength - (payloadStart - body.byteOffset), payloadLength)
+
+  const metas = meta['chunks'] as Array<Record<string, any>>
+  let totalVertices = 0
+  let totalIndices = 0
+  for (const chunkMeta of metas) {
+    totalVertices += Number(chunkMeta['vertexCount'])
+    totalIndices += Number(chunkMeta['indexCount'])
+  }
+  const expectedPayload =
+    totalVertices * 3 * 4 + (meta['hasNormals'] === true ? totalVertices * 3 * 4 : 0) + totalIndices * 4
+  assert.equal(payloadLength, expectedPayload)
+
+  if (meta['merged'] === true) {
+    const rawPositions = new Float32Array(buffer, payloadStart, totalVertices * 3)
+    const normalOffset = payloadStart + totalVertices * 3 * 4
+    const normals =
+      meta['hasNormals'] === true ? new Float32Array(buffer, normalOffset, totalVertices * 3) : undefined
+    const indexOffset = normalOffset + (normals === undefined ? 0 : totalVertices * 3 * 4)
+    const rawIndices = new Uint32Array(buffer, indexOffset, totalIndices)
+    const chunks = metas.map((chunkMeta) => {
+      const vertexStart = Number(chunkMeta['vertexStart'])
+      const vertexCount = Number(chunkMeta['vertexCount'])
+      const indexStart = Number(chunkMeta['indexStart'])
+      const indexCount = Number(chunkMeta['indexCount'])
+      const indices = rawIndices.slice(indexStart, indexStart + indexCount)
+      return {
+        meta: chunkMeta,
+        positions: rawPositions.slice(vertexStart * 3, (vertexStart + vertexCount) * 3),
+        indices,
+        indicesLocal: indices.map((index) => index - vertexStart),
+      }
+    })
+    return { meta, chunks, rawPositions, rawIndices, normals }
+  }
+
+  // merge=0：逐块布局。
+  let cursor = payloadStart
+  const chunks = metas.map((chunkMeta) => {
+    const vertexCount = Number(chunkMeta['vertexCount'])
+    const indexCount = Number(chunkMeta['indexCount'])
+    const positions = new Float32Array(buffer, cursor, vertexCount * 3)
+    cursor += vertexCount * 3 * 4
+    if (meta['hasNormals'] === true) cursor += vertexCount * 3 * 4
+    const indices = new Uint32Array(buffer, cursor, indexCount)
+    cursor += indexCount * 4
+    const chunk = {
+      meta: chunkMeta,
+      positions: positions.slice(),
+      indices: indices.slice(),
+      indicesLocal: indices.slice(),
+    }
+    return chunk
+  })
+  assert.equal(cursor - payloadStart, payloadLength)
+  const rawPositions = new Float32Array(totalVertices * 3)
+  const rawIndices = new Uint32Array(totalIndices)
+  let vertexCursor = 0
+  let indexCursor = 0
+  for (const chunk of chunks) {
+    rawPositions.set(chunk.positions, vertexCursor)
+    rawIndices.set(chunk.indices, indexCursor)
+    vertexCursor += chunk.positions.length
+    indexCursor += chunk.indices.length
+  }
+  return { meta, chunks, rawPositions, rawIndices, normals: undefined }
 }
 
 test('POST /api/ifc/open（路径）：返回 sessionId / summary / diagnostics / elapsedMs', async () => {
@@ -221,6 +318,10 @@ test('GET summary / tree / elements / element / properties：树与属性可读'
     )
     assert.equal(values.get('IsExternal'), 'true')
     assert.equal(values.get('Reference'), 'Wall-01')
+    // M2：后台索引完成后，第一次点击也接近 0 ms，并回传耗时字段。
+    assert.equal(typeof properties.body['elapsedMs'], 'number')
+    assert.equal(properties.body['elapsedMs'] >= 0, true)
+    assert.equal(properties.body['indexReady'], true)
 
     // 未知构件：404，不是空属性集。
     const missing = await json(service, 'GET', '/api/ifc/properties/不存在')
@@ -231,7 +332,7 @@ test('GET summary / tree / elements / element / properties：树与属性可读'
   }
 })
 
-test('GET /api/ifc/geometry：二进制容器可解码，分页单位是 chunk，首次标记 generated', async () => {
+test('GET /api/ifc/geometry（无 format 参数）：仍是 BIFC1，旧客户端不受影响', async () => {
   const service = createService()
   try {
     await openFixture(service)
@@ -240,15 +341,16 @@ test('GET /api/ifc/geometry：二进制容器可解码，分页单位是 chunk�
     assert.equal(response.status, 200)
     assert.equal(response.headers['x-bio-ifc-offset'], '0')
     assert.equal(response.headers['x-bio-ifc-limit'], '64')
-    assert.equal(response.headers['x-bio-ifc-generated'], 'true')
     assert.equal(response.headers['x-bio-ifc-geometry-format'], 'BIFC1')
+    // v1 语义：请求会等后台完成，所以 total 是最终总数（不依赖首包时刻）。
     const total = Number(response.headers['x-bio-ifc-total'])
     assert.ok(total >= 1, 'fixture 的墙至少产生一个 chunk')
+    // generated 表示"这次请求是否撞上后台还在三角化"，夹具很小所以两种都合法。
+    assert.ok(['true', 'false'].includes(response.headers['x-bio-ifc-generated'] ?? ''))
 
     const decoded = decodeContainer(response.binary)
     assert.equal(decoded.meta['offset'], 0)
     assert.equal(decoded.meta['total'], total)
-    assert.equal(decoded.meta['generated'], true)
     assert.equal(decoded.chunks.length, total)
     const first = decoded.chunks[0]
     assert.ok(first !== undefined)
@@ -277,14 +379,116 @@ test('GET /api/ifc/geometry：二进制容器可解码，分页单位是 chunk�
     assert.ok(Math.abs(span(first.positions, 3, 1) - 3) < 0.01)
     assert.ok(Math.abs(span(first.positions, 3, 2) - 0.2) < 0.001)
 
-    // 第二次请求命中会话缓存：generated=false，且 offset 越界返回空 chunks。
+    // 显式 format=bifc1 也必须走 BIFC1（客户端可以钉死旧格式）。
+    const explicitV1 = await binary(service, '/api/ifc/geometry', 'format=bifc1&offset=0&limit=1')
+    assert.equal(explicitV1.headers['x-bio-ifc-geometry-format'], 'BIFC1')
+    assert.equal(explicitV1.headers['x-bio-ifc-pending'], 'false')
+
+    // 第二次请求命中会话缓存：offset 越界返回空 chunks，total 不变。
     const second = await binary(service, '/api/ifc/geometry', 'offset=1&limit=1')
-    assert.equal(second.headers['x-bio-ifc-generated'], 'false')
     const secondDecoded = decodeContainer(second.binary)
     assert.equal(secondDecoded.chunks.length, 0)
     assert.equal(secondDecoded.meta['offset'], 1)
     assert.equal(secondDecoded.meta['total'], total)
     assert.equal(typeof secondDecoded.meta['elapsedMs'], 'number')
+  } finally {
+    service.close()
+  }
+})
+
+test('GET /api/ifc/geometry（merge/normals）：BIFC2 可解码，默认丢 normals', async () => {
+  const service = createService()
+  try {
+    await openFixture(service)
+
+    const response = await binary(service, '/api/ifc/geometry', 'offset=0&limit=64&merge=1&normals=0')
+    assert.equal(response.status, 200)
+    assert.equal(response.headers['x-bio-ifc-geometry-format'], 'BIFC2')
+    assert.equal(response.headers['x-bio-ifc-normals'], '0')
+    assert.equal(response.headers['x-bio-ifc-pending'], 'false')
+    assert.equal(response.headers['x-bio-ifc-merged'], '1')
+
+    const decoded = decodeV2(response.binary)
+    assert.equal(decoded.meta['format'], 'BIFC2')
+    assert.equal(decoded.meta['hasNormals'], false)
+    assert.equal(decoded.meta['pending'], false)
+    assert.equal(decoded.meta['merged'], true)
+    assert.equal(decoded.meta['offset'], 0)
+    assert.equal(decoded.meta['limit'], 64)
+    assert.ok(decoded.meta['total'] >= 1)
+    assert.equal(decoded.chunks.length, decoded.meta['total'])
+    assert.equal(decoded.normals, undefined, 'normals=0 时 payload 里不能有法线段')
+
+    const first = decoded.chunks[0]
+    assert.ok(first !== undefined)
+    assert.equal(first.meta['elementId'], '40')
+    assert.equal(first.meta['vertexStart'], 0)
+    assert.ok(first.meta['vertexCount'] > 0)
+    assert.equal(first.meta['indexStart'], 0)
+    assert.equal(first.positions.length, first.meta['vertexCount'] * 3)
+    assert.equal(first.indices.length, first.meta['indexCount'])
+    // 单 chunk 页：索引原样（重定基 +0）。
+    assert.deepEqual(Array.from(first.indices), Array.from(decoded.rawIndices))
+
+    // format=bifc2 单独出现也必须走 v2（客户端可以显式指定）。
+    const explicit = await binary(service, '/api/ifc/geometry', 'format=bifc2&offset=0&limit=1')
+    assert.equal(explicit.headers['x-bio-ifc-geometry-format'], 'BIFC2')
+  } finally {
+    service.close()
+  }
+})
+
+test('GET /api/ifc/geometry?normals=1：BIFC2 带法线段，长度与顶点一致', async () => {
+  const service = createService()
+  try {
+    await openFixture(service)
+    const response = await binary(service, '/api/ifc/geometry', 'offset=0&limit=64&merge=1&normals=1')
+    assert.equal(response.headers['x-bio-ifc-normals'], '1')
+    const decoded = decodeV2(response.binary)
+    assert.equal(decoded.meta['hasNormals'], true)
+    assert.ok(decoded.normals !== undefined)
+    assert.equal(decoded.normals.length, decoded.rawPositions.length)
+    assert.ok(decoded.normals.every((value) => Number.isFinite(value)))
+  } finally {
+    service.close()
+  }
+})
+
+test('GET /api/ifc/geometry?merge=0：逐块布局也能解码，索引是块内局部索引', async () => {
+  const service = createService()
+  try {
+    await openFixture(service)
+    const response = await binary(service, '/api/ifc/geometry', 'offset=0&limit=64&merge=0&normals=0')
+    const decoded = decodeV2(response.binary)
+    assert.equal(decoded.meta['merged'], false)
+    const first = decoded.chunks[0]
+    assert.ok(first !== undefined)
+    assert.deepEqual(Array.from(first.indices), Array.from(decoded.rawIndices))
+  } finally {
+    service.close()
+  }
+})
+
+test('GET /api/ifc/geometry/status：反映 ready/cached/complete，参数校验 400', async () => {
+  const service = createService()
+  try {
+    await openFixture(service)
+    // 等后台流跑完（fixture 很小，轮询几拍即可）。
+    let status = await json(service, 'GET', '/api/ifc/geometry/status')
+    for (let attempt = 0; attempt < 100 && status.body['complete'] !== true; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      status = await json(service, 'GET', '/api/ifc/geometry/status')
+    }
+    assert.equal(status.status, 200)
+    assert.equal(status.body['ready'], true)
+    assert.ok(Number(status.body['cached']) >= 1)
+    assert.equal(status.body['complete'], true)
+    assert.equal(status.body['pending'], false)
+    assert.equal(status.body['stats'].complete, true)
+
+    assert.equal((await json(service, 'GET', '/api/ifc/geometry', { search: 'format=bifc3' })).status, 400)
+    assert.equal((await json(service, 'GET', '/api/ifc/geometry', { search: 'normals=2' })).status, 400)
+    assert.equal((await json(service, 'GET', '/api/ifc/geometry', { search: 'merge=x' })).status, 400)
   } finally {
     service.close()
   }

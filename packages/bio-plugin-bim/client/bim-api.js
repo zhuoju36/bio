@@ -121,11 +121,26 @@ export function createIfcClient(options = {}) {
     /**
      * 几何分页。
      *
+     * ## M2-A v2 参数
+     *
+     * 默认带 `merge=1&normals=0`：新服务端返回 BIFC2（整页合并、不带法线），
+     * 旧服务端不认识这两个参数会忽略它们并返回 BIFC1——客户端按魔数自动
+     * 分流（见 `geometry-codec.js`），所以可以先发版客户端、后升级服务端。
+     *
      * 返回值里的 `meta` 来自服务端 JSON 前缀（与响应头同值，但以 body 为准：
      * 响应头只是为了日志/代理可读，不参与客户端判断）。
+     *
+     * @param {number} offset chunk 偏移
+     * @param {number} limit 页大小（服务端 v2 上限 512）
+     * @param {{ merge?: boolean, normals?: boolean }} [options]
      */
-    async geometry(offset = 0, limit = 64) {
-      const url = `${IFC_ENDPOINTS.geometry}?offset=${offset}&limit=${limit}`
+    async geometry(offset = 0, limit = 512, options = {}) {
+      const merge = options.merge !== false
+      const normals = options.normals === true
+      const query = `offset=${offset}&limit=${limit}` +
+        (merge ? '&merge=1' : '') +
+        (normals ? '' : '&normals=0')
+      const url = `${IFC_ENDPOINTS.geometry}?${query}`
       const response = await fetchOrThrow(url)
       if (response.ok === false) {
         // 错误响应仍然是 JSON：用同一份响应解析 code/message，不再发第二次请求。

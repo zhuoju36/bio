@@ -1,18 +1,31 @@
 /**
- * BIM 场景 provider：把 `/api/ifc/geometry` 的 chunk 变成 three 网格。
+ * BIM 场景 provider：把 `/api/ifc/geometry` 的分页变成 three 网格。
  *
- * ## 只做"渲染表达"，不做业务
+ * ## v1 / v2 两条路径
  *
- * - 每个 chunk = 一个 `BufferGeometry`（positions / 可选 normals / indices）；
- * - 颜色按构件**类型哈希**（M1 约定；M2 再按属性/规则着色）；
- * - 选中构件用暖色高亮（改材质颜色 + emissive，不改几何）；
- * - 楼层隐藏 / 单选 / 隔离只切 `mesh.visible`，视口不重建几何。
+ * - **v1（BIFC1，旧服务端）**：一个 chunk = 一个 `BufferGeometry` + `Mesh`。
+ *   32k chunk 会产生 32k 个 draw call（M2-A 实测 FPS 0.5），只作为兼容路径。
+ * - **v2（BIFC2，`merge=1&normals=0`）**：一页最多 512 个 chunk **合并成
+ *   一个** `BufferGeometry` + `Mesh`。构件类型色写进 vertex color；索引区间
+ *   用来做"面 → 构件"映射与楼层过滤（见 `geometry-page.js`）。
+ *
+ * ## 分帧入场景
+ *
+ * fetch 到达一页就 `setPages` 入队；真正建几何在下一帧的 pump 里做，
+ * 每帧最多约 8 ms（至少 1 页），避免一次把几百页全部塞进主线程造成长任务。
+ * 进度仍由 store 的状态条显示（页/ chunk 计数在 fetch 时递增）。
+ *
+ * ## 拾取与高亮
+ *
+ * 合并后不再有"每构件一个 mesh"，选中用 `Box3Helper` 画包围盒；raycast 的
+ * 三角形 `faceIndex` 经 `faceElement` 找回 elementId（v1 直接读 mesh 的
+ * userData）。高亮与楼层过滤都不重建整页几何。
  *
  * ## 所有权
  *
- * provider 建的几何与材质都登记进宿主的 `ProviderOwnership`，宿主移除 provider
- * 或销毁视口时按倒序释放；provider 自己重建时先用 `ownership.release()` 释放
- * 旧资源（该 API 会顺带 dispose），避免显存只增不减。
+ * provider 建的几何/材质/高亮资源都登记进宿主的 `ProviderOwnership`，宿主移除
+ * provider 或销毁视口时按倒序释放；provider 自己重建时用 `ownership.release()`
+ * 释放旧页几何，避免显存只增不减。共享材质只登记一次，重建模型不重复创建。
  *
  * 几何坐标已经是世界坐标 + 米（bio-ifc 契约），所以 group 放在原点，不再乘
  * 任何矩阵；这也让"缩放到全部"直接取几何包围盒即可。
@@ -21,65 +34,146 @@
 import * as THREE from 'three'
 
 import { colorForType, elementIsVisible } from './logic.js'
+import {
+  buildMergedPage,
+  buildVisibleFaceMap,
+  buildVisibleIndex,
+  chunkBounds,
+  elementIdAtFace,
+  selectVisibleChunks,
+} from './geometry-page.js'
 
 /** provider id：视口诊断/验收据此确认 BIM 内容确实注册进来了。 */
 export const BIM_SCENE_PROVIDER_ID = 'bio-plugin-bim.model'
 
 /** 选中高亮色（暖黄，与深色背景/类型色都区分得开）。 */
 const HIGHLIGHT_COLOR = 0xffc857
-const HIGHLIGHT_EMISSIVE = 0x5a3d00
+
+/** 单帧建页预算（ms）；至少建 1 页，保证 8 ms 的页也不会永远排队。 */
+export const PAGE_BUILD_FRAME_BUDGET_MS = 8
+
+function defaultScheduleFrame(callback) {
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    return globalThis.requestAnimationFrame(callback)
+  }
+  // Node/无 rAF 环境：退化为宏任务，语义仍是"让出当前调用栈再建页"。
+  return globalThis.setTimeout?.(callback, 0) ?? 0
+}
+
+function defaultNow() {
+  return globalThis.performance?.now?.() ?? Date.now()
+}
 
 /**
  * 创建 provider。
  *
- * @param {{ getView?: () => object }} options `getView` 返回当前过滤/隔离状态，
- *   用于"几何到达时按最新状态建可见性"（store 可能在 build 前就变了）。
+ * @param {{
+ *   getView?: () => object,
+ *   scheduleFrame?: (callback: () => void) => number,
+ *   now?: () => number,
+ * }} options
+ *   `getView` 返回当前过滤/隔离状态；`scheduleFrame` / `now` 是测试注入点。
  */
 export function createBimSceneProvider(options = {}) {
   const getView = options.getView ?? (() => ({}))
+  const scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame
+  const now = options.now ?? defaultNow
 
   let scene = null
   let ownership = null
   let group = null
-  /** elementId -> Mesh[]（一个构件可能多 chunk）。 */
-  let meshesByElement = new Map()
-  /** elementId -> { material, baseColor } */
-  let materialByElement = new Map()
+  let requestRender = null
+  let disposed = false
+
+  /** 共享材质：所有页共用一个，避免每页一份 material/一个 shader program。 */
+  let material = null
+  /** 当前空间索引（elementId → element，含 storeyId）。 */
   let indexRef = null
+  /** v2 页记录。 */
+  let pageRecords = []
+  /** v1 chunk 记录（兼容旧服务端）。 */
+  let chunkRecords = []
+  /** mesh → { kind:'page'|'chunk', ... }，拾取时 O(1) 找到归属。 */
+  let recordByMesh = new Map()
+
+  /** 已 enqueue 的 pages 数量（store 每次给的是同一个前缀 + 新页）。 */
+  let enqueuedPages = 0
+  let enqueuedFirst = null
+  /** 待建页队列：fetch 已完成、几何尚未入场景。 */
+  let pendingPages = []
+  let pumpScheduled = false
+
+  /** 高亮包围盒（全局复用一个，避免每次选中新建对象）。 */
+  let highlightHelper = null
+  let highlightBox = null
   let selectedId = null
 
-  function disposeResources() {
-    for (const meshes of meshesByElement.values()) {
-      for (const mesh of meshes) {
-        if (mesh.geometry !== undefined && ownership !== null) ownership.release(mesh.geometry)
-      }
+  // ── 模型生命周期 ─────────────────────────────────────────────
+
+  function disposeModelResources() {
+    for (const record of pageRecords) {
+      if (ownership !== null) ownership.release(record.geometry)
+      if (group !== null) group.remove(record.mesh)
     }
-    for (const record of materialByElement.values()) {
-      if (record.material !== undefined && ownership !== null) ownership.release(record.material)
+    for (const record of chunkRecords) {
+      if (ownership !== null) ownership.release(record.geometry)
+      if (group !== null) group.remove(record.mesh)
     }
-    meshesByElement = new Map()
-    materialByElement = new Map()
-    if (group !== null) group.clear()
+    pageRecords = []
+    chunkRecords = []
+    recordByMesh = new Map()
+    pendingPages = []
+    enqueuedPages = 0
+    enqueuedFirst = null
   }
 
-  function build(context) {
-    scene = context.scene
-    ownership = context.ownership
-    group = new THREE.Group()
-    group.name = 'BIM 模型'
-    scene.add(group)
+  function resetModel() {
+    disposeModelResources()
+    if (highlightHelper !== null) highlightHelper.visible = false
+    if (highlightBox !== null) highlightBox.makeEmpty()
   }
+
+  function ensureMaterial() {
+    if (material !== null) return material
+    material = new THREE.MeshStandardMaterial({
+      // 每个构件一个类型色 → 写 vertex color；一页一个材质 = 一个 draw call。
+      vertexColors: true,
+      // normals=0 时不做 computeVertexNormals：平直着色在片元里用屏幕导数，
+      // 省掉整页顶点的法线计算（24k 构件量级下这是秒级开销）。
+      flatShading: true,
+      roughness: 0.82,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    })
+    ownership?.add(material, 'bim:model:material')
+    return material
+  }
+
+  function ensureHighlightHelper() {
+    if (highlightHelper !== null || group === null) return highlightHelper
+    highlightBox = new THREE.Box3()
+    highlightHelper = new THREE.Box3Helper(highlightBox, HIGHLIGHT_COLOR)
+    highlightHelper.name = 'BIM 选中高亮'
+    highlightHelper.visible = false
+    group.add(highlightHelper)
+    if (ownership !== null) {
+      ownership.add(highlightHelper.geometry, 'bim:highlight:geometry')
+      ownership.add(highlightHelper.material, 'bim:highlight:material')
+    }
+    return highlightHelper
+  }
+
+  // ── v1：每 chunk 一个 mesh（兼容路径） ───────────────────────
 
   /**
-   * 用完整 chunk 列表重建模型。
+   * 用完整 chunk 列表重建模型（BIFC1 旧服务端）。
    *
-   * M1 一次性重建；M2 的流式/实例化会替换本函数内部实现，但 provider 契约
-   * （build/update/dispose + setModel/applyView/highlight/bounds）不变。
+   * v1 保持"一 chunk 一 mesh"的旧语义；M2-A 之后只作为 fallback，不再优化。
    */
   function setModel(chunks, index) {
-    if (group === null) return
+    if (group === null || disposed) return
+    resetModel()
     indexRef = index ?? null
-    disposeResources()
     const view = getView()
     const elements = indexRef?.elements
     const list = Array.isArray(chunks) ? chunks : []
@@ -91,121 +185,395 @@ export function createBimSceneProvider(options = {}) {
       geometry.setAttribute('position', new THREE.BufferAttribute(chunk.positions, 3))
       if (chunk.normals !== undefined && chunk.normals !== null) {
         geometry.setAttribute('normal', new THREE.BufferAttribute(chunk.normals, 3))
-      } else {
-        geometry.computeVertexNormals()
       }
       geometry.setIndex(new THREE.BufferAttribute(chunk.indices, 1))
+      // 类型色写 vertex color：与 v2 共用同一个材质，切模型不重建 shader。
+      const vertexCount = chunk.positions.length / 3
+      const colors = new Float32Array(vertexCount * 3)
+      const color = chunk.color ?? colorForType(element?.type ?? 'UNKNOWN')
+      for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+        const offset = vertex * 3
+        colors[offset] = color[0]
+        colors[offset + 1] = color[1]
+        colors[offset + 2] = color[2]
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
       geometry.computeBoundingBox()
       geometry.computeBoundingSphere()
       ownership?.add(geometry, `bim:${elementId}:geometry`)
 
-      let record = materialByElement.get(elementId)
-      if (record === undefined) {
-        const baseColor = colorForType(element?.type ?? 'UNKNOWN')
-        const material = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(baseColor[0], baseColor[1], baseColor[2]),
-          roughness: 0.82,
-          metalness: 0.04,
-          side: THREE.DoubleSide,
-        })
-        ownership?.add(material, `bim:${elementId}:material`)
-        record = { material, baseColor }
-        materialByElement.set(elementId, record)
-      }
-
-      const mesh = new THREE.Mesh(geometry, record.material)
+      const mesh = new THREE.Mesh(geometry, ensureMaterial())
       mesh.name = `BIM 构件 #${elementId}`
       mesh.userData['elementId'] = elementId
-      mesh.visible = elementIsVisible(element, view)
+      mesh.visible = isElementVisibleById(elementId, view, indexRef)
       group.add(mesh)
-      const listForElement = meshesByElement.get(elementId) ?? []
-      listForElement.push(mesh)
-      meshesByElement.set(elementId, listForElement)
+      const record = {
+        kind: 'chunk',
+        mesh,
+        geometry,
+        elementId,
+        box: chunkBounds(chunk.positions, 0, vertexCount),
+      }
+      chunkRecords.push(record)
+      recordByMesh.set(mesh, record)
     }
     applyHighlight(selectedId)
+    requestRender?.()
   }
 
-  /** 切换可见性（楼层隐藏/单选/隔离）。O(构件数)，不做几何重建。 */
-  function applyView(view, index) {
-    const elements = index?.elements ?? indexRef?.elements
-    for (const [elementId, meshes] of meshesByElement) {
-      const element = elements?.get(elementId)
-      const visible = elementIsVisible(element, view)
-      for (const mesh of meshes) mesh.visible = visible
+  // ── v2：一页一 mesh ─────────────────────────────────────────
+
+  /**
+   * 用 store 的页数组增量更新模型。
+   *
+   * `pages` 每次都是「旧页前缀 + 新页」的新数组（store 不变式）；前缀身份
+   * 或 index 变了才整体重建，否则只把新页入队，让 pump 分帧建几何。
+   */
+  function setPages(pages, index) {
+    if (group === null || disposed) return
+    const list = Array.isArray(pages) ? pages : []
+    let reset = index !== indexRef
+    if (!reset && enqueuedPages > 0) {
+      reset = list.length < enqueuedPages || list[0] !== enqueuedFirst
     }
+    if (reset) {
+      resetModel()
+      indexRef = index ?? null
+    }
+    for (let offset = enqueuedPages; offset < list.length; offset += 1) {
+      pendingPages.push(list[offset])
+    }
+    enqueuedPages = list.length
+    enqueuedFirst = list[0] ?? null
+    applyView(getView(), indexRef)
+    requestPump()
   }
 
-  /** 选中高亮：只改被选中构件的材质，其它保持类型色。 */
-  function applyHighlight(id) {
-    selectedId = typeof id === 'string' ? id : null
-    for (const [elementId, record] of materialByElement) {
-      if (elementId === selectedId) {
-        record.material.color.setHex(HIGHLIGHT_COLOR)
-        record.material.emissive.setHex(HIGHLIGHT_EMISSIVE)
-        record.material.emissiveIntensity = 0.9
-      } else {
-        record.material.color.setRGB(record.baseColor[0], record.baseColor[1], record.baseColor[2])
-        record.material.emissive.setHex(0x000000)
-        record.material.emissiveIntensity = 0
-      }
-    }
+  function requestPump() {
+    if (pumpScheduled || disposed || pendingPages.length === 0) return
+    pumpScheduled = true
+    scheduleFrame(pump)
   }
 
   /**
-   * 当前**可见**网格的包围盒；没有可见内容返回 null。
+   * 一帧的建页循环：到 8 ms 就让出主线程，剩下的页下一帧继续。
+   */
+  function pump() {
+    pumpScheduled = false
+    if (disposed || group === null) {
+      pendingPages = []
+      return
+    }
+    const started = now()
+    do {
+      const page = pendingPages.shift()
+      try {
+        buildPage(page)
+      } catch (error) {
+        // 单页坏数据不能拖垮整个模型：跳过并留日志，后续页继续。
+        console.warn('[bio-plugin-bim] 合并几何页入场景失败', error)
+      }
+      if (now() - started >= PAGE_BUILD_FRAME_BUDGET_MS) break
+    } while (pendingPages.length > 0)
+
+    applyView(getView(), indexRef)
+    applyHighlight(selectedId)
+    requestRender?.()
+    if (pendingPages.length > 0) requestPump()
+  }
+
+  function buildPage(page) {
+    if (page === null || page === undefined) return
+    const merged = buildMergedPage(page)
+    const vertexCount = merged.positions.length / 3
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(merged.positions, 3))
+    geometry.setIndex(new THREE.BufferAttribute(merged.indices, 1))
+
+    // 类型色按 chunk 的顶点区间写入 vertex color；颜色缓存按类型复用，
+    // 避免每个 chunk 都算一次 FNV 哈希。
+    const colors = new Float32Array(vertexCount * 3)
+    const colorCache = new Map()
+    for (const range of merged.ranges) {
+      const type = indexRef?.elements?.get(range.elementId)?.type ?? 'UNKNOWN'
+      let color = range.color
+      if (color === null) {
+        color = colorCache.get(type)
+        if (color === undefined) {
+          color = colorForType(type)
+          colorCache.set(type, color)
+        }
+      }
+      const start = range.vertexStart * 3
+      const end = Math.min(colors.length, (range.vertexStart + range.vertexCount) * 3)
+      for (let offset = start; offset < end; offset += 3) {
+        colors[offset] = color[0]
+        colors[offset + 1] = color[1]
+        colors[offset + 2] = color[2]
+      }
+    }
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+    geometry.computeBoundingBox()
+    geometry.computeBoundingSphere()
+    ownership?.add(geometry, `bim:page:${pageRecords.length}:geometry`)
+
+    const mesh = new THREE.Mesh(geometry, ensureMaterial())
+    mesh.name = `BIM 页 #${pageRecords.length}`
+    mesh.visible = true
+    group.add(mesh)
+
+    const record = {
+      kind: 'page',
+      mesh,
+      geometry,
+      merged,
+      fullIndexAttribute: geometry.getIndex(),
+      chunkBoxes: merged.ranges.map((range) =>
+        chunkBounds(merged.positions, range.vertexStart, range.vertexCount),
+      ),
+      viewKey: null,
+      indexMode: 'full',
+      // 拾取用面号映射：整页模式直接引用 merged，过滤后替换为收缩版。
+      pickTarget: merged,
+    }
+    pageRecords.push(record)
+    recordByMesh.set(mesh, record)
+  }
+
+  // ── 可见性 / 高亮 / 拾取 ────────────────────────────────────
+
+  /**
+   * 构件是否可见。
    *
-   * 不用 `Box3.setFromObject(scene)`：那会把隐藏楼层也算进去，"缩放到全部"
-   * 在楼层过滤后会框到看不见的东西。
+   * 索引里找不到（例如非空间构件）时按**可见**处理：宁可多显示，也不要让
+   * 服务端多给的几何因为"树里没有"而整页消失。
+   */
+  function isElementVisibleById(elementId, view, index, storeyId) {
+    const element = index?.elements?.get(elementId)
+    if (element !== undefined && element !== null) return elementIsVisible(element, view)
+    // 索引里没有这个构件时，退回合并页自带的 storeyId（任务契约：
+    // "合并页带 storeyId 时按楼层切 visible"）；两者都没有才整体可见。
+    if (typeof storeyId === 'string' && storeyId !== '') {
+      return elementIsVisible({ id: elementId, storeyId }, view)
+    }
+    return true
+  }
+
+  function viewKeyOf(view) {
+    const hidden = view?.hiddenStoreys instanceof Set
+      ? [...view.hiddenStoreys].sort().join(',')
+      : ''
+    return `${view?.isolatedId ?? ''}|${view?.soloStoreyId ?? ''}|${hidden}`
+  }
+
+  function applyViewToPage(record, view) {
+    const { all, none, visible } = selectVisibleChunks(
+      record.merged.ranges,
+      (elementId, range) => isElementVisibleById(elementId, view, indexRef, range?.storeyId),
+    )
+    if (none) {
+      record.mesh.visible = false
+      return
+    }
+    record.mesh.visible = true
+    if (all) {
+      if (record.indexMode !== 'full') {
+        record.geometry.setIndex(record.fullIndexAttribute)
+        record.indexMode = 'full'
+      }
+      record.pickTarget = record.merged
+      return
+    }
+    // 部分构件可见：只把可见 chunk 的索引拷进过滤 buffer，mesh 仍只有一个。
+    // 面号映射必须同步收缩，否则过滤后 raycast 的 faceIndex 会错位。
+    const filtered = buildVisibleIndex(record.merged.indices, visible)
+    record.geometry.setIndex(new THREE.BufferAttribute(filtered, 1))
+    record.pickTarget = {
+      faceElement: buildVisibleFaceMap(record.merged.faceElement, visible),
+      elementIds: record.merged.elementIds,
+    }
+    record.indexMode = 'filtered'
+  }
+
+  /**
+   * 切换可见性（楼层隐藏/单选/隔离）。
+   *
+   * v2 按 chunk 精确过滤，不重建几何；用 `viewKey` 跳过"状态没变"的重复扫描。
+   */
+  function applyView(view, index) {
+    if (group === null || disposed) return
+    if (index !== undefined) indexRef = index ?? null
+    const key = viewKeyOf(view)
+    for (const record of pageRecords) {
+      if (record.viewKey === key) continue
+      record.viewKey = key
+      applyViewToPage(record, view)
+    }
+    for (const record of chunkRecords) {
+      record.mesh.visible = isElementVisibleById(record.elementId, view, indexRef)
+    }
+  }
+
+  /** 选中高亮：用一个 Box3Helper 画构件包围盒（合并后不再改材质色）。 */
+  function applyHighlight(id) {
+    selectedId = typeof id === 'string' ? id : null
+    if (group === null) return
+    const helper = ensureHighlightHelper()
+    if (helper === null) return
+    if (selectedId === null) {
+      helper.visible = false
+      return
+    }
+    const box = new THREE.Box3()
+    for (const record of pageRecords) {
+      const ranges = record.merged.ranges
+      for (let index = 0; index < ranges.length; index += 1) {
+        if (ranges[index].elementId !== selectedId) continue
+        const chunkBox = record.chunkBoxes[index]
+        if (chunkBox === null) continue
+        box.expandByPoint(new THREE.Vector3(chunkBox.min[0], chunkBox.min[1], chunkBox.min[2]))
+        box.expandByPoint(new THREE.Vector3(chunkBox.max[0], chunkBox.max[1], chunkBox.max[2]))
+      }
+    }
+    for (const record of chunkRecords) {
+      if (record.elementId !== selectedId || record.box === null) continue
+      box.expandByPoint(new THREE.Vector3(record.box.min[0], record.box.min[1], record.box.min[2]))
+      box.expandByPoint(new THREE.Vector3(record.box.max[0], record.box.max[1], record.box.max[2]))
+    }
+    if (box.isEmpty()) {
+      helper.visible = false
+      return
+    }
+    highlightBox.copy(box)
+    helper.visible = true
+    helper.updateMatrixWorld(true)
+    requestRender?.()
+  }
+
+  function pickables() {
+    const meshes = []
+    for (const record of pageRecords) meshes.push(record.mesh)
+    for (const record of chunkRecords) meshes.push(record.mesh)
+    return meshes
+  }
+
+  /**
+   * 拾取解析：raycast 命中 mesh + faceIndex → elementId。
+   *
+   * v2 用 `faceElement` 面号映射；v1 mesh 本身就是构件。隐藏构件不返回
+   * （`filtered` 由调用方统计，这里直接返回 null 让内核继续看下一个命中）。
+   */
+  function resolve(hit) {
+    const object = hit?.object
+    if (object === undefined || object === null) return null
+    const record = recordByMesh.get(object)
+    if (record === undefined || record.mesh.visible === false) return null
+    let elementId
+    if (record.kind === 'page') {
+      if (typeof hit.faceIndex !== 'number') return null
+      elementId = elementIdAtFace(record.pickTarget, hit.faceIndex)
+    } else {
+      elementId = record.elementId
+    }
+    if (elementId === null || elementId === undefined) return null
+    const targetRange = record.kind === 'page'
+      ? record.merged.ranges.find((item) => item.elementId === elementId)
+      : undefined
+    if (!isElementVisibleById(elementId, getView(), indexRef, targetRange?.storeyId)) return null
+    return { kind: 'element', id: elementId }
+  }
+
+  /**
+   * 当前**可见**内容的包围盒；没有可见内容返回 null。
+   *
+   * 不用 `Box3.setFromObject(scene)`：那会把隐藏楼层也算进去。v2 用建页时
+   * 缓存的 chunk 包围盒，按当前可见性合并，O(chunk 数) 而不是 O(顶点数)。
    */
   function bounds() {
     if (group === null) return null
+    const view = getView()
     const box = new THREE.Box3()
-    let any = false
-    for (const meshes of meshesByElement.values()) {
-      for (const mesh of meshes) {
-        if (!mesh.visible) continue
-        mesh.updateMatrixWorld(true)
-        box.expandByObject(mesh)
-        any = true
+    for (const record of pageRecords) {
+      if (!record.mesh.visible) continue
+      const ranges = record.merged.ranges
+      for (let index = 0; index < ranges.length; index += 1) {
+        const chunkBox = record.chunkBoxes[index]
+        if (chunkBox === null) continue
+        if (!isElementVisibleById(ranges[index].elementId, view, indexRef, ranges[index].storeyId)) continue
+        box.expandByPoint(new THREE.Vector3(chunkBox.min[0], chunkBox.min[1], chunkBox.min[2]))
+        box.expandByPoint(new THREE.Vector3(chunkBox.max[0], chunkBox.max[1], chunkBox.max[2]))
       }
     }
-    return any ? box : null
+    for (const record of chunkRecords) {
+      if (!record.mesh.visible || record.box === null) continue
+      box.expandByPoint(new THREE.Vector3(record.box.min[0], record.box.min[1], record.box.min[2]))
+      box.expandByPoint(new THREE.Vector3(record.box.max[0], record.box.max[1], record.box.max[2]))
+    }
+    return box.isEmpty() ? null : box
   }
 
   /** 当前网格/三角形计数（状态条与验收断言）。 */
   function stats() {
+    const elements = new Set()
     let meshes = 0
     let triangles = 0
-    for (const meshList of meshesByElement.values()) {
-      for (const mesh of meshList) {
-        meshes += 1
-        const index = mesh.geometry?.getIndex?.()
-        triangles += index === undefined || index === null ? 0 : index.count / 3
-      }
+    for (const record of pageRecords) {
+      meshes += 1
+      triangles += record.merged.indices.length / 3
+      for (const range of record.merged.ranges) elements.add(range.elementId)
     }
-    return { meshes, triangles, elements: meshesByElement.size }
+    for (const record of chunkRecords) {
+      meshes += 1
+      const index = record.geometry?.getIndex?.()
+      triangles += index === undefined || index === null ? 0 : index.count / 3
+      elements.add(record.elementId)
+    }
+    return { meshes, triangles, elements: elements.size }
+  }
+
+  function build(context) {
+    scene = context.scene
+    ownership = context.ownership
+    requestRender = typeof context.requestRender === 'function' ? context.requestRender : null
+    group = new THREE.Group()
+    group.name = 'BIM 模型'
+    scene.add(group)
   }
 
   function dispose() {
+    disposed = true
+    pendingPages = []
     if (group !== null && scene !== null) scene.remove(group)
     // 资源由宿主 ownership 统一释放；这里只断开引用，避免 provider 被移除后
-    // 仍能让迟到的 setModel 修改场景（group 已置空）。
-    meshesByElement = new Map()
-    materialByElement = new Map()
+    // 仍能让迟到的 setPages 修改场景（group 已置空）。
+    pageRecords = []
+    chunkRecords = []
+    recordByMesh = new Map()
+    highlightHelper = null
+    highlightBox = null
     group = null
     scene = null
     ownership = null
+    requestRender = null
     indexRef = null
+    material = null
   }
 
   return {
     id: BIM_SCENE_PROVIDER_ID,
+    // SceneProvider
     build,
+    dispose,
+    // 模型更新（viewport 按几何格式选择 setModel / setPages）
     setModel,
+    setPages,
     applyView,
     applyHighlight,
+    // PickProvider（与 scene provider 同 id，宿主分开登记）
+    pickables,
+    resolve,
+    // 诊断
     bounds,
     stats,
-    dispose,
   }
 }

@@ -158,8 +158,10 @@ export function buildSpatialIndex(tree) {
         storeyCounts.set(currentStorey.id, (storeyCounts.get(currentStorey.id) ?? 0) + 1)
       }
     }
-    for (const child of Array.isArray(node.children) ? node.children : []) {
-      visit(child, node, depth + 1, currentStorey)
+    // 叶子节点占 24k 里的绝大多数：不要为每个叶子分配一个空数组。
+    const children = Array.isArray(node.children) ? node.children : null
+    if (children !== null) {
+      for (const child of children) visit(child, node, depth + 1, currentStorey)
     }
   }
 
@@ -234,8 +236,9 @@ export function flattenTree(tree, index, options = {}) {
     const collect = (node) => {
       if (node === null || typeof node !== 'object') return false
       let hit = nodeMatches(node, query)
-      for (const child of Array.isArray(node.children) ? node.children : []) {
-        if (collect(child)) hit = true
+      const children = Array.isArray(node.children) ? node.children : null
+      if (children !== null) {
+        for (const child of children) if (collect(child)) hit = true
       }
       if (hit) matched.add(node.id)
       return hit
@@ -247,7 +250,7 @@ export function flattenTree(tree, index, options = {}) {
   const walk = (node, depth) => {
     if (node === null || typeof node !== 'object') return
     if (query !== '' && !matched.has(node.id)) return
-    const children = Array.isArray(node.children) ? node.children : []
+    const children = Array.isArray(node.children) ? node.children : null
     const expanded = query !== '' ? true : !collapsed.has(node.id)
     const isStorey = node.kind === 'storey'
     const element = node.kind === 'element' ? index.elements.get(node.id) : undefined
@@ -258,7 +261,7 @@ export function flattenTree(tree, index, options = {}) {
       type: typeof node.type === 'string' ? node.type : undefined,
       guid: typeof node.guid === 'string' ? node.guid : undefined,
       depth,
-      hasChildren: children.length > 0,
+      hasChildren: children !== null && children.length > 0,
       expanded,
       storeyId: isStorey ? node.id : element?.storeyId,
       storeyName: isStorey ? nodeLabel(node) : element?.storeyName,
@@ -269,7 +272,7 @@ export function flattenTree(tree, index, options = {}) {
       count: isStorey ? index.storeyCounts.get(node.id) ?? 0 : undefined,
       matched: query !== '' && nodeMatches(node, query),
     })
-    if (expanded) {
+    if (expanded && children !== null) {
       for (const child of children) walk(child, depth + 1)
     }
   }
