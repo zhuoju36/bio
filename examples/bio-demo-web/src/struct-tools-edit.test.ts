@@ -217,6 +217,7 @@ test('工具表：30 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.delete_joint:reversible',
       'struct.set_joint_support:reversible',
       'struct.set_joint_csys:reversible',
+      'struct.rename_joint:reversible',
       'struct.add_link:reversible',
       'struct.update_link:reversible',
       'struct.delete_link:reversible',

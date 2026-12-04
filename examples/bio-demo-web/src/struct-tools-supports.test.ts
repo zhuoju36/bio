@@ -181,13 +181,14 @@ function numberField(value: Record<string, unknown>, key: string): number {
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：10 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
+test('工具表：11 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
   const harness = createHarness()
   for (const name of [
     'struct.add_joint',
     'struct.delete_joint',
     'struct.set_joint_support',
     'struct.set_joint_csys',
+    'struct.rename_joint',
     'struct.add_link',
     'struct.update_link',
     'struct.delete_link',
@@ -372,6 +373,29 @@ test('局部系：set_joint_csys 写入 / 清除；非法轴基拒绝且不写',
   const cleared = await call(harness, 'struct.set_joint_csys', { joint, remove: true })
   assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
   assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.csys, undefined)
+})
+
+test('节点名称：rename_joint 设置 / 清除；同名不占步、不让结果过期', async () => {
+  const harness = createHarness()
+  const joint = memberJointId(harness, 1, 'j')
+  const before = undoSteps(harness)
+
+  const set = await call(harness, 'struct.rename_joint', { joint, name: '柱顶' })
+  assert.equal(set.ok, true, set.ok ? '' : set.error)
+  assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.name, '柱顶')
+  assert.equal(undoSteps(harness), before + 1, '改名是一步撤销')
+  if (set.ok) assert.equal((set.value as { resultStale?: boolean }).resultStale, false, '改名不让结果过期')
+
+  const same = await call(harness, 'struct.rename_joint', { joint, name: '柱顶' })
+  assert.equal(same.ok, true, same.ok ? '' : same.error)
+  assert.equal(undoSteps(harness), before + 1, '同名重复提交不占撤销步')
+
+  const cleared = await call(harness, 'struct.rename_joint', { joint, name: '' })
+  assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
+  assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.name, undefined)
+
+  const missing = await call(harness, 'struct.rename_joint', { joint: 99999, name: '不存在' })
+  assert.equal(missing.ok, false, '不存在的 joint 必须拒绝')
 })
 
 test('工具 execute 同时容忍 HTTP 契约的 null（绕过 runTool schema 校验的脚本路径）', async () => {
