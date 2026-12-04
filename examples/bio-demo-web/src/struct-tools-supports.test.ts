@@ -181,7 +181,7 @@ function numberField(value: Record<string, unknown>, key: string): number {
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：11 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
+test('工具表：13 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
   const harness = createHarness()
   for (const name of [
     'struct.add_joint',
@@ -189,6 +189,8 @@ test('工具表：11 个节点/支座/连接写工具全部 reversible 且服务
     'struct.set_joint_support',
     'struct.set_joint_csys',
     'struct.rename_joint',
+    'struct.join_joints',
+    'struct.split_joint',
     'struct.add_link',
     'struct.update_link',
     'struct.delete_link',
@@ -396,6 +398,39 @@ test('节点名称：rename_joint 设置 / 清除；同名不占步、不让结�
 
   const missing = await call(harness, 'struct.rename_joint', { joint: 99999, name: '不存在' })
   assert.equal(missing.ok, false, '不存在的 joint 必须拒绝')
+})
+
+test('join/split：工具接线正确——非共享节点拆分是空操作、合并查无此点显式拒绝', async () => {
+  const harness = createHarness()
+  const joint = memberJointId(harness, 1, 'j')
+  const before = undoSteps(harness)
+
+  // 拆分只在**共享节点**（≥2 个引用点）上有意义。夹具里的构件端点不共享，
+  // 所以这里验证的是"空操作必须如实说明且不占撤销步"这条边界；
+  // 正向拓扑往返（拆出同坐标身份、原节点保留支座/局部系、新节点不继承）
+  // 由 bio-struct-model 的 store-split-member / store-v7-edit 测试锁住。
+  const split = await call(harness, 'struct.split_joint', { joint })
+  assert.equal(split.ok, true, split.ok ? '' : split.error)
+  const created = split.ok ? (split.value as { created: readonly number[] }).created : []
+  assert.deepEqual(created, [], '非共享节点没有可拆的引用点')
+  assert.equal(undoSteps(harness), before, '空操作不占撤销步')
+  if (split.ok) assert.match(String((split.value as { note?: string }).note), /引用点/)
+
+  const joined = await call(harness, 'struct.join_joints', { target: joint, source: 99999 })
+  assert.equal(joined.ok, false, '不存在的 source 必须拒绝')
+  if (!joined.ok) assert.match(joined.error, /不存在|unknown|joint/i)
+
+  // 合并同一构件的两端会把构件缩成零长度：store 会整条拒绝并说清原因，
+  // 工具必须把这条可操作错误原样透出（而不是吞成成功）。
+  const other = memberJointId(harness, 1, 'i')
+  const merged = await call(harness, 'struct.join_joints', { target: joint, source: other })
+  assert.equal(merged.ok, false, '同构件两端合并必须拒绝')
+  if (!merged.ok) assert.match(merged.error, /零长度|重复|member-joint-duplicate/)
+  assert.equal(
+    documentOf(harness).joints.some((entry) => entry.id === other),
+    true,
+    '拒绝后文档不变（source 仍在）',
+  )
 })
 
 test('工具 execute 同时容忍 HTTP 契约的 null（绕过 runTool schema 校验的脚本路径）', async () => {
