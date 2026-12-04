@@ -28,6 +28,7 @@ import { IfcParseError } from '@building-in-one/bio-ifc'
 import type {
   IfcDiagnostic,
   IfcElement,
+  IfcGeometryStatus,
   IfcMeshChunk,
   IfcParser,
   IfcProperty,
@@ -38,7 +39,7 @@ import type {
   IfcStorey,
   IfcSummary,
 } from '@building-in-one/bio-ifc'
-import { GEOM_TRIANGLES, IfcAPI } from 'web-ifc'
+import { GEOM_TRIANGLES, IFCPRODUCT, IfcAPI } from 'web-ifc'
 
 /** 适配器选项。M0 只有一个：覆盖 wasm 目录（用于测试或非常规部署）。 */
 export interface WebIfcParserOptions {
@@ -245,11 +246,11 @@ interface SessionState {
   elementByExpress: ReadonlyMap<string, IfcElement>
   elementByGuid: ReadonlyMap<string, IfcElement>
   diagnosticsList: IfcDiagnostic[]
-  /** 构件 expressID → 属性集 expressID 列表；首次 properties() 时构建。 */
+  /** 构件 expressID → 属性集 expressID 列表；首次 properties()/primeProperties() 时构建。 */
   propertySetIds: Map<number, number[]> | undefined
   propertySetsByElement: Map<string, readonly IfcPropertySet[]>
-  /** 几何 chunk；首次 geometry() 才生成（WASM 三角化不便宜）。 */
-  geometryChunks: readonly IfcMeshChunk[] | undefined
+  /** 几何流状态；chunk 边三角化边进缓存（M2）。 */
+  geometry: GeometryStreamState
   /** 诊断去重：同一个构件/同一类问题只记一条，避免大模型刷屏。 */
   diagnosticKeys: Set<string>
   closed: boolean
@@ -277,7 +278,16 @@ function buildState(api: IfcAPI, modelID: number, schema: IfcSchema): SessionSta
     diagnosticsList: [],
     propertySetIds: undefined,
     propertySetsByElement: new Map(),
-    geometryChunks: undefined,
+    geometry: {
+      chunks: [],
+      started: false,
+      complete: false,
+      startedAt: undefined,
+      finishedAt: undefined,
+      vertexCount: 0,
+      triangleCount: 0,
+      largeCoordinateReported: new Set(),
+    },
     diagnosticKeys: new Set(),
     closed: false,
   }
@@ -712,62 +722,104 @@ function formatValue(value: unknown): string {
   return typeof typeName === 'string' ? `<${typeName}>` : ''
 }
 
-// ── 几何 ────────────────────────────────────────────────────────────
+// ── 几何（M2：后台流式三角化 + 只读缓存） ───────────────────────────
 
 /**
- * M0 一次性三角化整个模型。
+ * 一个会话的几何流状态。
  *
- * 为什么先把矩阵烘焙进顶点：契约承诺 positions 是米制世界坐标；把
- * `flatTransformation` 留给调用方只会让 M1 每个渲染路径都重复一遍矩阵乘法，
- * 而 M2 要做的实例化会自己按 geometryExpressID 重建局部几何，不依赖 M0 的
- * chunk 切分方式。
+ * 为什么 chunk 缓存放在会话上而不是调用方：`geometry(offset, limit)` 的契约是
+ * "只读已缓存结果"，缓存必须和会话同生命周期；宿主 HTTP 线程与 Worker 都不该
+ * 各自再存一份（32031 个 chunk 复制一份就是 ~130 MB）。
  */
-function ensureGeometry(state: SessionState): readonly IfcMeshChunk[] {
-  if (state.geometryChunks !== undefined) return state.geometryChunks
-  const chunks: IfcMeshChunk[] = []
-  const largeCoordinateReported = new Set<string>()
-  // 同一 geometryExpressID 常被多个构件共享（标准层、重复门窗）。缓存解出来的
-  // 局部顶点/索引，既避免重复进 WASM，也避免拿共享 geometry 反复 delete。
-  const geometryCache = new Map<number, GeometryBuffers>()
+interface GeometryStreamState {
+  /** 已产出的 chunk；只追加，`geometry()` 直接切片。 */
+  chunks: IfcMeshChunk[]
+  /** 是否已经有消费者启动过流（保证"单消费者"语义）。 */
+  started: boolean
+  /** 流是否结束：正常结束、异常、消费者提前 break 都置位。 */
+  complete: boolean
+  /** 开始/结束时刻（`Date.now()`，只用于日志与统计）。 */
+  startedAt: number | undefined
+  finishedAt: number | undefined
+  vertexCount: number
+  triangleCount: number
+  /** 大坐标诊断去重：同一个构件只报一次。 */
+  largeCoordinateReported: Set<string>
+}
 
+/**
+ * 第一批只取 32 个构件。
+ *
+ * 为什么不是一上来就 256：验收要求"后台开始后 <2 s 返回第一批"，第一批越小，
+ * 首个 chunk 越早进缓存（实测 ~70 ms 就有 chunk）；之后指数放大到 256，
+ * 让总吞吐回到批次化前的水平。批次之间生成器会 yield，消费者（Worker）可以
+ * 处理消息、写日志，天然形成背压。
+ */
+const GEOMETRY_FIRST_BATCH = 32
+/** 单批构件数上限；越大 WASM 单次阻塞越久，256 是"首包延迟/总吞吐"的折中。 */
+const GEOMETRY_MAX_BATCH = 256
+
+/**
+ * 不做三角化的产品类型。
+ *
+ * 为什么需要这张表：web-ifc 的 `StreamAllMeshes` 会跳过洞口
+ * （IfcOpeningElement）与装配体（IfcElementAssembly），而
+ * `GetLineIDsWithType(..., IFCPRODUCT, true)` 是**继承**展开，会把它们都算进来。
+ * 实测 148.5 MiB 模型里多出 3581 个洞口，会多产出 ~3300 个 chunk，客户端会看到
+ * 本应被布尔减掉的"洞壁"。空间容器（site/building/storey/project）本身没有
+ * 几何，也跳过它们以免刷出几千条 `geometry.empty` 诊断。
+ */
+const GEOMETRY_SKIP_TYPES: ReadonlySet<string> = new Set([
+  'IFCOPENINGELEMENT',
+  'IFCELEMENTASSEMBLY',
+  'IFCPROJECT',
+  'IFCSITE',
+  'IFCBUILDING',
+  'IFCBUILDINGSTOREY',
+])
+
+/**
+ * 列出需要三角化的产品 expressID。
+ *
+ * 为什么用 `GetLineIDsWithType(IFCPRODUCT, true)` 再自己批：web-ifc 没有
+ * "流式分页"的 API，`StreamAllMeshes` 是一次同步跑完（148.5 MiB 模型 17–20 s），
+ * 事件循环在整个调用期间被堵死。`StreamMeshes(expressIDs)` 可以按批调用，
+ * 批与批之间就能让出线程。
+ */
+function geometryProductIDs(state: SessionState): number[] {
+  const ids: number[] = []
+  try {
+    for (const expressID of state.api.GetLineIDsWithType(state.modelID, IFCPRODUCT, true)) {
+      const typeName = state.typeNames.get(state.api.GetLineType(state.modelID, expressID))
+      if (typeName !== undefined && GEOMETRY_SKIP_TYPES.has(typeName)) continue
+      ids.push(expressID)
+    }
+  } catch (error) {
+    pushDiagnostic(
+      state,
+      'geometry.enumerate-failed',
+      `枚举 IfcProduct 失败：${describeError(error)}；改用一次性全模型三角化兜底。`,
+      'warning',
+    )
+    return []
+  }
+  // 去重（继承展开理论上不会重复，但 WASM 实现细节不值得依赖）。
+  return ids.length > 1 ? Array.from(new Set(ids)) : ids
+}
+
+/**
+ * 兜底：拿不到产品列表时，退回与 M0 相同的全量 `StreamAllMeshes`。
+ *
+ * 仍然先全部建完再交给流：这条路径只会出现在极端文件上（没有 IfcProduct 或
+ * WASM 枚举失败），优先保证"能出几何"，不优先保证"不阻塞"。
+ */
+function triangulateAll(state: SessionState): IfcMeshChunk[] {
+  const chunks: IfcMeshChunk[] = []
+  const cache = new Map<number, GeometryBuffers>()
   try {
     state.api.StreamAllMeshes(
       state.modelID,
-      (mesh) => {
-        const elementId = String(mesh.expressID)
-        const count = mesh.geometries.size()
-        if (count === 0) {
-          pushDiagnostic(
-            state,
-            'geometry.empty',
-            `构件 #${elementId} 没有可三角化的几何（可能是纯属性构件或表达方式未支持）。`,
-            'warning',
-          )
-          return
-        }
-        for (let index = 0; index < count; index += 1) {
-          const placed = mesh.geometries.get(index)
-          try {
-            const buffers = geometryBuffers(state, placed.geometryExpressID, geometryCache)
-            if (buffers === undefined) continue
-            const chunk = buildChunk(
-              state,
-              mesh.expressID,
-              placed,
-              buffers,
-              largeCoordinateReported,
-            )
-            if (chunk !== undefined) chunks.push(chunk)
-          } catch (error) {
-            pushDiagnostic(
-              state,
-              'geometry.chunk-failed',
-              `构件 #${elementId} 的几何片段 ${placed.geometryExpressID} 提取失败：${describeError(error)}`,
-              'error',
-            )
-          }
-        }
-      },
+      (mesh) => collectMesh(state, mesh, cache, chunks),
       true,
     )
   } catch (error) {
@@ -778,9 +830,56 @@ function ensureGeometry(state: SessionState): readonly IfcMeshChunk[] {
       'error',
     )
   }
-
-  state.geometryChunks = chunks
   return chunks
+}
+
+/**
+ * 处理一个 `FlatMesh`（一个构件），把它的每个 placed geometry 转成 chunk。
+ *
+ * 为什么单独抽出来：批次化路径与兜底路径必须用同一套建 chunk 逻辑，
+ * 否则两条路径的坐标/诊断/跳过规则会慢慢分叉。
+ */
+function collectMesh(
+  state: SessionState,
+  mesh: { readonly expressID: number; readonly geometries: { size(): number; get(index: number): PlacedGeometryLike } },
+  cache: Map<number, GeometryBuffers>,
+  out: IfcMeshChunk[],
+): void {
+  const elementId = String(mesh.expressID)
+  const count = mesh.geometries.size()
+  if (count === 0) {
+    pushDiagnostic(
+      state,
+      'geometry.empty',
+      `构件 #${elementId} 没有可三角化的几何（可能是纯属性构件或表达方式未支持）。`,
+      'warning',
+    )
+    return
+  }
+  for (let index = 0; index < count; index += 1) {
+    const placed = mesh.geometries.get(index)
+    try {
+      const buffers = geometryBuffers(state, placed.geometryExpressID, cache)
+      if (buffers === undefined) continue
+      const chunk = buildChunk(state, mesh.expressID, placed, buffers)
+      if (chunk !== undefined) out.push(chunk)
+    } catch (error) {
+      pushDiagnostic(
+        state,
+        'geometry.chunk-failed',
+        `构件 #${elementId} 的几何片段 ${placed.geometryExpressID} 提取失败：${describeError(error)}`,
+        'error',
+      )
+    }
+  }
+}
+
+interface PlacedGeometryLike {
+  readonly geometryExpressID: number
+  readonly geomType: number
+  readonly flatTransformation: ArrayLike<number>
+  readonly hasColor: boolean
+  readonly color: { readonly x: number; readonly y: number; readonly z: number; readonly w: number }
 }
 
 interface GeometryBuffers {
@@ -793,6 +892,11 @@ interface GeometryBuffers {
  *
  * 为什么必须复制：`GetVertexArray` 返回的是 WASM heap 上的视图，`GetGeometry`
  * 对象 delete 之后指针失效；不复制就可能在后续内存增长时读到脏数据。
+ *
+ * 为什么缓存由调用方按批次清空：同一 geometryExpressID 常被多个构件共享
+ * （标准层、重复门窗），批内复用能省掉重复拷贝；跨批保留则会把 ~110 MB 的
+ * 局部顶点常驻在堆里（大模型实测），而跨批重读只是 web-ifc 内部缓存上的一次
+ * 内存拷贝，远比常驻内存划算。
  */
 function geometryBuffers(
   state: SessionState,
@@ -835,7 +939,7 @@ function geometryBuffers(
     )
     return undefined
   } finally {
-    // IfcGeometry 是 WASM 对象，必须显式 delete，否则 M1 反复打开文件会泄漏。
+    // IfcGeometry 是 WASM 对象，必须显式 delete，否则反复打开文件会泄漏。
     geometry.delete()
   }
 }
@@ -843,9 +947,8 @@ function geometryBuffers(
 function buildChunk(
   state: SessionState,
   expressID: number,
-  placed: { geometryExpressID: number; geomType: number; flatTransformation: Array<number>; hasColor: boolean; color: { x: number; y: number; z: number; w: number } },
+  placed: PlacedGeometryLike,
   buffers: GeometryBuffers,
-  largeCoordinateReported: Set<string>,
 ): IfcMeshChunk | undefined {
   if (placed.geomType !== GEOM_TRIANGLES) {
     pushDiagnostic(
@@ -857,7 +960,7 @@ function buildChunk(
     return undefined
   }
 
-  const matrix = placed.flatTransformation
+  const matrix = Array.from(placed.flatTransformation)
   if (matrix.length !== 16 || !matrix.every((component) => Number.isFinite(component))) {
     pushDiagnostic(
       state,
@@ -914,6 +1017,7 @@ function buildChunk(
     Math.abs(m(5)),
     Math.abs(m(10)),
   )
+  const largeCoordinateReported = state.geometry.largeCoordinateReported
   if (maxAbs > LARGE_COORDINATE_LIMIT && !largeCoordinateReported.has(String(expressID))) {
     largeCoordinateReported.add(String(expressID))
     pushDiagnostic(
@@ -1006,7 +1110,119 @@ class WebIfcSession implements IfcSession {
 
   geometry(offset?: number, limit?: number): readonly IfcMeshChunk[] {
     this.assertOpen()
-    return paginate(ensureGeometry(this.state), offset, limit)
+    // 只读缓存：绝不在这里触发三角化。M0/M1 的"第一次 geometry() 跑完整模型"
+    // 语义被 streamGeometry() 取代，读接口保持 O(limit)。
+    return paginate(this.state.geometry.chunks, offset, limit)
+  }
+
+  /**
+   * 逐批三角化并把 chunk 逐个 yield 给消费者。
+   *
+   * 生成器在 `yield` 处暂停：消费者取走一个 chunk 才继续下一批。因此
+   * HTTP/Worker 侧消费得慢时，WASM 也不会无限往前跑（背压），内存上界约为
+   * "已产出 chunk + 当前批次"。
+   */
+  async *streamGeometry(): AsyncIterable<IfcMeshChunk> {
+    this.assertOpen()
+    const state = this.state
+    const stream = state.geometry
+    if (stream.started || stream.complete) {
+      throw new IfcParseError(
+        '这个会话的几何流已经启动过；流只能由一个消费者启动一次，后续请用 geometry() 读缓存、geometryStatus() 看进度。',
+        'geometry-already-streaming',
+      )
+    }
+    stream.started = true
+    stream.startedAt = Date.now()
+
+    try {
+      const expressIDs = geometryProductIDs(state)
+      if (expressIDs.length === 0) {
+        // 极端文件（没有 IfcProduct / WASM 枚举失败）退回全量三角化。
+        for (const chunk of triangulateAll(state)) {
+          stream.chunks.push(chunk)
+          stream.vertexCount += chunk.positions.length / 3
+          stream.triangleCount += chunk.indices.length / 3
+          yield chunk
+        }
+        return
+      }
+
+      // 同一批内的共享 geometry 复用局部顶点；批结束即清空（见 geometryBuffers）。
+      const buffers = new Map<number, GeometryBuffers>()
+      let batchSize = GEOMETRY_FIRST_BATCH
+      // 注意：游标必须由 `batch.length` 推进，不能用 `start += batchSize`——
+      // batchSize 每轮翻倍，用旧的/新的 batchSize 推进都会跳批（实测漏掉 224 堵墙）。
+      let start = 0
+      while (start < expressIDs.length) {
+        // 会话在流式过程中被关掉：停止产出，让消费者自然结束。
+        if (state.closed) return
+        const batch = expressIDs.slice(start, start + batchSize)
+        start += batch.length
+        const built: IfcMeshChunk[] = []
+        try {
+          state.api.StreamMeshes(
+            state.modelID,
+            batch,
+            (mesh) => collectMesh(state, mesh, buffers, built),
+            true,
+          )
+        } catch (error) {
+          // 单批失败不中断整条流：与 M0 一致，坏几何记诊断、继续后面的批次。
+          pushDiagnostic(
+            state,
+            'geometry.stream-failed',
+            `几何批次 [${start}, ${start + batch.length}) 三角化中断：${describeError(error)}；已继续后续批次。`,
+            'error',
+          )
+        } finally {
+          buffers.clear()
+        }
+        for (const chunk of built) {
+          stream.chunks.push(chunk)
+          stream.vertexCount += chunk.positions.length / 3
+          stream.triangleCount += chunk.indices.length / 3
+          // 这里就是背压点：消费者不取下一个，批次循环不会继续。
+          yield chunk
+        }
+        batchSize = Math.min(GEOMETRY_MAX_BATCH, batchSize * 2)
+      }
+    } finally {
+      stream.finishedAt = Date.now()
+      stream.complete = true
+    }
+  }
+
+  geometryStatus(): IfcGeometryStatus {
+    this.assertOpen()
+    const stream = this.state.geometry
+    const elapsedMs =
+      stream.startedAt === undefined
+        ? 0
+        : (stream.finishedAt ?? Date.now()) - stream.startedAt
+    return {
+      ready: stream.chunks.length > 0,
+      cached: stream.chunks.length,
+      complete: stream.complete,
+      ...(stream.startedAt === undefined
+        ? {}
+        : {
+            stats: {
+              chunkCount: stream.chunks.length,
+              vertexCount: stream.vertexCount,
+              triangleCount: stream.triangleCount,
+              elapsedMs,
+              complete: stream.complete,
+            },
+          }),
+    }
+  }
+
+  primeProperties(): void {
+    this.assertOpen()
+    // 幂等：已经有索引就直接返回。宿主用 setImmediate 调它，把 1.4 s 的
+    // IFCRELDEFINESBYPROPERTIES 遍历挪出"用户第一次点构件"的关键路径。
+    ensurePropertyIndex(this.state)
   }
 
   diagnostics(): readonly IfcDiagnostic[] {

@@ -1,0 +1,222 @@
+/**
+ * 几何 Worker 的端到端单测（M2 验收：打开 / 查询 / 关闭 / HTTP 线程不被堵）。
+ *
+ * 这些用例走**真实 Worker**（`node:worker_threads`）与真实 web-ifc，不是 mock：
+ * 线程边界上的消息丢失、握手时序、会话换代这类问题只有真跑才暴露。
+ *
+ * 断言重点：
+ *  1. open 之后 summary / tree / elements / properties / geometry 全部可用；
+ *  2. 一个正在等"整模型三角化"的 BIFC1 请求在途时，主线程的读接口仍然立即返回
+ *     （这是 M2 的核心目标：事件循环不被 20 s 的 WASM 阻塞）；
+ *  3. close 终止 Worker，重复 close 幂等，关闭后读接口 409，重新打开可用。
+ */
+
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { IfcViewerService } from './service.ts'
+
+const FIXTURE_PATH = fileURLToPath(
+  new URL('../../bio-ifc-webifc/test/fixtures/minimal-IFC4.ifc', import.meta.url),
+)
+
+/** 静默日志 + 静默 Worker：测试关心契约，不关心时间线噪声。 */
+function createService(): IfcViewerService {
+  return new IfcViewerService({ log: () => {}, workerLog: false })
+}
+
+/**
+ * 合成含 `count` 堵墙的 IFC4（每堵墙共享同一份拉伸体，只改 placement）。
+ *
+ * 为什么需要足够多的墙：要证明"BIFC1 请求在 Worker 里等三角化时主线程不被堵"，
+ * 需要一个三角化耗时可观测（≥ 数百毫秒）的模型。1000 堵墙在测试机上约
+ * 0.1–0.3 s，2000 堵更稳。
+ */
+function syntheticWalls(count: number): string {
+  const lines: string[] = [
+    'ISO-10303-21;',
+    'HEADER;',
+    "FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');",
+    "FILE_NAME('worker-walls.ifc','2026-12-04T00:00:00',('BiO'),('BiO'),'BiO','BiO','');",
+    "FILE_SCHEMA(('IFC4'));",
+    'ENDSEC;',
+    'DATA;',
+    "#1=IFCPERSON($,$,'BiO',$,$,$,$,$);",
+    "#2=IFCORGANIZATION($,'BiO',$,$,$);",
+    '#3=IFCPERSONANDORGANIZATION(#1,#2,$);',
+    "#4=IFCAPPLICATION(#2,'0.1.1','BiO','bio');",
+    '#5=IFCOWNERHISTORY(#3,#4,$,.ADDED.,$,$,$,0);',
+    '#6=IFCCARTESIANPOINT((0.,0.,0.));',
+    '#7=IFCDIRECTION((1.,0.,0.));',
+    '#8=IFCDIRECTION((0.,0.,1.));',
+    '#9=IFCAXIS2PLACEMENT3D(#6,$,$);',
+    '#10=IFCLOCALPLACEMENT($,#9);',
+    "#11=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#9,$);",
+    "#12=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#11,$,.MODEL_VIEW.,$);",
+    '#13=IFCUNITASSIGNMENT((#14,#15));',
+    '#14=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);',
+    '#15=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);',
+    "#16=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',#5,'Worker Walls',$,$,$,$,(#11),#13);",
+    '#17=IFCLOCALPLACEMENT(#10,#9);',
+    "#18=IFCSITE('1YvctVUKr0kugbFTf53O9L',#5,'Site',$,$,#17,$,$,.ELEMENT.,$,$,$,$,$);",
+    '#19=IFCLOCALPLACEMENT(#10,#9);',
+    "#20=IFCBUILDING('2YvctVUKr0kugbFTf53O9L',#5,'Building',$,$,#19,$,$,.ELEMENT.,$,$,$);",
+    '#21=IFCLOCALPLACEMENT(#10,#9);',
+    "#22=IFCBUILDINGSTOREY('3YvctVUKr0kugbFTf53O9L',#5,'Level 1',$,$,#21,$,$,.ELEMENT.,0.);",
+    "#23=IFCRELAGGREGATES('4YvctVUKr0kugbFTf53O9L',#5,$,$,#16,(#18));",
+    "#24=IFCRELAGGREGATES('5YvctVUKr0kugbFTf53O9L',#5,$,$,#18,(#20));",
+    "#25=IFCRELAGGREGATES('6YvctVUKr0kugbFTf53O9L',#5,$,$,#20,(#22));",
+    '#30=IFCCARTESIANPOINT((0.,0.,0.));',
+    '#31=IFCAXIS2PLACEMENT3D(#30,$,$);',
+    '#33=IFCCARTESIANPOINT((0.,0.,0.));',
+    '#34=IFCAXIS2PLACEMENT2D(#33,$);',
+    "#35=IFCRECTANGLEPROFILEDEF(.AREA.,'WallRect',#34,2000.,200.);",
+    '#36=IFCDIRECTION((0.,0.,1.));',
+    '#37=IFCEXTRUDEDAREASOLID(#35,#9,#36,3000.);',
+    "#38=IFCSHAPEREPRESENTATION(#12,'Body','SweptSolid',(#37));",
+    '#39=IFCPRODUCTDEFINITIONSHAPE($,$,(#38));',
+  ]
+  const wallIDs: number[] = []
+  for (let index = 0; index < count; index += 1) {
+    const base = 1000 + index * 4
+    lines.push(`#${base}=IFCCARTESIANPOINT((${index * 3},0.,0.));`)
+    lines.push(`#${base + 1}=IFCAXIS2PLACEMENT3D(#${base},$,$);`)
+    lines.push(`#${base + 2}=IFCLOCALPLACEMENT(#21,#${base + 1});`)
+    const guid = `W${String(index + 1).padStart(21, '0')}`
+    lines.push(
+      `#${base + 3}=IFCWALL('${guid}',#5,'Wall ${index + 1}',$,$,#${base + 2},#39,'T${index + 1}',$);`,
+    )
+    wallIDs.push(base + 3)
+  }
+  lines.push(
+    `#500000=IFCRELCONTAINEDINSPATIALSTRUCTURE('8YvctVUKr0kugbFTf53O9L',#5,$,$,(${wallIDs
+      .map((id) => `#${id}`)
+      .join(',')}),#22);`,
+  )
+  lines.push('ENDSEC;', 'END-ISO-10303-21;')
+  return lines.join('\n')
+}
+
+test('Worker 打开（路径）→ 查询 → 关闭 → 重开：全链路', async () => {
+  const service = createService()
+  try {
+    const opened = await service.openPath(FIXTURE_PATH)
+    assert.match(opened.sessionId, /^ifc-/)
+    assert.equal(opened.summary.elementCount, 1)
+    assert.equal(opened.source.bytes > 0, true)
+
+    // 查询：主线程本地镜像 + Worker RPC 两条路径都要能用。
+    assert.equal(service.summary().summary.projectName, 'Minimal IFC4')
+    assert.equal(service.tree().kind, 'project')
+    assert.equal(service.elements(0, 10).total, 1)
+    assert.equal(service.element('40').name, 'Wall 01')
+
+    const properties = await service.properties('40')
+    assert.equal(properties.element.id, '40')
+    assert.equal(
+      properties.propertySets.find((set) => set.name === 'Pset_WallCommon')?.properties[0]?.name,
+      'IsExternal',
+    )
+    assert.equal(typeof properties.elapsedMs, 'number')
+
+    // 几何：等后台完成，再确认 v1/v2 都能读到同一个缓存。
+    const status = await waitForComplete(service)
+    assert.equal(status.complete, true)
+    assert.ok(status.cached >= 1)
+    const v2 = await service.geometryPageV2(0, 64, { normals: false })
+    assert.equal(v2.pending, false)
+    assert.equal(v2.chunks.length, status.cached)
+    const v1 = await service.geometryPage(0, 64)
+    assert.equal(v1.chunks.length, status.cached)
+
+    assert.equal(service.close().closed, true)
+    assert.equal(service.close().closed, false)
+    await assert.rejects(
+      () => service.properties('40'),
+      (error: unknown) =>
+        error instanceof Error && (error as { code?: string }).code === 'no-session',
+    )
+
+    // 关闭后重开：Worker 会被重新起一个，必须还能用。
+    const reopened = await service.openPath(FIXTURE_PATH)
+    assert.notEqual(reopened.sessionId, opened.sessionId)
+    assert.equal(service.summary().summary.elementCount, 1)
+    assert.equal((await service.properties('40')).propertySets.length, 1)
+  } finally {
+    service.close()
+  }
+})
+
+test('Worker 生效：BIFC1 请求在 Worker 里等三角化时，主线程读接口仍立即返回', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-ifc-worker-'))
+  const path = join(dir, 'walls-2000.ifc')
+  writeFileSync(path, syntheticWalls(2000))
+  const service = createService()
+  try {
+    await service.openPath(path)
+
+    // 旧客户端路径：这个 Promise 要等 Worker 把 2000 堵墙全部三角化完。
+    let settled = false
+    const pending = service.geometryPage(0, 64).finally(() => {
+      settled = true
+    })
+
+    // 主线程读接口是本地镜像，必须在毫秒级返回——而不是排在 WASM 三角化后面。
+    const started = performance.now()
+    const summary = service.summary()
+    const page = service.elements(0, 5)
+    const tree = service.tree()
+    const elapsed = performance.now() - started
+    assert.equal(summary.summary.elementCount, 2000)
+    assert.equal(page.total, 2000)
+    assert.equal(tree.kind, 'project')
+    assert.ok(elapsed < 50, `主线程读接口应 <50ms，实际 ${elapsed.toFixed(1)}ms`)
+    // 三角化确实还在后台跑（否则上面的"不阻塞"证明没有意义）。
+    assert.equal(settled, false)
+
+    const v1 = await pending
+    assert.equal(v1.total, 2000)
+    assert.equal(v1.chunks.length, 64)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('并发 open：串行化后"最后一次赢"，先发起的返回 open-superseded', async () => {
+  const service = createService()
+  try {
+    const first = service.openPath(FIXTURE_PATH)
+    const second = service.openPath(FIXTURE_PATH)
+    const results = await Promise.allSettled([first, second])
+    assert.equal(results[0]?.status, 'rejected')
+    assert.equal(results[1]?.status, 'fulfilled')
+    const rejection = results[0] as PromiseRejectedResult
+    assert.equal((rejection.reason as { code?: string }).code, 'open-superseded')
+    const fulfilled = results[1] as PromiseFulfilledResult<{ sessionId: string }>
+    assert.equal(service.sessionId, fulfilled.value.sessionId)
+    // 会话可用：说明串行队列没有把 Worker 的会话搞乱。
+    assert.equal(service.summary().summary.elementCount, 1)
+    assert.equal((await service.properties('40')).element.id, '40')
+  } finally {
+    service.close()
+  }
+})
+
+/** 轮询几何状态直到后台流完成（最多 30 s）。 */
+async function waitForComplete(
+  service: IfcViewerService,
+): Promise<{ readonly complete: boolean; readonly cached: number }> {
+  const deadline = Date.now() + 30_000
+  while (Date.now() < deadline) {
+    const status = await service.geometryStatus()
+    if (status.complete) return status
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error('等待后台三角化完成超时')
+}

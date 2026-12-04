@@ -11,14 +11,27 @@
  *  - 成功 JSON：`{ ok: true, ... }`；
  *  - 失败一律 `{ ok: false, error: { code, message } }`，`code` 稳定可编程；
  *  - 几何：`application/octet-stream`，容器格式见 `geometry.ts`；只把少量分页
- *    元数据（offset/limit/total/耗时/是否首次生成）放响应头，chunk 元数据在
+ *    元数据（offset/limit/total/pending/cached/耗时）放响应头，chunk 元数据在
  *    body 前置段。理由见该文件头（大头会撞 Node 的响应头上限）。
  *
  * ## 分页语义
  *
  *  - `elements` 的单位是**构件**；`offset` 默认 0，`limit` 默认 200、最大 1000。
  *  - `geometry` 的单位是 **chunk**（placed geometry；一个构件可能多 chunk），
- *    `offset` 默认 0，`limit` 默认 64、最大 512。第一次调用触发整模型三角化。
+ *    `offset` 默认 0，`limit` 默认 64、最大 512。
+ *
+ * ## BIFC1 / BIFC2 的协商（M2）
+ *
+ * M2 起宿主在后台流式三角化，几何页是"当前缓存了多少给多少"。为了不破坏
+ * M1 客户端，格式按下面规则选择：
+ *
+ *  - `format=bifc1` → **一定** BIFC1（旧语义：等整模型三角化完再分页）；
+ *  - `format=bifc2`，或没写 `format` 但带了 `merge`/`normals` → BIFC2
+ *    （新契约：`pending` 表示后台未完成，客户端从 `offset + chunks.length` 续拉）；
+ *  - 什么都没带 → BIFC1（M1 客户端就是不带任何新参数）。
+ *
+ * 这个规则让"旧客户端无感"和"新客户端按文档 URL 使用"同时成立；响应头
+ * `x-bio-ifc-geometry-format` 会明确写出实际格式。
  *
  * 非整数、负数、超上限都回 400，而不是静默钳制——静默钳制会让客户端以为
  * "还有更多"，翻页循环停不下来。
@@ -26,7 +39,7 @@
 
 import { IfcParseError } from '@building-in-one/bio-ifc'
 
-import { encodeGeometryPage } from './geometry.ts'
+import { encodeGeometryPage, encodeGeometryPageV2 } from './geometry.ts'
 import { IfcApiError } from './service.ts'
 import type { IfcViewerService } from './service.ts'
 
@@ -125,9 +138,35 @@ export async function handleIfcApi(
         IFC_GEOMETRY_MAX_LIMIT,
         'geometry',
       )
-      const page = service.geometryPage(paging.offset, paging.limit)
+      const format = (search.get('format') ?? '').trim().toLowerCase()
+      if (format !== '' && format !== 'bifc1' && format !== 'bifc2') {
+        throw new IfcApiError(
+          `geometry format 只能是 bifc1 / bifc2（实际 ${JSON.stringify(search.get('format'))}）。`,
+          'ifc-query-invalid',
+          400,
+        )
+      }
+      const wantsV2 =
+        format === 'bifc2' || (format === '' && (search.has('merge') || search.has('normals')))
+      if (wantsV2) {
+        const normals = readFlag(search, 'normals', 0)
+        const merge = readFlag(search, 'merge', 1)
+        const page = await service.geometryPageV2(paging.offset, paging.limit, {
+          normals: normals === 1,
+        })
+        const encoded = encodeGeometryPageV2(page, { normals: normals === 1, merge: merge === 1 })
+        return { status: 200, binary: encoded.body, headers: encoded.headers }
+      }
+      const page = await service.geometryPage(paging.offset, paging.limit)
       const encoded = encodeGeometryPage(page)
       return { status: 200, binary: encoded.body, headers: encoded.headers }
+    }
+
+    if (pathname === '/api/ifc/geometry/status') {
+      if (method !== 'GET') {
+        return failure(405, 'method-not-allowed', '/api/ifc/geometry/status 只接受 GET。')
+      }
+      return ok(await service.geometryStatus())
     }
 
     if (pathname === '/api/ifc/close') {
@@ -150,8 +189,14 @@ export async function handleIfcApi(
       if (method !== 'GET') {
         return failure(405, 'method-not-allowed', '/api/ifc/properties/:id 只接受 GET。')
       }
-      const result = service.properties(decodeId(propertiesMatch[1]))
-      return ok({ element: result.element, propertySets: result.propertySets })
+      const result = await service.properties(decodeId(propertiesMatch[1]))
+      return ok({
+        element: result.element,
+        propertySets: result.propertySets,
+        // M2：后台索引是否已就绪 + 本次请求耗时，客户端可据此显示"索引构建中"。
+        elapsedMs: result.elapsedMs,
+        indexReady: result.indexReady,
+      })
     }
 
     return failure(404, 'ifc-route-not-found', `没有这个 IFC 路由：${pathname}`)
@@ -282,6 +327,19 @@ function readPaging(
   const offset = readInt(search.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER, `${scope} offset`)
   const limit = readInt(search.get('limit'), defaultLimit, 1, maxLimit, `${scope} limit`)
   return { offset, limit }
+}
+
+/** 读 0/1 开关参数：缺省用 fallback，值只能是 0 或 1。 */
+function readFlag(search: URLSearchParams, name: string, fallback: 0 | 1): 0 | 1 {
+  const raw = search.get(name)
+  if (raw === null || raw.trim() === '') return fallback
+  if (raw === '0') return 0
+  if (raw === '1') return 1
+  throw new IfcApiError(
+    `${name} 只能是 0 或 1，实际 ${JSON.stringify(raw)}。`,
+    'ifc-query-invalid',
+    400,
+  )
 }
 
 function readInt(

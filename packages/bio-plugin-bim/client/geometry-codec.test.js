@@ -11,9 +11,11 @@ import { test } from 'node:test'
 import {
   GEOMETRY_HEADER_BYTES,
   GEOMETRY_MAGIC,
+  GEOMETRY_MAGIC_V2,
   GeometryDecodeError,
   decodeGeometryPage,
 } from './geometry-codec.js'
+import { buildMergedPage, elementIdAtFace } from './geometry-page.js'
 
 function encode(meta, chunks) {
   const chunkMetas = chunks.map((chunk) => ({
@@ -146,4 +148,154 @@ test('空页：payloadLength 为 0 也可解码，chunks 为空', () => {
   assert.deepEqual(decoded.chunks, [])
   assert.equal(decoded.meta.offset, 5)
   assert.equal(decoded.meta.generated, false)
+})
+
+
+/**
+ * 手工构造 BIFC2 页（不依赖服务端编码器）。
+ *
+ * payload 布局按契约：positions(f32) + indices(u32)（无 normals）；
+ * hasNormals=true 时中间再插一段 normals，验证客户端按同一布局解码。
+ */
+function encodeV2(chunks, positions, indices, options = {}) {
+  const hasNormals = options.hasNormals === true
+  const meta = {
+    format: options.format ?? 'BIFC2',
+    offset: options.offset ?? 0,
+    limit: options.limit ?? 512,
+    total: options.total ?? chunks.length,
+    pending: options.pending === true,
+    hasNormals,
+    chunks,
+    ...(options.stats === undefined ? {} : { stats: options.stats }),
+    diagnostics: [],
+  }
+  const metaBytes = Buffer.from(JSON.stringify(meta), 'utf8')
+  const padding = (4 - ((GEOMETRY_HEADER_BYTES + metaBytes.length) % 4)) % 4
+  const header = Buffer.alloc(GEOMETRY_HEADER_BYTES)
+  header.write(GEOMETRY_MAGIC_V2, 0, 'latin1')
+  const positionBytes = Buffer.from(positions.buffer, positions.byteOffset, positions.byteLength)
+  const normalBytes = hasNormals
+    ? Buffer.from(options.normals.buffer, options.normals.byteOffset, options.normals.byteLength)
+    : Buffer.alloc(0)
+  const indexBytes = Buffer.from(indices.buffer, indices.byteOffset, indices.byteLength)
+  const payloadLength = positionBytes.length + normalBytes.length + indexBytes.length
+  header.writeUInt32LE(metaBytes.length, 6)
+  header.writeUInt32LE(payloadLength, 10)
+  return Buffer.concat([
+    header,
+    metaBytes,
+    ...(padding === 0 ? [] : [Buffer.alloc(padding)]),
+    positionBytes,
+    normalBytes,
+    indexBytes,
+  ])
+}
+
+function sampleV2Page(options = {}) {
+  // 两个 chunk、各一个三角形：顶点 0-2 属于 40，3-5 属于 41。
+  const positions = new Float32Array([
+    0, 0, 0, 1, 0, 0, 0, 1, 0,
+    2, 0, 0, 3, 0, 0, 2, 1, 0,
+  ])
+  const indices = new Uint32Array([0, 1, 2, 3, 4, 5])
+  const chunks = [
+    { elementId: '40', vertexStart: 0, vertexCount: 3, indexStart: 0, indexCount: 3 },
+    { elementId: '41', vertexStart: 3, vertexCount: 3, indexStart: 3, indexCount: 3 },
+  ]
+  return { positions, indices, chunks, ...options }
+}
+
+test('v2 解码：整页 positions/indices + chunk 区间 + pending', () => {
+  const { positions, indices, chunks } = sampleV2Page()
+  const buffer = encodeV2(chunks, positions, indices, {
+    offset: 256,
+    limit: 512,
+    total: 768,
+    pending: true,
+    stats: { elapsedMs: 12.5, chunkCount: 32031, triangleCount: 9000 },
+  })
+  const decoded = decodeGeometryPage(buffer)
+  assert.equal(decoded.format, 'BIFC2')
+  assert.equal(decoded.meta.offset, 256)
+  assert.equal(decoded.meta.limit, 512)
+  assert.equal(decoded.meta.total, 768)
+  assert.equal(decoded.meta.pending, true)
+  assert.equal(decoded.meta.hasNormals, false)
+  assert.equal(decoded.vertexCount, 6)
+  assert.equal(decoded.indexCount, 6)
+  assert.deepEqual(Array.from(decoded.positions), Array.from(positions))
+  assert.deepEqual(Array.from(decoded.indices), Array.from(indices))
+  assert.equal(decoded.chunks.length, 2)
+  assert.equal(decoded.chunks[0].elementId, '40')
+  assert.deepEqual(decoded.chunks[0], {
+    elementId: '40',
+    vertexStart: 0,
+    vertexCount: 3,
+    indexStart: 0,
+    indexCount: 3,
+    color: null,
+  })
+  // 解码结果可以直接喂给合并页构建（面号映射在 geometry-page.test.js 单测）。
+  assert.equal(decoded.chunks[1].indexStart, 3)
+})
+
+test('v2 解码：hasNormals=true 时按 positions → normals → indices 读', () => {
+  const { positions, indices, chunks } = sampleV2Page()
+  const normals = new Float32Array(positions.length).fill(0.5)
+  const buffer = encodeV2(chunks, positions, indices, { hasNormals: true, normals })
+  const decoded = decodeGeometryPage(buffer)
+  assert.equal(decoded.format, 'BIFC2')
+  assert.notEqual(decoded.normals, null)
+  assert.equal(decoded.normals.length, positions.length)
+  assert.equal(decoded.normals[0], 0.5)
+  assert.deepEqual(Array.from(decoded.indices), Array.from(indices))
+})
+
+test('v2 解码失败：format 不符 / 长度不符 / 索引越界', () => {
+  const { positions, indices, chunks } = sampleV2Page()
+
+  // 魔数是 BIFC2，但 meta.format 声称 BIFC1：版本错位，必须拒绝。
+  assert.throws(
+    () => decodeGeometryPage(encodeV2(chunks, positions, indices, { format: 'BIFC1' })),
+    (error) => error instanceof GeometryDecodeError && /format/.test(error.message),
+  )
+  // 直接改 payloadLength 触发长度校验。
+  const badLength = Buffer.from(encodeV2(chunks, positions, indices))
+  badLength.writeUInt32LE(1, 10)
+  assert.throws(
+    () => decodeGeometryPage(badLength),
+    (error) => error instanceof GeometryDecodeError && /长度对不上/.test(error.message),
+  )
+  // 索引指向页外顶点。
+  const badIndices = new Uint32Array([0, 1, 99, 3, 4, 5])
+  assert.throws(
+    () => decodeGeometryPage(encodeV2(chunks, positions, badIndices)),
+    (error) => error instanceof GeometryDecodeError && /索引越界/.test(error.message),
+  )
+})
+
+test('v2 空页：pending=false、chunks 为空也可解码', () => {
+  const buffer = encodeV2([], new Float32Array(0), new Uint32Array(0), {
+    offset: 0,
+    total: 0,
+    pending: false,
+  })
+  const decoded = decodeGeometryPage(buffer)
+  assert.equal(decoded.format, 'BIFC2')
+  assert.equal(decoded.vertexCount, 0)
+  assert.equal(decoded.indexCount, 0)
+  assert.deepEqual(decoded.chunks, [])
+})
+
+
+test('v2 解码结果可直接构建合并页：面号 → 构件映射端到端', () => {
+  const { positions, indices, chunks } = sampleV2Page()
+  const decoded = decodeGeometryPage(encodeV2(chunks, positions, indices, { total: 2 }))
+  const merged = buildMergedPage(decoded)
+  assert.deepEqual(merged.elementIds, ['40', '41'])
+  assert.deepEqual(Array.from(merged.faceElement), [0, 1])
+  assert.equal(elementIdAtFace(merged, 0), '40')
+  assert.equal(elementIdAtFace(merged, 1), '41')
+  assert.equal(merged.indices, decoded.indices, '合并页复用同一份 buffer，不复制')
 })
