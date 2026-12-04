@@ -7,6 +7,7 @@ import {
   CheckRegistry,
   CONVENTIONS,
   FORMAT_VERSION,
+  documentV7FromV6Shape,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
@@ -33,6 +34,7 @@ import type {
   SpectrumOutcome,
   StructSolverService,
   TimeHistoryOutcome,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import {
   PlasticHingeCapacityRegistryImpl,
@@ -87,7 +89,11 @@ const STOREY_2: Group = {
 }
 
 /** 单跨梁 + 两个工况 + 一个跨工况组合；可选楼层分组（用于 target 投影）。 */
-function beamDocument(groups: readonly Group[] = []): ProjectDocument {
+function beamDocument(groups: readonly Group[] = []): ProjectDocumentV7 {
+  return documentV7FromV6Shape(beamDocumentV6(groups)).document
+}
+
+function beamDocumentV6(groups: readonly Group[] = []): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -2358,8 +2364,12 @@ function deferred(): Deferred {
 /* ────────────────────── 模态 / 屈曲摘要（T-modal） ────────────────────── */
 
 /** 分析类型不同的同一份梁文档（v4：分析类型按**工况**声明）。 */
-function documentWithAnalysisType(type: string): ProjectDocument {
-  const base = beamDocument()
+function documentWithAnalysisType(type: string): ProjectDocumentV7 {
+  return documentV7FromV6Shape(documentWithAnalysisTypeV6(type)).document
+}
+
+function documentWithAnalysisTypeV6(type: string): ProjectDocument {
+  const base = beamDocumentV6()
   const firstCaseName = base.loadCases[0]?.name ?? '恒载'
   const baseConfig = {
     discretization: {},
@@ -2487,8 +2497,12 @@ function documentWithAnalysisType(type: string): ProjectDocument {
  * 明确拒绝单元均布荷载（内核共旋单元没有 udl 入口）；另有两条工况也会被
  * "一次只跑一条工况"拦下。这里换成一份满足非线性前提的最小文档。
  */
-function nonlinearDocument(): ProjectDocument {
-  const base = beamDocument()
+function nonlinearDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(nonlinearDocumentV6()).document
+}
+
+function nonlinearDocumentV6(): ProjectDocument {
+  const base = beamDocumentV6()
   return {
     ...base,
     patterns: [
@@ -3185,7 +3199,11 @@ const CAPACITY_SECTION: FrameSectionDef = {
 const CAPACITY_STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E: 2.06e11 }
 
 /** 两根钢梁：容量提案的工具输出形状与排序都靠它。 */
-function steelDocument(): ProjectDocument {
+function steelDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(steelDocumentV6()).document
+}
+
+function steelDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -3515,8 +3533,12 @@ test('struct.run_staged：装配没有阶段化能力时显式失败（不用一
 /* ────────────────────────── struct.validate ────────────────────────── */
 
 /** 把单跨梁文档里所有构件改成引用不存在的截面/材料，制造内容层 error。 */
-function brokenDocument(count = 1): ProjectDocument {
-  const base = beamDocument()
+function brokenDocument(count = 1): ProjectDocumentV7 {
+  return documentV7FromV6Shape(brokenDocumentV6(count)).document
+}
+
+function brokenDocumentV6(count = 1): ProjectDocument {
+  const base = beamDocumentV6()
   const members = Array.from({ length: count }, (_, index) => ({
     id: 100 + index,
     kind: 'frame' as const,
