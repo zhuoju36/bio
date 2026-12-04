@@ -1,12 +1,13 @@
 /**
  * 「结果」页分组契约的单元测试（node --test）。
  *
- * 用户裁决（2026-11-24，2026-11-25 增「原始模型」，P72 增放大/着色）
- * 把结果页 13 个命令 + 2 个下拉按**物理量**拆成三组：
+ * 用户裁决（2026-11-24，2026-11-25 增「原始模型」，P72 增放大/着色，
+ * 2026-12-05 「变形 / 振型」合并成一条下拉）把结果页命令 + 下拉按**物理量**
+ * 拆成五组：
  *
  * | 分组 | 成员 |
  * |---|---|
- * | 变形与模态 | 原始模型、变形、振型、阶次下拉 |
+ * | 变形与模态 | 变形/振型下拉、阶次下拉、放大、着色、原始构形 |
  * | 框架内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T |
  * | 框架应力 | 轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力 |
  * | 面应力 | 面应力（壳 / 膜面内应力） |
@@ -15,8 +16,8 @@
  *
  * bio-ui 的组顺序 = 组内**最小 order**（见 `ribbon.ts` 的 `orderedGroups`），
  * 所以这里同时钉住"组名/成员"和"组序"，防止以后调 order 把「面应力」排到
- * 「框架应力」前面。命令分散在两个模块（静态视图 vs 数据依赖的振型），测试把
- * 两边合并后按功能区真实规则分组。
+ * 「框架应力」前面。命令分散在两个模块（静态视图 + 合并下拉 vs 数据依赖的
+ * 阶次下拉），测试把两边合并后按功能区真实规则分组。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -84,8 +85,8 @@ test('结果页分组：四个物理量组 id 与成员集合', () => {
   assert.equal(grouped.names.includes('display'), false)
 
   assert.deepEqual(new Set(grouped.ids('deformation')), new Set([
+    // 「变形 / 振型」合并后只有一条下拉（独立振型按钮已删除）。
     'struct.result.deformation',
-    'struct.result.mode',
     'struct.result.mode-order',
     'struct.result.scale-mode',
     'struct.result.contour',

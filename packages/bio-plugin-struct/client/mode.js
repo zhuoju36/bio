@@ -203,6 +203,33 @@ export function modePromptText(modal, order) {
 }
 
 /**
+ * 振型切换成功的 **toast 短文案**（`第 1 阶振型：f = 8.200 Hz`）。
+ *
+ * 为什么不再把 `modePromptText()` 的完整说明写进回声：结果页回声已经改走
+ * 顶部居中的单行 pill（`bio-viewport` 的 `overlay.ts`，最宽 360px），完整说明会被省略号截掉，
+ * 反而看不到阶次与频率。归一化说明仍由画布图例（`struct.viewport.legend.mode`）
+ * 与色标标题承担；未收敛警告由工作台结果面板的
+ * `workbench.results.modal-unconverged` 承担，信息没有丢。
+ *
+ * 实现上从完整文案**截到第一个逗号**，不另写一套阶次/频率拼接：避免与
+ * `modePromptText()` 的口径（缺频率不编造 Hz）漂移，也不再新增中文字面量。
+ *
+ * 放在本模块（而不是 `mode-commands.js`）：用户 2026-12-05 裁决把「变形 / 振型」
+ * 合并成一条下拉后，`view-commands.js` 的 `select('mode')` 也要用这份短文案，
+ * 而 `mode-commands.js` 依赖 `view-commands.js` 的分组常量——反向 import 会
+ * 形成循环。本模块只依赖 `display-number.js`，两边都能安全引用。
+ *
+ * @param {unknown} modal
+ * @param {number} order 1 起的阶次
+ * @returns {string}
+ */
+export function modeToastText(modal, order) {
+  const full = modePromptText(modal, order)
+  const cut = full.indexOf('，')
+  return cut === -1 ? full : full.slice(0, cut)
+}
+
+/**
  * 取第 `order` 阶**原始**振型向量（未归一化）。
  *
  * 只做"有没有 / 阶次在不在 / 是不是向量"三件事；长度与有限性由

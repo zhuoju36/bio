@@ -1,17 +1,17 @@
 /**
- * 「结果 · 振型」命令组的单元测试（node --test，替身 store / 宿主 api）。
+ * 「结果 · 阶次」下拉的单元测试（node --test，替身 store / 宿主 api）。
  *
- * 钉住的决策点：
+ * 2026-12-05 用户裁决把「变形 / 振型」合并成一条下拉后，本模块只剩阶次下拉；
+ * 变形/振型下拉的契约与模态提示在 `result-commands.test.js`。这里钉住：
  *
- *  1. **契约**：视图按钮 `struct.result.mode`、阶次下拉 `struct.result.mode-order`
- *     的 id / tab / group / order / size；
+ *  1. **契约**：阶次下拉 `struct.result.mode-order` 的 id / tab / group /
+ *     order / size，且**不再**注册 `struct.result.mode`；
  *  2. **数据依赖**：没有 modal / `modesOmitted` 时下拉禁用、选项为空，tooltip
  *     是验收要求的原文（不是"没有可选项"这种笼统提示）；
  *  3. **切换**：选阶次落到 `store.setModeOrder(数字)`，并把"第 k 阶 + 频率"
  *     的**短文案**写进顶部 toast（完整归一化说明在画布图例、未收敛警告在
  *     工作台结果面板，不塞进单行 pill）；
- *  4. **禁用 vs 可点**：视图按钮不禁用（与其它结果视图一致），点击后无数据也
- *     明确说原因；下拉必须禁用（点开空菜单比灰掉更糟）；
+ *  4. **禁用 vs 可点**：下拉必须禁用（点开空菜单比灰掉更糟）；
  *  5. **刷新时机**：只在 modal 引用 / modeOrder 真的变了时刷新功能区。
  */
 import assert from 'node:assert/strict'
@@ -21,12 +21,9 @@ import {
   MODE_COMMAND_GROUP,
   MODE_ORDER_COMMAND_ID,
   MODE_ORDER_ORDER,
-  MODE_RESULT_VIEW,
-  MODE_VIEW_COMMAND_ID,
-  MODE_VIEW_ORDER,
   createModeCommands,
-  modeToastText,
 } from './mode-commands.js'
+import { modeToastText } from './mode.js'
 import { translate } from './i18n.js'
 import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 
@@ -126,22 +123,12 @@ const titleOf = (command) => (typeof command.title === 'function' ? command.titl
 
 /* ────────────────────────────── 契约 ────────────────────────────── */
 
-test('振型命令组：id / tab / group / order 与结果页布局一致', () => {
+test('阶次命令组：只剩一条下拉，id / tab / group / order 与结果页布局一致', () => {
   const { byId } = build()
-  assert.equal(byId.size, 2)
-
-  const view = byId.get(MODE_VIEW_COMMAND_ID)
-  assert.ok(view !== undefined)
-  assert.equal(MODE_VIEW_COMMAND_ID, 'struct.result.mode')
-  assert.equal(view.tab, RESULT_TAB)
-  assert.equal(view.group, MODE_COMMAND_GROUP)
+  // 用户 2026-12-05 裁决：变形与振型合并成一条下拉，振型按钮不再注册。
+  assert.equal(byId.size, 1)
+  assert.equal(byId.has('struct.result.mode'), false, '合并后不能留振型按钮')
   assert.equal(MODE_COMMAND_GROUP, RESULT_GROUP_DEFORMATION)
-  assert.equal(view.order, MODE_VIEW_ORDER)
-  assert.equal(view.size, 'small')
-  assert.equal(typeof view.run, 'function')
-  assert.equal(view.planned, undefined, '振型是真命令，不是占位')
-  assert.equal(view.enabled, undefined, '无数据也不能禁用视图按钮')
-  assert.match(view.icon, /^<svg /)
 
   const order = byId.get(MODE_ORDER_COMMAND_ID)
   assert.ok(order !== undefined)
@@ -169,30 +156,10 @@ test('没有模态数据：下拉禁用 + 验收原文 tooltip，选项为空', 
   assert.equal(order.enabled(), false)
   assert.equal(order.disabledReason(), '当前结果没有模态数据（先做模态分析）')
   assert.equal(order.selected(), undefined)
-
-  // 视图按钮仍然可点：切到振型，并明确说"先做模态分析"。
-  const view = byId.get(MODE_VIEW_COMMAND_ID)
-  const message = view.run()
-  assert.equal(message, '当前结果没有模态数据（先做模态分析）')
 })
 
-test('无可用模态数据时（store 已弹求解指路 toast）：视图命令不再追加振型提示', () => {
-  const { store, byId, reports } = build()
-  store.hasAvailableResult = () => false
-  const view = byId.get(MODE_VIEW_COMMAND_ID)
-  assert.equal(view.run(), '')
-  assert.deepEqual(reports, [], '报告通道保持安静：store 已经弹了「暂无结果…」')
-  assert.equal(store.resultView, 'mode', '视图状态照常切换')
-})
-
-test('没有模态数据 + 屈曲数据：提示里补"屈曲只有因子、没有模态向量"', () => {
-  const { byId, reports } = build({ buckling: { factors: [2.31], referenceCase: '恒载' } })
-  const view = byId.get(MODE_VIEW_COMMAND_ID)
-  view.run()
-  assert.match(reports.at(-1), /^当前结果没有模态数据（先做模态分析）/)
-  assert.match(reports.at(-1), /屈曲结果只有屈曲因子/)
-  assert.match(reports.at(-1), /没有屈曲模态向量/)
-  // 下拉的禁用原因保持验收原文（屈曲说明由画布/提示条承担）。
+test('没有模态数据 + 屈曲数据：下拉禁用原因保持验收原文（屈曲说明由合并后的下拉提示承担）', () => {
+  const { byId } = build({ buckling: { factors: [2.31], referenceCase: '恒载' } })
   assert.equal(
     byId.get(MODE_ORDER_COMMAND_ID).disabledReason(),
     '当前结果没有模态数据（先做模态分析）',
@@ -257,19 +224,6 @@ test('select：非法值忽略，不写坏阶次', () => {
   }
   assert.deepEqual(store.calls, [])
   assert.equal(store.modeOrder, 1)
-})
-
-test('视图按钮：标题是纯名称，勾选态由 checked() 现读当前视图（与其它结果视图同一套）', () => {
-  const { store, byId } = build({ modal: MODAL, resultView: 'deformation' })
-  const view = byId.get(MODE_VIEW_COMMAND_ID)
-  assert.equal(titleOf(view), '振型')
-  assert.equal(view.checked(), false)
-  view.run()
-  assert.equal(store.resultView, MODE_RESULT_VIEW)
-  assert.equal(titleOf(view), '振型', '勾选态不写进标题（否则按钮会变宽）')
-  assert.equal(view.checked(), true)
-  // 有数据时点击的提示条写当前阶次的短文案。
-  assert.equal(byId.get(MODE_VIEW_COMMAND_ID).run(), '第 1 阶振型：f = 8.200 Hz')
 })
 
 /* ─────────────────────────── 功能区刷新时机 ─────────────────────────── */

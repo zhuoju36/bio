@@ -1008,16 +1008,17 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
   )
 })
 
-/* ─────────────────────────── 「结果」页 12 条视图命令 ─────────────────────────── */
+/* ─────────────────────────── 「结果」页 11 条视图命令 ─────────────────────────── */
 
 /**
- * 12 个结果视图：[命令 id, store 枚举, 按钮标题, 框架应力分量?]
- * （顺序即 order 10–35；面应力 35 排在框架应力 31–34 之后）。框架应力按
+ * 11 个结果视图按钮：[命令 id, store 枚举, 按钮标题, 框架应力分量?]
+ * （顺序即 order 20–35；面应力 35 排在框架应力 31–34 之后）。框架应力按
  * 分量拆成 4 个按钮，共用 frameStress 视图。
  * P313：不再有「原始」按钮（与还原视图重复）。
+ * 2026-12-05：「变形」不再是视图按钮，与「振型」合并为
+ * `struct.result.deformation` 下拉（契约在 `result-commands.test.js`）。
  */
 const RESULT_VIEW_COMMANDS = [
-  ['struct.result.deformation', 'deformation', '变形'],
   ['struct.result.moment-my', 'momentY', '弯矩 M_y'],
   ['struct.result.moment-mz', 'momentZ', '弯矩 M_z'],
   ['struct.result.shear-y', 'shearY', '剪力 V_y'],
@@ -1051,12 +1052,15 @@ function createResultStore(initial = 'deformation') {
 
 const resultTitleOf = titleOf
 
-test('结果视图：9 条命令注册，id / tab / group / order 与用户裁决一致', () => {
+test('结果视图：11 条命令注册，id / tab / group / order 与用户裁决一致', () => {
   const commands = createResultCommands({ store: createResultStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 17, '12 个视图（框架应力 4 个分量按钮）+ 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位')
+  assert.equal(
+    byId.size,
+    17,
+    '11 个视图按钮（框架应力 4 个分量按钮）+ 变形/振型合并下拉 + 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位',
+  )
   const expected = [
-    ['struct.result.deformation', RESULT_GROUP_DEFORMATION, 10],
     ['struct.result.moment-my', RESULT_GROUP_FORCE, 20],
     ['struct.result.moment-mz', RESULT_GROUP_FORCE, 21],
     ['struct.result.shear-y', RESULT_GROUP_FORCE, 22],
