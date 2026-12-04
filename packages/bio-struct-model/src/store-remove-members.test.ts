@@ -245,10 +245,15 @@ test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇�
   ])
 
   assert.deepEqual(store.membersV7().map((member) => member.id), [1, 3, 5, 6])
+  // 支座是结点属性（ADR-0057）：删构件不会删 joint，所以三个支座原样都在。
   assert.deepEqual(
-    store.documentV7().supports.map((support) => support.id),
-    [11, 12, 13],
-    '支座锚在 joint 上：删构件不会让 joint 消失，对照支座与目标构件上的支座都保留',
+    store
+      .joints()
+      .filter((joint) => joint.support !== undefined)
+      .map((joint) => joint.support?.preset)
+      .sort(),
+    ['fixed', 'pinned', 'pinned'],
+    '支座在 joint 上：删构件不会让 joint 消失，对照支座与目标构件上的支座都保留',
   )
   // 样式 21 的构件级线荷载被剥离；两条结点荷载迁移后锚 joint，内容与顺序不变。
   assert.deepEqual(

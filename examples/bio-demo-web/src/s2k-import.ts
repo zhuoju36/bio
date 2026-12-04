@@ -85,7 +85,6 @@ import type {
   ReleaseDof,
   SectionProperties,
   SectionShape,
-  SupportV7,
   SurfaceSectionDef,
   SurfaceLoad,
   Vector3,
@@ -1846,10 +1845,13 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     collector.warn('area-material-unknown', `${areasUnknownMaterial} 个面的材料名无法解析；这些构件没有 materialId。`, 'areas')
   }
 
-  // ── 支座（v7 直接锚 joint；同一 joint 多行按并集合并） ──
+  // ── 支座（ADR-0057：支座是节点属性，JOINT RESTRAINT 直接写 joints[].support） ──
+  //
+  // 同一 joint 多行按掩码**并集**合并：SAP 里同一条约束可以分多行写，逐位取并
+  // 与"把每一行的约束都加上"等价。v7 一个节点至多一条支座，因此不存在"同节点
+  // 两条支座"的状态。
   const restraintTable = useTable(parsed, used, 'JOINT RESTRAINT ASSIGNMENTS')
-  const supports: SupportV7[] = []
-  const supportByJoint = new Map<number, { mask: number; label: string }>()
+  const supportByJoint = new Map<number, { mask: number }>()
   let supportsUnknownJoint = 0
   let supportsEmpty = 0
   let supportsMerged = 0
@@ -1885,28 +1887,27 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       existing.mask |= mask
       continue
     }
-    supportByJoint.set(jointId, { mask, label })
+    supportByJoint.set(jointId, { mask })
   }
-  for (const [jointId, entry] of supportByJoint) {
-    const id = supports.length + 1
-    const support: SupportV7 = {
-      id,
-      joint: jointId,
-      preset: 'custom',
-      fixed: entry.mask,
-    }
-    supports.push(support)
-  }
+  // 写回节点属性：不再有独立支座数组，也没有支座 id。
+  const jointsWithSupports: Joint[] =
+    supportByJoint.size === 0
+      ? joints
+      : joints.map((joint) => {
+          const entry = supportByJoint.get(joint.id)
+          if (entry === undefined) return joint
+          return { ...joint, support: { preset: 'custom', fixed: entry.mask } }
+        })
   if (supportsUnknownJoint > 0) {
-    collector.warn('support-unknown-joint', `${supportsUnknownJoint} 个支座引用的节点不存在；未导入。`, 'supports')
+    collector.warn('support-unknown-joint', `${supportsUnknownJoint} 个支座引用的节点不存在；未导入。`, 'joints')
   }
-  if (supportsEmpty > 0) collector.warn('support-empty', `${supportsEmpty} 个支座没有任何约束自由度；未导入。`, 'supports')
+  if (supportsEmpty > 0) collector.warn('support-empty', `${supportsEmpty} 个支座没有任何约束自由度；未导入。`, 'joints')
   if (supportsMerged > 0) {
     collector.warn(
       'support-mask-merged',
       `${supportsMerged} 组重复节点（同坐标多个 joint）上的支座掩码不同，已按并集合并为一个支座。` +
-        '（v7 支座锚 joint，同坐标节点在导入时已经吸附成同一个 joint。）',
-      'supports',
+        '（v7 支座是节点属性：同坐标节点在导入时已经吸附成同一个 joint，一个节点至多一条支座。）',
+      'joints',
     )
   }
 
@@ -2453,7 +2454,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     surfaceSections.map((section) => section.id),
     materialBuild.definitions.map((material) => material.id),
     membersWithGroups.map((member) => member.id),
-    supports.map((support) => support.id),
     finalPatterns.map((pattern) => pattern.id),
     groups.map((group) => group.id),
     [],
@@ -2469,13 +2469,12 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     codes: options.codes === undefined ? [] : [...options.codes],
     nextId: maxId + 1,
     nextJointId,
-    joints,
+    joints: jointsWithSupports,
     members: membersWithGroups,
     frameSections,
     surfaceSections,
     materials: materialBuild.definitions,
     groups,
-    supports,
     patterns: finalPatterns,
     loadCases: [],
     loadCombinations: [],
@@ -2524,7 +2523,8 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       materials: materialBuild.definitions.length,
       frameSections: frameSections.length,
       surfaceSections: surfaceSections.length,
-      supports: supports.length,
+      // 语义：带支座节点数（支座不再是独立实体）。
+      supports: supportByJoint.size,
       patterns: finalPatterns.length,
       loads: loadCount,
       groups: groups.length,

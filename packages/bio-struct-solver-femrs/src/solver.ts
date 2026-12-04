@@ -30,13 +30,13 @@ import {
   SHELL4_MEMBRANE_Q1_COMPONENT,
   SHELL4_MEMBRANE_Q2_COMPONENT,
   SHELL4_PRESSURE_COMPONENT,
-  SUPPORT_AXES_TOLERANCE,
+  LOCAL_AXES_TOLERANCE,
   TET4_ELEMENT_TYPE,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   checkTypeSupport,
   frameAxes,
   hashAnalysisModel,
-  isSupportAxesShape,
+  isLocalAxesShape,
   projectPrincipalMoments,
   projectShearAreas,
   sectionAxesProblem,
@@ -54,7 +54,7 @@ import {
   isAnySolidElementType,
   isHex8TlElementType,
   isHex8J2ElementType,
-  supportAxesResiduals,
+  localAxesResiduals,
   validateAnalysisModel,
   hashStagedAnalysis,
   computeSpectrumResponse,
@@ -93,6 +93,7 @@ import type {
   LoadEntry,
   ModalOutcome,
   ModalParticipation,
+  NodeLocalAxes,
   NonlinearOutcome,
   PDeltaOutcome,
   Provenance,
@@ -364,17 +365,9 @@ function assertStagedRestraintSupported(restraint: Restraint, where: string): vo
         '请把沉降置 0，或删除施工阶段做一次性分析。',
     )
   }
-  // 局部坐标轴（ADR-0027）：阶段化入口没有 setNodeAxes，静默忽略等于按全局轴求解。
-  // 必须在任何 `fixNode` 之前拒绝，否则阶段模型会留下"半施加"的约束。
-  const axes: unknown = restraint.axes
-  if (axes !== undefined) {
-    throw new Error(
-      `${where}结点 ${restraint.node} 的支座带局部坐标轴（axes），但阶段化分析（施工阶段 / 非线性续算链）` +
-        '只接受零位移约束：内核 `StagedFemModel` 没有 `setNodeAxes` 入口，按全局轴求解会得到' +
-        '"看起来正常、方向却错了"的结果。局部坐标轴 v1 只支持线性静力。' +
-        '请删除该支座的 axes（改用全局方向约束），或改用一次性 linear-static 分析。',
-    )
-  }
+  // 结点局部轴（ADR-0057）不在这里判：它是**模型级**声明（`model.nodeAxes`），
+  // 不是单条约束的属性。`solveStaged` 入口已经用 `assertNoNodeAxes` 在任何阶段
+  // 模型构造之前拒绝（阶段化内核没有 `setNodeAxes`），所以逐条约束看不到轴。
 }
 
 /**
@@ -610,34 +603,32 @@ function nodeAxesUnsupportedError(node: number, pathName: string): Error {
 }
 
 /**
- * 纯板 / 纯膜 + 结点局部坐标轴（`Support.axes`）的**互斥门禁**（P4.2）。
+ * 纯板 / 纯膜 + 结点局部坐标系（`model.nodeAxes`）的**互斥门禁**（P4.2）。
  *
  * 倾斜纯板 / 纯膜的结点局部基由内核按面法向**自动生成**；用户 `setNodeAxes`
  * 也在改变同一批结点的自由度基。内核遇到"自动基 + 用户基"同时存在会报
  * `NOT_IMPLEMENTED`，绝不静默选择其中一套。
  *
  * 适配层在装配前给出点名消息（内核文案只说结点/单元号，用户不知道是哪条业务
- * 规则），判据与内核一致：只要模型里有纯板 / 纯膜、且任一约束带 axes 就拒绝。
- * 替代方案：去掉 axes（把斜向约束分解到全局分量），或把该面改成 shell。
+ * 规则），判据与内核一致：只要模型里有纯板 / 纯膜、且 `nodeAxes` 非空就拒绝。
+ * 替代方案：去掉 nodeAxes（把斜向约束分解到全局分量），或把该面改成 shell。
  */
 function assertNoPlateMembraneNodeAxes(
-  model: { readonly elements: readonly AnalysisElement[]; readonly restraints?: readonly Restraint[] },
+  model: { readonly elements: readonly AnalysisElement[]; readonly nodeAxes?: readonly NodeLocalAxes[] },
   pathLabel: string,
 ): void {
   if (!model.elements.some((element) => isPlateMembraneElementType(element.type))) return
-  const axesRestraints = (model.restraints ?? []).filter(
-    (restraint) => restraint.axes !== undefined,
-  )
-  if (axesRestraints.length === 0) return
-  const nodes = axesRestraints.map((restraint) => restraint.node)
+  const declared = model.nodeAxes ?? []
+  if (declared.length === 0) return
+  const nodes = declared.map((entry) => entry.node)
   throw new Error(
     `plate-membrane-restraint-axes-unsupported: ${pathLabel} 的模型同时含纯板 / 纯膜与` +
-      `结点局部坐标轴（支座结点 ${nodes.join('、')} 的 axes）：` +
-      '内核自动局部基与用户结点局部轴互斥；请去掉 axes 或改用 shell。' +
+      `结点局部坐标系（结点 ${nodes.join('、')} 的 nodeAxes）：` +
+      '内核自动局部基与用户结点局部轴互斥；请去掉 nodeAxes 或改用 shell。' +
       '倾斜纯板 / 纯膜的结点局部基由内核按面法向自动生成（无需输入、结果里以 ' +
-      'autoLocalAxes 透出），用户 axes 会与它冲突（内核报 NOT_IMPLEMENTED，' +
+      'autoLocalAxes 透出），用户 nodeAxes 会与它冲突（内核报 NOT_IMPLEMENTED，' +
       '不会静默覆盖任意一套）。需要斜向支座时请把方向分解到全局分量，' +
-      '或把该面改成 shell（完整壳支持倾斜面、且不与自动基冲突）。适配层不会静默忽略 axes。',
+      '或把该面改成 shell（完整壳支持倾斜面、且不与自动基冲突）。适配层不会静默忽略 nodeAxes。',
   )
 }
 
@@ -806,7 +797,7 @@ function assertNoShell3ForPath(
 }
 
 /**
- * 实体单元 + 结点局部坐标轴（`Support.axes`）的**互斥门禁**（ADR-0030 D3/P5.1）。
+ * 实体单元 + 结点局部坐标系（`model.nodeAxes`）的**互斥门禁**（ADR-0030 D3/P5.1）。
  *
  * 6 自由度含实体模型里，实体结点没有转动自由度：`rx/ry/rz` 由内核按
  * **全局分量**做零刚度自动约束。结点局部轴会改变自由度基，自动约束的判据
@@ -814,33 +805,31 @@ function assertNoShell3ForPath(
  * "自动约束 + 局部轴"组合显式拒绝。内核文案是 P4.1 时期的
  * "纯板/纯膜不支持结点局部轴"，对实体模型会误导用户，所以适配层先给出实体专属消息。
  *
- * 判据与内核一致：只要模型里**有实体单元**（hex8 / tet4 / hex8-tl）且**任一**支座带
- * `axes`，就拒绝（内核只在 `suppressed` 非空时检查，而 6 自由度实体一定让
+ * 判据与内核一致：只要模型里**有实体单元**（hex8 / tet4 / hex8-tl）且 `nodeAxes`
+ * 非空，就拒绝（内核只在 `suppressed` 非空时检查，而 6 自由度实体一定让
  * `suppressed` 非空）。
  * 替代方案：
- *  - 删除该支座的 `axes`，把斜向约束分解到全局分量；
+ *  - 删除该结点的 `nodeAxes`，把斜向约束分解到全局分量；
  *  - 或把该结点改用框架 / 壳承接（框架提供转动刚度，转动分量不再被自动约束）；
  *  - 方向约束（斜向支座）归 P5.2。
  */
 function assertNoSolidNodeAxes(
-  model: { readonly elements: readonly AnalysisElement[]; readonly restraints?: readonly Restraint[] },
+  model: { readonly elements: readonly AnalysisElement[]; readonly nodeAxes?: readonly NodeLocalAxes[] },
   pathLabel: string,
 ): void {
   if (!model.elements.some((element) => isAnySolidElementType(element.type))) return
-  const axesRestraints = (model.restraints ?? []).filter(
-    (restraint) => restraint.axes !== undefined,
-  )
-  if (axesRestraints.length === 0) return
-  const nodes = axesRestraints.map((restraint) => restraint.node)
+  const declared = model.nodeAxes ?? []
+  if (declared.length === 0) return
+  const nodes = declared.map((entry) => entry.node)
   throw new Error(
     `solid-node-axes-unsupported: ${pathLabel} 的模型同时含实体单元（hex8 / tet4 / hex8-tl）与` +
-      `结点局部坐标轴（支座结点 ${nodes.join('、')} 的 axes）：` +
+      `结点局部坐标系（结点 ${nodes.join('、')} 的 nodeAxes）：` +
       '实体结点的转动分量靠内核"零刚度自动约束"隐式固定，而自动约束按**全局分量**判定；' +
       '结点局部轴会改变自由度基，两者互斥（内核会直接拒绝，且文案是 P4.1 纯板 / 纯膜的，' +
       '对实体模型会误导）。替代方案：' +
-      '① 删除该支座的 axes，把斜向约束分解到全局分量；' +
+      '① 删除该结点的 nodeAxes，把斜向约束分解到全局分量；' +
       '② 或把该结点改用框架 / 壳承接（框架提供转动刚度，转动分量不再被自动约束）；' +
-      '③ 方向约束（斜向支座）归 P5.2。适配层不会静默忽略 axes。',
+      '③ 方向约束（斜向支座）归 P5.2。适配层不会静默忽略 nodeAxes。',
   )
 }
 
@@ -933,12 +922,17 @@ function assertNoSolidForPath(
   )
 }
 
-/** 模型里只要有任一支座带 axes 就抛路径不可用的错误（附结点号）。 */
+/**
+ * 路径不支持结点局部轴时，在**任何内核调用之前**拒绝（附结点号）。
+ *
+ * 判据是模型级的 `model.nodeAxes`：IR 已经保证每个结点至多一条，所以"有没有轴"
+ * 与"哪条约束带轴"无关。声明了哪怕一个结点就拒绝——半支持（只按全局轴算一部分）
+ * 会得到"看起来算完、方向却错了"的结果。
+ */
 function assertNoNodeAxes(model: AnalysisModel, pathName: string): void {
-  for (const restraint of model.restraints ?? []) {
-    if (restraint.axes === undefined) continue
-    throw nodeAxesUnsupportedError(restraint.node, pathName)
-  }
+  const first = (model.nodeAxes ?? [])[0]
+  if (first === undefined) return
+  throw nodeAxesUnsupportedError(first.node, pathName)
 }
 
 /**
@@ -1402,8 +1396,9 @@ export class FemrsSolver implements StructSolverService {
     // 实体 + 局部轴互斥：先给出实体专属消息（阶段化本身也会拒绝实体，
     // 但"为什么 axes 不行"与"为什么实体不能阶段化"是两件事，先报前者）。
     assertNoSolidNodeAxes(fullModel, '施工阶段（staged-construction）')
-    // ADR-0027：阶段化入口没有 setNodeAxes（`StagedFemModel` 也不该被悄悄当成
-    // 全局轴模型算）。在任何内核调用 / 阶段模型构造之前就拒绝，并点名结点。
+    // ADR-0057：结点局部轴是模型级声明（model.nodeAxes），阶段化入口没有
+    // setNodeAxes（`StagedFemModel` 也不该被悄悄当成全局轴模型算）。在任何内核
+    // 调用 / 阶段模型构造之前就拒绝，并点名结点。
     assertNoNodeAxes(fullModel, '施工阶段（staged-construction，solveStaged）')
     // P4.1：纯板 / 纯膜的阶段化没有内核入口，显式拒绝（不能按线性阶段凑合）。
     assertNoPlateMembraneForPath(fullModel, 'staged-construction', '施工阶段（staged-construction）')
@@ -1943,6 +1938,11 @@ export class FemrsSolver implements StructSolverService {
     provenance: Provenance,
   ): ChainSolveResult {
     const label = chain.map((loadCase) => JSON.stringify(loadCase.name)).join(' → ')
+    // ADR-0057：非线性链与施工阶段走同一个内核入口（`StagedFemModel`），而它没有
+    // `setNodeAxes`。以前这条边界由 `assertStagedRestraintSupported` 逐条查
+    // `restraint.axes` 兜住；轴改成模型级 `model.nodeAxes` 后，必须在链入口
+    // 显式拒绝——否则约束会按全局轴装配，得到"算完、方向却错了"的结果。
+    assertNoNodeAxes(model, `非线性续算链（${label}）`)
     // 能力边界与阶段化同一份：内核阶段求解只支持 2 结点杆系（共旋 / 塑性铰 / 共旋桁架）。
     assertStagedElementTypes(model)
     const StagedModel = module.StagedFemModel
@@ -4965,56 +4965,75 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 结点局部坐标轴（ADR-0027）的**适配层独立防守校验**。
+   * 结点局部坐标系（ADR-0057）的**适配层独立防守校验**。
    *
-   * 文档层（`validateProjectDocument` 的 `support-axes-*`）已经按形状 → 单位 →
-   * 正交 → 右手查过一遍，但这里**必须再查**：`solve` 允许直接解 IR（手写 JSON /
-   * 第三方求解器 / 绕过文档校验的调用），而坏轴基会让内核把约束施在错误方向上，
+   * IR 校验（`validateAnalysisModel` 的 `node-axes-*`）已经按形状 → 单位 → 正交 →
+   * 右手查过一遍，但这里**必须再查**：`solve` 允许直接解 IR（手写 JSON /
+   * 第三方求解器 / 绕过校验的调用），而坏轴基会让内核把约束施在错误方向上，
    * 且没有另一层会报错。
    *
-   * 返回 `结点 → 9 个行优先分量`（局部 x/y/z 轴在全局中的方向余弦）。同一结点
-   * 出现**不一致**的轴（含"一条带轴、一条不带轴"）一律拒绝：内核 `setNodeAxes`
-   * 每个结点只存一套，后写覆盖先写——让"最后一次生效"静默决定结果是不可接受的。
+   * 数据源是**模型级** `model.nodeAxes`（每结点至多一条，IR 结构已保证唯一）。
+   * "同一结点多套轴 / 一条带轴一条不带轴"两种守卫随 `Restraint.axes` 一起删除：
+   * 新 IR 里这两形态根本表达不出来，留着只会让人误以为适配层还要兜它。
+   *
+   * 返回 `结点 → 9 个行优先分量`（局部 x/y/z 轴在全局中的方向余弦）。
    *
    * @param path 当前求解路径的能力声明；`supported=false` 时连几何都不查，
    *             直接拒绝（路径不支持时轴对不对已无关紧要，统一文案更重要）。
    */
   #nodeAxesOf(model: AnalysisModel, path: NodeAxesPath): ReadonlyMap<number, readonly number[]> {
     const byNode = new Map<number, readonly number[]>()
-    const restraints = model.restraints ?? []
+    const declared = model.nodeAxes ?? []
+    if (declared.length === 0) return byNode
     if (!path.supported) {
-      for (const restraint of restraints) {
-        if (restraint.axes === undefined) continue
-        throw nodeAxesUnsupportedError(restraint.node, path.name)
-      }
+      const first = declared[0]
+      if (first !== undefined) throw nodeAxesUnsupportedError(first.node, path.name)
       return byNode
     }
-    for (const restraint of restraints) {
-      const raw: unknown = restraint.axes
-      if (raw === undefined) continue
-      const node = restraint.node
-      // 顺序是判据的一部分：形状不对时长度 / 点积 / 行列式可能是 NaN，而任何与
-      // NaN 的比较都是 false——先算几何会把坏轴基"静默放行"。
-      if (!isSupportAxesShape(raw)) {
+    // 结点号必须落在 model.nodes 里：`setNodeAxes` 对一个不存在的结点没有意义，
+    // 静默丢弃又会让约束按全局系解释，所以这里显式拒绝。
+    const nodeIds = new Set(model.nodes.map((node) => node.id))
+    for (const [index, entry] of declared.entries()) {
+      // IR 可以被手写 / 手改：entry 不是对象时直接读 `.node` 会抛原生 TypeError，
+      // 把"轴基非法"变成"程序崩了"。
+      if (typeof entry !== 'object' || entry === null) {
         throw new Error(
-          `结点 ${node} 的支座局部坐标轴（axes）形状非法：必须是 { x, y, z } 三个长度为 3 的` +
-            `有限数值向量（局部 x/y/z 轴在全局中的方向余弦），实际 ${describeValue(raw)}。` +
-            '形状不对就无法确定约束方向；请补齐三个分量，或删除 axes（缺省 = 全局轴）。',
+          `nodeAxes 第 ${index + 1} 项 ${describeValue(entry)} 不是 { node, axes } 对象：` +
+            '局部坐标系只能声明在结点上；请修正 IR。',
         )
       }
-      const residuals = supportAxesResiduals(raw)
+      const rawEntry = entry as { readonly node?: unknown; readonly axes?: unknown }
+      const node: unknown = rawEntry.node
+      if (typeof node !== 'number' || !Number.isInteger(node) || !nodeIds.has(node)) {
+        throw new Error(
+          `nodeAxes 第 ${index + 1} 项的结点 ${describeValue(node)} 不存在：局部坐标系只能挂在 ` +
+            'model.nodes 的结点上。结点号写错会让约束分量被按错误（或不存在的）结点解释；' +
+            '请修正 nodeAxes 的 node，或补上该结点。',
+        )
+      }
+      const raw: unknown = rawEntry.axes
+      // 顺序是判据的一部分：形状不对时长度 / 点积 / 行列式可能是 NaN，而任何与
+      // NaN 的比较都是 false——先算几何会把坏轴基"静默放行"。
+      if (!isLocalAxesShape(raw)) {
+        throw new Error(
+          `结点 ${node} 的结点局部坐标系（nodeAxes）形状非法：必须是 { x, y, z } 三个长度为 3 的` +
+            `有限数值向量（局部 x/y/z 轴在全局中的方向余弦），实际 ${describeValue(raw)}。` +
+            '形状不对就无法确定约束方向；请补齐三个分量，或删除 nodeAxes（缺省 = 全局轴）。',
+        )
+      }
+      const residuals = localAxesResiduals(raw)
       const axisNames = ['x', 'y', 'z'] as const
       const nonUnit = axisNames
         .map((name, index) => ({ name, norm: residuals.norms[index] ?? Number.NaN }))
-        .filter((row) => Math.abs(row.norm - 1) > SUPPORT_AXES_TOLERANCE)
+        .filter((row) => Math.abs(row.norm - 1) > LOCAL_AXES_TOLERANCE)
       if (nonUnit.length > 0) {
         throw new Error(
-          `结点 ${node} 的支座局部坐标轴（axes）不是单位基：` +
+          `结点 ${node} 的结点局部坐标系（nodeAxes）不是单位基：` +
             nonUnit
               .map(
                 (row) =>
                   `${row.name} 行长度 ${String(row.norm)}` +
-                  `（判据 |‖r‖−1| > ${SUPPORT_AXES_TOLERANCE}）`,
+                  `（判据 |‖r‖−1| > ${LOCAL_AXES_TOLERANCE}）`,
               )
               .join('、') +
             '。方向余弦必须归一化：未归一化的轴会按长度比例放大 / 缩小约束与弹簧刚度，' +
@@ -5024,14 +5043,14 @@ export class FemrsSolver implements StructSolverService {
       const pairNames = ['x·y', 'y·z', 'z·x'] as const
       const nonOrthogonal = pairNames
         .map((pair, index) => ({ pair, dot: residuals.dots[index] ?? Number.NaN }))
-        .filter((row) => Math.abs(row.dot) > SUPPORT_AXES_TOLERANCE)
+        .filter((row) => Math.abs(row.dot) > LOCAL_AXES_TOLERANCE)
       if (nonOrthogonal.length > 0) {
         throw new Error(
-          `结点 ${node} 的支座局部坐标轴（axes）不是正交基：` +
+          `结点 ${node} 的结点局部坐标系（nodeAxes）不是正交基：` +
             nonOrthogonal
               .map(
                 (row) =>
-                  `${row.pair} = ${String(row.dot)}（判据 |dot| > ${SUPPORT_AXES_TOLERANCE}）`,
+                  `${row.pair} = ${String(row.dot)}（判据 |dot| > ${LOCAL_AXES_TOLERANCE}）`,
               )
               .join('、') +
             '。局部轴必须两两垂直：不正交时三个局部自由度会互相耦合，而约束仍逐分量施加，' +
@@ -5040,48 +5059,23 @@ export class FemrsSolver implements StructSolverService {
       }
       // 右手单位基的行列式必须是 +1（判据 |det−1| > 1e-9）；左手基为 −1、
       // 退化为 0。左手基会把局部 y 轴翻 180°，转动约束与弯矩反力随之反号。
-      if (Math.abs(residuals.determinant - 1) > SUPPORT_AXES_TOLERANCE) {
+      if (Math.abs(residuals.determinant - 1) > LOCAL_AXES_TOLERANCE) {
         throw new Error(
-          `结点 ${node} 的支座局部坐标轴（axes）不是右手单位基：` +
+          `结点 ${node} 的结点局部坐标系（nodeAxes）不是右手单位基：` +
             `det = ${String(residuals.determinant)}` +
-            `（判据 |det−1| > ${SUPPORT_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
+            `（判据 |det−1| > ${LOCAL_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
             '左手基会把局部 y 轴方向翻 180°，转动约束与弯矩反力的符号随之反号。' +
             '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
         )
       }
-      const flattened: readonly number[] = [...raw.x, ...raw.y, ...raw.z]
-      const existing = byNode.get(node)
-      if (existing !== undefined) {
-        if (existing.some((value, index) => value !== flattened[index])) {
-          throw new Error(
-            `结点 ${node} 的多个支座给出了**不同**的局部坐标轴（axes）：` +
-              `已记录 [${existing.join(', ')}]，本条是 [${flattened.join(', ')}]。` +
-              'v1 一个结点只有一套轴，内核 `setNodeAxes` 会按最后一次调用覆盖——' +
-              '不能让它悄悄"最后一次生效"（结果会取决于施加顺序）。' +
-              '请把这些支座统一成同一套轴，或把不同方向的约束改到不同结点。',
-          )
-        }
-        continue
-      }
-      byNode.set(node, flattened)
-    }
-    // "一条带轴、一条不带轴"同样危险：不带轴的那条本意是全局方向，但内核会把
-    // 该结点的**所有**约束按局部系解释。必须显式拒绝，而不是靠用户察觉。
-    for (const restraint of restraints) {
-      if (restraint.axes !== undefined) continue
-      if (!byNode.has(restraint.node)) continue
-      throw new Error(
-        `结点 ${restraint.node} 同时有带局部坐标轴（axes）与不带 axes 的支座：` +
-          '无轴约束的分量含义是**全局**方向，而内核 `setNodeAxes` 会把该结点的**所有**约束' +
-          '都按局部系解释——两者不能共存。请给它们统一同一套 axes，或把约束拆到不同结点。',
-      )
+      byNode.set(node, [...raw.x, ...raw.y, ...raw.z])
     }
     return byNode
   }
 
   /**
    * 施加约束：固定掩码 → `fixNode`、指定位移 → `setConstraint`、弹簧 → `addSpring`、
-   * 结点局部坐标轴 → `setNodeAxes`（ADR-0027）。
+   * 结点局部坐标系 → `setNodeAxes`（ADR-0057）。
    *
    * ## 顺序：轴先于约束
    *
@@ -5119,8 +5113,8 @@ export class FemrsSolver implements StructSolverService {
     path: RestraintPath,
     axesPath: NodeAxesPath,
   ): void {
-    // ① 局部坐标轴：先校验（含"同一结点一套轴"与能力检测），再下发。
-    //    必须在任何 fixNode / setConstraint / addSpring 之前完成。
+    // ① 局部坐标系：先校验（形状 / 单位 / 正交 / 右手 / 结点存在 + 能力检测），
+    //    再下发。必须在任何 fixNode / setConstraint / addSpring 之前完成。
     const nodeAxes = this.#nodeAxesOf(model, axesPath)
     const setNodeAxes = femrsModel.setNodeAxes
     if (nodeAxes.size > 0 && typeof setNodeAxes !== 'function') {

@@ -185,8 +185,8 @@ function safeStringList(getter: () => unknown): string[] {
 }
 
 /**
- * v7 里"孤立结点"没有独立数组：没有构件 / 支座 / 刚性连接 / 编组引用的 joint
- * 就是孤立结点。Python 上下文沿用旧摘要里的 `isolatedNodes` 计数键，但按 v7
+ * v7 里"孤立节点"没有独立数组：没有构件 / 支座 / 刚性连接 / 编组引用的 joint
+ * 就是孤立节点。Python 上下文沿用旧摘要里的 `isolatedNodes` 计数键，但按 v7
  * 的事实现算（不再读已删除的 `document.isolatedNodes`）。
  */
 function isolatedJointCount(doc: ProjectDocumentV7): number {
@@ -204,11 +204,6 @@ function isolatedJointCount(doc: ProjectDocumentV7): number {
       if (member === null || typeof member !== 'object') continue
       note((member as { readonly joints?: unknown }).joints)
       note((member as { readonly interiorJoints?: unknown }).interiorJoints)
-    }
-    for (const support of Array.isArray(doc.supports) ? doc.supports : []) {
-      if (support !== null && typeof support === 'object') {
-        note((support as { readonly joint?: unknown }).joint)
-      }
     }
     for (const link of Array.isArray(doc.rigidLinks) ? doc.rigidLinks : []) {
       if (link === null || typeof link !== 'object') continue
@@ -298,7 +293,10 @@ function buildDocumentSummary(
       surfaceSections: safeArrayLength(() => doc.surfaceSections),
       materials: safeArrayLength(() => doc.materials),
       groups: safeArrayLength(() => doc.groups),
-      supports: safeArrayLength(() => doc.supports),
+      // ADR-0057：支座是节点属性——这里数"带支座的节点数"。
+      supports: safeArrayLength(() =>
+        Array.isArray(doc.joints) ? doc.joints.filter((joint) => joint.support !== undefined) : [],
+      ),
       // v7：Link 并入 members（`kind:'link'`），顶层 `links` 数组已删除。
       links: safeArrayLength(() =>
         Array.isArray(doc.members)

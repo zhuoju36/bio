@@ -47,12 +47,12 @@ import {
   SURFACE_BEHAVIOR_OPTIONS,
   buildMemberOrientation,
   buildMemberReleasesEdit,
-  buildSupportAxes,
+  buildJointCsys,
   buildSupportDofsEdit,
   buildSurfaceThicknessEdit,
-  formatSupportAxesRows,
+  formatLocalAxesRows,
   isFrameMemberKind,
-  isValidSupportAxes,
+  isValidLocalAxes,
   parseAngleInput,
   parseMillimetreInput,
   parseSegmentsInput,
@@ -63,13 +63,13 @@ import {
   submitMemberSegments,
   submitMemberSurfaceBehavior,
   submitSectionThickness,
-  submitSupportAxes,
-  submitSupportPatch,
-  supportAxesAlphaText,
-  supportAxesDirectionTexts,
-  supportAxesFromAlpha,
-  supportAxesFromDirection,
-  supportAxesClose,
+  submitJointCsys,
+  submitJointSupport,
+  localAxesAlphaText,
+  localAxesDirectionTexts,
+  localAxesFromAlpha,
+  localAxesFromDirection,
+  localAxesClose,
 } from './properties.js'
 import { SUPPORT_DOF_NAMES, SUPPORT_PRESET_MASKS } from './support-display.js'
 
@@ -85,8 +85,8 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
   material: 'struct.assign.material',
   surfaceBehavior: 'struct.assign.surface-behavior',
   surfaceThickness: 'struct.assign.surface-thickness',
-  supportAxes: 'struct.assign.support-axes',
-  supportConstraints: 'struct.assign.support-constraints',
+  jointCsys: 'struct.assign.joint-csys',
+  jointSupport: 'struct.assign.joint-support',
   linkStiffness: 'struct.assign.link-stiffness',
 })
 
@@ -436,19 +436,19 @@ export function membersOfKinds(document, memberIds, kinds) {
   )
 }
 
-/** 已选节点解析到支座：结点 id → 派生结点 → supportIds → 文档支座。 */
-export function supportsOfNodes(document, nodeIds, nodes) {
-  const wanted = new Set((Array.isArray(nodeIds) ? nodeIds : []).map(finiteId).filter(Boolean))
-  const supportIds = new Set()
-  for (const node of Array.isArray(nodes) ? nodes : []) {
-    if (!wanted.has(finiteId(node?.id))) continue
-    for (const supportId of Array.isArray(node.supportIds) ? node.supportIds : []) {
-      const id = finiteId(supportId)
-      if (id !== undefined) supportIds.add(id)
-    }
-  }
-  const supports = Array.isArray(document?.supports) ? document.supports : []
-  return supports.filter((support) => supportIds.has(finiteId(support?.id)))
+/**
+ * 已选节点 → 文档结点列表（保持文档顺序）。
+ *
+ * 支座与局部坐标系都是**结点属性**（ADR-0057）：命令作用于结点本身，没有
+ * "支座实体 id"可寻址。自由结点也在返回结果里——给它指定支座 / 局部系正是
+ * 这两个命令的用途（旧实现要求"结点已有支座"才能指定，是因为支座曾是独立实体）。
+ */
+export function jointsOfNodes(document, nodeIds) {
+  const wanted = new Set(
+    (Array.isArray(nodeIds) ? nodeIds : []).map(finiteId).filter((id) => id !== undefined),
+  )
+  const joints = Array.isArray(document?.joints) ? document.joints : []
+  return joints.filter((joint) => wanted.has(finiteId(joint?.id)))
 }
 
 /* ─────────────────────────── 对话框壳 ─────────────────────────── */
@@ -1691,36 +1691,42 @@ export async function openFrameTaperAssignDialog(api, options = {}) {
   })
 }
 
-/* ─────────────────────────── 支座：局部轴 / 约束 ─────────────────────────── */
+/* ─────────────────────── 结点：局部坐标系 / 支座 ─────────────────────── */
 
-/** 支座局部轴：方向 XYZ（全局分量）或 α（绕全局 Z，度）；清除 = 跟随全局。 */
-export async function openSupportAxesAssignDialog(api, options = {}) {
+/**
+ * 结点局部坐标系：方向 XYZ（全局分量）或 α（绕全局 Z，度）；清除 = 跟随全局。
+ *
+ * 局部系属**结点**（ADR-0057），不是支座：没有支座的结点也能定义它，并且它
+ * 同时决定该结点的支座分量 / 节点荷载分量 / 强制位移分量按哪个系解释。
+ * 编辑器沿用原支座局部轴编辑器（三行方向余弦 + α 快捷输入），保存为 `{csys}`。
+ */
+export async function openJointCsysAssignDialog(api, options = {}) {
   const view = options.view
-  const supports = Array.isArray(options.supports) ? options.supports : []
-  if (supports.length === 0) {
-    api?.notify?.(t('workbench.assign.support.none'), 'info')
+  const joints = Array.isArray(options.joints) ? options.joints : []
+  if (joints.length === 0) {
+    api?.notify?.(t('workbench.assign.joint.none'), 'info')
     return undefined
   }
-  const ids = supports.map((support) => finiteId(support.id)).filter((id) => id !== undefined)
-  const first = buildSupportAxes(supports[0])
+  const ids = joints.map((joint) => finiteId(joint.id)).filter((id) => id !== undefined)
+  const first = buildJointCsys(joints[0])
   const direction = [null, null, null]
   let alpha = null
   let clearCheckbox = null
   const preview = [null, null, null]
-  let draft = isValidSupportAxes(first.axes) ? first.axes : GLOBAL_AXES
+  let draft = isValidLocalAxes(first.axes) ? first.axes : GLOBAL_AXES
   let draftValid = true
 
   const syncAlpha = () => {
-    if (alpha !== null) alpha.value = supportAxesAlphaText(draft)
+    if (alpha !== null) alpha.value = localAxesAlphaText(draft)
   }
   const syncDirection = () => {
-    const texts = supportAxesDirectionTexts(draft)
+    const texts = localAxesDirectionTexts(draft)
     for (const [index, element] of direction.entries()) {
       if (element !== null) element.value = texts[index]
     }
   }
   const updatePreview = () => {
-    const rows = formatSupportAxesRows(draft)
+    const rows = formatLocalAxesRows(draft)
     for (const [index, element] of preview.entries()) {
       if (element !== null) element.textContent = rows === undefined ? '—' : rows[index]
     }
@@ -1731,7 +1737,7 @@ export async function openSupportAxesAssignDialog(api, options = {}) {
       draftValid = false
       return
     }
-    const axes = supportAxesFromDirection(values)
+    const axes = localAxesFromDirection(values)
     if (axes === undefined) {
       draftValid = false
       return
@@ -1747,7 +1753,7 @@ export async function openSupportAxesAssignDialog(api, options = {}) {
       draftValid = false
       return
     }
-    const axes = supportAxesFromAlpha(value)
+    const axes = localAxesFromAlpha(value)
     if (axes === undefined) {
       draftValid = false
       return
@@ -1759,9 +1765,9 @@ export async function openSupportAxesAssignDialog(api, options = {}) {
   }
 
   return openAssignDialog(api, {
-    id: ASSIGN_DIALOG_IDS.supportAxes,
-    title: t('workbench.assign.supportAxes.title'),
-    description: lead('节点支座', ids.length, t('workbench.assign.supportAxes.action')),
+    id: ASSIGN_DIALOG_IDS.jointCsys,
+    title: t('workbench.assign.jointCsys.title'),
+    description: lead('节点', ids.length, t('workbench.assign.jointCsys.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       const directionRow = kit.element('div', 'assign-axes-direction')
@@ -1794,7 +1800,7 @@ export async function openSupportAxesAssignDialog(api, options = {}) {
       }
       root.append(previewBlock)
       clearCheckbox = kit.checkbox({
-        label: t('workbench.assign.supportAxes.clear'),
+        label: t('workbench.assign.jointCsys.clear'),
         className: 'assign-axes-clear',
       })
       root.append(clearCheckbox.element)
@@ -1808,11 +1814,11 @@ export async function openSupportAxesAssignDialog(api, options = {}) {
 
       return {
         validate() {
-          if (clearCheckbox?.checked === true) return { ok: true, value: { axes: null } }
+          if (clearCheckbox?.checked === true) return { ok: true, value: { csys: null } }
           if (!draftValid) {
             return { ok: false, message: t('workbench.properties.axes.invalid-draft') }
           }
-          return { ok: true, value: { axes: draft } }
+          return { ok: true, value: { csys: draft } }
         },
         async submit(value) {
           if (!canEditModel(view, 'dialog-save')) {
@@ -1820,16 +1826,13 @@ export async function openSupportAxesAssignDialog(api, options = {}) {
           }
           const group = ids.length > 1 ? newHistoryGroup() : undefined
           for (const id of ids) {
-            const result = await submitSupportAxes(view, id, value, {
+            const result = await submitJointCsys(view, id, value.csys, {
               ...(group === undefined ? {} : { historyGroup: group }),
-              historyLabel: t('workbench.assign.supportAxes.history', { count: ids.length }),
+              historyLabel: t('workbench.assign.jointCsys.history', { count: ids.length }),
             })
             if (result.ok !== true) return result
           }
-          api.notify?.(
-            t('workbench.assign.supportAxes.done', { count: ids.length }),
-            'info',
-          )
+          api.notify?.(t('workbench.assign.jointCsys.done', { count: ids.length }), 'info')
           options.onChanged?.()
           return { ok: true, payload: {} }
         },
@@ -1838,16 +1841,21 @@ export async function openSupportAxesAssignDialog(api, options = {}) {
   })
 }
 
-/** 支座约束：固定 / 铰接 / 滚动 / 自定义（6 自由度勾选）。 */
-export async function openSupportConstraintsAssignDialog(api, options = {}) {
+/**
+ * 结点支座：固定 / 铰接 / 滚动 / 自定义（6 自由度勾选）；清除 = 自由结点。
+ *
+ * 目标身份是 **joint id**（ADR-0057）：写 `{support}`，替换/清除该结点的支座
+ * 属性；不再有支座实体 id。预设 / 掩码 / 弹簧 / 沉降的编辑语义保持不变。
+ */
+export async function openJointSupportAssignDialog(api, options = {}) {
   const view = options.view
-  const supports = Array.isArray(options.supports) ? options.supports : []
-  if (supports.length === 0) {
-    api?.notify?.(t('workbench.assign.support.none'), 'info')
+  const joints = Array.isArray(options.joints) ? options.joints : []
+  if (joints.length === 0) {
+    api?.notify?.(t('workbench.assign.joint.none'), 'info')
     return undefined
   }
-  const ids = supports.map((support) => finiteId(support.id)).filter((id) => id !== undefined)
-  const edits = supports.map((support) => buildSupportDofsEdit(support))
+  const ids = joints.map((joint) => finiteId(joint.id)).filter((id) => id !== undefined)
+  const edits = joints.map((joint) => buildSupportDofsEdit(joint.support))
   const first = edits[0]
   const presets = [
     { value: 'fixed', mask: SUPPORT_PRESET_MASKS.fixed, labelKey: 'workbench.assign.support.preset.fixed' },
@@ -1869,11 +1877,12 @@ export async function openSupportConstraintsAssignDialog(api, options = {}) {
       boxes.get(name)?.setChecked(((mask >> index) & 1) === 1)
     }
   }
+  let clearCheckbox = null
 
   return openAssignDialog(api, {
-    id: ASSIGN_DIALOG_IDS.supportConstraints,
-    title: t('workbench.assign.supportConstraints.title'),
-    description: lead('节点支座', ids.length, t('workbench.assign.supportConstraints.action')),
+    id: ASSIGN_DIALOG_IDS.jointSupport,
+    title: t('workbench.assign.jointSupport.title'),
+    description: lead('节点', ids.length, t('workbench.assign.jointSupport.action')),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       const preset = kit.select({
@@ -1907,6 +1916,11 @@ export async function openSupportConstraintsAssignDialog(api, options = {}) {
             : `${t('workbench.properties.support.dofs-hint')}\n${first.springSummary}`,
         ),
       )
+      clearCheckbox = kit.checkbox({
+        label: t('workbench.assign.jointSupport.clear'),
+        className: 'assign-support-clear',
+      })
+      root.append(clearCheckbox.element)
       preset.native.addEventListener('change', () => {
         const chosen = presets.find((entry) => entry.value === preset.value)
         if (chosen?.mask !== undefined) setMask(chosen.mask)
@@ -1914,6 +1928,7 @@ export async function openSupportConstraintsAssignDialog(api, options = {}) {
       if (first.presetDefault !== undefined) setMask(first.mask)
       return {
         validate() {
+          if (clearCheckbox?.checked === true) return { ok: true, value: { support: null } }
           const patchResult = supportConstraintPatch({
             mask: maskOfState(),
             preset: preset.value,
@@ -1924,26 +1939,23 @@ export async function openSupportConstraintsAssignDialog(api, options = {}) {
           // 选了预设就按预设写（即使勾选被手动改过）；custom 才写显式掩码。
           const chosen = presets.find((entry) => entry.value === preset.value)
           if (chosen !== undefined && chosen.value !== 'custom' && chosen.mask !== undefined) {
-            return { ok: true, value: { preset: chosen.value } }
+            return { ok: true, value: { support: { preset: chosen.value } } }
           }
-          return { ok: true, value: patchResult.patch }
+          return { ok: true, value: { support: patchResult.patch } }
         },
-        async submit(patch) {
+        async submit(value) {
           if (!canEditModel(view, 'dialog-save')) {
             return { ok: false, message: blockedNotice('dialog-save') }
           }
           const group = ids.length > 1 ? newHistoryGroup() : undefined
           for (const id of ids) {
-            const result = await submitSupportPatch(view, id, patch, {
+            const result = await submitJointSupport(view, id, value.support, {
               ...(group === undefined ? {} : { historyGroup: group }),
-              historyLabel: t('workbench.assign.supportConstraints.history', { count: ids.length }),
+              historyLabel: t('workbench.assign.jointSupport.history', { count: ids.length }),
             })
             if (result.ok !== true) return result
           }
-          api.notify?.(
-            t('workbench.assign.supportConstraints.done', { count: ids.length }),
-            'info',
-          )
+          api.notify?.(t('workbench.assign.jointSupport.done', { count: ids.length }), 'info')
           options.onChanged?.()
           return { ok: true, payload: {} }
         },
@@ -2062,7 +2074,7 @@ export function kindLabelOf(kind) {
 
 /** 两个轴基是否足够接近（对话框"没有改动"判定）。 */
 export function axesUnchanged(current, next) {
-  return supportAxesClose(current, next)
+  return localAxesClose(current, next)
 }
 
 /** 固定掩码预设（测试 / 命令摘要用）。 */

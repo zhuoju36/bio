@@ -433,10 +433,10 @@ export function wireSupportColor(colorKey) {
  *  - 转动固定：一段弧线（约 20 段）+ 端部两小段箭头，轴色；
  *  - 弹簧自由度：一条锯齿（8 段），`WIRE_STYLE.spring`。
  *
- * 无约束自由度不画；掩码为 0 的弹簧支座只有基座 + 锯齿。旧测试里
- * `{ node }` 这种没有 `fixed` / `springs` 的畸形支座仍然只有基座 6 段。
+ * 无约束自由度不画；掩码为 0 的弹簧支座只有基座 + 锯齿。没有 `support`
+ * （或字段畸形）的记录仍然只有基座 6 段。
  *
- * @param {readonly {node:number, fixed?:number, springs?:number[], axes?:object}[]} restraints
+ * @param {readonly {joint:number, support?:object, csys?:object}[]} restraints
  * @param {Map<number, number[]>} coordsByNodeId
  * @param {number} unit 符号尺度（米）
  * @returns {{positions:Float32Array, colors:Float32Array, count:number, skipped:number,
@@ -460,7 +460,8 @@ export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
   let count = 0
   let skipped = 0
   for (const restraint of list) {
-    const coords = getCoords(restraint?.node)
+    // 身份是 joint id（派生结点编号 == joint id，ADR-0056/0057）。
+    const coords = getCoords(restraint?.joint)
     if (!isVec3(coords)) {
       skipped += 1
       continue

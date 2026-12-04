@@ -480,7 +480,7 @@ test('派生 solid：支座沉降 / 局部轴与实体互斥 → 显式失败', 
           ] as never,
         }),
       ),
-    /solid-node-axes-unsupported[\s\S]*全局分量/,
+    /solid-restraint-axes-unsupported[\s\S]*全局分量/,
   )
 })
 

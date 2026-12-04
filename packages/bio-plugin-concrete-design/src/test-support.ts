@@ -104,7 +104,6 @@ export function testDocument(options: TestDocumentOptions = {}): ProjectDocument
     surfaceSections: [],
     materials,
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: (options.combinations ?? ['C1', 'C2']).map((name) => ({

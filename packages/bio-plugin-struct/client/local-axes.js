@@ -14,7 +14,7 @@
  *
  * ## u / v / w 与数据层 x / y / z 的对应
  *
- * 数据字段（`Support.axes.x/y/z`、派生 `basis.axis/width/height`、角点顺序）
+ * 数据字段（`joint.csys.x/y/z`、派生 `basis.axis/width/height`、角点顺序）
  * **一个都不改**；u/v/w 只是显示名：
  *
  * | 对象 | u | v | w |
@@ -56,7 +56,7 @@ export function isLocalAxisCategory(value) {
 /**
  * 三个单位向量是否构成右手正交基。
  *
- * 与数据层 `Support.axes` 的校验同容差（1e-9）：视口只负责画，**不把左手基
+ * 与数据层 `joint.csys` 的校验同容差（1e-9）：视口只负责画，**不把左手基
  * 当合法方向画出去**，也不自己构造一个"看起来对"的轴。
  *
  * @param {{u?:number[], v?:number[], w?:number[]}|null|undefined} basis

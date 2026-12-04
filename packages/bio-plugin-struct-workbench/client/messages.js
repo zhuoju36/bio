@@ -293,7 +293,7 @@ export const workbenchMessages = {
       '已导入 SAP2000 模型：{members} 个构件 / {joints} 个节点（整份替换，Ctrl+Z 一步撤销）',
     'workbench.s2k.report.counts':
       '节点 {joints} · 框架 {frames} · 面 {areas} · 材料 {materials} · 框架截面 {frameSections} · ' +
-      '面截面 {surfaceSections} · 支座 {supports} · 荷载样式 {patterns} · 荷载 {loads} · 编组 {groups}',
+      '面截面 {surfaceSections} · 带支座的节点 {supports} · 荷载样式 {patterns} · 荷载 {loads} · 编组 {groups}',
     'workbench.s2k.report.units': '单位：{units} → 文档 SI（米 / N / Pa）',
     'workbench.s2k.report.bbox': '模型范围：{size} m',
     'workbench.s2k.report.source': '来源：{source}',
@@ -554,7 +554,7 @@ export const workbenchMessages = {
     'workbench.tree.solid-element': '{type} · {count} 顶点',
     'workbench.tree.solid-vertices-invalid': '顶点数 {count}（应为 4 或 8）',
     'workbench.tree.empty-slabs-stage': '当前阶段没有活动的面构件。',
-    'workbench.tree.empty-supports': '文档里没有支座。',
+    'workbench.tree.empty-supports': '文档里没有带支座的节点。',
     'workbench.tree.empty-constraints': '没有刚性楼面假定，也没有两节点连接（按柔性楼面计算）。',
     'workbench.tree.empty-prestress': '当前文档没有预应力样式。',
     'workbench.tree.empty-stages': '文档没有定义施工阶段（按一次成型分析）。',
@@ -577,14 +577,12 @@ export const workbenchMessages = {
     'workbench.tree.entity-label': '{kind} #{id} · {name}',
     'workbench.tree.summary-selection': '已选 {members} 根构件',
     'workbench.tree.summary-selection-nodes': ' / {count} 个节点',
-    'workbench.tree.support-target-missing': '目标缺失',
+    'workbench.tree.support-target-missing': '节点定位缺失（不在任何构件端部）',
+    'workbench.tree.node-support-badge': '支座',
+    'workbench.tree.node-csys-badge': '局部坐标系',
     'workbench.tree.support-target': '构件 #{member} {end} 端',
     'workbench.tree.isolated-node': '孤立节点 #{index}',
     'workbench.tree.isolated-badge': '孤立',
-    'workbench.support.delete': '删除',
-    'workbench.support.delete-title': '删除支座 #{id}（Ctrl+Z 撤销）',
-    'workbench.support.delete-confirm': '确定删除支座 #{id}？删除后可用 Ctrl+Z 撤销。',
-    'workbench.support.delete-unavailable': '当前没有结构视口（bio-plugin-struct 未装配），无法删除支座。',
     'workbench.isolated.delete': '删除',
     'workbench.isolated.delete-title': '删除孤立节点 #{id}（Ctrl+Z 撤销）',
     'workbench.isolated.delete-confirm': '确定删除孤立节点 #{id}？删除后可用 Ctrl+Z 撤销。',
@@ -893,10 +891,6 @@ export const workbenchMessages = {
     'workbench.issue.code.member-vertices-degenerate': '体块几何退化（体积为零或顶点顺序错误）',
     'workbench.issue.code.member-vertices-ignored': '非体块构件带了 vertices（派生不会使用）',
     // ── 支座属性 / 局部坐标轴（ADR-0027） ─────────────────────────
-    'workbench.entity-support': '支座 #{id}',
-    'workbench.properties.support-title': '支座 #{id}',
-    'workbench.properties.support-missing': '支座 #{id} 不在当前文档中（可能已被删除），不显示旧值。',
-    'workbench.properties.support.target': '锚点',
     'workbench.properties.support.preset': '预设',
     'workbench.properties.support.dofs': '固定自由度',
     'workbench.properties.support.no-dofs': '无（弹簧支座）',
@@ -931,7 +925,8 @@ export const workbenchMessages = {
     'workbench.properties.axes.linear-only': 'v1 仅线性静力：模态 / 屈曲 / 时程 / 非线性等会显式报错。',
     'workbench.coordinates': '坐标',
     'workbench.node-members': '关联构件',
-    'workbench.node-supports': '关联支座',
+    'workbench.node-support': '支座',
+    'workbench.node-support-free': '自由节点（无支座）',
     'workbench.node-links': '关联连接',
     'workbench.order': '排序 order',
     'workbench.elevation': '标高',
@@ -1283,6 +1278,7 @@ export const workbenchMessages = {
     'workbench.loads.confirm-close': '荷载尚未应用，确定关闭？',
     'workbench.loads.new-pattern': '+ 新建样式…',
     'workbench.loads.coordinate-global': '整体',
+    'workbench.loads.coordinate-joint-local': '跟随节点局部坐标系（若定义）',
     'workbench.loads.coordinate-local': '局部',
     'workbench.loads.coordinate-gravity': '重力（-Z）',
     'workbench.loads.coordinate': '坐标系',
@@ -1415,12 +1411,12 @@ export const workbenchMessages = {
       '节点 #{node} 属于构件 #{member}；已预选该构件作为{type}的目标，请确认。',
     'workbench.loads.target.node-missing':
       '选中的节点 #{node} 已不在当前文档的派生节点里（可能构件刚被删除）：请重新选择。',
-    'workbench.loads.target.node-solid':
-      '节点 #{node} 只属于体块构件（{members}）：体块能派生实体单元，但本次 UI 的荷载入口只对框架 / 面开放（体块无转动自由度）；体块的节点荷载需直接写在文档里。',
     'workbench.loads.target.node-not-endpoint':
       '节点 #{node} 是构件 {members} 的中间控制点或非端点角点：文档层节点荷载只能锚在构件首/末端点（points[0] / points[last]）。请先把构件在该节点处打断，或改选构件端点。',
     'workbench.loads.target.node-link-only':
       '节点 #{node} 只连到连接（Link）{links}，不是构件端点，不能施加节点荷载。',
+    'workbench.loads.target.position-removed': '{type}没有位置概念，只能施加到节点。',
+    'workbench.loads.target.node-isolated': '节点 #{node} 是孤立节点：不进分析 IR，不能施加节点荷载。',
     'workbench.loads.target.node-not-applicable':
       '节点 #{node} 只属于不能施加{type}的构件（{members}）：请改选可施加该类型荷载的构件。',
     'workbench.loads.target.isolated':
@@ -2504,14 +2500,14 @@ export const workbenchMessages = {
     'workbench.clone.to.x': '目标 X',
     'workbench.clone.to.y': '目标 Y',
     'workbench.clone.to.z': '目标 Z',
-    'workbench.clone.copy-supports': '复制锚在副本构件端的支座',
+    'workbench.clone.copy-supports': '复制节点支座 / 局部坐标系（随副本节点）',
     'workbench.clone.copy-loads': '复制引用副本构件的荷载条目',
     'workbench.clone.add-to-groups': '副本加入原编组（默认不加入）',
     'workbench.clone.apply': '复制',
     'workbench.clone.dialog-hint': '新对象获得新 id，原件不动；一条命令 = 一步撤销。',
     'workbench.clone.preview.idle': '填写偏移后显示影响预览',
     'workbench.clone.preview.pending': '正在计算影响预览…',
-    'workbench.clone.preview.base': '将新建 {members} 构件、{supports} 支座、{loads} 荷载条目',
+    'workbench.clone.preview.base': '将新建 {members} 构件、{supports} 个带支座的节点、{loads} 荷载条目',
     'workbench.clone.preview.links': '{count} 条连接',
     'workbench.clone.preview.groups': '加入 {count} 处编组',
     'workbench.clone.preview.skipped': '跳过 {count} 个锚点不在副本内的条目',
@@ -2520,7 +2516,7 @@ export const workbenchMessages = {
     'workbench.clone.preview-failed': '影响预览失败',
     'workbench.clone.blocked': '这次复制会被拒绝：{message}',
     'workbench.clone.apply-failed': '复制失败',
-    'workbench.clone.applied': '已复制 {members} 个构件、{supports} 个支座、{loads} 条荷载条目',
+    'workbench.clone.applied': '已复制 {members} 个构件、{supports} 个带支座的节点、{loads} 条荷载条目',
     'workbench.clone.invalid-number': '{field} 必须是有限数值。',
     'workbench.clone.no-anchor': '选中对象没有可用的几何，算不出"复制到点"的参考中心。',
     'workbench.clone.empty-selection': '当前没有选中可复制的对象：请先选构件或连接。',
@@ -2544,7 +2540,7 @@ export const workbenchMessages = {
     'workbench.mirror.normal.y': '法向 NY',
     'workbench.mirror.normal.z': '法向 NZ',
     'workbench.mirror.plane-hint': '法向是方向向量，任意非零即可（内部归一化）；X = 0 / Y = 0 / Z = 0 直接选快捷平面。',
-    'workbench.mirror.copy-supports': '复制锚在副本构件端的支座',
+    'workbench.mirror.copy-supports': '复制节点支座 / 局部坐标系（随副本节点）',
     'workbench.mirror.copy-loads': '复制引用副本构件的荷载条目',
     'workbench.mirror.add-to-groups': '副本加入原编组（默认不加入）',
     'workbench.mirror.apply': '镜像复制',
@@ -2552,7 +2548,7 @@ export const workbenchMessages = {
       '镜像只是复制方式：副本拿新 id、原件不动；框架交换 i/j（端部释放 / 偏心跟着换端）、面反转角点序；实体内镜像会被拒绝。一条命令 = 一步撤销。',
     'workbench.mirror.preview.idle': '选择平面后显示影响预览',
     'workbench.mirror.preview.pending': '正在计算影响预览…',
-    'workbench.mirror.preview.base': '将新建 {members} 构件、{supports} 支座、{loads} 荷载条目',
+    'workbench.mirror.preview.base': '将新建 {members} 构件、{supports} 个带支座的节点、{loads} 荷载条目',
     'workbench.mirror.preview.links': '{count} 条连接',
     'workbench.mirror.preview.groups': '加入 {count} 处编组',
     'workbench.mirror.preview.skipped': '跳过 {count} 个锚点不在副本内的条目',
@@ -2562,7 +2558,7 @@ export const workbenchMessages = {
     'workbench.mirror.preview-failed': '影响预览失败',
     'workbench.mirror.blocked': '这次镜像复制会被拒绝：{message}',
     'workbench.mirror.apply-failed': '镜像复制失败',
-    'workbench.mirror.applied': '已镜像复制 {members} 个构件、{supports} 个支座、{loads} 条荷载条目',
+    'workbench.mirror.applied': '已镜像复制 {members} 个构件、{supports} 个带支座的节点、{loads} 条荷载条目',
     'workbench.mirror.invalid-number': '{field} 必须是有限数值。',
     'workbench.mirror.normal-zero': '镜像平面的法向不能是零向量：没有确定的镜像面。',
     'workbench.mirror.empty-selection': '当前没有选中可镜像复制的对象：请先选构件或连接。',
@@ -2608,13 +2604,13 @@ export const workbenchMessages = {
     'workbench.array.count-invalid': '副本份数必须是 ≥ 1 的整数。',
     'workbench.array.count-limit': '副本份数不能超过 {max}。',
     'workbench.array.limit-hint': '圆形角度步长 = 总角度 ÷ 份数；副本份数不含原件，上限 {max}。',
-    'workbench.array.copy-supports': '每份副本复制支座',
+    'workbench.array.copy-supports': '每份副本复制节点支座 / 局部坐标系',
     'workbench.array.copy-loads': '每份副本复制荷载条目',
     'workbench.array.apply': '阵列',
     'workbench.array.dialog-hint': '每份副本都是完整的复制（新 id）；整批一条命令 = 一步撤销。',
     'workbench.array.preview.idle': '填写参数后显示影响预览',
     'workbench.array.preview.pending': '正在计算影响预览…',
-    'workbench.array.preview.base': '将新建 {copies} 份副本：{members} 构件、{supports} 支座、{loads} 荷载条目',
+    'workbench.array.preview.base': '将新建 {copies} 份副本：{members} 构件、{supports} 个带支座的节点、{loads} 荷载条目',
     'workbench.array.preview.links': '{count} 条连接',
     'workbench.array.preview.skipped': '跳过 {count} 个锚点不在副本内的条目',
     'workbench.array.preview.separator': '；',
@@ -2636,9 +2632,9 @@ export const workbenchMessages = {
     'workbench.assign.group.links': '连接',
     'workbench.assign.group.surfaces': '面',
     'workbench.assign.group.solids': '体块',
-    'workbench.assign.command.node-axes': '局部轴',
+    'workbench.assign.command.node-axes': '局部坐标系',
     'workbench.assign.command.node-coordinates': '坐标',
-    'workbench.assign.command.node-constraints': '约束',
+    'workbench.assign.command.node-constraints': '支座约束',
     'workbench.assign.command.frame-section': '截面',
     'workbench.assign.command.material': '材料',
     'workbench.assign.command.releases': '释放',
@@ -2665,8 +2661,6 @@ export const workbenchMessages = {
       '一次只能修改一个节点坐标：当前选了 {count} 个节点，请只保留一个。',
     'workbench.assign.disabled.node-coordinate-missing':
       '选中的节点不在当前几何里（可能已被删除，或文档刚被修改）：请重新选择。',
-    'workbench.assign.disabled.node-support':
-      '选中的节点没有支座：先在建模页给节点加支座，再指定局部轴 / 约束。',
     'workbench.assign.disabled.link': '先选择一条连接。',
     'workbench.assign.empty-selection': '当前选择里没有可指定的对象。',
     'workbench.assign.unknown-kind': '未知的指定对象类型。',
@@ -2802,22 +2796,23 @@ export const workbenchMessages = {
     'workbench.assign.thickness.history': '指定面厚度（{count} 个截面）',
 
     // 支座
-    'workbench.assign.support.none': '当前选择没有解析到支座：先在建模页给节点加支座。',
     'workbench.assign.support.invalid-mask': '约束组合非法（0–63 的整数掩码）。',
     'workbench.assign.support.preset.fixed': '固定',
     'workbench.assign.support.preset.pinned': '铰接',
     'workbench.assign.support.preset.roller': '滚动',
     'workbench.assign.support.preset.custom': '自定义',
-    'workbench.assign.supportAxes.title': '指定节点局部轴',
-    'workbench.assign.supportAxes.action': '指定支座局部轴',
-    'workbench.assign.supportAxes.clear': '清除局部轴（跟随全局）',
-    'workbench.assign.supportAxes.done': '已对 {count} 个支座指定局部轴。',
-    'workbench.assign.supportAxes.history': '指定支座局部轴（{count} 个）',
-    'workbench.assign.supportConstraints.title': '指定节点约束',
-    'workbench.assign.supportConstraints.action': '指定支座自由度约束',
-    'workbench.assign.supportConstraints.preset': '预设',
-    'workbench.assign.supportConstraints.done': '已对 {count} 个支座指定约束。',
-    'workbench.assign.supportConstraints.history': '指定支座约束（{count} 个）',
+    'workbench.assign.joint.none': '当前选择没有节点：先选中节点。',
+    'workbench.assign.jointCsys.title': '指定节点局部坐标系',
+    'workbench.assign.jointCsys.action': '指定节点局部坐标系',
+    'workbench.assign.jointCsys.clear': '清除局部坐标系（跟随全局）',
+    'workbench.assign.jointCsys.done': '已对 {count} 个节点指定局部坐标系。',
+    'workbench.assign.jointCsys.history': '指定节点局部坐标系（{count} 个）',
+    'workbench.assign.jointSupport.title': '指定节点支座',
+    'workbench.assign.jointSupport.action': '指定节点支座约束',
+    'workbench.assign.jointSupport.preset': '预设',
+    'workbench.assign.jointSupport.clear': '清除支座（自由节点）',
+    'workbench.assign.jointSupport.done': '已对 {count} 个节点指定支座。',
+    'workbench.assign.jointSupport.history': '指定节点支座（{count} 个）',
 
     // 连接刚度
     'workbench.assign.link.title': '指定连接刚度',
@@ -2961,7 +2956,7 @@ export const workbenchMessages = {
       'SAP2000 model imported: {members} members / {joints} joints (whole-document replacement, Ctrl+Z undoes one step)', // needs-review
     'workbench.s2k.report.counts':
       'Joints {joints} · Frames {frames} · Surfaces {areas} · Materials {materials} · Frame sections {frameSections} · ' +
-      'Surface sections {surfaceSections} · Supports {supports} · Load patterns {patterns} · Loads {loads} · Groups {groups}', // needs-review
+      'Surface sections {surfaceSections} · Joints with supports {supports} · Load patterns {patterns} · Loads {loads} · Groups {groups}', // needs-review
     'workbench.s2k.report.units': 'Units: {units} → document SI (m / N / Pa)', // needs-review
     'workbench.s2k.report.bbox': 'Model extents: {size} m', // needs-review
     'workbench.s2k.report.source': 'Source: {source}', // needs-review
@@ -3362,7 +3357,7 @@ export const workbenchMessages = {
     'workbench.tree.solid-element': '{type} · {count} vertices', // needs-review
     'workbench.tree.solid-vertices-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
     'workbench.tree.empty-slabs-stage': 'No active surface members in the current stage.', // needs-review
-    'workbench.tree.empty-supports': 'No supports in the document.', // needs-review
+    'workbench.tree.empty-supports': 'No joints with supports in the document.', // needs-review
     'workbench.tree.empty-constraints': 'No rigid floor assumption and no two-node links (calculated as a flexible floor).', // needs-review
     'workbench.tree.empty-prestress': 'The current document has no prestress patterns.', // needs-review
     'workbench.tree.empty-stages': 'The document defines no construction stages (analysed in a single pass).', // needs-review
@@ -3385,14 +3380,12 @@ export const workbenchMessages = {
     'workbench.tree.entity-label': '{kind} #{id} · {name}', // needs-review
     'workbench.tree.summary-selection': '{members} members selected', // needs-review
     'workbench.tree.summary-selection-nodes': ' / {count} nodes', // needs-review
-    'workbench.tree.support-target-missing': 'Target missing', // needs-review
+    'workbench.tree.support-target-missing': 'Joint location missing (not at any member end)', // needs-review
+    'workbench.tree.node-support-badge': 'Support', // needs-review
+    'workbench.tree.node-csys-badge': 'Local axes', // needs-review
     'workbench.tree.support-target': 'Member #{member} {end} end', // needs-review
     'workbench.tree.isolated-node': 'Isolated node #{index}', // needs-review
     'workbench.tree.isolated-badge': 'Isolated', // needs-review
-    'workbench.support.delete': 'Delete', // needs-review
-    'workbench.support.delete-title': 'Delete support #{id} (Ctrl+Z to undo)', // needs-review
-    'workbench.support.delete-confirm': 'Delete support #{id}? You can undo it with Ctrl+Z.', // needs-review
-    'workbench.support.delete-unavailable': 'No structural viewport is available (bio-plugin-struct is not assembled); cannot delete the support.', // needs-review
     'workbench.isolated.delete': 'Delete', // needs-review
     'workbench.isolated.delete-title': 'Delete isolated node #{id} (Ctrl+Z to undo)', // needs-review
     'workbench.isolated.delete-confirm': 'Delete isolated node #{id}? You can undo it with Ctrl+Z.', // needs-review
@@ -3680,10 +3673,6 @@ export const workbenchMessages = {
     'workbench.issue.code.member-vertices-degenerate': 'The solid geometry is degenerate (zero volume or wrong vertex order)', // needs-review
     'workbench.issue.code.member-vertices-ignored': 'A non-solid member carries vertices (ignored by derivation)', // needs-review
     // ── Support properties / local axes (ADR-0027) ──────────────────
-    'workbench.entity-support': 'Support #{id}', // needs-review
-    'workbench.properties.support-title': 'Support #{id}', // needs-review
-    'workbench.properties.support-missing': 'Support #{id} is not in the current document (it may have been deleted); stale values are not shown.', // needs-review
-    'workbench.properties.support.target': 'Anchor', // needs-review
     'workbench.properties.support.preset': 'Preset', // needs-review
     'workbench.properties.support.dofs': 'Fixed DOFs', // needs-review
     'workbench.properties.support.no-dofs': 'None (spring support)', // needs-review
@@ -3718,7 +3707,8 @@ export const workbenchMessages = {
     'workbench.properties.axes.linear-only': 'v1 is linear static only: modal / buckling / time-history / nonlinear analyses report an explicit error.', // needs-review
     'workbench.coordinates': 'Coordinates', // needs-review
     'workbench.node-members': 'Connected members', // needs-review
-    'workbench.node-supports': 'Connected supports', // needs-review
+    'workbench.node-support': 'Support', // needs-review
+    'workbench.node-support-free': 'Free node (no support)', // needs-review
     'workbench.node-links': 'Connected links', // needs-review
     'workbench.order': 'Sort order', // needs-review
     'workbench.elevation': 'Elevation', // needs-review
@@ -4060,6 +4050,7 @@ export const workbenchMessages = {
     'workbench.loads.confirm-close': 'The load has not been applied yet. Close anyway?', // needs-review
     'workbench.loads.new-pattern': '+ New pattern…', // needs-review
     'workbench.loads.coordinate-global': 'Global', // needs-review
+    'workbench.loads.coordinate-joint-local': 'Follow the joint local axes (when defined)', // needs-review
     'workbench.loads.coordinate-local': 'Local', // needs-review
     'workbench.loads.coordinate-gravity': 'Gravity (-Z)', // needs-review
     'workbench.loads.coordinate': 'Coordinate system', // needs-review
@@ -4194,12 +4185,12 @@ export const workbenchMessages = {
       'Node #{node} belongs to member #{member}; that member has been preselected as the {type} target — please confirm.', // needs-review
     'workbench.loads.target.node-missing':
       'Selected node #{node} is no longer among the derived nodes of this document (a member may just have been deleted); select again.', // needs-review
-    'workbench.loads.target.node-solid':
-      'Node #{node} belongs only to solid members ({members}); solids do derive solid elements, but this UI only offers load entry points for frames / surfaces (solids have no rotational DOFs); nodal loads on solids must be written into the document directly.', // needs-review
     'workbench.loads.target.node-not-endpoint':
       'Node #{node} is an interior control point or a non-end corner of member {members}: a document-level nodal load can only anchor at the first/last control point (points[0] / points[last]). Split the member at that node first, or choose a member endpoint.', // needs-review
     'workbench.loads.target.node-link-only':
       'Node #{node} is connected only to link(s) {links}, not to a member endpoint, so it cannot take a nodal load.', // needs-review
+    'workbench.loads.target.position-removed': '{type} has no position concept; it can only be applied to joints.', // needs-review
+    'workbench.loads.target.node-isolated': 'Joint #{node} is isolated: it does not enter the analysis IR and cannot take a nodal load.', // needs-review
     'workbench.loads.target.node-not-applicable':
       'Node #{node} belongs only to members that cannot take a {type} ({members}); choose an applicable member.', // needs-review
     'workbench.loads.target.isolated':
@@ -5272,14 +5263,14 @@ export const workbenchMessages = {
     'workbench.clone.to.x': 'Target X', // needs-review
     'workbench.clone.to.y': 'Target Y', // needs-review
     'workbench.clone.to.z': 'Target Z', // needs-review
-    'workbench.clone.copy-supports': 'Copy supports anchored on the copied member ends', // needs-review
+    'workbench.clone.copy-supports': 'Copy joint supports / local axes (with copied nodes)', // needs-review
     'workbench.clone.copy-loads': 'Copy load entries that reference the copied members', // needs-review
     'workbench.clone.add-to-groups': 'Add copies to the original groups (off by default)', // needs-review
     'workbench.clone.apply': 'Copy', // needs-review
     'workbench.clone.dialog-hint': 'Copies get new ids; originals stay untouched; one command = one undo step.', // needs-review
     'workbench.clone.preview.idle': 'Enter an offset to see the impact preview', // needs-review
     'workbench.clone.preview.pending': 'Computing impact preview…', // needs-review
-    'workbench.clone.preview.base': 'Will create {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.clone.preview.base': 'Will create {members} members, {supports} joints with supports, {loads} load entries', // needs-review
     'workbench.clone.preview.links': '{count} links', // needs-review
     'workbench.clone.preview.groups': 'join {count} group memberships', // needs-review
     'workbench.clone.preview.skipped': 'skip {count} entries whose anchor lies outside the copy set', // needs-review
@@ -5288,7 +5279,7 @@ export const workbenchMessages = {
     'workbench.clone.preview-failed': 'Impact preview failed', // needs-review
     'workbench.clone.blocked': 'This copy would be rejected: {message}', // needs-review
     'workbench.clone.apply-failed': 'Copy failed', // needs-review
-    'workbench.clone.applied': 'Copied {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.clone.applied': 'Copied {members} members, {supports} joints with supports, {loads} load entries', // needs-review
     'workbench.clone.invalid-number': '{field} must be a finite number.', // needs-review
     'workbench.clone.no-anchor': 'The selection has no usable geometry, so the "copy to point" centre cannot be computed.', // needs-review
     'workbench.clone.empty-selection': 'Nothing selected to copy: select members or links first.', // needs-review
@@ -5312,14 +5303,14 @@ export const workbenchMessages = {
     'workbench.mirror.normal.y': 'Normal NY', // needs-review
     'workbench.mirror.normal.z': 'Normal NZ', // needs-review
     'workbench.mirror.plane-hint': 'The normal is a direction vector; any non-zero vector is normalised internally. Use the X = 0 / Y = 0 / Z = 0 presets when they fit.', // needs-review
-    'workbench.mirror.copy-supports': 'Copy supports anchored on the copied member ends', // needs-review
+    'workbench.mirror.copy-supports': 'Copy joint supports / local axes (with copied nodes)', // needs-review
     'workbench.mirror.copy-loads': 'Copy load entries that reference the copied members', // needs-review
     'workbench.mirror.add-to-groups': 'Add copies to the original groups (off by default)', // needs-review
     'workbench.mirror.apply': 'Mirror copy', // needs-review
     'workbench.mirror.dialog-hint': 'A mirror copy is still a copy: copies get new ids and originals stay untouched. Frames swap i/j (end releases and offsets follow), surfaces reverse the corner order, and solid members are rejected. One command = one undo step.', // needs-review
     'workbench.mirror.preview.idle': 'Choose a plane to see the impact preview', // needs-review
     'workbench.mirror.preview.pending': 'Computing impact preview…', // needs-review
-    'workbench.mirror.preview.base': 'Will create {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.mirror.preview.base': 'Will create {members} members, {supports} joints with supports, {loads} load entries', // needs-review
     'workbench.mirror.preview.links': '{count} links', // needs-review
     'workbench.mirror.preview.groups': 'join {count} group memberships', // needs-review
     'workbench.mirror.preview.skipped': 'skip {count} entries whose anchor lies outside the copy set', // needs-review
@@ -5329,7 +5320,7 @@ export const workbenchMessages = {
     'workbench.mirror.preview-failed': 'Impact preview failed', // needs-review
     'workbench.mirror.blocked': 'This mirror copy would be rejected: {message}', // needs-review
     'workbench.mirror.apply-failed': 'Mirror copy failed', // needs-review
-    'workbench.mirror.applied': 'Mirror-copied {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.mirror.applied': 'Mirror-copied {members} members, {supports} joints with supports, {loads} load entries', // needs-review
     'workbench.mirror.invalid-number': '{field} must be a finite number.', // needs-review
     'workbench.mirror.normal-zero': 'The mirror-plane normal must not be the zero vector: the plane would be undefined.', // needs-review
     'workbench.mirror.empty-selection': 'Nothing selected to mirror-copy: select members or links first.', // needs-review
@@ -5375,13 +5366,13 @@ export const workbenchMessages = {
     'workbench.array.count-invalid': 'The number of copies must be an integer ≥ 1.', // needs-review
     'workbench.array.count-limit': 'The number of copies cannot exceed {max}.', // needs-review
     'workbench.array.limit-hint': 'Circular step = total angle ÷ copies; copies exclude the original; limit {max}.', // needs-review
-    'workbench.array.copy-supports': 'Copy supports for every instance', // needs-review
+    'workbench.array.copy-supports': 'Copy joint supports / local axes for every instance', // needs-review
     'workbench.array.copy-loads': 'Copy load entries for every instance', // needs-review
     'workbench.array.apply': 'Array', // needs-review
     'workbench.array.dialog-hint': 'Each instance is a full copy with new ids; the whole batch is one undo step.', // needs-review
     'workbench.array.preview.idle': 'Fill in the parameters to see the impact preview', // needs-review
     'workbench.array.preview.pending': 'Computing impact preview…', // needs-review
-    'workbench.array.preview.base': 'Will create {copies} copies: {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.array.preview.base': 'Will create {copies} copies: {members} members, {supports} joints with supports, {loads} load entries', // needs-review
     'workbench.array.preview.links': '{count} links', // needs-review
     'workbench.array.preview.skipped': 'skip {count} entries whose anchor lies outside the copy set', // needs-review
     'workbench.array.preview.separator': '; ', // needs-review
@@ -5433,8 +5424,6 @@ export const workbenchMessages = {
       'Only one node coordinate can be edited at a time: {count} nodes are selected; keep exactly one.', // needs-review
     'workbench.assign.disabled.node-coordinate-missing':
       'The selected node is not in the current geometry (deleted, or the document just changed); select it again.', // needs-review
-    'workbench.assign.disabled.node-support':
-      'The selected nodes have no supports: add supports in the Model tab before assigning local axes / restraints.', // needs-review
     'workbench.assign.disabled.link': 'Select one link first.', // needs-review
     'workbench.assign.empty-selection': 'The current selection has no assignable object.', // needs-review
     'workbench.assign.unknown-kind': 'Unknown assignment object type.', // needs-review
@@ -5572,22 +5561,23 @@ export const workbenchMessages = {
     'workbench.assign.thickness.history': 'Assign area thickness ({count} sections)', // needs-review
 
     // Supports
-    'workbench.assign.support.none': 'The selection resolves to no support: add supports in the Model tab first.', // needs-review
+    'workbench.assign.joint.none': 'The selection has no nodes: select nodes first.', // needs-review
     'workbench.assign.support.invalid-mask': 'Invalid restraint combination (integer mask 0–63).', // needs-review
     'workbench.assign.support.preset.fixed': 'Fixed', // needs-review
     'workbench.assign.support.preset.pinned': 'Pinned', // needs-review
     'workbench.assign.support.preset.roller': 'Roller', // needs-review
     'workbench.assign.support.preset.custom': 'Custom', // needs-review
-    'workbench.assign.supportAxes.title': 'Assign joint local axes', // needs-review
-    'workbench.assign.supportAxes.action': 'assign support local axes', // needs-review
-    'workbench.assign.supportAxes.clear': 'Clear local axes (follow global)', // needs-review
-    'workbench.assign.supportAxes.done': 'Assigned local axes on {count} supports.', // needs-review
-    'workbench.assign.supportAxes.history': 'Assign support local axes ({count})', // needs-review
-    'workbench.assign.supportConstraints.title': 'Assign joint restraints', // needs-review
-    'workbench.assign.supportConstraints.action': 'assign support DOF restraints', // needs-review
-    'workbench.assign.supportConstraints.preset': 'Preset', // needs-review
-    'workbench.assign.supportConstraints.done': 'Assigned restraints on {count} supports.', // needs-review
-    'workbench.assign.supportConstraints.history': 'Assign support restraints ({count})', // needs-review
+    'workbench.assign.jointCsys.title': 'Assign joint local axes', // needs-review
+    'workbench.assign.jointCsys.action': 'assign joint local axes', // needs-review
+    'workbench.assign.jointCsys.clear': 'Clear local axes (follow global)', // needs-review
+    'workbench.assign.jointCsys.done': 'Assigned local axes on {count} joints.', // needs-review
+    'workbench.assign.jointCsys.history': 'Assign joint local axes ({count})', // needs-review
+    'workbench.assign.jointSupport.title': 'Assign joint supports', // needs-review
+    'workbench.assign.jointSupport.action': 'assign joint support restraints', // needs-review
+    'workbench.assign.jointSupport.preset': 'Preset', // needs-review
+    'workbench.assign.jointSupport.clear': 'Clear support (free joint)', // needs-review
+    'workbench.assign.jointSupport.done': 'Assigned supports on {count} joints.', // needs-review
+    'workbench.assign.jointSupport.history': 'Assign joint supports ({count})', // needs-review
 
     // Link stiffness
     'workbench.assign.link.title': 'Assign link stiffness', // needs-review

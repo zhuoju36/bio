@@ -82,7 +82,7 @@ import {
   rigidLinkTreeDetail,
   rigidLinkTreeLabel,
 } from './rigid-link-model.js'
-import { requestIsolatedNodeDelete, requestSupportDelete } from './object-actions.js'
+import { requestIsolatedNodeDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
 import {
   anchorByJointOf,
@@ -452,13 +452,13 @@ function memberBadge(document, member) {
 }
 
 /**
- * 支座目标的可读写法：`构件 #3 j 端`。
+ * 支座所在结点的可读定位：`构件 #3 j 端`（归一化锚：member id 最小、i 优先）。
  *
- * v7 支座锚 joint；编辑端点仍收 v6 的 `{member,end}`，显示时按归一化锚
- * （member id 最小、i 优先）换回构件端部。
+ * 支座是结点属性（ADR-0057），所以输入是 **joint id**，不是支座 id；显示时
+ * 换回"挂在哪个构件端部"只是给人看的定位，不参与任何编辑寻址。
  */
-function supportTargetText(support, anchorByJoint) {
-  const anchor = anchorByJoint.get(finiteNumber(support?.joint))
+function supportTargetText(jointId, anchorByJoint) {
+  const anchor = anchorByJoint.get(finiteNumber(jointId))
   if (anchor === undefined) return t('workbench.tree.support-target-missing')
   return t('workbench.tree.support-target', {
     member: String(anchor.memberId),
@@ -641,6 +641,20 @@ export function buildModelTree(view) {
 
   // 惰性数组：10 万结点/构件只在真正显示（或遍历）时构造条目对象。
   // 组行/计数只读 `length`，展开时扁平化也只取前 500 个（见 flattenModelTree）。
+  /**
+   * 结点行标记：孤立 / 支座 / 局部坐标系。
+   *
+   * 支座与局部坐标系都是**结点属性**（ADR-0057），不再是树里独立节点的身份；
+   * 结点行必须自己说清"这个结点有支座、有局部系"，否则用户只能点开属性面板
+   * 逐个确认。多个标记用 ` · ` 连成一行（窄列不放多枚徽标）。
+   */
+  const nodeBadge = (node) => {
+    const parts = []
+    if (isIsolatedNode(node)) parts.push(t('workbench.tree.isolated-badge'))
+    if (node.hasSupport) parts.push(t('workbench.tree.node-support-badge'))
+    if (node.csys !== undefined) parts.push(t('workbench.tree.node-csys-badge'))
+    return parts.length === 0 ? undefined : parts.join(' · ')
+  }
   const nodeItems = createLazyArray(visibleNodes.length, (index) => {
     const node = visibleNodes[index]
     return {
@@ -648,11 +662,7 @@ export function buildModelTree(view) {
       id: node.id,
       label: `#${String(node.id)}`,
       detail: toDisplayPoint(node.point),
-      badge: isIsolatedNode(node)
-        ? t('workbench.tree.isolated-badge')
-        : node.supportIds.length > 0
-          ? '支座'
-          : undefined,
+      badge: nodeBadge(node),
       // 行内删除动作只对孤立结点出现；身份就是 joint id。
       ...(isIsolatedNode(node) ? { isolated: true } : {}),
       selected: isSelected('node', node.id),
@@ -939,26 +949,30 @@ export function buildModelTree(view) {
     action: canOpenDefinitions ? { kind: 'open-mass-source' } : undefined,
   }
 
-  // ── 支座 ────────────────────────────────────────────────────
+  // ── 支座（结点属性）────────────────────────────────────────
+  //
+  // 支座不再是独立实体（ADR-0057）：这一组是"带支座的结点"的**视图**，
+  // 每行的 id 就是 joint id，点击它选中的是那个结点（属性面板在结点页显示 /
+  // 编辑支座与局部坐标系）。不再有"支座 id"，也没有独立的删除动作——
+  // 删结点即删支座，清支座走结点支座对话框的「清除」。
   const anchorByJoint = anchorByJointOf(document)
-  const supports = asArray(document.supports).filter((support) => {
+  const supportedJoints = asArray(document.joints).filter((joint) => {
+    if (joint?.support === undefined) return false
     if (activeIds === null) return true
-    // v7 支座锚 joint；阶段过滤要回答"它挂在哪个构件上"。
-    const anchor = anchorByJoint.get(finiteNumber(support?.joint))
+    // 阶段过滤要回答"支座挂在哪个构件上"：按归一化端点锚找构件。
+    const anchor = anchorByJoint.get(finiteNumber(joint?.id))
     return anchor !== undefined && activeIds.has(anchor.memberId)
   })
-  const supportItems = supports.map((support) => {
-    const id = finiteNumber(support?.id) ?? 0
+  const supportItems = supportedJoints.map((joint) => {
+    const id = finiteNumber(joint?.id) ?? 0
     return {
       kind: 'support',
       id,
-      label: `#${String(finiteNumber(support?.id) ?? '?')} ${supportPresetText(support)}`,
-      title: supportDofSummary(support, t),
-      detail: supportTargetText(support, anchorByJoint),
-      // 行右侧的「删除」与连接行同一套样式/二次确认；点行本身也能选中，
-      // 让画布右键菜单给出「释放约束…」。
-      support,
-      selected: isSelected('support', id),
+      label: `#${String(id)} ${supportPresetText(joint.support)}`,
+      title: supportDofSummary(joint.support, t),
+      detail: supportTargetText(id, anchorByJoint),
+      // 行本身可选中：身份是 **joint id**（不是支座 id）。
+      selected: isSelected('node', id),
     }
   })
 
@@ -1261,7 +1275,9 @@ export function buildModelTree(view) {
   return {
     empty: false,
     message:
-      members.length === 0 && documentNodes.length === 0 && asArray(document.supports).length === 0
+      members.length === 0 &&
+      documentNodes.length === 0 &&
+      supportedJoints.length === 0
         ? t('workbench.tree.empty-everything')
         : '',
     stage,
@@ -1654,7 +1670,8 @@ function handleTreeRowClick(row, view) {
   if (typeof view?.onSelect !== 'function') return
   if (item.kind === 'node') view.onSelect({ kind: 'node', id: item.id })
   else if (item.kind === 'member') view.onSelect({ kind: 'member', id: item.id })
-  else if (item.kind === 'support') view.onSelect({ kind: 'support', id: item.id })
+  // 支座行 = 带支座的结点：选中的是结点（支座没有独立身份）。
+  else if (item.kind === 'support') view.onSelect({ kind: 'node', id: item.id })
   else if (item.kind === 'link') {
     // 先选中（属性面板显示这条连接），再打开同一个刚度对话框（编辑模式）。
     view.onSelect({ kind: 'link', id: item.id })
@@ -1701,11 +1718,6 @@ function createTreeRowFactory(ownerDocument, rows, view) {
         ) {
           event.stopPropagation()
           requestRigidLinkDelete(view, row.item.rigidLink ?? { id: row.item.id })
-          return
-        }
-        if (action === 'delete-support' && row?.kind === 'item' && row.item?.kind === 'support') {
-          event.stopPropagation()
-          requestSupportDelete(view, row.item.support ?? { id: row.item.id })
           return
         }
         if (
@@ -1885,15 +1897,6 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       action.dataset.itemId = String(item.id)
       action.title = t('workbench.rigid-link.delete-title', { id: String(item.id) })
       element.title = `${label.textContent} · ${item.detail ?? ''}`
-    } else if (item.kind === 'support') {
-      // 与连接行同一套行内删除样式：始终贴右、红色、悬停说明可撤销。
-      badge.hidden = true
-      action.className = 'bio-tree-row-action is-visible'
-      action.textContent = t('workbench.support.delete')
-      action.dataset.action = 'delete-support'
-      action.dataset.itemId = String(item.id)
-      action.title = t('workbench.support.delete-title', { id: String(item.id) })
-      element.title = `${label.textContent}${item.detail === undefined ? '' : ` · ${item.detail}`}`
     } else if (item.kind === 'node' && item.isolated === true) {
       badge.hidden = false
       action.className = 'bio-tree-row-action is-visible'
@@ -2057,7 +2060,6 @@ function selectionGroupKey(document, selection) {
   const kind = typeof selection?.kind === 'string' ? selection.kind : undefined
   if (kind === undefined) return undefined
   if (kind === 'node') return 'nodes'
-  if (kind === 'support') return 'supports'
   if (kind === 'link') return 'constraints'
   if (kind === 'rigid-link') return 'rigid-links'
   if (kind === 'group') return 'groups'

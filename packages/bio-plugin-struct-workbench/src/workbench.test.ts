@@ -951,20 +951,22 @@ test('干净的编辑 → issues 为空数组', () => {
   assert.deepEqual(workbench.documentIssues(), [])
 })
 
-test('核心缺口：把两个支座并进同一结点 → 命令层拒绝并给可操作原因，文档不动', () => {
+test('核心缺口：把两个不同支座并进同一结点 → 命令层拒绝并给可操作原因，文档不动', () => {
   const { workbench, documentChanged } = createHarness()
   workbench.open(
     parallelMembersDocument({
       supports: [
         // 两个支座锚在两根构件的 j 端：初始分别落在 (6,0,0) 与 (6,0,1)。
+        // 预设必须不同：ADR-0057 起"两个相同的支座"合并是合法的（视为同一个），
+        // 只有**不同的**约束才会被拒绝——替用户选一个等于静默改模型。
         { id: 4, target: { kind: 'member-end', member: 1, end: 'j' }, preset: 'pinned' },
-        { id: 5, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' },
+        { id: 5, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'fixed' },
       ],
     }),
   )
   assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false }, '打开时文档自洽')
 
-  // v7 的 `joinJoints` 在写入前就拦住"两个支座落在同一结点"：重复约束不是
+  // v7 的 `joinJoints` 在写入前就拦住"两个不同支座落到同一结点"：约束冲突不是
   // 一个可以先写进去、再靠 issues 提醒的状态。拒绝消息必须告诉用户怎么修。
   let store: StructModelStore | undefined
   assert.throws(
@@ -973,23 +975,27 @@ test('核心缺口：把两个支座并进同一结点 → 命令层拒绝并给
         store = editable
         moveSecondMemberEndOntoFirst(editable)
       }),
-    /两个支座/,
+    /支座/,
   )
 
   const payload = documentChanged.at(-1)
   assert.ok(payload)
   assert.equal(payload.issues.some((issue) => issue.code === 'support-target-duplicate'), false)
-  // 失败零写入：几何、支座、命令栈都不变。用 v6 只读投影断言控制点 / 端点锚
-  // （测试专用；产品代码不再走这条投影）。
-  const legacy = toV6View(workbench.document())
-  assert.deepEqual(legacy.members[1]?.points.at(-1), [6, 0, 1], '端点没有被移动')
+  // 失败零写入：几何、结点属性、命令栈都不变。支座是结点属性（ADR-0057），
+  // 直接读两根构件的 j 端 joint，而不是 v6 的 supports 投影。
+  const document = workbench.document()
+  const supportAtEnd = (memberId: number): string | undefined => {
+    const member = document.members.find((candidate) => candidate.id === memberId)
+    const jointId = member?.joints.at(-1)
+    return document.joints.find((joint) => joint.id === jointId)?.support?.preset
+  }
   assert.deepEqual(
-    legacy.supports.map((support) => support.target),
-    [
-      { kind: 'member-end', member: 1, end: 'j' },
-      { kind: 'member-end', member: 2, end: 'j' },
-    ],
+    [supportAtEnd(1), supportAtEnd(2)],
+    ['pinned', 'fixed'],
+    '两个支座仍各在自己的结点上',
   )
+  const legacy = toV6View(document)
+  assert.deepEqual(legacy.members[1]?.points.at(-1), [6, 0, 1], '端点没有被移动')
   assert.equal(store?.commands.size, 0, '被拒绝的合并不占撤销步')
 })
 

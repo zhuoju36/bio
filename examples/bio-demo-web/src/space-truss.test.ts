@@ -113,9 +113,10 @@ test('space-truss：4 个角点铰支座、1225 条屋面恒载 + 1225 条屋面
   const workspace = buildWorkspace('space-truss')
   const document = workspace.document
 
-  assert.equal(document.supports.length, SUPPORT_COUNT)
+  const supportedJoints = document.joints.filter((joint) => joint.support !== undefined)
+  assert.equal(supportedJoints.length, SUPPORT_COUNT)
   assert.ok(
-    document.supports.every((support) => support.preset === 'pinned'),
+    supportedJoints.every((joint) => joint.support?.preset === 'pinned'),
     '四个支座都是 pinned（三向平动固定）',
   )
   assert.equal(workspace.analysis.restraints?.length, SUPPORT_COUNT)
@@ -201,7 +202,6 @@ test('space-truss：连续 build 两次，构件 id / 坐标 / 截面逐位一�
       joints: member.joints,
     })),
     joints: workspace.document.joints,
-    supports: workspace.document.supports,
     patterns: workspace.document.patterns,
   })
 

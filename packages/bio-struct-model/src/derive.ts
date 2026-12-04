@@ -66,7 +66,7 @@ import {
   isFrameSectionDefinition,
   isSurfaceBehavior,
   isSurfaceKind,
-  isSupportAxesShape,
+  isLocalAxesShape,
   isTaperKind,
   defaultRigidLinkDofs,
   memberAnchorKindAt,
@@ -124,11 +124,14 @@ import type {
   LoadCase,
   LoadEntry,
   LoadPattern,
+  LocalAxes,
   MassSourceDef,
   MaterialDef,
   ResponseSpectrumDef,
   MemberEnd,
   NodalLoad,
+  NodalLoadComponents,
+  NodeLocalAxes,
   NonlinearityMode,
   NotImplementedPatternKind,
   FacePressureLoad,
@@ -3651,10 +3654,44 @@ function isSupportPreset(value: unknown): value is SupportPreset {
   return typeof value === 'string' && (SUPPORT_PRESETS as readonly string[]).includes(value)
 }
 
+/** 两套局部轴基是否逐位相同（轴基是离散输入，不做容差；容差只用于几何校验）。 */
+function sameLocalAxes(left: LocalAxes, right: LocalAxes): boolean {
+  for (const axis of ['x', 'y', 'z'] as const) {
+    for (let index = 0; index < 3; index += 1) {
+      if (left[axis][index] !== right[axis][index]) return false
+    }
+  }
+  return true
+}
+
+/** 复制轴基：IR 是独立数据，不能让下游继续引用文档里的数组。 */
+function copyLocalAxes(axes: LocalAxes): LocalAxes {
+  return { x: [...axes.x], y: [...axes.y], z: [...axes.z] }
+}
+
+/**
+ * 局部系分量 → 全局分量（ADR-0057 §2）：
+ * `v_global = c_x·x + c_y·y + c_z·z`，即 `Rᵀ·v_local`。
+ *
+ * 力与力矩都是向量；右手单位基（det = +1）下两者用同一变换，不引入伪向量
+ * 的额外符号——内核的结点力入口本来就只认全局分量。
+ */
+function localVectorToGlobal(
+  axes: LocalAxes,
+  local: readonly [number, number, number],
+): [number, number, number] {
+  const [cx, cy, cz] = local
+  return [
+    cx * axes.x[0] + cy * axes.y[0] + cz * axes.z[0],
+    cx * axes.x[1] + cy * axes.y[1] + cz * axes.z[1],
+    cx * axes.x[2] + cy * axes.y[2] + cz * axes.z[2],
+  ]
+}
+
 /* ───────────────────────── 支座 → restraints ───────────────────────── */
 
 /**
- * 支座 → IR 约束。
+ * 支座 → IR 约束，并把 v6 `Support.axes` 汇总成结点局部坐标轴（ADR-0057 §4）。
  *
  * 映射规则（与契约包 `Support` / `Restraint` 的注释一致）：
  *  - `fixed` 给出时以它为准；否则由 `SUPPORT_PRESET_FIXED[preset]` 解析。
@@ -3664,16 +3701,17 @@ function isSupportPreset(value: unknown): value is SupportPreset {
  *    弹簧是**机械量**，派生是求解器无关的：适配层能把 6 个分量逐分量交给内核
  *    `addSpring`（0 = 不连接），换求解器也能复用同一份 IR。
  *  - `settlement` 原样转进 `Restraint.settlement`（长度必须等于模型自由度）。
- *    **符号不翻转**：缺省（无 `axes`）时约定"沿该分量的全局正方向"，给了
- *    `axes` 时沿对应**局部轴的正方向**；向下沉降 δ（全局 Z 向上、无 axes）
- *    由用户写成 `-δ`。派生替用户翻转会让同一份文档在"改过派生规则"前后得到
- *    相反方向的沉降，且不报错。
- *  - `axes` **原样透传**进 `Restraint.axes`（ADR-0027）：不归一化、不重新构造
- *    正交基——重新构造会让"文档里的基"与"算出来的基"差一次舍入，却仍能算出
- *    结果。单位性 / 正交性 / 右手性是文档校验器的职责（`support-axes-*`），
- *    派生只拒绝形状不对（三个三分量有限向量），否则 IR 里会多出无法解释的值。
- *    缺省时**不输出该字段**：保持现有 JSON 与 `inputHash` 形态，旧结果不因
- *    "新增一个空键"而全部失效。
+ *    **符号不翻转**：结点在 `nodeAxes` 中时分量沿对应**局部轴的正方向**，否则
+ *    沿全局正方向；向下沉降 δ（全局 Z 向上、无局部轴）由用户写成 `-δ`。派生
+ *    替用户翻转会让同一份文档在"改过派生规则"前后得到相反方向的沉降，且不报错。
+ *  - `axes` **不再进 `Restraint`**（IR 已删除 `Restraint.axes`）：v6 支座上的
+ *    局部轴改由调用方汇总成 `AnalysisModel.nodeAxes`。一个结点只有一套轴——它是
+ *    结点属性，不属于某条支座；同一结点出现两套不一致的轴时显式失败，因为内核
+ *    `setNodeAxes` 是"最后写生效"，静默取一套会让约束方向取决于遍历顺序。
+ *
+ * 派生只拒绝轴基**形状**不对（三个三分量有限向量）；单位性 / 正交性 / 右手性
+ * 是文档校验器的职责（`support-axes-*`），派生不重复裁决——否则"校验说通过、
+ * 派生说不过"会让用户不知道该信哪一层。
  *
  * 同一物理结点上的第二个支座（不论预设是否相同）一律失败：ADR-0017 §七 要求
  * 冲突必须报告、不能静默取其一。
@@ -3686,12 +3724,14 @@ function deriveRestraints(
   members: ReadonlyMap<number, StructMember>,
   context: AnchorContext,
   dofs: number,
-): readonly Restraint[] {
+): { readonly restraints: readonly Restraint[]; readonly nodeAxes: readonly NodeLocalAxes[] } {
   const restraints: Restraint[] = []
   const byNode = new Map<
     number,
     { readonly id: number; readonly member: number; readonly end: MemberEnd }
   >()
+  /** 结点 → 局部轴基（v6 `Support.axes` 的汇总表；一个结点只能有一套）。 */
+  const nodeAxesByNode = new Map<number, LocalAxes>()
 
   for (const [index, support] of supports.entries()) {
     if (!isRecord(support)) {
@@ -3843,10 +3883,10 @@ function deriveRestraints(
 
     // 局部坐标轴只查**形状**：单位性 / 正交性 / 右手性由文档校验器
     // （`support-axes-*`）裁决，派生不重新裁决——否则"校验说通过、派生说不过"
-    // 会让用户不知道该信哪一层。但形状不对时 `Restraint.axes` 会是
+    // 会让用户不知道该信哪一层。但形状不对时写进 `nodeAxes` 的会是
     // `{x: null}` 之类无法解释的值，必须在进 IR 前拦住。
     const axes = support.axes
-    if (axes !== undefined && !isSupportAxesShape(axes)) {
+    if (axes !== undefined && !isLocalAxesShape(axes)) {
       throw new Error(
         `${label} 的局部坐标轴 axes 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
           `（局部 x/y/z 轴在全局中的方向余弦），实际 ${describeValue(axes)}；` +
@@ -3882,20 +3922,85 @@ function deriveRestraints(
     }
     byNode.set(anchor.node, { id: support.id, member: anchor.member.id, end: anchor.end })
 
+    // 轴基汇总放在重复支座判定之后：同一结点两条支座时，先报
+    // `support-target-duplicate`（既有语义），轴冲突不会再被另一条错误盖住。
+    if (axes !== undefined) {
+      const previousAxes = nodeAxesByNode.get(anchor.node)
+      if (previousAxes !== undefined && !sameLocalAxes(previousAxes, axes)) {
+        throw new Error(
+          `node-axes-conflict: 结点 ${anchor.node} 汇总出两套不同的局部坐标轴（axes）：` +
+            '同一结点只能有一套坐标基。v6 文档把轴挂在支座上，两条支座落在同一结点时' +
+            '无法回答"约束方向按哪一套"，内核 `setNodeAxes` 又是最后写生效——' +
+            '静默取一套会让结果取决于遍历顺序。请把两套轴改成一致，或合并这两条支座。',
+        )
+      }
+      if (previousAxes === undefined) nodeAxesByNode.set(anchor.node, copyLocalAxes(axes))
+    }
+
+    // `Restraint` 已删除 `axes`：局部轴是结点属性，走 `AnalysisModel.nodeAxes`
+    // （ADR-0057 §3）。同一份 IR 里不允许出现"约束自带轴"与"结点轴"两套真相。
     restraints.push({
       node: anchor.node,
       fixed,
       ...(springs === undefined ? {} : { springs: [...springs] }),
       ...(settlement === undefined ? {} : { settlement: [...settlement] }),
-      // 缺省不输出键：`Restraint` 的规范哈希按"键不存在 ≡ 显式 undefined"处理，
-      // 但现有结果的 JSON 形态要求无 axes 时与改动前逐字节一致。
-      ...(axes === undefined
-        ? {}
-        : { axes: { x: [...axes.x], y: [...axes.y], z: [...axes.z] } }),
     })
   }
 
-  return restraints
+  // 按结点升序输出：同一输入的 IR 遍历顺序 / 哈希稳定，不依赖支座声明顺序。
+  const nodeAxes: NodeLocalAxes[] = [...nodeAxesByNode.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([node, axes]) => ({ node, axes }))
+  return { restraints, nodeAxes }
+}
+
+/**
+ * 结点局部坐标轴与"内核自动结点基"互斥的派生期守卫。
+ *
+ *  - **实体单元**（ADR-0030 D3 / P5.1）：实体结点的转动分量靠内核"零刚度自动
+ *    约束"隐式固定，而自动约束按**全局分量**判定；结点局部轴会改变自由度基，
+ *    内核在装配阶段直接拒绝（且文案是纯板 / 纯膜的，会误导实体用户）。
+ *  - **纯板 / 纯膜**（P4.2）：倾斜纯板 / 纯膜的结点局部基由内核按面法向**自动
+ *    生成**；用户 `nodeAxes` 也在改变同一批结点的自由度基。两套基会互相覆盖，
+ *    内核显式报 NOT_IMPLEMENTED、绝不静默选择一套。
+ *
+ * 数据源是 `AnalysisModel.nodeAxes`（IR 已删除 `Restraint.axes`，ADR-0057 §3）；
+ * v6 链在派生内部调用，v7 入口在把 `joints[].csys` 汇总成 nodeAxes 之后再调一次
+ * （投影后的 v6 形状不带轴，派生内部看不到它们）。IR 校验 / 适配层各再挡一次。
+ */
+function assertNodeAxesCompatible(
+  elements: readonly AnalysisElement[],
+  nodeAxes: readonly NodeLocalAxes[],
+): void {
+  if (nodeAxes.length === 0) return
+  const nodes = nodeAxes
+    .slice(0, 5)
+    .map((entry) => entry.node)
+    .join('、')
+  const more = nodeAxes.length > 5 ? ` 等 ${nodeAxes.length} 个` : ''
+
+  if (elements.some((element) => isAnySolidElementType(element.type))) {
+    throw new Error(
+      `solid-restraint-axes-unsupported: 模型里有体块（solid）构造出的实体单元，同时结点 ` +
+        `${nodes}${more} 带局部坐标轴（nodeAxes）：` +
+        '实体结点的转动分量由内核零刚度自动约束隐式固定，自动约束按**全局分量**判定，' +
+        '结点局部轴会改变自由度基——两者互斥。请删除这些结点的 nodeAxes（把斜向约束分解到' +
+        '全局分量），或把相关结点改用框架 / 壳承接（框架提供转动刚度，转动分量不再被' +
+        '自动约束）；斜向方向约束归 P5.2。适配层不会静默忽略 nodeAxes。',
+    )
+  }
+
+  if (elements.some((element) => isPlateMembraneElementType(element.type))) {
+    throw new Error(
+      `plate-membrane-restraint-axes-unsupported: 模型里有纯板 / 纯膜派生出的面单元，同时结点 ` +
+        `${nodes}${more} 带局部坐标轴（nodeAxes）：` +
+        '内核自动局部基与用户结点局部轴互斥；请去掉 axes（csys）或改用 shell。' +
+        '倾斜纯板 / 纯膜的结点局部基由内核按面法向自动生成（无需用户输入，结果里以 ' +
+        'autoLocalAxes 透出），用户 nodeAxes 会与它冲突（内核报 NOT_IMPLEMENTED，' +
+        '不会静默覆盖任意一套）。需要斜向支座时请把方向分解到全局分量，' +
+        '或把该面改成 shell（完整壳支持倾斜面、且不与自动基冲突）。',
+    )
+  }
 }
 
 /* ───────────────────────── 荷载 → forces / elementLoads ───────────────────────── */
@@ -9949,6 +10054,10 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       }
     }
 
+    // 阶段子模型只保留**本阶段活动结点**的局部轴：把完整模型的 nodeAxes 原样
+    // 抄进去会让 IR 引用未激活结点（校验失败），也可能让本阶段多出一套轴。
+    const stageNodeAxes =
+      ctx.analysis.nodeAxes?.filter((entry) => activeNodes.has(entry.node)) ?? []
     const stageModel: AnalysisModel = {
       dofs: ctx.dofs,
       nodes: ctx.analysis.nodes.filter((node) => activeNodes.has(node.id)),
@@ -9956,6 +10065,7 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       restraints: (ctx.analysis.restraints ?? []).filter((restraint) =>
         activeNodes.has(restraint.node),
       ),
+      ...(stageNodeAxes.length === 0 ? {} : { nodeAxes: stageNodeAxes }),
       // 阶段工况**不生成**时不写这个键（"没有荷载"就是缺省，与完整模型同口径）。
       // 工况自带类型（`linear-static`）：阶段子模型是一份完整、可独立求解的 IR，
       // 不靠完整模型的模型级类型"暗示"它算什么。
@@ -11628,7 +11738,7 @@ function deriveInternal(
           jointNodes,
         }),
   }
-  const restraints = deriveRestraints(supports, memberById, anchorContext, dofs)
+  const { restraints, nodeAxes } = deriveRestraints(supports, memberById, anchorContext, dofs)
   // 刚性连接（P5.2 / ADR-0040）：两端坐标落到**已派生结点**上，逐自由度生成 MPC。
   // 必须在剔除孤立结点之后派生——结点号已重排定稿，MPC 引用才不会指向旧编号。
   const mpcs = deriveRigidLinks(
@@ -11660,48 +11770,9 @@ function deriveInternal(
         },
   )
 
-  // 实体 + 结点局部坐标轴互斥（ADR-0030 D3 / P5.1）：6 自由度含实体模型里，
-  // 实体结点的转动分量靠内核"零刚度自动约束"隐式固定，而自动约束按**全局分量**
-  // 判定；结点局部轴会改变自由度基，内核在装配阶段直接拒绝（且文案是 P4.1 纯板/
-  // 纯膜的，会误导实体用户）。派生层先给出实体专属消息与替代方案。
-  if (elements.some((element) => isAnySolidElementType(element.type))) {
-    const withAxes = restraints.filter((restraint) => restraint.axes !== undefined)
-    if (withAxes.length > 0) {
-      throw new Error(
-        `solid-node-axes-unsupported: 模型里有体块（solid）构造出的实体单元，同时支座 ` +
-          `${withAxes
-            .slice(0, 5)
-            .map((restraint) => restraint.node)
-            .join('、')}${withAxes.length > 5 ? ' 等' : ''} 带局部坐标轴（axes）：` +
-          '实体结点的转动分量由内核零刚度自动约束隐式固定，自动约束按**全局分量**判定，' +
-          '结点局部轴会改变自由度基——两者互斥。请删除这些支座的 axes（把斜向约束分解到' +
-          '全局分量），或把相关结点改用框架 / 壳承接（框架提供转动刚度，转动分量不再被' +
-          '自动约束）；斜向方向约束归 P5.2。适配层不会静默忽略 axes。',
-      )
-    }
-  }
-
-  // 纯板 / 纯膜 + 用户结点局部坐标轴互斥（P4.2）：倾斜纯板 / 纯膜的结点局部基由
-  // 内核按面法向**自动生成**；用户 `Support.axes` 也在改变同一批结点的自由度基。
-  // 两套基会互相覆盖，内核显式报 NOT_IMPLEMENTED、绝不静默选择一套。
-  // 派生层先给出与内核同一条结论的可操作消息（IR 校验 / 适配层各再挡一次）。
-  if (elements.some((element) => isPlateMembraneElementType(element.type))) {
-    const withAxes = restraints.filter((restraint) => restraint.axes !== undefined)
-    if (withAxes.length > 0) {
-      throw new Error(
-        `plate-membrane-restraint-axes-unsupported: 模型里有纯板 / 纯膜派生出的面单元，同时支座 ` +
-          `${withAxes
-            .slice(0, 5)
-            .map((restraint) => restraint.node)
-            .join('、')}${withAxes.length > 5 ? ' 等' : ''} 带局部坐标轴（axes）：` +
-          '内核自动局部基与用户结点局部轴互斥；请去掉 axes 或改用 shell。' +
-          '倾斜纯板 / 纯膜的结点局部基由内核按面法向自动生成（无需用户输入，结果里以 ' +
-          'autoLocalAxes 透出），用户 axes 会与它冲突（内核报 NOT_IMPLEMENTED，' +
-          '不会静默覆盖任意一套）。需要斜向支座时请把方向分解到全局分量，' +
-          '或把该面改成 shell（完整壳支持倾斜面、且不与自动基冲突）。',
-      )
-    }
-  }
+  // 实体 / 纯板纯膜与结点局部坐标轴互斥——判据数据源是 IR 的 `nodeAxes`
+  // （ADR-0057 §3：轴是结点属性，`Restraint` 不再携带 axes）。
+  assertNodeAxesCompatible(elements, nodeAxes)
 
   // ── 悬空端点：某个结点只有一条 Link 提供刚度 ────────────────────
   // 这是用户最自然的用法（"在悬臂端和 1 mm 外的一点之间加一条 kz 弹簧"）却会在
@@ -11848,6 +11919,8 @@ function deriveInternal(
     nodes,
     elements,
     restraints,
+    // 空数组不写：没有局部轴的模型 IR / inputHash 逐位不变。
+    ...(nodeAxes.length === 0 ? {} : { nodeAxes }),
     // 空数组不写：没有刚性连接的模型 IR / inputHash 逐位不变。
     ...(mpcs.length === 0 ? {} : { mpcs }),
     // 每条工况自带类型 / 专属参数 / 初始条件（ADR-0024 §1）。
@@ -11999,6 +12072,45 @@ function buildDerivationJoints(documentV7: ProjectDocumentV7): DerivationJoints 
 }
 
 /**
+ * v7 结点荷载分量 → 全局分量（ADR-0057 §4）。
+ *
+ * v7 的分量在结点有 `csys` 时按**局部系**书写；IR / 内核的 `LoadEntry` **恒全局**，
+ * 派生是唯一换算点：`v_global = c_x·x + c_y·y + c_z·z`。力与力矩同为向量，
+ * 右手单位基下用同一变换。`direction: 'gravity'` 没有分量可转（重力方向与坐标系
+ * 无关），调用方不传它进来。
+ *
+ * 结点没有 `csys` 时**原样返回**：不复制、不补齐零分量，保持与 v6 夹具逐位一致。
+ */
+function rotateNodalComponentsToGlobal(
+  components: NodalLoadComponents | undefined,
+  axes: LocalAxes | undefined,
+  label: string,
+): NodalLoadComponents | undefined {
+  if (components === undefined || axes === undefined) return components
+  const component = (key: keyof NodalLoadComponents): number => {
+    const raw = components[key]
+    if (raw === undefined) return 0
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new Error(
+        `v7-derivation-project-failed: ${label} 的分量 ${key}=${describeValue(raw)} 不是有限数值，` +
+          '无法旋转到全局坐标轴；派生已拒绝（不猜坏数据）。',
+      )
+    }
+    return raw
+  }
+  const force = localVectorToGlobal(axes, [component('fx'), component('fy'), component('fz')])
+  const moment = localVectorToGlobal(axes, [component('mx'), component('my'), component('mz')])
+  return {
+    fx: force[0],
+    fy: force[1],
+    fz: force[2],
+    mx: moment[0],
+    my: moment[1],
+    mz: moment[2],
+  }
+}
+
+/**
  * v7 → 派生输入（v6 形状）的**专用投影**。
  *
  * 与通用视图 {@link toV6View} 的差别只在"派生不需要的东西不做"：
@@ -12017,7 +12129,12 @@ function buildDerivationJoints(documentV7: ProjectDocumentV7): DerivationJoints 
  */
 function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSource {
   const jointById = new Map<number, Point3>()
-  for (const joint of documentV7.joints) jointById.set(joint.id, joint.coords)
+  /** joint id → 局部轴基（v7 的轴挂在结点上：`Joint.csys`）。 */
+  const axesById = new Map<number, LocalAxes>()
+  for (const joint of documentV7.joints) {
+    jointById.set(joint.id, joint.coords)
+    if (joint.csys !== undefined) axesById.set(joint.id, joint.csys)
+  }
   const issues: DocumentIssue[] = []
   const coordsOf = (member: ProjectDocumentV7['members'][number]): readonly Point3[] | undefined => {
     const coords: Point3[] = []
@@ -12031,7 +12148,9 @@ function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSour
 
   // 只有支座与结点 / 强制位移荷载需要"joint → 构件端点"的反查。
   const neededJoints = new Set<number>()
-  for (const support of documentV7.supports) neededJoints.add(support.joint)
+  for (const joint of documentV7.joints) {
+    if (joint.support !== undefined) neededJoints.add(joint.id)
+  }
   for (const pattern of documentV7.patterns) {
     for (const load of pattern.loads) {
       if (load.kind !== 'nodal' && load.kind !== 'displacement') continue
@@ -12169,12 +12288,23 @@ function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSour
     )
   }
 
+  // 支座是结点属性（ADR-0057）：来源是 `joints[].support`，不再有独立支座实体。
+  // 合成一条 v6 形状的 `Support` 只是"喂给共用派生链"的载体：局部轴**不**写回
+  // 支座（由 v7 入口汇总成 IR `nodeAxes`），id 用 joint id（一个结点至多一条支座，
+  // 天然唯一；错误消息里的"支座 N"即该结点）。
   const supports: Support[] = []
-  for (const support of documentV7.supports) {
-    const anchor = anchorOf(support.joint, `支座 ${support.id}`)
-    const { joint: _joint, ...rest } = support
-    void _joint
-    supports.push({ ...rest, target: { kind: 'member-end', ...anchor } } as Support)
+  for (const joint of documentV7.joints) {
+    const support = joint.support
+    if (support === undefined) continue
+    const anchor = anchorOf(joint.id, `结点 ${joint.id} 的支座`)
+    supports.push({
+      id: joint.id,
+      target: { kind: 'member-end', ...anchor },
+      preset: support.preset,
+      ...(support.fixed === undefined ? {} : { fixed: support.fixed }),
+      ...(support.springs === undefined ? {} : { springs: support.springs }),
+      ...(support.settlement === undefined ? {} : { settlement: support.settlement }),
+    })
   }
 
   const patterns: LoadPattern[] = []
@@ -12189,9 +12319,35 @@ function derivationDocumentFromV7(documentV7: ProjectDocumentV7): DerivationSour
         load.joint,
         `荷载样式 ${pattern.id} 的 loads[${index}]（${load.kind}）`,
       )
-      const { joint: _joint, ...rest } = load
-      void _joint
-      loads.push({ ...rest, ...anchor } as Load)
+      if (load.kind === 'nodal') {
+        // 结点荷载分量在投影时旋转到全局（IR 的 `LoadEntry` 恒全局）；
+        // `direction: 'gravity'` 没有分量、也不受 `csys` 影响，原样透传。
+        const components =
+          load.direction === 'gravity'
+            ? load.components
+            : rotateNodalComponentsToGlobal(
+                load.components,
+                axesById.get(load.joint),
+                `结点 ${load.joint} 的结点荷载`,
+              )
+        loads.push({
+          kind: 'nodal',
+          member: anchor.member,
+          end: anchor.end,
+          ...(components === undefined ? {} : { components }),
+          ...(load.direction === undefined ? {} : { direction: load.direction }),
+          ...(load.q === undefined ? {} : { q: load.q }),
+        })
+        continue
+      }
+      // 强制位移**原样透传**：v6 形状只负责把分量带到 IR，局部语义由内核按
+      // `nodeAxes` 解释。这里旋转一次、内核再转一次就错两次（ADR-0057 §4）。
+      loads.push({
+        kind: 'displacement',
+        member: anchor.member,
+        end: anchor.end,
+        components: load.components,
+      })
     }
     const { loads: _loads, ...rest } = pattern
     void _loads
@@ -12264,6 +12420,51 @@ function v7DerivationFailure(
 }
 
 /**
+ * v7 入口：`joints[].csys` → IR `nodeAxes`（ADR-0057 §4）。
+ *
+ * 只收**真正成为分析结点**的 joint（`jointNodes`）：孤立 joint 不产生结点，
+ * 把它的轴写进 IR 会让校验器报"nodeAxes 里的结点不存在"。分析结点编号 == joint id
+ * 是 v7 的不变量，因此 `node` 直接取 joint id。
+ */
+function nodeAxesFromV7(
+  documentV7: ProjectDocumentV7,
+  jointNodes: ReadonlyMap<number, number>,
+): readonly NodeLocalAxes[] {
+  const nodeAxes: NodeLocalAxes[] = []
+  for (const joint of documentV7.joints) {
+    const node = jointNodes.get(joint.id)
+    if (node === undefined || joint.csys === undefined) continue
+    nodeAxes.push({ node, axes: copyLocalAxes(joint.csys) })
+  }
+  return nodeAxes
+}
+
+/**
+ * 把 `nodeAxes` 附加到派生核心：主模型与每份**阶段子模型**都要带（阶段子模型
+ * 是完整、可独立求解的 IR，缺了轴就会把局部约束当全局算）。
+ *
+ * 阶段子模型只保留本阶段活动结点的轴——引用未激活结点会被 IR 校验判为悬空。
+ * 没有轴时原样返回，不新增空键（无局部轴的模型 IR / inputHash 逐位不变）。
+ */
+function withNodeAxes(
+  core: DerivationCore,
+  nodeAxes: readonly NodeLocalAxes[],
+): DerivationCore {
+  if (nodeAxes.length === 0) return core
+  const stages = core.stages?.map((stage) => {
+    const active = new Set(stage.model.nodes.map((node) => node.id))
+    const filtered = nodeAxes.filter((entry) => active.has(entry.node))
+    if (filtered.length === 0) return stage
+    return { ...stage, model: { ...stage.model, nodeAxes: filtered } }
+  })
+  return {
+    ...core,
+    model: { ...core.model, nodeAxes },
+    ...(stages === undefined ? {} : { stages }),
+  }
+}
+
+/**
  * **v7 派生入口**：分析结点直接来自 joints（`id` 相同），不再做容差合并。
  *
  * 与 {@link deriveAnalysisModel} 的关系：两者共用同一条派生链，唯一的差别是
@@ -12293,7 +12494,11 @@ export function deriveAnalysisModelV7(
   const derivationDocument = derivationDocumentFromV7(documentV7)
   const joints = buildDerivationJoints(documentV7)
   const internal = deriveInternal(derivationDocument, rules, joints)
-  const { result } = internal
+  // v7 的局部轴不在 v6 形状的 support 上（投影时已刻意不写回），派生链看不到；
+  // 这里按 joint id 汇总成 IR `nodeAxes` 再附加，并补跑一次互斥守卫。
+  const nodeAxes = nodeAxesFromV7(documentV7, internal.jointNodes)
+  const result = withNodeAxes(internal.result, nodeAxes)
+  assertNodeAxesCompatible(result.model.elements, nodeAxes)
 
   const elementToMember = new Map<number, number>()
   for (const [member, elementIds] of result.memberToElements) {

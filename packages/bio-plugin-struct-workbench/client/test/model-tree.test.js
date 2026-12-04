@@ -933,7 +933,10 @@ test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link
   }
 })
 
-/** 带支座与孤立节点的文档：节点组里两类行都要出现，且各自可删。 */
+/**
+ * 带支座与孤立节点的文档：支座折叠成 **结点属性**（ADR-0057），
+ * 「支座」组是"带支座的节点"的只读视图，行 id 就是 joint id。
+ */
 function sampleDocumentWithSupportsAndNodes() {
   return sampleDocument({
     supports: [
@@ -946,17 +949,19 @@ function sampleDocumentWithSupportsAndNodes() {
   })
 }
 
-test('模型树：支座行带 id 与删除对象；选中时带 selected 标记', () => {
+test('模型树：支座行 = 带支座的节点（joint id），选中按结点高亮', () => {
+  const document = sampleDocumentWithSupportsAndNodes()
+  const jointId = document.joints.find((joint) => joint.support !== undefined)?.id
+  assert.ok(jointId !== undefined)
   const model = buildModelTree({
-    document: sampleDocumentWithSupportsAndNodes(),
-    selection: { kind: 'support', id: 21 },
+    document,
+    selection: { kind: 'node', id: jointId },
   })
   const supports = groupOf(model, 'supports').items
   assert.equal(supports.length, 1)
   assert.equal(supports[0].kind, 'support')
-  assert.equal(supports[0].id, 21)
+  assert.equal(supports[0].id, jointId, '行身份 = joint id（没有支座实体 id）')
   assert.equal(supports[0].selected, true)
-  assert.equal(supports[0].support.id, 21, '行内删除需要完整支座对象')
   assert.match(supports[0].detail, /构件 #1/)
 })
 
@@ -991,35 +996,26 @@ test('模型树：无构件引用的 joint 进「节点」组并标为孤立（�
   assert.equal(isolated[0].label, `#${String(isolated[0].id)}`)
 })
 
-test('面板：点击支座行 → 选中支座；行内「删除」→ 二次确认后派发 bio:struct-support-delete', async () => {
+test('面板：点击支座行 → 选中该结点（支座随结点，没有独立删除动作）', async () => {
   const previousWindow = globalThis.window
-  const events = []
-  const asked = []
   globalThis.window = {
-    dispatchEvent(event) {
-      events.push(event)
+    dispatchEvent() {
       return true
     },
   }
   try {
+    const document = sampleDocumentWithSupportsAndNodes()
+    const jointId = document.joints.find((joint) => joint.support !== undefined)?.id
+    assert.ok(jointId !== undefined)
     const store = createWorkbenchStore()
-    store.setApi({ ui: { confirm: async (request) => (asked.push(request.message), true) } })
-    store.setDocument(sampleDocumentWithSupportsAndNodes())
+    store.setDocument(document)
     const { container, unmount } = mountTree(store)
     click(findElement(container, 'groupHeader', 'supports'))
     const row = findElement(container, 'itemKind', 'support')
     click(row)
-    assert.deepEqual(store.state.selection, { kind: 'support', id: 21 })
-
+    assert.deepEqual(store.state.selection, { kind: 'node', id: jointId })
     const action = collectElements(row, (element) => element.dataset.action === 'delete-support')[0]
-    assert.ok(action, '支座行右侧应有删除动作')
-    row.dispatch('click', { target: action, stopPropagation() {} })
-    await flushTree()
-    assert.equal(asked.length, 1)
-    assert.match(asked[0], /确定删除支座 #21/)
-    const deletes = events.filter((event) => event.type === 'bio:struct-support-delete')
-    assert.equal(deletes.length, 1)
-    assert.equal(deletes[0].detail.id, 21)
+    assert.equal(action, undefined, '支座是结点属性：不再有支座实体删除动作')
     unmount()
   } finally {
     if (previousWindow === undefined) delete globalThis.window

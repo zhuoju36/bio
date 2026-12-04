@@ -15,7 +15,6 @@ import type {
   AnalysisModel,
   AnalysisNode,
   GroundMotionLoad,
-  Point3,
   ProjectDocumentV7,
   Restraint,
   FrameSectionDef,
@@ -3301,10 +3300,16 @@ test(
  */
 function thermalShellDocumentV7(): ProjectDocumentV7 {
   const strain = 1e-5 * 20
-  const joints: readonly { readonly id: number; readonly coords: Point3 }[] = [
-    { id: 1, coords: [0, 0, 0] },
+  // v7：支座是结点属性（ADR-0057）。四角固定只固定角点 1，角点 3 只约束 uX
+  // 并把 uX 指定为自由膨胀值——消除面内刚体转动零能模态又不引入约束应力。
+  const joints: NonNullable<ProjectDocumentV7['joints']> = [
+    { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
     { id: 2, coords: [2, 0, 0] },
-    { id: 3, coords: [2, 1, 0] },
+    {
+      id: 3,
+      coords: [2, 1, 0],
+      support: { preset: 'custom', fixed: 0b000001, settlement: [strain * 2, 0, 0, 0, 0, 0] },
+    },
     { id: 4, coords: [0, 1, 0] },
   ]
   return {
@@ -3323,16 +3328,6 @@ function thermalShellDocumentV7(): ProjectDocumentV7 {
     surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
     materials: [{ id: 6, name: 'C30', kind: 'concrete', E: 30e9, nu: 0.2, alphaT: 1e-5 }],
     groups: [],
-    supports: [
-      { id: 1, joint: 1, preset: 'fixed' },
-      {
-        id: 2,
-        joint: 3,
-        preset: 'custom',
-        fixed: 0b000001,
-        settlement: [strain * 2, 0, 0, 0, 0, 0],
-      },
-    ],
     patterns: [
       {
         id: 10,

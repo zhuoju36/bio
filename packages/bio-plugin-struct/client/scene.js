@@ -590,13 +590,14 @@ export function buildFlatPlateMesh(corners, material, memberId) {
   return mesh
 }
 
-/** 由支座的约束信息判断该画哪种三维符号。 */
-export function supportKindOf(restraint) {
-  const springs = Array.isArray(restraint?.springs) ? restraint.springs : []
+/** 由结点的支座属性判断该画哪种三维符号。 */
+export function supportKindOf(record) {
+  const support = record?.support
+  const springs = Array.isArray(support?.springs) ? support.springs : []
   if (springs.some((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)) {
     return 'spring'
   }
-  const fixed = Number.isFinite(restraint?.fixed) ? restraint.fixed : 0
+  const fixed = Number.isFinite(support?.fixed) ? support.fixed : 0
   if ((fixed & 0b111111) === 0b111111) return 'fixed'
   if ((fixed & 0b111) === 0b111) return 'pinned'
   if ((fixed & 0b100) === 0b100) return 'roller'
@@ -621,18 +622,18 @@ export function supportKindOf(restraint) {
  * `userData.supportKind` 仍保留（旧选择/诊断代码读它），并新增
  * `userData.supportSymbols` 记录逐自由度符号，供调试与单测断言。
  *
- * @param {object} restraint IR 的 `Restraint`（`fixed` 掩码 / `springs` / `axes`）
+ * @param {object} record 结点支座记录（`{ joint, support, csys }`，ADR-0057）
  * @param {number[]} node 节点坐标（米）
  * @param {number} unit 符号尺度（随模型尺寸变化）
  * @param {ReturnType<typeof createPalette>} palette
  * @returns {THREE.Group}
  */
-export function buildSupportGroup(restraint, node, unit, palette) {
+export function buildSupportGroup(record, node, unit, palette) {
   const group = new THREE.Group()
-  const built = supportDofSymbols(restraint, node, unit)
+  const built = supportDofSymbols(record, node, unit)
   const u = built.unit
   const [x, y, z] = node
-  const kind = supportKindOf(restraint)
+  const kind = supportKindOf(record)
   group.userData.supportKind = kind
   group.userData.supportMask = built.mask
   group.userData.supportSprings = [...built.springs]
@@ -1259,7 +1260,7 @@ export function buildWirePlates(plates, options, material) {
 /**
  * 支座极简线标记：一个 `LineSegments` 装下所有支座的小方块 + 斜腿。
  *
- * @param {readonly {node:number}[]} restraints
+ * @param {readonly {joint:number}[]} restraints
  * @param {Map<number, number[]>} coordsByNodeId
  * @param {number} unit 符号尺度（米）
  * @param {THREE.Material} material

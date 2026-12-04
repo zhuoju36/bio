@@ -1183,9 +1183,9 @@ export function createResultCommands({
    * 「着色」下拉（order 14）：变形与振型**共用同一套**模式。
    *
    * 只有四个选项：位移矢量长度 / 全局 Ux / 全局 Uy / 全局 Uz。**结点局部
-   * X/Y/Z 三个分量暂不出现**——当前数据层没有结点局部轴实体（见 ADR-0017
-   * 与 `docs/struct-data-inventory.md`），做出来只能是伪选项；等局部轴落地
-   * 后再加，不在本轮伪造禁用项。
+   * X/Y/Z 三个分量暂不出现**——结果侧还没有按 `joint.csys` 分解的分量
+   * （ADR-0057 只定义了模型输入的局部系），做出来只能是伪选项；不在本轮
+   * 伪造禁用项。
    */
   const contour = {
     id: 'struct.result.contour',

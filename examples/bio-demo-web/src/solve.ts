@@ -138,16 +138,16 @@ export interface SolvedCase {
    */
   readonly autoConstrained?: readonly number[]
   /**
-   * **倾斜纯板 / 纯膜的自动结点局部基**（P4.2；与 `autoConstrained` 同一位置/语义）。
+   * **倾斜纯板 / 纯膜的自动节点局部基**（P4.2；与 `autoConstrained` 同一位置/语义）。
    *
-   * 每个结点 `{ node, axes }`，`axes` 是行主序 9 个数（`e1/e2/e3` 在全局中的方向）。
+   * 每个节点 `{ node, axes }`，`axes` 是行主序 9 个数（`e1/e2/e3` 在全局中的方向）。
    * 只有倾斜纯板 / 纯膜会生成；轴对齐模型**缺省**（不出现该键，旧结果逐位不变）。
-   * 与 `autoConstrained` 配套：倾斜结点的约束分量要按这里的局部基解释。
+   * 与 `autoConstrained` 配套：倾斜节点的约束分量要按这里的局部基解释。
    */
   readonly autoLocalAxes?: readonly SolvedAutoLocalAxis[]
 }
 
-/** 一个结点的自动局部基（P4.2；`axes` 行主序 9 个数）。 */
+/** 一个节点的自动局部基（P4.2；`axes` 行主序 9 个数）。 */
 export interface SolvedAutoLocalAxis {
   readonly node: number
   readonly axes: readonly number[]
@@ -376,7 +376,7 @@ function resolveInput(
   if (request.document !== undefined) {
     // 版本门只接受 v7；v4 / v5 / v6 文件显式拒绝（`format-version-unsupported`）。
     const document = normalizeOpenDocument(request.document)
-    // 严格打开 + 派生一次：这份 IR 只用于响应里的结点表与自由度，
+    // 严格打开 + 派生一次：这份 IR 只用于响应里的节点表与自由度，
     // 真正的求解输入由工作台自己从同一份文档派生。
     const derived = StructModelStore.from(document).derive()
     return {
@@ -408,7 +408,7 @@ function resolveInput(
     workspaceId: resolved.info.id,
     document: resolved.document,
     // 派生已经由解析器做了（夹具路径复用 `buildWorkspace` 那一份），
-    // 这里只取 IR 用于响应的结点表与自由度。
+    // 这里只取 IR 用于响应的节点表与自由度。
     analysis: resolved.derived.model,
     origin: resolved.origin,
     fromWorkspace: true,
@@ -477,7 +477,7 @@ export function openSolveDocument(
   session: DocumentSession | undefined,
 ): void {
   // 打开的是**文档**：工作台自己派生 IR、算 inputHash、选求解器。
-  // 调用方手里的 `input.analysis` 只用于界面显示（结点表 / 自由度），不参与求解。
+  // 调用方手里的 `input.analysis` 只用于界面显示（节点表 / 自由度），不参与求解。
   service.open(input.document)
   // 工作区入口打开的文档要回写会话归属：下一次 `/api/state` 才能把工作台里
   // 这份文档认成"当前工作区的那一份"（否则会退回夹具，画布与结果又分叉）。

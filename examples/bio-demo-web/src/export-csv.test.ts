@@ -49,7 +49,6 @@ function emptyDocument(): ProjectDocumentV7 {
     surfaceSections: [],
     materials: [],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -187,8 +186,8 @@ test('modelCsv：BOM + CRLF，三张表的表头逐字对齐契约', () => {
   // 只允许 CRLF：裸 \n 会让部分 CSV 工具把一行拆成两行。
   assert.equal(csv.replaceAll('\r\n', '').includes('\n'), false)
   const sections = sectionsOf(csv)
-  assert.deepEqual([...sections.keys()], ['结点', '构件', '荷载'])
-  assert.deepEqual(sections.get('结点')?.[0], '编号,X(m),Y(m),Z(m),名称')
+  assert.deepEqual([...sections.keys()], ['节点', '构件', '荷载'])
+  assert.deepEqual(sections.get('节点')?.[0], '编号,X(m),Y(m),Z(m),名称')
   assert.deepEqual(
     sections.get('构件')?.[0],
     '编号,类型,截面类别,截面,材料,β,L(m),起点,终点',
@@ -199,7 +198,7 @@ test('modelCsv：BOM + CRLF，三张表的表头逐字对齐契约', () => {
 test('modelCsv：结点数/构件数/荷载行与文档一致，截面与材料按引用解析', () => {
   const document = portalFrame()
   const sections = sectionsOf(modelCsv(document))
-  const nodes = (sections.get('结点')?.length ?? 1) - 1
+  const nodes = (sections.get('节点')?.length ?? 1) - 1
   const members = (sections.get('构件')?.length ?? 1) - 1
   assert.equal(nodes, 5)
   assert.equal(members, document.members.length)
@@ -284,7 +283,7 @@ test('modelCsv：名称里的逗号/引号被转义，不会把列数撑开', ()
 
 test('modelCsv：空文档也有三张表的表头（空表头不是截断）', () => {
   const sections = sectionsOf(modelCsv(emptyDocument()))
-  assert.deepEqual([...sections.keys()], ['结点', '构件', '荷载'])
+  assert.deepEqual([...sections.keys()], ['节点', '构件', '荷载'])
   for (const [title, lines] of sections) {
     assert.equal(lines.length, 1, `${title} 表应只有表头`)
   }
@@ -302,13 +301,13 @@ test('resultsCsv：四张表的表头、行序与数值格式', () => {
   assert.deepEqual([...sections.keys()], ['结点位移', '单元端力（局部坐标）', '支座反力', '平衡'])
   assert.deepEqual(
     sections.get('结点位移')?.[0],
-    '节点,X(m),Y(m),Z(m),UX(m),UY(m),UZ(m),RX(rad),RY(rad),RZ(rad)',
+    '结点,X(m),Y(m),Z(m),UX(m),UY(m),UZ(m),RX(rad),RY(rad),RZ(rad)',
   )
   assert.deepEqual(
     sections.get('单元端力（局部坐标）')?.[0],
     '单元,类型,端,轴力N,剪力Vy,剪力Vz,扭矩T,弯矩My,弯矩Mz,基准',
   )
-  assert.deepEqual(sections.get('支座反力')?.[0], '节点,工况,RX,RY,RZ,MX,MY,MZ')
+  assert.deepEqual(sections.get('支座反力')?.[0], '结点,工况,RX,RY,RZ,MX,MY,MZ')
   assert.deepEqual(sections.get('平衡')?.[0], '项,值')
 
   // 5 个结点各一行；结点 2 的 UX 是 0.3（不是 0.30000000000000004）。
@@ -433,7 +432,7 @@ test('resultsCsv：缺端力 / 缺反力时只有表头，并追加 # 说明（�
   assert.deepEqual(sections.get('单元端力（局部坐标）'), [
     '单元,类型,端,轴力N,剪力Vy,剪力Vz,扭矩T,弯矩My,弯矩Mz,基准',
   ])
-  assert.deepEqual(sections.get('支座反力'), ['节点,工况,RX,RY,RZ,MX,MY,MZ'])
+  assert.deepEqual(sections.get('支座反力'), ['结点,工况,RX,RY,RZ,MX,MY,MZ'])
   assert.deepEqual(sections.get('平衡'), ['项,值'])
   assert.ok(sections.has('说明'), '缺数据必须写清楚缺什么')
   const notes = sections.get('说明')?.slice(1) ?? []

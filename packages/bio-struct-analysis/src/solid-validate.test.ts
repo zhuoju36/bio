@@ -275,11 +275,12 @@ test('IR 实体：实体结点上的强制位移 → solid-prescribed-displaceme
   assert.match(issue.message, /支座|结点力/)
 })
 
-test('IR 实体：支座局部坐标轴与实体互斥 → solid-restraint-axes-unsupported', () => {
+test('IR 实体：结点局部坐标轴与实体互斥 → solid-restraint-axes-unsupported', () => {
   const axes = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } as const
-  const model = hexModel({
-    restraints: [{ node: 1, fixed: 0b111, axes: { x: [...axes.x], y: [...axes.y], z: [...axes.z] } }],
-  })
+  const model: AnalysisModel = {
+    ...hexModel({ restraints: [{ node: 1, fixed: 0b111 }] }),
+    nodeAxes: [{ node: 1, axes: { x: [...axes.x], y: [...axes.y], z: [...axes.z] } }],
+  }
   const issue = find(model, 'solid-restraint-axes-unsupported')
   assert.ok(issue)
   assert.match(issue.message, /自动约束/)

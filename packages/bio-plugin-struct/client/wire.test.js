@@ -267,24 +267,24 @@ test('wireSupportGeometry：每处支座 6 段线（小方块 + 两条斜腿）�
     [1, [0, 0, 0]],
     [2, [3, 0, 0]],
   ])
-  const built = wireSupportGeometry([{ node: 1 }, { node: 2 }, { node: 99 }], coords, 0.4)
+  const built = wireSupportGeometry([{ joint: 1 }, { joint: 2 }, { joint: 99 }], coords, 0.4)
   assert.equal(built.count, 12, '2 处支座 × 6 段')
   assert.equal(built.positions.length, 12 * 6)
   assert.equal(built.skipped, 1)
   // 空/坏输入不抛。
   assert.equal(wireSupportGeometry(null, coords, 0.4).count, 0)
-  assert.equal(wireSupportGeometry([{ node: 1 }], null, 0.4).count, 0)
+  assert.equal(wireSupportGeometry([{ joint: 1 }], null, 0.4).count, 0)
 })
 
 test('wireSupportGeometry：逐自由度符号（箭头 / 圆弧 / 锯齿）随掩码变化', () => {
   const coords = new Map([[1, [0, 0, 0]]])
   // 基线 6 段（小方块 4 + 斜腿 2）；没有 fixed / springs 的畸形支座仍然只画基座。
-  const legacy = wireSupportGeometry([{ node: 1 }], coords, 0.4)
+  const legacy = wireSupportGeometry([{ joint: 1 }], coords, 0.4)
   assert.equal(legacy.count, 6)
   assert.deepEqual(legacy.symbols, { translation: 0, rotation: 0, spring: 0 })
 
   // 仅 UZ：+1 支直箭头 +1 段端挡 = 8 段；没有转动环。
-  const uz = wireSupportGeometry([{ node: 1, fixed: 0b000100 }], coords, 0.4)
+  const uz = wireSupportGeometry([{ joint: 1, support: { fixed: 0b000100 } }], coords, 0.4)
   assert.equal(uz.count, 8)
   assert.deepEqual(uz.symbols, { translation: 1, rotation: 0, spring: 0 })
   // 箭头朝下：存在低于节点 −unit 的顶点。
@@ -293,13 +293,13 @@ test('wireSupportGeometry：逐自由度符号（箭头 / 圆弧 / 锯齿）随�
   assert.ok(Math.min(...zValues) < -0.4 * 0.9, 'UZ 箭头应指向 −z')
 
   // 全固定：3 支箭头 ×2 段 + 3 个环 ×24 段（22 弧 + 2 箭头）= 6 + 6 + 72。
-  const fixed = wireSupportGeometry([{ node: 1, fixed: 0b111111 }], coords, 0.4)
+  const fixed = wireSupportGeometry([{ joint: 1, support: { fixed: 0b111111 } }], coords, 0.4)
   assert.equal(fixed.count, 6 + 3 * 2 + 3 * 24)
   assert.deepEqual(fixed.symbols, { translation: 3, rotation: 3, spring: 0 })
 
   // 弹簧：固定 0 + 一个正刚度 = 基座 6 + 锯齿 8 段。
   const spring = wireSupportGeometry(
-    [{ node: 1, fixed: 0, springs: [0, 0, 1e6, 0, 0, 0] }],
+    [{ joint: 1, support: { fixed: 0, springs: [0, 0, 1e6, 0, 0, 0] } }],
     coords,
     0.4,
   )

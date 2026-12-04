@@ -8,16 +8,17 @@ import {
   isCombinationCategory,
   NODE_SNAP_TOLERANCE,
   SUPPORT_PRESETS,
-  SUPPORT_AXES_TOLERANCE,
   supportPresetFixed,
   allocateEntityId,
   isGroupMembership,
   isMemberJointCountValid,
   inspectSurface,
   isMemberKindV7,
-  isSupportAxesShape,
   LOAD_DIRECTIONS,
   DISPLACEMENT_COMPONENT_KEYS,
+  LOCAL_AXES_TOLERANCE,
+  isLocalAxesShape,
+  localAxesResiduals,
   massSourceDefinitionIssues,
   memberJointCountsOf,
   nodeKey,
@@ -26,7 +27,6 @@ import {
   rigidLinkDofList,
   sectionCategoryOfMemberKind,
   surfaceBehaviorOf,
-  supportAxesResiduals,
   timeFunctionWaveformIssues,
   validateDocumentForOpen,
   validateProjectDocumentV7,
@@ -58,8 +58,8 @@ import type {
   SectionCategory,
   SixDof,
   SupportPreset,
-  SupportAxes,
-  SupportV7,
+  JointSupport,
+  LocalAxes,
   SurfaceSectionDef,
   TimeFunction,
 } from '@building-in-one/bio-struct-analysis'
@@ -474,7 +474,6 @@ const DOCUMENT_COLLECTIONS = [
   'surfaceSections',
   'materials',
   'groups',
-  'supports',
   'patterns',
   'loadCases',
   'loadCombinations',
@@ -570,6 +569,18 @@ function isLoadKind(kind: unknown): kind is Load['kind'] {
  * 那属于 IR 契约，改这里不应该悄悄改变求解语义。
  */
 const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
+
+/**
+ * 结点荷载 / 强制节点位移上**不允许**出现的位置键（ADR-0057 §1）。
+ *
+ * 节点荷载锚的是结点，没有"构件上哪一点"的概念。这五个键是 v6 形状
+ * （`member` + `end`）与工作台早期的表达留下的，v7 一律显式拒绝——静默忽略
+ * 会让用户以为荷载作用在端部某处，或者以为它被完整保留了。
+ *
+ * `position` 是预留的"任意位置"形态（`LoadAnchorV7` 已随 ADR-0057 删除），
+ * 列出来是为了让外部 JSON 里的旧字段也被同一句错误挡住。
+ */
+const NODE_LOAD_POSITION_KEYS = ['member', 'end', 'at', 't', 'position'] as const
 
 function loadKindLabel(kind: unknown): string {
   // 未知种类（更新版本的文档 / 手工改坏）退回"带原始值"的提示，不抛异常：
@@ -809,7 +820,8 @@ export interface MemberCascadeRemoval {
 /** {@link StructModelStore.removeMember} 的选项。 */
 export interface RemoveMemberOptions {
   /**
-   * `true`：在同一条撤销命令里删除构件**和**引用它的支座 / 荷载行（含时程荷载）。
+   * `true`：在同一条撤销命令里删除构件**和**引用它的荷载行（含时程荷载）。
+   * 支座是结点属性，不在构件引用里——删构件不会顺带删支座，也不需要级联。
    *
    * 缺省 / `false`：保持原有守卫——有引用时拒绝删除并列出引用者。界面在
    * 用户确认"删除（含引用）"之后才传 `true`；脚本与工具不确认时仍拿不到静默级联。
@@ -1150,6 +1162,71 @@ function assertMoveDelta(delta: unknown, action: string): asserts delta is Point
 
 function isZeroDelta(delta: Point3): boolean {
   return delta[0] === 0 && delta[1] === 0 && delta[2] === 0
+}
+
+/**
+ * 结点属性（`csys` / `support`）的**键序无关**比较键。
+ *
+ * 为什么不用 `JSON.stringify`：JSON 保留键序，而键序不是数据的一部分——
+ * `{ preset, fixed }` 与 `{ fixed, preset }` 是同一个支座（从磁盘读回的文档
+ * 与界面新建的对象键序可能不同）。用它判"是否同一个"，会把等价属性当成冲突，
+ * `joinJoints` 因此拒绝一次本来合法的合并。这里按键名排序后拼，并忽略值为
+ * `undefined` 的键（文档里可选字段的"没有"只有"缺键"一种形态）。
+ */
+function jointAttributeKey(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(jointAttributeKey).join(',')}]`
+  if (isRecord(value)) {
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+    return `{${keys.map((key) => `${key}:${jointAttributeKey(value[key])}`).join(',')}}`
+  }
+  return String(value)
+}
+
+/**
+ * 两个结点的**属性**（`csys` / `support`）合并成 `keep` 的新版本（ADR-0057 §6）。
+ *
+ * 规则（`joinJoints` 的契约，写在这里让"继承 / 都相等 / 冲突"只有一份实现）：
+ *  - `keep` 没有 → 继承 `drop` 的；
+ *  - 两者都有且**逐字段相同** → 视为同一个，保留 `keep` 的（引用身份不变）；
+ *  - 两者都有且不同 → 抛错，**整批拒绝**：合并会丢掉一条物理上不同的约束。
+ *
+ * 为什么冲突要拒绝而不是"保留 keep"：支座 / 局部系决定模型的约束方向，
+ * 两个不同支座谁留下会让结果完全不同；替用户选一个等于**静默改模型**。
+ * 比较用 {@link jointAttributeKey}（键序无关）：这两个类型的字段是纯数据
+ * （数字 / 数组 / 枚举），"同一个值"不能因为键序不同被判成冲突。
+ */
+function mergeJointAttributes(keep: Joint, drop: Joint): Joint {
+  const supportConflict =
+    keep.support !== undefined &&
+    drop.support !== undefined &&
+    jointAttributeKey(keep.support) !== jointAttributeKey(drop.support)
+  const csysConflict =
+    keep.csys !== undefined &&
+    drop.csys !== undefined &&
+    jointAttributeKey(keep.csys) !== jointAttributeKey(drop.csys)
+  if (supportConflict || csysConflict) {
+    const parts: string[] = []
+    if (supportConflict) parts.push(`支座（${String(keep.support?.preset)} vs ${String(drop.support?.preset)}）`)
+    if (csysConflict) parts.push('局部坐标系 csys')
+    throw new Error(
+      `合并结点 ${keep.id} ← ${drop.id} 被拒绝：两个结点都有${parts.join(' 与 ')}且不一致——` +
+        '合并会丢掉一个支座 / 一套局部坐标系。两个不同的约束谁留下会让结果完全不同，' +
+        '不能由合并替你决定。请先清掉其中一个（setJointSupport(id, null) / ' +
+        'setJointCsys(id, null)）或把两者改成一致，再合并；' +
+        '本次没有改动文档，也没有占用撤销步。',
+    )
+  }
+  const support = keep.support ?? drop.support
+  const csys = keep.csys ?? drop.csys
+  return {
+    id: keep.id,
+    coords: keep.coords,
+    ...(keep.name === undefined ? {} : { name: keep.name }),
+    ...(csys === undefined ? {} : { csys }),
+    ...(support === undefined ? {} : { support }),
+  }
 }
 
 /**
@@ -1560,6 +1637,29 @@ interface TransformMapper {
    * 跟着构件转，否则旋转后刚臂会指向一个与构件无关的方向。
    */
   readonly vector?: (vector: Point3) => Point3
+  /**
+   * 结点局部坐标系（`Joint.csys`）在同一次变换下的新轴基；缺省 = 轴基不变。
+   *
+   * 为什么必须有单独一项而不是复用 `vector`：`csys` 的**三行**是局部轴在全局中
+   * 的方向，旋转时逐行转即可；但**镜像**（反射，det = −1）除了逐行反射还要把
+   * z 行取反才恢复右手性（det = +1）——那是反射映射的语义，不能塞进 `vector`，
+   * 否则构件端部刚臂也会被"取反 z"，端面跑到镜像的另一侧。
+   */
+  readonly axes?: (axes: LocalAxes) => LocalAxes
+}
+
+/**
+ * 把局部轴基按映射变换；平移 / 恒等映射没有线性部分，轴基原样保留。
+ *
+ * `undefined`（结点没有定义 `csys`）继续是 `undefined`：凭空给一个全局轴基会
+ * 让"没定义局部系"变成"定义了全局系"，两者在文档里是可区分的两种状态。
+ */
+function mapLocalAxes(
+  axes: LocalAxes | undefined,
+  mapper: TransformMapper,
+): LocalAxes | undefined {
+  if (axes === undefined) return undefined
+  return mapper.axes === undefined ? axes : mapper.axes(axes)
 }
 
 function translationMapper(delta: Point3): TransformMapper {
@@ -1614,7 +1714,21 @@ function rotationMapper(pivot: Point3, axis: Point3, angleDegrees: number): Tran
       return [pivot[0] + rotated[0], pivot[1] + rotated[1], pivot[2] + rotated[2]]
     },
     vector: rotate,
+    // 轴基三行是方向余弦（向量），逐行过同一旋转即可：右手单位基旋转后仍是
+    // 右手单位基（det 不变），不需要再取反任何一行。三元组统一把 `-0` 归成
+    // `+0`（`-1 * 0` 在 JS 里是 `-0`）：轴基要写进文档，`-0` 与 `+0` 数值等价
+    // 但逐位比较 / 快照会把它当成"改了一个值"。
+    axes: (axes) => ({
+      x: canonicalTriple(rotate(axes.x)),
+      y: canonicalTriple(rotate(axes.y)),
+      z: canonicalTriple(rotate(axes.z)),
+    }),
   }
+}
+
+/** 三元组逐分量把 `-0` 归成 `+0`（理由见 {@link canonicalZero}）。 */
+function canonicalTriple(vector: Point3): Point3 {
+  return [canonicalZero(vector[0]), canonicalZero(vector[1]), canonicalZero(vector[2])]
 }
 
 /**
@@ -1654,7 +1768,21 @@ function reflectionMapper(plane: MirrorPlane, normal: Point3): TransformMapper {
       ]
     },
     vector: reflectVector,
+    // 镜像 = 反射（det = −1）：逐行反射后 x × y ≠ z 而是 −z，局部系变成左手基。
+    // 右手单位基是内核与校验器的硬要求（det ≤ 容差就报 left-handed），所以把
+    // z 行取反恢复 det = +1。代价是局部 z 轴指向与原件的"镜像 z"相反，这一点
+    // 必须在 warning 里说清（否则用户会以为局部 z 方向的约束也镜像对了）。
+    axes: (axes) => ({
+      x: reflectVector(axes.x),
+      y: reflectVector(axes.y),
+      z: negateTriple(reflectVector(axes.z)),
+    }),
   }
+}
+
+/** 三元组逐分量取反（`-0` 归成 `+0`，理由同 {@link canonicalZero}）。 */
+function negateTriple(vector: Point3): Point3 {
+  return [canonicalZero(-vector[0]), canonicalZero(-vector[1]), canonicalZero(-vector[2])]
 }
 
 /** 把 `-0` 归成 `+0`（数值等价；避免 JSON / 快照出现伪差异）。 */
@@ -1778,8 +1906,10 @@ function introducedErrorsV7(
  * ## 会重写什么
  *
  * 构件的 `joints` / `interiorJoints`、Link 构件的 `joints`、
- * `rigidLinks.master/slave`、支座的 `joint`、结点荷载 / 强制位移的 `joint`、
- * 编组的 `jointIds`，以及构件的端部刚臂偏移（整根刚性旋转时）。
+ * `rigidLinks.master/slave`、结点荷载 / 强制位移的 `joint`、编组的 `jointIds`，
+ * 以及构件的端部刚臂偏移（整根刚性旋转时）。
+ * 支座 / 局部坐标系是**结点自己的属性**：整体移动的结点连属性一起走（旋转时
+ * 局部轴三行一起转），被拆开的新结点不继承它们（见 {@link splitJoint}）。
  *
  * ## 预检与回滚
  *
@@ -1865,6 +1995,9 @@ function planTransformV7(document: ProjectDocumentV7, command: unknown): Transfo
       : rotationMapper(pivot ?? [0, 0, 0], parsed.axis ?? [0, 0, 1], parsed.angle ?? 0)
 
   // 容差内不动的 joint（旋转轴上的点等）不写进文档，避免假的撤销步。
+  // 代价与构件端部刚臂偏移相同：正好落在旋转轴上的结点连局部坐标系一起不动
+  // （"结点没动"就不该改写它的任何字段）；需要那些轴基也转时请把轴挪开，或
+  // 事后显式 `setJointCsys` 重写一次。
   const actualMoves: TransformMove[] = []
   for (const candidate of candidates) {
     const joint = jointById.get(candidate.jointId)
@@ -1922,6 +2055,11 @@ function planTransformV7(document: ProjectDocumentV7, command: unknown): Transfo
     }
     const id = nextJointId
     nextJointId += 1
+    // 拆开时新建的 joint 是**新身份**：只拿变换后的坐标，不继承 `csys` /
+    // `support`。理由与 `splitJoint` 相同——支座 / 局部系仍留在原 joint 上
+    // （`auxiliaryTarget` 让支座 / 荷载 / 刚性连接不随选中对象走），在新坐标上
+    // 凭空多一个支座是错的；局部系是"解释那条支座 / 荷载分量"的坐标系，它跟着
+    // 那条支座留在原地。
     createdJoints.push({ id, coords: [move.point[0], move.point[1], move.point[2]] })
     createdJointIds.add(id)
     const target: TransformTarget = { jointId: id, point: move.point }
@@ -1931,19 +2069,45 @@ function planTransformV7(document: ProjectDocumentV7, command: unknown): Transfo
 
   // ── 写回 joints：整体移动改坐标 / 合并后删除；拆开时原 joint 留给未选中引用 ──
   const jointCoordsUpdate = new Map<number, Point3>()
+  const jointAxesUpdate = new Map<number, LocalAxes>()
   const deletedJoints = new Set<number>()
+  /** 合并到已有结点时被丢掉的支座 / 局部系（warning 用，不静默吞掉）。 */
+  let droppedOnMerge = 0
   for (const move of actualMoves) {
     if (!move.candidate.allMove) continue
     const target = targetByJoint.get(move.candidate.jointId)
     if (target === undefined) continue
-    if (target.jointId === move.candidate.jointId) jointCoordsUpdate.set(target.jointId, target.point)
-    else deletedJoints.add(move.candidate.jointId)
+    if (target.jointId === move.candidate.jointId) {
+      jointCoordsUpdate.set(target.jointId, target.point)
+      // 旋转：局部轴三行跟着转（行 = 局部轴在全局的方向）；平移不改轴基。
+      const source = jointById.get(move.candidate.jointId)
+      const axes = mapLocalAxes(source?.csys, mapper)
+      if (axes !== undefined && axes !== source?.csys) jointAxesUpdate.set(target.jointId, axes)
+      continue
+    }
+    deletedJoints.add(move.candidate.jointId)
+    const source = jointById.get(move.candidate.jointId)
+    // 合并到已有结点：**不覆盖**目标结点的属性（与复制合并同一规则）。源结点
+    // 自带的支座 / 局部系随它的身份一起消失，必须报出来——"合并顺手把支座弄
+    // 没了"不能是静默副作用。
+    if (source !== undefined && (source.support !== undefined || source.csys !== undefined)) {
+      droppedOnMerge += 1
+    }
   }
   const nextJoints: Joint[] = []
   for (const joint of document.joints) {
     if (deletedJoints.has(joint.id)) continue
     const coords = jointCoordsUpdate.get(joint.id)
-    nextJoints.push(coords === undefined ? joint : { ...joint, coords })
+    const axes = jointAxesUpdate.get(joint.id)
+    if (coords === undefined && axes === undefined) {
+      nextJoints.push(joint)
+      continue
+    }
+    nextJoints.push({
+      ...joint,
+      ...(coords === undefined ? {} : { coords }),
+      ...(axes === undefined ? {} : { csys: axes }),
+    })
   }
   nextJoints.push(...createdJoints)
 
@@ -2047,13 +2211,9 @@ function planTransformV7(document: ProjectDocumentV7, command: unknown): Transfo
     rigidLinks += 1
     return { ...rigidLink, master, slave }
   })
-  let supportsChanged = false
-  const nextSupports = document.supports.map((support) => {
-    const joint = auxiliaryTarget(support.joint)
-    if (joint === support.joint) return support
-    supportsChanged = true
-    return { ...support, joint }
-  })
+  // 支座 / 局部坐标系不再需要重映射：它们是 `Joint` 自己的属性，结点对象的
+  // 移动 / 合并 / 删除已经处理完（ADR-0057 §6）。留一段 `document.supports`
+  // 的映射只会在一个已经不存在的数组上做无操作。
   let patternsChanged = false
   const nextPatterns = document.patterns.map((pattern) => {
     let patternChanged = false
@@ -2112,7 +2272,6 @@ function planTransformV7(document: ProjectDocumentV7, command: unknown): Transfo
     nextJointId,
     ...(changedMemberIds.length === 0 ? {} : { members: nextMembers }),
     ...(rigidLinks === 0 ? {} : { rigidLinks: nextRigidLinks }),
-    ...(supportsChanged ? { supports: nextSupports } : {}),
     ...(patternsChanged ? { patterns: nextPatterns } : {}),
     ...(groupsChanged ? { groups: nextGroups } : {}),
   }
@@ -2143,6 +2302,13 @@ function planTransformV7(document: ProjectDocumentV7, command: unknown): Transfo
   if (mergedNodes > 0) {
     warnings.push(
       `变换后有 ${String(mergedNodes)} 个节点与已有节点重合，已按 1e-6 m 容差合并到已有坐标。`,
+    )
+  }
+  if (droppedOnMerge > 0) {
+    warnings.push(
+      `有 ${String(droppedOnMerge)} 个被合并的节点带着支座 / 局部坐标系：合并**不覆盖**已有` +
+        '节点的属性，这些属性随被合并的节点身份一起消失。若那个支座本应保留，' +
+        '请先把两个节点分开（或直接改吸附目标节点的属性）。',
     )
   }
   if (splitNodes > 0) {
@@ -2256,14 +2422,14 @@ export interface CloneTransform {
  * 复制的附属对象策略。
  *
  * 三个开关的缺省值是设计文档 §12.1 的裁决，不是随手取的：
- *  - `copySupports` / `copyLoads` 缺省 **true**：支座与荷载锚在构件端上，
- *    "复制一根带支座的柱"却得到一个没有支座的新柱，用户几乎是必然要手动补；
+ *  - `copySupports` / `copyLoads` 缺省 **true**：支座是结点属性、荷载锚在结点 /
+ *    构件上，"复制一根带支座的柱"却得到一个没有支座的新柱，用户几乎是必然要手动补；
  *  - `addToGroups` 缺省 **false**：编组是用户显式定义的集合（ADR-0035），
  *    复制几何不等于"我也想把副本算进这个组"，默认加入会让"编组 = 我选的这些"
  *    悄悄失效。
  */
 export interface CloneOptions {
-  /** 复制锚在副本构件端的支座（默认 true）。 */
+  /** 复制副本结点上的**支座属性**（默认 true；结点局部系 `csys` 不受它控制）。 */
   readonly copySupports?: boolean
   /** 把引用副本构件的荷载条目复制到**同一荷载样式**（默认 true）。 */
   readonly copyLoads?: boolean
@@ -2276,7 +2442,10 @@ export interface CloneOptions {
  * {@link GeometryMoveCounts}：同一个"复制了 N 个"不能在工具、服务端与界面之间
  * 各说各话）。
  *
- *  - `members` / `links` / `supports` / `loads`：**新建**的实体条数；
+ *  - `members` / `links` / `loads`：**新建**的实体条数；
+ *  - `supports`：复制的**带支座结点数**（ADR-0057 起支座是结点属性，不再是独立
+ *    实体条数）。一个结点至多一个支座，因此它同时是"复制了几个支座属性"。
+ *    `copySupports: false` 时恒 0；
  *  - `groups`：新增的"副本 — 编组"成员关系数（`addToGroups` 时按每根构件 /
  *    每条连接原有的 `groupIds` 逐条计数，不是编组个数）；
  *  - `mergedNodes`：副本节点坐标与**复制前**文档已有节点坐标重合（1e-6 m 容差）
@@ -2284,6 +2453,9 @@ export interface CloneOptions {
  *    但必须报出来——"复制了 1 m 却忘了填偏移"会得到一堆完全重合的构件；
  *  - `skipped`：`skippedLinks` / `skippedSupports` / `skippedLoads` 之和，
  *    即**候选但无法安全复制**的条目（不静默丢弃，见各分支说明）。
+ *  - `skippedSupports`：**恒 0**。支座挂在 joint 对象上，不存在"悬空锚点"，
+ *    留着这个字段只是让计数形状稳定（客户端不用为"v6 里可能非零、v7 里恒零"
+ *    写两套解析）。
  */
 export interface CloneCounts {
   readonly members: number
@@ -2337,6 +2509,20 @@ export interface SplitMemberResult {
   readonly point: Point3
   /** 打断比例 `at`（0–1，i→j）。 */
   readonly ratio: number
+}
+
+/**
+ * {@link StructModelStore.splitJoint} 的结果。
+ *
+ * 返回对象而不是裸 id 数组，是因为拆分对**结点属性**做了一个用户看不见但会
+ * 影响结果的裁决：原结点保留 `support` / `csys`，新结点**不继承**（ADR-0057 §6）。
+ * 裸数组没有地方写这件事，用户只会看到"拆完以后其中一个结点没有支座了"。
+ */
+export interface SplitJointResult {
+  /** 新建的 joint id（按引用点顺序；第一个引用点保留原 joint）。无可拆引用点时为空。 */
+  readonly created: readonly number[]
+  /** 这条命令对属性的处置说明（恒有内容：空操作也会说明原因）。 */
+  readonly notes: readonly string[]
 }
 
 export interface CloneResult {
@@ -3152,7 +3338,6 @@ function planCopyV7(
   }
 
   const nextMembers: DocumentMemberV7[] = [...document.members]
-  const nextSupports: SupportV7[] = [...document.supports]
   const nextPatterns = document.patterns.map((pattern) => ({
     ...pattern,
     loads: [...pattern.loads] as LoadV7[],
@@ -3174,7 +3359,19 @@ function planCopyV7(
   const createdJointByKey = new Map<string, number>()
   const createdJoints: Joint[] = []
   let nextJointId = document.nextJointId
-  const allocateJoint = (point: Point3): number => {
+  /** 带局部坐标系被镜像的副本结点数（镜像 warning 用）。 */
+  let mirroredCsys = 0
+  /**
+   * 给副本分配一个新 joint；`source` 提供**随结点走**的属性（`csys` / `support`）。
+   *
+   * 属性随结点走（ADR-0057 §6）：复制一根带局部系的柱，副本必须仍然有同一个
+   * 局部系（否则副本上的斜支座 / 局部方向荷载会按全局解释）；支座同理。
+   *
+   * 同一坐标在本批内第二次出现时复用已发出的 joint，**不改它的属性**：
+   * 两个源结点坐标重合（1e-6 m 内）只可能是一个物理结点，属性取先到的那一份。
+   * 覆盖会让"谁赢"取决于遍历顺序，而不是用户能说清的任何规则。
+   */
+  const allocateJoint = (point: Point3, source: Joint | undefined, mapper: TransformMapper): number => {
     const key = nodeKey(point)
     const existing = createdJointByKey.get(key)
     if (existing !== undefined) return existing
@@ -3186,9 +3383,21 @@ function planCopyV7(
     }
     const id = nextJointId
     nextJointId += 1
-    createdJoints.push({ id, coords: [point[0], point[1], point[2]] })
+    const csys = mapLocalAxes(source?.csys, mapper)
+    if (mirror !== undefined && csys !== undefined) mirroredCsys += 1
+    // 支座复制由 `copySupports` 控制：关掉时副本必须是一个自由结点，否则
+    // "只复制几何"会悄悄带上约束、结果与原件的边界条件不一致。
+    const support = sources.options.copySupports ? source?.support : undefined
+    const joint: Joint = {
+      id,
+      coords: [point[0], point[1], point[2]],
+      ...(csys === undefined ? {} : { csys }),
+      ...(support === undefined ? {} : { support }),
+    }
+    createdJoints.push(joint)
     createdJointByKey.set(key, id)
     if (existingPointKeys.has(key)) mergedPointKeys.add(key)
+    if (support !== undefined) counts.supports += 1
     return id
   }
 
@@ -3235,7 +3444,7 @@ function planCopyV7(
               '复制需要先修好几何引用（或从目标里去掉该构件）。',
           )
         }
-        const mapped = allocateJoint(mapper.point(joint.coords))
+        const mapped = allocateJoint(mapper.point(joint.coords), joint, mapper)
         jointIdBySource.set(sourceJointId, mapped)
         sourceJointsInGeometry.add(sourceJointId)
         return mapped
@@ -3307,23 +3516,10 @@ function planCopyV7(
     instances.push({ memberIdBySource, jointIdBySource, sourceJointsInGeometry })
   }
 
-  // ── 支座：副本几何里出现的 joint 才复制（支座锚的是 joint id） ──
-  if (sources.options.copySupports) {
-    const validJoints = new Set(document.joints.map((joint) => joint.id))
-    for (const instance of instances) {
-      for (const support of document.supports) {
-        const sourceJoint: unknown = support.joint
-        if (typeof sourceJoint !== 'number' || !validJoints.has(sourceJoint)) {
-          counts.skippedSupports += 1
-          continue
-        }
-        const mapped = instance.jointIdBySource.get(sourceJoint)
-        if (mapped === undefined) continue
-        nextSupports.push({ ...support, id: allocate(), joint: mapped })
-        counts.supports += 1
-      }
-    }
-  }
+  // ── 支座：**不单独复制**（ADR-0057 §6） ──
+  // 支座是结点属性，已经在 `allocateJoint` 里随副本结点一起复制（`copySupports`
+  // 关掉时写空）。这里不再有"锚点无法解析"的支座可跳过——`support` 挂在 joint
+  // 对象上，不存在悬空锚点，因此 `skippedSupports` 恒为 0。
 
   // ── 荷载：引用副本构件的条目复制到同一荷载样式；pattern 引用不变 ──
   if (sources.options.copyLoads) {
@@ -3371,7 +3567,6 @@ function planCopyV7(
     nextJointId,
     ...(createdJoints.length === 0 ? {} : { joints: [...document.joints, ...createdJoints] }),
     ...(counts.members + counts.links === 0 ? {} : { members: nextMembers }),
-    ...(counts.supports === 0 ? {} : { supports: nextSupports }),
     ...(counts.loads === 0 ? {} : { patterns: nextPatterns }),
   }
   const changed = counts.members + counts.links > 0
@@ -3390,12 +3585,19 @@ function planCopyV7(
           : '镜像平面上的构件与原件重合——两份几何叠在一起。'),
     )
   }
+  if (mirroredCsys > 0) {
+    warnings.push(
+      `镜像后 ${String(mirroredCsys)} 个副本结点的局部坐标系已按"三行反射 + 局部 z 行取反"` +
+        '重建以保持右手性（det = +1）：副本的局部 x / y 与原件镜像一致，但**局部 z 分量' +
+        '符号与原件相反**。若副本上的局部 z 方向约束 / 荷载本应按原件镜像解释，' +
+        '请显式核对（不静默按某一边解释）。',
+    )
+  }
   if (counts.skipped > 0) {
     const parts: string[] = []
     if (counts.skippedLinks > 0) {
       parts.push(`${String(counts.skippedLinks)} 条连接（只有一端在副本几何内）`)
     }
-    if (counts.skippedSupports > 0) parts.push(`${String(counts.skippedSupports)} 个支座（锚点无法解析）`)
     if (counts.skippedLoads > 0) parts.push(`${String(counts.skippedLoads)} 条荷载（锚点无法解析）`)
     if (parts.length > 0) {
       warnings.push(`已跳过${parts.join('、')}：这些条目的锚点不在副本集合内，不会复制到副本上。`)
@@ -3586,8 +3788,8 @@ function planArrayV7(
 /**
  * 预览一次复制：**不写文档、不占撤销步、不发事件**。
  *
- * 与 `cloneSelection` 共用 {@link planCloneV7}：对话框的"将新建 N 构件、M 支座、
- * K 荷载条目"必须与真正执行同源。
+ * 与 `cloneSelection` 共用 {@link planCloneV7}：对话框的"将新建 N 构件、M 个带
+ * 支座的结点、K 荷载条目"必须与真正执行同源。
  *
  * @throws 参数非法 / 目标不存在 / 变换非法时抛出（与执行同一条消息）。
  */
@@ -3856,10 +4058,14 @@ export interface OpenOptions {
  *
  * 与 v6 的"坐标簇"不同，v7 的引用是显式的 id：这里逐站点列出，而不是只说
  * "被 N 处引用"——用户必须知道先改哪一条。
+ *
+ * **支座不是一种引用**（ADR-0057 §6）：支座是结点的属性（`Joint.support`），
+ * 删除结点即删除支座，不存在"先删支座才能删结点"的顺序。把它列进引用只会让
+ * 用户以为要先清一个本来就会跟着消失的对象。
  */
 export interface JointReferenceSite {
-  readonly kind: 'member-endpoint' | 'member-interior' | 'support' | 'load' | 'group' | 'rigid-link'
-  /** 构件 / 支座 / 荷载样式 / 编组 / 刚性连接的 id。 */
+  readonly kind: 'member-endpoint' | 'member-interior' | 'load' | 'group' | 'rigid-link'
+  /** 构件 / 荷载样式 / 编组 / 刚性连接的 id。 */
   readonly ownerId: number
   /** 仅 `kind === 'load'`：荷载在样式里的下标。 */
   readonly loadIndex?: number
@@ -3958,7 +4164,7 @@ function unknownMemberV7Fields(record: Readonly<Record<string, unknown>>): reado
 }
 
 /**
- * v7 文档的实体 id 高水位（构件 / 截面 / 材料 / 编组 / 支座 / 刚性连接 /
+ * v7 文档的实体 id 高水位（构件 / 截面 / 材料 / 编组 / 刚性连接 /
  * 样式 / 时程函数 / 质量源 / 反应谱）。
  *
  * 与 `maxEntityId` 的区别：v7 把 Link 并进 `members`、没有 `links` 字段，
@@ -3972,7 +4178,6 @@ function maxV7EntityId(document: ProjectDocumentV7): number {
     document.surfaceSections,
     document.materials,
     document.groups,
-    document.supports,
     document.rigidLinks ?? [],
     document.patterns,
     document.timeFunctions ?? [],
@@ -4107,8 +4312,8 @@ function moveCountsOfTransform(counts: TransformCounts): GeometryMoveCounts {
  * 与求解结果**不进文档**（ADR-0017 §一）：结果过期后仍然"看起来有效"是工程
  * 软件里最危险的一类静默错误。
  *
- * 编辑入口只接受 **v7 形状**（构件给 `joints`、支座给 `joint`、编组给
- * `jointIds`、刚性连接给 `master` / `slave`）；`documentV7()` 是唯一文档出口。
+ * 编辑入口只接受 **v7 形状**（构件给 `joints`、编组给 `jointIds`、刚性连接给
+ * `master` / `slave`、结点属性给 `support` / `csys`）；`documentV7()` 是唯一文档出口。
  * 仓库里没有 v6 视图，也没有 v6 → v7 的编辑换算。
  *
  * 注意依赖图是**纵向**的（同专业内部）：改一根梁的截面，
@@ -4125,8 +4330,9 @@ export class StructModelStore {
   /**
    * 内部文档：**v7**（joints 一等实体，{@link ProjectDocumentV7}）。
    *
-   * 仓库只有这一种文档表示：构件只存 `joints` 引用、支座 / 结点荷载 / 编组 /
-   * 刚性连接都按 joint id 引用；编辑、派生、HTTP 与客户端都直接消费 v7。
+   * 仓库只有这一种文档表示：构件只存 `joints` 引用，结点荷载 / 编组 / 刚性连接
+   * 都按 joint id 引用，支座是 `joints[].support`（没有独立实体）；编辑、派生、
+   * HTTP 与客户端都直接消费 v7。
    * 打开路径只接受 v7（v4 / v5 / v6 文件显式拒绝，ADR-0056）；最小模型由
    * `normalizeDocumentV7` 直接构造成 v7。
    */
@@ -4748,7 +4954,7 @@ export class StructModelStore {
    *
    * ## 构件与结点都走文档水位线
    *
-   * 构件、连接、支座从文档级 `nextId` 顺序发号（`allocateEntityId`）；副本的
+   * 构件、连接从文档级 `nextId` 顺序发号（`allocateEntityId`）；副本的
    * 每个映射坐标从 `nextJointId` 发**新 joint id**（同一批复制内完全重合的
    * 坐标复用同一个新 joint，共享端点的多根构件继续共享身份）。副本**不复用**
    * 原文档的 joint——否则零偏移复制会让副本与原件的端点变成同一个结点。
@@ -4762,7 +4968,8 @@ export class StructModelStore {
    *    变截面、塑性铰、origin 全部原样复制；旋转复制时刚臂偏移作为全局向量一起转；
    *  - 连接：仅当**两端**都落在该份副本的几何里才复制；只有一端 → 跳过并计入
    *    `skippedLinks`（不静默丢弃，warning 会说明）；
-   *  - 支座：只复制锚在副本几何（joint）上的；`copySupports` 缺省 true；
+   *  - 支座 / 局部坐标系：随副本结点一起复制（属性随结点走）；`copySupports`
+   *    只控制支座，关掉时副本是自由结点；
    *  - 荷载：引用副本构件的条目复制到同一荷载样式（结点锚点换成副本 joint，
    *    构件锚点换成副本构件 id）；`copyLoads` 缺省 true；
    *  - 编组：`addToGroups` 缺省 false；true 时副本保留原 `groupIds`。
@@ -5353,8 +5560,8 @@ export class StructModelStore {
   }
 
   /**
-   * 引用某结点的全部文档实体（构件端点 / 构件内部连接点 / 支座 / 结点荷载 /
-   * 编组 / 刚性连接）。
+   * 引用某结点的全部文档实体（构件端点 / 构件内部连接点 / 结点荷载 / 编组 /
+   * 刚性连接）。支座不是引用（删除结点即删除支座，ADR-0057 §6）。
    *
    * 只读、结构化：界面在"删除结点"前先列引用者，`removeJoint` 的拒绝消息与
    * 它共用同一份实现——两处不会出现"界面说 2 处、删除说 3 处"。
@@ -5385,25 +5592,54 @@ export class StructModelStore {
    * 不产生重复结点——`0.30000000000000004` 与 `0.3` 在 v7 里只能是同一个结点。
    * 需要"同一坐标两个独立结点"（T 形连接断开）时用 {@link splitJoint}。
    *
+   * `options.csys` / `options.support` 是 v7 的结点属性（ADR-0057 §6）：
+   * 它们与结点**在同一条命令里**写进去（一步撤销），而不是"先建点再补属性"
+   * 的两步操作——后者会在撤销栈里留下一个中间态。
+   *
+   * **吸附到已有结点时不改它的属性**：调用方要求的是"这个坐标上有个结点"，
+   * 不是"把已有结点改造成我要的样子"；悄悄覆盖会让"新建"变成一个破坏性操作。
+   *
    * 新结点还没有任何引用：它在 v7 文档里就是"没有被任何实体引用的 joint"
    * （派生口径的**孤立结点**），与点画锚点同一语义。
    */
-  addJoint(coords: Point3, name?: string): number {
+  addJoint(
+    coords: Point3,
+    options: {
+      readonly name?: string
+      readonly csys?: LocalAxes
+      readonly support?: JointSupport
+    } = {},
+  ): number {
     const point = assertJointCoords(coords, '新建结点')
     const existing = this.jointAt(point)
     if (existing !== undefined) return existing.id
+    const name = options.name
+    // 守卫与 `setJointCsys` / `setJointSupport` **同一份判据**：形状 / 单位 /
+    // 正交 / 右手与力学规则不能有第二个口径，否则"新建时存得进去、改属性时
+    // 存不进去"（或反过来）会变成两层结论。
+    const csys = options.csys
+    if (csys !== undefined) {
+      this.#assertJointCsys(`新建结点 ${formatPoint(point)} 的局部坐标系`, csys)
+    }
+    const support = options.support
+    if (support !== undefined) {
+      this.#assertJointSupport(`新建结点 ${formatPoint(point)} 的支座`, support)
+    }
     const id = this.#doc.nextJointId
     const joint: Joint = {
       id,
       coords: point,
       ...(typeof name === 'string' && name.trim() !== '' ? { name } : {}),
+      ...(csys === undefined ? {} : { csys }),
+      ...(support === undefined ? {} : { support }),
     }
     const next: ProjectDocumentV7 = {
       ...this.#doc,
       joints: [...this.#doc.joints, joint],
       nextJointId: id + 1,
     }
-    // 新结点没有任何引用，不可能新引入文档 error：不做 O(M) 的 v7 校验。
+    // 新结点没有任何引用，不可能新引入文档 error（属性已经过入口守卫）：
+    // 不做 O(M) 的 v7 校验。
     this.#applyJointCommand(`新建结点 ${formatPoint(point)}`, next, [])
     return id
   }
@@ -5449,12 +5685,140 @@ export class StructModelStore {
   }
 
   /**
+   * 设置 / 清除一个结点的**支座属性**（ADR-0057 §6；一步撤销）。
+   *
+   * 支座不再是独立实体：它只是结点的一个属性，`undefined` = 自由结点。
+   * 力学判据复用 {@link #assertSupportMechanics}（与校验器 / 派生同一份），
+   * 锚点就是 joint 本身，因此不需要旧 `#assertSupportV7Definition` 的
+   * "joint 是否存在 / 结点上是否已有支座"检查——一个结点至多一个 `support`
+   * 由数据结构保证，不存在"同结点两条支座"的状态。
+   *
+   * 写命令而不是直接改对象：撤销 / 重做必须能重放 support（generate-frame 的
+   * 一次生成 = 一步撤销，重做要重建出同样的结点支座）。这里显式标脏结果：
+   * 支座不改变单元几何，走 `#applyJointCommand` 的"无构件受影响不重派生"路径
+   * 会让依赖图忘记结果已变。撤销时同样标脏，避免读路径拿到旧 IR。
+   */
+  setJointSupport(id: number, support: JointSupport | undefined): void {
+    const joint = this.#requireJoint(id, '设置结点支座')
+    if (support !== undefined) this.#assertJointSupport(`结点 ${id} 的支座`, support)
+    // 无变化不占撤销步：生成器会对同一批结点重复调用 setJointSupport 的路径
+    // （例如重复生成）不应在撤销栈里留下空命令。
+    if (jointAttributeKey(joint.support) === jointAttributeKey(support)) return
+    const label =
+      support === undefined
+        ? `清除结点 ${id} 的支座`
+        : `设置结点 ${id} 的支座（${String(support.preset)}）`
+    this.#writeJointAttributes(id, { csys: joint.csys, support }, label)
+  }
+
+  /**
+   * 设置 / 清除一个结点的**局部坐标系**（ADR-0057 §6；一步撤销）。
+   *
+   * `csys` 同时决定三组分量的含义（ADR-0057 §2）：`support.fixed / springs /
+   * settlement`、`NodalLoadV7.components`、`DisplacementLoadV7.components`。
+   * 因此它不是"一个显示属性"：换轴 = 换输入，必须走命令、让结果失效
+   * （{@link #invalidateResult}），否则界面会拿旧 IR 当成新模型的答案。
+   *
+   * 形状 / 单位 / 正交 / 右手守卫与校验器 `joint-csys-*` 系列**同一份**
+   * （{@link #assertJointCsys}）：两层用不同容差会出现"存得进去、打不开"。
+   */
+  setJointCsys(id: number, csys: LocalAxes | undefined): void {
+    const joint = this.#requireJoint(id, '设置结点局部坐标系')
+    if (csys !== undefined) this.#assertJointCsys(`结点 ${id} 的局部坐标系`, csys)
+    if (jointAttributeKey(joint.csys) === jointAttributeKey(csys)) return
+    const label =
+      csys === undefined
+        ? `清除结点 ${id} 的局部坐标系`
+        : `设置结点 ${id} 的局部坐标系`
+    this.#writeJointAttributes(id, { csys, support: joint.support }, label)
+  }
+
+  /**
+   * 设置 / 清除一个结点的**显示名称**（一步撤销）。
+   *
+   * 名称只用于显示与溯源，**不参与计算**：它不进 IR，也不改变任何引用，
+   * 因此这里**不**调用 `#invalidateResult` —— 改名不该让已算结果过期
+   * （与 `setJointSupport` / `setJointCsys` 的差别正在于此：那两个改的是输入）。
+   *
+   * `undefined` 或空串 = 清除名称；无变化时不占撤销步（界面重复提交同名不该
+   * 在撤销栈里留空命令）。
+   */
+  setJointName(id: number, name: string | undefined): void {
+    const joint = this.#requireJoint(id, '设置结点名称')
+    const normalized = name === undefined || name.trim() === '' ? undefined : name
+    if (joint.name === normalized) return
+    const next: ProjectDocumentV7 = {
+      ...this.#doc,
+      joints: this.#doc.joints.map((candidate) =>
+        candidate.id === id
+          ? {
+              id: candidate.id,
+              coords: candidate.coords,
+              ...(normalized === undefined ? {} : { name: normalized }),
+              ...(candidate.csys === undefined ? {} : { csys: candidate.csys }),
+              ...(candidate.support === undefined ? {} : { support: candidate.support }),
+            }
+          : candidate,
+      ),
+    }
+    const label =
+      normalized === undefined ? `清除结点 ${id} 的名称` : `重命名结点 ${id} → ${normalized}`
+    this.#applyJointCommand(label, next, [])
+  }
+
+  /**
+   * 把结点的 **`csys` + `support` 两个属性整体写成给定值**（一步撤销）。
+   *
+   * 调用方给出两个属性的**最终值**（`undefined` = 没有该属性），而不是补丁：
+   * 一个结点只有这两个属性，整体给的语义比"补丁 + 是否缺键"少一层解释，
+   * 也不会出现"清空一个属性时把另一个顺手抹掉"。
+   *
+   * 写入后显式 {@link #invalidateResult}：两者都不改变单元几何，但都改变
+   * 输入（约束方向 / 荷载方向），结果必须失效——"编辑一次"与"结果过期一次"
+   * 是同一个动作。
+   */
+  #writeJointAttributes(
+    id: number,
+    attributes: { readonly csys: LocalAxes | undefined; readonly support: JointSupport | undefined },
+    label: string,
+  ): void {
+    const next: ProjectDocumentV7 = {
+      ...this.#doc,
+      joints: this.#doc.joints.map((candidate) =>
+        candidate.id === id
+          ? {
+              id: candidate.id,
+              coords: candidate.coords,
+              ...(candidate.name === undefined ? {} : { name: candidate.name }),
+              ...(attributes.csys === undefined ? {} : { csys: attributes.csys }),
+              ...(attributes.support === undefined ? {} : { support: attributes.support }),
+            }
+          : candidate,
+      ),
+    }
+    const before = this.#doc
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#setV7(next)
+        this.#invalidateResult()
+        return () => {
+          this.#setV7(before)
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
    * 删除一个结点（一步撤销）。
    *
-   * 被构件（端点 / 内部连接点）、支座、结点荷载、编组节点成员或刚性连接引用时
+   * 被构件（端点 / 内部连接点）、结点荷载、编组节点成员或刚性连接引用时
    * **整条拒绝**并列出全部引用方——删除会让那些引用悬空。错误消息给出逐类处理
    * 建议（先删引用 / 用 joinJoints 合并 / 用 removeInteriorJoint 断开 T 形连接），
    * 失败时不改文档、不占撤销步。
+   *
+   * **支座不拦删除**（ADR-0057 §6）：支座是结点属性，删除结点即删除支座，
+   * 不需要先清一条本来就会跟着消失的约束。
    */
   removeJoint(id: number): void {
     const joint = this.#requireJoint(id, '删除结点')
@@ -5481,14 +5845,27 @@ export class StructModelStore {
    * 所有对 `source` 的引用改引 `target`，`source` 删除——一条命令、一步撤销。
    *
    * 重映射范围：构件端点（`members[].joints`）、构件内部连接点
-   * （`interiorJoints`）、支座、结点荷载 / 强制位移、编组节点成员
-   * （`jointIds`）、刚性连接 master / slave。
+   * （`interiorJoints`）、结点荷载 / 强制位移、编组节点成员（`jointIds`）、
+   * 刚性连接 master / slave。**支座不在其中**（ADR-0057 §6）：支座是结点属性，
+   * 它是"结点被合并"这件事的一部分，见下面的属性合并规则。
    *
-   * 合并会**新引入文档 error** 时整批拒绝（不写半截文档）：同构件两端合并成
+   * ## 结点属性（`support` / `csys`）的合并规则
+   *
+   * 合并是"两个结点变成一个"，但两个结点各自可能带着支座 / 局部系。规则只有
+   * 三条，都是为了让结果**不悄悄丢掉一个约束**：
+   *  1. `target` 没有 → 继承 `source` 的（这条约束本来就是附件，没必要让用户
+   *     先搬一次）；
+   *  2. 两者都有且**逐字段相同** → 视为同一个，保留 `target` 的；
+   *  3. 两者都有且不同 → **整批拒绝**：合并会丢掉一个支座 / 一套局部系。
+   *     让用户先决定留哪一个（清掉 / 改成一致），而不是替他在两条物理上不同
+   *     的约束里选一条。
+   *
+   * 合并会**新引入文档 error** 时同样整批拒绝（不写半截文档）：同构件两端合并成
    * 零长度构件、构件内重复 joint、内部连接点落到端点、刚性连接两端变同一个
-   * 结点、同一结点上出现两个支座等。错误消息逐条列出原因。
+   * 结点等。错误消息逐条列出原因。
    *
-   * @throws `source` / `target` 不存在、相同，或合并后会出现新的 error 时抛出。
+   * @throws `source` / `target` 不存在、相同，属性冲突，或合并后会出现新的
+   *         error 时抛出；失败时文档与撤销栈都不变。
    */
   joinJoints(target: number, source: number): void {
     const keep = this.#requireJoint(target, '合并结点')
@@ -5499,6 +5876,7 @@ export class StructModelStore {
           '同一个结点不需要合并（也不会占用撤销步）。',
       )
     }
+    const mergedAttributes = mergeJointAttributes(keep, drop)
     const remap = (value: number): number => (value === source ? target : value)
     const nextMembers = this.#doc.members.map((member) => {
       const joints = member.joints.map(remap)
@@ -5510,10 +5888,6 @@ export class StructModelStore {
         ...(interior === undefined ? {} : { interiorJoints: interior }),
       }
     })
-    const nextSupports = this.#doc.supports.map((support) => ({
-      ...support,
-      joint: remap(support.joint),
-    }))
     const nextGroups = this.#doc.groups.map((group) => {
       const jointIds: unknown = group['jointIds']
       if (!Array.isArray(jointIds)) return group
@@ -5546,27 +5920,13 @@ export class StructModelStore {
           }))
     const next: ProjectDocumentV7 = {
       ...this.#doc,
-      joints: this.#doc.joints.filter((joint) => joint.id !== source),
+      joints: this.#doc.joints
+        .filter((joint) => joint.id !== source)
+        .map((joint) => (joint.id === target ? mergedAttributes : joint)),
       members: nextMembers,
-      supports: nextSupports,
       groups: nextGroups,
       patterns: nextPatterns,
       ...(nextRigidLinks === undefined ? {} : { rigidLinks: nextRigidLinks }),
-    }
-    // 同一结点上出现两个支座：v7 校验器只管锚点存在，但两个约束叠在同一结点上
-    // 在工程语义里是"重复约束"（已删除的 v6 视图曾投影成同一 member-end 上的
-    // 两条支座，v6 校验器报 support-target-duplicate）。这里显式拒绝，让用户先合并支座。
-    const supportJoints = new Set<number>()
-    for (const support of nextSupports) {
-      if (supportJoints.has(support.joint)) {
-        throw new Error(
-          `合并结点 ${target} ← ${source} 被拒绝：合并后同一结点 ${support.joint} 上会有两个支座` +
-            `（结点 ${target} 与 ${source} 各自带着支座）。两个约束叠在同一个结点上是重复约束；` +
-            '请先删除其中一个支座（或把两个支座的预设备并成一个），再合并结点；' +
-            '本次没有改动文档，也没有占用撤销步。',
-        )
-      }
-      supportJoints.add(support.joint)
     }
     this.#assertNoNewJointErrors(
       next,
@@ -5584,19 +5944,29 @@ export class StructModelStore {
 
   /**
    * **拆分结点**：把"被多个引用点共享的同一个 joint"拆成每个引用点各一个
-   * （坐标相同、id 不同），返回新建的 joint id（一步撤销）。
+   * （坐标相同、id 不同），返回新建的 joint id 与属性说明（一步撤销）。
    *
    * 引用点 = 构件的每个端点引用 + 每个内部连接点引用。**第一个**引用点保留原
    * joint（因此支座 / 荷载 / 编组 / 刚性连接仍然指向它）；其余引用点各拿一个新
    * joint。这正是"两根梁在柱顶共用一个结点，现在要把其中一根从这里断开"的语义：
    * 断开后移动一根梁不会带走另一根。
    *
-   * 坐标不变、只改身份，所以几何 / 派生结果不变（拆出来的 joint 仍然落在同一坐标）。
-   * 引用点少于 2 个时没有可拆的东西，返回空数组、不占撤销步。
+   * ## 新结点不继承 `support` / `csys`
+   *
+   * 支座与局部坐标系是**原来那个结点**的属性（ADR-0057 §6）：拆分只把"身份"
+   * 分开，没有产生"第二个支座"的物理依据。让新结点继承 `support` 会凭空多一个
+   * 约束（模型从静定变超静定，或反力凭空多一份）；继承 `csys` 则会给一个没有
+   * 任何约束的结点硬塞一套局部轴，让后续在它上面加的荷载按一个用户没定义过的
+   * 坐标系解释。需要新结点也有支座 / 局部系时，显式 `setJointSupport` /
+   * `setJointCsys` 一次——那也是可撤销、可见的一步。
+   *
+   * 坐标不变、只改身份，所以几何不变（拆出来的 joint 仍落在同一坐标），派生仍
+   * 会得到两个同坐标结点（这正是拆分的分析意义）。引用点少于 2 个时没有可拆的
+   * 东西，返回空 `created` + 说明、不占撤销步。
    *
    * @throws 结点不存在时抛出。
    */
-  splitJoint(id: number): readonly number[] {
+  splitJoint(id: number): SplitJointResult {
     const shared = this.#requireJoint(id, '拆分结点')
     const sites: { readonly memberId: number; readonly kind: 'endpoint' | 'interior'; readonly index: number }[] = []
     for (const member of this.#doc.members) {
@@ -5607,7 +5977,27 @@ export class StructModelStore {
         if (jointId === id) sites.push({ memberId: member.id, kind: 'interior', index })
       }
     }
-    if (sites.length <= 1) return []
+    // 属性说明恒给：用户需要知道这条命令没有搬动任何属性。只有原结点真的带着
+    // 属性时才点名，否则会变成一条没有信息量的模板话。
+    const attributeParts: string[] = []
+    if (shared.support !== undefined) attributeParts.push('支座')
+    if (shared.csys !== undefined) attributeParts.push('局部坐标系')
+    const attributeNote =
+      attributeParts.length === 0
+        ? undefined
+        : `结点 ${id} 的${attributeParts.join(' 与 ')}仍留在原结点 ${id} 上：` +
+          '拆出来的新结点不继承支座 / csys（凭空多一个约束是错的）。'
+    if (sites.length <= 1) {
+      return {
+        created: [],
+        notes: [
+          sites.length === 0
+            ? `结点 ${id} 没有被任何构件引用：没有可拆的引用点，未改动文档。`
+            : `结点 ${id} 只有 1 个引用点：拆开是"多个引用点各拿一个身份"，` +
+              '一个引用点没有可拆的东西，未改动文档。',
+        ],
+      }
+    }
 
     let cursor = this.#doc.nextJointId
     const newJoints: Joint[] = []
@@ -5624,6 +6014,7 @@ export class StructModelStore {
       const createdId = cursor
       cursor += 1
       created.push(createdId)
+      // 只给坐标：`csys` / `support` 不继承（理由见方法注释）。
       newJoints.push({ id: createdId, coords: shared.coords })
       assignment.set(siteKey(site.memberId, site.kind, site.index), createdId)
     }
@@ -5652,7 +6043,10 @@ export class StructModelStore {
       next,
       [...affected],
     )
-    return created
+    return {
+      created,
+      notes: attributeNote === undefined ? [] : [attributeNote],
+    }
   }
 
   /**
@@ -5823,7 +6217,12 @@ export class StructModelStore {
     )
   }
 
-  /** 引用某结点的全部文档实体（删除守卫 / 合并后的引用检查共用一份实现）。 */
+  /**
+   * 引用某结点的全部文档实体（删除守卫 / 合并后的引用检查共用一份实现）。
+   *
+   * **不含支座**：支座是结点属性（`Joint.support`），删除结点即删除支座，
+   * 把它列成"引用"会让用户以为要先删一条本来就会跟着消失的约束（ADR-0057 §6）。
+   */
   #jointReferenceSites(
     jointId: number,
     members: readonly DocumentMemberV7[] = this.#doc.members,
@@ -5847,10 +6246,6 @@ export class StructModelStore {
           label: `构件 ${member.id} 的内部连接点[${index}]`,
         })
       }
-    }
-    for (const support of this.#doc.supports) {
-      if (support.joint !== jointId) continue
-      sites.push({ kind: 'support', ownerId: support.id, label: `支座 ${support.id}` })
     }
     for (const pattern of this.#doc.patterns) {
       for (const [loadIndex, load] of pattern.loads.entries()) {
@@ -6007,11 +6402,23 @@ export class StructModelStore {
    * 批内重复坐标：`snap: true` 时第二次复用第一次新建的那个；`snap: false`
    * 时各建各的（两个身份、同一坐标，`splitJoint` 之后的状态）。
    *
+   * `options.csys` / `options.support` 与 {@link addJoint} **同口径**：守卫同一份
+   * （形状 / 单位 / 正交 / 右手 + 力学规则），写在同一批里（一步撤销）。它们施加在
+   * **这一批新建的每一个结点**上；吸附复用的已有结点**不改属性**（调用方要的是
+   * "这个坐标上有个结点"，不是"把已有结点改造成我要的样子"）。
+   * 一整批结点共用一个支座 / 一套局部系，只有"同一排同向支座"这类场景才合理；
+   * 需要逐个不同时请逐个调用 `addJoint` 或事后 `setJointSupport` / `setJointCsys`。
+   *
    * @returns 与 `coords` 等长、同序的结点（含吸附复用的已有结点）。
    */
   addJoints(
     coords: readonly Point3[],
-    options: { readonly snap?: boolean } = {},
+    options: {
+      readonly snap?: boolean
+      readonly name?: string
+      readonly csys?: LocalAxes
+      readonly support?: JointSupport
+    } = {},
   ): readonly Joint[] {
     if (!Array.isArray(coords) || coords.length === 0) {
       throw new Error(
@@ -6023,6 +6430,16 @@ export class StructModelStore {
     const points = coords.map((point, index) =>
       assertJointCoords(point, `批量新建结点 coords[${index}]`),
     )
+    const csys = options.csys
+    if (csys !== undefined) this.#assertJointCsys('批量新建结点的局部坐标系', csys)
+    const support = options.support
+    if (support !== undefined) this.#assertJointSupport('批量新建结点的支座', support)
+    const name = options.name
+    const attributes = {
+      ...(typeof name === 'string' && name.trim() !== '' ? { name } : {}),
+      ...(csys === undefined ? {} : { csys }),
+      ...(support === undefined ? {} : { support }),
+    }
     const before = this.#doc
     const added: Joint[] = []
     // 批内重复坐标用 `nodeKey` 索引一次命中：逐条 `added.find` 在 8.4 万构件
@@ -6044,7 +6461,7 @@ export class StructModelStore {
             '据此分配会发出不可用的编号。请把 nextJointId 修成当前最大结点编号 + 1。',
         )
       }
-      const joint: Joint = { id: nextJointId, coords: point }
+      const joint: Joint = { id: nextJointId, coords: point, ...attributes }
       nextJointId += 1
       added.push(joint)
       addedByKey.set(nodeKey(point), joint)
@@ -6380,74 +6797,6 @@ export class StructModelStore {
         }
       }),
     )
-  }
-
-  /** 全部 v7 支座（锚 joint id；不经过 v6 投影）。 */
-  supportsV7(): readonly SupportV7[] {
-    return this.#doc.supports
-  }
-
-  /** 新建支座（`{ joint, preset, axes? }`），返回分配到的 id。 */
-  addSupportV7(definition: Omit<SupportV7, 'id'>): number {
-    this.#assertSupportV7Definition(definition)
-    this.#assertNextIdFresh()
-    let createdId = 0
-    this.#runCommand(
-      defineCommand(`新建支座（${String(definition.preset)}）`, () => {
-        const before = this.#doc
-        const allocation = allocateEntityId(before)
-        createdId = allocation.id
-        const support: SupportV7 = { ...definition, id: allocation.id }
-        this.#setV7({
-          ...before,
-          nextId: allocation.nextId,
-          supports: [...before.supports, support],
-        })
-        this.#invalidateResult()
-        return () => {
-          this.#setV7(before)
-          this.#invalidateResult()
-        }
-      }),
-    )
-    return createdId
-  }
-
-  /** 整体替换一个支座（锚点仍必须是 joint id）。 */
-  updateSupportV7(id: number, definition: Omit<SupportV7, 'id'>): void {
-    const previous = findBy(this.#doc.supports, id)
-    if (previous === undefined) throw new Error(`未知支座: ${id}`)
-    this.#assertSupportV7Definition(definition, id)
-    const next: SupportV7 = { ...definition, id }
-    this.#runCommand(
-      defineCommand(`改支座 ${id}`, () => {
-        const before = this.#doc
-        this.#setV7({ ...before, supports: replaceById(before.supports, next) })
-        this.#invalidateResult()
-        return () => {
-          this.#setV7(before)
-          this.#invalidateResult()
-        }
-      }),
-    )
-  }
-
-  /** 删除一个支座（一步撤销）；返回是否真的删掉。 */
-  removeSupportV7(id: number): boolean {
-    const previous = findBy(this.#doc.supports, id)
-    if (previous === undefined) return false
-    this.#runCommand(
-      defineCommand(`删支座 ${id}`, () => {
-        const before = this.#doc
-        this.#setV7({ ...before, supports: removeById(before.supports, id) })
-        this.#invalidateResult()
-        return () => {
-          this.#setV7(before)
-          this.#invalidateResult()
-        }
-      }),
-    )
-    return true
   }
 
   /* ── v7 编组 ─────────────────────────────────────────────── */
@@ -6946,40 +7295,6 @@ export class StructModelStore {
     }
   }
 
-  /** v7 支座的入口守卫：joint 存在 + 力学语义（与 v6 共用 `#assertSupportMechanics`）。 */
-  #assertSupportV7Definition(definition: Omit<SupportV7, 'id'>, excludeId?: number): void {
-    if (!isRecord(definition)) {
-      throw new Error(
-        `支座定义必须是对象（实际 ${describeValue(definition)}）；` +
-          '请传入 { joint, preset, … } 形式的支座定义（joint = 结点编号）。',
-      )
-    }
-    const jointId: unknown = definition['joint']
-    if (typeof jointId !== 'number' || !Number.isInteger(jointId) || jointId <= 0) {
-      throw new Error(
-        `支座的 joint ${describeValue(jointId)} 不是正整数结点编号；` +
-          'v7 支座锚在结点上（{ joint, preset }），请使用文档里已有的 joint id。',
-      )
-    }
-    if (this.getJoint(jointId) === undefined) {
-      throw new Error(
-        `支座锚定的结点 ${jointId} 不存在：请先创建该结点（POST /api/struct/joints），` +
-          '或把支座改锚到已有结点。',
-      )
-    }
-    this.#assertSupportMechanics(definition)
-    const conflict = this.#doc.supports.find(
-      (support) => support.id !== excludeId && support.joint === jointId,
-    )
-    if (conflict !== undefined) {
-      throw new Error(
-        `结点 ${jointId} 上已有支座 ${conflict.id}；同一结点只允许一个支座` +
-          '（多个约束叠在同一个结点上是重复约束，ADR-0017 §七）。' +
-          '请删除多余支座，或把它们的预设合并成一个。',
-      )
-    }
-  }
-
   /** v7 编组定义写入前规范化：jointIds 去重升序、引用必须存在、空数组合并成省略。 */
   #normalizeGroupV7Definition(definition: Omit<GroupV7, 'id'>): Omit<GroupV7, 'id'> {
     if (!isRecord(definition)) {
@@ -7029,11 +7344,96 @@ export class StructModelStore {
 
 
   /**
-   * 支座**力学语义**的入口守卫（预设 / 固定掩码 / 弹簧 / 沉降 / 局部轴）。
+   * 结点**支座属性**的入口守卫（形状 + 力学语义）。
    *
-   * 为什么抽出来：v6 支座锚构件端点（`Support.target`），v7 锚结点 id
-   * （`SupportV7.joint`）——**只有锚点不同**，力学判据必须同一份。两处各写一遍
+   * 形状与力学分两层：`setJointSupport` / `addJoint` / `addJoints` 三个入口共用
+   * 这一份判据，力学部分再复用 {@link #assertSupportMechanics}（与校验器
+   * `support-*` 同一份）。锚点（joint 是否存在）由调用方负责——它在这里已经是
+   * "这个 joint 对象"了。
+   */
+  #assertJointSupport(subject: string, support: unknown): asserts support is JointSupport {
+    if (!isRecord(support)) {
+      throw new Error(
+        `${subject}必须是对象或 null（实际 ${describeValue(support)}）；` +
+          '支座是结点属性，形状是 { preset, fixed?, springs?, settlement? }；' +
+          '传 null / undefined 表示清除支座（缺省 = 自由结点）。',
+      )
+    }
+    this.#assertSupportMechanics(support as unknown as JointSupport)
+  }
+
+  /**
+   * 结点**局部坐标系**的入口守卫：形状 → 单位 → 正交 → 右手（ADR-0057 §6）。
+   *
+   * 与校验器 `joint-csys-invalid` / `-not-unit` / `-not-orthogonal` /
+   * `-left-handed` **同口径**：同一份 `isLocalAxesShape` + `localAxesResiduals`
+   * + `LOCAL_AXES_TOLERANCE`，判据顺序也相同（形状不对时残差可能是 NaN，
+   * 而 NaN 比较恒假会把坏轴基静默放行）。两层容差不同会造成"存得进去、打不开"。
+   */
+  #assertJointCsys(subject: string, csys: unknown): asserts csys is LocalAxes {
+    if (!isLocalAxesShape(csys)) {
+      throw new Error(
+        `${subject} csys 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
+          `（局部 x/y/z 轴在全局中的方向余弦）；实际 ${describeValue(csys)}。` +
+          '形状不对就无法确定支座 / 节点荷载 / 强制位移的分量方向；' +
+          '请补齐三个分量，或删掉 csys（缺省 = 全局轴）。',
+      )
+    }
+    const residuals = localAxesResiduals(csys)
+    const axisNames = ['x', 'y', 'z'] as const
+    const nonUnit = axisNames
+      .map((name, axisIndex) => ({ name, norm: residuals.norms[axisIndex] ?? Number.NaN }))
+      .filter((row) => Math.abs(row.norm - 1) > LOCAL_AXES_TOLERANCE)
+    if (nonUnit.length > 0) {
+      throw new Error(
+        `${subject}的轴基不是单位基：` +
+          nonUnit
+            .map(
+              (row) =>
+                `${row.name} 行长度 ${formatComponent(row.norm)}` +
+                `（判据 |‖r‖−1| > ${LOCAL_AXES_TOLERANCE}）`,
+            )
+            .join('、') +
+          '。方向余弦必须归一化：未归一化的轴会把约束 / 弹簧刚度 / 荷载按长度比例' +
+          '放大或缩小，结果看似算完、量值已偏。请把每行除以自身长度（同时保持右手性）。',
+      )
+    }
+    const pairNames = ['x·y', 'y·z', 'z·x'] as const
+    const nonOrthogonal = pairNames
+      .map((pair, pairIndex) => ({ pair, dot: residuals.dots[pairIndex] ?? Number.NaN }))
+      .filter((row) => Math.abs(row.dot) > LOCAL_AXES_TOLERANCE)
+    if (nonOrthogonal.length > 0) {
+      throw new Error(
+        `${subject}的轴基不是正交基：` +
+          nonOrthogonal
+            .map(
+              (row) =>
+                `${row.pair} = ${formatComponent(row.dot)}` +
+                `（判据 |dot| > ${LOCAL_AXES_TOLERANCE}）`,
+            )
+            .join('、') +
+          '。局部轴必须两两垂直：不正交时三个局部自由度会互相耦合，' +
+          '而约束仍逐分量施加，同一组位移在两层解释不同。请重新构造右手正交基。',
+      )
+    }
+    if (residuals.determinant <= LOCAL_AXES_TOLERANCE) {
+      throw new Error(
+        `${subject}的轴基不是右手基：det = ${formatComponent(residuals.determinant)}` +
+          `（判据 det ≤ ${LOCAL_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
+          '左手基会把局部 y 轴方向翻 180°，转动约束 / 弯矩荷载的符号随之反号。' +
+          '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
+      )
+    }
+  }
+
+  /**
+   * 支座**力学语义**的入口守卫（预设 / 固定掩码 / 弹簧 / 沉降）。
+   *
+   * 为什么抽出来：v6 支座锚构件端点（`Support.target`），v7 是结点属性
+   * （`Joint.support`）——**只有锚点不同**，力学判据必须同一份。两处各写一遍
    * 迟早出现"v6 存得进去、v7 存不进去"或反过来的分裂结论。
+   * 局部轴（v6 的 `Support.axes`）已上移成结点 `csys`，不在这里判（见
+   * {@link #assertJointCsys}）。
    *
    * 与校验器 `support-*` 系列同一口径；调用方负责锚点（构件端点 / joint 是否存在）。
    */
@@ -7042,7 +7442,6 @@ export class StructModelStore {
     readonly fixed?: number | undefined
     readonly springs?: SixDof | undefined
     readonly settlement?: SixDof | undefined
-    readonly axes?: SupportAxes | undefined
   }): void {
     const preset: unknown = definition.preset
     if (!isSupportPreset(preset)) {
@@ -7157,61 +7556,6 @@ export class StructModelStore {
           `支座在${conflicts.join('、')}上既约束又加弹簧：` +
             '被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL），请二选一。' +
             '同一结点的不同自由度可以分别固定 / 加弹簧，例如 pinned + 转动弹簧（半刚性支座）是允许的。',
-        )
-      }
-    }
-
-    // 局部坐标轴（ADR-0027）：与校验器的 `support-axes-*` 用**同一份**判定
-    // （`isSupportAxesShape` + `supportAxesResiduals` + `SUPPORT_AXES_TOLERANCE`）。
-    // 入口守卫只管"写进文档后能不能通过校验"，几何判定不在这里另写一套——
-    // 两层容差不同会造成"存得进去、打不开"或反过来。
-    const axes = definition.axes
-    if (axes !== undefined) {
-      if (!isSupportAxesShape(axes)) {
-        throw new Error(
-          `支座的局部坐标轴 axes 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
-            `（局部 x/y/z 轴在全局中的方向余弦），实际 ${describeValue(axes)}；` +
-            '形状不对无法确定约束方向，请补齐三个分量或删掉 axes（缺省 = 全局轴）。',
-        )
-      }
-      const residuals = supportAxesResiduals(axes)
-      const axisNames = ['x', 'y', 'z'] as const
-      const nonUnit = axisNames
-        .map((name, index) => ({ name, norm: residuals.norms[index] ?? Number.NaN }))
-        .filter((row) => Math.abs(row.norm - 1) > SUPPORT_AXES_TOLERANCE)
-      if (nonUnit.length > 0) {
-        throw new Error(
-          `支座的局部轴基不是单位基：` +
-            nonUnit
-              .map(
-                (row) =>
-                  `${row.name} 行长度 ${String(row.norm)}（判据 |‖r‖−1| > ${SUPPORT_AXES_TOLERANCE}）`,
-              )
-              .join('、') +
-            '。方向余弦必须归一化：未归一化的轴会按长度比例放大 / 缩小约束，结果量值已偏。',
-        )
-      }
-      const pairNames = ['x·y', 'y·z', 'z·x'] as const
-      const nonOrthogonal = pairNames
-        .map((pair, index) => ({ pair, dot: residuals.dots[index] ?? Number.NaN }))
-        .filter((row) => Math.abs(row.dot) > SUPPORT_AXES_TOLERANCE)
-      if (nonOrthogonal.length > 0) {
-        throw new Error(
-          `支座的局部轴基不是正交基：` +
-            nonOrthogonal
-              .map(
-                (row) =>
-                  `${row.pair} = ${String(row.dot)}（判据 |dot| > ${SUPPORT_AXES_TOLERANCE}）`,
-              )
-              .join('、') +
-            '。局部轴必须两两垂直，否则三个局部自由度会互相耦合。',
-        )
-      }
-      if (residuals.determinant <= SUPPORT_AXES_TOLERANCE) {
-        throw new Error(
-          `支座的局部轴基不是右手基：det = ${String(residuals.determinant)}` +
-            `（判据 det ≤ ${SUPPORT_AXES_TOLERANCE}；右手单位基为 +1，左手为 −1）。` +
-            '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
         )
       }
     }
@@ -7612,6 +7956,13 @@ export class StructModelStore {
    * 为什么翻译而不是重写一套：分量 / 方向 / 温度梯度 / 初应变这些规则与锚点
    * 表示无关，两处各写一遍迟早出现"v6 存得进去、v7 存不进去"的分裂结论。
    * 翻译**按 joint 身份**找端点，不做坐标容差查找。
+   *
+   * **结点荷载 / 强制位移不接受任何位置键**（ADR-0057 §1）：`member` / `end` /
+   * `at` / `t` / `position` 带着进来时**显式报错**，不静默丢弃。节点荷载作用在
+   * 结点上，位置是 v6"没有结点实体"时的妥协表达；把它当噪音忽略掉，用户会以为
+   * 荷载落在端部某处、实际整条荷载落在结点上（或反过来被丢掉一条），结果差一个
+   * 量级却看不出哪里错了。入口翻译用的 `{ member, end }` 是本方法**内部**从
+   * joint 反查出来的，不是调用方传进来的。
    */
   #assertLoadEntryV7(
     load: LoadV7,
@@ -7629,23 +7980,35 @@ export class StructModelStore {
       this.#assertLoadEntry(load, memberIndex)
       return
     }
+    const noun = kind === 'nodal' ? '结点荷载' : '强制节点位移'
+    const positional = NODE_LOAD_POSITION_KEYS.filter(
+      (key) => Object.hasOwn(load, key) && load[key] !== undefined,
+    )
+    if (positional.length > 0) {
+      throw new Error(
+        `${noun}不接受位置字段 ${positional.join(' / ')}：节点荷载没有位置概念，只锚 joint。` +
+          'v7 里它作用在整条结点上（{ joint, components }），' +
+          '`member` / `end` / `at` / `t` / `position` 是 v6"没有结点实体"时的妥协表达。' +
+          '请删掉这些键；若要作用在构件上的某一点，请改用线荷载或先在该处建结点。',
+      )
+    }
     const jointId: unknown = load['joint']
     if (typeof jointId !== 'number' || !Number.isInteger(jointId) || jointId <= 0) {
       throw new Error(
-        `${kind === 'nodal' ? '结点荷载' : '强制节点位移'}的 joint ${describeValue(jointId)} ` +
+        `${noun}的 joint ${describeValue(jointId)} ` +
           '不是正整数结点编号；v7 的结点荷载锚在 joint 上（{ joint, components }）。',
       );
     }
     if (this.getJoint(jointId) === undefined) {
       throw new Error(
-        `${kind === 'nodal' ? '结点荷载' : '强制节点位移'}锚定的结点 ${jointId} 不存在；` +
+        `${noun}锚定的结点 ${jointId} 不存在；` +
           '请先创建该结点，或改锚到已有结点。',
       )
     }
     const anchor = memberEndpointOfJoint(this.#doc, jointId, { preferFrame: kind === 'displacement' })
     if (anchor === undefined) {
       throw new Error(
-        `${kind === 'nodal' ? '结点荷载' : '强制节点位移'}锚定的结点 ${jointId} 不是任何构件的端点：` +
+        `${noun}锚定的结点 ${jointId} 不是任何构件的端点：` +
           '派生只会给构件上的结点生成分析结点，锚在孤立结点上的荷载不会作用到结构上。' +
           '请改锚到构件端点（构件 joints 里的第一个 / 最后一个结点）。',
       )

@@ -331,14 +331,14 @@ test('describeClonePreview / describeArrayPreview：计数口径写清"将新建
   const cloneText = describeClonePreview({
     counts: { members: 2, links: 1, supports: 3, loads: 4, groups: 2, skipped: 1 },
   })
-  assert.match(cloneText, /将新建 2 构件、3 支座、4 荷载条目/)
+  assert.match(cloneText, /将新建 2 构件、3 个带支座的节点、4 荷载条目/)
   assert.match(cloneText, /1 条连接/)
   assert.match(cloneText, /跳过 1 个锚点不在副本内的条目/)
 
   const arrayText = describeArrayPreview({
     counts: { members: 3, links: 0, supports: 3, loads: 9, copies: 3, skipped: 0 },
   })
-  assert.match(arrayText, /将新建 3 份副本：3 构件、3 支座、9 荷载条目/)
+  assert.match(arrayText, /将新建 3 份副本：3 构件、3 个带支座的节点、9 荷载条目/)
 })
 
 /* ───────────────────── 对话框行为 ───────────────────── */
@@ -355,7 +355,7 @@ test('复制对话框：打开即算预览；应用 = clone（写），成功后
   assert.equal(calls.previewClone.length, 1)
   assert.deepEqual(calls.previewClone[0].targets, { memberIds: [3] })
   assert.match(handle.body.textContent, /选中：1 个构件、0 条连接/)
-  assert.match(handle.body.textContent, /将新建 1 构件、1 支座、3 荷载条目/)
+  assert.match(handle.body.textContent, /将新建 1 构件、1 个带支座的节点、3 荷载条目/)
 
   const dz = byClass(host.last().root, 'clone-dx-z')
   dz.value = '1'
@@ -369,7 +369,7 @@ test('复制对话框：打开即算预览；应用 = clone（写），成功后
   assert.deepEqual(calls.clone[0].transform.delta, [0, 0, 1])
   assert.equal(host.last().isClosed(), true, '成功后关窗')
   assert.equal(calls.reload, 1)
-  assert.match(notifications[0]?.message ?? '', /已复制 1 个构件、1 个支座、3 条荷载条目/)
+  assert.match(notifications[0]?.message ?? '', /已复制 1 个构件、1 个带支座的节点、3 条荷载条目/)
 })
 
 test('复制对话框：预览 blocked 时禁用「应用」并显示原因；写入失败不关窗', async () => {
@@ -444,7 +444,7 @@ test('阵列对话框：线性默认参数进预览；应用 = array（写），
   assert.equal(calls.previewArray[0].kind, 'linear')
   assert.deepEqual(calls.previewArray[0].direction, [1, 0, 0])
   assert.equal(calls.previewArray[0].count, 3)
-  assert.match(handle.body.textContent, /将新建 3 份副本：3 构件、3 支座、9 荷载条目/)
+  assert.match(handle.body.textContent, /将新建 3 份副本：3 构件、3 个带支座的节点、9 荷载条目/)
 
   byClass(host.last().root, 'array-apply').dispatch('click')
   await flush(0)

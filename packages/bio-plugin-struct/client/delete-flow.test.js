@@ -12,7 +12,7 @@
  *     （服务端一条事务 = 一步撤销 = 一次视口重建）；
  *  6. 读引用失败 / 清单不完整 → 整体不写（不能猜着删）；
  *  7. 批量删除失败 → 服务端整批回滚，这里记为"整批失败、零删除"；
- *  8. 引用明细的文案与顺序（荷载 → 时程荷载 → 支座）。
+ *  8. 引用明细的文案与顺序（荷载 → 时程荷载）；支座不再是构件引用。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -35,26 +35,24 @@ import {
 /* ───────────────────────────── 夹具 ───────────────────────────── */
 
 function referencesOf(overrides = {}) {
-  return { supports: [], patternLoads: [], timeSeriesLoads: [], total: 0, ...overrides }
+  return { patternLoads: [], timeSeriesLoads: [], total: 0, ...overrides }
 }
 
-/** 一根被支座 + 恒载结点荷载 + 时程荷载引用的构件。 */
+/** 一根被恒载结点荷载 + 时程荷载引用的构件（支座不是构件引用，ADR-0057）。 */
 const REFERENCED = referencesOf({
-  supports: [{ supportId: 7, end: 'i', label: '支座 7（构件 2 的 i 端）' }],
   patternLoads: [
     {
       patternId: 10,
       patternName: '恒载样式',
       loadIndex: 0,
       kind: 'nodal',
-      end: 'j',
-      label: '荷载样式 恒载样式（id 10）的结点荷载（j 端）',
+      label: '荷载样式 恒载样式（id 10）的结点荷载',
     },
   ],
   timeSeriesLoads: [
     { caseName: '地震', loadIndex: 0, dof: 0, label: '荷载工况「地震」的时程荷载（第 1 条，自由度 0）' },
   ],
-  total: 3,
+  total: 2,
 })
 
 /** 记录调用的替身集合：批量形态（一次读、一次删）。 */
@@ -98,12 +96,11 @@ test('memberDisplayLabel：有名字给 #id（name），没名字只给 #id', ()
   assert.equal(memberDisplayLabel({}), '?')
 })
 
-test('referenceLines：荷载 → 时程荷载 → 支座，端别只在结点荷载上出现', () => {
-  const lines = referenceLines(REFERENCED, 2)
+test('referenceLines：荷载 → 时程荷载，行内不再出现"构件端部"', () => {
+  const lines = referenceLines(REFERENCED)
   assert.deepEqual(lines, [
-    '荷载：恒载样式 · 结点荷载（j 端）',
+    '荷载：恒载样式 · 结点荷载',
     '荷载：时程荷载（工况 地震，第 1 条，自由度 0）',
-    '支座：构件 #2 的 i 端',
   ])
 })
 
@@ -112,14 +109,13 @@ test('referenceLines：未知荷载种类保留原始值，不抛异常', () => 
     referencesOf({
       patternLoads: [{ patternId: 3, patternName: '怪样式', loadIndex: 0, kind: 'seismic' }],
     }),
-    5,
   )
   assert.deepEqual(lines, ['荷载：怪样式 · 种类为 seismic 的荷载'])
 })
 
-test('referenceTotal：按三类数组重新求和（不信单独的 total 字段）', () => {
-  assert.equal(referenceTotal(REFERENCED), 3)
-  assert.equal(referenceTotal({ ...REFERENCED, total: 99 }), 3)
+test('referenceTotal：按数组重新求和（不信单独的 total 字段；没有 supports）', () => {
+  assert.equal(referenceTotal(REFERENCED), 2)
+  assert.equal(referenceTotal({ ...REFERENCED, total: 99 }), 2)
   assert.equal(referenceTotal(null), 0)
   assert.equal(referenceTotal({ patternLoads: 'bad' }), 0)
 })
@@ -130,14 +126,13 @@ test('buildDeletePlan：只把有引用的构件放进确认清单，无引用�
     { member: { id: 5, kind: 'surface' }, references: referencesOf() },
   ])
   assert.equal(plan.needed, true)
-  assert.equal(plan.totalReferences, 3)
+  assert.equal(plan.totalReferences, 2)
   assert.deepEqual(plan.affected.map((entry) => entry.id), [2])
   assert.deepEqual(plan.unreferenced.map((entry) => entry.id), [5])
-  assert.equal(deletePlanTitle(plan), '删除框架 #2（B1），会一并删除 3 处引用（单步撤销可全部恢复）：')
+  assert.equal(deletePlanTitle(plan), '删除框架 #2（B1），会一并删除 2 处引用（单步撤销可全部恢复）：')
   assert.deepEqual(deletePlanLines(plan), [
-    '荷载：恒载样式 · 结点荷载（j 端）',
+    '荷载：恒载样式 · 结点荷载',
     '荷载：时程荷载（工况 地震，第 1 条，自由度 0）',
-    '支座：构件 #2 的 i 端',
   ])
   assert.equal(
     deletePlanNote(plan),
@@ -151,14 +146,14 @@ test('buildDeletePlan：批量标题是汇总（N 个构件 / 总引用数），
     {
       member: { id: 6, name: 'C2' },
       references: referencesOf({
-        supports: [{ supportId: 9, end: 'j', label: '支座 9（构件 6 的 j 端）' }],
+        patternLoads: [{ patternId: 10, patternName: '恒载样式', loadIndex: 0, kind: 'nodal' }],
       }),
     },
   ])
-  assert.equal(deletePlanTitle(plan), '删除 2 个框架，会一并删除 4 处引用（Ctrl+Z 一次撤销全部）：')
+  assert.equal(deletePlanTitle(plan), '删除 2 个框架，会一并删除 3 处引用（Ctrl+Z 一次撤销全部）：')
   const lines = deletePlanLines(plan)
   assert.match(lines[0] ?? '', /^#2（B1）：荷载：恒载样式/)
-  assert.ok(lines.includes('#6（C2）：支座：构件 #6 的 j 端'))
+  assert.ok(lines.includes('#6（C2）：荷载：恒载样式 · 结点荷载'))
   assert.equal(deletePlanNote(plan), '')
 })
 
@@ -169,7 +164,7 @@ test('buildDeletePlan：板/墙用另一套量词与标题', () => {
   assert.equal(deleteKindLabel(true), '面')
   assert.equal(
     deletePlanTitle(plan, { shell: true }),
-    '删除面 #5，会一并删除 3 处引用（单步撤销可全部恢复）：',
+    '删除面 #5，会一并删除 2 处引用（单步撤销可全部恢复）：',
   )
 })
 
@@ -191,7 +186,6 @@ test('流程：有引用 → 弹一次确认，确认后一次批量带 cascade:
     removeResult: () => ({
       ok: true,
       cascaded: {
-        supports: [7],
         patternLoads: [{ patternId: 10, loadIndex: 0 }],
         timeSeriesLoads: [{ caseName: '地震', loadIndex: 0, dof: 0 }],
       },
@@ -200,17 +194,20 @@ test('流程：有引用 → 弹一次确认，确认后一次批量带 cascade:
   const outcome = await deleteMembersFlow({ ids: [2], ...deps })
   assert.equal(outcome.status, DELETE_FLOW_STATUS.done)
   assert.equal(calls.confirm.length, 1)
-  assert.equal(calls.confirm[0].totalReferences, 3)
+  assert.equal(calls.confirm[0].totalReferences, 2)
   assert.deepEqual(calls.remove, [{ ids: [2], cascade: true }])
-  assert.equal(outcome.removed[0].cascaded.supports[0], 7)
+  assert.equal(outcome.removed[0].cascaded.patternLoads[0].patternId, 10)
 })
 
 test('流程（Delete 键）：skipConfirm 有引用也不弹确认，一次批量带 cascade:true', async () => {
   const { calls, deps } = fakeDeps({
-    references: { 2: REFERENCED, 6: referencesOf({ supports: [{ supportId: 9, end: 'j' }] }) },
+    references: {
+      2: REFERENCED,
+      6: referencesOf({ patternLoads: [{ patternId: 11, patternName: '活载', loadIndex: 0, kind: 'nodal' }] }),
+    },
     removeResult: () => ({
       ok: true,
-      cascaded: { supports: [7, 9], patternLoads: [], timeSeriesLoads: [] },
+      cascaded: { patternLoads: [{ patternId: 10, loadIndex: 0 }], timeSeriesLoads: [] },
     }),
   })
   const outcome = await deleteMembersFlow({ ids: [2, 6], skipConfirm: true, ...deps })
@@ -246,7 +243,6 @@ test('流程（Delete 键）：删除失败仍整批零写入（不是"删了前
 
 test('removedCascadedTotal：级联汇总是整批的，逐根相加会把 M 乘成 N×M', () => {
   const batch = {
-    supports: [7],
     patternLoads: [{ patternId: 10 }],
     timeSeriesLoads: [],
   }
@@ -256,12 +252,12 @@ test('removedCascadedTotal：级联汇总是整批的，逐根相加会把 M 乘
       { id: 2, cascaded: batch },
       { id: 6, cascaded: batch },
     ]),
-    2,
-    '两根构件、2 处引用，不是 4',
+    1,
+    '两根构件、1 处引用，不是 2',
   )
   assert.equal(removedCascadedTotal([]), 0)
   assert.equal(removedCascadedTotal([{ id: 2, cascaded: null }]), 0)
-  assert.equal(removedCascadedTotal([{ id: 2, cascaded: { supports: 'bad' } }]), 0)
+  assert.equal(removedCascadedTotal([{ id: 2, cascaded: { patternLoads: 'bad' } }]), 0)
 })
 
 test('流程：取消 → status=cancelled，一个写请求都不发（含同批无引用构件）', async () => {
@@ -278,14 +274,14 @@ test('流程：取消 → status=cancelled，一个写请求都不发（含同�
 
 test('流程：批量两根都被引用 → 一个汇总确认框、一次批量删除（不逐根）', async () => {
   const second = referencesOf({
-    supports: [{ supportId: 9, end: 'j', label: '支座 9（构件 6 的 j 端）' }],
+    patternLoads: [{ patternId: 11, patternName: '活载', loadIndex: 0, kind: 'nodal' }],
   })
   const { calls, deps } = fakeDeps({ references: { 2: REFERENCED, 6: second } })
   const outcome = await deleteMembersFlow({ ids: [2, 6], ...deps })
   assert.equal(outcome.status, DELETE_FLOW_STATUS.done)
   assert.equal(calls.confirm.length, 1)
   assert.equal(calls.confirm[0].affected.length, 2)
-  assert.equal(calls.confirm[0].totalReferences, 4)
+  assert.equal(calls.confirm[0].totalReferences, 3)
   assert.deepEqual(calls.references, [[2, 6]], '引用清单一次拿全')
   assert.deepEqual(calls.remove, [{ ids: [2, 6], cascade: true }], '删除只发一个请求')
   assert.equal(calls.remove.length, 1, '1000 根构件也只能发 1 个删除请求')

@@ -63,7 +63,6 @@ function portalV7(): ProjectDocumentV7 {
     surfaceSections: [],
     materials: [C30],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],

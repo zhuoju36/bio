@@ -16,7 +16,6 @@ import type {
   Joint,
   Point3,
   ProjectDocumentV7,
-  SupportV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { FrameGenerationOptions } from './generate-frame.ts'
@@ -100,11 +99,9 @@ function cornerOf(corners: readonly Point3[], index: number): Point3 {
   return corner
 }
 
-/** 支座锚定的结点（v7 支座直接引用 joint；畸形支座直接断言失败）。 */
-function supportAnchorJoint(document: ProjectDocumentV7, support: SupportV7): Joint {
-  const joint = document.joints.find((candidate) => candidate.id === support.joint)
-  assert.ok(joint, `支座 ${support.id} 锚定在不存在的 joint ${support.joint}`)
-  return joint
+/** 文档里全部带支座的结点（v7 支座是 joint 属性，没有独立实体数组）。 */
+function supportedJoints(document: ProjectDocumentV7): readonly Joint[] {
+  return document.joints.filter((joint) => joint.support !== undefined)
 }
 
 /** 文档里全部构件端点坐标（按 1e-6 去重，与派生容差同口径）。 */
@@ -208,16 +205,16 @@ test('柱脚在 baseElevation、顶层在 baseElevation + Σ层高；支座固�
   const topColumns = columns.filter((column) => Math.abs(pointOf(document, column, 1)[2] - top) < 1e-12)
   assert.equal(topColumns.length, 12)
 
-  // 支座：每个首层柱脚一个，锚在柱 i 端的 joint 上，preset=fixed（6 向）。
-  assert.equal(document.supports.length, 12)
-  for (const support of document.supports) {
-    assert.equal(support.preset, 'fixed')
-    const joint = supportAnchorJoint(document, support)
-    assert.equal(joint.coords[2], 2.5, `支座 ${support.id} 没有锚在首层柱脚`)
+  // 支座：每个首层柱脚一个，写在柱 i 端 joint 的 `support` 上，preset=fixed（6 向）。
+  const supported = supportedJoints(document)
+  assert.equal(supported.length, 12)
+  for (const joint of supported) {
+    assert.equal(joint.support?.preset, 'fixed')
+    assert.equal(joint.coords[2], 2.5, `结点 ${joint.id} 的支座没有锚在首层柱脚`)
     const column = document.members.find(
-      (member) => member.kind === 'frame' && member.joints[0] === support.joint,
+      (member) => member.kind === 'frame' && member.joints[0] === joint.id,
     )
-    assert.ok(column, `支座 ${support.id} 锚定的 joint ${support.joint} 不是任何框架的 i 端`)
+    assert.ok(column, `结点 ${joint.id} 的支座不是任何框架的 i 端`)
     assert.equal(pointOf(document, column, 0)[2], 2.5)
   }
 })
@@ -565,13 +562,13 @@ test('undo 一次回到生成前，redo 一次完整重建（事务合成一条�
   assert.equal(store.undo(), true)
   assert.deepEqual(JSON.parse(JSON.stringify(store.documentV7())), JSON.parse(before))
   assert.equal(store.documentV7().members.length, 0)
-  assert.equal(store.documentV7().supports.length, 0)
+  assert.equal(store.documentV7().joints.filter((joint) => joint.support !== undefined).length, 0)
   assert.equal(store.documentV7().loadCases.length, 0, '工况必须随事务一起回滚')
 
   assert.equal(store.redo(), true)
   const redone = store.documentV7()
   assert.equal(redone.members.length, 105)
-  assert.equal(redone.supports.length, 12)
+  assert.equal(redone.joints.filter((joint) => joint.support !== undefined).length, 12)
   assert.equal(redone.frameSections.length, 2)
   assert.equal(redone.surfaceSections.length, 1)
   assert.equal(redone.materials.length, 1)

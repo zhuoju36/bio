@@ -201,26 +201,6 @@ export function linkSegmentsOf(document) {
   return segments
 }
 
-/** v7 支座锚定的 joint id；畸形返回 `undefined`。 */
-export function supportJointOf(support) {
-  const joint = finiteNumber(support?.joint)
-  return joint !== undefined && Number.isInteger(joint) && joint > 0 ? joint : undefined
-}
-
-/**
- * 一根构件引用的全部 joint id，**含内部连接点**（支座归属 / 删除守卫用）。
- *
- * @returns {Set<number>}
- */
-export function memberJointIdSet(member) {
-  const ids = new Set(memberJointIds(member))
-  for (const raw of asArray(member?.interiorJoints)) {
-    const id = finiteNumber(raw)
-    if (id !== undefined && Number.isInteger(id) && id > 0) ids.add(id)
-  }
-  return ids
-}
-
 /* ─────────────────────────── 编辑请求体（纯函数） ───────────────────────
  *
  * v7 的结点编辑只有三条 HTTP 语义；把 URL / method / body 收在这里，客户端

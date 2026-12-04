@@ -12,7 +12,7 @@
  *    端力表 `localEndForces` 里还有 `Float64Array` + `Uint32Array`。**
  *    `JSON.stringify(new Float64Array([1, 2]))` 得到 `{"0":1,"1":2}`——**不是数组**，
  *    客户端 `splitMaxAbsComponent` 会看到 `length === undefined`，结果是
- *    "数组形状无法识别"，或者更糟：某天有人把索引键当数组用，读出错误的结点。
+ *    "数组形状无法识别"，或者更糟：某天有人把索引键当数组用，读出错误的节点。
  *    所以在这里逐工况 `Array.from()`，把类型边界收在宿主侧。端力表的转换规则与
  *    `/api/solve` 共用 `end-forces.ts`——两份手写规则漂移过一次，代价就是
  *    构件表的内力列（当时是 `N / V_y / M_z` 三列，现已扩到六列）永远显示 `—`（真实截图
@@ -104,7 +104,7 @@ export interface SerializedCaseResult {
    * `CaseResult.autoConstrained` 转成普通数组。
    */
   readonly autoConstrained?: readonly number[]
-  /** 倾斜纯板 / 纯膜的自动结点局部基（P4.2；与 `/api/solve` 同一口径）。 */
+  /** 倾斜纯板 / 纯膜的自动节点局部基（P4.2；与 `/api/solve` 同一口径）。 */
   readonly autoLocalAxes?: readonly { readonly node: number; readonly axes: readonly number[] }[]
 }
 
@@ -201,7 +201,7 @@ export interface StructSnapshot {
    * `documentError`）。
    *
    * Phase 7b 起显示路径硬切 v7：面板读 `document.joints` / `members[].joints` /
-   * `supports[].joint` / `groups[].jointIds`，不再有 `points` / `corners` /
+   * `joints[].support` / `joints[].csys` / `groups[].jointIds`，不再有 `points` / `corners` /
    * `vertices` / `isolatedNodes` / `target{member,end}` 这些 v6 形状。
    */
   readonly document: ProjectDocumentV7 | null
@@ -244,7 +244,7 @@ export interface StructSnapshot {
    * 构件 id → 派生出的单元 id 列表（与 `DerivationResult.memberToElements` 同义）。
    *
    * 面板的"状态"列与端力列要按**构件**找它的单元，而 `AnalysisModel` 里没有
-   * 反向索引（单元只带结点 / 截面，不带构件 id）。所以由宿主派生一次拍成
+   * 反向索引（单元只带节点 / 截面，不带构件 id）。所以由宿主派生一次拍成
    * 普通对象（Map 过不了 JSON）。
    *
    * `undefined` = **读不到**（尚未打开文档 / 文档禁止分析 / 派生失败），

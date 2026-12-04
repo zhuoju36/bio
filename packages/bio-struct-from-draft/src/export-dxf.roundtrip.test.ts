@@ -69,7 +69,8 @@ const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, par
 function roundtripDocument(): ProjectDocumentV7 {
   const joints = [
     // 1 / 2：框架端点；(0,0,0) 同时是面的第一个角点（v7 里同一个 joint）。
-    { id: 1, coords: [0, 0, 0] as Point3 },
+    // joint 1 带支座：支座是结点属性（ADR-0057），导出为 SUPPORT 图层的点。
+    { id: 1, coords: [0, 0, 0] as Point3, support: { preset: 'fixed' as const } },
     { id: 2, coords: [6, 0, 0] as Point3 },
     // 3..5：面的其余角点。
     { id: 3, coords: [4, 0, 0] as Point3 },
@@ -130,7 +131,6 @@ function roundtripDocument(): ProjectDocumentV7 {
     surfaceSections: [],
     materials: [C30],
     groups: [],
-    supports: [{ id: 1, joint: 1, preset: 'fixed' }],
     patterns: [],
     loadCases: [],
     loadCombinations: [],

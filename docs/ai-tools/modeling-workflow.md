@@ -37,10 +37,11 @@
 - 同一坐标上的柱顶/梁端会复用同一个 joint；移动 / 删除一个 joint 会带走所有引用。构件引用了哪些 joint 用 `struct.get_member` 的 `joints` 查，节点清单用 `struct.list_joints` 看 **joint id**、坐标与引用摘要。
 - 新建一根构件 = 一步撤销；批量新建请一次一条命令，不要留下半成品。
 
-## 5. 支座（AI 可写）
+## 5. 支座与结点局部系（AI 可写）
 
-- 支座锚在 **joint id**：`struct.add_support` / `struct.update_support` / `struct.delete_support`；一次一条、一步撤销。joint id 用 `struct.list_joints` / `struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回值取，再用 `struct.get_document` 的 `include:['supports']` 核对现有支座。
-- 读不到某个节点的支座，不等于“没约束”：模型级支座可能锚在另一根共享同一个 joint 的构件端上。
+- 支座是**结点属性**（ADR-0057）：`struct.set_joint_support` 设 / 换 / 移除（`remove:true`），没有独立支座 id、也没有 `add_support` / `update_support` / `delete_support`。joint id 用 `struct.list_joints` / `struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回值取；`struct.list_joints` 的每个结点直接带 `support` / `csys`。
+- 局部坐标系也是结点属性：`struct.set_joint_csys` 设置右手单位正交基（`{x,y,z}` 三行方向余弦），`remove:true` 清除。它同时决定该结点上支座分量、节点荷载分量、强制位移分量的坐标系；`direction:"gravity"` 恒全局。
+- 一次写 = 一步撤销；读不到某个节点的支座，不等于“没约束”——先 `struct.list_joints` 看它的 `support`。
 - Link / 刚性连接同理：`struct.add_link` / `update_link` / `delete_link`、`struct.add_rigid_link` / `update_rigid_link` / `delete_rigid_link`；细节见 `supports-links-rigidlinks`。
 
 ## 6. 荷载样式（AI 可写）
@@ -77,4 +78,4 @@
 
 ## 相关工具（真实名）
 
-`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_support`、`struct.update_support`、`struct.delete_support`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`
+`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`

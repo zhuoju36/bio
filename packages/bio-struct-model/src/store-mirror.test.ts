@@ -24,11 +24,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+  localAxesResiduals,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   FrameSectionDef,
   Group,
   LoadPattern,
+  LocalAxes,
   ProjectDocument,
   ProjectDocumentV7,
   Support,
@@ -213,6 +219,17 @@ function furnishedDocument(): ProjectDocumentV7 {
       },
     ],
   }).document
+}
+
+/** 绕全局 z 轴转 90° 的右手单位基（精确 0 / ±1，数值断言没有浮点尾巴）。 */
+const CSYS_90: LocalAxes = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }
+
+/** 给每个结点挂同一套局部坐标系（验证 csys 随结点一起镜像）。 */
+function withCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocumentV7 {
+  return {
+    ...document,
+    joints: document.joints.map((joint) => ({ ...joint, csys })),
+  }
 }
 
 /** 面构件文档：四角面（可镜像并保持两个对角锚点）。 */
@@ -488,14 +505,46 @@ test('mirror：三角面反转角点后，角点上的支座 / 节点荷载仍�
     '原荷载条目逐位不变（副本条目追加在后面）',
   )
   // 副本支座锚在**同一个物理角点**上（原 j 角点 = 三角面的 joints[2]）。
-  const copySupport = store.documentV7().supports.find((support) => support.id !== 40)
-  assert.ok(copySupport !== undefined)
+  const originalCorner = store.memberV7(1)?.joints[2]
+  const supported = store.joints().filter((joint) => joint.support !== undefined)
+  assert.equal(supported.length, 2, '原件 + 副本各一个带支座的结点')
+  const copySupportJoint = supported.find((joint) => joint.id !== originalCorner)
+  assert.ok(copySupportJoint !== undefined)
   assert.equal(
-    copySupport.joint,
+    copySupportJoint.id,
     store.memberV7(50)?.joints[1],
     'v7 没有"反转后找不到 j 端"的问题：副本支座跟着被镜像的那个角点',
   )
-  assert.equal(store.documentV7().supports.length, 2)
+  assert.deepEqual(copySupportJoint.support, { preset: 'pinned' })
+})
+
+test('mirror：csys 三行反射后取反 z 行恢复右手性（det=+1），并显式 warning', () => {
+  const store = StructModelStore.from(withCsys(furnishedDocument(), CSYS_90))
+  const originalJointId = jointIdAtMemberEnd(store, 2, 'i')
+  const result = store.mirrorCopySelection(
+    mirror({
+      targets: { memberIds: [2] },
+      plane: X_FAR,
+      options: { copyLoads: false },
+    }),
+  )
+  const copyJoint = store
+    .joints()
+    .find((joint) => joint.support !== undefined && joint.id !== originalJointId)
+  assert.ok(copyJoint !== undefined, '副本结点带着支座（支座随结点走）')
+  // 平面 x = −10 的法向是 +x：三行逐行反射 (x → −x)，再把 z 行取反恢复右手性。
+  // x=(0,1,0) 不动；y=(−1,0,0) → (1,0,0)；z=(0,0,1) → 反射后取反 = (0,0,−1)。
+  assert.deepEqual(copyJoint.csys, { x: [0, 1, 0], y: [1, 0, 0], z: [0, 0, -1] })
+  const residuals = localAxesResiduals(copyJoint.csys!)
+  assert.ok(
+    Math.abs(residuals.determinant - 1) <= 1e-9,
+    `镜像副本的轴基必须是右手基 det=+1（实际 ${String(residuals.determinant)}）`,
+  )
+  // 原件轴基逐位不动。
+  assert.deepEqual(store.getJoint(originalJointId)?.csys, CSYS_90)
+  // 局部 z 的符号与原件相反是**必须说出来**的：不静默假装镜像后局部方向也对。
+  assert.match(result.warnings.join('\n'), /局部 z 分量符号与原件相反/)
+  assert.equal(result.counts.supports, 1)
 })
 
 /* ─────────────────────────── 拒绝 / warning ─────────────────────────── */
@@ -605,14 +654,18 @@ test('mirror：支座 / 节点荷载 / 强制位移随物理端点换端，线 /
   assert.equal(result.counts.loads, 4)
   assert.equal(result.counts.skippedLoads, 0)
 
-  const copySupport = store.documentV7().supports.find((candidate) => candidate.id !== 20)
-  assert.ok(copySupport !== undefined)
-  // 原支座锚在 i 端 → 镜像交换 i/j 后锚在副本 j 端（同一物理端点）。
+  const originalSupportJoint = jointIdAtMemberEnd(store, 2, 'i')
+  const copySupportJoint = store
+    .joints()
+    .find((joint) => joint.support !== undefined && joint.id !== originalSupportJoint)
+  assert.ok(copySupportJoint !== undefined)
+  // 原支座在 i 端 → 镜像交换 i/j 后落在副本 j 端（同一物理端点）。
   assert.equal(
-    copySupport.joint,
+    copySupportJoint.id,
     jointIdAtMemberEnd(store, copyMemberId, 'j'),
-    '副本支座锚在副本 j 端（= 原件 i 端的反射）',
+    '副本支座在副本 j 端（= 原件 i 端的反射）',
   )
+  assert.deepEqual(copySupportJoint.support, { preset: 'pinned' }, '支座力学分量原样复制')
 
   const copyJoints = new Set(store.memberV7(copyMemberId)?.joints ?? [])
   const copiedLoads = store
@@ -642,8 +695,10 @@ test('mirror：支座 / 节点荷载 / 强制位移随物理端点换端，线 /
   assert.ok(copiedTemperature !== undefined && copiedTemperature.kind === 'temperature')
   assert.equal(copiedTemperature.dtGradient, 5, '温度梯度原样复制（不静默改号）')
   // 原件不受影响。
-  const originalSupport = store.documentV7().supports.find((candidate) => candidate.id === 20)
-  assert.deepEqual(originalSupport, before.supports[0])
+  assert.deepEqual(
+    store.getJoint(originalSupportJoint)?.support,
+    before.joints.find((joint) => joint.id === originalSupportJoint)?.support,
+  )
 })
 
 test('mirror：copySupports / copyLoads 关闭时只复制几何；addToGroups 时保留编组', () => {
@@ -711,8 +766,8 @@ test('mirror：一条命令一步撤销（恢复 nextId 与全部附属对象）
   assert.equal(store.commands.size, stepsBefore)
   assert.equal(store.redo(), true)
   assert.equal(store.documentV7().members.length, before.members.length + 1)
-  // 新 id：构件 30 + 复制到副本 i 端的支座 31 → nextId 32。
-  assert.equal(store.documentV7().nextId, before.nextId + 2)
+  // 新 id：只有构件 30 —— 支座是副本结点的属性，不再单独发号（ADR-0057）。
+  assert.equal(store.documentV7().nextId, before.nextId + 1)
 })
 
 test('mirror：预览与执行同源，不写文档、不占撤销步', () => {

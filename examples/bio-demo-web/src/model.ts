@@ -42,7 +42,7 @@ import type { DerivationResult, StructMember, StructModel } from '@building-in-o
  *
  * ## 支座与荷载也在文档里（ADR-0017 §一/§七）
  *
- * 演示**不再事后手工拼 `restraints` / `loadCases`**：支座与结点荷载直接锚
+ * 演示**不再事后手工拼 `restraints` / `loadCases`**：支座与节点荷载直接锚
  * joint id，和构件、截面一样是文档的一部分。派生（`StructModelStore.derive()`）
  * 从 joint 表读几何，调用方拿到的就是完整 IR——手工拼的那一份必然会和文档漂移。
  *
@@ -91,8 +91,6 @@ const MATERIAL_ID = 5
 const FIRST_SECTION_ID = 6
 
 /** 支座 / 荷载样式 / 工况 / 组合的固定 id：接在截面 id（≤7）之后。 */
-const SUPPORT_LEFT_ID = 8
-const SUPPORT_RIGHT_ID = 9
 const PATTERN_DEAD_ID = 10
 const PATTERN_WIND_ID = 11
 
@@ -140,7 +138,6 @@ type TemplateDocumentFields = Pick<
   | 'members'
   | 'frameSections'
   | 'materials'
-  | 'supports'
   | 'patterns'
   | 'loadCases'
   | 'loadCombinations'
@@ -249,19 +246,16 @@ const PORTAL_FRAME: DocumentWorkspaceDefinition = {
       nextId: 12,
       nextJointId: 6,
       joints: [
-        { id: 1, coords: [0, 0, 0] },
+        // ADR-0057：支座是节点属性（柱脚固定），没有独立支座实体。
+        { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
         { id: 2, coords: [0, 0, 4] },
         { id: 3, coords: [3, 0, 4] },
         { id: 4, coords: [6, 0, 4] },
-        { id: 5, coords: [6, 0, 0] },
+        { id: 5, coords: [6, 0, 0], support: { preset: 'fixed' } },
       ],
       members,
       frameSections,
       materials: [CONCRETE_C30],
-      supports: [
-        { id: SUPPORT_LEFT_ID, joint: 1, preset: 'fixed' },
-        { id: SUPPORT_RIGHT_ID, joint: 5, preset: 'fixed' },
-      ],
       patterns: [
         // 跨中节点 = B1 的 j 端（joint 3）；60 kN 竖向向下。
         {
@@ -306,13 +300,12 @@ const CANTILEVER: DocumentWorkspaceDefinition = {
       nextId: 11,
       nextJointId: 3,
       joints: [
-        { id: 1, coords: [0, 0, 4] },
+        { id: 1, coords: [0, 0, 4], support: { preset: 'fixed' } },
         { id: 2, coords: [6, 0, 4] },
       ],
       members,
       frameSections,
       materials: [CONCRETE_C30],
-      supports: [{ id: SUPPORT_LEFT_ID, joint: 1, preset: 'fixed' }],
       patterns: [
         {
           id: PATTERN_DEAD_ID,
@@ -542,9 +535,9 @@ const STAGED_STOREY_LOAD = -30_000
 /**
  * 板自重折算：6 m × 4 m × 0.15 m × 2500 kg/m³ × 9.80665 m/s²。
  *
- * 暂用**结点力折算**而不引用自重样式：内核 staged 路径的 `density` 缺口正在
+ * 暂用**节点力折算**而不引用自重样式：内核 staged 路径的 `density` 缺口正在
  * 另一条线修，而阶段自重一旦引用 `selfWeightMultiplier` 就会在缺 density 时
- * 显式失败（派生层不猜 0）。折算成结点力后本夹具与内核修复解耦，合计
+ * 显式失败（派生层不猜 0）。折算成节点力后本夹具与内核修复解耦，合计
  * 88 259.85 N，均分到 5 个梁格节点。
  */
 const STAGED_SLAB_WEIGHT = 6 * 4 * 0.15 * 2500 * 9.80665
@@ -559,10 +552,10 @@ const STAGED_SLAB_NODE_LOAD = -STAGED_SLAB_WEIGHT / 5
  * |---|---|---|
  * | 1 | 1–8 | 一层 4 柱 + 周边 4 梁（z = 3 m） |
  * | 2 | 9–20 | 二层 4 柱 + 二层周边梁 8 段（每边在跨中打断） |
- * | 3 | 21–24 | 楼面梁格（十字次梁）+ 板自重折算结点力 |
+ * | 3 | 21–24 | 楼面梁格（十字次梁）+ 板自重折算节点力 |
  *
- * 阶段 2 把周边梁在跨中打断，是为了给阶段 3 的梁格留下**共用结点**：
- * 阶段 k ≥ 2 的新构件必须与已建结构共用结点，否则派生报 `stage-island`
+ * 阶段 2 把周边梁在跨中打断，是为了给阶段 3 的梁格留下**共用节点**：
+ * 阶段 k ≥ 2 的新构件必须与已建结构共用节点，否则派生报 `stage-island`
  * （浮空构件没有"已建结构"可定义无应力安装构形）。
  */
 function twoStoryStagedModel(): StructModel {
@@ -676,7 +669,7 @@ function twoStoryStagedModel(): StructModel {
  *
  * ⚠️ **阶段 3 不是一块壳板**：派生层当前明确拒绝"壳（板 / 墙）在第 k ≥ 2 个
  * 阶段激活"（`stage-shell-member`：无应力安装构形需要边界刚体拟合，v1 没做）。
- * 所以这里用**楼面梁格 + 板自重折算结点力**演示第三阶段；真正的板在
+ * 所以这里用**楼面梁格 + 板自重折算节点力**演示第三阶段；真正的板在
  * `plate` 工作区（一次性分析）里验证。解除条件：内核/派生支持壳的阶段化。
  */
 const STAGED_STAGES: readonly StagedConstructionStage[] = [
@@ -720,7 +713,7 @@ const PLATE: DocumentWorkspaceDefinition = {
 /**
  * 体块算例（P315）：一个 1 m × 1 m × 1 m 的 8 顶点体块（hex8 派生）。
  *
- * 只用于**显示层**验收（体块显示=隐藏时几何不建、结点独立、结果层过滤），
+ * 只用于**显示层**验收（体块显示=隐藏时几何不建、节点独立、结果层过滤），
  * 不是工程算例：单个体块只有两个锚点（i / j），没有足够约束，不做求解。
  */
 const SOLID_BLOCK: DocumentWorkspaceDefinition = {
@@ -784,23 +777,23 @@ const TWO_STORY_STAGED: DocumentWorkspaceDefinition = {
  *
  * 几何口径（标准正放四角锥）：
  *
- *  - 下弦结点落在 (i·a, j·a, 0)，i / j ∈ [0, N] → 36 × 36 = 1296 个；
- *  - 上弦结点落在每个网格中心正上方 ((i+0.5)·a, (j+0.5)·a, 2.0)，i / j ∈ [0, N−1]
- *    → 35 × 35 = 1225 个；合计 2521 个结点；
+ *  - 下弦节点落在 (i·a, j·a, 0)，i / j ∈ [0, N] → 36 × 36 = 1296 个；
+ *  - 上弦节点落在每个网格中心正上方 ((i+0.5)·a, (j+0.5)·a, 2.0)，i / j ∈ [0, N−1]
+ *    → 35 × 35 = 1225 个；合计 2521 个节点；
  *  - 下弦杆：两个方向的网格边，2·N·(N+1) = 2520 根；
- *  - 上弦杆：上弦结点本身也是一张（错开半个网格的）正交网格，沿两个方向连边，
+ *  - 上弦杆：上弦节点本身也是一张（错开半个网格的）正交网格，沿两个方向连边，
  *    2·N·(N−1) = 2380 根。**注意**：任务描述写的是"沿两个对角方向连边"，
  *    但 35 × 35 的对角网格只有 2·(N−1)² = 2312 条边，凑不出 2380、总数也到不了
  *    9800。正放四角锥的上弦杆本来就**平行于下弦网格**（"正放"的含义），
  *    这里按 2380 生成，与总数 9800 一致（见 `space-truss.test.ts` 的精确断言）；
- *  - 腹杆：每个网格中心的上弦结点连到该网格四角的下弦结点，4·N·N = 4900 根；
+ *  - 腹杆：每个网格中心的上弦节点连到该网格四角的下弦节点，4·N·N = 4900 根；
  *  - 合计 2520 + 2380 + 4900 = 9800 根构件。
  *
  * ## 为什么全部用 `kind: 'frame'`
  *
  * 通用层只有几何维度（ADR-0028）：网架杆件是**一维构件**，所以是 `frame`；
  * "桁架 / 支撑"是角色，不再进 `kind`。本算例是**前端性能夹具**，不是工程
- * 校核算例：默认派生 `frame3d`（结点刚接）可以跑通，但会多出真实桁架里
+ * 校核算例：默认派生 `frame3d`（节点刚接）可以跑通，但会多出真实桁架里
  * 不存在的弯矩。真正的"只受轴力"用两端释放 `ry`+`rz` 表达；本夹具暂不补
  * 释放（补了会改变 IR / 验收数值），必须写进 description，不能假装是桁架。
  *
@@ -808,10 +801,10 @@ const TWO_STORY_STAGED: DocumentWorkspaceDefinition = {
  *
  * 只算屋面荷载、**不建自重**（`selfWeightMultiplier` 缺省为 0，文档小、求解快）：
  *
- *  - 恒载 1.5 kN/m² × 从属面积 a² = 2.25 m² → 每个上弦结点 −3375 N；
- *  - 活载 0.5 kN/m² × 2.25 m² → 每个上弦结点 −1125 N；
- *  - 1225 个上弦结点各一条结点荷载，锚在"该网格第一根腹杆的 i 端"（确定性，
- *    不用随机；同一工况内一个物理结点只声明一次）。
+ *  - 恒载 1.5 kN/m² × 从属面积 a² = 2.25 m² → 每个上弦节点 −3375 N；
+ *  - 活载 0.5 kN/m² × 2.25 m² → 每个上弦节点 −1125 N；
+ *  - 1225 个上弦节点各一条节点荷载，锚在"该网格第一根腹杆的 i 端"（确定性，
+ *    不用随机；同一工况内一个物理节点只声明一次）。
  */
 const TRUSS_N = 35
 /** 网格边长（m）。 */
@@ -865,12 +858,12 @@ const TRUSS_DEAD_NODE_LOAD = -3375
 /** 屋面活载 0.5 kN/m² × 2.25 m² = 1125 N（向下）。 */
 const TRUSS_LIVE_NODE_LOAD = -1125
 
-/** 下弦结点 (i, j) 的坐标；i / j ∈ [0, N]。 */
+/** 下弦节点 (i, j) 的坐标；i / j ∈ [0, N]。 */
 function trussLowerPoint(i: number, j: number): Point3 {
   return [i * TRUSS_A, j * TRUSS_A, 0]
 }
 
-/** 上弦结点 (i, j) 的坐标（网格中心正上方）；i / j ∈ [0, N−1]。 */
+/** 上弦节点 (i, j) 的坐标（网格中心正上方）；i / j ∈ [0, N−1]。 */
 function trussUpperPoint(i: number, j: number): Point3 {
   return [(i + 0.5) * TRUSS_A, (j + 0.5) * TRUSS_A, TRUSS_DEPTH]
 }
@@ -883,8 +876,8 @@ function trussLowerXMemberId(i: number, j: number): number {
 /**
  * 网格 (i, j) 的第一根腹杆 id（腹杆按 i 外层、j 内层、每格 4 根编号）。
  *
- * 第一根是"上弦结点 → 下弦 (i, j)"，因此它的 `i` 端就是该网格的上弦结点：
- * 结点荷载锚在这里，既确定又不需要额外的结点编号表。
+ * 第一根是"上弦节点 → 下弦 (i, j)"，因此它的 `i` 端就是该网格的上弦节点：
+ * 节点荷载锚在这里，既确定又不需要额外的节点编号表。
  */
 function trussWebMemberId(i: number, j: number): number {
   return (
@@ -893,7 +886,7 @@ function trussWebMemberId(i: number, j: number): number {
 }
 
 /**
- * 双层正放四角锥网架（2521 结点 / 9800 根构件）。
+ * 双层正放四角锥网架（2521 节点 / 9800 根构件）。
  *
  * 结构是**纯几何生成**的，循环顺序固定 ⇒ 同一进程里多次调用得到逐位相同的
  * 构件 id、坐标与引用（测试里有"连续 build 两次完全一致"的断言）。
@@ -933,7 +926,7 @@ function spaceTrussModel(): StructModel {
     }
   }
 
-  // 2) 上弦：上弦结点是一张错开半格的 35 × 35 正交网格，沿两个方向连边。
+  // 2) 上弦：上弦节点是一张错开半格的 35 × 35 正交网格，沿两个方向连边。
   for (let j = 0; j < TRUSS_N; j += 1) {
     for (let i = 0; i < TRUSS_N - 1; i += 1) {
       addMember(
@@ -953,7 +946,7 @@ function spaceTrussModel(): StructModel {
     }
   }
 
-  // 3) 腹杆：每格上弦结点连到四角下弦结点（顺序固定：左下、右下、右上、左上）。
+  // 3) 腹杆：每格上弦节点连到四角下弦节点（顺序固定：左下、右下、右上、左上）。
   for (let i = 0; i < TRUSS_N; i += 1) {
     for (let j = 0; j < TRUSS_N; j += 1) {
       const upper = trussUpperPoint(i, j)
@@ -969,7 +962,7 @@ function spaceTrussModel(): StructModel {
     }
   }
 
-  // 4) 支座：4 个角点下弦结点，pinned（三向平动固定、转动自由）。
+  // 4) 支座：4 个角点下弦节点，pinned（三向平动固定、转动自由）。
   //    锚在该角点所在的下弦 X 向杆端点上（i 端 = 起点，j 端 = 终点）。
   const supports: Support[] = [
     {
@@ -998,7 +991,7 @@ function spaceTrussModel(): StructModel {
     },
   ]
 
-  // 5) 屋面荷载：每个上弦结点一条，锚在该网格第一根腹杆的 i 端（= 上弦结点）。
+  // 5) 屋面荷载：每个上弦节点一条，锚在该网格第一根腹杆的 i 端（= 上弦节点）。
   const deadLoads: NodalLoad[] = []
   const liveLoads: NodalLoad[] = []
   for (let i = 0; i < TRUSS_N; i += 1) {
@@ -1335,7 +1328,7 @@ export function listWorkspaces(): readonly WorkspaceInfo[] {
  * 一个工作区装配出来的全部东西。
  *
  * 关键是 `document`：求解链路走 `ctx.structAnalysis.open(document)`，
- * 而**不是**先派生一份 IR 再交给求解器。IR 只是显式数据（界面要结点/自由度），
+ * 而**不是**先派生一份 IR 再交给求解器。IR 只是显式数据（界面要节点/自由度），
  * 不是求解入口——否则界面拿到的 IR 与工作台自己派生的那份会各走各的。
  */
 export interface WorkspaceModel {

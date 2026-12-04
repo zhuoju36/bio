@@ -115,7 +115,10 @@
         0,
         0,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 2,
@@ -131,7 +134,10 @@
         6,
         0,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 4,
@@ -147,7 +153,10 @@
         12,
         0,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 6,
@@ -163,7 +172,10 @@
         0,
         6,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 8,
@@ -179,7 +191,10 @@
         6,
         6,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 10,
@@ -195,7 +210,10 @@
         12,
         6,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 12,
@@ -211,7 +229,10 @@
         0,
         12,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 14,
@@ -227,7 +248,10 @@
         6,
         12,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 16,
@@ -243,7 +267,10 @@
         12,
         12,
         0
-      ]
+      ],
+      "support": {
+        "preset": "fixed"
+      }
     },
     {
       "id": 18,
@@ -1396,53 +1423,6 @@
       "membership": "explicit",
       "attributes": {},
       "id": 90
-    }
-  ],
-  "supports": [
-    {
-      "preset": "fixed",
-      "id": 67,
-      "joint": 1
-    },
-    {
-      "preset": "fixed",
-      "id": 68,
-      "joint": 7
-    },
-    {
-      "preset": "fixed",
-      "id": 69,
-      "joint": 13
-    },
-    {
-      "preset": "fixed",
-      "id": 70,
-      "joint": 3
-    },
-    {
-      "preset": "fixed",
-      "id": 71,
-      "joint": 9
-    },
-    {
-      "preset": "fixed",
-      "id": 72,
-      "joint": 15
-    },
-    {
-      "preset": "fixed",
-      "id": 73,
-      "joint": 5
-    },
-    {
-      "preset": "fixed",
-      "id": 74,
-      "joint": 11
-    },
-    {
-      "preset": "fixed",
-      "id": 75,
-      "joint": 17
     }
   ],
   "patterns": [

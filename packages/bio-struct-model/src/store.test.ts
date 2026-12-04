@@ -240,7 +240,6 @@ test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存',
     'nextJointId',
     'patterns',
     'specializations',
-    'supports',
     'surfaceSections',
     'units',
   ])
@@ -266,7 +265,8 @@ test('新建：StructModel 补齐文档默认值，nextId 顶到现有最大 id 
   assert.equal(snapshot.guid.length, 22, '新建文档会生成一个 IFC GlobalId')
   assert.equal(snapshot.nextId, 7, 'max(members 1–3, sections 4–5, material 6) + 1')
   assert.deepEqual(snapshot.groups, [])
-  assert.deepEqual(snapshot.supports, [])
+  // 支座不是顶层集合（ADR-0057）：它只是 `joints[].support`，这里没有任何支座。
+  assert.deepEqual(snapshot.joints.filter((joint) => joint.support !== undefined), [])
   // v4 的 analysisConfig 只剩与具体分析无关的公共设置（类型随工况走）。
   assert.deepEqual(snapshot.analysisConfig, {
     discretization: {},
@@ -1336,9 +1336,9 @@ test('不变式：undo 全链回到初始快照，redo 全链回到操作后快�
   const memberId = addMemberFromCoords(store, 
     newMember({ kind: 'frame', name: 'C3', sectionId, materialId, points: [[8, 0, 0], [8, 4, 0]] }),
   )
-  const supportId = addSupportForMemberEnd(store, { target: { kind: 'member-end', member: memberId, end: 'i' }, preset: 'fixed' })
-  store.updateSupportV7(supportId, { joint: store.memberV7(memberId)!.joints[0]!, preset: 'pinned' })
-  store.removeSupportV7(supportId)
+  const supportJointId = addSupportForMemberEnd(store, { target: { kind: 'member-end', member: memberId, end: 'i' }, preset: 'fixed' })
+  store.setJointSupport(supportJointId, { preset: 'pinned' })
+  store.setJointSupport(supportJointId, undefined)
   updateMemberFromCoords(store, memberId, {
     ...store.memberV7(memberId)!,
     points: [

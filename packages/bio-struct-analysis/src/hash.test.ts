@@ -180,7 +180,7 @@ test('哈希：restraint.springs 参与哈希（存在性与刚度值都要区�
   assert.equal(new Set(hashes).size, hashes.length, '无弹簧 / 软弹簧 / 硬弹簧必须哈希不同')
 })
 
-test('哈希：restraint.axes 参与 inputHash（轴转 1e-3 rad 即失效，转回即复原）', () => {
+test('哈希：AnalysisModel.nodeAxes 参与 inputHash（换轴 = 换输入，转回即复原）', () => {
   const base = baseModel()
   // R45 基（45° 斜面滚动支座的轴基）：同一模型只换局部轴，约束方向就变了。
   const axes = {
@@ -197,19 +197,12 @@ test('哈希：restraint.axes 参与 inputHash（轴转 1e-3 rad 即失效，转
     return [c * vector[0] - s * vector[1], s * vector[0] + c * vector[1], vector[2]]
   }
 
-  const withAxes: AnalysisModel = {
-    ...base,
-    restraints: [{ node: 1, fixed: 0b111111, axes }],
-  }
+  const withAxes: AnalysisModel = { ...base, nodeAxes: [{ node: 1, axes }] }
   // 只把轴基绕全局 Z 转 1e-3 rad：几何上几乎一样，但约束方向已经变了。
   const turned: AnalysisModel = {
     ...base,
-    restraints: [
-      {
-        node: 1,
-        fixed: 0b111111,
-        axes: { x: rotate(axes.x, 1e-3), y: rotate(axes.y, 1e-3), z: axes.z },
-      },
+    nodeAxes: [
+      { node: 1, axes: { x: rotate(axes.x, 1e-3), y: rotate(axes.y, 1e-3), z: axes.z } },
     ],
   }
   const hashes = {
@@ -217,14 +210,11 @@ test('哈希：restraint.axes 参与 inputHash（轴转 1e-3 rad 即失效，转
     original: hashAnalysisModel(withAxes),
     turned: hashAnalysisModel(turned),
   }
-  assert.notEqual(hashes.original, hashes.noAxes, '有 axes 与无 axes 不是同一份输入')
+  assert.notEqual(hashes.original, hashes.noAxes, '有 nodeAxes 与无 nodeAxes 不是同一份输入')
   assert.notEqual(hashes.turned, hashes.original, '转 1e-3 rad 后旧结果必须失效')
 
   // 转回原轴基：哈希必须逐位复原（规范化按 toPrecision(12)，不引入随机盐）。
-  const restored: AnalysisModel = {
-    ...base,
-    restraints: [{ node: 1, fixed: 0b111111, axes }],
-  }
+  const restored: AnalysisModel = { ...base, nodeAxes: [{ node: 1, axes }] }
   assert.equal(hashAnalysisModel(restored), hashes.original)
 })
 

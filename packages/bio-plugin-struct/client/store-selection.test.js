@@ -155,7 +155,6 @@ test('selectLink：连接占据主选中、清空构件/结点集合，并随广
       members: [],
       nodes: [],
       links: [12],
-      supports: [],
       primary: { kind: 'link', id: 12 },
     },
   ])
@@ -173,7 +172,6 @@ test('broadcastSelectionChanged：把规范化集合派发到 window 的跨包�
       members: [2, 4],
       nodes: [9],
       links: [],
-      supports: [],
       primary: { kind: 'member', id: 4 },
     },
   ])
@@ -205,12 +203,12 @@ test('applySelectRequest：建立树 → 视口反向通道，画布删除不再
   assert.deepEqual(store.selectionRef, { kind: 'link', id: 12 }, '坏请求不改已有选中')
 })
 
-test('applySelectRequest：支座 / 孤立结点（joint id 正整数）也能落到视口', () => {
+test('applySelectRequest：支座不是视口选择，孤立结点按 node（joint id）落地', () => {
   reset()
-  assert.equal(applySelectRequest({ kind: 'support', id: 5 }), true)
-  assert.equal(store.selectedSupport, 5)
-  assert.deepEqual(store.selectionRef, { kind: 'support', id: 5 })
-  assert.deepEqual(store.selectedMembers, [])
+  // 支座随结点（ADR-0057）：没有独立的 support 选择，请求被忽略。
+  assert.equal(applySelectRequest({ kind: 'support', id: 5 }), false)
+  assert.equal(store.selectionRef, null)
+  assert.equal(store.selectedSupport, null, 'store 不再维护支座选中状态')
 
   // 孤立结点就是 `node` 选择：id 是 joint id，不是数组下标。
   assert.equal(applySelectRequest({ kind: 'node', id: 7 }), true)
@@ -220,33 +218,23 @@ test('applySelectRequest：支座 / 孤立结点（joint id 正整数）也能�
   assert.equal(applySelectRequest({ kind: 'node', id: -1 }), false)
   assert.deepEqual(store.selectionRef, { kind: 'node', id: 7 }, '非法 id 不改选中')
 
-  // 再选构件时，支座选中被清掉。
+  // 再选构件时，结点选中被清掉。
   store.select({ kind: 'member', id: 2 })
-  assert.equal(store.selectedSupport, null)
+  assert.deepEqual(store.selectionRef, { kind: 'member', id: 2 })
 })
 
-test('广播支座 / 结点：工作台据此清掉旧的主选中', () => {
+test('广播结点：工作台据此更新主选中（支座没有独立广播）', () => {
   reset()
   const target = new EventTarget()
   const received = []
   target.addEventListener(SELECTION_CHANGED_EVENT, (event) => received.push(event.detail))
-  store.selectSupport(9)
-  assert.equal(broadcastSelectionChanged(target), true)
   store.selectMany({ members: [], nodes: [7] }, { mode: 'replace' })
   assert.equal(broadcastSelectionChanged(target), true)
   assert.deepEqual(received, [
     {
       members: [],
-      nodes: [],
-      links: [],
-      supports: [9],
-      primary: { kind: 'support', id: 9 },
-    },
-    {
-      members: [],
       nodes: [7],
       links: [],
-      supports: [],
       primary: { kind: 'node', id: 7 },
     },
   ])

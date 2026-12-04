@@ -31,8 +31,8 @@
  * ## 形状与不变量
  *
  * - `displacements[frame][i]` 的分量顺序与静力结果的 `displacements[i]` **完全一致**
- *   （同一份派生分析模型的全局自由度扁排；被约束分量为 0），`i = (结点 − 1) × dofs
- *   + 分量`。界面按这条口径把峰值换算成"结点 / 自由度"标签，不按结点 id 猜。
+ *   （同一份派生分析模型的全局自由度扁排；被约束分量为 0），`i = (节点 − 1) × dofs
+ *   + 分量`。界面按这条口径把峰值换算成"节点 / 自由度"标签，不按节点 id 猜。
  * - `peak.displacements[i]` 是第 `i` 个全局自由度的**带符号**峰值（绝对值最大的
  *   那一步的值），与 `TimeHistoryOutcome.peak[k].value` 一一对应；
  *   `TimeHistoryOutcome.peak[k].time`（峰值时刻）不随结果下发——峰值表只回答
@@ -58,7 +58,7 @@ export interface SerializedTimeHistoryPeak {
   /**
    * 逐自由度的**带符号**峰值位移（m / rad，随分量）；顺序 = 全局自由度下标。
    *
-   * 长度 = 模型总自由度数（`结点数 × dofs`），被约束分量恒为 0。
+   * 长度 = 模型总自由度数（`节点数 × dofs`），被约束分量恒为 0。
    */
   readonly displacements: readonly number[]
   /**

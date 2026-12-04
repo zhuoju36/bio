@@ -8,8 +8,9 @@
  *
  * P21 口径：v6 编辑视图与 `snapshot()` 已删除；`splitMember` 仍工作在内核的 v7
  * 文档上。夹具仍用 v6 坐标形状（由构造核心落成 v7），断言读
- * `memberV7` / `pointsOf` / `supportsV7` / `patternsV7` / `documentV7`：
- * 支座与结点 / 强制位移荷载在 v7 里锚 **joint id**，不再写 `{member, end}`。
+ * `memberV7` / `pointsOf` / `patternsV7` / `documentV7`：
+ * 支座是 `joints[].support`（ADR-0057），强制位移荷载锚 **joint id**，
+ * 不再写 `{member, end}`。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -195,8 +196,11 @@ test('打断：j 端支座 / 结点荷载 / 强制位移改锚第二段 j，i �
   // v7 的引用锚点是 joint id：第二段 j 端就是原构件的 j 端结点。
   const secondEnd = jointIdAtMemberEnd(store, newMemberId, 'j')
   const firstStart = jointIdAtMemberEnd(store, 1, 'i')
-  const support = store.supportsV7().find((candidate) => candidate.id === 7)
-  assert.equal(support?.joint, secondEnd, 'j 端支座跟随到第二段 j 端结点')
+  assert.deepEqual(
+    store.getJoint(secondEnd)?.support,
+    { preset: 'pinned' },
+    'j 端支座（v7 是结点属性）跟随到第二段 j 端结点',
+  )
   const loads = loadsOf(store, 10)
   assert.equal(loads.length, 3)
   assert.deepEqual(loads[0], { kind: 'nodal', joint: secondEnd, components: { fz: -10_000 } })

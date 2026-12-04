@@ -563,11 +563,10 @@ export function describeOperation(
     }
     case '/api/struct/nodes':
       return nodesLabel(action, record)
-    // v7 支座端点：POST 建、PATCH /:id 改、DELETE /:id 删（没有 action 字段）。
-    case '/api/struct/supports':
-      return action === 'create'
-        ? `新建支座（${textOf(asRecord(record?.['support'])?.['preset']) || textOf(record?.['preset']) || 'preset'}）`
-        : `${action === 'remove' ? '删除' : '修改'}支座 #${textOf(record?.['id'])}`
+    // 节点端点：POST /joints 建点、PATCH /:id 改属性、DELETE /:id 删、
+    // POST /join 合并、POST /:id/split 拆分（后两者路径自带语义，见 default）。
+    case '/api/struct/joints':
+      return '新建节点'
     case '/api/struct/links':
       return linksLabel(action, record)
     case '/api/struct/groups':
@@ -623,13 +622,17 @@ export function describeOperation(
     case '/api/struct/import-dxf':
       // 预览不写文档、也不会记账；这里主要是让"应用"这一步在撤销栈里可读。
       return action === 'apply' ? '导入 DXF' : '预览 DXF 导入'
-    default:
-      if (endpoint.startsWith('/api/struct/supports/')) {
-        // 路径里的 id 就是被改 / 被删的支座编号；标签写清是哪一条。
-        const id = endpoint.slice('/api/struct/supports/'.length)
-        return id === '' ? '编辑支座' : `修改或删除支座 #${id}`
+    default: {
+      // 节点路径自带动作：join / split 是独立语义，/:id 是改或删。
+      if (endpoint === '/api/struct/joints/join') return '合并节点'
+      if (endpoint.startsWith('/api/struct/joints/')) {
+        const rest = endpoint.slice('/api/struct/joints/'.length)
+        const id = rest.endsWith('/split') ? rest.slice(0, -'/split'.length) : rest
+        if (id === '') return '编辑节点'
+        return rest.endsWith('/split') ? `拆分节点 #${id}` : `修改或删除节点 #${id}`
       }
       return '编辑模型'
+    }
   }
 }
 

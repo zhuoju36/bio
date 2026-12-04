@@ -19,6 +19,7 @@ import {
   rotationArcTangent,
   supportDofSymbols,
   supportFixedMask,
+  supportJointsOf,
   supportLocalAxes,
   supportSpringValues,
 } from './support-symbols.js'
@@ -47,7 +48,7 @@ test('掩码归一：非整数 / 越界按 0，合法 6 位原样保留', () => 
 })
 
 test('全固定：三支平动箭头 + 三个转动环，无弹簧符号', () => {
-  const built = supportDofSymbols({ fixed: 0b111111 }, [1, 2, 3], 0.5)
+  const built = supportDofSymbols({ support: { fixed: 0b111111 } }, [1, 2, 3], 0.5)
   const counts = countSupportSymbols(built.symbols)
   assert.deepEqual(counts, { translation: 3, rotation: 3, spring: 0 })
 
@@ -68,7 +69,7 @@ test('全固定：三支平动箭头 + 三个转动环，无弹簧符号', () =>
 })
 
 test('仅 UZ：只画一支朝下的箭头（无转动环、无弹簧）', () => {
-  const built = supportDofSymbols({ fixed: 0b000100 }, [0, 0, 0], 0.3)
+  const built = supportDofSymbols({ support: { fixed: 0b000100 } }, [0, 0, 0], 0.3)
   const counts = countSupportSymbols(built.symbols)
   assert.deepEqual(counts, { translation: 1, rotation: 0, spring: 0 })
   assert.equal(built.symbols[0]?.dof, 2)
@@ -76,7 +77,7 @@ test('仅 UZ：只画一支朝下的箭头（无转动环、无弹簧）', () =>
 })
 
 test('仅 UX + RZ：一支直箭头 + 一个绕 Z 的环（形状明显不同）', () => {
-  const built = supportDofSymbols({ fixed: 0b100001 }, [0, 0, 0], 0.4)
+  const built = supportDofSymbols({ support: { fixed: 0b100001 } }, [0, 0, 0], 0.4)
   const counts = countSupportSymbols(built.symbols)
   assert.deepEqual(counts, { translation: 1, rotation: 1, spring: 0 })
   const rotation = built.symbols.find((symbol) => symbol.kind === 'rotation')
@@ -86,7 +87,7 @@ test('仅 UX + RZ：一支直箭头 + 一个绕 Z 的环（形状明显不同）
 
 test('弹簧自由度：沿轴短螺旋，与固定符号区分；多自由度各一支', () => {
   const built = supportDofSymbols(
-    { fixed: 0b000001, springs: [0, 0, 1e6, 0, 0, 2e5] },
+    { support: { fixed: 0b000001, springs: [0, 0, 1e6, 0, 0, 2e5] } },
     [0, 0, 0],
     0.5,
   )
@@ -103,8 +104,8 @@ test('弹簧自由度：沿轴短螺旋，与固定符号区分；多自由度�
 })
 
 test('无约束自由度不画：掩码 0 且无弹簧 → 空符号表', () => {
-  assert.deepEqual(supportDofSymbols({ fixed: 0 }, [0, 0, 0], 1).symbols, [])
-  assert.deepEqual(supportDofSymbols({}, [0, 0, 0], 1).symbols, [])
+  assert.deepEqual(supportDofSymbols({ support: { fixed: 0 } }, [0, 0, 0], 1).symbols, [])
+  assert.deepEqual(supportDofSymbols({ support: {} }, [0, 0, 0], 1).symbols, [])
   assert.deepEqual(supportDofSymbols(null, [0, 0, 0], 1).symbols, [])
 })
 
@@ -115,7 +116,7 @@ test('局部轴：符号沿局部轴；斜向 uX 不是全局 X', () => {
     y: [-Math.SQRT1_2, Math.SQRT1_2, 0],
     z: [0, 0, 1],
   }
-  const built = supportDofSymbols({ fixed: 0b000011, axes }, [1, 0, 0], 0.5)
+  const built = supportDofSymbols({ support: { fixed: 0b000011 }, csys: axes }, [1, 0, 0], 0.5)
   const translations = built.symbols.filter((symbol) => symbol.kind === 'translation')
   assert.deepEqual(translations[0].direction, axes.x)
   assert.deepEqual(translations[1].direction, axes.y)
@@ -123,12 +124,12 @@ test('局部轴：符号沿局部轴；斜向 uX 不是全局 X', () => {
   close(dot(translations[0].direction, translations[1].direction), 0)
 
   // 坏轴基（形状不对）退回全局轴，绝不把 NaN 带进 three。
-  const bad = supportDofSymbols({ fixed: 0b1, axes: { x: [Number.NaN, 0, 0] } }, [0, 0, 0], 0.5)
+  const bad = supportDofSymbols({ support: { fixed: 0b1 }, csys: { x: [Number.NaN, 0, 0] } }, [0, 0, 0], 0.5)
   assert.deepEqual(bad.symbols[0]?.direction, [1, 0, 0])
 })
 
 test('转动环几何：环平面 ⟂ 轴、箭头落在环上且切向为单位向量', () => {
-  const built = supportDofSymbols({ fixed: 0b111000 }, [0, 0, 2], 0.6)
+  const built = supportDofSymbols({ support: { fixed: 0b111000 } }, [0, 0, 2], 0.6)
   for (const symbol of built.symbols) {
     close(dot(symbol.normal, symbol.basisU), 0)
     close(dot(symbol.normal, symbol.basisV), 0)
@@ -160,6 +161,24 @@ test('perpendicularUnit：对任意方向都给出单位且垂直的向量', () 
     close(norm(side), 1)
     close(dot(side, direction), 0)
   }
+})
+
+test('supportJointsOf：只取带 support 的结点，身份 = joint id + csys', () => {
+  const records = supportJointsOf({
+    joints: [
+      { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
+      { id: 2, coords: [0, 0, 3] },
+      { id: 3, coords: [1, 0, 0], support: { preset: 'spring' }, csys: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } },
+      { id: 0, coords: [9, 9, 9], support: { preset: 'fixed' } },
+    ],
+  })
+  assert.deepEqual(
+    records.map((record) => record.joint),
+    [1, 3],
+  )
+  assert.deepEqual(records[1].csys, { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] })
+  assert.deepEqual(supportJointsOf(null), [])
+  assert.deepEqual(supportJointsOf({ joints: 'bad' }), [])
 })
 
 test('supportLocalAxes：合法基拷贝返回，坏形状退回全局', () => {

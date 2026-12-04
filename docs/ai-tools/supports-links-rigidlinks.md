@@ -49,24 +49,26 @@
 都按 **joint id** 引用；坐标只用于建点。`struct.move_joint` 移动的是 joint，
 引用它的对象一起移动。
 
-### 4.2 支座 Support
+### 4.2 结点支座 Support（结点属性，ADR-0057）
+
+支座**不是独立实体**：它是结点的一个属性 `joints[].support`，没有支座 id，也没有
+`add_support` / `update_support` / `delete_support` 三个旧工具。
 
 | 工具 | 行为 |
 |---|---|
-| `struct.add_support` | 在 **joint id** 上新建支座（`{"joint":3,"preset":"fixed"}`）；输出带 `joint`。 |
-| `struct.update_support` | **补丁式**改 preset / fixed / springs / settlement / axes；省略的键不动。 |
-| `struct.delete_support` | 按 id 删除；支座不被其它实体引用，无级联。 |
+| `struct.set_joint_support` | 在 **joint id** 上设 / 换支座（`{"joint":3,"support":{"preset":"fixed"}}`）；输出 `id` 是 joint id。`remove:true` 移除该结点的支座（`support` 与 `remove` 不能同时给）。 |
+| `struct.set_joint_csys` | 设置 / 清除结点的局部坐标系（`{"joint":3,"csys":{"x":[...],"y":[...],"z":[...]}}`）；`remove:true` 回到全局轴。 |
 
 - `preset` 与 `fixed` 是两套真相：掩码省略时由 preset 解析；**给了就必须与 preset
   一致**（`custom` 例外，必须显式给非空组合）。`preset:'spring'` 必须给 6 个刚度。
 - 弹簧刚度 6 个分量：前 3 个 N/m、后 3 个 N·m/rad；**0 = 该分量不约束**，不是无穷大。
 - `settlement` 是**模型级沉降/偏置**（m、rad）：所有工况共用，工况里的强制位移
   **覆盖**它（不是相加）；向下沉降写负值（全局 Z 向上）。
-- 局部轴 `axes` 三行必须是右手单位正交基；给出后掩码/弹簧/沉降的分量含义都变成
-  该局部系。
-- **换锚点不在 update 能力内**：`joint` 不可改；要换请删除后按新节点重建。
-- 用 `clear:["springs"]` / `clear:["settlement"]` / `clear:["axes"]` / `clear:["fixed"]`
-  清除可选字段（工具 schema 表达不了 `null`）；同一字段同时出现在 patch 与 clear 会拒绝。
+- 局部坐标系 `csys` 三行必须是右手单位正交基；给出后该结点上**支座分量 / 节点荷载
+  分量 / 强制位移分量**都按这个局部系解释；`direction:"gravity"` 恒全局。
+- **换锚点**：支座挂在结点上；把支座挪到另一个结点 = 在目标结点 `set_joint_support`，
+  再对源结点 `set_joint_support` + `remove:true`（两步、各一步撤销）。
+- 工具 DSL 表达不了 `null`：清除用显式 `remove:true`（HTTP 端点用 `support:null` / `csys:null`）。
 
 ### 4.3 连接 Link（两点线性弹簧）
 
@@ -119,7 +121,7 @@
 
 `struct.get_document`、`struct.list_joints`、`struct.get_member`、`struct.query_result`、
 `struct.add_joint`、`struct.delete_joint`、`struct.move_joint`、
-`struct.add_support`、`struct.update_support`、`struct.delete_support`、
+`struct.set_joint_support`、`struct.set_joint_csys`、
 `struct.add_link`、`struct.update_link`、`struct.delete_link`、
 `struct.add_rigid_link`、`struct.update_rigid_link`、`struct.delete_rigid_link`、
 `struct.undo`、`struct.redo`

@@ -12,7 +12,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  SUPPORT_EDIT_ENDPOINT,
   buildProperties,
   buildSupportDofsEdit,
   formatSupportDofs,
@@ -44,6 +43,7 @@ const CUSTOM_SUPPORT = {
   springs: [0, 0, 1e6, 0, 0, 0],
 }
 
+/** v6 夹具输入：支座折叠成 joint #1 的 `support`（ADR-0057）。 */
 function supportDocument(support) {
   return sampleDocument({ supports: [support] })
 }
@@ -71,7 +71,7 @@ function editableView(document, extra = {}) {
   const refreshes = []
   return {
     document,
-    selection: { kind: 'support', id: 8 },
+    selection: { kind: 'node', id: 1 },
     refresh: () => refreshes.push('refresh'),
     refreshes,
     ...extra,
@@ -119,16 +119,16 @@ test('摘要：固定 / 弹簧自由度可读，且不含预设名之外的分�
 test('属性：custom 支座只读显示预设「自定义」、逐自由度清单与弹簧自由度', () => {
   const properties = buildProperties({
     document: supportDocument(CUSTOM_SUPPORT),
-    selection: { kind: 'support', id: 8 },
+    selection: { kind: 'node', id: 1 },
   })
   const valueOf = (label) => properties.rows.find((row) => row.label === label)?.value
-  assert.equal(valueOf(t('workbench.properties.support.preset')), t('workbench.support.custom'))
+  assert.equal(valueOf(t('workbench.node-support')), t('workbench.support.custom'))
   assert.equal(valueOf(t('workbench.properties.support.dofs')), formatSupportDofs(0b100001))
   assert.equal(valueOf(t('workbench.properties.support.spring-dofs')), 'UZ')
   assert.equal(properties.dofsEdit, undefined, '不再返回可编辑区块')
 
   const root = renderDom(
-    renderProperties({ document: supportDocument(CUSTOM_SUPPORT), selection: { kind: 'support', id: 8 } }),
+    renderProperties({ document: supportDocument(CUSTOM_SUPPORT), selection: { kind: 'node', id: 1 } }),
     createStubDocument(),
   )
   assert.equal(

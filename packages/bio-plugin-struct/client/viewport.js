@@ -222,8 +222,8 @@ import {
   memberEndPointsOf,
   memberJointIds,
   memberPointList,
-  supportJointOf,
 } from './joints.js'
+import { supportJointsOf } from './support-symbols.js'
 import * as L from './loads.js'
 import {
   inferDofs,
@@ -277,7 +277,6 @@ import {
 import {
   ISOLATED_NODE_DELETE_EVENT,
   SELECTION_ACTIONS,
-  SUPPORT_DELETE_EVENT,
   contextMenuFor,
   deleteOperationsFor,
   readSelection,
@@ -486,7 +485,7 @@ export const viewportCommands = {
   /**
    * 进入 / 退出点画模式（功能区「建模」三条件命令）。
    *
-   * @param {'member'|'node'|'support'} mode
+   * @param {'member'|'node'} mode
    * @returns {{changed: boolean, active: boolean, message: string}}
    *   `changed=false` 表示没挂载视口 / 模式未知；`message` 是给提示条/dialog 的原话。
    */
@@ -2159,7 +2158,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const viewportSelection = new SelectionStore({
-      primaryKindOrder: ['member', 'node', 'link', 'support'],
+      primaryKindOrder: ['member', 'node', 'link'],
       isSelectable: (item) => selectionGate.isSelectable(item),
     })
 
@@ -2169,9 +2168,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const id of selectedMemberIds()) items.push({ kind: 'member', id })
       for (const id of selectedNodeIdList()) items.push({ kind: 'node', id })
       if (Number.isFinite(store.selectedLink)) items.push({ kind: 'link', id: store.selectedLink })
-      else if (Number.isFinite(store.selectedSupport)) {
-        items.push({ kind: 'support', id: store.selectedSupport })
-      }
       return items
     }
 
@@ -2795,37 +2791,33 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 跟随 `showSupports`：调用方在开关关闭时已经提前 return。
      */
     const addSupportAxesTriads = () => {
-      const geometry = store.geometry
-      if (geometry === null) return
-      for (const restraint of geometry.restraints ?? []) {
-        if (restraint?.axes === undefined || restraint?.axes === null) continue
-        const coords = coordsByNodeId.get(restraint?.node)
+      if (store.geometry === null) return
+      // 局部系是结点属性：有 csys 的结点各画三支局部轴（即使没有支座）。
+      for (const [jointId, csys] of jointCsysAxisBases()) {
+        const coords = coordsByNodeId.get(jointId)
         if (!Array.isArray(coords)) continue
-        const triad = buildSupportAxesTriad(restraint.axes, coords, G.SUPPORT_AXES_LENGTH, palette)
+        const triad = buildSupportAxesTriad(csys, coords, G.SUPPORT_AXES_LENGTH, palette)
         if (triad !== null) groups.restraints.add(triad)
       }
     }
 
     const rebuildRestraints = () => {
       clearGroup(groups.restraints)
-      const geometry = store.geometry
-      if (geometry === null || !store.showSupports) return
+      if (store.geometry === null || !store.showSupports) return
+      // 数据源是**结点属性**（ADR-0057）：`supportJointsOf` 从 `document.joints`
+      // 取 `{ joint, support, csys }`；坐标按 joint id（== 派生结点编号）取。
+      const records = supportJointsOf(store.document)
       const unit = Math.max(0.16, Math.min(1.2, extent * 0.05))
       if (displayPath(store.displayMode) !== 'solid') {
-        const built = buildWireSupports(
-          geometry.restraints ?? [],
-          coordsByNodeId,
-          unit,
-          palette.wireSupport,
-        )
+        const built = buildWireSupports(records, coordsByNodeId, unit, palette.wireSupport)
         if (built !== null) groups.restraints.add(built)
         addSupportAxesTriads()
         return
       }
-      for (const restraint of geometry.restraints ?? []) {
-        const coords = coordsByNodeId.get(restraint?.node)
+      for (const record of records) {
+        const coords = coordsByNodeId.get(record.joint)
         if (!Array.isArray(coords)) continue
-        groups.restraints.add(buildSupportGroup(restraint, coords, unit, palette))
+        groups.restraints.add(buildSupportGroup(record, coords, unit, palette))
       }
       addSupportAxesTriads()
     }
@@ -2973,20 +2965,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 支座自定义轴 → 节点局部的 u/v/w。
+     * 结点局部坐标系（`joint.csys`）→ 节点局部的 u/v/w 三轴。
      *
-     * ADR-0027：文档没有结点实体，局部轴只挂在支座上；同一结点多个支座时
-     * 取**第一条合法轴**（与"同一结点多个支座各带不同轴"的文档边界一致——
-     * 视口不替数据层裁决冲突，只画一个代表方向）。
+     * ADR-0057：局部系属**结点**，不再是支座属性——没有支座的结点也能定义，
+     * 并决定该结点上支座 / 节点荷载 / 强制位移分量的方向。数据源是文档
+     * `joints[].csys`；坏轴由 `supportAxesTriad` 的守卫挡掉（不画 NaN 轴）。
      */
-    const supportAxisBasesByNode = () => {
+    const jointCsysAxisBases = () => {
       const byNode = new Map()
-      for (const restraint of store.geometry?.restraints ?? []) {
-        const nodeId = restraint?.node
-        if (byNode.has(nodeId)) continue
-        const triad = G.supportAxesTriad(restraint.axes, [0, 0, 0], 1)
+      const joints = Array.isArray(store.document?.joints) ? store.document.joints : []
+      for (const joint of joints) {
+        if (joint?.csys === undefined || joint?.csys === null) continue
+        if (!Number.isInteger(joint.id) || joint.id <= 0) continue
+        if (byNode.has(joint.id)) continue
+        const triad = G.supportAxesTriad(joint.csys, [0, 0, 0], 1)
         if (triad === null) continue
-        byNode.set(nodeId, {
+        byNode.set(joint.id, {
           u: triad.arrows[0].dir,
           v: triad.arrows[1].dir,
           w: triad.arrows[2].dir,
@@ -3000,7 +2994,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (store.showNodes === false) return []
       const geometry = store.geometry
       const nodes = geometry?.nodes ?? []
-      const custom = supportAxisBasesByNode()
+      const custom = jointCsysAxisBases()
       const entries = []
       // 自定义轴的节点排在前面：批次只按一个数组上传，顺序不影响画面；
       // 把"真正的局部方向"放第一条让诊断/验收能稳定取样。
@@ -7036,23 +7030,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       })()
     }
     /**
-     * 工作台树行的「删除」动作 → 支座 / 孤立节点删除。
+     * 工作台树行的「删除」动作 → 孤立节点删除。
      *
      * 与连接删除同一套理由：HTTP 写入口只在视口插件（它已经持有 `postDraw`
      * 与撤销点），工作台只派发意图。`handled` 表示"有视口接住了"，失败原因
-     * 由视口的提示条显示（树不重复一套错误文案）。
+     * 由视口的提示条显示（树不重复一套错误文案）。支座没有删除事件：它是
+     * 结点属性，删结点即删支座。
      */
-    const onSupportDeleteRequest = (event) => {
-      const detail = event?.detail
-      if (detail === null || typeof detail !== 'object') return
-      const id = Number(detail.id)
-      if (!Number.isInteger(id) || id <= 0) {
-        detail.handled = false
-        return
-      }
-      detail.handled = true
-      void releaseSupportsByIds([id])
-    }
     const onIsolatedNodeDeleteRequest = (event) => {
       const detail = event?.detail
       if (detail === null || typeof detail !== 'object') return
@@ -7096,7 +7080,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     window.addEventListener(GROUP_HIGHLIGHT_EVENT, onGroupHighlight)
     window.addEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
     window.addEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
-    window.addEventListener(SUPPORT_DELETE_EVENT, onSupportDeleteRequest)
     window.addEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
 
     // 预设 → 复选框：**只做快捷填充**。选 custom 时保留当前勾选（用户从某个
@@ -7200,7 +7183,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       drawSaving = true
       supportFooter.confirm.disabled = true
       try {
-        const result = await postDraw('/api/struct/supports', built.payload)
+        // 支座是结点属性（ADR-0057）：写 `PATCH /api/struct/joints/:id {support}`，
+        // 不再有 `/api/struct/supports` 实体端点，也没有支座 id 可回显。
+        const result = await patchDraw(
+          `/api/struct/joints/${String(pendingSupport.joint)}`,
+          built.payload,
+        )
         if (!result.ok) {
           showSupportError(issueTextOf(result.payload))
           applyDrawState(
@@ -7211,18 +7199,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
           return
         }
-        const id = Number(result.payload?.id)
+        const jointId = pendingSupport.joint
         closeDrawDialogs()
         pendingSupport = null
         // 刚加的支座要看得见（默认图层是关的）——否则用户以为没生效。
         store.setShowSupports(true)
         await store.scheduleGeometryRefresh()
         applyDrawState(exitDrawMode())
-        notifyDraw(
-          Number.isInteger(id) && id > 0
-            ? t('struct.viewport.support.created-id', { id })
-            : t('struct.viewport.support.created'),
-        )
+        notifyDraw(t('struct.viewport.support.created-id', { id: jointId }))
       } finally {
         drawSaving = false
         supportFooter.confirm.disabled = false
@@ -7488,7 +7472,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
     const postDraw = (url, body) => requestDraw(url, 'POST', body)
-    const deleteDraw = (url, body) => requestDraw(url, 'DELETE', body)
+    const patchDraw = (url, body) => requestDraw(url, 'PATCH', body)
 
     const notifyDraw = (text) => {
       const message =
@@ -7676,63 +7660,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
-    /**
-     * 删除一组支座（`POST /api/struct/restraints {action:'remove'}`）。
-     *
-     * 入口有三处：模型树支座行的「删除」、右键「释放约束…」、Delete 键。
-     * 找不到目标时给**可操作**提示（"该端点没有支座可释放"），不是静默无反应。
-     */
-    const releaseSupportsByIds = async (ids) => {
-      if (deletingObjects) return
-      const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
-      if (wanted.length === 0) {
-        showToast(t('struct.viewport.release-none'), 'warn')
-        return
-      }
-      if (reportLocked('delete')) return
-      // 多选释放 = 一次用户动作：所有请求共用一个历史键（撤销一次全部恢复）。
-      const batchHistory =
-        wanted.length > 1
-          ? {
-              historyGroup: newHistoryGroup(),
-              historyLabel: t('struct.viewport.history-release-many', {
-                count: wanted.length,
-              }),
-            }
-          : {}
-      deletingObjects = true
-      const failed = []
-      let removed = 0
-      try {
-        for (const id of wanted) {
-          const result = await deleteDraw(
-            `/api/struct/supports/${String(id)}`,
-            { ...batchHistory },
-          )
-          if (result.ok) removed += 1
-          else failed.push(`#${id}（${issueTextOf(result.payload)}）`)
-        }
-        if (removed > 0) {
-          if (store.selectionRef?.kind === 'support') store.select(null)
-          await store.refreshDocument()
-        }
-        if (failed.length === 0) {
-          showToast(t('struct.viewport.release-done', { count: removed }))
-        } else {
-          showToast(
-            t('struct.viewport.release-partial', {
-              removed,
-              failed: failed.length,
-              list: failed.join('; '),
-            }),
-            'warn',
-          )
-        }
-      } finally {
-        deletingObjects = false
-      }
-    }
-
     /** 删除当前选中的一条连接（树行动作与 Delete 键共用）。 */
     const deleteLinkById = async (id) => {
       if (deletingObjects) return
@@ -7835,8 +7762,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             }))
           )
             return
-        } else if (operation.action === SELECTION_ACTIONS.releaseSupports) {
-          await releaseSupportsByIds(operation.ids)
         } else if (operation.action === SELECTION_ACTIONS.deleteLink) {
           await deleteLinkById(operation.ids[0])
         } else if (operation.action === SELECTION_ACTIONS.deleteIsolated) {
@@ -7853,10 +7778,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         await deleteMembersByIds(summary.frameIds, { shell: false, skipConfirm: true })
       } else if (action === SELECTION_ACTIONS.deleteShells) {
         await deleteMembersByIds(summary.shellIds, { shell: true, skipConfirm: true })
-      } else if (action === SELECTION_ACTIONS.releaseSupports) {
-        await releaseSupportsByIds(
-          summary.kind === 'support' ? [summary.supportId] : summary.attachedSupportIds,
-        )
       } else if (action === SELECTION_ACTIONS.deleteLink) {
         await deleteLinkById(summary.linkId)
       } else if (action === SELECTION_ACTIONS.deleteIsolated) {
@@ -8095,7 +8016,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       window.removeEventListener(GROUP_HIGHLIGHT_EVENT, onGroupHighlight)
       window.removeEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
       window.removeEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
-      window.removeEventListener(SUPPORT_DELETE_EVENT, onSupportDeleteRequest)
       window.removeEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
       closeDrawDialogs()
       pendingMember = null

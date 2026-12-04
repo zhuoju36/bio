@@ -5,10 +5,11 @@
  *
  *  - 节点是**坐标簇**：`delete_joint` 只删孤立节点，被构件 / Link / 刚性连接 /
  *    编组引用时整条拒绝，错误里点名引用方；
- *  - 支座 / Link / 刚性连接的增改删各占**恰好一步**历史，失败不写文档、不占步；
+ *  - 结点支座 / 局部系 / Link / 刚性连接的增改删各占**恰好一步**历史，
+ *    失败不写文档、不占步；支座是结点属性（ADR-0057），没有支座 id；
  *  - 非法自由度掩码、全 0 刚度、负刚度、缺弹簧、自连接等都由领域层拒绝，
  *    不是工具层悄悄放行；
- *  - 同一能力在 **HTTP 请求层**（`restraintsRequest` / `linksRequest` /
+ *  - 同一能力在 **HTTP 请求层**（`jointPatchRequest` / `linksRequest` /
  *    `rigidLinksRequest` / `nodesRequest`）与工具层给出同一结论。
  *
  * 服务面用真的 `StructWorkbench`（不装求解器）：撤销记账、文档校验与派生
@@ -34,9 +35,9 @@ import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
 import {
+  jointPatchRequest,
   linksRequest,
   nodesRequest,
-  restraintsRequest,
   rigidLinksRequest,
 } from './struct-edit.ts'
 import { structEditTools } from './struct-tools-edit.ts'
@@ -158,7 +159,6 @@ function documentOf(harness: Harness): ProjectDocumentV7 {
 function isolatedJointCoords(document: ProjectDocumentV7) {
   const referenced = new Set<number>()
   for (const member of document.members) for (const id of member.joints) referenced.add(id)
-  for (const support of document.supports) referenced.add(support.joint)
   for (const group of document.groups) for (const id of group.jointIds ?? []) referenced.add(id)
   const isolated = document.joints.filter((joint) => !referenced.has(joint.id))
   return isolated.length === 0 ? undefined : isolated.map((joint) => joint.coords)
@@ -181,14 +181,13 @@ function numberField(value: Record<string, unknown>, key: string): number {
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：11 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
+test('工具表：10 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
   const harness = createHarness()
   for (const name of [
     'struct.add_joint',
     'struct.delete_joint',
-    'struct.add_support',
-    'struct.update_support',
-    'struct.delete_support',
+    'struct.set_joint_support',
+    'struct.set_joint_csys',
     'struct.add_link',
     'struct.update_link',
     'struct.delete_link',
@@ -285,63 +284,111 @@ test('delete_joint：被 Link 引用时整条拒绝；解除引用后删除并�
   if (!missing.ok) assert.match(missing.error, /引用/)
 })
 
-/* ────────────────────────────── 支座 ────────────────────────────── */
+/* ────────────────────────────── 结点支座 / 局部系 ────────────────────────────── */
 
-test('支座：add/update/delete 各一步 undo；预设-掩码冲突与缺 joint 拒绝', async () => {
+test('支座：set_joint_support 设 / 改 / 移除各一步 undo；预设-掩码冲突与缺 joint 拒绝', async () => {
   const harness = createHarness()
   const before = undoSteps(harness)
   const joint = memberJointId(harness, 1, 'i')
 
-  const added = await call(harness, 'struct.add_support', {
-    support: { joint, preset: 'pinned', settlement: [0, 0, -0.01, 0, 0, 0] },
+  const added = await call(harness, 'struct.set_joint_support', {
+    joint,
+    support: { preset: 'pinned', settlement: [0, 0, -0.01, 0, 0, 0] },
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
-  const supportId = added.ok ? numberField(added.value, 'id') : 0
-  if (added.ok) assert.equal(added.value.joint, joint, '输出带锚定的 joint id')
-  assert.equal(documentOf(harness).supports.length, 1)
-  assert.equal(documentOf(harness).supports[0]?.preset, 'pinned')
-  assert.deepEqual(documentOf(harness).supports[0]?.settlement, [0, 0, -0.01, 0, 0, 0])
+  if (added.ok) assert.equal(added.value.id, joint, '输出用 joint id（支座没有独立 id）')
+  const afterAdd = documentOf(harness).joints.find((candidate) => candidate.id === joint)
+  assert.equal(afterAdd?.support?.preset, 'pinned')
+  assert.deepEqual(afterAdd?.support?.settlement, [0, 0, -0.01, 0, 0, 0])
   assert.equal(undoSteps(harness), before + 1)
 
-  const updated = await call(harness, 'struct.update_support', {
-    id: supportId,
-    patch: { preset: 'fixed' },
-    clear: ['settlement'],
+  const updated = await call(harness, 'struct.set_joint_support', {
+    joint,
+    support: { preset: 'fixed' },
   })
   assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
-  const updatedSupport = documentOf(harness).supports[0]
-  assert.equal(updatedSupport?.preset, 'fixed')
-  assert.equal(updatedSupport?.settlement, undefined, 'clear 必须真的清除可选字段')
+  assert.equal(
+    documentOf(harness).joints.find((candidate) => candidate.id === joint)?.support?.settlement,
+    undefined,
+    '整条定义替换：旧的 settlement 不残留',
+  )
   assert.equal(undoSteps(harness), before + 2)
 
-  const mismatch = await call(harness, 'struct.update_support', {
-    id: supportId,
-    patch: { preset: 'pinned', fixed: 63 },
+  const mismatch = await call(harness, 'struct.set_joint_support', {
+    joint,
+    support: { preset: 'pinned', fixed: 63 },
   })
   assert.equal(mismatch.ok, false, '预设与掩码不一致必须拒绝')
   if (!mismatch.ok) assert.match(mismatch.error, /唯一映射|两套真相/)
   assert.equal(undoSteps(harness), before + 2, '失败不占撤销步')
 
-  const missingJoint = await call(harness, 'struct.add_support', {
-    support: { joint: 99, preset: 'fixed' },
+  const missingJoint = await call(harness, 'struct.set_joint_support', {
+    joint: 99,
+    support: { preset: 'fixed' },
   })
   assert.equal(missingJoint.ok, false)
   if (!missingJoint.ok) assert.match(missingJoint.error, /joint-not-found|节点 99/)
 
-  const springWithoutStiffness = await call(harness, 'struct.add_support', {
-    support: { joint: memberJointId(harness, 2, 'i'), preset: 'spring' },
+  const springWithoutStiffness = await call(harness, 'struct.set_joint_support', {
+    joint: memberJointId(harness, 2, 'i'),
+    support: { preset: 'spring' },
   })
   assert.equal(springWithoutStiffness.ok, false, '弹性支座必须给刚度')
   if (!springWithoutStiffness.ok) assert.match(springWithoutStiffness.error, /弹簧/)
 
-  const removed = await call(harness, 'struct.delete_support', { id: supportId })
+  const removed = await call(harness, 'struct.set_joint_support', { joint, remove: true })
   assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
-  assert.deepEqual(documentOf(harness).supports, [])
+  assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.support, undefined)
   assert.equal(undoSteps(harness), before + 3)
 
   const undo = await call(harness, 'struct.undo')
   assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
-  assert.equal(documentOf(harness).supports.length, 1, '撤销恢复被删支座')
+  assert.equal(
+    documentOf(harness).joints.find((candidate) => candidate.id === joint)?.support?.preset,
+    'fixed',
+    '撤销恢复被移除的支座',
+  )
+})
+
+test('局部系：set_joint_csys 写入 / 清除；非法轴基拒绝且不写', async () => {
+  const harness = createHarness()
+  const joint = memberJointId(harness, 1, 'j')
+  const before = undoSteps(harness)
+  const axes = { x: [1, 0, 0], y: [0, 0, 1], z: [0, -1, 0] }
+
+  const set = await call(harness, 'struct.set_joint_csys', { joint, csys: axes })
+  assert.equal(set.ok, true, set.ok ? '' : set.error)
+  assert.deepEqual(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.csys, axes)
+  assert.equal(undoSteps(harness), before + 1)
+
+  const bad = await call(harness, 'struct.set_joint_csys', {
+    joint,
+    csys: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 0] },
+  })
+  assert.equal(bad.ok, false, '零向量不是单位基')
+  if (!bad.ok) assert.match(bad.error, /joint-csys/)
+  assert.equal(undoSteps(harness), before + 1, '失败不占撤销步')
+
+  const cleared = await call(harness, 'struct.set_joint_csys', { joint, remove: true })
+  assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
+  assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.csys, undefined)
+})
+
+test('工具 execute 同时容忍 HTTP 契约的 null（绕过 runTool schema 校验的脚本路径）', async () => {
+  const harness = createHarness()
+  const joint = memberJointId(harness, 1, 'i')
+  const tool = toolNamed(harness, 'struct.set_joint_support')
+  await tool.execute(
+    { joint, support: { preset: 'fixed' } },
+    { callId: 'null-contract-set', caller: 'agent', confirmed: true },
+  )
+  assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.support?.preset, 'fixed')
+  // HTTP 契约写 support:null；工具 DSL 用 remove:true，但 execute 两条路都接。
+  await tool.execute(
+    { joint, support: null as unknown as undefined },
+    { callId: 'null-contract-clear', caller: 'agent', confirmed: true },
+  )
+  assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.support, undefined)
 })
 
 /* ────────────────────────────── Link ────────────────────────────── */
@@ -504,24 +551,21 @@ test('HTTP 同一能力：nodes 删除被引用拒绝；supports/links/rigid-lin
   }
   assert.deepEqual(documentOf(harness), before, '被拒绝的 HTTP 删除不改文档')
 
-  const support = restraintsRequest(harness.workbench, {
-    action: 'create',
-    support: { joint: memberJointId(harness, 1, 'j'), preset: 'fixed' },
+  const supportJoint = memberJointId(harness, 1, 'j')
+  const support = jointPatchRequest(harness.workbench, supportJoint, {
+    support: { preset: 'fixed' },
   })
   assert.equal(support.ok, true, support.ok ? '' : JSON.stringify(support.issues))
-  const supportId = support.ok ? support.id ?? 0 : 0
-  const supportUpdated = restraintsRequest(harness.workbench, {
-    action: 'update',
-    id: supportId,
-    patch: { preset: 'pinned' },
+  const supportUpdated = jointPatchRequest(harness.workbench, supportJoint, {
+    support: { preset: 'pinned' },
   })
   assert.equal(supportUpdated.ok, true, supportUpdated.ok ? '' : JSON.stringify(supportUpdated.issues))
-  const supportRemoved = restraintsRequest(harness.workbench, {
-    action: 'remove',
-    id: supportId,
-  })
-  assert.equal(supportRemoved.ok, true, 'HTTP 支座删除应成功')
-  assert.equal(documentOf(harness).supports.length, 0)
+  const supportRemoved = jointPatchRequest(harness.workbench, supportJoint, { support: null })
+  assert.equal(supportRemoved.ok, true, 'HTTP 支座移除应成功')
+  assert.equal(
+    documentOf(harness).joints.filter((candidate) => candidate.support !== undefined).length,
+    0,
+  )
 
   const linkId = linked.ok ? linked.id ?? 0 : 0
   const linkUpdated = linksRequest(harness.workbench, {

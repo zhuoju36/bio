@@ -203,7 +203,7 @@ test('describeMirrorPreview：将新建计数 + 非对称截面 warning 计数',
       asymmetricMembers: 2,
     },
   })
-  assert.match(text, /将新建 2 构件、3 支座、4 荷载条目/)
+  assert.match(text, /将新建 2 构件、3 个带支座的节点、4 荷载条目/)
   assert.match(text, /1 条连接/)
   assert.match(text, /跳过 1 个锚点不在副本内的条目/)
   assert.match(text, /2 个非对称截面 warning/)
@@ -229,7 +229,7 @@ test('镜像对话框：打开即算预览（X=0 快捷平面），应用 = mirr
     addToGroups: false,
   })
   assert.match(handle.body.textContent, /选中：1 个构件、0 条连接/)
-  assert.match(handle.body.textContent, /将新建 1 构件、1 支座、3 荷载条目/)
+  assert.match(handle.body.textContent, /将新建 1 构件、1 个带支座的节点、3 荷载条目/)
   // P155：说明从正文末尾挪到窗口标题下的 description（不再和正文重复）。
   assert.match(host.last().options.description, /镜像只是复制方式/)
 
@@ -239,7 +239,7 @@ test('镜像对话框：打开即算预览（X=0 快捷平面），应用 = mirr
   assert.deepEqual(calls.mirror[0].plane, { point: [0, 0, 0], normal: [1, 0, 0] })
   assert.equal(host.last().isClosed(), true, '成功后关窗')
   assert.equal(calls.reload, 1)
-  assert.match(notifications[0]?.message ?? '', /已镜像复制 1 个构件、1 个支座、3 条荷载条目/)
+  assert.match(notifications[0]?.message ?? '', /已镜像复制 1 个构件、1 个带支座的节点、3 条荷载条目/)
 })
 
 test('镜像对话框：切自定义平面后输入进请求；切回快捷平面时 point 归零', async () => {

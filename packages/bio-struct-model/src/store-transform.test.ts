@@ -29,6 +29,7 @@ import type {
   DocumentRigidLink,
   FrameSectionDef,
   Group,
+  LocalAxes,
   Point3,
   ProjectDocument,
   ProjectDocumentV7,
@@ -101,6 +102,17 @@ function portalDocumentV6(): ProjectDocument {
 /** 门式刚架（v7）：坐标形状由构造核心一次性落成 joints。 */
 function portalDocument(): ProjectDocumentV7 {
   return documentV7FromV6Shape(portalDocumentV6()).document
+}
+
+/** 绕全局 z 轴转 90° 的右手单位基（精确 0 / ±1，数值断言没有浮点尾巴）。 */
+const CSYS_90: LocalAxes = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }
+
+/** 给每个结点挂同一套局部坐标系（验证"属性随结点一起变换"）。 */
+function withCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocumentV7 {
+  return {
+    ...document,
+    joints: document.joints.map((joint) => ({ ...joint, csys })),
+  }
 }
 
 /** 基本文档 + 一条 Link、刚性连接、孤立锚点、组（由 v6 坐标形状构造）。 */
@@ -509,6 +521,38 @@ test('rotate：轴穿过全部选中节点 → 坐标不变、不占撤销步、
   assert.match(result.warnings.join('\n'), /没有改变任何节点坐标/)
   assert.equal(store.commands.size, stepsBefore)
   assert.deepEqual(documentOf(store), before)
+})
+
+test('rotate：csys 三行按旋转矩阵一起转；平移不改轴基（ADR-0057 §6）', () => {
+  const store = StructModelStore.from(withCsys(portalDocument(), CSYS_90))
+  const moving = store.jointAt([6, 0, 4])
+  assert.ok(moving !== undefined)
+  store.transformSelection({
+    kind: 'rotate',
+    targets: { memberIds: [1, 2, 3] },
+    pivot: [0, 0, 0],
+    axis: [0, 0, 1],
+    angle: 90,
+  })
+  // 结点 (6,0,4) 绕竖轴 +90° → (0,6,4)，identity 不变；局部轴基的三行同样转 90°：
+  // x=(0,1,0) → (−1,0,0)；y=(−1,0,0) → (0,−1,0)；z 在转轴上不变。
+  assert.deepEqual(store.getJoint(moving.id)?.coords, [0, 6, 4])
+  assert.deepEqual(store.getJoint(moving.id)?.csys, {
+    x: [-1, 0, 0],
+    y: [0, -1, 0],
+    z: [0, 0, 1],
+  })
+
+  // 平移：轴基逐位不变（平移没有线性部分，不该动方向）。
+  const translated = StructModelStore.from(withCsys(portalDocument(), CSYS_90))
+  const target = translated.jointAt([0, 0, 0])
+  assert.ok(target !== undefined)
+  translated.transformSelection({
+    kind: 'translate',
+    targets: { memberIds: [1, 2, 3] },
+    delta: [1, 2, 3],
+  })
+  assert.deepEqual(translated.getJoint(target.id)?.csys, CSYS_90)
 })
 
 test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）', () => {

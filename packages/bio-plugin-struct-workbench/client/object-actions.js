@@ -1,10 +1,13 @@
 /**
- * 模型树行内删除动作：**支座**与**孤立节点**。
+ * 模型树行内删除动作：**孤立节点**。
  *
- * 为什么不是面板直接 POST：支座与孤立节点的 HTTP 写入口在 `bio-plugin-struct`
+ * 为什么不是面板直接 POST：孤立结点的 HTTP 写入口在 `bio-plugin-struct`
  * 的视口插件里（`postDraw` + 文档级撤销点都在那边），工作台只派发意图。
  * 这与 `link-model.js` 的「删除连接」完全同构：窗口事件 + `detail.handled`
  * 回答"有没有视口接住"——没装视口时如实提示，不假装删掉了。
+ *
+ * **支座没有删除动作**（ADR-0057）：支座是结点属性，删结点即删支座；
+ * 清掉某个结点的支座走结点支座对话框，不再有"支座实体"可删。
  *
  * 二次确认沿用与连接删除同一约定：走宿主的统一消息对话框
  * （`api.ui.confirm`，P155）；拿不到确认能力时**拒绝删除并报错**。
@@ -13,9 +16,6 @@
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
-
-/** 工作台 → 视口：删除一个支座。`detail = { id, handled }`。 */
-export const SUPPORT_DELETE_EVENT = 'bio:struct-support-delete'
 
 /** 工作台 → 视口：删除一个孤立结点（按 joint id）。`detail = { joint, handled }`。 */
 export const ISOLATED_NODE_DELETE_EVENT = 'bio:struct-isolated-node-delete'
@@ -64,31 +64,6 @@ function dispatch(targetWindow, eventName, detail) {
   }
   targetWindow.dispatchEvent(new CustomEvent(eventName, { detail }))
   return detail.handled === true
-}
-
-/**
- * 请求删除一个支座（模型树支座行的「删除」）。
- *
- * @returns {boolean} 是否被视口接住并执行
- */
-export async function requestSupportDelete(view, support, targetWindow = defaultWindow()) {
-  if (refuseWhenLocked(view, 'tree-delete')) return false
-  const id = finiteNumber(support?.id)
-  if (id === undefined || id <= 0 || !Number.isInteger(id)) return false
-  if (
-    !(await confirmOrAllow(view, t('workbench.support.delete-confirm', { id: String(id) }), {
-      title: '删除支座',
-      detail: '可以用撤销恢复。',
-      confirmLabel: '删除',
-      tone: 'danger',
-    }))
-  ) {
-    return false
-  }
-  const detail = { id, handled: false }
-  if (dispatch(targetWindow, SUPPORT_DELETE_EVENT, detail)) return true
-  view?.api?.notify?.(t('workbench.support.delete-unavailable'), 'error')
-  return false
 }
 
 /**

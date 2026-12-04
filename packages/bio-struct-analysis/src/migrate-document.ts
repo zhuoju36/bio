@@ -26,6 +26,7 @@ import {
   FORMAT_VERSION,
   FORMAT_VERSION_V7,
   NODE_SNAP_TOLERANCE,
+  isLocalAxesShape,
   nodeKey,
   normalizeNodeRefs,
 } from './document.ts'
@@ -37,13 +38,14 @@ import type {
   Group,
   GroupV7,
   Joint,
+  JointSupport,
   LoadPatternV7,
+  LocalAxes,
   MemberEnd,
   Point3,
   ProjectDocument,
   ProjectDocumentV7,
   Support,
-  SupportV7,
   SurfaceCorners,
 } from './document.ts'
 import type { DocumentIssue } from './validate-document.ts'
@@ -119,6 +121,76 @@ function isPoint3Value(value: unknown): value is Point3 {
     value.length === 3 &&
     value.every((component) => typeof component === 'number' && Number.isFinite(component))
   )
+}
+
+/** 有限数值守卫（荷载分量 / 坐标基分量都用它）。 */
+function isFiniteNumberValue(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** 结点荷载的力 / 力矩分量键（与 `validate-document.ts` 的 `NODAL_COMPONENT_KEYS` 口径一致）。 */
+const NODAL_FORCE_KEYS = ['fx', 'fy', 'fz'] as const
+const NODAL_MOMENT_KEYS = ['mx', 'my', 'mz'] as const
+/** 强制位移的分量键（平动 / 转动）。 */
+const DISPLACEMENT_TRANSLATION_KEYS = ['ux', 'uy', 'uz'] as const
+const DISPLACEMENT_ROTATION_KEYS = ['rx', 'ry', 'rz'] as const
+
+/**
+ * 局部 → 全局：`v_global = Rᵀ·v_local = c_x·x + c_y·y + c_z·z`（ADR-0057 §2）。
+ *
+ * `axes` 的三行是局部轴在全局中的方向余弦（R 的行 = 局部轴），所以全局第 `i`
+ * 个分量是三个局部系数乘各自轴的第 `i` 个分量之和。力与力矩同为向量，右手
+ * 单位基（det = +1）下用**同一个**变换。
+ */
+function localVectorToGlobal(
+  axes: LocalAxes,
+  components: readonly [number, number, number],
+): [number, number, number] {
+  const [cx, cy, cz] = components
+  return [
+    cx * axes.x[0] + cy * axes.y[0] + cz * axes.z[0],
+    cx * axes.x[1] + cy * axes.y[1] + cz * axes.z[1],
+    cx * axes.x[2] + cy * axes.y[2] + cz * axes.z[2],
+  ]
+}
+
+/**
+ * 把 v7 荷载的分量按结点 `csys` **旋转回全局**，供 v6 视图使用。
+ *
+ * v6 的结点荷载 / 强制位移分量是**全局**语义，而 v7 在结点有 `csys` 时是局部
+ * 语义（ADR-0057 §2）；视图必须完成这次换算，否则 v6 校验器（含
+ * `nodal-load-conflict` 的合力求和）会按错误方向累加。
+ *
+ * 规则：
+ *  - 没有 `csys` / 分量不是对象 → 原样返回；
+ *  - 某一轴（平动 / 转动）有过至少一个分量、且所有已写分量都是有限数 → 写回
+ *    **三个**全局分量（缺失分量按 0 参与旋转：局部 `fz` 在倾斜基下确实有全局
+ *    `fx/fy`，只写 `fz` 会让合力方向错）；
+ *  - 已写分量里有非有限数 → 原样返回，把坏值留给 v6 校验器按原值报错，不在
+ *    视图层把它悄悄变成 0。
+ */
+function componentsToGlobal(
+  raw: unknown,
+  axes: LocalAxes | undefined,
+  translationKeys: readonly [string, string, string],
+  rotationKeys: readonly [string, string, string],
+): unknown {
+  if (axes === undefined || !isRecord(raw)) return raw
+  const next: Record<string, unknown> = { ...raw }
+  const rotateTriple = (keys: readonly [string, string, string]): void => {
+    const present = keys.map((key) => raw[key]).filter((value) => value !== undefined)
+    if (present.length === 0) return
+    if (!present.every(isFiniteNumberValue)) return
+    const values = keys.map((key) => {
+      const value = raw[key]
+      return isFiniteNumberValue(value) ? value : 0
+    }) as [number, number, number]
+    const global = localVectorToGlobal(axes, values)
+    for (const [index, key] of keys.entries()) next[key] = global[index]
+  }
+  rotateTriple(translationKeys)
+  rotateTriple(rotationKeys)
+  return next
 }
 
 interface JointTableBuilder {
@@ -529,10 +601,18 @@ export function documentV7FromV6Shape(
     addJoint(builder, point)
   }
 
-  // ── 5. supports：{kind:'member-end'} → joint ──────────────────
+  // ── 5. supports：{kind:'member-end'} → 目标 joint 的 support / csys ──
+  //
+  // ADR-0057 §8：支座不再是独立实体。v6 的 `axes` 上移成目标结点的 `csys`，
+  // 其余力学字段原样折成 `joints[].support`。同一 joint 出现多条 v6 支座时
+  // **显式报错**（不静默取其一）：两条支座的掩码 / 弹簧 / 沉降可能不同，静默
+  // 合并成一条等于替用户删掉一份约束。
   const rawSupports: unknown = raw['supports']
   const v6Supports: readonly unknown[] = Array.isArray(rawSupports) ? rawSupports : []
-  const supportsV7: SupportV7[] = []
+  const jointSupportById = new Map<number, JointSupport>()
+  const jointCsysById = new Map<number, LocalAxes>()
+  /** 每个 joint 已经折叠过的 v6 支座 id，用于重复报错文案。 */
+  const supportIdsByJoint = new Map<number, number[]>()
   for (const support of v6Supports) {
     if (!isRecord(support)) continue
     const id: unknown = support['id']
@@ -549,9 +629,32 @@ export function documentV7FromV6Shape(
       })
       continue
     }
-    const { target: _target, ...rest } = support
+    const previous = jointSupportById.get(joint)
+    if (previous !== undefined) {
+      supportIdsByJoint.get(joint)?.push(typeof id === 'number' ? id : 0)
+      issues.push({
+        code: 'support-target-duplicate',
+        severity: 'error',
+        message:
+          `结点 ${joint} 上有多个 v6 支座声明（${(supportIdsByJoint.get(joint) ?? [])
+            .filter((supportId) => supportId > 0)
+            .map((supportId) => `支座 ${supportId}`)
+            .join('、')}）：v7 的支座是结点属性，一个结点只能有一条；` +
+          '构造保留了先出现的一条并**显式报告**，另一条的掩码 / 弹簧 / 沉降 / 局部轴不会被静默合并。' +
+          '请在 v6 文档里把两条合并成一条（或分到不同构件端点）后重新构造。',
+        ...(typeof id === 'number' ? { subject: id } : { subject: joint }),
+      })
+      continue
+    }
+    supportIdsByJoint.set(joint, typeof id === 'number' ? [id] : [])
+    const { id: _id, target: _target, axes: rawAxes, ...mechanics } = support
+    void _id
     void _target
-    supportsV7.push({ ...rest, joint } as unknown as SupportV7)
+    jointSupportById.set(joint, mechanics as unknown as JointSupport)
+    // 轴基不在这里校验：构造不是校验器，坏形状也原样折进去，由
+    // `validateProjectDocumentV7` 的 `joint-csys-*` 逐条报出（丢弃会让用户
+    // 看不出"文件里本来有轴"）。
+    if (rawAxes !== undefined) jointCsysById.set(joint, rawAxes as LocalAxes)
   }
 
   // ── 6. groups：nodeRefs（坐标）→ jointIds ────────────────────
@@ -716,15 +819,28 @@ export function documentV7FromV6Shape(
   void _removedPatterns
   void _removedRigidLinks
   void _removedNextId
+  // 支座 / 局部轴是**结点属性**（ADR-0057）：把第 5 步折叠进两张表的记录
+  // 合并回 joints。没有属性的结点保持原对象，让"缺省 = 自由结点 / 全局轴"
+  // 的文档形状逐位不变。
+  const jointsV7: Joint[] = builder.joints.map((joint) => {
+    const support = jointSupportById.get(joint.id)
+    const csys = jointCsysById.get(joint.id)
+    if (support === undefined && csys === undefined) return joint
+    return {
+      ...joint,
+      ...(csys === undefined ? {} : { csys }),
+      ...(support === undefined ? {} : { support }),
+    }
+  })
+
   const documentV7 = {
     ...restDocument,
     formatVersion: FORMAT_VERSION_V7,
     nextId,
     nextJointId,
-    joints: builder.joints,
+    joints: jointsV7,
     members: membersV7,
     groups: groupsV7,
-    supports: supportsV7,
     patterns: patternsV7,
     ...(rigidLinksV7.length === 0 ? {} : { rigidLinks: rigidLinksV7 }),
   } as unknown as ProjectDocumentV7
@@ -758,12 +874,16 @@ export interface ToV6ViewOptions {
  * 投影规则（与构造严格互逆，往返在几何上无损）：
  *  - `members[].joints` → `points / corners / vertices`（frame 两端、
  *    surface 3/4 角点、solid vertices、link positions）；
- *  - `supports[].joint` → `{kind:'member-end', member, end}`：在引用该 joint
- *    的构件端点里按"**member id 最小、end 优先 i**"选一个（v6 对同坐标多构件
- *    的既有规范化规则）；找不到构件端点时**报 issue 并丢弃该支座**，不造假锚点；
+ *  - `joints[].support` → `supports[]`（`{kind:'member-end', member, end}`）：
+ *    `id` 从 `nextId` 起顺序发号（视图水位线同步抬高）；在引用该 joint 的构件
+ *    端点里按"**member id 最小、end 优先 i**"选一个（v6 对同坐标多构件的既有
+ *    规范化规则）；找不到构件端点时**报 error issue 并丢弃该支座**，不造假锚点；
+ *  - `joints[].csys` → 该支座的 `axes`；**有 csys 但无 support** 的 joint 报
+ *    `view-joint-csys-not-representable`（warning：v6 形状无处安放，派生仍按 v7 用）；
+ *  - 结点荷载 / 强制位移在视图里**旋转回全局**（v6 语义是全局，ADR-0057 §2）；
  *  - `groups[].jointIds` → `nodeRefs` 坐标（经 `normalizeNodeRefs` 量化 + 排序）；
  *  - 无构件引用的 joint → `isolatedNodes`（坐标）；
- *  - `nextId` 原样，`formatVersion` 写回 6。
+ *  - `formatVersion` 写回 6。
  *
  */
 export function toV6View(
@@ -775,12 +895,16 @@ export function toV6View(
   }
   const joints = Array.isArray(documentV7.joints) ? documentV7.joints : []
   const jointById = new Map<number, Point3>()
+  /** 结点的局部坐标系（只有形状合法的才参与旋转；坏形状交给 v7 校验器报）。 */
+  const jointAxesById = new Map<number, LocalAxes>()
   for (const joint of joints) {
     if (!isRecord(joint)) continue
     const id: unknown = joint['id']
     const coords: unknown = joint['coords']
     if (typeof id !== 'number' || !Number.isInteger(id) || !isPoint3Value(coords)) continue
     if (!jointById.has(id)) jointById.set(id, coords)
+    const rawCsys: unknown = joint['csys']
+    if (isLocalAxesShape(rawCsys) && !jointAxesById.has(id)) jointAxesById.set(id, rawCsys)
   }
 
   /** 某构件的 joint 坐标；任一引用缺失时返回 `undefined`。 */
@@ -971,31 +1095,69 @@ export function toV6View(
     }
   }
 
-  // ── 支座：joint → {kind:'member-end'}；找不到端点不造假锚点 ─────
+  // ── 支座：joints[].support → {kind:'member-end'}；找不到端点不造假锚点 ──
+  //
+  // ADR-0057 §8：支座是结点属性，v6 视图必须把它重新展开成独立实体（v6 的
+  // 内容层规则仍按 `Support[]` 写）。`id` 从 `documentV7.nextId` 起顺序发号，
+  // 视图 `nextId` 同步抬到新号之上，否则 v6 校验器会报 `next-id-too-small`。
+  // 结点 `csys` 写进该支座的 `axes`；**有 csys 但无 support** 的结点在 v6 形状
+  // 里无处安放 → warning（派生仍按 v7 用它，视图只是少了这份信息）。
   const supportsV6: Support[] = []
-  const rawSupports: unknown = documentV7.supports
-  const supportsV7: readonly unknown[] = Array.isArray(rawSupports) ? rawSupports : []
-  for (const rawSupport of supportsV7) {
-    if (!isRecord(rawSupport)) continue
-    const support = rawSupport as unknown as SupportV7
-    const anchor = anchorByJoint.get(support.joint)
+  let nextSupportId = documentV7.nextId
+  const jointsWithId = joints.filter(
+    (joint): joint is Record<string, unknown> =>
+      isRecord(joint) && typeof joint['id'] === 'number' && Number.isInteger(joint['id']),
+  )
+  jointsWithId.sort((left, right) => (left['id'] as number) - (right['id'] as number))
+  for (const joint of jointsWithId) {
+    const jointId = joint['id'] as number
+    const rawSupport: unknown = joint['support']
+    const axes = jointAxesById.get(jointId)
+    if (rawSupport === undefined) {
+      if (axes !== undefined) {
+        emit({
+          code: 'view-joint-csys-not-representable',
+          severity: 'warning',
+          message:
+            `结点 ${jointId} 有局部坐标系（csys）但没有支座：v6 形状把局部轴挂在支座（axes）上，` +
+            '没有支座的结点存不下这套轴。视图会丢弃该信息（派生仍按 v7 的 csys 使用它，' +
+            '结果不受影响）；需要保留时请直接消费 v7 文档。',
+          subject: jointId,
+        })
+      }
+      continue
+    }
+    if (!isRecord(rawSupport)) {
+      emit({
+        code: 'view-joint-support-invalid',
+        severity: 'error',
+        message:
+          `结点 ${jointId} 的 support=${describeValue(rawSupport)} 不是对象；v6 视图无法展开该支座，已丢弃。` +
+          '请先跑 validateProjectDocumentV7 修正结点属性。',
+        subject: jointId,
+      })
+      continue
+    }
+    const anchor = anchorByJoint.get(jointId)
     if (anchor === undefined) {
       emit({
         code: 'view-support-anchor-missing',
         severity: 'error',
         message:
-          `支座 ${formatScalar(support.id)} 锚定的 joint ${formatScalar(support.joint)} 不是任何构件的端点：` +
-          'v6 的支座只能锚在构件端点上；已丢弃该支座（不造假锚点）。',
-        ...(typeof support.id === 'number' ? { subject: support.id } : {}),
+          `结点 ${jointId} 的支座在 v6 视图里找不到构件端点锚：v6 的支座只能锚在构件端点上；` +
+          '已丢弃该支座（不造假锚点）。派生仍按 v7 的结点属性使用它，' +
+          '但打开校验会少掉这条支座的力学规则。请给该结点接一根构件，或直接在 v7 里工作。',
+        subject: jointId,
       })
       continue
     }
-    const { joint: _joint, ...rest } = support
-    void _joint
     supportsV6.push({
-      ...rest,
+      ...(rawSupport as unknown as JointSupport),
+      id: nextSupportId,
       target: { kind: 'member-end', member: anchor.member, end: anchor.end },
+      ...(axes === undefined ? {} : { axes }),
     })
+    nextSupportId += 1
   }
 
   // ── 编组：jointIds → nodeRefs 坐标（规范化，v6 校验要求有序）────
@@ -1069,7 +1231,25 @@ export function toV6View(
       }
       const { joint: _joint, ...restLoad } = load
       void _joint
-      loadsV6.push({ ...restLoad, member: anchor.member, end: anchor.end })
+      // v6 的分量是**全局**语义；v7 在结点有 csys 时是局部语义，所以视图要
+      // 旋转回全局（ADR-0057 §8）。`direction:'gravity'` 没有分量为局部语义，
+      // 原样透传。`nodal-load-conflict` 的合力求和因此按全局方向累加。
+      const axes = typeof joint === 'number' ? jointAxesById.get(joint) : undefined
+      const components =
+        kind === 'nodal'
+          ? componentsToGlobal(restLoad['components'], axes, NODAL_FORCE_KEYS, NODAL_MOMENT_KEYS)
+          : componentsToGlobal(
+              restLoad['components'],
+              axes,
+              DISPLACEMENT_TRANSLATION_KEYS,
+              DISPLACEMENT_ROTATION_KEYS,
+            )
+      loadsV6.push({
+        ...restLoad,
+        ...(components === undefined ? {} : { components }),
+        member: anchor.member,
+        end: anchor.end,
+      })
     }
     const { loads: _loads, ...rest } = pattern
     void _loads
@@ -1148,7 +1328,9 @@ export function toV6View(
   return {
     ...restDocument,
     formatVersion: FORMAT_VERSION,
-    nextId: documentV7.nextId,
+    // 视图里新展开的支座占用了 `documentV7.nextId` 起的编号，水位线必须同步
+    // 抬高；否则 v6 校验器会报 `next-id-too-small`（删实体不回退计数器）。
+    nextId: Math.max(documentV7.nextId, nextSupportId),
     members: membersV6,
     groups: groupsV6,
     supports: supportsV6,

@@ -465,26 +465,24 @@ test('P4.2 温度：共旋板 / 膜 + 任意温度都显式拒绝（共旋版温
   }
 })
 
-test('P4.2 支座局部轴（axes）与纯板 / 纯膜互斥（IR 层显式拒绝）', () => {
+test('P4.2 结点局部轴（nodeAxes）与纯板 / 纯膜互斥（IR 层显式拒绝）', () => {
   for (const type of ['plate4', 'plate4-corotational'] as const) {
     const model: AnalysisModel = {
       ...surfaceModel(type, { nodes: INCLINED }),
-      restraints: [
-        {
-          node: 1,
-          fixed: 0b111111,
-          axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
-        },
-      ],
+      restraints: [{ node: 1, fixed: 0b111111 }],
+      nodeAxes: [{ node: 1, axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } }],
     }
     const report = validateAnalysisModel(model, registry())
     const issue = report.issues.find(
       (candidate) => candidate.code === 'plate-membrane-restraint-axes-unsupported',
     )
-    assert.ok(issue, `${type} + axes 必须被拒绝`)
-    assert.match(issue.message, /自动局部基与用户结点局部轴互斥；请去掉 axes 或改用 shell/)
+    assert.ok(issue, `${type} + nodeAxes 必须被拒绝`)
+    assert.match(
+      issue.message,
+      /自动局部基与用户结点局部轴互斥；请去掉该结点的 nodeAxes 或改用 shell/,
+    )
   }
-  // 壳 + axes 不受影响（自动基只由纯板 / 纯膜生成）。
+  // 壳 + nodeAxes 不受影响（自动基只由纯板 / 纯膜生成）。
   const shellModel: AnalysisModel = {
     ...surfaceModel('plate4'),
     elements: [
@@ -495,20 +493,15 @@ test('P4.2 支座局部轴（axes）与纯板 / 纯膜互斥（IR 层显式拒�
         props: { E: 3.0e10, nu: 0.2, thickness: 0.2 },
       },
     ],
-    restraints: [
-      {
-        node: 1,
-        fixed: 0b111111,
-        axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
-      },
-    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    nodeAxes: [{ node: 1, axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } }],
   }
   const shellReport = validateAnalysisModel(shellModel, registry())
   assert.ok(
     !shellReport.issues.some((issue) =>
       issue.code.startsWith('plate-membrane-restraint-axes'),
     ),
-    '壳 + axes 必须仍允许',
+    '壳 + nodeAxes 必须仍允许',
   )
 })
 
@@ -779,13 +772,8 @@ test('P4.2b 三角纯板 / 膜 + 支座局部轴互斥（自动局部基）', ()
   const model = triangleModel('plate3')
   const withAxes: AnalysisModel = {
     ...model,
-    restraints: [
-      {
-        node: 1,
-        fixed: 0b111111,
-        axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
-      },
-    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    nodeAxes: [{ node: 1, axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } }],
   }
   assert.ok(triangleCodes(withAxes).includes('plate-membrane-restraint-axes-unsupported'))
 })

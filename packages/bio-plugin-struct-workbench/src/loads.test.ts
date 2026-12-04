@@ -1230,7 +1230,7 @@ test('apply：targets.joints 坐标数组已删除 → 4xx，指向 jointIds', (
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
-    load: { kind: 'nodal', end: 'i', components: { fz: -20_000 } },
+    load: { kind: 'nodal', components: { fz: -20_000 } },
     targets: { memberIds: [], surfaceIds: [], joints: [[0, 0, 4]] },
     mode: 'append',
   })
@@ -1247,7 +1247,7 @@ test('apply：节点目标直接按 joint 身份写入（不再换成构件端�
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
-    load: { kind: 'nodal', end: 'i', components: { fz: -20_000 } },
+    load: { kind: 'nodal', components: { fz: -20_000 } },
     targets: { memberIds: [], surfaceIds: [], jointIds: [2] },
     mode: 'append',
   })
@@ -1260,6 +1260,41 @@ test('apply：节点目标直接按 joint 身份写入（不再换成构件端�
     joint: 2,
     components: { fz: -20_000 },
   })
+})
+
+test('apply：节点荷载带构件 / 面目标 → 4xx（没有位置概念，只能施加到结点）', () => {
+  const service = multiMemberService()
+  const before = service.store.documentV7()
+  const result = loadsRequest(service, {
+    action: 'apply',
+    patternId: 11,
+    load: { kind: 'nodal', components: { fz: -20_000 } },
+    targets: { memberIds: [2], surfaceIds: [], jointIds: [2] },
+    mode: 'append',
+  })
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.error.code, 'nodal-load-position-removed')
+  assert.equal(result.error.field, 'targets.memberIds')
+  assert.match(result.error.message, /节点荷载没有位置概念/)
+  assert.deepEqual(service.store.documentV7(), before, '被拒请求不写文档')
+})
+
+test('apply：强制位移带 end 位置键 → 4xx（v6 的端部锚点已删除）', () => {
+  const service = multiMemberService()
+  const result = loadsRequest(service, {
+    action: 'apply',
+    patternId: 11,
+    load: { kind: 'displacement', end: 'i', components: { ux: 0.01 } },
+    targets: { memberIds: [], surfaceIds: [], jointIds: [2] },
+    mode: 'append',
+  })
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.error.code, 'displacement-load-position-removed')
+  assert.equal(result.error.field, 'load')
+  assert.match(result.error.message, /强制节点位移没有位置概念/)
+  assert.match(result.error.message, /只能施加到结点/)
 })
 
 test('apply：孤立节点 / 没有构件端点 → 显式拒绝（不静默丢掉钢筋？不，不静默丢荷载）', () => {
@@ -1275,7 +1310,7 @@ test('apply：孤立节点 / 没有构件端点 → 显式拒绝（不静默丢�
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
-    load: { kind: 'nodal', end: 'i', components: { fz: -1_000 } },
+    load: { kind: 'nodal', components: { fz: -1_000 } },
     targets: { memberIds: [], surfaceIds: [], jointIds: [isolatedJointId] },
     mode: 'append',
   })

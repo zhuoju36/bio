@@ -220,7 +220,8 @@ export function contentDisposition(fileName: string, fallback = 'download'): str
 
 /** 列名：位移表。 */
 const DISPLACEMENT_HEADER = [
-  '节点',
+  // 结果表里的位置列是**求解结点**（自由度位置），按术语规范写「结点」。
+  '结点',
   'X(m)',
   'Y(m)',
   'Z(m)',
@@ -247,7 +248,7 @@ const END_FORCE_HEADER = [
 ] as const
 
 /** 列名：支座反力表。 */
-const REACTION_HEADER = ['节点', '工况', 'RX', 'RY', 'RZ', 'MX', 'MY', 'MZ'] as const
+const REACTION_HEADER = ['结点', '工况', 'RX', 'RY', 'RZ', 'MX', 'MY', 'MZ'] as const
 
 /** 列名：平衡表。 */
 const EQUILIBRIUM_HEADER = ['项', '值'] as const
@@ -705,7 +706,8 @@ export function modelCsv(document: ProjectDocumentV7): string {
   }
 
   return csvFile([
-    csvSection('结点', ['编号', 'X(m)', 'Y(m)', 'Z(m)', '名称'], nodeRows),
+    // 模型表是**模型实体**（用户可选的节点），按术语规范写「节点」。
+    csvSection('节点', ['编号', 'X(m)', 'Y(m)', 'Z(m)', '名称'], nodeRows),
     csvSection(
       '构件',
       ['编号', '类型', '截面类别', '截面', '材料', 'β', 'L(m)', '起点', '终点'],

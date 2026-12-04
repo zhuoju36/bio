@@ -622,28 +622,20 @@ test('施加荷载「应用」：不关窗、按 SI 提交、状态栏说明箭�
   assert.equal(handle, record.handle)
 })
 
-test('施加荷载：集中力按端点提交，位置只给 i/j', async () => {
+test('施加荷载：节点荷载没有位置 / 端部行，按 joint id 提交', async () => {
   const doc = createStubDocument()
   const source = createSource(sampleDocument())
   const { api, host } = makeApi(doc, source)
-  openLoadEditorDialog(api, { source, selectionSet: { members: [3], nodes: [] } })
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'nodal',
+    lockType: true,
+    selectionSet: { members: [], nodes: [2] },
+  })
   const record = host.last()
 
-  const nodalRadio = maybeClass(record.root, 'load-type-nodal')
-  nodalRadio.checked = true
-  nodalRadio.dispatch('change')
-  const endSelect = byClass(record.root, 'load-end')
-  assert.deepEqual(
-    endSelect.childNodes.map((option) => option.value),
-    ['i', 'j', 'mid', 'ratio'],
-  )
-  assert.equal(
-    endSelect.childNodes.find((option) => option.value === 'mid')?.disabled,
-    true,
-    '跨中在文档层无法表达：显式禁用，不静默映射到 i 端',
-  )
-  endSelect.value = 'j'
-  endSelect.dispatch('change')
+  // ADR-0057：节点荷载作用在结点上，没有"构件端部 i/j"可选。
+  assert.equal(findByClass(record.root, 'load-end').length, 0, '位置 / 端部行已删除')
   byClass(record.root, 'load-value').value = '-60'
   byClass(record.root, 'load-value').dispatch('input')
   byClass(record.footer, 'load-apply').dispatch('click')
@@ -652,7 +644,7 @@ test('施加荷载：集中力按端点提交，位置只给 i/j', async () => {
   assert.deepEqual(source.calls.applyLoad[0], {
     patternId: 40,
     load: { kind: 'nodal', components: { fz: -60_000 } },
-    targets: { memberIds: [], surfaceIds: [], jointIds: [4] },
+    targets: { memberIds: [], surfaceIds: [], jointIds: [2] },
     mode: 'append',
   })
 })
@@ -738,7 +730,7 @@ test('节点荷载入口：标题/对话框 id/只读类型行都对，类型单
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN')
 })
 
-test('节点荷载入口：选中节点 → 目标以坐标发送，摘要说明规范锚点', async () => {
+test('节点荷载入口：选中节点 → 目标就是 joint id，不做锚点规范化说明', async () => {
   const doc = createStubDocument()
   const source = createSource(sampleDocument())
   const { api, host } = makeApi(doc, source)
@@ -746,17 +738,14 @@ test('节点荷载入口：选中节点 → 目标以坐标发送，摘要说明
     source,
     initialType: 'nodal',
     lockType: true,
-    // [0,0,4] 是构件 1 j 与构件 3 i 的共享节点；客户端不再预选某个构件端点，
-    // 而是把坐标交给服务端，由它按"member id 最小、i 优先"解析规范锚点。
+    // [0,0,4] 是构件 1 j 与构件 3 i 的共享节点；目标身份就是 joint #2，
+    // 没有"构件 + 端部"的规范化（ADR-0057）。
     selectionSet: { members: [], nodes: [2] },
   })
   const record = host.last()
   assert.match(byClass(record.root, 'load-selection-summary').textContent, /已选/)
   assert.match(byClass(record.root, 'load-selection-summary').textContent, /节点 1/)
-  const detail = byClass(record.root, 'load-selection-detail').textContent
-  assert.match(detail, /节点 #2/)
-  assert.match(detail, /member id 最小/)
-  assert.match(detail, /构件 #1 的 终点 j 端/)
+  assert.equal(byClass(record.root, 'load-selection-detail').textContent, '')
 
   byClass(record.root, 'load-value').value = '-50'
   byClass(record.root, 'load-value').dispatch('input')
@@ -769,7 +758,7 @@ test('节点荷载入口：选中节点 → 目标以坐标发送，摘要说明
   })
 })
 
-test('节点荷载：构件 + 节点混选 → 静默过滤成一个 joint 目标集合，不提示跳过', async () => {
+test('节点荷载：构件 + 节点混选 → 只取节点 joint，构件没有位置概念', async () => {
   const doc = createStubDocument()
   const source = createSource(sampleDocument())
   const { api, host } = makeApi(doc, source)
@@ -777,27 +766,23 @@ test('节点荷载：构件 + 节点混选 → 静默过滤成一个 joint 目�
     source,
     initialType: 'nodal',
     lockType: true,
-    // 构件 1 的 i 端 = joint 1；节点 2 = joint 2。两者都是 joint 目标，
-    // 构件不会以 memberIds 出现在请求里（结点荷载在 v7 只锚 joint）。
+    // 构件 1 不是节点荷载目标（没有位置概念）；节点 2 = joint 2 是唯一目标。
     selectionSet: { members: [1], nodes: [2] },
   })
   const record = host.last()
   const summary = byClass(record.root, 'load-selection-summary').textContent
-  assert.match(summary, /本次将施加 2 个/)
+  assert.match(summary, /本次将施加 1 个/)
   assert.doesNotMatch(summary, /跳过|不兼容/)
-  assert.doesNotMatch(byClass(record.root, 'load-selection-detail').textContent, /跳过|不兼容/)
 
   byClass(record.root, 'load-value').value = '-10'
   byClass(record.root, 'load-value').dispatch('input')
-  byClass(record.root, 'load-end').value = 'i'
-  byClass(record.root, 'load-end').dispatch('change')
   byClass(record.footer, 'load-apply').dispatch('click')
   await flush()
 
   assert.deepEqual(source.calls.applyLoad[0].targets, {
     memberIds: [],
     surfaceIds: [],
-    jointIds: [1, 2],
+    jointIds: [2],
   })
   assert.deepEqual(source.calls.applyLoad[0].load, {
     kind: 'nodal',
@@ -935,7 +920,7 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
   const source = createSource(sampleDocument())
   const { api, host } = makeApi(doc, source)
 
-  // 节点荷载：节点 #2 → 服务端解析规范锚点（构件 #1 j 端）。
+  // 节点荷载：节点 #2 → 目标就是 joint id（没有位置 / 端部）。
   openLoadEditorDialog(api, {
     source,
     initialType: 'nodal',
@@ -945,8 +930,6 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
   let record = host.last()
   byClass(record.root, 'load-value').value = '-50'
   byClass(record.root, 'load-value').dispatch('input')
-  byClass(record.root, 'load-end').value = 'j'
-  byClass(record.root, 'load-end').dispatch('change')
   byClass(record.footer, 'load-confirm').dispatch('click')
   await flush()
   assert.deepEqual(source.calls.applyLoad[0], {
@@ -1383,7 +1366,7 @@ test('强制节点位移入口：标题/id/锁定类型、六分量可见、数�
     source: api.structWorkbench,
     initialType: 'displacement',
     lockType: true,
-    target: { kind: 'member', id: 3 },
+    target: { kind: 'node', id: 2 },
   })
   const record = host.last()
 
@@ -1402,8 +1385,8 @@ test('强制节点位移入口：标题/id/锁定类型、六分量可见、数�
   assert.equal(byClass(record.root, 'load-value-row').hidden, true)
   assert.equal(byClass(record.root, 'load-dt-uniform-row').hidden, true)
   assert.equal(byClass(record.root, 'load-eps0-row').hidden, true)
-  // 位置行（端点 i/j）仍可见：强制位移锚在构件端点。
-  assert.notEqual(byClass(record.root, 'load-nodal-row').hidden, true)
+  // 强制位移也没有位置 / 端部行：目标就是结点。
+  assert.equal(findByClass(record.root, 'load-end').length, 0)
   assert.match(byClass(record.root, 'load-displacement-note').textContent, /按工况/)
 })
 
@@ -1415,7 +1398,7 @@ test('强制节点位移入口：填 ux/rz → POST 只含非零分量，单位�
     source,
     initialType: 'displacement',
     lockType: true,
-    selectionSet: { members: [3], nodes: [] },
+    selectionSet: { members: [], nodes: [2] },
   })
   const record = host.last()
 
@@ -1437,11 +1420,28 @@ test('强制节点位移入口：填 ux/rz → POST 只含非零分量，单位�
   })
 })
 
-test('强制节点位移：全空 / 非法数值 → 行内错误、提交禁用；只 frame', () => {
-  const document = documentWithSurface()
-  const base = {
-    ...blankLoadDraft({ patternId: 40, memberId: 3, type: 'displacement' }),
-  }
+test('强制节点位移：全空 / 非法数值 → 行内错误、提交禁用；只 frame 端点', () => {
+  // 只有面的文档：四个角点都不是框架端点（示例文档的框架会与面角点共点，
+  // 不能用来验证"面角点被拒"）。
+  const baseV6 = sampleDocumentV6()
+  const document = v7Fixture({
+    ...baseV6,
+    members: [
+      {
+        id: 9,
+        kind: 'surface',
+        sectionId: 10,
+        materialId: 20,
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 0, 4],
+          [0, 0, 4],
+        ],
+      },
+    ],
+  })
+  const base = blankLoadDraft({ patternId: 40, type: 'displacement' })
   const empty = loadDraftErrors(base, document)
   assert.ok(
     empty.some((error) => error.field === 'load.ux' && /全为空或全零/.test(error.message)),
@@ -1451,12 +1451,18 @@ test('强制节点位移：全空 / 非法数值 → 行内错误、提交禁用
   const invalid = loadDraftErrors({ ...base, ux: 'abc' }, document)
   assert.ok(invalid.some((error) => error.field === 'load.ux' && /有限数值/.test(error.message)))
 
-  const notFrame = loadDraftErrors({ ...base, memberId: 9, ux: '0.01' }, document)
+  // 面构件的角点不是框架端点：编辑既有强制位移时明确拒绝。
+  const surfaceCorner = document.joints[0]
+  assert.ok(surfaceCorner)
+  const notFrame = loadDraftErrors(
+    { ...base, loadIndex: 0, jointId: surfaceCorner.id, ux: '0.01' },
+    document,
+  )
   assert.ok(
     notFrame.some(
-      (error) => error.field === 'load.member' && /只能施加在框架构件/.test(error.message),
+      (error) => error.field === 'load.joint' && /构件端点/.test(error.message),
     ),
-    `面构件必须拒绝，实际：${JSON.stringify(notFrame)}`,
+    `面角点必须拒绝，实际：${JSON.stringify(notFrame)}`,
   )
 
   const payload = buildLoadPayload({ ...base, ux: '0.01', uz: '', rx: '0', ry: '', rz: '0.002' })
@@ -1600,8 +1606,6 @@ test('节点荷载：坐标系切到重力后隐藏分量下拉，提交 directi
   const record = host.last()
   byClass(record.root, 'load-value').value = '50'
   byClass(record.root, 'load-value').dispatch('input')
-  byClass(record.root, 'load-end').value = 'j'
-  byClass(record.root, 'load-end').dispatch('change')
   const coordinate = byClass(record.root, 'load-coordinate')
   coordinate.value = 'gravity'
   coordinate.dispatch('change')

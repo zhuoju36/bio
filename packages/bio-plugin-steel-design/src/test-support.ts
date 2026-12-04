@@ -87,7 +87,6 @@ export function testDocument(): ProjectDocumentV7 {
     surfaceSections: [],
     materials,
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [

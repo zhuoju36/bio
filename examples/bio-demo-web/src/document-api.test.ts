@@ -280,7 +280,7 @@ test('export/model.csv：没有文档 → 409；有文档 → 200 + 三张表的
   assert.equal(response.headers['content-type'], 'text/csv; charset=utf-8')
   assert.match(response.headers['content-disposition'] ?? '', /^attachment; filename=/)
   assert.ok(response.body.startsWith('\uFEFF'))
-  assert.match(response.body, /# 结点\r\n/)
+  assert.match(response.body, /# 节点\r\n/)
   assert.match(response.body, /# 构件\r\n/)
   assert.match(response.body, /# 荷载\r\n/)
 })

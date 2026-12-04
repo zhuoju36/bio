@@ -689,7 +689,7 @@ test('导出模型：写模型表 CSV，返回构件数；没有文档时报错'
     assert.equal(outcome.value['members'], doc.members.length)
     const text = readFileSync(join(harness.projectDir('proj-model'), 'model.csv'), 'utf8')
     assert.match(text, /# 构件/u)
-    assert.match(text, /# 结点/u)
+    assert.match(text, /# 节点/u)
     assert.equal(outcome.value['bytes'], Buffer.byteLength(text, 'utf8'))
 
     const noDoc = createHarness(fakeAnalysisService())

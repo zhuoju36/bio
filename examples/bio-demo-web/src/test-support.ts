@@ -19,6 +19,7 @@ import type {
   DocumentMemberV7,
   Group,
   Joint,
+  JointSupport,
   MemberEnd,
   Point3,
   ProjectDocument,
@@ -182,7 +183,7 @@ export function memberBodyWithJoints(
   return { ...attributesOf(record), joints }
 }
 
-/** 没有任何构件 / 连接 / 内部连接点引用的 joint（v7 的"孤立结点"）。 */
+/** 没有任何构件 / 连接 / 内部连接点引用的 joint（v7 的"孤立节点"）。 */
 export function isolatedJointsOf(store: StructModelStore): readonly Joint[] {
   const document = store.documentV7()
   const referenced = new Set<number>()
@@ -193,7 +194,7 @@ export function isolatedJointsOf(store: StructModelStore): readonly Joint[] {
   return document.joints.filter((joint) => !referenced.has(joint.id))
 }
 
-/** 孤立结点的坐标（按坐标升序，与 v6 `snapshot().isolatedNodes` 同序）。 */
+/** 孤立节点的坐标（按坐标升序，与 v6 `snapshot().isolatedNodes` 同序）。 */
 export function isolatedJointCoords(store: StructModelStore): readonly Point3[] {
   return isolatedJointsOf(store)
     .map((joint) => joint.coords)
@@ -239,12 +240,12 @@ export function rigidLinkPositions(
   return [master.coords, slave.coords]
 }
 
-/** 按 id 读 v7 支座；不存在时返回 `undefined`（断言常用）。 */
-export function supportV7Of(
+/** 按 joint id 读节点支座属性；没有支座时返回 `undefined`（断言常用）。 */
+export function supportOfJoint(
   store: StructModelStore,
-  id: number,
-): ReturnType<StructModelStore['supportsV7']>[number] | undefined {
-  return store.supportsV7().find((support) => support.id === id)
+  jointId: number,
+): JointSupport | undefined {
+  return store.getJoint(jointId)?.support
 }
 
 /** 按 id 读 v7 荷载样式里的荷载条目（`getPattern` 的 v7 对应）。 */

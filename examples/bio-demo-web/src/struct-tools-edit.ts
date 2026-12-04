@@ -66,8 +66,8 @@ import {
   membersRequest,
   updateMemberFromCoordsRequest,
   mirrorRequest,
+  jointPatchRequest,
   nodesRequest,
-  restraintsRequest,
   rigidLinksRequest,
   transformRequest,
   unknownMemberUpdateFields,
@@ -393,8 +393,9 @@ export const LOAD_PARAM = {
     '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000}。' +
     '**重力方向**：{"kind":"line","member":1,"direction":"gravity","q":10000} 的力向量是 ' +
     '(0,0,-q)（q > 0 向下），与 global-Z（正向 +Z，向下要写负 q）不是别名。' +
-    '点荷载锚在 **joint id** 上：{"kind":"nodal","joint":3,"direction":"gravity","q":1000}，' +
-    '与 components 形式互斥。也接受面向人的 {"member":1,"end":"i"} 写法（服务端换算出 joint）。' +
+    '点荷载 / 强制位移**只锚在 joint id 上**：{"kind":"nodal","joint":3,"direction":"gravity","q":1000}，' +
+    '与 components 形式互斥。它们**没有位置概念**：请求里出现 member / end / at / position ' +
+    '会被显式拒绝（不是忽略），请改用 joint。' +
     'gravity 线荷载**不再限水平构件**：竖杆 / 斜杆的横向分量照常进局部 qy/qz，' +
     '轴向分量由派生层折算成**等效端节点力**（IR `equivalentLoads` 逐段记录，结果标签说明"等效"）——' +
     '这是静力等效，杆件轴向内力分布是近似值。' +
@@ -479,7 +480,8 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
     impact: 'read',
     description:
       '列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象' +
-      '（构件 / 连接、刚性连接 master/slave、编组成员、支座、节点荷载）。' +
+      '（构件 / 连接、刚性连接 master/slave、编组成员、节点荷载），以及节点属性' +
+      '（支座 support / 局部坐标系 csys，ADR-0057）。' +
       'joint 是 v7 文档实体、有持久 id；坐标只是创建 / 显示口径，移动 / 删除 / 锚定都按 id。' +
       '移动节点前先用本工具查 id 与坐标，再用 struct.move_joint；' +
       '构件引用了哪些 joint 也可用 struct.get_member 的 joints 查。' +
@@ -524,7 +526,11 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
                 members: { type: 'array', required: true, items: { type: 'object', properties: {} } },
                 rigidLinks: { type: 'array', required: true, items: { type: 'object', properties: {} } },
                 groups: { type: 'array', required: true, items: { type: 'object', properties: {} } },
-                supports: { type: 'array', required: true, items: { type: 'object', properties: {} } },
+                support: {
+                  type: 'object',
+                  properties: { preset: { type: 'string' } },
+                },
+                csys: { type: 'object', properties: {} },
                 nodalLoads: { type: 'array', required: true, items: { type: 'object', properties: {} } },
               },
             },
@@ -550,7 +556,8 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
                       groups: joint.groups.length,
                     }
                     return `#${String(joint.id)} ${formatJointPoint(joint.coords as Point3)}（${formatMoveCounts(counts)}` +
-                      `${joint.supports.length === 0 ? '' : `、${joint.supports.length} 个支座`}` +
+                      `${joint.support === undefined ? '、自由节点' : `、支座 ${joint.support.preset}`}` +
+                      `${joint.csys === undefined ? '' : '、局部系'}` +
                       `${joint.nodalLoads.length === 0 ? '' : `、${joint.nodalLoads.length} 条节点荷载`}）`
                   })
                   .join('；'),
@@ -580,7 +587,10 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
           members: joint.members.map((member) => ({ ...member, ends: [...member.ends] })),
           rigidLinks: joint.rigidLinks.map((link) => ({ ...link })),
           groups: joint.groups.map((group) => ({ ...group })),
-          supports: joint.supports.map((support) => ({ ...support })),
+          ...(joint.support === undefined
+            ? {}
+            : { support: { ...joint.support, ...(joint.support.springs === undefined ? {} : { springs: [...joint.support.springs] }), ...(joint.support.settlement === undefined ? {} : { settlement: [...joint.support.settlement] }) } }),
+          ...(joint.csys === undefined ? {} : { csys: { x: [...joint.csys.x], y: [...joint.csys.y], z: [...joint.csys.z] } }),
           nodalLoads: joint.nodalLoads.map((load) => ({ ...load })),
         })),
       }
@@ -596,7 +606,7 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       '读取**单个构件**的完整定义（截面 / 材料 / **joints 节点 id** / beta / 释放 / 细分 / 面行为）' +
       '；joints 是构件引用的节点身份（有序，frame 2 / surface 3|4 / solid 4|6|8 / link 2），' +
       'jointCoords 附带这些节点的当前坐标；面构件另有 surface（面刚度行为）。' +
-      '以及它当前被哪些支座 / 样式荷载 / 时程荷载引用。' +
+      '以及它当前被哪些样式荷载 / 时程荷载引用（支座是节点属性，不再引用构件）。' +
       '改构件前先用它确认旧值；删除前用它看会连带影响什么。只读，可安全重试。',
     parameters: {
       id: { type: 'number', integer: true, required: true, description: '构件 id' },
@@ -658,7 +668,6 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
             required: true,
             properties: {
               total: { type: 'number', required: true },
-              supports: { type: 'array', required: true, items: { type: 'object', properties: {} } },
               patternLoads: { type: 'array', required: true, items: { type: 'object', properties: {} } },
               timeSeriesLoads: { type: 'array', required: true, items: { type: 'object', properties: {} } },
             },
@@ -736,7 +745,8 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
         },
         references: {
           total: references.total,
-          supports: [...references.supports],
+          // 支座是节点属性（ADR-0057）：它不引用构件，删构件也不会连带删支座，
+          // 因此这里没有 supports 一类引用。
           patternLoads: [...references.patternLoads],
           timeSeriesLoads: [...references.timeSeriesLoads],
         },
@@ -1362,8 +1372,9 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
  *
  * ## 为什么只调用 request 函数，不重写校验
  *
- * `restraintsRequest` / `linksRequest` / `rigidLinksRequest` / `nodesRequest`
- * 与 `POST /api/struct/restraints|links|rigid-links|nodes` 是**同一份**入口：
+ * `jointPatchRequest` / `linksRequest` / `rigidLinksRequest` / `nodesRequest`
+ * 与 `PATCH /api/struct/joints/:id`、`POST /api/struct/links|rigid-links|nodes`
+ * 是**同一份**入口：
  * 字段校验、引用检查、`service.edit()` 可撤销写入都在那里。工具层若自己
  * 解析一遍 schema，就会出现"HTTP 拒绝、AI 接受"或反过来的分裂结论，
  * 所以这里只做三件事：把模型参数原样递进去、把失败翻成领域错误、
@@ -1380,11 +1391,11 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
  *
  * - `struct.delete_joint`：joint 是持久实体，仍被构件 / Link / 刚性连接 / 编组
  *   引用时拒绝（store 在入口检查；工具先按 joint id 定位，避免误删构件节点）；
- * - 支座 / Link / 刚性连接的删除由各自端点检查存在性；它们不被其它实体引用
- *   （编组成员关系存在对象侧，删对象即消失），因此没有级联；
- * - 更新支座的锚点（member / end）不在工具能力内：文档 patch 只改
- *   preset / 掩码 / 弹簧 / 沉降 / 局部轴。要换锚点请删除后按新端点重写，
- *   工具描述里如实说明。
+ * - 结点支座与局部系是**结点属性**（ADR-0057）：`set_joint_support` /
+ *   `set_joint_csys` 直接写结点，没有独立支座 id；要换锚点 = 在目标结点写、
+ *   再在源结点移除（两步、各一步撤销）；
+ * - Link / 刚性连接的删除由各自端点检查存在性；它们不被其它实体引用
+ *   （编组成员关系存在对象侧，删对象即消失），因此没有级联。
  *
  * ## 单位都写进 schema
  *
@@ -1393,13 +1404,13 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
  * 自带单位——模型看不到渲染之外的东西，缺单位就会被猜成 mm 或 kN/m。
  */
 
-/** 局部坐标轴参数（与 `SupportAxes` 同形：三行方向余弦）。 */
-const SUPPORT_AXES_PARAM = {
+/** 节点局部坐标系参数（`LocalAxes`：三行 = 局部轴在全局中的方向余弦）。 */
+const JOINT_CSYS_PARAM = {
   type: 'object' as const,
   description:
-    '局部坐标轴（ADR-0027，可选）：x / y / z 三行是局部轴在全局中的**方向余弦**，' +
-    '必须是右手单位正交基。给出后 fixed 掩码 / springs / settlement 的分量含义' +
-    '全部变成该局部系；缺省 = 全局坐标轴。',
+    '节点局部坐标系（ADR-0057，可选）：x / y / z 三行是局部轴在全局中的**方向余弦**，' +
+    '必须是右手单位正交基。写入后该节点上支座分量 / 节点荷载分量 / 强制位移分量' +
+    '全部按这个局部系解释；缺省 = 全局坐标轴。要清除局部系请用 remove:true。',
   properties: {
     x: { type: 'array' as const, required: true as const, items: { type: 'number' as const }, description: '局部 x 轴方向余弦（3 个分量）' },
     y: { type: 'array' as const, required: true as const, items: { type: 'number' as const }, description: '局部 y 轴方向余弦（3 个分量）' },
@@ -1416,31 +1427,24 @@ const SIX_DOF_PARAM = (description: string) =>
   }) as const
 
 /**
- * 支座创建定义（与 `POST /api/struct/supports` 的 `support` 字段逐字段一致）。
+ * **节点支座属性**（`JointSupport`，ADR-0057）：不再有 `joint` 锚点字段——
+ * 锚点由工具的 `joint` 参数给出，支座只是节点的一个属性。
  *
- * v7 锚点是 **joint id**（ADR-0056）：joint 是文档实体，支座直接引用它，
- * 不再有 `member + end` 的规范化问题。
+ * 分量含义：节点有 `csys` → 沿局部轴；否则沿全局轴。
  */
-const SUPPORT_DEFINITION_PARAM = {
+const JOINT_SUPPORT_PARAM = {
   type: 'object' as const,
-  required: true as const,
   description:
-    '完整支座定义：{"joint":3,"preset":"fixed"}。' +
-    'v7 支座锚在 **joint id**（节点是持久身份；先用 struct.list_joints / struct.get_member 查）。' +
-    'preset 是工程意图，fixed 掩码必须与预设的唯一映射一致（custom 除外，必须显式给非空组合）；' +
-    'preset=spring 必须给 6 个弹簧刚度；沉降是模型级基线（所有工况共用，按工况覆盖请用强制位移荷载）。',
+    '完整支座定义：{"preset":"fixed"} 或 {"preset":"spring","springs":[1e8,1e8,1e8,0,0,0]}。' +
+    'preset 是工程意图；fixed 掩码必须与预设的唯一映射一致（custom 除外，必须显式给）；' +
+    'preset=spring 必须给 6 个弹簧刚度；沉降是模型级基线（按工况覆盖用强制位移荷载）。' +
+    '分量按该节点的 csys 解释（缺省全局）。要移除支座请用 remove:true。',
   properties: {
-    joint: {
-      type: 'number' as const,
-      required: true as const,
-      integer: true,
-      description: '锚定的 joint id（必须是文档里已有的节点；先 struct.list_joints 查）',
-    },
     preset: {
       type: 'string' as const,
       required: true as const,
       enum: SUPPORT_PRESETS,
-      description: '支座预设（工程意图）；fixed / pinned / roller / spring / one-way / custom',
+      description: '支座预设（工程意图）：fixed / pinned / roller / spring / one-way / custom',
     },
     fixed: {
       type: 'number' as const,
@@ -1459,40 +1463,14 @@ const SUPPORT_DEFINITION_PARAM = {
       '支座沉降 / 强制偏置 [uX,uY,uZ,θX,θY,θZ]：平动 m、转动 rad；向下沉降（全局 Z 向上）写负值。' +
         '这是模型级基线，所有工况共用；按工况指定位移请用荷载里的强制位移（工况值覆盖模型级，不是相加）。',
     ),
-    axes: SUPPORT_AXES_PARAM,
   },
 } as const
 
-/** 支座更新补丁：省略 = 不改；用 `clear` 清除可选字段（schema 表达不了 null）。 */
-const SUPPORT_PATCH_PARAM = {
-  type: 'object' as const,
-  required: true as const,
-  description:
-    '支座补丁（只给要改的字段）：preset / fixed / springs / settlement / axes。' +
-    '省略的键保持原值。要清除可选字段，用 clear:["fixed"] 这类写法，不要传 null。' +
-    '锚点 joint 不可改：要换锚点请删除后按新节点重建。',
-  properties: {
-    preset: { type: 'string' as const, enum: SUPPORT_PRESETS, description: '新预设；fixed 掩码若保留则仍须与它一致' },
-    fixed: {
-      type: 'number' as const,
-      integer: true,
-      minimum: 0,
-      maximum: 63,
-      description: '新固定掩码（6 位 0–63，bit0=uX … bit5=θZ）；省略 = 不改',
-    },
-    springs: SIX_DOF_PARAM('新弹簧刚度（6 个，N/m / N·m/rad，非负）；省略 = 不改'),
-    settlement: SIX_DOF_PARAM('新沉降偏置（6 个，m / rad）；省略 = 不改'),
-    axes: SUPPORT_AXES_PARAM,
-  },
-} as const
-
-const SUPPORT_CLEAR_PARAM = {
-  type: 'array' as const,
-  items: { type: 'string' as const, enum: ['fixed', 'springs', 'settlement', 'axes'] as const },
-  description:
-    '要清除的可选字段（等价于 patch 里给 null）：fixed / springs / settlement / axes。' +
-    '与 patch 同时指定同一字段会被拒绝。',
-} as const
+/** 移除开关（`null` 无法在工具 DSL 里表达，用显式布尔替代）。 */
+const JOINT_REMOVE_PARAM = (what: string) => ({
+  type: 'boolean' as const,
+  description: `true = 清除该节点的${what}（等价于 HTTP 端点里的 null）；与新值不能同时给`,
+})
 
 /** Link 创建定义（两点线性弹簧；刚度是全局坐标 6 个对角分量）。 */
 const LINK_DEFINITION_PARAM = {
@@ -1896,113 +1874,178 @@ function deleteJointTool(deps: StructEditToolDeps): ToolDescriptor {
   })
 }
 
-function addSupportTool(deps: StructEditToolDeps): ToolDescriptor {
+function setJointSupportTool(deps: StructEditToolDeps): ToolDescriptor {
   return defineTool({
-    name: 'struct.add_support',
+    name: 'struct.set_joint_support',
     impact: 'reversible',
     description:
-      '在 **joint** 上新建支座（`{"joint":3,"preset":"fixed"}`；先用 struct.list_joints 查 id）。' +
+      '设置或移除**节点上的支座属性**（ADR-0057：支座不是独立实体，没有支座 id，' +
+      '也不再能用"构件 + 端部"表达）。joint 是持久身份（先用 struct.list_joints 查）。' +
+      'support 给完整定义 { preset, fixed?, springs?, settlement? }；要移除支座给 remove:true。' +
       'preset 表达工程意图；fixed 是 6 位掩码（bit0=uX … bit5=θZ），省略时由 preset 解析、' +
       '给了就必须与 preset 一致；preset=spring 必须给 6 个弹簧刚度；沉降是模型级基线。' +
-      '同一 joint 已有支座时拒绝（先删多余的）。一条命令 = 一步撤销，旧结果过期。',
+      '分量按该节点的 csys 解释（缺省全局）。一条命令 = 一步撤销，旧结果过期；' +
+      '失败不改文档、不占撤销步。',
     parameters: {
-      support: SUPPORT_DEFINITION_PARAM,
+      joint: {
+        type: 'number' as const,
+        required: true as const,
+        integer: true,
+        minimum: 1,
+        description: '目标 joint id（先用 struct.list_joints 查现有节点）',
+      },
+      support: JOINT_SUPPORT_PARAM,
+      remove: JOINT_REMOVE_PARAM('支座'),
     },
     output: {
       schema: {
         type: 'object',
         properties: {
-          ...ENTITY_WRITE_OUTPUT_PROPERTIES,
+          ...EDIT_SUMMARY_FIELDS,
+          id: {
+            type: 'number',
+            required: true,
+            description: '被修改的 joint id（支座没有独立 id）',
+          },
         },
       },
       render: (args, value) => [
         {
           type: 'text',
-          text:
-            `已新建支座 #${value.id}（${args.support.preset}，锚在 joint #${args.support.joint}）；${value.note}`,
+          text: `节点 #${String(value.id)} ${value.note}`,
         },
       ],
     },
     execute(args) {
-      const summary = runEntityWrite(deps, {
-        label: `新建支座（${args.support.preset}）`,
-        fields: ['supports'],
-        mutate: (analysis) =>
-          restraintsRequest(analysis, { action: 'create', support: args.support }),
+      // 工具 DSL 表达不了 `null`（ValueSpec 没有 nullable），所以对外的主参数是
+      // `remove:true`；这里同时容忍调用方按 HTTP 契约传 `support:null`（直接
+      // 执行工具、绕过 runTool 校验的测试 / 脚本会这样写），两条路语义相同。
+      const rawSupport = (args as unknown as { readonly support?: unknown }).support
+      const remove = args.remove === true || rawSupport === null
+      if (remove && rawSupport !== undefined && rawSupport !== null) {
+        throw new ToolDomainError(
+          'remove:true 与 support 不能同时给：要么设置一条支座，要么移除它，不能在同一调用里同时表达。',
+        )
+      }
+      if (!remove && rawSupport === undefined) {
+        throw new ToolDomainError(
+          '没有给出 support 定义，也没有 remove:true：这次调用不会改任何东西。' +
+            '要设置支座请给 support:{ preset, … }，要移除请给 remove:true。',
+        )
+      }
+      const patch: Record<string, unknown> = remove
+        ? { support: null }
+        : { support: rawSupport as Record<string, unknown> }
+      const preset = (rawSupport as { readonly preset?: unknown } | null | undefined)?.preset
+      const { value, recorded, session } = runEdit(
+        deps,
+        remove
+          ? `移除节点 #${String(args.joint)} 的支座`
+          : `设置节点 #${String(args.joint)} 的支座（${String(preset)}）`,
+        (analysis) => jointPatchRequest(analysis, args.joint, patch),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('设置节点支座被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const joint = analysis.document().joints.find((candidate) => candidate.id === args.joint)
+      const summary = summarize(analysis, session, {
+        changed: recorded ? 1 : 0,
+        ids: [args.joint],
+        fields: ['joints'],
+        recorded,
+        note: remove
+          ? `节点 #${String(args.joint)} 现在不再有支座`
+          : `节点 #${String(args.joint)} 现在有支座（preset=${String(joint?.support?.preset ?? preset)}）`,
       })
-      return { ...summary, joint: args.support.joint }
+      return { ...summary, id: args.joint }
     },
   })
 }
 
-function updateSupportTool(deps: StructEditToolDeps): ToolDescriptor {
+function setJointCsysTool(deps: StructEditToolDeps): ToolDescriptor {
   return defineTool({
-    name: 'struct.update_support',
+    name: 'struct.set_joint_csys',
     impact: 'reversible',
     description:
-      '**补丁式**修改一个支座：只给要改的字段（preset / fixed / springs / settlement / axes），' +
-      '省略的键保持原值；要清除可选字段用 clear:["springs"] 这类写法。' +
-      '锚点（joint）不可改——要换锚点请删除后按新节点重建。' +
-      '合并后的整条定义会重新过预设/掩码一致性、弹簧非负、局部轴正交等守卫。' +
-      '一条命令 = 一步撤销；失败不改文档。',
+      '设置或清除**节点的局部坐标系**（ADR-0057）：csys 的 x / y / z 三行是局部轴在全局中的' +
+      '**方向余弦**，必须是右手单位正交基。它同时决定该节点上支座分量 / 节点荷载分量 /' +
+      '强制位移分量的坐标系；csys 缺省 = 全局轴，`direction:"gravity"` 恒全局。' +
+      'joint 是持久身份（先用 struct.list_joints 查）。要清除局部系给 remove:true。' +
+      '一条命令 = 一步撤销，旧结果过期（换轴 = 换输入）；非法轴基整条拒绝，不改文档。',
     parameters: {
-      id: ENTITY_ID_PARAM,
-      patch: SUPPORT_PATCH_PARAM,
-      clear: SUPPORT_CLEAR_PARAM,
+      joint: {
+        type: 'number' as const,
+        required: true as const,
+        integer: true,
+        minimum: 1,
+        description: '目标 joint id（先用 struct.list_joints 查现有节点）',
+      },
+      csys: JOINT_CSYS_PARAM,
+      remove: JOINT_REMOVE_PARAM('局部坐标系（回到全局轴）'),
     },
     output: {
       schema: {
         type: 'object',
-        properties: { ...ENTITY_WRITE_OUTPUT_PROPERTIES },
+        properties: {
+          ...EDIT_SUMMARY_FIELDS,
+          id: {
+            type: 'number',
+            required: true,
+            description: '被修改的 joint id（局部系是节点属性）',
+          },
+        },
       },
-      render: (_args, value) => [
-        { type: 'text', text: `已修改支座 #${value.id}；${value.note}` },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text: `节点 #${String(value.id)} ${value.note}`,
+        },
       ],
     },
     execute(args) {
-      const summary = runEntityWrite(deps, {
-        label: `修改支座 #${args.id}`,
-        fields: ['supports'],
-        mutate: (analysis) =>
-          restraintsRequest(analysis, {
-            action: 'update',
-            id: args.id,
-            patch: applyClearFields(args.patch, args.clear),
-          }),
+      // 与 set_joint_support 同口径：`remove:true` 是工具 DSL 的写法，
+      // 同时容忍按 HTTP 契约传 `csys:null`（直接执行工具时）。
+      const rawCsys = (args as unknown as { readonly csys?: unknown }).csys
+      const remove = args.remove === true || rawCsys === null
+      if (remove && rawCsys !== undefined && rawCsys !== null) {
+        throw new ToolDomainError(
+          'remove:true 与 csys 不能同时给：要么设置一套局部坐标系，要么清除它。',
+        )
+      }
+      if (!remove && rawCsys === undefined) {
+        throw new ToolDomainError(
+          '没有给出 csys，也没有 remove:true：这次调用不会改任何东西。' +
+            '要设置局部系请给 csys:{ x, y, z }，要清除请给 remove:true。',
+        )
+      }
+      const patch: Record<string, unknown> = remove
+        ? { csys: null }
+        : { csys: rawCsys as Record<string, unknown> }
+      const { value, recorded, session } = runEdit(
+        deps,
+        remove
+          ? `清除节点 #${String(args.joint)} 的局部坐标系`
+          : `设置节点 #${String(args.joint)} 的局部坐标系`,
+        (analysis) => jointPatchRequest(analysis, args.joint, patch),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('设置节点局部坐标系被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const joint = analysis.document().joints.find((candidate) => candidate.id === args.joint)
+      const axesText =
+        joint?.csys === undefined
+          ? ''
+          : `：x=[${joint.csys.x.join(', ')}]、y=[${joint.csys.y.join(', ')}]、z=[${joint.csys.z.join(', ')}]`
+      const summary = summarize(analysis, session, {
+        changed: recorded ? 1 : 0,
+        ids: [args.joint],
+        fields: ['joints'],
+        recorded,
+        note: remove
+          ? `节点 #${String(args.joint)} 的局部坐标系已清除（回到全局轴）`
+          : `节点 #${String(args.joint)} 的局部坐标系为${axesText}`,
       })
-      const joint = requireAnalysis(deps)
-        .document()
-        .supports.find((support) => support.id === args.id)?.joint
-      return { ...summary, ...(joint === undefined ? {} : { joint }) }
-    },
-  })
-}
-
-function deleteSupportTool(deps: StructEditToolDeps): ToolDescriptor {
-  return defineTool({
-    name: 'struct.delete_support',
-    impact: 'reversible',
-    description:
-      '按 id 删除一个支座。支座不被其它实体引用（没有级联），删除只让旧结果过期。' +
-      '一条命令 = 一步撤销；未知 id 返回领域错误，不改文档。',
-    parameters: {
-      id: ENTITY_ID_PARAM,
-    },
-    output: {
-      schema: {
-        type: 'object',
-        properties: { ...ENTITY_WRITE_OUTPUT_PROPERTIES },
-      },
-      render: (_args, value) => [
-        { type: 'text', text: `已删除支座 #${value.id}；${value.note}` },
-      ],
-    },
-    execute(args) {
-      return runEntityWrite(deps, {
-        label: `删除支座 #${args.id}`,
-        fields: ['supports'],
-        mutate: (analysis) => restraintsRequest(analysis, { action: 'remove', id: args.id }),
-      })
+      return { ...summary, id: args.joint }
     },
   })
 }
@@ -2283,12 +2326,12 @@ function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
         impact:
           `将平移 ${formatMoveCounts(counts)}（Δt = ${formatDelta(delta)}）；` +
           '一条命令 = 一步撤销；现有求解结果将标记过期',
-        ...(joint.supports.length === 0 && joint.nodalLoads.length === 0
+        ...(joint.support === undefined && joint.nodalLoads.length === 0
           ? {}
           : {
               warning:
-                `该节点上锚有 ${joint.supports.length} 个支座 / ${joint.nodalLoads.length} 条节点荷载，` +
-                '它们随构件端点一起移动。',
+                `该节点上挂着${joint.support === undefined ? '' : ' 1 个支座'}${joint.nodalLoads.length === 0 ? '' : `${joint.support === undefined ? '' : ' / '}${String(joint.nodalLoads.length)} 条节点荷载`}，` +
+                '它们随节点一起移动（支座是节点属性，坐标变了约束位置也跟着变）。',
             }),
       }
     },
@@ -2800,7 +2843,7 @@ const COPY_COUNT_FIELDS = {
     properties: {
       members: { type: 'number' as const, required: true as const, description: '新建的构件数' },
       links: { type: 'number' as const, required: true as const, description: '新建的连接数（两端都在副本几何内）' },
-      supports: { type: 'number' as const, required: true as const, description: '复制的支座数' },
+      supports: { type: 'number' as const, required: true as const, description: '复制的**带支座节点**数（支座是节点属性，不是独立实体）' },
       loads: { type: 'number' as const, required: true as const, description: '复制的荷载条目数（进入同一荷载样式）' },
       groups: { type: 'number' as const, required: true as const, description: '新增的编组成员关系数' },
       mergedNodes: {
@@ -2822,7 +2865,7 @@ const ARRAY_COUNT_FIELDS = {
       copies: { type: 'number' as const, required: true as const, description: '生成的副本份数（**不含原件**）' },
       members: { type: 'number' as const, required: true as const, description: '新建的构件数（份数 × 每份构件数）' },
       links: { type: 'number' as const, required: true as const, description: '新建的连接数' },
-      supports: { type: 'number' as const, required: true as const, description: '复制的支座数' },
+      supports: { type: 'number' as const, required: true as const, description: '复制的**带支座节点**数（支座是节点属性，不是独立实体）' },
       loads: { type: 'number' as const, required: true as const, description: '复制的荷载条目数' },
       groups: { type: 'number' as const, required: true as const, description: '新增的编组成员关系数' },
       mergedNodes: { type: 'number' as const, required: true as const, description: '与已有节点重合的不同坐标数' },
@@ -2839,7 +2882,7 @@ const MIRROR_COUNT_FIELDS = {
     properties: {
       members: { type: 'number' as const, required: true as const, description: '新建的构件数（镜像副本）' },
       links: { type: 'number' as const, required: true as const, description: '新建的连接数（两端都在副本几何内）' },
-      supports: { type: 'number' as const, required: true as const, description: '复制的支座数（端部跟着换端）' },
+      supports: { type: 'number' as const, required: true as const, description: '复制的**带支座节点**数（支座随节点属性一起复制）' },
       loads: { type: 'number' as const, required: true as const, description: '复制的荷载条目数（进入同一荷载样式）' },
       groups: { type: 'number' as const, required: true as const, description: '新增的编组成员关系数' },
       mergedNodes: {
@@ -2881,7 +2924,7 @@ function copyCountsText(counts: {
 }): string {
   const number = (value: number | undefined): number => (Number.isFinite(value) ? Number(value) : 0)
   const parts = [`新建 ${String(number(counts.members))} 个构件`]
-  if (number(counts.supports) > 0) parts.push(`复制 ${String(number(counts.supports))} 个支座`)
+  if (number(counts.supports) > 0) parts.push(`复制 ${String(number(counts.supports))} 个带支座节点`)
   if (number(counts.loads) > 0) parts.push(`复制 ${String(number(counts.loads))} 条荷载条目`)
   if (number(counts.links) > 0) parts.push(`复制 ${String(number(counts.links))} 条连接`)
   if (number(counts.groups) > 0) parts.push(`加入 ${String(number(counts.groups))} 处编组`)
@@ -3508,39 +3551,44 @@ function transformTargetLabel(
 
 /* ────────────────────────────── 荷载编辑 ────────────────────────────── */
 
+/** 节点荷载 / 强制位移上**已删除的位置字段**（ADR-0057：它们只锚 joint）。 */
+const REMOVED_NODAL_LOAD_POSITION_KEYS = ['member', 'end', 'at', 'position', 'positions'] as const
+
 /**
- * v7 荷载锚点归一：节点荷载 / 强制位移按 **joint id** 存。
+ * 节点荷载 / 强制位移的锚点检查：**只接受 `joint`**（ADR-0057 §1 / §9）。
  *
- * 工具的 `LOAD_PARAM` 仍允许 AI 用"构件 + 端部"表达（`{"member":1,"end":"i"}`，
- * 面向人的写法）；这里在写文档之前换算成 joint id。已经给 `joint` 的原样使用。
- * 换算只发生一次，之后的编辑（update / 删除）都按 id。
+ * 为什么显式报错而不是"换算出 joint"：`member + end` 是"文档层没有节点实体"
+ * 时代的妥协。v7 的 joint 是持久身份，换算出的端点在构件改几何 / 被拆分后
+ * 会悄悄漂移；而且节点荷载**没有位置概念**——它作用在节点上，不是构件上的
+ * 某个点。软接受会让用户以为"加在梁端"是一个稳定引用，实际上每次读都不同。
+ *
+ * 旧字段出现在请求里就整条拒绝，并指出改成 `{"kind":"nodal","joint":3,...}`。
+ * 其它荷载（线 / 面 / 温度 / 应变）仍然按构件锚定，不受影响。
  */
 function loadWithJointOf(
-  analysis: StructAnalysisService,
+  _analysis: StructAnalysisService,
   load: Record<string, unknown>,
 ): Record<string, unknown> {
   const kind = load['kind']
   if (kind !== 'nodal' && kind !== 'displacement') return load
-  if (load['joint'] !== undefined) return load
-  const memberId = load['member']
-  const end = load['end']
-  if (typeof memberId !== 'number' || (end !== 'i' && end !== 'j')) return load
-  const document = analysis.document()
-  const member = document.members.find((candidate) => candidate.id === memberId)
-  if (member === undefined) {
+  const removed = REMOVED_NODAL_LOAD_POSITION_KEYS.filter((key) => load[key] !== undefined)
+  if (removed.length > 0) {
     throw new ToolDomainError(
-      `构件 ${memberId} 不在当前文档中：${kind} 荷载不能锚到它。` +
-        '请先用 struct.get_member / struct.list_joints 确认锚点。',
+      `${kind === 'nodal' ? '节点荷载' : '强制位移'}没有位置概念：不接受 ` +
+        `${removed.map((key) => JSON.stringify(key)).join(' / ')}。` +
+        '它只锚在**节点**上，请改用 {"kind":"…","joint":3,…}（先用 struct.list_joints 查 joint id）。' +
+        '要作用在构件跨内，请先把构件在该位置打断（struct.add_span_point_load 或断裂节点工具），' +
+        '再用节点荷载表达。',
     )
   }
-  const joint = end === 'i' ? member.joints[0] : member.joints[member.joints.length - 1]
-  if (joint === undefined) {
-    throw new ToolDomainError(`构件 ${memberId} 没有 ${end} 端 joint，无法锚定 ${kind} 荷载。`)
+  if (load['joint'] === undefined) {
+    throw new ToolDomainError(
+      `${kind === 'nodal' ? '节点荷载' : '强制位移'}必须给 joint（节点 id）：` +
+        '它没有 member / end / at / position 这类位置字段。' +
+        '先用 struct.list_joints 查目标节点，再写 {"joint":3,…}。',
+    )
   }
-  const { member: _member, end: _end, ...rest } = load
-  void _member
-  void _end
-  return { ...rest, joint }
+  return load
 }
 
 function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
@@ -3551,7 +3599,9 @@ function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
       '在指定荷载样式末尾**追加一条荷载**（nodal / line / surface / temperature / strain / ' +
       'displacement 六种 Load 联合）。字段与校验同 POST /api/struct/loads 的 add；' +
       '返回新 loadIndex（荷载没有全局 id，按下标寻址）。一次调用 = 1 步历史。' +
-      '写之前先用 struct.list_loads 确认 patternId。',
+      '**节点荷载 / 强制位移只接受 joint**（节点 id）：它们没有位置概念，' +
+      '给 member / end / at / position 会被显式拒绝。' +
+      '写之前先用 struct.list_loads 确认 patternId、用 struct.list_joints 确认 joint id。',
     parameters: {
       patternId: { type: 'number', integer: true, required: true, description: '荷载样式 id' },
       load: LOAD_PARAM,
@@ -3902,9 +3952,8 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     addSurfaceMemberTool(deps),
     addJointTool(deps),
     deleteJointTool(deps),
-    addSupportTool(deps),
-    updateSupportTool(deps),
-    deleteSupportTool(deps),
+    setJointSupportTool(deps),
+    setJointCsysTool(deps),
     addLinkTool(deps),
     updateLinkTool(deps),
     deleteLinkTool(deps),
@@ -3938,9 +3987,8 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.add_surface_member',
   'struct.add_joint',
   'struct.delete_joint',
-  'struct.add_support',
-  'struct.update_support',
-  'struct.delete_support',
+  'struct.set_joint_support',
+  'struct.set_joint_csys',
   'struct.add_link',
   'struct.update_link',
   'struct.delete_link',

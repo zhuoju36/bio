@@ -109,11 +109,11 @@ export function formatSupportDofSummary({ fixed, springs } = {}) {
  *  - `spring` 预设无正弹簧 → `support-springs-missing`；
  *  - 刚度非法（NaN / 负数）→ `support-springs-invalid`。
  *
- * payload 只带服务端需要的字段：`joint` 是锚定的结点编号（v7 的持久身份），
- * `fixed` 总是显式给出（旧预设的掩码与预设一致，服务端会再核一次）；
- * `springs` 只在有正刚度时出现（全 0 = 不设）。
+ * payload 是 `PATCH /api/struct/joints/:id` 的 body：`{ support: { preset, fixed,
+ * springs? } }`。支座是结点属性（ADR-0057），请求体里**没有支座 id / joint**——
+ * 寻址用 URL 里的 joint id。`fixed` 总是显式给出，`springs` 只在有正刚度时出现。
  *
- * @param {{joint:number}} anchor
+ * @param {{joint:number}} anchor 目标结点（调用方据此拼 URL）
  * @param {{preset:string, fixed:number, springs?:readonly number[]}} draft
  */
 export function buildSupportCreatePayload(anchor, draft) {
@@ -151,10 +151,11 @@ export function buildSupportCreatePayload(anchor, draft) {
     }
   }
 
-  // 新端点 `POST /api/struct/supports` 的请求体：`{ joint, preset, fixed?, springs? }`。
-  const payload = { joint: anchor?.joint, preset, fixed }
-  if (hasSpring) payload.springs = springs
-  return { ok: true, payload }
+  // 新端点 `PATCH /api/struct/joints/:id` 的请求体：`{ support: { preset, fixed?, springs? } }`。
+  // `anchor` 只用于调用方拼 URL / 提示文案，不再进入请求体。
+  const support = { preset, fixed }
+  if (hasSpring) support.springs = springs
+  return { ok: true, payload: { support } }
 }
 
 /** 六个自由度名里的第 `index` 个（越界返回 `undefined`，不抛）。 */
