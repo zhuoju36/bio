@@ -264,6 +264,193 @@ test('pickScreenBox：窗口/交叉 + 统一过滤（拾取内核入口）', () 
   )
 })
 
+/* ── P 拾取性能：provider AABB 粗筛 ─────────────────────────────── */
+
+/**
+ * 偷看内核 `Raycaster` 每次真正收到的对象列表。
+ *
+ * 不 mock `Picker.intersectObjects`：粗筛就发生在它之前，直接观察
+ * `raycaster.intersectObjects` 的参数才能证明"少求交了哪些对象"。
+ */
+function spyIntersectObjects(picker: Picker): THREE.Object3D[][] {
+  const raycaster = (picker as unknown as { raycaster: THREE.Raycaster }).raycaster
+  const calls: THREE.Object3D[][] = []
+  const original = raycaster.intersectObjects.bind(raycaster)
+  raycaster.intersectObjects = (objects, recursive) => {
+    calls.push([...objects])
+    return original(objects, recursive ?? false)
+  }
+  return calls
+}
+
+/** 射线（相机 z=10 → 原点）正中的盒子。 */
+function centeredBox(size = 2): THREE.Mesh {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), new THREE.MeshBasicMaterial())
+  mesh.updateMatrixWorld(true)
+  return mesh
+}
+
+/** 给定世界位置/尺寸的盒子（用 AABB 粗筛测试）。 */
+function boxAt(
+  x: number,
+  y: number,
+  z: number,
+  size = 2,
+): THREE.Mesh {
+  const mesh = centeredBox(size)
+  mesh.position.set(x, y, z)
+  mesh.updateMatrixWorld(true)
+  return mesh
+}
+
+/** 世界 AABB（与 provider 的 `bounds()` 同口径）。 */
+function boundOf(
+  mesh: THREE.Mesh,
+  min: readonly [number, number, number],
+  max: readonly [number, number, number],
+) {
+  return { object: mesh, min, max }
+}
+
+test('pickProviders：有 bounds 时只对射线穿过的 AABB 对象求交', () => {
+  const camera = createCamera()
+  const picker = new Picker({ camera, domElement: fakeCanvas() })
+  picker.setFromNdc(0, 0)
+
+  const hitMesh = boxAt(0, 0, 0)
+  const aside = boxAt(10, 0, 0)
+  const behindCamera = boxAt(0, 0, 20)
+  const calls = spyIntersectObjects(picker)
+
+  let pickablesCalls = 0
+  const provider = {
+    id: 'bounded',
+    pickables: () => {
+      pickablesCalls += 1
+      return [hitMesh, aside, behindCamera]
+    },
+    bounds: () => [
+      boundOf(hitMesh, [-1, -1, -1], [1, 1, 1]),
+      boundOf(aside, [9, -1, -1], [11, 1, 1]),
+      boundOf(behindCamera, [-1, -1, 19], [1, 1, 21]),
+    ],
+    resolve: () => ({ kind: 'member', id: 1 }),
+  }
+
+  const resolved = picker.pickProviders([provider])
+  assert.equal(resolved?.providerId, 'bounded')
+  assert.equal(pickablesCalls, 0, '有 bounds 时不再枚举 pickables（粗筛自己就带对象）')
+  assert.equal(calls.length, 1, '只发起一次求交')
+  assert.deepEqual(calls[0], [hitMesh], '只有射线穿过的对象进入 intersectObjects')
+})
+
+test('pickProviders：AABB 粗筛不改变"最近命中优先 / resolve null 继续"', () => {
+  const camera = createCamera()
+  const picker = new Picker({ camera, domElement: fakeCanvas() })
+  picker.setFromNdc(0, 0)
+
+  // 近盒 z∈[1,3]，远盒 z∈[-5,-1]：射线先过近盒。
+  const near = boxAt(0, 0, 2)
+  const far = boxAt(0, 0, -3)
+  const calls = spyIntersectObjects(picker)
+  const resolved: string[] = []
+  const provider = {
+    id: 'layered',
+    pickables: () => [near, far],
+    bounds: () => [
+      boundOf(near, [-1, -1, 1], [1, 1, 3]),
+      boundOf(far, [-1, -1, -5], [1, 1, -1]),
+    ],
+    resolve: (hit: PickHit) => {
+      // 近盒是"拾取代理"：不是可选项，继续看下一个命中。
+      resolved.push(hit.object === near ? 'near' : 'far')
+      return hit.object === near ? null : { kind: 'member', id: 2 }
+    },
+  }
+
+  const hit = picker.pickProviders([provider])
+  // BoxGeometry 是一圈三角形：射线会先后打到近盒的两个面，所以 'near' 出现两次；
+  // 关键是顺序仍是沿射线由近到远，而非 provider 声明顺序。
+  assert.deepEqual(resolved, ['near', 'near', 'far'], '命中顺序仍是沿射线由近到远')
+  assert.deepEqual(hit?.selection, { kind: 'member', id: 2 })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0], [near, far], '两个 AABB 都穿过射线时都进候选，顺序保持 provider 声明')
+})
+
+test('pickProviders：无 bounds 的 provider 走旧路径（全量 pickables 求交）', () => {
+  const camera = createCamera()
+  const picker = new Picker({ camera, domElement: fakeCanvas() })
+  picker.setFromNdc(0, 0)
+
+  const aside = boxAt(10, 0, 0)
+  const hitMesh = boxAt(0, 0, 0)
+  const calls = spyIntersectObjects(picker)
+  const provider = {
+    id: 'legacy',
+    pickables: () => [aside, hitMesh],
+    resolve: () => ({ kind: 'member', id: 7 }),
+  }
+
+  assert.deepEqual(picker.pickProviders([provider])?.selection, { kind: 'member', id: 7 })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0], [aside, hitMesh], '没有 bounds 时 pickables 全量、顺序不变')
+})
+
+test('pickProviders：bounds 返回空数组时跳过该 provider（不发起求交）', () => {
+  const camera = createCamera()
+  const picker = new Picker({ camera, domElement: fakeCanvas() })
+  picker.setFromNdc(0, 0)
+
+  const mesh = boxAt(0, 0, 0)
+  const calls = spyIntersectObjects(picker)
+  const emptyProvider = {
+    id: 'empty',
+    pickables: () => [mesh],
+    bounds: () => [],
+    resolve: () => ({ kind: 'member', id: 1 }),
+  }
+  const hitProvider = {
+    id: 'hit',
+    pickables: () => [mesh],
+    resolve: () => ({ kind: 'member', id: 2 }),
+  }
+
+  assert.deepEqual(picker.pickProviders([emptyProvider, hitProvider])?.selection, {
+    kind: 'member',
+    id: 2,
+  })
+  assert.equal(calls.length, 1, '空 bounds 不调用 intersectObjects，只有第二个 provider 求交')
+  assert.deepEqual(calls[0], [mesh])
+  assert.equal(picker.pickProviders([emptyProvider]), null, '只有空 provider 时没有选择')
+})
+
+test('pickProviders：provider 顺序优先于命中距离（与旧语义一致）', () => {
+  const camera = createCamera()
+  const picker = new Picker({ camera, domElement: fakeCanvas() })
+  picker.setFromNdc(0, 0)
+
+  const near = boxAt(0, 0, 2)
+  const far = boxAt(0, 0, -3)
+  const farProvider = {
+    id: 'far-first',
+    pickables: () => [far],
+    bounds: () => [boundOf(far, [-1, -1, -5], [1, 1, -1])],
+    resolve: () => ({ kind: 'member', id: 10 }),
+  }
+  const nearProvider = {
+    id: 'near-second',
+    pickables: () => [near],
+    bounds: () => [boundOf(near, [-1, -1, 1], [1, 1, 3])],
+    resolve: () => ({ kind: 'member', id: 11 }),
+  }
+
+  assert.equal(
+    picker.pickProviders([farProvider, nearProvider])?.providerId,
+    'far-first',
+    '先注册的 provider 先回答（旧语义：不跨 provider 比距离）',
+  )
+})
+
 test('Picker.dispose：释放画布引用后像素入口安全返回 false', () => {
   const camera = createCamera()
   const picker = new Picker({ camera, domElement: fakeCanvas() })

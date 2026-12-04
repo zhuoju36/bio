@@ -151,6 +151,81 @@ test('PickProvider：faceIndex → 面号，返回 {kind:body,id,subId} 与 last
   assert.equal(provider.stats().resolveMisses, 1)
 })
 
+/** 拾取粗筛用的假网格（只带 provider 读取的几何 AABB + 世界矩阵）。 */
+function fakeMesh(bounds, translation = [0, 0, 0]) {
+  const [min, max] = bounds
+  const matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, translation[0], translation[1], translation[2], 1]
+  return {
+    geometry: {
+      boundingBox: {
+        min: { x: min[0], y: min[1], z: min[2] },
+        max: { x: max[0], y: max[1], z: max[2] },
+      },
+    },
+    matrixWorld: { elements: matrix },
+  }
+}
+
+test('PickProvider.bounds：可见体的世界 AABB、按代际缓存、隐藏体剔除', () => {
+  const visible = fakeMesh([[0, 0, 0], [1, 2, 3]], [10, 1, 0])
+  const objectHidden = fakeMesh([[0, 0, 0], [1, 1, 1]])
+  const meshHidden = fakeMesh([[0, 0, 0], [1, 1, 1]])
+  const entries = [
+    { bodyId: 'visible', object: { visible: true }, meshObject: visible },
+    { bodyId: 'object-hidden', object: { visible: false }, meshObject: objectHidden },
+    { bodyId: 'mesh-hidden', object: { visible: true }, meshObject: meshHidden },
+  ]
+  meshHidden.visible = false
+  const provider = createCad3dBodyPickProvider({ getEntries: () => entries })
+
+  const bounds = provider.bounds()
+  assert.equal(bounds.length, 1, '隐藏体不返回（眼睛 = 不参与拾取）')
+  assert.equal(bounds[0].object, visible)
+  assert.deepEqual(bounds[0].min, [10, 1, 0], '局部 AABB 经 matrixWorld 变成世界坐标')
+  assert.deepEqual(bounds[0].max, [11, 3, 3])
+
+  // 同一代际内缓存：数组/元素引用都不变，避免每次悬停重算 8 角变换。
+  assert.strictEqual(provider.bounds()[0], bounds[0])
+  assert.strictEqual(provider.bounds(), bounds)
+  assert.equal(provider.pickables(), provider.pickables())
+  assert.equal(provider.stats().indexRebuilds, 1)
+  assert.equal(provider.stats().boundsCalls, 3)
+})
+
+test('PickProvider：entry 索引按数组代际重建，findEntry 不再线性扫描', () => {
+  const meshA = { id: 'a' }
+  const meshB = { id: 'b' }
+  let entries = [
+    { bodyId: 1, object: { visible: true }, meshObject: meshA },
+    { bodyId: 2, object: { visible: true }, meshObject: meshB },
+  ]
+  const provider = createCad3dBodyPickProvider({ getEntries: () => entries })
+
+  assert.deepEqual(provider.resolve({ object: meshA }), { kind: 'body', id: 1 })
+  assert.deepEqual(provider.resolve({ object: meshB }), { kind: 'body', id: 2 })
+  assert.equal(provider.stats().indexRebuilds, 1, '同一数组引用只建一次索引')
+
+  // 新数组 = 新代际（增删体/换网格）：索引必须重建，不能命中旧对象。
+  const replacement = { bodyId: 3, object: { visible: true }, meshObject: meshB }
+  entries = [replacement]
+  assert.deepEqual(provider.resolve({ object: meshB }), { kind: 'body', id: 3 })
+  assert.equal(provider.stats().indexRebuilds, 2)
+  assert.equal(provider.resolve({ object: meshA }), null, '旧代际的 mesh 已不在索引里')
+})
+
+test('PickProvider：缺 geometry.boundingBox / matrixWorld 时 bounds 跳过该体', () => {
+  const noBox = { geometry: {}, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] } }
+  const noMatrix = fakeMesh([[0, 0, 0], [1, 1, 1]])
+  delete noMatrix.matrixWorld
+  const provider = createCad3dBodyPickProvider({
+    getEntries: () => [
+      { bodyId: 1, object: { visible: true }, meshObject: noBox },
+      { bodyId: 2, object: { visible: true }, meshObject: noMatrix },
+    ],
+  })
+  assert.deepEqual(provider.bounds(), [], '缺字段的体这一帧不参与粗筛，但不抛错')
+})
+
 test('PickProvider：面号解析返回非法值时当作"没点中面"', () => {
   const mesh = { id: 'mesh' }
   const provider = createCad3dBodyPickProvider({

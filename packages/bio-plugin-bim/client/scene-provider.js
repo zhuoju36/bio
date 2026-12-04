@@ -503,6 +503,42 @@ export function createBimSceneProvider(options = {}) {
   }
 
   /**
+   * 拾取 AABB 粗筛（`PickProvider.bounds`）：**页级**（v1 是 chunk 级）世界 AABB。
+   *
+   * 为什么是页级而不是逐构件：合并后一页就是一个 mesh，raycast 的最小单位
+   * 是页；页 AABB 已经能把"射线根本没穿过的页"整页剔掉（242 万三角形 /
+   * 63 页点选从全量求交降到只测 1~3 页）。页内再细分需要重建索引，超出本任务。
+   *
+   * 几何坐标已是世界坐标（group 在原点、无变换，见文件头），所以直接用
+   * `geometry.boundingBox`；隐藏页不返回（与 `pickables` / `resolve` 同口径）。
+   * 页部分构件隐藏时 mesh 仍可见，AABB 仍是整页——保守但正确（多测不会错选）。
+   */
+  function bounds() {
+    const list = []
+    for (const record of pageRecords) {
+      if (record.mesh.visible === false) continue
+      const box = record.geometry.boundingBox
+      if (box === null || box === undefined) continue
+      list.push({
+        object: record.mesh,
+        min: [box.min.x, box.min.y, box.min.z],
+        max: [box.max.x, box.max.y, box.max.z],
+      })
+    }
+    for (const record of chunkRecords) {
+      if (record.mesh.visible === false) continue
+      const box = record.geometry.boundingBox
+      if (box === null || box === undefined) continue
+      list.push({
+        object: record.mesh,
+        min: [box.min.x, box.min.y, box.min.z],
+        max: [box.max.x, box.max.y, box.max.z],
+      })
+    }
+    return list
+  }
+
+  /**
    * 拾取解析：raycast 命中 mesh + faceIndex → elementId。
    *
    * v2 用 `faceElement` 面号映射；v1 mesh 本身就是构件。隐藏构件不返回
@@ -529,12 +565,17 @@ export function createBimSceneProvider(options = {}) {
   }
 
   /**
-   * 当前**可见**内容的包围盒；没有可见内容返回 null。
+   * 当前**可见**内容的包围盒（「缩放到全部」用）；没有可见内容返回 null。
+   *
+   * 注意与拾取粗筛的 `bounds()` 区分：那个返回 `PickBound[]`（每个页/构件
+   * 一个 AABB），这个返回一个合并后的 `Box3`。同名会撞 `PickProvider` 契约
+   * （宿主把同一个对象同时注册为 scene / pick provider），所以这里叫
+   * `visibleBounds()`。
    *
    * 不用 `Box3.setFromObject(scene)`：那会把隐藏楼层也算进去。v2 用建页时
    * 缓存的 chunk 包围盒，按当前可见性合并，O(chunk 数) 而不是 O(顶点数)。
    */
-  function bounds() {
+  function visibleBounds() {
     if (group === null) return null
     const view = getView()
     const box = new THREE.Box3()
@@ -617,8 +658,10 @@ export function createBimSceneProvider(options = {}) {
     // PickProvider（与 scene provider 同 id，宿主分开登记）
     pickables,
     resolve,
-    // 诊断
+    // PickProvider 的 AABB 粗筛（页级世界 AABB；与上面的 visibleBounds 不是一回事）
     bounds,
+    // 诊断
+    visibleBounds,
     elementBounds,
     stats,
   }

@@ -138,6 +138,57 @@ export function bodyPickableObjects(entries) {
 }
 
 /**
+ * 一个 three 网格的世界坐标 AABB（拾取粗筛用，不 import three）。
+ *
+ * 只用 `geometry.boundingBox`（局部）与 `matrixWorld`（世界）两个鸭子类型字段：
+ * 8 个角变换后取 min/max，成本固定 8 次矩阵乘，不碰顶点数组。任何字段缺失
+ * 或矩阵含非有限值时返回 null（该对象这一帧不参与粗筛）。
+ *
+ * 调用方保证 `matrixWorld` 已更新到当前帧（`PickBound` 契约）；provider 不
+ * 每帧 `updateWorldMatrix`，否则 5000 个体每帧遍历父链比 raycast 还贵。
+ *
+ * @param {{geometry?: {boundingBox?: {min?: {x?: number, y?: number, z?: number}, max?: object}}, matrixWorld?: {elements?: ArrayLike<number>}}} mesh
+ * @returns {{object: unknown, min: [number, number, number], max: [number, number, number]} | null}
+ */
+function worldBoundOf(mesh) {
+  const box = mesh?.geometry?.boundingBox
+  const elements = mesh?.matrixWorld?.elements
+  if (box === null || box === undefined || box.min === undefined || box.max === undefined) {
+    return null
+  }
+  if (elements === null || elements === undefined) return null
+  const min = box.min
+  const max = box.max
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (let corner = 0; corner < 8; corner += 1) {
+    const x = (corner & 1) === 0 ? min.x : max.x
+    const y = (corner & 2) === 0 ? min.y : max.y
+    const z = (corner & 4) === 0 ? min.z : max.z
+    const worldX = elements[0] * x + elements[4] * y + elements[8] * z + elements[12]
+    const worldY = elements[1] * x + elements[5] * y + elements[9] * z + elements[13]
+    const worldZ = elements[2] * x + elements[6] * y + elements[10] * z + elements[14]
+    if (worldX < minX) minX = worldX
+    if (worldY < minY) minY = worldY
+    if (worldZ < minZ) minZ = worldZ
+    if (worldX > maxX) maxX = worldX
+    if (worldY > maxY) maxY = worldY
+    if (worldZ > maxZ) maxZ = worldZ
+  }
+  if (
+    !Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(minZ) ||
+    !Number.isFinite(maxX) || !Number.isFinite(maxY) || !Number.isFinite(maxZ)
+  ) {
+    return null
+  }
+  return { object: mesh, min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
+}
+
+/**
  * @typedef {object} Cad3dBodyPickProviderOptions
  * @property {string} [id]
  * @property {() => readonly {
@@ -145,7 +196,9 @@ export function bodyPickableObjects(entries) {
  *   meshObject?: unknown,
  *   object?: unknown,
  *   faceOfTriangle?: ArrayLike<unknown>|null,
- * }[]} getEntries 当前实体批次（每次拾取实时读；缓存会命中已释放对象）
+ * }[]} getEntries 当前实体批次（每次拾取实时读；缓存会命中已释放对象）。
+ *   内容/可见性不变时应返回**同一数组引用**：provider 以引用判断缓存代际；
+ *   每次新建数组会让 entry 索引 / 世界 AABB 缓存失效（不会算错，只是变慢）。
  * @property {(faceOfTriangle: unknown, triangleIndex: unknown) => (number|null)} [resolveFaceId]
  *   三角面索引 → 面号；缺省用 `faceIdOfTriangle`
  */
@@ -175,21 +228,77 @@ export function createCad3dBodyPickProvider(options) {
   let resolveCalls = 0
   let resolveMisses = 0
 
-  function findEntry(object) {
-    for (const entry of getEntries() ?? []) {
+  /**
+   * 拾取缓存代际：`getEntries()` 返回的**数组引用**。
+   *
+   * 为什么以数组引用作版本号：CAD 视口每次快照变化（增删体、换网格、
+   * 眼睛显隐）都会重算 `getEntries()` 的数组；引用没变就代表索引、可见
+   * 列表、世界 AABB 全都还能用。上千 body 时每次拾取都重建数组/线性找
+   * entry 是 O(n)，而点选/悬停是高频路径（悬停 80ms 一次）。
+   */
+  let cachedEntries = null
+  /** meshObject → entry 的 O(1) 索引（`findEntry` 的线性扫描替代）。 */
+  let entryByMesh = new Map()
+  /** 当前代际的可见网格列表（`pickables()` 的缓存）。 */
+  let cachedPickables = []
+  /** 当前代际的世界 AABB 列表（`bounds()` 的缓存）。 */
+  let cachedBounds = []
+  let indexRebuilds = 0
+  let boundsCalls = 0
+
+  function syncCache() {
+    const entries = getEntries()
+    // 非数组按"空"处理，但每次都会重建（该分支只有 provider 用错才出现）。
+    const list = Array.isArray(entries) ? entries : []
+    if (list === cachedEntries) return
+    cachedEntries = list
+    entryByMesh = new Map()
+    cachedPickables = []
+    cachedBounds = []
+    indexRebuilds += 1
+    for (const entry of list) {
       if (entry === null || typeof entry !== 'object') continue
-      if (entry.meshObject !== object) continue
-      return entry
+      const mesh = entry.meshObject
+      if (mesh === null || mesh === undefined) continue
+      // 索引包含隐藏体：隐藏体这一帧不可选，但 `resolve` 仍要能认出它并返回
+      // null（内核继续看下一个命中）——索引与可见性是两件事。
+      entryByMesh.set(mesh, entry)
+      if (entry.object?.visible === false) continue
+      if (mesh.visible === false) continue
+      cachedPickables.push(mesh)
+      const bound = worldBoundOf(mesh)
+      if (bound !== null) cachedBounds.push(bound)
     }
-    return null
+  }
+
+  function findEntry(object) {
+    syncCache()
+    if (object === null || object === undefined) return null
+    return entryByMesh.get(object) ?? null
   }
 
   return {
     id,
-    /** 内核每次拾取都会调用：实时过滤隐藏的体。 */
+    /**
+     * 内核在有 `bounds()` 时不再调用它；保留给旧路径/诊断，并返回缓存列表
+     * （同一代际内复用，避免每次悬停给上千 mesh 分配一个新数组）。
+     */
     pickables() {
       pickablesCalls += 1
-      return bodyPickableObjects(getEntries())
+      syncCache()
+      return cachedPickables
+    },
+    /**
+     * 拾取 AABB 粗筛（`PickProvider.bounds`）：每个可见体一个世界坐标 AABB。
+     *
+     * 世界 AABB 用 `geometry.boundingBox`（建体时已 `computeBoundingBox`）
+     * 的 8 个角经 `matrixWorld` 变换，不做 `Box3.setFromObject`（那会重新
+     * 扫顶点）。按 entries 代际缓存：一次 O(体数) 构建，之后每次拾取 O(1) 取用。
+     */
+    bounds() {
+      boundsCalls += 1
+      syncCache()
+      return cachedBounds
     },
     /**
      * 内核命中 → 实体选中项。`faceIndex` 是内核 Phase 2 新增的 `PickHit` 字段
@@ -223,9 +332,17 @@ export function createCad3dBodyPickProvider(options) {
     lastHit() {
       return lastHit
     },
-    /** 只读诊断。 */
+    /** 只读诊断。`indexRebuilds` 证明 entry 索引按代际复用而不是每次重建。 */
     stats() {
-      return { id, pickablesCalls, resolveCalls, resolveMisses, lastHit }
+      return {
+        id,
+        pickablesCalls,
+        resolveCalls,
+        resolveMisses,
+        indexRebuilds,
+        boundsCalls,
+        lastHit,
+      }
     },
   }
 }
