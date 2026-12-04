@@ -874,8 +874,10 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     handle = api.openDialog({
       id: 'bio.profile.switch',
       title: '切换专业',
-      width: 620,
-      height: 278,
+      // 720（wide 档）：5 个专业（含 BIM）排得下一行；620 时第 5 个会换行。
+      width: 720,
+      // 不写死高度：专业数会随套件增加（BIM 是第 5 个），固定 278 会把第二行
+      // 裁掉一半——用户只看到图标、看不到"BIM 查看"文字。高度交给内容。
       modal: true,
     })
   } catch (error) {
@@ -907,7 +909,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
   const list = el(
     'div',
     undefined,
-    'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px',
+    'display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px',
   )
   list.className = 'bio-profile-switch-list'
   body.append(list)
@@ -1031,6 +1033,9 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       '<path d="M4 21V8l8-5 8 5v13"/><path d="M9 21v-7h6v7"/><path d="M8 11h2M14 11h2"/>',
     struct:
       '<path d="M4 4h16v16H4z"/><path d="M4 10h16M10 4v16M16 4v16M4 16h16"/>',
+    // BIM：三层叠板 + 竖线，表达"建筑信息模型"（不是几何建模的立方体）。
+    bim:
+      '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/>',
   }
   const glyphFor = (id) =>
     '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
