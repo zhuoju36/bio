@@ -28,6 +28,7 @@ import { IfcParseError } from '@building-in-one/bio-ifc'
 import type {
   IfcDiagnostic,
   IfcElement,
+  IfcGeometryPartition,
   IfcGeometryStatus,
   IfcMeshChunk,
   IfcParser,
@@ -40,6 +41,8 @@ import type {
   IfcSummary,
 } from '@building-in-one/bio-ifc'
 import { GEOM_TRIANGLES, IFCPRODUCT, IfcAPI } from 'web-ifc'
+
+import { assertValidPartition, selectPartitionIds } from './partition.ts'
 
 /** 适配器选项。M0 只有一个：覆盖 wasm 目录（用于测试或非常规部署）。 */
 export interface WebIfcParserOptions {
@@ -287,6 +290,7 @@ function buildState(api: IfcAPI, modelID: number, schema: IfcSchema): SessionSta
       vertexCount: 0,
       triangleCount: 0,
       largeCoordinateReported: new Set(),
+      productIds: undefined,
     },
     diagnosticKeys: new Set(),
     closed: false,
@@ -745,6 +749,14 @@ interface GeometryStreamState {
   triangleCount: number
   /** 大坐标诊断去重：同一个构件只报一次。 */
   largeCoordinateReported: Set<string>
+  /**
+   * 全局产品 expressID 列表的缓存（M3-L）。
+   *
+   * 为什么缓存：`geometryProductIDs()` 每次都要在 WASM 里枚举一遍 IfcProduct
+   * 并逐个查类型；合并方（宿主 Worker）会在开流前后各取一次，分区流自己也
+   * 要用。枚举是只读且确定的，缓存一份即可。
+   */
+  productIds: number[] | undefined
 }
 
 /**
@@ -785,8 +797,13 @@ const GEOMETRY_SKIP_TYPES: ReadonlySet<string> = new Set([
  * "流式分页"的 API，`StreamAllMeshes` 是一次同步跑完（148.5 MiB 模型 17–20 s），
  * 事件循环在整个调用期间被堵死。`StreamMeshes(expressIDs)` 可以按批调用，
  * 批与批之间就能让出线程。
+ *
+ * 这张表同时是 M3-L 分区与合并的基准：分区按它的下标取模切分，合并按它的下标
+ * 排序，所以它必须稳定且被缓存（同一个会话里多次调用返回同一份）。
  */
 function geometryProductIDs(state: SessionState): number[] {
+  const cached = state.geometry.productIds
+  if (cached !== undefined) return cached
   const ids: number[] = []
   try {
     for (const expressID of state.api.GetLineIDsWithType(state.modelID, IFCPRODUCT, true)) {
@@ -801,10 +818,13 @@ function geometryProductIDs(state: SessionState): number[] {
       `枚举 IfcProduct 失败：${describeError(error)}；改用一次性全模型三角化兜底。`,
       'warning',
     )
-    return []
+    state.geometry.productIds = ids
+    return ids
   }
   // 去重（继承展开理论上不会重复，但 WASM 实现细节不值得依赖）。
-  return ids.length > 1 ? Array.from(new Set(ids)) : ids
+  const unique = ids.length > 1 ? Array.from(new Set(ids)) : ids
+  state.geometry.productIds = unique
+  return unique
 }
 
 /**
@@ -815,11 +835,10 @@ function geometryProductIDs(state: SessionState): number[] {
  */
 function triangulateAll(state: SessionState): IfcMeshChunk[] {
   const chunks: IfcMeshChunk[] = []
-  const cache = new Map<number, GeometryBuffers>()
   try {
     state.api.StreamAllMeshes(
       state.modelID,
-      (mesh) => collectMesh(state, mesh, cache, chunks),
+      (mesh) => collectMesh(state, mesh, chunks),
       true,
     )
   } catch (error) {
@@ -842,11 +861,19 @@ function triangulateAll(state: SessionState): IfcMeshChunk[] {
 function collectMesh(
   state: SessionState,
   mesh: { readonly expressID: number; readonly geometries: { size(): number; get(index: number): PlacedGeometryLike } },
-  cache: Map<number, GeometryBuffers>,
   out: IfcMeshChunk[],
 ): void {
   const elementId = String(mesh.expressID)
   const count = mesh.geometries.size()
+  // 缓存**只在单个构件内**复用：同一构件的多个 placed geometry 指向同一
+  // geometryExpressID 时（同构件重复体）才可安全复用。
+  //
+  // 为什么不能跨构件复用（M3-L 对拍发现的正确性缺陷）：web-ifc 的
+  // `GetGeometry(modelID, geometryExpressID)` 返回的是**当前构件上下文里处理过的**
+  // 几何——同一 representation item 被不同构件引用时，开洞 / 布尔 / 材质差异会
+  // 让结果不同。按 geometryExpressID 跨构件缓存，会把"先处理的构件"的几何复用给
+  // 后一个构件，实测 24 个构件的顶点/三角形因此错位（与"单构件单独流"不一致）。
+  const cache = new Map<number, GeometryBuffers>()
   if (count === 0) {
     pushDiagnostic(
       state,
@@ -1121,35 +1148,64 @@ class WebIfcSession implements IfcSession {
    * 生成器在 `yield` 处暂停：消费者取走一个 chunk 才继续下一批。因此
    * HTTP/Worker 侧消费得慢时，WASM 也不会无限往前跑（背压），内存上界约为
    * "已产出 chunk + 当前批次"。
+   *
+   * `options.partition`（M3-L）只把产品列表取模筛一遍，之后的批次循环、
+   * 跳过规则、诊断与单分区**逐行相同**——这是"分区结果与单进程等价"的保证。
+   *
+   * 分区流与普通流的两个语义差别（都是"合并由宿主负责"的直接后果）：
+   *  - **不写会话缓存**：chunk 只 yield 给调用方，`geometry()/geometryStatus()`
+   *    仍然反映"这个会话自己的缓存"（分区模式下恒为空）；合并结果在宿主的
+   *    合并会话里。避免同一份几何在 Worker 与合并器里各存一份。
+   *  - **可按分区多次调用**：主 Worker 除了自己的第 0 分区，还可能要给崩溃的
+   *    辅助 Worker 补做别的分区；"单消费者"限制只针对那条写缓存的普通流。
    */
-  async *streamGeometry(): AsyncIterable<IfcMeshChunk> {
+  async *streamGeometry(options?: {
+    readonly partition?: IfcGeometryPartition
+  }): AsyncIterable<IfcMeshChunk> {
     this.assertOpen()
     const state = this.state
     const stream = state.geometry
-    if (stream.started || stream.complete) {
-      throw new IfcParseError(
-        '这个会话的几何流已经启动过；流只能由一个消费者启动一次，后续请用 geometry() 读缓存、geometryStatus() 看进度。',
-        'geometry-already-streaming',
-      )
+    const partition = options?.partition
+    if (partition !== undefined) assertValidPartition(partition)
+    const partitioned = partition !== undefined
+    if (!partitioned) {
+      if (stream.started || stream.complete) {
+        throw new IfcParseError(
+          '这个会话的几何流已经启动过；流只能由一个消费者启动一次，后续请用 geometry() 读缓存、geometryStatus() 看进度。',
+          'geometry-already-streaming',
+        )
+      }
+      stream.started = true
+      stream.startedAt = Date.now()
     }
-    stream.started = true
-    stream.startedAt = Date.now()
+    /** 普通流：产出即进会话缓存（`geometry()` 读的就是它）。分区流：只 yield。 */
+    const emit = (chunk: IfcMeshChunk): void => {
+      if (partitioned) return
+      stream.chunks.push(chunk)
+      stream.vertexCount += chunk.positions.length / 3
+      stream.triangleCount += chunk.indices.length / 3
+    }
 
     try {
-      const expressIDs = geometryProductIDs(state)
+      const all = geometryProductIDs(state)
+      const expressIDs = partition === undefined ? all : selectPartitionIds(all, partition)
       if (expressIDs.length === 0) {
+        if (partition !== undefined) {
+          // 分区模式下的空分区有两种来源：整个模型没有可三角化的产品（枚举失败
+          // 或全是空间容器），或产品数比分区数少。两种都不能在这里悄悄退回
+          // `triangulateAll`——那会让 N 个进程各自产出全量几何，合并后是 N 份。
+          // 前一种由宿主协调器识别（主 Worker 发现全量列表为空就改用不分区的
+          // 兜底流，并通知宿主终止辅助 Worker），后一种正常结束即可。
+          return
+        }
         // 极端文件（没有 IfcProduct / WASM 枚举失败）退回全量三角化。
         for (const chunk of triangulateAll(state)) {
-          stream.chunks.push(chunk)
-          stream.vertexCount += chunk.positions.length / 3
-          stream.triangleCount += chunk.indices.length / 3
+          emit(chunk)
           yield chunk
         }
         return
       }
 
-      // 同一批内的共享 geometry 复用局部顶点；批结束即清空（见 geometryBuffers）。
-      const buffers = new Map<number, GeometryBuffers>()
       let batchSize = GEOMETRY_FIRST_BATCH
       // 注意：游标必须由 `batch.length` 推进，不能用 `start += batchSize`——
       // batchSize 每轮翻倍，用旧的/新的 batchSize 推进都会跳批（实测漏掉 224 堵墙）。
@@ -1164,7 +1220,7 @@ class WebIfcSession implements IfcSession {
           state.api.StreamMeshes(
             state.modelID,
             batch,
-            (mesh) => collectMesh(state, mesh, buffers, built),
+            (mesh) => collectMesh(state, mesh, built),
             true,
           )
         } catch (error) {
@@ -1175,21 +1231,19 @@ class WebIfcSession implements IfcSession {
             `几何批次 [${start}, ${start + batch.length}) 三角化中断：${describeError(error)}；已继续后续批次。`,
             'error',
           )
-        } finally {
-          buffers.clear()
         }
         for (const chunk of built) {
-          stream.chunks.push(chunk)
-          stream.vertexCount += chunk.positions.length / 3
-          stream.triangleCount += chunk.indices.length / 3
+          emit(chunk)
           // 这里就是背压点：消费者不取下一个，批次循环不会继续。
           yield chunk
         }
         batchSize = Math.min(GEOMETRY_MAX_BATCH, batchSize * 2)
       }
     } finally {
-      stream.finishedAt = Date.now()
-      stream.complete = true
+      if (!partitioned) {
+        stream.finishedAt = Date.now()
+        stream.complete = true
+      }
     }
   }
 
@@ -1216,6 +1270,20 @@ class WebIfcSession implements IfcSession {
             },
           }),
     }
+  }
+
+  /**
+   * 需要三角化的产品 expressID（稳定顺序）。不触发三角化。
+   *
+   * 宿主用它给分区流的每个 chunk 算"全局产品序号"排序键（见
+   * `partition.ts` 的 `productOrdinalMap`），从而把 N 个分区的产物归并成与
+   * 单进程一致的顺序。
+   */
+  geometryProductIDs(): readonly number[] {
+    this.assertOpen()
+    const stream = this.state.geometry
+    if (stream.productIds === undefined) stream.productIds = geometryProductIDs(this.state)
+    return stream.productIds
   }
 
   primeProperties(): void {

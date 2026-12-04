@@ -10,8 +10,13 @@
  *  - **请求带 id、响应带同一个 id**：Worker 内多条请求可以并发（例如几何流没
  *    结束时的 properties），主线程用 id 路由。
  *  - **chunk 用 TypedArray 传**：structured clone 会复制（不转移），因为 Worker
- *    缓存必须保留，不能把缓存里的 buffer transfer 掉。
+ *    缓存必须保留，不能把缓存里的 buffer transfer 掉。**例外是 M3-L 的分区
+ *    通道**：辅助 Worker 的 chunk 用 transfer 传（主线程只是转发，缓存的唯一
+ *    所有者是主 Worker），避免 81 MiB 的无谓复制。
  *  - **错误用稳定 code + 建议状态码**：与 `IfcApiError` 一一对应，HTTP 层不用再猜。
+ *  - **epoch（M3-L）**：每次 open 一个新的 epoch。分区消息（chunk/done/fallback）
+ *    都带 epoch，主 Worker 收到不匹配的 epoch 一律丢弃——否则"上一次打开的辅助
+ *    Worker 迟到的一条消息"会混进新会话的合并缓存。
  */
 
 import type {
@@ -23,6 +28,7 @@ import type {
   IfcSummary,
 } from '@building-in-one/bio-ifc'
 
+import type { PartitionReport } from './merged-geometry.ts'
 import type { IfcGeometryStats } from './service.ts'
 
 /** 跨线程传递的几何 chunk：形状与 `IfcMeshChunk` 相同（TypedArray 可结构化克隆）。 */
@@ -32,6 +38,18 @@ export interface SerializedChunk {
   readonly indices: Uint32Array
   readonly normals?: Float32Array
   readonly color?: readonly [number, number, number]
+}
+
+/**
+ * 带**稳定排序键**的 chunk（M3-L 分区通道）。
+ *
+ * `order` = 该构件在 `geometryProductIDs()` 里的下标（全局产品序号）；
+ * `chunkIndex` = 它是该构件的第几个 chunk。合并方按（order, chunkIndex）做 k 路
+ * 归并与回退去重，详见 `merged-geometry.ts` 的文件头。
+ */
+export interface PartitionChunk extends SerializedChunk {
+  readonly order: number
+  readonly chunkIndex: number
 }
 
 /** 文件身份（M3-P 磁盘缓存 key）：内容 sha256 + 字节数。 */
@@ -56,6 +74,13 @@ export interface WorkerOpenResult {
   readonly cacheKey?: WorkerCacheKey
   /** Worker 内计算 sha256 的耗时（毫秒，仅日志/诊断用）。 */
   readonly hashMs?: number
+  /**
+   * 实际参与三角化的 Worker 数（M3-L）。1 = 单 Worker（与 M2 行为完全一致）；
+   * >1 = 主 Worker + (N-1) 个辅助 Worker。命中缓存时恒为 0（没有三角化）。
+   */
+  readonly geometryWorkers: number
+  /** 分区作业是否真的启用了（枚举失败等极端文件会退回单 Worker 兜底）。 */
+  readonly partitioned: boolean
 }
 
 /** 一页几何（版本无关：v1 与 v2 共用，差别在"是否等完成"与编码）。 */
@@ -72,6 +97,8 @@ export interface WorkerGeometryPage {
   readonly diagnostics: readonly IfcDiagnostic[]
   /** 是否为 v1 的"等全量完成"请求。 */
   readonly waitedForComplete: boolean
+  /** 分区进度/耗时快照（M3-L；单 Worker 时省略）。 */
+  readonly partitions?: PartitionReport
 }
 
 export interface WorkerPropertiesResult {
@@ -90,6 +117,8 @@ export interface WorkerStatusResult {
   readonly diagnostics: readonly IfcDiagnostic[]
   /** 流是否已启动（open 之后自动启动）。 */
   readonly streaming: boolean
+  /** 分区进度/耗时快照（M3-L；单 Worker 时省略）。 */
+  readonly partitions?: PartitionReport
 }
 
 export interface WorkerCloseResult {
@@ -107,8 +136,27 @@ export type WorkerOpenSource =
   | { readonly kind: 'path'; readonly path: string }
   | { readonly kind: 'bytes'; readonly bytes: ArrayBuffer; readonly name?: string }
 
+/** 分区收尾信息（主线程从辅助 Worker 收到后原样转发给主 Worker 记账）。 */
+export interface PartitionDoneInfo {
+  readonly openMs?: number
+  readonly triangulateMs?: number
+  readonly peakRssBytes?: number
+  readonly diagnostics?: readonly IfcDiagnostic[]
+}
+
 export type WorkerRequest =
-  | { readonly id: number; readonly type: 'open'; readonly source: WorkerOpenSource }
+  | {
+      readonly id: number
+      readonly type: 'open'
+      readonly source: WorkerOpenSource
+      /**
+       * 主线程算好的几何 Worker 数（M3-L）；省略或 ≤1 = 单 Worker。
+       * 主 Worker 自己负责第 0 分区，其余分区由辅助 Worker 交付。
+       */
+      readonly partitions?: number
+      /** 本次打开的 epoch；分区消息必须带同一个 epoch 才会被接受。 */
+      readonly epoch?: number
+    }
   | { readonly id: number; readonly type: 'close' }
   | { readonly id: number; readonly type: 'properties'; readonly elementId: string }
   | {
@@ -122,6 +170,33 @@ export type WorkerRequest =
       readonly waitComplete: boolean
     }
   | { readonly id: number; readonly type: 'status' }
+  /** 辅助 Worker 交付的一批 chunk（主线程转发，buffer 已 transfer）。 */
+  | {
+      readonly id: number
+      readonly type: 'partition-chunks'
+      readonly epoch: number
+      readonly index: number
+      readonly chunks: readonly PartitionChunk[]
+    }
+  /** 辅助 Worker 交付完毕（带耗时/峰值内存/诊断）。 */
+  | {
+      readonly id: number
+      readonly type: 'partition-done'
+      readonly epoch: number
+      readonly index: number
+      readonly info: PartitionDoneInfo
+    }
+  /**
+   * 辅助 Worker 崩溃/超时：主线程要求主 Worker **单独补做**这个分区。
+   * 主 Worker 会把这条请求排在"自己的第 0 分区"之后，保证最终完整。
+   */
+  | {
+      readonly id: number
+      readonly type: 'partition-fallback'
+      readonly epoch: number
+      readonly index: number
+      readonly reason: string
+    }
 
 /**
  * Worker → 主线程。
@@ -132,6 +207,30 @@ export type WorkerRequest =
  */
 export type WorkerResponse =
   | { readonly id: 0; readonly type: 'ready' }
+  /**
+   * open 过程中的阶段通知（M3-L）：主线程据此决定**要不要**起辅助 Worker。
+   *  - `cache-hit`：命中磁盘缓存，辅助 Worker 一个都不起（命中路径完全不碰 web-ifc）；
+   *  - `cache-miss`：确定要走冷路径，主线程此刻起 N-1 个辅助 Worker，让它们的
+   *    解析与主 Worker 的解析**并行**（实测这是把墙钟压到 ~10 s 的关键）。
+   *
+   * 这是**主动推送**，不 resolve 任何在途请求（`id` 只是为了让主线程对上号）。
+   */
+  | {
+      readonly id: number
+      readonly type: 'open-stage'
+      readonly stage: 'cache-hit' | 'cache-miss'
+      readonly epoch: number
+    }
+  /**
+   * 主 Worker 放弃分区（M3-L）：例如枚举 IfcProduct 失败或一个产品都没有，
+   * 分区没有意义。它改用单进程全量兜底流，主线程应终止辅助 Worker。
+   */
+  | {
+      readonly id: number
+      readonly type: 'partition-reset'
+      readonly epoch: number
+      readonly reason: string
+    }
   | { readonly id: number; readonly type: 'open'; readonly ok: true; readonly result: WorkerOpenResult }
   | {
       readonly id: number
@@ -148,3 +247,51 @@ export type WorkerResponse =
       readonly ok: false
       readonly error: WorkerErrorPayload
     }
+  /** 分区通道的确认（`partition-chunks` / `partition-done` / `partition-fallback`）。 */
+  | {
+      readonly id: number
+      readonly type: 'partition-ack'
+      readonly ok: true
+      readonly result: { readonly accepted: boolean }
+    }
+
+// ── 主线程 ↔ 辅助 Worker（只做各自分区的三角化）──────────────────────
+
+/** 辅助 Worker 的 workerData（每个 open 起 N-1 个，一个分区一个）。 */
+export interface AuxWorkerData {
+  readonly log: boolean
+  readonly index: number
+  readonly total: number
+  /**
+   * 仅测试用的故障注入：收到第 N 个 chunk 后立刻 `process.exit(1)`，
+   * 用来验证"辅助 Worker 崩溃 → 主 Worker 补做"。生产路径恒为 undefined。
+   */
+  readonly crashAfterChunks?: number
+}
+
+export type AuxWorkerRequest =
+  | { readonly type: 'start'; readonly source: WorkerOpenSource }
+  | { readonly type: 'abort' }
+
+export type AuxWorkerResponse =
+  | {
+      readonly type: 'aux-open'
+      readonly index: number
+      readonly openMs: number
+      /** 全量产品数与本分区产品数（日志/验收用）。 */
+      readonly productCount: number
+      readonly partitionCount: number
+    }
+  | { readonly type: 'aux-chunks'; readonly index: number; readonly chunks: readonly PartitionChunk[] }
+  | {
+      readonly type: 'aux-done'
+      readonly index: number
+      readonly chunks: number
+      readonly vertices: number
+      readonly triangles: number
+      readonly openMs: number
+      readonly triangulateMs: number
+      readonly peakRssBytes: number
+      readonly diagnostics: readonly IfcDiagnostic[]
+    }
+  | { readonly type: 'aux-failed'; readonly index: number; readonly message: string }

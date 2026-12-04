@@ -30,6 +30,8 @@ import type { IfcViewerServiceOptions } from './service.ts'
 export * from './service.ts'
 export * from './http.ts'
 export * from './geometry.ts'
+export * from './geometry-workers.ts'
+export * from './merged-geometry.ts'
 
 /** 插件 id，与 profile 清单、客户端静态目录 `/plugins/<id>/` 一致。 */
 export const IFC_PLUGIN_ID = 'bio-plugin-ifc'
@@ -61,6 +63,15 @@ export interface IfcPluginConfig {
    * 刻意不落在仓库里：缓存是由内容派生的可再生成数据，不属于源代码。
    */
   readonly cacheDir?: string
+  /**
+   * 几何 Worker 数（M3-L）；缺省自适应。
+   *
+   * 缺省规则（`geometry-workers.ts`）：50 MiB 以下恒为 1；否则
+   * `min(4, max(1, floor(cpus / 4)))`，可用内存不足时再自动降级。
+   * `0`/`1` = 单 Worker（与 M2 行为完全一致）；`n > 1` = `min(n, 4)`
+   * （实测 N=6 比 N=4 更慢，所以硬上限是 4）。
+   */
+  readonly geometryWorkers?: number
 }
 
 export interface IfcPluginComponent {
@@ -85,6 +96,7 @@ const plugin: IfcPluginComponent = {
     const options: IfcViewerServiceOptions = {
       ...(config.maxFileBytes === undefined ? {} : { maxFileBytes: config.maxFileBytes }),
       ...(config.cacheDir === undefined ? {} : { cacheDir: config.cacheDir }),
+      ...(config.geometryWorkers === undefined ? {} : { geometryWorkers: config.geometryWorkers }),
     }
     const service = new IfcViewerService(options)
     ctx.provide(IFC_SERVICE_NAME, service)

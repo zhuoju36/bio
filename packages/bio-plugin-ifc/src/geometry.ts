@@ -37,6 +37,7 @@
 
 import type { IfcMeshChunk } from '@building-in-one/bio-ifc'
 
+import type { PartitionReport } from './merged-geometry.ts'
 import type { IfcGeometryPage, IfcGeometryStats } from './service.ts'
 
 /** 容器魔数；客户端据此拒绝旧/错格式，而不是解出一堆 NaN。 */
@@ -72,6 +73,33 @@ export interface EncodedGeometryPage {
   readonly body: Uint8Array
   readonly meta: GeometryPageMeta
   readonly headers: Readonly<Record<string, string>>
+}
+
+/**
+ * 分区信息 → 响应头（M3-L）。
+ *
+ * 为什么放头里而不是只放日志：验收要"HTTP 响应头带实际 worker 数与各分区耗时"，
+ * 自动化脚本可以直接读头而不必解析日志。两个头都很短（分区数 ≤ 4），不会撞
+ * Node 的响应头上限。
+ *
+ * `x-bio-ifc-partitions` 的格式是 `序号:来源:状态:三角化毫秒`，例如
+ * `0:main:done:5120,1:aux:done:4980,2:fallback:done:9100,3:aux:streaming:0`。
+ */
+export function partitionHeaders(
+  report: PartitionReport | undefined,
+): Record<string, string> {
+  if (report === undefined) return {}
+  return {
+    'x-bio-ifc-geometry-workers': String(report.total),
+    'x-bio-ifc-partitions': report.partitions
+      .map(
+        (partition) =>
+          `${partition.index}:${partition.source ?? 'pending'}:${partition.state}:` +
+          `${partition.triangulateMs ?? 0}`,
+      )
+      .join(','),
+    'x-bio-ifc-partition-complete': report.complete ? 'true' : 'false',
+  }
 }
 
 /**
@@ -145,6 +173,7 @@ export function encodeGeometryPage(page: IfcGeometryPage): EncodedGeometryPage {
       'x-bio-ifc-elapsed-ms': String(page.elapsedMs),
       'x-bio-ifc-generated': page.generated ? 'true' : 'false',
       'x-bio-ifc-geometry-format': 'BIFC1',
+      ...partitionHeaders(page.partitions),
     },
   }
 }
@@ -235,6 +264,8 @@ export interface GeometryV2Page {
   readonly chunks: readonly IfcMeshChunk[]
   readonly stats?: IfcGeometryStats
   readonly elapsedMs?: number
+  /** 分区进度/耗时快照（M3-L；单 Worker 时省略）。 */
+  readonly partitions?: PartitionReport
 }
 
 export interface EncodedGeometryV2Page {
@@ -375,6 +406,7 @@ export function encodeGeometryPageV2(
       'x-bio-ifc-geometry-format': 'BIFC2',
       'x-bio-ifc-normals': hasNormals ? '1' : '0',
       'x-bio-ifc-merged': merged ? '1' : '0',
+      ...partitionHeaders(page.partitions),
     },
   }
 }
