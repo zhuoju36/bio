@@ -44,14 +44,22 @@ function renderedRowIds(container) {
     .map((element) => element.dataset.bimRow)
 }
 
-test('虚拟化：1000+ 行树只渲染一个窗口（DOM 行数 ≤ 60），总行数单独记录', async () => {
+/** 默认折叠下只显示楼层；需要大量行滚动时先由测试显式展开。 */
+function expandAllStoreys(store) {
+  for (const storey of store.getState().index?.storeys ?? []) store.setCollapsed(storey.id, false)
+}
+
+test('虚拟化：默认折叠到楼层，首屏总行数从 1000+ 降到 23；DOM 仍只画一个窗口', async () => {
   const { store, tree } = await openLargeStore(20, 50)
   const { container, unmount } = mountTree(store)
   const rows = rowsHost(container)
   const ids = renderedRowIds(container)
+  const collapsed = store.getState().collapsed
+  const expectedRows = flattenTree(tree, buildSpatialIndex(tree), { collapsed }).length
+  assert.equal(expectedRows, 23, '项目/场地/建筑 + 20 个楼层')
+  assert.equal(rows.dataset.bimTotalRows, String(expectedRows))
   assert.ok(ids.length > 0)
   assert.ok(ids.length <= 60, `假 DOM 320px 视口 + overscan 应只渲染约 30 行，实际 ${ids.length}`)
-  assert.equal(rows.dataset.bimTotalRows, String(flattenTree(tree, buildSpatialIndex(tree), {}).length))
 
   const onlyWindow = collectElements(container, (element) =>
     element.dataset.bimRow !== undefined && Number(element.style['top'].replace('px', '')) < 0,
@@ -63,8 +71,11 @@ test('虚拟化：1000+ 行树只渲染一个窗口（DOM 行数 ≤ 60），总
 
 test('虚拟化：滚动后窗口跟随 scrollTop，首行/末行按内容坐标定位', async () => {
   const { store, tree } = await openLargeStore(10, 50)
+  // 滚动测试需要足够多的行：显式展开全部楼层（默认是折叠到楼层的）。
+  expandAllStoreys(store)
   const index = store.getState().index
-  const flat = flattenTree(tree, index, {})
+  const flat = flattenTree(tree, index, { collapsed: store.getState().collapsed })
+  assert.ok(flat.length > 500, '展开后应回到 500+ 行')
   const { container, unmount } = mountTree(store)
   const rows = rowsHost(container)
 

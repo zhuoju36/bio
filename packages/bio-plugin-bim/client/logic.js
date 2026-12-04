@@ -178,6 +178,42 @@ export function buildSpatialIndex(tree) {
   }
 }
 
+/**
+ * 打开文件后的**默认折叠集合**：只展开到楼层，构件/装配节点收起。
+ *
+ * 为什么不是"全展开"：148 MB 模型实测 9.95 万节点、首渲 9293 ms（见
+ * tree-panel.js 的 M2-A 注释）。用户第一眼要的是"这份模型有哪些楼层"，
+ * 不是 24k 个构件的平铺列表；把楼层以下全部折叠后首屏只需展开
+ * 项目→场地→建筑→楼层这几行，展开成本从 O(全部节点) 降到 O(楼层数)。
+ *
+ * 规则（与用户手动展开互不冲突——这里只给**初始**集合）：
+ *  - 楼层（`kind === 'storey'`）一律折叠：构件藏在楼层下面；
+ *  - 楼层以下的中间节点（装配/分组）保留折叠：用户点开楼层时也不会
+ *    被一次性灌进成百上千个构件行；
+ *  - 项目/场地/建筑保持展开：否则用户只看到一行"项目"，还得逐级点开。
+ *
+ * @param {object|null} tree `buildSpatialIndex` 使用的同一棵树
+ * @returns {Set<string>} 初始 `collapsed` 集合（可直接放进 store state）
+ */
+export function defaultCollapsedIds(tree) {
+  const collapsed = new Set()
+  const SPATIAL = new Set(['project', 'site', 'building', 'storey'])
+  const walk = (node, depth) => {
+    if (node === null || typeof node !== 'object' || typeof node.id !== 'string') return
+    const children = Array.isArray(node.children) ? node.children : null
+    const hasChildren = children !== null && children.length > 0
+    const isStorey = node.kind === 'storey'
+    const isSpatial = SPATIAL.has(node.kind)
+    // 楼层一律折叠；非空间节点（构件/装配/分组）只要有子节点也折叠。
+    // 根节点不折叠：否则整棵树在打开时只剩一行。
+    if (isStorey || (depth > 0 && !isSpatial && hasChildren)) collapsed.add(node.id)
+    if (children === null) return
+    for (const child of children) walk(child, depth + 1)
+  }
+  walk(tree, 0)
+  return collapsed
+}
+
 /** 名称 / GUID 的简单包含匹配（大小写不敏感）。 */
 export function nodeMatches(node, query) {
   const needle = String(query ?? '').trim().toLowerCase()
@@ -190,11 +226,16 @@ export function nodeMatches(node, query) {
 /**
  * 构件是否应在视口里可见。
  *
- * 优先级：隔离 > 楼层单选 > 楼层隐藏。隔离选中时即使它所在楼层被隐藏也显示，
- * 否则"点树里的构件 → 视口没反应"会像坏了。
+ * 优先级：逐构件隐藏 > 隔离 > 楼层单选 > 楼层隐藏。
+ *
+ * 逐构件隐藏排最前：用户点「隐藏选中」是一句明确的"现在别给我看它"，
+ * 不应该被隔离/楼层状态重新解释回来；恢复统一走「显示全部」，语义只有
+ * 一个出口。隔离选中时即使它所在楼层被隐藏也显示，否则"点树里的构件 →
+ * 视口没反应"会像坏了。
  */
 export function elementIsVisible(element, view = {}) {
   if (element === null || element === undefined) return false
+  if (view.hiddenElements instanceof Set && view.hiddenElements.has(element.id)) return false
   const isolatedId = view.isolatedId ?? null
   if (isolatedId !== null) return element.id === isolatedId
   const soloStoreyId = view.soloStoreyId ?? null
@@ -228,6 +269,7 @@ export function flattenTree(tree, index, options = {}) {
   const query = String(options.query ?? '').trim()
   const collapsed = options.collapsed instanceof Set ? options.collapsed : new Set()
   const hiddenStoreys = options.hiddenStoreys instanceof Set ? options.hiddenStoreys : new Set()
+  const hiddenElements = options.hiddenElements instanceof Set ? options.hiddenElements : new Set()
   const soloStoreyId = options.soloStoreyId ?? null
   const isolatedId = options.isolatedId ?? null
   const matched = new Set()
@@ -265,9 +307,11 @@ export function flattenTree(tree, index, options = {}) {
       expanded,
       storeyId: isStorey ? node.id : element?.storeyId,
       storeyName: isStorey ? nodeLabel(node) : element?.storeyName,
-      hidden: isStorey ? hiddenStoreys.has(node.id) : false,
+      hidden: isStorey
+        ? hiddenStoreys.has(node.id)
+        : node.kind === 'element' && hiddenElements.has(node.id),
       visible: node.kind === 'element'
-        ? elementIsVisible(element, { hiddenStoreys, soloStoreyId, isolatedId })
+        ? elementIsVisible(element, { hiddenElements, hiddenStoreys, soloStoreyId, isolatedId })
         : true,
       count: isStorey ? index.storeyCounts.get(node.id) ?? 0 : undefined,
       matched: query !== '' && nodeMatches(node, query),
@@ -325,6 +369,8 @@ export function filterText(view = {}) {
   if (view.soloStoreyId !== null && view.soloStoreyId !== undefined) {
     return `仅显示楼层 ${view.soloStoreyName ?? view.soloStoreyId}`
   }
+  const hiddenElements = view.hiddenElements instanceof Set ? view.hiddenElements.size : 0
+  if (hiddenElements > 0) return `已隐藏 ${hiddenElements} 个构件`
   const hidden = view.hiddenStoreys instanceof Set ? view.hiddenStoreys.size : 0
   if (hidden > 0) return `已隐藏 ${hidden} 个楼层`
   return '显示全部楼层'

@@ -36,6 +36,11 @@ function mountTree(store) {
   return { container, unmount }
 }
 
+/** 展开全部楼层（默认折叠下要看到构件行，需要先点楼层）。 */
+function expandStoreys(store) {
+  for (const storey of store.getState().index?.storeys ?? []) store.setCollapsed(storey.id, false)
+}
+
 test('模型树：未打开时显示空态与路径输入，不编造模型', () => {
   const store = createBimStore({ client: createFakeClient() })
   const { container, unmount } = mountTree(store)
@@ -49,17 +54,25 @@ test('模型树：未打开时显示空态与路径输入，不编造模型', ()
   store.dispose()
 })
 
-test('模型树：打开后显示 项目→场地→建筑→楼层→构件，点击构件选中', async () => {
+test('模型树：默认只展开到楼层，点楼层后显示构件，点击构件选中', async () => {
   const store = await openStore()
   const { container, unmount } = mountTree(store)
   const text = textOf(container)
-  for (const expected of ['Minimal IFC4', 'Site', 'Building', 'Level 1', 'Wall 01', 'Level 2', 'Column 01']) {
+  // 空间层级（项目/场地/建筑/楼层）默认可见；构件默认折叠。
+  for (const expected of ['Minimal IFC4', 'Site', 'Building', 'Level 1', 'Level 2']) {
     assert.ok(text.includes(expected), `树里应有「${expected}」`)
   }
+  assert.ok(!text.includes('Wall 01'), '打开后构件默认折叠，不应出现在首屏')
+  assert.ok(!text.includes('Column 01'), '打开后构件默认折叠，不应出现在首屏')
+  assert.doesNotMatch(text, /没有可显示的空间结构/, '有楼层行时不能同时显示空态')
   assert.match(text, /2 个楼层 · 2 个构件 · 当前显示 2 个/)
 
+  // 点楼层展开后构件才出现（用户手动展开，状态来自 store 的 collapsed）。
+  const level1Row = collectElements(container, (element) => element.dataset.bimRow === LEVEL1_ID)[0]
+  level1Row.dispatch('click')
+  assert.equal(store.getState().collapsed.has(LEVEL1_ID), false)
   const wallRow = collectElements(container, (element) => element.dataset.bimRow === WALL_ID)[0]
-  assert.ok(wallRow !== undefined)
+  assert.ok(wallRow !== undefined, '展开楼层后应出现构件行')
   wallRow.dispatch('click')
   assert.ok(await waitFor(() => store.getState().selectedId === WALL_ID), '点击构件行应选中')
   const selectedRow = collectElements(container, (element) => element.dataset.bimRow === WALL_ID)[0]
@@ -70,6 +83,7 @@ test('模型树：打开后显示 项目→场地→建筑→楼层→构件，�
 
 test('模型树：搜索按名称过滤并保留祖先；清空后恢复', async () => {
   const store = await openStore()
+  expandStoreys(store)
   const { container, unmount } = mountTree(store)
   const search = collectElements(container, (element) => element.dataset.bimSearch !== undefined)[0]
   assert.ok(search !== undefined)
@@ -156,6 +170,7 @@ test('propertyValue：值与单位拼接；空值显示破折号', () => {
 
 test('模型树：楼层单选/隔离通过 store 反映到行可见性 class', async () => {
   const store = await openStore()
+  expandStoreys(store)
   const { container, unmount } = mountTree(store)
   store.setSoloStorey(LEVEL1_ID)
   const wallRow = collectElements(container, (element) => element.dataset.bimRow === WALL_ID)[0]
@@ -165,6 +180,27 @@ test('模型树：楼层单选/隔离通过 store 反映到行可见性 class', 
   assert.equal(columnRow.dataset.bimRow, COLUMN_ID)
   store.showAll()
   assert.equal(store.getState().soloStoreyId, null)
+  unmount()
+  store.dispose()
+})
+
+test('模型树：隐藏选中后行带 is-hidden，手动展开状态跨状态更新保留', async () => {
+  const store = await openStore()
+  expandStoreys(store)
+  const { container, unmount } = mountTree(store)
+  await store.selectElement(WALL_ID)
+  store.hideSelected()
+
+  const hiddenRow = collectElements(container, (element) => element.dataset.bimRow === WALL_ID)[0]
+  assert.match(String(hiddenRow.className), /is-hidden/, '隐藏构件在树里也要有隐藏态')
+  assert.equal(store.getState().hiddenElements.has(WALL_ID), true)
+
+  // 楼层仍是用户手动展开的状态（store 的 collapsed 没被隐藏动作重置）。
+  assert.equal(store.getState().collapsed.has(LEVEL1_ID), false)
+  store.showAll()
+  assert.equal(store.getState().hiddenElements.size, 0)
+  const restored = collectElements(container, (element) => element.dataset.bimRow === WALL_ID)[0]
+  assert.doesNotMatch(String(restored.className), /is-hidden/)
   unmount()
   store.dispose()
 })

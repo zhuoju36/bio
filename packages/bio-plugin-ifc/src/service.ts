@@ -49,6 +49,7 @@ import type {
   IfcSpatialNode,
   IfcSummary,
 } from '@building-in-one/bio-ifc'
+import { defaultIfcCacheDir } from '@building-in-one/bio-ifc-webifc/cache'
 
 import type {
   WorkerGeometryPage,
@@ -90,6 +91,10 @@ export interface IfcOpenResult {
   readonly diagnostics: readonly IfcDiagnostic[]
   readonly elapsedMs: number
   readonly source: IfcOpenSource
+  /** 本次打开是否命中磁盘几何缓存（命中 = 没有跑 web-ifc）。 */
+  readonly cacheHit: boolean
+  /** 文件身份（sha256 + 大小）；缓存关闭时不返回。 */
+  readonly cacheKey?: { readonly sha256: string; readonly size: number }
 }
 
 /** 摘要响应。几何/属性在后台跑，诊断会继续变多，所以每次现取快照。 */
@@ -181,6 +186,16 @@ export interface IfcViewerServiceOptions {
    * 测试传 false 即可静音（服务本身的 `log` 只影响主线程日志）。
    */
   readonly workerLog?: boolean
+  /**
+   * 磁盘几何缓存目录（M3-P）。
+   *
+   * - 省略：`${BIO_DATA_DIR:-<tmp>}/ifc-cache`；
+   * - 字符串：显式目录（绝对路径，测试常用临时目录）；
+   * - `false`：关闭缓存（测试/只读部署）。
+   *
+   * 缓存是纯优化：目录不可写、manifest 损坏、.bin 截断都只会回退冷路径。
+   */
+  readonly cacheDir?: string | false
 }
 
 interface MemorySnapshot {
@@ -239,6 +254,8 @@ export class IfcViewerService {
   readonly #maxFileBytes: number
   readonly #workerUrl: URL | undefined
   readonly #workerLog: boolean
+  /** 磁盘缓存目录；`undefined` = 关闭（见 `IfcViewerServiceOptions.cacheDir`）。 */
+  readonly #cacheDir: string | undefined
 
   /** Worker 就在第一次 open 时才启动：没打开过 IFC 的进程不该多一个线程。 */
   #worker: Worker | undefined
@@ -268,6 +285,10 @@ export class IfcViewerService {
     this.#maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
     this.#workerUrl = options.workerUrl
     this.#workerLog = options.workerLog ?? true
+    this.#cacheDir =
+      options.cacheDir === false
+        ? undefined
+        : options.cacheDir ?? defaultIfcCacheDir()
   }
 
   /** 当前会话 id；没有打开文件时为 undefined。 */
@@ -620,7 +641,8 @@ export class IfcViewerService {
     this.#log(
       `[bio-plugin-ifc] 打开 IFC：${describeSource(nextSource)}，` +
         `schema=${result.summary.schema}，楼层=${result.summary.storeys.length}，构件=${result.summary.elementCount}，` +
-        `主线程总耗时=${elapsedMs}ms（Worker 内解析=${result.parseMs}ms），` +
+        `主线程总耗时=${elapsedMs}ms（Worker 内准备=${result.parseMs}ms，` +
+        `${result.cacheHit ? '磁盘缓存命中' : '缓存未命中'}），` +
         `RSS=${formatBytes(this.memory().rss)}`,
     )
     return {
@@ -629,6 +651,8 @@ export class IfcViewerService {
       diagnostics: result.diagnostics,
       elapsedMs,
       source: nextSource,
+      cacheHit: result.cacheHit,
+      ...(result.cacheKey === undefined ? {} : { cacheKey: result.cacheKey }),
     }
   }
 
@@ -664,8 +688,9 @@ export class IfcViewerService {
       try {
         worker = new Worker(this.#resolveWorkerUrl(), {
           name: 'bio-ifc-geometry',
-          // Worker 自己的日志开关走 workerData：主线程的 log 回调看不到 Worker 的 stdout。
-          workerData: { log: this.#workerLog },
+          // Worker 自己的日志开关与缓存目录走 workerData：主线程的 log 回调看不到
+          // Worker 的 stdout/文件系统配置，缓存读写又必须发生在 Worker 里。
+          workerData: { log: this.#workerLog, cacheDir: this.#cacheDir ?? false },
         })
       } catch (error) {
         rejectReady(

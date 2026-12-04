@@ -74,15 +74,16 @@ function samplePage(overrides = {}) {
 function createProvider(options = {}) {
   const scene = new THREE.Scene()
   const ownership = makeOwnership()
+  let renders = 0
   const provider = createBimSceneProvider({
     getView: options.getView ?? (() => ({})),
     scheduleFrame: options.scheduleFrame ?? ((callback) => { callback(); return 0 }),
     now: options.now ?? (() => 0),
   })
-  provider.build({ scene, ownership, requestRender() {} })
+  provider.build({ scene, ownership, requestRender() { renders += 1 } })
   const modelGroup = () => scene.children.find((child) => child.name === 'BIM 模型')
   const modelMeshes = () => modelGroup().children.filter((child) => child.isMesh)
-  return { scene, ownership, provider, modelGroup, modelMeshes }
+  return { scene, ownership, provider, modelGroup, modelMeshes, renderCount: () => renders }
 }
 
 test('v2：一页两个 chunk 只建一个 mesh；faceIndex → elementId', () => {
@@ -150,6 +151,64 @@ test('v2：索引里没有构件时退回合并页 storeyId 做楼层过滤', ()
   provider.applyView(view, { elements: new Map() })
   assert.equal(mesh.visible, true)
   assert.equal(mesh.geometry.getIndex().count, 6, '恢复可见时回到完整索引')
+})
+
+test('v2：逐构件隐藏参与可见性过滤，恢复后索引回到完整', () => {
+  const view = { hiddenElements: new Set() }
+  const { provider, modelMeshes, modelGroup, renderCount } = createProvider({ getView: () => view })
+  provider.setPages([samplePage()], sampleIndex())
+  const [mesh] = modelMeshes()
+  assert.equal(mesh.geometry.getIndex().count, 6)
+
+  // 隐藏 40：只保留 41 的三角形；拾取 40 也不返回。
+  view.hiddenElements = new Set(['40'])
+  const rendersBefore = renderCount()
+  provider.applyView(view, sampleIndex())
+  assert.ok(renderCount() > rendersBefore, '可见性变化必须请求重绘（否则画面停在旧帧）')
+  provider.applyHighlight('40')
+  assert.equal(mesh.geometry.getIndex().count, 3)
+  assert.deepEqual(provider.resolve({ object: mesh, faceIndex: 0 }), { kind: 'element', id: '41' })
+  assert.equal(provider.resolve({ object: mesh, faceIndex: 1 }), null)
+  assert.equal(mesh.visible, true, '只隐藏一个构件时整页仍可见')
+  const helper = modelGroup().children.find((child) => String(child.type) === 'Box3Helper')
+  assert.equal(helper.visible, false, '隐藏的构件不应再画选中包围盒')
+
+  // 两个都隐藏：整页不可见（与楼层全隐藏同一路径）。
+  view.hiddenElements = new Set(['40', '41'])
+  provider.applyView(view, sampleIndex())
+  assert.equal(mesh.visible, false)
+  assert.equal(provider.bounds(), null)
+
+  view.hiddenElements = new Set()
+  provider.applyView(view, sampleIndex())
+  provider.applyHighlight(null)
+  assert.equal(mesh.visible, true)
+  assert.equal(mesh.geometry.getIndex().count, 6)
+})
+
+test('v2：elementBounds 给出单个构件的包围盒（缩放到选择用）', () => {
+  const { provider } = createProvider()
+  provider.setPages([samplePage()], sampleIndex())
+  const box = provider.elementBounds('41')
+  assert.ok(box !== null)
+  assert.deepEqual(box.min.toArray(), [2, 0, 0])
+  assert.deepEqual(box.max.toArray(), [3, 1, 0])
+  assert.equal(provider.elementBounds('不存在'), null)
+  assert.equal(provider.elementBounds(undefined), null)
+
+  const v1 = createProvider()
+  v1.provider.setModel([
+    {
+      elementId: '40',
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      normals: null,
+      indices: new Uint32Array([0, 1, 2]),
+      color: null,
+    },
+  ], sampleIndex())
+  const v1Box = v1.provider.elementBounds('40')
+  assert.deepEqual(v1Box.min.toArray(), [0, 0, 0])
+  assert.deepEqual(v1Box.max.toArray(), [1, 1, 0])
 })
 
 test('v2：选中用包围盒高亮（不依赖独立 mesh 改材质）', () => {

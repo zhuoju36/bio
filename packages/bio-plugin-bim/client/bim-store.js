@@ -19,7 +19,7 @@
  * 每次新建，避免订阅者拿到的旧快照被后续变更"隔空改写"。
  */
 
-import { buildSpatialIndex, bytesToBase64 } from './logic.js'
+import { buildSpatialIndex, bytesToBase64, defaultCollapsedIds } from './logic.js'
 import { createIfcClient } from './bim-api.js'
 
 /**
@@ -72,6 +72,11 @@ export function createInitialState() {
     propertiesLoading: false,
     propertiesError: null,
     hiddenStoreys: new Set(),
+    /**
+     * 逐构件隐藏（「隐藏选中」）。楼层过滤/隔离是"范围"状态，这个是
+     * "这个构件现在别显示"；两者独立，恢复统一走「显示全部」。
+     */
+    hiddenElements: new Set(),
     soloStoreyId: null,
     isolatedId: null,
     query: '',
@@ -178,6 +183,7 @@ export function createBimStore(options = {}) {
       propertiesLoading: false,
       propertiesError: null,
       hiddenStoreys: new Set(),
+      hiddenElements: new Set(),
       soloStoreyId: null,
       isolatedId: null,
       query: '',
@@ -196,7 +202,10 @@ export function createBimStore(options = {}) {
     if (seq !== openSeq) return null
     const tree = treePayload?.tree ?? null
     const index = tree === null ? null : buildSpatialIndex(tree)
-    set({ tree, index })
+    // 默认只展开到楼层：构件/装配节点收起，首屏行数从数万降到"楼层数 + 3"。
+    // 这是**初始**集合；之后用户点开的折叠状态由 toggleCollapsed 维护，不再重置。
+    const collapsed = tree === null ? new Set() : defaultCollapsedIds(tree)
+    set({ tree, index, collapsed })
     // 不 await：树先显示，几何分页到达后 store 再通知视口。
     void loadGeometry(seq)
     return tree
@@ -454,12 +463,35 @@ export function createBimStore(options = {}) {
     return true
   }
 
-  /** 显示全部：清掉隔离、楼层单选与逐层隐藏。 */
+  /**
+   * 隐藏当前选中构件（「显示」组的「隐藏选中」）。
+   *
+   * 只加进 `hiddenElements`，不动隔离/楼层状态：逐构件隐藏与"看哪一段模型"
+   * 是两件事，混在一起会让「显示全部」之外没有第二个能解释当前画面的入口。
+   * 已隐藏时返回 false 并提示——重复点是用户可感知的空操作。
+   */
+  function hideSelected() {
+    if (state.selectedId === null) {
+      notify('请先在模型树里选择一个构件，再使用「隐藏选中」。', 'warn')
+      return false
+    }
+    if (state.hiddenElements.has(state.selectedId)) {
+      notify('选中构件已经隐藏；用「显示全部」恢复。', 'warn')
+      return false
+    }
+    const next = new Set(state.hiddenElements)
+    next.add(state.selectedId)
+    set({ hiddenElements: next })
+    return true
+  }
+
+  /** 显示全部：清掉隔离、楼层单选、逐层隐藏与逐构件隐藏。 */
   function showAll() {
     set({
       isolatedId: null,
       soloStoreyId: null,
       hiddenStoreys: new Set(),
+      hiddenElements: new Set(),
     })
   }
 
@@ -490,6 +522,7 @@ export function createBimStore(options = {}) {
     }
   }
 
+  /** 缩放到全部可见几何。 */
   function fitAll() {
     if (viewport === null || typeof viewport.fitAll !== 'function') {
       notify('视口还没有挂载，暂时不能缩放到全部。', 'warn')
@@ -498,12 +531,36 @@ export function createBimStore(options = {}) {
     return viewport.fitAll() !== false
   }
 
+  /**
+   * 缩放到当前选中构件的包围盒（「显示」组的「缩放到选择」）。
+   *
+   * 包围盒来自 provider 建页时缓存的 chunk 包围盒（O(chunk)），不重新扫顶点；
+   * 没有选中或视口尚未挂载时明确提示，而不是让相机停在原地像没反应。
+   */
+  function fitSelected() {
+    if (state.selectedId === null) {
+      notify('请先在模型树里选择一个构件，再使用「缩放到选择」。', 'warn')
+      return false
+    }
+    if (viewport === null || typeof viewport.fitElement !== 'function') {
+      notify('视口还没有挂载，暂时不能缩放到选择。', 'warn')
+      return false
+    }
+    return viewport.fitElement(state.selectedId) !== false
+  }
+
   function getView() {
     return {
       hiddenStoreys: state.hiddenStoreys,
+      hiddenElements: state.hiddenElements,
       soloStoreyId: state.soloStoreyId,
       isolatedId: state.isolatedId,
     }
+  }
+
+  /** 视口调试快照（Playwright 验收读相机姿态；没挂载时为 null）。 */
+  function getViewportDebug() {
+    return viewport !== null && typeof viewport.debug === 'function' ? viewport.debug() : null
   }
 
   function dispose() {
@@ -526,12 +583,15 @@ export function createBimStore(options = {}) {
     setStoreyHidden,
     setSoloStorey,
     isolateSelected,
+    hideSelected,
     showAll,
     setQuery,
     toggleCollapsed,
     setCollapsed,
     registerViewport,
     fitAll,
+    fitSelected,
+    getViewportDebug,
     dispose,
   }
 }

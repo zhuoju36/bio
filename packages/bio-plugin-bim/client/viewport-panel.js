@@ -14,7 +14,8 @@ import * as THREE from 'three'
 import { createPicker, createViewportHost } from '@building-in-one/bio-viewport'
 
 import { createEl, injectPanelStyles } from './dom.js'
-import { formatElapsed } from './logic.js'
+import { formatElapsed, visibleElementCount } from './logic.js'
+import { applyRhinoMouseControls } from './mouse-controls.js'
 import { createBimSceneProvider, BIM_SCENE_PROVIDER_ID } from './scene-provider.js'
 
 export const VIEWPORT_PANEL_ID = 'bio-plugin-bim.viewport'
@@ -71,6 +72,7 @@ export function createViewportPanel(store, api) {
       let picker = null
       let unsubscribe = () => {}
       let unregisterViewport = () => {}
+      let disposeMouseControls = () => {}
       let lastChunks = null
       let lastPages = null
       let lastIndex = null
@@ -96,6 +98,59 @@ export function createViewportPanel(store, api) {
         }
       }
 
+      /**
+       * 缩放到指定构件（「缩放到选择」）。
+       *
+       * 用 provider 缓存的 chunk 包围盒，不重新扫顶点；`margin` 与全模型
+       * 一致（1.35），保证构件完整落在画面内而不是贴边。
+       */
+      const fitElement = (elementId) => {
+        if (host === null || provider === null) {
+          api?.notify?.('视口还没有准备好，暂时不能缩放到选择。', 'warn')
+          return false
+        }
+        const box = typeof provider.elementBounds === 'function'
+          ? provider.elementBounds(elementId)
+          : null
+        if (box === null) {
+          api?.notify?.('选中的构件还没有几何可缩放（可能仍在加载）。', 'warn')
+          return false
+        }
+        try {
+          host.resize()
+          host.fit(box, { animate: true, margin: 1.35 })
+          return true
+        } catch (error) {
+          api?.notify?.(`缩放到选择失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+          return false
+        }
+      }
+
+      /** Playwright/现场排查用：相机与控制器当前姿态。 */
+      const debugViewport = () => {
+        const selectedId = store.getState().selectedId
+        const box = selectedId !== null && typeof provider?.elementBounds === 'function'
+          ? provider.elementBounds(selectedId)
+          : null
+        return {
+          camera: host?.camera?.position?.toArray?.() ?? null,
+          target: host?.controls?.target?.toArray?.() ?? null,
+          distance: host?.camera !== null && host?.camera !== undefined &&
+            host?.controls !== null && host?.controls !== undefined
+            ? host.camera.position.distanceTo(host.controls.target)
+            : null,
+          mouseButtons: host?.controls?.mouseButtons ?? null,
+          selectedId,
+          selectedBounds: box === null || box === undefined
+            ? null
+            : {
+                min: box.min.toArray(),
+                max: box.max.toArray(),
+                center: box.getCenter(new THREE.Vector3()).toArray(),
+              },
+        }
+      }
+
       try {
         const factory = typeof globalThis.__bioViewport3d?.createHost === 'function'
           ? globalThis.__bioViewport3d.createHost.bind(globalThis.__bioViewport3d)
@@ -116,6 +171,10 @@ export function createViewportPanel(store, api) {
           autoStart: true,
         })
         host.scene.background = new THREE.Color(tokenColor(root, '--bio-bg', BACKGROUND_FALLBACK))
+
+        // Rhino 式鼠标：左键留给选择，右键旋转、中键平移、滚轮缩放；同时
+        // 拦住画布右键菜单（OrbitControls 自己不会阻止 contextmenu）。
+        disposeMouseControls = applyRhinoMouseControls(host.controls, host.domElement ?? canvasHost)
 
         // 场景灯光/格网由面板持有：provider 只负责 IFC 网格，换 provider 时
         // 不该把灯光一起拆掉。
@@ -147,7 +206,11 @@ export function createViewportPanel(store, api) {
           // 拾取不可用不应让视口整体不可用：树里仍可选中构件。
           console.warn('[bio-plugin-bim] 初始化拾取器失败', error)
         }
-        unregisterViewport = store.registerViewport({ fitAll: fit })
+        unregisterViewport = store.registerViewport({
+          fitAll: fit,
+          fitElement,
+          debug: debugViewport,
+        })
 
         let fitAttempts = 0
         const scheduleFirstFit = () => {
@@ -343,6 +406,7 @@ export function createViewportPanel(store, api) {
         root.removeEventListener('pointerup', onPointerUp)
         picker?.dispose?.()
         picker = null
+        disposeMouseControls()
         unsubscribe()
         unregisterViewport()
         if (host !== null) {
@@ -377,17 +441,11 @@ export function createViewportPanel(store, api) {
 
 function countVisible(state) {
   if (state.index === null) return 0
-  const view = {
+  // 复用纯逻辑，避免"状态条数出来的可见数和视口实际过滤规则"两套实现。
+  return visibleElementCount(state.index, {
     hiddenStoreys: state.hiddenStoreys,
+    hiddenElements: state.hiddenElements,
     soloStoreyId: state.soloStoreyId,
     isolatedId: state.isolatedId,
-  }
-  let count = 0
-  for (const element of state.index.elementList) {
-    if (element.storeyId !== undefined && view.hiddenStoreys.has(element.storeyId)) continue
-    if (view.soloStoreyId !== null && element.storeyId !== view.soloStoreyId) continue
-    if (view.isolatedId !== null && element.id !== view.isolatedId) continue
-    count += 1
-  }
-  return count
+  })
 }

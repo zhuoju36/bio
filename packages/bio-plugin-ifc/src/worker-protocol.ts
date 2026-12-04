@@ -34,6 +34,12 @@ export interface SerializedChunk {
   readonly color?: readonly [number, number, number]
 }
 
+/** 文件身份（M3-P 磁盘缓存 key）：内容 sha256 + 字节数。 */
+export interface WorkerCacheKey {
+  readonly sha256: string
+  readonly size: number
+}
+
 /** `open` 成功后一次性回传的只读模型镜像（主线程后续 summary/tree/elements 走本地缓存）。 */
 export interface WorkerOpenResult {
   readonly summary: IfcSummary
@@ -44,6 +50,12 @@ export interface WorkerOpenResult {
   readonly sourceBytes: number
   /** Worker 内解析耗时（毫秒），用于和主线程总耗时区分。 */
   readonly parseMs: number
+  /** 本次打开是否命中磁盘几何缓存（命中时 Worker 没有启动 web-ifc）。 */
+  readonly cacheHit: boolean
+  /** 文件身份；缓存目录关闭时可能没有（例如禁用配置）。 */
+  readonly cacheKey?: WorkerCacheKey
+  /** Worker 内计算 sha256 的耗时（毫秒，仅日志/诊断用）。 */
+  readonly hashMs?: number
 }
 
 /** 一页几何（版本无关：v1 与 v2 共用，差别在"是否等完成"与编码）。 */

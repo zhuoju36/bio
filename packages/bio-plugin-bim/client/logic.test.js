@@ -9,6 +9,7 @@ import {
   buildSpatialIndex,
   bytesToBase64,
   colorForType,
+  defaultCollapsedIds,
   elementIsVisible,
   flattenTree,
   formatBytes,
@@ -104,6 +105,77 @@ test('elementIsVisible：隐藏楼层 / 楼层单选 / 隔离的优先级', () =
 
   assert.equal(visibleElementCount(index, { soloStoreyId: LEVEL2_ID }), 1)
   assert.equal(visibleElementCount(index, {}), 2)
+
+  // 逐构件隐藏优先级最高：即使被隔离也会隐藏，恢复只走「显示全部」。
+  assert.equal(elementIsVisible(wall, { hiddenElements: new Set([WALL_ID]) }), false)
+  assert.equal(elementIsVisible(column, { hiddenElements: new Set([WALL_ID]) }), true)
+  assert.equal(
+    elementIsVisible(wall, { hiddenElements: new Set([WALL_ID]), isolatedId: WALL_ID }),
+    false,
+    '逐构件隐藏优先于隔离',
+  )
+  assert.equal(visibleElementCount(index, { hiddenElements: new Set([WALL_ID]) }), 1)
+})
+
+test('defaultCollapsedIds：默认只展开到楼层，装配/构件节点收起', () => {
+  const tree = sampleTree()
+  const collapsed = defaultCollapsedIds(tree)
+  assert.deepEqual([...collapsed].sort(), [LEVEL1_ID, LEVEL2_ID], '只折叠楼层')
+  const rows = flattenTree(tree, buildSpatialIndex(tree), { collapsed })
+  assert.deepEqual(
+    rows.map((row) => row.label),
+    ['Minimal IFC4', 'Site', 'Building', 'Level 1', 'Level 2'],
+    '首屏只有空间层级，不展开构件',
+  )
+  assert.equal(rows.every((row) => row.kind !== 'element'), true)
+
+  // 楼层以下的装配节点也要默认折叠：用户点开楼层时先看到楼层内容，
+  // 而不是一次性展开到构件。
+  const withAssembly = {
+    id: 'p',
+    kind: 'project',
+    children: [
+      {
+        id: 'b',
+        kind: 'building',
+        children: [
+          {
+            id: 's1',
+            kind: 'storey',
+            children: [
+              {
+                id: 'asm',
+                kind: 'element',
+                type: 'IFCELEMENTASSEMBLY',
+                children: [{ id: 'e1', kind: 'element', type: 'IFCWALL', children: [] }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  const assemblyCollapsed = defaultCollapsedIds(withAssembly)
+  assert.equal(assemblyCollapsed.has('s1'), true)
+  assert.equal(assemblyCollapsed.has('asm'), true)
+  assert.equal(assemblyCollapsed.has('b'), false, '建筑保持展开，用户才看得到楼层')
+})
+
+test('flattenTree：逐构件隐藏在行上标 hidden/visible，不影响楼层行', () => {
+  const tree = sampleTree()
+  const index = buildSpatialIndex(tree)
+  const rows = flattenTree(tree, index, {
+    hiddenElements: new Set([WALL_ID]),
+    hiddenStoreys: new Set(),
+  })
+  const wall = rows.find((row) => row.id === WALL_ID)
+  const column = rows.find((row) => row.id === COLUMN_ID)
+  const level1 = rows.find((row) => row.id === LEVEL1_ID)
+  assert.equal(wall.hidden, true)
+  assert.equal(wall.visible, false)
+  assert.equal(column.hidden, false)
+  assert.equal(column.visible, true)
+  assert.equal(level1.hidden, false, '逐构件隐藏不应把整层标成隐藏')
 })
 
 test('colorForType：同类型颜色稳定、范围 0..1；不同类型一般不同', () => {

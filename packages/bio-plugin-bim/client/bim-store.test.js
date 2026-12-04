@@ -94,6 +94,63 @@ test('楼层隐藏 / 单选 / 隔离 / 显示全部的可见性状态', () => {
     assert.equal(state.isolatedId, null)
     assert.equal(state.soloStoreyId, null)
     assert.equal(state.hiddenStoreys.size, 0)
+    assert.equal(state.hiddenElements.size, 0)
+    store.dispose()
+  })()
+})
+
+test('打开后默认折叠到楼层；手动展开状态不会被几何/状态更新重置', () => {
+  return (async () => {
+    const { store } = await openStore()
+    const collapsed = store.getState().collapsed
+    assert.deepEqual([...collapsed].sort(), [LEVEL1_ID, LEVEL2_ID])
+
+    store.toggleCollapsed(LEVEL1_ID)
+    assert.equal(store.getState().collapsed.has(LEVEL1_ID), false)
+    // 几何分页/选择都只递增 revision，不重建 collapsed。
+    await store.selectElement(WALL_ID)
+    store.showAll()
+    assert.equal(store.getState().collapsed.has(LEVEL1_ID), false, '用户展开状态应保留')
+    store.dispose()
+  })()
+})
+
+test('隐藏选中：加入 hiddenElements；显示全部恢复；无选中时提示', () => {
+  return (async () => {
+    const { store, notifications } = await openStore()
+    assert.equal(store.hideSelected(), false)
+    assert.match(notifications.at(-1).message, /选择一个构件/)
+
+    await store.selectElement(WALL_ID)
+    assert.equal(store.hideSelected(), true)
+    assert.equal(store.getState().hiddenElements.has(WALL_ID), true)
+    assert.equal(store.getView().hiddenElements.has(WALL_ID), true)
+    assert.equal(store.hideSelected(), false, '重复隐藏应是可感知的空操作')
+    assert.match(notifications.at(-1).message, /显示全部/)
+
+    store.showAll()
+    assert.equal(store.getState().hiddenElements.size, 0)
+    store.dispose()
+  })()
+})
+
+test('缩放到选择：把选中 id 交给视口；没有选中/视口未挂载时提示', () => {
+  return (async () => {
+    const { store, notifications } = await openStore()
+    assert.equal(store.fitSelected(), false)
+    assert.match(notifications.at(-1).message, /选择一个构件/)
+
+    await store.selectElement(WALL_ID)
+    assert.equal(store.fitSelected(), false)
+    assert.match(notifications.at(-1).message, /视口还没有挂载/)
+
+    let fitted = null
+    store.registerViewport({
+      fitAll: () => true,
+      fitElement: (id) => { fitted = id; return true },
+    })
+    assert.equal(store.fitSelected(), true)
+    assert.equal(fitted, WALL_ID)
     store.dispose()
   })()
 })

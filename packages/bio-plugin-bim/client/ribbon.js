@@ -1,16 +1,47 @@
 /**
- * 「BIM 查看」功能区页签与命令。
+ * BIM 功能区：**「开始」页签的文件组** + 「BIM 查看」页签的显示命令。
  *
- * 六个命令，全部是**查看/显示**动作：打开、关闭、楼层过滤、隔离选中、
- * 显示全部、缩放到全部。刻意不注册建模/荷载/分析类命令——ADR-0058 §4
+ * ## 命令放在哪
+ *
+ * | 页签 | 分组 | 命令 |
+ * |---|---|---|
+ * | 开始（宿主 `file` 页签） | 文件 | 打开 IFC、关闭 |
+ * | BIM 查看 | 显示 | 楼层过滤、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
+ *
+ * 为什么打开/关闭挪到「开始」：文件的打开/关闭是**会话级**动作，用户找它时
+ * 视线扫的是最左侧的「开始 → 文件」（Office/SAP 的共同习惯）；「BIM 查看」
+ * 只留"看哪一段模型"的显示命令，页签语义因此更干净。
+ *
+ * 全部是**查看/显示**动作，刻意不注册建模/荷载/分析类命令——ADR-0058 §4
  * 定死了只读边界，给一个灰色占位按钮也会让用户以为以后能在这里建模。
- *
  * 按钮的可用性全部读 store 的当前状态：没有打开文件时，只有「打开」可用。
+ *
+ * ## 宿主默认文件命令
+ *
+ * BIM profile 还装了宿主层面的文件能力（「新建」等，由 `app.js` 注册）。
+ * 本插件是只读查看器，这些命令在这里没有意义，必须从「开始 → 文件」组里
+ * 消失。bio-ui 的 `Ribbon` 只有 `registerCommand`（返回**自己**的注销函数），
+ * **没有**按 profile 隐藏别人的命令/提供命令可见性过滤的 API（见
+ * `packages/bio-ui/src/ribbon.ts` 的 `Ribbon` 接口）；而本任务的边界是
+ * 只改 `packages/bio-plugin-bim/**`，不能动 bio-ui / examples。
+ * 因此这里用宿主本来就给插件的样式注入器 `api.injectStylesOnce`，按
+ * **稳定的命令 id** 把宿主文件命令在「开始」页签里隐藏：
+ *
+ *  - 按 id 而不是按文字/语言：切语言后仍然命中；
+ *  - 按「开始」页签作用域：只影响这一个页签，别的页签/快捷键注册不受牵连；
+ *  - 不删除命令对象：宿主自己的快捷键/其它入口仍然工作，我们只负责
+ *    "BIM 的开始页文件组只显示 BIM 的两个按钮"这个界面事实。
+ *
+ * 这比在 DOM 里删节点稳（ribbon 每次 `renderAll()` 会重建按钮，删了还会回来），
+ * 也比拦截 `registerRibbonCommand` 干净（那会把宿主注册顺序变成隐式契约）。
  */
 
 import { filterText } from './logic.js'
 
 export const BIM_RIBBON_TAB_ID = 'bim'
+
+/** 宿主平台页签 id：标题就是「开始」。文件命令注册到这里。 */
+export const BIM_FILE_TAB_ID = 'file'
 
 /** 页签描述（注册用的稳定对象）。 */
 export const BIM_RIBBON_TAB = Object.freeze({
@@ -19,9 +50,34 @@ export const BIM_RIBBON_TAB = Object.freeze({
   order: 12,
   empty: {
     title: '暂无 BIM 命令',
-    hint: '打开一个 IFC 文件后，这里会出现楼层过滤、隔离与缩放命令。',
+    hint: '打开一个 IFC 文件后，这里会出现楼层过滤、隐藏与缩放命令。',
   },
 })
+
+/**
+ * 宿主注册的文件命令 id（BIM profile 下要从「开始 → 文件」组隐藏）。
+ *
+ * 列出已知的多个命名变体而不是用 `^bio.file.` 前缀：前缀会连
+ * `bio.file.settings`（设置）一起隐藏，而设置是宿主级系统命令，应该保留。
+ */
+export const HOST_FILE_COMMAND_IDS = Object.freeze([
+  'bio.file.new-project',
+  'bio.file.newProject',
+  'bio.file.new',
+  'bio.file.open',
+  'bio.file.open-project',
+  'bio.file.save',
+  'bio.file.save-as',
+  'bio.file.saveAs',
+  'bio.file.import',
+  'bio.file.export',
+  'host.file.new',
+  'host.file.open',
+  'host.file.save',
+  'host.file.save-as',
+  'host.file.import',
+  'host.file.export',
+])
 
 const ICON_OPEN =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
@@ -38,15 +94,61 @@ const ICON_ISOLATE =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" aria-hidden="true">' +
   '<circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>'
+const ICON_HIDE =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M3 12s3.4-5.5 9-5.5S21 12 21 12s-3.4 5.5-9 5.5S3 12 3 12z"/>' +
+  '<circle cx="12" cy="12" r="2.4"/><path d="M4 4l16 16"/></svg>'
 const ICON_ALL =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/>' +
   '<rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg>'
+const ICON_ZOOM_SELECTION =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>' +
+  '<circle cx="12" cy="11" r="3"/><path d="M14.2 13.2L17 16"/></svg>'
 const ICON_ZOOM =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path d="M9 9h6v6H9z"/></svg>'
+
+/**
+ * 「开始」页签里隐藏宿主文件命令的 CSS。
+ *
+ * 单独导出是为了让"隐藏了哪些命令"可单测（不用起浏览器）；选择器只作用于
+ * `data-tab="file"` 的页签面板，`!important` 是为了压过宿主按钮的 display
+ * 兜底（按钮本身没有内联 display，这里是防御性写法，不影响其它页签）。
+ *
+ * @param {readonly string[]} ids 要隐藏的命令 id
+ * @returns {string} 可直接交给 `api.injectStylesOnce` 的 CSS 文本
+ */
+export function hostFileCommandHideStyles(ids = HOST_FILE_COMMAND_IDS) {
+  const list = Array.isArray(ids) ? ids : []
+  return list
+    .filter((id) => typeof id === 'string' && id !== '')
+    .map((id) =>
+      `.bio-shell-ribbon-panel[data-tab="${BIM_FILE_TAB_ID}"] [data-command="${id}"]` +
+      '{display:none !important}',
+    )
+    .join('\n')
+}
+
+/**
+ * 把宿主文件命令从「开始 → 文件」组隐藏（见文件头注释）。
+ *
+ * @returns {() => void} 注销样式注入
+ */
+function hideHostFileCommands(api) {
+  if (typeof api?.injectStylesOnce !== 'function') return () => {}
+  try {
+    return api.injectStylesOnce('bio-plugin-bim.ribbon-host-file', hostFileCommandHideStyles())
+  } catch (error) {
+    console.warn('[bio-plugin-bim] 隐藏宿主文件命令失败', error)
+    return () => {}
+  }
+}
 
 /**
  * 生成命令描述符。
@@ -58,12 +160,17 @@ const ICON_ZOOM =
 export function createBimRibbonCommands({ store, api }) {
   const isOpen = () => store.getState().sessionId !== null
   const hasSelection = () => store.getState().selectedId !== null
+  const selectedHidden = () => {
+    const state = store.getState()
+    return state.selectedId !== null && state.hiddenElements.has(state.selectedId)
+  }
   const disabledOpen = () => '请先打开 IFC 文件'
+  const disabledSelection = () => '请先在模型树里选择一个构件'
 
   return [
     {
       id: 'bim.open',
-      tab: BIM_RIBBON_TAB_ID,
+      tab: BIM_FILE_TAB_ID,
       group: 'file',
       groupLabel: '文件',
       title: '打开 IFC',
@@ -98,7 +205,7 @@ export function createBimRibbonCommands({ store, api }) {
     },
     {
       id: 'bim.close',
-      tab: BIM_RIBBON_TAB_ID,
+      tab: BIM_FILE_TAB_ID,
       group: 'file',
       groupLabel: '文件',
       title: '关闭',
@@ -150,9 +257,25 @@ export function createBimRibbonCommands({ store, api }) {
       icon: ICON_ISOLATE,
       hint: '只显示当前选中构件；「显示全部」恢复',
       enabled: hasSelection,
-      disabledReason: () => '请先在模型树里选择一个构件',
+      disabledReason: disabledSelection,
       run: () => {
         store.isolateSelected()
+      },
+    },
+    {
+      id: 'bim.hide-selected',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'view',
+      groupLabel: '显示',
+      title: '隐藏选中',
+      order: 25,
+      size: 'small',
+      icon: ICON_HIDE,
+      hint: '把当前选中构件从显示中隐藏；「显示全部」恢复',
+      enabled: () => hasSelection() && !selectedHidden(),
+      disabledReason: () => (hasSelection() ? '选中构件已隐藏；用「显示全部」恢复' : disabledSelection()),
+      run: () => {
+        store.hideSelected()
       },
     },
     {
@@ -164,11 +287,27 @@ export function createBimRibbonCommands({ store, api }) {
       order: 30,
       size: 'small',
       icon: ICON_ALL,
-      hint: '清除隔离、楼层过滤与逐层隐藏',
+      hint: '清除隔离、楼层过滤与逐层/逐构件隐藏',
       enabled: isOpen,
       disabledReason: disabledOpen,
       run: () => {
         store.showAll()
+      },
+    },
+    {
+      id: 'bim.zoom-selection',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'view',
+      groupLabel: '显示',
+      title: '缩放到选择',
+      order: 35,
+      size: 'small',
+      icon: ICON_ZOOM_SELECTION,
+      hint: '把相机移到当前选中构件的包围盒',
+      enabled: hasSelection,
+      disabledReason: disabledSelection,
+      run: () => {
+        store.fitSelected()
       },
     },
     {
@@ -216,7 +355,8 @@ export function registerBimRibbon(api, store) {
     )
     return () => {}
   }
-  const disposers = [registerTab(BIM_RIBBON_TAB)]
+  // 先隐藏宿主的文件命令，再挂页签/命令：避免首帧闪一下"新建"再消失。
+  const disposers = [hideHostFileCommands(api), registerTab(BIM_RIBBON_TAB)]
   for (const command of createBimRibbonCommands({ store, api })) {
     disposers.push(registerCommand(command))
   }
