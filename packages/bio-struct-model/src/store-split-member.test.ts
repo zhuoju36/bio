@@ -15,8 +15,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, LoadPattern, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentMember,
+  LoadPattern,
+  ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { jointIdAtMemberEnd, pointsOf } from './test-support.ts'
@@ -31,7 +36,18 @@ const MATERIAL = {
 }
 const SURFACE_SECTION = { id: 5, name: '板 120', params: { thickness: 0.12 } }
 
-function documentWith(member: DocumentMember, extras: Partial<ProjectDocument> = {}): ProjectDocument {
+/** v7 夹具：构件 / 荷载仍按 v6 坐标写法给，进 store 前由构造核心落成 v7。 */
+function documentWith(
+  member: DocumentMember,
+  extras: Partial<ProjectDocument> = {},
+): ProjectDocumentV7 {
+  return documentV7FromV6Shape(documentWithV6(member, extras)).document
+}
+
+function documentWithV6(
+  member: DocumentMember,
+  extras: Partial<ProjectDocument> = {},
+): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,

@@ -10,8 +10,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
+import type {
+  ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -35,7 +42,11 @@ const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
  * 迁移后 joint：1 = (0,0,0)、2 = (6,0,0)、3 = (6,0,3)；构件 1 用 [1,2]、
  * 构件 2 用 [2,3]。共享结点 2 正好用来验证 join / split 与"删除有引用结点"。
  */
-function sharedJointDocument(): ProjectDocument {
+function sharedJointDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(sharedJointDocumentV6()).document
+}
+
+function sharedJointDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),

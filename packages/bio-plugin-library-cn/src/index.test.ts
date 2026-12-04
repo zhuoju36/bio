@@ -8,12 +8,14 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   createBuiltinSectionShapeRegistry,
+  documentV7FromV6Shape,
   materialFromLibrary,
   sectionFromLibrary,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   LibrarySpec,
   ProjectDocument,
+  ProjectDocumentV7,
   SectionLibraryEntry,
 } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
@@ -37,7 +39,12 @@ import {
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+/** v7 夹具：override 仍按 v6 写法给，进产品前由构造核心落成 v7。 */
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(blankDocumentV6(overrides)).document
+}
+
+function blankDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),

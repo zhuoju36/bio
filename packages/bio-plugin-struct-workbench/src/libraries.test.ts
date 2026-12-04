@@ -6,6 +6,7 @@ import {
   CheckRegistry,
   CONVENTIONS,
   FORMAT_VERSION,
+  documentV7FromV6Shape,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
@@ -18,6 +19,7 @@ import type {
   ProjectDocument,
   SectionLibraryEntry,
   SolveResult,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { StructDocumentChangedPayload } from './services.ts'
@@ -37,7 +39,11 @@ import { StructWorkbench } from './workbench.ts'
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
 /** 空白文档：只验证导入语义，不依赖几何。 */
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(blankDocumentV6(overrides)).document
+}
+
+function blankDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),

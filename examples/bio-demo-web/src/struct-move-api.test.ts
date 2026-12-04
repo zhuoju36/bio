@@ -14,13 +14,28 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentLink,
+  DocumentRigidLink,
+  ProjectDocument,
+  FrameSectionDef,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest, nodesRequest } from './struct-edit.ts'
 import type { StructEditResult, StructEditService } from './struct-edit.ts'
 import { isolatedJointCoords, linkPositions, pointsOf, projectV6, rigidLinkPositions } from './test-support.ts'
+
+/** v7 夹具：v6 坐标 / 连接写法进服务前由构造核心落成 joints。 */
+function v7(document: ProjectDocument): ProjectDocumentV7 {
+  return documentV7FromV6Shape(document).document
+}
 
 const SECTION: FrameSectionDef = {
   id: 1,
@@ -48,7 +63,11 @@ const RIGID: DocumentRigidLink = {
 }
 
 /** 一根梁 (0,0,0)–(6,0,0) + Link + 刚性连接 + 一个孤立节点。 */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -254,11 +273,11 @@ test('members translate：拒绝时文档与撤销栈都不变（刚性连接锚
   // 这条用例要的是"子集平移让刚性连接锚点悬空"：成功用例里的 Link 恰好也
   // 落在 (0,0,0)，会让刚性连接继续有锚点，所以这里单独造一份没有 Link 的文档。
   const document: ProjectDocument = {
-    ...baseDocument(),
+    ...baseDocumentV6(),
   }
   delete (document as { links?: unknown }).links
   delete (document as { isolatedNodes?: unknown }).isolatedNodes
-  const store = StructModelStore.from(document)
+  const store = StructModelStore.from(v7(document))
   const service: StructEditService = {
     document: () => store.documentV7(),
     edit: (mutate) => {

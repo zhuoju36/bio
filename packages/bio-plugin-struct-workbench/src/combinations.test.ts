@@ -7,6 +7,7 @@ import {
   CONVENTIONS,
   CombinationGeneratorRegistryImpl,
   FORMAT_VERSION,
+  documentV7FromV6Shape,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
@@ -42,7 +43,11 @@ import type { WorkbenchDeps } from './workbench.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function document(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(documentV6(overrides)).document
+}
+
+function documentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     { id: 10, name: '恒载', kind: 'dead', loads: [] },
     { id: 11, name: '活载', kind: 'live', loads: [] },

@@ -42,11 +42,16 @@ import type {
   Load,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { loadsRequest, loadsSnapshot } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
@@ -112,6 +117,11 @@ function beamChain(length: number, segments: number, firstId: number): DocumentM
     })
   }
   return members
+}
+
+/** v7 夹具：v6 坐标 / 荷载写法在**打开时**由构造核心落成 joints。 */
+function v7(document: ProjectDocument): ProjectDocumentV7 {
+  return documentV7FromV6Shape(document).document
 }
 
 function baseDocument(
@@ -217,7 +227,7 @@ interface RunContext {
 /** 打开文档并求解一次；`nodes` 取主梁上的结点（按 x 排序）。 */
 async function solve(document: ProjectDocument): Promise<RunContext> {
   const workbench = createTestWorkbench(FEMRS_PATH!)
-  workbench.open(document)
+  workbench.open(v7(document))
   const run = await workbench.run()
   const derived = workbench.derivedModel()
   assert.ok(derived !== undefined, '文档必须可派生')
@@ -457,7 +467,7 @@ test(
   { skip: FEMRS_SKIP },
   async (t) => {
     const workbench = createTestWorkbench(FEMRS_PATH!)
-    workbench.open(cantileverDocument([]))
+    workbench.open(v7(cantileverDocument([])))
 
     const initialRun = await workbench.run()
     const initialHash = initialRun.inputHash
@@ -531,7 +541,7 @@ test(
   async (t) => {
     const workbench = createTestWorkbench(FEMRS_PATH!)
     workbench.open(
-      cantileverDocument([{ kind: 'nodal', member: 8, end: 'j', components: { fz: -P } }]),
+      v7(cantileverDocument([{ kind: 'nodal', member: 8, end: 'j', components: { fz: -P } }])),
     )
     const baseRun = await workbench.run()
 

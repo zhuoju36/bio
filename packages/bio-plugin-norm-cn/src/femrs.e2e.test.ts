@@ -7,13 +7,18 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
   MaterialDef,
   ProjectDocument,
   FrameSectionDef,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { MultistoryPlugin } from '@building-in-one/bio-plugin-struct-multistory'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
@@ -78,7 +83,11 @@ const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, dens
  * 明显超过 1/550，使真机输出里同时出现 pass 与 fail 两种判据
  * （恒载对称、水平位移约为 0 → pass；风载与基本组合 → fail）。
  */
-function portalFrameDocument(): ProjectDocument {
+function portalFrameDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(portalFrameDocumentV6()).document
+}
+
+function portalFrameDocumentV6(): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
