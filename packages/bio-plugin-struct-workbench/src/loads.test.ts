@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import type {
   DocumentLoadCase,
@@ -11,6 +11,7 @@ import type {
   LoadPatternV7,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SurfaceSectionDef,
   Support,
@@ -25,6 +26,11 @@ import {
   loadsSnapshot,
   patternRequest,
 } from './loads.ts'
+
+/** v7 夹具：v6 坐标 / 荷载写法进服务前由构造核心落成 joints。 */
+function v7(document: ProjectDocument): ProjectDocumentV7 {
+  return documentV7FromV6Shape(document).document
+}
 
 /**
  * 测试里的 `LoadService.document()` 仍是 v6 只读投影（工作台接口未迁移），
@@ -74,7 +80,11 @@ const SUPPORT: Support = {
  *
  * 工况是刻意留下的：删除样式的保护要靠"仍被引用"才触发。
  */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return v7(baseDocumentV6())
+}
+
+function baseDocumentV6(): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -145,8 +155,14 @@ const SLAB_SECTION: SurfaceSectionDef = {
 }
 
 /** 柱 + 一块 6×4 m 的四角面（温度入口要能落到面构件上）。 */
-function surfaceDocument(behavior?: 'shell' | 'plate' | 'membrane' | 'none'): ProjectDocument {
-  const base = baseDocument()
+function surfaceDocument(behavior?: 'shell' | 'plate' | 'membrane' | 'none'): ProjectDocumentV7 {
+  return v7(surfaceDocumentV6(behavior))
+}
+
+function surfaceDocumentV6(
+  behavior?: 'shell' | 'plate' | 'membrane' | 'none',
+): ProjectDocument {
+  const base = baseDocumentV6()
   return {
     ...base,
     nextId: 20,
@@ -185,7 +201,7 @@ function createSurfaceService(): LoadService & { store: StructModelStore } {
   }
 }
 
-function createServiceFrom(document: ProjectDocument): LoadService & { store: StructModelStore } {
+function createServiceFrom(document: ProjectDocumentV7): LoadService & { store: StructModelStore } {
   const store = StructModelStore.from(document)
   return {
     store,
@@ -389,14 +405,14 @@ test('温度 / 面应变：apply 都可以落到面构件（surfaceIds）', () =
 })
 
 test('温度荷载：只导荷面 / 三角面不作为 apply 目标（与客户端过滤同一口径）', () => {
-  const base = surfaceDocument()
+  const base = surfaceDocumentV6()
   const loadOnly = {
     ...base,
     members: base.members.map((member) =>
       member.id === 2 ? { ...member, surface: { behavior: 'none' as const } } : member,
     ),
   }
-  const loadOnlyResult = loadsRequest(createServiceFrom(loadOnly), {
+  const loadOnlyResult = loadsRequest(createServiceFrom(v7(loadOnly)), {
     action: 'apply',
     patternId: 10,
     load: { kind: 'temperature', dtUniform: 20, alpha: 1.2e-5 },
@@ -427,7 +443,7 @@ test('温度荷载：只导荷面 / 三角面不作为 apply 目标（与客户�
         : member,
     ),
   }
-  const triangleResult = loadsRequest(createServiceFrom(triangle), {
+  const triangleResult = loadsRequest(createServiceFrom(v7(triangle)), {
     action: 'apply',
     patternId: 10,
     load: { kind: 'temperature', dtUniform: 20, alpha: 1.2e-5 },
@@ -1126,7 +1142,7 @@ test('新建组合：linear-add 引用非线性工况是 error（就地拒绝，
  * `patterns[0]` 先放一条均布线荷载在构件 1 上，用来验证 `replace` 的删除范围。
  */
 function multiMemberService() {
-  const base = baseDocument()
+  const base = baseDocumentV6()
   const document: ProjectDocument = {
     ...base,
     nextId: 30,
@@ -1157,7 +1173,7 @@ function multiMemberService() {
       { id: 11, name: '活载', kind: 'live', loads: [] },
     ],
   }
-  const store = StructModelStore.from(document)
+  const store = StructModelStore.from(v7(document))
   return {
     store,
     document: () => store.documentV7(),
@@ -1364,7 +1380,7 @@ test('跨内集中力：位置在端点 → 不打断，直接端部节点荷载
 })
 
 test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
-  const base = baseDocument()
+  const base = baseDocumentV6()
   const document: ProjectDocument = {
     ...base,
     members: [
@@ -1382,7 +1398,7 @@ test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
       },
     ],
   }
-  const store = StructModelStore.from(document)
+  const store = StructModelStore.from(v7(document))
   const service = {
     store,
     document: () => store.documentV7(),
