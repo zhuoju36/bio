@@ -13,7 +13,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -37,7 +41,11 @@ const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
  * 迁移后 joint：1 = (0,0,0)、2 = (0,0,4)、3 = (6,0,4)；构件 1 用 [1,2]、
  * 构件 2 用 [2,3]。共享结点 2 用来验证"锚在共享结点"与刚性连接两端。
  */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),

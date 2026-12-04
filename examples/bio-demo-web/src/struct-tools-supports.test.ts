@@ -27,6 +27,7 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
@@ -46,7 +47,11 @@ const SECTION_1 = { id: 1, name: '300×600', shape: 'rect' as const, params: { b
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
 /** 两根梁（共享 6 个节点中的两个）+ 空支座/连接；可直接派生。 */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -102,7 +107,7 @@ interface Harness {
   readonly tools: readonly ToolDescriptor[]
 }
 
-function createHarness(document: ProjectDocument = baseDocument()): Harness {
+function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
     specializations: new StructSpecializationRegistry(),

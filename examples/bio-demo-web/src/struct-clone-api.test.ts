@@ -15,12 +15,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  documentV7FromV6Shape,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   FrameSectionDef,
   LoadPattern,
   ProjectDocument,
   Support,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -45,7 +50,11 @@ function frame(
 }
 
 /** 门式刚架 + 一个支座 + 一个荷载样式（恒载里三条荷载，含节点 / 温度荷载）。 */
-function baseDocument(): ProjectDocument {
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
+}
+
+function baseDocumentV6(): ProjectDocument {
   const support: Support = {
     id: 4,
     target: { kind: 'member-end', member: 2, end: 'j' },
@@ -217,9 +226,10 @@ test('clone：未知 id / 空数组 / 非法变换 → 400 形状的字段级 is
 test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值且不写文档', () => {
   // 目标文档里已经有一个零长度构件（editable 打开）：复制它 → 新副本的同名
   // error 是"本次新引入"的（subject 不同），预览必须报 blocked。
-  const document = baseDocument()
+  const document = baseDocumentV6()
+  // v6 坐标写法（含零长度构件）由构造核心落成 v7；零长度在 v7 校验里同样是 error。
   const broken = StructModelStore.open(
-    {
+    documentV7FromV6Shape({
       ...document,
       members: [
         ...document.members,
@@ -232,7 +242,7 @@ test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值
         },
       ],
       nextId: 8,
-    },
+    }).document,
     { mode: 'editable' },
   )
   const store = broken.store

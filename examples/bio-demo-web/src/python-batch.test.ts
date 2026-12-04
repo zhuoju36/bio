@@ -30,8 +30,12 @@ import {
   MetricRegistry,
   StructSolverRegistryImpl,
   StructSpecializationRegistry,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type {
+  ProjectDocument,
+  ProjectDocumentV7,
+} from '@building-in-one/bio-struct-analysis'
 
 import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
@@ -60,7 +64,11 @@ const FULL_STRUCT_CAPS: ProfileCapabilities = {
   viewport3d: true,
 }
 
-function emptyStructDocument(): ProjectDocument {
+function emptyStructDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(emptyStructDocumentV6()).document
+}
+
+function emptyStructDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -86,7 +94,7 @@ function emptyStructDocument(): ProjectDocument {
   }
 }
 
-function createWorkbench(doc: ProjectDocument = emptyStructDocument()): StructWorkbench {
+function createWorkbench(doc: ProjectDocumentV7 = emptyStructDocument()): StructWorkbench {
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
     specializations: new StructSpecializationRegistry(),
@@ -119,7 +127,7 @@ function makeAddMemberOp(index: number, sectionId = SECTION_1.id): PythonBatchOp
 }
 
 function createWorkbenchHarness(options: {
-  readonly doc?: ProjectDocument
+  readonly doc?: ProjectDocumentV7
   readonly capabilities?: ProfileCapabilities
   readonly isSolving?: () => boolean
   readonly extraTools?: readonly ToolDescriptor[]
