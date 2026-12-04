@@ -279,8 +279,8 @@ test('旧版本（v1 / v3）文档被显式拒绝，文案说明迁移入口与�
   assert.equal(issues[0]?.severity, 'error')
   assert.equal(issues[0]?.subject, 'formatVersion')
   assert.match(issues[0]?.message ?? '', /不受支持/)
-  assert.match(issues[0]?.message ?? '', /migrateProjectDocument/)
-  assert.match(issues[0]?.message ?? '', /v4 \| v5/)
+  assert.match(issues[0]?.message ?? '', /不再支持读取/)
+  assert.match(issues[0]?.message ?? '', /v4 \/ v5 \/ v6/)
 })
 
 test('畸形文档不抛异常：支座缺 target', () => {
@@ -3153,7 +3153,7 @@ test('v4 的 behavior 字段残留在 v5 文档：warning（派生会显式失�
   const issue = issues.find((candidate) => candidate.code === 'member-behavior-removed')
   assert.equal(issue?.severity, 'warning')
   assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /migrateProjectDocument/)
+  assert.match(issue?.message ?? '', /v4 文档不再支持打开/)
   assert.match(issue?.message ?? '', /surface.behavior/)
 })
 

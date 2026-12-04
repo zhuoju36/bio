@@ -113,20 +113,21 @@ const BANNED = [
  * `snapshot()`（选择闸门的内核方法）、又有文档快照的误伤场景）。
  */
 const ALLOWED = [
-  // ── 契约 / 迁移 / 校验：v6 类型与 v6→v7 迁移是"唯一允许理解 v6"的地方 ──
+  // ── 契约 / 构造 / 校验：v6 类型是坐标形状构造与只读校验的输入，唯一允许理解 v6 ──
   {
     file: 'packages/bio-struct-analysis/src/document.ts',
     token: '*',
     reason:
-      'v6 契约类型仍是**迁移输入 / 打开校验**的形状：migrateProjectDocument 读 v4–v6，' +
-      'toV6View 只在校验边界把 v7 投影成 v6 补齐内容层规则。产品编辑 / 派生 / 显示只消费 v7。',
+      'v6 契约类型是**坐标形状构造 / 打开校验**的输入形状：documentV7FromV6Shape 只在新建与' +
+      '测试夹具里把坐标落成 joints，toV6View 只在校验边界把 v7 投影成 v6 补齐内容层规则。' +
+      '产品编辑 / 派生 / 显示只消费 v7；v4 / v5 / v6 文件不再支持打开。',
   },
   {
     file: 'packages/bio-struct-analysis/src/migrate-document.ts',
     token: '*',
     reason:
-      'v6→v7 迁移与 v7→v6 校验投影的唯一实现；它必须认得 v6 字段。' +
-      '`test-only` 子路径只把同一份实现暴露给迁移对拍测试。',
+      '坐标形状 → v7 的构造核心 + v7→v6 校验投影；它必须认得 v6 字段。' +
+      '`test-only` 子路径只把投影实现暴露给测试。',
   },
   {
     file: 'packages/bio-struct-analysis/src/validate-document.ts',
@@ -141,12 +142,12 @@ const ALLOWED = [
   {
     file: 'packages/bio-struct-model/src/model.ts',
     token: '*',
-    reason: 'v6 `StructModel` 类型仍是 v4/v5/v6 打开迁移的输入形状。',
+    reason: 'v6 `StructModel` 类型仍是新建最小模型（坐标形状）的输入形状。',
   },
   {
     file: 'packages/bio-struct-model/src/store.ts',
     token: '*',
-    reason: 'v6 模型 → v7 的打开迁移、以及几何移动的 v6 统计键（isolatedNodes/nodeRefs）。',
+    reason: 'v6 统计键（isolatedNodes/nodeRefs）与派生兼容路径的判定字符串。',
   },
   {
     file: 'packages/bio-struct-model/src/derive.ts',
@@ -189,7 +190,7 @@ const ALLOWED = [
   {
     file: 'examples/bio-demo-web/src/bench.ts',
     token: 'member-end',
-    reason: 'bench 的模板输入仍以构件端锚点描述支座，装配时由 StructModelStore 迁移成 joint。',
+    reason: 'bench 的模板输入仍以构件端锚点描述支座，装配时由构造核心落成 joint。',
   },
   {
     file: 'examples/bio-demo-web/src/python-context.ts',

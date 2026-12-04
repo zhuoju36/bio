@@ -54,38 +54,25 @@ import type { ReleaseDof } from './model.ts'
  * 角色（`beam/column/brace/wall/slab/foundation/truss`）收敛为 3 个几何维度
  * （`frame/surface/solid`）；`surface.behavior` 表达面的刚度行为（壳/板/膜/只导荷）；
  * 旧的 `DocumentMember.behavior`（`structural` / `load-only`）删除，`load-only`
- * 并入 `surface.behavior = 'none'`。**v4 → v5 提供机械迁移**
- * （`migrate-document.ts` 的 `migrateProjectDocument`），因为它不是语义猜测：
- * `beam/column → frame`、`wall/slab → surface` 的默认派生**IR 逐位不变**；
- * 只有 `brace/truss → frame` 会补两端 `ry`+`rz` 释放（保留"只受轴力"语义），
- * 这类文档的 IR 与 `inputHash` 会改变，旧结果必须过期（迁移 issue 会点名）。
+ * 并入 `surface.behavior = 'none'`。
  *
  * `5 → 6`：**框架截面与面截面拆成两个独立集合**（P7.8 / ADR-0045）。
  * `ProjectDocument.sections` 删除，改为 {@link ProjectDocument.frameSections} 与
  * {@link ProjectDocument.surfaceSections}；旧的 `SectionDef.kind`（可选、按引用推断）
  * 随之删除——两个集合本身就是用途，编辑期就不可能把面截面挂到框架构件上。
- * **v5 → v6 提供迁移**（`migrate-document.ts`）：按旧 `kind`、是否被面构件引用、
- * 以及"有 thickness 但缺形状必需尺寸"把每条截面拆进对应集合，**id 原样保留**
- * （`nextId` 不变，两类共享同一 id 空间）；每条构件的 `sectionId` 不重写。
+ *
+ * **v7 之后不再支持读取 v4 / v5 / v6 文件**（ADR-0056）：打开路径只接受
+ * {@link FORMAT_VERSION_V7}，旧格式显式报 `format-version-unsupported`。
+ * 上面两段历史只解释字段为什么长这样；对应的自动迁移已删除。
  */
 export const FORMAT_VERSION = 6
 
 /**
- * 迁移函数能读取的格式版本：**读 4 | 5 | 6，写 6**。
+ * v6 形状合同的版本号（**内存中间形状**，不是可打开的文件版本）。
  *
- * `4` / `5` 由 {@link migrateProjectDocument} 机械迁移（v4→v5→v6 链式）；
- * `6` 原样返回（幂等）。写出一律 {@link FORMAT_VERSION}。
- */
-export const READABLE_FORMAT_VERSIONS = [4, 5, 6] as const
-
-/**
- * v7 格式版本（Phase 1 **只新增**契约，不改写 {@link FORMAT_VERSION}）。
- *
- * v7 把结点提升为一等实体（`joints`，见 {@link ProjectDocumentV7}）：构件只存
- * 拓扑（`joints` 引用），支座 / 结点荷载锚 joint，编组存 `jointIds`。
- * 本分支只提供**类型 + 校验 + v6→v7 迁移 + v6 只读视图**；
- * `ProjectDocument` / `StructModelStore` / 派生层仍按 v6 工作，写出一律 v6。
- * 切换写入版本是 Phase 2 的事，不在本文件里偷跑。
+ * 最小模型构造（{@link ProjectDocument} 形状 → `documentV7FromV6Shape`）与
+ * v7 → v6 只读投影（`toV6View`）使用这个版本号；它不是打开入口能接受的格式。
+ * 打开只接受 {@link FORMAT_VERSION_V7}。
  */
 export const FORMAT_VERSION_V7 = 7
 
@@ -291,7 +278,7 @@ export function normalizeNodeRefs(
  * 种类决定派生时的离散化方式，但**不是**分析单元类型（ADR-0007）。
  *
  * 旧值（`beam/column/brace/wall/slab/foundation/truss`）**不保留任何别名**：
- * 它们唯一的入口是 {@link migrateProjectDocument}（v4 文档先迁移再校验/派生）。
+ * v4 文件已不再支持读取；打开路径只接受 v7 文档。
  */
 export const MEMBER_KINDS = ['frame', 'surface', 'solid'] as const
 
@@ -1107,8 +1094,7 @@ export interface DocumentMember {
    * 实际仍按刚接计算（多出本不存在的弯矩）。
    *
    * **"只受轴力"用它表达**：两端都释放 `ry` + `rz` 即两端铰接、不传弯矩，
-   * 派生为 `frame3d` 后只承受轴力（规范插件据此不做抗弯验算）。v4 的
-   * `brace` / `truss` 迁移到 v5 时由 {@link migrateProjectDocument} 自动补这两个释放。
+   * 派生为 `frame3d` 后只承受轴力（规范插件据此不做抗弯验算）。
    *
    * 与其它影响结果的字段一样，它最终进入 `AnalysisElement.releases` 并参与
    * `inputHash`（哈希用规范化序列化，自动覆盖）。
@@ -1177,8 +1163,7 @@ export interface MemberEndOffsets {
  * P1 fail-closed，都没有"构件端部"语义；写了就是文档校验 error
  * （`member-release-type-unsupported`），派生层再失败一次。
  *
- * **"只受轴力"的通用表达**：两端都释放 `ry` + `rz`（两端铰接、不传弯矩）。
- * v4 的 `brace` / `truss` 迁移到 v5 时由 `migrateProjectDocument` 自动补上，
+ * **"只受轴力"的通用表达**：两端都释放 `ry` + `rz`（两端铰接、不传弯矩），
  * 规范插件据此把它当作只受轴力构件、不做抗弯验算。
  *
  * ## 顺序与空值
@@ -3640,8 +3625,9 @@ export interface ResponseSpectrumCaseSpec {
   /**
    * 谱数据（内联点列或具名谱函数引用）。
    *
-   * **legacy**：新文档请用 {@link spectrumId}；本字段保留读取与求解能力，
-   * 打开时会被 `migrateLegacyResponseSpectra` 迁移为命名谱。与
+   * **legacy**：v7 文档不再接受本字段——打开时由 v7 校验器报
+   * `case-spectrum-legacy-unsupported`，请改用 {@link spectrumId}。类型保留只是
+   * 因为 IR / 求解器仍用同一套内联谱形状（`SpectrumInput`）。与
    * {@link spectrumId} 互斥。
    */
   readonly spectrum?: SpectrumInput
@@ -3652,9 +3638,8 @@ export interface ResponseSpectrumCaseSpec {
    * {@link spectrum} **互斥**——同时给出会让"到底按哪条谱算"无法从文档看出来，
    * 校验器报 `case-spectrum-conflict`。
    *
-   * legacy：本字段引入之前的文档仍可用内联 `spectrum`（见 {@link spectrum}），
-   * 打开时由 `migrateLegacyResponseSpectra` 机械迁移成命名谱（ID 不变、点列
-   * 逐位保留），因此求解路径只会看到引用。
+   * legacy 内联 `spectrum`（见 {@link spectrum}）不再被 v7 文档接受：打开时
+   * v7 校验器显式拒绝，求解路径只会看到引用。
    */
   readonly spectrumId?: number
   /** 振型组合方式。 */
@@ -4689,9 +4674,8 @@ export interface ProjectDocument {
   /**
    * **命名反应谱库**：工况按 `spec.spectrumId` 引用这里的一条谱。
    *
-   * **可选**：本字段引入之前的文档没有它，缺省等价于"没有命名谱"；这类文档的
-   * legacy 内联谱由打开路径的 `migrateLegacyResponseSpectra` 迁移成命名谱。
-   * 只有新式 `spec.spectrumId` 读它——谱点列不再内联在工况里。
+   * **可选**：缺省等价于"没有命名谱"；v7 只接受 `spec.spectrumId` 引用，
+   * legacy 内联谱会被 v7 校验器拒绝。谱点列不再内联在工况里。
    */
   readonly responseSpectra?: readonly ResponseSpectrumDef[]
   readonly loadCases: readonly DocumentLoadCase[]
@@ -4744,8 +4728,8 @@ export function allocateEntityId(document: Pick<ProjectDocument, 'nextId'>): IdA
  * v7 把它提升为一等实体后，构件只存拓扑、支座 / 结点荷载 / 编组都引用它，
  * `0.30000000000000004` 与 `0.3` 不再需要每处各写一遍容差比较。
  *
- * `id` 与**派生结点编号**同序（迁移按派生遍历顺序分配，见
- * `migrateV6ToV7`），这样"文档 joint id == 结果结点编号"成为可依赖的不变量。
+ * `id` 与**派生结点编号**同序（构造按派生遍历顺序分配，见
+ * `documentV7FromV6Shape`），这样"文档 joint id == 结果结点编号"成为可依赖的不变量。
  */
 export interface Joint {
   /** 结点编号，文档内唯一，删除不复用（独立水位线 {@link ProjectDocumentV7.nextJointId}）。 */
@@ -4924,8 +4908,8 @@ export type TemperatureLoadV7 = TemperatureLoad
 /**
  * v7 应变荷载：仍锚构件，两种形态（frame 标量 `eps0` / 面三分量 `eps`）。
  *
- * 面形态是 **v7 起**才允许写入的（v6 编辑器只产生 frame 标量；v6 → v7
- * 迁移遇到面形态会报告 `strain-surface-in-v6`，但保留该条，见
+ * 面形态是 **v7 起**才允许写入的（v6 编辑器只产生 frame 标量；坐标形状构造
+ * 遇到面形态会报告 `strain-surface-in-v6`，但保留该条，见
  * `migrate-document.ts`）。
  */
 export type StrainLoadV7 = StrainLoad | SurfaceStrainLoad
@@ -5001,7 +4985,8 @@ export interface DocumentRigidLinkV7 {
  *  - v6 的 `links` 并入 `members`（`kind: 'link'`）。
  *
  * 字段的物理含义、单位与约束直接沿用 v6（同一份 ADR-0017/0028/0045），
- * 这里不重复抄写；将来 Phase 2 切换写入时，`ProjectDocument` 与本类型合一。
+ * 这里不重复抄写。v7 是**当前唯一文档出口**；v6 类型只作为坐标形状构造 /
+ * 只读投影的输入形状保留。
  */
 export interface ProjectDocumentV7 {
   readonly formatVersion: typeof FORMAT_VERSION_V7
