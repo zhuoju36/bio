@@ -28,6 +28,7 @@
 | IFC 解析（Node / WASM） | `web-ifc` | 0.0.81 | MPL-2.0 | ✅ 文件级 copyleft，未修改即不影响下游；**已于 ADR-0058 接入**（`packages/bio-ifc-webifc`） |
 | IFC 解析（Node / 原生） | `ifcopenshell` | 0.9.0 | LGPL-3.0-or-later | ✅ |
 | 三维渲染 | `three` | 0.187.0 | MIT | ✅ |
+| 3dm 原生解析（sidecar） | `rhino3dm`（Python / PyPI） | 8.35.0 | MIT | ✅ 与 npm 包同一上游（McNeel）；MIT 允许闭源插件链接，见 `THIRD_PARTY_LICENSES.md` §1 |
 | 三维渲染（备选） | `@babylonjs/core` | 9.37.0 | Apache-2.0 | ✅ |
 | IFC 视图组件 | `@thatopen/components` / `@thatopen/fragments` | 3.6.x | MIT | ✅ |
 | 有限元 | `femrs`（本机 Rust 内核） | — | MIT（原双许可，见 ADR-0023） | ✅ |

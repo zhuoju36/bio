@@ -126,6 +126,15 @@ import {
 } from './src/geo-surface-api.ts'
 import { createGeoDxfGateway, geoDxfExportRequest, geoDxfImportRequest } from './src/geo-dxf-api.ts'
 import { surfaceAnalysisResponse } from './src/surface-analysis.ts'
+// 原生 3dm sidecar（B 原型）：按路径读大文件，绕开 wasm 的 4 GB 地址空间。
+// 这里的 import 只是装配；Python/rhino3dm 是否可用由 `probeNative3dm` 在
+// 请求时判定，缺失时回 503 安装说明，不阻塞服务启动。
+import {
+  Bio3dmNativeError,
+  import3dmFromPath,
+  probeNative3dm,
+} from '@building-in-one/bio-3dm-native'
+import type { Native3dmAvailability } from '@building-in-one/bio-3dm-native'
 import {
   NATIVE_BREP_PATH,
   NATIVE_SURFACE_PATH,
@@ -1475,6 +1484,227 @@ async function geoSurfaceResponse(
   const parsed = await readGeoActionBody(request)
   if (!parsed.ok) return parsed.response
   return dispatchGeoSurfaceAction(geoSurfaceService, action, parsed.body)
+}
+
+/* ─────────────────── 原生 3dm 路径导入（B 原型） ─────────────────── */
+
+/** 探测结果里“装什么/怎么指”的固定说明，与 tools/rhino3dm-sidecar/README.md 一致。 */
+const NATIVE_3DM_INSTALL_STEPS = [
+  'python3 -m venv /tmp/bio-3dm-native-venv',
+  '/tmp/bio-3dm-native-venv/bin/pip install rhino3dm',
+  'BIO_3DM_NATIVE_PYTHON=/tmp/bio-3dm-native-venv/bin/python node server.ts',
+] as const
+
+/**
+ * 最近一次探测**成功**的结果。
+ *
+ * 只缓存成功：用户装好 venv 之后不需要重启服务；失败时每次请求重新探测，
+ * 代价是几条 `python -c "import rhino3dm"`（<1 s）。探测失败会在 503 里给出
+ * 安装步骤，而不是把“没装 Python”伪装成“文件坏了”。
+ */
+let native3dmAvailable: Native3dmAvailability | undefined
+
+async function resolveNative3dm(): Promise<Native3dmAvailability> {
+  if (native3dmAvailable?.available === true) return native3dmAvailable
+  const probed = await probeNative3dm()
+  if (probed.available) native3dmAvailable = probed
+  return probed
+}
+
+/** 原生 sidecar 错误 → HTTP 帧；与 `/api/geo/import-3dm` 的错误码口径对齐。 */
+function native3dmErrorResponse(error: unknown): GeoApiResponse {
+  if (error instanceof Bio3dmNativeError) {
+    switch (error.code) {
+      case 'bio-3dm-native-unavailable':
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            error: {
+              code: 'geo-3dm-native-unavailable',
+              message: error.message,
+              install: [...NATIVE_3DM_INSTALL_STEPS],
+            },
+          },
+        }
+      case 'bio-3dm-native-invalid-path':
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error: { code: 'geo-invalid-parameter', message: error.message, field: 'path' },
+          },
+        }
+      case 'bio-3dm-native-timeout':
+        return {
+          status: 504,
+          body: {
+            ok: false,
+            error: { code: 'geo-3dm-native-timeout', message: error.message },
+          },
+        }
+      case 'bio-3dm-native-sidecar-error':
+        // 坏文件/不支持的 3dm 版本：与 base64 导入的 `geo-3dm-invalid` 同一出口。
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error: { code: 'geo-3dm-invalid', message: error.message },
+          },
+        }
+      case 'bio-3dm-native-invalid-document':
+        return {
+          status: 422,
+          body: {
+            ok: false,
+            error: { code: 'geo-3dm-invalid', message: error.message },
+          },
+        }
+      default:
+        return {
+          status: 502,
+          body: {
+            ok: false,
+            error: { code: 'geo-3dm-native-failed', message: error.message },
+          },
+        }
+    }
+  }
+  return {
+    status: 500,
+    body: {
+      ok: false,
+      error: {
+        code: 'geo-3dm-native-failed',
+        message: `原生 3dm 导入失败：${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      },
+    },
+  }
+}
+
+/**
+ * `POST /api/geo/import-3dm-path`：`{path}`。
+ *
+ * 为什么有这条路由：base64 接口必须先把整份文件读进内存再 base64，64 MiB
+ * 上限与浏览器 UX 都不适合 1.73 GiB 的 Rhino 文件；原生 sidecar 按路径读，
+ * Node 只接收对象层 NDJSON。原 base64 接口保持不变。
+ *
+ * 替换语义与 `geoService.import3dm` 一致：先完整解析并校验 → 再整体
+ * `store.replaceDocument`（清空撤销历史）。任何一步失败都不碰当前文档。
+ */
+async function geoImport3dmPathResponse(body: unknown): Promise<GeoApiResponse> {
+  const blockEdit = geoService.blockEdit
+  if (blockEdit !== null) {
+    return {
+      status: 409,
+      body: {
+        ok: false,
+        error: {
+          code: 'geo-block-edit-active',
+          message:
+            `正在编辑块定义「${blockEdit.name}」（${blockEdit.definitionId}）；` +
+            '请先保存或取消块编辑，再导入 3dm。',
+        },
+      },
+    }
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: { code: 'geo-invalid-parameter', message: '请求体必须是 JSON 对象', field: 'body' },
+      },
+    }
+  }
+  const record = body as Record<string, unknown>
+  const unknownKey = Object.keys(record).find((key) => key !== 'path')
+  if (unknownKey !== undefined) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: {
+          code: 'geo-invalid-parameter',
+          message: `按路径导入 3dm 不接受字段 ${unknownKey}；只接受 path`,
+          field: unknownKey,
+        },
+      },
+    }
+  }
+  const path = record['path']
+  if (typeof path !== 'string' || path.trim() === '') {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: {
+          code: 'geo-invalid-parameter',
+          message: '缺少 path（3dm 文件的绝对路径）',
+          field: 'path',
+        },
+      },
+    }
+  }
+
+  const availability = await resolveNative3dm()
+  const pythonPath = availability.pythonPath
+  if (!availability.available || pythonPath === undefined) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        error: {
+          code: 'geo-3dm-native-unavailable',
+          message: availability.reason ?? 'Python + rhino3dm sidecar 不可用',
+          install: [...NATIVE_3DM_INSTALL_STEPS],
+        },
+      },
+    }
+  }
+
+  try {
+    const imported = await import3dmFromPath(path, { pythonPath })
+    try {
+      geoService.store.replaceDocument(imported.document)
+    } catch (error) {
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-3dm-invalid',
+            message: `原生 3dm 导入结果无法写入当前文档：${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          },
+        },
+      }
+    }
+    const state = geoService.state()
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        ...state.body,
+        warnings: imported.warnings,
+        stats: {
+          ...imported.stats,
+          // 服务端进程 RSS（sidecar 自己的峰值在 stats.sidecarRssBytes）。
+          serverRssBytes: process.memoryUsage().rss,
+        },
+      },
+    }
+  } catch (error) {
+    // 解释器在探测成功后消失（venv 被移走/镜像重装）时清掉缓存，让下一次
+    // 请求重新探测并给出“装什么/怎么指”的完整 503，而不是只报一条 ENOENT。
+    if (error instanceof Bio3dmNativeError && error.code === 'bio-3dm-native-unavailable') {
+      native3dmAvailable = undefined
+    }
+    return native3dmErrorResponse(error)
+  }
 }
 
 /* ─────────────────────────── 三维实体（/api/solid/*） ─────────────────────────── */
@@ -5175,6 +5405,29 @@ async function handleRequest(
         json(response, result.status, result.body)
         return
       }
+      // 原生 3dm 按路径导入（B 原型）：绕开 base64 接口的 64 MiB 上限与
+      // 浏览器内存；请求体只有 `{path}`。判定在 `geoImport3dmPathResponse`，
+      // 这里只做 HTTP 帧（与 import-dxf 同一定位）。
+      if (url.pathname === '/api/geo/import-3dm-path') {
+        if (request.method !== 'POST') {
+          json(response, 405, {
+            ok: false,
+            error: {
+              code: 'geo-3dm-native-method-not-allowed',
+              message: '3dm 按路径导入只接受 POST。',
+            },
+          })
+          return
+        }
+        const parsed = await readGeoActionBody(request)
+        if (!parsed.ok) {
+          json(response, parsed.response.status, parsed.response.body)
+          return
+        }
+        const result = await geoImport3dmPathResponse(parsed.body)
+        json(response, result.status, result.body)
+        return
+      }
       // 曲面文档对象 → 内核 spec（P172）：只读查询，判定与响应体在 `src/geo-api.ts`。
       // `surface-spec` 与 `/api/geo/surface/*` 是两条路由（前者是文档层，后者是内核），
       // 必须在下面的 `shape` / `surface` 前缀分发之前消费掉。
@@ -5351,7 +5604,7 @@ async function handleRequest(
         'polysurfaces/recapture、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、block/explode、' +
             'block/edit/open、block/edit/save、block/edit/cancel、save-as、' +
-            'import-3dm、export-3dm、import-dxf、export-dxf、script、ai/tools、ai/call、' +
+            'import-3dm、import-3dm-path、export-3dm、import-dxf、export-dxf、script、ai/tools、ai/call、' +
             'curve、curve/trim、curve/offset、curve/intersect、curve/project、curve/divide、curve/dispose、' +
             'undo、redo、save、open、new。',
         },

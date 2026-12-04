@@ -1,0 +1,6 @@
+# Python sidecar 依赖（原生 3dm 导入）
+#
+# 只用于 `@building-in-one/bio-3dm-native` 与 `examples/bio-demo-web` 的
+# `/api/geo/import-3dm-path` 路由；不是 Node 构建依赖。
+# 版本与仓库实测一致（2026-12：1.73 GiB 文件 82 s / RSS 3.5 GB）。
+rhino3dm==8.35.0
