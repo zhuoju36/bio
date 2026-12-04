@@ -933,6 +933,10 @@ ${TOAST_STYLES}
   background: var(--bio-toast-bg);
   border: 1px solid var(--bio-line);
   color: var(--bio-text);
+  /* 与 .bio-toast 同一口径：画布顶部回声只占一行，长清单不撑高。 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bio-vtoast[data-tone='info'] {

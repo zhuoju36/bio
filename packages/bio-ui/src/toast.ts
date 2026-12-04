@@ -73,6 +73,20 @@ export function normalizeToastTone(tone: unknown): ToastTone {
   return tone === 'success' || tone === 'warn' || tone === 'error' ? tone : 'info'
 }
 
+/**
+ * toast 单行上限（字符）。列表类回执（"不能验算的构件 #1、#2、…"）可能上百条，
+ * 整段塞进 toast 会变成一堵墙；toast 只承担"一眼看到发生了什么"，完整清单在
+ * 结果面板/对话框里。超长时截断并保留 `title` 供悬停查看。
+ */
+export const TOAST_MAX_CHARS = 120
+
+/** 把任意长度的回执压成**单行**：换行折叠成空格，超长截断加省略号。 */
+export function clampToastText(message: string): string {
+  const flat = message.replace(/\s*[\r\n]+\s*/g, ' ').replace(/ {2,}/g, ' ').trim()
+  if (flat.length <= TOAST_MAX_CHARS) return flat
+  return `${flat.slice(0, TOAST_MAX_CHARS - 1)}…`
+}
+
 /** 把任意输入规范成合法位置。 */
 export function normalizeToastPosition(position: unknown): ToastPosition {
   return position === 'top-right' || position === 'bottom-right' || position === 'bottom-center'
@@ -186,6 +200,12 @@ export const TOAST_STYLES = `
   color: var(--bio-text);
   font-size: var(--bio-font-sm);
   box-shadow: 0 6px 20px var(--bio-shadow);
+  /* toast 只占一行：列表类长回执由 clampToastText 截断，这里再兜一道
+     CSS（直接写 textContent 的旧路径也不会把提示撑成多行墙）。 */
+  max-width: min(560px, calc(100vw - 48px));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: opacity var(--bio-dur-base) ease, transform var(--bio-dur-base) ease;
 }
 
@@ -317,7 +337,10 @@ export function createToastHost(options: ToastHostOptions = {}): ToastHost {
       toast.className = `bio-toast bio-toast-${resolvedTone}`
       toast.setAttribute('role', 'status')
       toast.setAttribute('aria-live', 'polite')
-      toast.textContent = message
+      // toast 只显示一句：长清单折行/截断，完整文本留在 title（悬停可看）。
+      const text = clampToastText(message)
+      toast.textContent = text
+      if (text !== message) toast.title = message
       element.append(toast)
       // 队列上限：先移除最旧的一条（含它的计时器），新消息仍然可见。
       while (records.length >= maxVisible) removeRecord(records[0] as ToastRecord)
