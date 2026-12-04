@@ -222,6 +222,18 @@ test('themeCss：:root 与 .bio-root[data-theme="light"] 都有 color-scheme 与
   assert.match(tokensCss('.theme-x', 'light'), /--bio-bg: #eef2f6;/)
 })
 
+test('themeCss：画布恒为深色，视口色条 token 固定深色画板（不跟页面浅色主题）', () => {
+  const css = themeCss()
+  const canvasBlock = css.slice(css.indexOf('.bio-viewport {'))
+  assert.ok(canvasBlock.length > 0, '必须有为 .bio-viewport 生成的 token 覆盖块')
+  assert.match(canvasBlock, /--bio-viewport-legend-title: #8d9aa7;/)
+  assert.match(canvasBlock, /--bio-viewport-legend-tick: #d8e2ec;/)
+  assert.match(canvasBlock, /--bio-viewport-legend-shadow: 0 1px 2px rgba\(0, 0, 0, 0\.75\);/)
+  // 浅色主题的深字/白柔光不能落进画布浮层（实测在深色画布上"糊成一片"）。
+  assert.ok(!canvasBlock.includes('#1c2733'))
+  assert.ok(!canvasBlock.includes('rgba(255, 255, 255, 0.9)'))
+})
+
 test('tokensCss：颜色块按主题切换，深色旧值不变', () => {
   const dark = tokensCss('.bio-root', 'dark')
   assert.match(dark, /--bio-bg: #10151c;/)

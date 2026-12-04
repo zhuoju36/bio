@@ -7581,10 +7581,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           readReferences: async (batchIds) => {
             let response
             try {
-              response = await fetch(
-                `/api/struct/member-references?ids=${batchIds.join(',')}`,
-                { headers: { accept: 'application/json' } },
-              )
+              // 批量删除的引用清单走 POST body：大选择集（框选几千根）用
+              // `?ids=` 会把 URL 撑爆请求头上限（实测 9600 根 → HTTP 431），
+              // 整个删除流程直接中断。
+              response = await fetch('/api/struct/member-references', {
+                method: 'POST',
+                headers: { accept: 'application/json', 'content-type': 'application/json' },
+                body: JSON.stringify({ ids: [...batchIds] }),
+              })
             } catch (error) {
               // 网络层失败不能当成"没有引用"：交给流程整体中止。
               throw new Error(

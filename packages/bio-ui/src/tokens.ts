@@ -549,5 +549,30 @@ export function themeCss(options: ThemeCssOptions = {}): string {
       '}',
     ].join('\n'),
   )
+  // 三维画布**在任何主题下都是深色**：视口浮层（色条 / 右键菜单）如果跟着
+  // 页面浅色主题取"深字 + 白色柔光"，落在深色画布上就是一片糊影（实测
+  // 颜色条刻度几乎不可读）。这里把色条相关 token 固定在画布容器上，用深色
+  // 画板的一套值，并让子元素直接命中本元素的声明（自定义属性一旦在元素上
+  // 声明就覆盖继承值，不受祖先 `data-theme` 影响）。
+  const canvasOverlayTokens = [
+    'viewportLegendTitle',
+    'viewportLegendTick',
+    'viewportLegendNote',
+    'viewportLegendBorder',
+    'viewportLegendShadow',
+    'viewportLegendRampLow',
+    'viewportLegendRampMid',
+    'viewportLegendRampHigh',
+  ] as const
+  blocks.push(
+    [
+      '.bio-viewport {',
+      '  /* 画布恒为深色：浮层文字/阴影用深色画板，不跟随页面主题 */',
+      ...canvasOverlayTokens.map(
+        (key) => `  --bio-${kebabCase(key)}: ${DARK_COLORS[key]};`,
+      ),
+      '}',
+    ].join('\n'),
+  )
   return blocks.join('\n\n')
 }
