@@ -51,11 +51,6 @@ const SECTION: FrameSectionDef = {
 }
 const C30 = { id: 5, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
-/** v7 夹具：v6 坐标文档进 store 前由构造核心落成 joints。 */
-function v7(document: ProjectDocument): ProjectDocumentV7 {
-  return documentV7FromV6Shape(document).document
-}
-
 const ANALYSIS_CONFIG = {
   discretization: {},
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },

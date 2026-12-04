@@ -48,11 +48,6 @@ const SECTION: FrameSectionDef = {
 }
 const C30: MaterialDef = { id: 5, name: 'C30', kind: 'concrete', E: 3e10 }
 
-/** v7 夹具：构造核心直接落成 joints，不再走打开迁移。 */
-function baseDocument(links?: readonly DocumentLink[]): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(links)).document
-}
-
 /** 一根可派生的梁 (0,0,4)–(6,0,4)；`nextId` 从 9 起，留给测试追加实体。 */
 function baseDocumentV6(links?: readonly DocumentLink[]): ProjectDocument {
   return {

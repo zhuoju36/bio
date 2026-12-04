@@ -16,7 +16,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, LoadPattern, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, LoadPattern, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { jointIdAtMemberEnd, pointsOf } from './test-support.ts'
