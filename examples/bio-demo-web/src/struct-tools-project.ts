@@ -787,7 +787,9 @@ function exportResultsTool(deps: StructProjectToolDeps): ToolDescriptor {
       const { access, projectId } = requireDiskProject(deps)
       const caseName = typeof args.case === 'string' ? args.case : ''
 
-      const snapshot = buildStructSnapshot(analysis)
+      // 走与 `/api/struct/state` 相同的 `(工作区, revision)` 派生缓存：同一份
+      // 文档刚被界面读过时，导出不再全量重派生一次（10 万构件 1.84 s）。
+      const snapshot = buildStructSnapshot(analysis, undefined, { workspaceId: projectId })
       const generated = resultsCsv(snapshot, caseName)
       if (!generated.ok) {
         // 领域错误码原样带上：模型能据此区分"还没算"与"指定了不存在的工况"。

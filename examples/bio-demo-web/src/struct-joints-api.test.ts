@@ -15,6 +15,7 @@ import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
+  createMemberFromCoordsRequest,
   jointMoveRequest,
   jointRemoveRequest,
   jointSplitRequest,
@@ -292,6 +293,89 @@ test('create：joints 里有悬空 id → 逐项点名，文档不动', () => {
   assert.equal(result.issues[0]?.code, 'member-joint-missing')
   assert.equal(result.issues[0]?.field, 'member.joints[1]')
   assert.deepEqual(projectV6(store), before)
+})
+
+test('create（坐标入口）：服务端建点后写 joint 引用；校验阶段只读一份文档', () => {
+  const store = openStore(sharedJointDocument())
+  let reads = 0
+  let readsBeforeFirstEdit = -1
+  const service: StructEditService = {
+    document: () => {
+      reads += 1
+      return store.documentV7()
+    },
+    edit: (mutate) => {
+      // 校验必须在 edit 之前完成；第一次 edit 时的读次数就是"同一请求为校验
+      // 读了几份文档"（edit 之后的响应回读不算）。
+      if (readsBeforeFirstEdit === -1) readsBeforeFirstEdit = reads
+      mutate(store)
+    },
+  }
+
+  const result = createMemberFromCoordsRequest(service, {
+    member: {
+      kind: 'frame',
+      // 一端落在已有 joint 1，另一端是新点——坐标入口由服务端建点并复用身份。
+      points: [
+        [0, 0, 0],
+        [0, 3, 0],
+      ],
+      sectionId: 1,
+      materialId: 1,
+    },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.equal(readsBeforeFirstEdit, 1, '坐标分支只读一份文档做校验')
+  assert.deepEqual(store.memberJoints(result.id ?? 0), [1, 4], '复用已有 joint，新点拿新 id')
+  assert.deepEqual(
+    result.joints?.map((joint) => joint.id),
+    [1, 4],
+    '响应里的 joints 来自真实建点结果，不是坐标兜底',
+  )
+
+  // 同一函数也接受 joints（AI 工具可能直接给身份）：走同一条实现。
+  const byJoints = createMemberFromCoordsRequest(service, {
+    member: { kind: 'frame', joints: [1, 3], sectionId: 1, materialId: 1 },
+  })
+  assert.equal(byJoints.ok, true, byJoints.ok ? '' : JSON.stringify(byJoints.issues))
+  if (!byJoints.ok) return
+  assert.equal(readsBeforeFirstEdit, 1, 'joints 分支与坐标分支同一实现、同样只读一次')
+  assert.deepEqual(store.memberJoints(byJoints.id ?? 0), [1, 3])
+})
+
+test('create（两条入口的 4xx 契约）：缺几何 / 混用坐标与 joints 各自保留错误码', () => {
+  const { service } = createHarness()
+
+  const noGeometry = createMemberFromCoordsRequest(service, {
+    member: { kind: 'frame', sectionId: 1, materialId: 1 },
+  })
+  assert.equal(noGeometry.ok, false)
+  if (!noGeometry.ok) assert.equal(noGeometry.issues[0]?.code, 'member-points-invalid')
+
+  // 只收 joints 的编辑端点仍明确提示"需要 member.joints"（不被坐标入口的文案吞掉）。
+  const jointsMissing = membersRequest(service, {
+    action: 'create',
+    member: { kind: 'frame', sectionId: 1, materialId: 1 },
+  })
+  assert.equal(jointsMissing.ok, false)
+  if (!jointsMissing.ok) assert.equal(jointsMissing.issues[0]?.code, 'member-joints-missing')
+
+  // joints 与旧几何字段同时给没有无歧义语义：按 v7 硬切口径拒绝，不静默挑一个。
+  const mixed = createMemberFromCoordsRequest(service, {
+    member: {
+      kind: 'frame',
+      joints: [1, 3],
+      points: [
+        [0, 0, 0],
+        [0, 3, 0],
+      ],
+      sectionId: 1,
+      materialId: 1,
+    },
+  })
+  assert.equal(mixed.ok, false)
+  if (!mixed.ok) assert.equal(mixed.issues[0]?.code, 'legacy-v6-edit-removed')
 })
 
 test('create：points 绘图捷径已删除 → 4xx 并指向 joints 入口', () => {
