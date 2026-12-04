@@ -71,7 +71,13 @@ import {
   localAxesFromDirection,
   localAxesClose,
 } from './properties.js'
-import { SUPPORT_DOF_NAMES, SUPPORT_PRESET_MASKS } from './support-display.js'
+import {
+  SUPPORT_DOF_NAMES,
+  SUPPORT_PRESET_MASKS,
+  supportDofNamesOfMask,
+  supportFixedMaskOf,
+  supportSpringDofNamesOf,
+} from './support-display.js'
 
 /** 对话框稳定 id：平台按 id 保证单实例 + 记忆位置。 */
 export const ASSIGN_DIALOG_IDS = Object.freeze({
@@ -87,6 +93,7 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
   surfaceThickness: 'struct.assign.surface-thickness',
   jointCsys: 'struct.assign.joint-csys',
   jointSupport: 'struct.assign.joint-support',
+  jointSpring: 'struct.assign.joint-spring',
   linkStiffness: 'struct.assign.link-stiffness',
 })
 
@@ -438,10 +445,31 @@ export function orientationUpdates(document, members, draft) {
 }
 
 /**
- * 约束对话框的预设 → 请求 patch。
+ * 固定掩码与弹簧是否落在同一自由度上——**「支座」/「节点弹簧」两个对话框共用的
+ * 唯一冲突判据**（服务端 `support-springs-conflict`、内核 INVALID_MODEL 同口径）。
+ *
+ * 为什么不各自写一份：一处改了位序 / 自由度名，另一处就会悄悄放行"固定 + 弹簧"
+ * 的组合，等到求解才报 INVALID_MODEL。这里只返回冲突的自由度名，文案由两个
+ * 对话框各自组织（各自要指向对方入口）。
+ *
+ * @param {{ mask?: number, springDofs?: readonly string[] }} draft
+ * @returns {string[]} 冲突的自由度名（空数组 = 不冲突）
+ */
+export function supportSpringConflictDofs({ mask, springDofs } = {}) {
+  const fixed = Number.isInteger(mask) && mask >= 0 && mask <= 0b111111 ? mask : 0
+  const springs = Array.isArray(springDofs) ? springDofs : []
+  return SUPPORT_DOF_NAMES.filter(
+    (name, index) => ((fixed >> index) & 1) === 1 && springs.includes(name),
+  )
+}
+
+/**
+ * 「支座」对话框的预设 / 掩码 → 请求 patch。
  *
  * 勾回某预设的默认掩码时**保留预设**（不无意义地切成 custom）；否则显式
- * `custom`。空组合（无固定位、无弹簧）在客户端先拒。
+ * `custom`。空组合（无固定位、无弹簧）在客户端先拒；同一自由度"固定 + 弹簧"
+ * 也在这里拒——该结点已有的弹簧自由度由 `springDofs` 传入，提示指向
+ * 「节点弹簧」对话框（弹簧不在本对话框编辑）。
  *
  * @param {{ mask: number, preset?: string, presetDefault?: number, springDofs?: readonly string[] }} draft
  * @returns {{ ok: true, patch: object } | { ok: false, message: string }}
@@ -452,6 +480,13 @@ export function supportConstraintPatch(draft) {
     return { ok: false, message: t('workbench.assign.support.invalid-mask') }
   }
   const springDofs = Array.isArray(draft?.springDofs) ? draft.springDofs : []
+  const conflicts = supportSpringConflictDofs({ mask, springDofs })
+  if (conflicts.length > 0) {
+    return {
+      ok: false,
+      message: t('workbench.assign.support.spring-conflict', { dofs: conflicts.join(' ') }),
+    }
+  }
   if (mask === 0 && springDofs.length === 0) {
     return { ok: false, message: t('workbench.properties.support.dofs-empty') }
   }
@@ -462,6 +497,110 @@ export function supportConstraintPatch(draft) {
   if (mask === SUPPORT_PRESET_MASKS.pinned) return { ok: true, patch: { preset: 'pinned' } }
   if (mask === SUPPORT_PRESET_MASKS.roller) return { ok: true, patch: { preset: 'roller' } }
   return { ok: true, patch: { preset: 'custom', fixed: mask } }
+}
+
+/**
+ * 「支座」对话框写值时把**不属于本对话框**的字段原样带上。
+ *
+ * ADR-0057：`support` 是一个整体对象，`PATCH joints/:id {support}` 是**替换**
+ * 而不是逐字段合并。本对话框只编辑预设 / 固定掩码，若直接写 `{preset}` 会把
+ * 已有弹簧、沉降一起删掉——用户只改了个预设，弹簧却没了。所以提交前按结点把
+ * 弹簧 / 沉降合并回来。弹簧与掩码的冲突在 `supportConstraintPatch` 已经拦住。
+ *
+ * @param {object|undefined} current 结点当前 support
+ * @param {object|null} patch `supportConstraintPatch` 的 patch；null = 清除
+ * @returns {object|null}
+ */
+export function supportWithConstraint(current, patch) {
+  if (patch === null) return null
+  const next = { preset: patch?.preset ?? current?.preset }
+  if (next.preset === undefined) return null
+  if (patch?.fixed !== undefined) next.fixed = patch.fixed
+  if (Array.isArray(current?.springs)) next.springs = [...current.springs]
+  if (Array.isArray(current?.settlement)) next.settlement = [...current.settlement]
+  return next
+}
+
+/**
+ * 结点当前弹簧 → 6 个输入框初值（数字字符串；缺省 / 非法按 0，不猜单位）。
+ *
+ * 「节点弹簧」是独立对话框：它只读写 `support.springs`，预设 / 固定掩码的
+ * 回显交给「支座」对话框，不在这里重复一套掩码编辑。
+ */
+export function jointSpringValuesOf(support) {
+  const springs = Array.isArray(support?.springs) ? support.springs : []
+  const values = SUPPORT_DOF_NAMES.map((_name, index) => {
+    const value = springs[index]
+    return typeof value === 'number' && Number.isFinite(value) ? String(value) : '0'
+  })
+  return { values, hasSprings: supportSpringDofNamesOf(support).length > 0 }
+}
+
+/**
+ * 「节点弹簧」6 个刚度输入 → 6 个有限非负数；空串按 0，任一非法返回 undefined。
+ *
+ * 与「连接刚度」的 `parseStiffnessInputs` 不同：弹簧**允许全 0**（= 清空弹簧），
+ * 所以这里不要求"至少一个非零"；是否清空由调用方决定。
+ */
+export function parseJointSpringInputs(texts) {
+  const list = Array.isArray(texts) ? texts : []
+  if (list.length !== 6) return undefined
+  const values = []
+  for (const text of list) {
+    const trimmed = typeof text === 'string' ? text.trim() : ''
+    const value = trimmed === '' ? 0 : Number(trimmed)
+    if (!Number.isFinite(value) || value < 0) return undefined
+    values.push(value)
+  }
+  return values
+}
+
+/**
+ * 「节点弹簧」对话框的写值：**只改 `support.springs`**（预设 / 固定掩码不动）。
+ *
+ * 语义（与用户裁决一致）：
+ *  - 已有支座：只替换 `springs`，保留预设 / fixed / settlement；
+ *  - 无支座 + 有正刚度：创建 `{ preset:'custom', fixed:0, springs }`——
+ *    `custom` 必须显式给 fixed（文档层守卫：custom 没有默认掩码，只加弹簧写 0）；
+ *  - 全部清空：删除 `springs`；若预设是 `custom` / `spring` 且有效固定掩码为 0、
+ *    又没有非零沉降，则**移除整个 support**（否则留下一个什么都不约束的空支座，
+ *    写入时会被 `support-custom-empty` 拒绝、求解也会奇异）；
+ *  - 无支座 + 全部清空：无变化（`support: undefined`，调用方跳过该结点）。
+ *
+ * @param {object|undefined} current 结点当前 support
+ * @param {readonly number[]|undefined} springs 6 个刚度（undefined / 全 0 = 清空）
+ * @returns {{ support: object|null|undefined }}
+ */
+export function jointSpringSupportOf(current, springs) {
+  const values = Array.isArray(springs) ? springs : []
+  const hasSprings = values.some((value) => value > 0)
+  if (hasSprings) {
+    if (current === undefined || current === null) {
+      return { support: { preset: 'custom', fixed: 0, springs: [...values] } }
+    }
+    // 只带文档 schema 的四个字段：旧文档 / 夹具里可能残留 `id` 等字段，
+    // 原样 spread 会把它们写回节点属性（服务端不认识）。
+    return {
+      support: {
+        preset: current.preset,
+        ...(current.fixed === undefined ? {} : { fixed: current.fixed }),
+        springs: [...values],
+        ...(Array.isArray(current.settlement) ? { settlement: [...current.settlement] } : {}),
+      },
+    }
+  }
+  if (current === undefined || current === null) return { support: undefined }
+  const settlement = Array.isArray(current.settlement) ? current.settlement : []
+  const rest = {
+    preset: current.preset,
+    ...(current.fixed === undefined ? {} : { fixed: current.fixed }),
+    ...(settlement.length === 0 ? {} : { settlement: [...settlement] }),
+  }
+  // 沉降还约束着结点：不能把整个支座删掉。
+  if (settlement.some((value) => value !== 0)) return { support: rest }
+  const onlySprings = rest.preset === 'custom' || rest.preset === 'spring'
+  if (onlySprings && supportFixedMaskOf(rest) === 0) return { support: null }
+  return { support: rest }
 }
 
 /** 刚度输入文本 → 6 个有限非负分量；任一非法返回 undefined（不猜 0）。 */
@@ -1976,7 +2115,17 @@ export async function openJointCsysAssignDialog(api, options = {}) {
  * 结点支座：固定 / 铰接 / 滚动 / 自定义（6 自由度勾选）；清除 = 自由结点。
  *
  * 目标身份是 **joint id**（ADR-0057）：写 `{support}`，替换/清除该结点的支座
- * 属性；不再有支座实体 id。预设 / 掩码 / 弹簧 / 沉降的编辑语义保持不变。
+ * 属性；不再有支座实体 id。
+ *
+ * ## 本对话框**不编辑弹簧**
+ *
+ * 用户裁决（2026-12-05）：弹簧刚度拆成独立「节点弹簧」命令。这里只改预设 /
+ * 固定掩码；已有弹簧只做只读回显（并指向「节点弹簧」）。但写请求是整体替换
+ * `{support}`，所以提交前要用 {@link supportWithConstraint} 把弹簧 / 沉降原样
+ * 合并回去，否则"只改个预设"会把弹簧一并删掉。
+ *
+ * 同一自由度"固定 + 弹簧"的冲突仍在这里拒绝（复用 {@link supportConstraintPatch}
+ * 的唯一判据），提示指向「节点弹簧」——不能在这里固定它，也不能在那里加弹簧。
  */
 export async function openJointSupportAssignDialog(api, options = {}) {
   const view = options.view
@@ -1988,6 +2137,8 @@ export async function openJointSupportAssignDialog(api, options = {}) {
   const ids = joints.map((joint) => finiteId(joint.id)).filter((id) => id !== undefined)
   const edits = joints.map((joint) => buildSupportDofsEdit(joint.support))
   const first = edits[0]
+  // 多选时各结点的弹簧自由度可能不同：只读回显取并集，冲突校验逐结点做。
+  const springDofsOfAll = [...new Set(edits.flatMap((edit) => edit.springDofs))]
   const presets = [
     { value: 'fixed', mask: SUPPORT_PRESET_MASKS.fixed, labelKey: 'workbench.assign.support.preset.fixed' },
     { value: 'pinned', mask: SUPPORT_PRESET_MASKS.pinned, labelKey: 'workbench.assign.support.preset.pinned' },
@@ -2049,13 +2200,18 @@ export async function openJointSupportAssignDialog(api, options = {}) {
           control: { element: dofRow.element },
           row: true,
           labelWidth: ASSIGN_LABEL_WIDTH_LONG,
-          // 「手动组合会切到自定义 / 固定 + 弹簧冲突」是规则说明；当前支座的
-          // 弹簧清单是状态回显，仍留在下面的 note。
+          // 「手动组合会切到自定义 / 固定 + 弹簧冲突」是规则说明；弹簧清单与
+          // "去哪里编辑弹簧"放在下面的只读 note。
           help: t('workbench.properties.support.dofs-hint'),
         }).element,
       )
-      if (first.springSummary !== '') {
-        root.append(kit.note('assign-support-springs', first.springSummary))
+      if (springDofsOfAll.length > 0) {
+        root.append(
+          kit.note(
+            'assign-support-springs',
+            t('workbench.assign.support.spring-note', { dofs: springDofsOfAll.join(' ') }),
+          ),
+        )
       }
       clearCheckbox = kit.checkbox({
         label: t('workbench.assign.jointSupport.clear'),
@@ -2070,33 +2226,169 @@ export async function openJointSupportAssignDialog(api, options = {}) {
       return {
         validate() {
           if (clearCheckbox?.checked === true) return { ok: true, value: { support: null } }
-          const patchResult = supportConstraintPatch({
-            mask: maskOfState(),
-            preset: preset.value,
-            presetDefault: undefined,
-            springDofs: first.springDofs,
-          })
-          if (patchResult.ok !== true) return { ok: false, message: patchResult.message }
-          // 选了预设就按预设写（即使勾选被手动改过）；custom 才写显式掩码。
+          // 选了非 custom 预设就按预设写（即使勾选被手动改过）；此时真正落库的
+          // 掩码是预设掩码，冲突校验必须用它，不能用复选框的当前状态。
           const chosen = presets.find((entry) => entry.value === preset.value)
-          if (chosen !== undefined && chosen.value !== 'custom' && chosen.mask !== undefined) {
-            return { ok: true, value: { support: { preset: chosen.value } } }
+          const writePreset =
+            chosen !== undefined && chosen.value !== 'custom' && chosen.mask !== undefined
+          const effectiveMask = writePreset ? chosen.mask : maskOfState()
+          let patch
+          for (const edit of edits) {
+            const patchResult = supportConstraintPatch({
+              mask: effectiveMask,
+              preset: preset.value,
+              presetDefault: undefined,
+              springDofs: edit.springDofs,
+            })
+            if (patchResult.ok !== true) return { ok: false, message: patchResult.message }
+            patch = patchResult.patch
           }
-          return { ok: true, value: { support: patchResult.patch } }
+          if (writePreset) return { ok: true, value: { support: { preset: chosen.value } } }
+          return { ok: true, value: { support: patch } }
         },
         async submit(value) {
           if (!canEditModel(view, 'dialog-save')) {
             return { ok: false, message: blockedNotice('dialog-save') }
           }
           const group = ids.length > 1 ? newHistoryGroup() : undefined
-          for (const id of ids) {
-            const result = await submitJointSupport(view, id, value.support, {
+          for (const [index, id] of ids.entries()) {
+            // 逐结点合并：每个结点自己的弹簧 / 沉降都要保留（多选时可能不同）。
+            const support =
+              value.support === null
+                ? null
+                : supportWithConstraint(joints[index]?.support, value.support)
+            const result = await submitJointSupport(view, id, support, {
               ...(group === undefined ? {} : { historyGroup: group }),
               historyLabel: t('workbench.assign.jointSupport.history', { count: ids.length }),
             })
             if (result.ok !== true) return result
           }
           api.notify?.(t('workbench.assign.jointSupport.done', { count: ids.length }), 'info')
+          options.onChanged?.()
+          return { ok: true, payload: {} }
+        },
+      }
+    },
+  })
+}
+
+/**
+ * 结点弹簧：6 个自由度的**刚度**（平动 N/m、转动 N·m/rad），与「支座」相邻的命令。
+ *
+ * ## 为什么从支座对话框里拆出来
+ *
+ * 弹簧与固定掩码是两种独立的约束方式（ADR-0057 的 `JointSupport.springs`），
+ * 挤在同一个对话框里会让"我想只加一个 UZ 弹簧"变成"先选预设再勾选框再填刚度"。
+ * 用户裁决：支座只改预设 / 掩码，弹簧单独一个命令、一个对话框。
+ *
+ * ## 写入语义（只碰 springs）
+ *
+ *  - 已有支座：只替换 `springs`，预设 / fixed / settlement 不动；
+ *  - 无支座 + 有正刚度：创建 `{ preset:'custom', fixed:0, springs }`；
+ *  - 全部清空：删除 `springs`；若变成"只靠弹簧约束的空自定义支座"则移除整个
+ *    support（回到自由结点）；
+ *  - 与「支座」同一冲突判据：同一自由度已固定 + 新弹簧 → 拒绝，提示指向
+ *    「支座」对话框。
+ */
+export async function openJointSpringAssignDialog(api, options = {}) {
+  const view = options.view
+  const joints = Array.isArray(options.joints) ? options.joints : []
+  if (joints.length === 0) {
+    api?.notify?.(t('workbench.assign.joint.none'), 'info')
+    return undefined
+  }
+  const ids = joints.map((joint) => finiteId(joint.id)).filter((id) => id !== undefined)
+  const edits = joints.map((joint) => jointSpringValuesOf(joint.support))
+  const first = edits[0]
+  // 多选时回显第一行；值不一致就明确说"确认后统一"，不假装都一样。
+  const mixed = edits.some((edit) => edit.values.join('|') !== first.values.join('|'))
+  const fixedDofs = supportDofNamesOfMask(supportFixedMaskOf(joints[0]?.support))
+  const inputs = []
+
+  return openAssignDialog(api, {
+    id: ASSIGN_DIALOG_IDS.jointSpring,
+    title: t('workbench.assign.jointSpring.title'),
+    description: lead('节点', ids.length, t('workbench.assign.jointSpring.action')),
+    confirmLabel: t('workbench.assign.apply'),
+    render: ({ kit, root }) => {
+      for (const [index, name] of SUPPORT_DOF_NAMES.entries()) {
+        const input = kit.number({
+          value: first.values[index],
+          className: `assign-joint-spring-${name.toLowerCase()}`,
+          width: ASSIGN_STIFFNESS_WIDTH,
+        })
+        inputs.push(input)
+        root.append(
+          kit.field({
+            label: name,
+            control: input,
+            unit: index < 3 ? 'N/m' : 'N·m/rad',
+            row: true,
+            labelWidth: ASSIGN_LABEL_WIDTH,
+            // 六个分量共用同一条解释（0 = 不设 / 全清空 = 移除空支座），挂在第一行；
+            // 每行一个「?」会变成六条重复的悬浮说明。
+            ...(index === 0 ? { help: t('workbench.assign.jointSpring.hint') } : {}),
+          }).element,
+        )
+      }
+      if (mixed) {
+        root.append(kit.note('assign-joint-spring-mixed', t('workbench.assign.jointSpring.mixed')))
+      }
+      if (fixedDofs.length > 0) {
+        root.append(
+          kit.note(
+            'assign-joint-spring-fixed',
+            t('workbench.assign.jointSpring.fixed-note', { dofs: fixedDofs.join(' ') }),
+          ),
+        )
+      }
+      return {
+        validate() {
+          const values = parseJointSpringInputs(inputs.map((input) => input.value))
+          if (values === undefined) {
+            return { ok: false, message: t('workbench.assign.jointSpring.invalid') }
+          }
+          const springDofs = SUPPORT_DOF_NAMES.filter((_name, index) => (values[index] ?? 0) > 0)
+          // 逐结点判冲突（多选时各结点的固定掩码可能不同）：同一条
+          // `supportSpringConflictDofs` 判据，「支座」对话框也用它。
+          for (const joint of joints) {
+            const conflicts = supportSpringConflictDofs({
+              mask: supportFixedMaskOf(joint.support),
+              springDofs,
+            })
+            if (conflicts.length > 0) {
+              return {
+                ok: false,
+                message: t('workbench.assign.jointSpring.conflict', {
+                  dofs: conflicts.join(' '),
+                }),
+              }
+            }
+          }
+          const springs = springDofs.length === 0 ? undefined : values
+          return { ok: true, value: { springs } }
+        },
+        async submit(value) {
+          if (!canEditModel(view, 'dialog-save')) {
+            return { ok: false, message: blockedNotice('dialog-save') }
+          }
+          const plans = joints.map((joint) => jointSpringSupportOf(joint.support, value.springs))
+          if (plans.every((plan) => plan.support === undefined)) {
+            // 自由结点 + 全 0：本来就没有弹簧，不产生空写请求。
+            api.notify?.(t('workbench.assign.jointSpring.noop'), 'info')
+            return { ok: true, payload: {} }
+          }
+          const group = ids.length > 1 ? newHistoryGroup() : undefined
+          for (const [index, id] of ids.entries()) {
+            const plan = plans[index]
+            if (plan.support === undefined) continue
+            const result = await submitJointSupport(view, id, plan.support, {
+              ...(group === undefined ? {} : { historyGroup: group }),
+              historyLabel: t('workbench.assign.jointSpring.history', { count: ids.length }),
+            })
+            if (result.ok !== true) return result
+          }
+          api.notify?.(t('workbench.assign.jointSpring.done', { count: ids.length }), 'info')
           options.onChanged?.()
           return { ok: true, payload: {} }
         },

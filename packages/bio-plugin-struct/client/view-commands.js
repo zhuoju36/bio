@@ -4,8 +4,8 @@
  * | 页 | 命令 | 行为 |
  * |---|---|---|
  * | 视图 | `struct.view.*` ×26 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 5 条；工作平面在「建模」页 3 条 |
- * | 结果 | `struct.result.deformation`（**下拉**，order 10） | **变形 / 振型为同一组下拉**（用户 2026-12-05 裁决，取代 2026-11-27「变形 / 振型 / 步阶三个控件」）；恒可用，选「振型」时保留原按钮的模态提示 |
- * | 结果 | `struct.result.mode-order`（下拉，order 12，`mode-commands.js`） | 阶次 / 步随当前视图与工况自适应；与变形下拉同组 |
+ * | 结果 | `struct.result.deformation`（**按钮**，order 10） | **变形族入口**（用户 2026-12-05 二次裁决）：勾选态覆盖 `deformation` 与 `mode`，点击切回变形视图；恒可用 |
+ * | 结果 | `struct.result.mode-order`（下拉，order 12，`mode-commands.js`） | **统一「阶次 / 步」下拉**：选项同时含变形族与振型族，选中即切视图并设步 / 阶次 |
  * | 结果 | `struct.result.moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选 |
  * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
  * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
@@ -35,8 +35,8 @@
  *  - 显示/隐藏选中构件：**动作**命令，没有勾选态；`enabled` 表达"现在能不能
  *    点"（没选中/已全部隐藏时禁用），`disabledReason` 写原因；
  *  - 结果视图：标题是纯名称 `弯矩 M_z`，勾选态由 `checked: () => store.resultView === view`；
- *  - 合并后的「变形」下拉：按钮文字是 `selected()` 的选项文案（变形 / 振型），
- *    **没有勾选槽**——下拉的当前值本身就表达了选中态；
+ *  - 「变形」按钮：一个按钮代表**变形族**（`deformation` / `mode` 都勾选）——
+ *    振型也是一种变形，用户不需要先切视图；步 / 阶次由统一下拉选择；
  *  - `work-plane`：标题直接写当前平面 `工作平面：世界 XY（Z = 3.000）`
  *    （画布上方的工具条/下拉已删除，Ribbon 是唯一的状态出口）。
  *
@@ -74,7 +74,6 @@ import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
 import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
-import { modeToastText, modeUnavailablePrompt } from './mode.js'
 import { solidDisplayPath } from './solid-display.js'
 import { surfaceDisplayPath } from './surface-display.js'
 import {
@@ -898,16 +897,17 @@ function forceViewCommand(id, view, order, icon) {
  *
  * | 分组 | 命令 | order |
  * |---|---|---|
- * | 变形与模态 | **变形 / 振型为同一组下拉**（`struct.result.deformation`）+ 阶次下拉（`mode-commands.js`）+ **放大** / **着色** + 原始构形 | 10–15 |
+ * | 变形与模态 | **变形按钮**（`struct.result.deformation`）+ 统一阶次 / 步下拉（`mode-commands.js`）+ **放大** / **着色** + 原始构形 | 10–15 |
  * | 框架内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
  * | 框架应力 | 轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力 | 31–34 |
  * | 面应力 | 面应力（壳 / 膜面内应力） | 35 |
  * | 输出 | 结果表 / 报告… | 40–41 |
  * | 工况 | 工况 / 组合下拉（workbench） | 90 |
  *
- * 「变形」不再是普通视图按钮：用户 2026-12-05 裁决把它与「振型」合并成一个
- * 下拉（见 `createResultCommands` 里的 `deformationView`），本清单只留其余
- * 11 条「一个视图 = 一个按钮」的命令。
+ * 「变形」按钮不在本清单里：用户 2026-12-05 二次裁决要它代表整个**变形族**
+ * （勾选态覆盖 `deformation` 与 `mode`），与“一个视图 = 一个按钮”的通用循环
+ * 不同，因此在 `createResultCommands` 里单独定义；本清单只留其余 11 条
+ * 「一个视图 = 一个按钮」的命令。
  *
  * **不提供「原始」按钮（P313 用户裁决）**：它与视图页的「还原视图」语义
  * 重复，且切回原始模型还能用「还原视图」/ 设置里的结果视图下拉完成。
@@ -1023,8 +1023,8 @@ export function requestTableTab(tab, target = globalThis) {
 }
 
 /**
- * 生成「结果」页命令（变形/振型合并下拉 + 11 条视图 + 放大/着色 2 个下拉 +
- * 原始构形 + 结果表 + 报告占位）。
+ * 生成「结果」页命令（变形族按钮 + 11 条视图按钮 + 放大/着色 2 个下拉 +
+ * 原始构形 + 结果表 + 报告占位）。统一「阶次 / 步」下拉在 `mode-commands.js`。
  *
  * @param {{
  *   store: object,
@@ -1086,17 +1086,9 @@ export function createResultCommands({
   /** 放大只作用于变形视图；着色变形与振型共用。 */
   const isDeformationView = () => store.resultView === 'deformation'
   const isContourView = () => store.resultView === 'deformation' || store.resultView === 'mode'
-
-  /**
-   * 当前模态数据 / 阶次：与 `mode-commands.js` 的阶次下拉同一口径。
-   *
-   * 「变形 / 振型」合并后，选「振型」的提示（第几阶 + 频率）要在这里拼，所以
-   * 复用同一组坏值兜底：旧 store 替身没有 `modal` / `modeOrder` 时也不能抛，
-   * 更不能把 NaN 写成"第 NaN 阶"。
-   */
-  const modalOf = () => (store.modal === undefined ? null : store.modal)
-  const orderOf = () =>
-    Number.isInteger(store.modeOrder) && store.modeOrder >= 1 ? store.modeOrder : 1
+  /** 变形族 = 变形视图或振型视图（振型也是一种变形）。 */
+  const isDeformationFamily = () =>
+    store.resultView === 'deformation' || store.resultView === 'mode'
 
   const viewCommands = RESULT_VIEW_COMMANDS.map(
     ({ id, view, component, titleKey, group, groupLabel, order, icon }) => ({
@@ -1134,64 +1126,42 @@ export function createResultCommands({
   )
 
   /**
-   * 「变形」下拉（order 10）：用户 2026-12-05 裁决，把原「变形」「振型」两个
-   * 小按钮合并成一条，减少控件数量；这**取代** 2026-11-27「变形 / 振型 / 步阶
-   * 三个控件」的裁决（步 / 阶次仍是紧邻的独立下拉，见 `mode-commands.js`）。
+   * 「变形」按钮（order 10）：用户 2026-12-05 二次裁决，取消「变形 / 振型」
+   * 下拉，回到一个普通小按钮。
    *
-   * 为什么用下拉而不是继续两个按钮：两者是**同一组互斥视图**（store 里同一个
-   * `resultView`），排成两个勾选按钮时用户要来回看两个勾选槽；下拉的当前值就是
-   * 选中项，一条命令占一个位置，控件数量少一个。
+   * 为什么勾选态覆盖 `deformation` 与 `mode`：用户裁决「振型也是一种变形，
+   * 不需要切换，合二为一就可以了」。所以这个按钮表达的是**变形族**（当前看的
+   * 是变形或振型），点它总是回到变形视图（保留当前步 / 终态）；阶次与步由
+   * 紧邻的统一下拉（`struct.result.mode-order`）选择，不再有“先切视图、再选
+   * 阶次”的两步。
    *
-   * 为什么恒可用（`enabled: () => true`）：与原来的两个按钮、其它结果视图同一
-   * 取舍——`enabled: false` 在 bio-ui 里是"禁用"（灰掉 + tooltip 变"当前不可
-   * 用"），无结果时禁用会被误读成"功能坏了"；切过去视口自己会写"暂无结果"。
-   *
-   * `selected()` 只区分「振型」与「其它」：切到内力 / 应力 / 原始模型时下拉仍
-   * 显示「变形」——那是回到变形视图的入口，不冒充"当前正在看的结果"。
+   * 为什么恒可用（不声明 `enabled`）：与其它结果视图按钮同一取舍——`enabled:
+   * false` 在 bio-ui 里是“禁用”（灰掉 + tooltip 变“当前不可用”），无结果时
+   * 禁用会被误读成“功能坏了”；切过去视口自己会写“暂无结果”。
    */
-  const deformationView = {
+  const deformation = {
     id: 'struct.result.deformation',
-    kind: 'dropdown',
-    // 下拉按钮文字优先用 selected() 的选项标签；title 只在选项缺失时兜底。
     title: () => t('struct.result.deformation'),
+    checked: () => isDeformationFamily(),
     tab: RESULT_TAB,
     group: RESULT_GROUP_DEFORMATION,
     groupLabel: () => t('struct.group.deformation'),
     order: 10,
     size: 'small',
     icon: ICONS.deformation,
-    options: () => [
-      { value: 'deformation', label: t('struct.result.deformation') },
-      { value: 'mode', label: t('struct.result.modeShape') },
-    ],
-    selected: () => (store.resultView === 'mode' ? 'mode' : 'deformation'),
-    select(value) {
-      if (value === 'mode') {
-        // 与合并前的「振型」按钮逐字一致：
-        //  - 没有可用结果时 store 已经弹「暂无结果：请先在「分析」页点求解」，
-        //    这里不再追加一句把指路提示盖掉；
-        //  - 有结果但没有模态数据（例如线性静力结果）时，明确说"先做模态分析"，
-        //    有屈曲数据就再补"屈曲只有因子"（`modeUnavailablePrompt`）。
-        const available =
-          typeof store.hasAvailableResult === 'function'
-            ? store.hasAvailableResult('mode')
-            : true
-        store.setResultView('mode')
-        if (available) {
-          const reason = modeUnavailablePrompt(modalOf(), store.buckling)
-          say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
-        }
-        refreshRibbon()
-        return
-      }
-      if (value === 'deformation') {
-        store.setResultView('deformation')
-        refreshRibbon()
-      }
-      // 其它值（脚本 / 旧宿主）忽略：不把非法枚举写成当前视图。
+    run() {
+      // 无结果也允许切：视口显示“暂无结果”，模型与荷载仍可查看。
+      //
+      // 先问“变形视图有没有可用结果”：没有时 store 会弹「暂无结果：请先在
+      // 「分析」页点求解」，这里**不再**追加一句“结果视图：变形”把它盖掉
+      // （与其它结果视图命令同一口径）。
+      const available =
+        typeof store.hasAvailableResult === 'function'
+          ? store.hasAvailableResult('deformation')
+          : true
+      store.setResultView('deformation')
+      return available ? say(`结果视图：${t('struct.result.deformation')}`) : ''
     },
-    // 恒可用：见上方注释（无结果也允许切，视口会写"暂无结果"）。
-    enabled: () => true,
   }
 
   /**
@@ -1372,9 +1342,9 @@ export function createResultCommands({
    */
   return [
     ...viewCommands,
-    // 「变形 / 振型」合并后的下拉（order 10）在视图按钮之后注册；功能区按
-    // order 排序，注册顺序不影响显示位置。
-    deformationView,
+    // 「变形」按钮（order 10）在视图按钮之后注册；功能区按 order 排序，
+    // 注册顺序不影响显示位置。
+    deformation,
     scaleMode,
     contour,
     undeformed,

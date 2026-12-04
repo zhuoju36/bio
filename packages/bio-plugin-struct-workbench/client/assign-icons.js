@@ -29,6 +29,11 @@ export const ASSIGN_ICONS = Object.freeze({
   nodeConstraints: svg(
     '<path d="M12 4v7"/><path d="M5 11h14l-7 7z"/><path d="M4 21h16"/><path d="M7 18l3-3M12 18l3-3M17 18l3-3"/>',
   ),
+  // 节点弹簧：结点 + 上盖板 + 锯齿弹簧 + 下基础线（与支座图标明显区分）。
+  jointSpring: svg(
+    '<circle cx="12" cy="3.5" r="1.6"/><path d="M12 5.1V7"/><path d="M7 7h10"/>' +
+      '<path d="M9 7l2 2-4 2 8 2-6 2 3 2"/><path d="M6 19h12"/>',
+  ),
   // 框架截面：空心矩形 + 尺寸十字。
   frameSection: svg('<path d="M5 4h14v16H5z"/><path d="M5 12h14M12 4v16"/>'),
   // 材料：三层叠合（物理属性/密度/非线性）。

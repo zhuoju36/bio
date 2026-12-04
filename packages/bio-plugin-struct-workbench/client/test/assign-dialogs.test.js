@@ -22,6 +22,7 @@ import {
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
   openJointCsysAssignDialog,
+  openJointSpringAssignDialog,
   openJointSupportAssignDialog,
   openNodeCoordinatesAssignDialog,
   openSurfaceBehaviorAssignDialog,
@@ -142,10 +143,10 @@ function surfaceDocument(behavior = 'shell') {
 }
 
 /** v6 夹具输入：支座折叠成 joint #1 的结点属性（ADR-0057）。 */
-function supportDocument() {
+function supportDocument(support = undefined) {
   return sampleDocument({
     supports: [
-      { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      support ?? { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
     ],
   })
 }
@@ -402,6 +403,192 @@ test('节点支座对话框：选「铰接」→ patch {support:{preset:pinned}}
   await dialog
   assert.equal(requests[0].url, `/api/struct/joints/${String(joints[0].id)}`)
   assert.deepEqual(requests[0].body, { support: { preset: 'pinned' } })
+})
+
+test('节点弹簧对话框：读当前 6 个刚度；固定为 0 时不显示固定提示', async () => {
+  const document = supportDocument({
+    id: 8,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'custom',
+    fixed: 0,
+    springs: [0, 0, 1e6, 0, 0, 0],
+  })
+  const joints = supportedJoints(document)
+  const { fetch } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openJointSpringAssignDialog(api, { view, document, joints })
+  const root = host.last().handle.root
+  assert.equal(byClass(root, 'assign-joint-spring-ux').value, '0')
+  assert.equal(byClass(root, 'assign-joint-spring-uz').value, '1000000')
+  assert.equal(byClass(root, 'assign-joint-spring-rz').value, '0')
+  assert.equal(byClass(root, 'assign-joint-spring-fixed'), undefined)
+  assert.match(host.last().state.description, /节点/)
+})
+
+test('节点弹簧对话框：自由节点填 kx=1000 → 创建 custom + fixed 0 的弹簧支座', async () => {
+  const document = sampleDocument()
+  const joint = document.joints.find((candidate) => candidate.support === undefined)
+  const { fetch, requests } = createFetch()
+  const { api, host, notices } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointSpringAssignDialog(api, { view, document, joints: [joint] })
+  typeInto(byClass(host.last().handle.root, 'assign-joint-spring-ux'), '1000')
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, `/api/struct/joints/${String(joint.id)}`)
+  assert.deepEqual(requests[0].body, {
+    support: { preset: 'custom', fixed: 0, springs: [1000, 0, 0, 0, 0, 0] },
+  })
+  assert.equal(host.last().isClosed(), true)
+  assert.match(notices.at(-1), /节点的弹簧/)
+})
+
+test('节点弹簧对话框：已有铰接支座 → 只写 springs，预设保持 pinned', async () => {
+  const document = supportDocument({
+    id: 8,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'pinned',
+  })
+  const joints = supportedJoints(document)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointSpringAssignDialog(api, { view, document, joints })
+  typeInto(byClass(host.last().handle.root, 'assign-joint-spring-rx'), '50000')
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body, {
+    support: { preset: 'pinned', springs: [0, 0, 0, 50000, 0, 0] },
+  })
+})
+
+test('节点弹簧对话框：多选批量写——有支座的保留预设，自由节点创建 custom', async () => {
+  const document = supportDocument({
+    id: 8,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'pinned',
+  })
+  const fixedJoint = supportedJoints(document)[0]
+  const freeJoint = document.joints.find((joint) => joint.support === undefined)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointSpringAssignDialog(api, {
+    view,
+    document,
+    joints: [fixedJoint, freeJoint],
+  })
+  typeInto(byClass(host.last().handle.root, 'assign-joint-spring-rx'), '500')
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 2, '两个节点各一条 PATCH joints/:id')
+  assert.deepEqual(requests[0].body, {
+    support: { preset: 'pinned', springs: [0, 0, 0, 500, 0, 0] },
+  })
+  assert.deepEqual(requests[1].body, {
+    support: { preset: 'custom', fixed: 0, springs: [0, 0, 0, 500, 0, 0] },
+  })
+})
+
+test('节点弹簧对话框：清空全部弹簧 → 只靠弹簧的自定义支座被移除（support:null）', async () => {
+  const document = supportDocument({
+    id: 8,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'custom',
+    fixed: 0,
+    springs: [0, 0, 1e6, 0, 0, 0],
+  })
+  const joints = supportedJoints(document)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointSpringAssignDialog(api, { view, document, joints })
+  typeInto(byClass(host.last().handle.root, 'assign-joint-spring-uz'), '0')
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body, { support: null })
+  assert.equal(host.last().isClosed(), true)
+})
+
+test('节点弹簧对话框：与固定掩码冲突 → 拒绝并指向「支座」，零请求', async () => {
+  const document = supportDocument({
+    id: 8,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'pinned',
+  })
+  const joints = supportedJoints(document)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openJointSpringAssignDialog(api, { view, document, joints })
+  const root = host.last().handle.root
+  typeInto(byClass(root, 'assign-joint-spring-uy'), '100')
+  await confirmDialog(host)
+  assert.equal(requests.length, 0, '固定 + 弹簧必须在客户端先拒')
+  assert.equal(host.last().isClosed(), false)
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /支座/)
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /UY/)
+})
+
+test('节点弹簧对话框：自由节点全 0 → 无写请求，提示无需清除', async () => {
+  const document = sampleDocument()
+  const joint = document.joints.find((candidate) => candidate.support === undefined)
+  const { fetch, requests } = createFetch()
+  const { api, host, notices } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointSpringAssignDialog(api, { view, document, joints: [joint] })
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 0)
+  assert.equal(host.last().isClosed(), true)
+  assert.match(notices.at(-1), /无需清除/)
+})
+
+test('支座对话框：弹簧只读回显指向「节点弹簧」，改预设不删弹簧', async () => {
+  const document = supportDocument({
+    id: 8,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'custom',
+    fixed: 0,
+    springs: [0, 0, 0, 5e4, 0, 0],
+  })
+  const joints = supportedJoints(document)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointSupportAssignDialog(api, { view, document, joints })
+  const root = host.last().handle.root
+  assert.match(byClass(root, 'assign-support-springs').textContent, /节点弹簧/)
+  byClass(root, 'assign-support-preset').value = 'pinned'
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body, {
+    support: { preset: 'pinned', springs: [0, 0, 0, 5e4, 0, 0] },
+  })
+})
+
+test('支座对话框：固定会撞上已有弹簧 → 拒绝并指向「节点弹簧」，零请求', async () => {
+  const document = supportDocument({
+    id: 8,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'custom',
+    fixed: 0,
+    springs: [0, 0, 1e6, 0, 0, 0],
+  })
+  const joints = supportedJoints(document)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openJointSupportAssignDialog(api, { view, document, joints })
+  const root = host.last().handle.root
+  byClass(root, 'assign-support-preset').value = 'fixed'
+  await confirmDialog(host)
+  assert.equal(requests.length, 0)
+  assert.equal(host.last().isClosed(), false)
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /节点弹簧/)
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /UZ/)
 })
 
 test('连接刚度对话框：改 k3 → patch {stiffness} 写连接', async () => {

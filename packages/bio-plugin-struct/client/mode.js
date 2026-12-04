@@ -2,9 +2,9 @@
  * 模态振型（第 k 阶振型）的**纯计算**（无 three、无 DOM、无 store）。
  *
  * 为什么单独一份：视口的 `mount()` 依赖 three.js 与浏览器 DOM，Node 测试
- * import 不了；而"阶次选项怎么拼""长度不符怎么办""归一化到多大""正负怎么取"
- * 恰恰是必须被测试钉住的决策点。视口只负责把这里算出的数变成 `THREE.Vector3`
- * 与顶点色。
+ * import 不了；而“第几阶有没有频率”“长度不符怎么办”“归一化到多大”“正负
+ * 怎么取”恰恰是必须被测试钉住的决策点。视口只负责把这里算出的数变成
+ * `THREE.Vector3` 与顶点色。
  *
  * ## 数据契约
  *
@@ -151,37 +151,6 @@ export function modeFrequency(modal, order) {
 }
 
 /**
- * 阶次标签：`第 1 阶 · 3.417 Hz`；缺频率时只写 `第 1 阶`（不编造 0 Hz）。
- *
- * @param {unknown} modal
- * @param {number} order
- * @returns {string}
- */
-export function modeOrderLabel(modal, order) {
-  const base = `第 ${String(order)} 阶`
-  const frequency = modeFrequency(modal, order)
-  return frequency === undefined ? base : `${base} · ${formatReadout(frequency, { digits: 3 })} Hz`
-}
-
-/**
- * 阶次下拉的选项（`RibbonChoice`：`value` 是稳定标识，`label` 是用户看到的文字）。
- *
- * `value` 用字符串化阶次（功能区下拉的 `select(value)` 收字符串）；下标仍由
- * `Number(value)` 还原，不做"第几个选项 = 第几阶"以外的解释。
- *
- * @param {unknown} modal
- * @returns {{ value: string, label: string }[]}
- */
-export function modeOptions(modal) {
-  const count = modeCount(modal)
-  const options = []
-  for (let order = 1; order <= count; order += 1) {
-    options.push({ value: String(order), label: modeOrderLabel(modal, order) })
-  }
-  return options
-}
-
-/**
  * 提示条文案：`第 2 阶振型：f = 3.417 Hz，按最大幅值归一化显示（原始幅值无量纲）`。
  *
  * 未收敛时补一句；`converged` 缺失按"未收敛"处理（与求解器
@@ -214,10 +183,9 @@ export function modePromptText(modal, order) {
  * 实现上从完整文案**截到第一个逗号**，不另写一套阶次/频率拼接：避免与
  * `modePromptText()` 的口径（缺频率不编造 Hz）漂移，也不再新增中文字面量。
  *
- * 放在本模块（而不是 `mode-commands.js`）：用户 2026-12-05 裁决把「变形 / 振型」
- * 合并成一条下拉后，`view-commands.js` 的 `select('mode')` 也要用这份短文案，
- * 而 `mode-commands.js` 依赖 `view-commands.js` 的分组常量——反向 import 会
- * 形成循环。本模块只依赖 `display-number.js`，两边都能安全引用。
+ * 放在本模块（而不是 `mode-commands.js`）：它是 `modePromptText()` 的纯文本
+ * 变体，不依赖 store / 功能区；统一下拉（「振型 第 n 阶」）选中后直接用这份
+ * 短文案，测试也直接测它。本模块只依赖 `display-number.js`，引用关系简单。
  *
  * @param {unknown} modal
  * @param {number} order 1 起的阶次

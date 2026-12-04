@@ -39,6 +39,7 @@ import {
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
   openJointCsysAssignDialog,
+  openJointSpringAssignDialog,
   openJointSupportAssignDialog,
   openNodeCoordinatesAssignDialog,
   openSolidAnalysisHint,
@@ -328,11 +329,23 @@ export function createAssignCommands({ api, source, store }) {
     open: (options) => openJointSupportAssignDialog(api, options),
   })
   add({
+    // 与「支座」相邻：两者都是结点上的约束；弹簧拆出来是用户裁决（ADR-0057
+    // 把 `springs` 定义为独立约束方式，不再塞进支座预设）。
+    id: 'struct.assign.joint-spring',
+    titleKey: 'workbench.assign.command.joint-spring',
+    group: GROUPS.nodes,
+    groupKey: 'nodes',
+    order: 12,
+    icon: ASSIGN_ICONS.jointSpring,
+    kind: 'node',
+    open: (options) => openJointSpringAssignDialog(api, options),
+  })
+  add({
     id: 'struct.assign.node-coordinates',
     titleKey: 'workbench.assign.command.node-coordinates',
     group: GROUPS.nodes,
     groupKey: 'nodes',
-    order: 12,
+    order: 13,
     icon: ASSIGN_ICONS.nodeCoordinates,
     kind: 'node-coordinate',
     open: (options) => openNodeCoordinatesAssignDialog(api, options),

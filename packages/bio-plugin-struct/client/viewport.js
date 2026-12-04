@@ -187,15 +187,6 @@ import {
   rectProfile,
   taperSectionAt,
 } from './section-profile.js'
-import {
-  SUPPORT_DOF_LABELS,
-  SUPPORT_DOF_NAMES,
-  SUPPORT_PRESET_MASKS,
-  SUPPORT_PRESET_OPTIONS,
-  buildSupportCreatePayload,
-  formatSupportDofSummary,
-  supportPresetMask,
-} from './support-dofs.js'
 import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from './gizmo-layout.js'
 import { blockedViewportNotice, canEditViewport } from './lock-guard.js'
 import { createLockNotice } from './lock-notice.js'
@@ -221,7 +212,6 @@ import {
   jointPointOf,
   linkSegmentsOf,
   memberEndPointsOf,
-  memberJointIds,
   memberPointList,
 } from './joints.js'
 import { supportJointsOf } from './support-symbols.js'
@@ -1586,8 +1576,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 只有成功 / 取消才清空。
      */
     let pendingMember = null
-    /** 支座对话框里待创建的锚点（构件 id + 端部）。 */
-    let pendingSupport = null
     /**
      * 面构件对话框里待创建的角点（米，沿周边顺序）。
      *
@@ -6329,7 +6317,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 统一写内联样式。
      *
      * 设计 token 检查按 `.style.cssText =` 的出现次数记基线；把写法集中到这一处，
-     * 新增 UI（支座对话框、图例）就不会把计数抬高。颜色用 `var(--bio-*)`
+     * 新增 UI（构件 / 连接对话框、图例）就不会把计数抬高。颜色用 `var(--bio-*)`
      * 而不是裸色值，同样是为了不新增基线之外的色值。
      */
     const applyStyle = (element, cssText) => {
@@ -6544,134 +6532,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
-    // ── 支座参数对话框 ──────────────────────────────────────
-    //
-    // 预设只是**快捷填充**：选中后把六个复选框设为该预设的掩码；用户任意手改
-    // 一个复选框，预设立即切成「自定义」（下拉同步显示）。文档层 `custom`
-    // 没有默认掩码，掩码就是用户意图（见 `Support` 契约）。
-    //
-    // 六个复选框可编辑是本任务的核心：旧实现把它们 `disabled` 成只读回显，
-    // 无法表达"只固定 UX + RZ"或"只约束 UZ"。弹簧刚度也在这里给（0 = 不设），
-    // 允许"固定 UX + 弹簧 UZ"这类混合支座；同一自由度两者都有由服务端报冲突。
-    const supportDialog = document.createElement('div')
-    supportDialog.className = 'bio-vdraw-dialog'
-    applyStyle(supportDialog, DIALOG_STYLE)
-    const supportTitle = document.createElement('div')
-    supportTitle.textContent = t('struct.viewport.support.dialog-title')
-    applyStyle(supportTitle, 'font-weight:600;font-size:13px;margin-bottom:8px;')
-    const supportAnchorLabel = document.createElement('div')
-    applyStyle(supportAnchorLabel, 'margin:0 0 6px;color:var(--bio-muted);')
-    const supportPreset = document.createElement('select')
-    applyStyle(supportPreset, INPUT_STYLE)
-    for (const preset of SUPPORT_PRESET_OPTIONS) {
-      const option = document.createElement('option')
-      option.value = preset
-      option.textContent = t(`struct.viewport.support.${preset}`)
-      supportPreset.append(option)
-    }
-    const supportDofs = document.createElement('div')
-    applyStyle(supportDofs, 'display:flex;flex-wrap:wrap;gap:8px;margin:9px 0 2px;')
-    const dofInputs = {}
-    for (const [index, label] of SUPPORT_DOF_LABELS.entries()) {
-      const cell = document.createElement('label')
-      applyStyle(cell, 'display:inline-flex;align-items:center;gap:4px;color:var(--bio-muted);')
-      const input = document.createElement('input')
-      input.type = 'checkbox'
-      input.dataset.dof = SUPPORT_DOF_NAMES[index]
-      cell.append(input, label)
-      supportDofs.append(cell)
-      dofInputs[label] = input
-    }
-    const supportSummary = document.createElement('div')
-    supportSummary.className = 'bio-support-dof-summary'
-    supportSummary.dataset.role = 'support-dof-summary'
-    applyStyle(
-      supportSummary,
-      'margin-top:6px;padding:5px 8px;border-radius:var(--bio-radius-md);background:var(--bio-panel);' +
-        'border:1px solid var(--bio-line);color:var(--bio-text);' +
-        'font:11px/1.6 ui-sans-serif,system-ui,sans-serif;',
-    )
-    const supportDofNote = document.createElement('div')
-    applyStyle(supportDofNote, 'color:var(--bio-text-dim);font-size:11px;margin-top:4px;')
-    supportDofNote.textContent = t('struct.viewport.support.dof-note')
-    const supportSpringHeading = document.createElement('div')
-    applyStyle(supportSpringHeading, 'color:var(--bio-muted);margin-top:8px;')
-    supportSpringHeading.textContent = t('struct.viewport.support.spring-heading')
-    const supportSpringRow = document.createElement('div')
-    applyStyle(supportSpringRow, 'display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;')
-    const springInputs = {}
-    for (const [index, label] of SUPPORT_DOF_LABELS.entries()) {
-      const cell = document.createElement('label')
-      applyStyle(cell, 'display:flex;flex-direction:column;gap:1px;color:var(--bio-text-dim);font-size:10.5px;')
-      const axis = document.createElement('span')
-      axis.textContent = SUPPORT_DOF_NAMES[index]
-      const input = document.createElement('input')
-      input.type = 'number'
-      input.step = 'any'
-      input.min = '0'
-      input.value = '0'
-      input.dataset.springDof = SUPPORT_DOF_NAMES[index]
-      applyStyle(input, `${INPUT_STYLE}width:64px;padding:3px 5px;`)
-      cell.append(axis, input)
-      supportSpringRow.append(cell)
-      springInputs[label] = input
-    }
-    const supportError = makeErrorBox()
-    /** 写错误框并显示（样式赋值集中一处，不新增 `style.display` 计数）。 */
-    const showSupportError = (message) => {
-      supportError.textContent = message
-      supportError.style.display = 'block'
-    }
-    const supportFooter = makeDialogFooter(
-      () => {
-        closeDrawDialogs()
-        pendingSupport = null
-        applyDrawState(dismissDrawDialog(drawState))
-      },
-      () => {
-        void submitSupport()
-      },
-    )
-    supportDialog.append(
-      supportTitle,
-      supportAnchorLabel,
-      makeField(t('struct.viewport.support.preset'), supportPreset),
-      supportDofs,
-      supportSummary,
-      supportDofNote,
-      supportSpringHeading,
-      supportSpringRow,
-      supportError,
-      supportFooter.row,
-    )
-    wrapper.append(supportDialog)
-
-    const readSupportMask = () => {
-      let mask = 0
-      for (const [index, label] of SUPPORT_DOF_LABELS.entries()) {
-        if (dofInputs[label]?.checked === true) mask |= 1 << index
-      }
-      return mask
-    }
-    const readSupportSprings = () =>
-      SUPPORT_DOF_LABELS.map((label) => springInputs[label]?.value ?? '0')
-    const refreshSupportSummary = () => {
-      supportSummary.textContent = formatSupportDofSummary({
-        fixed: readSupportMask(),
-        springs: readSupportSprings(),
-      })
-    }
-    /** 程序化设置掩码（不触发 change，因此不会把预设切成 custom）。 */
-    const writeSupportMask = (mask) => {
-      for (const [index, label] of SUPPORT_DOF_LABELS.entries()) {
-        if (dofInputs[label] !== undefined) dofInputs[label].checked = ((mask >> index) & 1) === 1
-      }
-      refreshSupportSummary()
-    }
-
     // ── 连接（Link）刚度对话框 ─────────────────────────────
     //
-    // 与构件 / 支座对话框不同，这个对话框**每次打开时重建 DOM**：字段标签要
+    // 与构件对话框不同，这个对话框**每次打开时重建 DOM**：字段标签要
     // 用打开那一刻的语言（用户可能刚在设置里切成英文），而对话框是低频操作，
     // 重建的代价远小于维护一套"语言变化时重贴标签"的同步逻辑。
     //
@@ -7027,7 +6890,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * 为什么用窗口事件：模型树与属性面板在 `bio-plugin-struct-workbench`，
      * 两个客户端插件互不依赖（换 profile 可能只装一个）。连接的 HTTP 写入口
-     * 在本插件（与构件 / 支座的 POST 同一条 `postDraw`），工作台只派发意图，
+     * 在本插件（与构件 / 节点的 POST 同一条 `postDraw`），工作台只派发意图，
      * `detail.handled` 告诉它"有没有人接住"——没装视口时如实提示，不假装。
      */
     const onLinkEditRequest = (event) => {
@@ -7164,143 +7027,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     window.addEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
     window.addEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
 
-    // 预设 → 复选框：**只做快捷填充**。选 custom 时保留当前勾选（用户从某个
-    // 预设改到自定义，通常想在此基础上微调）；手改任一复选框则预设切成 custom。
-    supportPreset.addEventListener('change', () => {
-      const preset = supportPreset.value
-      if (preset !== 'custom') {
-        const mask = supportPresetMask(preset)
-        if (mask !== undefined) writeSupportMask(mask)
-      }
-      refreshSupportSummary()
-    })
-    for (const label of SUPPORT_DOF_LABELS) {
-      dofInputs[label]?.addEventListener('change', () => {
-        // 文档层 custom 没有默认掩码；手动组合必须显式落到 custom，否则服务端
-        // 会以 support-mask-preset-mismatch 拒绝（预设仍显示 fixed 之类）。
-        if (supportPreset.value !== 'custom') supportPreset.value = 'custom'
-        refreshSupportSummary()
-      })
-    }
-    for (const label of SUPPORT_DOF_LABELS) {
-      springInputs[label]?.addEventListener('input', refreshSupportSummary)
-      springInputs[label]?.addEventListener('change', refreshSupportSummary)
-    }
-
-    /**
-     * 点击点 → joint id（v7 的持久身份）。
-     *
-     * 吸附候选自带的 endpoint ref 提供"构件 + i/j"，据此取该构件对应端的
-     * `joints[0]` / `joints[last]`；否则在 `document.joints` 里找同坐标结点。
-     * v7 支座直接锚 joint，不再把"哪根构件的哪一端"写进请求——多根构件共用
-     * 端点时，锚到哪根构件本来就是同一个结点，不存在"选 A、加到 B 上"。
-     */
-    const resolveSupportAnchor = (ref, point) => {
-      const document = store.document
-      if (document === null) return undefined
-      if (ref !== null && typeof ref === 'object' && ref.kind === 'endpoint') {
-        const member = document.members.find((candidate) => candidate.id === ref.memberId)
-        const jointIds = memberJointIds(member)
-        const index =
-          ref.end === 'j' ? (member?.kind === 'surface' ? 2 : jointIds.length - 1) : 0
-        const jointId = jointIds[index]
-        if (typeof jointId === 'number' && jointId > 0) return { joint: jointId, point }
-      }
-      if (ref !== null && typeof ref === 'object' && (ref.kind === 'node' || ref.kind === 'joint')) {
-        const jointId = Number(ref.kind === 'joint' ? ref.jointId : ref.id)
-        if (Number.isInteger(jointId) && jointId > 0 && jointPointOf(document, jointId) !== undefined) {
-          return { joint: jointId, point }
-        }
-      }
-      const joints = Array.isArray(document.joints) ? document.joints : []
-      const matches = joints.filter(
-        (candidate) =>
-          Array.isArray(candidate.coords) && distance3(candidate.coords, point) < 1e-6,
-      )
-      if (matches.length === 0) return undefined
-      return { joint: matches[0].id, point }
-    }
-
-    const openSupportDialog = (point, ref) => {
-      const anchor = resolveSupportAnchor(ref, point)
-      if (anchor === undefined) {
-        applyDrawState(
-          failDraw(
-            drawState,
-            t('struct.viewport.support.no-anchor'),
-          ),
-        )
-        return
-      }
-      pendingSupport = anchor
-      supportAnchorLabel.textContent = t('struct.viewport.support.anchor', {
-        id: anchor.joint,
-      })
-      supportPreset.value = 'fixed'
-      writeSupportMask(SUPPORT_PRESET_MASKS.fixed)
-      for (const label of SUPPORT_DOF_LABELS) {
-        if (springInputs[label] !== undefined) springInputs[label].value = '0'
-      }
-      refreshSupportSummary()
-      supportError.style.display = 'none'
-      supportError.textContent = ''
-      showDrawDialog(supportDialog)
-    }
-
-    const submitSupport = async () => {
-      if (reportLocked('draw')) return
-      if (drawSaving || pendingSupport === null) return
-      // 前置校验只拦"明显无意义"的组合（空自定义 / 弹簧预设无刚度 / 刚度非法）；
-      // 服务端仍是权威，预设与掩码不一致等仍会以 422 原文回来。
-      const draft = {
-        preset: supportPreset.value,
-        fixed: readSupportMask(),
-        springs: readSupportSprings(),
-      }
-      const built = buildSupportCreatePayload(pendingSupport, draft)
-      if (!built.ok) {
-        showSupportError(built.message)
-        return
-      }
-      drawSaving = true
-      supportFooter.confirm.disabled = true
-      try {
-        // 支座是结点属性（ADR-0057）：写 `PATCH /api/struct/joints/:id {support}`，
-        // 不再有 `/api/struct/supports` 实体端点，也没有支座 id 可回显。
-        const result = await patchDraw(
-          `/api/struct/joints/${String(pendingSupport.joint)}`,
-          built.payload,
-        )
-        if (!result.ok) {
-          showSupportError(issueTextOf(result.payload))
-          applyDrawState(
-            failDraw(
-              drawState,
-              t('struct.viewport.support.create-failed', { message: issueTextOf(result.payload) }),
-            ),
-          )
-          return
-        }
-        const jointId = pendingSupport.joint
-        closeDrawDialogs()
-        pendingSupport = null
-        // 刚加的支座要看得见（默认图层是关的）——否则用户以为没生效。
-        store.setShowSupports(true)
-        await store.scheduleGeometryRefresh()
-        applyDrawState(exitDrawMode())
-        notifyDraw(t('struct.viewport.support.created-id', { id: jointId }))
-      } finally {
-        drawSaving = false
-        supportFooter.confirm.disabled = false
-      }
-    }
-
     const showDrawDialog = (dialog) => {
       drawDialogOpen = true
       dialog.style.display = 'block'
       // 同一时刻只开一个对话框：切换工具 / 重开参数时先关另一个。
       if (dialog !== memberDialog) memberDialog.style.display = 'none'
-      if (dialog !== supportDialog) supportDialog.style.display = 'none'
       if (linkDialog !== null && dialog !== linkDialog) linkDialog.style.display = 'none'
       if (surfaceDialog !== null && dialog !== surfaceDialog) {
         surfaceDialog.remove()
@@ -7309,7 +7040,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const closeDrawDialogs = () => {
       memberDialog.style.display = 'none'
-      supportDialog.style.display = 'none'
       if (surfaceDialog !== null) {
         // 面构件对话框与连接对话框同一策略：打开时重建（标签跟当前语言），关闭即移除。
         surfaceDialog.remove()
@@ -7519,7 +7249,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 画布写操作的统一 HTTP 封装（POST / PATCH / DELETE）。
      *
-     * 支座删除走后端 PATCH / DELETE 语义（id 在路径里），不再像 v6 那样把
+     * 结点属性 / 结点删除走后端 PATCH / DELETE 语义（id 在路径里），不再像 v6 那样把
      * `action + id` 塞进 POST body；批量释放仍要带 `historyGroup`，所以
      * DELETE 也发 JSON body。
      */
@@ -7554,7 +7284,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
     const postDraw = (url, body) => requestDraw(url, 'POST', body)
-    const patchDraw = (url, body) => requestDraw(url, 'PATCH', body)
 
     const notifyDraw = (text) => {
       const message =
@@ -7967,7 +7696,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (next.mode === null || next.mode !== before) {
         closeDrawDialogs()
         pendingMember = null
-        pendingSupport = null
         pendingLink = null
         pendingSurface = null
       }
@@ -8074,10 +7802,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         void createIsolatedNode(effect.point)
         return
       }
-      if (effect.type === 'pick-support') {
-        openSupportDialog(effect.point, effect.ref)
-        return
-      }
       if (effect.type === 'confirm-link') {
         openLinkCreateDialog(effect.start, effect.startRef, effect.end, effect.endRef)
       }
@@ -8111,7 +7835,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       window.removeEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
       closeDrawDialogs()
       pendingMember = null
-      pendingSupport = null
       pendingLink = null
       pendingSurface = null
       drawState = createDrawState()
@@ -8125,7 +7848,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       drawGridSnapMaterial.dispose()
       drawReadout.remove()
       memberDialog.remove()
-      supportDialog.remove()
     }
 
     const updatePointer = (event) => {
@@ -8889,7 +8611,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (store.locked === true && drawState.mode !== null) {
         closeDrawDialogs()
         pendingMember = null
-        pendingSupport = null
         pendingLink = null
         pendingSurface = null
         applyDrawState(exitDrawMode())

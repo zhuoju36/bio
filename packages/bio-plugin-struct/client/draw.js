@@ -13,8 +13,9 @@
  *  - "已有节点"= 派生 IR 的结点（构件端点已经按 `nodeKey` 合并过）+ 文档里的
  *    孤立节点（点画锚点）。点在节点上时用户想要的是"连到这个点"，而不是
  *    "在同一个位置新建一个点"；
- *  - "构件端点"= 文档构件的 `points` 首末点。它与派生结点常常重合；单独列出是
- *    为了支座工具能拿到 `(构件, i/j)`——结点本身没有成员信息；
+ *  - "构件端点"= 文档构件的 `points` 首末点。它与派生结点常常重合；单独列出
+ *    是为了端点吸附不依赖"该端点是否已经生成派生结点"（文档刚改、派生还没跟上
+ *    时仍然吸得住）；
  *  - "网格点"= 工作平面上按格距取整的落点（始终可用，不受像素容差限制）。
  *
  * 像素容差的**判定顺序**是"优先级优先、距离次之"：一个 9 px 外的节点仍然胜过
@@ -41,11 +42,10 @@ import {
   memberJointIds,
 } from './joints.js'
 
-/** 绘制模式（与四条建模命令的 id 对应）。 */
+/** 绘制模式（与建模命令一一对应；支座不是绘制命令，它是结点属性）。 */
 export const DRAW_MODES = Object.freeze({
   member: 'member',
   node: 'node',
-  support: 'support',
   link: 'link',
   surface3: 'surface3',
   surface4: 'surface4',
@@ -55,7 +55,6 @@ export const DRAW_MODES = Object.freeze({
 export const DRAW_MODE_LIST = Object.freeze([
   'member',
   'node',
-  'support',
   'link',
   'surface3',
   'surface4',
@@ -540,7 +539,6 @@ export function moveDrawCursor(state, snap) {
  *   - `'start-member'`：构件起点已确定，进入等终点；
  *   - `'confirm-member'`：两点已确定，视口应弹参数对话框；
  *   - `'create-node'`：视口应立即 POST 一个孤立节点；
- *   - `'pick-support'`：视口应解析端点所属构件并弹支座对话框；
  *   - `'reject'`：这一次点击不合法（`effect.message` 是给提示条的原话）。
  */
 export function clickDraw(state, snap) {
@@ -566,29 +564,6 @@ export function clickDraw(state, snap) {
     return {
       state: { ...state, cursor: snap, error: null },
       effect: { type: 'create-node', point },
-    }
-  }
-
-  if (state.mode === DRAW_MODES.support) {
-    const ref = snap.ref
-    if (ref !== undefined && ref !== null && ref.kind === 'joint') {
-      const message = t('struct.draw.isolated-support')
-      return {
-        state: { ...state, cursor: snap, error: message },
-        effect: { type: 'reject', message },
-      }
-    }
-    // 网格点没有构件可锚 → 明确拒绝，而不是弹一个空对话框。
-    if (snap.kind === 'grid') {
-      const message = t('struct.draw.support-on-end')
-      return {
-        state: { ...state, cursor: snap, error: message },
-        effect: { type: 'reject', message },
-      }
-    }
-    return {
-      state: { ...state, cursor: snap, error: null },
-      effect: { type: 'pick-support', point, ref: snap.ref },
     }
   }
 
@@ -887,12 +862,6 @@ export function drawPrompt(state) {
       hint: t('struct.draw.prompt.node-hint'),
     }
   }
-  if (state.mode === DRAW_MODES.support) {
-    return {
-      message: t('struct.draw.prompt.support'),
-      hint: t('struct.draw.prompt.support-hint'),
-    }
-  }
   if (state.start === null) {
     return {
       message: t('struct.draw.prompt.start'),
@@ -926,10 +895,12 @@ export function drawCommandTitle(mode, state) {
     if (mode === DRAW_MODES.link) return t('struct.model.link')
     if (mode === DRAW_MODES.surface3) return t('struct.model.surface-triangle')
     if (mode === DRAW_MODES.surface4) return t('struct.model.surface-quad')
-    return t('struct.model.support')
+    // 到这里只可能是白名单外的新模式（DRAW_MODE_LIST 已挡住 toggle）：宁可
+    // 空标题，也不冒用另一个工具的名字。
+    return ''
   }
   // 连接命令按任务要求显示「✓ 连接」（激活态直接点名工具，用户在对话框前
-  // 就能确认自己进的是哪一个）；构件/节点/支座沿用既有的「✓ 绘制中」约定。
+  // 就能确认自己进的是哪一个）；构件 / 节点 / 面沿用既有的「✓ 绘制中」约定。
   if (mode === DRAW_MODES.link) return `✓ ${t('struct.model.link')}`
   return `✓ ${t('struct.model.drawing')}`
 }

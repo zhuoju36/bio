@@ -45,7 +45,9 @@ export const structMessages = {
     'struct.group.members': '框架构件',
     'struct.group.draw': '绘制',
     'struct.group.surface-members': '面构件',
-    'struct.group.nodes-supports': '节点与支座',
+    // 组 id 保持 `nodes-supports`（稳定 id，见 bio-ui ribbon：切语言组数不变）；
+    // 支座改为「指定」入口后该组只剩「节点」，显示名随之收敛。
+    'struct.group.nodes-supports': '节点',
     'struct.group.deformation': '变形与模态',
     'struct.group.internal-force': '框架内力',
     'struct.group.stress': '面应力',
@@ -201,14 +203,13 @@ export const structMessages = {
     // ── 建模页 ────────────────────────────────────────────────────────
     'struct.model.member': '框架',
     'struct.model.node': '节点',
-    'struct.model.support': '支座',
     'struct.model.surface-triangle': '三角形面',
     'struct.model.surface-quad': '四边形面',
     'struct.model.drawing': '绘制中',
 
     // ── 模型锁（消费工作台的会话级锁；视口只保留镜像） ────────────────
     'struct.lock.blocked': '模型已锁定：解锁后才能{action}（点状态栏最左侧的「解锁」按钮）。',
-    'struct.lock.action.draw': '绘制构件/节点/支座',
+    'struct.lock.action.draw': '绘制构件/节点/面',
     'struct.lock.action.delete': '删除对象',
     'struct.lock.action.drag': '拖动/移动对象',
     'struct.lock.action.duplicate': '复制对象',
@@ -257,26 +258,24 @@ export const structMessages = {
     'struct.result.deformation': '变形',
     // 切到需要结果的视图但没有结果时的小 toast：不懒求解，只指路。
     'struct.result.need-solve': '暂无结果：请先在「分析」页点求解',
-    'struct.result.modeShape': '振型',
     'struct.result.stress': '应力',
     // 框架应力（P148）：按钮 + 分量下拉 + 禁用原因（只在框架应力视图可用）。
     'struct.frameStress.component.axial': '轴向应力',
     'struct.frameStress.component.shearY': 'y 向剪应力',
     'struct.frameStress.component.shearZ': 'z 向剪应力',
     'struct.frameStress.component.vonMises': '冯米斯应力',
-    'struct.result.order': '阶次',
-    // 变形视图的「原始构形」开关（默认关）与步/阶次下拉（用户 2026-11-27 裁决）。
+    // 统一下拉「阶次 / 步」（用户 2026-12-05 二次裁决）：变形族与振型族共用
+    // 一条下拉，选项 label 自带族前缀，让“步”与“阶”一眼可分。
+    'struct.result.orderStep': '阶次 / 步',
+    'struct.result.option.deformationFinal': '变形（终态）',
+    'struct.result.option.deformationStep': '变形 第 {n} 步 · t = {t} s',
+    'struct.result.option.mode': '振型 第 {n} 阶',
+    'struct.result.option.modeHz': '振型 第 {n} 阶 · {f} Hz',
+    // 变形视图的「原始构形」开关（默认关，与统一下拉同组）。
     'struct.result.undeformed': '显示原始',
     'struct.result.undeformed.shown': '已显示原始',
     'struct.result.undeformed.hidden': '已隐藏原始，只看变形图',
-    'struct.result.step': '步',
-    'struct.result.step.finalTitle': '步（仅末态）',
-    'struct.result.stepOption.time': '第 {n} 步 · t = {t} s',
-    'struct.result.stepOption.final': '第 1 步（终态）',
-    'struct.result.step.viewOnly': '步 / 阶次只用于变形与振型视图',
-    'struct.result.step.none': '当前没有可切换的结果状态（先求解）',
     'struct.result.stepToast.time': '第 {n} 步（t = {t} s）',
-    'struct.result.stepToast.final': '第 1 步（终态）',
     'struct.result.table': '结果表',
     'struct.result.report': '报告',
     // 内力视图：单位符号（M_y / V_z / N / T）不翻译
@@ -327,16 +326,12 @@ export const structMessages = {
     // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
     'struct.draw.no-snap': "没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角",
     'struct.draw.no-snap-short': "没有捕捉到工作平面上的点",
-    'struct.draw.isolated-support': "孤立节点不能直接加支座：文档层没有节点实体，支座只能锚在构件端点（i / j）上。请先从这个点连一根构件，再选它的端点加支座。",
-    'struct.draw.support-on-end': "支座必须点在构件端点上：请点一根框架的端点（可按 F 缩放到全部）",
     'struct.draw.zero-length': "终点与起点重合（长度 0）：请点另一个位置",
     'struct.draw.surface-duplicate': "这个角点与已点的角点落在同一位置（节点容差内）：请点另一个位置",
     'struct.draw.surface-need-three': "面构件至少需要 3 个角点：请继续点取，或按 Esc 取消",
     'struct.draw.failed': "操作失败",
     'struct.draw.prompt.node': "点取孤立节点位置（Esc / 右键取消）",
-    'struct.draw.prompt.node-hint': "孤立节点只作绘图锚点：不参与分析，连上构件后才能加支座",
-    'struct.draw.prompt.support': "点取构件端点（Esc / 右键取消）",
-    'struct.draw.prompt.support-hint': "孤立节点不能直接加支座；请先连一根构件",
+    'struct.draw.prompt.node-hint': "孤立节点只作绘图锚点：不参与分析；连上构件后可到「指定」里给它加支座",
     'struct.draw.prompt.start': "点取构件起点（Esc / 右键取消）",
     'struct.draw.prompt.start-hint': "吸附优先级：节点 > 构件端点 > 网格",
     'struct.draw.prompt.confirm': "确认构件类型 / 截面 / 材料",
@@ -395,31 +390,10 @@ export const structMessages = {
     'struct.viewport.surface.created-id': "已创建面构件 #{id}",
     'struct.viewport.surface.created': "已创建面构件",
     'struct.viewport.surface.readout': "面积 {area} m² · {count} 个角点",
-    'struct.viewport.support.dialog-title': "新建支座",
-    'struct.viewport.support.preset': "预设",
-    'struct.viewport.support.fixed': "固定（6 个自由度全固定）",
-    'struct.viewport.support.pinned': "铰接（固定 3 个平动）",
-    'struct.viewport.support.roller': "滚动（只约束竖向 Z）",
-    'struct.viewport.support.spring': "弹性（弹簧刚度，不固定自由度）",
-    'struct.viewport.support.one-way': "单向（当前按只约束竖向 Z 处理）",
-    'struct.viewport.support.custom': "自定义（6 个自由度任选）",
-    'struct.viewport.support.dof-note': "勾选 = 固定该自由度，取消 = 释放；任一手动改动会把预设切换为「自定义」。有局部轴时按局部轴解释。同一自由度既固定又加弹簧会报冲突。",
-    'struct.viewport.support.spring-heading': "弹簧刚度（0 = 不设；平动 N/m、转动 N·m/rad）",
-    'struct.viewport.support.summary-fixed': "固定：{dofs}",
-    'struct.viewport.support.summary-free': "自由：{dofs}",
-    'struct.viewport.support.summary-spring': "弹簧：{dofs}",
-    'struct.viewport.support.summary-none': "无",
-    'struct.viewport.support.error.custom-empty': "自定义预设至少勾选一个自由度，或给至少一个正弹簧刚度（0 = 不设）。",
-    'struct.viewport.support.error.spring-required': "弹性预设必须至少给一个正弹簧刚度；否则等于一个什么都不约束的空支座。",
-    'struct.viewport.support.error.spring-invalid': "弹簧刚度必须是有限的非负数（0 = 不设）。",
     'struct.viewport.support.legend-title': "支座自由度",
     'struct.viewport.support.legend-translation': "箭头=平动固定",
     'struct.viewport.support.legend-rotation': "环=转动固定",
     'struct.viewport.support.legend-spring': "锯齿=弹簧",
-    'struct.viewport.support.no-anchor': "这个点不属于任何构件端点。孤立节点不能直接加支座：请先连一根构件，再选它的端点。",
-    'struct.viewport.support.anchor': "锚点：构件 #{id} 的 {end} 端",
-    'struct.viewport.support.create-failed': "创建支座失败：{message}",
-    'struct.viewport.support.created-id': "已创建支座 #{id}",
     'struct.viewport.node.create-failed': "创建孤立节点失败：{message}",
     'struct.viewport.node.created': "已创建孤立节点 ({coords})；继续点击可再加，Esc 退出",
     'struct.viewport.request-failed': "请求失败（服务端没有给出原因）",
@@ -576,7 +550,7 @@ export const structMessages = {
     'struct.group.members': 'Frame members', // needs-review
     'struct.group.draw': 'Draw', // needs-review
     'struct.group.surface-members': 'Surface members', // needs-review
-    'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
+    'struct.group.nodes-supports': 'Nodes', // needs-review
     'struct.group.deformation': 'Deformation & Modes', // needs-review
     'struct.group.internal-force': 'Frame internal forces', // needs-review
     'struct.group.stress': 'Surface stress', // needs-review
@@ -711,7 +685,6 @@ export const structMessages = {
 
     'struct.model.member': 'Frame', // needs-review
     'struct.model.node': 'Joint', // needs-review
-    'struct.model.support': 'Support', // needs-review
     'struct.model.surface-triangle': 'Triangle surface', // needs-review
     'struct.model.surface-quad': 'Quad surface', // needs-review
     'struct.model.drawing': 'Drawing', // needs-review
@@ -764,24 +737,20 @@ export const structMessages = {
     'struct.result.none': 'Original', // needs-review
     'struct.result.deformation': 'Deformed', // needs-review
     'struct.result.need-solve': 'No results yet: run the solve from the Analysis tab first', // needs-review
-    'struct.result.modeShape': 'Mode shape', // needs-review
     'struct.result.stress': 'Stress', // needs-review
     'struct.frameStress.component.axial': 'Axial stress', // needs-review
     'struct.frameStress.component.shearY': 'Shear stress in y', // needs-review
     'struct.frameStress.component.shearZ': 'Shear stress in z', // needs-review
     'struct.frameStress.component.vonMises': 'von Mises stress', // needs-review
-    'struct.result.order': 'Mode', // needs-review
+    'struct.result.orderStep': 'Mode / step', // needs-review
+    'struct.result.option.deformationFinal': 'Deformed (final state)', // needs-review
+    'struct.result.option.deformationStep': 'Deformed step {n} · t = {t} s', // needs-review
+    'struct.result.option.mode': 'Mode shape {n}', // needs-review
+    'struct.result.option.modeHz': 'Mode shape {n} · {f} Hz', // needs-review
     'struct.result.undeformed': 'Show original', // needs-review
     'struct.result.undeformed.shown': 'Original shown', // needs-review
     'struct.result.undeformed.hidden': 'Original hidden (deformed only)', // needs-review
-    'struct.result.step': 'Step', // needs-review
-    'struct.result.step.finalTitle': 'Step (final state only)', // needs-review
-    'struct.result.stepOption.time': 'Step {n} · t = {t} s', // needs-review
-    'struct.result.stepOption.final': 'Step 1 (final state)', // needs-review
-    'struct.result.step.viewOnly': 'Step / mode applies to the deformation and mode views only', // needs-review
-    'struct.result.step.none': 'No result state to switch (solve first)', // needs-review
     'struct.result.stepToast.time': 'Step {n} (t = {t} s)', // needs-review
-    'struct.result.stepToast.final': 'Step 1 (final state)', // needs-review
     'struct.result.table': 'Results table', // needs-review
     'struct.result.report': 'Report', // needs-review
     'struct.result.momentY': 'Bending M_y', // needs-review
@@ -824,16 +793,12 @@ export const structMessages = {
 
     'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
     'struct.draw.no-snap-short': "No point on the work plane was snapped", // needs-review
-    'struct.draw.isolated-support': "A support cannot be attached to an isolated node: the document layer has no node entities, so supports can only be anchored to member ends (i / j). Connect a member from this point first, then add the support on its end.", // needs-review
-    'struct.draw.support-on-end': "A support must be placed on a member end: click the end of a frame member (press F to zoom to fit)", // needs-review
     'struct.draw.zero-length': "The end coincides with the start (zero length): click another position", // needs-review
     'struct.draw.surface-duplicate': "This corner coincides with an already picked corner (within the node tolerance): pick another position", // needs-review
     'struct.draw.surface-need-three': "A surface needs at least 3 corners: keep picking, or press Esc to cancel", // needs-review
     'struct.draw.failed': "Operation failed", // needs-review
     'struct.draw.prompt.node': "Pick the isolated node position (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.node-hint': "An isolated node is only a drawing anchor: it takes no part in analysis, and a support can be added only after a member connects to it", // needs-review
-    'struct.draw.prompt.support': "Pick a member end (Esc / right-click to cancel)", // needs-review
-    'struct.draw.prompt.support-hint': "A support cannot be attached to an isolated node; connect a member first", // needs-review
     'struct.draw.prompt.start': "Pick the member start (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.start-hint': "Snap priority: node > member end > grid", // needs-review
     'struct.draw.prompt.confirm': "Confirm member type / section / material", // needs-review
@@ -891,31 +856,10 @@ export const structMessages = {
     'struct.viewport.surface.created-id': "Created surface member #{id}", // needs-review
     'struct.viewport.surface.created': "Surface member created", // needs-review
     'struct.viewport.surface.readout': "Area {area} m² · {count} corners", // needs-review
-    'struct.viewport.support.dialog-title': "New support", // needs-review
-    'struct.viewport.support.preset': "Preset", // needs-review
-    'struct.viewport.support.fixed': "Fixed (all 6 DOFs restrained)", // needs-review
-    'struct.viewport.support.pinned': "Pinned (3 translations restrained)", // needs-review
-    'struct.viewport.support.roller': "Roller (restrains vertical Z only)", // needs-review
-    'struct.viewport.support.spring': "Spring (stiffness; restrains no DOF)", // needs-review
-    'struct.viewport.support.one-way': "One-way (currently treated as restraining vertical Z only)", // needs-review
-    'struct.viewport.support.custom': "Custom (any of the 6 DOFs)", // needs-review
-    'struct.viewport.support.dof-note': "Checked = restrain that DOF, unchecked = free; any manual change switches the preset to Custom. With local axes the directions are local. Restraining and springing the same DOF is rejected as a conflict.", // needs-review
-    'struct.viewport.support.spring-heading': "Spring stiffness (0 = none; translation N/m, rotation N·m/rad)", // needs-review
-    'struct.viewport.support.summary-fixed': "Fixed: {dofs}", // needs-review
-    'struct.viewport.support.summary-free': "Free: {dofs}", // needs-review
-    'struct.viewport.support.summary-spring': "Springs: {dofs}", // needs-review
-    'struct.viewport.support.summary-none': "none", // needs-review
-    'struct.viewport.support.error.custom-empty': "A custom preset needs at least one restrained DOF or one positive spring stiffness (0 = none).", // needs-review
-    'struct.viewport.support.error.spring-required': "A spring preset needs at least one positive spring stiffness; otherwise it restrains nothing.", // needs-review
-    'struct.viewport.support.error.spring-invalid': "Spring stiffness must be a finite non-negative number (0 = none).", // needs-review
     'struct.viewport.support.legend-title': "Support DOFs", // needs-review
     'struct.viewport.support.legend-translation': "arrow = translation fixed", // needs-review
     'struct.viewport.support.legend-rotation': "ring = rotation fixed", // needs-review
     'struct.viewport.support.legend-spring': "zigzag = spring", // needs-review
-    'struct.viewport.support.no-anchor': "This point is not a member end. An isolated node cannot take a support directly: connect a member first, then pick its end.", // needs-review
-    'struct.viewport.support.anchor': "Anchor: member #{id}, end {end}", // needs-review
-    'struct.viewport.support.create-failed': "Failed to create the support: {message}", // needs-review
-    'struct.viewport.support.created-id': "Created support #{id}", // needs-review
     'struct.viewport.node.create-failed': "Failed to create the isolated node: {message}", // needs-review
     'struct.viewport.node.created': "Created isolated node ({coords}); keep clicking to add more, Esc to exit", // needs-review
     'struct.viewport.request-failed': "Request failed (the server gave no reason)", // needs-review

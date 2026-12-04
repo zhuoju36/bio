@@ -17,12 +17,19 @@
  *
  * ## 「结果」页的变形 / 振型命令
  *
- * 用户 2026-12-05 裁决：变形与振型合并为一个下拉，减少控件数量（取代
- * 2026-11-27「变形 / 振型 / 步阶三个控件」）。`struct.result.deformation`
- * 因此由 `view-commands.js` 的 `createResultCommands` 生成：选项固定两条、
- * 恒可用，选「振型」时保留原按钮的模态提示。按数据自适应的步 / 阶次下拉
- * `struct.result.mode-order` 仍由 `mode-commands.js` 生成（数据依赖强，
- * 单独一个注册器）；两者与其它结果视图共用「结果」选项卡的「变形与模态」分组。
+ * 用户 2026-12-05 **二次裁决**：振型也是一种变形，不再需要切换，合二为一
+ * （取代同日第一次「合并成一个下拉」与 2026-11-27「变形 / 振型 / 步阶三个
+ * 控件」）。结果页因此只剩两个控件：
+ *
+ *  - `struct.result.deformation`：一个「变形」小按钮（`view-commands.js`），
+ *    勾选态覆盖变形族（`deformation` / `mode`），点击切回变形视图；
+ *  - `struct.result.mode-order`：一条**统一「阶次 / 步」下拉**
+ *    （`mode-commands.js`），选项同时含「变形（终态）/ 变形第 n 步」与
+ *    「振型第 n 阶」，选中即切视图并设步 / 阶次。
+ *
+ * 两者与其它结果视图共用「结果」选项卡的「变形与模态」分组。store 内部仍保留
+ * `resultView` 的 `deformation` / `mode` 区分（振型幅值归一化、着色、色标标题
+ * 依赖它），这里只改 Ribbon 交互。
  *
  * ## 「视图」页真命令
  *
@@ -36,7 +43,7 @@
  *
  * ## 「建模」页的点画命令
  *
- * 六条 `struct.model.*`（框架 / 三角面 / 四角面 / 节点 / 支座 / 连接）由
+ * 五条 `struct.model.*`（框架 / 三角面 / 四角面 / 节点 / 连接）由
  * `model-commands.js` 生成，入口是
  * `viewportCommands.toggleDraw(mode)`：进入绘制态后按钮的**勾选槽**显示 ✓
  * （标题始终是工具名），同 id 再点退出。绘制态是视口会话态，所以由
@@ -49,7 +56,7 @@
  *
  *  - **不需要下一步的信息回执** → 与 HUD 同一行、水平居中的短回声 toast
  *    （`bio-viewport` 的 `overlay.ts`，3600ms 保持 + 250ms 淡出）：视图页命令（显示模式 / 图层 /
- *    预设 / 缩放 / 工作平面）、结果视图 / 变形·振型下拉 / 阶次、模型锁切换、显示开关。
+ *    预设 / 缩放 / 工作平面）、结果视图 / 变形按钮 / 统一阶次·步下拉、模型锁切换、显示开关。
  *    它们只是"刚才那一下生效了"，不需要撤销/取消。
  *  - **需要下一步的命令** → 画布顶部 32px 提示条（`prompt.js`）：建模点画
  *    的下一步 / 长度 / 取消，以及求解进度。
@@ -172,8 +179,8 @@ export default {
       viewport: viewportCommands,
       report: toastResult,
     })
-    // 「结果」页（11 条结果视图 + 变形/振型合并下拉 + 放大/着色等 + 结果表 +
-    // 报告占位，按物理量分为「变形与模态 / 内力 / 应力 / 输出」四组）：与视图
+    // 「结果」页（变形族按钮 + 11 条结果视图 + 放大/着色等 + 结果表 + 报告
+    // 占位，按物理量分为「变形与模态 / 内力 / 应力 / 输出」四组）：与视图
     // 命令共用注册器逻辑
     // （标题变了才重注册；同 id 骨架占位只告警一次）。
     // 「荷载 · 显示」（P304 / 需求 5）：三个独立开关 + 样式/方向下拉。命令注册在荷载页
@@ -188,17 +195,16 @@ export default {
       commands: () => createResultCommands({ store, report: toastResult, api }),
       label: '「结果」',
     })
-    // 「结果 · 阶次」：步 / 阶次下拉。变形与振型已合并成一条下拉（注册在上面
-    // 的 `resultCommands` 里），本注册器只剩按 modal / timeHistories 自适应
-    // 选项的那一条——数据依赖强，与静态视图命令分开注册，见 `mode-commands.js`
-    // 文件头。
+    // 「结果 · 阶次 / 步」：统一「阶次 / 步」下拉（变形按钮在 `resultCommands`
+    // 里）。选项要按 modal / timeHistories 动态生成，数据依赖强，与静态视图
+    // 命令分开注册，见 `mode-commands.js` 文件头。
     const modeCommands = createModeCommands({ store, report: toastResult, api })
     const modeCommandRegistrar = createRibbonCommandRegistrar({
       api,
       commands: () => modeCommands.commands,
-      label: '「结果 · 阶次」',
+      label: '「结果 · 阶次 / 步」',
     })
-    // 「建模」页六条点画命令（框架 / 面 / 节点 / 支座 / 连接）。标题现读视口绘制态：
+    // 「建模」页五条点画命令（框架 / 面 / 节点 / 连接）。标题现读视口绘制态：
     // 绘制中按钮的勾选槽显示 ✓；同 id 再次点击退出（见 model-commands.js）。
     const modelCommands = createModelCommandRegistrar({
       api,

@@ -1,58 +1,64 @@
 /**
- * 「结果」页的**数据依赖**命令：步 / 阶次下拉 `struct.result.mode-order`。
+ * 「结果」页的**数据依赖**命令：统一「阶次 / 步」下拉 `struct.result.mode-order`。
  *
- * ## 「变形 / 振型」已合并成一条下拉（用户 2026-12-05 裁决）
+ * ## 用户 2026-12-05 二次裁决：不做变形 / 振型切换，变形按钮 + 统一下拉
  *
- * 2026-11-27 的裁决是「变形 / 振型 / 步阶三个控件」；用户 2026-12-05 更新为
- * 「变形与振型合并为一个下拉」，减少控件数量。合并后的
- * `struct.result.deformation`（id 不变、order 10、size 仍 small、恒可用）注册在
- * `view-commands.js` 的 `createResultCommands`：同一个下拉里选「变形 / 振型」，
- * 选项文案复用 `struct.result.deformation` / `struct.result.modeShape`。
- * 因此本模块**不再注册** `struct.result.mode`，只保留下面这条按数据自适应的下拉。
+ * 同日第一次裁决是「变形 / 振型合并成一个下拉」；用户随即二次裁决：
+ * 「振型也是一种变形，不需要切换，合二为一就可以了」。因此：
  *
- * ## 下拉跟着当前工况类型走（用户 2026-11-27 裁决）
+ *  - 「变形」回到**普通小按钮**（id / order 不变，`view-commands.js` 生成）：
+ *    勾选态 = 当前视图属于**变形族**（`deformation` 或 `mode`），点击总是切回
+ *    变形视图（当前步 / 终态）；
+ *  - 本模块的 `struct.result.mode-order` 变成**统一下拉**：选项同时包含变形族
+ *    的「变形（终态）」/「变形 第 n 步（带 t）」与振型族的「振型 第 n 阶
+ *    （带 f）」。选哪一项就**直接切到对应视图并设置步 / 阶次**，不再需要
+ *    “先切视图、再选阶次”两步。
  *
- * 同一条下拉在不同视图/工况下是不同语义，选项由 `result-step.js` 的
- * `stepAvailability` 统一决定：
+ * 所以本模块**不再注册** `struct.result.mode`，也不再生成「变形 / 振型」下拉。
+ * store 里 `resultView` 的 `deformation` / `mode` 区分保留（振型幅值归一化、
+ * 着色模式、色标标题都依赖它）——这里只改 Ribbon 交互，不改视图语义。
  *
- * | 当前视图 / 工况 | 选项 | 选中值 |
+ * ## 选项编码
+ *
+ * `value` 是稳定标识（不是序号），`label` 才是用户文字。选项里的族前缀让
+ * 「步」与「阶」一眼可分：
+ *
+ * | value | 含义 | 选择后 |
  * |---|---|---|
- * | 振型视图 + 模态结果 | 第 1…n 阶（带频率） | `store.modeOrder` |
- * | 变形视图 + 时程工况 | 第 1…(steps+1) 步（带 t） | `store.resultStep` |
- * | 变形视图 + 线性静力 | 只有 1 步（终态） | `store.resultStep` |
- * | 变形视图 + 非线性静力 | 只有 1 步，标题写「仅末态」 | `store.resultStep` |
- * | 内力 / 应力 / 原始模型 | 禁用并说明只用于变形与振型 | — |
+ * | `step:n` | 变形视图第 n 个时程帧（1 起） | `setResultView('deformation')` + `setResultStep(n)` |
+ * | `static` | 变形视图终态（静力 / 非线性末态） | `setResultView('deformation')` |
+ * | `mode:n` | 振型第 n 阶（1 起） | `setResultView('mode')` + `setModeOrder(n)` |
  *
- * 非线性静力只有末态是**内核限制**（`NonlinearOutcome.displacements` 只有
- * 最终构形，`loadSteps` 只是诊断计数）；这里如实显示 1 步并在标题里写明，
- * 不拿步数伪造多步。
+ * 变形族只在**有变形结果**时出现，振型族只在**有模态数据**时出现；两者都
+ * 没有时下拉禁用，原因沿用结果视图的「暂无结果：先求解」口径。变形族是时程
+ * 还是静力仍由 `result-step.js` 的 `stepAvailability` 统一判定（与视口同一
+ * 口径），不在功能区另写一套。
  *
- * ## 为什么单独一个模块（而不是加进 `createResultCommands`）
+ * ## 为什么还要单独一个模块（而不是加进 `createResultCommands`）
  *
- * 「变形 / 振型」下拉的选项是静态两条，可以留在 `createResultCommands` 里；
- * 阶次下拉不同：选项必须按模态 / 时程 / 静力数据动态生成，没有数据时禁用并
- * 说明原因，还要在 `modal` / `timeHistories` 异步到达时刷新功能区。把这份
- * 数据依赖留在本模块，`view-commands.js` 不必订阅结果数据。
+ * 选项要按 `modal` / `timeHistories` / 当前工况动态生成，还要在数据异步到达
+ * 时刷新功能区；把这份数据依赖留在本模块，`view-commands.js` 不必订阅结果数据。
  *
- * ## 合并后的「变形」下拉为什么不禁用
+ * ## 标题为什么不再随视图变
  *
- * 与既有结果视图命令同一取舍：`enabled: false` 在 bio-ui 里是"禁用"，
- * 按钮会灰掉、tooltip 变成"当前不可用"，用户会以为振型功能坏了。没有模态
- * 数据时下拉照常可点，选「振型」后明确说「当前结果没有模态数据（先做模态分析）」。
- * 该提示的拼接（`modeUnavailablePrompt` / `modeToastText`）复用 `mode.js` 的
- * 纯函数，本模块只负责阶次下拉自己的禁用。
- *
- * ## 下拉的禁用
- *
- * 没有选项时**必须**禁用：点开空菜单比灰掉更糟。禁用原因按优先级给：
- * 数据自身原因（截断 / 没有时程结果 / `modesOmitted`）→ 视图不适用。
+ * 合并前标题在「阶次 / 步 / 步（仅末态）」之间切换，因为同一个下拉只能表达
+ * 一种语义；合并后选项本身写明了族与状态（「变形 第 3 步 · t = …」/「振型
+ * 第 2 阶 · … Hz」），标题固定为「阶次 / 步」即可——标题再切换反而会让按钮
+ * 宽度变化、整组位移。
  */
+import { formatReadout } from './display-number.js'
 import { t } from './i18n.js'
-import { modeToastText, modeUnavailablePrompt } from './mode.js'
+import {
+  modeAvailability,
+  modeCount,
+  modeFrequency,
+  modeToastText,
+  modeUnavailablePrompt,
+} from './mode.js'
 import {
   parseStepValue,
   stepAvailability,
-  stepOptionsOf,
+  stepTimeText,
   timeHistoryOf,
 } from './result-step.js'
 import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
@@ -61,20 +67,20 @@ import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 export const MODE_RESULT_VIEW = 'mode'
 
 export const MODE_ORDER_COMMAND_ID = 'struct.result.mode-order'
-/** 与「变形」同组：用户裁决把变形/振型/步阶放在「变形与模态」组。 */
+/** 与「变形」同组：用户裁决把变形 / 振型 / 步阶放在「变形与模态」组。 */
 export const MODE_COMMAND_GROUP = RESULT_GROUP_DEFORMATION
 /** 分组标题（函数）：切语言后由 `refresh()` 现算，不在注册时冻结。 */
 export const MODE_COMMAND_GROUP_LABEL = () => t('struct.group.deformation')
 /**
- * 步 / 阶次下拉的 order：12。
+ * 统一下拉的 order：12。
  *
- * 变形下拉（「变形 / 振型」合并后）= 10（`view-commands.js`），本下拉紧随其后；
- * 原振型按钮占的 11 已随合并删除（放大 = 13、着色 = 14、原始构形 = 15）。
+ * 「变形」按钮 = 10（`view-commands.js`），本下拉紧随其后；放大 = 13、
+ * 着色 = 14、原始构形 = 15。
  */
 export const MODE_ORDER_ORDER = 12
 
 /**
- * 生成步 / 阶次下拉命令（「变形 / 振型」下拉在 `createResultCommands` 里）。
+ * 生成统一「阶次 / 步」下拉命令。
  *
  * @param {{
  *   store: object,
@@ -91,7 +97,9 @@ export const MODE_ORDER_ORDER = 12
  */
 export function createModeCommands({ store, report = () => {}, api } = {}) {
   if (store === null || typeof store !== 'object') {
-    throw new Error('createModeCommands 需要结构数据层 store（读 modal / modeOrder / resultStep）')
+    throw new Error(
+      'createModeCommands 需要结构数据层 store（读 modal / resultStep / timeHistories）',
+    )
   }
 
   const say = (message) => {
@@ -99,7 +107,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     return message
   }
 
-  /** 当前模态数据（旧 store 替身没有该字段时按"没有模态数据"处理）。 */
+  /** 当前模态数据（旧 store 替身没有该字段时按“没有模态数据”处理）。 */
   const modalOf = () => (store.modal === undefined ? null : store.modal)
   /** 当前阶次：坏值回退到 1（store 已保证合法，这里只防旧替身/外部脚本）。 */
   const orderOf = () =>
@@ -111,23 +119,84 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   const timeHistoryOfStore = () => timeHistoryOf(store.timeHistories, store.caseName)
   /** 当前工况类型（旧替身没有方法时按未知处理）。 */
   const caseTypeOf = () => (typeof store.caseTypeOf === 'function' ? store.caseTypeOf() : null)
-  /** 当前下拉语义（mode / time / static / none）。 */
-  const availabilityOf = () =>
-    typeof store.stepAvailability === 'function'
-      ? store.stepAvailability()
-      : stepAvailability({
-          resultView: store.resultView,
-          caseType: caseTypeOf(),
-          timeHistory: timeHistoryOfStore(),
-          modal: modalOf(),
-        })
-  const isModeView = () => store.resultView === MODE_RESULT_VIEW
-  const isStepView = () => isModeView() || store.resultView === 'deformation'
 
-  const options = () => {
-    const availability = availabilityOf()
-    return stepOptionsOf(availability, { modal: modalOf(), timeHistory: timeHistoryOfStore() })
+  const isModeView = () => store.resultView === MODE_RESULT_VIEW
+  const isDeformationView = () => store.resultView === 'deformation'
+
+  /**
+   * 变形族是否有可用结果。
+   *
+   * 与结果视图按钮同一判据（`store.hasAvailableResult('deformation')`）：时程
+   * 工况没有 `cases` 条目，只看 `solution` 会把“有时程结果却提示去求解”写进
+   * 下拉。旧 store 替身没有这个入口时按“有结果”处理，否则真机上会因方法缺失
+   * 而恒禁用。
+   */
+  const deformationAvailable = () => {
+    if (typeof store.hasAvailableResult === 'function') {
+      return store.hasAvailableResult('deformation') === true
+    }
+    return true
   }
+
+  /**
+   * 变形族的可用性：**固定按 deformation 视图算**，与当前视图无关。
+   *
+   * 统一后下拉在振型 / 内力视图里也能开，不能再拿 `store.stepAvailability()`
+   * （它按当前视图给语义）——那会让“在振型视图里选变形第 3 步”永远没有选项。
+   */
+  const deformationAvailabilityOf = () =>
+    stepAvailability({
+      resultView: 'deformation',
+      caseType: caseTypeOf(),
+      timeHistory: timeHistoryOfStore(),
+      modal: modalOf(),
+    })
+
+  /** 变形族选项：时程逐帧带 t；静力 / 非线性只有终态。 */
+  const deformationChoices = () => {
+    if (!deformationAvailable()) return []
+    const availability = deformationAvailabilityOf()
+    if (availability.count <= 0) return []
+    if (availability.kind !== 'time') {
+      return [{ value: 'static', label: t('struct.result.option.deformationFinal') }]
+    }
+    const history = timeHistoryOfStore()
+    const choices = []
+    for (let index = 0; index < availability.count; index += 1) {
+      choices.push({
+        value: `step:${String(index + 1)}`,
+        label: t('struct.result.option.deformationStep', {
+          n: index + 1,
+          t: stepTimeText(history, index),
+        }),
+      })
+    }
+    return choices
+  }
+
+  /** 振型族选项：有模态数据时给 1…n 阶，频率可用时带 f。 */
+  const modeChoices = () => {
+    const modal = modalOf()
+    if (modeAvailability(modal) !== null) return []
+    const choices = []
+    for (let order = 1; order <= modeCount(modal); order += 1) {
+      const frequency = modeFrequency(modal, order)
+      choices.push({
+        value: `mode:${String(order)}`,
+        label:
+          frequency === undefined
+            ? t('struct.result.option.mode', { n: order })
+            : t('struct.result.option.modeHz', {
+                n: order,
+                f: formatReadout(frequency, { digits: 3 }),
+              }),
+      })
+    }
+    return choices
+  }
+
+  /** 统一下拉选项：变形族在前、振型族在后。 */
+  const options = () => [...deformationChoices(), ...modeChoices()]
 
   /** 功能区是可选平台能力：没有它只是按钮文字不更新，不影响 store。 */
   function refreshRibbon() {
@@ -139,26 +208,15 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   }
 
   /**
-   * 步 / 阶次下拉。
+   * 统一下拉。
    *
-   * `value` 是字符串化的 1 起序号（功能区下拉的契约）：
-   *  - 振型视图 → 模态阶次（写 `store.setModeOrder`）；
-   *  - 变形视图 → 时程帧 / 静力单步（写 `store.setResultStep`）。
-   *
-   * 非法脚本调用忽略——不把 `NaN` 写成当前状态。
+   * `value` 的族前缀决定选择后切哪个视图、写哪个步 / 阶字段；`selected()` 按
+   * 当前视图反向编码，让按钮文字始终是“现在看的是哪一项”。
    */
   const order = {
     id: MODE_ORDER_COMMAND_ID,
     kind: 'dropdown',
-    title: () => {
-      if (isModeView()) return t('struct.result.order')
-      const availability = availabilityOf()
-      // 非线性 / 施工阶段只有末态：标题直接写清楚，不让人以为"下拉坏了"。
-      if (availability.kind === 'static' && availability.reason !== null) {
-        return t('struct.result.step.finalTitle')
-      }
-      return t('struct.result.step')
-    },
+    title: () => t('struct.result.orderStep'),
     tab: RESULT_TAB,
     group: MODE_COMMAND_GROUP,
     groupLabel: MODE_COMMAND_GROUP_LABEL,
@@ -166,52 +224,92 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     size: 'small',
     options,
     selected() {
-      const list = options()
-      if (list.length === 0) return undefined
-      const value = String(isModeView() ? orderOf() : stepOf())
-      return list.some((choice) => choice.value === value) ? value : list[0]?.value
+      const choices = options()
+      if (choices.length === 0) return undefined
+      const has = (value) => choices.some((choice) => choice.value === value)
+      if (isModeView()) {
+        const value = `mode:${String(orderOf())}`
+        return has(value) ? value : undefined
+      }
+      if (isDeformationView()) {
+        if (deformationAvailabilityOf().kind === 'time') {
+          const value = `step:${String(stepOf())}`
+          return has(value) ? value : undefined
+        }
+        return has('static') ? 'static' : undefined
+      }
+      // 内力 / 应力 / 原始模型等视图：下拉是“回到变形或振型”的入口，不冒充
+      // 当前结果；有终态项时按验收口径显示 static，否则留空（「未选择」）。
+      return has('static') ? 'static' : undefined
     },
     select(value) {
-      const parsed = parseStepValue(value)
+      if (typeof value !== 'string' || value === '') return
+      if (value === 'static') {
+        if (!deformationAvailable()) return
+        const availability = deformationAvailabilityOf()
+        if (availability.count <= 0) return
+        store.setResultView('deformation')
+        // 非线性 / 施工阶段只有末态是内核限制：选择时如实说明，不假装切了多步。
+        if (availability.reason !== null) say(availability.reason)
+        refreshRibbon()
+        return
+      }
+      const match = /^(step|mode):([0-9]+)$/.exec(value)
+      if (match === null) return
+      const parsed = parseStepValue(match[2])
       if (parsed === null) return
-      if (isModeView()) {
+      if (match[1] === 'mode') {
+        // 与合并前的「振型」按钮逐字一致：先切视图，再按实际阶次给短文案；
+        // 没有模态数据时明确说“先做模态分析”（有屈曲数据再补一句）。
+        store.setResultView(MODE_RESULT_VIEW)
         store.setModeOrder(parsed)
         const reason = modeUnavailablePrompt(modalOf(), store.buckling)
         say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
-      } else if (isStepView()) {
-        const availability = availabilityOf()
-        if (availability.count <= 0) return
-        store.setResultStep(parsed)
-        // 单步（非线性/静力）选择后说明限制，而不是假装切换了一个状态。
-        if (availability.reason !== null) say(availability.reason)
-        else if (availability.kind === 'time') {
-          const index = Math.min(Math.max(parsed, 1), availability.count) - 1
-          const history = timeHistoryOfStore()
-          const dt = history !== null && typeof history.dt === 'number' ? history.dt : 0
-          const time = Number((index * dt).toFixed(3))
-          say(t('struct.result.stepToast.time', { n: index + 1, t: String(time) }))
-        } else {
-          say(t('struct.result.stepToast.final'))
-        }
+        refreshRibbon()
+        return
       }
+      const availability = deformationAvailabilityOf()
+      if (availability.kind !== 'time' || availability.count <= 0) return
+      const step = Math.min(parsed, availability.count)
+      store.setResultView('deformation')
+      store.setResultStep(step)
+      say(
+        t('struct.result.stepToast.time', {
+          n: step,
+          t: stepTimeText(timeHistoryOfStore(), step - 1),
+        }),
+      )
       refreshRibbon()
     },
-    enabled: () => isStepView() && options().length > 0,
+    // 选项为空时 bio-ui 也会禁用；显式声明让“从任何视图都能开”的意图可读。
+    enabled: () => options().length > 0,
     disabledReason: () => {
-      const availability = availabilityOf()
-      if (availability.reason !== null) return availability.reason
-      if (!isStepView()) return t('struct.result.step.viewOnly')
-      if (options().length === 0) return t('struct.result.step.none')
-      return null
+      if (options().length > 0) return null
+      // 数据自身原因优先：时程被截断 / 模态振型被省略时，重新求解也拿不到图，
+      // 如实转述服务端原因比笼统的“先求解”更有用。
+      const modal = modalOf()
+      if (modal !== null) {
+        const reason = modeAvailability(modal)
+        if (reason !== null) return reason
+      }
+      const hasSolution = store.solution !== null && store.solution !== undefined
+      if (caseTypeOf() !== 'modal' && (deformationAvailable() || hasSolution)) {
+        const availability = deformationAvailabilityOf()
+        if (availability.reason !== null && availability.kind !== 'static') {
+          return availability.reason
+        }
+      }
+      // 其余（还没求解 / 当前工况没有结果）：沿用结果视图的统一指路。
+      return t('struct.result.need-solve')
     },
   }
 
   /**
-   * 数据变化后刷新功能区（下拉选项与标题）。
+   * 数据变化后刷新功能区（下拉选项与按钮文字）。
    *
-   * 必须订阅：`modal` / `timeHistories` 随求解/快照异步到达，宿主不保证在
-   * 每条数据变化后都调 `ribbon.refresh()`。只在相关字段真的变了才刷新——
-   * store 每次选中/悬停都会 emit，无条件刷新会让功能区每帧重建。
+   * 必须订阅：`modal` / `timeHistories` / `solution` 随求解/快照异步到达，宿主
+   * 不保证在每条数据变化后都调 `ribbon.refresh()`。只在相关字段真的变了才
+   * 刷新——store 每次选中/悬停都会 emit，无条件刷新会让功能区每帧重建。
    */
   let disposeStore = () => {}
   if (typeof store.subscribe === 'function') {
@@ -222,6 +320,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
       buckling: store.buckling,
       resultView: store.resultView,
       timeHistories: store.timeHistories,
+      solution: store.solution,
       document: store.document,
       caseName: store.caseName,
     }
@@ -233,6 +332,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
         buckling: store.buckling,
         resultView: store.resultView,
         timeHistories: store.timeHistories,
+        solution: store.solution,
         document: store.document,
         caseName: store.caseName,
       }
@@ -245,7 +345,8 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   }
 
   return {
-    // 「变形 / 振型」合并后本模块只剩阶次下拉；见文件头 2026-12-05 裁决。
+    // 2026-12-05 二次裁决后，本模块只剩这一条统一下拉；「变形」按钮在
+    // `createResultCommands` 里。
     commands: [order],
     dispose: () => {
       disposeStore()

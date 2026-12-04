@@ -27,8 +27,6 @@ import {
   modeContourValues,
   modeCount,
   modeFrequency,
-  modeOptions,
-  modeOrderLabel,
   modePromptText,
   modeShape,
   modeShapeMismatch,
@@ -123,32 +121,12 @@ test('modeCount：取频率与振型的较大者（缺频率时仍能给出阶�
   assert.equal(modeCount({}), 0)
 })
 
-test('modeOptions：`第 1 阶 · 3.417 Hz`，缺频率时只写阶次', () => {
-  const options = modeOptions(modalFixture({ frequencies: [3.417, Number.NaN, 12.5] }))
-  assert.deepEqual(options, [
-    { value: '1', label: '第 1 阶 · 3.417 Hz' },
-    { value: '2', label: '第 2 阶' },
-    { value: '3', label: '第 3 阶 · 12.500 Hz' },
-  ])
-  // 完全没有频率：阶次仍然可用，标签里不出现 Hz。
-  const noHz = modeOptions(modalFixture({ frequencies: [] }))
-  assert.deepEqual(
-    noHz.map((choice) => choice.label),
-    ['第 1 阶', '第 2 阶', '第 3 阶'],
-  )
-  assert.equal(modeOptions(null).length, 0)
-})
-
-test('modeOrderLabel / modeFrequency：正常频率三位小数，坏值当没有', () => {
-  assert.equal(modeOrderLabel(modalFixture(), 2), '第 2 阶 · 3.417 Hz')
-  assert.equal(modeOrderLabel(modalFixture(), 4), '第 4 阶')
+test('modeFrequency：正常频率三位小数，坏值当没有', () => {
   assert.equal(modeFrequency(modalFixture(), 2), 3.417)
   assert.equal(modeFrequency(modalFixture(), 0), undefined)
   assert.equal(modeFrequency(modalFixture(), 4), undefined)
   assert.equal(modeFrequency(modalFixture({ frequencies: [Number.NaN] }), 1), undefined)
 })
-
-/* ────────────────────────────── 提示文案 ────────────────────────────── */
 
 test('modePromptText：验收原文（频率 + 归一化说明）', () => {
   assert.equal(

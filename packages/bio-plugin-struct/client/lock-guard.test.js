@@ -73,7 +73,7 @@ test('查看类动作不在"可编辑动作"里（选择/视图/结果/求解不
 test('blockedViewportNotice：中英文都给出动作与解锁路径', () => {
   const draw = blockedViewportNotice('draw')
   assert.ok(draw.includes('模型已锁定'), draw)
-  assert.ok(draw.includes('绘制构件/节点/支座'), draw)
+  assert.ok(draw.includes('绘制构件/节点/面'), draw)
   assert.ok(draw.includes('解锁'), draw)
   // P7.14：锁入口在状态栏（不再要求切回「模型」页）。
   assert.ok(draw.includes('状态栏'), draw)
