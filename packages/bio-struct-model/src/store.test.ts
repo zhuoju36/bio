@@ -6,6 +6,7 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   FORMAT_VERSION_V7,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
@@ -15,6 +16,7 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -54,7 +56,8 @@ const BEAM_SECTION: FrameSectionDef = {
 
 const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
-function baseDocument(): ProjectDocument {
+/** v6 坐标形状夹具（只作为构造输入；产品路径不会产生它）。 */
+function baseDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -120,6 +123,11 @@ function baseDocument(): ProjectDocument {
       },
     },
   }
+}
+
+/** v7 文档：坐标形状由构造核心一次性落成 joints。 */
+function baseDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(baseDocumentV6()).document
 }
 
 function createStore(): StructModelStore {
@@ -209,36 +217,6 @@ test('往返：派生不写回文档，二次 snapshot 完全一致', () => {
   assert.equal(store.derived?.model.elements.length, 3)
 })
 
-test('打开：v5 文档自动迁移到 v6（sections → 两个集合，id 不变）', () => {
-  const current = baseDocument()
-  const { frameSections, surfaceSections, ...rest } = current
-  const legacy = {
-    ...rest,
-    formatVersion: 5,
-    nextId: 13,
-    sections: [
-      ...frameSections,
-      // 一条旧面截面（v5 用可选 kind 表达，迁移按 kind 拆走）。
-      { id: 12, name: '板 t=200', kind: 'surface', shape: 'rect', params: { thickness: 0.2 } },
-    ],
-  }
-  const result = StructModelStore.open(legacy as unknown as ProjectDocument)
-  const snapshot = result.store.documentV7()
-  assert.equal(snapshot.formatVersion, FORMAT_VERSION_V7)
-  assert.equal(snapshot.frameSections.length, frameSections.length)
-  assert.deepEqual(
-    snapshot.frameSections.map((section) => section.id),
-    frameSections.map((section) => section.id),
-    'v5 → v6 不改框架截面 id',
-  )
-  assert.deepEqual(snapshot.surfaceSections, [{ id: 12, name: '板 t=200', params: { thickness: 0.2 } }])
-  assert.equal('sections' in snapshot, false, '迁移后不再有 sections')
-  assert.ok(
-    result.issues.some((issue) => issue.code === 'document-migrated'),
-    '自动迁移要暴露汇总 issue',
-  )
-})
-
 test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存', () => {
   const store = createStore()
   store.derive()
@@ -273,7 +251,7 @@ test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存',
 })
 
 test('新建：StructModel 补齐文档默认值，nextId 顶到现有最大 id + 1', () => {
-  const source = baseDocument()
+  const source = baseDocumentV6()
   const store = new StructModelStore({
     name: '新建工程',
     members: source.members,
@@ -297,7 +275,7 @@ test('新建：StructModel 补齐文档默认值，nextId 顶到现有最大 id 
 })
 
 test('新建：显式给出的 nextId / guid 不被补齐逻辑覆盖', () => {
-  const source = baseDocument()
+  const source = baseDocumentV6()
   const store = new StructModelStore({
     name: '带身份的新建',
     members: source.members,
@@ -549,12 +527,18 @@ test('往返：编辑之后 from(snapshot) 仍等价，nextId 继续生效', () 
   assert.equal(next, snapshot.nextId, '重开后的分配应接着持久化的 nextId')
 })
 
-test('打开：拒绝不支持的 formatVersion（带实际值与期望值）', () => {
+test('打开：只接受 v7；v4 / v5 / v6 与未知版本都显式拒绝', () => {
   const source = baseDocument()
-  for (const bad of [1, 999, '2']) {
+  for (const bad of [1, 4, 5, 6, 999, '2']) {
     assert.throws(
       () => StructModelStore.from({ ...source, formatVersion: bad }),
-      new RegExp(`format-version-unsupported: 文档格式版本 .*${String(bad)}.*不受支持`),
+      (error: unknown) => {
+        const message = (error as Error).message
+        assert.match(message, /format-version-unsupported/)
+        assert.match(message, /只接受 v7|不受支持/)
+        return true
+      },
+      `formatVersion=${String(bad)} 必须被拒绝`,
     )
   }
 })
@@ -578,7 +562,7 @@ test('打开：非对象根 / 缺字段给出可操作错误，不是原生 Type
   }
   assert.throws(() => StructModelStore.from({}), /format-version-unsupported/)
   assert.throws(
-    () => StructModelStore.from({ formatVersion: FORMAT_VERSION, units: 'SI' }),
+    () => StructModelStore.from({ formatVersion: FORMAT_VERSION_V7, units: 'SI' }),
     /members 不是数组|文档字段 (members|frameSections) 必须是数组/,
   )
 })
@@ -597,9 +581,9 @@ test('打开：顶层集合不是数组时拒绝并指出字段名', () => {
     () =>
       StructModelStore.from({
         ...source,
-        members: [{ ...source.members[0]!, points: null }],
+        members: [{ ...source.members[0]!, joints: null }],
       }),
-    /member-joints-missing|points 必须是数组/,
+    /member-joints-missing|joints 必须是数组/,
   )
 })
 
@@ -1404,7 +1388,7 @@ function errorCodes(issues: readonly DocumentIssue[]): string[] {
 }
 
 /** 内容层 error：构件 1 引用了不存在的截面 999（editable 下可用 `setSection` 修好）。 */
-function documentWithMissingSection(): ProjectDocument {
+function documentWithMissingSection(): ProjectDocumentV7 {
   const source = baseDocument()
   return { ...source, members: [{ ...source.members[0]!, sectionId: 999 }] }
 }
@@ -1518,7 +1502,6 @@ test('open：editable 下 derive 显式失败，消息含"只能编辑"与全部
   const source = baseDocument()
   const broken = {
     ...source,
-    nextId: 1,
     members: [{ ...source.members[0]!, sectionId: 999 }],
   }
   const { store, issues, analysisBlocked } = StructModelStore.open(broken, { mode: 'editable' })

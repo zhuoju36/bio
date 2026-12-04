@@ -4,14 +4,14 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseOutcome,
   CaseResult,
   ElementLocalEndForces,
   MaterialDef,
-  ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SolveResult,
   StructSolverService,
@@ -41,8 +41,8 @@ const ROOT: FrameSectionDef = { id: 21, name: '变截面根部', shape: 'rect', 
 const TIP: FrameSectionDef = { id: 22, name: '变截面端部', shape: 'rect', params: { b: 0.01, h: 0.3 } }
 
 /** 4 m 变截面悬臂：根部 10×600 mm → 端部 10×300 mm，linear、每区间 2 段。 */
-function taperDocument(): ProjectDocument {
-  return {
+function taperDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '变截面悬臂（包络装配测试）',
@@ -98,7 +98,7 @@ function taperDocument(): ProjectDocument {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }
+  }).document
 }
 
 /** 多单元端力表：i 端取负、j 端取正（与 `stress.ts` 同口径）。 */

@@ -274,7 +274,7 @@ test('moveJoint：移动后产生零长度构件 → 整条拒绝并回滚（文
   delete (light as { links?: unknown }).links
   delete (light as { rigidLinks?: unknown }).rigidLinks
   delete (light as { isolatedNodes?: unknown }).isolatedNodes
-  const store = StructModelStore.from(light)
+  const store = StructModelStore.from(documentV7FromV6Shape(light).document)
   const before = documentOf(store)
   const stepsBefore = store.commands.size
 
@@ -424,7 +424,9 @@ test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 p
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
-  const store = StructModelStore.from(solidDocument)
+  const store = StructModelStore.from(
+    documentV7FromV6Shape(solidDocument as unknown as ProjectDocument).document,
+  )
   const counts = store.translateMembers({ delta: [0, 0, 1] })
   assert.deepEqual(counts, { members: 1, points: 8, links: 0, rigidLinks: 0, isolatedNodes: 0 })
   const member = store.memberV7(1)

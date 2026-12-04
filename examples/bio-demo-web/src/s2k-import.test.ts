@@ -29,7 +29,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  migrateV6ToV7,
+  documentV7FromV6Shape,
   validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -1014,9 +1014,9 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   return {
     service: {
       // 与真实工作台同一形状：document() 是 v7 出口，documentV7() 是别名。
-      document: () => (current.formatVersion === 7 ? current : migrateV6ToV7(current).document),
+      document: () => (current.formatVersion === 7 ? current : documentV7FromV6Shape(current).document),
       documentV7: () =>
-        current.formatVersion === 7 ? current : migrateV6ToV7(current).document,
+        current.formatVersion === 7 ? current : documentV7FromV6Shape(current).document,
       open: (next) => {
         current = next
         opened.push(next)
@@ -1201,8 +1201,8 @@ test('请求：apply 时没有打开文档 → 400 document-missing（不静默�
 test('请求：workbench 拒绝 open → 422 s2k-open-failed，当前文档不变', async () => {
   const base = baseDocument()
   const service: S2kImportService = {
-    document: () => migrateV6ToV7(base).document,
-    documentV7: () => migrateV6ToV7(base).document,
+    document: () => documentV7FromV6Shape(base).document,
+    documentV7: () => documentV7FromV6Shape(base).document,
     open: () => {
       throw new Error('求解正在使用当前文档')
     },
@@ -1213,7 +1213,7 @@ test('请求：workbench 拒绝 open → 422 s2k-open-failed，当前文档不�
   )
   assert.equal(response.status, 422)
   assert.equal(failureOf(response).code, 's2k-open-failed')
-  assert.deepEqual(service.document(), migrateV6ToV7(base).document, '拒绝打开时当前文档一个字节都不变')
+  assert.deepEqual(service.document(), documentV7FromV6Shape(base).document, '拒绝打开时当前文档一个字节都不变')
 })
 
 test('常量：64 MB 上限（样例 35 MB 必须能进）', () => {

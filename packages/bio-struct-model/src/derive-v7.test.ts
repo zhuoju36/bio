@@ -3,18 +3,14 @@
  *
  * 这些用例锁的是"分析结点直接来自 joints"之后的**可观察后果**，而不是实现细节：
  *
- *  1. **对拍**：同一物理模型用 v6 文档（`deriveAnalysisModel`）与 v7 文档
- *     （`deriveAnalysisModelV7`，经 `migrateV6ToV7`）派生，结点 / 单元数、
- *     `memberToElements` / `elementToMember`、约束 / 工况 / 荷载计数逐字段一致；
- *     没有细分内部结点的模型连 `inputHash` 也逐位相同（joint id 与 v6 结点号同序）。
- *  2. **interiorJoints**（T 形 / 中段交点）：1 / 2 / 3 个内部点 → 单元数 = k+1、
+ *  1. **interiorJoints**（T 形 / 中段交点）：1 / 2 / 3 个内部点 → 单元数 = k+1、
  *     分析结点 id = joint id；`memberToElements` 一对多正确。
  *  3. **segments + interiorJoints 叠加**：两者都是单元边界。
  *  4. **`an:<n>` 命名空间**：细分内部结点从 `maxJointId + 1` 起、不与 joint id
  *     冲突、同一输入两次派生编号稳定。
  *  5. **非法输入**：偏离构件直线的内部连接点在校验期被拒绝（派生不猜几何）；
  *     store 写入路径同样拒绝（见 `store-v7.test.ts`，这里再测一次派生入口）。
- *  6. **性能**：10 万构件上 v7 派生不慢于 v6（省掉坐标容差合并）。
+ *  6. **性能**：10 万构件上 v7 派生不慢于 v6（省掉坐标容差合并；v6 基线保留）。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -22,8 +18,7 @@ import { test } from 'node:test'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  hashAnalysisModel,
-  migrateV6ToV7,
+  documentV7FromV6Shape,
   validateProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -135,191 +130,12 @@ function entriesOf(map: ReadonlyMap<number, readonly number[]>): [number, number
     .sort((left, right) => left[0] - right[0])
 }
 
-/** 逆映射（element → member），与 `DerivationResultV7.elementToMember` 的构造口径一致。 */
-function invertMemberToElements(
-  map: ReadonlyMap<number, readonly number[]>,
-): [number, number][] {
-  const entries: [number, number][] = []
-  for (const [member, elements] of map) {
-    for (const element of elements) entries.push([element, member])
-  }
-  return entries.sort((left, right) => left[0] - right[0])
-}
-
-/**
- * v6 / v7 派生结果的对拍断言。
- *
- * 只比较**与整型 id 无关**的字段（结点 / 单元数、构件 → 单元、单元 → 构件、
- * 约束 / 工况 / 荷载计数、单元类型）：细分内部结点的编号在两种派生里本来就不同
- * （v6 顺序发号、v7 用 `an:<n>`），把它们算进对拍会逼实现伪造编号。
- */
-function assertParity(v6: DerivationResult, v7: DerivationResultV7): void {
-  assert.equal(v7.fingerprint, v6.fingerprint, '派生规则指纹必须一致')
-  assert.equal(v7.model.dofs, v6.model.dofs, '自由度一致')
-  assert.equal(v7.model.nodes.length, v6.model.nodes.length, '结点数一致')
-  assert.equal(v7.model.elements.length, v6.model.elements.length, '单元数一致')
-  assert.deepEqual(
-    entriesOf(v7.memberToElements),
-    entriesOf(v6.memberToElements),
-    'memberToElements 逐字段一致（构件 → 单元，按沿杆长顺序）',
-  )
-  assert.deepEqual(
-    [...v7.elementToMember.entries()].sort((left, right) => left[0] - right[0]),
-    invertMemberToElements(v6.memberToElements),
-    'elementToMember 与 v6 的 memberToElements 逆映射一致',
-  )
-  assert.deepEqual(
-    v7.model.elements.map((element) => element.type).sort(),
-    v6.model.elements.map((element) => element.type).sort(),
-    '单元类型集合一致（同一物理模型选出同一套离散）',
-  )
-  assert.equal(
-    (v7.model.restraints ?? []).length,
-    (v6.model.restraints ?? []).length,
-    '约束数一致',
-  )
-  assert.equal((v7.model.cases ?? []).length, (v6.model.cases ?? []).length, '工况数一致')
-  assert.equal(
-    (v7.model.combinations ?? []).length,
-    (v6.model.combinations ?? []).length,
-    '组合数一致',
-  )
-  for (const [index, caseV7] of (v7.model.cases ?? []).entries()) {
-    const caseV6 = (v6.model.cases ?? [])[index]
-    assert.ok(caseV6, `v6 应有第 ${index + 1} 条工况`)
-    assert.equal(caseV7.name, caseV6.name, '工况名一致')
-    assert.equal(caseV7.type, caseV6.type, '工况类型一致')
-    assert.equal((caseV7.forces ?? []).length, (caseV6.forces ?? []).length, '结点力条数一致')
-    assert.equal(
-      (caseV7.elementLoads ?? []).length,
-      (caseV6.elementLoads ?? []).length,
-      '单元荷载条数一致',
-    )
-    assert.equal(
-      (caseV7.equivalentLoads ?? []).length,
-      (caseV6.equivalentLoads ?? []).length,
-      '等效结点荷载条数一致',
-    )
-    assert.equal(caseV7.gravity ?? 0, caseV6.gravity ?? 0, '自重系数一致')
-  }
-}
-
-/* ───────────────────── 1. 对拍（无内部结点 → 连 inputHash 都相同）───────────────────── */
-
-/** 梁 + 柱 + 板 + Link + 支座 + 结点 / 线 / 面荷载 + 工况 + 组合。 */
-function furnishedDocument(): ProjectDocument {
-  return baseDocument({
-    members: [
-      frameMember(1, [
-        [0, 0, 0],
-        [6, 0, 0],
-      ]),
-      frameMember(2, [
-        [0, 0, 0],
-        [0, 0, 3],
-      ]),
-      surfaceMember(3, [
-        [0, 0, 0],
-        [6, 0, 0],
-        [6, 4, 0],
-        [0, 4, 0],
-      ]),
-    ],
-    links: [
-      {
-        id: 30,
-        positions: [
-          [6, 0, 0],
-          [6, 4, 0],
-        ],
-        stiffness: [1e6, 1e6, 1e6, 1e4, 1e4, 1e4],
-      },
-    ],
-    supports: [
-      { id: 10, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' },
-    ],
-    patterns: [
-      {
-        id: 20,
-        name: '恒载',
-        kind: 'dead',
-        selfWeightMultiplier: 1,
-        loads: [
-          { kind: 'nodal', member: 1, end: 'j', direction: 'gravity', q: 1000 },
-          { kind: 'line', member: 1, direction: 'gravity', q: 5000 },
-          { kind: 'surface', member: 3, direction: 'gravity', q: 2000 },
-        ],
-      },
-    ],
-    loadCases: [
-      {
-        name: '恒载工况',
-        type: 'linear-static',
-        loads: [{ pattern: '恒载' }],
-        spec: { type: 'linear-static' },
-      } satisfies DocumentLoadCase,
-    ],
-    loadCombinations: [{ name: '组合 1', kind: 'linear-add', factors: { 恒载工况: 1 } }],
-  })
-}
-
-test('v7 对拍：同一物理模型的 v6 / v7 派生逐字段一致（无细分时 inputHash 也相同）', () => {
-  const document = furnishedDocument()
-  const migrated = migrateV6ToV7(document)
-  assert.deepEqual(
-    migrated.issues.filter((issue) => issue.severity === 'error'),
-    [],
-    '夹具必须能无损迁移到 v7',
-  )
-
-  const v6 = deriveAnalysisModel(document)
-  const v7 = deriveAnalysisModelV7(migrated.document)
-  assertParity(v6, v7)
-
-  // 迁移按 v6 派生遍历顺序分配 joint id，所以没有"内部结点"的模型上两种派生的
-  // 结点编号逐位相同——这是 Phase 1 迁移契约的最强回归证据。
-  assert.deepEqual(
-    v7.model.nodes.map((node) => [node.id, ...node.coords]),
-    v6.model.nodes.map((node) => [node.id, ...node.coords]),
-    '无细分模型：分析结点 id / 坐标逐位一致',
-  )
-  assert.equal(hashAnalysisModel(v7.model), hashAnalysisModel(v6.model), 'inputHash 逐位一致')
-  assert.deepEqual(
-    v7.jointToAnalysisNodes.size,
-    migrated.document.joints.length,
-    '每个被单元使用的 joint 都登记了分析结点',
-  )
-})
-
-test('v7 对拍：segments 等分模型（内部结点编号不同，但计数 / 映射 / inputHash 之外的形状一致）', () => {
-  const document = baseDocument({
-    members: [
-      frameMember(1, [
-        [0, 0, 0],
-        [6, 0, 0],
-      ], { segments: 3 }),
-      frameMember(2, [
-        [6, 0, 0],
-        [6, 0, 3],
-      ]),
-    ],
-    supports: [
-      { id: 10, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
-    ],
-  })
-  const migrated = migrateV6ToV7(document)
-  const v6 = deriveAnalysisModel(document)
-  const v7 = deriveAnalysisModelV7(migrated.document)
-  assertParity(v6, v7)
-  assert.equal(v7.memberToElements.get(1)?.length, 3, '被等分构件派生 3 个单元')
-})
-
 /* ───────────────────── 2. interiorJoints：k 个内部点 → k+1 个单元 ───────────────────── */
 
 /**
  * 主梁 + k 根立在主梁内部的短柱（T 形）。
  *
- * 迁移按"构件遍历顺序 + 控制点顺序"发 joint id：主梁两端 1 / 2，第 i 根短柱的
+ * 构造按"构件遍历顺序 + 控制点顺序"发 joint id：主梁两端 1 / 2，第 i 根短柱的
  * 两个端点 3+2(i−1) / 4+2(i−1)；短柱下端就是主梁的内部连接点。
  */
 function tBeamModel(k: number): ProjectDocument {
@@ -341,9 +157,9 @@ function tBeamModel(k: number): ProjectDocument {
   return baseDocument({ members })
 }
 
-/** 迁移 + 在主梁上登记内部连接点，返回 v7 文档与内部 joint id（按 t 升序）。 */
+/** 构造 + 在主梁上登记内部连接点，返回 v7 文档与内部 joint id（按 t 升序）。 */
 function tBeamV7(k: number): { document: ProjectDocumentV7; interior: number[] } {
-  const migrated = migrateV6ToV7(tBeamModel(k))
+  const migrated = documentV7FromV6Shape(tBeamModel(k))
   const interior: number[] = []
   for (let index = 0; index < k; index += 1) {
     const x = (6 * (index + 1)) / (k + 1)
@@ -418,7 +234,7 @@ test('v7 interiorJoints：segments 等分与内部点**叠加**（两者都是�
       ]),
     ],
   })
-  const migrated = migrateV6ToV7(document)
+  const migrated = documentV7FromV6Shape(document)
   const interior = jointIdAt(migrated.document, [1, 0, 0])
   const members = migrated.document.members.map((member): DocumentMemberV7 =>
     member.id === 1 ? ({ ...member, interiorJoints: [interior] } as DocumentMemberV7) : member,
@@ -471,7 +287,7 @@ test('v7 interiorJoints：构件级线荷载按单元长度分配到各段（不
       } satisfies DocumentLoadCase,
     ],
   })
-  const migrated = migrateV6ToV7(document)
+  const migrated = documentV7FromV6Shape(document)
   const interior = jointIdAt(migrated.document, [2, 0, 0])
   const members = migrated.document.members.map((member): DocumentMemberV7 =>
     member.id === 1 ? ({ ...member, interiorJoints: [interior] } as DocumentMemberV7) : member,
@@ -510,7 +326,7 @@ test('v7 an:<n>：细分内部结点不与 joint id 冲突，同一输入两次�
       ),
     ],
   })
-  const migrated = migrateV6ToV7(document)
+  const migrated = documentV7FromV6Shape(document)
   const maxJointId = Math.max(...migrated.document.joints.map((joint) => joint.id))
 
   const first = deriveAnalysisModelV7(migrated.document)
@@ -569,7 +385,7 @@ test('v7 派生入口：内部连接点偏离构件直线时在 v7 校验期显�
 })
 
 test('store 写入路径：偏离直线的内部连接点被拒绝（派生只接受合法输入）', () => {
-  const document = tBeamModel(1)
+  const document = documentV7FromV6Shape(tBeamModel(1)).document
   const store = StructModelStore.from(document)
   const offLine = store.addJoint([3, 1, 0])
   assert.throws(
@@ -613,19 +429,19 @@ test('v7 质量源：面荷载按角点均分质量时，角点坐标能解析�
       } satisfies DocumentLoadCase,
     ],
   })
-  const migrated = migrateV6ToV7(document)
-  const derived = deriveAnalysisModelV7(migrated.document)
+  const derivedDocument = documentV7FromV6Shape(document).document
+  const derived = deriveAnalysisModelV7(derivedDocument)
   const massSource = derived.model.cases?.[0]?.massSource
   assert.ok(massSource, '模态工况应带解析后的质量源')
   assert.equal(massSource.selfWeight, false)
   assert.equal(massSource.nodalMasses.length, 4, '四个角点各一份质量')
 
-  // 角点 joint id = 迁移按 v6 派生顺序分配的 1..4；分析结点 id 与之一致。
+  // 角点 joint id = 构造按派生顺序分配的 1..4；分析结点 id 与之一致。
   const cornerJoints = [
-    jointIdAt(migrated.document, [0, 0, 0]),
-    jointIdAt(migrated.document, [6, 0, 0]),
-    jointIdAt(migrated.document, [6, 4, 0]),
-    jointIdAt(migrated.document, [0, 4, 0]),
+    jointIdAt(derivedDocument, [0, 0, 0]),
+    jointIdAt(derivedDocument, [6, 0, 0]),
+    jointIdAt(derivedDocument, [6, 4, 0]),
+    jointIdAt(derivedDocument, [0, 4, 0]),
   ].sort((left, right) => left - right)
   assert.deepEqual(
     massSource.nodalMasses.map((entry) => entry.node),
@@ -649,7 +465,7 @@ test('v7 质量源：面荷载按角点均分质量时，角点坐标能解析�
   )
 
   // 仓库路径：用户侧的 `derive()` 也必须走通（回归就是从这里抛的）。
-  const store = StructModelStore.from(document)
+  const store = StructModelStore.from(derivedDocument)
   const fromStore = store.derive()
   assert.deepEqual(
     fromStore.model.cases?.[0]?.massSource,
@@ -677,14 +493,14 @@ function longChain(count: number): ProjectDocument {
 test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并）', () => {
   const count = 100_000
   const document = longChain(count)
-  const migrated = migrateV6ToV7(document)
-  assert.equal(migrated.document.joints.length, count + 1)
+  const v7Document = documentV7FromV6Shape(document).document
+  assert.equal(v7Document.joints.length, count + 1)
 
   // 预热：让两条路径都完成 JIT / 形状初始化（不计时）。
   const warmDocument = longChain(512)
-  const warmMigrated = migrateV6ToV7(warmDocument)
+  const warmV7 = documentV7FromV6Shape(warmDocument).document
   deriveAnalysisModel(warmDocument)
-  deriveAnalysisModelV7(warmMigrated.document)
+  deriveAnalysisModelV7(warmV7)
 
   // 交替测两轮、各取最快值：单轮先后顺序会把上一轮的分配 / GC 算到下一轮头上，
   // 10 万构件的派生本身又要 1 s 量级，不交替会让"快慢"取决于测量顺序。
@@ -700,7 +516,7 @@ test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并
     const startV7 = performance.now()
     // 校验与"派生"是两件事：这条用例只比派生链本身；v7 校验的独立成本在
     // 下面单独测量（并在断言消息里报告）。
-    const measuredV7 = deriveAnalysisModelV7(migrated.document, DEFAULT_RULES, {
+    const measuredV7 = deriveAnalysisModelV7(v7Document, DEFAULT_RULES, {
       skipValidation: true,
     })
     v7Ms = Math.min(v7Ms, performance.now() - startV7)
@@ -710,7 +526,7 @@ test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并
   assert.ok(v6 !== undefined && v7 !== undefined)
 
   const startValidateOnly = performance.now()
-  validateProjectDocumentV7(migrated.document)
+  validateProjectDocumentV7(v7Document)
   const validateMs = performance.now() - startValidateOnly
 
   assert.equal(v7.model.nodes.length, v6.model.nodes.length)

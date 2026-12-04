@@ -20,7 +20,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -76,7 +76,7 @@ interface Harness {
 }
 
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
-  const store = StructModelStore.from(document)
+  const store = openStore(document)
   const service: StructEditService = {
     // 连接端点读 v7（joint 身份）；`document()` 只为派生 warning 的旧缓存出口。
     document: () => store.documentV7(),
@@ -128,6 +128,12 @@ function linkJoints(store: StructModelStore): readonly [number, number] {
 }
 
 const VALID_STIFFNESS = [0, 0, 1e6, 0, 0, 0]
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('Link create：写入文档、返回新 id、issues 带文档校验结果，一次 undo 消失', () => {
   const { service, store } = createHarness()
@@ -438,7 +444,9 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
       },
     ],
   }
-  const store = StructModelStore.open(badDocument, { mode: 'editable' }).store
+  const store = StructModelStore.open(documentV7FromV6Shape(badDocument).document, {
+    mode: 'editable',
+  }).store
   const brokenService: StructEditService = {
     document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
@@ -458,7 +466,7 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
 
 test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互斥"的文案，文档不变', () => {
   const document = baseDocument()
-  const store = StructModelStore.from(document)
+  const store = openStore(document)
   const joints = linkJoints(store)
   const before = projectV6(store)
   const solvingService: StructEditService = {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { SolveResult } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
@@ -14,7 +14,7 @@ import type {
   DocumentLoadCase,
   LoadPattern,
   MaterialDef,
-  ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   Support,
 } from '@building-in-one/bio-struct-analysis'
@@ -87,7 +87,7 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
  *
  * 每个样式都配一个"只引用它、系数 1"的工况——这是自动组合生成的前置约定。
  */
-function portalFrameDocument(): ProjectDocument {
+function portalFrameDocument(): ProjectDocumentV7 {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -114,7 +114,7 @@ function portalFrameDocument(): ProjectDocument {
     { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
-  return {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '门式刚架（自动组合真机端到端）',
@@ -175,7 +175,7 @@ function portalFrameDocument(): ProjectDocument {
         slabInplaneStiffness: false,
       },
     },
-  }
+  }).document
 }
 
 /** 按自由度累加反力（`dof` = 0/1/2/3/4/5）；frame3d 每结点 6 个自由度。 */

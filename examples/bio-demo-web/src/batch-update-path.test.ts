@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -105,7 +105,7 @@ interface Harness {
 }
 
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
-  const store = StructModelStore.from(document)
+  const store = openStore(document)
   return {
     store,
     service: {
@@ -132,6 +132,12 @@ function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
 }
 
 /* ─────────────────── 批量修改：同一补丁应用到 N 根 ─────────────────── */
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('membersBatchUpdateRequest：两根一次写入、一步撤销，未给字段保持原值', () => {
   const { service, store } = createHarness()

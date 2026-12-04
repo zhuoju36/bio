@@ -30,6 +30,7 @@ import {
   MetricRegistry,
   StructSolverRegistryImpl,
   StructSpecializationRegistry,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
@@ -96,7 +97,7 @@ function createWorkbench(doc: ProjectDocument = emptyStructDocument()): StructWo
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
-  workbench.open(doc, { mode: 'editable' })
+  workbench.open(documentV7FromV6Shape(doc).document, { mode: 'editable' })
   return workbench
 }
 

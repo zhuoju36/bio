@@ -3,8 +3,7 @@
  *
  * 不依赖 wasm：这里验证"v7 文档 → 扁平图元 / 图层 / 统计 / skipped"的映射规则。
  * 与真实 `draft-rs` 的往返在 `export-dxf.roundtrip.test.ts`（同一包），
- * 服务端契约在 `examples/bio-demo-web/src/dxf-export.test.ts`，
- * "同一模型迁移前后几何一致"在 `export-dxf.v6-parity.test.ts`。
+ * 服务端契约在 `examples/bio-demo-web/src/dxf-export.test.ts`。
  *
  * 钉住的决策：
  *

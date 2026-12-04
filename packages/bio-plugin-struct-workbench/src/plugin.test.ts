@@ -7,11 +7,13 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   SolveResult,
   StructSolverService,
@@ -37,8 +39,8 @@ const SECTION: FrameSectionDef = {
 
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
-function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
+function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '悬臂梁',
@@ -78,7 +80,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
       },
     },
     ...overrides,
-  }
+  }).document
 }
 
 /** 最小替身求解器：只验证装配，不关心数值。 */

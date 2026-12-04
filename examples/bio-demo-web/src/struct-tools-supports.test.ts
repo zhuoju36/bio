@@ -27,6 +27,7 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
@@ -112,7 +113,7 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
-  workbench.open(document, { mode: 'editable' })
+  workbench.open(documentV7FromV6Shape(document).document, { mode: 'editable' })
   const session = new DocumentSession()
   return {
     workbench,

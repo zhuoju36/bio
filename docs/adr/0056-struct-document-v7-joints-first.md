@@ -8,14 +8,14 @@
   [ADR-0053](0053-s2k-import.md) / [ADR-0055](0055-s2k-export.md)（S2K 导入导出的 P23 修订）、
   [ADR-0044](0044-ai-tool-manual-on-demand.md)（AI 工具手册的生成与校验）
 - 设计：[docs/schema-v3-joints-refactor-plan.md](../schema-v3-joints-refactor-plan.md)（Phase 0–7c 执行记录）
-- 影响包：`bio-struct-analysis`（v7 契约 / 校验 / 迁移 / 只读投影）、
+- 影响包：`bio-struct-analysis`（v7 契约 / 校验 / 坐标形状构造 / 只读投影）、
   `bio-struct-model`（`StructModelStore` / 派生 / 生成器 / 变换）、
   `bio-plugin-struct-workbench`（服务面 / 显示 / 编辑 / 设计验算消费者）、
   `bio-plugin-struct`（视口与选择）、`bio-plugin-struct-tools`（AI 只读摘要）、
   `bio-struct-from-draft`（DXF 提取）、
   `examples/bio-demo-web`（HTTP 编辑端点 / 状态下发 / S2K / DXF / 工作区磁盘格式）
 - 破坏性变更：`ProjectDocument` 格式版本 **6 → 7**；v6 编辑视图、v6 字段与旧 HTTP 编辑入口删除；
-  **不保留 v6 兼容层**（只保留打开时的数据迁移）。
+  **不保留 v6 兼容层，也不再保留打开时的数据迁移**——v4 / v5 / v6 文件不再支持读取。
 
 ## 背景
 
@@ -34,7 +34,7 @@ v6 文档模型把几何**内联在构件上**：frame 写 `points`（两个端�
 4. 结果按派生出的结点 / 单元编号绑定，"显示编号 == IR 编号"要靠两份实现 + 对拍保证。
 
 Phase 0–7c 已把文档模型硬切到 **v7 joints-first**。本 ADR 固化这次决策、删除面、
-迁移策略与回滚边界；字段级细节见设计文档 §3 与 `bio-struct-analysis/src/document.ts`
+格式策略与回滚边界；字段级细节见设计文档 §3 与 `bio-struct-analysis/src/document.ts`
 的 `ProjectDocumentV7` 注释，不在本 ADR 重复。
 
 ## 决策
@@ -85,7 +85,7 @@ ProjectDocumentV7 {
 | 文档字段 | 刚性连接的 `positions` | → `master` / `slave`（joint id） |
 | 模型仓库 | `StructModelStore.snapshot()`（v6 编辑视图） | 删除；`documentV7()` 是唯一文档出口 |
 | 模型仓库 | `toV7PreservingJoints`（v6 → v7 编辑换算） | 删除；编辑方法只接受 v7 形状 |
-| 分析包主出口 | `toV6View` | 从主出口删除；`legacy-view` 子路径已删除，只保留 `test-only`（迁移 / 校验对拍） |
+| 分析包主出口 | `toV6View` | 从主出口删除；`legacy-view` 子路径已删除，只保留 `test-only`（校验 / 测试对拍） |
 | HTTP | `POST /api/struct/nodes`、`POST /api/struct/restraints` | 删除；建点走 `/api/struct/joints`，支座走 `/api/struct/supports` |
 | HTTP | 编辑路径的旧字段 | 显式 4xx `legacy-v6-edit-removed`（update 的 `points/corners/vertices`、`nodeRefs`、`member-end`、刚性连接 `positions`）；不再静默换算。**例外**：成员 `create` 仍接受坐标（`points` / `corners`）作为"建点捷径"，服务端吸附成 joint 后落库，响应回带 `joints` |
 | 显示 | 客户端 `deriveNodes` 镜像 | 退役；`/api/state.projectDocument` 与 `/api/struct/state.document` 直接下发 v7 |
@@ -96,28 +96,30 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
 
 **未删除的 `member-end`**：时间序列荷载的 `DocumentTimeSeriesLoad.target = {member, end}`
 仍是**稳定构件端锚点**（不是派生的结点号），v7 里尚无 joint 版本。它是本 ADR 之后
-唯一的 `member-end` 语义，迁移时逐条换算成 joint，不能继续扩用。
+唯一的 `member-end` 语义，构造 / 编辑时逐条换算成 joint，不能继续扩用。
 
-### D3 迁移策略：只在打开时迁移，文档仓库只写 v7
+### D3 格式策略：只读 v7，v4–v6 不再支持
 
-- **打开**：v4 / v5 / v6 文档由 `migrateOpenDocument` / `migrateV6ToV7` **一次性**升级到
-  v7；迁移是数据转换，不是兼容层——迁移后仓库内部只有 v7 一种文档。
+- **打开只接受 v7**（`formatVersion: 7`）。v4 / v5 / v6 文件由
+  `assertOpenable` / `normalizeOpenDocument` 显式报 `format-version-unsupported`，
+  消息说明本程序只支持 v7、需要把旧文档重建或导出为 v7；**没有"打开时自动迁移"**。
+- **迁移层已删除**：`migrateProjectDocument`（v4→v5→v6）、`migrateV6ToV7`（打开入口）、
+  `migrateLegacyResponseSpectra`（工况内联谱 → 命名谱）与响应里的 `migratedFrom` 位都
+  不存在了。旧格式的处置只有"重建 / 外部导出"，不提供产品内转换。
+- **坐标形状构造核心保留**：`documentV7FromV6Shape` 只服务最小模型新建
+  （`normalizeDocumentV7`）与测试夹具——它把内存里补齐的 **v6 形状**落成 joints，
+  不是文件兼容层。`FORMAT_VERSION`（= 6）只作为这个中间形状与 v6 内容校验器的版本号。
+- **legacy 内联谱被拒绝**：v7 文档带 `spec.spectrum` 时由 v7 校验器报
+  `case-spectrum-legacy-unsupported`（可操作错误码），不再静默迁移为命名谱；工况
+  只能按 `spec.spectrumId` 引用 `responseSpectra[]`。
 - **新建 / 编辑**：只产出 v7。`StructModelStore.documentV7()` 是唯一文档出口；
-  `FORMAT_VERSION`（= 6）仍作为 v6 **契约类型**的版本号存在，只服务"打开时迁移"的
-  中间形状与 v6 内容层校验器（打开 / 分析校验边界）；对外文档出口一律 v7。迁移工具内部
-  可以短暂产出 v6 中间对象（`migrateProjectDocument` → `migrateV6ToV7`），但不得
-  作为编辑 / 保存 / 下发的最终形状。
-- **保存**：只写 v7。demo 新建项目与 `POST /api/workspace/save` 都直接写 v7 `project.json`
-  （`workspace-projects.ts`），打开时 v4 / v5 / v6 一次性迁移。
-- **编号稳定**：v6 → v7 迁移按 v6 派生时的节点顺序分配 joint id（1 µm 合并），
-  保证迁移后重新派生的 IR fingerprint / 结点数 / 单元数 / 荷载与支座数量与 v6 一致；
-  迁移报告列出合并组数与样本（设计文档 §7.0 / §9）。
-- **不提供降级**：没有 v7 → v6 的写回实现。`toV6View` 只是只读投影，不能当文件格式用。
-- **磁盘项目（已切 v7）**：`StructModelStore`、S2K 导入导出、DXF 导入 / 导出与
-  demo 新建 / 保存都只产出 v7；`project.json` 落盘形状为 `formatVersion: 7` +
-  `joints[]` / `nextJointId`。打开入口（`normalizeOpenDocument`）接受 v4 / v5 / v6 / v7：
-  旧文件一次性迁移，v7 原样打开。**不提供 v7 → v6 写回**；不要把 v6 磁盘形状当作
-  现行契约（旧脚本按 v6 断言是历史记录，见设计文档 §11.2）。
+  `StructModelStore.from` / `open` 只接收 v7（构造器接收不含 `formatVersion` 的最小
+  工程模型并直接构造 v7）。
+- **保存**：只写 v7。demo 新建项目与 `POST /api/workspace/save` 都直接写 v7
+  `project.json`（`workspace-projects.ts`），落盘形状恒为 `formatVersion: 7` +
+  `joints[]` / `nextJointId`。
+- **不提供降级**：没有 v7 → v6 的写回实现。`toV6View` 只是打开校验边界与测试用的
+  只读投影，不能当文件格式用。
 
 ### D4 只读兼容边界：已删除
 
@@ -135,9 +137,9 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
   定义级规则仍只有 v6 实现），投影只在校验时发生，不进入编辑 / 派生 / 显示路径。
 
 `packages/bio-struct-analysis/src/legacy-v6-view.ts` 与 `./legacy-view` 子路径已删除；
-投影实现只留在 `migrate-document.ts`，并仅经 `test-only` 子路径暴露给迁移对拍测试。
-`scripts/check-no-v6.mjs` 的剩余白名单因此只含**真实边界**（迁移 / 校验 / 测试夹具 /
-模板输入），每条都写明了理由。
+投影实现只留在 `migrate-document.ts`（坐标形状构造核心同文件），并仅经 `test-only`
+子路径暴露给测试。`scripts/check-no-v6.mjs` 的剩余白名单因此只含**真实边界**
+（坐标形状构造 / 校验 / 测试夹具 / 模板输入），每条都写明了理由。
 
 ### D5 术语
 
@@ -198,15 +200,15 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
 - 因此本决策的"回滚"只有两种：**前向修复**，或在未上线阶段**丢弃切换后产生的文档**
   并回到切换前提交。不提供产品级降级路径。
 
-## 迁移 / 采用检查表
+## 格式 / 采用检查表
 
 1. `pnpm run build` + `pnpm test`：v7 契约 / store / 派生 / 端点 / AI 工具全量通过。
 2. `pnpm run check:no-v6`：产品代码没有重新引入 v6 编辑视图；白名单只允许已登记的
    只读边界。
-3. 迁移对拍：同一 v6 文档迁移后，重派生 IR 的 fingerprint、结点数、单元数、荷载 /
-   支座数量与 v6 派生一致；迁移报告的合并组数可复核。
-4. 打开旧项目 → 编辑 → 保存 → 重开：打开经迁移得到 v7，编辑作用于 v7；保存路径的
-   落盘格式仍是遗留项（见 D3），重开时再迁移。
+3. 旧格式拒绝：v4 / v5 / v6 文件打开时得到可操作的 `format-version-unsupported`；
+   带 legacy 内联谱的 v7 文档得到 `case-spectrum-legacy-unsupported`。
+4. 打开 v7 → 编辑 → 保存 → 重开：落盘恒为 v7（`joints[]` / `nextJointId`），
+   往返不丢字段、不需要任何迁移。
 5. S2K 导入导出 round-trip：joint 编号、构件 connectivity、支座 / 结点荷载 / 编组
    按 v7 joints 往返（ADR-0053 / ADR-0055 的 P23 修订）。
 6. `pnpm run check:ai-tools`：手册与工具注册表一致；`docs/ai-tools` 不再描述 v6 字段

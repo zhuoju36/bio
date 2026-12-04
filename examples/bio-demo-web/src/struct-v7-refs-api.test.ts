@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -84,7 +84,7 @@ interface Harness {
 }
 
 function createHarness(): Harness {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   const service: StructEditService = {
     document: () => store.documentV7(),
     documentV7: () => store.documentV7(),
@@ -106,6 +106,12 @@ function createHarness(): Harness {
 }
 
 /* ─────────────────────────── 支座 ─────────────────────────── */
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('POST supports：{joint,preset} 建支座、按 joint 读回、一步撤销且不做 v6 换算', () => {
   const { service, store } = createHarness()

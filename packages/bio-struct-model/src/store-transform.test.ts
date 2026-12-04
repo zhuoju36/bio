@@ -23,7 +23,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
   DocumentRigidLink,
@@ -31,6 +31,7 @@ import type {
   Group,
   Point3,
   ProjectDocument,
+  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
@@ -60,8 +61,8 @@ function frame(id: number, points: readonly (readonly [number, number, number])[
   return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
 }
 
-/** 门式刚架：两根柱 + 一根梁，柱顶 / 梁端共享坐标 (0,0,4) 与 (6,0,4)。 */
-function portalDocument(): ProjectDocument {
+/** 门式刚架（v6 坐标形状）：两根柱 + 一根梁，柱顶 / 梁端共享坐标。 */
+function portalDocumentV6(): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -97,8 +98,13 @@ function portalDocument(): ProjectDocument {
   }
 }
 
-/** 基本文档 + 一条 Link（端点落在 (0,0,4) 与 (0,0,4.001)）、刚性连接、孤立锚点、组。 */
-function richDocument(): ProjectDocument {
+/** 门式刚架（v7）：坐标形状由构造核心一次性落成 joints。 */
+function portalDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(portalDocumentV6()).document
+}
+
+/** 基本文档 + 一条 Link、刚性连接、孤立锚点、组（由 v6 坐标形状构造）。 */
+function richDocument(): ProjectDocumentV7 {
   const link: DocumentLink = {
     id: 6,
     positions: [
@@ -126,8 +132,8 @@ function richDocument(): ProjectDocument {
     ],
     attributes: {},
   }
-  return {
-    ...portalDocument(),
+  return documentV7FromV6Shape({
+    ...portalDocumentV6(),
     nextId: 12,
     links: [link],
     rigidLinks: [rigidLink],
@@ -136,7 +142,7 @@ function richDocument(): ProjectDocument {
       [9, 9, 9],
     ],
     groups: [group],
-  }
+  }).document
 }
 
 function errorMessage(run: () => void): string {
@@ -284,9 +290,8 @@ test('auto：框选整榀（三根全选）→ 整块刚性移动，无一分裂
 })
 
 test('auto：共享节点上还有未选中的连接 → 只改选中构件的引用（连接端点留下）', () => {
-  const document = portalDocument()
-  const store = StructModelStore.from({
-    ...document,
+  const document = documentV7FromV6Shape({
+    ...portalDocumentV6(),
     links: [
       {
         id: 6,
@@ -297,7 +302,8 @@ test('auto：共享节点上还有未选中的连接 → 只改选中构件的�
         stiffness: [0, 0, 1e6, 0, 0, 0],
       },
     ],
-  })
+  }).document
+  const store = StructModelStore.from(document)
   const result = store.transformSelection(translate({ memberIds: [2] }, [0, 0, 1]))
   assert.equal(result.counts.splitNodes, 2)
   assert.equal(result.counts.links, 0, '未选中的 Link 不动')
@@ -460,8 +466,8 @@ test('rotate：pivot 省略 = 选中节点簇包围盒中心', () => {
 })
 
 test('rotate：转后与已有节点重合 → 按 1e-6 m 容差合并到已有精确坐标', () => {
-  const document: ProjectDocument = {
-    ...portalDocument(),
+  const document = documentV7FromV6Shape({
+    ...portalDocumentV6(),
     members: [
       // M1 在 x=4 的竖杆上、M2 在 y=4 的竖杆上：绕原点转 90° 后 M1 落到 M2 的
       // 起点 (0,4,0) 上（浮点尾差由 nodeKey 容差吸收）。
@@ -474,7 +480,7 @@ test('rotate：转后与已有节点重合 → 按 1e-6 m 容差合并到已有�
         [0, 4, 1],
       ]),
     ],
-  }
+  }).document
   const store = StructModelStore.from(document)
   const result = store.transformSelection({
     kind: 'rotate',
@@ -506,8 +512,8 @@ test('rotate：轴穿过全部选中节点 → 坐标不变、不占撤销步、
 })
 
 test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）', () => {
-  const document: ProjectDocument = {
-    ...portalDocument(),
+  const document = documentV7FromV6Shape({
+    ...portalDocumentV6(),
     members: [
       {
         id: 1,
@@ -527,7 +533,7 @@ test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）',
       },
     ],
     surfaceSections: [{ id: 9, name: '板 120', params: { thickness: 0.12 } }],
-  }
+  }).document
   const store = StructModelStore.from(document)
   const result = store.transformSelection({
     kind: 'rotate',
@@ -548,8 +554,8 @@ test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）',
 })
 
 test('rotate：整根刚性旋转时端部刚臂偏移一起转（不改变偏移的刚性含义）', () => {
-  const document: ProjectDocument = {
-    ...portalDocument(),
+  const document = documentV7FromV6Shape({
+    ...portalDocumentV6(),
     members: [
       {
         id: 1,
@@ -563,7 +569,7 @@ test('rotate：整根刚性旋转时端部刚臂偏移一起转（不改变偏�
         offsets: { i: [0.5, 0, 0], j: [0, 0.25, 0] },
       },
     ],
-  }
+  }).document
   const store = StructModelStore.from(document)
   store.transformSelection({
     kind: 'rotate',
