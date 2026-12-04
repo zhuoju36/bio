@@ -1,0 +1,57 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
+FILE_NAME('minimal-IFC4.ifc','2026-12-04T00:00:00',('BiO'),('BiO'),'BiO','BiO','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+/* 人员 / 组织 / 应用：IfcOwnerHistory 是 IFC4 的必填引用链，最小文件也要给全。 */
+#1=IFCPERSON($,$,'BiO',$,$,$,$,$);
+#2=IFCORGANIZATION($,'BiO',$,$,$);
+#3=IFCPERSONANDORGANIZATION(#1,#2,$);
+#4=IFCAPPLICATION(#2,'0.1.1','BiO','bio');
+#5=IFCOWNERHISTORY(#3,#4,$,.ADDED.,$,$,$,0);
+/* 世界坐标系与几何表达上下文；子上下文 'Body' 是构件网格的宿主。 */
+#6=IFCCARTESIANPOINT((0.,0.,0.));
+#7=IFCDIRECTION((1.,0.,0.));
+#8=IFCDIRECTION((0.,0.,1.));
+#9=IFCAXIS2PLACEMENT3D(#6,$,$);
+#10=IFCLOCALPLACEMENT($,#9);
+#11=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#9,$);
+#12=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#11,$,.MODEL_VIEW.,$);
+/* 单位故意用毫米：测试断言会话把几何统一换算到米（见 bio-ifc 契约注释）。 */
+#13=IFCUNITASSIGNMENT((#14,#15));
+#14=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+#15=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+/* 空间结构：Project -> Site -> Building -> Storey，聚合关系用 IfcRelAggregates 串起来。 */
+#16=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',#5,'Minimal IFC4',$,$,$,$,(#11),#13);
+#17=IFCLOCALPLACEMENT(#10,#9);
+#18=IFCSITE('1YvctVUKr0kugbFTf53O9L',#5,'Site',$,$,#17,$,$,.ELEMENT.,$,$,$,$,$);
+#19=IFCLOCALPLACEMENT(#10,#9);
+#20=IFCBUILDING('2YvctVUKr0kugbFTf53O9L',#5,'Building',$,$,#19,$,$,.ELEMENT.,$,$,$);
+#21=IFCLOCALPLACEMENT(#10,#9);
+#22=IFCBUILDINGSTOREY('3YvctVUKr0kugbFTf53O9L',#5,'Level 1',$,$,#21,$,$,.ELEMENT.,0.);
+#23=IFCRELAGGREGATES('4YvctVUKr0kugbFTf53O9L',#5,$,$,#16,(#18));
+#24=IFCRELAGGREGATES('5YvctVUKr0kugbFTf53O9L',#5,$,$,#18,(#20));
+#25=IFCRELAGGREGATES('6YvctVUKr0kugbFTf53O9L',#5,$,$,#20,(#22));
+/* 唯一构件：2000mm x 200mm 矩形截面沿 +Z 拉伸 3000mm 的墙。
+   用拉伸体而不是 Brep，是因为它是最容易被 web-ifc 稳定三角化的表达。 */
+#30=IFCCARTESIANPOINT((0.,0.,0.));
+#31=IFCAXIS2PLACEMENT3D(#30,$,$);
+#32=IFCLOCALPLACEMENT(#21,#31);
+#33=IFCCARTESIANPOINT((0.,0.,0.));
+#34=IFCAXIS2PLACEMENT2D(#33,$);
+#35=IFCRECTANGLEPROFILEDEF(.AREA.,'WallRect',#34,2000.,200.);
+#36=IFCDIRECTION((0.,0.,1.));
+#37=IFCEXTRUDEDAREASOLID(#35,#9,#36,3000.);
+#38=IFCSHAPEREPRESENTATION(#12,'Body','SweptSolid',(#37));
+#39=IFCPRODUCTDEFINITIONSHAPE($,$,(#38));
+#40=IFCWALL('7YvctVUKr0kugbFTf53O9L',#5,'Wall 01',$,$,#32,#39,'TAG-01',$);
+#41=IFCRELCONTAINEDINSPATIALSTRUCTURE('8YvctVUKr0kugbFTf53O9L',#5,$,$,(#40),#22);
+/* 属性集挂在墙上，供“按属性查看 / 着色”类功能使用（ADR-0058 M1/M2）。 */
+#42=IFCPROPERTYSET('9YvctVUKr0kugbFTf53O9L',#5,'Pset_WallCommon',$,(#43,#44));
+#43=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.T.),$);
+#44=IFCPROPERTYSINGLEVALUE('Reference',$,IFCLABEL('Wall-01'),$);
+#45=IFCRELDEFINESBYPROPERTIES('AYvctVUKr0kugbFTf53O9L',#5,$,$,(#40),#42);
+ENDSEC;
+END-ISO-10303-21;

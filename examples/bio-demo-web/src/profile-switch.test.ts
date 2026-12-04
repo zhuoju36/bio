@@ -261,7 +261,7 @@ test('切换成功：dispose → resetSession → apply(target)，active/能力/
   assert.equal(result.body.persisted, true)
   assert.deepEqual(
     result.body.availableProfiles.map((item) => item.id),
-    ['cad-only', 'modeling', 'arch-scheme', 'struct'],
+    ['cad-only', 'modeling', 'arch-scheme', 'struct', 'bim'],
   )
 })
 
@@ -543,7 +543,7 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
   assert.equal(findProfile('arch-scheme'), ARCH_SCHEME_PROFILE)
   assert.deepEqual(
     PROFILES.map((profile) => profile.id),
-    ['cad-only', 'modeling', 'arch-scheme', 'struct'],
+    ['cad-only', 'modeling', 'arch-scheme', 'struct', 'bim'],
   )
 })
 

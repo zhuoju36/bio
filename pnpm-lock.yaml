@@ -62,6 +62,9 @@ importers:
       '@building-in-one/bio-plugin-ai':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ai
+      '@building-in-one/bio-plugin-bim':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-bim
       '@building-in-one/bio-plugin-cad':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-cad
@@ -77,6 +80,9 @@ importers:
       '@building-in-one/bio-plugin-files':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-files
+      '@building-in-one/bio-plugin-ifc':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-ifc
       '@building-in-one/bio-plugin-python-sandbox':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-python-sandbox
@@ -226,6 +232,17 @@ importers:
 
   packages/bio-i18n: {}
 
+  packages/bio-ifc: {}
+
+  packages/bio-ifc-webifc:
+    dependencies:
+      '@building-in-one/bio-ifc':
+        specifier: workspace:*
+        version: link:../bio-ifc
+      web-ifc:
+        specifier: ^0.0.81
+        version: 0.0.81
+
   packages/bio-mesh: {}
 
   packages/bio-mesh-manifold:
@@ -260,6 +277,25 @@ importers:
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
+  packages/bio-plugin-bim:
+    dependencies:
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      '@building-in-one/bio-viewport':
+        specifier: workspace:*
+        version: link:../bio-viewport
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+    devDependencies:
+      '@types/three':
+        specifier: ^0.187.0
+        version: 0.187.0
+      three:
+        specifier: ^0.187.0
+        version: 0.187.0
 
   packages/bio-plugin-cad:
     dependencies:
@@ -311,6 +347,21 @@ importers:
       '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
+  packages/bio-plugin-ifc:
+    dependencies:
+      '@building-in-one/bio-ifc':
+        specifier: workspace:*
+        version: link:../bio-ifc
+      '@building-in-one/bio-ifc-webifc':
+        specifier: workspace:*
+        version: link:../bio-ifc-webifc
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
@@ -1168,6 +1219,9 @@ packages:
     resolution: {integrity: sha512-kiGUalWN+rgBJ/1OHZsBtU4rXZOfj/7rKQxULKlIzwzQSvMJUUNgPwJEEh7gU6xEVxC0ahoOBvN2YI8GH6FNgA==}
     engines: {node: '>=10.12.0'}
 
+  web-ifc@0.0.81:
+    resolution: {integrity: sha512-1RV6EGpny6im7USgSXMn0HYavy4VCNZCp9UV+zfy1xffku3OBLL5DxQR475HMgs1CCfMvxG41dqGtQYAkGS5lw==}
+
   which@2.0.1:
     resolution: {integrity: sha512-N7GBZOTswtB9lkQBZA4+zAXrjEIWAUOB93AvzUiudRzRxhUdLURQ7D/gAIMY1gatT/LTbmbcv8SiYazy3eYB7w==}
     engines: {node: '>= 8'}
@@ -1730,6 +1784,8 @@ snapshots:
       '@jridgewell/trace-mapping': 0.3.31
       '@types/istanbul-lib-coverage': 2.0.6
       convert-source-map: 2.0.0
+
+  web-ifc@0.0.81: {}
 
   which@2.0.1:
     dependencies:

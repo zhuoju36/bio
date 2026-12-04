@@ -27,7 +27,8 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 
 版本以仓库根的 `pnpm-lock.yaml` 为准。本清单在 2026-11-29（P223）按实际依赖
 重写；此前的清单列了 `web-ifc`、`ifcopenshell`、`@thatopen/*`、`@babylonjs/core`
-等**从未接入**的组件，属于误导，已删除。
+等当时**从未接入**的组件，属于误导，已删除。其中 `web-ifc` 已于 ADR-0058
+（BIM 查看套件）**正式接入**，见 §1。
 
 ---
 
@@ -59,6 +60,9 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
   peer 声明；不要把 `@gltf-transform/*` 当成我们的运行时依赖。
 - `bio-struct-solver-femrs` **不依赖任何 npm 求解器包**：它面向
   `femrs`（独立仓库，见 §6）的 WASM 产物，按结构化类型调用。
+- `bio-ifc-webifc` 依赖 **`web-ifc@0.0.81`（MPL-2.0）** 做 IFC 解析（ADR-0058）。
+  MPL-2.0 是**文件级** copyleft：**不修改** `web-ifc` 自身源码时，本仓库代码
+  不必开源；分发产物需随附 MPL-2.0 文本。若修改其源码，须公开被修改的文件。
 
 ---
 
@@ -66,7 +70,6 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 
 | 组件 | 曾出现在旧 NOTICE 的理由（推测） | 审计结论 |
 |---|---|---|
-| `web-ifc`（MPL-2.0） | IFC 交换原计划走 web-ifc | **无任何 package.json 依赖、无代码 import**。IFC 交换仍停在框架阶段（README 路线图 P3 ⬜），接入时再补 |
 | `ifcopenshell`（LGPL-3.0-or-later） | 同上，服务端 IFC 解析候选 | **未接入**，仓库中无引用 |
 | `@thatopen/components`、`@thatopen/fragments`（MIT） | web-ifc 之上的视图层 | **未接入** |
 | `@babylonjs/core`（Apache-2.0） | 早期三维视图候选 | **未接入**；实际用的是 `three` |

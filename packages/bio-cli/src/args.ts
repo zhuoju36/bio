@@ -5,7 +5,7 @@
 /** 内置官方套件 ID；默认启动三维建模套件 `modeling`。 */
 export const DEFAULT_CLI_PROFILE = 'modeling'
 
-export const SUPPORTED_PROFILES = ['cad-only', 'modeling', 'arch-scheme', 'struct'] as const
+export const SUPPORTED_PROFILES = ['cad-only', 'modeling', 'arch-scheme', 'struct', 'bim'] as const
 export type SupportedProfileId = (typeof SUPPORTED_PROFILES)[number]
 
 /** 子进程请求平滑重启的约定退出码（配合后续自动更新器使用）。 */
