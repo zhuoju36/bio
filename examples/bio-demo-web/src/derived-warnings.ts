@@ -32,13 +32,13 @@
  * `memberToElements` / `fingerprint`，现在把 warning 一起缓存：文档不变时
  * 不重算。
  *
- * 键是**完整文档的规范化 JSON**（不是哈希）：比较字符串相等，宁可"内容相同
- * 但键序不同"多算一次，也不让一次 32 位哈希碰撞把旧 warning 冒充成新文档的。
- * 派生是纯函数，所以同一份文档的缓存命中与重算结果逐字相同。
+ * 键是 **`(工作区, revision)`**（`derivation-cache.ts`）：revision 由
+ * `StructModelStore` 单调递增，编辑 / 撤销 / 重做 / 换文档都会换号，比较一个
+ * 整数即可判定"是不是同一份文档状态"。此前用完整文档的 `JSON.stringify` 当键，
+ * 10 万构件命中一次仍要 193 ms 序列化，等于没有缓存；旧模式已删除。
  */
 
 import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
-import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivationResult, DerivationWarning } from '@building-in-one/bio-struct-model'
 
 import { defaultDerivationResultCache } from './derivation-cache.ts'
@@ -160,19 +160,31 @@ export interface DerivationCacheStats {
   readonly derivations: number
 }
 
+/**
+ * 文档派生摘要的**读路径缓存**。
+ *
+ * 只有一种模式：键是 `(工作区, revision)`，工作委托给进程级
+ * `DerivationResultCache`（与 `/api/state`、工作台只读出口共用同一次派生）。
+ * 旧实现以 `JSON.stringify(document)` 为键——10 万构件命中一次仍要 193 ms
+ * 序列化，等于没有缓存；生产调用点（`/api/state`、`/api/struct/state`、
+ * 编辑响应）现在都有 revision，旧模式已删除。
+ *
+ * **没有 revision 的调用不做缓存**：调用方直接用
+ * `StructModelStore.from(document).derive()` 现算一次（见 `struct-snapshot.ts`
+ * 与 `struct-edit.ts` 的兜底）。为不存在的键造一条"文档 JSON"缓存，正是这次
+ * 收敛要消除的重复。
+ */
 export interface DerivationCache {
   /**
    * 取文档的派生摘要；派生失败（文档当前不可派生）返回 `undefined`，
    * **不抛异常**——快照/编辑端点把"派生失败"表达为"这份清单读不到"。
    *
-   * @param key 可选的 `(工作区, revision)` 缓存键。**传了就走进程级共享的
-   *   派生缓存**（`derivation-cache.ts`，与 `/api/state` 共用同一次派生）；
-   *   不传则退回旧的"整份文档 JSON 当键"逻辑（兼容既有调用与测试）。
+   * @param key `(工作区, revision)` 缓存键（必填；revision 不可得时不要调用本缓存）。
    * @param derive 可选的派生实现（例如工作台的只读派生出口）。只在未命中时使用。
    */
   summarize(
     document: unknown,
-    key?: DerivationCacheKey,
+    key: DerivationCacheKey,
     derive?: DerivationSource,
   ): DerivedSummary | undefined
   /**
@@ -182,18 +194,10 @@ export interface DerivationCache {
    * 与 {@link summarize} 共用同一次派生与同一份缓存：调用方（属性面板）要能
    * 说明"这个面行为为什么不能算"，而不是自己写一句硬编码的"未实现"。
    */
-  errorOf(document: unknown, key?: DerivationCacheKey, derive?: DerivationSource): string | undefined
+  errorOf(document: unknown, key: DerivationCacheKey, derive?: DerivationSource): string | undefined
   readonly stats: DerivationCacheStats
-  /** 清空缓存（测试用；生产不需要）。 */
+  /** 清空失败记录（测试用；生产不需要）。成功 IR 由共享缓存自己的 LRU 淘汰。 */
   clear(): void
-}
-
-interface CacheEntry {
-  readonly key: string
-  /** 派生成功时的摘要；失败时 `undefined`（原因见 `error`）。 */
-  readonly summary?: DerivedSummary
-  /** 派生失败的原文；成功时 `undefined`。 */
-  readonly error?: string
 }
 
 /** `(工作区, revision)` → 派生失败原文（失败不入 IR 缓存，但同一次读要能报原因）。 */
@@ -204,74 +208,23 @@ function failureKeyOf(key: DerivationCacheKey): string {
 /**
  * 建一个派生摘要缓存。
  *
- * 两种模式：
- *  - **revision 模式**（推荐，所有生产读路径）：`summarize(document, key)` 把
- *    工作委托给进程级 `DerivationResultCache`——键是 `(工作区, revision)`，
- *    与 `/api/state`、工作台只读出口共用同一次派生；
- *  - **旧模式**（不传 `key`）：以 `JSON.stringify(document)` 为键。只为不破坏
- *    既有调用方而保留；10 万构件上命中一次仍要 193 ms 序列化，**不要在新代码里用**。
- *
- * @param maxEntries 旧模式最多保留几份文档的摘要。默认 2。
- * @param revisionCache revision 模式使用的共享缓存；默认进程级单例。
+ * @param revisionCache 共享的进程级 IR 缓存；默认进程级单例。测试可注入
+ *   独立的 `createDerivationResultCache(n)` 避免跨用例污染。
  */
 export function createDerivationCache(
-  maxEntries = 2,
   revisionCache: DerivationResultCache = defaultDerivationResultCache,
 ): DerivationCache {
-  const entries: CacheEntry[] = []
-  let hits = 0
-  let misses = 0
-  let derivations = 0
-  /** revision 模式的失败原因；修好文档后同 revision 不重算（与旧缓存口径一致）。 */
-  const failures = new Map<string, string>()
-  /** 有几次调用走了 revision 模式（决定 `stats` 报哪一套计数）。 */
-  let revisionCalls = 0
-
-  function remember(entry: CacheEntry): void {
-    entries.push(entry)
-    while (entries.length > Math.max(1, maxEntries)) entries.shift()
-  }
-
-  /** 同一份文档只派生一次：命中成功摘要或失败原因都直接返回。 */
-  function entryOf(document: unknown): CacheEntry | undefined {
-    if (document === null || document === undefined) return undefined
-    let key: string
-    try {
-      key = JSON.stringify(document)
-    } catch {
-      return undefined
-    }
-    for (const entry of entries) {
-      if (entry.key === key) {
-        hits += 1
-        return entry
-      }
-    }
-    misses += 1
-    derivations += 1
-    try {
-      const derived = StructModelStore.from(document).derive()
-      const fresh: CacheEntry = { key, summary: summarizeDerivation(derived) }
-      remember(fresh)
-      return fresh
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const fresh: CacheEntry = { key, error: message }
-      remember(fresh)
-      return fresh
-    }
-  }
-
   /**
-   * revision 模式的条目：命中共享缓存 → 成功摘要；派生失败 → 记原因并返回
-   * `undefined`。失败原因按同一个键缓存，避免同一份坏文档在轮询里反复派生。
+   * revision 模式的失败原因；同一个 revision 修好文档后不重算（与旧缓存口径
+   * 一致：失败也按文档版本缓存，避免轮询里反复派生坏文档）。
    */
+  const failures = new Map<string, string>()
+
   function revisionEntryOf(
     document: unknown,
     key: DerivationCacheKey,
     derive: DerivationSource | undefined,
   ): DerivedSummary | undefined {
-    revisionCalls += 1
     if (document === null || typeof document !== 'object') return undefined
     const failed = failures.get(failureKeyOf(key))
     if (failed !== undefined) return undefined
@@ -286,36 +239,27 @@ export function createDerivationCache(
     }
   }
 
-  function failureOf(key: DerivationCacheKey | undefined): string | undefined {
-    if (key === undefined) return undefined
-    return failures.get(failureKeyOf(key))
-  }
-
   return {
     summarize(
       document: unknown,
-      key?: DerivationCacheKey,
+      key: DerivationCacheKey,
       derive?: DerivationSource,
     ): DerivedSummary | undefined {
-      if (key !== undefined) return revisionEntryOf(document, key, derive)
-      return entryOf(document)?.summary
+      return revisionEntryOf(document, key, derive)
     },
-    errorOf(document: unknown, key?: DerivationCacheKey, derive?: DerivationSource): string | undefined {
-      if (key !== undefined) {
-        const failed = failureOf(key)
-        if (failed !== undefined) return failed
-        // 没标记失败时也查一次：调用方可能只问原因、没先要摘要（旧行为一致）。
-        if (revisionEntryOf(document, key, derive) === undefined) return failureOf(key)
-        return undefined
+    errorOf(document: unknown, key: DerivationCacheKey, derive?: DerivationSource): string | undefined {
+      const failed = failures.get(failureKeyOf(key))
+      if (failed !== undefined) return failed
+      // 没标记失败时也查一次：调用方可能只问原因、没先要摘要。
+      if (revisionEntryOf(document, key, derive) === undefined) {
+        return failures.get(failureKeyOf(key))
       }
-      return entryOf(document)?.error
+      return undefined
     },
     get stats() {
-      if (revisionCalls > 0) return revisionCache.stats
-      return { hits, misses, derivations }
+      return revisionCache.stats
     },
     clear() {
-      entries.splice(0)
       failures.clear()
     },
   }
@@ -325,7 +269,6 @@ export function createDerivationCache(
  * 进程级默认缓存：`/api/struct/state`、编辑响应与 `/api/state` 共用。
  *
  * 跨服务实例共享是安全的：缓存只存**文档 → 纯函数结果**，不存任何工作台状态。
- * revision 模式以 `(工作区, revision)` 为键（revision 全局唯一），旧模式以
- * 完整文档为键，不同工作区/不同测试文档不会互相污染。
+ * 键 `(工作区, revision)` 全局唯一（revision 由 `StructModelStore` 单调递增）。
  */
 export const defaultDerivationCache = createDerivationCache()
