@@ -7,13 +7,13 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisType,
   DocumentLoadCase,
   LoadPattern,
   MaterialDef,
-  ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
   Support,
 } from '@building-in-one/bio-struct-analysis'
@@ -109,7 +109,7 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
   return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
 }
 
-function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDocument {
+function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDocumentV7 {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -143,7 +143,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
           },
         ]
 
-  return {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '悬臂钢梁（容量提案 → 回填 → 屈服）',
@@ -187,7 +187,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }
+  }).document
 }
 
 /** IR 结点按构件端点顺序创建：梁 i 端是结点 1、j 端是结点 2。 */

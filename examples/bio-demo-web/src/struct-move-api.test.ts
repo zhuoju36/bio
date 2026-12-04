@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -99,7 +99,7 @@ function baseDocument(): ProjectDocument {
 }
 
 function createHarness(): { service: StructEditService; store: StructModelStore } {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   const service: StructEditService = {
     document: () => store.documentV7(),
     edit: (mutate) => {
@@ -107,6 +107,12 @@ function createHarness(): { service: StructEditService; store: StructModelStore 
     },
   }
   return { service, store }
+}
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
 }
 
 test('nodes move：移动共享节点 (6,0,0) 同时改构件端点、Link、刚性连接与孤立节点，响应带计数', () => {
@@ -258,7 +264,7 @@ test('members translate：拒绝时文档与撤销栈都不变（刚性连接锚
   }
   delete (document as { links?: unknown }).links
   delete (document as { isolatedNodes?: unknown }).isolatedNodes
-  const store = StructModelStore.from(document)
+  const store = openStore(document)
   const service: StructEditService = {
     document: () => store.documentV7(),
     edit: (mutate) => {

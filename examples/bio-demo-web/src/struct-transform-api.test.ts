@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { FrameSectionDef, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -90,7 +90,7 @@ function baseDocument(): ProjectDocument {
 }
 
 function createHarness(): { service: StructEditService; store: StructModelStore } {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   const service: StructEditService = {
     document: () => store.documentV7(),
     edit: (mutate) => {
@@ -98,6 +98,12 @@ function createHarness(): { service: StructEditService; store: StructModelStore 
     },
   }
   return { service, store }
+}
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
 }
 
 test('transform dryRun：只算影响预览，不写文档、不占撤销步', () => {
@@ -317,7 +323,7 @@ test('transform：预览报出"会被拒绝"而不写文档', () => {
 })
 
 test('历史标签：移动 / 旋转 + 拆开节点数（与执行同源）', () => {
-  const document = StructModelStore.from(baseDocument()).documentV7()
+  const document = openStore(baseDocument()).documentV7()
   assert.equal(
     describeOperation(
       '/api/struct/transform',
@@ -348,7 +354,7 @@ test('历史标签：移动 / 旋转 + 拆开节点数（与执行同源）', ()
 
 /** 带 v7 出口的服务面（真实工作台宿主有 `documentV7`）。 */
 function createV7Harness(): { service: StructEditService; store: StructModelStore } {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   const service: StructEditService = {
     document: () => store.documentV7(),
     documentV7: () => store.documentV7(),

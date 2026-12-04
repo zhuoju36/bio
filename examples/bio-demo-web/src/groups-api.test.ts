@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -67,7 +67,7 @@ interface Harness {
 }
 
 function createHarness(): Harness {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   return {
     store,
     service: {
@@ -96,6 +96,12 @@ function membershipCount(document: ProjectDocument | ProjectDocumentV7, groupId:
 }
 
 /* ────────────────────── 1. create / assign ────────────────────── */
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('create：默认 explicit，一次命令写入组 + 3 个成员，一步撤销全部回退', () => {
   const { service, store } = createHarness()
@@ -354,7 +360,7 @@ function linkedDocument(): ProjectDocument {
 }
 
 function createLinkedHarness(): Harness {
-  const store = StructModelStore.from(linkedDocument())
+  const store = openStore(linkedDocument())
   return {
     store,
     service: {

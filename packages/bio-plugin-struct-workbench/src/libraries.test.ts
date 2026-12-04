@@ -10,12 +10,14 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DefinitionOrigin,
   LibrarySpec,
   MaterialLibraryEntry,
   ProjectDocument,
+  ProjectDocumentV7,
   SectionLibraryEntry,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -36,9 +38,9 @@ import { StructWorkbench } from './workbench.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-/** 空白文档：只验证导入语义，不依赖几何。 */
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
+/** 空白文档（v7）：只验证导入语义，不依赖几何。 */
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '库导入测试',
@@ -66,7 +68,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
       },
     },
     ...overrides,
-  }
+  }).document
 }
 
 const C30: MaterialLibraryEntry = {

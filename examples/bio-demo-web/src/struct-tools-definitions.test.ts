@@ -27,6 +27,7 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
@@ -137,7 +138,12 @@ function createHarness(document: ProjectDocument | ProjectDocumentV7 = baseDocum
     },
     emitResultChanged: () => {},
   })
-  workbench.open(document, { mode: 'editable' })
+  // 夹具可能是 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
+  const opened =
+    (document as { readonly formatVersion?: unknown }).formatVersion === 7
+      ? (document as ProjectDocumentV7)
+      : documentV7FromV6Shape(document as ProjectDocument).document
+  workbench.open(opened, { mode: 'editable' })
   const session = new DocumentSession()
   return {
     workbench,
@@ -186,6 +192,12 @@ function undo(harness: Harness): void {
 }
 
 /* ─────────────────────── 工具表 / 只读清单 ─────────────────────── */
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('工具表：20 个定义层工具，顺序稳定；2 个只读 + 18 个可逆', () => {
   const harness = createHarness()
@@ -738,7 +750,7 @@ test('服务缺失：analysis 返回 undefined 时给出可操作错误，不抛
  * 确认"工具能写"与"界面能写"是同一套校验 / 撤销语义，而不是两套。
  */
 function createStoreService(): { service: DefinitionService; store: StructModelStore } {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   const service: DefinitionService = {
     document: () => store.documentV7(),
     edit: (mutate) => {

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
@@ -207,7 +207,7 @@ test(
     try {
       /* ── 1. 线性：规范抗弯判据超限 ─────────────────────────── */
 
-      ctx.structAnalysis.open(document)
+      ctx.structAnalysis.open(documentV7FromV6Shape(document).document)
       const linearCheck = ctx.structAnalysis.check()
       assert.equal(linearCheck.ok, true, `文档不应有 error：${JSON.stringify(linearCheck.issues)}`)
 
@@ -269,7 +269,7 @@ test(
         ),
       }
 
-      ctx.structAnalysis.open(nonlinearDocument)
+      ctx.structAnalysis.open(documentV7FromV6Shape(nonlinearDocument).document)
       const nonlinearCheck = ctx.structAnalysis.check()
       assert.equal(nonlinearCheck.ok, true, `非线性文档不应有 error：${JSON.stringify(nonlinearCheck.issues)}`)
 

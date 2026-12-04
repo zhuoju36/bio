@@ -19,15 +19,16 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 
 import type { FrameGenerationOptions, StructDocumentChangedPayload } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
 
-/** 空工程：生成器就是要把规则框架加进这样一份还没有实体的文档。 */
-function emptyDocument(): ProjectDocument {
-  return {
+/** 空工程（v7）：生成器就是要把规则框架加进这样一份还没有实体的文档。 */
+function emptyDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '空工程',
@@ -54,7 +55,7 @@ function emptyDocument(): ProjectDocument {
         slabInplaneStiffness: false,
       },
     },
-  }
+  }).document
 }
 
 function baseOptions(): FrameGenerationOptions {

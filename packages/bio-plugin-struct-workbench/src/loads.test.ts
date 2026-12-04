@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import type {
   DocumentLoadCase,
@@ -129,7 +129,7 @@ function baseDocument(): ProjectDocument {
 }
 
 function createService(): LoadService & { store: StructModelStore } {
-  const store = StructModelStore.from(baseDocument())
+  const store = StructModelStore.from(documentV7FromV6Shape(baseDocument()).document)
   return {
     store,
     document: () => store.documentV7(),
@@ -176,7 +176,7 @@ function surfaceDocument(behavior?: 'shell' | 'plate' | 'membrane' | 'none'): Pr
 }
 
 function createSurfaceService(): LoadService & { store: StructModelStore } {
-  const store = StructModelStore.from(surfaceDocument())
+  const store = StructModelStore.from(documentV7FromV6Shape(surfaceDocument()).document)
   return {
     store,
     document: () => store.documentV7(),
@@ -186,7 +186,7 @@ function createSurfaceService(): LoadService & { store: StructModelStore } {
 }
 
 function createServiceFrom(document: ProjectDocument): LoadService & { store: StructModelStore } {
-  const store = StructModelStore.from(document)
+  const store = StructModelStore.from(documentV7FromV6Shape(document).document)
   return {
     store,
     document: () => store.documentV7(),
@@ -1157,7 +1157,7 @@ function multiMemberService() {
       { id: 11, name: '活载', kind: 'live', loads: [] },
     ],
   }
-  const store = StructModelStore.from(document)
+  const store = StructModelStore.from(documentV7FromV6Shape(document).document)
   return {
     store,
     document: () => store.documentV7(),
@@ -1382,7 +1382,7 @@ test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
       },
     ],
   }
-  const store = StructModelStore.from(document)
+  const store = StructModelStore.from(documentV7FromV6Shape(document).document)
   const service = {
     store,
     document: () => store.documentV7(),

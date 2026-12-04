@@ -22,6 +22,7 @@ import {
   SUPPORT_PRESET_FIXED,
   TAPER_MAX_SEGMENTS,
   TAPER_STATION_MAX,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -96,11 +97,13 @@ function createHarness(
   document: ProjectDocument = baseDocument(),
   options: { readonly editable?: boolean } = {},
 ): Harness {
+  // 夹具仍用 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
+  const v7Document = documentV7FromV6Shape(document).document
   // 坏文档必须用 editable 打开（strict 会拒绝，那正是"要修文档先得能打开"的语义）。
   const store =
     options.editable === true
-      ? StructModelStore.open(document, { mode: 'editable' }).store
-      : StructModelStore.from(document)
+      ? StructModelStore.open(v7Document, { mode: 'editable' }).store
+      : StructModelStore.from(v7Document)
   const service: StructEditService = {
     // `snapshot()` 是浅拷贝，端点只读不写；需要改时走 store 的编辑方法。
     document: () => store.documentV7(),

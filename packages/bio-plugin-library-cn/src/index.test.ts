@@ -8,12 +8,14 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   createBuiltinSectionShapeRegistry,
+  documentV7FromV6Shape,
   materialFromLibrary,
   sectionFromLibrary,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   LibrarySpec,
   ProjectDocument,
+  ProjectDocumentV7,
   SectionLibraryEntry,
 } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
@@ -37,8 +39,8 @@ import {
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '内置库导入测试',
@@ -66,7 +68,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
       },
     },
     ...overrides,
-  }
+  }).document
 }
 
 /** 取材料条目；测试夹具用，找不到直接失败而不是继续跑一个空断言。 */

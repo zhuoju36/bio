@@ -19,8 +19,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { createDraftService, createMemoryBackend } from '@building-in-one/bio-draft'
 import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -79,10 +79,12 @@ interface Harness {
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocument = baseDocument()): Harness {
+function createHarness(
+  document: ProjectDocumentV7 = documentV7FromV6Shape(baseDocument()).document,
+): Harness {
   const store = StructModelStore.from(document)
   const service: DxfImportService = {
-    document: () => projectV6(store),
+    document: () => store.documentV7(),
     // 导入写入口直接消费 v7（joint 身份），不按坐标二次换算。
     documentV7: () => store.documentV7(),
     edit: (mutate) => {
@@ -558,17 +560,19 @@ test('请求体畸形：非对象 / 未知 action / 缺 rules / 缺 file 都是�
 /* ───────────────────── P6.2：面导入（三角面 / 四角面）───────────────────── */
 
 /** 带一块面截面的文档：面构件要 `params.thickness`，且需要材料 E。 */
-function documentWithSlabSection(): ProjectDocument {
-  return baseDocument({
-    nextId: 5,
-    frameSections: [SECTION],
-    // 面截面只有厚度（ADR-0045）：不再带 shape / kind。
-    surfaceSections: [
-      { id: 3, name: '板 t=200', params: { thickness: 0.2 } },
-      // 故意缺厚度的面截面：用来验证候选文档校验会在写盘前拦下它。
-      { id: 4, name: '无厚度面', params: {} },
-    ],
-  })
+function documentWithSlabSection(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(
+    baseDocument({
+      nextId: 5,
+      frameSections: [SECTION],
+      // 面截面只有厚度（ADR-0045）：不再带 shape / kind。
+      surfaceSections: [
+        { id: 3, name: '板 t=200', params: { thickness: 0.2 } },
+        // 故意缺厚度的面截面：用来验证候选文档校验会在写盘前拦下它。
+        { id: 4, name: '无厚度面', params: {} },
+      ],
+    }),
+  ).document
 }
 
 const FILL_RULES = {

@@ -11,6 +11,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
   analysisOptionsOf,
+  documentV7FromV6Shape,
   staticResultOf,
   firstOutcomeOfKind,
   primaryAnalysisTypeOf,
@@ -26,7 +27,7 @@ import type {
   CheckResult,
   CheckSpec,
   MaterialDef,
-  DocumentMember,
+  DocumentMemberV7,
   MetricResult,
   ModalOutcome,
   NonlinearOutcome,
@@ -74,13 +75,18 @@ const SECTION: FrameSectionDef = {
 
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
+/** v7 文档（构造核心把坐标落成 joints）。 */
+function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(beamDocumentV6(overrides)).document
+}
+
 /**
  * 带两个工况与两个组合的文档：
  *  - `基本组合` 同时引用 恒载 + 风载（只解一个工况时必须被跳过并报告）；
  *  - `恒载组合` 只引用 恒载（单工况求解时仍成立，必须保留）。
  */
-function loadedDocument(): ProjectDocument {
-  return beamDocument({
+function loadedDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape(beamDocumentV6({
     nextId: 9,
     patterns: [
       {
@@ -104,11 +110,11 @@ function loadedDocument(): ProjectDocument {
       { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
       { name: '恒载组合', kind: 'linear-add', factors: { 恒载: 1.0 } },
     ],
-  })
+  })).document
 }
 
-/** 一根 6 m 悬臂梁：能派生、能求解，但不含支座/荷载（编排不关心这些）。 */
-function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+/** 一根 6 m 悬臂梁（v6 坐标形状）：能派生、能求解，但不含支座/荷载。 */
+function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -827,8 +833,8 @@ test('编辑后 document-changed 的 invalidated 用依赖图命名且非空，�
  * 支座/荷载都锚在**构件端点**上，所以移动构件端点就能在不调用支座/荷载入口
  * （它们各自有结点唯一性守卫）的情况下制造出同一物理结点上的冲突。
  */
-function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return beamDocument({
+function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+  return documentV7FromV6Shape(beamDocumentV6({
     nextId: 20,
     members: [
       {
@@ -855,7 +861,7 @@ function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): Proj
       },
     ],
     ...overrides,
-  })
+  })).document
 }
 
 /**
@@ -1616,9 +1622,9 @@ interface LegacyAnalysisConfig {
 }
 
 function withLegacyAnalysis(
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   config: LegacyAnalysisConfig,
-): ProjectDocument {
+): ProjectDocumentV7 {
   const baseConfig: ProjectDocument['analysisConfig'] = {
     discretization: document.analysisConfig.discretization,
     assumptions: document.analysisConfig.assumptions,
@@ -1626,7 +1632,7 @@ function withLegacyAnalysis(
   const type = config.type ?? 'linear'
   const firstCaseName = document.loadCases[0]?.name
 
-  const appendCase = (loadCase: ProjectDocument['loadCases'][number]): ProjectDocument => ({
+  const appendCase = (loadCase: ProjectDocumentV7['loadCases'][number]): ProjectDocumentV7 => ({
     ...document,
     analysisConfig: baseConfig,
     loadCases: [...document.loadCases, loadCase],
@@ -1660,12 +1666,24 @@ function withLegacyAnalysis(
       const spectrumConfig = config.responseSpectrum
       const direction = spectrumConfig?.directions?.[0]?.spectrum
       const method = spectrumConfig?.method ?? 'SRSS'
-      return appendCase({
-        name: '模态',
-        type: 'modal',
-        spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
-      }) && {
+      const damping = spectrumConfig?.dampingRatio ?? 0.05
+      // v7 只接受命名谱引用：夹具把点列提升成 `responseSpectra` 定义，工况按 id 引用。
+      // 迁移层删除后，内联 `spec.spectrum` 会被 v7 校验器显式拒绝。
+      const spectrumId = document.nextId ?? 100
+      const namedSpectrum = {
+        id: spectrumId,
+        name: '测试反应谱',
+        points: direction?.points ?? [],
+        damping,
+        unit: direction?.kind === 'displacement' ? ('m' as const) : ('m/s²' as const),
+        ...(direction?.interpolation === 'log-log'
+          ? { interpolation: 'log-log' as const }
+          : {}),
+      }
+      return {
         ...document,
+        nextId: spectrumId + 1,
+        responseSpectra: [...(document.responseSpectra ?? []), namedSpectrum],
         analysisConfig: baseConfig,
         loadCases: [
           ...document.loadCases,
@@ -1681,15 +1699,8 @@ function withLegacyAnalysis(
               type: 'response-spectrum',
               modalCase: '模态',
               combination: method === 'CQC' ? 'cqc' : method === 'ABS' ? 'abs' : 'srss',
-              damping: spectrumConfig?.dampingRatio ?? 0.05,
-              spectrum: {
-                kind: 'inline',
-                valueKind: direction?.kind === 'displacement' ? 'displacement' : 'acceleration',
-                points: direction?.points ?? [],
-                ...(direction?.interpolation === 'log-log'
-                  ? { interpolation: 'log-log' as const }
-                  : {}),
-              },
+              damping,
+              spectrumId,
             },
           },
         ],
@@ -2076,7 +2087,7 @@ const TIME_HISTORY_ANALYSIS_CONFIG = {
  * `timeSeries`；workbench 是**严格打开**（有 error 就抛），所以夹具必须满足契约。
  * 恒载工况同时保留 patterns 只是让"静态部分被忽略"这条 warning 有来源。
  */
-function timeHistoryDocument(): ProjectDocument {
+function timeHistoryDocument(): ProjectDocumentV7 {
   return withLegacyAnalysis(loadedDocument(), TIME_HISTORY_ANALYSIS_CONFIG)
 }
 
@@ -2196,7 +2207,7 @@ const NONLINEAR_ANALYSIS_CONFIG = {
  * 且有两个工况——两者都是 nonlinear-static 的 error 级问题（内核共旋单元
  * 不支持 udl、非线性一次只跑一条工况），会在到达求解器之前就被拦下。
  */
-function nonlinearDocument(): ProjectDocument {
+function nonlinearDocument(): ProjectDocumentV7 {
   return withLegacyAnalysis(
     beamDocument({
       nextId: 6,
@@ -2229,7 +2240,7 @@ function nonlinearDocument(): ProjectDocument {
  * 求解器算出一个"看起来有组合"的结果，也不能静默消失——必须出现在
  * `AnalysisRun.skippedCombinations` 里。
  */
-function nonlinearDocumentWithCombinations(): ProjectDocument {
+function nonlinearDocumentWithCombinations(): ProjectDocumentV7 {
   return {
     ...nonlinearDocument(),
     nextId: 8,
@@ -2567,7 +2578,7 @@ const ARC_LENGTH_ANALYSIS_CONFIG = {
  * 与非线性同一套限制（无自重、无单元荷载、无释放/弹簧/指定位移），所以不能复用
  * `loadedDocument()`（它的 line load 会派生 `elementLoads`、且有两个工况）。
  */
-function arcLengthDocument(): ProjectDocument {
+function arcLengthDocument(): ProjectDocumentV7 {
   return withLegacyAnalysis(
     beamDocument({
       nextId: 6,
@@ -2594,7 +2605,7 @@ function arcLengthDocument(): ProjectDocument {
 }
 
 /** 同一份弧长法文档，但带**两条**荷载组合（必须进 skippedCombinations）。 */
-function arcLengthDocumentWithCombinations(): ProjectDocument {
+function arcLengthDocumentWithCombinations(): ProjectDocumentV7 {
   return {
     ...arcLengthDocument(),
     nextId: 8,
@@ -2811,7 +2822,7 @@ const PDELTA_ANALYSIS_CONFIG = {
 }
 
 /** 一份能通过 P-Δ IR 校验的文档：一条工况、只有结点集中力、无自重。 */
-function pDeltaDocument(): ProjectDocument {
+function pDeltaDocument(): ProjectDocumentV7 {
   return withLegacyAnalysis(
     beamDocument({
       nextId: 6,
@@ -2838,7 +2849,7 @@ function pDeltaDocument(): ProjectDocument {
 }
 
 /** 同一份 P-Δ 文档，但带两条组合（P-Δ 不叠加，必须进 skippedCombinations）。 */
-function pDeltaDocumentWithCombinations(): ProjectDocument {
+function pDeltaDocumentWithCombinations(): ProjectDocumentV7 {
   return {
     ...pDeltaDocument(),
     nextId: 8,
@@ -3021,7 +3032,7 @@ test('run：p-delta 但求解器没返回 pDelta 字段 → 显式失败（契�
 /* ────────────────────── open：editable 宽松打开（分析禁令） ────────────────────── */
 
 /** 取第 index 个构件；夹具缺数据时显式失败，不用非空断言。 */
-function memberAt(doc: ProjectDocument, index: number): DocumentMember {
+function memberAt(doc: ProjectDocumentV7, index: number): DocumentMemberV7 {
   const member = doc.members[index]
   if (member === undefined) throw new Error(`测试夹具缺少第 ${index} 个构件`)
   return member
@@ -3037,7 +3048,7 @@ function materialAt(
 }
 
 /** 只有 `member-duplicate` 一项 error 的文档：strict 拒绝消息的固定输入。 */
-function duplicateMemberDocument(): ProjectDocument {
+function duplicateMemberDocument(): ProjectDocumentV7 {
   const base = beamDocument()
   const member = memberAt(base, 0)
   return { ...base, members: [member, member] }
@@ -3047,7 +3058,7 @@ function duplicateMemberDocument(): ProjectDocument {
  * 两项内容层 error 的文档：`member-duplicate` + `material-E-invalid`。
  * 用于验证"打开决策"与"编辑照常可用、禁令不自动解除"。
  */
-function multiErrorDocument(): ProjectDocument {
+function multiErrorDocument(): ProjectDocumentV7 {
   const base = beamDocument()
   const member = memberAt(base, 0)
   const material = materialAt(base, 0)
@@ -3074,7 +3085,7 @@ function repairedDocument(doc: ProjectDocumentV7): ProjectDocumentV7 {
 /** 调一次 open 并返回拒绝消息；没抛就断言失败。 */
 function openErrorMessage(
   workbench: StructWorkbench,
-  document: ProjectDocument,
+  document: ProjectDocumentV7,
   options?: OpenDocumentOptions,
 ): string {
   try {
@@ -3319,7 +3330,7 @@ test('open 决策与展示是两个口径：注入特化后展示的 error 不�
   const base = beamDocument()
   // 空特化注册表校验时只看到"未注册的 storey 分组"（warning）；
   // 注入特化后，attributes 的类型不符才成为 error。
-  const document: ProjectDocument = {
+  const document: ProjectDocumentV7 = {
     ...base,
     // 分组 id 10 高于默认 nextId=4；水位太低本身就是内容层 error，会污染本用例。
     nextId: 11,

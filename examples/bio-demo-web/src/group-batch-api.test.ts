@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -125,7 +125,7 @@ interface Harness {
 }
 
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
-  const store = StructModelStore.from(document)
+  const store = openStore(document)
   return {
     store,
     service: {
@@ -152,6 +152,12 @@ function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
 }
 
 /* ───────────────────── 1. 截面：只改框架，跳过面 ───────────────────── */
+
+
+/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
+function openStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(documentV7FromV6Shape(document).document)
+}
 
 test('按组赋值-截面：两根框架改为新截面，面构件如实跳过', () => {
   const { service } = createHarness()
@@ -325,7 +331,7 @@ test('按组赋值：组里没有适用构件 → group-no-applicable-members（
 })
 
 test('按组赋值：文档不自洽时拒绝（不叠加在不自洽的模型上）', () => {
-  const store = StructModelStore.from(baseDocument())
+  const store = openStore(baseDocument())
   // 重复构件 id 是内容层 error（v7 校验器一定报）。
   const broken = {
     ...store.documentV7(),

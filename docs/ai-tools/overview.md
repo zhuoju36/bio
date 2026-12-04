@@ -10,7 +10,7 @@
 
 ## 2. 文档对象模型（回答“改这个会连带什么”）
 
-文档模型是 **v7（joints 一等实体）**；旧 v4 / v5 / v6 文档**只在打开时自动迁移**一次，新文档只写 v7。
+文档模型是 **v7（joints 一等实体）**；打开**只接受 v7**：旧 v4 / v5 / v6 文件显式报 `format-version-unsupported`，不再自动迁移；新文档只写 v7。
 
 1. **节点 joint 是文档实体，有持久 id**：`joints[]` 是唯一几何来源（`{id, coords, name?}`）。构件不存坐标，只存 `joints`（joint id 的有序数组）：frame 2 个、surface 3 / 4 个、solid 4 / 6 / 8 个、Link 2 个。**移动 / 删除 / 锚定都按 joint id**。
 2. **坐标只是创建与显示用语**：`struct.add_member` 允许给 `points` 创建框架（服务端按 1e-6 m 容差复用或新建 joint），之后改几何必须用 `joints`。`struct.get_document` 的构件摘要给 **`joints`（joint id）**；节点清单用 `struct.list_joints`（**返回 joint id + 坐标 + 引用摘要**），单个构件的 `joints` / `jointCoords` 用 `struct.get_member` 取。

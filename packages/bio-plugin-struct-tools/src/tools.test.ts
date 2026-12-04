@@ -11,6 +11,7 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
@@ -33,7 +34,7 @@ import type {
   SpectrumOutcome,
   StructSolverService,
   TimeHistoryOutcome,
-} from '@building-in-one/bio-struct-analysis'
+  ProjectDocumentV7,} from '@building-in-one/bio-struct-analysis'
 import {
   PlasticHingeCapacityRegistryImpl,
   StructWorkbench,
@@ -86,8 +87,8 @@ const STOREY_2: Group = {
   attributes: { elevation: 3, height: 3 },
 }
 
-/** 单跨梁 + 两个工况 + 一个跨工况组合；可选楼层分组（用于 target 投影）。 */
-function beamDocument(groups: readonly Group[] = []): ProjectDocument {
+/** 单跨梁 + 两个工况 + 一个跨工况组合（v6 坐标形状；构造输入）。 */
+function beamDocumentV6(groups: readonly Group[] = []): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -147,6 +148,11 @@ function beamDocument(groups: readonly Group[] = []): ProjectDocument {
       },
     },
   }
+}
+
+/** v7 文档（构造核心把坐标落成 joints）。 */
+function beamDocument(groups: readonly Group[] = []): ProjectDocumentV7 {
+  return documentV7FromV6Shape(beamDocumentV6(groups)).document
 }
 
 /**
@@ -2358,7 +2364,7 @@ function deferred(): Deferred {
 /* ────────────────────── 模态 / 屈曲摘要（T-modal） ────────────────────── */
 
 /** 分析类型不同的同一份梁文档（v4：分析类型按**工况**声明）。 */
-function documentWithAnalysisType(type: string): ProjectDocument {
+function documentWithAnalysisType(type: string): ProjectDocumentV7 {
   const base = beamDocument()
   const firstCaseName = base.loadCases[0]?.name ?? '恒载'
   const baseConfig = {
@@ -2396,9 +2402,26 @@ function documentWithAnalysisType(type: string): ProjectDocument {
           },
         ],
       }
-    case 'response-spectrum':
+    case 'response-spectrum': {
+      // v7 只接受命名谱引用：夹具把点列提升成 responseSpectra 定义。
+      const spectrumId = base.nextId ?? 100
       return {
         ...base,
+        nextId: spectrumId + 1,
+        responseSpectra: [
+          ...(base.responseSpectra ?? []),
+          {
+            id: spectrumId,
+            name: '夹具反应谱',
+            points: [
+              { period: 0.1, value: 2 },
+              { period: 2, value: 0.5 },
+            ],
+            damping: 0.05,
+            unit: 'm/s²',
+            interpolation: 'linear',
+          },
+        ],
         analysisConfig: baseConfig,
         loadCases: [
           ...base.loadCases,
@@ -2415,19 +2438,12 @@ function documentWithAnalysisType(type: string): ProjectDocument {
               modalCase: '模态',
               combination: 'srss',
               damping: 0.05,
-              spectrum: {
-                kind: 'inline',
-                valueKind: 'acceleration',
-                points: [
-                  { period: 0.1, value: 2 },
-                  { period: 2, value: 0.5 },
-                ],
-                interpolation: 'linear',
-              },
+              spectrumId,
             },
           },
         ],
       }
+    }
     case 'time-history':
       return {
         ...base,
@@ -2487,9 +2503,9 @@ function documentWithAnalysisType(type: string): ProjectDocument {
  * 明确拒绝单元均布荷载（内核共旋单元没有 udl 入口）；另有两条工况也会被
  * "一次只跑一条工况"拦下。这里换成一份满足非线性前提的最小文档。
  */
-function nonlinearDocument(): ProjectDocument {
-  const base = beamDocument()
-  return {
+function nonlinearDocument(): ProjectDocumentV7 {
+  const base = beamDocumentV6()
+  return documentV7FromV6Shape({
     ...base,
     patterns: [
       {
@@ -2518,7 +2534,7 @@ function nonlinearDocument(): ProjectDocument {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }
+  }).document
 }
 
 test('struct.run：modal 只给频率/模态数/收敛，不吐振型数组', async () => {
@@ -3185,8 +3201,8 @@ const CAPACITY_SECTION: FrameSectionDef = {
 const CAPACITY_STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E: 2.06e11 }
 
 /** 两根钢梁：容量提案的工具输出形状与排序都靠它。 */
-function steelDocument(): ProjectDocument {
-  return {
+function steelDocument(): ProjectDocumentV7 {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '容量提案工具测试',
@@ -3211,9 +3227,8 @@ function steelDocument(): ProjectDocument {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }
+  }).document
 }
-
 function capacityProposal(
   memberId: number,
   status: PlasticHingeCapacityProposal['status'],
@@ -3515,8 +3530,8 @@ test('struct.run_staged：装配没有阶段化能力时显式失败（不用一
 /* ────────────────────────── struct.validate ────────────────────────── */
 
 /** 把单跨梁文档里所有构件改成引用不存在的截面/材料，制造内容层 error。 */
-function brokenDocument(count = 1): ProjectDocument {
-  const base = beamDocument()
+function brokenDocument(count = 1): ProjectDocumentV7 {
+  const base = beamDocumentV6()
   const members = Array.from({ length: count }, (_, index) => ({
     id: 100 + index,
     kind: 'frame' as const,
@@ -3529,14 +3544,14 @@ function brokenDocument(count = 1): ProjectDocument {
       [index + 1, 0, 0],
     ] satisfies [Point3, Point3],
   }))
-  return {
+  return documentV7FromV6Shape({
     ...base,
     members,
     frameSections: [],
     materials: [],
     // 所有实体 id 都小于水位，校验只报"引用不存在"，不额外报 nextId 问题。
     nextId: 100 + count,
-  }
+  }).document
 }
 
 test('struct.validate：文档自洽时返回 ok、0 条 error，且不改文档/不需要确认', async () => {

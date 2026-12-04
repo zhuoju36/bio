@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   StagedConstructionStage,
@@ -209,7 +209,7 @@ async function harnessWith(document: ProjectDocument): Promise<Harness> {
     await workbench.dispose()
   }
   try {
-    ctx.structAnalysis.open(document)
+    ctx.structAnalysis.open(documentV7FromV6Shape(document).document)
     const service = ctx.structAnalysis
     // 可选能力：本装配（workbench 插件）一定提供，但接口上它是可选的。
     const runStaged = service.runStaged
@@ -726,7 +726,7 @@ test('算例 D（真机）：单阶段自重 ≡ 一次性 gravity（位移/反�
     assert.ok(stage.cumulative.reactions !== undefined && stage.cumulative.endForces !== undefined)
 
     // 换成一次性文档重开（同一份几何/材料/自重样式，只是没有阶段）。
-    harness.ctx.structAnalysis.open(oneShotDoc)
+    harness.ctx.structAnalysis.open(documentV7FromV6Shape(oneShotDoc).document)
     const oneShot = await harness.ctx.structAnalysis.run()
     const oneShotCase = caseResultOf(oneShot.result, '自重')
     assert.ok(

@@ -45,7 +45,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
 import type { DocumentLink, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -158,7 +158,8 @@ async function solveCase(
   document: ProjectDocument,
 ): Promise<{ readonly counts: Record<string, number>; readonly maxUz: number }> {
   assert.ok(FEMRS_PATH !== undefined)
-  const store = new StructModelStore(document)
+  // 夹具用 v6 坐标形状（可读性最好）；仓库只接收 v7，先由构造核心落成 joints。
+  const store = new StructModelStore(documentV7FromV6Shape(document).document)
   const derived = store.derive()
   const counts = derived.model.elements.reduce<Record<string, number>>((tally, element) => {
     tally[element.type] = (tally[element.type] ?? 0) + 1

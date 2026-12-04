@@ -10,10 +10,11 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  documentV7FromV6Shape,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   MaterialDef,
-  ProjectDocument,
+  ProjectDocumentV7,
   FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -53,8 +54,8 @@ const STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E: 2.06e11
 
 const CAPACITY = { myI: 5.1998625e5, mzI: 2.4202125e5, myJ: 5.1998625e5, mzJ: 2.4202125e5 } as const
 
-function document(): ProjectDocument {
-  return {
+function document(): ProjectDocumentV7 {
+  return documentV7FromV6Shape({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '容量提案编排测试',
@@ -81,7 +82,7 @@ function document(): ProjectDocument {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }
+  }).document
 }
 
 function proposal(
@@ -302,7 +303,7 @@ test('回填：只写 unset + differs，consistent 进 skipped；一次撤销全
 
 test('回填：已有容量被覆盖时 notes 记录"旧值 → 新值"，并保留 alpha', () => {
   const doc = document()
-  const withAlpha: ProjectDocument = {
+  const withAlpha: ProjectDocumentV7 = {
     ...doc,
     members: doc.members.map((member) =>
       member.id === 2
@@ -390,7 +391,7 @@ test('回填：provider 违约修改传入文档，不污染写入内容', () =>
 
 test('回填：只设一端（differs）→ 补齐两端，旧值只有已声明的那端出现在 notes', () => {
   const doc = document()
-  const partial: ProjectDocument = {
+  const partial: ProjectDocumentV7 = {
     ...doc,
     members: doc.members.map((member) =>
       member.id === 1
