@@ -16,6 +16,7 @@
  * 提示条若用了没实现的 API，测试会以 TypeError 失败，而不是在浏览器里才崩。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import * as promptModule from './prompt.js'
@@ -427,4 +428,17 @@ test('destroy：解绑 Esc、清空 DOM；销毁后所有方法都是安全的�
   bar.set({ state: 'error', message: 'x' })
   assert.equal(host.childNodes.length, 0)
   assert.equal(host.style.display, 'none')
+})
+
+test('视口回执：一次性状态回执不再写常驻提示条（prompt.error 已清零）', () => {
+  const source = readFileSync(new URL('./viewport.js', import.meta.url), 'utf8')
+  // 需求 1：删除被拒 / 批量回滚 / 创建失败等回执走短暂 toast；提示条只保留
+  // command / busy 这类"还要用户下一步"的状态。
+  assert.doesNotMatch(source, /prompt\.error\(/, '视口不应再调用 prompt.error')
+  // 用户原话点名的「节点仍被引用」场景，必须走 warn toast。
+  assert.match(
+    source,
+    /showToast\(t\('struct\.viewport\.menu\.derived-node'\), 'warn'\)/,
+    '被引用节点不能删的回执应走 warn toast',
+  )
 })

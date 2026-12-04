@@ -990,11 +990,12 @@ test('功能区：注册 struct.define.material / section / 材料库 / 截面�
   assert.ok(commands.has('struct.define.material-library'))
   assert.ok(commands.has('struct.define.section-library'))
   assert.equal(commands.get('struct.define.material').tab, 'define')
-  // P349：框架 / 面截面定义从「定义」页迁到对象页签；截面组排在指定组之后。
+  // P349：框架 / 面截面定义从「定义」页迁到对象页签；需求 3 起「截面」组
+  // 排在页签最前（10），高于绘制 20 / 指定 30 / 视图 40。
   assert.equal(commands.get('struct.define.frame-section').tab, 'frames')
-  assert.equal(commands.get('struct.define.frame-section').order, 26)
+  assert.equal(commands.get('struct.define.frame-section').order, 10)
   assert.equal(commands.get('struct.define.surface-section').tab, 'surfaces')
-  assert.equal(commands.get('struct.define.surface-section').order, 34)
+  assert.equal(commands.get('struct.define.surface-section').order, 10)
   assert.equal(commands.get('struct.define.frame-section').group, 'section')
   assert.equal(commands.get('struct.define.surface-section').group, 'section')
   assert.equal(

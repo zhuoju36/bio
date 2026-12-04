@@ -74,6 +74,12 @@ test('结构：标题、刻度列（左）、颜色条（右）、脚注；P340 
   assert.equal(root.children[0]?.textContent, '位移 (mm)')
   assert.equal(ticks(root).children.length, 3)
   assert.equal(ticks(root).children[0]?.textContent, '12.000')
+  // 需求 7：刻度标签右对齐（等宽数字已在基础样式里）。
+  assert.match(ticks(root).style.cssText, /text-align:\s*right/, '刻度列右对齐')
+  assert.match(ticks(root).style.cssText, /font-variant-numeric:\s*tabular-nums/, '等宽数字')
+  for (const tick of ticks(root).children) {
+    assert.match(tick.style.cssText, /text-align:\s*right/, '每个刻度也右对齐')
+  }
   assert.equal(fakeStyleValue(swatch(root), 'height'), `${layout.barHeight}px`)
   assert.equal(fakeStyleValue(swatch(root), 'width'), `${layout.barWidth}px`)
   assert.equal(fakeStyleValue(swatch(root), 'background'), 'linear-gradient(to top, red, blue)')

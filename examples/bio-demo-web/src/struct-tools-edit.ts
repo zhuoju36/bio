@@ -67,6 +67,7 @@ import {
   updateMemberFromCoordsRequest,
   mirrorRequest,
   jointPatchRequest,
+  jointsBatchRemoveRequest,
   jointsJoinRequest,
   jointSplitRequest,
   nodesRequest,
@@ -84,6 +85,7 @@ import {
   previewTransform,
   transformCommandLabel,
 } from '@building-in-one/bio-struct-model'
+import type { MemberCascadeRemoval } from '@building-in-one/bio-struct-model'
 import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
 import {
@@ -249,6 +251,53 @@ const EDIT_SUMMARY_FIELDS = {
     description: '求解结果是否已因本次编辑而过期（过期需重新 struct.run）',
   },
   note: { type: 'string' as const, required: true as const, description: '一句话结论' },
+}
+
+/**
+ * 删除工具输出里的**级联汇总**（`cascaded`）：只给计数 + notes。
+ *
+ * 为什么不把整个 `MemberCascadeRemoval` 原样塞进 schema：逐条 `patternId +
+ * loadIndex` 对模型没有可读性，也撑大输出 token；模型需要的是"顺带删了几行
+ * 荷载 / 解除了几个编组 / 删了几条刚性连接"，以及 notes 里"删了哪条"。
+ * 程序化调用方（HTTP）拿到的仍是完整清单，这里只做人类/模型可读的投影。
+ */
+const CASCADE_SUMMARY_SCHEMA = {
+  type: 'object' as const,
+  description:
+    '顺带修正的引用汇总：荷载行 / 时程荷载行 / 编组成员关系 / 刚性连接的**数量**，' +
+    '以及逐条说明（例如删了哪条刚性连接）。没有顺带修正时不出现本字段。',
+  properties: {
+    patternLoads: { type: 'number' as const, required: true as const, description: '顺带删除的荷载样式行数' },
+    timeSeriesLoads: { type: 'number' as const, required: true as const, description: '顺带删除的时程荷载行数' },
+    groups: { type: 'number' as const, required: true as const, description: '顺带解除成员关系的编组数' },
+    rigidLinks: { type: 'number' as const, required: true as const, description: '顺带整条删除的刚性连接数' },
+    notes: {
+      type: 'array' as const,
+      required: true as const,
+      items: { type: 'string' as const },
+      description: '逐条说明（删了哪条刚性连接 / 哪一端不存在）',
+    },
+  },
+}
+
+/** 完整级联清单 → 工具输出的计数投影（无级联时返回 `undefined`）。 */
+function cascadeSummaryOf(
+  summary: MemberCascadeRemoval | undefined,
+): {
+  readonly patternLoads: number
+  readonly timeSeriesLoads: number
+  readonly groups: number
+  readonly rigidLinks: number
+  readonly notes: readonly string[]
+} | undefined {
+  if (summary === undefined) return undefined
+  return {
+    patternLoads: summary.patternLoads.length,
+    timeSeriesLoads: summary.timeSeriesLoads.length,
+    groups: summary.groups?.length ?? 0,
+    rigidLinks: summary.rigidLinks?.length ?? 0,
+    notes: [...(summary.notes ?? [])],
+  }
 }
 
 function summarize(
@@ -1233,23 +1282,32 @@ function deleteMembersTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.delete_members',
     impact: 'reversible',
     description:
-      '按 id 批量删除构件。默认**不级联**：构件仍被支座 / 样式荷载 / 时程荷载引用时' +
-      '整批拒绝并列出引用（先在应用里确认，或用 cascade:true 一并删除）。' +
+      '按 id 批量删除构件。**缺省自动修正引用**：构件级荷载行（线 / 面 / 温度 / 应变 / ' +
+      '实体面压力）与时程荷载行一并删除，构件侧的编组成员关系随之消失——响应里的 ' +
+      '`cascaded` 列出顺带删了什么（荷载行数 / 编组数 / notes），不会因为"仍有引用"而拒绝。' +
+      '`cascade:false` 才是显式拒绝模式：任一引用存在就整批拒绝并列出引用方（确认对话框用）。' +
       '一次调用 = 1 步历史；任一失败整批回滚。删除后旧结果过期。',
     parameters: {
       ids: IDS_PARAM,
       cascade: {
         type: 'boolean',
         description:
-          'true = 连同引用该构件的支座 / 样式荷载行 / 时程荷载一起删除；缺省拒绝带引用的删除',
+          '缺省 true = 自动修正引用（一并删荷载行 / 时程荷载行，编组成员关系随构件消失）；' +
+          'false = 有引用时整批拒绝并列出引用方（确认对话框用）',
       },
     },
     output: {
-      schema: { type: 'object', properties: { ...EDIT_SUMMARY_FIELDS } },
+      schema: { type: 'object', properties: { ...EDIT_SUMMARY_FIELDS, cascaded: CASCADE_SUMMARY_SCHEMA } },
       render: (args, value) => [
         {
           type: 'text',
-          text: `已删除 ${value.changed} 个构件${args.cascade === true ? '（含引用）' : ''}；${value.note}`,
+          text:
+            `已删除 ${value.changed} 个构件` +
+            (value.cascaded === undefined
+              ? ''
+              : `（顺带删除 ${value.cascaded.patternLoads} 行荷载 / ${value.cascaded.timeSeriesLoads} 行时程荷载、` +
+                `解除 ${value.cascaded.groups} 个编组关系）`) +
+            `；${value.note}`,
         },
       ],
     },
@@ -1260,19 +1318,23 @@ function deleteMembersTool(deps: StructEditToolDeps): ToolDescriptor {
         (analysis) =>
           membersBatchRemoveRequest(analysis, {
             ids: [...args.ids],
-            ...(args.cascade === true ? { cascade: true } : {}),
+            ...(args.cascade === false ? { cascade: false } : {}),
           }),
         (result) => issuesText(result.ok ? [] : result.issues),
       )
       if (!value.ok) throw new ToolDomainError('批量删除被拒绝。')
       const analysis = requireAnalysis(deps)
-      return summarize(analysis, session, {
-        changed: recorded ? args.ids.length : 0,
-        ids: [...args.ids],
-        fields: ['members'],
-        recorded,
-        note: `已删除 ${args.ids.length} 个构件`,
-      })
+      const cascaded = cascadeSummaryOf(value.cascaded)
+      return {
+        ...summarize(analysis, session, {
+          changed: recorded ? args.ids.length : 0,
+          ids: [...args.ids],
+          fields: ['members'],
+          recorded,
+          note: `已删除 ${args.ids.length} 个构件`,
+        }),
+        ...(cascaded === undefined ? {} : { cascaded }),
+      }
     },
   })
 }
@@ -1807,11 +1869,12 @@ function deleteJointTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.delete_joint',
     impact: 'reversible',
     description:
-      '删除一个**孤立节点（joint）**（按 joint id；孤立 = 没有被任何构件 / 连接 / 编组引用）。' +
-      'joint 是持久实体：仍被构件节点 / Link / 刚性连接 / 编组节点引用时' +
-      '**整条拒绝**并列出引用方——先解除引用（删连接、移动构件、从编组移除）再删。' +
-      '本工具只删孤立节点，**不会**删除构件节点或任何结构对象；' +
-      '一条命令 = 一步撤销，失败不写文档、不占撤销步。',
+      '删除一个节点（joint，按 joint id）。**缺省自动修正引用**（本次行为变更）：锚在该节点上的' +
+      '节点荷载 / 强制位移行、编组节点成员、一端落在该节点的刚性连接、时程荷载行一并删除，' +
+      '响应里的 `cascaded` 列出顺带删了什么。' +
+      '构件端点 / 内部连接点（含 Link）仍**整条拒绝**并列出引用方——构件不能没有节点，' +
+      '先改构件几何 / 删连接 / 用 join_joints 合并再删。' +
+      '一条命令 = 一步撤销，失败不写文档、不占撤销步。节点很多时用 struct.delete_joints。',
     parameters: {
       id: {
         type: 'number',
@@ -1837,6 +1900,7 @@ function deleteJointTool(deps: StructEditToolDeps): ToolDescriptor {
           canUndo: { type: 'boolean', required: true },
           recorded: { type: 'boolean', required: true },
           resultStale: { type: 'boolean', required: true },
+          cascaded: CASCADE_SUMMARY_SCHEMA,
           note: { type: 'string', required: true },
         },
       },
@@ -1846,6 +1910,11 @@ function deleteJointTool(deps: StructEditToolDeps): ToolDescriptor {
           text:
             `已删除节点 #${value.id}` +
             `${Array.isArray(value.point) ? `（${formatJointPoint(asPoint3(value.point as number[], 'point'))}）` : ''}` +
+            (value.cascaded === undefined
+              ? ''
+              : `（顺带删除 ${value.cascaded.patternLoads} 行节点荷载、` +
+                `解除 ${value.cascaded.groups} 个编组关系、删除 ${value.cascaded.rigidLinks} 条刚性连接` +
+                `${value.cascaded.notes.length === 0 ? '' : `：${value.cascaded.notes.join('；')}`}）`) +
             `；${value.note}`,
         },
       ],
@@ -1862,14 +1931,114 @@ function deleteJointTool(deps: StructEditToolDeps): ToolDescriptor {
       )
       if (!value.ok) throw new ToolDomainError('删除节点被拒绝。')
       const state = session.historyState()
+      const cascaded = cascadeSummaryOf(value.cascaded)
       return {
         id: args.id,
         ...(joint === undefined ? {} : { point: [joint.coords[0], joint.coords[1], joint.coords[2]] }),
         canUndo: state.canUndo,
         recorded,
         resultStale: resultStaleOf(analysis),
+        ...(cascaded === undefined ? {} : { cascaded }),
         note:
-          (recorded ? '已删除孤立节点；已记 1 步历史（可撤销）' : '节点没有变化，未记历史') +
+          (recorded ? '已删除节点；已记 1 步历史（可撤销）' : '节点没有变化，未记历史') +
+          (resultStaleOf(analysis) ? '；旧结果已过期，需要重新 struct.run' : ''),
+      }
+    },
+  })
+}
+
+/**
+ * **批量删除节点**（`struct.delete_joints`）：一次调用 = 一条命令 = 一步撤销。
+ *
+ * 与 `struct.delete_joint` 的差别只有"批量 + 性能"：服务端 `store.removeJoints`
+ * 一次文档扫描构造删后文档、一条命令写入，1000 个节点不会做 1000 次全量派生 /
+ * 1000 个撤销步。语义与单条一致（缺省自动修正引用；构件引用仍拒绝），
+ * `cascade:false` 保留"列出引用并拒绝"给确认对话框。
+ */
+function deleteJointsTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.delete_joints',
+    impact: 'reversible',
+    description:
+      '按 id **批量删除节点**（joint）。缺省**自动修正引用**（本次行为变更）：从 groups[].jointIds ' +
+      '移除该节点、删除锚在它上面的节点荷载 / 强制位移行、整条删除一端落在它的刚性连接、' +
+      '删除时程荷载行；响应里的 `cascaded` 列出顺带删了什么（荷载行 / 编组 / 刚性连接 + notes）。' +
+      '构件端点 / 内部连接点（含 Link）仍整条拒绝并列出引用方——先改构件几何 / 删连接。' +
+      '`cascade:false` = 任何引用都整批拒绝并列出（确认对话框用）。' +
+      '一次调用 = **一步撤销**（不是 N 步），任一失败整批回滚、零写入；比逐条 delete_joint 快得多。',
+    parameters: {
+      joints: {
+        type: 'array',
+        required: true,
+        items: { type: 'number', integer: true, minimum: 1 },
+        description: '要删除的 joint id 数组（正整数、非空；先用 struct.list_joints 查）；一次调用 = 一步历史',
+      },
+      cascade: {
+        type: 'boolean',
+        description:
+          '缺省 true = 自动修正引用（删荷载行 / 编组关系 / 刚性连接 / 时程荷载行）；' +
+          'false = 有引用时整批拒绝并列出引用方（确认对话框用）',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          changed: { type: 'number', required: true, description: '删除的节点数' },
+          ids: {
+            type: 'array',
+            required: true,
+            items: { type: 'number' },
+            description: '删除的 joint id（与请求同序、已去重）',
+          },
+          canUndo: { type: 'boolean', required: true },
+          recorded: { type: 'boolean', required: true },
+          members: { type: 'number', required: true, description: '删除后的构件总数' },
+          resultStale: { type: 'boolean', required: true },
+          cascaded: CASCADE_SUMMARY_SCHEMA,
+          note: { type: 'string', required: true },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已删除 ${value.changed} 个节点` +
+            (value.cascaded === undefined
+              ? ''
+              : `（顺带删除 ${value.cascaded.patternLoads} 行节点荷载 / ` +
+                `${value.cascaded.timeSeriesLoads} 行时程荷载、解除 ${value.cascaded.groups} 个编组关系、` +
+                `删除 ${value.cascaded.rigidLinks} 条刚性连接）`) +
+            `；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const { value, recorded, session } = runEdit(
+        deps,
+        `删除 ${args.joints.length} 个节点`,
+        (analysis) =>
+          jointsBatchRemoveRequest(analysis, {
+            ids: [...args.joints],
+            ...(args.cascade === false ? { cascade: false } : {}),
+          }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('批量删除节点被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const cascaded = cascadeSummaryOf(value.cascaded)
+      return {
+        changed: recorded ? args.joints.length : 0,
+        ids: [...args.joints],
+        canUndo: session.historyState().canUndo,
+        recorded,
+        members: memberCountOf(analysis),
+        resultStale: resultStaleOf(analysis),
+        ...(cascaded === undefined ? {} : { cascaded }),
+        note:
+          (recorded
+            ? `已删除 ${args.joints.length} 个节点；已记 1 步历史（可撤销）`
+            : '节点没有变化，未记历史') +
           (resultStaleOf(analysis) ? '；旧结果已过期，需要重新 struct.run' : ''),
       }
     },
@@ -4165,6 +4334,7 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     addSurfaceMemberTool(deps),
     addJointTool(deps),
     deleteJointTool(deps),
+    deleteJointsTool(deps),
     setJointSupportTool(deps),
     setJointCsysTool(deps),
     renameJointTool(deps),
@@ -4203,6 +4373,7 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.add_surface_member',
   'struct.add_joint',
   'struct.delete_joint',
+  'struct.delete_joints',
   'struct.set_joint_support',
   'struct.set_joint_csys',
   'struct.add_link',

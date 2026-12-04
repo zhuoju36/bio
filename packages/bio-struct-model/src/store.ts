@@ -795,6 +795,15 @@ export function collectMemberReferences(
   )
 }
 
+/**
+ * 一次删除**顺带修正**了哪些引用（`removeMember(s)` / `removeJoint(s)` 共用形状）。
+ *
+ * 字段是"逐条清单"而不是一个总数：界面要能说清"顺带删了哪几行荷载 / 解除了哪个
+ * 编组成员 / 删掉了哪条刚性连接"。`patternLoads` / `timeSeriesLoads` 沿用 P52 的
+ * 形状；`groups` / `rigidLinks` / `notes` 是本次"自动修正引用"新增的两类，
+ * **为空时整个字段省略**——没有级联的删除响应里不会多出空数组，旧调用方
+ * （按 `{patternLoads, timeSeriesLoads}` 读）逐字段比较仍然成立。
+ */
 export interface MemberCascadeRemoval {
   readonly patternLoads: readonly { readonly patternId: number; readonly loadIndex: number }[]
   readonly timeSeriesLoads: readonly {
@@ -802,19 +811,48 @@ export interface MemberCascadeRemoval {
     readonly loadIndex: number
     readonly dof: number | string
   }[]
+  /**
+   * 被顺带解除的**编组**关系（组 id，升序去重）。
+   *
+   * 两类来源同一个字段：删构件时是构件侧 `members[].groupIds`（v7 的成员关系
+   * 只存在构件一侧，删构件即消失）；删结点时是组侧 `groups[].jointIds` 里被移除
+   * 的那个 id。界面只用"哪些组变了"，不需要区分——组 id 在两种删除里都唯一。
+   */
+  readonly groups?: readonly number[]
+  /** 因一端结点被删除而**整条删除**的刚性连接 id（升序；只可能出现在删结点时）。 */
+  readonly rigidLinks?: readonly number[]
+  /** 人可读的逐条说明（目前用于"删了哪条刚性连接"）；响应里的 `notes` 原样透出。 */
+  readonly notes?: readonly string[]
 }
 
-/** {@link StructModelStore.removeMember} 的选项。 */
+/** 结点删除与构件删除共用同一份级联汇总形状（HTTP 响应的 `cascaded` 直接透出）。 */
+export type JointCascadeRemoval = MemberCascadeRemoval
+
+/**
+ * {@link StructModelStore.removeMember} / `removeMembers` 的选项。
+ *
+ * ## 默认值在本次需求里**翻转**
+ *
+ * 旧语义：缺省拒绝带引用的删除，`cascade: true` 才连带删荷载行。用户明确要求
+ * "删除时同时修正编组 / 荷载样式等对象对它的引用"，因此缺省改为**自动修正**：
+ * 同一条撤销命令里删构件 **和**引用它的荷载行、时程荷载；构件的编组成员关系
+ * 随构件一起消失（v7 的成员关系存在构件侧）。
+ *
+ * `cascade: false` 保留旧的确认对话框语义：先列引用、有引用就整批拒绝、不写文档。
+ */
 export interface RemoveMemberOptions {
   /**
-   * `true`：在同一条撤销命令里删除构件**和**引用它的荷载行（含时程荷载）。
-   * 支座是结点属性，不在构件引用里——删构件不会顺带删支座，也不需要级联。
+   * `false`：显式拒绝模式——任一目标仍有引用时整批拒绝并列出引用者（不写文档、
+   * 不占撤销步）。供"先看清单、用户确认后再删"的对话框使用。
    *
-   * 缺省 / `false`：保持原有守卫——有引用时拒绝删除并列出引用者。界面在
-   * 用户确认"删除（含引用）"之后才传 `true`；脚本与工具不确认时仍拿不到静默级联。
+   * 缺省 / `true`：**自动修正引用**（本次行为变更）。构件级荷载行 / 时程荷载行
+   * 在同一条命令里删除；构件侧的编组成员关系随构件消失并计入汇总。
    */
   readonly cascade?: boolean
 }
+
+/** {@link StructModelStore.removeJoint} / `removeJoints` 的选项（语义同构件删除）。 */
+export type RemoveJointOptions = RemoveMemberOptions
 
 /**
  * 从时程工况的 `spec.loads` 里移走所有指向这批构件的行。
@@ -846,14 +884,6 @@ function stripTimeSeriesReferencesForMembers(
   return changed ? next : loadCases
 }
 
-/** 单条删除路径：语义与 {@link stripTimeSeriesReferencesForMembers} 完全一致。 */
-function stripTimeSeriesReferences(
-  loadCases: readonly DocumentLoadCase[],
-  memberId: number,
-): readonly DocumentLoadCase[] {
-  return stripTimeSeriesReferencesForMembers(loadCases, new Set([memberId]))
-}
-
 /** v7 荷载样式：从构件级荷载行里移走指向这批构件的条目（空样式保留）。 */
 function stripPatternLoadReferencesForMembersV7(
   patterns: readonly LoadPatternV7[],
@@ -875,12 +905,224 @@ function stripPatternLoadReferencesForMembersV7(
   return changed ? next : patterns
 }
 
-/** 单条删除路径：语义与 {@link stripPatternLoadReferencesForMembersV7} 完全一致。 */
-function stripPatternLoadReferencesV7(
+/* ───────────── 删除时的"自动修正引用"：批量删除共用的纯函数 ─────────────
+ *
+ * 这些函数只回答"删掉这批 id 后，文档里还有哪些地方在引用它们"，**一次遍历**
+ * 各集合，不再对每个 id 重扫全文。批量删除 1000 个结点时逐 id 调
+ * `#jointReferenceSites` 是 O(ids × (M+L+G))（10 万构件下不可接受），而这里
+ * 每个集合只扫一遍：O(M + L + G + R)。
+ */
+
+/** 归一化"批量删除"的 id 列表：去重、保序、只认正整数（非整数 / 0 / 负数 / NaN 忽略）。 */
+function normalizeRemovalIds(ids: readonly number[]): number[] {
+  const normalized: number[] = []
+  const seen = new Set<number>()
+  for (const candidate of ids) {
+    if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) continue
+    if (seen.has(candidate)) continue
+    seen.add(candidate)
+    normalized.push(candidate)
+  }
+  return normalized
+}
+
+/** 升序去重：汇总里的组 / 刚性连接 id 顺序不应取决于文档顺序或输入顺序。 */
+function sortedUniqueIds(ids: Iterable<number>): number[] {
+  return [...new Set(ids)].sort((left, right) => left - right)
+}
+
+/** 没有级联时的空汇总（字段形状与旧响应逐一相同，见 {@link MemberCascadeRemoval}）。 */
+function emptyCascadeRemoval(): MemberCascadeRemoval {
+  return { patternLoads: [], timeSeriesLoads: [] }
+}
+
+/**
+ * 批量删除构件时顺带消失的**编组成员关系**（组 id 升序去重）。
+ *
+ * v7 的成员关系只存在构件一侧（`members[].groupIds`），组里没有 `memberIds`
+ * 可清：删构件后这些组的关系自然不存在了。这里把它们列进汇总，是为了让界面
+ * 能说清"顺带从哪些组里移除了成员"，而不是静默改变组的成员计数。
+ */
+function memberGroupIdsOf(members: readonly DocumentMemberV7[]): number[] {
+  const ids: number[] = []
+  for (const member of members) {
+    for (const groupId of member.groupIds ?? []) ids.push(groupId)
+  }
+  return sortedUniqueIds(ids)
+}
+
+/**
+ * 从 `groups[].jointIds` 里移除这批结点 id（空成员数组合并成省略字段）。
+ *
+ * 组是 v7 里**唯一**把结点成员关系存在组侧的地方（ADR-0057 之后组没有
+ * `memberIds`），所以删结点必须显式改写组；否则组会稳定指向一个不存在的
+ * joint，校验器报 `group-joint-dangling`，而用户看不出是哪次删除造成的。
+ */
+function stripGroupJointReferences(
+  groups: readonly GroupV7[],
+  jointIds: ReadonlySet<number>,
+): { readonly groups: readonly GroupV7[]; readonly touched: readonly number[] } {
+  const touched: number[] = []
+  let changed = false
+  const next = groups.map((group) => {
+    const jointIdsField: unknown = group['jointIds']
+    if (!Array.isArray(jointIdsField)) return group
+    let removed = false
+    const kept: unknown[] = []
+    for (const entry of jointIdsField) {
+      if (typeof entry === 'number' && jointIds.has(entry)) {
+        removed = true
+        continue
+      }
+      kept.push(entry)
+    }
+    if (!removed) return group
+    changed = true
+    touched.push(group.id)
+    if (kept.length === 0) {
+      // 规范化：空数组合并成省略字段（与 store 写组的规则同口径）。
+      const { jointIds: _removed, ...rest } = group
+      void _removed
+      return rest as GroupV7
+    }
+    return { ...group, jointIds: kept as number[] }
+  })
+  return { groups: changed ? next : groups, touched }
+}
+
+/**
+ * 从荷载样式里移除锚在这批结点上的**节点荷载 / 强制位移**行。
+ *
+ * 只认 `kind === 'nodal' | 'displacement'` 且 `joint` 命中目标：线 / 面 /
+ * 温度 / 应变 / 实体面压力锚在构件上，删结点不会让它们悬空（它们由删构件的
+ * 级联负责）。空的荷载样式**保留**——删样式是另一个决定（工况还在引用它）。
+ */
+function stripJointLoadReferences(
   patterns: readonly LoadPatternV7[],
-  memberId: number,
-): readonly LoadPatternV7[] {
-  return stripPatternLoadReferencesForMembersV7(patterns, new Set([memberId]))
+  jointIds: ReadonlySet<number>,
+): {
+  readonly patterns: readonly LoadPatternV7[]
+  readonly removed: readonly { readonly patternId: number; readonly loadIndex: number }[]
+} {
+  const removed: { patternId: number; loadIndex: number }[] = []
+  let changed = false
+  const next = patterns.map((pattern) => {
+    const loads: unknown = pattern.loads
+    if (!Array.isArray(loads)) return pattern
+    let patternChanged = false
+    const kept: LoadV7[] = []
+    for (const [loadIndex, load] of loads.entries()) {
+      if (isRecord(load) && (load['kind'] === 'nodal' || load['kind'] === 'displacement')) {
+        const joint = load['joint']
+        if (typeof joint === 'number' && jointIds.has(joint)) {
+          removed.push({ patternId: pattern.id, loadIndex })
+          patternChanged = true
+          continue
+        }
+      }
+      kept.push(load as LoadV7)
+    }
+    if (!patternChanged) return pattern
+    changed = true
+    return { ...pattern, loads: kept }
+  })
+  return { patterns: changed ? next : patterns, removed }
+}
+
+/**
+ * 删除一端已不存在结点的**刚性连接**（整条）。
+ *
+ * 刚性连接不是"引用清单里的一条备注"：`master` / `slave` 任一不存在，约束
+ * 就无法成立（派生会报 `rigid-link-joint-missing`）。删结点时保留半条连接只会
+ * 让文档变成"打不开 / 算不了"的状态，所以整条删除，并在 `notes` 里说明删的是
+ * 哪条、哪一端——用户才能判断"这条 MPC 是不是本来就该删"。
+ */
+function stripRigidLinksForJoints(
+  rigidLinks: readonly DocumentRigidLinkV7[],
+  jointIds: ReadonlySet<number>,
+): {
+  readonly rigidLinks: readonly DocumentRigidLinkV7[]
+  readonly removed: readonly number[]
+  readonly notes: readonly string[]
+} {
+  const removed: number[] = []
+  const notes: string[] = []
+  const kept: DocumentRigidLinkV7[] = []
+  for (const link of rigidLinks) {
+    const masterGone = jointIds.has(link.master)
+    const slaveGone = jointIds.has(link.slave)
+    if (!masterGone && !slaveGone) {
+      kept.push(link)
+      continue
+    }
+    removed.push(link.id)
+    const end = masterGone ? 'master' : 'slave'
+    const joint = masterGone ? link.master : link.slave
+    notes.push(
+      `删除刚性连接 ${link.id}：它的 ${end} 端结点 ${joint} 被删除，` +
+        '一端不存在即无法成立（保留半条只会让文档校验报刚性连接悬空）。',
+    )
+  }
+  return { rigidLinks: removed.length === 0 ? rigidLinks : kept, removed, notes }
+}
+
+/**
+ * 防御性清理时程荷载里**把施加点写成 joint** 的行。
+ *
+ * 当前文档契约里 `spec.loads[].target` 是 `{ member, end }`（施加点是构件端点，
+ * 没有 joint 字段），所以删结点**不会**命中任何正常行。这里仍按 `target.joint`
+ * 过滤，是为了覆盖手工改坏 / 未来形状的外部文档：那种行在删结点后会指向一个
+ * 不存在的施加点，而校验器未必报得出来。正常文档只付一次数组遍历，返回原数组。
+ */
+function stripTimeSeriesJointReferences(
+  loadCases: readonly DocumentLoadCase[],
+  jointIds: ReadonlySet<number>,
+): {
+  readonly loadCases: readonly DocumentLoadCase[]
+  readonly removed: readonly { caseName: string; loadIndex: number; dof: number | string }[]
+} {
+  const removed: { caseName: string; loadIndex: number; dof: number | string }[] = []
+  let changed = false
+  const next = loadCases.map((loadCase) => {
+    if (loadCase.type !== 'time-history') return loadCase
+    const loads: unknown = loadCase.spec.loads
+    if (!Array.isArray(loads)) return loadCase
+    let caseChanged = false
+    const kept: unknown[] = []
+    for (const [loadIndex, load] of loads.entries()) {
+      if (isRecord(load)) {
+        const target: unknown = load['target']
+        if (isRecord(target)) {
+          const joint = target['joint']
+          if (typeof joint === 'number' && jointIds.has(joint)) {
+            const dof = load['dof']
+            removed.push({
+              caseName: loadCase.name,
+              loadIndex,
+              dof: typeof dof === 'number' && Number.isFinite(dof) ? dof : describeValue(dof),
+            })
+            caseChanged = true
+            continue
+          }
+        }
+      }
+      kept.push(load)
+    }
+    if (!caseChanged) return loadCase
+    changed = true
+    return { ...loadCase, spec: { ...loadCase.spec, loads: kept as readonly DocumentTimeSeriesLoad[] } }
+  })
+  return { loadCases: changed ? next : loadCases, removed }
+}
+
+/** 汇总里"顺带移除了多少处"（只用于命令标签的括号说明，不参与语义）。 */
+function cascadeRemovalCount(summary: MemberCascadeRemoval): number {
+  return (
+    summary.patternLoads.length +
+    summary.timeSeriesLoads.length +
+    (summary.groups?.length ?? 0) +
+    (summary.rigidLinks?.length ?? 0)
+  )
 }
 
 /** v7 顶层集合 = v6 的集合 + `joints`（`links` 在 v7 并入 members）。 */
@@ -5134,52 +5376,27 @@ export class StructModelStore {
   /**
    * 删除构件——可撤销。
    *
-   * ## 两种模式
+   * ## 两种模式（默认值已翻转）
    *
-   * - **缺省（守卫生效）**：仍被荷载引用时**拒绝删除**并逐条列出引用者。
-   *   级联清理若不在用户确认下发生，荷载会悄悄变成悬空引用，下一次显式派生
-   *   才炸，而报告里看不出是谁删的——所以脚本与工具默认拿不到静默级联。
-   * - **`{ cascade: true }`**：在同一条命令里删除构件**和**引用它的荷载样式行、
-   *   时程工况 `spec.loads` 里的行。一次 Ctrl+Z 全部恢复。空荷载样式**保留**
-   *   （删样式是另一个决定：它会让工况对样式的引用一起失效）。
+   * - **缺省 = 自动修正引用**：在同一条命令里删除构件、引用它的构件级荷载行
+   *   （`line` / `surface` / `temperature` / `strain` / `face-pressure`）与时程
+   *   工况 `spec.loads` 里的行；构件侧的编组成员关系随构件消失并计入汇总。
+   *   这是用户要求的"删除时同时修正编组 / 荷载样式等其他对象的引用"，不再是
+   *   "有引用就报错"。空荷载样式**保留**（删样式是另一个决定：它会让工况对
+   *   样式的引用一起失效）。
+   * - **`{ cascade: false }` = 显式拒绝**：任一引用存在就整条拒绝并逐条列出，
+   *   不写文档、不占撤销步。供确认对话框"先看清单、用户点删除后才写"使用。
    *
    * **结点不回收**：构件的 joint 保留为"没有构件引用的 joint"（孤立结点）。
    * joint id 是持久身份，回收后再画回一根构件会拿到新 id，编组 / 结果绑定 /
    * AI 引用全部失效。支座因此也不会悬空（它锚在 joint 上）。
    *
-   * @returns `cascade: true` 时返回实际移除了哪些引用；缺省模式返回 `undefined`。
+   * @returns 本次顺带移除了哪些引用（无级联时是 `{patternLoads:[],timeSeriesLoads:[]}`）。
    */
-  removeMember(id: number, options: RemoveMemberOptions = {}): MemberCascadeRemoval | undefined {
+  removeMember(id: number, options: RemoveMemberOptions = {}): MemberCascadeRemoval {
     const member = this.memberV7(id)
     if (!member) throw new Error(`未知构件: ${id}`)
-    const report = collectMemberReferences(this.#doc, id)
-    const cascade = options.cascade === true
-    if (!cascade) {
-      if (report.total > 0) throw new Error(this.#memberReferenceMessage(id, member, report))
-      return this.#removeMemberOnly(id)
-    }
-
-    const removed: ProjectDocumentV7 = {
-      ...this.#doc,
-      members: removeById(this.#doc.members, id),
-      patterns: stripPatternLoadReferencesV7(this.#doc.patterns, id),
-      loadCases: stripTimeSeriesReferences(this.#doc.loadCases, id),
-    }
-    const summary: MemberCascadeRemoval = {
-      patternLoads: report.patternLoads.map((reference) => ({
-        patternId: reference.patternId,
-        loadIndex: reference.loadIndex,
-      })),
-      timeSeriesLoads: report.timeSeriesLoads.map((reference) => ({
-        caseName: reference.caseName,
-        loadIndex: reference.loadIndex,
-        dof: reference.dof,
-      })),
-    }
-    const label =
-      report.total > 0 ? `删构件 ${id}（含 ${report.total} 处引用）` : `删构件 ${id}`
-    this.#applyDocumentV7Command(label, removed, [id])
-    return summary
+    return this.#removeMembersNormalized([id], options, [id])
   }
 
   /**
@@ -5194,10 +5411,11 @@ export class StructModelStore {
    * - **归一化**：去重、保序、只认正整数（非整数 / 0 / 负数 / `NaN` 直接忽略）；
    *   归一化后为空 → 返回空汇总，**不占撤销步**。
    * - **缺 id**：任一 id 不在文档里 → 抛错并列出全部缺失 id；文档与撤销栈不变。
-   * - **缺省守卫**：任一构件仍有引用 → 抛与单条删除同款错误（按输入顺序报
-   *   **第一根**有引用的构件）；文档与撤销栈不变。
-   * - **`cascade: true`**：一次构造删后文档——members 一次 filter，patterns /
+   * - **缺省自动修正**：一次构造删后文档——members 一次 filter，patterns /
    *   loadCases 用 id 集合各扫一遍，剥离指向这批构件的荷载行；空样式保留。
+   *   构件的编组成员关系随构件消失（v7 成员关系只存构件侧），组 id 进汇总。
+   * - **`cascade: false`**：任一构件仍有荷载引用 → 抛与单条删除同款错误（按输入
+   *   顺序报**第一根**有引用的构件）；文档与撤销栈不变。
    * - **一步撤销**：整份 `before` / `after` 文档各存一份，撤销一次即逐字段恢复。
    *
    * @returns 汇总的级联清单：按输入 id 顺序拼接，每根内部保持文档顺序。
@@ -5206,17 +5424,8 @@ export class StructModelStore {
     ids: readonly number[],
     options: RemoveMemberOptions = {},
   ): MemberCascadeRemoval {
-    const normalized: number[] = []
-    const seen = new Set<number>()
-    for (const candidate of ids) {
-      if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) continue
-      if (seen.has(candidate)) continue
-      seen.add(candidate)
-      normalized.push(candidate)
-    }
-    if (normalized.length === 0) {
-      return { patternLoads: [], timeSeriesLoads: [] }
-    }
+    const normalized = normalizeRemovalIds(ids)
+    if (normalized.length === 0) return emptyCascadeRemoval()
 
     const memberById = new Map(this.#doc.members.map((member) => [member.id, member] as const))
     const missing = normalized.filter((id) => !memberById.has(id))
@@ -5226,37 +5435,53 @@ export class StructModelStore {
           '请从 ids 中去掉已不存在的构件，或刷新文档后重试）。',
       )
     }
+    return this.#removeMembersNormalized(normalized, options, [])
+  }
 
+  /**
+   * 构件删除的唯一实现（单条 / 批量共用）。
+   *
+   * `affectedIds` 只影响 `#applyDocumentV7Command` 里"写完后给哪些构件标脏"：
+   * 单条删除精确标脏那一根；批量删除整份派生已经重建依赖图，不需要逐根再标。
+   */
+  #removeMembersNormalized(
+    normalized: readonly number[],
+    options: RemoveMemberOptions,
+    affectedIds: readonly number[],
+  ): MemberCascadeRemoval {
+    const before = this.#doc
     const targetIds = new Set(normalized)
-    const reports = collectMemberReferencesMany(this.#doc, targetIds)
-    const cascade = options.cascade === true
-    let cascadedCount = 0
-    for (const id of normalized) {
-      const report = reports.get(id)
-      if (report === undefined) continue
-      if (!cascade && report.total > 0) {
-        const member = memberById.get(id)
+    const reports = collectMemberReferencesMany(before, targetIds)
+    const cascade = options.cascade !== false
+
+    // 显式拒绝模式：先把**所有**引用校验完再决定写不写，避免"删了前几根"。
+    if (!cascade) {
+      for (const id of normalized) {
+        const report = reports.get(id)
+        if (report === undefined || report.total === 0) continue
+        const member = before.members.find((candidate) => candidate.id === id)
         if (member === undefined) continue
         throw new Error(this.#memberReferenceMessage(id, member, report))
       }
-      cascadedCount += report.total
     }
 
-    const before = this.#doc
+    const removedMembers = before.members.filter((member) => targetIds.has(member.id))
+    // v7 的编组成员关系存在构件侧：删构件即解除，不需要改写 groups。
+    const groups = memberGroupIdsOf(removedMembers)
+
     const removed: ProjectDocumentV7 = {
       ...before,
       members: before.members.filter((member) => !targetIds.has(member.id)),
-      ...(cascade
-        ? {
-            patterns: stripPatternLoadReferencesForMembersV7(before.patterns, targetIds),
-            loadCases: stripTimeSeriesReferencesForMembers(before.loadCases, targetIds),
-          }
-        : {}),
+      // 无论哪种模式都执行剥离：拒绝模式下能走到这里说明没有荷载引用，剥离是空操作。
+      patterns: stripPatternLoadReferencesForMembersV7(before.patterns, targetIds),
+      loadCases: stripTimeSeriesReferencesForMembers(before.loadCases, targetIds),
     }
 
+    // 汇总按输入 id 顺序拼接，每根内部按文档顺序（与逐根 removeMember 再拼接一致）。
     const summary: {
       patternLoads: { patternId: number; loadIndex: number }[]
       timeSeriesLoads: { caseName: string; loadIndex: number; dof: number | string }[]
+      groups?: number[]
     } = { patternLoads: [], timeSeriesLoads: [] }
     for (const id of normalized) {
       const report = reports.get(id)
@@ -5275,26 +5500,15 @@ export class StructModelStore {
         })),
       )
     }
+    if (groups.length > 0) summary.groups = groups
 
+    const cascaded = cascadeRemovalCount(summary)
     const label =
-      cascade && cascadedCount > 0
-        ? `删构件 ${normalized.length} 根（含 ${cascadedCount} 处引用）`
-        : `删构件 ${normalized.length} 根`
-    this.#applyDocumentV7Command(label, removed, [])
+      normalized.length === 1
+        ? `删构件 ${normalized[0]}${cascaded > 0 ? `（含 ${cascaded} 处引用）` : ''}`
+        : `删构件 ${normalized.length} 根${cascaded > 0 ? `（含 ${cascaded} 处引用）` : ''}`
+    this.#applyDocumentV7Command(label, removed, affectedIds)
     return summary
-  }
-
-  /** 无引用（或调用方已确认级联）时的"只删构件"路径——仍占一个撤销步。 */
-  #removeMemberOnly(id: number): MemberCascadeRemoval | undefined {
-    const member = this.memberV7(id)
-    if (!member) throw new Error(`未知构件: ${id}`)
-    const report = collectMemberReferences(this.#doc, id)
-    if (report.total > 0) throw new Error(this.#memberReferenceMessage(id, member, report))
-    this.#applyDocumentV7Command(`删构件 ${id}`, {
-      ...this.#doc,
-      members: removeById(this.#doc.members, id),
-    }, [id])
-    return undefined
   }
 
   /**
@@ -5795,34 +6009,190 @@ export class StructModelStore {
   }
 
   /**
-   * 删除一个结点（一步撤销）。
+   * 删除一个结点（一步撤销；单条 = 批量的特例，见 {@link removeJoints}）。
    *
-   * 被构件（端点 / 内部连接点）、结点荷载、编组节点成员或刚性连接引用时
-   * **整条拒绝**并列出全部引用方——删除会让那些引用悬空。错误消息给出逐类处理
-   * 建议（先删引用 / 用 joinJoints 合并 / 用 removeInteriorJoint 断开 T 形连接），
-   * 失败时不改文档、不占撤销步。
+   * 缺省**自动修正**非构件引用（本次行为变更，用户要求）：节点荷载 / 强制位移行、
+   * 编组节点成员、一端落在该结点上的刚性连接、时程荷载里指向该结点的行都在
+   * 同一条命令里清掉。构件的端点 / 内部连接点**仍然拦删除**：构件离不开它的
+   * 结点，自动删结点就会连带删构件（以及构件上的荷载），那是请求没有授权的
+   * 破坏性动作；要删构件请显式删构件，或先用 joinJoints 合并 / 改几何。
    *
    * **支座不拦删除**（ADR-0057 §6）：支座是结点属性，删除结点即删除支座，
    * 不需要先清一条本来就会跟着消失的约束。
+   *
+   * @returns 本次顺带移除了哪些引用（无级联时空汇总）。
+   * @throws 结点不存在、被构件引用、或 `cascade:false` 时仍有引用。
    */
-  removeJoint(id: number): void {
-    const joint = this.#requireJoint(id, '删除结点')
-    const report = this.#jointReferenceReport(id)
-    if (report.total > 0) {
+  removeJoint(id: number, options: RemoveJointOptions = {}): MemberCascadeRemoval {
+    this.#requireJoint(id, '删除结点')
+    return this.#removeJointsNormalized([id], options)
+  }
+
+  /**
+   * 批量删除结点——**一次文档扫描、一步撤销**。
+   *
+   * 逐 id 调 `removeJoint` 的成本是 N 次全量文档扫描 + N 步撤销；批量原语把
+   * "算删后文档"与"写文档"分开：一次扫描 `members / patterns / groups /
+   * rigidLinks / loadCases`，一条命令写入，撤销一次逐字段恢复。
+   *
+   * ## 语义
+   *
+   * - **归一化**：去重、保序、只认正整数（非整数 / 0 / 负数 / `NaN` 忽略）；
+   *   归一化后为空 → 返回空汇总，**不占撤销步**。
+   * - **缺 id**：任一 id 不在文档里 → 抛错并一次列全；文档与撤销栈不变。
+   * - **缺省自动修正**：`groups[].jointIds` 移除目标 id（空成员数组合并成省略
+   *   字段）；`patterns[].loads` 里锚在目标结点上的节点荷载 / 强制位移行删除；
+   *   `rigidLinks` 一端命中的整条删除（`notes` 说明删了哪条、哪一端）；
+   *   `loadCases[].spec.loads[].target` 若带 `joint` 命中的行删除（当前契约
+   *   施加点是构件端点，正常文档不命中，见 {@link stripTimeSeriesJointReferences}）。
+   * - **构件引用仍然拒绝**：构件端点 / 内部连接点命中时整批拒绝并列出（见上）。
+   * - **`cascade:false`**：任何引用（含上面会自动修正的几类）都拒绝并列全，
+   *   供确认对话框先给清单。
+   * - **一步撤销**：整份 `before` / `after` 文档各存一份。
+   *
+   * @returns 汇总：按文档顺序列出被剥离的荷载行 / 组 / 刚性连接与 notes。
+   * @throws 任一目标结点不存在、被构件引用，或 `cascade:false` 时仍有引用。
+   */
+  removeJoints(
+    ids: readonly number[],
+    options: RemoveJointOptions = {},
+  ): MemberCascadeRemoval {
+    const normalized = normalizeRemovalIds(ids)
+    if (normalized.length === 0) return emptyCascadeRemoval()
+
+    const present = new Set(this.#doc.joints.map((joint) => joint.id))
+    const missing = normalized.filter((id) => !present.has(id))
+    if (missing.length > 0) {
       throw new Error(
-        `结点 ${id}（${formatPoint(joint.coords)}）仍被 ${report.total} 处引用：` +
-          `${report.labels.join('、')}。删除它会让这些引用悬空。` +
-          '请先删除 / 改锚这些引用（构件端点用 joinJoints 合并或改引其它结点，' +
-          'T 形连接用 removeInteriorJoint 断开），再删除该结点；' +
-          '本次没有改动文档，也没有占用撤销步。',
+        `未知结点: ${missing.join('、')}（批量删除未写入任何结点；` +
+          '请从 ids 中去掉已不存在的结点，或刷新文档后重试）。',
       )
     }
-    const next: ProjectDocumentV7 = {
-      ...this.#doc,
-      joints: this.#doc.joints.filter((candidate) => candidate.id !== id),
+    return this.#removeJointsNormalized(normalized, options)
+  }
+
+  /**
+   * 结点删除的唯一实现（单条 / 批量共用）。
+   *
+   * 扫描次数与批量大小无关：构件端点 / 内部连接点、荷载样式、编组、刚性连接、
+   * 时程工况各扫一遍，`targetIds` 是 Set，命中判断 O(1)。逐 id 调
+   * `#jointReferenceSites` 是 O(ids × 文档)，1000 结点 / 10 万构件下会把删除
+   * 拖到分钟级——这正是"批量删除要优化性能"要避免的。
+   */
+  #removeJointsNormalized(
+    normalized: readonly number[],
+    options: RemoveJointOptions,
+  ): MemberCascadeRemoval {
+    const before = this.#doc
+    const targetIds = new Set(normalized)
+    const sites = this.#jointReferenceSitesFor(targetIds)
+    const memberSites = sites.filter(
+      (site) => site.kind === 'member-endpoint' || site.kind === 'member-interior',
+    )
+    const otherSites = sites.filter(
+      (site) => site.kind !== 'member-endpoint' && site.kind !== 'member-interior',
+    )
+    const cascade = options.cascade !== false
+
+    // 构件引用无法"自动修正"：构件不能没有结点。这是与构件删除不同的边界，
+    // 必须在写入前整批拒绝（消息里同时说明非构件引用会被默认自动清掉）。
+    if (memberSites.length > 0) {
+      throw new Error(
+        this.#jointMemberReferenceMessage(normalized, memberSites, otherSites, cascade),
+      )
     }
-    // 没有任何引用：删除不可能新引入 error。
-    this.#applyJointCommand(`删除结点 ${id}`, next, [])
+    if (!cascade && otherSites.length > 0) {
+      throw new Error(this.#jointReferenceMessage(normalized, otherSites))
+    }
+
+    const groupStrip = stripGroupJointReferences(before.groups, targetIds)
+    const loadStrip = stripJointLoadReferences(before.patterns, targetIds)
+    const linkStrip = stripRigidLinksForJoints(before.rigidLinks ?? [], targetIds)
+    const caseStrip = stripTimeSeriesJointReferences(before.loadCases, targetIds)
+
+    const next: ProjectDocumentV7 = {
+      ...before,
+      joints: before.joints.filter((joint) => !targetIds.has(joint.id)),
+      groups: groupStrip.groups,
+      patterns: loadStrip.patterns,
+      loadCases: caseStrip.loadCases,
+      ...(linkStrip.removed.length === 0
+        ? {}
+        : { rigidLinks: linkStrip.rigidLinks }),
+    }
+
+    const summary: {
+      patternLoads: { patternId: number; loadIndex: number }[]
+      timeSeriesLoads: { caseName: string; loadIndex: number; dof: number | string }[]
+      groups?: number[]
+      rigidLinks?: number[]
+      notes?: string[]
+    } = {
+      patternLoads: [...loadStrip.removed],
+      timeSeriesLoads: [...caseStrip.removed],
+    }
+    if (groupStrip.touched.length > 0) summary.groups = sortedUniqueIds(groupStrip.touched)
+    if (linkStrip.removed.length > 0) {
+      summary.rigidLinks = sortedUniqueIds(linkStrip.removed)
+      summary.notes = [...linkStrip.notes]
+    }
+
+    const cascaded = cascadeRemovalCount(summary)
+    const label =
+      normalized.length === 1
+        ? `删除结点 ${normalized[0]}${cascaded > 0 ? `（含 ${cascaded} 处引用）` : ''}`
+        : `删除结点 ${normalized.length} 个${cascaded > 0 ? `（含 ${cascaded} 处引用）` : ''}`
+    // 非构件引用被剥离时输入（荷载 / 约束 / MPC）变了：结果必须失效。
+    // 纯删孤立结点（无任何引用）不派发派生——它不进分析 IR，派生是白付的 O(M)。
+    this.#applyJointCommand(label, next, [], cascaded > 0)
+    return summary
+  }
+
+  /**
+   * 被构件引用时的拒绝消息：点名**阻断删除**的构件引用，并说明其余引用在缺省
+   * 模式会被自动清掉（`cascade:false` 时全部拒绝）。
+   *
+   * 为什么把非构件引用也列出来：用户下一步要么先改构件几何再重试（那时自动
+   * 修正会发生），要么改用 `cascade:false` 看完整清单——两种情况下知道"哪些
+   * 引用不拦删除"都能避免白跑一次。
+   */
+  #jointMemberReferenceMessage(
+    ids: readonly number[],
+    memberSites: readonly JointReferenceSite[],
+    otherSites: readonly JointReferenceSite[],
+    cascade: boolean,
+  ): string {
+    const target =
+      ids.length === 1 ? `结点 ${ids[0]}` : `这批结点（${ids.join('、')}）`
+    return (
+      `${target} 仍被 ${memberSites.length} 处构件引用：${memberSites.map((site) => site.label).join('、')}。` +
+      '构件不能没有它的结点：自动删结点必须连带删构件（以及构件上的荷载），' +
+      '那是本次请求没有授权的破坏性动作。请先用 joinJoints 合并结点、改构件几何，' +
+      '或显式删除这些构件，再删除结点。' +
+      (otherSites.length === 0
+        ? ''
+        : (cascade
+            ? `另有 ${otherSites.length} 处非构件引用（${otherSites
+                .map((site) => site.label)
+                .join('、')}）会在删除结点时（缺省自动修正）一并清掉。`
+            : `另有 ${otherSites.length} 处引用：${otherSites
+                .map((site) => site.label)
+                .join('、')}。`)) +
+      '本次没有改动文档，也没有占用撤销步。'
+    )
+  }
+
+  /** `cascade:false` 且有引用时的旧口径消息：列全引用并拒绝，不写文档。 */
+  #jointReferenceMessage(ids: readonly number[], sites: readonly JointReferenceSite[]): string {
+    const target =
+      ids.length === 1 ? `结点 ${ids[0]}` : `这批结点（${ids.join('、')}）`
+    return (
+      `${target} 仍被 ${sites.length} 处引用：${sites.map((site) => site.label).join('、')}。` +
+      '删除它会让这些引用悬空。' +
+      '请先删除 / 改锚这些引用（构件端点用 joinJoints 合并或改引其它结点，' +
+      'T 形连接用 removeInteriorJoint 断开），或省略 cascade:false 交给默认的自动修正；' +
+      '本次没有改动文档，也没有占用撤销步。'
+    )
   }
 
   /**
@@ -6212,10 +6582,23 @@ export class StructModelStore {
     jointId: number,
     members: readonly DocumentMemberV7[] = this.#doc.members,
   ): readonly JointReferenceSite[] {
+    return this.#jointReferenceSitesFor(new Set([jointId]), members)
+  }
+
+  /**
+   * 一批结点的引用站点（单条 / 批量删除的**唯一**扫描实现）。
+   *
+   * 每个集合只扫一遍，命中判断是 Set 的 O(1)：批量删除 1000 个结点时不再
+   * 逐结点重扫全文（那是 O(ids × (M + L + G + R))，10 万构件下不可接受）。
+   */
+  #jointReferenceSitesFor(
+    jointIds: ReadonlySet<number>,
+    members: readonly DocumentMemberV7[] = this.#doc.members,
+  ): readonly JointReferenceSite[] {
     const sites: JointReferenceSite[] = []
     for (const member of members) {
       for (const [index, entry] of member.joints.entries()) {
-        if (entry !== jointId) continue
+        if (!jointIds.has(entry)) continue
         sites.push({
           kind: 'member-endpoint',
           ownerId: member.id,
@@ -6224,7 +6607,7 @@ export class StructModelStore {
         })
       }
       for (const [index, entry] of (member.interiorJoints ?? []).entries()) {
-        if (entry !== jointId) continue
+        if (!jointIds.has(entry)) continue
         sites.push({
           kind: 'member-interior',
           ownerId: member.id,
@@ -6236,7 +6619,8 @@ export class StructModelStore {
       for (const [loadIndex, load] of pattern.loads.entries()) {
         if (!isRecord(load)) continue
         if (load['kind'] !== 'nodal' && load['kind'] !== 'displacement') continue
-        if (load['joint'] !== jointId) continue
+        const joint = load['joint']
+        if (typeof joint !== 'number' || !jointIds.has(joint)) continue
         sites.push({
           kind: 'load',
           ownerId: pattern.id,
@@ -6246,13 +6630,30 @@ export class StructModelStore {
       }
     }
     for (const group of this.#doc.groups) {
-      const jointIds: unknown = group['jointIds']
-      if (!Array.isArray(jointIds) || !jointIds.includes(jointId)) continue
-      sites.push({ kind: 'group', ownerId: group.id, label: `编组 ${group.id}` })
+      const jointIdsField: unknown = group['jointIds']
+      if (!Array.isArray(jointIdsField)) continue
+      // 同一编组里的多个目标结点各算一处引用：用户看到的是"哪几个结点在哪个组里"，
+      // 而不是"组被引用了 1 次"。汇总里的组 id 再做一次去重。
+      const reported = new Set<number>()
+      for (const entry of jointIdsField) {
+        if (typeof entry !== 'number' || !jointIds.has(entry) || reported.has(entry)) continue
+        reported.add(entry)
+        sites.push({ kind: 'group', ownerId: group.id, label: `编组 ${group.id}（结点 ${entry}）` })
+      }
     }
     for (const link of this.#doc.rigidLinks ?? []) {
-      if (link.master !== jointId && link.slave !== jointId) continue
-      sites.push({ kind: 'rigid-link', ownerId: link.id, label: `刚性连接 ${link.id}` })
+      // 两端都在目标集合时只报一条（与单结点口径一致）：删结点时这条连接整条消失，
+      // 列两次会让"仍被 N 处引用"的数字比实际对象多。
+      const masterGone = jointIds.has(link.master)
+      const slaveGone = jointIds.has(link.slave)
+      if (!masterGone && !slaveGone) continue
+      sites.push({
+        kind: 'rigid-link',
+        ownerId: link.id,
+        label:
+          `刚性连接 ${link.id}（${masterGone ? 'master' : 'slave'} 端结点 ` +
+          `${masterGone ? link.master : link.slave}）`,
+      })
     }
     return sites
   }
@@ -6313,11 +6714,16 @@ export class StructModelStore {
    *
    * 写入后 `documentV7()` 直接返回新文档（没有 v6 投影缓存要失效）；撤销恢复
    * **原 v7 文档本身**，因此 joint id 与内部连接点在撤销 / 重做之间逐字段稳定。
+   *
+   * `invalidate` 给"删结点时顺带剥离了荷载 / 编组 / 刚性连接"用：这些对象不进
+   * 构件几何，但它们是输入，结果必须失效。只标脏、不派生——被删的孤立结点本来
+   * 就不在分析 IR 里，重派生是白付的 O(M)。
    */
   #applyJointCommand(
     label: string,
     next: ProjectDocumentV7,
     affectedMemberIds: readonly number[],
+    invalidate = false,
   ): void {
     const before = this.#doc
     // 没有构件受影响（新建 / 删除孤立结点）时 IR 一个字节都不会变：不重派生。
@@ -6327,9 +6733,11 @@ export class StructModelStore {
       defineCommand(label, () => {
         this.#setV7(next)
         if (refresh) this.#refreshAfterMemberEdit(affectedMemberIds)
+        if (invalidate) this.#invalidateResult()
         return () => {
           this.#setV7(before)
           if (refresh) this.#refreshAfterMemberEdit(affectedMemberIds)
+          if (invalidate) this.#invalidateResult()
         }
       }),
     )

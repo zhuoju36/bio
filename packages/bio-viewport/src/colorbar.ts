@@ -90,11 +90,21 @@ const TITLE_STYLE =
   'font-size:10px;line-height:1.3;text-align:right;word-break:break-word;' +
   `color:var(${LEGEND_TOKEN_VARS.title},var(--bio-muted,inherit));`
 
-/** 刻度列：等宽数字、上下两端对齐。 */
+/**
+ * 刻度列：等宽数字、上下两端对齐、**右对齐**。
+ *
+ * 用户裁决（2026-12）：数值按右端对齐，一列小数点的位置才不会随位数跳动；
+ * `flex-direction:column` 下子项默认 `align-items:stretch`，所以刻度 span
+ * 撑满列宽后 `text-align:right` 才是真的右缘对齐（不是文字自身宽度对齐）。
+ */
 const TICK_COLUMN_STYLE =
   'display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;' +
   'font-size:10px;line-height:1.15;font-variant-numeric:tabular-nums;' +
+  'text-align:right;' +
   `color:var(${LEGEND_TOKEN_VARS.tick},var(--bio-text,inherit));`
+
+/** 单个刻度：独占一行并右对齐（见 {@link TICK_COLUMN_STYLE} 的理由）。 */
+const TICK_STYLE = 'width:100%;white-space:nowrap;text-align:right;'
 
 /** 颜色条本体。 */
 const SWATCH_STYLE =
@@ -174,7 +184,7 @@ export function createColorbar(options: ColorbarOptions): Colorbar {
       const next: HTMLElement[] = []
       for (let index = 0; index < texts.length; index += 1) {
         const span = tickNodes[index] ?? doc.createElement('span')
-        if (tickNodes[index] === undefined) span.style.cssText = 'white-space:nowrap;'
+        if (tickNodes[index] === undefined) span.style.cssText = TICK_STYLE
         span.textContent = texts[index] ?? ''
         next.push(span)
       }

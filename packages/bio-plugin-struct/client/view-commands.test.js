@@ -1012,7 +1012,8 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
 
 /**
  * 12 个结果视图：[命令 id, store 枚举, 按钮标题, 框架应力分量?]
- * （顺序即 order 10–34）。框架应力按分量拆成 4 个按钮，共用 frameStress 视图。
+ * （顺序即 order 10–35；面应力 35 排在框架应力 31–34 之后）。框架应力按
+ * 分量拆成 4 个按钮，共用 frameStress 视图。
  * P313：不再有「原始」按钮（与还原视图重复）。
  */
 const RESULT_VIEW_COMMANDS = [
@@ -1062,7 +1063,7 @@ test('结果视图：9 条命令注册，id / tab / group / order 与用户裁�
     ['struct.result.shear-z', RESULT_GROUP_FORCE, 23],
     ['struct.result.axial', RESULT_GROUP_FORCE, 24],
     ['struct.result.torsion', RESULT_GROUP_FORCE, 25],
-    ['struct.result.stress', RESULT_GROUP_STRESS, 30],
+    ['struct.result.stress', RESULT_GROUP_STRESS, 35],
     ['struct.result.frame-stress.axial', RESULT_GROUP_FRAME_STRESS, 31],
     ['struct.result.frame-stress.shear-y', RESULT_GROUP_FRAME_STRESS, 32],
     ['struct.result.frame-stress.shear-z', RESULT_GROUP_FRAME_STRESS, 33],

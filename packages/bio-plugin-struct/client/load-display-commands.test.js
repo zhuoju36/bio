@@ -1,13 +1,14 @@
 /**
- * 荷载页「显示荷载」组（P304）的单元测试：三个独立开关 + 工况/方向下拉。
+ * 荷载页「显示荷载」组（P304 / 需求 5）的单元测试：三个独立开关 + 样式/方向下拉。
  *
  * 钉住四件事：
  *  1. **独立**：点 / 框架 / 面三个开关互不牵连（不是"总开关 + 分类"）；
  *  2. **勾选态**标题纯名称、`checked()` 现读 store（与其它图层开关同契约）；
  *  3. **过滤纯函数**：分类与方向（重力 / 全局轴 / 局部轴）由 `loads.js` 唯一口径，
  *     测试直接对表格，不经过视口；
- *  4. 工况下拉**只写** `store.previewCaseName`（P308）：切荷载显示工况不会
- *     改结果页的 `caseName`，也不广播 `bio:struct-case-changed`。
+ *  4. 样式下拉**只写** `store.loadDisplayPatternId`：切荷载显示样式不会改结果页
+ *     的 `caseName`；选值通过 `bio:struct-load-display-pattern` 广播
+ *     （`patternId: null` = 全部样式）。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -26,9 +27,13 @@ import {
   LOAD_DISPLAY_GROUP,
   LOAD_DISPLAY_TAB,
   createLoadDisplayCommands,
-  loadCaseChoices,
   loadDirectionFilterLabel,
 } from './load-display-commands.js'
+import {
+  LOAD_DISPLAY_PATTERN_EVENT,
+  LOAD_PATTERN_ALL,
+  loadPatternChoices,
+} from './load-patterns.js'
 
 const zh = (key, params) => translate('zh-CN', key, params)
 const titleOf = (command) => (typeof command.title === 'function' ? command.title() : command.title)
@@ -42,7 +47,15 @@ const byId = (commands, id) => {
 
 const DOCUMENT = {
   frameSections: [],
-  loadCases: [{ name: '恒载' }, { name: '风载' }, { name: '恒载' }, null, { name: 7 }],
+  patterns: [
+    { id: 10, name: '恒载样式', kind: 'dead', loads: [{ kind: 'nodal', joint: 1 }] },
+    { id: 11, name: '风载样式', kind: 'wind', loads: [] },
+    { id: 11, name: '重复 id 应被忽略', kind: 'wind', loads: [] },
+    null,
+    { id: 0, name: '坏 id' },
+  ],
+  // 结果层的工况仍存在，但荷载显示不再读它们；保留是为了证明下拉不会列出来。
+  loadCases: [{ name: '恒载' }, { name: '风载' }],
   loadCombinations: [{ name: '基本组合' }],
 }
 
@@ -50,7 +63,7 @@ function createStore(initial = {}) {
   const values = {
     document: DOCUMENT,
     caseName: null,
-    previewCaseName: null,
+    loadDisplayPatternId: null,
     showPointLoads: false,
     showFrameLoads: false,
     showSurfaceLoads: false,
@@ -66,8 +79,8 @@ function createStore(initial = {}) {
     get caseName() {
       return values.caseName
     },
-    get previewCaseName() {
-      return values.previewCaseName
+    get loadDisplayPatternId() {
+      return values.loadDisplayPatternId
     },
     get showPointLoads() {
       return values.showPointLoads
@@ -84,12 +97,26 @@ function createStore(initial = {}) {
     get showLoads() {
       return values.showPointLoads || values.showFrameLoads || values.showSurfaceLoads
     },
-    loadDisplayCaseName() {
-      // P339：与真实 store 同口径——只认荷载工况；组合不借结果工况混进来。
-      const names = loadCaseNames(values.document)
-      if (names.includes(values.previewCaseName)) return values.previewCaseName
-      if (names.includes(values.caseName)) return values.caseName
-      return names[0] ?? null
+    loadDisplayPatternOf() {
+      // 与真实 store 同口径：选中 id 合法就用它；'all' 原样；否则第一条样式。
+      const patterns = Array.isArray(values.document?.patterns)
+        ? values.document.patterns.filter(
+            (pattern) => pattern !== null && typeof pattern === 'object' && Number.isInteger(pattern.id) && pattern.id > 0,
+          )
+        : []
+      if (values.loadDisplayPatternId === LOAD_PATTERN_ALL) return LOAD_PATTERN_ALL
+      if (
+        Number.isInteger(values.loadDisplayPatternId) &&
+        patterns.some((pattern) => pattern.id === values.loadDisplayPatternId)
+      ) {
+        return values.loadDisplayPatternId
+      }
+      return patterns.length > 0 ? patterns[0].id : null
+    },
+    setLoadDisplayPatternId(selection) {
+      calls.push(`setLoadDisplayPatternId:${String(selection)}`)
+      values.loadDisplayPatternId = selection
+      return true
     },
     setLoadVisibility(patch) {
       const before = `${values.showPointLoads},${values.showFrameLoads},${values.showSurfaceLoads}`
@@ -118,10 +145,6 @@ function createStore(initial = {}) {
     setCase(value) {
       calls.push(`setCase:${String(value)}`)
       values.caseName = value
-    },
-    setPreviewCase(value) {
-      calls.push(`setPreviewCase:${String(value)}`)
-      values.previewCaseName = value
     },
   }
 }
@@ -217,14 +240,13 @@ test('loadCaseNames / loadCombinationNames：文档顺序、去重、坏条目�
   }
 })
 
-test('loadCaseChoices：只列荷载工况，不列荷载组合（P339 用户裁决）', () => {
-  assert.deepEqual(loadCaseChoices(DOCUMENT), [
-    { value: '恒载', label: `恒载 · ${zh('struct.load.display.case-kind.case')}` },
-    { value: '风载', label: `风载 · ${zh('struct.load.display.case-kind.case')}` },
+test('loadPatternChoices：只列荷载样式，id 去重、不列工况/组合（需求 5）', () => {
+  assert.deepEqual(loadPatternChoices(DOCUMENT), [
+    { value: '10', label: '恒载样式' },
+    { value: '11', label: '风载样式' },
   ])
-  // 组合仍可用于结果 / 结果筛选，但不出现在「显示荷载」的工况下拉。
-  assert.equal(loadCaseChoices(DOCUMENT).some((choice) => choice.value === '基本组合'), false)
-  assert.deepEqual(loadCaseChoices(null), [])
+  assert.equal(loadPatternChoices(DOCUMENT).some((choice) => choice.value === '恒载'), false)
+  assert.deepEqual(loadPatternChoices(null), [])
 })
 
 /* ───────────────────────────── 命令 ───────────────────────────── */
@@ -237,7 +259,7 @@ test('五条命令：tab/group/order 固定，「显示荷载」组独立', () =
       ['struct.load.display.point', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 60],
       ['struct.load.display.frame', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 61],
       ['struct.load.display.surface', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 62],
-      ['struct.load.display.case', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 59],
+      ['struct.load.display.pattern', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 59],
       ['struct.load.display.direction', LOAD_DISPLAY_TAB, LOAD_DISPLAY_GROUP, 64],
     ],
   )
@@ -245,7 +267,7 @@ test('五条命令：tab/group/order 固定，「显示荷载」组独立', () =
     assert.equal(command.groupLabel(), zh('struct.load.display.group'))
     assert.equal(command.tab, 'load')
   }
-  assert.equal(byId(commands, 'struct.load.display.case').kind, 'dropdown')
+  assert.equal(byId(commands, 'struct.load.display.pattern').kind, 'dropdown')
   assert.equal(byId(commands, 'struct.load.display.direction').kind, 'dropdown')
 })
 
@@ -286,61 +308,65 @@ test('三个开关独立：run 只改自己那一类，勾选态现读 store', (
   )
 })
 
-test('打开某一类荷载不写任何工况：画布由 loadDisplayCaseName 回落到第一条', () => {
-  const { store, commands } = build({ caseName: null, previewCaseName: null })
+test('打开某一类荷载不写样式选择：画布由 loadDisplayPatternOf 回落到第一条', () => {
+  const { store, commands } = build({ caseName: null, loadDisplayPatternId: null })
   byId(commands, 'struct.load.display.surface').run()
   assert.equal(store.showSurfaceLoads, true)
   assert.equal(store.caseName, null, '结果当前工况不能被荷载开关改写')
-  assert.equal(store.previewCaseName, null, '没有点下拉就不伪造预览选择')
+  assert.equal(store.loadDisplayPatternId, null, '没有点下拉就不伪造样式选择')
   assert.deepEqual(store.calls, ['setShowSurfaceLoads:true'])
 
-  // 已有预览/结果工况时同样不动：开关只改显示，不改"看哪条工况"。
-  const ready = build({ caseName: '风载', previewCaseName: '恒载' })
+  // 已有样式/结果工况时同样不动：开关只改显示，不改"看哪条样式/工况"。
+  const ready = build({ caseName: '风载', loadDisplayPatternId: 11 })
   byId(ready.commands, 'struct.load.display.point').run()
   assert.equal(ready.store.caseName, '风载')
-  assert.equal(ready.store.previewCaseName, '恒载')
+  assert.equal(ready.store.loadDisplayPatternId, 11)
   assert.equal(ready.store.calls.includes('setCase:风载'), false)
-  assert.equal(ready.store.calls.includes('setPreviewCase:恒载'), false)
+  assert.equal(ready.store.calls.includes('setLoadDisplayPatternId:11'), false)
 })
 
-test('荷载工况下拉：只写 previewCaseName，结果 caseName 不变', () => {
-  const { store, commands, reports } = build({ caseName: '基本组合', previewCaseName: null })
-  const command = byId(commands, 'struct.load.display.case')
-  assert.equal(command.options().length, 2, '只列两条荷载工况')
-  assert.equal(command.selected(), '恒载', '结果当前工况是组合时回落到第一条荷载工况')
+test('荷载样式下拉：只写 loadDisplayPatternId，结果 caseName 不变', () => {
+  const { store, commands, reports } = build({ caseName: '基本组合', loadDisplayPatternId: null })
+  const command = byId(commands, 'struct.load.display.pattern')
+  assert.deepEqual(command.options(), [
+    { value: LOAD_PATTERN_ALL, label: zh('struct.load.display.pattern-all') },
+    { value: '10', label: '恒载样式' },
+    { value: '11', label: '风载样式' },
+  ])
+  assert.equal(command.selected(), '10', '没有选择时回落到第一条样式')
   assert.equal(command.enabled(), true)
-  assert.equal(titleOf(command), zh('struct.load.display.case', { case: '恒载' }))
+  assert.equal(titleOf(command), zh('struct.load.display.pattern', { pattern: '恒载样式' }))
 
-  command.select('风载')
-  assert.equal(store.previewCaseName, '风载')
-  assert.equal(store.caseName, '基本组合', '切荷载显示工况不能改结果当前工况')
-  assert.deepEqual(store.calls, ['setPreviewCase:风载'])
-  assert.equal(titleOf(command), zh('struct.load.display.case', { case: '风载' }), '标题现读预览值')
-  assert.deepEqual(reports, [zh('struct.load.display.case.toast', { case: '风载' })])
+  command.select('11')
+  assert.equal(store.loadDisplayPatternId, 11)
+  assert.equal(store.caseName, '基本组合', '切荷载显示样式不能改结果当前工况')
+  assert.deepEqual(store.calls, ['setLoadDisplayPatternId:11'])
+  assert.equal(titleOf(command), zh('struct.load.display.pattern', { pattern: '风载样式' }), '标题现读样式名')
+  assert.deepEqual(reports, [zh('struct.load.display.pattern.toast', { pattern: '风载样式' })])
 
-  // 结果页换工况不影响荷载预览；荷载预览仍优先。
-  store.setCase('恒载')
-  assert.equal(command.selected(), '风载')
-  assert.equal(command.title(), zh('struct.load.display.case', { case: '风载' }))
+  // 全部样式：store 收到 'all'；事件 detail 发 null（与工作台契约一致）。
+  command.select(LOAD_PATTERN_ALL)
+  assert.equal(store.loadDisplayPatternId, LOAD_PATTERN_ALL)
+  assert.equal(titleOf(command), zh('struct.load.display.pattern', { pattern: zh('struct.load.display.pattern-all') }))
 
-  // 过期 / 非法名字：不写 store。
-  command.select('不存在')
+  // 过期 / 非法值：不写 store。
+  command.select('999')
   command.select('')
-  assert.equal(store.previewCaseName, '风载')
-  assert.deepEqual(store.calls, ['setPreviewCase:风载', 'setCase:恒载'])
+  assert.equal(store.loadDisplayPatternId, LOAD_PATTERN_ALL)
+  assert.deepEqual(store.calls, ['setLoadDisplayPatternId:11', 'setLoadDisplayPatternId:all'])
 })
 
-test('工况下拉：没有文档 / 没有工况时禁用并给出可操作原因', () => {
+test('样式下拉：没有文档 / 没有样式时禁用并给出可操作原因', () => {
   const emptyDoc = build({ document: null })
-  const command = byId(emptyDoc.commands, 'struct.load.display.case')
-  assert.equal(command.options().length, 0)
+  const command = byId(emptyDoc.commands, 'struct.load.display.pattern')
+  assert.deepEqual(command.options(), [{ value: LOAD_PATTERN_ALL, label: zh('struct.load.display.pattern-all') }])
   assert.equal(command.enabled(), false)
-  assert.equal(command.disabledReason(), zh('struct.load.display.case.no-document'))
+  assert.equal(command.disabledReason(), zh('struct.load.display.pattern.no-document'))
 
-  const noCases = build({ document: { loadCases: [], loadCombinations: [] } })
-  const empty = byId(noCases.commands, 'struct.load.display.case')
+  const noPatterns = build({ document: { patterns: [], loadCases: [{ name: '恒载' }] } })
+  const empty = byId(noPatterns.commands, 'struct.load.display.pattern')
   assert.equal(empty.enabled(), false)
-  assert.equal(empty.disabledReason(), zh('struct.load.display.case.empty'))
+  assert.equal(empty.disabledReason(), zh('struct.load.display.pattern.empty'))
 })
 
 test('方向下拉：四个选项（全部 / 重力 / 全局轴 / 局部轴），白名单外忽略', () => {
@@ -377,9 +403,9 @@ test('i18n：英文下五个命令标题都来自词条（不留半句中文）'
     assert.equal(titleOf(byId(commands, 'struct.load.display.point')), 'Show point loads')
     assert.equal(titleOf(byId(commands, 'struct.load.display.frame')), 'Show frame loads')
     assert.equal(titleOf(byId(commands, 'struct.load.display.surface')), 'Show surface loads')
-    assert.match(String(titleOf(byId(commands, 'struct.load.display.case'))), /^Load case:/)
+    assert.match(String(titleOf(byId(commands, 'struct.load.display.pattern'))), /^Pattern:/)
     assert.equal(titleOf(byId(commands, 'struct.load.display.direction')), 'Direction')
-    assert.equal(byId(commands, 'struct.load.display.case').groupLabel(), 'Show loads')
+    assert.equal(byId(commands, 'struct.load.display.pattern').groupLabel(), 'Show loads')
   } finally {
     setLocale('zh-CN')
   }

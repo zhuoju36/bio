@@ -1080,6 +1080,102 @@ test('功能区：平台页签 order 是固定槽位，插件页签插进空隙'
   )
 })
 
+test('功能区：setTabEnabled 命中页签 → 灰显/不可点/aria；未知 id 返回 false', () => {
+  const harness = createHarness()
+  seedTabs(harness)
+  const { ribbon, root } = harness
+
+  assert.equal(ribbon.setTabEnabled('nope', false), false, '未知 id 不命中')
+  assert.equal(ribbon.setTabEnabled('result', false), true)
+  const button = tabButton(root, 'result')
+  // 灰显由 `button.bio-tab:disabled` 承担，前提是原生 disabled 真的置上；
+  // aria-disabled 给读屏，class 给检查脚本/主题覆盖。
+  assert.equal(button.disabled, true)
+  assert.equal(button.getAttribute('aria-disabled'), 'true')
+  assert.equal(button.classList.contains('is-disabled'), true)
+  assert.equal(
+    ribbon.tabs.find((tab) => tab.id === 'result')?.enabled,
+    false,
+    'Ribbon.tabs 暴露与真实可点击状态同源的 enabled 查询',
+  )
+
+  // 重复禁用是幂等的，仍算命中
+  assert.equal(ribbon.setTabEnabled('result', false), true)
+
+  assert.equal(ribbon.setTabEnabled('result', true), true)
+  assert.equal(button.disabled, false)
+  assert.equal(button.getAttribute('aria-disabled'), 'false')
+  assert.equal(button.classList.contains('is-disabled'), false)
+  assert.equal(ribbon.tabs.find((tab) => tab.id === 'result')?.enabled, true)
+})
+
+test('功能区：禁用的页签点击不切换（内容区不进入不该看的页）', () => {
+  const harness = createHarness()
+  seedTabs(harness)
+  const { ribbon, root, warnings } = harness
+  let runs = 0
+  ribbon.registerCommand(
+    command({
+      id: 'plug.result.open',
+      tab: 'result',
+      group: '结果',
+      run: () => (runs += 1),
+    }),
+  )
+  ribbon.setTabEnabled('result', false)
+  tabButton(root, 'result').dispatch('click')
+  assert.equal(ribbon.activeTab, 'model', '禁用页签点不动，停在原页')
+  assert.equal(runs, 0, '也不该执行该页的命令')
+  assert.ok(warnings.some((message) => message.includes('已被禁用')))
+})
+
+test('功能区：禁用当前页签自动退回上一可用页；恢复后不强行拉回', () => {
+  const harness = createHarness()
+  seedTabs(harness)
+  const { ribbon, root } = harness
+
+  ribbon.setActiveTab('load')
+  ribbon.setActiveTab('result')
+  ribbon.setTabEnabled('result', false)
+  assert.equal(ribbon.activeTab, 'load', '退回上一可用页，而不是留在空白/禁用页')
+  assert.equal(tabPanel(root, 'load').hidden, false)
+
+  // 恢复只让页签重新可点，不替用户做"回到结果页"的决定
+  ribbon.setTabEnabled('result', true)
+  assert.equal(ribbon.activeTab, 'load')
+  assert.equal(tabButton(root, 'result').disabled, false)
+  ribbon.setActiveTab('result')
+  assert.equal(ribbon.activeTab, 'result')
+})
+
+test('功能区：唯一可用页被禁用时清空激活页，恢复后自动落位', () => {
+  const harness = createHarness({ tabs: [{ id: 'model', title: '建模' }] })
+  const { ribbon } = harness
+  ribbon.registerCommand(
+    command({ id: 'plug.model.x', tab: 'model', group: 'G', planned: '夹具占位' }),
+  )
+  assert.equal(ribbon.activeTab, 'model')
+  ribbon.setTabEnabled('model', false)
+  assert.equal(ribbon.activeTab, '', '没有可用页时不能停在禁用页')
+  assert.equal(ribbon.setTabEnabled('model', true), true)
+  assert.equal(ribbon.activeTab, 'model', '恢复后自动回到第一个可用页')
+})
+
+test('功能区：键盘 ←/→ 跳过禁用页签', () => {
+  const harness = createHarness()
+  seedTabs(harness)
+  const { ribbon, root } = harness
+  ribbon.setTabEnabled('load', false)
+  const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
+  assert.ok(bar !== undefined)
+  // 从「建模」向右：结果（跳过被禁用的荷载）
+  bar.dispatch('keydown', { key: 'ArrowRight' })
+  assert.equal(ribbon.activeTab, 'result')
+  // 再向右循环回「建模」：仍然跳过荷载
+  bar.dispatch('keydown', { key: 'ArrowRight' })
+  assert.equal(ribbon.activeTab, 'model')
+})
+
 test('功能区：empty 页无命令也显示说明；keepEmpty 页不画空态', () => {
   const harness = createHarness({
     tabs: [
@@ -2040,4 +2136,21 @@ test('功能区（A6）：command.icon 经 SVG 白名单净化，script/on* 不�
   assert.equal(badIcon.innerHTML, '', '非法图标不写 innerHTML')
   assert.equal(badIcon.textContent, '坏', '退化为标题首字')
   assert.equal(badIcon.classList.contains('bio-shell-ribbon-icon-text'), true)
+})
+
+
+test('onTabsChanged：注册 / 注销各通知一次，退订后不再收到', () => {
+  const harness = createHarness()
+  const events: string[] = []
+  const off = harness.ribbon.onTabsChanged(() => events.push('changed'))
+  assert.equal(events.length, 0, '订阅本身不触发')
+
+  const dispose = harness.ribbon.registerTab({ id: 'late.tab', title: '后注册' })
+  assert.equal(events.length, 1, '注册后通知一次')
+  dispose()
+  assert.equal(events.length, 2, '注销后通知一次')
+
+  off()
+  harness.ribbon.registerTab({ id: 'late.tab2', title: '再注册' })
+  assert.equal(events.length, 2, '退订后不再收到')
 })

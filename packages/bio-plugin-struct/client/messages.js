@@ -47,8 +47,8 @@ export const structMessages = {
     'struct.group.surface-members': '面构件',
     'struct.group.nodes-supports': '节点与支座',
     'struct.group.deformation': '变形与模态',
-    'struct.group.internal-force': '内力',
-    'struct.group.stress': '应力',
+    'struct.group.internal-force': '框架内力',
+    'struct.group.stress': '面应力',
     'struct.group.frameStress': '框架应力',
     // P326 跨包结果云图：组名由基础侧统一写，provider 只提供 label。
     'struct.group.resultColor': '结果云图',
@@ -155,6 +155,7 @@ export const structMessages = {
     'struct.view.noun.loads': '荷载',
     'struct.view.noun.labels': '标签',
     'struct.view.noun.supports': '支座',
+    'struct.view.noun.releases': '端部释放标记',
     'struct.view.noun.grid': '网格',
     'struct.view.noun.gravity': '自重',
     'struct.view.noun.undeformed': '原始',
@@ -164,7 +165,7 @@ export const structMessages = {
     'struct.view.reset.done': '已还原视图：只剩原始结构',
     'struct.view.reset.no-model': '没有可还原的模型',
     // ── 荷载页「显示荷载」组（P304）─────────────────────────────────
-    // 三个独立开关 + 工况 / 方向下拉；视图页不再有总开关。
+    // 三个独立开关 + 样式 / 方向下拉；视图页不再有总开关。
     'struct.load.display.group': '显示荷载',
     'struct.load.display.point': '显示点荷载',
     'struct.load.display.frame': '显示框架荷载',
@@ -172,13 +173,12 @@ export const structMessages = {
     'struct.load.display.noun.point': '点荷载',
     'struct.load.display.noun.frame': '框架荷载',
     'struct.load.display.noun.surface': '面荷载',
-    'struct.load.display.case': '选择工况：{case}',
-    'struct.load.display.case-none': '（无工况）',
-    'struct.load.display.case.toast': '荷载工况：{case}',
-    'struct.load.display.case.no-document': '尚未读取结构工作台文档',
-    'struct.load.display.case.empty': '文档里没有荷载工况',
-    'struct.load.display.case-kind.case': '工况',
-    'struct.load.display.case-kind.combination': '组合',
+    'struct.load.display.pattern': '选择样式：{pattern}',
+    'struct.load.display.pattern-all': '全部样式',
+    'struct.load.display.pattern-none': '（无样式）',
+    'struct.load.display.pattern.toast': '荷载样式：{pattern}',
+    'struct.load.display.pattern.no-document': '尚未读取结构工作台文档',
+    'struct.load.display.pattern.empty': '文档里没有荷载样式',
     'struct.load.display.direction-title': '方向',
     'struct.load.display.direction.toast': '荷载方向过滤：{direction}',
     'struct.load.display.direction.all': '全部方向',
@@ -301,6 +301,7 @@ export const structMessages = {
     'struct.settings.loadsHelp': '显示集中力 / 均布 / 面荷载的方向箭头。',
     'struct.settings.labelsHelp': '在箭头旁显示集中力数值等信息。',
     'struct.settings.supportsHelp': '在支座节点显示约束符号。',
+    'struct.settings.releasesHelp': '在框架有释放的端部显示绿色箭头（不区分释放了哪个自由度）。',
     'struct.settings.gravityHelp': '按相对重量显示自重箭头（体积力）。',
     'struct.settings.colorByGroupHelp':
       '用显式编组的显示颜色给构件着色（未分组用默认色）。只在原始视图生效；结果视图保留自己的色阶。',
@@ -577,8 +578,8 @@ export const structMessages = {
     'struct.group.surface-members': 'Surface members', // needs-review
     'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
     'struct.group.deformation': 'Deformation & Modes', // needs-review
-    'struct.group.internal-force': 'Internal Forces', // needs-review
-    'struct.group.stress': 'Stress', // needs-review
+    'struct.group.internal-force': 'Frame internal forces', // needs-review
+    'struct.group.stress': 'Surface stress', // needs-review
     'struct.group.frameStress': 'Frame stress', // needs-review
     'struct.group.resultColor': 'Result contour', // needs-review
     'struct.group.output': 'Output', // needs-review
@@ -669,6 +670,7 @@ export const structMessages = {
     'struct.view.noun.loads': 'loads', // needs-review
     'struct.view.noun.labels': 'labels', // needs-review
     'struct.view.noun.supports': 'supports', // needs-review
+    'struct.view.noun.releases': 'end releases', // needs-review
     'struct.view.noun.grid': 'grid', // needs-review
     'struct.view.noun.gravity': 'self-weight', // needs-review
     'struct.view.noun.undeformed': 'original', // needs-review
@@ -684,13 +686,12 @@ export const structMessages = {
     'struct.load.display.noun.point': 'point loads', // needs-review
     'struct.load.display.noun.frame': 'frame loads', // needs-review
     'struct.load.display.noun.surface': 'surface loads', // needs-review
-    'struct.load.display.case': 'Load case: {case}', // needs-review
-    'struct.load.display.case-none': '(no case)', // needs-review
-    'struct.load.display.case.toast': 'Load case: {case}', // needs-review
-    'struct.load.display.case.no-document': 'Structural workbench document not loaded', // needs-review
-    'struct.load.display.case.empty': 'The document has no load cases', // needs-review
-    'struct.load.display.case-kind.case': 'case', // needs-review
-    'struct.load.display.case-kind.combination': 'combination', // needs-review
+    'struct.load.display.pattern': 'Pattern: {pattern}', // needs-review
+    'struct.load.display.pattern-all': 'All patterns', // needs-review
+    'struct.load.display.pattern-none': '(no pattern)', // needs-review
+    'struct.load.display.pattern.toast': 'Load pattern: {pattern}', // needs-review
+    'struct.load.display.pattern.no-document': 'Structural workbench document not loaded', // needs-review
+    'struct.load.display.pattern.empty': 'The document has no load patterns', // needs-review
     'struct.load.display.direction-title': 'Direction', // needs-review
     'struct.load.display.direction.toast': 'Load direction filter: {direction}', // needs-review
     'struct.load.display.direction.all': 'All directions', // needs-review
@@ -802,6 +803,7 @@ export const structMessages = {
     'struct.settings.loadsHelp': 'Show arrows for point, distributed and surface loads.', // needs-review
     'struct.settings.labelsHelp': 'Show load magnitudes beside the arrows.', // needs-review
     'struct.settings.supportsHelp': 'Show restraint symbols at supported nodes.', // needs-review
+    'struct.settings.releasesHelp': 'Show a green arrow at each frame end that has a release (the released degree of freedom is not distinguished).', // needs-review
     'struct.settings.gravityHelp': 'Show self-weight arrows (body force) by relative weight.', // needs-review
     'struct.settings.colorByGroupHelp': 'Color members by the display color of their explicit group (ungrouped members keep the default color). Only applies to the original view; result views keep their own color scales.', // needs-review
     'struct.settings.colorMode': 'Colouring', // needs-review

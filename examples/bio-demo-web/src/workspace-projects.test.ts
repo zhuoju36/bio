@@ -23,7 +23,12 @@ import { normalizeOpenDocument } from './document.ts'
 import { DocumentSession, resolveCurrentDocument } from './current-document.ts'
 import { buildStateResponse } from './state.ts'
 import { solveRequest } from './solve.ts'
-import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench } from './struct-wiring-test-helpers.ts'
+import {
+  FEMRS_PATH,
+  FEMRS_SKIP,
+  createTestWorkbench,
+  portalFrameDocument,
+} from './struct-wiring-test-helpers.ts'
 import {
   PROJECT_SCAN_MAX_DEPTH,
   WorkspaceProjectError,
@@ -64,7 +69,7 @@ async function writeProjectMarker(dir: string, name: string): Promise<void> {
 
 /* ─────────────────────────────── 创建 ─────────────────────────────── */
 
-test('创建：返回 fs: id，磁盘上有目录与合法 v7 文档（默认材料 C30 / 截面 400×400）', async () => {
+test('创建：默认模板带齐材料 / 框架截面 / 120 面截面 / 恒活载样式与工况，且模型为空', async () => {
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '测试项目' })
@@ -78,15 +83,67 @@ test('创建：返回 fs: id，磁盘上有目录与合法 v7 文档（默认材
     assert.equal(document.name, '测试项目')
     assert.equal(document.units, 'SI')
     assert.match(document.guid, /^[0-9A-Za-z_$]{22}$/u)
+
+    // 空模型：不预置节点 / 构件，用户新建后直接画
     assert.deepEqual(document.members, [])
-    assert.deepEqual(document.loadCases, [])
+    assert.deepEqual(document.joints, [])
+
+    // 材料：一种混凝土 C30 + 一种钢材 Q355
     assert.deepEqual(
-      document.materials.map((material) => [material.name, material.kind, material.E, material.density]),
-      [['C30', 'concrete', 3.0e10, 2500]],
+      document.materials.map((material) => [
+        material.name,
+        material.kind,
+        material.E,
+        material.density,
+      ]),
+      [
+        ['C30', 'concrete', 3.0e10, 2500],
+        ['Q355', 'steel', 2.06e11, 7850],
+      ],
     )
+
+    // 框架截面：一个矩形 + 一个 H 形（形状用 SectionShape 的 'rect' / 'h'）
+    assert.equal(document.frameSections.length, 2)
     assert.deepEqual(
-      document.frameSections.map((section) => [section.name, section.shape, section.params]),
-      [['400×400', 'rect', { b: 0.4, h: 0.4 }]],
+      document.frameSections.map((section) => [section.name, section.shape]),
+      [
+        ['矩形 400×400', 'rect'],
+        ['H 400×400×12×20', 'h'],
+      ],
+    )
+    assert.deepEqual(document.frameSections[0]?.params, { b: 0.4, h: 0.4 })
+    assert.deepEqual(document.frameSections[1]?.params, {
+      h: 0.4,
+      b: 0.4,
+      tw: 0.012,
+      tf: 0.02,
+    })
+
+    // 面截面：一种 120 mm 厚（文档单位是米）
+    assert.equal(document.surfaceSections.length, 1)
+    assert.equal(document.surfaceSections[0]?.params.thickness, 0.12)
+
+    // 荷载样式：恒载 / 活载两条基本样式
+    assert.deepEqual(
+      document.patterns.map((pattern) => [pattern.name, pattern.kind]),
+      [
+        ['恒载', 'dead'],
+        ['活载', 'live'],
+      ],
+    )
+
+    // 工况：两条 linear-static，各自引用对应样式、系数 1
+    assert.equal(document.loadCases.length, 2)
+    assert.deepEqual(
+      document.loadCases.map((loadCase) => [
+        loadCase.name,
+        loadCase.type,
+        loadCase.loads?.map((load) => [load.pattern, load.factor]),
+      ]),
+      [
+        ['恒载工况', 'linear-static', [['恒载', 1]]],
+        ['活载工况', 'linear-static', [['活载', 1]]],
+      ],
     )
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -333,6 +390,10 @@ test(
     const root = await makeRoot()
     try {
       const created = createProjectWorkspace(root, { parent: '', name: '求解测试' })
+      // 新建模板是**空模型**（用户需求 6：不预置构件），空模型没有自由度、
+      // 求解器会以 INVALID_MODEL 拒绝。这条用例要钉的是"fs: id 能被
+      // /api/solve 解析"，所以往项目里放一份可求解的门式刚架文档再求解。
+      saveProjectWorkspace(root, created.id, portalFrameDocument())
       const workbench = createTestWorkbench(FEMRS_PATH as string)
       const response = await solveRequest(
         workbench,
@@ -341,7 +402,7 @@ test(
       )
       assert.equal(response.workspaceId, created.id)
       assert.equal(response.origin, 'workspace')
-      assert.equal(response.document.name, '求解测试')
+      assert.equal(response.document.name, '门式刚架')
     } finally {
       await rm(root, { recursive: true, force: true })
     }

@@ -277,7 +277,7 @@ test('构件 create：kind / joints 非法都指到具体字段；旧的坐标�
   assert.equal(projectV6(store).members.length, 1, '失败不写文档')
 })
 
-test('构件 update / remove：走 store、可撤销；删除被引用时给可操作错误', () => {
+test('构件 update / remove：走 store、可撤销；删除被引用时缺省自动修正、cascade:false 才拒绝', () => {
   const { service, store } = createHarness()
   // v7 硬切后 update 只接受 joints：先建点，再按 id 引用。
   const currentJoints = store.memberJoints(1) ?? []
@@ -307,14 +307,28 @@ test('构件 update / remove：走 store、可撤销；删除被引用时给可�
   })
   assert.equal(support.ok, true, support.ok ? '' : JSON.stringify(support.issues))
   // 真正的构件引用是荷载行：给梁加一条线荷载后再删 → 拒绝并点名荷载。
-  store.addPattern({
+  const patternId = store.addPattern({
     name: '恒载',
     kind: 'dead',
     loads: [{ kind: 'line', member: 1, direction: 'gravity', q: -1000 }],
   })
-  const remove = membersRequest(service, { action: 'remove', id: 1 })
-  expectFailure(remove, 'member-remove-failed')
-  if (!remove.ok) assert.match(remove.issues[0]?.message ?? '', /荷载/)
+  // 显式 cascade:false = 旧口径：拒绝并点名引用（确认对话框用）。
+  const blocked = membersRequest(service, { action: 'remove', id: 1, cascade: false })
+  expectFailure(blocked, 'member-remove-failed')
+  if (!blocked.ok) assert.match(blocked.issues[0]?.message ?? '', /荷载/)
+
+  // 缺省 = 自动修正引用（本次行为变更）：构件与引用它的荷载行一起删掉，
+  // 响应带 `cascaded` 明细，不再因为"仍有引用"拒绝。
+  const removed = membersRequest(service, { action: 'remove', id: 1 })
+  assert.equal(removed.ok, true, removed.ok ? '' : JSON.stringify(removed.issues))
+  if (!removed.ok) return
+  assert.equal(removed.cascaded?.patternLoads.length, 1)
+  assert.equal(store.memberV7(1), undefined)
+  assert.deepEqual(loadsOfPattern(store, patternId), [], '引用它的线荷载行一并删除')
+  // 一次撤销恢复构件与荷载行。
+  assert.equal(store.undo(), true)
+  assert.ok(store.memberV7(1))
+  assert.equal(loadsOfPattern(store, patternId).length, 1)
 })
 
 test('构件 update / create：拼错的字段由 HTTP 入口显式拒绝（不静默忽略、不写文档）', () => {
@@ -1281,21 +1295,35 @@ test('members batch-remove：缺 id 一次 Set 检查仍整批拒绝，缺失 id
   assert.deepEqual(projectV6(store), before, '缺 id 时整批零改动（不接受"删了前几根"）')
 })
 
-test('members batch-remove：有引用但不 cascade → 整批拒绝、文档与撤销栈零改动', () => {
+test('members batch-remove：显式 cascade:false → 整批拒绝、文档与撤销栈零改动', () => {
   const { service, store } = createHarness(documentWithReferences())
   const before = projectV6(store)
   const sizeBefore = store.commands.size
-  const result = membersBatchRemoveRequest(service, { ids: [2] })
+  const result = membersBatchRemoveRequest(service, { ids: [2], cascade: false })
   expectFailure(result, 'members-remove-failed')
   assert.deepEqual(projectV6(store), before, '失败整批回滚、零写入')
   assert.equal(store.commands.size, sizeBefore, '失败的删除不占撤销步')
 })
 
-test('members remove：cascade 缺省仍拒绝并给引用清单', () => {
+test('members remove：缺省自动修正引用（本次行为变更），不再拒绝', () => {
   const { service, store } = createHarness(documentWithReferences())
   const sizeBefore = store.commands.size
 
   const result = membersRequest(service, { action: 'remove', id: 2 })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.equal(store.memberV7(2), undefined)
+  assert.equal(loadsOfPattern(store, 2).length, 0, '引用它的两条荷载行随构件删除')
+  assert.equal(result.cascaded?.patternLoads.length, 2)
+  assert.equal(result.cascaded?.timeSeriesLoads.length, 1)
+  assert.equal(store.commands.size, sizeBefore + 1, '一步撤销')
+})
+
+test('members remove：显式 cascade:false 才拒绝并给引用清单', () => {
+  const { service, store } = createHarness(documentWithReferences())
+  const sizeBefore = store.commands.size
+
+  const result = membersRequest(service, { action: 'remove', id: 2, cascade: false })
   expectFailure(result, 'member-remove-failed')
   if (!result.ok) {
     const message = result.issues.map((candidate) => candidate.message).join('\n')
@@ -1308,12 +1336,12 @@ test('members remove：cascade 缺省仍拒绝并给引用清单', () => {
   assert.equal(store.commands.size, sizeBefore, '失败的删除不占撤销步')
 })
 
-test('members remove：cascade 只认字面量 true（"true" / 1 仍走拒绝路径）', () => {
-  for (const cascade of ['true', 1, {}]) {
+test('members remove：只有字面量 false 才拒绝（"false" / 0 / {} 仍自动修正）', () => {
+  for (const cascade of ['false', 0, {}]) {
     const { service, store } = createHarness(documentWithReferences())
     const result = membersRequest(service, { action: 'remove', id: 2, cascade })
-    expectFailure(result, 'member-remove-failed')
-    assert.ok(store.memberV7(2), `cascade=${JSON.stringify(cascade)} 不得静默级联`)
+    assert.equal(result.ok, true, `cascade=${JSON.stringify(cascade)} 走自动修正，不静默拒绝`)
+    assert.equal(store.memberV7(2), undefined)
   }
 })
 

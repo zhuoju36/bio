@@ -1,6 +1,11 @@
 /**
- * 荷载的**显示层展开**：文档里的 `样式 → 工况 → 组合` 三级引用 → 一组
- * 可绘制的 `{ load, factor }`。
+ * 荷载/内力图的**展开与显示层后处理**。
+ *
+ * 两条语义分开（需求 5 起）：
+ *  - 画布上的**荷载箭头**按**样式**取数，见 `load-patterns.js`（不展开工况、
+ *    不乘引用系数）；
+ *  - 本文件的 `expandCaseLoads` 保留给**结果层**：内力图的跨间线荷载、
+ *    自重系数仍按当前结果工况/组合展开（那里工况系数有物理意义）。
  *
  * ## 为什么展开在客户端，而不是再求一次解
  *
@@ -573,8 +578,32 @@ export function maxLoadMagnitudes(entries) {
  */
 export function selfWeightEntries(document, caseName, members) {
   const expanded = expandCaseLoads(document, caseName)
-  if (!(expanded.selfWeightMultiplier > 0)) {
-    return { multiplier: expanded.selfWeightMultiplier, entries: [], error: expanded.error }
+  return selfWeightEntriesForMultiplier(
+    document,
+    expanded.selfWeightMultiplier,
+    members,
+    expanded.error,
+  )
+}
+
+/**
+ * 已有一个自重系数时的自重箭头数据（荷载显示改为按样式展开后用这个入口）。
+ *
+ * 需求 5 起荷载层不再展开工况，自重系数直接来自所选样式之和；这里只复用
+ * 「面积 × 长度 × 密度」的换算，避免视口再写一份自重算法。系数 ≤ 0 时返回
+ * 空列表（与原 `selfWeightEntries` 的行为一致）。
+ *
+ * @param {object|null} document
+ * @param {number} multiplier 自重系数（已按样式求和；0 = 不画）
+ * @param {readonly object[]} members 文档构件
+ * @param {string|null} [error] 展开阶段的错误原文（透传给调用方显示）
+ * @returns {{multiplier:number, entries:{memberId:number, weight:number, densityKnown:boolean}[], error:string|null}}
+ */
+export function selfWeightEntriesForMultiplier(document, multiplier, members, error = null) {
+  const effective =
+    typeof multiplier === 'number' && Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 0
+  if (!(effective > 0)) {
+    return { multiplier: effective, entries: [], error }
   }
   // 自重只对框架构件（面积 × 长度）；截面来自 frameSections（ADR-0045）。
   const sections = asArray(document?.frameSections)
@@ -597,14 +626,10 @@ export function selfWeightEntries(document, caseName, members) {
       typeof material?.density === 'number' && Number.isFinite(material.density) && material.density > 0
         ? material.density
         : undefined
-    const weight = area * length * (density ?? 1) * expanded.selfWeightMultiplier
+    const weight = area * length * (density ?? 1) * effective
     entries.push({ memberId: member.id, weight, densityKnown: density !== undefined })
   }
-  return {
-    multiplier: expanded.selfWeightMultiplier,
-    entries,
-    error: expanded.error,
-  }
+  return { multiplier: effective, entries, error }
 }
 
 /**
@@ -1466,8 +1491,8 @@ export function isLoadDirectionFilter(value) {
 /**
  * 文档里的荷载工况名（顺序 = 文档声明顺序，去重、跳过坏条目）。
  *
- * 荷载页「显示荷载」组的工况下拉与视口的"当前工况回退"共用这一份口径：
- * 没有显式选工况时按第一条工况画荷载，避免"三个开关都开着却什么都不显示"。
+ * 需求 5 起荷载显示按**样式**取数，不再列出工况；这个函数保留给**结果层**
+ * （当前结果工况的校验 / 候选名）与 `expandCaseLoads` 的引用展开。
  *
  * @param {unknown} document `GET /api/struct/state` 的 `document`
  * @returns {string[]}
@@ -1484,7 +1509,7 @@ export function loadCaseNames(document) {
   return names
 }
 
-/** 文档里的荷载组合名（同一口径；组合也能被「显示荷载」展开）。 */
+/** 文档里的荷载组合名（同一口径；结果层仍按工况/组合展开）。 */
 export function loadCombinationNames(document) {
   const combinations =
     document !== null && typeof document === 'object' ? document.loadCombinations : undefined

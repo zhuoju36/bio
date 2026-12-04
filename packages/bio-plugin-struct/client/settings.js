@@ -188,6 +188,15 @@ export const displaySettings = {
         nounKey: 'struct.view.noun.supports',
       },
       {
+        // 需求 8：框架端部释放标记。工作台还有一个「释放」按钮走窗口事件，
+        // 两处入口写同一个 store 字段，所以勾选态在这里也保持同步。
+        get: () => store.showReleases,
+        set: (checked) => store.setShowReleases(checked),
+        label: '显示端部释放标记',
+        hint: t('struct.settings.releasesHelp'),
+        nounKey: 'struct.view.noun.releases',
+      },
+      {
         get: () => store.showGravity,
         set: (checked) => store.setShowGravity(checked),
         label: '显示自重箭头（体积力，按相对重量）',

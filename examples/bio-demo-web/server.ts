@@ -327,6 +327,7 @@ import {
   jointRemoveRequest,
   jointSplitRequest,
   jointsCreateRequest,
+  jointsBatchRemoveRequest,
   linksRequest,
   jointsJoinRequest,
   jointsListRequest,
@@ -6458,6 +6459,67 @@ async function handleRequest(
       return
     }
 
+    // ── 批量删除节点（一条命令 = 一步撤销）────────────────────────────
+    //
+    //   POST /api/struct/joints/batch-remove   { ids:[1,2], cascade?:false }
+    //
+    // 与 `members/batch-remove` 同一套约定：一次请求 = 一条命令 = 一步撤销；
+    // 批量原语在写入前整批校验（缺 id / 构件引用 / cascade:false 的引用），
+    // 任一失败零写入——不会出现"删了前几个"。
+    //
+    // 缺省 `cascade` = **自动修正引用**（本次行为变更）：节点荷载 / 强制位移行、
+    // 编组节点成员、刚性连接、时程荷载行随节点删除一起清掉，响应里的 `cascaded`
+    // 列出顺带删了什么；构件端点 / 内部连接点仍拒绝（构件不能没有结点）。
+    // `cascade:false` 保留旧的"列出引用并拒绝"，供确认对话框先给清单。
+    if (url.pathname === '/api/struct/joints/batch-remove') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法批量删除结点。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: `${url.pathname} 只接受 POST。`,
+            field: 'method',
+          },
+        })
+        return
+      }
+      // 锁定态 422：与 joints 的其它写端点同一约定（请求语法 / 内容都合理，
+      // 只是当前会话不可写）。
+      if (respondModelLocked(response, documentSession, '批量删除节点', 422)) return
+      if (respondSolveInProgress(response, '批量删除节点')) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = jointsBatchRemoveRequest(host.ctx.structAnalysis, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      const status = result.ok
+        ? 200
+        : 'status' in result && result.status !== undefined
+          ? result.status
+          : 400
+      json(response, status, result)
+      return
+    }
+
     // ── joints（v7 编辑路径，Phase 7）────────────────────────────────
     //
     //   GET    /api/struct/joints                → 结点清单（坐标 + 引用数）
@@ -6465,7 +6527,8 @@ async function handleRequest(
     //   POST   /api/struct/joints/join           { target, source }
     //   POST   /api/struct/joints/:id/split
     //   PATCH  /api/struct/joints/:id            { name?, coords?, csys?, support? }（null = 清除）
-    //   DELETE /api/struct/joints/:id            （仍有引用 → 409 + 引用清单）
+    //   DELETE /api/struct/joints/:id            （缺省自动修正非构件引用；构件引用 → 409）
+    //   POST   /api/struct/joints/batch-remove   { ids:[1,2], cascade?:false }（见上）
     //
     // 与构件端点同一套约定：写操作走工作台 `edit()`（可撤销 / 发 document-changed /
     // 与求解互斥），成功后 `recordEditRequest` 压一步撤销；锁定态 422（与几何移动

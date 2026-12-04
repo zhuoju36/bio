@@ -21,7 +21,10 @@ import {
   LEGEND_BAR_HEIGHT,
   LEGEND_BAR_HEIGHT_NARROW,
   LEGEND_BAR_WIDTH,
+  LEGEND_TICK_COUNT,
+  LEGEND_TICK_DIGITS,
   LEGEND_TOKEN_VARS,
+  formatLegendTickValue,
   formatLegendValue,
   legendGradientCss,
   legendLayout,
@@ -166,13 +169,39 @@ test('畸形输入：缺字段 / NaN / Infinity / 负数 / null 都兜底成有�
   }
 })
 
-test('legendTicks：从上到下（max → min），格式 hook 生效', () => {
-  const ticks = legendTicks({ min: 0, max: 2 }, { format: (value) => value.toFixed(2) })
-  assert.deepEqual(ticks, ['2.00', '1.00', '0.00'])
-  // digits 兜底
+test('legendTicks：默认 5 档（3 + 2），从上到下 max → min', () => {
+  assert.equal(LEGEND_TICK_COUNT, 5, '需求 7：现有默认 3 档再增加 2 个')
+  const ticks = legendTicks({ min: 0, max: 1 })
+  assert.deepEqual(ticks, ['1.0000', '0.7500', '0.5000', '0.2500', '0.0000'])
+  // 显式 count 仍然生效；领域 format hook 优先于默认 4 位小数。
+  assert.deepEqual(legendTicks({ min: 0, max: 2 }, { format: (value) => value.toFixed(2) }), [
+    '2.00',
+    '1.50',
+    '1.00',
+    '0.50',
+    '0.00',
+  ])
   assert.deepEqual(legendTicks({ min: 0, max: 1 }, { count: 2, digits: 1 }), ['1.0', '0.0'])
   // 退化范围只留一个刻度
-  assert.deepEqual(legendTicks({ min: 0, max: 0 }), ['0'])
+  assert.deepEqual(legendTicks({ min: 0, max: 0 }), ['0.0000'])
+})
+
+test('formatLegendTickValue：统一 4 位小数；过大 / 过小换科学计数法', () => {
+  assert.equal(LEGEND_TICK_DIGITS, 4)
+  assert.equal(formatLegendTickValue(0), '0.0000')
+  assert.equal(formatLegendTickValue(-0), '0.0000', '负零不是有效读数')
+  assert.equal(formatLegendTickValue(1.234567), '1.2346')
+  assert.equal(formatLegendTickValue(-12345.6789), '-12345.6789')
+  assert.equal(formatLegendTickValue(0.001), '0.0010', '1e-3 仍走定点')
+  assert.equal(formatLegendTickValue(0.0009), '9.0000e-04', '小于 1e-3 用科学计数法')
+  assert.equal(formatLegendTickValue(99999.9999), '99999.9999', '小于 1e5 仍走定点')
+  assert.equal(formatLegendTickValue(100000), '1.0000e+05', '1e5 起用科学计数法')
+  assert.equal(formatLegendTickValue(1234567), '1.2346e+06', '指数补足两位')
+  assert.equal(formatLegendTickValue(-0.00001234), '-1.2340e-05')
+  assert.equal(formatLegendTickValue(Number.NaN), '—')
+  assert.equal(formatLegendTickValue(Number.POSITIVE_INFINITY), '—')
+  // 与统一的 `formatLegendValue` 默认口径一致。
+  assert.equal(formatLegendValue(1234567), formatLegendTickValue(1234567))
 })
 
 test('legendTicks：空 / NaN / 坏 hook 不抛异常、不把 NaN 写进图例', () => {
@@ -189,7 +218,7 @@ test('legendTicks：空 / NaN / 坏 hook 不抛异常、不把 NaN 写进图例'
       },
     },
   )
-  assert.deepEqual(ticks, ['1', '0.5', '0'])
+  assert.deepEqual(ticks, ['1.0000', '0.7500', '0.5000', '0.2500', '0.0000'])
   assert.equal(formatLegendValue(Number.NaN), '—')
 })
 

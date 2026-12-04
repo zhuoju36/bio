@@ -1,6 +1,6 @@
-# BiO —— Building in One
+# BiO —— AI-Driven, Open-Source Composable Engineering Design Platform
 
-> **An open-source, AI-driven composable engineering design platform** — combining **3D NURBS/B-Rep modeling, 2D CAD drafting, Rust/WASM structural FEA, and a 266-tool native AI copilot** in one hot-pluggable workbench.
+> **Break down closed silos — let AI truly plug into engineering design** — built on Cordis, composing **3D NURBS/B-Rep modeling, 2D CAD drafting, Rust/WASM structural FEA, and a 266-tool native AI assistant** into one hot-pluggable workbench. Building in One gives every engineering professional their own dedicated AI partner.
 
 [中文](README.md) | **English**
 
@@ -47,9 +47,9 @@ bio plugin install <npm-package>  # Install an external plugin from npm
 | Dimension | Traditional AEC Software | BiO (Building in One) |
 |---|---|---|
 | **License & Ecosystem** | Proprietary, expensive seats, closed APIs | **MIT OR Apache-2.0** dual-licensed open source on npm |
-| **Multi-Discipline** | Bloated monoliths or brittle file hand-offs | **Composable plugin architecture** (Cordis + `bio-sdk`), hot-swappable profiles |
+| **Multi-Workflow** | Different specialty tools with brittle file hand-offs | **Composable plugin architecture** (Cordis + `bio-sdk`), hot-swappable per workflow, fast suite switching |
 | **AI Integration** | Bolted-on chat sidebar, hallucination-prone | **266 registered tools** sharing the exact same `Ctrl+Z` undo stack + one-click turn undo |
-| **Numerical Rigor** | Black-box solvers or ad-hoc scripts | **Deterministic Rust/WASM kernels** (`fem-rs` / `draft-rs` / OCCT) with `inputHash` provenance |
+| **Trust & Reliability** | Black-box solvers or ad-hoc scripts | **100% open source** — audit or modify the source whenever you need to |
 | **Delivery & Updates** | Multi-GB platform-locked installers | **10-second `npx` launch**, cross-platform web workbench, self-update & snapshot rollback |
 
 ---
@@ -59,26 +59,26 @@ bio plugin install <npm-package>  # Install an external plugin from npm
 <table>
   <tr>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="3D Modeling Suite" />
-      <br /><strong>3D Modeling (<code>--profile modeling</code>)</strong><br />
-      NURBS surfaces, B-Rep solids (OCCT WASM + optional native sidecar), Manifold mesh booleans, libfive SDF, with <code>STEP / .3dm / glTF</code> exchange.
-    </td>
-    <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-members.png" alt="Structural Design Suite" />
-      <br /><strong>Structural Design (<code>--profile structural</code>)</strong><br />
-      Static, modal, buckling, time-history, and nonlinear staged FEA (<code>fem-rs</code>), plus GB 50017 steel &amp; GB 50010 concrete 3D D/C contours.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="2D Drafting Suite" />
       <br /><strong>2D Drafting (<code>--profile cad</code>)</strong><br />
       Powered by <code>draft-rs</code> WASM: Osnap, inline layer editing, dockable <code>CommandDock</code>, DXF round-trip, and structural member extraction.
     </td>
     <td width="50%">
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="3D Modeling Suite" />
+      <br /><strong>3D Modeling (<code>--profile modeling</code>)</strong><br />
+      NURBS surfaces, B-Rep solids (OCCT WASM + optional native sidecar), Manifold mesh booleans, libfive SDF, with <code>STEP / .3dm / glTF</code> exchange.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="Architectural Scheme Suite" />
       <br /><strong>Architectural Scheme (<code>--profile arch</code>)</strong><br />
       Lightweight conceptual design workbench uniting massing geometry, spatial inspection, and conversational AI assistance.
+    </td>
+    <td width="50%">
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-members.png" alt="Structural Design Suite" />
+      <br /><strong>Structural Design (<code>--profile structural</code>)</strong><br />
+      Static, modal, buckling, time-history, and nonlinear staged FEA (<code>fem-rs</code>), plus GB 50017 steel &amp; GB 50010 concrete 3D D/C contours.
     </td>
   </tr>
 </table>
@@ -89,12 +89,12 @@ bio plugin install <npm-package>  # Install an external plugin from npm
 
 | Area | Highlights |
 |---|---|
-| **Structural Modeling & FEA** | Linear static, gravity, modal, buckling, time-history, geometric nonlinear, arc-length, P-Δ, linear/nonlinear staged construction; truss/frame/shell/cable/solid elements; response spectra, live unit switching, analytical diagrams & result persistence |
-| **Code Design Plugins** | **Steel** (`bio-plugin-steel-design`, GB 50017 / JGJ 99) and **Concrete** (`bio-plugin-concrete-design`, GB 50010 / GB 55008 / GB/T 50011 / JGJ 3): design groups, member overrides, 3D D/C utilization contours, and CSV/Markdown/HTML reports |
-| **2D CAD Drafting** | `bio-draft` + `draft-rs` (WASM): curves, circles, arcs, polylines, hatches, Osnap, intersection splitting, window/crossing selection, inline layers, DXF I/O |
-| **3D CAD / Mesh / SDF** | OCCT WASM (+ optional native OCCT 7.9.1 sidecar), NURBS/B-Rep booleans, shell/blend/offset, Gumball, `manifold-3d` booleans & QuadRemesh, `libfive` SDF, `STEP / IGES / .3dm / glTF` exchange |
 | **Native AI Assistant** | **266 tools across 16 manual topics**; profile-scoped rule packs; DeepSeek / Kimi streaming; KV-Cache prefix freezing, `<untrusted_context>` fencing, `/compact` summarization, `/plan` review & one-click turn undo |
 | **Plugins & Self-Update** | Built-in version checks, one-click upgrade & snapshot rollback, external user plugin install/update/remove, `bio plugin` CLI & on-demand catalog discovery UI |
+| **2D CAD Drafting** | `bio-draft` + `draft-rs` (WASM): curves, circles, arcs, polylines, hatches, Osnap, intersection splitting, window/crossing selection, inline layers, DXF I/O |
+| **3D CAD / Mesh / SDF** | OCCT WASM (+ optional native OCCT 7.9.1 sidecar), NURBS/B-Rep booleans, shell/blend/offset, Gumball, `manifold-3d` booleans & QuadRemesh, `libfive` SDF, `STEP / IGES / .3dm / glTF` exchange |
+| **Structural Modeling & FEA** | Linear static, gravity, modal, buckling, response spectra, time-history, geometric nonlinear, arc-length, P-Δ, linear/nonlinear staged construction; truss/frame (incl. tapered)/shell/cable/solid elements; live unit switching, analytical force diagrams & result persistence |
+| **Structural Code Design Plugins** | **Steel** (`bio-plugin-steel-design`, GB 50017 / JGJ 99) and **Concrete** (`bio-plugin-concrete-design`, GB 50010 / GB 55008 / GB/T 50011 / JGJ 3): design groups, member overrides, 3D D/C utilization contours, and CSV/Markdown/HTML reports |
 
 ---
 
@@ -111,14 +111,6 @@ flowchart TB
   Host --> Core["Zero-Dep Contracts (bio-core · bio-geo · bio-draft · bio-struct-analysis)"]
   Plugins --> Kernels["Deterministic Kernels (fem-rs WASM · draft-rs WASM · OCCT · Manifold · libfive)"]
 ```
-
-**Six Architecture Principles** (each with an explicit rejection boundary):
-1. **Composition over Unification** — Reject a single universal domain model trying to serve every discipline.
-2. **Share Services, Not Models** — Unify identity, spatial placement, units, and undo history while keeping discipline semantics independent.
-3. **Exchange Views, Not Truth** — IFC and display meshes are regenerable projections, not the source of truth.
-4. **Contracts over Implementations** — Commit to stable interfaces rather than binding plugins to a specific library.
-5. **Determinism over Heuristics** — Every engineering number must come from deterministic solvers with `inputHash` provenance.
-6. **Explicit Failure over Silent Degradation** — Surface missing data or unsupported features explicitly rather than silently falling back to zeros.
 
 ---
 

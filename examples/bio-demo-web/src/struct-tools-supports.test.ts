@@ -181,11 +181,12 @@ function numberField(value: Record<string, unknown>, key: string): number {
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：13 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
+test('工具表：14 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
   const harness = createHarness()
   for (const name of [
     'struct.add_joint',
     'struct.delete_joint',
+    'struct.delete_joints',
     'struct.set_joint_support',
     'struct.set_joint_csys',
     'struct.rename_joint',

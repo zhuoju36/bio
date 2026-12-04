@@ -49,9 +49,12 @@ import {
 import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path'
 
 import type {
+  DocumentLoadCase,
   FrameSectionDef,
+  LoadPattern,
   MaterialDef,
   ProjectDocumentV7,
+  SurfaceSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -360,34 +363,101 @@ export function validateProjectName(raw: unknown): string {
 }
 
 /**
- * 造一份最小合法 **v7** 文档：空模型 + 默认材料 C30 + 默认截面 400×400。
+ * 新建项目的**默认模板**：空模型 + 一套能直接开工的定义（用户需求 6）。
+ *
+ * 用户原话：「新建的项目默认模板带有一种混凝土材料、一种钢材、一种矩形框架
+ * 截面和一种 H 形框架截面、一种 120mm 厚的面截面、恒载和活荷载的基本样式和
+ * 工况」。
+ *
+ * ## 为什么带定义却不带构件
+ *
+ * 构件 / 节点是**用户要画的东西**，预置出来只会让"新建"变成一个需要先删东西
+ * 的空架子；材料 / 截面 / 荷载样式与工况是**可复用的定义**，先备好一套常用值，
+ * 用户画第一根梁时下拉里就有东西可选。所以 `members` 是空数组。
+ *
+ * ## 数值口径（全部 SI，米）
+ *
+ * | 定义 | 值 |
+ * |---|---|
+ * | 混凝土 | C30：E = 3.0e10 Pa、ν = 0.2、ρ = 2500 kg/m³、αT = 1e-5 /K |
+ * | 钢材 | Q355：E = 2.06e11 Pa、ν = 0.3、ρ = 7850 kg/m³、αT = 1.2e-5 /K |
+ * | 矩形框架截面 | 400×400 mm（`shape: 'rect'`，`b/h` 存米） |
+ * | H 形框架截面 | H 400×400×12×20（`shape: 'h'`：h/b/tw/tf） |
+ * | 面截面 | 板 120：`params.thickness = 0.12` |
+ * | 荷载样式 | 恒载（`kind: 'dead'`）、活载（`kind: 'live'`），各空荷载行，待施加 |
+ * | 工况 | 恒载工况 / 活载工况，`linear-static`，各引用对应样式、系数 1 |
  *
  * 用 `StructModelStore` 而不是手写 JSON 字面量：仓库会补齐
- * `formatVersion` / `units` / `conventions` / `nextId` / `nextJointId` /
- * `analysisConfig` 等一套必填字段，手写清单必然随 schema 漂移。这里**不**自己
- * 发 guid 之外的身份。
+ * `formatVersion` / `units` / `conventions` / `nextId` / `analysisConfig` 等
+ * 一套必填字段，手写清单必然随 schema 漂移。这里**不**自己发 guid 之外的身份。
  */
 export function createEmptyProjectDocument(name: string): ProjectDocumentV7 {
-  const material: MaterialDef = {
+  const concrete: MaterialDef = {
     id: 1,
     name: 'C30',
     kind: 'concrete',
     E: 3.0e10,
+    nu: 0.2,
     // 密度给上：后续做模态/时程时不用再被"材料缺 density"挡住（与夹具同值）。
     density: 2500,
+    // 温度荷载对话框的"alpha 留空 = 取材料 alphaT"需要它，否则新建项目
+    // 一加温度荷载就派生失败。
+    alphaT: 1.0e-5,
   }
-  const section: FrameSectionDef = {
+  const steel: MaterialDef = {
     id: 2,
-    name: '400×400',
+    name: 'Q355',
+    kind: 'steel',
+    E: 2.06e11,
+    nu: 0.3,
+    density: 7850,
+    alphaT: 1.2e-5,
+  }
+  const rectSection: FrameSectionDef = {
+    id: 3,
+    name: '矩形 400×400',
     shape: 'rect',
     params: { b: 0.4, h: 0.4 },
   }
+  const hSection: FrameSectionDef = {
+    id: 4,
+    name: 'H 400×400×12×20',
+    shape: 'h',
+    params: { h: 0.4, b: 0.4, tw: 0.012, tf: 0.02 },
+  }
+  const surfaceSection: SurfaceSectionDef = {
+    id: 5,
+    name: '板 120',
+    params: { thickness: 0.12 },
+  }
+  // 样式 / 工况的 id 与名字都固定：新建项目后用户能直接「施加荷载」，
+  // 也能在工况对话框里看到"恒载 / 活载"两条现成的线性静力工况。
+  const patterns: LoadPattern[] = [
+    { id: 6, name: '恒载', kind: 'dead', loads: [] },
+    { id: 7, name: '活载', kind: 'live', loads: [] },
+  ]
+  const loadCases: DocumentLoadCase[] = [
+    {
+      name: '恒载工况',
+      type: 'linear-static',
+      loads: [{ pattern: '恒载', factor: 1 }],
+      spec: { type: 'linear-static' },
+    },
+    {
+      name: '活载工况',
+      type: 'linear-static',
+      loads: [{ pattern: '活载', factor: 1 }],
+      spec: { type: 'linear-static' },
+    },
+  ]
   return new StructModelStore({
     name,
     members: [],
-    frameSections: [section],
-    surfaceSections: [],
-    materials: [material],
+    frameSections: [rectSection, hSection],
+    surfaceSections: [surfaceSection],
+    materials: [concrete, steel],
+    patterns,
+    loadCases,
   }).documentV7()
 }
 

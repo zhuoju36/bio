@@ -31,6 +31,7 @@ import {
   resolveNodalPoint,
   sectionForcesFromTuple,
   selfWeightEntries,
+  selfWeightEntriesForMultiplier,
   splitStationsAtZero,
 } from './loads.js'
 import { memberBasis } from './geometry.js'
@@ -252,6 +253,26 @@ test('maxLoadMagnitudes：三类量纲分开归一化', () => {
   close(maxima.nodal, 72_000)
   close(maxima.line, 10_500)
   close(maxima.surface, 4200)
+})
+
+test('selfWeightEntriesForMultiplier：荷载显示按样式展开时复用同一份自重换算', () => {
+  const document = fixtureDocument()
+  const members = document.members
+  const fromCase = selfWeightEntries(document, '恒载', members)
+  const fromMultiplier = selfWeightEntriesForMultiplier(
+    document,
+    fromCase.multiplier,
+    members,
+  )
+  assert.deepEqual(fromMultiplier, fromCase, '同一系数下与工况入口逐项一致')
+  // 样式入口的系数直接来自所选样式之和，不再乘工况/组合系数。
+  const doubled = selfWeightEntriesForMultiplier(document, 2, members)
+  assert.equal(doubled.multiplier, 2)
+  assert.equal(doubled.entries[0].weight, fromCase.entries[0].weight * 2)
+  // ≤0 / 非有限系数 → 不画，与旧函数一致。
+  for (const bad of [0, -1, Number.NaN, 'x']) {
+    assert.deepEqual(selfWeightEntriesForMultiplier(document, bad, members).entries, [])
+  }
 })
 
 test('selfWeightEntries：按 A·L·ρ·系数 给每个构件一个相对重量', () => {

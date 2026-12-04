@@ -193,7 +193,7 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：30 个编辑工具，名字与顺序稳定；三个只读 + 二十七个可逆（含 undo/redo）', () => {
+test('工具表：31 个编辑工具，名字与顺序稳定；三个只读 + 二十八个可逆（含 undo/redo）', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
@@ -215,6 +215,7 @@ test('工具表：30 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.add_surface_member:reversible',
       'struct.add_joint:reversible',
       'struct.delete_joint:reversible',
+      'struct.delete_joints:reversible',
       'struct.set_joint_support:reversible',
       'struct.set_joint_csys:reversible',
       'struct.rename_joint:reversible',
@@ -373,28 +374,100 @@ test('update_members：批内一根不存在 → 整批拒绝、不写、不记�
   assert.equal(undoSteps(harness), 0)
 })
 
-test('delete_members：有引用默认拒绝；cascade:true 才删；批量一步历史', async () => {
+test('delete_members：缺省自动修正引用；cascade:false 才拒绝；批量一步历史', async () => {
   const harness = createHarness()
-  const rejected = await call(harness, 'struct.delete_members', { ids: [1] })
+  const rejected = await call(harness, 'struct.delete_members', { ids: [1], cascade: false })
   assert.equal(rejected.ok, false)
-  if (!rejected.ok) assert.match(rejected.error, /引用|支座|荷载/)
+  if (!rejected.ok) assert.match(rejected.error, /引用|荷载/)
   assert.equal(harness.workbench.document().members.length, 2)
   assert.equal(undoSteps(harness), 0)
 
-  const removed = await call(harness, 'struct.delete_members', { ids: [1, 2], cascade: true })
+  // 缺省 = 自动修正（本次行为变更）：构件与引用它的荷载行一起删，响应带 cascaded。
+  const removed = await call(harness, 'struct.delete_members', { ids: [1, 2] })
   assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
   if (removed.ok) {
     assert.equal(removed.value['changed'], 2)
     assert.equal(removed.value['recorded'], true)
+    const cascaded = removed.value['cascaded'] as
+      | { patternLoads: number; timeSeriesLoads: number; groups: number; rigidLinks: number }
+      | undefined
+    assert.equal(cascaded?.patternLoads, 1, '响应必须列出顺带删除的荷载行')
   }
   assert.equal(harness.workbench.document().members.length, 0)
-  // 样式里引用构件 1 的荷载行也随级联删除。
+  // 样式里引用构件 1 的荷载行也随自动修正删除。
   assert.deepEqual(harness.workbench.document().patterns[0]?.loads, [])
   assert.equal(undoSteps(harness), 1)
 
   const undone = await call(harness, 'struct.undo')
   assert.equal(undone.ok, true)
   assert.equal(harness.workbench.document().members.length, 2)
+})
+
+test('delete_joints：批量删节点 = 一步历史；缺省自动修正刚性连接 / 节点荷载并给 cascaded', async () => {
+  const harness = createHarness()
+
+  const first = await call(harness, 'struct.add_joint', { point: [10, 0, 0] })
+  const second = await call(harness, 'struct.add_joint', { point: [12, 0, 0] })
+  assert.equal(first.ok, true, first.ok ? '' : first.error)
+  assert.equal(second.ok, true, second.ok ? '' : second.error)
+  if (!first.ok || !second.ok) return
+  const firstId = Number(first.value['id'])
+  const secondId = Number(second.value['id'])
+
+  // 节点荷载的入口守卫要求锚点是构件端点：先用一根临时构件把两个节点接上
+  // （写节点荷载），再删构件——荷载留在 joint 上，正是删节点要自动修正的场景。
+  const temporary = await call(harness, 'struct.add_member', {
+    member: {
+      kind: 'frame',
+      points: [
+        [10, 0, 0],
+        [12, 0, 0],
+      ],
+      sectionId: 1,
+      materialId: 1,
+    },
+  })
+  assert.equal(temporary.ok, true, temporary.ok ? '' : temporary.error)
+  if (!temporary.ok) return
+  const temporaryMemberId = Number(temporary.value['id'])
+
+  const link = await call(harness, 'struct.add_rigid_link', {
+    rigidLink: { masterJoint: firstId, slaveJoint: secondId, dofs: 7 },
+  })
+  assert.equal(link.ok, true, link.ok ? '' : link.error)
+  const load = await call(harness, 'struct.add_load', {
+    patternId: 10,
+    load: { kind: 'nodal', joint: firstId, components: { fz: -1000 } },
+  })
+  assert.equal(load.ok, true, load.ok ? '' : load.error)
+  const removedMember = await call(harness, 'struct.delete_members', { ids: [temporaryMemberId] })
+  assert.equal(removedMember.ok, true, removedMember.ok ? '' : removedMember.error)
+  const stepsBeforeDelete = undoSteps(harness)
+
+  const removed = await call(harness, 'struct.delete_joints', { joints: [firstId, secondId] })
+  assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
+  if (!removed.ok) return
+  assert.equal(removed.value['changed'], 2)
+  assert.equal(removed.value['recorded'], true)
+  const cascaded = removed.value['cascaded'] as
+    | { patternLoads: number; timeSeriesLoads: number; groups: number; rigidLinks: number; notes: readonly string[] }
+    | undefined
+  assert.equal(cascaded?.patternLoads, 1, '锚在节点上的节点荷载行随节点删除')
+  assert.equal(cascaded?.rigidLinks, 1, '一端不存在的刚性连接整条删除')
+  assert.ok((cascaded?.notes.length ?? 0) >= 1, 'notes 说明删了哪条刚性连接')
+
+  const document = harness.workbench.document()
+  assert.equal(document.joints.some((joint) => joint.id === firstId || joint.id === secondId), false)
+  assert.equal(document.rigidLinks?.length ?? 0, 0)
+  assert.deepEqual(document.patterns[0]?.loads.map((entry) => entry.kind), ['line'], '只剩原夹具的线荷载')
+  assert.equal(undoSteps(harness), stepsBeforeDelete + 1, '两个节点 + 引用修正 = 一步撤销')
+
+  const undone = await call(harness, 'struct.undo')
+  assert.equal(undone.ok, true, undone.ok ? '' : undone.error)
+  const restored = harness.workbench.document()
+  assert.equal(restored.joints.some((joint) => joint.id === firstId), true)
+  assert.equal(restored.rigidLinks?.length ?? 0, 1)
+  assert.equal(undoSteps(harness), stepsBeforeDelete, '撤销删除这一步，前面建点 / 连接 / 荷载的历史仍在')
 })
 
 test('add_member：按端点/截面/材料新建 frame，1 步历史，undo 移除', async () => {
