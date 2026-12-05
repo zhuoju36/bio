@@ -486,4 +486,88 @@ export const BIM_STYLES = `
   color: var(--bio-muted);
   font-size: var(--bio-font-xs);
 }
+.bio-bim-dialog-link-discipline {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+/* 碰撞检查（M3）：数值 + 单位并排；底部结果列表行是按钮。 */
+.bio-bim-dialog-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  width: 100%;
+  min-width: 0;
+}
+.bio-bim-dialog-inline .bio-bim-dialog-input:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bio-bim-dialog-inline select {
+  flex: none;
+  width: 72px;
+}
+.bio-bim-clash-progress {
+  color: var(--bio-warn);
+  font-variant-numeric: tabular-nums;
+}
+.bio-bim-clash-empty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--bio-space-3);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  text-align: center;
+}
+/* hidden 属性必须压过 flex：碰撞结果出现后空态要真正消失。 */
+.bio-bim-clash-empty[hidden] {
+  display: none;
+}
+.bio-bim-clash-rows {
+  padding-top: 0;
+}
+.bio-bim-clash-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--bio-space-1) var(--bio-space-3);
+  border: none;
+  border-bottom: 1px solid var(--bio-line);
+  background: transparent;
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.bio-bim-clash-row:hover {
+  background: var(--bio-control-bg);
+}
+.bio-bim-clash-row:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--bio-focus-ring);
+}
+.bio-bim-clash-kind {
+  flex: none;
+  min-width: 96px;
+  color: var(--bio-warn);
+}
+.bio-bim-clash-pair {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-bim-clash-point,
+.bio-bim-clash-distance {
+  flex: none;
+  color: var(--bio-muted);
+  font-variant-numeric: tabular-nums;
+}
 `

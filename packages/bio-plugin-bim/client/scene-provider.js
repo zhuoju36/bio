@@ -125,15 +125,20 @@ export function normalizeHighlightColor(value) {
  *   now?: () => number,
  *   highlightColor?: number | readonly number[],
  *   id?: string,
+ *   onUpdate?: () => void,
  * }} options
  *   `getView` 返回当前过滤/隔离状态；`scheduleFrame` / `now` 是测试注入点；
  *   `highlightColor` 是 0xRRGGBB 或 `[r,g,b]`（0..1），缺省用 `#ffb454`；
- *   `id` 是注册 id（多链接时每链接一个，缺省 {@link BIM_SCENE_PROVIDER_ID}）。
+ *   `id` 是注册 id（多链接时每链接一个，缺省 {@link BIM_SCENE_PROVIDER_ID}）；
+ *   `onUpdate` 在分帧建页结束后回调一次——视口用它刷新状态条/统计，否则
+ *   "几何已入场景"要等下一次 store commit 才可见（打开项目后停在空态就是
+ *   这个症状）。
  */
 export function createBimSceneProvider(options = {}) {
   const getView = options.getView ?? (() => ({}))
   const scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame
   const now = options.now ?? defaultNow
+  const onUpdate = typeof options.onUpdate === 'function' ? options.onUpdate : null
   /** 高亮色分量（原始 sRGB，0..1）；由 `options.highlightColor` 注入。 */
   let highlightColor = normalizeHighlightColor(options.highlightColor)
 
@@ -437,6 +442,7 @@ export function createBimSceneProvider(options = {}) {
     // 本帧新建的页/网格还没算过 matrixWorld；拾取前必须是最新的组变换。
     group.updateMatrixWorld(true)
     requestRender?.()
+    onUpdate?.()
     if (pendingPages.length > 0) requestPump()
   }
 

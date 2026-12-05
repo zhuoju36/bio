@@ -584,3 +584,186 @@ export async function linkTransformDialog(api, options = {}) {
     if (typeof handle.setOnSubmit === 'function') handle.setOnSubmit(submit)
   })
 }
+
+/**
+ * 碰撞检查对话框（M3）：选两个链接 + clearance（mm/m）→ 运行。
+ *
+ * 「运行」在对话框里等宿主算完（几何 + 精筛可能几十秒，宿主默认 30 s 上限）：
+ *  - 运行中禁用输入与「运行」，进度行显示已用秒数；
+ *  - 失败留在对话框里显示原因（可改参数重试），成功关窗；
+ *  - 取消只关窗，不取消服务端计算：结果仍会进项目 store/底部面板。
+ *
+ * `onRun(values)` 由调用方（功能区）提供，返回 `{ok:true}` 或
+ * `{ok:false, message}`；`values.clearance` 已经换算成**米**。
+ *
+ * @returns {Promise<boolean|null>} 算完关窗返回 true；取消/失败返回 false/null
+ */
+export async function clashCheckDialog(api, options = {}) {
+  const links = Array.isArray(options.links) ? options.links : []
+  if (links.length < 2) {
+    api?.notify?.('碰撞检查至少需要两个 IFC 链接；请先导入/打开第二个链接。', 'warn')
+    return null
+  }
+  const handle = openBimDialog(api, {
+    id: options.id ?? 'bio-bim-clash',
+    title: options.title ?? '碰撞检查',
+    description:
+      options.description ??
+      '选择两个专业/链接，计算构件之间的硬碰撞与间隙。计算在宿主完成，结果进入底部「碰撞结果」面板。',
+    size: 'compact',
+  })
+  if (handle === null) {
+    api?.notify?.('当前宿主没有对话框能力（openDialog），无法打开碰撞检查。', 'error')
+    return null
+  }
+  const doc = docOf(handle)
+  const form = createEl(doc, 'form', 'bio-bim-dialog-form')
+  form.setAttribute('novalidate', '')
+  handle.body.append(form)
+  form.append(
+    createEl(
+      doc,
+      'p',
+      'bio-bim-dialog-hint',
+      '坐标口径：按文件世界坐标计算，并应用链接当前的对齐变换；若两条链接还没有对齐，结果可能偏移。',
+    ),
+  )
+
+  const linkOptions = links.map((link) => ({
+    value: link.id,
+    label: `${link.displayName ?? link.id}（${disciplineLabel(link.discipline)}）`,
+  }))
+  const initialA = links.some((link) => link.id === options.selectedId)
+    ? options.selectedId
+    : links[0].id
+  const linkA = selectInput(doc, initialA, linkOptions)
+  const fallbackB = links.find((link) => link.id !== initialA)?.id ?? links[0].id
+  const linkB = selectInput(doc, fallbackB, linkOptions)
+  // 同一条链接不能自己撞自己：选择变化时把另一侧挪到不同链接。
+  linkA.addEventListener('change', () => {
+    if (linkB.value === linkA.value) {
+      const other = links.find((link) => link.id !== linkA.value)
+      if (other !== undefined) linkB.value = other.id
+    }
+  })
+  linkB.addEventListener('change', () => {
+    if (linkA.value === linkB.value) {
+      const other = links.find((link) => link.id !== linkB.value)
+      if (other !== undefined) linkA.value = other.id
+    }
+  })
+  form.append(fieldRow(doc, '链接 A', linkA))
+  form.append(fieldRow(doc, '链接 B', linkB))
+
+  const clearanceInput = numberInput(doc, '0')
+  clearanceInput.min = '0'
+  const unitSelect = selectInput(doc, 'mm', [
+    { value: 'mm', label: 'mm' },
+    { value: 'm', label: 'm' },
+  ])
+  const clearanceRow = createEl(doc, 'div', 'bio-bim-dialog-inline')
+  clearanceRow.append(clearanceInput, unitSelect)
+  form.append(fieldRow(doc, '间隙（clearance）', clearanceRow))
+
+  const errorEl = createEl(doc, 'p', 'bio-bim-dialog-error')
+  errorEl.hidden = true
+  const progressEl = createEl(doc, 'p', 'bio-bim-dialog-hint bio-bim-clash-progress')
+  progressEl.hidden = true
+  form.append(errorEl, progressEl)
+
+  const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
+  handle.footer.append(footer)
+  const cancel = button(doc, options.cancelLabel ?? '取消', false)
+  const confirm = button(doc, options.confirmLabel ?? '运行', true)
+  footer.append(cancel, confirm)
+
+  return new Promise((resolve) => {
+    let settled = false
+    let working = false
+    let timer = null
+    let startedAt = 0
+    const controls = [linkA, linkB, clearanceInput, unitSelect]
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      stopTimer()
+      closeHandle(handle)
+      resolve(value)
+    }
+    const stopTimer = () => {
+      if (timer === null) return
+      globalThis.clearInterval?.(timer)
+      timer = null
+    }
+    const setWorking = (value) => {
+      working = value
+      for (const control of controls) control.disabled = value
+      confirm.disabled = value
+      cancel.disabled = false
+      progressEl.hidden = !value
+      if (value) {
+        startedAt = Date.now()
+        progressEl.textContent = '正在计算… 已用 0.0 s（宿主默认上限 30 s）'
+        const interval = globalThis.setInterval?.(() => {
+          // 用户可能用 Esc/关闭按钮绕过我们的按钮直接关窗（平台壳不回调
+          // 插件的 finish）：发现壳已关闭就停表并兑现 Promise。
+          if (handle.open === false) {
+            stopTimer()
+            finish(null)
+            return
+          }
+          const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
+          progressEl.textContent = `正在计算… 已用 ${elapsed} s（宿主默认上限 30 s）`
+        }, 200) ?? null
+        // Node 单测里不 unref 的话，对话框没关就会把测试进程挂住。
+        interval?.unref?.()
+        timer = interval
+      }
+    }
+    const readClearance = () => {
+      const text = String(clearanceInput.value ?? '').trim()
+      if (text === '') return 0
+      const value = Number(text)
+      if (!Number.isFinite(value) || value < 0) return null
+      return unitSelect.value === 'mm' ? value / 1000 : value
+    }
+    const submit = () => {
+      if (working) return
+      if (linkA.value === linkB.value) {
+        showError(handle, errorEl, '请选择两个不同的链接。')
+        return
+      }
+      const clearance = readClearance()
+      if (clearance === null) {
+        showError(handle, errorEl, '间隙必须是 ≥0 的有限数（可以留空表示 0）。')
+        return
+      }
+      showError(handle, errorEl, '')
+      setWorking(true)
+      Promise.resolve(
+        options.onRun?.({ linkA: linkA.value, linkB: linkB.value, clearance }),
+      )
+        .then((result) => {
+          if (settled) return
+          if (result?.ok === true) {
+            finish(true)
+            return
+          }
+          setWorking(false)
+          showError(handle, errorEl, result?.message ?? '碰撞检查失败，请重试。')
+        })
+        .catch((error) => {
+          if (settled) return
+          setWorking(false)
+          showError(
+            handle,
+            errorEl,
+            `碰撞检查失败：${error instanceof Error ? error.message : String(error)}`,
+          )
+        })
+    }
+    cancel.addEventListener('click', () => finish(null))
+    confirm.addEventListener('click', submit)
+    if (typeof handle.setOnSubmit === 'function') handle.setOnSubmit(submit)
+  })
+}

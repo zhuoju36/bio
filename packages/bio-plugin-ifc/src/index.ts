@@ -40,6 +40,7 @@ export * from './project.ts'
 export * from './geometry.ts'
 export * from './geometry-workers.ts'
 export * from './merged-geometry.ts'
+export * from './clash.ts'
 
 /** 插件 id，与 profile 清单、客户端静态目录 `/plugins/<id>/` 一致。 */
 export const IFC_PLUGIN_ID = 'bio-plugin-ifc'

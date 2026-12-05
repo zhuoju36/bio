@@ -47,13 +47,26 @@
  * `/api/bim/project/*`（项目文档 save/open/probe）也走同一个入口（见
  * `project.ts`）：它们不碰 IFC 会话，只读写 JSON + stat；server 只需多认一个
  * 路径前缀。
+ *
+ * `POST /api/bim/clash`（M3 碰撞检查）同样在 `handleBimApi` 里分派：它选两条
+ * 链接的会话、调 `clash.ts` 的纯计算，返回 `{clashes, stats}`。请求体可带
+ * `transformA/transformB`（客户端把 M2 对齐变换传进来），不传按文件世界坐标。
  */
 
 import { IfcParseError } from '@building-in-one/bio-ifc'
 
+import {
+  BIM_CLASH_ROUTE,
+  CLASH_HARD_MAX_PAIRS,
+  CLASH_HARD_MAX_RESULTS,
+  CLASH_HARD_TIME_LIMIT_MS,
+  computeClashes,
+  normalizeClashTransform,
+} from './clash.ts'
+import type { ClashTransform } from './clash.ts'
 import { encodeGeometryPage, encodeGeometryPageV2 } from './geometry.ts'
 import { isIfcLinkDiscipline } from './links.ts'
-import type { IfcLinkDiscipline, IfcLinkRegistry } from './links.ts'
+import type { IfcLinkDiscipline, IfcLinkRecord, IfcLinkRegistry } from './links.ts'
 import { BIM_PROJECT_ROUTE_PREFIX, handleBimProjectApi } from './project.ts'
 import { IfcApiError } from './service.ts'
 import type { IfcViewerService } from './service.ts'
@@ -141,6 +154,10 @@ export async function handleIfcApi(
         host.workspaceRoot === undefined ? {} : { workspaceRoot: host.workspaceRoot },
         request,
       )
+    }
+
+    if (pathname === BIM_CLASH_ROUTE) {
+      return await handleBimClashApi(host, request)
     }
 
     if (pathname === '/api/ifc/links') {
@@ -403,6 +420,183 @@ function requireLinkRegistry(host: ResolvedApiHost): IfcLinkRegistry {
     )
   }
   return host.links
+}
+
+/**
+ * `POST /api/bim/clash`：选两条链接的会话，调宿主碰撞引擎。
+ *
+ * 请求：`{ linkA, linkB, clearance?, maxResults?, maxPairs?, timeLimitMs?,
+ * transformA?, transformB? }`；响应：`{ ok, clashes, stats }`。
+ * 错误码：`ifc-link-not-found`（404）、`bim-clash-invalid`（400）、
+ * `bim-clash-budget`（400，预算超过宿主硬上限）。
+ */
+async function handleBimClashApi(
+  host: ResolvedApiHost,
+  request: IfcApiRequest,
+): Promise<IfcJsonResponse> {
+  if (request.method !== 'POST') {
+    return failure(405, 'method-not-allowed', '/api/bim/clash 只接受 POST。')
+  }
+  const links = requireLinkRegistry(host)
+  const input = readClashInput(request.body)
+  const recordA = requireClashLink(links, input.linkA)
+  const recordB = requireClashLink(links, input.linkB)
+  // 串行取会话：注册表默认最多 3 个活跃会话，同时打开两条是安全水位
+  // （maxActiveSessions=1 的极端配置下第二条会挤掉第一条，碰撞会因会话被回收
+  // 而失败——那条限制写在 links.ts，不在本路由里偷偷提高上限）。
+  const serviceA = await links.session(recordA.id)
+  const serviceB = await links.session(recordB.id)
+  const report = await computeClashes({
+    linkA: {
+      id: recordA.id,
+      service: serviceA,
+      ...(input.transformA === undefined ? {} : { transform: input.transformA }),
+    },
+    linkB: {
+      id: recordB.id,
+      service: serviceB,
+      ...(input.transformB === undefined ? {} : { transform: input.transformB }),
+    },
+    clearance: input.clearance,
+    ...(input.maxPairs === undefined ? {} : { maxPairs: input.maxPairs }),
+    ...(input.maxResults === undefined ? {} : { maxResults: input.maxResults }),
+    ...(input.timeLimitMs === undefined ? {} : { timeLimitMs: input.timeLimitMs }),
+  })
+  return ok({ clashes: report.clashes, stats: report.stats })
+}
+
+/** 按 id 取链接记录；不存在时列出可用链接（与注册表的 404 文案同口径）。 */
+function requireClashLink(links: IfcLinkRegistry, id: string): IfcLinkRecord {
+  const record = links.get(id)
+  if (record !== undefined) return record
+  const available = links
+    .list()
+    .map((item) => `${item.id}（${item.displayName}）`)
+    .join('、')
+  throw new IfcApiError(
+    `碰撞检查找不到 IFC 链接「${id}」；当前已导入的链接：${available === '' ? '（无）' : available}。`,
+    'ifc-link-not-found',
+    404,
+  )
+}
+
+/** `POST /api/bim/clash` 的请求体（内部形状；校验后所有字段都已就绪）。 */
+interface ClashInput {
+  readonly linkA: string
+  readonly linkB: string
+  readonly clearance: number
+  readonly maxPairs?: number
+  readonly maxResults?: number
+  readonly timeLimitMs?: number
+  readonly transformA?: ClashTransform
+  readonly transformB?: ClashTransform
+}
+
+function readClashInput(body: unknown): ClashInput {
+  if (body === undefined || body === null) {
+    throw new IfcApiError(
+      '碰撞检查需要请求体：{"linkA":"lnk-1","linkB":"lnk-2","clearance":0}（clearance 单位米，可省略）。',
+      'bim-clash-invalid',
+      400,
+    )
+  }
+  if (typeof body !== 'object' || Array.isArray(body)) {
+    throw new IfcApiError('碰撞检查的请求体必须是 JSON 对象。', 'bim-clash-invalid', 400)
+  }
+  const record = body as Record<string, unknown>
+  const linkA = readClashLinkId(record['linkA'], 'linkA')
+  const linkB = readClashLinkId(record['linkB'], 'linkB')
+  if (linkA === linkB) {
+    throw new IfcApiError(
+      '碰撞检查需要两个**不同**的链接（linkA 与 linkB 相同）。',
+      'bim-clash-invalid',
+      400,
+    )
+  }
+  const clearanceRaw = record['clearance']
+  let clearance = 0
+  if (clearanceRaw !== undefined && clearanceRaw !== null) {
+    if (
+      typeof clearanceRaw !== 'number' ||
+      !Number.isFinite(clearanceRaw) ||
+      clearanceRaw < 0
+    ) {
+      throw new IfcApiError(
+        `clearance 必须是 ≥0 的有限数（米），实际 ${JSON.stringify(clearanceRaw)}。`,
+        'bim-clash-invalid',
+        400,
+      )
+    }
+    clearance = clearanceRaw
+  }
+  const transformA = readClashTransform(record['transformA'], 'transformA')
+  const transformB = readClashTransform(record['transformB'], 'transformB')
+  const maxPairs = readClashBudget(record['maxPairs'], 'maxPairs', CLASH_HARD_MAX_PAIRS)
+  const maxResults = readClashBudget(record['maxResults'], 'maxResults', CLASH_HARD_MAX_RESULTS)
+  const timeLimitMs = readClashBudget(
+    record['timeLimitMs'],
+    'timeLimitMs',
+    CLASH_HARD_TIME_LIMIT_MS,
+  )
+  return {
+    linkA,
+    linkB,
+    clearance,
+    ...(maxPairs === undefined ? {} : { maxPairs }),
+    ...(maxResults === undefined ? {} : { maxResults }),
+    ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
+    ...(transformA === undefined ? {} : { transformA }),
+    ...(transformB === undefined ? {} : { transformB }),
+  }
+}
+
+function readClashLinkId(raw: unknown, field: string): string {
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (text === '') {
+    throw new IfcApiError(
+      `碰撞检查需要非空字符串 ${field}（链接 id，如 lnk-1）。`,
+      'bim-clash-invalid',
+      400,
+    )
+  }
+  return text
+}
+
+/** 预算字段：非整数/≤0 是参数错误；超过硬上限是独立的 `bim-clash-budget`。 */
+function readClashBudget(
+  raw: unknown,
+  field: string,
+  hardMax: number,
+): number | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) {
+    throw new IfcApiError(
+      `${field} 必须是 ≥1 的整数，实际 ${JSON.stringify(raw)}。`,
+      'bim-clash-invalid',
+      400,
+    )
+  }
+  if (raw > hardMax) {
+    throw new IfcApiError(
+      `${field} 超过宿主硬上限 ${hardMax}（实际 ${raw}）；请调小后重试。`,
+      'bim-clash-budget',
+      400,
+    )
+  }
+  return raw
+}
+
+function readClashTransform(raw: unknown, field: string): ClashTransform | undefined {
+  if (raw === undefined || raw === null) return undefined
+  const normalized = normalizeClashTransform(raw)
+  if (!normalized.ok) {
+    throw new IfcApiError(
+      `碰撞检查请求的 ${field} 不合法：${normalized.message}`,
+      'bim-clash-invalid',
+      400,
+    )
+  }
+  return normalized.transform
 }
 
 /** `POST /api/ifc/links` 的 body：`{path, discipline?, displayName?}`。 */

@@ -1,13 +1,14 @@
 /**
  * `@building-in-one/bio-plugin-bim` 的客户端模块。
  *
- * 三个只读面板 + 一个「BIM 查看」功能区页签：
+ * 四个只读面板 + 一个「BIM 查看」功能区页签：
  *
  * | 面板 id | 槽位 | 内容 |
  * |---|---|---|
  * | `bio-plugin-bim.model-tree` | left | 链接 → 项目→场地→建筑→楼层→构件；搜索/楼层显隐 |
  * | `bio-plugin-bim.properties` | right(properties) | 链接/类型/名称/GUID/楼层 + 属性集分组表 |
  * | `bio-plugin-bim.viewport` | main | three 场景 + 每链接一个 `SceneProvider` |
+ * | `bio-plugin-bim.clash` | bottom | 碰撞结果列表；点一条定位（M3） |
  *
  * ## 边界
  *
@@ -29,6 +30,7 @@
  */
 
 import { createBimStore } from './bim-store.js'
+import { CLASH_PANEL_ID, createClashPanel } from './clash-panel.js'
 import { createProjectStore } from './project-store.js'
 import { createModelTreePanel, TREE_PANEL_ID } from './tree-panel.js'
 import { createPropertiesPanel, PROPERTIES_PANEL_ID } from './properties-panel.js'
@@ -43,6 +45,7 @@ export const BIM_PANEL_IDS = Object.freeze({
   tree: TREE_PANEL_ID,
   properties: PROPERTIES_PANEL_ID,
   viewport: VIEWPORT_PANEL_ID,
+  clash: CLASH_PANEL_ID,
 })
 
 /** 调试句柄键。 */
@@ -65,6 +68,7 @@ const plugin = {
       api.registerPanel(createModelTreePanel(store, api)),
       api.registerPanel(createPropertiesPanel(store, api)),
       api.registerPanel(createViewportPanel(store, api)),
+      api.registerPanel(createClashPanel(store, api)),
       registerBimRibbon(api, store),
     ]
 
@@ -98,6 +102,11 @@ const plugin = {
       setLinkTransform: (linkId, transform) => store.setLinkTransform(linkId, transform),
       getLinkTransform: (linkId) => store.getLinkTransform(linkId),
       resetLinkTransform: (linkId) => store.resetLinkTransform(linkId),
+      // 碰撞检查（M3）：真机验收/控制台可直接驱动，不必点对话框。
+      runClashCheck: (input) => store.runClashCheck(input),
+      clearClashes: () => store.clearClashes(),
+      focusClash: (clashId) => store.focusClash(clashId),
+      getClashes: () => store.getClashes(),
       selectElement: (linkId, elementId) => store.selectElement(linkId, elementId),
       selectElements: (items, options) => store.selectElements(items, options),
       clearSelection: () => store.clearSelection(),

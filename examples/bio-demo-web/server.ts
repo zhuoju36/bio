@@ -5715,9 +5715,12 @@ async function handleRequest(
     // ── BIM 项目文档（多 IFC）：/api/bim/project/* ───────────────
     // 文档只存链接清单与视图状态，不存 IFC 字节；路由实现在 bio-plugin-ifc
     // 的 `handleBimApi`（与 /api/ifc/* 共用同一套 host）。
+    // `POST /api/bim/clash`（M3 碰撞检查）也走这个入口：它读两条链接的几何，
+    // 不读写任何项目文档；复用同一份 POST body 解析。
     if (
       url.pathname === '/api/bim/project' ||
-      url.pathname.startsWith('/api/bim/project/')
+      url.pathname.startsWith('/api/bim/project/') ||
+      url.pathname === '/api/bim/clash'
     ) {
       const ctx = host.ctx as unknown as {
         readonly ifc?: IfcViewerService

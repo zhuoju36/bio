@@ -83,6 +83,7 @@ function createProvider(options = {}) {
     // 测试用纯红：与任何类型哈希色都不同，断言顶点分量时不用记浮点值。
     highlightColor: options.highlightColor ?? 0xff0000,
     ...(options.id === undefined ? {} : { id: options.id }),
+    ...(options.onUpdate === undefined ? {} : { onUpdate: options.onUpdate }),
   })
   provider.build({ scene, ownership, requestRender() { renders += 1 } })
   const modelGroup = () => scene.children.find((child) => child.name === 'BIM 模型')
@@ -485,6 +486,15 @@ test('v1：旧服务端 chunk 仍每 chunk 一个 mesh，faceIndex 缺省也能�
   const [first, second] = modelMeshes()
   assert.deepEqual(provider.resolve({ object: first }), { kind: 'element', id: '40' })
   assert.deepEqual(provider.resolve({ object: second }), { kind: 'element', id: '41' })
+})
+
+test('分帧建页结束后回调 onUpdate（视口用它刷新状态条，不必等下一次 store commit）', () => {
+  const updates = []
+  const { provider } = createProvider({ onUpdate: () => updates.push('update') })
+  provider.setPages([samplePage()], sampleIndex())
+  assert.equal(updates.length, 1)
+  assert.equal(provider.stats().meshes, 1)
+  assert.equal(provider.stats().triangles, 2)
 })
 
 test('分帧：单帧预算用尽后剩余页排到下一帧，不一次阻塞主线程', () => {

@@ -35,6 +35,11 @@ export const BIM_PROJECT_ENDPOINTS = Object.freeze({
   probe: '/api/bim/project/probe',
 })
 
+/** 碰撞检查端点（M3；与 `bio-plugin-ifc/src/http.ts` 的 `BIM_CLASH_ROUTE` 一致）。 */
+export const BIM_CLASH_ENDPOINTS = Object.freeze({
+  clash: '/api/bim/clash',
+})
+
 /** 服务端返回的业务错误（保留 code/status，UI 不解析 message 判断类型）。 */
 export class BimApiError extends Error {
   constructor(message, code = 'bim-api-error', status = 0) {
@@ -215,6 +220,25 @@ export function createBimProjectClient(options = {}) {
     },
     probeLinks(links) {
       return requester.postJson(BIM_PROJECT_ENDPOINTS.probe, { links })
+    },
+  }
+}
+
+/**
+ * 碰撞检查客户端（M3）。
+ *
+ * 请求体由项目 store 组装（含两条链接当前的 M2 对齐变换）；这里只负责把
+ * `POST /api/bim/clash` 的 JSON 送出去。服务端错误（`ifc-link-not-found` /
+ * `bim-clash-invalid` / `bim-clash-budget`）统一抛 {@link BimApiError}，UI 按
+ * code 提示而不是解析 message。
+ */
+export function createBimClashClient(options = {}) {
+  const requester = createJsonRequester(options)
+  return {
+    /** @param {{linkA:string,linkB:string,clearance?:number,transformA?:object,
+     *   transformB?:object,maxResults?:number,maxPairs?:number}} request */
+    run(request = {}) {
+      return requester.postJson(BIM_CLASH_ENDPOINTS.clash, request)
     },
   }
 }
