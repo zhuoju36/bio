@@ -117,7 +117,7 @@ import {
   dispatchGeoCurveAction,
   resolveGeoCurveRoute,
 } from './src/geo-api.ts'
-import type { GeoApiResponse } from './src/geo-api.ts'
+import type { GeoApiResponse, GeoWriteOptions } from './src/geo-api.ts'
 import {
   createGeoShapeService,
   dispatchGeoShapeAction,
@@ -1366,62 +1366,77 @@ function writeGeoApiResponse(
 }
 
 /**
+ * 增量文档协议（P1）的请求开关：统一用 `X-Bio-Delta: 1` 请求头（不用查询参数，
+ * 避免 URL 缓存/日志里出现两种开关）。只认精确值 `1`，其它值一律按普通全量
+ * 响应——宁可多传一份 document，也不要让拼错的头静默改变语义。
+ */
+function wantsGeoDelta(request: import('node:http').IncomingMessage): boolean {
+  const raw = request.headers['x-bio-delta']
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return value === '1'
+}
+
+/**
  * `/api/geo/*` 带 body 的 POST action → 服务方法。
  *
  * 判定与响应体都在 `src/geo-api.ts`（可单测）；返回 undefined 表示“不是带 body 的
  * action”，由路由末尾统一回 404，而不是在这里猜一个 200。
  */
-function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefined {
+function geoBodyResponse(
+  action: string,
+  body: unknown,
+  writeOptions?: GeoWriteOptions,
+): GeoApiResponse | undefined {
   switch (action) {
     case 'objects':
-      return geoService.create(body)
+      return geoService.create(body, writeOptions)
     case 'objects/batch':
-      return geoService.createBatch(body)
+      return geoService.createBatch(body, writeOptions)
     case 'update':
-      return geoService.update(body)
+      return geoService.update(body, writeOptions)
     // 多重曲面重建（P266）：{id, brepBase64, topology, mesh, area, bounds, valid}。
     // 面级编辑后把内核重新捕获的快照整体写回，一条 undo；几何字段只在这里可写。
     case 'polysurfaces/recapture':
-      return geoService.recapturePolySurface(body)
+      return geoService.recapturePolySurface(body, writeOptions)
     // M7：批量更新（一次变换 = 一条 undo）。必须排在单条 update 之后，二者
     // 路径不同（`update/batch` 不会被 `update` 前缀误吃，靠的是精确匹配）。
     case 'update/batch':
-      return geoService.updateBatch(body)
+      return geoService.updateBatch(body, writeOptions)
     case 'delete':
-      return geoService.remove(body)
+      return geoService.remove(body, writeOptions)
     case 'layers':
-      return geoService.createLayer(body)
+      return geoService.createLayer(body, writeOptions)
     case 'layers/update':
-      return geoService.updateLayer(body)
+      return geoService.updateLayer(body, writeOptions)
     case 'layers/delete':
-      return geoService.deleteLayer(body)
+      return geoService.deleteLayer(body, writeOptions)
     case 'layers/current':
-      return geoService.setCurrentLayer(body)
+      return geoService.setCurrentLayer(body, writeOptions)
     case 'layers/assign':
-      return geoService.assignLayer(body)
+      return geoService.assignLayer(body, writeOptions)
     // 块实例炸开（P237/B1）：{id}，展开 + 删除实例在 store 里一次提交。
     case 'block/explode':
-      return geoService.explodeBlock(body)
+      return geoService.explodeBlock(body, writeOptions)
     // 块定义编辑（P251/B3）：打开/保存/取消。进入后活动文档换成定义内部几何；
     // 保存 = 真实文档的一条 undo，取消不产生历史。嵌套定义明确 422。
     case 'block/edit/open':
-      return geoService.beginBlockEdit(body)
+      return geoService.beginBlockEdit(body, writeOptions)
     case 'block/edit/save':
-      return geoService.saveBlockEdit(body)
+      return geoService.saveBlockEdit(body, writeOptions)
     case 'block/edit/cancel':
-      return geoService.cancelBlockEdit()
+      return geoService.cancelBlockEdit(writeOptions)
     // 3dm 交换（M6/P183）：导入体是 `{bytesBase64}`；导出没有载荷，空 body
     // 已被解析成 `{}`，服务方法不读它。两条都在 cad3d 能力门禁之后。
     case 'import-3dm':
-      return geoService.import3dm(body)
+      return geoService.import3dm(body, writeOptions)
     case 'export-3dm':
       return geoService.export3dm()
     // 脚本事务（M8/P185）：{actions:[...]}，原子执行、一条 undo。
     case 'script':
-      return geoService.script(body)
+      return geoService.script(body, writeOptions)
     // AI 工具调用（M8/P185）：{tool,args,confirm?}；destructive 未确认时 409。
     case 'ai/call':
-      return geoService.aiCall(body)
+      return geoService.aiCall(body, writeOptions)
     default:
       return undefined
   }
@@ -1599,7 +1614,10 @@ function native3dmErrorResponse(error: unknown): GeoApiResponse {
  * 替换语义与 `geoService.import3dm` 一致：先完整解析并校验 → 再整体
  * `store.replaceDocument`（清空撤销历史）。任何一步失败都不碰当前文档。
  */
-async function geoImport3dmPathResponse(body: unknown): Promise<GeoApiResponse> {
+async function geoImport3dmPathResponse(
+  body: unknown,
+  writeOptions?: GeoWriteOptions,
+): Promise<GeoApiResponse> {
   const blockEdit = geoService.blockEdit
   if (blockEdit !== null) {
     return {
@@ -1675,28 +1693,16 @@ async function geoImport3dmPathResponse(body: unknown): Promise<GeoApiResponse> 
     const imported = await import3dmFromPath(path, {
       ...(availability.pythonPath === undefined ? {} : { pythonPath: availability.pythonPath }),
     })
-    try {
-      geoService.store.replaceDocument(imported.document)
-    } catch (error) {
-      return {
-        status: 422,
-        body: {
-          ok: false,
-          error: {
-            code: 'geo-3dm-invalid',
-            message: `原生 3dm 导入结果无法写入当前文档：${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          },
-        },
-      }
+    // 交给 service 的写入终点：revision +1、diff 缓存更新、可选 delta 一次做完；
+    // 不要在这里直接 store.replaceDocument（会绕开增量协议的会话状态）。
+    const importedResponse = geoService.importParsedDocument(imported.document, writeOptions)
+    if (importedResponse.status !== 200 || importedResponse.body['ok'] !== true) {
+      return importedResponse
     }
-    const state = geoService.state()
     return {
       status: 200,
       body: {
-        ok: true,
-        ...state.body,
+        ...importedResponse.body,
         warnings: imported.warnings,
         stats: {
           ...imported.stats,
@@ -5162,6 +5168,7 @@ async function handleRequest(
         frameSections: host.ctx.struct.definitions.frameSections,
         surfaceSections: host.ctx.struct.definitions.surfaceSections,
         solidSections: host.ctx.struct.definitions.solidSections,
+        cableSections: host.ctx.struct.definitions.cableSections,
         materials: host.ctx.struct.definitions.materials,
       })
       const derived = store.derive()
@@ -5410,7 +5417,12 @@ async function handleRequest(
         const result =
           url.pathname === '/api/geo/export-dxf'
             ? await geoDxfExportRequest({ service: geoService, gateway })
-            : await geoDxfImportRequest({ service: geoService, gateway, payload: dxfBody })
+            : await geoDxfImportRequest({
+                service: geoService,
+                gateway,
+                payload: dxfBody,
+                delta: wantsGeoDelta(request),
+              })
         json(response, result.status, result.body)
         return
       }
@@ -5433,7 +5445,10 @@ async function handleRequest(
           json(response, parsed.response.status, parsed.response.body)
           return
         }
-        const result = await geoImport3dmPathResponse(parsed.body)
+        const result = await geoImport3dmPathResponse(
+          parsed.body,
+          wantsGeoDelta(request) ? { delta: true } : undefined,
+        )
         json(response, result.status, result.body)
         return
       }
@@ -5542,18 +5557,24 @@ async function handleRequest(
       }
       if (url.pathname.startsWith('/api/geo/') && request.method === 'POST') {
         const action = url.pathname.slice('/api/geo/'.length)
+        // 增量文档协议：一个请求头决定本次写响应是“整份 document”还是 delta。
+        // 读接口（state / ai/tools / *-spec）忽略这个头；save/save-as 不改变
+        // 文档与 revision，保持原 full 响应（客户端只读 path）。
+        const writeOptions: GeoWriteOptions | undefined = wantsGeoDelta(request)
+          ? { delta: true }
+          : undefined
         // 一律先读完 body：undo/redo/save/open/new 没有载荷，但排空请求流才能让
         // keep-alive 连接干净复用（与 `/api/struct/undo` 的处理同口径）。
         const text = await readBody(request)
         switch (action) {
           case 'undo':
-            writeGeoApiResponse(response, geoService.undo())
+            writeGeoApiResponse(response, geoService.undo(writeOptions))
             return
           case 'redo':
-            writeGeoApiResponse(response, geoService.redo())
+            writeGeoApiResponse(response, geoService.redo(writeOptions))
             return
           case 'new':
-            writeGeoApiResponse(response, geoService.reset())
+            writeGeoApiResponse(response, geoService.reset(writeOptions))
             return
           case 'save':
             writeGeoApiResponse(response, geoService.save())
@@ -5578,7 +5599,7 @@ async function handleRequest(
             return
           }
           case 'open':
-            writeGeoApiResponse(response, geoService.open())
+            writeGeoApiResponse(response, geoService.open(writeOptions))
             return
         }
         let body: unknown
@@ -5595,7 +5616,7 @@ async function handleRequest(
           })
           return
         }
-        const result = geoBodyResponse(action, body)
+        const result = geoBodyResponse(action, body, writeOptions)
         if (result !== undefined) {
           writeGeoApiResponse(response, result)
           return
@@ -7995,6 +8016,8 @@ async function handleRequest(
       '/api/struct/definitions/surface-section',
       // v8 体块截面（只有 materialId）：第三族，不能塞进 frame / surface 资源。
       '/api/struct/definitions/solid-section',
+      // P4-A 索截面（材料 + 面积，无 I / J）：第四族。
+      '/api/struct/definitions/cable-section',
       '/api/struct/definitions/time-function',
       '/api/struct/definitions/mass-source',
       '/api/struct/definitions/response-spectrum',
@@ -8035,7 +8058,9 @@ async function handleRequest(
               ? sectionDefinitionRequest(host.ctx.structAnalysis, 'surface', payload)
               : endpoint === '/api/struct/definitions/solid-section'
                 ? sectionDefinitionRequest(host.ctx.structAnalysis, 'solid', payload)
-                : endpoint === '/api/struct/definitions/time-function'
+                : endpoint === '/api/struct/definitions/cable-section'
+                  ? sectionDefinitionRequest(host.ctx.structAnalysis, 'cable', payload)
+                  : endpoint === '/api/struct/definitions/time-function'
               ? timeFunctionDefinitionRequest(host.ctx.structAnalysis, payload)
               : endpoint === '/api/struct/definitions/mass-source'
                 ? massSourceDefinitionRequest(host.ctx.structAnalysis, payload)

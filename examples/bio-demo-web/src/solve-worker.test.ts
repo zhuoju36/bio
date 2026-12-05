@@ -113,6 +113,7 @@ function mixedDocument(): ProjectDocumentV8 {
     frameSections: [rectFrameSection('sec-2', '梁 300×300', 'mat-1', 0.3, 0.3)],
     surfaceSections: [surfaceSectionOf('sec-3', '板 150', 'mat-1', 0.15)],
     solidSections: [solidSectionOf('sec-1', '体块', 'mat-1')],
+    cableSections: [],
     members: [
       {
         id: 1,

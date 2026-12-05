@@ -1345,3 +1345,59 @@ test('体块截面：被体块构件引用时拒绝删除；解除引用后可�
     'undo 恢复被删除的体块截面',
   )
 })
+
+/* ─────────────────────────── 索截面（P4-A） ─────────────────────────── */
+
+test('索截面：create 写进 cableSections（材料 + area m²），快照可见', () => {
+  const h = createHarness(buildWorkspace('cable-suspension').document)
+  const result = sectionDefinitionRequest(h.service, 'cable', {
+    action: 'create',
+    section: { name: '边索', materialId: 'mat-2', area: 0.001 },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.kind, 'section')
+  const section = h.service.document().cableSections.find((item) => item.id === result.id)
+  assert.ok(section, '必须写进 cableSections')
+  assert.equal(section.family, 'cable')
+  assert.equal(section.materialId, 'mat-2')
+  assert.equal(section.area, 0.001)
+  assert.equal('parts' in section, false, '索截面没有 parts / I / J')
+  // 快照带上 cableSections；usage 统计被索构件引用。
+  const snapshot = definitionsSnapshot(h.service)
+  assert.ok(snapshot.cableSections.some((item) => item.id === result.id))
+  assert.equal(snapshot.usage.cableSections['sec-1'], 4, '示例里的 4 段索引用 sec-1')
+})
+
+test('索截面：面积非正 / 材料不存在被拒绝，字段指向 section.*', () => {
+  const h = createHarness(buildWorkspace('cable-suspension').document)
+  const badArea = sectionDefinitionRequest(h.service, 'cable', {
+    action: 'create',
+    section: { name: '坏索', materialId: 'mat-2', area: 0 },
+  })
+  assert.equal(badArea.ok, false)
+  assert.equal(badArea.error.field, 'section.area')
+
+  const badMaterial = sectionDefinitionRequest(h.service, 'cable', {
+    action: 'create',
+    section: { name: '坏索', materialId: 'mat-404', area: 0.001 },
+  })
+  assert.equal(badMaterial.ok, false)
+  assert.equal(badMaterial.error.code, 'section-material-missing')
+})
+
+test('索截面：被索构件引用时拒绝删除；改面积会失效并写进文档', () => {
+  const h = createHarness(buildWorkspace('cable-suspension').document)
+  const remove = sectionDefinitionRequest(h.service, 'cable', { action: 'delete', id: 'sec-1' })
+  assert.equal(remove.ok, false)
+  assert.equal(remove.error.code, 'definition-in-use')
+
+  const update = sectionDefinitionRequest(h.service, 'cable', {
+    action: 'update',
+    id: 'sec-1',
+    section: { name: '主索 φ50 加强', materialId: 'mat-2', area: 0.002 },
+  })
+  assert.equal(update.ok, true)
+  assert.equal(h.service.document().cableSections[0]!.area, 0.002)
+  h.store.undo()
+  assert.ok(Math.abs(h.service.document().cableSections[0]!.area - Math.PI * 0.025 * 0.025) < 1e-12)
+})

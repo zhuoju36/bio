@@ -64,6 +64,7 @@ import type {
   StructMaterial,
   StructMaterialKind,
   SurfaceSection,
+  CableSection,
   TimeFunction,
   TimeFunctionWaveform,
 } from '@building-in-one/bio-struct-analysis'
@@ -133,6 +134,8 @@ export interface DefinitionUsage {
   readonly surfaceSections: Readonly<Record<string, number>>
   /** 体块截面被体块构件引用的次数（键是 id 的字符串形式）。 */
   readonly solidSections: Readonly<Record<string, number>>
+  /** 索截面被索构件引用的次数（键是 id 的字符串形式；P4-A）。 */
+  readonly cableSections: Readonly<Record<string, number>>
   /**
    * 时程函数被时程工况引用的次数（键是函数 id 的字符串形式）。
    *
@@ -165,6 +168,8 @@ export interface DefinitionsSnapshot {
   readonly surfaceSections: readonly SurfaceSection[]
   /** 体块截面（只有 materialId；v8 三族之一）。旧文档没有它 → 空数组。 */
   readonly solidSections: readonly SolidSection[]
+  /** 索截面（材料 + 面积；P4-A 第四族）。旧文档没有它 → 空数组。 */
+  readonly cableSections: readonly CableSection[]
   /** 时程函数（SAP2000 风格的波形定义）；旧文档没有它 → 空数组。 */
   readonly timeFunctions: readonly TimeFunction[]
   /** 命名质量源（模态 / 时程 / 反应谱）；旧文档没有它 → 空数组。 */
@@ -273,6 +278,7 @@ export function definitionUsage(document: ProjectDocumentV8): DefinitionUsage {
   const frameSections: Record<string, number> = {}
   const surfaceSections: Record<string, number> = {}
   const solidSections: Record<string, number> = {}
+  const cableSections: Record<string, number> = {}
   const noteMaterial = (materialId: string): void => {
     materials[materialId] = (materials[materialId] ?? 0) + 1
   }
@@ -289,12 +295,16 @@ export function definitionUsage(document: ProjectDocumentV8): DefinitionUsage {
   for (const section of Array.isArray(document.solidSections) ? document.solidSections : []) {
     if (typeof section?.materialId === 'string') noteMaterial(section.materialId)
   }
+  for (const section of Array.isArray(document.cableSections) ? document.cableSections : []) {
+    if (typeof section?.materialId === 'string') noteMaterial(section.materialId)
+  }
   for (const member of Array.isArray(document.members) ? document.members : []) {
     const sectionId = member.sectionId
     if (typeof sectionId !== 'string' || sectionId.length === 0) continue
     if (member.kind === 'frame') frameSections[sectionId] = (frameSections[sectionId] ?? 0) + 1
     else if (member.kind === 'surface') surfaceSections[sectionId] = (surfaceSections[sectionId] ?? 0) + 1
     else if (member.kind === 'solid') solidSections[sectionId] = (solidSections[sectionId] ?? 0) + 1
+    else if (member.kind === 'cable') cableSections[sectionId] = (cableSections[sectionId] ?? 0) + 1
   }
   // 时程函数按**工况引用**计数：新式输入只有两个引用点（时程荷载行 / 地面加速度）。
   // 函数名 → id 由文档当前快照决定；悬空名字没有对应 id，自然不计入。
@@ -363,6 +373,7 @@ export function definitionUsage(document: ProjectDocumentV8): DefinitionUsage {
     frameSections,
     surfaceSections,
     solidSections,
+    cableSections,
     functions,
     massSources,
     responseSpectra,
@@ -377,6 +388,7 @@ export function definitionsSnapshot(service: DefinitionService): DefinitionsSnap
     frameSections: document.frameSections,
     surfaceSections: document.surfaceSections,
     solidSections: Array.isArray(document.solidSections) ? document.solidSections : [],
+    cableSections: Array.isArray(document.cableSections) ? document.cableSections : [],
     timeFunctions: Array.isArray(document.timeFunctions) ? document.timeFunctions : [],
     massSources: Array.isArray(document.massSources) ? document.massSources : [],
     responseSpectra: Array.isArray(document.responseSpectra) ? document.responseSpectra : [],
@@ -392,6 +404,7 @@ function syntheticDocument(overrides: {
   readonly frameSections?: readonly FrameSection[]
   readonly surfaceSections?: readonly SurfaceSection[]
   readonly solidSections?: readonly SolidSection[]
+  readonly cableSections?: readonly CableSection[]
 }): ProjectDocumentV8 {
   return {
     formatVersion: FORMAT_VERSION_V8,
@@ -408,6 +421,7 @@ function syntheticDocument(overrides: {
     frameSections: overrides.frameSections ?? [],
     surfaceSections: overrides.surfaceSections ?? [],
     solidSections: overrides.solidSections ?? [],
+    cableSections: overrides.cableSections ?? [],
     materials: overrides.materials ?? [],
     groups: [],
     patterns: [],
@@ -762,13 +776,16 @@ function sectionsUsingMaterial(document: ProjectDocumentV8, materialId: string):
   for (const section of document.solidSections ?? []) {
     if (section.materialId === materialId) labels.push(`体块截面「${section.name}」`)
   }
+  for (const section of document.cableSections ?? []) {
+    if (section.materialId === materialId) labels.push(`索截面「${section.name}」`)
+  }
   return labels
 }
 
 /* ─────────────────────────── 截面 ─────────────────────────── */
 
-/** 截面族（v8 三族）。`solid` 只有材料引用。 */
-export type DefinitionSectionFamily = 'frame' | 'surface' | 'solid'
+/** 截面族（v8 四族）。`solid` 只有材料引用；`cable` 是材料 + 面积（P4-A）。 */
+export type DefinitionSectionFamily = 'frame' | 'surface' | 'solid' | 'cable'
 
 /** 解析 `section.parts`：只搬运已知键，形状本身交给 v8 校验器。 */
 function parseSectionParts(raw: unknown): SectionPart[] | undefined {
@@ -844,7 +861,7 @@ function parseSectionParts(raw: unknown): SectionPart[] | undefined {
 /** 一条截面候选 → 通过 v8 校验器；返回可操作的第一条错误。 */
 function validateSectionCandidate(
   family: DefinitionSectionFamily,
-  candidate: FrameSection | SurfaceSection | SolidSection,
+  candidate: FrameSection | SurfaceSection | SolidSection | CableSection,
   materials: readonly StructMaterial[],
 ): DefinitionError | undefined {
   const issues = validateProjectDocumentV8(
@@ -853,12 +870,20 @@ function validateSectionCandidate(
       ...(family === 'frame' ? { frameSections: [candidate as FrameSection] } : {}),
       ...(family === 'surface' ? { surfaceSections: [candidate as SurfaceSection] } : {}),
       ...(family === 'solid' ? { solidSections: [candidate as SolidSection] } : {}),
+      ...(family === 'cable' ? { cableSections: [candidate as CableSection] } : {}),
     }),
   ).issues
-  const prefix = family === 'frame' ? 'frameSections[0]' : family === 'surface' ? 'surfaceSections[0]' : 'solidSections[0]'
+  const prefix =
+    family === 'frame'
+      ? 'frameSections[0]'
+      : family === 'surface'
+        ? 'surfaceSections[0]'
+        : family === 'cable'
+          ? 'cableSections[0]'
+          : 'solidSections[0]'
   const issue = candidateIssueFrom(issues, prefix, 'section')
   if (issue !== undefined) return issue
-  if (family !== 'solid') {
+  if (family !== 'solid' && family !== 'cable') {
     // 几何是否成立（腹板净高 ≤ 0、管内径 ≤ 0…）由形状公式判定：v8 校验器只查
     // "正数"，而算不出截面特性的定义不该写进文档。
     try {
@@ -913,10 +938,23 @@ export function sectionDefinitionRequest(
   const frameSections = doc.frameSections
   const surfaceSections = doc.surfaceSections
   const solidSections = doc.solidSections ?? []
+  const cableSections = doc.cableSections ?? []
   const sections =
-    category === 'frame' ? frameSections : category === 'surface' ? surfaceSections : solidSections
+    category === 'frame'
+      ? frameSections
+      : category === 'surface'
+        ? surfaceSections
+        : category === 'cable'
+          ? cableSections
+          : solidSections
   const categoryLabel =
-    category === 'frame' ? '框架截面' : category === 'surface' ? '面截面' : '体块截面'
+    category === 'frame'
+      ? '框架截面'
+      : category === 'surface'
+        ? '面截面'
+        : category === 'cable'
+          ? '索截面'
+          : '体块截面'
 
   const rawTargetId = action === 'update' || action === 'delete' ? payload['id'] : undefined
   const targetId = sectionIdOf(rawTargetId)
@@ -946,7 +984,8 @@ export function sectionDefinitionRequest(
         member.sectionId === section.id &&
         ((category === 'frame' && member.kind === 'frame') ||
           (category === 'surface' && member.kind === 'surface') ||
-          (category === 'solid' && member.kind === 'solid')),
+          (category === 'solid' && member.kind === 'solid') ||
+          (category === 'cable' && member.kind === 'cable')),
     )
     if (references.length > 0) {
       return fail(
@@ -960,6 +999,7 @@ export function sectionDefinitionRequest(
       service.edit((store) => {
         if (category === 'frame') store.removeFrameSection(section.id)
         else if (category === 'surface') store.removeSurfaceSection(section.id)
+        else if (category === 'cable') store.removeCableSection(section.id)
         else store.removeSolidSection(section.id)
       })
     } catch (error) {
@@ -991,10 +1031,36 @@ export function sectionDefinitionRequest(
     )
   }
 
-  let definition: Omit<FrameSection, 'id'> | Omit<SurfaceSection, 'id'> | Omit<SolidSection, 'id'>
-  let candidate: FrameSection | SurfaceSection | SolidSection
+  let definition:
+    | Omit<FrameSection, 'id'>
+    | Omit<SurfaceSection, 'id'>
+    | Omit<SolidSection, 'id'>
+    | Omit<CableSection, 'id'>
+  let candidate: FrameSection | SurfaceSection | SolidSection | CableSection
 
-  if (category === 'solid') {
+  if (category === 'cable') {
+    // 索截面只有材料 + 面积（无 I / J / parts / 厚度）。面积存 m²，界面按
+    // mm² 输入并在界面层换算——这里只接受文档真值的 m²。
+    const materialId = sectionIdOf(raw['materialId'])
+    if (materialId === undefined) {
+      return fail(
+        'section-material-missing',
+        '索截面必须给出 materialId（E / density 全部来自材料引用）。',
+        'section.materialId',
+      )
+    }
+    const area = raw['area']
+    if (typeof area !== 'number' || !Number.isFinite(area) || area <= 0) {
+      return fail(
+        'section-area-invalid',
+        `索截面必须有正的 area（m²），实际 ${describeValue(area)}；` +
+          '界面按 mm² / cm² 输入，存储换算为 m²。',
+        'section.area',
+      )
+    }
+    definition = { name, family: 'cable', materialId, area }
+    candidate = { ...definition, id: existing?.id ?? 'sec-check' }
+  } else if (category === 'solid') {
     const materialId = sectionIdOf(raw['materialId'])
     if (materialId === undefined) {
       return fail(
@@ -1084,7 +1150,9 @@ export function sectionDefinitionRequest(
             ? store.addFrameSection(definition as Omit<FrameSection, 'id'>)
             : category === 'surface'
               ? store.addSurfaceSection(definition as Omit<SurfaceSection, 'id'>)
-              : store.addSolidSection(definition as Omit<SolidSection, 'id'>)
+              : category === 'cable'
+                ? store.addCableSection(definition as Omit<CableSection, 'id'>)
+                : store.addSolidSection(definition as Omit<SolidSection, 'id'>)
       })
       return { ok: true, kind: 'section', action, id: createdId }
     }
@@ -1094,6 +1162,7 @@ export function sectionDefinitionRequest(
     service.edit((store) => {
       if (category === 'frame') store.updateFrameSection(existing.id, definition as Omit<FrameSection, 'id'>)
       else if (category === 'surface') store.updateSurfaceSection(existing.id, definition as Omit<SurfaceSection, 'id'>)
+      else if (category === 'cable') store.updateCableSection(existing.id, definition as Omit<CableSection, 'id'>)
       else store.updateSolidSection(existing.id, definition as Omit<SolidSection, 'id'>)
     })
     return { ok: true, kind: 'section', action, id: existing.id }

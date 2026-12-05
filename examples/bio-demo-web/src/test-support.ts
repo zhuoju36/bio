@@ -319,6 +319,7 @@ export function v8CoordinateSource(document: ProjectDocument): DocumentV8Coordin
     frameSections: adapted.frameSections,
     surfaceSections: adapted.surfaceSections,
     solidSections: adapted.solidSections,
+    cableSections: [],
     materials: adapted.materials,
   } as unknown as DocumentV8CoordinateSource
 }

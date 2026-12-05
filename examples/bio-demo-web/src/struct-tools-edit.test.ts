@@ -75,6 +75,7 @@ function baseDocument(): DocumentV8CoordinateSource {
     frameSections: [SECTION_1, SECTION_2],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [],

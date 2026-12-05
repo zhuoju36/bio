@@ -30,6 +30,7 @@ import type {
   SectionPart,
   SectionRole,
   SolidSection,
+  CableSection,
   StructMaterial,
   StructMaterialKind,
   SurfaceSection,
@@ -810,7 +811,7 @@ export interface SectionPartSummary {
 export interface SectionSummary {
   readonly id: string
   readonly name: string
-  readonly family: 'frame' | 'surface' | 'solid'
+  readonly family: 'frame' | 'surface' | 'solid' | 'cable'
   readonly kind: 'uniform' | 'composite'
   readonly parts: readonly SectionPartSummary[]
   /** 面截面的厚度（米）。 */
@@ -819,6 +820,8 @@ export interface SectionSummary {
   readonly composite?: SectionCompositeMeta
   /** 引用的材料 id（去重、按 parts 顺序）。 */
   readonly materialIds: readonly string[]
+  /** 索截面面积（m²）；只对 family='cable' 出现。 */
+  readonly area?: number
   /** 框架截面的派生量（换算截面）；面 / 体块截面没有。 */
   readonly derived?: DerivedSectionProperties
 }
@@ -875,10 +878,21 @@ function formatLength(metres: number): string {
 
 /** 一条截面的摘要；`derived` 算不出来时不带该键（不伪造数字）。 */
 export function sectionSummary(
-  section: FrameSection | SurfaceSection | SolidSection,
+  section: FrameSection | SurfaceSection | SolidSection | CableSection,
   materials: readonly StructMaterial[],
 ): SectionSummary {
   const materialById = new Map(materials.map((material) => [material.id, material] as const))
+  if (section.family === 'cable') {
+    return {
+      id: section.id,
+      name: section.name,
+      family: 'cable',
+      kind: 'uniform',
+      parts: [],
+      materialIds: [section.materialId],
+      area: section.area,
+    }
+  }
   if (section.family === 'solid') {
     return {
       id: section.id,
@@ -948,6 +962,9 @@ export function definitionSummariesOf(document: ProjectDocumentV8): {
     sections.push(sectionSummary(section, document.materials))
   }
   for (const section of document.solidSections) {
+    sections.push(sectionSummary(section, document.materials))
+  }
+  for (const section of document.cableSections ?? []) {
     sections.push(sectionSummary(section, document.materials))
   }
   return {
@@ -1078,6 +1095,8 @@ export interface LegacyAdaptation {
   readonly frameSections: readonly FrameSection[]
   readonly surfaceSections: readonly SurfaceSection[]
   readonly solidSections: readonly SolidSection[]
+  /** 索截面（P4-A）；旧式夹具不生成索，恒为空。 */
+  readonly cableSections: readonly CableSection[]
   readonly members: readonly LegacyMemberShape[]
   /** 无法换算的截面 / 构件（显式警告，不静默丢弃）。 */
   readonly warnings: readonly string[]
@@ -1247,6 +1266,7 @@ export function adaptLegacyDefinitions(
     frameSections,
     surfaceSections,
     solidSections,
+    cableSections: [],
     members: adaptedMembers,
     warnings,
   }
