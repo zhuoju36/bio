@@ -18,6 +18,7 @@ import type {
   CoordinateMemberV8,
   DocumentV8CoordinateSource,
   FrameSection,
+  ProjectDocument,
   ProjectDocumentV8,
   SectionPart,
   StructMaterial,
@@ -65,11 +66,11 @@ type LegacyMember = Readonly<Record<string, unknown>> & {
 
 /** 可传给 {@link v8Fixture} 的旧式夹具形状。 */
 export interface LegacyFixtureDocument {
-  readonly [key: string]: unknown
   readonly name: string
   readonly guid?: unknown
   readonly nextId?: number
-  readonly members: readonly LegacyMember[]
+  /** 旧式构件（`sectionId` / `materialId` 数字，`points` 等坐标字段）。 */
+  readonly members: readonly unknown[]
   readonly frameSections?: readonly unknown[]
   readonly surfaceSections?: readonly unknown[]
   readonly materials?: readonly unknown[]
@@ -312,18 +313,21 @@ function defaultMaterialId(source: LegacyFixtureDocument): string {
   return 'mat-0'
 }
 
+/** `v8Fixture` 接受的输入：旧式夹具，或已经写成 v6 `ProjectDocument` 的夹具。 */
+export type LegacyFixtureSource = LegacyFixtureDocument | ProjectDocument
+
 /**
  * 旧式（坐标 + 数字 id）夹具 → 标准 v8 文档。
  *
  * 只给测试用：把材料 / 截面 / 构件字段翻译成 v8，再交给
  * `documentV8FromCoordinates` 落成 joints。产品打开路径没有这一层。
  */
-export function v8Fixture(source: LegacyFixtureDocument): ProjectDocumentV8 {
+export function v8Fixture(source: LegacyFixtureSource): ProjectDocumentV8 {
   const defaultMaterial = defaultMaterialId(source)
   // 旧夹具的"截面 → 材料"是构件上的 materialId；v8 把它下沉到截面 part。
   // 同一截面被多根构件引用时取第一根构件的材料（测试夹具口径，够用）。
   const materialBySection = new Map<string, string>()
-  for (const member of source.members) {
+  for (const member of source.members as readonly LegacyMember[]) {
     if (member.sectionId === undefined || member.materialId === undefined) continue
     const key = stringId('sec', member.sectionId)
     if (!materialBySection.has(key)) {
@@ -351,7 +355,7 @@ export function v8Fixture(source: LegacyFixtureDocument): ProjectDocumentV8 {
       materialIdOf((section as LegacySurfaceSection).id),
     )
   })
-  const members: CoordinateMemberV8[] = source.members.map((member) => {
+  const members: CoordinateMemberV8[] = (source.members as readonly LegacyMember[]).map((member) => {
     const { materialId: _materialId, sectionId, ...rest } = member
     const record = rest as Record<string, unknown>
     const taper = record['taper']

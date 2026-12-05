@@ -143,7 +143,7 @@ test('不适用项逐根跳过并给原因：beta≠0 / 变截面 / 非钢材料
   const concrete = {
     ...base,
     materials: [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10 }],
-  } as typeof base
+  } as unknown as typeof base
   assert.throws(
     () => runSteelDesign(fakeAnalysis({ document: concrete }), STATE),
     (error: unknown) => error instanceof SteelDesignError && /全部被跳过/.test(error.message),
@@ -170,7 +170,7 @@ test('组合语义：envelope 组合不能沿杆长还原线荷载 → 显式跳
       ...combination,
       kind: 'envelope' as const,
     })),
-  } as typeof base
+  } as unknown as typeof base
   assert.throws(
     () => runSteelDesign(fakeAnalysis({ document }), STATE),
     (error: unknown) => {

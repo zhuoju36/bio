@@ -16,14 +16,14 @@ import type { FlatSegment } from './segments.ts'
  * **提取规则属于专业**，平台只给"遍历、按图层查询"的机制。
  * 因此这个包是**结构专业插件的一部分**，不是平台核心。
  *
- * ## 截面/材料只给引用，不给字面量
+ * ## 截面只给引用，不给字面量
  *
- * 按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §六，
- * 构件上的截面/材料是 `sectionId` / `materialId`（定义引用），
- * 不再是 `'300x600'` / `'C30'` 字面量。
+ * 按 ADR-0059（v8 材料对象 + 截面 parts），构件上的截面是**字符串
+ * `sectionId`**（`sec-N`，定义引用），不再是 `'300x600'` 字面量；材料由截面
+ * 的 parts 承载，构件**没有** `materialId`。
  * 但**图纸本身不携带截面定义**——一张平面图里能读到的只有几何。
  * 因此本包的规则只能给出"引用哪个 id"，由调用方（结构插件）负责把
- * `FrameSectionDef` / `SurfaceSectionDef` / `MaterialDef` 一起放进文档；规则没给 id 时，
+ * `FrameSection` / `SurfaceSection` / `StructMaterial` 一起放进文档；规则没给 id 时，
  * 提取结果如实留 `undefined` 并在 {@link ExtractionResult.notes} 里说明，
  * **不编一个尺寸**。
  */
@@ -34,8 +34,8 @@ export type LayerMatcher = string | RegExp | readonly (string | RegExp)[]
 /**
  * 提取规则。由专业决定，平台不知道。
  *
- * `sectionId` / `materialId` 指向**调用方文档里已有的定义**；
- * 缺省表示"这张图纸不足以定截面/材料"，构件会留成未指定。
+ * `sectionId` 指向**调用方文档里已有的 v8 截面定义**（字符串 `sec-N`）；
+ * 缺省表示"这张图纸不足以定截面"，构件会留成未指定。
  */
 export interface ExtractionRules {
   /** 梁：图纸上的线（水平构件）。 */
@@ -45,7 +45,6 @@ export interface ExtractionRules {
     readonly z: number
     /** 梁引用的截面定义 id；缺省表示未指定。 */
     readonly sectionId?: string
-    /** 梁引用的材料定义 id；缺省表示未指定。 */
   }
   /** 柱：图纸上的圆/点（竖向构件）。 */
   readonly columns: {
@@ -56,15 +55,14 @@ export interface ExtractionRules {
     readonly height: number
     /** 柱引用的截面定义 id；缺省表示未指定。 */
     readonly sectionId?: string
-    /** 柱引用的材料定义 id；缺省表示未指定。 */
   }
 }
 
 /**
  * 默认规则：贴合本项目的结构平面图夹具。
  *
- * **不设 `sectionId` / `materialId`**：默认上下文里没有任何截面/材料定义，
- * 编一个 id 会让构件引用到不存在的定义；调用方要显式给出它文档里的 id。
+ * **不设 `sectionId`**：默认上下文里没有任何截面定义，编一个 id 会让构件
+ * 引用到不存在的定义；调用方要显式给出它文档里的 id。
  */
 export const DEFAULT_EXTRACTION_RULES: ExtractionRules = {
   beams: { layer: /梁/, z: 4 },

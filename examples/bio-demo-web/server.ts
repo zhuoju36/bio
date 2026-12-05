@@ -261,8 +261,6 @@ import {
   writeSolveInProgress,
 } from './src/solve-in-progress.ts'
 import { buildStateResponse, createStateResponseCache } from './src/state.ts'
-import { adaptLegacyDefinitions } from './src/struct-v8.ts'
-import type { LegacyMemberShape } from './src/struct-v8.ts'
 import { createInFlight } from './src/in-flight.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
 import { WorkspaceProjectError, createProjectWorkspace } from './src/workspace-projects.ts'
@@ -5156,24 +5154,15 @@ async function handleRequest(
       const result = host.ctx.struct.extract(document)
       // 派生属于 store（`ctx.struct.derive` 曾经存在，T7c 已删除）：提取结果只带
       // 引用，所以要显式把插件生成的定义一起交给 store。
-      // 图纸插件（bio-plugin-struct）目前仍产出 v6 口径（数字 id + shape/params +
-      // 构件 materialId），这里在**边界**做一次显式换算（见 struct-v8.ts 的
-      // `adaptLegacyDefinitions`）；插件迁移到 v8 后本段删除。
-      const legacy = adaptLegacyDefinitions(
-        {
-          materials: host.ctx.struct.definitions.materials,
-          frameSections: host.ctx.struct.definitions.frameSections,
-          surfaceSections: host.ctx.struct.definitions.surfaceSections,
-        },
-        result.members as unknown as LegacyMemberShape[],
-      )
+      // P1-G 起插件直接产出 v8 定义（材料对象 + 截面 parts + 字符串 sectionId），
+      // 这里不再做 v6 → v8 的边界换算。
       const store = new StructModelStore({
         name: `来自图纸：${fixture.title}`,
-        members: legacy.members as unknown as CoordinateMemberV8[],
-        frameSections: legacy.frameSections,
-        surfaceSections: legacy.surfaceSections,
-        solidSections: legacy.solidSections,
-        materials: legacy.materials,
+        members: result.members as unknown as CoordinateMemberV8[],
+        frameSections: host.ctx.struct.definitions.frameSections,
+        surfaceSections: host.ctx.struct.definitions.surfaceSections,
+        solidSections: host.ctx.struct.definitions.solidSections,
+        materials: host.ctx.struct.definitions.materials,
       })
       const derived = store.derive()
       const extracted = store.documentV8()
@@ -8004,6 +7993,8 @@ async function handleRequest(
       // 截面按类别拆成两个资源（ADR-0045）：编辑时不可能把面截面挂到框架构件上。
       '/api/struct/definitions/frame-section',
       '/api/struct/definitions/surface-section',
+      // v8 体块截面（只有 materialId）：第三族，不能塞进 frame / surface 资源。
+      '/api/struct/definitions/solid-section',
       '/api/struct/definitions/time-function',
       '/api/struct/definitions/mass-source',
       '/api/struct/definitions/response-spectrum',
@@ -8042,7 +8033,9 @@ async function handleRequest(
             ? sectionDefinitionRequest(host.ctx.structAnalysis, 'frame', payload)
             : endpoint === '/api/struct/definitions/surface-section'
               ? sectionDefinitionRequest(host.ctx.structAnalysis, 'surface', payload)
-              : endpoint === '/api/struct/definitions/time-function'
+              : endpoint === '/api/struct/definitions/solid-section'
+                ? sectionDefinitionRequest(host.ctx.structAnalysis, 'solid', payload)
+                : endpoint === '/api/struct/definitions/time-function'
               ? timeFunctionDefinitionRequest(host.ctx.structAnalysis, payload)
               : endpoint === '/api/struct/definitions/mass-source'
                 ? massSourceDefinitionRequest(host.ctx.structAnalysis, payload)

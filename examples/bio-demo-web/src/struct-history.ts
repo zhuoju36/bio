@@ -181,7 +181,7 @@ function memberNameIn(previous: ProjectDocumentV8 | undefined, id: number | unde
 /** 从**操作前**文档里找定义名（材料 / 截面）。 */
 function definitionNameIn(
   previous: ProjectDocumentV8 | undefined,
-  collection: 'materials' | 'frameSections' | 'surfaceSections',
+  collection: 'materials' | 'frameSections' | 'surfaceSections' | 'solidSections',
   id: string | number | undefined,
 ): string | undefined {
   if (previous === undefined || id === undefined) return undefined
@@ -488,7 +488,7 @@ function namedDefinitionLabel(
 
 /** 材料 / 截面定义的一步标签。 */
 function definitionLabel(
-  kind: '材料' | '框架截面' | '面截面',
+  kind: '材料' | '框架截面' | '面截面' | '体块截面',
   action: string | undefined,
   payload: Record<string, unknown> | undefined,
   previous: ProjectDocumentV8 | undefined,
@@ -499,7 +499,13 @@ function definitionLabel(
   const id =
     typeof rawId === 'string' && rawId.length > 0 ? rawId : idOf(rawId)
   const collection =
-    kind === '材料' ? 'materials' : kind === '框架截面' ? 'frameSections' : 'surfaceSections'
+    kind === '材料'
+      ? 'materials'
+      : kind === '框架截面'
+        ? 'frameSections'
+        : kind === '面截面'
+          ? 'surfaceSections'
+          : 'solidSections'
   const rawName = textOf(body?.['name']) ?? definitionNameIn(previous, collection, id)
   // 截面名习惯写成「截面 300×600」；标签已经带类别前缀（框架截面 / 面截面），
   // 再拼一个「截面」会变成「删除框架截面 截面 300×600」。这里去掉重复的名词前缀。
@@ -606,6 +612,8 @@ export function describeOperation(
       return definitionLabel('框架截面', action, record, previous)
     case '/api/struct/definitions/surface-section':
       return definitionLabel('面截面', action, record, previous)
+    case '/api/struct/definitions/solid-section':
+      return definitionLabel('体块截面', action, record, previous)
     case '/api/struct/definitions/time-function':
       return namedDefinitionLabel(
         action,

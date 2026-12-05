@@ -9,10 +9,10 @@ import type {
   AnalysisModel,
   DocumentLoadCase,
   LoadPattern,
-  StructMaterial,
+  MaterialDef,
   ProjectDocument,
   ProjectDocumentV8,
-  FrameSection,
+  FrameSectionDef,
   SolveResult,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
@@ -44,21 +44,21 @@ import { v8Fixture } from './test-support.ts'
 
 /* ─────────────────────────── 门式刚架夹具 ─────────────────────────── */
 
-const COLUMN_SECTION: FrameSection = {
+const COLUMN_SECTION: FrameSectionDef = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: FrameSection = {
+const BEAM_SECTION: FrameSectionDef = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
 }
 
-const C30: StructMaterial = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
+const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
 
 /**
  * 门式刚架：两根柱 + 一根梁，柱脚固接，一个 0–4 m 的楼层分组。

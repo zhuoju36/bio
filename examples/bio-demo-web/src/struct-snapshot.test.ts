@@ -1203,3 +1203,57 @@ test('快照：CaseResult.autoConstrained 转普通数组下发（纯板/纯膜�
     'TypedArray / readonly 数组都要在传输边界转成普通数组；UI 据此显示自动约束诊断',
   )
 })
+
+test('快照：sectionSummaries 覆盖 v8 三族（工作台数据源也带截面摘要，P1-D 可直接消费）', () => {
+  const document = portalFrameDocument()
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => document,
+      documentIssues: () => [],
+      stale: false,
+      checkSpecs: () => [],
+      runChecks: () => [],
+    }),
+  )
+  const summaries = snapshot.sectionSummaries
+  assert.ok(summaries !== undefined, '有文档时必须给 sectionSummaries（不是缺省）')
+  const frameIds = new Set(document.frameSections.map((section) => section.id))
+  const surfaceIds = new Set(document.surfaceSections.map((section) => section.id))
+  const solidIds = new Set(document.solidSections.map((section) => section.id))
+  for (const summary of summaries) {
+    const ids =
+      summary.family === 'frame'
+        ? frameIds
+        : summary.family === 'surface'
+          ? surfaceIds
+          : solidIds
+    assert.ok(ids.has(summary.id), `${summary.id} 必须在同族 sections 里`)
+    // 摘要里的材料引用必须指向文档材料（不编名字、不丢悬空）。
+    for (const materialId of summary.materialIds) {
+      assert.ok(
+        document.materials.some((material) => material.id === materialId),
+        `${summary.id} 引用了不存在的材料 ${materialId}`,
+      )
+    }
+    if (summary.family === 'solid') {
+      assert.deepEqual(summary.parts, [], '体块截面没有 parts')
+      assert.equal(summary.derived, undefined, '体块没有派生量')
+    }
+  }
+  // 与 /api/state 同一份实现：三族摘要的 id 不重号。
+  assert.equal(new Set(summaries.map((summary) => summary.id)).size, summaries.length)
+  // 传输边界仍 JSON 安全（摘要里没有函数 / TypedArray）。
+  assertJsonSafe(snapshot)
+})
+
+test('快照：没有文档时 sectionSummaries 为 undefined（缺与空是两件事）', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => {
+        throw new Error('尚未打开文档')
+      },
+    }),
+  )
+  assert.equal(snapshot.document, null)
+  assert.equal(snapshot.sectionSummaries, undefined)
+})

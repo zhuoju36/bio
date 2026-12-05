@@ -23,12 +23,14 @@ import { test } from 'node:test'
 
 import type {
   DocumentMemberV8,
-  FrameSectionDef,
+  FrameSection,
   GroupV7,
   Joint,
   Point3,
   ProjectDocumentV8,
   SixDof,
+  StructMaterial,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
 
@@ -40,20 +42,32 @@ import type { DxfExportResult } from './export-dxf.ts'
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
 
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }
-
-const FRAME_SECTION: FrameSectionDef = {
-  id: 10,
-  name: '400×400',
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
+const C30: StructMaterial = {
+  id: 'mat-1',
+  name: 'C30',
+  kind: 'concrete',
+  elastic: { E: 3e7, nu: 0.2, density: 25 },
 }
 
-const SURFACE_SECTION: FrameSectionDef = {
-  id: 11,
+const FRAME_SECTION: FrameSection = {
+  id: 'sec-10',
+  name: '400×400',
+  family: 'frame',
+  kind: 'uniform',
+  parts: [
+    { id: 'part-1', role: 'concrete', materialId: C30.id, shape: 'rect', width: 0.4, height: 0.4 },
+  ],
+}
+
+const SURFACE_SECTION: SurfaceSection = {
+  id: 'sec-11',
   name: '板 t=200',
-  shape: 'rect',
-  params: { thickness: 0.2 },
+  family: 'surface',
+  kind: 'uniform',
+  parts: [
+    { id: 'part-1', role: 'concrete', materialId: C30.id, shape: 'rect', width: 0.2, height: 0.2 },
+  ],
+  thickness: 0.2,
 }
 
 const GROUPS: readonly GroupV7[] = [
@@ -126,7 +140,6 @@ function fixtureDocument(): ProjectDocumentV8 {
       name: 'F1',
       joints: [1, 2],
       sectionId: FRAME_SECTION.id,
-      materialId: C30.id,
       groupIds: [1, 2],
     },
     {
@@ -135,7 +148,6 @@ function fixtureDocument(): ProjectDocumentV8 {
       name: 'F2',
       joints: [3, 2],
       sectionId: FRAME_SECTION.id,
-      materialId: C30.id,
     },
     {
       id: 3,
@@ -143,7 +155,6 @@ function fixtureDocument(): ProjectDocumentV8 {
       name: 'S1',
       joints: [6, 7, 8, 9],
       sectionId: SURFACE_SECTION.id,
-      materialId: C30.id,
       groupIds: [1],
     },
     {
@@ -151,7 +162,6 @@ function fixtureDocument(): ProjectDocumentV8 {
       kind: 'solid',
       name: 'V1',
       joints: [10, 11, 12, 13, 14, 15, 16, 17],
-      materialId: C30.id,
       groupIds: [2],
     },
     {
@@ -159,14 +169,12 @@ function fixtureDocument(): ProjectDocumentV8 {
       kind: 'solid',
       name: 'V2',
       joints: [18, 19, 20, 21],
-      materialId: C30.id,
     },
     {
       id: 6,
       kind: 'frame',
       name: 'F3',
       joints: [4, 5],
-      materialId: C30.id,
     },
     {
       id: 7,
@@ -195,8 +203,9 @@ function fixtureDocument(): ProjectDocumentV8 {
     nextJointId: 25,
     joints: fixtureJoints(),
     members,
-    frameSections: [FRAME_SECTION, SURFACE_SECTION],
-    surfaceSections: [],
+    frameSections: [FRAME_SECTION],
+    surfaceSections: [SURFACE_SECTION],
+    solidSections: [],
     materials: [C30],
     groups: GROUPS,
     patterns: [],
@@ -318,11 +327,11 @@ test('kind 模式：FRAME / SURFACE / SOLID / LINK / SUPPORT / NODE', () => {
 
 test('section 模式：FRAME-<id> / SURFACE-<id>，缺截面落 UNSET 并记 note', () => {
   const result = exportWith({ ...ALL_OPTIONS, layerMode: 'section' })
-  assert.ok(result.layers.includes('FRAME-10'))
+  assert.ok(result.layers.includes('FRAME-sec-10'))
   assert.ok(result.layers.includes('FRAME-UNSET'))
-  assert.ok(result.layers.includes('SURFACE-11'))
+  assert.ok(result.layers.includes('SURFACE-sec-11'))
   assert.ok(result.layers.includes('SOLID'))
-  assert.equal(entitiesOn(result, 'FRAME-10').length, 2)
+  assert.equal(entitiesOn(result, 'FRAME-sec-10').length, 2)
   assert.equal(entitiesOn(result, 'FRAME-UNSET').length, 1)
   // 连接不随 section 模式漂移，仍是 LINK。
   assert.equal(entitiesOn(result, 'LINK').length, 2)
@@ -381,7 +390,6 @@ test('precision：默认 6 位；显式给 2 位时按 mm 取整', () => {
     kind: 'frame',
     joints: [1, 100],
     sectionId: FRAME_SECTION.id,
-    materialId: C30.id,
   }
   const withThird: ProjectDocumentV8 = {
     ...doc,
@@ -451,13 +459,13 @@ test('不可表达项进 skipped：坏 joints / 未知种类，不静默丢', ()
     ],
     members: [
       // joints 不是 2 个
-      { id: 21, kind: 'frame', joints: [1, 2, 3], sectionId: 10, materialId: 1 },
+      { id: 21, kind: 'frame', joints: [1, 2, 3], sectionId: 'sec-10' },
       // 引用不存在的 joint
-      { id: 25, kind: 'frame', joints: [99, 2], materialId: 1 },
+      { id: 25, kind: 'frame', joints: [99, 2] },
       // joints 5 个（既不是 3/4，也不是 4/8）
-      { id: 22, kind: 'surface', joints: [6, 7, 8, 9, 1], sectionId: 11, materialId: 1 },
-      { id: 23, kind: 'solid', joints: [10, 11, 12, 13, 14], materialId: 1 },
-      { id: 24, kind: 'beam' as DocumentMemberV8['kind'], joints: [1, 2], materialId: 1 },
+      { id: 22, kind: 'surface', joints: [6, 7, 8, 9, 1], sectionId: 'sec-11' },
+      { id: 23, kind: 'solid', joints: [10, 11, 12, 13, 14] },
+      { id: 24, kind: 'beam' as DocumentMemberV8['kind'], joints: [1, 2] },
       { id: 31, kind: 'link', joints: [1], stiffness: [1, 0, 0, 0, 0, 0] as SixDof },
     ],
   }

@@ -8,7 +8,7 @@
  *  - 圆弧 / 圆按段数离散，报告最大弦高误差；
  *  - 端点吸附是**确定性**的（同一份图纸两次计划逐位相同），吸附后共享同一坐标；
  *  - 完全重复的段去重、零长段点名；同层 frame / link 冲突按 SAP2000 规则取 frame；
- *  - 不猜属性：缺截面 / 材料留空并可追溯，连接缺刚度**明确报错**。
+ *  - 不猜属性：缺截面留空并可追溯，连接缺刚度**明确报错**；v8 不再有图层材料。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -435,7 +435,7 @@ test('同层冲突：大小写不同的同名图层同时声明 frame 与 link �
   const rules = {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', zOffset: 0, sectionId: 7, materialId: 8 },
+      BEAM: { target: 'frame', zOffset: 0, sectionId: 'sec-7' },
       beam: { target: 'link', zOffset: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
     },
   } as unknown as DxfImportRules
@@ -444,7 +444,7 @@ test('同层冲突：大小写不同的同名图层同时声明 frame 与 link �
 
   assert.equal(plan.frames.length, 1, 'frame 优先')
   assert.equal(plan.links.length, 0)
-  assert.equal(plan.frames[0]!.sectionId, 7)
+  assert.equal(plan.frames[0]!.sectionId, 'sec-7')
   assert.ok(
     plan.notes.some((note) => note.includes('SAP2000') && note.includes('框架')),
     `应记录冲突取舍：${plan.notes.join(' | ')}`,
@@ -506,12 +506,11 @@ test('图元种类：POINT / TEXT / other 在映射图层上跳过并分类', as
   assert.ok(plan.notes.some((note) => note.includes('HATCH') && note.includes('P6.3')))
 })
 
-test('属性：不给截面 / 材料就留空并记 note（不编属性）', async () => {
+test('属性：不给截面就留空并记 note（不编属性）', async () => {
   const document = await drawingOf([line('BEAM', [0, 0, 1000, 0])])
   const plan = planDxfImport(document, BEAM)
 
   assert.equal(plan.frames[0]!.sectionId, undefined)
-  assert.equal(plan.frames[0]!.materialId, undefined)
   assert.ok(
     plan.notes.some((note) => note.includes('截面') && note.includes('sectionId')),
     `应说明缺截面：${plan.notes.join(' | ')}`,
@@ -522,8 +521,8 @@ test('属性：给了引用就原样带出（框架与连接）', async () => {
   const rules: DxfImportRules = {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', zOffset: 4, sectionId: 11, materialId: 12 },
-      SPRING: { target: 'link', zOffset: 4, stiffness: [0, 0, 1e6, 0, 0, 0], sectionId: 13, materialId: 12 },
+      BEAM: { target: 'frame', zOffset: 4, sectionId: 'sec-11' },
+      SPRING: { target: 'link', zOffset: 4, stiffness: [0, 0, 1e6, 0, 0, 0], sectionId: 'sec-13' },
     },
   }
   const document = await drawingOf([
@@ -533,8 +532,7 @@ test('属性：给了引用就原样带出（框架与连接）', async () => {
   const plan = planDxfImport(document, rules)
 
   assert.equal(plan.frames.length, 1)
-  assert.equal(plan.frames[0]!.sectionId, 11)
-  assert.equal(plan.frames[0]!.materialId, 12)
+  assert.equal(plan.frames[0]!.sectionId, 'sec-11')
   assert.equal(plan.links.length, 1)
   assert.deepEqual(plan.links[0]!.stiffness, [0, 0, 1e6, 0, 0, 0])
   assert.equal(plan.links[0]!.positions[0][2], 4)
@@ -572,11 +570,22 @@ test('规则校验：非有限 zOffset / 非正截面 id / 框架带刚度都可
       }),
     (error: unknown) => error instanceof DxfRulesError && error.code === 'dxf-layer-z-invalid',
   )
+  // v6 数字 id：按 ADR-0059 映射成 `sec-N`，并在 notes 里显式说明。
+  const mapped = planDxfImport(document, {
+    units: 'mm',
+    layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 7 } },
+  } as unknown as DxfImportRules)
+  assert.equal(mapped.frames[0]!.sectionId, 'sec-7')
+  assert.ok(
+    mapped.notes.some((note) => note.includes('sec-7') && note.includes('v6')),
+    `数字 id 必须映射并记 note：${mapped.notes.join(' | ')}`,
+  )
+  // 无法映射的字符串 id 显式失败，不猜一条截面。
   assert.throws(
     () =>
       planDxfImport(document, {
         units: 'mm',
-        layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 0 } },
+        layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 'sec-0' } },
       }),
     /正整数/,
   )
@@ -598,7 +607,7 @@ test('报告计数：图元 / 构件 / 连接 / 跳过 / 吸附 / 去重 / 弦�
     snapTolerance: 0.001,
     arcSegments: 8,
     layers: {
-      BEAM: { target: 'frame', zOffset: 0, sectionId: 1, materialId: 2 },
+      BEAM: { target: 'frame', zOffset: 0, sectionId: 'sec-1' },
       SPRING: { target: 'link', zOffset: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
       TEXT: { target: 'ignore', zOffset: 0 },
     },
@@ -641,7 +650,7 @@ test('确定性：同一份图纸两次计划逐位相同（含 JSON 序列化�
   const rules: DxfImportRules = {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', zOffset: 3.5, sectionId: 1 },
+      BEAM: { target: 'frame', zOffset: 3.5, sectionId: 'sec-1' },
       SPRING: { target: 'link', zOffset: 3.5, stiffness: [1e6, 0, 0, 0, 0, 0] },
     },
   }

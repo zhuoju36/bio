@@ -301,6 +301,19 @@ function positiveId(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
 }
 
+/**
+ * v8 截面引用（字符串 `sec-N`）；缺省 / 空串 / 非字符串 → `undefined`。
+ *
+ * v8（ADR-0059）把截面 id 从数字改成字符串。这里**不把非法字符串当成 0**
+ * 去写一个假的 `FRAME-0`：取不到合法引用就按"没有截面"处理，并在 note 里
+ * 点名（section 图层模式的 UNSET）。
+ */
+function sectionIdOf(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
 /** 数值按精度取整；`-0` 归一成 `0`（避免 JSON 里出现 `-0`）。 */
 function roundTo(value: number, precision: number): number {
   const rounded = Number(value.toFixed(precision))
@@ -497,7 +510,7 @@ function memberLayer(
   // 图层名是导出契约（重新导入按图层映射），不随 kind / section / group 模式漂移。
   if (member.kind === 'link') return LAYER_LINK
   if (options.layerMode === 'section') {
-    const sectionId = positiveId(member.sectionId)
+    const sectionId = sectionIdOf(member.sectionId)
     if (member.kind === 'frame') {
       return sectionId === undefined ? `${LAYER_FRAME}-${SECTION_UNSET}` : `${LAYER_FRAME}-${sectionId}`
     }
@@ -1032,7 +1045,7 @@ export function documentToDraftJson(
       )
       const id = positiveId(member.id)
       if (normalized.layerMode === 'section' && id !== undefined && member.kind !== 'solid') {
-        if (positiveId(member.sectionId) === undefined) state.unsetSectionMembers.push(id)
+        if (sectionIdOf(member.sectionId) === undefined) state.unsetSectionMembers.push(id)
       }
     }
   }

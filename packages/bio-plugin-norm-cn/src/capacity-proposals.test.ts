@@ -5,10 +5,10 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
-  StructMaterial,
+  MaterialDef,
   ProjectDocument,
   ProjectDocumentV8,
-  FrameSection,
+  FrameSectionDef,
 } from '@building-in-one/bio-struct-analysis'
 
 import { proposePlasticHinges } from './capacity-proposals.ts'
@@ -31,14 +31,14 @@ import { v8Fixture } from './test-support.ts'
  *    `my = 11250`、`mz = 2250 N·m`。
  */
 
-const HW300: FrameSection = {
+const HW300: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
   params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
 }
 
-const RECT_20x100: FrameSection = {
+const RECT_20x100: FrameSectionDef = {
   id: 12,
   name: '板 20×100',
   shape: 'rect',
@@ -46,10 +46,10 @@ const RECT_20x100: FrameSection = {
 }
 
 /** 材料名只是文案：故意写成一个"看起来像牌号"的名字，证明它不会被解析。 */
-const STEEL: StructMaterial = { id: 2, name: '结构钢（Q355B）', kind: 'steel', E: 2.06e11, nu: 0.3 }
-const CONCRETE: StructMaterial = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
-const COMPOSITE: StructMaterial = { id: 4, name: '钢-混凝土组合', kind: 'composite', E: 3.45e10 }
-const STEEL_235: StructMaterial = { id: 5, name: 'Q235', kind: 'steel', E: 2.0e11 }
+const STEEL: MaterialDef = { id: 2, name: '结构钢（Q355B）', kind: 'steel', E: 2.06e11, nu: 0.3 }
+const CONCRETE: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const COMPOSITE: MaterialDef = { id: 4, name: '钢-混凝土组合', kind: 'composite', E: 3.45e10 }
+const STEEL_235: MaterialDef = { id: 5, name: 'Q235', kind: 'steel', E: 2.0e11 }
 
 const HW300_MPL = { my: 5.1998625e5, mz: 2.4202125e5 } as const
 const RECT235_MPL = { my: 11250, mz: 2250 } as const

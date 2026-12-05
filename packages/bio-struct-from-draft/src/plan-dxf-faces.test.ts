@@ -32,7 +32,7 @@ async function drawingOf(entities: readonly DraftEntity[], insunits?: number) {
 
 const FACE_RULES: DxfImportRules = {
   units: 'mm',
-  layers: { FILL: { target: 'surface', zOffset: 0, sectionId: 21, materialId: 22 } },
+  layers: { FILL: { target: 'surface', zOffset: 0, sectionId: 'sec-21' } },
 }
 
 function square(edge = 4000, z = 0): DraftLoop {
@@ -82,8 +82,7 @@ test('面：闭合多段线 3 点 → 三角面（角点 = 顶点，z 来自 ele
   assert.equal(plan.stats.triangles, 1)
   assert.equal(plan.stats.quads, 0)
   assert.equal(plan.stats.triangulated, 0)
-  assert.equal(face.sectionId, 21)
-  assert.equal(face.materialId, 22)
+  assert.equal(face.sectionId, 'sec-21')
   assert.equal(face.name, 'FILL-S1')
 })
 
@@ -417,7 +416,7 @@ test('面：图层目标是面时，LINE 跳过并提示改目标（不是静默
   assert.match(plan.skipped[0]?.reason ?? '', /面/)
 })
 
-test('面：没有 sectionId / materialId 时记 note（不编厚度与材料）', async () => {
+test('面：没有 sectionId 时记 note（不编厚度与材料）', async () => {
   const document = await drawingOf([
     { kind: 'hatch', rawType: 'HATCH', layer: 'FILL', points: [], loops: [square()] },
   ])
@@ -425,7 +424,7 @@ test('面：没有 sectionId / materialId 时记 note（不编厚度与材料）
 
   assert.equal(plan.faces[0]!.sectionId, undefined)
   assert.ok(
-    plan.notes.some((note) => note.includes('面图层缺少') && note.includes('thickness')),
+    plan.notes.some((note) => note.includes('面图层缺少') && note.includes('壳厚')),
     plan.notes.join(' | '),
   )
 })

@@ -479,3 +479,34 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
   // 正常文档不带该键（旧响应逐位不变）。
   assert.equal('derivationError' in buildStateResponse('portal-frame'), false)
 })
+
+test('state：sectionSummaries 覆盖 v8 三族；体块截面只带材料引用（不伪造 parts / 派生量）', () => {
+  const response = buildStateResponse('solid-block')
+  const solid = response.sectionSummaries.find((section) => section.family === 'solid')
+  assert.ok(solid, '体块工作区必须把 solidSections 带进 sectionSummaries')
+  assert.equal(solid.id, 'sec-1')
+  assert.equal(solid.name, '体块 C30')
+  assert.equal(solid.kind, 'uniform')
+  // 体块没有 parts / 厚度 / 派生量；材料是它唯一的内容。
+  assert.deepEqual(solid.parts, [])
+  assert.deepEqual(solid.materialIds, ['mat-1'])
+  assert.equal(solid.thickness, undefined)
+  assert.equal(solid.derived, undefined)
+  // 材料摘要同形给出，界面按 materialId 能找到名字。
+  const material = response.materialSummaries.find((item) => item.id === 'mat-1')
+  assert.ok(material)
+  assert.equal(material.name, 'C30')
+  assert.equal(material.kind, 'concrete')
+
+  // 框架 / 面两族的摘要仍按 parts 给出（三族共用同一条摘要出口）。
+  const portal = buildStateResponse('portal-frame')
+  assert.ok(portal.sectionSummaries.some((section) => section.family === 'frame'))
+  assert.ok(
+    portal.sectionSummaries
+      .filter((section) => section.family !== 'solid')
+      .every((section) => section.parts.length > 0),
+    '框架 / 面截面必须由 parts 描述几何',
+  )
+  const ids = portal.sectionSummaries.map((section) => section.id)
+  assert.equal(new Set(ids).size, ids.length, '三族截面共用一个 id 空间，摘要里不得重号')
+})

@@ -43,24 +43,40 @@ async function startStruct(): Promise<{
   return { host, struct }
 }
 
-test('插件：配置截面生成米制 FrameSectionDef，材料生成 MaterialDef', async () => {
+test('插件：配置截面生成米制 v8 FrameSection（parts），材料生成 StructMaterial', async () => {
   const { host, struct } = await startStruct()
   try {
     assert.deepEqual(
       struct.definitions.frameSections.map((section) => section.id),
-      [2, 3],
-      '梁截面 2、柱截面 3；材料占 1',
+      ['sec-1', 'sec-2'],
+      '梁截面 sec-1、柱截面 sec-2；材料 mat-1',
     )
     const beam = struct.definitions.frameSections[0]!
-    assert.equal(beam.shape, 'rect')
-    assert.deepEqual(beam.params, { b: 0.3, h: 0.6 }, '300x600 mm → 0.3×0.6 m')
+    assert.equal(beam.family, 'frame')
+    assert.equal(beam.kind, 'uniform')
+    const beamPart = beam.parts[0]!
+    assert.equal(beamPart.shape, 'rect')
+    if (beamPart.shape !== 'rect') throw new Error('unreachable')
+    assert.deepEqual(
+      [beamPart.width, beamPart.height],
+      [0.3, 0.6],
+      '300x600 mm → 0.3×0.6 m 的 rect part',
+    )
     const column = struct.definitions.frameSections[1]!
-    assert.deepEqual(column.params, { b: 0.4, h: 0.4 })
+    const columnPart = column.parts[0]!
+    assert.equal(columnPart.shape, 'rect')
+    if (columnPart.shape !== 'rect') throw new Error('unreachable')
+    assert.deepEqual([columnPart.width, columnPart.height], [0.4, 0.4])
+    // 材料在 part 里（v8 的构件没有 materialId）。
+    assert.equal(beam.parts[0]!.materialId, 'mat-1')
+    assert.equal(column.parts[0]!.materialId, 'mat-1')
 
     const material = struct.definitions.materials[0]!
-    assert.equal(material.id, 1)
+    assert.equal(material.id, 'mat-1')
     assert.equal(material.name, 'C30')
-    assert.equal(material.E, 3.0e10)
+    assert.equal(material.elastic.E, 3.0e7, '3.0e10 Pa → 3.0e7 kPa')
+    assert.equal(material.elastic.nu, 0.2)
+    assert.ok(material.elastic.density > 0, 'v8 材料必须有密度（自重 / 质量源）')
   } finally {
     await host.stop()
   }
@@ -70,14 +86,30 @@ test('插件：提取出的构件引用 definitions 里的 id，没有悬空引�
   const { host, struct } = await startStruct()
   try {
     const result = struct.extract(await openDraft())
-    const sectionIds = new Set(struct.definitions.frameSections.map((section) => section.id))
+    const frameSections = new Map(
+      struct.definitions.frameSections.map((section) => [section.id, section] as const),
+    )
     const materialIds = new Set(struct.definitions.materials.map((material) => material.id))
 
     assert.equal(result.members.length, 2)
     assert.equal(result.used, 2, '梁与柱各算一个参与提取的图元')
     for (const member of result.members) {
-      assert.ok(member.sectionId !== undefined && sectionIds.has(member.sectionId))
-      assert.ok(member.materialId !== undefined && materialIds.has(member.materialId))
+      // v8：构件只引用字符串 sectionId，且必须落在**同族**（frame）sections 里。
+      assert.ok(member.sectionId !== undefined, '构件必须有截面引用')
+      const section = frameSections.get(member.sectionId)
+      assert.ok(section !== undefined, `sectionId ${member.sectionId} 应指向已生成的框架截面`)
+      assert.equal(section.family, 'frame', 'frame 构件只能引用框架截面')
+      // 材料由截面 parts 承载：每个 part 的 materialId 都必须有效。
+      assert.ok(section.parts.length > 0, '截面必须有 parts')
+      for (const part of section.parts) {
+        assert.ok(materialIds.has(part.materialId), `part 材料 ${part.materialId} 必须存在`)
+      }
+      // v8 已删除构件材料字段：不应再出现 member.materialId。
+      assert.equal(
+        Object.hasOwn(member as unknown as Record<string, unknown>, 'materialId'),
+        false,
+        'v8 构件不得再有 materialId',
+      )
     }
     assert.deepEqual(
       result.members.map((member) => member.id),

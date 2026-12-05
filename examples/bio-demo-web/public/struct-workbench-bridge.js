@@ -945,7 +945,7 @@ function historyFieldsOf(payload) {
  * GET  /api/struct/libraries            → { libraries }
  * POST /api/struct/definitions/material → { kind, action, id }
  * POST /api/struct/definitions/:category-section  → { kind, action, id }
- *        （category = frame / surface；两类截面是两个资源，ADR-0045）
+ *        （category = frame / surface / solid；三族截面是三个资源，ADR-0059）
  * POST /api/struct/definitions/import   → { kind, id }
  * ```
  *
@@ -1243,7 +1243,7 @@ export function attachLoadCommands(source, options = {}) {
  * GET  /api/struct/libraries            → { libraries }
  * POST /api/struct/definitions/material → { kind, action, id }
  * POST /api/struct/definitions/:category-section  → { kind, action, id }
- *        （category = frame / surface；两类截面是两个资源，ADR-0045）
+ *        （category = frame / surface / solid；三族截面是三个资源，ADR-0059）
  * POST /api/struct/definitions/import   → { kind, id }
  * ```
  *
@@ -1302,8 +1302,28 @@ export function attachDefinitionCommands(source, options = {}) {
     const path =
       category === 'surface'
         ? '/api/struct/definitions/surface-section'
-        : '/api/struct/definitions/frame-section'
+        : category === 'solid'
+          ? '/api/struct/definitions/solid-section'
+          : '/api/struct/definitions/frame-section'
     const result = await postJson(path, payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      kind: 'section',
+      action: result.payload?.action,
+      id: result.payload?.id,
+    }
+  }
+
+  /**
+   * 保存一条**体块截面**（v8 第三族：只有 `materialId`，没有 parts / 厚度）。
+   *
+   * 客户端 `definitions-dialog.js` 用 `typeof source.saveSolidSection === 'function'`
+   * 探测能力门；不挂这个方法时「体块截面」按钮禁用。请求体与 frame / surface
+   * 同形：`{ action:'create'|'update'|'delete', section: { name, materialId } }`。
+   */
+  async function saveSolidSection(payload) {
+    const result = await postJson('/api/struct/definitions/solid-section', payload)
     if (!result.ok) return result
     return {
       ok: true,
@@ -1357,6 +1377,7 @@ export function attachDefinitionCommands(source, options = {}) {
     libraries,
     saveMaterial,
     saveSection,
+    saveSolidSection,
     saveTimeFunction,
     saveMassSource,
     saveResponseSpectrum,

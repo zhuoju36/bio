@@ -64,7 +64,13 @@ test('集成：memberIds / combinationNames 过滤', () => {
 
 test('边界：非矩形截面 → 整根跳过并说明原因；只剩梁时仍可算', () => {
   const document = testDocument({
-    columnSection: { id: 10, name: '圆 500', shape: 'circle', params: { d: 0.5 } },
+    columnSection: {
+      id: 'sec-10',
+      name: '圆 500',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-20', shape: 'circle', diameter: 0.5 }],
+    },
   })
   const result = runConcreteDesign(fakeAnalysis({ document }), state())
   assert.equal(result.members.length, 1)
@@ -75,8 +81,20 @@ test('边界：非矩形截面 → 整根跳过并说明原因；只剩梁时仍
 
 test('边界：全部非矩形 → 抛可操作错误（不静默算）', () => {
   const document = testDocument({
-    columnSection: { id: 10, name: '圆 500', shape: 'circle', params: { d: 0.5 } },
-    beamSection: { id: 11, name: '圆 300', shape: 'circle', params: { d: 0.3 } },
+    columnSection: {
+      id: 'sec-10',
+      name: '圆 500',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-20', shape: 'circle', diameter: 0.5 }],
+    },
+    beamSection: {
+      id: 'sec-11',
+      name: '圆 300',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-20', shape: 'circle', diameter: 0.3 }],
+    },
   })
   assert.throws(
     () => runConcreteDesign(fakeAnalysis({ document }), state()),

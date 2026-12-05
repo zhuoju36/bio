@@ -1175,3 +1175,171 @@ test('面截面：畸形请求报可操作错误，不抛异常', () => {
     assert.equal(result.error.field, field)
   }
 })
+
+/* ─────────────── 体块截面资源（v8 第三族：只有材料引用） ─────────────── */
+
+test('体块截面：create 只写 name + materialId，进 solidSections 并返回 sec-N', () => {
+  const harness = createHarness()
+  const created = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'create',
+    section: { name: '体块 C30', materialId: 'mat-1' },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error.message)
+  if (!created.ok) return
+  assert.match(created.id, /^sec-\d+$/, 'v8 截面 id 是字符串 sec-N')
+  const section = harness.service
+    .document()
+    .solidSections.find((item) => item.id === created.id)
+  assert.ok(section, '必须写进 solidSections')
+  assert.equal(section.family, 'solid')
+  assert.equal(section.materialId, 'mat-1')
+  // 体块没有 parts / 厚度：多写这两个字段会让界面以为它能参与截面特性计算。
+  assert.equal(Object.hasOwn(section, 'parts'), false)
+  assert.equal(Object.hasOwn(section, 'thickness'), false)
+  // 框架 / 面两个集合不受影响。
+  const document = harness.service.document()
+  assert.equal(document.frameSections.some((item) => item.id === created.id), false)
+  assert.equal(document.surfaceSections.some((item) => item.id === created.id), false)
+  // 快照要能读到（客户端「定义」页按它列表）。
+  assert.ok(definitionsSnapshot(harness.service).solidSections.some((item) => item.id === created.id))
+})
+
+test('体块截面：update 改材料引用生效，undo 恢复旧材料', () => {
+  const harness = createHarness()
+  // 造第二条材料，避免"改成同一条"看不出变化。
+  const material = materialDefinitionRequest(harness.service, {
+    action: 'create',
+    material: {
+      name: '体块钢',
+      kind: 'steel',
+      elastic: { E: 2.06e8, nu: 0.3, density: 78.5 },
+    },
+  })
+  assert.equal(material.ok, true, material.ok ? '' : material.error.message)
+  if (!material.ok) return
+  const created = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'create',
+    section: { name: '体块', materialId: 'mat-1' },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error.message)
+  if (!created.ok) return
+
+  const updated = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'update',
+    id: created.id,
+    section: { name: '体块（钢）', materialId: material.id },
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error.message)
+  const section = harness.service
+    .document()
+    .solidSections.find((item) => item.id === created.id)
+  assert.equal(section?.name, '体块（钢）')
+  assert.equal(section?.materialId, material.id)
+
+  harness.store.undo()
+  const restored = harness.service
+    .document()
+    .solidSections.find((item) => item.id === created.id)
+  assert.equal(restored?.name, '体块')
+  assert.equal(restored?.materialId, 'mat-1')
+})
+
+test('体块截面：缺材料 / 材料不存在 / 重名都被拒绝并指出字段，文档不变', () => {
+  const harness = createHarness()
+  const before = harness.service.document()
+
+  const missing = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'create',
+    section: { name: '体块' },
+  })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.equal(missing.error.code, 'section-material-missing')
+    assert.equal(missing.error.field, 'section.materialId')
+    assert.match(missing.error.message, /materialId/)
+  }
+
+  const dangling = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'create',
+    section: { name: '体块', materialId: 'mat-999' },
+  })
+  assert.equal(dangling.ok, false)
+  if (!dangling.ok) {
+    assert.equal(dangling.error.code, 'section-material-missing')
+    assert.equal(dangling.error.field, 'section.materialId')
+    assert.match(dangling.error.message, /mat-999/)
+  }
+
+  const created = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'create',
+    section: { name: '体块 A', materialId: 'mat-1' },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error.message)
+  const duplicate = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'create',
+    section: { name: '体块 A', materialId: 'mat-1' },
+  })
+  assert.equal(duplicate.ok, false)
+  if (!duplicate.ok) {
+    assert.equal(duplicate.error.code, 'section-name-duplicate')
+    assert.equal(duplicate.error.field, 'section.name')
+  }
+
+  // 被拒绝的请求一个字节都不写：材料数 / 体块数只增加成功那一条。
+  const after = harness.service.document()
+  assert.equal(after.materials.length, before.materials.length)
+  assert.equal(after.solidSections.length, before.solidSections.length + 1)
+  // 失败的两次没有压撤销步：一次 undo 只撤掉成功创建的体块截面。
+  harness.store.undo()
+  assert.equal(harness.service.document().solidSections.length, before.solidSections.length)
+})
+
+test('体块截面：被体块构件引用时拒绝删除；解除引用后可删且可撤销', () => {
+  const harness = createHarness()
+  const created = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'create',
+    section: { name: '体块 B', materialId: 'mat-1' },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error.message)
+  if (!created.ok) return
+  const memberId = addMemberFromCoords(harness.store, {
+    kind: 'solid',
+    sectionId: created.id,
+    vertices: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ],
+  })
+  assert.ok(memberId > 0)
+
+  const blocked = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'delete',
+    id: created.id,
+  })
+  assert.equal(blocked.ok, false)
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, 'definition-in-use')
+    assert.match(blocked.error.message, /体块截面 体块 B 被 1 根构件引用/)
+  }
+
+  // 解除引用后可以删；undo 把截面恢复回来。
+  harness.store.transaction('解除体块截面引用', (tx) => {
+    tx.updateMemberV8(memberId, { sectionId: null }, 'patch')
+  })
+  const deleted = sectionDefinitionRequest(harness.service, 'solid', {
+    action: 'delete',
+    id: created.id,
+  })
+  assert.equal(deleted.ok, true, deleted.ok ? '' : deleted.error.message)
+  assert.equal(
+    harness.service.document().solidSections.some((item) => item.id === created.id),
+    false,
+  )
+  harness.store.undo()
+  assert.ok(
+    harness.service.document().solidSections.some((item) => item.id === created.id),
+    'undo 恢复被删除的体块截面',
+  )
+})

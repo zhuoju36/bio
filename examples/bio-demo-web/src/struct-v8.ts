@@ -25,6 +25,7 @@ import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-a
 import type {
   DerivedSectionProperties,
   FrameSection,
+  ProjectDocumentV8,
   SectionCompositeMeta,
   SectionPart,
   SectionRole,
@@ -840,6 +841,32 @@ export function sectionSummary(
     ...base,
     ...(section.composite === undefined ? {} : { composite: section.composite }),
     ...(derived === undefined ? {} : { derived }),
+  }
+}
+
+/**
+ * 文档里的三族截面 + 材料 → 显示摘要。
+ *
+ * `/api/state` 与 `/api/struct/state` 共用这一份：工作台数据源（`/api/struct/state`）
+ * 也带 `sectionSummaries`，P1-D 客户端可直接消费而不必再按零件算一遍。
+ */
+export function definitionSummariesOf(document: ProjectDocumentV8): {
+  readonly sectionSummaries: readonly SectionSummary[]
+  readonly materialSummaries: readonly MaterialSummary[]
+} {
+  const sections: SectionSummary[] = []
+  for (const section of document.frameSections) {
+    sections.push(sectionSummary(section, document.materials))
+  }
+  for (const section of document.surfaceSections) {
+    sections.push(sectionSummary(section, document.materials))
+  }
+  for (const section of document.solidSections) {
+    sections.push(sectionSummary(section, document.materials))
+  }
+  return {
+    sectionSummaries: sections,
+    materialSummaries: document.materials.map(materialSummary),
   }
 }
 

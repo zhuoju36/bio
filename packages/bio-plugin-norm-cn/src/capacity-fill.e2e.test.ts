@@ -12,9 +12,9 @@ import type {
   AnalysisType,
   DocumentLoadCase,
   LoadPattern,
-  StructMaterial,
+  MaterialDef,
   ProjectDocumentV8,
-  FrameSection,
+  FrameSectionDef,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
@@ -80,7 +80,7 @@ const L = 3
  * 矩形近似取 `κ·A`；H 型钢的 `Asu/Asv` 与 `5/6·A` 不等，适配层会显式拒绝。
  * 100 mm 厚落在 GB 50017-2017 表 4.4.1 的 >80~100 档（fy=315 MPa）。
  */
-const SECTION: FrameSection = {
+const SECTION: FrameSectionDef = {
   id: 11,
   name: '钢板 100×300',
   shape: 'rect',
@@ -92,7 +92,7 @@ const SECTION: FrameSection = {
  * 是旧设计，按材料名取牌号。本任务的提案 API **不读这个名字**——牌号只来自
  * `gradeByMaterial`（见 `capacity-proposals.test.ts` 的"改文案数字不变"断言）。
  */
-const STEEL: StructMaterial = {
+const STEEL: MaterialDef = {
   id: 2,
   name: 'Q355',
   kind: 'steel',
@@ -244,7 +244,13 @@ test(
     }
 
     // 规范 M_pl：整个用例的加载幅值由它派生（与回填走同一条容量公式）。
-    const mpl = plasticMomentCapacity(SECTION, STEEL, 'Q355')
+    // `SECTION` / `STEEL` 是 v6 夹具形状（shape + params、E 用 Pa）；规范容量函数
+    // 同时接受 v8 截面与旧式 NormSection，类型上收窄一次即可（运行时同一份输入）。
+    const mpl = plasticMomentCapacity(
+      SECTION as unknown as Parameters<typeof plasticMomentCapacity>[0],
+      STEEL as unknown as Parameters<typeof plasticMomentCapacity>[1],
+      'Q355',
+    )
     assert.ok(mpl, 'Q355 + 矩形 100×300 必须有规范 M_pl')
     relative(mpl.my, 7.0875e5, 1e-12, 'M_pl,U = WplU·fy')
     relative(mpl.mz, 2.3625e5, 1e-12, 'M_pl,V = WplV·fy')

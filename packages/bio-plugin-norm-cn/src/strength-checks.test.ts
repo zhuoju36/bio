@@ -10,10 +10,10 @@ import type {
   CheckContext,
   DocumentMember,
   ElementLocalEndForces,
-  StructMaterial,
+  MaterialDef,
   ProjectDocument,
   ProjectDocumentV8,
-  FrameSection,
+  FrameSectionDef,
   SurfaceSectionDef,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -41,15 +41,15 @@ import { v8Fixture } from './test-support.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const HW300: FrameSection = {
+const HW300: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
   params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
 }
 
-const Q355: StructMaterial = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
-const C30: StructMaterial = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
+const C30: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
 /** HW300×300 + Q355 的规范量（手算：WplU·355、Wu·305）。 */
 const NORMATIVE_MPL_MY = 1.46475e-3 * 3.55e8
@@ -73,8 +73,8 @@ function steelBeam(overrides: Partial<DocumentMember> = {}): DocumentMember {
 
 function documentWith(
   members: readonly DocumentMember[],
-  options: { readonly frameSections?: readonly FrameSection[]
-    readonly surfaceSections?: readonly SurfaceSectionDef[]; readonly materials?: readonly StructMaterial[] } = {},
+  options: { readonly frameSections?: readonly FrameSectionDef[]
+    readonly surfaceSections?: readonly SurfaceSectionDef[]; readonly materials?: readonly MaterialDef[] } = {},
 ): ProjectDocumentV8 {
   // 夹具仍用 v6 坐标写法（可读性最好），进产品前由构造核心 `v8Fixture` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
@@ -275,7 +275,7 @@ test('材料名按 strengths.ts 唯一规则解析（与 capacity-proposals 同�
     ['q460e', 'Q460'],
   ]
   for (const [name, base] of spellings) {
-    const material: StructMaterial = { ...Q355, name }
+    const material: MaterialDef = { ...Q355, name }
     const [result] = runChecks(
       [steelBendingStrengthCheck],
       contextWith(
@@ -399,7 +399,7 @@ test('抗弯：混凝土梁 → skipped（GB 50017 只管钢构件）', () => {
 })
 
 test('抗弯：材料名不是表内牌号 → skipped，原因列出可用牌号', () => {
-  const material: StructMaterial = { ...Q355, name: 'Q999' }
+  const material: MaterialDef = { ...Q355, name: 'Q999' }
   const [result] = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
@@ -459,7 +459,7 @@ test('抗弯：结果没有任何工况 → skipped，说明没有可验算的�
 })
 
 test('抗弯：截面参数是 NaN → skipped 且点名 params（判据不抛异常）', () => {
-  const broken: FrameSection = { ...HW300, params: { h: 0.3, b: Number.NaN, tw: 0.01, tf: 0.015 } }
+  const broken: FrameSectionDef = { ...HW300, params: { h: 0.3, b: Number.NaN, tw: 0.01, tf: 0.015 } }
   const [result] = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
@@ -622,19 +622,19 @@ test('抗弯多段：每个工况/组合各自取自己的控制段（组合与�
  *  - 段 1 中点 at=0.75 → h = 0.6 + (0.3−0.6)×0.75 = 0.375 m
  *    W = 0.01×0.375²/6 = 2.34375e-4 m³，M_e = W·f = 71 484.375 N·m。
  */
-const TAPER_ROOT: FrameSection = {
+const TAPER_ROOT: FrameSectionDef = {
   id: 21,
   name: '变截面根部',
   shape: 'rect',
   params: { b: 0.01, h: 0.6 },
 }
-const TAPER_TIP: FrameSection = {
+const TAPER_TIP: FrameSectionDef = {
   id: 22,
   name: '变截面端部',
   shape: 'rect',
   params: { b: 0.01, h: 0.3 },
 }
-const TAPER_SECTIONS: readonly FrameSection[] = [TAPER_ROOT, TAPER_TIP]
+const TAPER_SECTIONS: readonly FrameSectionDef[] = [TAPER_ROOT, TAPER_TIP]
 
 function taperBeam(kind: 'linear' | 'stepped'): DocumentMember {
   return {
@@ -728,7 +728,7 @@ test('抗弯变截面（stepped）：每段取下侧桩号截面，W 不插值',
     },
     taperSegments: 1,
   }
-  const mid: FrameSection = { id: 23, name: '变截面中部', shape: 'rect', params: { b: 0.01, h: 0.45 } }
+  const mid: FrameSectionDef = { id: 23, name: '变截面中部', shape: 'rect', params: { b: 0.01, h: 0.45 } }
   const [result] = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
