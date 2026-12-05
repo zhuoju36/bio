@@ -11,16 +11,20 @@ import {
   ANNOTATION_KINDS,
   HISTORY_LIMIT,
   createUndoHistoryCache,
+  computeVirtualWindow,
   filterBrowserObjects,
+  flattenModelRows,
   groupBrowserObjectsByLayer,
   groupRows,
   historyListRows,
   layerObjectIds,
+  layerRowsWithCounts,
   objectKindLabelOf,
   objectLabelOf,
   annotationRow,
   annotationRows,
 } from '../geo-browser-model.js'
+import { layerRows } from '../geo-model.js'
 
 const LAYER = { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }
 
@@ -261,4 +265,194 @@ test('历史展示行：倒序、当前指针、已撤销标记', () => {
   assert.equal(view.rows[1].current, true)
   assert.equal(view.rows[0].canUndoTo, false)
   assert.equal(view.position, 1)
+})
+
+/* ───────────── P5：虚拟列表窗口计算 / 模型树扁平化 ───────────── */
+
+test('虚拟窗口：311 层首屏只算视口 + 上下 overscan', () => {
+  const window = computeVirtualWindow({
+    count: 311,
+    viewportHeight: 653,
+    rowPitch: 27,
+    scrollTop: 0,
+    overscan: 10,
+  })
+  // 653px / 27px = 24.2 → 视口里要画 25 行；上下各 10 行缓冲。
+  assert.equal(window.visibleStart, 0)
+  assert.equal(window.visibleEnd, 25)
+  assert.equal(window.start, 0)
+  assert.equal(window.end, 35)
+  assert.equal(window.offsetY, 0)
+  assert.equal(window.totalHeight, 311 * 27)
+  assert.ok(window.end - window.start <= 25 + 20)
+})
+
+test('虚拟窗口：滚动后窗口平移（第 37 行可见 → 从第 27 行开始画）', () => {
+  const window = computeVirtualWindow({
+    count: 311,
+    viewportHeight: 653,
+    rowPitch: 27,
+    scrollTop: 1000,
+  })
+  assert.equal(window.visibleStart, Math.floor(1000 / 27))
+  assert.equal(window.start, 37 - 10)
+  assert.equal(window.end, 37 + 25 + 10)
+  assert.equal(window.offsetY, 27 * 27)
+  // 纯视口区间不含 overscan：调用方拿它判断"当前可见行"。
+  assert.equal(window.visibleEnd - window.visibleStart, 25)
+})
+
+test('虚拟窗口：offsetTop 把"列表前面还有工具栏"换算进滚动坐标', () => {
+  const window = computeVirtualWindow({
+    count: 311,
+    viewportHeight: 653,
+    rowPitch: 27,
+    scrollTop: 1000,
+    offsetTop: 55,
+  })
+  assert.equal(window.visibleStart, Math.floor((1000 - 55) / 27))
+  assert.equal(window.start, window.visibleStart - 10)
+})
+
+test('虚拟窗口：夹取越界滚动 / 空列表 / 畸形输入，不抛异常', () => {
+  const beyond = computeVirtualWindow({
+    count: 311,
+    viewportHeight: 653,
+    rowPitch: 27,
+    scrollTop: 999999,
+  })
+  assert.ok(beyond.start >= 0)
+  assert.equal(beyond.end, 311)
+  assert.ok(beyond.start <= beyond.end)
+
+  const empty = computeVirtualWindow({ count: 0, viewportHeight: 653, rowPitch: 27 })
+  assert.deepEqual(
+    { start: empty.start, end: empty.end, totalHeight: empty.totalHeight },
+    { start: 0, end: 0, totalHeight: 0 },
+  )
+
+  const malformed = computeVirtualWindow({
+    count: Number.NaN,
+    viewportHeight: -1,
+    rowPitch: Number.NaN,
+    scrollTop: Number.NaN,
+    offsetTop: Number.NaN,
+    overscan: Number.NaN,
+  })
+  assert.deepEqual({ start: malformed.start, end: malformed.end }, { start: 0, end: 0 })
+  assert.ok(malformed.rowPitch > 0)
+
+  const noViewport = computeVirtualWindow({ count: 100, viewportHeight: 0, rowPitch: 26 })
+  // 视口高度未知时至少画 1 行 + 下方 overscan；列表顶部没有上方缓冲，
+  // 所以首屏是 11 行（滚到中间才会上下各 10 行）。
+  assert.equal(noViewport.end - noViewport.start, 11)
+  const noViewportMid = computeVirtualWindow({ count: 100, viewportHeight: 0, rowPitch: 26, scrollTop: 500 })
+  assert.equal(noViewportMid.end - noViewportMid.start, 21)
+})
+
+test('模型树扁平化：展开/折叠、分页上限与旧的按层循环一致', () => {
+  const groups = [
+    { id: 'ly-1', name: 'A', objects: [{ id: 'pt-1' }, { id: 'pt-2' }] },
+    { id: 'ly-2', name: 'B', objects: [{ id: 'pt-3' }] },
+  ]
+  const expanded = flattenModelRows(groups, { modelLimit: 200 })
+  assert.deepEqual(
+    expanded.rows.map((row) => (row.kind === 'layer' ? `layer:${row.group.id}` : row.object.id)),
+    ['layer:ly-1', 'pt-1', 'pt-2', 'layer:ly-2', 'pt-3'],
+  )
+  assert.equal(expanded.objectCount, 3)
+
+  const collapsed = flattenModelRows(groups, { collapsed: new Set(['ly-1']), modelLimit: 200 })
+  assert.deepEqual(
+    collapsed.rows.map((row) => (row.kind === 'layer' ? `layer:${row.group.id}` : row.object.id)),
+    ['layer:ly-1', 'layer:ly-2', 'pt-3'],
+  )
+  assert.equal(collapsed.objectCount, 1)
+
+  const limited = flattenModelRows(groups, { modelLimit: 2 })
+  assert.deepEqual(
+    limited.rows.map((row) => (row.kind === 'layer' ? `layer:${row.group.id}` : row.object.id)),
+    ['layer:ly-1', 'pt-1', 'pt-2'],
+  )
+  assert.equal(limited.objectCount, 2, '到分页上限后不再新增图层头')
+  // 行 key 必须唯一：虚拟列表按它避免同一行被画两次 / 复用错内容。
+  const keys = flattenModelRows(groups, { modelLimit: 200 }).rows.map((row) => row.key)
+  assert.equal(new Set(keys).size, keys.length)
+})
+
+test('模型树扁平化：空图层也占一行（与模型树既有行为一致）', () => {
+  const { rows, objectCount } = flattenModelRows(
+    [
+      { id: 'ly-1', name: '空层', objects: [] },
+      { id: 'ly-2', name: '有对象', objects: [{ id: 'pt-1' }] },
+    ],
+    { modelLimit: 200 },
+  )
+  assert.deepEqual(
+    rows.map((row) => (row.kind === 'layer' ? `layer:${row.group.id}` : row.object.id)),
+    ['layer:ly-1', 'layer:ly-2', 'pt-1'],
+  )
+  assert.equal(objectCount, 1)
+})
+
+test('模型树扁平化：畸形分组/对象跳过而不是抛异常', () => {
+  const { rows } = flattenModelRows(
+    [
+      null,
+      { id: 'ly-1', objects: [null, { id: '' }, { id: 'pt-1' }] },
+    ],
+    { modelLimit: 200 },
+  )
+  assert.deepEqual(
+    rows.map((row) => (row.kind === 'layer' ? `layer:${row.group.id}` : row.object.id)),
+    ['layer:ly-1', 'pt-1'],
+  )
+  assert.deepEqual(flattenModelRows(null).rows, [])
+})
+
+test('图层行（一次遍历计数）与 geo-model.layerRows 逐字段一致', () => {
+  const layers = [
+    { id: 'ly-2', name: '第二层', visible: false, locked: true, order: 2, color: '#00ff00' },
+    { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 1 },
+    { id: 'ly-3', name: '同序层', visible: true, locked: false, order: 1 },
+    { id: 'ly-4', name: '', visible: true, locked: false },
+  ]
+  const objects = [
+    point('pt-1', [0, 0, 0], undefined, 'ly-2'),
+    point('pt-2', [1, 0, 0], undefined, 'ly-1'),
+    point('pt-3', [2, 0, 0], undefined, 'ly-9'),
+    point('pt-4', [3, 0, 0], undefined, 'ly-2'),
+  ]
+  const document = makeDocument(objects, layers, 'ly-2')
+  assert.deepEqual(layerRowsWithCounts(document), layerRows(document))
+  // 坏文档：两边都返回空数组，不抛异常。
+  assert.deepEqual(layerRowsWithCounts(null), [])
+  assert.deepEqual(layerRowsWithCounts({ format: 'bio-arch', units: 'm', version: 5 }), [])
+})
+
+test('按图层分组不再为每组 filter 对象：顺序/字段与旧口径一致', () => {
+  const layers = [
+    { id: 'ly-2', name: '第二层', visible: true, locked: false, order: 2 },
+    { id: 'ly-1', name: '默认图层', visible: false, locked: true, order: 1, color: '#ff0000' },
+  ]
+  const document = makeDocument(
+    [
+      point('pt-1', [0, 0, 0], undefined, 'ly-2'),
+      point('pt-2', [1, 0, 0], undefined, 'ly-1'),
+      point('pt-3', [2, 0, 0], undefined, 'ly-9'),
+    ],
+    layers,
+    'ly-1',
+  )
+  const groups = groupBrowserObjectsByLayer(document, document.objects)
+  assert.deepEqual(groups.map((group) => group.name), ['默认图层', '第二层', '未分配图层'])
+  assert.equal(groups[0].current, true)
+  assert.equal(groups[0].visible, false)
+  assert.equal(groups[0].locked, true)
+  assert.equal(groups[0].color, '#ff0000')
+  assert.equal(groups[1].color, '')
+  assert.deepEqual(
+    groups.map((group) => group.objects.map((object) => object.id)),
+    [['pt-2'], ['pt-1'], ['pt-3']],
+  )
 })
