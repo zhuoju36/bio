@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+/**
+ * 测试用的假「原生 3dm sidecar 可执行文件」。
+ *
+ * 为什么用 Node 脚本冒充二进制：`runNative3dmSidecar` 只要求“一个可执行文件 +
+ * 一个路径参数”，把脚本 chmod +x 后 spawn（shell:false）就能在没有 OpenNURBS
+ * 构建的机器上覆盖发现、spawn、协议、超时、退出码全部分支。真实 C++ 二进制
+ * 的集成测试在 `native.integration.test.ts`（没构建时 skip）。
+ *
+ * 模式由 `FAKE_NATIVE_BIN_MODE` 控制；默认输出一份最小合法 NDJSON。
+ */
+
+import process from 'node:process'
+
+const mode = process.env.FAKE_NATIVE_BIN_MODE ?? 'default'
+// argv[1] 是 3dm 路径：把它放进 warning，测试就能断言“路径含空格/Unicode 时
+// 也没有被 shell 或引号处理坏”。
+const filePath = process.argv[2] ?? ''
+
+function emit(payload) {
+  process.stdout.write(`${JSON.stringify(payload)}\n`)
+}
+
+if (mode === 'stderr-exit') {
+  process.stderr.write('boom: 假二进制故意失败\n')
+  process.exit(3)
+}
+
+if (mode === 'crash') {
+  // 先输出 header 再异常退出：模拟“解析中途崩溃”。
+  emit({
+    type: 'header',
+    protocol: 1,
+    units: 'm',
+    metersPerUnit: 1,
+    objectCount: 1,
+    layers: [],
+  })
+  process.exit(7)
+}
+
+if (mode === 'timeout') {
+  // 不退出，等待 Node 客户端超时后 SIGKILL。
+  setInterval(() => {}, 1000)
+} else if (mode === 'bad-json') {
+  process.stdout.write('{"type":"header",\n')
+} else if (mode === 'error-record') {
+  emit({ type: 'error', code: 'read-failed', message: '假二进制：不是 3dm 文件' })
+  process.exit(2)
+} else {
+  emit({
+    type: 'header',
+    protocol: 1,
+    units: 'm',
+    metersPerUnit: 1,
+    objectCount: 1,
+    layers: [
+      {
+        id: 'layer-a',
+        name: 'A',
+        fullPath: 'A',
+        parentId: null,
+        color: '#FF0000',
+        visible: true,
+        locked: false,
+      },
+    ],
+  })
+  emit({
+    type: 'object',
+    kind: 'point',
+    id: 'p1',
+    index: 1,
+    layerId: 'layer-a',
+    layerIndex: 0,
+    name: '点',
+    point: [1, 2, 3],
+  })
+  emit({
+    type: 'done',
+    warnings: [`argv:${filePath}`],
+    stats: {
+      objectCount: 1,
+      importedObjects: 1,
+      failedObjects: 0,
+      skippedByKind: {},
+      layerCount: 1,
+      unitSystem: 'm',
+      elapsedMs: 1,
+      maxRssBytes: 1024,
+    },
+  })
+}

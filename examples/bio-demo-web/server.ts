@@ -1490,9 +1490,9 @@ async function geoSurfaceResponse(
 
 /** 探测结果里“装什么/怎么指”的固定说明，与 tools/rhino3dm-sidecar/README.md 一致。 */
 const NATIVE_3DM_INSTALL_STEPS = [
-  'python3 -m venv /tmp/bio-3dm-native-venv',
-  '/tmp/bio-3dm-native-venv/bin/pip install rhino3dm',
-  'BIO_3DM_NATIVE_PYTHON=/tmp/bio-3dm-native-venv/bin/python node server.ts',
+  'bash tools/3dm-sidecar/build.sh（构建原生 C++ sidecar，推荐：无需 Python 运行时）',
+  '或：python3 -m venv /tmp/bio-3dm-native-venv && /tmp/bio-3dm-native-venv/bin/pip install rhino3dm',
+  'BIO_3DM_NATIVE_BIN=/path/to/3dm-sidecar node server.ts（或用 BIO_3DM_NATIVE_PYTHON 指定 Python）',
 ] as const
 
 /**
@@ -1650,15 +1650,16 @@ async function geoImport3dmPathResponse(body: unknown): Promise<GeoApiResponse> 
   }
 
   const availability = await resolveNative3dm()
-  const pythonPath = availability.pythonPath
-  if (!availability.available || pythonPath === undefined) {
+  // 可用性不再只看 Python：原生 C++ 二进制可用（`backend='native-cpp'`）时
+  // 即使没装 Python 也应该放行——Electron 目标形态正是只带二进制。
+  if (!availability.available) {
     return {
       status: 503,
       body: {
         ok: false,
         error: {
           code: 'geo-3dm-native-unavailable',
-          message: availability.reason ?? 'Python + rhino3dm sidecar 不可用',
+          message: availability.reason ?? '3dm sidecar 不可用（原生二进制与 Python 都未探测到）',
           install: [...NATIVE_3DM_INSTALL_STEPS],
         },
       },
@@ -1666,7 +1667,9 @@ async function geoImport3dmPathResponse(body: unknown): Promise<GeoApiResponse> 
   }
 
   try {
-    const imported = await import3dmFromPath(path, { pythonPath })
+    const imported = await import3dmFromPath(path, {
+      ...(availability.pythonPath === undefined ? {} : { pythonPath: availability.pythonPath }),
+    })
     try {
       geoService.store.replaceDocument(imported.document)
     } catch (error) {

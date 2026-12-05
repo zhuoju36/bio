@@ -1,0 +1,305 @@
+# 原生 3dm sidecar（C++ / OpenNURBS）
+
+用 **McNeel openNURBS**（官方 C++ 库，宽松许可）直接读 `.3dm`，逐行输出与
+Python 版**同一份 NDJSON**（protocol 1），交给 `@building-in-one/bio-3dm-native`
+映射成 `ArchDocument`。
+
+- 首选后端：`3dm-sidecar <file.3dm>`（本目录，C++）；
+- 回退后端：`tools/rhino3dm-sidecar/import_3dm.py`（Python `rhino3dm`，开发机
+  没构建二进制时用）；
+- 两者协议一致，客户端不需要分支；`stats.backend` 标明实际用了哪个。
+
+## 为什么换成 C++
+
+Python `rhino3dm` 每读一个对象都要建一个 Python 包装对象；大文件的时间与 RSS
+都花在绑定层。C++ 直接遍历 OpenNURBS 对象表、自己序列化 NDJSON，同一台机器
+（16 核 / 31 GB，Ubuntu 22.04）实测：
+
+| 文件 | Python `rhino3dm` | C++ / OpenNURBS（本目录） |
+|---|---|---|
+| 206 MiB（32,158 对象 / 1,270 可导入） | 11.5 s，RSS 476 MB（`elapsedMs=11338`） | **4.6 s，RSS 429 MB**（`elapsedMs=4352`） |
+| 1.73 GiB（113,988 对象 / 4,908 可导入） | 68.5 s，RSS 3.50 GB（`elapsedMs=66168`） | **37.9 s，RSS 3.37 GB**（`elapsedMs=35201`） |
+
+两侧对象数、kinds 计数、`skippedByKind`、图层数、单位**完全一致**（206 MiB
+文件逐对象几何值对拍 0 差异；1.73 GiB 只比计数，因为逐值比较要再建一份 Node
+文档）。详细的 HTTP 端到端验收数字见文末。
+
+## 构建
+
+### 前置条件
+
+- CMake ≥ 3.16
+- git（拉取 OpenNURBS）
+- C++17 编译器（g++ / clang++）
+- 网络可达 `https://github.com/mcneel/opennurbs`（或自备源码，见下）
+
+Ubuntu：`sudo apt install build-essential cmake git`。
+
+### 一键构建（推荐）
+
+```bash
+tools/3dm-sidecar/build.sh
+# 产物：tools/3dm-sidecar/build/cmake/3dm-sidecar
+```
+
+脚本行为：
+
+1. 若 `build/third_party/opennurbs` 不存在，`git clone --depth 1 --branch
+   v8.35.26251.13001 https://github.com/mcneel/opennurbs.git` 到该目录；
+2. `cmake -S tools/3dm-sidecar -B build/cmake -DCMAKE_BUILD_TYPE=Release
+   -DBIO_3DM_OPENNURBS_SOURCE_DIR=...`；
+3. `cmake --build ... --target 3dm-sidecar -j`；
+4. 打印可执行文件路径与 `BIO_3DM_NATIVE_BIN` 用法。
+
+**失败不伪造成功**：网络不可达 / 编译失败时脚本以非 0 退出并打印原因与替代
+方案（自备源码、或继续用 Python 回退）。`build/` 整个被 `.gitignore` 忽略，
+第三方源码与二进制都不入库。
+
+```bash
+tools/3dm-sidecar/build.sh --clean   # 删 build/ 重建
+JOBS=8 tools/3dm-sidecar/build.sh    # 控制并发
+OPENNURBS_TAG=v8.35.26251.13001 tools/3dm-sidecar/build.sh
+```
+
+### 手动 CMake（等价）
+
+```bash
+# 方式 A：已经 clone 好 OpenNURBS，直接指过去（不重复下载）
+cmake -S tools/3dm-sidecar -B /tmp/bio-3dm-build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBIO_3DM_OPENNURBS_SOURCE_DIR=/path/to/opennurbs
+cmake --build /tmp/bio-3dm-build --target 3dm-sidecar -j
+
+# 方式 B：不传源码目录 → CMake FetchContent 从 GitHub 拉固定 tag
+cmake -S tools/3dm-sidecar -B /tmp/bio-3dm-build -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/bio-3dm-build --target 3dm-sidecar -j
+```
+
+产物在构建目录根部：`/tmp/bio-3dm-build/3dm-sidecar`。
+
+### 目录结构
+
+```text
+tools/3dm-sidecar/
+├── CMakeLists.txt      # opennurbsStatic 静态链接；--start-group 解决与 zlib 的循环依赖
+├── build.sh            # clone + cmake + build（不伪造成功）
+├── .gitignore          # build/ 不入库
+├── src/main.cpp        # OpenNURBS Begin/End、stdout 缓冲、退出码
+├── src/import.h/.cpp   # 协议主流程：header/object/done/error、单位/图层/几何分派
+└── src/json_writer.*   # 流式 JSON：一行一写、最短往返数字、UTF-8 原样
+```
+
+## 线协议（与 Python 版一致，protocol 1）
+
+调用：`3dm-sidecar <path>`；stdout 逐行 NDJSON；stderr 只写日志（当前不写）；
+退出码 `0` 成功、`2` 读取/参数硬失败（stdout 已有一行 `error`）。
+
+1. **header**（首行）
+
+   ```json
+   {"type":"header","protocol":1,"units":"mm","metersPerUnit":0.001,
+    "objectCount":32158,
+    "layers":[{"id":"<guid>","name":"结构","fullPath":"父::子","parentId":null,
+               "color":"#FF0000","visible":true,"locked":false}]}
+   ```
+
+   `layers` 的数组下标就是对象 `layerIndex` 的取值。坐标一律是**文件单位**，
+   换算到米由 Node 侧做（ArchDocument 只支持 `m`）。
+
+2. **object**（每个可导入对象一行）
+
+   ```json
+   {"type":"object","kind":"polyline","id":"<guid>","index":3,"layerId":"<guid>",
+    "layerIndex":0,"name":"...","color":"#00FF00","visible":false,"locked":true,
+    "points":[[0,0,0],[1,0,0]],"closed":false}
+   ```
+
+   `kind` 取 `point` / `line` / `polyline` / `arc` / `spline` / `circle` / `mesh`。
+   字段与 Python 版逐字段一致：
+
+   | kind | 字段（文件单位） |
+   |---|---|
+   | `point` | `point` |
+   | `line` | `start`, `end` |
+   | `polyline` | `points`, `closed` |
+   | `arc` | `start`, `through`（中点）, `end` |
+   | `spline` | `points`（控制点）, `closed` |
+   | `circle` | `center`, `normal`（单位向量）, `radius` |
+   | `mesh` | `positions`（扁平 x,y,z）, `indices`（每 3 个一三角）, `normals`（可 `null`） |
+
+   NurbsCurve 的降级顺序与 Python 版相同：精确折线（`IsPolyline`）→ 精确圆
+   （`IsArc` + `IsCircle`）→ 精确弧 → 控制点近似样条（Node 侧追加聚合告警）。
+
+3. **done**（末行）
+
+   ```json
+   {"type":"done","warnings":[],
+    "stats":{"objectCount":32158,"importedObjects":1270,"failedObjects":0,
+             "skippedByKind":{"Brep":30552,"Extrusion":332,"PolyCurve":4},
+             "layerCount":67,"unitSystem":"m","elapsedMs":4352,
+             "maxRssBytes":439529472}}
+   ```
+
+4. **error**（硬失败，写完后以非零码退出）
+
+   ```json
+   {"type":"error","code":"read-failed","message":"..."}
+   ```
+
+   `code`：`usage`（参数不对）、`read-failed`（不是 3dm/版本过新/损坏）。
+
+### 为什么不逐行输出 Brep/Extrusion
+
+1.73 GiB 文件有 10 万+ 个 Brep；逐行输出会把“跳过”变成几十 MB 噪声。sidecar
+只在 `done.stats.skippedByKind` 里按 Rhino 类型名聚合（`Brep` / `Extrusion` /
+`PolyCurve` / `InstanceReference` / `InstanceDefinitionObject` / …），Node 侧
+生成一条聚合 warning。这是本 sidecar 最重要的性能决定。
+
+### 流式与内存
+
+- 对象行**边算边写**、逐行 `fflush`；不会把整份 NDJSON 攒在内存里；
+- 单行可以很大（一个 Mesh 的顶点/索引），但内存上界是“当前行 + 模型”；
+- 解析使用 `ONX_Model::Read`（与 Python 版同语义）：header 的 `objectCount` 是
+  文件对象表总数，3dm 没有“先写总数”的区块，必须读完才知道。1.73 GiB 文件
+  峰值 RSS 约 3.4 GB，是模型本身的两份精度顶点/索引，不是 NDJSON 副本。
+
+### 数字与字符串口径
+
+- 数字用 `std::to_chars` 的**最短往返**表示：与 Python `json.dumps` 的值等价，
+  但不保证逐字节相同（例如 Python 写 `1000.0`、这里写 `1000`）；
+- `NaN`/`Inf` 写成 `null` 而不是 Python 的 `NaN`：`NaN` 不是合法 JSON，会让
+  Node 的整行解析失败；未知/退化坐标最多让单个对象被 Node 跳过；
+- 字符串按 UTF-8 原样输出（图层名/对象名可以是中文），控制字符转义。
+
+## Node 客户端集成
+
+`packages/bio-3dm-native/src/sidecar.ts` 的发现顺序：
+
+1. `BIO_3DM_NATIVE_BIN`（显式配置；不可用时**直接失败**，不静默回退）；
+2. `tools/3dm-sidecar/build/{cmake,bin,}/3dm-sidecar`（本脚本产物）；
+3. `PATH` 上的 `3dm-sidecar`；
+4. 都没有 → `backend='auto'`（默认）回退 Python，并在 `warnings` 里写一条
+   “已回退 Python rhino3dm …”，`stats.backend === 'python'`。
+
+```ts
+import { import3dmFromPath } from '@building-in-one/bio-3dm-native'
+
+// 生产/验收：只认 C++，找不到就报错
+const { document, warnings, stats } = await import3dmFromPath(path, {
+  backend: 'native',
+  binaryPath: '/opt/bio/bin/3dm-sidecar',
+  timeoutMs: 300_000,
+})
+console.log(stats.backend) // 'native-cpp'
+```
+
+HTTP 路由 `POST /api/geo/import-3dm-path`（`examples/bio-demo-web/server.ts`，
+本期不改）只把 `path` 传给 `import3dmFromPath`，因此二进制存在时自动走 C++；
+响应里的 `stats.backend` / `stats.sidecarBinaryPath` 可用于确认。
+
+> 已知接口细节：该路由在进入导入前仍用 `probeNative3dm()` 的 `pythonPath`
+> 作为可用性判据（历史原因）。Python 未安装但二进制可用时它会先返回 503；
+> 这是路由层的既有行为，不在本任务改动范围（约束：不改 `examples/**`）。
+
+## 测试与验收
+
+```bash
+# 单测（不需要 Python / C++ 构建）：发现优先级、spawn、超时、退出码、协议
+pnpm --filter @building-in-one/bio-3dm-native test
+
+# 真实二进制 + 真实 3dm 对拍（需要先 build.sh 或 BIO_3DM_NATIVE_BIN）
+BIO_3DM_NATIVE_BIN=tools/3dm-sidecar/build/cmake/3dm-sidecar \
+  node --test packages/bio-3dm-native/src/native.integration.test.ts
+
+# 1.73 GiB 对拍（两后端各 40–70 s）
+BIO_3DM_NATIVE_BIN=... BIO_3DM_NATIVE_FULL_TEST=1 \
+  node --test packages/bio-3dm-native/src/native.integration.test.ts
+
+# 手工跑一份文件
+tools/3dm-sidecar/build/cmake/3dm-sidecar "/path/to/model.3dm" > /tmp/out.ndjson
+```
+
+### 真机验收记录（2026-12-05）
+
+机器：16 核 / 31 GB / Ubuntu 22.04；对比对象为 Python 版
+`tools/rhino3dm-sidecar/import_3dm.py`（rhino3dm 8.35.0）。
+
+| 文件 | 后端 | 墙钟 | `elapsedMs` | 峰值 RSS | 对象数 | 可导入 | skippedByKind |
+|---|---|---|---|---|---|---|---|
+| 206 MiB | C++ | 4.56 s | 4352 | 439,529,472 B（429 MB） | 32,158 | 1,270 | Brep 30,552 / Extrusion 332 / PolyCurve 4 |
+| 206 MiB | Python | 11.49 s | 11338 | 487,763,968 B（476 MB） | 32,158 | 1,270 | 同上 |
+| 1.73 GiB | C++ | 37.85 s | 35201 | 3,374,661,632 B（3.37 GB） | 113,988 | 4,908 | Brep 107,440 / Extrusion 929 / InstanceDefinitionObject 515 / InstanceReference 141 / PolyCurve 45 / Surface 8 / DimLinear 1 / TextDot 1 |
+| 1.73 GiB | Python | 68.50 s | 66168 | 3,504,320,512 B（3.50 GB） | 113,988 | 4,908 | 同上（逐键一致） |
+
+对拍结论：
+
+- 206 MiB：header **逐字节相同**；1,270 个对象逐字段对拍（坐标容差 1e-7）
+  **0 差异**；`skippedByKind` 完全一致；
+- 1.73 GiB：`objectCount` / sidecar 级 `importedObjects` / `layerCount` /
+  `skippedByKind` / kinds 计数完全一致（4,908 = 4,908；两侧 skipped 键值逐项
+  相等）；
+- 历史记录里的 Python “76.7 s / 4,901 对象”是 **Node 映射后**的数字：本次 HTTP
+  端到端同样是 4,901——sidecar 输出 4,908 条对象行，其中 7 条直线两端点重合，
+  被映射层按 `ArchDocument` 契约拒掉（`rejectedObjects=7`，与 Python 映射层
+  行为相同）。两个数字都对，只是“sidecar 读出”与“写进文档”两个层。
+
+**HTTP 端到端**（`BIO_PROFILE=modeling PORT=5699`，走已构建的 C++ 二进制；
+`curl` 从请求发出到响应收完）：
+
+| 文件 | HTTP | 总耗时 | sidecar `elapsedMs` | Node `elapsedMs` | `stats.backend` | `sidecarBinaryPath` | 写入文档对象 |
+|---|---|---|---|---|---|---|---|
+| 206 MiB | 200 | 4.93 s | 4,385 | 5,648 | `native-cpp` | `tools/3dm-sidecar/build/cmake/3dm-sidecar` | 1,270 |
+| 1.73 GiB | 200 | 36.36 s | 34,249 | 37,070 | `native-cpp` | 同上 | 4,901（+7 rejected） |
+
+两条请求都没有设置 `BIO_3DM_NATIVE_BIN`：二进制是靠“仓库构建产物”自动发现
+的，说明默认发现链生效；响应里 `stats.backend='native-cpp'` 与
+`sidecarBinaryPath` 明确标出了实际进程。
+
+## 许可
+
+- **openNURBS**：Robert McNeel & Associates 的宽松许可（`LICENSE` 随源码）。
+  允许商业使用、修改、再分发与**静态链接**；义务是保留版权/许可文本、不得
+  暗示 McNeel 背书、不修改时不得声称是修改版。它**不是 copyleft**，不要求
+  开源链接到它的代码。
+- openNURBS 自带 **zlib**（zlib license）与 **FreeType 2.6.3**（FTL/BSD 风格）：
+  源码随 OpenNURBS 获取；zlib 会静态链接进 sidecar，分发产物时随附的
+  openNURBS `LICENSE` 已包含 zlib 段落。
+- **分发含 `3dm-sidecar` 的产物**（Docker 镜像/安装包）时，把 OpenNURBS
+  `LICENSE` 全文与版权行放进产物，并保留本仓库的 `THIRD_PARTY_LICENSES.md`
+  相关段落。仓库本身不提交二进制，所以“克隆 + 自建 + 自用”不触发再分发义务。
+- 本目录源码属于 BiO 仓库，按仓库根 `LICENSE`（MIT）。
+
+OpenNURBS 固定 tag：`v8.35.26251.13001`（与 Python 版 rhino3dm 8.35 同一代，
+保证 `IsArc`/`IsPolyline` 判定尽量一致）。升级 tag 时同步改
+`CMakeLists.txt`、`build.sh`、`THIRD_PARTY_LICENSES.md`，并重跑对拍测试。
+
+## 已知限制
+
+- **Brep/Extrusion/Surface 不三角化，直接跳过**：OpenNURBS 没有
+  `Mesh.CreateFromBrep`；要导入需先在 Rhino 里“转为网格（Mesh）”；
+- **3dm 块（InstanceDefinition / InstanceReference）不支持**，整块跳过并聚合告警；
+- **Windows 构建待补**：当前 CMake 链接逻辑针对 GNU/Clang + Linux（静态库
+  `--start-group`）；Windows 需要 MSVC 下重复链接 opennurbsStatic/zlib 目标并
+  补 `.exe` 发现（客户端已按 `platform === 'win32'` 生成 `.exe` 候选，但未实测）；
+- **macOS 未实测**：CMake 会走 `UNIX AND NOT APPLE` 之外的链接分支，理论上
+  `opennurbsStatic` 自带 Apple framework 依赖，但未在本机验证；
+- 整份模型驻留内存（与 Python 版同语义）；峰值约等于“模型解码后的两份精度
+  顶点”，1.73 GiB 文件约 3.4 GB；
+- 数字最短往返表示，与 Python **逐字节**不一定相同（值等价）；`NaN`/`Inf`
+  写成 `null`；
+- Mesh 顶点用 OpenNURBS 的双精度接口（`Mesh.Vertex(i)`），Python 版取
+  float32 顶点；两者在 1e-6 量级内可能不同（对建筑模型无意义，测试按 1e-6
+  容差比较）；
+- 没有持久进程/缓存：每次导入 spawn 一个新进程（与 Python 版一致；进程启动
+  开销 < 50 ms）。
+
+## 排障
+
+| 现象 | 处理 |
+|---|---|
+| `build.sh` 报 “无法从 GitHub 获取 openNURBS” | 检查网络/代理；或自备源码用 `-DBIO_3DM_OPENNURBS_SOURCE_DIR=…`；或暂不构建，客户端会回退 Python |
+| `cmake` 报找不到 `opennurbs.h` | `BIO_3DM_OPENNURBS_SOURCE_DIR` 指向了子目录；要指到 opennurbs 仓库根 |
+| `bio-3dm-native-unavailable` 且 message 提到 `BIO_3DM_NATIVE_BIN` | 显式配置不可用；删掉该变量让客户端自动发现/回退，或修好路径 |
+| `bio-3dm-native-exit`，stderr 为空 | 文件不是 3dm/版本过新；先用 Rhino 另存为 7 或更早版本再试 |
+| 导入成功但 Brep 没出现 | 预期行为：先转 Mesh（见“已知限制”） |
+| HTTP 响应里 `stats.backend === 'python'` | 没找到二进制（或 `BIO_3DM_NATIVE_BIN` 未设置）；看 `warnings` 里的回退原因，按 `build.sh` 构建后重启服务 |

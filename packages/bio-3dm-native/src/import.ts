@@ -42,7 +42,13 @@ import type {
   Vec3,
 } from '@building-in-one/bio-geo'
 
-import { defaultSidecarPath, probeNative3dm, runSidecar } from './sidecar.ts'
+import {
+  defaultSidecarPath,
+  probeNative3dm,
+  resolveNative3dmBinary,
+  runNative3dmSidecar,
+  runSidecar,
+} from './sidecar.ts'
 import {
   BIO_3DM_NATIVE_PROTOCOL_VERSION,
   Bio3dmNativeError,
@@ -52,6 +58,7 @@ import type {
   Import3dmFromPathOptions,
   Import3dmNativeResult,
   Import3dmNativeStats,
+  Native3dmBackend,
   Native3dmDoneStats,
   Native3dmLayerRecord,
 } from './types.ts'
@@ -883,8 +890,61 @@ export async function import3dmFromPath(
   }
 
   const sidecarPath = options.sidecarPath ?? defaultSidecarPath()
+  const requestedBackend = options.backend ?? 'auto'
+  const explicitBinary = options.binaryPath?.trim()
+  if (options.binaryPath !== undefined && explicitBinary === '') {
+    throw new Bio3dmNativeError(
+      'bio-3dm-native-unavailable',
+      'binaryPath 不能为空；要自动发现请删掉该选项，要显式配置请指向 3dm-sidecar。',
+    )
+  }
+  if (requestedBackend === 'auto' && options.binaryPath !== undefined) {
+    throw new Bio3dmNativeError(
+      'bio-3dm-native-unavailable',
+      'binaryPath 与 backend="auto" 不能同时给出：显式二进制表示“只用它”，请改 backend="native"。',
+    )
+  }
+  if (requestedBackend === 'python' && options.binaryPath !== undefined) {
+    throw new Bio3dmNativeError(
+      'bio-3dm-native-unavailable',
+      'binaryPath 与 backend="python" 不能同时给出：请删掉其中一个。',
+    )
+  }
+
+  // 显式 sidecarPath 默认表示“调用方在配置 Python 回退”（单测的假脚本、部署
+  // 自定义脚本），这是包发布以来的旧语义；只有显式写了 backend='auto'（或
+  // 'native'）时才在它之上再尝试 C++ 二进制。HTTP 路由只传 pythonPath，
+  // 因此仍会优先走二进制。
+  const explicitBackend = options.backend !== undefined
+  const tryBinary =
+    explicitBinary !== undefined ||
+    requestedBackend === 'native' ||
+    (requestedBackend === 'auto' && (options.sidecarPath === undefined || explicitBackend))
+
+  let binaryPath: string | undefined
+  let fallbackReason: string | undefined
+  if (tryBinary) {
+    if (explicitBinary !== undefined) {
+      binaryPath = resolvePath(explicitBinary)
+    } else {
+      const resolution = resolveNative3dmBinary({ ...options.binaryDiscovery })
+      if (resolution.ok && resolution.binPath !== undefined) {
+        binaryPath = resolution.binPath
+      } else if (requestedBackend === 'native') {
+        // 验收入口：配置成“只用二进制”时绝不回退，否则测到的可能是 Python。
+        throw new Bio3dmNativeError(
+          'bio-3dm-native-unavailable',
+          resolution.reason ?? '找不到可用的 3dm-sidecar 二进制',
+        )
+      } else {
+        fallbackReason = resolution.reason ?? '找不到可用的 3dm-sidecar 二进制'
+      }
+    }
+  }
+  const backend: Native3dmBackend = binaryPath === undefined ? 'python' : 'native-cpp'
+
   let pythonPath = options.pythonPath
-  if (pythonPath === undefined) {
+  if (backend === 'python' && pythonPath === undefined) {
     // 没有显式解释器时先探测；这样“没装 rhino3dm”会得到 503 可读原因，
     // 而不是一个伪装成“坏文件”的非零退出码。
     const availability = await probeNative3dm({ sidecarPath })
@@ -947,14 +1007,24 @@ export async function import3dmFromPath(
     throw protocolError(`未知记录类型：${String(type)}`)
   }
 
-  const outcome = await runSidecar({
-    filePath,
-    pythonPath,
-    sidecarPath,
-    timeoutMs: options.timeoutMs ?? DEFAULT_SIDECAR_TIMEOUT_MS,
-    ...(options.env !== undefined ? { env: options.env } : {}),
-    onRecord,
-  })
+  const outcome =
+    binaryPath !== undefined
+      ? await runNative3dmSidecar({
+          binPath: binaryPath,
+          filePath,
+          timeoutMs: options.timeoutMs ?? DEFAULT_SIDECAR_TIMEOUT_MS,
+          ...(options.env !== undefined ? { env: options.env } : {}),
+          onRecord,
+        })
+      : await runSidecar({
+          filePath,
+          // backend='python' 分支在上面保证了 pythonPath 已解析。
+          pythonPath: pythonPath as string,
+          sidecarPath,
+          timeoutMs: options.timeoutMs ?? DEFAULT_SIDECAR_TIMEOUT_MS,
+          ...(options.env !== undefined ? { env: options.env } : {}),
+          onRecord,
+        })
 
   if (context === undefined) {
     throw protocolError(`sidecar 没有输出 header（stderr：${outcome.stderrTail.trim() || '空'}）`)
@@ -983,6 +1053,15 @@ export async function import3dmFromPath(
       (doneStats.failedObjects ?? 0),
   )
   const warnings = [...mapContext.warnings]
+  if (fallbackReason !== undefined) {
+    // 回退是**显式**的：响应里必须能看出这次跑的是 Python，否则验收“确认走
+    // 的是 C++ 二进制”时只能靠猜。stats.backend 同时给出机器可读的标记。
+    warnings.push(
+      '未找到原生 3dm sidecar 二进制（3dm-sidecar），已回退 Python rhino3dm 导入；' +
+        '构建方式见 tools/3dm-sidecar/README.md，或用 BIO_3DM_NATIVE_BIN 指向已构建的二进制。' +
+        `原因：${fallbackReason}`,
+    )
+  }
   if (mapContext.splineApproximations > 0) {
     warnings.push(
       `${mapContext.splineApproximations} 条 NurbsCurve 以控制点近似导入为样条` +
@@ -1039,6 +1118,8 @@ export async function import3dmFromPath(
     sidecarElapsedMs: doneStats.elapsedMs ?? 0,
     elapsedMs: Date.now() - started,
     sidecarRssBytes: doneStats.maxRssBytes ?? 0,
+    backend,
+    ...(binaryPath !== undefined ? { sidecarBinaryPath: binaryPath } : {}),
   }
   return { document, warnings, stats }
 }
