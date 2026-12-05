@@ -200,7 +200,7 @@ export interface StructSnapshot {
    * 当前文档（**v7**，joints 一等实体）；`null` 表示尚未打开（原因见
    * `documentError`）。
    *
-   * Phase 7b 起显示路径硬切 v7：面板读 `document.joints` / `members[].joints` /
+   * Phase 7b 起显示路径硬切 v8：面板读 `document.joints` / `members[].joints` /
    * `joints[].support` / `joints[].csys` / `groups[].jointIds`，不再有 `points` / `corners` /
    * `vertices` / `isolatedNodes` / `target{member,end}` 这些 v6 形状。
    */

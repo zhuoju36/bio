@@ -356,20 +356,20 @@ test('单位换算：N/m 下坐标 m、E N/m²→Pa、力 N、线荷载 N/m', ()
 
 /* ───────────────────────── 材料 / 截面 ───────────────────────── */
 
-test('材料：Steel/Concrete/Rebar/Tendon → steel/concrete/steel/steel，不猜 fy', () => {
+test('材料：Steel/Concrete/Rebar/Tendon → steel/concrete/rebar/rebar，不猜 fy', () => {
   const { document } = plan(minimal())
   const byName = new Map(document.materials.map((material) => [material.name, material]))
   assert.equal(byName.get('C30')?.kind, 'concrete')
   assert.equal(byName.get('Q355')?.kind, 'steel')
-  assert.equal(byName.get('HRB400')?.kind, 'steel')
-  assert.equal(byName.get('TENDON')?.kind, 'steel')
+  assert.equal(byName.get('HRB400')?.kind, 'rebar')
+  assert.equal(byName.get('TENDON')?.kind, 'rebar')
   for (const material of document.materials) {
     assert.equal(material.design?.fy, undefined, 'fy 不从 Grade 猜')
     assert.equal(material.constitutive?.params?.['hardening'], undefined)
   }
 })
 
-test('材料：UnitMass 缺失时用 UnitWeight / g；两者都没有则不写 density', () => {
+test('材料：UnitMass 缺失时用 UnitWeight / g；两者都没有则跳过并警告', () => {
   const text = s2kOf([
     ['MATERIAL PROPERTIES 01 - GENERAL', ['Material=M1   Type=Steel', 'Material=M2   Type=Steel']],
     [
@@ -382,12 +382,16 @@ test('材料：UnitMass 缺失时用 UnitWeight / g；两者都没有则不写 d
     ['JOINT COORDINATES', JOINT_12],
     ['CONNECTIVITY - FRAME', FRAME_1],
   ])
-  const { document } = plan(text)
-  const m1 = document.materials.find((material) => material.name === 'M1')
-  const m2 = document.materials.find((material) => material.name === 'M2')
-  assert.ok(m1 !== undefined && m2 !== undefined)
+  const result = plan(text)
+  const m1 = result.document.materials.find((material) => material.name === 'M1')
+  const m2 = result.document.materials.find((material) => material.name === 'M2')
+  assert.ok(m1 !== undefined, '有 UnitWeight 的材料应当导入')
   approx(densityKg(m1), (7.7e-5 * 1e9) / 9.80665, 'UnitWeight 折算密度')
-  assert.equal(m2.elastic.density, undefined)
+  // v8 的材料必须有 density（自重 / 质量）；两者都没有时跳过，不猜。
+  assert.equal(m2, undefined, '既没有 UnitMass 也没有 UnitWeight 的材料跳过')
+  assert.ok(
+    result.report.warnings.some((warning) => warning.code === 'material-density-missing'),
+  )
 })
 
 test('材料：缺 E1 的材料跳过并给 warning，构件仍导入但没有 materialId', () => {
@@ -929,11 +933,11 @@ test('空模型（没有连通表）→ S2kPlanError s2k-nothing-to-import', () 
   )
 })
 
-/* ───────────────────────── v7 契约 / 吸附报告 ───────────────────────── */
+/* ───────────────────────── v8 契约 / 吸附报告 ───────────────────────── */
 
-test('v7：候选文档直接是 joints 一等实体，validateProjectDocumentV8 通过', () => {
+test('v8：候选文档直接是 joints 一等实体，validateProjectDocumentV8 通过', () => {
   const { document } = plan(minimal())
-  assert.equal(document.formatVersion, 7)
+  assert.equal(document.formatVersion, 8)
   assert.equal(document.joints.length, 2)
   assert.ok(document.nextJointId > Math.max(...document.joints.map((joint) => joint.id)))
   const validation = validateProjectDocumentV8(document)
@@ -943,7 +947,7 @@ test('v7：候选文档直接是 joints 一等实体，validateProjectDocumentV8
   assert.deepEqual(frame.joints, [1, 2], 'SAP 的数字 joint 名原样用作文档 joint id')
 })
 
-test('v7：同坐标多个 source joint 按 1 µm 吸附成一个，并在报告里显式计数', () => {
+test('v8：同坐标多个 source joint 按 1 µm 吸附成一个，并在报告里显式计数', () => {
   const text = minimal([
     [
       'JOINT COORDINATES',

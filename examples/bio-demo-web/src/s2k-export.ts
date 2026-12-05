@@ -8,7 +8,7 @@
  *
  * ## v7 的 joints 直接落成 SAP 的 JOINT 表
  *
- * v7 文档里 `joints` 是一等实体，构件只存 `joints: number[]`。SAP 的 S2K
+ * v8 文档里 `joints` 是一等实体，构件只存 `joints: number[]`。SAP 的 S2K
  * 恰好也是"JOINT COORDINATES + 连通表引用 Joint 编号"——两者同构，所以导出
  * **不再按构件端点坐标去重、重新编号**（P23 之前先投影 v6 再合并坐标）：直接
  * 写文档的 joints 表，`Joint=<joint.id>`；`CONNECTIVITY - FRAME` 的
@@ -526,7 +526,7 @@ interface ExportSurface {
 }
 
 /**
- * 文档 → `.s2k` 文本 + 统计（**只接受 v7**：joints 一等实体）。
+ * 文档 → `.s2k` 文本 + 统计（**只接受 v8**：joints 一等实体）。
  *
  * @throws {S2kExportError} 空模型（`s2k-nothing-to-export`）或文档里出现
  *        非有限数值等无法写成文本的情形。
@@ -638,6 +638,10 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
         ),
     )
     const referenceMaterialId = sectionReferenceMaterialId(section)
+    // v8 的截面没有显式 `properties`：特性一律从 parts 重算（换算截面）。
+    // 原生形状行也带上它——SAP 的 FRAME SECTION 表读的就是这些列，缺列会让
+    // 重导入把截面判成"特性缺失"而丢掉截面。
+    const properties = sdPropertiesOf(section, materials)
     const native = nativeSectionFields(section, scale)
     if (native !== undefined) {
       frameSectionLabels.set(section.id, label)
@@ -646,14 +650,13 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
           materialLabel: materialLabelForReference(referenceMaterialId),
           shape: native.sapShape,
           fields: native.fields,
-          properties: undefined,
+          properties: usableProperties(properties) ? properties : undefined,
           scale,
         }),
       )
       continue
     }
     // 组合截面 / 钢筋层 / 原生几何不成立：SD Section + 换算截面特性。
-    const properties = sdPropertiesOf(section, materials)
     if (!usableProperties(properties)) {
       collector.skip(
         'frame-section-not-exported',
@@ -1843,7 +1846,7 @@ export interface S2kExportService {
   /**
    * 当前 **v7** 文档（joints 一等实体，深副本）。未打开时抛可操作错误。
    *
-   * 导出只接受 v7：v6 投影会丢掉 joint 身份 / 中段连接点，而 S2K 的 JOINT 表
+   * 导出只接受 v8：v6 投影会丢掉 joint 身份 / 中段连接点，而 S2K 的 JOINT 表
    * 恰好就是 v7 joints 的原生形状。工作台的 `document()` 就是内部真相，
    * 不再为导出做一次 `toV6View`。
    */

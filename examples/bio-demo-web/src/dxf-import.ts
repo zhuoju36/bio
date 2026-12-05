@@ -61,22 +61,22 @@ export const DXF_IMPORT_ENDPOINT = '/api/struct/import-dxf'
 export const MAX_DXF_BYTES = 20 * 1024 * 1024
 
 /**
- * 读当前 **v7** 文档（`document()` 是唯一出口）。
+ * 读当前 **v8** 文档（`document()` 是唯一出口）。
  *
- * v4 / v5 / v6 文件已不再支持读取（ADR-0056），这里不做换算——静默迁移会让
+ * v4 / v5 / v6 / v7 文件已不再支持读取（ADR-0059），这里不做换算——静默迁移会让
  * DXF 导入基于一份"看起来是当前文档、实际被改写过"的数据做候选判定。
- * 运行时仍检查格式版本：插件版本错配时宁可显式拒绝，也不把旧形状当 v7 用。
+ * 运行时仍检查格式版本：插件版本错配时宁可显式拒绝，也不把旧形状当 v8 用。
  */
-function currentV7Document(service: DxfImportService): ProjectDocumentV8 {
+function currentV8Document(service: DxfImportService): ProjectDocumentV8 {
   const document: unknown = service.document()
   if (
     document === null ||
     typeof document !== 'object' ||
-    (document as { readonly formatVersion?: unknown }).formatVersion !== 7
+    (document as { readonly formatVersion?: unknown }).formatVersion !== 8
   ) {
     throw new Error(
-      'format-version-unsupported: 结构工作台返回的文档不是 v7；' +
-        'v4 / v5 / v6 文件已不再支持读取（ADR-0056），请把文档重建 / 导出为 v7 后再导入。',
+      'format-version-unsupported: 结构工作台返回的文档不是 v8；' +
+        'v4 / v5 / v6 / v7 文件已不再支持读取（ADR-0059），请把文档重建 / 导出为 v8 后再导入。',
     )
   }
   return document as ProjectDocumentV8
@@ -84,7 +84,7 @@ function currentV7Document(service: DxfImportService): ProjectDocumentV8 {
 
 /** 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface DxfImportService {
-  /** 当前文档（深副本，**v7**）。旧格式已不再支持读取。 */
+  /** 当前文档（深副本，**v8**）。旧格式已不再支持读取。 */
   document(): ProjectDocumentV8
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
   edit(mutate: (store: StructModelStore) => void): void
@@ -582,7 +582,7 @@ function plannedSpecs(plan: DxfImportPlan): {
   }
 }
 
-/** 在给定 v7 文档上按坐标复用 / 新建 joint，并返回解析器与完整 joint 表。 */
+/** 在给定 v8 文档上按坐标复用 / 新建 joint，并返回解析器与完整 joint 表。 */
 function jointResolverV7(document: ProjectDocumentV8): {
   readonly resolve: (point: Point3) => number
   readonly joints: readonly Joint[]
@@ -837,7 +837,7 @@ export async function dxfImportRequest(
   // `joints / created / mergedPoints` 必须与 apply 时真正写入的一致。
   let fresh: ProjectDocumentV8
   try {
-    fresh = currentV7Document(service)
+    fresh = currentV8Document(service)
   } catch (error) {
     return failureResponse(
       409,
@@ -970,7 +970,7 @@ export async function dxfImportRequest(
 
   let after: ProjectDocumentV8
   try {
-    after = currentV7Document(service)
+    after = currentV8Document(service)
   } catch (error) {
     return failureResponse(
       500,

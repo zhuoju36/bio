@@ -47,6 +47,7 @@ function emptyDocument(): ProjectDocumentV8 {
     members: [],
     frameSections: [],
     surfaceSections: [],
+    solidSections: [],
     materials: [],
     groups: [],
     patterns: [],

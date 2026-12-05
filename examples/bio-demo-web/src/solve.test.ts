@@ -25,7 +25,6 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
-import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { summarizeMemberForcesAcrossCases } from '@building-in-one/bio-plugin-struct-workbench/client/tables.js'
 
 import { buildWorkspace } from './model.ts'
@@ -63,7 +62,7 @@ function documentWithInvalidMaterial(): ProjectDocumentV8 {
     ...base,
     // 按索引改第一个材料：`noUncheckedIndexedAccess` 下不直接读 base.materials[0]。
     materials: base.materials.map((material, index) =>
-      index === 0 ? { ...material, E: -1 } : material,
+      index === 0 ? { ...material, elastic: { ...material.elastic, E: -1 } } : material,
     ),
   }
 }
@@ -73,7 +72,7 @@ test('求解：严格打开拒绝坏文档（E<0），消息指出问题码', as
 
   await assert.rejects(
     solveRequest(workbench, { document: documentWithInvalidMaterial() }),
-    /material-E-invalid/,
+    /material-elastic-invalid/,
     '求解入口必须让严格校验先失败，不能把坏文档送进求解器',
   )
   // 拒绝后不留半开状态：工作台仍是"未打开"。
@@ -88,7 +87,7 @@ test('求解：请求里 mode="editable" 不会放宽坏文档，仍然被严格
       document: documentWithInvalidMaterial(),
       mode: 'editable',
     }),
-    /material-E-invalid/,
+    /material-elastic-invalid/,
     'editable 只属于编辑修复路径；求解不能借它绕过校验',
   )
   assert.equal(workbench.analysisBlocked(), false, '拒绝后不应留下"只能编辑"状态')
@@ -138,12 +137,7 @@ test('求解：未传 mode / 显式 mode="strict" 时 notes 为空（不制造�
   assert.deepEqual(explicitStrict.notes, [], '显式 strict 与缺省同义，不需要说明')
 })
 
-/** 把 v6 夹具归一成 v7 文档（与 `open` / 求解链路同一份数据迁移）。 */
-function fixtureV7(): ProjectDocumentV8 {
-  return StructModelStore.from(buildWorkspace('portal-frame').document).documentV8()
-}
-
-test('求解：显式提交 v7 文档原样接受，v6 文档迁移成 v7 后打开', async () => {
+test('求解：显式提交 v8 文档原样接受（打开只接受当前格式）', async () => {
   const opened: unknown[] = []
   const service = fakeAnalysisService({
     open: (document) => {
@@ -152,26 +146,22 @@ test('求解：显式提交 v7 文档原样接受，v6 文档迁移成 v7 后打
     run: async () => sampleRun(),
   })
 
-  const v7 = fixtureV7()
-  const fromV7 = await solveRequest(service, { document: v7 })
-  assert.equal(fromV7.document.formatVersion, 7, 'v7 文档不该被降级成 v6 视图')
-  const openedV7 = opened.at(-1) as ProjectDocumentV8
-  assert.equal(openedV7.formatVersion, 7, '工作台打开的就是调用方提交的 v7 文档')
-  assert.equal(openedV7.joints.length, v7.joints.length)
-  assert.ok(Array.isArray(openedV7.members))
-  // v7 里 Link 已并入 members；调用方不再需要 toV6View 投影。
-  assert.equal('links' in openedV7, false)
+  const v8 = buildWorkspace('portal-frame').document
+  const fromV8 = await solveRequest(service, { document: v8 })
+  assert.equal(fromV8.document.formatVersion, 8, 'v8 文档不该被降级成旧视图')
+  const openedV8 = opened.at(-1) as ProjectDocumentV8
+  assert.equal(openedV8.formatVersion, 8, '工作台打开的就是调用方提交的 v8 文档')
+  assert.equal(openedV8.joints.length, v8.joints.length)
+  assert.ok(Array.isArray(openedV8.members))
+  // v8 里 Link 已并入 members；调用方不再需要 toV6View 投影。
+  assert.equal('links' in openedV8, false)
 
-  // 旧文档仍然接受，但归一后交给工作台的必须是 v7（迁移只在打开时做一次）。
-  const v6 = buildWorkspace('portal-frame').document
-  const fromV6 = await solveRequest(service, { document: v6 })
-  assert.equal(fromV6.document.formatVersion, 7, 'v6 入参求解后文档是 v7')
-  const openedV6 = opened.at(-1) as ProjectDocumentV8
-  assert.equal(openedV6.formatVersion, 7)
-  assert.equal(openedV6.joints.length, v7.joints.length, 'v6 迁移出的 joint 表与该文档的 v7 形状一致')
-  assert.deepEqual(
-    openedV6.members.map((member) => member.joints),
-    v7.members.map((member) => member.joints),
+  // 旧版本（v4 / v5 / v6 / v7）不再迁移：求解入口显式拒绝，不送进求解器。
+  await assert.rejects(
+    solveRequest(service, {
+      document: { ...v8, formatVersion: 7 } as unknown as ProjectDocumentV8,
+    }),
+    /format-version-unsupported|只支持 v8/,
   )
 })
 

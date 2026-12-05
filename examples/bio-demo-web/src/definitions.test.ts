@@ -44,6 +44,7 @@ import {
 } from './definitions.ts'
 import type { DefinitionService } from './definitions.ts'
 import { buildWorkspace } from './model.ts'
+import { frameSectionDerived } from './struct-v8.ts'
 import { addMemberFromCoords } from './test-support.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
@@ -96,11 +97,17 @@ function requireSection(service: DefinitionService, id: string): FrameSection {
   return section
 }
 
-/** 单 part（测试夹具都是 uniform 截面）。 */
-function partOf(section: FrameSection) {
+/** 单矩形 part（测试夹具都是 uniform 矩形截面）；缺席直接让用例失败。 */
+function partOf(section: FrameSection): Extract<FrameSection['parts'][number], { shape: 'rect' }> {
   const part = section.parts[0]
   assert.ok(part !== undefined)
-  return part
+  assert.equal(part.shape, 'rect', '夹具截面应当是矩形单 part')
+  return part as Extract<FrameSection['parts'][number], { shape: 'rect' }>
+}
+
+/** v8 矩形 part（框架 / 面截面共用；面截面的 width/height 都取厚度）。 */
+function rectPart(id: string, width: number, height: number): Record<string, unknown> {
+  return { id, role: 'concrete', materialId: 'mat-1', shape: 'rect', width, height }
 }
 
 /** 新建一个合法材料请求体。 */
@@ -134,14 +141,15 @@ function createSectionBody(overrides: Record<string, unknown> = {}): Record<stri
 
 /* ─────────────────────── 使用计数与快照 ─────────────────────── */
 
-test('使用计数：按 members[].materialId / .sectionId 实时统计', () => {
+test('使用计数：按成员的 sectionId 与截面 parts 的材料引用实时统计', () => {
   const { service } = createHarness()
   const snapshot = definitionsSnapshot(service)
 
-  // portal-frame：4 根构件，材料 5（C30）全部引用；截面 6/7 各 2 根。
-  assert.equal(snapshot.usage.materials['5'], 4)
-  assert.equal(snapshot.usage.frameSections['6'], 2)
-  assert.equal(snapshot.usage.frameSections['7'], 2)
+  // portal-frame：4 根构件（C1/C2 用 sec-1，B1/B2 用 sec-2），两条截面都引用 mat-1。
+  // v8 的构件不再持有 materialId：材料计数按**引用它的截面**数。
+  assert.equal(snapshot.usage.materials['mat-1'], 2)
+  assert.equal(snapshot.usage.frameSections['sec-1'], 2)
+  assert.equal(snapshot.usage.frameSections['sec-2'], 2)
   assert.equal(snapshot.materials.length, 1)
   assert.equal(snapshot.frameSections.length, 2)
   assert.equal(snapshot.surfaceSections.length, 0)
@@ -149,7 +157,7 @@ test('使用计数：按 members[].materialId / .sectionId 实时统计', () => 
   // 没有构件的定义计数为 0 而不是缺键（界面用 `?? 0` 也算得出来，
   // 但端点直接给全量更不容易在两侧出现两种口径）。
   const usage = definitionUsage(service.document())
-  assert.equal(usage.materials['999'], undefined)
+  assert.equal(usage.materials['mat-999'], undefined)
 })
 
 /* ─────────────────────────── 材料编辑 ─────────────────────────── */
@@ -163,12 +171,16 @@ test('材料：create 写入文档、返回新 id，且一次 undo 就消失', (
   if (!result.ok) return
   assert.equal(result.kind, 'material')
   assert.equal(result.action, 'create')
-  assert.ok(result.id > 0)
+  assert.equal(typeof result.id, 'string')
+  assert.ok(result.id.length > 0, 'v8 材料 id 是非空字符串（mat-N）')
 
   const created = requireMaterial(service, 'C40')
-  assert.equal(created.E, 3.25e10)
-  assert.equal(created.nu, 0.2)
-  assert.deepEqual(created.origin, { kind: 'manual' })
+  // 存储口径是 kPa：3.25e7 kPa = 32.5 GPa；density 是 kN/m³。
+  assert.equal(created.elastic.E / 1e6, 32.5, 'E 显示为 32.5 GPa')
+  assert.equal(created.elastic.nu, 0.2)
+  assert.equal(created.elastic.density, 24.516625)
+  assert.equal(created.elastic.alpha, 1e-5)
+  assert.equal(created.origin, undefined, '省略 origin 视为手工填写')
   assert.equal(service.document().materials.length, before + 1)
 
   assert.equal(store.undo(), true)
@@ -186,46 +198,60 @@ test('材料：update 改 E 并保留原来源；客户端伪造的 origin 被�
     material: {
       name: 'C30',
       kind: 'concrete',
-      E: 3.5e10,
-      nu: 0.2,
-      density: 2500,
+      elastic: { E: 3.5e7, nu: 0.2, density: 24.516625 },
       // 伪造来源：端点只从文档里的旧定义取 origin，不信任客户端字段。
       origin: { kind: 'library', libraryId: 'fake', libraryVersion: '1', entryId: 'X' },
     },
   })
   assert.equal(result.ok, true)
   if (!result.ok) return
-  assert.equal(requireMaterial(service, 'C30').E, 3.5e10)
+  assert.equal(requireMaterial(service, 'C30').elastic.E, 3.5e7, '存储口径 kPa（35 GPa）')
   assert.equal(requireMaterial(service, 'C30').origin, undefined)
   assert.equal(store.undo(), true)
-  assert.equal(requireMaterial(service, 'C30').E, 3e10)
+  assert.equal(requireMaterial(service, 'C30').elastic.E, 3e7, '还原 30 GPa')
 })
 
-test('材料：E ≤ 0 被拒绝，字段是 material.E，文档没有任何变化', () => {
+test('材料：E ≤ 0 被拒绝，字段是 material.elastic.E，文档没有任何变化', () => {
   const { service, store } = createHarness()
   const before = JSON.stringify(service.document().materials)
 
-  const result = materialDefinitionRequest(service, createMaterialBody({ E: -1 }))
+  const result = materialDefinitionRequest(service, {
+    action: 'create',
+    material: { name: '坏 E', kind: 'concrete', elastic: { E: -1, nu: 0.2, density: 24.5 } },
+  })
   assert.equal(result.ok, false)
   if (result.ok) return
-  assert.equal(result.error.field, 'material.E')
-  assert.match(result.error.message, /弹性模量 E 必填且必须为正（Pa）/)
+  assert.equal(result.error.field, 'material.elastic.E')
+  assert.match(result.error.message, /elastic\.E 必须是有限正数/)
   assert.equal(JSON.stringify(service.document().materials), before)
   // 失败不进命令栈：一次 undo 不应该"撤掉"一次被拒绝的编辑。
   assert.equal(store.undo(), false)
 })
 
-test('材料：ν 越界 / 密度非正 / αT 非正 / 名称为空都指出具体字段', () => {
+test('材料：ν 越界 / 密度非正 / α 为负 / 名称为空都指出具体字段', () => {
   const { service } = createHarness()
+  const elasticOf = (override: Record<string, unknown>) => ({
+    action: 'create',
+    material: {
+      name: '材料校验',
+      kind: 'concrete',
+      elastic: { E: 3e7, nu: 0.2, density: 24.5, ...override },
+    },
+  })
   for (const [override, field, text] of [
-    [{ nu: 0.5 }, 'material.nu', /泊松比 ν/],
-    [{ nu: 0 }, 'material.nu', /泊松比 ν/],
-    [{ density: 0 }, 'material.density', /密度 ρ/],
-    [{ alphaT: -1e-5 }, 'material.alphaT', /线膨胀系数/],
+    [{ nu: 0.5 }, 'material.elastic.nu', /elastic\.nu/],
+    [{ nu: -1 }, 'material.elastic.nu', /elastic\.nu/],
+    [{ density: 0 }, 'material.elastic.density', /elastic\.density/],
+    [{ alpha: -1e-5 }, 'material.elastic.alpha', /elastic\.alpha/],
     [{ name: '   ' }, 'material.name', /材料名称不能为空/],
     [{ kind: '外星材料' }, 'material.kind', /材料种类/],
   ] as const) {
-    const result = materialDefinitionRequest(service, createMaterialBody(override))
+    const result = materialDefinitionRequest(
+      service,
+      override['name'] === undefined && override['kind'] === undefined
+        ? elasticOf(override as Record<string, unknown>)
+        : { ...elasticOf({}), material: { ...(elasticOf({})['material'] as object), ...override } },
+    )
     assert.equal(result.ok, false, `override ${JSON.stringify(override)} 应当被拒绝`)
     if (result.ok) continue
     assert.equal(result.error.field, field)
@@ -249,7 +275,8 @@ test('材料：删除被引用的 C30 → 拒绝且错误带引用数与名字',
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.error.code, 'definition-in-use')
-  assert.match(result.error.message, /材料 C30 被 4 根构件引用，不能删除/)
+  // v8 的构件不再挂材料：删除保护按**引用该材料的截面**计数（C30 被两条截面引用）。
+  assert.match(result.error.message, /材料 C30 被 2 条截面引用.*不能删除/)
   assert.equal(store.undo(), false, '被拒绝的删除不应产生一条可撤销命令')
   assert.ok(service.document().materials.some((item) => item.id === c30.id))
 })
@@ -272,8 +299,8 @@ test('材料：畸形请求报可操作错误，不抛异常', () => {
   for (const [payload, field, text] of [
     [null, 'body', /请求体必须是对象/],
     [{}, 'action', /action 必须是 create/],
-    [{ action: 'update' }, 'id', /正整数 id/],
-    [{ action: 'update', id: 999, material: { name: 'X', kind: 'concrete', E: 1 } }, 'id', /不在当前文档中/],
+    [{ action: 'update' }, 'id', /非空字符串 id/],
+    [{ action: 'update', id: 'mat-999', material: { name: 'X', kind: 'concrete', elastic: { E: 1, nu: 0.2, density: 24 } } }, 'id', /不在当前文档中/],
     [{ action: 'create', material: null }, 'material', /缺少 material 对象/],
   ] as const) {
     const result = materialDefinitionRequest(service, payload)
@@ -288,13 +315,27 @@ test('材料：畸形请求报可操作错误，不抛异常', () => {
 
 test('截面：create 矩形 400×400，参数与公式对拍（A=0.16 m²、Iu=Iv=2.1333e-3 m⁴）', () => {
   const { service, store } = createHarness()
-  const result = sectionDefinitionRequest(service, 'frame', createSectionBody({ name: '400×400', params: { b: 0.4, h: 0.4 } }))
-  assert.equal(result.ok, true)
+  const result = sectionDefinitionRequest(
+    service,
+    'frame',
+    createSectionBody({ name: '400×400', parts: [rectPart('part-1', 0.4, 0.4)] }),
+  )
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
   if (!result.ok) return
   const section = requireSection(service, result.id)
-  assert.equal(section.shape, 'rect')
-  assert.deepEqual(section.params, { b: 0.4, h: 0.4 })
-  assert.equal(section.properties, undefined, '本端点不写显式 properties，由形状公式驱动')
+  const part = partOf(section)
+  assert.equal(part.shape, 'rect')
+  assert.equal(part.width, 0.4)
+  assert.equal(part.height, 0.4)
+  assert.equal(part.materialId, 'mat-1')
+  assert.equal(part.role, 'concrete')
+  assert.equal('properties' in section, false, 'v8 的几何只由 parts 表达，没有显式 properties 字段')
+
+  // 与派生公式对拍：A = b·h = 0.16 m²、Iy = Iz = b·h³/12 = 2.13333e-3 m⁴。
+  const derived = frameSectionDerived(section, service.document().materials)
+  assert.ok(Math.abs(derived.A - 0.16) < 1e-12)
+  assert.ok(Math.abs(derived.Iy - (0.4 * 0.4 ** 3) / 12) < 1e-12)
+  assert.ok(Math.abs(derived.Iz - (0.4 * 0.4 ** 3) / 12) < 1e-12)
 
   store.undo()
   assert.equal(service.document().frameSections.some((item) => item.id === result.id), false)
@@ -306,39 +347,62 @@ test('截面：update 改 b×h，undo 恢复原尺寸', () => {
   const result = sectionDefinitionRequest(service, 'frame', {
     action: 'update',
     id: section.id,
-    section: { name: section.name, shape: 'rect', params: { b: 0.35, h: 0.7 } },
+    section: {
+      name: section.name,
+      family: 'frame',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.35, 0.7)],
+    },
   })
-  assert.equal(result.ok, true)
-  assert.deepEqual(requireSection(service, section.id).params, { b: 0.35, h: 0.7 })
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
+  const updated = partOf(requireSection(service, section.id))
+  assert.equal(updated.width, 0.35)
+  assert.equal(updated.height, 0.7)
   store.undo()
-  assert.deepEqual(requireSection(service, section.id).params, { b: 0.3, h: 0.6 })
+  const restored = partOf(requireSection(service, section.id))
+  assert.equal(restored.width, 0.3)
+  assert.equal(restored.height, 0.6)
 })
 
-test('截面：b ≤ 0 被拒绝，字段是 section.params.b，文档不变', () => {
+test('截面：part 尺寸 ≤ 0 被拒绝，字段是 section.parts[0].width，文档不变', () => {
   const { service } = createHarness()
   const before = JSON.stringify(service.document().frameSections)
   const result = sectionDefinitionRequest(
     service,
     'frame',
-    createSectionBody({ params: { b: -0.1, h: 0.6 } }),
+    createSectionBody({ parts: [rectPart('part-1', -0.1, 0.6)] }),
   )
   assert.equal(result.ok, false)
   if (result.ok) return
-  assert.equal(result.error.field, 'section.params.b')
-  assert.match(result.error.message, /参数「宽」必须为正（m）/)
+  assert.equal(result.error.field, 'section.parts[0].width')
+  assert.match(result.error.message, /width 必须是有限正数/)
   assert.equal(JSON.stringify(service.document().frameSections), before)
 })
 
-test('截面：缺必填参数 / 未知参数 / 形状未注册都被拒绝并指出字段', () => {
+test('截面：缺 part 尺寸 / 形状未注册都被拒绝并指出字段', () => {
   const { service } = createHarness()
-  for (const [section, field, text] of [
-    [{ name: '坏截面', shape: 'rect', params: { b: 0.3 } }, 'section.params.h', /参数「高」必填/],
-    [{ name: '坏截面', shape: 'rect', params: { b: 0.3, h: 0.6, t_w: 0.01 } }, 'section.params.t_w', /没有参数「t_w」/],
-    [{ name: '坏截面', shape: 'star', params: { b: 0.3 } }, 'section.shape', /截面形状必须是/],
-    [{ name: '坏截面', shape: 'rect', params: { b: 0.1, h: 'x' } }, 'section.params.h', /参数「高」必须为正/],
+  for (const [parts, field, text] of [
+    [
+      [{ id: 'p', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.3 }],
+      'section.parts[0].height',
+      /height 必须是有限正数/,
+    ],
+    [
+      [{ id: 'p', role: 'concrete', materialId: 'mat-1', shape: 'star', width: 0.3 }],
+      'section.parts',
+      /parts 数组/,
+    ],
+    [
+      [{ id: 'p', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.3, height: 'x' }],
+      'section.parts[0].height',
+      /height 必须是有限正数/,
+    ],
   ] as const) {
-    const result = sectionDefinitionRequest(service, 'frame', { action: 'create', section })
-    assert.equal(result.ok, false, `section ${JSON.stringify(section)} 应当被拒绝`)
+    const result = sectionDefinitionRequest(service, 'frame', {
+      action: 'create',
+      section: { name: '坏截面', family: 'frame', kind: 'uniform', parts },
+    })
+    assert.equal(result.ok, false, `parts ${JSON.stringify(parts)} 应当被拒绝`)
     if (result.ok) continue
     assert.equal(result.error.field, field)
     assert.match(result.error.message, text)
@@ -347,76 +411,128 @@ test('截面：缺必填参数 / 未知参数 / 形状未注册都被拒绝并�
 
 test('截面：几何不成立（腹板净高 ≤ 0）由 compute() 拦下，消息可操作', () => {
   const { service } = createHarness()
+  const steel = materialDefinitionRequest(service, {
+    action: 'create',
+    material: {
+      name: 'Q355',
+      kind: 'steel',
+      grade: 'Q355',
+      elastic: { E: 2.06e8, nu: 0.3, density: 78.5 },
+      design: { fy: 3.55e5 },
+    },
+  })
+  assert.equal(steel.ok, true)
+  if (!steel.ok) return
   const result = sectionDefinitionRequest(service, 'frame', {
     action: 'create',
     section: {
       name: '坏 H',
-      shape: 'h',
-      // tf + tb = 0.6 > h = 0.3 → 腹板净高为负，形状公式会抛错。
-      params: { h: 0.3, b: 0.2, tw: 0.01, tf: 0.3, tb: 0.3 },
+      family: 'frame',
+      kind: 'uniform',
+      // tf = 0.3 > h = 0.3 → 腹板净高为负，形状公式会抛错。
+      parts: [
+        {
+          id: 'part-1',
+          role: 'steel',
+          materialId: steel.id,
+          shape: 'I',
+          height: 0.3,
+          flangeWidth: 0.2,
+          webThickness: 0.01,
+          flangeThickness: 0.3,
+        },
+      ],
     },
   })
   assert.equal(result.ok, false)
   if (result.ok) return
-  assert.equal(result.error.field, 'section.params')
+  assert.equal(result.error.code, 'section-geometry-invalid')
+  assert.equal(result.error.field, 'section.parts')
   assert.match(result.error.message, /截面参数不成立/)
   assert.match(result.error.message, /腹板净高/)
 })
 
 test('截面：删除被引用的截面 → 拒绝且带引用数', () => {
   const { service } = createHarness()
-  const result = sectionDefinitionRequest(service, 'frame', { action: 'delete', id: 6 })
+  const result = sectionDefinitionRequest(service, 'frame', { action: 'delete', id: 'sec-1' })
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.error.code, 'definition-in-use')
   assert.match(result.error.message, /框架截面 截面 400×400 被 2 根构件引用，不能删除/)
 })
 
-test('截面：框架截面不接受 thickness（提示改用面截面入口）', () => {
+test('截面：v8 框架截面没有 thickness 字段（厚度是面截面的概念）', () => {
   const { service } = createHarness()
-  const before = JSON.stringify(service.document().frameSections)
   const result = sectionDefinitionRequest(
     service,
     'frame',
-    createSectionBody({ params: { b: 0.3, h: 0.6, thickness: 0.2 } }),
+    createSectionBody({ name: '带厚框架', thickness: 0.2 }),
   )
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.equal(result.error.code, 'section-param-unknown')
-  assert.equal(result.error.field, 'section.params.thickness')
-  assert.match(result.error.message, /面截面/)
-  assert.equal(JSON.stringify(service.document().frameSections), before)
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
+  if (!result.ok) return
+  const section = requireSection(service, result.id)
+  assert.equal('thickness' in section, false, '框架截面不存 thickness')
+  // 真正的厚度入口是面截面：part 几何与 thickness 必须一致。
+  const mismatch = sectionDefinitionRequest(service, 'surface', {
+    action: 'create',
+    section: {
+      name: '错厚面',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.3, 0.3)],
+      thickness: 0.2,
+    },
+  })
+  assert.equal(mismatch.ok, false)
+  if (mismatch.ok) return
+  assert.equal(mismatch.error.code, 'surface-thickness-mismatch')
+  assert.equal(mismatch.error.field, 'section.thickness')
 })
 
-test('截面：几何未变时保留显式 properties；几何改变时丢弃旧特性', () => {
+test('截面：update 整体替换 parts；undo 恢复旧几何与显式字段', () => {
   const document = buildWorkspace('portal-frame').document
-  const withProperties: ProjectDocumentV8 = {
+  const withCode: ProjectDocumentV8 = {
     ...document,
     frameSections: document.frameSections.map((section) =>
-      section.id === 7
-        ? ({ ...section, properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 0.00012 } } as FrameSection)
-        : section,
+      section.id === 'sec-2' ? ({ ...section, name: '梁截面' } as FrameSection) : section,
     ),
   }
-  const { service } = createHarness(withProperties)
+  const { service, store } = createHarness(withCode)
 
-  // 只改名字：几何没变 → 显式特性保留（型钢表的精确值不该被一次改名冲掉）。
+  // 只改名字：parts 原样保留（几何没变，构件派生不受影响）。
   const renamed = sectionDefinitionRequest(service, 'frame', {
     action: 'update',
-    id: 7,
-    section: { name: '梁截面改名', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+    id: 'sec-2',
+    section: {
+      name: '梁截面改名',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.3, 0.6)],
+    },
   })
-  assert.equal(renamed.ok, true)
-  assert.equal(requireSection(service, 'sec-2').properties?.Iu, 0.0054)
+  assert.equal(renamed.ok, true, renamed.ok ? '' : renamed.error.message)
+  assert.equal(requireSection(service, 'sec-2').name, '梁截面改名')
+  assert.equal(partOf(requireSection(service, 'sec-2')).height, 0.6)
 
-  // 改尺寸：旧特性与 params 矛盾 → 丢弃，由公式驱动（与对话框预览一致）。
+  // 改尺寸：parts 被整体替换，旧几何不残留。
   const resized = sectionDefinitionRequest(service, 'frame', {
     action: 'update',
-    id: 7,
-    section: { name: '梁截面改名', shape: 'rect', params: { b: 0.3, h: 0.7 } },
+    id: 'sec-2',
+    section: {
+      name: '梁截面改名',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.3, 0.7)],
+    },
   })
-  assert.equal(resized.ok, true)
-  assert.equal(requireSection(service, 'sec-2').properties, undefined)
+  assert.equal(resized.ok, true, resized.ok ? '' : resized.error.message)
+  assert.equal(partOf(requireSection(service, 'sec-2')).height, 0.7)
+
+  // 一次 undo 回到替换前（0.6），再一次回到最初的 0.6/原名。
+  store.undo()
+  assert.equal(partOf(requireSection(service, 'sec-2')).height, 0.6)
+  store.undo()
+  assert.equal(requireSection(service, 'sec-2').name, '梁截面')
 })
 
 /* ─────────────────────────── 从库导入 ─────────────────────────── */
@@ -430,7 +546,7 @@ test('从库导入：kind 路由到对应服务方法，失败原样透出中文
     entryId: 'C30',
   })
   assert.equal(material.ok, true)
-  if (material.ok) assert.equal(material.id, 900)
+  if (material.ok) assert.equal(material.id, 'mat-900')
   assert.deepEqual(imports.material, [['gb-cn', 'C30']])
 
   const section = importDefinitionRequest(service, {
@@ -439,7 +555,7 @@ test('从库导入：kind 路由到对应服务方法，失败原样透出中文
     entryId: 'HW300x300',
   })
   assert.equal(section.ok, true)
-  if (section.ok) assert.equal(section.id, 901)
+  if (section.ok) assert.equal(section.id, 'sec-901')
   assert.deepEqual(imports.section, [['gb-cn', 'HW300x300']])
 
   const failing: DefinitionService = {
@@ -477,7 +593,12 @@ test('从库导入：畸形请求指出字段', () => {
 
 test('库清单：材料库与截面库分别列出条目（只给选择列表要的字段）', () => {
   const registry = new LibraryRegistryImpl()
-  const entry: MaterialLibraryEntry = { entryId: 'C30', name: 'C30 混凝土', kind: 'concrete', E: 3e10 }
+  const entry: MaterialLibraryEntry = {
+    entryId: 'C30',
+    name: 'C30 混凝土',
+    kind: 'concrete',
+    elastic: { E: 3e7, nu: 0.2, density: 24.516625 },
+  }
   const library: LibrarySpec<'material'> = {
     id: 'gb-cn',
     label: 'GB 材料',
@@ -503,7 +624,12 @@ test('库清单：材料库与截面库分别列出条目（只给选择列表�
 
 test('从库导入的条目确实能写进文档（materialFromLibrary 与端点语义一致）', () => {
   const registry = new LibraryRegistryImpl()
-  const entry: MaterialLibraryEntry = { entryId: 'C35', name: 'C35', kind: 'concrete', E: 3.15e10 }
+  const entry: MaterialLibraryEntry = {
+    entryId: 'C35',
+    name: 'C35',
+    kind: 'concrete',
+    elastic: { E: 3.15e7, nu: 0.2, density: 24.516625 },
+  }
   registry.register({
     id: 'gb-cn',
     label: 'GB 材料',
@@ -520,11 +646,11 @@ test('从库导入的条目确实能写进文档（materialFromLibrary 与端点
   const id = store.addMaterial(material)
   const stored = requireMaterial(service, 'C35')
   assert.equal(stored.id, id)
-  assert.equal(stored.E, 3.15e10)
+  assert.equal(stored.elastic.E, 3.15e7, '存储口径 kPa（31.5 GPa）')
   assert.equal(store.undo(), true)
   assert.equal(service.document().materials.some((item) => item.id === id), false)
 
-  // 只是确认 fixture 的类型：当前文档是 v7。
+  // 只是确认 fixture 的类型：当前文档是 v8。
   assert.equal(service.document().formatVersion, FORMAT_VERSION_V8)
 })
 
@@ -540,25 +666,49 @@ test('从库导入的条目确实能写进文档（materialFromLibrary 与端点
  * 形状替身测"结构"（几个参数行、哪些必填），这里测"数值"——两者分开，
  * 真公式改动时只有这一条会响。
  */
-test('对话框模型：真矩形 400×400 的预览与解析值对拍', async () => {
+test('对话框模型：v8 矩形 400×400 的预览与派生值对拍', async () => {
+  // 浏览器侧的派生量来自注入的形状注册表（未注入时摘要省略 derived，显示 —）。
+  // 这里注入与服务端**同一份** section-shapes 注册表，锁住"预览数字与派生层同式"：
+  // 矩形 400×400 的解析值是 A = b·h = 0.16 m²、
+  // Iy = Iz = b·h³/12 = 2.13333e-3 m⁴、J ≈ 3.157e-3 m⁴。
   const { createBuiltinSectionShapeRegistry } = await import('@building-in-one/bio-struct-analysis')
-  const { validateSectionDraft, paramRows, findShapeSpec } = await import(
+  const model = await import(
     '@building-in-one/bio-plugin-struct-workbench/client/definitions-model.js'
   )
-  const shapes = createBuiltinSectionShapeRegistry().list()
+  const registry = await import(
+    '@building-in-one/bio-plugin-struct-workbench/client/section-shape-registry.js'
+  )
+  registry.setSectionShapeSpecs(createBuiltinSectionShapeRegistry().list())
 
-  const rectRows = paramRows(findShapeSpec(shapes, 'rect'), {})
-  assert.equal(rectRows.length, 2, '矩形只有 b/h 两个参数')
-  assert.equal(paramRows(findShapeSpec(shapes, 'h'), {}).length, 6, 'H 型钢 6 个参数')
+  // 模板表是 v8 的固定构成：十种 uniform 形状 + SRC / CFST 两个组合模板。
+  assert.equal(model.FRAME_TEMPLATES.length, 12)
+  assert.equal(model.partFieldsOfShape('rect').length, 2, '矩形只有宽 / 高两个字段')
+  assert.equal(model.partFieldsOfShape('I').length, 4, 'H 型钢 4 个字段')
 
-  const result = validateSectionDraft(
-    { name: '400×400', shape: 'rect', params: { b: '0.4', h: '0.4' } },
-    { shapes },
+  const materials = [
+    { id: 'mat-1', name: 'C30', kind: 'concrete', elastic: { E: 3e7, nu: 0.2, density: 24.516625 } },
+  ]
+  const result = model.validateSectionDraft(
+    {
+      name: '400×400',
+      category: 'frame',
+      template: 'rect',
+      parts: [{ materialId: 'mat-1', fields: { width: '0.4', height: '0.4' } }],
+    },
+    { materials, sections: [], category: 'frame' },
   )
   assert.deepEqual(result.errors, [])
   assert.equal(result.preview.ok, true)
-  // allowJs 不开启 checkJs：预览行的形状由 `definitions-model.js` 的
-  // `previewRows()` 保证（key/label/unit/value/text），这里断言只为在 TS 侧可读。
+  // 草稿 → v8 截面：parts 逐字对应（没有 shape/params 的中间口径）。
+  assert.deepEqual(result.values, {
+    name: '400×400',
+    family: 'frame',
+    kind: 'uniform',
+    parts: [
+      { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.4, height: 0.4 },
+    ],
+  })
+
   type PreviewRow = { readonly key: string; readonly text: string; readonly value: number }
   const rows = result.preview.rows as PreviewRow[]
   const byKey = Object.fromEntries(rows.map((row) => [row.key, row])) as Record<string, PreviewRow>
@@ -571,15 +721,12 @@ test('对话框模型：真矩形 400×400 的预览与解析值对拍', async (
     assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≠ ${expected}`)
 
   close(rowOf('A').value, 0.16)
-  close(rowOf('Iu').value, (0.4 * 0.4 ** 3) / 12)
-  close(rowOf('Iv').value, (0.4 * 0.4 ** 3) / 12)
-  close(rowOf('Wu').value, (0.4 * 0.4 ** 3) / 12 / 0.2)
-  close(rowOf('WplU').value, (0.4 * 0.4 ** 2) / 4)
+  close(rowOf('Iy').value, (0.4 * 0.4 ** 3) / 12)
+  close(rowOf('Iz').value, (0.4 * 0.4 ** 3) / 12)
   assert.equal(rowOf('A').text, '0.16')
-  assert.equal(rowOf('Iu').text, '2.133e-3')
-  assert.equal(rowOf('Iv').text, '2.133e-3')
-  assert.equal(rowOf('Wu').text, '1.067e-2')
-  assert.equal(rowOf('WplU').text, '1.6e-2')
+  assert.equal(rowOf('Iy').text, '2.133e-3')
+  assert.equal(rowOf('Iz').text, '2.133e-3')
+  assert.equal(rowOf('part-1').text, '矩形 400×400 · C30')
 })
 
 /* ─────────────────────────── 命名质量源 ─────────────────────────── */
@@ -756,11 +903,17 @@ test('质量源端点：更新走 edit()，一次撤销回到旧定义', () => {
 
 /* ─────────────── 面截面资源（与框架截面分开） ─────────────── */
 
-test('面截面：create 只给 thickness，进 surfaceSections（无 shape / kind）', () => {
+test('面截面：create 给单 part + thickness，进 surfaceSections', () => {
   const harness = createHarness()
   const result = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '面 200', params: { thickness: 0.2 } },
+    section: {
+      name: '面 200',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.2, 0.2)],
+      thickness: 0.2,
+    },
   })
   assert.equal(result.ok, true, result.ok ? '' : result.error.message)
   if (!result.ok) return
@@ -768,15 +921,18 @@ test('面截面：create 只给 thickness，进 surfaceSections（无 shape / ki
     .document()
     .surfaceSections.find((item) => item.id === result.id)
   assert.ok(section, '必须写进 surfaceSections')
-  assert.deepEqual(section.params, { thickness: 0.2 })
-  assert.equal('shape' in section, false, '面截面没有 shape 字段')
-  assert.equal('kind' in section, false, '用途由集合表达，不再写 kind')
+  assert.equal(section.family, 'surface')
+  assert.equal(section.thickness, 0.2)
+  assert.equal(section.parts.length, 1, '面截面恰好 1 个 part（厚度来源）')
+  const part = section.parts[0]
+  assert.ok(part !== undefined)
+  assert.equal(part.shape, 'rect')
   // 框架集合不受影响。
   assert.equal(
     harness.service.document().frameSections.some((item) => item.id === result.id),
     false,
   )
-  // 只带厚度是合法文档：面截面不要求任何形状尺寸。
+  // 单 part + thickness 是合法文档：面截面不要求任何额外形状尺寸。
   const issues = validateDocumentForOpen(harness.service.document())
   assert.deepEqual(
     issues.filter((issue) => issue.code.startsWith('section-')).map((issue) => issue.code),
@@ -784,82 +940,121 @@ test('面截面：create 只给 thickness，进 surfaceSections（无 shape / ki
   )
 })
 
-test('面截面：create 不写 kind（用途由集合表达）', () => {
+test('面截面：part 的宽/高必须等于 thickness（显示与计算同一厚度）', () => {
   const harness = createHarness()
   const result = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '面 120', params: { thickness: 0.12 } },
+    section: {
+      name: '面 120',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.12, 0.12)],
+      thickness: 0.12,
+    },
   })
-  assert.equal(result.ok, true)
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
   if (!result.ok) return
-  const frame = sectionDefinitionRequest(harness.service, 'frame', createSectionBody())
-  assert.equal(frame.ok, true)
-  if (!frame.ok) return
-  assert.equal('kind' in requireSection(harness.service, frame.id), false)
+  const section = harness.service
+    .document()
+    .surfaceSections.find((item) => item.id === result.id)
+  assert.ok(section)
+  assert.equal(section.thickness, 0.12)
+  // part 几何只能由厚度表达：给框架截面入口的尺寸字段不会被面截面读取。
+  assert.equal(Object.hasOwn(section, 'params'), false)
 })
 
-test('面截面：缺厚度 / 厚度非正 → 指出 section.params.thickness', () => {
+test('面截面：缺厚度 / 厚度非正 → 指出 section.thickness', () => {
   const harness = createHarness()
-  for (const [params, code, text] of [
-    [{}, 'section-thickness-missing', /厚度/],
-    [{ thickness: 0 }, 'section-thickness-invalid', /必须为正/],
-    [{ thickness: Number.NaN }, 'section-thickness-invalid', /必须为正/],
+  for (const [thickness, text] of [
+    [undefined, /必须有正的 thickness/],
+    [0, /必须有正的 thickness/],
+    [Number.NaN, /必须有正的 thickness/],
   ] as const) {
+    const section: Record<string, unknown> = {
+      name: '面 200',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.2, 0.2)],
+    }
+    if (thickness !== undefined) section['thickness'] = thickness
     const result = sectionDefinitionRequest(harness.service, 'surface', {
       action: 'create',
-      section: { name: '面 200', params },
+      section,
     })
-    assert.equal(result.ok, false, `params ${JSON.stringify(params)} 应当被拒绝`)
+    assert.equal(result.ok, false, `thickness ${String(thickness)} 应当被拒绝`)
     if (result.ok) continue
-    assert.equal(result.error.code, code)
-    assert.equal(result.error.field, 'section.params.thickness')
+    assert.equal(result.error.code, 'section-thickness-invalid')
+    assert.equal(result.error.field, 'section.thickness')
     assert.match(result.error.message, text)
   }
 })
 
-test('面截面：多余形状参数被拒绝，提示改用框架截面入口', () => {
+test('面截面：part 形状未注册 / part 缺失被拒绝（几何只认 parts）', () => {
   const harness = createHarness()
-  const result = sectionDefinitionRequest(harness.service, 'surface', {
-    action: 'create',
-    section: { name: '面 200', params: { thickness: 0.2, b: 0.3 } },
-  })
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.equal(result.error.code, 'section-param-unknown')
-  assert.equal(result.error.field, 'section.params.b')
-  assert.match(result.error.message, /框架截面/)
+  for (const parts of [
+    [{ id: 'p', role: 'concrete', materialId: 'mat-1', shape: 'star', width: 0.2 }],
+    undefined,
+  ]) {
+    const result = sectionDefinitionRequest(harness.service, 'surface', {
+      action: 'create',
+      section: { name: '面 200', family: 'surface', kind: 'uniform', parts, thickness: 0.2 },
+    })
+    assert.equal(result.ok, false, `parts ${JSON.stringify(parts)} 应当被拒绝`)
+    if (result.ok) continue
+    assert.equal(result.error.code, 'section-parts-invalid')
+    assert.equal(result.error.field, 'section.parts')
+    assert.match(result.error.message, /parts 数组/)
+  }
 })
 
 test('面截面：update 改厚度生效，undo 恢复', () => {
   const harness = createHarness()
   const created = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '屋面', params: { thickness: 0.2 } },
+    section: {
+      name: '屋面',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.2, 0.2)],
+      thickness: 0.2,
+    },
   })
-  assert.equal(created.ok, true)
+  assert.equal(created.ok, true, created.ok ? '' : created.error.message)
   if (!created.ok) return
   const updated = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'update',
     id: created.id,
-    section: { name: '屋面', params: { thickness: 0.25 } },
+    section: {
+      name: '屋面',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.25, 0.25)],
+      thickness: 0.25,
+    },
   })
   assert.equal(updated.ok, true, updated.ok ? '' : updated.error.message)
   const section = harness.service
     .document()
     .surfaceSections.find((item) => item.id === created.id)
-  assert.deepEqual(section?.params, { thickness: 0.25 })
+  assert.equal(section?.thickness, 0.25)
   harness.store.undo()
   const restored = harness.service
     .document()
     .surfaceSections.find((item) => item.id === created.id)
-  assert.deepEqual(restored?.params, { thickness: 0.2 })
+  assert.equal(restored?.thickness, 0.2)
 })
 
 test('两个资源不能跨类编辑：用面截面 id 调框架端点 → section-not-found', () => {
   const harness = createHarness()
   const created = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '楼板', params: { thickness: 0.15 } },
+    section: {
+      name: '楼板',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.15, 0.15)],
+      thickness: 0.15,
+    },
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
@@ -867,7 +1062,12 @@ test('两个资源不能跨类编辑：用面截面 id 调框架端点 → secti
   const viaFrame = sectionDefinitionRequest(harness.service, 'frame', {
     action: 'update',
     id: created.id,
-    section: { name: '楼板', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+    section: {
+      name: '楼板',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.3, 0.6)],
+    },
   })
   assert.equal(viaFrame.ok, false)
   if (!viaFrame.ok) {
@@ -886,23 +1086,24 @@ test('两个资源不能跨类编辑：用面截面 id 调框架端点 → secti
   if (!deleteViaSurface.ok) assert.equal(deleteViaSurface.error.code, 'section-not-found')
 })
 
-test('面截面：被面构件引用时拒绝删除；被框架截面 id 混淆时不影响引用检查', () => {
+test('面截面：被面构件引用时拒绝删除；框架截面 id 不会混淆引用检查', () => {
   const harness = createHarness()
   // portal-frame 没有面构件，先加一块面并引用新建的面截面。
   const created = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '楼板 150', params: { thickness: 0.15 } },
+    section: {
+      name: '楼板 150',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.15, 0.15)],
+      thickness: 0.15,
+    },
   })
-  assert.equal(created.ok, true)
+  assert.equal(created.ok, true, created.ok ? '' : created.error.message)
   if (!created.ok) return
   addMemberFromCoords(harness.store, {
     kind: 'surface',
     sectionId: created.id,
-    materialId: 5,
-    points: [
-      [0, 0, 0],
-      [4, 4, 0],
-    ],
     corners: [
       [0, 0, 0],
       [4, 0, 0],
@@ -924,19 +1125,36 @@ test('同名截面在两类之间互不冲突（各自集合内唯一）', () =>
   const harness = createHarness()
   const frame = sectionDefinitionRequest(harness.service, 'frame', {
     action: 'create',
-    section: { name: '同名', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+    section: {
+      name: '同名',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.3, 0.6)],
+    },
   })
   assert.equal(frame.ok, true)
   const surface = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '同名', params: { thickness: 0.2 } },
+    section: {
+      name: '同名',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.2, 0.2)],
+      thickness: 0.2,
+    },
   })
   assert.equal(surface.ok, true, surface.ok ? '' : surface.error.message)
 
   // 同类重名仍然拒绝。
   const duplicate = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '同名', params: { thickness: 0.3 } },
+    section: {
+      name: '同名',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [rectPart('part-1', 0.3, 0.3)],
+      thickness: 0.3,
+    },
   })
   assert.equal(duplicate.ok, false)
   if (!duplicate.ok) assert.equal(duplicate.error.code, 'section-name-duplicate')
@@ -948,7 +1166,7 @@ test('面截面：畸形请求报可操作错误，不抛异常', () => {
     [null, 'invalid-request', 'body'],
     [{ action: 'delete' }, 'id-invalid', 'id'],
     [{ action: 'create', section: null }, 'section-invalid', 'section'],
-    [{ action: 'create', section: { name: '', params: { thickness: 0.2 } } }, 'section-name-invalid', 'section.name'],
+    [{ action: 'create', section: { name: '', family: 'surface', kind: 'uniform', parts: [rectPart('p', 0.2, 0.2)], thickness: 0.2 } }, 'section-name-invalid', 'section.name'],
   ] as const) {
     const result = sectionDefinitionRequest(harness.service, 'surface', payload)
     assert.equal(result.ok, false, `payload ${JSON.stringify(payload)} 应当被拒绝`)

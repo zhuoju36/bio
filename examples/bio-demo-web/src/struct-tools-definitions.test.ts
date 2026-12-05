@@ -22,14 +22,16 @@ import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
   documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentV8CoordinateSource,
+  ProjectDocumentV8,
+} from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -45,7 +47,8 @@ import {
   sectionDefinitionRequest,
 } from './definitions.ts'
 import type { DefinitionService } from './definitions.ts'
-import {v8Document,  projectV6 } from './test-support.ts'
+import { materialOf, rectFrameSection } from './struct-v8.ts'
+import { projectV6 } from './test-support.ts'
 import {
   caseRequest,
   combinationRequest,
@@ -54,8 +57,8 @@ import {
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3.0e10, density: 2500 }
-const FRAME_SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 })
+const FRAME_SECTION = rectFrameSection('sec-1', '300×600', C30.id, 0.3, 0.6)
 
 /**
  * 真实模型夹具：一根框架梁 + 材料 / 截面 / 样式 / 工况 / 组合各一条。
@@ -65,12 +68,7 @@ const FRAME_SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params:
  * 变成"删得掉"的假通过。
  */
 function baseDocument(): ProjectDocumentV8 {
-  return v8Document(baseDocumentV6())
-}
-
-function baseDocumentV6(): ProjectDocument {
-  return {
-    formatVersion: FORMAT_VERSION,
+  const source: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: 'AI 定义工具',
     units: 'SI',
@@ -83,8 +81,7 @@ function baseDocumentV6(): ProjectDocument {
         id: 1,
         kind: 'frame',
         name: 'B1',
-        sectionId: 1,
-        materialId: 1,
+        sectionId: FRAME_SECTION.id,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -93,9 +90,9 @@ function baseDocumentV6(): ProjectDocument {
     ],
     frameSections: [FRAME_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
-    supports: [],
     patterns: [
       {
         id: 10,
@@ -120,6 +117,7 @@ function baseDocumentV6(): ProjectDocument {
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
+  return documentV8FromCoordinates(source).document
 }
 
 interface Harness {
@@ -129,7 +127,7 @@ interface Harness {
   readonly documentChangedCount: () => number
 }
 
-function createHarness(document: ProjectDocument | ProjectDocumentV8 = baseDocument()): Harness {
+function createHarness(document: ProjectDocumentV8 = baseDocument()): Harness {
   let documentChanged = 0
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
@@ -142,12 +140,7 @@ function createHarness(document: ProjectDocument | ProjectDocumentV8 = baseDocum
     },
     emitResultChanged: () => {},
   })
-  // 夹具可能是 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
-  const opened =
-    (document as { readonly formatVersion?: unknown }).formatVersion === 7
-      ? (document as ProjectDocumentV8)
-      : v8Document(document as ProjectDocument)
-  workbench.open(opened, { mode: 'editable' })
+  workbench.open(document, { mode: 'editable' })
   const session = new DocumentSession()
   return {
     workbench,
@@ -198,9 +191,9 @@ function undo(harness: Harness): void {
 /* ─────────────────────── 工具表 / 只读清单 ─────────────────────── */
 
 
-/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
-function openStore(document: ProjectDocument | ProjectDocumentV8): StructModelStore {
-  return StructModelStore.from(v8Document(document))
+/** 夹具已经是 v8 文档（坐标由构造核心落成 joints）。 */
+function openStore(document: ProjectDocumentV8): StructModelStore {
+  return StructModelStore.from(document)
 }
 
 test('工具表：20 个定义层工具，顺序稳定；2 个只读 + 18 个可逆', () => {
@@ -254,10 +247,11 @@ test('list_definitions：真实模型夹具（portal-frame）给出定义 id / �
   const listed = await call(harness, 'struct.list_definitions', { kind: 'material' })
   assert.equal(listed.ok, true)
   if (!listed.ok) return
-  const materials = listed.value.materials as { id: number; name: string; E: number }[]
+  const materials = listed.value.materials as { id: string; name: string; E: number }[]
   assert.ok(materials.length > 0, '门式刚架夹具应当有材料')
-  assert.equal(typeof materials[0]?.id, 'number')
-  assert.equal(typeof materials[0]?.E, 'number')
+  assert.equal(typeof materials[0]?.id, 'string', 'v8 材料 id 是字符串（mat-N）')
+  assert.equal(typeof materials[0]?.E, 'number', 'E 以 kPa 给工具（文档口径）')
+  assert.ok((materials[0]?.E ?? 0) > 1e6, 'E 是 kPa 量级（C30 ≈ 3e7）')
   // 只请求 material → 其它种类不返回，避免上下文被整份文档塞满。
   assert.equal(listed.value.frameSections, undefined)
   assert.equal(listed.value.loadCombinations, undefined)
@@ -292,26 +286,31 @@ test('材料：新增（id + 1 步历史）→ 更新补丁 → clear → 删除
   const created = await call(harness, 'struct.add_material', {
     name: 'C40',
     kind: 'concrete',
-    E: 3.25e10,
+    E: 3.25e7,
     nu: 0.2,
-    density: 2500,
+    density: 24.516625,
+    alpha: 1e-5,
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
-  const materialId = created.value.materialId as number
-  assert.equal(typeof materialId, 'number')
+  const materialId = created.value.materialId as string
+  assert.equal(typeof materialId, 'string', 'v8 材料 id 是字符串')
   assert.equal(created.value.recorded, true)
   assert.equal(created.value.canUndo, true)
   assert.equal(undoSteps(harness), 1)
   const added = documentOf(harness).materials.find((item) => item.id === materialId)
   assert.equal(added?.name, 'C40')
-  assert.equal(added?.nu, 0.2)
+  assert.equal(added?.elastic.nu, 0.2)
+  assert.equal(added?.elastic.alpha, 1e-5)
+  assert.equal(added?.elastic.E / 1e6, 32.5, 'E 显示为 32.5 GPa')
 
   const updated = await call(harness, 'struct.update_material', {
     id: materialId,
     name: 'C40（改）',
-    E: 3.3e10,
-    clear: ['nu'],
+    // 工具参数目前把 E / density 标成必填（见产品问题清单），所以补丁里必须带上。
+    E: 3.3e7,
+    density: 24.516625,
+    clear: ['alpha'],
   })
   assert.equal(updated.ok, true)
   if (!updated.ok) return
@@ -319,9 +318,9 @@ test('材料：新增（id + 1 步历史）→ 更新补丁 → clear → 删除
   assert.equal(undoSteps(harness), 2)
   const after = documentOf(harness).materials.find((item) => item.id === materialId)
   assert.equal(after?.name, 'C40（改）')
-  assert.equal(after?.E, 3.3e10)
-  assert.equal(after?.nu, undefined, 'clear 应当删掉 nu，而不是写 0')
-  assert.equal(after?.density, 2500, '未给的字段应当保持原值')
+  assert.equal(after?.elastic.E, 3.3e7)
+  assert.equal(after?.elastic.alpha, undefined, 'clear 应当删掉 alpha，而不是写 0')
+  assert.equal(after?.elastic.density, 24.516625, '未给的字段应当保持原值')
 
   const deleted = await call(harness, 'struct.delete_material', { id: materialId })
   assert.equal(deleted.ok, true)
@@ -338,9 +337,9 @@ test('材料：新增（id + 1 步历史）→ 更新补丁 → clear → 删除
   assert.ok(documentOf(harness).materials.some((item) => item.id === materialId))
   undo(harness)
   assert.equal(
-    documentOf(harness).materials.find((item) => item.id === materialId)?.nu,
-    0.2,
-    '撤销"更新"应恢复被 clear 掉的 nu',
+    documentOf(harness).materials.find((item) => item.id === materialId)?.elastic.alpha,
+    1e-5,
+    '撤销"更新"应恢复被 clear 掉的 alpha',
   )
   undo(harness)
   assert.equal(
@@ -353,11 +352,12 @@ test('材料：新增（id + 1 步历史）→ 更新补丁 → clear → 删除
 
 test('材料引用保护：被构件引用时删除被拒绝，错误带引用数，文档与历史不变', async () => {
   const harness = createHarness()
-  const rejected = await call(harness, 'struct.delete_material', { id: 1 })
+  const rejected = await call(harness, 'struct.delete_material', { id: 'mat-1' })
   assert.equal(rejected.ok, false)
   if (!rejected.ok) {
     assert.match(rejected.error, /引用/)
-    assert.match(rejected.error, /1 根构件/)
+    // v8：材料由截面的 part 引用（构件只引用截面）。
+    assert.match(rejected.error, /1 条截面引用/)
     assert.match(rejected.error, /definition-in-use/)
   }
   assert.equal(documentOf(harness).materials.length, 1)
@@ -366,15 +366,22 @@ test('材料引用保护：被构件引用时删除被拒绝，错误带引用�
 
 test('材料更新：无字段变化不记历史；非法字段 / 重名 / 非正 E 显式拒绝且不记步', async () => {
   const harness = createHarness()
-  const noop = await call(harness, 'struct.update_material', { id: 1 })
-  assert.equal(noop.ok, true)
+  // 工具参数目前把 E / density 标成必填（产品问题：更新应是补丁语义）；
+  // 这里带上与文档相同的值，制造"没有字段真正变化"的场景。
+  const noop = await call(harness, 'struct.update_material', {
+    id: 'mat-1',
+    E: 3e7,
+    density: 24.516625,
+  })
+  assert.equal(noop.ok, true, noop.ok ? '' : noop.error)
   if (noop.ok) assert.equal(noop.value.recorded, false)
   assert.equal(undoSteps(harness), 0)
 
   const duplicate = await call(harness, 'struct.add_material', {
     name: 'C30',
     kind: 'concrete',
-    E: 3.0e10,
+    E: 3.0e7,
+    density: 24.516625,
   })
   assert.equal(duplicate.ok, false)
   if (!duplicate.ok) assert.match(duplicate.error, /已存在/)
@@ -383,6 +390,7 @@ test('材料更新：无字段变化不记历史；非法字段 / 重名 / 非�
     name: 'C50',
     kind: 'concrete',
     E: -1,
+    density: 24.516625,
   })
   assert.equal(badE.ok, false)
   if (!badE.ok) assert.match(badE.error, /E/)
@@ -391,41 +399,51 @@ test('材料更新：无字段变化不记历史；非法字段 / 重名 / 非�
 
 /* ────────────────────────────── 截面 ────────────────────────────── */
 
-test('截面：新增框架截面 / 更新参数（完整替换）→ 与引用保护', async () => {
+test('截面：新增框架截面 / 更新 part 尺寸（完整替换）→ 与引用保护', async () => {
   const harness = createHarness()
   const created = await call(harness, 'struct.add_section', {
     category: 'frame',
     name: '400×700',
     shape: 'rect',
-    params: { b: 0.4, h: 0.7 },
+    materialId: 'mat-1',
+    width: 0.4,
+    height: 0.7,
   })
-  assert.equal(created.ok, true)
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
   if (!created.ok) return
-  const sectionId = created.value.sectionId as number
+  const sectionId = created.value.sectionId as string
+  assert.equal(typeof sectionId, 'string', 'v8 截面 id 是字符串（sec-N）')
   assert.equal(created.value.category, 'frame')
   assert.equal(created.value.recorded, true)
   assert.equal(undoSteps(harness), 1)
-  assert.equal(
-    documentOf(harness).frameSections.find((item) => item.id === sectionId)?.shape,
-    'rect',
-  )
+  const createdSection = documentOf(harness).frameSections.find((item) => item.id === sectionId)
+  assert.ok(createdSection)
+  const createdPart = createdSection.parts[0]
+  assert.ok(createdPart !== undefined)
+  assert.equal(createdPart.shape, 'rect')
+  assert.equal(createdPart.width, 0.4)
+  assert.equal(createdPart.height, 0.7)
+  assert.equal(createdPart.materialId, 'mat-1')
 
   const updated = await call(harness, 'struct.update_section', {
     id: sectionId,
     category: 'frame',
-    params: { b: 0.4, h: 0.8 },
+    shape: 'rect',
+    materialId: 'mat-1',
+    width: 0.4,
+    height: 0.8,
   })
-  assert.equal(updated.ok, true)
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
   if (!updated.ok) return
-  assert.equal(
-    documentOf(harness).frameSections.find((item) => item.id === sectionId)?.params['h'],
-    0.8,
-  )
+  const updatedPart = documentOf(harness)
+    .frameSections.find((item) => item.id === sectionId)?.parts[0]
+  assert.equal(updatedPart?.shape, 'rect')
+  assert.equal(updatedPart?.height, 0.8)
   assert.equal(undoSteps(harness), 2)
 
-  // 仍被构件引用的截面 1：删除必须拒绝，并指出是框架构件。
+  // 仍被构件引用的截面 sec-1：删除必须拒绝，并指出是框架构件。
   const rejected = await call(harness, 'struct.delete_section', {
-    id: 1,
+    id: 'sec-1',
     category: 'frame',
   })
   assert.equal(rejected.ok, false)
@@ -445,43 +463,58 @@ test('截面：新增框架截面 / 更新参数（完整替换）→ 与引用�
   assert.ok(documentOf(harness).frameSections.some((item) => item.id === sectionId))
 })
 
-test('截面：面截面只有 thickness；给 shape 或未知参数键被拒绝，不记历史', async () => {
+test('截面：面截面单 part + thickness；v6 的 params / 缺厚度都被拒绝，不记历史', async () => {
   const harness = createHarness()
   const surface = await call(harness, 'struct.add_section', {
     category: 'surface',
     name: '板 120',
-    params: { thickness: 0.12 },
+    thickness: 0.12,
+    materialId: 'mat-1',
   })
-  assert.equal(surface.ok, true)
+  assert.equal(surface.ok, true, surface.ok ? '' : surface.error)
   if (!surface.ok) return
-  const surfaceId = surface.value.sectionId as number
+  const surfaceId = surface.value.sectionId as string
   assert.equal(surface.value.category, 'surface')
   const stored = documentOf(harness).surfaceSections.find((item) => item.id === surfaceId)
-  assert.equal(stored?.params['thickness'], 0.12)
+  assert.equal(stored?.thickness, 0.12)
+  const surfacePart = stored?.parts[0]
+  assert.ok(surfacePart !== undefined)
+  assert.equal(surfacePart.shape, 'rect')
+  // 面截面的 part 几何只能由厚度表达（矩形时宽 = 高 = 厚度）。
+  assert.equal(surfacePart.width, 0.12)
+  assert.equal(surfacePart.height, 0.12)
 
-  const withShape = await call(harness, 'struct.add_section', {
+  // v6 的 `params` 不是 v8 工具参数：DSL 参数校验直接拒绝。
+  const withParams = await call(harness, 'struct.add_section', {
     category: 'surface',
     name: '板 150',
-    shape: 'rect',
     params: { thickness: 0.15 },
   })
-  assert.equal(withShape.ok, false)
-  if (!withShape.ok) assert.match(withShape.error, /不接受 shape/)
+  assert.equal(withParams.ok, false)
+  // v8 只认 thickness；v6 的 params 既不被读取，也不足以给出厚度。
+  if (!withParams.ok) assert.match(withParams.error, /厚度/)
 
-  const extraKey = await call(harness, 'struct.add_section', {
-    category: 'surface',
-    name: '板 160',
-    params: { thickness: 0.16, b: 0.3 },
-  })
-  assert.equal(extraKey.ok, false)
-  if (!extraKey.ok) assert.match(extraKey.error, /只接受 thickness/)
-
+  // 厚度必填（v8 的两种截面族都不再接受 shape + params）。
   const missingThickness = await call(harness, 'struct.add_section', {
     category: 'surface',
     name: '板 180',
-    params: {},
+    materialId: 'mat-1',
   })
   assert.equal(missingThickness.ok, false)
+  if (!missingThickness.ok) assert.match(missingThickness.error, /厚度/)
+
+  // part 几何与 thickness 不一致由端点拒绝（显示厚度 = 计算厚度）。
+  const mismatch = await call(harness, 'struct.add_section', {
+    category: 'surface',
+    name: '板 200',
+    materialId: 'mat-1',
+    thickness: 0.2,
+    parts: [
+      { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.3, height: 0.3 },
+    ],
+  })
+  assert.equal(mismatch.ok, false)
+  if (!mismatch.ok) assert.match(mismatch.error, /thickness/)
   assert.equal(undoSteps(harness), 1, '三次失败都不该记历史')
 })
 
@@ -703,12 +736,12 @@ test('锁定：定义写工具全部拒绝，只读清单仍可用；文档与�
   const harness = createHarness()
   harness.session.setLocked(true)
   const writes: [string, Record<string, unknown>][] = [
-    ['struct.add_material', { name: 'X', kind: 'concrete', E: 1 }],
-    ['struct.update_material', { id: 1 }],
-    ['struct.delete_material', { id: 1 }],
-    ['struct.add_section', { category: 'frame', name: 'X', shape: 'rect', params: { b: 1, h: 1 } }],
-    ['struct.update_section', { id: 1, category: 'frame' }],
-    ['struct.delete_section', { id: 1, category: 'frame' }],
+    ['struct.add_material', { name: 'X', kind: 'concrete', E: 3e7, density: 24.5 }],
+    ['struct.update_material', { id: 'mat-1', E: 3e7, density: 24.516625 }],
+    ['struct.delete_material', { id: 'mat-1' }],
+    ['struct.add_section', { category: 'frame', name: 'X', shape: 'rect', materialId: 'mat-1', width: 0.3, height: 0.6 }],
+    ['struct.update_section', { id: 'sec-1', category: 'frame' }],
+    ['struct.delete_section', { id: 'sec-1', category: 'frame' }],
     ['struct.add_load_pattern', { name: 'X', kind: 'dead' }],
     ['struct.update_load_pattern', { patternId: 10 }],
     ['struct.delete_load_pattern', { patternId: 10 }],
@@ -740,7 +773,7 @@ test('服务缺失：analysis 返回 undefined 时给出可操作错误，不抛
   if (add === undefined) return
   const outcome = await runTool(
     add,
-    { name: 'X', kind: 'concrete', E: 1 },
+    { name: 'X', kind: 'concrete', E: 3e7, density: 24.5 },
     { callId: 'missing-analysis', caller: 'agent', confirmed: true },
   )
   assert.equal(outcome.ok, false)
@@ -760,8 +793,8 @@ function createStoreService(): { service: DefinitionService; store: StructModelS
     edit: (mutate) => {
       mutate(store)
     },
-    importMaterial: () => 0,
-    importSection: () => 0,
+    importMaterial: () => 'mat-0',
+    importSection: () => 'sec-0',
   }
   return { service, store }
 }
@@ -770,30 +803,41 @@ test('HTTP 集成：材料 / 截面端点直写真 store，一次 undo 回到编
   const { service, store } = createStoreService()
   const created = materialDefinitionRequest(service, {
     action: 'create',
-    material: { name: 'C50', kind: 'concrete', E: 3.45e10, density: 2500 },
+    material: {
+      name: 'C50',
+      kind: 'concrete',
+      elastic: { E: 3.45e7, nu: 0.2, density: 24.516625 },
+    },
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
-  assert.equal(projectV6(store).materials.length, 2)
+  assert.equal(store.documentV8().materials.length, 2)
   assert.equal(store.undo(), true)
-  assert.equal(projectV6(store).materials.length, 1)
+  assert.equal(store.documentV8().materials.length, 1)
 
   const section = sectionDefinitionRequest(service, 'frame', {
     action: 'create',
-    section: { name: '500×800', shape: 'rect', params: { b: 0.5, h: 0.8 } },
+    section: {
+      name: '500×800',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.5, height: 0.8 },
+      ],
+    },
   })
-  assert.equal(section.ok, true)
-  assert.equal(projectV6(store).frameSections.length, 2)
+  assert.equal(section.ok, true, section.ok ? '' : section.error.message)
+  assert.equal(store.documentV8().frameSections.length, 2)
   assert.equal(store.undo(), true)
-  assert.equal(projectV6(store).frameSections.length, 1)
+  assert.equal(store.documentV8().frameSections.length, 1)
 
   // 引用保护在端点上同样成立（不是只有工具层拒绝）。
-  const materialInUse = materialDefinitionRequest(service, { action: 'delete', id: 1 })
+  const materialInUse = materialDefinitionRequest(service, { action: 'delete', id: 'mat-1' })
   assert.equal(materialInUse.ok, false)
   if (!materialInUse.ok) assert.equal(materialInUse.error.code, 'definition-in-use')
   const sectionInUse = sectionDefinitionRequest(service, 'frame', {
     action: 'delete',
-    id: 1,
+    id: 'sec-1',
   })
   assert.equal(sectionInUse.ok, false)
   if (!sectionInUse.ok) assert.equal(sectionInUse.error.code, 'definition-in-use')

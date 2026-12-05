@@ -44,6 +44,7 @@ import { FemrsSolver } from '@building-in-one/bio-struct-solver-femrs'
 import { createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
 
 import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench, portalFrameDocument } from './struct-wiring-test-helpers.ts'
+import { kgPerM3ToKnPerM3 } from './struct-v8.ts'
 
 /* ─────────────────────────── 读数口径 ─────────────────────────── */
 
@@ -177,7 +178,11 @@ function modalDocument(numModes: number): ProjectDocumentV8 {
   // 不依赖任何隐含缺省（否则两遍"同参数"也可能因材料来源不同而不同）。
   return {
     ...base,
-    materials: base.materials.map((material) => ({ ...material, density: 2400 })),
+    // v8 的 density 在 material.elastic（kN/m³）；P1 基准用的是 2400 kg/m³。
+    materials: base.materials.map((material) => ({
+      ...material,
+      elastic: { ...material.elastic, density: kgPerM3ToKnPerM3(2400) },
+    })),
     loadCases: [...base.loadCases, modal],
   }
 }

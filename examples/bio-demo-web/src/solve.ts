@@ -74,7 +74,7 @@ export interface SolveRequest {
    * 给了它就忽略 `workspace`/`sections`：文档自己描述几何与荷载，
    * 再叠工作区的截面覆写只会产生一份"谁也没配置过"的混合输入。
    *
-   * 版本归一在 {@link normalizeOpenDocument} 里（只接受 v7；v4 / v5 / v6 文件
+   * 版本归一在 {@link normalizeOpenDocument} 里（只接受 v8；v4 / v5 / v6 文件
    * 显式拒绝），不在 HTTP 层重复实现。
    */
   readonly document?: unknown
@@ -268,9 +268,9 @@ function logSafely(sink: SolveLogSink | undefined, entry: SolveLogEntry): void {
 export interface PreparedSolveRequest {
   readonly workspaceId: string
   /**
-   * 归一后的 **v7 文档**（joints 一等实体）。
+   * 归一后的 **v8 文档**（joints 一等实体）。
    *
-   * 显式提交的文档在 {@link normalizeOpenDocument} 里归一（只接受 v7；旧格式
+   * 显式提交的文档在 {@link normalizeOpenDocument} 里归一（只接受 v8；旧格式
    * 显式拒绝）。工作台 / worker 只认 v7，求解链路因此不再需要调用方先
    * `toV6View` 投影。
    */
@@ -361,7 +361,7 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
  * 把请求解析成一份可打开的 **v7** 文档。
  *
  * 两条入口共用同一道归一：工作区解析（`resolveCurrentDocument`）直接给 v7；
- * 显式提交的原始文档走 {@link normalizeOpenDocument}（只接受 v7；旧格式显式拒绝）。
+ * 显式提交的原始文档走 {@link normalizeOpenDocument}（只接受 v8；旧格式显式拒绝）。
  * 求解链路只消费 v7，调用方不必再 `toV6View` 投影。
  *
  * **工作区入口不再直接读夹具**：它走 `/api/state` 同一条解析（工作台文档优先），
@@ -374,7 +374,7 @@ function resolveInput(
   workspaceRoot: string | WorkspaceProjectResolver | undefined,
 ): Omit<PreparedSolveRequest, 'notes'> {
   if (request.document !== undefined) {
-    // 版本门只接受 v7；v4 / v5 / v6 文件显式拒绝（`format-version-unsupported`）。
+    // 版本门只接受 v8；v4 / v5 / v6 文件显式拒绝（`format-version-unsupported`）。
     const document = normalizeOpenDocument(request.document)
     // 严格打开 + 派生一次：这份 IR 只用于响应里的节点表与自由度，
     // 真正的求解输入由工作台自己从同一份文档派生。

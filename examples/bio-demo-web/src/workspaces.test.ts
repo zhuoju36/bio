@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { deriveAnalysisModelV7 } from '@building-in-one/bio-struct-model'
+import { deriveAnalysisModelV8 } from '@building-in-one/bio-struct-model'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
@@ -136,8 +136,8 @@ test('two-story-staged：deriveStages 得到 3 个阶段，累计活动集单调
     '数组顺序就是施工顺序',
   )
 
-  // v7：施工阶段在 `deriveAnalysisModelV7` 的 `stages` 上（与 runStaged 同一条派生链）。
-  const derivation = deriveAnalysisModelV7(workspace.document)
+  // v7：施工阶段在 `deriveAnalysisModelV8` 的 `stages` 上（与 runStaged 同一条派生链）。
+  const derivation = deriveAnalysisModelV8(workspace.document)
   const derivedStages = derivation.stages
   assert.ok(derivedStages !== undefined, '文档必须有施工阶段')
   assert.equal(derivedStages.length, 3)

@@ -198,7 +198,6 @@ test('space-truss：连续 build 两次，构件 id / 坐标 / 截面逐位一�
       kind: member.kind,
       name: member.name,
       sectionId: member.sectionId,
-      materialId: member.materialId,
       joints: member.joints,
     })),
     joints: workspace.document.joints,

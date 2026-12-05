@@ -349,8 +349,7 @@ const MEMBER_PATCH_PARAM = {
     '构件种类（kind）不可修改：要换种类请删除后重建。' +
     '不支持的字段会被明确拒绝（不会静默忽略）。',
   properties: {
-    sectionId: { type: 'number' as const, integer: true, description: '截面定义 id（必须是文档里已有的）' },
-    materialId: { type: 'number' as const, integer: true, description: '材料定义 id（必须是文档里已有的）' },
+    sectionId: { type: 'string' as const, description: '截面定义 id（v8 字符串，如 sec-1；必须是文档里已有的）' },
     name: { type: 'string' as const, description: '构件名称；null 清空' },
     beta: { type: 'number' as const, description: '方位角（弧度）；null 清空' },
     segments: {
@@ -369,7 +368,7 @@ const MEMBER_PATCH_PARAM = {
             type: 'object' as const,
             properties: {
               at: { type: 'number' as const, description: '归一化位置 [0,1]（0 = i 端，1 = j 端）' },
-              sectionId: { type: 'number' as const, integer: true, description: '该桩号引用的框架截面 id' },
+              sectionId: { type: 'string' as const, description: '该桩号引用的框架截面 id（v8 字符串，如 sec-2）' },
             },
           },
           description: '至少 2 个桩号，按 at 严格升序，必须同时含 0 与 1',
@@ -492,7 +491,7 @@ function asPoint3(value: readonly number[], label: string): Point3 {
   return [x, y, z]
 }
 
-/** 读当前 v7 文档；读不到时返回 `undefined`（预览 / 错误消息用，不抛给渲染路径）。 */
+/** 读当前 v8 文档；读不到时返回 `undefined`（预览 / 错误消息用，不抛给渲染路径）。 */
 function documentOf(deps: StructEditToolDeps): ProjectDocumentV8 | undefined {
   try {
     return requireAnalysis(deps).document()
@@ -534,7 +533,7 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
       '列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象' +
       '（构件 / 连接、刚性连接 master/slave、编组成员、节点荷载），以及节点属性' +
       '（支座 support / 局部坐标系 csys，ADR-0057）。' +
-      'joint 是 v7 文档实体、有持久 id；坐标只是创建 / 显示口径，移动 / 删除 / 锚定都按 id。' +
+      'joint 是 v8 文档实体、有持久 id；坐标只是创建 / 显示口径，移动 / 删除 / 锚定都按 id。' +
       '移动节点前先用本工具查 id 与坐标，再用 struct.move_joint；' +
       '构件引用了哪些 joint 也可用 struct.get_member 的 joints 查。' +
       '分页：limit（1–200，缺省 50）+ offset。只读，可安全重试。',
@@ -620,7 +619,7 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
       const document = documentOf(deps)
       if (document === undefined) {
         throw new ToolDomainError(
-          '还没有打开项目文档（或宿主没有 v7 文档出口）：请先打开一个工作区，再查节点。',
+          '还没有打开项目文档（或宿主没有 v8 文档出口）：请先打开一个工作区，再查节点。',
         )
       }
       const all = collectDocumentJoints(document)
@@ -1088,25 +1087,18 @@ function addSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.add_surface_member',
     impact: 'reversible',
     description:
-      '新建一个**面构件**：3 个角点（三角面）或 4 个角点（四角面）+ 面截面 id + 材料 id' +
+      '新建一个**面构件**：3 个角点（三角面）或 4 个角点（四角面）+ 面截面 id' +
       '（可选名称 / 面刚度行为）。角点会按 1e-6 m 容差对齐到已有节点；' +
-      '截面必须是面截面（surfaceSections），材料必须已存在。' +
+      '截面必须是面截面（surfaceSections），材料由该截面的 part 决定（v8 构件没有 materialId）。' +
       '退化（重复点 / 共线 / 面积 0）、非共面四角面、自交都会被拒绝且不写文档。' +
       '一次调用 = 1 步历史（Ctrl+Z / struct.undo 可撤销）。' +
       '新建前请用 struct.get_document 查面截面与材料 id。',
     parameters: {
       points: SURFACE_POINTS_PARAM,
       surfaceSectionId: {
-        type: 'number' as const,
-        integer: true,
+        type: 'string' as const,
         required: true as const,
-        description: '面截面定义 id（必须在文档的 surfaceSections 里，且带正厚度）',
-      },
-      materialId: {
-        type: 'number' as const,
-        integer: true,
-        required: true as const,
-        description: '材料定义 id（必须已存在）',
+        description: '面截面定义 id（v8 字符串，如 sec-3；必须在 surfaceSections 里，且带正厚度）',
       },
       name: { type: 'string' as const, description: '构件名称（可选）' },
       surface: SURFACE_BEHAVIOR_PARAM,
@@ -1145,7 +1137,6 @@ function addSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
               kind: 'surface',
               corners: args.points,
               sectionId: args.surfaceSectionId,
-              materialId: args.materialId,
               ...(args.name === undefined ? {} : { name: args.name }),
               ...(args.surface === undefined ? {} : { surface: args.surface }),
             },
@@ -1165,7 +1156,7 @@ function addSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
           {
             changed: recorded ? 1 : 0,
             ids: [id],
-            fields: ['corners', 'sectionId', 'materialId', 'surface'],
+            fields: ['corners', 'sectionId', 'surface'],
             recorded,
             note: `已新建面构件 #${id}（${args.points.length} 个角点）`,
           },
@@ -1214,14 +1205,8 @@ function updateSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
         description: '新的一组 3 / 4 个角点（米，沿周边顺序）；省略 = 保持原角点',
       },
       surfaceSectionId: {
-        type: 'number' as const,
-        integer: true,
-        description: '新的面截面 id（必须在 surfaceSections 里）；省略 = 保持原值',
-      },
-      materialId: {
-        type: 'number' as const,
-        integer: true,
-        description: '新的材料 id（必须已存在）；省略 = 保持原值',
+        type: 'string' as const,
+        description: '新的面截面 id（v8 字符串，如 sec-3；必须在 surfaceSections 里）；省略 = 保持原值',
       },
       name: { type: 'string' as const, description: '新名称；省略 = 保持原值' },
       surface: SURFACE_BEHAVIOR_PARAM,
@@ -1247,12 +1232,11 @@ function updateSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
     execute(args) {
       const member: Record<string, unknown> = {}
       if (args.surfaceSectionId !== undefined) member['sectionId'] = args.surfaceSectionId
-      if (args.materialId !== undefined) member['materialId'] = args.materialId
       if (args.name !== undefined) member['name'] = args.name
       if (args.surface !== undefined) member['surface'] = args.surface
       if (args.points === undefined && Object.keys(member).length === 0) {
         throw new ToolDomainError(
-          '没有给出任何要修改的字段：至少给 points / surfaceSectionId / materialId / name / surface 之一。',
+          '没有给出任何要修改的字段：至少给 points / surfaceSectionId / name / surface 之一。',
         )
       }
       const points = args.points
@@ -1380,7 +1364,8 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
         required: true,
         description:
           '完整构件定义：{"kind":"frame","points":[[0,0,0],[6,0,0]],' +
-          '"sectionId":1,"materialId":1,"name":"梁1"}。字段校验与 POST /api/struct/members 的 create 完全一致。',
+          '"sectionId":"sec-1","name":"梁1"}。v8 的构件没有 materialId（材料在截面 part 里），' +
+          '字段校验与 POST /api/struct/members 的 create 完全一致。',
         properties: {
           kind: { type: 'string', enum: ['frame'], required: true },
           points: {
@@ -1389,8 +1374,7 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
             items: { type: 'array', items: { type: 'number' } },
             description: '两个端点坐标（米）',
           },
-          sectionId: { type: 'number', integer: true, required: true },
-          materialId: { type: 'number', integer: true, required: true },
+          sectionId: { type: 'string', required: true, description: '框架截面 id（v8 字符串，如 sec-1）' },
           name: { type: 'string' },
           beta: { type: 'number' },
           segments: { type: 'number', integer: true, minimum: 1 },
@@ -2678,7 +2662,7 @@ function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.move_joint',
     impact: 'reversible',
     description:
-      '移动一个**节点（joint）**：joint 是 v7 文档实体、有持久 id；移动它会让所有引用它的对象' +
+      '移动一个**节点（joint）**：joint 是 v8 文档实体、有持久 id；移动它会让所有引用它的对象' +
       '（构件节点 / 连接 Link、刚性连接、编组节点成员）**一起**平移，支座与节点荷载因锚在 joint 上也随之前移。' +
       '先用 struct.list_joints 查 joint id 与坐标，再调用本工具；**禁止**用逐根 struct.update_member ' +
       '拼一个节点移动（会写出 N 步历史，且中途失败会留下半移动的模型）。' +

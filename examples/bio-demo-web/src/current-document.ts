@@ -722,7 +722,7 @@ export class DocumentSession {
 
 /** {@link resolveCurrentDocument} 的完整结果：文档 + 来源 + 派生 + 工作区描述。 */
 export interface ResolvedDocument {
-  /** **v7 文档**（joints 一等实体）：编辑 / 求解 / 会话撤销 / 显示共用这一份。 */
+  /** **v8 文档**（joints 一等实体）：编辑 / 求解 / 会话撤销 / 显示共用这一份。 */
   readonly document: ProjectDocumentV8
   readonly origin: DocumentOrigin
   readonly info: WorkspaceInfo

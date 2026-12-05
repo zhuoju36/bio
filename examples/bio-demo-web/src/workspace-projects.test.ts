@@ -17,9 +17,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
+import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { normalizeOpenDocument } from './document.ts'
+import { kgPerM3ToKnPerM3, materialOf, rectFrameSection } from './struct-v8.ts'
 import { DocumentSession, resolveCurrentDocument } from './current-document.ts'
 import { buildStateResponse } from './state.ts'
 import { solveRequest } from './solve.ts'
@@ -79,7 +81,7 @@ test('创建：默认模板带齐材料 / 框架截面 / 120 面截面 / 恒活�
 
     const raw = await readFile(join(root, '测试项目', 'project.json'), 'utf8')
     const document = normalizeOpenDocument(JSON.parse(raw))
-    assert.equal(document.formatVersion, 7)
+    assert.equal(document.formatVersion, 8)
     assert.equal(document.name, '测试项目')
     assert.equal(document.units, 'SI')
     assert.match(document.guid, /^[0-9A-Za-z_$]{22}$/u)
@@ -89,39 +91,45 @@ test('创建：默认模板带齐材料 / 框架截面 / 120 面截面 / 恒活�
     assert.deepEqual(document.joints, [])
 
     // 材料：一种混凝土 C30 + 一种钢材 Q355
+    // 材料是 v8 对象：E 存 kPa（显示按 GPa）、density 存 kN/m³。
     assert.deepEqual(
       document.materials.map((material) => [
         material.name,
         material.kind,
-        material.E,
-        material.density,
+        material.elastic.E / 1e6,
+        material.elastic.density,
       ]),
       [
-        ['C30', 'concrete', 3.0e10, 2500],
-        ['Q355', 'steel', 2.06e11, 7850],
+        ['C30', 'concrete', 30, kgPerM3ToKnPerM3(2500)],
+        ['Q355', 'steel', 206, kgPerM3ToKnPerM3(7850)],
       ],
     )
 
-    // 框架截面：一个矩形 + 一个 H 形（形状用 SectionShape 的 'rect' / 'h'）
+    // 框架截面：v8 = parts 组合（矩形单 part / H 形单 part，材料在 part 里）。
     assert.equal(document.frameSections.length, 2)
     assert.deepEqual(
-      document.frameSections.map((section) => [section.name, section.shape]),
+      document.frameSections.map((section) => [section.name, section.family, section.kind]),
       [
-        ['矩形 400×400', 'rect'],
-        ['H 400×400×12×20', 'h'],
+        ['矩形 400×400', 'frame', 'uniform'],
+        ['H 400×400×12×20', 'frame', 'uniform'],
       ],
     )
-    assert.deepEqual(document.frameSections[0]?.params, { b: 0.4, h: 0.4 })
-    assert.deepEqual(document.frameSections[1]?.params, {
-      h: 0.4,
-      b: 0.4,
-      tw: 0.012,
-      tf: 0.02,
-    })
+    const rectPart = document.frameSections[0]?.parts[0]
+    assert.equal(rectPart?.shape, 'rect')
+    assert.equal(rectPart?.width, 0.4)
+    assert.equal(rectPart?.height, 0.4)
+    assert.equal(rectPart?.materialId, 'mat-1')
+    const hPart = document.frameSections[1]?.parts[0]
+    assert.equal(hPart?.shape, 'I')
+    assert.equal(hPart?.height, 0.4)
+    assert.equal(hPart?.flangeWidth, 0.4)
+    assert.equal(hPart?.webThickness, 0.012)
+    assert.equal(hPart?.flangeThickness, 0.02)
+    assert.equal(hPart?.materialId, 'mat-2')
 
-    // 面截面：一种 120 mm 厚（文档单位是米）
+    // 面截面：一种 120 mm 厚（v8 用 parts 单 part + thickness）
     assert.equal(document.surfaceSections.length, 1)
-    assert.equal(document.surfaceSections[0]?.params.thickness, 0.12)
+    assert.equal(document.surfaceSections[0]?.thickness, 0.12)
 
     // 荷载样式：恒载 / 活载两条基本样式
     assert.deepEqual(
@@ -321,12 +329,12 @@ test('打开：/api/state 的响应给 fs: 工作区完整文档 + origin=worksp
     assert.equal(response.origin, 'workspace')
     assert.equal(response.document.name, '状态测试')
     assert.equal(response.projectDocument.name, '状态测试')
-    // 完整文档（v7）经 JSON 往返仍能被工作台打开。`/api/struct/open` 与
-    // `StructModelStore.open` 都接受 v7（这是当前格式）；v6 版本门只给旧文件。
+    // 完整文档（v8）经 JSON 往返仍能被工作台打开。`/api/struct/open` 与
+    // `StructModelStore.open` 都接受 v8（这是当前格式）；旧版本门只给旧文件。
     const roundTripped = JSON.parse(JSON.stringify(response.projectDocument)) as never
     assert.equal(
       (roundTripped as { readonly formatVersion?: unknown }).formatVersion,
-      7,
+      8,
     )
     assert.doesNotThrow(() => StructModelStore.open(roundTripped))
   } finally {
@@ -439,18 +447,28 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '释放往返' })
-    // 保存路径只写 v7：仓库内部就是 v7，落盘形状与它一致。
-    const document = new StructModelStore({
+    // 保存路径只写 v8：仓库内部就是 v8，落盘形状与它一致。
+    const document = documentV8FromCoordinates({
+      guid: portalFrameDocument().guid,
       name: '释放往返',
-      frameSections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+      units: 'SI',
+      conventions: portalFrameDocument().conventions,
+      specializations: [],
+      codes: [],
+      nextId: 2,
+      frameSections: [rectFrameSection('sec-1', '梁 300×600', 'mat-1', 0.3, 0.6)],
       surfaceSections: [],
-      materials: [{ id: 2, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+      solidSections: [],
+      materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3.0e10 })],
+      groups: [],
+      patterns: [],
+      loadCases: [],
+      loadCombinations: [],
       members: [
         {
           id: 1,
           kind: 'frame',
-          sectionId: 1,
-          materialId: 2,
+          sectionId: 'sec-1',
           points: [
             [0, 0, 0],
             [6, 0, 0],
@@ -458,7 +476,11 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
           releases: { i: ['ry', 'rz'] },
         },
       ],
-    }).documentV7()
+      analysisConfig: {
+        discretization: {},
+        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+      },
+    }).document
     saveProjectWorkspace(root, created.id, document)
 
     const raw = JSON.parse(
@@ -467,7 +489,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
       readonly formatVersion: number
       readonly members: readonly { readonly releases?: unknown }[]
     }
-    assert.equal(raw.formatVersion, 7, '磁盘 project.json 是 v7')
+    assert.equal(raw.formatVersion, 8, '磁盘 project.json 是 v8')
     assert.deepEqual(raw.members[0]?.releases, { i: ['ry', 'rz'] }, '写出必须保留 releases')
 
     // 读回同一通道（normalizeOpenDocument）→ 严格打开 → 派生：释放不能在中途丢掉。

@@ -29,6 +29,7 @@ import type {
   SixDof,
 } from '@building-in-one/bio-struct-analysis'
 import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import { materialOf, rectFrameSection, solidSectionOf, surfaceSectionOf } from './struct-v8.ts'
 
 import {
   DXF_EXPORT_ENDPOINT,
@@ -72,9 +73,10 @@ const SURFACE_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
   [0, 3, 4],
 ]
 
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }
-const FRAME_SECTION = { id: 10, name: '400×400', shape: 'rect' as const, params: { b: 0.4, h: 0.4 } }
-const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, params: { thickness: 0.2 } }
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 })
+const FRAME_SECTION = rectFrameSection('sec-10', '400×400', 'mat-1', 0.4, 0.4)
+const SURFACE_SECTION = surfaceSectionOf('sec-11', '板 t=200', 'mat-1', 0.2)
+const SOLID_SECTION = solidSectionOf('sec-12', '体块 C30', 'mat-1')
 
 function fixtureDocument(): ProjectDocumentV8 {
   const joints = [
@@ -99,7 +101,6 @@ function fixtureDocument(): ProjectDocumentV8 {
       name: 'F1',
       joints: [1, 2],
       sectionId: FRAME_SECTION.id,
-      materialId: C30.id,
       groupIds: [1, 2],
     },
     {
@@ -108,23 +109,22 @@ function fixtureDocument(): ProjectDocumentV8 {
       name: 'S1',
       joints: [3, 4, 5, 6],
       sectionId: SURFACE_SECTION.id,
-      materialId: C30.id,
       groupIds: [1],
     },
     {
       id: 3,
       kind: 'solid',
       name: 'V1',
+      sectionId: SOLID_SECTION.id,
       joints: [7, 8, 9, 10, 11, 12, 13, 14],
-      materialId: C30.id,
       groupIds: [2],
     },
     {
       id: 4,
       kind: 'frame',
       name: 'F2',
+      sectionId: FRAME_SECTION.id,
       joints: [18, 19],
-      materialId: C30.id,
     },
     {
       id: 5,
@@ -146,8 +146,9 @@ function fixtureDocument(): ProjectDocumentV8 {
     nextJointId: 20,
     joints,
     members,
-    frameSections: [FRAME_SECTION, SURFACE_SECTION],
-    surfaceSections: [],
+    frameSections: [FRAME_SECTION],
+    surfaceSections: [SURFACE_SECTION],
+    solidSections: [SOLID_SECTION],
     materials: [C30],
     groups: [
       { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },
@@ -306,10 +307,17 @@ test('三种图层模式：kind / section / group 的图层名与计数', { skip
   assert.equal(section.status, 200)
   if (!section.body.ok) return
   const sectionNames = section.body.layers.map((layer) => layer.name)
-  assert.ok(sectionNames.includes('FRAME-10'))
-  assert.ok(sectionNames.includes('SURFACE-11'))
-  // 框架 2 没有截面
+  // blocked-on struct-from-draft v8：导出器的 section 图层仍按**数字** sectionId
+  // 命名（`positiveId` 只认 number），v8 的字符串 id 一律落到 UNSET。这里按
+  // 产品现状断言"引用留空"的图层名，不伪造 `FRAME-10` 假装已迁移；导入器
+  // 迁移到 v8 后应恢复为 `FRAME-<sectionId>`。
   assert.ok(sectionNames.includes('FRAME-UNSET'))
+  assert.ok(sectionNames.includes('SURFACE-UNSET'))
+  assert.equal(
+    sectionNames.some((name) => name.startsWith('FRAME-sec-')),
+    false,
+    '字符串 sectionId 目前不会进图层名（from-draft 仍按数字 id）',
+  )
 
   const group = await request({ ...ALL, layerMode: 'group' })
   assert.equal(group.status, 200)

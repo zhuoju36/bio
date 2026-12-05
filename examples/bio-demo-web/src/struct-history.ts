@@ -159,7 +159,7 @@ function idOf(value: unknown): number | undefined {
  * 名字本身已经以类别开头时（夹具的截面名就是「截面 300×600」）不再重复前缀，
  * 否则标签会变成「删除截面 截面 300×600」。
  */
-function entityRef(kind: string, id: number | undefined, name?: string): string {
+function entityRef(kind: string, id: string | number | undefined, name?: string): string {
   if (id === undefined) return kind
   if (name === undefined) return `${kind} #${id}`
   const base = name.startsWith(kind) ? name : `${kind} ${name}`
@@ -182,7 +182,7 @@ function memberNameIn(previous: ProjectDocumentV8 | undefined, id: number | unde
 function definitionNameIn(
   previous: ProjectDocumentV8 | undefined,
   collection: 'materials' | 'frameSections' | 'surfaceSections',
-  id: number | undefined,
+  id: string | number | undefined,
 ): string | undefined {
   if (previous === undefined || id === undefined) return undefined
   try {
@@ -494,7 +494,10 @@ function definitionLabel(
   previous: ProjectDocumentV8 | undefined,
 ): string {
   const body = asRecord(payload?.[kind === '材料' ? 'material' : 'section'])
-  const id = idOf(payload?.['id'])
+  // v8 的定义 id 是字符串（mat-1 / sec-1）；v6 的数字 id 仍兼容（旧调用方）。
+  const rawId = payload?.['id']
+  const id =
+    typeof rawId === 'string' && rawId.length > 0 ? rawId : idOf(rawId)
   const collection =
     kind === '材料' ? 'materials' : kind === '框架截面' ? 'frameSections' : 'surfaceSections'
   const rawName = textOf(body?.['name']) ?? definitionNameIn(previous, collection, id)

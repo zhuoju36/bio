@@ -240,7 +240,7 @@ function clearedDocument(source: ProjectDocumentV8): ProjectDocumentV8 {
   const guid = typeof source.guid === 'string' ? source.guid : undefined
 
   // `StructModelStore` 的构造器会给缺省字段补齐分析设置等；这里用 documentV7
-  // 得到一份完整 v7 文档，不手写第二份文档形状。
+  // 得到一份完整 v8 文档，不手写第二份文档形状。
   return new StructModelStore({
     name,
     members: [],

@@ -56,7 +56,7 @@ function documentWithInvalidMaterial(): ProjectDocumentV8 {
   return {
     ...base,
     materials: base.materials.map((material, index) =>
-      index === 0 ? { ...material, E: -1 } : material,
+      index === 0 ? { ...material, elastic: { ...material.elastic, E: -1 } } : material,
     ),
   }
 }
@@ -124,7 +124,7 @@ test('document.json：有文档 → 200 + attachment + 完整 JSON', () => {
   assert.equal(response.body, JSON.stringify(document, null, 2))
   const payload = bodyOf(response)
   assert.equal(payload['name'], '门式刚架')
-  assert.equal(payload['formatVersion'], 7)
+  assert.equal(payload['formatVersion'], 8)
 })
 
 test('document.json：文件名非法字符被替换，空名回落 model', () => {

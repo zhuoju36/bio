@@ -40,7 +40,7 @@
  *
  * ## 替换语义，不是编辑；但留**一步**撤销
  *
- * apply 构建**全新 v7 文档**（新 `guid`、`nextId` 从 1 重发）并 `service.open()`：
+ * apply 构建**全新 v8 文档**（新 `guid`、`nextId` 从 1 重发）并 `service.open()`：
  * 整份替换当前模型，不合并、不 append。它不是 `edit()` 命令，但路由层把
  * "替换前文档 → 替换后文档"记成**一步** `replacement` 历史：Ctrl+Z 回到导入前
  * 的模型（含 joints / nextJointId），再按一次重做回到导入结果。失败（候选文档
@@ -48,7 +48,7 @@
  *
  * ## v7：joints 是一等实体
  *
- * 解析 `JOINT COORDINATES` 后**直接建 v7 文档**：坐标按 1 µm 吸附成文档
+ * 解析 `JOINT COORDINATES` 后**直接建 v8 文档**：坐标按 1 µm 吸附成文档
  * `joints`，构件只存 `members[].joints` 引用，支座锚 `support.joint`、节点力
  * 锚 `nodal.joint`、编组节点成员是 `group.jointIds`。不再构造 v6 的
  * `points / corners / target:{kind:'member-end'} / nodeRefs` 再迁移——那样会
@@ -84,12 +84,19 @@ import type {
   ProjectDocumentV8,
   ReleaseDof,
   SectionProperties,
+  SectionRole,
   SurfaceSection,
   SurfaceLoad,
   Vector3,
 } from '@building-in-one/bio-struct-analysis'
 
-import { circleFrameSection, frameSectionFromShape, materialOf, surfaceSectionOf } from './struct-v8.ts'
+import {
+  circleFrameSection,
+  defaultRoleOfKind,
+  frameSectionFromShape,
+  materialOf,
+  surfaceSectionOf,
+} from './struct-v8.ts'
 
 /* ─────────────────────────── 常量与错误 ─────────────────────────── */
 
@@ -529,7 +536,7 @@ export interface S2kImportCounts {
   /** `JOINT COORDINATES` 里可解析的行数（S2K 源文件 joint 数）。 */
   readonly joints: number
   /**
-   * 吸附后写进 v7 文档的 joint 数（同一坐标的多条源行合并成一个 joint）。
+   * 吸附后写进 v8 文档的 joint 数（同一坐标的多条源行合并成一个 joint）。
    *
    * `documentJoints + mergedPoints === joints`（有非法行时除外，那类行既不算
    * 源 joint 也不算文档 joint，warning 单独报告）。
@@ -578,7 +585,7 @@ export interface S2kImportReport {
   readonly notes: readonly string[]
 }
 
-/** 计划（候选 v7 文档 + 报告）。 */
+/** 计划（候选 v8 文档 + 报告）。 */
 export interface S2kImportPlan {
   readonly document: ProjectDocumentV8
   readonly report: S2kImportReport
@@ -1008,12 +1015,19 @@ function buildSections(
   used: Set<string>,
   collector: Collector,
   materialByName: ReadonlyMap<string, string>,
+  materials: readonly StructMaterial[],
   fallbackMaterialId: string | undefined,
 ): SectionBuild {
   /** 截面 → 材料：SAP 每条截面行自带 Material 名；缺省退回第一条材料。 */
   const materialIdForRow = (row: S2kRow): string | undefined => {
     const name = labelOf(row, 'Material')
     return name === undefined ? fallbackMaterialId : (materialByName.get(name) ?? fallbackMaterialId)
+  }
+  /** part 的 role 必须与材料 kind 兼容（v8 校验 role↔kind）；按材料种类给 role。 */
+  const kindById = new Map(materials.map((material) => [material.id, material.kind] as const))
+  const roleOfMaterial = (materialId: string): SectionRole => {
+    const kind = kindById.get(materialId)
+    return kind === undefined ? 'steel' : defaultRoleOfKind(kind)
   }
   const frameSections: FrameSection[] = []
   const surfaceSections: SurfaceSection[] = []
@@ -1112,7 +1126,7 @@ function buildSections(
         materialId,
         shape: bioShape,
         params,
-        role: 'steel',
+        role: roleOfMaterial(materialId),
       })
     } catch (error) {
       shapeCounts.set(`${shape}（无法换算 v8 part）`, (shapeCounts.get(`${shape}（无法换算 v8 part）`) ?? 0) + 1)
@@ -1384,6 +1398,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     used,
     collector,
     materialBuild.byName,
+    materialBuild.definitions,
     materialBuild.definitions[0]?.id,
   )
 

@@ -136,10 +136,10 @@ export interface StateResponse {
   /** 显示用摘要。 */
   readonly document: StateDocumentSummary
   /**
-   * 打开用正文（**v7 文档**，joints 一等实体）：可**原样**放进
+   * 打开用正文（**v8 文档**，joints 一等实体）：可**原样**放进
    * `POST /api/struct/open` 的 `document` 字段。
    *
-   * Phase 7b 起显示路径硬切 v7：`joints` / `members[].joints` /
+   * Phase 7b 起显示路径硬切 v8：`joints` / `members[].joints` /
    * `joints[].support` / `joints[].csys` / `groups[].jointIds` 是几何、支座与局部系
    * 的唯一表达（ADR-0057），不再下发
    * `points` / `corners` / `vertices` / `isolatedNodes` / `target{member,end}`。

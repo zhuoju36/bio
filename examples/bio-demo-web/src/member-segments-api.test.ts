@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type { DocumentMember, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -38,7 +38,6 @@ function baseDocument(memberOverrides: Partial<DocumentMember> = {}): ProjectDoc
         id: 1,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [8, 0, 0],
@@ -159,7 +158,6 @@ test('非 frame 带 segments → member-segments-not-applicable（写入前拒�
           [0, 3, 0],
         ],
         sectionId: 2,
-        materialId: 1,
       },
     ],
   }
@@ -215,8 +213,7 @@ test('create 也接受 segments；写入后派生为多段', () => {
         [0, 2, 0],
         [8, 2, 0],
       ],
-      sectionId: 1,
-      materialId: 1,
+      sectionId: 'sec-1',
       segments: 3,
     }),
   })

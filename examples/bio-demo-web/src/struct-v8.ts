@@ -34,6 +34,11 @@ import type {
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 
+/** 普通对象守卫（旧口径输入来自插件，运行时不可信）。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** 1 kPa = 1000 Pa（v8 的 E 用 kPa）。 */
 export const PA_PER_KPA = 1000
 
@@ -362,19 +367,38 @@ export function frameSectionFromShape(options: {
       return ringFrameSection(id, name, materialId, need('d'), need('t'), role)
     case 'box':
       return boxFrameSection(id, name, materialId, need('b'), need('h'), need('t'), role)
-    case 'h':
+    case 'h': {
+      // v8 的 I part 只有一档翼缘宽 / 厚（上下翼缘对称）。v7 的 bb / tb 是
+      // "下翼缘更宽 / 更厚"的旋钮，part 里没有对应字段——**显式拒绝**，绝不
+      // 静默丢掉不等翼缘信息（"看起来导进去了、实际刚度是另一根梁"最危险）。
+      const upperFlangeWidth = need('b')
+      const upperFlangeThickness = need('tf')
+      const lowerFlangeWidth = params['bb'] ?? upperFlangeWidth
+      const lowerFlangeThickness = params['tb'] ?? upperFlangeThickness
+      if (
+        Math.abs(lowerFlangeWidth - upperFlangeWidth) > 1e-9 ||
+        Math.abs(lowerFlangeThickness - upperFlangeThickness) > 1e-9
+      ) {
+        throw new Error(
+          `截面「${name}」是不等翼缘 H（b=${upperFlangeWidth} / bb=${lowerFlangeWidth}、` +
+            `tf=${upperFlangeThickness} / tb=${lowerFlangeThickness}）；` +
+            'v8 的 I part 只表达等翼缘（上下同宽同厚），无法保真换算。' +
+            '请改建成等翼缘 H，或直接用 SD / 等效特性表达。',
+        )
+      }
       return iFrameSection(
         id,
         name,
         materialId,
         {
           height: need('h'),
-          flangeWidth: need('b'),
+          flangeWidth: upperFlangeWidth,
           webThickness: need('tw'),
-          flangeThickness: need('tf'),
+          flangeThickness: upperFlangeThickness,
         },
         role,
       )
+    }
     case 'tee':
       return {
         id,
@@ -1087,6 +1111,20 @@ export function adaptLegacyDefinitions(
     } else if (member.kind === 'solid' && typeof member.materialId === 'number') {
       const sectionId = solidSectionIdByMaterial.get(member.materialId)
       if (sectionId !== undefined) next['sectionId'] = sectionId
+    }
+    // 变截面的桩号也引用（数字）截面 id：同样要换成 `sec-N`，否则 v8 校验会
+    // 把整根构件判成 `member-taper-station-section-invalid`。
+    const taper = next['taper']
+    if (isRecord(taper) && Array.isArray(taper['stations'])) {
+      next['taper'] = {
+        ...taper,
+        stations: taper['stations'].map((station: unknown) => {
+          if (!isRecord(station) || typeof station['sectionId'] !== 'number') return station
+          const mapped = sectionIdByLegacy.get(station['sectionId'])
+          if (mapped === undefined) return station
+          return { ...station, sectionId: mapped }
+        }),
+      }
     }
     adaptedMembers.push(next as LegacyMemberShape)
   }

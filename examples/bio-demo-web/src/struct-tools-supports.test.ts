@@ -23,14 +23,13 @@ import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
-  StructSolverRegistryImpl,
-  documentV8FromCoordinates,
+  StructSolverRegistryImpl
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { DocumentV8CoordinateSource, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
@@ -41,21 +40,20 @@ import {
   rigidLinksRequest,
 } from './struct-edit.ts'
 import { structEditTools } from './struct-tools-edit.ts'
-import { v8Document } from './test-support.ts'
+import { materialOf, rectFrameSection } from './struct-v8.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
-const SECTION_1 = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION_1 = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 /** 两根梁（共享 6 个节点中的两个）+ 空支座/连接；可直接派生。 */
-function baseDocument(): ProjectDocumentV8 {
-  return v8Document(baseDocumentV6())
+function baseDocument(): DocumentV8CoordinateSource {
+  return baseDocumentV6()
 }
 
-function baseDocumentV6(): ProjectDocument {
+function baseDocumentV6(): DocumentV8CoordinateSource {
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: 'AI 边界条件工具',
     units: 'SI',
@@ -70,7 +68,6 @@ function baseDocumentV6(): ProjectDocument {
         kind: 'frame',
         name: 'B1',
         sectionId: SECTION_1.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -81,7 +78,6 @@ function baseDocumentV6(): ProjectDocument {
         kind: 'frame',
         name: 'B2',
         sectionId: SECTION_1.id,
-        materialId: C30.id,
         points: [
           [0, 4, 0],
           [6, 4, 0],
@@ -90,6 +86,7 @@ function baseDocumentV6(): ProjectDocument {
     ],
     frameSections: [SECTION_1],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -109,7 +106,7 @@ interface Harness {
   readonly tools: readonly ToolDescriptor[]
 }
 
-function createHarness(document: ProjectDocumentV8 = baseDocument()): Harness {
+function createHarness(document: DocumentV8CoordinateSource = baseDocument()): Harness {
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
     specializations: new StructSpecializationRegistry(),
@@ -119,7 +116,7 @@ function createHarness(document: ProjectDocumentV8 = baseDocument()): Harness {
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
-  workbench.open(v8Document(document), { mode: 'editable' })
+  workbench.open(documentV8FromCoordinates(document).document, { mode: 'editable' })
   const session = new DocumentSession()
   return {
     workbench,

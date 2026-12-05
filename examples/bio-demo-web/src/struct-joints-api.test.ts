@@ -10,8 +10,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { DocumentV8CoordinateSource } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -26,10 +26,11 @@ import {
   membersRequest,
 } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
-import {v8Document,  pointsOf, projectV6 } from './test-support.ts'
+import { pointsOf, projectV6 } from './test-support.ts'
+import { materialOf, rectFrameSection } from './struct-v8.ts'
 
-const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 /**
  * 两根首尾相接的梁：1 → (0,0,0)–(6,0,0)，2 → (6,0,0)–(6,0,3)。
@@ -37,9 +38,8 @@ const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
  * 迁移后 joint：1 = (0,0,0)、2 = (6,0,0)、3 = (6,0,3)；构件 1 用 [1,2]、
  * 构件 2 用 [2,3]。共享结点 2 正好用来验证 join / split 与"删除有引用结点"。
  */
-function sharedJointDocument(): ProjectDocument {
+function sharedJointDocument(): DocumentV8CoordinateSource {
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: 'joints',
     units: 'SI',
@@ -51,8 +51,7 @@ function sharedJointDocument(): ProjectDocument {
       {
         id: 1,
         kind: 'frame',
-        sectionId: 1,
-        materialId: 1,
+        sectionId: 'sec-1',
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -61,8 +60,7 @@ function sharedJointDocument(): ProjectDocument {
       {
         id: 2,
         kind: 'frame',
-        sectionId: 1,
-        materialId: 1,
+        sectionId: 'sec-1',
         points: [
           [6, 0, 0],
           [6, 0, 3],
@@ -71,6 +69,7 @@ function sharedJointDocument(): ProjectDocument {
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -97,8 +96,8 @@ function createHarness(): { readonly service: StructEditService; readonly store:
 
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
-function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(v8Document(document))
+function openStore(document: DocumentV8CoordinateSource): StructModelStore {
+  return StructModelStore.from(documentV8FromCoordinates(document).document)
 }
 
 test('POST joints：批量建点返回 id；1 µm 内复用、snap:false 强制新建', () => {
@@ -229,8 +228,7 @@ test('POST joints/batch-remove：批量删节点 = 一步撤销，缺省自动�
   const temporaryMember = store.addMemberV8({
     kind: 'frame',
     joints: [first.id, second.id],
-    sectionId: 1,
-    materialId: 1,
+    sectionId: 'sec-1',
   })
   store.addLoadV7(patternId, { kind: 'nodal', joint: first.id, components: { fz: -1000 } })
   store.removeMember(temporaryMember)
@@ -280,8 +278,7 @@ test('POST joints/batch-remove：cascade:false / 构件引用 → 409 + 引用�
   const temporaryMember = store.addMemberV8({
     kind: 'frame',
     joints: [joint.id, companion.id],
-    sectionId: 1,
-    materialId: 1,
+    sectionId: 'sec-1',
   })
   store.addLoadV7(patternId, { kind: 'nodal', joint: joint.id, components: { fz: -1000 } })
   store.removeMember(temporaryMember)
@@ -336,8 +333,7 @@ test('POST joints/join：source 并入 target，引用全部重映射（可撤�
   const memberId = store.addMemberV8({
     kind: 'frame',
     joints: [first.id, second.id],
-    sectionId: 1,
-    materialId: 1,
+    sectionId: 'sec-1',
   })
   const joined = jointsJoinRequest(service, { target: 3, source: second.id })
   assert.equal(joined.ok, true, joined.ok ? '' : JSON.stringify(joined.issues))
@@ -407,7 +403,7 @@ test('create：只给 joints → 按身份建构件，响应带 member + joints�
   const { service, store } = createHarness()
   const result = membersRequest(service, {
     action: 'create',
-    member: { kind: 'frame', joints: [1, 3], sectionId: 1, materialId: 1 },
+    member: { kind: 'frame', joints: [1, 3], sectionId: 'sec-1'},
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
@@ -427,7 +423,7 @@ test('create：joints 里有悬空 id → 逐项点名，文档不动', () => {
   const before = projectV6(store)
   const result = membersRequest(service, {
     action: 'create',
-    member: { kind: 'frame', joints: [1, 99], sectionId: 1, materialId: 1 },
+    member: { kind: 'frame', joints: [1, 99], sectionId: 'sec-1'},
   })
   assert.equal(result.ok, false)
   if (result.ok) return
@@ -461,8 +457,7 @@ test('create（坐标入口）：服务端建点后写 joint 引用；校验阶�
         [0, 0, 0],
         [0, 3, 0],
       ],
-      sectionId: 1,
-      materialId: 1,
+      sectionId: 'sec-1',
     },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
@@ -477,7 +472,7 @@ test('create（坐标入口）：服务端建点后写 joint 引用；校验阶�
 
   // 同一函数也接受 joints（AI 工具可能直接给身份）：走同一条实现。
   const byJoints = createMemberFromCoordsRequest(service, {
-    member: { kind: 'frame', joints: [1, 3], sectionId: 1, materialId: 1 },
+    member: { kind: 'frame', joints: [1, 3], sectionId: 'sec-1'},
   })
   assert.equal(byJoints.ok, true, byJoints.ok ? '' : JSON.stringify(byJoints.issues))
   if (!byJoints.ok) return
@@ -489,7 +484,7 @@ test('create（两条入口的 4xx 契约）：缺几何 / 混用坐标与 joint
   const { service } = createHarness()
 
   const noGeometry = createMemberFromCoordsRequest(service, {
-    member: { kind: 'frame', sectionId: 1, materialId: 1 },
+    member: { kind: 'frame', sectionId: 'sec-1'},
   })
   assert.equal(noGeometry.ok, false)
   if (!noGeometry.ok) assert.equal(noGeometry.issues[0]?.code, 'member-points-invalid')
@@ -497,7 +492,7 @@ test('create（两条入口的 4xx 契约）：缺几何 / 混用坐标与 joint
   // 只收 joints 的编辑端点仍明确提示"需要 member.joints"（不被坐标入口的文案吞掉）。
   const jointsMissing = membersRequest(service, {
     action: 'create',
-    member: { kind: 'frame', sectionId: 1, materialId: 1 },
+    member: { kind: 'frame', sectionId: 'sec-1'},
   })
   assert.equal(jointsMissing.ok, false)
   if (!jointsMissing.ok) assert.equal(jointsMissing.issues[0]?.code, 'member-joints-missing')
@@ -511,8 +506,7 @@ test('create（两条入口的 4xx 契约）：缺几何 / 混用坐标与 joint
         [0, 0, 0],
         [0, 3, 0],
       ],
-      sectionId: 1,
-      materialId: 1,
+      sectionId: 'sec-1',
     },
   })
   assert.equal(mixed.ok, false)
@@ -530,8 +524,7 @@ test('create：points 绘图捷径已删除 → 4xx 并指向 joints 入口', ()
         [0, 0, 0],
         [0, 0, 6],
       ],
-      sectionId: 1,
-      materialId: 1,
+      sectionId: 'sec-1',
     },
   })
   assert.equal(result.ok, false, 'v7 硬切后 points 必须被拒绝')

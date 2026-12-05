@@ -21,13 +21,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { StructModelStore } from '@building-in-one/bio-struct-model'
-import type { GroupV7, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
-import { CheckRegistry, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-core'
+import type { DocumentV8CoordinateSource, GroupV7, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { CheckRegistry, CONVENTIONS, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 
+import { materialOf, rectFrameSection, solidSectionOf, surfaceSectionOf } from './struct-v8.ts'
 import { buildWorkspace } from './model.ts'
 import {
   createSolveService,
@@ -49,7 +50,7 @@ import { FEMRS_PATH, FEMRS_SKIP } from './struct-wiring-test-helpers.ts'
 const KERNEL = FEMRS_PATH
 
 /** 主线程路径：与 `/api/solve` 改造前完全同一条实现（`solveRequest`）。 */
-async function mainThreadResponse(document: ProjectDocument | ProjectDocumentV8) {
+async function mainThreadResponse(document: ProjectDocumentV8) {
   const service = await createSolveService({ modulePath: KERNEL! })
   return {
     service,
@@ -59,7 +60,7 @@ async function mainThreadResponse(document: ProjectDocument | ProjectDocumentV8)
 }
 
 /** worker 路径：prepare → 主线程 open → worker 求解 → solveResponseOf。 */
-async function workerResponse(document: ProjectDocument | ProjectDocumentV8): Promise<{
+async function workerResponse(document: ProjectDocumentV8): Promise<{
   readonly response: ReturnType<typeof solveResponseOf> | undefined
   readonly run: AnalysisRun | undefined
   readonly registry: SolveWorkerRegistry
@@ -108,18 +109,16 @@ function mixedDocument(): ProjectDocumentV8 {
   ]
   const model = {
     name: 'P9 混合夹具（框架 + 面 + 体块）',
-    materials: [{ id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }],
-    frameSections: [
-      { id: 2, name: '梁 300×300', shape: 'rect' as const, params: { b: 0.3, h: 0.3 } },
-    ],
-    surfaceSections: [{ id: 3, name: '板 150', params: { thickness: 0.15 } }],
+    materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 })],
+    frameSections: [rectFrameSection('sec-2', '梁 300×300', 'mat-1', 0.3, 0.3)],
+    surfaceSections: [surfaceSectionOf('sec-3', '板 150', 'mat-1', 0.15)],
+    solidSections: [solidSectionOf('sec-1', '体块', 'mat-1')],
     members: [
       {
         id: 1,
         kind: 'frame' as const,
         name: '悬臂梁',
-        sectionId: 2,
-        materialId: 1,
+        sectionId: 'sec-2',
         points: [
           [-1, 0, 0],
           [0, 0, 0],
@@ -129,7 +128,7 @@ function mixedDocument(): ProjectDocumentV8 {
         id: 2,
         kind: 'solid' as const,
         name: '体块',
-        materialId: 1,
+        sectionId: 'sec-1',
         vertices: cube,
         // 体块端部锚点 = [vertices[0], vertices[last]]（文档契约允许省略，但显式给出
         // 可以同时检验"锚点与顶点一致"这条校验）。
@@ -139,8 +138,7 @@ function mixedDocument(): ProjectDocumentV8 {
         id: 3,
         kind: 'surface' as const,
         name: '顶板',
-        sectionId: 3,
-        materialId: 1,
+        sectionId: 'sec-3',
         points: [cube[4]!, cube[6]!] as const,
         // v5：刚度行为在 `surface.behavior`（缺省 shell）；顶层 `behavior` 已删除。
         corners: [cube[4]!, cube[5]!, cube[6]!, cube[7]!] as const,
@@ -167,7 +165,20 @@ function mixedDocument(): ProjectDocumentV8 {
     ],
     loadCombinations: [],
   }
-  return new StructModelStore(model).documentV8()
+  return documentV8FromCoordinates({
+    ...model,
+    guid: newGuid(),
+    units: 'SI',
+    conventions: CONVENTIONS,
+    codes: [],
+    specializations: [],
+    nextId: 4,
+    groups: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  } as DocumentV8CoordinateSource).document
 }
 
 /** 含楼层分组的门式刚架：证明 worker 也认识 `storey`（特化一致）。 */

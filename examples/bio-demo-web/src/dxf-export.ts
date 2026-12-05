@@ -64,7 +64,7 @@ export const DXF_EXPORT_ENDPOINT = '/api/struct/export-dxf'
 
 /** 本模块真正用到的服务面（`ctx.structAnalysis` 的 v7 出口与测试替身都满足）。 */
 export interface DxfExportService {
-  /** 当前 **v7 文档**（joints 一等实体，深副本）。未打开时抛可操作错误。 */
+  /** 当前 **v8 文档**（joints 一等实体，深副本）。未打开时抛可操作错误。 */
   document(): ProjectDocumentV8
 }
 

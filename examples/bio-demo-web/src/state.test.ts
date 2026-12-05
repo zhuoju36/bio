@@ -30,7 +30,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
-import { deriveAnalysisModelV7, StructModelStore } from '@building-in-one/bio-struct-model'
+import { deriveAnalysisModelV8, StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
@@ -67,7 +67,7 @@ function withInvalidMaterial(document: ProjectDocumentV8): ProjectDocumentV8 {
   return {
     ...document,
     materials: document.materials.map((material, index) =>
-      index === 0 ? { ...material, E: -1 } : material,
+      index === 0 ? { ...material, elastic: { ...material.elastic, E: -1 } } : material,
     ),
   }
 }
@@ -100,30 +100,30 @@ test('state：每个演示工作区都同时给摘要与完整文档，完整文
     const response = buildStateResponse(workspace.id)
 
     // 摘要：既有客户端（视口 / 状态栏）读的就是这几个字段，不能换形状。
-    assert.equal(response.document.formatVersion, 7, workspace.id)
+    assert.equal(response.document.formatVersion, 8, workspace.id)
     assert.equal(response.document.name, response.projectDocument.name, workspace.id)
     assert.equal(response.document.guid, response.projectDocument.guid, workspace.id)
 
     // 正文：真正的文档实体都在，不是另一份摘要。
-    // Phase 7b：显示路径硬切 **v7**（joints 一等实体）。
-    assert.equal(response.projectDocument.formatVersion, 7, workspace.id)
+    // v8：显示路径直接下发 v8 文档（joints 一等实体、材料/截面对象化）。
+    assert.equal(response.projectDocument.formatVersion, 8, workspace.id)
     assert.ok(response.projectDocument.joints.length > 0, `${workspace.id} 没有 joints`)
     for (const member of response.projectDocument.members) {
       assert.ok(Array.isArray(member.joints), `${workspace.id} 构件 #${member.id} 缺 joints`)
       assert.ok(member.joints.length >= 2, `${workspace.id} 构件 #${member.id} 的 joints 不足`)
-      assert.equal('points' in member, false, 'v7 不再有 points')
-      assert.equal('corners' in member, false, 'v7 不再有 corners')
-      assert.equal('vertices' in member, false, 'v7 不再有 vertices')
+      assert.equal('points' in member, false, 'v8 不再有 points')
+      assert.equal('corners' in member, false, 'v8 不再有 corners')
+      assert.equal('vertices' in member, false, 'v8 不再有 vertices')
     }
-    assert.equal('isolatedNodes' in response.projectDocument, false, 'v7 取消 isolatedNodes')
-    assert.equal('supports' in response.projectDocument, false, 'v7 不再有 supports 数组（ADR-0057）')
+    assert.equal('isolatedNodes' in response.projectDocument, false, 'v8 取消 isolatedNodes')
+    assert.equal('supports' in response.projectDocument, false, 'v8 不再有 supports 数组（ADR-0057）')
     for (const joint of response.projectDocument.joints) {
       if (joint.support === undefined) continue
       assert.equal(typeof joint.support.preset, 'string', `${workspace.id} 支座必须有 preset`)
-      assert.equal('target' in joint.support, false, 'v7 不再有 support.target')
+      assert.equal('target' in joint.support, false, 'v8 不再有 support.target')
     }
     for (const group of response.projectDocument.groups) {
-      assert.equal('nodeRefs' in group, false, 'v7 编组不再有 nodeRefs')
+      assert.equal('nodeRefs' in group, false, 'v8 编组不再有 nodeRefs')
       if (group.jointIds !== undefined) {
         assert.ok(Array.isArray(group.jointIds))
       }
@@ -149,16 +149,14 @@ test('state：portal-frame 的完整文档带截面/材料定义引用与荷载�
   const document = response.projectDocument
 
   const sectionIds = new Set(document.frameSections.map((section) => section.id))
-  const materialIds = new Set(document.materials.map((material) => material.id))
   for (const member of document.members) {
     // 截面 / 材料引用可缺省（变截面构件只有 `taper`，未指定材料的构件也合法），
     // 但**给出**的引用必须指向真实定义——悬空 id 在派生时才报错就太晚了。
     if (member.sectionId !== undefined) {
       assert.ok(sectionIds.has(member.sectionId), `构件 #${member.id} 引用了不存在的截面`)
     }
-    if (member.materialId !== undefined) {
-      assert.ok(materialIds.has(member.materialId), `构件 #${member.id} 引用了不存在的材料`)
-    }
+    // v8 删掉了构件级 materialId：材料只由截面 parts 引用。
+    assert.equal('materialId' in member, false, `构件 #${member.id} 不应再有 materialId`)
     assert.ok(
       member.sectionId !== undefined || member.taper !== undefined,
       `构件 #${member.id} 既没有截面引用也没有变截面定义`,
@@ -209,7 +207,7 @@ test('state → open：坏文档 editable 打开 → 200 + analysisBlocked，快
   if (!attempt.ok) return
   assert.equal(attempt.analysisBlocked, true, '坏文档只能编辑，不能分析')
   assert.ok(
-    attempt.documentIssues.some((issue) => issue.code === 'material-E-invalid'),
+    attempt.documentIssues.some((issue) => issue.code === 'material-elastic-invalid'),
     `展示口径应指出坏在哪，实际：${JSON.stringify(attempt.documentIssues)}`,
   )
 
@@ -220,16 +218,16 @@ test('state → open：坏文档 editable 打开 → 200 + analysisBlocked，快
   assert.equal(snapshot.memberToElements, undefined, '禁止分析时不给派生映射')
   assert.ok(
     snapshot.documentIssues !== undefined &&
-      snapshot.documentIssues.some((issue) => issue.code === 'material-E-invalid'),
+      snapshot.documentIssues.some((issue) => issue.code === 'material-elastic-invalid'),
   )
 
   // 求解入口仍然严格：宽松打开只用于编辑修复。
-  // `/api/solve {document}` 本阶段仍收 v6 形状（编辑端点未切），所以这里用
-  // 同一份坏文档的 v6 视图验证"严格求解拒绝坏文档"。
-  const brokenV6 = withInvalidMaterial(buildWorkspace('portal-frame').document)
+  // 求解入口仍严格：宽松打开只用于编辑修复，`/api/solve ?document` 收 v8 文档，
+  // 同一份坏文档必须被严格校验拦下。
+  const brokenSolve = withInvalidMaterial(buildWorkspace('portal-frame').document)
   await assert.rejects(
-    solveRequest(workbench, { document: brokenV6 }),
-    /material-E-invalid|文档不可自洽/,
+    solveRequest(workbench, { document: brokenSolve }),
+    /material-elastic-invalid|文档不可自洽/,
   )
 })
 
@@ -273,19 +271,19 @@ test('/api/struct/state：memberToElements / derivationFingerprint 与 v6 派生
   assert.ok(snapshot.derivationFingerprint !== undefined, '快照应带派生指纹')
   assert.ok(snapshot.memberToElements !== undefined, '快照应带构件→单元映射')
 
-  // 对拍基准：另起一次 v7 派生（与工作台 `deriveReadOnly` 同一条实现）。
-  const v6 = deriveAnalysisModelV7(document)
+  // 对拍基准：另起一次 v8 派生（与工作台 `deriveReadOnly` 同一条实现）。
+  const derived = deriveAnalysisModelV8(document)
   assert.equal(
     snapshot.derivationFingerprint,
-    v6.fingerprint,
-    '派生指纹不随 v7 结点身份改变（它覆盖的是求解输入）',
+    derived.fingerprint,
+    '派生指纹只覆盖求解输入',
   )
   assert.deepEqual(
     snapshot.memberToElements,
     Object.fromEntries(
-      [...v6.memberToElements].map(([memberId, elementIds]) => [String(memberId), [...elementIds]]),
+      [...derived.memberToElements].map(([memberId, elementIds]) => [String(memberId), [...elementIds]]),
     ),
-    '构件→单元映射必须与 v6 派生逐字段一致',
+    '构件→单元映射必须与派生结果逐字段一致',
   )
 })
 
@@ -366,7 +364,7 @@ test('state：构件行透出 beta 后的 hDir、截面 id 与 i/j 端部偏移�
     ...base,
     props: {
       ...(base.props ?? {}),
-      sectionId: 7,
+      sectionId: 'sec-2',
       bDir,
       hDir,
       offI: [0.25, 0, 0],
@@ -385,7 +383,7 @@ test('state：构件行透出 beta 后的 hDir、截面 id 与 i/j 端部偏移�
   const rows = buildStateMembers(analysis, memberToElements)
   const row = rows.find((candidate) => candidate.elementId === base.id)
   assert.notEqual(row, undefined)
-  assert.equal(row?.sectionId, 7)
+  assert.equal(row?.sectionId, 'sec-2')
   assert.deepEqual(row?.bDir, bDir)
   assert.deepEqual(row?.hDir, hDir)
   assert.deepEqual(row?.offI, [0.25, 0, 0])
@@ -393,7 +391,7 @@ test('state：构件行透出 beta 后的 hDir、截面 id 与 i/j 端部偏移�
   const bareRow = rows.find((candidate) => candidate.elementId === bareBase.id)
   assert.deepEqual(bareRow?.bDir, [], '缺 bDir 时给空数组，不伪造 [1,0,0]')
   assert.equal(bareRow?.hDir, undefined)
-  assert.equal(bareRow?.sectionId, 7, '缺 bDir/hDir 不影响 props.sectionId 的转写')
+  assert.equal(bareRow?.sectionId, 'sec-2', '缺 bDir/hDir 不影响 props.sectionId 的转写')
 })
 
 test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正确的构件与结点坐标', (t) => {
@@ -444,14 +442,14 @@ test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正
 
 test('派生失败不 500：/api/state 降级返回文档 + derivationError，几何为空但可编辑', () => {
   const base = buildWorkspace('portal-frame').document
-  // 复现真实故障链：温度荷载没给 alpha，材料也没有 alphaT
+  // 复现真实故障链：温度荷载没给 alpha，材料的 elastic.alpha 也缺省
   // → 文档有内容层 error → 派生失败。读路径必须仍能返回文档。
   const broken: ProjectDocumentV8 = {
     ...base,
-    // exactOptionalPropertyTypes：不能写 `alphaT: undefined`，真的删掉这个键。
+    // 温度荷载没给 alpha、材料也没有 elastic.alpha：派生必须拒绝（不猜材料 α）。
     materials: base.materials.map((material) => {
-      const { alphaT: _removed, ...rest } = material
-      return rest
+      const { alpha: _removed, ...elastic } = material.elastic
+      return { ...material, elastic }
     }),
     patterns: base.patterns.map((pattern, index) =>
       index === 0
@@ -467,9 +465,9 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
   })
   assert.equal(typeof response.derivationError, 'string')
   assert.match(response.derivationError ?? '', /无法派生/)
-  // 显示路径硬切 v7：下发的是同一份文档的 v7 形状（joints 一等实体）。
+  // 显示路径直接下发 v8 文档（joints 一等实体）。
   // 文档内容必须完整返回，用户才能修正（不再要求对象同一性）。
-  assert.equal(response.projectDocument.formatVersion, 7)
+  assert.equal(response.projectDocument.formatVersion, 8)
   assert.equal(response.projectDocument.guid, broken.guid)
   assert.equal(response.projectDocument.materials.length, broken.materials.length)
   assert.ok(response.projectDocument.joints.length > 0)

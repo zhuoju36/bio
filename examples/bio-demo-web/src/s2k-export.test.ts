@@ -50,6 +50,7 @@ import type { S2kExportRequestOptions, S2kExportSuccessBody } from './s2k-export
 import { field, parseS2k, planS2kImport, s2kTableOf } from './s2k-import.ts'
 import type { S2kRow } from './s2k-import.ts'
 import { v8Document } from './test-support.ts'
+import { adaptLegacyDefinitions } from './struct-v8.ts'
 import { frameSectionDerived, sectionMaterialName } from './struct-v8.ts'
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
@@ -701,18 +702,20 @@ test('截面：channel / tee / angle 写 SD Section + 完整特性，并有降�
   assert.equal(fallbacks.length, 3)
 })
 
-test('截面：原生几何不成立时回退 SD；无特性可算则跳过并计数', () => {
+test('截面：原生几何不成立时跳过并计数；非原生形状回退 SD', () => {
+  // v8：截面没有显式 properties，特性一律由 parts 现算。
+  //  - BAD-RING 的 d / t 不成立（内径 ≤ 0）→ 算不出特性 → 整条跳过；
+  //  - CH-SD 是槽钢（SAP 行没有槽钢列）→ SD Section + 换算截面特性。
   const badRing: FrameSectionDef = { id: 20, name: 'BAD-RING', shape: 'ring', params: { d: 0.1, t: 0.06 } }
-  const goodRing: FrameSectionDef = {
+  const channel: FrameSectionDef = {
     id: 21,
-    name: 'PROP-RING',
-    shape: 'ring',
-    params: { d: 0.1, t: 0.06 },
-    properties: { A: 0.01, Iu: 1e-6, Iv: 1e-6, J: 2e-6 },
+    name: 'CH-SD',
+    shape: 'channel',
+    params: { h: 0.3, b: 0.1, tw: 0.006, tf: 0.01 },
   }
   const result = documentToS2k(
     makeDocumentV7({
-      frameSections: [badRing, goodRing],
+      frameSections: [badRing, channel],
       members: [
         {
           id: 1030,
@@ -729,39 +732,47 @@ test('截面：原生几何不成立时回退 SD；无特性可算则跳过并�
   )
   const rows = rowsOf(result.text, 'FRAME SECTION PROPERTIES 01')
   assert.equal(rows.length, 1)
-  assert.equal(field(rows[0] as S2kRow, 'SectionName'), 'PROP-RING')
+  assert.equal(field(rows[0] as S2kRow, 'SectionName'), 'CH-SD')
   assert.equal(field(rows[0] as S2kRow, 'Shape'), 'SD Section')
+  for (const key of ['Area', 'TorsConst', 'I33', 'I22']) {
+    assert.notEqual(field(rows[0] as S2kRow, key), undefined, `SD 行缺 ${key}`)
+  }
+  assert.ok(result.warnings.some((warning) => warning.code === 'section-sd-fallback'))
   assert.equal(result.skipped.find((group) => group.code === 'frame-section-not-exported')?.count, 1)
 })
 
-test('截面：不等翼缘 H（bb/tb）走 SD 并警告（SAP 行没有 bb/tb 列）', () => {
+test('截面：不等翼缘 H（bb/tb）在 v8 不可表达 → 适配显式拒绝，不静默当等翼缘', () => {
+  // v8 的 I part 只有等翼缘（上下同宽同厚）。v7 旧插件 / 旧夹具里的 bb / tb
+  // 没有 part 字段可落，迁移适配必须**显式警告并跳过**（而不是悄悄按 b / tf 建
+  // 一个"看起来一样、刚度不同"的截面）。
   const unequal: FrameSectionDef = {
     id: 22,
     name: 'H-UNEQUAL',
     shape: 'h',
     params: { h: 0.4, b: 0.2, tw: 0.008, tf: 0.012, bb: 0.25, tb: 0.016 },
   }
-  const result = documentToS2k(
-    makeDocumentV7({
-      frameSections: [unequal],
-      members: [
-        {
-          id: 1031,
-          kind: 'frame',
-          points: [
-            [0, 0, 0],
-            [3, 0, 0],
-          ],
-          sectionId: 22,
-          materialId: 1,
-        },
-      ],
-    }),
+  const adapted = adaptLegacyDefinitions(
+    { materials: [Q355], frameSections: [unequal], surfaceSections: [] },
+    [
+      {
+        id: 1031,
+        kind: 'frame',
+        points: [
+          [0, 0, 0],
+          [3, 0, 0],
+        ],
+        sectionId: 22,
+        materialId: 1,
+      },
+    ],
   )
-  const row = rowsOf(result.text, 'FRAME SECTION PROPERTIES 01')[0]
-  assert.ok(row !== undefined)
-  assert.equal(field(row, 'Shape'), 'SD Section')
-  assert.ok(result.warnings.some((warning) => warning.code === 'section-sd-fallback'))
+  assert.equal(adapted.frameSections.length, 0, '不等翼缘截面不产出 v8 截面')
+  assert.ok(
+    adapted.warnings.some((warning) => /不等翼缘/.test(warning)),
+    `适配必须给出可操作警告，实际：${JSON.stringify(adapted.warnings)}`,
+  )
+  // 引用它的构件保留几何但失去 sectionId（打开会报 member-section-missing，可修）。
+  assert.equal(adapted.members[0]?.['sectionId'], undefined)
 })
 
 /* ───────────────────── 支座 / 释放 / β ───────────────────── */

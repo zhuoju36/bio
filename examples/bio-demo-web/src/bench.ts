@@ -55,7 +55,7 @@
  * 客户端解析在 `public/bench.js`，两边共用同一份布局说明。
  */
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION_V8, NODE_SNAP_TOLERANCE, nodeKey } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, NODE_SNAP_TOLERANCE, nodeKey } from '@building-in-one/bio-struct-analysis'
 
 import { materialOf, rectFrameSection } from './struct-v8.ts'
 import type {
@@ -413,7 +413,6 @@ export function buildBenchDocument(options: BenchModelOptions): DocumentV8Coordi
   ]
 
   return {
-    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name: `基准框架 ${baysX}×${baysY}×${stories}`,
     units: 'SI',

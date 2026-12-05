@@ -85,7 +85,7 @@ function documentWithInvalidMaterial(): ProjectDocumentV8 {
   return {
     ...base,
     materials: base.materials.map((material, index) =>
-      index === 0 ? { ...material, E: -1 } : material,
+      index === 0 ? { ...material, elastic: { ...material.elastic, E: -1 } } : material,
     ),
   }
 }
@@ -146,8 +146,8 @@ test('open/strict：内容层 error → 400，原因与 issues 都要能指出�
   // 错误消息由工作台给出（列出 code 与修法），HTTP 层原样透出。
   assert.match(failure.error, /文档不可自洽|拒绝打开/)
   assert.ok(
-    hasCode(failure.issues, 'material-E-invalid'),
-    `issues 应包含 material-E-invalid，实际：${JSON.stringify(failure.issues)}`,
+    hasCode(failure.issues, 'material-elastic-invalid'),
+    `issues 应包含 material-elastic-invalid，实际：${JSON.stringify(failure.issues)}`,
   )
 })
 
@@ -172,9 +172,9 @@ test('open/editable：内容层 error → 200 + analysisBlocked=true，issues �
   assert.equal(result.analysisBlocked, true, 'editable 打开坏文档必须禁止分析')
   const errors = result.issues.filter((issue) => issue.severity === 'error')
   assert.ok(errors.length > 0, '打开决策口径应列出内容层 error')
-  assert.ok(hasCode(errors, 'material-E-invalid'))
+  assert.ok(hasCode(errors, 'material-elastic-invalid'))
   // 展示口径同样能看到这个 error（没有特化依赖时两份清单一致）。
-  assert.ok(hasCode(result.documentIssues, 'material-E-invalid'))
+  assert.ok(hasCode(result.documentIssues, 'material-elastic-invalid'))
 })
 
 test('open/editable：文件层 error（单位制）仍 400，不放宽', () => {
@@ -273,7 +273,7 @@ test('端到端：editable 打开坏文档 → 快照 analysisBlocked=true → s
   assert.equal(snapshot.analysisBlocked, true, '刷新页面后也必须恢复"只能编辑"')
   assert.ok(
     snapshot.documentIssues !== undefined &&
-      hasCode(snapshot.documentIssues, 'material-E-invalid'),
+      hasCode(snapshot.documentIssues, 'material-elastic-invalid'),
     '快照仍应能展示坏在哪',
   )
 
@@ -292,7 +292,7 @@ test('open：v4 / v5 / v6 文档一律 400（不再支持读取）', () => {
     const legacy = { ...current, formatVersion: version } as unknown as ProjectDocument
     const failure = expectFailure(openRequest(createWorkbench(), { document: legacy }))
     assert.match(failure.error, /format-version-unsupported/)
-    assert.match(failure.error, /只支持 v7/)
+    assert.match(failure.error, /只支持 v8/)
     assert.ok(
       hasCode(failure.issues, 'format-version-unsupported'),
       `v${version} 的 issues 必须点名 format-version-unsupported`,
