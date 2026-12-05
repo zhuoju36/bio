@@ -239,8 +239,8 @@ export const PRIMITIVES_STYLES = `
  *
  * 视觉只有 16×16（不能比一行参数更高，否则行距被它顶开），但用 ::after
  * 把**指针命中区域**扩到 24×24，满足 §10 的指针目标下限；键盘聚焦时
- * 2px focus ring 与其它控件一致。方形小按钮（1px 圆角）比圆形更贴工程
- * 界面的矩形语言，也避免把"圆形"用在与状态/开关无关的地方。
+ * 2px focus ring 与其它控件一致。圆形（50%）与钢结构/混凝土设计插件的
+ * form-kit 一致——用户在两个套件之间切换时，同一个「?」不能是两种形状。
  */
 .bio-ui-field-help,
 .bio-ui-form-row-help {
@@ -251,7 +251,7 @@ export const PRIMITIVES_STYLES = `
   height: 16px;
   padding: 0;
   border: 1px solid var(--bio-line);
-  border-radius: var(--bio-radius-sm);
+  border-radius: 50%;
   background: var(--bio-control-bg);
   color: var(--bio-muted);
   font: inherit;
