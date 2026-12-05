@@ -110,7 +110,10 @@ export const DIALOG_SHELL_STYLES = `
   gap: var(--bio-space-2);
   min-width: 0;
   min-height: 0;
-  padding: var(--bio-space-3);
+  /* 宿主平台的 .bio-dialog-body 已经有 --bio-dialog-padding(12px)：壳再补一份会
+     变成 24px 双份留白（钢/混验算对话框实测）。正文只负责排版，内边距交给
+     平台 body。 */
+  padding: 0;
   overflow: auto;
 }
 
