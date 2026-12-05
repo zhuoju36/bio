@@ -15,28 +15,9 @@ import {
   STABILITY_CURVES,
   STRUCTURAL_SYSTEMS,
 } from './messages.js'
-import {
-  addButton,
-  el,
-  errorBox,
-  field,
-  numberInput,
-  openDialog,
-  useDialogError,
-  selectInput,
-} from './ui.js'
+import { formRow, numberInput, selectInput, suggestLabelWidth, textInput } from './form-kit.js'
+import { addButton, el, errorBox, openDialog, useDialogError } from './ui.js'
 import { forceUnit, formatNumber, lengthUnit } from '../bio-plugin-struct/units.js'
-
-const LENGTH_HINT = '留空 = 取构件几何长度；单位 m'
-
-function boolField(api, label, checked) {
-  const input = el('input', { type: 'checkbox', checked })
-  return field(api, label, el('label', { class: 'bio-steel-check' }, [input, el('span', { text: '打开' })]))
-}
-
-function readCheckbox(node) {
-  return node.querySelector('input[type=checkbox]').checked === true
-}
 
 /* ───────────────────────────── 首选项 ───────────────────────────── */
 
@@ -44,20 +25,47 @@ export async function openPreferencesDialog(api) {
   const state = await steelApi.state()
   const preferences = state.preferences
   const error = errorBox()
+  // 行内表单：标签列按最长标签取整（96–120px），控件列按内容给宽。
+  // 数值 80px（5 位数字 + 步进按钮），下拉 220px；单位由 NumberInput 的
+  // 后缀渲染在同一行，不再写进标签或另起一行。
+  const SELECT_WIDTH = 220
+  const NUMBER_WIDTH = 80
+  const labelWidth = suggestLabelWidth([
+    '规范版本',
+    '结构体系',
+    '抗震设防类别',
+    '抗震等级',
+    'Kx（强轴）',
+    'Ky（弱轴）',
+    'Kz（扭转）',
+    'Lx',
+    'Ly',
+    'Lz',
+    'Cb',
+    'βmx',
+    'βmy',
+    'βt',
+    '截面分类',
+    '稳定曲线（强轴）',
+    '稳定曲线（弱轴）',
+    'D/C 限值',
+    '抗震调整 γRE',
+    '高层（JGJ 99）',
+  ])
   const controls = {
     structuralSystem: selectInput(preferences.structuralSystem, STRUCTURAL_SYSTEMS.map((value) => ({ value, label: value }))),
     seismicCategory: selectInput(preferences.seismicCategory, SEISMIC_CATEGORIES.map((value) => ({ value, label: value }))),
     seismicGrade: selectInput(preferences.seismicGrade, SEISMIC_GRADES.map((value) => ({ value, label: value }))),
-    defaultKx: numberInput(api, preferences.defaultKx, { min: 0.1, max: 10, step: 0.05, ariaLabel: '默认 Kx' }),
-    defaultKy: numberInput(api, preferences.defaultKy, { min: 0.1, max: 10, step: 0.05, ariaLabel: '默认 Ky' }),
-    defaultKz: numberInput(api, preferences.defaultKz, { min: 0.1, max: 10, step: 0.05, ariaLabel: '默认 Kz' }),
-    defaultLx: numberInput(api, preferences.defaultLx, { min: 0, step: 0.1, unit: 'm', ariaLabel: '默认 Lx' }),
-    defaultLy: numberInput(api, preferences.defaultLy, { min: 0, step: 0.1, unit: 'm', ariaLabel: '默认 Ly' }),
-    defaultLz: numberInput(api, preferences.defaultLz, { min: 0, step: 0.1, unit: 'm', ariaLabel: '默认 Lz' }),
-    defaultCb: numberInput(api, preferences.defaultCb, { min: 0.1, max: 10, step: 0.05, ariaLabel: '默认 Cb' }),
-    defaultBetaMx: numberInput(api, preferences.defaultBetaMx, { min: 0.1, step: 0.05, ariaLabel: '默认 βmx' }),
-    defaultBetaMy: numberInput(api, preferences.defaultBetaMy, { min: 0.1, step: 0.05, ariaLabel: '默认 βmy' }),
-    defaultBetaT: numberInput(api, preferences.defaultBetaT, { min: 0.1, step: 0.05, ariaLabel: '默认 βt' }),
+    defaultKx: numberInput(api, preferences.defaultKx, { min: 0.1, max: 10, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'Kx' }),
+    defaultKy: numberInput(api, preferences.defaultKy, { min: 0.1, max: 10, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'Ky' }),
+    defaultKz: numberInput(api, preferences.defaultKz, { min: 0.1, max: 10, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'Kz' }),
+    defaultLx: numberInput(api, preferences.defaultLx, { min: 0, step: 0.1, unit: 'm', width: NUMBER_WIDTH, ariaLabel: 'Lx' }),
+    defaultLy: numberInput(api, preferences.defaultLy, { min: 0, step: 0.1, unit: 'm', width: NUMBER_WIDTH, ariaLabel: 'Ly' }),
+    defaultLz: numberInput(api, preferences.defaultLz, { min: 0, step: 0.1, unit: 'm', width: NUMBER_WIDTH, ariaLabel: 'Lz' }),
+    defaultCb: numberInput(api, preferences.defaultCb, { min: 0.1, max: 10, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'Cb' }),
+    defaultBetaMx: numberInput(api, preferences.defaultBetaMx, { min: 0.1, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'βmx' }),
+    defaultBetaMy: numberInput(api, preferences.defaultBetaMy, { min: 0.1, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'βmy' }),
+    defaultBetaT: numberInput(api, preferences.defaultBetaT, { min: 0.1, step: 0.05, width: NUMBER_WIDTH, ariaLabel: 'βt' }),
     sectionClass: selectInput(preferences.sectionClass, [
       { value: 'auto', label: 'auto（按表 3.5.1 自动判定）' },
       ...SECTION_CLASSES.map((value) => ({ value, label: value })),
@@ -70,39 +78,52 @@ export async function openPreferencesDialog(api) {
       { value: 'auto', label: 'auto（按截面形式给保守默认）' },
       ...STABILITY_CURVES.map((value) => ({ value, label: `${value} 类` })),
     ]),
-    dcLimit: numberInput(api, preferences.dcLimit, { min: 0.5, max: 1, step: 0.01, precision: 2, ariaLabel: 'D/C 限值' }),
+    dcLimit: numberInput(api, preferences.dcLimit, { min: 0.5, max: 1, step: 0.01, precision: 2, width: NUMBER_WIDTH, ariaLabel: 'D/C 限值' }),
   }
   const considerSeismic = el('input', { type: 'checkbox', checked: preferences.considerSeismic })
   const highRise = el('input', { type: 'checkbox', checked: preferences.highRise })
+  // P334 的说明按字段挂到「?」：来源条文/含义/影响不再以常驻段落占掉首选项
+  // 的大半屏；必须常显的只有 D/C 取值范围（hint）和校验错误（就地）。
+  const row = (label, control, options = {}) => formRow(api, label, control, { labelWidth, ...options })
   const content = el('div', {}, [
-    el('p', {
-      class: 'bio-steel-note',
-      text:
-        '规范固定 GB 50017-2017（含 2019-07 勘误）。K = 计算长度系数，L = 计算长度（留空取几何长度）；' +
-        'β 留空 = 按端弯矩自动（8.2.1-5 / -12）；截面分类 auto = 按表 3.5.1；稳定曲线 auto = 按截面形式给保守默认。',
-    }),
-    el('div', { class: 'bio-steel-grid' }, [
-      // P334：每个参数旁一个 `?`，hover / focus 显示来源条文、含义与对 D/C 的影响。
-      field(api, '规范版本（固定）', el('span', { class: 'bio-steel-note', text: 'GB 50017-2017' }), undefined, STEEL_HELP.codeVersion),
-      field(api, '结构体系', controls.structuralSystem, undefined, STEEL_HELP.structuralSystem),
-      field(api, '抗震设防类别', controls.seismicCategory, undefined, STEEL_HELP.seismicCategory),
-      field(api, '抗震等级', controls.seismicGrade, undefined, STEEL_HELP.seismicGrade),
-      field(api, '默认 Kx（强轴）', controls.defaultKx, undefined, STEEL_HELP.Kx),
-      field(api, '默认 Ky（弱轴）', controls.defaultKy, undefined, STEEL_HELP.Ky),
-      field(api, '默认 Kz（扭转，首版仅记录）', controls.defaultKz, undefined, STEEL_HELP.Kz),
-      field(api, '默认 Lx', controls.defaultLx, LENGTH_HINT, STEEL_HELP.Lx),
-      field(api, '默认 Ly', controls.defaultLy, LENGTH_HINT, STEEL_HELP.Ly),
-      field(api, '默认 Lz', controls.defaultLz, LENGTH_HINT, STEEL_HELP.Lz),
-      field(api, '默认 Cb', controls.defaultCb, '乘在 φb 上；默认 1.0', STEEL_HELP.Cb),
-      field(api, '默认 βmx', controls.defaultBetaMx, '留空 = 自动', STEEL_HELP.betaMx),
-      field(api, '默认 βmy', controls.defaultBetaMy, '留空 = 自动', STEEL_HELP.betaMy),
-      field(api, '默认 βt', controls.defaultBetaT, '留空 = 自动', STEEL_HELP.betaT),
-      field(api, '默认截面分类', controls.sectionClass, undefined, STEEL_HELP.sectionClass),
-      field(api, '默认稳定曲线（强轴）', controls.stabilityCurveX, undefined, STEEL_HELP.stabilityCurveX),
-      field(api, '默认稳定曲线（弱轴）', controls.stabilityCurveY, undefined, STEEL_HELP.stabilityCurveY),
-      field(api, 'D/C 限值', controls.dcLimit, '0.5–1.0；用户可比规范更严，不能更松', STEEL_HELP.dcLimit),
-      field(api, '考虑抗震调整 γRE', el('label', { class: 'bio-steel-check' }, [considerSeismic, el('span', { text: '地震组合乘 γRE（稳定 0.80 / 强度 0.75）' })]), undefined, STEEL_HELP.considerSeismic),
-      field(api, '高层（JGJ 99 限值）', el('label', { class: 'bio-steel-check' }, [highRise, el('span', { text: '追加柱长细比 7.3.9 与层间位移提示' })]), undefined, STEEL_HELP.highRise),
+    el('div', { class: 'bio-form-grid' }, [
+      row('规范版本', el('span', { class: 'bio-form-static', text: 'GB 50017-2017' }), { help: STEEL_HELP.codeVersion }),
+      row('结构体系', controls.structuralSystem, { width: SELECT_WIDTH, help: STEEL_HELP.structuralSystem }),
+      row('抗震设防类别', controls.seismicCategory, { width: SELECT_WIDTH, help: STEEL_HELP.seismicCategory }),
+      row('抗震等级', controls.seismicGrade, { width: SELECT_WIDTH, help: STEEL_HELP.seismicGrade }),
+      row('Kx（强轴）', controls.defaultKx, { help: STEEL_HELP.Kx }),
+      row('Ky（弱轴）', controls.defaultKy, { help: STEEL_HELP.Ky }),
+      row('Kz（扭转）', controls.defaultKz, { help: STEEL_HELP.Kz }),
+      row('Lx', controls.defaultLx, { help: STEEL_HELP.Lx }),
+      row('Ly', controls.defaultLy, { help: STEEL_HELP.Ly }),
+      row('Lz', controls.defaultLz, { help: STEEL_HELP.Lz }),
+      row('Cb', controls.defaultCb, { help: STEEL_HELP.Cb }),
+      row('βmx', controls.defaultBetaMx, { help: STEEL_HELP.betaMx }),
+      row('βmy', controls.defaultBetaMy, { help: STEEL_HELP.betaMy }),
+      row('βt', controls.defaultBetaT, { help: STEEL_HELP.betaT }),
+      row('截面分类', controls.sectionClass, { width: SELECT_WIDTH, help: STEEL_HELP.sectionClass }),
+      row('稳定曲线（强轴）', controls.stabilityCurveX, { width: SELECT_WIDTH, help: STEEL_HELP.stabilityCurveX }),
+      row('稳定曲线（弱轴）', controls.stabilityCurveY, { width: SELECT_WIDTH, help: STEEL_HELP.stabilityCurveY }),
+      row('D/C 限值', controls.dcLimit, {
+        hint: '0.5–1.0；可比规范更严，不能更松',
+        help: STEEL_HELP.dcLimit,
+      }),
+      row(
+        '抗震调整 γRE',
+        el('label', { class: 'bio-steel-check' }, [
+          considerSeismic,
+          el('span', { text: '地震组合乘 γRE（稳定 0.80 / 强度 0.75）' }),
+        ]),
+        { help: STEEL_HELP.considerSeismic },
+      ),
+      row(
+        '高层（JGJ 99）',
+        el('label', { class: 'bio-steel-check' }, [
+          highRise,
+          el('span', { text: '追加柱长细比 7.3.9 与层间位移提示' }),
+        ]),
+        { help: STEEL_HELP.highRise },
+      ),
     ]),
     error.node,
   ])
@@ -378,8 +399,8 @@ export async function openGroupsDialog(api) {
     return select
   }
   const labeled = (label, control) =>
-    el('label', { class: 'bio-steel-field', style: 'flex:0 0 auto' }, [
-      el('span', { class: 'bio-steel-label', text: label }),
+    el('label', { class: 'bio-steel-filter' }, [
+      el('span', { class: 'bio-steel-filter-label', text: label }),
       control,
     ])
 
@@ -532,16 +553,20 @@ export async function openGroupsDialog(api) {
     renderGroups()
     renderMembers()
   }
+  const groupLabelWidth = suggestLabelWidth(['设计组 id', '设计组名'])
   const content = el('div', {}, [
     el('p', {
       class: 'bio-steel-note',
-      text:
-        '设计组 = 组名 + 构件集合 + 组级覆盖项。解析优先级：构件覆盖 > 设计组 > 首选项（逐字段继承）。' +
-        '一个构件只允许属于一个设计组；保存时会从其它组移除重复构件。',
+      // 只保留一句影响用户操作的规则；参数级解释交给各字段的「?」。
+      text: '一个构件只允许属于一个设计组；保存时会从其它组移除重复构件。',
     }),
-    el('div', { class: 'bio-steel-grid' }, [
-      field(api, '设计组 id', idInput, '稳定标识；新建时自己起一个，例如 group-1'),
-      field(api, '设计组名', nameInput),
+    el('div', { class: 'bio-form-grid' }, [
+      formRow(api, '设计组 id', idInput, {
+        labelWidth: groupLabelWidth,
+        width: 240,
+        help: '稳定标识；新建时自己起一个，例如 group-1。',
+      }),
+      formRow(api, '设计组名', nameInput, { labelWidth: groupLabelWidth, width: 240 }),
     ]),
     groupTable,
     memberList,
@@ -586,15 +611,18 @@ export async function openGroupsDialog(api) {
 
 /* ───────────────────────── 构件 / 组覆盖项 ───────────────────────── */
 
+// 覆盖表的字段短标签 + 完整说明（title / 错误文案共用）。
+// 8 列覆盖表在 wide(720) 里本来就紧：把"强轴计算长度系数"这类解释从列宽
+// 挪到 title，标签只留 Kx/Lx/Cb，表格才不会为说明文字留出一大截横向滚动。
 const FIELD_DEFS = [
-  { key: 'Kx', label: 'Kx（强轴计算长度系数）', kind: 'number', min: 0.1, max: 10 },
-  { key: 'Ky', label: 'Ky（弱轴计算长度系数）', kind: 'number', min: 0.1, max: 10 },
-  { key: 'Kz', label: 'Kz（扭转，首版仅记录）', kind: 'number', min: 0.1, max: 10 },
-  { key: 'Lx', label: 'Lx（强轴计算长度 m）', kind: 'number', min: 0 },
-  { key: 'Ly', label: 'Ly（弱轴计算长度 m）', kind: 'number', min: 0 },
-  { key: 'Lz', label: 'Lz（扭转计算长度 m）', kind: 'number', min: 0 },
-  { key: 'Cb', label: 'Cb（φb 等效弯矩系数）', kind: 'number', min: 0.1, max: 10 },
-  { key: 'Cm', label: 'Cm（βm 备用值）', kind: 'number', min: 0.1, max: 10 },
+  { key: 'Kx', label: 'Kx', description: '强轴计算长度系数', kind: 'number', min: 0.1, max: 10 },
+  { key: 'Ky', label: 'Ky', description: '弱轴计算长度系数', kind: 'number', min: 0.1, max: 10 },
+  { key: 'Kz', label: 'Kz', description: '扭转计算长度系数（首版仅记录）', kind: 'number', min: 0.1, max: 10 },
+  { key: 'Lx', label: 'Lx', description: '强轴计算长度（m）', kind: 'number', min: 0 },
+  { key: 'Ly', label: 'Ly', description: '弱轴计算长度（m）', kind: 'number', min: 0 },
+  { key: 'Lz', label: 'Lz', description: '扭转计算长度（m）', kind: 'number', min: 0 },
+  { key: 'Cb', label: 'Cb', description: 'φb 等效弯矩系数', kind: 'number', min: 0.1, max: 10 },
+  { key: 'Cm', label: 'Cm', description: 'βm 备用值', kind: 'number', min: 0.1, max: 10 },
   { key: 'betaMx', label: 'βmx', kind: 'number', min: 0.1 },
   { key: 'betaMy', label: 'βmy', kind: 'number', min: 0.1 },
   { key: 'betaT', label: 'βt', kind: 'number', min: 0.1 },
@@ -605,6 +633,8 @@ const FIELD_DEFS = [
   { key: 'dcLimit', label: 'D/C 限值', kind: 'number', min: 0.5, max: 1 },
   { key: 'designSection', label: '设计截面', kind: 'json' },
 ]
+
+const fieldDescription = (def) => def.description ?? def.label
 
 function preferenceValue(preferences, key) {
   if (key === 'Cm' || key === 'betaMx' || key === 'betaMy' || key === 'betaT') return preferences[`default${key[0].toUpperCase()}${key.slice(1)}`] ?? null
@@ -634,7 +664,7 @@ function parseInput(def, raw) {
   if (raw === '') return { present: false }
   if (def.kind === 'number') {
     const value = Number(raw)
-    if (!Number.isFinite(value)) throw new Error(`${def.label} 不是数值：${raw}`)
+    if (!Number.isFinite(value)) throw new Error(`${fieldDescription(def)} 不是数值：${raw}`)
     return { present: true, value }
   }
   if (def.kind === 'enum') return { present: true, value: raw }
@@ -643,7 +673,7 @@ function parseInput(def, raw) {
       const value = JSON.parse(raw)
       return { present: true, value }
     } catch {
-      throw new Error(`${def.label} 不是合法 JSON：${raw}（示例：{"shape":"h","params":{"h":0.4,"b":0.3,"tw":0.01,"tf":0.016}}）`)
+      throw new Error(`${fieldDescription(def)} 不是合法 JSON：${raw}（示例：{"shape":"h","params":{"h":0.4,"b":0.3,"tw":0.01,"tf":0.016}}）`)
     }
   }
   return { present: true, value: raw }
@@ -690,17 +720,23 @@ export async function openMemberDesignDialog(api, options) {
       input = selectInput(initial ?? '', [
         { value: '', label: '（继承）' },
         ...def.options.map((value) => ({ value, label: value })),
-      ])
+      ], { width: 128 })
     } else if (def.kind === 'json') {
-      input = el('input', {
-        class: 'bio-steel-input',
-        type: 'text',
+      // 覆盖值是 JSON 快照：给 260px 让常见 H 型钢对象能一眼读完；更长的
+      // 内容留在输入框内横向滚动，不撑破 8 列覆盖表。
+      input = textInput(initial === undefined || initial === null ? '' : JSON.stringify(initial), {
+        width: 240,
         placeholder: '留空继承；JSON：{"shape":"h","params":{...}}',
-        value: initial === undefined || initial === null ? '' : JSON.stringify(initial),
       })
-      input.classList.add('bio-steel-input-wide')
     } else {
-      input = numberInput(api, initial, { min: def.min, max: def.max, ariaLabel: def.label })
+      input = numberInput(api, initial, {
+        min: def.min,
+        max: def.max,
+        width: 72,
+        // 覆盖表行高/列宽都很紧：不要步进按钮，输入框只留数字本身。
+        stepper: false,
+        ariaLabel: fieldDescription(def),
+      })
     }
     const restore = el('button', { class: 'bio-steel-btn', type: 'button', text: '恢复' })
     restore.addEventListener('click', async () => {
@@ -717,7 +753,7 @@ export async function openMemberDesignDialog(api, options) {
           await steelApi.clearMemberOverride(options.memberId, def.key)
         }
         dialog.close()
-        api.notify?.(`${def.label} 已恢复继承`, 'info')
+        api.notify?.(`${fieldDescription(def)} 已恢复继承`, 'info')
         window.dispatchEvent(new CustomEvent('bio:steel-changed'))
       } catch (failure) {
         error.show(failure instanceof Error ? failure.message : String(failure))
@@ -726,7 +762,7 @@ export async function openMemberDesignDialog(api, options) {
     rows.push({ def, input })
     body.append(
       el('tr', {}, [
-        el('td', { text: def.label }),
+        el('td', { text: def.label, title: def.description === undefined ? def.label : `${def.label}：${def.description}` }),
         el('td', { text: displayValue(defaultValue) }),
         el('td', { text: displayValue(groupValue) }),
         el('td', { text: displayValue(overrideValue) }),
@@ -879,11 +915,15 @@ export async function openMemberPickerDialog(api) {
   const content = el('div', {}, [
     el('p', {
       class: 'bio-steel-note',
-      text:
-        '构件覆盖项优先于设计组与首选项。留空 = 继承；每行可单独恢复。' +
-        '需要编辑设计组覆盖项时，请先从「设计组」对话框进入组覆盖。',
+      text: '构件覆盖项优先于设计组与首选项；留空 = 继承，每行可单独恢复。',
     }),
-    el('div', { class: 'bio-steel-grid' }, [field(api, '构件', select)]),
+    el('div', { class: 'bio-form-grid' }, [
+      formRow(api, '构件', select, {
+        labelWidth: suggestLabelWidth(['构件']),
+        width: 420,
+        help: '需要编辑设计组覆盖项时，请先从「设计组」对话框进入组覆盖。',
+      }),
+    ]),
     error.node,
   ])
   const dialog = openDialog(api, { title: '构件设计覆盖项', content })
