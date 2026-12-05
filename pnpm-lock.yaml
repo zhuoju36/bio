@@ -47,6 +47,9 @@ importers:
       '@building-in-one/bio-geo-model':
         specifier: workspace:*
         version: link:../../packages/bio-geo-model
+      '@building-in-one/bio-geom':
+        specifier: workspace:*
+        version: link:../../packages/bio-geom
       '@building-in-one/bio-host':
         specifier: workspace:*
         version: link:../../packages/bio-host
@@ -164,13 +167,18 @@ importers:
 
   packages/bio-3dm-native:
     dependencies:
-      '@building-in-one/bio-geo':
-        specifier: workspace:*
-        version: link:../bio-geo
-    devDependencies:
       '@building-in-one/bio-3dm':
         specifier: workspace:*
         version: link:../bio-3dm
+      '@building-in-one/bio-geo':
+        specifier: workspace:*
+        version: link:../bio-geo
+      '@building-in-one/bio-geom':
+        specifier: workspace:*
+        version: link:../bio-geom
+      '@building-in-one/bio-occt-native':
+        specifier: workspace:*
+        version: link:../bio-occt-native
 
   packages/bio-bundle:
     dependencies:
@@ -214,13 +222,19 @@ importers:
 
   packages/bio-draft: {}
 
-  packages/bio-geo: {}
+  packages/bio-geo:
+    dependencies:
+      '@building-in-one/bio-geom':
+        specifier: workspace:*
+        version: link:../bio-geom
 
   packages/bio-geo-model:
     dependencies:
       '@building-in-one/bio-geo':
         specifier: workspace:*
         version: link:../bio-geo
+
+  packages/bio-geom: {}
 
   packages/bio-gltf:
     dependencies:

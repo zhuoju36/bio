@@ -51,6 +51,8 @@ export const GEO_FILTER_TYPES = Object.freeze([
   { key: 'annotation', label: '注释', kinds: Object.freeze([...GEO_ANNOTATION_KINDS]) },
   { key: 'planar-surface', label: '矩形面', kinds: Object.freeze(['planar-surface']) },
   { key: 'generated-surface', label: '生成曲面', kinds: Object.freeze(GENERATED_SURFACE_KINDS) },
+  // M1-B2：中性 B-Rep 单独成桶（不是“多重曲面”，几何真值是 geom-core 结构）。
+  { key: 'brep', label: '中性 B-Rep', kinds: Object.freeze(['brep']) },
   { key: 'mesh', label: '网格', kinds: Object.freeze(['mesh']) },
   // P241：块定义与实例同属一个过滤桶；定义不可见但可在左栏选中，
   // 是否可选仍由可见/锁定决定。

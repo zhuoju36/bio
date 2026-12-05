@@ -63,6 +63,7 @@ export const GEO_KIND_LABELS = Object.freeze({
   'offset-surface': '偏移面',
   'shell-surface': '壳面',
   polysurface: '多重曲面',
+  brep: '中性 B-Rep',
   mesh: '网格',
   // 块族（P237/B1 文档层，P241 UI）：定义只在浏览器/属性面板里出现，
   // 实例在视口里展开定义几何显示；两者共用一份中文名。
@@ -152,6 +153,7 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   'offset-surface': 2,
   'shell-surface': 2,
   polysurface: 2,
+  brep: 2,
   // 三角网格是实体表面（比曲面更“厚”）：点 > 线 > 面 > 网格。
   // 一个网格通常包住其它对象，若与面同级会让点中面的用户意外选到外壳。
   mesh: 3,
@@ -169,6 +171,7 @@ export const GEO_GROUPS = Object.freeze([
   { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
   { key: 'annotations', title: '注释', kinds: [...GEO_ANNOTATION_KINDS] },
   { key: 'surfaces', title: '面', kinds: [...GEO_SURFACE_KINDS] },
+  { key: 'breps', title: 'B-Rep', kinds: ['brep'] },
   { key: 'meshes', title: '网格', kinds: ['mesh'] },
   { key: 'blocks', title: '块', kinds: ['block-definition', 'block-instance'] },
 ])
@@ -1338,6 +1341,82 @@ function boundsOfStoredPolySurface(object) {
   if (min === undefined || max === undefined) return null
   return { min, max }
 }
+
+
+/**
+ * 中性 B-Rep 的包围盒（M1-B2）。
+ *
+ * 文档 `bounds` 是导入时按顶点/控制点算好的保守框；坏文档缺字段时回退到
+ * mesh 顶点范围。两处都没有就返回 null，让调用方跳过而不是画一个 0 尺寸盒子。
+ */
+function boundsOfBrepObject(object) {
+  const stored = isRecord(object) ? object.bounds : undefined
+  if (isRecord(stored) && vec(stored.min) !== undefined && vec(stored.max) !== undefined) {
+    return { min: [...stored.min], max: [...stored.max] }
+  }
+  const mesh = isRecord(object) ? object.mesh : undefined
+  if (!isRecord(mesh) || !Array.isArray(mesh.positions) || mesh.positions.length < 3) return null
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (let index = 0; index + 2 < mesh.positions.length; index += 3) {
+    const x = mesh.positions[index]
+    const y = mesh.positions[index + 1]
+    const z = mesh.positions[index + 2]
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (z < minZ) minZ = z
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+    if (z > maxZ) maxZ = z
+  }
+  if (!(maxX >= minX)) return null
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
+}
+
+/** B-Rep 可选显示网格缓存 → 视口几何；没有/坏掉返回 null（回退 bbox 占位）。 */
+function brepMeshGeometry(object) {
+  const mesh = isRecord(object) ? object.mesh : undefined
+  if (!isRecord(mesh)) return null
+  const positions = Array.isArray(mesh.positions) ? mesh.positions : null
+  const indices = Array.isArray(mesh.indices) ? mesh.indices : null
+  if (positions === null || indices === null) return null
+  if (positions.length < 9 || indices.length < 3) return null
+  if (!positions.every((value) => Number.isFinite(value))) return null
+  return { positions, indices }
+}
+
+/** bbox 12 条边的扁平点序列（addSegments 每 2 个点一段）。 */
+function boundsWireSegments(bounds) {
+  const { min, max } = bounds
+  const [x0, y0, z0] = min
+  const [x1, y1, z1] = max
+  const corners = [
+    [x0, y0, z0],
+    [x1, y0, z0],
+    [x1, y1, z0],
+    [x0, y1, z0],
+    [x0, y0, z1],
+    [x1, y0, z1],
+    [x1, y1, z1],
+    [x0, y1, z1],
+  ]
+  const pairs = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ]
+  const segments = []
+  for (const [a, b] of pairs) {
+    segments.push(corners[a], corners[b])
+  }
+  return segments
+}
+
 
 function boundsOfPoints(points) {
   if (!Array.isArray(points) || points.length === 0) return null
@@ -2590,6 +2669,8 @@ export function buildDrawData(document, options = {}) {
     curves: [],
     annotations: [],
     surfaces: [],
+    // M1-B2：中性 B-Rep 没有显示网格时按 bbox 线框占位（M2 再做三角化）。
+    breps: [],
     meshes: [],
     // 块实例：definition 只被引用、不直接绘制；每个实例带展开后的图元数组。
     blocks: [],
@@ -2775,6 +2856,37 @@ export function buildDrawData(document, options = {}) {
       continue
     }
 
+    // 中性 B-Rep（M1-B2）：导入时只有精确拓扑，没有三角化网格。有 mesh 缓存
+    // 就按普通网格画；没有就交给视口的 bbox 线框占位（不阻塞导入）。
+    if (object.kind === 'brep') {
+      const bounds = boundsOfBrepObject(object)
+      if (bounds === null) continue
+      const mesh = brepMeshGeometry(object)
+      if (mesh !== null) {
+        data.meshes.push({
+          id: object.id,
+          kind: 'brep',
+          // 文档里 mesh 是普通数组；three 的 BufferAttribute 只接受 TypedArray。
+          positions: Float32Array.from(mesh.positions),
+          indices: Uint32Array.from(mesh.indices),
+          bounds,
+          topologyComplete: object.topologyComplete === true,
+          ...common,
+        })
+      } else {
+        data.breps.push({
+          id: object.id,
+          kind: 'brep',
+          bounds,
+          edges: boundsWireSegments(bounds),
+          topologyComplete: object.topologyComplete === true,
+          faceCount: Array.isArray(object.brep?.faces) ? object.brep.faces.length : 0,
+          ...common,
+        })
+      }
+      continue
+    }
+
     // 生成曲面（含修剪/缝合历史）：显示网格来自内核（P172），文档层只给元数据；
     // 视口按 `kind` 区分"平面三角形"与"内核 mesh"两条绘制路径。
     if (isSurfaceObject(object)) {
@@ -2875,6 +2987,13 @@ export function collectBounds(document) {
       if (bounds === null) continue
       include(bounds.min)
       include(bounds.max)
+      continue
+    }
+    if (object?.kind === 'brep') {
+      const bounds = boundsOfBrepObject(object)
+      if (bounds === null) continue
+      include(bounds.min)
+      include(bounds.max)
     }
   }
   if (!found) return null
@@ -2922,6 +3041,18 @@ export function objectOutline(document, object) {
     const corners = geometry === null ? null : geometry.corners
     if (!Array.isArray(corners) || corners.length < 3) return null
     return { points: corners, closed: true }
+  }
+  if (object.kind === 'brep') {
+    // 占位/框选都用 bbox 8 角点：M1 没有三角化，不能按真实曲面轮廓判交。
+    const bounds = boundsOfBrepObject(object)
+    if (bounds === null) return null
+    const points = []
+    for (const x of [bounds.min[0], bounds.max[0]]) {
+      for (const y of [bounds.min[1], bounds.max[1]]) {
+        for (const z of [bounds.min[2], bounds.max[2]]) points.push([x, y, z])
+      }
+    }
+    return { points, closed: false }
   }
   if (isSurfaceObject(object)) {
     const geometry = surfaceGeometryOf(document, object)
@@ -3038,6 +3169,15 @@ export function objectCenter(document, id) {
   }
   if (object.kind === 'polysurface') {
     const bounds = boundsOfStoredPolySurface(object)
+    if (bounds === null) return null
+    return [
+      (bounds.min[0] + bounds.max[0]) / 2,
+      (bounds.min[1] + bounds.max[1]) / 2,
+      (bounds.min[2] + bounds.max[2]) / 2,
+    ]
+  }
+  if (object.kind === 'brep') {
+    const bounds = boundsOfBrepObject(object)
     if (bounds === null) return null
     return [
       (bounds.min[0] + bounds.max[0]) / 2,
@@ -3438,6 +3578,29 @@ export function describeObject(document, id, extras = {}) {
           Number.isInteger(face?.triangleCount) ? face.triangleCount : null,
         )
       : []
+  } else if (object.kind === 'brep') {
+    // M1-B2：中性 B-Rep 的计数直接来自拓扑表；面积/体积要内核求值，M1 不给。
+    const brep = isRecord(object.brep) ? object.brep : {}
+    const count = (value) => (Array.isArray(value) ? value.length : 0)
+    summary.faceCount = count(brep.faces)
+    summary.edgeCount = count(brep.edges)
+    summary.vertexCount = count(brep.vertices)
+    summary.trimCount = count(brep.trims)
+    summary.loopCount = count(brep.loops)
+    summary.surfaceCount = count(brep.surfaces)
+    summary.curveCount = count(brep.curves)
+    summary.shellCount = count(brep.shells)
+    summary.topologyComplete = object.topologyComplete === true
+    summary.solid = isRecord(brep.flags) && brep.flags.solid === true
+    summary.neutralBrep = true
+    const bounds = boundsOfBrepObject(object)
+    if (bounds !== null) summary.bounds = bounds
+    summary.meshLoaded =
+      Array.isArray(object.mesh?.positions) && object.mesh.positions.length >= 9
+    summary.triangleCount = summary.meshLoaded
+      ? Math.floor((object.mesh.indices?.length ?? 0) / 3)
+      : 0
+    summary.brepDisplay = summary.meshLoaded ? 'mesh' : 'bbox-wireframe'
   } else if (isSurfaceObject(object)) {
     summary.profileCount = surfaceProfileCount(document, object)
     const geometry = surfaceGeometryOf(document, object)
@@ -3528,7 +3691,14 @@ export function selectionSummary(document, ids) {
 
 /** 按点 / 曲线 / 注释 / 面 / 网格分组（对象列表用），保持文档内顺序。 */
 export function groupObjects(document) {
-  const groups = { points: [], curves: [], annotations: [], surfaces: [], meshes: [] }
+  const groups = {
+    points: [],
+    curves: [],
+    annotations: [],
+    surfaces: [],
+    breps: [],
+    meshes: [],
+  }
   if (!isArchDocument(document)) return groups
   for (const object of document.objects) {
     if (!isRecord(object) || typeof object.id !== 'string') continue
@@ -3536,6 +3706,7 @@ export function groupObjects(document) {
     else if (GEO_CURVE_KINDS.includes(object.kind)) groups.curves.push(object)
     else if (isAnnotationKind(object.kind)) groups.annotations.push(object)
     else if (isSurfaceObject(object)) groups.surfaces.push(object)
+    else if (object.kind === 'brep') groups.breps.push(object)
     else if (object.kind === 'mesh') groups.meshes.push(object)
   }
   return groups
@@ -3676,6 +3847,12 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
     })
     if (inside) hits.push({ id: surface.id, kind: 'planar-surface', distance: 0 })
   }
+  // 中性 B-Rep（M1-B2）：没有 mesh 时按 bbox 线框拾取；有 mesh 时走下面的
+  // 网格三角形路径（kind 仍是 brep）。
+  for (const brep of data.breps ?? []) {
+    if (!brep.visible || brep.locked) continue
+    considerSegments(brep.id, 'brep', brep.edges)
+  }
   // 三角网格（P176/M5b）：真机视口用 Raycaster；无 three 的屏幕拾取按投影三角形
   // 判断，保持与面同一套“点在三角形内”的规则，优先级更低（见 GEO_PICK_PRIORITY）。
   for (const mesh of data.meshes) {
@@ -3705,7 +3882,7 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
         break
       }
     }
-    if (inside) hits.push({ id: mesh.id, kind: 'mesh', distance: 0 })
+    if (inside) hits.push({ id: mesh.id, kind: mesh.kind === 'brep' ? 'brep' : 'mesh', distance: 0 })
   }
 
   return pickByPriority(hits)

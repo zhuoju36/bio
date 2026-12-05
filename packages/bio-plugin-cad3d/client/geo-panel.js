@@ -814,6 +814,40 @@ function appendProps(doc, root, summary, options = {}) {
         `(${formatVec3(summary.bounds.min)}) ~ (${formatVec3(summary.bounds.max)}) m`,
       )
     }
+  } else if (summary.kind === 'brep') {
+    // 中性 B-Rep（M1-B2）：计数来自拓扑表；显示网格/三角化是 M2，M1 只给
+    // bbox 线框占位，不拿估计值冒充面积/体积。
+    add(
+      '面 / 边 / 顶点',
+      `${summary.faceCount ?? 0} 面 / ${summary.edgeCount ?? 0} 边 / ${summary.vertexCount ?? 0} 顶点`,
+      { role: 'brep-topology' },
+    )
+    add(
+      'trim / loop / 壳',
+      `${summary.trimCount ?? 0} trim / ${summary.loopCount ?? 0} loop / ${summary.shellCount ?? 0} 壳`,
+      { role: 'brep-trims' },
+    )
+    add('曲面 / 曲线', `${summary.surfaceCount ?? 0} 曲面 / ${summary.curveCount ?? 0} 曲线`)
+    add(
+      '拓扑完整',
+      summary.topologyComplete === true ? '是（edges/vertices/shells 齐全）' : '否（旧 faces-only）',
+      { role: 'brep-topology-complete' },
+    )
+    add('封闭实体', summary.solid === true ? '是' : '否（开放壳/复合体）')
+    if (Array.isArray(summary.bounds?.min) && Array.isArray(summary.bounds?.max)) {
+      add(
+        '包围盒',
+        `(${formatVec3(summary.bounds.min)}) ~ (${formatVec3(summary.bounds.max)}) m`,
+        { role: 'brep-bounds' },
+      )
+    }
+    add(
+      '显示',
+      summary.brepDisplay === 'mesh'
+        ? `显示网格缓存（${summary.triangleCount ?? 0} 三角）`
+        : 'bbox 线框占位（三角化在 M2；导入不被显示阻塞）',
+      { role: 'brep-display' },
+    )
   } else if (summary.kind === 'planar-surface') {
     if (Array.isArray(summary.corners)) {
       add('角点', `${summary.corners.length} 个`)

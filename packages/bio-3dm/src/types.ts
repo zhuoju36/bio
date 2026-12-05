@@ -32,7 +32,17 @@ export interface Export3dmResult {
 }
 
 /** 3dm 交换层错误码。调用方按 code 分支，不要匹配 message。 */
-export const BIO_3DM_ERROR_CODES = ['bio-3dm-invalid'] as const
+export const BIO_3DM_ERROR_CODES = [
+  'bio-3dm-invalid',
+  /**
+   * 文档含中性 `brep` 对象，但调用方没有提供 3dm Brep 写入字节。
+   *
+   * 3dm Brep 的序列化必须由原生 sidecar（`--write-brep-json`）完成；wasm
+   * 路径没有从控制网构造 ON_Brep 的入口。缺 writer 时**显式失败**，不能把
+   * brep 静默丢成一条 warning——那会让“导出成功”变成假成功。
+   */
+  'bio-3dm-brep-writer-missing',
+] as const
 
 export type Bio3dmErrorCode = (typeof BIO_3DM_ERROR_CODES)[number]
 

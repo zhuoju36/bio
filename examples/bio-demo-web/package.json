@@ -70,7 +70,8 @@
     "@building-in-one/bio-updater": "workspace:*",
     "@building-in-one/bio-viewport": "workspace:*",
     "opencascade.js": "1.1.1",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "@building-in-one/bio-geom": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/prepare-assets.mjs",

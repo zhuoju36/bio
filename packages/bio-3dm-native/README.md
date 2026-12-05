@@ -156,3 +156,43 @@ pnpm --filter @building-in-one/bio-3dm-native test
 C++ 后端静态链接 McNeel **openNURBS**（宽松许可，可静态链接；分发需附许可
 文本）；Python 回退用 **rhino3dm**（MIT）。本包与仓库一致采用
 `MIT OR Apache-2.0`。见 `THIRD_PARTY_LICENSES.md` §1 / §10。
+
+## 中性 B-Rep 导入 / 导出（M1-B2）
+
+原生 C++ 后端默认用 **`--breps-topology`** 读 Brep：sidecar 输出完整
+`topology` 索引表，本包直接映射成文档 `brep` 对象（`GeoBrepDef`），**不调用
+OCCT**。`stats.brepMode` / `stats.brepsTopology` / `stats.brepsJsonBytes` 给出
+本次模式、导入数与中性 JSON 体积。
+
+```ts
+const { document, stats } = await import3dmFromPath('/data/model.3dm', {
+  backend: 'native',
+  maxBreps: 0, // 0 = 全量；缺省 200
+})
+// stats.brepMode === 'neutral'，document.objects 里是 kind:'brep'
+```
+
+- `breps: false`：完全关闭 Brep 导入；
+- `brepFallback: 'occt'`：显式走旧 P362 路径（`--breps` → OCCT 重建
+  `polysurface`），用于差分/回退；缺省 `'none'`；
+- 只有 `faces`、没有 `topology` 的旧 Brep 行仍按中性 Brep 导入，但
+  `topologyComplete=false`（edges/vertices/shells 为空）并给出告警；不偷偷
+  spawn OCCT。需要旧的 `polysurface` 重建请显式 `brepFallback:'occt'`；
+- `maxBreps: 0` 表示全量（中性格局）；OCCT 回退仍把 0 当“关闭”。
+
+导出：`export3dmWithBreps(document, options)` 先用原生 sidecar
+`--write-brep-json` 把 `brep` 对象写成 Brep-only 3dm，再由 `bio-3dm` 合并
+点/曲线/网格/块。没有 sidecar 或没有传入 `brepBytes` 时**显式失败**，不会
+“导出成功但静默少了 Brep”。
+
+```ts
+import { export3dmWithBreps } from '@building-in-one/bio-3dm-native'
+const { bytes, warnings, stats } = await export3dmWithBreps(document, {
+  timeoutMs: 300_000,
+})
+```
+
+实测（206 MiB / 30,552 Brep，Release sidecar）：全量中性导入 15.0 s /
+Node RSS 673 MB（Brep 关闭 5.0 s；旧 OCCT 200 预算 90.7 s）；全量导出 →
+重导入 30,552 个 Brep，拓扑计数（surfaces/curves/trims/loops/faces/edges/
+vertices/shells）逐项一致，3dm 152.5 MB，导出 33.4 s、重导入 16.2 s。

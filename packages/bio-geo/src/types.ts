@@ -6,6 +6,8 @@
  * 外部协议的一部分，改动必须同步升级 `version`。
  */
 
+import type { BioGeomBrep } from '@building-in-one/bio-geom'
+
 /** 米制坐标（右手系，单位 m）。 */
 export type Vec3 = readonly [number, number, number]
 
@@ -24,6 +26,12 @@ export type Vec3 = readonly [number, number, number]
  * `GeoNurbsCurveDef.primitive` 派生提示。项目未上线，**不提供 v1–v4 迁移**：
  * `parseArchDocument` 对旧版本直接报 `geo-version-unsupported`，旧文档需用旧版
  * 客户端重新导出。
+ *
+ * M1-B2 新增中性 `brep` kind（3dm 导入零 OCCT 重建），是**加法式**变化：
+ * 复用 `sf-` 前缀与 `surface` 计数器，不新增必填字段，因此**不升版**；不含
+ * brep 的旧 v5 文档继续按 v5 读写。含 brep 的新文档旧客户端会报未知 kind，
+ * 项目未上线，按“客户端/服务端同版本发布”处理。`polysurface` 保留原语义
+ * （OCCT BRep 字节快照），两种对象并存、各自走自己的显示/导出路径。
  */
 export const ARCH_DOCUMENT_VERSION = 5
 
@@ -59,6 +67,7 @@ export type GeoObjectKind =
   | 'offset-surface'
   | 'shell-surface'
   | 'polysurface'
+  | 'brep'
   | 'mesh'
   | 'linear-dimension'
   | 'text'
@@ -655,6 +664,42 @@ export const GEO_POLYSURFACE_MAX_EDGE_POINTS = 200_000
 export const GEO_MESH_MAX_BYTES = 16 * 1024 * 1024
 
 /**
+ * 中性 B-Rep 文档对象（M1-B2）：3dm 导入的 Rhino `ON_Brep` 以 **geom-core
+ * 中性结构**（surfaces/curves/trims/loops/faces/edges/vertices/shells）直接
+ * 落进文档，不再经 OCCT 重建。
+ *
+ * 为什么不再复用 `polysurface`：`polysurface` 的几何真值是 OCCT 私有的
+ * `BRepTools::Write` 字节，3dm 导出只能退化成网格；而中性结构是 geom-rs 与
+ * 3dm sidecar 的共同交换格式，可以无损写回 3dm（`--write-brep-json`），也是
+ * 后续 M2 三角化/编辑的输入。
+ *
+ * `bounds` 是保守包围盒（顶点 + 控制点），用于取景/拾取与 bbox 占位；显示
+ * 网格 `mesh` 可选，导入时为空（三角化留 M2），客户端按 `bounds` 画线框。
+ * `topologyComplete` 与 `brep.flags.topologyComplete` 必须一致（校验器会报
+ * 不一致），单独存一份是为了属性面板/统计不必深入 brep。
+ */
+export interface GeoBrepDef {
+  kind: 'brep'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 中性 B-Rep 结构（不可变；复制/撤销时深拷贝）。 */
+  brep: BioGeomBrep
+  /** 可选显示网格缓存；导入时为空，M2 三角化后由内核写回。 */
+  mesh?: GeoBrepMeshCache
+  /** 保守包围盒（m），导入时由顶点/控制点计算。 */
+  bounds: { readonly min: Vec3; readonly max: Vec3 }
+  /** 是否完整拓扑（与 `brep.flags.topologyComplete` 一致）。 */
+  topologyComplete: boolean
+  style?: GeoStyle
+}
+
+/** 中性 B-Rep 的可选显示网格缓存（普通数组，与 `GeoBrepObject` 草案一致）。 */
+export interface GeoBrepMeshCache {
+  readonly positions: readonly number[]
+  readonly indices: readonly number[]
+}
+
+/**
  * 三角网格文档对象（P176/M5b）：把 M5a 的 `MeshData` 存成可保存/撤销/图层化的
  * 文档对象。
  *
@@ -1000,6 +1045,7 @@ export type GeoObjectDef =
   | GeoPointDef
   | GeoCurveDef
   | GeoSurfaceObjectDef
+  | GeoBrepDef
   | GeoMeshDef
   | GeoAnnotationDef
   | GeoBlockDef

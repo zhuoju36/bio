@@ -273,8 +273,18 @@ export interface GeoService {
    * `POST /api/geo/export-3dm`：当前文档 → 3dm 字节。
    * 成功体 `{ok, filename, bytesBase64, warnings}`；生成失败 422
    * `geo-3dm-export-failed`（文档本身由 store 保证合法，失败只可能是编码层）。
+   *
+   * `brepBytes`：原生 sidecar（`--write-brep-json`）预生成的 Brep 3dm；文档含
+   * `brep` 对象时由路由层先算好再传进来（服务层本身不 spawn 进程）。缺省时
+   * 文档含 brep 会由 `bio-3dm` 显式报 `bio-3dm-brep-writer-missing`。
    */
-  export3dm(): GeoApiResponse
+  export3dm(brepBytes?: Uint8Array): GeoApiResponse
+  /**
+   * 当前文档的**只读引用**（不深拷贝）：导出 brep 时路由层需要把整份文档交给
+   * `bio-3dm-native`，而 `state()` 会深拷贝约 200 MB（30k brep）的文档。
+   * 调用方不得修改。
+   */
+  documentRef(): ArchDocument
   /**
    * `POST /api/geo/import-dxf` 的写入终点：把转换好的曲线**一次批量创建**
    * （一条 undo）。转换/单位/解析由 `geo-dxf-api.ts` 先做完；这里只负责
@@ -588,6 +598,9 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'editHistory',
     'style',
   ],
+  // 中性 B-Rep（M1-B2）：目前只由 3dm 导入产生，创建接口只接受样式；
+  // 完整几何通过导入/打开写入（避免脚本手拼拓扑绕过校验）。
+  brep: ['kind', 'style'],
   // 网格服务端从 base64 推算计数；triangleCount/vertexCount 允许传但**不信任**。
   mesh: [
     'kind',
@@ -651,6 +664,8 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   // 多重曲面的几何是 BRep 快照，改几何必须重新 capture；patch 只改样式与
   // 逐面颜色（P261，颜色不改 BRep/拓扑）。
   polysurface: ['style', 'faceColors'],
+  // 中性 B-Rep 的几何是内核参数化结构；patch 只允许样式（三角化/编辑在 M2）。
+  brep: ['style'],
   // 计数由服务端从 base64 重算，patch 不接受 triangleCount/vertexCount。
   // `quad`（P288）是可选四边拓扑元数据：只随几何更新一起给，服务端重算计数。
   mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'quad', 'style'],
@@ -1887,6 +1902,14 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   const style = styleResult.value
 
   switch (kind) {
+    case 'brep':
+      // 中性 B-Rep 只能由 3dm 导入产生（或打开合法文档）；脚本拼拓扑会绕过
+      // 几何校验，因此创建入口显式拒绝，而不是接受一个半懂的 brep 字段。
+      return fail(
+        'brep 对象只能由 3dm 导入产生，不能通过创建接口写入；' +
+          '导入后用 PATCH 只能改样式（三角化/编辑在 M2）',
+        'kind',
+      )
     case 'point': {
       const point = parseVec3(body['point'], 'point')
       if (!point.ok) return point
@@ -3451,6 +3474,10 @@ export function createGeoService(options: GeoApiOptions): GeoService {
 
   function state(): GeoApiResponse {
     return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  function documentRef(): ArchDocument {
+    return store.documentRef
   }
 
   function createFromSpec(spec: CreateSpec): GeoObjectId {
@@ -5118,12 +5145,15 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 文档合法性由 store 的写闸门保证，理论上导出失败只可能是编码层；这类
    * 失败不是客户端的参数问题，用 422 `geo-3dm-export-failed` 而不是 400。
    */
-  function export3dm(): GeoApiResponse {
+  function export3dm(brepBytes?: Uint8Array): GeoApiResponse {
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
     let exported: Export3dmResult
     try {
-      exported = export3dmFile(store.document)
+      exported = export3dmFile(
+        store.document,
+        brepBytes === undefined ? {} : { brepBytes },
+      )
     } catch (error) {
       return {
         status: 422,
@@ -5218,6 +5248,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     open,
     import3dm,
     importParsedDocument,
+    documentRef,
     export3dm,
     importDxf,
     script,
