@@ -49,9 +49,27 @@ v7 及更早文件**直接拒绝**（`format-version-unsupported`），不提供
 | `surfaceSections[]` | `SurfaceSection` | 恰好 1 个 `rect` / `circle` part，`thickness` 与几何一致 |
 | `members[]` | `DocumentMemberV8` | 只引用 `sectionId?: string`；**没有 `materialId`** |
 
-截面 part 的几何即形状（`rect` / `circle` / `circle-tube` / `rect-tube` / `I` / `box` /
-`rebar-layer`），材料由 part 的 `materialId` 引用。`role` 与材料 `kind` 必须兼容
+截面 part 的几何即形状（`rect` / `circle` / `circle-tube` / `rect-tube` / `I` /
+`tee` / `channel` / `angle` / `zed` / `box` / `rebar-layer`），材料由 part 的
+`materialId` 引用。`role` 与材料 `kind` 必须兼容
 （`concrete`→concrete，`steel`/`tube`→steel，`rebar`→rebar）。
+
+T / 槽钢 / 角钢 / Z 形的字段口径（米，与 v7 `SectionShapeSpec` 一致）：
+
+| part | 字段 | 形状公式参数 |
+|---|---|---|
+| `tee` | `height / flangeWidth / webThickness / flangeThickness` | `h / bf / tw / tf` |
+| `channel` | 同上 | `h / b / tw / tf` |
+| `angle` | `legA / legB / thickness` | `a / b / t` |
+| `zed` | 同 `channel` | `h / b / tw / tf` |
+
+几何约束：`tee` 的 `tf < h`；`channel` / `zed` 的 `2·tf < h` 且
+`flangeWidth ≥ webThickness`；`angle` 的 `thickness ≤ legA, legB`。违反任一条
+都是 `part-geometry-invalid`（壁厚交叠会让腹板净高为 0 / 负）。
+
+`polygon`（v7 自定义轮廓）在 v8 **明确不支持**：校验报
+`part-polygon-unsupported`，规范 / 设计插件同样给出可读拒绝，绝不静默按矩形或
+箱形处理。
 
 ---
 

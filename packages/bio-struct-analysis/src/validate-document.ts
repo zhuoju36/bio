@@ -161,7 +161,7 @@ import type { ReleaseDof } from './model.ts'
 // 库来源去重与导入去重必须是**同一份判定**：两处各写一份，迟早会漂移成
 // "校验器说没改、导入却认为改过"，于是文档里多出一条看不出原因的重复定义。
 // 这两个函数住在 `libraries.ts`（库契约），这里直接复用。
-import { sameMaterialPhysics, sameSectionDefinition } from './libraries.ts'
+import { sameLegacyMaterialPhysics, sameLegacySectionDefinition } from './libraries.ts'
 // 形状参数表、主轴转角区间与"能不能算"的判定必须与派生层**同一份实现**：
 // 校验器说"参数齐全"、派生却算不出来（或反过来），用户会看到自相矛盾的报告。
 import {
@@ -3667,7 +3667,7 @@ export function validateProjectDocument(
         )
         continue
       }
-      if (sameMaterialPhysics(firstMaterial, material)) continue
+      if (sameLegacyMaterialPhysics(firstMaterial, material)) continue
       add(
         'material-origin-modified',
         `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）与材料 ${formatScalar(firstMaterial.name)}` +
@@ -4041,7 +4041,7 @@ export function validateProjectDocument(
         )
         continue
       }
-      if (sameSectionDefinition(firstSection, section)) continue
+      if (sameLegacySectionDefinition(firstSection, section)) continue
       add(
         'section-origin-modified',
         `截面 ${formatScalar(section.name)}（id ${formatScalar(section.id)}）与截面 ${formatScalar(firstSection.name)}` +
@@ -9158,6 +9158,28 @@ function checkStructMaterial(
   if (material['color'] !== undefined && typeof material['color'] !== 'string') {
     add('material-color-invalid', `${label} 的 color 必须是字符串。`, 'error', `${subjectBase}.color`)
   }
+  // 牌号：v8 把它作为规范强度映射的键（钢/混设计按 grade 查表），空串或
+  // 非字符串都让"按牌号查强度"静默退化成"没有牌号"。
+  const grade: unknown = material['grade']
+  if (grade !== undefined && (typeof grade !== 'string' || grade.trim().length === 0)) {
+    add(
+      'material-grade-invalid',
+      `${label} 的 grade=${describeValue(grade)} 必须是非空字符串（如 C30 / Q355 / HRB400）；` +
+        '设计规范按它查强度设计值，空串会让牌号静默消失。',
+      'error',
+      `${subjectBase}.grade`,
+    )
+  }
+  const originIssue = originProblem(material['origin'])
+  if (originIssue !== undefined) {
+    add(
+      'material-origin-invalid',
+      `${label} 的 origin 不合法：${originIssue}；该来源会被当成无来源，` +
+        'ADR-0019 的溯源与从库导入去重会被静默绕过。',
+      'error',
+      `${subjectBase}.origin`,
+    )
+  }
 }
 
 /** role → 允许的材料 kind（ADR-0059「校验」）；`other` 不限制。 */
@@ -9227,6 +9249,20 @@ function checkSectionPart(
 
   const shape: unknown = part['shape']
   if (!includesValue(SECTION_PART_SHAPES, shape)) {
+    if (shape === 'polygon') {
+      // v7 的自定义轮廓：v8 阶段**明确不支持**，不静默当矩形 / 箱形。
+      // 轮廓点列没有对应的 part 字段；静默丢弃会让"看起来建了异形截面、
+      // 实际按别的形状算"同时成立。
+      add(
+        'part-polygon-unsupported',
+        `${label} 的 shape 是 'polygon'（v7 自定义轮廓）：v8 当前不支持 polygon part，` +
+          '不会静默按矩形 / 箱形处理。请改用 rect / circle / 管 / H / T / 槽 / 角 / Z / 箱形等已注册 part 形状，' +
+          '或在设计插件里显式给出截面特性。',
+        'error',
+        `${partPath}.shape`,
+      )
+      return
+    }
     add(
       'part-shape-invalid',
       `${label} 的 shape=${describeValue(shape)} 不是 ${SECTION_PART_SHAPES.join(' / ')} 之一。`,
@@ -9278,6 +9314,64 @@ function checkSectionPart(
       checkPositiveDimension(geometry['webThickness'], 'part-geometry-invalid', `${label} 的 webThickness`, `${partPath}.webThickness`, add)
       checkPositiveDimension(geometry['flangeThickness'], 'part-geometry-invalid', `${label} 的 flangeThickness`, `${partPath}.flangeThickness`, add)
       break
+    case 'tee':
+    case 'channel':
+    case 'zed': {
+      // 三种"翼缘 + 腹板"形状的参数键一致（height / flangeWidth / webThickness /
+      // flangeThickness）；差别只在**翼缘板件数**：tee 一片、channel/zed 两片。
+      const heightOk = checkPositiveDimension(geometry['height'], 'part-geometry-invalid', `${label} 的 height`, `${partPath}.height`, add)
+      const flangeOk = checkPositiveDimension(geometry['flangeWidth'], 'part-geometry-invalid', `${label} 的 flangeWidth`, `${partPath}.flangeWidth`, add)
+      const webOk = checkPositiveDimension(geometry['webThickness'], 'part-geometry-invalid', `${label} 的 webThickness`, `${partPath}.webThickness`, add)
+      const flangeThicknessOk = checkPositiveDimension(geometry['flangeThickness'], 'part-geometry-invalid', `${label} 的 flangeThickness`, `${partPath}.flangeThickness`, add)
+      if (heightOk && flangeThicknessOk) {
+        const height = geometry['height'] as number
+        const flangeThickness = geometry['flangeThickness'] as number
+        const webNet = shape === 'tee' ? height - flangeThickness : height - 2 * flangeThickness
+        if (!(webNet > 0)) {
+          add(
+            'part-geometry-invalid',
+            `${label} 的 ${shape === 'tee' ? 'h − tf' : 'h − 2·tf'}=${webNet} 必须大于 0：` +
+              '翼缘厚度超过截面高，腹板净高为 0 / 负，几何不成立（翼缘与腹板交叠）。',
+            'error',
+            `${partPath}.flangeThickness`,
+          )
+        }
+      }
+      if (flangeOk && webOk) {
+        const flangeWidth = geometry['flangeWidth'] as number
+        const webThickness = geometry['webThickness'] as number
+        if (!(flangeWidth >= webThickness)) {
+          add(
+            'part-geometry-invalid',
+            `${label} 的 flangeWidth=${flangeWidth} 必须不小于 webThickness=${webThickness}：` +
+              '翼缘伸不出腹板，翼缘宽厚比与面积都会失去几何意义。',
+            'error',
+            `${partPath}.flangeWidth`,
+          )
+        }
+      }
+      break
+    }
+    case 'angle': {
+      const legAOk = checkPositiveDimension(geometry['legA'], 'part-geometry-invalid', `${label} 的 legA`, `${partPath}.legA`, add)
+      const legBOk = checkPositiveDimension(geometry['legB'], 'part-geometry-invalid', `${label} 的 legB`, `${partPath}.legB`, add)
+      const thicknessOk = checkPositiveDimension(geometry['thickness'], 'part-geometry-invalid', `${label} 的 thickness`, `${partPath}.thickness`, add)
+      if (legAOk && legBOk && thicknessOk) {
+        const legA = geometry['legA'] as number
+        const legB = geometry['legB'] as number
+        const thickness = geometry['thickness'] as number
+        if (!(thickness <= legA && thickness <= legB)) {
+          add(
+            'part-geometry-invalid',
+            `${label} 的 thickness=${thickness} 必须不大于两条肢长（legA=${legA}、legB=${legB}）：` +
+              '肢厚超过肢长时两肢交叠，L 形轮廓不成立。',
+            'error',
+            `${partPath}.thickness`,
+          )
+        }
+      }
+      break
+    }
     case 'box': {
       const widthOk = checkPositiveDimension(geometry['width'], 'part-geometry-invalid', `${label} 的 width`, `${partPath}.width`, add)
       const heightOk = checkPositiveDimension(geometry['height'], 'part-geometry-invalid', `${label} 的 height`, `${partPath}.height`, add)
@@ -9417,6 +9511,16 @@ function checkFrameSection(
       `frameSections[${index}].kind`,
     )
     return
+  }
+  const originIssue = originProblem(section['origin'])
+  if (originIssue !== undefined) {
+    add(
+      'section-origin-invalid',
+      `${label} 的 origin 不合法：${originIssue}；该来源会被当成无来源，` +
+        'ADR-0019 的溯源与从库导入去重会被静默绕过。',
+      'error',
+      `frameSections[${index}].origin`,
+    )
   }
 
   const parts: unknown = section['parts']

@@ -12,6 +12,10 @@ import {
   validateCombinationGeneration,
   validateDocumentForOpen,
   validateForAnalysis,
+  materialFromLibrary,
+  sectionFromLibrary,
+  sameMaterialPhysics,
+  sameSectionDefinition,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
@@ -24,6 +28,7 @@ import type {
   CombinationGeneration,
   CombinationGeneratorRegistry,
   CombinationGeneratorSpec,
+  DefinitionOrigin,
   DocumentIssue,
   DocumentMemberV8,
   DocumentPlasticHinge,
@@ -1074,35 +1079,75 @@ export class StructWorkbench implements StructAnalysisService {
    * 之后再次导入会得到一条**新**定义，而文档里旧的定义原封不动——
    * 这正是"库升级不得静默改变历史计算"的落地方式。
    */
-  importMaterial(libraryId: string, entryId: string): number {
+  importMaterial(libraryId: string, entryId: string): string {
     this.#assertNotRunning('从材料库导入')
     const library = this.#requireLibrary(libraryId, 'material')
     const entry = library.get(entryId)
     if (entry === undefined) throw unknownEntryError('材料', library, entryId)
-    // v8（ADR-0059）的材料是独立对象（E kPa / density kN/m³ + grade / design），
-    // 而库仍按 v6 的 `MaterialSnapshot` 提供物理量（Pa / kg/m³），也没有 `grade`。
-    // 直接在 v8 文档上做"库条目 → 材料对象"的映射会把规范牌号丢掉（M_pl 就没了
-    // 依据）；本期显式失败，等库契约（ADR-0019）迁到 v8 后再接通。
-    throw new Error(
-      'library-import-unsupported-v8: 材料库导入尚未适配 v8 材料对象（ADR-0059）。' +
-        'v8 材料需要 `elastic { E(kPa), density(kN/m³) }` 与规范 `grade`，' +
-        '而当前库条目只给 v6 物理量（Pa / kg/m³）且没有牌号；静默换单位/丢牌号会让' +
-        '承载力失去依据。请按 v8 材料手动新建，或等库契约迁移后再导入。',
+
+    // 转换即校验：条目缺字段 / 单位不是 v8（E kPa、density kN/m³）/ 带 v6 顶层
+    // 强度字段时在这里失败，而不是把一个坏定义写进文档再等派生报错。
+    const definition = materialFromLibrary(library, entry)
+    const store = this.#requireStore()
+
+    // 去重只看"同来源 + 物理量相同"：**不比较 libraryVersion**（库升级但数值
+    // 没变时复用已有实体即可；数值变了物理量对不上，走新建，旧定义保留）。
+    const existing = store
+      .materials()
+      .find(
+        (material) =>
+          isFromLibraryEntry(material.origin, libraryId, entryId) &&
+          sameMaterialPhysics(material, definition),
+      )
+    if (existing !== undefined) return existing.id
+
+    // 名称冲突：同名的另一条材料（来源不同或数值被改过）不能静默覆盖，
+    // 也不能制造两条同名定义（界面 / 计算书按名字列项会分不清）。
+    const name = uniqueDefinitionName(
+      definition.name,
+      store.materials().map((material) => material.name),
     )
+    let createdId = ''
+    this.edit((editable) => {
+      createdId = editable.addMaterial({ ...definition, name })
+    })
+    return createdId
   }
 
-  /** 从截面库导入一个截面定义（v8 尚未适配，显式失败，见上）。 */
-  importSection(libraryId: string, entryId: string): number {
+  /**
+   * 从截面库导入一个截面定义，返回文档内的新实体 id。
+   *
+   * v8 截面是 `parts[]`；库条目的 part 用材料**名**引用材料，这里按文档里
+   * 已有的材料解析成 `materialId`（详见 `sectionFromLibrary`）：材料名缺失 /
+   * 同名冲突 / role 与材料 kind 不匹配都显式失败，绝不自动新建材料或丢弃 part。
+   * 去重口径是"同来源 + 构成完全相同"；名称冲突同样加后缀而不是覆盖。
+   */
+  importSection(libraryId: string, entryId: string): string {
     this.#assertNotRunning('从截面库导入')
     const library = this.#requireLibrary(libraryId, 'section')
     const entry = library.get(entryId)
     if (entry === undefined) throw unknownEntryError('截面', library, entryId)
-    throw new Error(
-      'library-import-unsupported-v8: 截面库导入尚未适配 v8 截面 parts（ADR-0059）。' +
-        'v8 的截面是 `parts[]`（几何 + materialId），库条目仍按 v6 的 `shape/params` 提供；' +
-        '静默转换会丢掉 part 角色与材料引用，导致组合截面被当成均质截面。' +
-        '请按 v8 截面手动新建，或等库契约迁移后再导入。',
+
+    const store = this.#requireStore()
+    const definition = sectionFromLibrary(library, entry, store.materials())
+    const existing = store
+      .frameSections()
+      .find(
+        (section) =>
+          isFromLibraryEntry(section.origin, libraryId, entryId) &&
+          sameSectionDefinition(section, definition),
+      )
+    if (existing !== undefined) return existing.id
+
+    const name = uniqueDefinitionName(
+      definition.name,
+      store.frameSections().map((section) => section.name),
     )
+    let createdId = ''
+    this.edit((editable) => {
+      createdId = editable.addFrameSection({ ...definition, name })
+    })
+    return createdId
   }
 
   /* ─────────────────────── 规则框架参数化生成 ─────────────────────── */
@@ -3532,6 +3577,40 @@ function unknownEntryError(
     `${kindLabel}库 ${describeLibrary(library)} 没有条目 ${JSON.stringify(entryId)}；` +
       `可用条目：${listText}。请检查 entryId 是否拼错。`,
   )
+}
+
+/** 定义是否来自指定库条目的快照（`origin` 只用于溯源与去重）。 */
+function isFromLibraryEntry(
+  origin: DefinitionOrigin | undefined,
+  libraryId: string,
+  entryId: string,
+): boolean {
+  return (
+    origin !== undefined &&
+    origin.kind === 'library' &&
+    origin.libraryId === libraryId &&
+    origin.entryId === entryId
+  )
+}
+
+/**
+ * 给导入的定义取一个文档内唯一的名字。
+ *
+ * 库条目的文档实体名取 `entryId`（稳定标识）；同名但内容不同的定义不能覆盖
+ * 已有实体，也不能制造两条同名定义（界面 / 计算书按名字列项会分不清）。
+ * 冲突时依次尝试 `名字（库 id 版本）`、`名字（2）`、`名字（3）`……
+ * 只在确实冲突时才改名，正常导入的名字保持与库条目一致。
+ */
+function uniqueDefinitionName(desired: string, existing: readonly string[]): string {
+  if (!existing.includes(desired)) return desired
+  const taken = new Set(existing)
+  let index = 2
+  let candidate = `${desired}（${index}）`
+  while (taken.has(candidate)) {
+    index += 1
+    candidate = `${desired}（${index}）`
+  }
+  return candidate
 }
 
 /**

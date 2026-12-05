@@ -1,54 +1,38 @@
 /**
- * GB 常用截面库 —— 只给**几何参数**，截面特性由形状公式计算。
+ * GB 常用截面库（v8）—— 只给**几何 part**，截面特性由形状公式计算。
  *
- * ## 为什么不再自带 `properties`
+ * ## v8 契约（ADR-0059 P1-F）
  *
- * 旧的库条目把 `A/Iu/Iv/J` 写死在数据里，属性公式一改，库里就多出第二套真相；
- * 而且 `H`/`box` 这类"派生层算不出来的形状"只能靠写死特性绕过——形状名实际上
- * 只是个标签。现在 `section-shapes.ts` 为每个形状提供了公式，库条目只给
- * **可核对的名义尺寸**（`params`），特性由派生层按公式算：
+ * 库条目不再有 `shape / params / properties`，而是 `parts`：
  *
- *  - 公式修正后全库自动跟随，不需要逐条改数；
- *  - 与规格表有差异时（例如含圆角），应当**另建"规格表库"**并在条目里显式给
- *    `properties` 覆盖，而不是把公式结果冻结进本库。
+ *  - 每个 part 是该截面的一块几何 + `role` + 材料**名**（如 `Q355`）；
+ *  - 导入时由 workbench / `sectionFromLibrary` 按文档材料名解析成 `materialId`；
+ *  - `properties` 不再是库字段：`A/Iu/Iv/J/W/Wpl/As` 由 part 形状公式现场计算，
+ *    公式修正后全库自动跟随，库里不会多出第二套真相。
  *
  * ## 尺寸来源与口径
  *
  * - H 型钢 `HW200×200 / HW300×300 / HM294×200` 取 GB/T 11263-2017 的
  *   **名义尺寸**（`h / b / tw / tf`，单位米），**不含圆角（r）**；
  * - 箱形 `200×200×12` 为焊接箱形截面的常见名义尺寸（外廓 200、壁厚 12）；
- * - 槽钢 `[20a` 取 GB/T 706-2016 的名义尺寸（`h / b / tw / tf`），不含圆角；
- * - 等边角钢 `L100×10` 取 GB/T 706-2016 的名义尺寸（`a = b = 100`、`t = 10`）；
- * - 圆管 `Φ400×12` 与冷弯 Z 形 `Z200×70×2.5` 标注为**示例值**：
+ * - 槽钢 `[20a`、等边角钢 `L100×10` 取 GB/T 706-2016 的名义尺寸，不含圆角；
+ * - 圆管 `Φ400×12`、T 形 `T200×200` 与冷弯 Z 形 `Z200×70×2.5` 标注为**示例值**：
  *   它们是常见做法的取值，不承诺对应某一版规格表。
  *
  * ## 与规格表（含圆角）的偏差
  *
- * 忽略圆角会系统性低估面积与强轴惯性矩：圆角把材料加在翼缘与腹板交界处，
- * 离形心远，对 `Iu` 的贡献大于对面积的贡献。本库（名义尺寸、无圆角）与
- * GB/T 11263 规格表值的偏差大致是：
- *
- * | 型号 | A 偏差 | Iu 偏差 | Iv 偏差 |
- * |---|---|---|---|
- * | HW200×200×8×12 | −2.3% | −2.3% | +0.7% |
- * | HW300×300×10×15 | −2.3% | −2.3% | +0.0% |
- * | HM294×200×8×12 | −4.7% | −4.7% | +1.1% |
- *
- * 偏差**全部来自圆角**，不是公式写错：把 `r` 计入后与规格表基本吻合。
- * 需要与规范表逐位对照的项目请自建"规格表库"（条目给 `properties`），
- * 或者接受这 2%–5% 的保守偏差（本库的 A、Iu 偏小 = 偏安全）。
+ * 忽略圆角会系统性低估面积与强轴惯性矩（圆角把材料加在翼缘与腹板交界处，
+ * 离形心远）。本库（名义尺寸、无圆角）的 A / Iu 相对规格表偏小 2%–5%，
+ * 偏差**全部来自圆角**，不是公式写错；需要与规范表逐位对照的项目请自建
+ * "规格表库"（导入的 `FrameSection` 可手工改尺寸，或另给显式特性），
+ * 或者接受这个偏小的保守偏差。
  *
  * ## 其它口径
  *
  * - `J` 是薄壁近似（开口 `Σ(b·t³)/3`、闭口 `4·Am²·t/s_m`），不计圆角与翘曲；
- * - 全部尺寸**米**：`params` 与 `FrameSectionDef` 同形，界面显示 mm 是 UI 的换算，
- *   文档层若混进 mm，一处定义会让二十根梁的刚度差 1000 倍且不会报错；
- * - 本库只含**几何**：不含材料、更不含强度（强度归规范插件，ADR-0019 §四）；
+ * - 全部尺寸**米**：界面显示 mm 是 UI 的换算，文档层混进 mm 会让刚度差 1000 倍；
+ * - 本库只含**几何**：材料用名字引用（`Q355`），导入前需先在文档里导入该材料；
  * - 库版本 `2024-11` 只用于回答"这份数据从哪版库来"（导入时写进 `origin`）。
- *
- * 条目的 `name`（`'HW300×300 H 型钢'`）只给库选择列表显示；导入到文档后
- * `FrameSectionDef.name` 取 `entryId`（`'HW300x300'`，工程上的型号写法），
- * 与材料库同一口径：文档实体名是稳定标识，不是可编辑的显示字符串。
  */
 
 import type { LibrarySpec, SectionLibraryEntry } from '@building-in-one/bio-struct-analysis'
@@ -56,63 +40,165 @@ import type { LibrarySpec, SectionLibraryEntry } from '@building-in-one/bio-stru
 /**
  * 本库全部截面条目（**顺序即选择器展示顺序**）。
  *
- * 每条只给 `shape + params`，特性由 `section-shapes.ts` 的内置公式计算。
- * 尺寸一律**米**；参数含义见各形状的 `SectionParamSpec`（界面提示与文档来自同一张表）。
+ * 尺寸一律**米**；part 的字段名按 v8 `SectionPart` 的工程叫法
+ * （`height / flangeWidth / webThickness / flangeThickness / legA / legB / thickness`）。
  */
 export const GB_CN_SECTION_ENTRIES: readonly SectionLibraryEntry[] = [
   // ── H 型钢（GB/T 11263-2017 名义尺寸，忽略圆角） ──────────────────
   {
     entryId: 'HW200x200',
     name: 'HW200×200 H 型钢',
-    shape: 'h',
-    params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'I',
+        height: 0.2,
+        flangeWidth: 0.2,
+        webThickness: 0.008,
+        flangeThickness: 0.012,
+      },
+    ],
   },
   {
     entryId: 'HW300x300',
     name: 'HW300×300 H 型钢',
-    shape: 'h',
-    params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'I',
+        height: 0.3,
+        flangeWidth: 0.3,
+        webThickness: 0.01,
+        flangeThickness: 0.015,
+      },
+    ],
   },
   {
     entryId: 'HM294x200',
     name: 'HM294×200 H 型钢',
-    shape: 'h',
-    params: { h: 0.294, b: 0.2, tw: 0.008, tf: 0.012 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'I',
+        height: 0.294,
+        flangeWidth: 0.2,
+        webThickness: 0.008,
+        flangeThickness: 0.012,
+      },
+    ],
   },
   // ── 焊接箱形（常见名义尺寸） ────────────────────────────────────
   {
     entryId: 'BOX200x200x12',
     name: '箱形 200×200×12',
-    shape: 'box',
-    params: { b: 0.2, h: 0.2, t: 0.012 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'box',
+        width: 0.2,
+        height: 0.2,
+        wallThickness: 0.012,
+      },
+    ],
   },
   // ── 圆管（**示例值**：常见做法，不对应特定规格表） ─────────────────
   {
     entryId: 'CHS400x12',
     name: '圆管 Φ400×12（示例值）',
-    shape: 'ring',
-    params: { d: 0.4, t: 0.012 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'circle-tube',
+        outer: 0.4,
+        thickness: 0.012,
+      },
+    ],
   },
   // ── 槽钢（GB/T 706-2016 [20a 名义尺寸，忽略圆角） ──────────────────
   {
     entryId: 'C20a',
     name: '槽钢 [20a',
-    shape: 'channel',
-    params: { h: 0.2, b: 0.073, tw: 0.007, tf: 0.011 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'channel',
+        height: 0.2,
+        flangeWidth: 0.073,
+        webThickness: 0.007,
+        flangeThickness: 0.011,
+      },
+    ],
   },
   // ── 等边角钢（GB/T 706-2016 L100×10 名义尺寸，忽略圆角） ────────────
   {
     entryId: 'L100x10',
     name: '角钢 L100×10',
-    shape: 'angle',
-    params: { a: 0.1, b: 0.1, t: 0.01 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'angle',
+        legA: 0.1,
+        legB: 0.1,
+        thickness: 0.01,
+      },
+    ],
+  },
+  // ── T 形（**示例值**：常见焊接 T 形） ─────────────────────────────
+  {
+    entryId: 'T200x200',
+    name: 'T 形 T200×200（示例值）',
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'tee',
+        height: 0.2,
+        flangeWidth: 0.2,
+        webThickness: 0.008,
+        flangeThickness: 0.012,
+      },
+    ],
   },
   // ── 冷弯 Z 形（**示例值**：不含卷边的简化几何） ─────────────────────
   {
     entryId: 'Z200x70x2.5',
     name: 'Z 型檩条 Z200×70×2.5（示例值，不含卷边）',
-    shape: 'zed',
-    params: { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'zed',
+        height: 0.2,
+        flangeWidth: 0.07,
+        webThickness: 0.0025,
+        flangeThickness: 0.0025,
+      },
+    ],
   },
 ]
 

@@ -165,6 +165,65 @@ test('均匀截面：每种 part 的 A/Iu/Iv/J/As 与 v7 形状公式一致（�
       shape: 'box',
       params: { b: 0.4, h: 0.3, t: 0.012 },
     },
+    {
+      label: 'tee → tee',
+      part: {
+        id: 'part-1',
+        role: 'steel',
+        materialId: STEEL.id,
+        shape: 'tee',
+        height: 0.3,
+        flangeWidth: 0.2,
+        webThickness: 0.01,
+        flangeThickness: 0.015,
+      },
+      shape: 'tee',
+      params: { h: 0.3, bf: 0.2, tw: 0.01, tf: 0.015 },
+    },
+    {
+      label: 'channel → channel',
+      part: {
+        id: 'part-1',
+        role: 'steel',
+        materialId: STEEL.id,
+        shape: 'channel',
+        height: 0.2,
+        flangeWidth: 0.073,
+        webThickness: 0.007,
+        flangeThickness: 0.011,
+      },
+      shape: 'channel',
+      params: { h: 0.2, b: 0.073, tw: 0.007, tf: 0.011 },
+    },
+    {
+      label: 'angle → angle',
+      part: {
+        id: 'part-1',
+        role: 'steel',
+        materialId: STEEL.id,
+        shape: 'angle',
+        legA: 0.1,
+        legB: 0.1,
+        thickness: 0.01,
+      },
+      shape: 'angle',
+      params: { a: 0.1, b: 0.1, t: 0.01 },
+    },
+    {
+      label: 'zed → zed',
+      part: {
+        id: 'part-1',
+        role: 'steel',
+        materialId: STEEL.id,
+        shape: 'zed',
+        height: 0.2,
+        flangeWidth: 0.07,
+        webThickness: 0.0025,
+        flangeThickness: 0.0025,
+      },
+      shape: 'zed',
+      params: { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 },
+    },
   ]
   for (const item of cases) {
     const expected = compute(item.shape, item.params)
@@ -223,6 +282,106 @@ test('part.offset：平行轴定理把自身惯性矩与 A·d² 相加', () => {
   close(moved['Iu'], Number(base['Iu']), '单 part 的 Iu 不因平移改变')
   close(moved['Iv'], Number(base['Iv']), '单 part 的 Iv 不因平移改变')
   assert.deepEqual(moved['centroidOffset'], [0.5, 0.25])
+})
+
+test('组合截面：T / 槽钢 / 角钢 / Z 形 part 的换算截面按平行轴参与（含自身形心偏移）', () => {
+  const n = (STEEL.elastic.E * 1000) / (C30.elastic.E * 1000)
+  const concrete = { b: 0.6, h: 0.8 }
+  const concreteComputed = compute('rect', concrete)
+  // 混凝土 part 形心在原点；钢 part 加一个整体偏移，检验"平行轴定理 + 自身形心"。
+  const offset = [0.21, 0.12] as const
+  const parts = [
+    { id: 'part-1', role: 'concrete', materialId: C30.id, shape: 'rect', width: concrete.b, height: concrete.h },
+    {
+      id: 'part-2',
+      role: 'steel',
+      materialId: STEEL.id,
+      shape: 'tee',
+      height: 0.3,
+      flangeWidth: 0.2,
+      webThickness: 0.01,
+      flangeThickness: 0.015,
+      offset,
+    },
+    {
+      id: 'part-3',
+      role: 'steel',
+      materialId: STEEL.id,
+      shape: 'channel',
+      height: 0.2,
+      flangeWidth: 0.073,
+      webThickness: 0.007,
+      flangeThickness: 0.011,
+      offset: [-0.2, -0.15] as const,
+    },
+    {
+      id: 'part-4',
+      role: 'steel',
+      materialId: STEEL.id,
+      shape: 'zed',
+      height: 0.2,
+      flangeWidth: 0.07,
+      webThickness: 0.0025,
+      flangeThickness: 0.0025,
+    },
+    {
+      id: 'part-5',
+      role: 'steel',
+      materialId: STEEL.id,
+      shape: 'angle',
+      legA: 0.1,
+      legB: 0.08,
+      thickness: 0.01,
+      offset: [0.1, -0.1] as const,
+    },
+  ] as const
+  const section: FrameSection = {
+    id: 'sec-1',
+    name: 'SRC（含 T / 槽 / 角 / Z）',
+    family: 'frame',
+    kind: 'composite',
+    composite: { type: 'SRC', referenceMaterialId: C30.id },
+    parts,
+  }
+
+  // 手算：逐 part 取形状公式的几何 + 自身形心偏移，再按 n_i 加权、平行轴。
+  const mapped = [
+    { computed: concreteComputed, part: parts[0]! },
+    { computed: compute('tee', { h: 0.3, bf: 0.2, tw: 0.01, tf: 0.015 }), part: parts[1]! },
+    { computed: compute('channel', { h: 0.2, b: 0.073, tw: 0.007, tf: 0.011 }), part: parts[2]! },
+    { computed: compute('zed', { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 }), part: parts[3]! },
+    { computed: compute('angle', { a: 0.1, b: 0.08, t: 0.01 }), part: parts[4]! },
+  ]
+  let sumNA = 0
+  let sumNAy = 0
+  let sumNAz = 0
+  let sumNIu = 0
+  let sumNIv = 0
+  for (const [index, entry] of mapped.entries()) {
+    const weight = index === 0 ? 1 : n
+    const [cy, cz] = entry.computed.centroidOffset ?? [0, 0]
+    const [oy, oz] = ('offset' in entry.part ? entry.part.offset : undefined) ?? [0, 0]
+    const y = cy + oy
+    const z = cz + oz
+    sumNA += weight * entry.computed.A
+    sumNAy += weight * entry.computed.A * y
+    sumNAz += weight * entry.computed.A * z
+    sumNIu += weight * (entry.computed.Iu + entry.computed.A * z ** 2)
+    sumNIv += weight * (entry.computed.Iv + entry.computed.A * y ** 2)
+  }
+  const yBar = sumNAy / sumNA
+  const zBar = sumNAz / sumNA
+  const expectedIu = sumNIu - sumNA * zBar ** 2
+  const expectedIv = sumNIv - sumNA * yBar ** 2
+
+  const props = propsOf(section, [C30, STEEL])
+  close(props['A'], sumNA, '组合 A_eq')
+  close(props['Iu'], expectedIu, '组合 Iu_eq')
+  close(props['Iv'], expectedIv, '组合 Iv_eq')
+  assert.equal(props['E'], C30.elastic.E * 1000, '参考材料 E 进 IR')
+  const composite = props['composite'] as { parts: readonly { role: string; A: number }[] }
+  assert.equal(composite.parts.length, parts.length, '每个 part 都要进换算明细')
+  close(composite.parts[1]!.A, mapped[1]!.computed.A, '换算明细 A 取 part 自身几何')
 })
 
 test('单位换算：v8 文档 E(kPa) → IR E(Pa) 恰好 ×1000；density(kN/m³) → kg/m³', () => {

@@ -5,43 +5,43 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_V8,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  documentV7FromV6Shape,
+  sectionToLibraryEntry,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DefinitionOrigin,
   LibrarySpec,
   MaterialLibraryEntry,
-  ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SectionLibraryEntry,
   SolveResult,
+  StructMaterial,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { StructDocumentChangedPayload } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
 
 /**
- * "从库导入"的编排语义（ADR-0019 §三）：
+ * "从库导入"的编排语义（ADR-0019 §三 + ADR-0059 P1-F）：
  *
- *  - 导入即快照：条目物理量完整写进文档并带 `origin`；
- *  - 去重：同来源 + 物理量相同 → 复用 id；否则**新建**，不覆盖不合并；
- *  - 库升级：再导入拿到的是新值，但**已导入的旧定义完全不变**，
- *    `origin.libraryVersion` 仍是导入时那一版；
+ *  - 导入即快照：v8 材料对象 / 截面 parts 完整写进文档并带 `origin`；
+ *  - 去重：同来源 + 内容相同 → 复用 id；否则**新建**，不覆盖不合并；
+ *  - 名称冲突：新建时加后缀，文档里不出现两条同名定义；
+ *  - 库升级：再导入拿到的是新值，但**已导入的旧定义完全不变**；
+ *  - 截面 part 的材料名按文档材料解析：缺失 / 同名冲突显式失败；
  *  - 未知库/条目、命名空间传错时显式失败（消息可操作）；
  *  - 导入是一次可撤销的文档编辑。
  */
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-/** 空白文档（v7）：只验证导入语义，不依赖几何。 */
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
-    formatVersion: FORMAT_VERSION,
+function blankDocument(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
+  return {
+    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name: '库导入测试',
     units: 'SI',
@@ -49,54 +49,57 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     specializations: [],
     codes: [],
     nextId: 1,
+    nextJointId: 1,
+    joints: [],
     members: [],
     frameSections: [],
     surfaceSections: [],
+    solidSections: [],
     materials: [],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      
       discretization: {},
-      assumptions: {
-        rigidDiaphragm: false,
-        planeSection: true,
-        slabInplaneStiffness: false,
-      },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     ...overrides,
-  }).document
+  }
 }
 
 const C30: MaterialLibraryEntry = {
   entryId: 'C30',
   name: 'C30 混凝土',
   kind: 'concrete',
-  E: 3.0e10,
-  nu: 0.2,
-  density: 2500,
-  alphaT: 1.0e-5,
+  grade: 'C30',
+  elastic: { E: 3.0e7, nu: 0.2, density: 25, alpha: 1.0e-5 },
 }
 
 const Q355: MaterialLibraryEntry = {
   entryId: 'Q355',
   name: 'Q355 钢材',
   kind: 'steel',
-  E: 2.06e11,
-  nu: 0.3,
-  density: 7850,
-  alphaT: 1.2e-5,
+  grade: 'Q355',
+  elastic: { E: 2.06e8, nu: 0.3, density: 78.5, alpha: 1.2e-5 },
 }
 
 const HW300: SectionLibraryEntry = {
   entryId: 'HW300x300',
   name: 'HW300×300 H 型钢',
-  shape: 'h',
-  params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
-  properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 },
+  kind: 'uniform',
+  parts: [
+    {
+      id: 'part-1',
+      role: 'steel',
+      material: 'Q355',
+      shape: 'I',
+      height: 0.3,
+      flangeWidth: 0.3,
+      webThickness: 0.01,
+      flangeThickness: 0.015,
+    },
+  ],
 }
 
 interface MutableMaterialLibrary {
@@ -105,12 +108,7 @@ interface MutableMaterialLibrary {
   setEntries(entries: readonly MaterialLibraryEntry[]): void
 }
 
-/**
- * 可"升级"的材料库替身：版本与条目都能换，用来验证导入即快照。
- *
- * 真实库插件重载时会换一个实例；这里用闭包模拟同一 id 的库内容变化，
- * 对"文档里的旧定义是否跟着变"而言两者等价。
- */
+/** 可"升级"的材料库替身：版本与条目都能换，用来验证导入即快照。 */
 function mutableMaterialLibrary(
   entries: readonly MaterialLibraryEntry[] = [C30, Q355],
   version = 'A',
@@ -151,12 +149,27 @@ function sectionLibrary(
   }
 }
 
-/** 从 origin 里取库版本，避免在断言里连续两次下标访问（noUncheckedIndexedAccess）。 */
 function libraryVersionOf(origin: DefinitionOrigin | undefined): string | undefined {
   return origin?.kind === 'library' ? origin.libraryVersion : undefined
 }
 
-/** 记录事件的最小装配。 */
+/** 文档里预置 Q355 材料（截面导入按材料名解析，必须先有材料）。 */
+function withQ355(document: ProjectDocumentV8 = blankDocument()): ProjectDocumentV8 {
+  if (document.materials.length > 0) return document
+  return {
+    ...document,
+    materials: [
+      {
+        id: 'mat-1',
+        name: 'Q355',
+        kind: 'steel',
+        grade: 'Q355',
+        elastic: { E: 2.06e8, nu: 0.3, density: 78.5, alpha: 1.2e-5 },
+      },
+    ],
+  }
+}
+
 interface Harness {
   readonly workbench: StructWorkbench
   readonly libraries: LibraryRegistryImpl
@@ -183,7 +196,7 @@ function harness(libraries: LibraryRegistryImpl = new LibraryRegistryImpl()): Ha
 
 /* ─────────────────────────── 材料导入 ─────────────────────────── */
 
-test('importMaterial：返回实体 id，物理量全量复制并写 origin', () => {
+test('importMaterial：返回实体 id，v8 材料对象（grade / elastic / design）+ origin 全量复制', () => {
   const { workbench, libraries, documentChanged } = harness()
   libraries.register(mutableMaterialLibrary().library)
   workbench.open(blankDocument())
@@ -195,29 +208,24 @@ test('importMaterial：返回实体 id，物理量全量复制并写 origin', ()
   assert.equal(document.materials.length, 1)
   const material = document.materials[0]
   assert.equal(material?.id, id)
+  assert.match(String(id), /^mat-/)
   assert.equal(material?.name, 'C30', '文档实体名取 entryId，不是库显示名')
   assert.equal(material?.kind, 'concrete')
-  assert.equal(material?.E, 3.0e10)
-  assert.equal(material?.nu, 0.2)
-  assert.equal(material?.density, 2500)
-  assert.equal(material?.alphaT, 1.0e-5)
+  assert.equal(material?.grade, 'C30')
+  assert.deepEqual(material?.elastic, { E: 3.0e7, nu: 0.2, density: 25, alpha: 1.0e-5 })
   assert.deepEqual(material?.origin, {
     kind: 'library',
     libraryId: 'gb-cn',
     libraryVersion: 'A',
     entryId: 'C30',
   })
-  assert.equal(document.nextId, 2, 'id 走文档高水位，删除不复用')
+  assert.equal(document.nextId, 1, '字符串 id 不消耗数字 id 高水位')
   assert.equal(
     documentChanged.length,
     eventsAfterOpen + 1,
     '导入必须发 document-changed（可订阅、可审计）',
   )
-  assert.deepEqual(
-    documentChanged.at(-1)?.issues,
-    [],
-    '导入走的是同一个编辑入口，事件载荷同样带编辑后的校验结果（这份定义合法 → 空）',
-  )
+  assert.deepEqual(documentChanged.at(-1)?.issues, [], '合法导入的事件载荷应为空问题清单')
 })
 
 test('importMaterial：同来源 + 物理量相同 → 复用同一 id，不产生重复条目', () => {
@@ -233,14 +241,10 @@ test('importMaterial：同来源 + 物理量相同 → 复用同一 id，不产�
   assert.equal(second, first)
   assert.equal(workbench.document().materials.length, 1)
   assert.equal(eventsAfterFirstImport, eventsAfterOpen + 1)
-  assert.equal(
-    documentChanged.length,
-    eventsAfterFirstImport,
-    '复用不写文档，因此不该再发一次编辑事件',
-  )
+  assert.equal(documentChanged.length, eventsAfterFirstImport, '复用不写文档，不该再发一次编辑事件')
 })
 
-test('importMaterial：来源相同但物理量被手工改过 → 新建一条，不覆盖已有定义', () => {
+test('importMaterial：来源相同但物理量被手工改过 → 新建一条并避开名称冲突', () => {
   const { workbench, libraries } = harness()
   libraries.register(mutableMaterialLibrary().library)
   workbench.open(blankDocument())
@@ -249,7 +253,7 @@ test('importMaterial：来源相同但物理量被手工改过 → 新建一条�
   workbench.edit((store) => {
     const material = store.getMaterial(originalId)
     if (material === undefined) throw new Error('夹具错误：刚导入的材料不存在')
-    store.updateMaterial(originalId, { ...material, E: 2.5e10 })
+    store.updateMaterial(originalId, { ...material, elastic: { ...material.elastic, E: 2.5e7 } })
   })
 
   const newId = workbench.importMaterial('gb-cn', 'C30')
@@ -257,14 +261,16 @@ test('importMaterial：来源相同但物理量被手工改过 → 新建一条�
   assert.notEqual(newId, originalId, '手工改过的定义不是"同一条"，必须新建')
   const materials = workbench.document().materials
   assert.equal(materials.length, 2)
-  assert.equal(materials.find((material) => material.id === originalId)?.E, 2.5e10)
-  assert.equal(materials.find((material) => material.id === newId)?.E, 3.0e10)
+  assert.equal(materials.find((material) => material.id === originalId)?.elastic.E, 2.5e7)
+  assert.equal(materials.find((material) => material.id === newId)?.elastic.E, 3.0e7)
+  const names = materials.map((material) => material.name)
+  assert.equal(new Set(names).size, names.length, '文档里不能出现两条同名材料')
+  assert.deepEqual(names, ['C30', 'C30（2）'])
 })
 
 test('importMaterial：物理量相同但来源不同（另一个库 id / 条目）→ 新建一条', () => {
   const { workbench, libraries } = harness()
   libraries.register(mutableMaterialLibrary().library)
-  // 另一个库：同物理量、不同 id。用同一条条目对象也没关系，来源才是判据。
   libraries.register({
     id: 'project-lib',
     label: '项目自建材料',
@@ -285,6 +291,11 @@ test('importMaterial：物理量相同但来源不同（另一个库 id / 条目
     materials.map((material) => (material.origin?.kind === 'library' ? material.origin.libraryId : undefined)),
     ['gb-cn', 'project-lib'],
   )
+  assert.deepEqual(
+    materials.map((material) => material.name),
+    ['C30', 'C30（2）'],
+    '同名不同来源也必须区分名字',
+  )
 })
 
 /* ─────────────────────── 库升级语义（核心） ─────────────────────── */
@@ -298,9 +309,8 @@ test('库升级：版本与物理量都改了，再导入得到新定义，已�
   const oldId = workbench.importMaterial('gb-cn', 'C30')
   const before = structuredClone(workbench.document().materials[0])
 
-  // 库升级：同一 id 的库换了版本，且 C30 的 E 被修正。
   stub.setVersion('B')
-  stub.setEntries([{ ...C30, E: 3.2e10 }])
+  stub.setEntries([{ ...C30, elastic: { ...C30.elastic, E: 3.2e7 } }])
 
   const newId = workbench.importMaterial('gb-cn', 'C30')
 
@@ -310,15 +320,11 @@ test('库升级：版本与物理量都改了，再导入得到新定义，已�
 
   const oldMaterial = materials.find((material) => material.id === oldId)
   assert.deepEqual(oldMaterial, before, '历史计算用的那份定义必须逐字段不变')
-  assert.equal(oldMaterial?.E, 3.0e10)
-  assert.equal(
-    libraryVersionOf(oldMaterial?.origin),
-    'A',
-    'origin 必须保留导入时的库版本，而不是被升级后的版本覆盖',
-  )
+  assert.equal(oldMaterial?.elastic.E, 3.0e7)
+  assert.equal(libraryVersionOf(oldMaterial?.origin), 'A', 'origin 保留导入时的库版本')
 
   const newMaterial = materials.find((material) => material.id === newId)
-  assert.equal(newMaterial?.E, 3.2e10)
+  assert.equal(newMaterial?.elastic.E, 3.2e7)
   assert.equal(libraryVersionOf(newMaterial?.origin), 'B')
 })
 
@@ -336,27 +342,25 @@ test('库升级但数值没变：再导入复用已有定义，不必因版本�
   assert.equal(second, first)
   assert.equal(workbench.document().materials.length, 1)
   const [onlyMaterial] = workbench.document().materials
-  assert.equal(
-    libraryVersionOf(onlyMaterial?.origin),
-    'A',
-    '已有定义的 origin 不被升级后的版本改写',
-  )
+  assert.equal(libraryVersionOf(onlyMaterial?.origin), 'A', '已有定义的 origin 不被升级后的版本改写')
 })
 
 /* ─────────────────────────── 截面导入 ─────────────────────────── */
 
-test('importSection：返回 id，shape/params/properties 全量复制并写 origin；再导一次复用', () => {
+test('importSection：v8 parts 全量复制、材料名解析成 materialId、写 origin；再导一次复用', () => {
   const { workbench, libraries } = harness()
   libraries.register(sectionLibrary())
-  workbench.open(blankDocument())
+  workbench.open(withQ355())
 
   const id = workbench.importSection('gb-cn', 'HW300x300')
   const section = workbench.document().frameSections[0]
   assert.equal(section?.id, id)
-  assert.equal(section?.name, 'HW300x300', '截面实体名同样取 entryId')
-  assert.equal(section?.shape, 'h')
-  assert.deepEqual(section?.params, { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
-  assert.deepEqual(section?.properties, HW300.properties)
+  assert.equal(section?.name, 'HW300x300', '截面实体名取 entryId')
+  assert.equal(section?.family, 'frame')
+  assert.equal(section?.kind, 'uniform')
+  assert.equal(section?.parts.length, 1)
+  assert.equal(section?.parts[0]?.['shape'], 'I')
+  assert.equal(section?.parts[0]?.['materialId'], 'mat-1', 'Q355 解析成文档里的 mat-1')
   assert.deepEqual(section?.origin, {
     kind: 'library',
     libraryId: 'gb-cn',
@@ -369,16 +373,20 @@ test('importSection：返回 id，shape/params/properties 全量复制并写 ori
   assert.equal(workbench.document().frameSections.length, 1)
 })
 
-test('importSection：参数被手工改过 → 再导入新建一条，旧截面保留', () => {
+test('importSection：part 几何被手工改过 → 再导入新建一条并避开名称冲突，旧截面保留', () => {
   const { workbench, libraries } = harness()
   libraries.register(sectionLibrary())
-  workbench.open(blankDocument())
+  workbench.open(withQ355())
 
   const originalId = workbench.importSection('gb-cn', 'HW300x300')
   workbench.edit((store) => {
     const section = store.getFrameSection(originalId)
     if (section === undefined) throw new Error('夹具错误：刚导入的截面不存在')
-    store.updateFrameSection(originalId, { ...section, params: { ...section.params, h: 0.31 } })
+    const part = section.parts[0]!
+    store.updateFrameSection(originalId, {
+      ...section,
+      parts: [{ ...part, height: 0.31 } as typeof part],
+    })
   })
 
   const newId = workbench.importSection('gb-cn', 'HW300x300')
@@ -386,8 +394,31 @@ test('importSection：参数被手工改过 → 再导入新建一条，旧截�
   assert.notEqual(newId, originalId)
   const sections = workbench.document().frameSections
   assert.equal(sections.length, 2)
-  assert.equal(sections.find((section) => section.id === originalId)?.params['h'], 0.31)
-  assert.equal(sections.find((section) => section.id === newId)?.params['h'], 0.3)
+  const oldSection = sections.find((section) => section.id === originalId)
+  const newSection = sections.find((section) => section.id === newId)
+  assert.equal((oldSection?.parts[0] as { height?: number } | undefined)?.height, 0.31)
+  assert.equal((newSection?.parts[0] as { height?: number } | undefined)?.height, 0.3)
+  assert.deepEqual(
+    sections.map((section) => section.name),
+    ['HW300x300', 'HW300x300（2）'],
+    '同名不同内容必须区分名字',
+  )
+})
+
+test('importSection：快照 → 文档 → 再导出（sectionToLibraryEntry）逐字段一致', () => {
+  const { workbench, libraries } = harness()
+  libraries.register(sectionLibrary())
+  workbench.open(withQ355())
+
+  workbench.importSection('gb-cn', 'HW300x300')
+  const document = workbench.document()
+  const materials: readonly StructMaterial[] = document.materials
+  const exported = sectionToLibraryEntry(document.frameSections[0]!, materials)
+
+  // 显示名 `name` 不进文档（文档只存稳定标识 `entryId`），导出取实体名；
+  // 其余字段必须逐字段一致（含 part 材料名）。
+  assert.equal(exported.name, exported.entryId)
+  assert.deepEqual({ ...exported, name: HW300.name }, HW300, '往返必须逐字段一致（含 part 材料名）')
 })
 
 /* ─────────────────────────── 显式失败 ─────────────────────────── */
@@ -434,20 +465,67 @@ test('importMaterial：未知条目显式失败，并列出可用条目', () => 
   )
 })
 
-test('importSection：库条目参数不全导致算不出来的截面，导入时显式失败', () => {
+test('importSection：缺几何参数 / 缺材料 / 同名材料冲突都显式失败且不写文档', () => {
   const { workbench, libraries } = harness()
-  // 形状 h 缺 tw / tf：截面特性由形状公式算，缺尺寸就导入一条派生不出来的截面。
   const broken: SectionLibraryEntry = {
     entryId: 'HW200x200',
     name: 'HW200×200',
-    shape: 'h',
-    params: { h: 0.2, b: 0.2 },
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        material: 'Q355',
+        shape: 'I',
+        height: 0.2,
+        flangeWidth: 0.2,
+        // 缺 webThickness / flangeThickness
+      } as unknown as SectionLibraryEntry['parts'][number],
+    ],
   }
   libraries.register(sectionLibrary([broken]))
-  workbench.open(blankDocument())
+  workbench.open(withQ355())
 
-  assert.throws(() => workbench.importSection('gb-cn', 'HW200x200'), /必需参数缺失/u)
+  assert.throws(
+    () => workbench.importSection('gb-cn', 'HW200x200'),
+    /webThickness/u,
+  )
   assert.equal(workbench.document().frameSections.length, 0, '失败时不得留下半条定义')
+
+  // 文档里没有 Q355 材料：截面导入不能偷偷新建材料。
+  const noMaterial = harness()
+  noMaterial.libraries.register(sectionLibrary())
+  noMaterial.workbench.open(blankDocument())
+  assert.throws(
+    () => noMaterial.workbench.importSection('gb-cn', 'HW300x300'),
+    (error: unknown) =>
+      error instanceof Error &&
+      /材料名 "Q355" 在文档里不存在/u.test(error.message) &&
+      /不会自动新建材料/u.test(error.message),
+  )
+
+  // 同名材料冲突：显式失败，不随便取一条。
+  const conflict = harness()
+  conflict.libraries.register(sectionLibrary())
+  conflict.workbench.open(
+    withQ355({
+      ...blankDocument(),
+      materials: [
+        ...withQ355().materials,
+        {
+          id: 'mat-9',
+          name: 'Q355',
+          kind: 'steel',
+          grade: 'Q355',
+          elastic: { E: 2.06e8, nu: 0.3, density: 78.5 },
+        },
+      ],
+    }),
+  )
+  assert.throws(
+    () => conflict.workbench.importSection('gb-cn', 'HW300x300'),
+    /名称冲突/u,
+  )
 })
 
 test('未打开文档时导入显式失败', () => {
@@ -459,7 +537,7 @@ test('未打开文档时导入显式失败', () => {
 
 /* ─────────────────────────── 撤销 / 事件 ─────────────────────────── */
 
-test('导入可撤销：撤销后定义消失、id 计数器回到导入前', () => {
+test('导入可撤销：撤销后定义消失', () => {
   const { workbench, libraries } = harness()
   libraries.register(mutableMaterialLibrary().library)
   workbench.open(blankDocument())
@@ -472,11 +550,9 @@ test('导入可撤销：撤销后定义消失、id 计数器回到导入前', ()
 
   workbench.importMaterial('gb-cn', 'C30')
   assert.equal(workbench.document().materials.length, 1)
-  assert.equal(workbench.document().nextId, 2)
 
   assert.equal(store.undo(), true)
   assert.equal(workbench.document().materials.length, 0, '导入是一次普通编辑，必须可撤销')
-  assert.equal(workbench.document().nextId, 1, '撤销新建要把 id 计数器退回去')
 })
 
 /* ─────────────────── 计算中拒绝（导入是文档编辑） ─────────────────── */
@@ -511,7 +587,6 @@ test('计算进行中拒绝导入：运行期间文档必须保持不变', async
       }),
   })
 
-  // 不 await：run() 同步跑到求解器返回 Promise，`#pending` 已置位。
   const running = workbench.run()
   try {
     assert.throws(
@@ -520,8 +595,8 @@ test('计算进行中拒绝导入：运行期间文档必须保持不变', async
       '运行期间文档必须保持不变，导入不能插队',
     )
   } finally {
-    if (release === undefined) throw new Error('夹具错误：求解器没有被调用')
-    release()
+    release?.()
+    await running
   }
-  await running
+  assert.equal(workbench.document().materials.length, 0)
 })

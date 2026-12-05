@@ -36,6 +36,7 @@ function sectionOf(options: {
 }): DesignSectionGeometry {
   return {
     shape: options.shape,
+    sectionForm: 'doubly-symmetric',
     label: '测试截面',
     A: 0.02,
     Wx: 0.001,

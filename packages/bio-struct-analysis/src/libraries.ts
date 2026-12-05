@@ -1,81 +1,79 @@
 /**
- * 材料 / 截面库契约 —— 库是**数据插件**，"从库导入"是一次**文档编辑**。
+ * 材料 / 截面库契约（v8）—— 库是**数据插件**，"从库导入"是一次**文档编辑**。
  *
- * 设计见 [ADR-0019](../../../docs/adr/0019-material-and-section-libraries.md)：
- * 库只回答"有什么"（`LibrarySpec`），"选哪个并写进文档"由编排层（workbench）
- * 执行、经撤销栈、可审计。库插件因此**不持有编辑栈、不写文档**，
- * 也就不会因为库而把插件边界捅破。
+ * 设计见 [ADR-0019](../../../docs/adr/0019-material-and-section-libraries.md)，
+ * v8 口径见 [ADR-0059](../../../docs/adr/0059-section-material-composition-v8.md)
+ * 与 ADR-0019 的"导入即快照"：
  *
- * 本文件只定义四件事，不含任何具体牌号/规格表数值：
- *
- *  - {@link MaterialLibraryEntry} / {@link SectionLibraryEntry}：库条目（只有物理量/几何）；
- *  - {@link LibrarySpec}：一个库（id + 版本 + 查询）；
- *  - {@link LibraryRegistry}：库的登记表（材料库与截面库**各自命名空间**）；
- *  - {@link materialFromLibrary} / {@link sectionFromLibrary}：把条目**复制**成文档实体。
+ *  - 库只回答"有什么"（`LibrarySpec`），"选哪个并写进文档"由编排层（workbench）
+ *    执行、经撤销栈、可审计。库插件因此**不持有编辑栈、不写文档**；
+ *  - 库条目是 **v8 快照模板**：材料条目给 `grade / elastic / design /
+ *    constitutive`，截面条目给 `parts / composite`；
+ *  - 导入时把快照**完整复制**进 `StructMaterial` / `FrameSection` 并写 `origin`，
+ *    文档里不存"指向库条目"的指针。
  *
  * ## 三条必须保持的决定
  *
  * ### 一、导入即快照，不是引用
  *
- * 从库选一条 → 物理量**完整写入** `MaterialDef` / `FrameSectionDef`，并用 `origin`
- * 记下来源。文档里不存"指向库条目"的指针。
+ * 从库选一条 → 物理量与几何**完整写入**文档定义，并用 `origin` 记下来源。
+ * 项目要能独立存盘；库升级（修正 E、换一版型钢表）不得静默改变已完成的计算。
+ * 因此 {@link materialFromLibrary} / {@link sectionFromLibrary} 是**纯复制**：
+ * 返回新对象，不与库条目共享 `elastic / design / parts / composite`。
  *
- * 为什么必须复制：
+ * ### 二、库条目里**没有**规范强度（v8 例外见下）
  *
- *  - 项目要能**独立存盘**，几年后打开还是同样的数；引用式会让项目变成
- *    "离开特定版本的库插件就打不开"；
- *  - 库升级（修正某个牌号的 E、换一版型钢表）不得静默改变已完成的计算——
- *    计算书的可复现性建立在"文档冻结了输入"之上；
- *  - 缺库插件时项目照常打开、照常计算（物理量已在文档里，ADR-0019 §五），
- *    只失去"从库选择"的便利。
+ * 材料条目的核心是 `E / ν / ρ / α` 这类**物理量**；规范强度由规范验算插件
+ * 在验算时按牌号提供（ADR-0019 §四），同一个 `C30` 在 GB / EN 下强度不同。
  *
- * 所以这两个转换函数是**纯复制**：返回新对象，不与库条目共享任何可变结构
- * （`params` / `properties` 都做一层复制）。库之后怎么改自己的数据，都影响不到
- * 已经导入的文档实体。
- *
- * ### 二、库条目里**没有**规范强度
- *
- * 材料条目只有 `E / ν / ρ / αT` 这类**物理量**，没有 `fck/fcd/ftk/ftd/fy/fyd`。
- * 强度是**规范对材料的解读**，不是材料的属性：同一个 `C30` 在 GB 与 EN 下
- * 强度不同，钢材 `fy` 还随板厚分组变。强度由规范验算插件在验算时提供，
- * 并连同所用数值写进 `CheckResult.inputs`（[ADR-0018](../../../docs/adr/0018-norm-checks-as-plugins.md) §六）。
- *
- * 条目里若混进这些强度字段，{@link materialFromLibrary} 会**显式拒绝**
- * （不是悄悄丢弃）：静默丢字段会让库作者以为强度已经进了文档。
+ * v8 材料对象新增了可选的 `design`（显式设计强度覆盖，kPa）与 `constitutive`
+ * （本构参数）。库条目**允许**携带它们——那是材料对象的一部分，导入时原样
+ * 快照；但 v6 的**顶层**强度字段（`fck/fcd/ftk/ftd/fy/fyd`）仍显式拒绝：
+ * 把它们留在顶层会让"强度到底进没进文档"变成靠字段位置猜。
  *
  * ### 三、`origin` 只用于溯源与去重，**不驱动计算**
  *
- * 派生、求解、验算都不得读 `origin`；删掉它结果也必须一模一样。它只回答两个问题：
- * "这份数据从哪版库、哪条条目来"（计算书溯源）与"是不是已经导入过"（去重）。
- * 任何按 `origin` 分支的计算逻辑都会让"缺库插件时不可算"，
- * 与"导入即快照"直接冲突。
+ * 派生、求解、验算都不得读 `origin`；删掉它结果也必须一模一样。
+ *
+ * ## 截面库条目为什么用 `parts` + 材料**名**
+ *
+ * v8 的 `SectionPart.materialId` 指向文档里的材料 id，而库是文档无关的静态
+ * 数据：库条目不可能预知项目的 `mat-N`。所以截面库 part 用 `material` 字段
+ * 写**材料名**（如 `Q355` / `C30`），导入时由 {@link sectionFromLibrary} 按
+ * 文档材料的 `name` 解析成 `materialId`：
+ *
+ *  - 名字找不到 → 显式失败，列出文档里可用的材料名（不猜、不自动建材料）；
+ *  - 文档里有**多条同名材料** → 显式失败（名称冲突），要求先改名/去重；
+ *  - `role` 与解析到的材料 `kind` 必须兼容（`concrete`→concrete 等）。
+ *
+ * 这套解析只在导入的一刻发生；写成文档后就是普通 v8 截面，不再依赖库。
  *
  * ## 库 id 的命名空间
  *
  * 材料库与截面库是两类插件，`id` 各自命名空间：同一个 `id`（如 `gb-cn`）
- * 可以同时是材料库与截面库。注册表内部按 `kind + id` 区分，
- * 所以 {@link LibraryRegistry.get} 在不指定 `kind` 而两个命名空间都登记了同一 id 时
- * **显式失败**——随便返回一个会让"导入材料"读错库，而且错得很难发现。
+ * 可以同时是材料库与截面库。注册表内部按 `kind + id` 区分。
  */
 
 import { createDisposable } from '@building-in-one/bio-core'
 import type { Disposable } from '@building-in-one/bio-core'
 
-import { MATERIAL_KINDS } from './document.ts'
 import {
-  PRINCIPAL_ANGLE_RANGE,
-  SECTION_SHAPE_KINDS,
-  createBuiltinSectionShapeRegistry,
-  isValidPrincipalAngle,
-} from './section-shapes.ts'
+  SECTION_PART_SHAPES,
+  SECTION_ROLES,
+  STRUCT_MATERIAL_KINDS,
+} from './document.ts'
+import { SECTION_SHAPE_KINDS } from './section-shapes.ts'
 import type {
   DefinitionOrigin,
-  MaterialDef,
-  MaterialKind,
-  FrameSectionDef,
-  SectionProperties,
+  FrameSection,
+  MaterialConstitutive,
+  SectionCompositeMeta,
+  SectionPart,
   SectionShape,
+  StructMaterial,
+  StructMaterialKind,
 } from './document.ts'
+import type { FrameSectionDef, MaterialDef } from './document.ts'
 
 /** 库的种类：材料库 / 截面库。两者是并列的两类插件（ADR-0019 §一）。 */
 export const LIBRARY_KINDS = ['material', 'section'] as const
@@ -83,84 +81,95 @@ export const LIBRARY_KINDS = ['material', 'section'] as const
 export type LibraryKind = (typeof LIBRARY_KINDS)[number]
 
 /**
- * 截面形状的运行时清单。
+ * **v7 形状清单**（`section-shapes.ts` 的内置形状表）。
  *
- * **单一来源**是 `section-shapes.ts` 的内置形状表（{@link SECTION_SHAPE_KINDS}）：
- * 类型在运行时不存在，而库条目来自插件（可能是 JS 写的），
- * 导入时必须能拦住拼错的形状；两处各手写一份清单迟早会漂移成
- * "类型里有、运行时清单没有"——那种缺口只在导入时才暴露。
+ * v8 的库截面条目已经改成 `parts`（见 {@link SectionLibraryEntry}），本清单
+ * 只保留给形状公式 / 历史代码使用；v8 part 的可用形状是 `SECTION_PART_SHAPES`
+ * （不含 `polygon`：v8 阶段显式不支持自定义轮廓 part）。
  */
 export const SECTION_SHAPES: readonly SectionShape[] = SECTION_SHAPE_KINDS
 
-/**
- * 内置形状注册表：库条目校验与报错用（纯数据 + 纯函数，创建成本可忽略）。
- *
- * 库条目不再自带 `properties`，其 `params` 必须能被某个形状公式算出来，
- * 所以"导入即快照"的前置检查必须落在这里：导入一条派生层算不出来的截面，
- * 价值是零，还不如当场说清楚。
- */
-const BUILTIN_SHAPES = createBuiltinSectionShapeRegistry()
+/* ───────────────────────────── 材料库 ───────────────────────────── */
 
 /**
- * 一条材料库条目：**只有物理量**，没有任何规范强度（见文件头决定二）。
+ * 一条材料库条目（v8 材料对象的快照模板）。
  *
- * `entryId` 是稳定标识（`'C30'`、`'Q235'`），会原样写进 `origin.entryId`，
- * **同时成为文档里的 `MaterialDef.name`**（导入即快照，见 {@link materialFromLibrary}）。
- * `name` 只是给**库选择列表**的显示名（例如 `'C30 混凝土'`），不进文档。
+ * 单位与 `StructMaterial` 一致：`E` **kPa**、`density` **kN/m³**、
+ * `design` 强度 **kPa**。界面显示 MPa / kN/m³ 是 UI 的换算，不进库契约。
+ *
+ * `entryId` 是稳定标识（`'C30'`、`'Q355'`），会原样写进 `origin.entryId`，
+ * **同时成为文档里的 `StructMaterial.name`**；`name` 只是库选择列表的显示名。
  */
 export interface MaterialLibraryEntry {
   /** 库内唯一、稳定的标识，如 `'C30'`；写进 `origin.entryId`，也是文档实体名。 */
   readonly entryId: string
   /** 显示名（**只用于库选择列表**），允许与 `entryId` 不同；不写进文档实体。 */
   readonly name: string
-  /** 材料种类。 */
-  readonly kind: MaterialKind
-  /** 弹性模量（Pa）。必填：没有 E 的材料没有意义。 */
-  readonly E: number
-  /** 泊松比，给出时必须在 (0, 0.5) 内。 */
-  readonly nu?: number
-  /** 质量密度（kg/m³），给出时必须为正。 */
-  readonly density?: number
-  /** 线膨胀系数（1/K），给出时必须为正。 */
-  readonly alphaT?: number
+  /** 材料种类（v8：concrete / steel / rebar / aluminum / other）。 */
+  readonly kind: StructMaterialKind
+  /** 规范牌号（C30 / Q355 / HRB400）；只作标注与设计映射，不参与弹性刚度。 */
+  readonly grade?: string
+  /** 弹性常数。`E` kPa、`density` kN/m³、`alpha` 1/℃。 */
+  readonly elastic: {
+    readonly E: number
+    readonly nu: number
+    readonly density: number
+    readonly alpha?: number
+  }
+  /** 显式设计强度（kPa）；省略时规范插件按牌号查表。 */
+  readonly design?: StructMaterial['design']
+  /** 本构参数；Phase 1 只有 elastic。 */
+  readonly constitutive?: MaterialConstitutive
+  /** 显示颜色（只影响界面）。 */
+  readonly color?: string
+}
+
+/* ───────────────────────────── 截面库 ───────────────────────────── */
+
+/**
+ * 截面库 part：v8 `SectionPart` 去掉 `materialId`，换成材料**名**。
+ *
+ * 分布式 `Omit`：直接写 `Omit<SectionPart, 'materialId'>` 会把判别联合压成
+ * 公共字段（`shape` 丢失后各形状的几何字段就不可达）。
+ */
+export type SectionLibraryPart = SectionPart extends infer P
+  ? P extends SectionPart
+    ? Omit<P, 'materialId'> & {
+        /** 材料名（如 `Q355` / `C30`）；导入时按文档材料 `name` 解析成 materialId。 */
+        readonly material: string
+      }
+    : never
+  : never
+
+/**
+ * 截面库的组合元信息：与 v8 `SectionCompositeMeta` 同构，但参考材料写**名字**。
+ *
+ * `type` 与 parts 的 `role` 构成必须一致（SRC：concrete+steel；CFST：tube+concrete）。
+ */
+export interface SectionLibraryCompositeMeta {
+  readonly type: 'SRC' | 'CFST'
+  /** 参考材料的**名字**；缺省 = parts[0] 的材料。 */
+  readonly referenceMaterial?: string
+  readonly code?: string
+  readonly confinement?: string
+  readonly slip?: string
 }
 
 /**
- * 一条截面库条目：几何与特性，**不含材料、不含强度**。
+ * 一条截面库条目（v8 截面快照模板）。
  *
- * `entryId` 是稳定标识（`'HW300x300'`），会原样写进 `origin.entryId`，
- * **同时成为文档里的 `FrameSectionDef.name`**；`name` 只是库选择列表的显示名。
- * `params` 与 `FrameSectionDef.params` 同形（单位**米**，界面显示 mm 是 UI 的事）；
- * `properties` 给出时 `A/Iu/Iv/J` 必须齐全且为正。
+ * `parts` 是该截面的几何构成；`kind: 'uniform'` 恰好 1 个 part，
+ * `kind: 'composite'` ≥2 个 part 且必须给 `composite`。导入后由
+ * {@link sectionFromLibrary} 按材料名解析成 materialId，写进 `FrameSection`。
  */
 export interface SectionLibraryEntry {
   /** 库内唯一、稳定的标识，如 `'HW300x300'`；写进 `origin.entryId`，也是文档实体名。 */
   readonly entryId: string
   /** 显示名（**只用于库选择列表**）；不写进文档实体。 */
   readonly name: string
-  readonly shape: SectionShape
-  /** 形状参数（米）；键名由 `shape` 决定（见 `section-shapes.ts` 的参数表）。 */
-  readonly params: Readonly<Record<string, number>>
-  /**
-   * 截面特性。给出时 `A/Iu/Iv/J` 必须齐全且为正（刚度矩阵的输入）。
-   *
-   * **可以不给**：`params` 齐全时由内置形状公式（`section-shapes.ts`）计算，
-   * 所以库条目通常只给 `params`——写死一份特性等于把公式结果冻结进库数据，
-   * 公式修正后库里的旧值就成了第二套真相。
-   *
-   * 保留该字段是为了表达"公式覆盖不了的规格表精确值"（例如含圆角的型钢表值、
-   * 带卷边的冷弯截面）：给出时它是**权威值**，派生不再按参数重算。
-   */
-  readonly properties?: SectionProperties
-  /**
-   * 主轴转角（弧度）；符号约定见 `section-shapes.ts` 文件头。
-   *
-   * 一般由形状公式给出（`angle`/`zed`/`polygon`）；库条目显式给出时以它为准，
-   * 用于"规格表给的主轴角与理想几何略有差异"的情况。
-   */
-  readonly principalAngle?: number
-  /** 轮廓点列（米，逆时针）；只对 `shape: 'polygon'` 有意义。 */
-  readonly outline?: readonly (readonly [number, number])[]
+  readonly kind: 'uniform' | 'composite'
+  readonly parts: readonly SectionLibraryPart[]
+  readonly composite?: SectionLibraryCompositeMeta
 }
 
 /**
@@ -170,11 +179,10 @@ export interface SectionLibraryEntry {
  * 库只提供**数据与查询**，不写文档、不碰编辑栈（ADR-0019 §三）。
  *
  * `version` 是"库内容"的版本（如 `'2024-11'`），导入时写进 `origin.libraryVersion`。
- * 它随库数据一起走，用于回答"这份数据从哪版库来"；**不用它做兼容判断**——
- * 导入即快照，旧文档不需要新库。
+ * 它随库数据一起走，用于回答"这份数据从哪版库来"；**不用它做兼容判断**。
  */
 export interface LibrarySpec<K extends LibraryKind = LibraryKind> {
-  /** 库标识，如 `'gb-cn'`；材料库与截面库**各自命名空间**（见文件头）。 */
+  /** 库标识，如 `'gb-cn'`；材料库与截面库**各自命名空间**。 */
   readonly id: string
   /** 界面显示名，如 `'GB 常用材料'`。 */
   readonly label: string
@@ -185,44 +193,6 @@ export interface LibrarySpec<K extends LibraryKind = LibraryKind> {
   list(): readonly (K extends 'material' ? MaterialLibraryEntry : SectionLibraryEntry)[]
   /** 按 `entryId` 取条目；不存在返回 `undefined`（不抛：查询不是断言）。 */
   get(entryId: string): (K extends 'material' ? MaterialLibraryEntry : SectionLibraryEntry) | undefined
-}
-
-/**
- * 库注册表（`ctx.structLibraries` 的服务面）。
- *
- * 与 `CheckRegistry` / `MetricRegistry` 同构：库插件登记，编排层按 id 取。
- * 注册表本身不认识任何库的内容，只做：
- *
- *  - **按 `kind + id` 去重**：同一命名空间下重复登记直接抛错（两份"gb-cn"
- *    会让导入取到不确定的那一份）；
- *  - 按登记顺序 `list()`；
- *  - 注销（`register` 返回的 `Disposable`）：热重载/改配置时旧库必须真的消失。
- *
- * `get` / `list` / `has` 都接受可选的 `kind`：材料库与截面库**各自命名空间**，
- * 同一个 id 可以两边都存在，所以"只按 id 取"在那种情况下有歧义
- * （见 {@link LibraryRegistry.get} 的说明）。
- */
-export interface LibraryRegistry {
-  /**
-   * 登记一个库。
-   *
-   * @throws 同一 `kind + id` 已登记时抛出；库的形状不合法（缺 `id`/`version`、
-   *         `list`/`get` 不是函数）时也抛出——那是插件实现错误，
-   *         装配期就该失败，而不是等到"从库导入"时才发现。
-   */
-  register(library: LibrarySpec): Disposable
-  /** 全部已登记库，**按登记顺序**；给了 `kind` 只列该命名空间。 */
-  list(kind?: LibraryKind): readonly LibrarySpec[]
-  /**
-   * 按 id 取库。
-   *
-   * @throws 未指定 `kind`、而材料库与截面库两边都有这个 id 时抛出：
-   *         返回任意一个都会让调用方读到另一个命名空间的库（导入材料却查了截面库），
-   *         这种错误不会在别处报警，只能在这里显式拒绝。
-   */
-  get(id: string, kind?: LibraryKind): LibrarySpec | undefined
-  /** 是否存在该库；给了 `kind` 只查该命名空间。 */
-  has(id: string, kind?: LibraryKind): boolean
 }
 
 /* ─────────────────────────── 注册表实现 ─────────────────────────── */
@@ -258,12 +228,35 @@ function describeValue(value: unknown): string {
 }
 
 /**
- * 库注册表实现（`ctx.structLibraries` 的实例）。
+ * 库注册表（`ctx.structLibraries` 的服务面）。
  *
- * 用普通类而不是 `Service`：cordis 的服务代理对原生私有字段（`#`）不友好，
- * 而注册表实例是**通过 `ctx.provide` 提供的真实对象**，方法都在真实实例上执行
- * （与 `StructSpecializationRegistry` / `MetricRegistry` 同一做法）。
+ * 与 `CheckRegistry` / `MetricRegistry` 同构：库插件登记，编排层按 id 取。
+ * 注册表本身不认识任何库的内容，只做按 `kind + id` 去重、按登记顺序 `list()`、
+ * 注销（`register` 返回的 `Disposable`）。
+ *
+ * 材料库与截面库**各自命名空间**，同一个 id 可以两边都存在，所以
+ * {@link LibraryRegistry.get} 在未指定 `kind` 且两边都有时**显式失败**。
  */
+export interface LibraryRegistry {
+  /**
+   * 登记一个库。
+   *
+   * @throws 同一 `kind + id` 已登记时抛出；库的形状不合法（缺 `id`/`version`、
+   *         `list`/`get` 不是函数）时也抛出。
+   */
+  register(library: LibrarySpec): Disposable
+  /** 全部已登记库，**按登记顺序**；给了 `kind` 只列该命名空间。 */
+  list(kind?: LibraryKind): readonly LibrarySpec[]
+  /**
+   * 按 id 取库。
+   *
+   * @throws 未指定 `kind`、而材料库与截面库两边都有这个 id 时抛出。
+   */
+  get(id: string, kind?: LibraryKind): LibrarySpec | undefined
+  /** 是否存在该库；给了 `kind` 只查该命名空间。 */
+  has(id: string, kind?: LibraryKind): boolean
+}
+
 export class LibraryRegistryImpl implements LibraryRegistry {
   readonly #libraries = new Map<string, LibrarySpec>()
 
@@ -339,40 +332,23 @@ function assertLibrarySpec(library: unknown): asserts library is LibrarySpec {
 
 /* ─────────────────────── 条目 → 文档实体（导入即快照） ─────────────────────── */
 
-/** 材料定义里可以被库提供的那部分（不含 id/origin）。 */
-export type MaterialSnapshot = Omit<MaterialDef, 'id' | 'origin'>
+/** 材料定义里可以被库提供的那部分（不含 id）。 */
+export type MaterialSnapshot = Omit<StructMaterial, 'id'>
 
-/** 截面定义里可以被库提供的那部分（不含 id/origin）。 */
-export type SectionSnapshot = Omit<FrameSectionDef, 'id' | 'origin'>
-
-/** 材料定义参与"物理量是否相同"比较的字段（与文档校验器同一口径）。 */
-export type MaterialPhysics = Pick<MaterialDef, 'E' | 'nu' | 'density' | 'alphaT'>
-
-/** 截面定义参与"是否同一条定义"比较的字段（与文档校验器同一口径）。 */
-export type SectionGeometry = Pick<
-  FrameSectionDef,
-  'shape' | 'params' | 'properties' | 'principalAngle' | 'outline'
->
+/** 截面定义里可以被库提供的那部分（不含 id）。 */
+export type SectionSnapshot = Omit<FrameSection, 'id'>
 
 /**
- * 把材料库条目**复制**成 `MaterialDef`（不含 `id`，由文档发号）并写 `origin`。
+ * 把材料库条目**复制**成 v8 `StructMaterial`（不含 `id`，由文档发号）并写 `origin`。
  *
  * 物理量全量复制、不做引用：库之后再改自己的条目，已导入的文档实体**不受影响**。
- * 这是 ADR-0019 §二 的核心语义——库升级不得静默改变历史计算。
- *
- * 条目里**不允许**出现规范强度（`fck/fcd/ftk/ftd/fy/fyd`）：强度归规范插件
- * （ADR-0019 §四）。出现即显式失败，而不是悄悄丢掉——静默丢弃会让库作者
- * 以为强度已经进了文档。
  *
  * `name` 取 `entry.entryId`（牌号本身就是工程师对材料的称呼，如 `'C30'`）：
- * 文档实体名必须是**稳定标识**，而不是可被库作者随手改的显示字符串——
- * 规范插件短期按 `MaterialDef.name` 认牌号、计算书与材料表也按它列项。
- * 条目的显示名 `entry.name`（`'C30 混凝土'`）只留给库选择列表。
- * 若将来需要"显示名 ≠ 牌号"，加 `grade` 字段，而不是把两者揉进 `name`。
- * `origin` 只用于溯源与去重，**不驱动任何计算**。
+ * 文档实体名必须是**稳定标识**；条目的显示名 `entry.name`（`'C30 混凝土'`）
+ * 只留给库选择列表。
  *
- * @throws 库不是材料库、条目缺字段/数值非正/泊松比越界/带强度字段时抛出，
- *         消息列出全部问题与来源库，便于库作者一次改完。
+ * @throws 库不是材料库、条目缺字段/数值非法/带 v6 顶层强度字段时抛出，
+ *         消息列出全部问题与来源库。
  */
 export function materialFromLibrary(
   library: LibrarySpec<'material'>,
@@ -384,46 +360,106 @@ export function materialFromLibrary(
         `${JSON.stringify(library.id)}；请用 sectionFromLibrary 转换截面库条目。`,
     )
   }
-  const problems = materialEntryProblems(entry)
-  if (problems.length > 0) {
-    throw entryError(library, entry, problems)
-  }
+  const problems = materialLibraryEntryProblems(entry)
+  if (problems.length > 0) throw entryError(library, entry, problems)
 
+  const constitutive = entry.constitutive
   return {
     name: entry.entryId,
     kind: entry.kind,
-    E: entry.E,
-    // 逐字段条件展开：`exactOptionalPropertyTypes` 下不能把 `undefined` 写进可选字段，
-    // 而且"没给"与"给了 undefined"在文档里必须是同一个形状。
-    ...(entry.nu === undefined ? {} : { nu: entry.nu }),
-    ...(entry.density === undefined ? {} : { density: entry.density }),
-    ...(entry.alphaT === undefined ? {} : { alphaT: entry.alphaT }),
+    ...(entry.grade === undefined ? {} : { grade: entry.grade }),
+    elastic: {
+      E: entry.elastic.E,
+      nu: entry.elastic.nu,
+      density: entry.elastic.density,
+      ...(entry.elastic.alpha === undefined ? {} : { alpha: entry.elastic.alpha }),
+    },
+    ...(entry.design === undefined
+      ? {}
+      : {
+          design: {
+            ...(entry.design.fc === undefined ? {} : { fc: entry.design.fc }),
+            ...(entry.design.ft === undefined ? {} : { ft: entry.design.ft }),
+            ...(entry.design.fy === undefined ? {} : { fy: entry.design.fy }),
+            ...(entry.design.fu === undefined ? {} : { fu: entry.design.fu }),
+            ...(entry.design.fcu === undefined ? {} : { fcu: entry.design.fcu }),
+          },
+        }),
+    ...(constitutive === undefined
+      ? {}
+      : {
+          constitutive: {
+            kind: constitutive.kind,
+            ...(constitutive.params === undefined ? {} : { params: { ...constitutive.params } }),
+          },
+        }),
+    ...(entry.color === undefined ? {} : { color: entry.color }),
     origin: libraryOriginOf(library, entry.entryId),
   }
 }
 
 /**
- * 把截面库条目**复制**成 `FrameSectionDef`（不含 `id`）并写 `origin`。
+ * 把 v8 `StructMaterial` 反向导出成库条目（去重 / 往返测试用）。
  *
- * `params`、`properties` 与 `outline` 做一层复制：库的条目对象通常被多个调用方共享，
- * 不复制的话，任何一处改动库数据都会改到已导入的文档实体，
- * 等于绕过撤销栈修改历史输入。数值本身是原始类型，浅复制已经足够
- * （`outline` 的每个点也要复制，否则外部改数组仍会串到文档）。
+ * 显示名 `name` 取材料名（文档里只存稳定标识，显示名不回写）。`origin` 不进
+ * 条目——它是"文档实体来自哪个库"的属性，不是库数据本身。
+ */
+export function materialToLibraryEntry(material: StructMaterial): MaterialLibraryEntry {
+  return {
+    entryId: material.name,
+    name: material.name,
+    kind: material.kind,
+    ...(material.grade === undefined ? {} : { grade: material.grade }),
+    elastic: {
+      E: material.elastic.E,
+      nu: material.elastic.nu,
+      density: material.elastic.density,
+      ...(material.elastic.alpha === undefined ? {} : { alpha: material.elastic.alpha }),
+    },
+    ...(material.design === undefined
+      ? {}
+      : {
+          design: {
+            ...(material.design.fc === undefined ? {} : { fc: material.design.fc }),
+            ...(material.design.ft === undefined ? {} : { ft: material.design.ft }),
+            ...(material.design.fy === undefined ? {} : { fy: material.design.fy }),
+            ...(material.design.fu === undefined ? {} : { fu: material.design.fu }),
+            ...(material.design.fcu === undefined ? {} : { fcu: material.design.fcu }),
+          },
+        }),
+    ...(material.constitutive === undefined
+      ? {}
+      : {
+          constitutive: {
+            kind: material.constitutive.kind,
+            ...(material.constitutive.params === undefined
+              ? {}
+              : { params: { ...material.constitutive.params } }),
+          },
+        }),
+    ...(material.color === undefined ? {} : { color: material.color }),
+  }
+}
+
+/**
+ * 把截面库条目**复制**成 v8 `FrameSection`（不含 `id`）并写 `origin`。
  *
- * `name` 同样取 `entry.entryId`（`'HW300x300'` 就是工程上的型号写法）：
- * 文档实体名是稳定标识，显示名 `entry.name`（`'HW300×300 H 型钢'`）只给选择列表。
+ * 条目里的 part 用材料**名**引用材料；本函数按**文档里已有的材料**解析成
+ * `materialId`（`materials` 参数）。解析规则：
  *
- * 条目允许**只给 `params`**：截面特性由 `section-shapes.ts` 的形状公式算。
- * 因此导入前的检查是"这个形状的参数齐不齐、能不能算"，而不是"有没有写死特性"；
- * 算不出来的条目仍然显式失败（导入一个派生不出来的截面没有意义）。
+ *  - 名字不存在 → 失败并列出文档里的材料名（不自动新建材料：材料参数应由
+ *    用户/材料库决定，截面导入不能偷偷引入一条来源不明的材料）；
+ *  - 同名材料多条 → 失败（名称冲突），要求先改名 / 去重；
+ *  - `role` 与材料 `kind` 不兼容 → 失败。
  *
- * @throws 库不是截面库、条目缺字段/形状未知/参数缺失或非正/特性不全/
- *         `principalAngle` 越界/多边形缺轮廓、或形状是 `composite`（组合截面
- *         需要 `parts`，库条目表达不了，导入会是空壳）时抛出。
+ * `parts / composite` 做逐层复制：库之后改自己的数据碰不到已导入的定义。
+ *
+ * @throws 库不是截面库、条目缺字段/形状未知/多边形/几何非法/材料名冲突或缺失。
  */
 export function sectionFromLibrary(
   library: LibrarySpec<'section'>,
   entry: SectionLibraryEntry,
+  materials: readonly StructMaterial[] = [],
 ): SectionSnapshot & { readonly origin: DefinitionOrigin } {
   if (library.kind !== 'section') {
     throw new Error(
@@ -431,70 +467,206 @@ export function sectionFromLibrary(
         `${JSON.stringify(library.id)}；请用 materialFromLibrary 转换材料库条目。`,
     )
   }
-  const problems = sectionEntryProblems(entry)
-  if (problems.length > 0) {
-    throw entryError(library, entry, problems)
+  const problems: string[] = [...sectionLibraryEntryProblems(entry)]
+  if (problems.length > 0) throw entryError(library, entry, problems)
+
+  const byName = new Map<string, StructMaterial[]>()
+  for (const material of materials) {
+    const bucket = byName.get(material.name)
+    if (bucket === undefined) byName.set(material.name, [material])
+    else bucket.push(material)
   }
+  const resolveMaterial = (name: string, subject: string): StructMaterial | undefined => {
+    const matches = byName.get(name) ?? []
+    if (matches.length === 0) {
+      problems.push(
+        `${subject} 引用的材料名 ${JSON.stringify(name)} 在文档里不存在；` +
+          `可用材料名：${[...byName.keys()].join(' / ') || '（空）'}。` +
+          '请先从材料库导入该材料（或手工新建），再导入截面；不会自动新建材料。',
+      )
+      return undefined
+    }
+    if (matches.length > 1) {
+      problems.push(
+        `${subject} 引用的材料名 ${JSON.stringify(name)} 在文档里有 ${matches.length} 条同名材料` +
+          `（id：${matches.map((material) => material.id).join(' / ')}）：名称冲突，无法确定用哪条。` +
+          '请先把材料改名或删掉重复项，再导入截面。',
+      )
+      return undefined
+    }
+    return matches[0]
+  }
+
+  const parts: SectionPart[] = []
+  for (const [index, part] of entry.parts.entries()) {
+    const subject = `parts[${index}]（part id=${JSON.stringify(part.id)}）`
+    const material = resolveMaterial(part.material, subject)
+    if (material === undefined) continue
+    const allowed = ROLE_ALLOWED_MATERIAL_KINDS[part.role]
+    if (allowed !== undefined && !allowed.includes(material.kind)) {
+      problems.push(
+        `${subject} 的 role=${part.role} 只能引用 ${allowed.join(' / ')} 材料；` +
+          `材料 ${JSON.stringify(part.material)} 的 kind=${material.kind}。` +
+          'SRC / CFST 的验算按 role 取材料强度，角色与材料错配会让验算取错强度。',
+      )
+      continue
+    }
+    const { material: _ignored, ...geometry } = part as SectionLibraryPart & { readonly material: string }
+    void _ignored
+    parts.push({ ...(geometry as Omit<SectionPart, 'materialId'>), materialId: material.id } as SectionPart)
+  }
+
+  let composite: SectionCompositeMeta | undefined
+  if (entry.composite !== undefined) {
+    const referenceName = entry.composite.referenceMaterial
+    let referenceMaterialId: string | undefined
+    if (referenceName !== undefined) {
+      const reference = resolveMaterial(referenceName, 'composite.referenceMaterial')
+      referenceMaterialId = reference?.id
+    }
+    composite = {
+      type: entry.composite.type,
+      ...(referenceMaterialId === undefined ? {} : { referenceMaterialId }),
+      ...(entry.composite.code === undefined ? {} : { code: entry.composite.code }),
+      ...(entry.composite.confinement === undefined ? {} : { confinement: entry.composite.confinement }),
+      ...(entry.composite.slip === undefined ? {} : { slip: entry.composite.slip }),
+    }
+  }
+
+  if (problems.length > 0) throw entryError(library, entry, problems)
 
   return {
     name: entry.entryId,
-    shape: entry.shape,
-    params: { ...entry.params },
-    ...(entry.properties === undefined ? {} : { properties: { ...entry.properties } }),
-    ...(entry.principalAngle === undefined ? {} : { principalAngle: entry.principalAngle }),
-    ...(entry.outline === undefined
-      ? {}
-      : { outline: entry.outline.map(([x, y]) => [x, y] as const) }),
+    family: 'frame',
+    kind: entry.kind,
+    parts,
+    ...(composite === undefined ? {} : { composite }),
     origin: libraryOriginOf(library, entry.entryId),
   }
 }
 
 /**
- * 两条材料定义的**物理量**是否完全相同（`E / ν / ρ / αT`）。
+ * 把 v8 `FrameSection` 反向导出成库条目（往返 / 去重用）。
  *
- * **唯一实现**：`validate-document.ts` 的"该材料来自库，但已被手工修改"判定
- * 直接 import 本函数，不再有第二份副本——两边漂移会让"校验器说没改、导入却认为
- * 改过"分裂出两条定义，排查成本极高。
- * 不比较 `name`（名字被用户改过不算改物理量）与 `id`（同一实体的不同代号）。
+ * part 的 `materialId` 换成 `material` 名；材料 id 在 `materials` 里找不到时
+ * 抛错（导出不猜名字）。`entryId` / 显示名都取截面名：文档只存稳定标识。
+ */
+export function sectionToLibraryEntry(
+  section: FrameSection,
+  materials: readonly StructMaterial[],
+): SectionLibraryEntry {
+  const nameById = new Map(materials.map((material) => [material.id, material.name]))
+  const parts: SectionLibraryPart[] = section.parts.map((part) => {
+    const materialName = nameById.get(part.materialId)
+    if (materialName === undefined) {
+      throw new Error(
+        `截面「${section.name}」的 part ${part.id} 引用了不存在的材料 ${JSON.stringify(part.materialId)}，` +
+          '无法导出成库条目；请先补上材料定义。',
+      )
+    }
+    const { materialId: _ignored, ...geometry } = part as SectionPart & { readonly materialId: string }
+    void _ignored
+    return { ...(geometry as Omit<SectionPart, 'materialId'>), material: materialName } as SectionLibraryPart
+  })
+  const composite = section.composite
+  const referenceName =
+    composite?.referenceMaterialId === undefined
+      ? undefined
+      : nameById.get(composite.referenceMaterialId)
+  if (composite?.referenceMaterialId !== undefined && referenceName === undefined) {
+    throw new Error(
+      `截面「${section.name}」的 composite.referenceMaterialId=${JSON.stringify(
+        composite.referenceMaterialId,
+      )} 指向不存在的材料，无法导出成库条目；请先补上材料定义。`,
+    )
+  }
+  return {
+    entryId: section.name,
+    name: section.name,
+    kind: section.kind,
+    parts,
+    ...(composite === undefined
+      ? {}
+      : {
+          composite: {
+            type: composite.type,
+            ...(referenceName === undefined ? {} : { referenceMaterial: referenceName }),
+            ...(composite.code === undefined ? {} : { code: composite.code }),
+            ...(composite.confinement === undefined ? {} : { confinement: composite.confinement }),
+            ...(composite.slip === undefined ? {} : { slip: composite.slip }),
+          },
+        }),
+  }
+}
+
+/* ─────────────────────────── 去重比较 ─────────────────────────── */
+
+/** 材料定义参与"物理量是否相同"比较的字段（与文档校验器同一口径）。 */
+export type MaterialPhysics = Pick<
+  StructMaterial,
+  'kind' | 'grade' | 'elastic' | 'design' | 'constitutive'
+>
+
+/** 截面定义参与"是否同一条定义"比较的字段（与文档校验器同一口径）。 */
+export type SectionGeometry = Pick<FrameSection, 'kind' | 'parts' | 'composite'>
+
+/**
+ * 两条材料的**物理量**是否完全相同（`kind / grade / elastic / design /
+ * constitutive`）。**不是**比较 `name`（改名不算改物理量）与 `id`。
+ *
+ * 用规范化 JSON 比较：对象键顺序不影响结果，数组顺序保留（`positions` 的
+ * 顺序不影响力学但保留"同一份数据"的严格口径）。
  */
 export function sameMaterialPhysics(a: MaterialPhysics, b: MaterialPhysics): boolean {
-  return a.E === b.E && a.nu === b.nu && a.density === b.density && a.alphaT === b.alphaT
+  const physicsOf = (material: MaterialPhysics): unknown => ({
+    kind: material.kind,
+    grade: material.grade,
+    elastic: material.elastic,
+    design: material.design,
+    constitutive: material.constitutive,
+  })
+  return canonicalJson(physicsOf(a)) === canonicalJson(physicsOf(b))
 }
 
 /**
- * 两条截面定义的**形状/参数/特性/主轴方向**是否完全相同。
+ * 两条截面定义的**构成**是否完全相同（`kind / parts / composite`）。
  *
- * **唯一实现**（理由同上）：`validate-document.ts` 直接 import 本函数。
- * 参数按"键集合 + 逐值"比较，特性按 `SectionProperties` 的已知键比较，
- * 轮廓按点列逐个比较。
- *
- * `principalAngle` 与 `outline` 必须参与比较：它们**影响求解结果**
- * （主轴方向决定弯曲刚度分配到哪个方向、轮廓决定多边形截面），
- * 漏比会把"手工改过主轴角/轮廓"误判成"没改过"，导入去重就失效了。
+ * `parts` 顺序参与比较：缺省参考材料取 `parts[0]`，顺序本身有语义。
  */
 export function sameSectionDefinition(a: SectionGeometry, b: SectionGeometry): boolean {
-  return (
-    a.shape === b.shape &&
-    sameNumberRecord(a.params, b.params) &&
-    sameSectionProperties(a.properties, b.properties) &&
-    a.principalAngle === b.principalAngle &&
-    sameOutline(a.outline, b.outline)
-  )
+  const geometryOf = (section: SectionGeometry): unknown => ({
+    kind: section.kind,
+    parts: section.parts,
+    composite: section.composite,
+  })
+  return canonicalJson(geometryOf(a)) === canonicalJson(geometryOf(b))
 }
 
-/* ─────────────────────────── 内部工具 ─────────────────────────── */
-
-/** 条件展开共用的来源对象；`origin` 的 `kind` 是字面量，便于调用方判别。 */
-function libraryOriginOf(
-  library: LibrarySpec,
-  entryId: string,
-): Extract<DefinitionOrigin, { kind: 'library' }> {
-  return {
-    kind: 'library',
-    libraryId: library.id,
-    libraryVersion: library.version,
-    entryId,
+/** 规范化 JSON：对象键排序、数组保序、`undefined` 键省略。 */
+function canonicalJson(value: unknown): string {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`
+  if (isRecord(value)) {
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`
   }
+  if (typeof value === 'number') {
+    // NaN / Infinity 不是合法文档值；写成稳定标记以便比较而不是抛错。
+    return Number.isFinite(value) ? JSON.stringify(value) : `"${String(value)}"`
+  }
+  return JSON.stringify(value) ?? 'undefined'
+}
+
+/* ───────────────────── 条目校验（导入前的质量门） ───────────────────── */
+
+/** role → 允许的材料 kind（ADR-0059「校验」）；`other` 不限制。 */
+const ROLE_ALLOWED_MATERIAL_KINDS: Readonly<Record<string, readonly string[]>> = {
+  concrete: ['concrete'],
+  steel: ['steel'],
+  tube: ['steel'],
+  rebar: ['rebar'],
 }
 
 /** 条目级错误的统一消息：一次列全问题，并指明来源库，免得库作者反复试。 */
@@ -512,36 +684,102 @@ function entryError(
   )
 }
 
-/** 条目里出现这些字段说明库把"规范强度"塞进了材料库（ADR-0019 §二/§四）。 */
+/** v6 的**顶层**强度字段；v8 的强度在 `design` 里，顶层出现这些键仍是错误。 */
 const FORBIDDEN_STRENGTH_FIELDS = ['fck', 'fcd', 'ftk', 'ftd', 'fy', 'fyd'] as const
 
-function materialEntryProblems(entry: MaterialLibraryEntry): readonly string[] {
+/**
+ * 材料库条目自检：返回全部问题（空数组 = 可用）。
+ *
+ * 单位按 v8：`E` kPa、`density` kN/m³、`design` kPa。`design` 是材料对象的
+ * 一部分，允许出现在条目里；v6 的**顶层**强度字段仍拒绝（见文件头决定二）。
+ */
+export function materialLibraryEntryProblems(entry: MaterialLibraryEntry): readonly string[] {
   if (!isRecord(entry)) return ['条目必须是对象']
   const problems: string[] = []
 
   if (!isNonEmptyString(entry['entryId'])) problems.push('entryId 必须是非空字符串（写进 origin，用于溯源）')
   if (!isNonEmptyString(entry['name'])) problems.push('name 必须是非空字符串（显示名）')
-  if (!includesValue(MATERIAL_KINDS, entry['kind'])) {
-    problems.push(`kind 必须是 ${MATERIAL_KINDS.join(' / ')}（实际 ${describeValue(entry['kind'])}）`)
+  if (!includesValue(STRUCT_MATERIAL_KINDS, entry['kind'])) {
+    problems.push(
+      `kind 必须是 ${STRUCT_MATERIAL_KINDS.join(' / ')}（实际 ${describeValue(entry['kind'])}）`,
+    )
   }
-  if (!isPositiveNumber(entry['E'])) {
-    problems.push(`E 必须是正的有限数值（Pa），实际 ${describeValue(entry['E'])}；没有 E 的材料无法参与刚度计算`)
+  if (entry['grade'] !== undefined && !isNonEmptyString(entry['grade'])) {
+    problems.push(`grade 给出时必须是非空字符串（如 C30 / Q355 / HRB400），实际 ${describeValue(entry['grade'])}`)
   }
-  if (entry['nu'] !== undefined && !(isPositiveNumber(entry['nu']) && entry['nu'] < 0.5)) {
-    problems.push(`nu 给出时必须在 (0, 0.5) 内，实际 ${describeValue(entry['nu'])}`)
+
+  const elastic: unknown = entry['elastic']
+  if (!isRecord(elastic)) {
+    problems.push(
+      'elastic 必须是对象 { E, nu?, density, alpha? }（E kPa、density kN/m³）；' +
+        '没有弹性常数就无法派生刚度与自重',
+    )
+  } else {
+    if (!isPositiveNumber(elastic['E'])) {
+      problems.push(`elastic.E 必须是正的有限数值（kPa），实际 ${describeValue(elastic['E'])}`)
+    }
+    if (!isPositiveNumber(elastic['density'])) {
+      problems.push(`elastic.density 必须是正的有限数值（kN/m³），实际 ${describeValue(elastic['density'])}`)
+    }
+    const nu = elastic['nu']
+    if (!(isPositiveNumber(nu) && nu < 0.5)) {
+      problems.push(`elastic.nu 必须是 (0, 0.5) 内的有限数（必填），实际 ${describeValue(nu)}`)
+    }
+    const alpha = elastic['alpha']
+    if (alpha !== undefined && !isPositiveNumber(alpha)) {
+      problems.push(`elastic.alpha 给出时必须是正的有限数值（1/℃），实际 ${describeValue(alpha)}`)
+    }
   }
-  if (entry['density'] !== undefined && !isPositiveNumber(entry['density'])) {
-    problems.push(`density 给出时必须是正的有限数值（kg/m³），实际 ${describeValue(entry['density'])}`)
+
+  const design: unknown = entry['design']
+  if (design !== undefined) {
+    if (!isRecord(design)) {
+      problems.push('design 给出时必须是对象（fc / ft / fy / fu / fcu，单位 kPa）')
+    } else {
+      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu'] as const) {
+        const value: unknown = design[key]
+        if (value !== undefined && !(isFiniteNumber(value) && value >= 0)) {
+          problems.push(`design.${key} 给出时必须是有限非负数（kPa），实际 ${describeValue(value)}`)
+        }
+      }
+    }
   }
-  if (entry['alphaT'] !== undefined && !isPositiveNumber(entry['alphaT'])) {
-    problems.push(`alphaT 给出时必须是正的有限数值（1/K），实际 ${describeValue(entry['alphaT'])}`)
+
+  const constitutive: unknown = entry['constitutive']
+  if (constitutive !== undefined) {
+    if (!isRecord(constitutive)) {
+      problems.push('constitutive 给出时必须是对象（kind + params）')
+    } else {
+      const kind = constitutive['kind']
+      if (kind !== 'elastic' && kind !== 'plastic' && kind !== 'damage' && kind !== 'confined-concrete') {
+        problems.push(
+          `constitutive.kind 必须是 elastic / plastic / damage / confined-concrete，实际 ${describeValue(kind)}`,
+        )
+      }
+      const params: unknown = constitutive['params']
+      if (params !== undefined) {
+        if (!isRecord(params)) {
+          problems.push('constitutive.params 给出时必须是数值对象')
+        } else {
+          for (const [key, value] of Object.entries(params)) {
+            if (!isFiniteNumber(value)) {
+              problems.push(`constitutive.params.${key} 必须是有限数，实际 ${describeValue(value)}`)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (entry['color'] !== undefined && typeof entry['color'] !== 'string') {
+    problems.push('color 给出时必须是字符串')
   }
 
   const strengths = FORBIDDEN_STRENGTH_FIELDS.filter((key) => Object.hasOwn(entry, key))
-  if (strengths.length > 0) {
+    if (strengths.length > 0) {
     problems.push(
-      `材料库条目不得携带规范强度字段（${strengths.join(' / ')}）：强度归规范插件，` +
-        '同一个牌号在 GB/EN 下强度不同（ADR-0019 §二、§四）；请从库数据中删除这些字段',
+      `材料库条目不得在顶层携带 v6 规范强度字段（${strengths.join(' / ')}）：` +
+        'v8 的强度只能放在 material.design（kPa）里，且规范插件仍可按牌号查表覆盖（ADR-0019 §二、§四）',
     )
   }
 
@@ -549,134 +787,279 @@ function materialEntryProblems(entry: MaterialLibraryEntry): readonly string[] {
 }
 
 /**
- * 截面库条目自检。
+ * 截面库条目自检：返回全部问题（空数组 = 可用）。
  *
- * 检查口径与文档校验器一致：**形状必须能被内置公式解释**，`params` 按形状的
- * 参数表校验（必需项齐全、数值为正、没有拼错的键）；`properties` 给出时
- * `A/Iu/Iv/J` 必须齐全；`principalAngle` 必须落在合法区间；多边形必须有轮廓。
- *
- * 与文档校验器的级别不同：这里是**导入前**的质量门，拼错的参数键直接算错误
- * （导入一条算不出来的截面没有意义）；文档校验器对"未知参数键"只报 warning，
- * 因为已存在文档不能因为多了个字段就打不开。
- *
- * `composite` 一律拒绝：组合截面是"几何构成（parts） + 材料"的组合，不是一种
- * 可复用的标准型号；库条目没有 `parts`，导入只会得到一张空壳。
+ * 检查口径与 v8 文档校验器一致：形状必须在 `SECTION_PART_SHAPES` 里、
+ * 几何为正且壁厚不交叠、part id 截面内唯一、uniform / composite 的 parts
+ * 个数与 `composite` 元信息自洽。`polygon` 显式拒绝（v8 阶段不支持）。
  */
-function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
+export function sectionLibraryEntryProblems(entry: SectionLibraryEntry): readonly string[] {
   if (!isRecord(entry)) return ['条目必须是对象']
   const problems: string[] = []
 
   if (!isNonEmptyString(entry['entryId'])) problems.push('entryId 必须是非空字符串（写进 origin，用于溯源）')
   if (!isNonEmptyString(entry['name'])) problems.push('name 必须是非空字符串（显示名）')
 
-  const shape = entry['shape']
-  const spec = includesValue(SECTION_SHAPES, shape) ? BUILTIN_SHAPES.get(shape) : undefined
-  if (shape === 'composite') {
-    // 组合截面需要 `parts`，而库条目（`SectionLibraryEntry`）没有这个字段：
-    // 导入后只会得到一张没有分区的空壳，派生时才发现"算不出来"。
-    // 这里**显式拒绝**，并指向正确的构造方式（直接在文档里建 FrameSectionDef）。
-    problems.push(
-      '组合截面不能来自截面库：库条目没有 parts 字段，导入只会得到没有分区的空壳；' +
-        '请直接在文档里创建 shape = composite 的 FrameSectionDef 并给出 parts' +
-        '（复合截面是"几何构成 + 材料"的组合，不是一种可复用的标准型号）',
-    )
-  } else if (!includesValue(SECTION_SHAPES, shape)) {
-    problems.push(`shape 必须是 ${SECTION_SHAPES.join(' / ')}（实际 ${describeValue(shape)}）`)
-  } else if (spec === undefined) {
-    problems.push(`形状 ${describeValue(shape)} 在运行时清单里，但没有登记计算公式（内置形状表缺项）`)
+  const kind = entry['kind']
+  if (kind !== 'uniform' && kind !== 'composite') {
+    problems.push(`kind 必须是 uniform / composite（实际 ${describeValue(kind)}）`)
   }
 
-  const params = entry['params']
-  if (!isRecord(params)) {
-    problems.push('params 必须是对象（键名由 shape 决定，单位米）')
-  } else {
-    const bad = Object.entries(params).filter(([, value]) => !isPositiveNumber(value))
-    if (bad.length > 0) {
-      problems.push(
-        `params 的每个值都必须是正的有限数值（米），这些不合法：` +
-          bad.map(([key, value]) => `${key}=${describeValue(value)}`).join(' / ') +
-          '；尺寸为 0/负/NaN 会让刚度矩阵失去物理意义',
-      )
-    }
-    if (spec !== undefined) {
-      const missing = Object.entries(spec.params)
-        .filter(([key, meta]) => meta.required && !isPositiveNumber(params[key]))
-        .map(([key, meta]) => `${key}（${meta.label}）`)
-      if (missing.length > 0) {
-        problems.push(
-          `形状 ${shape} 的必需参数缺失或不是正数：${missing.join(' / ')}；` +
-            '缺尺寸就算不出 A/Iu/Iv/J，请补上这些参数（米），或改为直接给出 properties',
-        )
-      }
-      const unknown = Object.keys(params).filter((key) => !Object.hasOwn(spec.params, key))
-      if (unknown.length > 0) {
-        problems.push(
-          `形状 ${shape} 不认识这些参数键：${unknown.join(' / ')}；` +
-            `可用参数：${Object.keys(spec.params).join(' / ')}。` +
-            '拼错的键会被公式忽略，然后以"缺必填参数"的形式报出来——不如在这里直接点名',
-        )
-      }
-    }
+  const rawParts: unknown = entry['parts']
+  if (!Array.isArray(rawParts) || rawParts.length === 0) {
+    return [
+      ...problems,
+      'parts 必须是非空数组：v8 截面由 parts 组成（几何即 part）；空截面没有 A/Iu/Iv/J',
+    ]
   }
 
-  if (spec?.kind === 'polygon') {
-    const outline = entry['outline']
-    if (!Array.isArray(outline) || outline.length < 3) {
-      problems.push(
-        '多边形截面必须给出至少 3 个轮廓点：轮廓点写在条目顶层 outline 字段' +
-          '（米、逆时针的 [x, y] 数组），而不是塞进 params——参数表是"名字 → 数值"，放不下点列',
-      )
+  const partIds = new Set<string>()
+  for (const [index, part] of rawParts.entries()) {
+    if (!isRecord(part)) {
+      problems.push(`parts[${index}] 必须是对象（id / role / material / shape / 几何）`)
+      continue
+    }
+    const label = `parts[${index}]`
+    const id: unknown = part['id']
+    if (!isNonEmptyString(id)) {
+      problems.push(`${label}.id 必须是非空字符串（截面内唯一，如 part-1）`)
+    } else if (partIds.has(id)) {
+      problems.push(`${label}.id=${JSON.stringify(id)} 重复；part id 必须在截面内唯一`)
     } else {
-      const bad = outline.findIndex(
-        (point) =>
-          !Array.isArray(point) ||
-          point.length !== 2 ||
-          !point.every((value) => typeof value === 'number' && Number.isFinite(value)),
-      )
-      if (bad >= 0) {
-        problems.push(`outline 第 ${bad + 1} 个点必须是 2 个有限数值（米）`)
-      }
+      partIds.add(id)
     }
+    if (!includesValue(SECTION_ROLES, part['role'])) {
+      problems.push(`${label}.role 必须是 ${SECTION_ROLES.join(' / ')}（实际 ${describeValue(part['role'])}）`)
+    }
+    if (!isNonEmptyString(part['material'])) {
+      problems.push(
+        `${label}.material 必须是非空字符串（材料名，如 Q355 / C30）；` +
+          '导入时按文档材料的 name 解析成 materialId',
+      )
+    }
+    problems.push(...libraryPartGeometryProblems(part, label))
   }
 
-  if (entry['principalAngle'] !== undefined && !isValidPrincipalAngle(entry['principalAngle'])) {
-    problems.push(
-      `principalAngle=${describeValue(entry['principalAngle'])} 必须是有限数且在 ${PRINCIPAL_ANGLE_RANGE} 内` +
-        '（弧度，主轴转角）；单位写成角度或超出半圈都会让弯曲刚度分配到错误方向',
-    )
+  if (kind === 'uniform' && rawParts.length !== 1) {
+    problems.push(`uniform 截面必须恰好 1 个 part，实际 ${rawParts.length} 个`)
   }
-
-  const properties = entry['properties']
-  if (properties !== undefined) {
-    if (!isRecord(properties)) {
-      problems.push('properties 给出时必须是对象')
+  if (kind === 'composite') {
+    if (rawParts.length < 2) {
+      problems.push(`composite 截面必须 ≥2 个 part，实际 ${rawParts.length} 个`)
+    }
+    const composite: unknown = entry['composite']
+    if (!isRecord(composite)) {
+      problems.push('composite 截面必须给出 composite 元信息（type = SRC / CFST）')
     } else {
-      const required = ['A', 'Iu', 'Iv', 'J'] as const
-      const missing = required.filter((key) => !isPositiveNumber(properties[key]))
-      if (missing.length > 0) {
-        problems.push(
-          `properties 中 ${missing.join(' / ')} 缺失或不是正数：` +
-            '给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，否则刚度矩阵无据可依',
+      const type = composite['type']
+      if (type !== 'SRC' && type !== 'CFST') {
+        problems.push(`composite.type 必须是 SRC / CFST（实际 ${describeValue(type)}）`)
+      } else {
+        const roles = new Set(
+          rawParts.filter(isRecord).map((part) => (typeof part['role'] === 'string' ? part['role'] : '')),
         )
+        const required: readonly string[] = type === 'SRC' ? ['concrete', 'steel'] : ['tube', 'concrete']
+        for (const role of required) {
+          if (!roles.has(role)) {
+            problems.push(
+              `composite.type=${type} 要求至少一个 role=${role} 的 part；` +
+                `实际 roles：${[...roles].filter(Boolean).join(' / ') || '（空）'}`,
+            )
+          }
+        }
       }
-      // `h`（截面高度，温度梯度用）与其它可选项不同：它**不进刚度矩阵**，只服务
-      // `κ = −α·ΔT/h`。但库条目是导入前的数据，0 / 负数 / NaN 会让热曲率发散或
-      // 反向，所以同样按"正的有限数"拦在这里，而不是等派生层去发现。
-      const optional = ['Wu', 'Wv', 'WplU', 'WplV', 'Asu', 'Asv', 'gammaU', 'gammaV', 'h'] as const
-      const badOptional = optional.filter(
-        (key) => properties[key] !== undefined && !isPositiveNumber(properties[key]),
-      )
-      if (badOptional.length > 0) {
-        problems.push(`properties 中 ${badOptional.join(' / ')} 给出时必须为正的有限数值`)
+      if (
+        composite['referenceMaterial'] !== undefined &&
+        !isNonEmptyString(composite['referenceMaterial'])
+      ) {
+        problems.push('composite.referenceMaterial 给出时必须是非空字符串（材料名）')
       }
     }
+  } else if (entry['composite'] !== undefined) {
+    problems.push('uniform 截面不应给 composite 元信息；请删除它或把 kind 改成 composite')
   }
 
   return problems
 }
 
+/** part 几何自检（材料名与 id/role 由调用方检查）。 */
+function libraryPartGeometryProblems(part: Record<string, unknown>, label: string): readonly string[] {
+  const problems: string[] = []
+  const shape = part['shape']
+  if (!includesValue(SECTION_PART_SHAPES, shape)) {
+    if (shape === 'polygon') {
+      problems.push(
+        `${label}.shape 是 'polygon'（v7 自定义轮廓）：v8 当前不支持 polygon part，` +
+          '不会静默按矩形 / 箱形处理；请改用已注册的 part 形状',
+      )
+    } else {
+      problems.push(`${label}.shape 必须是 ${SECTION_PART_SHAPES.join(' / ')}（实际 ${describeValue(shape)}）`)
+    }
+    return problems
+  }
+  const positive = (key: string): number | undefined => {
+    const value = part[key]
+    if (isPositiveNumber(value)) return value
+    problems.push(`${label}.${key} 必须是正的有限数（米），实际 ${describeValue(value)}`)
+    return undefined
+  }
+  switch (shape) {
+    case 'rect':
+      positive('width')
+      positive('height')
+      break
+    case 'circle':
+      positive('diameter')
+      break
+    case 'circle-tube':
+    case 'rect-tube': {
+      const outer = positive('outer')
+      const thickness = positive('thickness')
+      if (shape === 'rect-tube' && part['height'] !== undefined) positive('height')
+      if (outer !== undefined && thickness !== undefined && !(thickness < outer / 2)) {
+        problems.push(`${label}.thickness 必须小于 outer/2（否则管壁相交），实际 ${thickness}`)
+      }
+      break
+    }
+    case 'I':
+      positive('height')
+      positive('flangeWidth')
+      positive('webThickness')
+      positive('flangeThickness')
+      break
+    case 'tee':
+    case 'channel':
+    case 'zed': {
+      const height = positive('height')
+      const flangeWidth = positive('flangeWidth')
+      const webThickness = positive('webThickness')
+      const flangeThickness = positive('flangeThickness')
+      if (height !== undefined && flangeThickness !== undefined) {
+        const webNet = shape === 'tee' ? height - flangeThickness : height - 2 * flangeThickness
+        if (!(webNet > 0)) {
+          problems.push(
+            `${label} 的 ${shape === 'tee' ? 'h − tf' : 'h − 2·tf'} 必须大于 0（翼缘厚超过截面高，腹板净高为 0 / 负）`,
+          )
+        }
+      }
+      if (flangeWidth !== undefined && webThickness !== undefined && !(flangeWidth >= webThickness)) {
+        problems.push(`${label}.flangeWidth 必须不小于 webThickness（翼缘伸不出腹板）`)
+      }
+      break
+    }
+    case 'angle': {
+      const legA = positive('legA')
+      const legB = positive('legB')
+      const thickness = positive('thickness')
+      if (
+        legA !== undefined &&
+        legB !== undefined &&
+        thickness !== undefined &&
+        !(thickness <= legA && thickness <= legB)
+      ) {
+        problems.push(`${label}.thickness 必须不大于两条肢长（否则两肢交叠）`)
+      }
+      break
+    }
+    case 'box': {
+      const width = positive('width')
+      const height = positive('height')
+      const wall = positive('wallThickness')
+      if (width !== undefined && height !== undefined && wall !== undefined && !(wall < Math.min(width, height) / 2)) {
+        problems.push(`${label}.wallThickness 必须小于 min(width, height)/2（否则壁板相交）`)
+      }
+      break
+    }
+    case 'rebar-layer': {
+      positive('barDiameter')
+      const barCount = part['barCount']
+      const barCountOk =
+        typeof barCount === 'number' && Number.isInteger(barCount) && barCount > 0
+      if (!barCountOk) problems.push(`${label}.barCount 必须是正整数（实际 ${describeValue(barCount)}）`)
+      const positions = part['positions']
+      if (!Array.isArray(positions)) {
+        problems.push(`${label}.positions 必须是坐标数组（每根钢筋一个 [y, z]）`)
+      } else {
+        for (const [index, position] of positions.entries()) {
+          if (
+            !Array.isArray(position) ||
+            position.length !== 2 ||
+            !isFiniteNumber(position[0]) ||
+            !isFiniteNumber(position[1])
+          ) {
+            problems.push(`${label}.positions[${index}] 必须是两个有限数 [y, z]（米）`)
+          }
+        }
+        if (barCountOk && positions.length !== barCount) {
+          problems.push(`${label}.positions.length=${positions.length} 必须等于 barCount=${String(barCount)}`)
+        }
+      }
+      break
+    }
+  }
+  const offset = part['offset']
+  if (offset !== undefined) {
+    if (
+      !Array.isArray(offset) ||
+      offset.length !== 2 ||
+      !isFiniteNumber(offset[0]) ||
+      !isFiniteNumber(offset[1])
+    ) {
+      problems.push(`${label}.offset 必须是两个有限数 [y, z]（米）`)
+    }
+  }
+  return problems
+}
+
 function isPositiveNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/* ───────────────────── v6 只读兼容（v6 文档校验器使用） ───────────────────── */
+
+/**
+ * v6 `MaterialDef` 的物理量比较。
+ *
+ * 只服务 **v6 只读校验**（`validateProjectDocument` 的"库导入被手工修改"提示）；
+ * v8 用 {@link sameMaterialPhysics}。v6 类型是历史投影形状，保留独立实现，
+ * 避免把两代单位（Pa / kPa）混进同一个函数。
+ */
+export function sameLegacyMaterialPhysics(
+  a: Pick<MaterialDef, 'E' | 'nu' | 'density' | 'alphaT'>,
+  b: Pick<MaterialDef, 'E' | 'nu' | 'density' | 'alphaT'>,
+): boolean {
+  return a.E === b.E && a.nu === b.nu && a.density === b.density && a.alphaT === b.alphaT
+}
+
+/** v6 `FrameSectionDef` 的几何比较；只服务 v6 只读校验（理由同上）。 */
+export function sameLegacySectionDefinition(
+  a: Pick<FrameSectionDef, 'shape' | 'params' | 'properties' | 'principalAngle' | 'outline'>,
+  b: Pick<FrameSectionDef, 'shape' | 'params' | 'properties' | 'principalAngle' | 'outline'>,
+): boolean {
+  return (
+    a.shape === b.shape &&
+    sameNumberRecord(a.params, b.params) &&
+    sameSectionProperties(a.properties, b.properties) &&
+    a.principalAngle === b.principalAngle &&
+    sameOutline(a.outline, b.outline)
+  )
+}
+
+/** 条件展开共用的来源对象；`origin` 的 `kind` 是字面量，便于调用方判别。 */
+function libraryOriginOf(
+  library: LibrarySpec,
+  entryId: string,
+): Extract<DefinitionOrigin, { kind: 'library' }> {
+  return {
+    kind: 'library',
+    libraryId: library.id,
+    libraryVersion: library.version,
+    entryId,
+  }
 }
 
 function sameNumberRecord(a: unknown, b: unknown): boolean {
@@ -687,11 +1070,7 @@ function sameNumberRecord(a: unknown, b: unknown): boolean {
 }
 
 /**
- * 与 `SectionProperties` 的字段一一对应；新增字段时必须同步这里（否则去重会漏判）。
- *
- * `h`（截面高度）必须参与比较，哪怕它不进刚度矩阵：它决定温度梯度产生的
- * 自由曲率 `κ = −α·ΔT/h`，两条只有 `h` 不同的截面算出来的热内力不同。
- * 漏掉它会把"高 300 mm 与高 600 mm 的截面"判成重复，去重时静默丢掉其中一条。
+ * 与 v6 `SectionProperties` 的字段一一对应；新增字段时必须同步这里（否则去重会漏判）。
  */
 const SECTION_PROPERTY_KEYS = [
   'A',
@@ -714,13 +1093,6 @@ function sameSectionProperties(a: unknown, b: unknown): boolean {
   return SECTION_PROPERTY_KEYS.every((key) => a[key] === b[key])
 }
 
-/**
- * 两条截面轮廓是否**逐点**相同（含"都没给"与"只有一个给了"两种情形）。
- *
- * 必须逐点比：轮廓决定多边形截面的 A/Iu/Iv/J，改一个点就换了一个截面。
- * 比较前先做形状守卫——运行时数据可能是 `null`/标量，`JSON.stringify` 比较
- * 在键序上不稳，而这里数组顺序本身就是语义。
- */
 function sameOutline(a: unknown, b: unknown): boolean {
   if (a === undefined || b === undefined) return a === b
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false

@@ -702,16 +702,26 @@ test('集成：v8 均匀矩形截面的派生 A/J 与形状公式一致，端部
 
 test(
   '集成：tee 截面（principalAngle=0 但 centroidOffset≠0）能求解，形心偏移本期不拦',
-  { skip: 'v8 的 SectionPart 只有 rect/circle/tube/I/box/rebar，没有 tee/zed 形状；' +
-      '形状注册表里的 tee / zed 无法在 v8 文档里表达（契约缺口，见 P1-C 报告），' +
-      '待 ADR-0059 后续阶段补 part 形状后恢复。' },
   async (t) => {
   const derived = new StructModelStore(
     cantileverWithSection({
-      id: 2,
-      name: 'T 形 T200',
-      shape: 'tee',
-      params: { bf: 0.2, tf: 0.015, h: 0.3, tw: 0.01 },
+      id: 'sec-2',
+      name: 'T 形 T300×200',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        {
+          id: 'part-1',
+          // role=other：这条用例只验证派生/求解的几何路径，不涉及设计规范的材料角色。
+          role: 'other',
+          materialId: 'mat-3',
+          shape: 'tee',
+          height: 0.3,
+          flangeWidth: 0.2,
+          webThickness: 0.01,
+          flangeThickness: 0.015,
+        },
+      ],
     }),
   ).derive()
   const props = derived.model.elements[0]!.props ?? {}
@@ -2068,16 +2078,25 @@ test(
 
 test(
   '集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再被安全闸拒绝）',
-  { skip: 'v8 的 SectionPart 只有 rect/circle/tube/I/box/rebar，没有 tee/zed 形状；' +
-      '形状注册表里的 tee / zed 无法在 v8 文档里表达（契约缺口，见 P1-C 报告），' +
-      '待 ADR-0059 后续阶段补 part 形状后恢复。' },
   async (t) => {
   const derived = new StructModelStore(
     cantileverWithSection({
-      id: 2,
+      id: 'sec-2',
       name: 'Z 檩条 Z200',
-      shape: 'zed',
-      params: { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 },
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        {
+          id: 'part-1',
+          role: 'other',
+          materialId: 'mat-3',
+          shape: 'zed',
+          height: 0.2,
+          flangeWidth: 0.07,
+          webThickness: 0.0025,
+          flangeThickness: 0.0025,
+        },
+      ],
     }),
   ).derive()
   const props = derived.model.elements[0]!.props ?? {}

@@ -191,6 +191,37 @@ export function partShapeParams(part: SectionPart):
           tf: part.flangeThickness,
         },
       }
+    // T / 槽钢 / Z 形与 H 共用"翼缘 + 腹板"参数口径（v7 形状注册表的
+    // tee / channel / zed），只是字段名按 part 的工程叫法（height / flangeWidth…）。
+    // ⚠️ v7 的 `tee` 用 `bf`，`channel` / `zed` 用 `b`——映射表必须按各自参数表来，
+    // 不能"看起来一样"就共用一个键。
+    case 'tee':
+      return {
+        shape: 'tee',
+        params: {
+          h: part.height,
+          bf: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+        },
+      }
+    case 'channel':
+    case 'zed':
+      return {
+        shape: part.shape,
+        params: {
+          h: part.height,
+          b: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+        },
+      }
+    case 'angle':
+      // 角钢的两肢长度与肢厚：`a` 竖肢（沿 z）、`b` 水平肢（沿 y）、`t` 肢厚。
+      return {
+        shape: 'angle',
+        params: { a: part.legA, b: part.legB, t: part.thickness },
+      }
     case 'box':
       return {
         shape: 'box',
@@ -299,12 +330,18 @@ function partCentroid(part: SectionPart): readonly [number, number] {
 /**
  * part 是否是**开口薄壁**（扭转近似 `Σb·t³/3` 的那类）。
  *
- * 只有 `I` 是开口；rect / circle 是实心，circle-tube / rect-tube / box 是闭口，
- * rebar-layer 是分离钢筋（按实心小圆累加）。判断只服务扭转常数的来源标记与
- * "整体开口组合"拒绝，不参与 A / I 计算。
+ * 只有 H / T / 槽钢 / 角钢 / Z 形是开口薄壁；rect / circle 是实心，
+ * circle-tube / rect-tube / box 是闭口，rebar-layer 是分离钢筋（按实心小圆累加）。
+ * 判断只服务扭转常数的来源标记与"整体开口组合"拒绝，不参与 A / I 计算。
  */
 function isOpenPart(part: SectionPart): boolean {
-  return part.shape === 'I'
+  return (
+    part.shape === 'I' ||
+    part.shape === 'tee' ||
+    part.shape === 'channel' ||
+    part.shape === 'angle' ||
+    part.shape === 'zed'
+  )
 }
 
 /**
@@ -501,6 +538,13 @@ function partExtent(part: SectionPart, axis: 'y' | 'z'): number {
       return axis === 'y' ? part.outer : (part.height ?? part.outer)
     case 'I':
       return axis === 'y' ? part.flangeWidth : part.height
+    case 'tee':
+    case 'channel':
+    case 'zed':
+      return axis === 'y' ? part.flangeWidth : part.height
+    case 'angle':
+      // 角钢：竖肢沿 z、水平肢沿 y（与形状公式的 a/b 口径一致）。
+      return axis === 'y' ? part.legB : part.legA
     case 'box':
       return axis === 'y' ? part.width : part.height
     case 'rebar-layer': {

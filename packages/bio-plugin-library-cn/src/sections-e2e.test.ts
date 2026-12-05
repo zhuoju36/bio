@@ -52,18 +52,59 @@ function portalFrame(): StructModel {
   return {
     name: '门式刚架（T 形柱）',
     frameSections: [
-      // 只给 params：截面特性由 section-shapes.ts 的 tee 公式算。
-      { id: 1, name: '柱 T250×400', shape: 'tee', params: TEE_PARAMS },
-      { id: 2, name: '梁 H400×200', shape: 'h', params: H_PARAMS },
+      // v8：几何在 parts 里，材料由 part 的 materialId 引用。
+      {
+        id: 'sec-1',
+        name: '柱 T250×400',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          {
+            id: 'part-1',
+            role: 'steel',
+            materialId: 'mat-1',
+            shape: 'tee',
+            height: TEE_PARAMS.h,
+            flangeWidth: TEE_PARAMS.bf,
+            webThickness: TEE_PARAMS.tw,
+            flangeThickness: TEE_PARAMS.tf,
+          },
+        ],
+      },
+      {
+        id: 'sec-2',
+        name: '梁 H400×200',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          {
+            id: 'part-1',
+            role: 'steel',
+            materialId: 'mat-1',
+            shape: 'I',
+            height: H_PARAMS.h,
+            flangeWidth: H_PARAMS.b,
+            webThickness: H_PARAMS.tw,
+            flangeThickness: H_PARAMS.tf,
+          },
+        ],
+      },
     ],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11, density: 7850 }],
+    materials: [
+      {
+        id: 'mat-1',
+        name: 'Q355',
+        kind: 'steel',
+        grade: 'Q355',
+        elastic: { E: 2.06e8, nu: 0.3, density: 78.5 },
+      },
+    ],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 1,
-        materialId: 3,
+        sectionId: 'sec-1',
         points: [
           [0, 0, 0],
           [0, 0, 4],
@@ -72,8 +113,7 @@ function portalFrame(): StructModel {
       {
         id: 2,
         kind: 'frame',
-        sectionId: 1,
-        materialId: 3,
+        sectionId: 'sec-1',
         points: [
           [6, 0, 0],
           [6, 0, 4],
@@ -82,8 +122,7 @@ function portalFrame(): StructModel {
       {
         id: 3,
         kind: 'frame',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 4],
           [6, 0, 4],

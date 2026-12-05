@@ -56,6 +56,7 @@ import type { SamplingOutcome, SectionEndForces } from './stations.ts'
 import type {
   CheckStatus,
   DesignFields,
+  DesignSectionShape,
   GoverningCheck,
   SectionClass,
   SkippedMember,
@@ -63,6 +64,7 @@ import type {
   SteelDesignResult,
   SteelDesignSummary,
   SteelMemberResult,
+  SteelSectionSpec,
   StationCombinationResult,
   SteelStationResult,
   SteelSidecar,
@@ -138,10 +140,18 @@ function worseClass(a: SectionClass, b: SectionClass): SectionClass {
 }
 
 function defaultCurves(
-  shape: 'h' | 'box' | 'ring',
+  shape: DesignSectionShape,
   geometry: DesignSectionGeometry,
   warnings: string[],
 ): { readonly x: StabilityCurve; readonly y: StabilityCurve } {
+  if (shape === 'tee' || shape === 'channel' || shape === 'angle' || shape === 'zed') {
+    // 调用方（prepareMember）已在解析截面后显式跳过这四种形状；走到这里说明
+    // 校验顺序被改坏了。宁可抛错，也不按 H 形默认曲线给一个看似正常的 D/C。
+    throw new Error(
+      `内部错误：截面形状 ${JSON.stringify(shape)} 不在双轴对称稳定曲线适用范围，` +
+        '应在 prepareMember 里被显式跳过。请报告这个缺陷。',
+    )
+  }
   if (shape === 'ring') return { x: 'a', y: 'a' }
   if (shape === 'box') {
     // GB 50017-2017 表 7.2.1-2：焊接箱形截面壁板宽厚比 >20 → b 类；≤20 → c 类。
@@ -275,7 +285,7 @@ function sectionSpecKey(spec: { readonly shape: string; readonly params: Readonl
 /** 由文档截面 / 覆盖截面解析设计截面（带缓存）。 */
 function resolveSection(
   documentSection: DocumentFrameSection | undefined,
-  override: { readonly shape: 'h' | 'box' | 'ring'; readonly params: Readonly<Record<string, number>> } | null,
+  override: SteelSectionSpec | null,
   cache: SectionCache,
 ): SectionResolution {
   if (override === null && documentSection === undefined) {
@@ -437,7 +447,7 @@ function elementGeometryOf(
 
 /** 由站应力状态判定截面等级。 */
 function classificationAt(
-  shape: 'h' | 'box' | 'ring',
+  shape: DesignSectionShape,
   role: 'column' | 'beam',
   section: DesignSectionGeometry,
   strength: SteelStrength,
@@ -541,6 +551,19 @@ function prepareMember(
   const documentSection = findFrameSection(index, member)
   const sectionResult = resolveSection(documentSection, resolved.designSection, sectionCache)
   if (!sectionResult.ok) return { ok: false, reason: `构件 ${member.id}：${sectionResult.reason}` }
+  if (sectionResult.section.sectionForm !== 'doubly-symmetric') {
+    return {
+      ok: false,
+      reason:
+        `构件 ${member.id}：设计截面「${sectionResult.section.label}」的形状 ${JSON.stringify(
+          sectionResult.section.shape,
+        )} 是` +
+        (sectionResult.section.sectionForm === 'single-symmetric' ? '单轴对称' : '无对称轴（斜主轴）') +
+        '截面。GB 50017-2017 首版的截面分类（表 3.5.1）、压弯稳定（8.2.5）与抗震构造宽厚比（8.3.2）' +
+        '只对双轴对称截面（H / 箱形 / 圆管）实现；本插件显式跳过，不按 H 形公式凑一个 D/C。' +
+        '请用覆盖项改选双轴对称设计截面，或等单轴对称补充验算（8.2.1-4）落地。',
+    }
+  }
   const material = findMaterial(index, member)
   const steel = resolveSteel(material)
   if (!steel.ok) return { ok: false, reason: `构件 ${member.id}：${steel.reason}` }

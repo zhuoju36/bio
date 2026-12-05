@@ -676,6 +676,66 @@ test('v8 校验：part 非空 / id 截面内唯一 / 材料引用 / role↔kind 
   assert.ok(codesInV8(rebarBad).includes('part-rebar-positions-invalid'))
 })
 
+test('v8 校验：T / 槽钢 / 角钢 / Z 形 part 合法；壁厚交叠与 polygon 显式拒绝', () => {
+  const base = constructedDoc()
+  const frameSection = base.frameSections[0]!
+  const withParts = (parts: ProjectDocumentV8['frameSections'][number]['parts']): ProjectDocumentV8 => ({
+    ...base,
+    frameSections: [{ ...frameSection, parts }, ...base.frameSections.slice(1)],
+  })
+  const steel = { id: 'part-1', role: 'steel' as const, materialId: 'mat-2' }
+
+  const validParts = [
+    { ...steel, shape: 'tee' as const, height: 0.3, flangeWidth: 0.2, webThickness: 0.01, flangeThickness: 0.015 },
+    { ...steel, shape: 'channel' as const, height: 0.2, flangeWidth: 0.073, webThickness: 0.007, flangeThickness: 0.011 },
+    { ...steel, shape: 'angle' as const, legA: 0.1, legB: 0.08, thickness: 0.01 },
+    { ...steel, shape: 'zed' as const, height: 0.2, flangeWidth: 0.07, webThickness: 0.0025, flangeThickness: 0.0025 },
+  ] as const
+  for (const part of validParts) {
+    assert.deepEqual(codesInV8(withParts([part])), [], `${part.shape} 的合法几何不应报问题`)
+  }
+
+  // 壁厚交叠：T 的 tf ≥ h、槽/Z 的 2tf ≥ h 都让腹板净高为 0 / 负。
+  const teeOverlap = withParts([
+    { ...steel, shape: 'tee', height: 0.3, flangeWidth: 0.2, webThickness: 0.01, flangeThickness: 0.3 },
+  ])
+  const teeIssue = v8Report(teeOverlap).issues.find((candidate) => candidate.code === 'part-geometry-invalid')
+  assert.ok(teeIssue, 'T 形翼缘厚 ≥ 截面高必须报 part-geometry-invalid')
+  assert.match(teeIssue.message, /h − tf/u)
+
+  const channelOverlap = withParts([
+    { ...steel, shape: 'channel', height: 0.2, flangeWidth: 0.073, webThickness: 0.007, flangeThickness: 0.1 },
+  ])
+  assert.ok(codesInV8(channelOverlap).includes('part-geometry-invalid'))
+
+  const zedOverlap = withParts([
+    { ...steel, shape: 'zed', height: 0.2, flangeWidth: 0.07, webThickness: 0.0025, flangeThickness: 0.1 },
+  ])
+  assert.ok(codesInV8(zedOverlap).includes('part-geometry-invalid'))
+
+  // 翼缘伸不出腹板。
+  const shortFlange = withParts([
+    { ...steel, shape: 'channel', height: 0.2, flangeWidth: 0.005, webThickness: 0.007, flangeThickness: 0.011 },
+  ])
+  assert.ok(codesInV8(shortFlange).includes('part-geometry-invalid'))
+
+  // 角钢肢厚 > 肢长 → 两肢交叠。
+  const angleOverlap = withParts([
+    { ...steel, shape: 'angle', legA: 0.1, legB: 0.08, thickness: 0.09 },
+  ])
+  assert.ok(codesInV8(angleOverlap).includes('part-geometry-invalid'))
+
+  // polygon：v8 明确不支持，错误必须点名且说明不会静默当矩形 / 箱形。
+  const polygon = withParts([
+    { ...steel, shape: 'polygon' } as never,
+  ])
+  const polygonIssue = v8Report(polygon).issues.find(
+    (candidate) => candidate.code === 'part-polygon-unsupported',
+  )
+  assert.ok(polygonIssue, 'polygon 必须报 part-polygon-unsupported')
+  assert.match(polygonIssue.message, /不会静默按矩形 \/ 箱形处理/u)
+})
+
 test('v8 校验：uniform 恰好 1 part / composite ≥2 part 且 type 与构成一致', () => {
   const base = constructedDoc()
   const uniform = base.frameSections[0]!

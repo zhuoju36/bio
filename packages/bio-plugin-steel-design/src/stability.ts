@@ -57,7 +57,7 @@
  * ```
  */
 
-import type { StabilityCurve } from './types.ts'
+import type { DesignSectionShape, StabilityCurve } from './types.ts'
 
 /** 附录 D.0.5 的系数表。 */
 interface CurveCoefficients {
@@ -212,7 +212,11 @@ export function spanLoadMomentFactor(
 
 /** φb 计算输入。 */
 export interface PhiBInput {
-  readonly shape: 'h' | 'box' | 'ring'
+  /**
+   * 设计截面形状。附录 C 的 φb 公式只对 H 形（开口）与箱形 / 圆管（闭口，
+   * φb = 1）实现；T / 槽 / 角 / Z 的稳定系数公式不在首版范围，传入时显式抛错。
+   */
+  readonly shape: DesignSectionShape
   /** 侧向支承点间长细比 λy（对弱轴）。 */
   readonly lambdaY: number
   /** 钢号修正系数 εk。 */
@@ -245,6 +249,13 @@ export interface PhiBResult {
  */
 export function phiBOf(input: PhiBInput): PhiBResult {
   const { shape, lambdaY, epsilonK, area, height, wx, flangeThickness } = input
+  if (shape !== 'h' && shape !== 'box' && shape !== 'ring') {
+    throw new Error(
+      `截面形状 ${JSON.stringify(shape)} 的整体稳定系数 φb 未实现：` +
+        'GB 50017-2017 附录 C 首版只实现 H 形与闭口截面（箱形 / 圆管）；' +
+        'T / 槽 / 角 / Z 形不套 H 形公式。',
+    )
+  }
   if (shape === 'box' || shape === 'ring') {
     return {
       phiB: 1,

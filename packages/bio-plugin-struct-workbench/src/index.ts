@@ -477,11 +477,11 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.runChecks(options)
   }
 
-  importMaterial(libraryId: string, entryId: string): number {
+  importMaterial(libraryId: string, entryId: string): string {
     return this.impl.importMaterial(libraryId, entryId)
   }
 
-  importSection(libraryId: string, entryId: string): number {
+  importSection(libraryId: string, entryId: string): string {
     return this.impl.importSection(libraryId, entryId)
   }
 

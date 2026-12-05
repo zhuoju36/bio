@@ -54,8 +54,15 @@ export type SectionClass = (typeof SECTION_CLASSES)[number]
 export const STABILITY_CURVES = ['a', 'b', 'c', 'd'] as const
 export type StabilityCurve = (typeof STABILITY_CURVES)[number]
 
-/** 设计截面形状：H 型钢 / 箱形（含方管）/ 圆管。 */
-export const DESIGN_SECTION_SHAPES = ['h', 'box', 'ring'] as const
+/**
+ * 设计截面形状：H 型钢 / 箱形（含方管）/ 圆管 + T / 槽钢 / 角钢 / Z 形。
+ *
+ * 后四种是 v8 `SectionPart` 新增的 part 形状（ADR-0059 P1-F）。它们能进入
+ * `sectionSpecOfDocument` 并算出几何特性，但 GB 50017 首版的**整体稳定 /
+ * 截面分类 / 抗震构造**条文只对双轴对称截面（H / 箱形 / 圆管）实现；
+ * 设计入口遇到单轴对称 / 斜主轴截面会显式跳过并给出原因，不按 H 形凑公式。
+ */
+export const DESIGN_SECTION_SHAPES = ['h', 'box', 'ring', 'tee', 'channel', 'angle', 'zed'] as const
 export type DesignSectionShape = (typeof DESIGN_SECTION_SHAPES)[number]
 
 /* ───────────────────────────── 截面 ───────────────────────────── */
@@ -66,7 +73,10 @@ export type DesignSectionShape = (typeof DESIGN_SECTION_SHAPES)[number]
  * `params` 单位**米**，键名与 `bio-struct-analysis` 的形状注册表一致：
  *  - `h`：`{ h, b, tw, tf }`（上下翼缘等宽等高；不等翼缘首版拒绝）；
  *  - `box`：`{ b, h, t }`（方管 = `b === h`）；
- *  - `ring`：`{ d, t }`（圆管）。
+ *  - `ring`：`{ d, t }`（圆管）；
+ *  - `tee`：`{ h, bf, tw, tf }`（T 形，`bf` 是翼缘宽）；
+ *  - `channel` / `zed`：`{ h, b, tw, tf }`（槽钢 / Z 形）；
+ *  - `angle`：`{ a, b, t }`（角钢两肢长与肢厚）。
  *
  * 为什么不直接引用文档里的 `FrameSectionDef`：设计截面允许与建模截面不同
  * （施工图常按计算改截面而不改模型），这是 SAP2000 式「覆盖项」的核心用途。
