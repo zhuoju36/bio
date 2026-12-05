@@ -15,6 +15,7 @@ import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import {
+  DRAFT_SIDECAR_INSTALL_STEPS,
   planDraftOpen,
   resolveDraftFileName,
   type DraftGeometryEntity,
@@ -93,6 +94,12 @@ import {
   readJsonBody,
   readRequestBody,
 } from './src/body-limit.ts'
+import {
+  draftBlockCatalog,
+  draftBlocksNotFoundMessage,
+  draftBlocksRequest,
+  selectDraftBlocks,
+} from './src/draft-blocks.ts'
 import { checkLocalMutationRequest } from './src/local-request-guard.ts'
 import { finishResponseQuietly, writeJsonResponse } from './src/http-reply.ts'
 
@@ -4464,6 +4471,8 @@ async function handleRequest(
         maxEntities?: unknown
         layers?: unknown
         backgroundFullIndex?: unknown
+        blocksMode?: unknown
+        groups?: unknown
       } = {}
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
@@ -4495,6 +4504,8 @@ async function handleRequest(
         maxEntities: payload.maxEntities,
         layers: payload.layers,
         backgroundFullIndex: payload.backgroundFullIndex,
+        blocksMode: payload.blocksMode,
+        groups: payload.groups,
       })
       if (plan.ok !== true) {
         // 缺 sidecar 是"环境未配置"，不是文件错误：503 + 安装步骤；
@@ -4545,6 +4556,12 @@ async function handleRequest(
             layouts: document.layouts,
             xrefs: document.xrefs,
             groups: document.groups,
+            // 2D-B：DXF 走 wasm，块定义整份读入（旧路径不变），这里给同形字段，
+            // 客户端不需要按格式分支。
+            blocksMode: 'all',
+            blockEntitiesSkipped: 0,
+            blockCatalog: draftBlockCatalog(document.blocks, document.entities()),
+            groupImport: null,
           })
         } catch (error) {
           json(response, 422, {
@@ -4563,6 +4580,9 @@ async function handleRequest(
             ? {}
             : { maxEntities: plan.limits.maxEntities }),
           ...(plan.limits.layers.length === 0 ? {} : { layers: plan.limits.layers }),
+          // 2D-B：块模式与编组是显式参数（默认策略已在 planDraftOpen 决定）。
+          blocksMode: plan.limits.blocksMode,
+          groups: plan.limits.groups,
           stats: true,
         })
         const document = loaded.document
@@ -4615,11 +4635,141 @@ async function handleRequest(
           layouts: document.layouts,
           xrefs: document.xrefs,
           groups: document.groups,
+          // 2D-B：块模式 / 跳过的块内图元 / 块名清单 / 编组导入报告。
+          blocksMode: plan.limits.blocksMode,
+          groupsRequested: plan.limits.groups,
+          blockEntitiesSkipped: done.blockEntitiesSkipped,
+          blockCatalog: done.blockNames,
+          groupImport: loaded.groups ?? null,
         })
       } catch (error) {
         json(response, 422, {
           error:
             `打开 DWG 失败：${filePath}；原始错误：` +
+            `${error instanceof Error ? error.message : String(error)}`,
+          hint: DWG_SIDECAR_HINT,
+        })
+      }
+      return
+    }
+
+    /*
+     * 按需加载块定义（2D-B）：`blocksMode:"top-level"` 首屏之后，客户端按名字
+     * 拉 1–3 个块。DWG 走 sidecar `--block-names`（只收集 block 行、不组装整图）；
+     * DXF 保持既有 wasm 路径（读整份再筛选），旧行为不变。
+     *
+     * 请求：{"name":"图纸文件名","blocks":["B1","B2"]}（`names` 也接受）。
+     * 部分找到返回 200 + missing；一个都没找到才 404（带候选清单）。
+     */
+    if (url.pathname === '/api/draft/blocks' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, {
+          error: `当前 profile（${profileId}）没有装配 CAD 插件，无法按需加载块定义。`,
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: { name?: unknown; blocks?: unknown; names?: unknown } = {}
+      try {
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
+      } catch {
+        json(response, 400, {
+          error:
+            '请求体不是合法 JSON；按需加载块需要 {"name":"<文件名>",' +
+            '"blocks":["块名"]}（`names` 也接受）。',
+        })
+        return
+      }
+      const requested = draftBlocksRequest(payload)
+      if (requested.ok !== true) {
+        json(response, 400, { error: requested.message })
+        return
+      }
+      const name = resolveDraftFileName(payload.name)
+      if (name.ok !== true) {
+        json(response, 400, { error: name.message })
+        return
+      }
+      const filePath = draftFilePath(name.name)
+      if (!existsSync(filePath)) {
+        json(response, 404, { error: draftMissingMessage('open', filePath) })
+        return
+      }
+      const started = Date.now()
+
+      // DXF：既有 wasm 路径（块定义本来就整份读入），按名字筛选即可。
+      if (name.format === 'dxf') {
+        try {
+          const bytes = await readFile(filePath)
+          const document = await host.ctx.cad.open(bytes)
+          const selected = selectDraftBlocks(document.blocks, requested.names)
+          const blockCatalog = draftBlockCatalog(document.blocks, document.entities())
+          if (selected.blocks.length === 0) {
+            json(response, 404, {
+              error: draftBlocksNotFoundMessage(name.name, selected.missing, blockCatalog),
+              missing: selected.missing,
+              blockCatalog,
+            })
+            return
+          }
+          json(response, 200, {
+            name: name.name,
+            path: filePath,
+            source: 'wasm',
+            format: document.format,
+            elapsedMs: Date.now() - started,
+            blocks: selected.blocks,
+            missing: selected.missing,
+            blockCatalog,
+            blockEntitiesSkipped: 0,
+          })
+        } catch (error) {
+          json(response, 422, {
+            error:
+              `按需加载块失败：${filePath}；原始错误：` +
+              `${error instanceof Error ? error.message : String(error)}`,
+          })
+        }
+        return
+      }
+
+      if (host.ctx.cad.dwgSidecarAvailable !== true) {
+        json(response, 503, {
+          error:
+            '按需加载 DWG 的块定义需要原生 draft-sidecar：未找到可执行文件' +
+            '（DRAFT_SIDECAR_BIN 与随包路径都没有）。不会回退到 wasm。',
+          install: [...DRAFT_SIDECAR_INSTALL_STEPS],
+        })
+        return
+      }
+      try {
+        const loaded = await host.ctx.cad.loadDwgBlocks(filePath, requested.names)
+        const blockCatalog = loaded.done.blockNames
+        if (loaded.blocks.length === 0) {
+          json(response, 404, {
+            error: draftBlocksNotFoundMessage(name.name, loaded.missing, blockCatalog),
+            missing: loaded.missing,
+            blockCatalog,
+          })
+          return
+        }
+        json(response, 200, {
+          name: name.name,
+          path: filePath,
+          source: 'sidecar',
+          format: 'dwg',
+          elapsedMs: Date.now() - started,
+          parseMs: Math.round(loaded.done.parseMs),
+          blocks: loaded.blocks,
+          missing: loaded.missing,
+          blockCatalog,
+          blockEntitiesSkipped: loaded.done.blockEntitiesSkipped,
+          truncated: loaded.done.truncated,
+        })
+      } catch (error) {
+        json(response, 422, {
+          error:
+            `按需加载块失败：${filePath}；原始错误：` +
             `${error instanceof Error ? error.message : String(error)}`,
           hint: DWG_SIDECAR_HINT,
         })
@@ -4723,14 +4873,20 @@ async function handleRequest(
         return
       }
       const body = await readBody(request)
-      let payload: { name?: unknown; maxEntities?: unknown; layers?: unknown } = {}
+      let payload: {
+        name?: unknown
+        maxEntities?: unknown
+        layers?: unknown
+        blocksMode?: unknown
+        groups?: unknown
+      } = {}
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
       } catch {
         json(response, 400, {
           error:
             '请求体不是合法 JSON；外部参照需要 {"name":"<文件名>",' +
-            '"maxEntities"?:200000,"layers"?:["Part"]}。',
+            '"maxEntities"?:200000,"layers"?:["Part"],"blocksMode"?:"top-level","groups"?:true}。',
         })
         return
       }
@@ -4753,6 +4909,8 @@ async function handleRequest(
         sidecarAvailable: host.ctx.cad.dwgSidecarAvailable,
         maxEntities: payload.maxEntities,
         layers: payload.layers,
+        blocksMode: payload.blocksMode,
+        groups: payload.groups,
       })
       if (plan.ok !== true) {
         json(response, plan.code === 'draft-sidecar-unavailable' ? 503 : 400, {
@@ -4794,6 +4952,10 @@ async function handleRequest(
             layouts: document.layouts,
             xrefs: document.xrefs,
             groups: document.groups,
+            blocksMode: 'all',
+            blockEntitiesSkipped: 0,
+            blockCatalog: draftBlockCatalog(document.blocks, document.entities()),
+            groupImport: null,
           })
         } catch (error) {
           json(response, 422, {
@@ -4813,6 +4975,8 @@ async function handleRequest(
             ? {}
             : { maxEntities: plan.limits.maxEntities }),
           ...(plan.limits.layers.length === 0 ? {} : { layers: plan.limits.layers }),
+          blocksMode: plan.limits.blocksMode,
+          groups: plan.limits.groups,
           stats: true,
         })
         const document = loaded.document
@@ -4849,6 +5013,11 @@ async function handleRequest(
           layouts: document.layouts,
           xrefs: document.xrefs,
           groups: document.groups,
+          blocksMode: plan.limits.blocksMode,
+          groupsRequested: plan.limits.groups,
+          blockEntitiesSkipped: done.blockEntitiesSkipped,
+          blockCatalog: done.blockNames,
+          groupImport: loaded.groups ?? null,
         })
       } catch (error) {
         json(response, 422, {

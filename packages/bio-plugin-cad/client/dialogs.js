@@ -391,6 +391,28 @@ export async function openFileOpenDialog(api, viewport) {
   const { doc, form, showError, button, handle } = shell
   const input = textInput(doc, '', 'plan.dxf', 'cad-file-open-name')
   const layersInput = textInput(doc, '', 'Part,0', 'cad-file-open-layers')
+  // 2D-B：块加载策略（auto = 服务端按文件大小：大 DWG 只顶层，小图全量）。
+  const blocksMode = selectInput(
+    doc,
+    [
+      { value: 'auto', label: '自动（大图纸只加载顶层）' },
+      { value: 'all', label: '全部块（整份打开，较慢）' },
+      { value: 'top-level', label: '仅顶层（块按需加载）' },
+      { value: 'none', label: '不加载块定义' },
+    ],
+    'auto',
+    'cad-file-open-blocks-mode',
+  )
+  const groupsLabel = doc.createElement('label')
+  groupsLabel.className = 'bio-cad-dialog-field'
+  const groupsInput = doc.createElement('input')
+  groupsInput.type = 'checkbox'
+  groupsInput.checked = true
+  groupsInput.dataset.role = 'cad-file-open-groups'
+  const groupsText = doc.createElement('span')
+  groupsText.className = 'bio-cad-dialog-label'
+  groupsText.textContent = '加载命名编组（DWG 组导入后可在编组管理器选择/解除）'
+  groupsLabel.append(groupsInput, groupsText)
   form.append(
     fieldRow(api, doc, '文件名', input),
     fieldRow(
@@ -400,6 +422,14 @@ export async function openFileOpenDialog(api, viewport) {
       layersInput,
       '逗号分隔；DWG 可先只加载需要的图层（如 Part,0），留空 = 全部',
     ),
+    fieldRow(
+      api,
+      doc,
+      '块加载',
+      blocksMode,
+      '大图纸默认只加载顶层图元与块名清单；块在「块管理器 → 未加载的块」按需加载',
+    ),
+    groupsLabel,
   )
   const fileHint = doc.createElement('p')
   fileHint.className = 'bio-cad-dialog-hint'
@@ -434,15 +464,17 @@ export async function openFileOpenDialog(api, viewport) {
       return
     }
     const layers = parseLayerList(layersInput.value)
+    /** 只传用户显式选择的策略；auto / 勾选编组保持服务端默认。 */
+    const options = {}
+    if (layers.length > 0) options.layers = layers
+    if (blocksMode.value !== 'auto') options.blocksMode = blocksMode.value
+    if (groupsInput.checked !== true) options.groups = false
     busy = true
     setBusy(primary, true, '打开中…（大图纸约 20–30 秒）', '打开')
     try {
-      // 只传用户显式填的图层；maxEntities/backgroundFullIndex 用服务端默认策略，
-      // 需要全量索引时由脚本/后续入口传（协议已支持，见 /api/draft/open）。
-      const result = await viewport?.openFile?.(
-        name,
-        layers.length === 0 ? {} : { layers },
-      )
+      // maxEntities/backgroundFullIndex 仍用服务端默认策略；需要全量索引时由
+      // 脚本/后续入口传（协议已支持，见 /api/draft/open）。
+      const result = await viewport?.openFile?.(name, options)
       if (result?.ok !== true) {
         showError(result?.message ?? '打开失败')
         return
@@ -898,9 +930,32 @@ export function openGroupManagerDialog(api, viewport) {
   list.dataset.role = 'cad-group-list'
   const actions = doc.createElement('div')
   actions.className = 'bio-cad-dialog-inline'
-  form.append(actions, list, shell.error)
+  /*
+   * 2D-B：DWG 组是按句柄导入的，可能碰到重名 / 悬空句柄 / 空组。这些不能
+   * 静默——管理器顶部用一句话说清楚，组本身仍保留（可继续选择/解除）。
+   */
+  const importHint = doc.createElement('p')
+  importHint.className = 'bio-cad-dialog-hint'
+  importHint.dataset.role = 'cad-group-import'
+  form.append(actions, importHint, list, shell.error)
   const render = () => {
     list.textContent = ''
+    const importInfo = viewport?.groupImportInfo?.() ?? null
+    if (importInfo === null) {
+      importHint.hidden = true
+    } else {
+      const parts = [`文件里 ${importInfo.total} 个编组，导入 ${importInfo.imported} 个`]
+      if (importInfo.duplicateNames.length > 0) {
+        parts.push(`重名（保留第一个）：${importInfo.duplicateNames.join('、')}`)
+      }
+      if (importInfo.dangling > 0) {
+        parts.push(`${importInfo.dangling} 个成员句柄悬空（已跳过成员）`)
+      }
+      if (importInfo.empty > 0) parts.push(`${importInfo.empty} 个空组`)
+      if (importInfo.unnamed > 0) parts.push(`${importInfo.unnamed} 个未命名组`)
+      importHint.hidden = false
+      importHint.textContent = parts.join('；')
+    }
     const groups = viewport?.groups?.() ?? []
     if (groups.length === 0) {
       const empty = doc.createElement('p')
@@ -991,7 +1046,7 @@ function selectInput(doc, options, value, role) {
  * 所有操作都走视口 API（`blockRows` / `renameBlock` / …），对话框只负责显示，
  * 与命令栏/AI 工具共用同一条执行路径；撤销与保存往返由视口保证。
  */
-export function openBlockManagerDialog(api, viewport) {
+export function openBlockManagerDialog(api, viewport, focus = null) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.block-manager',
     title: '块管理器',
@@ -1005,6 +1060,42 @@ export function openBlockManagerDialog(api, viewport) {
   })
   if (shell === null) return
   const { doc, form, showError, handle } = shell
+
+  /*
+   * 2D-B：未加载的块（top-level / none 打开后块定义不在文档里）。
+   *
+   * 这里只做展示与触发，真正的加载/合并/撤销在 viewport.loadBlocks()。
+   * 每行给"图元数 · 插入次数"；图元数来自服务端块名清单，旧服务端显示
+   * "图元数未知"而不是瞎猜。
+   */
+  const missingSection = doc.createElement('div')
+  missingSection.dataset.role = 'cad-block-missing'
+  missingSection.className = 'bio-cad-dialog-list'
+  const missingTitle = doc.createElement('p')
+  missingTitle.className = 'bio-cad-dialog-hint'
+  missingTitle.dataset.role = 'cad-block-missing-summary'
+  const missingList = doc.createElement('div')
+  missingList.className = 'bio-cad-dialog-list'
+  missingList.dataset.role = 'cad-block-missing-list'
+  missingSection.append(missingTitle, missingList)
+
+  let loadingBlocks = false
+  async function loadMissingBlocks(names) {
+    if (loadingBlocks) return
+    loadingBlocks = true
+    try {
+      const result = await viewport?.loadBlocks?.(names)
+      if (result?.ok !== true) {
+        showError(result?.message ?? '加载块失败')
+      } else {
+        showError(null)
+        api?.notify?.(result.message)
+      }
+    } finally {
+      loadingBlocks = false
+      render()
+    }
+  }
 
   const toolbar = doc.createElement('div')
   toolbar.className = 'bio-cad-dialog-inline'
@@ -1041,7 +1132,7 @@ export function openBlockManagerDialog(api, viewport) {
   const actions = doc.createElement('div')
   actions.className = 'bio-cad-dialog-inline'
 
-  form.append(toolbar, summary, actions, list, shell.error)
+  form.append(toolbar, summary, missingSection, actions, list, shell.error)
 
   /** 行内元信息：图元数 · 顶层插入 · 嵌套引用 · 是否被引用。 */
   function rowMeta(row) {
@@ -1075,9 +1166,102 @@ export function openBlockManagerDialog(api, viewport) {
     run(() => viewport?.renameBlock?.(name, value))
   }
 
+  /** 大图可能有上万个未加载块：列表只渲染前 200 个，搜索可缩小范围。 */
+  const MAX_MISSING_ROWS = 200
+  /** 与 `/api/draft/blocks` 的 DRAFT_BLOCKS_MAX_NAMES 一致（服务端会拒绝更多）。 */
+  const MAX_LOAD_PER_REQUEST = 64
+
+  /** 未加载的块区域：没有缺失时整块隐藏（不占地方、不制造噪音）。 */
+  const renderMissing = () => {
+    missingSection.textContent = ''
+    const rows = viewport?.missingBlocks?.() ?? []
+    if (rows.length === 0) {
+      missingSection.hidden = true
+      // 命令 `cmd:loadBlocks` 直接打开管理器时，用户需要知道"已经全加载了"。
+      if (focus === 'missing') {
+        const empty = doc.createElement('p')
+        empty.className = 'bio-cad-dialog-empty'
+        empty.dataset.role = 'cad-block-missing-empty'
+        empty.textContent = '没有未加载的块：当前图纸的块定义都在文档里。'
+        missingSection.hidden = false
+        missingSection.append(empty)
+      }
+      return
+    }
+    missingSection.hidden = false
+    const query = search.value.trim().toLowerCase()
+    const filtered =
+      query === ''
+        ? rows
+        : rows.filter((row) => row.name.toLowerCase().includes(query))
+    const visible = filtered.slice(0, MAX_MISSING_ROWS)
+    const header = doc.createElement('div')
+    header.className = 'bio-cad-dialog-inline'
+    missingTitle.textContent =
+      `未加载的块（${rows.length}）：` +
+      (filtered.length === rows.length
+        ? `显示前 ${visible.length} 个`
+        : `匹配 ${filtered.length} 个，显示前 ${visible.length} 个`) +
+      '；加载后插入的显示、包围盒与拾取立即恢复。'
+    // "全部"在几万个块时不现实：一次请求服务端最多 64 个，每个批次还要
+    // 重新解析整份文件。这里明确说明，并只提供"前 64 个"。
+    const batch = filtered.slice(0, MAX_LOAD_PER_REQUEST)
+    header.append(
+      actionButton(
+        doc,
+        filtered.length > MAX_LOAD_PER_REQUEST
+          ? `加载前 ${MAX_LOAD_PER_REQUEST} 个`
+          : `全部加载（${filtered.length} 个）`,
+        () => void loadMissingBlocks(batch.map((row) => row.name)),
+        'cad-block-load-all',
+      ),
+    )
+    if (filtered.length > MAX_LOAD_PER_REQUEST) {
+      const note = doc.createElement('p')
+      note.className = 'bio-cad-dialog-hint'
+      note.dataset.role = 'cad-block-load-limit'
+      note.textContent =
+        `一次最多加载 ${MAX_LOAD_PER_REQUEST} 个块定义；` +
+        '其余请用搜索缩小范围分批加载，或重新打开时选「全部块」。'
+      missingSection.append(missingTitle, header, note)
+    } else {
+      missingSection.append(missingTitle, header)
+    }
+    missingSection.append(missingList)
+    for (const row of visible) {
+      const item = doc.createElement('div')
+      item.className = 'bio-cad-dialog-row'
+      item.dataset.missingBlock = row.name
+      const main = doc.createElement('span')
+      main.className = 'bio-cad-dialog-row-main'
+      main.textContent = row.name
+      main.title = row.name
+      const meta = doc.createElement('span')
+      meta.className = 'bio-cad-dialog-row-meta'
+      const count =
+        typeof row.entityCount === 'number' ? `${row.entityCount} 个图元` : '图元数未知'
+      const nested = row.nestedCount > 0 ? ` · ${row.nestedCount} 处嵌套引用` : ''
+      meta.textContent = `${count} · ${row.insertCount} 次插入${nested}`
+      const rowActions = doc.createElement('span')
+      rowActions.className = 'bio-cad-dialog-row-actions'
+      rowActions.append(
+        actionButton(
+          doc,
+          '加载',
+          () => void loadMissingBlocks([row.name]),
+          'cad-block-load-one',
+        ),
+      )
+      item.append(main, meta, rowActions)
+      missingList.append(item)
+    }
+  }
+
   const render = () => {
     list.textContent = ''
+    renderMissing()
     const allRows = viewport?.blockRows?.() ?? []
+    const missingRows = viewport?.missingBlocks?.() ?? []
     const includeAnonymous = anonymous.checked === true
     const sortKey = sort.value
     const rows = filterBlockRows(allRows, {
@@ -1092,7 +1276,9 @@ export function openBlockManagerDialog(api, viewport) {
     ).length
     summary.textContent =
       allRows.length === 0
-        ? '还没有块定义。先在画布上选中图元，用「创建块」定义第一个块。'
+        ? missingRows.length > 0
+          ? `文档里还没有已加载的块定义；${missingRows.length} 个块未加载（见上方，可单个/批量加载）。`
+          : '还没有块定义。先在画布上选中图元，用「创建块」定义第一个块。'
         : `共 ${allRows.length} 个块定义，显示 ${rows.length} 个` +
           (hiddenAnonymous > 0 ? `（${hiddenAnonymous} 个匿名块已隐藏）` : '')
 
@@ -1101,7 +1287,9 @@ export function openBlockManagerDialog(api, viewport) {
       empty.className = 'bio-cad-dialog-empty'
       empty.textContent =
         allRows.length === 0
-          ? '这张图纸还没有块定义。选中图元后点「创建块」即可。'
+          ? missingRows.length > 0
+            ? '没有已加载的块定义；上方「未加载的块」可按需加载，或选中图元用「创建块」新建。'
+            : '这张图纸还没有块定义。选中图元后点「创建块」即可。'
           : includeAnonymous
             ? '没有匹配的块：换个关键词试试。'
             : '没有匹配的普通块；可勾选「显示匿名块」查看匿名块。'

@@ -24,17 +24,22 @@ export type { DraftIoModule } from './node-backend.ts'
 export {
   createDraftNativeSidecarBackend,
   DRAFT_SIDECAR_PROTOCOL_VERSION,
+  parseSidecarBlockNames,
   parseSidecarDone,
+  parseSidecarGroup,
   parseSidecarHeader,
   parseSidecarStats,
 } from './native-sidecar-backend.ts'
 export type {
   DraftNativeSidecarBackend,
+  DraftNativeSidecarBlocks,
   DraftNativeSidecarRunOptions,
   DraftSidecarBlock,
+  DraftSidecarBlockName,
   DraftSidecarCounts,
   DraftSidecarDone,
   DraftSidecarEntity,
+  DraftSidecarGroup,
   DraftSidecarHandlers,
   DraftSidecarHeader,
   DraftSidecarLayer,
@@ -44,18 +49,23 @@ export type {
   DraftSidecarXref,
 } from './native-sidecar-backend.ts'
 export {
+  DRAFT_BLOCKS_MODES,
   DRAFT_DEFAULT_MAX_ENTITIES,
   DRAFT_FILE_EXTENSIONS,
   DRAFT_FILE_FORMATS,
   DRAFT_LARGE_FILE_BYTES,
   DRAFT_SIDECAR_INSTALL_STEPS,
+  draftDefaultBlocksMode,
   planDraftOpen,
+  resolveDraftBlocksMode,
   resolveDraftFileName,
+  resolveDraftGroups,
   resolveDraftLayers,
   resolveDraftMaxEntities,
   resolveDraftSidecarBinaryPath,
 } from './draft-open-plan.ts'
 export type {
+  DraftBlocksMode,
   DraftFileFormat,
   DraftFileNameOptions,
   DraftFileNameResult,

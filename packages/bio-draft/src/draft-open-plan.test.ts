@@ -5,8 +5,11 @@ import {
   DRAFT_DEFAULT_MAX_ENTITIES,
   DRAFT_LARGE_FILE_BYTES,
   DRAFT_SIDECAR_INSTALL_STEPS,
+  draftDefaultBlocksMode,
   planDraftOpen,
+  resolveDraftBlocksMode,
   resolveDraftFileName,
+  resolveDraftGroups,
   resolveDraftLayers,
   resolveDraftMaxEntities,
   resolveDraftSidecarBinaryPath,
@@ -143,7 +146,7 @@ test('路线：DWG 缺 sidecar → 可读错误（含安装步骤），绝不回
   assert.deepEqual(plan.install, [...DRAFT_SIDECAR_INSTALL_STEPS])
 })
 
-test('路线：大文件（>100MB）提示首屏截断 + 后台补全', () => {
+test('路线：大 DWG 默认 top-level（块内图元不展开）+ 可读 notice', () => {
   const plan = planDraftOpen({
     endpoint: 'open',
     name: 'big.dwg',
@@ -154,10 +157,88 @@ test('路线：大文件（>100MB）提示首屏截断 + 后台补全', () => {
   assert.equal(plan.ok, true)
   if (plan.ok !== true) return
   assert.equal(plan.largeFile, true)
+  assert.equal(plan.limits.blocksMode, 'top-level', '大 DWG 默认只展开顶层')
+  assert.equal(plan.limits.groups, true, '编组默认开（文档数据，不因大图丢掉）')
   assert.match(plan.notice ?? '', /208 MB/)
-  assert.match(plan.notice ?? '', /200,000 个实体/)
-  assert.match(plan.notice ?? '', /后台补全全量索引/)
+  assert.match(plan.notice ?? '', /200,000 个顶层实体/)
+  assert.match(plan.notice ?? '', /块内图元不展开/)
+  assert.match(plan.notice ?? '', /blocksMode:"all"/, '可关闭策略')
   assert.equal(DRAFT_LARGE_FILE_BYTES, 100 * 1024 * 1024)
+})
+
+test('路线：大 DWG 显式 blocksMode=all 时恢复整份打开（notice 改为截断说明）', () => {
+  const plan = sidecarPlan({
+    endpoint: 'open',
+    name: 'big.dwg',
+    format: 'dwg',
+    sidecarAvailable: true,
+    bytes: 218_346_050,
+    blocksMode: 'all',
+  })
+  assert.equal(plan.limits.blocksMode, 'all')
+  assert.match(plan.notice ?? '', /后台补全全量索引/)
+})
+
+test('路线：小 DWG / DXF 默认 all；DXF wasm 分支固定 all + 编组', () => {
+  const small = sidecarPlan({
+    endpoint: 'open',
+    name: 'small.dwg',
+    format: 'dwg',
+    sidecarAvailable: true,
+    bytes: 1024,
+  })
+  assert.equal(small.limits.blocksMode, 'all')
+  assert.equal(small.limits.groups, true)
+  assert.equal(small.notice, null)
+
+  const dxf = planDraftOpen({
+    endpoint: 'open',
+    name: 'plan.dxf',
+    format: 'dxf',
+    sidecarAvailable: true,
+    bytes: 218_346_050,
+  })
+  assert.equal(dxf.ok, true)
+  if (dxf.ok !== true) return
+  assert.equal(dxf.limits.blocksMode, 'all', 'DXF wasm 路径不变')
+  assert.equal(dxf.limits.groups, true)
+  assert.equal(dxf.notice, null)
+})
+
+test('块模式：默认策略只按文件大小判断；非法值/组开关类型错被拒绝', () => {
+  assert.equal(draftDefaultBlocksMode('dwg', 1024), 'all')
+  assert.equal(draftDefaultBlocksMode('dwg', 218_346_050), 'top-level')
+  assert.equal(draftDefaultBlocksMode('dxf', 218_346_050), 'all')
+  assert.deepEqual(resolveDraftBlocksMode(undefined, 'top-level'), { ok: true, value: 'top-level' })
+  assert.deepEqual(resolveDraftBlocksMode('none', 'all'), { ok: true, value: 'none' })
+  assert.equal(resolveDraftBlocksMode('some', 'all').ok, false)
+  assert.deepEqual(resolveDraftGroups(undefined), { ok: true, value: true })
+  assert.deepEqual(resolveDraftGroups(false), { ok: true, value: false })
+  assert.equal(resolveDraftGroups('yes').ok, false)
+
+  for (const input of [{ blocksMode: 'nope' }, { groups: 'yes' }, { groups: 1 }]) {
+    const plan = planDraftOpen({
+      endpoint: 'open',
+      name: 'big.dwg',
+      format: 'dwg',
+      sidecarAvailable: true,
+      ...input,
+    })
+    assert.equal(plan.ok, false, `应拒绝：${JSON.stringify(input)}`)
+    if (plan.ok === false) assert.equal(plan.code, 'draft-open-invalid')
+  }
+})
+
+test('路线：DWG 显式 groups=false 时不加载编组', () => {
+  const plan = sidecarPlan({
+    endpoint: 'open',
+    name: 'small.dwg',
+    format: 'dwg',
+    sidecarAvailable: true,
+    bytes: 1024,
+    groups: false,
+  })
+  assert.equal(plan.limits.groups, false)
 })
 
 /** `plan.limits` 只在 sidecar 分支可读；测试里用断言收窄。 */
@@ -215,6 +296,29 @@ test('路线：非法 maxEntities / layers / backgroundFullIndex 被拒绝', () 
     assert.equal(plan.code, 'draft-open-invalid')
     assert.ok(plan.message.length > 0)
   }
+})
+
+test('路线：大 DWG 外部参照默认仍 all（参照不做按需块加载，避免参照变空）', () => {
+  const plan = sidecarPlan({
+    endpoint: 'xref',
+    name: 'big.dwg',
+    format: 'dwg',
+    sidecarAvailable: true,
+    bytes: 218_346_050,
+  })
+  assert.equal(plan.limits.blocksMode, 'all')
+  assert.match(plan.notice ?? '', /后台补全全量索引/)
+
+  // 显式传 blocksMode 才改变默认（协议支持外部参照按顶层加载）。
+  const top = sidecarPlan({
+    endpoint: 'xref',
+    name: 'big.dwg',
+    format: 'dwg',
+    sidecarAvailable: true,
+    bytes: 218_346_050,
+    blocksMode: 'top-level',
+  })
+  assert.equal(top.limits.blocksMode, 'top-level')
 })
 
 test('路线：外部参照 DWG 同样走 sidecar（扩展名不被改写）', () => {

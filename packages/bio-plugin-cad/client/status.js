@@ -249,6 +249,42 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       },
     },
     {
+      // 2D-B：未加载的块数（top-level / none 打开后才有意义）。点击直接打开
+      // 块管理器的「未加载的块」区域；没有缺失时显示"全部已加载"而不是空按钮。
+      id: 'bio-plugin-cad.blocks',
+      commandId: 'cad.status.blocks',
+      order: 6,
+      text: () => {
+        const snapshot = stateOf(viewportOf)
+        if (snapshot?.drawingLoaded !== true) return '块 -'
+        const count = snapshot.missingBlocks ?? 0
+        return count > 0 ? `块 ${countText(count)} 未加载` : '块 全部已加载'
+      },
+      title: () => {
+        const snapshot = stateOf(viewportOf)
+        const rows = snapshot?.missingBlockRows ?? []
+        if (rows.length === 0) return '当前图纸的块定义都在文档里'
+        const names = rows.slice(0, 5).map((row) => row.name).join('、')
+        return (
+          `${rows.length} 个块未加载（${names}${rows.length > 5 ? '…' : ''}）。` +
+          '点击打开块管理器按需加载。'
+        )
+      },
+      tone: () => ((stateOf(viewportOf)?.missingBlocks ?? 0) > 0 ? 'warn' : undefined),
+      onClick: () => {
+        const snapshot = stateOf(viewportOf)
+        const count = snapshot?.missingBlocks ?? 0
+        if (count === 0) {
+          notify('没有未加载的块：当前图纸的块定义都在文档里', 'info')
+          return
+        }
+        const opened = globalThis.window?.__draftCadUi?.openBlockManager?.('missing')
+        if (opened === false) {
+          notify(`${count} 个块未加载；块管理器在当前宿主不可用`, 'warn')
+        }
+      },
+    },
+    {
       id: 'bio-plugin-cad.osnap',
       commandId: 'cad.status.osnap',
       order: 10,

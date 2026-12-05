@@ -273,3 +273,118 @@ test('stats：缺字段/类型不对按协议错误拒绝，不是"猜"', () => 
 test('协议版本常量是 1（后端与 sidecar 共用的契约）', () => {
   assert.equal(DRAFT_SIDECAR_PROTOCOL_VERSION, 1)
 })
+
+// ───────────────────────── 2D-B：编组 / 块模式 / 按需块加载 ─────────────────────────
+
+test('编组：sidecar 的句柄映射成实体下标，进入 DraftDocument.groups', async () => {
+  const groups: string[] = []
+  const document = await backend().openStream(
+    MOCK_INPUT,
+    {
+      group: (group) => groups.push(`${group.name}:${group.handles.join(',')}`),
+    },
+    { env: envFor('groups'), timeoutMs: 5000, groups: true },
+  )
+  assert.deepEqual(groups, ['GRP_A:10,12'], 'group 行原样回调（成员是句柄）')
+  assert.equal(document.groups.length, 1)
+  assert.equal(document.groups[0]!.name, 'GRP_A')
+  assert.equal(document.groups[0]!.description, '测试编组')
+  // 实体 10 是第 0 个、12 是第 2 个；组按 handle 映射，不按出现顺序猜。
+  assert.deepEqual(document.groups[0]!.entities, [0, 2])
+})
+
+test('编组：done.groups 与实际 group 行数不一致时拒绝', async () => {
+  await assert.rejects(
+    backend().openFile(MOCK_INPUT, { env: envFor('bad-groups'), timeoutMs: 5000 }),
+    /done\.groups=9.*group 行数 1 不一致/,
+  )
+})
+
+test('老 sidecar（done 缺 groups/blockNames）仍可读：按 0 / [] 降级', async () => {
+  const done = await backend().stream(MOCK_INPUT, {}, { env: envFor('ok'), timeoutMs: 5000 })
+  assert.equal(done.groups, 0)
+  assert.equal(done.blockEntitiesSkipped, 0)
+  // mock ok 现在带清单；单独验证"缺字段"的解析路径。
+  const parsed = await import('./native-sidecar-backend.ts').then((module) =>
+    module.parseSidecarDone({
+      type: 'done',
+      entities: 0,
+      blockEntities: 0,
+      emittedEntities: 0,
+      totalEntities: 0,
+      skipped: 0,
+      truncated: false,
+      blocks: 0,
+      xrefs: 0,
+      layers: 0,
+      elapsedMs: 1,
+      parseMs: 1,
+    }),
+  )
+  assert.equal(parsed.groups, 0)
+  assert.equal(parsed.blockEntitiesSkipped, 0)
+  assert.deepEqual(parsed.blockNames, [])
+})
+
+test('块模式/编组参数确实透传给 sidecar', async () => {
+  const argvFile = join(MOCK_DIR, 'argv-blocks.json')
+  await backend().stream(
+    MOCK_INPUT,
+    {},
+    {
+      env: { ...envFor('ok'), BIO_DRAFT_MOCK_ARGV: argvFile },
+      timeoutMs: 5000,
+      blocksMode: 'top-level',
+      blockNames: ['B1', 'B2'],
+      groups: false,
+    },
+  )
+  const argv = JSON.parse(readFileSync(argvFile, 'utf8')) as string[]
+  assert.equal(argv[argv.indexOf('--blocks-mode') + 1], 'top-level')
+  assert.equal(argv[argv.indexOf('--block-names') + 1], 'B1,B2')
+  assert.ok(argv.includes('--no-groups'))
+
+  const groupsFile = join(MOCK_DIR, 'argv-groups.json')
+  await backend().stream(
+    MOCK_INPUT,
+    {},
+    { env: { ...envFor('ok'), BIO_DRAFT_MOCK_ARGV: groupsFile }, timeoutMs: 5000, groups: true },
+  )
+  assert.ok((JSON.parse(readFileSync(groupsFile, 'utf8')) as string[]).includes('--groups'))
+})
+
+test('loadBlocks：只拉指定块定义，未找到的块名如实返回', async () => {
+  const loaded = await backend().loadBlocks(MOCK_INPUT, ['B1'], {
+    env: envFor('blocks-load'),
+    timeoutMs: 5000,
+  })
+  assert.equal(loaded.blocks.length, 1)
+  assert.equal(loaded.blocks[0]!.name, 'B1')
+  assert.equal(loaded.blocks[0]!.entities.length, 1)
+  assert.deepEqual(loaded.missing, [])
+  assert.equal(loaded.done.blocks, 1)
+  assert.equal(loaded.done.blockEntities, 1)
+
+  const missing = await backend().loadBlocks(MOCK_INPUT, ['NOPE'], {
+    env: envFor('blocks-load'),
+    timeoutMs: 5000,
+  })
+  assert.equal(missing.blocks.length, 0)
+  assert.deepEqual(missing.missing, ['NOPE'], '拼错的块名不能静默丢')
+  assert.equal(missing.done.blockEntitiesSkipped, 1)
+
+  await assert.rejects(backend().loadBlocks(MOCK_INPUT, [], { timeoutMs: 5000 }), /至少一个块名/)
+})
+
+test('loadBlocks：忽略 maxEntities（块加载不该被首屏预算截断）', async () => {
+  const argvFile = join(MOCK_DIR, 'argv-load-blocks.json')
+  await backend().loadBlocks(MOCK_INPUT, ['B1'], {
+    env: { ...envFor('blocks-load'), BIO_DRAFT_MOCK_ARGV: argvFile },
+    timeoutMs: 5000,
+    maxEntities: 2,
+  })
+  const argv = JSON.parse(readFileSync(argvFile, 'utf8')) as string[]
+  assert.ok(!argv.includes('--max-entities'), `块加载不应带 --max-entities：${argv.join(' ')}`)
+  assert.equal(argv[argv.indexOf('--block-names') + 1], 'B1')
+  assert.equal(argv[argv.indexOf('--blocks-mode') + 1], 'all')
+})

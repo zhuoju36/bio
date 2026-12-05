@@ -56,19 +56,23 @@ test('文件行元信息：DWG 标只读 + 大图纸；DXF 不标只读', () => 
   assert.equal(describeDraftFile(null), '')
 })
 
-test('打开提示：DWG 说明只读 + 20 万实体策略；大文件加耗时预期', () => {
+test('打开提示：小 DWG 全量块；大 DWG 顶层 + 块按需加载（可关闭）', () => {
   const small = openDialogHint({ name: 'small.dwg', format: 'dwg', bytes: 1024 })
   assert.match(small, /只读/)
-  assert.match(small, /20 万/)
+  assert.match(small, /全部块定义/)
   assert.match(small, /后台补全全量索引/)
-  assert.doesNotMatch(small, /20–30 秒/)
+  assert.doesNotMatch(small, /顶层/)
 
   const large = openDialogHint({
     name: 'big.dwg',
     format: 'dwg',
     bytes: DRAFT_LARGE_FILE_BYTES + 1,
   })
-  assert.match(large, /20–30 秒/)
+  assert.match(large, /100 MB/)
+  assert.match(large, /顶层图元与块名清单/)
+  assert.match(large, /按需加载/)
+  assert.match(large, /blocksMode:"all"/)
+  assert.match(large, /20 秒/)
 
   assert.match(openDialogHint({ name: 'plan.dxf', format: 'dxf' }), /DXF 可编辑/)
 })

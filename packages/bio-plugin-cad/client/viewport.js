@@ -84,6 +84,23 @@ export const draftViewportPanel = {
       'background:rgba(13,18,24,.82);border:1px solid #26313d;color:#7d8b9a;font-size:11px'
     area.append(status)
 
+    // 2D-B：画布中央的"块未加载"提示（可点击进块管理器）。
+    //
+    // top-level 打开的图纸，可见几何几乎都在 INSERT 里——块定义没加载时画布
+    // 会是空的。状态栏/命令栏已经说了，但用户第一眼在画布上；这里再给一条
+    // 非阻塞、可点击的提示（不是对话框，不打断操作）。
+    const missingNotice = document.createElement('div')
+    missingNotice.dataset.role = 'cad-missing-blocks-notice'
+    missingNotice.style.cssText =
+      'display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);' +
+      'max-width:72%;padding:10px 14px;border-radius:var(--bio-radius-md);' +
+      'background:var(--bio-panel);border:1px solid var(--bio-line);' +
+      'color:var(--bio-text);font-size:12px;line-height:1.6;text-align:center;cursor:pointer'
+    missingNotice.addEventListener('click', () => {
+      globalThis.window?.__draftCadUi?.openBlockManager?.('missing')
+    })
+    area.append(missingNotice)
+
     // ── 块编辑条：隔离编辑块定义时的"保存 / 取消"入口 ─────────
     //
     // 不用平台对话框：块编辑期间画布必须继续可操作（选择/移动/绘制），
@@ -191,6 +208,19 @@ export const draftViewportPanel = {
     /** 编组：[{name, ids}]（随保存写入 DXF GROUP）。 */
     let groups = []
     let groupSequence = 0
+    /**
+     * 未加载的块（2D-B）：top-level / none 打开后由 INSERT 引用扫描得到。
+     *
+     * 每项 `{name, entityCount, insertCount, nestedCount, referenced}`；
+     * 块定义不在 `blocks` 里，但插入仍然要显示「缺失」而不是伪造几何。
+     */
+    let missingBlocks = []
+    /**
+     * 编组导入报告（2D-B）：`{total, imported, empty, dangling, duplicateNames, unnamed}`。
+     *
+     * 组名冲突 / 悬空句柄不能静默——命令栏与编组管理器读它给可读提示。
+     */
+    let groupImport = null
     /** 文字/引线在等输入内容：`{anchor, tool}`。 */
     let pendingText = null
     /** 当前文件（真实路径，由打开/另存为给出；没有路径时「保存」会提示先另存为）。 */
@@ -678,8 +708,14 @@ export const draftViewportPanel = {
         selectedViewport: selectedViewport?.id ?? null,
         xrefCount: xrefs.length,
         groupCount: groups.length,
+        groupImport: groupImport,
         blockCount: blockSummaries().length,
         blockRows: blockRowsState(),
+        // 2D-B：未加载的块（状态栏/块管理器读；按插入次数排序）。
+        missingBlocks: getMissingBlocks().length,
+        missingBlockRows: getMissingBlocks(),
+        blockEntitiesSkipped: loadInfo?.blockEntitiesSkipped ?? 0,
+        blocksMode: loadInfo?.blocksMode ?? 'all',
         editingBlock: blockEdit?.name ?? null,
         blockEditActive: blockEdit !== null,
         clipboardCount: clipboard.length,
@@ -718,6 +754,14 @@ export const draftViewportPanel = {
       if (blocks.length > 0 || editor.entities.some((entity) => entity.kind === 'insert')) {
         refreshInsertPreviews()
       }
+      // 2D-B：画布中央的缺块提示（getMissingBlocks 有缓存，不扫大图）。
+      const missingNow = getMissingBlocks()
+      const missingText =
+        missingNow.length === 0
+          ? ''
+          : `${formatCount(missingNow.length)} 个块未加载：点此打开块管理器按需加载`
+      if (missingNotice.textContent !== missingText) missingNotice.textContent = missingText
+      missingNotice.style.display = missingText === '' ? 'none' : 'block'
       draw()
       refreshPrompt()
       renderLayoutStrip()
@@ -2188,12 +2232,233 @@ export const draftViewportPanel = {
       return buildBlockRows(blocks, source)
     }
 
+    /** 小写化块名/组名（DXF 名字不区分大小写；显示仍用原文）。 */
+    function lowerName(name) {
+      return typeof name === 'string' ? name.toLowerCase() : ''
+    }
+
+    /**
+     * "未加载的块"（2D-B）：来源是**真实引用**——顶层 INSERT + 已加载块定义
+     * 里的嵌套 INSERT。块定义不在 `blocks` 里就是缺失；即使服务端没给块名
+     * 清单也能列出名字（只是 `entityCount` 为 null）。不伪造几何、不静默丢插入。
+     *
+     * 结果带缓存：`commandState()` 会被状态栏/功能区高频调用，而 all 模式下
+     * 扫描 3.5M 个块内图元很贵。缓存键是编辑器版本 + 块定义数 + 清单长度；
+     * 任何编辑/撤销都会推进 `editor.version`，缓存自然失效。
+     */
+    let missingCache = { key: '', rows: [] }
+    function getMissingBlocks() {
+      const key = `${editor.version}:${blocks.length}:${loadInfo?.blockCatalog?.length ?? 0}:${loadInfo?.blocksMode ?? 'all'}`
+      if (missingCache.key === key) return missingCache.rows
+      const loaded = new Set(blocks.map((block) => lowerName(block?.name)))
+      const catalog = new Map(
+        (loadInfo?.blockCatalog ?? []).map((entry) => [lowerName(entry.name), entry]),
+      )
+      const uses = new Map()
+      const noteUse = (entity, nested) => {
+        if (entity === null || typeof entity !== 'object' || entity.kind !== 'insert') return
+        const name = typeof entity.blockName === 'string' ? entity.blockName.trim() : ''
+        if (name === '') return
+        const key = lowerName(name)
+        const entry = uses.get(key) ?? { name, insertCount: 0, nestedCount: 0 }
+        if (nested) entry.nestedCount += 1
+        else entry.insertCount += 1
+        uses.set(key, entry)
+      }
+      for (const entity of editor.entities) noteUse(entity, false)
+      // all 模式下块定义本来就整份加载，没必要为"嵌套引用"再扫 3.5M 个图元；
+      // top-level/none 或有块被跳过时才需要知道块定义内部的引用。
+      const scanNested =
+        loadInfo?.blocksMode !== 'all' || (loadInfo?.blockEntitiesSkipped ?? 0) > 0
+      if (scanNested) {
+        for (const block of blocks) {
+          for (const entity of block?.entities ?? []) noteUse(entity, true)
+        }
+      }
+      const rows = []
+      for (const [nameKey, use] of uses) {
+        if (loaded.has(nameKey)) continue
+        const meta = catalog.get(nameKey)
+        rows.push({
+          name: meta?.name ?? use.name,
+          // 服务端清单才有图元数；旧服务端/独有块名给 null（界面显示"未知"）。
+          entityCount: meta === undefined ? null : meta.entityCount,
+          referenced: meta === undefined ? true : meta.referenced,
+          insertCount: use.insertCount,
+          nestedCount: use.nestedCount,
+        })
+      }
+      rows.sort((left, right) => {
+        const byInserts =
+          right.insertCount + right.nestedCount - (left.insertCount + left.nestedCount)
+        if (byInserts !== 0) return byInserts
+        return left.name.localeCompare(right.name)
+      })
+      missingCache = { key, rows }
+      return rows
+    }
+
+    /** 缓存失效后取最新缺失块（调用方拿到的是只读数组）。 */
+    function refreshMissingBlocks() {
+      missingBlocks = getMissingBlocks()
+      return missingBlocks
+    }
+
+    /**
+     * 从打开响应里生成编组导入报告：名字冲突 / 悬空句柄 / 空组都如实计数。
+     *
+     * 服务端给的是**原始**编组行（sidecar 句柄形式）的统计；这里再做一次
+     * 客户端视角的去重（同一份 groups 数组里同名组只保留第一个），两份合起来
+     * 才是用户实际看到的"导入了几个组、坏了几个"。
+     */
+    function importGroupReport(rawGroups) {
+      const source = loadInfo?.groupImport ?? null
+      const seen = new Set()
+      const duplicates = []
+      const kept = []
+      for (const group of rawGroups) {
+        const key = lowerName(group?.name)
+        if (key !== '' && seen.has(key)) {
+          duplicates.push(group.name)
+          continue
+        }
+        if (key !== '') seen.add(key)
+        kept.push(group)
+      }
+      const empty = kept.filter((group) => group.ids.length === 0).length
+      const total = source?.total ?? kept.length
+      const unnamed = source?.unnamed ?? 0
+      const dangling = source?.dangling ?? 0
+      // 服务端也会报告重名；两边合并时按小写去重（同一组名只提示一次）。
+      const duplicateNames = []
+      const duplicateSeen = new Set()
+      for (const name of [...(source?.duplicateNames ?? []), ...duplicates]) {
+        const key = lowerName(name)
+        if (duplicateSeen.has(key)) continue
+        duplicateSeen.add(key)
+        duplicateNames.push(name)
+      }
+      if (total === 0 && kept.length === 0 && duplicateNames.length === 0) return null
+      return { total, imported: kept.length, empty, dangling, unnamed, duplicateNames, groups: kept }
+    }
+
+    /**
+     * 编组/块导入的可读提示（命令栏；不弹阻塞对话框）。
+     *
+     * 只列"用户需要知道"的异常：缺块、悬空句柄、空组、重名。全部正常时返回 []。
+     */
+    function draftImportWarnings() {
+      const warnings = []
+      const importInfo = groupImport
+      if (importInfo !== null) {
+        if (importInfo.duplicateNames.length > 0) {
+          const names = importInfo.duplicateNames.slice(0, 5).join('、')
+          warnings.push(
+            `编组名冲突：${names}${importInfo.duplicateNames.length > 5 ? '…' : ''}` +
+              '（DXF 组名不区分大小写，同名组只保留第一个）',
+          )
+        }
+        if (importInfo.dangling > 0) {
+          warnings.push(
+            `${importInfo.dangling} 个编组成员在本次加载的顶层图元里找不到（已跳过该成员，组保留）`,
+          )
+        }
+        if (importInfo.empty > 0) {
+          warnings.push(`${importInfo.empty} 个编组没有可显示的成员（组仍保留）`)
+        }
+      }
+      const missing = getMissingBlocks()
+      if (missing.length > 0) {
+        warnings.push(
+          `${missing.length} 个块未加载：可在「块管理器 → 未加载的块」按需加载`,
+        )
+      }
+      return warnings
+    }
+
     /** 块管理操作在块编辑期间一律拒绝：块编辑是隔离上下文，先保存或取消。 */
     function blockEditBusy() {
       if (blockEdit === null) return null
       return {
         ok: false,
         message: `正在编辑块「${blockEdit.name}」：请先保存或取消，再执行块管理操作`,
+      }
+    }
+
+    /**
+     * 按需加载块定义（2D-B）。
+     *
+     * top-level / none 打开后块定义不在文档里；用户点「加载」时 POST
+     * `/api/draft/blocks`，把返回的定义合并进 `blocks`。整次加载是**一条撤销**
+     * （块定义是文档级结构，和创建/删除块一样进撤销栈），撤销后插入的
+     * preview/包围盒/拾取会随 `refresh()` 一起回到"缺失"状态。
+     *
+     * 失败不静默：网络/服务端错误原样返回，部分块名找不到也会进 message。
+     */
+    async function loadBlocks(names) {
+      const busy = blockEditBusy()
+      if (busy !== null) return busy
+      const list = (Array.isArray(names) ? names : [names])
+        .map((name) => (typeof name === 'string' ? name.trim() : ''))
+        .filter((name) => name !== '')
+      if (list.length === 0) return { ok: false, message: '没有指定要加载的块名' }
+      if (currentFile === null || typeof currentFile.name !== 'string') {
+        return {
+          ok: false,
+          message: '当前图纸没有文件名：按需加载块需要从图纸目录里的文件打开',
+        }
+      }
+      let payload
+      try {
+        payload = await postJson('/api/draft/blocks', { name: currentFile.name, blocks: list })
+      } catch (failure) {
+        return { ok: false, message: `加载块失败：${failure.message}` }
+      }
+      const incoming = Array.isArray(payload?.blocks) ? payload.blocks : []
+      const normalized = incoming
+        .filter(
+          (raw) =>
+            raw !== null && typeof raw === 'object' && typeof raw.name === 'string' && raw.name !== '',
+        )
+        .map((raw) => ({
+          name: raw.name,
+          basePoint: Array.isArray(raw.basePoint) ? raw.basePoint : [0, 0, 0],
+          ...(typeof raw.description === 'string' && raw.description !== ''
+            ? { description: raw.description }
+            : {}),
+          ...(raw.anonymous === true ? { anonymous: true } : {}),
+          entities: Array.isArray(raw.entities) ? raw.entities : [],
+        }))
+      if (normalized.length === 0) {
+        return { ok: false, message: payload?.error ?? '服务端没有返回块定义' }
+      }
+      editor.transaction(`加载块定义（${normalized.length} 个）`, () => {
+        const previous = blocks.slice()
+        for (const block of normalized) {
+          const index = blocks.findIndex(
+            (candidate) => lowerName(candidate.name) === lowerName(block.name),
+          )
+          if (index >= 0) blocks[index] = block
+          else blocks.push(block)
+        }
+        return () => {
+          blocks = previous
+        }
+      })
+      // 合并后重算缺块（撤销时 editor.version 会再变，缓存随之失效）。
+      refreshMissingBlocks()
+      refresh()
+      const missing = Array.isArray(payload?.missing)
+        ? payload.missing.filter((name) => typeof name === 'string')
+        : []
+      const loadedText = normalized.map((block) => block.name).join('、')
+      return {
+        ok: true,
+        message:
+          `已加载 ${normalized.length} 个块定义：${loadedText}` +
+          (missing.length === 0 ? '' : `；未找到：${missing.join('、')}`),
+        blocks: normalized,
+        missing,
       }
     }
 
@@ -2906,10 +3171,45 @@ export const draftViewportPanel = {
       }
     }
 
-    /** 打开响应里的加载事实（DWG 只读/截断）；旧服务端缺字段时给安全默认。 */
+    /** 打开响应里的加载事实（DWG 只读/截断/块模式/编组导入）；旧服务端缺字段时给安全默认。 */
     function describeLoadInfo(payload) {
       const format = payload?.format === 'dwg' ? 'dwg' : 'dxf'
       const count = Array.isArray(payload?.entities) ? payload.entities.length : 0
+      // 2D-B：块名清单（top-level / none 时服务端仍给），用于"未加载的块"。
+      const blockCatalog = Array.isArray(payload?.blockCatalog)
+        ? payload.blockCatalog
+            .filter(
+              (entry) =>
+                entry !== null &&
+                typeof entry === 'object' &&
+                typeof entry.name === 'string' &&
+                entry.name !== '',
+            )
+            .map((entry) => ({
+              name: entry.name,
+              entityCount: Number.isInteger(entry.entityCount) ? entry.entityCount : 0,
+              referenced: entry.referenced === true,
+              emitted: entry.emitted === true,
+            }))
+        : []
+      const groupImportRaw = payload?.groupImport
+      const groupImportInfo =
+        groupImportRaw !== null &&
+        typeof groupImportRaw === 'object' &&
+        typeof groupImportRaw.total === 'number'
+          ? {
+              total: groupImportRaw.total,
+              imported: Number.isInteger(groupImportRaw.imported) ? groupImportRaw.imported : 0,
+              empty: Number.isInteger(groupImportRaw.empty) ? groupImportRaw.empty : 0,
+              dangling: Number.isInteger(groupImportRaw.danglingHandles)
+                ? groupImportRaw.danglingHandles
+                : 0,
+              unnamed: Number.isInteger(groupImportRaw.unnamed) ? groupImportRaw.unnamed : 0,
+              duplicateNames: Array.isArray(groupImportRaw.duplicateNames)
+                ? groupImportRaw.duplicateNames.filter((name) => typeof name === 'string')
+                : [],
+            }
+          : null
       return {
         format,
         readOnly: payload?.readOnly === true || format === 'dwg',
@@ -2921,6 +3221,16 @@ export const draftViewportPanel = {
         maxEntities: Number.isInteger(payload?.maxEntities) ? payload.maxEntities : null,
         layersRequested: Array.isArray(payload?.layersRequested) ? payload.layersRequested : [],
         notice: typeof payload?.notice === 'string' ? payload.notice : null,
+        // 2D-B：块模式 / 跳过的块内图元 / 块名清单 / 缺块数。
+        blocksMode:
+          payload?.blocksMode === 'top-level' || payload?.blocksMode === 'none'
+            ? payload.blocksMode
+            : 'all',
+        blockEntitiesSkipped: Number.isInteger(payload?.blockEntitiesSkipped)
+          ? payload.blockEntitiesSkipped
+          : 0,
+        blockCatalog,
+        groupImport: groupImportInfo,
       }
     }
 
@@ -3008,7 +3318,7 @@ export const draftViewportPanel = {
       }
       paperEntities = paper
 
-      groups = (Array.isArray(payload.groups) ? payload.groups : [])
+      const mappedGroups = (Array.isArray(payload.groups) ? payload.groups : [])
         .map((group) => {
           const ids = []
           for (const index of group.entities ?? []) {
@@ -3018,12 +3328,28 @@ export const draftViewportPanel = {
             if (entity !== undefined) ids.push(entity.id)
           }
           return {
-            name: group.name,
-            ...(group.description ? { description: group.description } : {}),
+            name: typeof group?.name === 'string' ? group.name : '',
+            ...(typeof group?.description === 'string' && group.description !== ''
+              ? { description: group.description }
+              : {}),
             ids,
           }
         })
-        .filter((group) => group.ids.length > 0 || (group.name ?? '') !== '')
+        .filter((group) => group.name !== '')
+      // 2D-B：组名冲突/悬空句柄/空组要可读，不能静默；同名组保留第一个。
+      const report = importGroupReport(mappedGroups)
+      groups = report === null ? [] : report.groups
+      groupImport =
+        report === null
+          ? null
+          : {
+              total: report.total,
+              imported: report.imported,
+              empty: report.empty,
+              dangling: report.dangling,
+              unnamed: report.unnamed,
+              duplicateNames: report.duplicateNames,
+            }
 
       // 外部参照：先登记记录，再按图纸目录里的文件名真实读取；缺失只标 missing。
       xrefs = []
@@ -3065,6 +3391,8 @@ export const draftViewportPanel = {
       }
       xrefSequence = Math.max(xrefSequence, xrefs.length)
 
+      // 2D-B：块定义表与顶层 INSERT 都就绪后再算"未加载的块"。
+      refreshMissingBlocks()
       refreshInsertPreviews()
       space = 'model'
       selectedViewportId = null
@@ -3096,6 +3424,15 @@ export const draftViewportPanel = {
         }
         if (Number.isInteger(options.maxEntities)) body.maxEntities = options.maxEntities
         if (options.backgroundFullIndex === true) body.backgroundFullIndex = true
+        // 2D-B：块模式与编组开关显式传给服务端（缺省由服务端按文件大小决定）。
+        if (
+          options.blocksMode === 'all' ||
+          options.blocksMode === 'top-level' ||
+          options.blocksMode === 'none'
+        ) {
+          body.blocksMode = options.blocksMode
+        }
+        if (typeof options.groups === 'boolean') body.groups = options.groups
         const response = await fetch('/api/draft/open', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -3110,10 +3447,16 @@ export const draftViewportPanel = {
         const details = [truncation, loadInfo?.notice].filter(
           (text) => typeof text === 'string' && text !== '',
         )
+        // 2D-B：缺块 / 编组导入异常必须可读（命令栏提示，不弹阻塞对话框）。
+        const warnings = draftImportWarnings()
         const message =
           `已打开：${payload.path ?? name}` +
-          (details.length === 0 ? '' : ` ${details.join(' ')}`)
-        emitMessage(loadInfo?.truncated === true ? 'warn' : 'info', message)
+          (details.length === 0 ? '' : ` ${details.join(' ')}`) +
+          (warnings.length === 0 ? '' : ` ${warnings.join('；')}`)
+        emitMessage(
+          loadInfo?.truncated === true || warnings.length > 0 ? 'warn' : 'info',
+          message,
+        )
         return {
           ok: true,
           message,
@@ -3124,6 +3467,10 @@ export const draftViewportPanel = {
           truncated: loadInfo?.truncated === true,
           totalEntities: loadInfo?.totalEntities ?? null,
           emittedEntities: loadInfo?.emittedEntities ?? null,
+          blocksMode: loadInfo?.blocksMode ?? 'all',
+          missingBlocks: getMissingBlocks().length,
+          groupCount: groups.length,
+          warnings,
         }
       } catch (failure) {
         return { ok: false, message: `打开失败：${failure.message}` }
@@ -3411,6 +3758,10 @@ export const draftViewportPanel = {
       explodeBlockSelection,
       /** 块管理器（含匿名块与引用计数；管理器对话框读它）。 */
       blockRows: blockRowsState,
+      /** 2D-B：未加载的块（按真实 INSERT 引用扫描）。 */
+      missingBlocks: getMissingBlocks,
+      /** 2D-B：按需加载块定义（POST /api/draft/blocks，一条撤销）。 */
+      loadBlocks,
       insertBlockAtViewCenter,
       renameBlock,
       deleteBlock,
@@ -3435,6 +3786,8 @@ export const draftViewportPanel = {
       exportLayout,
       /** 编组（DXF GROUP，随保存写出）。 */
       groups: groupSummaries,
+      /** 2D-B：编组导入报告（冲突/悬空句柄/空组）；没有编组时为 null。 */
+      groupImportInfo: () => groupImport,
       createGroup,
       selectGroup,
       ungroup,

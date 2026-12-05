@@ -14,6 +14,9 @@
  *   noise       往 stderr 写诊断行（stderr 回调测试）
  *   truncated   截断输出（warning + done.truncated=true + 大 totalEntities）；
  *               带 --stats 时同时写一行 stats（统计/峰值内存回调测试）
+ *   groups      输出 group 行（成员是实体句柄）与 done.groups
+ *   bad-groups  done.groups 与实际 group 行数不一致（协议自检）
+ *   blocks-load 按 --block-names 过滤块定义（按需加载测试）
  *
  * 环境变量 `BIO_DRAFT_MOCK_ARGV` 指向一个文件时，把 argv 写成 JSON 数组，
  * 用于断言 `--max-entities` / `--layers` / `--stats` 这些参数确实透传了。
@@ -27,7 +30,17 @@ const argvFile = process.env.BIO_DRAFT_MOCK_ARGV
 if (typeof argvFile === 'string' && argvFile !== '') {
   writeFileSync(argvFile, JSON.stringify(process.argv.slice(2)), 'utf8')
 }
-const wantStats = process.argv.includes('--stats')
+const argv = process.argv.slice(2)
+const wantStats = argv.includes('--stats')
+const flagValue = (flag) => {
+  const index = argv.indexOf(flag)
+  return index >= 0 ? argv[index + 1] : undefined
+}
+const wantBlockNames = (() => {
+  const value = flagValue('--block-names')
+  if (typeof value !== 'string' || value === '') return null
+  return value.split(',').map((name) => name.trim().toLowerCase()).filter((name) => name !== '')
+})()
 const writeStats = () => {
   if (!wantStats) return
   process.stderr.write(
@@ -120,17 +133,28 @@ const done = {
   type: 'done',
   entities: 3,
   blockEntities: 1,
+  blockEntitiesSkipped: 0,
   emittedEntities: 4,
   totalEntities: 3,
   skipped: 0,
   truncated: false,
   blocks: 1,
+  blockNames: [
+    { name: 'B1', entityCount: 1, referenced: true, emitted: true },
+  ],
   xrefs: 1,
   layers: 2,
+  groups: 0,
   bbox: [0, 0, 10, 5],
   elapsedMs: 12,
   parseMs: 10,
 }
+
+/** 2D-B：块名清单（含未输出项），供 --block-names / top-level 测试。 */
+const catalog = [
+  { name: 'B1', entityCount: 1, referenced: true, emitted: false },
+  { name: 'B2', entityCount: 2, referenced: false, emitted: false },
+]
 
 switch (mode) {
   case 'bad-protocol':
@@ -154,6 +178,41 @@ switch (mode) {
     for (const entity of entities) write(entity)
     write({ ...done, entities: 99 })
     process.exit(0)
+  case 'groups':
+    write(header)
+    for (const entity of entities) write(entity)
+    write(block)
+    write({ type: 'group', name: 'GRP_A', description: '测试编组', handles: [10, 12] })
+    write({
+      ...done,
+      groups: 1,
+      blockNames: done.blockNames,
+    })
+    break
+  case 'bad-groups':
+    write(header)
+    for (const entity of entities) write(entity)
+    write(block)
+    write({ type: 'group', name: 'GRP_A', handles: [10] })
+    write({ ...done, groups: 9, blockNames: done.blockNames })
+    break
+  case 'blocks-load': {
+    write(header)
+    for (const entity of entities) write(entity)
+    const matched = wantBlockNames === null || wantBlockNames.includes('b1')
+    if (matched) write(block)
+    const blockEntities = matched ? 1 : 0
+    write({
+      ...done,
+      blockEntities,
+      blockEntitiesSkipped: 1 - blockEntities,
+      emittedEntities: 3 + blockEntities,
+      blocks: matched ? 1 : 0,
+      blockNames: catalog.map((entry) => ({ ...entry, emitted: matched && entry.name === 'B1' })),
+    })
+    writeStats()
+    break
+  }
   case 'truncated':
     write(header)
     for (const entity of entities) write(entity)
