@@ -307,16 +307,14 @@ test('三种图层模式：kind / section / group 的图层名与计数', { skip
   assert.equal(section.status, 200)
   if (!section.body.ok) return
   const sectionNames = section.body.layers.map((layer) => layer.name)
-  // blocked-on struct-from-draft v8：导出器的 section 图层仍按**数字** sectionId
-  // 命名（`positiveId` 只认 number），v8 的字符串 id 一律落到 UNSET。这里按
-  // 产品现状断言"引用留空"的图层名，不伪造 `FRAME-10` 假装已迁移；导入器
-  // 迁移到 v8 后应恢复为 `FRAME-<sectionId>`。
-  assert.ok(sectionNames.includes('FRAME-UNSET'))
-  assert.ok(sectionNames.includes('SURFACE-UNSET'))
+  // P1-G：导出器已按 v8 的**字符串** sectionId 命名图层（`FRAME-sec-10` /
+  // `SURFACE-sec-11`）。夹具里的构件都带引用，不再落 UNSET。
+  assert.ok(sectionNames.includes('FRAME-sec-10'))
+  assert.ok(sectionNames.includes('SURFACE-sec-11'))
   assert.equal(
-    sectionNames.some((name) => name.startsWith('FRAME-sec-')),
+    sectionNames.some((name) => name.endsWith('-UNSET')),
     false,
-    '字符串 sectionId 目前不会进图层名（from-draft 仍按数字 id）',
+    '夹具构件都带 sectionId，section 模式不应出现 UNSET',
   )
 
   const group = await request({ ...ALL, layerMode: 'group' })

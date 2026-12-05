@@ -23,7 +23,8 @@ const ENTITIES: DraftEntity[] = [
 interface ExtractedMemberShape {
   readonly name?: string
   readonly sectionId?: string
-  readonly points: readonly (readonly [number, number, number])[]
+  /** v8 构件可以只有 joints（没有内联 points）；这里只要读坐标时给出。 */
+  readonly points?: readonly (readonly [number, number, number])[]
 }
 
 function membersOfRole(
@@ -51,7 +52,7 @@ test('提取：梁图层上的线 → 梁构件，且抬到指定标高', async 
   assert.equal(beams[0]!.sectionId, undefined)
 })
 
-test('提取：未配置截面/材料时在 notes 里如实说明，不编尺寸', async () => {
+test('提取：未配置截面时在 notes 里如实说明，不编尺寸', async () => {
   const { notes } = extractMembers(await document())
 
   assert.equal(notes.length, 1)
@@ -149,10 +150,10 @@ test('提取：梁图层的多段线逐段成构件（首末点缺陷已修）',
   const result = extractMembers(doc)
   const beams = membersOfRole(result.members, 'beam')
   assert.equal(beams.length, 2, '一条 L 形多段线是两根梁')
-  assert.equal(beams[0]!.points[0]![0], 0)
-  assert.equal(beams[0]!.points[1]![0], 6)
-  assert.equal(beams[1]!.points[0]![1], 0)
-  assert.equal(beams[1]!.points[1]![1], 4)
+  assert.equal(beams[0]!.points![0]![0], 0)
+  assert.equal(beams[0]!.points![1]![0], 6)
+  assert.equal(beams[1]!.points![0]![1], 0)
+  assert.equal(beams[1]!.points![1]![1], 4)
   assert.equal(result.used, 2)
 })
 
@@ -178,7 +179,7 @@ test('提取：规则可替换（专业自己决定图层与截面引用）', as
   const beams = membersOfRole(result.members, 'beam')
   assert.equal(beams.length, 1, '轴网图层上只有一条线')
   assert.equal(beams[0]!.sectionId, 'sec-31')
-  assert.equal(beams[0]!.points[0]![2], 3)
+  assert.equal(beams[0]!.points![0]![2], 3)
 
   const column = membersOfRole(result.members, 'column')[0]
   assert.equal(column!.sectionId, 'sec-33')

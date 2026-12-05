@@ -27,9 +27,12 @@ import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio
 import type { DraftDocument } from '@building-in-one/bio-draft'
 import type {
   DocumentMemberV8,
+  FrameSection,
   Point3,
   ProjectDocumentV8,
   SixDof,
+  StructMaterial,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
 
@@ -62,9 +65,31 @@ const CUBE: readonly Point3[] = [
   [30, 1, 1],
 ]
 
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }
-const FRAME_SECTION = { id: 10, name: '400×400', shape: 'rect' as const, params: { b: 0.4, h: 0.4 } }
-const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, params: { thickness: 0.2 } }
+const C30: StructMaterial = {
+  id: 'mat-1',
+  name: 'C30',
+  kind: 'concrete',
+  elastic: { E: 3e7, nu: 0.2, density: 25 },
+}
+const FRAME_SECTION: FrameSection = {
+  id: 'sec-10',
+  name: '400×400',
+  family: 'frame',
+  kind: 'uniform',
+  parts: [
+    { id: 'part-1', role: 'concrete', materialId: C30.id, shape: 'rect', width: 0.4, height: 0.4 },
+  ],
+}
+const SURFACE_SECTION: SurfaceSection = {
+  id: 'sec-11',
+  name: '板 t=200',
+  family: 'surface',
+  kind: 'uniform',
+  parts: [
+    { id: 'part-1', role: 'concrete', materialId: C30.id, shape: 'rect', width: 0.2, height: 0.2 },
+  ],
+  thickness: 0.2,
+}
 
 function roundtripDocument(): ProjectDocumentV8 {
   const joints = [
@@ -90,7 +115,6 @@ function roundtripDocument(): ProjectDocumentV8 {
       name: 'F1',
       joints: [1, 2],
       sectionId: FRAME_SECTION.id,
-      materialId: C30.id,
     },
     {
       id: 2,
@@ -98,14 +122,12 @@ function roundtripDocument(): ProjectDocumentV8 {
       name: 'S1',
       joints: [1, 3, 4, 5],
       sectionId: SURFACE_SECTION.id,
-      materialId: C30.id,
     },
     {
       id: 3,
       kind: 'solid',
       name: 'V1',
       joints: [6, 7, 8, 9, 10, 11, 12, 13],
-      materialId: C30.id,
     },
     {
       id: 4,
@@ -127,8 +149,9 @@ function roundtripDocument(): ProjectDocumentV8 {
     nextJointId: 17,
     joints,
     members,
-    frameSections: [FRAME_SECTION, SURFACE_SECTION],
-    surfaceSections: [],
+    frameSections: [FRAME_SECTION],
+    surfaceSections: [SURFACE_SECTION],
+    solidSections: [],
     materials: [C30],
     groups: [],
     patterns: [],

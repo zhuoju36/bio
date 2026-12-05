@@ -11,9 +11,9 @@ import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-
 import type {
   DocumentLoadCase,
   LoadPattern,
-  StructMaterial,
+  MaterialDef,
   ProjectDocument,
-  FrameSection,
+  FrameSectionDef,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
@@ -82,7 +82,7 @@ const L = 3
  * 矩形截面的 `Asu = Asv = 5/6·A`，正好满足该单元的既有能力边界。
  * 规范表按 100 mm 厚取 >80~100 档（fy=315、f=270 MPa）。
  */
-const SECTION: FrameSection = {
+const SECTION: FrameSectionDef = {
   id: 11,
   name: '钢板 100×300',
   shape: 'rect',
@@ -90,7 +90,7 @@ const SECTION: FrameSection = {
 }
 
 /** Q355：材料名就是牌号（强度属规范，材料只给 E/nu/density）。 */
-const Q355: StructMaterial = {
+const Q355: MaterialDef = {
   id: 2,
   name: 'Q355',
   kind: 'steel',
@@ -192,7 +192,12 @@ test(
     }
 
     // 先算规范 M_pl（整个用例的输入都由它派生）。
-    const mpl = plasticMomentCapacity(SECTION, Q355, 'Q355')
+    // 与 capacity-fill 同一口径：v6 夹具形状显式转成规范容量函数的输入。
+    const mpl = plasticMomentCapacity(
+      SECTION as unknown as Parameters<typeof plasticMomentCapacity>[0],
+      Q355 as unknown as Parameters<typeof plasticMomentCapacity>[1],
+      'Q355',
+    )
     assert.ok(mpl, 'Q355 + HW300×300 必须有规范 M_pl')
     // 矩形 WplU = b·h²/4 = 2.25e-3 m³；fy=315 MPa（>80~100 档）→ 708750 N·m。
     relative(mpl.my, 7.0875e5, 1e-12, 'M_pl,U = WplU·fy')

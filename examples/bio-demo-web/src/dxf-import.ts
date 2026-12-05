@@ -546,10 +546,9 @@ function plannedSpecs(plan: DxfImportPlan): {
       base: {
         kind: 'frame' as const,
         name: frame.name,
-        // 截面 / 材料引用暂时不从 DXF 层规则带入：plan-dxf 仍只收数字 id
-        // （v6 口径），而 v8 的 sectionId 是字符串。几何照常导入，引用留给
-        // 用户在属性面板指定——不把数字 id 硬塞进 v8 文档。
-
+        // v8：图层规则给的就是字符串 `sectionId`（`sec-N`），原样带进文档；
+        // 规则没给就留空，由用户在属性面板指派（不编一个截面）。
+        ...(frame.sectionId === undefined ? {} : { sectionId: frame.sectionId }),
       },
       points: [asPoint(frame.points[0]), asPoint(frame.points[1])],
     })),
@@ -559,7 +558,7 @@ function plannedSpecs(plan: DxfImportPlan): {
         base: {
           kind: 'surface' as const,
           name: face.name,
-
+          ...(face.sectionId === undefined ? {} : { sectionId: face.sectionId }),
         },
         points: corners,
       }
@@ -781,32 +780,11 @@ export async function dxfImportRequest(
     )
   }
 
-  // 截面 / 材料的层规则暂时剥掉（理由见 plannedSpecs）：plan-dxf 仍按
-  // v6 的数字 id 取引用，v8 的字符串 id 传进去会被判非法。
-  const droppedDefinitionRules: string[] = []
-  const sanitizedLayers: Record<string, unknown> = {}
-  if (isRecord(rules['layers'])) {
-    for (const [layerName, layerRule] of Object.entries(rules['layers'])) {
-      if (!isRecord(layerRule)) {
-        sanitizedLayers[layerName] = layerRule
-        continue
-      }
-      const copy = { ...layerRule }
-      if (copy['sectionId'] !== undefined || copy['materialId'] !== undefined) {
-        droppedDefinitionRules.push(layerName)
-        delete copy['sectionId']
-        delete copy['materialId']
-      }
-      sanitizedLayers[layerName] = copy
-    }
-  }
-  const sanitizedRules: unknown = isRecord(rules) ? { ...rules, layers: sanitizedLayers } : rules
-
   let plan: DxfImportPlan
   try {
     // `rules` 来自请求体，运行时不可信：`planDxfImport` 内部逐字段校验并抛
     // `DxfRulesError`（这里断言成契约类型只是为了调用签名，安全性由那次校验保证）。
-    plan = planDxfImport(drawing, sanitizedRules as unknown as DxfImportRules)
+    plan = planDxfImport(drawing, rules as unknown as DxfImportRules)
   } catch (error) {
     if (error instanceof DxfRulesError) {
       return failureResponse(422, error.code, error.message, error.field)
@@ -818,19 +796,6 @@ export async function dxfImportRequest(
       'rules',
     )
   }
-  if (droppedDefinitionRules.length > 0) {
-    plan = {
-      ...plan,
-      notes: [
-        ...plan.notes,
-        `图层 ${droppedDefinitionRules.map((name) => JSON.stringify(name)).join('、')} 指定了截面 / 材料引用；` +
-          '当前的 DXF 导入器（bio-struct-from-draft）仍按 v6 的数字 id 取引用，' +
-          'v8 的字符串 sectionId 传不进去。本次只导入几何与图层，构件截面请在属性面板指定' +
-          '（导入器迁移到 v8 后恢复自动指定）。',
-      ],
-    }
-  }
-
   // 上面的 `await opener.open()` 期间别的请求可能改了文档：候选文档与写入都
   // 必须基于**最新**快照。这里重新读一次，之后到 `edit()` 之间没有 await，
   // 候选校验的结论与真正写入的是同一份文档。预览也要这份快照——报告里的

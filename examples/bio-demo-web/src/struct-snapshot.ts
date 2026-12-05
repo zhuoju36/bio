@@ -56,6 +56,8 @@ import { defaultDerivationCache, summarizeDerivation } from './derived-warnings.
 import type { DerivationCacheKey, DerivationSource } from './derivation-cache.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
+import { definitionSummariesOf } from './struct-v8.ts'
+import type { SectionSummary } from './struct-v8.ts'
 import { solidStressSkipsOf, solidStressesOf } from './solid-stress.ts'
 import type { SolvedSolidStress } from './solid-stress.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
@@ -280,6 +282,13 @@ export interface StructSnapshot {
   readonly checks: readonly CheckResult[] | undefined
   /** 验算无法执行的原因；`null` = 没有失败。 */
   readonly checksError: string | null
+  /**
+   * 当前文档的**截面摘要**（v8 三族；与 `/api/state.sectionSummaries[]` 同形）。
+   *
+   * P1-D 属性面板 / 定义对话框直接按它显示"截面 = 组成摘要 + 材料 + 派生量"，
+   * 不必在浏览器里再算一遍。`undefined` = 没有文档（不是"没有截面"）。
+   */
+  readonly sectionSummaries?: readonly SectionSummary[]
 }
 
 /** 把任意异常折成可显示的一行文本。 */
@@ -612,6 +621,7 @@ export function buildStructSnapshot(
     document,
     documentError,
     documentIssues,
+    ...(document === null ? {} : { sectionSummaries: definitionSummariesOf(document).sectionSummaries }),
     warnings,
     analysisBlocked,
     ...(memberToElements === undefined ? {} : { memberToElements }),

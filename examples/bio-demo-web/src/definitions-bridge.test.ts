@@ -129,6 +129,18 @@ test('定义命令：saveMaterial / saveSection POST JSON，成功返回 {kind, 
     'surface',
   )
   assert.match(requestAt(requests, 2).url, /\/api\/struct\/definitions\/surface-section$/)
+
+  // 体块截面是 v8 第三族的独立资源（只有 name + materialId）。
+  const solid = await source.saveSolidSection({
+    action: 'create',
+    section: { name: '体块 C30', materialId: 'mat-1' },
+  })
+  assert.deepEqual(solid, { ok: true, kind: 'section', action: 'update', id: 7 })
+  assert.match(requestAt(requests, 3).url, /\/api\/struct\/definitions\/solid-section$/)
+  assert.deepEqual(JSON.parse(String(requestAt(requests, 3).init?.body)), {
+    action: 'create',
+    section: { name: '体块 C30', materialId: 'mat-1' },
+  })
 })
 
 test('定义命令：400 的 error 原样透出（code/message/field 都不改写）', async () => {
@@ -241,6 +253,7 @@ test('HTTP 数据源：同时提供只读快照与定义写命令（同一个 ap
   assert.equal(typeof source.definitions, 'function')
   assert.equal(typeof source.saveMaterial, 'function')
   assert.equal(typeof source.saveSection, 'function')
+  assert.equal(typeof source.saveSolidSection, 'function', '体块截面能力门靠这个方法探测')
   assert.equal(typeof source.importDefinition, 'function')
   // getter 仍由底层数据源提供（不是被展开固化的值）。
   assert.equal(source.stale, true)

@@ -266,9 +266,19 @@ test('服务面：改文档截面后 result() 过期', () => {
     service.run()
     const section = analysis.documentValue.frameSections[0]
     assert.ok(section !== undefined)
+    // v8 的截面几何在 parts 里；改 part 高度让 inputHash 变化。
     analysis.documentValue = {
       ...analysis.documentValue,
-      frameSections: [{ ...section, params: { ...section.params, h: 0.5 } }],
+      frameSections: [
+        {
+          ...section,
+          parts: section.parts.map((part) =>
+            part.shape === 'rect' || part.shape === 'I'
+              ? { ...part, height: part.height + 0.1 }
+              : part,
+          ),
+        },
+      ],
     }
     assert.equal(service.result(), null, '截面尺寸变化必须让旧验算过期')
   } finally {

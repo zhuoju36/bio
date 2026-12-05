@@ -8767,7 +8767,13 @@ export class StructModelStore {
     )
   }
 
-  /** 截面定义的结构性守卫：族必须一致、parts 非空。 */
+  /**
+   * 截面定义的结构性守卫：族必须一致；frame / surface 的 parts 非空。
+   *
+   * 体块截面是 v8 的**第三族**：它没有 parts / 厚度，唯一内容是指向材料的
+   * `materialId`（ADR-0059）。所以 `parts` 非空只对 frame / surface 成立——
+   * 对 solid 也要求 parts 会让「新建体块截面」永远失败（P1-G 的路由缺口）。
+   */
   #assertSectionFamily(
     definition: { readonly family?: unknown; readonly parts?: readonly unknown[] },
     family: SectionFamilyName,
@@ -8778,6 +8784,7 @@ export class StructModelStore {
           'frame / surface / solid 三族各走各的集合，放错集合会让构件按 kind 找不到它。',
       )
     }
+    if (family === 'solid') return
     if (!Array.isArray(definition.parts) || definition.parts.length === 0) {
       throw new Error(
         '截面定义必须至少包含一个 part（v8 的几何即 part）；parts 不能为空。',

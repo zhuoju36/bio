@@ -6,9 +6,11 @@
  * 把 `{ ok:false, error }` 翻成 400（见 `server.ts`）：
  *
  * ```
- * GET  /api/struct/definitions         → definitionsSnapshot()
- * POST /api/struct/definitions/material → materialDefinitionRequest()
- * POST /api/struct/definitions/section  → sectionDefinitionRequest()
+ * GET  /api/struct/definitions                  → definitionsSnapshot()
+ * POST /api/struct/definitions/material         → materialDefinitionRequest()
+ * POST /api/struct/definitions/frame-section    → sectionDefinitionRequest(…, 'frame')
+ * POST /api/struct/definitions/surface-section  → sectionDefinitionRequest(…, 'surface')
+ * POST /api/struct/definitions/solid-section    → sectionDefinitionRequest(…, 'solid')
  * ```
  *
  * ## 为什么全部走 `edit()`

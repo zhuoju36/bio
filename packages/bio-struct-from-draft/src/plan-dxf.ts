@@ -57,10 +57,11 @@ import { triangulatePolygon, validatePlanarPolygon } from './triangulate.ts'
  *
  * ## 不猜属性
  *
- * 图纸只携带几何。截面 / 材料只能通过图层规则给出**定义引用 id**；没给就
- * 留空并在 `notes` 里说明（派生会显式失败，而不是用编出来的截面算出"看起来
- * 正常"的结果）。连接（Link）没有刚度就**明确报错**——把 6 个 0 当成"默认
- * 刚度"会建出一条什么都不连的连接，用户完全看不出来。
+ * 图纸只携带几何。图层规则只能给出**截面引用**（v8 字符串 id `sec-N`）；
+ * 没给就留空并在 `notes` 里说明（派生会显式失败，而不是用编出来的截面算出
+ * "看起来正常"的结果）。v8 的构件没有材料字段：材料由截面 parts 承载，
+ * 规则里的 `materialId` 会被**显式拒绝**（不静默忽略）。连接（Link）没有
+ * 刚度就**明确报错**——把 6 个 0 当成"默认刚度"会建出一条什么都不连的连接。
  *
  * ## 确定性
  *
@@ -139,10 +140,13 @@ export interface DxfLayerRule {
    * 整体抬升。这样同一条规则在两类图纸上语义一致，不必记两套口径。
    */
   readonly zOffset?: number
-  /** 框架 / 连接引用的截面定义 id（**不猜**：不给就留空）。 */
-  readonly sectionId?: number
-  /** 框架 / 连接引用的材料定义 id（**不猜**：不给就留空）。 */
-  readonly materialId?: number
+  /**
+   * 框架 / 面引用的 **v8 截面 id**（`sec-N` 字符串，**不猜**：不给就留空）。
+   *
+   * v8 的构件没有材料字段：材料由截面 parts（或体块截面的 materialId）承载，
+   * 所以图层规则只给截面引用，不再有 `materialId`。
+   */
+  readonly sectionId?: string
   /**
    * 连接刚度（全局坐标 6 个分量：k1..k3 平动 N/m、k4..k6 转动 N·m/rad）。
    *
@@ -206,8 +210,8 @@ export interface DxfPlannedFrame {
   readonly rawType: string
   /** 两端点（米；z 已按图层规则抬起，端点已吸附对齐）。 */
   readonly points: readonly [DxfPoint, DxfPoint]
-  readonly sectionId?: number
-  readonly materialId?: number
+  /** v8 截面引用（`sec-N` 字符串）；缺省 = 未指定。 */
+  readonly sectionId?: string
 }
 
 /** 计划里的一条连接。 */
@@ -221,8 +225,8 @@ export interface DxfPlannedLink {
   readonly positions: readonly [DxfPoint, DxfPoint]
   /** 6 个刚度分量（N/m / N·m/rad）。 */
   readonly stiffness: DxfStiffness
-  readonly sectionId?: number
-  readonly materialId?: number
+  /** v8 截面引用（`sec-N` 字符串）；缺省 = 未指定。 */
+  readonly sectionId?: string
 }
 
 /**
@@ -243,8 +247,8 @@ export interface DxfPlannedFace {
   readonly corners: readonly [DxfPoint, DxfPoint, DxfPoint] | readonly [DxfPoint, DxfPoint, DxfPoint, DxfPoint]
   /** 是否由 n>4 的闭合轮廓三角化而来（报告分类用）。 */
   readonly triangulated: boolean
-  readonly sectionId?: number
-  readonly materialId?: number
+  /** v8 截面引用（`sec-N` 字符串）；缺省 = 未指定。 */
+  readonly sectionId?: string
 }
 
 /** 跳过原因码（报告按它分类，界面据此折叠明细）。 */
@@ -358,8 +362,7 @@ export interface DxfImportPlan {
 interface ResolvedLayerRule {
   readonly target: DxfTarget
   readonly zOffset: number
-  readonly sectionId?: number
-  readonly materialId?: number
+  readonly sectionId?: string
   readonly stiffness?: DxfStiffness
 }
 
@@ -500,7 +503,7 @@ function resolveRules(rules: unknown, drawingInsunits: number | undefined): Reso
       )
     }
     const raw: unknown = rawLayers[key]
-    const rule = resolveLayerRule(raw, key)
+    const rule = resolveLayerRule(raw, key, notes)
     const existing = merged.get(normalized)
     if (existing === undefined) {
       merged.set(normalized, rule)
@@ -541,12 +544,16 @@ function resolveRules(rules: unknown, drawingInsunits: number | undefined): Reso
   }
 }
 
-function resolveLayerRule(raw: unknown, layerKey: string): ResolvedLayerRule {
+function resolveLayerRule(
+  raw: unknown,
+  layerKey: string,
+  notes: string[],
+): ResolvedLayerRule {
   if (!isRecord(raw)) {
     throw new DxfRulesError(
       'dxf-layer-rule-invalid',
       `rules.layers.${layerKey}`,
-      `图层「${layerKey}」的规则必须是对象（target / zOffset / sectionId / materialId / stiffness），` +
+      `图层「${layerKey}」的规则必须是对象（target / zOffset / sectionId / stiffness），` +
         `实际 ${describe(raw)}。`,
     )
   }
@@ -585,13 +592,19 @@ function resolveLayerRule(raw: unknown, layerKey: string): ResolvedLayerRule {
     zOffset = rawOffset
   }
 
-  const sectionId = optionalId(raw.sectionId, `rules.layers.${layerKey}.sectionId`, layerKey, '截面')
-  const materialId = optionalId(
-    raw.materialId,
-    `rules.layers.${layerKey}.materialId`,
-    layerKey,
-    '材料',
-  )
+  // v8（ADR-0059）：材料由截面 parts 承载，构件 / 图层规则不再有 materialId。
+  // 旧字段**不静默忽略**：静默丢掉会让用户以为"按这个材料导进去了"，实际材料
+  // 来自截面 parts，另一条完全不同的来源。
+  if (Object.hasOwn(raw, 'materialId')) {
+    throw new DxfRulesError(
+      'dxf-material-id-removed',
+      `rules.layers.${layerKey}.materialId`,
+      `图层「${layerKey}」给了 materialId=${describe(raw['materialId'])}；v8 已删除构件 / 图层级材料 ` +
+        '（ADR-0059：材料由截面 parts 承载）。请删除 materialId，改为给 sectionId；' +
+        '需要换材料时复制一条截面、改它的 parts.materialId。',
+    )
+  }
+  const sectionId = optionalSectionId(raw.sectionId, `rules.layers.${layerKey}.sectionId`, layerKey, notes)
 
   let stiffness: DxfStiffness | undefined
   if (target === 'link') {
@@ -610,26 +623,67 @@ function resolveLayerRule(raw: unknown, layerKey: string): ResolvedLayerRule {
     target,
     zOffset,
     ...(sectionId === undefined ? {} : { sectionId }),
-    ...(materialId === undefined ? {} : { materialId }),
     ...(stiffness === undefined ? {} : { stiffness }),
   }
 }
 
-function optionalId(
+/** v8 截面 id 的稳定形态：`sec-<正整数>`（与 `StructModelStore` 的发号口径一致）。 */
+const SECTION_ID_PATTERN = /^sec-[1-9]\d*$/
+
+/**
+ * 解析图层的截面引用（v8 字符串 id）。
+ *
+ * - 字符串：必须是 `sec-N`（v8 截面 id 的唯一形态），原样带出；
+ * - 数字：v6 的 `sectionId` 是数字。这里按 **ADR-0059 的映射规则** `数字 N →
+ *   sec-N` 换一次，并在计划 `notes` 里**显式说明**（不静默兼容）；`0` / 负数 /
+ *   非整数无法映射，直接报可读错误；
+ * - 其它类型：报错，不猜。
+ *
+ * 为什么保留这条数字映射：DXF 图层规则是**用户手写的配置**，不是可打开的文件，
+ * 迁移期里旧配置仍会带数字 id；映射是确定性的（`sec-N` 由 store 按同一规则发号），
+ * 不会伪造出指向另一条截面的引用。映射只发生在输入边界，计划输出**永远是字符串**。
+ */
+function optionalSectionId(
   raw: unknown,
   field: string,
   layerKey: string,
-  kind: '截面' | '材料',
-): number | undefined {
+  notes: string[],
+): string | undefined {
   if (raw === undefined || raw === null) return undefined
-  if (!isPositiveId(raw)) {
-    throw new DxfRulesError(
-      `dxf-${kind === '截面' ? 'section' : 'material'}-id-invalid`,
-      field,
-      `图层「${layerKey}」的${kind} id 必须是正整数（文档里已有定义的 id），实际 ${describe(raw)}。`,
+  if (typeof raw === 'number') {
+    if (!isPositiveId(raw)) {
+      throw new DxfRulesError(
+        'dxf-section-id-invalid',
+        field,
+        `图层「${layerKey}」的截面 id 是 v6 数字 ${describe(raw)}，无法映射成 v8 的 sec-N：` +
+          '数字 id 必须是正整数。请改成 sec-N 字符串（例如 "sec-1"）。',
+      )
+    }
+    const mapped = `sec-${String(raw)}`
+    notes.push(
+      `图层「${layerKey}」的截面引用仍是 v6 数字 id ${String(raw)}；已按 ADR-0059 映射为 ${mapped}。` +
+        '建议直接在规则里写 v8 的字符串 id（sec-N）。',
     )
+    return mapped
   }
-  return raw
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!SECTION_ID_PATTERN.test(trimmed)) {
+      throw new DxfRulesError(
+        'dxf-section-id-invalid',
+        field,
+        `图层「${layerKey}」的截面 id ${describe(raw)} 不是 v8 的字符串形态；` +
+          'v8 截面 id 形如 "sec-1"（sec- + 正整数）。数字 id 会被映射成 sec-N，' +
+          '其它字符串一律拒绝——猜一个 id 会让构件悄悄指向另一条截面。',
+      )
+    }
+    return trimmed
+  }
+  throw new DxfRulesError(
+    'dxf-section-id-invalid',
+    field,
+    `图层「${layerKey}」的截面 id 必须是 v8 字符串（sec-N），实际 ${describe(raw)}。`,
+  )
 }
 
 /** 连接刚度：6 个有限非负数，且不能全 0（与文档层 `DocumentLink.stiffness` 同口径）。 */
@@ -705,8 +759,7 @@ interface RawSegment {
   readonly target: 'frame' | 'link'
   a: number
   b: number
-  readonly sectionId?: number
-  readonly materialId?: number
+  readonly sectionId?: string
   readonly stiffness?: DxfStiffness
 }
 
@@ -717,8 +770,7 @@ interface RawFace {
   readonly sourceKind: string
   readonly rawType: string
   readonly corners: readonly number[]
-  readonly sectionId?: number
-  readonly materialId?: number
+  readonly sectionId?: string
 }
 
 /**
@@ -1093,7 +1145,7 @@ function clusterEndpoints(points: readonly PlanPoint[], tolerance: number): Clus
  * 图纸 + 规则 → 导入计划（纯函数）。
  *
  * @throws {DxfRulesError} 规则不可处理时（单位 / 段数 / 容差 / 图层目标 /
- *         标高 / 截面材料 id / 连接刚度）。
+ *         标高 / 截面 id / 连接刚度）。
  */
 export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): DxfImportPlan {
   if (drawing === null || typeof drawing !== 'object' || typeof drawing.entities !== 'function') {
@@ -1232,7 +1284,6 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
         rawType: entity.rawType,
         corners: cornerIndices,
         ...(rule.sectionId === undefined ? {} : { sectionId: rule.sectionId }),
-        ...(rule.materialId === undefined ? {} : { materialId: rule.materialId }),
       })
       continue
     }
@@ -1304,7 +1355,6 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
         a: fromIndex,
         b: fromIndex + 1,
         ...(rule.sectionId === undefined ? {} : { sectionId: rule.sectionId }),
-        ...(rule.materialId === undefined ? {} : { materialId: rule.materialId }),
         ...(rule.stiffness === undefined ? {} : { stiffness: rule.stiffness }),
       })
     }
@@ -1374,7 +1424,6 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
         rawType: segment.rawType,
         points: [pointA, pointB],
         ...(segment.sectionId === undefined ? {} : { sectionId: segment.sectionId }),
-        ...(segment.materialId === undefined ? {} : { materialId: segment.materialId }),
       })
     } else {
       const stiffness = segment.stiffness
@@ -1397,7 +1446,6 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
         positions: [pointA, pointB],
         stiffness,
         ...(segment.sectionId === undefined ? {} : { sectionId: segment.sectionId }),
-        ...(segment.materialId === undefined ? {} : { materialId: segment.materialId }),
       })
     }
   }
@@ -1487,7 +1535,6 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
         corners: corners as DxfPlannedFace['corners'],
         triangulated,
         ...(rawFace.sectionId === undefined ? {} : { sectionId: rawFace.sectionId }),
-        ...(rawFace.materialId === undefined ? {} : { materialId: rawFace.materialId }),
       })
     }
 
@@ -1539,44 +1586,28 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
   }
 
 
+  // v8：构件只缺截面引用（材料在截面 parts 里，不再单独检查）。
   const framesMissingSection = new Set<string>()
-  const framesMissingMaterial = new Set<string>()
   for (const frame of frames) {
     if (frame.sectionId === undefined) framesMissingSection.add(frame.layer)
-    if (frame.materialId === undefined) framesMissingMaterial.add(frame.layer)
   }
-  const missingParts: string[] = []
   if (framesMissingSection.size > 0) {
-    missingParts.push(`截面（图层 ${[...framesMissingSection].sort(compareName).join('、')}）`)
-  }
-  if (framesMissingMaterial.size > 0) {
-    missingParts.push(`材料（图层 ${[...framesMissingMaterial].sort(compareName).join('、')}）`)
-  }
-  if (missingParts.length > 0) {
     notes.push(
-      `图纸不携带${missingParts.join('与 ')}定义：导入只建几何，这些构件没有 sectionId / materialId，` +
-        '派生会显式失败。请在「图层映射」里给出文档已有定义的 id，或导入后到属性面板指派。',
+      `图纸不携带截面定义：导入只建几何，这些构件没有 sectionId（图层 ` +
+        `${[...framesMissingSection].sort(compareName).join('、')}），派生会显式失败。` +
+        '请在「图层映射」里给出文档已有截面 id（sec-N），或导入后到属性面板指派。',
     )
   }
 
   const facesMissingSection = new Set<string>()
-  const facesMissingMaterial = new Set<string>()
   for (const face of faces) {
     if (face.sectionId === undefined) facesMissingSection.add(face.layer)
-    if (face.materialId === undefined) facesMissingMaterial.add(face.layer)
   }
-  const faceMissingParts: string[] = []
   if (facesMissingSection.size > 0) {
-    faceMissingParts.push(`截面（图层 ${[...facesMissingSection].sort(compareName).join('、')}）`)
-  }
-  if (facesMissingMaterial.size > 0) {
-    faceMissingParts.push(`材料（图层 ${[...facesMissingMaterial].sort(compareName).join('、')}）`)
-  }
-  if (faceMissingParts.length > 0) {
     notes.push(
-      `面图层缺少${faceMissingParts.join('与 ')}定义：这些面没有 sectionId / materialId，` +
-        '派生会因为取不到壳厚（params.thickness）与 E 而显式失败。' +
-        '请把导入的构件指向一个面截面（只带 params.thickness）与材料，或在属性面板指派。',
+      `面图层缺少截面定义：这些面没有 sectionId（图层 ` +
+        `${[...facesMissingSection].sort(compareName).join('、')}），` +
+        '派生会因为取不到壳厚与 E 而显式失败。请把导入的面指向一个面截面（sec-N），或在属性面板指派。',
     )
   }
 

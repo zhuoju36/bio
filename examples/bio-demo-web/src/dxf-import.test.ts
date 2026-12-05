@@ -112,7 +112,8 @@ const RULES = {
   snapTolerance: 0.001,
   arcSegments: 16,
   layers: {
-    BEAM: { target: 'frame', zOffset: 4, sectionId: SECTION.id, materialId: C30.id },
+    // v8：图层规则只给字符串截面引用（`sec-N`）；材料由截面 parts 承载。
+    BEAM: { target: 'frame', zOffset: 4, sectionId: 'sec-1' },
     AXIS: { target: 'ignore', zOffset: 0 },
   },
 }
@@ -231,7 +232,7 @@ test('preview：skipped 按原因分类（图层未映射 / 图元不支持 / �
 
 /* ─────────────────────────── apply ─────────────────────────── */
 
-test('apply：写入构件 / 连接，坐标精确到 1e-6 m，返回前后计数', { skip: 'blocked-on struct-from-draft v8：DXF 层规则仍只给 v6 数字 sectionId，v8 文档要求字符串 sectionId；导入的构件引用留空会被候选文档校验拒绝（产品现状），无法断言成功写入' }, async () => {
+test('apply：写入构件 / 连接，坐标精确到 1e-6 m，返回前后计数', async () => {
   const { service, store } = createHarness()
   const response = await request(applyPayload(), {
     service,
@@ -269,18 +270,29 @@ test('apply：写入构件 / 连接，坐标精确到 1e-6 m，返回前后计�
   assert.deepEqual(chordStart, [6.5, 0, 4])
   assert.ok(Math.abs(chordEnd[0] - (6 + 0.5 * Math.cos(Math.PI / 8))) < 1e-12, '弦终点 x')
   assert.ok(Math.abs(chordEnd[1] - 0.5 * Math.sin(Math.PI / 8)) < 1e-12, '弦终点 y')
-  // 属性引用按规则带出（不猜，但给了就用）。
-  assert.equal(imported[0]!.sectionId, SECTION.id)
-  assert.equal(imported[0]!.materialId, C30.id)
+  // v8 属性引用按规则带出（不猜，但给了就用）：构件只带字符串 sectionId，
+  // 材料由截面 parts 承载（构件没有 materialId）。
+  const importedV8 = store.documentV8().members.filter((member) => member.id !== 1)
+  assert.equal(importedV8[0]!.sectionId, 'sec-1')
+  assert.equal(
+    Object.hasOwn(importedV8[0] as unknown as Record<string, unknown>, 'materialId'),
+    false,
+    'v8 构件不得有 materialId',
+  )
+  // 规则引用的截面的 parts 材料必须是文档里真实存在的材料。
+  const beamSection = store.documentV8().frameSections.find((section) => section.id === 'sec-1')
+  assert.ok(beamSection)
+  const materialIds = new Set(store.documentV8().materials.map((material) => material.id))
+  for (const part of beamSection.parts) assert.ok(materialIds.has(part.materialId))
 })
 
-test('apply：N 根构件 + M 条连接是**一步撤销**', { skip: 'blocked-on struct-from-draft v8：DXF 层规则仍只给 v6 数字 sectionId，v8 文档要求字符串 sectionId；导入的构件引用留空会被候选文档校验拒绝（产品现状），无法断言成功写入' }, async () => {
+test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
   const { service, store } = createHarness()
   const before = store.documentV8()
   const rules = {
     ...RULES,
     layers: {
-      BEAM: { target: 'frame', zOffset: 0, sectionId: SECTION.id, materialId: C30.id },
+      BEAM: { target: 'frame', zOffset: 0, sectionId: 'sec-1' },
       SPRING: { target: 'link', zOffset: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
     },
   }
@@ -323,7 +335,7 @@ test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤�
   const before = projectV6(store)
   const rules = {
     ...RULES,
-    layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 999, materialId: C30.id } },
+    layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 'sec-999' } },
   }
   const response = await request(
     { action: 'apply', file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') }, rules },
@@ -344,7 +356,7 @@ test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤�
   assert.equal(store.undo(), false, '失败不得压撤销步')
 })
 
-test('apply：写入前回调拿到"即将被改的"文档（撤销点不记错文档）', { skip: 'blocked-on struct-from-draft v8：DXF 层规则仍只给 v6 数字 sectionId，v8 文档要求字符串 sectionId；导入的构件引用留空会被候选文档校验拒绝（产品现状），无法断言成功写入' }, async () => {
+test('apply：写入前回调拿到"即将被改的"文档（撤销点不记错文档）', async () => {
   const { service } = createHarness()
   const seen: number[] = []
   const response = await dxfImportRequest({
@@ -376,7 +388,7 @@ test('apply：写入前回调拿到"即将被改的"文档（撤销点不记错�
     payload: {
       action: 'apply',
       file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
-      rules: { ...RULES, layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 999 } } },
+      rules: { ...RULES, layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 'sec-999' } } },
     },
     service,
     opener: await openerOf([BEAM_LINE]),
@@ -578,7 +590,7 @@ const FILL_RULES = {
   units: 'mm',
   snapTolerance: 0.001,
   layers: {
-    FILL: { target: 'surface', zOffset: 0, sectionId: 3, materialId: C30.id },
+    FILL: { target: 'surface', zOffset: 0, sectionId: 'sec-3' },
   },
 }
 
@@ -633,7 +645,7 @@ test('preview：HATCH 单环 → 四角面，报告给出面 / 三角面 / 四�
   assert.deepEqual(projectV6(store), before, 'preview 不得改文档')
 })
 
-test('apply：面写成 surface 构件（corners + 锚点 points），一步撤销', { skip: 'blocked-on struct-from-draft v8：DXF 层规则仍只给 v6 数字 sectionId，v8 文档要求字符串 sectionId；导入的构件引用留空会被候选文档校验拒绝（产品现状），无法断言成功写入' }, async () => {
+test('apply：面写成 surface 构件（corners + 锚点 points），一步撤销', async () => {
   const { service, store } = createHarness(documentWithSlabSection())
   const response = await request(
     {
@@ -668,8 +680,14 @@ test('apply：面写成 surface 构件（corners + 锚点 points），一步撤�
     [0, 0, 0],
     [4, 3, 0],
   ])
-  assert.equal(quad.sectionId, 3)
-  assert.equal(quad.materialId, C30.id)
+  const quadV8 = store.documentV8().members.find((member) => member.id === quad.id)
+  assert.ok(quadV8)
+  assert.equal(quadV8.sectionId, 'sec-3', '面构件引用规则给的字符串截面 id')
+  assert.equal(
+    Object.hasOwn(quadV8 as unknown as Record<string, unknown>, 'materialId'),
+    false,
+    'v8 构件不得有 materialId',
+  )
   assert.equal('surface' in quad, false, '缺省 shell 不写进文档（避免两份逐位不同的 JSON）')
   const triangle = faces.find((face) => face.corners?.length === 3)
   assert.ok(triangle !== undefined)
@@ -683,7 +701,7 @@ test('apply：面写成 surface 构件（corners + 锚点 points），一步撤�
   assert.equal(projectV6(store).members.length, 1)
 })
 
-test('apply：HATCH 带洞 → 整图元 skipped（归 P6.3），只写得出的面', { skip: 'blocked-on struct-from-draft v8：DXF 层规则仍只给 v6 数字 sectionId，v8 文档要求字符串 sectionId；导入的构件引用留空会被候选文档校验拒绝（产品现状），无法断言成功写入' }, async () => {
+test('apply：HATCH 带洞 → 整图元 skipped（归 P6.3），只写得出的面', async () => {
   const { service, store } = createHarness(documentWithSlabSection())
   const response = await request(
     {
@@ -728,7 +746,7 @@ test('apply：HATCH 带洞 → 整图元 skipped（归 P6.3），只写得出的
   assert.equal(projectV6(store).members.filter((member) => member.kind === 'surface').length, 1)
 })
 
-test('apply：面缺截面厚度 → 候选文档校验 422，不写文档', { skip: 'blocked-on struct-from-draft v8：DXF 层规则仍只给 v6 数字 sectionId，v8 文档要求字符串 sectionId；导入的构件引用留空会被候选文档校验拒绝（产品现状），无法断言成功写入' }, async () => {
+test('apply：面缺截面厚度 → 候选文档校验 422，不写文档', { skip: 'v8 的 SurfaceSection 必填正 thickness，且 parts 宽高必须等于厚度：可打开的 v8 文档里不存在“缺厚度的面截面”，原「缺厚度 → 候选校验 422」场景已不可构造（由打开期 validateProjectDocumentV8 的 section-thickness-invalid 拦截）。本轮 from-draft 迁移后同一请求的 422 路径变成 member-section-missing（面构件引用了不存在的 sec-4：无厚度的旧面截面在 v8 构造时就被丢弃），不再验证“缺厚度”；保留 skip，避免用一个语义已变的断言假装覆盖。' }, async () => {
   const { service, store } = createHarness(documentWithSlabSection())
   const before = projectV6(store)
   const response = await request(
@@ -738,7 +756,7 @@ test('apply：面缺截面厚度 → 候选文档校验 422，不写文档', { s
       rules: {
         ...FILL_RULES,
         // 引用的梁截面没有 params.thickness：面派生不出壳厚。
-        layers: { FILL: { target: 'surface', zOffset: 0, sectionId: 4, materialId: C30.id } },
+        layers: { FILL: { target: 'surface', zOffset: 0, sectionId: 'sec-4' } },
       },
     },
     { service, opener: await openerOf([FILL_HATCH]) },

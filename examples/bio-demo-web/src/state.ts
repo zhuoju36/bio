@@ -44,11 +44,7 @@
 
 import type { AnalysisModel, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
-import {
-  materialSummary,
-  sectionMaterialName,
-  sectionSummary,
-} from './struct-v8.ts'
+import { definitionSummariesOf, sectionMaterialName } from './struct-v8.ts'
 import type { MaterialSummary, SectionSummary } from './struct-v8.ts'
 
 import type {
@@ -412,27 +408,6 @@ export function createStateResponseCache(maxEntries = 2): StateResponseCache {
     clear(): void {
       entries.splice(0)
     },
-  }
-}
-
-/** 文档里的三族截面 + 材料 → 显示摘要（v8 口径，P1-D 属性面板直接读）。 */
-function definitionSummariesOf(document: ProjectDocumentV8): {
-  readonly sectionSummaries: readonly SectionSummary[]
-  readonly materialSummaries: readonly MaterialSummary[]
-} {
-  const sections: SectionSummary[] = []
-  for (const section of document.frameSections) {
-    sections.push(sectionSummary(section, document.materials))
-  }
-  for (const section of document.surfaceSections) {
-    sections.push(sectionSummary(section, document.materials))
-  }
-  for (const section of document.solidSections) {
-    sections.push(sectionSummary(section, document.materials))
-  }
-  return {
-    sectionSummaries: sections,
-    materialSummaries: document.materials.map(materialSummary),
   }
 }
 

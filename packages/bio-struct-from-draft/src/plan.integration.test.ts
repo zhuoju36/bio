@@ -26,8 +26,10 @@ const PLAN = resolve(HERE, '../../bio-draft/test-fixtures/plan.dxf')
 
 // P1 之后只有 frame 一种维度：梁/柱的区分只能靠几何（竖向 = 柱），不再是 kind。
 // 这里按端点高差判定，断言仍钉住"22 梁 + 15 柱"。
-const isVertical = (m: { points: readonly (readonly [number, number, number])[] }): boolean => {
-  const [a, b] = m.points
+const isVertical = (m: {
+  points?: readonly (readonly [number, number, number])[]
+}): boolean => {
+  const [a, b] = m.points ?? []
   return (
     a !== undefined &&
     b !== undefined &&
@@ -57,10 +59,10 @@ test('端到端：真实结构平面图 → 结构模型', { skip: SKIP }, async
   )
 
   // 柱从 0 到 4 m
-  assert.deepEqual(columns[0]!.points[0]![2], 0)
-  assert.deepEqual(columns[0]!.points[1]![2], 4)
+  assert.deepEqual(columns[0]!.points![0]![2], 0)
+  assert.deepEqual(columns[0]!.points![1]![2], 4)
   // 梁在 4 m 标高
-  assert.equal(beams[0]!.points[0]![2], 4)
+  assert.equal(beams[0]!.points![0]![2], 4)
 })
 
 test('端到端：提取出的构件可被结构模型接受', { skip: SKIP }, async () => {
@@ -69,7 +71,7 @@ test('端到端：提取出的构件可被结构模型接受', { skip: SKIP }, a
   const document = await service.open(readFileSync(PLAN))
   const { members } = extractMembers(document)
 
-  // 图纸只给出几何；截面/材料是文档层的定义，由专业建好后让构件引用。
+  // 图纸只给出几何；截面是文档层的定义，由专业建好后让构件引用（材料在截面 parts 里）。
   // 提取器不猜 E——猜一个 E 会给出看起来正常、实际完全错误的位移。
   const store = new StructModelStore({
     name: '来自图纸',

@@ -3,9 +3,10 @@ import type { Context } from '@building-in-one/bio-sdk'
 import { defineConfig } from '@building-in-one/bio-core'
 import type { DraftDocument } from '@building-in-one/bio-draft'
 import type {
-  FrameSectionDef,
-  MaterialDef,
-  SurfaceSectionDef,
+  FrameSection,
+  SolidSection,
+  StructMaterial,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 import { extractMembers } from '@building-in-one/bio-struct-from-draft'
 import type { ExtractionResult } from '@building-in-one/bio-struct-from-draft'
@@ -30,11 +31,12 @@ import { parseSection } from '@building-in-one/bio-struct-model'
  * **提取规则属于专业**：平台只给"遍历图纸、按图层查询"的机制，
  * "梁图层上的线是梁"是结构专业的判断。
  *
- * 按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §六，
- * 配置里的截面**不再以 `'300x600'` 字面量塞进构件**：插件在加载时把它解析成
- * `FrameSectionDef`（`params` 存**米**），材料解析成 `MaterialDef`，
- * 提取出的构件只带 `sectionId` / `materialId` 引用。配置仍然是"毫米记号"，
- * 但那是**输入格式**，换算一次发生在 {@link sectionDefinition} 里。
+ * 按 ADR-0059（v8 材料对象 + 截面 parts），配置里的截面在加载时解析成
+ * `FrameSection`（part 几何存**米**，材料引用 `mat-N`），材料解析成
+ * `StructMaterial`（`E` 存 kPa、`density` 存 kN/m³）。提取出的构件只带
+ * **字符串 `sectionId`** 引用；v8 的构件没有 `materialId`——材料由截面的
+ * parts 承载。配置仍然是"毫米记号"，但那是**输入格式**，换算一次发生在
+ * {@link sectionDefinition} 里。
  *
  * 它通过 `recommends: ['bio-cad']` **软依赖** CAD 基础插件：
  * 装了就能从图纸提取构件，没装也能手工建模（ADR-0011 §四）。
@@ -80,9 +82,9 @@ export const STRUCT_CONFIG = defineConfig({
  * 同一份配置永远得到同一组 id，存盘后再打开不会因为重新发号而变引用。
  * 构件 id 从 {@link FIRST_MEMBER_ID} 开始，避免与定义撞号。
  */
-const MATERIAL_ID = 1
-const BEAM_SECTION_ID = 2
-const COLUMN_SECTION_ID = 3
+const MATERIAL_ID = 'mat-1'
+const BEAM_SECTION_ID = 'sec-1'
+const COLUMN_SECTION_ID = 'sec-2'
 const FIRST_MEMBER_ID = 4
 
 /**
@@ -92,9 +94,12 @@ const FIRST_MEMBER_ID = 4
  * 梁 / 柱，因此生成的都是框架截面；面截面留空，由调用方按需补。
  */
 export interface StructDefinitions {
-  readonly frameSections: readonly FrameSectionDef[]
-  readonly surfaceSections: readonly SurfaceSectionDef[]
-  readonly materials: readonly MaterialDef[]
+  /** v8 框架截面（`parts` 里引用材料；构件只引用截面）。 */
+  readonly frameSections: readonly FrameSection[]
+  readonly surfaceSections: readonly SurfaceSection[]
+  /** v8 体块截面（只有材料引用；本插件从图纸提取梁柱，不生成体块）。 */
+  readonly solidSections: readonly SolidSection[]
+  readonly materials: readonly StructMaterial[]
 }
 
 /** `extract()` 的可选参数。 */
@@ -125,9 +130,9 @@ export interface StructService {
   readonly rules: {
     readonly beamSection: string
     readonly columnSection: string
-    readonly beamSectionId: number
-    readonly columnSectionId: number
-    readonly materialId: number
+    readonly beamSectionId: string
+    readonly columnSectionId: string
+    readonly materialId: string
     readonly beamZ: number
     readonly columnBaseZ: number
     readonly columnHeight: number
@@ -165,13 +170,17 @@ const ELASTIC_MODULUS: Readonly<Record<string, number>> = {
  * 文档层一律 SI（米）：换算只在这里发生一次。若把 mm 写进文档，
  * 一处定义会让二十根梁的刚度差 1000 倍，而且不会有任何报错。
  */
-function sectionDefinition(id: number, label: string, notation: string): FrameSectionDef {
+function sectionDefinition(id: string, label: string, notation: string): FrameSection {
   const { b, h } = parseSection(notation)
   return {
     id,
     name: `${label} ${notation.replace(/[xX×]/g, '×')}`,
-    shape: 'rect',
-    params: { b, h },
+    family: 'frame',
+    kind: 'uniform',
+    // v8：几何即 part；材料在 part 里（构件不再有 materialId）。
+    parts: [
+      { id: 'part-1', role: 'concrete', materialId: MATERIAL_ID, shape: 'rect', width: b, height: h },
+    ],
   }
 }
 
@@ -203,9 +212,16 @@ export default class StructPlugin extends Service implements StructService {
         sectionDefinition(COLUMN_SECTION_ID, '柱', columnSection),
       ],
       surfaceSections: [],
+      solidSections: [],
       materials: [
         // 材料定义只存物理属性；强度归规范验算插件（ADR-0018）。
-        { id: MATERIAL_ID, name: materialName, kind: 'concrete', E: modulus },
+        // v8 单位：E 存 kPa、density 存 kN/m³（插件配置按 Pa 书写，这里换算一次）。
+        {
+          id: MATERIAL_ID,
+          name: materialName,
+          kind: 'concrete',
+          elastic: { E: modulus / 1000, nu: 0.2, density: 24.5 },
+        },
       ],
     }
 
@@ -238,14 +254,12 @@ export default class StructPlugin extends Service implements StructService {
           layer: this.includeGridAsBeams ? /梁|轴网/ : /梁/,
           z: this.rules.beamZ,
           sectionId: this.rules.beamSectionId,
-          materialId: this.rules.materialId,
         },
         columns: {
           layer: /柱/,
           baseZ: this.rules.columnBaseZ,
           height: this.rules.columnHeight,
           sectionId: this.rules.columnSectionId,
-          materialId: this.rules.materialId,
         },
       },
       { firstId },

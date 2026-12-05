@@ -10,9 +10,9 @@ import type {
   CaseOutcome,
   CaseResult,
   ElementLocalEndForces,
-  StructMaterial,
+  MaterialDef,
   ProjectDocumentV8,
-  FrameSection,
+  FrameSectionDef,
   SolveResult,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
@@ -37,9 +37,9 @@ import { v8Fixture } from './test-support.ts'
  * `localEndForces`，验算链路（文档 → 派生 → memberElements → 包络）全是真实现。
  */
 
-const Q355: StructMaterial = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
-const ROOT: FrameSection = { id: 21, name: '变截面根部', shape: 'rect', params: { b: 0.01, h: 0.6 } }
-const TIP: FrameSection = { id: 22, name: '变截面端部', shape: 'rect', params: { b: 0.01, h: 0.3 } }
+const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
+const ROOT: FrameSectionDef = { id: 21, name: '变截面根部', shape: 'rect', params: { b: 0.01, h: 0.6 } }
+const TIP: FrameSectionDef = { id: 22, name: '变截面端部', shape: 'rect', params: { b: 0.01, h: 0.3 } }
 
 /** 4 m 变截面悬臂：根部 10×600 mm → 端部 10×300 mm，linear、每区间 2 段。 */
 function taperDocument(): ProjectDocumentV8 {

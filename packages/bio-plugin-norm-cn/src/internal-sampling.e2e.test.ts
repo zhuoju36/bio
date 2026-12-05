@@ -18,10 +18,10 @@ import type {
   DocumentLoadCombination,
   ElementLocalEndForces,
   LoadPattern,
-  StructMaterial,
+  MaterialDef,
   ProjectDocument,
   ProjectDocumentV8,
-  FrameSection,
+  FrameSectionDef,
   SolveResult,
   StructSolverService,
   Support,
@@ -68,11 +68,11 @@ const SKIP =
     ? '未找到 femrs 的 WASM 产物（先在其仓库执行 wasm-pack build --target nodejs，或设 FEMRS_MODULE）'
     : false
 
-const Q355: StructMaterial = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3, density: 7850 }
+const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3, density: 7850 }
 
 /** 6 m 简支梁截面：W = 0.09×0.21²/6 = 6.615e-4 m³，厚 90 mm → f=270 MPa，M_e≈178.6 kN·m。 */
-const BEAM_SECTION: FrameSection = { id: 11, name: '梁 90×210', shape: 'rect', params: { b: 0.09, h: 0.21 } }
-const COLUMN_SECTION: FrameSection = { id: 12, name: '柱 90×200', shape: 'rect', params: { b: 0.09, h: 0.2 } }
+const BEAM_SECTION: FrameSectionDef = { id: 11, name: '梁 90×210', shape: 'rect', params: { b: 0.09, h: 0.21 } }
+const COLUMN_SECTION: FrameSectionDef = { id: 12, name: '柱 90×200', shape: 'rect', params: { b: 0.09, h: 0.2 } }
 
 const SPAN = 6
 const UDL = 50_000
@@ -101,7 +101,7 @@ function baseDocument(
   patterns: readonly LoadPattern[],
   loadCases: readonly DocumentLoadCase[],
   loadCombinations: readonly DocumentLoadCombination[] = [],
-  frameSections: readonly FrameSection[] = [BEAM_SECTION],
+  frameSections: readonly FrameSectionDef[] = [BEAM_SECTION],
 ): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,

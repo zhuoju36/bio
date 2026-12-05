@@ -5,7 +5,7 @@ import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
 import { CheckRegistry, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { StructMaterial, ProjectDocument, FrameSection } from '@building-in-one/bio-struct-analysis'
+import type { MaterialDef, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 import type {
   FillPlasticHingesOptions,
@@ -60,7 +60,7 @@ function capacityFill(
  * 这里不碰 femrs：只验证装配，不发求解。
  */
 
-const SECTION: FrameSection = {
+const SECTION: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
@@ -68,7 +68,7 @@ const SECTION: FrameSection = {
 }
 
 /** 材料名故意写成一个"看起来像牌号"的字符串：装配测试顺带钉住"不解析名字"。 */
-const STEEL: StructMaterial = { id: 2, name: 'Q355B', kind: 'steel', E: 2.06e11, nu: 0.3 }
+const STEEL: MaterialDef = { id: 2, name: 'Q355B', kind: 'steel', E: 2.06e11, nu: 0.3 }
 
 function document(): ProjectDocument {
   return {
