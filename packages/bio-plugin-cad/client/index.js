@@ -45,6 +45,7 @@ import {
 } from './command-provider.js'
 import {
   CAD_DIALOG_STYLES,
+  openBlockManagerDialog,
   openFileOpenDialog,
   openGroupManagerDialog,
   openLayoutManagerDialog,
@@ -228,6 +229,7 @@ export default {
       openXrefManager: () => openXrefManagerDialog(api, currentViewport()),
       openLayoutManager: () => openLayoutManagerDialog(api, currentViewport()),
       openGroupManager: () => openGroupManagerDialog(api, currentViewport()),
+      openBlockManager: () => openBlockManagerDialog(api, currentViewport()),
       promptViewportScale: () => promptViewportScale(api, currentViewport()),
     }
     disposers.push(() => {

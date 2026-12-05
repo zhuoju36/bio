@@ -12,6 +12,9 @@
  * 绘图工具与捕捉是**纯逻辑模块**（`tools.js` / `snap.js`），
  * 这里只负责把点击喂进去、把结果画出来。
  */
+import { CommandStack, defineCommand } from '@building-in-one/bio-core'
+
+import { blockRows as buildBlockRows, isAnonymousBlock } from './block-manager.js'
 import { COMMANDS, needsPointSession, noChange, ok, resultText } from './commands.js'
 import {
   buildAngularDimension,
@@ -80,6 +83,20 @@ export const draftViewportPanel = {
       'position:absolute;left:12px;bottom:12px;padding:5px 9px;border-radius:var(--bio-radius-md);' +
       'background:rgba(13,18,24,.82);border:1px solid #26313d;color:#7d8b9a;font-size:11px'
     area.append(status)
+
+    // ── 块编辑条：隔离编辑块定义时的"保存 / 取消"入口 ─────────
+    //
+    // 不用平台对话框：块编辑期间画布必须继续可操作（选择/移动/绘制），
+    // 模态窗口会挡住它。这里只放一条画布内的条，按钮仍走同一个视口 API，
+    // 与命令栏 `cmd:blockEditSave/Cancel` 是同一条路径。
+    const blockBar = document.createElement('div')
+    blockBar.dataset.role = 'cad-block-edit-bar'
+    blockBar.style.cssText =
+      'display:none;position:absolute;left:12px;top:12px;align-items:center;gap:8px;' +
+      'padding:5px 9px;border-radius:var(--bio-radius-md);' +
+      'background:var(--bio-panel);border:1px solid var(--bio-accent-border);' +
+      'color:var(--bio-text);font-size:12px'
+    area.append(blockBar)
 
     // ── 布局页签条（P314）：模型 / 各布局 / 新建布局 ────────────
     const layoutStrip = document.createElement('div')
@@ -159,6 +176,14 @@ export const draftViewportPanel = {
     let xrefSequence = 0
     /** 块定义（DXF BLOCKS）：[{name, basePoint, description, anonymous, entities}]。 */
     let blocks = []
+    /**
+     * 块编辑（在位编辑）会话；null = 正常图纸编辑。
+     *
+     * 进入时把 `editor.entities` 换成块定义的图元副本（隔离显示），并把撤销栈
+     * 换成临时栈；退出时恢复原数组/原栈。保存再把"整块定义替换"作为**一条**
+     * 命令压回原栈，因此一次 undo 能回退整次块编辑；取消则丢弃临时栈。
+     */
+    let blockEdit = null
     /** 图纸空间自己的图元（标题栏等；带 layout 字段，不属于模型空间）。 */
     let paperEntities = []
     /** 剪贴板：图元输入的副本（会话级）。 */
@@ -552,14 +577,13 @@ export const draftViewportPanel = {
 
     // ── 视图 ──────────────────────────────────────────────────
     /** 整张图的包围盒：逐图元算出再合并（与工具层的范围查询共用一份）。 */
-    const computeBBox = () => {
-      const visible = editor.visibleEntities()
-      if (visible.length === 0) return null
+    /** 一组图元的包围盒；没有可测几何时返回 null。 */
+    function boundsOfEntities(entities) {
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
       let maxY = -Infinity
-      for (const entity of visible) {
+      for (const entity of entities) {
         const bounds = entityBounds(entity)
         if (bounds === null) continue
         minX = Math.min(minX, bounds.minX)
@@ -571,6 +595,18 @@ export const draftViewportPanel = {
       return { minX, minY, maxX, maxY }
     }
 
+    const computeBBox = () => boundsOfEntities(editor.visibleEntities())
+
+    /** 按包围盒设置模型视图（fit 与"定位插入"共用）。 */
+    function applyFit(bbox) {
+      const spanX = Math.max(bbox.maxX - bbox.minX, 1e-6)
+      const spanY = Math.max(bbox.maxY - bbox.minY, 1e-6)
+      const padding = 0.86
+      view.scale = Math.min((width() / spanX) * padding, (height() / spanY) * padding)
+      view.offsetX = -((bbox.minX + bbox.maxX) / 2) * view.scale
+      view.offsetY = -((bbox.minY + bbox.maxY) / 2) * view.scale
+    }
+
     const fit = () => {
       if (space !== 'model') {
         fitLayoutView()
@@ -578,12 +614,7 @@ export const draftViewportPanel = {
       }
       const bbox = computeBBox()
       if (!bbox) return
-      const spanX = Math.max(bbox.maxX - bbox.minX, 1e-6)
-      const spanY = Math.max(bbox.maxY - bbox.minY, 1e-6)
-      const padding = 0.86
-      view.scale = Math.min((width() / spanX) * padding, (height() / spanY) * padding)
-      view.offsetX = -((bbox.minX + bbox.maxX) / 2) * view.scale
-      view.offsetY = -((bbox.minY + bbox.maxY) / 2) * view.scale
+      applyFit(bbox)
     }
 
     /** 把当前状态交给绘制模块（模块只读，不持有状态）。 */
@@ -600,7 +631,8 @@ export const draftViewportPanel = {
         layout: activeLayout(),
         layoutView,
         selectedViewportId,
-        xrefs: xrefEntitiesForPick(),
+        // 块编辑隔离显示：其它图元已从 editor 里换出，外部参照也不能留在画布上。
+        xrefs: blockEdit === null ? xrefEntitiesForPick() : [],
         paperToScreen,
         paperEntities,
       })
@@ -647,6 +679,9 @@ export const draftViewportPanel = {
         xrefCount: xrefs.length,
         groupCount: groups.length,
         blockCount: blockSummaries().length,
+        blockRows: blockRowsState(),
+        editingBlock: blockEdit?.name ?? null,
+        blockEditActive: blockEdit !== null,
         clipboardCount: clipboard.length,
         clipboard: clipboard.length > 0,
       }
@@ -686,6 +721,7 @@ export const draftViewportPanel = {
       draw()
       refreshPrompt()
       renderLayoutStrip()
+      renderBlockBar()
       // 选择/撤销栈/捕捉/当前工具/图纸装载都会走到这里：外壳按钮的
       // enabled 与勾选态因此实时跟随，不需要用户切页签才更新。
       notifyStateChanged()
@@ -1594,6 +1630,12 @@ export const draftViewportPanel = {
     }
 
     function enterSpace(id) {
+      if (blockEdit !== null) {
+        return {
+          ok: false,
+          message: `正在编辑块「${blockEdit.name}」：请先保存或取消，再切换布局（块编辑只在模型空间）`,
+        }
+      }
       const layout = layouts.find((page) => page.id === id)
       if (layout === undefined) return { ok: false, message: '布局不存在（可能已被删除）' }
       ensureViewport(layout)
@@ -2135,8 +2177,30 @@ export const draftViewportPanel = {
         }))
     }
 
+    /**
+     * 管理器用的完整清单（含匿名块与引用计数）。
+     *
+     * 块编辑期间以"被隔离起来的文档图元"计数，而不是当前编辑的块定义：
+     * 否则对话框里的"插入次数"会突然变成 0，用户会以为数据丢了。
+     */
+    function blockRowsState() {
+      const source = blockEdit === null ? editor.entities : blockEdit.documentEntities
+      return buildBlockRows(blocks, source)
+    }
+
+    /** 块管理操作在块编辑期间一律拒绝：块编辑是隔离上下文，先保存或取消。 */
+    function blockEditBusy() {
+      if (blockEdit === null) return null
+      return {
+        ok: false,
+        message: `正在编辑块「${blockEdit.name}」：请先保存或取消，再执行块管理操作`,
+      }
+    }
+
     /** 把选中图元定义成块，并用一个 INSERT 替换选中集。 */
     function createBlock(name) {
+      const busy = blockEditBusy()
+      if (busy !== null) return busy
       const selected = editor.selectedEntities()
       if (selected.length === 0) return { ok: false, message: '请先选中要定义成块的图元' }
       const trimmed =
@@ -2191,6 +2255,8 @@ export const draftViewportPanel = {
 
     /** 在指定点插入一个已定义的块。 */
     function insertBlock(name, x, y) {
+      const busy = blockEditBusy()
+      if (busy !== null) return busy
       const block = findBlock(blocks, name)
       if (block === null) {
         const available = blockSummaries().map((item) => item.name)
@@ -2217,6 +2283,329 @@ export const draftViewportPanel = {
       editor.setSelection(ids)
       refreshInsertPreviews()
       return { ok: true, message: `已插入块「${block.name}」（${ids.length} 个实例）` }
+    }
+
+    /**
+     * 从管理器插入：落在当前视图中心。
+     *
+     * 管理器里没有"点一下画布"的步骤，给一个可见的默认位置比弹坐标输入更
+     * 贴近工具栏习惯；插入后选中该实例，用户可以立即拖动/改属性。
+     */
+    function insertBlockAtViewCenter(name) {
+      const busy = blockEditBusy()
+      if (busy !== null) return busy
+      const x = view.scale > 0 ? -view.offsetX / view.scale : 0
+      const y = view.scale > 0 ? -view.offsetY / view.scale : 0
+      return insertBlock(name, x, y)
+    }
+
+    /** 块定义被引用的全部 INSERT（顶层 + 其它块定义里的嵌套插入）。 */
+    function insertEntitiesReferencing(name) {
+      const found = []
+      for (const entity of editor.entities) {
+        if (entity.kind === 'insert' && entity.blockName === name) found.push(entity)
+      }
+      for (const block of blocks) {
+        for (const entity of block.entities ?? []) {
+          if (entity.kind === 'insert' && entity.blockName === name) found.push(entity)
+        }
+      }
+      return found
+    }
+
+    /**
+     * 重命名块定义，并把所有引用同步改名（顶层与嵌套；一次撤销）。
+     *
+     * DXF 块名不区分大小写，所以这里按小写判重；但保留用户输入的大小写。
+     */
+    function renameBlock(name, nextName) {
+      const busy = blockEditBusy()
+      if (busy !== null) return busy
+      const block = findBlock(blocks, name)
+      if (block === null) return { ok: false, message: `块「${name}」不存在` }
+      const trimmed = typeof nextName === 'string' ? nextName.trim() : ''
+      if (trimmed === '') return { ok: false, message: '块名不能为空' }
+      if (trimmed.length > 64) return { ok: false, message: '块名最多 64 个字符' }
+      if (trimmed === block.name) return { ok: false, message: '块名没有变化' }
+      if (
+        blocks.some(
+          (candidate) =>
+            candidate !== block && candidate.name.toLowerCase() === trimmed.toLowerCase(),
+        )
+      ) {
+        return { ok: false, message: `块「${trimmed}」已存在（块名不区分大小写）` }
+      }
+      const references = insertEntitiesReferencing(block.name)
+      const previous = references.map((entity) => [entity, entity.blockName])
+      editor.transaction(`重命名块 ${block.name}`, () => {
+        block.name = trimmed
+        for (const entity of references) entity.blockName = trimmed
+        return () => {
+          block.name = name
+          for (const [entity, value] of previous) entity.blockName = value
+        }
+      })
+      refresh()
+      return {
+        ok: true,
+        message: `已将块「${name}」重命名为「${trimmed}」（${references.length} 个引用同步更新）`,
+      }
+    }
+
+    /** 删除块定义（仅未被任何插入引用时；一次撤销）。 */
+    function deleteBlock(name) {
+      const busy = blockEditBusy()
+      if (busy !== null) return busy
+      const block = findBlock(blocks, name)
+      if (block === null) return { ok: false, message: `块「${name}」不存在` }
+      const row = blockRowsState().find((item) => item.name === name)
+      if (row !== undefined && row.referenced) {
+        const parts = []
+        if (row.insertCount > 0) parts.push(`${row.insertCount} 个插入实例`)
+        if (row.nestedCount > 0) parts.push(`${row.nestedCount} 处嵌套引用`)
+        return {
+          ok: false,
+          message:
+            `块「${name}」仍被引用（${parts.join('、') || '存在引用'}），不能删除。` +
+            '请先删除/炸开这些插入，或先重命名块再重建定义。',
+        }
+      }
+      const index = blocks.indexOf(block)
+      editor.transaction(`删除块 ${name}`, () => {
+        blocks.splice(index, 1)
+        return () => blocks.splice(index, 0, block)
+      })
+      refresh()
+      return { ok: true, message: `已删除块「${name}」（可撤销）` }
+    }
+
+    /**
+     * 用当前选择重建块定义（redefine）。
+     *
+     * 基点沿用块定义原来的 `basePoint`，而不是新选择的包围盒中心：已有插入
+     * 是按旧基点解释定义的，换基点会让它们在图上整体跳位。选中图元被替换成
+     * 一个位于基点的新 INSERT（与「创建块」的结果一致），整件事一条撤销。
+     */
+    function redefineBlock(name) {
+      const busy = blockEditBusy()
+      if (busy !== null) return busy
+      const block = findBlock(blocks, name)
+      if (block === null) return { ok: false, message: `块「${name}」不存在` }
+      const selected = editor.selectedEntities()
+      if (selected.length === 0) {
+        return { ok: false, message: '请先在画布上选中要作为新定义的图元，再重建块定义' }
+      }
+      const base = Array.isArray(block.basePoint) ? block.basePoint : [0, 0, 0]
+      const definition = entitiesRelativeTo(selected, [base[0] ?? 0, base[1] ?? 0]).map(
+        entityPayload,
+      )
+      const previousDefinition = block.entities
+      const previousEntities = editor.entities
+      const previousSelection = new Set(editor.selection)
+      const removed = new Set(selected.map((entity) => entity.id))
+      const insertId = editor.nextId++
+      const insert = {
+        id: insertId,
+        kind: 'insert',
+        layer: currentLayer,
+        blockName: block.name,
+        points: [base[0] ?? 0, base[1] ?? 0],
+        points3d: [base[0] ?? 0, base[1] ?? 0, 0],
+      }
+      editor.transaction(`重建块 ${name}`, () => {
+        block.entities = definition
+        editor.entities = [...previousEntities.filter((entity) => !removed.has(entity.id)), insert]
+        editor.selection = new Set([insertId])
+        return () => {
+          block.entities = previousDefinition
+          editor.entities = previousEntities
+          editor.selection = previousSelection
+        }
+      })
+      refresh()
+      return {
+        ok: true,
+        message: `已用当前选择重建块「${name}」（${definition.length} 个图元；可撤销）`,
+      }
+    }
+
+    /** 清理未被引用的匿名块（标注/填充产物；一次撤销）。 */
+    function purgeAnonymousBlocks() {
+      const busy = blockEditBusy()
+      if (busy !== null) return busy
+      const rows = blockRowsState()
+      const purged = rows.filter((row) => row.anonymous && !row.referenced)
+      if (purged.length === 0) {
+        const referenced = rows.filter((row) => row.anonymous && row.referenced).length
+        return {
+          ok: false,
+          message:
+            referenced > 0
+              ? `没有可清理的匿名块：${referenced} 个匿名块仍被引用`
+              : '没有可清理的匿名块（当前没有未引用的匿名块）',
+        }
+      }
+      const names = new Set(purged.map((row) => row.name))
+      const removed = blocks
+        .map((block, index) => ({ block, index }))
+        .filter((item) => names.has(item.block.name))
+      editor.transaction(`清理 ${removed.length} 个匿名块`, () => {
+        blocks = blocks.filter((block) => !names.has(block.name))
+        return () => {
+          const restored = [...blocks]
+          for (const item of [...removed].sort((left, right) => left.index - right.index)) {
+            restored.splice(item.index, 0, item.block)
+          }
+          blocks = restored
+        }
+      })
+      refresh()
+      return {
+        ok: true,
+        message: `已清理 ${removed.length} 个未引用的匿名块（可撤销）`,
+      }
+    }
+
+    /** 选中某块的全部顶层插入（管理器「定位/选择所有插入」）。 */
+    function selectBlockInserts(name) {
+      const targets = editor.entities.filter(
+        (entity) => entity.kind === 'insert' && entity.blockName === name,
+      )
+      if (targets.length === 0) {
+        return { ok: false, message: `块「${name}」在当前图纸中没有插入实例` }
+      }
+      editor.setSelection(targets.map((entity) => entity.id))
+      fitToEntities(targets)
+      refresh()
+      return { ok: true, message: `已选择块「${name}」的 ${targets.length} 个插入` }
+    }
+
+    /** 把视图缩放到给定图元的包围盒（定位插入时用）。 */
+    function fitToEntities(entities) {
+      const bounds = boundsOfEntities(entities)
+      if (bounds === null) return false
+      applyFit(bounds)
+      return true
+    }
+
+    /** 从选中插入进入块编辑；没有选中或选中的不是插入时给出可读原因。 */
+    function editSelectedBlock() {
+      if (blockEdit !== null) {
+        return {
+          ok: false,
+          message: `正在编辑块「${blockEdit.name}」：只支持编辑一层，请先保存或取消`,
+        }
+      }
+      const selectedInserts = editor.entities.filter(
+        (entity) => entity.kind === 'insert' && editor.selection.has(entity.id),
+      )
+      if (selectedInserts.length === 0) {
+        return { ok: false, message: '请先选中一个块插入（或从块管理器点「编辑」）' }
+      }
+      const names = [...new Set(selectedInserts.map((entity) => entity.blockName))]
+      if (names.length > 1) {
+        return { ok: false, message: '选中的插入属于多个块：请只选中一个块插入再编辑' }
+      }
+      return enterBlockEdit(names[0])
+    }
+
+    /**
+     * 进入块编辑模式：隔离显示块定义、隐藏其它图元，并换用临时撤销栈。
+     *
+     * 支持"一层"：块定义里可以包含嵌套 INSERT（按现有递归展开显示/作为整体
+     * 选择），但不能在编辑期间再进入另一个块的定义。这避免了循环嵌套编辑和
+     * 保存时的定义互相覆盖。
+     */
+    function enterBlockEdit(name) {
+      if (blockEdit !== null) {
+        return {
+          ok: false,
+          message:
+            `正在编辑块「${blockEdit.name}」：只支持编辑一层，` +
+            '请先保存或取消（深层块保持只读）',
+        }
+      }
+      if (space !== 'model') {
+        return { ok: false, message: '块编辑只在模型空间可用：请先切到模型空间' }
+      }
+      const block = findBlock(blocks, name)
+      if (block === null) return { ok: false, message: `块「${name}」不存在` }
+      blockEdit = {
+        name: block.name,
+        block,
+        previousDefinition: block.entities,
+        documentEntities: editor.entities,
+        documentSelection: new Set(editor.selection),
+        documentStack: editor.stack,
+        hiddenLayers: new Set(editor.hiddenLayers),
+      }
+      // 临时栈：编辑期间的每一步都能撤销，但退出时（取消）整段丢弃；
+      // 保存时只把最终定义作为一条命令压回原栈。
+      editor.stack = new CommandStack()
+      editor.hiddenLayers.clear()
+      editor.load({
+        layers: layerNames.length > 0 ? layerNames : [currentLayer],
+        entities: Array.isArray(block.entities) ? block.entities : [],
+      })
+      fit()
+      refresh()
+      emitMessage(
+        'info',
+        `块编辑：已隔离块「${block.name}」（${block.entities.length} 个图元）；保存后所有插入联动更新`,
+      )
+      return {
+        ok: true,
+        message: `正在编辑块「${block.name}」：保存后所有插入实例联动更新`,
+        editingBlock: block.name,
+      }
+    }
+
+    /** 保存块编辑：把当前图元写成新定义，一次 undo 回退整次编辑。 */
+    function saveBlockEdit() {
+      if (blockEdit === null) return { ok: false, message: '当前没有正在编辑的块' }
+      const session = blockEdit
+      const edited = editor.entities.map((entity) => entityPayload(entity))
+      blockEdit = null
+      editor.hiddenLayers = session.hiddenLayers
+      editor.entities = session.documentEntities
+      editor.selection = new Set(session.documentSelection)
+      editor.stack = session.documentStack
+      editor.transaction(`编辑块 ${session.name}`, () => {
+        const previous = session.block.entities
+        session.block.entities = edited
+        return () => {
+          session.block.entities = previous
+        }
+      })
+      // 定义变了：重算所有插入的显示几何，再把视图拉回整张图。
+      refreshInsertPreviews()
+      fit()
+      refresh()
+      emitMessage(
+        'info',
+        `块「${session.name}」已保存（${edited.length} 个图元）；全部插入实例已联动更新`,
+      )
+      return {
+        ok: true,
+        message: `块「${session.name}」已保存，所有插入实例已更新（可撤销）`,
+        entityCount: edited.length,
+      }
+    }
+
+    /** 取消块编辑：还原文档图元与撤销栈，块定义一个字节都不改。 */
+    function cancelBlockEdit() {
+      if (blockEdit === null) return { ok: false, message: '当前没有正在编辑的块' }
+      const session = blockEdit
+      blockEdit = null
+      editor.hiddenLayers = session.hiddenLayers
+      editor.entities = session.documentEntities
+      editor.selection = new Set(session.documentSelection)
+      editor.stack = session.documentStack
+      editor.replaceEntities(session.documentEntities, session.documentSelection)
+      fit()
+      refresh()
+      emitMessage('hint', `已取消块「${session.name}」的编辑：文档未改动`)
+      return { ok: true, message: `已取消块「${session.name}」的编辑（文档未改动）` }
     }
 
     /** 炸开选中的块插入：块定义里的图元按插入变换展开成普通图元。 */
@@ -2507,8 +2896,13 @@ export const draftViewportPanel = {
     /** 插入的显示几何缓存（块定义变了/图元变了就重算；不写进文件）。 */
     function refreshInsertPreviews() {
       for (const entity of editor.entities) {
-        if (entity.kind === 'insert') entity.preview = expandInsert(entity, blocks)
-        else if (entity.preview !== undefined) delete entity.preview
+        if (entity.kind === 'insert') {
+          // 显示 = 展开后的块几何 + 该插入的 ATTRIB 文本（只读）。
+          // 属性只在显示缓存里，不进图元数据，保存/炸开仍走纯几何口径。
+          entity.preview = expandInsert(entity, blocks, 0, { includeAttributes: true })
+        } else if (entity.preview !== undefined) {
+          delete entity.preview
+        }
       }
     }
 
@@ -2557,6 +2951,8 @@ export const draftViewportPanel = {
         model.push(entity)
       }
 
+      // 打开另一张图 = 结束任何块编辑会话（旧文档的临时栈随会话一起丢弃）。
+      blockEdit = null
       editor.load({ ...payload, entities: model })
       editor.hiddenLayers.clear()
       layerColors.clear()
@@ -2810,12 +3206,62 @@ export const draftViewportPanel = {
       add.textContent = '+'
       add.title = '新建布局'
       add.addEventListener('click', () => {
+        if (blockEdit !== null) {
+          flashStatus(`正在编辑块「${blockEdit.name}」：请先保存或取消再新建布局`)
+          return
+        }
         const created = createLayout('', DEFAULT_PAGE)
         layouts.push(created)
         enterSpace(created.id)
         renderLayoutStrip()
       })
       layoutStrip.append(add)
+    }
+
+    /* ── 块编辑条 ───────────────────────────────────────────── */
+
+    /**
+     * 块编辑状态的画布内提示 + 保存/取消按钮。
+     *
+     * 空态时整条隐藏（不占画布）；进入块编辑后 `refresh()` 会自动渲染。
+     * 按钮与命令栏 `cmd:blockEditSave/Cancel` 调用同一对函数。
+     */
+    function renderBlockBar() {
+      blockBar.textContent = ''
+      if (blockEdit === null) {
+        blockBar.style.display = 'none'
+        return
+      }
+      blockBar.style.display = 'flex'
+      const label = document.createElement('span')
+      label.dataset.role = 'cad-block-edit-name'
+      label.textContent =
+        `编辑块「${blockEdit.name}」· ${editor.entities.length} 个图元 · 深层嵌套只读`
+      const buttonStyle =
+        'height:22px;padding:0 8px;border:1px solid var(--bio-line);' +
+        'border-radius:var(--bio-radius-md);background:var(--bio-control-bg);' +
+        'color:var(--bio-text);font:inherit;cursor:pointer'
+      const save = document.createElement('button')
+      save.type = 'button'
+      save.dataset.role = 'cad-block-edit-save'
+      save.textContent = '保存块'
+      save.title = '保存后再撤销一次可回退整次块编辑'
+      save.style.cssText = buttonStyle
+      save.addEventListener('click', () => {
+        const result = saveBlockEdit()
+        flashStatus(resultText(result))
+      })
+      const cancel = document.createElement('button')
+      cancel.type = 'button'
+      cancel.dataset.role = 'cad-block-edit-cancel'
+      cancel.textContent = '取消'
+      cancel.title = '放弃本次块编辑（文档不变）'
+      cancel.style.cssText = buttonStyle
+      cancel.addEventListener('click', () => {
+        const result = cancelBlockEdit()
+        flashStatus(resultText(result))
+      })
+      blockBar.append(label, save, cancel)
     }
 
     const api = {
@@ -2911,6 +3357,20 @@ export const draftViewportPanel = {
           layer: entity.layer,
           points: [...entity.points],
           ...(entity.text !== undefined ? { text: entity.text } : {}),
+          // 块插入：属性面板据此显示块名/变换/可编辑的 ATTRIB 值。
+          ...(entity.kind === 'insert'
+            ? {
+                blockName: entity.blockName,
+                ...(Array.isArray(entity.scale) ? { scale: [...entity.scale] } : {}),
+                ...(Number.isFinite(entity.rotation) ? { rotation: entity.rotation } : {}),
+                attributes: (Array.isArray(entity.attributes) ? entity.attributes : []).map(
+                  (attribute) => ({
+                    tag: typeof attribute?.tag === 'string' ? attribute.tag : '',
+                    value: typeof attribute?.value === 'string' ? attribute.value : '',
+                  }),
+                ),
+              }
+            : {}),
         }))
         const group =
           entities.length > 0
@@ -2949,6 +3409,28 @@ export const draftViewportPanel = {
       createBlock,
       insertBlock,
       explodeBlockSelection,
+      /** 块管理器（含匿名块与引用计数；管理器对话框读它）。 */
+      blockRows: blockRowsState,
+      insertBlockAtViewCenter,
+      renameBlock,
+      deleteBlock,
+      redefineBlock,
+      purgeAnonymousBlocks,
+      selectBlockInserts,
+      /** 块编辑（隔离一层定义；保存后所有插入联动更新）。 */
+      enterBlockEdit,
+      editSelectedBlock,
+      saveBlockEdit,
+      cancelBlockEdit,
+      /** 块属性值写回（文档数据；一次撤销可还原）。 */
+      setInsertAttributeValue(id, tag, value) {
+        const result = editor.setAttributeValue(id, tag, value)
+        if (result.changed === true) {
+          refresh()
+          return { ok: true, message: result.reason ?? '已修改块属性' }
+        }
+        return { ok: false, message: result.reason ?? '修改块属性失败' }
+      },
       /** 布局导出（真实 DXF，含 LAYOUT / VIEWPORT）。 */
       exportLayout,
       /** 编组（DXF GROUP，随保存写出）。 */

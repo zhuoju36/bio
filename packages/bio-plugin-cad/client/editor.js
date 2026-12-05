@@ -465,6 +465,37 @@ export class DraftEditor {
     this.#changed()
   }
 
+  /**
+   * 直接替换图元表与选择集（块编辑器进出时用）。
+   *
+   * 与 `load` 的区别：**保留现有 id 与撤销栈**。块编辑退出时必须原样还原文
+   * 档的图元 id（编组、选择集、场景句柄都按 id 引用），不能重新编号。
+   */
+  replaceEntities(entities, selection = []) {
+    this.entities = entities
+    this.selection = new Set(selection)
+    this.#changed()
+  }
+
+  /**
+   * 把一段"直接改模型 + 返回逆操作"的逻辑包成一条可撤销命令。
+   *
+   * 块定义不在 `entities` 里（它是文档级结构），但它的修改同样要进撤销栈。
+   * `apply` 自行完成改动并返回撤销函数；这里统一负责通知视图。
+   */
+  transaction(label, apply) {
+    this.stack.run(
+      defineCommand(label, () => {
+        const undo = apply()
+        this.#changed()
+        return () => {
+          if (typeof undo === 'function') undo()
+          this.#changed()
+        }
+      }),
+    )
+  }
+
   visibleEntities() {
     return this.entities.filter((entity) => !this.hiddenLayers.has(entity.layer))
   }
@@ -639,6 +670,45 @@ export class DraftEditor {
       }),
     )
     return { changed: true, reason: '已修改文字' }
+  }
+
+  /**
+   * 修改块插入（INSERT）的某个属性值（ATTRIB；一次撤销可还原）。
+   *
+   * 属性是文档数据（保存时随 INSERT 写出），所以必须走撤销栈，不能只改
+   * 视口的显示缓存。空值允许：清空属性值是合法编辑；要删属性本身目前不在
+   * 最小可用范围内（块定义 ATTDEF 只读）。
+   */
+  setAttributeValue(id, tag, value) {
+    const entity = this.entities.find((candidate) => candidate.id === id)
+    if (entity === undefined) return { changed: false, reason: `图元 ${id} 不存在` }
+    if (entity.kind !== 'insert') return { changed: false, reason: '选中的图元不是块插入' }
+    if (typeof tag !== 'string' || tag === '') {
+      return { changed: false, reason: '属性 tag 不能为空' }
+    }
+    if (typeof value !== 'string') return { changed: false, reason: '属性值必须是文本' }
+    const attributes = Array.isArray(entity.attributes) ? entity.attributes : []
+    const index = attributes.findIndex((attribute) => attribute?.tag === tag)
+    if (index < 0) {
+      return { changed: false, reason: `块插入没有属性「${tag}」` }
+    }
+    const previous = attributes[index]?.value ?? ''
+    if (previous === value) return { changed: false, reason: '属性值没有变化' }
+    const previousList = entity.attributes
+    this.stack.run(
+      defineCommand(`修改块属性 ${tag}`, () => {
+        const next = (entity.attributes ?? []).map((attribute, position) =>
+          position === index ? { ...attribute, value } : attribute,
+        )
+        entity.attributes = next
+        this.#changed()
+        return () => {
+          entity.attributes = previousList
+          this.#changed()
+        }
+      }),
+    )
+    return { changed: true, reason: '已修改块属性' }
   }
 
   /**

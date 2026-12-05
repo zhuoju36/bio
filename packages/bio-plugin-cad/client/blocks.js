@@ -30,9 +30,13 @@ function scaledRadius(radius, sx, sy) {
   return Math.abs(radius) * ((Math.abs(sx) + Math.abs(sy)) / 2)
 }
 
-/** 把一个局部点按插入变换映射到世界坐标。 */
-function place(point, insert) {
-  const [x, y] = point
+/**
+ * 把一个局部点按插入变换映射到世界坐标。
+ *
+ * 导出是为了让块属性的显示几何与块内几何共用同一份变换：属性文本的位置
+ * 必须随插入的平移/旋转/比例走，否则旋转 90° 的插入会看到文字留在原方向。
+ */
+export function insertLocalPoint(insert, x, y) {
   const scale = insert.scale ?? [1, 1, 1]
   const sx = Number.isFinite(scale[0]) ? scale[0] : 1
   const sy = Number.isFinite(scale[1]) ? scale[1] : 1
@@ -41,15 +45,57 @@ function place(point, insert) {
   const sin = Math.sin(rotation)
   const scaledX = x * sx
   const scaledY = y * sy
-  const origin = insert.points ?? [0, 0]
+  const origin = Array.isArray(insert.points) ? insert.points : [0, 0]
   return [
-    origin[0] + scaledX * cos - scaledY * sin,
-    origin[1] + scaledX * sin + scaledY * cos,
+    (origin[0] ?? 0) + scaledX * cos - scaledY * sin,
+    (origin[1] ?? 0) + scaledX * sin + scaledY * cos,
   ]
 }
 
+/** 内联的局部点映射（与 `insertLocalPoint` 同一份数学）。 */
+function place(point, insert) {
+  return insertLocalPoint(insert, point[0], point[1])
+}
+
+/**
+ * 块属性（ATTRIB）的只读显示几何。
+ *
+ * 为什么位置是合成的：扁平的 DXF/DWG 读写契约里，`insert.attributes` 只带
+ * `tag` / `value`（见 `bio-draft` 的 `DraftAttribute`），后端没有保留 ATTRIB
+ * 自己的插入点。因此这里按**插入变换**给第 i 条属性一个稳定的局部位置
+ * `(0, -(i+1) · 10)`，再走 `insertLocalPoint`——旋转/缩放/平移都跟着插入走。
+ * 它是显示近似，不写回文档，也不参与炸开（`expandInsert` 默认不含属性）。
+ *
+ * @returns {{kind:'text', layer:string, points:number[], text:string,
+ *   rotation:number, attribute:true, tag:string}[]}
+ */
+export function attributePieces(insert) {
+  if (insert === null || typeof insert !== 'object') return []
+  const attributes = Array.isArray(insert.attributes) ? insert.attributes : []
+  const pieces = []
+  let row = 0
+  for (const attribute of attributes) {
+    if (attribute === null || typeof attribute !== 'object') continue
+    const tag = typeof attribute.tag === 'string' ? attribute.tag : ''
+    const value = typeof attribute.value === 'string' ? attribute.value : ''
+    if (tag === '' && value === '') continue
+    const [x, y] = insertLocalPoint(insert, 0, -10 * (row + 1))
+    pieces.push({
+      kind: 'text',
+      layer: typeof insert.layer === 'string' ? insert.layer : '0',
+      points: [x, y],
+      text: tag === '' ? value : `${tag}=${value}`,
+      rotation: Number.isFinite(insert.rotation) ? insert.rotation : 0,
+      attribute: true,
+      tag,
+    })
+    row += 1
+  }
+  return pieces
+}
+
 /** 展开一个图元的显示几何；不认识的 kind 返回 `[]`。 */
-function expandEntity(entity, insert, blocks, depth) {
+function expandEntity(entity, insert, blocks, depth, options) {
   const p = entity.points ?? []
   switch (entity.kind) {
     case 'line': {
@@ -122,8 +168,9 @@ function expandEntity(entity, insert, blocks, depth) {
         points: origin,
         scale: entity.scale ?? [1, 1, 1],
         rotation: entity.rotation ?? 0,
+        ...(Array.isArray(entity.attributes) ? { attributes: entity.attributes } : {}),
       }
-      return expandInsert(composed, blocks, depth + 1)
+      return expandInsert(composed, blocks, depth + 1, options)
     }
     default:
       return []
@@ -133,16 +180,20 @@ function expandEntity(entity, insert, blocks, depth) {
 /**
  * 展开一个 INSERT 图元的显示几何（块不存在时返回 `[]`，不伪造）。
  *
+ * `options.includeAttributes = true` 时把该插入的 ATTRIB 显示文本追加到末尾
+ * （只用于画布显示；炸开/保存仍走默认的纯几何口径）。
+ *
  * @returns `{kind:'line'|'polyline'|'circle'|'arc'|'point'|'text', layer, points, text?}[]`
  */
-export function expandInsert(insert, blocks, depth = 0) {
+export function expandInsert(insert, blocks, depth = 0, options = {}) {
   if (insert?.kind !== 'insert') return []
   const block = findBlock(blocks, insert.blockName)
   if (block === null) return []
   const pieces = []
   for (const entity of block.entities ?? []) {
-    pieces.push(...expandEntity(entity, insert, blocks, depth))
+    pieces.push(...expandEntity(entity, insert, blocks, depth, options))
   }
+  if (options.includeAttributes === true) pieces.push(...attributePieces(insert))
   return pieces
 }
 

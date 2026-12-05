@@ -134,6 +134,8 @@ const MODEL_SPACE_ONLY = new Set([
   'cmd:batchExtend',
   'cmd:clipboardPaste',
   'cmd:groupCreate',
+  // 块编辑只改模型空间；布局里插入也看不见，先切回模型。
+  'cmd:blockEdit',
 ])
 
 /** 只能在布局空间执行的视口命令。 */
@@ -192,6 +194,18 @@ function disabledReasonOf(commandId, state) {
   if (commandId === 'cmd:blockCreate' && !(state.selected > 0)) return needSelection()
   if (commandId === 'cmd:blockInsert' && !(state.blockCount > 0)) {
     return '还没有块定义：先选中图元用「创建块」'
+  }
+  if (commandId === 'cmd:blockEdit' && state.editingBlock) {
+    return `正在编辑块「${state.editingBlock}」：只支持编辑一层，请先保存或取消`
+  }
+  if (commandId === 'cmd:blockEdit' && !(state.selectedBlocks > 0)) {
+    return '请先选中一个块插入（或从块管理器点「编辑」）'
+  }
+  if (
+    (commandId === 'cmd:blockEditSave' || commandId === 'cmd:blockEditCancel') &&
+    !state.blockEditActive
+  ) {
+    return '当前没有正在编辑的块'
   }
   if (
     commandId === 'cmd:explode' &&

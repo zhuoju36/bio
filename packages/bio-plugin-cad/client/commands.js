@@ -679,6 +679,58 @@ export const COMMANDS = {
       return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '插入块失败')
     },
   },
+  'cmd:blockManager': {
+    label: '块管理器',
+    hint: '列出块定义与插入次数：插入/重命名/删除/重建/清理匿名块',
+    icon: 'blockManager',
+    tab: 'home',
+    group: 'block',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openBlockManager?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开块管理器')
+    },
+  },
+  'cmd:blockEdit': {
+    label: '编辑块',
+    hint: '隔离编辑选中插入的块定义；保存后全部插入联动更新',
+    icon: 'blockEdit',
+    tab: 'home',
+    group: 'block',
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.editSelectedBlock?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '进入块编辑失败')
+    },
+  },
+  // 块编辑条上的两个动作；命令栏也可直接输入 `cmd:blockEditSave` / `cmd:blockEditCancel`。
+  'cmd:blockEditSave': {
+    label: '保存块编辑',
+    hint: '把当前块定义保存，并联动刷新全部插入（一次撤销）',
+    icon: 'blockEditSave',
+    tab: 'home',
+    group: 'block',
+    hidden: true,
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.saveBlockEdit?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '保存块编辑失败')
+    },
+  },
+  'cmd:blockEditCancel': {
+    label: '取消块编辑',
+    hint: '放弃本次块编辑（文档不变）',
+    icon: 'blockEditCancel',
+    tab: 'home',
+    group: 'block',
+    hidden: true,
+    kind: 'immediate',
+    run(ctx) {
+      const result = ctx.api?.cancelBlockEdit?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '取消块编辑失败')
+    },
+  },
 
   // ── 编组（当前会话的选择集） ───────────────────────────────
   'cmd:groupCreate': {

@@ -123,6 +123,9 @@ const KIND_LABELS = {
   polyline: '多段线',
   point: '点',
   text: '文字',
+  insert: '块插入',
+  dimension: '标注',
+  viewport: '视口',
   other: '其它',
 }
 
@@ -164,6 +167,19 @@ export function describeEntity(entity) {
       length += Math.hypot(p[index + 2] - p[index], p[index + 3] - p[index + 1])
     }
     rows.push(['总长', formatNumber(length)])
+  } else if (entity.kind === 'insert') {
+    rows.push(['块名', String(entity.blockName ?? '—')])
+    if (p.length >= 2) rows.push(['插入点', `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
+    if (Array.isArray(entity.scale)) {
+      rows.push([
+        '比例',
+        `${formatNumber(entity.scale[0])} × ${formatNumber(entity.scale[1])}`,
+      ])
+    }
+    if (Number.isFinite(entity.rotation)) {
+      rows.push(['旋转', `${formatNumber((entity.rotation * 180) / Math.PI)}°`])
+    }
+    rows.push(['属性', String(Array.isArray(entity.attributes) ? entity.attributes.length : 0) + ' 个'])
   } else if (p.length >= 2) {
     rows.push(['位置', `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
   }
@@ -417,6 +433,48 @@ export function createDraftPropertiesPanel() {
           })
           textField.append(textLabel, input)
           box.append(textField, hint('回车应用文字修改（一次撤销可还原）'))
+        }
+        if (entity.kind === 'insert') {
+          const attributes = Array.isArray(entity.attributes) ? entity.attributes : []
+          box.append(
+            hint(
+              '块属性（ATTRIB）写入文档：回车应用，一次撤销可还原；' +
+                '保存后重新打开仍保留。块定义里的 ATTDEF 暂只读。',
+            ),
+          )
+          if (attributes.length === 0) {
+            box.append(hint('该块插入没有属性。'))
+          } else {
+            const attrBox = document.createElement('div')
+            attrBox.className = 'bio-cad-props-section'
+            attrBox.dataset.role = 'cad-block-attributes'
+            for (const attribute of attributes) {
+              if (attribute === null || typeof attribute !== 'object') continue
+              const tag = typeof attribute.tag === 'string' ? attribute.tag : ''
+              const row = document.createElement('label')
+              row.className = 'bio-cad-props-field'
+              const tagLabel = document.createElement('span')
+              tagLabel.className = 'bio-cad-props-field-label'
+              tagLabel.textContent = tag === '' ? '属性' : tag
+              tagLabel.title = tag
+              const input = document.createElement('input')
+              input.className = 'bio-cad-props-input'
+              input.value = typeof attribute.value === 'string' ? attribute.value : ''
+              input.dataset.role = 'cad-block-attribute-value'
+              input.dataset.tag = tag
+              input.title = `块属性 ${tag}（回车应用）`
+              input.addEventListener('keydown', (event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                const result = view.setInsertAttributeValue?.(entity.id, tag, input.value)
+                if (result?.ok === false) showError(result.message ?? '修改块属性失败')
+                else showError(null)
+              })
+              row.append(tagLabel, input)
+              attrBox.append(row)
+            }
+            box.append(attrBox)
+          }
         }
         if (info.group !== null && info.group !== undefined) {
           box.append(hint(`属于编组「${info.group}」`))

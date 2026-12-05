@@ -30,14 +30,26 @@
 - `cad.divide` / `cad.measure`：定数/定距等分点。
 - `cad.break_at_intersections` / `cad.batch_trim` / `cad.batch_extend`：走 draft-geom 内核；选中是目标、其余可见图元是边界。
 
-## 块（BLOCK / INSERT / 炸开）
+## 块（BLOCK / INSERT / 炸开 / 管理器 / 属性）
 
-- `cad.blocks`：只读块定义清单（名称、图元数、说明）；匿名块（`*D1` 等）不列出。
+- `cad.blocks`：只读块定义清单（名称、图元数、顶层插入次数、嵌套引用数、是否被引用、匿名标记）。
+  默认隐藏匿名块（`*D1` 等标注/填充产物），`includeAnonymous=true` 可查看；`query` 按名称/说明过滤。
 - `cad.block_create`：把**选中图元**定义成块，并用一个真实 INSERT 替换选中集；块名省略时自动编号，重名/空选中被拒绝。
 - `cad.block_insert`：在 `(x, y)` 插入一个块定义（真实 INSERT，带块名/比例/旋转）；块不存在时返回已有块名清单。
 - `cad.block_explode`：炸开选中的块插入，按插入变换展开成普通图元（INSERT 被替换）。
+- `cad.block_manage`：块管理动作（一次调用 = 一个撤销步）：
+  - `rename`（`name`/`nextName`）：重命名并同步全部顶层/嵌套引用；
+  - `delete`（`name`）：仅允许未被引用的块，被引用时返回可读拒绝；
+  - `redefine`（`name`）：用当前选中图元重建定义，并替换成一个位于原基点的新插入；
+  - `purge_anonymous`：清理未引用的匿名块；
+  - `select_inserts`（`name`）：选中该块全部顶层插入并定位；
+  - `edit`（`name`，或先选中一个插入省略 `name`）：隔离编辑块定义（**只支持一层**，深层嵌套只读）；
+  - `save_edit` / `cancel_edit`：保存后全部插入联动刷新（一次撤销可回退整次编辑）；取消不改文档；
+  - `set_attribute`（`insertId` 或当前唯一选中插入 + `tag`/`value`）：写回 INSERT 的 ATTRIB 值。
 
 块定义与插入都是 DXF BLOCKS/INSERT，随保存持久化；块定义内部的图元不参与模型空间渲染（只有 INSERT 引用时才显示）。
+INSERT 的 ATTRIB 随插入变换显示在视口里（只读文本）；属性值的编辑写回文档，保存后重开仍在。
+块定义里的 ATTDEF 暂只读（本次不提供编辑）。
 
 ## 图层
 
