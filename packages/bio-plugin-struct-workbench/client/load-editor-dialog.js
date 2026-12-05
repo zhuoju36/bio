@@ -1927,6 +1927,17 @@ export const DIALOG_FORM_STYLES = `
 }
 .combination-dialog-root .bio-ui-form-row { min-height: 26px; padding: 0; gap: var(--bio-space-2); }
 
+/* 荷载施加对话框：选择摘要作为行动栏左侧说明（与指定类对话框同一条阅读顺序）。 */
+.load-selection-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 var(--bio-space-2) 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.load-selection-summary:empty { display: none; }
+
 /* 指定类对话框的行动栏：选择摘要靠左，按钮靠右（摘要可省略尾字，不挤按钮）。 */
 .assign-dialog-lead {
   flex: 1 1 auto;
@@ -3415,8 +3426,9 @@ export function openLoadEditorDialog(api, options = {}) {
   errorLine.element.hidden = true
   const statusLine = kit.note('load-status', '')
 
+  // 选择摘要放行动栏最左侧（与"指定"类对话框一致）：左侧"这次作用在哪"、
+  // 右侧"应用/确定"，标题栏只留标题。
   root.append(
-    selectionSummary,
     selectionDetail,
     styleField.element,
     typeField.element,
@@ -3473,7 +3485,7 @@ export function openLoadEditorDialog(api, options = {}) {
     },
   })
   footerActions.append(cancelButton.element, applyButton.element, confirmButton.element)
-  handle.footer.append(footerError, footerActions)
+  handle.footer.append(selectionSummary, footerError, footerActions)
 
   styleSelect.native.addEventListener('change', () => {
     if (styleSelect.value === '__new__') {
