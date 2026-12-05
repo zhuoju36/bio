@@ -112,9 +112,11 @@ const ASSIGN_LABEL_WIDTH_WIDE = 112
 /** 「局部 u 方向」「固定自由度」「i 端偏心」等 5–6 字标签。 */
 const ASSIGN_LABEL_WIDTH_LONG = 104
 /** 尺寸 / 坐标类：m 或 mm，按 5 位有效数字取包络。 */
-const ASSIGN_NUMBER_WIDTH = 80
+// 数字输入统一留出 4 位小数 + spinner 的宽度：80px 时可用宽度约 60px，
+// 「0.0001」「12.345」会被截断。
+const ASSIGN_NUMBER_WIDTH = 96
 /** 计数 / 角度类：整数或百分度，内容更短。 */
-const ASSIGN_SHORT_WIDTH = 72
+const ASSIGN_SHORT_WIDTH = 88
 /** 截面下拉：`#id 名称 尺寸` 比材料名长，取更宽的包络。 */
 const ASSIGN_SECTION_WIDTH = 280
 /** 材料 / 面行为下拉：`#id 名称`。 */
@@ -122,7 +124,7 @@ const ASSIGN_SELECT_WIDTH = 220
 /** 支座预设下拉：四个 2 字预设名。 */
 const ASSIGN_PRESET_WIDTH = 160
 /** 刚度分量：可达 10 位有效数字 + 科学计数。 */
-const ASSIGN_STIFFNESS_WIDTH = 96
+const ASSIGN_STIFFNESS_WIDTH = 112
 
 /** 批量构件编辑端点（一次事务 = 一步撤销；见 `membersBatchPatchRequest`）。 */
 export const MEMBER_BATCH_ENDPOINT = '/api/struct/members/batch-update'
