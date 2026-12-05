@@ -1,0 +1,60 @@
+# M3 真机验收 2026-12-05T17:43:28.756Z
+3dm: /home/zhuoju36/software-automation/bio-workspaces/221125_Export 3D Model.3dm
+临时数据目录: /tmp/bio-m3-brep-K5w0ec/data
+geom-sidecar: /home/zhuoju36/software-automation/geom-rs/target/release/geom-sidecar
+
+── ① 冷启动：206 MiB / 200 Brep ──
+导入 HTTP 200，6387 ms；对象 2134，brepsImported 0
+PASS 206 MiB 3dm 导入成功：6387 ms
+持久化文档 /api/geo/save → HTTP 200
+PASS 导入后文档持久化成功（跨进程暖启动前提）
+文档内 Brep 对象：200
+PASS 文档包含中性 B-Rep 占位：200
+首屏（文档就绪 + 一帧）：6.60 s
+选中 Brep 触发细档：sf-1
+PASS 首屏 < 120 s：6.60 s
+粗档：coarseCompleted=200，coarseFailed=0，从页面开始 24.11 s
+冷启动请求耗时：服务端自报 73.016 s，客户端往返 139.55739999961853 s，请求 28 次
+冷启动客户端网格处理：{"updateMs":2093.700000524521,"updateCount":201,"updateMaxMs":41.10000014305115,"flushMs":49.799999952316284,"flushCount":3}
+细档后台：fineCompleted=2，fineFailed=0，全部空闲于 29.53 s；coarseDone=198，fineDone=2，三角 1274884
+PASS 冷启动粗档在预算内完成
+PASS 粗档 200 Brep 全部完成（成功或可读失败）：coarseCompleted=200/200
+PASS 后台细档完成至少 1 个：2 个
+冷启动缓存：{"enabled":true,"dir":"/tmp/bio-m3-brep-K5w0ec/data/brep-mesh-cache","entries":195,"bytes":29973180,"maxBytes":2147483648,"memoryEntries":195,"memoryBytes":59824608,"hits":0,"memoryHits":0,"misses":202,"writes":202,"evictions":0,"corruptions":0,"prunes":0}
+
+── ② 暖缓存：同一服务下页面重载 ──
+暖缓存请求耗时：服务端 0.15 s，客户端往返 127.72 s，请求 28 次
+暖缓存客户端网格处理：{"updateMs":2338.399999856949,"updateCount":202,"updateMaxMs":61.5,"flushMs":10.399999856948853,"flushCount":2}
+重载首屏 5.69 s；全部网格就绪 25.01 s；coarseCompleted=200，fineCompleted=2，三角 1274884
+重载后缓存：{"enabled":true,"dir":"/tmp/bio-m3-brep-K5w0ec/data/brep-mesh-cache","entries":195,"bytes":29973180,"maxBytes":2147483648,"memoryEntries":195,"memoryBytes":59824608,"hits":202,"memoryHits":202,"misses":202,"writes":202,"evictions":0,"corruptions":0,"prunes":0}
+PASS 暖缓存首屏秒级（<30 s）：5.69 s
+PASS 暖缓存命中（cache.hits > 0）：202
+
+── ③ 跨进程暖启动（磁盘缓存）──
+重启后 /api/geo/open → HTTP 200
+PASS 跨进程重启后重新打开落盘文档
+跨进程请求耗时：服务端 34.41 s，客户端往返 82.63 s，请求 28 次
+跨进程首屏 6.31 s；coarseCompleted=200，fineCompleted=2；缓存 {"enabled":true,"dir":"/tmp/bio-m3-brep-K5w0ec/data/brep-mesh-cache","entries":195,"bytes":29973180,"maxBytes":2147483648,"memoryEntries":195,"memoryBytes":59824608,"hits":202,"memoryHits":7,"misses":0,"writes":0,"evictions":0,"corruptions":0,"prunes":0}
+PASS 跨进程暖缓存首屏秒级（<30 s）：6.31 s
+PASS 跨进程命中磁盘缓存：202
+PASS 0 pageerror（未捕获 JS 异常）
+控制台 error（含可选能力 503，仅记录）：3 条
+  - Failed to load resource: the server responded with a status of 503 (Service Unavailable) @ http://127.0.0.1:5899/api/struct/state
+  - Failed to load resource: the server responded with a status of 503 (Service Unavailable) @ http://127.0.0.1:5899/api/struct/state
+  - Failed to load resource: the server responded with a status of 503 (Service Unavailable) @ http://127.0.0.1:5899/api/struct/state
+
+── ④ 30,552 bbox（隔离视口：brep-only）──
+/api/geo/open → HTTP 200
+PASS 合成 30,552 Brep 文档打开成功
+bbox 合批：{"active":true,"enabled":true,"threshold":512,"records":30552,"groups":16,"drawObjects":16,"pickProxies":16,"vertices":244416,"edgeSegments":366624,"triangles":366624,"cellSize":174.5,"recordsPerChunk":2048,"rebuildCount":16,"selectionUpdates":0,"batchObjects":16,"batchPickables":16}
+PASS 30,552 bbox 合批生效
+PASS 30,552 个 bbox 全部进入合批：30552
+PASS bbox 合批 draw 对象 ≤64：16
+合批后：draw calls=17，lines=366666，单帧中位 0.5 ms（2000.0 FPS），样本 5
+PASS 合批后单帧 < 1 s：0.5 ms
+关闭 bbox 合批，重建逐对象路径（可能很慢）…
+逐对象（合批关闭）：重建 1475 ms，active=false，sf-1 objects=2；draw calls=91657，单帧 4052 ms
+PASS 合批前后 draw calls 显著下降：91657 → 17
+PASS 合批后单帧显著快于逐对象：4052 ms → 0.5 ms
+
+## 汇总：20/20 PASS

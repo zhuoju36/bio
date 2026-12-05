@@ -11,15 +11,19 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import {
+  BREP_TESSELLATE_TIER_DEFAULTS,
+  brepMeshCacheKey,
   brepTessellationKey,
   brepFromThreeDmRecord,
   createTessellationCache,
+  isBrepTessellationTier,
   normalizeTessellateParams,
   parseMeshLine,
   parseMeshPayload,
   tessellateBrep,
   tessellateBreps,
   tessellateParamsKey,
+  tessellationTierParams,
 } from './index.ts'
 import type {
   BioGeomBrep,
@@ -129,6 +133,43 @@ test('缓存键：同一 Brep + 参数稳定，参数/几何变化换键', () =>
   }
   assert.equal(normalizeTessellateParams({}).deflection, 0.01)
   assert.match(tessellateParamsKey({}), /maxTriangles=200000/)
+})
+
+test('LOD 档位：coarse/fine 参数预设、覆盖只作用于显式字段', () => {
+  assert.equal(isBrepTessellationTier('coarse'), true)
+  assert.equal(isBrepTessellationTier('fine'), true)
+  assert.equal(isBrepTessellationTier('medium'), false)
+  assert.equal(isBrepTessellationTier(undefined), false)
+
+  const coarse = tessellationTierParams('coarse')
+  assert.equal(coarse.deflection, 0.2)
+  assert.equal(coarse.angle, 0.6)
+  assert.equal(coarse.maxTriangles, 20_000)
+  const fine = tessellationTierParams('fine')
+  assert.equal(fine.deflection, 0.01)
+  assert.equal(fine.angle, 0.35)
+  assert.equal(fine.maxTriangles, 120_000)
+  assert.equal(BREP_TESSELLATE_TIER_DEFAULTS.coarse.deflection, 0.2)
+
+  // 只覆盖 maxTriangles：deflection/angle 必须保持档位缺省，不被归一化缺省拉走。
+  const custom = tessellationTierParams('coarse', { maxTriangles: 8_000 })
+  assert.equal(custom.maxTriangles, 8_000)
+  assert.equal(custom.deflection, 0.2)
+  assert.equal(custom.angle, 0.6)
+})
+
+test('mesh 缓存键：参数 + 档位；同一 Brep 两档不同键', () => {
+  const brep = importFixture()
+  const coarseKey = brepMeshCacheKey(brep, tessellationTierParams('coarse'), 'coarse')
+  const fineKey = brepMeshCacheKey(brep, tessellationTierParams('fine'), 'fine')
+  assert.notEqual(coarseKey, fineKey)
+  assert.match(coarseKey, /tier=coarse$/)
+  assert.match(fineKey, /tier=fine$/)
+  // 不传档位时与 M2-B 的键完全一致（旧缓存/旧调用方语义不变）。
+  assert.equal(
+    brepMeshCacheKey(brep, { deflection: 0.02 }),
+    brepTessellationKey(brep, { deflection: 0.02 }),
+  )
 })
 
 test('LRU：命中移队尾、按条目上限淘汰、统计命中/未命中', () => {

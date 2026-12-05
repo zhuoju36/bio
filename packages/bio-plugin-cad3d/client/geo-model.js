@@ -3650,6 +3650,11 @@ export function describeObject(document, id, extras = {}) {
           ? brepTessellation.status
           : 'idle'
       summary.brepTessellationStatus = status
+      // M3：当前画的是粗档还是细档（显示缓存语义，不进文档）。
+      summary.brepTessellationTier =
+        brepTessellation.tier === 'coarse' || brepTessellation.tier === 'fine'
+          ? brepTessellation.tier
+          : null
       if (status === 'done' && Number.isFinite(brepTessellation.triangleCount)) {
         summary.meshLoaded = true
         summary.triangleCount = brepTessellation.triangleCount

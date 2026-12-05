@@ -30,6 +30,68 @@ export const DEFAULT_TESSELLATE_ANGLE = 0.35
 /** 显示网格三角形预算：单 Brep 200k，避免远端大曲面把响应撑到几百 MB。 */
 export const DEFAULT_TESSELLATE_MAX_TRIANGLES = 200_000
 
+/**
+ * 显示 LOD 档位（M3）：`coarse` 先出形，`fine` 近处/选中再细化。
+ *
+ * 两档是**同一套三角化参数**的两个预设，不是两种算法：客户端先发 coarse 把
+ * bbox 换成低模，相机靠近/选中后再对同一 Brep 发 fine 覆盖。服务端只按参数
+ * 求值/缓存，不知道档位语义。
+ */
+export const BREP_TESSELLATION_TIERS = ['coarse', 'fine'] as const
+
+/** LOD 档位联合。 */
+export type BrepTessellationTier = (typeof BREP_TESSELLATION_TIERS)[number]
+
+/**
+ * 粗档缺省：200 Brep 先出可辨认的形。
+ *
+ * 真机（SwiftShader + 206 MiB / 200 Brep）实测：deflection 0.1 时整批约 33 s，
+ * 其中服务端三角化只有几秒，剩余主要是「每帧软件光栅化 + 逐请求往返」；把粗档
+ * 放到 0.2（~1/3 三角形）后首屏内的粗档完成压到 30 s 以内，细档仍由选中/近处
+ * 补回 0.01 精度。档位是显示策略，不是真值。
+ */
+export const DEFAULT_COARSE_TESSELLATE_DEFLECTION = 0.2
+export const DEFAULT_COARSE_TESSELLATE_ANGLE = 0.6
+export const DEFAULT_COARSE_TESSELLATE_MAX_TRIANGLES = 20_000
+
+/** 细档缺省：M2-B 的显示口径（deflection 0.01）。 */
+export const DEFAULT_FINE_TESSELLATE_DEFLECTION = DEFAULT_TESSELLATE_DEFLECTION
+export const DEFAULT_FINE_TESSELLATE_ANGLE = DEFAULT_TESSELLATE_ANGLE
+export const DEFAULT_FINE_TESSELLATE_MAX_TRIANGLES = 120_000
+
+/** 档位 → 缺省参数（调用方只覆盖自己关心的字段）。 */
+export const BREP_TESSELLATE_TIER_DEFAULTS = {
+  coarse: {
+    deflection: DEFAULT_COARSE_TESSELLATE_DEFLECTION,
+    angle: DEFAULT_COARSE_TESSELLATE_ANGLE,
+    maxTriangles: DEFAULT_COARSE_TESSELLATE_MAX_TRIANGLES,
+  },
+  fine: {
+    deflection: DEFAULT_FINE_TESSELLATE_DEFLECTION,
+    angle: DEFAULT_FINE_TESSELLATE_ANGLE,
+    maxTriangles: DEFAULT_FINE_TESSELLATE_MAX_TRIANGLES,
+  },
+} as const satisfies Record<BrepTessellationTier, NormalizedTessellateParams>
+
+/** 是否是合法档位（请求体/存储里读回来的 unknown 先过这里）。 */
+export function isBrepTessellationTier(value: unknown): value is BrepTessellationTier {
+  return value === 'coarse' || value === 'fine'
+}
+
+/**
+ * 档位参数：档位缺省 → 调用方覆盖 → 归一化。
+ *
+ * 覆盖只对显式给出的字段生效（不给就保持档位缺省），所以 "coarse + 只要
+ * maxTriangles=8000" 不会把 deflection 悄悄拉回 0.01。
+ */
+export function tessellationTierParams(
+  tier: BrepTessellationTier,
+  overrides: BioGeomTessellateParams = {},
+): NormalizedTessellateParams {
+  const defaults = BREP_TESSELLATE_TIER_DEFAULTS[tier]
+  return normalizeTessellateParams({ ...defaults, ...overrides })
+}
+
 /** 三角化参数（与服务端/geom-sidecar 同名同义）。 */
 export interface BioGeomTessellateParams {
   /** 弦高误差（模型单位）。 */
@@ -220,6 +282,22 @@ export function brepTessellationKey(
 ): string {
   const json = serializeBrepLine(brep)
   return `bio-geom-mesh/v1;${tessellateParamsKey(params)};json=${hashTessellationText(json)}:${json.length}`
+}
+
+/**
+ * 磁盘/内存 mesh 缓存键（M3）：`brepTessellationKey` + 档位。
+ *
+ * 档位本身已隐含在参数里（coarse/fine 的 deflection 不同），再拼一次是给缓存
+ * 条目一个**语义标签**：排障时一眼能看出这条是粗档还是细档，也避免以后调档
+ * 位参数时与旧条目混淆（参数变了键本来就会变，标签只是可读性/审计）。
+ */
+export function brepMeshCacheKey(
+  brep: BioGeomBrep,
+  params: BioGeomTessellateParams = {},
+  tier?: BrepTessellationTier,
+): string {
+  const base = brepTessellationKey(brep, params)
+  return tier === undefined ? base : `${base};tier=${tier}`
 }
 
 /** 单条网格的内存估算（字节；数组按 8 字节/数字的保守上界）。 */

@@ -1103,25 +1103,42 @@ export default {
     /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
     const geoSession = createGeoSession({ notify })
     /**
-     * 中性 Brep 显示三角化调度（M2-B）：内存缓存 + 并发 2 的请求队列 + 预算。
+     * 中性 Brep 显示三角化调度（M2-B 起步，M3 两档 LOD + 磁盘缓存）：内存缓存 +
+     * 并发 2–8 的请求队列 + 预算；粗档先出形，选中/近处再补细档。
      *
      * 所有网格只在这里（内存）与视口（three）里出现，**不写文档**；文档写回/
-     * 撤销换几何时 `syncDocument` 会让失效缓存退出。`onMesh` 到达后只替换该
-     * brep 的视觉（`geoOverlay.updateBrepMesh`），随后继续排下一批。
+     * 撤销换几何时 `syncDocument` 会让失效缓存退出。`onMesh` 到达后按 50 ms
+     * 一批合并替换视觉：大文档里「曲面合批」每次 update 会重建一个分块，逐个
+     * 网格立即重建 200 次远慢于每批一次（实测暖缓存就绪 31 s → 批次化后更短）。
      */
     /** 三角化状态栏句柄（注册在状态栏段；调度进度变化时 update）。 */
     let tessellationStatusHandle = null
     const brepTessellation = createBrepTessellationScheduler({
       fetchImpl: (path, init) => globalThis.fetch(path, init),
-      concurrency: BREP_TESSELLATE_DEFAULTS.concurrency,
+      // M3：粗档要 <30 s 出形；按硬件线程数给 2–8 个 sidecar 并发
+      // （16 核机器 = 8，8 核 = 4，4 核 = 2；服务端也有同样的并发上限）。
+      concurrency: Math.min(
+        8,
+        Math.max(
+          2,
+          Math.floor(
+            (typeof navigator !== 'undefined' && Number.isFinite(navigator.hardwareConcurrency)
+              ? navigator.hardwareConcurrency
+              : 4) / 2,
+          ),
+        ),
+      ),
       budget: BREP_TESSELLATE_DEFAULTS.budget,
+      // M3：一次 HTTP 最多合并 8 个同档 Brep（服务端上限 16），把 200 次
+      // 进程启动/往返压到 ~25 次；取消时同批其它条目会重新排队。
+      batchSize: 8,
       onChange: () => {
         tessellationStatusHandle?.update?.()
       },
       onMesh: (id) => {
-        geoOverlay?.updateBrepMesh?.(id)
-        // 一批完成后再扫下一批可见 brep；这里只做去抖，不重复扫描。
-        requestBrepTessellationPass()
+        // M3：网格到达先攒批（100 ms），一批只重建一次合批分块/只请求一帧。
+        pendingBrepMeshIds.add(id)
+        scheduleBrepMeshFlush()
       },
       onError: () => {
         // 失败保留 bbox；属性面板/状态栏给原因，不弹 toast（避免坏对象刷屏）。
@@ -1135,50 +1152,92 @@ export default {
     /** 三角化调度去抖定时器（文档变化 / 网格到达 / 相机变化各一条）。 */
     let brepTessellationTimer = null
     let brepTessellationCameraTimer = null
+    /** M3：待替换视觉的网格 id（50 ms 攒批，避免大文档每个网格重建一次合批分块）。 */
+    const pendingBrepMeshIds = new Set()
+    let brepMeshFlushTimer = null
+
+    function scheduleBrepMeshFlush() {
+      if (brepMeshFlushTimer !== null || geoOverlay === null) return
+      brepMeshFlushTimer = setTimeout(() => {
+        brepMeshFlushTimer = null
+        if (geoOverlay === null) {
+          pendingBrepMeshIds.clear()
+          return
+        }
+        const ids = [...pendingBrepMeshIds]
+        pendingBrepMeshIds.clear()
+        for (const id of ids) geoOverlay.updateBrepMesh?.(id)
+        // 一批完成后再扫下一批可见 brep；这里只做去抖，不重复扫描。
+        requestBrepTessellationPass()
+      }, 100)
+    }
 
     /**
      * 请求跑一次“可见 brep 入队”。多个触发源（文档加载、网格到达、相机变化）
      * 合并成一次尾沿，避免一次加载里反复扫视锥。
      */
-    function requestBrepTessellationPass(delayMs = 150) {
+    function requestBrepTessellationPass(delayMs = 150, passOptions = undefined) {
       if (brepTessellationTimer !== null) return
       brepTessellationTimer = setTimeout(() => {
         brepTessellationTimer = null
-        runBrepTessellationPass()
+        runBrepTessellationPass(passOptions)
       }, Math.max(0, delayMs))
     }
 
-    /** 相机停下 300 ms 后再按新的可见集调度（拖动过程中不扫整份文档）。 */
+    /**
+     * 相机停下 300 ms 后再按新的可见集调度（拖动过程中不扫整份文档）。
+     *
+     * M3：这次调度会**取消不再可见**的排队/在飞请求（`retain`），让拖动/缩放
+     * 后不再为已经离开视锥的对象继续三角化；已完成的粗档网格保留。
+     */
     function handleBrepTessellationCameraChange() {
       if (brepTessellationCameraTimer !== null) clearTimeout(brepTessellationCameraTimer)
       brepTessellationCameraTimer = setTimeout(() => {
         brepTessellationCameraTimer = null
-        requestBrepTessellationPass(0)
+        requestBrepTessellationPass(0, { prune: true })
       }, 300)
     }
 
     /**
-     * 一次调度：队列/在飞为空时才扫可见集，入队最多 `maxPerPass` 个。
+     * 一次调度：粗档先出形，之后按可见/选中补细档；入队最多 `maxPerPass` 个。
      *
      * 不在每次网格到达时重扫（3 万 brep 的视锥/距离计算代价远高于一次
      * sidecar 三角化）；一批 24 个全部处理完后自然进入下一批。
+     *
+     * `passOptions.prune === true`（相机移动）：先取消不在本次可见候选里的
+     * 排队/在飞请求，再按新可见集入队。
      */
-    function runBrepTessellationPass() {
+    function runBrepTessellationPass(passOptions = undefined) {
       if (geoOverlay === null) return
-      const state = brepTessellation.state()
-      if (state.queued + state.running > 0) return
+      // 队列目标：始终留足够批次在飞（每批最多 8 个 Brep），不要等整队清空
+      // 才补下一批——真机 200 Brep 的粗档有 9 个 24 个一波的"空档"，每波
+      // 尾部都要等最后一个请求 + 150 ms 去抖，累计拖慢 10 s 以上。
+      const targetInFlight = 64
       const candidates =
         geoOverlay.collectBrepTessellationCandidates?.({
-          limit: BREP_TESSELLATE_DEFAULTS.maxPerPass,
+          limit: 128,
           selectedIds: geoSession.getSelectedIds(),
         }) ?? []
+      if (passOptions?.prune === true) {
+        // 只保留本次可见候选：拖动相机后不再为旧视锥里的对象排队。
+        brepTessellation.retain(candidates.map((candidate) => candidate.id))
+      }
+      const state = brepTessellation.state()
+      const active = state.queued + state.running
+      let capacity = Math.max(0, targetInFlight - active)
+      if (capacity <= 0) return
       for (const candidate of candidates) {
-        brepTessellation.enqueue({
-          id: candidate.id,
-          brep: candidate.brep,
-          priority: candidate.priority,
-          params: { maxTriangles: candidate.maxTriangles },
-        })
+        if (capacity <= 0) break
+        if (
+          brepTessellation.enqueue({
+            id: candidate.id,
+            brep: candidate.brep,
+            priority: candidate.priority,
+            tier: candidate.tier ?? 'coarse',
+          })
+        ) {
+          capacity -= 1
+        }
       }
     }
 
@@ -3785,6 +3844,8 @@ export default {
           // M2-B：中性 Brep 的显示网格缓存（内存，不写文档）。视口每次重建
           // 按 id 取；网格到达时只替换该对象，不重建全场景。
           brepMesh: (id, brep) => brepTessellation.meshOf(id, brep),
+          // M3：视口按粗/细档决定是否补细档（粗档已画上、近处/选中才排队）。
+          brepMeshTier: (id) => brepTessellation.info(id).tier,
           // 相机变化（视口监听 controls change 后回调）→ 去抖后按新可见集调度。
           onCameraChange: handleBrepTessellationCameraChange,
           // 拾取控制器统一决定"选择"还是"命令拾取"；视口不判断命令语义。
@@ -12709,6 +12770,25 @@ export default {
           batched: false,
           batchedEntry: false,
         },
+      /** M3 验收：运行时开关 bbox 合批（同一场景前后对比 draw calls/FPS）。 */
+      setBrepBatchEnabled: (enabled) =>
+        geoOverlay?.setBrepBatchEnabled?.(enabled) ?? null,
+      /** M3 性能诊断：客户端网格处理/flush 累计耗时。 */
+      brepMeshUpdateStats: () => geoOverlay?.brepMeshUpdateStats?.() ?? null,
+      /** M3：bbox 占位合批摘要（records/分组/draw calls/拾取代理/单元格）。 */
+      brepBatchInfo: () =>
+        geoOverlay?.brepBatchInfo?.() ?? {
+          active: false,
+          enabled: false,
+          threshold: 0,
+          records: 0,
+          groups: 0,
+          drawObjects: 0,
+          pickProxies: 0,
+          vertices: 0,
+          edgeSegments: 0,
+          triangles: 0,
+        },
       // M7 选择/变换：验收脚本可直接驱动这些入口（也可用真实鼠标事件）。
       selectedIds: () => geoSession.getSelectedIds(),
       selectionSummary: () => {
@@ -13297,6 +13377,37 @@ export default {
        * 验收脚本据此断言"CAD3D 真的接进 ViewportHost"，不读内部字段。
        */
       hostDiagnostics: () => (view === null ? null : view.hostDiagnostics?.() ?? null),
+      /** 最近一帧的渲染统计（draw calls / 三角形；验收对比合批前后）。 */
+      renderInfo: () => {
+        const info = view?.renderer?.info?.render
+        if (info === undefined || info === null) return null
+        return {
+          calls: info.calls ?? 0,
+          triangles: info.triangles ?? 0,
+          lines: info.lines ?? 0,
+          points: info.points ?? 0,
+          frame: info.frame ?? 0,
+        }
+      },
+      /**
+       * 同步渲染一帧并返回本帧统计（M3 验收/性能对比用）。
+       * 生产渲染仍走宿主/视口自己的 rAF；这里只给脚本一个可计时入口。
+       */
+      renderOnce: () => {
+        const renderer = view?.renderer
+        const scene = view?.scene
+        const camera = view?.camera
+        if (renderer === undefined || scene === undefined || camera === undefined) return null
+        renderer.render(scene, camera)
+        const info = renderer.info.render
+        return {
+          calls: info.calls ?? 0,
+          triangles: info.triangles ?? 0,
+          lines: info.lines ?? 0,
+          points: info.points ?? 0,
+          frame: info.frame ?? 0,
+        }
+      },
       /** P353：请求重绘一帧（验收测按需渲染；与视口内部同一入口）。 */
       requestRender: () => view?.requestRender?.() ?? null,
       // P212 命名视图：本机存储槽 + 当前加载名；三个入口与命令同一函数。
