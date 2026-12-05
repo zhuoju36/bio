@@ -15,14 +15,27 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  arcToNurbs,
+  circleToNurbs,
   documentBounds,
+  ellipseToNurbs,
   emptyArchDocument,
   encodeMesh,
+  evaluateNurbsCurve,
   hasGeoErrors,
+  lineToNurbs,
   meshVolume,
+  polylineToNurbs,
+  splineToNurbs,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
-import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
+import type {
+  ArchDocument,
+  GeoCurvePrimitive,
+  GeoCurvePrimitiveKind,
+  GeoNurbsCurveShape,
+  GeoObjectDef,
+} from '@building-in-one/bio-geo'
 
 import { BioGltfError, exportGltf, importGltf } from './index.ts'
 
@@ -44,12 +57,42 @@ function cubeMesh(): { positions: Float32Array; indices: Uint32Array } {
   return { positions, indices }
 }
 
+/** 曲线统一后文档只存 nurbs-curve：用构造器造出规范形对象。 */
+function curveObject(
+  shape: GeoNurbsCurveShape | undefined,
+  id: string,
+  layerId = 'ly-1',
+): GeoObjectDef {
+  assert.ok(shape !== undefined, `${id} 的曲线构造失败`)
+  return { ...shape, id, layerId }
+}
+
+/** 按派生提示统计 nurbs-curve 数量。 */
+function countPrimitive(document: ArchDocument, kind: GeoCurvePrimitiveKind): number {
+  return document.objects.filter(
+    (object) => object.kind === 'nurbs-curve' && object.primitive?.kind === kind,
+  ).length
+}
+
+/** 取指定提示的参数；不存在时让测试失败。 */
+function requirePrimitive<K extends GeoCurvePrimitiveKind>(
+  document: ArchDocument,
+  kind: K,
+): Extract<GeoCurvePrimitive, { kind: K }> {
+  const found = document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
+      object.kind === 'nurbs-curve' && object.primitive?.kind === kind,
+  )
+  assert.ok(found !== undefined, `文档里应有 primitive.kind=${kind} 的 nurbs-curve`)
+  return found.primitive as Extract<GeoCurvePrimitive, { kind: K }>
+}
+
 /** 立方体 mesh + 2 个独立点 + 1 条 3 点折线；两层（ly-2 红色）。 */
 function roundTripDocument(): ArchDocument {
   const encoded = encodeMesh(cubeMesh().positions, cubeMesh().indices)
   return {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     units: 'm',
     tolerance: 1e-5,
     layers: [
@@ -64,13 +107,11 @@ function roundTripDocument(): ArchDocument {
       { kind: 'point', id: 'pt-3', layerId: 'ly-2', point: [3, 0, 0] },
       { kind: 'point', id: 'pt-4', layerId: 'ly-2', point: [3, 1, 0] },
       { kind: 'point', id: 'pt-5', layerId: 'ly-2', point: [3, 0, 1] },
-      {
-        kind: 'polyline',
-        id: 'cv-1',
-        layerId: 'ly-2',
-        points: [[3, 0, 0], [3, 1, 0], [3, 0, 1]],
-        closed: false,
-      },
+      curveObject(
+        polylineToNurbs([[3, 0, 0], [3, 1, 0], [3, 0, 1]], false),
+        'cv-1',
+        'ly-2',
+      ),
       { kind: 'mesh', id: 'ms-1', layerId: 'ly-1', ...encoded },
     ],
   }
@@ -80,25 +121,19 @@ function roundTripDocument(): ArchDocument {
 function curveDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
-    counters: { point: 4, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
+    counters: { point: 3, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 1, 0] },
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 0, 0] },
-      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 },
-      {
-        kind: 'arc',
-        id: 'cv-2',
-        layerId: 'ly-1',
-        start: [0, 0, 0],
-        through: [1, 1, 0],
-        end: [2, 0, 0],
-      },
+      curveObject(circleToNurbs([0, 0, 0], [0, 0, 1], 2), 'cv-1'),
+      // 三点半圆 (0,0) → (1,1) → (2,0)：圆心 (1,0)、半径 1，绕 -Z 逆时针扫 π。
+      curveObject(arcToNurbs([1, 0, 0], [0, 0, -1], 1, 0, Math.PI), 'cv-2'),
     ],
   }
 }
@@ -365,7 +400,8 @@ test('GLB 往返：mesh + 2 点 + 1 折线，对象数/类型/bbox/体积/图层
   assert.equal(requireArray(json['nodes'], 'nodes').length, 7)
   assert.equal(requireArray(json['meshes'], 'meshes').length, 7)
   assert.equal(nodeBioKind(json, 'ms-1'), 'mesh')
-  assert.equal(nodeBioKind(json, 'cv-1'), 'polyline')
+  // 曲线统一后 node extras 的 kind 永远是 nurbs-curve（初等参数在文档 primitive 里）。
+  assert.equal(nodeBioKind(json, 'cv-1'), 'nurbs-curve')
 
   const meshPosition = accessorForObject(json, 'ms-1', 'POSITION')
   assert.equal(meshPosition['count'], 8)
@@ -395,7 +431,7 @@ test('GLB 往返：mesh + 2 点 + 1 折线，对象数/类型/bbox/体积/图层
 
   assert.equal(document.objects.length, 7)
   assert.equal(countByKind(document, 'point'), 5)
-  assert.equal(countByKind(document, 'polyline'), 1)
+  assert.equal(countPrimitive(document, 'polyline'), 1)
   assert.equal(countByKind(document, 'mesh'), 1)
 
   assert.equal(document.layers.length, 2)
@@ -408,15 +444,17 @@ test('GLB 往返：mesh + 2 点 + 1 折线，对象数/类型/bbox/体积/图层
   )
   assert.equal(document.currentLayerId, 'ly-2')
 
-  const polyline = document.objects.find(
-    (object): object is Extract<GeoObjectDef, { kind: 'polyline' }> => object.kind === 'polyline',
-  )
-  assert.ok(polyline !== undefined)
-  assert.equal(polyline.points.length, 3)
+  const polyline = requirePrimitive(document, 'polyline')
+  assert.equal(polyline.vertices.length, 3)
   assert.equal(polyline.closed, false)
-  assert.equal(polyline.layerId, 'ly-2')
-  assert.deepEqual(polyline.style, { color: '#ff0000' })
-  assert.deepEqual(polyline.points[0], [3, 0, 0])
+  const polylineObject = document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
+      object.kind === 'nurbs-curve' && object.primitive?.kind === 'polyline',
+  )
+  assert.ok(polylineObject !== undefined)
+  assert.equal(polylineObject.layerId, 'ly-2')
+  assert.deepEqual(polylineObject.style, { color: '#ff0000' })
+  assert.deepEqual(polyline.vertices[0], [3, 0, 0])
 
   const mesh = requireMesh(document)
   assert.equal(mesh.vertexCount, 8)
@@ -514,7 +552,7 @@ test('坏字节 / 非 glTF / 空 glTF / 未知 primitive 模式', () => {
   assert.equal(strip.document.layers.length, 1)
 })
 
-test('曲线导出采样：圆 64 段、弧 32 段；导入还原闭合/开放折线与包围盒', () => {
+test('曲线导出采样：圆 64 段、弧 32 段；extras 提示让 Bio→Bio 精确还原圆锥曲线', () => {
   const exported = exportGltf(curveDocument())
   assert.equal(exported.warnings.length, 0)
   const { json } = splitGlb(exported.bytes)
@@ -539,27 +577,85 @@ test('曲线导出采样：圆 64 段、弧 32 段；导入还原闭合/开放�
   assertApprox(arcMax[0], 2)
   assertApprox(arcMax[1], 1)
 
+  // 线上几何仍是采样折线（第三方读取者看到的是 65/33 点）；但 Bio 自己的
+  // extras.bio.primitive 让导入按构造器精确重建 circle/arc，而不是折线。
   const imported = importGltf(exported.bytes)
   assert.deepEqual(imported.warnings, [])
-  const polylines = imported.document.objects.filter(
-    (object): object is Extract<GeoObjectDef, { kind: 'polyline' }> => object.kind === 'polyline',
-  )
-  assert.equal(polylines.length, 2)
-  const circlePolyline = polylines.find((polyline) => polyline.closed)
-  const arcPolyline = polylines.find((polyline) => !polyline.closed)
-  assert.ok(circlePolyline !== undefined, '圆应还原成闭合折线')
-  assert.ok(arcPolyline !== undefined, '弧应还原成开放折线')
-  assert.equal(circlePolyline.points.length, 64, '闭合折线不重复首点')
-  assert.equal(arcPolyline.points.length, 33)
+  const circle = requirePrimitive(imported.document, 'circle')
+  assert.equal(circle.radius, 2)
+  assert.deepEqual(circle.center, [0, 0, 0])
+  const arc = requirePrimitive(imported.document, 'arc')
+  assert.equal(arc.radius, 1)
+  assertApprox(arc.startAngle, 0)
+  assertApprox(arc.endAngle, Math.PI)
+  // 外部 glTF（没有 extras 提示）才是折线：LINES 拓扑用例覆盖了那条路径。
+  assert.equal(countPrimitive(imported.document, 'polyline'), 0)
   assert.deepEqual(documentBounds(imported.document), { min: [-2, -2, 0], max: [2, 2, 0] })
   assertValid(imported.document)
 })
 
+test('六种初等曲线：Bio→glTF→Bio 按 extras 提示精确重建，采样误差 <1e-9', () => {
+  const shapes = [
+    ['line', lineToNurbs([0, 0, 0], [3, 4, 0])],
+    ['polyline', polylineToNurbs([[0, 0, 0], [3, 0, 0], [3, 4, 0]], false)],
+    ['circle', circleToNurbs([1, 2, 0], [0, 0, 1], 2)],
+    ['arc', arcToNurbs([0, 0, 0], [0, 0, 1], 2, 0.2, 2.6)],
+    ['ellipse', ellipseToNurbs([0, 0, 0], [0, 0, 1], 3, 2, 0.3)],
+    ['spline', splineToNurbs([[0, 0, 0], [1, 2, 0], [2, -1, 0], [3, 0, 0]], false)],
+  ] as const
+  const document: ArchDocument = {
+    format: 'bio-arch',
+    version: 5,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: shapes.length, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
+    objects: shapes.map(([, shape], index) => curveObject(shape, `cv-${index + 1}`)),
+  }
+  assertValid(document)
+  const exported = exportGltf(document)
+  assert.deepEqual(exported.warnings, [])
+  const { json } = splitGlb(exported.bytes)
+  // 提示确实写进了 node extras（circle 的参数可以被第三方/测试直接读到）。
+  const circleNode = nodeForObject(json, 'cv-3')
+  const circleBio = requireRecord(requireRecord(circleNode['extras'], 'circle.extras')['bio'], 'circle.extras.bio')
+  const circleHint = requireRecord(circleBio['primitive'], 'circle.extras.bio.primitive')
+  assert.equal(circleHint['kind'], 'circle')
+  assertApprox(circleHint['radius'], 2, 1e-12)
+
+  const imported = importGltf(exported.bytes)
+  assert.deepEqual(imported.warnings, [])
+  assert.equal(imported.document.objects.length, shapes.length)
+  for (let index = 0; index < shapes.length; index += 1) {
+    const [name] = shapes[index] ?? []
+    const before = document.objects[index]
+    const after = imported.document.objects[index]
+    if (before?.kind !== 'nurbs-curve' || after?.kind !== 'nurbs-curve') {
+      assert.fail(`往返对象都应是 nurbs-curve（${String(name)}）`)
+    }
+    assert.equal(after.primitive?.kind, name, `${String(name)} 的派生提示应保持`)
+    let maxError = 0
+    for (let step = 0; step <= 64; step += 1) {
+      const parameter = step / 64
+      const expected = evaluateNurbsCurve(before, parameter)
+      const actual = evaluateNurbsCurve(after, parameter)
+      assert.ok(expected !== undefined && actual !== undefined)
+      maxError = Math.max(
+        maxError,
+        Math.hypot(expected[0] - actual[0], expected[1] - actual[1], expected[2] - actual[2]),
+      )
+    }
+    assert.ok(maxError < 1e-9, `${String(name)} 往返误差 ${maxError} 应 < 1e-9`)
+  }
+  assertValid(imported.document)
+})
+
 test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线段', () => {
-  // 直线：两个端点本身也是 POINTS 对象，导入应复用它们。
+  // 直线：两个端点本身也是 POINTS 对象；线段导入落成 nurbs-curve + line 提示。
   const lineDocument: ArchDocument = {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -568,19 +664,16 @@ test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] },
+      curveObject(lineToNurbs([0, 0, 0], [1, 0, 0]), 'cv-1'),
     ],
   }
   const lineImported = importGltf(exportGltf(lineDocument).bytes)
   assert.deepEqual(lineImported.warnings, [])
   assert.deepEqual(
     lineImported.document.objects.map((object) => object.kind),
-    ['point', 'point', 'line'],
+    ['point', 'point', 'nurbs-curve'],
   )
-  const line = lineImported.document.objects.find(
-    (object): object is Extract<GeoObjectDef, { kind: 'line' }> => object.kind === 'line',
-  )
-  assert.ok(line !== undefined)
+  const line = requirePrimitive(lineImported.document, 'line')
   assert.deepEqual(line.start, [0, 0, 0])
   assert.deepEqual(line.end, [1, 0, 0])
 
@@ -596,7 +689,7 @@ test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线
     branched.warnings.some((warning) => warning.includes('分叉')),
     branched.warnings.join('；'),
   )
-  assert.equal(countByKind(branched.document, 'line'), 3)
+  assert.equal(countPrimitive(branched.document, 'line'), 3)
   // v3：LINES 自带坐标，不再为线段顶点创建 point 对象。
   assert.equal(countByKind(branched.document, 'point'), 0)
   assertValid(branched.document)
@@ -632,7 +725,7 @@ test('节点 TRS 烘焙 + 交错 bufferView：POINTS 按世界坐标落点', () 
 test('不支持的对象：导出逐条告警并跳过，不伪造几何', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -642,13 +735,10 @@ test('不支持的对象：导出逐条告警并跳过，不伪造几何', () =>
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [0, 1, 0] },
-      {
-        kind: 'polyline',
-        id: 'cv-1',
-        layerId: 'ly-1',
-        points: [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
-        closed: true,
-      },
+      curveObject(
+        polylineToNurbs([[0, 0, 0], [1, 0, 0], [0, 1, 0]], true),
+        'cv-1',
+      ),
       {
         kind: 'planar-surface',
         id: 'sf-1',
@@ -668,7 +758,7 @@ test('不支持的对象：导出逐条告警并跳过，不伪造几何', () =>
   const imported = importGltf(exported.bytes)
   assert.equal(countByKind(imported.document, 'planar-surface'), 0)
   assert.equal(countByKind(imported.document, 'point'), 3)
-  assert.equal(countByKind(imported.document, 'polyline'), 1)
+  assert.equal(countPrimitive(imported.document, 'polyline'), 1)
 })
 
 test('不合法文档导出直接抛 bio-gltf-invalid（不输出半份文件）', () => {
@@ -682,7 +772,7 @@ test('不合法文档导出直接抛 bio-gltf-invalid（不输出半份文件）
 test('块对象：导出逐条 warning 跳过，不报错也不伪造几何（P237/B1 映射后续再做）', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -694,7 +784,7 @@ test('块对象：导出逐条 warning 跳过，不报错也不伪造几何（P2
         id: 'blk-1',
         layerId: 'ly-1',
         name: '窗',
-        objects: [{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }],
+        objects: [curveObject(lineToNurbs([0, 0, 0], [1, 0, 0]), 'cv-1')],
       },
       {
         kind: 'block-instance',

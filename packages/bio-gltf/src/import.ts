@@ -1,10 +1,13 @@
 /**
- * glTF 2.0 / GLB → ArchDocument v2。
+ * glTF 2.0 / GLB → ArchDocument v5。
  *
  * 支持范围（M6）：
  *  - 容器：GLB（magic `glTF`）与 glTF JSON + 内嵌 base64 `data:` buffer；
  *  - 几何：TRIANGLES primitive → `ms-N` 网格；POINTS → `pt-N` 点；
- *    LINES → 连续段还原为 `polyline`，孤立线段还原为 `line`；
+ *    LINES → `nurbs-curve`：导出时写进 `extras.bio.primitive` 的派生提示优先
+ *    （Bio→Bio 往返按构造器精确重建线/折线/圆/弧/椭圆/样条）；没有提示的
+ *    LINES（外部文件）才按顶点拓扑还原成 line/polyline——曲线统一后文档只有
+ *    `nurbs-curve` 一种曲线；
  *  - 图层：导出时写在 `scenes[].extras.bio.layers` 的图层表原样恢复，
  *    没有则全部进默认图层 `ly-1`；
  *  - 单位：glTF 规范本身是米；`asset.extras.bio.units` 非米时显式告警，
@@ -12,19 +15,28 @@
  *
  * 拓扑判定（LINES）是这里唯一的启发式：按**端点坐标**把线段连成图，只有
  * “一条链”或“一个环”才还原成折线；分叉/重复边无法确定先后顺序时告警并退化成
- * 独立线段，绝不猜一个可能改变几何的连接顺序。
+ * 独立线段，绝不猜一个可能改变几何的连接顺序。还原后的曲线一律经
+ * `lineToNurbs` / `polylineToNurbs` 写成精确 NURBS，不再造旧 line/polyline kind。
  */
 
 import {
   ARCH_DOCUMENT_VERSION,
   GEO_MESH_MAX_BYTES,
+  arcToNurbs,
+  circleToNurbs,
+  ellipseToNurbs,
   encodeMesh,
+  lineToNurbs,
+  polylineToNurbs,
+  splineToNurbs,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
   GeoCounters,
+  GeoCurvePrimitive,
   GeoLayerId,
+  GeoNurbsCurveShape,
   GeoObjectDef,
   GeoPointDef,
   GeoStyle,
@@ -884,39 +896,158 @@ function addPointObject(
   return true
 }
 
-function addLineObject(
-  context: ImportContext,
-  start: Vec3,
-  end: Vec3,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-): void {
-  if (!reserveObject(context, 'curve')) return
-  context.counters.curve += 1
-  const id = `cv-${context.counters.curve}`
-  context.objects.push(
-    attachStyle(
-      { kind: 'line', id, layerId, start, end } as const,
-      style,
-    ),
-  )
+function readVec3(value: unknown): Vec3 | undefined {
+  if (!Array.isArray(value) || value.length !== 3) return undefined
+  const [x, y, z] = value
+  if (
+    typeof x !== 'number' || !Number.isFinite(x) ||
+    typeof y !== 'number' || !Number.isFinite(y) ||
+    typeof z !== 'number' || !Number.isFinite(z)
+  ) {
+    return undefined
+  }
+  return [x, y, z]
 }
 
-function addPolylineObject(
+function readVec3List(value: unknown): Vec3[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  // extras 不经过 POSITION 的顶点预算，这里用同一个全局上限兜底，避免恶意
+  // extras 里的超长拟合点/折线数组再放大一次内存。
+  if (value.length > MAX_TOTAL_VERTICES) return undefined
+  const points: Vec3[] = []
+  for (const entry of value) {
+    const point = readVec3(entry)
+    if (point === undefined) return undefined
+    points.push(point)
+  }
+  return points
+}
+
+/**
+ * 读 `extras.bio.primitive`（导出端写入的派生提示）。
+ *
+ * 逐字段做形状校验：extras 是外部可改的 JSON，字段缺失/NaN/类型不对一律
+ * 当作“没有提示”，退回按 LINES 顶点还原，绝不让坏 extras 抛断整份导入。
+ */
+function readCurvePrimitive(value: unknown): GeoCurvePrimitive | undefined {
+  if (!isRecord(value)) return undefined
+  switch (value['kind']) {
+    case 'line': {
+      const start = readVec3(value['start'])
+      const end = readVec3(value['end'])
+      if (start === undefined || end === undefined) return undefined
+      return { kind: 'line', start, end }
+    }
+    case 'polyline': {
+      const vertices = readVec3List(value['vertices'])
+      const closed = value['closed']
+      if (vertices === undefined || typeof closed !== 'boolean') return undefined
+      return { kind: 'polyline', vertices, closed }
+    }
+    case 'circle': {
+      const center = readVec3(value['center'])
+      const normal = readVec3(value['normal'])
+      const radius = readFiniteNumber(value['radius'])
+      if (center === undefined || normal === undefined || radius === undefined) return undefined
+      return { kind: 'circle', center, normal, radius }
+    }
+    case 'arc': {
+      const center = readVec3(value['center'])
+      const normal = readVec3(value['normal'])
+      const radius = readFiniteNumber(value['radius'])
+      const startAngle = readFiniteNumber(value['startAngle'])
+      const endAngle = readFiniteNumber(value['endAngle'])
+      if (
+        center === undefined || normal === undefined || radius === undefined ||
+        startAngle === undefined || endAngle === undefined
+      ) {
+        return undefined
+      }
+      return { kind: 'arc', center, normal, radius, startAngle, endAngle }
+    }
+    case 'ellipse': {
+      const center = readVec3(value['center'])
+      const normal = readVec3(value['normal'])
+      const majorRadius = readFiniteNumber(value['majorRadius'])
+      const minorRadius = readFiniteNumber(value['minorRadius'])
+      const rotation = readFiniteNumber(value['rotation'])
+      if (
+        center === undefined || normal === undefined || majorRadius === undefined ||
+        minorRadius === undefined || rotation === undefined
+      ) {
+        return undefined
+      }
+      return { kind: 'ellipse', center, normal, majorRadius, minorRadius, rotation }
+    }
+    case 'spline': {
+      const fitPoints = readVec3List(value['fitPoints'])
+      const closed = value['closed']
+      if (fitPoints === undefined || typeof closed !== 'boolean') return undefined
+      return { kind: 'spline', fitPoints, closed }
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * 派生提示 → 精确 NURBS 形状（复用 bio-geo 的构造器）。
+ *
+ * 构造器负责规范形与退化判定；返回 undefined（半径非正、点数不足、相邻拟合点
+ * 重合等）时调用方退回 LINES 顶点还原，并告警。
+ */
+function shapeFromPrimitive(primitive: GeoCurvePrimitive): GeoNurbsCurveShape | undefined {
+  switch (primitive.kind) {
+    case 'line':
+      return lineToNurbs(primitive.start, primitive.end)
+    case 'polyline':
+      return polylineToNurbs(primitive.vertices, primitive.closed)
+    case 'circle':
+      return circleToNurbs(primitive.center, primitive.normal, primitive.radius)
+    case 'arc':
+      return arcToNurbs(
+        primitive.center,
+        primitive.normal,
+        primitive.radius,
+        primitive.startAngle,
+        primitive.endAngle,
+      )
+    case 'ellipse':
+      return ellipseToNurbs(
+        primitive.center,
+        primitive.normal,
+        primitive.majorRadius,
+        primitive.minorRadius,
+        primitive.rotation,
+      )
+    case 'spline':
+      return splineToNurbs(primitive.fitPoints, primitive.closed)
+  }
+}
+
+/**
+ * 曲线 → `nurbs-curve`（曲线统一后文档只存这一种曲线，初等参数是派生提示）。
+ *
+ * 形状由调用方决定：有 `extras.bio.primitive` 时按构造器精确重建；没有提示的
+ * 外部 LINES 才按顶点拓扑还原成 line / polyline——从采样折点反推圆/弧会得到
+ * 错误几何，所以那条路径不猜初等类型。
+ */
+function addNurbsCurveObject(
   context: ImportContext,
-  points: readonly Vec3[],
-  closed: boolean,
+  shape: GeoNurbsCurveShape | undefined,
+  label: string,
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
 ): void {
+  if (shape === undefined) {
+    context.warnings.push(`${label} 的顶点不足或相邻顶点重合，已跳过`)
+    return
+  }
   if (!reserveObject(context, 'curve')) return
   context.counters.curve += 1
   const id = `cv-${context.counters.curve}`
   context.objects.push(
-    attachStyle(
-      { kind: 'polyline', id, layerId, points, closed } as const,
-      style,
-    ),
+    attachStyle({ ...shape, kind: 'nurbs-curve' as const, id, layerId }, style),
   )
 }
 
@@ -1025,10 +1156,23 @@ function importLines(
       context.warnings.push(`${label} 的连续段不足，已跳过一条${closed ? '闭合' : ''}折线`)
       return
     }
-    addPolylineObject(context, keys.map(positionOf), closed, layerId, style)
+    // 2 顶点开放折线在构造器里就是直线（返回 line 提示），几何精确一致。
+    addNurbsCurveObject(
+      context,
+      polylineToNurbs(keys.map(positionOf), closed),
+      `${label} 的一条${closed ? '闭合' : ''}折线`,
+      layerId,
+      style,
+    )
   }
   const addIsolatedLine = (keyA: string, keyB: string): void => {
-    addLineObject(context, positionOf(keyA), positionOf(keyB), layerId, style)
+    addNurbsCurveObject(
+      context,
+      lineToNurbs(positionOf(keyA), positionOf(keyB)),
+      `${label} 的一条线段`,
+      layerId,
+      style,
+    )
   }
 
   const visited = new Set<string>()
@@ -1163,6 +1307,7 @@ function importPrimitive(
   primitive: Record<string, unknown>,
   matrix: Mat4,
   layerId: GeoLayerId,
+  curvePrimitiveHint: GeoCurvePrimitive | undefined,
 ): void {
   const label = primitiveDescription(nodeName, primitiveIndex)
   const attributes = primitive['attributes']
@@ -1246,6 +1391,24 @@ function importPrimitive(
   }
 
   if (mode === MODE_LINES) {
+    // Bio→Bio 往返：导出端把派生提示写在 extras.bio.primitive，这里按构造器精确
+    // 重建圆/弧/椭圆/样条（glTF 本体只有采样折线，无法从折点反推这些参数）。
+    if (curvePrimitiveHint !== undefined) {
+      const shape = shapeFromPrimitive(curvePrimitiveHint)
+      if (shape !== undefined) {
+        addNurbsCurveObject(
+          context,
+          shape,
+          `${label}（extras.bio.primitive=${curvePrimitiveHint.kind}）`,
+          layerId,
+          style,
+        )
+        return
+      }
+      context.warnings.push(
+        `${label} 的 extras.bio.primitive（${curvePrimitiveHint.kind}）参数退化，已退回按折线还原`,
+      )
+    }
     if (indices.length < 2) {
       context.warnings.push(`${label} 的 LINES 顶点不足 2 个，已跳过`)
       return
@@ -1427,7 +1590,16 @@ function importNode(
     context.warnings.push(`节点「${nodeName}」带有非单位变换，已把 TRS/matrix 烘焙到几何坐标`)
   }
   const world = mat4Multiply(parentMatrix, local)
-  const layerId = resolveLayerId(context, bioOf(node)?.['layerId'])
+  const nodeBio = bioOf(node)
+  const layerId = resolveLayerId(context, nodeBio?.['layerId'])
+  // 只有 Bio 导出的 nurbs-curve 才可能带派生提示；其它 kind 的同名字段不认。
+  // 提示按**局部坐标**保存，而 LINES 顶点会被烘焙到世界坐标：节点带非单位变换时
+  // 提示与顶点口径不一致，此时忽略提示、走采样折线路径（Bio 自己的导出从不写
+  // 节点变换，所以正常往返不受影响）。
+  const curvePrimitiveHint =
+    isIdentityMatrix(world) && nodeBio?.['kind'] === 'nurbs-curve'
+      ? readCurvePrimitive(nodeBio['primitive'])
+      : undefined
 
   if (node['mesh'] !== undefined) {
     const meshIndex = readIndex(node['mesh'], context.meshes.length)
@@ -1447,7 +1619,10 @@ function importNode(
             context.warnings.push(`${primitiveDescription(nodeName, primitiveIndex)} 不是对象，已跳过`)
             return
           }
-          importPrimitive(context, nodeName, primitiveIndex, primitive, world, layerId)
+          // 提示是节点级字段，只对“单 primitive 的曲线节点”生效；多 primitive 的
+          // 外部 mesh 若照搬同一个提示会重复生成同一条曲线。
+          const hint = primitives.length === 1 ? curvePrimitiveHint : undefined
+          importPrimitive(context, nodeName, primitiveIndex, primitive, world, layerId, hint)
         })
       }
     }

@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "3dm（Rhino/OpenNURBS）交换格式：导入为 ArchDocument v2、导出为 3dm 字节（rhino3dm wasm）",
+  "description": "3dm（Rhino/OpenNURBS）交换格式：导入为 ArchDocument v5、导出为 3dm 字节（rhino3dm wasm）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

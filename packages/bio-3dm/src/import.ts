@@ -1,5 +1,5 @@
 /**
- * 3dm → ArchDocument v3（P231 起曲线自带坐标）。
+ * 3dm → ArchDocument v5（曲线统一为 nurbs-curve + primitive）。
  *
  * 三条不变量（与 AGENTS“不静默降级”一致）：
  *
