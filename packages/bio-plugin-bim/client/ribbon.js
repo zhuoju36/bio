@@ -1,21 +1,23 @@
 /**
- * BIM 功能区：**「开始」页签的文件组** + 「BIM 查看」页签的显示命令。
+ * BIM 功能区：「BIM 查看」页签的**文件组** + 显示/选择命令。
  *
  * ## 命令放在哪
  *
  * | 页签 | 分组 | 命令 |
  * |---|---|---|
- * | 开始（宿主 `file` 页签） | 文件 | 打开 IFC、关闭 |
+ * | BIM 查看 | 文件 | 新建、打开、保存、另存为、导入 IFC、卸载 IFC |
  * | BIM 查看 | 显示 | 楼层过滤、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
  * | BIM 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
  *
- * 为什么打开/关闭挪到「开始」：文件的打开/关闭是**会话级**动作，用户找它时
- * 视线扫的是最左侧的「开始 → 文件」（Office/SAP 的共同习惯）；「BIM 查看」
- * 只留"看哪一段模型"的显示命令，页签语义因此更干净。
+ * 文件组是**项目文档**（`bim-project`）的操作，不是宿主的"新建/保存文档"：
+ * 项目文档只存链接与视图状态，所以它属于 BIM 查看器自己的页签；放最左
+ * （order 1–4）是因为它的使用频率比楼层过滤低、但语义上最"先"（先有项目
+ * 才有模型）。导入/卸载 IFC 是链接管理，紧跟在文件组后面（order 5–6），
+ * 启用条件与任务契约一致：新建/打开/导入恒可用，保存/另存为需要"至少一个
+ * 链接或已打开项目"，卸载需要"有链接"。
  *
  * 全部是**查看/显示**动作，刻意不注册建模/荷载/分析类命令——ADR-0058 §4
  * 定死了只读边界，给一个灰色占位按钮也会让用户以为以后能在这里建模。
- * 按钮的可用性全部读 store 的当前状态：没有打开文件时，只有「打开」可用。
  *
  * ## 宿主默认文件命令
  *
@@ -31,18 +33,20 @@
  *  - 按 id 而不是按文字/语言：切语言后仍然命中；
  *  - 按「开始」页签作用域：只影响这一个页签，别的页签/快捷键注册不受牵连；
  *  - 不删除命令对象：宿主自己的快捷键/其它入口仍然工作，我们只负责
- *    "BIM 的开始页文件组只显示 BIM 的两个按钮"这个界面事实。
+ *    "BIM 的开始页文件组只显示 BIM 的项目命令"这个界面事实。
  *
  * 这比在 DOM 里删节点稳（ribbon 每次 `renderAll()` 会重建按钮，删了还会回来），
  * 也比拦截 `registerRibbonCommand` 干净（那会把宿主注册顺序变成隐式契约）。
  */
 
-import { filterText } from './logic.js'
+import { confirmAction, promptFields, promptPath, unloadLinkDialog } from './bim-dialogs.js'
+import { BIM_DISCIPLINES, DEFAULT_PROJECT_NAME } from './project-store.js'
+import { disciplineLabel, projectFilterText } from './logic.js'
 import { selectionText } from './selection-messages.js'
 
 export const BIM_RIBBON_TAB_ID = 'bim'
 
-/** 宿主平台页签 id：标题就是「开始」。文件命令注册到这里。 */
+/** 宿主平台页签 id：标题就是「开始」。宿主文件命令注册在这里（要被隐藏）。 */
 export const BIM_FILE_TAB_ID = 'file'
 
 /** 页签描述（注册用的稳定对象）。 */
@@ -52,9 +56,12 @@ export const BIM_RIBBON_TAB = Object.freeze({
   order: 12,
   empty: {
     title: '暂无 BIM 命令',
-    hint: '打开一个 IFC 文件后，这里会出现楼层过滤、隐藏与缩放命令。',
+    hint: '用「打开」载入一个项目，或「导入 IFC」按路径加入模型。',
   },
 })
+
+/** 文件组 id / 标题（测试与验收按它断言组归属）。 */
+export const BIM_FILE_GROUP = Object.freeze({ id: 'file', label: '文件' })
 
 /**
  * 宿主注册的文件命令 id（BIM profile 下要从「开始 → 文件」组隐藏）。
@@ -81,13 +88,30 @@ export const HOST_FILE_COMMAND_IDS = Object.freeze([
   'host.file.export',
 ])
 
+const ICON_NEW =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M5 4h9l5 5v11H5z"/><path d="M14 4v5h5"/><path d="M12 11v6M9 14h6"/></svg>'
 const ICON_OPEN =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M3 7h6l2 2h10v10H3z"/><path d="M3 7V5h6l2 2"/></svg>'
-const ICON_CLOSE =
+const ICON_SAVE =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
-  'stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 4h12l4 4v12H4z"/><path d="M8 4v6h8V4"/><path d="M8 20v-6h8v6"/></svg>'
+const ICON_SAVE_AS =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 4h10l3 3v6"/><path d="M8 4v5h7V4"/><path d="M4 20h8"/><path d="M16 20l3-3M19 20l-3-3"/></svg>'
+const ICON_IMPORT =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 3v10"/><path d="M8 9l4 4 4-4"/><path d="M4 18h16"/></svg>'
+const ICON_UNLOAD =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>'
 const ICON_FLOOR =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -166,77 +190,235 @@ function hideHostFileCommands(api) {
   }
 }
 
+/** 项目文档文件对话框的默认占位路径（服务端路径；浏览器拿不到原生选择器）。 */
+const DEFAULT_PROJECT_PLACEHOLDER = '/tmp/项目.biobim.json'
+
+/**
+ * 缺失链接的重链提示：询问新路径；取消返回 null（跳过该链接）。
+ *
+ * @returns {(context: {link: object, probe: object}) => Promise<string|null>}
+ */
+function reconnectPrompt(api) {
+  return async (context) => {
+    const link = context?.link ?? {}
+    return promptPath(api, {
+      id: 'bio-bim-reconnect',
+      title: '重新链接 IFC',
+      label: '新的 IFC 文件路径',
+      value: typeof link.path === 'string' ? link.path : '',
+      placeholder: '/path/to/model.ifc',
+      confirmLabel: '重新链接',
+      message:
+        `链接「${link.displayName ?? link.id}」的文件不存在：${link.path ?? '（未知路径）'}。` +
+        '输入新的文件路径，或取消跳过这个链接。',
+      hint: '只更新项目里的链接路径，不会移动或删除任何文件。',
+    })
+  }
+}
+
+/** 专业下拉选项（导入 IFC 对话框）。 */
+function disciplineOptions() {
+  return BIM_DISCIPLINES.map((value) => ({ value, label: disciplineLabel(value) }))
+}
+
 /**
  * 生成命令描述符。
  *
  * @param {object} options
- * @param {ReturnType<import('./bim-store.js').createBimStore>} options.store
- * @param {{ ui?: { prompt?: Function, confirm?: Function }, notify?: Function }} options.api
+ * @param {ReturnType<import('./project-store.js').createProjectStore>} options.store
+ * @param {{ openDialog?: Function, openDialogShell?: Function,
+ *           ui?: { prompt?: Function, confirm?: Function }, notify?: Function }} options.api
  */
 export function createBimRibbonCommands({ store, api }) {
-  const isOpen = () => store.getState().sessionId !== null
-  const hasSelection = () => (store.getState().selectedIds ?? []).length > 0
-  const hasVisible = () => store.getVisibleIds().length > 0
+  const state = () => store.getState()
+  const hasLinks = () => state().links.length > 0
+  const hasSelection = () => (state().selection?.entries?.length ?? 0) > 0
+  const hasVisible = () => store.getVisibleElements().length > 0
+  const canSave = () => hasLinks() || state().projectPath !== null
+  const busy = () => state().status === 'opening' || state().importing === true
   const selectedHidden = () => {
-    const state = store.getState()
-    return state.selectedId !== null && state.hiddenElements.has(state.selectedId)
+    const selection = state().selection
+    if (selection?.primaryLinkId === null || selection?.primaryLinkId === undefined) return false
+    const link = state().links.find((item) => item.id === selection.primaryLinkId)
+    return link?.hiddenElements?.has?.(selection.primaryElementId) === true
   }
-  const disabledOpen = () => '请先打开 IFC 文件'
+  const disabledOpen = () => '当前没有可用的项目或链接'
   const disabledSelection = () => selectionText('selection.ribbon.noSelection')
   const disabledVisible = () => selectionText('selection.ribbon.noVisible')
 
+  /** 保存：有路径直接保存，没有就转「另存为」。 */
+  async function saveOrSaveAs() {
+    if (state().projectPath !== null) {
+      await store.saveProject()
+      return
+    }
+    await saveAs()
+  }
+
+  async function saveAs() {
+    const path = await promptPath(api, {
+      id: 'bio-bim-project-save-as',
+      title: '另存为 BIM 项目',
+      label: '项目文件路径',
+      value: state().projectPath ?? '',
+      placeholder: DEFAULT_PROJECT_PLACEHOLDER,
+      confirmLabel: '保存',
+      hint: '项目文档只保存链接与视图状态（不包含 IFC 字节/几何），默认扩展名 .biobim.json。',
+      validate: (value) => (/\.json$/i.test(value) ? null : '项目文件请使用 .json 结尾（推荐 .biobim.json）。'),
+    })
+    if (path === null) return
+    await store.saveProject(path)
+  }
+
   return [
+    // ── 文件组（项目文档） ─────────────────────────────────────
     {
-      id: 'bim.open',
-      tab: BIM_FILE_TAB_ID,
-      group: 'file',
-      groupLabel: '文件',
-      title: '打开 IFC',
-      order: 10,
+      id: 'bim.project-new',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_FILE_GROUP.id,
+      groupLabel: BIM_FILE_GROUP.label,
+      title: '新建',
+      order: 1,
       size: 'large',
-      icon: ICON_OPEN,
-      hint: '按宿主本地路径打开，或把 .ifc 拖进视口',
+      icon: ICON_NEW,
+      hint: '新建 BIM 项目：清空链接、选择与视图（不删除磁盘文件）',
       enabled: () => true,
       run: async () => {
-        const prompt = api?.ui?.prompt
-        if (typeof prompt !== 'function') {
-          api?.notify?.('当前宿主没有输入对话框（api.ui.prompt）；请在左栏「BIM 模型树」输入路径。', 'error')
-          return
-        }
-        let path
-        try {
-          path = await prompt({
-            title: '打开 IFC',
-            label: 'IFC 文件路径',
-            message: '输入宿主本地的 .ifc 文件路径（绝对路径或相对当前工作目录）。',
-            placeholder: '/path/to/model.ifc',
-            confirmLabel: '打开',
-            validate: (value) => (String(value ?? '').trim() === '' ? '路径不能为空' : null),
+        if (state().dirty) {
+          const confirmed = await confirmAction(api, {
+            id: 'bio-bim-project-new-confirm',
+            title: '新建 BIM 项目',
+            message: '当前项目有未保存的修改。新建会清空链接与视图状态，磁盘上的 IFC 文件不会被删除。',
+            confirmLabel: '新建',
           })
-        } catch (error) {
-          api?.notify?.(`输入路径失败：${error instanceof Error ? error.message : String(error)}`, 'error')
-          return
+          if (!confirmed) return
         }
-        if (path === null || String(path).trim() === '') return
-        await store.openPath(String(path).trim())
+        store.newProject()
       },
     },
     {
-      id: 'bim.close',
-      tab: BIM_FILE_TAB_ID,
-      group: 'file',
-      groupLabel: '文件',
-      title: '关闭',
-      order: 20,
+      id: 'bim.project-open',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_FILE_GROUP.id,
+      groupLabel: BIM_FILE_GROUP.label,
+      title: '打开',
+      order: 2,
       size: 'small',
-      icon: ICON_CLOSE,
-      hint: '关闭当前 IFC 会话（不修改文件）',
-      enabled: isOpen,
-      disabledReason: disabledOpen,
-      run: () => {
-        void store.close()
+      icon: ICON_OPEN,
+      hint: '打开 .biobim.json 项目文档（链接不存在时可重链）',
+      enabled: () => !busy(),
+      disabledReason: () => (busy() ? '正在打开/导入，请稍候' : ''),
+      run: async () => {
+        const path = await promptPath(api, {
+          id: 'bio-bim-project-open',
+          title: '打开 BIM 项目',
+          label: '项目文件路径',
+          placeholder: DEFAULT_PROJECT_PLACEHOLDER,
+          confirmLabel: '打开',
+          hint: '输入宿主本地的 .biobim.json 路径；缺失的链接会逐个询问是否重新链接。',
+        })
+        if (path === null) return
+        await store.openProject(path, { reconnect: reconnectPrompt(api) })
       },
     },
+    {
+      id: 'bim.project-save',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_FILE_GROUP.id,
+      groupLabel: BIM_FILE_GROUP.label,
+      title: '保存',
+      order: 3,
+      size: 'small',
+      icon: ICON_SAVE,
+      hint: '保存项目文档（链接与视图状态）；没保存过时等同「另存为」',
+      enabled: () => canSave() && !busy(),
+      disabledReason: () => (canSave() ? '正在打开/导入，请稍候' : '请先导入 IFC 或打开项目'),
+      run: () => saveOrSaveAs(),
+    },
+    {
+      id: 'bim.project-save-as',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_FILE_GROUP.id,
+      groupLabel: BIM_FILE_GROUP.label,
+      title: '另存为',
+      order: 4,
+      size: 'small',
+      icon: ICON_SAVE_AS,
+      hint: '把项目文档保存到新路径（之后「保存」写回这里）',
+      enabled: () => canSave() && !busy(),
+      disabledReason: () => (canSave() ? '正在打开/导入，请稍候' : '请先导入 IFC 或打开项目'),
+      run: () => saveAs(),
+    },
+    // ── 链接管理（同文件组，紧跟在项目命令后面） ───────────────
+    {
+      id: 'bim.import',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_FILE_GROUP.id,
+      groupLabel: BIM_FILE_GROUP.label,
+      title: '导入 IFC',
+      order: 5,
+      size: 'small',
+      icon: ICON_IMPORT,
+      hint: '按宿主本地路径导入一个 IFC 链接（同路径去重，追加到项目）',
+      enabled: () => !busy(),
+      disabledReason: () => (busy() ? '正在导入，请稍候' : ''),
+      run: async () => {
+        const values = await promptFields(api, {
+          id: 'bio-bim-import-ifc',
+          title: '导入 IFC',
+          description: '把一份 IFC 作为链接追加到当前项目；同一路径不会重复导入。',
+          hint: '路径是宿主本地绝对路径。显示名留空时用文件名。',
+          fields: [
+            {
+              key: 'path',
+              label: 'IFC 路径',
+              placeholder: '/path/to/model.ifc',
+              value: '',
+            },
+            { key: 'displayName', label: '显示名', placeholder: '例如：建筑', required: false },
+            {
+              key: 'discipline',
+              label: '专业',
+              value: 'other',
+              options: disciplineOptions(),
+              required: false,
+            },
+          ],
+          confirmLabel: '导入',
+          validate: (input) => (/\.ifc$/i.test(input.path) ? null : '请填写 .ifc 文件路径。'),
+        })
+        if (values === null) return
+        await store.importLink(values.path, {
+          ...(values.displayName === '' ? {} : { displayName: values.displayName }),
+          discipline: values.discipline,
+        })
+      },
+    },
+    {
+      id: 'bim.unload',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_FILE_GROUP.id,
+      groupLabel: BIM_FILE_GROUP.label,
+      title: '卸载 IFC',
+      order: 6,
+      size: 'small',
+      icon: ICON_UNLOAD,
+      hint: '从项目里移除一个链接（关闭会话，不删除磁盘文件）',
+      enabled: () => hasLinks() && !busy(),
+      disabledReason: () => (hasLinks() ? '正在打开/导入，请稍候' : '当前项目没有 IFC 链接'),
+      run: async () => {
+        const links = store.getLinks()
+        await unloadLinkDialog(api, {
+          links,
+          // 删除失败保留列表并显示原因（任务契约）：返回 {ok:false,message}。
+          onRemove: async (linkId) => {
+            const ok = await store.unloadLink(linkId)
+            return ok ? { ok: true } : { ok: false, message: '卸载失败，链接与视口保持不变。' }
+          },
+        })
+      },
+    },
+    // ── 显示组 ───────────────────────────────────────────────
     {
       id: 'bim.storey-filter',
       kind: 'dropdown',
@@ -247,21 +429,40 @@ export function createBimRibbonCommands({ store, api }) {
       order: 10,
       size: 'small',
       icon: ICON_FLOOR,
-      hint: '只显示某一个楼层；「全部楼层」恢复',
-      enabled: isOpen,
+      hint: '只显示某个链接的某一个楼层；「全部楼层」恢复',
+      enabled: () => hasLinks(),
       disabledReason: disabledOpen,
       options: () => {
-        const state = store.getState()
         const options = [{ value: 'all', label: '全部楼层' }]
-        for (const storey of state.index?.storeys ?? []) {
-          const count = state.index?.storeyCounts.get(storey.id) ?? 0
-          options.push({ value: storey.id, label: `${storey.name}（${count} 构件）` })
+        for (const link of state().links) {
+          for (const storey of link.index?.storeys ?? []) {
+            const count = link.index?.storeyCounts?.get(storey.id) ?? 0
+            options.push({
+              value: `${link.id}::${storey.id}`,
+              label: `${link.displayName} / ${storey.name}（${count} 构件）`,
+            })
+          }
         }
         return options
       },
-      selected: () => store.getState().soloStoreyId ?? 'all',
+      selected: () => {
+        for (const link of state().links) {
+          if (link.soloStoreyId !== null) return `${link.id}::${link.soloStoreyId}`
+        }
+        return 'all'
+      },
       select: (value) => {
-        store.setSoloStorey(value === 'all' ? null : value)
+        if (value === 'all' || typeof value !== 'string') {
+          for (const link of state().links) store.setSoloStorey(link.id, null)
+          return
+        }
+        const index = value.indexOf('::')
+        if (index <= 0) return
+        const linkId = value.slice(0, index)
+        const storeyId = value.slice(index + 2)
+        for (const link of state().links) {
+          store.setSoloStorey(link.id, link.id === linkId ? storeyId : null)
+        }
       },
     },
     {
@@ -273,7 +474,7 @@ export function createBimRibbonCommands({ store, api }) {
       order: 20,
       size: 'small',
       icon: ICON_ISOLATE,
-      hint: '只显示当前选中构件；「显示全部」恢复',
+      hint: '只显示选中构件所在链接的这一个构件；「显示全部」恢复',
       enabled: hasSelection,
       disabledReason: disabledSelection,
       run: () => {
@@ -283,9 +484,8 @@ export function createBimRibbonCommands({ store, api }) {
     // ── 选择组：全选 / 反选 / 取消选择 ─────────────────────────
     //
     // 独立成组（而不是塞进「显示」）：全选/反选是**选择集**操作，与楼层过滤/
-    // 隐藏/隔离是两类动作。组的显示顺序取组内最小 order（21），因此排在
-    // 「显示」组之后、紧接着"隐藏/隔离"的视线位置。候选集始终是
-    // `store.getVisibleIds()`，隐藏的楼层/隔离外的构件不会被全选偷偷加进来。
+    // 隐藏/隔离是两类动作。候选集始终是跨链接的当前可见构件，隐藏的楼层/
+    // 隔离外的构件不会被全选偷偷加进来。
     {
       id: 'bim.select-all',
       tab: BIM_RIBBON_TAB_ID,
@@ -353,7 +553,7 @@ export function createBimRibbonCommands({ store, api }) {
       order: 25,
       size: 'small',
       icon: ICON_HIDE,
-      hint: '把当前选中构件从显示中隐藏；「显示全部」恢复',
+      hint: '把选中构件从显示中隐藏（只影响所属链接）；「显示全部」恢复',
       enabled: () => hasSelection() && !selectedHidden(),
       disabledReason: () => (hasSelection() ? '选中构件已隐藏；用「显示全部」恢复' : disabledSelection()),
       run: () => {
@@ -369,8 +569,8 @@ export function createBimRibbonCommands({ store, api }) {
       order: 30,
       size: 'small',
       icon: ICON_ALL,
-      hint: '清除隔离、楼层过滤与逐层/逐构件隐藏',
-      enabled: isOpen,
+      hint: '清除所有链接的隔离、楼层过滤与逐层/逐构件隐藏',
+      enabled: () => hasLinks(),
       disabledReason: disabledOpen,
       run: () => {
         store.showAll()
@@ -385,7 +585,7 @@ export function createBimRibbonCommands({ store, api }) {
       order: 35,
       size: 'small',
       icon: ICON_ZOOM_SELECTION,
-      hint: '把相机移到当前选中构件的包围盒',
+      hint: '把相机移到选中构件的包围盒',
       enabled: hasSelection,
       disabledReason: disabledSelection,
       run: () => {
@@ -401,8 +601,8 @@ export function createBimRibbonCommands({ store, api }) {
       order: 40,
       size: 'small',
       icon: ICON_ZOOM,
-      hint: '把相机移到当前可见几何的包围盒',
-      enabled: isOpen,
+      hint: '把相机移到所有可见链接的包围盒',
+      enabled: () => hasLinks(),
       disabledReason: disabledOpen,
       run: () => {
         store.fitAll()
@@ -414,8 +614,8 @@ export function createBimRibbonCommands({ store, api }) {
 /**
  * 注册页签 + 命令，返回一个统一注销函数。
  *
- * 老宿主没有功能区时**显式提示**而不是静默：面板仍然可用（左栏/拖拽打开），
- * 但用户应该知道按钮去哪了。
+ * 老宿主没有功能区时**显式提示**而不是静默：面板仍然可用（左栏/功能区缺失
+ * 时导入只能依赖 API），但用户应该知道按钮去哪了。
  */
 export function registerBimRibbon(api, store) {
   const registerTab =
@@ -432,7 +632,7 @@ export function registerBimRibbon(api, store) {
         : undefined
   if (typeof registerTab !== 'function' || typeof registerCommand !== 'function') {
     api?.notify?.(
-      '当前宿主没有功能区 API（registerRibbonTab / registerRibbonCommand）：BIM 命令只能在左栏与拖拽入口使用。',
+      '当前宿主没有功能区 API（registerRibbonTab / registerRibbonCommand）：BIM 项目命令不可用，只能通过调试句柄操作。',
       'warn',
     )
     return () => {}
@@ -447,17 +647,9 @@ export function registerBimRibbon(api, store) {
   }
 }
 
-/**
- * 页签按钮的 tooltip 文案（诊断/测试用）。
- *
- * 单独导出是为了让"楼层过滤当前是什么状态"可断言，而不必去读 DOM。
- */
+/** 页签按钮的 tooltip 文案（诊断/测试用）。 */
 export function ribbonStatusText(store) {
   const state = store.getState()
-  if (state.sessionId === null) return '未打开 IFC'
-  const view = store.getView()
-  const soloName = state.soloStoreyId === null
-    ? undefined
-    : state.index?.storeys.find((item) => item.id === state.soloStoreyId)?.name
-  return filterText({ ...view, soloStoreyName: soloName })
+  if (state.projectPath === null && state.links.length === 0) return `未打开项目（${DEFAULT_PROJECT_NAME}）`
+  return projectFilterText(state.links)
 }

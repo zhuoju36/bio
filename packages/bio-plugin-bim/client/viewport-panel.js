@@ -1,13 +1,25 @@
 /**
- * 主视口面板：three 场景 + BIM `SceneProvider` + 拖拽打开。
+ * 主视口面板（**多链接**）：three 场景 + 每链接一个 BIM `SceneProvider`。
  *
  * 视口宿主由 `@building-in-one/bio-viewport` 提供（import map 已映射）；如果
  * profile 装了 `bio-plugin-viewport`，优先用它的全局注册表
  * `globalThis.__bioViewport3d`（DPR/循环策略与其它专业一致），否则直接
  * `createViewportHost`（库可用即可的回退，与结构视口同一策略）。
  *
- * 本文件**不处理 IFC 解析**：chunk 由 store 通过 `/api/ifc/*` 拉好，
- * `scene-provider.js` 只负责把 typed array 塞进 BufferGeometry。
+ * ## 多链接的实现口径
+ *
+ * - **一个链接一个 provider**：每链接的 pages/mesh/高亮/楼层过滤都在自己的
+ *   provider 里，互不影响；链接级可见性就是 `provider.setVisible()` 改
+ *   group.visible。
+ * - **拾取取最近**：`pickProviders([provider])` 返回的是"该 provider 内最近的
+ *   命中"，跨链接再按 `hit.distance` 取最小。命中结果带 `linkId`，选择写进
+ *   `(linkId, elementId)`。
+ * - **框选跨链接**：候选 id 用 `linkId\u0000elementId` 复合键喂给纯逻辑
+ *   `selectElementsInBox`，再按链接拆回项目 store。
+ * - **缩放**：`visibleBounds()` 合并所有可见 provider；隐藏链接不参与。
+ *
+ * 本文件**不处理 IFC 解析**：chunk 由链接会话 store 通过 `/api/ifc/*?link=`
+ * 拉好，`scene-provider.js` 只负责把 typed array 塞进 BufferGeometry。
  */
 
 import * as THREE from 'three'
@@ -20,7 +32,7 @@ import {
   selectElementsInBox,
 } from './box-select.js'
 import { createEl, injectPanelStyles } from './dom.js'
-import { formatElapsed, visibleElementCount } from './logic.js'
+import { elementLabel, formatElapsed, selectionKey, splitSelectionKey } from './logic.js'
 import { applyRhinoMouseControls } from './mouse-controls.js'
 import { createBimSceneProvider, BIM_SCENE_PROVIDER_ID } from './scene-provider.js'
 import { selectionBoxModeLabel, selectionText } from './selection-messages.js'
@@ -37,6 +49,11 @@ const HIGHLIGHT_FALLBACK = 0xffb454
 
 /** 左键位移超过 4 CSS px 才算框选，否则仍按点选处理（与旧点选阈值一致）。 */
 const BOX_DRAG_THRESHOLD = 4
+
+/** 每链接 provider 的注册 id（宿主按 id 去重，必须全局唯一）。 */
+export function linkProviderId(linkId) {
+  return `${BIM_SCENE_PROVIDER_ID}:${linkId}`
+}
 
 /**
  * 读宿主主题变量；WebGL 颜色也尽量跟随 CSS token，而不是在 JS 里另写一套色值。
@@ -85,7 +102,7 @@ export function readTokenColor(root, name, fallback) {
 }
 
 /**
- * @param {ReturnType<import('./bim-store.js').createBimStore>} store
+ * @param {ReturnType<import('./project-store.js').createProjectStore>} store
  * @param {{ injectStylesOnce?: Function, notify?: Function }} api
  */
 export function createViewportPanel(store, api) {
@@ -105,10 +122,9 @@ export function createViewportPanel(store, api) {
       status.dataset.bimViewportStatus = ''
       const empty = createEl(doc, 'div', 'bio-bim-viewport-empty')
       empty.dataset.bimViewportEmpty = ''
-      empty.textContent = '等待打开 IFC 文件。把 .ifc 文件拖到这里，或在左栏输入路径。'
-      const drop = createEl(doc, 'div', 'bio-bim-drop', '松开以打开 IFC 文件')
-      const hint = createEl(doc, 'div', 'bio-bim-hint', '拖拽 .ifc 文件到视口也可打开')
-      root.append(canvasHost, status, empty, drop, hint)
+      empty.textContent = '项目里还没有 IFC 链接。用「导入 IFC」按路径加入，或打开一个项目。'
+      const hint = createEl(doc, 'div', 'bio-bim-hint', '用「BIM 查看 → 导入 IFC」按路径加入模型')
+      root.append(canvasHost, status, empty, hint)
 
       /**
        * 框选矩形（DOM overlay）。
@@ -126,26 +142,132 @@ export function createViewportPanel(store, api) {
       container.append(root)
 
       let host = null
-      let provider = null
+      /** linkId → provider（一个链接一组 pages/mesh）。 */
+      const providers = new Map()
+      /** linkId → 上次入场景的几何身份（页前缀/索引），避免重复重建。 */
+      const lastGeometry = new Map()
       let picker = null
       let unsubscribe = () => {}
       let unregisterViewport = () => {}
       let disposeMouseControls = () => {}
-      let lastChunks = null
-      let lastPages = null
-      let lastIndex = null
       let fitted = false
 
+      /** 画布在客户端坐标里的矩形（框选/投影共用同一个基准）。 */
+      const canvasRect = () => {
+        const element = host?.domElement ?? canvasHost
+        return element.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 }
+      }
+
+      const visibleProviders = () => {
+        const list = []
+        for (const [linkId, provider] of providers) {
+          if (store.linkVisible(linkId) === false) continue
+          list.push([linkId, provider])
+        }
+        return list
+      }
+
+      // ── provider 生命周期 ─────────────────────────────────────
+
+      function createProvider(link) {
+        const provider = createBimSceneProvider({
+          id: linkProviderId(link.id),
+          // getView 每次调用时从项目 store 取最新过滤状态：provider 不需要
+          // 在创建时捕获一份会过期的快照。
+          getView: () => store.getLinkView(link.id),
+          // 高亮色跟主题 token 走：浅色主题下 `--bio-warn` 是深一档的赭黄，
+          // 仍能在浅背景上辨认；无 token 时 provider 内部回退 #ffb454。
+          highlightColor: readTokenColor(root, '--bio-warn', HIGHLIGHT_FALLBACK),
+        })
+        try {
+          host.addSceneProvider(provider)
+          // 合并页后拾取走 provider 的 faceIndex → elementId 映射；同一个对象
+          // 在宿主里分别登记为 scene provider / pick provider（两类注册表独立）。
+          if (typeof host.addPickProvider === 'function') host.addPickProvider(provider)
+        } catch (error) {
+          console.warn('[bio-plugin-bim] 注册链接视口失败', error)
+        }
+        providers.set(link.id, provider)
+        lastGeometry.set(link.id, { pages: null, chunks: null, index: null })
+        return provider
+      }
+
+      function disposeProvider(linkId) {
+        const provider = providers.get(linkId)
+        if (provider === undefined) return
+        providers.delete(linkId)
+        lastGeometry.delete(linkId)
+        try {
+          host?.removeSceneProvider?.(provider.id)
+          if (typeof host?.removePickProvider === 'function') host.removePickProvider(provider.id)
+        } catch (error) {
+          console.warn('[bio-plugin-bim] 释放链接视口失败', error)
+        }
+      }
+
+      /**
+       * 把项目状态同步到场景：增删 provider、增量喂几何、应用过滤/高亮。
+       *
+       * 几何只在前缀身份或索引变化时入场景（store 每页都给"旧页前缀 + 新页"
+       * 新数组），避免选择/隐藏触发的 emit 重放整份几何。
+       */
+      function syncProviders(state) {
+        if (host === null) return false
+        const present = new Set(state.links.map((link) => link.id))
+        for (const linkId of [...providers.keys()]) {
+          if (!present.has(linkId)) disposeProvider(linkId)
+        }
+        let geometryArrived = false
+        for (const link of state.links) {
+          let provider = providers.get(link.id)
+          if (provider === undefined) provider = createProvider(link)
+          provider.setVisible(link.visible !== false)
+
+          const pages = Array.isArray(link.pages) ? link.pages : []
+          const isV2 = link.geometry?.format === 'BIFC2' && pages.length > 0
+          const previous = lastGeometry.get(link.id) ?? { pages: null, chunks: null, index: null }
+          if (isV2) {
+            if (pages !== previous.pages || link.index !== previous.index) {
+              provider.setPages(pages, link.index)
+              lastGeometry.set(link.id, { pages, chunks: null, index: link.index })
+              geometryArrived = true
+            }
+          } else if (link.chunks !== previous.chunks || link.index !== previous.index) {
+            provider.setModel(link.chunks, link.index)
+            lastGeometry.set(link.id, { pages: null, chunks: link.chunks, index: link.index })
+            if (link.chunks.length > 0) geometryArrived = true
+          }
+          provider.applyView(store.getLinkView(link.id), link.index)
+          provider.applyHighlight(link.selectedIds)
+        }
+        return geometryArrived
+      }
+
+      // ── 缩放 / 相机 ───────────────────────────────────────────
+
+      /** 所有可见链接的几何包围盒合并（没有可见几何返回 null）。 */
+      function visibleBounds() {
+        const box = new THREE.Box3()
+        let any = false
+        for (const [, provider] of visibleProviders()) {
+          const bounds = provider.visibleBounds()
+          if (bounds === null) continue
+          box.union(bounds)
+          any = true
+        }
+        return any ? box : null
+      }
+
       const fit = () => {
-        if (host === null || provider === null) {
+        if (host === null || providers.size === 0) {
           api?.notify?.('视口还没有准备好，暂时不能缩放到全部。', 'warn')
           return false
         }
-        // `visibleBounds()` = 合并可见内容后的单个 Box3；`bounds()` 是拾取粗筛
-        // 的页级 AABB 数组，不能拿来 fit。
-        const box = provider.visibleBounds()
+        // `visibleBounds()` = 合并所有可见链接后的单个 Box3；`bounds()` 是拾取
+        // 粗筛的页级 AABB 数组，不能拿来 fit。
+        const box = visibleBounds()
         if (box === null) {
-          api?.notify?.('当前没有可见几何可缩放（可能被楼层过滤或隔离了）。', 'warn')
+          api?.notify?.('当前没有可见几何可缩放（可能被楼层过滤、隔离或链接显隐了）。', 'warn')
           return false
         }
         try {
@@ -159,13 +281,14 @@ export function createViewportPanel(store, api) {
       }
 
       /**
-       * 缩放到指定构件（「缩放到选择」）。
+       * 缩放到指定链接的指定构件（「缩放到选择」）。
        *
        * 用 provider 缓存的 chunk 包围盒，不重新扫顶点；`margin` 与全模型
        * 一致（1.35），保证构件完整落在画面内而不是贴边。
        */
-      const fitElement = (elementId) => {
-        if (host === null || provider === null) {
+      const fitElement = (linkId, elementId) => {
+        const provider = providers.get(linkId)
+        if (host === null || provider === undefined) {
           api?.notify?.('视口还没有准备好，暂时不能缩放到选择。', 'warn')
           return false
         }
@@ -186,10 +309,36 @@ export function createViewportPanel(store, api) {
         }
       }
 
-      /** 画布在客户端坐标里的矩形（框选/投影共用同一个基准）。 */
-      const canvasRect = () => {
-        const element = host?.domElement ?? canvasHost
-        return element.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 }
+      /** 相机姿态快照（项目文档的 `view.camera`）。 */
+      const getCamera = () => {
+        if (host === null) return null
+        const position = host.camera?.position
+        const target = host.controls?.target
+        if (
+          position === null || position === undefined ||
+          target === null || target === undefined ||
+          typeof position.toArray !== 'function' || typeof target.toArray !== 'function'
+        ) {
+          return null
+        }
+        return { position: position.toArray(), target: target.toArray() }
+      }
+
+      /** 恢复项目文档里的相机姿态（打开项目后调用）。 */
+      const applyCamera = (camera) => {
+        if (host === null || camera === null || camera === undefined) return false
+        if (!Array.isArray(camera.position) || !Array.isArray(camera.target)) return false
+        try {
+          host.camera.position.fromArray(camera.position)
+          host.controls?.target?.fromArray?.(camera.target)
+          host.controls?.update?.()
+          host.camera.updateMatrixWorld()
+          host.requestRender?.()
+          return true
+        } catch (error) {
+          console.warn('[bio-plugin-bim] 恢复相机失败', error)
+          return false
+        }
       }
 
       /**
@@ -198,8 +347,9 @@ export function createViewportPanel(store, api) {
        * 真实用户看屏幕点；验收脚本没有"眼睛"，只能拿同一套相机矩阵把构件
        * 投影回来。相机背后的点返回 `null`，不返回一个"镜像"坐标。
        */
-      const elementScreenPoint = (elementId) => {
-        if (host === null || provider === null) return null
+      const elementScreenPoint = (linkId, elementId) => {
+        const provider = providers.get(linkId)
+        if (host === null || provider === undefined) return null
         const box = typeof provider.elementBounds === 'function'
           ? provider.elementBounds(elementId)
           : null
@@ -218,12 +368,37 @@ export function createViewportPanel(store, api) {
         }
       }
 
-      // ── 框选：状态、overlay 与投影 ─────────────────────────────
+      // ── 拾取 / 框选 ──────────────────────────────────────────
       //
       // 一次左键手势只有两种归宿：位移 ≤4px 是点选，>4px 是框选。状态都放在
       // `pointerDown` 上，pointerup 一次结算；不在 pointermove 里改变选择，
       // 避免拖动过程中反复 emit 让属性面板闪。
       let pointerDown = null
+
+      /**
+       * 跨链接拾取最近命中。
+       *
+       * `pickProviders([provider])` 在 provider 内部已经按距离排序；跨链接
+       * 再比一次 `hit.distance`（three 的命中距离，世界单位）。隐藏的链接
+       * 不参与拾取，否则会点到看不见的构件。
+       */
+      const pickAcrossLinks = () => {
+        if (picker === null) return null
+        let best = null
+        for (const [linkId, provider] of visibleProviders()) {
+          let hit = null
+          try {
+            hit = picker.pickProviders([provider])
+          } catch (error) {
+            console.warn('[bio-plugin-bim] 拾取失败', error)
+            continue
+          }
+          if (hit === null) continue
+          const distance = Number.isFinite(hit.hit?.distance) ? hit.hit.distance : Infinity
+          if (best === null || distance < best.distance) best = { linkId, hit, distance }
+        }
+        return best
+      }
 
       const hideBoxOverlay = () => {
         boxOverlay.style.setProperty('display', 'none')
@@ -261,7 +436,8 @@ export function createViewportPanel(store, api) {
        * 把候选 AABB 的 8 个角投影到画布像素。
        *
        * 只算一次 view-projection 矩阵，再逐角做 4 次乘加；3000 构件 = 2.4 万
-       * 次投影，不分配 `Vector3`，也不会触发 three 的逐点矩阵更新。
+       * 次投影，不分配 `Vector3`，也不会触发 three 的逐点矩阵更新。候选 id
+       * 是跨链接复合键，投影结果原样带回。
        */
       const projectCandidates = (candidates) => {
         if (host === null) return []
@@ -293,11 +469,27 @@ export function createViewportPanel(store, api) {
           const corners = boxCorners(candidate.min, candidate.max)
           if (corners.length !== 8) continue
           projected.push({
-            id: candidate.elementId,
+            id: candidate.id,
             points: corners.map(project),
           })
         }
         return projected
+      }
+
+      /** 跨链接框选候选：每链接 provider 给逐构件世界 AABB。 */
+      const boxCandidates = () => {
+        const candidates = []
+        for (const [linkId, provider] of visibleProviders()) {
+          const list = typeof provider.boxCandidates === 'function' ? provider.boxCandidates() : []
+          for (const candidate of list) {
+            candidates.push({
+              id: selectionKey(linkId, candidate.elementId),
+              min: candidate.min,
+              max: candidate.max,
+            })
+          }
+        }
+        return candidates
       }
 
       /**
@@ -312,7 +504,7 @@ export function createViewportPanel(store, api) {
        * 框空白不应该把整组清掉），只给"没有框中构件"的提示。
        */
       const applyBoxSelection = (start, event) => {
-        if (provider === null) return
+        if (providers.size === 0) return
         const box = normalizeScreenBox(
           { x: start.startX, y: start.startY },
           { x: start.x, y: start.y },
@@ -320,21 +512,25 @@ export function createViewportPanel(store, api) {
         if (box === null) return
         const mode = boxSelectMode(start.startX, start.x)
         const startedAt = globalThis.performance?.now?.() ?? Date.now()
-        const candidates = typeof provider.boxCandidates === 'function' ? provider.boxCandidates() : []
-        const projected = projectCandidates(candidates)
-        const picked = selectElementsInBox(projected, box, mode)
+        const projected = projectCandidates(boxCandidates())
+        const keys = selectElementsInBox(projected, box, mode)
+        const items = []
+        for (const key of keys) {
+          const split = splitSelectionKey(key)
+          if (split !== null) items.push({ linkId: split.linkId, elementId: split.elementId })
+        }
         const selectionMode = event?.metaKey === true || event?.ctrlKey === true
           ? 'toggle'
           : event?.shiftKey === true
             ? 'add'
             : 'replace'
-        store.selectElements(picked, { mode: selectionMode })
+        store.selectElements(items, { mode: selectionMode })
         const ms = (globalThis.performance?.now?.() ?? Date.now()) - startedAt
         const modeLabel = selectionBoxModeLabel(mode, { doc })
         root.dataset.bimBoxMode = mode
-        root.dataset.bimBoxCount = String(picked.length)
+        root.dataset.bimBoxCount = String(items.length)
         root.dataset.bimBoxMs = ms.toFixed(1)
-        if (picked.length === 0) {
+        if (items.length === 0) {
           if (selectionMode === 'replace') {
             store.clearSelection()
             api?.notify?.(selectionText('selection.box.emptyCleared', { mode: modeLabel }, { doc }), 'info')
@@ -346,19 +542,22 @@ export function createViewportPanel(store, api) {
         api?.notify?.(
           selectionText(
             'selection.box.selected',
-            { mode: modeLabel, count: picked.length },
+            { mode: modeLabel, count: items.length },
             { doc },
           ),
           'info',
         )
       }
 
-      /** Playwright/现场排查用：相机与控制器当前姿态。 */
+      /** Playwright/现场排查用：相机、选择、每链接高亮与几何状态。 */
       const debugViewport = () => {
         const state = store.getState()
-        const selectedId = state.selectedId
-        const box = selectedId !== null && typeof provider?.elementBounds === 'function'
-          ? provider.elementBounds(selectedId)
+        const primaryLinkId = state.selection?.primaryLinkId ?? null
+        const primaryElementId = state.selection?.primaryElementId ?? null
+        const provider = primaryLinkId === null ? null : providers.get(primaryLinkId) ?? null
+        const box = provider !== null && primaryElementId !== null &&
+            typeof provider.elementBounds === 'function'
+          ? provider.elementBounds(primaryElementId)
           : null
         return {
           camera: host?.camera?.position?.toArray?.() ?? null,
@@ -368,8 +567,20 @@ export function createViewportPanel(store, api) {
             ? host.camera.position.distanceTo(host.controls.target)
             : null,
           mouseButtons: host?.controls?.mouseButtons ?? null,
-          selectedId,
-          selectedIds: [...(state.selectedIds ?? [])],
+          selection: {
+            count: state.selection?.entries?.length ?? 0,
+            primaryLinkId,
+            primaryElementId,
+          },
+          links: state.links.map((link) => ({
+            id: link.id,
+            displayName: link.displayName,
+            visible: link.visible !== false,
+            pages: Array.isArray(link.pages) ? link.pages.length : 0,
+            chunks: Array.isArray(link.chunks) ? link.chunks.length : 0,
+            geometryLoading: link.geometry?.loading === true,
+            selected: Array.isArray(link.selectedIds) ? link.selectedIds.length : 0,
+          })),
           selectedBounds: box === null || box === undefined
             ? null
             : {
@@ -378,7 +589,10 @@ export function createViewportPanel(store, api) {
                 center: box.getCenter(new THREE.Vector3()).toArray(),
               },
           // 高亮走顶点色，这里给出"真正涂亮的构件/颜色"给验收断言。
-          highlight: typeof provider?.highlightStats === 'function' ? provider.highlightStats() : null,
+          highlight: [...providers].map(([linkId, item]) => ({
+            linkId,
+            ...(typeof item.highlightStats === 'function' ? item.highlightStats() : {}),
+          })),
         }
       }
 
@@ -423,16 +637,6 @@ export function createViewportPanel(store, api) {
         grid.position.y = 0
         host.scene.add(ambient, key, fill, grid)
 
-        provider = createBimSceneProvider({
-          getView: () => store.getView(),
-          // 高亮色跟主题 token 走：浅色主题下 `--bio-warn` 是深一档的赭黄，
-          // 仍能在浅背景上辨认；无 token 时 provider 内部回退 #ffb454。
-          highlightColor: readTokenColor(root, '--bio-warn', HIGHLIGHT_FALLBACK),
-        })
-        host.addSceneProvider(provider)
-        // 合并页后拾取走 provider 的 faceIndex → elementId 映射；同一个对象
-        // 在宿主里分别登记为 scene provider / pick provider（两类注册表独立）。
-        if (typeof host.addPickProvider === 'function') host.addPickProvider(provider)
         try {
           picker = createPicker({
             camera: host.camera,
@@ -445,6 +649,8 @@ export function createViewportPanel(store, api) {
         unregisterViewport = store.registerViewport({
           fitAll: fit,
           fitElement,
+          getCamera,
+          applyCamera,
           debug: debugViewport,
           elementScreenPoint,
         })
@@ -458,7 +664,7 @@ export function createViewportPanel(store, api) {
           // 而不是"一次拿不到就永远不 fit"。
           const attempt = () => {
             try {
-              if (provider.visibleBounds() === null) {
+              if (visibleBounds() === null) {
                 fitAttempts += 1
                 if (fitAttempts < 10) globalThis.setTimeout?.(attempt, 60)
                 return
@@ -471,79 +677,83 @@ export function createViewportPanel(store, api) {
           globalThis.setTimeout?.(attempt, 60)
         }
 
-        const onState = (state) => {
-          const pages = Array.isArray(state.pages) ? state.pages : []
-          const isV2 = state.geometry.format === 'BIFC2' && pages.length > 0
-          if (isV2) {
-            // 增量：store 每次给「旧页前缀 + 新页」，provider 自己去重。
-            if (pages !== lastPages || state.index !== lastIndex) {
-              lastPages = pages
-              lastChunks = null
-              lastIndex = state.index
-              provider.setPages(pages, state.index)
-              scheduleFirstFit()
-            }
-            provider.applyView(store.getView(), state.index)
-          } else if (state.chunks !== lastChunks || state.index !== lastIndex) {
-            lastChunks = state.chunks
-            lastPages = null
-            lastIndex = state.index
-            provider.setModel(state.chunks, state.index)
-            provider.applyView(store.getView(), state.index)
-            if (state.chunks.length > 0) scheduleFirstFit()
-          } else {
-            provider.applyView(store.getView(), state.index)
-          }
-          // 多选：把整个 selectedIds 交给 provider，单选/多选共用一条颜色路径。
-          provider.applyHighlight(state.selectedIds)
-          renderOverlay(state)
-        }
-
+        /**
+         * 状态条 + 空态。`fmt` 数字只来自 store 快照与 provider 统计，
+         * 不在面板里重算可见性（与树/功能区同一个口径）。
+         */
         const renderOverlay = (state) => {
-          const stats = provider.stats()
-          const visible = countVisible(state)
-          const pages = Array.isArray(state.pages) ? state.pages : []
-          const isV2 = state.geometry.format === 'BIFC2'
+          const links = state.links
+          const loadingLinks = links.filter((link) => link.geometry?.loading === true).length
+          let pages = 0
+          let triangles = 0
+          let meshes = 0
+          for (const link of links) {
+            pages += Array.isArray(link.pages) ? link.pages.length : 0
+          }
+          for (const [, provider] of providers) {
+            const stats = provider.stats()
+            triangles += stats.triangles
+            meshes += stats.meshes
+          }
           // v2 的 chunk 计数在 meta 里（store 已累计），不是 pages.length。
-          const chunkCount = isV2 ? state.geometry.loadedChunks : state.chunks.length
-          const hasGeometry = isV2 ? pages.length > 0 : state.chunks.length > 0
+          let loadedChunks = 0
+          for (const link of links) {
+            loadedChunks += link.geometry?.loadedChunks ?? (Array.isArray(link.chunks) ? link.chunks.length : 0)
+          }
+          const hasGeometry = meshes > 0
+          const elapsed = links
+            .map((link) => formatElapsed(link.geometry?.stats?.elapsedMs ?? link.geometry?.elapsedMs))
+            .filter((text) => text !== '')
+            .at(-1)
+          const primary = state.selection?.primaryElement ?? null
+          const primaryLink = links.find((link) => link.id === state.selection?.primaryLinkId) ?? null
+
           let text = ''
-          if (state.status === 'opening') text = '正在打开 IFC 文件…'
-          else if (state.geometry.loading) {
-            text = `几何加载中 ${state.geometry.loadedChunks}/${state.geometry.totalChunks || '?'} chunk` +
-              (isV2 && pages.length > 0 ? ` · ${pages.length} 页` : '')
-          } else if (state.sessionId !== null && state.geometry.error !== null) {
-            text = `几何加载失败：${state.geometry.error.message}`
-          } else if (state.sessionId !== null && hasGeometry) {
-            const elapsed = formatElapsed(state.geometry.stats?.elapsedMs ?? state.geometry.elapsedMs)
-            const pageText = isV2 ? `${pages.length} 页 / ` : ''
-            text = `几何 ${pageText}${chunkCount} chunk · ${stats.triangles} 三角形 · ` +
-              `显示 ${visible}/${state.summary?.elementCount ?? stats.elements} 个构件` +
+          if (state.status === 'opening') text = '正在打开项目…'
+          else if (loadingLinks > 0 && !hasGeometry) {
+            text = `几何加载中（${loadingLinks}/${links.length} 个链接 · ${loadedChunks} chunk）`
+          } else if (hasGeometry) {
+            const pageText = pages > 0 ? `${pages} 页 / ` : ''
+            text = `几何 ${pageText}${loadedChunks} chunk · ${triangles} 三角形 · ` +
+              `${links.length} 个链接 · 显示 ${state.visibleCount} 个构件` +
               (elapsed === '' ? '' : ` · 首次三角化 ${elapsed}`)
+            if (primary !== null && primaryLink !== null) {
+              text += ` · 选中 ${primaryLink.displayName} / ${elementLabel(primary)}`
+            }
+            if (loadingLinks > 0) text += `（还在加载 ${loadingLinks} 个链接）`
+          } else if (links.length > 0 && state.status !== 'loading') {
+            text = '这些链接还没有可显示的三角网格'
           }
           status.textContent = text
           status.style.setProperty('display', text === '' ? 'none' : '')
-          root.dataset.bimChunks = String(chunkCount)
-          root.dataset.bimPages = String(pages.length)
-          root.dataset.bimTriangles = String(stats.triangles)
+          root.dataset.bimChunks = String(loadedChunks)
+          root.dataset.bimPages = String(pages)
+          root.dataset.bimTriangles = String(triangles)
           root.dataset.bimStatus = text
-          root.dataset.bimSession = state.sessionId ?? ''
-          root.dataset.bimSelected = String((state.selectedIds ?? []).length)
-          const showEmpty = state.sessionId === null ||
-            (state.geometry.loading === false &&
-              !hasGeometry &&
-              state.geometry.error === null &&
-              state.status !== 'opening')
-          empty.style.setProperty('display', showEmpty ? 'flex' : 'none')
-          if (state.sessionId === null) {
-            empty.textContent = '等待打开 IFC 文件。把 .ifc 文件拖到这里，或在左栏输入路径。'
-          } else if (state.geometry.loading) {
+          root.dataset.bimLinks = String(links.length)
+          root.dataset.bimSelected = String(state.selection?.entries?.length ?? 0)
+          root.dataset.bimSelectionLink = primaryLink?.id ?? ''
+
+          let showEmpty = false
+          if (links.length === 0) {
+            showEmpty = true
+            empty.textContent = '项目里还没有 IFC 链接。用「导入 IFC」按路径加入，或打开一个项目。'
+          } else if (!hasGeometry && loadingLinks > 0) {
+            showEmpty = true
             empty.textContent = '正在加载几何…'
-          } else if (state.geometry.error !== null) {
-            empty.textContent = `几何加载失败：${state.geometry.error.message}`
-          } else {
-            empty.textContent = '这份 IFC 没有可显示的三角网格（可能只有属性或未支持的表达）。'
+          } else if (!hasGeometry && state.status !== 'loading') {
+            const failed = links.filter((link) => link.status === 'error')
+            showEmpty = true
+            empty.textContent = failed.length > 0
+              ? `链接几何加载失败：${failed[0].error?.message ?? '未知原因'}`
+              : '这些链接没有可显示的三角网格（可能只有属性或未支持的表达）。'
           }
+          empty.style.setProperty('display', showEmpty ? 'flex' : 'none')
+        }
+
+        const onState = (state) => {
+          if (syncProviders(state)) scheduleFirstFit()
+          renderOverlay(state)
         }
 
         unsubscribe = store.subscribe(onState)
@@ -557,15 +767,6 @@ export function createViewportPanel(store, api) {
         api?.notify?.(`三维视口不可用：${message}`, 'error')
       }
 
-      // ── 点选 / 框选（合并几何的 faceIndex → 构件） ──────────────
-      //
-      // 不用 click：OrbitControls 旋转/平移也会触发 click；这里用
-      // pointerdown/up 的位移阈值区分"点选"与"框选"：
-      //  - ≤4 CSS px：点选（命中构件 → 替换/Shift 加选/Ctrl 减选；点空白清除）；
-      //  - >4 CSS px：框选（窗口/交叉由拖动方向决定，见 box-select.js）。
-      //
-      // 左键在 OrbitControls 里是 null（mouse-controls.js），所以这一整套不会
-      // 和相机操作抢事件；右键/中键在这里直接忽略。
       const localPointOf = (event) => {
         const rect = canvasRect()
         return {
@@ -574,7 +775,7 @@ export function createViewportPanel(store, api) {
         }
       }
       const onPointerDown = (event) => {
-        if (provider === null) return
+        if (providers.size === 0) return
         if (typeof event?.button === 'number' && event.button !== 0) return
         const point = localPointOf(event)
         if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
@@ -619,7 +820,7 @@ export function createViewportPanel(store, api) {
         } catch {
           // 同上：没有指针捕获时忽略。
         }
-        if (start === null || provider === null) return
+        if (start === null || providers.size === 0) return
         if (start.dragging === true) {
           // 用松手坐标结算：pointermove 的最后一帧可能还没到（快速拖拽）。
           const point = localPointOf(event)
@@ -636,25 +837,20 @@ export function createViewportPanel(store, api) {
         const clientY = Number(event?.clientY)
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return
         if (!picker.setFromClient(clientX, clientY)) return
-        let hit = null
-        try {
-          hit = picker.pickProviders([provider])
-        } catch (error) {
-          console.warn('[bio-plugin-bim] 拾取失败', error)
-          return
-        }
+        const best = pickAcrossLinks()
         const toggle = event?.metaKey === true || event?.ctrlKey === true
         const add = event?.shiftKey === true
-        if (hit === null) {
+        if (best === null) {
           // 空白单击清除选择；带修饰键时不误清（用户可能在做加选/减选）。
           if (!toggle && !add) store.clearSelection()
           return
         }
-        const id = hit.selection?.id
+        const id = best.hit.selection?.id
         if (id === undefined || id === null) return
-        if (toggle) store.selectElements([String(id)], { mode: 'toggle' })
-        else if (add) store.selectElements([String(id)], { mode: 'add' })
-        else void store.selectElement(String(id))
+        const item = { linkId: best.linkId, elementId: String(id) }
+        if (toggle) store.selectElements([item], { mode: 'toggle' })
+        else if (add) store.selectElements([item], { mode: 'add' })
+        else void store.selectElement(best.linkId, String(id))
       }
       const onPointerCancel = () => {
         pointerDown = null
@@ -665,52 +861,7 @@ export function createViewportPanel(store, api) {
       root.addEventListener('pointerup', onPointerUp)
       root.addEventListener('pointercancel', onPointerCancel)
 
-      // ── 拖拽打开 ─────────────────────────────────────────────
-      let dragDepth = 0
-      const setDropActive = (active) => {
-        if (active) drop.className = 'bio-bim-drop is-active'
-        else drop.className = 'bio-bim-drop'
-      }
-      const onDragEnter = (event) => {
-        event.preventDefault()
-        dragDepth += 1
-        setDropActive(true)
-      }
-      const onDragOver = (event) => {
-        event.preventDefault()
-        if (event.dataTransfer !== undefined) event.dataTransfer.dropEffect = 'copy'
-      }
-      const onDragLeave = (event) => {
-        event.preventDefault()
-        dragDepth = Math.max(0, dragDepth - 1)
-        if (dragDepth === 0) setDropActive(false)
-      }
-      const onDrop = (event) => {
-        event.preventDefault()
-        dragDepth = 0
-        setDropActive(false)
-        const file = event.dataTransfer?.files?.[0]
-        if (file === undefined || file === null) return
-        if (!/\.ifc$/i.test(String(file.name ?? ''))) {
-          api?.notify?.('只支持 .ifc 文件；IFCXML / ifcZIP 暂不支持。', 'warn')
-          return
-        }
-        Promise.resolve(file.arrayBuffer())
-          .then((buffer) => store.openArrayBuffer(buffer, file.name))
-          .catch((error) => {
-            api?.notify?.(`读取文件失败：${error instanceof Error ? error.message : String(error)}`, 'error')
-          })
-      }
-      root.addEventListener('dragenter', onDragEnter)
-      root.addEventListener('dragover', onDragOver)
-      root.addEventListener('dragleave', onDragLeave)
-      root.addEventListener('drop', onDrop)
-
       return () => {
-        root.removeEventListener('dragenter', onDragEnter)
-        root.removeEventListener('dragover', onDragOver)
-        root.removeEventListener('dragleave', onDragLeave)
-        root.removeEventListener('drop', onDrop)
         root.removeEventListener('pointerdown', onPointerDown)
         root.removeEventListener('pointermove', onPointerMove)
         root.removeEventListener('pointerup', onPointerUp)
@@ -721,13 +872,8 @@ export function createViewportPanel(store, api) {
         unsubscribe()
         unregisterViewport()
         if (host !== null) {
+          for (const linkId of [...providers.keys()]) disposeProvider(linkId)
           try {
-            if (provider !== null) {
-              host.removeSceneProvider(BIM_SCENE_PROVIDER_ID)
-              if (typeof host.removePickProvider === 'function') {
-                host.removePickProvider(BIM_SCENE_PROVIDER_ID)
-              }
-            }
             const grid = host.scene.children.find((child) => child?.type === 'GridHelper')
             if (grid !== undefined && grid !== null) {
               host.scene.remove(grid)
@@ -748,15 +894,4 @@ export function createViewportPanel(store, api) {
       }
     },
   }
-}
-
-function countVisible(state) {
-  if (state.index === null) return 0
-  // 复用纯逻辑，避免"状态条数出来的可见数和视口实际过滤规则"两套实现。
-  return visibleElementCount(state.index, {
-    hiddenStoreys: state.hiddenStoreys,
-    hiddenElements: state.hiddenElements,
-    soloStoreyId: state.soloStoreyId,
-    isolatedId: state.isolatedId,
-  })
 }

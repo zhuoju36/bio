@@ -1,17 +1,18 @@
 /**
- * 右栏「BIM 属性」面板（只读）。
+ * 右栏「BIM 属性」面板（只读，**多链接**）。
  *
- * 选中构件后显示：类型 / 名称 / GUID / 楼层，以及属性集分组表（IFC 的
- * `Pset_*` 原样展示，值+单位字符串化）。没有任何输入控件——查看器不能改
- * IFC，也不该让用户以为能改。
+ * 选中构件后显示：所属链接 / 类型 / 名称 / GUID / 楼层，以及属性集分组表
+ * （IFC 的 `Pset_*` 原样展示，值+单位字符串化）。多选时只做数量 + 类型统计
+ * （跨链接按类型合并——用户框选的是"这些构件"，不是"这些文件的构件"）。
+ *
+ * 属性集来自主选中链接的会话 store（`state.links[primaryLinkId]`）：每个
+ * 链接一个 IFC 会话，属性请求天然带 `?link=`，不会读到另一个文件的同名
+ * expressID。没有任何输入控件——查看器不能改 IFC。
  */
 
 import { clearNode, createEl, injectPanelStyles } from './dom.js'
-import { typeLabel } from './logic.js'
-import {
-  selectionText,
-  selectionTypeLabel,
-} from './selection-messages.js'
+import { disciplineLabel, typeLabel } from './logic.js'
+import { selectionText, selectionTypeLabel } from './selection-messages.js'
 
 export const PROPERTIES_PANEL_ID = 'bio-plugin-bim.properties'
 
@@ -22,7 +23,7 @@ export const PROPERTIES_SELECTORS = Object.freeze({
 })
 
 /**
- * @param {ReturnType<import('./bim-store.js').createBimStore>} store
+ * @param {ReturnType<import('./project-store.js').createProjectStore>} store
  * @param {{ injectStylesOnce?: Function }} api
  */
 export function createPropertiesPanel(store, api) {
@@ -46,35 +47,41 @@ export function createPropertiesPanel(store, api) {
       root.append(head, body)
       container.append(root)
 
+      function linkOf(state, linkId) {
+        return state.links.find((link) => link.id === linkId) ?? null
+      }
+
       /**
-       * 多选摘要：数量 + 按类型计数。
+       * 多选摘要：数量 + 按类型计数（跨链接合并）。
        *
        * 为什么不做"交集属性"：跨楼层/跨类型的属性集 key 差异很大，交集结果
        * 经常只剩一两行，用户还要猜"为什么另一个构件的属性没显示"。数量 +
        * 类型统计能直接回答"我框到了什么"；要看详情就单选一个构件。
        */
-      function renderMulti(state, selectedIds) {
-        const elements = Array.isArray(state.selectedElements) && state.selectedElements.length > 0
-          ? state.selectedElements
-          : selectedIds
-              .map((id) => state.index?.elements.get(id) ?? null)
-              .filter((element) => element !== null)
+      function renderMulti(state, entries) {
         const counts = new Map()
-        for (const element of elements) {
-          const type = typeof element.type === 'string' ? element.type : 'UNKNOWN'
+        const links = new Set()
+        for (const entry of entries) {
+          const type = typeof entry.element?.type === 'string' ? entry.element.type : 'UNKNOWN'
           counts.set(type, (counts.get(type) ?? 0) + 1)
+          links.add(entry.linkId)
         }
         const summary = createEl(
           doc,
           'div',
           'bio-bim-multi-summary',
-          selectionText('selection.count', { count: selectedIds.length }, { doc }),
+          selectionText('selection.count', { count: entries.length }, { doc }),
         )
-        summary.dataset.bimPropsCount = String(selectedIds.length)
+        summary.dataset.bimPropsCount = String(entries.length)
         body.append(summary)
-
-        const title = createEl(doc, 'div', 'bio-bim-muted', selectionText('selection.types', {}, { doc }))
-        body.append(title)
+        body.append(
+          createEl(
+            doc,
+            'div',
+            'bio-bim-muted',
+            `来自 ${links.size} 个链接 · ${selectionText('selection.types', {}, { doc })}`,
+          ),
+        )
         const rows = createEl(doc, 'div', 'bio-bim-multi-types')
         const sorted = [...counts.entries()].sort((left, right) => {
           if (right[1] !== left[1]) return right[1] - left[1]
@@ -103,43 +110,45 @@ export function createPropertiesPanel(store, api) {
 
       function render(state) {
         clearNode(body)
-        const selectedIds = Array.isArray(state.selectedIds) ? state.selectedIds : []
-        if (selectedIds.length > 1) {
-          renderMulti(state, selectedIds)
+        const selection = state.selection ?? { entries: [] }
+        const entries = Array.isArray(selection.entries) ? selection.entries : []
+        if (entries.length > 1) {
+          renderMulti(state, entries)
           return
         }
-        const element = state.selectedElement ??
-          (selectedIds.length === 1 ? state.index?.elements.get(selectedIds[0]) ?? null : null)
-        if (element === null) {
+        const primary = selection.primaryElement
+        const link = selection.primaryLinkId === null ? null : linkOf(state, selection.primaryLinkId)
+        if (primary === null || primary === undefined || link === null) {
           const empty = createEl(doc, 'div', 'bio-bim-empty')
           empty.dataset.bimPropsEmpty = ''
-          empty.textContent = state.sessionId === null
-            ? '尚未打开 IFC 文件。'
-            : '在模型树里选择一个构件，查看它的类型、GUID、楼层与属性集。'
+          empty.textContent = state.links.length === 0
+            ? '尚未打开项目或导入 IFC 链接。'
+            : '在模型树里选择一个构件，查看它的链接、类型、GUID、楼层与属性集。'
           body.append(empty)
           return
         }
         const fields = createEl(doc, 'div', 'bio-bim-fields')
-        appendField(doc, fields, '类型', `${typeLabel(element.type)}（${element.type}）`, 'type')
-        appendField(doc, fields, '名称', element.name ?? '（未命名）', 'name')
-        appendField(doc, fields, 'GUID', element.guid ?? '—', 'guid')
-        appendField(doc, fields, '楼层', element.storeyName ?? '（不在楼层下）', 'storey')
+        appendField(doc, fields, '链接', `${link.displayName}（${disciplineLabel(link.discipline)}）`, 'link')
+        appendField(doc, fields, '类型', `${typeLabel(primary.type)}（${primary.type}）`, 'type')
+        appendField(doc, fields, '名称', primary.name ?? '（未命名）', 'name')
+        appendField(doc, fields, 'GUID', primary.guid ?? '—', 'guid')
+        appendField(doc, fields, '楼层', primary.storeyName ?? '（不在楼层下）', 'storey')
         body.append(fields)
 
-        if (state.propertiesLoading) {
+        if (link.propertiesLoading) {
           body.append(createEl(doc, 'div', 'bio-bim-empty', '正在读取属性…'))
           return
         }
-        if (state.propertiesError !== null) {
-          const error = createEl(doc, 'div', 'bio-bim-empty bio-bim-error', state.propertiesError.message)
+        if (link.propertiesError !== null && link.propertiesError !== undefined) {
+          const error = createEl(doc, 'div', 'bio-bim-empty bio-bim-error', link.propertiesError.message)
           body.append(error)
           return
         }
-        if (state.propertySets.length === 0) {
+        if (!Array.isArray(link.propertySets) || link.propertySets.length === 0) {
           body.append(createEl(doc, 'div', 'bio-bim-empty', '这个构件没有属性集（IfcPropertySet）。'))
           return
         }
-        for (const set of state.propertySets) {
+        for (const set of link.propertySets) {
           const section = createEl(doc, 'section', 'bio-bim-set')
           section.dataset.bimPropSet = set.name ?? ''
           const heading = createEl(doc, 'h4', 'bio-bim-set-title', set.name ?? '（未命名属性集）')

@@ -1,30 +1,39 @@
 /**
- * 左栏「BIM 模型树」面板。
+ * 左栏「BIM 模型树」面板（**多链接**）。
  *
- * 层级：项目 → 场地 → 建筑 → 楼层 → 构件。点击构件选中；点击楼层/空间节点
- * 展开收起；楼层行左侧的圆点切换"在视口里显示/隐藏该楼层"。搜索按
- * 名称/GUID 过滤，命中节点的祖先会保留（否则搜索结果只剩孤零零的构件）。
+ * 顶层每个链接一行（专业徽标 + 显示名 + 路径 tooltip + 可见性开关），下面挂
+ * 该链接自己的 IFC 空间树（项目 → 场地 → 建筑 → 楼层 → 构件）。默认每个
+ * 链接根展开、楼层折叠（沿用单链接时代的规则：首屏只出现"链接 + 楼层"）。
  *
- * ## 虚拟化（M2-A）
+ * ## 虚拟化（M2-A，多链接复用）
  *
  * 24k 行的树不能一次性建 DOM：148 MB 模型实测 9.95 万节点、首渲 9293 ms。
  * 这里固定行高（`TREE_ROW_HEIGHT`），只渲染可视区 + 上下缓冲（`tree-window.js`
- * 纯逻辑），滚动时在 `requestAnimationFrame` 里重算窗口；DOM 行数只与面板
- * 高度有关（典型 ≤ 200）。
+ * 纯逻辑），行绝对定位在 `.bio-bim-rows-inner` 里；滚动只换窗口内的行。
  *
- * **不重建滚动容器**：行列表放在 `.bio-bim-rows-inner`（高度 = 总行数 × 行高）
- * 里，行绝对定位在内容坐标系；滚动时只换 inner 的子节点，`rows.scrollTop`
- * 原样保留。
+ * flatten 结果按输入身份缓存——几何分页每到达一页都会 emit，若每页都重算
+ * 全部链接的 24k 行会把虚拟化的收益吐回去。
  *
- * 展开/折叠、楼层显隐、搜索过滤仍走 `flattenTree`，语义与虚拟化前一致；
- * flatten 结果按状态身份缓存——几何分页每到达一页都会 emit，若每页都重算
- * 24k 行会把首树优化又吐回去。
+ * ## 选择键是 (linkId, elementId)
+ *
+ * 两个 IFC 的 expressID 都是小整数（`"40"` 可以同时是两份文件里的墙），
+ * 所以行上同时带 `data-bim-link` 与 `data-bim-row`；高亮用
+ * `linkId\u0000elementId` 复合键。修饰键口径与视口一致：无修饰替换、Shift
+ * 加选、Ctrl/Cmd 减选。
  *
  * 只读：没有新建/删除/拖拽/重命名，也没有右键菜单——这是查看器的边界。
  */
 
 import { clearNode, createEl, injectPanelStyles } from './dom.js'
-import { filterText, flattenTree, summaryText, typeLabel } from './logic.js'
+import {
+  disciplineIcon,
+  disciplineLabel,
+  flattenLinkTrees,
+  projectFilterText,
+  projectSummaryText,
+  selectionKey,
+  typeLabel,
+} from './logic.js'
 import {
   TREE_FALLBACK_VIEWPORT_HEIGHT,
   TREE_OVERSCAN,
@@ -37,17 +46,16 @@ export const TREE_PANEL_ID = 'bio-plugin-bim.model-tree'
 
 /** 只给测试/检查用的稳定选择器前缀。 */
 export const TREE_SELECTORS = Object.freeze({
-  path: '[data-bim-path]',
-  open: '[data-bim-open]',
   search: '[data-bim-search]',
   row: '[data-bim-row]',
+  link: '[data-bim-link]',
   rows: '[data-bim-rows]',
   status: '[data-bim-status]',
 })
 
 /**
- * @param {ReturnType<import('./bim-store.js').createBimStore>} store
- * @param {{ injectStylesOnce?: Function }} api
+ * @param {ReturnType<import('./project-store.js').createProjectStore>} store
+ * @param {{ injectStylesOnce?: Function, notify?: Function }} api
  */
 export function createModelTreePanel(store, api) {
   return {
@@ -69,23 +77,11 @@ export function createModelTreePanel(store, api) {
       titleRow.append(title, badge)
       head.append(titleRow)
 
-      const pathRow = createEl(doc, 'div', 'bio-bim-path-row')
-      const pathInput = createEl(doc, 'input', 'bio-bim-input')
-      pathInput.dataset.bimPath = ''
-      pathInput.placeholder = '/path/to/model.ifc'
-      pathInput.title = '输入 IFC 文件路径（宿主本地路径）'
-      const openButton = createEl(doc, 'button', 'bio-bim-button', '打开')
-      openButton.type = 'button'
-      openButton.dataset.bimOpen = ''
-      openButton.title = '打开路径里的 IFC 文件'
-      pathRow.append(pathInput, openButton)
-      head.append(pathRow)
-
       const searchRow = createEl(doc, 'div', 'bio-bim-search-row')
       const searchInput = createEl(doc, 'input', 'bio-bim-input')
       searchInput.dataset.bimSearch = ''
-      searchInput.placeholder = '搜索构件名称 / GUID'
-      searchInput.title = '按名称或 GUID 过滤模型树'
+      searchInput.placeholder = '搜索链接 / 构件名称 / GUID'
+      searchInput.title = '按链接显示名、构件名称或 GUID 过滤模型树'
       searchRow.append(searchInput)
       head.append(searchRow)
 
@@ -102,18 +98,6 @@ export function createModelTreePanel(store, api) {
       root.append(head, rows, status)
       container.append(root)
 
-      const openFromInput = () => {
-        const path = String(pathInput.value ?? '').trim()
-        if (path === '') {
-          api?.notify?.('请先输入 IFC 文件路径。', 'warn')
-          return
-        }
-        void store.openPath(path)
-      }
-      openButton.addEventListener('click', openFromInput)
-      pathInput.addEventListener('keydown', (event) => {
-        if (event?.key === 'Enter') openFromInput()
-      })
       searchInput.addEventListener('input', () => {
         store.setQuery(String(searchInput.value ?? ''))
       })
@@ -126,8 +110,8 @@ export function createModelTreePanel(store, api) {
       /** 空态元素：行数为 0 时挂在 rows 上。 */
       let emptyEl = null
       let emptyText = ''
-      /** 上一次渲染的会话 id：换文件时把滚动条回顶。 */
-      let lastSessionId = null
+      /** 上一次渲染的链接集合：换项目时把滚动条回顶。 */
+      let lastLinkSignature = null
       let scrollFrame = 0
       let scrollScheduled = false
 
@@ -138,41 +122,54 @@ export function createModelTreePanel(store, api) {
           : TREE_FALLBACK_VIEWPORT_HEIGHT
       }
 
-      /** 与 `flattenTree` 入参一一对应的身份比较缓存。 */
-      function rowsFor(state, view) {
+      /**
+       * flatten 入参身份：逐链接比较"树/索引/折叠/隐藏/隔离/显隐/显示名"。
+       *
+       * 不能直接比较 `state.links` 数组：项目 store 每次 commit 都重建快照数组，
+       * 数组身份每次都会变，缓存永远不会命中。
+       */
+      function linkFieldsKey(links) {
+        return links.map((link) => [
+          link.id,
+          link.displayName,
+          link.visible,
+          link.status,
+          link.tree,
+          link.index,
+          link.collapsed,
+          link.hiddenStoreys,
+          link.hiddenElements,
+          link.soloStoreyId,
+          link.isolatedId,
+        ])
+      }
+
+      function sameKey(previous, next) {
+        if (previous === null || previous.fields.length !== next.fields.length) return false
+        if (previous.query !== next.query || previous.collapsedLinks !== next.collapsedLinks) {
+          return false
+        }
+        for (let index = 0; index < previous.fields.length; index += 1) {
+          const left = previous.fields[index]
+          const right = next.fields[index]
+          for (let field = 0; field < left.length; field += 1) {
+            if (left[field] !== right[field]) return false
+          }
+        }
+        return true
+      }
+
+      function rowsFor(state) {
         const key = {
-          tree: state.tree,
-          index: state.index,
+          fields: linkFieldsKey(state.links),
           query: state.query,
-          collapsed: state.collapsed,
-          hidden: view.hiddenStoreys,
-          hiddenElements: view.hiddenElements,
-          solo: view.soloStoreyId,
-          isolated: view.isolatedId,
+          collapsedLinks: state.collapsedLinks,
         }
-        if (
-          cachedKey !== null &&
-          cachedKey.tree === key.tree &&
-          cachedKey.index === key.index &&
-          cachedKey.query === key.query &&
-          cachedKey.collapsed === key.collapsed &&
-          cachedKey.hidden === key.hidden &&
-          cachedKey.hiddenElements === key.hiddenElements &&
-          cachedKey.solo === key.solo &&
-          cachedKey.isolated === key.isolated
-        ) {
-          return currentRows
-        }
-        currentRows = state.tree !== null && state.index !== null
-          ? flattenTree(state.tree, state.index, {
-              query: state.query,
-              collapsed: state.collapsed,
-              hiddenStoreys: view.hiddenStoreys,
-              hiddenElements: view.hiddenElements,
-              soloStoreyId: view.soloStoreyId,
-              isolatedId: view.isolatedId,
-            })
-          : []
+        if (sameKey(cachedKey, key)) return currentRows
+        currentRows = flattenLinkTrees(state.links, {
+          query: state.query,
+          collapsedLinks: state.collapsedLinks,
+        })
         cachedKey = key
         return currentRows
       }
@@ -201,12 +198,16 @@ export function createModelTreePanel(store, api) {
         })
 
         clearNode(rowsInner)
-        // 多选高亮用 Set 判定：虚拟窗口每次滚动都要重建行，若每行都
-        // `selectedIds.includes(...)`，24k 选中 + 200 行会退化成 O(n×m)。
-        const selectedIds = new Set(store.getState().selectedIds ?? [])
+        // 多选高亮用 Set 判定：虚拟窗口每次滚动都要重建行，若每行都扫
+        // selection.entries，24k 选中 + 200 行会退化成 O(n×m)。
+        const selectedKeys = new Set(
+          (store.getState().selection?.entries ?? []).map((entry) =>
+            selectionKey(entry.linkId, entry.elementId),
+          ),
+        )
         for (let index = window.start; index < window.end; index += 1) {
           const data = currentRows[index]
-          const element = createRow(doc, data, store, selectedIds)
+          const element = createRow(doc, data, store, selectedKeys)
           // 行高/位置是运行时布局值（pixel），用 setProperty；设计 token 门禁
           // 只拦 `.style.xxx =` 这类主题样式写法。
           element.style.setProperty('top', `${index * TREE_ROW_HEIGHT}px`)
@@ -221,17 +222,20 @@ export function createModelTreePanel(store, api) {
       function setEmptyState(state) {
         let text = ''
         if (state.status === 'opening') {
-          text = '正在打开 IFC 文件…'
-        } else if (state.sessionId === null) {
-          text = '尚未打开 IFC 文件。输入路径后点「打开」，或把 .ifc 文件拖进视口。'
+          text = '正在打开项目…'
+        } else if (state.links.length === 0) {
+          text = '项目里还没有 IFC 链接。用功能区「BIM 查看 → 导入 IFC」按路径导入，或打开一个项目。'
         } else if (currentRows.length > 0) {
-          // 有行就不该再挂"没有空间结构"的说明：默认折叠后首屏只有楼层行，
-          // 曾经的实现会在这时误报空树（截图里能看到行和空态同时出现）。
+          // 有行就不该再挂"没有空间结构"的说明：默认折叠后首屏只有链接 +
+          // 楼层行，误报空树会让用户以为文件坏了。
           text = ''
         } else if (state.query.trim() !== '') {
-          text = `没有名称或 GUID 匹配「${state.query.trim()}」的构件。`
+          text = `没有名称或 GUID 匹配「${state.query.trim()}」的链接或构件。`
+        } else if (state.links.some((link) => link.status === 'error')) {
+          const failed = state.links.find((link) => link.status === 'error')
+          text = `链接「${failed.displayName}」载入失败：${failed.error?.message ?? '未知原因'}`
         } else {
-          text = '这份 IFC 没有可显示的空间结构。'
+          text = '这些链接没有可显示的空间结构。'
         }
         if (text === '') {
           if (emptyEl !== null) {
@@ -277,45 +281,38 @@ export function createModelTreePanel(store, api) {
 
       /** 保留滚动位置：每次状态变化重建窗口，不重建滚动容器。 */
       function render(state) {
-        const busy = state.status === 'opening'
-        openButton.disabled = busy
-        openButton.textContent = busy ? '打开中…' : '打开'
-        if (!busy) {
-          const sourcePath = state.source?.kind === 'path' ? state.source.path : state.source?.name
-          if (typeof sourcePath === 'string' && sourcePath !== '' && pathInput.value !== sourcePath) {
-            // 打开成功后把来源反映到输入框；正在输入时不覆盖用户的光标。
-            if (doc.activeElement !== pathInput) pathInput.value = sourcePath
-          }
-        }
         if (doc.activeElement !== searchInput && searchInput.value !== state.query) {
           searchInput.value = state.query
         }
+        if (state.status === 'opening') badge.textContent = '打开中…'
+        else if (state.links.length === 0) badge.textContent = ''
+        else badge.textContent = `${state.links.length} 个链接`
 
-        const view = store.getView()
-        const rowsData = rowsFor(state, view)
-        badge.textContent = state.summary === null ? '' : `${state.summary.elementCount ?? 0} 构件`
-
-        if (state.sessionId !== lastSessionId) {
-          lastSessionId = state.sessionId
+        rowsFor(state)
+        const linkSignature = state.links.map((link) => `${link.id}:${link.status}`).join('|')
+        if (linkSignature !== lastLinkSignature) {
+          lastLinkSignature = linkSignature
           rows.scrollTop = 0
         }
 
         renderWindow()
-        setEmptyState({ ...state, status: state.status, query: state.query })
+        setEmptyState(state)
 
-        const soloName = state.soloStoreyId === null
-          ? undefined
-          : state.index?.storeys.find((item) => item.id === state.soloStoreyId)?.name
         status.className = 'bio-bim-status'
         clearNode(status)
         if (state.error !== null) {
-          addClass(status, 'bio-bim-error')
+          status.className = 'bio-bim-status bio-bim-error'
           status.textContent = state.error.message
         } else if (state.status === 'opening') {
-          status.textContent = '正在打开 IFC 文件…'
+          status.textContent = '正在打开项目…'
         } else {
-          status.textContent = summaryText(state.summary, state.index, view)
-          const hint = createEl(doc, 'span', 'bio-bim-muted', ` · ${filterText({ ...view, soloStoreyName: soloName })}`)
+          status.textContent = projectSummaryText(state.links, state.visibleCount)
+          const hint = createEl(
+            doc,
+            'span',
+            'bio-bim-muted',
+            ` · ${projectFilterText(state.links, { soloStoreyName: soloNameOf(state.links) })}`,
+          )
           status.append(hint)
         }
       }
@@ -343,14 +340,51 @@ export function createModelTreePanel(store, api) {
   }
 }
 
-function createRow(doc, row, store, selectedIds) {
+/** 单选/多选时楼层过滤名（只用于状态行的一句话描述）。 */
+function soloNameOf(links) {
+  for (const link of Array.isArray(links) ? links : []) {
+    if (link.soloStoreyId === null) continue
+    const storey = link.index?.storeys?.find((item) => item.id === link.soloStoreyId)
+    if (storey !== undefined) return storey.name
+  }
+  return undefined
+}
+
+function createRow(doc, row, store, selectedKeys) {
   const element = createEl(doc, 'div', 'bio-bim-row')
   element.dataset.bimRow = row.id
   element.dataset.bimKind = row.kind
+  if (row.linkId !== undefined) element.dataset.bimLink = row.linkId
   // 树行缩进随 depth 动态变化；用 setProperty（设计 token 门禁允许动态尺寸）。
   element.style.setProperty('padding-left', `${6 + row.depth * 14}px`)
+
+  if (row.kind === 'link') {
+    addClass(element, 'is-link')
+    if (row.visible === false) addClass(element, 'is-hidden')
+    element.title = row.path === '' ? row.label : `${row.label}\n${row.path}`
+    const arrow = createEl(doc, 'span', 'bio-bim-arrow', row.hasChildren ? (row.expanded ? '▾' : '▸') : '')
+    const icon = createEl(doc, 'span', 'bio-bim-discipline', disciplineIcon(row.discipline))
+    icon.title = disciplineLabel(row.discipline)
+    const label = createEl(doc, 'span', 'bio-bim-row-label', row.label)
+    const path = createEl(doc, 'span', 'bio-bim-row-path', row.path)
+    path.title = row.path
+    const eye = createEl(doc, 'button', 'bio-bim-eye', row.visible === false ? '○' : '●')
+    eye.type = 'button'
+    eye.title = row.visible === false ? '在视口中显示这个链接' : '在视口中隐藏这个链接'
+    eye.setAttribute('aria-pressed', row.visible === false ? 'false' : 'true')
+    eye.addEventListener('click', (event) => {
+      event?.stopPropagation?.()
+      store.toggleLinkVisible(row.linkId)
+    })
+    element.append(arrow, icon, label, path, eye)
+    element.addEventListener('click', () => {
+      if (row.hasChildren) store.toggleLinkCollapsed(row.linkId)
+    })
+    return element
+  }
+
   if (row.kind === 'element') addClass(element, 'is-element')
-  if (row.kind === 'element' && selectedIds?.has?.(row.id) === true) {
+  if (row.kind === 'element' && selectedKeys?.has?.(selectionKey(row.linkId, row.id)) === true) {
     addClass(element, 'is-selected')
   }
   if (row.hidden) addClass(element, 'is-hidden')
@@ -366,7 +400,7 @@ function createRow(doc, row, store, selectedIds) {
     eye.setAttribute('aria-pressed', row.hidden ? 'true' : 'false')
     eye.addEventListener('click', (event) => {
       event?.stopPropagation?.()
-      store.toggleStoreyHidden(row.id)
+      store.toggleStoreyHidden(row.linkId, row.id)
     })
     element.append(eye)
   }
@@ -393,12 +427,13 @@ function createRow(doc, row, store, selectedIds) {
       // 视口重新框一次。
       const toggle = event?.metaKey === true || event?.ctrlKey === true
       const add = event?.shiftKey === true
-      if (toggle) store.selectElements([row.id], { mode: 'toggle' })
-      else if (add) store.selectElements([row.id], { mode: 'add' })
-      else void store.selectElement(row.id)
+      const item = { linkId: row.linkId, elementId: row.id }
+      if (toggle) store.selectElements([item], { mode: 'toggle' })
+      else if (add) store.selectElements([item], { mode: 'add' })
+      else void store.selectElement(row.linkId, row.id)
       return
     }
-    if (row.hasChildren) store.toggleCollapsed(row.id)
+    if (row.hasChildren) store.toggleCollapsed(row.linkId, row.id)
   })
   return element
 }

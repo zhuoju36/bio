@@ -82,6 +82,7 @@ function createProvider(options = {}) {
     now: options.now ?? (() => 0),
     // 测试用纯红：与任何类型哈希色都不同，断言顶点分量时不用记浮点值。
     highlightColor: options.highlightColor ?? 0xff0000,
+    ...(options.id === undefined ? {} : { id: options.id }),
   })
   provider.build({ scene, ownership, requestRender() { renders += 1 } })
   const modelGroup = () => scene.children.find((child) => child.name === 'BIM 模型')
@@ -409,4 +410,32 @@ test('分帧：单帧预算用尽后剩余页排到下一帧，不一次阻塞�
   frames.shift()()
   assert.equal(provider.stats().meshes, 2)
   assert.equal(frames.length, 0)
+})
+
+test('多链接：provider id 可指定，setVisible 控制 group/拾取/包围盒', () => {
+  const { provider, modelGroup, scene } = createProvider({ id: 'bio-plugin-bim.model:lnk-2' })
+  assert.equal(provider.id, 'bio-plugin-bim.model:lnk-2')
+  provider.setPages([samplePage()], sampleIndex())
+  assert.equal(provider.stats().meshes, 1)
+  assert.equal(modelGroup().visible, true)
+  assert.equal(provider.visibleBounds() !== null, true)
+  assert.equal(provider.bounds().length, 1)
+  assert.equal(provider.pickables().length, 1)
+  assert.equal(provider.boxCandidates().length, 2)
+
+  // 链接级隐藏：group 不可见，且拾取/框选/缩放都当"没有内容"。
+  provider.setVisible(false)
+  assert.equal(modelGroup().visible, false)
+  assert.equal(provider.visibleBounds(), null)
+  assert.deepEqual(provider.bounds(), [])
+  assert.deepEqual(provider.pickables(), [])
+  assert.deepEqual(provider.boxCandidates(), [])
+  assert.equal(provider.highlightStats().visible, false)
+
+  // 重新显示：页仍按原过滤状态可见（不重建几何）。
+  provider.setVisible(true)
+  assert.equal(modelGroup().visible, true)
+  assert.equal(modelGroup().children.filter((child) => child.isMesh).length, 1)
+  provider.dispose()
+  assert.ok(scene !== null)
 })

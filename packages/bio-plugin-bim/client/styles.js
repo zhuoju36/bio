@@ -33,9 +33,6 @@ export const BIM_STYLES = `
   font-weight: 600;
   letter-spacing: 0.2px;
 }
-.bio-bim-spacer {
-  flex: 1 1 auto;
-}
 .bio-bim-muted {
   color: var(--bio-muted);
 }
@@ -54,33 +51,6 @@ export const BIM_STYLES = `
 .bio-bim-input:focus-visible {
   outline: none;
   box-shadow: 0 0 0 1px var(--bio-focus-ring);
-}
-.bio-bim-button {
-  flex: none;
-  height: var(--bio-control-sm);
-  padding: 0 var(--bio-space-2);
-  border: 1px solid var(--bio-accent-border);
-  border-radius: var(--bio-radius-sm);
-  background: var(--bio-accent-dim);
-  color: var(--bio-text);
-  font: inherit;
-  font-size: var(--bio-font-xs);
-  cursor: pointer;
-}
-.bio-bim-button:hover {
-  background: var(--bio-hover);
-}
-.bio-bim-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.bio-bim-button.is-ghost {
-  border-color: var(--bio-line);
-  background: transparent;
-}
-.bio-bim-path-row {
-  display: flex;
-  gap: var(--bio-space-1);
 }
 .bio-bim-search-row {
   display: flex;
@@ -157,6 +127,8 @@ export const BIM_STYLES = `
   color: var(--bio-text);
 }
 .bio-bim-row-label {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -283,23 +255,6 @@ export const BIM_STYLES = `
   text-align: center;
   line-height: 1.8;
 }
-.bio-bim-drop {
-  position: absolute;
-  inset: var(--bio-space-1);
-  z-index: 6;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  border: 2px dashed var(--bio-accent);
-  border-radius: var(--bio-radius-lg);
-  background: var(--bio-surface);
-  color: var(--bio-text);
-  font-size: var(--bio-font-sm);
-  pointer-events: none;
-}
-.bio-bim-drop.is-active {
-  display: flex;
-}
 .bio-bim-hint {
   position: absolute;
   right: var(--bio-space-2);
@@ -364,5 +319,171 @@ export const BIM_STYLES = `
  */
 .bio-bim-multi-types .bio-bim-field {
   grid-template-columns: 1fr auto;
+}
+
+/*
+ * 多链接树：顶层每个链接一行（专业徽标 + 显示名 + 路径），下面才是该链接的
+ * IFC 空间树。链接行是"哪份文件"的唯一入口，所以比构件行更重。
+ */
+.bio-bim-row.is-link {
+  font-weight: 600;
+  cursor: pointer;
+}
+.bio-bim-row.is-link:hover {
+  background: var(--bio-row-hover);
+}
+.bio-bim-row.is-link.is-hidden {
+  opacity: 0.45;
+}
+.bio-bim-discipline {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-accent-dim);
+  color: var(--bio-text);
+  font-size: var(--bio-font-xs);
+  line-height: 18px;
+  text-align: center;
+}
+.bio-bim-row-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-weight: 400;
+}
+/* 链接行的眼睛固定在行尾：长路径只压缩路径本身，不把按钮挤出可视区。 */
+.bio-bim-row.is-link .bio-bim-eye {
+  margin-left: auto;
+}
+.bio-bim-dirty {
+  color: var(--bio-warn);
+  font-size: var(--bio-font-xs);
+}
+/*
+ * 文件组对话框（新建/打开/保存/另存为/导入/卸载共用）：
+ * 字段行内排布、宽度按内容，错误条与平台对话框的 setError 并存（旧宿主
+ * 没有 setError 时用它显示可操作原因）。
+ */
+.bio-bim-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-2);
+  min-width: 0;
+}
+.bio-bim-dialog-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  min-width: 0;
+}
+.bio-bim-dialog-label {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-bim-dialog-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: var(--bio-control-sm);
+  box-sizing: border-box;
+  padding: 0 var(--bio-space-1);
+  border: 1px solid var(--bio-line-hover);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+}
+.bio-bim-dialog-input:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--bio-focus-ring);
+}
+.bio-bim-dialog-error {
+  margin: 0;
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  white-space: normal;
+}
+.bio-bim-dialog-hint {
+  margin: 0;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1.6;
+}
+.bio-bim-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--bio-space-1);
+}
+.bio-bim-dialog-btn {
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-3);
+  border: 1px solid var(--bio-line-hover);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+.bio-bim-dialog-btn:hover {
+  background: var(--bio-hover);
+}
+.bio-bim-dialog-btn.is-primary {
+  border-color: var(--bio-accent-border);
+  background: var(--bio-accent-dim);
+}
+.bio-bim-dialog-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/*
+ * 卸载对话框的链接列表：一行一份文件（显示名 / 专业 / 路径），点行选中，
+ * 路径用次要色 + 省略号。
+ */
+.bio-bim-dialog-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  max-height: 260px;
+  overflow: auto;
+}
+.bio-bim-dialog-link {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  cursor: pointer;
+  min-width: 0;
+}
+.bio-bim-dialog-link.is-selected {
+  border-color: var(--bio-accent-border);
+  background: var(--bio-accent-dim);
+}
+.bio-bim-dialog-link-name {
+  flex: none;
+  font-weight: 600;
+}
+.bio-bim-dialog-link-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-bim-dialog-link-discipline {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
 }
 `

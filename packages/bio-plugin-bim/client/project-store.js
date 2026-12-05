@@ -1,0 +1,1358 @@
+/**
+ * `bim-project` **项目文档状态**（多 IFC 链接 + 视图状态）。
+ *
+ * 这是 M1 客户端的面板数据源：左栏树、右栏属性、主视口与功能区的「文件」组
+ * 都读它。它**不**自己解析 IFC：每个链接交给一个 `bim-store.js` 的链接会话
+ * store（树/几何/选择/楼层过滤都是现成的、有测试的），项目 store 负责
+ * "哪些链接在项目里、链接级可见性、项目级选择主选中、脏标记、文档序列化"。
+ *
+ * ## 文档形状（version 1，与宿主 `bio-plugin-ifc/src/project.ts` 对齐）
+ *
+ * ```json
+ * {
+ *   "kind": "bim-project",
+ *   "version": 1,
+ *   "name": "示例项目",
+ *   "links": [{ "id": "lnk-1", "path": "/abs/建筑.ifc", "displayName": "建筑",
+ *               "discipline": "arch", "size": 123, "mtimeMs": 1700000000000 }],
+ *   "view": {
+ *     "hiddenElements": [{ "linkId": "lnk-1", "elementId": "40" }],
+ *     "isolatedElement": { "linkId": "lnk-1", "elementId": "40" } | null,
+ *     "storeyFilters": { "lnk-1": { "hiddenStoreys": ["22"], "soloStoreyId": null } },
+ *     "camera": { "position": [x,y,z], "target": [x,y,z] } | null
+ *   }
+ * }
+ * ```
+ *
+ * **只存链接与视图状态**：IFC 字节/几何永远不进文档（一份项目 JSON 只有
+ * 几 KB，可以进 Git）。链接的 `size`/`mtimeMs` 是探测快照：打开项目时宿主
+ * 用它判断"文件变了/没了"，重链与重载都据此提示。
+ *
+ * ## 版本容错
+ *
+ * `normalizeProjectDoc()` 不抛异常：畸形文档返回问题清单（字段路径 + 说明），
+ * 由调用方决定提示还是拒绝。`view` 里的未知链接 id / 未知构件 id 在恢复时
+ * 静默忽略（文件可能被换过，视图只是提示，不该让项目打不开）。
+ *
+ * ## 脏标记
+ *
+ * 导入/卸载链接、隐藏/隔离/楼层过滤/链接显隐都会 `dirty = true`；保存成功
+ * 清零；新建清零。**旋转相机不算脏**——相机只在保存时快照，否则用户随便
+ * 拖一下视口就出现"未保存"提示，脏标记会失去意义。
+ */
+
+import { createBimProjectClient, createIfcClient } from './bim-api.js'
+import { createBimStore } from './bim-store.js'
+import { visibleElementCount } from './logic.js'
+
+/** 项目文档的 kind 标识（写死在文件里，作为"这是 bim-project"的凭证）。 */
+export const BIM_PROJECT_KIND = 'bim-project'
+
+/** 当前文档版本；结构变化时递增（与宿主 `BIM_PROJECT_VERSION` 一致）。 */
+export const BIM_PROJECT_VERSION = 1
+
+/** 未命名项目的显示名。 */
+export const DEFAULT_PROJECT_NAME = '未命名项目'
+
+/** 链接专业枚举（与宿主 `IFC_LINK_DISCIPLINES` 一致）。 */
+export const BIM_DISCIPLINES = Object.freeze(['arch', 'struct', 'mep', 'site', 'other'])
+
+/**
+ * 同时拉几何的链接数上限。
+ *
+ * 一个 148 MiB IFC 的会话峰值 RSS 约 2.4 GB（`bio-plugin-ifc/src/service.ts`
+ * 实测），三份同时三角化会把整机拖进交换区。默认 **1（串行）**：树全部
+ * 立刻出现，几何按导入顺序一份一份到位——用户先看到结构，画面慢慢长出来。
+ * 想更快可以在构造时传 `maxConcurrentGeometry: 2`，但不要默认并发。
+ */
+export const MAX_CONCURRENT_GEOMETRY = 1
+
+/** 空视图状态（新建项目用）。 */
+export function emptyProjectView() {
+  return {
+    hiddenElements: [],
+    /** 链接级显隐（树根的"眼睛"）；链接本身仍在项目里，只是视口不画。 */
+    hiddenLinks: [],
+    isolatedElement: null,
+    storeyFilters: {},
+    camera: null,
+  }
+}
+
+/** 新建项目文档（纯数据；store 另负责挂链接）。 */
+export function newProject() {
+  return {
+    kind: BIM_PROJECT_KIND,
+    version: BIM_PROJECT_VERSION,
+    name: DEFAULT_PROJECT_NAME,
+    links: [],
+    view: emptyProjectView(),
+  }
+}
+
+/** 从路径里取文件名（纯字符串，浏览器里没有 node:path）。 */
+export function basenameOf(path) {
+  const text = typeof path === 'string' ? path.replace(/[\\/]+$/, '') : ''
+  const index = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'))
+  return index >= 0 ? text.slice(index + 1) : text
+}
+
+/**
+ * 串行/限并发闸门。
+ *
+ * `acquire()` 返回一个 `release`；调用方 **必须** 在 finally 里释放（链接
+ * 会话 store 的几何循环已经这么做）。排队按先来后到，不设超时——几何加载
+ * 本身可能几十秒，超时反而会把"还在排队"误报成失败。
+ */
+export function createSerialGate(limit = MAX_CONCURRENT_GEOMETRY) {
+  const max = Number.isInteger(limit) && limit >= 1 ? limit : 1
+  let active = 0
+  const waiters = []
+  const next = () => {
+    if (active >= max) return
+    const waiter = waiters.shift()
+    if (waiter === undefined) return
+    active += 1
+    waiter()
+  }
+  return {
+    acquire() {
+      return new Promise((resolve) => {
+        const grant = () => {
+          let done = false
+          resolve(() => {
+            if (done) return
+            done = true
+            active = Math.max(0, active - 1)
+            next()
+          })
+        }
+        if (active < max) {
+          active += 1
+          grant()
+        } else {
+          waiters.push(grant)
+        }
+      })
+    },
+  }
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function problem(list, path, message) {
+  list.push({ path, message })
+}
+
+/** 三维坐标点（`[x,y,z]`，有限数）；非法返回 null。 */
+function readVector3(value) {
+  if (!Array.isArray(value) || value.length < 3) return null
+  const result = value.slice(0, 3).map(Number)
+  return result.every(Number.isFinite) ? result : null
+}
+
+function readLink(value, index, problems) {
+  const at = `links[${index}]`
+  if (!isPlainObject(value)) {
+    problem(problems, at, '链接必须是 JSON 对象。')
+    return null
+  }
+  const readString = (key, required = true) => {
+    const raw = value[key]
+    if (typeof raw !== 'string' || raw.trim() === '') {
+      if (required) problem(problems, `${at}.${key}`, `${key} 必须是非空字符串。`)
+      return undefined
+    }
+    return raw.trim()
+  }
+  const id = readString('id')
+  const path = readString('path')
+  const displayName = readString('displayName')
+  const discipline = typeof value.discipline === 'string' ? value.discipline.trim() : ''
+  if (discipline !== '' && !BIM_DISCIPLINES.includes(discipline)) {
+    problem(problems, `${at}.discipline`, `专业只能是 ${BIM_DISCIPLINES.join(' / ')}（实际 ${discipline}）。`)
+  }
+  const optionalNumber = (key) => {
+    if (value[key] === undefined) return undefined
+    const number = Number(value[key])
+    if (!Number.isFinite(number) || number < 0) {
+      problem(problems, `${at}.${key}`, `${key} 必须是非负数。`)
+      return undefined
+    }
+    return number
+  }
+  const size = optionalNumber('size')
+  const mtimeMs = optionalNumber('mtimeMs')
+  let sha256
+  if (value.sha256 !== undefined) {
+    if (typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(value.sha256)) {
+      problem(problems, `${at}.sha256`, 'sha256 必须是 64 位十六进制字符串。')
+    } else {
+      sha256 = value.sha256.toLowerCase()
+    }
+  }
+  if (id === undefined || path === undefined || displayName === undefined) return null
+  return {
+    id,
+    path,
+    displayName,
+    discipline: discipline === '' ? 'other' : discipline,
+    ...(size === undefined ? {} : { size }),
+    ...(mtimeMs === undefined ? {} : { mtimeMs }),
+    ...(sha256 === undefined ? {} : { sha256 }),
+  }
+}
+
+function readView(raw, problems) {
+  if (raw === undefined || raw === null) return emptyProjectView()
+  if (!isPlainObject(raw)) {
+    problem(problems, 'view', 'view 必须是 JSON 对象。')
+    return emptyProjectView()
+  }
+  const hiddenLinks = []
+  if (raw.hiddenLinks !== undefined) {
+    if (!Array.isArray(raw.hiddenLinks)) {
+      problem(problems, 'view.hiddenLinks', 'hiddenLinks 必须是数组。')
+    } else {
+      for (const id of raw.hiddenLinks) {
+        if (typeof id === 'string' && id !== '') hiddenLinks.push(id)
+        else problem(problems, 'view.hiddenLinks', '链接 id 必须是字符串。')
+      }
+    }
+  }
+
+  const hiddenElements = []
+  if (raw.hiddenElements !== undefined) {
+    if (!Array.isArray(raw.hiddenElements)) {
+      problem(problems, 'view.hiddenElements', 'hiddenElements 必须是数组。')
+    } else {
+      raw.hiddenElements.forEach((item, index) => {
+        if (
+          isPlainObject(item) &&
+          typeof item.linkId === 'string' &&
+          item.linkId !== '' &&
+          typeof item.elementId === 'string' &&
+          item.elementId !== ''
+        ) {
+          hiddenElements.push({ linkId: item.linkId, elementId: item.elementId })
+        } else {
+          problem(
+            problems,
+            `view.hiddenElements[${index}]`,
+            '隐藏项需要非空的 linkId / elementId。',
+          )
+        }
+      })
+    }
+  }
+
+  let isolatedElement = null
+  if (raw.isolatedElement !== undefined && raw.isolatedElement !== null) {
+    const item = raw.isolatedElement
+    if (
+      isPlainObject(item) &&
+      typeof item.linkId === 'string' &&
+      item.linkId !== '' &&
+      typeof item.elementId === 'string' &&
+      item.elementId !== ''
+    ) {
+      isolatedElement = { linkId: item.linkId, elementId: item.elementId }
+    } else {
+      problem(problems, 'view.isolatedElement', '隔离项需要非空的 linkId / elementId。')
+    }
+  }
+
+  const storeyFilters = {}
+  if (raw.storeyFilters !== undefined) {
+    if (!isPlainObject(raw.storeyFilters)) {
+      problem(problems, 'view.storeyFilters', 'storeyFilters 必须是对象（linkId → 过滤）。')
+    } else {
+      for (const [linkId, filter] of Object.entries(raw.storeyFilters)) {
+        if (!isPlainObject(filter)) {
+          problem(problems, `view.storeyFilters.${linkId}`, '楼层过滤必须是 JSON 对象。')
+          continue
+        }
+        const hiddenStoreys = []
+        if (filter.hiddenStoreys !== undefined) {
+          if (!Array.isArray(filter.hiddenStoreys)) {
+            problem(
+              problems,
+              `view.storeyFilters.${linkId}.hiddenStoreys`,
+              'hiddenStoreys 必须是数组。',
+            )
+          } else {
+            for (const id of filter.hiddenStoreys) {
+              if (typeof id === 'string' && id !== '') hiddenStoreys.push(id)
+              else problem(problems, `view.storeyFilters.${linkId}.hiddenStoreys`, '楼层 id 必须是字符串。')
+            }
+          }
+        }
+        const soloStoreyId = typeof filter.soloStoreyId === 'string' && filter.soloStoreyId !== ''
+          ? filter.soloStoreyId
+          : null
+        storeyFilters[linkId] = { hiddenStoreys, soloStoreyId }
+      }
+    }
+  }
+
+  let camera = null
+  if (raw.camera !== undefined && raw.camera !== null) {
+    const position = readVector3(raw.camera?.position)
+    const target = readVector3(raw.camera?.target)
+    if (position === null || target === null) {
+      problem(problems, 'view.camera', 'camera 需要 position / target 各 3 个有限数。')
+    } else {
+      camera = { position, target }
+    }
+  }
+
+  return { hiddenElements, hiddenLinks, isolatedElement, storeyFilters, camera }
+}
+
+/**
+ * 校验并规范化项目文档。
+ *
+ * @returns {{ok:true, doc:object}|{ok:false, problems:Array<{path:string,message:string}>}}
+ */
+export function normalizeProjectDoc(value) {
+  const problems = []
+  if (!isPlainObject(value)) {
+    return { ok: false, problems: [{ path: '', message: '项目文档必须是 JSON 对象。' }] }
+  }
+  if (value.kind !== BIM_PROJECT_KIND) {
+    problems.push({ path: 'kind', message: `kind 必须是 "${BIM_PROJECT_KIND}"。` })
+  }
+  if (value.version !== BIM_PROJECT_VERSION) {
+    problems.push({ path: 'version', message: `version 必须是 ${BIM_PROJECT_VERSION}。` })
+  }
+  let name = DEFAULT_PROJECT_NAME
+  if (value.name !== undefined) {
+    if (typeof value.name !== 'string') problem(problems, 'name', 'name 必须是字符串。')
+    else if (value.name.trim() !== '') name = value.name.trim()
+  }
+  const links = []
+  if (!Array.isArray(value.links)) {
+    problem(problems, 'links', 'links 必须是数组。')
+  } else {
+    value.links.forEach((item, index) => {
+      const link = readLink(item, index, problems)
+      if (link !== null) links.push(link)
+    })
+    const seenPaths = new Set()
+    for (const link of links) {
+      if (seenPaths.has(link.path)) {
+        problem(problems, 'links', `同一路径不能重复：${link.path}`)
+      }
+      seenPaths.add(link.path)
+    }
+  }
+  const view = readView(value.view, problems)
+  if (problems.length > 0) return { ok: false, problems }
+  return {
+    ok: true,
+    doc: {
+      kind: BIM_PROJECT_KIND,
+      version: BIM_PROJECT_VERSION,
+      name,
+      links,
+      view,
+    },
+  }
+}
+
+function sameIds(left, right) {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) if (left[index] !== right[index]) return false
+  return true
+}
+
+function projectInitialState() {
+  return {
+    status: 'idle',
+    error: null,
+    projectPath: null,
+    name: DEFAULT_PROJECT_NAME,
+    dirty: false,
+    links: [],
+    selection: {
+      entries: [],
+      primaryLinkId: null,
+      primaryElementId: null,
+      primaryElement: null,
+    },
+    query: '',
+    collapsedLinks: new Set(),
+    visibleCount: 0,
+    /** 「导入 IFC」进行中：功能区据此禁用按钮，避免重复提交。 */
+    importing: false,
+    revision: 0,
+  }
+}
+
+/**
+ * 创建项目 store。
+ *
+ * @param {{
+ *   notify?: (message: string, kind?: string) => void,
+ *   fetchImpl?: Function,
+ *   ifcClient?: ReturnType<import('./bim-api.js').createIfcClient>,
+ *   projectClient?: ReturnType<import('./bim-api.js').createBimProjectClient>,
+ *   createLinkClient?: (linkId: string) => ReturnType<import('./bim-api.js').createIfcClient>,
+ *   createSessionStore?: (options: object) => ReturnType<import('./bim-store.js').createBimStore>,
+ *   maxConcurrentGeometry?: number,
+ * }} options
+ */
+export function createProjectStore(options = {}) {
+  const notify = options.notify ?? (() => {})
+  const ifcClient = options.ifcClient ?? createIfcClient({ fetchImpl: options.fetchImpl })
+  const projectClient =
+    options.projectClient ?? createBimProjectClient({ fetchImpl: options.fetchImpl })
+  const createLinkClient =
+    options.createLinkClient ??
+    ((linkId) => ifcClient.withLink(linkId))
+  const createSessionStore = options.createSessionStore ?? createBimStore
+  const geometryGate = createSerialGate(options.maxConcurrentGeometry ?? MAX_CONCURRENT_GEOMETRY)
+
+  const listeners = new Set()
+  /** linkId → { meta, visible, store, unsubscribe, lastSelection } } */
+  const links = new Map()
+  let state = projectInitialState()
+  let primaryRef = null
+  let viewport = null
+  let pendingCamera = null
+  let projectError = null
+  let openingProject = false
+
+  function getState() {
+    return state
+  }
+
+  function subscribe(listener) {
+    if (typeof listener !== 'function') return () => {}
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
+
+  function errorOf(error) {
+    return {
+      code: typeof error?.code === 'string' ? error.code : 'unknown-error',
+      message: error instanceof Error ? error.message : String(error),
+    }
+  }
+
+  function capture(entry) {
+    const session = entry.store.getState()
+    return {
+      id: entry.meta.id,
+      path: entry.meta.path,
+      displayName: entry.meta.displayName,
+      discipline: entry.meta.discipline,
+      size: entry.meta.size,
+      mtimeMs: entry.meta.mtimeMs,
+      ...(entry.meta.sha256 === undefined ? {} : { sha256: entry.meta.sha256 }),
+      summary: session.summary ?? entry.meta.summary ?? null,
+      visible: entry.visible !== false,
+      status: session.status,
+      error: session.error,
+      tree: session.tree,
+      index: session.index,
+      chunks: session.chunks,
+      pages: session.pages,
+      geometry: session.geometry,
+      collapsed: session.collapsed,
+      hiddenStoreys: session.hiddenStoreys,
+      hiddenElements: session.hiddenElements,
+      soloStoreyId: session.soloStoreyId,
+      isolatedId: session.isolatedId,
+      selectedIds: session.selectedIds,
+      selectedElement: session.selectedElement,
+      selectedElements: session.selectedElements,
+      propertySets: session.propertySets,
+      propertiesLoading: session.propertiesLoading,
+      propertiesError: session.propertiesError,
+    }
+  }
+
+  function deriveSelection() {
+    const entries = []
+    for (const [linkId, entry] of links) {
+      const session = entry.store.getState()
+      for (const element of session.selectedElements) {
+        entries.push({
+          linkId,
+          elementId: element.id,
+          element,
+          displayName: entry.meta.displayName,
+          discipline: entry.meta.discipline,
+        })
+      }
+    }
+    const primary = primaryRef === null
+      ? null
+      : entries.find(
+          (item) => item.linkId === primaryRef.linkId && item.elementId === primaryRef.elementId,
+        ) ?? null
+    return {
+      entries,
+      primaryLinkId: primary === null ? null : primary.linkId,
+      primaryElementId: primary === null ? null : primary.elementId,
+      primaryElement: primary === null ? null : primary.element,
+    }
+  }
+
+  function countVisible() {
+    let count = 0
+    for (const entry of links.values()) {
+      if (entry.visible === false) continue
+      const session = entry.store.getState()
+      if (session.index === null) continue
+      count += visibleElementCount(session.index, session)
+    }
+    return count
+  }
+
+  /** 重算派生状态并通知订阅者。所有项目级修改都必须从这里出去。 */
+  function commit(patch = undefined) {
+    if (patch !== undefined) state = { ...state, ...patch }
+    const snapshots = []
+    let opening = false
+    for (const [linkId, entry] of links) {
+      snapshots.push(capture(entry))
+      if (entry.store.getState().status === 'opening') opening = true
+    }
+    const status = openingProject
+      ? 'opening'
+      : links.size === 0
+        ? projectError === null ? 'idle' : 'error'
+        : opening ? 'loading' : 'open'
+    state = {
+      ...state,
+      status,
+      error: projectError,
+      links: snapshots,
+      selection: deriveSelection(),
+      visibleCount: countVisible(),
+      revision: state.revision + 1,
+    }
+    for (const listener of [...listeners]) {
+      try {
+        listener(state)
+      } catch (error) {
+        console.error('[bio-plugin-bim] 项目订阅者刷新失败', error)
+      }
+    }
+  }
+
+  function markDirty() {
+    if (state.dirty) return
+    commit({ dirty: true })
+  }
+
+  function entryOf(linkId) {
+    return typeof linkId === 'string' ? links.get(linkId) ?? null : null
+  }
+
+  /** 子 store 变化：更新主选中指针 + 重算项目状态。 */
+  function onChildChange(linkId) {
+    const entry = links.get(linkId)
+    if (entry === undefined) return
+    const session = entry.store.getState()
+    if (!sameIds(entry.lastSelection.ids, session.selectedIds)) {
+      if (session.selectedIds.length > 0 && session.selectedId !== null) {
+        primaryRef = { linkId, elementId: session.selectedId }
+      } else if (primaryRef !== null && primaryRef.linkId === linkId) {
+        primaryRef = null
+      }
+      entry.lastSelection = {
+        ids: [...session.selectedIds],
+        primary: session.selectedId,
+      }
+    }
+    commit()
+  }
+
+  function releaseEntry(entry) {
+    entry.unsubscribe?.()
+    entry.store.detach()
+    entry.store.dispose()
+    links.delete(entry.meta.id)
+    if (primaryRef !== null && primaryRef.linkId === entry.meta.id) primaryRef = null
+  }
+
+  /** 清空客户端链接（宿主注册表是否保留由调用方决定，见 newProject 注释）。 */
+  function clearLinks() {
+    for (const entry of [...links.values()]) releaseEntry(entry)
+    primaryRef = null
+    pendingCamera = null
+  }
+
+  // ── 链接 ─────────────────────────────────────────────────────
+
+  /**
+   * 把一个宿主链接记录挂进项目并开始读树/几何。
+   *
+   * `storedView` 是项目文档里属于这条链接的视图状态（楼层过滤/隐藏/隔离），
+   * 树读完后立刻恢复；未知 id 静默忽略。
+   */
+  async function attachRecord(record, storedView = null) {
+    const linkId = record.id
+    const existing = links.get(linkId)
+    if (existing !== undefined) return existing
+    const meta = {
+      id: linkId,
+      path: typeof record.path === 'string' ? record.path : '',
+      displayName:
+        typeof record.displayName === 'string' && record.displayName !== ''
+          ? record.displayName
+          : basenameOf(record.path),
+      discipline: typeof record.discipline === 'string' ? record.discipline : 'other',
+      ...(Number.isFinite(record.size) ? { size: record.size } : {}),
+      ...(Number.isFinite(record.mtimeMs) ? { mtimeMs: record.mtimeMs } : {}),
+      ...(typeof record.sha256 === 'string' ? { sha256: record.sha256 } : {}),
+      summary: record.summary ?? null,
+    }
+    const store = createSessionStore({
+      link: meta,
+      client: createLinkClient(linkId),
+      notify,
+      geometryGate,
+    })
+    const entry = {
+      meta,
+      visible: true,
+      store,
+      unsubscribe: null,
+      lastSelection: { ids: [], primary: null },
+    }
+    links.set(linkId, entry)
+    entry.unsubscribe = store.subscribe(() => onChildChange(linkId))
+    commit()
+    await store.attach({ ...meta, summary: meta.summary })
+    if (storedView !== null) applyLinkView(store, storedView)
+    if (links.get(linkId) === entry) commit()
+    return entry
+  }
+
+  function applyLinkView(store, view) {
+    if (view === null || typeof view !== 'object') return
+    if (view.storeyFilters !== undefined && view.storeyFilters !== null) {
+      store.restoreStoreyFilter(view.storeyFilters)
+    }
+    if (Array.isArray(view.hiddenElements) && view.hiddenElements.length > 0) {
+      store.restoreHiddenElements(view.hiddenElements)
+    }
+    if (typeof view.isolatedElement === 'string' && view.isolatedElement !== '') {
+      store.setIsolatedElement(view.isolatedElement)
+    }
+  }
+
+  /**
+   * 导入一个 IFC 链接（「文件」组的「导入 IFC」）。
+   *
+   * 同路径去重：宿主返回已有记录（同一个 id）时视为"已在项目中"，不重复
+   * 追加；新链接追加到末尾，成功后 dirty = true。
+   */
+  /**
+   * 宿主注册表里按路径找链接记录；找不到返回 null。
+   *
+   * 导入前先查一次列表，而不是直接 POST：宿主对"同路径、不同显示名/专业"
+   * 回 409 `ifc-link-duplicate`（它不会静默改已有记录）。用户在新建项目后
+   * 重新导入同一路径时，注册表里可能还留着上一轮的默认显示名——直接 POST
+   * 会失败，先按路径复用才是幂等的。
+   */
+  async function findHostLinkByPath(path) {
+    try {
+      const listed = await ifcClient.listLinks()
+      const records = Array.isArray(listed?.links) ? listed.links : []
+      return records.find((item) => item?.path === path) ?? null
+    } catch (error) {
+      console.warn('[bio-plugin-bim] 读取链接列表失败', error)
+      return null
+    }
+  }
+
+  async function importLink(path, meta = {}) {
+    const text = typeof path === 'string' ? path.trim() : ''
+    if (text === '') {
+      notify('导入 IFC 需要文件路径。', 'warn')
+      return { added: false, link: null }
+    }
+    commit({ importing: true })
+    try {
+      return await importLinkInner(text, meta)
+    } finally {
+      commit({ importing: false })
+    }
+  }
+
+  async function importLinkInner(text, meta) {
+    let link
+    try {
+      const existing = await findHostLinkByPath(text)
+      if (existing !== null) {
+        link = existing
+      } else {
+        const record = await ifcClient.addLink(text, {
+          ...(meta.discipline === undefined ? {} : { discipline: meta.discipline }),
+          ...(meta.displayName === undefined ? {} : { displayName: meta.displayName }),
+        })
+        link = record?.link ?? record
+      }
+    } catch (error) {
+      const info = errorOf(error)
+      notify(`导入 IFC 失败：${info.message}`, 'error')
+      return { added: false, link: null, error: info }
+    }
+    if (link === null || typeof link !== 'object' || typeof link.id !== 'string') {
+      notify('导入 IFC 失败：服务端没有返回链接记录。', 'error')
+      return { added: false, link: null }
+    }
+    // 显示名/专业以用户这次填写的为准（宿主记录只有默认 basename）。
+    const displayName =
+      typeof meta.displayName === 'string' && meta.displayName.trim() !== ''
+        ? meta.displayName.trim()
+        : link.displayName
+    const discipline =
+      typeof meta.discipline === 'string' && meta.discipline !== ''
+        ? meta.discipline
+        : link.discipline
+    const existing = links.get(link.id)
+    if (existing !== undefined) {
+      notify(`「${existing.meta.displayName}」已经在项目里，未重复导入。`, 'info')
+      return { added: false, link: existing.meta }
+    }
+    const entry = await attachRecord({ ...link, displayName, discipline })
+    markDirty()
+    commit()
+    notify(`已导入「${entry.meta.displayName}」。`, 'info')
+    return { added: true, link: entry.meta }
+  }
+
+  /**
+   * 卸载一个链接（「卸载 IFC」）。
+   *
+   * 先 DELETE 再动本地状态：删除失败时链接、树、几何全部保留，错误 toast 由
+   * 调用方/商店显示——用户不会看到"列表没了但服务端还开着会话"的半截状态。
+   */
+  async function unloadLink(linkId) {
+    const entry = entryOf(linkId)
+    if (entry === null) return false
+    try {
+      await ifcClient.removeLink(linkId)
+    } catch (error) {
+      const info = errorOf(error)
+      notify(`卸载「${entry.meta.displayName}」失败：${info.message}`, 'error')
+      return false
+    }
+    const name = entry.meta.displayName
+    releaseEntry(entry)
+    markDirty()
+    commit()
+    notify(`已卸载「${name}」。`, 'info')
+    return true
+  }
+
+  // ── 项目文档 ─────────────────────────────────────────────────
+
+  /** 收集当前视图状态（保存用；相机取视口当前姿态）。 */
+  function collectView() {
+    const hiddenElements = []
+    const hiddenLinks = []
+    const storeyFilters = {}
+    let isolatedElement = null
+    for (const [linkId, entry] of links) {
+      if (entry.visible === false) hiddenLinks.push(linkId)
+      const session = entry.store.getState()
+      for (const elementId of session.hiddenElements) hiddenElements.push({ linkId, elementId })
+      if (
+        session.hiddenStoreys.size > 0 ||
+        session.soloStoreyId !== null
+      ) {
+        storeyFilters[linkId] = {
+          hiddenStoreys: [...session.hiddenStoreys],
+          soloStoreyId: session.soloStoreyId,
+        }
+      }
+      if (session.isolatedId !== null) isolatedElement = { linkId, elementId: session.isolatedId }
+    }
+    const camera = getCamera() ?? pendingCamera
+    return {
+      hiddenElements,
+      hiddenLinks,
+      isolatedElement,
+      storeyFilters,
+      camera: camera ?? null,
+    }
+  }
+
+  /** 当前项目文档（`bim-project` version 1）。 */
+  function toDoc() {
+    return {
+      kind: BIM_PROJECT_KIND,
+      version: BIM_PROJECT_VERSION,
+      name: state.name,
+      links: [...links.values()].map((entry) => ({
+        id: entry.meta.id,
+        path: entry.meta.path,
+        displayName: entry.meta.displayName,
+        discipline: entry.meta.discipline,
+        ...(entry.meta.size === undefined ? {} : { size: entry.meta.size }),
+        ...(entry.meta.mtimeMs === undefined ? {} : { mtimeMs: entry.meta.mtimeMs }),
+        ...(entry.meta.sha256 === undefined ? {} : { sha256: entry.meta.sha256 }),
+      })),
+      view: collectView(),
+    }
+  }
+
+  /**
+   * 新建项目：清空链接/选择/视图，dirty = false（不删磁盘文件）。
+   *
+   * 这里**不**调用 DELETE 关闭宿主注册表里的链接：用户可以立刻重新导入同一
+   * 路径（按路径复用记录，不重复解析），宿主自己的 LRU（默认 3 个会话）会
+   * 回收多余会话。真正释放某个链接走 `unloadLink()`（DELETE + 关会话）。
+   */
+  function resetProject() {
+    clearLinks()
+    projectError = null
+    state = { ...projectInitialState(), revision: state.revision + 1 }
+    commit({ projectPath: null, name: DEFAULT_PROJECT_NAME, dirty: false, query: '', importing: false })
+    notify('已新建项目。', 'info')
+  }
+
+  /** 路径 → 文件名（去扩展名）作为项目名。 */
+  function nameFromPath(path) {
+    const base = basenameOf(path)
+    return base.replace(/\.(biobim\.)?json$/i, '') || DEFAULT_PROJECT_NAME
+  }
+
+  /** 保存/另存为：`path` 为空时用当前路径。成功后 dirty = false。 */
+  async function saveProject(path) {
+    const target = typeof path === 'string' && path.trim() !== '' ? path.trim() : state.projectPath
+    if (target === null || target === '') {
+      notify('请先用「另存为」指定项目文件路径。', 'warn')
+      return false
+    }
+    try {
+      const result = await projectClient.saveProject(target, toDoc())
+      const savedPath = typeof result?.path === 'string' ? result.path : target
+      projectError = null
+      commit({
+        projectPath: savedPath,
+        name: state.name === DEFAULT_PROJECT_NAME ? nameFromPath(savedPath) : state.name,
+        dirty: false,
+      })
+      notify(`已保存项目：${savedPath}`, 'info')
+      return true
+    } catch (error) {
+      const info = errorOf(error)
+      projectError = info
+      notify(`保存项目失败：${info.message}`, 'error')
+      commit()
+      return false
+    }
+  }
+
+  /**
+   * 打开项目文档。
+   *
+   * 流程：宿主读文档 + 逐链接 stat 探测（不打开 IFC）→ 客户端按探测结果
+   * 处理缺失（`reconnect` 回调让用户改路径）/内容变化（toast 提示重读）→
+   * 按路径挂链接（复用在注册表里的同路径记录，避免重复解析）→ 恢复视图。
+   *
+   * @param {string} path 项目文档路径
+   * @param {{ reconnect?: (context: {link: object, probe: object}) => Promise<string|null> }} [openOptions]
+   */
+  async function openProject(path, openOptions = {}) {
+    const target = typeof path === 'string' ? path.trim() : ''
+    if (target === '') {
+      notify('请指定项目文件路径。', 'warn')
+      return false
+    }
+    const reconnect = typeof openOptions.reconnect === 'function' ? openOptions.reconnect : null
+    openingProject = true
+    projectError = null
+    commit()
+    try {
+      const result = await projectClient.openProject(target)
+      const rawDoc = result?.doc
+      const normalized = normalizeProjectDoc(rawDoc)
+      if (!normalized.ok) {
+        throw Object.assign(new Error(formatDocProblems(normalized.problems)), {
+          code: 'bim-project-invalid',
+        })
+      }
+      const doc = normalized.doc
+      clearLinks()
+      const probes = Array.isArray(result?.links) ? result.links : []
+      let hostLinks = []
+      try {
+        const listed = await ifcClient.listLinks()
+        hostLinks = Array.isArray(listed?.links) ? listed.links : []
+      } catch (error) {
+        // 列表失败不阻塞：下面按路径逐个 add（宿主同路径去重是幂等的）。
+        console.warn('[bio-plugin-bim] 读取链接列表失败', error)
+      }
+      for (const docLink of doc.links) {
+        const probe = probes.find((item) => item?.id === docLink.id) ?? null
+        let pathForLink = docLink.path
+        if (probe !== null && probe.status === 'missing') {
+          if (reconnect === null) {
+            notify(`链接「${docLink.displayName}」的文件不存在（${docLink.path}），已跳过。`, 'warn')
+            continue
+          }
+          const replacement = await reconnect({ link: docLink, probe })
+          if (typeof replacement !== 'string' || replacement.trim() === '') {
+            notify(`已跳过缺失的链接「${docLink.displayName}」。`, 'warn')
+            continue
+          }
+          pathForLink = replacement.trim()
+        } else if (probe !== null && probe.status === 'changed') {
+          notify(`「${docLink.displayName}」的文件内容已变化，正在重新读取。`, 'info')
+        }
+        try {
+          const record = await resolveHostLink(hostLinks, pathForLink, docLink)
+          await attachRecord(record, viewForLink(doc.view, docLink.id))
+        } catch (error) {
+          notify(`打开链接「${docLink.displayName}」失败：${errorOf(error).message}`, 'error')
+        }
+      }
+      applyProjectView(doc.view)
+      projectError = null
+      state = {
+        ...state,
+        projectPath: typeof result?.path === 'string' ? result.path : target,
+        name: doc.name,
+        dirty: false,
+        query: '',
+        collapsedLinks: new Set(),
+      }
+      commit()
+      notify(`已打开项目：${state.projectPath}`, 'info')
+      return true
+    } catch (error) {
+      const info = errorOf(error)
+      projectError = info
+      notify(`打开项目失败：${info.message}`, 'error')
+      commit()
+      return false
+    } finally {
+      openingProject = false
+      commit()
+    }
+  }
+
+  /**
+   * 按路径找宿主注册表里的链接记录；没有就导入。
+   *
+   * 不能在"已存在但显示名不同"时再 POST：宿主对同路径不同显示名回 409
+   * `ifc-link-duplicate`，那会让打开项目直接失败。所以先按路径匹配记录，
+   * 显示名/专业用项目文档里的那份（树里显示的是项目意图，不是宿主默认值）。
+   */
+  async function resolveHostLink(hostLinks, path, docLink) {
+    const absolute = typeof path === 'string' ? path.trim() : ''
+    const found = hostLinks.find((item) => item?.path === absolute)
+    if (found !== undefined) {
+      return { ...found, displayName: docLink.displayName, discipline: docLink.discipline }
+    }
+    const added = await ifcClient.addLink(absolute, {
+      discipline: docLink.discipline,
+      displayName: docLink.displayName,
+    })
+    const record = added?.link ?? added
+    hostLinks.push(record)
+    return record
+  }
+
+  function viewForLink(view, docLinkId) {
+    if (view === null || typeof view !== 'object') return null
+    const hiddenElements = []
+    for (const item of Array.isArray(view.hiddenElements) ? view.hiddenElements : []) {
+      if (item?.linkId === docLinkId) hiddenElements.push(item.elementId)
+    }
+    const storeyFilters = view.storeyFilters?.[docLinkId] ?? null
+    const isolated = view.isolatedElement?.linkId === docLinkId
+      ? view.isolatedElement.elementId
+      : null
+    if (hiddenElements.length === 0 && storeyFilters === null && isolated === null) return null
+    return { hiddenElements, storeyFilters, isolatedElement: isolated }
+  }
+
+  function applyProjectView(view) {
+    if (view === null || typeof view !== 'object') return
+    if (Array.isArray(view.hiddenLinks)) {
+      for (const linkId of view.hiddenLinks) {
+        const entry = entryOf(linkId)
+        if (entry !== null) entry.visible = false
+      }
+    }
+    if (view.isolatedElement !== null && view.isolatedElement !== undefined) {
+      const entry = entryOf(view.isolatedElement.linkId)
+      if (entry !== null) entry.store.setIsolatedElement(view.isolatedElement.elementId)
+    }
+    if (view.camera !== null && view.camera !== undefined) {
+      pendingCamera = view.camera
+      tryApplyCamera()
+    }
+  }
+
+  function formatDocProblems(problems) {
+    return problems
+      .map((item) => (item.path === '' ? item.message : `${item.path}：${item.message}`))
+      .join('；')
+  }
+
+  // ── 链接级视图（隐藏 / 隔离 / 楼层过滤 / 显隐） ─────────────
+
+  function toggleStoreyHidden(linkId, storeyId) {
+    const entry = entryOf(linkId)
+    if (entry === null) return
+    entry.store.toggleStoreyHidden(storeyId)
+    markDirty()
+  }
+
+  function setStoreyHidden(linkId, storeyId, hidden) {
+    const entry = entryOf(linkId)
+    if (entry === null) return
+    entry.store.setStoreyHidden(storeyId, hidden)
+    markDirty()
+  }
+
+  function setSoloStorey(linkId, storeyId) {
+    const entry = entryOf(linkId)
+    if (entry === null) return
+    entry.store.setSoloStorey(storeyId)
+    markDirty()
+  }
+
+  function setLinkVisible(linkId, visible) {
+    const entry = entryOf(linkId)
+    if (entry === null) return
+    const next = visible !== false
+    if (entry.visible === next) return
+    entry.visible = next
+    markDirty()
+    commit()
+  }
+
+  function toggleLinkVisible(linkId) {
+    const entry = entryOf(linkId)
+    if (entry === null) return
+    setLinkVisible(linkId, entry.visible === false)
+  }
+
+  function showAll() {
+    if (links.size === 0) return
+    for (const entry of links.values()) {
+      entry.store.showAll()
+      entry.visible = true
+    }
+    markDirty()
+    commit()
+  }
+
+  function hideSelected() {
+    if (state.selection.entries.length === 0) {
+      notify('请先在模型树或视口里选择构件，再使用「隐藏选中」。', 'warn')
+      return false
+    }
+    let hidden = 0
+    for (const entry of links.values()) {
+      if (entry.store.getState().selectedIds.length === 0) continue
+      if (entry.store.hideSelected()) hidden += 1
+    }
+    if (hidden > 0) markDirty()
+    return hidden > 0
+  }
+
+  function isolateSelected() {
+    if (primaryRef === null) {
+      notify('请先选择一个构件，再使用「隔离选中」。', 'warn')
+      return false
+    }
+    const entry = entryOf(primaryRef.linkId)
+    if (entry === null) return false
+    const ok = entry.store.isolateSelected()
+    if (ok) markDirty()
+    return ok
+  }
+
+  // ── 选择（按链接） ───────────────────────────────────────────
+
+  function selectElement(linkId, elementId) {
+    const entry = entryOf(linkId)
+    if (entry === null) return null
+    for (const [id, other] of links) {
+      if (id === linkId) continue
+      if (other.store.getState().selectedIds.length > 0) other.store.clearSelection()
+    }
+    primaryRef = { linkId, elementId }
+    return entry.store.selectElement(elementId)
+  }
+
+  /**
+   * 多选入口：`items` 是 `{linkId, elementId}` 列表。
+   *
+   * 模式与单链接一致：`replace` 替换（其它链接清空）、`add` 追加、`toggle`
+   * 翻转。按链接分组后各调用子 store，选择集因此天然按链接隔离。
+   */
+  function selectElements(items, options = {}) {
+    const mode = options?.mode === 'add' || options?.mode === 'toggle' ? options.mode : 'replace'
+    const grouped = new Map()
+    for (const item of Array.isArray(items) ? items : []) {
+      if (item === null || typeof item !== 'object') continue
+      const linkId = item.linkId
+      const elementId = item.elementId
+      if (typeof linkId !== 'string' || typeof elementId !== 'string') continue
+      if (!links.has(linkId)) continue
+      let list = grouped.get(linkId)
+      if (list === undefined) {
+        list = []
+        grouped.set(linkId, list)
+      }
+      list.push(elementId)
+    }
+    if (mode === 'replace') {
+      for (const [linkId, entry] of links) {
+        if (grouped.has(linkId)) continue
+        if (entry.store.getState().selectedIds.length > 0) entry.store.clearSelection()
+      }
+    }
+    let count = 0
+    for (const [linkId, ids] of grouped) {
+      const entry = links.get(linkId)
+      entry.store.selectElements(ids, { mode })
+      count += entry.store.getState().selectedIds.length
+      if (mode === 'replace' || mode === 'add') {
+        const selectedId = entry.store.getState().selectedId
+        if (selectedId !== null && ids.length > 0) primaryRef = { linkId, elementId: selectedId }
+      }
+    }
+    // 子 store 的 emit 已经各自触发过 commit；这里再提交一次，确保主选中
+    // 指针（在子 store 回调之后才更新）也被面板看到。
+    commit()
+    return count
+  }
+
+  function clearSelection() {
+    primaryRef = null
+    for (const entry of links.values()) {
+      if (entry.store.getState().selectedIds.length > 0) entry.store.clearSelection()
+    }
+  }
+
+  /** 当前可见构件（跨链接），供「全选/反选」与状态栏。 */
+  function getVisibleElements() {
+    const result = []
+    for (const [linkId, entry] of links) {
+      if (entry.visible === false) continue
+      for (const elementId of entry.store.getVisibleIds()) result.push({ linkId, elementId })
+    }
+    return result
+  }
+
+  function selectAllVisible() {
+    let total = 0
+    for (const [linkId, entry] of links) {
+      const ids = entry.visible === false ? [] : entry.store.getVisibleIds()
+      if (ids.length === 0) {
+        if (entry.store.getState().selectedIds.length > 0) entry.store.clearSelection()
+        continue
+      }
+      entry.store.selectElements(ids, { mode: 'replace' })
+      total += ids.length
+      primaryRef = { linkId, elementId: ids[ids.length - 1] }
+    }
+    commit()
+    return total
+  }
+
+  function invertVisibleSelection() {
+    let total = 0
+    for (const [linkId, entry] of links) {
+      if (entry.visible === false) continue
+      const ids = entry.store.getVisibleIds()
+      if (ids.length === 0) continue
+      total += entry.store.invertVisibleSelection()
+      const selected = entry.store.getState()
+      if (selected.selectedIds.length > 0) {
+        primaryRef = { linkId, elementId: selected.selectedIds[selected.selectedIds.length - 1] }
+      }
+    }
+    commit()
+    return total
+  }
+
+  // ── 折叠 / 搜索 ──────────────────────────────────────────────
+
+  function toggleCollapsed(linkId, nodeId) {
+    const entry = entryOf(linkId)
+    if (entry === null) return
+    entry.store.toggleCollapsed(nodeId)
+    commit()
+  }
+
+  function setCollapsed(linkId, nodeId, collapsed) {
+    const entry = entryOf(linkId)
+    if (entry === null) return
+    entry.store.setCollapsed(nodeId, collapsed)
+    commit()
+  }
+
+  /** 链接根行的展开/收起（纯界面状态，不进项目文档）。 */
+  function toggleLinkCollapsed(linkId) {
+    const next = new Set(state.collapsedLinks)
+    if (next.has(linkId)) next.delete(linkId)
+    else next.add(linkId)
+    commit({ collapsedLinks: next })
+  }
+
+  function setQuery(query) {
+    commit({ query: typeof query === 'string' ? query : '' })
+  }
+
+  // ── 视口 ─────────────────────────────────────────────────────
+
+  function registerViewport(handle) {
+    viewport = handle ?? null
+    if (viewport !== null && pendingCamera !== null) tryApplyCamera()
+    return () => {
+      if (viewport === handle) viewport = null
+    }
+  }
+
+  function tryApplyCamera() {
+    if (pendingCamera === null || viewport === null) return
+    if (typeof viewport.applyCamera === 'function') {
+      try {
+        viewport.applyCamera(pendingCamera)
+        pendingCamera = null
+      } catch (error) {
+        console.warn('[bio-plugin-bim] 恢复相机失败', error)
+      }
+    }
+  }
+
+  function getCamera() {
+    return viewport !== null && typeof viewport.getCamera === 'function'
+      ? viewport.getCamera()
+      : null
+  }
+
+  /** 某个链接的过滤视图（供该链接的 provider 使用）。 */
+  function getLinkView(linkId) {
+    const entry = entryOf(linkId)
+    return entry === null ? {} : entry.store.getView()
+  }
+
+  function fitAll() {
+    if (viewport === null || typeof viewport.fitAll !== 'function') {
+      notify('视口还没有挂载，暂时不能缩放到全部。', 'warn')
+      return false
+    }
+    return viewport.fitAll() !== false
+  }
+
+  function fitSelected() {
+    if (primaryRef === null) {
+      notify('请先选择一个构件，再使用「缩放到选择」。', 'warn')
+      return false
+    }
+    if (viewport === null || typeof viewport.fitElement !== 'function') {
+      notify('视口还没有挂载，暂时不能缩放到选择。', 'warn')
+      return false
+    }
+    return viewport.fitElement(primaryRef.linkId, primaryRef.elementId) !== false
+  }
+
+  function getViewportDebug() {
+    return viewport !== null && typeof viewport.debug === 'function' ? viewport.debug() : null
+  }
+
+  function getElementScreenPoint(linkId, elementId) {
+    if (viewport === null || typeof viewport.elementScreenPoint !== 'function') return null
+    return viewport.elementScreenPoint(linkId, elementId)
+  }
+
+  function dispose() {
+    listeners.clear()
+    clearLinks()
+    viewport = null
+  }
+
+  return {
+    getState,
+    subscribe,
+    getProjectDoc: toDoc,
+    toDoc,
+    newProject: resetProject,
+    loadDoc: async (doc) => {
+      const normalized = normalizeProjectDoc(doc)
+      if (!normalized.ok) {
+        notify(`项目文档不合法：${formatDocProblems(normalized.problems)}`, 'error')
+        return false
+      }
+      clearLinks()
+      const value = normalized.doc
+      let hostLinks = []
+      try {
+        const listed = await ifcClient.listLinks()
+        hostLinks = Array.isArray(listed?.links) ? listed.links : []
+      } catch (error) {
+        console.warn('[bio-plugin-bim] 读取链接列表失败', error)
+      }
+      for (const docLink of value.links) {
+        try {
+          const record = await resolveHostLink(hostLinks, docLink.path, docLink)
+          await attachRecord(record, viewForLink(value.view, docLink.id))
+        } catch (error) {
+          notify(`载入链接「${docLink.displayName}」失败：${errorOf(error).message}`, 'error')
+        }
+      }
+      applyProjectView(value.view)
+      state = { ...state, name: value.name, dirty: false }
+      commit()
+      notify(`已载入项目「${value.name}」。`, 'info')
+      return true
+    },
+    importLink,
+    unloadLink,
+    openProject,
+    saveProject,
+    getLinkView,
+    setLinkVisible,
+    toggleLinkVisible,
+    linkVisible: (linkId) => entryOf(linkId)?.visible !== false,
+    getLinks: () => [...links.values()].map((entry) => ({ ...entry.meta, visible: entry.visible })),
+    // 选择
+    selectElement,
+    selectElements,
+    clearSelection,
+    selectAllVisible,
+    invertVisibleSelection,
+    getVisibleElements,
+    getSelection: () => state.selection,
+    // 视图
+    toggleStoreyHidden,
+    setStoreyHidden,
+    setSoloStorey,
+    showAll,
+    hideSelected,
+    isolateSelected,
+    toggleCollapsed,
+    setCollapsed,
+    toggleLinkCollapsed,
+    setQuery,
+    // 视口
+    registerViewport,
+    fitAll,
+    fitSelected,
+    getCamera,
+    getViewportDebug,
+    getElementScreenPoint,
+    dispose,
+  }
+}

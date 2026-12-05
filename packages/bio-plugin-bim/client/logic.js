@@ -45,6 +45,54 @@ export const KIND_LABELS = Object.freeze({
   other: '对象',
 })
 
+/**
+ * 链接专业 → 中文短标签 + 图标字符。
+ *
+ * 图标用单字（建/结/机/场/它）而不是 SVG：树行只有 23px 高，专业又是
+ * "一眼认出这是哪份文件"的辅助信息；单字在任何主题下都能读，也避免引入
+ * 一套图标资源。枚举与宿主 `IFC_LINK_DISCIPLINES` 一一对应。
+ */
+export const DISCIPLINE_LABELS = Object.freeze({
+  arch: { label: '建筑', icon: '建' },
+  struct: { label: '结构', icon: '结' },
+  mep: { label: '机电', icon: '机' },
+  site: { label: '场地', icon: '场' },
+  other: { label: '其它', icon: '它' },
+})
+
+/** 专业标签；未知值原样返回（不编造专业）。 */
+export function disciplineLabel(value) {
+  return DISCIPLINE_LABELS[value]?.label ?? (typeof value === 'string' && value !== '' ? value : '其它')
+}
+
+/** 专业图标字符（树行的单字徽标）。 */
+export function disciplineIcon(value) {
+  return DISCIPLINE_LABELS[value]?.icon ?? '它'
+}
+
+/**
+ * 多链接选择键：`linkId\u0000elementId`。
+ *
+ * 树高亮/框选候选都用它做复合键；`\u0000` 不会出现在 IFC expressID、链接 id
+ * 或 GUID 里，拆分时按第一个分隔符切即可。
+ */
+export function selectionKey(linkId, elementId) {
+  return `${linkId}\u0000${elementId}`
+}
+
+/** 拆分 {@link selectionKey}；非法输入返回 null。 */
+export function splitSelectionKey(key) {
+  if (typeof key !== 'string') return null
+  const index = key.indexOf('\u0000')
+  if (index <= 0 || index === key.length - 1) return null
+  return { linkId: key.slice(0, index), elementId: key.slice(index + 1) }
+}
+
+/** 链接根行的稳定 id（不会与 IFC 节点的 expressID 撞）。 */
+export function linkRowId(linkId) {
+  return `link:${linkId}`
+}
+
 /** IFC 实体名 -> 用户可读的类型名。 */
 export function typeLabel(type) {
   if (typeof type !== 'string' || type.trim() === '') return '未知类型'
@@ -285,6 +333,7 @@ export function visibleElementIds(index, view = {}) {
  * 返回的每一行都是纯数据，面板只负责按 `depth` 缩进、按 `kind` 加图标。
  */
 export function flattenTree(tree, index, options = {}) {
+  const linkId = typeof options.linkId === 'string' && options.linkId !== '' ? options.linkId : null
   const query = String(options.query ?? '').trim()
   const collapsed = options.collapsed instanceof Set ? options.collapsed : new Set()
   const hiddenStoreys = options.hiddenStoreys instanceof Set ? options.hiddenStoreys : new Set()
@@ -317,6 +366,9 @@ export function flattenTree(tree, index, options = {}) {
     const element = node.kind === 'element' ? index.elements.get(node.id) : undefined
     rows.push({
       id: node.id,
+      // 多链接下 element id 会在两个 IFC 之间重复（都是 expressID），树行必须
+      // 带上链接才能定位；`key` 只是行的稳定标识，选择仍用 (linkId, id)。
+      ...(linkId === null ? {} : { linkId, key: `${linkId}\u0000${node.id}` }),
       kind: node.kind,
       label: nodeLabel(node),
       type: typeof node.type === 'string' ? node.type : undefined,
@@ -343,6 +395,98 @@ export function flattenTree(tree, index, options = {}) {
   return rows
 }
 
+/**
+ * 多链接树的**行展开**：顶层每个链接一行，下面挂该链接自己的 IFC 空间树。
+ *
+ * 输入是项目 store 的链接快照数组（每个都带 tree/index/collapsed/过滤状态），
+ * 输出仍是纯数据行，面板只负责缩进/图标/抽屉。行的形状：
+ *
+ *  - 链接根：`kind: 'link'`，`id: link:<linkId>`，`linkId`，显示名 + 专业 +
+ *    路径 tooltip + 可见性开关；默认展开（`collapsedLinks` 里有它才收起）；
+ *  - 空间节点：由 `flattenTree` 产出，`depth + 1`（链接根占第 0 层），
+ *    `key = <linkId>\u0000<nodeId>`；
+ *  - 搜索跨链接：链接显示名命中时保留整棵子树（按 query 展开），否则只保留
+ *    命中节点及其祖先路径；两边都没命中就不出这一行。
+ *
+ * @param {Array<{
+ *   id: string, displayName?: string, path?: string, discipline?: string,
+ *   visible?: boolean, tree: object|null, index: object|null,
+ *   collapsed?: Set<string>, hiddenStoreys?: Set<string>,
+ *   hiddenElements?: Set<string>, soloStoreyId?: string|null,
+ *   isolatedId?: string|null,
+ * }>} sources 项目链接快照（顺序即导入顺序）
+ * @param {{
+ *   query?: string,
+ *   collapsedLinks?: Set<string>,
+ * }} [options]
+ */
+export function flattenLinkTrees(sources, options = {}) {
+  const query = String(options.query ?? '').trim()
+  const collapsedLinks = options.collapsedLinks instanceof Set ? options.collapsedLinks : new Set()
+  const rows = []
+  for (const source of Array.isArray(sources) ? sources : []) {
+    if (source === null || typeof source !== 'object' || typeof source.id !== 'string') continue
+    const displayName = typeof source.displayName === 'string' && source.displayName !== ''
+      ? source.displayName
+      : typeof source.path === 'string' && source.path !== ''
+        ? source.path
+        : source.id
+    const linkMatches = query !== '' && displayName.toLowerCase().includes(query.toLowerCase())
+    const childRows = source.tree !== null && source.index !== null
+      ? flattenTree(source.tree, source.index, {
+          linkId: source.id,
+          query,
+          collapsed: source.collapsed,
+          hiddenStoreys: source.hiddenStoreys,
+          hiddenElements: source.hiddenElements,
+          soloStoreyId: source.soloStoreyId,
+          isolatedId: source.isolatedId,
+        })
+      : []
+    if (query !== '' && !linkMatches && childRows.length === 0) continue
+    const linkCollapsed = collapsedLinks.has(source.id)
+    const expanded = query !== '' ? true : !linkCollapsed
+    rows.push({
+      id: linkRowId(source.id),
+      key: `link\u0000${source.id}`,
+      linkId: source.id,
+      kind: 'link',
+      label: displayName,
+      path: typeof source.path === 'string' ? source.path : '',
+      discipline: typeof source.discipline === 'string' ? source.discipline : 'other',
+      depth: 0,
+      hasChildren: childRows.length > 0,
+      expanded,
+      visible: source.visible !== false,
+      matched: linkMatches,
+    })
+    if (!expanded) continue
+    for (const row of childRows) {
+      rows.push({ ...row, depth: row.depth + 1 })
+    }
+  }
+  return rows
+}
+
+/**
+ * 项目状态行：链接数 / 楼层数 / 构件数 / 当前显示数。
+ *
+ * `links` 是项目 store 的链接快照；`visibleCount` 由项目 store 用与视口同一套
+ * 过滤判定算出（不在面板里重算，避免"状态说 10 个、画面显示 12 个"）。
+ */
+export function projectSummaryText(links, visibleCount) {
+  const list = Array.isArray(links) ? links : []
+  if (list.length === 0) return '尚未导入 IFC 链接'
+  let storeys = 0
+  let elements = 0
+  for (const link of list) {
+    storeys += link?.summary?.storeys?.length ?? 0
+    elements += link?.summary?.elementCount ?? 0
+  }
+  const visible = Number.isFinite(visibleCount) ? visibleCount : elements
+  return `${list.length} 个链接 · ${storeys} 个楼层 · ${elements} 个构件 · 当前显示 ${visible} 个`
+}
+
 /** 字节数 -> 人类可读（文件大小/几何载荷）。 */
 export function formatBytes(value) {
   if (!Number.isFinite(value) || value < 0) return '0 B'
@@ -358,39 +502,31 @@ export function formatElapsed(value) {
 }
 
 /**
- * 浏览器 ArrayBuffer/Uint8Array → base64（拖拽打开走 `bytesBase64`）。
+ * 多链接项目的过滤状态描述（状态栏第二句）。
  *
- * 分块 `String.fromCharCode`：直接 `String.fromCharCode(...bytes)` 在几 MB
- * 文件上会超过引擎的实参上限。
+ * 把各链接的过滤状态合成一句话：用户看到
+ * "已隐藏 N 个构件"时不需要知道是哪个链接，展开细节在树里各自的行上。
  */
-export function bytesToBase64(bytes) {
-  let binary = ''
-  const chunkSize = 0x8000
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    const chunk = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length))
-    binary += String.fromCharCode(...chunk)
+export function projectFilterText(links, options = {}) {
+  const list = Array.isArray(links) ? links : []
+  let isolated = 0
+  let hiddenElements = 0
+  let hiddenStoreys = 0
+  let solo = 0
+  for (const link of list) {
+    if (link?.isolatedId !== null && link?.isolatedId !== undefined) isolated += 1
+    if (link?.hiddenElements instanceof Set) hiddenElements += link.hiddenElements.size
+    if (link?.hiddenStoreys instanceof Set) hiddenStoreys += link.hiddenStoreys.size
+    if (link?.soloStoreyId !== null && link?.soloStoreyId !== undefined) solo += 1
   }
-  return btoa(binary)
-}
-
-/** 状态行：楼层数 / 构件数 / 可见数。 */
-export function summaryText(summary, index, view = {}) {
-  if (summary === null || summary === undefined) return '尚未打开 IFC 文件'
-  const storeys = summary.storeys?.length ?? 0
-  const elements = summary.elementCount ?? 0
-  const visible = index === null || index === undefined ? elements : visibleElementCount(index, view)
-  return `${storeys} 个楼层 · ${elements} 个构件 · 当前显示 ${visible} 个`
-}
-
-/** 当前过滤状态的中文描述（状态栏/按钮 tooltip）。 */
-export function filterText(view = {}) {
-  if (view.isolatedId !== null && view.isolatedId !== undefined) return '已隔离选中构件'
-  if (view.soloStoreyId !== null && view.soloStoreyId !== undefined) {
-    return `仅显示楼层 ${view.soloStoreyName ?? view.soloStoreyId}`
+  if (isolated > 0) return '已隔离选中构件'
+  if (solo > 0) {
+    const name = options.soloStoreyName
+    return name === undefined
+      ? `${solo} 个链接仅显示单一楼层`
+      : `仅显示楼层 ${name}`
   }
-  const hiddenElements = view.hiddenElements instanceof Set ? view.hiddenElements.size : 0
   if (hiddenElements > 0) return `已隐藏 ${hiddenElements} 个构件`
-  const hidden = view.hiddenStoreys instanceof Set ? view.hiddenStoreys.size : 0
-  if (hidden > 0) return `已隐藏 ${hidden} 个楼层`
+  if (hiddenStoreys > 0) return `已隐藏 ${hiddenStoreys} 个楼层`
   return '显示全部楼层'
 }

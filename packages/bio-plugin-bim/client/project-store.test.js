@@ -1,0 +1,477 @@
+/**
+ * 项目 store（`bim-project` 文档 + 多链接编排）的单测。
+ *
+ * 用 `test-support.js` 的内存假宿主：链接注册表语义（同路径幂等、DELETE
+ * 移除）、项目 save/open（含缺失/变化的 probe）都在假宿主里，不在测试里
+ * 重实现客户端逻辑。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  DEFAULT_PROJECT_NAME,
+  createProjectStore,
+  createSerialGate,
+  normalizeProjectDoc,
+  newProject,
+} from './project-store.js'
+import {
+  COLUMN_ID,
+  LEVEL1_ID,
+  LEVEL2_ID,
+  WALL_ID,
+  createFakeBimHostWithTwoLinks,
+  waitFor,
+} from './test-support.js'
+
+const ARCH_PATH = '/tmp/建筑.ifc'
+const STRUCT_PATH = '/tmp/结构.ifc'
+const PROJECT_PATH = '/tmp/示例.biobim.json'
+
+function createStore(options = {}) {
+  const host = options.host ?? createFakeBimHostWithTwoLinks()
+  const notifications = []
+  const store = createProjectStore({
+    ifcClient: host.ifcClient,
+    projectClient: host.projectClient,
+    notify: (message, kind) => notifications.push({ message, kind }),
+    ...(options.createLinkClient === undefined
+      ? {}
+      : { createLinkClient: options.createLinkClient }),
+    ...(options.maxConcurrentGeometry === undefined
+      ? {}
+      : { maxConcurrentGeometry: options.maxConcurrentGeometry }),
+  })
+  return { host, store, notifications }
+}
+
+async function importTwo(store) {
+  await store.importLink(ARCH_PATH, { displayName: '建筑', discipline: 'arch' })
+  await store.importLink(STRUCT_PATH, { displayName: '结构', discipline: 'struct' })
+  assert.ok(
+    await waitFor(() => store.getState().links.length === 2 && store.getState().status === 'open'),
+    '两个链接应挂进项目',
+  )
+  assert.ok(
+    await waitFor(() =>
+      store.getState().links.every(
+        (link) => link.index !== null && link.geometry.loading === false,
+      ),
+    ),
+    '两个链接的几何都应加载完成',
+  )
+}
+
+test('newProject / toDoc：只存链接与视图状态，不存 IFC 字节', () => {
+  const empty = newProject()
+  assert.equal(empty.kind, 'bim-project')
+  assert.equal(empty.version, 1)
+  assert.equal(empty.name, DEFAULT_PROJECT_NAME)
+  assert.deepEqual(empty.links, [])
+  assert.deepEqual(empty.view, {
+    hiddenElements: [],
+    hiddenLinks: [],
+    isolatedElement: null,
+    storeyFilters: {},
+    camera: null,
+  })
+  assert.equal(JSON.stringify(empty).includes('positions'), false)
+})
+
+test('normalizeProjectDoc：畸形文档给字段路径问题；合法文档逐字段规范化', () => {
+  const bad = normalizeProjectDoc({
+    kind: 'not-bim',
+    version: 2,
+    links: [{ id: '', path: '', displayName: '' }],
+    view: { hiddenElements: [{ linkId: 'x' }], isolatedElement: { linkId: '' } },
+  })
+  assert.equal(bad.ok, false)
+  assert.ok(bad.problems.some((item) => item.path === 'kind'))
+  assert.ok(bad.problems.some((item) => item.path === 'version'))
+  assert.ok(bad.problems.some((item) => item.path === 'links[0].id'))
+  assert.ok(bad.problems.some((item) => item.path === 'view.hiddenElements[0]'))
+
+  const good = normalizeProjectDoc({
+    kind: 'bim-project',
+    version: 1,
+    name: '  测试项目  ',
+    links: [
+      {
+        id: 'lnk-1',
+        path: ARCH_PATH,
+        displayName: '建筑',
+        discipline: 'arch',
+        size: 2048,
+        mtimeMs: 1_700_000_000_000,
+        sha256: 'A'.repeat(64),
+        unknown: 'ignored',
+      },
+    ],
+    view: {
+      hiddenElements: [{ linkId: 'lnk-1', elementId: WALL_ID }],
+      isolatedElement: null,
+      storeyFilters: { 'lnk-1': { hiddenStoreys: [LEVEL1_ID], soloStoreyId: null } },
+      camera: { position: [1, 2, 3], target: [0, 0, 0] },
+    },
+  })
+  assert.equal(good.ok, true)
+  assert.equal(good.doc.name, '测试项目')
+  assert.equal(good.doc.links[0].sha256, 'a'.repeat(64))
+  assert.deepEqual(good.doc.view.hiddenElements, [{ linkId: 'lnk-1', elementId: WALL_ID }])
+  assert.deepEqual(good.doc.view.storeyFilters['lnk-1'].hiddenStoreys, [LEVEL1_ID])
+})
+
+test('导入去重：同路径第二次导入返回 added=false，链接不重复', async () => {
+  const { host, store, notifications } = createStore()
+  const first = await store.importLink(ARCH_PATH, { displayName: '建筑', discipline: 'arch' })
+  assert.equal(first.added, true)
+  const second = await store.importLink(ARCH_PATH, { displayName: '建筑', discipline: 'arch' })
+  assert.equal(second.added, false)
+  assert.equal(store.getState().links.length, 1)
+  assert.ok(notifications.some((item) => /已经在项目里/.test(item.message)))
+  // 宿主只真正导入了一次（第二次按路径复用已有记录）。
+  assert.equal(host.calls.addLink.length, 0, '预置记录应直接复用，不再 POST')
+  store.dispose()
+})
+
+test('导入：成功后 dirty=true，链接摘要/专业/路径进入项目状态', async () => {
+  const { store } = createStore()
+  assert.equal(store.getState().dirty, false)
+  await store.importLink(ARCH_PATH, { displayName: '建筑', discipline: 'arch' })
+  assert.equal(store.getState().dirty, true)
+  const link = store.getState().links[0]
+  assert.equal(link.displayName, '建筑')
+  assert.equal(link.discipline, 'arch')
+  assert.equal(link.path, ARCH_PATH)
+  assert.equal(link.summary.elementCount, 2)
+  assert.equal(link.index.storeys.length, 2)
+  store.dispose()
+})
+
+test('卸载：DELETE 后移除链接/树/选择；失败时链接与视口保留并报错', async () => {
+  const { host, store, notifications } = createStore()
+  await importTwo(store)
+  await store.selectElement('lnk-1', WALL_ID)
+  assert.equal(store.getState().selection.entries.length, 1)
+
+  assert.equal(await store.unloadLink('lnk-1'), true)
+  assert.deepEqual(host.calls.removeLink, ['lnk-1'])
+  assert.equal(store.getState().links.length, 1)
+  assert.equal(store.getState().links[0].id, 'lnk-2')
+  assert.equal(store.getState().selection.entries.length, 0, '被卸载链接的选择要清掉')
+  assert.equal(store.getState().dirty, true)
+
+  // 失败路径：宿主 removeLink 抛错 → 列表/树/选择原样保留。
+  const original = host.ifcClient.removeLink
+  host.ifcClient.removeLink = async () => {
+    const error = new Error('链接正被占用')
+    error.code = 'ifc-link-busy'
+    throw error
+  }
+  const before = store.getState().links.length
+  assert.equal(await store.unloadLink('lnk-2'), false)
+  assert.equal(store.getState().links.length, before)
+  assert.ok(notifications.some((item) => /卸载「结构」失败/.test(item.message)))
+  host.ifcClient.removeLink = original
+  store.dispose()
+})
+
+test('保存/新建/打开：链接恢复 + 视图（楼层过滤/隐藏/隔离）恢复', async () => {
+  const { host, store } = createStore()
+  await importTwo(store)
+  store.setStoreyHidden('lnk-1', LEVEL1_ID, true)
+  store.setLinkVisible('lnk-2', false)
+  await store.selectElement('lnk-1', WALL_ID)
+  store.isolateSelected()
+
+  const doc = store.toDoc()
+  assert.equal(store.getState().dirty, true)
+  assert.deepEqual(doc.links.map((link) => link.path), [ARCH_PATH, STRUCT_PATH])
+  assert.deepEqual(doc.view.storeyFilters['lnk-1'].hiddenStoreys, [LEVEL1_ID])
+  assert.deepEqual(doc.view.hiddenElements, [])
+  assert.deepEqual(doc.view.isolatedElement, { linkId: 'lnk-1', elementId: WALL_ID })
+
+  assert.equal(await store.saveProject(PROJECT_PATH), true)
+  assert.equal(store.getState().dirty, false)
+  assert.equal(store.getState().projectPath, PROJECT_PATH)
+  assert.ok(host.projectFiles.has(PROJECT_PATH))
+
+  store.newProject()
+  assert.equal(store.getState().links.length, 0)
+  assert.equal(store.getState().dirty, false)
+  assert.equal(store.getState().projectPath, null)
+  assert.equal(store.getState().selection.entries.length, 0)
+
+  assert.equal(await store.openProject(PROJECT_PATH), true)
+  assert.equal(store.getState().links.length, 2)
+  assert.equal(store.getState().dirty, false)
+  assert.equal(store.getState().status, 'open')
+  const arch = store.getState().links.find((link) => link.id === 'lnk-1')
+  assert.equal(arch.hiddenStoreys.has(LEVEL1_ID), true, '楼层过滤恢复')
+  assert.equal(arch.isolatedId, WALL_ID, '隔离恢复')
+  const struct = store.getState().links.find((link) => link.id === 'lnk-2')
+  assert.equal(struct.visible, false, '链接显隐恢复')
+  store.dispose()
+})
+
+test('打开项目：缺失链接走重链回调；跳过时只提示不阻塞', async () => {
+  const { host, store, notifications } = createStore()
+  await importTwo(store)
+  await store.saveProject(PROJECT_PATH)
+  store.newProject()
+
+  host.setFile(ARCH_PATH, { exists: false })
+  const asked = []
+  const ok = await store.openProject(PROJECT_PATH, {
+    reconnect: async ({ link, probe }) => {
+      asked.push({ id: link.id, status: probe.status })
+      return null
+    },
+  })
+  assert.equal(ok, true)
+  assert.deepEqual(asked, [{ id: 'lnk-1', status: 'missing' }])
+  assert.equal(store.getState().links.length, 1, '跳过的链接不进入项目')
+  assert.ok(notifications.some((item) => /已跳过缺失的链接/.test(item.message)))
+  store.dispose()
+})
+
+test('打开项目：重链到新路径后按文档显示名挂链接', async () => {
+  const { host, store } = createStore()
+  await importTwo(store)
+  await store.saveProject(PROJECT_PATH)
+  store.newProject()
+
+  host.setFile(ARCH_PATH, { exists: false })
+  const NEW_PATH = '/tmp/建筑-v2.ifc'
+  assert.equal(
+    await store.openProject(PROJECT_PATH, {
+      reconnect: async () => NEW_PATH,
+    }),
+    true,
+  )
+  const arch = store.getState().links.find((link) => link.displayName === '建筑')
+  assert.ok(arch !== undefined)
+  assert.equal(arch.path, NEW_PATH, '项目文档里的链接路径要更新为重链后的路径')
+  assert.equal(store.getState().links.length, 2)
+  store.dispose()
+})
+
+test('打开项目：文件内容变化时提示重新读取', async () => {
+  const { host, store, notifications } = createStore()
+  await importTwo(store)
+  await store.saveProject(PROJECT_PATH)
+  store.newProject()
+
+  const record = host.records.get(ARCH_PATH)
+  host.setFile(ARCH_PATH, { exists: true, size: record.size + 1, mtimeMs: record.mtimeMs + 1 })
+  await store.openProject(PROJECT_PATH)
+  assert.ok(notifications.some((item) => /内容已变化，正在重新读取/.test(item.message)))
+  store.dispose()
+})
+
+test('loadDoc：直接载入文档（替换当前链接）、名字与脏标记按文档来', async () => {
+  const { store } = createStore()
+  await importTwo(store)
+  const doc = {
+    kind: 'bim-project',
+    version: 1,
+    name: '外部项目',
+    links: [
+      {
+        id: 'doc-1',
+        path: ARCH_PATH,
+        displayName: '建筑',
+        discipline: 'arch',
+        size: 2048,
+        mtimeMs: 1_700_000_000_000,
+      },
+    ],
+    view: {
+      hiddenElements: [{ linkId: 'doc-1', elementId: WALL_ID }],
+      isolatedElement: null,
+      storeyFilters: {},
+      camera: null,
+    },
+  }
+  assert.equal(await store.loadDoc(doc), true)
+  assert.equal(store.getState().links.length, 1, '载入文档替换当前链接')
+  assert.equal(store.getState().name, '外部项目')
+  assert.equal(store.getState().dirty, false)
+  assert.equal(store.getState().links[0].hiddenElements.has(WALL_ID), true)
+  store.dispose()
+})
+
+test('选择按链接隔离：同一个 expressID 在两个链接里读到各自属性/互不串台', async () => {
+  const { store } = createStore()
+  await importTwo(store)
+
+  await store.selectElement('lnk-1', WALL_ID)
+  assert.ok(await waitFor(() => store.getState().selection.primaryElementId === WALL_ID))
+  let state = store.getState()
+  assert.equal(state.selection.primaryLinkId, 'lnk-1')
+  assert.equal(state.selection.primaryElement.name, 'Wall 01')
+  let link = state.links.find((item) => item.id === 'lnk-1')
+  assert.ok(await waitFor(() => link.propertySets.length > 0))
+  link = store.getState().links.find((item) => item.id === 'lnk-1')
+  assert.equal(link.propertySets[0].name, 'Pset_WallCommon')
+
+  // 同一个 elementId（40）在结构链接里是另一堵墙：选中它要替换（单选语义）
+  // 且属性来自结构链接。
+  await store.selectElement('lnk-2', WALL_ID)
+  assert.ok(await waitFor(() => {
+    const current = store.getState()
+    const struct = current.links.find((item) => item.id === 'lnk-2')
+    return current.selection.primaryLinkId === 'lnk-2' && struct.propertySets.length > 0
+  }))
+  state = store.getState()
+  assert.equal(state.selection.entries.length, 1)
+  assert.equal(state.selection.primaryElement.name, 'Wall B')
+  link = state.links.find((item) => item.id === 'lnk-2')
+  assert.equal(link.propertySets[0].name, 'Pset_Structure')
+  const arch = state.links.find((item) => item.id === 'lnk-1')
+  assert.deepEqual(arch.selectedIds, [], '单选另一链接后旧链接选择清空')
+
+  // 跨链接多选（Shift 加选）：两个链接各一个，同一个 elementId 不合并。
+  store.selectElements(
+    [
+      { linkId: 'lnk-1', elementId: WALL_ID },
+      { linkId: 'lnk-2', elementId: WALL_ID },
+    ],
+    { mode: 'add' },
+  )
+  assert.equal(store.getState().selection.entries.length, 2)
+  store.clearSelection()
+  assert.equal(store.getState().selection.entries.length, 0)
+  store.dispose()
+})
+
+test('隐藏/隔离按链接独立；显示全部清所有链接', async () => {
+  const { store } = createStore()
+  await importTwo(store)
+
+  await store.selectElement('lnk-1', WALL_ID)
+  store.hideSelected()
+  let state = store.getState()
+  const arch = () => state.links.find((item) => item.id === 'lnk-1')
+  const struct = () => state.links.find((item) => item.id === 'lnk-2')
+  assert.equal(arch().hiddenElements.has(WALL_ID), true)
+  assert.equal(struct().hiddenElements.has(WALL_ID), false, '隐藏只影响所属链接')
+  assert.equal(store.getLinkView('lnk-2').hiddenElements.size, 0)
+
+  store.isolateSelected()
+  state = store.getState()
+  assert.equal(arch().isolatedId, WALL_ID)
+  assert.equal(struct().isolatedId, null, '隔离只影响所属链接')
+
+  store.setSoloStorey('lnk-2', LEVEL2_ID)
+  state = store.getState()
+  assert.equal(struct().soloStoreyId, LEVEL2_ID)
+  assert.equal(arch().soloStoreyId, null)
+
+  store.showAll()
+  state = store.getState()
+  for (const link of state.links) {
+    assert.equal(link.hiddenElements.size, 0)
+    assert.equal(link.hiddenStoreys.size, 0)
+    assert.equal(link.soloStoreyId, null)
+    assert.equal(link.isolatedId, null)
+    assert.equal(link.visible, true)
+  }
+  store.dispose()
+})
+
+test('链接显隐：隐藏的链接不计入可见数/全选候选', async () => {
+  const { store } = createStore()
+  await importTwo(store)
+  const total = store.getVisibleElements().length
+  assert.equal(total, 4, '两个链接各 2 个构件')
+  store.setLinkVisible('lnk-2', false)
+  assert.deepEqual(
+    [...new Set(store.getVisibleElements().map((item) => item.linkId))],
+    ['lnk-1'],
+  )
+  assert.equal(store.getState().visibleCount, 2)
+  assert.equal(store.selectAllVisible(), 2)
+  assert.deepEqual(
+    [...new Set(store.getState().selection.entries.map((item) => item.linkId))],
+    ['lnk-1'],
+  )
+  store.setLinkVisible('lnk-2', true)
+  assert.equal(store.getState().visibleCount, 4)
+  store.dispose()
+})
+
+test('几何闸门：多链接几何串行拉取（同一时刻只有 1 个链接在拉）', async () => {
+  const host = createFakeBimHostWithTwoLinks()
+  let active = 0
+  let maxActive = 0
+  const createLinkClient = (linkId) => {
+    const base = host.ifcClient.withLink(linkId)
+    return {
+      ...base,
+      async geometry(...args) {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          return await base.geometry(...args)
+        } finally {
+          active -= 1
+        }
+      },
+    }
+  }
+  const { store } = createStore({ host, createLinkClient })
+  await importTwo(store)
+  assert.equal(maxActive, 1, `几何应串行（实测最大并发 ${maxActive}）`)
+  store.dispose()
+})
+
+test('视口动作：fitAll/fitSelected 交给注册的视口，未挂载时提示', async () => {
+  const { store, notifications } = createStore()
+  await importTwo(store)
+  assert.equal(store.fitAll(), false)
+  assert.match(notifications.at(-1).message, /视口还没有挂载/)
+  await store.selectElement('lnk-1', WALL_ID)
+  assert.equal(store.fitSelected(), false, '没有视口时不能缩放到选择')
+
+  let fitAllCalls = 0
+  let fitTarget = null
+  store.registerViewport({
+    fitAll: () => {
+      fitAllCalls += 1
+      return true
+    },
+    fitElement: (linkId, elementId) => {
+      fitTarget = { linkId, elementId }
+      return true
+    },
+    getCamera: () => ({ position: [1, 2, 3], target: [0, 0, 0] }),
+    applyCamera: () => true,
+  })
+  assert.equal(store.fitAll(), true)
+  assert.equal(fitAllCalls, 1)
+  assert.equal(store.fitSelected(), true)
+  assert.deepEqual(fitTarget, { linkId: 'lnk-1', elementId: WALL_ID })
+  // 相机快照进入项目文档（保存时读当前视口姿态）。
+  assert.deepEqual(store.toDoc().view.camera, { position: [1, 2, 3], target: [0, 0, 0] })
+  store.dispose()
+})
+
+test('createSerialGate：limit 内并发，释放后先进先出', async () => {
+  const gate = createSerialGate(1)
+  const order = []
+  const first = await gate.acquire()
+  const pending = gate.acquire().then((release) => {
+    order.push('second')
+    return release
+  })
+  order.push('first')
+  first()
+  const releaseSecond = await pending
+  assert.deepEqual(order, ['first', 'second'])
+  releaseSecond()
+  const releaseThird = await gate.acquire()
+  releaseThird()
+})
