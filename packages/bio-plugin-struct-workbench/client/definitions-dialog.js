@@ -103,7 +103,10 @@ const MATERIAL_NUMBER_WIDTH = 88
  * 截面尺寸列（界面单位 m，工程习惯填到 0.001 级；切到 mm 时最长约 5 位）。
  * 5 位数字 + 小数点约 42px，加输入框左右内边距与边框取 72px。
  */
-const SECTION_NUMBER_WIDTH = 72
+// 截面参数是带小数的小数值（如 0.015 m）：72px 时数字输入框的可用宽度约 52px，
+// 「0.015」会被截断（实测 scrollWidth 70 > clientWidth 52）。104px 留出 spinner
+// 与 4 位小数的空间。
+const SECTION_NUMBER_WIDTH = 112
 /** 名称/牌号类文本按常见命名给宽；下拉按最长选项给宽。 */
 const MATERIAL_NAME_WIDTH = 184
 const MATERIAL_KIND_WIDTH = 120
@@ -1202,11 +1205,14 @@ export function openSectionDialog(api, options = {}) {
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
   })
-  const paramsCard = kit.card({
-    title: '参数（由 SectionShapeSpec.params 自动生成）',
-    className: 'defs-group',
-  })
-  paramsCard.body.append(paramsHost, paramsError)
+  const paramsCard = kit.card({ title: '参数', className: 'defs-group' })
+  // 输入按米、预览里的 b/h 标注按毫米：两者都不改，但必须把口径说清楚，
+  // 否则用户会把 400（mm）填进 0.4（m）的框里。
+  paramsCard.body.append(
+    kit.note('defs-params-unit', '输入单位：m；预览中的尺寸标注为 mm。'),
+    paramsHost,
+    paramsError,
+  )
   const previewCard = kit.card({ title: '特性', className: 'defs-group' })
   previewCard.body.append(outlineBox, previewBox)
 
