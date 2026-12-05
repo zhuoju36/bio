@@ -2790,6 +2790,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /** 上一次重建对应的文档引用：引用相同 = 只有选择/控制点/标注状态变化。 */
   let lastDocument = null
   /**
+   * 重建重入闸（P3 性能）：曲面会话在内核网格就绪时会 emit，而 `rebuild` 内部
+   * 又会逐面 `ensureSurface`。没有闸门时每次 emit 都强制整场景重建，形成
+   * 「重建 → ensureSurface → emit → 重建」的 O(N²) 递归；大文档（上千曲面）
+   * 会把主线程钉死。这里合并成「重建中忽略 emit，结束后补一次」。
+   */
+  let rebuildInProgress = false
+  let surfaceRebuildPending = false
+  /** 曲面内核网格是逐面异步就绪的；每个都触发整场景重建会退化。合并到
+   * 至多 250ms 一次（尾沿），加载期与交互期都只重建少量次数。 */
+  let surfaceRebuildTimer = null
+  /**
    * 逐对象路径（小文档/块图元）的样式登记，选中变化时就地改材质颜色，
    * 不需要整层重建。`vertexColorIds` 里的对象（逐面颜色多重曲面）不能就地
    * 改色，选中变化时回退整层重建。
@@ -4064,6 +4075,26 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * 时只刷新选择/高亮状态，不动几何。
    */
   function rebuild(snapshot, options = {}) {
+    if (disposed) return
+    if (rebuildInProgress) {
+      surfaceRebuildPending = true
+      return
+    }
+    rebuildInProgress = true
+    try {
+      rebuildNow(snapshot, options)
+    } finally {
+      rebuildInProgress = false
+      if (surfaceRebuildPending) {
+        surfaceRebuildPending = false
+        queueMicrotask(() => {
+          if (!disposed) rebuild(session.getState(), { force: true })
+        })
+      }
+    }
+  }
+
+  function rebuildNow(snapshot, options = {}) {
     if (disposed) return
     const document = snapshot?.document
     const mutation = snapshot?.lastMutation ?? null
@@ -7650,9 +7681,16 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   const unsubscribe = session.subscribe(rebuild)
   // 内核网格异步就绪/更新时单独重绘：几何会话不会因为 mesh 变化而 emit。
+  const scheduleSurfaceRebuild = () => {
+    if (surfaceRebuildTimer !== null || disposed) return
+    surfaceRebuildTimer = setTimeout(() => {
+      surfaceRebuildTimer = null
+      if (!disposed) rebuild(session.getState(), { force: true })
+    }, 250)
+  }
   const unsubscribeSurface =
     typeof surfaceSession?.subscribe === 'function'
-      ? surfaceSession.subscribe(() => rebuild(session.getState(), { force: true }))
+      ? surfaceSession.subscribe(scheduleSurfaceRebuild)
       : () => {}
   // 控制点模式开关变化 → 重画覆盖层（开关状态本身不在文档里）。
   const unsubscribeControlPoints =
@@ -7677,6 +7715,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       disposed = true
       unsubscribe()
       unsubscribeSurface()
+      if (surfaceRebuildTimer !== null) {
+        clearTimeout(surfaceRebuildTimer)
+        surfaceRebuildTimer = null
+      }
       unsubscribeControlPoints()
       element.removeEventListener('pointerdown', onPointerDown)
       element.removeEventListener('pointermove', onPointerMove)
