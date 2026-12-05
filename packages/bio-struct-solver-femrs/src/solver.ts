@@ -4,6 +4,7 @@ import {
   DEFAULT_MODAL_COUNT,
   DEFAULT_NONLINEAR,
   DEFAULT_PDELTA,
+  CABLE_ELEMENT_TYPE,
   ElementTypeRegistry,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_ELEMENT_TYPE,
@@ -34,6 +35,7 @@ import {
   TET4_ELEMENT_TYPE,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   checkTypeSupport,
+  isCableElementType,
   frameAxes,
   hashAnalysisModel,
   isLocalAxesShape,
@@ -185,6 +187,7 @@ export const FEMRS_SUPPORTED_TYPES = [
   FRAME3D_COROTATIONAL_ELEMENT_TYPE.id,
   FRAME3D_PLASTIC_ELEMENT_TYPE.id,
   TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
+  CABLE_ELEMENT_TYPE.id,
   SHELL3_ELEMENT_TYPE.id,
   'shell4',
   SHELL4_COROTATIONAL_ELEMENT_TYPE.id,
@@ -1081,6 +1084,9 @@ export class FemrsSolver implements StructSolverService {
     // 分量语义与必需属性。
     this.#types.register(FRAME3D_COROTATIONAL_ELEMENT_TYPE)
     this.#types.register(TRUSS_COROTATIONAL_ELEMENT_TYPE)
+    // 只受拉索（P4-A）：只在 nonlinear-static 下可用（路径门禁在
+    // `#buildGeometry` 与本文件的 `#assertLinear...` 处）。
+    this.#types.register(CABLE_ELEMENT_TYPE)
     // 集中塑性铰（材料非线性）同样只在 nonlinear-static 下可用；requiredProps
     // 里的 `plastic` 是 4 个铰容量 + 硬化比，由派生层写入（见 derive.ts）。
     this.#types.register(FRAME3D_PLASTIC_ELEMENT_TYPE)
@@ -2692,7 +2698,15 @@ export class FemrsSolver implements StructSolverService {
     )
     // 折算出的一致节点力必须与工况的 forces **先合并再 addLoad**（内核 addLoad 是
     // 覆盖语义，逐条施加会静默丢力），见 #applyLoads。
-    this.#applyLoads(femrsModel, model, loadCase, nodalLoadsOfFrameDeadLoads(model, deadLoads))
+    //
+    // 索自重（P4-A）：内核非线性路径没有重力项，适配层把 ρ·A·L·g 拆成两端各半的
+    // 结点力并入参考荷载（与 `deadLoads` 同一条合并路径）。只对 cable 单元生效；
+    // 其它带密度的单元在这里显式失败（见 `#cableSelfWeightNodalLoads`）。
+    const cableSelfWeight = this.#cableSelfWeightNodalLoads(model, loadCase)
+    this.#applyLoads(femrsModel, model, loadCase, [
+      ...nodalLoadsOfFrameDeadLoads(model, deadLoads),
+      ...cableSelfWeight,
+    ])
 
     const result = femrsModel.solveNonlinear(
       parameters.loadSteps,
@@ -3836,6 +3850,44 @@ export class FemrsSolver implements StructSolverService {
         )
         continue
       }
+      if (isCableElementType(element.type)) {
+        // 索只在 nonlinear-static 的 Newton 路径上才有"张紧 / 松弛"状态：
+        // 线性 solveStatic 会按 u=0 线性化成预应力桁架、不追踪松弛；模态 /
+        // 屈曲 / P-Δ / 时程都没有只拉状态量。IR 校验已报 `cable-requires-nonlinear`，
+        // 这里再挡一次（solveCase 允许绕过校验直接调用）。
+        if (mode !== 'nonlinear') {
+          throw new Error(
+            `单元 ${element.id} 是只受拉索（cable），但本次分析不是 nonlinear-static：` +
+              '索的松弛 / 预应力释放只在几何非线性静力的 Newton 路径上追踪；' +
+              '线性 / 模态 / 屈曲 / P-Δ / 时程会把索当成不追踪松弛的杆件。' +
+              '请用非线性静力分析（nonlinear-static），或改用 frame 构件。',
+          )
+        }
+        const endpoints = frameEndpoints(element, coords)
+        const cable = this.#cableProperties(element)
+        // 内核 `addCable(id, n1, n2, e, a, eps0?, density?)`：eps0 是**内力**，
+        // 松弛时自然消失；density 只参与线性路径的自重/质量，非线性路径的
+        // 自重由调用方折算成节点力（见 `#solveNonlinearStatic` 的索自重分支）。
+        femrsModel.addCable(
+          element.id,
+          endpoints.n1,
+          endpoints.n2,
+          cable.E,
+          cable.A,
+          cable.prestrain,
+          cable.density,
+        )
+        // 与线荷载同一立场：内核索没有 udl 入口，静默忽略会少荷载。
+        // IR 的 `loadComponents = 0` 已在校验层拒绝，这里再挡一次。
+        const distributed = distributedLoads.get(element.id)
+        if (distributed !== undefined) {
+          throw new Error(
+            `cable-line-load-unsupported: 单元 ${element.id}（cable）带分布荷载：` +
+              '内核索单元没有横向 / 轴向分布荷载入口。请改成节点荷载，或把索拆段。',
+          )
+        }
+        continue
+      }
       if (element.type === FRAME3D_PLASTIC_ELEMENT_TYPE.id) {
         if (mode !== 'nonlinear') {
           throw new Error(
@@ -4589,6 +4641,164 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     return { E, A: b * h }
+  }
+
+  /**
+   * **非线性静力的索自重**：折算成结点力（全局 `(0, 0, −W)`，两端各半）。
+   *
+   * ## 为什么必须在适配层折算
+   *
+   * 内核的 Newton 路径（`solveNonlinear`）**没有重力项**——`Cable::self_weight`
+   * 只被 `solve_static_with_gravity` 的线性装配调用；`addCable(..., density)` 的
+   * density 在非线性求解里不会被读取。所以"自重 + 非线性静力"如果不在这里折算，
+   * 自重会被**静默丢掉**（结果看起来完整、实际少了索的自重垂度）。
+   *
+   * ## 口径（为什么两端各半）
+   *
+   * 索是等截面直杆，自重沿杆轴均匀分布 `w = ρ·A·g`（N/m）。对 2 结点线性
+   * 形函数，均布轴向荷载的一致结点力恰好是 `wL/2` 各端；竖向分量的方向与
+   * 杆轴无关（重力恒全局 −Z），所以两端各 `−W/2`（`W = wL`，含 gravity 系数）。
+   * 这与"把自重看成两端各承担一半质量"的集中质量模型一致，也是本适配层
+   * 唯一能证明与内核 `self_weight` 同量级的口径。
+   *
+   * ## 只支持**全索模型**
+   *
+   * 框架 / 壳 / 实体在非线性路径里没有 density 入口；若它们也带自重，静默只施加
+   * 索的那一份会让总荷载偏小。因此只要模型里有"带密度的非索单元"，这里显式
+   * 失败并给出替代（把框架自重折算成节点力写入工况 forces）。IR 校验的
+   * `loadcase-gravity-in-nonlinear` 按同一条判据放行 / 拒绝——两层是同一口径。
+   */
+  #cableSelfWeightNodalLoads(
+    model: AnalysisModel,
+    loadCase: AnalysisCase,
+  ): readonly NodalLoadContribution[] {
+    const gravityFactor = loadCase.gravity ?? 0
+    if (gravityFactor === 0) return []
+    const gravityFilter = this.#gravityElementFilter(model, loadCase)
+    const included = (elementId: number): boolean =>
+      gravityFilter === undefined || gravityFilter.has(elementId)
+    const acceleration = this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION
+    // 结点坐标：索长 L 用来算总重 W = ρ·A·L·g。
+    const coords = new Map<number, readonly [number, number, number]>()
+    for (const node of model.nodes) coords.set(node.id, node.coords)
+    const loads: NodalLoadContribution[] = []
+    for (const element of model.elements) {
+      const density = this.#density(element)
+      if (!isCableElementType(element.type)) {
+        if (density !== undefined && included(element.id)) {
+          throw new Error(
+            `loadcase-gravity-in-nonlinear: 工况「${loadCase.name}」带 gravity=${String(gravityFactor)}，` +
+              `但模型里的单元 ${element.id}（${element.type}）不是索、却带 density=${String(density)}：` +
+              '非线性静力的重力入口只实现了索自重（折算成两端各半的结点力）；' +
+              '框架 / 壳 / 实体的非线性自重没有装配路径，静默只加索的自重会让总荷载偏小。' +
+              '请把这些单元的自重折算成结点力写入工况的 forces，或把 gravity 置 0。',
+          )
+        }
+        continue
+      }
+      if (!included(element.id)) continue
+      if (density === undefined) continue
+      const A = element.props?.['A']
+      if (typeof A !== 'number' || !Number.isFinite(A) || A <= 0) {
+        throw new Error(
+          `单元 ${element.id}（cable）带 density 但 A=${describeValue(A)} 非法：` +
+            '自重按 ρ·A·L 计算，A 必须是正的有限数（m²）。',
+        )
+      }
+      const [n1, n2] = element.nodes
+      const p1 = n1 === undefined ? undefined : coords.get(n1)
+      const p2 = n2 === undefined ? undefined : coords.get(n2)
+      if (p1 === undefined || p2 === undefined) {
+        throw new Error(
+          `单元 ${element.id}（cable）的两端结点坐标缺失，无法计算索长与自重；` +
+            '请检查模型结点表是否被裁剪。',
+        )
+      }
+      const length = Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
+      if (!(length > 0)) {
+        throw new Error(`单元 ${element.id}（cable）长度为 0，无法计算自重。`)
+      }
+      // W = ρ·A·L·g·gravityFactor；两端各 −W/2（全局 −Z）。
+      const weight = density * A * length * acceleration * gravityFactor
+      if (!Number.isFinite(weight)) {
+        throw new Error(
+          `单元 ${element.id}（cable）自重 ${String(weight)} 不是有限数：` +
+            '请检查 density / A / 索长。',
+        )
+      }
+      if (weight === 0) continue
+      // 只加平动 Z 分量（dof 2）；模型 dofs < 3 时无法施加竖向自重，
+      // 这是 2D 模型的本构限制，不是静默丢弃。
+      if (model.dofs < 3) {
+        throw new Error(
+          `工况「${loadCase.name}」带 gravity，但模型自由度数 dofs=${String(model.dofs)} < 3：` +
+            '重力是全局 −Z 方向，2 自由度（只 uX/uY）模型没有竖向自由度，自重无法施加。' +
+            '请用 3 个以上自由度的模型，或把 gravity 置 0。',
+        )
+      }
+      loads.push({ node: n1!, dof: 2, value: -weight / 2 })
+      loads.push({ node: n2!, dof: 2, value: -weight / 2 })
+    }
+    return loads
+  }
+
+  /**
+   * 索单元的建模参数（`E` / `A` / `ε0` / `density`）。
+   *
+   * 与 `#trussProperties` 同一口径：`A` 只取**显式** `props.A`，不从 b/h 猜——
+   * 索截面是 `CableSection`（材料 + 面积），派生一定写 `A`；手写 IR 漏了 A
+   * 就显式失败，不拿一个"看起来合理"的面积继续算。
+   *
+   * `prestrain` 是均匀无应力应变 ε0：缺省 / null = 0；必须有限且 > −1
+   * （无应力长度 `L0·(1+ε0)` 必须为正）。`density` 缺省 = 0（不产生自重 / 质量），
+   * 给出时必须是非负有限数。
+   */
+  #cableProperties(element: AnalysisElement): {
+    readonly E: number
+    readonly A: number
+    readonly prestrain: number
+    readonly density: number
+  } {
+    const props = element.props ?? {}
+    const E = props['E']
+    if (!isPositive(E)) {
+      throw new Error(
+        `单元 ${element.id}（cable）的弹性模量 E=${describeValue(E)} 非法：` +
+          '必须是正的有限数（Pa）；零 / 非有限值会让轴向刚度退化或变成 NaN。' +
+          `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
+      )
+    }
+    const A = props['A']
+    if (!isPositive(A)) {
+      throw new Error(
+        `单元 ${element.id}（cable）的截面积 A=${describeValue(A)} 非法：` +
+          '必须是正的有限数（m²）；索只受轴力，A 是唯一的几何量。' +
+          '请给 props.A（派生层由 CableSection.area 写入）。',
+      )
+    }
+    const rawPrestrain: unknown = props['prestrain']
+    const prestrain = rawPrestrain === undefined || rawPrestrain === null ? 0 : rawPrestrain
+    if (typeof prestrain !== 'number' || !Number.isFinite(prestrain)) {
+      throw new Error(
+        `单元 ${element.id}（cable）的 prestrain=${describeValue(prestrain)} 非法：` +
+          '必须是有限数（无应力应变 ε0，无量纲；负 = 预张）。',
+      )
+    }
+    if (!(prestrain > -1)) {
+      throw new Error(
+        `单元 ${element.id}（cable）的 prestrain=${String(prestrain)} 必须 > −1：` +
+          '无应力长度 L0·(1+ε0) 在 ε0 ≤ −1 时为 0 或负，索无法定义。',
+      )
+    }
+    const rawDensity: unknown = props['density']
+    const density = rawDensity === undefined || rawDensity === null ? 0 : rawDensity
+    if (typeof density !== 'number' || !Number.isFinite(density) || density < 0) {
+      throw new Error(
+        `单元 ${element.id}（cable）的 density=${describeValue(density)} 非法：` +
+          '必须是非负有限数（kg/m³）；0 = 无质量 / 无自重。',
+      )
+    }
+    return { E, A, prestrain, density }
   }
 
   /**
@@ -7455,6 +7665,9 @@ function endForceBasisOf(
   // 它虽然只在 nonlinear-static 下可用，但内核给的是构件局部端面力，不是全局分量。
   // 这条必须放在 `path === 'nonlinear'` 之前，否则会被错标成 global。
   if (elementType === FRAME3D_PLASTIC_ELEMENT_TYPE.id) return 'local'
+  // 只受拉索（P4-A）：`local_end_forces` 的默认实现返回**全局节点分量**
+  // （2D 4 元组 / 3D 6 元组），与共旋桁架同口径；轴力 = j 端平动分量范数。
+  if (isCableElementType(elementType)) return 'global'
   if (path === 'nonlinear') return 'global'
   if (elementType === 'frame3d') return 'local'
   // 两种壳都是全局 24 元组（`local_end_forces` 的默认实现；共旋壳没有独立局部

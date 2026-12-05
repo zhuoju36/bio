@@ -60,6 +60,7 @@ function documentWithV6(
     frameSections: [SECTION],
     surfaceSections: [SURFACE_SECTION],
     solidSections: [],
+    cableSections: [],
     materials: [MATERIAL],
     groups: [{ id: 30, kind: 'explicit-set', name: 'G', membership: 'explicit', attributes: {} }],
     supports: [],

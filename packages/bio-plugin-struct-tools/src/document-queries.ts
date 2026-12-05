@@ -398,7 +398,7 @@ export function statsDocument(
   }
   const coords = jointCoordsById(document)
 
-  const memberKinds: Record<MemberKindV7, number> = { frame: 0, surface: 0, solid: 0, link: 0 }
+  const memberKinds: Record<MemberKindV7, number> = { frame: 0, surface: 0, solid: 0, link: 0, cable: 0 }
   let minLength = Number.POSITIVE_INFINITY
   let maxLength = 0
   let totalLength = 0

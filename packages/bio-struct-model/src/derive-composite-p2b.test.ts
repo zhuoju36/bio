@@ -584,6 +584,7 @@ test('边界：组合截面 + 非线性 / 弧长 / pushover 显式拒绝', () =>
       frameSections: [section],
       surfaceSections: [],
       solidSections: [],
+      cableSections: [],
       materials: [CONCRETE, STEEL, REBAR],
       patterns: [],
       loadCases: [

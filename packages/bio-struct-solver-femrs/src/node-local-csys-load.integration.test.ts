@@ -94,6 +94,7 @@ function cantileverDocument(loads: readonly Load[], csys?: LocalAxes): ProjectDo
     frameSections: [rectFrameSection('sec-1', '400×400', 'mat-1', 0.4, 0.4, 'steel')],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-1', name: 'Q355', kind: 'steel', E: 2.1e11, nu: 0.3, density: 7850 })],
     groups: [],
     supports: [{ id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],

@@ -56,6 +56,7 @@ function baseDocumentV6(): TestDocument {
     frameSections: [rectFrameSection('sec-2', '柱 400×400', 'mat-3', 0.4, 0.4)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 })],
     groups: [],
     supports: [{ id: 4, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],

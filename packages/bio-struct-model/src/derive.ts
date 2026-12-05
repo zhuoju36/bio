@@ -1,4 +1,5 @@
 import {
+  CABLE_ELEMENT_TYPE,
   DISPLACEMENT_COMPONENT_KEYS,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_ELEMENT_TYPE,
@@ -48,6 +49,8 @@ import {
   isCaseType,
   isCombinationKind,
   isGroundMotionDof,
+  isCableKind,
+  isCableElementType,
   isFrameKind,
   isCorotationalPlateMembraneElementType,
   isPlateElementType,
@@ -63,6 +66,7 @@ import {
   isFrameSection,
   isSurfaceSection,
   isSolidSection,
+  isCableSection,
   isSurfaceBehavior,
   isSurfaceKind,
   isLocalAxesShape,
@@ -142,6 +146,7 @@ import type {
   FrameSection,
   SurfaceSection,
   SolidSection,
+  CableSection,
   SixDof,
   StructMaterial,
   Support,
@@ -258,7 +263,7 @@ export interface ResolvedDefinitions {
    * 是为了让自定义 `propsFor` 在体块分支里必须显式处理"没有截面"这件事——
    * 读 `definitions.section.name` 会在体块上崩，而不是静默拿到一个假截面。
    */
-  readonly section?: FrameSection | SurfaceSection | SolidSection
+  readonly section?: FrameSection | SurfaceSection | SolidSection | CableSection
   /** 构件引用截面解析出的**参考材料**（SI 视图：E Pa、density kg/m³）。 */
   readonly material: ResolvedMaterial
   /**
@@ -1947,6 +1952,10 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  */
 export const DEFAULT_RULES: DerivationRules = {
   elementTypeFor: (member, analysisType, nonlinearity = 'geometric') => {
+    // 索：**永远**是 cable 单元（只受拉 + 几何非线性）。不按分析类型换型——
+    // 线性 / 模态等路径由 IR 校验报 `cable-requires-nonlinear`，不在派生层
+    // 静默退回 frame/truss（那会把"不追踪松弛"的结果伪装成索的结果）。
+    if (isCableKind(member.kind)) return CABLE_ELEMENT_TYPE.id
     if (isFrameKind(member.kind)) {
       // 大位移必须用共旋单元：线性 frame3d 的切线在零构形上取一次就固定，
       // 用它跑非线性求解等价于一根线性 Euler–Bernoulli 梁，大位移下结果无意义。
@@ -2022,6 +2031,28 @@ export const DEFAULT_RULES: DerivationRules = {
     member,
     { section, material, materials, analysisType, nonlinearity, sectionGeometry },
   ) => {
+    // 索：只有 A 与 ε0（E / density 由 elementPropsFor 统一补）。
+    // 索截面不是 FrameSection，不能走下面的 sectionProps / 形状注册表。
+    if (isCableKind(member.kind)) {
+      // 派生是公开入口，不能假设文档校验器已跑过；cable 专属字段在这里再挡一次。
+      assertNoCableForbiddenFields(member)
+      if (section === undefined || !isCableSection(section)) {
+        throw new Error(
+          `cable-section-category-mismatch: 构件 ${member.id}（cable）必须引用索截面` +
+            `（cableSections：材料 + 面积），实际拿到 ` +
+            (section === undefined ? 'undefined' : `family=${String(section.family)}`) +
+            '；索没有 I / J，不能借用框架截面。',
+        )
+      }
+      const prestrain = memberPrestrain(member)
+      return {
+        section: section.name,
+        sectionId: section.id,
+        A: section.area,
+        // 预应变只写非零值：缺省 / 0 的索 IR 逐位不变（与"不写键"同义）。
+        ...(prestrain === 0 ? {} : { prestrain }),
+      }
+    }
     // 体块：刚度只由 E / ν 与 vertices 决定，没有截面、没有 bDir/hDir/厚度。
     // 先走体块分支再检查 section，避免把"体块没有截面"误报成缺少截面。
     if (isSolidKind(member.kind)) {
@@ -2565,6 +2596,63 @@ export interface SectionFrame {
 }
 
 /**
+ * 索构件上的**框架专属字段**必须显式失败（文档校验 / 派生 / propsFor 共用一份）。
+ *
+ * 索只受拉：没有 I / J、没有端部释放 / 刚臂 / 变截面 / 塑性铰 / 分段 / 转角 /
+ * 内部连接点。静默忽略会让用户以为这些字段生效（例如"给了释放所以两端铰接"、
+ * "给了 I 所以能抗弯"），而求解器只会算一根只受拉的二力杆。
+ */
+function assertNoCableForbiddenFields(member: StructMember): void {
+  for (const key of [
+    'releases',
+    'offsets',
+    'taper',
+    'taperSegments',
+    'segments',
+    'beta',
+    'plasticHinge',
+    'surface',
+    'interiorJoints',
+    'stiffness',
+  ] as const) {
+    if (!Object.hasOwn(member as unknown as object, key)) continue
+    throw new Error(
+      `cable-field-not-applicable: 构件 ${member.id}（cable）带了 ${key}：索只受拉、` +
+        '不传递弯矩 / 扭矩 / 剪力，也没有端部释放、刚臂、变截面、塑性铰这些语义。' +
+        '请删除该字段，或把构件改成 frame（按梁柱算）。',
+    )
+  }
+}
+
+/**
+ * 索的均匀初始（无应力）应变 `ε0`（无量纲）；缺省 0。
+ *
+ * 符号与内核 `Cable::eps0` 一致：**负 = 预张**、正 = 预压（会立即松弛）。
+ * 派生是公开入口（AGENTS §3），不能假设文档校验器已跑过，所以这里再挡一次：
+ *  - 非有限值会让轴力 / 刚度变成 NaN；
+ *  - `ε0 ≤ −1` 时无应力长度 `L0·(1+ε0) ≤ 0`，索无法定义（内核 validate 也会报）。
+ *
+ * 只写非零值进 props：缺省与 `0` 的 IR 必须逐位相同。
+ */
+function memberPrestrain(member: StructMember): number {
+  const raw: unknown = member.prestrain
+  if (raw === undefined || raw === null) return 0
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    throw new Error(
+      `cable-prestrain-invalid: 构件 ${member.id}（cable）的 prestrain=${describeValue(raw)} 非法：` +
+        '必须是有限数（无应力应变 ε0，无量纲）；负值 = 预张。',
+    )
+  }
+  if (!(raw > -1)) {
+    throw new Error(
+      `cable-prestrain-out-of-range: 构件 ${member.id}（cable）的 prestrain=${String(raw)} 必须 > −1：` +
+        '无应力长度 L0·(1+ε0) 在 ε0 ≤ −1 时为 0 或负，索无法定义。',
+    )
+  }
+  return raw
+}
+
+/**
  * 构件绕自身轴的转角 `beta`（弧度）；缺省 0。
  *
  * 显式给出时必须是有限数：NaN / Infinity 会让旋转矩阵变成 NaN，进而污染整张
@@ -2937,6 +3025,34 @@ function resolveSurfaceSection(
 }
 
 /**
+ * 解析**索**构件的截面定义（`cableSections`）。
+ *
+ * 索截面只有材料 + 面积（无 I / J）。缺 `sectionId`、引用悬空、或引用了
+ * 另一族截面都**显式失败**：借用框架截面会让"填了 I 却不能抗弯"变成
+ * 无声的误算，而派生层静默按面积算又让人以为 I 生效了。
+ */
+function resolveCableSection(
+  member: StructMember,
+  sections: readonly CableSection[],
+): CableSection {
+  if (member.sectionId === undefined) {
+    throw new Error(
+      `构件 ${member.id}（cable）没有 sectionId：索的轴向刚度 EA 需要面积 A，` +
+        'E 来自 cableSections 的 materialId。请先创建索截面并指定给该构件。',
+    )
+  }
+  const section = sections.find((candidate) => candidate.id === member.sectionId)
+  if (section === undefined) {
+    throw new Error(
+      `构件 ${member.id}（cable）引用了不存在的索截面 ${JSON.stringify(member.sectionId)}：` +
+        'cableSections 里没有这个 id 的定义（v8 的截面 id 是字符串，如 sec-1）。' +
+        '请创建一条索截面（材料 + 面积）并改引用它；框架 / 面 / 体块截面不能当索截面用（P4-A）。',
+    )
+  }
+  return section
+}
+
+/**
  * 解析**体块**构件的截面定义（`solidSections`）。
  *
  * 体块没有 A/Iu/Iv/J，但需要材料来源（E / ν / ρ）；v8 删掉了 `member.materialId`
@@ -3006,11 +3122,14 @@ function requireMaterial(
  */
 function materialOfSection(
   member: StructMember,
-  section: FrameSection | SurfaceSection | SolidSection,
+  section: FrameSection | SurfaceSection | SolidSection | CableSection,
   materialById: ReadonlyMap<string, ResolvedMaterial>,
 ): ResolvedMaterial {
   if (isSolidSection(section)) {
     return requireMaterial(materialById, section.materialId, `构件 ${member.id}（solid）的体块截面`)
+  }
+  if (isCableSection(section)) {
+    return requireMaterial(materialById, section.materialId, `构件 ${member.id}（cable）的索截面`)
   }
   const part = section.parts[0]
   if (part === undefined) {
@@ -4507,6 +4626,17 @@ function appendLineLoad(
           '请把该荷载折算成结点力（NodalLoad 的平动分量），或改用自重（材料密度 + gravity）。',
       )
     }
+    if (element !== undefined && isCableElementType(element.type)) {
+      // 内核索单元没有 udl 入口（连"接受后报 NOT_IMPLEMENTED"都没有），而把
+      // 横向线荷载静默折算成节点力会改变索的垂度曲线。MVP 明确拒绝，并给出
+      // 可执行的替代：拆成多个索单元 + 结点荷载（或用自重 + 非线性静力）。
+      throw new Error(
+        `cable-line-load-unsupported: ${label} 作用于索构件 ${line.member}（单元 ${elementId}）：` +
+          '内核的只受拉索单元没有横向 / 轴向分布荷载入口，线荷载不能被静默丢掉或折算。' +
+          '请改用节点荷载（NodalLoad，把横向 / 轴向力加到索的端结点或中间结点），' +
+          '或把索拆成多段、在中间结点施加等效集中力；自重可由材料密度 + gravity 施加。',
+      )
+    }
   }
 
   const q: unknown = line.q
@@ -5614,6 +5744,19 @@ function appendTemperatureLoad(
     )
   }
 
+  // 索没有温度入口：先于 α / 温差检查报出，避免用户被引到"补 alpha"这个错误方向。
+  for (const elementId of elementIds) {
+    const element = elementById.get(elementId)
+    if (element !== undefined && isCableElementType(element.type)) {
+      throw new Error(
+        `cable-temperature-unsupported: ${label}：构件 ${member.id}（cable）派生为 cable 单元，` +
+          '内核的只受拉索没有温度荷载入口（没有 set_temperature / α）。' +
+          '温度是约束应变，不能折算成等效外荷载。' +
+          '若想表达"索的预张 / 预应变"，请在索构件上设置 prestrain（ε0，负 = 预张），' +
+          '而不是温度荷载；或从该工况删除作用于索的温度。',
+      )
+    }
+  }
   const material = materialByMember.get(member.id)
   if (material === undefined) {
     throw new Error(
@@ -10597,8 +10740,9 @@ function deriveInternal(
   const model: DerivationDocument = documentV4
   const dofs = resolveDofs(rules)
   const members = requireCollection<StructMember>(model.members, 'members')
-  // 三族截面是**独立集合**（ADR-0059）：frame → frameSections，
-  // surface → surfaceSections，solid → solidSections；引用错族由解析函数显式失败。
+  // 四族截面是**独立集合**（ADR-0059 / P4-A）：frame → frameSections，
+  // surface → surfaceSections，solid → solidSections，cable → cableSections；
+  // 引用错族由解析函数显式失败。
   const frameSections =
     model.frameSections === undefined
       ? []
@@ -10611,6 +10755,10 @@ function deriveInternal(
     model.solidSections === undefined
       ? []
       : requireCollection<SolidSection>(model.solidSections, 'solidSections')
+  const cableSections =
+    model.cableSections === undefined
+      ? []
+      : requireCollection<CableSection>(model.cableSections, 'cableSections')
   const materials =
     model.materials === undefined
       ? []
@@ -11248,6 +11396,10 @@ function deriveInternal(
 
     const type = rules.elementTypeFor(member, declaredAnalysisType, nonlinearity)
     assertPoints(member, type)
+    // 索：框架专属字段（释放 / 刚臂 / 变截面 / 塑性铰 / 分段 / beta / 内部连接点…）
+    // 必须在**任何**分支之前拒绝，否则 taper / segments 分支会先报一条"只对框架
+    // 有意义"，而用户真正需要知道的是"索根本没有这些语义"。
+    if (isCableKind(member.kind)) assertNoCableForbiddenFields(member)
     // 端部释放：写法 / 机构 / 类型支持在这里一次判完（与 IR 校验同一份规则），
     // 后面各派生分支只负责把 i/j 端落到"第一段 / 最后一段"。
     const releases = memberReleases(member, type, dofs)
@@ -11728,6 +11880,65 @@ function deriveInternal(
         segmentElementIds.push(elementId)
       }
       memberToElements.set(member.id, segmentElementIds)
+      memberToNodes.set(member.id, nodeIds)
+      memberById.set(member.id, member)
+      continue
+    }
+
+    // ── 索（P4-A）：两结点、只受拉、几何非线性 ─────────────────────
+    // 放在面 / 变截面 / 内部连接点之前：索没有 corners、没有 taper、没有
+    // interiorJoints（校验器与 propsFor 都会显式拒绝）。索的截面是独立的
+    // `cableSections`（材料 + 面积），不能走 frame 的 sectionProps 形状注册表。
+    if (isCableKind(member.kind)) {
+      assertNoCableForbiddenFields(member)
+      if (type !== CABLE_ELEMENT_TYPE.id) {
+        throw new Error(
+          `cable-element-type-mismatch: 构件 ${member.id}（cable）被派生规则映射成 ${type}；` +
+            '索必须是 cable 单元（只受拉 + 几何非线性）。请检查自定义 DerivationRules，' +
+            '或把构件改成 frame 按梁柱算（那会传递弯矩，不是索）。',
+        )
+      }
+      const cableSection = resolveCableSection(member, cableSections)
+      const cableMaterial = materialOfSection(member, cableSection, materialById)
+      materialByMember.set(member.id, cableMaterial)
+      const cableDensity = resolveDensity(cableMaterial)
+      registerMaterialUse(materialUse, cableMaterial, member.id)
+      const points = memberPointsOrThrow(member)
+      if (points.length !== 2) {
+        throw new Error(
+          `cable-points-invalid: 构件 ${member.id}（cable）必须恰好两个控制点（i→j），` +
+            `实际 ${points.length} 个；索是单单元二力杆，多段请拆成多根索构件。`,
+        )
+      }
+      const nodeIds = memberNodeIds(member, points)
+      if (nodeIds[0] === nodeIds[1]) {
+        throw new Error(
+          `cable-degenerate: 构件 ${member.id}（cable）两端落在同一分析结点 ${nodeIds[0]}：` +
+            '零长度索无法定义方向与轴向刚度。请修正结点坐标或引用。',
+        )
+      }
+      const prestrain = memberPrestrain(member)
+      elementId += 1
+      elements.push({
+        id: elementId,
+        type: CABLE_ELEMENT_TYPE.id,
+        nodes: nodeIds,
+        material: cableMaterial.name,
+        props: {
+          // 索截面名 / id 留作溯源；求解器只读 E / A / prestrain / density。
+          section: cableSection.name,
+          sectionId: cableSection.id,
+          E: cableMaterial.E,
+          A: cableSection.area,
+          // 预应变只写非零值（缺省 / 0 的 IR 逐位不变）。
+          ...(prestrain === 0 ? {} : { prestrain }),
+          ...(cableDensity === undefined ? {} : { density: cableDensity }),
+          // 线质量 ρA（kg/m）：结果 / 计算书可直接核对自重口径。
+          ...(cableDensity === undefined ? {} : { massPerLength: cableDensity * cableSection.area }),
+          material: cableMaterial.name,
+        },
+      })
+      memberToElements.set(member.id, [elementId])
       memberToNodes.set(member.id, nodeIds)
       memberById.set(member.id, member)
       continue
@@ -12677,6 +12888,7 @@ function derivationDocumentFromV8(
     frameSections: documentV8.frameSections,
     surfaceSections: documentV8.surfaceSections,
     solidSections: documentV8.solidSections,
+    cableSections: documentV8.cableSections,
     materials: documentV8.materials,
     groups: documentV8.groups as unknown as readonly Group[],
     supports,

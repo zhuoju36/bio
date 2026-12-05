@@ -81,6 +81,7 @@ function document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8
     ],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [
       {
         id: 'mat-3',
@@ -155,7 +156,7 @@ test('摘要：文档标识、单位、计数与构件清单（joint id，不是
   assert.equal(summary.formatVersion, FORMAT_VERSION_V8)
   assert.equal(summary.units, 'SI')
   assert.equal(summary.counts.members, 2)
-  assert.deepEqual(summary.counts.membersByKind, { frame: 1, surface: 0, solid: 1, link: 0 })
+  assert.deepEqual(summary.counts.membersByKind, { frame: 1, surface: 0, solid: 1, link: 0, cable: 0 })
   assert.equal(summary.counts.joints, 4)
   assert.equal(summary.counts.supports, 1)
   assert.equal(summary.counts.loads, 2)

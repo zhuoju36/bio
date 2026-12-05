@@ -85,6 +85,7 @@ function portalDocumentV6(): TestDocument {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -573,6 +574,7 @@ test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）',
     ],
     surfaceSections: [rectSurfaceSection('sec-9', '板 120', 'mat-5', 0.12)],
     solidSections: [],
+    cableSections: [],
   }).document
   const store = StructModelStore.from(document)
   const result = store.transformSelection({

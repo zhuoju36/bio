@@ -57,6 +57,7 @@ function blankDocument(): ProjectDocumentV8 {
     frameSections: [],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [],
     groups: [],
     patterns: [],

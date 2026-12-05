@@ -44,6 +44,7 @@ function v7Document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocument
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     patterns: [],

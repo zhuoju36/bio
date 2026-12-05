@@ -69,7 +69,7 @@ test('模型树：默认全部折叠（含施工阶段；动态组不再按内�
   )
 })
 
-test('模型树：十五个分组按"材料→框架截面→面截面→编组→时程函数→质量源→实例"顺序出现，都带计数', () => {
+test('模型树：十九个分组按"材料→框架截面→面截面→编组→时程函数→质量源→实例"顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
@@ -78,6 +78,7 @@ test('模型树：十五个分组按"材料→框架截面→面截面→编组�
       'frame-sections',
       'surface-sections',
       'solid-sections',
+      'cable-sections',
       'groups',
       'time-functions',
       'mass-sources',
@@ -85,6 +86,7 @@ test('模型树：十五个分组按"材料→框架截面→面截面→编组�
       'members',
       'slabs',
       'solids',
+      'cables',
       'supports',
       'constraints',
       'rigid-links',
@@ -101,7 +103,7 @@ test('模型树：十五个分组按"材料→框架截面→面截面→编组�
   assert.deepEqual(
     model.groups.map((group) => group.label),
     [t('workbench.tree.materials'), t('workbench.tree.frame-sections'),
-      t('workbench.tree.surface-sections'), t('workbench.tree.solid-sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+      t('workbench.tree.surface-sections'), t('workbench.tree.solid-sections'), t('workbench.tree.cable-sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.cables'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -685,6 +687,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
       'frame-sections',
       'surface-sections',
       'solid-sections',
+      'cable-sections',
       'groups',
       'time-functions',
       'mass-sources',
@@ -692,6 +695,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
       'members',
       'slabs',
       'solids',
+      'cables',
       'supports',
       'constraints',
       'rigid-links',
@@ -761,11 +765,11 @@ test('模型树（10 万构件）：DOM 行数只受视口约束，不随构件�
   // 组头行确实在扁平数组里，而不是被懒加载截掉。改成默认全折叠后，
   // 「全部展开」会在构件组前面多出其它组的行，所以窗口要覆盖
   // "显示更多行 + 它之后的所有组头"（本夹具约第 514–539 行）。
-  scrollHost.scrollTop = 517 * 24
+  scrollHost.scrollTop = 522 * 24
   scrollHost.dispatch('scroll')
   const text = container.textContent
   assert.match(text, /显示更多（还有 99 500 个）…/)
-  for (const label of [t('workbench.tree.slabs'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')]) {
+  for (const label of [t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.cables'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')]) {
     assert.match(text, new RegExp(label), `滚到构件组末尾后应看到组头「${label}」`)
   }
 

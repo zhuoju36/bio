@@ -26,6 +26,8 @@ import { t } from './i18n.js'
 /** 绘制模式（与建模命令一一对应；支座不是绘制命令，它是结点属性）。 */
 export const DRAW_MODES = Object.freeze({
   member: 'member',
+  /** 索（P4-A）：与框架同为两点绘制，但创建 `kind:'cable'` 的构件。 */
+  cable: 'cable',
   node: 'node',
   link: 'link',
   surface3: 'surface3',
@@ -35,6 +37,7 @@ export const DRAW_MODES = Object.freeze({
 /** 全部合法模式名（白名单；未知值一律忽略）。 */
 export const DRAW_MODE_LIST = Object.freeze([
   'member',
+  'cable',
   'node',
   'link',
   'surface3',
@@ -345,7 +348,13 @@ export function clickDraw(state, snap) {
       stage: DRAW_STAGES.confirming,
       error: null,
     },
-    effect: { type: 'confirm-member', start: state.start, end: point },
+    effect: {
+      type: 'confirm-member',
+      start: state.start,
+      end: point,
+      // 视口据此决定创建 frame 还是 cable（两点拓扑相同、属性不同）。
+      mode: state.mode,
+    },
   }
 }
 
@@ -493,7 +502,9 @@ export function dismissDrawDialog(state) {
     return { ...state, stage: DRAW_STAGES.awaitingEnd, error: null }
   }
   if (
-    (state.mode === DRAW_MODES.member || state.mode === DRAW_MODES.link) &&
+    (state.mode === DRAW_MODES.member ||
+      state.mode === DRAW_MODES.cable ||
+      state.mode === DRAW_MODES.link) &&
     state.start !== null
   ) {
     return { ...state, stage: DRAW_STAGES.awaitingEnd, error: null }
@@ -509,7 +520,13 @@ export function isConfirming(state) {
 /** 当前绘制态对应的橡皮筋（构件 / 连接模式且已有起点时存在）。 */
 export function drawPreview(state) {
   if (state === null || typeof state !== 'object') return undefined
-  if (state.mode !== DRAW_MODES.member && state.mode !== DRAW_MODES.link) return undefined
+  if (
+    state.mode !== DRAW_MODES.member &&
+    state.mode !== DRAW_MODES.cable &&
+    state.mode !== DRAW_MODES.link
+  ) {
+    return undefined
+  }
   if (state.start === null || state.cursor === null) return undefined
   return rubberBand(state.start, state.cursor.point)
 }
@@ -574,7 +591,7 @@ export function drawPrompt(state) {
   }
   if (state.start === null) {
     return {
-      message: t('struct.draw.prompt.start'),
+      message: t(state.mode === DRAW_MODES.cable ? 'struct.draw.prompt.cable-start' : 'struct.draw.prompt.start'),
       hint: t('struct.draw.prompt.start-hint'),
     }
   }
@@ -601,6 +618,7 @@ export function drawCommandTitle(mode, state) {
   const active = state !== null && typeof state === 'object' && state.mode === mode
   if (!active) {
     if (mode === DRAW_MODES.member) return t('struct.model.member')
+    if (mode === DRAW_MODES.cable) return t('struct.model.cable')
     if (mode === DRAW_MODES.node) return t('struct.model.node')
     if (mode === DRAW_MODES.link) return t('struct.model.link')
     if (mode === DRAW_MODES.surface3) return t('struct.model.surface-triangle')

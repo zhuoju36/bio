@@ -99,6 +99,7 @@ function baseDocumentV6(): TestDocument {
     frameSections: [COLUMN_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [SUPPORT],

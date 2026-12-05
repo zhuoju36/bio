@@ -66,6 +66,7 @@ function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [],

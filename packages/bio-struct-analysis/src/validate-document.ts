@@ -71,6 +71,7 @@ import {
   defaultRigidLinkDofs,
   isGroundMotionDof,
   isCaseType,
+  isCableKind,
   isFrameKind,
   groupMembershipOf,
   isGroupColor,
@@ -122,6 +123,7 @@ import type {
   DocumentMemberV8,
   DocumentRigidLinkV7,
   FrameSection,
+  CableSection,
   GroupV7,
   Joint,
   JointSupport,
@@ -9857,6 +9859,78 @@ function checkSolidSection(
 }
 
 /**
+ * 检查一条索截面（{@link CableSection}）：材料 + 面积，**没有 I / J**。
+ *
+ * 索只承受轴力（`EA/L`），面积是唯一的几何量；预应变是构件级属性，不进截面。
+ * 这里查三件事：`family` 正确、`materialId` 引用得到材料、`area` 是正的有限数。
+ * 引用不到材料时派生拿不到 E，必须在打开文档时就报，而不是等求解。
+ */
+function checkCableSection(
+  section: CableSection,
+  index: number,
+  materialById: ReadonlyMap<string, StructMaterial>,
+  add: AddIssue,
+): void {
+  const label = `索截面 ${JSON.stringify(section['name'] ?? '')}（cableSections[${index}]）`
+  if (typeof section['name'] !== 'string' || section['name'].length === 0) {
+    add('section-name-invalid', `${label} 的 name 必须是非空字符串。`, 'error', `cableSections[${index}].name`)
+  }
+  if (section['family'] !== 'cable') {
+    add(
+      'section-family-invalid',
+      `${label} 的 family=${describeValue(section['family'])} 必须是 'cable'` +
+        '（框架 / 面 / 体块截面请放 frameSections / surfaceSections / solidSections）。',
+      'error',
+      `cableSections[${index}].family`,
+    )
+  }
+  const materialId: unknown = section['materialId']
+  if (typeof materialId !== 'string' || materialId.length === 0) {
+    add(
+      'section-material-missing',
+      `${label} 的 materialId=${describeValue(materialId)} 必须是非空字符串且指向 materials 里的材料；` +
+        '索的 E / density 全部来自这条材料引用。',
+      'error',
+      `cableSections[${index}].materialId`,
+    )
+  } else if (!materialById.has(materialId)) {
+    add(
+      'section-material-missing',
+      `${label} 引用了不存在的材料 ${JSON.stringify(materialId)}；` +
+        `可用材料：${[...materialById.keys()].join(' / ') || '（空）'}。` +
+        '请补上材料定义或改引用，否则索派生拿不到 E。',
+      'error',
+      `cableSections[${index}].materialId`,
+    )
+  }
+  const area: unknown = section['area']
+  if (typeof area !== 'number' || !Number.isFinite(area) || !(area > 0)) {
+    add(
+      'section-area-invalid',
+      `${label} 的 area=${describeValue(area)} 必须是正的有限数（m²，存 SI）；` +
+        '面积为 0 / 负数会让轴向刚度 EA/L 退化或反向。界面按 mm² / cm² 输入，' +
+        '换算只发生在界面层，文档里必须是 m²。',
+      'error',
+      `cableSections[${index}].area`,
+    )
+  }
+  // 索截面**不接受** I / J / 框架几何字段：存在说明用户（或旧工具）把框架截面
+  // 塞进了 cableSections。静默忽略会让"填了 I 却不能抗弯"变成无声的误算。
+  for (const key of ['parts', 'thickness', 'kind'] as const) {
+    if (Object.hasOwn(section as unknown as object, key)) {
+      add(
+        'cable-section-field-not-applicable',
+        `${label} 带了 ${key}=${describeValue((section as unknown as Record<string, unknown>)[key])}：` +
+          '索截面只有 materialId + area（无 I / J / parts / thickness）；' +
+          '静默忽略会让用户以为这些字段生效。请删除，或改用框架截面（但索构件不能引用框架截面）。',
+        'error',
+        `cableSections[${index}].${key}`,
+      )
+    }
+  }
+}
+
+/**
  * 校验 **v8 文档**（joints 一等实体 + 材料对象 / 截面 parts 组合）。
  *
  * 检查范围（对应 ADR-0059 P1 的 Gate）：
@@ -9932,6 +10006,7 @@ export function validateProjectDocumentV8(
   const frameSections = arrayOf<FrameSection>(doc.frameSections, 'frameSections', add)
   const surfaceSections = arrayOf<SurfaceSection>(doc.surfaceSections, 'surfaceSections', add)
   const solidSections = arrayOf<SolidSection>(doc.solidSections, 'solidSections', add)
+  const cableSections = arrayOf<CableSection>(doc.cableSections, 'cableSections', add)
   const materials = arrayOf<StructMaterial>(doc.materials, 'materials', add)
   const timeFunctions =
     doc.timeFunctions === undefined ? [] : arrayOf<TimeFunction>(doc.timeFunctions, 'timeFunctions', add)
@@ -10171,10 +10246,10 @@ export function validateProjectDocumentV8(
     checkStructMaterial(material, index, add)
   }
 
-  // ── v8 截面定义：frame / surface / solid 各自校验，id 共享一个空间 ────
+  // ── v8 截面定义：frame / surface / solid / cable 各自校验，id 共享一个空间 ────
   //
-  // 引用字段只有一个字符串 id（`member.sectionId`），两类截面各自编号会让同一个
-  // id 指向两条定义，所以两组合并查重（与 v6 ADR-0045 的口径一致）。
+  // 引用字段只有一个字符串 id（`member.sectionId`），各族截面各自编号会让同一个
+  // id 指向两条定义，所以合并查重（与 v6 ADR-0045 的口径一致）。
   const allSectionIds = new Set<string>()
   const frameSectionIds = new Set<string>()
   for (const [index, section] of frameSections.entries()) {
@@ -10190,7 +10265,7 @@ export function validateProjectDocumentV8(
       if (allSectionIds.has(sectionId)) {
         add(
           'section-duplicate',
-          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections 里重复；` +
+          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections / cableSections 里重复；` +
             '构件只有一个 sectionId，同一个 id 不能同时指向两条定义。',
           'error',
           `frameSections[${index}].id`,
@@ -10215,7 +10290,7 @@ export function validateProjectDocumentV8(
       if (allSectionIds.has(sectionId)) {
         add(
           'section-duplicate',
-          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections 里重复；` +
+          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections / cableSections 里重复；` +
             '构件只有一个 sectionId，同一个 id 不能同时指向两条定义。',
           'error',
           `surfaceSections[${index}].id`,
@@ -10241,7 +10316,7 @@ export function validateProjectDocumentV8(
       if (allSectionIds.has(sectionId)) {
         add(
           'section-duplicate',
-          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections 里重复；` +
+          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections / cableSections 里重复；` +
             '构件只有一个 sectionId，同一个 id 不能同时指向两条定义。',
           'error',
           `solidSections[${index}].id`,
@@ -10252,6 +10327,32 @@ export function validateProjectDocumentV8(
     }
     checkSolidSection(section, index, materialById, add)
   }
+  // ── v8 索截面：family / materialId / area（无 I / J）──────────────
+  const cableSectionIds = new Set<string>()
+  for (const [index, section] of cableSections.entries()) {
+    const sectionId: unknown = section['id']
+    if (typeof sectionId !== 'string' || sectionId.length === 0) {
+      add(
+        'section-id-invalid',
+        `索截面[${index}] 的 id=${describeValue(sectionId)} 必须是非空字符串（如 sec-1）。`,
+        'error',
+        `cableSections[${index}].id`,
+      )
+    } else {
+      if (allSectionIds.has(sectionId)) {
+        add(
+          'section-duplicate',
+          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections / cableSections 里重复；` +
+            '构件只有一个 sectionId，同一个 id 不能同时指向两条定义。',
+          'error',
+          `cableSections[${index}].id`,
+        )
+      }
+      allSectionIds.add(sectionId)
+      cableSectionIds.add(sectionId)
+    }
+    checkCableSection(section, index, materialById, add)
+  }
 
   for (const member of members) {
     const id: unknown = member['id']
@@ -10261,7 +10362,7 @@ export function validateProjectDocumentV8(
       add(
         'member-kind-unknown',
         `${label} 的 kind=${describeValue(kind)} 不是 v7 已知构件种类（${MEMBER_KIND_LIST}）；` +
-          '未知种类无法决定几何个数与派生方式，请改成 frame / surface / solid / link。',
+          '未知种类无法决定几何个数与派生方式，请改成 frame / surface / solid / link / cable。',
         'error',
         typeof id === 'number' ? id : undefined,
       )
@@ -10272,7 +10373,7 @@ export function validateProjectDocumentV8(
       add(
         'member-joints-missing',
         `${label} 缺少 joints（构件拓扑引用数组）；v7 的几何唯一来源是 ProjectDocumentV8.joints，` +
-          `构件只存引用。${kind === 'frame' || kind === 'link' ? '2' : kind === 'surface' ? '3 或 4' : '4 / 6 / 8'} ` +
+          `构件只存引用。${kind === 'frame' || kind === 'link' || kind === 'cable' ? '2' : kind === 'surface' ? '3 或 4' : '4 / 6 / 8'} ` +
           '个 joint id 按几何顺序写出。',
         'error',
         typeof id === 'number' ? id : undefined,
@@ -10284,7 +10385,7 @@ export function validateProjectDocumentV8(
         'member-joints-count-invalid',
         `${label} 的 joints 个数是 ${formatScalar(rawJoints.length)}，` +
           `但 ${kind} 只接受 ${memberJointCountsOf(kind).join(' / ')} 个；` +
-          '个数决定派生单元类型（frame3d / shell3|4 / tet4|hex8 / link），不能静默按最近的形状解释。',
+          '个数决定派生单元类型（frame3d / cable / shell3|4 / tet4|hex8 / link），不能静默按最近的形状解释。',
         'error',
         typeof id === 'number' ? id : undefined,
       )
@@ -10349,7 +10450,7 @@ export function validateProjectDocumentV8(
 
     const coords = memberJointCoords(member, jointById)
     if (!referencesBroken && coords !== undefined) {
-      if (kind === 'frame') {
+      if (kind === 'frame' || kind === 'cable') {
         const first = coords[0]
         const last = coords[coords.length - 1]
         if (
@@ -10420,7 +10521,8 @@ export function validateProjectDocumentV8(
     // ── 截面引用：存在性 + family 匹配（ADR-0059 §3 / P1-B 体块缺口）───
     //
     // v8 构件**没有 materialId**：frame / surface 的材料在截面 parts 里，
-    // solid 的材料在 `SolidSection.materialId` 里。所以这里只查 sectionId；
+    // solid 的材料在 `SolidSection.materialId`、cable 的在 `CableSection.materialId` 里。
+    // 所以这里只查 sectionId；
     // 截面内部的材料引用由定义级 `part-material-missing` / `section-material-missing`
     // 报。缺 sectionId 时派生拿不到 E（只导荷面除外），不能静默放行。
     const sectionId: unknown = member['sectionId']
@@ -10436,13 +10538,19 @@ export function validateProjectDocumentV8(
           ? ('surface' as const)
           : kind === 'solid'
             ? ('solid' as const)
-            : undefined
+            : isCableKind(kind)
+              ? ('cable' as const)
+              : undefined
     if (sectionId === undefined) {
       if (sectionFamilyOfKind !== undefined && !loadOnly) {
         add(
           'member-section-missing',
           `${label} 没有 sectionId；v8 的构件不再有 materialId，E / ν / ρ 全部来自` +
-            `截面（${sectionFamilyOfKind === 'solid' ? 'solidSections 的 materialId' : '截面 parts 引用的材料'}）。` +
+            `截面（${sectionFamilyOfKind === 'solid'
+              ? 'solidSections 的 materialId'
+              : sectionFamilyOfKind === 'cable'
+                ? 'cableSections 的 materialId'
+                : '截面 parts 引用的材料'}）。` +
             '没有截面就取不到 E，派生 / 求解会失败。' +
             '请在截面对话框建一条截面并指定给构件。',
           'error',
@@ -10464,27 +10572,36 @@ export function validateProjectDocumentV8(
         'member-section-ignored',
         `${label} 带了 sectionId=${JSON.stringify(sectionId)}，但 link 不读取截面：` +
           'link 的刚度只由 6 个对角刚度分量决定，没有截面特性。' +
-          '请删除 sectionId，或把构件改成会读截面的 frame / surface / solid。',
+          '请删除 sectionId，或把构件改成会读截面的 frame / surface / solid / cable。',
         'warning',
         typeof id === 'number' ? id : undefined,
       )
     } else {
-      // 存在性 + **family 必须匹配**：引用到另一族（frame↔surface↔solid）也算
+      // 存在性 + **family 必须匹配**：引用到另一族（frame↔surface↔solid↔cable）也算
       // 悬空——那一定是"把面截面挂到了框架构件上"之类的错，必须在打开时暴露。
-      const familySets: Readonly<Record<'frame' | 'surface' | 'solid', ReadonlySet<string>>> = {
+      const familySets: Readonly<
+        Record<'frame' | 'surface' | 'solid' | 'cable', ReadonlySet<string>>
+      > = {
         frame: frameSectionIds,
         surface: surfaceSectionIds,
         solid: solidSectionIds,
+        cable: cableSectionIds,
       }
       const own = familySets[sectionFamilyOfKind]
-      const familyLabels = { frame: '框架截面', surface: '面截面', solid: '体块截面' } as const
+      const familyLabels = {
+        frame: '框架截面',
+        surface: '面截面',
+        solid: '体块截面',
+        cable: '索截面',
+      } as const
       const familyCollections = {
         frame: 'frameSections',
         surface: 'surfaceSections',
         solid: 'solidSections',
+        cable: 'cableSections',
       } as const
       if (!own.has(sectionId)) {
-        const otherFamily = (['frame', 'surface', 'solid'] as const).find(
+        const otherFamily = (['frame', 'surface', 'solid', 'cable'] as const).find(
           (family) => family !== sectionFamilyOfKind && familySets[family].has(sectionId),
         )
         if (otherFamily !== undefined) {
@@ -10496,8 +10613,11 @@ export function validateProjectDocumentV8(
                 ? '框架构件只能引用框架截面（面截面只有厚度、体块截面没有 A / Iy / Iz / J）。'
                 : sectionFamilyOfKind === 'surface'
                   ? '面构件只能引用面截面（框架截面的 parts 不能当板厚用，体块截面也没有厚度）。'
-                  : '体块构件只能引用体块截面（solidSections：唯一作用是指向材料；' +
-                    '框架 / 面截面的 A/Iu/Iv 或厚度对三维实体没有意义）。') +
+                  : sectionFamilyOfKind === 'cable'
+                    ? '索构件只能引用索截面（cableSections：材料 + 面积，没有 I / J）。' +
+                      '框架截面的 A / I / J 对索没有意义，索也不会因此获得抗弯刚度。'
+                    : '体块构件只能引用体块截面（solidSections：唯一作用是指向材料；' +
+                      '框架 / 面截面的 A/Iu/Iv 或厚度对三维实体没有意义）。') +
               `请新建一条${familyLabels[sectionFamilyOfKind]}并改指向它，或把构件改成另一类（并确认几何）。`,
             'error',
             typeof id === 'number' ? id : undefined,
@@ -10513,6 +10633,68 @@ export function validateProjectDocumentV8(
           )
         }
       }
+    }
+
+    // ── 索构件：框架专属字段互斥 + 预应变边界（P4-A）─────────────
+    //
+    // 索只有 A + E + ε0：没有 I/J（不传弯矩 / 扭矩）、没有释放 / 刚臂 /
+    // 变截面 / 塑性铰 / 分段 / 转角（这些字段的力学含义在索上不存在）。
+    // 静默忽略会让用户以为"给了释放所以两端铰接""给了 I 所以能抗弯"，
+    // 而求解器只会算一根只受拉的二力杆。所以逐项显式报错。
+    const cableForbiddenFields = [
+      ['releases', '端部释放'],
+      ['offsets', '端部刚臂偏移'],
+      ['taper', '变截面'],
+      ['taperSegments', '变截面分段'],
+      ['segments', '构件级细分'],
+      ['beta', '绕自身轴转角'],
+      ['plasticHinge', '塑性铰'],
+      ['surface', '面的刚度行为'],
+      ['interiorJoints', '内部连接点'],
+      ['stiffness', '连接刚度'],
+    ] as const
+    if (isCableKind(kind)) {
+      for (const [key, what] of cableForbiddenFields) {
+        if (!Object.hasOwn(member as unknown as object, key)) continue
+        add(
+          'cable-field-not-applicable',
+          `${label} 带了 ${key}（${what}）：索只受拉、不传递弯矩 / 扭矩 / 剪力，` +
+            '也没有端部释放、刚臂、变截面、塑性铰这些框架专属语义。' +
+            '这些字段在索上不会被解释——请删除，或把构件改成 frame（那会按梁柱算）。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+      const prestrain: unknown = member['prestrain']
+      if (prestrain !== undefined) {
+        if (typeof prestrain !== 'number' || !Number.isFinite(prestrain)) {
+          add(
+            'cable-prestrain-invalid',
+            `${label} 的 prestrain=${describeValue(prestrain)} 必须是有限数（无应力应变 ε0，无量纲）；` +
+              '负值 = 预张，正值 = 预压（会立即松弛）。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        } else if (!(prestrain > -1)) {
+          add(
+            'cable-prestrain-out-of-range',
+            `${label} 的 prestrain=${String(prestrain)} 必须 > −1：无应力长度 L0·(1+ε0) ` +
+              '在 ε0 ≤ −1 时为 0 或负，索无法定义。预张通常取 −0.001 ~ −0.01。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        }
+      }
+    } else if (Object.hasOwn(member as unknown as object, 'prestrain')) {
+      add(
+        'prestrain-not-applicable',
+        `${label} 带了 prestrain=${describeValue(
+          (member as unknown as Record<string, unknown>)['prestrain'],
+        )}：预应变只对 kind=cable 有意义（索的均匀初始应变）。` +
+          '框架 / 面 / 体块 / link 不读它；静默忽略会让用户以为预应力已经施加。请删除，或改用应变荷载。',
+        'error',
+        typeof id === 'number' ? id : undefined,
+      )
     }
 
     // 变截面桩号也只引用**框架截面**（v8 id 为字符串）。
@@ -10533,12 +10715,22 @@ export function validateProjectDocumentV8(
           continue
         }
         if (frameSectionIds.has(stationSectionId)) continue
-        if (surfaceSectionIds.has(stationSectionId) || solidSectionIds.has(stationSectionId)) {
+        if (
+          surfaceSectionIds.has(stationSectionId) ||
+          solidSectionIds.has(stationSectionId) ||
+          cableSectionIds.has(stationSectionId)
+        ) {
           add(
             'section-kind-mismatch',
-            `${stationLabel} 引用的是${surfaceSectionIds.has(stationSectionId) ? '面截面' : '体块截面'} ` +
+            `${stationLabel} 引用的是${
+              surfaceSectionIds.has(stationSectionId)
+                ? '面截面'
+                : solidSectionIds.has(stationSectionId)
+                  ? '体块截面'
+                  : '索截面'
+            } ` +
               `${JSON.stringify(stationSectionId)}：变截面桩号只能引用框架截面（frameSections），` +
-              '面 / 体块截面派生不出 A / Iy / Iz / J。请改引用到已有框架截面。',
+              '面 / 体块 / 索截面派生不出 A / Iy / Iz / J。请改引用到已有框架截面。',
             'error',
             typeof id === 'number' ? id : undefined,
           )
@@ -10561,7 +10753,7 @@ export function validateProjectDocumentV8(
       add(
         'member-interior-joints-unsupported',
         `${label} 带了 interiorJoints，但内部连接点只对 frame 有"沿杆长参数 t"的语义；` +
-          '面 / 体块 / link 没有可切分的直线段。请删除该字段，或把构件改成 frame。',
+          '面 / 体块 / link / 索没有可切分的直线段（索是单单元、不做 T 形接头）。请删除该字段，或把构件改成 frame。',
         'error',
         typeof id === 'number' ? id : undefined,
       )

@@ -14,6 +14,7 @@ import {
   isMemberJointCountValid,
   inspectSurface,
   isMemberKindV7,
+  isCableKind,
   LOAD_DIRECTIONS,
   DISPLACEMENT_COMPONENT_KEYS,
   LOCAL_AXES_TOLERANCE,
@@ -52,6 +53,7 @@ import type {
   ProjectDocumentV8,
   ResponseSpectrumDef,
   FrameSection,
+  CableSection,
   SixDof,
   SolidSection,
   StructMaterial,
@@ -1291,12 +1293,13 @@ function allocatePrefixedId(existing: readonly string[], prefix: 'sec' | 'mat'):
  * 与契约包 `sectionCategoryOfMemberKind` 同一口径，另加 `solid`：v8 的体块
  * 通过 `SolidSection` 取材料（ADR-0059 的 P1-B 契约缺口）。`link` 不读截面。
  */
-type SectionFamilyName = 'frame' | 'surface' | 'solid'
+type SectionFamilyName = 'frame' | 'surface' | 'solid' | 'cable'
 
 function sectionFamilyOfMemberKind(kind: unknown): SectionFamilyName | undefined {
   if (kind === 'frame') return 'frame'
   if (kind === 'surface') return 'surface'
   if (kind === 'solid') return 'solid'
+  if (isCableKind(kind)) return 'cable'
   return undefined
 }
 
@@ -1307,10 +1310,12 @@ function sectionFamilyOfMemberKind(kind: unknown): SectionFamilyName | undefined
  * 唯一的 `materialId`。派生 / 材料失效 / "删材料前查引用"三处共用这一份判断。
  */
 function sectionUsesMaterial(
-  section: FrameSection | SurfaceSection | SolidSection,
+  section: FrameSection | SurfaceSection | SolidSection | CableSection,
   materialId: string,
 ): boolean {
-  if (section.family === 'solid') return section.materialId === materialId
+  if (section.family === 'solid' || section.family === 'cable') {
+    return section.materialId === materialId
+  }
   if (section.family === 'frame' && section.composite?.referenceMaterialId === materialId) return true
   return section.parts.some((part) => part.materialId === materialId)
 }
@@ -4440,6 +4445,7 @@ const MEMBER_V8_KEYS: ReadonlySet<string> = new Set(
     surface: true,
     sectionId: true,
     stiffness: true,
+    prestrain: true,
     groupIds: true,
     taper: true,
     taperSegments: true,
@@ -4956,6 +4962,16 @@ export class StructModelStore {
     return findByStringId(this.#doc.solidSections, id)
   }
 
+  /** 全部索截面定义（P4-A：材料 + 面积，无 I / J）。 */
+  cableSections(): readonly CableSection[] {
+    return this.#doc.cableSections
+  }
+
+  /** 按 id 取索截面。 */
+  getCableSection(id: string): CableSection | undefined {
+    return findByStringId(this.#doc.cableSections, id)
+  }
+
   /**
    * 按族 + id 取截面定义。
    *
@@ -4966,16 +4982,18 @@ export class StructModelStore {
   sectionById(category: 'frame', id: string): FrameSection | undefined
   sectionById(category: 'surface', id: string): SurfaceSection | undefined
   sectionById(category: 'solid', id: string): SolidSection | undefined
+  sectionById(category: 'cable', id: string): CableSection | undefined
   sectionById(
     category: SectionFamilyName,
     id: string,
-  ): FrameSection | SurfaceSection | SolidSection | undefined
+  ): FrameSection | SurfaceSection | SolidSection | CableSection | undefined
   sectionById(
     category: SectionFamilyName,
     id: string,
-  ): FrameSection | SurfaceSection | SolidSection | undefined {
+  ): FrameSection | SurfaceSection | SolidSection | CableSection | undefined {
     if (category === 'frame') return this.getFrameSection(id)
     if (category === 'surface') return this.getSurfaceSection(id)
+    if (category === 'cable') return this.getCableSection(id)
     return this.getSolidSection(id)
   }
 
@@ -5422,17 +5440,23 @@ export class StructModelStore {
         )
       }
       if (this.sectionById(category, sectionId) === undefined) {
-        const otherFamily = (['frame', 'surface', 'solid'] as const).find(
+        const otherFamily = (['frame', 'surface', 'solid', 'cable'] as const).find(
           (family) => family !== category && this.sectionById(family, sectionId) !== undefined,
         )
-        const familyLabel = { frame: '框架截面', surface: '面截面', solid: '体块截面' } as const
+        const familyLabel = {
+          frame: '框架截面',
+          surface: '面截面',
+          solid: '体块截面',
+          cable: '索截面',
+        } as const
         throw new Error(
           `构件 ${id}（${String(member.kind)}）不能引用` +
             (otherFamily === undefined
               ? `不存在的${familyLabel[category]} ${JSON.stringify(sectionId)}`
               : `${familyLabel[otherFamily]} ${JSON.stringify(sectionId)}`) +
             `：${familyLabel[category]}是唯一可用的族` +
-            '（frame → frameSections，surface → surfaceSections，solid → solidSections），' +
+            '（frame → frameSections，surface → surfaceSections，solid → solidSections，' +
+            'cable → cableSections），' +
             '请先创建对应族的截面定义，或改引用到已有截面。',
         )
       }
@@ -8565,9 +8589,12 @@ export class StructModelStore {
       defineCommand(`新建框架截面 ${definition.name}`, () => {
         const before = this.#doc
         createdId = allocatePrefixedId(
-          [...before.frameSections, ...before.surfaceSections, ...before.solidSections].map(
-            (section) => section.id,
-          ),
+          [
+            ...before.frameSections,
+            ...before.surfaceSections,
+            ...before.solidSections,
+            ...before.cableSections,
+          ].map((section) => section.id),
           'sec',
         )
         this.#doc = {
@@ -8593,9 +8620,12 @@ export class StructModelStore {
       defineCommand(`新建面截面 ${definition.name}`, () => {
         const before = this.#doc
         createdId = allocatePrefixedId(
-          [...before.frameSections, ...before.surfaceSections, ...before.solidSections].map(
-            (section) => section.id,
-          ),
+          [
+            ...before.frameSections,
+            ...before.surfaceSections,
+            ...before.solidSections,
+            ...before.cableSections,
+          ].map((section) => section.id),
           'sec',
         )
         this.#doc = {
@@ -8621,9 +8651,12 @@ export class StructModelStore {
       defineCommand(`新建体块截面 ${definition.name}`, () => {
         const before = this.#doc
         createdId = allocatePrefixedId(
-          [...before.frameSections, ...before.surfaceSections, ...before.solidSections].map(
-            (section) => section.id,
-          ),
+          [
+            ...before.frameSections,
+            ...before.surfaceSections,
+            ...before.solidSections,
+            ...before.cableSections,
+          ].map((section) => section.id),
           'sec',
         )
         this.#doc = {
@@ -8767,12 +8800,81 @@ export class StructModelStore {
     )
   }
 
+  /** 新建索截面（材料 + 面积，无 I / J），返回分配到的 id（`sec-N`）。 */
+  addCableSection(definition: Omit<CableSection, 'id'>): string {
+    this.#assertSectionFamily(definition, 'cable')
+    let createdId = ''
+    this.#runCommand(
+      defineCommand(`新建索截面 ${definition.name}`, () => {
+        const before = this.#doc
+        createdId = allocatePrefixedId(
+          [
+            ...before.frameSections,
+            ...before.surfaceSections,
+            ...before.solidSections,
+            ...before.cableSections,
+          ].map((section) => section.id),
+          'sec',
+        )
+        this.#doc = {
+          ...before,
+          cableSections: [...before.cableSections, { ...definition, id: createdId }],
+        }
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            cableSections: removeByStringId(this.#doc.cableSections, createdId),
+          }
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /** 整体替换一个索截面——可撤销；引用了它的索构件会失效。 */
+  updateCableSection(id: string, definition: Omit<CableSection, 'id'>): void {
+    const previous = this.getCableSection(id)
+    if (!previous) throw new Error(`未知索截面: ${JSON.stringify(id)}`)
+    this.#assertSectionFamily(definition, 'cable')
+    const next: CableSection = { ...definition, id }
+
+    this.#runCommand(
+      defineCommand(`改索截面 ${id}`, () => {
+        this.#doc = { ...this.#doc, cableSections: replaceByStringId(this.#doc.cableSections, next) }
+        this.#invalidateSectionUsers('cable', id)
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            cableSections: replaceByStringId(this.#doc.cableSections, previous),
+          }
+          this.#invalidateSectionUsers('cable', id)
+        }
+      }),
+    )
+  }
+
+  /** 删除索截面——可撤销；被 cable 构件引用时拒绝删除。 */
+  removeCableSection(id: string): void {
+    const section = this.getCableSection(id)
+    if (!section) throw new Error(`未知索截面: ${JSON.stringify(id)}；可能已被删除。`)
+    this.#assertSectionUnreferenced('cable', id, section.name)
+
+    this.#runCommand(
+      defineCommand(`删索截面 ${id}`, () => {
+        this.#doc = { ...this.#doc, cableSections: removeByStringId(this.#doc.cableSections, id) }
+        return () => {
+          this.#doc = { ...this.#doc, cableSections: [...this.#doc.cableSections, section] }
+        }
+      }),
+    )
+  }
+
   /**
    * 截面定义的结构性守卫：族必须一致；frame / surface 的 parts 非空。
    *
    * 体块截面是 v8 的**第三族**：它没有 parts / 厚度，唯一内容是指向材料的
-   * `materialId`（ADR-0059）。所以 `parts` 非空只对 frame / surface 成立——
-   * 对 solid 也要求 parts 会让「新建体块截面」永远失败（P1-G 的路由缺口）。
+   * `materialId`（ADR-0059）。P4-A 的索截面是**第四族**：材料 + 面积，同样
+   * 没有 parts。所以 `parts` 非空只对 frame / surface 成立。
    */
   #assertSectionFamily(
     definition: { readonly family?: unknown; readonly parts?: readonly unknown[] },
@@ -8781,10 +8883,10 @@ export class StructModelStore {
     if (definition.family !== family) {
       throw new Error(
         `截面定义的 family=${describeValue(definition.family)} 与入口不符（期望 ${JSON.stringify(family)}）：` +
-          'frame / surface / solid 三族各走各的集合，放错集合会让构件按 kind 找不到它。',
+          'frame / surface / solid / cable 四族各走各的集合，放错集合会让构件按 kind 找不到它。',
       )
     }
-    if (family === 'solid') return
+    if (family === 'solid' || family === 'cable') return
     if (!Array.isArray(definition.parts) || definition.parts.length === 0) {
       throw new Error(
         '截面定义必须至少包含一个 part（v8 的几何即 part）；parts 不能为空。',
@@ -8799,7 +8901,14 @@ export class StructModelStore {
     )
     if (references.length === 0) return
     const names = references.map((member) => `${member.id}（${member.name ?? member.kind}）`).join('、')
-    const label = category === 'frame' ? '框架截面' : category === 'surface' ? '面截面' : '体块截面'
+    const label =
+      category === 'frame'
+        ? '框架截面'
+        : category === 'surface'
+          ? '面截面'
+          : category === 'cable'
+            ? '索截面'
+            : '体块截面'
     throw new Error(
       `${label} ${name}（id ${JSON.stringify(id)}）仍被 ${references.length} 个构件引用：${names}。` +
         '请先把这些构件的 sectionId 改到别的截面或清除，再删除该截面定义。',
@@ -8917,6 +9026,11 @@ export class StructModelStore {
     for (const section of this.#doc.solidSections) {
       if (section.materialId === materialId) {
         references.push(`体块截面 ${JSON.stringify(section.name)}（${section.id}）`)
+      }
+    }
+    for (const section of this.#doc.cableSections) {
+      if (section.materialId === materialId) {
+        references.push(`索截面 ${JSON.stringify(section.name)}（${section.id}）`)
       }
     }
     return references
@@ -10040,7 +10154,9 @@ export class StructModelStore {
   }
 
   /** 构件实际引用的截面定义（按 kind 选族；悬空 / link 返回 undefined）。 */
-  #sectionOfMember(member: DocumentMemberV8): FrameSection | SurfaceSection | SolidSection | undefined {
+  #sectionOfMember(
+    member: DocumentMemberV8,
+  ): FrameSection | SurfaceSection | SolidSection | CableSection | undefined {
     const sectionId = member.sectionId
     if (sectionId === undefined) return undefined
     const family = sectionFamilyOfMemberKind(member.kind)

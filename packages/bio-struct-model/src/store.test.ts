@@ -85,6 +85,7 @@ function baseDocumentV6(): TestDocument {
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [
       { id: 7, kind: 'storey', name: '首层', order: 0, attributes: {} },
@@ -216,6 +217,7 @@ test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存',
   const snapshot = store.documentV8()
   assert.deepEqual(Object.keys(snapshot).sort(), [
     'analysisConfig',
+    'cableSections',
     'codes',
     'conventions',
     'formatVersion',
@@ -588,6 +590,7 @@ test('打开：重复 id 拒绝打开，消息列出 validateProjectDocument 的
         frameSections: [...source.frameSections, { ...BEAM_SECTION }],
         surfaceSections: [],
         solidSections: [],
+        cableSections: [],
       }),
     /section-duplicate: 截面 id="sec-5"/,
   )
@@ -603,6 +606,7 @@ test('打开：多个 error 一次性列出，而不是只报第一个', () => {
         frameSections: [...source.frameSections, { ...BEAM_SECTION }],
         surfaceSections: [],
         solidSections: [],
+        cableSections: [],
       }),
     (error: unknown) => {
       const message = (error as Error).message
@@ -663,6 +667,7 @@ test('依赖图：构造时派生失败不留下永久零边，修好后重新�
     frameSections: [BEAM_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 'sec-999', points: [[0, 0, 4], [6, 0, 4]] },
@@ -1399,6 +1404,7 @@ test('open：严格模式（缺省 / 显式）与 from 的拒绝消息逐字一�
     frameSections: [...source.frameSections, { ...BEAM_SECTION }],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
   }
 
   const fromMessage = errorMessage(() => StructModelStore.from(broken))

@@ -22,6 +22,7 @@ export const workbenchMessages = {
     'workbench.define.frame-section': '框架截面',
     'workbench.define.surface-section': '面截面',
     'workbench.define.solid-section': '体块截面',
+    'workbench.define.cable-section': '索截面',
     'workbench.define.case': '工况',
     'workbench.define.combination': '组合',
     'workbench.define.with-count': '{label}（{count}）',
@@ -611,6 +612,8 @@ export const workbenchMessages = {
     'workbench.tree.members': '框架',
     'workbench.tree.slabs': '面',
     'workbench.tree.solids': '体块',
+    'workbench.tree.cables': '索',
+    'workbench.cable': '索',
     'workbench.tree.supports': '支座',
     'workbench.tree.constraints': '约束',
     'workbench.tree.prestress': '预应力 / 索',
@@ -625,6 +628,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': '当前阶段没有活动的框架构件。',
     'workbench.tree.empty-slabs': '文档里没有面构件。',
     'workbench.tree.empty-solids': '文档里没有体块。',
+    'workbench.tree.empty-cables': '文档里没有索构件。',
     'workbench.tree.surface-element': '{type} · {count} 点',
     'workbench.tree.surface-corners-invalid': '{count} 个角点（面只接受 3 或 4 个）',
     'workbench.tree.solid-element': '{type} · {count} 顶点',
@@ -681,6 +685,9 @@ export const workbenchMessages = {
     'workbench.tree.frame-sections': '框架截面',
     'workbench.tree.surface-sections': '面截面',
     'workbench.tree.solid-sections': '体块截面',
+    'workbench.tree.cable-sections': '索截面',
+    'workbench.tree.empty-cable-sections': '文档里没有索截面。',
+    'workbench.tree.empty-cable-sections-hint': '新建索截面',
     'workbench.tree.empty-solid-sections': '还没有体块截面',
     'workbench.tree.empty-solid-sections-hint': '在「体块 → 体块截面…」里新建（只有材料引用）',
     'workbench.tree.materials': '材料',
@@ -902,6 +909,12 @@ export const workbenchMessages = {
     'workbench.properties.thickness.network-error': '保存截面厚度失败（网络错误）：{message}',
     'workbench.properties.thickness.http-error': '保存截面厚度被拒绝（HTTP {status}），服务端没有给出可读原因。',
     'workbench.properties.solid.element': '单元类型',
+    'workbench.properties.cable.element': '单元类型',
+    'workbench.properties.cable.analysis': '分析路径',
+    'workbench.properties.cable.analysis-value': '仅非线性静力（nonlinear-static）',
+    'workbench.properties.cable.prestrain': '预应变 ε0',
+    'workbench.properties.cable.area': '面积 A',
+    'workbench.properties.cable.axial-stiffness': '轴向刚度',
     'workbench.properties.member.element-load-only': '不派生单元（只导荷）',
     'workbench.properties.solid.vertices': '顶点数',
     'workbench.properties.solid.vertex': '顶点 {index}',
@@ -1113,6 +1126,8 @@ export const workbenchMessages = {
     'workbench.definitions.surface-section-title': '定义面截面',
     'workbench.definitions.solid-section': '体块截面',
     'workbench.definitions.solid-section-title': '定义体块截面',
+    'workbench.definitions.cable-section': '索截面',
+    'workbench.definitions.cable-section-title': '定义索截面',
     'workbench.section-title': '截面 {name}',
     'workbench.material-title': '材料 {name}',
     'workbench.group-title': '分组 {name}',
@@ -1252,6 +1267,7 @@ export const workbenchMessages = {
     'workbench.entity-section-family.frame': '框架截面',
     'workbench.entity-section-family.surface': '面截面',
     'workbench.entity-section-family.solid': '体块截面',
+    'workbench.entity-section-family.cable': '索截面',
     'workbench.properties.section-family': '截面类别',
     'workbench.properties.section-kind': '截面构成',
     'workbench.properties.section-uniform': '均匀（单 part）',
@@ -1391,6 +1407,10 @@ export const workbenchMessages = {
     'workbench.selected-results.reactions': '反力',
     'workbench.selected-results.no-end-forces':
       '该工况没有局部端力（localEndForces 缺失或形状无法识别），不按构件端力解释。',
+    'workbench.selected-results.cable-axial': '轴力 N',
+    'workbench.selected-results.cable-note':
+      '索只受拉：结果只给轴力 N（拉为正，0 = 松弛）；M / V / T 对索不适用。',
+    'workbench.selected-results.cable-slack': '松弛',
     'workbench.selected-results.no-derived-element':
       '构件 #{id} 没有派生单元（或构件→单元映射里没有它），无法读取端力。',
     'workbench.selected-results.no-map':
@@ -2826,9 +2846,24 @@ export const workbenchMessages = {
     'workbench.assign.kind.member': '构件',
     'workbench.assign.kind.frame-section': '框架截面',
     'workbench.assign.kind.surface-section': '面截面',
+    'workbench.assign.kind.solid-section': '体块截面',
+    'workbench.assign.kind.cable-section': '索截面',
+    'workbench.assign.command.cable-section': '索截面',
+    'workbench.assign.command.cable-prestrain': '预应变',
+    'workbench.assign.cableSection.title': '指定索截面',
+    'workbench.assign.cablePrestrain.title': '指定预应变',
+    'workbench.assign.cablePrestrain.action': '指定预应变',
+    'workbench.assign.cablePrestrain.value': '预应变 ε0',
+    'workbench.assign.cablePrestrain.hint':
+      '无量纲无应力应变 ε0；负值 = 预张（如 −0.002），留空 = 0（无预应力）。',
+    'workbench.assign.cablePrestrain.invalid': '预应变必须是有限数（无量纲），留空表示 0。',
+    'workbench.assign.cablePrestrain.range':
+      '预应变必须 > −1：无应力长度 L0·(1+ε0) 在 ε0 ≤ −1 时为 0 或负。',
+    'workbench.assign.cablePrestrain.done': '已把 {count} 根索的预应变设为 {value}。',
     'workbench.assign.disabled.frame': '先选择框架构件。',
     'workbench.assign.disabled.surface': '先选择面构件。',
     'workbench.assign.disabled.solid': '先选择体块构件。',
+    'workbench.assign.disabled.cable': '先选择索构件（框架与索是两类对象）。',
     'workbench.assign.disabled.node': '先选择节点。',
     'workbench.assign.disabled.node-coordinate': '先选择一个节点。',
     'workbench.assign.disabled.node-coordinate-single':
@@ -3222,6 +3257,7 @@ export const workbenchMessages = {
     'workbench.define.frame-section': 'Frame sections', // needs-review
     'workbench.define.surface-section': 'Surface sections', // needs-review
     'workbench.define.solid-section': 'Solid sections', // needs-review
+    'workbench.define.cable-section': 'Cable sections', // needs-review
     'workbench.define.case': 'Load cases', // needs-review
     'workbench.define.combination': 'Load combinations', // needs-review
     'workbench.define.with-count': '{label} ({count})', // needs-review
@@ -3595,6 +3631,8 @@ export const workbenchMessages = {
     'workbench.tree.members': 'Frames', // needs-review
     'workbench.tree.slabs': 'Surfaces', // needs-review
     'workbench.tree.solids': 'Solids', // needs-review
+    'workbench.tree.cables': 'Cables', // needs-review
+    'workbench.cable': 'Cable', // needs-review
     'workbench.tree.supports': 'Supports', // needs-review
     'workbench.tree.constraints': 'Constraints', // needs-review
     'workbench.tree.prestress': 'Prestress / Cables', // needs-review
@@ -3609,6 +3647,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': 'No active frame members in the current stage.', // needs-review
     'workbench.tree.empty-slabs': 'No surface members in the document.', // needs-review
     'workbench.tree.empty-solids': 'No solids in the document.', // needs-review
+    'workbench.tree.empty-cables': 'No cable members in the document.', // needs-review
     'workbench.tree.surface-element': '{type} · {count} corners', // needs-review
     'workbench.tree.surface-corners-invalid': '{count} corners (a surface accepts 3 or 4)', // needs-review
     'workbench.tree.solid-element': '{type} · {count} vertices', // needs-review
@@ -3664,6 +3703,9 @@ export const workbenchMessages = {
     'workbench.tree.frame-sections': 'Frame sections', // needs-review
     'workbench.tree.surface-sections': 'Surface sections', // needs-review
     'workbench.tree.solid-sections': 'Solid sections', // needs-review
+    'workbench.tree.cable-sections': 'Cable sections', // needs-review
+    'workbench.tree.empty-cable-sections': 'No cable sections in the document.', // needs-review
+    'workbench.tree.empty-cable-sections-hint': 'New cable section', // needs-review
     'workbench.tree.empty-solid-sections': 'No solid sections yet', // needs-review
     'workbench.tree.empty-solid-sections-hint': 'Create one in Solid > Solid section… (material reference only)', // needs-review
     'workbench.tree.materials': 'Materials', // needs-review
@@ -3869,6 +3911,12 @@ export const workbenchMessages = {
     'workbench.properties.thickness.network-error': 'Saving the section thickness failed (network error): {message}', // needs-review
     'workbench.properties.thickness.http-error': 'Saving the section thickness was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     'workbench.properties.solid.element': 'Element type', // needs-review
+    'workbench.properties.cable.element': 'Element type', // needs-review
+    'workbench.properties.cable.analysis': 'Analysis path', // needs-review
+    'workbench.properties.cable.analysis-value': 'Nonlinear static only (nonlinear-static)', // needs-review
+    'workbench.properties.cable.prestrain': 'Prestrain ε0', // needs-review
+    'workbench.properties.cable.area': 'Area A', // needs-review
+    'workbench.properties.cable.axial-stiffness': 'Axial stiffness', // needs-review
     'workbench.properties.member.element-load-only': 'No element (loads only)', // needs-review
     'workbench.properties.solid.vertices': 'Vertex count', // needs-review
     'workbench.properties.solid.vertex': 'Vertex {index}', // needs-review
@@ -4076,6 +4124,8 @@ export const workbenchMessages = {
     'workbench.definitions.surface-section-title': 'Define surface section', // needs-review
     'workbench.definitions.solid-section': 'Solid sections', // needs-review
     'workbench.definitions.solid-section-title': 'Define solid section', // needs-review
+    'workbench.definitions.cable-section': 'Cable sections', // needs-review
+    'workbench.definitions.cable-section-title': 'Define cable section', // needs-review
     'workbench.section-title': 'Section {name}', // needs-review
     'workbench.material-title': 'Material {name}', // needs-review
     'workbench.group-title': 'Group {name}', // needs-review
@@ -4209,6 +4259,7 @@ export const workbenchMessages = {
     'workbench.entity-section-family.frame': 'Frame section', // needs-review
     'workbench.entity-section-family.surface': 'Surface section', // needs-review
     'workbench.entity-section-family.solid': 'Solid section', // needs-review
+    'workbench.entity-section-family.cable': 'Cable section', // needs-review
     'workbench.properties.section-family': 'Section family', // needs-review
     'workbench.properties.section-kind': 'Composition', // needs-review
     'workbench.properties.section-uniform': 'Uniform (single part)', // needs-review
@@ -4343,6 +4394,10 @@ export const workbenchMessages = {
     'workbench.selected-results.reactions': 'Reactions',
     'workbench.selected-results.no-end-forces':
       'This case has no local end forces (localEndForces missing or unrecognisable); member end forces are not interpreted.',
+    'workbench.selected-results.cable-axial': 'Axial force N', // needs-review
+    'workbench.selected-results.cable-note':
+      'Cables carry tension only: only N is reported (tension positive, 0 = slack); M / V / T do not apply.', // needs-review
+    'workbench.selected-results.cable-slack': 'slack', // needs-review
     'workbench.selected-results.no-derived-element':
       'Member #{id} has no derived element (or is absent from the member→element map); end forces are unavailable.',
     'workbench.selected-results.no-map':
@@ -5770,9 +5825,24 @@ export const workbenchMessages = {
     'workbench.assign.kind.member': 'members', // needs-review
     'workbench.assign.kind.frame-section': 'frame section', // needs-review
     'workbench.assign.kind.surface-section': 'area section', // needs-review
+    'workbench.assign.kind.solid-section': 'solid section', // needs-review
+    'workbench.assign.kind.cable-section': 'cable section', // needs-review
+    'workbench.assign.command.cable-section': 'Cable section', // needs-review
+    'workbench.assign.command.cable-prestrain': 'Prestrain', // needs-review
+    'workbench.assign.cableSection.title': 'Assign cable section', // needs-review
+    'workbench.assign.cablePrestrain.title': 'Assign prestrain', // needs-review
+    'workbench.assign.cablePrestrain.action': 'Assign prestrain', // needs-review
+    'workbench.assign.cablePrestrain.value': 'Prestrain ε0', // needs-review
+    'workbench.assign.cablePrestrain.hint':
+      'Dimensionless initial strain ε0; negative = pretension (e.g. -0.002), blank = 0.', // needs-review
+    'workbench.assign.cablePrestrain.invalid': 'Prestrain must be a finite dimensionless number; blank means 0.', // needs-review
+    'workbench.assign.cablePrestrain.range':
+      'Prestrain must be > -1: the unstressed length L0*(1+ε0) would be zero or negative.', // needs-review
+    'workbench.assign.cablePrestrain.done': 'Set prestrain of {count} cables to {value}.', // needs-review
     'workbench.assign.disabled.frame': 'Select frame members (beams / columns / braces) first.', // needs-review
     'workbench.assign.disabled.surface': 'Select area members (slabs / walls) first.', // needs-review
     'workbench.assign.disabled.solid': 'Select solid members first.', // needs-review
+    'workbench.assign.disabled.cable': 'Select cable members first (frames and cables are different objects).', // needs-review
     'workbench.assign.disabled.node': 'Select nodes first.', // needs-review
     'workbench.assign.disabled.node-coordinate': 'Select one node first.', // needs-review
     'workbench.assign.disabled.node-coordinate-single':

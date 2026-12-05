@@ -60,6 +60,7 @@ function blankDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): Pro
     frameSections: [],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [],
     groups: [],
     patterns: [],

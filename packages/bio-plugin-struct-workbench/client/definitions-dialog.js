@@ -86,6 +86,8 @@ export const DEFINITIONS_DIALOG_IDS = {
   surfaceSection: 'struct-workbench.definitions.surface-section',
   /** 体块截面（只有 materialId；P1-E 端点 / 宿主桥接就绪后可用）。 */
   solidSection: 'struct-workbench.definitions.solid-section',
+  /** 索截面（P4-A：材料 + 面积，无 I / J）。 */
+  cableSection: 'struct-workbench.definitions.cable-section',
 }
 
 /**
@@ -1096,11 +1098,30 @@ export function openSectionDialog(api, options = {}) {
   }
 
   const category =
-    options.category === 'surface' ? 'surface' : options.category === 'solid' ? 'solid' : 'frame'
+    options.category === 'surface'
+      ? 'surface'
+      : options.category === 'solid'
+        ? 'solid'
+        : options.category === 'cable'
+          ? 'cable'
+          : 'frame'
   const surfaceMode = category === 'surface'
   const solidMode = category === 'solid'
-  const collectionKey = surfaceMode ? 'surfaceSections' : solidMode ? 'solidSections' : 'frameSections'
-  const usageKind = surfaceMode ? 'surface-section' : solidMode ? 'solid-section' : 'frame-section'
+  const cableMode = category === 'cable'
+  const collectionKey = surfaceMode
+    ? 'surfaceSections'
+    : solidMode
+      ? 'solidSections'
+      : cableMode
+        ? 'cableSections'
+        : 'frameSections'
+  const usageKind = surfaceMode
+    ? 'surface-section'
+    : solidMode
+      ? 'solid-section'
+      : cableMode
+        ? 'cable-section'
+        : 'frame-section'
   let snapshot = null
   let currentId = null
   let draft = blankSectionDraft(category)
@@ -1113,19 +1134,25 @@ export function openSectionDialog(api, options = {}) {
 
   const dialogTitle = solidMode
     ? '定义体块截面'
-    : t(surfaceMode ? 'workbench.definitions.surface-section-title' : 'workbench.definitions.frame-section-title')
+    : cableMode
+      ? '定义索截面'
+      : t(surfaceMode ? 'workbench.definitions.surface-section-title' : 'workbench.definitions.frame-section-title')
 
   const frame = createDialogFrame(api, {
     id: surfaceMode
       ? DEFINITIONS_DIALOG_IDS.surfaceSection
       : solidMode
         ? DEFINITIONS_DIALOG_IDS.solidSection
-        : DEFINITIONS_DIALOG_IDS.frameSection,
+        : cableMode
+          ? DEFINITIONS_DIALOG_IDS.cableSection
+          : DEFINITIONS_DIALOG_IDS.frameSection,
     title: dialogTitle,
     ...(surfaceMode ? SURFACE_DIALOG_SIZE : SECTION_DIALOG_SIZE),
     listTitle: solidMode
       ? '体块截面'
-      : t(surfaceMode ? 'workbench.definitions.surface-section' : 'workbench.definitions.frame-section'),
+      : cableMode
+        ? '索截面'
+        : t(surfaceMode ? 'workbench.definitions.surface-section' : 'workbench.definitions.frame-section'),
     newLabel: '+ 新建',
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
@@ -1162,13 +1189,19 @@ export function openSectionDialog(api, options = {}) {
 
   const nameInput = kit.text({
     className: 'defs-name',
-    placeholder: solidMode ? '如 基础体块' : surfaceMode ? '如 板 120' : '如 KL-1 300×600',
+    placeholder: solidMode
+      ? '如 基础体块'
+      : cableMode
+        ? '如 主索 φ50'
+        : surfaceMode
+          ? '如 板 120'
+          : '如 KL-1 300×600',
     width: SECTION_NAME_WIDTH,
   })
   const templateSelect = kit.select({
     className: 'defs-template',
     width: SECTION_SHAPE_WIDTH,
-    options: solidMode ? [] : (surfaceMode ? SURFACE_TEMPLATES : FRAME_TEMPLATES).map((item) => ({
+    options: solidMode || cableMode ? [] : (surfaceMode ? SURFACE_TEMPLATES : FRAME_TEMPLATES).map((item) => ({
       value: item.value,
       label: item.label,
     })),
@@ -1178,7 +1211,7 @@ export function openSectionDialog(api, options = {}) {
     control: templateSelect,
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
-    help: solidMode
+    help: solidMode || cableMode
       ? undefined
       : '模板决定 part 的构成。uniform 模板只有一个 part；SRC / CFST 是固定组合，不能再增删 part。',
   })
@@ -1194,6 +1227,21 @@ export function openSectionDialog(api, options = {}) {
     control: surfaceThicknessInput,
     unit: 'mm',
     help: '壳只用厚度：膜刚度 E·t、弯曲刚度 E·t³/(12(1−ν²))。材料在下面的 part 里选。',
+    row: true,
+    labelWidth: SECTION_LABEL_WIDTH,
+  })
+
+  // 索截面：面积按 mm² 输入（工程习惯），保存时换算成 m²。
+  const cableAreaInput = kit.number({
+    className: 'defs-cable-area',
+    width: SECTION_NUMBER_WIDTH,
+  })
+  cableAreaInput.native.step = 'any'
+  const cableAreaField = kit.field({
+    label: '面积 A',
+    control: cableAreaInput,
+    unit: 'mm²',
+    help: '索只受轴力，A 是唯一的几何量（无 I / J）。存储仍按 m²。',
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
   })
@@ -1305,10 +1353,11 @@ export function openSectionDialog(api, options = {}) {
   formMain.append(
     nameField.element,
     templateField.element,
-    solidMode ? null : materialNote,
+    solidMode ? null : cableMode ? null : materialNote,
     partsCard.element,
     compositeCard.element,
     surfaceMode ? surfaceThicknessField.element : null,
+    cableMode ? cableAreaField.element : null,
     importButton.element,
     importArea,
     usageText,
@@ -1411,6 +1460,7 @@ export function openSectionDialog(api, options = {}) {
       ['name', nameInput],
       ['template', templateSelect],
       ['thickness', surfaceThicknessInput],
+      ['areaMm2', cableAreaInput],
       ['materialId', partControls[0]?.select],
       ['composite.referenceMaterialId', compositeReference],
       ['composite.code', compositeCode],
@@ -1432,7 +1482,8 @@ export function openSectionDialog(api, options = {}) {
       validation.errors.find((error) => String(error.field).startsWith('parts'))?.message ?? ''
 
     const template = templateOf(draft.template, 'frame')
-    const compositeMode = !solidMode && !surfaceMode && template?.kind === 'composite'
+    const compositeMode = !solidMode && !surfaceMode && !cableMode && template?.kind === 'composite'
+    setFormSectionVisible(templateField.element, !solidMode && !cableMode)
     setFormSectionVisible(compositeCard.element, compositeMode)
     if (compositeMode) {
       compositeTypeText.textContent = `${String(template.compositeType ?? '')}（${String(template.label ?? '')}）`
@@ -1451,8 +1502,10 @@ export function openSectionDialog(api, options = {}) {
     frame.copyButton.disabled = saving
     frame.deleteButton.disabled = saving || currentId === null
     importButton.setDisabled(saving)
-    templateSelect.disabled = saving
+    // 索截面没有模板；材料在 parts 卡里选，面积在独立字段里。
+    templateSelect.disabled = saving || cableMode || solidMode
     surfaceThicknessInput.setDisabled(saving)
+    cableAreaInput.setDisabled(saving)
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     renderPreview(validation.preview)
     updateUsage()
@@ -1490,6 +1543,33 @@ export function openSectionDialog(api, options = {}) {
           row: true,
           labelWidth: SECTION_LABEL_WIDTH,
           help: '体块截面只有材料引用：E / ν / density 全部来自这块材料，没有 A/Iu/Iv。',
+        }).element,
+      )
+      return
+    }
+    if (cableMode) {
+      const materialSelect = kit.select({
+        className: 'defs-cable-material',
+        width: SECTION_SHAPE_WIDTH,
+        options: materialsOfSnapshot().map((material) => ({
+          value: material.id,
+          label: `${String(material.name ?? material.id)}（${materialKindLabel(material.kind)}）`,
+        })),
+      })
+      materialSelect.setValue(draft.materialId ?? '')
+      materialSelect.element.addEventListener('change', () => {
+        draft.materialId = materialSelect.value
+        dirty = true
+        refresh()
+      })
+      partControls.push({ select: materialSelect, fields: new Map() })
+      partsHost.append(
+        kit.field({
+          label: '材料',
+          control: materialSelect,
+          row: true,
+          labelWidth: SECTION_LABEL_WIDTH,
+          help: '索的 E / density 全部来自这块材料；截面本身只有面积 A（无 I / J）。',
         }).element,
       )
       return
@@ -1767,13 +1847,15 @@ export function openSectionDialog(api, options = {}) {
   }
 
   function renderPreview(preview) {
-    setFormSectionVisible(outlineBox, !solidMode)
+    setFormSectionVisible(outlineBox, !solidMode && !cableMode)
     previewTitle.textContent = solidMode
       ? '体块截面'
-      : surfaceMode
-        ? '面截面（只认厚度）'
-        : '特性预览（parts 换算截面）'
-    if (!solidMode) renderOutline()
+      : cableMode
+        ? '索截面（材料 + 面积）'
+        : surfaceMode
+          ? '面截面（只认厚度）'
+          : '特性预览（parts 换算截面）'
+    if (!solidMode && !cableMode) renderOutline()
     previewBody.replaceChildren()
     previewError.hidden = true
     previewError.textContent = ''
@@ -1807,6 +1889,7 @@ export function openSectionDialog(api, options = {}) {
     nameInput.setValue(draft.name)
     templateSelect.setValue(draft.template ?? '')
     surfaceThicknessInput.setValue(draft.thickness ?? '')
+    cableAreaInput.setValue(draft.areaMm2 ?? '')
     // 参考材料下拉：留空 = 默认混凝土；其余按材料清单列（不按 role 过滤——
     // 参考材料只需要一个 E，明细见组合元数据说明）。
     compositeReference.setOptions([

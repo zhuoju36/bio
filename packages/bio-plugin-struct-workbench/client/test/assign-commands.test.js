@@ -37,6 +37,8 @@ const EXPECTED_COMMANDS = [
   'struct.assign.joint-spring',
   'struct.assign.node-coordinates',
   'struct.assign.frame-section',
+  'struct.assign.cable-section',
+  'struct.assign.cable-prestrain',
   'struct.assign.frame-releases',
   'struct.assign.frame-orientation',
   'struct.assign.frame-segments',
@@ -156,7 +158,7 @@ function commandsOf(store) {
   return { api, commands, byId }
 }
 
-test('对象页签：注册 15 条命令，五组各归对应页签，顺序与组标题稳定', () => {
+test('对象页签：注册 17 条命令，五组各归对应页签，顺序与组标题稳定', () => {
   const { commands } = commandsOf(createStore({}))
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -167,7 +169,9 @@ test('对象页签：注册 15 条命令，五组各归对应页签，顺序与�
     if (id.startsWith('struct.assign.node-') || id.startsWith('struct.assign.joint-')) {
       return OBJECT_TABS.nodes
     }
-    if (id.startsWith('struct.assign.frame-')) return OBJECT_TABS.frames
+    if (id.startsWith('struct.assign.frame-') || id.startsWith('struct.assign.cable-')) {
+      return OBJECT_TABS.frames
+    }
     if (id.startsWith('struct.assign.surface-')) return OBJECT_TABS.surfaces
     if (id.startsWith('struct.assign.solid-')) return OBJECT_TABS.solids
     return OBJECT_TABS.links
@@ -209,6 +213,8 @@ test('P14：框架 / 面的「指定截面」在「指定」组第一个，且�
     assert.ok(group[0].id.endsWith('-section'), `${tab} 的指定组首位应是指定截面`)
     assert.equal(group[0].size, 'large', `${tab} 的指定截面应是大按钮`)
     for (const command of group.slice(1)) {
+      // 索截面（P4-A）与框架截面同为"指定截面"动作，也允许大按钮。
+      if (command.id.endsWith('-section')) continue
       assert.equal(command.size, 'small', `${command.id} 应保持小按钮`)
     }
     // 需求 3：框架 / 面页签的分组顺序固定为 截面(10) → 绘制(20) → 指定(30)

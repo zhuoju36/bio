@@ -1226,6 +1226,44 @@ export const LINK_ELEMENT_TYPE: ElementTypeSpec = {
 }
 
 /**
+ * femrs **只受拉索单元**（2 结点、几何非线性、可带均匀初始应变）。
+ *
+ * 内核入口 `addCable(id, n1, n2, e, a, eps0?, density?)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，映射到 `Cable::new(...)` +
+ * `.with_initial_strain` / `.with_density`）。因此：
+ *
+ *  - `nodeCount = 2`：与 frame 同一套两端拓扑，但**只取平动自由度**
+ *    （`comps = 0..ndim`，2D 模型里不碰 `θz`）；
+ *  - `requiredProps = ['E', 'A']`：轴向刚度 `EA/L` 只需要弹性模量与面积；
+ *    `prestrain`（ε0，无量纲）与 `density`（kg/m³，自重/质量）都可选；
+ *  - `loadComponents = 0` / `supportedLoadComponents = []`：内核索单元**没有**
+ *    任何分布荷载入口（既没有 udl 参数，也没有「接受后报 NOT_IMPLEMENTED」）。
+ *    声明成 0 个分量让 IR 校验在"给索挂线荷载"时立刻失败，而不是静默丢掉。
+ *    工程上的索自重 / 横向荷载请换算成结点力（自重可由适配层按 ρAL/2 折算）。
+ *  - **只能在 `nonlinear-static` 使用**：线性 `solve_linear` 把索按 `u=0` 状态
+ *    线性化为预应力桁架、不追踪松弛；模态 / 屈曲 / P-Δ / 时程都没有只拉状态量。
+ *    IR 校验对其它分析类型报 `cable-requires-nonlinear`。
+ *  - 端力是 `local_end_forces` 的默认实现：**全局节点分量**（2D 4 元组 /
+ *    3D 6 元组），适配层据此把 `bases` 标成 `'global'`；轴力
+ *    `N = ‖j 端平动分量‖`（拉为正，松弛为 0）。
+ */
+export const CABLE_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'cable',
+  nodeCount: 2,
+  loadComponents: 0,
+  supportedLoadComponents: [],
+  requiredProps: ['E', 'A'],
+  description:
+    '只受拉索单元（2 节点、平动自由度；几何非线性 + 均匀初始应变 ε0；' +
+    '只能在 nonlinear-static 求解；无分布荷载入口，自重/横向荷载需折算成结点力）',
+}
+
+/** 是否是只受拉索单元（结果口径 / 路径门禁共用）。 */
+export function isCableElementType(type: string): boolean {
+  return type === CABLE_ELEMENT_TYPE.id
+}
+
+/**
  * 单元类型注册表。
  *
  * **模型声明"我需要什么"，求解器声明"我支持什么"**，

@@ -16,6 +16,7 @@ function cantileverDocument(overrides: Partial<StructModel> = {}): StructModel {
     frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
     members: [
       {
@@ -49,6 +50,7 @@ function slabDocument(overrides: Partial<StructModel> = {}): StructModel {
     frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-3', 0.2)],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
     members: [
       {

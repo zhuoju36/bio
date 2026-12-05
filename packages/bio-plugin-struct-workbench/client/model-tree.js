@@ -59,6 +59,7 @@ import {
   surfaceCornerCountOf,
 } from './labels.js'
 import { createLazyArray } from './lazy-array.js'
+import { formatNumber } from './units.js'
 import {
   supportDofNamesOfMask,
   supportDofSummary,
@@ -619,9 +620,13 @@ export function buildModelTree(view) {
   const frameMembers = []
   const shellMembers = []
   const solidMembers = []
+  // 索独立成组（用户裁决：与框架分开；P4-A）。索与框架同为两结点，但只受拉、
+  // 只能非线性静力求解，混进框架组会让用户以为可以按线性梁柱算。
+  const cableMembers = []
   for (const member of visibleMembers) {
     if (isSurfaceKind(member?.kind)) shellMembers.push(member)
     else if (member?.kind === 'solid') solidMembers.push(member)
+    else if (member?.kind === 'cable') cableMembers.push(member)
     else frameMembers.push(member)
   }
 
@@ -698,6 +703,14 @@ export function buildModelTree(view) {
     }
     // 体块：单元类型由顶点数决定（4 → tet4、8 → hex8）。把"这会派生成什么"
     // 写在行上，用户不必点开属性面板才知道；点数不合法时如实说出期望值。
+    if (member?.kind === 'cable') {
+      // 索：面积与预应变（负 = 预张）是用户最需要一眼看到的两个数。
+      const section = sectionLabel(document, member)
+      detailParts.push(section)
+      if (typeof member.prestrain === 'number' && Number.isFinite(member.prestrain)) {
+        detailParts.push(`ε0 ${formatNumber(member.prestrain)}`)
+      }
+    }
     if (member?.kind === 'solid') {
       const count = solidVertexCount(member)
       const elementType = solidElementTypeOf(member)
@@ -730,6 +743,8 @@ export function buildModelTree(view) {
   // 体块（P5.1 起派生 hex8 / tet4）：独立分组，行上标出单元类型与顶点数。
   // 创建 / 顶点编辑入口不在这里（归 P5.1b / P6），树只负责"看得见、选得中"。
   const solidItems = createLazyArray(solidMembers.length, (index) => memberItem(solidMembers[index]))
+  // 索：独立「索」组（与框架分开），行上显示截面 / 预应变摘要。
+  const cableItems = createLazyArray(cableMembers.length, (index) => memberItem(cableMembers[index]))
 
   // ── 截面 / 材料（**只读**定义，回答"这个截面被哪些构件用"） ──────
   //
@@ -752,14 +767,20 @@ export function buildModelTree(view) {
    * （选中一条截面不区分它是哪一类，编辑入口在对话框里）。
    */
   const definitionItemsOf = (category) => {
-    const section = category === 'frame' || category === 'surface' || category === 'solid'
+    const section =
+      category === 'frame' ||
+      category === 'surface' ||
+      category === 'solid' ||
+      category === 'cable'
     const definitions = section
       ? asArray(
           category === 'frame'
             ? document.frameSections
             : category === 'surface'
               ? document.surfaceSections
-              : document.solidSections,
+              : category === 'solid'
+                ? document.solidSections
+                : document.cableSections,
         )
       : asArray(document.materials)
     const references = section ? definitionReferences.sections : new Map()
@@ -794,6 +815,7 @@ export function buildModelTree(view) {
   const frameSectionItems = definitionItemsOf('frame')
   const surfaceSectionItems = definitionItemsOf('surface')
   const solidSectionItems = definitionItemsOf('solid')
+  const cableSectionItems = definitionItemsOf('cable')
   const materialItems = definitionItemsOf('material')
 
   // ── 通用编组（用户显式定义的构件集合，ADR-0035）──────────────────
@@ -898,6 +920,12 @@ export function buildModelTree(view) {
     'workbench.tree.empty-solid-sections',
     'workbench.tree.empty-solid-sections-hint',
     'solid-section',
+    canOpenDefinitions,
+  )
+  const cableSectionEmpty = emptyDefinitionGroup(
+    'workbench.tree.empty-cable-sections',
+    'workbench.tree.empty-cable-sections-hint',
+    'cable-section',
     canOpenDefinitions,
   )
   const materialEmpty = emptyDefinitionGroup(
@@ -1176,6 +1204,16 @@ export function buildModelTree(view) {
       selectable: true,
     },
     {
+      // 索截面（P4-A）与框架 / 面 / 体块截面并列；行可选中、可打开定义对话框。
+      key: 'cable-sections',
+      label: t('workbench.tree.cable-sections'),
+      count: cableSectionItems.length,
+      items: cableSectionItems,
+      empty: cableSectionEmpty.text,
+      emptyAction: cableSectionEmpty.action,
+      selectable: true,
+    },
+    {
       key: 'groups',
       label: t('workbench.tree.groups'),
       count: groupItems.length,
@@ -1248,6 +1286,15 @@ export function buildModelTree(view) {
       count: solidItems.length,
       items: solidItems,
       empty: t('workbench.tree.empty-solids'),
+      selectable: true,
+    },
+    {
+      // 索（P4-A）独立一组，与框架分开：它只受拉、只能非线性静力求解。
+      key: 'cables',
+      label: t('workbench.tree.cables'),
+      count: cableItems.length,
+      items: cableItems,
+      empty: t('workbench.tree.empty-cables'),
       selectable: true,
     },
     {
@@ -1565,7 +1612,13 @@ function openDefinitionDialog(kind, view) {
       openMaterialDialog(api, { source: view?.source })
     } else {
       const category =
-        kind === 'surface-section' ? 'surface' : kind === 'solid-section' ? 'solid' : 'frame'
+        kind === 'surface-section'
+          ? 'surface'
+          : kind === 'solid-section'
+            ? 'solid'
+            : kind === 'cable-section'
+              ? 'cable'
+              : 'frame'
       openSectionDialog(api, {
         source: view?.source,
         shapes: loadSectionShapesFromVendor,

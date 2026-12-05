@@ -343,6 +343,7 @@ test('v7 校验：legacy 内联谱不再被接受，报可操作错误码', () =
     ],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [
       { id: 'mat-1', name: 'C30', kind: 'concrete', elastic: { E: 3e7, nu: 0.2, density: 24 } },
     ],

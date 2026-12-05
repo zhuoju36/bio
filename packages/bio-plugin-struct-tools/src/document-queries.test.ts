@@ -86,6 +86,7 @@ function baseDocument(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocume
     ],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [
       {
         id: 'mat-3',

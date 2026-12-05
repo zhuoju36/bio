@@ -340,6 +340,7 @@ test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文�
     frameSections: [],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [],
     groups: [],
     patterns: [],

@@ -649,6 +649,25 @@ export function isFrameKind(kind: unknown): boolean {
 }
 
 /**
+ * **索构件**的种类集合：只有 `cable`。
+ *
+ * 索与框架构件都是**两结点一维构件**，但力学语义不同：
+ *  - 索只受拉；松弛后轴力为零，且带几何非线性（张力刚化），
+ *    只能在 `nonlinear-static` 路径求解（P4-A）；
+ *  - 索没有 I / J / 释放 / 刚臂 / 变截面 / 塑性铰这些框架专属属性；
+ *  - 索的截面是独立的 `CableSection`（材料 + 面积），不是 `FrameSection`。
+ *
+ * 这些判定只写一处：校验器、派生、界面都从这里取，避免"某个入口把它当成了
+ * 只受轴力的框架"。
+ */
+export const CABLE_KINDS = ['cable'] as const
+
+/** 运行时值是否是索构件（外部文档的 `kind` 不受类型约束）。 */
+export function isCableKind(kind: unknown): boolean {
+  return typeof kind === 'string' && (CABLE_KINDS as readonly string[]).includes(kind)
+}
+
+/**
  * 面构件截面在 `SurfaceSectionDef.params` 里表示**面厚度**的键（米）。
  *
  * 为什么单列一个参数键而不是复用形状尺寸：面的厚度与"截面 b/h"不是同一件事，
@@ -2188,8 +2207,40 @@ export interface SolidSection {
   readonly materialId: string
 }
 
-/** 一条 v8 截面定义（三族）。 */
-export type AnySection = FrameSection | SurfaceSection | SolidSection
+/**
+ * v8 **索截面**：材料 + 面积，**不存 I / J**（索不传递弯矩与扭矩）。
+ *
+ * 索的力学参数只有两个几何 / 材料量：
+ *  - `materialId` → `E`（轴向刚度）与 `density`（自重 / 质量）；
+ *  - `area` → `A`（m²，必须 > 0）。
+ *
+ * 为什么单列一族而不是复用 `FrameSection`：
+ *  - 框架截面的 `Iu/Iv/J` 对索没有意义，若借用框架截面，用户会被迫填一组假
+ *    I/J，规范验算插件也可能把索当成受弯构件；
+ *  - 索只需要"材料 + 面积"，分族能让校验器在打开文档时就拒绝
+ *    "索构件引用了框架截面"这类错配，而不是到求解器才发现。
+ *
+ * 预应变（`prestrain`）是**构件级**属性（见 `DocumentMemberV8.prestrain`），
+ * 不进截面：同一根索截面可以用于不同张拉力的索。
+ */
+export interface CableSection {
+  /** 截面 id，如 `sec-1`；与 frame / surface / solid 截面共享一个 id 空间。 */
+  readonly id: string
+  readonly name: string
+  readonly family: 'cable'
+  /**
+   * 材料引用（`StructMaterial`）；E / density 从这里取。
+   *
+   * 材料种类不限制为 steel：索也可以用其它材料（碳纤维索、铝绞线），
+   * 但 E / density 必须是有效正数。
+   */
+  readonly materialId: string
+  /** 截面面积（m²），必须 > 0。界面按 mm² / cm² 显示，存储仍是 m²。 */
+  readonly area: number
+}
+
+/** 一条 v8 截面定义（四族）。 */
+export type AnySection = FrameSection | SurfaceSection | SolidSection | CableSection
 
 /** 运行时判别：一条截面定义是框架截面（按 `family` 字段，而不是字段存在性）。 */
 export function isFrameSection(section: AnySection): section is FrameSection {
@@ -2204,6 +2255,11 @@ export function isSurfaceSection(section: AnySection): section is SurfaceSection
 /** 运行时判别：一条截面定义是体块截面（见 {@link SolidSection}）。 */
 export function isSolidSection(section: AnySection): section is SolidSection {
   return section.family === 'solid'
+}
+
+/** 运行时判别：一条截面定义是索截面（见 {@link CableSection}）。 */
+export function isCableSection(section: AnySection): section is CableSection {
+  return section.family === 'cable'
 }
 
 /** 构件端部标识：`i` = 第一个控制点，`j` = 最后一个控制点。 */
@@ -5206,23 +5262,39 @@ export interface Joint {
 }
 
 /**
- * v7 的构件种类：在 v6 的 frame / surface / solid 之外把 Link 并入 `members`。
+ * v7/v8 的构件种类：在 v6 的 frame / surface / solid 之外把 Link 并入 `members`，
+ * P4-A 再并入索（`kind: 'cable'`，两结点、只受拉、只能非线性静力求解）。
  *
  * v6 里 Link 是独立实体（{@link DocumentLink}），因为它"不是构件"（没有截面、
  * 材料、自重）。v7 把几何统一收进 `joints` 后，Link 与其它构件只剩"拓扑 +
  * 属性"这一共同形态，单独一个实体数组只会让"所有几何引用的校验"多一条路径；
  * 因此 v7 用 `kind: 'link'` 表达它，`stiffness` 是它独有的属性字段。
+ *
+ * 索与框架同为两结点一维构件，但力学语义不同（只受拉 + 几何非线性），
+ * 因此是**独立 kind**，截面走独立的 `cableSections`（见 {@link CableSection}）。
  */
-export const MEMBER_KINDS_V7 = ['frame', 'surface', 'solid', 'link'] as const
+export const MEMBER_KINDS_V7 = ['frame', 'surface', 'solid', 'link', 'cable'] as const
 
 export type MemberKindV7 = (typeof MEMBER_KINDS_V7)[number]
+
+/**
+ * v8 构件种类的**正式别名**（P4-A 起含 `cable`）。
+ *
+ * `MEMBER_KINDS_V7` 这个名字是 v7 结点化时留下的；从 ADR-0059 起它就是
+ * v8 文档的 `members[].kind` 联合。为了不再让新调用方以为"v8 还有另一套
+ * 种类表"，这里给出 v8 命名的别名（**同一份常量引用**，不是第二张表）。
+ */
+export const MEMBER_KINDS_V8 = MEMBER_KINDS_V7
+
+export type MemberKindV8 = MemberKindV7
 
 /**
  * 每种构件允许的 joint 个数。
  *
  * 与 v6 的几何字段一一对应：frame `points` 2 个；surface `corners` 3 / 4 个；
  * solid `vertices` 4（tet4）/ 8（hex8），**6 是计划 §3 预留的楔形顶点数**
- * （当前派生层尚未接通，见 `SOLID_VERTEX_COUNTS`）；link `positions` 2 个。
+ * （当前派生层尚未接通，见 `SOLID_VERTEX_COUNTS`）；link `positions` 2 个；
+ * cable 2 个（与 frame 同拓扑、不同单元）。
  *
  * 写成一张表而不是散落在校验器 / 迁移 / 视图里的三元表达式：个数漂移会变成
  * "校验说 4 点、视图按 8 点投影"这种两侧都自洽、合起来错的结果。
@@ -5232,6 +5304,7 @@ export const MEMBER_JOINT_COUNTS_V7: Readonly<Record<MemberKindV7, readonly numb
   surface: [3, 4],
   solid: [4, 6, 8],
   link: [2],
+  cable: [2],
 }
 
 /** 运行时值是否是 v7 构件种类（外部文档 / 迁移输入不可信）。 */
@@ -5274,12 +5347,13 @@ export interface MemberTaperV8 {
  *  - `points` / `corners` / `vertices` 删除，改为 `joints`（顺序沿用原字段顺序）；
  *  - frame 增加 `interiorJoints`（T 形 / 中段交点，见 §3.1）；
  *  - `kind` 增加 `link`，用 `stiffness` 表达两结点之间的 6 个对角刚度；
+ *  - `kind` 增加 `cable`（P4-A），两结点、只受拉、只能非线性静力求解；
  *  - **`materialId` 删除**：材料由截面 parts 承载（ADR-0059 §3）；
- *  - `sectionId` 改为字符串 id，并同时覆盖 frame / surface 两类截面。
+ *  - `sectionId` 改为字符串 id，并同时覆盖 frame / surface / cable 等各族截面。
  *
  * 其余属性字段（`beta` / `offsets` / `releases` / `segments` / `taper` /
- * `surface` / `plasticHinge` / `groupIds`）原样保留：它们描述的是"构件是什么"，
- * 与坐标系如何存储无关。
+ * `surface` / `plasticHinge` / `groupIds` / `prestrain`）按构件种类分派：
+ * 框架专属字段出现在索上会被校验器显式拒绝，**不静默忽略**。
  */
 export interface DocumentMemberV8 {
   /** 构件编号，文档内唯一，删除不复用（水位线 {@link ProjectDocumentV8.nextId}）。 */
@@ -5293,7 +5367,7 @@ export interface DocumentMemberV8 {
    * 的周边顺序（三角面 3 / 四角面 4，**不新增绕向规则**，§7.0 D2）；
    * solid 是 `vertices`（4 → tet4、8 → hex8，顺序即内核结点顺序）；
    * link 是 `positions`（`[0]` = master、`[1]` = slave，与
-   * {@link DocumentRigidLink.positions} 同序）。
+   * {@link DocumentRigidLink.positions} 同序）；cable 是 i→j 两端。
    */
   readonly joints: readonly number[]
   /**
@@ -5314,11 +5388,12 @@ export interface DocumentMemberV8 {
   readonly surface?: DocumentMemberSurface
   /**
    * 截面 id（frame → `frameSections`，surface → `surfaceSections`，
-   * solid → `solidSections`；link 不用）。
+   * solid → `solidSections`，cable → `cableSections`；link 不用）。
    *
    * v8 的构件**不再有 `materialId`**：材料由截面承载（frame / surface 在 parts
-   * 里，solid 是 {@link SolidSection.materialId}）。需要"同形状换材料"时复制
-   * 截面（同一几何、不同 materialId），而不是在构件上挂覆盖字段。
+   * 里，solid 是 {@link SolidSection.materialId}，cable 是
+   * {@link CableSection.materialId}）。需要"同形状换材料"时复制截面
+   * （同一几何、不同 materialId），而不是在构件上挂覆盖字段。
    */
   readonly sectionId?: string
   /**
@@ -5326,6 +5401,15 @@ export interface DocumentMemberV8 {
    * 只有 `kind: 'link'` 允许出现，语义与 {@link DocumentLink.stiffness} 相同。
    */
   readonly stiffness?: SixDof
+  /**
+   * 索的**均匀初始（无应力）应变** `ε0`（无量纲）；只有 `kind: 'cable'` 允许出现。
+   *
+   * 符号与内核 `Cable::eps0` 一致：**负值 = 预张**（无应力长度
+   * `L0·(1+ε0)` 比几何长度短，索被拉紧、轴力 `N > 0`）；正值 = 预压
+   * （索会立即松弛，轴力 0）；省略 = 0（无预应力）。
+   * 必须有限且 `ε0 > −1`（否则无应力长度 ≤ 0，索无法定义）。
+   */
+  readonly prestrain?: number
   readonly groupIds?: readonly number[]
   readonly taper?: MemberTaperV8
   readonly taperSegments?: number
@@ -5507,6 +5591,14 @@ export interface ProjectDocumentV8 {
    * 后，这一族让 `member.sectionId` 继续是唯一引用（见 {@link SolidSection}）。
    */
   readonly solidSections: readonly SolidSection[]
+  /**
+   * 索截面：`family: 'cable'`，材料 + 面积（无 I / J）。
+   *
+   * 与 frame / surface / solid 共享一个 id 空间（`member.sectionId` 只有一个
+   * 字符串，同一个 id 不能同时指向两条定义）。`kind: 'cable'` 的构件只能引用
+   * 这一族；引用其它族由校验器报 `section-kind-mismatch`。
+   */
+  readonly cableSections: readonly CableSection[]
   readonly materials: readonly StructMaterial[]
   readonly groups: readonly GroupV7[]
   /** 刚性连接（可选；缺省 = 没有）。 */

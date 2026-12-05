@@ -68,6 +68,7 @@ function baseDocumentV6(): TestDocument {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [MATERIAL],
     groups: [],
     links: [

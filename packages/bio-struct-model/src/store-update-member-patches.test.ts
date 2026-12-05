@@ -76,6 +76,7 @@ function batchDocumentV6(): TestDocument {
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [SLAB_SECTION],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [],

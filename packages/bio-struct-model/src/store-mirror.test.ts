@@ -140,6 +140,7 @@ function baseDocumentV6(): TestDocument {
     frameSections: [RECT],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -266,6 +267,7 @@ function surfaceDocumentV6(): TestDocument {
     ],
     surfaceSections: [SLAB],
     solidSections: [],
+    cableSections: [],
   }
 }
 

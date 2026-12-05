@@ -108,7 +108,7 @@ export interface DocumentCounts {
 
 /** 各类计数（`get_document` / sample / stats 共用同一份口径）。 */
 export function documentCounts(document: ProjectDocumentV8): DocumentCounts {
-  const membersByKind: Record<MemberKindV7, number> = { frame: 0, surface: 0, solid: 0, link: 0 }
+  const membersByKind: Record<MemberKindV7, number> = { frame: 0, surface: 0, solid: 0, link: 0, cable: 0 }
   const members = asArray(document.members)
   for (const member of members) {
     if (member !== null && typeof member === 'object') {

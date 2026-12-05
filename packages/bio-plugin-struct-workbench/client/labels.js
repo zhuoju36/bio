@@ -25,6 +25,7 @@ export const MEMBER_KIND_LABELS = {
   frame: 'workbench.frame',
   surface: 'workbench.surface',
   solid: 'workbench.solid',
+  cable: 'workbench.cable',
 }
 
 /** 面的刚度行为显示名（`surface.behavior`；缺省 shell）。 */
@@ -57,6 +58,8 @@ const MEMBER_KIND_TONES = {
  */
 export function memberKindTone(member) {
   if (member?.kind === 'frame') return MEMBER_KIND_TONES.frame
+  // 索复用框架的分类色（不新增裸颜色 token；视觉上仍靠标签「索 #n」区分）。
+  if (member?.kind === 'cable') return MEMBER_KIND_TONES.frame
   if (member?.kind === 'solid') return MEMBER_KIND_TONES.solid
   if (member?.kind !== 'surface') return undefined
   const behavior =
@@ -266,6 +269,7 @@ export function sectionCollectionOf(document, kind) {
   if (kind === 'frame') return document?.frameSections
   if (kind === 'surface') return document?.surfaceSections
   if (kind === 'solid') return document?.solidSections
+  if (kind === 'cable') return document?.cableSections
   return undefined
 }
 
@@ -312,9 +316,16 @@ export function sectionDefinitionLabel(document, sectionId, category) {
       ? [document?.surfaceSections]
       : category === 'solid'
         ? [document?.solidSections]
-        : category === 'frame'
-          ? [document?.frameSections]
-          : [document?.frameSections, document?.surfaceSections, document?.solidSections]
+        : category === 'cable'
+          ? [document?.cableSections]
+          : category === 'frame'
+            ? [document?.frameSections]
+            : [
+                document?.frameSections,
+                document?.surfaceSections,
+                document?.solidSections,
+                document?.cableSections,
+              ]
   for (const list of collections) {
     const found = (Array.isArray(list) ? list : []).find((item) => String(item?.id) === wanted)
     if (found !== undefined) return sectionLabelOf(found, document?.materials)

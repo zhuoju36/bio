@@ -155,7 +155,7 @@ function normalizeDocument(model: StructModel): DocumentV8CoordinateSource {
       ...normalizeMemberDefinition(member),
       id: member.id,
     })),
-    // 三族截面 / 材料是**独立集合**（ADR-0059）：缺省都写空数组，往返不丢字段。
+    // 四族截面 / 材料是**独立集合**（ADR-0059 / P4-A）：缺省都写空数组，往返不丢字段。
     frameSections:
       model.frameSections === undefined
         ? []
@@ -168,6 +168,10 @@ function normalizeDocument(model: StructModel): DocumentV8CoordinateSource {
       model.solidSections === undefined
         ? []
         : requireCollection(model.solidSections, 'solidSections'),
+    cableSections:
+      model.cableSections === undefined
+        ? []
+        : requireCollection(model.cableSections, 'cableSections'),
     materials:
       model.materials === undefined ? [] : requireCollection(model.materials, 'materials'),
     groups: model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
