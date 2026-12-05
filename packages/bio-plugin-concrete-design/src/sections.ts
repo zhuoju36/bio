@@ -92,12 +92,22 @@ export function resolveRectSection(
     }
   }
   const part = documentSection.parts[0]
-  if (part === undefined || part.shape !== 'rect') {
+  if (part === undefined || (part as { readonly shape?: unknown }).shape === 'polygon') {
     return {
       ok: false,
       reason:
-        `截面「${documentSection.name}」的 part 形状是 ${JSON.stringify(part?.shape)}，不是矩形（rect）；` +
-        '首版混凝土设计只做矩形梁/矩形柱，圆形/箱形/钢筋层等显式拒绝。',
+        `截面「${documentSection.name}」的 part 形状是 polygon（v7 自定义轮廓）：` +
+        'v8 当前不支持 polygon part，混凝土设计的 b/h 无据可取；' +
+        '已显式拒绝，不会按矩形近似（那会把异形截面的承载力算错且外观正常）。' +
+        '请改用矩形截面，或在覆盖项里显式给出 b/h。',
+    }
+  }
+  if (part.shape !== 'rect') {
+    return {
+      ok: false,
+      reason:
+        `截面「${documentSection.name}」的 part 形状是 ${JSON.stringify(part.shape)}，不是矩形（rect）；` +
+        '首版混凝土设计只做矩形梁/矩形柱，圆形/箱形/钢筋层 / T / 槽 / 角 / Z 等显式拒绝。',
     }
   }
   const b = part.width

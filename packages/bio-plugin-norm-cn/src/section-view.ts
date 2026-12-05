@@ -19,11 +19,23 @@
  * 厚度（GB 50017 表 4.4.1 的分组）是**毫米**，只在这一层换算一次。
  */
 
-import { SECTION_PART_SHAPES } from '@building-in-one/bio-struct-analysis'
+import { SECTION_PART_SHAPES, createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
 import type { FrameSection, SectionPart } from '@building-in-one/bio-struct-analysis'
 
+/** 形状注册表（与派生层同一份公式；W / Wpl / As 从 compute() 取）。 */
+const SHAPES = createBuiltinSectionShapeRegistry()
+
 /** 规范验算可用的截面形状（形状注册表内的名字）。 */
-export type NormSectionShape = 'rect' | 'circle' | 'ring' | 'box' | 'h'
+export type NormSectionShape =
+  | 'rect'
+  | 'circle'
+  | 'ring'
+  | 'box'
+  | 'h'
+  | 'tee'
+  | 'channel'
+  | 'angle'
+  | 'zed'
 
 /** 形状参数（米）；键名与形状注册表一致。 */
 export type NormSectionParams = Readonly<Record<string, number>>
@@ -34,7 +46,7 @@ export interface NormSection {
   readonly name: string
   readonly shape: NormSectionShape
   readonly params: NormSectionParams
-  /** 主轴转角（rad）；v8 的 parts 全是轴对齐几何，恒为 0。 */
+  /** 主轴转角（rad）；由形状公式给出（角钢 / Z 形斜主轴，其余为 0）。 */
   readonly principalAngle: number
   /** 计算点厚度（mm）与取值依据；推不出时省略。 */
   readonly thicknessMm?: number
@@ -66,6 +78,15 @@ function partThickness(part: SectionPart): { readonly mm: number; readonly basis
         mm: Math.max(part.flangeThickness, part.webThickness) * 1000,
         basis: 'H 型钢较厚板件 max(tf, tw)',
       }
+    case 'tee':
+    case 'channel':
+    case 'zed':
+      return {
+        mm: Math.max(part.flangeThickness, part.webThickness) * 1000,
+        basis: `${part.shape} 较厚板件 max(tf, tw)`,
+      }
+    case 'angle':
+      return { mm: part.thickness * 1000, basis: '角钢肢厚 t' }
     case 'box':
       return { mm: part.wallThickness * 1000, basis: '箱形截面壁厚 t' }
     case 'rebar-layer':
@@ -96,6 +117,29 @@ function partView(part: SectionPart): { readonly shape: NormSectionShape; readon
           tf: part.flangeThickness,
         },
       }
+    case 'tee':
+      return {
+        shape: 'tee',
+        params: {
+          h: part.height,
+          bf: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+        },
+      }
+    case 'channel':
+    case 'zed':
+      return {
+        shape: part.shape,
+        params: {
+          h: part.height,
+          b: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+        },
+      }
+    case 'angle':
+      return { shape: 'angle', params: { a: part.legA, b: part.legB, t: part.thickness } }
     case 'box':
       return { shape: 'box', params: { b: part.width, h: part.height, t: part.wallThickness } }
     case 'rebar-layer': {
@@ -142,6 +186,19 @@ export function normSectionOf(section: FrameSection): NormSectionViewOutcome {
     }
   }
   const part = parts[0]!
+  if ((part as { readonly shape?: unknown }).shape === 'polygon') {
+    // v7 自定义轮廓：v8 没有 polygon part（见 SECTION_PART_SHAPES），
+    // 规范验算不会把它当矩形 / 箱形套公式。
+    return {
+      ok: false,
+      code: 'polygon-section-unsupported',
+      reason:
+        `截面「${section.name}」（id ${section.id}）的 part 形状是 polygon（v7 自定义轮廓）：` +
+        'v8 当前不支持 polygon part，GB 50017 的 W / Wpl / As 无据可取；' +
+        '已显式不支持，不会静默按矩形或箱形计算。请改用 rect / 管 / H / T / 槽 / 角 / Z / 箱形，' +
+        '或在设计插件里显式给出截面特性。',
+    }
+  }
   if (!(SECTION_PART_SHAPES as readonly string[]).includes(String(part.shape))) {
     return {
       ok: false,
@@ -173,6 +230,32 @@ export function normSectionOf(section: FrameSection): NormSectionViewOutcome {
       }
     }
   }
+  const spec = SHAPES.get(view.shape)
+  if (spec === undefined) {
+    return {
+      ok: false,
+      code: 'section-shape-unknown',
+      reason:
+        `截面「${section.name}」（id ${section.id}）的 part 映射到形状 ${JSON.stringify(view.shape)}，` +
+        '但内置形状表里没有它的公式；请报告这个缺陷。',
+    }
+  }
+  let principalAngle = 0
+  try {
+    const computed = spec.compute(view.params)
+    principalAngle =
+      typeof computed.principalAngle === 'number' && Number.isFinite(computed.principalAngle)
+        ? computed.principalAngle
+        : 0
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'section-geometry-invalid',
+      reason:
+        `截面「${section.name}」（id ${section.id}）按形状 ${view.shape} 算不出截面特性：` +
+        `${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
   const thickness = partThickness(part)
   return {
     ok: true,
@@ -182,7 +265,7 @@ export function normSectionOf(section: FrameSection): NormSectionViewOutcome {
       name: section.name,
       shape: view.shape,
       params: view.params,
-      principalAngle: 0,
+      principalAngle,
       thicknessMm: thickness.mm,
       thicknessBasis: thickness.basis,
     },
@@ -230,6 +313,21 @@ export function normThicknessOf(
         mm: Math.max(tf ?? 0, tw ?? 0) * 1000,
         basis: 'H 型钢较厚板件 max(tf, tw)',
       }
+    }
+    case 'tee':
+    case 'channel':
+    case 'zed': {
+      const tf = value('tf')
+      const tw = value('tw')
+      if (tf === undefined && tw === undefined) return undefined
+      return {
+        mm: Math.max(tf ?? 0, tw ?? 0) * 1000,
+        basis: `${shape} 较厚板件 max(tf, tw)`,
+      }
+    }
+    case 'angle': {
+      const t = value('t')
+      return t === undefined ? undefined : { mm: t * 1000, basis: '角钢肢厚 t' }
     }
   }
 }

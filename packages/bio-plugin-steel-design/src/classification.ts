@@ -26,7 +26,7 @@
  * 而不是给一个固定 2.0——后者对受压为主的柱会**放大**腹板限值（不保守）。
  */
 
-import type { SectionClass } from './types.ts'
+import type { DesignSectionShape, SectionClass } from './types.ts'
 
 /** 构件类型：压弯框架柱 / 受弯梁。 */
 export type MemberRole = 'column' | 'beam'
@@ -39,7 +39,8 @@ export interface StressState {
 
 /** 分类输入。 */
 export interface ClassifySectionInput {
-  readonly shape: 'h' | 'box' | 'ring'
+  /** 设计截面形状；分类公式只对 H / 箱形 / 圆管实现（其余形状返回可读错误）。 */
+  readonly shape: DesignSectionShape
   readonly role: MemberRole
   readonly flangeRatio?: number
   readonly webRatio?: number
@@ -117,6 +118,14 @@ export function alpha0Of(stress: StressState | undefined): number {
 export function classifySection(input: ClassifySectionInput): SectionClassification | { readonly error: string } {
   if (!Number.isFinite(input.epsilonK) || input.epsilonK <= 0) {
     return { error: `εk 必须是正的有限数，实际 ${String(input.epsilonK)}` }
+  }
+  if (input.shape !== 'h' && input.shape !== 'box' && input.shape !== 'ring') {
+    return {
+      error:
+        `截面形状 ${JSON.stringify(input.shape)} 的板件分类未实现：` +
+        'GB 50017-2017 表 3.5.1 首版只实现 H 形、箱形、圆管的宽厚比分级；' +
+        'T 形 / 槽钢 / 角钢 / Z 形不按 H 形限值凑分类。',
+    }
   }
   const ek = input.epsilonK
   const alpha0 = alpha0Of(input.stress)

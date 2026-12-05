@@ -1217,15 +1217,17 @@ export interface StructAnalysisService {
   /**
    * 从材料库导入一个材料定义，返回文档内的**新实体 id**。
    *
-   * 导入即快照（ADR-0019 §二）：`E/nu/density/alphaT` 与 `origin` 完整写进
-   * `MaterialDef`，文档里不存"指向库条目"的引用；库之后升级/卸载都影响不到
-   * 已经导入的这份数据（缺库插件时项目照常打开、照常计算）。
+   * 导入即快照（ADR-0019 §二）：v8 材料对象的 `kind / grade / elastic /
+   * design / constitutive` 与 `origin` 完整写进 `StructMaterial`，文档里不存
+   * "指向库条目"的引用；库之后升级/卸载都影响不到已经导入的这份数据
+   * （缺库插件时项目照常打开、照常计算）。单位按 v8：`E` kPa、`density` kN/m³。
    *
    * ## 去重规则（ADR-0019 §三，本方法的实现口径）
    *
-   * 文档里已有**物理量完全相同**（`E/nu/density/alphaT`）**且
-   * `origin.libraryId` / `origin.entryId` 相同**的材料 → 直接复用它的 id，
-   * 不产生重复条目、不改动已有定义（也不写文档，因此计算期间也可以安全调用）。
+   * 文档里已有**物理量完全相同**（kind / grade / elastic / design /
+   * constitutive）**且** `origin.libraryId` / `origin.entryId` 相同的材料 →
+   * 直接复用它的 id，不产生重复条目、不改动已有定义（也不写文档，因此计算
+   * 期间也可以安全调用）。
    *
    * 其余情况**一律新建一条，不覆盖、不合并**：
    *
@@ -1233,33 +1235,40 @@ export interface StructAnalysisService {
    *  - 来源相同但物理量不同（用户手工改过这条材料）→ 新建。
    *    旧条目保留原样：静默覆盖用户手改的 `E` 比多一条重复更危险。
    *
+   * 新建时若名字已被另一条定义占用，会加后缀（如 `C30（2）`），保证文档里
+   * 不出现两条同名材料；正常导入的实体名仍与库 `entryId` 一致。
+   *
    * 导入走 `StructModelStore.addMaterial`，因此**可撤销**，并会发
    * `struct/document-changed`（新定义尚未被构件引用，失效面通常为空）。
    *
    * @throws 未打开文档、正在计算、`libraryId` 未登记、该库不是材料库、
-   *         `entryId` 不存在、或库条目本身不合法（缺字段/非正物理量/带强度字段）。
+   *         `entryId` 不存在、或库条目本身不合法（缺字段/单位不是 v8/带 v6
+   *         顶层强度字段）。
    */
-  importMaterial(libraryId: string, entryId: string): number
+  importMaterial(libraryId: string, entryId: string): string
 
   /**
    * 从截面库导入一个截面定义，返回文档内的**新实体 id**。
    *
-   * 语义与 {@link importMaterial} 完全同构：
+   * 语义与 {@link importMaterial} 完全同构，但 v8 截面是 `parts[]`：
    *
-   *  - `shape/params/properties` 完整复制（`params`/`properties` 不与库共享对象），
-   *    `origin` 写入库 id / 版本 / 条目；
-   *  - 去重：`shape/params/properties` 完全相同 **且** `origin` 的
-   *    `libraryId`/`entryId` 相同 → 复用 id；物理量相同但来源不同、或来源相同
-   *    但被手工改过 → **新建一条**，不覆盖不合并；
-   *  - 走 `StructModelStore.addSection`，可撤销。
+   *  - 库条目的 part 用**材料名**引用材料（如 `Q355`），这里按文档里已有材料
+   *    的 `name` 解析成 `materialId`；名字缺失 / 同名冲突 / `role` 与材料
+   *    `kind` 不匹配都显式失败（不自动新建材料、不丢 part）；
+   *  - `parts` / `composite` 完整复制（不与库共享对象），`origin` 写入库 id /
+   *    版本 / 条目；
+   *  - 去重：`kind / parts / composite` 完全相同 **且** `origin` 的
+   *    `libraryId`/`entryId` 相同 → 复用 id；内容不同或来源不同 → **新建一条**，
+   *    不覆盖不合并（名字冲突时加后缀）；
+   *  - 走 `StructModelStore.addFrameSection`，可撤销。
    *
-   * 库条目没有 `properties` 且形状不是 `rect`（派生层算不出特性）时显式失败，
-   * 而不是导入一个算不出来的截面。
+   * 库条目几何非法（壁厚交叠 / 缺尺寸）或使用 `polygon`（v8 不支持）时显式
+   * 失败，而不是导入一个算不出来或形状被静默替换的截面。
    *
    * @throws 未打开文档、正在计算、`libraryId` 未登记、该库不是截面库、
-   *         `entryId` 不存在、或库条目本身不合法（未知形状/参数非正/特性不全）。
+   *         `entryId` 不存在、材料名缺失/冲突、或库条目本身不合法。
    */
-  importSection(libraryId: string, entryId: string): number
+  importSection(libraryId: string, entryId: string): string
 
   /**
    * 已登记的自动组合生成器（按注册顺序，即界面列出的顺序）。

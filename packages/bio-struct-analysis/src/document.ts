@@ -1870,6 +1870,14 @@ export interface StructMaterial {
   }
   readonly constitutive?: MaterialConstitutive
   readonly color?: string
+  /**
+   * 材料来源；省略视为手工填写。
+   *
+   * 与 v6 {@link MaterialDef.origin} 同一语义（ADR-0019 §二）：只用于溯源与
+   * 从库导入的去重，**不驱动任何计算**。v8 把材料提升为独立对象后它仍是
+   * "这份 E/grade 从哪版库来"的唯一答案；删掉它，库导入就只剩"按名字猜"。
+   */
+  readonly origin?: DefinitionOrigin
 }
 
 /** 截面 part 的角色：设计规范按角色取材料强度与几何（配钢率 / 套箍指标 / 保护层）。 */
@@ -1928,6 +1936,79 @@ export interface IShapePart extends SectionPartBase {
   readonly flangeThickness: number
 }
 
+/**
+ * T 形 part（单轴对称，形心在腹板内、不在轮廓包围盒中心）。
+ *
+ * 参数口径与 v7 `SectionShapeSpec` 的 `tee` 一致：`height=h`、`flangeWidth=bf`、
+ * `webThickness=tw`、`flangeThickness=tf`（单位米）。几何约束：
+ * `0 < tf < h`（腹板净高 `h − tf > 0`，上下翼缘与腹板不重叠）。
+ */
+export interface TeePart extends SectionPartBase {
+  readonly shape: 'tee'
+  /** 截面总高 h（米）。 */
+  readonly height: number
+  /** 翼缘宽 bf（米）。 */
+  readonly flangeWidth: number
+  /** 腹板厚 tw（米）。 */
+  readonly webThickness: number
+  /** 翼缘厚 tf（米）。 */
+  readonly flangeThickness: number
+}
+
+/**
+ * 槽钢（C 形）part：单轴对称（关于水平轴），形心偏向腹板。
+ *
+ * 参数口径与 v7 `channel` 一致：`height=h`、`flangeWidth=b`、`webThickness=tw`、
+ * `flangeThickness=tf`（单位米）。几何约束：`0 < 2·tf < h`（上下翼缘不相交）、
+ * `0 < tw ≤ b`（翼缘能自腹板伸出）。
+ */
+export interface ChannelPart extends SectionPartBase {
+  readonly shape: 'channel'
+  /** 截面总高 h（米）。 */
+  readonly height: number
+  /** 翼缘宽 b（米，自腹板外表面量起）。 */
+  readonly flangeWidth: number
+  /** 腹板厚 tw（米）。 */
+  readonly webThickness: number
+  /** 翼缘厚 tf（米）。 */
+  readonly flangeThickness: number
+}
+
+/**
+ * 角钢（L 形）part：**无对称轴**，主轴斜、形心偏向外角内侧。
+ *
+ * 参数口径与 v7 `angle` 一致：`legA=a`（竖肢）、`legB=b`（水平肢）、
+ * `thickness=t`（两肢共同厚度，米）。几何约束：`t ≤ a`、`t ≤ b`（肢长不短于肢厚）。
+ */
+export interface AnglePart extends SectionPartBase {
+  readonly shape: 'angle'
+  /** 竖肢（沿 z / h 方向）外伸长度 a（米）。 */
+  readonly legA: number
+  /** 水平肢（沿 y / b 方向）外伸长度 b（米）。 */
+  readonly legB: number
+  /** 两肢共同厚度 t（米）。 */
+  readonly thickness: number
+}
+
+/**
+ * Z 形（冷弯檩条常用）part：**点对称**，形心在轮廓中心但主轴斜。
+ *
+ * 参数口径与 v7 `zed` 一致：`height=h`、`flangeWidth=b`、`webThickness=tw`、
+ * `flangeThickness=tf`（单位米）。几何约束：`0 < 2·tf < h`（上下翼缘不相交）、
+ * `0 < tw ≤ b`（翼缘能自腹板伸出）。不含卷边（与 v7 公式同一约定）。
+ */
+export interface ZedPart extends SectionPartBase {
+  readonly shape: 'zed'
+  /** 截面总高 h（米）。 */
+  readonly height: number
+  /** 翼缘宽 b（米，自腹板外表面量起）。 */
+  readonly flangeWidth: number
+  /** 腹板厚 tw（米）。 */
+  readonly webThickness: number
+  /** 翼缘厚 tf（米）。 */
+  readonly flangeThickness: number
+}
+
 export interface BoxPart extends SectionPartBase {
   readonly shape: 'box'
   readonly width: number
@@ -1951,16 +2032,31 @@ export type SectionPart =
   | CirclePart
   | TubePart
   | IShapePart
+  | TeePart
+  | ChannelPart
+  | AnglePart
+  | ZedPart
   | BoxPart
   | RebarLayerPart
 
-/** part 形状的运行时清单（校验器与模板共用）。 */
+/**
+ * part 形状的运行时清单（校验器与模板共用）。
+ *
+ * **不含 `polygon`**：v7 的自定义轮廓在 v8 的 part 里没有本文档阶段的支持
+ * （轮廓点列放不进 part 的固定几何字段，且组合/纤维映射需要明确的部件语义）。
+ * v8 文档里出现 `shape: 'polygon'` 时，校验器与设计插件都给出可读错误，
+ * 不静默按矩形或箱形处理。
+ */
 export const SECTION_PART_SHAPES = [
   'rect',
   'circle',
   'circle-tube',
   'rect-tube',
   'I',
+  'tee',
+  'channel',
+  'angle',
+  'zed',
   'box',
   'rebar-layer',
 ] as const
@@ -1992,6 +2088,11 @@ export interface FrameSection {
   readonly kind: 'uniform' | 'composite'
   readonly parts: readonly SectionPart[]
   readonly composite?: SectionCompositeMeta
+  /**
+   * 截面来源；省略视为手工填写。语义与 {@link StructMaterial.origin} 相同：
+   * 只用于溯源与库导入去重，不驱动计算（ADR-0019 §二）。
+   */
+  readonly origin?: DefinitionOrigin
 }
 
 /**

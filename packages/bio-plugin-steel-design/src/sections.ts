@@ -33,6 +33,14 @@ const SHAPES = createBuiltinSectionShapeRegistry()
 /** 解析后的截面几何。 */
 export interface DesignSectionGeometry {
   readonly shape: DesignSectionShape
+  /**
+   * 截面形式：双轴对称 / 单轴对称 / 无对称轴。
+   *
+   * GB 50017 首版的截面分类（表 3.5.1）、压弯稳定（8.2.5）、抗震构造宽厚比
+   * （8.3.2）都只对双轴对称截面实现；设计入口用这个字段**显式**拦下后三类，
+   * 不按 H 形套公式。
+   */
+  readonly sectionForm: 'doubly-symmetric' | 'single-symmetric' | 'asymmetric'
   readonly label: string
   /** 面积（m²）。 */
   readonly A: number
@@ -107,6 +115,16 @@ export function sectionSpecOfDocument(section: FrameSection): SteelSectionSpec |
   if (part === undefined) {
     return { ok: false, reason: `截面「${section.name}」没有 parts：v8 截面至少要有一个 part。` }
   }
+  if ((part as { readonly shape?: unknown }).shape === 'polygon') {
+    return {
+      ok: false,
+      reason:
+        `截面「${section.name}」的 part 形状是 polygon（v7 自定义轮廓）：` +
+        'v8 当前不支持 polygon part，钢设计的 A / W / 宽厚比无据可取；' +
+        '已显式不支持，不会静默按矩形或箱形计算。请改用已注册的 part 形状，' +
+        '或在构件覆盖项里指定设计截面。',
+    }
+  }
   if (!(SECTION_PART_SHAPES as readonly string[]).includes(String(part.shape))) {
     return {
       ok: false,
@@ -142,14 +160,38 @@ function specOfPart(part: SectionPart, sectionName: string): SteelSectionSpec | 
       }
     case 'circle-tube':
       return { shape: 'ring', params: { d: part.outer, t: part.thickness } }
+    case 'tee':
+      return {
+        shape: 'tee',
+        params: {
+          h: part.height,
+          bf: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+        },
+      }
+    case 'channel':
+    case 'zed':
+      return {
+        shape: part.shape,
+        params: {
+          h: part.height,
+          b: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+        },
+      }
+    case 'angle':
+      return { shape: 'angle', params: { a: part.legA, b: part.legB, t: part.thickness } }
     default:
       return {
         ok: false,
         reason:
           `截面「${sectionName}」的 part 形状 ${JSON.stringify(part.shape)} 不在首版范围：` +
-          '钢结构设计首版只支持 H 型钢（part shape=I）、箱形/方管（box / rect-tube）、' +
-          '圆管（circle-tube）。实心圆、T 形、槽钢、角钢、Z 形、组合截面请改用受支持的形状，' +
-          '或在构件覆盖项里指定设计截面。',
+          '钢结构设计首版支持 H 型钢（I）、箱形/方管（box / rect-tube）、圆管（circle-tube）、' +
+          'T 形（tee）、槽钢（channel）、角钢（angle）、Z 形（zed）；' +
+          '实心圆、钢筋层、组合截面请改用受支持的形状，或在构件覆盖项里指定设计截面。' +
+          'v7 的 polygon（自定义轮廓）在 v8 没有 part，显式不支持，不会按矩形等效。',
       }
   }
 }
@@ -172,6 +214,7 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
   }
   const params = spec.params
   let geometry: {
+    readonly sectionForm: 'doubly-symmetric' | 'single-symmetric' | 'asymmetric'
     readonly label: string
     readonly thicknessMm: number
     readonly height: number
@@ -215,6 +258,7 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
       return { ok: false, reason: `H 型钢上下翼缘厚之和 ${2 * tf} m 不小于截面高 h=${h} m，几何非法` }
     }
     geometry = {
+      sectionForm: 'doubly-symmetric',
       label: `H ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}`,
       thicknessMm: Math.max(tf, tw) * 1000,
       height: h,
@@ -235,6 +279,7 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
     }
     const square = Math.abs(b - h) <= 1e-9
     geometry = {
+      sectionForm: 'doubly-symmetric',
       label: square
         ? `方管 ${(b * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`
         : `箱形 ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`,
@@ -245,7 +290,7 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
       webRatio: (h - 2 * t) / t,
       paramsForCompute: { b, h, t },
     }
-  } else {
+  } else if (spec.shape === 'ring') {
     const d = requireParam(params, 'd', '圆管')
     if (typeof d === 'string') return { ok: false, reason: d }
     const t = requireParam(params, 't', '圆管')
@@ -254,12 +299,65 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
       return { ok: false, reason: `圆管壁厚 t=${t} m 过大：2t 必须小于外径 d=${d} m` }
     }
     geometry = {
+      sectionForm: 'doubly-symmetric',
       label: `圆管 ${(d * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`,
       thicknessMm: t * 1000,
       height: d,
       flangeThickness: t,
       diameterRatio: d / t,
       paramsForCompute: { d, t },
+    }
+  } else if (spec.shape === 'tee' || spec.shape === 'channel' || spec.shape === 'zed') {
+    const shapeName = spec.shape === 'tee' ? 'T 形' : spec.shape === 'channel' ? '槽钢' : 'Z 形'
+    const h = requireParam(params, 'h', shapeName)
+    if (typeof h === 'string') return { ok: false, reason: h }
+    const bKey = spec.shape === 'tee' ? 'bf' : 'b'
+    const b = requireParam(params, bKey, shapeName)
+    if (typeof b === 'string') return { ok: false, reason: b }
+    const tw = requireParam(params, 'tw', shapeName)
+    if (typeof tw === 'string') return { ok: false, reason: tw }
+    const tf = requireParam(params, 'tf', shapeName)
+    if (typeof tf === 'string') return { ok: false, reason: tf }
+    if (tw > b) {
+      return { ok: false, reason: `${shapeName}腹板厚 tw=${tw} m 大于翼缘宽 ${bKey}=${b} m，翼缘伸不出腹板` }
+    }
+    const webNet = spec.shape === 'tee' ? h - tf : h - 2 * tf
+    if (!(webNet > 0)) {
+      return {
+        ok: false,
+        reason: `${shapeName}翼缘厚 ${spec.shape === 'tee' ? 'tf' : '2·tf'}=${spec.shape === 'tee' ? tf : 2 * tf} m 不小于截面高 h=${h} m，腹板净高为 0 / 负`,
+      }
+    }
+    const flangeOutstand = spec.shape === 'tee' ? (b - tw) / 2 : b - tw
+    geometry = {
+      sectionForm: 'single-symmetric',
+      label:
+        `${shapeName} ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×` +
+        `${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}`,
+      thicknessMm: Math.max(tf, tw) * 1000,
+      height: h,
+      flangeThickness: tf,
+      flangeRatio: flangeOutstand / tf,
+      webRatio: webNet / tw,
+      paramsForCompute: { h, [bKey]: b, tw, tf },
+    }
+  } else {
+    const a = requireParam(params, 'a', '角钢')
+    if (typeof a === 'string') return { ok: false, reason: a }
+    const b = requireParam(params, 'b', '角钢')
+    if (typeof b === 'string') return { ok: false, reason: b }
+    const t = requireParam(params, 't', '角钢')
+    if (typeof t === 'string') return { ok: false, reason: t }
+    if (!(t <= a && t <= b)) {
+      return { ok: false, reason: `角钢肢厚 t=${t} m 必须不大于两肢长（a=${a}、b=${b}）` }
+    }
+    geometry = {
+      sectionForm: 'asymmetric',
+      label: `角钢 L${(a * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`,
+      thicknessMm: t * 1000,
+      height: a,
+      flangeThickness: t,
+      paramsForCompute: { a, b, t },
     }
   }
 
@@ -290,6 +388,7 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
   return {
     ok: true,
     shape: spec.shape,
+    sectionForm: geometry.sectionForm,
     label: geometry.label,
     A,
     Wx,

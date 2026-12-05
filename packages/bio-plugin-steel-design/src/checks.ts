@@ -34,7 +34,7 @@
 
 import type { DesignSectionGeometry } from './sections.ts'
 import type { SteelStrength } from './materials.ts'
-import type { SectionClass, SeismicGrade, StabilityCurve } from './types.ts'
+import type { DesignSectionShape, SectionClass, SeismicGrade, StabilityCurve } from './types.ts'
 import type { SteelCheckResult } from './types.ts'
 import {
   eulerParameter,
@@ -53,7 +53,7 @@ export interface CheckMember {
   readonly memberId: number
   readonly name: string
   readonly role: MemberRole
-  readonly shape: 'h' | 'box' | 'ring'
+  readonly shape: DesignSectionShape
   readonly section: DesignSectionGeometry
   readonly grade: string
   readonly strength: SteelStrength
