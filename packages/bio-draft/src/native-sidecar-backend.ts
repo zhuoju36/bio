@@ -135,6 +135,32 @@ export interface DraftSidecarWarning {
   readonly detail?: number
 }
 
+/**
+ * `--stats` 写到 stderr 的最后一行（JSON）。
+ *
+ * 为什么需要它：`done.peakRssBytes` 不存在，而"打开这张 218MB 图纸用了多少
+ * 内存"是桌面端的验收指标。sidecar 的 `VmHWM` 是**子进程**峰值，Node 自己
+ * 的 RSS 看不到，所以只能让 sidecar 报。
+ */
+export interface DraftSidecarStats {
+  readonly type: 'stats'
+  readonly readMs: number
+  readonly parseMs: number
+  readonly totalMs: number
+  readonly outputBytes: number
+  /** Linux `/proc/self/status` 的 `VmHWM`；非 Linux / 读不到时缺省。 */
+  readonly peakRssBytes?: number
+  readonly entities: number
+  readonly blockEntities: number
+  readonly emittedEntities: number
+  readonly totalEntities: number
+  readonly skipped: number
+  readonly truncated: boolean
+  readonly blocks: number
+  readonly xrefs: number
+  readonly layers: number
+}
+
 /** done 行：本次实际输出条数 + 耗时 + 包围盒。 */
 export interface DraftSidecarDone {
   readonly type: 'done'
@@ -168,6 +194,8 @@ export interface DraftSidecarHandlers {
   layout?(layout: DraftSidecarLayout): void
   /** 截断 / 未知图层等警告（不是错误）。 */
   warning?(warning: DraftSidecarWarning): void
+  /** `--stats` 的 stderr JSON（需要 `options.stats = true` 才会出现）。 */
+  stats?(stats: DraftSidecarStats): void
   /** 最后一行。 */
   done?(done: DraftSidecarDone): void
   /** 原始行（排查协议问题用）；在这一行被解析之前调用。 */
@@ -186,6 +214,8 @@ export interface DraftNativeSidecarRunOptions {
   readonly layers?: readonly string[]
   /** 不输出块定义（透传 `--no-blocks`）。 */
   readonly noBlocks?: boolean
+  /** 让 sidecar 把一行统计 JSON 写到 stderr（透传 `--stats`）。 */
+  readonly stats?: boolean
   /** 强制输入格式；默认 `auto`（按文件头判断）。 */
   readonly format?: 'auto' | 'dwg' | 'dxf'
   /** 工作目录（默认继承当前进程）。 */
@@ -343,6 +373,33 @@ export function parseSidecarDone(value: unknown): DraftSidecarDone {
   }
 }
 
+/** 解析 `--stats` 的 stderr JSON 行；字段缺失/非法时按协议错误拒绝。 */
+export function parseSidecarStats(value: unknown): DraftSidecarStats {
+  if (!isRecord(value)) throw protocolError('stats 行应是对象')
+  if (value.type !== 'stats') throw protocolError('stats 行的 type 必须是 "stats"')
+  const peakRss =
+    typeof value.peakRssBytes === 'number' && Number.isFinite(value.peakRssBytes) && value.peakRssBytes >= 0
+      ? value.peakRssBytes
+      : undefined
+  return {
+    type: 'stats',
+    readMs: requireFinite(value.readMs, 'stats.readMs'),
+    parseMs: requireFinite(value.parseMs, 'stats.parseMs'),
+    totalMs: requireFinite(value.totalMs, 'stats.totalMs'),
+    outputBytes: requireCount(value.outputBytes, 'stats.outputBytes'),
+    ...(peakRss === undefined ? {} : { peakRssBytes: peakRss }),
+    entities: requireCount(value.entities, 'stats.entities'),
+    blockEntities: requireCount(value.blockEntities, 'stats.blockEntities'),
+    emittedEntities: requireCount(value.emittedEntities, 'stats.emittedEntities'),
+    totalEntities: requireCount(value.totalEntities, 'stats.totalEntities'),
+    skipped: requireCount(value.skipped, 'stats.skipped'),
+    truncated: value.truncated === true,
+    blocks: requireCount(value.blocks, 'stats.blocks'),
+    xrefs: requireCount(value.xrefs, 'stats.xrefs'),
+    layers: requireCount(value.layers, 'stats.layers'),
+  }
+}
+
 // ───────────────────────────── 进程生命周期 ─────────────────────────────
 
 interface RunState {
@@ -405,6 +462,7 @@ function buildArgs(inputPath: string, options: DraftNativeSidecarRunOptions): st
     args.push('--layers', names.join(','))
   }
   if (options.noBlocks === true) args.push('--no-blocks')
+  if (options.stats === true) args.push('--stats')
   if (options.format !== undefined && options.format !== 'auto') {
     args.push('--format', options.format)
   }
@@ -458,6 +516,21 @@ async function runSidecar(
     const stderrLines = createInterface({ input: stderr, crlfDelay: Infinity })
     stderrLines.on('line', (line) => {
       handlers?.stderr?.(line)
+      // 诊断行里的统计 JSON（--stats）单独解析；解析失败不改变主流程——
+      // 统计只是附加信息，不能因为一行诊断格式漂移就让整张图打不开。
+      if (handlers?.stats !== undefined) {
+        const trimmed = line.trim()
+        if (trimmed.startsWith('{')) {
+          try {
+            const value: unknown = JSON.parse(trimmed)
+            if (isRecord(value) && value.type === 'stats') {
+              handlers.stats(parseSidecarStats(value))
+            }
+          } catch {
+            // 不是统计行 / 字段不全：忽略
+          }
+        }
+      }
       if (stderrBytes < MAX_STDERR_BYTES) {
         stderrText += line + '\n'
         stderrBytes += line.length + 1

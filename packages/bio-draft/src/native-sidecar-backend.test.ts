@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, test } from 'node:test'
@@ -8,10 +8,12 @@ import { fileURLToPath } from 'node:url'
 import {
   createDraftNativeSidecarBackend,
   DRAFT_SIDECAR_PROTOCOL_VERSION,
+  parseSidecarStats,
 } from './native-sidecar-backend.ts'
 import type {
   DraftNativeSidecarBackend,
   DraftSidecarHandlers,
+  DraftSidecarStats,
 } from './native-sidecar-backend.ts'
 
 /**
@@ -221,6 +223,51 @@ test('找不到可执行文件时错误里带路径', async () => {
     missing.openFile(MOCK_INPUT, { timeoutMs: 5000 }),
     /无法启动 draft-sidecar.*不存在/,
   )
+})
+
+test('截断：done.truncated/totalEntities 与 warning 原样暴露，--stats 可读', async () => {
+  const warnings: string[] = []
+  let done: import('./native-sidecar-backend.ts').DraftSidecarDone | undefined
+  let stats: DraftSidecarStats | undefined
+  const argvFile = join(MOCK_DIR, 'argv-truncated.json')
+  const document = await backend().openStream(
+    MOCK_INPUT,
+    {
+      warning: (warning) => warnings.push(warning.code),
+      done: (value) => {
+        done = value
+      },
+      stats: (value) => {
+        stats = value
+      },
+    },
+    {
+      env: { ...envFor('truncated'), BIO_DRAFT_MOCK_ARGV: argvFile },
+      timeoutMs: 5000,
+      maxEntities: 200_000,
+      layers: ['Part', '0'],
+      stats: true,
+    },
+  )
+  assert.equal(document.entities().length, 3)
+  assert.ok(done !== undefined)
+  assert.equal(done.truncated, true)
+  assert.equal(done.totalEntities, 3_559_845)
+  assert.equal(done.emittedEntities, 4)
+  assert.deepEqual(warnings, ['truncated'])
+  assert.ok(stats !== undefined)
+  assert.equal(stats.peakRssBytes, 4_038_893_568)
+  // 参数确实透传给 sidecar（不是后端自己截的）
+  const argv = JSON.parse(readFileSync(argvFile, 'utf8')) as string[]
+  assert.ok(argv.includes('--max-entities'))
+  assert.equal(argv[argv.indexOf('--max-entities') + 1], '200000')
+  assert.equal(argv[argv.indexOf('--layers') + 1], 'Part,0')
+  assert.ok(argv.includes('--stats'))
+})
+
+test('stats：缺字段/类型不对按协议错误拒绝，不是"猜"', () => {
+  assert.throws(() => parseSidecarStats({ type: 'stats' }), /stats\.readMs/)
+  assert.throws(() => parseSidecarStats({ type: 'done' }), /type 必须是 "stats"/)
 })
 
 test('协议版本常量是 1（后端与 sidecar 共用的契约）', () => {

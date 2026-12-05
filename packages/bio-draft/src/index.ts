@@ -26,6 +26,7 @@ export {
   DRAFT_SIDECAR_PROTOCOL_VERSION,
   parseSidecarDone,
   parseSidecarHeader,
+  parseSidecarStats,
 } from './native-sidecar-backend.ts'
 export type {
   DraftNativeSidecarBackend,
@@ -38,8 +39,32 @@ export type {
   DraftSidecarHeader,
   DraftSidecarLayer,
   DraftSidecarLayout,
+  DraftSidecarStats,
   DraftSidecarWarning,
   DraftSidecarXref,
 } from './native-sidecar-backend.ts'
+export {
+  DRAFT_DEFAULT_MAX_ENTITIES,
+  DRAFT_FILE_EXTENSIONS,
+  DRAFT_FILE_FORMATS,
+  DRAFT_LARGE_FILE_BYTES,
+  DRAFT_SIDECAR_INSTALL_STEPS,
+  planDraftOpen,
+  resolveDraftFileName,
+  resolveDraftLayers,
+  resolveDraftMaxEntities,
+  resolveDraftSidecarBinaryPath,
+} from './draft-open-plan.ts'
+export type {
+  DraftFileFormat,
+  DraftFileNameOptions,
+  DraftFileNameResult,
+  DraftOpenLimits,
+  DraftOpenPlan,
+  DraftOpenPlanInput,
+  DraftOpenRoute,
+  DraftSidecarBinaryInput,
+  DraftSidecarBinaryResolution,
+} from './draft-open-plan.ts'
 export { createGeomNodeBackend } from './geom-backend.ts'
 export type { DraftGeomModule } from './geom-backend.ts'

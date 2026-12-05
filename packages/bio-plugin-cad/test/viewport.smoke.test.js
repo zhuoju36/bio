@@ -72,10 +72,15 @@ const DRAWING = {
 const stateEvents = []
 /** 写盘请求体（P325：图层颜色要随保存写出）。 */
 const savedBodies = []
+/** 打开/参照请求体（P-DWG：层过滤/上限参数确实被发给服务端）。 */
+const openBodies = []
+const xrefBodies = []
 
 function installDom() {
   stateEvents.length = 0
   savedBodies.length = 0
+  openBodies.length = 0
+  xrefBodies.length = 0
   globalThis.document = {
     createElement: (tag) => new Element(tag),
     getElementById: () => null,
@@ -111,14 +116,17 @@ function installDom() {
         ok: true,
         json: async () => ({
           dir: '/tmp/bio-test-drafts',
+          dwgSidecar: { available: true, path: '/opt/bio/draft-sidecar' },
           files: [
-            { name: 'xref.dxf', path: '/tmp/bio-test-drafts/xref.dxf', bytes: 256, mtime: '2026-01-01T00:00:00.000Z' },
-            { name: 'drawing.dxf', path: '/tmp/bio-test-drafts/drawing.dxf', bytes: 512, mtime: '2026-01-01T00:00:00.000Z' },
+            { name: 'xref.dxf', path: '/tmp/bio-test-drafts/xref.dxf', bytes: 256, mtime: '2026-01-01T00:00:00.000Z', format: 'dxf', readOnly: false },
+            { name: 'drawing.dxf', path: '/tmp/bio-test-drafts/drawing.dxf', bytes: 512, mtime: '2026-01-01T00:00:00.000Z', format: 'dxf', readOnly: false },
+            { name: 'big.dwg', path: '/tmp/bio-test-drafts/big.dwg', bytes: 218346050, mtime: '2026-01-01T00:00:00.000Z', format: 'dwg', readOnly: true },
           ],
         }),
       }
     }
     if (url === '/api/draft/xref') {
+      xrefBodies.push(body)
       if (body.name === 'missing.dxf') {
         return {
           ok: false,
@@ -129,12 +137,39 @@ function installDom() {
           }),
         }
       }
+      if (body.name === 'big.dwg') {
+        return {
+          ok: true,
+          json: async () => ({
+            name: 'big.dwg',
+            path: '/tmp/bio-test-drafts/big.dwg',
+            mtime: '2026-01-01T00:00:00.000Z',
+            format: 'dwg',
+            readOnly: true,
+            truncated: true,
+            totalEntities: 3559845,
+            emittedEntities: 197212,
+            maxEntities: 200000,
+            layersRequested: body.layers ?? [],
+            layers: ['Part', '0'],
+            skipped: 0,
+            entities: [{ kind: 'line', layer: 'Part', points: [0, 0, 50, 50] }],
+            blocks: [],
+          }),
+        }
+      }
       return {
         ok: true,
         json: async () => ({
           name: body.name,
           path: `/tmp/bio-test-drafts/${body.name}`,
           mtime: '2026-01-01T00:00:00.000Z',
+          format: 'dxf',
+          readOnly: false,
+          truncated: false,
+          totalEntities: 1,
+          emittedEntities: 1,
+          layersRequested: body.layers ?? [],
           layers: ['0'],
           skipped: 0,
           entities: [{ kind: 'line', layer: '0', points: [0, 0, 50, 50] }],
@@ -142,11 +177,45 @@ function installDom() {
       }
     }
     if (url === '/api/draft/open') {
+      openBodies.push(body)
       if (body.name === 'missing.dxf') {
         return {
           ok: false,
           status: 404,
           json: async () => ({ error: '图纸不存在：/tmp/bio-test-drafts/missing.dxf。请放进图纸目录。' }),
+        }
+      }
+      if (body.name === 'nosidecar.dwg') {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({
+            error:
+              '打开 DWG 需要原生 draft-sidecar：未找到可执行文件（DRAFT_SIDECAR_BIN 与随包路径都没有）。不会回退到 wasm。',
+            code: 'draft-sidecar-unavailable',
+          }),
+        }
+      }
+      if (body.name === 'big.dwg') {
+        return {
+          ok: true,
+          json: async () => ({
+            ...DRAWING,
+            name: 'big.dwg',
+            title: 'big.dwg',
+            path: '/tmp/bio-test-drafts/big.dwg',
+            format: 'dwg',
+            fileFormat: 'dwg',
+            readOnly: true,
+            truncated: true,
+            totalEntities: 3559845,
+            emittedEntities: 197212,
+            maxEntities: 200000,
+            layersRequested: body.layers ?? [],
+            notice: '文件 208 MB（较大）：将先按「200,000 个实体」打开，其余部分可在首屏后于后台补全全量索引（不阻塞界面）。',
+            entities: [{ kind: 'line', layer: 'Part', points: [0, 0, 100, 0] }],
+            blocks: [],
+          }),
         }
       }
       return {
@@ -449,6 +518,83 @@ test('视口：布局/视口、外部参照、文件读写与命令栏逐步输�
     assert.equal(api.commandState().orthoEnabled, true)
     api.setGrid(false)
     assert.equal(api.commandState().gridEnabled, false)
+
+    assert.deepEqual(errors, [], `不应有监听器错误：${errors.join(' | ')}`)
+  } finally {
+    console.error = originalError
+    dispose()
+  }
+})
+
+test('视口：DWG 默认截断 / 层过滤 / DWG 外部参照（P-DWG）', async () => {
+  installDom()
+  const originalError = console.error
+  const errors = []
+  console.error = (...args) => errors.push(args.join(' '))
+  const { draftViewportPanel } = await import('../client/viewport.js')
+  const dispose = draftViewportPanel.mount(new Element('div'))
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  try {
+    const api = globalThis.window.__draftViewportApi
+    assert.ok(api !== undefined)
+
+    /* 默认打开：20 万实体策略由服务端执行，客户端把截断事实带进会话状态 */
+    const opened = await api.openFile('big.dwg')
+    assert.equal(opened.ok, true, opened.message)
+    assert.equal(opened.format, 'dwg')
+    assert.equal(opened.readOnly, true)
+    assert.equal(opened.truncated, true)
+    assert.equal(opened.totalEntities, 3559845)
+    assert.match(opened.message, /已截断显示 197,212 \/ 3,559,845/)
+    assert.match(opened.message, /后台补全全量索引/)
+    assert.deepEqual(openBodies.at(-1), { name: 'big.dwg' }, '默认不传 layers/上限')
+
+    const state = api.commandState()
+    assert.equal(state.loadState.format, 'dwg')
+    assert.equal(state.loadState.readOnly, true)
+    assert.equal(state.loadState.truncated, true)
+    assert.equal(state.loadState.totalEntities, 3559845)
+    assert.equal(state.loadState.emittedEntities, 197212)
+    assert.equal(state.loadState.maxEntities, 200000)
+
+    /* 按图层打开：层名以数组传给服务端（不是逗号字符串） */
+    const layered = await api.openFile('big.dwg', { layers: ['Part', '0'] })
+    assert.equal(layered.ok, true)
+    assert.deepEqual(openBodies.at(-1), { name: 'big.dwg', layers: ['Part', '0'] })
+    assert.deepEqual(api.commandState().loadState.layersRequested, ['Part', '0'])
+
+    /* maxEntities=0（全量）也要原样透传；boolean 只传 true */
+    await api.openFile('big.dwg', { maxEntities: 0, backgroundFullIndex: true })
+    assert.deepEqual(openBodies.at(-1), {
+      name: 'big.dwg',
+      maxEntities: 0,
+      backgroundFullIndex: true,
+    })
+
+    /* DWG 外部参照：格式/只读/截断进 xrefs()，重载沿用层过滤 */
+    const attached = await api.attachXref('big.dwg', { layers: ['Part'] })
+    assert.equal(attached.ok, true, attached.message)
+    assert.match(attached.message, /已截断/)
+    assert.deepEqual(xrefBodies.at(-1), { name: 'big.dwg', layers: ['Part'] })
+    const ref = api.xrefs()[0]
+    assert.equal(ref.format, 'dwg')
+    assert.equal(ref.readOnly, true)
+    assert.equal(ref.truncated, true)
+    assert.equal(ref.totalEntities, 3559845)
+    assert.equal(ref.entityCount, 1)
+    assert.deepEqual(ref.layersRequested, ['Part'])
+
+    const reloaded = await api.reloadXref('big.dwg')
+    assert.equal(reloaded.ok, true)
+    assert.deepEqual(xrefBodies.at(-1), { name: 'big.dwg', layers: ['Part'] })
+
+    /* 缺 sidecar：错误原文透出，不回退（消息含 DRAFT_SIDECAR_BIN） */
+    const unavailable = await api.openFile('nosidecar.dwg')
+    assert.equal(unavailable.ok, false)
+    assert.match(unavailable.message, /draft-sidecar/)
+    assert.match(unavailable.message, /DRAFT_SIDECAR_BIN/)
+    assert.match(unavailable.message, /不会回退到 wasm/)
+    assert.equal(api.commandState().loadState.format, 'dwg', '失败不破坏已打开的图纸')
 
     assert.deepEqual(errors, [], `不应有监听器错误：${errors.join(' | ')}`)
   } finally {

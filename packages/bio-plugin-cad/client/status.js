@@ -82,6 +82,12 @@ function stateOf(viewportOf) {
   }
 }
 
+/** 千分位（状态栏里 3,559,845 比 3559845 好读）。 */
+function countText(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '?'
+  return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
 /**
  * 建 CAD 的状态栏状态项。
  *
@@ -188,6 +194,60 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
   }
 
   return [
+    {
+      // P-DWG：当前图纸的格式/只读/截断状态。状态栏是常驻的，正好回答
+      // "这张图是 DWG 吗、只读吗、显示了多少实体"——不新增 ribbon 页签。
+      id: 'bio-plugin-cad.load',
+      commandId: 'cad.status.load',
+      order: 5,
+      text: () => {
+        const load = stateOf(viewportOf)?.loadState
+        if (load === null || load === undefined) return '图纸 未打开'
+        const format = load.format === 'dwg' ? 'DWG' : 'DXF'
+        if (load.truncated === true) {
+          return `图纸 ${format} 只读 · ${countText(load.emittedEntities)}/${countText(load.totalEntities)}`
+        }
+        return `图纸 ${format}${load.readOnly === true ? ' 只读' : ''}`
+      },
+      title: () => {
+        const load = stateOf(viewportOf)?.loadState
+        if (load === null || load === undefined) return '还没有打开图纸'
+        const lines = [
+          `格式：${load.format === 'dwg' ? 'DWG（只读，不写回）' : 'DXF'}`,
+          `实体：${countText(load.emittedEntities)} / ${countText(load.totalEntities)}`,
+        ]
+        if (typeof load.maxEntities === 'number') {
+          lines.push(`首屏上限：${countText(load.maxEntities)} 个实体`)
+        }
+        if (load.truncated === true) {
+          lines.push('当前为截断显示：可按图层重开，或在后台补全全量索引。')
+        }
+        if (Array.isArray(load.layersRequested) && load.layersRequested.length > 0) {
+          lines.push(`图层过滤：${load.layersRequested.join('、')}`)
+        }
+        return lines.join('\n')
+      },
+      tone: () =>
+        stateOf(viewportOf)?.loadState?.truncated === true ? 'warn' : undefined,
+      onClick: () => {
+        const load = stateOf(viewportOf)?.loadState
+        if (load?.truncated === true) {
+          notify(
+            `已截断显示 ${countText(load.emittedEntities)} / ${countText(load.totalEntities)} 个实体；` +
+              '可用「打开」填写图层只加载需要的部分。',
+            'warn',
+          )
+          return
+        }
+        if (load !== null && load !== undefined) {
+          notify(
+            `${load.format === 'dwg' ? 'DWG（只读）' : 'DXF'}：` +
+              `${countText(load.emittedEntities)} 个实体`,
+            'info',
+          )
+        }
+      },
+    },
     {
       id: 'bio-plugin-cad.osnap',
       commandId: 'cad.status.osnap',
