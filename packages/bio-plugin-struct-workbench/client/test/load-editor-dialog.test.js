@@ -1495,7 +1495,10 @@ test('草稿：alpha 留空且材料无 alphaT → 编辑期拦截（避免保�
   const document = sampleDocument()
   const withoutAlpha = {
     ...document,
-    materials: document.materials.map((material) => ({ ...material, alphaT: undefined })),
+    materials: document.materials.map((material) => ({
+      ...material,
+      elastic: { ...material.elastic, alpha: undefined },
+    })),
   }
   const draft = blankLoadDraft({
     type: 'temperature',

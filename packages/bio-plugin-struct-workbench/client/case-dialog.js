@@ -1253,10 +1253,12 @@ export function groundMotionErrors(params) {
  * （见 schema 对 `DocumentGroundMotion` 的说明）。没有构件的文档返回空数组。
  */
 export function missingDensityMaterials(document) {
+  // v8：构件没有 materialId；材料在截面 parts（体块在 SolidSection.materialId）。
+  // 只列**参与刚度**的构件引用到的材料——与派生的质量矩阵同一批。
   const materials = Array.isArray(document?.materials) ? document.materials : []
   const byId = new Map()
   for (const material of materials) {
-    if (material !== null && typeof material === 'object' && Number.isInteger(material.id)) {
+    if (material !== null && typeof material === 'object' && typeof material.id === 'string') {
       byId.set(material.id, material)
     }
   }
@@ -1264,15 +1266,35 @@ export function missingDensityMaterials(document) {
   const missing = new Set()
   for (const member of members) {
     if (member === null || typeof member !== 'object') continue
-    if (!Number.isInteger(member.materialId)) continue
-    const material = byId.get(member.materialId)
-    const density = material?.density
-    if (typeof density !== 'number' || !Number.isFinite(density) || density <= 0) {
-      missing.add(
-        typeof material?.name === 'string' && material.name !== ''
-          ? material.name
-          : `#${member.materialId}`,
-      )
+    if (member.kind === 'link') continue
+    const sectionId = typeof member.sectionId === 'string' ? member.sectionId : undefined
+    if (sectionId === undefined) continue
+    const family = member.kind === 'frame' ? 'frame' : member.kind === 'surface' ? 'surface' : member.kind === 'solid' ? 'solid' : undefined
+    if (family === undefined) continue
+    const collection =
+      family === 'frame'
+        ? document?.frameSections
+        : family === 'surface'
+          ? document?.surfaceSections
+          : document?.solidSections
+    const section = (Array.isArray(collection) ? collection : []).find(
+      (candidate) => String(candidate?.id) === sectionId,
+    )
+    if (section === undefined) continue
+    const materialIds =
+      section.family === 'solid'
+        ? [section.materialId]
+        : (Array.isArray(section.parts) ? section.parts : []).map((part) => part?.materialId)
+    for (const materialId of materialIds) {
+      const material = byId.get(materialId)
+      const density = material?.elastic?.density
+      if (typeof density !== 'number' || !Number.isFinite(density) || density <= 0) {
+        missing.add(
+          typeof material?.name === 'string' && material.name !== ''
+            ? material.name
+            : `#${String(materialId ?? '?')}`,
+        )
+      }
     }
   }
   return [...missing]

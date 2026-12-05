@@ -74,6 +74,7 @@
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { memberMaterials } from './section-summary.js'
 import { resolveConfirm } from './dialog-confirm.js'
 
 import { memberKindLabel, sectionLabel } from './labels.js'
@@ -896,20 +897,31 @@ export function loadDraftErrors(draft, document, options = {}) {
     // α 缺省链：留空 = 取构件材料 alphaT。材料也没有 alphaT 时，保存会造出
     // 一份**无法派生**的文档（temperature-alpha-missing 是 error）；而派生失败
     // 会让画布/求解不可用。编辑期就要拦住，别让用户先保存再发现打不开。
-    if (alpha === undefined && member !== undefined && Number.isInteger(member.materialId)) {
-      const materials = Array.isArray(document?.materials) ? document.materials : []
-      const material = materials.find((candidate) => candidate?.id === member.materialId)
-      const alphaT = material?.alphaT
-      const usable =
-        typeof alphaT === 'number' && Number.isFinite(alphaT) && alphaT > 0
-      if (!usable) {
+    if (alpha === undefined && member !== undefined) {
+      // v8：材料在截面的 parts 里（构件没有 materialId）。温度荷载缺省取
+      // 构件截面所有材料的 α（elastic.alpha，1/℃）；都缺时保存会造出一份
+      // **无法派生**的文档，编辑期就拦住。
+      const materials = memberMaterials(document, member)
+      const usable = materials.filter(
+        (material) =>
+          typeof material?.elastic?.alpha === 'number' &&
+          Number.isFinite(material.elastic.alpha) &&
+          material.elastic.alpha > 0,
+      )
+      if (usable.length === 0) {
+        const names =
+          materials.length === 0
+            ? `截面 ${String(member.sectionId ?? '（未指定）')} 没有可解析的材料`
+            : materials
+                .map((material) => `${String(material.name ?? '')}（${String(material.id)}）`)
+                .join('、')
         errors.push({
           field: 'load.alpha',
           message:
-            `构件 #${String(member.id)} 的材料` +
-            `${material === undefined ? `（id ${String(member.materialId)}，不在文档中）` : ` ${String(material.name ?? '')}（id ${String(material.id)}）`}` +
-            '没有可用的线膨胀系数 alphaT；温度荷载必须显式填写 alpha（1/K），' +
-            '否则保存后文档无法派生。请填写 alpha 或先在材料定义里补 alphaT。',
+            `构件 #${String(member.id)} 的截面材料` +
+            `（${names}）没有可用的线膨胀系数 α（elastic.alpha）；` +
+            '温度荷载必须显式填写 alpha（1/℃），否则保存后文档无法派生。' +
+            '请填写 alpha 或先在材料定义里补 α。',
         })
       }
     }

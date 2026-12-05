@@ -382,10 +382,10 @@ test('属性（原语路径）：几何 / 物理 / 荷载三块同时可见，�
   const rows = collectElements(geometryTable, (element) => element.tagName === 'TR')
   assert.ok(rows.length >= 4, `表头 + 至少 3 行，实际 ${rows.length}`)
   assert.match(root.textContent, new RegExp(t('workbench.section')))
-  assert.match(root.textContent, /KL-1 300×600 #10/)
+  assert.match(root.textContent, /KL-1 300×600 #sec-10/)
   // 物理 / 荷载的内容与几何同时可见（不需要切标签）。
-  assert.match(root.textContent, /C30 #20/)
-  assert.match(root.textContent, /3e\+7 kPa/)
+  assert.match(root.textContent, /C30（混凝土）/)
+  assert.match(root.textContent, /30 GPa/)
   // 节点荷载锚结点（ADR-0057）：选中构件时荷载块如实空态。
   assert.match(root.textContent, /当前选择没有可显示的荷载/)
   // β / 偏心的值仍然可见，但只是文本（没有输入框）。

@@ -40,6 +40,8 @@
  * 的语义，清空比维护链表简单且不会误留旧文档的轮廓。
  */
 
+import { legacySectionOf } from './section-v8.js'
+
 /** 圆 / 圆环的分段数：32 段的面积误差约 0.3%，弦高误差约 0.5%（r=0.2 m 时 ~2.4 mm）。 */
 export const SECTION_CIRCLE_SEGMENTS = 32
 
@@ -104,8 +106,9 @@ function canonicalOutline(outline) {
  * @returns {string|null} 没有 `shape` 时为 `null`（调用方不做缓存）
  */
 export function sectionProfileKey(section) {
-  if (!isRecord(section) || typeof section.shape !== 'string') return null
-  return `${section.shape}|${canonicalParams(section.params)}|${canonicalOutline(section.outline)}`
+  const normalized = legacySectionOf(section)
+  if (!isRecord(normalized) || typeof normalized.shape !== 'string') return null
+  return `${normalized.shape}|${canonicalParams(normalized.params)}|${canonicalOutline(normalized.outline)}`
 }
 
 /** 多边形有向面积的两倍（逆时针为正）。 */
@@ -591,6 +594,7 @@ export function buildSectionProfile(section) {
       issue: { code: 'missing-section', shape: null, detail: '没有截面定义' },
     }
   }
+  section = legacySectionOf(section)
   const shape = typeof section.shape === 'string' ? section.shape : null
   if (shape === null) {
     return {
@@ -666,6 +670,7 @@ export function rectProfile(b, h) {
  */
 export function nominalSectionSize(section) {
   if (!isRecord(section)) return null
+  section = legacySectionOf(section)
   const params = isRecord(section.params) ? section.params : {}
   const shape = typeof section.shape === 'string' ? section.shape : null
   const b = positive(params.b)
@@ -727,9 +732,10 @@ export function nominalSectionSize(section) {
 /** 从截面表里按 id 取定义（非正整数 id 不匹配）。 */
 function sectionById(sections, id) {
   if (!Array.isArray(sections)) return undefined
-  if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) return undefined
+  const key = typeof id === 'string' && id !== '' ? id : Number.isInteger(id) && id > 0 ? String(id) : undefined
+  if (key === undefined) return undefined
   return sections.find(
-    (section) => section !== null && typeof section === 'object' && section.id === id,
+    (section) => section !== null && typeof section === 'object' && String(section.id) === key,
   )
 }
 
@@ -786,8 +792,8 @@ export function taperSectionAt(taper, sections, at) {
       isRecord(station) &&
       typeof station.at === 'number' &&
       Number.isFinite(station.at) &&
-      typeof station.sectionId === 'number' &&
-      Number.isInteger(station.sectionId),
+      ((typeof station.sectionId === 'number' && Number.isInteger(station.sectionId)) ||
+        (typeof station.sectionId === 'string' && station.sectionId !== '')),
   )
   if (stations.length < 2) return null
   const t = Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0
@@ -805,8 +811,8 @@ export function taperSectionAt(taper, sections, at) {
   const a = sectionById(sections, lower.sectionId)
   const b = sectionById(sections, upper.sectionId)
   if (a === undefined || b === undefined) return null
-  if (taper.kind !== 'linear') return a
+  if (taper.kind !== 'linear') return legacySectionOf(a)
   const span = upper.at - lower.at
   const localT = span > 0 ? (t - lower.at) / span : 0
-  return interpolateSection(a, b, localT) ?? a
+  return interpolateSection(legacySectionOf(a), legacySectionOf(b), localT) ?? legacySectionOf(a)
 }

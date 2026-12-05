@@ -22,7 +22,7 @@ import { collectElements, createStubDocument } from './dom-stub.js'
 import { createFakeSource, sampleDocument } from './fixtures.js'
 
 /** 与 `sampleDocument()` 一致：截面 10 被构件 1/2/3 引用，截面 11 被 4 引用，材料 20 被 4 根引用。 */
-const USAGE = { frameSections: { 10: 3, 11: 1 }, surfaceSections: {}, materials: { 20: 4 } }
+const USAGE = { frameSections: { 'sec-10': 3, 'sec-11': 1 }, surfaceSections: {}, solidSections: {}, materials: { 'mat-20': 4 } }
 
 function groupOf(model, key) {
   return model.groups.find((group) => group.key === key)
@@ -75,6 +75,7 @@ test('模型树：材料/截面组放最前（材料先于截面），计数徽�
       'materials',
       'frame-sections',
       'surface-sections',
+      'solid-sections',
       'groups',
       'time-functions',
       'mass-sources',
@@ -104,21 +105,23 @@ test('模型树：定义名复用 labels.js 的 sectionLabel / materialLabel', (
   const sections = groupOf(model, 'frame-sections').items
   assert.deepEqual(
     sections.map((item) => item.label),
-    [sectionDefinitionLabel(document, 10, 'frame'), sectionDefinitionLabel(document, 11, 'frame')],
+    [sectionDefinitionLabel(document, 'sec-10', 'frame'), sectionDefinitionLabel(document, 'sec-11', 'frame')],
   )
   // 矩形截面给尺寸、非矩形给名称（沿用构件行截面徽标的写法）。
-  assert.equal(sections[0].label, '300×600')
-  assert.equal(sections[1].label, 'HW300×300')
-  assert.equal(groupOf(model, 'materials').items[0].label, materialDefinitionLabel(document, 20))
+  assert.equal(sections[0].label, '300×600 · C30')
+  assert.equal(sections[1].label, 'H 300×300×10×15 · C30')
+  assert.equal(groupOf(model, 'materials').items[0].label, materialDefinitionLabel(document, 'mat-20'))
   assert.equal(groupOf(model, 'materials').items[0].label, 'C30')
 })
 
 test('模型树：副标题写「被 N 根引用」，N=0 写「未被引用」', () => {
-  const document = sampleDocument({
-    frameSections: [
-      ...sampleDocument().frameSections,
-      { id: 12, name: 'KL-2 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } },
-    ],
+  const document = sampleDocument()
+  document.frameSections.push({
+    id: 'sec-12',
+    name: 'KL-2 200×400',
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-20', shape: 'rect', width: 0.2, height: 0.4 }],
   })
   const model = buildModelTree({ document, definitionsUsage: USAGE })
   assert.deepEqual(
@@ -194,17 +197,17 @@ test('模型树：点截面行 → selectionSet = 引用它的构件；画布请
     target.addEventListener(VIEWPORT_SELECT_EVENT, (event) => requests.push(event.detail))
     const { container, unmount } = mountTree(store)
     try {
-      findRow(container, 'section', 10).dispatch('click')
+      findRow(container, 'section', 'sec-10').dispatch('click')
       assert.deepEqual(store.state.selectionSet, { members: [1, 2, 3], nodes: [] })
       assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
-      assert.deepEqual(store.state.definitionFilter, { kind: 'section', id: 10 })
+      assert.deepEqual(store.state.definitionFilter, { kind: 'section', id: 'sec-10' })
       // 反向选择请求：members=全部引用构件，id=主选中。
       assert.deepEqual(requests, [{ kind: 'member', id: 3, members: [1, 2, 3] }])
 
       // 材料行同构：按 materialId 过滤（四根构件都引用 C30）。
-      findRow(container, 'material', 20).dispatch('click')
+      findRow(container, 'material', 'mat-20').dispatch('click')
       assert.deepEqual(store.state.selectionSet, { members: [1, 2, 3, 4], nodes: [] })
-      assert.deepEqual(store.state.definitionFilter, { kind: 'material', id: 20 })
+      assert.deepEqual(store.state.definitionFilter, { kind: 'material', id: 'mat-20' })
       assert.deepEqual(requests[1], { kind: 'member', id: 4, members: [1, 2, 3, 4] })
     } finally {
       unmount()
@@ -213,17 +216,19 @@ test('模型树：点截面行 → selectionSet = 引用它的构件；画布请
 })
 
 test('模型树：点 0 引用定义不清空选择、不改过滤，只提示', () => {
-  const document = sampleDocument({
-    frameSections: [
-      ...sampleDocument().frameSections,
-      { id: 12, name: 'KL-2 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } },
-    ],
+  const document = sampleDocument()
+  document.frameSections.push({
+    id: 'sec-12',
+    name: 'KL-2 200×400',
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-20', shape: 'rect', width: 0.2, height: 0.4 }],
   })
   const store = createWorkbenchStore()
   const notices = []
   store.setApi({ notify: (message, kind) => notices.push({ message, kind }) })
   store.setDocument(document)
-  store.selectDefinition('section', 10)
+  store.selectDefinition('section', 'sec-10')
   const before = {
     selection: { ...store.state.selection },
     selectionSet: { ...store.state.selectionSet },
@@ -231,7 +236,7 @@ test('模型树：点 0 引用定义不清空选择、不改过滤，只提示',
   }
   const { container, unmount } = mountTree(store)
   try {
-    findRow(container, 'section', 12).dispatch('click')
+    findRow(container, 'section', 'sec-12').dispatch('click')
     assert.deepEqual(store.state.selection, before.selection, '选择不能被清空')
     assert.deepEqual(store.state.selectionSet, before.selectionSet)
     assert.deepEqual(store.state.definitionFilter, before.filter, '过滤态保持')
@@ -248,7 +253,7 @@ test('模型树：截面行只读——没有编辑/删除动作，但仍可点�
   store.setDefinitionsUsage(USAGE)
   const { container, unmount } = mountTree(store)
   try {
-    const row = findRow(container, 'section', 10)
+    const row = findRow(container, 'section', 'sec-10')
     assert.ok(row)
     // 五个 span：箭头/标签/细节/徽标/动作；只读行的动作列必须为空。
     assert.equal(row.children[4].textContent, '')
@@ -267,8 +272,8 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
     id: index + 1,
     kind: 'frame',
     name: `B${index + 1}`,
-    sectionId: 10,
-    materialId: 20,
+    sectionId: 'sec-10',
+    joints: [1, 2],
     points: [
       [0, index, 0],
       [4, index, 0],
@@ -277,7 +282,7 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
   const document = sampleDocument({ members })
   const model = buildModelTree({
     document,
-    definitionsUsage: { frameSections: { 10: 6 }, materials: { 20: 6 } },
+    definitionsUsage: { frameSections: { 'sec-10': 6 }, materials: { 'mat-20': 6 } },
   })
   const title = groupOf(model, 'frame-sections').items[0].title
   assert.match(title, /被 6 根引用/)
@@ -294,12 +299,19 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
 })
 
 test('模型树：零引用定义的 title 只写使用状态', () => {
-  const document = sampleDocument({
-    frameSections: [{ id: 12, name: 'KL-2 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } }],
-  })
+  const document = sampleDocument()
+  document.frameSections = [
+    {
+      id: 'sec-12',
+      name: 'KL-2 200×400',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-20', shape: 'rect', width: 0.2, height: 0.4 }],
+    },
+  ]
   const model = buildModelTree({ document })
   const title = groupOf(model, 'frame-sections').items[0].title
-  assert.equal(title, '200×400 · 未被引用')
+  assert.equal(title, '200×400 · C30 · 未被引用')
 })
 
 /* ───────────────────── 定义过滤：畸形输入不写坏状态 ───────────────────── */

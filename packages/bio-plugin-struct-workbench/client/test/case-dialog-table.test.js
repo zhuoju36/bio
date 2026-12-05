@@ -30,7 +30,7 @@ import {
 } from '../case-dialog.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { createTestDialogUi } from './dialog-ui-stub.js'
-import { v4Document } from './fixtures.js'
+import { sampleDocument, v4Document } from './fixtures.js'
 
 /* ─────────────────────────── 替身（与 case-dialog.test.js 同构） ─────────────────────────── */
 
@@ -538,8 +538,11 @@ test('空态：没有样式 / 函数时给出可操作提示（去哪新建）',
 })
 
 test('缺密度材料：地面加速度函数提示缺密度（只 warning，不拦保存）', () => {
-  const document = timeHistoryDocument()
-  document.materials = [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10 }]
+  // v8：地振动函数提示要从截面 parts 解析材料密度；用 v8 样例文档 +
+  // 一个时程函数，避免再维护一份旧形状夹具。
+  const document = sampleDocument()
+  document.timeFunctions = [{ id: 60, name: '正弦', kind: 'trig', a: 1, b: 0.5, c: 0 }]
+  delete document.materials[0].elastic.density
   const doc = createStubDocument()
   const source = createSource(document)
   const { api, host } = makeApi(doc, source)
@@ -572,7 +575,7 @@ test('导出：blankGroundMotionFunctionDraft / groundMotionFunctionFromDraft �
 })
 
 test('缺密度材料：missingDensityMaterials 命中没有 density 的材料', () => {
-  const document = timeHistoryDocument()
-  document.materials = [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10 }]
+  const document = sampleDocument()
+  delete document.materials[0].elastic.density
   assert.deepEqual(missingDensityMaterials(document), ['C30'])
 })

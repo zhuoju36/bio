@@ -21,6 +21,7 @@ export const workbenchMessages = {
     'workbench.define.section': '截面',
     'workbench.define.frame-section': '框架截面',
     'workbench.define.surface-section': '面截面',
+    'workbench.define.solid-section': '体块截面',
     'workbench.define.case': '工况',
     'workbench.define.combination': '组合',
     'workbench.define.with-count': '{label}（{count}）',
@@ -610,6 +611,9 @@ export const workbenchMessages = {
     'workbench.tree.sections': '截面',
     'workbench.tree.frame-sections': '框架截面',
     'workbench.tree.surface-sections': '面截面',
+    'workbench.tree.solid-sections': '体块截面',
+    'workbench.tree.empty-solid-sections': '还没有体块截面',
+    'workbench.tree.empty-solid-sections-hint': '在「体块 → 体块截面…」里新建（只有材料引用）',
     'workbench.tree.materials': '材料',
     'workbench.tree.empty-sections': '还没有定义截面',
     'workbench.tree.empty-frame-sections': '还没有框架截面',
@@ -846,6 +850,77 @@ export const workbenchMessages = {
     'workbench.properties.solid.vertices-hint': '顶点坐标为只读值（米），按文档顺序显示；顶点编辑需要扩展更新接口，归 P5.1b。',
 
     // ── 体块诊断码（P5.1）：code 在属性/校验表里也要能读 ─────────────
+    'workbench.issue.code.material-id-invalid': '材料 id 必须是字符串（如 mat-1）',
+    'workbench.issue.code.material-name-invalid': '材料名称必须是非空字符串',
+    'workbench.issue.code.material-kind-invalid': '材料种类不是 v8 已知种类',
+    'workbench.issue.code.material-kind-unknown': '材料种类未知',
+    'workbench.issue.code.material-elastic-invalid': '材料弹性常数（E / ν / ρ）非法或缺失',
+    'workbench.issue.code.material-poisson-invalid': '材料泊松比非法',
+    'workbench.issue.code.material-density-invalid': '材料密度非法',
+    'workbench.issue.code.material-design-invalid': '材料设计强度非法',
+    'workbench.issue.code.material-fy-invalid': '材料屈服强度非法',
+    'workbench.issue.code.material-hardening-invalid': '材料硬化模量非法',
+    'workbench.issue.code.material-hardening-without-fy': '给了硬化模量却没有 fy',
+    'workbench.issue.code.material-grade-invalid': '材料牌号必须是非空字符串',
+    'workbench.issue.code.material-constitutive-invalid': '材料本构参数非法',
+    'workbench.issue.code.material-color-invalid': '材料颜色必须是字符串',
+    'workbench.issue.code.material-duplicate': '材料 id 重复',
+    'workbench.issue.code.material-missing': '引用的材料不存在',
+    'workbench.issue.code.part-id-invalid': 'part id 必须是非空字符串',
+    'workbench.issue.code.part-shape-invalid': 'part 形状不在 v8 支持清单里',
+    'workbench.issue.code.part-polygon-unsupported': 'v8 不支持自定义轮廓（polygon）part',
+    'workbench.issue.code.part-role-invalid': 'part 角色非法',
+    'workbench.issue.code.part-role-material-mismatch': 'part 角色与材料种类不匹配',
+    'workbench.issue.code.part-material-missing': 'part 引用的材料不存在',
+    'workbench.issue.code.part-geometry-invalid': 'part 几何不成立（尺寸 / 壁厚）',
+    'workbench.issue.code.part-offset-invalid': 'part 形心偏移非法',
+    'workbench.issue.code.part-duplicate': 'part id 重复',
+    'workbench.issue.code.part-malformed': 'part 形状不完整',
+    'workbench.issue.code.part-fiber-invalid': 'part 纤维离散参数非法',
+    'workbench.issue.code.part-rebar-positions-invalid': '钢筋层位置非法（数量 / 坐标）',
+    'workbench.issue.code.section-id-invalid': '截面 id 必须是字符串（如 sec-1）',
+    'workbench.issue.code.section-name-invalid': '截面名称必须是非空字符串',
+    'workbench.issue.code.section-family-invalid': '截面族非法（frame / surface / solid）',
+    'workbench.issue.code.section-kind-invalid': '截面构成非法（uniform / composite）',
+    'workbench.issue.code.section-kind-mismatch': '截面构成与 parts 数量不匹配',
+    'workbench.issue.code.section-duplicate': '截面 id 重复',
+    'workbench.issue.code.section-parts-invalid': '截面 parts 非法',
+    'workbench.issue.code.section-parts-missing': '截面缺少 parts',
+    'workbench.issue.code.section-parts-count-invalid': '截面 parts 数量不合法',
+    'workbench.issue.code.section-parts-too-few': '组合截面至少需要两个 part',
+    'workbench.issue.code.section-parts-unexpected': '该形状不接受 parts',
+    'workbench.issue.code.section-part-shape-unknown': '截面 part 形状未知',
+    'workbench.issue.code.section-part-role-invalid': '截面 part 角色非法',
+    'workbench.issue.code.section-part-material-missing': '截面 part 缺少材料引用',
+    'workbench.issue.code.section-part-material-invalid': '截面 part 材料引用非法',
+    'workbench.issue.code.section-part-params-invalid': '截面 part 参数非法',
+    'workbench.issue.code.section-part-params-missing': '截面 part 缺少参数',
+    'workbench.issue.code.section-part-params-unknown': '截面 part 有未知参数',
+    'workbench.issue.code.section-part-offset-invalid': '截面 part 偏移非法',
+    'workbench.issue.code.section-part-outline-invalid': '截面 part 轮廓非法',
+    'workbench.issue.code.section-part-invalid': '截面 part 非法',
+    'workbench.issue.code.section-part-nested-composite': '组合截面不允许嵌套组合 part',
+    'workbench.issue.code.section-composite-meta-missing': '组合截面缺少 composite 元信息',
+    'workbench.issue.code.section-composite-meta-invalid': '组合截面元信息非法',
+    'workbench.issue.code.section-composite-meta-not-applicable': '均匀截面不应给 composite 元信息',
+    'workbench.issue.code.section-composite-composition-invalid': '组合截面构成不满足模板要求',
+    'workbench.issue.code.section-composite-params-ignored': '组合截面忽略了部分参数',
+    'workbench.issue.code.section-composite-principal-angle': '组合截面的主轴转角无意义',
+    'workbench.issue.code.section-reference-material-missing': '组合截面的参考材料不存在',
+    'workbench.issue.code.section-thickness-missing': '面截面缺少厚度',
+    'workbench.issue.code.section-thickness-invalid': '面截面厚度非法',
+    'workbench.issue.code.section-outline-invalid': '截面轮廓非法',
+    'workbench.issue.code.section-principal-angle-invalid': '截面主轴转角非法',
+    'workbench.issue.code.section-properties-invalid': '截面显式特性非法',
+    'workbench.issue.code.section-properties-h-invalid': '截面特性高度非法',
+    'workbench.issue.code.section-params-missing': '截面缺少参数',
+    'workbench.issue.code.section-params-invalid': '截面参数非法',
+    'workbench.issue.code.section-params-unknown': '截面有未知参数',
+    'workbench.issue.code.section-shape-unknown': '截面形状未知',
+    'workbench.issue.code.member-section-id-invalid': '构件 sectionId 必须是字符串',
+    'workbench.issue.code.member-section-missing': '构件引用的截面不存在',
+    'workbench.issue.code.member-section-ignored': '该构件种类不使用 sectionId',
+    'workbench.issue.code.frame-section-missing': '框架截面缺失',
     'workbench.issue.code.solid-analysis-unsupported': '当前分析类型不支持体块（P5.1 只支持线性静力 / 模态）',
     'workbench.issue.code.solid-element-analysis-unsupported': '实体单元不参与该分析类型',
     'workbench.issue.code.solid-element-load-unsupported': '实体单元不支持该荷载类型（面压力用 facePressures）',
@@ -967,6 +1042,8 @@ export const workbenchMessages = {
     'workbench.definitions.surface-section': '面截面',
     'workbench.definitions.frame-section-title': '定义框架截面',
     'workbench.definitions.surface-section-title': '定义面截面',
+    'workbench.definitions.solid-section': '体块截面',
+    'workbench.definitions.solid-section-title': '定义体块截面',
     'workbench.section-title': '截面 {name}',
     'workbench.material-title': '材料 {name}',
     'workbench.group-title': '分组 {name}',
@@ -1050,16 +1127,15 @@ export const workbenchMessages = {
     'workbench.group.batch.group-hint': '「{name}」当前有 {count} 个成员；不适用该属性的构件会如实跳过。',
     'workbench.group.batch.field': '属性',
     'workbench.group.batch.field.section': '截面',
-    'workbench.group.batch.field.material': '材料',
     'workbench.group.batch.field.releases': '端部释放',
     'workbench.group.batch.field.surface': '面行为',
     'workbench.group.batch.value': '目标值',
     'workbench.group.batch.confirm': '应用（一步撤销）',
     'workbench.group.batch.no-sections': '当前文档没有截面定义，无法赋值截面。',
-    'workbench.group.batch.no-materials': '当前文档没有材料定义，无法赋值材料。',
     'workbench.group.batch.section-option': '#{id} {name}（{kind}）',
     'workbench.group.batch.section-frame': '框架截面',
     'workbench.group.batch.section-surface': '面截面',
+    'workbench.group.batch.section-solid': '体块截面',
     'workbench.group.batch.end.i': 'i 端',
     'workbench.group.batch.end.j': 'j 端',
     'workbench.group.batch.releases-hint':
@@ -1101,6 +1177,22 @@ export const workbenchMessages = {
     'workbench.material.concrete': '混凝土',
     'workbench.material.steel': '钢',
     'workbench.material.composite': '组合',
+    'workbench.material.rebar': '钢筋',
+    'workbench.material.aluminum': '铝',
+    'workbench.material.other': '其它',
+    'workbench.entity-section-family.frame': '框架截面',
+    'workbench.entity-section-family.surface': '面截面',
+    'workbench.entity-section-family.solid': '体块截面',
+    'workbench.properties.section-family': '截面类别',
+    'workbench.properties.section-kind': '截面构成',
+    'workbench.properties.section-uniform': '均匀（单 part）',
+    'workbench.properties.section-composite': '组合',
+    'workbench.properties.section-part': 'part {id}（{role}）',
+    'workbench.properties.section-parts': '截面组成',
+    'workbench.properties.section-properties': '截面特性',
+    'workbench.properties.section-stiffness': '截面刚度',
+    'workbench.properties.grade': '牌号',
+    'workbench.properties.design-strength': '设计强度 {key}',
 
     // ── 结果面板（右栏） ──────────────────────────────────────────────
     'workbench.results.problem.no-array': '该工况没有{label}结果（求解器未返回数组）。',
@@ -2645,13 +2737,14 @@ export const workbenchMessages = {
     'workbench.assign.command.node-constraints': '支座约束',
     'workbench.assign.command.joint-spring': '节点弹簧',
     'workbench.assign.command.frame-section': '截面',
-    'workbench.assign.command.material': '材料',
     'workbench.assign.command.releases': '释放',
     'workbench.assign.command.orientation': '局部轴',
     'workbench.assign.command.segments': '细分',
     'workbench.assign.command.taper': '变截面',
     'workbench.assign.command.link-stiffness': '刚度',
     'workbench.assign.command.surface-section': '截面',
+    'workbench.assign.command.solid-section': '截面',
+    'workbench.assign.solidSection.title': '指定体块截面',
     'workbench.assign.command.thickness': '厚度',
     'workbench.assign.command.surface-behavior': '行为',
     'workbench.assign.command.solid-hint': '提示',
@@ -2777,13 +2870,6 @@ export const workbenchMessages = {
     'workbench.assign.section-option': '#{id} {name} {dimensions}',
 
     // 材料
-    'workbench.assign.material.title': '指定材料',
-    'workbench.assign.material.action': '指定材料',
-    'workbench.assign.material.value': '材料',
-    'workbench.assign.material.hint': '框架 / 面 / 体块共用同一份材料定义（E / ν / 密度）。',
-    'workbench.assign.material.none': '当前文档没有材料；请先在「定义」页新建。',
-    'workbench.assign.material.invalid': '请选择一种材料。',
-    'workbench.assign.material.done': '已对 {count} 个构件指定材料 #{id}。',
 
     // 面行为
     'workbench.assign.surfaceBehavior.title': '指定面行为',
@@ -3063,6 +3149,7 @@ export const workbenchMessages = {
     'workbench.define.section': 'Sections', // needs-review
     'workbench.define.frame-section': 'Frame sections', // needs-review
     'workbench.define.surface-section': 'Surface sections', // needs-review
+    'workbench.define.solid-section': 'Solid sections', // needs-review
     'workbench.define.case': 'Load cases', // needs-review
     'workbench.define.combination': 'Load combinations', // needs-review
     'workbench.define.with-count': '{label} ({count})', // needs-review
@@ -3437,6 +3524,9 @@ export const workbenchMessages = {
     'workbench.tree.sections': 'Sections', // needs-review
     'workbench.tree.frame-sections': 'Frame sections', // needs-review
     'workbench.tree.surface-sections': 'Surface sections', // needs-review
+    'workbench.tree.solid-sections': 'Solid sections', // needs-review
+    'workbench.tree.empty-solid-sections': 'No solid sections yet', // needs-review
+    'workbench.tree.empty-solid-sections-hint': 'Create one in Solid > Solid section… (material reference only)', // needs-review
     'workbench.tree.materials': 'Materials', // needs-review
     'workbench.tree.empty-sections': 'No sections defined yet', // needs-review
     'workbench.tree.empty-frame-sections': 'No frame sections defined yet', // needs-review
@@ -3653,6 +3743,77 @@ export const workbenchMessages = {
     'workbench.properties.solid.vertices-hint': 'Vertex coordinates are read-only (metres), in document order; vertex editing needs an update-API extension and belongs to P5.1b.', // needs-review
 
     // ── Solid diagnostic codes (P5.1) ───────────────────────────────
+    'workbench.issue.code.material-id-invalid': 'Material id must be a string (e.g. mat-1)', // needs-review
+    'workbench.issue.code.material-name-invalid': 'Material name must be a non-empty string', // needs-review
+    'workbench.issue.code.material-kind-invalid': 'Material kind is not a v8 kind', // needs-review
+    'workbench.issue.code.material-kind-unknown': 'Material kind is unknown', // needs-review
+    'workbench.issue.code.material-elastic-invalid': 'Material elastic constants (E / nu / density) are invalid or missing', // needs-review
+    'workbench.issue.code.material-poisson-invalid': 'Material Poisson ratio is invalid', // needs-review
+    'workbench.issue.code.material-density-invalid': 'Material density is invalid', // needs-review
+    'workbench.issue.code.material-design-invalid': 'Material design strength is invalid', // needs-review
+    'workbench.issue.code.material-fy-invalid': 'Material yield strength is invalid', // needs-review
+    'workbench.issue.code.material-hardening-invalid': 'Material hardening modulus is invalid', // needs-review
+    'workbench.issue.code.material-hardening-without-fy': 'Hardening modulus given without fy', // needs-review
+    'workbench.issue.code.material-grade-invalid': 'Material grade must be a non-empty string', // needs-review
+    'workbench.issue.code.material-constitutive-invalid': 'Material constitutive parameters are invalid', // needs-review
+    'workbench.issue.code.material-color-invalid': 'Material color must be a string', // needs-review
+    'workbench.issue.code.material-duplicate': 'Material id is duplicated', // needs-review
+    'workbench.issue.code.material-missing': 'Referenced material does not exist', // needs-review
+    'workbench.issue.code.part-id-invalid': 'Part id must be a non-empty string', // needs-review
+    'workbench.issue.code.part-shape-invalid': 'Part shape is not supported by v8', // needs-review
+    'workbench.issue.code.part-polygon-unsupported': 'v8 does not support polygon parts', // needs-review
+    'workbench.issue.code.part-role-invalid': 'Part role is invalid', // needs-review
+    'workbench.issue.code.part-role-material-mismatch': 'Part role does not match the material kind', // needs-review
+    'workbench.issue.code.part-material-missing': 'Part material reference does not exist', // needs-review
+    'workbench.issue.code.part-geometry-invalid': 'Part geometry is invalid (size / wall thickness)', // needs-review
+    'workbench.issue.code.part-offset-invalid': 'Part centroid offset is invalid', // needs-review
+    'workbench.issue.code.part-duplicate': 'Part id is duplicated', // needs-review
+    'workbench.issue.code.part-malformed': 'Part shape is incomplete', // needs-review
+    'workbench.issue.code.part-fiber-invalid': 'Part fiber discretization is invalid', // needs-review
+    'workbench.issue.code.part-rebar-positions-invalid': 'Rebar layer positions are invalid (count / coordinates)', // needs-review
+    'workbench.issue.code.section-id-invalid': 'Section id must be a string (e.g. sec-1)', // needs-review
+    'workbench.issue.code.section-name-invalid': 'Section name must be a non-empty string', // needs-review
+    'workbench.issue.code.section-family-invalid': 'Section family is invalid (frame / surface / solid)', // needs-review
+    'workbench.issue.code.section-kind-invalid': 'Section kind is invalid (uniform / composite)', // needs-review
+    'workbench.issue.code.section-kind-mismatch': 'Section kind does not match its parts count', // needs-review
+    'workbench.issue.code.section-duplicate': 'Section id is duplicated', // needs-review
+    'workbench.issue.code.section-parts-invalid': 'Section parts are invalid', // needs-review
+    'workbench.issue.code.section-parts-missing': 'Section has no parts', // needs-review
+    'workbench.issue.code.section-parts-count-invalid': 'Section parts count is invalid', // needs-review
+    'workbench.issue.code.section-parts-too-few': 'A composite section needs at least two parts', // needs-review
+    'workbench.issue.code.section-parts-unexpected': 'This shape does not accept parts', // needs-review
+    'workbench.issue.code.section-part-shape-unknown': 'Section part shape is unknown', // needs-review
+    'workbench.issue.code.section-part-role-invalid': 'Section part role is invalid', // needs-review
+    'workbench.issue.code.section-part-material-missing': 'Section part has no material reference', // needs-review
+    'workbench.issue.code.section-part-material-invalid': 'Section part material reference is invalid', // needs-review
+    'workbench.issue.code.section-part-params-invalid': 'Section part parameters are invalid', // needs-review
+    'workbench.issue.code.section-part-params-missing': 'Section part parameters are missing', // needs-review
+    'workbench.issue.code.section-part-params-unknown': 'Section part has unknown parameters', // needs-review
+    'workbench.issue.code.section-part-offset-invalid': 'Section part offset is invalid', // needs-review
+    'workbench.issue.code.section-part-outline-invalid': 'Section part outline is invalid', // needs-review
+    'workbench.issue.code.section-part-invalid': 'Section part is invalid', // needs-review
+    'workbench.issue.code.section-part-nested-composite': 'Nested composite parts are not allowed', // needs-review
+    'workbench.issue.code.section-composite-meta-missing': 'Composite section has no composite metadata', // needs-review
+    'workbench.issue.code.section-composite-meta-invalid': 'Composite section metadata is invalid', // needs-review
+    'workbench.issue.code.section-composite-meta-not-applicable': 'A uniform section should not carry composite metadata', // needs-review
+    'workbench.issue.code.section-composite-composition-invalid': 'Composite section composition does not match the template', // needs-review
+    'workbench.issue.code.section-composite-params-ignored': 'Composite section ignored some parameters', // needs-review
+    'workbench.issue.code.section-composite-principal-angle': 'Principal angle is meaningless for a composite section', // needs-review
+    'workbench.issue.code.section-reference-material-missing': 'Composite reference material does not exist', // needs-review
+    'workbench.issue.code.section-thickness-missing': 'Surface section has no thickness', // needs-review
+    'workbench.issue.code.section-thickness-invalid': 'Surface section thickness is invalid', // needs-review
+    'workbench.issue.code.section-outline-invalid': 'Section outline is invalid', // needs-review
+    'workbench.issue.code.section-principal-angle-invalid': 'Section principal angle is invalid', // needs-review
+    'workbench.issue.code.section-properties-invalid': 'Explicit section properties are invalid', // needs-review
+    'workbench.issue.code.section-properties-h-invalid': 'Explicit section height is invalid', // needs-review
+    'workbench.issue.code.section-params-missing': 'Section parameters are missing', // needs-review
+    'workbench.issue.code.section-params-invalid': 'Section parameters are invalid', // needs-review
+    'workbench.issue.code.section-params-unknown': 'Section has unknown parameters', // needs-review
+    'workbench.issue.code.section-shape-unknown': 'Section shape is unknown', // needs-review
+    'workbench.issue.code.member-section-id-invalid': 'Member sectionId must be a string', // needs-review
+    'workbench.issue.code.member-section-missing': 'Member section does not exist', // needs-review
+    'workbench.issue.code.member-section-ignored': 'This member kind does not use sectionId', // needs-review
+    'workbench.issue.code.frame-section-missing': 'Frame section is missing', // needs-review
     'workbench.issue.code.solid-analysis-unsupported': 'This analysis type does not support solids (P5.1: linear static / modal only)', // needs-review
     'workbench.issue.code.solid-element-analysis-unsupported': 'Solid elements do not take part in this analysis type', // needs-review
     'workbench.issue.code.solid-element-load-unsupported': 'Solid elements do not support this load type (use facePressures for face pressure)', // needs-review
@@ -3774,6 +3935,8 @@ export const workbenchMessages = {
     'workbench.definitions.surface-section': 'Surface sections', // needs-review
     'workbench.definitions.frame-section-title': 'Define frame section', // needs-review
     'workbench.definitions.surface-section-title': 'Define surface section', // needs-review
+    'workbench.definitions.solid-section': 'Solid sections', // needs-review
+    'workbench.definitions.solid-section-title': 'Define solid section', // needs-review
     'workbench.section-title': 'Section {name}', // needs-review
     'workbench.material-title': 'Material {name}', // needs-review
     'workbench.group-title': 'Group {name}', // needs-review
@@ -3854,16 +4017,15 @@ export const workbenchMessages = {
     'workbench.group.batch.group-hint': '"{name}" currently has {count} members; members the property does not apply to are reported as skipped.', // needs-review
     'workbench.group.batch.field': 'Property', // needs-review
     'workbench.group.batch.field.section': 'Section', // needs-review
-    'workbench.group.batch.field.material': 'Material', // needs-review
     'workbench.group.batch.field.releases': 'End releases', // needs-review
     'workbench.group.batch.field.surface': 'Surface behavior', // needs-review
     'workbench.group.batch.value': 'Target value', // needs-review
     'workbench.group.batch.confirm': 'Apply (one undo)', // needs-review
     'workbench.group.batch.no-sections': 'This document has no section definitions, so no section can be assigned.', // needs-review
-    'workbench.group.batch.no-materials': 'This document has no material definitions, so no material can be assigned.', // needs-review
     'workbench.group.batch.section-option': '#{id} {name} ({kind})', // needs-review
     'workbench.group.batch.section-frame': 'frame section', // needs-review
     'workbench.group.batch.section-surface': 'surface section', // needs-review
+    'workbench.group.batch.section-solid': 'solid section', // needs-review
     'workbench.group.batch.end.i': 'End i', // needs-review
     'workbench.group.batch.end.j': 'End j', // needs-review
     'workbench.group.batch.releases-hint': 'Check the degrees of freedom to release (ux/uy/uz translation, rx torsion, ry/rz bending); none checked on both ends clears the releases.', // needs-review
@@ -3902,6 +4064,22 @@ export const workbenchMessages = {
     'workbench.material.concrete': 'Concrete', // needs-review
     'workbench.material.steel': 'Steel', // needs-review
     'workbench.material.composite': 'Composite', // needs-review
+    'workbench.material.rebar': 'Rebar', // needs-review
+    'workbench.material.aluminum': 'Aluminum', // needs-review
+    'workbench.material.other': 'Other', // needs-review
+    'workbench.entity-section-family.frame': 'Frame section', // needs-review
+    'workbench.entity-section-family.surface': 'Surface section', // needs-review
+    'workbench.entity-section-family.solid': 'Solid section', // needs-review
+    'workbench.properties.section-family': 'Section family', // needs-review
+    'workbench.properties.section-kind': 'Composition', // needs-review
+    'workbench.properties.section-uniform': 'Uniform (single part)', // needs-review
+    'workbench.properties.section-composite': 'Composite', // needs-review
+    'workbench.properties.section-part': 'part {id} ({role})', // needs-review
+    'workbench.properties.section-parts': 'Parts', // needs-review
+    'workbench.properties.section-properties': 'Section properties', // needs-review
+    'workbench.properties.section-stiffness': 'Section stiffness', // needs-review
+    'workbench.properties.grade': 'Grade', // needs-review
+    'workbench.properties.design-strength': 'Design strength {key}', // needs-review
 
     'workbench.results.problem.no-array': 'The case has no {label} results (the solver returned no array).', // needs-review
     'workbench.results.problem.bad-shape': 'The {label} array shape is unrecognised; no maximum is given.', // needs-review
@@ -5433,13 +5611,14 @@ export const workbenchMessages = {
     'workbench.assign.command.node-constraints': 'Restraints…', // needs-review
     'workbench.assign.command.joint-spring': 'Joint springs', // needs-review
     'workbench.assign.command.frame-section': 'Section', // needs-review
-    'workbench.assign.command.material': 'Material', // needs-review
     'workbench.assign.command.releases': 'Releases', // needs-review
     'workbench.assign.command.orientation': 'Local axes', // needs-review
     'workbench.assign.command.segments': 'Segments', // needs-review
     'workbench.assign.command.taper': 'Variable section…', // needs-review
     'workbench.assign.command.link-stiffness': 'Stiffness', // needs-review
     'workbench.assign.command.surface-section': 'Area section…', // needs-review
+    'workbench.assign.command.solid-section': 'Section', // needs-review
+    'workbench.assign.solidSection.title': 'Assign solid section', // needs-review
     'workbench.assign.command.thickness': 'Thickness', // needs-review
     'workbench.assign.command.surface-behavior': 'Area behaviour…', // needs-review
     'workbench.assign.command.solid-hint': 'Element / analysis note', // needs-review
@@ -5567,13 +5746,6 @@ export const workbenchMessages = {
     'workbench.assign.section-option': '#{id} {name} {dimensions}', // needs-review
 
     // Material
-    'workbench.assign.material.title': 'Assign material', // needs-review
-    'workbench.assign.material.action': 'assign a material', // needs-review
-    'workbench.assign.material.value': 'Material', // needs-review
-    'workbench.assign.material.hint': 'Frames / areas / solids share the same material definitions (E / nu / density).', // needs-review
-    'workbench.assign.material.none': 'The document has no materials; create one in the Define tab first.', // needs-review
-    'workbench.assign.material.invalid': 'Select a material.', // needs-review
-    'workbench.assign.material.done': 'Assigned material #{id} to {count} members.', // needs-review
 
     // Area behaviour
     'workbench.assign.surfaceBehavior.title': 'Assign area behaviour', // needs-review

@@ -35,6 +35,8 @@
  * 只用于诊断与测试；界面占位文案由调用方 i18n，本模块不持有任何界面文案。
  */
 
+import { partShapeParams } from './section-summary.js'
+
 /** 圆周近似段数；选择理由见文件头"近似口径"。 */
 const CIRCLE_SEGMENTS = 64
 
@@ -512,4 +514,84 @@ export function sectionOutlineReason(shape, params, extra) {
   if (!built.ok) return built.reason
   if (contoursStats(built.contours) === null) return 'outline-degenerate'
   return null
+}
+
+/* ───────────────────────── v8 截面 parts 轮廓 ───────────────────────── */
+
+/**
+ * 一个 v8 `part` 的轮廓（**局部坐标**，已把 shape 自身形心移到原点，再叠加
+ * `part.offset`）。
+ *
+ * 形状公式与 {@link sectionOutline} 共用同一套 v7 形状函数；v8 的 part 只是把
+ * 字段名固定下来（`rect.width` / `I.flangeWidth`…）。映射表在
+ * `section-summary.js` 的 `partShapeParams`，本模块不另写一份字段知识。
+ *
+ * `rebar-layer` 没有对应的形状公式：按 `positions` 画钢筋圆（半径 = 直径/2）。
+ * 坐标相对**钢筋重心**（与 partGeometry 的口径一致），再叠加 `offset`。
+ *
+ * @param {object} part v8 `SectionPart`
+ * @returns {{contours:number[][][], width:number, height:number} | null}
+ *   非法 / 形状未知 / 注册表缺公式时 `null`（不抛异常：用户正在输入中间态）。
+ */
+export function sectionPartOutline(part) {
+  if (part === null || typeof part !== 'object') return null
+  const offset = Array.isArray(part.offset) && part.offset.length === 2 ? part.offset : [0, 0]
+  if (!Number.isFinite(offset[0]) || !Number.isFinite(offset[1])) return null
+  if (part.shape === 'rebar-layer') {
+    if (!isPositiveNumber(part.barDiameter) || !Array.isArray(part.positions)) return null
+    if (part.positions.length === 0) return null
+    let sy = 0
+    let sz = 0
+    for (const position of part.positions) {
+      if (!Array.isArray(position) || position.length !== 2) return null
+      if (!Number.isFinite(position[0]) || !Number.isFinite(position[1])) return null
+      sy += position[0]
+      sz += position[1]
+    }
+    const yBar = sy / part.positions.length
+    const zBar = sz / part.positions.length
+    const contours = part.positions.map((position) =>
+      circleContour(part.barDiameter / 2).map(([x, y]) => [
+        x + position[0] - yBar + offset[0],
+        y + position[1] - zBar + offset[1],
+      ]),
+    )
+    const stats = contoursStats(contours)
+    if (stats === null) return null
+    return { contours, width: stats.width, height: stats.height }
+  }
+  const mapped = partShapeParams(part)
+  if (mapped === undefined) return null
+  const outline = sectionOutline(mapped.shape, mapped.params)
+  if (outline === null) return null
+  const contours = translateContours(outline.contours, offset[0], offset[1])
+  const stats = contoursStats(contours)
+  if (stats === null) return null
+  return { contours, width: stats.width, height: stats.height }
+}
+
+/**
+ * 一整条 v8 截面的轮廓（组合截面按 part 逐个画，含各自 `offset`）。
+ *
+ * 与 {@link sectionOutline} 一样，返回的轮廓已把**整体形心**移到原点；调用方
+ * 直接塞进固定 viewBox 即可。任一部分几何不成立 → `null`（整体不预览）。
+ *
+ * @param {readonly object[]} parts
+ * @returns {{contours:number[][][], width:number, height:number} | null}
+ */
+export function sectionPartsOutline(parts) {
+  if (!Array.isArray(parts) || parts.length === 0) return null
+  const contours = []
+  for (const part of parts) {
+    const outline = sectionPartOutline(part)
+    if (outline === null) return null
+    contours.push(...outline.contours)
+  }
+  const stats = contoursStats(contours)
+  if (stats === null) return null
+  return {
+    contours: translateContours(contours, -stats.centroidX, -stats.centroidY),
+    width: stats.width,
+    height: stats.height,
+  }
 }

@@ -14,6 +14,7 @@
  *    可用的退化结果，**不抛异常**：视口不能因为一条坏构件整屏白掉。
  */
 import { nominalSectionSize } from './section-profile.js'
+import { sectionThicknessOf } from './section-v8.js'
 import { perpendicularUnit } from './support-symbols.js'
 import { memberEndPointsOf } from './joints.js'
 
@@ -432,8 +433,14 @@ export function plateThickness(member, sections, documentMember) {
   const section =
     sectionId === undefined
       ? undefined
-      : list.find((item) => item !== null && typeof item === 'object' && item.id === sectionId)
-  const sectionThickness = positive(section?.params?.thickness)
+      : list.find(
+          (item) =>
+            item !== null &&
+            typeof item === 'object' &&
+            (String(item.id) === String(sectionId) || item.id === sectionId),
+        )
+  // v8 的厚度是面截面顶层字段；v7 在 `params.thickness`。两种都认。
+  const sectionThickness = sectionThicknessOf(section)
   if (sectionThickness !== undefined) {
     return { thickness: sectionThickness, source: 'section' }
   }

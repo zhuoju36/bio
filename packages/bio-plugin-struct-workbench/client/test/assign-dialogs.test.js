@@ -127,18 +127,24 @@ function surfaceDocument(behavior = 'shell') {
       id: 5,
       kind: 'surface',
       name: 'S1',
-      sectionId: 60,
-      materialId: 20,
-      corners: [
-        [0, 0, 4],
-        [6, 0, 4],
-        [6, 6, 4],
-        [0, 6, 4],
-      ],
+      sectionId: 'sec-60',
+      joints: [1, 2, 3, 4],
       ...(behavior === 'shell' ? {} : { surface: { behavior } }),
     },
   ]
-  document.surfaceSections = [{ id: 60, name: '面 150', params: { thickness: 0.15 } }]
+  // v8：面截面是独立集合，恰好一个 rect part，thickness 与 part 几何一致。
+  document.surfaceSections = [
+    {
+      id: 'sec-60',
+      name: '面 150',
+      family: 'surface',
+      kind: 'uniform',
+      parts: [
+        { id: 'part-1', role: 'concrete', materialId: 'mat-20', shape: 'rect', width: 0.15, height: 0.15 },
+      ],
+      thickness: 0.15,
+    },
+  ]
   return document
 }
 
@@ -336,10 +342,10 @@ test('面板截面对话框：选 #11 → 批量写 sectionId', async () => {
   })
   // 面截面命令列的是面截面集合（#60），不是框架截面。
   const select = byClass(host.last().handle.root, 'assign-section-select')
-  assert.equal(select.value, '60')
+  assert.equal(select.value, 'sec-60')
   await confirmDialog(host)
   await dialog
-  assert.deepEqual(requests[0].body, { ids: [5], member: { sectionId: 60 } })
+  assert.deepEqual(requests[0].body, { ids: [5], member: { sectionId: 'sec-60' } })
 })
 
 test('面行为对话框：选 plate → 批量写 surface.behavior', async () => {
@@ -368,8 +374,8 @@ test('面厚度对话框：改 200 mm → 写截面定义（不是构件字段�
   await confirmDialog(host)
   await dialog
   assert.equal(requests[0].url, '/api/struct/definitions/surface-section')
-  assert.equal(requests[0].body.id, 60)
-  assert.equal(requests[0].body.section.params.thickness, 0.2)
+  assert.equal(requests[0].body.id, 'sec-60')
+  assert.equal(requests[0].body.section.thickness, 0.2)
 })
 
 /* ─────────────────────────── 支座 / 连接 ─────────────────────────── */
@@ -767,11 +773,11 @@ test('变截面对话框：i/j 不同截面 + stepped + 8 段 → 一条批量�
   const dialog = openFrameTaperAssignDialog(api, { view, document, members })
   const root = host.last().handle.root
   assert.match(host.last().handle.footer.textContent, /2 个框架/)
-  assert.equal(byClass(root, 'assign-taper-i').value, '10')
-  assert.equal(byClass(root, 'assign-taper-j').value, '10')
+  assert.equal(byClass(root, 'assign-taper-i').value, 'sec-10')
+  assert.equal(byClass(root, 'assign-taper-j').value, 'sec-10')
   assert.equal(byClass(root, 'assign-taper-kind').value, 'linear')
   assert.equal(byClass(root, 'assign-taper-segments').value, '4')
-  byClass(root, 'assign-taper-j').value = '11'
+  byClass(root, 'assign-taper-j').value = 'sec-11'
   byClass(root, 'assign-taper-kind').value = 'stepped'
   byClass(root, 'assign-taper-segments').value = '8'
   await confirmDialog(host)
@@ -784,8 +790,8 @@ test('变截面对话框：i/j 不同截面 + stepped + 8 段 → 一条批量�
       taper: {
         kind: 'stepped',
         stations: [
-          { at: 0, sectionId: 10 },
-          { at: 1, sectionId: 11 },
+          { at: 0, sectionId: 'sec-10' },
+          { at: 1, sectionId: 'sec-11' },
         ],
       },
       taperSegments: 8,
@@ -802,8 +808,8 @@ test('变截面对话框：已有 taper 时回显两端截面 / 插值 / 份数'
     taper: {
       kind: 'stepped',
       stations: [
-        { at: 0, sectionId: 11 },
-        { at: 1, sectionId: 10 },
+        { at: 0, sectionId: 'sec-11' },
+        { at: 1, sectionId: 'sec-10' },
       ],
     },
     taperSegments: 2,
@@ -815,11 +821,11 @@ test('变截面对话框：已有 taper 时回显两端截面 / 插值 / 份数'
     members: [member],
   })
   const root = host.last().handle.root
-  assert.equal(byClass(root, 'assign-taper-i').value, '11')
-  assert.equal(byClass(root, 'assign-taper-j').value, '10')
+  assert.equal(byClass(root, 'assign-taper-i').value, 'sec-11')
+  assert.equal(byClass(root, 'assign-taper-j').value, 'sec-10')
   assert.equal(byClass(root, 'assign-taper-kind').value, 'stepped')
   assert.equal(byClass(root, 'assign-taper-segments').value, '2')
-  assert.match(byClass(root, 'assign-taper-current').textContent, /i #11 → j #10/)
+  assert.match(byClass(root, 'assign-taper-current').textContent, /i #sec-11 → j #sec-10/)
 })
 
 test('变截面对话框：清除 → taper / taperSegments 都写 null（不删 sectionId）', async () => {

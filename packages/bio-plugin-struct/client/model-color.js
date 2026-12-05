@@ -39,6 +39,7 @@ import {
 } from './group-color.js'
 import { t } from './i18n.js'
 import { memberEndPointsOf } from './joints.js'
+import { memberReferenceMaterialId } from './section-v8.js'
 
 /** 支持的着色方式；顺序与设置下拉一致。 */
 export const COLOR_MODES = Object.freeze(['default', 'material', 'section', 'type', 'group'])
@@ -189,7 +190,12 @@ function hslToHex(hue, saturation, lightness) {
  * @returns {{ color: string, rgb: number[] }} `rgb` 是线性 RGB（0..1）
  */
 export function paletteForKey(kind, id) {
-  const safeId = positiveInteger(id) ? id : 0
+  // v8 的定义 id 是字符串（`mat-1` / `sec-1`）：取尾部数字参与色板偏移，
+  // 保持"相邻 id 不撞色"；非数字字符串用 FNV 哈希兜底。
+  const numeric = positiveInteger(id)
+    ? id
+    : Number.parseInt(String(id).replace(/^[^0-9-]*/, ''), 10)
+  const safeId = Number.isInteger(numeric) && numeric >= 0 ? numeric : fnv1a(String(id)) % 4096
   const base = fnv1a(String(kind)) % PALETTE.length
   const index = (base + safeId * PALETTE_STRIDE) % PALETTE.length
   const style = PALETTE[index] ?? PALETTE[0]
@@ -230,8 +236,10 @@ function sectionNameOf(definition, prefixKey, fallbackKey, id) {
 function indexDefinitions(entries) {
   const map = new Map()
   for (const entry of asArray(entries)) {
-    if (!isObject(entry) || !positiveInteger(entry.id)) continue
-    if (!map.has(entry.id)) map.set(entry.id, entry)
+    if (!isObject(entry)) continue
+    const id = typeof entry.id === 'string' && entry.id !== '' ? entry.id : positiveInteger(entry.id) ? String(entry.id) : undefined
+    if (id === undefined) continue
+    if (!map.has(id)) map.set(id, entry)
   }
   return map
 }
@@ -290,14 +298,18 @@ function legendEntry(key, name, color, rgb, memberCount, linkCount) {
     : { key, name, color, rgb, memberCount, linkCount }
 }
 
-/** 按材料着色：构件 `materialId` → 材料定义。 */
+/** 按材料着色：v8 从截面 parts 取参考材料；v7 夹具仍可读 `member.materialId`。 */
 function materialMap(document, visible) {
   const definitions = indexDefinitions(document?.materials)
   const buckets = new Map()
   let unmatched = 0
+  const materialIdOfMember = (member) => {
+    const legacy = positiveInteger(member.materialId) ? String(member.materialId) : undefined
+    return legacy ?? memberReferenceMaterialId(document, member)
+  }
   for (const member of visible.members) {
-    const id = member.materialId
-    if (!positiveInteger(id)) {
+    const id = materialIdOfMember(member)
+    if (typeof id !== 'string' || id === '') {
       unmatched += 1
       continue
     }
@@ -322,8 +334,15 @@ function materialMap(document, visible) {
   const ordered = []
   const seen = new Set()
   for (const definition of asArray(document?.materials)) {
-    if (!isObject(definition) || !positiveInteger(definition.id)) continue
-    const key = `material:${definition.id}`
+    if (!isObject(definition)) continue
+    const id =
+      typeof definition.id === 'string' && definition.id !== ''
+        ? definition.id
+        : positiveInteger(definition.id)
+          ? String(definition.id)
+          : undefined
+    if (id === undefined) continue
+    const key = `material:${id}`
     const entry = buckets.get(key)
     if (entry === undefined || seen.has(key)) continue
     seen.add(key)
@@ -335,9 +354,9 @@ function materialMap(document, visible) {
 
   const colors = new Map()
   for (const member of visible.members) {
-    const key = positiveInteger(member.materialId) ? `material:${member.materialId}` : null
-    if (key === null) continue
-    const entry = buckets.get(key)
+    const id = materialIdOfMember(member)
+    if (typeof id !== 'string' || id === '') continue
+    const entry = buckets.get(`material:${id}`)
     if (entry !== undefined) colors.set(member.id, entry.rgb)
   }
   return {
@@ -348,44 +367,50 @@ function materialMap(document, visible) {
   }
 }
 
-/** 按截面着色：框架 / 面截面共用 id 空间，但图例分两类前缀。 */
+/** 按截面着色：框架 / 面 / 体块截面共用 id 空间，但图例分前缀。 */
 function sectionMap(document, visible) {
   const frameSections = indexDefinitions(document?.frameSections)
   const surfaceSections = indexDefinitions(document?.surfaceSections)
+  const solidSections = indexDefinitions(document?.solidSections)
   const buckets = new Map()
   let unmatched = 0
+  const sectionOf = (member) => {
+    const id =
+      typeof member.sectionId === 'string' && member.sectionId !== ''
+        ? member.sectionId
+        : positiveInteger(member.sectionId)
+          ? String(member.sectionId)
+          : undefined
+    if (id === undefined) return undefined
+    if (member.kind === 'surface') return { id, kind: 'surface-section', definition: surfaceSections.get(id) ?? frameSections.get(id) }
+    if (member.kind === 'solid') {
+      // v8 体块引用 SolidSection；v7 夹具的体块常直接引用框架截面（旧字段）。
+      // 定义缺失时回退到框架 / 面集合，保持"缺失定义给 id 回退名"的行为。
+      const solid = solidSections.get(id)
+      if (solid !== undefined) return { id, kind: 'solid-section', definition: solid }
+      const fallbackFrame = frameSections.get(id)
+      if (fallbackFrame !== undefined) return { id, kind: 'frame-section', definition: fallbackFrame }
+      return { id, kind: 'frame-section', definition: undefined }
+    }
+    return { id, kind: 'frame-section', definition: frameSections.get(id) ?? surfaceSections.get(id) }
+  }
   for (const member of visible.members) {
-    const id = member.sectionId
-    if (!positiveInteger(id)) {
+    const found = sectionOf(member)
+    if (found === undefined) {
       unmatched += 1
       continue
     }
-    const isSurface = member.kind === 'surface'
-    const frameDefinition = frameSections.get(id)
-    const surfaceDefinition = surfaceSections.get(id)
-    // 截面 id 跨两类唯一（ADR-0045）；万一畸形文档两边都有，按构件 kind 选。
-    // 两者都不存在时按构件 kind 给回退前缀，保证同一个 id 只有一个图例条目。
-    const useSurface = surfaceDefinition !== undefined || (isSurface && frameDefinition === undefined)
-    const kind = useSurface ? 'surface-section' : 'frame-section'
-    const key = `${kind}:${id}`
+    const key = `${found.kind}:${found.id}`
     if (!buckets.has(key)) {
-      const definition = useSurface ? surfaceDefinition : frameDefinition
-      const color = definitionColor(definition, 'section', id)
+      const color = definitionColor(found.definition, 'section', found.id)
       buckets.set(key, {
         key,
-        name: useSurface
-          ? sectionNameOf(
-              definition,
-              'struct.color.surface-section-name',
-              'struct.color.surface-section-fallback',
-              id,
-            )
-          : sectionNameOf(
-              definition,
-              'struct.color.frame-section-name',
-              'struct.color.frame-section-fallback',
-              id,
-            ),
+        name:
+          found.kind === 'surface-section'
+            ? sectionNameOf(found.definition, 'struct.color.surface-section-name', 'struct.color.surface-section-fallback', found.id)
+            : found.kind === 'solid-section'
+              ? sectionNameOf(found.definition, 'struct.color.solid-section-name', 'struct.color.solid-section-fallback', found.id)
+              : sectionNameOf(found.definition, 'struct.color.frame-section-name', 'struct.color.frame-section-fallback', found.id),
         color: color.color,
         rgb: color.rgb,
         memberCount: 0,
@@ -398,21 +423,26 @@ function sectionMap(document, visible) {
 
   const ordered = []
   const seen = new Set()
-  for (const definition of asArray(document?.frameSections)) {
-    if (!isObject(definition) || !positiveInteger(definition.id)) continue
-    const key = `frame-section:${definition.id}`
-    const entry = buckets.get(key)
-    if (entry === undefined || seen.has(key)) continue
-    seen.add(key)
-    ordered.push(entry)
-  }
-  for (const definition of asArray(document?.surfaceSections)) {
-    if (!isObject(definition) || !positiveInteger(definition.id)) continue
-    const key = `surface-section:${definition.id}`
-    const entry = buckets.get(key)
-    if (entry === undefined || seen.has(key)) continue
-    seen.add(key)
-    ordered.push(entry)
+  for (const [definitions, kind] of [
+    [asArray(document?.frameSections), 'frame-section'],
+    [asArray(document?.surfaceSections), 'surface-section'],
+    [asArray(document?.solidSections), 'solid-section'],
+  ]) {
+    for (const definition of definitions) {
+      if (!isObject(definition)) continue
+      const id =
+        typeof definition.id === 'string' && definition.id !== ''
+          ? definition.id
+          : positiveInteger(definition.id)
+            ? String(definition.id)
+            : undefined
+      if (id === undefined) continue
+      const key = `${kind}:${id}`
+      const entry = buckets.get(key)
+      if (entry === undefined || seen.has(key)) continue
+      seen.add(key)
+      ordered.push(entry)
+    }
   }
   for (const entry of buckets.values()) {
     if (!seen.has(entry.key)) ordered.push(entry)
@@ -420,13 +450,9 @@ function sectionMap(document, visible) {
 
   const colors = new Map()
   for (const member of visible.members) {
-    const id = member.sectionId
-    if (!positiveInteger(id)) continue
-    const frameDefinition = frameSections.get(id)
-    const surfaceDefinition = surfaceSections.get(id)
-    const useSurface =
-      surfaceDefinition !== undefined || (member.kind === 'surface' && frameDefinition === undefined)
-    const entry = buckets.get(`${useSurface ? 'surface-section' : 'frame-section'}:${id}`)
+    const found = sectionOf(member)
+    if (found === undefined) continue
+    const entry = buckets.get(`${found.kind}:${found.id}`)
     if (entry !== undefined) colors.set(member.id, entry.rgb)
   }
   return {

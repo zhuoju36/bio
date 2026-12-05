@@ -34,7 +34,7 @@ import {
   openFrameSectionAssignDialog,
   openFrameTaperAssignDialog,
   openLinkStiffnessAssignDialog,
-  openMaterialAssignDialog,
+  openSolidSectionAssignDialog,
   openMemberOrientationAssignDialog,
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
@@ -363,17 +363,6 @@ export function createAssignCommands({ api, source, store }) {
     open: (options) => openFrameSectionAssignDialog(api, options),
   })
   add({
-    id: 'struct.assign.frame-material',
-    titleKey: 'workbench.assign.command.material',
-    group: GROUPS.frames,
-    groupKey: 'frames',
-    order: 31,
-    icon: ASSIGN_ICONS.material,
-    kind: 'frame',
-    open: (options) =>
-      openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.frame') }),
-  })
-  add({
     id: 'struct.assign.frame-releases',
     titleKey: 'workbench.assign.command.releases',
     group: GROUPS.frames,
@@ -445,29 +434,18 @@ export function createAssignCommands({ api, source, store }) {
     kind: 'surface',
     open: (options) => openSurfaceBehaviorAssignDialog(api, options),
   })
-  add({
-    id: 'struct.assign.surface-material',
-    titleKey: 'workbench.assign.command.material',
-    group: GROUPS.surfaces,
-    groupKey: 'surfaces',
-    order: 33,
-    icon: ASSIGN_ICONS.material,
-    kind: 'surface',
-    open: (options) =>
-      openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.surface') }),
-  })
-
   /* ── 体块 ─────────────────────────────────────────────────────── */
   add({
-    id: 'struct.assign.solid-material',
-    titleKey: 'workbench.assign.command.material',
+    // v8：体块也引用 SolidSection（只有 materialId），所以「指定体块截面」
+    // 取代了 v7 的「体块材料」——构件不再有 materialId。
+    id: 'struct.assign.solid-section',
+    titleKey: 'workbench.assign.command.solid-section',
     group: GROUPS.solids,
     groupKey: 'solids',
     order: 40,
-    icon: ASSIGN_ICONS.material,
+    icon: ASSIGN_ICONS.frameSection,
     kind: 'solid',
-    open: (options) =>
-      openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.solid') }),
+    open: (options) => openSolidSectionAssignDialog(api, options),
   })
   add({
     id: 'struct.assign.solid-analysis-hint',

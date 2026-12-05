@@ -34,10 +34,10 @@ test('属性：选中构件时展开截面尺寸（m → mm）与材料 E、密�
   })
   assert.equal(properties.empty, false)
   assert.match(properties.title, /C1/)
-  assert.equal(valueOf(properties, t('workbench.section')), 'KL-1 300×600 #10')
-  assert.equal(valueOf(properties, t('workbench.dimensions')), '宽 300 mm × 高 600 mm')
-  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '3e+7 kPa')
-  assert.equal(valueOf(properties, t('workbench.density')), '2500 kg/m³')
+  assert.equal(valueOf(properties, t('workbench.section')), 'KL-1 300×600 #sec-10')
+  assert.equal(valueOf(properties, t('workbench.dimensions')), '300×600 · C30')
+  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), 'C30 30 GPa')
+  assert.equal(valueOf(properties, t('workbench.density')), 'C30 24.5166 kN/m³')
   assert.equal(valueOf(properties, t('workbench.material-source')), t('workbench.manual-origin'))
 })
 
@@ -52,24 +52,23 @@ test('属性：截面来源按手填备注显示，库来源显示库 id/版本/
 test('属性：选中截面显示名称、形状、mm 尺寸与来源', () => {
   const properties = buildProperties({
     document: sampleDocument(),
-    selection: { kind: 'section', id: 11 },
+    selection: { kind: 'section', id: 'sec-11' },
   })
   assert.equal(valueOf(properties, t('workbench.link.name')), 'HW300×300')
-  assert.equal(valueOf(properties, t('workbench.shape')), 'H')
-  assert.match(valueOf(properties, t('workbench.dimensions')), /h 300 mm/)
-  assert.match(valueOf(properties, t('workbench.dimensions')), /tw 10 mm/)
+  assert.equal(valueOf(properties, t('workbench.properties.section-family')), '框架截面')
+  assert.match(valueOf(properties, t('workbench.dimensions')), /H 300×300×10×15 · C30/)
   assert.equal(valueOf(properties, t('workbench.source')), '库 gb-cn 2024-11 · 条目 HW300x300')
 })
 
 test('属性：选中材料显示 E、密度、泊松比、线膨胀系数', () => {
   const properties = buildProperties({
     document: sampleDocument(),
-    selection: { kind: 'material', id: 20 },
+    selection: { kind: 'material', id: 'mat-20' },
   })
-  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '3e+7 kPa')
-  assert.equal(valueOf(properties, t('workbench.density')), '2500 kg/m³')
+  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '30 GPa')
+  assert.equal(valueOf(properties, t('workbench.density')), '24.5166 kN/m³')
   assert.equal(valueOf(properties, t('workbench.poisson-ratio')), '0.2')
-  assert.equal(valueOf(properties, t('workbench.thermal-expansion')), '0.00001 1/K')
+  assert.equal(valueOf(properties, t('workbench.thermal-expansion')), '0.00001 1/℃')
 })
 
 test('属性：未选中时给出操作提示，而不是空白', () => {
@@ -87,43 +86,32 @@ test('属性：选中实体已被删除时明确说"不在当前文档中"', () 
 })
 
 test('属性：构件引用的截面/材料缺失时如实显示，不回退到默认值', () => {
-  const document = sampleDocument({
-    members: [
-      {
-        id: 1,
-        kind: 'frame',
-        name: '孤儿构件',
-        sectionId: 999,
-        materialId: 888,
-        points: [
-          [0, 0, 0],
-          [1, 0, 0],
-        ],
-      },
-    ],
-    frameSections: [],
-    materials: [],
-  })
+  const document = sampleDocument()
+  document.members = [
+    { id: 1, kind: 'frame', name: '孤儿构件', sectionId: 'sec-999', joints: [1, 2] },
+  ]
+  document.frameSections = []
+  document.surfaceSections = []
+  document.solidSections = []
+  document.materials = []
   const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
-  assert.match(valueOf(properties, t('workbench.section')), /#999（不在文档中）/)
-  assert.match(valueOf(properties, t('workbench.material')), /#888（不在文档中）/)
+  assert.match(valueOf(properties, t('workbench.section')), /#sec-999（不在文档中）/)
+  assert.equal(valueOf(properties, t('workbench.material')), t('workbench.unspecified'))
 })
 
 test('属性：未指定截面/材料是显式状态，不是"#undefined"', () => {
-  const document = sampleDocument({
-    members: [{ id: 1, kind: 'frame', name: '裸构件', points: [[0, 0, 0]] }],
-  })
+  const document = sampleDocument()
+  document.members = [{ id: 1, kind: 'frame', name: '裸构件', joints: [1, 2] }]
   const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
   assert.equal(valueOf(properties, t('workbench.section')), t('workbench.unspecified'))
   assert.equal(valueOf(properties, t('workbench.material')), t('workbench.unspecified'))
 })
 
 test('属性：材料 E 为 NaN 时显示破折号，不抛异常、不显示 NaN', () => {
-  const document = sampleDocument({
-    materials: [{ ...MATERIAL_C30, E: Number.NaN }],
-  })
-  assert.doesNotThrow(() => renderProperties({ document, selection: { kind: 'material', id: 20 } }))
-  const properties = buildProperties({ document, selection: { kind: 'material', id: 20 } })
+  const document = sampleDocument()
+  document.materials[0].elastic.E = Number.NaN
+  assert.doesNotThrow(() => renderProperties({ document, selection: { kind: 'material', id: 'mat-20' } }))
+  const properties = buildProperties({ document, selection: { kind: 'material', id: 'mat-20' } })
   assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '—')
   assert.doesNotMatch(vnodeText(renderProperties({ document })), /NaN/)
 })
@@ -148,26 +136,17 @@ test('属性：未知选中类型给出可读消息，不静默空白', () => {
   assert.match(properties.message, /未知的选中类型「element」/)
 })
 
-test('属性：矩形截面尺寸按"宽 × 高"显示，其他形状按键值展开', () => {
-  assert.equal(sectionDimensions(SECTION_RECT), '宽 300 mm × 高 600 mm')
-  assert.match(sectionDimensions(SECTION_LIBRARY), /^h 300 mm · b 300 mm · tw 10 mm · tf 15 mm$/)
-  assert.equal(sectionDimensions({ shape: 'rect', params: {} }), t('workbench.dimensions-missing'))
-  assert.equal(sectionDimensions({ shape: 'rect', params: { b: 'x', h: null } }), t('workbench.dimensions-missing'))
+test('属性：截面尺寸按 v8 parts 摘要显示（矩形给 300×600 · C30，H 给完整尺寸）', () => {
+  const document = sampleDocument()
+  assert.equal(sectionDimensions(document.frameSections[0], document.materials), '300×600 · C30')
+  assert.equal(sectionDimensions(document.frameSections[1], document.materials), 'H 300×300×10×15 · C30')
+  assert.equal(sectionDimensions({ family: 'surface', thickness: 0.15, parts: [] }, document.materials), 't=150 mm')
+  assert.equal(sectionDimensions(null, document.materials), t('workbench.dimensions-missing'))
 })
 
 test('属性：选择 id 非有限、引用 id 非有限时不显示 #NaN / #undefined', () => {
-  const document = sampleDocument({
-    members: [
-      {
-        id: 1,
-        kind: 'frame',
-        name: '坏引用',
-        sectionId: Number.NaN,
-        materialId: Number.POSITIVE_INFINITY,
-        points: [],
-      },
-    ],
-  })
+  const document = sampleDocument()
+  document.members = [{ id: 1, kind: 'frame', name: '坏引用', sectionId: Number.NaN, joints: [1, 2] }]
   const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
   assert.equal(valueOf(properties, t('workbench.section')), t('workbench.unspecified'))
   assert.equal(valueOf(properties, t('workbench.material')), t('workbench.unspecified'))

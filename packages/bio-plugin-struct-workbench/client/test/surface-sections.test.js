@@ -1,29 +1,22 @@
 /**
- * 面截面（`SectionDef.kind: 'surface'`）在界面上的**可读 / 可编辑**入口。
+ * 面截面（v8：`family:'surface'`，单 rect/circle part + thickness）在界面上的
+ * 可读 / 可编辑入口。
  *
  * 锁的是决策点：
- *  - `sectionLabel` 三种形态：框架截面 `300×600`、面截面自动名 `t=150 mm`、
- *    自定义名 `屋面 · t=150 mm`；旧文档（无 kind、只带 thickness）按面截面显示；
- *  - 模型树的「截面」组用同一标签，面截面行与框架截面行同样可选中/过滤；
- *  - 构件表的截面列对面构件显示 `t=… mm`；
- *  - 属性面板：面构件有「厚度」行；面截面可就地编辑，框架截面给出去定义
- *    对话框改的原因；锁定态禁用并说明。
- *
- * 这里不 import 服务端 TS：这些是浏览器面板的纯函数/渲染结果，用 DOM 替身断言。
+ *  - `sectionLabel` 三族：框架 `300×600 · C30`、面 `t=150 mm · C30`、体块 `体块 · C30`；
+ *  - 模型树「面截面」组用同一标签，面截面行同样可选中 / 过滤；
+ *  - 属性面板面构件有厚度行；厚度属于截面定义，可就地编辑（写 v8 parts）；
+ *  - 面构件引用框架截面时给出去定义对话框改的原因。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { t } from '../i18n.js'
-
 import {
   SECTION_KIND_OPTIONS,
   blankSectionDraft,
-  draftSectionKind,
-  reshapeSurfaceDraftParams,
   sectionDraftOf,
   surfaceSectionAutoName,
-  surfaceThicknessMmText,
   validateSectionDraft,
 } from '../definitions-model.js'
 import {
@@ -39,278 +32,183 @@ import {
   buildSurfaceThicknessEdit,
   renderProperties,
 } from '../properties.js'
-import { createStubDocument, findByClass, findByTag } from './dom-stub.js'
+import { createStubDocument, findByClass } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import { sampleDocument } from './fixtures.js'
 
-/* ─────────────────────────── 夹具 ─────────────────────────── */
+const MATERIALS = [
+  { id: 'mat-20', name: 'C30', kind: 'concrete', elastic: { E: 30000000, nu: 0.2, density: 25 } },
+]
 
-const SURFACE_SECTION = { id: 60, name: '面 150', params: { thickness: 0.15 } }
-
-/** 面构件（4 角点 + 面截面）：构件表 / 树 / 属性面板共用。 */
-function surfaceMember(sectionId, overrides = {}) {
-  return {
-    id: 60,
-    kind: 'surface',
-    name: 'S1',
-    sectionId,
-    materialId: 20,
-    points: [
-      [0, 0, 4],
-      [6, 4, 4],
-    ],
-    corners: [
-      [0, 0, 4],
-      [6, 0, 4],
-      [6, 4, 4],
-      [0, 4, 4],
-    ],
-    ...overrides,
-  }
+const SURFACE_SECTION = {
+  id: 'sec-60',
+  name: '面 150',
+  family: 'surface',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-20', shape: 'rect', width: 0.15, height: 0.15 }],
+  thickness: 0.15,
 }
 
-/**
- * sampleDocument + 一块面。
- *
- * 面截面进 `surfaceSections`、框架截面留在 `frameSections`（ADR-0045）。
- * `overrides.section` 可以换一条面截面定义；`overrides.frameSection` 则把该
- * id 放进框架集合，用来测"面构件引用框架截面"这种非法但可能出现的旧数据。
- */
 function surfaceDocument(overrides = {}) {
   const base = sampleDocument()
   const section = overrides.section ?? SURFACE_SECTION
-  const inFrame = overrides.frameSection === true
-  const member = overrides.member ?? surfaceMember(section.id)
   return {
     ...base,
-    nextId: 200,
-    frameSections: inFrame ? [...base.frameSections, section] : [...base.frameSections],
-    surfaceSections: inFrame ? [...(base.surfaceSections ?? [])] : [...(base.surfaceSections ?? []), section],
-    members: [...base.members, member],
-    ...(overrides.document ?? {}),
+    surfaceSections: overrides.frameSection === true ? [] : [section],
+    frameSections:
+      overrides.frameSection === true ? [...base.frameSections, section] : base.frameSections,
+    materials: base.materials,
+    members: [
+      ...base.members,
+      {
+        id: 60,
+        kind: 'surface',
+        name: 'S1',
+        sectionId: section.id,
+        joints: [1, 2, 3, 4],
+      },
+    ],
   }
-}
-
-function rowOf(table, id) {
-  const row = table.rows.find((candidate) => candidate.id === id)
-  assert.ok(row, `构件表应当有构件 #${id}`)
-  return row.cells.map((cell) => cell.text)
 }
 
 /* ─────────────────────────── sectionLabel ─────────────────────────── */
 
-test('sectionLabel：框架截面保持 300×600', () => {
-  const document = sampleDocument()
-  assert.equal(sectionLabel(document, { sectionId: 10, kind: 'frame' }), '300×600')
-  assert.equal(sectionDefinitionLabel(document, 10, 'frame'), '300×600')
-})
-
-test('sectionLabel：面截面自动名 → t=150 mm（不重复名字）', () => {
+test('sectionLabel：三族标签（框架 / 面 / 体块）', () => {
   const document = surfaceDocument()
-  assert.equal(sectionLabel(document, surfaceMember(60)), 't=150 mm')
-  assert.equal(sectionDefinitionLabel(document, 60, 'surface'), 't=150 mm')
-})
-
-test('sectionLabel：面截面自定义名 → 名称 · t=150 mm', () => {
-  const document = surfaceDocument({
-    section: { id: 60, name: '屋面 150', params: { thickness: 0.15 } },
-  })
-  assert.equal(sectionLabel(document, surfaceMember(60)), '屋面 150 · t=150 mm')
-})
-
-test('sectionLabel：面截面缺厚度 / 引用悬空时不崩', () => {
-  const document = surfaceDocument({ section: { id: 60, name: '面 150', params: {} } })
-  assert.equal(sectionDefinitionLabel(document, 60, 'surface'), '面 150 · t=—')
-  assert.equal(sectionLabel(document, { sectionId: 999, kind: 'surface' }), '#999（不在文档中）')
+  assert.equal(sectionLabel(document, { sectionId: 'sec-10', kind: 'frame' }), '300×600 · C30')
+  assert.equal(sectionDefinitionLabel(document, 'sec-10', 'frame'), '300×600 · C30')
+  assert.equal(sectionLabel(document, { sectionId: 'sec-60', kind: 'surface' }), 't=150 mm · C30')
+  assert.equal(sectionDefinitionLabel(document, 'sec-60', 'surface'), 't=150 mm · C30')
   assert.equal(sectionLabel(document, {}), t('workbench.unspecified'))
+  assert.equal(sectionLabel(document, { sectionId: 'sec-999', kind: 'surface' }), '#sec-999（不在文档中）')
 })
 
-test('sectionLabel：两类截面不串（框架构件只看 frameSections、面构件只看 surfaceSections）', () => {
-  const document = surfaceDocument()
-  // 面构件引用面截面 → 厚度标签。
-  assert.equal(sectionLabel(document, surfaceMember(60)), 't=150 mm')
-  // 面构件引用框架截面（旧数据 / 畸形文档）：按面口径显示该截面名 + 厚度缺失，
-  // 不会把 300×600 当成面的刚度来源。
-  const forged = { ...surfaceMember(10), sectionId: 10 }
-  assert.equal(sectionLabel(document, forged), 'KL-1 300×600 · t=—')
-  // 框架构件引用框架截面 → b×h。
-  assert.equal(sectionLabel(document, { sectionId: 10, kind: 'frame' }), '300×600')
+test('sectionLabel：面截面自动名不重复；自定义名保留', () => {
+  assert.equal(surfaceSectionLabel({ ...SURFACE_SECTION, name: '面 150' }), 't=150 mm')
+  assert.equal(surfaceSectionLabel({ ...SURFACE_SECTION, name: '屋面 150' }), '屋面 150 · t=150 mm')
+  assert.equal(surfaceSectionLabel({ ...SURFACE_SECTION, name: '面 150', thickness: undefined, parts: [] }, undefined), '面 150 · t=—')
+  assert.equal(surfaceSectionThickness(SURFACE_SECTION), 0.15)
+  assert.equal(isSurfaceSectionDefinition(SURFACE_SECTION), true)
+  assert.equal(isSurfaceSectionDefinition({ family: 'frame' }), false)
 })
 
 /* ───────────────────── 定义对话框的数据层 ───────────────────── */
 
-test('截面类型：两个选项（框架 / 面），草稿类别决定表单口径', () => {
+test('截面类别：三个入口（框架 / 面 / 体块）', () => {
   assert.deepEqual(
-    SECTION_KIND_OPTIONS.map((item) => item.label),
-    ['框架截面', '面截面'],
+    SECTION_KIND_OPTIONS.map((item) => item.value),
+    ['frame', 'surface', 'solid'],
   )
-  assert.equal(draftSectionKind({}), 'frame')
-  assert.equal(draftSectionKind({ kind: 'surface' }), 'surface')
-})
-
-test('新建面截面草稿：只带 thickness', () => {
-  assert.deepEqual(blankSectionDraft([], 'surface'), {
+  assert.deepEqual(blankSectionDraft('surface'), {
     name: '',
-    kind: 'surface',
-    shape: 'rect',
-    params: { thickness: '' },
+    category: 'surface',
+    template: 'rect',
+    materialId: '',
+    thickness: '',
   })
+  const draft = sectionDraftOf(SURFACE_SECTION, 'surface')
+  assert.equal(draft.category, 'surface')
+  assert.equal(draft.template, 'rect')
+  assert.equal(draft.materialId, 'mat-20')
+  assert.equal(draft.thickness, '150')
 })
 
-test('sectionDraftOf：显式类别优先；面截面只保留厚度', () => {
-  const surface = sectionDraftOf(
-    { id: 60, name: '面 150', params: { thickness: 0.15 } },
-    'surface',
-  )
-  assert.deepEqual(surface, {
-    name: '面 150',
-    kind: 'surface',
-    shape: 'rect',
-    params: { thickness: '0.15' },
-  })
-  // 旧调用点不给类别：按厚度推断成面截面（兼容）。
-  assert.equal(sectionDraftOf({ id: 60, params: { thickness: 0.15 } }).kind, 'surface')
-})
-
-test('面截面校验：厚度必填且为正；不要求 b/h；残留形状参数明确报错；请求体不含 kind/shape', () => {
-  const missing = validateSectionDraft({ name: '面 150', kind: 'surface', shape: 'rect', params: { thickness: '' } })
+test('面截面校验：单 rect part，厚度（mm）→ 米；请求体是 v8 surface', () => {
+  const missing = validateSectionDraft({
+    name: '板',
+    category: 'surface',
+    template: 'rect',
+    materialId: 'mat-20',
+    thickness: '',
+  }, { materials: MATERIALS })
   assert.equal(missing.values, undefined)
-  assert.equal(missing.errors[0].field, 'params.thickness')
-  assert.match(missing.errors[0].message, /厚度必填/u)
+  assert.ok(missing.errors.some((error) => error.field === 'thickness' && /必填/.test(error.message)))
 
-  const zero = validateSectionDraft({ name: '面 150', kind: 'surface', shape: 'rect', params: { thickness: '0' } })
-  assert.equal(zero.values, undefined)
-  assert.match(zero.errors[0].message, /必须为正/u)
+  const zero = validateSectionDraft({
+    name: '板',
+    category: 'surface',
+    template: 'rect',
+    materialId: 'mat-20',
+    thickness: '0',
+  }, { materials: MATERIALS })
+  assert.ok(zero.errors.some((error) => /必须为正/.test(error.message)))
 
-  const leftover = validateSectionDraft({
-    name: '面 150',
-    kind: 'surface',
+  const ok = validateSectionDraft({
+    name: '板 150',
+    category: 'surface',
+    template: 'rect',
+    materialId: 'mat-20',
+    thickness: '150',
+  }, { materials: MATERIALS })
+  assert.deepEqual(ok.errors, [])
+  assert.equal(ok.values.family, 'surface')
+  assert.equal(ok.values.thickness, 0.15)
+  assert.deepEqual(ok.values.parts[0], {
+    id: 'part-1',
+    role: 'concrete',
+    materialId: 'mat-20',
     shape: 'rect',
-    params: { thickness: '0.15', b: '0.3' },
+    width: 0.15,
+    height: 0.15,
   })
-  assert.equal(leftover.values, undefined)
-  assert.equal(leftover.errors[0].field, 'params.b')
-  assert.match(leftover.errors[0].message, /面截面只用厚度/u)
-
-  const ok = validateSectionDraft({ name: '面 150', kind: 'surface', shape: 'rect', params: { thickness: '0.15' } })
-  assert.deepEqual(ok.values, { name: '面 150', params: { thickness: 0.15 } })
-})
-
-test('框架截面草稿不保留厚度（thickness 属于面截面集合）', () => {
-  const draft = sectionDraftOf(
-    {
-      id: 10,
-      name: 'KL-1 300×600',
-      shape: 'rect',
-      params: { b: 0.3, h: 0.6, thickness: 0.2 },
-    },
-    'frame',
-  )
-  assert.equal(draft.kind, 'frame')
-  assert.deepEqual(draft.params, { b: '0.3', h: '0.6' })
-})
-
-test('面截面默认名 / mm 显示 / 切形态保留厚度', () => {
   assert.equal(surfaceSectionAutoName(200), '面 200')
-  assert.equal(surfaceSectionAutoName(0), '')
-  assert.equal(surfaceThicknessMmText({ params: { thickness: '0.2' } }), '200')
-  assert.equal(surfaceThicknessMmText({ params: { thickness: '' } }), '')
-  assert.deepEqual(reshapeSurfaceDraftParams({ params: { b: '0.3', h: '0.6', thickness: '0.2' } }), {
-    thickness: '0.2',
-  })
 })
 
-/* ─────────────────────── 模型树 / 构件表 ─────────────────────── */
+/* ─────────────────────── 模型树 ─────────────────────── */
 
-test('模型树：框架 / 面截面是两个组，各自计数与标签独立', () => {
+test('模型树：框架 / 面截面两组各自标签，不串类', () => {
   const document = surfaceDocument()
   const model = buildModelTree({
     document,
     definitionsUsage: {
-      frameSections: { 10: 3, 11: 1 },
-      surfaceSections: { 60: 1 },
-      materials: { 20: 5 },
+      frameSections: { 'sec-10': 3, 'sec-11': 1 },
+      surfaceSections: { 'sec-60': 1 },
+      solidSections: {},
+      materials: { 'mat-20': 5 },
     },
-    definitionFilter: { kind: 'section', id: 60 },
   })
   const frameGroup = model.groups.find((group) => group.key === 'frame-sections')
   const surfaceGroup = model.groups.find((group) => group.key === 'surface-sections')
-  assert.ok(frameGroup && surfaceGroup, '模型树必须有「框架截面」「面截面」两组')
-  assert.equal(frameGroup.count, document.frameSections.length)
-  assert.equal(surfaceGroup.count, document.surfaceSections.length)
-
-  const frameLabels = frameGroup.items.map((item) => item.label)
+  assert.ok(frameGroup && surfaceGroup)
   const surfaceLabels = surfaceGroup.items.map((item) => item.label)
-  assert.ok(frameLabels.includes('300×600'), frameLabels.join(' / '))
-  assert.ok(surfaceLabels.includes('t=150 mm'), surfaceLabels.join(' / '))
-  assert.equal(frameLabels.includes('t=150 mm'), false, '面截面不能出现在框架组')
-  assert.equal(surfaceLabels.includes('300×600'), false, '框架截面不能出现在面组')
-
-  const surfaceRow = surfaceGroup.items.find((item) => item.id === 60)
-  assert.equal(surfaceRow.kind, 'section')
-  assert.equal(surfaceRow.selected, true, '点击定义过滤后面截面行必须显示为选中')
-  assert.match(surfaceRow.detail, /1 根引用|引用/u)
+  assert.ok(surfaceLabels.includes('t=150 mm · C30'), surfaceLabels.join(' / '))
+  assert.equal(frameGroup.items.map((item) => item.label).includes('t=150 mm · C30'), false)
 })
 
 /* ───────────────────────── 属性面板 ───────────────────────── */
 
-test('属性面板：面构件有厚度行（米 → mm 显示），数据层仍给对话框当前值', () => {
-  const view = { document: surfaceDocument(), selection: { kind: 'member', id: 60 } }
+test('属性面板：面构件厚度行（mm）+ 可编辑数据（v8 part 形状 / 材料）', () => {
+  const document = surfaceDocument()
+  const view = { document, selection: { kind: 'member', id: 60 } }
   const properties = buildProperties(view)
   const thicknessRow = properties.rows.find((item) => item.label === t('workbench.properties.thickness'))
-  assert.ok(thicknessRow, '面构件必须有厚度行')
+  assert.ok(thicknessRow)
   assert.equal(thicknessRow.value, '150 mm')
-  assert.ok(properties.tabs.physical.includes(thicknessRow), '厚度属于「物理」标签')
-  const edit = properties.surfaceThicknessEdit
-  assert.ok(edit)
-  assert.equal(edit.sectionId, 60)
+  const edit = buildSurfaceThicknessEdit(view, document.members.at(-1), document.surfaceSections[0])
+  assert.equal(edit.sectionId, 'sec-60')
+  assert.equal(edit.partShape, 'rect')
+  assert.equal(edit.materialId, 'mat-20')
   assert.equal(edit.value, 0.15)
   assert.equal(edit.editable, true)
-  assert.equal(edit.reason, undefined)
 })
 
-test('属性面板：面构件引用框架截面时厚度行显示 —并说明去定义对话框改', () => {
+test('属性面板：面构件引用框架截面 → 厚度 —，给出改定义的原因', () => {
   const document = surfaceDocument({
-    section: { id: 60, name: '梁截面', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+    section: { ...SURFACE_SECTION, family: 'frame' },
     frameSection: true,
   })
-  const properties = buildProperties({ document, selection: { kind: 'member', id: 60 } })
-  const thicknessRow = properties.rows.find((item) => item.label === t('workbench.properties.thickness'))
-  assert.equal(thicknessRow.value, '—')
-  assert.equal(properties.surfaceThicknessEdit.editable, false)
-  assert.match(properties.surfaceThicknessEdit.reason, /框架截面|面截面/u)
-})
-
-test('属性面板：锁定态仍是只读展示（没有可禁用的输入框）', () => {
-  const view = {
-    document: surfaceDocument(),
-    selection: { kind: 'member', id: 60 },
-    locked: true,
-  }
-  const edit = buildSurfaceThicknessEdit(
-    view,
-    view.document.members.at(-1),
-    view.document.surfaceSections.at(-1),
-  )
-  assert.equal(edit.locked, true)
-  assert.match(edit.reason, /解锁/u)
+  const view = { document, selection: { kind: 'member', id: 60 } }
+  const edit = buildSurfaceThicknessEdit(view, document.members.at(-1), document.frameSections.at(-1))
+  assert.equal(edit.editable, false)
+  assert.match(edit.reason, /框架截面|面截面/u)
   const properties = buildProperties(view)
-  assert.equal(properties.surfaceThicknessEdit.locked, true)
-  const root = renderDom(renderProperties(view), createStubDocument())
-  assert.equal(findByClass(root, 'bio-surface-thickness-input').length, 0, '不得有厚度输入框')
-  assert.equal(findByClass(root, 'bio-properties-surface-thickness').length, 0, '不再渲染厚度编辑区块')
-})
-
-test('属性面板：框架构件没有厚度行（厚度只对面有意义）', () => {
-  const properties = buildProperties({ document: sampleDocument(), selection: { kind: 'member', id: 1 } })
-  assert.equal(properties.surfaceThicknessEdit, undefined)
   assert.equal(
-    properties.rows.some((item) => item.label === t('workbench.properties.thickness')),
-    false,
+    properties.rows.find((item) => item.label === t('workbench.properties.thickness')).value,
+    '—',
   )
 })
 
-test('属性面板渲染：厚度只读——没有 mm 输入，只有「去指定」引导', () => {
+test('属性面板渲染：厚度只读，没有输入框', () => {
   const document = surfaceDocument()
   const root = renderDom(
     renderProperties({ document, selection: { kind: 'member', id: 60 } }),
@@ -318,9 +216,4 @@ test('属性面板渲染：厚度只读——没有 mm 输入，只有「去指�
   )
   assert.equal(findByClass(root, 'bio-properties-surface-thickness').length, 0)
   assert.equal(findByClass(root, 'bio-surface-thickness-input').length, 0)
-  assert.equal(
-    findByClass(root, 'bio-properties-goto-assign').length,
-    0,
-    '属性面板不再有去指定按钮',
-  )
 })

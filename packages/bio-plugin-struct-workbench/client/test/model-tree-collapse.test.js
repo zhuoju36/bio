@@ -62,7 +62,7 @@ test('模型树：首次打开只显示组头行（全部折叠，含施工阶�
   const { container, unmount } = mountTree(store)
 
   const groupHeaders = headers(container)
-  assert.equal(groupHeaders.length, 16, '十六个组头都在扁平数组里（P7.8 截面拆两组）')
+  assert.equal(groupHeaders.length, 17, '十七个组头都在扁平数组里（P7.8 截面拆三组）')
   assert.equal(itemRows(container).length, 0, '没有子行（10 个组头行 + 计数的语义）')
   assert.equal(
     find(container, (e) => e.className === 'bio-tree-row bio-tree-child-header'),

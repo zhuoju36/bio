@@ -33,6 +33,7 @@ import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { SURFACE_BEHAVIOR_LABELS } from './labels.js'
 import { createDialogKit } from './load-editor-dialog.js'
+import { findSectionById as findSectionByIdV8, sectionLabelOf } from './section-summary.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { localOffsetToGlobal, memberLocalFrame } from './offsets-local.js'
 import {
@@ -88,7 +89,7 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
   segments: 'struct.assign.member-segments',
   frameSection: 'struct.assign.frame-section',
   surfaceSection: 'struct.assign.surface-section',
-  material: 'struct.assign.material',
+  solidSection: 'struct.assign.solid-section',
   surfaceBehavior: 'struct.assign.surface-behavior',
   surfaceThickness: 'struct.assign.surface-thickness',
   jointCsys: 'struct.assign.joint-csys',
@@ -152,6 +153,11 @@ function plainHint(text) {
 function finiteId(value) {
   const id = Number(value)
   return Number.isInteger(id) && id > 0 ? id : undefined
+}
+
+/** v8 定义 id：非空字符串（`sec-1` / `mat-1`）。 */
+function definitionIdOf(value) {
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 /** 界面输入 → 有限数；空 / 非数字返回 undefined（不把空值当 0）。 */
@@ -1169,28 +1175,18 @@ export async function openMemberSegmentsAssignDialog(api, options = {}) {
 export function sectionOptionsOf(document, kind) {
   const collection =
     kind === 'surface'
-      ? Array.isArray(document?.surfaceSections)
-        ? document.surfaceSections
-        : []
-      : Array.isArray(document?.frameSections)
-        ? document.frameSections
-        : []
-  return collection.map((section) => ({
+      ? document?.surfaceSections
+      : kind === 'solid'
+        ? document?.solidSections
+        : document?.frameSections
+  const materials = Array.isArray(document?.materials) ? document.materials : []
+  return (Array.isArray(collection) ? collection : []).map((section) => ({
     value: String(section.id),
     label: t('workbench.assign.section-option', {
       id: String(section.id),
       name: String(section.name ?? ''),
-      dimensions: kind === 'surface' ? '' : sectionDimensions(section),
+      dimensions: sectionLabelOf(section, materials),
     }),
-  }))
-}
-
-/** 材料下拉选项。 */
-export function materialOptionsOf(document) {
-  const materials = Array.isArray(document?.materials) ? document.materials : []
-  return materials.map((material) => ({
-    value: String(material.id),
-    label: `#${String(material.id)} ${String(material.name ?? '')}`,
   }))
 }
 
@@ -1209,10 +1205,12 @@ async function openSectionAssignDialog(api, options, spec) {
   const ids = members.map((member) => finiteId(member.id)).filter((id) => id !== undefined)
   const document = options.document ?? view?.document
   const choices = sectionOptionsOf(document, spec.kind)
-  const common = new Set(members.map((member) => finiteId(member.sectionId)))
+  const common = new Set(members.map((member) => definitionIdOf(member.sectionId)).filter(Boolean))
   const initial = common.size === 1 ? String([...common][0]) : choices[0]?.value
   const dialogTitle = t(
-    `workbench.assign.${spec.kind === 'surface' ? 'surfaceSection' : 'frameSection'}.title`,
+    `workbench.assign.${
+      spec.kind === 'surface' ? 'surfaceSection' : spec.kind === 'solid' ? 'solidSection' : 'frameSection'
+    }.title`,
   )
   return openAssignDialog(api, {
     id: spec.dialogId,
@@ -1220,7 +1218,7 @@ async function openSectionAssignDialog(api, options, spec) {
     // `workbench.assign.section.action` 这个 key 在词条表里不存在（历史遗留），
     // 直接把它当参数会原样渲染成 "将workbench.assign.section.action."；标题本身
     // 就是动宾短语（指定框架截面 / 指定面截面），复用它做说明既连贯也不新增词条。
-    description: lead(spec.kind === 'surface' ? '面' : '框架', ids.length, dialogTitle),
+    description: lead(spec.kind === 'surface' ? '面' : spec.kind === 'solid' ? '体块' : '框架', ids.length, dialogTitle),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       if (choices.length === 0) {
@@ -1251,7 +1249,7 @@ async function openSectionAssignDialog(api, options, spec) {
       )
       return {
         validate() {
-          const id = finiteId(select.value)
+          const id = definitionIdOf(select.value)
           if (id === undefined) {
             return { ok: false, message: t('workbench.assign.section.invalid') }
           }
@@ -1291,67 +1289,11 @@ export function openSurfaceSectionAssignDialog(api, options = {}) {
   })
 }
 
-/** 材料对话框：框架 / 面 / 体块共用（`options.kindLabel` 只影响文案）。 */
-export async function openMaterialAssignDialog(api, options = {}) {
-  const view = options.view
-  const members = Array.isArray(options.members) ? options.members : []
-  if (members.length === 0) {
-    api?.notify?.(t('workbench.assign.empty-selection'), 'info')
-    return undefined
-  }
-  const ids = members.map((member) => finiteId(member.id)).filter((id) => id !== undefined)
-  const document = options.document ?? view?.document
-  const choices = materialOptionsOf(document)
-  const common = new Set(members.map((member) => finiteId(member.materialId)))
-  const initial = common.size === 1 ? String([...common][0]) : choices[0]?.value
-  const kindLabel = typeof options.kindLabel === 'string' ? options.kindLabel : '构件'
-  return openAssignDialog(api, {
-    id: ASSIGN_DIALOG_IDS.material,
-    title: t('workbench.assign.material.title'),
-    description: lead(kindLabel, ids.length, t('workbench.assign.material.action')),
-    confirmLabel: t('workbench.assign.apply'),
-    render: ({ kit, root }) => {
-      if (choices.length === 0) {
-        root.append(kit.note('assign-material-empty', t('workbench.assign.material.none')))
-      }
-      const select = kit.select({
-        options: choices,
-        value: initial,
-        className: 'assign-material-select',
-        width: ASSIGN_SELECT_WIDTH,
-      })
-      root.append(
-        kit.field({
-          label: t('workbench.assign.material.value'),
-          control: select,
-          row: true,
-          labelWidth: ASSIGN_LABEL_WIDTH,
-          help: t('workbench.assign.material.hint'),
-        }).element,
-      )
-      return {
-        validate() {
-          const id = finiteId(select.value)
-          if (id === undefined) {
-            return { ok: false, message: t('workbench.assign.material.invalid') }
-          }
-          return { ok: true, value: id }
-        },
-        async submit(materialId) {
-          if (!canEditModel(view, 'dialog-save')) {
-            return { ok: false, message: blockedNotice('dialog-save') }
-          }
-          const result = await submitMemberBatch(view, ids, { materialId })
-          if (result.ok !== true) return result
-          api.notify?.(
-            t('workbench.assign.material.done', { count: ids.length, id: materialId }),
-            'info',
-          )
-          options.onChanged?.()
-          return { ok: true, payload: result.payload }
-        },
-      }
-    },
+/** 「体块 → 体块截面…」（v8 SolidSection 只有 materialId；写入 member.sectionId）。 */
+export function openSolidSectionAssignDialog(api, options = {}) {
+  return openSectionAssignDialog(api, options, {
+    kind: 'solid',
+    dialogId: ASSIGN_DIALOG_IDS.solidSection,
   })
 }
 
@@ -1564,15 +1506,7 @@ export async function openSurfaceThicknessAssignDialog(api, options = {}) {
 }
 
 function findSectionById(document, id) {
-  const wanted = finiteId(id)
-  if (wanted === undefined) return undefined
-  const collections = [document?.surfaceSections, document?.frameSections]
-  for (const collection of collections) {
-    if (!Array.isArray(collection)) continue
-    const found = collection.find((section) => finiteId(section?.id) === wanted)
-    if (found !== undefined) return found
-  }
-  return undefined
+  return findSectionByIdV8(document, id)
 }
 
 /* ─────────────────────────── 节点坐标（P166） ─────────────────────────── */
@@ -1746,10 +1680,10 @@ export async function openFrameTaperAssignDialog(api, options = {}) {
   const jStation = taperStationAt(existing, 1)
   const choiceValues = new Set(choices.map((choice) => choice.value))
   const pickSection = (station) => {
-    const id = finiteId(station?.sectionId)
-    if (id !== undefined && choiceValues.has(String(id))) return String(id)
-    const fallback = finiteId(first?.sectionId)
-    if (fallback !== undefined && choiceValues.has(String(fallback))) return String(fallback)
+    const id = definitionIdOf(station?.sectionId)
+    if (id !== undefined && choiceValues.has(id)) return id
+    const fallback = definitionIdOf(first?.sectionId)
+    if (fallback !== undefined && choiceValues.has(fallback)) return fallback
     return choices[0]?.value
   }
   const initialI = pickSection(iStation)
@@ -1766,11 +1700,11 @@ export async function openFrameTaperAssignDialog(api, options = {}) {
   const currentText =
     existing === undefined
       ? t('workbench.assign.taper.current-none', {
-          id: String(finiteId(first?.sectionId) ?? '—'),
+          id: String(definitionIdOf(first?.sectionId) ?? '—'),
         })
       : t('workbench.assign.taper.current-taper', {
-          i: String(finiteId(iStation?.sectionId) ?? '—'),
-          j: String(finiteId(jStation?.sectionId) ?? '—'),
+          i: String(definitionIdOf(iStation?.sectionId) ?? '—'),
+          j: String(definitionIdOf(jStation?.sectionId) ?? '—'),
           kind: taperKindText(existing.kind),
           segments: String(initialSegments),
         })
@@ -1867,13 +1801,13 @@ export async function openFrameTaperAssignDialog(api, options = {}) {
           if (choices.length === 0) {
             return { ok: false, message: t('workbench.assign.taper.none') }
           }
-          const i = finiteId(iSelect.value)
-          const j = finiteId(jSelect.value)
+          const i = definitionIdOf(iSelect.value)
+          const j = definitionIdOf(jSelect.value)
           if (
             i === undefined ||
             j === undefined ||
-            !choices.some((choice) => choice.value === String(i)) ||
-            !choices.some((choice) => choice.value === String(j))
+            !choices.some((choice) => choice.value === i) ||
+            !choices.some((choice) => choice.value === j)
           ) {
             return { ok: false, message: t('workbench.assign.taper.invalid-section') }
           }
