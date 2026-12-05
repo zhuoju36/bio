@@ -1954,7 +1954,18 @@ export const DIALOG_FORM_STYLES = `
   /* 窄屏（< 560px 内容宽度）先收窄列表，给表单留出可读宽度。 */
   min-width: 120px;
 }
-.defs-list-title { color: var(--bio-text-dim); font-size: var(--bio-font-sm); font-weight: 600; }
+.defs-list-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bio-space-2);
+  min-height: var(--bio-control-sm);
+}
+.defs-list-title { color: var(--bio-text-dim); font-size: var(--bio-font-sm); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.defs-list-actions { flex: none; display: flex; align-items: center; gap: 2px; }
+.defs-icon-btn.is-danger { color: var(--bio-error-text); }
+.defs-icon-btn.is-danger:hover:not(:disabled) { color: var(--bio-error-text); }
 .defs-list {
   flex: 1 1 auto;
   min-height: 0;
