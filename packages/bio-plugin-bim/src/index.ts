@@ -21,11 +21,12 @@ export const BIM_PLUGIN_CAPABILITIES: readonly string[] = Object.freeze(['bim.vi
 /** 功能区页签 id。 */
 export const BIM_RIBBON_TAB_ID = 'bim'
 
-/** 三个面板 id（与 `client/index.js` 的 `BIM_PANEL_IDS` 一致）。 */
+/** 四个面板 id（与 `client/index.js` 的 `BIM_PANEL_IDS` 一致）。 */
 export const BIM_PANEL_IDS = Object.freeze({
   tree: 'bio-plugin-bim.model-tree',
   properties: 'bio-plugin-bim.properties',
   viewport: 'bio-plugin-bim.viewport',
+  clash: 'bio-plugin-bim.clash',
 })
 
 /** IFC 只读路由前缀（宿主插件 `bio-plugin-ifc` 提供）。 */
