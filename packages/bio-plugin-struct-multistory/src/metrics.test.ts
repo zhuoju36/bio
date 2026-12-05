@@ -2,17 +2,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
-  DocumentMember,
+  CoordinateMemberV8,
+  DocumentV8CoordinateSource,
   GroupV7,
   MetricResult,
   MetricSkip,
   MetricValue,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
   Provenance,
   SolveResult,
@@ -45,10 +45,10 @@ const PROVENANCE: Provenance = {
   timestamp: '2026-11-20T00:00:00+08:00',
 }
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
-  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
-  const document: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+function blankDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): ProjectDocumentV8 {
+  // 夹具仍用坐标写法（可读性最好），进产品前由构造核心 `documentV8FromCoordinates` 落成 v8
+  // （不经过打开迁移入口）。
+  const document: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: '层指标测试',
     units: 'SI',
@@ -59,9 +59,9 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     members: [],
     frameSections: [],
     surfaceSections: [],
+    solidSections: [],
     materials: [],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -72,10 +72,10 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     },
     ...overrides,
   }
-  return documentV7FromV6Shape(document).document
+  return documentV8FromCoordinates(document).document
 }
 
-function member(id: number, kind: DocumentMember['kind'], points: readonly Point3[]): DocumentMember {
+function member(id: number, kind: CoordinateMemberV8['kind'], points: readonly Point3[]): CoordinateMemberV8 {
   return { id, kind, points }
 }
 
@@ -120,7 +120,7 @@ const EMPTY_MODEL: AnalysisModel = { dofs: 6, nodes: [], elements: [] }
 const EMPTY_RESULT: SolveResult = solveResult({})
 
 /** 6 自由度、两层（0–4 / 4–8）的最小模型与文档。 */
-function twoStoreyDoc(members: readonly DocumentMember[], groups: readonly GroupV7[] = [storey(11, 0, 4), storey(12, 4, 4)]): ProjectDocumentV8 {
+function twoStoreyDoc(members: readonly CoordinateMemberV8[], groups: readonly GroupV7[] = [storey(11, 0, 4), storey(12, 4, 4)]): ProjectDocumentV8 {
   return blankDocument({ members, groups })
 }
 

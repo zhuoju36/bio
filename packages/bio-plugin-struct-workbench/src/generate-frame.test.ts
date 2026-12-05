@@ -14,22 +14,20 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentV8CoordinateSource, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import type { FrameGenerationOptions, StructDocumentChangedPayload } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
 
-/** 空工程（v7）：生成器就是要把规则框架加进这样一份还没有实体的文档。 */
-function emptyDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
-    formatVersion: FORMAT_VERSION,
+/** 空工程（v8 坐标构造输入）：生成器就是要把规则框架加进这样一份还没有实体的文档。 */
+function emptyDocument(): ProjectDocumentV8 {
+  const source: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: '空工程',
     units: 'SI',
@@ -40,9 +38,9 @@ function emptyDocument(): ProjectDocumentV7 {
     members: [],
     frameSections: [],
     surfaceSections: [],
+    solidSections: [],
     materials: [],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -55,7 +53,8 @@ function emptyDocument(): ProjectDocumentV7 {
         slabInplaneStiffness: false,
       },
     },
-  }).document
+  }
+  return documentV8FromCoordinates(source).document
 }
 
 function baseOptions(): FrameGenerationOptions {

@@ -5,12 +5,11 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
   hashAnalysisModel,
   hashStagedAnalysis,
 } from '@building-in-one/bio-struct-analysis'
@@ -19,17 +18,17 @@ import type {
   AnalysisType,
   CheckSpec,
   StagedConstructionStage,
+  DocumentV8CoordinateSource,
   ElementEndForceBasis,
   ElementLocalEndForces,
-  MaterialDef,
-  ProjectDocument,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  FrameSection,
+  ProjectDocumentV8,
   SolveOptions,
   SolveResult,
+  StructMaterial,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
-import { deriveAnalysisModel } from '@building-in-one/bio-struct-model'
+import { deriveAnalysisModelV8 } from '@building-in-one/bio-struct-model'
 
 import { StructWorkbench } from './workbench.ts'
 
@@ -47,14 +46,24 @@ import { StructWorkbench } from './workbench.ts'
 
 /* ─────────────────────────── 文档夹具 ─────────────────────────── */
 
-/** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
-function openV7(document: ProjectDocument): ProjectDocumentV7 {
-  return documentV7FromV6Shape(document).document
+/** 打开前把坐标形状夹具构造为 v8（打开只接受 v8）。 */
+function openV8(document: DocumentV8CoordinateSource): ProjectDocumentV8 {
+  return documentV8FromCoordinates(document).document
 }
 
-
-const SECTION: FrameSectionDef = { id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
-const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const SECTION: FrameSection = {
+  id: 'sec-2',
+  name: '梁 300×600',
+  family: 'frame',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-3', shape: 'rect', width: 0.3, height: 0.6 }],
+}
+const MATERIAL: StructMaterial = {
+  id: 'mat-3',
+  name: 'C30',
+  kind: 'concrete',
+  elastic: { E: 3.0e7, nu: 0.2, density: 25 },
+}
 
 /**
  * 两根首尾相接的悬臂梁：结点 1（固定）— 2 — 3。
@@ -64,14 +73,13 @@ const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 
  */
 function twoStageDocument(overrides: {
   readonly includeSecondStage?: boolean
-} = {}): ProjectDocument {
+} = {}): DocumentV8CoordinateSource {
   const stages: readonly StagedConstructionStage[] = [
     { name: '阶段 1', activates: [1], loads: [{ pattern: 'w1', factor: 1 }] },
     { name: '阶段 2', activates: [2], loads: [{ pattern: 'w2', factor: 1 }] },
   ]
   const usedStages = overrides.includeSecondStage === false ? stages.slice(0, 1) : stages
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '阶段化悬臂',
     units: 'SI',
@@ -84,8 +92,7 @@ function twoStageDocument(overrides: {
         id: 1,
         kind: 'frame',
         name: 'S1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: SECTION.id,
         points: [
           [0, 0, 0],
           [3, 0, 0],
@@ -95,8 +102,7 @@ function twoStageDocument(overrides: {
         id: 2,
         kind: 'frame',
         name: 'S2',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: SECTION.id,
         points: [
           [3, 0, 0],
           [6, 0, 0],
@@ -105,6 +111,7 @@ function twoStageDocument(overrides: {
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [MATERIAL],
     groups: [],
     supports: [{ id: 5, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
@@ -147,15 +154,15 @@ function twoStageDocument(overrides: {
 }
 
 /** 取/替换文档里的阶段序列（v4：staged-construction 工况的 spec.stages）。 */
-function stagesOf(document: ProjectDocument): readonly StagedConstructionStage[] {
+function stagesOf(document: DocumentV8CoordinateSource): readonly StagedConstructionStage[] {
   const staged = document.loadCases.find((candidate) => candidate.type === 'staged-construction')
   return staged !== undefined && staged.type === 'staged-construction' ? staged.spec.stages : []
 }
 
 function withStages(
-  document: ProjectDocument,
+  document: DocumentV8CoordinateSource,
   stages: readonly StagedConstructionStage[],
-): ProjectDocument {
+): DocumentV8CoordinateSource {
   return {
     ...document,
     loadCases: document.loadCases.map((candidate) =>
@@ -167,7 +174,7 @@ function withStages(
 }
 
 /** 去掉施工阶段：没有任何 staged-construction 工况。 */
-function withoutStages(document: ProjectDocument): ProjectDocument {
+function withoutStages(document: DocumentV8CoordinateSource): DocumentV8CoordinateSource {
   return {
     ...document,
     loadCases: document.loadCases.filter((candidate) => candidate.type !== 'staged-construction'),
@@ -301,7 +308,7 @@ function frame3dEndForces(
 
 test('阶段求解：独立解每阶段子模型，位移按 id 累加并给新结点补刚体延伸', async () => {
   const document = twoStageDocument()
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const full = derived.model
   const solver = stagedFakeSolver({
     dofs: full.dofs,
@@ -323,7 +330,7 @@ test('阶段求解：独立解每阶段子模型，位移按 id 累加并给新�
     },
   })
   const workbench = createWorkbench(solver)
-  workbench.open(openV7(document))
+  workbench.open(openV8(document))
   const run = await workbench.runStaged()
   assert.equal(run.stages.length, 2)
 
@@ -345,7 +352,7 @@ test('阶段求解：独立解每阶段子模型，位移按 id 累加并给新�
 
 test('阶段求解：端力按单元 id 累加，新单元只有本阶段起才有端力', async () => {
   const document = twoStageDocument()
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const full = derived.model
   const solver = stagedFakeSolver({
     dofs: full.dofs,
@@ -366,7 +373,7 @@ test('阶段求解：端力按单元 id 累加，新单元只有本阶段起才�
     }),
   })
   const workbench = createWorkbench(solver)
-  workbench.open(openV7(document))
+  workbench.open(openV8(document))
   const run = await workbench.runStaged()
   const [stage1, stage2] = run.stages
   assert.ok(stage1 !== undefined && stage2 !== undefined)
@@ -398,7 +405,7 @@ test('纯激活阶段（无荷载）：用空增量工况求零增量，不把"�
     stage.name === '阶段 2' ? { ...stage, loads: [] } : stage,
   )
   const pureActivationDocument = withStages(document, stages)
-  const derived = deriveAnalysisModel(pureActivationDocument)
+  const derived = deriveAnalysisModelV8(openV8(pureActivationDocument))
   assert.equal(derived.stages?.[1]?.model.cases, undefined, '派生的纯激活阶段不生成工况')
   const full = derived.model
   const solver = stagedFakeSolver({
@@ -408,7 +415,7 @@ test('纯激活阶段（无荷载）：用空增量工况求零增量，不把"�
     }),
   })
   const workbench = createWorkbench(solver)
-  workbench.open(openV7(pureActivationDocument))
+  workbench.open(openV8(pureActivationDocument))
   const run = await workbench.runStaged()
   // 编排层给纯激活阶段补了一条空增量工况（名字 = 阶段名），求解器能看到它。
   assert.deepEqual(
@@ -422,7 +429,7 @@ test('纯激活阶段（无荷载）：用空增量工况求零增量，不把"�
 
 test('阶段缓存：与一次性结果分槽，两种运行模式互不顶替', async () => {
   const document = twoStageDocument()
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const full = derived.model
   const solver = stagedFakeSolver({
     dofs: full.dofs,
@@ -431,7 +438,7 @@ test('阶段缓存：与一次性结果分槽，两种运行模式互不顶替',
     }),
   })
   const workbench = createWorkbench(solver)
-  workbench.open(openV7(document))
+  workbench.open(openV8(document))
 
   const staged = await workbench.runStaged()
   // 阶段结果只写阶段槽：一次性槽仍是空的。
@@ -466,7 +473,7 @@ test('阶段缓存：与一次性结果分槽，两种运行模式互不顶替',
 
 test('阶段缓存：文档编辑后阶段结果过期（stagedResult 为空、stagedStale 为 true）', async () => {
   const document = twoStageDocument()
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const full = derived.model
   const solver = stagedFakeSolver({
     dofs: full.dofs,
@@ -475,20 +482,23 @@ test('阶段缓存：文档编辑后阶段结果过期（stagedResult 为空、s
     }),
   })
   const workbench = createWorkbench(solver)
-  workbench.open(openV7(document))
+  workbench.open(openV8(document))
   const staged = await workbench.runStaged()
   assert.equal(workbench.stagedStale, false)
 
   // 改截面（影响阶段子 IR 的 props → 阶段哈希变化）。
   workbench.edit((store) => {
-    store.updateFrameSection(2, { ...SECTION, params: { b: 0.3, h: 0.7 } })
+    store.updateFrameSection(SECTION.id, {
+      ...SECTION,
+      parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-3', shape: 'rect', width: 0.3, height: 0.7 }],
+    })
   })
   assert.equal(workbench.stagedResult(), undefined, '过期结果绝不返回')
   assert.equal(workbench.stagedStale, true)
 
   // 改回去：哈希回到原值，结果重新可用（撤销不需要重算）。
   workbench.edit((store) => {
-    store.updateFrameSection(2, SECTION)
+    store.updateFrameSection(SECTION.id, SECTION)
   })
   assert.equal(workbench.stagedResult(), staged)
   assert.equal(workbench.stagedStale, false)
@@ -496,7 +506,7 @@ test('阶段缓存：文档编辑后阶段结果过期（stagedResult 为空、s
 
 test('阶段求解：文档没有施工阶段时显式失败（不存在"0 个阶段"的运行）', async () => {
   const document = twoStageDocument()
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const full = derived.model
   const solver = stagedFakeSolver({
     dofs: full.dofs,
@@ -505,7 +515,7 @@ test('阶段求解：文档没有施工阶段时显式失败（不存在"0 个�
     }),
   })
   const workbench = createWorkbench(solver)
-  workbench.open(openV7(withoutStages(document)))
+  workbench.open(openV8(withoutStages(document)))
   await assert.rejects(() => workbench.runStaged(), /documentStages-missing/)
 })
 
@@ -513,7 +523,7 @@ test('阶段求解：没有阶段语义的分析类型（arc-length）+ 阶段�
   const document = twoStageDocument()
   // v4：弧长法是 nonlinear-static 的求解策略，与 staged-construction 是两个
   // 分析主体 → 派生投影显式拒绝（P2 才会表达"非线性阶段"）。
-  const arcLength: ProjectDocument = {
+  const arcLength: DocumentV8CoordinateSource = {
     ...document,
     loadCases: [
       ...document.loadCases,
@@ -532,15 +542,15 @@ test('阶段求解：没有阶段语义的分析类型（arc-length）+ 阶段�
       },
     ],
   }
-  const derived = deriveAnalysisModel(twoStageDocument())
+  const derived = deriveAnalysisModelV8(openV8(twoStageDocument()))
   const solver = stagedFakeSolver({ dofs: derived.model.dofs, script: () => ({ displacements: [] }) })
   const workbench = createWorkbench(solver)
-  assert.throws(() => workbench.open(openV7(arcLength)), /多种分析主体|stage-analysis-type-unsupported/)
+  assert.throws(() => workbench.open(openV8(arcLength)), /多种分析主体|stage-analysis-type-unsupported/)
 })
 
 test('阶段限制：rigidDiaphragm + 阶段在打开时拒绝（不按全模型隔板算）', () => {
   const document = twoStageDocument()
-  const withDiaphragm: ProjectDocument = {
+  const withDiaphragm: DocumentV8CoordinateSource = {
     ...document,
     analysisConfig: {
       ...document.analysisConfig!,
@@ -551,15 +561,15 @@ test('阶段限制：rigidDiaphragm + 阶段在打开时拒绝（不按全模型
       },
     },
   }
-  const derived = deriveAnalysisModel(twoStageDocument())
+  const derived = deriveAnalysisModelV8(openV8(twoStageDocument()))
   const solver = stagedFakeSolver({ dofs: derived.model.dofs, script: () => ({ displacements: [] }) })
   const workbench = createWorkbench(solver)
-  assert.throws(() => workbench.open(openV7(withDiaphragm)), /stage-with-rigid-diaphragm/)
+  assert.throws(() => workbench.open(openV8(withDiaphragm)), /stage-with-rigid-diaphragm/)
 })
 
 test('阶段限制：宽松打开后 runStaged 仍被分析禁令拒绝（不会悄悄按全模型算）', async () => {
   const document = twoStageDocument()
-  const withDiaphragm: ProjectDocument = {
+  const withDiaphragm: DocumentV8CoordinateSource = {
     ...document,
     analysisConfig: {
       ...document.analysisConfig!,
@@ -570,10 +580,10 @@ test('阶段限制：宽松打开后 runStaged 仍被分析禁令拒绝（不会
       },
     },
   }
-  const derived = deriveAnalysisModel(twoStageDocument())
+  const derived = deriveAnalysisModelV8(openV8(twoStageDocument()))
   const solver = stagedFakeSolver({ dofs: derived.model.dofs, script: () => ({ displacements: [] }) })
   const workbench = createWorkbench(solver)
-  workbench.open(openV7(withDiaphragm), { mode: 'editable' })
+  workbench.open(openV8(withDiaphragm), { mode: 'editable' })
   await assert.rejects(() => workbench.runStaged(), /只能编辑/)
   assert.equal(workbench.stagedResult(), undefined)
 })
@@ -598,7 +608,7 @@ test('阶段结果：同时存在一次性结果时 runChecks 用一次性（阶
   }
   checks.register(spec)
   const document = twoStageDocument()
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const full = derived.model
   const solver = stagedFakeSolver({
     dofs: full.dofs,
@@ -607,7 +617,7 @@ test('阶段结果：同时存在一次性结果时 runChecks 用一次性（阶
     }),
   })
   const workbench = createWorkbench(solver, { checks })
-  workbench.open(openV7(document))
+  workbench.open(openV8(document))
   await workbench.run()
   await workbench.runStaged()
   const results = workbench.runChecks()
@@ -629,7 +639,7 @@ test('阶段结果：runChecks 全部 skipped + 原因（施工阶段结果不�
   }
   checks.register(spec)
   const document = twoStageDocument()
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const full = derived.model
   const solver = stagedFakeSolver({
     dofs: full.dofs,
@@ -638,7 +648,7 @@ test('阶段结果：runChecks 全部 skipped + 原因（施工阶段结果不�
     }),
   })
   const workbench = createWorkbench(solver, { checks })
-  workbench.open(openV7(document))
+  workbench.open(openV8(document))
 
   // 只有阶段结果、还没有一次性结果：不能算使用阶段验算，也不能静默空数组。
   await workbench.runStaged()
@@ -658,7 +668,7 @@ test('阶段求解：deactivateGroups 在分析入口被显式拒绝（拆除不
   // 里且没有生产调用方，`runStaged` 只跑文档级 `check()`——含拆除的阶段会"求解成功"
   // 而拆除被忽略（inputHash 与无拆除相同）。这里钉住"求解入口真的拒绝"。
   const base = twoStageDocument()
-  const grouped: ProjectDocument = {
+  const grouped: DocumentV8CoordinateSource = {
     ...base,
     groups: [
       { id: 40, kind: 'user', name: '已建部分', membership: 'explicit', attributes: {} },
@@ -671,7 +681,7 @@ test('阶段求解：deactivateGroups 在分析入口被显式拒绝（拆除不
     { name: '阶段 1', activates: [1], loads: [{ pattern: 'w1', factor: 1 }] },
     { name: '阶段 2', activates: [2], deactivateGroups: [40] },
   ])
-  const dofs = deriveAnalysisModel(document).model.dofs
+  const dofs = deriveAnalysisModelV8(openV8(document)).model.dofs
   const solver = stagedFakeSolver({
     dofs,
     script: () => {
@@ -679,7 +689,7 @@ test('阶段求解：deactivateGroups 在分析入口被显式拒绝（拆除不
     },
   })
   const workbench = createWorkbench(solver)
-  workbench.open(openV7(document))
+  workbench.open(openV8(document))
   await assert.rejects(workbench.runStaged(), /拆除|deactivation/i)
   assert.equal(solver.calls.length, 0, '门禁失败时不应调用求解器')
 })

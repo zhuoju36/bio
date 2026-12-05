@@ -2,17 +2,18 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import type {
+  CoordinateMemberV8,
   DocumentLoadCase,
-  DocumentMember,
+  DocumentV8CoordinateSource,
+  FrameSection,
   LoadPattern,
   LoadPatternV7,
-  MaterialDef,
   ProjectDocument,
-  FrameSectionDef,
-  SurfaceSectionDef,
+  StructMaterial,
+  SurfaceSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -27,16 +28,16 @@ import {
 } from './loads.ts'
 
 /**
- * 测试里的 `LoadService.document()` 仍是 v6 只读投影（工作台接口未迁移），
- * 与产品 `analysis.document()` 同一出口；编辑后的断言仍读 v7 文档。
+ * 测试里的 `LoadService.document()` 是 v8（当前唯一文档出口）；需要"控制点坐标"
+ * 这类 v6 可读性断言时，用 `test-only` 的只读投影（不得写回文档）。
  */
 function legacyDocument(store: StructModelStore): ProjectDocument {
-  return toV6View(store.documentV7())
+  return toV6View(store.documentV8())
 }
 
 /** 按 id 找荷载样式（`getPattern` 已在 v7 删除，样式在文档里）。 */
 function patternOf(store: StructModelStore, id: number): LoadPatternV7 | undefined {
-  return store.documentV7().patterns.find((pattern) => pattern.id === id)
+  return store.documentV8().patterns.find((pattern) => pattern.id === id)
 }
 
 /**
@@ -54,14 +55,21 @@ function patternOf(store: StructModelStore, id: number): LoadPatternV7 | undefin
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const COLUMN_SECTION: FrameSectionDef = {
-  id: 4,
+const COLUMN_SECTION: FrameSection = {
+  id: 'sec-4',
   name: '柱 400×400',
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
+  family: 'frame',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-6', shape: 'rect', width: 0.4, height: 0.4 }],
 }
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+// v8 材料对象：E kPa、density kN/m³（ADR-0059 §1）。
+const C30: StructMaterial = {
+  id: 'mat-6',
+  name: 'C30',
+  kind: 'concrete',
+  elastic: { E: 3.0e7, nu: 0.2, density: 25 },
+}
 
 const SUPPORT: Support = {
   id: 7,
@@ -74,7 +82,7 @@ const SUPPORT: Support = {
  *
  * 工况是刻意留下的：删除样式的保护要靠"仍被引用"才触发。
  */
-function baseDocument(): ProjectDocument {
+function baseDocument(): DocumentV8CoordinateSource {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -87,7 +95,6 @@ function baseDocument(): ProjectDocument {
     { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '荷载编辑端点',
     units: 'SI',
@@ -100,8 +107,7 @@ function baseDocument(): ProjectDocument {
         id: 1,
         kind: 'frame',
         name: 'C1',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: COLUMN_SECTION.id,
         points: [
           [0, 0, 0],
           [0, 0, 4],
@@ -110,6 +116,7 @@ function baseDocument(): ProjectDocument {
     ],
     frameSections: [COLUMN_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [SUPPORT],
@@ -129,22 +136,25 @@ function baseDocument(): ProjectDocument {
 }
 
 function createService(): LoadService & { store: StructModelStore } {
-  const store = StructModelStore.from(documentV7FromV6Shape(baseDocument()).document)
+  const store = StructModelStore.from(documentV8FromCoordinates(baseDocument()).document)
   return {
     store,
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => mutate(store),
   }
 }
 
-const SLAB_SECTION: SurfaceSectionDef = {
-  id: 8,
+const SLAB_SECTION: SurfaceSection = {
+  id: 'sec-8',
   name: '板 t=200',
-  params: { thickness: 0.2 },
+  family: 'surface',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-6', shape: 'rect', width: 0.2, height: 0.2 }],
+  thickness: 0.2,
 }
 
 /** 柱 + 一块 6×4 m 的四角面（温度入口要能落到面构件上）。 */
-function surfaceDocument(behavior?: 'shell' | 'plate' | 'membrane' | 'none'): ProjectDocument {
+function surfaceDocument(behavior?: 'shell' | 'plate' | 'membrane' | 'none'): DocumentV8CoordinateSource {
   const base = baseDocument()
   return {
     ...base,
@@ -156,11 +166,6 @@ function surfaceDocument(behavior?: 'shell' | 'plate' | 'membrane' | 'none'): Pr
         kind: 'surface',
         name: 'S1',
         sectionId: SLAB_SECTION.id,
-        materialId: C30.id,
-        points: [
-          [0, 0, 0],
-          [6, 0, 4],
-        ],
         corners: [
           [0, 0, 0],
           [6, 0, 0],
@@ -175,19 +180,19 @@ function surfaceDocument(behavior?: 'shell' | 'plate' | 'membrane' | 'none'): Pr
 }
 
 function createSurfaceService(): LoadService & { store: StructModelStore } {
-  const store = StructModelStore.from(documentV7FromV6Shape(surfaceDocument()).document)
+  const store = StructModelStore.from(documentV8FromCoordinates(surfaceDocument()).document)
   return {
     store,
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => mutate(store),
   }
 }
 
-function createServiceFrom(document: ProjectDocument): LoadService & { store: StructModelStore } {
-  const store = StructModelStore.from(documentV7FromV6Shape(document).document)
+function createServiceFrom(document: DocumentV8CoordinateSource): LoadService & { store: StructModelStore } {
+  const store = StructModelStore.from(documentV8FromCoordinates(document).document)
   return {
     store,
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => mutate(store),
   }
 }
@@ -407,7 +412,7 @@ test('温度荷载：只导荷面 / 三角面不作为 apply 目标（与客户�
 
   const triangle = {
     ...base,
-    members: base.members.map((member): DocumentMember =>
+    members: base.members.map((member): CoordinateMemberV8 =>
       member.id === 2
         ? {
             ...member,
@@ -750,7 +755,7 @@ test('新建样式：其中的每条荷载都走与 addLoad 相同的入口守�
     assert.match(result.error.message, /构件 #999 不存在/)
   }
   assert.equal(
-    service.store.documentV7().patterns.some((candidate) => candidate.name === '带坏荷载的样式'),
+    service.store.documentV8().patterns.some((candidate) => candidate.name === '带坏荷载的样式'),
     false,
     '逐条校验失败时不得留下半截样式',
   )
@@ -1124,7 +1129,7 @@ test('新建组合：linear-add 引用非线性工况是 error（就地拒绝，
  */
 function multiMemberService() {
   const base = baseDocument()
-  const document: ProjectDocument = {
+  const document: DocumentV8CoordinateSource = {
     ...base,
     nextId: 30,
     members: [
@@ -1133,8 +1138,7 @@ function multiMemberService() {
         id: 2,
         kind: 'frame',
         name: 'B1',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: COLUMN_SECTION.id,
         points: [
           [0, 0, 4],
           [6, 0, 4],
@@ -1154,10 +1158,10 @@ function multiMemberService() {
       { id: 11, name: '活载', kind: 'live', loads: [] },
     ],
   }
-  const store = StructModelStore.from(documentV7FromV6Shape(document).document)
+  const store = StructModelStore.from(documentV8FromCoordinates(document).document)
   return {
     store,
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate: (store: StructModelStore) => void) => mutate(store),
   } satisfies LoadService & { store: StructModelStore }
 }
@@ -1226,7 +1230,7 @@ test('apply：混合选择只处理兼容对象，跳过计数并可读原因', 
 
 test('apply：targets.joints 坐标数组已删除 → 4xx，指向 jointIds', () => {
   const service = multiMemberService()
-  const before = service.store.documentV7()
+  const before = service.store.documentV8()
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
@@ -1239,7 +1243,7 @@ test('apply：targets.joints 坐标数组已删除 → 4xx，指向 jointIds', (
   assert.equal(result.error.code, 'targets-joints-coordinates-removed')
   assert.equal(result.error.field, 'targets.joints')
   assert.match(result.error.message, /jointIds/)
-  assert.deepEqual(service.store.documentV7(), before, '被拒请求不写文档')
+  assert.deepEqual(service.store.documentV8(), before, '被拒请求不写文档')
 })
 
 test('apply：节点目标直接按 joint 身份写入（不再换成构件端点）', () => {
@@ -1264,7 +1268,7 @@ test('apply：节点目标直接按 joint 身份写入（不再换成构件端�
 
 test('apply：节点荷载带构件 / 面目标 → 4xx（没有位置概念，只能施加到结点）', () => {
   const service = multiMemberService()
-  const before = service.store.documentV7()
+  const before = service.store.documentV8()
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
@@ -1277,7 +1281,7 @@ test('apply：节点荷载带构件 / 面目标 → 4xx（没有位置概念，�
   assert.equal(result.error.code, 'nodal-load-position-removed')
   assert.equal(result.error.field, 'targets.memberIds')
   assert.match(result.error.message, /节点荷载没有位置概念/)
-  assert.deepEqual(service.store.documentV7(), before, '被拒请求不写文档')
+  assert.deepEqual(service.store.documentV8(), before, '被拒请求不写文档')
 })
 
 test('apply：强制位移带 end 位置键 → 4xx（v6 的端部锚点已删除）', () => {
@@ -1300,13 +1304,13 @@ test('apply：强制位移带 end 位置键 → 4xx（v6 的端部锚点已删�
 test('apply：孤立节点 / 没有构件端点 → 显式拒绝（不静默丢掉钢筋？不，不静默丢荷载）', () => {
   const service = multiMemberService()
   const base = legacyDocument(service.store)
-  const baseJointCount = service.store.documentV7().joints.length
+  const baseJointCount = service.store.documentV8().joints.length
   let isolatedJointId = 0
   service.store.transaction('加孤立节点', () => {
     // v7：孤立结点就是没有被构件引用的 joint，按坐标建点时返回持久 id。
     isolatedJointId = service.store.addJoint([9, 9, 9])
   })
-  assert.equal(service.store.documentV7().joints.length, baseJointCount + 1)
+  assert.equal(service.store.documentV8().joints.length, baseJointCount + 1)
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
@@ -1358,7 +1362,7 @@ test('跨内集中力：打断 + 节点荷载同一事务，一步撤销', () =>
   ])
   // 荷载锚在打断点（v7：新建 joint 的持久 id）。
   const splitJoint = service.store
-    .documentV7()
+    .documentV8()
     .joints.find((joint) => Math.abs(joint.coords[0] - 2.4) < 1e-9)
   assert.ok(splitJoint !== undefined)
   const loads = patternOf(service.store, 11)?.loads ?? []
@@ -1369,7 +1373,7 @@ test('跨内集中力：打断 + 节点荷载同一事务，一步撤销', () =>
   })
   // 一步撤销：几何与荷载同时回退。
   assert.equal(service.store.undo(), true)
-  assert.equal(service.store.documentV7().members.length, 2)
+  assert.equal(service.store.documentV8().members.length, 2)
   assert.equal(patternOf(service.store, 11)?.loads.length, 0)
 })
 
@@ -1386,7 +1390,7 @@ test('跨内集中力：位置在端点 → 不打断，直接端部节点荷载
   if (!result.ok || result.action !== 'apply-span-point') return
   assert.equal(result.counts.split, 0)
   assert.equal(result.counts.reused, 1, '端点已有结点 → 复用')
-  assert.equal(service.store.documentV7().members.length, 2, '没有新建构件')
+  assert.equal(service.store.documentV8().members.length, 2, '没有新建构件')
   assert.deepEqual(patternOf(service.store, 11)?.loads.at(-1), {
     kind: 'nodal',
     joint: 2,
@@ -1396,7 +1400,7 @@ test('跨内集中力：位置在端点 → 不打断，直接端部节点荷载
 
 test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
   const base = baseDocument()
-  const document: ProjectDocument = {
+  const document: DocumentV8CoordinateSource = {
     ...base,
     members: [
       ...base.members,
@@ -1404,8 +1408,7 @@ test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
         id: 2,
         kind: 'frame',
         name: '悬臂',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: COLUMN_SECTION.id,
         points: [
           [0, 0, 2],
           [2, 0, 2],
@@ -1413,10 +1416,10 @@ test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
       },
     ],
   }
-  const store = StructModelStore.from(documentV7FromV6Shape(document).document)
+  const store = StructModelStore.from(documentV8FromCoordinates(document).document)
   const service = {
     store,
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate: (target: StructModelStore) => void) => mutate(store),
   } satisfies LoadService & { store: StructModelStore }
   const result = loadsRequest(service, {
@@ -1430,7 +1433,7 @@ test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
   if (!result.ok || result.action !== 'apply-span-point') return
   assert.equal(result.counts.split, 0)
   assert.equal(result.counts.reused, 1)
-  assert.equal(store.documentV7().members.length, 2)
+  assert.equal(store.documentV8().members.length, 2)
   assert.match(result.notes.join(' '), /已有结点/)
 })
 

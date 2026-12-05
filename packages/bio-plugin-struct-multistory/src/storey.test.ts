@@ -2,8 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, GroupV7, Point3, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type {
+  CoordinateMemberV8,
+  DocumentV8CoordinateSource,
+  GroupV7,
+  Point3,
+  ProjectDocumentV8,
+} from '@building-in-one/bio-struct-analysis'
 
 import {
   PROPOSED_STOREY_ID,
@@ -24,10 +30,10 @@ import {
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
-  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
-  const document: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+function blankDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): ProjectDocumentV8 {
+  // 夹具仍用坐标写法（可读性最好），进产品前由构造核心 `documentV8FromCoordinates` 落成 v8
+  // （不经过打开迁移入口）。
+  const document: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: '楼层测试',
     units: 'SI',
@@ -38,9 +44,9 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     members: [],
     frameSections: [],
     surfaceSections: [],
+    solidSections: [],
     materials: [],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -51,10 +57,10 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     },
     ...overrides,
   }
-  return documentV7FromV6Shape(document).document
+  return documentV8FromCoordinates(document).document
 }
 
-function member(id: number, kind: DocumentMember['kind'], points: readonly Point3[]): DocumentMember {
+function member(id: number, kind: CoordinateMemberV8['kind'], points: readonly Point3[]): CoordinateMemberV8 {
   return { id, kind, points }
 }
 

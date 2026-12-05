@@ -9,20 +9,19 @@ import { Context } from 'cordis'
 import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
   caseResultOf,
   firstOutcomeOfKind,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
+  DocumentV8CoordinateSource,
+  FrameSection,
   LoadPattern,
-  MaterialDef,
-  ProjectDocument,
-  FrameSectionDef,
+  ProjectDocumentV8,
   SolveResult,
+  StructMaterial,
   Support,
-  ProjectDocumentV7,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 
@@ -65,22 +64,29 @@ const SKIP =
 
 /* ─────────────────────────── 门式刚架文档 ─────────────────────────── */
 
-const COLUMN_SECTION: FrameSectionDef = {
-  id: 4,
+const COLUMN_SECTION: FrameSection = {
+  id: 'sec-4',
   name: '柱 400×400',
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
+  family: 'frame',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-6', shape: 'rect', width: 0.4, height: 0.4 }],
 }
 
-const BEAM_SECTION: FrameSectionDef = {
-  id: 5,
+const BEAM_SECTION: FrameSection = {
+  id: 'sec-5',
   name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
+  family: 'frame',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-6', shape: 'rect', width: 0.3, height: 0.6 }],
 }
 
-/** 带质量密度的 C30：自重工况与质量源都要求 density（kg/m³）。 */
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
+/** 带质量密度的 C30：自重工况与质量源都要求 density（v8：kg/m³ → kN/m³）。 */
+const C30: StructMaterial = {
+  id: 'mat-6',
+  name: 'C30',
+  kind: 'concrete',
+  elastic: { E: 3.0e7, nu: 0.2, density: (2500 * 9.80665) / 1000 },
+}
 
 function support(id: number, member: number, end: 'i' | 'j'): Support {
   return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
@@ -97,11 +103,11 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
  *  - 风载：ΣRx = −20 000 N，ΣRz = 0；
  *  - 基本组合：ΣRz = 1.2 × 180 000 = 216 000 N，ΣRx = 1.4 × (−20 000) = −28 000 N。
  */
-function portalFrameDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(portalFrameDocumentV6()).document
+function portalFrameDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(portalFrameSource()).document
 }
 
-function portalFrameDocumentV6(): ProjectDocument {
+function portalFrameSource(): DocumentV8CoordinateSource {
   const loadPatterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -122,7 +128,6 @@ function portalFrameDocumentV6(): ProjectDocument {
   ]
 
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '门式刚架（workbench 真机集成）',
     units: 'SI',
@@ -135,8 +140,7 @@ function portalFrameDocumentV6(): ProjectDocument {
         id: 1,
         kind: 'frame',
         name: 'C1',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: COLUMN_SECTION.id,
         points: [
           [0, 0, 0],
           [0, 0, 4],
@@ -146,8 +150,7 @@ function portalFrameDocumentV6(): ProjectDocument {
         id: 2,
         kind: 'frame',
         name: 'C2',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: COLUMN_SECTION.id,
         points: [
           [6, 0, 0],
           [6, 0, 4],
@@ -157,8 +160,7 @@ function portalFrameDocumentV6(): ProjectDocument {
         id: 3,
         kind: 'frame',
         name: 'B1',
-        sectionId: 5,
-        materialId: 6,
+        sectionId: BEAM_SECTION.id,
         points: [
           [0, 0, 4],
           [6, 0, 4],
@@ -167,6 +169,7 @@ function portalFrameDocumentV6(): ProjectDocument {
     ],
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [support(7, 1, 'i'), support(8, 2, 'i')],
@@ -216,7 +219,7 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
   const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
 
   try {
-    ctx.structAnalysis.open(documentV7FromV6Shape(portalFrameDocument()).document)
+    ctx.structAnalysis.open(portalFrameDocument())
 
     const report = ctx.structAnalysis.check()
     assert.equal(report.ok, true, `打开文档不应有 error：${JSON.stringify(report.issues)}`)
@@ -313,21 +316,20 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
 function pDeltaColumnDocument(
   analysisType: 'linear' | 'p-delta',
   ratio: number,
-): ProjectDocumentV7 {
-  return documentV7FromV6Shape(pDeltaColumnDocumentV6(analysisType, ratio)).document
+): ProjectDocumentV8 {
+  return documentV8FromCoordinates(pDeltaColumnSource(analysisType, ratio)).document
 }
 
-function pDeltaColumnDocumentV6(
+function pDeltaColumnSource(
   analysisType: 'linear' | 'p-delta',
   ratio: number,
-): ProjectDocument {
+): DocumentV8CoordinateSource {
   const E = 3.0e10
   const I = 0.4 ** 4 / 12
   const L = 4
   const pCr = (Math.PI ** 2 * E * I) / (4 * L ** 2)
   const p = ratio * pCr
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '悬臂柱 P-Δ（workbench 真机集成）',
     units: 'SI',
@@ -340,8 +342,7 @@ function pDeltaColumnDocumentV6(
         id: 1,
         kind: 'frame',
         name: 'C1',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: COLUMN_SECTION.id,
         points: [
           [0, 0, 0],
           [0, 0, L],
@@ -350,6 +351,7 @@ function pDeltaColumnDocumentV6(
     ],
     frameSections: [COLUMN_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [support(7, 1, 'i')],
@@ -424,13 +426,13 @@ test('真机：P-Δ 端到端（文档 → 派生 → 求解），放大系数�
 
   try {
     // 先跑同一几何的线性解，作为放大系数的基准。
-    ctx.structAnalysis.open(documentV7FromV6Shape(pDeltaColumnDocument('linear', 0.5)).document)
+    ctx.structAnalysis.open(pDeltaColumnDocument('linear', 0.5))
     const linear = await ctx.structAnalysis.run()
     const uLinear = Math.abs(
       caseResultOf(linear.result, '柱顶荷载')?.displacements?.[6] ?? Number.NaN,
     )
 
-    ctx.structAnalysis.open(documentV7FromV6Shape(pDeltaColumnDocument('p-delta', 0.5)).document)
+    ctx.structAnalysis.open(pDeltaColumnDocument('p-delta', 0.5))
     const run = await ctx.structAnalysis.run()
     const pd = firstOutcomeOfKind(run.result, 'p-delta')?.pDelta
     assert.ok(pd !== undefined, 'P-Δ 结果必须带 pDelta 诊断')

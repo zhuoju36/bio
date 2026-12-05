@@ -4,8 +4,14 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { AnalysisModel, DocumentMember, Point3, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  CoordinateMemberV8,
+  DocumentV8CoordinateSource,
+  Point3,
+  ProjectDocumentV8,
+} from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import { MULTISTORY_SPECIALIZATION, MultistoryPlugin } from './index.ts'
@@ -21,10 +27,10 @@ import { storeyKind } from './storey.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
-  // 夹具仍用 v6 的坐标写法（可读性更好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
-  const document: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+function blankDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): ProjectDocumentV8 {
+  // 夹具仍用坐标写法（可读性更好），进产品前由构造核心 `documentV8FromCoordinates` 落成 v8
+  // （不经过打开迁移入口）。v8 的截面 / 材料已是 parts / 独立对象口径。
+  const document: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: '装配测试',
     units: 'SI',
@@ -35,9 +41,9 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     members: [],
     frameSections: [],
     surfaceSections: [],
+    solidSections: [],
     materials: [],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -48,10 +54,10 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     },
     ...overrides,
   }
-  return documentV7FromV6Shape(document).document
+  return documentV8FromCoordinates(document).document
 }
 
-function member(id: number, kind: DocumentMember['kind'], points: readonly Point3[]): DocumentMember {
+function member(id: number, kind: CoordinateMemberV8['kind'], points: readonly Point3[]): CoordinateMemberV8 {
   return { id, kind, points }
 }
 

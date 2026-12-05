@@ -7,19 +7,25 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  caseResultOf,
+  documentV8FromCoordinates,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
-  StagedConstructionStage,
+  CoordinateMemberV8,
+  DocumentV8CoordinateSource,
+  FrameSection,
   Group,
   LoadPattern,
-  MaterialDef,
-  ProjectDocument,
-  FrameSectionDef,
-  SurfaceSectionDef,
+  ProjectDocumentV8,
+  StagedConstructionStage,
+  StructMaterial,
+  SurfaceSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
-import { deriveAnalysisModel } from '@building-in-one/bio-struct-model'
+import { deriveAnalysisModelV8 } from '@building-in-one/bio-struct-model'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 import type { ElementLocalEndForces } from '@building-in-one/bio-struct-analysis'
 
@@ -62,9 +68,43 @@ const SKIP =
 
 const E = 3.0e10
 
-/** 剪切与轴向"无限刚"的截面特性：让 Timoshenko 退化为 Euler–Bernoulli。 */
-function rigidAxialProperties(I: number, J: number): NonNullable<FrameSectionDef['properties']> {
-  return { A: 1e6, Iu: I, Iv: I, J, Asu: 1e8, Asv: 1e8 }
+/** 坐标形状夹具 → v8 文档（打开 / 派生都只接受 v8）。 */
+function openV8(document: DocumentV8CoordinateSource): ProjectDocumentV8 {
+  return documentV8FromCoordinates(document).document
+}
+
+/**
+ * 按目标 **A / I** 反算矩形 part 的尺寸（ADR-0059：截面特性由 parts 现算，
+ * 文档里不能再写 `properties`）。
+ *
+ * 解析算例要求"剪切与轴向远刚于弯曲"——旧夹具直接给 `A = 1e6` / `As = 1e8`。
+ * v8 只能通过几何表达：取 `h = √(12I/A)`、`b = A/h`，`As = (5/6)A` 随之自动
+ * 很大，Timoshenko 剪切变形相对弯曲仍可忽略（< 1e-9）。
+ */
+function rectSectionOf(
+  id: string,
+  name: string,
+  materialId: string,
+  geometry: { readonly I: number; readonly A: number },
+): FrameSection {
+  const height = Math.sqrt((12 * geometry.I) / geometry.A)
+  const width = geometry.A / height
+  return {
+    id,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        materialId,
+        shape: 'rect',
+        width,
+        height,
+      },
+    ],
+  }
 }
 
 /** 解析算例用的线荷载样式：向下的 q（N/m，局部 z）。 */
@@ -79,18 +119,17 @@ function linePattern(id: number, name: string, member: number, q: number): LoadP
 
 function baseDocument(args: {
   readonly name: string
-  readonly members: ProjectDocument['members']
-  readonly sections: readonly FrameSectionDef[]
-    readonly surfaceSections?: readonly SurfaceSectionDef[]
-  readonly materials: readonly MaterialDef[]
+  readonly members: readonly CoordinateMemberV8[]
+  readonly sections: readonly FrameSection[]
+  readonly surfaceSections?: readonly SurfaceSection[]
+  readonly materials: readonly StructMaterial[]
   readonly supports: readonly Support[]
   readonly patterns: readonly LoadPattern[]
-  readonly loadCases: ProjectDocument['loadCases']
+  readonly loadCases: ProjectDocumentV8['loadCases']
   readonly documentStages?: readonly StagedConstructionStage[]
   readonly groups?: readonly Group[]
-}): ProjectDocument {
+}): DocumentV8CoordinateSource {
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: args.name,
     units: 'SI',
@@ -101,6 +140,7 @@ function baseDocument(args: {
     members: args.members,
     frameSections: args.sections,
     surfaceSections: args.surfaceSections ?? [],
+    solidSections: [],
     materials: args.materials,
     groups: args.groups ?? [],
     supports: args.supports,
@@ -178,7 +218,7 @@ function nodeComponent(
 }
 
 /** 第一段（固定端所在段）派生的单元 id。 */
-function fixedElementIdOf(derived: ReturnType<typeof deriveAnalysisModel>): number {
+function fixedElementIdOf(derived: ReturnType<typeof deriveAnalysisModelV8>): number {
   const elementId = derived.memberToElements.get(1)?.[0]
   if (elementId === undefined) throw new Error('第一段构件没有派生单元')
   return elementId
@@ -198,7 +238,7 @@ interface Harness {
 }
 
 /** 装配根 + 真 femrs；`document` 打开后返回两个求解入口。 */
-async function harnessWith(document: ProjectDocument): Promise<Harness> {
+async function harnessWith(document: DocumentV8CoordinateSource): Promise<Harness> {
   const modulePath = FEMRS_PATH
   if (modulePath === undefined) throw new Error('未找到 femrs 产物')
   const ctx = new Context()
@@ -209,7 +249,7 @@ async function harnessWith(document: ProjectDocument): Promise<Harness> {
     await workbench.dispose()
   }
   try {
-    ctx.structAnalysis.open(documentV7FromV6Shape(document).document)
+    ctx.structAnalysis.open(openV8(document))
     const service = ctx.structAnalysis
     // 可选能力：本装配（workbench 插件）一定提供，但接口上它是可选的。
     const runStaged = service.runStaged
@@ -232,23 +272,25 @@ async function harnessWith(document: ProjectDocument): Promise<Harness> {
 
 const EI_A = 1e7 // N·m²
 
-function cantileverDocument(withStages: boolean): ProjectDocument {
+function cantileverDocument(withStages: boolean): DocumentV8CoordinateSource {
   const I = EI_A / E
-  const sections: readonly FrameSectionDef[] = [
-    { id: 2, name: 'A-EB', shape: 'rect', params: {}, properties: rigidAxialProperties(I, 2e-4) },
+  const materials: readonly StructMaterial[] = [
+    { id: 'mat-3', name: 'A-钢', kind: 'steel', elastic: { E: E / 1000, nu: 0.2, density: 78.5 } },
   ]
-  const materials: readonly MaterialDef[] = [{ id: 3, name: 'A-钢', kind: 'steel', E }]
-  const members: ProjectDocument['members'] = [
-    { id: 1, kind: 'frame', name: 'S1', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
-    { id: 2, kind: 'frame', name: 'S2', sectionId: 2, materialId: 3, points: [[3, 0, 0], [6, 0, 0]] },
-    { id: 3, kind: 'frame', name: 'S3', sectionId: 2, materialId: 3, points: [[6, 0, 0], [9, 0, 0]] },
+  const sections: readonly FrameSection[] = [
+    rectSectionOf('sec-2', 'A-EB', 'mat-3', { I, A: 1e6 }),
+  ]
+  const members: readonly CoordinateMemberV8[] = [
+    { id: 1, kind: 'frame', name: 'S1', sectionId: 'sec-2', points: [[0, 0, 0], [3, 0, 0]] },
+    { id: 2, kind: 'frame', name: 'S2', sectionId: 'sec-2', points: [[3, 0, 0], [6, 0, 0]] },
+    { id: 3, kind: 'frame', name: 'S3', sectionId: 'sec-2', points: [[6, 0, 0], [9, 0, 0]] },
   ]
   const patterns: readonly LoadPattern[] = [
     linePattern(10, 'w1', 1, -10_000),
     linePattern(11, 'w2', 2, -10_000),
     linePattern(12, 'w3', 3, -10_000),
   ]
-  const loadCases: ProjectDocument['loadCases'] = [
+  const loadCases: ProjectDocumentV8['loadCases'] = [
     {
       name: '全套',
       type: 'linear-static',
@@ -279,7 +321,7 @@ function cantileverDocument(withStages: boolean): ProjectDocument {
 
 test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值，最终 = 一次性', { skip: SKIP }, async (t) => {
   const document = cantileverDocument(true)
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const full = derived.model
   if (derived.stages === undefined) throw new Error('派生没有阶段')
   const harness = await harnessWith(document)
@@ -376,36 +418,27 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
 
 /* ───────────────────────── 算例 B：两层框架 ───────────────────────── */
 
-function frameDocument(withStages: boolean): ProjectDocument {
-  const columnSection: FrameSectionDef = {
-    id: 2,
-    name: '柱（EI）',
-    shape: 'rect',
-    params: {},
-    // 柱 EI = 3e10 × 1e-3 = 3e7 N·m²；梁 EI = 4 倍。
-    properties: { A: 1e7, Iu: 1e-3, Iv: 1e-3, J: 2e-3, Asu: 1e8, Asv: 1e8 },
-  }
-  const beamSection: FrameSectionDef = {
-    id: 3,
-    name: '梁（4EI）',
-    shape: 'rect',
-    params: {},
-    properties: { A: 1e7, Iu: 4e-3, Iv: 4e-3, J: 8e-3, Asu: 1e8, Asv: 1e8 },
-  }
-  const materials: readonly MaterialDef[] = [{ id: 4, name: 'B-钢', kind: 'steel', E }]
-  const members: ProjectDocument['members'] = [
-    { id: 1, kind: 'frame', name: 'C1', sectionId: 2, materialId: 4, points: [[0, 0, 0], [0, 0, 3]] },
-    { id: 2, kind: 'frame', name: 'C2', sectionId: 2, materialId: 4, points: [[6, 0, 0], [6, 0, 3]] },
-    { id: 3, kind: 'frame', name: 'B1', sectionId: 3, materialId: 4, points: [[0, 0, 3], [6, 0, 3]] },
-    { id: 4, kind: 'frame', name: 'C3', sectionId: 2, materialId: 4, points: [[0, 0, 3], [0, 0, 6]] },
-    { id: 5, kind: 'frame', name: 'C4', sectionId: 2, materialId: 4, points: [[6, 0, 3], [6, 0, 6]] },
-    { id: 6, kind: 'frame', name: 'B2', sectionId: 3, materialId: 4, points: [[0, 0, 6], [6, 0, 6]] },
+function frameDocument(withStages: boolean): DocumentV8CoordinateSource {
+  // 柱 EI = 3e10 × 1e-3 = 3e7 N·m²；梁 EI = 4 倍。
+  const columnSection = rectSectionOf('sec-2', '柱（EI）', 'mat-4', { I: 1e-3, A: 1e7 })
+  const beamSection = rectSectionOf('sec-3', '梁（4EI）', 'mat-4', { I: 4e-3, A: 1e7 })
+  const materials: readonly StructMaterial[] = [
+    { id: 'mat-4', name: 'B-钢', kind: 'steel', elastic: { E: E / 1000, nu: 0.2, density: 78.5 } },
+  ]
+  const members: readonly CoordinateMemberV8[] = [
+    // 柱绕自身轴转 90°：让"平面内弯曲"落在 Iu（目标 I）而不是巨大的 Iv 上。
+    { id: 1, kind: 'frame', name: 'C1', sectionId: 'sec-2', beta: Math.PI / 2, points: [[0, 0, 0], [0, 0, 3]] },
+    { id: 2, kind: 'frame', name: 'C2', sectionId: 'sec-2', beta: Math.PI / 2, points: [[6, 0, 0], [6, 0, 3]] },
+    { id: 3, kind: 'frame', name: 'B1', sectionId: 'sec-3', points: [[0, 0, 3], [6, 0, 3]] },
+    { id: 4, kind: 'frame', name: 'C3', sectionId: 'sec-2', beta: Math.PI / 2, points: [[0, 0, 3], [0, 0, 6]] },
+    { id: 5, kind: 'frame', name: 'C4', sectionId: 'sec-2', beta: Math.PI / 2, points: [[6, 0, 3], [6, 0, 6]] },
+    { id: 6, kind: 'frame', name: 'B2', sectionId: 'sec-3', points: [[0, 0, 6], [6, 0, 6]] },
   ]
   const patterns: readonly LoadPattern[] = [
     linePattern(10, '一层 q', 3, -10_000),
     linePattern(11, '二层 q', 6, -10_000),
   ]
-  const loadCases: ProjectDocument['loadCases'] = [
+  const loadCases: ProjectDocumentV8['loadCases'] = [
     {
       name: '两层',
       type: 'linear-static',
@@ -442,7 +475,7 @@ function frameDocument(withStages: boolean): ProjectDocument {
 
 test('算例 B（真机）：两层框架——下柱柱顶 15.000→12.391、上柱柱底 5.217（不是 14.348/20.217）', { skip: SKIP }, async (t) => {
   const document = frameDocument(true)
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const harness = await harnessWith(document)
   try {
     const run = await harness.runStaged()
@@ -523,23 +556,24 @@ test('算例 B（真机）：两层框架——下柱柱顶 15.000→12.391、�
 
 /* ───────────────────── 算例 C：并联两柱（出生零应力） ───────────────────── */
 
-function parallelBarsDocument(withStageTwoLoad: boolean): ProjectDocument {
+function parallelBarsDocument(withStageTwoLoad: boolean): DocumentV8CoordinateSource {
   const k = 1e8 // 任一刚度：两根相同即可
   const area = 0.01
-  const sections: readonly FrameSectionDef[] = [
-    {
-      id: 2,
-      name: 'C-轴向',
-      shape: 'rect',
-      params: {},
-      properties: { A: area, Iu: 1e-6, Iv: 1e-6, J: 1e-6, Asu: 1e8, Asv: 1e8 },
-    },
+  const sections: readonly FrameSection[] = [
+    rectSectionOf('sec-2', 'C-轴向', 'mat-3', { I: 1e-6, A: area }),
   ]
   // E 使 EA/L = 1e8：E = k·L/A = 3e10。
-  const materials: readonly MaterialDef[] = [{ id: 3, name: 'C-钢', kind: 'steel', E: k * 3 / area }]
-  const members: ProjectDocument['members'] = [
-    { id: 1, kind: 'frame', name: 'bar-1', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
-    { id: 2, kind: 'frame', name: 'bar-2', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
+  const materials: readonly StructMaterial[] = [
+    {
+      id: 'mat-3',
+      name: 'C-钢',
+      kind: 'steel',
+      elastic: { E: (k * 3) / area / 1000, nu: 0.2, density: 78.5 },
+    },
+  ]
+  const members: readonly CoordinateMemberV8[] = [
+    { id: 1, kind: 'frame', name: 'bar-1', sectionId: 'sec-2', points: [[0, 0, 0], [3, 0, 0]] },
+    { id: 2, kind: 'frame', name: 'bar-2', sectionId: 'sec-2', points: [[0, 0, 0], [3, 0, 0]] },
   ]
   const thrust = (id: number, name: string): LoadPattern => ({
     id,
@@ -556,7 +590,7 @@ function parallelBarsDocument(withStageTwoLoad: boolean): ProjectDocument {
     loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: 200_000 } }],
   }
   const patterns: readonly LoadPattern[] = [thrust(10, 'P1'), thrust(11, 'ΔP'), combined]
-  const loadCases: ProjectDocument['loadCases'] = [
+  const loadCases: ProjectDocumentV8['loadCases'] = [
     { name: '两根一根不落', type: 'linear-static', loads: [{ pattern: 'P 合计', factor: 1  }], spec: { type: 'linear-static' } },
   ]
   const documentStages: readonly StagedConstructionStage[] = [
@@ -581,7 +615,7 @@ function parallelBarsDocument(withStageTwoLoad: boolean): ProjectDocument {
 
 test('算例 C（真机）：出生即无应力——构件内力 150 / 50（不是 100 / 100）', { skip: SKIP }, async (t) => {
   const document = parallelBarsDocument(true)
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const bar1 = derived.memberToElements.get(1)?.[0]
   const bar2 = derived.memberToElements.get(2)?.[0]
   assert.ok(bar1 !== undefined && bar2 !== undefined)
@@ -609,7 +643,7 @@ test('算例 C（真机）：出生即无应力——构件内力 150 / 50（不
 
 test('算例 C（真机）：阶段 2 不加载时，新构件内力恰好 0、既有构件不变', { skip: SKIP }, async (t) => {
   const document = parallelBarsDocument(false)
-  const derived = deriveAnalysisModel(document)
+  const derived = deriveAnalysisModelV8(openV8(document))
   const bar1 = derived.memberToElements.get(1)?.[0]
   const bar2 = derived.memberToElements.get(2)?.[0]
   assert.ok(bar1 !== undefined && bar2 !== undefined)
@@ -648,41 +682,50 @@ test('算例 C（真机）：阶段 2 不加载时，新构件内力恰好 0、�
 
 /* ──────────────── 算例 D：单阶段自重 = 一次性 gravity ──────────────── */
 
-function selfWeightDocument(withStages: boolean): ProjectDocument {
-  const columnSection: FrameSectionDef = {
-    id: 2,
+function selfWeightDocument(withStages: boolean): DocumentV8CoordinateSource {
+  const columnSection: FrameSection = {
+    id: 'sec-2',
     name: 'D-柱',
-    shape: 'rect',
-    params: { b: 0.4, h: 0.4 },
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-5', shape: 'rect', width: 0.4, height: 0.4 }],
   }
-  const beamSection: FrameSectionDef = {
-    id: 3,
+  const beamSection: FrameSection = {
+    id: 'sec-3',
     name: 'D-梁',
-    shape: 'rect',
-    params: { b: 0.3, h: 0.6 },
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-5', shape: 'rect', width: 0.3, height: 0.6 }],
   }
-  const wallSection: SurfaceSectionDef = {
-    id: 4,
+  const wallSection: SurfaceSection = {
+    id: 'sec-4',
     name: 'D-墙',
-    params: { thickness: 0.2 },
+    family: 'surface',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-5', shape: 'rect', width: 0.2, height: 0.2 }],
+    thickness: 0.2,
   }
-  const materials: readonly MaterialDef[] = [
-    { id: 5, name: 'D-混凝土', kind: 'concrete', E, nu: 0.2, density: 2500 },
+  const materials: readonly StructMaterial[] = [
+    {
+      id: 'mat-5',
+      name: 'D-混凝土',
+      kind: 'concrete',
+      elastic: { E: E / 1000, nu: 0.2, density: (2500 * 9.80665) / 1000 },
+    },
   ]
-  const members: ProjectDocument['members'] = [
-    { id: 1, kind: 'frame', name: 'C1', sectionId: 2, materialId: 5, points: [[0, 0, 0], [0, 0, 3]] },
-    { id: 2, kind: 'frame', name: 'C2', sectionId: 2, materialId: 5, points: [[6, 0, 0], [6, 0, 3]] },
-    { id: 3, kind: 'frame', name: 'B1', sectionId: 3, materialId: 5, points: [[0, 0, 3], [6, 0, 3]] },
-    { id: 4, kind: 'frame', name: 'C3', sectionId: 2, materialId: 5, points: [[0, 0, 3], [0, 0, 6]] },
-    { id: 5, kind: 'frame', name: 'C4', sectionId: 2, materialId: 5, points: [[6, 0, 3], [6, 0, 6]] },
-    { id: 6, kind: 'frame', name: 'B2', sectionId: 3, materialId: 5, points: [[0, 0, 6], [6, 0, 6]] },
+  const members: readonly CoordinateMemberV8[] = [
+    // 柱绕自身轴转 90°：让"平面内弯曲"落在 Iu（目标 I）而不是巨大的 Iv 上。
+    { id: 1, kind: 'frame', name: 'C1', sectionId: 'sec-2', beta: Math.PI / 2, points: [[0, 0, 0], [0, 0, 3]] },
+    { id: 2, kind: 'frame', name: 'C2', sectionId: 'sec-2', beta: Math.PI / 2, points: [[6, 0, 0], [6, 0, 3]] },
+    { id: 3, kind: 'frame', name: 'B1', sectionId: 'sec-3', points: [[0, 0, 3], [6, 0, 3]] },
+    { id: 4, kind: 'frame', name: 'C3', sectionId: 'sec-2', beta: Math.PI / 2, points: [[0, 0, 3], [0, 0, 6]] },
+    { id: 5, kind: 'frame', name: 'C4', sectionId: 'sec-2', beta: Math.PI / 2, points: [[6, 0, 3], [6, 0, 6]] },
+    { id: 6, kind: 'frame', name: 'B2', sectionId: 'sec-3', points: [[0, 0, 6], [6, 0, 6]] },
     {
       id: 7,
       kind: 'surface',
       name: 'W1',
-      sectionId: 4,
-      materialId: 5,
-      points: [[0, 0, 0], [6, 0, 3]],
+      sectionId: 'sec-4',
       corners: [
         [0, 0, 0],
         [0, 0, 3],
@@ -694,7 +737,7 @@ function selfWeightDocument(withStages: boolean): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
     { id: 10, name: '自重', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
   ]
-  const loadCases: ProjectDocument['loadCases'] = [
+  const loadCases: ProjectDocumentV8['loadCases'] = [
     { name: '自重', type: 'linear-static', loads: [{ pattern: '自重', factor: 1  }], spec: { type: 'linear-static' } },
   ]
   const documentStages: readonly StagedConstructionStage[] = [
@@ -716,7 +759,7 @@ function selfWeightDocument(withStages: boolean): ProjectDocument {
 test('算例 D（真机）：单阶段自重 ≡ 一次性 gravity（位移/反力/端力，1e-9）', { skip: SKIP }, async (t) => {
   const stagedDoc = selfWeightDocument(true)
   const oneShotDoc = selfWeightDocument(false)
-  const derived = deriveAnalysisModel(stagedDoc)
+  const derived = deriveAnalysisModelV8(openV8(stagedDoc))
   const harness = await harnessWith(stagedDoc)
   try {
     const staged = await harness.runStaged()
@@ -726,7 +769,7 @@ test('算例 D（真机）：单阶段自重 ≡ 一次性 gravity（位移/反�
     assert.ok(stage.cumulative.reactions !== undefined && stage.cumulative.endForces !== undefined)
 
     // 换成一次性文档重开（同一份几何/材料/自重样式，只是没有阶段）。
-    harness.ctx.structAnalysis.open(documentV7FromV6Shape(oneShotDoc).document)
+    harness.ctx.structAnalysis.open(openV8(oneShotDoc))
     const oneShot = await harness.ctx.structAnalysis.run()
     const oneShotCase = caseResultOf(oneShot.result, '自重')
     assert.ok(
@@ -784,7 +827,7 @@ function explicitGroup(id: number, name: string): Group {
  * 两个文档的**阶段内容完全等价**，只是表达方式不同；派生把组展开后，IR 应当
  * 逐位一致——因此真实 femrs 求解的逐阶段累计位移 / 反力 / 端力也必须一致。
  */
-function cantileverStagedByDocument(byGroup: boolean): ProjectDocument {
+function cantileverStagedByDocument(byGroup: boolean): DocumentV8CoordinateSource {
   const base = cantileverDocument(true)
   const groupIds = [901, 902, 903]
   const stagedCase = base.loadCases.find((candidate) => candidate.type === 'staged-construction')
@@ -920,12 +963,11 @@ test(
 
 test('真机装配：壳 / 实体组在打开阶段就给出可读的 fail-closed 错误', { skip: SKIP }, async () => {
   const base = cantileverDocument(true)
-  const shellMember: ProjectDocument['members'][number] = {
+  const shellMember: CoordinateMemberV8 = {
     id: 9,
     kind: 'surface',
     name: '板',
-    sectionId: 2,
-    materialId: 6,
+    sectionId: 'sec-2',
     surface: { behavior: 'shell' },
     points: [
       [0, 0, 0],
@@ -941,7 +983,7 @@ test('真机装配：壳 / 实体组在打开阶段就给出可读的 fail-close
   }
   const stagedCase = base.loadCases.find((candidate) => candidate.type === 'staged-construction')
   if (stagedCase === undefined) throw new Error('夹具没有施工阶段工况')
-  const doc: ProjectDocument = {
+  const doc: DocumentV8CoordinateSource = {
     ...base,
     nextId: 1000,
     members: [...base.members, shellMember],
