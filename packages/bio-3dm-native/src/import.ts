@@ -10,13 +10,18 @@
  *     `layerIndex` 的取值。
  *  3. **对象 id**：一律用 `bio-geo` 的计数器重新编号（`pt-1`/`cv-1`/`msh-1`…），
  *     不沿用 3dm GUID——GUID 只用于排障。
- *  4. **不支持的几何不静默消失**：Brep/Extrusion 在原生库侧就没有三角化，
- *     这里按类型聚合成一条 warning（10 万+ 个 Brep 逐条告警只会淹没响应）。
+ *  4. **不支持的几何不静默消失**：Brep 在原生库侧没有三角化，按类型聚合成
+ *     一条 warning（10 万+ 个 Brep 逐条告警只会淹没响应）。
+ *  5. **Extrusion 落成 extrude-surface**：sidecar 逐行输出外层轮廓（与曲线行
+ *     同构）+ 拉伸向量 + 封盖标志；这里先建轮廓曲线对象，再建
+ *     `extrude-surface`。轮廓不闭合整条跳过；封盖/内层洞没有文档语义，
+ *     曲面照建并聚合告警。
  *
  * 与 wasm 路径的**已知差异**（报告里如实写）：
- *  - 原生 `rhino3dm` 没有 `Mesh.CreateFromBrep`，Brep/Extrusion 一律跳过；
+ *  - 原生 `rhino3dm` 没有 `Mesh.CreateFromBrep`，Brep 一律跳过；
  *  - NurbsCurve 只识别“精确圆 / 精确弧 / degree-1 折线 / 其余控制点样条”，
  *    没有 wasm 的 `conic.ts` 有理二次椭圆检测，椭圆会退化成控制点样条；
+ *    Extrusion 的 PolyCurve 轮廓也先转 NURBS 再按同一口径分类；
  *  - 3dm 块（InstanceDefinition/InstanceReference）不支持，整块跳过并聚合告警。
  */
 
@@ -116,10 +121,16 @@ interface MapContext {
   readonly objects: GeoObjectDef[]
   /** 没有出现在图层表里的对象数（聚合告警，避免 10 万条重复 warning）。 */
   missingLayerObjects: number
-  /** sidecar 里出现的未知 kind 计数（正常路径下只有 Brep/Extrusion 在 done 里）。 */
+  /** sidecar 里出现的未知 kind 计数（正常路径下只有 Brep 在 done 里）。 */
   readonly skippedObserved: Map<string, number>
   /** 控制点近似成样条的曲线数（聚合告警）。 */
   splineApproximations: number
+  /** 轮廓不闭合、整条跳过的 Extrusion 数（聚合告警）。 */
+  openExtrusions: number
+  /** 带封盖的 Extrusion 数；文档 extrude-surface 不表达封盖。 */
+  cappedExtrusions: number
+  /** 有内层轮廓（洞）的 Extrusion 数；只导入了外层轮廓。 */
+  holeExtrusions: number
 }
 
 function messageOf(error: unknown): string {
@@ -394,10 +405,10 @@ function pushNurbsCurve(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
-): boolean {
+): GeoObjectId | undefined {
   if (shape === undefined) {
     context.warnings.push(`${description} 的曲线参数退化（半径/法向/点数非法），已跳过`)
-    return false
+    return undefined
   }
   const id = nextObjectId(context, 'nurbs-curve')
   const base = {
@@ -407,7 +418,7 @@ function pushNurbsCurve(
     layerId,
   }
   context.objects.push(style === undefined ? base : { ...base, style })
-  return true
+  return id
 }
 
 /** 折线 → 一次 NURBS（连续重复点合并、首尾重合改成 closed，与 wasm 路径同口径）。 */
@@ -418,7 +429,7 @@ function pushPolyline(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
-): boolean {
+): GeoObjectId | undefined {
   const cleaned = dedupeConsecutive(coordinates, context.tolerance)
   let isClosed = closed
   const first = cleaned[0]
@@ -432,7 +443,7 @@ function pushPolyline(
   if (isClosed && cleaned.length < 3) isClosed = false
   if (cleaned.length < 2) {
     context.warnings.push(`${description} 的有效点不足 2 个，已跳过`)
-    return false
+    return undefined
   }
   return pushNurbsCurve(
     context,
@@ -452,15 +463,15 @@ function pushCircle(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
-): boolean {
+): GeoObjectId | undefined {
   const unitNormal = normalizeVec(normal)
   if (unitNormal === undefined) {
     context.warnings.push('圆的法向为零向量，已跳过该圆')
-    return false
+    return undefined
   }
   if (!(radius > context.tolerance)) {
     context.warnings.push(`圆的半径 ${radius} 不大于文档容差，已跳过该圆`)
-    return false
+    return undefined
   }
   return pushNurbsCurve(
     context,
@@ -550,13 +561,31 @@ function pushArc(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
-): boolean {
+): GeoObjectId | undefined {
   const shape = arcShapeFromPoints(context, start, through, end)
   if (shape === undefined) {
     context.warnings.push(`${description} 的弧三点重合/共线，已跳过`)
-    return false
+    return undefined
   }
   return pushNurbsCurve(context, shape, layerId, style, description)
+}
+
+/** 极点两两重合判定（文档校验禁止重复极点；样条重建可能因浮点退化产生）。 */
+function hasDuplicateControlPoints(
+  shape: GeoNurbsCurveShape,
+  tolerance: number,
+): boolean {
+  const points = shape.controlPoints
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    if (current === undefined) continue
+    for (let other = index + 1; other < points.length; other += 1) {
+      const candidate = points[other]
+      if (candidate === undefined) continue
+      if (samePoint(current, candidate, tolerance)) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -573,7 +602,7 @@ function pushSpline(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
-): boolean {
+): GeoObjectId | undefined {
   const deduped = dedupeAll(coordinates, context.tolerance)
   if (deduped.removed > 0) {
     context.warnings.push(
@@ -593,15 +622,21 @@ function pushSpline(
   if (isClosed && cleaned.length < 3) isClosed = false
   if (cleaned.length < 2) {
     context.warnings.push(`${description} 的有效控制点不足 2 个，已跳过`)
-    return false
+    return undefined
   }
-  return pushNurbsCurve(
-    context,
-    splineToNurbs(cleaned, isClosed),
-    layerId,
-    style,
-    description,
-  )
+  const shape = splineToNurbs(cleaned, isClosed)
+  if (shape === undefined) {
+    context.warnings.push(`${description} 的样条控制点重建失败，已跳过`)
+    return undefined
+  }
+  // Catmull-Rom 在三段近似共线/急转时可能算出重合极点；文档校验拒绝重复
+  // 极点，整份文档会因此不合格。这里显式跳过这一条并告警，不让单条曲线
+  // 拖垮 113k 对象的大文件导入。
+  if (hasDuplicateControlPoints(shape, context.tolerance)) {
+    context.warnings.push(`${description} 的样条控制点重建出现重合极点，已跳过`)
+    return undefined
+  }
+  return pushNurbsCurve(context, shape, layerId, style, description)
 }
 
 /**
@@ -698,6 +733,167 @@ function recordSkip(context: MapContext, kind: string): void {
 }
 
 /**
+ * 曲线行（`kind` + 几何字段）→ `nurbs-curve`，返回新对象 id。
+ *
+ * 抽出来的原因：Extrusion 的 `profile` 与普通曲线行同构。普通 object 行与
+ * extrusion 内嵌 profile 走**同一份**分类/校验逻辑，两个后端与 wasm 路径的
+ * 曲线口径不会漂移。
+ *
+ * 失败（字段非法/类型不支持）返回 undefined 并写 warning，调用方决定是否继续
+ * 创建引用它的曲面。
+ */
+function mapCurveRecord(
+  context: MapContext,
+  record: Record<string, unknown>,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): GeoObjectId | undefined {
+  const kind = record['kind']
+  switch (kind) {
+    case 'line': {
+      const start = scaledPoint(context, record['start'])
+      const end = scaledPoint(context, record['end'])
+      if (start === undefined || end === undefined) {
+        context.warnings.push(`${description} 的直线端点不是有限数，已跳过`)
+        return undefined
+      }
+      if (samePoint(start, end, context.tolerance)) {
+        context.warnings.push(`${description} 的直线两端点重合，已跳过`)
+        return undefined
+      }
+      return pushNurbsCurve(context, lineToNurbs(start, end), layerId, style, description)
+    }
+    case 'polyline': {
+      const coordinates = scaledPoints(context, record['points'])
+      if (coordinates === undefined) {
+        context.warnings.push(`${description} 的折线顶点不是有限数，已跳过`)
+        return undefined
+      }
+      return pushPolyline(
+        context,
+        coordinates,
+        record['closed'] === true,
+        layerId,
+        style,
+        description,
+      )
+    }
+    case 'arc': {
+      const start = scaledPoint(context, record['start'])
+      const through = scaledPoint(context, record['through'])
+      const end = scaledPoint(context, record['end'])
+      if (start === undefined || through === undefined || end === undefined) {
+        context.warnings.push(`${description} 的弧参数不是有限数，已跳过`)
+        return undefined
+      }
+      return pushArc(context, start, through, end, layerId, style, description)
+    }
+    case 'circle': {
+      const center = scaledPoint(context, record['center'])
+      const normal = readTriple(record['normal'])
+      const radius = finiteNumber(record['radius'])
+      if (center === undefined || normal === undefined || radius === undefined) {
+        context.warnings.push(`${description} 的圆参数不是有限数，已跳过`)
+        return undefined
+      }
+      const metersRadius = radius * context.metersPerUnit
+      return pushCircle(context, center, normal, metersRadius, layerId, style, description)
+    }
+    case 'spline': {
+      const coordinates = scaledPoints(context, record['points'])
+      if (coordinates === undefined) {
+        context.warnings.push(`${description} 的控制点不是有限数，已跳过`)
+        return undefined
+      }
+      const id = pushSpline(
+        context,
+        coordinates,
+        record['closed'] === true,
+        layerId,
+        style,
+        description,
+      )
+      // 只有真的落成 spline 才计入“近似”告警：被跳过的曲线另有 warning。
+      if (id !== undefined) context.splineApproximations += 1
+      return id
+    }
+    default:
+      context.warnings.push(`${description} 的曲线类型 ${String(kind)} 暂不支持，已跳过`)
+      return undefined
+  }
+}
+
+/**
+ * 轮廓行是否闭合：circle 天然闭合；polyline/spline 看 sidecar 的 `closed`
+ * 标志（sidecar 直接透传 Rhino 的 `IsClosed`）；line/arc 不是闭合轮廓。
+ */
+function profileIsClosed(profile: Record<string, unknown>): boolean {
+  const kind = profile['kind']
+  if (kind === 'circle') return true
+  if (kind === 'polyline' || kind === 'spline') return profile['closed'] === true
+  return false
+}
+
+/**
+ * sidecar 的 `extrusion` 行 → 轮廓曲线对象 + `extrude-surface`。
+ *
+ * 文档的 `extrude-surface` 只有“闭合轮廓 + 向量”两个几何输入：
+ *  - 轮廓不闭合 → 整个 Extrusion 跳过（不先建一条孤立曲线再丢掉），聚合计入
+ *    `openExtrusions`；
+ *  - 轮廓闭合 → 先建 profile 曲线（与普通曲线同一套映射），再建曲面；
+ *  - 封盖与内层洞没有文档语义 → 曲面照建，但分别计入 `cappedExtrusions`
+ *    （“封盖未导入”）与 `holeExtrusions`（只导外层），结束时聚合告警。
+ *
+ * 向量与坐标一样来自 sidecar 的**文件单位**，这里乘 `metersPerUnit`。
+ */
+function mapExtrusion(
+  context: MapContext,
+  record: Record<string, unknown>,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): void {
+  const profile = record['profile']
+  if (!isRecord(profile) || typeof profile['kind'] !== 'string') {
+    context.warnings.push(`${description} 的 extrusion 记录缺少 profile，已跳过`)
+    return
+  }
+  if (!profileIsClosed(profile)) {
+    context.openExtrusions += 1
+    return
+  }
+  const vector = scaledPoint(context, record['vector'])
+  if (vector === undefined || Math.hypot(vector[0], vector[1], vector[2]) <= context.tolerance) {
+    context.warnings.push(`${description} 的拉伸向量为零或不是有限数，已跳过`)
+    return
+  }
+  const profileId = mapCurveRecord(
+    context,
+    profile,
+    layerId,
+    undefined,
+    `${description} 的轮廓曲线`,
+  )
+  if (profileId === undefined) return
+
+  const id = nextObjectId(context, 'extrude-surface')
+  const base = {
+    kind: 'extrude-surface' as const,
+    id,
+    layerId,
+    profile: profileId,
+    vector,
+  }
+  context.objects.push(style === undefined ? base : { ...base, style })
+  if (record['cappedTop'] === true || record['cappedBottom'] === true) {
+    context.cappedExtrusions += 1
+  }
+  const profileCount = finiteNumber(record['profileCount'])
+  if (profileCount !== undefined && profileCount > 1) context.holeExtrusions += 1
+}
+
+/**
  * 一条 object 记录 → 文档对象。
  *
  * 数据形状错误按**单个对象**处理（warning + 跳过），只有 sidecar 协议本身
@@ -733,77 +929,25 @@ function mapObject(context: MapContext, record: Record<string, unknown>): void {
       )
       return
     }
-    case 'line': {
-      const start = scaledPoint(context, record['start'])
-      const end = scaledPoint(context, record['end'])
-      if (start === undefined || end === undefined) {
-        context.warnings.push(`${description} 的直线端点不是有限数，已跳过`)
-        return
-      }
-      if (samePoint(start, end, context.tolerance)) {
-        context.warnings.push(`${description} 的直线两端点重合，已跳过`)
-        return
-      }
-      pushNurbsCurve(context, lineToNurbs(start, end), layerId, style, description)
-      return
-    }
-    case 'polyline': {
-      const coordinates = scaledPoints(context, record['points'])
-      if (coordinates === undefined) {
-        context.warnings.push(`${description} 的折线顶点不是有限数，已跳过`)
-        return
-      }
-      pushPolyline(context, coordinates, record['closed'] === true, layerId, style, description)
-      return
-    }
-    case 'arc': {
-      const start = scaledPoint(context, record['start'])
-      const through = scaledPoint(context, record['through'])
-      const end = scaledPoint(context, record['end'])
-      if (start === undefined || through === undefined || end === undefined) {
-        context.warnings.push(`${description} 的弧参数不是有限数，已跳过`)
-        return
-      }
-      pushArc(context, start, through, end, layerId, style, description)
-      return
-    }
-    case 'circle': {
-      const center = scaledPoint(context, record['center'])
-      const normal = readTriple(record['normal'])
-      const radius = finiteNumber(record['radius'])
-      if (center === undefined || normal === undefined || radius === undefined) {
-        context.warnings.push(`${description} 的圆参数不是有限数，已跳过`)
-        return
-      }
-      const metersRadius = radius * context.metersPerUnit
-      pushCircle(context, center, normal, metersRadius, layerId, style, description)
-      return
-    }
-    case 'spline': {
-      const coordinates = scaledPoints(context, record['points'])
-      if (coordinates === undefined) {
-        context.warnings.push(`${description} 的控制点不是有限数，已跳过`)
-        return
-      }
-      const pushed = pushSpline(
-        context,
-        coordinates,
-        record['closed'] === true,
-        layerId,
-        style,
-        description,
-      )
-      // 只有真的落成 spline 才计入“近似”告警：被跳过的曲线另有 warning。
-      if (pushed) context.splineApproximations += 1
-      return
-    }
     case 'mesh': {
       importMesh(context, record, layerId, style, description)
       return
     }
+    case 'extrusion': {
+      mapExtrusion(context, record, layerId, style, description)
+      return
+    }
+    case 'line':
+    case 'polyline':
+    case 'arc':
+    case 'circle':
+    case 'spline': {
+      mapCurveRecord(context, record, layerId, style, description)
+      return
+    }
     default:
-      // brep/extrusion/instance-reference 等：sidecar 正常不会逐行输出，
-      // 但保留这条路径让“协议里出现未知 kind”也能被统计而不是崩溃。
+      // brep/instance-reference 等：sidecar 正常不会逐行输出，但保留这条路径
+      // 让“协议里出现未知 kind”也能被统计而不是崩溃。
       recordSkip(context, kind)
   }
 }
@@ -837,6 +981,9 @@ function createContext(header: ParsedHeader): MapContext {
     missingLayerObjects: 0,
     skippedObserved: new Map(),
     splineApproximations: 0,
+    openExtrusions: 0,
+    cappedExtrusions: 0,
+    holeExtrusions: 0,
   }
 }
 
@@ -938,9 +1085,10 @@ function pushSkippedWarnings(warnings: string[], skipped: Readonly<Record<string
           '如需在 BiO 中查看，请先在 Rhino 中把多重曲面转成网格（Mesh）再保存',
       )
     } else if (kind === 'Extrusion') {
+      // 新 sidecar 会逐行输出 extrusion（Node 侧落成 extrude-surface）；这里
+      // 只兜住旧 sidecar 或轮廓/向量确实读不出的对象，不再说“没有三角化”。
       warnings.push(
-        `3dm 中有 ${count} 个 Extrusion（挤出曲面）对象：原生 rhino3dm 不提供三角化，已跳过；` +
-          '请先在 Rhino 中“转为网格”再导出',
+        `3dm 中有 ${count} 个 Extrusion（挤出曲面）对象：sidecar 无法读出可用的轮廓/拉伸向量，已跳过`,
       )
     } else if (blockKinds.has(kind)) {
       blockCount += count
@@ -1147,6 +1295,8 @@ export async function import3dmFromPath(
   const skippedObjects = Object.values(skippedByKind).reduce((sum, count) => sum + count, 0)
   // sidecar 读出来但映射层拒掉的对象（坐标重合/非法法线等）：单独计数，
   // 让 objectCount 的四项分解可核对，而不是看起来“少了几个对象”。
+  // 注意 Extrusion 是 1→2（轮廓曲线 + extrude-surface），有它时
+  // `objects.length` 可能大于“源对象数 - 跳过数”，max(0) 后 rejected 为 0。
   const rejectedObjects = Math.max(
     0,
     parsedHeader.objectCount -
@@ -1166,8 +1316,26 @@ export async function import3dmFromPath(
   }
   if (mapContext.splineApproximations > 0) {
     warnings.push(
-      `${mapContext.splineApproximations} 条 NurbsCurve 以控制点近似导入为样条` +
+      `${mapContext.splineApproximations} 条 NurbsCurve（含 Extrusion 轮廓）以控制点近似导入为样条` +
         '（fitPoints 保存控制点，曲线形状不是原 NURBS）',
+    )
+  }
+  if (mapContext.openExtrusions > 0) {
+    warnings.push(
+      `${mapContext.openExtrusions} 个 Extrusion 的轮廓不闭合：文档 extrude-surface ` +
+        '要求闭合轮廓，已跳过（不伪造拉伸面）',
+    )
+  }
+  if (mapContext.cappedExtrusions > 0) {
+    warnings.push(
+      `${mapContext.cappedExtrusions} 个 Extrusion 的封盖未导入（文档 extrude-surface ` +
+        '没有封盖语义；Brep 转换后支持）',
+    )
+  }
+  if (mapContext.holeExtrusions > 0) {
+    warnings.push(
+      `${mapContext.holeExtrusions} 个 Extrusion 有内层轮廓（洞）：extrude-surface ` +
+        '只有一个 profile，只导入了外层轮廓',
     )
   }
   pushSkippedWarnings(warnings, skippedByKind)

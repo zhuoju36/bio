@@ -10,7 +10,8 @@
  * `tools/3dm-sidecar`（C++）或 `tools/rhino3dm-sidecar/import_3dm.py`
  * （Python），本包只负责进程管理、二进制发现与文档映射。
  * 没有 Brep 三角化能力（OpenNURBS/rhino3dm 都没有 `Mesh.CreateFromBrep`），
- * Brep/Extrusion 一律跳过并聚合告警——这是**能力限制**，不是静默降级。
+ * Brep 一律跳过并聚合告警——这是**能力限制**，不是静默降级。Extrusion 不跳过：
+ * 外层轮廓 + 向量落成“曲线 + extrude-surface”，封盖/洞聚合告警。
  */
 
 export { import3dmFromPath } from './import.ts'

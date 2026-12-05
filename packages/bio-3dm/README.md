@@ -32,12 +32,14 @@ const { bytes: out, warnings: exportWarnings } = export3dm(document)
 | `ArcCurve` / `NurbsCurve`（弧） | `arc` | 导入取弧上三点；优先复用文件里已有的弧上点 |
 | `NurbsCurve`（其它） | `spline`（控制点近似）或 `polyline` | 能精确表示为折线时用 polyline；否则控制点当 `fitPoints` 并**告警** |
 | `Mesh` | `mesh` | 三角面；四边形面按 `(a,b,c)+(a,c,d)` 三角化并告警 |
+| `Extrusion` | 轮廓曲线（`nurbs-curve`）+ `extrude-surface` | 外层轮廓转 NURBS 后走同一条曲线导入链；`vector = pathEnd - pathStart`（换算到米）。轮廓不闭合整条跳过；封盖/内层洞没有文档语义，曲面照建并聚合告警 |
 | `Circle` 参数（导出） | — | 写成精确有理 NURBS（`rhino3dm@8.35` 的 `Circle` 只能构造世界 XY 平面的圆） |
 | 椭圆（导出） | — | 同上，用 9 点有理二次 NURBS 精确表示 |
 
 **M6 不支持（导入跳过 / 导出告警，绝不伪造）**：
-`trimmed-curve`、`offset-curve`、全部 `*-surface`、`Brep`、`Surface`、`Extrusion`、
-`PointCloud`、`TextDot`、`PolyCurve`、尺寸标注等。
+`trimmed-curve`、`offset-curve`、`nurbs-surface` 以外尚未实现导出的 `*-surface`、
+`Brep`、`Surface`、`PointCloud`、`TextDot`、`PolyCurve`、尺寸标注等。
+`Extrusion` 自 2026-12-05 起导入为 `extrude-surface`（封盖/洞只告警，见上表）。
 
 ## 单位（与 `ArchDocument` 契约的偏差，已显式告警）
 

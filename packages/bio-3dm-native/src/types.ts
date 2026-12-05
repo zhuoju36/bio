@@ -111,9 +111,14 @@ export interface Import3dmNativeStats {
   readonly bytes: number
   /** 文件里声明的对象总数（sidecar header）。 */
   readonly objectCount: number
-  /** 成功写进 ArchDocument 的对象数。 */
+  /**
+   * 成功写进 ArchDocument 的对象数。
+   *
+   * 注意：一个 3dm Extrusion 会落成**两个**文档对象（轮廓曲线 + extrude-surface），
+   * 所以有 Extrusion 的文件里这个数可能大于源对象表中的可导入对象数。
+   */
   readonly importedObjects: number
-  /** 被 sidecar 跳过的对象数（不支持的几何类型；含 Brep/Extrusion）。 */
+  /** 被 sidecar 跳过的对象数（不支持的几何类型；如 Brep）。 */
   readonly skippedObjects: number
   /**
    * 被映射层拒掉的对象数：sidecar 读出来了，但坐标重合/法线非法等让
@@ -121,7 +126,7 @@ export interface Import3dmNativeStats {
    * `objectCount = importedObjects + skippedObjects + rejectedObjects + failedObjects`。
    */
   readonly rejectedObjects: number
-  /** 按 sidecar 的 Rhino 类型名统计的跳过数，如 `{ Brep: 30552, Extrusion: 332 }`。 */
+  /** 按 sidecar 的 Rhino 类型名统计的跳过数，如 `{ Brep: 30552 }`。 */
   readonly skippedByKind: Readonly<Record<string, number>>
   /** sidecar 逐对象读取失败的数量（几何损坏/权限等问题，仍继续处理其余对象）。 */
   readonly failedObjects: number
@@ -216,9 +221,13 @@ export class Bio3dmNativeError extends Error {
  * 首行 header（单位/图层/对象总数），之后每个可导入对象一行 object，
  * 最后一行 done（告警 + 统计）。sidecar 侧的硬失败写 error 行后以非零退出。
  *
- * 不支持的几何（Brep/Extrusion/块实例…）**不逐行输出**：1.73 GiB 文件里有
- * 10 万+ 个 Brep，逐行会把“跳过”变成几十 MB 的噪声。sidecar 只在
+ * 不支持的几何（Brep/块实例…）**不逐行输出**：1.73 GiB 文件里有 10 万+ 个
+ * Brep，逐行会把“跳过”变成几十 MB 的噪声。sidecar 只在
  * `done.stats.skippedByKind` 里给按类型汇总的计数，Node 侧生成一条聚合 warning。
+ *
+ * Extrusion 是例外：它能给出轮廓 + 向量，sidecar 发 `kind:'extrusion'` 行
+ * （`profile` 与曲线行同构 + `vector`/`cappedTop`/`cappedBottom`/`profileCount`），
+ * Node 侧落成“轮廓曲线 + extrude-surface”。
  */
 
 /** header 里的单条图层记录；`index` 就是数组下标，对象用 `layerIndex` 指回来。 */
@@ -243,7 +252,7 @@ export interface Native3dmHeaderRecord {
   readonly units?: string
   /** 1 个源单位 = 多少米；无法识别时为 null（调用方按米处理并告警）。 */
   readonly metersPerUnit?: number | null
-  /** 3dm 对象表里的对象总数（含被跳过的 Brep/Extrusion）。 */
+  /** 3dm 对象表里的对象总数（含被跳过的 Brep）。 */
   readonly objectCount?: number
   readonly layers?: readonly Native3dmLayerRecord[]
 }
@@ -257,8 +266,8 @@ export interface Native3dmHeaderRecord {
  */
 export interface Native3dmObjectRecord {
   readonly type: 'object'
-  /** Rhino 类型名的小写形式：point/line/polyline/arc/spline/circle/mesh；
-   * 不支持的模块（brep/extrusion/instance-reference/…）也会给出，便于聚合统计。 */
+  /** Rhino 类型名的小写形式：point/line/polyline/arc/spline/circle/mesh/extrusion；
+   * 不支持的模块（brep/instance-reference/…）也会给出，便于聚合统计。 */
   readonly kind: string
   /** 3dm 对象 GUID；仅用于排障，ArchDocument 的 id 由计数器重新编号。 */
   readonly id?: string
@@ -292,6 +301,20 @@ export interface Native3dmObjectRecord {
   readonly positions?: readonly number[]
   readonly indices?: readonly number[]
   readonly normals?: readonly number[] | null
+
+  /**
+   * extrusion：外层 3D 轮廓。字段与普通曲线行**同构**（kind + 几何字段），
+   * 但没有 type/id/layerIndex：它随 extrusion 行一起出现，图层/样式用父行的。
+   */
+  readonly profile?: Native3dmObjectRecord
+  /** extrusion：拉伸向量（文件单位，从 pathStart 指向 pathEnd）。 */
+  readonly vector?: readonly number[]
+  /** extrusion：顶面是否有封盖（文档 extrude-surface 不表达封盖）。 */
+  readonly cappedTop?: boolean
+  /** extrusion：底面是否有封盖。 */
+  readonly cappedBottom?: boolean
+  /** extrusion：轮廓曲线数（含内层洞；文档只导入外层，>1 时告警）。 */
+  readonly profileCount?: number
 }
 
 /** done 行里的统计（sidecar 侧）。字段都可缺省，解析器按 0 兜底。 */

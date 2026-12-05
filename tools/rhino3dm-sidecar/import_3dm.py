@@ -19,7 +19,9 @@
 的计数，Node 侧生成一条聚合 warning。这就是本脚本最重要的性能决定。
 
 已知能力边界（报告里如实写）：
-  - 原生 rhino3dm **没有** `Mesh.CreateFromBrep`，Brep/Extrusion 无法三角化；
+  - 原生 rhino3dm **没有** `Mesh.CreateFromBrep`，Brep 无法三角化，跳过；
+  - Extrusion **不再跳过**：输出 `kind:'extrusion'` 行（外轮廓 + 向量 +
+    封盖标志），由 Node 侧落成 `extrude-surface`；封盖与内层洞不伪造；
   - 只有“文件里已有 Mesh/曲线/点”能被导入；需要 Brep 的用户必须先在 Rhino
     里网格化；
   - 块（InstanceDefinition/InstanceReference）不支持，整块跳过。
@@ -287,6 +289,51 @@ def geometry_payload(geometry):
     return None
 
 
+def extrusion_payload(geometry):
+    """Extrusion → 外层 3D 轮廓 + 拉伸向量 + 封盖标志。
+
+    轮廓取 index 0（外层）；内层洞（ProfileCount > 1）不展开，随
+    `profileCount` 回传，Node 侧按它告警而不是静默丢洞。
+
+    `profile` 与普通曲线行同构，优先复用 `geometry_payload`。PolyCurve 等没有
+    专用分支的轮廓退到 `ToNurbsCurve()` 再分类；这样 C++ / Python 两个后端与
+    wasm 路径都走同一套“曲线行”映射，Node 侧不需要 extrusion 专用曲线逻辑。
+
+    任何字段读不到都返回 None：调用方计入 skippedByKind，不输出半条记录。
+    """
+    try:
+        profile_count = int(getattr(geometry, "ProfileCount", 0) or 0)
+        if profile_count < 1:
+            return None
+        profile_curve = geometry.Profile3d(0, 0.0)
+        if profile_curve is None:
+            return None
+        profile = geometry_payload(profile_curve)
+        if profile is None:
+            profile_curve = profile_curve.ToNurbsCurve()
+            if profile_curve is None:
+                return None
+            profile = curve_payload(profile_curve)
+        start = geometry.PathStart
+        end = geometry.PathEnd
+        vector = [
+            float(end.X - start.X),
+            float(end.Y - start.Y),
+            float(end.Z - start.Z),
+        ]
+        return {
+            "kind": "extrusion",
+            "profile": profile,
+            "vector": vector,
+            "cappedTop": bool(geometry.IsCappedAtTop),
+            "cappedBottom": bool(geometry.IsCappedAtBottom),
+            "profileCount": profile_count,
+        }
+    except Exception:
+        # 单个坏 Extrusion 不阻断整份文件；调用方按 skipped 计数并聚合告警。
+        return None
+
+
 def object_attributes(attributes):
     """对象级样式：只回传 ArchDocument 认识的字段。"""
     payload = {}
@@ -377,11 +424,16 @@ def main(argv):
                 failed += 1
                 continue
             type_name = type(geometry).__name__
-            if type_name in ("Brep", "Extrusion", "PolyCurve", "InstanceReference"):
-                # Brep/Extrusion：原生库没有三角化；PolyCurve/块实例：暂不支持。
+            if type_name in ("Brep", "PolyCurve", "InstanceReference"):
+                # Brep：原生库没有三角化；PolyCurve/块实例：暂不支持。
                 skipped[type_name] += 1
                 continue
-            payload = geometry_payload(geometry)
+            if type_name == "Extrusion":
+                # 挤出对象落成 extrude-surface：外轮廓 + 向量；封盖/内层洞由
+                # Node 侧告警（文档 extrude-surface 没有封盖/洞语义）。
+                payload = extrusion_payload(geometry)
+            else:
+                payload = geometry_payload(geometry)
             if payload is None:
                 skipped[type_name] += 1
                 continue

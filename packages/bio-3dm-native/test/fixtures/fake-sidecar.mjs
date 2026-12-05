@@ -129,6 +129,99 @@ const objects = [
   },
 ]
 
+
+/** extrusion 协议的三种形态：闭合封盖、闭合带洞、开放轮廓（Node 侧跳过）。 */
+const extrusionHeader = {
+  ...header,
+  objectCount: 3,
+}
+
+const extrusions = [
+  {
+    type: 'object',
+    kind: 'extrusion',
+    id: 'x1',
+    index: 1,
+    layerId: 'layer-a',
+    layerIndex: 0,
+    name: '挤出体',
+    profile: {
+      kind: 'polyline',
+      points: [
+        [0, 0, 0],
+        [1000, 0, 0],
+        [1000, 1000, 0],
+        [0, 1000, 0],
+      ],
+      closed: true,
+    },
+    vector: [0, 0, 3000],
+    cappedTop: true,
+    cappedBottom: true,
+    profileCount: 1,
+  },
+  {
+    type: 'object',
+    kind: 'extrusion',
+    id: 'x2',
+    index: 2,
+    layerId: 'layer-a',
+    layerIndex: 0,
+    profile: {
+      kind: 'circle',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      radius: 500,
+    },
+    vector: [0, 0, 1000],
+    cappedTop: false,
+    cappedBottom: false,
+    profileCount: 2,
+  },
+  {
+    type: 'object',
+    kind: 'extrusion',
+    id: 'x3',
+    index: 3,
+    layerId: 'layer-a',
+    layerIndex: 0,
+    profile: {
+      kind: 'polyline',
+      points: [
+        [0, 0, 0],
+        [1000, 0, 0],
+        [1000, 1000, 0],
+      ],
+      closed: false,
+    },
+    vector: [0, 0, 1000],
+    cappedTop: false,
+    cappedBottom: false,
+    profileCount: 1,
+  },
+]
+
+const extrusionDone = {
+  type: 'done',
+  warnings: [],
+  stats: {
+    objectCount: 3,
+    importedObjects: 3,
+    failedObjects: 0,
+    skippedByKind: {},
+    layerCount: 2,
+    unitSystem: 'mm',
+    elapsedMs: 8,
+    maxRssBytes: 8765432,
+  },
+}
+
+function emitExtrusions() {
+  emit(extrusionHeader)
+  for (const object of extrusions) emit(object)
+  emit(extrusionDone)
+}
+
 const done = {
   type: 'done',
   warnings: [],
@@ -192,6 +285,9 @@ switch (mode) {
     emit(header)
     // 不退出，等 `runSidecar` 超时强杀；setInterval 保证事件循环不空。
     setInterval(() => {}, 1000)
+    break
+  case 'extrusion':
+    emitExtrusions()
     break
   case 'many': {
     emit({

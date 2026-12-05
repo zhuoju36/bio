@@ -83,14 +83,28 @@ sidecar 脚本默认从仓库 `tools/rhino3dm-sidecar/import_3dm.py` 解析；�
 
 ## 支持的几何
 
-`point` / `line` / `polyline` / `arc` / `spline` / `circle` / `mesh`。Brep /
-Extrusion **跳过并告警**：OpenNURBS/rhino3dm 都没有 `Mesh.CreateFromBrep`，
+`point` / `line` / `polyline` / `arc` / `spline` / `circle` / `mesh` /
+`extrusion`。Brep **跳过并告警**：OpenNURBS/rhino3dm 都没有 `Mesh.CreateFromBrep`，
 无法三角化；需要 Brep 时先在 Rhino 里转成 Mesh。3dm 块（InstanceDefinition /
 InstanceReference）同样不支持。
 
+### Extrusion → `extrude-surface`
+
+`ON_Extrusion` / `rhino3dm.Extrusion` 逐行输出
+`kind:'extrusion'`（`profile` 与曲线行同构 + `vector` + `cappedTop` /
+`cappedBottom` / `profileCount`），Node 侧先建轮廓曲线对象，再建
+`extrude-surface`。因此一个 Extrusion 会落成两个文档对象，`stats.importedObjects`
+可能大于源对象表中的可导入对象数。
+
+- 轮廓取外层 index 0；轮廓不闭合 → 整条跳过并聚合告警（文档要求闭合轮廓）；
+- 封盖没有文档语义 → 曲面照建，聚合告警“封盖未导入（Brep 转换后支持）”；
+- 内层轮廓（洞）→ 只导入外层并聚合告警；
+- PolyCurve 轮廓先转 NURBS 再走同一条曲线分类；
+- Python 回退脚本输出同一协议行，两后端计数一致。
+
 与 wasm 路径的差异：
 
-- 没有 Brep/Extrusion 三角化（wasm 路径也没有，但 wasm 路径有 64 MiB 上限）；
+- 没有 Brep 三角化（wasm 路径也没有，但 wasm 路径有 64 MiB 上限）；
 - NurbsCurve 的精确圆/弧用 OpenNURBS 的 `IsArc`（圆再判 `IsCircle`）还原；椭圆
   没有对应的 API 分支，退化成控制点样条（近似）并聚合告警；
 - 不导入块定义/实例。
