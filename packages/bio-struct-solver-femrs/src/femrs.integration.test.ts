@@ -2674,6 +2674,8 @@ function thermalFrameModel(options: {
   readonly dtUniform?: number
   readonly dtGradient?: number
   readonly alpha?: number
+  readonly alphaAxial?: number
+  readonly alphaBending?: number
   readonly sectionDepth?: number
   readonly section?: { readonly A: number; readonly Iu: number; readonly Iv: number; readonly J: number }
   readonly forces?: readonly { readonly node: number; readonly dof: number; readonly value: number }[]
@@ -2734,6 +2736,10 @@ function thermalFrameModel(options: {
                   dtUniform,
                   ...(dtGradient === 0 ? {} : { dtGradient }),
                   alpha,
+                  ...(options.alphaAxial === undefined ? {} : { alphaAxial: options.alphaAxial }),
+                  ...(options.alphaBending === undefined
+                    ? {}
+                    : { alphaBending: options.alphaBending }),
                   ...(options.sectionDepth === undefined
                     ? {}
                     : { sectionDepth: options.sectionDepth }),
@@ -3048,6 +3054,433 @@ test(
         `适配层反力[${i}] 与内核新路径不逐位一致`,
       )
     }
+  },
+)
+
+/**
+ * 真机双 α（v8 P3-B2）：把"均匀 + 梯度 = 单独均匀 + 单独梯度"钉在**内核真解**上。
+ *
+ * 夹具按 CFST 量级取两个明显不同的等效 α（α_ax=1e-5、α_bend=1.2e-5）。两端固定
+ * 时位移恒 0、端力 = −固端温度力，不受线性方程条件数放大——这是能稳定验到
+ * 1e-12 相对误差的构型；自由端另有"逐位一致"用例覆盖位移。
+ */
+test(
+  '真机温度（双 α）：均匀 + 梯度 = 单独均匀 + 单独梯度（<1e-12）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const b = 0.2
+    const h = 0.4
+    const A = b * h
+    const Iu = (b * h ** 3) / 12
+    const alphaAxial = 1e-5
+    const alphaBending = 1.2e-5
+    const dtUniform = 20
+    const dtGradient = 10
+
+    const combined = await solver
+      .solve(
+        thermalFrameModel({
+          dtUniform,
+          dtGradient,
+          alpha: alphaAxial,
+          alphaAxial,
+          alphaBending,
+          sectionDepth: h,
+        }),
+      )
+      .then(toLegacyResult)
+    const uniformOnly = await solver
+      .solve(thermalFrameModel({ dtUniform, alpha: alphaAxial }))
+      .then(toLegacyResult)
+    const gradientOnly = await solver
+      .solve(
+        thermalFrameModel({
+          dtGradient,
+          alpha: alphaBending,
+          alphaBending,
+          sectionDepth: h,
+        }),
+      )
+      .then(toLegacyResult)
+
+    const combinedCase = combined.cases['温度']!
+    const uniformCase = uniformOnly.cases['温度']!
+    const gradientCase = gradientOnly.cases['温度']!
+
+    const compareSum = (
+      label: string,
+      combinedValues: readonly number[],
+      uniformValues: readonly number[],
+      gradientValues: readonly number[],
+    ): void => {
+      assert.equal(combinedValues.length, uniformValues.length, `${label} 长度不一致`)
+      assert.equal(combinedValues.length, gradientValues.length, `${label} 长度不一致`)
+      for (let index = 0; index < combinedValues.length; index++) {
+        nearThermal(
+          combinedValues[index] ?? Number.NaN,
+          (uniformValues[index] ?? Number.NaN) + (gradientValues[index] ?? Number.NaN),
+          `${label}[${index}]（叠加）`,
+          1e-12,
+        )
+      }
+    }
+    compareSum(
+      '位移',
+      Array.from(combinedCase.displacements ?? []),
+      Array.from(uniformCase.displacements ?? []),
+      Array.from(gradientCase.displacements ?? []),
+    )
+    compareSum(
+      '反力',
+      Array.from(combinedCase.reactions ?? []),
+      Array.from(uniformCase.reactions ?? []),
+      Array.from(gradientCase.reactions ?? []),
+    )
+    compareSum(
+      '端力',
+      Array.from(combinedCase.localEndForces?.values ?? []),
+      Array.from(uniformCase.localEndForces?.values ?? []),
+      Array.from(gradientCase.localEndForces?.values ?? []),
+    )
+
+    // 手算：均匀项轴力 ΣEA_iα_iΔt、梯度项弯矩 ΣEI_iα_iΔT/h——代入双 α 后
+    // 就是 E·A·α_ax·Δt 与 E·Iu·α_bend·ΔT/h。
+    const local = Array.from(combinedCase.localEndForces?.values ?? [])
+    const expectedAxial = -THERMAL_E * A * alphaAxial * dtUniform
+    const expectedMoment = (-THERMAL_E * Iu * alphaBending * dtGradient) / h
+    nearThermal(-(local[0] ?? Number.NaN), expectedAxial, '双 α 手算轴力 N')
+    nearThermal(-(local[4] ?? Number.NaN), expectedMoment, '双 α 手算 i 端弯矩 M_y')
+    nearThermal(local[10] ?? Number.NaN, expectedMoment, '双 α 手算 j 端弯矩 M_y')
+  },
+)
+
+test(
+  '真机温度（双 α）：均匀截面（双 α 与单 α 相同）结果逐位一致',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const alpha = THERMAL_ALPHA
+    const options = {
+      fixBoth: false,
+      dtUniform: 20,
+      dtGradient: 10,
+      alpha,
+      sectionDepth: 0.4,
+    } as const
+    const single = await solver.solve(thermalFrameModel(options)).then(toLegacyResult)
+    const dual = await solver
+      .solve(thermalFrameModel({ ...options, alphaAxial: alpha, alphaBending: alpha }))
+      .then(toLegacyResult)
+    const left = single.cases['温度']!
+    const right = dual.cases['温度']!
+    const compareBitwise = (label: string, a: readonly number[], b: readonly number[]): void => {
+      assert.equal(a.length, b.length, `${label} 长度不一致`)
+      for (let index = 0; index < a.length; index++) {
+        assert.ok(
+          Object.is(a[index], b[index]),
+          `${label}[${index}] 不逐位一致：单 α ${String(a[index])} vs 双 α ${String(b[index])}`,
+        )
+      }
+    }
+    compareBitwise(
+      '位移',
+      Array.from(left.displacements ?? []),
+      Array.from(right.displacements ?? []),
+    )
+    compareBitwise(
+      '反力',
+      Array.from(left.reactions ?? []),
+      Array.from(right.reactions ?? []),
+    )
+    compareBitwise(
+      '端力',
+      Array.from(left.localEndForces?.values ?? []),
+      Array.from(right.localEndForces?.values ?? []),
+    )
+  },
+)
+
+test(
+  '真机温度（双 α）：α_ax = 0 → 均匀项无轴力，只剩梯度弯矩',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const b = 0.2
+    const h = 0.4
+    const A = b * h
+    const Iu = (b * h ** 3) / 12
+    const alphaBending = 1.2e-5
+    const dtGradient = 10
+    const result = await solver
+      .solve(
+        thermalFrameModel({
+          dtUniform: 20,
+          dtGradient,
+          alpha: 1e-5,
+          alphaAxial: 0,
+          alphaBending,
+          sectionDepth: h,
+        }),
+      )
+      .then(toLegacyResult)
+    const local = Array.from(result.cases['温度']!.localEndForces?.values ?? [])
+    nearThermal(-(local[0] ?? Number.NaN), 0, '均匀项被置 0 后的轴力', 1e-12)
+    const expectedMoment = (-THERMAL_E * Iu * alphaBending * dtGradient) / h
+    nearThermal(-(local[4] ?? Number.NaN), expectedMoment, 'α_ax=0 时梯度弯矩仍按 α_bend')
+    // 截面高度仍是物理输入：梯度非零就必须设置。
+    assert.ok(A > 0)
+  },
+)
+
+test(
+  '真机温度（双 α）：α_bend = 0 → 梯度为 0，只剩均匀轴力',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const b = 0.2
+    const h = 0.4
+    const A = b * h
+    const alphaAxial = 1e-5
+    const dtUniform = 20
+    const result = await solver
+      .solve(
+        thermalFrameModel({
+          dtUniform,
+          dtGradient: 10,
+          alpha: alphaAxial,
+          alphaAxial,
+          alphaBending: 0,
+          sectionDepth: h,
+        }),
+      )
+      .then(toLegacyResult)
+    const local = Array.from(result.cases['温度']!.localEndForces?.values ?? [])
+    const expectedAxial = -THERMAL_E * A * alphaAxial * dtUniform
+    nearThermal(-(local[0] ?? Number.NaN), expectedAxial, 'α_bend=0 时均匀轴力仍按 α_ax')
+    nearThermal(-(local[4] ?? Number.NaN), 0, 'α_bend=0 时梯度弯矩为 0', 1e-12)
+    nearThermal(local[10] ?? Number.NaN, 0, 'α_bend=0 时梯度弯矩为 0（j 端）', 1e-12)
+  },
+)
+
+test(
+  '真机温度（双 α）：两个 α 都为 0 → 温度荷载整体为零，不调用内核',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const result = await solver
+      .solve(
+        thermalFrameModel({
+          dtUniform: 20,
+          dtGradient: 10,
+          alpha: 1e-5,
+          alphaAxial: 0,
+          alphaBending: 0,
+          sectionDepth: 0.4,
+        }),
+      )
+      .then(toLegacyResult)
+    const caseResult = result.cases['温度']!
+    for (const [label, values] of [
+      ['位移', Array.from(caseResult.displacements ?? [])],
+      ['反力', Array.from(caseResult.reactions ?? [])],
+      ['端力', Array.from(caseResult.localEndForces?.values ?? [])],
+    ] as const) {
+      for (const [index, value] of values.entries()) {
+        nearThermal(value, 0, `${label}[${index}]（零温度效应）`, 1e-12)
+      }
+    }
+  },
+)
+
+const CFST_THERMAL_D = 0.4
+const CFST_THERMAL_T = 0.01
+const CFST_THERMAL_DI = CFST_THERMAL_D - 2 * CFST_THERMAL_T
+
+/**
+ * v8 文档：一根两端固定的 CFST 柱（钢管 + 核心混凝土），可带均匀 / 梯度温度。
+ *
+ * 用**真实文档 → 派生 → 求解**走完整链路，验证派生写出的双 α 在适配层被正确
+ * 换算成内核单 α；单独均匀 / 单独梯度由同一构造函数只给一个分量得到。
+ */
+function thermalCfstDocumentV8(options: {
+  readonly dtUniform: number
+  readonly dtGradient?: number
+}): ProjectDocumentV8 {
+  const concrete = materialOf({
+    id: 'mat-cfst-c',
+    name: 'C40',
+    kind: 'concrete',
+    E: 32.5e9,
+    nu: 0.2,
+    density: 2500,
+    alphaT: 1e-5,
+  })
+  const steel = materialOf({
+    id: 'mat-cfst-s',
+    name: 'Q355',
+    kind: 'steel',
+    E: 206e9,
+    nu: 0.3,
+    density: 7850,
+    alphaT: 1.2e-5,
+  })
+  const section: FrameSection = {
+    id: 'sec-cfst-thermal',
+    name: 'CFST Φ400×10',
+    family: 'frame',
+    kind: 'composite',
+    composite: { type: 'CFST', referenceMaterialId: concrete.id },
+    parts: [
+      {
+        id: 'part-1',
+        role: 'tube',
+        materialId: steel.id,
+        shape: 'circle-tube',
+        outer: CFST_THERMAL_D,
+        thickness: CFST_THERMAL_T,
+      },
+      {
+        id: 'part-2',
+        role: 'concrete',
+        materialId: concrete.id,
+        shape: 'circle',
+        diameter: CFST_THERMAL_DI,
+      },
+    ],
+  }
+  return {
+    formatVersion: 8,
+    guid: 'thermal-cfst-v8' as ProjectDocumentV8['guid'],
+    name: 'CFST 柱温度（双 α）',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 100,
+    nextJointId: 3,
+    joints: [
+      { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
+      { id: 2, coords: [0, 0, 3], support: { preset: 'fixed' } },
+    ],
+    members: [{ id: 1, kind: 'frame', sectionId: section.id, joints: [1, 2] }],
+    frameSections: [section],
+    surfaceSections: [],
+    solidSections: [],
+    materials: [concrete, steel],
+    groups: [],
+    patterns: [
+      {
+        id: 10,
+        name: '温度',
+        kind: 'temperature',
+        loads: [
+          {
+            kind: 'temperature',
+            member: 1,
+            dtUniform: options.dtUniform,
+            ...(options.dtGradient === undefined ? {} : { dtGradient: options.dtGradient }),
+          },
+        ],
+      },
+    ],
+    loadCases: [
+      {
+        name: '温度',
+        type: 'linear-static',
+        loads: [{ pattern: '温度', factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
+    ],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+test(
+  '真机温度（双 α）：CFST 柱文档 → 派生双 α → 均匀 + 梯度 = 单独之和（<1e-12）',
+  { skip: SKIP },
+  async () => {
+    const Ec = 32.5e9
+    const Es = 206e9
+    const alphaConcrete = 1e-5
+    const alphaSteel = 1.2e-5
+    const As = (Math.PI / 4) * (CFST_THERMAL_D ** 2 - CFST_THERMAL_DI ** 2)
+    const Ac = (Math.PI / 4) * CFST_THERMAL_DI ** 2
+    const Is = (Math.PI / 64) * (CFST_THERMAL_D ** 4 - CFST_THERMAL_DI ** 4)
+    const Ic = (Math.PI / 64) * CFST_THERMAL_DI ** 4
+    const alphaAxial =
+      (Ec * Ac * alphaConcrete + Es * As * alphaSteel) / (Ec * Ac + Es * As)
+    const alphaBending =
+      (Ec * Ic * alphaConcrete + Es * Is * alphaSteel) / (Ec * Ic + Es * Is)
+    assert.notEqual(alphaAxial, alphaBending, '本例两个等效 α 必须不同（否则测不到双 α）')
+    const dtUniform = 30
+    const dtGradient = 30
+
+    const derived = deriveAnalysisModelV8(
+      thermalCfstDocumentV8({ dtUniform, dtGradient }),
+    )
+    const temperature = derived.model.cases?.[0]?.temperatureLoads?.[0]
+    assert.ok(temperature, 'CFST 温度必须写进 IR')
+    assert.ok(
+      Math.abs((temperature.alphaAxial ?? Number.NaN) - alphaAxial) / alphaAxial < 1e-12,
+      `派生 alphaAxial=${String(temperature.alphaAxial)}，手算 ${alphaAxial}`,
+    )
+    assert.ok(
+      Math.abs((temperature.alphaBending ?? Number.NaN) - alphaBending) / alphaBending < 1e-12,
+      `派生 alphaBending=${String(temperature.alphaBending)}，手算 ${alphaBending}`,
+    )
+    assert.equal(temperature.alpha, temperature.alphaAxial, 'alpha 兼容字段 = 轴向')
+    assert.ok(
+      Math.abs((temperature.sectionDepth ?? Number.NaN) - CFST_THERMAL_D) < 1e-12,
+      'CFST 截面高度 = 外径',
+    )
+
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const combined = await solver.solve(derived.model).then(toLegacyResult)
+
+    const uniformOnly = await solver
+      .solve(
+        deriveAnalysisModelV8(thermalCfstDocumentV8({ dtUniform })).model,
+      )
+      .then(toLegacyResult)
+    const gradientOnly = await solver
+      .solve(
+        deriveAnalysisModelV8(
+          thermalCfstDocumentV8({ dtUniform: 0, dtGradient }),
+        ).model,
+      )
+      .then(toLegacyResult)
+
+    const combinedForces = Array.from(combined.cases['温度']!.localEndForces?.values ?? [])
+    const uniformForces = Array.from(uniformOnly.cases['温度']!.localEndForces?.values ?? [])
+    const gradientForces = Array.from(gradientOnly.cases['温度']!.localEndForces?.values ?? [])
+    assert.equal(combinedForces.length, 12)
+    for (let index = 0; index < combinedForces.length; index++) {
+      nearThermal(
+        combinedForces[index] ?? Number.NaN,
+        (uniformForces[index] ?? Number.NaN) + (gradientForces[index] ?? Number.NaN),
+        `CFST 端力[${index}]（均匀 + 梯度）`,
+        1e-12,
+      )
+    }
+
+    // 手算：均匀轴力 ΣE_iA_iα_iΔt = Ec·A_eq·α_ax·Δt；
+    // 梯度弯矩 ΣE_iI_iα_iΔT/h = Ec·I_eq·α_bend·ΔT/h。
+    const Aeq = Ac + (Es / Ec) * As
+    const Ieq = Ic + (Es / Ec) * Is
+    const expectedAxial = -Ec * Aeq * alphaAxial * dtUniform
+    const expectedMoment =
+      (-Ec * Ieq * alphaBending * dtGradient) / CFST_THERMAL_D
+    nearThermal(-(combinedForces[0] ?? Number.NaN), expectedAxial, 'CFST 轴力 N（手算）')
+    nearThermal(-(combinedForces[4] ?? Number.NaN), expectedMoment, 'CFST i 端弯矩 M_y（手算）')
+    nearThermal(combinedForces[10] ?? Number.NaN, expectedMoment, 'CFST j 端弯矩 M_y（手算）')
   },
 )
 

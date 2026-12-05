@@ -675,10 +675,28 @@ export const INITIAL_STRAIN_2D_ELEMENT_TYPES = [
  *
  * `shell4` **不需要** `sectionDepth`：内核用 `addShell4` 的 `thickness`。
  *
+ * ## 双线膨胀系数（轴向 / 弯曲）
+ *
+ * 组合截面（SRC / CFST）的均匀升温轴力权重是 `ΣE_iA_iα_i`、梯度自由曲率权重
+ * 是 `ΣE_iI_iα_i`，两个**等效 α 一般不同**。内核 `setElementTemperature` 只有
+ * 一个 α，但温度效应对 α 与温差都是线性的（轴力 `EA·α·Δt`、弯矩
+ * `EI·α·ΔT/h`），所以适配层用"单 α + 缩放温差"精确表达双 α（见
+ * `bio-struct-solver-femrs` 的 `resolveThermalScaling`）：内核 α 取轴向值，
+ * 梯度按 `α_bend/α_ax` 缩放；轴向为 0 时改用弯曲 α、均匀温差置 0。
+ *
+ * 字段语义：
+ *  - `alpha`：**轴向**线膨胀系数，必填，兼容所有旧 IR；
+ *  - `alphaAxial`：轴向 α 的显式值，缺省 = `alpha`（给出时覆盖它）；
+ *  - `alphaBending`：弯曲 α，缺省 = `alpha`（单 α 时两者共用同一个值）。
+ *
+ * `alphaAxial` / `alphaBending` 允许为 **0**：表示该分量没有热应变（例如用户
+ * 显式关闭弯曲热效应）。适配层对 0 走显式分支，绝不做 0/0 除法；两者都为 0
+ * 时温度荷载整体为零，适配层不调用内核。负值 / 非有限数一律非法。
+ *
  * ## 缩放与合并
  *
  * - 工况对样式的参与系数已经乘进 `dtUniform` / `dtGradient`（温度效应对温差线性），
- *   `alpha` 不缩放；
+ *   α 不缩放；
  * - 同一工况同一单元**只能有一条**：内核 `setElementTemperature` 是覆盖语义，
  *   多条会让后一条静默覆盖前一条，IR 校验显式拒绝。
  */
@@ -688,8 +706,22 @@ export interface ElementTemperature {
   readonly dtUniform: number
   /** 温度梯度 ΔT（K），缺省 0；方向见接口说明。 */
   readonly dtGradient?: number
-  /** 线膨胀系数 α（1/K），必须是正的有限数。 */
+  /** 轴向线膨胀系数 α（1/K），必须是正的有限数；旧 IR 的唯一 α。 */
   readonly alpha: number
+  /**
+   * 轴向线膨胀系数 α_ax（1/K）的显式值，缺省 = `alpha`。
+   *
+   * 组合截面的均匀升温轴力 `ΣE_iA_iα_iΔt` 由 `E_eq·A_eq·α_ax·Δt` 表达。
+   * 允许 0（均匀项无热应变）；负值 / 非有限数非法。
+   */
+  readonly alphaAxial?: number
+  /**
+   * 弯曲线膨胀系数 α_bend（1/K），缺省 = `alpha`。
+   *
+   * 组合截面的梯度弯矩 `ΣE_iI_iα_iΔT/h` 由 `E_eq·I_eq·α_bend·ΔT/h` 表达。
+   * 允许 0（梯度项无热应变）；负值 / 非有限数非法。
+   */
+  readonly alphaBending?: number
   /**
    * 截面高度（m，沿 frame3d 局部 z）；`frame3d` 且 `dtGradient ≠ 0` 时必填。
    *

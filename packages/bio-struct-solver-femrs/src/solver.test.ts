@@ -8915,6 +8915,111 @@ test('温度：均匀 + 梯度 → 只设一次真实 h，均匀项仍原样', a
   ])
 })
 
+/* ───────────── 温度：双 α（组合截面）→ 内核单 α + 缩放温差 ───────────── */
+
+test('温度（双 α）：均匀 + 梯度 → 内核收 α_ax + 缩放的 ΔTg', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const alphaAxial = 1e-5
+  const alphaBending = 1.2e-5
+
+  await solver.solve(withTemperature(beamAlongX(), [
+      {
+        element: 1,
+        dtUniform: 15,
+        dtGradient: 10,
+        alpha: alphaAxial,
+        alphaAxial,
+        alphaBending,
+        sectionDepth: 0.5,
+      },
+    ])).then(toLegacyResult)
+  assert.deepEqual(models[0]!.sectionDepths, [{ id: 1, depth: 0.5 }])
+  assert.deepEqual(models[0]!.temperatures, [
+    {
+      id: 1,
+      dtUniform: 15,
+      dtGradient: 10 * (alphaBending / alphaAxial),
+      alpha: alphaAxial,
+    },
+  ])
+})
+
+test('温度（双 α）：α_ax = 0 且梯度非零 → 内核收 α_bend，均匀温差为 0', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const alphaBending = 1.2e-5
+
+  await solver.solve(withTemperature(beamAlongX(), [
+      {
+        element: 1,
+        dtUniform: 15,
+        dtGradient: 10,
+        alpha: 1e-5,
+        alphaAxial: 0,
+        alphaBending,
+        sectionDepth: 0.5,
+      },
+    ])).then(toLegacyResult)
+  assert.deepEqual(models[0]!.temperatures, [
+    { id: 1, dtUniform: 0, dtGradient: 10, alpha: alphaBending },
+  ])
+})
+
+test('温度（双 α）：α_bend = 0 → 梯度为 0，内核收 α_ax', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const alphaAxial = 1e-5
+
+  await solver.solve(withTemperature(beamAlongX(), [
+      {
+        element: 1,
+        dtUniform: 15,
+        dtGradient: 10,
+        alpha: alphaAxial,
+        alphaAxial,
+        alphaBending: 0,
+        sectionDepth: 0.5,
+      },
+    ])).then(toLegacyResult)
+  assert.deepEqual(models[0]!.temperatures, [
+    { id: 1, dtUniform: 15, dtGradient: 0, alpha: alphaAxial },
+  ])
+})
+
+test('温度（双 α）：两个 α 都为 0 → 不调用内核（不传 α = 0）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(withTemperature(beamAlongX(), [
+      {
+        element: 1,
+        dtUniform: 15,
+        dtGradient: 10,
+        alpha: 1e-5,
+        alphaAxial: 0,
+        alphaBending: 0,
+        sectionDepth: 0.5,
+      },
+    ])).then(toLegacyResult)
+  assert.deepEqual(models[0]!.temperatures, [], '零温度效应不应调用 setElementTemperature')
+  assert.deepEqual(models[0]!.sectionDepths, [], '零温度效应也不应设置截面高度')
+})
+
+test('温度（双 α）：shell4 走同一换算（壳没有组合截面，但 IR 可能来自外部）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const alphaAxial = 1e-5
+  const alphaBending = 1.2e-5
+
+  await solver.solve(withTemperature(shellModel(), [
+      { element: 1, dtUniform: 10, dtGradient: 5, alpha: alphaAxial, alphaAxial, alphaBending },
+    ])).then(toLegacyResult)
+  assert.deepEqual(models[0]!.temperatures, [
+    { id: 1, dtUniform: 10, dtGradient: 5 * (alphaBending / alphaAxial), alpha: alphaAxial },
+  ])
+})
+
 test('温度：梯度 + sectionDepth 缺失 → 温度适配层再兜一次（显式失败）', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })

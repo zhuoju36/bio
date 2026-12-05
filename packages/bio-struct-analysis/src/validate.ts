@@ -2467,6 +2467,14 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
  * 一定填过。shell4 的梯度沿板厚，不需要 `sectionDepth`，给了反而说明调用方
  * 把两种单元的口径搞混了。
  *
+ * ## 双 α（轴向 / 弯曲）
+ *
+ * `alpha` 是轴向 α（必填）；`alphaAxial` / `alphaBending` 是组合截面的显式
+ * 轴向 / 弯曲 α，缺省都取 `alpha`。后两者允许 **0**（表示该分量没有热应变），
+ * 适配层用显式分支处理 0、不做 0/0 除法；但负值 / NaN / Infinity 非法。
+ * 内核只有一个 α，适配层用"单 α + 缩放温差"表达双 α，所以 IR 层这里只查
+ * 取值，不要求两个 α 相等。
+ *
  * 同一工况同一单元只允许一条（内核 `setElementTemperature` 是覆盖语义）。
  */
 function checkTemperatureLoads(
@@ -2482,7 +2490,7 @@ function checkTemperatureLoads(
     add(
       'temperature-loads-invalid',
       `工况「${loadCase.name}」的 temperatureLoads=${describeValue(raw)} 必须是数组；` +
-        '每一项是 { element, dtUniform, dtGradient?, alpha, sectionDepth? }。',
+        '每一项是 { element, dtUniform, dtGradient?, alpha, alphaAxial?, alphaBending?, sectionDepth? }。',
       loadCase.name,
     )
     return
@@ -2612,6 +2620,19 @@ function checkTemperatureLoads(
           'IR 是求解器的权威输入，不会替调用方去材料表里找 α。',
         loadCase.name,
       )
+    }
+    // 双 α：显式轴向 / 弯曲值。允许 0（该分量无热应变），但不接受负值 /
+    // 非有限数——负 α 会让温度效应整体反向，非有限数会一路污染求解。
+    for (const key of ['alphaAxial', 'alphaBending'] as const) {
+      const value: unknown = entry[key]
+      if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
+        add(
+          'temperature-alpha-invalid',
+          `${label} 的 ${key}=${describeValue(value)} 必须是非负的有限数（1/K）：` +
+            '0 表示该分量没有热应变，负值 / NaN / Infinity 不成立。',
+          loadCase.name,
+        )
+      }
     }
 
     const dtUniformUsable = typeof dtUniform === 'number' && Number.isFinite(dtUniform)
