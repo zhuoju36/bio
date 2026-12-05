@@ -1,12 +1,12 @@
 # @building-in-one/bio-3dm
 
-3dm（Rhino / OpenNURBS）交换格式：**导入为 `ArchDocument` v2、导出为 3dm 字节**。
+3dm（Rhino / OpenNURBS）交换格式：**导入为 `ArchDocument` v5、导出为 3dm 字节**。
 只做格式转换，不碰 UI / HTTP；上层（cad3d、服务层）拿同一对同步函数。
 
 ```ts
 import { import3dm, export3dm } from '@building-in-one/bio-3dm'
 
-const { document, warnings } = import3dm(bytes)   // Uint8Array → ArchDocument v2
+const { document, warnings } = import3dm(bytes)   // Uint8Array → ArchDocument v5
 const { bytes: out, warnings: exportWarnings } = export3dm(document)
 ```
 
@@ -23,18 +23,20 @@ const { bytes: out, warnings: exportWarnings } = export3dm(document)
 
 ## 支持的类型
 
+曲线统一后文档**只存 `nurbs-curve`**（极点/权/节点是几何真值，初等参数是
+派生提示 `primitive`）；3dm 的原生类按提示双向映射：
+
 | 3dm 几何 | ArchDocument | 说明 |
 |---|---|---|
 | `Point` | `point` | |
-| `LineCurve` | `line` | 两端点先生成 `pt-N` 对象 |
-| `PolylineCurve` | `polyline` | 首尾重合判定 `closed`，去掉重复闭点 |
-| `NurbsCurve`（整圆/整椭圆，9 点有理二次） | `circle` / `ellipse` | 长/短半轴、法向、rotation 从控制点反解 |
-| `ArcCurve` / `NurbsCurve`（弧） | `arc` | 导入取弧上三点；优先复用文件里已有的弧上点 |
-| `NurbsCurve`（其它） | `spline`（控制点近似）或 `polyline` | 能精确表示为折线时用 polyline；否则控制点当 `fitPoints` 并**告警** |
+| `LineCurve` | `nurbs-curve`（提示 `line`） | 导入为一次 NURBS（2 极点）；导出写回 `LineCurve` |
+| `PolylineCurve` | `nurbs-curve`（提示 `polyline`） | 首尾重合判定 `closed`，去掉重复闭点；导出写 `PolylineCurve`（闭合补首点） |
+| `NurbsCurve`（整圆/整椭圆，9 点有理二次） | `nurbs-curve`（提示 `circle` / `ellipse`） | 长/短半轴、法向、rotation 从控制点反解；导出仍写 9 极点 clamped 有理二次 |
+| `ArcCurve` / `NurbsCurve`（弧） | `nurbs-curve`（提示 `arc`） | 起止角按 `planeBasis(normal)` 重算；导出写三点 `ArcCurve` |
+| `NurbsCurve`（直线/折线/样条等可精确分类） | `nurbs-curve` + 分类提示 | 由 `classifyNurbsCurve` 从极点/权/节点精确反推，不做拟合 |
+| `NurbsCurve`（其它自由 NURBS） | `nurbs-curve`（无提示） | 极点/权/节点原样保存；导出直接写极点，不经拟合点 |
 | `Mesh` | `mesh` | 三角面；四边形面按 `(a,b,c)+(a,c,d)` 三角化并告警 |
 | `Extrusion` | 轮廓曲线（`nurbs-curve`）+ `extrude-surface` | 外层轮廓转 NURBS 后走同一条曲线导入链；`vector = pathEnd - pathStart`（换算到米）。轮廓不闭合整条跳过；封盖/内层洞没有文档语义，曲面照建并聚合告警 |
-| `Circle` 参数（导出） | — | 写成精确有理 NURBS（`rhino3dm@8.35` 的 `Circle` 只能构造世界 XY 平面的圆） |
-| 椭圆（导出） | — | 同上，用 9 点有理二次 NURBS 精确表示 |
 
 **M6 不支持（导入跳过 / 导出告警，绝不伪造）**：
 `trimmed-curve`、`offset-curve`、`nurbs-surface` 以外尚未实现导出的 `*-surface`、
@@ -89,5 +91,7 @@ const { bytes: out, warnings: exportWarnings } = export3dm(document)
 node --test packages/bio-3dm/src/*.test.ts
 ```
 
-测试全部使用**真实 rhino3dm wasm**：夹具由 rhino3dm 现场构造（图层/点/线/圆/椭圆/
-弧/折线/样条/网格），覆盖往返、单位换算、空文档、坏字节与不支持类型的告警。
+测试全部使用**真实 rhino3dm wasm**：夹具由 rhino3dm / `bio-geo` 构造器现场构造
+（图层/点/线/圆/椭圆/弧/折线/样条/网格/Extrusion），覆盖六种初等曲线与自由
+NURBS 的精确往返（采样误差 <1e-9）、单位换算、空文档、坏字节、Extrusion 与
+不支持类型的告警。

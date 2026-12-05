@@ -1,13 +1,13 @@
 # @building-in-one/bio-gltf
 
-glTF 2.0 / GLB 交换格式：**导入为 `ArchDocument` v2、导出为 GLB 字节**。
+glTF 2.0 / GLB 交换格式：**导入为 `ArchDocument` v5、导出为 GLB 字节**。
 只做格式转换，不碰 UI / HTTP；上层（cad3d、服务层）拿同一对同步函数。
 
 ```ts
 import { importGltf, exportGltf } from '@building-in-one/bio-gltf'
 
-const { document, warnings } = importGltf(bytes)   // GLB 或 glTF JSON → ArchDocument v2
-const { bytes: out, mimeType } = exportGltf(document) // ArchDocument v2 → GLB
+const { document, warnings } = importGltf(bytes)   // GLB 或 glTF JSON → ArchDocument v5
+const { bytes: out, mimeType } = exportGltf(document) // ArchDocument v5 → GLB
 ```
 
 - `importGltf(bytes)`：坏字节 / 非 glTF 2.0 / GLB 结构损坏 / 外部 `.bin`
@@ -42,7 +42,15 @@ primitive），因此对象数、图层归属与类型都能往返：
     "extras": { "bio": { "layers": [/* LayerDef[] */], "currentLayerId": "ly-2" } }
   }],
   "nodes": [{
-    "extras": { "bio": { "layerId": "ly-2", "objectId": "cv-1", "kind": "polyline" } }
+    "extras": {
+      "bio": {
+        "layerId": "ly-2",
+        "objectId": "cv-1",
+        "kind": "nurbs-curve",
+        // 曲线派生提示：Bio→Bio 往返按构造器精确重建（第三方可忽略）
+        "primitive": { "kind": "circle", "center": [0, 0, 0], "normal": [0, 0, 1], "radius": 2 }
+      }
+    }
   }]
 }
 ```
@@ -52,15 +60,18 @@ primitive），因此对象数、图层归属与类型都能往返：
 
 ## 支持的类型
 
+曲线统一后文档**只存 `nurbs-curve`**，导出按派生提示（`curvePrimitive`）分派：
+
 | ArchDocument | glTF primitive | 说明 |
 |---|---|---|
 | `mesh` | `TRIANGLES`（POSITION/indices，可选 NORMAL） | 整数索引用 `UNSIGNED_INT`；无索引 TRIANGLES 导入时自动补索引 |
 | `point` | `POINTS` | 每个点对象一个 primitive |
-| `line` | `LINES` | 两个端点；导入时孤立线段还原为 `line` |
-| `polyline` | `LINES` | 显式写 `(0,1),(1,2)…` 索引，折线顶点数不受奇偶限制 |
-| `circle` / `ellipse` | `LINES` | 采样 64 段（65 点，闭合） |
-| `arc` | `LINES` | 采样 32 段（33 点） |
-| `spline` | `LINES` | 沿用 `bio-geo.sampleCurve`：每两个拟合点 8 段 |
+| `nurbs-curve`（提示 `line`） | `LINES` | 两个端点，精确；导入还原成一次 NURBS |
+| `nurbs-curve`（提示 `polyline`） | `LINES` | 显式写 `(0,1),(1,2)…` 索引，折线顶点数不受奇偶限制；闭合补首点 |
+| `nurbs-curve`（提示 `circle` / `ellipse`） | `LINES` | 采样 64 段（65 点，闭合） |
+| `nurbs-curve`（提示 `arc`） | `LINES` | 采样 32 段（33 点） |
+| `nurbs-curve`（提示 `spline`） | `LINES` | 沿用 `bio-geo.sampleCurve`：按节点区间细分 |
+| `nurbs-curve`（无提示的自由 NURBS） | `LINES` | 同样采样折线；**无法精确还原**（见“有损”） |
 
 颜色：对象 `style.color` 优先，其次图层颜色，写入材质
 `pbrMetallicRoughness.baseColorFactor`（sRGB→线性转换）；没有颜色时不写材质
@@ -71,19 +82,24 @@ primitive），因此对象数、图层归属与类型都能往返：
 `TRIANGLE_FAN` / `LINE_STRIP` / `LINE_LOOP` 导入时告警跳过；Draco /
 meshopt / 其它压缩扩展不支持（没有 POSITION accessor 的 primitive 会告警）。
 
-## 导入拓扑：LINES → line / polyline
+## 导入：LINES → `nurbs-curve`（+ primitive）
+
+优先读 `extras.bio.primitive`：它是 Bio 导出时写下的派生提示，导入按
+`bio-geo` 构造器精确重建 line/polyline/circle/arc/ellipse/spline（采样误差
+<1e-9）。提示缺失（外部 glTF）、字段非法或构造器判定退化时，才退回下面的
+拓扑推断：
 
 glTF 的 LINES 只是无序线段对，不携带“这是一条折线”的信息。导入按**端点
 坐标**建图：
 
-1. 每个连通分量只有一条简单链 → `polyline`（`closed: false`）；
-2. 所有顶点度数为 2 → 一个环 → `polyline`（`closed: true`，不重复首点）；
-3. 只有一条线段 → `line`；
+1. 每个连通分量只有一条简单链 → `nurbs-curve`（提示 `polyline`，`closed: false`）；
+2. 所有顶点度数为 2 → 一个环 → `nurbs-curve`（提示 `polyline`，`closed: true`，
+   不重复首点）；
+3. 只有一条线段 → `nurbs-curve`（提示 `line`）；
 4. 出现分叉（度数 > 2）或无法连成单链 → **告警**，拆成逐段 `line`，
    绝不猜一个可能改变几何的连接顺序。
 
-POINTS 对象与 LINES 顶点坐标完全重合时，折线复用该点对象（与 `bio-3dm`
-导入同口径），避免“导出→导入”反复膨胀点对象。
+LINES 自带坐标，不再为顶点创建 point 对象。
 
 ## 节点变换
 
@@ -102,8 +118,10 @@ POINTS 对象与 LINES 顶点坐标完全重合时，折线复用该点对象（
 
 ## 与 GLB 契约的已知偏差（有损）
 
-1. **曲线采样**：glTF 没有精确圆锥曲线，圆/椭圆/弧/样条导出为折线；
-   导入后是 `polyline`，不再是 `circle` / `arc` / `ellipse` / `spline`。
+1. **曲线采样**：glTF 本体没有精确 NURBS/圆锥曲线，曲线一律写成采样折线
+   （对第三方读取者有损）。Bio→Bio 往返靠 `extras.bio.primitive` 精确重建六种
+   初等曲线；**无提示的自由 NURBS 无法还原**，导入后退化为 `polyline`
+   （`note: 这是唯一保留的近似路径`）。
 2. **样式只保留颜色**：`style.name` / `visible` / `locked` 不写入 glTF；
    图层颜色/可见/锁定通过 `extras.bio.layers` 原样保留。
 3. **外部 buffer 不支持**：只读 GLB BIN chunk 与内嵌 base64 `data:` URI；
@@ -134,5 +152,6 @@ node --test packages/bio-gltf/src/*.test.ts
 
 纯 Node、无外部 glTF 夹具：测试直接解析导出的 GLB 头/JSON/BIN chunk，
 覆盖往返对象数/类型/bbox/体积、图层 extras、空文档、glTF JSON + 内嵌
-base64、坏字节/非 glTF/未知 primitive、曲线采样段数、LINES 分叉拓扑、
-节点 TRS 烘焙与交错 bufferView，以及不支持类型的告警。
+base64、坏字节/非 glTF/未知 primitive、六种初等曲线的 extras 精确往返
+（采样误差 <1e-9）、曲线采样段数、LINES 分叉拓扑、节点 TRS 烘焙与交错
+bufferView，以及不支持类型的告警。

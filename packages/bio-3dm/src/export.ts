@@ -1,15 +1,16 @@
 /**
- * ArchDocument v3 → 3dm（曲线自带坐标）。
+ * ArchDocument v5 → 3dm（曲线统一为 nurbs-curve + primitive）。
  *
  * 图层按“父先于子”的顺序写入（3dm 的子图层 `parentLayerId` 必须指向已存在
  * 的父图层 guid），颜色/可见/锁定逐项映射；对象按文档顺序逐类写入，几何
  * 语义逐类对应：
  *
- *  - point/line/polyline 直接用 rhino3dm 的对应类（端点/顶点来自曲线自身坐标）；
- *  - circle/ellipse 用精确有理 NURBS（理由见 `conic.ts`：8.35 的
- *    `Ellipse` 构造器不可用，`Circle` 只能构造世界 XY 平面的圆）；
- *  - arc 用 `Arc.createFromPoints`（文档存的是三点弧）；
- *  - spline 用控制点样条（3dm 没有“过拟合点”的直存形式，显式告警）；
+ *  - point 直接用 rhino3dm 的 `Point`；
+ *  - 曲线统一后文档只有 `nurbs-curve`，导出按派生提示（`curvePrimitive`）分派：
+ *    line → `LineCurve`；polyline → `PolylineCurve`（闭合补首点）；arc → 三点
+ *    `Arc.createFromPoints` + `ArcCurve`；circle/ellipse → `conic.ts` 的 9 极点
+ *    clamped 有理二次 NURBS；spline / 无提示的自由 NURBS → 直接写极点/权/节点
+ *    （`nurbs.ts`），**不经拟合点**。提示写失败时退回直接写极点，仍精确；
  *  - mesh 按三角面写入，normals 有就一并带上；
  *  - 块定义 → 3dm `InstanceDefinition`，块实例 → `InstanceReference`（P251/B3）。
  *    嵌套定义按“内层先写”的拓扑顺序落盘，所以外层定义里的嵌套实例能引用到
@@ -330,87 +331,6 @@ function geometryFor(
   switch (object.kind) {
     case 'point':
       return disposer.track(new rhino.Point(toArray(object.point)))
-    case 'line':
-      return disposer.track(new rhino.LineCurve(toArray(object.start), toArray(object.end)))
-    case 'polyline': {
-      const coordinates: Vec3[] = [...object.points]
-      if (coordinates.length < 2) {
-        warnings.push(`${description} 的有效点不足 2 个，已跳过`)
-        return undefined
-      }
-      const first = coordinates[0]
-      if (object.closed && first !== undefined) coordinates.push(first)
-      return disposer.track(new rhino.PolylineCurve(coordinates.map((point) => toArray(point))))
-    }
-    case 'circle': {
-      const curve = buildConicNurbs(
-        rhino,
-        object.center,
-        object.normal,
-        object.radius,
-        object.radius,
-        0,
-        disposer,
-      )
-      if (curve === undefined) {
-        warnings.push(`${description} 的法向/半径无效，已跳过`)
-        return undefined
-      }
-      return curve
-    }
-    case 'arc': {
-      const arc = disposer.track(
-        rhino.Arc.createFromPoints(
-          toArray(object.start),
-          toArray(object.through),
-          toArray(object.end),
-        ),
-      )
-      if (!arc.isValid) {
-        warnings.push(`${description} 的三点无法构造有效圆弧（可能共线/重合），已跳过`)
-        return undefined
-      }
-      return disposer.track(rhino.ArcCurve.createFromArc(arc))
-    }
-    case 'ellipse': {
-      const curve = buildConicNurbs(
-        rhino,
-        object.center,
-        object.normal,
-        object.majorRadius,
-        object.minorRadius,
-        object.rotation,
-        disposer,
-      )
-      if (curve === undefined) {
-        warnings.push(`${description} 的法向/半径无效，已跳过`)
-        return undefined
-      }
-      return curve
-    }
-    case 'spline': {
-      const coordinates = object.fitPoints
-      if (coordinates.length < 2) {
-        warnings.push(`${description} 的有效点不足 2 个，已跳过`)
-        return undefined
-      }
-      const degree = Math.min(3, coordinates.length - 1)
-      const curve = disposer.track(
-        rhino.NurbsCurve.create(
-          object.closed,
-          degree,
-          coordinates.map((point) => toArray(point)),
-        ),
-      )
-      if (curve === null) {
-        warnings.push(`${description} 无法构造 NURBS 曲线，已跳过`)
-        return undefined
-      }
-      warnings.push(
-        `样条 ${object.id} 以控制点写入 3dm（3dm 没有“过拟合点”的直存形式，曲线形状由控制点决定）`,
-      )
-      return curve
-    }
     case 'mesh': {
       const decoded = decodeMeshDef(object)
       const vertexCount = Math.floor(decoded.positions.length / 3)
@@ -513,8 +433,9 @@ function geometryFor(
       return mesh
     }
     default:
-      // 明确不伪造：M6 只覆盖点/线/折线/圆/弧/椭圆/样条/网格；
-      // 块定义/块实例由 writeBlockDefinitions / 顶层实例分支单独处理。
+      // 明确不伪造：曲线统一后所有曲线走上面的 `nurbs-curve` 分支；本条只剩
+      // trimmed/offset 与尚未实现导出的曲面——仍按原逻辑逐条告警（不导出结果
+      // 几何、不伪造）。块定义/块实例由 writeBlockObjects 单独处理。
       warnings.push(`对象 ${object.id}（${object.kind}）暂不支持导出为 3dm，已跳过`)
       return undefined
   }

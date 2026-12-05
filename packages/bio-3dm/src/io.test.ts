@@ -32,9 +32,10 @@ import type {
   ArchDocument,
   GeoCounters,
   GeoCurvePrimitive,
+  GeoNurbsCurveShape,
   GeoObjectDef,
 } from '@building-in-one/bio-geo'
-import type { File3dm, Layer, NurbsCurve, ObjectAttributes } from 'rhino3dm'
+import type { File3dm, GeometryBase, Layer, NurbsCurve, ObjectAttributes } from 'rhino3dm'
 
 import { BIO_3DM_MAX_IMPORT_BYTES, Bio3dmError, export3dm, import3dm } from './index.ts'
 import { rhino } from './rhino.ts'
@@ -73,6 +74,16 @@ function requireNurbsPrimitive<K extends GeoCurvePrimitive['kind']>(
   )
   assert.ok(found !== undefined, `文档里应存在 primitive.kind=${kind} 的 nurbs-curve`)
   return found.primitive as Extract<GeoCurvePrimitive, { kind: K }>
+}
+
+/** 把构造器产出的曲线形状补成文档对象；形状为 undefined 时让测试失败。 */
+function nurbsObject(
+  shape: GeoNurbsCurveShape | undefined,
+  id: string,
+  layerId = 'ly-1',
+): Extract<GeoObjectDef, { kind: 'nurbs-curve' }> {
+  assert.ok(shape !== undefined, `${id} 的曲线构造失败`)
+  return { ...shape, id, layerId }
 }
 
 /** 3dm 往返的坐标会带 1e-15 量级浮点噪声：按 1e-9 比较。 */
@@ -232,7 +243,7 @@ test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () =>
   assertValidDocument(document)
 
   // 文档版本/单位
-  assert.equal(document.version, 4)
+  assert.equal(document.version, 5)
   assert.equal(document.units, 'm')
   assert.equal(document.currentLayerId, 'ly-1')
 
@@ -468,63 +479,36 @@ test('单位换算：mm 的 3dm 导入为米并告警；导出再导入不重复
 })
 
 test('闭合折线/弧/样条/倾斜平面的圆与旋转椭圆都能往返', () => {
+  // 曲线统一后文档只存 nurbs-curve：夹具直接用 bio-geo 的构造器造**规范形**，
+  // 断言的是“导出再导入后派生提示与参数仍能精确反推”。
   const document = documentWith(
     [
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [2, 0, 0] },
-      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 2, 0] },
-      { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 2, 0] },
-      {
-        kind: 'polyline',
-        id: 'cv-1',
-        layerId: 'ly-1',
-        points: [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]],
-        closed: true,
-      },
-      {
-        kind: 'circle',
-        id: 'cv-2',
-        layerId: 'ly-1',
-        center: [0, 0, 0],
-        normal: [0, 1, 0],
-        radius: 2,
-      },
-      {
-        kind: 'ellipse',
-        id: 'cv-3',
-        layerId: 'ly-1',
-        center: [0, 0, 0],
-        normal: [0, 0, 1],
-        majorRadius: 3,
-        minorRadius: 1,
-        rotation: Math.PI / 4,
-      },
-      {
-        kind: 'arc',
-        id: 'cv-4',
-        layerId: 'ly-1',
-        start: [0, 0, 0],
-        through: [2, 2, 0],
-        end: [2, 0, 0],
-      },
-      {
-        kind: 'spline',
-        id: 'cv-5',
-        layerId: 'ly-1',
-        fitPoints: [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]],
-        closed: true,
-      },
+      nurbsObject(
+        polylineToNurbs([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]], true),
+        'cv-1',
+      ),
+      nurbsObject(circleToNurbs([0, 0, 0], [0, 1, 0], 2), 'cv-2'),
+      nurbsObject(ellipseToNurbs([0, 0, 0], [0, 0, 1], 3, 1, Math.PI / 4), 'cv-3'),
+      // 三点弧 (0,0) → (2,2) → (2,0)：圆心 (1,1)、半径 √2，绕 -Z 逆时针扫 270°。
+      nurbsObject(
+        arcToNurbs([1, 1, 0], [0, 0, -1], Math.SQRT2, -Math.PI / 4, (5 * Math.PI) / 4),
+        'cv-4',
+      ),
+      nurbsObject(
+        splineToNurbs([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]], true),
+        'cv-5',
+      ),
     ],
-    { point: 4, curve: 5 },
+    { curve: 5 },
   )
+  assertValidDocument(document)
 
   const exported = export3dm(document)
-  assert.ok(
-    exported.warnings.some((warning) => warning.includes('样条') && warning.includes('控制点')),
-    '样条以控制点写入必须告警',
-  )
+  // 五种提示都有精确的 3dm 写法（折线/三点弧/NURBS/9 极点圆锥），不应告警。
+  assert.deepEqual(exported.warnings, [])
   const imported = import3dm(exported.bytes)
   assertValidDocument(imported.document)
+  assert.deepEqual(imported.warnings, [])
 
   const polyline = requireNurbsPrimitive(imported.document, 'polyline')
   assert.equal(polyline.closed, true)
@@ -557,11 +541,14 @@ test('闭合折线/弧/样条/倾斜平面的圆与旋转椭圆都能往返', ()
     `旋转角应保持 π/4，实际 ${ellipse.rotation}`,
   )
 
-  // 旧 kind 的闭合样条导出成 3dm 的控制点闭合 B 样条；重新导入是**自由 NURBS**
-  // （它只是“以拟合点为极点”的样条，不是向心 Catmull-Rom，不能硬贴 spline 提示）。
+  // 闭合样条直接按极点/权/节点写 3dm（周期三次），重新导入仍能精确反推
+  // spline 提示——不再有“以拟合点为极点”的近似告警。
+  const spline = requireNurbsPrimitive(imported.document, 'spline')
+  assert.equal(spline.closed, true)
+  assert.equal(spline.fitPoints.length, 4)
   const splineObject = imported.document.objects.find(
     (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
-      object.kind === 'nurbs-curve' && object.primitive === undefined,
+      object.kind === 'nurbs-curve' && object.primitive?.kind === 'spline',
   )
   assert.ok(splineObject !== undefined)
   assert.equal(splineObject.periodic, true)
@@ -574,14 +561,7 @@ test('不支持的类型：导入/导出都告警且不伪造对象', () => {
   const document = documentWith(
     [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      {
-        kind: 'circle',
-        id: 'cv-1',
-        layerId: 'ly-1',
-        center: [0, 0, 0],
-        normal: [0, 0, 1],
-        radius: 1,
-      },
+      nurbsObject(circleToNurbs([0, 0, 0], [0, 0, 1], 1), 'cv-1'),
       { kind: 'trimmed-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
     ],
     { point: 1, curve: 2 },
@@ -668,7 +648,7 @@ test('块对象导出：块定义 → InstanceDefinition、实例 → InstanceRe
         id: 'blk-1',
         layerId: 'ly-1',
         name: '窗',
-        objects: [{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [2, 0, 0] }],
+        objects: [nurbsObject(lineToNurbs([0, 0, 0], [2, 0, 0]), 'cv-1')],
       },
       {
         kind: 'block-instance',
@@ -1111,6 +1091,20 @@ test('nurbs-curve 往返：line/polyline/arc/circle/ellipse/spline 采样误差 
       shape: splineToNurbs([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]], true),
       primitive: 'spline',
     },
+    {
+      // 自由 NURBS（无 primitive）：单段三次 Bézier，分类器认不出初等类型；
+      // 导出必须直接写极点/节点，重新导入也不应凭空贴提示。
+      name: 'free-nurbs',
+      shape: {
+        kind: 'nurbs-curve' as const,
+        degree: 3,
+        controlPoints: [[0, 0, 0], [1, 2, 0], [2, -2, 0], [3, 0, 0]] as const,
+        knots: [0, 1] as const,
+        multiplicities: [4, 4] as const,
+        periodic: false,
+      },
+      primitive: undefined,
+    },
   ] as const
   for (const entry of shapes) assert.ok(entry.shape !== undefined, `${entry.name} 构造失败`)
 
@@ -1223,4 +1217,50 @@ test('Extrusion：闭合轮廓 → extrude-surface（封盖告警），开放轮
     result.warnings.some((warning) => warning.includes('1 个 Extrusion 的轮廓不闭合')),
     `应告警开放轮廓，实际：${result.warnings.join(' / ')}`,
   )
+})
+
+test('Extrusion 场景往返：轮廓曲线导出再导入数量/几何稳定，曲面按原逻辑告警', () => {
+  // 与上一个用例同一份 3dm：1 个闭合轮廓 Extrusion + 1 个开放轮廓 Extrusion。
+  const file = makeFile('Meters')
+  addLayer(file, '挤出')
+  const closedProfile = new rhino.PolylineCurve([
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 1, 0],
+    [0, 1, 0],
+    [0, 0, 0],
+  ])
+  file.objects().add(rhino.Extrusion.create(closedProfile, 3, true) as GeometryBase, attributes(0))
+
+  const first = import3dm(file.toByteArray())
+  assertValidDocument(first.document)
+  // 一个 Extrusion → 2 个文档对象（轮廓 nurbs-curve + extrude-surface）。
+  assert.equal(first.document.objects.length, 2)
+  assert.equal(first.document.counters.curve, 1)
+  assert.equal(first.document.counters.surface, 1)
+
+  const exported = export3dm(first.document)
+  // extrude-surface 仍按原逻辑“不伪造几何”告警；轮廓曲线照常写成 3dm 折线。
+  assert.ok(
+    exported.warnings.some(
+      (warning) => warning.includes('extrude-surface') && warning.includes('不支持'),
+    ),
+    `导出应告警 extrude-surface，实际：${exported.warnings.join(' / ')}`,
+  )
+  const second = import3dm(exported.bytes)
+  assertValidDocument(second.document)
+  // 曲面不可导出（原有契约）：再导入只剩轮廓曲线，曲线数量与第一次一致。
+  assert.equal(second.document.objects.length, 1)
+  assert.equal(second.document.counters.curve, first.document.counters.curve)
+  const profile = requireDefined(second.document.objects[0], '轮廓曲线')
+  assert.equal(profile.kind, 'nurbs-curve')
+  if (profile.kind !== 'nurbs-curve') assert.fail('轮廓应为 nurbs-curve')
+  assert.equal(profile.primitive?.kind, 'polyline')
+  assert.equal(profile.primitive?.closed, true)
+  assert.equal(profile.primitive?.vertices.length, 4)
+
+  // 再导出/再导入稳定（第二次之后对象数不再变化）。
+  const third = import3dm(export3dm(second.document).bytes)
+  assert.equal(third.document.objects.length, second.document.objects.length)
+  assert.equal(third.document.objects[0]?.kind, 'nurbs-curve')
 })

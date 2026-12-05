@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "glTF 2.0 / GLB 交换格式：导入为 ArchDocument v2、导出为 GLB 字节（纯手写 JSON + 二进制）",
+  "description": "glTF 2.0 / GLB 交换格式：导入为 ArchDocument v5、导出为 GLB 字节（纯手写 JSON + 二进制）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
