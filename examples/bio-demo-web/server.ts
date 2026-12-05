@@ -35,7 +35,12 @@ import PythonSandboxPlugin, { installPyodideRuntime } from '@building-in-one/bio
 import { resolveFemrsSidecarBinary } from '@building-in-one/bio-struct-solver-femrs'
 import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sandbox'
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
-import { IFC_OPEN_BODY_LIMIT_BYTES, handleIfcApi } from '@building-in-one/bio-plugin-ifc'
+import {
+  IFC_OPEN_BODY_LIMIT_BYTES,
+  handleBimApi,
+  handleIfcApi,
+} from '@building-in-one/bio-plugin-ifc'
+import type { IfcLinkRegistry } from '@building-in-one/bio-plugin-ifc'
 import type { IfcViewerService } from '@building-in-one/bio-plugin-ifc'
 import { pluginContext } from '@building-in-one/bio-sdk'
 import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
@@ -5707,8 +5712,74 @@ async function handleRequest(
     //
     // 未装配 IFC 插件（非 bim profile）时明确 503：客户端插件只有在 bim
     // profile 里才加载，但 curl / 旧标签页仍可能打到这些端点。
+    // ── BIM 项目文档（多 IFC）：/api/bim/project/* ───────────────
+    // 文档只存链接清单与视图状态，不存 IFC 字节；路由实现在 bio-plugin-ifc
+    // 的 `handleBimApi`（与 /api/ifc/* 共用同一套 host）。
+    if (
+      url.pathname === '/api/bim/project' ||
+      url.pathname.startsWith('/api/bim/project/')
+    ) {
+      const ctx = host.ctx as unknown as {
+        readonly ifc?: IfcViewerService
+        readonly ifcLinks?: IfcLinkRegistry
+      }
+      if (ctx.ifc === undefined || ctx.ifcLinks === undefined) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配 BIM 项目文档能力` +
+              '（bio-plugin-ifc 的 ifcLinks）；请切换到 bim profile。',
+          },
+        })
+        return
+      }
+      let body: unknown
+      if (request.method === 'POST') {
+        const text = await readBody(request)
+        if (text.trim() !== '') {
+          try {
+            body = JSON.parse(text)
+          } catch {
+            json(response, 400, {
+              ok: false,
+              error: { code: 'ifc-invalid-json', message: '请求体不是合法 JSON。' },
+            })
+            return
+          }
+        } else {
+          body = {}
+        }
+      }
+      const bimRoot = workspaceRoots.defaultRoot()?.path
+      const bimHost =
+        bimRoot === undefined
+          ? { service: ctx.ifc, links: ctx.ifcLinks }
+          : { service: ctx.ifc, links: ctx.ifcLinks, workspaceRoot: bimRoot }
+      const result = await handleBimApi(
+        bimHost,
+        {
+          method: request.method ?? 'GET',
+          pathname: url.pathname,
+          search: url.searchParams,
+          body,
+        },
+      )
+      if ('binary' in result) {
+        binary(response, result.status, result.binary, result.headers)
+      } else {
+        json(response, result.status, result.json)
+      }
+      return
+    }
+
     if (url.pathname === '/api/ifc' || url.pathname.startsWith('/api/ifc/')) {
-      const ifc = (host.ctx as unknown as { readonly ifc?: IfcViewerService }).ifc
+      const ctx = host.ctx as unknown as {
+        readonly ifc?: IfcViewerService
+        readonly ifcLinks?: IfcLinkRegistry
+      }
+      const ifc = ctx.ifc
       if (ifc === undefined) {
         json(response, 503, {
           ok: false,
@@ -5740,12 +5811,29 @@ async function handleRequest(
           body = {}
         }
       }
-      const result = await handleIfcApi(ifc, {
-        method: request.method ?? 'GET',
-        pathname: url.pathname,
-        search: url.searchParams,
-        body,
-      })
+      // 有 ifcLinks 走多链接入口（/links 与 ?link=）；否则保持旧单会话语义。
+      const result =
+        ctx.ifcLinks === undefined
+          ? await handleIfcApi(ifc, {
+              method: request.method ?? 'GET',
+              pathname: url.pathname,
+              search: url.searchParams,
+              body,
+            })
+          : await handleBimApi(
+              (() => {
+                const root = workspaceRoots.defaultRoot()?.path
+                return root === undefined
+                  ? { service: ifc, links: ctx.ifcLinks }
+                  : { service: ifc, links: ctx.ifcLinks, workspaceRoot: root }
+              })(),
+              {
+                method: request.method ?? 'GET',
+                pathname: url.pathname,
+                search: url.searchParams,
+                body,
+              },
+            )
       if ('binary' in result) {
         binary(response, result.status, result.binary, result.headers)
       } else {

@@ -35,15 +35,30 @@
  *
  * 非整数、负数、超上限都回 400，而不是静默钳制——静默钳制会让客户端以为
  * "还有更多"，翻页循环停不下来。
+ *
+ * ## 多链接（M1）
+ *
+ * `GET /api/ifc/links` 列链接、`POST /api/ifc/links` 导入、`DELETE
+ * /api/ifc/links/:id` 移除；所有读接口额外接受 `?link=<lnk-N>`。不传时按
+ * "1 条就用它 / 0 条回退默认会话 / 多条 409 `ifc-link-ambiguous`"处理，保证
+ * 旧客户端（单链接、不带参数）行为不变。选会话的规则集中在
+ * `resolveIfcSession()`，各读接口只多一行 `await`。
+ *
+ * `/api/bim/project/*`（项目文档 save/open/probe）也走同一个入口（见
+ * `project.ts`）：它们不碰 IFC 会话，只读写 JSON + stat；server 只需多认一个
+ * 路径前缀。
  */
 
 import { IfcParseError } from '@building-in-one/bio-ifc'
 
 import { encodeGeometryPage, encodeGeometryPageV2 } from './geometry.ts'
+import { isIfcLinkDiscipline } from './links.ts'
+import type { IfcLinkDiscipline, IfcLinkRegistry } from './links.ts'
+import { BIM_PROJECT_ROUTE_PREFIX, handleBimProjectApi } from './project.ts'
 import { IfcApiError } from './service.ts'
 import type { IfcViewerService } from './service.ts'
 
-/** 一次 `/api/ifc/*` 请求（body 已解析；GET 为 undefined）。 */
+/** 一次 `/api/ifc/*`（或 `/api/bim/project/*`）请求（body 已解析；GET 为 undefined）。 */
 export interface IfcApiRequest {
   readonly method: string
   readonly pathname: string
@@ -66,6 +81,27 @@ export interface IfcBinaryResponse {
 
 export type IfcApiResponse = IfcJsonResponse | IfcBinaryResponse
 
+/**
+ * 多 IFC 宿主上下文（M1）。
+ *
+ * `service` 是**默认单会话**，继续服务旧的 `/api/ifc/open`、`/api/ifc/close`
+ * 与"注册表里一条链接都没有"时的读请求——旧客户端不带 `?link=` 也照常工作。
+ * `links` 是懒打开的多链接注册表；`workspaceRoot` 是 `bim-project` 相对路径的
+ * 解析基准（server 应传当前 default 工作区根）。
+ */
+export interface IfcApiHost {
+  readonly service: IfcViewerService
+  readonly links: IfcLinkRegistry
+  readonly workspaceRoot?: string
+}
+
+/** 兼容两种调用的内部视图：旧宿主只有 `service`。 */
+interface ResolvedApiHost {
+  readonly service: IfcViewerService
+  readonly links: IfcLinkRegistry | undefined
+  readonly workspaceRoot: string | undefined
+}
+
 /** `POST /api/ifc/open` 请求体上限（base64 文本）；server 读 body 时用它。 */
 export const IFC_OPEN_BODY_LIMIT_BYTES = 256 * 1024 * 1024
 
@@ -78,26 +114,53 @@ export const IFC_GEOMETRY_DEFAULT_LIMIT = 64
 export const IFC_GEOMETRY_MAX_LIMIT = 512
 
 /**
- * 处理一个 `/api/ifc/*` 请求。
+ * 处理一个 `/api/ifc/*`（以及 `/api/bim/project/*`）请求。
+ *
+ * 第一个参数有两种形态：
+ *
+ *  - {@link IfcApiHost}（推荐，`bio-plugin-bim` 客户端配的就是它）：启用多链接
+ *    注册表、`?link=` 与 `bim-project` 路由；
+ *  - 裸 {@link IfcViewerService}（M1 之前的宿主调用）：保持单会话旧行为，
+ *    链接路由回 503 `ifc-links-unavailable`，读接口与 `/open` 完全不变。
  *
  * 不抛异常：业务错误映射成 4xx（带可操作消息），未知错误 500。未装配插件由
  * 调用方（server）先判 503——这里拿到的 service 一定存在。
  */
 export async function handleIfcApi(
-  service: IfcViewerService,
+  viewer: IfcViewerService | IfcApiHost,
   request: IfcApiRequest,
 ): Promise<IfcApiResponse> {
+  const host = resolveApiHost(viewer)
   try {
     const { method, pathname, search, body } = request
+
+    // bim-project 是"项目文档"而不是 IFC 路由，但共用同一个纯函数入口：
+    // server 只需要多认一个前缀，不必再装第二个 handler。
+    if (isBimProjectRoute(pathname)) {
+      return await handleBimProjectApi(
+        host.workspaceRoot === undefined ? {} : { workspaceRoot: host.workspaceRoot },
+        request,
+      )
+    }
+
+    if (pathname === '/api/ifc/links') {
+      return await handleLinksCollection(host, request)
+    }
+    const linkRemoval = /^\/api\/ifc\/links\/(.+)$/.exec(pathname)
+    if (linkRemoval !== null) {
+      return handleLinkRemoval(host, request, linkRemoval[1])
+    }
 
     if (pathname === '/api/ifc/open') {
       if (method !== 'POST') {
         return failure(405, 'method-not-allowed', '/api/ifc/open 只接受 POST。')
       }
+      // open/close 永远作用于**默认单会话**：它们是旧客户端（以及"先用路径
+      // 打开、再决定要不要导入为链接"的工作流）的入口，不参与 ?link= 选择。
       const input = readOpenInput(body)
       const result = input.kind === 'path'
-        ? await service.openPath(input.path)
-        : await service.openBytes(input.bytes, input.name)
+        ? await host.service.openPath(input.path)
+        : await host.service.openBytes(input.bytes, input.name)
       return ok(result)
     }
 
@@ -105,14 +168,14 @@ export async function handleIfcApi(
       if (method !== 'GET') {
         return failure(405, 'method-not-allowed', '/api/ifc/summary 只接受 GET。')
       }
-      return ok(service.summary())
+      return ok((await resolveIfcSession(host, search)).summary())
     }
 
     if (pathname === '/api/ifc/tree') {
       if (method !== 'GET') {
         return failure(405, 'method-not-allowed', '/api/ifc/tree 只接受 GET。')
       }
-      return ok({ tree: service.tree() })
+      return ok({ tree: (await resolveIfcSession(host, search)).tree() })
     }
 
     if (pathname === '/api/ifc/elements') {
@@ -125,7 +188,8 @@ export async function handleIfcApi(
         IFC_ELEMENTS_MAX_LIMIT,
         'elements',
       )
-      return ok(service.elements(paging.offset, paging.limit))
+      const session = await resolveIfcSession(host, search)
+      return ok(session.elements(paging.offset, paging.limit))
     }
 
     if (pathname === '/api/ifc/geometry') {
@@ -148,16 +212,17 @@ export async function handleIfcApi(
       }
       const wantsV2 =
         format === 'bifc2' || (format === '' && (search.has('merge') || search.has('normals')))
+      const session = await resolveIfcSession(host, search)
       if (wantsV2) {
         const normals = readFlag(search, 'normals', 0)
         const merge = readFlag(search, 'merge', 1)
-        const page = await service.geometryPageV2(paging.offset, paging.limit, {
+        const page = await session.geometryPageV2(paging.offset, paging.limit, {
           normals: normals === 1,
         })
         const encoded = encodeGeometryPageV2(page, { normals: normals === 1, merge: merge === 1 })
         return { status: 200, binary: encoded.body, headers: encoded.headers }
       }
-      const page = await service.geometryPage(paging.offset, paging.limit)
+      const page = await session.geometryPage(paging.offset, paging.limit)
       const encoded = encodeGeometryPage(page)
       return { status: 200, binary: encoded.body, headers: encoded.headers }
     }
@@ -166,14 +231,14 @@ export async function handleIfcApi(
       if (method !== 'GET') {
         return failure(405, 'method-not-allowed', '/api/ifc/geometry/status 只接受 GET。')
       }
-      return ok(await service.geometryStatus())
+      return ok(await (await resolveIfcSession(host, search)).geometryStatus())
     }
 
     if (pathname === '/api/ifc/close') {
       if (method !== 'POST') {
         return failure(405, 'method-not-allowed', '/api/ifc/close 只接受 POST。')
       }
-      return ok(service.close())
+      return ok(host.service.close())
     }
 
     const elementMatch = /^\/api\/ifc\/element\/(.+)$/.exec(pathname)
@@ -181,7 +246,8 @@ export async function handleIfcApi(
       if (method !== 'GET') {
         return failure(405, 'method-not-allowed', '/api/ifc/element/:id 只接受 GET。')
       }
-      return ok({ element: service.element(decodeId(elementMatch[1])) })
+      const session = await resolveIfcSession(host, search)
+      return ok({ element: session.element(decodeId(elementMatch[1])) })
     }
 
     const propertiesMatch = /^\/api\/ifc\/properties\/(.+)$/.exec(pathname)
@@ -189,7 +255,8 @@ export async function handleIfcApi(
       if (method !== 'GET') {
         return failure(405, 'method-not-allowed', '/api/ifc/properties/:id 只接受 GET。')
       }
-      const result = await service.properties(decodeId(propertiesMatch[1]))
+      const session = await resolveIfcSession(host, search)
+      const result = await session.properties(decodeId(propertiesMatch[1]))
       return ok({
         element: result.element,
         propertySets: result.propertySets,
@@ -203,6 +270,204 @@ export async function handleIfcApi(
   } catch (error) {
     return failureFor(error)
   }
+}
+
+/**
+ * 多 IFC 宿主入口（M1 起推荐）。
+ *
+ * 类型上要求完整的 {@link IfcApiHost}（`service` + `links`），避免 server 忘了
+ * 传注册表却以为 `/api/ifc/links` 已生效。行为与 `handleIfcApi(host, …)` 完全
+ * 相同；保留单独名字是为了让接线处一眼看出"这是多链接宿主"。
+ */
+export function handleBimApi(
+  host: IfcApiHost,
+  request: IfcApiRequest,
+): Promise<IfcApiResponse> {
+  return handleIfcApi(host, request)
+}
+
+function resolveApiHost(viewer: IfcViewerService | IfcApiHost): ResolvedApiHost {
+  if ('service' in viewer) {
+    return {
+      service: viewer.service,
+      links: viewer.links,
+      workspaceRoot: viewer.workspaceRoot,
+    }
+  }
+  return { service: viewer, links: undefined, workspaceRoot: undefined }
+}
+
+function isBimProjectRoute(pathname: string): boolean {
+  return (
+    pathname === BIM_PROJECT_ROUTE_PREFIX ||
+    pathname.startsWith(`${BIM_PROJECT_ROUTE_PREFIX}/`)
+  )
+}
+
+/**
+ * 选"这次读哪个会话"（M1 的核心兼容规则）：
+ *
+ *  - 带 `?link=<id>`：用注册表里的那条；找不到 404 `ifc-link-not-found`；
+ *  - 不带 `?link=` 且注册表恰好 1 条：用它（单链接项目旧调用照常工作）；
+ *  - 不带且 0 条：回到默认单会话（旧 `/api/ifc/open` 打开的那个），没有会话
+ *    时还是原来的 `no-session` 409；
+ *  - 不带且多条：409 `ifc-link-ambiguous`，消息里列出可选的 id 与名称。
+ */
+async function resolveIfcSession(
+  host: ResolvedApiHost,
+  search: URLSearchParams,
+): Promise<IfcViewerService> {
+  const raw = search.get('link')
+  if (raw !== null) {
+    if (host.links === undefined) {
+      throw new IfcApiError(
+        '当前宿主没有装配多链接注册表（ctx.ifcLinks），?link= 不可用；' +
+          '请改用 handleBimApi 并把 { service, links } 传给路由。',
+        'ifc-links-unavailable',
+        503,
+      )
+    }
+    const id = raw.trim()
+    if (id === '') {
+      throw new IfcApiError(
+        'link 参数不能为空；请传链接 id（如 lnk-1），或去掉该参数使用单链接。',
+        'ifc-query-invalid',
+        400,
+      )
+    }
+    return host.links.session(id)
+  }
+
+  if (host.links === undefined) return host.service
+  const records = host.links.list()
+  if (records.length === 0) return host.service
+  if (records.length === 1) {
+    const only = records[0]
+    if (only !== undefined) return host.links.session(only.id)
+  }
+  const available = records.map((record) => `${record.id}（${record.displayName}）`).join('、')
+  throw new IfcApiError(
+    `当前有 ${records.length} 个 IFC 链接，未指定 ?link=，无法确定读哪一个；` +
+      `可选：${available}。请指定其中一条后重试。`,
+    'ifc-link-ambiguous',
+    409,
+  )
+}
+
+/** `GET /api/ifc/links`（列表）与 `POST /api/ifc/links`（导入）。 */
+async function handleLinksCollection(
+  host: ResolvedApiHost,
+  request: IfcApiRequest,
+): Promise<IfcJsonResponse> {
+  const links = requireLinkRegistry(host)
+  if (request.method === 'GET') return ok({ links: links.list() })
+  if (request.method === 'POST') {
+    const input = readLinkAddInput(request.body)
+    const link = await links.add(
+      input.path,
+      {
+        ...(input.discipline === undefined ? {} : { discipline: input.discipline }),
+        ...(input.displayName === undefined ? {} : { displayName: input.displayName }),
+      },
+    )
+    return ok({ link })
+  }
+  return failure(
+    405,
+    'method-not-allowed',
+    '/api/ifc/links 只接受 GET（列表）或 POST（导入）。',
+  )
+}
+
+/** `DELETE /api/ifc/links/:id`。 */
+function handleLinkRemoval(
+  host: ResolvedApiHost,
+  request: IfcApiRequest,
+  segment: string | undefined,
+): IfcJsonResponse {
+  if (request.method !== 'DELETE') {
+    return failure(405, 'method-not-allowed', '/api/ifc/links/:id 只接受 DELETE。')
+  }
+  const id = decodeLinkId(segment)
+  requireLinkRegistry(host).remove(id)
+  return ok({ removed: true })
+}
+
+function requireLinkRegistry(host: ResolvedApiHost): IfcLinkRegistry {
+  if (host.links === undefined) {
+    throw new IfcApiError(
+      '当前宿主没有装配多链接注册表（ctx.ifcLinks），/api/ifc/links 不可用；' +
+        '请改用 handleBimApi 并把 { service, links } 传给路由。',
+      'ifc-links-unavailable',
+      503,
+    )
+  }
+  return host.links
+}
+
+/** `POST /api/ifc/links` 的 body：`{path, discipline?, displayName?}`。 */
+function readLinkAddInput(body: unknown): {
+  readonly path: string
+  readonly discipline: IfcLinkDiscipline | undefined
+  readonly displayName: string | undefined
+} {
+  if (body === undefined || body === null) {
+    throw new IfcApiError(
+      '导入 IFC 链接需要请求体：{"path":"…","discipline":"arch","displayName":"建筑"}（后两项可选）。',
+      'ifc-invalid-body',
+      400,
+    )
+  }
+  if (typeof body !== 'object' || Array.isArray(body)) {
+    throw new IfcApiError('请求体必须是对象。', 'ifc-invalid-body', 400)
+  }
+  const record = body as Record<string, unknown>
+  const path = typeof record['path'] === 'string' ? record['path'].trim() : ''
+  if (path === '') {
+    throw new IfcApiError(
+      '导入 IFC 链接需要非空字符串 path。',
+      'ifc-invalid-body',
+      400,
+    )
+  }
+  const disciplineRaw = record['discipline']
+  let discipline: IfcLinkDiscipline | undefined
+  if (disciplineRaw !== undefined) {
+    if (!isIfcLinkDiscipline(disciplineRaw)) {
+      throw new IfcApiError(
+        'discipline 必须是 arch / struct / mep / site / other（省略时按 other）。',
+        'ifc-invalid-body',
+        400,
+      )
+    }
+    discipline = disciplineRaw
+  }
+  const displayNameRaw = record['displayName']
+  if (displayNameRaw !== undefined && typeof displayNameRaw !== 'string') {
+    throw new IfcApiError('displayName 必须是字符串（省略时取文件名）。', 'ifc-invalid-body', 400)
+  }
+  const displayName =
+    typeof displayNameRaw === 'string' && displayNameRaw.trim() !== ''
+      ? displayNameRaw.trim()
+      : undefined
+  return { path, discipline, displayName }
+}
+
+/** 链接 id 的路径段：先 URL 解码；非法编码回 400 而不是 500。 */
+function decodeLinkId(segment: string | undefined): string {
+  if (segment === undefined) {
+    throw new IfcApiError('缺少链接 id。', 'ifc-query-invalid', 400)
+  }
+  let id: string
+  try {
+    id = decodeURIComponent(segment).trim()
+  } catch {
+    throw new IfcApiError('链接 id 的 URL 编码不合法。', 'ifc-query-invalid', 400)
+  }
+  if (id === '') {
+    throw new IfcApiError('链接 id 不能为空。', 'ifc-query-invalid', 400)
+  }
+  return id
 }
 
 function ok(value: unknown): IfcJsonResponse {

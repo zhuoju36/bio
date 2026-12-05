@@ -4,8 +4,12 @@
  * ## 职责边界（ADR-0058 §2）
  *
  *  - 在 `ctx.ifc` 上提供 {@link IfcViewerService}：一次一个会话、打开/读取/关闭；
+ *  - 在 `ctx.ifcLinks` 上提供 {@link IfcLinkRegistry}：多 IFC 链接（M1，懒打开
+ *    + LRU 上限），HTTP 侧由 `?link=<lnk-N>` 选择会话；
+ *  - `bim-project` 项目文档的保存 / 打开 / 探测（`project.ts`，M1）；
  *  - 解析在 Node 侧的 `bio-ifc-webifc`（WASM），浏览器只拿几何 chunk 与属性；
- *  - **不优化模型**：不做编辑、不写文档、不派生分析模型；
+ *  - **不优化模型**：不做编辑、不写文档（项目文档只存链接清单，不存模型）、
+ *    不派生分析模型；
  *  - 不注册面板/Ribbon（那是 `bio-plugin-bim` 客户端的事），也不 import three。
  *
  * ## 为什么服务不是 cordis `Service` 子类
@@ -17,18 +21,22 @@
  *
  * ## HTTP 路由在哪
  *
- * 本包只导出纯函数 `handleIfcApi()`（`http.ts`），由 demo server 在
- * `/api/ifc/*` 分派。这样插件本身不耦合 Node HTTP 实现，路由契约也能在
- * 单测里直接跑（见 `src/http.test.ts`）。
+ * 本包只导出纯函数 `handleBimApi()` / `handleIfcApi()`（`http.ts`），由 demo
+ * server 在 `/api/ifc/*` 与 `/api/bim/project/*` 分派。这样插件本身不耦合
+ * Node HTTP 实现，路由契约也能在单测里直接跑（见 `src/http.test.ts`、
+ * `src/http-links.test.ts`、`src/project.test.ts`）。
  */
 
 import type { Context } from '@building-in-one/bio-sdk'
 
+import { IfcLinkRegistry } from './links.ts'
 import { IfcViewerService } from './service.ts'
 import type { IfcViewerServiceOptions } from './service.ts'
 
 export * from './service.ts'
 export * from './http.ts'
+export * from './links.ts'
+export * from './project.ts'
 export * from './geometry.ts'
 export * from './geometry-workers.ts'
 export * from './merged-geometry.ts'
@@ -46,6 +54,14 @@ export const IFC_PLUGIN_CAPABILITIES: readonly string[] = Object.freeze([
 
 /** `provides` 槽位名：其它插件通过 `inject: ['ifc']` 使用。 */
 export const IFC_SERVICE_NAME = 'ifc'
+
+/**
+ * 多链接注册表槽位名（M1）。
+ *
+ * 与 `ctx.ifc` 分开而不是塞进服务对象：`IfcViewerService` 只承诺"一个会话"，
+ * 多链接是宿主层的编排（链接 → 懒打开会话），两者的生命周期也不同。
+ */
+export const IFC_LINKS_SERVICE_NAME = 'ifcLinks'
 
 /** 插件配置（来自 profile manifest 的 `config`，必须是可序列化值）。 */
 export interface IfcPluginConfig {
@@ -72,6 +88,13 @@ export interface IfcPluginConfig {
    * （实测 N=6 比 N=4 更慢，所以硬上限是 4）。
    */
   readonly geometryWorkers?: number
+  /**
+   * 多链接同时保持的活跃 IFC 会话上限（缺省 3）。
+   *
+   * 一个 148 MiB 的 IFC 会话峰值 RSS 约 2.4 GB；超过上限时按 LRU 关闭
+   * 最久未用的会话（记录保留，下次读取时重新打开）。
+   */
+  readonly maxActiveLinks?: number
 }
 
 export interface IfcPluginComponent {
@@ -82,7 +105,7 @@ export interface IfcPluginComponent {
 }
 
 /**
- * 最小 cordis 组件：只 provide 一个服务。
+ * 最小 cordis 组件：提供默认会话服务 + 多链接注册表。
  *
  * `apply` 不 await 任何东西（解析器的 WASM 在第一次 open 时才初始化），
  * 因此插件装配本身不会拖慢首屏；WASM 环境坏了会在第一次打开时以可读错误
@@ -90,7 +113,7 @@ export interface IfcPluginComponent {
  */
 const plugin: IfcPluginComponent = {
   id: IFC_PLUGIN_ID,
-  provides: [IFC_SERVICE_NAME],
+  provides: [IFC_SERVICE_NAME, IFC_LINKS_SERVICE_NAME],
   capabilities: IFC_PLUGIN_CAPABILITIES,
   apply(ctx: Context, config: IfcPluginConfig = {}): void {
     const options: IfcViewerServiceOptions = {
@@ -99,9 +122,19 @@ const plugin: IfcPluginComponent = {
       ...(config.geometryWorkers === undefined ? {} : { geometryWorkers: config.geometryWorkers }),
     }
     const service = new IfcViewerService(options)
+    // 注册表用同一份会话选项创建每个链接的 IfcViewerService（缓存目录、Worker
+    // 数、文件上限必须和默认会话一致，否则"同一个文件在链接里打不开"很难解释）。
+    const links = new IfcLinkRegistry({
+      ...(config.maxActiveLinks === undefined ? {} : { maxActiveSessions: config.maxActiveLinks }),
+      serviceOptions: options,
+    })
     ctx.provide(IFC_SERVICE_NAME, service)
-    // 切换 profile / 热重载时释放 WASM 模型槽位；否则反复切换会累积模型。
-    ctx.effect(() => () => service.dispose())
+    ctx.provide(IFC_LINKS_SERVICE_NAME, links)
+    // 切换 profile / 热重载时释放全部 WASM 模型（默认会话 + 每个活跃链接）。
+    ctx.effect(() => () => {
+      links.closeAll()
+      service.dispose()
+    })
   },
 }
 
@@ -111,5 +144,7 @@ declare module 'cordis' {
   interface Context {
     /** IFC 只读会话服务（由 bio-plugin-ifc 提供）。 */
     ifc: IfcViewerService
+    /** 多 IFC 链接注册表（由 bio-plugin-ifc 提供；M1 起）。 */
+    ifcLinks: IfcLinkRegistry
   }
 }
