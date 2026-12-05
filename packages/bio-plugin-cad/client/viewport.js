@@ -24,6 +24,7 @@ import {
 import { expandInsert, entitiesRelativeTo, findBlock } from './blocks.js'
 import { resolveCommandInput } from './command-line.js'
 import { contextMenuItems, createContextMenu } from './context-menu.js'
+import { draftFileFormat, draftLoadNotice, formatCount } from './draft-file.js'
 import { DraftEditor } from './editor.js'
 import { entityBounds, translateEntity } from './geometry.js'
 import {
@@ -120,6 +121,13 @@ export const draftViewportPanel = {
     /** 框选矩形（世界坐标），拖拽中才非空。 */
     let selectionBox = null
     let drawing = null
+    /**
+     * 本次打开的加载事实（DWG 截断/只读/总实体数）。
+     *
+     * 放在会话状态而不是 `drawing` 里：`drawing` 原样交给保存/导出与
+     * `bio:draft-loaded` 事件，往里塞 UI 字段会随 `drawingPayload()` 写回文件。
+     */
+    let loadInfo = null
     let error = null
 
     /* ── P314：图层 / 布局 / 外部参照 / 剪贴板 / 编组 / 文字输入 ── */
@@ -625,6 +633,9 @@ export const draftViewportPanel = {
         canUndo: editor.stack.canUndo,
         canRedo: editor.stack.canRedo,
         entityCount: editor.entities.length,
+        // 本次打开的加载事实：格式 / 只读 / 截断 / 总实体数。
+        // 状态栏与验收脚本读它；旧服务端没有这些字段时是 null/安全默认。
+        loadState: loadInfo,
         // ── P314 ──
         // `space` 给"语义空间"（model/layout），`spaceId` 才是具体布局 id：
         // 功能区/状态栏/属性面板只关心"是不是布局"，拿 id 去比会永远不相等。
@@ -1813,12 +1824,23 @@ export const draftViewportPanel = {
 
     /* ── 外部参照（真实文件引用） ─────────────────────────── */
 
-    async function fetchXref(name) {
+    /**
+     * 读外部参照。
+     *
+     * `options.layers` / `options.maxEntities` 与主图纸打开是同一套参数：
+     * DWG 参照同样走 sidecar 默认 20 万实体兜底，`--layers` 可先只加载需要的层。
+     */
+    async function fetchXref(name, options = {}) {
       try {
+        const body = { name }
+        if (Array.isArray(options.layers) && options.layers.length > 0) {
+          body.layers = options.layers
+        }
+        if (Number.isInteger(options.maxEntities)) body.maxEntities = options.maxEntities
         const response = await fetch('/api/draft/xref', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify(body),
         })
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) {
@@ -1830,37 +1852,84 @@ export const draftViewportPanel = {
       }
     }
 
-    async function attachXref(name) {
-      const fetched = await fetchXref(name)
+    /** 把服务端返回的参照事实写进会话记录（格式/只读/截断/实体数）。 */
+    function applyXrefPayload(ref, payload) {
+      const format =
+        payload.format === 'dwg' || payload.format === 'dxf' ? payload.format : ref.format
+      ref.format = format ?? null
+      ref.readOnly = payload.readOnly === true || format === 'dwg'
+      ref.entities = Array.isArray(payload.entities) ? payload.entities : []
+      ref.blocks = Array.isArray(payload.blocks) ? payload.blocks : []
+      ref.layers = Array.isArray(payload.layers) ? payload.layers : []
+      ref.mtime = payload.mtime ?? null
+      ref.path = payload.path ?? ref.path
+      ref.truncated = payload.truncated === true
+      ref.totalEntities = Number.isInteger(payload.totalEntities)
+        ? payload.totalEntities
+        : ref.entities.length
+      ref.emittedEntities = Number.isInteger(payload.emittedEntities)
+        ? payload.emittedEntities
+        : ref.entities.length
+      ref.maxEntities = Number.isInteger(payload.maxEntities) ? payload.maxEntities : null
+      ref.layersRequested = Array.isArray(payload.layersRequested)
+        ? payload.layersRequested
+        : (ref.layersRequested ?? [])
+      ref.notice = typeof payload.notice === 'string' ? payload.notice : null
+      ref.missing = false
+      ref.visible = true
+    }
+
+    async function attachXref(name, options = {}) {
+      const fetched = await fetchXref(name, options)
       if (fetched.ok !== true) return fetched
       const payload = fetched.payload
       const existing = xrefs.find((ref) => ref.path === payload.path)
       if (existing !== undefined) {
         return { ok: false, message: `外部参照「${name}」已经附着过了` }
       }
-      xrefs.push({
+      const format = draftFileFormat(payload.name ?? name)
+      const ref = {
         id: `xref-${++xrefSequence}`,
         name: payload.name ?? name,
         path: payload.path,
-        entities: payload.entities ?? [],
-        blocks: payload.blocks ?? [],
-        layers: payload.layers ?? [],
-        mtime: payload.mtime ?? null,
+        entities: [],
+        blocks: [],
+        layers: [],
+        mtime: null,
         missing: false,
         visible: true,
-      })
-      emitMessage('info', `已附着外部参照「${name}」：${payload.entities?.length ?? 0} 个图元`)
+        format,
+        readOnly: format === 'dwg',
+        truncated: false,
+        totalEntities: null,
+        emittedEntities: null,
+        maxEntities: null,
+        layersRequested: [],
+        notice: null,
+      }
+      applyXrefPayload(ref, payload)
+      xrefs.push(ref)
+      const summary = `${formatCount(ref.emittedEntities ?? ref.entities.length)} 个图元${
+        ref.truncated ? `（共 ${formatCount(ref.totalEntities)}，已截断）` : ''
+      }`
+      emitMessage(ref.truncated ? 'warn' : 'info', `已附着外部参照「${name}」：${summary}`)
       refresh()
       return {
         ok: true,
-        message: `已附着外部参照「${name}」：${payload.entities?.length ?? 0} 个图元（${payload.path}）`,
+        message: `已附着外部参照「${name}」：${summary}（${payload.path}）`,
       }
     }
 
     async function reloadXref(name) {
       const ref = xrefs.find((item) => item.name === name)
       if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
-      const fetched = await fetchXref(name)
+      // 按当初的层过滤重载：否则截断后的参照重载会换一批实体，用户看到"东西变了"。
+      const fetched = await fetchXref(
+        name,
+        Array.isArray(ref.layersRequested) && ref.layersRequested.length > 0
+          ? { layers: ref.layersRequested }
+          : {},
+      )
       if (fetched.ok !== true) {
         // 缺失时保留记录并标 missing：用户可以在管理器里重新附着/修文件。
         ref.missing = true
@@ -1871,17 +1940,13 @@ export const draftViewportPanel = {
           message: `${fetched.message}。文件：${ref.path ?? name}；请确认文件未被移动/删除，或重新附着。`,
         }
       }
-      const payload = fetched.payload
-      ref.entities = payload.entities ?? []
-      ref.blocks = payload.blocks ?? []
-      ref.layers = payload.layers ?? []
-      ref.mtime = payload.mtime ?? null
-      ref.path = payload.path ?? ref.path
-      ref.missing = false
-      ref.visible = true
-      emitMessage('info', `已重载外部参照「${name}」：${ref.entities.length} 个图元`)
+      applyXrefPayload(ref, fetched.payload)
+      const summary = `${formatCount(ref.emittedEntities ?? ref.entities.length)} 个图元${
+        ref.truncated ? `（共 ${formatCount(ref.totalEntities)}，已截断）` : ''
+      }`
+      emitMessage(ref.truncated ? 'warn' : 'info', `已重载外部参照「${name}」：${summary}`)
       refresh()
-      return { ok: true, message: `已重载外部参照「${name}」：${ref.entities.length} 个图元` }
+      return { ok: true, message: `已重载外部参照「${name}」：${summary}` }
     }
 
     async function reloadAllXrefs() {
@@ -1954,6 +2019,14 @@ export const draftViewportPanel = {
         missing: ref.missing === true,
         visible: ref.visible !== false,
         entityCount: ref.entities.length,
+        // DWG 参照的格式/只读/截断事实（参照管理器与状态栏读它）。
+        format: ref.format ?? draftFileFormat(ref.name),
+        readOnly: ref.readOnly === true || ref.format === 'dwg',
+        truncated: ref.truncated === true,
+        totalEntities: ref.totalEntities ?? ref.entities.length,
+        emittedEntities: ref.emittedEntities ?? ref.entities.length,
+        maxEntities: ref.maxEntities ?? null,
+        layersRequested: ref.layersRequested ?? [],
       }))
     }
 
@@ -2439,10 +2512,29 @@ export const draftViewportPanel = {
       }
     }
 
+    /** 打开响应里的加载事实（DWG 只读/截断）；旧服务端缺字段时给安全默认。 */
+    function describeLoadInfo(payload) {
+      const format = payload?.format === 'dwg' ? 'dwg' : 'dxf'
+      const count = Array.isArray(payload?.entities) ? payload.entities.length : 0
+      return {
+        format,
+        readOnly: payload?.readOnly === true || format === 'dwg',
+        truncated: payload?.truncated === true,
+        totalEntities: Number.isInteger(payload?.totalEntities) ? payload.totalEntities : count,
+        emittedEntities: Number.isInteger(payload?.emittedEntities)
+          ? payload.emittedEntities
+          : count,
+        maxEntities: Number.isInteger(payload?.maxEntities) ? payload.maxEntities : null,
+        layersRequested: Array.isArray(payload?.layersRequested) ? payload.layersRequested : [],
+        notice: typeof payload?.notice === 'string' ? payload.notice : null,
+      }
+    }
+
     /** 载入一份完整图纸（打开文件/首次读取共用；重置会话状态）。 */
     async function applyLoadedDrawing(payload, file = null) {
       drawing = payload
       currentFile = file
+      loadInfo = describeLoadInfo(payload)
       const source = Array.isArray(payload.entities) ? payload.entities : []
       // 按 `layout` 拆成模型空间 / 图纸空间；VIEWPORT 单独抽出来变成布局的视口。
       const model = []
@@ -2540,6 +2632,7 @@ export const draftViewportPanel = {
       // 外部参照：先登记记录，再按图纸目录里的文件名真实读取；缺失只标 missing。
       xrefs = []
       for (const raw of Array.isArray(payload.xrefs) ? payload.xrefs : []) {
+        const format = draftFileFormat(raw.path ?? raw.name)
         const ref = {
           id: `xref-${++xrefSequence}`,
           name: raw.name,
@@ -2550,6 +2643,15 @@ export const draftViewportPanel = {
           mtime: null,
           missing: false,
           visible: true,
+          // 参照文件的格式/只读/截断事实（DWG 参照与主图同一套策略）。
+          format,
+          readOnly: format === 'dwg',
+          truncated: false,
+          totalEntities: null,
+          emittedEntities: null,
+          maxEntities: null,
+          layersRequested: [],
+          notice: null,
         }
         xrefs.push(ref)
         if (raw.unloaded === true) {
@@ -2558,11 +2660,7 @@ export const draftViewportPanel = {
         }
         const fetched = await fetchXref(baseName(ref.path) || raw.name)
         if (fetched.ok === true) {
-          ref.entities = fetched.payload.entities ?? []
-          ref.blocks = fetched.payload.blocks ?? []
-          ref.layers = fetched.payload.layers ?? []
-          ref.mtime = fetched.payload.mtime ?? null
-          ref.path = fetched.payload.path ?? ref.path
+          applyXrefPayload(ref, fetched.payload)
         } else {
           ref.missing = true
           ref.visible = false
@@ -2587,24 +2685,49 @@ export const draftViewportPanel = {
       }
     }
 
-    async function openFile(name) {
+    /**
+     * 打开图纸。
+     *
+     * `options` 是**可选**的加载策略（DWG 才有意义）：`layers` 先加载指定图层，
+     * `maxEntities` 覆盖默认 20 万（`0` = 全量），`backgroundFullIndex` 首屏后
+     * 继续全量建索引。DXF 走 wasm，这些参数被服务端忽略。
+     */
+    async function openFile(name, options = {}) {
       try {
+        const body = { name }
+        if (Array.isArray(options.layers) && options.layers.length > 0) {
+          body.layers = options.layers
+        }
+        if (Number.isInteger(options.maxEntities)) body.maxEntities = options.maxEntities
+        if (options.backgroundFullIndex === true) body.backgroundFullIndex = true
         const response = await fetch('/api/draft/open', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify(body),
         })
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) {
           return { ok: false, message: payload.error ?? `打开失败（HTTP ${response.status}）` }
         }
         await applyLoadedDrawing(payload, { name: payload.name ?? name, path: payload.path ?? null })
-        emitMessage('info', `已打开图纸：${payload.path ?? name}`)
+        const truncation = draftLoadNotice(loadInfo)
+        const details = [truncation, loadInfo?.notice].filter(
+          (text) => typeof text === 'string' && text !== '',
+        )
+        const message =
+          `已打开：${payload.path ?? name}` +
+          (details.length === 0 ? '' : ` ${details.join(' ')}`)
+        emitMessage(loadInfo?.truncated === true ? 'warn' : 'info', message)
         return {
           ok: true,
-          message: `已打开：${payload.path ?? name}`,
+          message,
           path: payload.path ?? null,
           name: payload.name ?? name,
+          format: loadInfo?.format ?? null,
+          readOnly: loadInfo?.readOnly === true,
+          truncated: loadInfo?.truncated === true,
+          totalEntities: loadInfo?.totalEntities ?? null,
+          emittedEntities: loadInfo?.emittedEntities ?? null,
         }
       } catch (failure) {
         return { ok: false, message: `打开失败：${failure.message}` }

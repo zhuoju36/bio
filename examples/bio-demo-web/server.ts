@@ -11,10 +11,15 @@ import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, w
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
+import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { cpus, homedir, loadavg } from 'node:os'
 
-import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
+import {
+  planDraftOpen,
+  resolveDraftFileName,
+  type DraftGeometryEntity,
+  type DraftSidecarDone,
+} from '@building-in-one/bio-draft'
 import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type { CoordinateMemberV8, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
@@ -604,23 +609,98 @@ if (geomPath) {
  */
 const DRAFT_DIR = join(DATA_DIR, 'drafts')
 
-/** 校验并补全图纸文件名；返回可操作错误而不是抛异常。 */
-function resolveDraftFileName(raw: unknown): { ok: true; name: string } | { ok: false; message: string } {
-  if (typeof raw !== 'string' || raw.trim() === '') {
-    return { ok: false, message: '文件名不能为空' }
+/** 图纸目录内的绝对路径（调用方已通过 `resolveDraftFileName` 白名单）。 */
+function draftFilePath(name: string): string {
+  return join(DRAFT_DIR, name)
+}
+
+/** 文件缺失时的可操作提示：说清目录与两种格式，而不是只报 404。 */
+function draftMissingMessage(kind: 'open' | 'xref', filePath: string): string {
+  if (kind === 'xref') {
+    return (
+      `外部参照不存在：${filePath}。请确认文件未被移动/删除，` +
+      `或把参照 DXF/DWG 放进图纸目录（${DRAFT_DIR}）后重新附着。`
+    )
   }
-  const value = raw.trim()
-  if (value.includes('/') || value.includes('\\') || value.includes('..') || value.startsWith('.')) {
-    return {
-      ok: false,
-      message: `文件名非法：${value}（只允许图纸目录内的文件名，不能带路径或以 . 开头）`,
-    }
+  return (
+    `图纸不存在：${filePath}。请把 DXF/DWG 放进图纸目录（${DRAFT_DIR}），` +
+    '或先用「另存为」保存一张。'
+  )
+}
+
+/** DWG 解析失败时追加的排查方向（错误原文仍由 sidecar 的一部分）。 */
+const DWG_SIDECAR_HINT =
+  'DWG 由原生 draft-sidecar 解析。如果本机刚构建/移动过 draft-sidecar，' +
+  '请确认 DRAFT_SIDECAR_BIN 指向可执行文件后重试；DXF 不受影响。'
+
+/**
+ * 后台全量索引：首屏返回之后，用 `stream` 把整张图**只计数**地跑一遍。
+ *
+ * 为什么本任务只做到"计数"：真正的按需块索引要 sidecar 支持 `--blocks`
+ * （见 draft-rs README 的下一步），本次先把协议/入口/状态留好——
+ * UI 首屏不阻塞，后续接块索引时复用同一条后台任务。
+ *
+ * 注意：全量解析仍需要 sidecar 自己的 ~3.7 GiB 峰值内存，但**不组装
+ * DraftDocument**，所以不占 Node 堆；这是 `stream` 与 `openFile` 的区别。
+ */
+type DraftIndexStatus = 'running' | 'done' | 'failed'
+
+interface DraftIndexJob {
+  readonly name: string
+  status: DraftIndexStatus
+  readonly startedAt: string
+  finishedAt: string | null
+  done: DraftSidecarDone | null
+  peakRssBytes: number | null
+  error: string | null
+}
+
+const draftIndexJobs = new Map<string, DraftIndexJob>()
+
+function draftIndexSnapshot(job: DraftIndexJob): Record<string, unknown> {
+  return {
+    name: job.name,
+    status: job.status,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    done: job.done,
+    peakRssBytes: job.peakRssBytes,
+    error: job.error,
   }
-  const base = basename(value)
-  if (base !== value) {
-    return { ok: false, message: `文件名非法：${value}（只允许纯文件名）` }
+}
+
+/** 启动后台全量索引（幂等：同一文件已在跑就不重复起进程）。 */
+function startDraftBackgroundIndex(name: string, filePath: string): DraftIndexJob {
+  const previous = draftIndexJobs.get(name)
+  if (previous?.status === 'running') return previous
+  const job: DraftIndexJob = {
+    name,
+    status: 'running',
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    done: null,
+    peakRssBytes: null,
+    error: null,
   }
-  return { ok: true, name: /\.dxf$/i.test(base) ? base : `${base}.dxf` }
+  draftIndexJobs.set(name, job)
+  // 让当前 HTTP 响应先写回浏览器，再起解析进程（首屏不被后台任务拖住）。
+  setTimeout(() => {
+    void host.ctx.cad
+      .streamDwgFile(filePath, {})
+      .then((result) => {
+        job.status = 'done'
+        job.done = result.done
+        job.peakRssBytes = result.stats?.peakRssBytes ?? null
+      })
+      .catch((error: unknown) => {
+        job.status = 'failed'
+        job.error = error instanceof Error ? error.message : String(error)
+      })
+      .finally(() => {
+        job.finishedAt = new Date().toISOString()
+      })
+  }, 0).unref?.()
+  return job
 }
 
 /** 可打开的图纸。真实产品里来自用户选文件，这里先固定两张夹具。 */
@@ -864,6 +944,22 @@ installLoader(host, { root: HERE })
 await new Promise((resolve) => setTimeout(resolve, 50))
 const runtime = createProfileRuntime(host, { root: HERE })
 const bootReport = await runtime.apply(startupProfile)
+
+// DWG 原生 sidecar 的启动可见性：桌面端打包/开发态差异必须一眼能看出来。
+// 缺失不影响 DXF；只有打开 DWG 时返回可操作 503（见 /api/draft/open）。
+{
+  const cad = (host.ctx as { cad?: import('@building-in-one/bio-plugin-cad').CadService }).cad
+  if (cad !== undefined) {
+    if (cad.dwgSidecarAvailable === true) {
+      console.log(`[bio-demo] DWG 原生 sidecar：${cad.dwgSidecarPath ?? '(未知路径)'}`)
+    } else {
+      console.warn(
+        '[bio-demo] 未检测到 DWG 原生 sidecar：DXF 不受影响；打开 DWG 会返回可读错误。' +
+          '桌面端应随包携带，开发环境设置 DRAFT_SIDECAR_BIN 或构建 draft-rs。',
+      )
+    }
+  }
+}
 
 const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
 
@@ -4241,24 +4337,67 @@ async function handleRequest(
       try {
         mkdirSync(DRAFT_DIR, { recursive: true })
         const files = readdirSync(DRAFT_DIR, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && /\.dxf$/i.test(entry.name))
+          // 扩展名白名单与 `resolveDraftFileName` 同一口径：DXF + DWG。
+          .filter((entry) => entry.isFile() && /\.(dxf|dwg)$/i.test(entry.name))
           .map((entry) => {
             const path = join(DRAFT_DIR, entry.name)
             const stats = statSync(path)
+            const format: 'dxf' | 'dwg' = /\.dwg$/i.test(entry.name) ? 'dwg' : 'dxf'
             return {
               name: entry.name,
               path,
+              format,
+              // DWG 只读（本任务不做写回）；前端据此标"只读"。
+              readOnly: format === 'dwg',
               bytes: stats.size,
               mtime: stats.mtime.toISOString(),
             }
           })
           .sort((left, right) => left.name.localeCompare(right.name))
-        json(response, 200, { dir: DRAFT_DIR, files })
+        json(response, 200, {
+          dir: DRAFT_DIR,
+          files,
+          // 让客户端知道这个服务有没有 DWG 原生通道（桌面端打包/开发态探测）。
+          dwgSidecar: {
+            available: host.ctx.cad.dwgSidecarAvailable,
+            path: host.ctx.cad.dwgSidecarPath,
+          },
+        })
       } catch (error) {
         json(response, 500, {
           error: `读取图纸目录失败：${DRAFT_DIR}；原始错误：${error instanceof Error ? error.message : String(error)}`,
         })
       }
+      return
+    }
+
+    /*
+     * 后台全量索引状态（`open` 时传 `backgroundFullIndex: true` 启动）。
+     *
+     * 本任务只把它跑到"统计"（sidecar `--stats` 式的一次全量流式扫描），
+     * 真正的按块索引等 sidecar 的 `--blocks` 支持；入口先留好，不阻塞首屏。
+     */
+    if (url.pathname === '/api/draft/index' && request.method === 'GET') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        return
+      }
+      const name = resolveDraftFileName(url.searchParams.get('name'))
+      if (name.ok !== true) {
+        json(response, 400, { error: name.message })
+        return
+      }
+      const job = draftIndexJobs.get(name.name)
+      if (job === undefined) {
+        json(response, 404, {
+          error:
+            `没有「${name.name}」的后台索引任务。打开图纸时传 ` +
+            '{"backgroundFullIndex":true} 才会启动（首屏不受影响）。',
+          index: null,
+        })
+        return
+      }
+      json(response, 200, { index: draftIndexSnapshot(job) })
       return
     }
 
@@ -4268,11 +4407,20 @@ async function handleRequest(
         return
       }
       const body = await readBody(request)
-      let payload: { name?: unknown } = {}
+      let payload: {
+        name?: unknown
+        maxEntities?: unknown
+        layers?: unknown
+        backgroundFullIndex?: unknown
+      } = {}
       try {
-        payload = body ? (JSON.parse(body) as { name?: unknown }) : {}
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
       } catch {
-        json(response, 400, { error: '请求体不是合法 JSON；打开图纸需要 {"name":"<文件名>"}。' })
+        json(response, 400, {
+          error:
+            '请求体不是合法 JSON；打开图纸需要 {"name":"<文件名>",' +
+            '"maxEntities"?:200000,"layers"?:["Part"],"backgroundFullIndex"?:false}。',
+        })
         return
       }
       const name = resolveDraftFileName(payload.name)
@@ -4280,37 +4428,137 @@ async function handleRequest(
         json(response, 400, { error: name.message })
         return
       }
-      const filePath = join(DRAFT_DIR, name.name)
+      const filePath = draftFilePath(name.name)
       if (!existsSync(filePath)) {
-        json(response, 404, {
-          error:
-            `图纸不存在：${filePath}。请把 DXF 放进图纸目录（${DRAFT_DIR}），` +
-            '或先用「另存为」保存一张。',
+        json(response, 404, { error: draftMissingMessage('open', filePath) })
+        return
+      }
+      const fileStats = statSync(filePath)
+      const plan = planDraftOpen({
+        endpoint: 'open',
+        name: name.name,
+        format: name.format,
+        bytes: fileStats.size,
+        sidecarAvailable: host.ctx.cad.dwgSidecarAvailable,
+        maxEntities: payload.maxEntities,
+        layers: payload.layers,
+        backgroundFullIndex: payload.backgroundFullIndex,
+      })
+      if (plan.ok !== true) {
+        // 缺 sidecar 是"环境未配置"，不是文件错误：503 + 安装步骤；
+        // 参数错误是 400。两者都保留原文，前端直接显示。
+        json(response, plan.code === 'draft-sidecar-unavailable' ? 503 : 400, {
+          error: plan.message,
+          code: plan.code,
+          ...(plan.install === undefined ? {} : { install: plan.install }),
         })
         return
       }
+
+      if (plan.route === 'wasm') {
+        // DXF：保持既有 wasm 路径（读字节 → draft_io）。
+        try {
+          const bytes = await readFile(filePath)
+          const started = Date.now()
+          const document = await host.ctx.cad.open(bytes)
+          const stats = statSync(filePath)
+          json(response, 200, {
+            name: name.name,
+            title: name.name,
+            path: filePath,
+            mtime: stats.mtime.toISOString(),
+            bytes: stats.size,
+            backend: host.ctx.cad.backend,
+            version: host.ctx.cad.version,
+            source: 'wasm',
+            elapsedMs: Date.now() - started,
+            format: document.format,
+            fileFormat: 'dxf',
+            readOnly: document.format === 'dwg',
+            truncated: false,
+            totalEntities: document.entities().length,
+            emittedEntities: document.entities().length,
+            maxEntities: null,
+            layersRequested: [],
+            notice: null,
+            layers: document.layers,
+            // P325：图层颜色是文档数据（图表层颜色），随图纸一起交给客户端。
+            layerColors: document.layerColors,
+            bbox: document.bbox,
+            skipped: document.skipped,
+            entities: document.entities(),
+            // P317：块 / 布局 / 外部参照 / 编组随图纸一起返回，客户端据此复原
+            // 真实 DXF 结构（而不是把它们当成会话状态）。
+            blocks: document.blocks,
+            layouts: document.layouts,
+            xrefs: document.xrefs,
+            groups: document.groups,
+          })
+        } catch (error) {
+          json(response, 422, {
+            error: `打开图纸失败：${filePath}；原始错误：${error instanceof Error ? error.message : String(error)}`,
+          })
+        }
+        return
+      }
+
+      // DWG：**把路径交给 sidecar**，不把 218MB 读进 Node。
       try {
-        const bytes = await readFile(filePath)
         const started = Date.now()
-        const document = await host.ctx.cad.open(bytes)
-        const stats = statSync(filePath)
+        const loaded = await host.ctx.cad.openDwgFile(filePath, {
+          // maxEntities = null 表示不设上限（全量），此时不传参数。
+          ...(plan.limits.maxEntities === null
+            ? {}
+            : { maxEntities: plan.limits.maxEntities }),
+          ...(plan.limits.layers.length === 0 ? {} : { layers: plan.limits.layers }),
+          stats: true,
+        })
+        const document = loaded.document
+        const done = loaded.done
+        // 后台全量索引：只把入口/状态留好，本任务不把它做成真正的块索引。
+        const background = plan.limits.backgroundFullIndex
+          ? (() => {
+              const job = startDraftBackgroundIndex(name.name, filePath)
+              return {
+                requested: true,
+                status: job.status,
+                startedAt: job.startedAt,
+                statusUrl: `/api/draft/index?name=${encodeURIComponent(name.name)}`,
+              }
+            })()
+          : { requested: false, status: 'not-requested' }
         json(response, 200, {
           name: name.name,
           title: name.name,
           path: filePath,
-          mtime: stats.mtime.toISOString(),
-          backend: host.ctx.cad.backend,
+          mtime: fileStats.mtime.toISOString(),
+          bytes: fileStats.size,
+          backend: 'native-sidecar',
           version: host.ctx.cad.version,
-          elapsedMs: Date.now() - started,
+          source: 'sidecar',
+          elapsedMs: Math.round(done.elapsedMs),
+          serverElapsedMs: Date.now() - started,
+          parseMs: Math.round(done.parseMs),
           format: document.format,
+          fileFormat: 'dwg',
+          // 只有解析结果真的是 DWG 才只读；扩展名是 .dwg、内容是 DXF 时按实际格式。
+          readOnly: document.format === 'dwg',
+          truncated: done.truncated,
+          totalEntities: done.totalEntities,
+          emittedEntities: done.emittedEntities,
+          topLevelEntities: done.entities,
+          blockEntities: done.blockEntities,
+          maxEntities: plan.limits.maxEntities,
+          layersRequested: plan.limits.layers,
+          backgroundFullIndex: background,
+          notice: plan.notice,
+          serverRssBytes: process.memoryUsage().rss,
+          sidecar: loaded.stats ?? null,
           layers: document.layers,
-          // P325：图层颜色是文档数据（图表层颜色），随图纸一起交给客户端。
           layerColors: document.layerColors,
           bbox: document.bbox,
           skipped: document.skipped,
           entities: document.entities(),
-          // P317：块 / 布局 / 外部参照 / 编组随图纸一起返回，客户端据此复原
-          // 真实 DXF 结构（而不是把它们当成会话状态）。
           blocks: document.blocks,
           layouts: document.layouts,
           xrefs: document.xrefs,
@@ -4318,7 +4566,10 @@ async function handleRequest(
         })
       } catch (error) {
         json(response, 422, {
-          error: `打开图纸失败：${filePath}；原始错误：${error instanceof Error ? error.message : String(error)}`,
+          error:
+            `打开 DWG 失败：${filePath}；原始错误：` +
+            `${error instanceof Error ? error.message : String(error)}`,
+          hint: DWG_SIDECAR_HINT,
         })
       }
       return
@@ -4349,7 +4600,8 @@ async function handleRequest(
         json(response, 400, { error: '请求体不是合法 JSON；保存需要 {"name":"<文件名>","layers":[…],"entities":[…]}。' })
         return
       }
-      const name = resolveDraftFileName(payload.name)
+      // 写回只支持 DXF（DWG 只读）：白名单收窄在这里，错误原文给用户。
+      const name = resolveDraftFileName(payload.name, { formats: ['dxf'] })
       if (name.ok !== true) {
         json(response, 400, { error: name.message })
         return
@@ -4411,7 +4663,7 @@ async function handleRequest(
       return
     }
 
-    // 外部参照：真实读取磁盘上的 DXF，返回图元让客户端只读渲染。
+    // 外部参照：真实读取磁盘上的 DXF/DWG，返回图元让客户端只读渲染。
     // 缺失时给"文件在哪、怎么办"的可操作错误（不伪造参照）。
     if (url.pathname === '/api/draft/xref' && request.method === 'POST') {
       if (!capabilities.cad) {
@@ -4419,11 +4671,15 @@ async function handleRequest(
         return
       }
       const body = await readBody(request)
-      let payload: { name?: unknown } = {}
+      let payload: { name?: unknown; maxEntities?: unknown; layers?: unknown } = {}
       try {
-        payload = body ? (JSON.parse(body) as { name?: unknown }) : {}
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
       } catch {
-        json(response, 400, { error: '请求体不是合法 JSON；外部参照需要 {"name":"<文件名>"}。' })
+        json(response, 400, {
+          error:
+            '请求体不是合法 JSON；外部参照需要 {"name":"<文件名>",' +
+            '"maxEntities"?:200000,"layers"?:["Part"]}。',
+        })
         return
       }
       const name = resolveDraftFileName(payload.name)
@@ -4431,36 +4687,123 @@ async function handleRequest(
         json(response, 400, { error: name.message })
         return
       }
-      const filePath = join(DRAFT_DIR, name.name)
+      const filePath = draftFilePath(name.name)
       if (!existsSync(filePath)) {
-        json(response, 404, {
-          error:
-            `外部参照不存在：${filePath}。请确认文件未被移动/删除，` +
-            `或把参照 DXF 放进图纸目录（${DRAFT_DIR}）后重新附着。`,
+        json(response, 404, { error: draftMissingMessage('xref', filePath) })
+        return
+      }
+      const fileStats = statSync(filePath)
+      const plan = planDraftOpen({
+        endpoint: 'xref',
+        name: name.name,
+        format: name.format,
+        bytes: fileStats.size,
+        sidecarAvailable: host.ctx.cad.dwgSidecarAvailable,
+        maxEntities: payload.maxEntities,
+        layers: payload.layers,
+      })
+      if (plan.ok !== true) {
+        json(response, plan.code === 'draft-sidecar-unavailable' ? 503 : 400, {
+          error: plan.message,
+          code: plan.code,
+          ...(plan.install === undefined ? {} : { install: plan.install }),
         })
         return
       }
+
+      if (plan.route === 'wasm') {
+        try {
+          const bytes = await readFile(filePath)
+          const started = Date.now()
+          const document = await host.ctx.cad.open(bytes)
+          json(response, 200, {
+            name: name.name,
+            path: filePath,
+            mtime: fileStats.mtime.toISOString(),
+            bytes: fileStats.size,
+            backend: host.ctx.cad.backend,
+            version: host.ctx.cad.version,
+            source: 'wasm',
+            elapsedMs: Date.now() - started,
+            format: document.format,
+            fileFormat: 'dxf',
+            readOnly: document.format === 'dwg',
+            truncated: false,
+            totalEntities: document.entities().length,
+            emittedEntities: document.entities().length,
+            maxEntities: null,
+            layersRequested: [],
+            notice: null,
+            layers: document.layers,
+            layerColors: document.layerColors,
+            skipped: document.skipped,
+            entities: document.entities(),
+            blocks: document.blocks,
+            layouts: document.layouts,
+            xrefs: document.xrefs,
+            groups: document.groups,
+          })
+        } catch (error) {
+          json(response, 422, {
+            error:
+              `读取外部参照失败：${filePath}；原始错误：` +
+              `${error instanceof Error ? error.message : String(error)}`,
+          })
+        }
+        return
+      }
+
+      // DWG 参照：同一套 sidecar 与默认截断策略（首屏不阻塞）。
       try {
-        const bytes = await readFile(filePath)
-        const document = await host.ctx.cad.open(bytes)
-        const stats = statSync(filePath)
+        const started = Date.now()
+        const loaded = await host.ctx.cad.openDwgFile(filePath, {
+          ...(plan.limits.maxEntities === null
+            ? {}
+            : { maxEntities: plan.limits.maxEntities }),
+          ...(plan.limits.layers.length === 0 ? {} : { layers: plan.limits.layers }),
+          stats: true,
+        })
+        const document = loaded.document
+        const done = loaded.done
         json(response, 200, {
           name: name.name,
           path: filePath,
-          mtime: stats.mtime.toISOString(),
-          backend: host.ctx.cad.backend,
+          mtime: fileStats.mtime.toISOString(),
+          bytes: fileStats.size,
+          backend: 'native-sidecar',
           version: host.ctx.cad.version,
+          source: 'sidecar',
+          elapsedMs: Math.round(done.elapsedMs),
+          serverElapsedMs: Date.now() - started,
+          parseMs: Math.round(done.parseMs),
+          format: document.format,
+          fileFormat: 'dwg',
+          readOnly: document.format === 'dwg',
+          truncated: done.truncated,
+          totalEntities: done.totalEntities,
+          emittedEntities: done.emittedEntities,
+          topLevelEntities: done.entities,
+          blockEntities: done.blockEntities,
+          maxEntities: plan.limits.maxEntities,
+          layersRequested: plan.limits.layers,
+          notice: plan.notice,
+          serverRssBytes: process.memoryUsage().rss,
+          sidecar: loaded.stats ?? null,
           layers: document.layers,
           layerColors: document.layerColors,
           skipped: document.skipped,
           entities: document.entities(),
           blocks: document.blocks,
+          layouts: document.layouts,
+          xrefs: document.xrefs,
+          groups: document.groups,
         })
       } catch (error) {
         json(response, 422, {
           error:
             `读取外部参照失败：${filePath}；原始错误：` +
             `${error instanceof Error ? error.message : String(error)}`,
+          hint: DWG_SIDECAR_HINT,
         })
       }
       return

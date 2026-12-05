@@ -12,11 +12,44 @@
  *   no-done     吐 header + entity 后 exit 0（输出被截断）
  *   bad-done    done.entities 与实际 entity 行数不一致
  *   noise       往 stderr 写诊断行（stderr 回调测试）
+ *   truncated   截断输出（warning + done.truncated=true + 大 totalEntities）；
+ *               带 --stats 时同时写一行 stats（统计/峰值内存回调测试）
  *
+ * 环境变量 `BIO_DRAFT_MOCK_ARGV` 指向一个文件时，把 argv 写成 JSON 数组，
+ * 用于断言 `--max-entities` / `--layers` / `--stats` 这些参数确实透传了。
  * 它**不读** argv 里的输入文件（并不断言文件存在）：后端测试只关心协议。
  */
 
+import { writeFileSync } from 'node:fs'
+
 const mode = process.env.BIO_DRAFT_MOCK_MODE ?? 'ok'
+const argvFile = process.env.BIO_DRAFT_MOCK_ARGV
+if (typeof argvFile === 'string' && argvFile !== '') {
+  writeFileSync(argvFile, JSON.stringify(process.argv.slice(2)), 'utf8')
+}
+const wantStats = process.argv.includes('--stats')
+const writeStats = () => {
+  if (!wantStats) return
+  process.stderr.write(
+    JSON.stringify({
+      type: 'stats',
+      readMs: 210,
+      parseMs: 21206,
+      totalMs: 27710,
+      outputBytes: 46560270,
+      peakRssBytes: 4038893568,
+      entities: 13488,
+      blockEntities: 183724,
+      emittedEntities: 197212,
+      totalEntities: 3559845,
+      skipped: 72,
+      truncated: true,
+      blocks: 354,
+      xrefs: 0,
+      layers: 25,
+    }) + '\n',
+  )
+}
 
 const write = (value) => process.stdout.write(JSON.stringify(value) + '\n')
 
@@ -121,6 +154,26 @@ switch (mode) {
     for (const entity of entities) write(entity)
     write({ ...done, entities: 99 })
     process.exit(0)
+  case 'truncated':
+    write(header)
+    for (const entity of entities) write(entity)
+    write(block)
+    write(xref)
+    write(layout)
+    write({
+      type: 'warning',
+      code: 'truncated',
+      message: '已达到 --max-entities 200000 上限，其余图元未输出（文件共 3559845 个图元）',
+      detail: 3362633,
+    })
+    write({
+      ...done,
+      truncated: true,
+      totalEntities: 3559845,
+      layers: 25,
+    })
+    writeStats()
+    break
   case 'noise':
     process.stderr.write('diagnostic line 1\n')
     process.stderr.write('{"type":"stats","totalMs":12}\n')

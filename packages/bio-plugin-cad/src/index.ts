@@ -1,4 +1,7 @@
+import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { Service } from '@building-in-one/bio-sdk'
 import type { Context } from '@building-in-one/bio-sdk'
@@ -9,12 +12,22 @@ import type {
   DraftGeomBackend,
   DraftGeometryEntity,
   DraftIntersectionResult,
+  DraftNativeSidecarBackend,
+  DraftNativeSidecarRunOptions,
   DraftPoint,
   DraftSaveInput,
   DraftService,
+  DraftSidecarDone,
+  DraftSidecarStats,
   DraftSplitResult,
 } from '@building-in-one/bio-draft'
-import { createDraftNodeBackend, createDraftService, createGeomNodeBackend } from '@building-in-one/bio-draft'
+import {
+  createDraftNativeSidecarBackend,
+  createDraftNodeBackend,
+  createDraftService,
+  createGeomNodeBackend,
+  resolveDraftSidecarBinaryPath,
+} from '@building-in-one/bio-draft'
 
 import { DrawingStore } from './drawings.ts'
 import { cadTools } from './tools.ts'
@@ -48,6 +61,14 @@ export const CAD_CONFIG = defineConfig({
       label: '几何内核（wasm 路径）',
       default: '',
       description: 'draft-geom 的 draft_geom.js 路径；留空则读环境变量 DRAFT_GEOM_MODULE',
+    },
+    sidecarBin: {
+      kind: 'string',
+      label: 'DWG 原生解析 sidecar（路径）',
+      default: '',
+      description:
+        'draft-sidecar 可执行文件路径；留空则读 DRAFT_SIDECAR_BIN，再探测随包/开发态路径。' +
+        '缺失时 DXF 不受影响，DWG 打开会给出可操作错误。',
     },
     inkLayer: {
       kind: 'string',
@@ -160,6 +181,46 @@ export const CAD_CONFIG = defineConfig({
   },
 })
 
+/**
+ * DWG 原生 sidecar 的**随包 / 开发态**候选路径。
+ *
+ * 优先级由 {@link resolveDraftSidecarBinaryPath} 决定：设置里的显式路径 →
+ * `DRAFT_SIDECAR_BIN` → 这里。候选同时覆盖：
+ *
+ *  - 桌面端安装包把 `draft-sidecar` 放在主程序同目录 / `sidecar/`；
+ *  - 仓库开发态 `bio` 与 `draft-rs` 是兄弟目录（debug 产物也列上）。
+ *
+ * 路径不存在只表示"DWG 不可用"，不影响 DXF；插件构造不会因此失败。
+ */
+function draftSidecarCandidates(): string[] {
+  const HERE = dirname(fileURLToPath(import.meta.url))
+  const executableDir = dirname(process.execPath)
+  return [
+    resolve(executableDir, 'draft-sidecar'),
+    resolve(executableDir, 'sidecar', 'draft-sidecar'),
+    resolve(HERE, '../../../../draft-rs/target/release/draft-sidecar'),
+    resolve(HERE, '../../../../draft-rs/target/debug/draft-sidecar'),
+    resolve(process.cwd(), '../draft-rs/target/release/draft-sidecar'),
+    resolve(process.cwd(), '../draft-rs/target/debug/draft-sidecar'),
+    resolve(process.cwd(), 'draft-sidecar'),
+  ]
+}
+
+/** `ctx.cad.openDwgFile` 的返回：文档 + 截断统计（+ sidecar 峰值内存）。 */
+export interface CadDwgOpenResult {
+  readonly document: DraftDocument
+  /** sidecar 的 `done` 行：截断 / 文件总实体数 / 解析耗时。 */
+  readonly done: DraftSidecarDone
+  /** `--stats` 的 stderr 统计（含 sidecar 峰值 RSS）；没有时缺省。 */
+  readonly stats?: DraftSidecarStats
+}
+
+/** `ctx.cad.streamDwgFile` 的返回：只统计、不组装文档。 */
+export interface CadDwgIndexResult {
+  readonly done: DraftSidecarDone
+  readonly stats?: DraftSidecarStats
+}
+
 /** `ctx.cad` 的服务面。 */
 export interface CadService {
   /** 后端标识（写进溯源）。 */
@@ -167,6 +228,24 @@ export interface CadService {
   readonly version: string
   /** 打开一张图纸。 */
   open(bytes: Uint8Array, format?: 'auto' | 'dxf' | 'dwg'): Promise<DraftDocument>
+  /**
+   * 按**路径**打开 DWG（原生 sidecar）：不把文件读进 JS，适用于 218MB 级图纸。
+   *
+   * 这是桌面端的主路径；调用方应先看 {@link dwgSidecarAvailable}，缺失时
+   * 给出可操作提示（不要回退到 `open(bytes)`）。
+   */
+  openDwgFile(path: string, options?: DraftNativeSidecarRunOptions): Promise<CadDwgOpenResult>
+  /**
+   * 按路径**只流式解析、不组装文档**（后台全量索引/预热的入口）。
+   *
+   * 不占 Node 内存；只返回 `done` 统计。首屏打开后需要全量实体时再调用，
+   * 不要阻塞首屏。
+   */
+  streamDwgFile(path: string, options?: DraftNativeSidecarRunOptions): Promise<CadDwgIndexResult>
+  /** 当前 profile 是否探测到 DWG 原生 sidecar。 */
+  readonly dwgSidecarAvailable: boolean
+  /** 探测到的 sidecar 路径（写日志/排查用）；不可用时 `null`。 */
+  readonly dwgSidecarPath: string | null
   /** 存回图纸（v0 只保证 DXF）。 */
   save(input: DraftSaveInput): Promise<Uint8Array>
   /**
@@ -244,6 +323,7 @@ declare module 'cordis' {
 interface CadPluginConfig {
   readonly draftModule?: string
   readonly geomModule?: string
+  readonly sidecarBin?: string
   readonly inkLayer?: string
   readonly autoFit?: boolean
 }
@@ -262,6 +342,9 @@ export default class CadPlugin extends Service implements CadService {
    * TypeScript 的 `private` 只在编译期检查，运行时是普通属性，不受影响。
    */
   private readonly service: DraftService
+  /** DWG 原生 sidecar；未探测到时为 `null`（DXF 仍可用）。 */
+  private readonly sidecar: DraftNativeSidecarBackend | null
+  private readonly sidecarPath: string | null
   /** 几何内核按需加载：没配路径时图纸读写仍然可用。 */
   private geom: DraftGeomBackend | undefined
   private readonly geomModule: string | undefined
@@ -284,6 +367,19 @@ export default class CadPlugin extends Service implements CadService {
       )
     }
     this.service = createDraftService(createDraftNodeBackend({ modulePath }))
+    // DWG sidecar 是**可选**的：没有它，DXF 读写、编辑、导出照常工作；
+    // 只有打开 DWG 时给可操作错误（不回退成 wasm 读字节）。
+    const sidecarResolution = resolveDraftSidecarBinaryPath({
+      configured: config.sidecarBin,
+      env: process.env,
+      candidates: draftSidecarCandidates(),
+      exists: existsSync,
+    })
+    this.sidecarPath = sidecarResolution.path
+    this.sidecar =
+      sidecarResolution.path === null
+        ? null
+        : createDraftNativeSidecarBackend({ binPath: sidecarResolution.path })
     // 几何内核是**可选的**：没有它，图纸读写、编辑、导出全都照常工作
     this.geomModule = config.geomModule
     this.inkLayer = config.inkLayer ?? '梁'
@@ -409,6 +505,73 @@ export default class CadPlugin extends Service implements CadService {
 
   open(bytes: Uint8Array, format: 'auto' | 'dxf' | 'dwg' = 'auto'): Promise<DraftDocument> {
     return this.service.open(bytes, format)
+  }
+
+  get dwgSidecarAvailable(): boolean {
+    return this.sidecar !== null
+  }
+
+  get dwgSidecarPath(): string | null {
+    return this.sidecarPath
+  }
+
+  /** 取 sidecar；不可用时给出"装什么/怎么指"的可操作错误。 */
+  private requireSidecar(): DraftNativeSidecarBackend {
+    if (this.sidecar !== null) return this.sidecar
+    throw new Error(
+      '打开 DWG 需要原生 draft-sidecar：未找到可执行文件（DRAFT_SIDECAR_BIN 与随包路径都没有）。' +
+        '桌面端安装包应随包携带；开发环境可运行 bash draft-rs/scripts/build-sidecar.sh，' +
+        '或设置 DRAFT_SIDECAR_BIN=/path/to/draft-sidecar。不会回退到 wasm。',
+    )
+  }
+
+  async openDwgFile(
+    path: string,
+    options: DraftNativeSidecarRunOptions = {},
+  ): Promise<CadDwgOpenResult> {
+    const sidecar = this.requireSidecar()
+    let done: DraftSidecarDone | undefined
+    let stats: DraftSidecarStats | undefined
+    const document = await sidecar.openStream(
+      path,
+      {
+        done: (value) => {
+          done = value
+        },
+        stats: (value) => {
+          stats = value
+        },
+      },
+      // 文件里可能是 DXF 内容改了扩展名：让 sidecar 按文件头判断，
+      // 但统计必须开（没有 done/峰值内存就无法如实报告截断）。
+      { ...options, stats: true },
+    )
+    if (done === undefined) {
+      throw new Error('draft-sidecar 没有返回 done 统计：无法确认是否截断')
+    }
+    return {
+      document,
+      done,
+      ...(stats === undefined ? {} : { stats }),
+    }
+  }
+
+  async streamDwgFile(
+    path: string,
+    options: DraftNativeSidecarRunOptions = {},
+  ): Promise<CadDwgIndexResult> {
+    const sidecar = this.requireSidecar()
+    let stats: DraftSidecarStats | undefined
+    const done = await sidecar.stream(
+      path,
+      {
+        stats: (value) => {
+          stats = value
+        },
+      },
+      { ...options, stats: true },
+    )
+    return { done, ...(stats === undefined ? {} : { stats }) }
   }
 
   save(input: DraftSaveInput): Promise<Uint8Array> {

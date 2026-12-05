@@ -10,6 +10,14 @@
  * 对话框只是表单。这样 AI 工具与界面走的是同一套能力（AGENTS §0.1）。
  */
 
+import {
+  describeDraftFile,
+  describeXrefMeta,
+  draftFileFormat,
+  openDialogHint,
+  parseLayerList,
+} from './draft-file.js'
+
 /** 对话框样式（只使用 token）。 */
 export const CAD_DIALOG_STYLES = `
 .bio-cad-dialog-form {
@@ -298,7 +306,12 @@ async function fetchDraftFiles() {
     if (!response.ok) {
       return { ok: false, message: payload.error ?? `读取文件列表失败（HTTP ${response.status}）` }
     }
-    return { ok: true, files: Array.isArray(payload.files) ? payload.files : [] }
+    return {
+      ok: true,
+      files: Array.isArray(payload.files) ? payload.files : [],
+      // 桌面端随包 sidecar / 开发态 DRAFT_SIDECAR_BIN 的探测结果。
+      dwgSidecar: payload.dwgSidecar ?? null,
+    }
   } catch (failure) {
     return {
       ok: false,
@@ -307,13 +320,13 @@ async function fetchDraftFiles() {
   }
 }
 
-/** 文件行：名字 + 元信息 + 点击填入名称输入。 */
-function renderFileRows(doc, files, list, input) {
+/** 文件行：名字 + 元信息（格式/大小/只读）+ 点击填入名称输入。 */
+function renderFileRows(doc, files, list, input, onPick = undefined) {
   list.textContent = ''
   if (files.length === 0) {
     const empty = doc.createElement('p')
     empty.className = 'bio-cad-dialog-empty'
-    empty.textContent = '图纸目录里还没有 DXF 文件。可先用「另存为」保存一张。'
+    empty.textContent = '图纸目录里还没有 DXF/DWG 文件。可先用「另存为」保存一张 DXF。'
     list.append(empty)
     return
   }
@@ -321,20 +334,41 @@ function renderFileRows(doc, files, list, input) {
     const row = doc.createElement('div')
     row.className = 'bio-cad-dialog-row'
     row.dataset.file = file.name
+    row.dataset.format = file.format ?? draftFileFormat(file.name) ?? ''
     const name = doc.createElement('span')
     name.className = 'bio-cad-dialog-row-main'
     name.textContent = file.name
     name.title = file.path
     const meta = doc.createElement('span')
     meta.className = 'bio-cad-dialog-row-meta'
-    meta.textContent = typeof file.bytes === 'number' ? `${Math.max(1, Math.round(file.bytes / 1024))} KB` : ''
+    meta.textContent = describeDraftFile(file)
     row.append(name, meta)
     row.addEventListener('click', () => {
       input.value = file.name
       input.focus()
+      onPick?.(file)
     })
     list.append(row)
   }
+}
+
+/** sidecar 缺失时的静态提示（只影响 DWG，DXF 照常）。 */
+function appendSidecarHint(doc, form, listState) {
+  if (listState.ok !== true || listState.dwgSidecar?.available !== false) return
+  const hint = doc.createElement('p')
+  hint.className = 'bio-cad-dialog-hint'
+  hint.dataset.role = 'cad-dialog-dwg-sidecar'
+  hint.textContent =
+    '本机未配置 DWG 原生 sidecar：DWG 打开会给出可操作错误（DXF 不受影响）。' +
+    '桌面端随包携带，开发环境设置 DRAFT_SIDECAR_BIN。'
+  form.append(hint)
+}
+
+/** 让主按钮在请求期间可见地"忙"（大图纸打开约 20–30 秒，不能像卡死）。 */
+function setBusy(button, busy, busyText, idleText) {
+  if (button === null || button === undefined) return
+  button.disabled = busy
+  button.textContent = busy ? busyText : idleText
 }
 
 /**
@@ -348,45 +382,80 @@ export async function openFileOpenDialog(api, viewport) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.file-open',
     title: '打开图纸',
-    description: '从图纸目录选择一个 DXF 文件；打开会替换当前图纸（未保存的改动会丢失）。',
-    hint: '图纸目录由服务端给出（BIO_DATA_DIR/drafts）。也可以直接输入文件名。',
+    description: '从图纸目录选择一个 DXF 或 DWG 文件；打开会替换当前图纸（未保存的改动会丢失）。',
+    hint: '图纸目录由服务端给出（BIO_DATA_DIR/drafts）。DWG 为只读；DWG 默认最多加载 20 万实体。',
     role: 'cad-file-open',
   })
   if (shell === null) return
   const { doc, form, showError, button, handle } = shell
   const input = textInput(doc, '', 'plan.dxf', 'cad-file-open-name')
-  form.append(fieldRow(api, doc, '文件名', input))
+  const layersInput = textInput(doc, '', 'Part,0', 'cad-file-open-layers')
+  form.append(
+    fieldRow(api, doc, '文件名', input),
+    fieldRow(
+      api,
+      doc,
+      '图层（可选）',
+      layersInput,
+      '逗号分隔；DWG 可先只加载需要的图层（如 Part,0），留空 = 全部',
+    ),
+  )
+  const fileHint = doc.createElement('p')
+  fileHint.className = 'bio-cad-dialog-hint'
+  fileHint.dataset.role = 'cad-file-open-file-hint'
+  fileHint.textContent = openDialogHint(null)
   const list = doc.createElement('div')
   list.className = 'bio-cad-dialog-list'
   list.dataset.role = 'cad-file-open-list'
-  form.append(list)
-  form.append(shell.error)
+  form.append(fileHint, list, shell.error)
   const listState = await fetchDraftFiles()
-  if (listState.ok) renderFileRows(doc, listState.files, list, input)
+  const fileOf = (name) =>
+    listState.ok === true ? (listState.files.find((file) => file.name === name) ?? null) : null
+  const updateHint = () => {
+    fileHint.textContent = openDialogHint(fileOf(input.value.trim()))
+  }
+  if (listState.ok) renderFileRows(doc, listState.files, list, input, updateHint)
   else {
     const empty = doc.createElement('p')
     empty.className = 'bio-cad-dialog-empty'
     empty.textContent = listState.message
     list.append(empty)
   }
+  appendSidecarHint(doc, form, listState)
+  input.addEventListener('input', updateHint)
 
+  let busy = false
   const submit = async () => {
+    if (busy) return
     const name = input.value.trim()
     if (name === '') {
       showError('请选择或输入要打开的文件名')
       return
     }
-    const result = await viewport?.openFile?.(name)
-    if (result?.ok !== true) {
-      showError(result?.message ?? '打开失败')
-      return
+    const layers = parseLayerList(layersInput.value)
+    busy = true
+    setBusy(primary, true, '打开中…（大图纸约 20–30 秒）', '打开')
+    try {
+      // 只传用户显式填的图层；maxEntities/backgroundFullIndex 用服务端默认策略，
+      // 需要全量索引时由脚本/后续入口传（协议已支持，见 /api/draft/open）。
+      const result = await viewport?.openFile?.(
+        name,
+        layers.length === 0 ? {} : { layers },
+      )
+      if (result?.ok !== true) {
+        showError(result?.message ?? '打开失败')
+        return
+      }
+      showError(null)
+      handle.close()
+      api?.notify?.(result.message ?? '已打开图纸')
+    } finally {
+      busy = false
+      setBusy(primary, false, '', '打开')
     }
-    showError(null)
-    handle.close()
-    api?.notify?.(result.message ?? '已打开图纸')
   }
   button('取消', false, () => handle.close())
-  button('打开', true, submit)
+  const primary = button('打开', true, submit)
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
@@ -402,7 +471,7 @@ export function openSaveAsDialog(api, viewport) {
     id: 'bio-plugin-cad.file-save-as',
     title: '另存为',
     description: '把当前图纸写成 DXF；文件名相对图纸目录，保存后返回真实绝对路径。',
-    hint: '扩展名缺省补 .dxf；同名文件会被覆盖（原内容不可恢复）。',
+    hint: '只写 DXF（DWG 只读，不写回）；扩展名缺省补 .dxf；同名文件会被覆盖（原内容不可恢复）。',
     role: 'cad-file-save-as',
   })
   if (shell === null) return
@@ -417,6 +486,11 @@ export function openSaveAsDialog(api, viewport) {
     const name = input.value.trim()
     if (name === '') {
       showError('文件名不能为空')
+      return
+    }
+    if (draftFileFormat(name) === 'dwg') {
+      // 服务端也会拒绝；这里先给即时反馈，省一次往返。
+      showError('DWG 是只读格式，不能写回；请另存为 .dxf')
       return
     }
     const result = await viewport?.saveFileAs?.(name)
@@ -444,45 +518,82 @@ export async function openXrefAttachDialog(api, viewport) {
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.xref-attach',
     title: '附着外部参照',
-    description: '选择一个 DXF 作为外部参照读入当前图纸（只读显示，可重载/卸载/绑定）。',
-    hint: '外部参照按真实文件读取；文件缺失时会在参照管理器里给出可操作提示。',
+    description: '选择一个 DXF 或 DWG 作为外部参照读入当前图纸（只读显示，可重载/卸载/绑定）。',
+    hint: '参照按真实文件读取；DWG 走原生 sidecar，默认最多 20 万实体，截断状态在参照管理器可见。',
     role: 'cad-xref-attach',
   })
   if (shell === null) return
   const { doc, form, showError, button, handle } = shell
   const input = textInput(doc, '', 'xref.dxf', 'cad-xref-attach-name')
-  form.append(fieldRow(api, doc, '参照文件', input))
+  const layersInput = textInput(doc, '', 'Part,0', 'cad-xref-attach-layers')
+  form.append(
+    fieldRow(api, doc, '参照文件', input),
+    fieldRow(
+      api,
+      doc,
+      '图层（可选）',
+      layersInput,
+      '逗号分隔；只加载参照里的部分图层，留空 = 全部',
+    ),
+  )
+  const fileHint = doc.createElement('p')
+  fileHint.className = 'bio-cad-dialog-hint'
+  fileHint.dataset.role = 'cad-xref-attach-file-hint'
+  fileHint.textContent = 'DWG 参照为只读；大图纸默认截断显示，不会把整份文件读进内存。'
   const list = doc.createElement('div')
   list.className = 'bio-cad-dialog-list'
   list.dataset.role = 'cad-xref-attach-list'
-  form.append(list)
-  form.append(shell.error)
+  form.append(fileHint, list, shell.error)
   const listState = await fetchDraftFiles()
-  if (listState.ok) renderFileRows(doc, listState.files, list, input)
+  const fileOf = (name) =>
+    listState.ok === true ? (listState.files.find((file) => file.name === name) ?? null) : null
+  const updateHint = () => {
+    const file = fileOf(input.value.trim())
+    fileHint.textContent =
+      file === null
+        ? 'DWG 参照为只读；大图纸默认截断显示，不会把整份文件读进内存。'
+        : `${describeDraftFile(file)}；DWG 参照只读，默认最多 20 万实体。`
+  }
+  if (listState.ok) renderFileRows(doc, listState.files, list, input, updateHint)
   else {
     const empty = doc.createElement('p')
     empty.className = 'bio-cad-dialog-empty'
     empty.textContent = listState.message
     list.append(empty)
   }
+  appendSidecarHint(doc, form, listState)
+  input.addEventListener('input', updateHint)
 
+  let busy = false
   const submit = async () => {
+    if (busy) return
     const name = input.value.trim()
     if (name === '') {
       showError('请选择或输入参照文件名')
       return
     }
-    const result = await viewport?.attachXref?.(name)
-    if (result?.ok !== true) {
-      showError(result?.message ?? '附着失败')
-      return
+    const layers = parseLayerList(layersInput.value)
+    busy = true
+    setBusy(primary, true, '读取中…（大图纸约 20–30 秒）', '附着')
+    try {
+      const result = await viewport?.attachXref?.(
+        name,
+        layers.length === 0 ? {} : { layers },
+      )
+      if (result?.ok !== true) {
+        showError(result?.message ?? '附着失败')
+        return
+      }
+      showError(null)
+      handle.close()
+      api?.notify?.(result.message ?? '已附着外部参照')
+    } finally {
+      busy = false
+      setBusy(primary, false, '', '附着')
     }
-    showError(null)
-    handle.close()
-    api?.notify?.(result.message ?? '已附着外部参照')
   }
   button('取消', false, () => handle.close())
-  button('附着', true, submit)
+  const primary = button('附着', true, submit)
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
@@ -498,7 +609,7 @@ export function openXrefManagerDialog(api, viewport) {
     id: 'bio-plugin-cad.xref-manager',
     title: '外部参照管理器',
     description: '外部参照是只读的真实文件引用；重载会重新读取磁盘文件，卸载只隐藏不改文件。',
-    hint: '外部参照写入 DXF 的参照表（路径/插入点/比例/旋转）；被参照文件的几何不合并进本图，需要时用「绑定」。',
+    hint: '支持 DXF/DWG 参照；DWG 为只读，截断状态显示在每行元信息里。参照表（路径/插入点/比例/旋转）随本图保存，几何不合并，需要时用「绑定」。',
     role: 'cad-xref-manager',
     size: 'medium',
   })
@@ -516,7 +627,7 @@ export function openXrefManagerDialog(api, viewport) {
     if (refs.length === 0) {
       const empty = doc.createElement('p')
       empty.className = 'bio-cad-dialog-empty'
-      empty.textContent = '还没有外部参照。点下面的「附着…」选择一张 DXF。'
+      empty.textContent = '还没有外部参照。点下面的「附着…」选择一张 DXF/DWG。'
       list.append(empty)
       return
     }
@@ -524,15 +635,15 @@ export function openXrefManagerDialog(api, viewport) {
       const row = doc.createElement('div')
       row.className = `bio-cad-dialog-row${ref.visible ? '' : ' is-current'}`
       row.dataset.xref = ref.name
+      row.dataset.format = ref.format ?? draftFileFormat(ref.name) ?? ''
       const main = doc.createElement('span')
       main.className = 'bio-cad-dialog-row-main'
       main.textContent = `${ref.name}${ref.missing ? '（缺失）' : ref.visible ? '' : '（已卸载）'}`
       main.title = ref.path ?? ref.name
       const meta = doc.createElement('span')
       meta.className = 'bio-cad-dialog-row-meta'
-      meta.textContent = ref.missing
-        ? '文件缺失'
-        : `${ref.entityCount ?? 0} 个图元`
+      // 格式 / 只读 / 实体数 / 是否截断，与打开对话框同一口径。
+      meta.textContent = describeXrefMeta(ref)
       const rowActions = doc.createElement('span')
       rowActions.className = 'bio-cad-dialog-row-actions'
       rowActions.append(

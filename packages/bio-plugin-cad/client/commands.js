@@ -1121,7 +1121,7 @@ export const COMMANDS = {
   // ── 文件 / 外部参照 ────────────────────────────────────────
   'cmd:fileOpen': {
     label: '打开',
-    hint: '从图纸目录打开 DXF（替换当前图纸）',
+    hint: '从图纸目录打开 DXF/DWG（替换当前图纸；DWG 只读）',
     icon: 'open',
     tab: 'file',
     group: 'file',
@@ -1170,7 +1170,7 @@ export const COMMANDS = {
   },
   'cmd:xrefAttach': {
     label: '附着参照',
-    hint: '把一张 DXF 作为外部参照读入',
+    hint: '把一张 DXF/DWG 作为外部参照读入（DWG 只读）',
     icon: 'xrefAttach',
     tab: 'file',
     group: 'xref',
