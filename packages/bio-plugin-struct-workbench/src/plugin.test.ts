@@ -6,16 +6,15 @@ import { Context, Service } from 'cordis'
 import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
-  MaterialDef,
-  ProjectDocument,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  DocumentV8CoordinateSource,
+  FrameSection,
+  ProjectDocumentV8,
   SolveResult,
+  StructMaterial,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
@@ -30,18 +29,23 @@ import type { AnalysisRun, StructDocumentChangedPayload } from './services.ts'
  * "ctx 那一半"接对了：槽位名、依赖注入、事件载荷、dispose 的注销。
  */
 
-const SECTION: FrameSectionDef = {
-  id: 2,
+const SECTION: FrameSection = {
+  id: 'sec-2',
   name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
+  family: 'frame',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-3', shape: 'rect', width: 0.3, height: 0.6 }],
 }
 
-const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+/** v8 材料定义（id 由夹具给）：E kPa、density kN/m³。 */
+const MATERIAL: Omit<StructMaterial, 'id'> = {
+  name: 'C30',
+  kind: 'concrete',
+  elastic: { E: 3.0e7, nu: 0.2, density: 25 },
+}
 
-function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
-    formatVersion: FORMAT_VERSION,
+function beamDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): ProjectDocumentV8 {
+  const source: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: '悬臂梁',
     units: 'SI',
@@ -54,8 +58,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
         id: 1,
         kind: 'frame',
         name: 'B1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: SECTION.id,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -64,9 +67,9 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     ],
     frameSections: [SECTION],
     surfaceSections: [],
-    materials: [MATERIAL],
+    solidSections: [],
+    materials: [{ ...MATERIAL, id: 'mat-3' }],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -80,7 +83,8 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
       },
     },
     ...overrides,
-  }).document
+  }
+  return documentV8FromCoordinates(source).document
 }
 
 /** 最小替身求解器：只验证装配，不关心数值。 */
@@ -207,13 +211,17 @@ test('经 ctx 的编排可用，并按契约发 document-changed / result-change
     '打开也要发同一形状的事件，issues 是打开后的校验结果',
   )
   ctx.structAnalysis.edit((store) =>
-    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }),
+    store.updateMaterial('mat-3', {
+      name: 'C30',
+      kind: 'concrete',
+      elastic: { E: -1, nu: 0.2, density: 25 },
+    }),
   )
   const edited = documentEvents.at(-1)
   assert.ok((edited?.invalidated ?? []).length > 0, '编辑后必须经 cordis 发 document-changed，且带失效面')
   assert.ok(
-    edited?.issues.some((issue) => issue.code === 'material-E-invalid'),
-    '经 ctx 的事件同样要带上编辑后的文档问题',
+    edited?.issues.some((issue) => issue.code === 'material-elastic-invalid'),
+    '经 ctx 的事件同样要带上编辑后的文档问题（v8 材料对象：elastic.E 非法）',
   )
   assert.deepEqual(
     ctx.structAnalysis.documentIssues(),
@@ -222,7 +230,7 @@ test('经 ctx 的编排可用，并按契约发 document-changed / result-change
   )
 
   // 修回来再求解：错误级问题会拦住 run()，这也是"编辑成功 ≠ 能算"的实证。
-  ctx.structAnalysis.edit((store) => store.updateMaterial(3, MATERIAL))
+  ctx.structAnalysis.edit((store) => store.updateMaterial('mat-3', MATERIAL))
   assert.deepEqual(documentEvents.at(-1)?.issues, [], '修回后事件应恢复"文档自洽"')
   const run = await ctx.structAnalysis.run()
   assert.equal(runs.length, 1)

@@ -5,13 +5,12 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
   analysisOptionsOf,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
   staticResultOf,
   firstOutcomeOfKind,
   primaryAnalysisTypeOf,
@@ -26,19 +25,19 @@ import type {
   CheckContext,
   CheckResult,
   CheckSpec,
-  MaterialDef,
-  DocumentMemberV7,
+  DocumentMemberV8,
+  DocumentV8CoordinateSource,
+  FrameSection,
   MetricResult,
   ModalOutcome,
   NonlinearOutcome,
   PDeltaOutcome,
   MetricValue,
-  ProjectDocument,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  ProjectDocumentV8,
   SolveOptions,
   SolveResult,
   SpectrumOutcome,
+  StructMaterial,
   StructSolverRegistry,
   StructSolverService,
   TimeHistoryOutcome,
@@ -66,18 +65,48 @@ import { StructWorkbench } from './workbench.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const SECTION: FrameSectionDef = {
-  id: 2,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
+const SECTION_ID = 'sec-2'
+const MATERIAL_ID = 'mat-3'
+
+/** v8 材料定义（id 由夹具补）：E kPa、density kN/m³。 */
+const MATERIAL: Omit<StructMaterial, 'id'> = {
+  name: 'C30',
+  kind: 'concrete',
+  elastic: { E: 3.0e7, nu: 0.2, density: 25 },
 }
 
-const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+/** 矩形框架截面（v8：uniform 单 part，材料由 part 承载）。 */
+function rectSection(
+  name = '梁 300×600',
+  width = 0.3,
+  height = 0.6,
+  materialId: string = MATERIAL_ID,
+): FrameSection {
+  return {
+    id: SECTION_ID,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'concrete', materialId, shape: 'rect', width, height }],
+  }
+}
 
-/** v7 文档（构造核心把坐标落成 joints）。 */
-function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(beamDocumentV6(overrides)).document
+const SECTION: FrameSection = rectSection()
+
+/** 截面定义去掉 id（`updateFrameSection` 收 `Omit<FrameSection,'id'>`）。 */
+function sectionUpdate(overrides: Partial<Omit<FrameSection, 'id'>> = {}): Omit<FrameSection, 'id'> {
+  const { id: _id, ...rest } = SECTION
+  return { ...rest, ...overrides }
+}
+
+/** 非法材料定义（E 为负）：用于验证"编辑允许、文档校验报 error"。 */
+function invalidMaterial(): Omit<StructMaterial, 'id'> {
+  return { ...MATERIAL, elastic: { ...MATERIAL.elastic, E: -1 } }
+}
+
+/** v8 文档（构造核心把坐标落成 joints）。 */
+function beamDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): ProjectDocumentV8 {
+  return documentV8FromCoordinates(beamDocumentSource(overrides)).document
 }
 
 /**
@@ -85,8 +114,8 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
  *  - `基本组合` 同时引用 恒载 + 风载（只解一个工况时必须被跳过并报告）；
  *  - `恒载组合` 只引用 恒载（单工况求解时仍成立，必须保留）。
  */
-function loadedDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(beamDocumentV6({
+function loadedDocument(): ProjectDocumentV8 {
+  return beamDocument({
     nextId: 9,
     patterns: [
       {
@@ -110,13 +139,14 @@ function loadedDocument(): ProjectDocumentV7 {
       { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
       { name: '恒载组合', kind: 'linear-add', factors: { 恒载: 1.0 } },
     ],
-  })).document
+  })
 }
 
-/** 一根 6 m 悬臂梁（v6 坐标形状）：能派生、能求解，但不含支座/荷载。 */
-function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
-  return {
-    formatVersion: FORMAT_VERSION,
+/** 一根 6 m 悬臂梁（坐标构造输入）：能派生、能求解，但不含支座/荷载。 */
+function beamDocumentSource(
+  overrides: Partial<DocumentV8CoordinateSource> = {},
+): DocumentV8CoordinateSource {
+  const source: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: '悬臂梁',
     units: 'SI',
@@ -129,8 +159,7 @@ function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
         id: 1,
         kind: 'frame',
         name: 'B1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: SECTION_ID,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -139,9 +168,9 @@ function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     ],
     frameSections: [SECTION],
     surfaceSections: [],
-    materials: [MATERIAL],
+    solidSections: [],
+    materials: [{ ...MATERIAL, id: MATERIAL_ID }],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -156,6 +185,7 @@ function beamDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     },
     ...overrides,
   }
+  return source
 }
 
 /** 求解器收到的调用记录；`options` 存 `undefined` 本身，才能断言"没传"与"传了空对象"的差别。 */
@@ -342,8 +372,8 @@ function createHarness(
  * 用 `as unknown as ProjectDocument` 是有意的（与 `validate-document.test.ts` 同一手法），
  * 因为要验证的正是"类型承诺不成立时"的行为。
  */
-function malformed(value: unknown): ProjectDocument {
-  return value as ProjectDocument
+function malformed(value: unknown): ProjectDocumentV8 {
+  return value as ProjectDocumentV8
 }
 
 /* ─────────────────────────── open：严格打开 ─────────────────────────── */
@@ -383,9 +413,9 @@ test('open 成功后 document() 返回等价快照（每次都是新对象）', 
   const document = beamDocument()
   workbench.open(document)
 
-  // `document()` 是 v7 出口：打开 v6 输入后，快照应与"同一份文档迁移成 v7"
+  // `document()` 是 v8 出口：打开坐标构造输入后，快照应与"同一份文档构造为 v8"
   // 逐字段一致（joint 发号 / 坐标只出现一次）。
-  assert.deepEqual(workbench.document(), StructModelStore.from(document).documentV7())
+  assert.deepEqual(workbench.document(), StructModelStore.from(document).documentV8())
   assert.notEqual(workbench.document(), workbench.document(), '每次返回新对象，避免调用方原地改到仓库')
 })
 
@@ -399,12 +429,13 @@ test('document() 返回深副本：改返回值不影响 stale / result / store'
   // 浅拷贝的话，这里改的就是仓库里的同一个实体——文档变了但失效标记没置，
   // stale 仍为 false、result() 继续返回基于旧输入的结果。
   const forged = workbench.document() as unknown as {
-    frameSections: { params: Record<string, number> }[]
+    frameSections: { parts: { width: number }[] }[]
     members: unknown[]
   }
   const section = forged.frameSections[0]
-  assert.ok(section)
-  section.params['b'] = 0.5
+  const part = section?.parts[0] as { width: number } | undefined
+  assert.ok(part)
+  part.width = 0.5
   forged.members.length = 0
 
   assert.equal(workbench.stale, false, '改返回值不能让结果变过期')
@@ -412,7 +443,10 @@ test('document() 返回深副本：改返回值不影响 stale / result / store'
 
   // store 里的值必须原样（用新的副本核对，否则"没变"也可能是同一个共享对象）。
   const stored = workbench.document()
-  assert.equal(stored.frameSections[0]?.params['b'], 0.3)
+  assert.equal(
+    (stored.frameSections[0]?.parts[0] as { width?: number } | undefined)?.width,
+    0.3,
+  )
   assert.equal(stored.members.length, 1)
 })
 
@@ -463,9 +497,9 @@ test('derivedModel：未打开 / 校验失败时返回 undefined，不抛异常'
 
   // 文档 error 级问题（负 E）：几何仍能派生，但没通过校验，不应从只读出口
   // "看起来可用"——与 run() 的文档检查同口径。
-  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, invalidMaterial()))
   assert.equal(workbench.derivedModel(), undefined)
-  workbench.edit((store) => store.updateMaterial(3, MATERIAL))
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, MATERIAL))
   assert.ok(workbench.derivedModel() !== undefined, '修回输入后派生结果恢复')
 
   // 清掉截面引用 → 派生失败。
@@ -487,8 +521,7 @@ test('open 换文档会作废上一份文档的结果', async () => {
           id: 1,
           kind: 'frame',
           name: 'B1',
-          sectionId: 2,
-          materialId: 3,
+          sectionId: SECTION_ID,
           points: [
             [0, 0, 0],
             [8, 0, 0],
@@ -557,7 +590,7 @@ test('check 与打开路径同口径：内容层 error 打开时报、编辑后�
   )
 
   // 编辑一个与组合无关的字段：revision 换号后重新校验，问题集合必须不变。
-  workbench.edit((store) => store.updateMaterial(3, { ...MATERIAL, name: 'C35' }))
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, { ...MATERIAL, name: 'C35' }))
   assert.deepEqual(
     workbench.check().issues.map(signatureOf).sort(),
     openIssues.map(signatureOf).sort(),
@@ -594,15 +627,13 @@ test('run 在文档有 error 时拒绝，列出全部 error，且不调用求解
   solvers.register(solver)
   workbench.open(beamDocument())
 
-  // 两条独立的 error：材料 E 为负、截面 properties 非正。
+  // 两条独立的 error：材料 elastic.E 为负、截面 part 的 width 非正。
   // 命令栈不校验物理量，这正是 run 必须重新 check() 的原因。
   workbench.edit((store) => {
-    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
-    store.updateFrameSection(2, {
-      name: '梁 300×600',
-      shape: 'rect',
-      params: { b: 0.3, h: 0.6 },
-      properties: { A: -1, Iu: 1, Iv: 1, J: 1 },
+    store.updateMaterial(MATERIAL_ID, invalidMaterial())
+    store.updateFrameSection(SECTION_ID, {
+      ...sectionUpdate(),
+      parts: [{ id: 'part-1', role: 'concrete', materialId: MATERIAL_ID, shape: 'rect', width: -1, height: 0.6 }],
     })
   })
   assert.equal(workbench.check().ok, false)
@@ -610,31 +641,43 @@ test('run 在文档有 error 时拒绝，列出全部 error，且不调用求解
   await assert.rejects(workbench.run(), (error: unknown) => {
     assert.ok(error instanceof Error)
     assert.match(error.message, /2 项 error/)
-    assert.match(error.message, /material-E-invalid/)
-    assert.match(error.message, /section-properties-invalid/)
+    assert.match(error.message, /material-elastic-invalid/)
+    assert.match(error.message, /part-geometry-invalid/)
     return true
   })
   assert.equal(solver.calls.length, 0, '检查没过就不该进入求解')
 })
 
-test('run 在派生失败时拒绝（文档检查通过也要挡住）', async () => {
+test('几何自相矛盾的截面在 v8 文档校验就报错，run 不进入派生/求解', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver()
   solvers.register(solver)
   workbench.open(beamDocument())
 
-  // 校验器只查"参数在不在、是不是正数"；几何自相矛盾（翼缘厚 > 截面高）
-  // 要到形状公式里才暴露——文档检查通过，派生仍然必须挡住。
+  // ADR-0059：v8 的截面几何即 part，几何约束（翼缘厚 > 截面高）由文档校验器
+  // 直接报 part-geometry-invalid——不再"文档检查通过、派生才失败"。
   workbench.edit((store) =>
-    store.updateFrameSection(2, {
-      name: '梁',
-      shape: 'tee',
-      params: { bf: 0.2, tf: 0.35, h: 0.3, tw: 0.01 },
+    store.updateFrameSection(SECTION_ID, {
+      name: 'T 形（非法）',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        {
+          id: 'part-1',
+          role: 'concrete',
+          materialId: MATERIAL_ID,
+          shape: 'tee',
+          height: 0.3,
+          flangeWidth: 0.2,
+          webThickness: 0.01,
+          flangeThickness: 0.35,
+        },
+      ],
     }),
   )
-  assert.equal(workbench.check().ok, true, '文档层面没有 error')
+  assert.equal(workbench.check().ok, false, '文档校验必须直接拦住非法几何')
 
-  await assert.rejects(workbench.run(), /派生失败，无法求解：.*params/)
+  await assert.rejects(workbench.run(), /part-geometry-invalid/)
   assert.equal(solver.calls.length, 0)
 })
 
@@ -735,7 +778,7 @@ test('result 只在 inputHash 相同时返回；改文档即过期', async () =>
   assert.equal(workbench.stale, false)
 
   workbench.edit((store) =>
-    store.updateFrameSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+    store.updateFrameSection(SECTION_ID, rectSection('梁 300×700', 0.3, 0.7)),
   )
   assert.equal(workbench.result(), undefined, '不得返回过期结果')
   assert.equal(workbench.stale, true)
@@ -748,18 +791,12 @@ test('改回原样后旧结果重新可用（按哈希绑定，不按版本号�
   const run = await workbench.run()
 
   workbench.edit((store) =>
-    store.updateFrameSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+    store.updateFrameSection(SECTION_ID, rectSection('梁 300×700', 0.3, 0.7)),
   )
   assert.equal(workbench.stale, true)
 
   // 改回与结果绑定的那份输入完全一致：哈希一致，结果无需重算即可复用。
-  workbench.edit((store) =>
-    store.updateFrameSection(2, {
-      name: '梁 300×600',
-      shape: 'rect',
-      params: { b: 0.3, h: 0.6 },
-    }),
-  )
+  workbench.edit((store) => store.updateFrameSection(SECTION_ID, rectSection()))
   assert.equal(workbench.result(), run)
   assert.equal(workbench.stale, false)
 })
@@ -782,12 +819,12 @@ test('run 失败不覆盖上一次成功结果；修回输入后旧结果重新�
   workbench.open(beamDocument())
   const first = await workbench.run()
 
-  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
-  await assert.rejects(workbench.run(), /material-E-invalid/)
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, invalidMaterial()))
+  await assert.rejects(workbench.run(), /material-elastic-invalid/)
   assert.equal(workbench.result(), undefined)
   assert.equal(workbench.stale, true)
 
-  workbench.edit((store) => store.updateMaterial(3, MATERIAL))
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, MATERIAL))
   assert.equal(workbench.result(), first, '输入修回来了，原结果仍然可用')
   assert.equal(workbench.stale, false)
 })
@@ -845,15 +882,15 @@ test('编辑后 document-changed 的 invalidated 用依赖图命名且非空，�
   )
 
   // 把材料 E 改成负数：命令栈允许（入口守卫管的是引用不悬空），
-  // 但文档随之出现 material-E-invalid error——这正是要即时暴露的。
-  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
+  // 但文档随之出现 material-elastic-invalid error——这正是要即时暴露的。
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, invalidMaterial()))
   const payload = documentChanged.at(-1)
   assert.ok(payload, '编辑必须发 document-changed')
   assert.ok(payload.invalidated.length > 0, '改了模型必须报告失效面')
   assert.ok(payload.invalidated.includes('member:1'), '构件级名字来自 store 依赖图')
   assert.ok(payload.invalidated.includes('result'), '结果结点必须在失效面里')
   assert.ok(
-    payload.issues.some((issue) => issue.code === 'material-E-invalid'),
+    payload.issues.some((issue) => issue.code === 'material-elastic-invalid'),
     '编辑制造的文档问题必须随事件发出，而不是等 run() 才暴露',
   )
 })
@@ -866,16 +903,17 @@ test('编辑后 document-changed 的 invalidated 用依赖图命名且非空，�
  * 支座/荷载都锚在**构件端点**上，所以移动构件端点就能在不调用支座/荷载入口
  * （它们各自有结点唯一性守卫）的情况下制造出同一物理结点上的冲突。
  */
-function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(beamDocumentV6({
+function parallelMembersDocument(
+  overrides: Partial<DocumentV8CoordinateSource> = {},
+): ProjectDocumentV8 {
+  return beamDocument({
     nextId: 20,
     members: [
       {
         id: 1,
         kind: 'frame',
         name: 'B1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: SECTION_ID,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -885,8 +923,7 @@ function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): Proj
         id: 2,
         kind: 'frame',
         name: 'B2',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: SECTION_ID,
         points: [
           [0, 0, 1],
           [6, 0, 1],
@@ -894,18 +931,18 @@ function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): Proj
       },
     ],
     ...overrides,
-  })).document
+  })
 }
 
 /**
  * 把构件 2 的 j 端并入构件 1 的 j 端（同一结点）。
  *
- * v7 不允许两个 joint 坐标重合（"这个坐标属于哪个 joint"无法回答），所以
+ * v8 不允许两个 joint 坐标重合（"这个坐标属于哪个 joint"无法回答），所以
  * 测试用 `joinJoints` 合并身份——这也正是产品里"两根杆接上"的语义：引用
  * 全部重映射到目标 joint，于是两条支座 / 两条结点荷载落到同一结点。
  */
 function moveSecondMemberEndOntoFirst(editable: StructModelStore): void {
-  const members = editable.documentV7().members
+  const members = editable.documentV8().members
   const first = members.find((candidate) => candidate.id === 1)
   const second = members.find((candidate) => candidate.id === 2)
   const target = first?.joints[first.joints.length - 1]
@@ -940,7 +977,7 @@ test('干净的编辑 → issues 为空数组', () => {
   workbench.open(beamDocument())
 
   workbench.edit((store) =>
-    store.updateFrameSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+    store.updateFrameSection(SECTION_ID, rectSection('梁 300×650', 0.3, 0.65)),
   )
 
   assert.deepEqual(
@@ -966,7 +1003,7 @@ test('核心缺口：把两个不同支座并进同一结点 → 命令层拒绝
   )
   assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false }, '打开时文档自洽')
 
-  // v7 的 `joinJoints` 在写入前就拦住"两个不同支座落到同一结点"：约束冲突不是
+  // v8 的 `joinJoints` 在写入前就拦住"两个不同支座落到同一结点"：约束冲突不是
   // 一个可以先写进去、再靠 issues 提醒的状态。拒绝消息必须告诉用户怎么修。
   let store: StructModelStore | undefined
   assert.throws(
@@ -1029,13 +1066,17 @@ test('编辑产生的 warning 也在 issues 里，severity 原样保留', () => 
   const { workbench, documentChanged } = createHarness()
   workbench.open(beamDocument())
 
-  // 去掉 materialId：没有启用自重的样式时校验器只报 warning（派生仍会失败，
-  // 但那是 run() 的事；这里要钉住的是"warning 也随事件发出，且级别不被抹平"）。
-  workbench.edit((store) => store.updateMemberV7(1, { materialId: null }))
+  // v8 的 uniform 截面若带 composite 元信息，校验器只报 warning（不阻断分析）；
+  // 这里要钉住的是"warning 也随事件发出，且级别不被抹平"。
+  workbench.edit((store) =>
+    store.updateFrameSection(SECTION_ID, { ...sectionUpdate(), composite: { type: 'SRC' } }),
+  )
 
   const payload = documentChanged.at(-1)
   assert.ok(payload)
-  const warning = payload.issues.find((issue) => issue.code === 'member-material-missing')
+  const warning = payload.issues.find(
+    (issue) => issue.code === 'section-composite-meta-not-applicable',
+  )
   assert.ok(warning, 'warning 同样是"用户应该知道"的结论')
   assert.equal(warning.severity, 'warning')
   assert.ok(
@@ -1084,7 +1125,7 @@ test('校验器自身抛错时：编辑仍成功，事件如实报"无法判断"
   // 校验器坏了不能让"编辑成功"变成"编辑失败"：改动已经写进命令栈。
   assert.doesNotThrow(() => {
     workbench.edit((store) =>
-      store.updateFrameSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+      store.updateFrameSection(SECTION_ID, rectSection('梁 300×650', 0.3, 0.65)),
     )
   })
   assert.deepEqual(
@@ -1101,16 +1142,22 @@ test('一次编辑同时产生 error 与 warning：两条都在 issues 里', () 
   workbench.open(beamDocument())
 
   workbench.edit((store) => {
-    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
-    store.updateMemberV7(1, { materialId: null })
+    store.updateMaterial(MATERIAL_ID, invalidMaterial())
+    store.updateFrameSection(SECTION_ID, { ...sectionUpdate(), composite: { type: 'SRC' } })
   })
 
   const issues = documentChanged.at(-1)?.issues ?? []
   const codes = issues.map((issue) => issue.code)
-  assert.ok(codes.includes('material-E-invalid'), `实际 issues：${codes.join('、')}`)
-  assert.ok(codes.includes('member-material-missing'), `实际 issues：${codes.join('、')}`)
-  assert.equal(issues.find((issue) => issue.code === 'material-E-invalid')?.severity, 'error')
-  assert.equal(issues.find((issue) => issue.code === 'member-material-missing')?.severity, 'warning')
+  assert.ok(codes.includes('material-elastic-invalid'), `实际 issues：${codes.join('、')}`)
+  assert.ok(
+    codes.includes('section-composite-meta-not-applicable'),
+    `实际 issues：${codes.join('、')}`,
+  )
+  assert.equal(issues.find((issue) => issue.code === 'material-elastic-invalid')?.severity, 'error')
+  assert.equal(
+    issues.find((issue) => issue.code === 'section-composite-meta-not-applicable')?.severity,
+    'warning',
+  )
 })
 
 test('edit 在出现 error 时仍然成功：文档确实被改、命令栈 +1、可撤销、不回滚', () => {
@@ -1121,20 +1168,20 @@ test('edit 在出现 error 时仍然成功：文档确实被改、命令栈 +1�
   assert.doesNotThrow(() => {
     workbench.edit((editable) => {
       store = editable
-      editable.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
+      editable.updateMaterial(MATERIAL_ID, invalidMaterial())
     })
   }, '文档校验出 error 不能反过来让 edit 失败或回滚')
 
-  assert.equal(workbench.document().materials[0]?.E, -1, '编辑已经生效，不许被静默回滚')
+  assert.equal(workbench.document().materials[0]?.elastic.E, -1, '编辑已经生效，不许被静默回滚')
   assert.equal(store?.commands.size, 1, '命令栈 +1：撤销仍是可预期的动作')
   assert.equal(workbench.check().ok, false, '文档确实不合法了')
   assert.ok(
-    documentChanged.at(-1)?.issues.some((issue) => issue.code === 'material-E-invalid'),
+    documentChanged.at(-1)?.issues.some((issue) => issue.code === 'material-elastic-invalid'),
     '不合法这件事要由事件说清楚',
   )
 
   store?.undo()
-  assert.equal(workbench.document().materials[0]?.E, 3.0e10, '撤销能回到编辑前')
+  assert.equal(workbench.document().materials[0]?.elastic.E, MATERIAL.elastic.E, '撤销能回到编辑前')
 })
 
 test('documentIssues() 与最近一次事件一致，并随每次编辑更新', () => {
@@ -1145,7 +1192,7 @@ test('documentIssues() 与最近一次事件一致，并随每次编辑更新', 
   assert.equal(workbench.documentIssues()[0]?.code, 'specialization-missing')
 
   workbench.edit((store) =>
-    store.updateFrameSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+    store.updateFrameSection(SECTION_ID, rectSection('梁 300×650', 0.3, 0.65)),
   )
   assert.deepEqual(workbench.documentIssues(), documentChanged.at(-1)?.issues)
   assert.equal(
@@ -1154,9 +1201,9 @@ test('documentIssues() 与最近一次事件一致，并随每次编辑更新', 
     '改截面不会消掉"缺特化插件"这条 warning：缓存不能被无关编辑清空',
   )
 
-  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, invalidMaterial()))
   assert.deepEqual(workbench.documentIssues(), documentChanged.at(-1)?.issues)
-  assert.ok(workbench.documentIssues().some((issue) => issue.code === 'material-E-invalid'))
+  assert.ok(workbench.documentIssues().some((issue) => issue.code === 'material-elastic-invalid'))
 })
 
 test('未打开文档时 documentIssues() 给出可操作错误，而不是空数组', () => {
@@ -1239,7 +1286,7 @@ test('clearResults：过期结果也一并丢掉缓存槽（不再出现"结果�
 
   // 改文档 → inputHash 不再匹配；result() 当场变成 undefined，但缓存槽还在。
   workbench.edit((store) =>
-    store.updateFrameSection(2, { name: SECTION.name, shape: SECTION.shape, params: { b: 0.4, h: 0.6 } }),
+    store.updateFrameSection(SECTION_ID, rectSection(SECTION.name, 0.4, 0.6)),
   )
   assert.equal(workbench.result(), undefined)
   assert.equal(workbench.stale, true)
@@ -1423,7 +1470,7 @@ test('runChecks 在结果过期后拒绝：不许用旧结果算新模型的判�
 
   // 改模型 → inputHash 不再匹配，result() 返回 undefined。
   workbench.edit((store) =>
-    store.updateFrameSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+    store.updateFrameSection(SECTION_ID, rectSection('梁 300×700', 0.3, 0.7)),
   )
 
   assert.throws(() => workbench.runChecks(), (error: unknown) => {
@@ -1597,8 +1644,7 @@ test('runChecks 把派生的 memberToElements 填进 ctx.memberElements（顺序
           id: 1,
           kind: 'frame',
           name: 'B1',
-          sectionId: 2,
-          materialId: 3,
+          sectionId: SECTION_ID,
           points: [
             [0, 0, 0],
             [6, 0, 0],
@@ -1661,17 +1707,17 @@ interface LegacyAnalysisConfig {
 }
 
 function withLegacyAnalysis(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   config: LegacyAnalysisConfig,
-): ProjectDocumentV7 {
-  const baseConfig: ProjectDocument['analysisConfig'] = {
+): ProjectDocumentV8 {
+  const baseConfig: ProjectDocumentV8['analysisConfig'] = {
     discretization: document.analysisConfig.discretization,
     assumptions: document.analysisConfig.assumptions,
   }
   const type = config.type ?? 'linear'
   const firstCaseName = document.loadCases[0]?.name
 
-  const appendCase = (loadCase: ProjectDocumentV7['loadCases'][number]): ProjectDocumentV7 => ({
+  const appendCase = (loadCase: ProjectDocumentV8['loadCases'][number]): ProjectDocumentV8 => ({
     ...document,
     analysisConfig: baseConfig,
     loadCases: [...document.loadCases, loadCase],
@@ -2126,7 +2172,7 @@ const TIME_HISTORY_ANALYSIS_CONFIG = {
  * `timeSeries`；workbench 是**严格打开**（有 error 就抛），所以夹具必须满足契约。
  * 恒载工况同时保留 patterns 只是让"静态部分被忽略"这条 warning 有来源。
  */
-function timeHistoryDocument(): ProjectDocumentV7 {
+function timeHistoryDocument(): ProjectDocumentV8 {
   return withLegacyAnalysis(loadedDocument(), TIME_HISTORY_ANALYSIS_CONFIG)
 }
 
@@ -2246,7 +2292,7 @@ const NONLINEAR_ANALYSIS_CONFIG = {
  * 且有两个工况——两者都是 nonlinear-static 的 error 级问题（内核共旋单元
  * 不支持 udl、非线性一次只跑一条工况），会在到达求解器之前就被拦下。
  */
-function nonlinearDocument(): ProjectDocumentV7 {
+function nonlinearDocument(): ProjectDocumentV8 {
   return withLegacyAnalysis(
     beamDocument({
       nextId: 6,
@@ -2279,7 +2325,7 @@ function nonlinearDocument(): ProjectDocumentV7 {
  * 求解器算出一个"看起来有组合"的结果，也不能静默消失——必须出现在
  * `AnalysisRun.skippedCombinations` 里。
  */
-function nonlinearDocumentWithCombinations(): ProjectDocumentV7 {
+function nonlinearDocumentWithCombinations(): ProjectDocumentV8 {
   return {
     ...nonlinearDocument(),
     nextId: 8,
@@ -2617,7 +2663,7 @@ const ARC_LENGTH_ANALYSIS_CONFIG = {
  * 与非线性同一套限制（无自重、无单元荷载、无释放/弹簧/指定位移），所以不能复用
  * `loadedDocument()`（它的 line load 会派生 `elementLoads`、且有两个工况）。
  */
-function arcLengthDocument(): ProjectDocumentV7 {
+function arcLengthDocument(): ProjectDocumentV8 {
   return withLegacyAnalysis(
     beamDocument({
       nextId: 6,
@@ -2644,7 +2690,7 @@ function arcLengthDocument(): ProjectDocumentV7 {
 }
 
 /** 同一份弧长法文档，但带**两条**荷载组合（必须进 skippedCombinations）。 */
-function arcLengthDocumentWithCombinations(): ProjectDocumentV7 {
+function arcLengthDocumentWithCombinations(): ProjectDocumentV8 {
   return {
     ...arcLengthDocument(),
     nextId: 8,
@@ -2861,7 +2907,7 @@ const PDELTA_ANALYSIS_CONFIG = {
 }
 
 /** 一份能通过 P-Δ IR 校验的文档：一条工况、只有结点集中力、无自重。 */
-function pDeltaDocument(): ProjectDocumentV7 {
+function pDeltaDocument(): ProjectDocumentV8 {
   return withLegacyAnalysis(
     beamDocument({
       nextId: 6,
@@ -2888,7 +2934,7 @@ function pDeltaDocument(): ProjectDocumentV7 {
 }
 
 /** 同一份 P-Δ 文档，但带两条组合（P-Δ 不叠加，必须进 skippedCombinations）。 */
-function pDeltaDocumentWithCombinations(): ProjectDocumentV7 {
+function pDeltaDocumentWithCombinations(): ProjectDocumentV8 {
   return {
     ...pDeltaDocument(),
     nextId: 8,
@@ -3071,45 +3117,45 @@ test('run：p-delta 但求解器没返回 pDelta 字段 → 显式失败（契�
 /* ────────────────────── open：editable 宽松打开（分析禁令） ────────────────────── */
 
 /** 取第 index 个构件；夹具缺数据时显式失败，不用非空断言。 */
-function memberAt(doc: ProjectDocumentV7, index: number): DocumentMemberV7 {
+function memberAt(doc: ProjectDocumentV8, index: number): DocumentMemberV8 {
   const member = doc.members[index]
   if (member === undefined) throw new Error(`测试夹具缺少第 ${index} 个构件`)
   return member
 }
 
 function materialAt(
-  doc: ProjectDocument | ProjectDocumentV7,
+  doc: ProjectDocumentV8,
   index: number,
-): MaterialDef {
+): StructMaterial {
   const material = doc.materials[index]
   if (material === undefined) throw new Error(`测试夹具缺少第 ${index} 个材料`)
   return material
 }
 
 /** 只有 `member-duplicate` 一项 error 的文档：strict 拒绝消息的固定输入。 */
-function duplicateMemberDocument(): ProjectDocumentV7 {
+function duplicateMemberDocument(): ProjectDocumentV8 {
   const base = beamDocument()
   const member = memberAt(base, 0)
   return { ...base, members: [member, member] }
 }
 
 /**
- * 两项内容层 error 的文档：`member-duplicate` + `material-E-invalid`。
+ * 两项内容层 error 的文档：`member-duplicate` + `material-elastic-invalid`。
  * 用于验证"打开决策"与"编辑照常可用、禁令不自动解除"。
  */
-function multiErrorDocument(): ProjectDocumentV7 {
+function multiErrorDocument(): ProjectDocumentV8 {
   const base = beamDocument()
   const member = memberAt(base, 0)
   const material = materialAt(base, 0)
   return {
     ...base,
     members: [member, member],
-    materials: [{ ...material, E: -1 }],
+    materials: [{ ...material, elastic: { ...material.elastic, E: -1 } }],
   }
 }
 
 /** 把 {@link multiErrorDocument} 修好（用于"重新打开才恢复分析"）。 */
-function repairedDocument(doc: ProjectDocumentV7): ProjectDocumentV7 {
+function repairedDocument(doc: ProjectDocumentV8): ProjectDocumentV8 {
   const member = doc.members[0]
   if (member === undefined) throw new Error('测试夹具缺少第 0 个构件')
   const material = materialAt(doc, 0)
@@ -3117,14 +3163,14 @@ function repairedDocument(doc: ProjectDocumentV7): ProjectDocumentV7 {
     ...doc,
     nextId: 4,
     members: [member],
-    materials: [{ ...material, E: 3.0e10 }],
+    materials: [{ ...material, elastic: { ...material.elastic, E: MATERIAL.elastic.E } }],
   }
 }
 
 /** 调一次 open 并返回拒绝消息；没抛就断言失败。 */
 function openErrorMessage(
   workbench: StructWorkbench,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   options?: OpenDocumentOptions,
 ): string {
   try {
@@ -3171,14 +3217,14 @@ test('open editable：含 2 项 error 的文档能打开，analysisBlocked=true 
       .filter((issue) => issue.severity === 'error')
       .map((issue) => issue.code)
       .sort(),
-    ['material-E-invalid', 'member-duplicate'],
+    ['material-elastic-invalid', 'member-duplicate'],
     '展示清单如实列出打开时的全部 error',
   )
   // 展示口径与最近一次事件同源（不是 result.issues 的翻版）。
   assert.deepEqual(workbench.documentIssues(), payload.issues)
   // 宽松打开不做任何补齐/改写：待修的内容原样保留，编辑器才能修。
   assert.equal(workbench.document().members.length, 2)
-  assert.equal(materialAt(workbench.document(), 0).E, -1)
+  assert.equal(materialAt(workbench.document(), 0).elastic.E, -1)
 })
 
 test('open editable：文档本身无 error 时与 strict 等价（analysisBlocked=false、可求解）', async () => {
@@ -3208,7 +3254,7 @@ test('blocked：run 抛出可操作消息（列出全部 error），不产生部
     )
     assert.match(error.message, /\[member-duplicate\]/)
     assert.match(error.message, /\[member-duplicate\]/)
-    assert.match(error.message, /\[material-E-invalid\]/)
+    assert.match(error.message, /\[material-elastic-invalid\]/)
     assert.match(error.message, /重新 open/)
     assert.match(error.message, /编辑本身不会解除分析禁令/)
     return true
@@ -3273,7 +3319,7 @@ test('editable 下 edit 照常可用：issues 更新、analysisBlocked 保持 tr
 
   // 修好材料：编辑入口只要求引用不悬空，负 E 这类"物理量不合法"允许被改成合法值。
   workbench.edit((store) => {
-    store.updateMaterial(3, MATERIAL)
+    store.updateMaterial(MATERIAL_ID, MATERIAL)
   })
 
   const payload = documentChanged.at(-1)
@@ -3281,7 +3327,7 @@ test('editable 下 edit 照常可用：issues 更新、analysisBlocked 保持 tr
   assert.equal(payload.analysisBlocked, true, '编辑不会解除打开时的分析禁令')
   assert.equal(workbench.analysisBlocked(), true)
   assert.equal(
-    payload.issues.some((issue) => issue.code === 'material-E-invalid'),
+    payload.issues.some((issue) => issue.code === 'material-elastic-invalid'),
     false,
     '展示清单随编辑更新：修好的那一项必须消失',
   )
@@ -3303,11 +3349,11 @@ test('editable 下修好 error 也不会自动恢复分析；重新 open 修好�
 
   // 把材料修好——文档里只剩两项 error，但分析禁令是打开时的快照。
   workbench.edit((store) => {
-    store.updateMaterial(3, MATERIAL)
+    store.updateMaterial(MATERIAL_ID, MATERIAL)
   })
   await assert.rejects(
     workbench.run(),
-    /\[material-E-invalid\]/,
+    /\[material-elastic-invalid\]/,
     '拒绝清单取打开时的快照：不能出现"编辑后已修好"的第二套结论',
   )
 
@@ -3369,7 +3415,7 @@ test('open 决策与展示是两个口径：注入特化后展示的 error 不�
   const base = beamDocument()
   // 空特化注册表校验时只看到"未注册的 storey 分组"（warning）；
   // 注入特化后，attributes 的类型不符才成为 error。
-  const document: ProjectDocumentV7 = {
+  const document: ProjectDocumentV8 = {
     ...base,
     // 分组 id 10 高于默认 nextId=4；水位太低本身就是内容层 error，会污染本用例。
     nextId: 11,
@@ -3422,13 +3468,13 @@ test('strict 打开后编辑出 error：analysisBlocked 仍为 false（编辑不
   workbench.open(beamDocument())
 
   workbench.edit((store) => {
-    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
+    store.updateMaterial(MATERIAL_ID, invalidMaterial())
   })
 
   assert.equal(workbench.analysisBlocked(), false, 'strict 打开的文档不是"只能编辑"')
   assert.equal(documentChanged.at(-1)?.analysisBlocked, false)
   // 文档确实坏了：run 由已有的"文档存在问题"关卡拦下（不是分析禁令）。
-  await assert.rejects(workbench.run(), /文档存在问题.*material-E-invalid/s)
+  await assert.rejects(workbench.run(), /文档存在问题.*material-elastic-invalid/s)
 })
 
 /* ───────────────── open({ preserveResults })：撤销/重做的结果过期判定 ───────────────── */
@@ -3450,8 +3496,7 @@ test('open preserveResults：结果缓存保留，由 inputHash 判定是否过�
         id: 1,
         kind: 'frame',
         name: 'B1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: SECTION_ID,
         points: [
           [0, 0, 0],
           [8, 0, 0],
@@ -3676,7 +3721,7 @@ test('derivation / derivedModel：同一 revision 共用同一份 IR 缓存，�
   assert.notEqual(afterOpen.model, afterEdit.model)
 })
 
-test('derivation：只读出口直接消费 v7（derive 1 次）', () => {
+test('derivation：只读出口直接消费 v8（derive 1 次）', () => {
   const { workbench } = createHarness()
   workbench.open(beamDocument())
 
@@ -3705,7 +3750,9 @@ test('derivation：analysisBlocked 时抛可操作错误；derivedModel 仍折�
   // 负 E 是内容层 error：editable 打开 → 只能编辑、不能分析。
   workbench.open(
     beamDocument({
-      materials: [{ id: 3, name: 'C30', kind: 'concrete', E: -1 }],
+      materials: [
+        { ...MATERIAL, id: MATERIAL_ID, elastic: { ...MATERIAL.elastic, E: -1 } },
+      ],
     }),
     { mode: 'editable' },
   )
@@ -3775,7 +3822,7 @@ test('校验缓存：坏文档（error）结论也被缓存，derivedModel 始�
   const { workbench } = createHarness()
   workbench.open(beamDocument())
   // 负 E 是内容层 error：编辑本身成功，新 revision 的结论是"不能分析"。
-  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, invalidMaterial()))
 
   assert.equal(workbench.derivedModel(), undefined, '文档 error → 只读出口没有可分析模型')
   const first = workbench.validationCacheStats()
@@ -3789,7 +3836,7 @@ test('校验缓存：坏文档（error）结论也被缓存，derivedModel 始�
   assert.equal(second.analysis.validations, 0, '文档层就失败了，IR 校验不该被调用')
 
   // 修回输入 → 新 revision → 重新校验并恢复可分析模型。
-  workbench.edit((store) => store.updateMaterial(3, MATERIAL))
+  workbench.edit((store) => store.updateMaterial(MATERIAL_ID, MATERIAL))
   assert.ok(workbench.derivedModel() !== undefined)
   const fixed = workbench.validationCacheStats()
   assert.equal(fixed.document.validations, 3)

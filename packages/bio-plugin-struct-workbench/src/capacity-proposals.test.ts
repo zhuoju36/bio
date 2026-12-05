@@ -5,17 +5,17 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
-  MaterialDef,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  DocumentV8CoordinateSource,
+  FrameSection,
+  ProjectDocumentV8,
+  StructMaterial,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -43,20 +43,37 @@ import { StructWorkbench } from './workbench.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const SECTION: FrameSectionDef = {
-  id: 11,
+const SECTION: FrameSection = {
+  id: 'sec-11',
   name: 'HW300×300',
-  shape: 'h',
-  params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+  family: 'frame',
+  kind: 'uniform',
+  parts: [
+    {
+      id: 'part-1',
+      role: 'steel',
+      materialId: 'mat-2',
+      shape: 'I',
+      height: 0.3,
+      flangeWidth: 0.3,
+      webThickness: 0.01,
+      flangeThickness: 0.015,
+    },
+  ],
 }
 
-const STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E: 2.06e11, nu: 0.3 }
+// v8 材料对象：E kPa、density kN/m³（ADR-0059 §1）。
+const STEEL: StructMaterial = {
+  id: 'mat-2',
+  name: '结构钢',
+  kind: 'steel',
+  elastic: { E: 2.06e8, nu: 0.3, density: 78.5 },
+}
 
 const CAPACITY = { myI: 5.1998625e5, mzI: 2.4202125e5, myJ: 5.1998625e5, mzJ: 2.4202125e5 } as const
 
-function document(): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
-    formatVersion: FORMAT_VERSION,
+function document(): ProjectDocumentV8 {
+  const source: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: '容量提案编排测试',
     units: 'SI',
@@ -65,15 +82,15 @@ function document(): ProjectDocumentV7 {
     codes: [],
     nextId: 20,
     members: [
-      { id: 1, kind: 'frame', name: 'B1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [6, 0, 0]] },
-      { id: 2, kind: 'frame', name: 'B2', sectionId: 11, materialId: 2, points: [[0, 3, 0], [6, 3, 0]] },
-      { id: 3, kind: 'frame', name: 'C1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [0, 3, 0]] },
+      { id: 1, kind: 'frame', name: 'B1', sectionId: SECTION.id, points: [[0, 0, 0], [6, 0, 0]] },
+      { id: 2, kind: 'frame', name: 'B2', sectionId: SECTION.id, points: [[0, 3, 0], [6, 3, 0]] },
+      { id: 3, kind: 'frame', name: 'C1', sectionId: SECTION.id, points: [[0, 0, 0], [0, 3, 0]] },
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [STEEL],
     groups: [],
-    supports: [],
     patterns: [],
     loadCases: [],
     loadCombinations: [],
@@ -82,7 +99,8 @@ function document(): ProjectDocumentV7 {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }).document
+  }
+  return documentV8FromCoordinates(source).document
 }
 
 function proposal(
@@ -303,7 +321,7 @@ test('回填：只写 unset + differs，consistent 进 skipped；一次撤销全
 
 test('回填：已有容量被覆盖时 notes 记录"旧值 → 新值"，并保留 alpha', () => {
   const doc = document()
-  const withAlpha: ProjectDocumentV7 = {
+  const withAlpha: ProjectDocumentV8 = {
     ...doc,
     members: doc.members.map((member) =>
       member.id === 2
@@ -391,7 +409,7 @@ test('回填：provider 违约修改传入文档，不污染写入内容', () =>
 
 test('回填：只设一端（differs）→ 补齐两端，旧值只有已声明的那端出现在 notes', () => {
   const doc = document()
-  const partial: ProjectDocumentV7 = {
+  const partial: ProjectDocumentV8 = {
     ...doc,
     members: doc.members.map((member) =>
       member.id === 1

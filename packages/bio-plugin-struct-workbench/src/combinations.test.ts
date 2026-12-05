@@ -6,22 +6,21 @@ import {
   CheckRegistry,
   CONVENTIONS,
   CombinationGeneratorRegistryImpl,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   CombinationGeneration,
   CombinationGeneratorSpec,
   DocumentLoadCase,
   DocumentLoadCombination,
+  DocumentV8CoordinateSource,
   LoadPattern,
   LoadPatternV7,
-  ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -43,7 +42,7 @@ import type { WorkbenchDeps } from './workbench.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function document(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+function document(overrides: Partial<DocumentV8CoordinateSource> = {}): ProjectDocumentV8 {
   const patterns: readonly LoadPattern[] = [
     { id: 10, name: '恒载', kind: 'dead', loads: [] },
     { id: 11, name: '活载', kind: 'live', loads: [] },
@@ -52,8 +51,7 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
     { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
     { name: '活载', type: 'linear-static', loads: [{ pattern: '活载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
-  return documentV7FromV6Shape({
-    formatVersion: FORMAT_VERSION,
+  const source: DocumentV8CoordinateSource = {
     guid: newGuid(),
     name: '自动组合编排测试',
     units: 'SI',
@@ -64,9 +62,9 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
     members: [],
     frameSections: [],
     surfaceSections: [],
+    solidSections: [],
     materials: [],
     groups: [],
-    supports: [],
     patterns,
     loadCases,
     loadCombinations: [],
@@ -80,7 +78,8 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
       },
     },
     ...overrides,
-  }).document
+  }
+  return documentV8FromCoordinates(source).document
 }
 
 function combination(
@@ -417,7 +416,7 @@ test('装配没提供生成器注册表 → 显式失败，而不是"0 个生成
 
 test('生成器拿到的是深副本：即使偷改传入文档也碰不到仓库', () => {
   const { workbench, generators } = harness()
-  let received: ProjectDocumentV7 | undefined
+  let received: ProjectDocumentV8 | undefined
   generators.register({
     id: 'mutating',
     label: '会偷改的小坏蛋',
