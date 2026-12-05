@@ -9,11 +9,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  BREP_FINE_MIN_PIXELS,
   BREP_TESSELLATE_DEFAULTS,
+  BREP_TESSELLATE_TIER_DEFAULTS,
   brepFingerprint,
   brepTessellationKey,
   createBrepTessellationScheduler,
   normalizeMeshPayload,
+  resolveTierParams,
+  selectBrepTessellationTier,
 } from '../geo-brep-tessellation.js'
 
 const MESH = {
@@ -201,7 +205,7 @@ test('超时：abort 在飞请求并记失败', async () => {
 
 test('预算：超过 budget 不再排队并明确标记', async () => {
   const { pending, fetchImpl } = manualFetch()
-  const scheduler = createBrepTessellationScheduler({ fetchImpl, concurrency: 1, budget: 1 })
+  const scheduler = createBrepTessellationScheduler({ fetchImpl, concurrency: 1, budget: 1, requestTimeoutMs: 50 })
   assert.equal(scheduler.enqueue({ id: 'a', brep: brep('a') }), true)
   assert.equal(scheduler.enqueue({ id: 'b', brep: brep('b') }), false)
   assert.equal(scheduler.state().budgetExhausted, true)
@@ -255,4 +259,298 @@ test('取消/清空：abort 在飞、清空缓存与状态', async () => {
   assert.equal(scheduler.state().running, 0)
   assert.equal(scheduler.state().queued, 0)
   assert.equal(scheduler.state().cached, 0)
+})
+
+
+/* ────────────────────────── M3：LOD 两档 ────────────────────────── */
+
+const fineMesh = (id) => ({ ok: true, meshes: [{ id, mesh: { ...MESH, triangleCount: 1 } }] })
+
+test('LOD 档位选择：选中/大屏幕细档，远处粗档；档位参数与服务端同口径', () => {
+  assert.equal(selectBrepTessellationTier({ selected: true, pixels: 1 }), 'fine')
+  assert.equal(selectBrepTessellationTier({ pixels: BREP_FINE_MIN_PIXELS }), 'fine')
+  assert.equal(selectBrepTessellationTier({ pixels: BREP_FINE_MIN_PIXELS - 1 }), 'coarse')
+  assert.equal(selectBrepTessellationTier({ pixels: 1000, fineMinPixels: 2000 }), 'coarse')
+  assert.equal(selectBrepTessellationTier({}), 'coarse')
+  assert.deepEqual(resolveTierParams('coarse'), {
+    deflection: 0.2,
+    angle: 0.6,
+    maxTriangles: 20_000,
+  })
+  assert.deepEqual(resolveTierParams('fine'), {
+    deflection: 0.01,
+    angle: 0.35,
+    maxTriangles: 120_000,
+  })
+  // 显式覆盖只作用于给出的字段。
+  assert.equal(resolveTierParams('coarse', { maxTriangles: 1234 }).maxTriangles, 1234)
+  assert.equal(resolveTierParams('coarse', { maxTriangles: 1234 }).deflection, 0.2)
+  assert.equal(BREP_TESSELLATE_TIER_DEFAULTS.coarse.deflection, 0.2)
+})
+
+test('LOD：coarse 出形后 requestFine 补细档，请求体带 tier/参数，网格原地替换', async () => {
+  const { pending, fetchImpl } = manualFetch()
+  const scheduler = createBrepTessellationScheduler({ fetchImpl, concurrency: 1, requestTimeoutMs: 50 })
+  const value = brep('lod')
+  assert.equal(scheduler.enqueue({ id: 'lod', brep: value, tier: 'coarse', priority: 1 }), true)
+  await waitFor(() => pending.length === 1)
+  const coarseBody = JSON.parse(pending[0].init.body)
+  assert.equal(coarseBody.tier, 'coarse')
+  assert.equal(coarseBody.deflection, 0.2)
+  assert.equal(coarseBody.maxTriangles, 20_000)
+  pending[0].resolve(response(200, meshBody('lod')))
+  await waitFor(() => scheduler.state().done === 1)
+  assert.equal(scheduler.info('lod').tier, 'coarse')
+
+  assert.equal(scheduler.requestFine('lod', value), true)
+  await waitFor(() => pending.length === 2)
+  const fineBody = JSON.parse(pending[1].init.body)
+  assert.equal(fineBody.tier, 'fine')
+  assert.equal(fineBody.deflection, 0.01)
+  assert.equal(fineBody.maxTriangles, 120_000)
+  pending[1].resolve(response(200, { ok: true, meshes: [{ id: 'lod', mesh: { ...MESH, triangleCount: 4 } }] }))
+  await waitFor(() => scheduler.state().fineDone === 1)
+  assert.equal(scheduler.info('lod').tier, 'fine')
+  assert.equal(scheduler.state().coarseDone, 0, '细档替换粗档后按细档计数')
+  assert.equal(scheduler.info('lod').triangleCount, 1)
+  assert.equal(scheduler.state().triangles, 1)
+  assert.equal(scheduler.enqueue({ id: 'lod', brep: value, tier: 'fine' }), false)
+  scheduler.dispose()
+})
+
+test('LOD：直接请求 fine 只发一次；在飞粗档完成后自动补细档（不降级）', async () => {
+  const { pending, fetchImpl } = manualFetch()
+  const scheduler = createBrepTessellationScheduler({ fetchImpl, concurrency: 1, requestTimeoutMs: 50 })
+  const value = brep('direct')
+  scheduler.enqueue({ id: 'direct', brep: value, tier: 'fine' })
+  await waitFor(() => pending.length === 1)
+  assert.equal(JSON.parse(pending[0].init.body).tier, 'fine')
+  pending[0].resolve(response(200, meshBody('direct')))
+  await waitFor(() => scheduler.state().fineDone === 1)
+  assert.equal(scheduler.state().done, 1)
+
+  // 在飞粗档：requestFine 不打断它，粗档成功后自动排细档。
+  const value2 = brep('upgrade')
+  scheduler.enqueue({ id: 'upgrade', brep: value2, tier: 'coarse' })
+  await waitFor(() => pending.length === 2)
+  assert.equal(JSON.parse(pending[1].init.body).tier, 'coarse')
+  assert.equal(scheduler.requestFine('upgrade', value2), false, '在飞粗档不重复排队')
+  pending[1].resolve(response(200, meshBody('upgrade')))
+  await waitFor(() => pending.length === 3)
+  assert.equal(JSON.parse(pending[2].init.body).tier, 'fine', '粗档完成后自动补细档')
+  assert.equal(scheduler.state().coarseDone, 1, '细档没到之前先显示粗档')
+  pending[2].resolve(response(200, meshBody('upgrade')))
+  await waitFor(() => scheduler.state().fineDone === 2)
+  assert.equal(scheduler.state().coarseDone, 0)
+  scheduler.dispose()
+})
+
+test('LOD 版本号：几何换版后迟到的旧网格不得覆盖新结果', async () => {
+  const { pending, fetchImpl } = manualFetch()
+  const scheduler = createBrepTessellationScheduler({ fetchImpl, concurrency: 1, requestTimeoutMs: 50 })
+  const oldBrep = brep('old')
+  const newBrep = brep('new')
+  scheduler.enqueue({ id: 'v', brep: oldBrep, tier: 'fine' })
+  await waitFor(() => pending.length === 1)
+  // 文档里同一 id 换了几何：旧请求被取消，新请求入队。
+  assert.equal(scheduler.enqueue({ id: 'v', brep: newBrep, tier: 'fine' }), true)
+  await waitFor(() => pending.length === 2)
+  assert.equal(JSON.parse(pending[1].init.body).breps[0].brep.faces[0].tag, 'new')
+  // 旧响应迟到：必须被丢弃，不能覆盖新请求/新缓存。
+  pending[0].resolve(response(200, meshBody('v')))
+  await waitFor(() => scheduler.state().running === 1)
+  assert.equal(scheduler.state().cached, 0, '旧响应不得写进缓存')
+  pending[1].resolve(response(200, meshBody('v')))
+  await waitFor(() => scheduler.state().done === 1)
+  assert.equal(scheduler.meshOf('v', newBrep)?.triangleCount, 1)
+  assert.equal(scheduler.meshOf('v', oldBrep), null)
+  scheduler.dispose()
+})
+
+test('LOD：细档失败保留粗档（可读回退），不计入失败数；粗档失败仍回退 bbox', async () => {
+  const { pending, fetchImpl } = manualFetch()
+  const scheduler = createBrepTessellationScheduler({ fetchImpl, concurrency: 1, requestTimeoutMs: 50 })
+  const value = brep('fallback')
+  scheduler.enqueue({ id: 'fallback', brep: value, tier: 'coarse' })
+  await waitFor(() => pending.length === 1)
+  pending[0].resolve(response(200, meshBody('fallback')))
+  await waitFor(() => scheduler.state().done === 1)
+  scheduler.requestFine('fallback', value)
+  await waitFor(() => pending.length === 2)
+  pending[1].resolve(response(200, { ok: true, meshes: [{ id: 'fallback', error: { code: 'geo-geom-tessellate-failed', message: '细档失败' } }] }))
+  await waitFor(() => scheduler.info('fallback').error !== null)
+  assert.equal(scheduler.info('fallback').status, 'done')
+  assert.equal(scheduler.info('fallback').tier, 'coarse')
+  assert.equal(scheduler.meshOf('fallback', value)?.triangleCount, 1, '粗档网格必须还在')
+  assert.equal(scheduler.state().failed, 0, '细档失败不是对象失败')
+  assert.match(scheduler.info('fallback').error.message, /细档失败/)
+
+  // 没有粗档时失败 → bbox 占位 + 失败计数。
+  const other = brep('bbox')
+  scheduler.enqueue({ id: 'bbox', brep: other, tier: 'coarse' })
+  await waitFor(() => pending.length === 3)
+  pending[2].resolve(response(200, { ok: true, meshes: [{ id: 'bbox', error: { code: 'geo-geom-tessellate-failed', message: '几何校验失败' } }] }))
+  await waitFor(() => scheduler.state().failed === 1)
+  assert.equal(scheduler.meshOf('bbox', other), null)
+  assert.equal(scheduler.info('bbox').status, 'error')
+  scheduler.dispose()
+})
+
+test('LOD：相机移动 retain 取消不再可见的排队/在飞请求', async () => {
+  const { pending, fetchImpl } = manualFetch()
+  const scheduler = createBrepTessellationScheduler({ fetchImpl, concurrency: 2, requestTimeoutMs: 50 })
+  scheduler.enqueue({ id: 'a', brep: brep('a') })
+  scheduler.enqueue({ id: 'b', brep: brep('b') })
+  scheduler.enqueue({ id: 'c', brep: brep('c') })
+  await waitFor(() => scheduler.state().running === 2 && scheduler.state().queued === 1)
+  assert.deepEqual(scheduler.queued().map((entry) => entry.id), ['c'])
+  const cancelled = scheduler.retain(['a'])
+  assert.equal(cancelled, 2, 'b 在飞 + c 在队都被取消')
+  assert.equal(scheduler.state().running, 1)
+  assert.equal(scheduler.state().queued, 0)
+  assert.equal(scheduler.info('b').status, 'idle')
+  // a 的结果仍然有效。
+  pending[0].resolve(response(200, meshBody('a')))
+  await waitFor(() => scheduler.state().done === 1)
+  assert.equal(scheduler.meshOf('a', brep('a'))?.triangleCount, 1)
+  scheduler.dispose()
+})
+
+test('LOD：细档升级不重复占预算；队列里的粗档原地升成细档只发一次', async () => {
+  const { pending, fetchImpl } = manualFetch()
+  const scheduler = createBrepTessellationScheduler({ fetchImpl, concurrency: 1, budget: 1, requestTimeoutMs: 50 })
+  const a = brep('a')
+  scheduler.enqueue({ id: 'a', brep: a, tier: 'coarse' })
+  await waitFor(() => pending.length === 1)
+  pending[0].resolve(response(200, meshBody('a')))
+  await waitFor(() => scheduler.state().done === 1)
+  // 预算只有 1：细档升级仍允许（同一个对象），新对象不允许。
+  assert.equal(scheduler.requestFine('a', a), true)
+  await waitFor(() => pending.length === 2)
+  assert.equal(scheduler.enqueue({ id: 'b', brep: brep('b') }), false)
+  assert.equal(scheduler.state().budgetExhausted, true)
+  pending[1].resolve(response(200, fineMesh('a')))
+  await waitFor(() => scheduler.state().fineDone === 1)
+
+  // 队首在飞、队里粗档被 requestFine 原地升级：出队时直接发细档。
+  const scheduler2 = createBrepTessellationScheduler({ fetchImpl, concurrency: 1, requestTimeoutMs: 50 })
+  const x = brep('x')
+  const y = brep('y')
+  scheduler2.enqueue({ id: 'x', brep: x, tier: 'coarse' })
+  scheduler2.enqueue({ id: 'y', brep: y, tier: 'coarse' })
+  await waitFor(() => scheduler2.state().running === 1 && scheduler2.queued() .length === 1)
+  assert.equal(scheduler2.requestFine('y', y), false)
+  // requestFine 的缺省优先级是 -1：排队项被升级时优先级一起提前。
+  assert.deepEqual(scheduler2.queued(), [{ id: 'y', tier: 'fine', priority: -1 }])
+  pending[2].resolve(response(200, meshBody('x')))
+  await waitFor(() => pending.length === 4)
+  assert.equal(JSON.parse(pending[3].init.body).tier, 'fine', '被升级的排队项直接发细档')
+  pending[3].resolve(response(200, fineMesh('y')))
+  await waitFor(() => scheduler2.state().fineDone === 1)
+  scheduler.dispose()
+  scheduler2.dispose()
+})
+
+
+/* ────────────────────── M3：批量 HTTP 请求 ────────────────────── */
+
+function abortableFetch() {
+  const pending = []
+  const fetchImpl = (url, init) =>
+    new Promise((resolve, reject) => {
+      const entry = { url, init, resolve, aborted: false }
+      init.signal?.addEventListener('abort', () => {
+        entry.aborted = true
+        const error = new Error('aborted')
+        error.name = 'AbortError'
+        reject(error)
+      })
+      pending.push(entry)
+    })
+  return { pending, fetchImpl }
+}
+
+function batchBody(ids) {
+  return {
+    ok: true,
+    meshes: ids.map((id) => ({ id, mesh: { ...MESH } })),
+  }
+}
+
+test('M3 批量请求：一次 HTTP 合并同档 Brep，逐条回填', async () => {
+  const { pending, fetchImpl } = abortableFetch()
+  const scheduler = createBrepTessellationScheduler({
+    fetchImpl,
+    concurrency: 1,
+    batchSize: 4,
+    requestTimeoutMs: 50,
+  })
+  for (let index = 0; index < 4; index += 1) {
+    scheduler.enqueue({ id: `b${index}`, brep: brep(`b${index}`), tier: 'coarse' })
+  }
+  await waitFor(() => pending.length === 1)
+  const body = JSON.parse(pending[0].init.body)
+  assert.equal(body.breps.length, 4, '同档 4 个 Brep 合并成一次请求')
+  assert.equal(body.tier, 'coarse')
+  assert.equal(body.deflection, 0.2)
+  pending[0].resolve(response(200, batchBody(['b0', 'b1', 'b2', 'b3'])))
+  await waitFor(() => scheduler.state().done === 4)
+  assert.equal(scheduler.state().cached, 4)
+  assert.equal(scheduler.state().requestCount, 1)
+  scheduler.dispose()
+})
+
+test('M3 批量请求：逐条失败不拖累同批其它 Brep', async () => {
+  const { pending, fetchImpl } = abortableFetch()
+  const scheduler = createBrepTessellationScheduler({
+    fetchImpl,
+    concurrency: 1,
+    batchSize: 3,
+    requestTimeoutMs: 50,
+  })
+  for (const id of ['ok1', 'bad', 'ok2']) {
+    scheduler.enqueue({ id, brep: brep(id), tier: 'coarse' })
+  }
+  await waitFor(() => pending.length === 1)
+  pending[0].resolve(
+    response(200, {
+      ok: true,
+      meshes: [
+        { id: 'ok1', mesh: { ...MESH } },
+        { id: 'bad', error: { code: 'geo-geom-tessellate-failed', message: '坏面' } },
+        { id: 'ok2', mesh: { ...MESH } },
+      ],
+    }),
+  )
+  await waitFor(() => scheduler.state().done === 2 && scheduler.state().failed === 1)
+  assert.equal(scheduler.meshOf('ok1', brep('ok1'))?.triangleCount, 1)
+  assert.equal(scheduler.meshOf('ok2', brep('ok2'))?.triangleCount, 1)
+  assert.equal(scheduler.info('bad').status, 'error')
+  scheduler.dispose()
+})
+
+test('M3 批量请求：取消其中一条，同批其它条目重新排队（不误报失败）', async () => {
+  const { pending, fetchImpl } = abortableFetch()
+  const scheduler = createBrepTessellationScheduler({
+    fetchImpl,
+    concurrency: 3,
+    batchSize: 3,
+    requestTimeoutMs: 200,
+  })
+  for (const id of ['a', 'b', 'c']) {
+    scheduler.enqueue({ id, brep: brep(id), tier: 'coarse' })
+  }
+  await waitFor(() => pending.length === 1 && scheduler.state().running === 3)
+  assert.equal(JSON.parse(pending[0].init.body).breps.length, 3)
+  assert.equal(scheduler.cancel('a'), true)
+  // 同批的 b/c 被 abort 后重新入队，发成第二个请求。
+  await waitFor(() => pending.length === 2)
+  const retryIds = JSON.parse(pending[1].init.body).breps.map((entry) => entry.id).sort()
+  assert.deepEqual(retryIds, ['b', 'c'])
+  assert.equal(scheduler.state().failed, 0, '取消不是失败')
+  pending[1].resolve(response(200, batchBody(['b', 'c'])))
+  await waitFor(() => scheduler.state().done === 2)
+  assert.equal(scheduler.info('a').status, 'idle')
+  assert.equal(scheduler.state().failed, 0)
+  scheduler.dispose()
 })

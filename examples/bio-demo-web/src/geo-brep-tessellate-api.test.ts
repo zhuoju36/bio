@@ -21,6 +21,7 @@ import {
   resolveGeoBrepTessellateRoute,
 } from './geo-brep-tessellate-api.ts'
 import type {
+  BrepMeshCacheAdapter,
   BrepTessellateInput,
   BrepTessellateKernel,
   BrepTessellateParams,
@@ -272,4 +273,175 @@ test('内核返回条数不足：该条给可读错误，不越界/不整批失�
     ((meshes[1]?.['error'] ?? {}) as Record<string, unknown>)['code'],
     'geo-geom-tessellate-failed',
   )
+})
+
+
+/* ───────────────────── M3：LOD 档位 + 磁盘缓存 ───────────────────── */
+
+function memoryCache(): {
+  adapter: BrepMeshCacheAdapter
+  meshes: Map<string, BioGeomMesh>
+  setKeys: string[]
+  gets: () => number
+} {
+  const meshes = new Map<string, BioGeomMesh>()
+  const setKeys: string[] = []
+  let gets = 0
+  return {
+    meshes,
+    setKeys,
+    gets: () => gets,
+    adapter: {
+      async get(key) {
+        gets += 1
+        return meshes.get(key)
+      },
+      async set(key, mesh) {
+        setKeys.push(key)
+        meshes.set(key, mesh)
+        return true
+      },
+      stats: () => ({ entries: meshes.size }),
+      async clear() {
+        const removed = meshes.size
+        meshes.clear()
+        return { removed }
+      },
+    },
+  }
+}
+
+test('M3 LOD：只给 tier 时用档位缺省，显式参数覆盖；tier 进缓存键', async () => {
+  const brep = importFixture()
+  const { kernel, calls } = fakeKernel(({ breps }) => runResult(breps))
+  const cache = memoryCache()
+  const service = createGeoBrepTessellateService(kernel, { cache: cache.adapter })
+  const response = await service.tessellate({
+    breps: [{ id: 'a', brep }],
+    tier: 'coarse',
+  })
+  assert.equal(response.status, 200)
+  assert.equal(calls[0]?.params.deflection, 0.2)
+  assert.equal(calls[0]?.params.angle, 0.6)
+  assert.equal(calls[0]?.params.maxTriangles, 20_000)
+  const stats = response.body['stats'] as Record<string, unknown>
+  assert.deepEqual((stats['cache'] as Record<string, unknown>)['tier'], 'coarse')
+  assert.match(cache.setKeys[0] ?? '', /tier=coarse$/)
+
+  // 显式 maxTriangles 覆盖粗档缺省，但 deflection/angle 保持档位值。
+  await service.tessellate({
+    breps: [{ id: 'b', brep }],
+    tier: 'coarse',
+    maxTriangles: 8_000,
+  })
+  assert.equal(calls[1]?.params.maxTriangles, 8_000)
+  assert.equal(calls[1]?.params.deflection, 0.2)
+})
+
+test('M3 LOD：非法 tier → 400，不调用内核', async () => {
+  const brep = importFixture()
+  const { kernel, calls } = fakeKernel(({ breps }) => runResult(breps))
+  const service = createGeoBrepTessellateService(kernel)
+  for (const body of [
+    { breps: [{ id: 'a', brep }], tier: 'medium' },
+    { breps: [{ id: 'a', brep }], tier: 1 },
+  ]) {
+    const response = await service.tessellate(body)
+    assert.equal(response.status, 400)
+    assert.equal(
+      ((response.body['error'] ?? {}) as Record<string, unknown>)['field'],
+      'tier',
+    )
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('M3 磁盘缓存：第二次请求命中，不再 spawn；逐条 cached + 统计', async () => {
+  const brep = importFixture()
+  const { kernel, calls } = fakeKernel(({ breps }) => runResult(breps))
+  const cache = memoryCache()
+  const service = createGeoBrepTessellateService(kernel, { cache: cache.adapter })
+
+  const first = await service.tessellate({ breps: [{ id: 'a', brep }], tier: 'coarse' })
+  assert.equal(first.status, 200)
+  assert.equal(calls.length, 1, '首次未命中要真求值')
+  assert.equal(cache.meshes.size, 1, '成功后必须落缓存')
+  const firstStats = first.body['stats'] as Record<string, unknown>
+  const firstCache = firstStats['cache'] as Record<string, unknown>
+  assert.equal(firstCache['hits'], 0)
+  assert.equal(firstCache['misses'], 1)
+
+  const second = await service.tessellate({ breps: [{ id: 'a', brep }], tier: 'coarse' })
+  assert.equal(second.status, 200)
+  assert.equal(calls.length, 1, '命中缓存不得再 spawn sidecar')
+  const meshes = second.body['meshes'] as Array<Record<string, unknown>>
+  assert.equal(meshes[0]?.['cached'], true)
+  assert.deepEqual(meshes[0]?.['mesh'], MESH)
+  const secondStats = second.body['stats'] as Record<string, unknown>
+  assert.equal(secondStats['backend'], 'mesh-cache')
+  const secondCache = secondStats['cache'] as Record<string, unknown>
+  assert.equal(secondCache['hits'], 1)
+  assert.equal(secondCache['misses'], 0)
+  assert.equal(secondStats['triangles'], 1, '命中网格的三角数也要统计')
+})
+
+test('M3 缓存是纯优化：get/set 抛错仍返回真实网格', async () => {
+  const brep = importFixture()
+  const { kernel, calls } = fakeKernel(({ breps }) => runResult(breps))
+  const throwing: BrepMeshCacheAdapter = {
+    get() {
+      throw new Error('磁盘坏了')
+    },
+    set() {
+      throw new Error('磁盘满了')
+    },
+    stats() {
+      throw new Error('stats 坏了')
+    },
+    clear() {
+      throw new Error('clear 坏了')
+    },
+  }
+  const service = createGeoBrepTessellateService(kernel, { cache: throwing })
+  const response = await service.tessellate({ breps: [{ id: 'a', brep }], tier: 'fine' })
+  assert.equal(response.status, 200)
+  assert.equal(calls.length, 1)
+  const meshes = response.body['meshes'] as Array<Record<string, unknown>>
+  assert.deepEqual(meshes[0]?.['mesh'], MESH)
+  // 统计接口坏掉也不能让路由 500：返回 enabled 但不带明细。
+  assert.equal(service.cacheStats()['enabled'], true)
+  assert.equal((await service.clearCache())['enabled'], true)
+})
+
+test('M3 缓存运维：cacheStats/clearCache；无缓存时 enabled=false', async () => {
+  const { kernel } = fakeKernel(({ breps }) => runResult(breps))
+  const cache = memoryCache()
+  const service = createGeoBrepTessellateService(kernel, { cache: cache.adapter })
+  const brep = importFixture()
+  await service.tessellate({ breps: [{ id: 'a', brep }], tier: 'coarse' })
+  assert.equal(service.cacheStats()['enabled'], true)
+  assert.equal(service.cacheStats()['entries'], 1)
+  const cleared = await service.clearCache()
+  assert.equal(cleared['removed'], 1)
+  assert.equal(cache.meshes.size, 0)
+
+  const plain = createGeoBrepTessellateService(kernel)
+  assert.equal(plain.cacheStats()['enabled'], false)
+  assert.equal((await plain.clearCache())['enabled'], false)
+})
+
+test('M3 路由：缓存统计 GET / 清空 POST，其它方法 405', () => {
+  assert.deepEqual(resolveGeoBrepTessellateRoute('GET', '/api/geo/brep/tessellate/cache'), {
+    kind: 'cache-stats',
+  })
+  assert.deepEqual(
+    resolveGeoBrepTessellateRoute('POST', '/api/geo/brep/tessellate/cache/clear'),
+    { kind: 'cache-clear' },
+  )
+  const getClear = resolveGeoBrepTessellateRoute('GET', '/api/geo/brep/tessellate/cache/clear')
+  assert.equal(getClear.kind, 'response')
+  if (getClear.kind === 'response') assert.equal(getClear.response.status, 405)
+  const postStats = resolveGeoBrepTessellateRoute('POST', '/api/geo/brep/tessellate/cache')
+  assert.equal(postStats.kind, 'response')
+  if (postStats.kind === 'response') assert.equal(postStats.response.status, 405)
 })

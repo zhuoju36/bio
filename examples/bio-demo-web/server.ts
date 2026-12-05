@@ -152,6 +152,10 @@ import {
   createGeomSidecarTessellateKernel,
   resolveGeoBrepTessellateRoute,
 } from './src/geo-brep-tessellate-api.ts'
+import {
+  createBrepMeshDiskCache,
+  resolveBrepMeshCacheMaxBytes,
+} from '@building-in-one/bio-geom/node'
 import { surfaceAnalysisResponse } from './src/surface-analysis.ts'
 // 原生 3dm sidecar（B 原型）：按路径读大文件，绕开 wasm 的 4 GB 地址空间。
 // 这里的 import 只是装配；Python/rhino3dm 是否可用由 `probeNative3dm` 在
@@ -464,12 +468,29 @@ const geoService = createGeoService({ dataDir: DATA_DIR })
  * 进程级单例，内部限制同时 2 个 geom-sidecar；二进制路径/超时可用
  * `GEOM_SIDECAR_BIN` / `BIO_GEOM_TESS_TIMEOUT_MS` 覆盖。
  */
+/**
+ * 显示网格磁盘缓存（M3）：`<DATA_DIR>/brep-mesh-cache`（`BIO_BREP_MESH_CACHE_DIR`
+ * 可覆盖），容量缺省 2 GiB（`BIO_BREP_MESH_CACHE_BYTES` 可覆盖）。
+ *
+ * 缓存是**纯优化**：`BIO_BREP_MESH_CACHE=off` 可整体关闭（用于对比冷启动/
+ * 排障），关闭时行为与 M2-B 完全一致。目录创建/扫描都在第一次读写时进行，
+ * 不阻塞服务启动。
+ */
+const brepMeshCache =
+  process.env['BIO_BREP_MESH_CACHE']?.trim().toLowerCase() === 'off'
+    ? null
+    : createBrepMeshDiskCache({
+        dir:
+          process.env['BIO_BREP_MESH_CACHE_DIR']?.trim() || join(DATA_DIR, 'brep-mesh-cache'),
+        maxBytes: resolveBrepMeshCacheMaxBytes(),
+      })
 const geoBrepTessellateService = createGeoBrepTessellateService(
   createGeomSidecarTessellateKernel({
     ...(process.env['BIO_GEOM_TESS_TIMEOUT_MS'] === undefined
       ? {}
       : { timeoutMs: Number(process.env['BIO_GEOM_TESS_TIMEOUT_MS']) }),
   }),
+  brepMeshCache === null ? {} : { cache: brepMeshCache },
 )
 /**
  * 工作区根注册表（服务端权威，持久化在 `DATA_DIR/workspace-roots.json`）。
@@ -6144,10 +6165,23 @@ async function handleRequest(
       // 中性 Brep 三角化（M2-B）：几何文档只读，mesh 是显示缓存。
       // 路径/方法判定在 `resolveGeoBrepTessellateRoute`（纯函数），这里只读
       // body（16 MiB 上限）并写帧；sidecar 缺失/超时由服务映射成 503/504。
-      if (url.pathname === '/api/geo/brep/tessellate') {
+      if (
+        url.pathname === '/api/geo/brep/tessellate' ||
+        url.pathname === '/api/geo/brep/tessellate/cache' ||
+        url.pathname === '/api/geo/brep/tessellate/cache/clear'
+      ) {
         const route = resolveGeoBrepTessellateRoute(request.method ?? 'GET', url.pathname)
         if (route.kind === 'response') {
           json(response, route.response.status, route.response.body)
+          return
+        }
+        if (route.kind === 'cache-stats') {
+          json(response, 200, { ok: true, cache: geoBrepTessellateService.cacheStats() })
+          return
+        }
+        if (route.kind === 'cache-clear') {
+          await readBody(request)
+          json(response, 200, { ok: true, cache: await geoBrepTessellateService.clearCache() })
           return
         }
         const text = await readBody(request, MAX_TESSELLATE_BODY_BYTES)

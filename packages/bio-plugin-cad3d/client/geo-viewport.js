@@ -136,6 +136,11 @@ import {
   boundsOfSurfaceGeometry,
   sphereOfBounds,
 } from './geo-surface-batch.js'
+import {
+  BREP_BATCH_RECORDS_PER_CHUNK,
+  createBrepBatchBuilder,
+} from './geo-brep-batch.js'
+import { BREP_FINE_MIN_PIXELS } from './geo-brep-tessellation.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
 const SAMPLED_CURVE_KINDS = Object.freeze([
@@ -259,6 +264,8 @@ const MESH_SUB_EDGE_PICK_RADIUS_PX = 10
  * 继续走逐对象路径，保证既有逐对象语义/材质计数完全不变。
  */
 const SURFACE_BATCH_THRESHOLD = 64
+/** M3：B-Rep bbox 占位合批阈值（可见占位少于该数保持逐对象，口径与 M1/M2 一致）。 */
+const BREP_BATCH_THRESHOLD = 512
 /** 曲面 LOD：屏幕直径 < 18 px 用 bbox 占位；回到 > 36 px 才恢复完整网格（滞回）。 */
 const SURFACE_LOD_PROXY_PX = 18
 const SURFACE_LOD_FULL_PX = 36
@@ -373,11 +380,36 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (brepMeshSource instanceof Map) return brepMeshSource.get(id) ?? null
     return null
   }
+  /** M3：该 Brep 当前画的是粗档还是细档（null=未知/未缓存）。 */
+  function brepMeshTierFor(id) {
+    if (brepMeshTierSource === null) return null
+    try {
+      const tier = brepMeshTierSource(id)
+      return tier === 'fine' ? 'fine' : tier === 'coarse' ? 'coarse' : null
+    } catch {
+      return null
+    }
+  }
   /** P4：合批开关/阈值来自覆盖层创建参数（重建的 options 是重建参数，不是这些）。 */
   const surfaceBatchEnabled = options.surfaceBatch !== false
   const surfaceBatchThreshold = Number.isInteger(options.surfaceBatchThreshold)
     ? options.surfaceBatchThreshold
     : SURFACE_BATCH_THRESHOLD
+  /**
+   * M3：B-Rep bbox 占位合批开关/阈值。小文档（< threshold 个占位）保持逐对象，
+   * 保证 M1/M2 的既有像素/拾取口径不变；大文档（206 MiB 全量 30,552 Brep）
+   * 才合批。
+   */
+  let brepBatchEnabled = options.brepBatch !== false
+  const brepBatchThreshold = Number.isInteger(options.brepBatchThreshold)
+    ? options.brepBatchThreshold
+    : BREP_BATCH_THRESHOLD
+  const brepBatchRecordsPerChunk = Number.isInteger(options.brepBatchRecordsPerChunk)
+    ? options.brepBatchRecordsPerChunk
+    : BREP_BATCH_RECORDS_PER_CHUNK
+  /** 粗档/细档状态查询（M3）：调度器 info(id).tier；缺省视为未知（只补粗档）。 */
+  const brepMeshTierSource =
+    typeof options.brepMeshTier === 'function' ? options.brepMeshTier : null
   if (scene === undefined || camera === undefined || element === undefined) {
     return {
       dispose() {},
@@ -2955,6 +2987,30 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let surfaceIncrementalUpdates = 0
   let surfaceSelectionUpdates = 0
   /**
+   * M3：网格到达在 50–100 ms 内往往有多个，逐个 `surfaceBatch.flush()` 会重建
+   * 同一分块 N 次（暖缓存 200 个网格实测 28 s）。这里把同一轮内的多个条目合并
+   * 成一次 flush。
+   */
+  let surfaceBatchFlushScheduled = false
+  /** M3 性能诊断：网格到达后客户端处理耗时（验收定位瓶颈）。 */
+  let brepMeshUpdateMs = 0
+  let brepMeshUpdateCount = 0
+  let brepMeshUpdateMaxMs = 0
+  let brepMeshFlushMs = 0
+  let brepMeshFlushCount = 0
+  /**
+   * M3：三角化流式到达时的**渲染节流**（毫秒）。
+   *
+   * 软件 GL 下渲染一帧 1M+ 三角形要 ~1 s；若每个批次都请求一帧，200 个网格
+   * 到达期间的 20+ 帧会把主线程占满，fetch 回调排队 → "粗档完成"反而被拖慢。
+   * 这里把流式期间的帧率限制到 ≤1 帧 / 2.5 s（仍能看到逐步成形），队列空闲后
+   * 最后一次 flush 会补一帧。
+   */
+  let lastBrepStreamRenderAt = 0
+  let brepStreamRenderTimer = null
+  /** M3：bbox 合批占位的选择更新次数（只改顶点色）。 */
+  let brepBatchSelectionUpdates = 0
+  /**
    * LOD 锁定（验收/截图/像素对比用）：'full' 或 'proxy' 时暂停相机驱动的
    * 自动切档；null = 正常自动 LOD。生产交互不设置，始终为 null。
    */
@@ -2964,6 +3020,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /** 已登记到 faceMaterials/lineMaterials 的合批材质（clearOverlay 重置）。 */
   let surfaceRegisteredFaceMaterials = new Set()
   let surfaceRegisteredLineMaterials = new Set()
+  /**
+   * M3：B-Rep bbox 占位合批。三万个 bbox 线框/拾取盒太贵，合批成少量
+   * `LineSegments` + 每分块一个拾取 `Mesh`（不进场景）。
+   */
+  let brepBatch = null
+  let brepBatchActive = false
+  /** 合批的拾取代理（不进场景，只给 Raycaster）。 */
+  let brepBatchPickables = []
+  /** 合批的渲染对象（重挂/摘除时精确比对）。 */
+  let brepBatchObjects = []
+  let brepBatchRegisteredLineMaterials = new Set()
+  /** 最近一次合批摘要（验收/调试；小文档时为 inactive）。 */
+  let brepBatchInfoState = { records: 0, groups: 0 }
   /** 圆/弧/样条采样缓存（P295）：跨文档重建复用，键含 LOD 段数。 */
   const curveSampleCache = new Map()
   let disposed = false
@@ -3515,6 +3584,188 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       }
     }
     return fallbacks
+  }
+
+  /* ── M3：B-Rep bbox 占位合批 ─────────────────────────────────── */
+
+  /** 释放 bbox 合批：摘场景对象、摘拾取代理、释放几何/材质。 */
+  function disposeBrepBatches() {
+    if (brepBatch === null) {
+      brepBatchActive = false
+      brepBatchPickables = []
+      brepBatchObjects = []
+      return
+    }
+    for (const object of brepBatchObjects) root.remove(object)
+    if (brepBatchPickables.length > 0) {
+      const stale = new Set(brepBatchPickables)
+      pickables = pickables.filter((object) => !stale.has(object))
+    }
+    brepBatch.dispose()
+    brepBatch = null
+    brepBatchActive = false
+    brepBatchPickables = []
+    brepBatchObjects = []
+    brepBatchRegisteredLineMaterials = new Set()
+    brepBatchInfoState = { records: 0, groups: 0 }
+  }
+
+  /**
+   * 验收/调试：运行时开关 bbox 合批并立即重建（同一场景前后对比 draw calls）。
+   * 返回生效值；产品 UI 不提供入口（M3 验收脚本用）。
+   */
+  function setBrepBatchEnabled(enabled) {
+    brepBatchEnabled = enabled !== false
+    rebuild(session.getState(), { force: true })
+    return brepBatchEnabled
+  }
+
+  /** 把合批渲染对象挂回 root（`clearOverlay` 会清空 root 子节点）。 */
+  function attachBrepBatchObjects() {
+    if (brepBatch === null) return
+    const next = brepBatch.objects()
+    const nextSet = new Set(next)
+    for (const object of brepBatchObjects) {
+      if (!nextSet.has(object)) root.remove(object)
+    }
+    for (const object of next) {
+      if (object.parent !== root) root.add(object)
+    }
+    brepBatchObjects = next
+  }
+
+  /** 拾取代理不进场景：只替换 Raycaster 目标列表里的那一批。 */
+  function refreshBrepBatchPickables() {
+    if (brepBatchPickables.length > 0) {
+      const stale = new Set(brepBatchPickables)
+      pickables = pickables.filter((object) => !stale.has(object))
+    }
+    const next = brepBatch?.pickables() ?? []
+    brepBatchPickables = next
+    if (next.length > 0) pickables.push(...next)
+  }
+
+  /** 合批线材质登记（剖切/显示模式与既有通道一致）。 */
+  function registerBrepBatchMaterials() {
+    if (brepBatch === null) return
+    for (const material of brepBatch.lineMaterials()) {
+      if (brepBatchRegisteredLineMaterials.has(material)) continue
+      registerLineMaterial(material)
+      brepBatchRegisteredLineMaterials.add(material)
+    }
+  }
+
+  /**
+   * 同步 bbox 占位合批。`placeholders` 是本帧所有可见 Brep 占位（没有网格的）；
+   * 只重建变化分块。返回 false 表示构建失败（调用方回退逐对象）。
+   */
+  function syncBrepBatch(placeholders, selectedSet) {
+    if (brepBatch === null) {
+      try {
+        brepBatch = createBrepBatchBuilder({
+          baseColor: colors.line,
+          selectedColor: colors.selected,
+          lockedColor: colors.locked,
+          recordsPerChunk: brepBatchRecordsPerChunk,
+        })
+      } catch {
+        brepBatch = null
+        return false
+      }
+    }
+    const entries = []
+    for (const brep of placeholders) {
+      if (brep?.bounds === undefined || brep?.bounds === null) continue
+      entries.push({
+        id: brep.id,
+        bounds: brep.bounds,
+        color: typeof brep.color === 'number' ? brep.color : colors.line,
+        locked: brep.locked === true,
+        selected: selectedSet.has(brep.id) && brep.locked !== true,
+      })
+    }
+    try {
+      brepBatch.sync(entries)
+      brepBatch.flush()
+    } catch {
+      disposeBrepBatches()
+      return false
+    }
+    brepBatchActive = true
+    brepBatchInfoState = { records: brepBatch.size, groups: brepBatch.info().groups }
+    attachBrepBatchObjects()
+    registerBrepBatchMaterials()
+    refreshBrepBatchPickables()
+    return true
+  }
+
+  /** 网格到达/对象删除：从 bbox 合批里摘掉该 id（增量，只重建一个分块）。 */
+  function removeBrepBatchEntry(id) {
+    if (brepBatch === null) return false
+    const removed = brepBatch.removeEntry(id)
+    if (!removed) return false
+    brepBatch.flush()
+    attachBrepBatchObjects()
+    refreshBrepBatchPickables()
+    brepBatchInfoState = { records: brepBatch.size, groups: brepBatch.info().groups }
+    view.requestRender?.()
+    return true
+  }
+
+  /** 选择快路径：只改该记录 8 个顶点色，不重建几何。 */
+  function updateBrepBatchSelection(selectedSet, changedIds) {
+    if (!brepBatchActive || brepBatch === null) return 0
+    const updated = brepBatch.updateSelection(selectedSet, changedIds)
+    if (updated > 0) view.requestRender?.()
+    return updated
+  }
+
+  /**
+   * 流式到达期间的节流渲染：≤1 帧 / 2.5 s，并保证尾部补一帧。
+   *
+   * 只作用于「网格到达触发的视觉更新」；文档重建/选择/相机等交互仍走
+   * `view.requestRender()` 立即渲染（用户操作不能被节流）。
+   */
+  function scheduleBrepStreamRender() {
+    if (disposed) return
+    const intervalMs = 2500
+    const now = performance.now()
+    const elapsed = now - lastBrepStreamRenderAt
+    if (elapsed >= intervalMs) {
+      lastBrepStreamRenderAt = now
+      view.requestRender?.()
+      return
+    }
+    if (brepStreamRenderTimer !== null) return
+    brepStreamRenderTimer = setTimeout(() => {
+      brepStreamRenderTimer = null
+      if (disposed) return
+      lastBrepStreamRenderAt = performance.now()
+      view.requestRender?.()
+    }, intervalMs - elapsed)
+  }
+
+  /**
+   * 合并同一轮内到达的网格：一帧/一个微任务只 flush 一次合批分块。
+   *
+   * 调用方在批内多次 `updateEntry` 后只调本函数；`flush()` 会重建所有脏分块。
+   */
+  function scheduleSurfaceBatchFlush() {
+    if (surfaceBatchFlushScheduled) return
+    surfaceBatchFlushScheduled = true
+    queueMicrotask(() => {
+      surfaceBatchFlushScheduled = false
+      if (disposed || surfaceBatch === null) return
+      const started = performance.now()
+      surfaceBatch.flush()
+      surfaceBatchIds = new Set(surfaceBatch.entryList().map((entry) => entry.id))
+      attachSurfaceBatchObjects()
+      registerSurfaceBatchMaterials()
+      refreshSurfaceBatchPickables()
+      scheduleBrepStreamRender()
+      brepMeshFlushMs += performance.now() - started
+      brepMeshFlushCount += 1
+    })
   }
 
   /** 建/重建曲面合批；构建失败返回 false（调用方回退逐对象路径，不静默画错）。 */
@@ -4781,6 +5032,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         return
       }
       lastSelectionUpdates = curveBatch?.updateSelection(nextSet, changedIds) ?? 0
+      // M3：bbox 合批占位的选中只改该记录 8 个顶点色。
+      const brepBatchUpdates = updateBrepBatchSelection(nextSet, changedIds)
+      if (brepBatchUpdates > 0) brepBatchSelectionUpdates += brepBatchUpdates
       // P4：合批曲面/网格的选中只改顶点色/边色，不重建几何。
       const surfaceUpdates = surfaceBatch?.updateSelection(nextSet, changedIds) ?? 0
       if (surfaceUpdates > 0) {
@@ -5517,6 +5771,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       lastDocument = null
       disposeBatches()
       disposeSurfaceBatches()
+      disposeBrepBatches()
       lastSurfaceCandidates = []
       surfaceFallbacks = []
       surfaceEntryById = new Map()
@@ -5658,9 +5913,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     // 中性 B-Rep 占位（M1-B2）：没有 mesh 时画 bbox 线框 + 不可见拾取盒；
     // 有 mesh 的 brep 走上面的 data.meshes 路径，不进这个桶。
-    for (const brep of data.breps ?? []) {
-      if (!brep.visible) continue
-      addBrep(brep, isSelected(brep))
+    //
+    // M3：占位数量达到阈值时改成**合批**（少量 LineSegments + 每分块一个
+    // 拾取代理）。小文档保持逐对象，保证既有像素/拾取口径不变。
+    const brepPlaceholders = (data.breps ?? []).filter((brep) => brep.visible)
+    let useBrepBatch =
+      brepBatchEnabled && brepPlaceholders.length >= brepBatchThreshold
+    if (useBrepBatch) useBrepBatch = syncBrepBatch(brepPlaceholders, selectedSet)
+    if (useBrepBatch) {
+      // 合批对象没有 per-object 的 registerLegacyStyle：锁定 id 要在计划层登记，
+      // 拾取时才能把命中归到 locked 桶（与逐对象路径同一语义）。
+      for (const brep of brepPlaceholders) {
+        if (brep.locked === true) lockedIds.add(brep.id)
+      }
+    } else {
+      disposeBrepBatches()
+      for (const brep of brepPlaceholders) addBrep(brep, isSelected(brep))
     }
     // 块实例：定义几何已展开成世界坐标图元，整块注册在实例 id 上。
     renderBlocks(data.blocks, isSelected)
@@ -7027,6 +7295,20 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   function resolveBatchIntersection(intersection) {
     const userData = intersection.object?.userData ?? {}
+    if (userData.bioBrepPick !== undefined) {
+      // M3：bbox 合批拾取代理。每个 bbox 固定 12 个三角形，faceIndex/12 → 记录。
+      const builder = userData.bioBrepPick.builder
+      const groupKey = userData.bioBrepPick.groupKey
+      const record = builder?.recordAtTriangle?.(groupKey, intersection.faceIndex) ?? null
+      if (record === null) return null
+      const point = intersectionPointOf(intersection)
+      return {
+        id: record.id,
+        kind: 'brep',
+        distance: intersection.distance,
+        ...(point === null ? {} : { point }),
+      }
+    }
     if (userData.bioCurvePick !== undefined) {
       const chunk = userData.bioCurvePick.chunk
       const index = intersection.index
@@ -9427,6 +9709,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const selected = new Set(
       Array.isArray(settings.selectedIds) ? settings.selectedIds : selectedIdList,
     )
+    const fineMinPixels = Number.isFinite(settings.fineMinPixels)
+      ? settings.fineMinPixels
+      : BREP_FINE_MIN_PIXELS
     const frustum = new THREE.Frustum()
     const projection = new THREE.Matrix4().multiplyMatrices(
       camera.projectionMatrix,
@@ -9436,7 +9721,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const candidates = []
     for (const object of lastDocument.objects) {
       if (!isRecord(object) || object.kind !== 'brep') continue
-      if (brepMeshFor(object.id, object.brep) !== null) continue
+      const mesh = brepMeshFor(object.id, object.brep)
+      const tier = mesh === null ? null : brepMeshTierFor(object.id)
+      // 已细档：不再排队；粗档：只有选中/屏幕足够大才补细档（deferred 升级）。
+      if (mesh !== null && tier === 'fine') continue
       const bounds = isRecord(object.bounds) ? object.bounds : null
       if (
         bounds === null ||
@@ -9460,8 +9748,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       const size = box.getSize(new THREE.Vector3()).length()
       const unit = worldPerPixel(center)
       const pixels = unit > 0 ? size / unit : Infinity
-      // LOD 粗档：屏幕上越大越值得细分；远离相机时先给 3 万三角形。
-      const maxTriangles = pixels >= 220 ? 120_000 : pixels >= 80 ? 60_000 : 30_000
+      let candidateTier
+      if (mesh === null) {
+        // 没网格：一律先粗档出形（选中只影响优先级，不影响第一档精度）。
+        candidateTier = 'coarse'
+      } else {
+        if (!isSelected && pixels < fineMinPixels) continue
+        candidateTier = 'fine'
+      }
       candidates.push({
         id: object.id,
         brep: object.brep,
@@ -9469,7 +9763,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         distance,
         pixels,
         selected: isSelected,
-        maxTriangles,
+        tier: candidateTier,
       })
     }
     candidates.sort((left, right) => left.priority - right.priority)
@@ -9486,6 +9780,18 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * 返回 false 表示没画（不可见/坏网格/对象已删），调用方保留 bbox 状态。
    */
   function updateBrepMesh(id) {
+    const started = performance.now()
+    try {
+      return updateBrepMeshInner(id)
+    } finally {
+      const elapsed = performance.now() - started
+      brepMeshUpdateMs += elapsed
+      brepMeshUpdateCount += 1
+      if (elapsed > brepMeshUpdateMaxMs) brepMeshUpdateMaxMs = elapsed
+    }
+  }
+
+  function updateBrepMeshInner(id) {
     if (disposed || !isArchDocument(lastDocument) || typeof id !== 'string') return false
     const object = findObject(lastDocument, id)
     if (object === undefined || object.kind !== 'brep') return false
@@ -9521,11 +9827,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         const status = surfaceBatch.updateEntry(built.entry)
         if (status === 'missing') surfaceBatch.addEntry(built.entry)
         surfaceEntryById.set(id, built.entry)
-        surfaceBatchIds = new Set(surfaceBatch.entryList().map((entry) => entry.id))
-        surfaceBatch.flush()
-        attachSurfaceBatchObjects()
-        registerSurfaceBatchMaterials()
-        refreshSurfaceBatchPickables()
+        // 同一批（50–100 ms）内的多个网格只重建一次脏分块（见 scheduleSurfaceBatchFlush）。
+        scheduleSurfaceBatchFlush()
         // 子对象拾取/高亮缓存与逐对象路径同口径（brep 网格同样可读三角形）。
         meshGeometryById.set(id, {
           positions: positionArray,
@@ -9541,6 +9844,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       }
     }
     // 2) 小文档/合批失败：逐对象替换（bbox 占位 → 真实网格）。
+    // M3：占位走 bbox 合批时，先把该 id 从合批里摘掉（增量重建一个分块）。
+    removeBrepBatchEntry(id)
     disposeObjectVisuals(id)
     const data = buildOnlyDrawData(lastDocument, new Set([id]))
     // 与全量重建同一套选中规则：锁定对象不进入选中高亮。
@@ -9563,6 +9868,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * 合批生效时对象不在 `objectsById` 里，由 `batched`/`batchedEntry` 表示。
    */
   function brepVisualInfo(id) {
+    const batchRecord = brepBatch?.recordOf?.(id) ?? null
+    if (batchRecord !== null && brepBatchActive) {
+      return {
+        objects: 0,
+        meshObjects: 0,
+        bboxPicks: 0,
+        batched: true,
+        batchedEntry: true,
+        path: 'batch-brep',
+        selected: batchRecord.selected === true,
+        groupKey: batchRecord.groupKey,
+      }
+    }
     const objects = objectsById.get(id) ?? []
     let meshObjects = 0
     let bboxPicks = 0
@@ -9626,6 +9944,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       clearOverlay()
       disposeBatches()
       disposeSurfaceBatches()
+      disposeBrepBatches()
+      if (brepStreamRenderTimer !== null) {
+        clearTimeout(brepStreamRenderTimer)
+        brepStreamRenderTimer = null
+      }
       // 标签纹理跨重建缓存；覆盖层销毁时才释放（仍在用的 Sprite 已随 clearOverlay 移除）。
       for (const entry of labelTextureCache.values()) entry.texture?.dispose?.()
       labelTextureCache.clear()
@@ -9668,6 +9991,44 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     updateBrepMesh,
     brepMeshInfo,
     brepVisualInfo,
+    /**
+     * M3：bbox 占位合批摘要（验收断言"30,552 Brep 只画少量 LineSegments"）。
+     * 小文档/未合批时 active=false，字段仍齐全。
+     */
+    brepBatchInfo: () => {
+      const info = brepBatch?.info?.() ?? {
+        records: 0,
+        groups: 0,
+        drawObjects: 0,
+        pickProxies: 0,
+        vertices: 0,
+        edgeSegments: 0,
+        triangles: 0,
+        cellSize: 0,
+        recordsPerChunk: BREP_BATCH_RECORDS_PER_CHUNK,
+        rebuildCount: 0,
+        selectionUpdates: 0,
+      }
+      return {
+        active: brepBatchActive,
+        enabled: brepBatchEnabled,
+        threshold: brepBatchThreshold,
+        ...info,
+        batchObjects: brepBatchObjects.length,
+        batchPickables: brepBatchPickables.length,
+        selectionUpdates: brepBatchSelectionUpdates,
+      }
+    },
+    /** M3 验收：运行时开关 bbox 合批（重建立即生效，不改文档）。 */
+    setBrepBatchEnabled,
+    /** M3 性能诊断：网格到达后的客户端处理/合批 flush 耗时。 */
+    brepMeshUpdateStats: () => ({
+      updateMs: brepMeshUpdateMs,
+      updateCount: brepMeshUpdateCount,
+      updateMaxMs: brepMeshUpdateMaxMs,
+      flushMs: brepMeshFlushMs,
+      flushCount: brepMeshFlushCount,
+    }),
     // P312：实体 Gumball/框选需要世界的包围盒与 three 对象（实现在 viewport.js）。
     bodyInfo: (bodyId) => view?.bodyInfo?.(bodyId) ?? null,
     bodyObjects: (ids) => view?.bodyObjects?.(ids) ?? [],
@@ -9811,6 +10172,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
           removed: pointRange.record.removed === true,
           base: pointRange.record.base,
           color: [...pointRange.record.color],
+        }
+      }
+      const brepRecord = brepBatch?.recordOf?.(id) ?? null
+      if (brepRecord !== null) {
+        return {
+          path: 'batch-brep',
+          kind: 'brep',
+          selected: brepRecord.selected === true,
+          locked: brepRecord.locked === true,
+          removed: brepRecord.removed === true,
+          color: brepRecord.selected === true
+            ? colors.selected
+            : brepRecord.locked === true
+              ? colors.locked
+              : brepRecord.color,
+          groupKey: brepRecord.groupKey,
         }
       }
       const surfaceRecord = surfaceBatch?.recordOf?.(id) ?? null

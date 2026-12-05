@@ -844,9 +844,15 @@ function appendProps(doc, root, summary, options = {}) {
     // M2-B：显示状态区分「已有网格 / 排队 / 三角化中 / 失败保留 bbox」，
     // 失败给出可读原因；三角形数来自网格本身，不是估算。
     const tessellationStatus = summary.brepTessellationStatus ?? 'idle'
+    const tierLabel =
+      summary.brepTessellationTier === 'coarse'
+        ? '粗档'
+        : summary.brepTessellationTier === 'fine'
+          ? '细档'
+          : null
     const displayText =
       summary.brepDisplay === 'mesh'
-        ? `真实网格（${summary.triangleCount ?? 0} 三角 / ${summary.meshVertexCount ?? '—'} 顶点）`
+        ? `真实网格${tierLabel === null ? '' : `（${tierLabel}）`}（${summary.triangleCount ?? 0} 三角 / ${summary.meshVertexCount ?? '—'} 顶点）`
         : tessellationStatus === 'queued'
           ? 'bbox 线框占位（已排队，等待三角化）'
           : tessellationStatus === 'running'
@@ -855,6 +861,11 @@ function appendProps(doc, root, summary, options = {}) {
               ? 'bbox 线框占位（三角化失败，见下方原因）'
               : 'bbox 线框占位（可见后自动三角化）'
     add('显示', displayText, { role: 'brep-display' })
+    if (tierLabel !== null) {
+      add('LOD 档位', `${tierLabel}（${tierLabel === '细档' ? 'deflection 0.01' : 'deflection 0.1'}）`, {
+        role: 'brep-tessellation-tier',
+      })
+    }
     add(
       '三角化',
       {
