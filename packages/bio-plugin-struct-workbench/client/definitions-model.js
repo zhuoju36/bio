@@ -557,6 +557,10 @@ export function blankSectionDraft(category = 'frame', template) {
       materialId: '',
       // 面厚度按 mm 输入（工程习惯）；保存时换算成 m。
       thickness: '',
+      // 张拉膜预张力（P4-B）：面内**无应力应变**（无量纲，**负值 = 预张**）。
+      // 留空 = 不写字段（= 0），只有 behavior=tension-membrane 的构件会读它。
+      prestrainX: '',
+      prestrainY: '',
     }
   }
   const chosen = templateOf(template, 'frame') ?? FRAME_TEMPLATES[0]
@@ -593,7 +597,14 @@ function defaultFieldTexts(shape, overrides) {
 export function draftWithTemplate(draft, templateValue) {
   const category = draft?.category === 'surface' ? 'surface' : 'frame'
   if (category === 'surface') {
-    return { ...blankSectionDraft('surface', templateValue), name: draft?.name ?? '', materialId: draft?.materialId ?? '', thickness: draft?.thickness ?? '' }
+    return {
+      ...blankSectionDraft('surface', templateValue),
+      name: draft?.name ?? '',
+      materialId: draft?.materialId ?? '',
+      thickness: draft?.thickness ?? '',
+      prestrainX: draft?.prestrainX ?? '',
+      prestrainY: draft?.prestrainY ?? '',
+    }
   }
   const previous = Array.isArray(draft?.parts) ? draft.parts : []
   const next = blankSectionDraft('frame', templateValue)
@@ -689,6 +700,15 @@ export function sectionDraftOf(section, category) {
       thickness:
         typeof source.thickness === 'number' && Number.isFinite(source.thickness) && source.thickness > 0
           ? formatNumber(source.thickness * 1000)
+          : '',
+      // 张拉膜预张力（无量纲应变）：缺省显示空（= 0）。
+      prestrainX:
+        typeof source.prestrainX === 'number' && Number.isFinite(source.prestrainX)
+          ? formatNumber(source.prestrainX, 6)
+          : '',
+      prestrainY:
+        typeof source.prestrainY === 'number' && Number.isFinite(source.prestrainY)
+          ? formatNumber(source.prestrainY, 6)
           : '',
     }
   }
@@ -975,6 +995,24 @@ function validateSurfaceSectionDraft(draft, name, errors, byId) {
   } else if (!isPositiveFinite(thicknessMm)) {
     errors.push({ field: 'thickness', message: `面截面厚度必须为正（mm），当前 ${draft.thickness.trim()}。` })
   }
+  // 张拉膜预张力（P4-B）：可选字段；空 = 0（不写键）。口径与内核一致：
+  // 面内**无应力应变**、无量纲、**负值 = 预张**、必须 > −1。
+  const prestrain = {}
+  for (const [field, key] of [
+    ['prestrainX', 'prestrainX'],
+    ['prestrainY', 'prestrainY'],
+  ]) {
+    const raw = draft?.[field]
+    if (typeof raw !== 'string' || raw.trim() === '') continue
+    const value = Number(raw.trim())
+    if (!Number.isFinite(value)) {
+      errors.push({ field, message: `张拉膜预张力 ${field} 必须是有限数（无量纲应变，负值 = 预张）。` })
+    } else if (value <= -1) {
+      errors.push({ field, message: `张拉膜预张力 ${field} 必须 > −1（−1 对应零尺寸的无应力构形）。` })
+    } else if (value !== 0) {
+      prestrain[key] = value
+    }
+  }
   if (errors.length > 0) return { errors, preview: { ok: false, message: errors[0].message } }
 
   const thickness = thicknessMm / 1000
@@ -987,14 +1025,26 @@ function validateSurfaceSectionDraft(draft, name, errors, byId) {
       ? { diameter: thickness }
       : { width: thickness, height: thickness }),
   }
+  // 等双轴预张时单位宽度预张力 N₀ = E·t·|ε|/(1−ν)；这里只给应变，不换算成力。
+  const units = (value) => `ε=${value}（负 = 预张）`
   return {
     errors,
-    values: { name, family: 'surface', kind: 'uniform', parts: [part], thickness },
+    values: { name, family: 'surface', kind: 'uniform', parts: [part], thickness, ...prestrain },
     preview: {
       ok: true,
       rows: [
         { key: 'thickness', label: '厚度 t', text: formatNumber(thicknessMm), unit: 'mm' },
         { key: 'material', label: '材料', text: String(material.name ?? ''), unit: '' },
+        ...(prestrain.prestrainX === undefined && prestrain.prestrainY === undefined
+          ? []
+          : [
+              {
+                key: 'prestrain',
+                label: '预张应变 ε',
+                text: `${units(prestrain.prestrainX ?? 0)} / ${units(prestrain.prestrainY ?? 0)}`,
+                unit: '',
+              },
+            ]),
       ],
     },
   }

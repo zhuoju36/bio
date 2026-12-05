@@ -119,8 +119,14 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-test('面行为：可选值就是 shell / plate / membrane / none，顺序固定', () => {
-  assert.deepEqual(SURFACE_BEHAVIOR_OPTIONS, ['shell', 'plate', 'membrane', 'none'])
+test('面行为：可选值就是 shell / plate / membrane / tension-membrane / none，顺序固定', () => {
+  assert.deepEqual(SURFACE_BEHAVIOR_OPTIONS, [
+    'shell',
+    'plate',
+    'membrane',
+    'tension-membrane',
+    'none',
+  ])
 })
 
 test('面行为：面构件只读显示面行为（缺省 shell），没有下拉 / 应用按钮', () => {
@@ -143,7 +149,7 @@ test('面行为：面构件只读显示面行为（缺省 shell），没有下�
 
 test('面行为：数据层仍给对话框四个选项（只读面板不渲染下拉）', () => {
   const edit = buildSurfaceBehaviorEdit({}, surfaceDocument().members.find((m) => m.id === 3))
-  assert.deepEqual(edit.options, ['shell', 'plate', 'membrane', 'none'])
+  assert.deepEqual(edit.options, ['shell', 'plate', 'membrane', 'tension-membrane', 'none'])
   assert.deepEqual(SURFACE_BEHAVIOR_OPTIONS, edit.options)
   const root = renderDom(
     renderProperties({ document: surfaceDocument(), selection: { kind: 'member', id: 3 } }),

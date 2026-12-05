@@ -68,6 +68,7 @@ function beamDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): Proj
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [{ ...MATERIAL, id: 'mat-3' }],
     groups: [],
     patterns: [],

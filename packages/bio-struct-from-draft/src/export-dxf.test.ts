@@ -206,6 +206,7 @@ function fixtureDocument(): ProjectDocumentV8 {
     frameSections: [FRAME_SECTION],
     surfaceSections: [SURFACE_SECTION],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: GROUPS,
     patterns: [],

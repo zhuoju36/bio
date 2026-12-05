@@ -63,6 +63,7 @@ function document(overrides: Partial<DocumentV8CoordinateSource> = {}): ProjectD
     frameSections: [],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [],
     groups: [],
     patterns,

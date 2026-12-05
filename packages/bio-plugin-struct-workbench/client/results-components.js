@@ -72,6 +72,10 @@ const FORCE_COMPONENT_SPECS = Object.freeze({
 /** 结果表「按分量」视图可选的分量（顺序即界面顺序：位移在前）。 */
 export const RESULT_COMPONENTS = Object.freeze([
   'displacement',
+  // 张拉膜（P4-B）：面内**单位宽度膜力**（N/m），只有 tension-membrane4 会给。
+  'Nx',
+  'Ny',
+  'Nxy',
   'N',
   'V_y',
   'V_z',
@@ -79,6 +83,24 @@ export const RESULT_COMPONENTS = Object.freeze([
   'M_y',
   'M_z',
 ])
+
+/**
+ * 张拉膜膜力分量 → `tensionMembraneForces[]` 的字段名。
+ *
+ * 它们不是"局部 12 元组"的分量：张拉膜没有弯矩 / 剪力，结果只有元素级
+ * `Nx / Ny / Nxy`（N/m，第二 Piola 应力合力）+ `slack` 标记。混进下面的 frame
+ * 路径会把"没有该结果"与"内力为零"混为一谈。
+ */
+const MEMBRANE_COMPONENT_FIELDS = Object.freeze({
+  Nx: 'nx',
+  Ny: 'ny',
+  Nxy: 'nxy',
+})
+
+/** 是否是张拉膜膜力分量（`Nx` / `Ny` / `Nxy`）。 */
+export function isMembraneResultComponent(component) {
+  return typeof component === 'string' && Object.prototype.hasOwnProperty.call(MEMBRANE_COMPONENT_FIELDS, component)
+}
 
 /** 是否是合法的分量 id（未知值一律拒绝，不落到某个默认分量上）。 */
 export function isResultComponent(value) {
@@ -88,6 +110,7 @@ export function isResultComponent(value) {
 /** 分量的显示单位符号：符号本身**不翻译**（kN / kN·m / mm 是工程符号）。 */
 export function componentUnitSymbol(component) {
   if (component === 'displacement') return 'mm'
+  if (isMembraneResultComponent(component)) return 'kN/m'
   const spec = FORCE_COMPONENT_SPECS[component]
   if (spec === undefined) return ''
   return spec.unit === 'force' ? 'kN' : 'kN·m'
@@ -96,6 +119,7 @@ export function componentUnitSymbol(component) {
 /** 分量的大类（`displacement` / `force` / `moment`）：决定换算系数。 */
 export function componentKind(component) {
   if (component === 'displacement') return 'displacement'
+  if (isMembraneResultComponent(component)) return 'forcePerLength'
   const spec = FORCE_COMPONENT_SPECS[component]
   return spec === undefined ? null : spec.unit
 }
@@ -245,6 +269,9 @@ export function componentExtremesReport(caseResult, memberToElements, component,
   if (component === 'displacement') {
     return displacementExtremes(caseResult, options)
   }
+  if (isMembraneResultComponent(component)) {
+    return membraneExtremes(caseResult, memberToElements, component)
+  }
 
   // 索（P4-A）：轴力 N 在 `globalEndForces` 的 cable 段里（j 端平动分量范数）。
   // 它没有局部 12 元组，所以不能走下面的 frame 路径；先单独收集。
@@ -321,6 +348,68 @@ export function componentExtremesReport(caseResult, memberToElements, component,
   rows.sort((left, right) => right.absValue - left.absValue || left.memberId - right.memberId)
   if (rows.length === 0) {
     return empty(t('workbench.tables.component-no-frame-forces'), skipped)
+  }
+  return { rows, skipped, problem: null }
+}
+
+/**
+ * 张拉膜膜力极值（`Nx` / `Ny` / `Nxy`，元素级）。
+ *
+ * 数据来自 `caseResult.tensionMembraneForces`（P4-B）：每个张拉膜单元**一个**
+ * 元素级代表值（2×2 Gauss 点面积加权平均）+ `slack` 标记。单元 → 构件按
+ * `memberToElements` 反查；一个面构件通常正好一个单元。
+ *
+ * 与 frame 路径的区别：
+ *  - 膜力是**单位宽度**结果（N/m），不是端力元组分量；
+ *  - **松弛单元膜力恒为 0**：行里带 `slack`，消费方据此区分"松弛"与"内力确实为 0"；
+ *  - 表缺省 = 求解器没有导出张拉膜结果（不是"膜力为零"），给可读原因。
+ */
+function membraneExtremes(caseResult, memberToElements, component) {
+  const empty = (problem, skipped = 0) => ({ rows: [], skipped, problem })
+  if (!(memberToElements instanceof Map)) {
+    return empty(t('workbench.tables.component-no-map'))
+  }
+  const table = toPlainArray(caseResult?.tensionMembraneForces)
+  if (table === undefined) {
+    return empty(t('workbench.tables.component-no-membrane-forces'))
+  }
+  const field = MEMBRANE_COMPONENT_FIELDS[component]
+  const byElement = new Map()
+  for (const [rawMemberId, elements] of memberToElements) {
+    const memberId = finiteNumber(rawMemberId)
+    if (memberId === undefined || !Array.isArray(elements)) continue
+    for (const elementId of elements) byElement.set(elementId, memberId)
+  }
+  const rows = []
+  let skipped = 0
+  for (const entry of table) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      skipped += 1
+      continue
+    }
+    const elementId = finiteNumber(entry.element)
+    const value = finiteNumber(entry[field])
+    if (elementId === undefined || value === undefined) {
+      skipped += 1
+      continue
+    }
+    // 只保留真的属于某个构件的单元；映射没覆盖到的是"没有构件归属"，不计数
+    // （与 frame 路径同口径）。
+    const memberId = byElement.get(elementId)
+    if (memberId === undefined) continue
+    rows.push({
+      component,
+      memberId,
+      elementId,
+      end: null,
+      value,
+      absValue: Math.abs(value),
+      slack: entry.slack === true,
+    })
+  }
+  rows.sort((left, right) => right.absValue - left.absValue || left.memberId - right.memberId)
+  if (rows.length === 0) {
+    return empty(t('workbench.tables.component-no-membrane-forces'), skipped)
   }
   return { rows, skipped, problem: null }
 }

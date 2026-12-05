@@ -55,6 +55,7 @@ function blankDocument(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocum
     frameSections: [],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [],
     groups: [],
     patterns: [],

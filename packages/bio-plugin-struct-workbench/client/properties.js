@@ -1545,7 +1545,13 @@ function renderLoadTable(loadTab) {
   return children
 }
 
-export const SURFACE_BEHAVIOR_OPTIONS = ['shell', 'plate', 'membrane', 'none']
+export const SURFACE_BEHAVIOR_OPTIONS = [
+  'shell',
+  'plate',
+  'membrane',
+  'tension-membrane',
+  'none',
+]
 
 /** 把文档里的值收敛到可选项；未知值按缺省 shell（与 `surfaceBehaviorOf` 同义）。 */
 function normalizeSurfaceBehavior(value) {
@@ -1662,8 +1668,12 @@ export function buildSurfaceBehaviorEdit(view, member) {
     // plate3 / membrane3）；只有 `none`（只导荷）仍然拒绝——45° 屈服线按矩形
     // 四边推导，三角面没有对应规则。下拉里给一个"选了就报错"的选项不是"可编辑"，
     // 是把文档校验的错误提前变成一个更远的错误。服务端仍会兜底（ADR-0046）。
+    // 三角面：`none`（只导荷）与 `tension-membrane`（张拉膜只有四边形 TL 膜）
+    // 都不可选——选了也一定被校验 / 派生拒绝，不如不给这个选项。
     options: triangle
-      ? SURFACE_BEHAVIOR_OPTIONS.filter((behavior) => behavior !== 'none')
+      ? SURFACE_BEHAVIOR_OPTIONS.filter(
+          (behavior) => behavior !== 'none' && behavior !== 'tension-membrane',
+        )
       : SURFACE_BEHAVIOR_OPTIONS,
     triangle,
     ...(serverError === undefined ? {} : { serverError }),
@@ -1712,6 +1722,15 @@ function surfaceBehaviorNotices(edit) {
       })
     }
     return notices
+  }
+  if (edit.value === 'tension-membrane') {
+    return [
+      {
+        role: 'surface-behavior-tension-membrane',
+        text: t('workbench.properties.surfaceBehavior.tension-membrane'),
+        error: false,
+      },
+    ]
   }
   if (edit.value === 'plate' || edit.value === 'membrane') {
     const notices = [
@@ -2707,6 +2726,18 @@ function buildPropertiesCore(view) {
         }
       }
       rows.push(row(t('workbench.section-source'), formatOrigin(section.origin)))
+    }
+
+    // 张拉膜预张力（P4-B）：只有 behavior=tension-membrane 会读截面的
+    // prestrainX/prestrainY。这里只显示应变（无量纲，负值 = 预张）；
+    // 换算成单位宽度预张力需要 E / t / ν，属报告口径，不在属性面板重算。
+    if (memberSurfaceBehaviorOf(member) === 'tension-membrane') {
+      const prestrain = [section?.prestrainX, section?.prestrainY]
+        .map((value) =>
+          typeof value === 'number' && Number.isFinite(value) ? formatNumber(value) : '0',
+        )
+        .join(' / ')
+      rows.push(row(t('workbench.properties.surface.prestrain'), prestrain))
     }
 
     // 面构件：所引用截面的**厚度**单独一行。

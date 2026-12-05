@@ -7502,6 +7502,15 @@ export function validateForAnalysis(
       })
     : []
   const hasPlateMembrane = plateMembraneMembers.length > 0
+  // 张拉膜（P4-B）：**只有** nonlinear-static（standard）一条分析路径。
+  const tensionMembraneMembers: unknown[] = Array.isArray(doc.members)
+    ? doc.members.filter((member) => {
+        if (!isRecord(member) || !isSurfaceKind(member['kind'])) return false
+        return surfaceBehaviorOf(member as { readonly kind: unknown; readonly surface?: unknown }) ===
+          'tension-membrane'
+      })
+    : []
+  const hasTensionMembrane = tensionMembraneMembers.length > 0
   /** 本模型里出现过的实体分析路径（modal 与几何非线性共用同一份单元表）。 */
   let solidHasModalCase = false
   let solidHasGeometricCase = false
@@ -7640,6 +7649,31 @@ export function validateForAnalysis(
             '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
             '请把该工况改成 linear-static / modal / nonlinear-static（standard 或 arc-length），' +
             '或把这些面的行为改回 shell。',
+          'error',
+          name,
+        )
+      }
+    }
+
+    if (hasTensionMembrane) {
+      // 张拉膜：只允许几何非线性静力（力控制 standard）。弧长法也不行
+      // （内核张拉膜只接在力控制 Newton 路径上，见 Model::ensure_no_tension_membrane）。
+      const solution =
+        type === 'nonlinear-static' && isRecord(loadCase['spec'])
+          ? ((loadCase['spec']['solution'] ?? 'standard') as unknown)
+          : undefined
+      const supported =
+        type === 'nonlinear-static' && (solution === undefined || solution === 'standard')
+      if (!supported) {
+        add(
+          'surface-tension-membrane-analysis-unsupported',
+          `${caseLabel} 的分析类型是 ${String(type)}${solution === undefined ? '' : `（solution=${String(solution)}）`}，` +
+            '但模型里有张拉膜（surface.behavior = tension-membrane）：张拉膜的"张紧 ⇄ 松弛"' +
+            '切换与预张力释放只在**几何非线性静力**（nonlinear-static，standard）的 Newton ' +
+            '路径上追踪。线性 / 模态 / 屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段 / 弧长都没有这条' +
+            '状态机，按线弹单元凑合求解会得到看起来正常、实际不追踪松弛的结果。' +
+            '请把该工况改成 nonlinear-static（standard）；' +
+            '需要线性小变形膜请把行为改成 membrane（membrane4 / membrane4-corotational）。',
           'error',
           name,
         )
@@ -9776,6 +9810,33 @@ function checkSurfaceSection(
   )) {
     return
   }
+  // ── 张拉膜预张力（P4-B）：prestrainX / prestrainY ─────────────
+  //
+  // 口径（与内核 TensionMembrane4 一致）：面内**无应力应变**、无量纲、
+  // **负值 = 预张**、必须 > −1。非有限值会让只拉判据恒为 false（元素永远松弛，
+  // 结果全 0 却不报错），所以在这里显式拦下。
+  for (const key of ['prestrainX', 'prestrainY'] as const) {
+    const raw: unknown = section[key]
+    if (raw === undefined) continue
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      add(
+        'surface-prestrain-invalid',
+        `${label} 的 ${key}=${describeValue(raw)} 非法：张拉膜预张力是面内**无应力应变**` +
+          '（无量纲有限数，负值 = 预张）。',
+        'error',
+        `surfaceSections[${index}].${key}`,
+      )
+    } else if (raw <= -1) {
+      add(
+        'surface-prestrain-invalid',
+        `${label} 的 ${key}=${String(raw)} 必须 > −1：初始应变 −1 对应零尺寸的` +
+          '无应力构形，张拉膜无法定义。',
+        'error',
+        `surfaceSections[${index}].${key}`,
+      )
+    }
+  }
+
   const t = thickness as number
   const near = (a: number, b: number): boolean => Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-9)
   if (shape === 'rect') {
@@ -10354,6 +10415,15 @@ export function validateProjectDocumentV8(
     checkCableSection(section, index, materialById, add)
   }
 
+  // 面截面按 id 索引：构件侧要读 `prestrainX/Y`（张拉膜预张力）做行为交叉校验。
+  const surfaceSectionById = new Map<string, SurfaceSection>()
+  for (const section of surfaceSections) {
+    const sectionId: unknown = section['id']
+    if (typeof sectionId === 'string' && sectionId.length > 0 && !surfaceSectionById.has(sectionId)) {
+      surfaceSectionById.set(sectionId, section)
+    }
+  }
+
   for (const member of members) {
     const id: unknown = member['id']
     const label = `构件 ${formatScalar(id)}（${formatScalar(member['kind'])}）`
@@ -10631,6 +10701,89 @@ export function validateProjectDocumentV8(
             'error',
             typeof id === 'number' ? id : undefined,
           )
+        }
+      }
+    }
+
+    // ── 张拉膜预张力与面行为的交叉校验（P4-B）────────────────────
+    //
+    // `prestrainX/Y` 只有 `behavior = 'tension-membrane'` 会读；其它行为（shell /
+    // plate / membrane）引用带预张力的截面时，静默忽略会让"设了预张力"与
+    // "实际零预张"同时成立。反过来，张拉膜引用了**没有**预张力的截面是合法的
+    // （预张力 0 = 无预应力，只拉判据照常工作）。
+    if (sectionFamilyOfKind === 'surface' && typeof sectionId === 'string') {
+      const referenced = surfaceSectionById.get(sectionId)
+      if (referenced !== undefined) {
+        const hasPrestrain =
+          (referenced.prestrainX !== undefined && referenced.prestrainX !== 0) ||
+          (referenced.prestrainY !== undefined && referenced.prestrainY !== 0)
+        const behavior = member['surface'] === undefined ? 'shell' : surfaceBehaviorOf(member)
+        if (hasPrestrain && behavior !== 'tension-membrane') {
+          add(
+            'surface-prestrain-requires-tension-membrane',
+            `${label} 的面刚度行为是 ${behavior}，但它引用的面截面 ` +
+              `${JSON.stringify(referenced.name)}（${JSON.stringify(sectionId)}）带 prestrainX / prestrainY` +
+              '（张拉膜预张力）。预张力只对 behavior=tension-membrane 生效：壳 / 板 / 普通膜' +
+              '读不到它，静默忽略会让用户以为设置了预张力、实际按零预张计算。' +
+              '请把该面的行为改成 tension-membrane（P4-B），或清掉该截面的预张力字段。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        }
+        if (behavior === 'tension-membrane') {
+          // 材料种类：混凝土 / 钢筋不可能是张拉膜（会把 E/ν 当膜材用，结果看似
+          // 正常、实际把脆性材料当织物）。钢 / 铝 / other 都允许（钢箔、铝箔、
+          // 涂层织物都归 other）。这里只拦"明显不是膜"的两类。
+          const part = Array.isArray(referenced.parts) ? referenced.parts[0] : undefined
+          const materialId = isRecord(part) ? part['materialId'] : undefined
+          const material =
+            typeof materialId === 'string' ? materialById.get(materialId) : undefined
+          if (material !== undefined && (material.kind === 'concrete' || material.kind === 'rebar')) {
+            add(
+              'surface-tension-membrane-material-kind',
+              `${label} 的面刚度行为是 tension-membrane（张拉膜），但它引用的面截面 ` +
+                `${JSON.stringify(referenced.name)}（${JSON.stringify(sectionId)}）的材料 ` +
+                `${JSON.stringify(material.name ?? material.id)} 是 ${material.kind}：` +
+                '张拉膜必须是**受拉膜材**（涂层织物 / 钢箔 / 铝箔等，材料 kind 用 other 或 steel / aluminum）；' +
+                '混凝土 / 钢筋不能当膜材用——它们的 E / ν 会被原样当作膜刚度，结果看似正常、实际把脆性材料当织物。' +
+                '请新建一条膜材材料并改截面引用。',
+              'error',
+              typeof id === 'number' ? id : undefined,
+            )
+          }
+          // 预张力为 0 的张拉膜**没有横向刚度**（平膜的面外刚度只来自预张力
+          // 几何刚度）：风压 / 自重工况会变成机构，求解报不收敛。这里给 warning
+          // 而不是 error——用户可能只做面内加载，或暂时还没填预张力。
+          const hasPrestrain =
+            (referenced.prestrainX !== undefined && referenced.prestrainX !== 0) ||
+            (referenced.prestrainY !== undefined && referenced.prestrainY !== 0)
+          if (!hasPrestrain) {
+            add(
+              'surface-tension-membrane-no-prestrain',
+              `${label} 是张拉膜（tension-membrane），但面截面 ${JSON.stringify(referenced.name)}` +
+                '（' +
+                JSON.stringify(sectionId) +
+                '）的预张应变 prestrainX / prestrainY 都是 0：平膜的面外（横向）刚度**只来自预张力**' +
+                '几何刚度，无预张时风压 / 自重会把膜压成机构（非线性静力不收敛）。' +
+                '请在截面里填预张应变（负值 = 预张，例如 −0.01 = 1% 预张），' +
+                '或确认该面只承受面内荷载。',
+              'warning',
+              typeof id === 'number' ? id : undefined,
+            )
+          }
+          const rawCorners: unknown = (member as unknown as Record<string, unknown>)['corners']
+          const count = Array.isArray(rawCorners) ? rawCorners.length : 0
+          if (count === 3) {
+            add(
+              'surface-tension-membrane-triangle-unsupported',
+              `${label} 是三角面（3 个角点），但张拉膜只实现了**四边形** TL 膜` +
+                '（内核 tension-membrane4，4 结点）：三角张拉膜尚未实现。' +
+                '请把该面补成 4 个角点（或细分成四边形网格）；不要把它改成 membrane / shell' +
+                '——那会按双向线弹算，丢掉只拉与预张力语义。',
+              'error',
+              typeof id === 'number' ? id : undefined,
+            )
+          }
         }
       }
     }

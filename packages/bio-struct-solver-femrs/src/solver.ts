@@ -19,6 +19,7 @@ import {
   MEMBRANE3_COROTATIONAL_ELEMENT_TYPE,
   MEMBRANE3_ELEMENT_TYPE,
   MEMBRANE4_COROTATIONAL_ELEMENT_TYPE,
+  TENSION_MEMBRANE4_ELEMENT_TYPE,
   MEMBRANE4_ELEMENT_TYPE,
   PLATE3_COROTATIONAL_ELEMENT_TYPE,
   PLATE3_ELEMENT_TYPE,
@@ -50,6 +51,7 @@ import {
   isPlateMembraneElementType,
   isQuadSurfaceElementType,
   isTrianglePlateMembraneElementType,
+  isTensionMembrane4ElementType,
   isShell3ElementType,
   isShellElementType,
   isSolidElementType,
@@ -87,6 +89,7 @@ import type {
   ElementInitialStrain2D,
   ElementSolidStress,
   ElementSolidStressSkip,
+  ElementTensionMembraneForce,
   ElementLoad,
   ElementLocalEndForces,
   ElementTemperature,
@@ -199,6 +202,7 @@ export const FEMRS_SUPPORTED_TYPES = [
   MEMBRANE4_COROTATIONAL_ELEMENT_TYPE.id,
   PLATE3_COROTATIONAL_ELEMENT_TYPE.id,
   MEMBRANE3_COROTATIONAL_ELEMENT_TYPE.id,
+  TENSION_MEMBRANE4_ELEMENT_TYPE.id,
   HEX8_ELEMENT_TYPE.id,
   HEX8_J2_ELEMENT_TYPE.id,
   HEX8_TL_ELEMENT_TYPE.id,
@@ -1071,6 +1075,8 @@ export class FemrsSolver implements StructSolverService {
     // addMembrane3Corotational。
     this.#types.register(PLATE3_COROTATIONAL_ELEMENT_TYPE)
     this.#types.register(MEMBRANE3_COROTATIONAL_ELEMENT_TYPE)
+    // P4-B 张拉膜：元素级只拉 + 预张力 + 几何非线性，只允许 nonlinear-static。
+    this.#types.register(TENSION_MEMBRANE4_ELEMENT_TYPE)
     // P5.1 实体单元（hex8 / tet4）：能力声明只有一份（契约包）。没有分布荷载
     // 分量（loadComponents = 0），IR 校验据此拒绝任何 ElementLoad。
     this.#types.register(HEX8_ELEMENT_TYPE)
@@ -2729,6 +2735,13 @@ export class FemrsSolver implements StructSolverService {
     // 模型没有可恢复实体时 `solidStressesOf` 返回 undefined / 只有 skipped，
     // 既有几何非线性结果对象逐位不变。
     const solidStressResult = solidStressesOf(femrsModel, model, nonlinear.displacements)
+    // 张拉膜结果（P4-B）：元素级 Nx/Ny/Nxy + 松弛标记。模型没有张拉膜时缺省，
+    // 既有几何非线性结果对象逐位不变。
+    const tensionMembraneForces = tensionMembraneForcesOf(
+      femrsModel,
+      model,
+      nonlinear.displacements,
+    )
     cases[loadCase.name] = {
       displacements: nonlinear.displacements,
       reactions: result.reactions,
@@ -2742,6 +2755,7 @@ export class FemrsSolver implements StructSolverService {
       ...(solidStressResult?.skipped === undefined
         ? {}
         : { solidStressesSkipped: solidStressResult.skipped }),
+      ...(tensionMembraneForces === undefined ? {} : { tensionMembraneForces }),
     }
     return { cases, nonlinear }
   }
@@ -4201,6 +4215,71 @@ export class FemrsSolver implements StructSolverService {
         )
         continue
       }
+      if (isTensionMembrane4ElementType(element.type)) {
+        // P4-B 张拉膜：4 结点 TL 膜（3 平动 / 结点），只接非线性静力。
+        //
+        // 与壳分支的差别：
+        //  - 构造入口 `addTensionMembrane4`（没有 6 自由度、没有共旋框架）；
+        //  - 法向压力 **可以** 传（横向刚度来自预张力几何刚度），面内牵引走同一个
+        //    `setShellMembraneLoad`；
+        //  - 预张力（面内初始应变）来自单元 props `prestrainX/prestrainY`
+        //    （由面截面派生，负值 = 预张），与索的 `eps0` 同号；
+        //  - 只有 `nonlinear-static` 一条路径：线性 / 模态 / 屈曲 / P-Δ / 时程都
+        //    没有"张紧 ⇄ 松弛"状态量（IR 校验已按工况拦，这里对直接调 solve 再挡一次）。
+        if (mode !== 'nonlinear') {
+          throw new Error(
+            `单元 ${element.id} 是张拉膜（${TENSION_MEMBRANE4_ELEMENT_TYPE.id}），` +
+              '但本次分析不是几何非线性静力：张拉膜的只拉主动集与预张力释放只在 ' +
+              'Newton 路径上追踪；线性 / 模态 / 屈曲 / P-Δ / 时程 / 弧长都没有这条状态机。' +
+              '请把分析类型改为 nonlinear-static。',
+          )
+        }
+        const [m1, m2, m3, m4] = element.nodes
+        if (m1 === undefined || m2 === undefined || m3 === undefined || m4 === undefined) {
+          throw new Error(
+            `单元 ${element.id}（${element.type}）的结点不足 4 个，无法构造张拉膜单元；` +
+              'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
+          )
+        }
+        const membrane = this.#shellProperties(element)
+        const density = effectiveDensity(element) ?? 0
+        const surfaceLoad = shellSurfaceLoads.get(element.id)
+        const pressure = surfaceLoad?.q3
+        const prestrain = this.#tensionMembranePrestrain(element)
+        if (typeof femrsModel.addTensionMembrane4 !== 'function') {
+          throw new Error(
+            `单元 ${element.id} 是张拉膜（${TENSION_MEMBRANE4_ELEMENT_TYPE.id}），但当前 femrs ` +
+              'WASM 产物没有 `addTensionMembrane4` 入口。请升级并重建 femrs 的 WASM 产物——' +
+              '本适配层需要 `addTensionMembrane4(id, nodes, E, nu, t, density, pressure?, ' +
+              'prestrainX?, prestrainY?, prestrainXY?)`。不会静默退回壳 / 普通膜：' +
+              '那会把只拉与预张力语义丢掉。',
+          )
+        }
+        femrsModel.addTensionMembrane4(
+          element.id,
+          [m1, m2, m3, m4],
+          membrane.E,
+          membrane.nu,
+          membrane.thickness,
+          density,
+          pressure === 0 ? undefined : pressure,
+          prestrain.x === 0 ? undefined : prestrain.x,
+          prestrain.y === 0 ? undefined : prestrain.y,
+          prestrain.xy === 0 ? undefined : prestrain.xy,
+        )
+        // 面内牵引走同一个内核入口（必须在单元加入模型之后调用）。
+        if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
+          const setMembraneLoad = femrsModel.setShellMembraneLoad
+          if (typeof setMembraneLoad !== 'function') {
+            throw new Error(
+              `单元 ${element.id} 有面内牵引荷载（q1=${surfaceLoad.q1}、q2=${surfaceLoad.q2} N/m²），` +
+                '但当前 femrs 产物没有 setShellMembraneLoad 入口。请升级并重建 WASM 产物。',
+            )
+          }
+          setMembraneLoad.call(femrsModel, element.id, surfaceLoad.q1, surfaceLoad.q2)
+        }
+        continue
+      }
       if (isShellElementType(element.type)) {
         // 线性壳与共旋壳共用**同一段**构造代码：结点数、props、面荷载分量、
         // 膜荷载入口全部一致（内核两份签名逐位对齐）。两者的差别只有两条：
@@ -4684,13 +4763,70 @@ export class FemrsSolver implements StructSolverService {
     const loads: NodalLoadContribution[] = []
     for (const element of model.elements) {
       const density = this.#density(element)
+      if (isTensionMembrane4ElementType(element.type)) {
+        // 张拉膜自重（P4-B）：与索同一思路——内核非线性路径没有重力项，
+        // 适配层把 ρ·t·A₀·g 均分到 4 个结点（全局 −Z）。A₀ 取参考构形的
+        // 三角形面积（对角线叉积；平面四边形精确）。
+        if (!included(element.id)) continue
+        if (density === undefined) continue
+        const thickness = element.props?.['thickness']
+        if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness <= 0) {
+          throw new Error(
+            `单元 ${element.id}（tension-membrane4）带 density 但 thickness=${describeValue(thickness)} 非法：` +
+              '自重按 ρ·t·A₀ 计算，厚度必须是正的有限数（米）。',
+          )
+        }
+        const corners = element.nodes
+        if (corners.length !== 4) {
+          throw new Error(
+            `单元 ${element.id}（tension-membrane4）的结点数 ${corners.length} ≠ 4，无法计算膜面积与自重。`,
+          )
+        }
+        const p0 = coords.get(corners[0]!)
+        const p1 = coords.get(corners[1]!)
+        const p2 = coords.get(corners[2]!)
+        const p3 = coords.get(corners[3]!)
+        if (p0 === undefined || p1 === undefined || p2 === undefined || p3 === undefined) {
+          throw new Error(
+            `单元 ${element.id}（tension-membrane4）的结点坐标缺失，无法计算膜面积与自重；` +
+              '请检查模型结点表是否被裁剪。',
+          )
+        }
+        const d1 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]] as const
+        const d2 = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]] as const
+        const cross = [
+          d1[1] * d2[2] - d1[2] * d2[1],
+          d1[2] * d2[0] - d1[0] * d2[2],
+          d1[0] * d2[1] - d1[1] * d2[0],
+        ] as const
+        const area = Math.hypot(cross[0], cross[1], cross[2]) / 2
+        if (!(area > 0)) {
+          throw new Error(`单元 ${element.id}（tension-membrane4）参考面积为 0，无法计算自重。`)
+        }
+        if (model.dofs < 3) {
+          throw new Error(
+            `工况「${loadCase.name}」带 gravity，但模型自由度数 dofs=${String(model.dofs)} < 3：` +
+              '重力是全局 −Z 方向，2 自由度模型没有竖向自由度，自重无法施加。',
+          )
+        }
+        const weight = density * thickness * area * acceleration * gravityFactor
+        if (!Number.isFinite(weight)) {
+          throw new Error(
+            `单元 ${element.id}（tension-membrane4）自重 ${String(weight)} 不是有限数：` +
+              '请检查 density / thickness / 膜面积。',
+          )
+        }
+        if (weight === 0) continue
+        for (const node of corners) loads.push({ node, dof: 2, value: -weight / 4 })
+        continue
+      }
       if (!isCableElementType(element.type)) {
         if (density !== undefined && included(element.id)) {
           throw new Error(
             `loadcase-gravity-in-nonlinear: 工况「${loadCase.name}」带 gravity=${String(gravityFactor)}，` +
-              `但模型里的单元 ${element.id}（${element.type}）不是索、却带 density=${String(density)}：` +
-              '非线性静力的重力入口只实现了索自重（折算成两端各半的结点力）；' +
-              '框架 / 壳 / 实体的非线性自重没有装配路径，静默只加索的自重会让总荷载偏小。' +
+              `但模型里的单元 ${element.id}（${element.type}）不是索 / 张拉膜、却带 density=${String(density)}：` +
+              '非线性静力的重力入口只实现了索与张拉膜的自重（折算成结点力）；' +
+              '框架 / 壳 / 实体的非线性自重没有装配路径，静默只加一部分会让总荷载偏小。' +
               '请把这些单元的自重折算成结点力写入工况的 forces，或把 gravity 置 0。',
           )
         }
@@ -4902,6 +5038,38 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     return { E, nu, thickness }
+  }
+
+  /**
+   * 张拉膜的面内**初始（无应力）应变**（IR props `prestrainX/Y`，无量纲、
+   * **负值 = 预张**）。缺省 / 省略 = 0。
+   *
+   * IR 是求解器的权威输入，可能由调用方手写（不经派生层），所以这里按内核
+   * `TensionMembrane4` 的同一套规则再查一遍：有限、`> −1`（−1 对应零尺寸）。
+   * 不把非法值写进单元——NaN 会让只拉判据恒为 false，元素永远"松弛"。
+   */
+  #tensionMembranePrestrain(
+    element: AnalysisElement,
+  ): { readonly x: number; readonly y: number; readonly xy: number } {
+    const props = element.props ?? {}
+    const read = (key: string): number => {
+      const raw = props[key]
+      if (raw === undefined) return 0
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+        throw new Error(
+          `单元 ${element.id}（${element.type}）的张拉膜预张力 ${key}=${describeValue(raw)} 非法：` +
+            '必须是有限数（无量纲无应力应变，负值 = 预张）。',
+        )
+      }
+      if (raw <= -1) {
+        throw new Error(
+          `单元 ${element.id}（${element.type}）的张拉膜预张力 ${key}=${String(raw)} 必须 > −1：` +
+            '初始应变 −1 对应零尺寸的无应力构形，张拉膜无法定义。',
+        )
+      }
+      return raw
+    }
+    return { x: read('prestrainX'), y: read('prestrainY'), xy: read('prestrainXY') }
   }
 
   /**
@@ -6636,6 +6804,72 @@ function stagedStageEndForces(
  * - `hex8_j2` 的 `equivalentPlasticStrain` / `plastic` 按内核值透出；线性实体的
  *   结果**不带**这两个键（内核返回 null / false），保证旧结果对象逐位不变。
  */
+/**
+ * 读取张拉膜结果（P4-B）：`tensionMembraneResults(disp)` → IR 结果契约。
+ *
+ * 只在模型里**确实有**张拉膜单元时调用；模型没有张拉膜时返回 `undefined`
+ * （既有结果对象逐位不变）。产物缺该入口时**显式失败**——"张拉膜算完了但没有
+ * 膜力"与"模型没有张拉膜"必须可区分，不能静默不给。
+ *
+ * 校验口径与 {@link solidStressesOf} 一致：返回数组、逐字段有限数；异常值直接
+ * 报错，绝不把 NaN 传进结果表（NaN 会让"看起来有膜力"与"数值坏了"分不开）。
+ */
+function tensionMembraneForcesOf(
+  femrsModel: Pick<FemrsModel, 'tensionMembraneResults'>,
+  model: AnalysisModel,
+  displacements: Float64Array,
+): readonly ElementTensionMembraneForce[] | undefined {
+  const membranes = model.elements.filter((element) =>
+    isTensionMembrane4ElementType(element.type),
+  )
+  if (membranes.length === 0) return undefined
+  const read = femrsModel.tensionMembraneResults
+  if (typeof read !== 'function') {
+    throw new Error(
+      `模型里含 ${membranes.length} 个张拉膜单元（tension-membrane4），但当前 femrs WASM ` +
+        '产物没有 `tensionMembraneResults` 入口。张拉膜必须给出膜力 Nx/Ny/Nxy 与松弛标记' +
+        '（只有位移 / 反力没有验算价值）。请升级并重建 femrs 的 WASM 产物——本适配层需要 ' +
+        '`tensionMembraneResults(disp)`。不会静默不给结果：那会让"张拉膜已算完"与' +
+        '"没有膜力结果"分不开。',
+    )
+  }
+  const raw: unknown = read.call(femrsModel, displacements)
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `femrs 的 tensionMembraneResults(disp) 必须返回数组（实际 ${typeof raw}）；` +
+        '无法把张拉膜膜力交给结果契约。请检查 WASM 产物版本。',
+    )
+  }
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+  const finite = (value: unknown, where: string): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(`femrs 的张拉膜结果 ${where}=${String(value)} 不是有限数；无法作为结果使用。`)
+    }
+    return value
+  }
+  return raw.map((entry, index) => {
+    if (!isRecord(entry)) {
+      throw new Error(`femrs 的张拉膜结果 [${index}] 必须是对象。`)
+    }
+    const where = `[${index}]`
+    const element = finite(entry['element'], `${where}.element`)
+    return {
+      element,
+      nx: finite(entry['nx'], `${where}.nx`),
+      ny: finite(entry['ny'], `${where}.ny`),
+      nxy: finite(entry['nxy'], `${where}.nxy`),
+      sigmaX: finite(entry['sigmaX'], `${where}.sigmaX`),
+      sigmaY: finite(entry['sigmaY'], `${where}.sigmaY`),
+      tauXY: finite(entry['tauXY'], `${where}.tauXY`),
+      principalMax: finite(entry['principalMax'], `${where}.principalMax`),
+      principalMin: finite(entry['principalMin'], `${where}.principalMin`),
+      slack: entry['slack'] === true,
+      area: finite(entry['area'], `${where}.area`),
+    }
+  })
+}
+
 function solidStressesOf(
   femrsModel: Pick<FemrsModel, 'solidStresses'>,
   model: AnalysisModel,

@@ -75,6 +75,6 @@ test('生产源码里不出现旧 MemberKind（迁移映射表除外）', () => 
 test('MEMBER_KINDS 恰好是 3 个几何维度', async () => {
   const { MEMBER_KINDS, SURFACE_BEHAVIORS } = await import('./document.ts')
   assert.deepEqual([...MEMBER_KINDS], ['frame', 'surface', 'solid'])
-  assert.deepEqual([...SURFACE_BEHAVIORS], ['shell', 'plate', 'membrane', 'none'])
+  assert.deepEqual([...SURFACE_BEHAVIORS], ['shell', 'plate', 'membrane', 'tension-membrane', 'none'])
 })
 

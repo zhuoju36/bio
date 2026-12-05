@@ -112,6 +112,7 @@ function twoStageDocument(overrides: {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [MATERIAL],
     groups: [],
     supports: [{ id: 5, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],

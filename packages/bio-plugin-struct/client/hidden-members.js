@@ -28,7 +28,12 @@ export function memberCategoryOfRecord(member, documentMember) {
   if (docKind === 'solid') return 'solid'
   if (docKind === 'surface') return 'surface'
   const type = typeof member?.type === 'string' ? member.type : ''
-  if (type.startsWith('shell') || type.startsWith('plate') || type.startsWith('membrane')) {
+  if (
+    type.startsWith('shell') ||
+    type.startsWith('plate') ||
+    type.startsWith('membrane') ||
+    type.startsWith('tension-membrane')
+  ) {
     return 'surface'
   }
   return 'frame'

@@ -48,8 +48,21 @@ function caseWith(segments, extra = {}) {
   return { localEndForces: endForceTable(segments), ...extra }
 }
 
-test('分量清单：位移在前 + 六个内力；未知值一律拒绝', () => {
-  assert.deepEqual([...RESULT_COMPONENTS], ['displacement', 'N', 'V_y', 'V_z', 'T', 'M_y', 'M_z'])
+test('分量清单：位移在前 + 张拉膜膜力 + 六个内力；未知值一律拒绝', () => {
+  assert.deepEqual([...RESULT_COMPONENTS], [
+    'displacement',
+    'Nx',
+    'Ny',
+    'Nxy',
+    'N',
+    'V_y',
+    'V_z',
+    'T',
+    'M_y',
+    'M_z',
+  ])
+  assert.equal(componentUnitSymbol('Nx'), 'kN/m')
+  assert.equal(componentKind('Nx'), 'forcePerLength')
   assert.equal(isResultComponent('M_z'), true)
   assert.equal(isResultComponent('MZ'), false)
   assert.equal(isResultComponent(undefined), false)

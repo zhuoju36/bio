@@ -49,7 +49,13 @@ export const GROUP_BATCH_FIELD_OPTIONS = Object.freeze([
 ])
 
 /** 面刚度行为（与文档契约 `SURFACE_BEHAVIORS` 同一组值）。 */
-export const GROUP_BATCH_SURFACE_BEHAVIORS = Object.freeze(['shell', 'plate', 'membrane', 'none'])
+export const GROUP_BATCH_SURFACE_BEHAVIORS = Object.freeze([
+  'shell',
+  'plate',
+  'membrane',
+  'tension-membrane',
+  'none',
+])
 
 /** 端部释放自由度（与 `RELEASE_DOFS` 同一组值 / 顺序）。 */
 export const GROUP_BATCH_RELEASE_DOFS = Object.freeze(['ux', 'uy', 'uz', 'rx', 'ry', 'rz'])

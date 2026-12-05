@@ -581,18 +581,40 @@ export function memberAnchorKindAt(
  *    （`surface-behavior-plate-not-implemented`，等内核接通）；
  *  - `membrane`：只要膜、不要弯曲 —— **P1 fail-closed**
  *    （`surface-behavior-membrane-not-implemented`，等定向膜单元）；
+ *  - `tension-membrane`：**张拉膜（只拉 + 预张力 + 几何非线性）**，派生
+ *    `tension-membrane4`（P4-B）。与 `membrane` 的区别：
+ *    1. **只拉**：拉为正、受压方向按元素级主动集判松弛（`f_int = 0`，不产生压力）；
+ *    2. **预张力**：面截面的 `prestrainX` / `prestrainY`（面内无应力应变，负值 =
+ *       预张）给平膜提供横向刚度（几何刚度），因此张拉膜可以承受风压 / 自重；
+ *    3. **只有非线性静力**：线性 / 模态 / 屈曲 / P-Δ / 时程 / 弧长都显式拒绝
+ *       （`tension-membrane-requires-nonlinear`），不静默按线弹膜算；
+ *    4. **元素级松弛，不是褶皱（wrinkle）模型**：拉压混合时受压方向不会被单独
+ *       卸掉（真实膜会起皱），结果里以 `slack` 标记 + 报告说明。
  *  - `none`：**不派生任何单元**（不贡献刚度 / 质量），只把面荷载按导荷规则
  *    传到周边框架与节点上。对标 SAP2000 的 `Area property = None` 与
- *    3D3S 的"导荷载虚面"。导荷结果必须可用：导荷路径不成立时派生显式失败，
+ *    3D3S 的"导荷载虚面"。导荷结果必须成立：导荷路径不成立时派生显式失败，
  *    不会静默丢荷载。
  *
  * `none` 取代了 v4 的 `DocumentMember.behavior: 'load-only'`（字段已删除）。
- * `plate` / `membrane` / `shell` 描述的是**单元刚度构成**，不是结构角色，
- * 属于通用层合法词汇。
+ * `plate` / `membrane` / `tension-membrane` / `shell` 描述的是**单元刚度构成**，
+ * 不是结构角色，属于通用层合法词汇。
  */
-export const SURFACE_BEHAVIORS = ['shell', 'plate', 'membrane', 'none'] as const
+export const SURFACE_BEHAVIORS = ['shell', 'plate', 'membrane', 'tension-membrane', 'none'] as const
 
 export type SurfaceBehavior = (typeof SURFACE_BEHAVIORS)[number]
+
+/**
+ * **张拉膜**行为（只拉 + 预张力 + 几何非线性，P4-B）。
+ *
+ * 单独导出而不是让各处写字符串字面量：派生、校验、结果、UI 四处都按它判断
+ * "这个面是不是张拉膜"，一处拼错就会让"用户以为选了张拉膜、实际按 shell 算"。
+ */
+export const TENSION_MEMBRANE_SURFACE_BEHAVIOR = 'tension-membrane' as const
+
+/** 运行时值是否**张拉膜**行为（`surface.behavior === 'tension-membrane'`）。 */
+export function isTensionMembraneSurfaceBehavior(value: unknown): boolean {
+  return value === TENSION_MEMBRANE_SURFACE_BEHAVIOR
+}
 
 /** 面构件没有显式声明行为时的缺省值（不写进文档）。 */
 export const DEFAULT_SURFACE_BEHAVIOR: SurfaceBehavior = 'shell'
@@ -2156,6 +2178,25 @@ export interface FrameSection {
  *
  * 面刚度只需要 `E·t` / `E·t³/(12(1−ν²))`；part 的几何在这里只是**厚度来源**
  * 与材料归属，不是可当框架截面用的 `A/Iu/Iv/J`。
+ *
+ * ## 张拉膜预张力（`prestrainX` / `prestrainY`，P4-B）
+ *
+ * 只有 `surface.behavior = 'tension-membrane'` 的构件会读这两个字段；其它行为
+ * 引用带预张力的面截面是**校验错误**（`surface-prestrain-requires-tension-membrane`），
+ * 不静默忽略——否则用户以为设置了预张力、实际按零预张的壳/膜算。
+ *
+ * **口径（必须与内核一致）**：
+ *
+ *  - 它们是**面内初始（无应力）应变**，无量纲，沿面截面局部坐标 `x / y`
+ *    （派生到单元后是单元局部 `e1 / e2`）；
+ *  - **负值 = 预张**（与 `cable` 构件的 `prestrain` 同号）：无应力尺寸比几何
+ *    尺寸短，受约束时产生拉应力；
+ *  - 预张力（单位宽度，N/m）按材料弹性换算：
+ *    等双轴预张 `εx₀ = εy₀ = −ε` 时 `N₀ = E·t·ε/(1−ν)`；
+ *    单轴预张（`εy₀ = 0`）时 `N₀x = E·t·ε/(1−ν²)`。
+ *    其中 `E` / `ν` 取 part 的 `materialId` 指向的材料，`t` 是 `thickness`；
+ *  - 省略 = 0（无预张力）。缺省时文档逐位不变（不写键）。
+ *  - 每一个分量必须有限且 `> −1`（`−1` 对应零尺寸的无应力长度）。
  */
 export interface SurfaceSection {
   readonly id: string
@@ -2165,6 +2206,17 @@ export interface SurfaceSection {
   readonly parts: readonly SectionPart[]
   /** 板厚（米），必须与 part 几何一致。 */
   readonly thickness: number
+  /**
+   * 面内**初始（无应力）应变 x 分量**（无量纲，**负值 = 预张**）。
+   *
+   * 只有 `surface.behavior = 'tension-membrane'` 的构件会读它；见接口文档
+   * "张拉膜预张力"的换算口径。省略 = 0。
+   */
+  readonly prestrainX?: number
+  /**
+   * 面内**初始（无应力）应变 y 分量**（无量纲，**负值 = 预张**）。省略 = 0。
+   */
+  readonly prestrainY?: number
 }
 
 /** 派生截面特性（ADR-0059 §4）。**不是文档真值**：加载 / 保存时由 parts 重算。 */

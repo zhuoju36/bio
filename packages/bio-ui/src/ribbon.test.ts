@@ -1049,7 +1049,7 @@ test('功能区：平台默认选项卡顺序 —— 对象页签在定义与荷
     return typeof tab?.title === 'function' ? tab.title() : tab?.title
   }
   assert.equal(titleOf('nodes'), '节点')
-  assert.equal(titleOf('frames'), '框架')
+  assert.equal(titleOf('frames'), '框架与索')
   assert.equal(titleOf('surfaces'), '面')
   assert.equal(titleOf('solids'), '体块')
   assert.equal(titleOf('links'), '连接')

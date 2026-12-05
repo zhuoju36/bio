@@ -169,6 +169,7 @@ function beamDocumentSource(
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [{ ...MATERIAL, id: MATERIAL_ID }],
     groups: [],
     patterns: [],

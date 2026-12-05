@@ -138,6 +138,9 @@ export function memberAcceptsLoad(kind, type, member) {
     // 只导荷面不派生单元：温度是单元级约束应变，没有承载它的单元，
     // 派生会报 temperature-member-not-derived。这里就不算作可用目标。
     if (member?.surface?.behavior === 'none') return false
+    // 张拉膜（P4-B）：内核 tension_membrane4 的温度入口显式 NOT_IMPLEMENTED
+    // （TL 下温度自由应变的客观性未实现），不给假入口。
+    if (member?.surface?.behavior === 'tension-membrane') return false
     // 三角壳（surface 3 个角点 → shell3）内核 setShellTemperature 走默认实现
     // 报 NOT_IMPLEMENTED；同样的"目标种类对、单元能力不对"不提供假入口。
     // v7 构件的角点在 `joints`，v6 形状在 `corners`。
@@ -158,7 +161,10 @@ export function memberAcceptsLoad(kind, type, member) {
     if (isFrameKind(kind)) return true
     if (!isSurfaceKind(kind)) return false
     const behavior = member?.surface?.behavior
-    return behavior !== 'plate' && behavior !== 'none'
+    // 张拉膜的预张力是**面截面属性**（prestrainX / prestrainY），不是按工况
+    // 施加的应变荷载；内核虽有 setElementInitialStrain2D，但适配层没有把
+    // 应变荷载接到张拉膜（两者会互相覆盖）。不给假入口。
+    return behavior !== 'plate' && behavior !== 'none' && behavior !== 'tension-membrane'
   }
   if (type === 'line') {
     return isFrameKind(kind)

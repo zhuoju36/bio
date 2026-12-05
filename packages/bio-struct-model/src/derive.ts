@@ -40,6 +40,8 @@ import {
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
+  TENSION_MEMBRANE4_ELEMENT_TYPE,
+  TENSION_MEMBRANE_SURFACE_BEHAVIOR,
   caseAnalysisType,
   describeSurfacePlanarity,
   inspectSurface,
@@ -620,7 +622,8 @@ function memberSurfaceBehavior(member: StructMember): SurfaceBehavior {
   if (!isSurfaceBehavior(behavior)) {
     throw new Error(
       `surface-behavior-unknown: 构件 ${member.id}（${member.kind}）的 surface.behavior=` +
-        `${describeValue(behavior)} 不被派生识别；可用值：shell / plate / membrane / none（省略 = shell）。` +
+        `${describeValue(behavior)} 不被派生识别；可用值：shell / plate / membrane / ` +
+        `tension-membrane / none（省略 = shell）。` +
         'behavior 决定面派生什么单元（或只导荷），未知值不能被静默当成默认值。',
     )
   }
@@ -810,6 +813,50 @@ function plateMembraneTypeFor(
       '或把该面的行为改回 shell（完整壳在这些路径上的支持范围更宽）。',
   )
 }
+/**
+ * 面行为 `tension-membrane`（P4-B 张拉膜）的**单元类型选型与分析路径门禁**。
+ *
+ * 张拉膜只有一个单元类型 `tension-membrane4`（4 结点、3 平动 / 结点），
+ * 且**只允许 nonlinear-static**：
+ *
+ * | 分析类型 | 结果 |
+ * |---|---|
+ * | `nonlinear-static` | `tension-membrane4`（几何非线性 Newton + 只拉主动集） |
+ * | 其它（linear / modal / p-delta / buckling / time-history / arc-length …） | 显式失败 |
+ *
+ * 为什么**弧长法也不行**：内核张拉膜只接在 `solve_static_nonlinear` 的力控制
+ * Newton 路径上（`Model::ensure_no_tension_membrane` 对弧长入口也返回
+ * NOT_IMPLEMENTED）；把弧长工况派生成张拉膜只会在求解时崩，不如在派生期点名。
+ *
+ * 三角面（3 角点）显式拒绝：内核只有四边形 TL 膜（`tension_membrane4`），
+ * 三角张拉膜尚未实现。静默改成四边形会改变几何与质量分布。
+ */
+function tensionMembraneTypeFor(
+  member: StructMember,
+  analysisType: AnalysisType,
+  cornerCount: 3 | 4,
+): string {
+  if (cornerCount === 3) {
+    throw new Error(
+      `surface-behavior-tension-membrane-triangle-unsupported: 构件 ${member.id} 是三角面` +
+        '（3 个角点），但张拉膜只实现了**四边形** TL 膜（内核 tension-membrane4，4 结点）。' +
+        '三角张拉膜尚未实现——把 3 个角点改成 4 个（或把该面细分成四边形网格）后再用张拉膜；' +
+        '不要把它当成 membrane / shell（那会按双向线弹算，丢掉只拉与预张力语义）。',
+    )
+  }
+  if (analysisType !== 'nonlinear-static') {
+    throw new Error(
+      `surface-behavior-tension-membrane-analysis-unsupported: 构件 ${member.id} 是面，刚度行为 ` +
+        `tension-membrane（张拉膜），但本次派生声明的分析类型是 ${analysisType}：` +
+        '张拉膜的"张紧 ⇄ 松弛"切换与预张力释放只在**几何非线性静力**（nonlinear-static）' +
+        '的 Newton 路径上追踪；线性 / 模态 / 屈曲 / P-Δ / 时程 / 弧长要么把它当成不追踪' +
+        '松弛的线弹膜，要么根本没有只拉状态量。请把该工况改成 nonlinear-static；' +
+        '需要线性小变形膜请把行为改成 membrane（membrane4 / membrane4-corotational）。',
+    )
+  }
+  return TENSION_MEMBRANE4_ELEMENT_TYPE.id
+}
+
 /** 只导荷的面不该走到单元选型（派生入口已跳过）；被直接调用时显式失败。 */
 function surfaceNoneHasNoElement(member: StructMember): Error {
   return new Error(
@@ -1405,6 +1452,66 @@ function shellProps(
     // 见 SHELL_DEFAULT_POISSON：壳必须有一个 ν，材料没给时写 0.2 并留痕。
     nu: material.nu ?? SHELL_DEFAULT_POISSON,
   }
+}
+
+/**
+ * 张拉膜的面内**预张力**（`SurfaceSection.prestrainX/Y`）读取 + 校验。
+ *
+ * 口径见 `SurfaceSection` 的接口文档：无量纲**无应力应变**、**负值 = 预张**、
+ * 沿面截面局部 x / y。派生只做"存在性 / 有限性 / > −1"的机械校验；换算成
+ * 单位宽度预张力是材料与厚度的事，留给说明/报告，不写回 IR（IR 只带应变）。
+ *
+ * 派生是公开入口（文档校验器不一定在每个路径上跑），所以这里再挡一次：
+ * 非有限 / ≤ −1 直接失败，绝不把 NaN 写进单元属性。
+ */
+function tensionMembranePrestrain(
+  member: StructMember,
+  section: SurfaceSection,
+): readonly [number, number] {
+  const raw: readonly unknown[] = [section.prestrainX, section.prestrainY]
+  const names = ['prestrainX', 'prestrainY'] as const
+  const out: [number, number] = [0, 0]
+  for (let i = 0; i < 2; i += 1) {
+    const value = raw[i]
+    if (value === undefined) continue
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(
+        `surface-tension-membrane-prestrain-invalid: 构件 ${member.id} 引用的面截面 ` +
+          `${section.name}（id ${section.id}）的 ${names[i]}=${describeValue(value)} 非法：` +
+          '张拉膜预张力是面内**无应力应变**（无量纲有限数，负值 = 预张）。',
+      )
+    }
+    if (value <= -1) {
+      throw new Error(
+        `surface-tension-membrane-prestrain-invalid: 构件 ${member.id} 引用的面截面 ` +
+          `${section.name}（id ${section.id}）的 ${names[i]}=${value} 必须 > −1：` +
+          '初始应变 −1 对应零尺寸的无应力构形，张拉膜无法定义。',
+      )
+    }
+    out[i] = value
+  }
+  return out
+}
+
+/**
+ * 非张拉膜行为引用**带预张力**的面截面 → 显式失败。
+ *
+ * 预张力只对张拉膜有语义：壳 / 板 / 普通膜读不到它，静默忽略会让用户以为
+ * "设了预张力"、实际按零预张的线弹单元算。文档校验器会报同类 error；派生是
+ * 公开入口，所以这里再挡一次。
+ */
+function assertNoSurfacePrestrain(member: StructMember, section: SurfaceSection): void {
+  const has =
+    (section.prestrainX !== undefined && section.prestrainX !== 0) ||
+    (section.prestrainY !== undefined && section.prestrainY !== 0)
+  if (!has) return
+  throw new Error(
+    `surface-prestrain-requires-tension-membrane: 构件 ${member.id}（${member.kind}）的面刚度行为是 ` +
+      `${memberSurfaceBehavior(member)}，但它引用的面截面 ${section.name}（id ${section.id}）` +
+      '带 prestrainX / prestrainY（张拉膜预张力）。预张力只对 behavior=tension-membrane 生效；' +
+      '壳 / 板 / 普通膜读不到它，静默忽略会让"设了预张力"与"实际零预张"同时成立。' +
+      '请把该面的行为改成 tension-membrane，或清掉该截面的预张力字段。',
+  )
 }
 
 /* ─────────────── 变截面：桩号 → 分段截面（阶梯化）─────────────── */
@@ -2014,6 +2121,8 @@ export const DEFAULT_RULES: DerivationRules = {
           return plateMembraneTypeFor(member, 'plate', analysisType, cornerCount)
         case 'membrane':
           return plateMembraneTypeFor(member, 'membrane', analysisType, cornerCount)
+        case 'tension-membrane':
+          return tensionMembraneTypeFor(member, analysisType, cornerCount)
       }
     }
     if (isSolidKind(member.kind)) {
@@ -2084,6 +2193,21 @@ export const DEFAULT_RULES: DerivationRules = {
             `${section.name}（id ${section.id}）；面构件必须引用面截面（surfaceSections）。`,
         )
       }
+      // 张拉膜（P4-B）：同一套壳 props（E / ν / thickness / density），另加
+      // 面内**预张力**（来自面截面的 prestrainX/Y，无量纲、负值 = 预张）。
+      // 只对 tension-membrane 读：其它行为引用带预张力的截面由文档校验报 error，
+      // 这里再挡一次（派生是公开入口）。
+      if (memberSurfaceBehavior(member) === TENSION_MEMBRANE_SURFACE_BEHAVIOR) {
+        const [prestrainX, prestrainY] = tensionMembranePrestrain(member, section)
+        return {
+          ...shellProps(member, section, material),
+          // 零预张不写键：缺省 / 0 的张拉膜 IR 逐位不变。
+          ...(prestrainX === 0 ? {} : { prestrainX }),
+          ...(prestrainY === 0 ? {} : { prestrainY }),
+        }
+      }
+      // 非张拉膜行为引用带预张力的面截面：显式失败（不静默忽略预张力）。
+      assertNoSurfacePrestrain(member, section)
       return shellProps(member, section, material)
     }
     if (!isFrameKind(member.kind)) {
