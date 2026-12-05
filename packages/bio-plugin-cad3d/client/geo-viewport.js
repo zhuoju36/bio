@@ -357,6 +357,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const element = view?.domElement ?? renderer?.domElement
   /** 生成曲面的内核网格会话（P172）；测试/无内核环境下可以为空。 */
   const surfaceSession = options.surfaceSession ?? null
+  /**
+   * 中性 Brep 显示网格的解析器（M2-B）：返回三角化调度器缓存里的网格，或 null。
+   * 视口不 fetch、不写文档；缓存失效（几何变了）由调度器/本函数一起兜住。
+   */
+  const brepMeshSource = options.brepMesh ?? null
+  function brepMeshFor(id, brep) {
+    if (typeof brepMeshSource === 'function') {
+      try {
+        return brepMeshSource(id, brep) ?? null
+      } catch {
+        return null
+      }
+    }
+    if (brepMeshSource instanceof Map) return brepMeshSource.get(id) ?? null
+    return null
+  }
   /** P4：合批开关/阈值来自覆盖层创建参数（重建的 options 是重建参数，不是这些）。 */
   const surfaceBatchEnabled = options.surfaceBatch !== false
   const surfaceBatchThreshold = Number.isInteger(options.surfaceBatchThreshold)
@@ -496,6 +512,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       // 命名视图（P212）：没有视口时相机状态不可读写，接口保持可调用。
       cameraState: () => null,
       setCameraState: () => ({ ok: false, message: '三维视口尚未就绪，无法加载视图。' }),
+      // M2-B：没有视口时不调度/不画，但接口保持可调用（不抛异常）。
+      collectBrepTessellationCandidates: () => [],
+      updateBrepMesh: () => false,
+      brepMeshInfo: () => ({ cached: false, triangleCount: 0, vertexCount: 0 }),
+      brepVisualInfo: () => ({
+        objects: 0,
+        meshObjects: 0,
+        bboxPicks: 0,
+        batched: false,
+        batchedEntry: false,
+      }),
     }
   }
 
@@ -4867,6 +4894,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         ? (object) => curveDisplaySegments(document, object)
         : undefined,
       curveCull: useCurveLod ? (object) => curveIsSubPixel(document, object) : undefined,
+      // M2-B：三角化网格是显示缓存；单对象增量重建与全量重建同一口径。
+      brepMesh: brepMeshFor,
     })
   }
 
@@ -5538,6 +5567,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         ? (object) => curveDisplaySegments(document, object)
         : undefined,
       curveCull: useCurveLod ? (object) => curveIsSubPixel(document, object) : undefined,
+      // M2-B：三角化网格到达后，brep 从 data.breps（bbox 占位）切到 data.meshes。
+      brepMesh: brepMeshFor,
     })
     curveRenderInfo = { count: 0, ids: [], kinds: [] }
     polylineRenderInfo = { count: 0, entries: [] }
@@ -9141,6 +9172,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     sizeGumball()
     sizeAnnotationLabels()
     scheduleSurfaceLodUpdate()
+    // M2-B：相机变化会改变“哪些 brep 可见/近”；由 index 去抖后重新调度。
+    // 只在填充状态时回调，避免空文档/无 brep 时每次拖动都跑一遍。
+    if (brepMeshSource !== null) options.onCameraChange?.()
     view.requestRender?.()
   }
   view.controls?.addEventListener?.('change', onControlsChange)
@@ -9375,6 +9409,194 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return digest
   }
 
+  /* ── M2-B：中性 Brep 显示三角化（视锥候选 + 网格到达增量切换） ── */
+
+  /**
+   * 视口可见的 Brep 候选（按优先级排序，最多 `limit` 个）。
+   *
+   * "可见"= 选中（无论是否在视锥内）或包围盒与当前视锥相交；优先级 =
+   * 选中优先，其次相机距离近者优先。给调度器的 `maxTriangles` 按屏幕像素做
+   * 粗 LOD：远处的 brep 不值得花 12 万三角形，近处才给满预算。
+   *
+   * 已缓存网格的 brep 不返回（避免每帧重复排队）；文档不是几何文档时返回 []。
+   */
+  function collectBrepTessellationCandidates(options = {}) {
+    const settings = isRecord(options) ? options : {}
+    const limit = Number.isInteger(settings.limit) ? Math.max(0, settings.limit) : 24
+    if (limit === 0 || !isArchDocument(lastDocument) || camera === undefined) return []
+    const selected = new Set(
+      Array.isArray(settings.selectedIds) ? settings.selectedIds : selectedIdList,
+    )
+    const frustum = new THREE.Frustum()
+    const projection = new THREE.Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    )
+    frustum.setFromProjectionMatrix(projection)
+    const candidates = []
+    for (const object of lastDocument.objects) {
+      if (!isRecord(object) || object.kind !== 'brep') continue
+      if (brepMeshFor(object.id, object.brep) !== null) continue
+      const bounds = isRecord(object.bounds) ? object.bounds : null
+      if (
+        bounds === null ||
+        !Array.isArray(bounds.min) ||
+        !Array.isArray(bounds.max) ||
+        bounds.min.length < 3 ||
+        bounds.max.length < 3
+      ) {
+        continue
+      }
+      const style = effectiveGeoStyle(lastDocument, object)
+      if (style.visible !== true) continue
+      const isSelected = selected.has(object.id)
+      const box = new THREE.Box3(
+        new THREE.Vector3(bounds.min[0], bounds.min[1], bounds.min[2]),
+        new THREE.Vector3(bounds.max[0], bounds.max[1], bounds.max[2]),
+      )
+      if (!isSelected && !frustum.intersectsBox(box)) continue
+      const center = box.getCenter(new THREE.Vector3())
+      const distance = camera.position.distanceTo(center)
+      const size = box.getSize(new THREE.Vector3()).length()
+      const unit = worldPerPixel(center)
+      const pixels = unit > 0 ? size / unit : Infinity
+      // LOD 粗档：屏幕上越大越值得细分；远离相机时先给 3 万三角形。
+      const maxTriangles = pixels >= 220 ? 120_000 : pixels >= 80 ? 60_000 : 30_000
+      candidates.push({
+        id: object.id,
+        brep: object.brep,
+        priority: isSelected ? -1e9 + distance : distance,
+        distance,
+        pixels,
+        selected: isSelected,
+        maxTriangles,
+      })
+    }
+    candidates.sort((left, right) => left.priority - right.priority)
+    return candidates.slice(0, limit)
+  }
+
+  /**
+   * 单个 Brep 的三角化网格到达：**只替换这个对象的视觉**，不重建全场景。
+   *
+   * 两条路径与全量重建保持一致：
+   *  - 合批生效（大文档）：把网格作为新的合批条目加入/原地更新，刷新拾取代理；
+   *  - 未合批（小文档）：dispose 该 id 的 bbox 占位/旧网格，再用同一套
+   *    `addVisualFromData` 补回真实网格。
+   * 返回 false 表示没画（不可见/坏网格/对象已删），调用方保留 bbox 状态。
+   */
+  function updateBrepMesh(id) {
+    if (disposed || !isArchDocument(lastDocument) || typeof id !== 'string') return false
+    const object = findObject(lastDocument, id)
+    if (object === undefined || object.kind !== 'brep') return false
+    const style = effectiveGeoStyle(lastDocument, object)
+    if (style.visible !== true) return false
+    const mesh = brepMeshFor(id, object.brep)
+    if (!isRecord(mesh)) return false
+    const positions = Array.isArray(mesh.positions) ? mesh.positions : null
+    const indices = Array.isArray(mesh.indices) ? mesh.indices : null
+    if (positions === null || indices === null) return false
+    if (positions.length < 9 || positions.length % 3 !== 0) return false
+    if (indices.length < 3 || indices.length % 3 !== 0) return false
+    const positionArray = Float32Array.from(positions)
+    const indexArray = Uint32Array.from(indices)
+    const normals =
+      Array.isArray(mesh.normals) && mesh.normals.length === positionArray.length
+        ? Float32Array.from(mesh.normals)
+        : null
+    const selectedSet = new Set(selectedIdList)
+    const definition = {
+      id,
+      kind: 'brep',
+      locked: style.locked === true,
+      ...(typeof style.color === 'string' ? { color: style.color } : {}),
+      positions: positionArray,
+      indices: indexArray,
+      ...(normals === null ? {} : { normals }),
+    }
+    // 1) 大文档：加入/更新曲面合批（与全量重建的候选/条目工厂同一条路径）。
+    if (surfaceBatchActive && surfaceBatch !== null) {
+      const built = meshEntryFromDefinition(definition, selectedSet)
+      if (built.entry !== null) {
+        const status = surfaceBatch.updateEntry(built.entry)
+        if (status === 'missing') surfaceBatch.addEntry(built.entry)
+        surfaceEntryById.set(id, built.entry)
+        surfaceBatchIds = new Set(surfaceBatch.entryList().map((entry) => entry.id))
+        surfaceBatch.flush()
+        attachSurfaceBatchObjects()
+        registerSurfaceBatchMaterials()
+        refreshSurfaceBatchPickables()
+        // 子对象拾取/高亮缓存与逐对象路径同口径（brep 网格同样可读三角形）。
+        meshGeometryById.set(id, {
+          positions: positionArray,
+          indices: indexArray,
+          normals: normals ?? undefined,
+          topology: buildMeshTopology(positionArray, indexArray),
+        })
+        lockedIds.delete(id)
+        if (style.locked === true) lockedIds.add(id)
+        surfaceIncrementalUpdates += 1
+        view.requestRender?.()
+        return true
+      }
+    }
+    // 2) 小文档/合批失败：逐对象替换（bbox 占位 → 真实网格）。
+    disposeObjectVisuals(id)
+    const data = buildOnlyDrawData(lastDocument, new Set([id]))
+    // 与全量重建同一套选中规则：锁定对象不进入选中高亮。
+    const added = addVisualFromData(
+      data,
+      id,
+      (definition) => selectedSet.has(definition.id) && definition.locked !== true,
+    )
+    if (added > 0) {
+      dirtyUpdateCount += 1
+      view.requestRender?.()
+      return true
+    }
+    return false
+  }
+
+  /**
+   * 视口里某 Brep 的**实际绘制对象**摘要（验收/调试）：
+   * bbox 占位是透明拾取盒（colorWrite=false）+ 线框，真实网格是可见 Mesh；
+   * 合批生效时对象不在 `objectsById` 里，由 `batched`/`batchedEntry` 表示。
+   */
+  function brepVisualInfo(id) {
+    const objects = objectsById.get(id) ?? []
+    let meshObjects = 0
+    let bboxPicks = 0
+    for (const object of objects) {
+      if (object?.isMesh !== true) continue
+      if (object.material?.colorWrite === false) bboxPicks += 1
+      else meshObjects += 1
+    }
+    return {
+      objects: objects.length,
+      meshObjects,
+      bboxPicks,
+      batched: surfaceBatchIds.has(id),
+      batchedEntry: surfaceEntryById.has(id),
+    }
+  }
+
+  /** 显示三角化摘要（验收/调试）：是否已缓存、三角数；不触发任何请求。 */
+  function brepMeshInfo(id) {
+    const mesh = brepMeshFor(id)
+    if (!isRecord(mesh)) return { cached: false, triangleCount: 0, vertexCount: 0 }
+    const triangleCount =
+      Number.isFinite(mesh.triangleCount)
+        ? mesh.triangleCount
+        : Math.floor((Array.isArray(mesh.indices) ? mesh.indices.length : 0) / 3)
+    return {
+      cached: true,
+      triangleCount,
+      vertexCount: Math.floor(
+        (Array.isArray(mesh.positions) ? mesh.positions.length : 0) / 3,
+      ),
+    }
+  }
+
   return {
     dispose() {
       if (disposed) return
@@ -9441,6 +9663,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     },
     project,
     projectPoint,
+    // M2-B：中性 Brep 显示三角化——视锥候选 + 单对象网格到达切换。
+    collectBrepTessellationCandidates,
+    updateBrepMesh,
+    brepMeshInfo,
+    brepVisualInfo,
     // P312：实体 Gumball/框选需要世界的包围盒与 three 对象（实现在 viewport.js）。
     bodyInfo: (bodyId) => view?.bodyInfo?.(bodyId) ?? null,
     bodyObjects: (ids) => view?.bodyObjects?.(ids) ?? [],

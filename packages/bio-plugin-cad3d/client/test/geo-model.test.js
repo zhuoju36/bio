@@ -2046,6 +2046,66 @@ test('中性 B-Rep：包围盒/中心/轮廓/属性摘要', () => {
   assert.equal(summary.meshLoaded, false)
 })
 
+test('中性 B-Rep（M2-B）：显示三角化缓存到达后从 bbox 占位切到网格', () => {
+  const document = makeBrepDocument(false)
+  const cached = {
+    positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+    normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+    indices: [0, 1, 2],
+    triangleCount: 1,
+  }
+  // 缓存在文档里没有 mesh 字段：仍应画真实网格（显示缓存，不是文档真值）。
+  const data = buildDrawData(document, { brepMesh: new Map([['sf-1', cached]]) })
+  assert.equal(data.breps.length, 0)
+  assert.equal(data.meshes.length, 1)
+  const mesh = data.meshes[0]
+  assert.equal(mesh.kind, 'brep')
+  assert.equal(mesh.triangleCount, 1)
+  assert.equal(mesh.vertexCount, 3)
+  assert.equal(mesh.indices.length, 3)
+  assert.equal(mesh.normals.length, 9)
+  // 几何没变时文档仍没有 mesh（不写回）。
+  assert.equal(document.objects[0].mesh, undefined)
+
+  // resolver 函数（能校验指纹）同样可用；坏网格回退 bbox 占位。
+  const resolved = buildDrawData(document, { brepMesh: () => cached })
+  assert.equal(resolved.meshes.length, 1)
+  const broken = buildDrawData(document, {
+    brepMesh: () => ({ positions: [0, 0, 0], indices: [0, 1, 2] }),
+  })
+  assert.equal(broken.meshes.length, 0)
+  assert.equal(broken.breps.length, 1)
+})
+
+test('中性 B-Rep（M2-B）：属性摘要显示排队/三角化中/三角形数/失败原因', () => {
+  const document = makeBrepDocument(false)
+  const queued = describeObject(document, 'sf-1', { brep: { status: 'queued' } })
+  assert.equal(queued.brepTessellationStatus, 'queued')
+  assert.equal(queued.brepDisplay, 'tessellating')
+
+  const running = describeObject(document, 'sf-1', { brep: { status: 'running' } })
+  assert.equal(running.brepDisplay, 'tessellating')
+
+  const done = describeObject(document, 'sf-1', {
+    brep: { status: 'done', triangleCount: 1234, vertexCount: 620 },
+  })
+  assert.equal(done.brepDisplay, 'mesh')
+  assert.equal(done.meshLoaded, true)
+  assert.equal(done.triangleCount, 1234)
+  assert.equal(done.meshVertexCount, 620)
+
+  const failed = describeObject(document, 'sf-1', {
+    brep: {
+      status: 'error',
+      error: { code: 'geo-geom-tessellate-failed', message: '几何校验失败' },
+    },
+  })
+  assert.equal(failed.brepDisplay, 'bbox-wireframe')
+  assert.equal(failed.meshLoaded, false)
+  assert.equal(failed.brepTessellationError, '几何校验失败')
+  assert.equal(failed.brepTessellationErrorCode, 'geo-geom-tessellate-failed')
+})
+
 test('中性 B-Rep：屏幕空间拾取命中 bbox 线框', () => {
   const document = makeBrepDocument(false)
   const hit = pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 100, y: 50 })

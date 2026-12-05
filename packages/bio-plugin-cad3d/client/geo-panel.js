@@ -841,13 +841,43 @@ function appendProps(doc, root, summary, options = {}) {
         { role: 'brep-bounds' },
       )
     }
-    add(
-      '显示',
+    // M2-B：显示状态区分「已有网格 / 排队 / 三角化中 / 失败保留 bbox」，
+    // 失败给出可读原因；三角形数来自网格本身，不是估算。
+    const tessellationStatus = summary.brepTessellationStatus ?? 'idle'
+    const displayText =
       summary.brepDisplay === 'mesh'
-        ? `显示网格缓存（${summary.triangleCount ?? 0} 三角）`
-        : 'bbox 线框占位（三角化在 M2；导入不被显示阻塞）',
-      { role: 'brep-display' },
+        ? `真实网格（${summary.triangleCount ?? 0} 三角 / ${summary.meshVertexCount ?? '—'} 顶点）`
+        : tessellationStatus === 'queued'
+          ? 'bbox 线框占位（已排队，等待三角化）'
+          : tessellationStatus === 'running'
+            ? 'bbox 线框占位（三角化中…）'
+            : tessellationStatus === 'error'
+              ? 'bbox 线框占位（三角化失败，见下方原因）'
+              : 'bbox 线框占位（可见后自动三角化）'
+    add('显示', displayText, { role: 'brep-display' })
+    add(
+      '三角化',
+      {
+        idle: '未调度（等待可见/缩放后入队）',
+        queued: '排队中',
+        running: '进行中',
+        done: '完成',
+        error: '失败（保留 bbox）',
+      }[tessellationStatus] ?? tessellationStatus,
+      { role: 'brep-tessellation-status' },
     )
+    if (summary.meshLoaded) {
+      add('三角形数', String(summary.triangleCount ?? 0), {
+        role: 'brep-triangle-count',
+        title: '显示网格的三角形数（geom-sidecar 三角化结果；不写文档）',
+      })
+    }
+    if (typeof summary.brepTessellationError === 'string') {
+      add('三角化错误', summary.brepTessellationError, {
+        role: 'brep-tessellation-error',
+        title: '失败时保留 bbox 占位；可修复后重试/等待下次调度',
+      })
+    }
   } else if (summary.kind === 'planar-surface') {
     if (Array.isArray(summary.corners)) {
       add('角点', `${summary.corners.length} 个`)
@@ -1154,6 +1184,7 @@ function appendControlPointProps(doc, root, info) {
  *   surfaceSession?: {getInfo?: Function, subscribe?: Function},
  *   meshSession?: {getInfo?: Function, subscribe?: Function},
  *   brepSession?: {state?: Function, subscribe?: Function},
+ *   brepTessellation?: {info?: Function, subscribe?: Function, statusText?: Function},
  *   filters?: {get?: Function, subscribe?: Function},
  *   subSelection?: {get?: Function, subscribe?: Function},
  *   visibility?: {text?: Function, subscribe?: Function},
@@ -1179,6 +1210,14 @@ export function createGeoObjectsPanel(session, options = {}) {
   const brepSession =
     options.brepSession !== null && typeof options.brepSession === 'object'
       ? options.brepSession
+      : null
+  /**
+   * 中性 Brep 显示三角化调度（M2-B）：属性区显示“排队/三角化中/三角数/失败原因”。
+   * 面板不 fetch、不写文档；网格是否已到达只读调度器的逐 id 状态。
+   */
+  const brepTessellation =
+    options.brepTessellation !== null && typeof options.brepTessellation === 'object'
+      ? options.brepTessellation
       : null
   /** 选择过滤器（P200）：面板只读展示，修改入口是命令/对话框。 */
   const filters =
@@ -1558,12 +1597,17 @@ export function createGeoObjectsPanel(session, options = {}) {
           selectedId === null || typeof meshSession?.getInfo !== 'function'
             ? undefined
             : meshSession.getInfo(selectedId)
+        const brepInfo =
+          selectedId === null || typeof brepTessellation?.info !== 'function'
+            ? undefined
+            : brepTessellation.info(selectedId)
         const summary =
           selectedId === null
             ? null
             : describeObject(state.document, selectedId, {
                 surface: surfaceInfo,
                 mesh: meshInfo,
+                brep: brepInfo,
               })
         if (summary === null) {
           appendPropsHint(doc, props)
@@ -1605,6 +1649,11 @@ export function createGeoObjectsPanel(session, options = {}) {
       // B-rep 结果/显示模式变化时属性区跟着更新。
       const unsubscribeBrep =
         typeof brepSession?.subscribe === 'function' ? brepSession.subscribe(render) : () => {}
+      // M2-B：显示三角化的排队/到达/失败也刷新属性区（不经过几何会话）。
+      const unsubscribeBrepTessellation =
+        typeof brepTessellation?.subscribe === 'function'
+          ? brepTessellation.subscribe(render)
+          : () => {}
       // P200：过滤器/子对象变化不经过几何会话，单独订阅；隐藏隔离文案由
       // index 在文档变化时一并刷新（renderSelectionState 每次 render 都重算）。
       const unsubscribeFilters =
@@ -1635,6 +1684,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         unsubscribeSurface()
         unsubscribeMesh()
         unsubscribeBrep()
+        unsubscribeBrepTessellation()
         unsubscribeFilters()
         unsubscribeSubSelection()
         unsubscribeVisibility()

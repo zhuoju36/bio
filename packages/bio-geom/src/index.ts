@@ -66,3 +66,41 @@ export {
   expandKnots,
 } from './three-dm.ts'
 export type { ThreeDmExportResult, ThreeDmImportResult } from './three-dm.ts'
+
+export {
+  BIO_GEOM_MESH_FORMAT,
+  BIO_GEOM_MESH_VERSION,
+  DEFAULT_TESSELLATE_ANGLE,
+  DEFAULT_TESSELLATE_BATCH_SIZE,
+  DEFAULT_TESSELLATE_DEFLECTION,
+  DEFAULT_TESSELLATE_ENDPOINT,
+  DEFAULT_TESSELLATE_MAX_TRIANGLES,
+  DEFAULT_TESSELLATE_TIMEOUT_MS,
+  brepTessellationKey,
+  createTessellationCache,
+  hashTessellationText,
+  meshByteSize,
+  normalizeTessellateParams,
+  parseMeshLine,
+  parseMeshPayload,
+  tessellateBrep,
+  tessellateBreps,
+  tessellateParamsKey,
+} from './tessellate.ts'
+export type {
+  BioGeomMesh,
+  BioGeomMeshStats,
+  BioGeomTessellateParams,
+  NormalizedTessellateParams,
+  TessellateBatchEntry,
+  TessellateBrepInput,
+  TessellateBrepResult,
+  TessellateClientOptions,
+  TessellateError,
+  TessellationCache,
+  TessellationCacheOptions,
+  TessellationCacheStats,
+  TessellationFetch,
+  TessellationFetchInit,
+  TessellationFetchResponse,
+} from './tessellate.ts'
