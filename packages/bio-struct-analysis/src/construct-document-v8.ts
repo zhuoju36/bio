@@ -1,20 +1,22 @@
 /**
- * **坐标形状（v6 合同）→ v7 文档**的构造核心 + v7 → v6 只读视图。
+ * **坐标几何 → v8 文档**的构造核心 + v8 → v6 只读校验视图。
  *
- * ## 为什么还保留 v6 形状
+ * ## 为什么还保留坐标形状
  *
- * v7 文档以 `joints[]` 为唯一几何来源，构件只存 joint id。但"新建"（最小工程
+ * v8 文档以 `joints[]` 为唯一几何来源，构件只存 joint id。但"新建"（最小工程
  * 模型）与测试夹具仍用坐标描述几何（可读性最好，图纸提取 / 参数化生成也天然
- * 产出坐标）。{@link documentV7FromV6Shape} 是**坐标形状 → joints 的唯一构造
- * 实现**：最小模型构造（`normalizeDocumentV7`）、测试夹具都经它落成 v7。
- * 它不是兼容层：v4 / v5 / v6 **文件**的打开路径已删除（打开只接受 v7），
- * 这里只接受内存里已补齐成 v6 形状的文档对象。
+ * 产出坐标）。{@link documentV8FromCoordinates} 是**坐标 → joints 的唯一构造
+ * 实现**：最小模型构造、测试夹具都经它落成 v8。
+ *
+ * **它不是兼容层**：v7 / v6 **文件**的打开路径已删除（打开只接受 v8），构造
+ * 输入必须已经是 v8 的材料 / 截面定义；构造只负责把构件几何坐标落成 joint。
  *
  * ## v6 只读视图
  *
- * {@link toV6View} 把 v7 投影回 v6 形状，只用于**打开校验边界**（v7 校验器之外
- * 的荷载 / 工况 / 定义级内容规则仍只有 v6 实现）与测试对拍。产品编辑 / 派生 /
- * 显示路径不得经过它（`scripts/check-no-v6.mjs` 守护）。
+ * {@link toV6View} 把 v8 的**拓扑 / 荷载 / 工况**投影回 v6 形状，只用于打开
+ * 校验边界补齐仍只有 v6 实现的内容规则。截面 / 材料定义**不投影**：v8 的定义
+ * 由 {@link validateProjectDocumentV8} 自己校验；投影里置空可避免 v6 用旧口径
+ * 重复报错。产品编辑 / 派生 / 显示路径不得经过它（`scripts/check-no-v6.mjs` 守护）。
  *
  * ## 纯函数
  *
@@ -24,7 +26,7 @@
 
 import {
   FORMAT_VERSION,
-  FORMAT_VERSION_V7,
+  FORMAT_VERSION_V8,
   NODE_SNAP_TOLERANCE,
   isLocalAxesShape,
   nodeKey,
@@ -33,22 +35,60 @@ import {
 import type {
   DocumentLink,
   DocumentMember,
-  DocumentMemberV7,
+  DocumentMemberV8,
   DocumentRigidLinkV7,
   Group,
   GroupV7,
   Joint,
   JointSupport,
+  LoadPattern,
   LoadPatternV7,
   LocalAxes,
   MemberEnd,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   Support,
   SurfaceCorners,
 } from './document.ts'
 import type { DocumentIssue } from './validate-document.ts'
+
+/**
+ * 构造输入里的构件：v8 的构件属性 + v6 风格的坐标几何字段。
+ *
+ * 只用于"新建 / 测试夹具"这一侧；它**不是**可打开的文件形状，也不接受 v7 构件
+ * （v7 的坐标早已落成 joints，没有 points/corners/vertices）。
+ */
+export type CoordinateMemberV8 = Omit<DocumentMemberV8, 'joints'> & {
+  readonly points?: readonly Point3[]
+  readonly corners?: readonly Point3[]
+  readonly vertices?: readonly Point3[]
+}
+
+/**
+ * 构造输入文档：材料 / 截面 / 构件属性都已是 v8 定义，只有构件几何用坐标描述。
+ *
+ * `formatVersion` 省略或为 v6 标记（构造输入，不是文件版本）；构造结果的
+ * `formatVersion` 恒为 {@link FORMAT_VERSION_V8}。
+ */
+export interface DocumentV8CoordinateSource
+  extends Omit<
+    ProjectDocumentV8,
+    'formatVersion' | 'joints' | 'nextJointId' | 'members' | 'groups' | 'patterns'
+  > {
+  readonly formatVersion?: typeof FORMAT_VERSION_V8 | typeof FORMAT_VERSION
+  readonly members: readonly CoordinateMemberV8[]
+  /** v6 形状的支座（构造时折叠进 `joints[].support` / `csys`）。 */
+  readonly supports?: readonly Support[]
+  /** v6 形状的两结点连接（构造时并入 `members` 的 `kind: 'link'`）。 */
+  readonly links?: readonly DocumentLink[]
+  /** v6 的孤立结点坐标（构造后由未被引用的 joint 表达）。 */
+  readonly isolatedNodes?: readonly Point3[]
+  /** v6 形状的编组（nodeRefs 坐标 → jointIds）。 */
+  readonly groups?: readonly Group[]
+  /** v6 形状的荷载样式（nodal / displacement 按 member + end 锚定）。 */
+  readonly patterns?: readonly LoadPattern[]
+}
 
 /** 普通对象守卫（外部 v6 形状文档不可信）。 */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -84,7 +124,7 @@ function formatScalar(value: unknown): string {
  * 这不是"构造报告"：v4 / v5 / v6 文件已不再支持打开，本报告只描述一次**构造**
  * （重复坐标合并、Link 撞号重发）的事实，供夹具与测试复核。
  */
-export interface V6ShapeToV7Report {
+export interface V8ConstructionReport {
   /**
    * 被 1 µm 容差**合并掉**的坐标个数：
    * `全部控制点出现次数 − 唯一 joint 数`。
@@ -107,11 +147,11 @@ export interface V6ShapeToV7Report {
 }
 
 /** 一次坐标形状 → v7 构造的结果。 */
-export interface V6ShapeToV7Result {
-  readonly document: ProjectDocumentV7
+export interface V8ConstructionResult {
+  readonly document: ProjectDocumentV8
   /** 与 `report.issues` 同一份清单。 */
   readonly issues: readonly DocumentIssue[]
-  readonly report: V6ShapeToV7Report
+  readonly report: V8ConstructionReport
 }
 
 /** 结点坐标的运行时守卫（外部 v6 文档不可信）。 */
@@ -205,7 +245,7 @@ interface JointTableBuilder {
  *
  * **id 按调用顺序从 1 递增**，与 `bio-struct-model/src/derive.ts` 的
  * `nodeOf`（`id = nodes.length + 1`）同一口径。调用顺序必须复刻派生的遍历顺序
- * （见 {@link documentV7FromV6Shape}），否则 joint id 会与旧结果里的结点编号错位。
+ * （见 {@link documentV8FromCoordinates}），否则 joint id 会与旧结果里的结点编号错位。
  */
 function addJoint(builder: JointTableBuilder, point: Point3): number {
   builder.occurrences += 1
@@ -292,7 +332,7 @@ function maxV6EntityId(document: Record<string, unknown>): number {
  *
  * 这是"坐标形状 → joints"的**唯一构造核心**：最小模型新建（`normalizeDocumentV7`）
  * 与测试夹具都调用它。旧文件格式（v4 / v5 / v6）的打开路径已删除，本函数只接受
- * 内存里已经补齐成 v6 形状的文档；v7 文档不需要再构造。
+ * 内存里已经补齐成 v6 形状的文档；v8 文档不需要再构造。
  *
  * 纯函数、确定性：同一输入永远得到逐位相同的输出（重复调用幂等）；不改调用方
  * 对象，所有数组都是新数组，属性对象按 v6 的浅拷贝共享（文档层按不可变数据
@@ -340,36 +380,21 @@ function maxV6EntityId(document: Record<string, unknown>): number {
  * （计划 §6）。引用不到的坐标（悬空 `Group.nodeRefs`、坏支座锚点、坏荷载锚点）
  * 不猜、不造假实体，逐条写进 `issues`。
  *
- * @throws 文档不是对象、或 `formatVersion` 不是 6（坐标形状合同的版本号）时。
+ * @throws 文档不是对象、或 `formatVersion` 是 v8（已构造）时。
  */
-export function documentV7FromV6Shape(
-  document: ProjectDocument | ProjectDocumentV7,
-): V6ShapeToV7Result {
-  // v7 原样通过：已经构造好的文档不需要再落一次 joints（测试夹具/调用方常把
-  // `documentV7FromV6Shape` 当“确保是 v7”的幂等入口用）。
-  if (isRecord(document) && document['formatVersion'] === FORMAT_VERSION_V7) {
-    const v7 = document as unknown as ProjectDocumentV7
-    return {
-      document: v7,
-      issues: [],
-      report: {
-        mergedPointCount: 0,
-        jointCount: v7.joints.length,
-        remappedLinkIds: [],
-        issues: [],
-      },
-    }
-  }
+export function documentV8FromCoordinates(
+  document: DocumentV8CoordinateSource,
+): V8ConstructionResult {
   if (!isRecord(document)) {
     throw new Error(
-      `document-malformed: 文档必须是对象（实际 ${describeValue(document)}）；无法构造 v7 文档，请检查文件内容。`,
+      `document-malformed: 文档必须是对象（实际 ${describeValue(document)}）；无法构造 v8 文档，请检查输入。`,
     )
   }
-  if (document['formatVersion'] !== FORMAT_VERSION) {
+  if (document['formatVersion'] === FORMAT_VERSION_V8) {
     throw new Error(
-      `format-version-unsupported: 坐标形状构造只接受 v${FORMAT_VERSION} 形状的文档` +
-        `（实际 ${describeValue(document['formatVersion'])}）；` +
-        'v7 文档不需要构造；v4 / v5 / v6 文件不再支持打开，请重建为 v7 文档。',
+      'format-version-unsupported: documentV8FromCoordinates 只接受坐标几何输入，' +
+        '不接受已构造好的 v8 文档（它的 members 已含 joints）。' +
+        '若要校验 v8 文档，请直接调用 validateProjectDocumentV8。',
     )
   }
 
@@ -652,7 +677,7 @@ export function documentV7FromV6Shape(
     void _target
     jointSupportById.set(joint, mechanics as unknown as JointSupport)
     // 轴基不在这里校验：构造不是校验器，坏形状也原样折进去，由
-    // `validateProjectDocumentV7` 的 `joint-csys-*` 逐条报出（丢弃会让用户
+    // `validateProjectDocumentV8` 的 `joint-csys-*` 逐条报出（丢弃会让用户
     // 看不出"文件里本来有轴"）。
     if (rawAxes !== undefined) jointCsysById.set(joint, rawAxes as LocalAxes)
   }
@@ -833,9 +858,9 @@ export function documentV7FromV6Shape(
     }
   })
 
-  const documentV7 = {
+  const documentV8 = {
     ...restDocument,
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     nextId,
     nextJointId,
     joints: jointsV7,
@@ -843,10 +868,10 @@ export function documentV7FromV6Shape(
     groups: groupsV7,
     patterns: patternsV7,
     ...(rigidLinksV7.length === 0 ? {} : { rigidLinks: rigidLinksV7 }),
-  } as unknown as ProjectDocumentV7
+  } as unknown as ProjectDocumentV8
 
   return {
-    document: documentV7,
+    document: documentV8,
     issues,
     report: { mergedPointCount, jointCount: builder.joints.length, remappedLinkIds, issues },
   }
@@ -865,13 +890,13 @@ export interface ToV6ViewOptions {
 }
 
 /**
- * 把 v7 文档**投影回 v6 形状**（只读视图）。
+ * 把 v8 文档**投影回 v6 形状**（只读视图）。
  *
  * 产品编辑 / 派生 / 显示路径不得经过它（`scripts/check-no-v6.mjs` 守护）：它只
- * 服务**打开校验边界**——v7 校验器之外的荷载 / 工况 / 定义级内容规则仍只有 v6
- * 实现，打开一份 v7 文档时投影一次补齐内容层规则。
+ * 服务**打开校验边界**——v8 校验器之外的荷载 / 工况 / 定义级内容规则仍只有 v6
+ * 实现，打开一份 v8 文档时投影一次补齐内容层规则。
  *
- * 投影规则（与构造严格互逆，往返在几何上无损）：
+ * 投影规则（几何上无损；**截面 / 材料不投影**，见下）：
  *  - `members[].joints` → `points / corners / vertices`（frame 两端、
  *    surface 3/4 角点、solid vertices、link positions）；
  *  - `joints[].support` → `supports[]`（`{kind:'member-end', member, end}`）：
@@ -879,23 +904,25 @@ export interface ToV6ViewOptions {
  *    端点里按"**member id 最小、end 优先 i**"选一个（v6 对同坐标多构件的既有
  *    规范化规则）；找不到构件端点时**报 error issue 并丢弃该支座**，不造假锚点；
  *  - `joints[].csys` → 该支座的 `axes`；**有 csys 但无 support** 的 joint 报
- *    `view-joint-csys-not-representable`（warning：v6 形状无处安放，派生仍按 v7 用）；
+ *    `view-joint-csys-not-representable`（warning：v6 形状无处安放，派生仍按 v8 用）；
  *  - 结点荷载 / 强制位移在视图里**旋转回全局**（v6 语义是全局，ADR-0057 §2）；
  *  - `groups[].jointIds` → `nodeRefs` 坐标（经 `normalizeNodeRefs` 量化 + 排序）；
  *  - 无构件引用的 joint → `isolatedNodes`（坐标）；
+ *  - v8 的 `frameSections` / `surfaceSections` / `materials` **置空**：v8 定义由
+ *    v8 校验器自己校验，v6 不认识 parts / 材料对象；
  *  - `formatVersion` 写回 6。
  *
  */
 export function toV6View(
-  documentV7: ProjectDocumentV7,
+  documentV8: ProjectDocumentV8,
   options: ToV6ViewOptions = {},
 ): ProjectDocument {
   const emit = (issue: DocumentIssue): void => {
     options.onIssue?.(issue)
   }
-  const joints = Array.isArray(documentV7.joints) ? documentV7.joints : []
+  const joints = Array.isArray(documentV8.joints) ? documentV8.joints : []
   const jointById = new Map<number, Point3>()
-  /** 结点的局部坐标系（只有形状合法的才参与旋转；坏形状交给 v7 校验器报）。 */
+  /** 结点的局部坐标系（只有形状合法的才参与旋转；坏形状交给 v8 校验器报）。 */
   const jointAxesById = new Map<number, LocalAxes>()
   for (const joint of joints) {
     if (!isRecord(joint)) continue
@@ -908,7 +935,7 @@ export function toV6View(
   }
 
   /** 某构件的 joint 坐标；任一引用缺失时返回 `undefined`。 */
-  const memberCoords = (member: DocumentMemberV7): readonly Point3[] | undefined => {
+  const memberCoords = (member: DocumentMemberV8): readonly Point3[] | undefined => {
     const raw: unknown = member['joints']
     if (!Array.isArray(raw)) return undefined
     const result: Point3[] = []
@@ -937,11 +964,11 @@ export function toV6View(
     }
   }
 
-  const rawMembers: unknown = documentV7.members
+  const rawMembers: unknown = documentV8.members
   const membersV7: readonly unknown[] = Array.isArray(rawMembers) ? rawMembers : []
   for (const [index, rawMember] of membersV7.entries()) {
     if (!isRecord(rawMember)) continue
-    const member = rawMember as unknown as DocumentMemberV7
+    const member = rawMember as unknown as DocumentMemberV8
     const id: unknown = member['id']
     const kind: unknown = member['kind']
     const coords = memberCoords(member)
@@ -952,7 +979,7 @@ export function toV6View(
         severity: 'error',
         message:
           `${memberLabel} 的 joints 引用了不存在 / 非法的 joint；无法投影回 v6 几何，已丢弃该构件。` +
-          '请先跑 validateProjectDocumentV7 修正引用。',
+          '请先跑 validateProjectDocumentV8 修正引用。',
         ...(typeof id === 'number' ? { subject: id } : {}),
       })
       continue
@@ -968,9 +995,17 @@ export function toV6View(
         ...(typeof id === 'number' ? { subject: id } : {}),
       })
     }
-    const { joints: _joints, interiorJoints: _interior, ...rest } = member
-    void _joints
-    void _interior
+    // v6 视图**不投影 v8 的截面 / 材料引用**：v8 的定义形状（parts / 材料对象）
+    // 与 v6（shape + params / E + density）不是同一种数据，投影会制造一份假定义；
+    // v8 校验器自己校验它们。这里删掉这些键，让 v6 内容规则只校验它懂的部分
+    // （几何 / 荷载 / 工况 / 编组）。`sectionId` / `taper` 同理。
+    const rest: Record<string, unknown> = { ...(rawMember as Record<string, unknown>) }
+    delete rest['joints']
+    delete rest['interiorJoints']
+    delete rest['sectionId']
+    delete rest['materialId']
+    delete rest['taper']
+    delete rest['taperSegments']
     if (kind === 'link') {
       const stiffness: unknown = member['stiffness']
       if (!Array.isArray(stiffness) || stiffness.length !== 6) {
@@ -1098,12 +1133,12 @@ export function toV6View(
   // ── 支座：joints[].support → {kind:'member-end'}；找不到端点不造假锚点 ──
   //
   // ADR-0057 §8：支座是结点属性，v6 视图必须把它重新展开成独立实体（v6 的
-  // 内容层规则仍按 `Support[]` 写）。`id` 从 `documentV7.nextId` 起顺序发号，
+  // 内容层规则仍按 `Support[]` 写）。`id` 从 `documentV8.nextId` 起顺序发号，
   // 视图 `nextId` 同步抬到新号之上，否则 v6 校验器会报 `next-id-too-small`。
   // 结点 `csys` 写进该支座的 `axes`；**有 csys 但无 support** 的结点在 v6 形状
   // 里无处安放 → warning（派生仍按 v7 用它，视图只是少了这份信息）。
   const supportsV6: Support[] = []
-  let nextSupportId = documentV7.nextId
+  let nextSupportId = documentV8.nextId
   const jointsWithId = joints.filter(
     (joint): joint is Record<string, unknown> =>
       isRecord(joint) && typeof joint['id'] === 'number' && Number.isInteger(joint['id']),
@@ -1121,7 +1156,7 @@ export function toV6View(
           message:
             `结点 ${jointId} 有局部坐标系（csys）但没有支座：v6 形状把局部轴挂在支座（axes）上，` +
             '没有支座的结点存不下这套轴。视图会丢弃该信息（派生仍按 v7 的 csys 使用它，' +
-            '结果不受影响）；需要保留时请直接消费 v7 文档。',
+            '结果不受影响）；需要保留时请直接消费 v8 文档。',
           subject: jointId,
         })
       }
@@ -1133,7 +1168,7 @@ export function toV6View(
         severity: 'error',
         message:
           `结点 ${jointId} 的 support=${describeValue(rawSupport)} 不是对象；v6 视图无法展开该支座，已丢弃。` +
-          '请先跑 validateProjectDocumentV7 修正结点属性。',
+          '请先跑 validateProjectDocumentV8 修正结点属性。',
         subject: jointId,
       })
       continue
@@ -1163,7 +1198,7 @@ export function toV6View(
 
   // ── 编组：jointIds → nodeRefs 坐标（规范化，v6 校验要求有序）────
   const groupsV6: Group[] = []
-  const rawGroups: unknown = documentV7.groups
+  const rawGroups: unknown = documentV8.groups
   const groupsV7: readonly unknown[] = Array.isArray(rawGroups) ? rawGroups : []
   for (const rawGroup of groupsV7) {
     if (!isRecord(rawGroup)) continue
@@ -1196,7 +1231,7 @@ export function toV6View(
 
   // ── 荷载样式：nodal / displacement 的 joint → member-end ──────
   const patternsV6: unknown[] = []
-  const rawPatterns: unknown = documentV7.patterns
+  const rawPatterns: unknown = documentV8.patterns
   const patternsV7: readonly unknown[] = Array.isArray(rawPatterns) ? rawPatterns : []
   for (const rawPattern of patternsV7) {
     if (!isRecord(rawPattern)) continue
@@ -1260,7 +1295,7 @@ export function toV6View(
 
   // ── 刚性连接：master / slave joint → positions ─────────────────
   const rigidLinksV6: unknown[] = []
-  const rawRigidLinks: unknown = documentV7.rigidLinks
+  const rawRigidLinks: unknown = documentV8.rigidLinks
   const rigidLinksV7: readonly unknown[] = Array.isArray(rawRigidLinks) ? rawRigidLinks : []
   for (const rawLink of rigidLinksV7) {
     if (!isRecord(rawLink)) continue
@@ -1319,7 +1354,7 @@ export function toV6View(
     patterns: _removedPatterns,
     rigidLinks: _removedRigidLinks,
     ...restDocument
-  } = documentV7 as unknown as Record<string, unknown>
+  } = documentV8 as unknown as Record<string, unknown>
   void _removedJoints
   void _removedNextJointId
   void _removedMembers
@@ -1330,9 +1365,14 @@ export function toV6View(
   return {
     ...restDocument,
     formatVersion: FORMAT_VERSION,
-    // 视图里新展开的支座占用了 `documentV7.nextId` 起的编号，水位线必须同步
+    // 视图里新展开的支座占用了 `documentV8.nextId` 起的编号，水位线必须同步
     // 抬高；否则 v6 校验器会报 `next-id-too-small`（删实体不回退计数器）。
-    nextId: Math.max(documentV7.nextId, nextSupportId),
+    nextId: Math.max(documentV8.nextId, nextSupportId),
+    // 截面 / 材料**不投影**：v8 的定义由 validateProjectDocumentV8 校验；
+    // 投影里置空避免 v6 用旧口径（shape + params / E + density）重复报错。
+    frameSections: [],
+    surfaceSections: [],
+    materials: [],
     members: membersV6,
     groups: groupsV6,
     supports: supportsV6,

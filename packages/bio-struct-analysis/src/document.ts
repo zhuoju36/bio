@@ -61,20 +61,26 @@ import type { ReleaseDof } from './model.ts'
  * {@link ProjectDocument.surfaceSections}；旧的 `SectionDef.kind`（可选、按引用推断）
  * 随之删除——两个集合本身就是用途，编辑期就不可能把面截面挂到框架构件上。
  *
- * **v7 之后不再支持读取 v4 / v5 / v6 文件**（ADR-0056）：打开路径只接受
- * {@link FORMAT_VERSION_V7}，旧格式显式报 `format-version-unsupported`。
- * 上面两段历史只解释字段为什么长这样；对应的自动迁移已删除。
+ * `6 → 7`：**结点一等实体**（ADR-0056）。构件只存 `joints` 引用；支座 / 局部轴
+ * 挂到结点上（ADR-0057）。
+ *
+ * `7 → 8`：**材料对象 + 截面 parts 组合**（ADR-0059）。材料从构件字段提升为独立
+ * `materials[]`；截面改为 `frameSections[]` / `surfaceSections[]` 的 parts 组合；
+ * 构件删除 `materialId`、`sectionId` 改为字符串。**不提供 v7 → v8 迁移**：
+ * 读到 v7 及更早版本直接显式拒绝（`format-version-unsupported`）。
+ *
+ * **当前打开格式只接受 {@link FORMAT_VERSION_V8}**。上面各段历史只解释字段为什么
+ * 长这样；对应的自动迁移已删除。
  */
 export const FORMAT_VERSION = 6
 
 /**
- * v6 形状合同的版本号（**内存中间形状**，不是可打开的文件版本）。
+ * v8 文档格式版本（**当前唯一可打开的格式**）。
  *
- * 最小模型构造（{@link ProjectDocument} 形状 → `documentV7FromV6Shape`）与
- * v7 → v6 只读投影（`toV6View`）使用这个版本号；它不是打开入口能接受的格式。
- * 打开只接受 {@link FORMAT_VERSION_V7}。
+ * v6 {@link ProjectDocument} 只是打开路径内部的坐标构造 / 只读投影形状，
+ * 不是可打开的文件版本。
  */
-export const FORMAT_VERSION_V7 = 7
+export const FORMAT_VERSION_V8 = 8
 
 /** 普通对象守卫（外部文档 / 磁盘 JSON 运行时不可信）。 */
 function isRecordValue(value: unknown): value is Record<string, unknown> {
@@ -278,7 +284,7 @@ export function normalizeNodeRefs(
  * 种类决定派生时的离散化方式，但**不是**分析单元类型（ADR-0007）。
  *
  * 旧值（`beam/column/brace/wall/slab/foundation/truss`）**不保留任何别名**：
- * v4 文件已不再支持读取；打开路径只接受 v7 文档。
+ * v4 文件已不再支持读取；打开路径只接受 v8 文档。
  */
 export const MEMBER_KINDS = ['frame', 'surface', 'solid'] as const
 
@@ -1176,7 +1182,7 @@ export interface MemberEndOffsets {
  *
  * `releases` 自 v4 起是可选字段：老文档没有 `releases` = 两端刚接，读取行为与
  * 引入之前逐位一致。v5 沿用同一形状（v4 → v5 迁移只可能**新增**它，见
- * `migrate-document.ts`）。写出时只为**确实有释放**的构件写这个键
+ * `construct-document-v8.ts`）。写出时只为**确实有释放**的构件写这个键
  * （`i` / `j` 各自只在非空时写出），不补空对象 / 空数组——否则"没有释放"与
  * "释放了零个分量"在 JSON 里看起来不同，diff 也会被无意义的空字段淹没。
  */
@@ -1786,6 +1792,252 @@ export interface MaterialDef {
   readonly origin?: DefinitionOrigin
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+ * v8 材料对象 + 截面 parts 组合（ADR-0059）
+ *
+ * v7 的"截面只存几何形状 + 材料挂在构件上"无法表达 SRC / CFST：
+ * 那些截面是**同一截面里的多个材料分区**，不是一个材料。
+ *
+ * v8 把材料提升为独立对象（{@link StructMaterial}），把截面改成
+ * **parts 组合**（{@link FrameSection} / {@link SurfaceSection}），构件只引用
+ * 截面（{@link DocumentMemberV8.sectionId}）。几何即 part，材料即 part 引用的
+ * 材料对象——不存在"截面绑一个材料"的单指针，也不存在构件级材料覆盖。
+ *
+ * 这些类型与 v6 的 {@link MaterialDef} / {@link FrameSectionDef} /
+ * {@link SurfaceSectionDef} **同时存在**：v6 形状仍是打开路径内部内容校验的
+ * 只读投影形状（见 `construct-document-v8.ts`），不是可打开的文件版本。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** v8 材料种类。 */
+export const STRUCT_MATERIAL_KINDS = [
+  'concrete',
+  'steel',
+  'rebar',
+  'aluminum',
+  'other',
+] as const
+
+export type StructMaterialKind = (typeof STRUCT_MATERIAL_KINDS)[number]
+
+/**
+ * 材料本构模型（ADR-0059 §1）。
+ *
+ * Phase 1 只实现 `elastic`，但字段先落位：以后加约束混凝土、损伤、徐变时只改
+ * 材料对象与求解器，截面几何 / 模板不动。
+ */
+export interface MaterialConstitutive {
+  readonly kind: 'elastic' | 'plastic' | 'damage' | 'confined-concrete'
+  /** 与 kind 对应的参数；Phase 1 只写 elastic 的空对象。 */
+  readonly params?: Readonly<Record<string, number>>
+}
+
+/**
+ * v8 材料对象：材料是**唯一**存放 `E/ν/ρ/α/design/constitutive` 的地方。
+ *
+ * 单位一律 SI：`E` kPa、`density` kN/m³、`alpha` 1/℃、`design` 强度 kPa。
+ * （v6 {@link MaterialDef} 用 Pa / kg/m³；v8 按 ADR-0059 的 TypeScript 块用
+ * kPa / kN/m³。界面显示工程单位，存储仍以这里为准。）
+ */
+export interface StructMaterial {
+  /** 材料 id，如 `mat-1`；文档内唯一。 */
+  readonly id: string
+  readonly name: string
+  readonly kind: StructMaterialKind
+  /** 规范牌号（C30 / Q355 / HRB400）；只作标注与设计映射，不参与弹性刚度。 */
+  readonly grade?: string
+  readonly elastic: {
+    /** 弹性模量（kPa）。 */
+    readonly E: number
+    /** 泊松比。 */
+    readonly nu: number
+    /** 质量密度（kN/m³，自重/质量源）。 */
+    readonly density: number
+    /** 线膨胀系数（1/℃）。 */
+    readonly alpha?: number
+  }
+  /** 设计强度（规范验算用；弹性求解不读）。 */
+  readonly design?: {
+    /** 混凝土轴心抗压（kPa）。 */
+    readonly fc?: number
+    /** 混凝土轴心抗拉（kPa）。 */
+    readonly ft?: number
+    /** 钢材 / 钢筋屈服（kPa）。 */
+    readonly fy?: number
+    /** 钢材 / 钢筋抗拉极限（kPa）。 */
+    readonly fu?: number
+    /** 混凝土立方体抗压（kPa）。 */
+    readonly fcu?: number
+  }
+  readonly constitutive?: MaterialConstitutive
+  readonly color?: string
+}
+
+/** 截面 part 的角色：设计规范按角色取材料强度与几何（配钢率 / 套箍指标 / 保护层）。 */
+export const SECTION_ROLES = ['concrete', 'steel', 'tube', 'rebar', 'other'] as const
+
+export type SectionRole = (typeof SECTION_ROLES)[number]
+
+/** 所有 part 共有的字段。 */
+export interface SectionPartBase {
+  /** part id，截面内唯一，如 `part-1`。 */
+  readonly id: string
+  readonly role: SectionRole
+  readonly materialId: string
+  /** 截面局部坐标下的位置（y 横向、z 竖向；形心在原点）。单位：米。 */
+  readonly offset?: readonly [number, number]
+  /** Phase 3 纤维离散预留字段；Phase 1 不读。 */
+  readonly fiber?: FiberDiscretization
+}
+
+/** 纤维离散预留（ADR-0059 §5；Phase 3 才实现）。 */
+export interface FiberDiscretization {
+  /** rect / tube 方向离散数。 */
+  readonly nY?: number
+  readonly nZ?: number
+}
+
+export interface RectPart extends SectionPartBase {
+  readonly shape: 'rect'
+  /** 宽（米，截面局部 y 方向）。 */
+  readonly width: number
+  /** 高（米，截面局部 z 方向）。 */
+  readonly height: number
+}
+
+export interface CirclePart extends SectionPartBase {
+  readonly shape: 'circle'
+  /** 直径（米）。 */
+  readonly diameter: number
+}
+
+export interface TubePart extends SectionPartBase {
+  readonly shape: 'circle-tube' | 'rect-tube'
+  /** 圆管直径 / 方管外宽（米）。 */
+  readonly outer: number
+  /** 壁厚（米）。 */
+  readonly thickness: number
+  /** rect-tube 的外高（缺省 = outer）。 */
+  readonly height?: number
+}
+
+export interface IShapePart extends SectionPartBase {
+  readonly shape: 'I'
+  readonly height: number
+  readonly flangeWidth: number
+  readonly webThickness: number
+  readonly flangeThickness: number
+}
+
+export interface BoxPart extends SectionPartBase {
+  readonly shape: 'box'
+  readonly width: number
+  readonly height: number
+  readonly wallThickness: number
+}
+
+export interface RebarLayerPart extends SectionPartBase {
+  readonly shape: 'rebar-layer'
+  /** 单根钢筋直径（米）。 */
+  readonly barDiameter: number
+  /** 钢筋根数（正整数）。 */
+  readonly barCount: number
+  /** 每根钢筋的截面局部坐标（米）；长度必须 = barCount。 */
+  readonly positions: readonly (readonly [number, number])[]
+}
+
+/** 截面 part 联合：几何即形状，不再有独立的 `SectionShapeSpec` 文档字段。 */
+export type SectionPart =
+  | RectPart
+  | CirclePart
+  | TubePart
+  | IShapePart
+  | BoxPart
+  | RebarLayerPart
+
+/** part 形状的运行时清单（校验器与模板共用）。 */
+export const SECTION_PART_SHAPES = [
+  'rect',
+  'circle',
+  'circle-tube',
+  'rect-tube',
+  'I',
+  'box',
+  'rebar-layer',
+] as const
+
+export type SectionPartShape = (typeof SECTION_PART_SHAPES)[number]
+
+/** 组合类型：SRC / CFST；只影响规范验算与默认模板，不影响 parts 的通用语义。 */
+export interface SectionCompositeMeta {
+  readonly type: 'SRC' | 'CFST'
+  /** 参考材料：换算截面以它的 E 为基准（缺省 = parts[0].materialId）。 */
+  readonly referenceMaterialId?: string
+  /** 约束模型（CFST）/ 组合作用或滑移模型（SRC）的规范参数。 */
+  readonly code?: string
+  readonly confinement?: string
+  readonly slip?: string
+}
+
+/**
+ * 框架截面（v8）：parts 组合。
+ *
+ * uniform = 恰好 1 个 part（普通均质截面，UI 的"形状 + 尺寸 + 材料"三步）；
+ * composite = ≥2 个 part（SRC / CFST）。
+ */
+export interface FrameSection {
+  /** 截面 id，如 `sec-1`；文档内唯一。 */
+  readonly id: string
+  readonly name: string
+  readonly family: 'frame'
+  readonly kind: 'uniform' | 'composite'
+  readonly parts: readonly SectionPart[]
+  readonly composite?: SectionCompositeMeta
+}
+
+/**
+ * 面截面（v8）：恰好 1 个 rect / circle part，`thickness` 与几何一致。
+ *
+ * 面刚度只需要 `E·t` / `E·t³/(12(1−ν²))`；part 的几何在这里只是**厚度来源**
+ * 与材料归属，不是可当框架截面用的 `A/Iu/Iv/J`。
+ */
+export interface SurfaceSection {
+  readonly id: string
+  readonly name: string
+  readonly family: 'surface'
+  readonly kind: 'uniform'
+  readonly parts: readonly SectionPart[]
+  /** 板厚（米），必须与 part 几何一致。 */
+  readonly thickness: number
+}
+
+/** 派生截面特性（ADR-0059 §4）。**不是文档真值**：加载 / 保存时由 parts 重算。 */
+export interface DerivedSectionProperties {
+  readonly A: number
+  readonly centroid: readonly [number, number]
+  readonly Iy: number
+  readonly Iz: number
+  /** 扭转常数（近似，按组成）。 */
+  readonly J: number
+  readonly EA: number
+  readonly EIy: number
+  readonly EIz: number
+  readonly GJ: number
+  /** ρA 求和（kN/m，按 v8 的 density 单位）。 */
+  readonly massPerLength: number
+  readonly Asy: number
+  readonly Asz: number
+}
+
+/** 运行时判别：一条截面定义是框架截面（按 `family` 字段，而不是字段存在性）。 */
+export function isFrameSection(section: FrameSection | SurfaceSection): section is FrameSection {
+  return section.family === 'frame'
+}
+
+/** 运行时判别：一条截面定义是面截面（见 {@link isFrameSection}）。 */
+export function isSurfaceSection(section: FrameSection | SurfaceSection): section is SurfaceSection {
+  return section.family === 'surface'
+}
+
 /** 构件端部标识：`i` = 第一个控制点，`j` = 最后一个控制点。 */
 export const MEMBER_ENDS = ['i', 'j'] as const
 
@@ -2023,7 +2275,7 @@ export interface Support {
    * `-not-orthogonal` / `-left-handed`，容差见 {@link LOCAL_AXES_TOLERANCE}。
    *
    * v6 形状里局部轴挂在**支座**上；v7 把它上移到结点（`Joint.csys`），
-   * `documentV7FromV6Shape` 折叠时写进目标 joint 的 `csys`。
+   * `documentV8FromCoordinates` 折叠时写进目标 joint 的 `csys`。
    */
   readonly axes?: LocalAxes
 }
@@ -3634,7 +3886,7 @@ export interface ResponseSpectrumCaseSpec {
   /**
    * 谱数据（内联点列或具名谱函数引用）。
    *
-   * **legacy**：v7 文档不再接受本字段——打开时由 v7 校验器报
+   * **legacy**：v8 文档不再接受本字段——打开时由 v8 校验器报
    * `case-spectrum-legacy-unsupported`，请改用 {@link spectrumId}。类型保留只是
    * 因为 IR / 求解器仍用同一套内联谱形状（`SpectrumInput`）。与
    * {@link spectrumId} 互斥。
@@ -3647,8 +3899,8 @@ export interface ResponseSpectrumCaseSpec {
    * {@link spectrum} **互斥**——同时给出会让"到底按哪条谱算"无法从文档看出来，
    * 校验器报 `case-spectrum-conflict`。
    *
-   * legacy 内联 `spectrum`（见 {@link spectrum}）不再被 v7 文档接受：打开时
-   * v7 校验器显式拒绝，求解路径只会看到引用。
+   * legacy 内联 `spectrum`（见 {@link spectrum}）不再被 v8 文档接受：打开时
+   * v8 校验器显式拒绝，求解路径只会看到引用。
    */
   readonly spectrumId?: number
   /** 振型组合方式。 */
@@ -4221,7 +4473,7 @@ export interface BucklingSettings {
  *
  * ⚠️ **`segmentsPerMember` 已从 v5 删除**（2026-11 用户裁决）：构件细分将来是
  * **构件级**设置，不是模型级。v4 文档若带该字段，迁移时丢弃并给 warning
- * （见 `migrate-document.ts`）；校验器对 v5 文档里残留的该字段同样给 warning。
+ * （见 `construct-document-v8.ts`）；校验器对 v5 文档里残留的该字段同样给 warning。
  * **P1 不新增构件级细分字段/派生**——那是有字段但不生效的假功能，
  * 留到后续任务实现（届时细分真正参与派生与 inputHash）。
  *
@@ -4684,7 +4936,7 @@ export interface ProjectDocument {
    * **命名反应谱库**：工况按 `spec.spectrumId` 引用这里的一条谱。
    *
    * **可选**：缺省等价于"没有命名谱"；v7 只接受 `spec.spectrumId` 引用，
-   * legacy 内联谱会被 v7 校验器拒绝。谱点列不再内联在工况里。
+   * legacy 内联谱会被 v8 校验器拒绝。谱点列不再内联在工况里。
    */
   readonly responseSpectra?: readonly ResponseSpectrumDef[]
   readonly loadCases: readonly DocumentLoadCase[]
@@ -4763,10 +5015,10 @@ export interface JointSupport {
  * `0.30000000000000004` 与 `0.3` 不再需要每处各写一遍容差比较。
  *
  * `id` 与**派生结点编号**同序（构造按派生遍历顺序分配，见
- * `documentV7FromV6Shape`），这样"文档 joint id == 结果结点编号"成为可依赖的不变量。
+ * `documentV8FromCoordinates`），这样"文档 joint id == 结果结点编号"成为可依赖的不变量。
  */
 export interface Joint {
-  /** 结点编号，文档内唯一，删除不复用（独立水位线 {@link ProjectDocumentV7.nextJointId}）。 */
+  /** 结点编号，文档内唯一，删除不复用（独立水位线 {@link ProjectDocumentV8.nextJointId}）。 */
   readonly id: number
   /** 唯一几何来源（米）。 */
   readonly coords: Point3
@@ -4830,19 +5082,39 @@ export function isMemberJointCountValid(kind: MemberKindV7, count: number): bool
 }
 
 /**
- * v7 的构件：只存**拓扑引用**与属性，几何全部来自 {@link ProjectDocumentV7.joints}。
+ * v8 变截面桩号：截面引用改为 **字符串 id**（`sec-N`），与 v8 截面口径一致。
  *
- * 与 v6 {@link DocumentMember} 的差别只有三处：
+ * 位置 / 排序 / 必须含两端等约束与 v6 {@link TaperStation} 完全相同。
+ */
+export interface TaperStationV8 {
+  /** 沿杆长的归一化位置，0 = i 端，1 = j 端。 */
+  readonly at: number
+  /** 该位置处的框架截面 id（必须指向 `frameSections` 里的定义）。 */
+  readonly sectionId: string
+}
+
+/** v8 变截面定义（nonprismatic member）；语义与 v6 {@link MemberTaper} 相同。 */
+export interface MemberTaperV8 {
+  readonly kind: 'linear' | 'stepped'
+  readonly stations: readonly TaperStationV8[]
+}
+
+/**
+ * v8 的构件：只存**拓扑引用**与属性，几何全部来自 {@link ProjectDocumentV8.joints}。
+ *
+ * 与 v6 {@link DocumentMember} 的差别：
  *  - `points` / `corners` / `vertices` 删除，改为 `joints`（顺序沿用原字段顺序）；
  *  - frame 增加 `interiorJoints`（T 形 / 中段交点，见 §3.1）；
- *  - `kind` 增加 `link`，用 `stiffness` 表达两结点之间的 6 个对角刚度。
+ *  - `kind` 增加 `link`，用 `stiffness` 表达两结点之间的 6 个对角刚度；
+ *  - **`materialId` 删除**：材料由截面 parts 承载（ADR-0059 §3）；
+ *  - `sectionId` 改为字符串 id，并同时覆盖 frame / surface 两类截面。
  *
- * 其余属性字段（`sectionId` / `materialId` / `beta` / `offsets` / `releases` /
- * `segments` / `taper` / `surface` / `plasticHinge` / `groupIds`）原样保留：
- * 它们描述的是"构件是什么"，与坐标系如何存储无关。
+ * 其余属性字段（`beta` / `offsets` / `releases` / `segments` / `taper` /
+ * `surface` / `plasticHinge` / `groupIds`）原样保留：它们描述的是"构件是什么"，
+ * 与坐标系如何存储无关。
  */
-export interface DocumentMemberV7 {
-  /** 构件编号，文档内唯一，删除不复用（水位线 {@link ProjectDocumentV7.nextId}）。 */
+export interface DocumentMemberV8 {
+  /** 构件编号，文档内唯一，删除不复用（水位线 {@link ProjectDocumentV8.nextId}）。 */
   readonly id: number
   readonly kind: MemberKindV7
   readonly name?: string
@@ -4872,17 +5144,20 @@ export interface DocumentMemberV7 {
   readonly interiorJoints?: readonly number[]
   /** 面的刚度行为；只有 `kind: 'surface'` 允许出现。 */
   readonly surface?: DocumentMemberSurface
-  /** 截面定义 id（link 不用）。 */
-  readonly sectionId?: number
-  /** 材料定义 id（link 不用）。 */
-  readonly materialId?: number
+  /**
+   * 截面 id（frame → `frameSections`，surface → `surfaceSections`；link 不用）。
+   *
+   * v8 的构件**不再有 `materialId`**：材料由截面 parts 承载。需要"同形状换材料"
+   * 时复制截面（同一几何、不同 materialId），而不是在构件上挂覆盖字段。
+   */
+  readonly sectionId?: string
   /**
    * Link 的两结点之间 6 个对角刚度（**全局坐标**，N/m / N·m/rad）；
    * 只有 `kind: 'link'` 允许出现，语义与 {@link DocumentLink.stiffness} 相同。
    */
   readonly stiffness?: SixDof
   readonly groupIds?: readonly number[]
-  readonly taper?: MemberTaper
+  readonly taper?: MemberTaperV8
   readonly taperSegments?: number
   readonly segments?: number
   readonly beta?: number
@@ -4890,6 +5165,14 @@ export interface DocumentMemberV7 {
   readonly releases?: DocumentMemberReleases
   readonly plasticHinge?: DocumentPlasticHinge
 }
+
+/**
+ * v8 构件的别名（ADR-0059 的用语）。
+ *
+ * 与 {@link DocumentMemberV8} 是**同一类型**，只为让上游按 ADR 的
+ * `StructMember` 名字消费；字段口径以 `DocumentMemberV8` 为准。
+ */
+export type StructMember = DocumentMemberV8
 
 /**
  * v7 结点荷载：锚 joint，**没有位置概念**（ADR-0057 §1）。
@@ -4938,7 +5221,7 @@ export type TemperatureLoadV7 = TemperatureLoad
  *
  * 面形态是 **v7 起**才允许写入的（v6 编辑器只产生 frame 标量；坐标形状构造
  * 遇到面形态会报告 `strain-surface-in-v6`，但保留该条，见
- * `migrate-document.ts`）。
+ * `construct-document-v8.ts`）。
  */
 export type StrainLoadV7 = StrainLoad | SurfaceStrainLoad
 
@@ -5001,9 +5284,9 @@ export interface DocumentRigidLinkV7 {
 }
 
 /**
- * **v7 结构项目文档**：joints 一等实体。
+ * **v8 结构项目文档**：joints 一等实体 + 材料对象 / 截面 parts 组合。
  *
- * 与 v6 {@link ProjectDocument} 的差异（见计划 §3）：
+ * 与 v6 {@link ProjectDocument} 的差异（见计划 §3 / ADR-0059）：
  *  - 新增 `joints` 与独立水位线 `nextJointId`（v6 `nextId` 继续给构件 /
  *    连接 / 组 / 截面 / 材料 / 荷载样式等发号，§7.0 D1）；
  *  - `members[].points / corners / vertices` 删除，改为 `joints`；
@@ -5012,21 +5295,28 @@ export interface DocumentRigidLinkV7 {
  *    `joint-support-attribute-required` 拒绝（绝不静默忽略——那会悄悄丢掉约束）；
  *  - `groups[].nodeRefs` 删除，改为 `jointIds`；
  *  - `isolatedNodes` 取消：**没有被任何构件引用的 joint 就是孤立结点**；
- *  - v6 的 `links` 并入 `members`（`kind: 'link'`）。
+ *  - v6 的 `links` 并入 `members`（`kind: 'link'`）；
+ *  - `frameSections` / `surfaceSections` / `materials` 改成 v8 定义
+ *    （{@link FrameSection} / {@link SurfaceSection} / {@link StructMaterial}）；
+ *    截面的材料由 parts 引用，构件不再有 `materialId`。
  *
  * 字段的物理含义、单位与约束直接沿用 v6（同一份 ADR-0017/0028/0045），
- * 这里不重复抄写。v7 是**当前唯一文档出口**；v6 类型只作为坐标形状构造 /
- * 只读投影的输入形状保留。
+ * 这里不重复抄写。v8 是**当前唯一文档出口**；v6 类型只作为坐标形状构造 /
+ * 只读投影的输入形状保留，v8 文件已在打开边界直接拒绝（不做迁移）。
  */
-export interface ProjectDocumentV7 {
-  readonly formatVersion: typeof FORMAT_VERSION_V7
+export interface ProjectDocumentV8 {
+  readonly formatVersion: typeof FORMAT_VERSION_V8
   readonly guid: Guid
   readonly name: string
   readonly units: 'SI'
   readonly conventions: string
   readonly specializations: readonly string[]
   readonly codes: readonly string[]
-  /** 构件 / 连接 / 组 / 截面 / 材料 / 荷载样式等的下一个可用 id（v6 口径）。 */
+  /**
+   * 构件 / 编组 / 荷载样式 / 时程函数等**数字 id 实体**的下一个可用 id。
+   *
+   * v8 的截面 / 材料 id 是字符串（`sec-N` / `mat-N`），不参与这个水位线。
+   */
   readonly nextId: number
   /**
    * 下一个可用 **joint** id（独立水位线，§7.0 D1）。
@@ -5036,10 +5326,10 @@ export interface ProjectDocumentV7 {
    */
   readonly nextJointId: number
   readonly joints: readonly Joint[]
-  readonly members: readonly DocumentMemberV7[]
-  readonly frameSections: readonly FrameSectionDef[]
-  readonly surfaceSections: readonly SurfaceSectionDef[]
-  readonly materials: readonly MaterialDef[]
+  readonly members: readonly DocumentMemberV8[]
+  readonly frameSections: readonly FrameSection[]
+  readonly surfaceSections: readonly SurfaceSection[]
+  readonly materials: readonly StructMaterial[]
   readonly groups: readonly GroupV7[]
   /** 刚性连接（可选；缺省 = 没有）。 */
   readonly rigidLinks?: readonly DocumentRigidLinkV7[]

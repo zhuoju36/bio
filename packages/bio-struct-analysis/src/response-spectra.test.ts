@@ -6,16 +6,21 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  FORMAT_VERSION_V8,
   StructSpecializationRegistry,
-  documentV7FromV6Shape,
   responseSpectrumDefinitionIssues,
   responseSpectrumReferenceNames,
   resolveCaseSpectrumSpec,
   validateDocumentForOpen,
   validateProjectDocument,
-  validateProjectDocumentV7,
+  validateProjectDocumentV8,
 } from './index.ts'
-import type { DocumentLoadCase, ProjectDocument, ResponseSpectrumCaseSpec } from './index.ts'
+import type {
+  DocumentLoadCase,
+  ProjectDocument,
+  ProjectDocumentV8,
+  ResponseSpectrumCaseSpec,
+} from './index.ts'
 
 /**
  * 命名反应谱库（P315）的**定义校验 / 引用解析**单测。
@@ -309,9 +314,47 @@ test('v7 校验：legacy 内联谱不再被接受，报可操作错误码', () =
       },
     },
   }
-  // 构造核心不会改写 loadCases，所以这份 v7 文档仍带 legacy 内联谱。
-  const document = documentV7FromV6Shape(baseDocument([MODAL_CASE, legacyCase])).document
-  const report = validateProjectDocumentV7(document)
+  // 直接构造一份 v8 文档（几何走 joints）；loadCases 仍带 legacy 内联谱。
+  const document: ProjectDocumentV8 = {
+    formatVersion: FORMAT_VERSION_V8,
+    guid: newGuid(),
+    name: 'legacy 内联谱夹具',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 10,
+    nextJointId: 3,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [0, 0, 4] },
+    ],
+    members: [{ id: 1, kind: 'frame', joints: [1, 2], sectionId: 'sec-1' }],
+    frameSections: [
+      {
+        id: 'sec-1',
+        name: '柱 400×400',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.4, height: 0.4 },
+        ],
+      },
+    ],
+    surfaceSections: [],
+    materials: [
+      { id: 'mat-1', name: 'C30', kind: 'concrete', elastic: { E: 3e7, nu: 0.2, density: 24 } },
+    ],
+    groups: [],
+    patterns: [],
+    loadCases: [MODAL_CASE, legacyCase],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+  const report = validateProjectDocumentV8(document)
   assert.equal(report.ok, false, 'v7 文档带 legacy 内联谱必须不可打开')
   const issue = report.issues.find((candidate) => candidate.code === 'case-spectrum-legacy-unsupported')
   assert.ok(issue, `实际：${report.issues.map((candidate) => candidate.code).join('、')}`)

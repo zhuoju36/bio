@@ -56,7 +56,7 @@
 import { createDisposable } from '@building-in-one/bio-core'
 import type { Disposable } from '@building-in-one/bio-core'
 
-import type { ProjectDocumentV7 } from './document.ts'
+import type { ProjectDocumentV8 } from './document.ts'
 import type { AnalysisModel } from './model.ts'
 import type { MetricResult, MetricTarget } from './metrics.ts'
 import type { SolveResult } from './solver.ts'
@@ -76,7 +76,7 @@ import type { SolveResult } from './solver.ts'
  * （ADR-0018 §七：验算是判断，不是产物）。
  */
 export interface CheckContext {
-  readonly document: ProjectDocumentV7
+  readonly document: ProjectDocumentV8
   readonly model: AnalysisModel
   readonly result: SolveResult
   /**

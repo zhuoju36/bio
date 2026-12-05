@@ -3,8 +3,8 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION_V7 } from './document.ts'
-import type { DocumentLoadCase, DocumentLoadCombination, ProjectDocumentV7 } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from './document.ts'
+import type { DocumentLoadCase, DocumentLoadCombination, ProjectDocumentV8 } from './document.ts'
 import {
   CombinationGeneratorRegistryImpl,
   findSinglePatternCase,
@@ -36,7 +36,7 @@ function loadCase(name: string, pattern: string, factor?: number): DocumentLoadC
   }
 }
 
-function documentWithCases(): Pick<ProjectDocumentV7, 'loadCases'> {
+function documentWithCases(): Pick<ProjectDocumentV8, 'loadCases'> {
   return {
     loadCases: [loadCase('恒载', '恒载'), loadCase('活载', '活载'), loadCase('风载', '风载')],
   }
@@ -166,7 +166,7 @@ test('校验：document 本身畸形（null / 缺 loadCases）也不抛，按"�
 
   assert.doesNotThrow(() => {
     // 校验器是只读诊断入口：外部文档可能来自磁盘/网络，畸形时也要给出问题清单。
-    const noDocument = null as unknown as Pick<ProjectDocumentV7, 'loadCases'>
+    const noDocument = null as unknown as Pick<ProjectDocumentV8, 'loadCases'>
     assert.ok(
       validateCombinationGeneration(generationWithCase, noDocument).some((problem) =>
         /factors\["恒载"\] 指向的工况不在文档里/.test(problem),
@@ -175,7 +175,7 @@ test('校验：document 本身畸形（null / 缺 loadCases）也不抛，按"�
   })
 
   assert.doesNotThrow(() => {
-    const noCases = {} as unknown as Pick<ProjectDocumentV7, 'loadCases'>
+    const noCases = {} as unknown as Pick<ProjectDocumentV8, 'loadCases'>
     assert.ok(
       validateCombinationGeneration(generationWithCase, noCases).some((problem) =>
         /factors\["恒载"\] 指向的工况不在文档里/.test(problem),
@@ -316,7 +316,7 @@ test('单样式工况：找不到、空列表、畸形输入都返回 undefined 
 test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文档对象直接调用', () => {
   // 这条用例锁定"依赖方向"：spec.generate 的入参是一个普通对象，
   // 没有 store、没有 cordis ctx、没有全局注册表。
-  const calls: ProjectDocumentV7[] = []
+  const calls: ProjectDocumentV8[] = []
   const generator = spec('pure')
   const pure: CombinationGeneratorSpec = {
     ...generator,
@@ -326,7 +326,7 @@ test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文�
     },
   }
   const document = {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     guid: encodeIfcGuid('00000000-0000-4000-8000-000000000009'),
     name: '纯文档',
     units: 'SI',
@@ -352,7 +352,7 @@ test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文�
         slabInplaneStiffness: false,
       },
     },
-  } as const satisfies ProjectDocumentV7
+  } as const satisfies ProjectDocumentV8
 
   assert.deepEqual(pure.generate(document), { combinations: [], notes: [], problems: [] })
   assert.equal(calls[0], document, '生成器拿到的就是传入的文档对象，没有任何中间层')

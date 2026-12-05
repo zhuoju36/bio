@@ -37,6 +37,24 @@
 
 ---
 
+## 文档格式 v8（ADR-0059）
+
+当前**唯一可打开**的文档格式是 `formatVersion = 8`（`FORMAT_VERSION_V8`）。
+v7 及更早文件**直接拒绝**（`format-version-unsupported`），不提供迁移。
+
+| 集合 | 类型 | 口径 |
+|---|---|---|
+| `materials[]` | `StructMaterial` | 材料的唯一存放处：`kind` / `elastic{E,nu,density,alpha?}` / `design?` / `constitutive?` |
+| `frameSections[]` | `FrameSection` | `parts[]` 组合；`uniform` 恰好 1 个 part，`composite` ≥2 个 + `composite.type`（SRC / CFST） |
+| `surfaceSections[]` | `SurfaceSection` | 恰好 1 个 `rect` / `circle` part，`thickness` 与几何一致 |
+| `members[]` | `DocumentMemberV8` | 只引用 `sectionId?: string`；**没有 `materialId`** |
+
+截面 part 的几何即形状（`rect` / `circle` / `circle-tube` / `rect-tube` / `I` / `box` /
+`rebar-layer`），材料由 part 的 `materialId` 引用。`role` 与材料 `kind` 必须兼容
+（`concrete`→concrete，`steel`/`tube`→steel，`rebar`→rebar）。
+
+---
+
 ## 单元类型注册表
 
 **模型声明"我需要什么"，求解器声明"我支持什么"**，两者一比就知道能不能算：

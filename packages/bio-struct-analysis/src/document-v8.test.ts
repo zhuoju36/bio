@@ -1,71 +1,71 @@
 /**
- * v7 文档契约（joints 一等实体）的**校验测试**。
+ * v8 文档契约（joints 一等实体 + 材料对象 / 截面 parts）的**校验测试**。
  *
- * v4 / v5 / v6 文件已不再支持打开（ADR-0056）：这些用例只用 v6 **坐标形状**
- * 构造 v7 夹具（`documentV7FromV6Shape`，构造核心），再验证 v7 校验器的引用 /
- * 拓扑规则。迁移对拍与 v6 投影用例已随迁移层删除。
+ * v7 及更早文件已不再支持打开（ADR-0059：不做迁移）：这些用例用 v8 的材料 /
+ * 截面定义 + 坐标几何构造 v8 夹具（`documentV8FromCoordinates`），再验证 v8
+ * 校验器的引用 / 拓扑 / 材料 / parts 规则。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION, FORMAT_VERSION_V8 } from './document.ts'
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   LocalAxes,
-  ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   Support,
 } from './document.ts'
-import { documentV7FromV6Shape, toV6View } from './migrate-document.ts'
+import type { DocumentV8CoordinateSource } from './construct-document-v8.ts'
+import { documentV8FromCoordinates } from './construct-document-v8.ts'
+import { toV6View } from './construct-document-v8.ts'
 import type { DocumentIssue, DocumentValidationReport } from './validate-document.ts'
-import { validateProjectDocument, validateProjectDocumentV7 } from './validate-document.ts'
+import {
+  validateDocumentForOpen,
+  validateProjectDocument,
+  validateProjectDocumentV8,
+} from './validate-document.ts'
 import { StructSpecializationRegistry } from './specialization.ts'
 
 const GUID = encodeIfcGuid('00000000-0000-4000-8000-000000000007')
 
-function v7Report(doc: ProjectDocumentV7): DocumentValidationReport {
-  return validateProjectDocumentV7(doc)
+function v8Report(doc: ProjectDocumentV8): DocumentValidationReport {
+  return validateProjectDocumentV8(doc)
 }
 
 function codesOf(report: DocumentValidationReport): readonly string[] {
   return report.issues.filter((issue) => issue.severity === 'error').map((issue) => issue.code)
 }
 
-function assertV7Ok(doc: ProjectDocumentV7, context: string): void {
-  const report = v7Report(doc)
-  assert.equal(report.ok, true, `${context}：v7 不应有 error，实际 ${JSON.stringify(codesOf(report))}`)
+function assertV8Ok(doc: ProjectDocumentV8, context: string): void {
+  const report = v8Report(doc)
+  assert.equal(report.ok, true, `${context}：v8 不应有 error，实际 ${JSON.stringify(codesOf(report))}`)
 }
 
-function codesInV7(doc: ProjectDocumentV7): readonly string[] {
-  return v7Report(doc).issues.map((issue) => issue.code)
+function codesInV8(doc: ProjectDocumentV8): readonly string[] {
+  return v8Report(doc).issues.map((issue) => issue.code)
 }
 
-/* ─────────────────────────── v6 夹具 ─────────────────────────── */
+/* ─────────────────────────── v8 夹具 ─────────────────────────── */
 
 /**
- * 一份覆盖全部几何种类的 v6 文档：
+ * 一份覆盖全部几何种类的 v8 文档（构件仍用坐标描述几何，交给构造核心落 joints）：
  *
- *  - frame 1：`(0,0,0)` → `(6,0,0)`
- *  - frame 2：`(6,0,0)` → `(6,4,0)`（与 frame 1 共享端点）
- *  - frame 3：`(6,4,0.0000002)` → `(0,4,0)`（起点与 frame 2 终点只差 0.2 µm，
- *    必须按 1 µm 合并；这正是"重复坐标尾差"的用例）
- *  - surface 4（四角面 shell）：4 个角点
- *  - solid 5（tet4）：4 个顶点
- *  - link 6：两个端点，分别与两个孤立结点坐标重合
+ *  - frame 1 / 2 / 3：与旧夹具相同，覆盖共享端点 / 0.2 µm 尾差合并；
+ *  - surface 4（四角面 shell）：4 个角点；
+ *  - solid 5（tet4）：4 个顶点（不引用截面）；
+ *  - link 6：两个端点，分别与两个孤立结点坐标重合；
+ *  - 材料 3 条（混凝土 / 钢材 / 钢筋），截面 3 条（uniform / SRC composite / surface）；
  *  - 支座 7 / 8、显式编组 9（合法 nodeRefs）/ 10（悬空 nodeRefs）、样式 11
- *    （nodal / displacement / line / surface / face-pressure 五种锚点）
- *
- * 孤立结点全部与 link 端点重合（派生会剔除孤立结点，因此 joint 数 = 派生
- * 结点数；孤立结点边界另有用例）。
+ *    （nodal / displacement / line / surface / face-pressure 五种锚点）。
  */
-function fixtureV6(options: { readonly tailDifference?: boolean } = {}): ProjectDocument {
+function fixture(options: { readonly tailDifference?: boolean } = {}): DocumentV8CoordinateSource {
   const tailDifference = options.tailDifference ?? true
   return {
     formatVersion: FORMAT_VERSION,
     guid: GUID,
-    name: 'v7 迁移夹具',
+    name: 'v8 构造夹具',
     units: 'SI',
     conventions: CONVENTIONS,
     specializations: [],
@@ -79,8 +79,7 @@ function fixtureV6(options: { readonly tailDifference?: boolean } = {}): Project
           [0, 0, 0],
           [6, 0, 0],
         ],
-        sectionId: 1,
-        materialId: 1,
+        sectionId: 'sec-1',
         beta: 0.2,
       },
       {
@@ -90,8 +89,7 @@ function fixtureV6(options: { readonly tailDifference?: boolean } = {}): Project
           [6, 0, 0],
           [6, 4, 0],
         ],
-        sectionId: 1,
-        materialId: 1,
+        sectionId: 'sec-1',
         releases: { j: ['ry'] },
       },
       {
@@ -99,13 +97,11 @@ function fixtureV6(options: { readonly tailDifference?: boolean } = {}): Project
         kind: 'frame',
         points: [
           // 尾差用例：与 frame 2 的终点只差 0.2 µm（必须按 1 µm 合并）。
-          // 对拍需要**逐位相同**的 IR 时传 tailDifference:false（合并本身会让
-          // v6 视图取到唯一 joint 的代表坐标，0.2 µm 的倾角无法在 v7 里保留）。
+          // 对拍需要**逐位相同**的 IR 时传 tailDifference:false。
           tailDifference ? [6, 4, 0.0000002] : [6, 4, 0],
           [0, 4, 0],
         ],
-        sectionId: 1,
-        materialId: 1,
+        sectionId: 'sec-1',
       },
       {
         id: 4,
@@ -121,8 +117,7 @@ function fixtureV6(options: { readonly tailDifference?: boolean } = {}): Project
           [0, 3, 3],
         ],
         surface: { behavior: 'shell' },
-        sectionId: 2,
-        materialId: 1,
+        sectionId: 'sec-3',
       },
       {
         id: 5,
@@ -137,20 +132,72 @@ function fixtureV6(options: { readonly tailDifference?: boolean } = {}): Project
           [10, 1, 0],
           [10, 0, 1],
         ],
-        materialId: 1,
       },
     ],
-    frameSections: [{ id: 1, name: 'KL-1 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
-    surfaceSections: [{ id: 2, name: '楼板 120', params: { thickness: 0.12 } }],
+    frameSections: [
+      {
+        id: 'sec-1',
+        name: 'KL-1 300×600',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.3, height: 0.6 },
+        ],
+      },
+      {
+        id: 'sec-2',
+        name: 'SRC 柱 600×600',
+        family: 'frame',
+        kind: 'composite',
+        parts: [
+          { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.6, height: 0.6 },
+          {
+            id: 'part-2',
+            role: 'steel',
+            materialId: 'mat-2',
+            shape: 'I',
+            height: 0.4,
+            flangeWidth: 0.2,
+            webThickness: 0.01,
+            flangeThickness: 0.02,
+          },
+        ],
+        composite: { type: 'SRC' },
+      },
+    ],
+    surfaceSections: [
+      {
+        id: 'sec-3',
+        name: '楼板 120',
+        family: 'surface',
+        kind: 'uniform',
+        parts: [
+          { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.12, height: 0.12 },
+        ],
+        thickness: 0.12,
+      },
+    ],
     materials: [
       {
-        id: 1,
+        id: 'mat-1',
         name: 'C30',
         kind: 'concrete',
-        E: 3e10,
-        nu: 0.2,
-        density: 2500,
-        alphaT: 1.2e-5,
+        grade: 'C30',
+        elastic: { E: 3e7, nu: 0.2, density: 24, alpha: 1.2e-5 },
+      },
+      {
+        id: 'mat-2',
+        name: 'Q355',
+        kind: 'steel',
+        grade: 'Q355',
+        elastic: { E: 2.06e8, nu: 0.3, density: 78.5 },
+      },
+      {
+        id: 'mat-3',
+        name: 'HRB400',
+        kind: 'rebar',
+        grade: 'HRB400',
+        elastic: { E: 2e8, nu: 0.3, density: 78.5 },
       },
     ],
     groups: [
@@ -225,40 +272,81 @@ function fixtureV6(options: { readonly tailDifference?: boolean } = {}): Project
   }
 }
 
-/* ───────────────────── v7 校验器的负向用例 ───────────────────── */
+/* ───────────────────── v8 校验器的负向用例 ───────────────────── */
 
 /**
- * 在构造出的 v7 夹具上打补丁；`id` 之类的联合类型在这里用运行时断言构造坏文档。
+ * 在构造出的 v8 夹具上打补丁；`id` 之类的联合类型在这里用运行时断言构造坏文档。
  *
- * 夹具仍用 v6 坐标形状描述几何（可读性最好），由构造核心一次性落成 v7。
+ * 夹具仍用坐标描述几何（可读性最好），由构造核心一次性落成 v8。
  */
-function migratedDoc(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(fixtureV6()).document
+function constructedDoc(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(fixture()).document
 }
 
 function withMembers(
-  doc: ProjectDocumentV7,
-  patch: (member: DocumentMemberV7) => DocumentMemberV7,
-): ProjectDocumentV7 {
+  doc: ProjectDocumentV8,
+  patch: (member: DocumentMemberV8) => DocumentMemberV8,
+): ProjectDocumentV8 {
   return { ...doc, members: doc.members.map(patch) }
 }
 
-test('v7 校验：构件引用不存在的 joint → member-joint-missing', () => {
-  const doc = withMembers(migratedDoc(), (member) =>
+test('版本门禁：FORMAT_VERSION_V8 = 8；v7 / v6 文档在打开边界直接拒绝', () => {
+  assert.equal(FORMAT_VERSION_V8, 8)
+  const v7Like = {
+    formatVersion: 7,
+    guid: GUID,
+    name: 'v7 旧文档',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 1,
+    nextJointId: 1,
+    joints: [],
+    members: [],
+    frameSections: [],
+    surfaceSections: [],
+    materials: [],
+    groups: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  } as unknown as ProjectDocumentV8
+
+  const direct = v8Report(v7Like)
+  assert.equal(direct.ok, false)
+  assert.ok(
+    direct.issues.some((issue) => issue.code === 'format-version-unsupported'),
+    'validateProjectDocumentV8 必须拒绝 v7',
+  )
+
+  const openIssues = validateDocumentForOpen(v7Like)
+  assert.ok(
+    openIssues.some((issue) => issue.code === 'format-version-unsupported'),
+    '打开边界必须拒绝 v7（ADR-0059 不做迁移）',
+  )
+})
+
+test('v8 校验：构件引用不存在的 joint → member-joint-missing', () => {
+  const doc = withMembers(constructedDoc(), (member) =>
     member.id === 1 ? { ...member, joints: [1, 99] } : member,
   )
-  const report = v7Report(doc)
+  const report = v8Report(doc)
   assert.equal(report.ok, false)
   assert.ok(codesOf(report).includes('member-joint-missing'))
 })
 
-test('v7 校验：结点荷载 / 编组引用不存在的 joint → 各自的可操作错误码', () => {
-  const base = migratedDoc()
+test('v8 校验：结点荷载 / 编组引用不存在的 joint → 各自的可操作错误码', () => {
+  const base = constructedDoc()
   const pattern = base.patterns[0]
   assert.ok(pattern !== undefined)
   const nodal = pattern.loads.find((load) => load.kind === 'nodal')
   assert.ok(nodal !== undefined && nodal.kind === 'nodal')
-  const withBadLoad: ProjectDocumentV7 = {
+  const withBadLoad: ProjectDocumentV8 = {
     ...base,
     patterns: [
       {
@@ -269,42 +357,42 @@ test('v7 校验：结点荷载 / 编组引用不存在的 joint → 各自的可
       },
     ],
   }
-  assert.ok(codesInV7(withBadLoad).includes('load-joint-missing'))
+  assert.ok(codesInV8(withBadLoad).includes('load-joint-missing'))
 
   const group = base.groups.find((entry) => entry.id === 9)
   assert.ok(group !== undefined)
-  const withBadGroup: ProjectDocumentV7 = {
+  const withBadGroup: ProjectDocumentV8 = {
     ...base,
     groups: base.groups.map((entry) =>
       entry.id === 9 ? { ...entry, jointIds: [1, 999] } : entry,
     ),
   }
-  assert.ok(codesInV7(withBadGroup).includes('group-joint-missing'))
+  assert.ok(codesInV8(withBadGroup).includes('group-joint-missing'))
 })
 
-test('v7 校验：joint 坐标 NaN / joint id 重复 → 报问题且不抛异常', () => {
-  const base = migratedDoc()
+test('v8 校验：joint 坐标 NaN / joint id 重复 → 报问题且不抛异常', () => {
+  const base = constructedDoc()
   const badCoords = {
     ...base,
     joints: base.joints.map((joint) =>
       joint.id === 1 ? { ...joint, coords: [Number.NaN, 0, 0] } : joint,
     ),
-  } as ProjectDocumentV7
-  assert.ok(codesInV7(badCoords).includes('joint-coords-invalid'))
+  } as ProjectDocumentV8
+  assert.ok(codesInV8(badCoords).includes('joint-coords-invalid'))
 
   const duplicate = {
     ...base,
     joints: [...base.joints, { id: 1, coords: [0, 0, 0] }],
-  } as ProjectDocumentV7
-  assert.ok(codesInV7(duplicate).includes('joint-duplicate'))
+  } as ProjectDocumentV8
+  assert.ok(codesInV8(duplicate).includes('joint-duplicate'))
 })
 
-test('v7 校验：interiorJoints 落在线段上 + t 递增 → 通过；不在线上 / 端点 / 乱序 → 各自错误码', () => {
-  const base = migratedDoc()
+test('v8 校验：interiorJoints 落在线段上 + t 递增 → 通过；不在线上 / 端点 / 乱序 → 各自错误码', () => {
+  const base = constructedDoc()
   const member1 = base.members.find((member) => member.id === 1)
   assert.ok(member1 !== undefined)
   // (3,0,0) 落在 frame1 (0,0,0)→(6,0,0) 的内部。
-  const onLine: ProjectDocumentV7 = {
+  const onLine: ProjectDocumentV8 = {
     ...base,
     nextJointId: 16,
     joints: [...base.joints, { id: 15, coords: [3, 0, 0] }],
@@ -312,15 +400,15 @@ test('v7 校验：interiorJoints 落在线段上 + t 递增 → 通过；不在�
       member.id === 1 ? { ...member, interiorJoints: [15] } : member,
     ),
   }
-  assertV7Ok(onLine, '合法内部连接点')
+  assertV8Ok(onLine, '合法内部连接点')
 
-  const offLine: ProjectDocumentV7 = {
+  const offLine: ProjectDocumentV8 = {
     ...onLine,
     joints: [...base.joints, { id: 15, coords: [3, 1, 0] }],
   }
-  assert.ok(codesInV7(offLine).includes('member-interior-joint-not-on-member'))
+  assert.ok(codesInV8(offLine).includes('member-interior-joint-not-on-member'))
 
-  const atEndpoint: ProjectDocumentV7 = {
+  const atEndpoint: ProjectDocumentV8 = {
     ...base,
     nextJointId: 16,
     joints: [...base.joints, { id: 15, coords: [0, 0, 0] }],
@@ -328,9 +416,9 @@ test('v7 校验：interiorJoints 落在线段上 + t 递增 → 通过；不在�
       member.id === 1 ? { ...member, interiorJoints: [15] } : member,
     ),
   }
-  assert.ok(codesInV7(atEndpoint).includes('member-interior-joint-at-endpoint'))
+  assert.ok(codesInV8(atEndpoint).includes('member-interior-joint-at-endpoint'))
 
-  const unsorted: ProjectDocumentV7 = {
+  const unsorted: ProjectDocumentV8 = {
     ...base,
     nextJointId: 17,
     joints: [...base.joints, { id: 15, coords: [4, 0, 0] }, { id: 16, coords: [2, 0, 0] }],
@@ -338,36 +426,36 @@ test('v7 校验：interiorJoints 落在线段上 + t 递增 → 通过；不在�
       member.id === 1 ? { ...member, interiorJoints: [15, 16] } : member,
     ),
   }
-  assert.ok(codesInV7(unsorted).includes('member-interior-joint-unsorted'))
+  assert.ok(codesInV8(unsorted).includes('member-interior-joint-unsorted'))
 })
 
-test('v7 校验：双水位线各自独立，nextJointId 过小只报 next-joint-id-too-small', () => {
-  const base = migratedDoc()
+test('v8 校验：双水位线各自独立，nextJointId 过小只报 next-joint-id-too-small', () => {
+  const base = constructedDoc()
   assert.equal(base.nextJointId, 15)
   assert.equal(base.nextId, 12)
-  assertV7Ok(base, '迁移夹具')
+  assertV8Ok(base, '迁移夹具')
 
   const badJoint = { ...base, nextJointId: 3 }
-  const report = v7Report(badJoint)
+  const report = v8Report(badJoint)
   assert.ok(codesOf(report).includes('next-joint-id-too-small'))
   assert.equal(codesOf(report).includes('next-id-too-small'), false, '两条水位线互不牵连')
 
   const badEntity = { ...base, nextId: 5 }
-  const report2 = v7Report(badEntity)
+  const report2 = v8Report(badEntity)
   assert.ok(codesOf(report2).includes('next-id-too-small'))
   assert.equal(codesOf(report2).includes('next-joint-id-too-small'), false)
 })
 
-test('v7 校验：非法 / 缺失输入只报问题，不抛异常（畸形文档）', () => {
-  const report = validateProjectDocumentV7({
-    formatVersion: 7,
+test('v8 校验：非法 / 缺失输入只报问题，不抛异常（畸形文档）', () => {
+  const report = validateProjectDocumentV8({
+    formatVersion: 8,
     joints: null,
     members: {},
     groups: [null],
     patterns: [{ id: 'bad', loads: [null, { kind: 'nodal', joint: 'x' }] }],
     nextId: Number.NaN,
     nextJointId: 0,
-  } as unknown as ProjectDocumentV7)
+  } as unknown as ProjectDocumentV8)
   assert.equal(report.ok, false)
   const codes = report.issues.map((issue) => issue.code)
   assert.ok(codes.includes('document-malformed'))
@@ -375,86 +463,243 @@ test('v7 校验：非法 / 缺失输入只报问题，不抛异常（畸形文�
   assert.ok(codes.includes('next-joint-id-invalid'))
 })
 
-test('v7 校验：截面引用存在性 + 类型兼容（框架 / 面不能互换）+ solid 不读截面', () => {
-  const base = migratedDoc()
+test('v8 校验：构件 sectionId 存在性 + family 匹配 + solid 不读截面', () => {
+  const base = constructedDoc()
 
   // 框架构件引用不存在的框架截面。
   const dangling = withMembers(base, (member) =>
-    member.id === 1 ? { ...member, sectionId: 999 } : member,
+    member.id === 1 ? { ...member, sectionId: 'sec-999' } : member,
   )
-  const danglingReport = v7Report(dangling)
+  const danglingReport = v8Report(dangling)
   const missing = danglingReport.issues.find((issue) => issue.code === 'member-section-missing')
   assert.ok(missing, '引用了不存在的截面必须报 member-section-missing')
   assert.equal(missing.severity, 'error')
   assert.equal(missing.subject, 1)
-  assert.match(missing.message, /999/u)
+  assert.match(missing.message, /sec-999/u)
 
-  // 框架构件引用**面截面** 2 → 类型不匹配（不是"不存在"）。
+  // 框架构件引用**面截面** sec-3 → 类型不匹配（不是"不存在"）。
   const wrongKind = withMembers(base, (member) =>
-    member.id === 1 ? { ...member, sectionId: 2 } : member,
+    member.id === 1 ? { ...member, sectionId: 'sec-3' } : member,
   )
-  const mismatch = codesInV7(wrongKind)
+  const mismatch = codesInV8(wrongKind)
   assert.ok(mismatch.includes('section-kind-mismatch'), `实际 ${mismatch.join('、')}`)
   assert.equal(mismatch.includes('member-section-missing'), false, '找到了但类别不对，不能报成"不存在"')
 
-  // 面构件引用框架截面 1 → 同一条规则的另一侧。
+  // 面构件引用框架截面 sec-1 → 同一条规则的另一侧。
   const surfaceWrong = withMembers(base, (member) =>
-    member.id === 4 ? { ...member, sectionId: 1 } : member,
+    member.id === 4 ? { ...member, sectionId: 'sec-1' } : member,
   )
-  assert.ok(codesInV7(surfaceWrong).includes('section-kind-mismatch'))
+  assert.ok(codesInV8(surfaceWrong).includes('section-kind-mismatch'))
 
   // solid 不读截面：带 sectionId 只警告（不静默忽略，也不能当成引用错误）。
   const solidSection = withMembers(base, (member) =>
-    member.id === 5 ? { ...member, sectionId: 1 } : member,
+    member.id === 5 ? { ...member, sectionId: 'sec-1' } : member,
   )
-  const solidReport = v7Report(solidSection)
+  const solidReport = v8Report(solidSection)
   const ignored = solidReport.issues.find((issue) => issue.code === 'member-section-ignored')
   assert.ok(ignored, 'solid 带 sectionId 必须报 member-section-ignored')
   assert.equal(ignored.severity, 'warning')
-})
 
-test('v7 校验：材料引用缺失 / 悬空，以及与自重联动的级别', () => {
-  const base = migratedDoc()
-  // 去掉构件 1 的 materialId（exactOptionalPropertyTypes 下不能显式写 undefined）。
-  const withoutMaterial = (member: DocumentMemberV7): DocumentMemberV7 => {
+  // frame 构件缺 sectionId：v8 没有 member.materialId，没有截面就取不到 E。
+  const withoutSection = withMembers(base, (member) => {
     if (member.id !== 1) return member
-    const { materialId: _materialId, ...rest } = member
+    const { sectionId: _sectionId, ...rest } = member
     return rest
-  }
+  })
+  const noSection = v8Report(withoutSection).issues.find(
+    (issue) => issue.code === 'member-section-missing' && issue.subject === 1,
+  )
+  assert.ok(noSection, 'frame 构件缺 sectionId 必须报 member-section-missing')
+  assert.equal(noSection.severity, 'error')
 
-  // 夹具里「恒载」selfWeightMultiplier=1 且被工况引用 → 缺材料是 error。
-  const noMaterial = withMembers(base, withoutMaterial)
-  const missing = v7Report(noMaterial).issues.find(
-    (issue) => issue.code === 'member-material-missing',
+  // 数字 id（v7 口径）必须被显式拒绝，而不是静默当成不存在。
+  const numeric = withMembers(base, (member) =>
+    member.id === 1 ? ({ ...member, sectionId: 1 } as unknown as DocumentMemberV8) : member,
   )
-  assert.ok(missing, '缺 materialId 必须报 member-material-missing')
-  assert.equal(missing.severity, 'error', '启用自重时缺材料密度会让自重变成 0，必须 error')
-
-  // 没有启用自重的文档里，缺材料仍是 warning（派生会在求解时报，但文档本身可打开）。
-  const withoutGravity = { ...migratedDoc(), loadCases: [] }
-  const noMaterialNoGravity = v7Report(withMembers(withoutGravity, withoutMaterial)).issues.find(
-    (issue) => issue.code === 'member-material-missing',
-  )
-  assert.equal(noMaterialNoGravity?.severity, 'warning')
-
-  // 引用了不存在的材料 → material-missing（error）；link 不需要材料，不误报。
-  const danglingMaterial = withMembers(base, (member) =>
-    member.id === 1 ? { ...member, materialId: 999 } : member,
-  )
-  assert.ok(codesInV7(danglingMaterial).includes('material-missing'))
-  const link = base.members.find((member) => member.kind === 'link')
-  assert.ok(link, '夹具包含一条 link')
-  assert.equal(
-    v7Report(base).issues.some(
-      (issue) => issue.code === 'member-material-missing' && issue.subject === link.id,
-    ),
-    false,
-    'link 没有材料不是问题',
-  )
+  assert.ok(codesInV8(numeric).includes('member-section-id-invalid'))
 })
 
-test('v7 校验：变截面桩号引用不存在的框架截面 → member-section-missing', () => {
-  const base = migratedDoc()
+test('v8 校验：材料 id 唯一 / kind 合法 / elastic 数值有限', () => {
+  const base = constructedDoc()
+  const withMaterials = (materials: ProjectDocumentV8['materials']): ProjectDocumentV8 => ({
+    ...base,
+    materials,
+  })
+
+  const duplicate = withMaterials([...base.materials, { ...base.materials[0]! }])
+  assert.ok(codesInV8(duplicate).includes('material-duplicate'))
+
+  const badKind = withMaterials([
+    { ...base.materials[0]!, kind: 'plastic' as never },
+  ])
+  assert.ok(codesInV8(badKind).includes('material-kind-invalid'))
+
+  const badE = withMaterials([
+    { ...base.materials[0]!, elastic: { ...base.materials[0]!.elastic, E: 0 } },
+  ])
+  assert.ok(codesInV8(badE).includes('material-elastic-invalid'))
+
+  const badNu = withMaterials([
+    { ...base.materials[0]!, elastic: { ...base.materials[0]!.elastic, nu: 0.5 } },
+  ])
+  assert.ok(codesInV8(badNu).includes('material-elastic-invalid'))
+
+  const badDensity = withMaterials([
+    { ...base.materials[0]!, elastic: { ...base.materials[0]!.elastic, density: -1 } },
+  ])
+  assert.ok(codesInV8(badDensity).includes('material-elastic-invalid'))
+
+  // 错误路径可读：subject 指向 materials[i].elastic.E。
+  const report = v8Report(badE)
+  const issue = report.issues.find((candidate) => candidate.code === 'material-elastic-invalid')
+  assert.equal(issue?.subject, 'materials[0].elastic.E')
+})
+
+test('v8 校验：part 非空 / id 截面内唯一 / 材料引用 / role↔kind 兼容 / 几何正数', () => {
+  const base = constructedDoc()
+  const frameSection = base.frameSections[0]!
+  const uniformPart = frameSection.parts[0]!
+  const withParts = (parts: ProjectDocumentV8['frameSections'][number]['parts']): ProjectDocumentV8 => ({
+    ...base,
+    frameSections: [{ ...frameSection, parts }, ...base.frameSections.slice(1)],
+  })
+
+  assert.ok(codesInV8(withParts([])).includes('section-parts-invalid'))
+  assert.ok(
+    codesInV8(withParts([uniformPart, { ...uniformPart }])).includes('part-duplicate'),
+  )
+
+  const danglingMaterial = withParts([{ ...uniformPart, materialId: 'mat-999' }])
+  const materialIssue = v8Report(danglingMaterial).issues.find(
+    (candidate) => candidate.code === 'part-material-missing',
+  )
+  assert.ok(materialIssue, 'part 引用不存在的材料必须报 part-material-missing')
+  assert.equal(materialIssue.subject, 'frameSections[0].parts[0].materialId')
+
+  // role=concrete 只能引用 concrete 材料；mat-2 是 steel。
+  const badRole = withParts([{ ...uniformPart, materialId: 'mat-2' }])
+  assert.ok(codesInV8(badRole).includes('part-role-material-mismatch'))
+
+  const badGeometry = withParts([{ ...uniformPart, width: 0 } as never])
+  assert.ok(codesInV8(badGeometry).includes('part-geometry-invalid'))
+
+  // rebar-layer：positions 长度必须 = barCount。
+  const rebarPart = {
+    id: 'part-1',
+    role: 'rebar' as const,
+    materialId: 'mat-3',
+    shape: 'rebar-layer' as const,
+    barDiameter: 0.02,
+    barCount: 4,
+    positions: [[0, 0]] as const,
+  }
+  const rebarBad = withParts([rebarPart] as never)
+  assert.ok(codesInV8(rebarBad).includes('part-rebar-positions-invalid'))
+})
+
+test('v8 校验：uniform 恰好 1 part / composite ≥2 part 且 type 与构成一致', () => {
+  const base = constructedDoc()
+  const uniform = base.frameSections[0]!
+  const composite = base.frameSections[1]!
+
+  // uniform 两个 part。
+  const uniformTwo = {
+    ...base,
+    frameSections: [{ ...uniform, parts: [...uniform.parts, uniform.parts[0]!] }, composite],
+  }
+  assert.ok(codesInV8(uniformTwo).includes('section-parts-count-invalid'))
+
+  // composite 只有 1 个 part。
+  const compositeOne = {
+    ...base,
+    frameSections: [uniform, { ...composite, parts: [composite.parts[0]!] }],
+  }
+  assert.ok(codesInV8(compositeOne).includes('section-parts-count-invalid'))
+
+  // composite 缺 meta。
+  const { composite: _omitted, ...noMetaSection } = composite
+  void _omitted
+  const noMeta = {
+    ...base,
+    frameSections: [uniform, noMetaSection],
+  }
+  assert.ok(codesInV8(noMeta).includes('section-composite-meta-missing'))
+
+  // SRC 缺混凝土 part。
+  const srcNoConcrete = {
+    ...base,
+    frameSections: [
+      uniform,
+      { ...composite, parts: [{ ...composite.parts[1]! }] },
+    ],
+  }
+  assert.ok(codesInV8(srcNoConcrete).includes('section-composite-composition-invalid'))
+
+  // CFST 至少 tube + concrete。
+  const cfstWrong = {
+    ...base,
+    frameSections: [uniform, { ...composite, composite: { type: 'CFST' as const } }],
+  }
+  assert.ok(codesInV8(cfstWrong).includes('section-composite-composition-invalid'))
+})
+
+test('v8 校验：surface 恰好 1 个 rect/circle part，且 thickness 与几何一致', () => {
+  const base = constructedDoc()
+  const surface = base.surfaceSections[0]!
+  assertV8Ok(base, '合法 surface 截面')
+
+  const twoParts = {
+    ...base,
+    surfaceSections: [{ ...surface, parts: [...surface.parts, surface.parts[0]!] }],
+  }
+  assert.ok(codesInV8(twoParts).includes('section-parts-count-invalid'))
+
+  const wrongShape = {
+    ...base,
+    surfaceSections: [
+      {
+        ...surface,
+        parts: [
+          {
+            id: 'part-1',
+            role: 'steel' as const,
+            materialId: 'mat-2',
+            shape: 'I' as const,
+            height: 0.2,
+            flangeWidth: 0.1,
+            webThickness: 0.01,
+            flangeThickness: 0.01,
+          },
+        ],
+      },
+    ],
+  }
+  assert.ok(codesInV8(wrongShape).includes('surface-part-shape-invalid'))
+
+  const badThickness = {
+    ...base,
+    surfaceSections: [{ ...surface, thickness: 0.2 }],
+  }
+  assert.ok(codesInV8(badThickness).includes('surface-thickness-mismatch'))
+
+  // circle：thickness 必须等于直径。
+  const circle = {
+    ...base,
+    surfaceSections: [
+      {
+        ...surface,
+        parts: [
+          { id: 'part-1', role: 'concrete' as const, materialId: 'mat-1', shape: 'circle' as const, diameter: 0.3 },
+        ],
+        thickness: 0.2,
+      },
+    ],
+  }
+  assert.ok(codesInV8(circle).includes('surface-thickness-mismatch'))
+})
+
+test('v8 校验：变截面桩号引用不存在的框架截面 → member-section-missing', () => {
+  const base = constructedDoc()
   const doc = withMembers(base, (member) =>
     member.id === 1
       ? {
@@ -462,22 +707,22 @@ test('v7 校验：变截面桩号引用不存在的框架截面 → member-secti
           taper: {
             kind: 'linear' as const,
             stations: [
-              { at: 0, sectionId: 999 },
-              { at: 1, sectionId: 1 },
+              { at: 0, sectionId: 'sec-999' },
+              { at: 1, sectionId: 'sec-1' },
             ],
           },
         }
       : member,
   )
-  const report = v7Report(doc)
+  const report = v8Report(doc)
   const issue = report.issues.find((candidate) => candidate.code === 'member-section-missing')
   assert.ok(issue, '变截面桩号引用悬空截面必须报 member-section-missing')
   assert.match(issue.message, /taper\.stations\[0\]/u)
 })
 
-test('v7 校验：刚性连接锚到孤立 joint → rigid-link-anchor-missing（派生建不出结点）', () => {
-  const base = migratedDoc()
-  const doc: ProjectDocumentV7 = {
+test('v8 校验：刚性连接锚到孤立 joint → rigid-link-anchor-missing（派生建不出结点）', () => {
+  const base = constructedDoc()
+  const doc: ProjectDocumentV8 = {
     ...base,
     nextJointId: 16,
     // joint 15 不属于任何构件 → 派生不会给它建结点，MPC 无处可落。
@@ -485,12 +730,12 @@ test('v7 校验：刚性连接锚到孤立 joint → rigid-link-anchor-missing�
     rigidLinks: [{ id: 12, master: base.joints[0]!.id, slave: 15 }],
     nextId: 13,
   }
-  const codes = codesInV7(doc)
+  const codes = codesInV8(doc)
   assert.ok(codes.includes('rigid-link-anchor-missing'), `实际 ${codes.join('、')}`)
 })
 
-test('v7 校验：Link 两端同 joint（自连接）只 warning，不是 error', () => {
-  const base = migratedDoc()
+test('v8 校验：Link 两端同 joint（自连接）只 warning，不是 error', () => {
+  const base = constructedDoc()
   const link = base.members.find((member) => member.kind === 'link')
   assert.ok(link, '夹具包含一条 link')
   const first = link.joints[0]
@@ -498,7 +743,7 @@ test('v7 校验：Link 两端同 joint（自连接）只 warning，不是 error'
   const doc = withMembers(base, (member) =>
     member.kind === 'link' ? { ...member, joints: [first, first] } : member,
   )
-  const report = v7Report(doc)
+  const report = v8Report(doc)
   assert.equal(report.ok, true, '自连接不能让整份文档不可派生')
   const warning = report.issues.find((issue) => issue.code === 'link-self-connection')
   assert.ok(warning, '自连接必须报 link-self-connection')
@@ -512,12 +757,12 @@ test('v7 校验：Link 两端同 joint（自连接）只 warning，不是 error'
 
 /* ─────────────────── 6 点体块：契约层预留 ─────────────────── */
 
-test('v7 校验：solid 6 个 joint 是计划预留的楔形个数，契约层接受（派生层尚未接通）', () => {
-  const base = migratedDoc()
+test('v8 校验：solid 6 个 joint 是计划预留的楔形个数，契约层接受（派生层尚未接通）', () => {
+  const base = constructedDoc()
   const solid = base.members.find((member) => member.id === 5)
   assert.ok(solid !== undefined)
   // 追加两个结点，把 tet4 变成"6 点"（几何本身不再有意义，本用例只验个数契约）。
-  const doc: ProjectDocumentV7 = {
+  const doc: ProjectDocumentV8 = {
     ...base,
     nextJointId: 17,
     joints: [...base.joints, { id: 15, coords: [20, 0, 0] }, { id: 16, coords: [20, 1, 0] }],
@@ -525,7 +770,7 @@ test('v7 校验：solid 6 个 joint 是计划预留的楔形个数，契约层�
       member.id === 5 ? { ...member, joints: [...member.joints, 15, 16] } : member,
     ),
   }
-  const report = v7Report(doc)
+  const report = v8Report(doc)
   assert.equal(
     report.issues.some((issue) => issue.code === 'member-joints-count-invalid'),
     false,
@@ -544,15 +789,15 @@ function r45Axes(): LocalAxes {
   }
 }
 
-function v7Registries() {
+function v8Registries() {
   return { specializations: new StructSpecializationRegistry() }
 }
 
-test('v7 校验：残留 supports 字段 → joint-support-attribute-required（空数组也拒绝）', () => {
-  const base = migratedDoc()
+test('v8 校验：残留 supports 字段 → joint-support-attribute-required（空数组也拒绝）', () => {
+  const base = constructedDoc()
   for (const supports of [[], [{ id: 7, joint: 1, preset: 'fixed' }]] as const) {
-    const doc = { ...base, supports } as unknown as ProjectDocumentV7
-    const issue = v7Report(doc).issues.find(
+    const doc = { ...base, supports } as unknown as ProjectDocumentV8
+    const issue = v8Report(doc).issues.find(
       (candidate) => candidate.code === 'joint-support-attribute-required',
     )
     assert.ok(issue, `supports=${JSON.stringify(supports)} 必须被显式拒绝，不能静默忽略`)
@@ -562,8 +807,8 @@ test('v7 校验：残留 supports 字段 → joint-support-attribute-required（
   }
 })
 
-test('v7 校验：节点荷载 / 强制位移带位置键 → nodal-load-position-removed / displacement-load-position-removed', () => {
-  const base = migratedDoc()
+test('v8 校验：节点荷载 / 强制位移带位置键 → nodal-load-position-removed / displacement-load-position-removed', () => {
+  const base = constructedDoc()
   const pattern = base.patterns[0]
   assert.ok(pattern !== undefined)
   const doc = {
@@ -577,43 +822,43 @@ test('v7 校验：节点荷载 / 强制位移带位置键 → nodal-load-positio
         ],
       },
     ],
-  } as unknown as ProjectDocumentV7
-  const codes = codesInV7(doc)
+  } as unknown as ProjectDocumentV8
+  const codes = codesInV8(doc)
   assert.ok(codes.includes('nodal-load-position-removed'), `实际 ${codes.join('、')}`)
   assert.ok(codes.includes('displacement-load-position-removed'), `实际 ${codes.join('、')}`)
 })
 
-test('v7 校验：joint csys 形状 / 单位 / 正交 / 右手 → joint-csys-* 四类错误', () => {
-  const base = migratedDoc()
-  const withCsys = (csys: unknown): ProjectDocumentV7 =>
+test('v8 校验：joint csys 形状 / 单位 / 正交 / 右手 → joint-csys-* 四类错误', () => {
+  const base = constructedDoc()
+  const withCsys = (csys: unknown): ProjectDocumentV8 =>
     ({
       ...base,
       joints: base.joints.map((joint) =>
         joint.id === 1 ? { ...joint, csys: csys as LocalAxes } : joint,
       ),
-    }) as ProjectDocumentV7
+    }) as ProjectDocumentV8
 
-  const malformed = codesInV7(withCsys({ x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] }))
+  const malformed = codesInV8(withCsys({ x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] }))
   assert.ok(malformed.includes('joint-csys-invalid'), `实际 ${malformed.join('、')}`)
 
   const axes = r45Axes()
   const scaled = { ...axes, x: [axes.x[0] * (1 + 1e-6), axes.x[1] * (1 + 1e-6), axes.x[2]] }
-  const notUnit = codesInV7(withCsys(scaled))
+  const notUnit = codesInV8(withCsys(scaled))
   assert.ok(notUnit.includes('joint-csys-not-unit'), `实际 ${notUnit.join('、')}`)
   assert.equal(notUnit.includes('joint-csys-not-orthogonal'), false, '等比例放大不改变点积')
 
   const skewed = { ...axes, y: [0, 1, 0] as const }
-  assert.ok(codesInV7(withCsys(skewed)).includes('joint-csys-not-orthogonal'))
+  assert.ok(codesInV8(withCsys(skewed)).includes('joint-csys-not-orthogonal'))
 
   const leftHanded = { ...axes, y: [Math.SQRT1_2, -Math.SQRT1_2, 0] as const }
-  const left = codesInV7(withCsys(leftHanded))
+  const left = codesInV8(withCsys(leftHanded))
   assert.ok(left.includes('joint-csys-left-handed'), `实际 ${left.join('、')}`)
   assert.equal(left.includes('joint-csys-not-orthogonal'), false, '取反一轴不破坏正交性')
 })
 
-test('v7 校验：纯板 / 纯膜 + joint csys → joint-csys-plate-membrane-unsupported', () => {
-  const base = migratedDoc()
-  const doc: ProjectDocumentV7 = {
+test('v8 校验：纯板 / 纯膜 + joint csys → joint-csys-plate-membrane-unsupported', () => {
+  const base = constructedDoc()
+  const doc: ProjectDocumentV8 = {
     ...base,
     members: base.members.map((member) =>
       member.id === 4 ? { ...member, surface: { behavior: 'plate' as const } } : member,
@@ -622,18 +867,20 @@ test('v7 校验：纯板 / 纯膜 + joint csys → joint-csys-plate-membrane-uns
       joint.id === 1 ? { ...joint, csys: r45Axes() } : joint,
     ),
   }
-  const codes = codesInV7(doc)
+  const codes = codesInV8(doc)
   assert.ok(codes.includes('joint-csys-plate-membrane-unsupported'), `实际 ${codes.join('、')}`)
 })
 
-test('documentV7FromV6Shape：v6 supports 折叠成 joint.support / joint.csys，产出不再有 supports', () => {
-  const v6 = fixtureV6()
+test('documentV8FromCoordinates：v6 supports 折叠成 joint.support / joint.csys，产出不再有 supports', () => {
+  const v6 = fixture()
   const axes = r45Axes()
-  const withAxes: ProjectDocument = {
+  const withAxes: DocumentV8CoordinateSource = {
     ...v6,
-    supports: v6.supports.map((support) => (support.id === 7 ? { ...support, axes } : support)),
+    supports: (v6.supports ?? []).map((support: Support) =>
+      support.id === 7 ? { ...support, axes } : support,
+    ),
   }
-  const result = documentV7FromV6Shape(withAxes)
+  const result = documentV8FromCoordinates(withAxes)
   assert.equal(
     Object.hasOwn(result.document as unknown as object, 'supports'),
     false,
@@ -653,12 +900,12 @@ test('documentV7FromV6Shape：v6 supports 折叠成 joint.support / joint.csys�
   assert.equal(pinnedJoint.csys, undefined, '没有 axes 的支座不给 joint 造 csys')
 })
 
-test('documentV7FromV6Shape：同一 joint 多条 v6 支座 → support-target-duplicate（不静默取其一）', () => {
-  const v6 = fixtureV6()
-  const first = v6.supports[0]
+test('documentV8FromCoordinates：同一 joint 多条 v6 支座 → support-target-duplicate（不静默取其一）', () => {
+  const v6 = fixture()
+  const first = (v6.supports ?? [])[0]
   assert.ok(first !== undefined)
   const duplicate: Support = { id: 99, target: first.target, preset: 'pinned' }
-  const result = documentV7FromV6Shape({
+  const result = documentV8FromCoordinates({
     ...v6,
     nextId: 100,
     supports: [first, duplicate],
@@ -673,10 +920,10 @@ test('documentV7FromV6Shape：同一 joint 多条 v6 支座 → support-target-d
 })
 
 test('toV6View：joints[].support 展开成 supports[]（反查构件端点），csys → axes', () => {
-  const base = migratedDoc()
+  const base = constructedDoc()
   const axes = r45Axes()
   // joint 1 有支座（fixed）→ 展开成 supports[]；joint 2 只有 csys → 不可表达 warning。
-  const doc: ProjectDocumentV7 = {
+  const doc: ProjectDocumentV8 = {
     ...base,
     joints: base.joints.map((joint) => {
       if (joint.id === 1) return { ...joint, csys: axes }
@@ -702,8 +949,8 @@ test('toV6View：joints[].support 展开成 supports[]（反查构件端点）�
 })
 
 test('toV6View：有 support 但反查不到构件端点 → warning view-support-anchor-missing（不造假锚点）', () => {
-  const base = migratedDoc()
-  const doc: ProjectDocumentV7 = {
+  const base = constructedDoc()
+  const doc: ProjectDocumentV8 = {
     ...base,
     nextJointId: 16,
     joints: [...base.joints, { id: 15, coords: [50, 50, 50], support: { preset: 'fixed' } }],
@@ -724,13 +971,13 @@ test('toV6View：有 support 但反查不到构件端点 → warning view-suppor
 })
 
 test('nodal-load-conflict：每条分量先按各自 joint 的 csys 旋转到全局再求和', () => {
-  const base = migratedDoc()
+  const base = constructedDoc()
   const pattern = base.patterns[0]
   assert.ok(pattern !== undefined)
   // 两个**坐标重合、身份不同**的 joint：joint 1（全局基）与 joint 15（R45 基）。
   // 两者都是构件端点，v6 视图能把它们各自锚回 member-end；v6 校验器按坐标键
   // 把它们并成同一物理结点，合力必须按旋转后的全局分量求和。
-  const doc: ProjectDocumentV7 = {
+  const doc: ProjectDocumentV8 = {
     ...base,
     nextId: 19,
     nextJointId: 17,
@@ -745,7 +992,7 @@ test('nodal-load-conflict：每条分量先按各自 joint 的 csys 旋转到全
     ],
     members: [
       ...base.members,
-      { id: 18, kind: 'frame', joints: [15, 16], sectionId: 1, materialId: 1 },
+      { id: 18, kind: 'frame', joints: [15, 16], sectionId: 'sec-1' },
     ],
     patterns: [
       {
@@ -759,7 +1006,7 @@ test('nodal-load-conflict：每条分量先按各自 joint 的 csys 旋转到全
     ],
   }
   const view = toV6View(doc)
-  const report = validateProjectDocument(view, v7Registries())
+  const report = validateProjectDocument(view, v8Registries())
   const conflict = report.issues.find((issue) => issue.code === 'nodal-load-conflict')
   assert.ok(conflict, `实际 ${report.issues.map((issue) => issue.code).join('、')}`)
   // 全局 fx=1；R45 基下的局部 fy=1 → 全局 (−√½, √½, 0)；合力 (0.292893, 0.707107, 0)。

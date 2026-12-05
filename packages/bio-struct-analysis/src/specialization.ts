@@ -19,7 +19,7 @@
 import { createDisposable } from '@building-in-one/bio-core'
 import type { Disposable, ValueSpec } from '@building-in-one/bio-core'
 
-import type { GroupV7, ProjectDocumentV7 } from './document.ts'
+import type { GroupV7, ProjectDocumentV8 } from './document.ts'
 
 /**
  * 一种分组种类的描述。
@@ -46,13 +46,13 @@ export interface GroupKindSpec {
    * 归属**不存**在文档里，因为它由该种类的规则派生（例如按几何带归属）；
    * 模型一改，存储就过期。查询时现算才是唯一不会撒谎的形态。
    */
-  resolve(group: GroupV7, doc: ProjectDocumentV7): readonly number[]
+  resolve(group: GroupV7, doc: ProjectDocumentV8): readonly number[]
   /**
    * 新建分组时的自动取值（由该种类按自己的规则给出建议，例如按几何生成一组候选）。
    *
    * 返回的分组由调用方负责分配 id 与写入文档；这里只给建议值。
    */
-  propose?(doc: ProjectDocumentV7): readonly GroupV7[]
+  propose?(doc: ProjectDocumentV8): readonly GroupV7[]
 }
 
 /**
