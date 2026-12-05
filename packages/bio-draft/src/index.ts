@@ -13,8 +13,33 @@
  *  2. 图元没有专业语义——"线怎么变成梁柱"是专业插件的规则。
  */
 export * from './types.ts'
-export { createDocumentFromJson, createDraftService, createMemoryBackend } from './document.ts'
+export {
+  createDocumentFromJson,
+  createDocumentFromRaw,
+  createDraftService,
+  createMemoryBackend,
+} from './document.ts'
 export { createDraftNodeBackend } from './node-backend.ts'
 export type { DraftIoModule } from './node-backend.ts'
+export {
+  createDraftNativeSidecarBackend,
+  DRAFT_SIDECAR_PROTOCOL_VERSION,
+  parseSidecarDone,
+  parseSidecarHeader,
+} from './native-sidecar-backend.ts'
+export type {
+  DraftNativeSidecarBackend,
+  DraftNativeSidecarRunOptions,
+  DraftSidecarBlock,
+  DraftSidecarCounts,
+  DraftSidecarDone,
+  DraftSidecarEntity,
+  DraftSidecarHandlers,
+  DraftSidecarHeader,
+  DraftSidecarLayer,
+  DraftSidecarLayout,
+  DraftSidecarWarning,
+  DraftSidecarXref,
+} from './native-sidecar-backend.ts'
 export { createGeomNodeBackend } from './geom-backend.ts'
 export type { DraftGeomModule } from './geom-backend.ts'
