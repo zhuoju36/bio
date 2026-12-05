@@ -84,9 +84,39 @@ sidecar 脚本默认从仓库 `tools/rhino3dm-sidecar/import_3dm.py` 解析；�
 ## 支持的几何
 
 `point` / `line` / `polyline` / `arc` / `spline` / `circle` / `mesh` /
-`extrusion`。Brep **跳过并告警**：OpenNURBS/rhino3dm 都没有 `Mesh.CreateFromBrep`，
-无法三角化；需要 Brep 时先在 Rhino 里转成 Mesh。3dm 块（InstanceDefinition /
-InstanceReference）同样不支持。
+`extrusion`，以及（检测到 OCCT sidecar 时）**Brep → `polysurface`**。3dm 块
+（InstanceDefinition / InstanceReference）不支持。
+
+## Brep → `polysurface`（P362）
+
+`3dm-sidecar --breps` 把 `ON_Brep` 的精确曲面/trim 描述成 JSON，本包再调
+OCCT sidecar（`importBrepJson`）重建 TopoDS、缝合、三角化，落成文档
+`polysurface`：
+
+```ts
+const { document, stats, warnings } = await import3dmFromPath('/data/model.3dm', {
+  backend: 'native',
+  binaryPath: '/opt/bio/bin/3dm-sidecar',
+  occtBinPath: '/opt/bio/bin/bio-occt-sidecar', // 缺省用 BIO_3DM_OCCT_BIN / BIO_OCCT_NATIVE_BIN 发现
+  maxBreps: 50,                                  // 缺省 BIO_3DM_MAX_BREPS=200
+})
+```
+
+- 专用环境变量 `BIO_3DM_OCCT_BIN` 只给 Brep 转录用，不会让 demo 服务切到原生
+  SolidKernel 后端（后者看 `BIO_OCCT_NATIVE_BIN`）；
+- **没有 OCCT sidecar 时行为不变**：不传 `--breps`，Brep 仍按类型聚合跳过，
+  但 warning 会明确写“OCCT sidecar 不可用 + 原因”，不是静默；
+- **预算**：`BIO_3DM_MAX_BREPS`（默认 200，0=关闭）、
+  `BIO_3DM_BREP_BUDGET_MS`（默认 120 s）、`BIO_3DM_BREP_MAX_RSS_MB`（默认 4 GiB）。
+  命中任一预算就停止后续转换，已转换对象照常返回；
+- **stats**：`brepsImported / brepsSkipped / brepsBudgetHit`；超过 8 MB 的
+  B-Rep 快照跳过（文档 `polysurface.brepBase64` 硬上限），不写坏文档；
+- **诚实失败**：OCCT 逐面重建，单面/单对象失败只记 warning；失败原因按条数
+  聚合，不伪造几何。具体面类型支持矩阵见
+  [`docs/native-occt-sidecar.md`](../../docs/native-occt-sidecar.md) §3.2；
+- 实测（206 MiB，`BIO_3DM_MAX_BREPS=50`）：50 个 Brep 中 **46 个成功**、
+  17,137 三角形、单 Brep 平均 70 ms；关闭 `--breps` 时原有 **1,934** 对象
+  数字不变。
 
 ### Extrusion → `extrude-surface`
 

@@ -594,6 +594,11 @@ export async function runSidecar(options: RunSidecarOptions): Promise<SidecarOut
 export interface RunNative3dmSidecarOptions {
   readonly binPath: string
   readonly filePath: string
+  /**
+   * 追加在文件路径后的参数（P362：`--breps --breps-limit N`）。默认空数组，
+   * 保持老协议/老二进制行为。
+   */
+  readonly args?: readonly string[]
   readonly timeoutMs?: number
   readonly env?: Readonly<Record<string, string>>
   readonly onRecord: (record: unknown) => void
@@ -605,7 +610,7 @@ export async function runNative3dmSidecar(
 ): Promise<SidecarOutcome> {
   return await runProcess({
     command: options.binPath,
-    args: [options.filePath],
+    args: [options.filePath, ...(options.args ?? [])],
     filePath: options.filePath,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),

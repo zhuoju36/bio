@@ -35,7 +35,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@building-in-one/bio-geo": "workspace:*"
+    "@building-in-one/bio-geo": "workspace:*",
+    "@building-in-one/bio-occt-native": "workspace:*"
   },
   "devDependencies": {
     "@building-in-one/bio-3dm": "workspace:*"

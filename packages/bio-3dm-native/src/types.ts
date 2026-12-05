@@ -81,6 +81,31 @@ export interface Import3dmFromPathOptions {
    * 流式提示。回调抛错会终止导入（调用方负责不抛）。
    */
   readonly onProgress?: (progress: Native3dmProgress) => void
+  /**
+   * 是否把 Brep 转成文档 `polysurface`（P362）。缺省 true：只有检测到 OCCT
+   * sidecar 时才真正启用；显式 false 表示保持旧行为（Brep 跳过 + 明确告警）。
+   */
+  readonly breps?: boolean
+  /** 显式 OCCT sidecar 可执行文件；缺省按 `BIO_OCCT_NATIVE_BIN` 自动发现。 */
+  readonly occtBinPath?: string
+  /**
+   * 注入 Brep 转换器（单测 fake）；给了就不探测/不 spawn 真实 OCCT sidecar。
+   * 结构上只需实现 `importBrepJson`。
+   */
+  readonly brepImporter?: import('./brep.ts').BrepImporter
+  /**
+   * 最多转换多少个 Brep；缺省 `BIO_3DM_MAX_BREPS`（200），0 表示关闭。
+   * 超过预算的 Brep 由 3dm sidecar 计入 `skippedByKind.Brep`，不伪造几何。
+   */
+  readonly maxBreps?: number
+  /** Brep 转换总时长预算（毫秒）；缺省 `BIO_3DM_BREP_BUDGET_MS`（120 s）。 */
+  readonly brepBudgetMs?: number
+  /** Brep 转换期间允许的进程 RSS（字节）；缺省 `BIO_3DM_BREP_MAX_RSS_MB`（4 GiB）。 */
+  readonly brepMaxRssBytes?: number
+  /** 传给 OCCT 三角化的弦高（米）；缺省 sidecar 的 0.5。 */
+  readonly brepDeflection?: number
+  /** 传给 OCCT 三角化的角度容差（弧度）；缺省 sidecar 的 0.5。 */
+  readonly brepAngle?: number
 }
 
 /**
@@ -146,6 +171,15 @@ export interface Import3dmNativeStats {
   readonly backend: Native3dmBackend
   /** 使用 C++ 后端时的可执行文件路径（Python 后端省略）。 */
   readonly sidecarBinaryPath?: string
+  /** 成功转成文档 `polysurface` 的 Brep 数（P362）。 */
+  readonly brepsImported: number
+  /** 未导入的 Brep 数：3dm sidecar 跳过 + OCCT 转换失败 + 预算停止。 */
+  readonly brepsSkipped: number
+  /**
+   * 是否命中 Brep 预算（`BIO_3DM_MAX_BREPS` / 总时长 / RSS），或 OCCT 不可用
+   * 导致 Brep 整体未转换。用于验收时区分"能力不支持"与"这次配额用完"。
+   */
+  readonly brepsBudgetHit: boolean
 }
 
 /** 导入结果：合法 ArchDocument v3 + 逐条可读的告警 + 统计。 */
@@ -327,6 +361,11 @@ export interface Native3dmDoneStats {
   readonly layerCount?: number
   readonly unitSystem?: string
   readonly maxRssBytes?: number
+  /** P362 `--breps` 的转换计数（旧 sidecar 没有这几项）。 */
+  readonly brepsEmitted?: number
+  readonly brepsFaces?: number
+  readonly brepsLimited?: number
+  readonly brepsFailed?: number
 }
 
 /** 末行：sidecar 级告警（单位识别、读对象失败等）+ 统计。 */

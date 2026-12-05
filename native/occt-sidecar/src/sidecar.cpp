@@ -336,6 +336,9 @@ json Sidecar::handshakeJson() const {
       // BRepMesh 三角化直接写。STEP/IGES 属于 DataExchange，最小构建没编，
       // 这里明确报 false，不让调用方按参数错误排查。
       {"brepImport", true},
+      // P362：3dm Brep 描述 → 精确 B-Rep（import-brep-json）。与 brepImport
+      // （BRep 文本字节）不同：输入是曲面/trim 的 JSON，不需要调用方先有 BREP。
+      {"importBrepJson", true},
       {"brepExport", true},
       {"stlExport", true},
       {"stepImport", false},
@@ -973,6 +976,44 @@ json Sidecar::importBody(const json& params) {
   return bodyInfoJson(bodyId, shape);
 }
 
+/**
+ * P362：3dm Brep JSON → 精确 B-Rep。
+ *
+ * 不登记 session 句柄：结果是调用方要持久化的快照（与 filletBrepEdges 等
+ * 面级编辑一致），登记一份只会让长会话内存随导入对象数线性增长。
+ * `params` 既接受 `{spec, deflection?, angle?, shapeId?}`，也接受把 faces 直接
+ * 放在顶层（`{faces:[...]}`）的简写。
+ */
+json Sidecar::importBrepJson(const json& params) {
+  json spec;
+  if (params.contains("spec")) {
+    if (!params["spec"].is_object()) {
+      fail("sidecar-invalid-parameter", "importBrepJson.spec 必须是对象。");
+    }
+    spec = params["spec"];
+  } else {
+    spec = params;
+    // 把不属于 spec 的调用参数剔除，避免 faces 解析时被误认为几何字段。
+    for (const char* key : {"deflection", "angle", "maxTriangles", "shapeId"}) {
+      spec.erase(key);
+    }
+  }
+  const double deflection = optionalNumber(params, "deflection", 0.5);
+  const double angle = optionalNumber(params, "angle", 0.5);
+  const int maxTriangles = optionalInt(params, "maxTriangles", kMaxTriangles);
+  if (maxTriangles < 1 || maxTriangles > kMaxTriangles) {
+    fail("sidecar-invalid-parameter",
+         "importBrepJson.maxTriangles 必须在 1.." + std::to_string(kMaxTriangles) + "。");
+  }
+  const std::string shapeId =
+      params.contains("shapeId") && params["shapeId"].is_string()
+          ? params["shapeId"].get<std::string>()
+          : std::string("brep-import");
+  BrepImportResult result =
+      bio::occt::importBrepJson(spec, deflection, angle, maxTriangles, shapeId);
+  return std::move(result.payload);
+}
+
 json Sidecar::exportBody(const json& params) {
   Session& session = requireSession(params);
   const std::string bodyId = requireString(params, "bodyId", "bodyId");
@@ -1048,6 +1089,9 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "disposeSurface") return disposeSurface(params);
   if (method == "disposeShape") return disposeShape(params);
   if (method == "importBody") return importBody(params);
+  if (method == "importBrepJson" || method == "import-brep-json") {
+    return importBrepJson(params);
+  }
   if (method == "exportBody") return exportBody(params);
   fail("sidecar-invalid-parameter", "未知方法 " + method + "。");
 }

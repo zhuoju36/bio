@@ -39,7 +39,53 @@ if (mode === 'crash') {
   process.exit(7)
 }
 
-if (mode === 'timeout') {
+if (mode === 'brep') {
+  // P330：一条 kind:'brep' 记录 + done 统计；faces 结构只需非空（真实转换由
+  // 测试注入的 fake importer 完成）。
+  emit({
+    type: 'header',
+    protocol: 1,
+    units: 'm',
+    metersPerUnit: 1,
+    objectCount: 2,
+    layers: [],
+  })
+  emit({
+    type: 'object',
+    kind: 'brep',
+    id: 'brep-1',
+    index: 1,
+    layerId: 'layer-a',
+    layerIndex: 0,
+    name: '叠层',
+    faces: [
+      {
+        surface: { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        orientation: 'forward',
+        loops: [],
+      },
+    ],
+    warnings: [],
+  })
+  emit({
+    type: 'done',
+    warnings: [],
+    stats: {
+      objectCount: 2,
+      importedObjects: 1,
+      failedObjects: 0,
+      skippedByKind: { Brep: 1 },
+      layerCount: 0,
+      unitSystem: 'm',
+      elapsedMs: 1,
+      maxRssBytes: 1024,
+      brepsEmitted: 1,
+      brepsFaces: 1,
+      brepsLimited: 1,
+      brepsFailed: 0,
+    },
+  })
+} else if (mode === 'timeout') {
   // 不退出，等待 Node 客户端超时后 SIGKILL。
   setInterval(() => {}, 1000)
 } else if (mode === 'bad-json') {

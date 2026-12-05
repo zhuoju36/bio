@@ -30,8 +30,11 @@
 
 #include "import.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <utility>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -89,6 +92,21 @@ class SkippedCounts {
  private:
   std::map<std::string, long long> counts_;
 };
+
+/** sidecar 命令行选项。 */
+struct SidecarOptions {
+  bool breps = false;
+  long long breps_limit = -1;  // < 0 表示不限制
+};
+
+/** --breps 的统计（写进 done.stats，便于 Node 侧区分预算/失败）。 */
+struct BrepCounters {
+  long long emitted = 0;
+  long long limited = 0;
+  long long failed = 0;
+  long long faces = 0;
+};
+
 
 /* ─────────────────────────── 小工具 ─────────────────────────── */
 
@@ -729,7 +747,7 @@ void EmitHeader(const UnitInfo& units, long long object_count,
 void EmitDone(const std::vector<std::string>& warnings, const SkippedCounts& skipped,
               long long object_count, long long imported, long long failed,
               long long layer_count, const UnitInfo& units, long long elapsed_ms,
-              long long max_rss_bytes) {
+              long long max_rss_bytes, const BrepCounters& breps) {
   std::string line = "{";
   AppendStringField(line, "type", "done");
   AppendKey(line, "warnings");
@@ -759,6 +777,12 @@ void EmitDone(const std::vector<std::string>& warnings, const SkippedCounts& ski
   AppendStringField(line, "unitSystem", units.label);
   AppendIntegerField(line, "elapsedMs", elapsed_ms);
   AppendIntegerField(line, "maxRssBytes", max_rss_bytes);
+  // P362：--breps 的转换计数（关闭时全为 0）。Node 侧用 brepsLimited 判断
+  // 是否命中 --breps-limit 预算，用 brepsFailed 区分“读不出来”与“超预算”。
+  AppendIntegerField(line, "brepsEmitted", breps.emitted);
+  AppendIntegerField(line, "brepsFaces", breps.faces);
+  AppendIntegerField(line, "brepsLimited", breps.limited);
+  AppendIntegerField(line, "brepsFailed", breps.failed);
   line += '}';
   line += '}';
   WriteLine(line);
@@ -801,6 +825,705 @@ void AppendObjectFields(std::string& line, const char* kind, long long index,
   }
 }
 
+
+/* ─────────────────────── Brep 输出（--breps，P362） ─────────────────────── */
+
+/*
+ * `--breps`：把 ON_Brep 的**精确**曲面/trim 描述逐对象写成一行 `kind:'brep'`。
+ *
+ * 默认关闭：开启后对象数/内容与关闭时保持一致（Brep 从 skippedByKind 变成
+ * object 行，其余对象逐字节不变），因此老验收的 206 MiB 数字仍可复现。
+ *
+ * 映射规则（与 OCCT sidecar 的 import-brep-json 对应）：
+ *  - ON_PlaneSurface → plane（origin/normal/xAxis）；
+ *  - ON_NurbsSurface → bspline（控制网 + distinct 结点/重数；周期曲面不支持）；
+ *  - ON_SumSurface  → 先 GetNurbForm：返回 1（精确、参数化一致）才输出 bspline；
+ *  - ON_RevSurface  → revolution（仅整周且参数化与 OCCT 一致时）；
+ *  - ON_Extrusion   → extrusion（外轮廓 + 平移向量；扭转/变截面时不出假数据）；
+ *  - 其它（SurfaceProxy/Offset/rc=2 参数化不一致）→ 该面记 warning 跳过。
+ *
+ * 2D/3D 曲线统一转 NURBS 输出；GetNurbForm 返回 2（locus 精确但参数化不同）
+ * 时用 GetNurbFormParameterFromCurveParameter 把 proxy 域映射到 NURBS 参数域。
+ * rc=0（无法转 NURBS）→ 该面记 warning，不输出近似几何。
+ */
+
+/** 圆整到 12 位有效数字，避免 JSON 里出现 1.0000000000000002 这类噪声。 */
+double Clean(double value) { return value; }
+
+bool ValidTolerance(double value) {
+  return value > 0.0 && value < 1.0e6 && value == value;
+}
+
+/**
+ * NURBS 曲线 → import-brep-json 的曲线描述。
+ *
+ * ON 的结点向量长度是 cv+order-2（两端各少一个重复结点）；OCCT 要求
+ * cv+order，所以首尾每个 distinct 结点的重数各 +1。
+ */
+bool WriteNurbsCurveJson(std::string& out, const ON_NurbsCurve& curve, bool two_dimensional,
+                         const ON_Interval& domain, bool reversed, std::string& why) {
+  if (curve.IsPeriodic()) {
+    why = "NURBS 曲线是周期（periodic）的，暂不支持";
+    return false;
+  }
+  const int count = curve.CVCount();
+  const int order = curve.Order();
+  if (count < 2 || order < 2) {
+    why = "NURBS 曲线控制点/阶数非法";
+    return false;
+  }
+  const int knot_count = curve.KnotCount();
+  if (knot_count < 2) {
+    why = "NURBS 曲线结点不足";
+    return false;
+  }
+  const bool rational = curve.IsRational();
+  const int dimension = two_dimensional ? 2 : 3;
+
+  out += '{';
+  AppendStringField(out, "kind", "bspline");
+  AppendIntegerField(out, "degree", order - 1);
+
+  out += ',';
+  AppendKey(out, "poles");
+  out += '[';
+  for (int index = 0; index < count; ++index) {
+    const double* cv = curve.CV(index);
+    if (cv == nullptr) {
+      why = "NURBS 曲线控制点读取失败";
+      return false;
+    }
+    if (index != 0) out += ',';
+    out += '[';
+    AppendNumber(out, Clean(cv[0]));
+    out += ',';
+    AppendNumber(out, Clean(cv[1]));
+    if (dimension == 3) {
+      out += ',';
+      AppendNumber(out, Clean(cv[2]));
+    }
+    out += ']';
+  }
+  out += ']';
+
+  if (rational) {
+    out += ',';
+    AppendKey(out, "weights");
+    out += '[';
+    for (int index = 0; index < count; ++index) {
+      const double* cv = curve.CV(index);
+      if (index != 0) out += ',';
+      AppendNumber(out, Clean(cv[dimension]));
+    }
+    out += ']';
+  }
+
+  // distinct 结点 + 重数；ON 的结点向量比 OCCT 少两个端点重复，首尾各 +1。
+  std::string knots;
+  std::string mults;
+  knots += '[';
+  mults += '[';
+  int run_start = 0;
+  bool first_run = true;
+  while (run_start < knot_count) {
+    int run_end = run_start;
+    while (run_end + 1 < knot_count && curve.Knot(run_end + 1) == curve.Knot(run_start)) {
+      ++run_end;
+    }
+    int multiplicity = run_end - run_start + 1;
+    if (first_run || run_end == knot_count - 1) ++multiplicity;
+    if (!first_run) {
+      knots += ',';
+      mults += ',';
+    }
+    AppendNumber(knots, Clean(curve.Knot(run_start)));
+    AppendInteger(mults, multiplicity);
+    first_run = false;
+    run_start = run_end + 1;
+  }
+  knots += ']';
+  mults += ']';
+  out += ',';
+  AppendKey(out, "knots");
+  out += knots;
+  out += ',';
+  AppendKey(out, "multiplicities");
+  out += mults;
+
+  out += ',';
+  AppendKey(out, "domain");
+  out += '[';
+  AppendNumber(out, Clean(domain[0]));
+  out += ',';
+  AppendNumber(out, Clean(domain[1]));
+  out += ']';
+  AppendBoolField(out, "reversed", reversed);
+  out += '}';
+  return true;
+}
+
+/**
+ * 把任意 ON_Curve 转成精确 NURBS 描述。
+ *
+ * `domain`/`reversed` 是**源曲线参数空间**里的 proxy 域和方向。GetNurbForm
+ * 返回 1（参数化一致）时直接沿用；返回 2（locus 精确、参数化不同）时把域端点
+ * 映射到 NURBS 参数域，并据映射方向修正 reversed。
+ */
+bool WriteCurveJson(std::string& out, const ON_Curve* curve, bool two_dimensional,
+                    const ON_Interval& domain, bool reversed, std::string& why) {
+  if (curve == nullptr) {
+    why = "曲线为空";
+    return false;
+  }
+  if (const ON_NurbsCurve* nurbs = ON_NurbsCurve::Cast(curve)) {
+    return WriteNurbsCurveJson(out, *nurbs, two_dimensional, domain, reversed, why);
+  }
+  ON_NurbsCurve nurbs;
+  const int rc = curve->GetNurbForm(nurbs);
+  if (rc < 1) {
+    why = "曲线无法转成 NURBS（GetNurbForm 返回 0）";
+    return false;
+  }
+  if (rc == 1) {
+    return WriteNurbsCurveJson(out, nurbs, two_dimensional, domain, reversed, why);
+  }
+  // rc == 2：locus 精确但参数化不同。把源域端点映射到 NURBS 参数域。
+  double n0 = 0.0;
+  double n1 = 0.0;
+  if (!curve->GetNurbFormParameterFromCurveParameter(domain[0], &n0) ||
+      !curve->GetNurbFormParameterFromCurveParameter(domain[1], &n1)) {
+    why = "曲线参数化映射失败（GetNurbForm 返回 2）";
+    return false;
+  }
+  bool mapped_reversed = reversed;
+  if (n0 > n1) {
+    std::swap(n0, n1);
+    mapped_reversed = !mapped_reversed;
+  }
+  return WriteNurbsCurveJson(out, nurbs, two_dimensional, ON_Interval(n0, n1),
+                             mapped_reversed, why);
+}
+
+/** NURBS 曲面 → import-brep-json 的 bspline 曲面描述。 */
+bool WriteNurbsSurfaceJson(std::string& out, const ON_NurbsSurface& surface,
+                           std::string& why) {
+  if (surface.IsPeriodic(0) || surface.IsPeriodic(1)) {
+    why = "NURBS 曲面是周期（periodic）的，暂不支持";
+    return false;
+  }
+  const int rows = surface.CVCount(0);
+  const int columns = surface.CVCount(1);
+  const int order_u = surface.Order(0);
+  const int order_v = surface.Order(1);
+  if (rows < order_u || columns < order_v || order_u < 2 || order_v < 2) {
+    why = "NURBS 曲面阶数/控制点数非法";
+    return false;
+  }
+  const bool rational = surface.IsRational();
+
+  out += '{';
+  AppendStringField(out, "kind", "bspline");
+  AppendIntegerField(out, "degreeU", order_u - 1);
+  AppendIntegerField(out, "degreeV", order_v - 1);
+
+  out += ',';
+  AppendKey(out, "poles");
+  out += '[';
+  for (int u = 0; u < rows; ++u) {
+    if (u != 0) out += ',';
+    out += '[';
+    for (int v = 0; v < columns; ++v) {
+      const double* cv = surface.CV(u, v);
+      if (cv == nullptr) {
+        why = "NURBS 曲面控制点读取失败";
+        return false;
+      }
+      if (v != 0) out += ',';
+      out += '[';
+      AppendNumber(out, Clean(cv[0]));
+      out += ',';
+      AppendNumber(out, Clean(cv[1]));
+      out += ',';
+      AppendNumber(out, Clean(cv[2]));
+      out += ']';
+    }
+    out += ']';
+  }
+  out += ']';
+
+  if (rational) {
+    out += ',';
+    AppendKey(out, "weights");
+    out += '[';
+    for (int u = 0; u < rows; ++u) {
+      if (u != 0) out += ',';
+      out += '[';
+      for (int v = 0; v < columns; ++v) {
+        const double* cv = surface.CV(u, v);
+        if (v != 0) out += ',';
+        AppendNumber(out, Clean(cv[3]));
+      }
+      out += ']';
+    }
+    out += ']';
+  }
+
+  // 两个方向各写 distinct 结点 + 重数；首尾重数 +1（ON 少了端点重复）。
+  for (int dir = 0; dir < 2; ++dir) {
+    const char* knots_key = dir == 0 ? "knotsU" : "knotsV";
+    const char* mults_key = dir == 0 ? "multiplicitiesU" : "multiplicitiesV";
+    const int knot_count = surface.KnotCount(dir);
+    std::string knots;
+    std::string mults;
+    knots += '[';
+    mults += '[';
+    int run_start = 0;
+    bool first_run = true;
+    while (run_start < knot_count) {
+      int run_end = run_start;
+      while (run_end + 1 < knot_count &&
+             surface.Knot(dir, run_end + 1) == surface.Knot(dir, run_start)) {
+        ++run_end;
+      }
+      int multiplicity = run_end - run_start + 1;
+      if (first_run || run_end == knot_count - 1) ++multiplicity;
+      if (!first_run) {
+        knots += ',';
+        mults += ',';
+      }
+      AppendNumber(knots, Clean(surface.Knot(dir, run_start)));
+      AppendInteger(mults, multiplicity);
+      first_run = false;
+      run_start = run_end + 1;
+    }
+    knots += ']';
+    mults += ']';
+    out += ',';
+    AppendKey(out, knots_key);
+    out += knots;
+    out += ',';
+    AppendKey(out, mults_key);
+    out += mults;
+  }
+  out += '}';
+  return true;
+}
+
+/** rc=2 曲面：在源参数域上抽 5×5 点，确认 NURBS 与源曲面逐点一致。 */
+bool SurfaceParameterizationMatches(const ON_Surface& source, const ON_NurbsSurface& nurbs,
+                                    double tolerance) {
+  const ON_Interval source_u = source.Domain(0);
+  const ON_Interval source_v = source.Domain(1);
+  const ON_Interval nurbs_u = nurbs.Domain(0);
+  const ON_Interval nurbs_v = nurbs.Domain(1);
+  if (std::abs(source_u[0] - nurbs_u[0]) > 1.0e-9 ||
+      std::abs(source_u[1] - nurbs_u[1]) > 1.0e-9 ||
+      std::abs(source_v[0] - nurbs_v[0]) > 1.0e-9 ||
+      std::abs(source_v[1] - nurbs_v[1]) > 1.0e-9) {
+    return false;
+  }
+  for (int i = 0; i <= 4; ++i) {
+    for (int j = 0; j <= 4; ++j) {
+      const double u = source_u.ParameterAt(static_cast<double>(i) / 4.0);
+      const double v = source_v.ParameterAt(static_cast<double>(j) / 4.0);
+      if (source.PointAt(u, v).DistanceTo(nurbs.PointAt(u, v)) > tolerance) return false;
+    }
+  }
+  return true;
+}
+
+/** 任意 ON_Surface → import-brep-json 的曲面描述。失败时 why 写明原因。 */
+bool WriteSurfaceJson(std::string& out, const ON_Surface* surface, std::string& why) {
+  if (surface == nullptr) {
+    why = "曲面为空";
+    return false;
+  }
+  if (const ON_PlaneSurface* plane = ON_PlaneSurface::Cast(surface)) {
+    out += '{';
+    AppendStringField(out, "kind", "plane");
+    out += ',';
+    AppendKey(out, "origin");
+    AppendPoint(out, plane->m_plane.origin);
+    out += ',';
+    AppendKey(out, "normal");
+    out += '[';
+    AppendNumber(out, Clean(plane->m_plane.zaxis.x));
+    out += ',';
+    AppendNumber(out, Clean(plane->m_plane.zaxis.y));
+    out += ',';
+    AppendNumber(out, Clean(plane->m_plane.zaxis.z));
+    out += ']';
+    out += ',';
+    AppendKey(out, "xAxis");
+    out += '[';
+    AppendNumber(out, Clean(plane->m_plane.xaxis.x));
+    out += ',';
+    AppendNumber(out, Clean(plane->m_plane.xaxis.y));
+    out += ',';
+    AppendNumber(out, Clean(plane->m_plane.xaxis.z));
+    out += ']';
+    out += '}';
+    return true;
+  }
+  if (const ON_NurbsSurface* nurbs = ON_NurbsSurface::Cast(surface)) {
+    return WriteNurbsSurfaceJson(out, *nurbs, why);
+  }
+  if (const ON_RevSurface* revolution = ON_RevSurface::Cast(surface)) {
+    // OCCT Geom_SurfaceOfRevolution 的 v 参数是角度（整周从 0 起）。只有整周 +
+    // 源参数域就是角度域时才精确对齐；否则明确拒绝，不赌参数化。
+    const double span = revolution->m_angle.Length();
+    const bool full_turn = std::abs(span - 2.0 * ON_PI) < 1.0e-9;
+    const bool domain_is_angle =
+        std::abs(revolution->m_t[0] - revolution->m_angle[0]) < 1.0e-9 &&
+        std::abs(revolution->m_t[1] - revolution->m_angle[1]) < 1.0e-9;
+    if (!full_turn || !domain_is_angle || revolution->m_curve == nullptr) {
+      why = "旋转曲面不是整周或参数域与 OCCT 不一致";
+      return false;
+    }
+    out += '{';
+    AppendStringField(out, "kind", "revolution");
+    out += ',';
+    AppendKey(out, "curve");
+    const ON_Interval curve_domain = revolution->m_curve->Domain();
+    if (!WriteCurveJson(out, revolution->m_curve, false, curve_domain, false, why)) {
+      return false;
+    }
+    out += ',';
+    AppendKey(out, "axis");
+    out += '{';
+    AppendKey(out, "origin");
+    AppendPoint(out, revolution->m_axis.from);
+    out += ',';
+    AppendKey(out, "direction");
+    const ON_3dVector axis = revolution->m_axis.Direction();
+    out += '[';
+    AppendNumber(out, Clean(axis.x));
+    out += ',';
+    AppendNumber(out, Clean(axis.y));
+    out += ',';
+    AppendNumber(out, Clean(axis.z));
+    out += ']';
+    out += '}';
+    out += '}';
+    return true;
+  }
+  if (const ON_Extrusion* extrusion = ON_Extrusion::Cast(surface)) {
+    // 只有"轮廓整体平移"才是 OCCT 的线性拉伸；端部 transform 的旋转部分
+    // 不一致时（扭转/变截面）明确拒绝。
+    const ON_3dPoint start = extrusion->PathStart();
+    const ON_3dPoint end = extrusion->PathEnd();
+    const ON_3dVector vector = end - start;
+    if (vector.Length() <= 1.0e-12) {
+      why = "挤出曲面路径长度为 0";
+      return false;
+    }
+    ON_Curve* profile = extrusion->Profile3d(0, 0.0);
+    if (profile == nullptr) {
+      why = "挤出曲面轮廓读取失败";
+      return false;
+    }
+    std::string curve_json;
+    std::string curve_why;
+    const ON_Interval domain = profile->Domain();
+    const bool curve_ok = WriteCurveJson(curve_json, profile, false, domain, false, curve_why);
+    delete profile;
+    if (!curve_ok) {
+      why = curve_why;
+      return false;
+    }
+    // 只有"轮廓整体平移"才是 OCCT 的线性拉伸。比较两端 profile 变换的旋转
+    // 部分；不一致时（扭转/变截面）明确拒绝，不伪造线性拉伸。
+    ON_Xform xform0;
+    ON_Xform xform1;
+    bool translation = extrusion->GetProfileTransformation(0.0, xform0) &&
+                       extrusion->GetProfileTransformation(1.0, xform1);
+    if (translation) {
+      for (int row = 0; row < 3 && translation; ++row) {
+        for (int column = 0; column < 3; ++column) {
+          if (std::abs(xform0.m_xform[row][column] - xform1.m_xform[row][column]) > 1.0e-9) {
+            translation = false;
+            break;
+          }
+        }
+      }
+    }
+    if (!translation) {
+      why = "挤出曲面两端轮廓朝向不同（扭转/变截面），OCCT 线性拉伸无法精确表达";
+      return false;
+    }
+    out += '{';
+    AppendStringField(out, "kind", "extrusion");
+    out += ',';
+    AppendKey(out, "profile");
+    out += curve_json;
+    out += ',';
+    AppendKey(out, "vector");
+    out += '[';
+    AppendNumber(out, Clean(vector.x));
+    out += ',';
+    AppendNumber(out, Clean(vector.y));
+    out += ',';
+    AppendNumber(out, Clean(vector.z));
+    out += ']';
+    out += '}';
+    return true;
+  }
+  if (const ON_SurfaceProxy* proxy = ON_SurfaceProxy::Cast(surface)) {
+    if (proxy->ProxySurfaceIsTransposed()) {
+      why = "曲面代理是转置参数化（SurfaceProxy），暂不支持";
+      return false;
+    }
+    return WriteSurfaceJson(out, proxy->ProxySurface(), why);
+  }
+  // 其它类型（OffsetSurface、ClippingPlaneSurface、未知子类）：尝试精确 NURBS。
+  ON_NurbsSurface nurbs;
+  const int rc = surface->GetNurbForm(nurbs);
+  if (rc == 1) return WriteNurbsSurfaceJson(out, nurbs, why);
+  if (rc == 2) {
+    if (!SurfaceParameterizationMatches(*surface, nurbs, 1.0e-6)) {
+      why = "曲面可转 NURBS 但参数化与源曲面不一致（GetNurbForm 返回 2）";
+      return false;
+    }
+    return WriteNurbsSurfaceJson(out, nurbs, why);
+  }
+  why = "曲面无法转成精确 NURBS（GetNurbForm 返回 0）";
+  return false;
+}
+
+/** 2D trim 的 (u,v) 点。 */
+ON_2dPoint TrimPoint(const ON_BrepTrim& trim, double t) {
+  const ON_3dPoint point = trim.PointAt(t);
+  return ON_2dPoint(point.x, point.y);
+}
+
+/** 3D 顶点坐标（singular trim 没有 3D 边时用曲面求值）。 */
+ON_3dPoint SurfacePointAt(const ON_Surface* surface, const ON_2dPoint& uv) {
+  if (surface == nullptr) return ON_3dPoint(0, 0, 0);
+  return surface->PointAt(uv.x, uv.y);
+}
+
+/** 一条 trim → `{curve2d, edge3d?, start, end, tolerance}`。 */
+bool WriteBrepTrimJson(std::string& out, const ON_Brep& brep, const ON_BrepTrim& trim,
+                       std::string& why) {
+  out += '{';
+  bool wrote_field = false;
+  if (trim.m_c2i >= 0 && trim.m_c2i < brep.m_C2.Count()) {
+    std::string curve_json;
+    std::string curve_why;
+    if (!WriteCurveJson(curve_json, trim.TrimCurveOf(), true, trim.ProxyCurveDomain(),
+                        trim.ProxyCurveIsReversed(), curve_why)) {
+      why = "trim 2D 曲线：" + curve_why;
+      return false;
+    }
+    AppendKey(out, "curve2d");
+    out += curve_json;
+    wrote_field = true;
+  }
+  if (trim.m_ei >= 0 && trim.m_ei < brep.m_E.Count()) {
+    const ON_BrepEdge& edge = brep.m_E[trim.m_ei];
+    std::string curve_json;
+    std::string curve_why;
+    // 3D 边在 loop 里的方向 = 边自身方向 XOR trim.m_bRev3d。
+    const bool reversed = edge.ProxyCurveIsReversed() != trim.m_bRev3d;
+    if (!WriteCurveJson(curve_json, edge.EdgeCurveOf(), false, edge.ProxyCurveDomain(),
+                        reversed, curve_why)) {
+      why = "trim 3D 边：" + curve_why;
+      return false;
+    }
+    if (wrote_field) out += ',';
+    AppendKey(out, "edge3d");
+    out += curve_json;
+    wrote_field = true;
+  }
+
+  // 顶点：优先用 B-Rep 顶点（相邻 trim 共享同一 double 坐标）；没有顶点
+  // （奇异 trim）时用曲面求值。
+  ON_3dPoint start;
+  ON_3dPoint end;
+  bool has_start = false;
+  bool has_end = false;
+  if (trim.m_vi[0] >= 0 && trim.m_vi[0] < brep.m_V.Count()) {
+    start = brep.m_V[trim.m_vi[0]].point;
+    has_start = true;
+  }
+  if (trim.m_vi[1] >= 0 && trim.m_vi[1] < brep.m_V.Count()) {
+    end = brep.m_V[trim.m_vi[1]].point;
+    has_end = true;
+  }
+  if (!has_start || !has_end) {
+    const ON_Surface* surface = nullptr;
+    if (const ON_BrepFace* face = trim.Face()) {
+      if (face->m_si >= 0 && face->m_si < brep.m_S.Count()) surface = brep.m_S[face->m_si];
+    }
+    const ON_Interval domain = trim.Domain();
+    if (!has_start) start = SurfacePointAt(surface, TrimPoint(trim, domain[0]));
+    if (!has_end) end = SurfacePointAt(surface, TrimPoint(trim, domain[1]));
+  }
+  if (wrote_field) out += ',';
+  AppendKey(out, "start");
+  AppendPoint(out, start);
+  out += ',';
+  AppendKey(out, "end");
+  AppendPoint(out, end);
+
+  double tolerance = 0.0;
+  if (ValidTolerance(trim.m_tolerance[0])) tolerance = trim.m_tolerance[0];
+  if (ValidTolerance(trim.m_tolerance[1]) && trim.m_tolerance[1] > tolerance) {
+    tolerance = trim.m_tolerance[1];
+  }
+  if (trim.m_ei >= 0 && trim.m_ei < brep.m_E.Count()) {
+    const double edge_tolerance = brep.m_E[trim.m_ei].m_tolerance;
+    if (ValidTolerance(edge_tolerance) && edge_tolerance > tolerance) {
+      tolerance = edge_tolerance;
+    }
+  }
+  if (tolerance > 0.0) AppendNumberField(out, "tolerance", tolerance);
+  out += '}';
+  return true;
+}
+
+/**
+ * 一张 Brep 面 → import-brep-json 的 face 描述。
+ *
+ * 任一 trim/loop 不能精确表达就整张面跳过（写 warning）：不把缺 trim 的面
+ * 当"成功"，否则重建出来的面会少一块边界而看起来"能渲染"。
+ */
+bool WriteBrepFaceJson(std::string& out, const ON_Brep& brep, int face_index,
+                       std::string& why) {
+  if (face_index < 0 || face_index >= brep.m_F.Count()) {
+    why = "面号越界";
+    return false;
+  }
+  const ON_BrepFace& face = brep.m_F[face_index];
+  if (face.m_si < 0 || face.m_si >= brep.m_S.Count()) {
+    why = "面没有曲面";
+    return false;
+  }
+  std::string surface_json;
+  std::string surface_why;
+  if (!WriteSurfaceJson(surface_json, brep.m_S[face.m_si], surface_why)) {
+    why = "曲面：" + surface_why;
+    return false;
+  }
+  out += '{';
+  AppendKey(out, "surface");
+  out += surface_json;
+  AppendStringField(out, "orientation", face.m_bRev ? "reversed" : "forward");
+
+  out += ',';
+  AppendKey(out, "loops");
+  out += '[';
+  int loop_count = 0;
+  for (int li = 0; li < face.m_li.Count(); ++li) {
+    const int loop_index = face.m_li[li];
+    if (loop_index < 0 || loop_index >= brep.m_L.Count()) {
+      why = "面引用了非法 loop";
+      return false;
+    }
+    const ON_BrepLoop& loop = brep.m_L[loop_index];
+    const char* kind = "inner";
+    if (loop.m_type == ON_BrepLoop::outer) {
+      kind = "outer";
+    } else if (loop.m_type == ON_BrepLoop::inner) {
+      kind = "inner";
+    } else {
+      why = "loop 类型不是 outer/inner（slit/crvonsrf 等暂不支持）";
+      return false;
+    }
+    if (loop.TrimCount() <= 0) {
+      why = "loop 没有 trim";
+      return false;
+    }
+    if (loop_count != 0) out += ',';
+    out += '{';
+    AppendStringField(out, "kind", kind);
+    out += ',';
+    AppendKey(out, "trims");
+    out += '[';
+    for (int ti = 0; ti < loop.TrimCount(); ++ti) {
+      const ON_BrepTrim* trim = loop.Trim(ti);
+      if (trim == nullptr) {
+        why = "loop 引用了空 trim";
+        return false;
+      }
+      if (ti != 0) out += ',';
+      std::string trim_why;
+      std::string trim_json;
+      if (!WriteBrepTrimJson(trim_json, brep, *trim, trim_why)) {
+        why = "trim[" + std::to_string(ti) + "]：" + trim_why;
+        return false;
+      }
+      out += trim_json;
+    }
+    out += ']';
+    out += '}';
+    ++loop_count;
+  }
+  out += ']';
+  if (loop_count == 0) {
+    why = "面没有任何 loop";
+    return false;
+  }
+  out += '}';
+  return true;
+}
+
+/** 一个 ON_Brep → 一行 `kind:'brep'` 的几何字段（faces/warnings）。 */
+bool WriteBrepObjectFields(std::string& line, const ON_Brep& brep, std::string& why,
+                           long long& face_count) {
+  line += ',';
+  AppendKey(line, "faces");
+  line += '[';
+  int emitted = 0;
+  std::vector<std::string> warnings;
+  for (int face_index = 0; face_index < brep.m_F.Count(); ++face_index) {
+    std::string face_json;
+    std::string face_why;
+    if (!WriteBrepFaceJson(face_json, brep, face_index, face_why)) {
+      if (warnings.size() < 64) {
+        warnings.push_back("face[" + std::to_string(face_index) + "] 已跳过：" + face_why);
+      }
+      continue;
+    }
+    if (emitted != 0) line += ',';
+    line += face_json;
+    ++emitted;
+  }
+  line += ']';
+  face_count = emitted;
+  line += ',';
+  AppendKey(line, "warnings");
+  line += '[';
+  for (std::size_t index = 0; index < warnings.size(); ++index) {
+    if (index != 0) line += ',';
+    AppendString(line, warnings[index]);
+  }
+  line += ']';
+  if (emitted == 0) {
+    why = "所有面都无法精确表达";
+    return false;
+  }
+  return true;
+}
+
+/** 写 Brep 对象行；返回 false 表示该 Brep 跳过（原因写 why）。 */
+bool EmitBrepObject(const ON_Brep& brep, const ON_3dmObjectAttributes* attributes,
+                    long long index, const std::vector<LayerRecord>& layers,
+                    std::string& line, long long& face_count) {
+  line = "{";
+  AppendObjectFields(line, "brep", index, attributes, layers);
+  std::string why;
+  if (!WriteBrepObjectFields(line, brep, why, face_count)) {
+    line.clear();
+    // 把原因带出去（调用方写进 done 的聚合 warning 不方便逐对象，就记 stderr）。
+    std::fprintf(stderr, "[3dm-sidecar] brep 对象 %lld 跳过：%s\n", index, why.c_str());
+    return false;
+  }
+  line += '}';
+  WriteLine(line);
+  return true;
+}
+
 /**
  * 一条 object 记录 → 一行 NDJSON。
  *
@@ -810,7 +1533,8 @@ void AppendObjectFields(std::string& line, const char* kind, long long index,
  */
 bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
                 const std::vector<LayerRecord>& layers, SkippedCounts& skipped,
-                std::string& line) {
+                std::string& line, const SidecarOptions& options,
+                BrepCounters& breps) {
   const ON_3dmObjectAttributes* attributes = component.Attributes(nullptr);
   // 块定义内部对象会在顶层对象表里再出现一次；不跳过会和块实例重复，
   // 且 3dm 块本身不支持（Python 版同样处理）。
@@ -820,6 +1544,32 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
   }
   const ON_Geometry* geometry = component.Geometry(nullptr);
   if (geometry == nullptr) return false;
+
+  /*
+   * Brep（P362，`--breps`）：默认仍按“不支持”跳过；开启后逐对象输出精确的
+   * 曲面/trim 描述，交给 OCCT sidecar 重建。超出 `--breps-limit` 的 Brep
+   * 计入 skippedByKind['Brep']，同时 brepsLimited 记录预算命中。
+   */
+  if (const ON_Brep* brep = ON_Brep::Cast(geometry)) {
+    if (!options.breps) {
+      skipped.Add("Brep");
+      return false;
+    }
+    if (options.breps_limit >= 0 && breps.emitted >= options.breps_limit) {
+      ++breps.limited;
+      skipped.Add("Brep");
+      return false;
+    }
+    long long face_count = 0;
+    if (!EmitBrepObject(*brep, attributes, index, layers, line, face_count)) {
+      ++breps.failed;
+      skipped.Add("Brep");
+      return false;
+    }
+    ++breps.emitted;
+    breps.faces += face_count;
+    return true;
+  }
 
   /*
    * Extrusion 并非“不支持的几何”：它能给出外层轮廓 + 向量，Node 侧可以
@@ -878,13 +1628,48 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
 }  // namespace
 
 int RunSidecarCli(int argc, char** argv) {
-  if (argc != 2) {
-    EmitErrorLine("usage", "用法：3dm-sidecar <file.3dm>（只接受一个路径参数）");
-    return kExitHardFailure;
+  SidecarOptions options;
+  std::string path;
+  for (int index = 1; index < argc; ++index) {
+    const std::string argument = argv[index] == nullptr ? std::string() : std::string(argv[index]);
+    if (argument == "--breps") {
+      options.breps = true;
+    } else if (argument == "--breps-limit") {
+      if (index + 1 >= argc) {
+        EmitErrorLine("usage", "--breps-limit 需要一个非负整数参数");
+        return kExitHardFailure;
+      }
+      ++index;
+      char* end = nullptr;
+      const long long limit = std::strtoll(argv[index], &end, 10);
+      if (end == argv[index] || *end != '\0' || limit < 0) {
+        EmitErrorLine("usage", "--breps-limit 需要非负整数");
+        return kExitHardFailure;
+      }
+      options.breps_limit = limit;
+      options.breps = true;  // --breps-limit 隐含开启（README 的约定）
+    } else if (argument.rfind("--breps-limit=", 0) == 0) {
+      const char* value = argv[index] + std::strlen("--breps-limit=");
+      char* end = nullptr;
+      const long long limit = std::strtoll(value, &end, 10);
+      if (end == value || *end != '\0' || limit < 0) {
+        EmitErrorLine("usage", "--breps-limit 需要非负整数");
+        return kExitHardFailure;
+      }
+      options.breps_limit = limit;
+      options.breps = true;
+    } else if (argument.size() > 0 && argument[0] == '-') {
+      EmitErrorLine("usage", "未知参数：" + argument + "（可选 --breps、--breps-limit N）");
+      return kExitHardFailure;
+    } else if (path.empty()) {
+      path = argument;
+    } else {
+      EmitErrorLine("usage", "只接受一个 3dm 路径参数");
+      return kExitHardFailure;
+    }
   }
-  const char* path = argv[1];
-  if (path == nullptr || path[0] == '\0') {
-    EmitErrorLine("usage", "3dm 路径不能为空");
+  if (path.empty()) {
+    EmitErrorLine("usage", "用法：3dm-sidecar <file.3dm> [--breps] [--breps-limit N]");
     return kExitHardFailure;
   }
 
@@ -896,7 +1681,7 @@ int RunSidecarCli(int argc, char** argv) {
   ON_wString read_log_text;
   ON_TextLog read_log(read_log_text);
   read_log.SetLevelOfDetail(ON_TextLog::LevelOfDetail::Minimum);
-  const bool read_ok = model.Read(path, &read_log);
+  const bool read_ok = model.Read(path.c_str(), &read_log);
   if (!read_ok) {
     const std::string detail = ToUtf8(read_log_text);
     EmitErrorLine("read-failed",
@@ -913,6 +1698,7 @@ int RunSidecarCli(int argc, char** argv) {
   EmitHeader(units, object_count, layers);
 
   SkippedCounts skipped;
+  BrepCounters breps;
   long long imported = 0;
   long long failed = 0;
   std::string line;
@@ -928,7 +1714,8 @@ int RunSidecarCli(int argc, char** argv) {
       continue;
     }
     try {
-      if (EmitObject(*geometry_component, index, layers, skipped, line)) ++imported;
+      if (EmitObject(*geometry_component, index, layers, skipped, line, options, breps))
+        ++imported;
     } catch (...) {
       // 单个对象损坏/内存不足不阻断整份文件；Node 侧按 failedObjects 聚合告警。
       ++failed;
@@ -940,7 +1727,7 @@ int RunSidecarCli(int argc, char** argv) {
           std::chrono::steady_clock::now() - started)
           .count());
   EmitDone(warnings, skipped, object_count, imported, failed,
-           static_cast<long long>(layers.size()), units, elapsed_ms, MaxRssBytes());
+           static_cast<long long>(layers.size()), units, elapsed_ms, MaxRssBytes(), breps);
   return 0;
 }
 

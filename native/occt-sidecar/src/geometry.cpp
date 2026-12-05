@@ -50,6 +50,21 @@
 #include <GeomFill_SimpleBound.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <GeomAPI_ProjectPointOnCurve.hxx>
+#include <GeomProjLib.hxx>
+#include <Geom_ConicalSurface.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_Plane.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
+#include <Geom_ToroidalSurface.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepLib.hxx>
 #include <Geom_Curve.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <Poly_Triangle.hxx>
@@ -88,6 +103,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <set>
@@ -3724,5 +3740,1285 @@ MatchSurfaceResult matchSurface(const json& sourceNet,
   };
 }
 
+
+
+/* ───────────────────── 3dm Brep JSON → OCCT B-Rep（P362） ───────────────────── */
+
+/*
+ * `import-brep-json`：把 3dm sidecar 抽出的**精确** Brep 描述（解析曲面参数或
+ * NURBS 控制网 + 逐 loop 的 2D/3D trim）重建成 OCCT TopoDS_Shape，再三角化。
+ *
+ * 诚实边界（详见 docs/native-occt-sidecar.md 与包 README）：
+ *  - 只接受本文件定义并能**精确**表达的曲面：plane/cylinder/cone/sphere/torus/
+ *    revolution/extrusion/bspline。不能表达的（periodic NURBS、SumSurface…）
+ *    在 3dm 侧就记 warning，不会把近似值伪装成精确曲面；
+ *  - trim 优先用调用方给的 pcurve；pcurve 与 3D 边不吻合时**丢弃 pcurve**、
+ *    按 3D 边投影重建，并记 warning（绝不把错位的 pcurve 留在面上）；
+ *  - 逐面构建：单面失败只记 warning 并继续，全部失败才整体报错；
+ *  - 网格化用调用方给的 deflection/angle（缺省 0.5 / 0.5，与需求一致）。
+ */
+
+namespace {
+
+/** 单个 brep 的面数上限（保护 sidecar 内存；正常建筑构件远小于此）。 */
+constexpr int kMaxBrepJsonFaces = 20000;
+
+/** 单条曲线控制点上限。 */
+constexpr int kMaxBrepCurvePoles = 8192;
+
+/** 单张 NURBS 曲面单方向控制点上限。 */
+constexpr int kMaxBrepSurfacePoles = 256;
+
+std::array<double, 3> importPoint3(const json& value, const std::string& what) {
+  if (!value.is_array() || value.size() != 3) {
+    fail("sidecar-invalid-parameter", what + " 必须是 3 个数值的数组。");
+  }
+  std::array<double, 3> point{};
+  for (std::size_t index = 0; index < 3; ++index) {
+    if (!value[index].is_number()) {
+      fail("sidecar-invalid-parameter", what + " 含非数值分量。");
+    }
+    point[index] = value[index].get<double>();
+    requireFinite(point[index], what);
+  }
+  return point;
+}
+
+std::array<double, 2> importPoint2(const json& value, const std::string& what) {
+  if (!value.is_array() || value.size() != 2) {
+    fail("sidecar-invalid-parameter", what + " 必须是 2 个数值的数组。");
+  }
+  std::array<double, 2> point{};
+  for (std::size_t index = 0; index < 2; ++index) {
+    if (!value[index].is_number()) {
+      fail("sidecar-invalid-parameter", what + " 含非数值分量。");
+    }
+    point[index] = value[index].get<double>();
+    requireFinite(point[index], what);
+  }
+  return point;
+}
+
+double importNumberField(const json& object, const char* key, const std::string& what) {
+  if (!object.is_object() || !object.contains(key) || !object[key].is_number()) {
+    fail("sidecar-invalid-parameter", what + "." + std::string(key) + " 必须是数值。");
+  }
+  const double value = object[key].get<double>();
+  requireFinite(value, what + "." + std::string(key));
+  return value;
+}
+
+double optionalNumberField(const json& object, const char* key, double fallback,
+                           const std::string& what) {
+  if (!object.is_object() || !object.contains(key) || object[key].is_null()) return fallback;
+  if (!object[key].is_number()) {
+    fail("sidecar-invalid-parameter", what + "." + std::string(key) + " 必须是数值。");
+  }
+  const double value = object[key].get<double>();
+  requireFinite(value, what + "." + std::string(key));
+  return value;
+}
+
+std::string importStringField(const json& object, const char* key, const std::string& what) {
+  if (!object.is_object() || !object.contains(key) || !object[key].is_string()) {
+    fail("sidecar-invalid-parameter", what + "." + std::string(key) + " 必须是字符串。");
+  }
+  return object[key].get<std::string>();
+}
+
+gp_Dir importDirection(const json& value, const std::string& what) {
+  const std::array<double, 3> raw = importPoint3(value, what);
+  const double length = std::sqrt(raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]);
+  if (!(length > 0.0)) {
+    fail("sidecar-invalid-parameter", what + " 不能是零向量。");
+  }
+  return gp_Dir(raw[0] / length, raw[1] / length, raw[2] / length);
+}
+
+gp_Pnt importPnt(const json& value, const std::string& what) {
+  const std::array<double, 3> raw = importPoint3(value, what);
+  return gp_Pnt(raw[0], raw[1], raw[2]);
+}
+
+/** 构造 gp_Ax3：必须给法向；xAxis 可选（缺省时 OCCT 自选一个正交方向）。 */
+gp_Ax3 importAxisSystem(const json& spec, const std::string& what,
+                        const char* originKey, const char* normalKey,
+                        const char* xAxisKey) {
+  const gp_Dir normal = importDirection(spec[normalKey], what + "." + normalKey);
+  const gp_Pnt origin = importPnt(spec[originKey], what + "." + originKey);
+  gp_Ax3 axis(origin, normal);
+  if (spec.contains(xAxisKey) && !spec[xAxisKey].is_null()) {
+    const gp_Dir xAxis = importDirection(spec[xAxisKey], what + "." + xAxisKey);
+    if (std::abs(xAxis.Dot(normal)) > 1.0e-6) {
+      fail("sidecar-invalid-parameter",
+           what + "." + xAxisKey + " 必须与法向垂直（参数化要能和源曲面逐点对齐）。");
+    }
+    axis.SetXDirection(xAxis);
+  }
+  return axis;
+}
+
+/** 节点：distinct 结点 + 重数；或 flat 结点向量（自动去重）。 */
+KnotSpec importKnots(const json& spec, int poleCount, int degree, const char* knotsKey,
+                     const char* multsKey, const std::string& what) {
+  KnotSpec result;
+  if (spec.contains(multsKey) && !spec[multsKey].is_null()) {
+    const json& knots = spec[knotsKey];
+    const json& mults = spec[multsKey];
+    if (!knots.is_array() || !mults.is_array() || knots.size() != mults.size() || knots.empty()) {
+      fail("sidecar-invalid-parameter", what + " 的结点/重数数组长度必须一致且非空。");
+    }
+    for (std::size_t index = 0; index < knots.size(); ++index) {
+      if (!knots[index].is_number() || !mults[index].is_number()) {
+        fail("sidecar-invalid-parameter", what + " 的结点/重数必须是数值。");
+      }
+      const double knot = knots[index].get<double>();
+      const double multiplicity = mults[index].get<double>();
+      requireFinite(knot, what + ".knots");
+      if (multiplicity < 1 || multiplicity > degree + 1 ||
+          std::abs(multiplicity - std::round(multiplicity)) > 1.0e-9) {
+        fail("sidecar-invalid-parameter", what + " 的重数必须是 1..degree+1 的整数。");
+      }
+      if (!result.values.empty() && !(knot > result.values.back())) {
+        fail("sidecar-invalid-parameter", what + " 的 distinct 结点必须严格递增。");
+      }
+      result.values.push_back(knot);
+      result.multiplicities.push_back(static_cast<int>(std::lround(multiplicity)));
+    }
+    int total = 0;
+    for (const int count : result.multiplicities) total += count;
+    if (total != poleCount + degree + 1) {
+      fail("sidecar-invalid-parameter",
+           what + " 的结点重数之和 " + std::to_string(total) + " != poleCount+degree+1 " +
+               std::to_string(poleCount + degree + 1) + "。");
+    }
+    return result;
+  }
+  if (spec.contains(knotsKey) && !spec[knotsKey].is_null()) {
+    const json& knots = spec[knotsKey];
+    if (!knots.is_array() ||
+        static_cast<int>(knots.size()) != poleCount + degree + 1) {
+      fail("sidecar-invalid-parameter",
+           what + " 的 flat 结点数必须是 poleCount+degree+1 = " +
+               std::to_string(poleCount + degree + 1) + "。");
+    }
+    for (const json& item : knots) {
+      if (!item.is_number()) fail("sidecar-invalid-parameter", what + " 的结点必须是数值。");
+      const double knot = item.get<double>();
+      requireFinite(knot, what + ".knots");
+      if (!result.values.empty() && knot == result.values.back()) {
+        // 与上一个结点相同：重数 +1。
+        if (result.multiplicities.back() >= degree + 1) {
+          fail("sidecar-invalid-parameter", what + " 的结点重数超过 degree+1。");
+        }
+        result.multiplicities.back() += 1;
+      } else {
+        if (!result.values.empty() && knot < result.values.back()) {
+          fail("sidecar-invalid-parameter", what + " 的结点必须单调不减。");
+        }
+        result.values.push_back(knot);
+        result.multiplicities.push_back(1);
+      }
+    }
+    return result;
+  }
+  return clampedKnots(poleCount, degree);
+}
+
+/** 一条曲线（3D 或 2D）的公共解析：basis + domain/reversed。 */
+struct CurveJson {
+  bool present = false;
+  Handle(Geom_Curve) curve3d;
+  Handle(Geom2d_Curve) curve2d;
+};
+
+Handle(Geom_Curve) applyCurveRange(const Handle(Geom_Curve)& base, const json& spec,
+                                   const std::string& what) {
+  if (!spec.contains("domain") || spec["domain"].is_null()) return base;
+  const std::array<double, 2> domain = importPoint2(spec["domain"], what + ".domain");
+  if (!(domain[0] < domain[1])) {
+    fail("sidecar-invalid-parameter", what + ".domain 必须递增 [t0,t1]。");
+  }
+  const bool reversed = spec.value("reversed", false);
+  return new Geom_TrimmedCurve(base, domain[0], domain[1], !reversed);
+}
+
+Handle(Geom2d_Curve) applyCurveRange2d(const Handle(Geom2d_Curve)& base, const json& spec,
+                                       const std::string& what) {
+  if (!spec.contains("domain") || spec["domain"].is_null()) return base;
+  const std::array<double, 2> domain = importPoint2(spec["domain"], what + ".domain");
+  if (!(domain[0] < domain[1])) {
+    fail("sidecar-invalid-parameter", what + ".domain 必须递增 [t0,t1]。");
+  }
+  const bool reversed = spec.value("reversed", false);
+  return new Geom2d_TrimmedCurve(base, domain[0], domain[1], !reversed);
+}
+
+Handle(Geom_Curve) buildCurve3dBase(const json& spec, const std::string& what) {
+  const std::string kind = importStringField(spec, "kind", what);
+  if (kind == "line") {
+    const gp_Pnt start = importPnt(spec["start"], what + ".start");
+    const gp_Pnt end = importPnt(spec["end"], what + ".end");
+    if (start.Distance(end) <= 1.0e-12) {
+      fail("sidecar-invalid-parameter", what + " 是零长度直线。");
+    }
+    TColgp_Array1OfPnt poles(1, 2);
+    poles.SetValue(1, start);
+    poles.SetValue(2, end);
+    TColStd_Array1OfReal knots(1, 2);
+    knots.SetValue(1, 0.0);
+    knots.SetValue(2, 1.0);
+    TColStd_Array1OfInteger mults(1, 2);
+    mults.SetValue(1, 2);
+    mults.SetValue(2, 2);
+    return new Geom_BSplineCurve(poles, knots, mults, 1);
+  }
+  if (kind == "bspline") {
+    if (!spec.contains("poles") || !spec["poles"].is_array()) {
+      fail("sidecar-invalid-parameter", what + ".poles 必须是控制点数组。");
+    }
+    const json& polesJson = spec["poles"];
+    const int count = static_cast<int>(polesJson.size());
+    if (count < 2 || count > kMaxBrepCurvePoles) {
+      fail("sidecar-invalid-parameter", what + ".poles 数量必须在 2.." +
+           std::to_string(kMaxBrepCurvePoles) + "。");
+    }
+    const int degree = static_cast<int>(importNumberField(spec, "degree", what));
+    if (degree < 1 || degree > 25 || count < degree + 1) {
+      fail("sidecar-invalid-parameter", what + ".degree 必须在 1..25 且小于控制点数。");
+    }
+    const KnotSpec knotSpec =
+        importKnots(spec, count, degree, "knots", "multiplicities", what);
+    TColgp_Array1OfPnt poleArray(1, count);
+    for (int index = 0; index < count; ++index) {
+      poleArray.SetValue(index + 1, importPnt(polesJson[index], what + ".poles"));
+    }
+    const int knotCount = static_cast<int>(knotSpec.values.size());
+    TColStd_Array1OfReal knots(1, knotCount);
+    TColStd_Array1OfInteger mults(1, knotCount);
+    for (int index = 0; index < knotCount; ++index) {
+      knots.SetValue(index + 1, knotSpec.values[index]);
+      mults.SetValue(index + 1, knotSpec.multiplicities[index]);
+    }
+    Handle(Geom_BSplineCurve) curve;
+    if (spec.contains("weights") && !spec["weights"].is_null()) {
+      const json& weightsJson = spec["weights"];
+      if (!weightsJson.is_array() || static_cast<int>(weightsJson.size()) != count) {
+        fail("sidecar-invalid-parameter", what + ".weights 长度必须等于控制点数。");
+      }
+      TColStd_Array1OfReal weights(1, count);
+      for (int index = 0; index < count; ++index) {
+        if (!weightsJson[index].is_number()) {
+          fail("sidecar-invalid-parameter", what + ".weights 必须是数值。");
+        }
+        const double weight = weightsJson[index].get<double>();
+        if (!(weight > 0.0) || !std::isfinite(weight)) {
+          fail("sidecar-invalid-parameter", what + ".weights 必须是正的有限数。");
+        }
+        weights.SetValue(index + 1, weight);
+      }
+      curve = new Geom_BSplineCurve(poleArray, weights, knots, mults, degree);
+    } else {
+      curve = new Geom_BSplineCurve(poleArray, knots, mults, degree);
+    }
+    return curve;
+  }
+  fail("sidecar-invalid-parameter",
+       what + ".kind 只能是 line / bspline（当前 " + kind + "）。");
+  return nullptr;
+}
+
+Handle(Geom2d_Curve) buildCurve2dBase(const json& spec, const std::string& what) {
+  const std::string kind = importStringField(spec, "kind", what);
+  if (kind == "line") {
+    const std::array<double, 2> start = importPoint2(spec["start"], what + ".start");
+    const std::array<double, 2> end = importPoint2(spec["end"], what + ".end");
+    if (std::hypot(start[0] - end[0], start[1] - end[1]) <= 1.0e-12) {
+      fail("sidecar-invalid-parameter", what + " 是零长度 2D 直线。");
+    }
+    TColgp_Array1OfPnt2d poles(1, 2);
+    poles.SetValue(1, gp_Pnt2d(start[0], start[1]));
+    poles.SetValue(2, gp_Pnt2d(end[0], end[1]));
+    TColStd_Array1OfReal knots(1, 2);
+    knots.SetValue(1, 0.0);
+    knots.SetValue(2, 1.0);
+    TColStd_Array1OfInteger mults(1, 2);
+    mults.SetValue(1, 2);
+    mults.SetValue(2, 2);
+    return new Geom2d_BSplineCurve(poles, knots, mults, 1);
+  }
+  if (kind == "bspline") {
+    if (!spec.contains("poles") || !spec["poles"].is_array()) {
+      fail("sidecar-invalid-parameter", what + ".poles 必须是控制点数组。");
+    }
+    const json& polesJson = spec["poles"];
+    const int count = static_cast<int>(polesJson.size());
+    if (count < 2 || count > kMaxBrepCurvePoles) {
+      fail("sidecar-invalid-parameter", what + ".poles 数量必须在 2.." +
+           std::to_string(kMaxBrepCurvePoles) + "。");
+    }
+    const int degree = static_cast<int>(importNumberField(spec, "degree", what));
+    if (degree < 1 || degree > 25 || count < degree + 1) {
+      fail("sidecar-invalid-parameter", what + ".degree 必须在 1..25 且小于控制点数。");
+    }
+    const KnotSpec knotSpec =
+        importKnots(spec, count, degree, "knots", "multiplicities", what);
+    TColgp_Array1OfPnt2d poleArray(1, count);
+    for (int index = 0; index < count; ++index) {
+      const std::array<double, 2> point =
+          importPoint2(polesJson[index], what + ".poles");
+      poleArray.SetValue(index + 1, gp_Pnt2d(point[0], point[1]));
+    }
+    const int knotCount = static_cast<int>(knotSpec.values.size());
+    TColStd_Array1OfReal knots(1, knotCount);
+    TColStd_Array1OfInteger mults(1, knotCount);
+    for (int index = 0; index < knotCount; ++index) {
+      knots.SetValue(index + 1, knotSpec.values[index]);
+      mults.SetValue(index + 1, knotSpec.multiplicities[index]);
+    }
+    Handle(Geom2d_BSplineCurve) curve;
+    if (spec.contains("weights") && !spec["weights"].is_null()) {
+      const json& weightsJson = spec["weights"];
+      if (!weightsJson.is_array() || static_cast<int>(weightsJson.size()) != count) {
+        fail("sidecar-invalid-parameter", what + ".weights 长度必须等于控制点数。");
+      }
+      TColStd_Array1OfReal weights(1, count);
+      for (int index = 0; index < count; ++index) {
+        if (!weightsJson[index].is_number()) {
+          fail("sidecar-invalid-parameter", what + ".weights 必须是数值。");
+        }
+        const double weight = weightsJson[index].get<double>();
+        if (!(weight > 0.0) || !std::isfinite(weight)) {
+          fail("sidecar-invalid-parameter", what + ".weights 必须是正的有限数。");
+        }
+        weights.SetValue(index + 1, weight);
+      }
+      curve = new Geom2d_BSplineCurve(poleArray, weights, knots, mults, degree);
+    } else {
+      curve = new Geom2d_BSplineCurve(poleArray, knots, mults, degree);
+    }
+    return curve;
+  }
+  fail("sidecar-invalid-parameter",
+       what + ".kind 只能是 line / bspline（当前 " + kind + "）。");
+  return nullptr;
+}
+
+/** NURBS 曲面（控制网 + 结点 + 可选权重）。 */
+Handle(Geom_Surface) buildBsplineSurface(const json& spec, const std::string& what) {
+  const json& polesJson = spec["poles"];
+  if (!polesJson.is_array() || polesJson.empty()) {
+    fail("sidecar-invalid-parameter", what + ".poles 必须是非空二维数组。");
+  }
+  const int rows = static_cast<int>(polesJson.size());
+  if (!polesJson[0].is_array() || polesJson[0].empty()) {
+    fail("sidecar-invalid-parameter", what + ".poles[0] 必须是非空数组。");
+  }
+  const int columns = static_cast<int>(polesJson[0].size());
+  if (rows < 2 || columns < 2) {
+    fail("sidecar-invalid-parameter", what + ".poles 至少 2×2。");
+  }
+  if (rows > kMaxBrepSurfacePoles || columns > kMaxBrepSurfacePoles) {
+    fail("sidecar-limit-exceeded",
+         what + ".poles 单方向不能超过 " + std::to_string(kMaxBrepSurfacePoles) + "。");
+  }
+  const int degreeU = static_cast<int>(importNumberField(spec, "degreeU", what));
+  const int degreeV = static_cast<int>(importNumberField(spec, "degreeV", what));
+  if (degreeU < 1 || degreeU > 25 || rows < degreeU + 1) {
+    fail("sidecar-invalid-parameter", what + ".degreeU 必须在 1..25 且小于行数。");
+  }
+  if (degreeV < 1 || degreeV > 25 || columns < degreeV + 1) {
+    fail("sidecar-invalid-parameter", what + ".degreeV 必须在 1..25 且小于列数。");
+  }
+  const KnotSpec uKnots =
+      importKnots(spec, rows, degreeU, "knotsU", "multiplicitiesU", what);
+  const KnotSpec vKnots =
+      importKnots(spec, columns, degreeV, "knotsV", "multiplicitiesV", what);
+
+  TColgp_Array2OfPnt poleArray(1, rows, 1, columns);
+  for (int u = 0; u < rows; ++u) {
+    if (!polesJson[u].is_array() || static_cast<int>(polesJson[u].size()) != columns) {
+      fail("sidecar-invalid-parameter",
+           what + ".poles 第 " + std::to_string(u) + " 行列数不一致。");
+    }
+    for (int v = 0; v < columns; ++v) {
+      poleArray.SetValue(u + 1, v + 1,
+                         importPnt(polesJson[u][v], what + ".poles[" +
+                                                          std::to_string(u) + "][" +
+                                                          std::to_string(v) + "]"));
+    }
+  }
+
+  TColStd_Array1OfReal uKnotArray(1, static_cast<int>(uKnots.values.size()));
+  TColStd_Array1OfInteger uMultArray(1, static_cast<int>(uKnots.multiplicities.size()));
+  TColStd_Array1OfReal vKnotArray(1, static_cast<int>(vKnots.values.size()));
+  TColStd_Array1OfInteger vMultArray(1, static_cast<int>(vKnots.multiplicities.size()));
+  for (int index = 0; index < static_cast<int>(uKnots.values.size()); ++index) {
+    uKnotArray.SetValue(index + 1, uKnots.values[index]);
+    uMultArray.SetValue(index + 1, uKnots.multiplicities[index]);
+  }
+  for (int index = 0; index < static_cast<int>(vKnots.values.size()); ++index) {
+    vKnotArray.SetValue(index + 1, vKnots.values[index]);
+    vMultArray.SetValue(index + 1, vKnots.multiplicities[index]);
+  }
+
+  if (spec.contains("weights") && !spec["weights"].is_null()) {
+    const json& weightsJson = spec["weights"];
+    if (!weightsJson.is_array() || static_cast<int>(weightsJson.size()) != rows) {
+      fail("sidecar-invalid-parameter", what + ".weights 行数与 poles 不一致。");
+    }
+    TColStd_Array2OfReal weights(1, rows, 1, columns);
+    for (int u = 0; u < rows; ++u) {
+      if (!weightsJson[u].is_array() ||
+          static_cast<int>(weightsJson[u].size()) != columns) {
+        fail("sidecar-invalid-parameter",
+             what + ".weights 第 " + std::to_string(u) + " 行列数不一致。");
+      }
+      for (int v = 0; v < columns; ++v) {
+        if (!weightsJson[u][v].is_number()) {
+          fail("sidecar-invalid-parameter", what + ".weights 必须是数值。");
+        }
+        const double weight = weightsJson[u][v].get<double>();
+        if (!(weight > 0.0) || !std::isfinite(weight)) {
+          fail("sidecar-invalid-parameter", what + ".weights 必须是正的有限数。");
+        }
+        weights.SetValue(u + 1, v + 1, weight);
+      }
+    }
+    return new Geom_BSplineSurface(poleArray, weights, uKnotArray, vKnotArray,
+                                   uMultArray, vMultArray, degreeU, degreeV);
+  }
+  return new Geom_BSplineSurface(poleArray, uKnotArray, vKnotArray, uMultArray,
+                                 vMultArray, degreeU, degreeV);
+}
+
+Handle(Geom_Surface) buildImportedSurface(const json& spec, const std::string& what) {
+  const std::string kind = importStringField(spec, "kind", what);
+  if (kind == "plane") {
+    return new Geom_Plane(importAxisSystem(spec, what, "origin", "normal", "xAxis"));
+  }
+  if (kind == "cylinder") {
+    const gp_Ax3 axis = importAxisSystem(spec, what, "origin", "axis", "xAxis");
+    const double radius = importNumberField(spec, "radius", what);
+    requirePositive(radius, what + ".radius");
+    return new Geom_CylindricalSurface(axis, radius);
+  }
+  if (kind == "cone") {
+    const gp_Ax3 axis = importAxisSystem(spec, what, "apex", "axis", "xAxis");
+    const double radius = importNumberField(spec, "radius", what);
+    const double halfAngle = importNumberField(spec, "halfAngle", what);
+    requirePositive(radius, what + ".radius");
+    requireFinite(halfAngle, what + ".halfAngle");
+    if (!(std::abs(halfAngle) > 1.0e-9) || std::abs(halfAngle) >= M_PI / 2.0) {
+      fail("sidecar-invalid-parameter", what + ".halfAngle 必须在 (-π/2, π/2) 且非零。");
+    }
+    return new Geom_ConicalSurface(axis, halfAngle, 0.0);
+  }
+  if (kind == "sphere") {
+    const gp_Ax3 axis = importAxisSystem(spec, what, "center", "axis", "xAxis");
+    const double radius = importNumberField(spec, "radius", what);
+    requirePositive(radius, what + ".radius");
+    return new Geom_SphericalSurface(axis, radius);
+  }
+  if (kind == "torus") {
+    const gp_Ax3 axis = importAxisSystem(spec, what, "center", "axis", "xAxis");
+    const double major = importNumberField(spec, "majorRadius", what);
+    const double minor = importNumberField(spec, "minorRadius", what);
+    requirePositive(major, what + ".majorRadius");
+    requirePositive(minor, what + ".minorRadius");
+    if (!(minor < major)) {
+      fail("sidecar-invalid-parameter", what + ".minorRadius 必须小于 majorRadius。");
+    }
+    return new Geom_ToroidalSurface(axis, major, minor);
+  }
+  if (kind == "revolution") {
+    if (!spec.contains("curve") || !spec["curve"].is_object()) {
+      fail("sidecar-invalid-parameter", what + ".curve 必须是曲线对象。");
+    }
+    const Handle(Geom_Curve) curve = buildCurve3dBase(spec["curve"], what + ".curve");
+    const Handle(Geom_Curve) ranged = applyCurveRange(curve, spec["curve"], what + ".curve");
+    const json& axis = spec.contains("axis") ? spec["axis"] : json::object();
+    if (!axis.is_object()) {
+      fail("sidecar-invalid-parameter", what + ".axis 必须是 {origin,direction}。");
+    }
+    const gp_Pnt origin = importPnt(axis["origin"], what + ".axis.origin");
+    const gp_Dir direction = importDirection(axis["direction"], what + ".axis.direction");
+    return new Geom_SurfaceOfRevolution(ranged, gp_Ax1(origin, direction));
+  }
+  if (kind == "extrusion") {
+    if (!spec.contains("profile") || !spec["profile"].is_object()) {
+      fail("sidecar-invalid-parameter", what + ".profile 必须是曲线对象。");
+    }
+    const Handle(Geom_Curve) curve = buildCurve3dBase(spec["profile"], what + ".profile");
+    const Handle(Geom_Curve) ranged =
+        applyCurveRange(curve, spec["profile"], what + ".profile");
+    const gp_Dir direction = importDirection(spec["vector"], what + ".vector");
+    return new Geom_SurfaceOfLinearExtrusion(ranged, direction);
+  }
+  if (kind == "bspline") {
+    return buildBsplineSurface(spec, what);
+  }
+  fail("sidecar-invalid-parameter",
+       what + ".kind 暂不支持 " + kind +
+           "（可选 plane/cylinder/cone/sphere/torus/revolution/extrusion/bspline）。");
+  return nullptr;
+}
+
+/** 把 2D pcurve 与 3D 边做**参数无关**的一致性检查（点到曲线的最近距离）。 */
+bool pcurveLiesOnCurve(const Handle(Geom2d_Curve)& pcurve,
+                       const Handle(Geom_Curve)& curve,
+                       const Handle(Geom_Surface)& surface,
+                       double tolerance,
+                       double& maxDistance) {
+  if (pcurve.IsNull() || curve.IsNull() || surface.IsNull()) return false;
+  const double first = pcurve->FirstParameter();
+  const double last = pcurve->LastParameter();
+  maxDistance = 0.0;
+  int projectedSamples = 0;
+  // 跳过两个端点：闭合曲线/退化端的投影在 OCCT 里可能返回 0 个点，不能据此
+  // 判定 pcurve 错位。内部 7 个样本足够暴露"参数化/方向不对"的真实错位。
+  for (int index = 1; index <= 7; ++index) {
+    const double t = first + (last - first) * static_cast<double>(index) / 8.0;
+    const gp_Pnt2d uv = pcurve->Value(t);
+    const gp_Pnt point = surface->Value(uv.X(), uv.Y());
+    // 必须用带点的构造；空对象直接 Perform 会拿到空曲线（OCCT 直接崩）。
+    GeomAPI_ProjectPointOnCurve projector(point, curve);
+    if (projector.NbPoints() < 1) continue;
+    ++projectedSamples;
+    maxDistance = std::max(maxDistance, projector.LowerDistance());
+  }
+  if (projectedSamples == 0) return true;  // 无法验证时不擅自丢弃源 pcurve
+  return maxDistance <= tolerance;
+}
+
+/** 3D 边在曲面上的投影（pcurve 缺失或与 3D 边不吻合时用于重建）。 */
+Handle(Geom2d_Curve) projectCurveOnSurface(const Handle(Geom_Curve)& curve,
+                                           const Handle(Geom_Surface)& surface,
+                                           double faceTolerance) {
+  double projectionTolerance = std::max(faceTolerance * 10.0, 1.0e-9);
+  try {
+    return GeomProjLib::Curve2d(curve, curve->FirstParameter(), curve->LastParameter(),
+                                surface, projectionTolerance);
+  } catch (const Standard_Failure&) {
+    return nullptr;
+  }
+}
+
+/** 把每条边的 pcurve/3D 曲线参数域对齐（SameRange 只接 Edge）。 */
+void sameRangeEdges(const TopoDS_Shape& shape, double tolerance) {
+  for (TopExp_Explorer explorer(shape, TopAbs_EDGE); explorer.More(); explorer.Next()) {
+    try {
+      BRepLib::SameRange(TopoDS::Edge(explorer.Current()), tolerance);
+    } catch (const Standard_Failure&) {
+      // 单条边失败不阻断整张面；validity 会如实反映。
+    }
+  }
+}
+
+struct BrepTrimData {
+  Handle(Geom_Curve) curve;
+  Handle(Geom2d_Curve) pcurve;
+  gp_Pnt start;
+  gp_Pnt end;
+  bool closed = false;
+};
+
+bool samePoint(const gp_Pnt& a, const gp_Pnt& b, double tolerance) {
+  return a.Distance(b) <= tolerance;
+}
+
+/**
+ * 构建一张面。返回 null 表示这张面失败（原因写进 warning）。
+ * `faceIndex` 只用于 warning 文案。
+ */
+TopoDS_Face buildImportedFace(const json& faceJson, int faceIndex, double defaultTolerance,
+                              bool& reversedOut, std::string& errorMessage,
+                              std::string& notes) {
+  try {
+    if (!faceJson.is_object()) {
+      errorMessage = "face 必须是对象";
+      return {};
+    }
+    if (!faceJson.contains("surface") || !faceJson["surface"].is_object()) {
+      errorMessage = "缺少 surface 对象";
+      return {};
+    }
+    const double faceTolerance =
+        std::max(optionalNumberField(faceJson, "tolerance", defaultTolerance,
+                                     "face[" + std::to_string(faceIndex) + "]"),
+                 1.0e-9);
+    const Handle(Geom_Surface) surface =
+        buildImportedSurface(faceJson["surface"], "face[" + std::to_string(faceIndex) + "].surface");
+    if (surface.IsNull()) {
+      errorMessage = "surface 构建失败";
+      return {};
+    }
+    reversedOut = faceJson.value("orientation", "forward") == "reversed";
+
+    if (!faceJson.contains("loops") || !faceJson["loops"].is_array() ||
+        faceJson["loops"].empty()) {
+      errorMessage = "缺少 loops（至少一个 outer loop）";
+      return {};
+    }
+    const json& loopsJson = faceJson["loops"];
+
+    TopoDS_Face face;
+    BRep_Builder builder;
+    builder.MakeFace(face, surface, faceTolerance);
+
+    // outer loop 必须先加入：OCCT 用第一张 wire 定义外边界。
+    std::vector<const json*> orderedLoops;
+    for (const json& loop : loopsJson) {
+      if (!loop.is_object()) continue;
+      const std::string loopKind = loop.value("kind", "outer");
+      if (loopKind == "outer") orderedLoops.insert(orderedLoops.begin(), &loop);
+      else orderedLoops.push_back(&loop);
+    }
+
+    int addedWires = 0;
+    for (const json* loopPtr : orderedLoops) {
+      const json& loop = *loopPtr;
+      const std::string loopKind = loop.value("kind", "outer");
+      if (!loop.contains("trims") || !loop["trims"].is_array() || loop["trims"].empty()) {
+        errorMessage = "loop(" + loopKind + ") 缺少 trims";
+        return {};
+      }
+      const json& trimsJson = loop["trims"];
+
+      std::vector<BrepTrimData> trims;
+      trims.reserve(trimsJson.size());
+      bool loopBad = false;
+      for (std::size_t trimIndex = 0; trimIndex < trimsJson.size(); ++trimIndex) {
+        const json& trimJson = trimsJson[trimIndex];
+        const std::string trimWhat = "face[" + std::to_string(faceIndex) + "].loop(" +
+                                     loopKind + ").trim[" + std::to_string(trimIndex) + "]";
+        if (!trimJson.is_object()) {
+          errorMessage = trimWhat + " 不是对象";
+          loopBad = true;
+          break;
+        }
+        const double trimTolerance =
+            std::max(optionalNumberField(trimJson, "tolerance", faceTolerance, trimWhat),
+                     1.0e-9);
+        BrepTrimData data;
+        const bool hasEdge3d = trimJson.contains("edge3d") && trimJson["edge3d"].is_object();
+        if (hasEdge3d) {
+          const Handle(Geom_Curve) base =
+              buildCurve3dBase(trimJson["edge3d"], trimWhat + ".edge3d");
+          data.curve = applyCurveRange(base, trimJson["edge3d"], trimWhat + ".edge3d");
+        }
+
+        const bool hasCurve2d =
+            trimJson.contains("curve2d") && trimJson["curve2d"].is_object();
+        if (hasCurve2d) {
+          const Handle(Geom2d_Curve) base =
+              buildCurve2dBase(trimJson["curve2d"], trimWhat + ".curve2d");
+          data.pcurve = applyCurveRange2d(base, trimJson["curve2d"], trimWhat + ".curve2d");
+        }
+
+        if (data.curve.IsNull()) {
+          if (data.pcurve.IsNull()) {
+            errorMessage = trimWhat + " 既没有 edge3d 也没有 curve2d";
+            loopBad = true;
+            break;
+          }
+          // 没有 3D 边（singular trim）：在曲面上采样 pcurve，得到 3D 点列。
+          const double pFirst = data.pcurve->FirstParameter();
+          const double pLast = data.pcurve->LastParameter();
+          std::vector<gp_Pnt> samples;
+          samples.reserve(33);
+          for (int sample = 0; sample <= 32; ++sample) {
+            const double t = pFirst + (pLast - pFirst) * static_cast<double>(sample) / 32.0;
+            const gp_Pnt2d uv = data.pcurve->Value(t);
+            samples.push_back(surface->Value(uv.X(), uv.Y()));
+          }
+          bool degenerate = true;
+          for (const gp_Pnt& point : samples) {
+            if (!samePoint(point, samples.front(), std::max(trimTolerance, 1.0e-7))) {
+              degenerate = false;
+              break;
+            }
+          }
+          if (degenerate) {
+            // 奇异 trim 在曲面上退化为一个点：不建边，由相邻 trim 共享该顶点。
+            data.closed = true;
+            data.start = samples.front();
+            data.end = samples.front();
+            trims.push_back(std::move(data));
+            continue;
+          }
+          // 非退化但没有 3D 边：用采样点插值成 BSpline（明确标注近似）。
+          Handle(TColgp_HArray1OfPnt) points = new TColgp_HArray1OfPnt(1, 33);
+          for (int sample = 0; sample <= 32; ++sample) {
+            points->SetValue(sample + 1, samples[static_cast<std::size_t>(sample)]);
+          }
+          GeomAPI_Interpolate interpolate(points, Standard_False, std::max(trimTolerance, 1.0e-7));
+          interpolate.Perform();
+          if (!interpolate.IsDone()) {
+            errorMessage = trimWhat + " 的 pcurve 无法在曲面上插值出 3D 边";
+            loopBad = true;
+            break;
+          }
+          data.curve = interpolate.Curve();
+        }
+
+        // 3D 边的起终点：优先用 trim 显式给的 start/end（与源 B-Rep 顶点一致）。
+        if (trimJson.contains("start") && trimJson["start"].is_array()) {
+          data.start = importPnt(trimJson["start"], trimWhat + ".start");
+        } else {
+          data.start = data.curve->Value(data.curve->FirstParameter());
+        }
+        if (trimJson.contains("end") && trimJson["end"].is_array()) {
+          data.end = importPnt(trimJson["end"], trimWhat + ".end");
+        } else {
+          data.end = data.curve->Value(data.curve->LastParameter());
+        }
+        // 曲线端点与声明的顶点必须吻合，否则 wire 一定接不上。
+        if (!samePoint(data.curve->Value(data.curve->FirstParameter()), data.start,
+                       std::max(trimTolerance * 10.0, 1.0e-6)) ||
+            !samePoint(data.curve->Value(data.curve->LastParameter()), data.end,
+                       std::max(trimTolerance * 10.0, 1.0e-6))) {
+          errorMessage = trimWhat + " 的 3D 边端点与 start/end 不一致";
+          loopBad = true;
+          break;
+        }
+        data.closed = samePoint(data.start, data.end, std::max(trimTolerance * 10.0, 1.0e-9));
+        trims.push_back(std::move(data));
+      }
+      if (loopBad) return {};
+
+      // 过滤奇异 trim（3D 退化点），剩余 trim 的顺序必须首尾相接。
+      std::vector<BrepTrimData> active;
+      active.reserve(trims.size());
+      for (BrepTrimData& trim : trims) {
+        if (trim.curve.IsNull()) continue;  // 奇异 trim
+        active.push_back(std::move(trim));
+      }
+      if (active.empty()) {
+        errorMessage = "loop(" + loopKind + ") 全部是奇异 trim，无法建 wire";
+        return {};
+      }
+
+      const double connectTolerance = std::max(faceTolerance * 10.0, 1.0e-6);
+      for (std::size_t index = 0; index + 1 < active.size(); ++index) {
+        if (!samePoint(active[index].end, active[index + 1].start, connectTolerance)) {
+          errorMessage = "loop(" + loopKind + ") 第 " + std::to_string(index) +
+                         " 与下一 trim 端点不连续";
+          return {};
+        }
+      }
+      if (!samePoint(active.back().end, active.front().start, connectTolerance)) {
+        errorMessage = "loop(" + loopKind + ") 不闭合";
+        return {};
+      }
+
+      // 共享顶点：同一坐标只建一个 TopoDS_Vertex。闭合 trim 的 start==end，
+      // 必须两端用**同一个** vertex（两个不同 vertex 同点会让 MakeEdge 失败）。
+      std::vector<TopoDS_Vertex> vertices;
+      vertices.reserve(active.size());
+      for (std::size_t index = 0; index < active.size(); ++index) {
+        TopoDS_Vertex vertex;
+        bool reused = false;
+        for (std::size_t previous = 0; previous < index; ++previous) {
+          if (samePoint(active[previous].start, active[index].start, connectTolerance)) {
+            vertex = vertices[previous];
+            reused = true;
+            break;
+          }
+        }
+        if (!reused) {
+          builder.MakeVertex(vertex, active[index].start, std::max(faceTolerance, 1.0e-7));
+        }
+        vertices.push_back(vertex);
+      }
+
+      std::vector<TopoDS_Edge> edges;
+      edges.reserve(active.size());
+      for (std::size_t index = 0; index < active.size(); ++index) {
+        BrepTrimData& trim = active[index];
+        try {
+          // 用共享顶点建边：相邻 trim 用同一个 TopoDS_Vertex，wire 才能闭合。
+          // 单条闭环边（整圆）没有"上一个顶点"，用 MakeEdge(curve) 让它自建顶点。
+          // 闭合 trim（start==end）用同一个 vertex 两端；普通 trim 用"本 trim
+          // 起点 → 下一条 trim 起点"的共享顶点。
+          const bool closedTrim = trim.closed;
+          BRepBuilderAPI_MakeEdge makeEdge =
+              closedTrim
+                  ? BRepBuilderAPI_MakeEdge(trim.curve)
+                  : BRepBuilderAPI_MakeEdge(trim.curve, vertices[index],
+                                            vertices[(index + 1) % vertices.size()]);
+          if (!makeEdge.IsDone()) {
+            errorMessage = "loop(" + loopKind + ") 第 " + std::to_string(index) + " 条边构建失败";
+            return {};
+          }
+          TopoDS_Edge edge = makeEdge.Edge();
+          // pcurve：先验证它确实落在 3D 边上；不吻合就丢弃并投影重建。
+          if (!trim.pcurve.IsNull()) {
+            double maxDistance = 0.0;
+            if (!pcurveLiesOnCurve(trim.pcurve, trim.curve, surface,
+                                   std::max(faceTolerance * 20.0, 1.0e-4), maxDistance)) {
+              // 参数化/方向对不上：丢弃并按 3D 边投影重建；如实记进 warnings。
+              if (!notes.empty()) notes += "；";
+              notes += "trim[" + std::to_string(index) + "] 的 pcurve 与 3D 边不吻合（距 " +
+                       std::to_string(maxDistance) + "），已按投影重建";
+              trim.pcurve.Nullify();
+            }
+          }
+          if (trim.pcurve.IsNull()) {
+            trim.pcurve = projectCurveOnSurface(trim.curve, surface, faceTolerance);
+            if (trim.pcurve.IsNull()) {
+              if (!notes.empty()) notes += "；";
+              notes += "trim[" + std::to_string(index) + "] 的 pcurve 投影失败（该面可能无网格）";
+            }
+          }
+          if (!trim.pcurve.IsNull()) {
+            builder.UpdateEdge(edge, trim.pcurve, face, std::max(faceTolerance, 1.0e-7));
+          }
+          edges.push_back(edge);
+        } catch (const Standard_Failure& failure) {
+          errorMessage = std::string("loop(") + loopKind + ") 第 " +
+                         std::to_string(index) + " 条边构建失败：" + failure.GetMessageString();
+          return {};
+        }
+      }
+
+      TopoDS_Wire wire;
+      try {
+        if (edges.size() == 1) {
+          BRepBuilderAPI_MakeWire makeWire(edges.front());
+          if (!makeWire.IsDone()) {
+            errorMessage = "loop(" + loopKind + ") 单边 wire 构建失败";
+            return {};
+          }
+          wire = makeWire.Wire();
+        } else {
+          BRepBuilderAPI_MakeWire makeWire;
+          for (const TopoDS_Edge& edge : edges) {
+            makeWire.Add(edge);
+          }
+          if (!makeWire.IsDone()) {
+            errorMessage = "loop(" + loopKind + ") wire 不闭合（相邻边顶点不共享）";
+            return {};
+          }
+          wire = makeWire.Wire();
+        }
+      } catch (const Standard_Failure& failure) {
+        errorMessage = std::string("loop(") + loopKind + ") wire 构建失败：" +
+                       failure.GetMessageString();
+        return {};
+      }
+      builder.Add(face, wire);
+      ++addedWires;
+    }
+    if (addedWires == 0) {
+      errorMessage = "没有成功加入任何 wire";
+      return {};
+    }
+    face.Orientation(reversedOut ? TopAbs_REVERSED : TopAbs_FORWARD);
+    try {
+      // SameRange 先把 pcurve/3D 曲线的参数域对齐，SameParameter 再校验同参。
+      // 缺了 SameRange 标志时 BRepCheck 会判"invalid"但状态是 NoError，很难查。
+      sameRangeEdges(face, std::max(faceTolerance, 1.0e-7));
+      BRepLib::SameParameter(face, std::max(faceTolerance, 1.0e-7), Standard_True);
+    } catch (const Standard_Failure&) {
+      // SameParameter 只是优化 pcurve 的一致性；失败不否决这张面，
+      // 最终 validity 由 BRepCheck 判定。
+    }
+    return face;
+  } catch (const Standard_Failure& failure) {
+    errorMessage = failure.GetMessageString();
+    return {};
+  }
+}
+
+/** 形状里是否每个面的每条边都有 pcurve（缝合会丢掉它们）。 */
+bool shapeHasPcurves(const TopoDS_Shape& shape) {
+  for (TopExp_Explorer faceExplorer(shape, TopAbs_FACE); faceExplorer.More();
+       faceExplorer.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(faceExplorer.Current());
+    TopTools_IndexedMapOfShape edgeMap;
+    TopExp::MapShapes(face, TopAbs_EDGE, edgeMap);
+    for (int index = 1; index <= edgeMap.Extent(); ++index) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+      TopLoc_Location location;
+      double first = 0.0;
+      double last = 0.0;
+      const Handle(Geom_Curve)& curve = BRep_Tool::Curve(edge, location, first, last);
+      if (curve.IsNull()) continue;
+      Handle(Geom2d_Curve) pcurve;
+      Handle(Geom_Surface) surface;
+      BRep_Tool::CurveOnSurface(edge, pcurve, surface, location, first, last);
+      if (pcurve.IsNull()) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 缝合后按 3D 边投影重建逐面 pcurve。
+ *
+ * BRepBuilderAPI_Sewing 会重建边并丢掉 pcurve。没有 pcurve，BRepMesh 无法
+ * 三角化（面会是"没有网格"）。这里对每个面把它的边 3D 曲线投影到该面的
+ * 曲面上，再用 UpdateEdge 写回；最后 SameParameter 统一参数。
+ *
+ * 已知限制：闭合曲面（圆柱/球）的 seam 边在曲面上有两条 pcurve（u=0 / u=2π），
+ * 投影只能得到一条。这类面可能因此无法三角化——调用方会回退到未缝合的
+ * face 复合体（原始 pcurve 还在），并写 warning，而不是输出半错的面。
+ */
+void rebuildShapePcurves(const TopoDS_Shape& shape, double tolerance) {
+  BRep_Builder builder;
+  for (TopExp_Explorer faceExplorer(shape, TopAbs_FACE); faceExplorer.More();
+       faceExplorer.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(faceExplorer.Current());
+    const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+    if (surface.IsNull()) continue;
+    TopTools_IndexedMapOfShape edgeMap;
+    TopExp::MapShapes(face, TopAbs_EDGE, edgeMap);
+    for (int index = 1; index <= edgeMap.Extent(); ++index) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+      TopLoc_Location location;
+      double first = 0.0;
+      double last = 0.0;
+      const Handle(Geom_Curve)& curve = BRep_Tool::Curve(edge, location, first, last);
+      if (curve.IsNull()) continue;
+      double projectionTolerance = std::max(tolerance * 10.0, 1.0e-9);
+      Handle(Geom2d_Curve) pcurve;
+      try {
+        pcurve = GeomProjLib::Curve2d(curve, first, last, surface, projectionTolerance);
+      } catch (const Standard_Failure&) {
+        continue;
+      }
+      if (pcurve.IsNull()) continue;
+      builder.UpdateEdge(edge, pcurve, face, std::max(tolerance, 1.0e-7));
+    }
+  }
+  try {
+    sameRangeEdges(shape, std::max(tolerance, 1.0e-7));
+    BRepLib::SameParameter(shape, std::max(tolerance, 1.0e-7), Standard_True);
+  } catch (const Standard_Failure&) {
+    // 失败由后续 mesh/valid 体现。
+  }
+}
+
+/** 统计自由边（相邻面 1）/ 非流形边（相邻面 >2）。 */
+void countEdgeAdjacency(const TopoDS_Shape& shape, int& freeEdgeCount,
+                        int& nonManifoldEdgeCount) {
+  freeEdgeCount = 0;
+  nonManifoldEdgeCount = 0;
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  for (int index = 1; index <= edgeFaces.Extent(); ++index) {
+    const int adjacent = edgeFaces.FindFromIndex(index).Extent();
+    if (adjacent == 1) {
+      ++freeEdgeCount;
+    } else if (adjacent > 2) {
+      ++nonManifoldEdgeCount;
+    }
+  }
+}
+
+/** 未缝合的 face 复合体（保留原始 pcurve，缝合失败时的回退）。 */
+TopoDS_Shape compoundOfFaces(const std::vector<TopoDS_Face>& faces) {
+  BRep_Builder builder;
+  TopoDS_Compound compound;
+  builder.MakeCompound(compound);
+  for (const TopoDS_Face& face : faces) builder.Add(compound, face);
+  return compound;
+}
+
+/** 全部面 + 缝合 + 尽量提升为 solid。 */
+TopoDS_Shape assembleImportedShape(const std::vector<TopoDS_Face>& faces, double sewTolerance,
+                                   bool& solidOut, int& freeEdgeCount,
+                                   int& nonManifoldEdgeCount) {
+  solidOut = false;
+  freeEdgeCount = 0;
+  nonManifoldEdgeCount = 0;
+  if (faces.empty()) return {};
+  TopoDS_Shape shape;
+  if (faces.size() == 1) {
+    shape = faces.front();
+  } else {
+    BRepBuilderAPI_Sewing sewing(sewTolerance);
+    for (const TopoDS_Face& face : faces) sewing.Add(face);
+    sewing.Perform();
+    shape = sewing.SewedShape();
+    if (shape.IsNull()) {
+      // 缝合失败不该吞掉已建好的面：退回 compound。
+      BRep_Builder builder;
+      TopoDS_Compound compound;
+      builder.MakeCompound(compound);
+      for (const TopoDS_Face& face : faces) builder.Add(compound, face);
+      shape = compound;
+    }
+  }
+  {
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    for (int index = 1; index <= edgeFaces.Extent(); ++index) {
+      const int adjacent = edgeFaces.FindFromIndex(index).Extent();
+      if (adjacent == 1) ++freeEdgeCount;
+      else if (adjacent > 2) ++nonManifoldEdgeCount;
+    }
+  }
+  // 只有**拓扑闭合**的单一 shell 才提升为 solid；开口壳保留为 shell/compound。
+  if (freeEdgeCount == 0 && nonManifoldEdgeCount == 0) {
+    std::vector<TopoDS_Shell> shells;
+    for (TopExp_Explorer explorer(shape, TopAbs_SHELL); explorer.More(); explorer.Next()) {
+      shells.push_back(TopoDS::Shell(explorer.Current()));
+    }
+    if (shells.size() == 1) {
+      try {
+        BRepBuilderAPI_MakeSolid makeSolid(shells.front());
+        if (makeSolid.IsDone()) {
+          TopoDS_Solid solid = makeSolid.Solid();
+          // 只做 tolerance 归一化。不要在这里调 OrientClosedSolid：它内部用
+          // BRepClass3d_SolidExplorer 在 pcurve 不严格同参时可能直接段错误
+          // （实测 206 MiB 文件的 NURBS 面）；朝向交给后续 GProp/调用方。
+          try {
+            BRepLib::UpdateTolerances(solid, Standard_True);
+          } catch (const Standard_Failure&) {
+            // 保留原样；下一行 analyzer 会如实判定。
+          }
+          if (BRepCheck_Analyzer(solid).IsValid()) {
+            shape = solid;
+            solidOut = true;
+          }
+        }
+      } catch (const Standard_Failure&) {
+        // 提升失败保留 shell（不伪造 solid）。
+      }
+    }
+  }
+  return shape;
+}
+
+}  // namespace
+
+BrepImportResult importBrepJson(const json& spec, double deflection, double angle,
+                                int maxTriangles, const std::string& shapeId) {
+  requireDeflection(deflection);
+  requireAngle(angle);
+  if (!spec.is_object()) {
+    fail("sidecar-invalid-parameter", "params.spec 必须是对象（{faces:[...], unitScale?}）。");
+  }
+  if (!spec.contains("faces") || !spec["faces"].is_array() || spec["faces"].empty()) {
+    fail("sidecar-invalid-parameter", "spec.faces 必须是非空数组。");
+  }
+  const json& facesJson = spec["faces"];
+  const int inputFaceCount = static_cast<int>(facesJson.size());
+  if (inputFaceCount > kMaxBrepJsonFaces) {
+    fail("sidecar-limit-exceeded",
+         "单次 import-brep-json 的面数 " + std::to_string(inputFaceCount) + " 超过上限 " +
+             std::to_string(kMaxBrepJsonFaces) + "；请拆分 Brep。");
+  }
+  const double unitScale = optionalNumberField(spec, "unitScale", 1.0, "spec");
+  if (!(unitScale > 0.0)) {
+    fail("sidecar-invalid-parameter", "spec.unitScale 必须是正数。");
+  }
+  const double defaultTolerance =
+      std::max(optionalNumberField(spec, "tolerance", 1.0e-6, "spec"), 1.0e-9);
+
+  json warnings = json::array();
+  std::vector<TopoDS_Face> faces;
+  faces.reserve(static_cast<std::size_t>(inputFaceCount));
+  for (int index = 0; index < inputFaceCount; ++index) {
+    bool reversed = false;
+    std::string message;
+    std::string notes;
+    const TopoDS_Face face =
+        buildImportedFace(facesJson[index], index, defaultTolerance, reversed, message, notes);
+    if (!notes.empty() && warnings.size() < 200) {
+      warnings.push_back("face[" + std::to_string(index) + "]：" + notes);
+    }
+    if (face.IsNull()) {
+      if (warnings.size() < 200) {
+        warnings.push_back("face[" + std::to_string(index) + "] 已跳过：" +
+                           (message.empty() ? "未知错误" : message));
+      }
+      continue;
+    }
+    faces.push_back(face);
+  }
+  if (faces.empty()) {
+    std::string detail;
+    for (const json& warning : warnings) {
+      if (!detail.empty()) detail += "；";
+      detail += warning.get<std::string>();
+      if (detail.size() > 1200) break;
+    }
+    fail("sidecar-import-failed",
+         "所有 " + std::to_string(inputFaceCount) + " 张面都构建失败：" + detail);
+  }
+
+  // 缝合容差：缺省按最小/最大面尺寸取一个保守值（源单位）。
+  double sewTolerance = optionalNumberField(spec, "sewTolerance", 0.0, "spec");
+  if (!(sewTolerance > 0.0)) {
+    sewTolerance = std::max(defaultTolerance * 10.0, 1.0e-7);
+  }
+  bool solid = false;
+  int freeEdgeCount = 0;
+  int nonManifoldEdgeCount = 0;
+  TopoDS_Shape shape =
+      assembleImportedShape(faces, sewTolerance, solid, freeEdgeCount, nonManifoldEdgeCount);
+  if (shape.IsNull()) {
+    fail("sidecar-import-failed", "面已建好但缝合/组装得到空形状。");
+  }
+  // 缝合会重建边、丢掉逐面 pcurve；没有 pcurve 的面无法三角化。这里按 3D 边
+  // 投影重建 pcurve，并明确写 warning（不把"缝合成功"当成"几何可显示"）。
+  if (!shapeHasPcurves(shape)) {
+    warnings.push_back(
+        "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，"
+        "失败面会回退为未缝合复合体）");
+    rebuildShapePcurves(shape, defaultTolerance);
+  }
+
+  // 三角化：deflection/angle 由调用方给（3dm 导入缺省 0.5/0.5）。若缝合结果
+  // 仍无法三角化（例如 seam 的 pcurve 重建不完整），回退到未缝合的 face
+  // 复合体：原始 pcurve 还在，显示网格照常；不返回"看起来成功"的空面。
+  MeshResult meshed;
+  try {
+    meshed = buildMesh(shape, deflection, angle, maxTriangles);
+  } catch (const SidecarError& meshError) {
+    if (meshError.code != "sidecar-operation-failed") throw;
+    const TopoDS_Shape fallback = compoundOfFaces(faces);
+    meshed = buildMesh(fallback, deflection, angle, maxTriangles);
+    shape = fallback;
+    solid = false;
+    countEdgeAdjacency(shape, freeEdgeCount, nonManifoldEdgeCount);
+    warnings.push_back(
+        "缝合结果无法三角化（pcurve 重建不完整）：已回退为未缝合的面复合体；" +
+        meshError.message);
+  }
+  // unitScale：3dm 是文件单位（mm/m/…），文档只存米。几何整体缩放；OCCT
+  // tolerance 不随之缩放（来自源文件的容差按源单位，偏严不影响显示/网格）。
+  if (std::abs(unitScale - 1.0) > 1.0e-15) {
+    gp_Trsf trsf;
+    trsf.SetScale(gp_Pnt(0.0, 0.0, 0.0), unitScale);
+    BRepBuilderAPI_Transform transform(shape, trsf, Standard_True);
+    if (!transform.IsDone()) {
+      fail("sidecar-operation-failed", "unitScale 缩放失败。");
+    }
+    shape = transform.Shape();
+  }
+
+  const int faceCount = countSubShapes(shape, TopAbs_FACE);
+  const int edgeCount = countSubShapes(shape, TopAbs_EDGE);
+  const int vertexCount = countSubShapes(shape, TopAbs_VERTEX);
+
+  // 写 BRep 并做一次读回校验（与其他方法同口径：序列化问题在 sidecar 暴露）。
+  // 读回的形状**替换**内存形状：OCCT 的曲线表示/同参标志在写-读往返后由
+  // reader 重新归一化，实测同一形状在内存里 BRepCheck 报 invalid（状态
+  // NoError，典型是 SameRange 标志），读回后 valid。用读回形状做网格/拓扑/
+  // 有效性判定，避免把"序列化能修好的问题"报成导入失败。
+  std::string brep = exportBrepText(shape);
+  {
+    TopoDS_Shape restored;
+    BRep_Builder builder;
+    std::istringstream stream(brep);
+    BRepTools::Read(restored, stream, builder);
+    if (restored.IsNull() || countSubShapes(restored, TopAbs_FACE) != faceCount) {
+      fail("sidecar-operation-failed", "写出的 BRep 字节读回后面数不一致。");
+    }
+    shape = restored;
+    brep = exportBrepText(shape);
+  }
+  if (const char* debugPath = std::getenv("BIO_OCCT_IMPORT_DEBUG_BREP")) {
+    if (debugPath[0] != '\0') {
+      std::ofstream debugStream(debugPath, std::ios::binary);
+      debugStream << brep;
+    }
+  }
+
+  const json& faceOfTriangle = meshed.mesh["faceOfTriangle"];
+  std::vector<int> faceTriangleCounts(static_cast<std::size_t>(faceCount), 0);
+  for (const json& faceIndex : faceOfTriangle) {
+    const int index = faceIndex.get<int>();
+    if (index >= 0 && index < faceCount) ++faceTriangleCounts[static_cast<std::size_t>(index)];
+  }
+
+  json topologyFaces = json::array();
+  json faceAreas = json::array();
+  int faceIndex = 0;
+  for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(explorer.Current());
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face, props);
+    const double area = props.Mass();
+    faceAreas.push_back(area);
+    topologyFaces.push_back({
+        {"index", faceIndex},
+        {"area", area},
+        {"triangleCount", faceTriangleCounts[static_cast<std::size_t>(faceIndex)]},
+    });
+    ++faceIndex;
+  }
+
+  json topologyEdges = json::array();
+  {
+    TopTools_DataMapOfShapeInteger faceMap;
+    int nextFaceIndex = 0;
+    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+      faceMap.Bind(explorer.Current(), nextFaceIndex);
+      ++nextFaceIndex;
+    }
+    TopTools_IndexedMapOfShape edgeMap;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    for (int index = 1; index <= edgeMap.Extent(); ++index) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+      std::vector<int> adjacent;
+      if (edgeFaces.Contains(edge)) {
+        for (const TopoDS_Shape& adjacentFace : edgeFaces.FindFromKey(edge)) {
+          if (faceMap.IsBound(adjacentFace)) adjacent.push_back(faceMap.Find(adjacentFace));
+        }
+      }
+      std::sort(adjacent.begin(), adjacent.end());
+      GProp_GProps props;
+      BRepGProp::LinearProperties(edge, props);
+      topologyEdges.push_back({
+          {"index", index - 1},
+          {"length", props.Mass()},
+          {"points", edgePolyline(edge, deflection)},
+          {"faceIndices", adjacent},
+      });
+    }
+  }
+
+  const Bounds bounds = computeBounds(shape);
+  const double area = surfaceArea(shape);
+  const bool valid = BRepCheck_Analyzer(shape).IsValid();
+
+  json result = {
+      {"ok", true},
+      {"shapeId", shapeId},
+      {"brepBase64", base64Encode(brep)},
+      {"byteLength", brep.size()},
+      {"inputFaceCount", inputFaceCount},
+      {"faceCount", faceCount},
+      {"edgeCount", edgeCount},
+      {"vertexCount", vertexCount},
+      {"solid", solid},
+      {"closed", freeEdgeCount == 0 && nonManifoldEdgeCount == 0},
+      {"freeEdgeCount", freeEdgeCount},
+      {"nonManifoldEdgeCount", nonManifoldEdgeCount},
+      {"valid", valid},
+      {"area", area},
+      {"bounds", boundsJson(bounds)},
+      {"mesh", meshed.mesh},
+      {"warnings", std::move(warnings)},
+      {"topology",
+       {{"faceCount", faceCount},
+        {"edgeCount", edgeCount},
+        {"faces", std::move(topologyFaces)},
+        {"edges", std::move(topologyEdges)}}},
+  };
+  if (solid) {
+    GProp_GProps volumeProps;
+    BRepGProp::VolumeProperties(shape, volumeProps);
+    result["volume"] = volumeProps.Mass();
+  }
+  return {shape, std::move(result)};
+}
 
 }  // namespace bio::occt

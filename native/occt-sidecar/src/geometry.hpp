@@ -83,6 +83,28 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
                                  const std::string& shapeId);
 
 /**
+ * `import-brep-json`（P362）：把 3dm sidecar 抽出的 Brep 描述重建为 OCCT 形状。
+ *
+ * 输入 `spec` 是 `{ faces: [{surface, orientation, tolerance?, loops:[...] }],
+ * unitScale? }`（协议见 docs/native-occt-sidecar.md）。只接受能精确表达的
+ * 曲面（plane/cylinder/cone/sphere/torus/revolution/extrusion/bspline）；
+ * 逐面失败记 warnings 并继续，全部失败才抛 `sidecar-import-failed`。
+ *
+ * 输出 payload 可直接落成文档 `polysurface`：`brepBase64` + `topology`
+ * （逐面面积/三角数、逐边折线/相邻面）+ `mesh` + `area`/`bounds`/`valid`。
+ */
+struct BrepImportResult {
+  TopoDS_Shape shape;
+  json payload;
+};
+
+BrepImportResult importBrepJson(const json& spec,
+                                double deflection,
+                                double angle,
+                                int maxTriangles,
+                                const std::string& shapeId);
+
+/**
  * 面级反修剪（P307，Untrim 单张面）：把 B-Rep 的第 `faceId` 张面换成它底层
  * B 样条曲面的**自然参数域**面（`BRep_Tool::Surface` →
  * `BRepBuilderAPI_MakeFace` → `BRepTools_ReShape` 单面替换 → 尽量 `Sewing`）。

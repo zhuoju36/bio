@@ -877,6 +877,55 @@ describe('原生 OCCT sidecar 真机', () => {
     )
   })
 
+  test('P362 importBrepJson：平面矩形 → 精确 B-Rep 快照 + 网格', async () => {
+    const trim = (x0: number, y0: number, x1: number, y1: number) => ({
+      curve2d: { kind: 'line' as const, start: [x0, y0], end: [x1, y1] },
+      edge3d: {
+        kind: 'line' as const,
+        start: [x0, y0, 0],
+        end: [x1, y1, 0],
+      },
+      start: [x0, y0, 0],
+      end: [x1, y1, 0],
+    })
+    const result = await client.importBrepJson({
+      faces: [
+        {
+          surface: { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+          orientation: 'forward',
+          loops: [
+            {
+              kind: 'outer',
+              trims: [trim(0, 0, 10, 0), trim(10, 0, 10, 10), trim(10, 10, 0, 10), trim(0, 10, 0, 0)],
+            },
+          ],
+        },
+      ],
+      unitScale: 0.001,
+    })
+    assert.equal(result.faceCount, 1)
+    assert.equal(result.edgeCount, 4)
+    assert.equal(result.valid, true)
+    assert.ok(result.mesh.indices.length / 3 > 0, '平面矩形必须有三角形')
+    assert.ok(result.byteLength > 0)
+    assert.ok(Math.abs(result.area - 0.0001) < 1e-12, `面积应为 1e-4 m²，实际 ${result.area}`)
+    assert.equal(result.topology.faces[0]?.triangleCount, result.mesh.indices.length / 3)
+  })
+
+  test('P362 importBrepJson：错误输入给可读错误，不返回半成品', async () => {
+    await assert.rejects(
+      client.importBrepJson({ faces: [] }),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) && error.code === 'sidecar-invalid-parameter',
+    )
+    await assert.rejects(
+      client.importBrepJson({
+        faces: [{ surface: { kind: 'plane' }, loops: [] } as never],
+      }),
+      (error: unknown) => isNativeOcctSidecarError(error),
+    )
+  })
+
   test('disposeSession 幂等：第二次返回 false', async () => {
     const temp = await client.createSession()
     assert.equal(await client.disposeSession(temp), true)
