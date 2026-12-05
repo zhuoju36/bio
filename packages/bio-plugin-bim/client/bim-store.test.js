@@ -13,6 +13,7 @@ import {
   WALL_GUID,
   WALL_ID,
   createFakeClient,
+  linkRecord,
   waitFor,
 } from './test-support.js'
 
@@ -23,25 +24,25 @@ async function openStore(overrides = {}) {
     client,
     notify: (message, kind) => notifications.push({ message, kind }),
   })
-  const opened = await store.openPath('/tmp/minimal-IFC4.ifc')
-  assert.ok(opened !== null, '假客户端 openPath 应成功')
+  const opened = await store.attach(linkRecord())
+  assert.ok(opened !== null, '假客户端应能读到链接的树')
   assert.ok(await waitFor(() => store.getState().chunks.length > 0), '几何应从分页到达')
   return { client, store, notifications }
 }
 
-test('openPath：摘要/树/索引/几何分页都进入状态', () => {
+test('attach：摘要/树/索引/几何分页都进入状态', () => {
   return (async () => {
     const { client, store } = await openStore()
     const state = store.getState()
     assert.equal(state.status, 'open')
-    assert.equal(state.sessionId, 'ifc-test-session')
+    assert.equal(state.linkId, 'lnk-1')
+    assert.equal(state.source.kind, 'link')
     assert.equal(state.summary.elementCount, 2)
     assert.equal(state.index.storeys.length, 2)
     assert.equal(state.chunks.length, 2)
     assert.equal(state.geometry.loading, false)
     assert.equal(state.geometry.generated, true)
     assert.equal(state.geometry.stats?.triangleCount, 2)
-    assert.deepEqual(client.calls.openPath, ['/tmp/minimal-IFC4.ifc'])
     assert.deepEqual(client.calls.geometry, [{ offset: 0, limit: 512 }], '一页就取完，不该多请求')
     store.dispose()
   })()
@@ -134,27 +135,6 @@ test('隐藏选中：加入 hiddenElements；显示全部恢复；无选中时�
   })()
 })
 
-test('缩放到选择：把选中 id 交给视口；没有选中/视口未挂载时提示', () => {
-  return (async () => {
-    const { store, notifications } = await openStore()
-    assert.equal(store.fitSelected(), false)
-    assert.match(notifications.at(-1).message, /选择一个构件/)
-
-    await store.selectElement(WALL_ID)
-    assert.equal(store.fitSelected(), false)
-    assert.match(notifications.at(-1).message, /视口还没有挂载/)
-
-    let fitted = null
-    store.registerViewport({
-      fitAll: () => true,
-      fitElement: (id) => { fitted = id; return true },
-    })
-    assert.equal(store.fitSelected(), true)
-    assert.equal(fitted, WALL_ID)
-    store.dispose()
-  })()
-})
-
 test('隔离但没有选中构件：不改变状态并提示', () => {
   return (async () => {
     const { store, notifications } = await openStore()
@@ -165,14 +145,13 @@ test('隔离但没有选中构件：不改变状态并提示', () => {
   })()
 })
 
-test('close：调用 close 接口并清空全部会话状态', () => {
+test('detach：丢弃本地会话状态（宿主会话由项目 store 的 DELETE 关闭）', () => {
   return (async () => {
-    const { client, store } = await openStore()
-    await store.close()
-    assert.equal(client.calls.close, 1)
+    const { store } = await openStore()
+    store.detach()
     const state = store.getState()
     assert.equal(state.status, 'idle')
-    assert.equal(state.sessionId, null)
+    assert.equal(state.linkId, null)
     assert.equal(state.tree, null)
     assert.equal(state.chunks.length, 0)
     assert.equal(state.selectedId, null)
@@ -180,10 +159,10 @@ test('close：调用 close 接口并清空全部会话状态', () => {
   })()
 })
 
-test('打开失败（无旧会话）：状态 error，不抛到调用方', () => {
+test('树读取失败：状态 error，不抛到调用方', () => {
   return (async () => {
     const client = createFakeClient({
-      async openPath() {
+      async tree() {
         const error = new Error('文件不是 STEP/ISO-10303-21')
         error.code = 'not-step-ifc'
         throw error
@@ -191,7 +170,7 @@ test('打开失败（无旧会话）：状态 error，不抛到调用方', () =>
     })
     const notifications = []
     const store = createBimStore({ client, notify: (message, kind) => notifications.push({ message, kind }) })
-    const opened = await store.openPath('/tmp/bad.ifc')
+    const opened = await store.attach(linkRecord({ path: '/tmp/bad.ifc' }))
     assert.equal(opened, null)
     assert.equal(store.getState().status, 'error')
     assert.equal(store.getState().error.code, 'not-step-ifc')
@@ -200,28 +179,14 @@ test('打开失败（无旧会话）：状态 error，不抛到调用方', () =>
   })()
 })
 
-test('openBase64：来源 kind 为 bytes，名称透传', () => {
-  return (async () => {
-    const client = createFakeClient()
-    const store = createBimStore({ client })
-    const opened = await store.openBase64('AAAA', '拖进来.ifc')
-    assert.ok(opened !== null)
-    assert.equal(store.getState().source.kind, 'bytes')
-    assert.equal(store.getState().source.name, '拖进来.ifc')
-    assert.deepEqual(client.calls.openBase64, [{ base64: 'AAAA', name: '拖进来.ifc' }])
-    store.dispose()
-  })()
-})
-
-test('搜索/折叠状态只影响树行，不改会话', () => {
+test('折叠状态只影响树行，不改会话', () => {
   return (async () => {
     const { store } = await openStore()
-    store.setQuery('column')
-    assert.equal(store.getState().query, 'column')
     store.toggleCollapsed('20')
     assert.equal(store.getState().collapsed.has('20'), true)
-    store.setQuery('')
-    assert.equal(store.getState().sessionId, 'ifc-test-session')
+    store.setCollapsed('20', true)
+    assert.equal(store.getState().collapsed.has('20'), true)
+    assert.equal(store.getState().linkId, 'lnk-1')
     store.dispose()
   })()
 })
@@ -415,7 +380,7 @@ test('性能：3000 构件全选/反选 < 20 ms（只写 store，不碰几何）
       },
     })
     const store = createBimStore({ client })
-    await store.openPath('/tmp/big.ifc')
+    await store.attach(linkRecord({ path: '/tmp/big.ifc' }))
     assert.ok(await waitFor(() => store.getState().geometry.loading === false))
     assert.equal(store.getState().index.elementList.length, COUNT)
 

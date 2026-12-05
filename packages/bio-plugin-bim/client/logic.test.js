@@ -1,5 +1,5 @@
 /**
- * 树构建 / 过滤 / 可见性 / 颜色 / base64 的纯逻辑单测。
+ * 树构建 / 过滤 / 可见性 / 颜色 / 多链接展开的纯逻辑单测。
  */
 
 import assert from 'node:assert/strict'
@@ -7,13 +7,18 @@ import { test } from 'node:test'
 
 import {
   buildSpatialIndex,
-  bytesToBase64,
   colorForType,
   defaultCollapsedIds,
+  disciplineLabel,
   elementIsVisible,
+  flattenLinkTrees,
   flattenTree,
   formatBytes,
   formatElapsed,
+  projectFilterText,
+  projectSummaryText,
+  selectionKey,
+  splitSelectionKey,
   typeLabel,
   visibleElementCount,
 } from './logic.js'
@@ -202,8 +207,119 @@ test('typeLabel / 格式化：用户可见文案用「构件/楼层」，不用�
   assert.equal(formatElapsed(12.6), '13 ms')
 })
 
-test('bytesToBase64：与 Buffer 的 base64 一致（拖拽打开走这条）', () => {
-  const bytes = new Uint8Array([0, 1, 2, 253, 254, 255])
-  assert.equal(bytesToBase64(bytes), Buffer.from(bytes).toString('base64'))
-  assert.equal(bytesToBase64(new Uint8Array()), '')
+test('selectionKey：复合键可逆，非法输入拆分返回 null', () => {
+  assert.equal(selectionKey('lnk-1', '40'), 'lnk-1\u000040')
+  assert.deepEqual(splitSelectionKey(selectionKey('lnk-1', '40')), { linkId: 'lnk-1', elementId: '40' })
+  assert.equal(splitSelectionKey('没有分隔符'), null)
+  assert.equal(splitSelectionKey('\u0000x'), null)
+  assert.equal(splitSelectionKey(null), null)
+})
+
+test('多链接树：顶层每链接一行，节点 id 撞车靠 linkId 区分', () => {
+  const tree = sampleTree()
+  const other = JSON.parse(JSON.stringify(tree))
+  other.children[0].children[0].children[0].name = 'Level B1'
+  const linkA = {
+    id: 'lnk-1',
+    displayName: '建筑',
+    path: '/tmp/建筑.ifc',
+    discipline: 'arch',
+    visible: true,
+    tree,
+    index: buildSpatialIndex(tree),
+    collapsed: defaultCollapsedIds(tree),
+    hiddenStoreys: new Set(),
+    hiddenElements: new Set(),
+    soloStoreyId: null,
+    isolatedId: null,
+  }
+  const linkB = {
+    ...linkA,
+    id: 'lnk-2',
+    displayName: '结构',
+    path: '/tmp/结构.ifc',
+    discipline: 'struct',
+    tree: other,
+    index: buildSpatialIndex(other),
+  }
+  const rows = flattenLinkTrees([linkA, linkB])
+  const linkRows = rows.filter((row) => row.kind === 'link')
+  assert.deepEqual(linkRows.map((row) => row.label), ['建筑', '结构'])
+  assert.deepEqual(linkRows.map((row) => row.depth), [0, 0])
+  assert.equal(linkRows[0].key, 'link\u0000lnk-1')
+  // 两个链接的楼层/构件 id 相同，但 linkId 不同 → 行不合并。
+  const levelRows = rows.filter((row) => row.kind === 'storey')
+  assert.equal(levelRows.length, 4)
+  assert.equal(levelRows.filter((row) => row.linkId === 'lnk-2').length, 2)
+  // 默认：链接根展开、楼层折叠（沿用单链接规则）→ 构件行不出现。
+  assert.equal(rows.filter((row) => row.kind === 'element').length, 0)
+  assert.equal(disciplineLabel('struct'), '结构')
+  assert.equal(disciplineLabel('未知专业'), '未知专业')
+})
+
+test('多链接树：链接根可收起、搜索跨链接、显示名命中保留子树', () => {
+  const tree = sampleTree()
+  const index = buildSpatialIndex(tree)
+  const source = {
+    id: 'lnk-1',
+    displayName: '建筑',
+    path: '/tmp/建筑.ifc',
+    discipline: 'arch',
+    tree,
+    index,
+    collapsed: defaultCollapsedIds(tree),
+    hiddenStoreys: new Set(),
+    hiddenElements: new Set(),
+    soloStoreyId: null,
+    isolatedId: null,
+  }
+  // 收起链接根：只剩链接行。
+  const collapsedRows = flattenLinkTrees([source], { collapsedLinks: new Set(['lnk-1']) })
+  assert.deepEqual(collapsedRows.map((row) => row.kind), ['link'])
+  assert.equal(collapsedRows[0].expanded, false)
+  // 搜索构件名：保留链接行 + 命中路径（楼层/项目…），其它链接不出现。
+  const other = JSON.parse(JSON.stringify(tree))
+  other.children[0].children[0].children[0].children[0].name = 'Column B'
+  const searched = flattenLinkTrees(
+    [
+      source,
+      {
+        ...source,
+        id: 'lnk-2',
+        displayName: '结构',
+        tree: other,
+        index: buildSpatialIndex(other),
+      },
+    ],
+    { query: 'wall' },
+  )
+  assert.ok(searched.some((row) => row.linkId === 'lnk-1' && row.id === WALL_ID))
+  assert.ok(!searched.some((row) => row.linkId === 'lnk-2'))
+  // 搜索链接显示名：整棵子树按 query 展开（链接行的 matched=true）。
+  const byName = flattenLinkTrees([source], { query: '建筑' })
+  assert.equal(byName[0].kind, 'link')
+  assert.equal(byName[0].matched, true)
+})
+
+test('项目状态文案：链接/楼层/构件/可见数与过滤描述', () => {
+  const links = [
+    {
+      summary: { storeys: [{}, {}], elementCount: 2 },
+      hiddenElements: new Set([WALL_ID]),
+      hiddenStoreys: new Set(),
+      soloStoreyId: null,
+      isolatedId: null,
+    },
+    {
+      summary: { storeys: [{}], elementCount: 1 },
+      hiddenElements: new Set(),
+      hiddenStoreys: new Set([LEVEL1_ID]),
+      soloStoreyId: null,
+      isolatedId: null,
+    },
+  ]
+  assert.match(projectSummaryText(links, 2), /2 个链接 · 3 个楼层 · 3 个构件 · 当前显示 2 个/)
+  assert.match(projectFilterText(links), /已隐藏 1 个构件/)
+  assert.equal(projectSummaryText([], 0), '尚未导入 IFC 链接')
+  assert.equal(projectFilterText([], {}), '显示全部楼层')
 })

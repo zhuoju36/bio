@@ -1,17 +1,26 @@
 /**
- * BIM 客户端**会话状态**（单一事实来源）。
+ * 一个 IFC **链接会话**的状态（多链接项目的"每链接一层"）。
  *
- * 左栏树、右栏属性、主视口三个面板与 Ribbon 命令都读写同一个 store，避免
- * "树里选了构件、属性面板不知道"这类分裂。store 不 import three/DOM，
- * 通过注入的 `client` 访问 `/api/ifc/*`，因此可以在 Node 里用假 client
- * 测试打开/替换/过滤/选择映射（见 `client/bim-store.test.js`）。
+ * 左栏树、右栏属性、主视口三个面板与 Ribbon 命令都不直接读这个 store：
+ * `project-store.js` 为**每个链接**创建一个，汇总成项目级状态。这样
+ * "楼层过滤/隐藏/隔离/选择"天然按链接隔离（`(linkId, elementId)`），不会
+ * 因为两个 IFC 恰好有同一个 expressID 而串台。
+ *
+ * store 不 import three/DOM，通过注入的 `client` 访问 `/api/ifc/*`，因此可以
+ * 在 Node 里用假 client 测试树/过滤/选择映射（见 `client/bim-store.test.js`）。
+ *
+ * ## 链接与会话
+ *
+ * 会话由宿主的多链接注册表（`bio-plugin-ifc` 的 `IfcLinkRegistry`）持有，
+ * 客户端**不**调用 `/api/ifc/open`：`attach(link)` 拿记录里的 summary/source
+ * 直接读 `?link=<id>` 的树与几何。卸载链接走项目 store 的 DELETE（宿主关闭
+ * 会话），本 store 只 `detach()` 丢弃本地状态。
  *
  * ## 为什么几何单独加载
  *
- * 打开文件后先拿 summary + tree（快），几何第一次请求会触发整模型三角化
- * （M0 实测 5000 墙约 0.3–0.4 s，见 ADR-0058 §6）。树先出现、几何随后
- * 分页到达，用户能立刻看到模型结构；`geometry.loading` 让视口显示进度，
- * 而不是让整个打开动作卡在空白页上。
+ * 树先出现、几何随后分页到达，用户能立刻看到结构；`geometry.loading` 让
+ * 视口显示进度，而不是让打开动作卡在空白页。多个链接的几何由项目 store
+ * 的**串行闸门**排队，避免同时三角化几份大模型把内存打爆。
  *
  * ## 状态不可变
  *
@@ -21,11 +30,9 @@
 
 import {
   buildSpatialIndex,
-  bytesToBase64,
   defaultCollapsedIds,
   visibleElementIds,
 } from './logic.js'
-import { createIfcClient } from './bim-api.js'
 
 /**
  * 几何分页大小。
@@ -39,12 +46,13 @@ export const GEOMETRY_PAGE_LIMIT = 512
 /** v2 空页但 pending 时的重试次数上限：服务端还在三角化时不要空转请求。 */
 const PENDING_EMPTY_RETRIES = 3
 
-/** 初始状态（关闭/未打开）。 */
+/** 初始状态（未 attach）。 */
 export function createInitialState() {
   return {
     status: 'idle',
     error: null,
-    sessionId: null,
+    /** 链接 id（`lnk-N`）；会话状态按链接隔离的键。 */
+    linkId: null,
     name: null,
     summary: null,
     diagnostics: [],
@@ -92,7 +100,6 @@ export function createInitialState() {
     hiddenElements: new Set(),
     soloStoreyId: null,
     isolatedId: null,
-    query: '',
     collapsed: new Set(),
     revision: 0,
   }
@@ -101,21 +108,30 @@ export function createInitialState() {
 function defaultNotify() {}
 
 /**
- * 创建 store。
+ * 创建链接会话 store。
  *
- * @param {{ client?: ReturnType<typeof createIfcClient>, notify?: (message: string, kind?: string) => void }} options
+ * @param {{
+ *   link: { id: string, path: string, displayName: string, discipline?: string,
+ *           summary?: object, diagnostics?: object[], size?: number, mtimeMs?: number },
+ *   client: ReturnType<import('./bim-api.js').createIfcClient>,
+ *   notify?: (message: string, kind?: string) => void,
+ *   geometryGate?: { acquire: () => Promise<() => void> },
+ * }} options
+ *   `client` 必须已绑定链接（`createIfcClient({ link })`）；`geometryGate`
+ *   是项目级串行闸门（多链接几何不并发三角化）。
  */
 export function createBimStore(options = {}) {
-  const client = options.client ?? createIfcClient()
+  const client = options.client
+  if (client === null || typeof client !== 'object') {
+    throw new Error('bio-plugin-bim: 链接会话需要一个已绑定链接的 IFC 客户端。')
+  }
   const notify = options.notify ?? defaultNotify
+  const geometryGate = options.geometryGate ?? null
   const listeners = new Set()
 
   let state = createInitialState()
-  /** 打开/关闭的序号：迟到的旧响应不得覆盖新状态。 */
+  /** attach/detach 的序号：迟到的旧响应不得覆盖新状态。 */
   let openSeq = 0
-  /** 视口注册的适配器（fitAll 等）；没挂载时为 null。 */
-  let viewport = null
-
   function getState() {
     return state
   }
@@ -155,25 +171,48 @@ export function createBimStore(options = {}) {
     }
   }
 
-  function handleOpenError(error, seq) {
+  function handleAttachError(error, seq) {
     if (seq !== openSeq) return null
     const info = errorOf(error)
-    // 已经有旧会话时不要把界面切成错误态：旧模型还能看，错误用提示条说明。
-    set({ status: state.sessionId === null ? 'error' : 'open', error: info })
+    // 已经有树时不要把界面切成错误态：旧模型还能看，错误用提示条说明。
+    set({ status: state.tree === null ? 'error' : 'open', error: info })
     notify(info.message, 'error')
     return info
   }
 
-  async function install(opened, seq) {
-    if (seq !== openSeq) return null
+  /**
+   * 绑定（打开）一个宿主链接：读 summary + 树，几何异步分页。
+   *
+   * 宿主在 `POST /api/ifc/links` 时已经打开过一次会话并回填 summary；这里
+   * 直接复用，不再发 `/open`，也不需要 sessionId。
+   *
+   * @param {object} link 链接记录（`IfcLinkRecord` 子集）
+   * @returns {Promise<object|null>} 空间树；失败返回 null
+   */
+  async function attach(link) {
+    if (link === null || typeof link !== 'object' || typeof link.id !== 'string' || link.id === '') {
+      notify('链接记录缺少 id，无法打开。', 'error')
+      return null
+    }
+    const seq = ++openSeq
     set({
-      status: 'open',
+      status: 'opening',
       error: null,
-      sessionId: opened?.sessionId ?? null,
-      name: opened?.source?.name ?? null,
-      summary: opened?.summary ?? null,
-      diagnostics: Array.isArray(opened?.diagnostics) ? opened.diagnostics : [],
-      source: opened?.source ?? null,
+      linkId: link.id,
+      name: typeof link.displayName === 'string' && link.displayName !== ''
+        ? link.displayName
+        : typeof link.path === 'string'
+          ? link.path
+          : null,
+      summary: link.summary ?? null,
+      diagnostics: Array.isArray(link.diagnostics) ? link.diagnostics : [],
+      source: {
+        kind: 'link',
+        linkId: link.id,
+        path: typeof link.path === 'string' ? link.path : '',
+        name: typeof link.displayName === 'string' ? link.displayName : '',
+        ...(Number.isFinite(link.size) ? { bytes: link.size } : {}),
+      },
       tree: null,
       index: null,
       chunks: [],
@@ -201,7 +240,6 @@ export function createBimStore(options = {}) {
       hiddenElements: new Set(),
       soloStoreyId: null,
       isolatedId: null,
-      query: '',
       collapsed: new Set(),
     })
 
@@ -211,7 +249,7 @@ export function createBimStore(options = {}) {
     } catch (error) {
       // 树都没拿到：几何也不会开始，别让状态条永远停在"几何加载中"。
       setGeometry({ loading: false })
-      handleOpenError(error, seq)
+      handleAttachError(error, seq)
       return null
     }
     if (seq !== openSeq) return null
@@ -220,10 +258,19 @@ export function createBimStore(options = {}) {
     // 默认只展开到楼层：构件/装配节点收起，首屏行数从数万降到"楼层数 + 3"。
     // 这是**初始**集合；之后用户点开的折叠状态由 toggleCollapsed 维护，不再重置。
     const collapsed = tree === null ? new Set() : defaultCollapsedIds(tree)
-    set({ tree, index, collapsed })
+    set({ status: 'open', tree, index, collapsed })
     // 不 await：树先显示，几何分页到达后 store 再通知视口。
     void loadGeometry(seq)
     return tree
+  }
+
+  /** 丢弃本地状态（宿主会话已由项目 store 的 DELETE 关闭）。 */
+  function detach() {
+    openSeq += 1
+    const next = createInitialState()
+    next.revision = state.revision + 1
+    state = next
+    emit()
   }
 
   /**
@@ -236,14 +283,13 @@ export function createBimStore(options = {}) {
    * 合并页本身就能独立渲染，所以每页到达就推进状态：视口分帧入场景、进度条
    * 实时走动，用户先看到已到达的部分。
    *
-   * 分页循环按任务契约：
-   * `offset >= total && pending === false` 才停；`limit=512`。
+   * ## 串行闸门
    *
-   * ## 格式探测
+   * 多链接项目里 3 个 148 MB 文件同时三角化会把内存打爆（每个会话峰值约
+   * 2.4 GB）。`geometryGate` 让每个链接的**拉取循环**排队执行；排队期间
+   * 状态保持 `loading`，视口显示"等待几何"。
    *
-   * 首包解码结果的 `format` 决定后续路径（BIFC2 → 合并页；BIFC1 → 旧 chunk
-   * 列表）。探测放在客户端而不是版本协商：旧服务端会忽略 `merge=1`，返回的
-   * 仍是 BIFC1，客户端不需要"新服务端才可用"的开关。
+   * 分页循环：`offset >= total && pending === false` 才停；`limit=512`。
    */
   async function loadGeometry(seq) {
     setGeometry({
@@ -267,7 +313,9 @@ export function createBimStore(options = {}) {
     let format = null
     let guard = 0
     let pendingEmptyRetries = 0
+    const release = geometryGate === null ? null : await geometryGate.acquire()
     try {
+      if (seq !== openSeq) return
       for (;;) {
         guard += 1
         if (guard > 10000) {
@@ -357,58 +405,9 @@ export function createBimStore(options = {}) {
       const info = errorOf(error)
       setGeometry({ loading: false, error: info })
       notify(`几何加载失败：${info.message}`, 'error')
+    } finally {
+      release?.()
     }
-  }
-
-  async function openPath(path) {
-    const seq = ++openSeq
-    set({ status: 'opening', error: null })
-    try {
-      const opened = await client.openPath(path)
-      if (seq !== openSeq) return null
-      await install(opened, seq)
-      return opened
-    } catch (error) {
-      handleOpenError(error, seq)
-      return null
-    }
-  }
-
-  async function openBase64(bytesBase64, name) {
-    const seq = ++openSeq
-    set({ status: 'opening', error: null })
-    try {
-      const opened = await client.openBase64(bytesBase64, name)
-      if (seq !== openSeq) return null
-      await install(opened, seq)
-      return opened
-    } catch (error) {
-      handleOpenError(error, seq)
-      return null
-    }
-  }
-
-  /** 浏览器拖拽：File/ArrayBuffer → base64 → bytesBase64。 */
-  async function openArrayBuffer(arrayBuffer, name) {
-    return openBase64(bytesToBase64(new Uint8Array(arrayBuffer)), name)
-  }
-
-  async function close() {
-    const wasOpen = state.sessionId !== null
-    openSeq += 1
-    if (wasOpen) {
-      try {
-        await client.close()
-      } catch (error) {
-        // 关闭失败不阻止本地清空：服务端会话可能已经因为切换 profile 没了。
-        notify(`关闭 IFC 会话失败：${errorOf(error).message}`, 'warn')
-      }
-    }
-    const next = createInitialState()
-    next.revision = state.revision + 1
-    state = next
-    emit()
-    return wasOpen
   }
 
   /**
@@ -624,10 +623,29 @@ export function createBimStore(options = {}) {
     set({ hiddenStoreys: next })
   }
 
+  /** 恢复项目文档里的楼层过滤（打开项目时用；未知楼层 id 直接忽略）。 */
+  function restoreStoreyFilter(filter = {}) {
+    const source = filter !== null && typeof filter === 'object' ? filter : {}
+    const hidden = new Set()
+    for (const id of Array.isArray(source.hiddenStoreys) ? source.hiddenStoreys : []) {
+      if (typeof id === 'string' && id !== '') hidden.add(id)
+    }
+    const solo = typeof source.soloStoreyId === 'string' && source.soloStoreyId !== ''
+      ? source.soloStoreyId
+      : null
+    set({ hiddenStoreys: hidden, soloStoreyId: solo })
+  }
+
   function setSoloStorey(id) {
     // 'all' 是功能区下拉的"全部楼层"值；store 内部用 null 表示不过滤。
     const next = typeof id === 'string' && id !== '' && id !== 'all' ? id : null
     set({ soloStoreyId: next })
+  }
+
+  /** 恢复项目文档里的隔离构件；索引里没有这个构件就忽略（不显示空场景）。 */
+  function setIsolatedElement(id) {
+    const next = typeof id === 'string' && id !== '' && elementOf(id) !== null ? id : null
+    set({ isolatedId: next })
   }
 
   function isolateSelected() {
@@ -677,8 +695,13 @@ export function createBimStore(options = {}) {
     })
   }
 
-  function setQuery(query) {
-    set({ query: typeof query === 'string' ? query : '' })
+  /** 恢复项目文档里的逐构件隐藏（只保留索引里存在的构件）。 */
+  function restoreHiddenElements(ids) {
+    const next = new Set()
+    for (const id of Array.isArray(ids) ? ids : []) {
+      if (typeof id === 'string' && id !== '' && elementOf(id) !== null) next.add(id)
+    }
+    set({ hiddenElements: next })
   }
 
   function toggleCollapsed(id) {
@@ -697,40 +720,6 @@ export function createBimStore(options = {}) {
     set({ collapsed: next })
   }
 
-  function registerViewport(handle) {
-    viewport = handle ?? null
-    return () => {
-      if (viewport === handle) viewport = null
-    }
-  }
-
-  /** 缩放到全部可见几何。 */
-  function fitAll() {
-    if (viewport === null || typeof viewport.fitAll !== 'function') {
-      notify('视口还没有挂载，暂时不能缩放到全部。', 'warn')
-      return false
-    }
-    return viewport.fitAll() !== false
-  }
-
-  /**
-   * 缩放到当前选中构件的包围盒（「显示」组的「缩放到选择」）。
-   *
-   * 包围盒来自 provider 建页时缓存的 chunk 包围盒（O(chunk)），不重新扫顶点；
-   * 没有选中或视口尚未挂载时明确提示，而不是让相机停在原地像没反应。
-   */
-  function fitSelected() {
-    if (state.selectedId === null) {
-      notify('请先在模型树里选择一个构件，再使用「缩放到选择」。', 'warn')
-      return false
-    }
-    if (viewport === null || typeof viewport.fitElement !== 'function') {
-      notify('视口还没有挂载，暂时不能缩放到选择。', 'warn')
-      return false
-    }
-    return viewport.fitElement(state.selectedId) !== false
-  }
-
   function getView() {
     return {
       hiddenStoreys: state.hiddenStoreys,
@@ -745,31 +734,16 @@ export function createBimStore(options = {}) {
     return viewport !== null && typeof viewport.debug === 'function' ? viewport.debug() : null
   }
 
-  /**
-   * 构件包围盒中心在**客户端坐标**里的位置（Playwright 点选/框选定位用）。
-   *
-   * 与 `getViewportDebug` 一样是诊断入口，不参与界面逻辑：真实用户用鼠标，
-   * 验收脚本没有"眼睛"，需要同一个相机/视口矩阵把构件投影到屏幕上。
-   */
-  function getElementScreenPoint(id) {
-    if (viewport === null || typeof viewport.elementScreenPoint !== 'function') return null
-    return viewport.elementScreenPoint(id)
-  }
-
   function dispose() {
     listeners.clear()
-    viewport = null
   }
 
   return {
-    client,
     getState,
     subscribe,
     getView,
-    openPath,
-    openBase64,
-    openArrayBuffer,
-    close,
+    attach,
+    detach,
     selectElement,
     selectElements,
     clearSelection,
@@ -778,18 +752,15 @@ export function createBimStore(options = {}) {
     invertVisibleSelection,
     toggleStoreyHidden,
     setStoreyHidden,
+    restoreStoreyFilter,
     setSoloStorey,
+    setIsolatedElement,
     isolateSelected,
     hideSelected,
     showAll,
-    setQuery,
+    restoreHiddenElements,
     toggleCollapsed,
     setCollapsed,
-    registerViewport,
-    fitAll,
-    fitSelected,
-    getViewportDebug,
-    getElementScreenPoint,
     dispose,
   }
 }

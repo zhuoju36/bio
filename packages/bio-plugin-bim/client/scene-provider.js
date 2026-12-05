@@ -36,6 +36,13 @@
  *
  * 几何坐标已经是世界坐标 + 米（bio-ifc 契约），所以 group 放在原点，不再乘
  * 任何矩阵；这也让"缩放到全部"直接取几何包围盒即可。
+ *
+ * ## 多链接：一个链接一个 provider
+ *
+ * 项目 store 可以同时有多个链接，视口面板**每个链接创建一个 provider 实例**
+ * （`options.id` 区分注册 id，`setVisible()` 控制该链接的 group 显隐）。这样
+ * 每链接的楼层过滤/隐藏/选择高亮互不影响，也不需要在 provider 里再维护一层
+ * "链接 id → 页"的映射。拾取时视口逐个 provider 取最近命中。
  */
 
 import * as THREE from 'three'
@@ -109,9 +116,11 @@ export function normalizeHighlightColor(value) {
  *   scheduleFrame?: (callback: () => void) => number,
  *   now?: () => number,
  *   highlightColor?: number | readonly number[],
+ *   id?: string,
  * }} options
  *   `getView` 返回当前过滤/隔离状态；`scheduleFrame` / `now` 是测试注入点；
- *   `highlightColor` 是 0xRRGGBB 或 `[r,g,b]`（0..1），缺省用 `#ffb454`。
+ *   `highlightColor` 是 0xRRGGBB 或 `[r,g,b]`（0..1），缺省用 `#ffb454`；
+ *   `id` 是注册 id（多链接时每链接一个，缺省 {@link BIM_SCENE_PROVIDER_ID}）。
  */
 export function createBimSceneProvider(options = {}) {
   const getView = options.getView ?? (() => ({}))
@@ -119,6 +128,9 @@ export function createBimSceneProvider(options = {}) {
   const now = options.now ?? defaultNow
   /** 高亮色分量（原始 sRGB，0..1）；由 `options.highlightColor` 注入。 */
   let highlightColor = normalizeHighlightColor(options.highlightColor)
+
+  const providerId =
+    typeof options.id === 'string' && options.id !== '' ? options.id : BIM_SCENE_PROVIDER_ID
 
   let scene = null
   let ownership = null
@@ -143,6 +155,9 @@ export function createBimSceneProvider(options = {}) {
   /** 待建页队列：fetch 已完成、几何尚未入场景。 */
   let pendingPages = []
   let pumpScheduled = false
+
+  /** 链接级显隐（多链接树的"可见性开关"）；group.visible 的唯一写入点。 */
+  let groupVisible = true
 
   /** 当前选中的构件（已规范化、去重；顺序不影响高亮，只影响诊断输出）。 */
   let selectedIds = []
@@ -448,6 +463,21 @@ export function createBimSceneProvider(options = {}) {
   }
 
   /**
+   * 链接级显隐（多链接根行的眼睛）。
+   *
+   * 只改 `group.visible`：页内过滤（楼层/隐藏/隔离）仍按自己的状态维护，
+   * 重新打开链接时不需要重算。隐藏时同时让拾取/框选/缩放看到"这个链接没有
+   * 内容"，否则用户会点到看不见的构件。
+   */
+  function setVisible(visible) {
+    const next = visible !== false
+    if (groupVisible === next) return
+    groupVisible = next
+    if (group !== null) group.visible = next
+    requestRender?.()
+  }
+
+  /**
    * 切换可见性（楼层隐藏/单选/隔离）。
    *
    * v2 按 chunk 精确过滤，不重建几何；用 `viewKey` 跳过"状态没变"的重复扫描。
@@ -653,7 +683,7 @@ export function createBimSceneProvider(options = {}) {
    * 过一遍（与 `isElementVisibleById` 同口径），视口面板不再重复判断。
    */
   function boxCandidates() {
-    if (group === null || disposed) return []
+    if (group === null || disposed || !groupVisible) return []
     const view = getView()
     const candidates = []
     const include = (elementId, chunkBox, storeyId) => {
@@ -695,10 +725,12 @@ export function createBimSceneProvider(options = {}) {
       color: [...highlightColor],
       pages: pageRecords.length,
       chunks: chunkRecords.length,
+      visible: groupVisible,
     }
   }
 
   function pickables() {
+    if (!groupVisible) return []
     const meshes = []
     for (const record of pageRecords) meshes.push(record.mesh)
     for (const record of chunkRecords) meshes.push(record.mesh)
@@ -718,6 +750,7 @@ export function createBimSceneProvider(options = {}) {
    */
   function bounds() {
     const list = []
+    if (!groupVisible) return list
     for (const record of pageRecords) {
       if (record.mesh.visible === false) continue
       const box = record.geometry.boundingBox
@@ -779,7 +812,7 @@ export function createBimSceneProvider(options = {}) {
    * 缓存的 chunk 包围盒，按当前可见性合并，O(chunk 数) 而不是 O(顶点数)。
    */
   function visibleBounds() {
-    if (group === null) return null
+    if (group === null || !groupVisible) return null
     const view = getView()
     const box = new THREE.Box3()
     for (const record of pageRecords) {
@@ -826,6 +859,7 @@ export function createBimSceneProvider(options = {}) {
     requestRender = typeof context.requestRender === 'function' ? context.requestRender : null
     group = new THREE.Group()
     group.name = 'BIM 模型'
+    group.visible = groupVisible
     scene.add(group)
   }
 
@@ -849,7 +883,7 @@ export function createBimSceneProvider(options = {}) {
   }
 
   return {
-    id: BIM_SCENE_PROVIDER_ID,
+    id: providerId,
     // SceneProvider
     build,
     dispose,
@@ -858,6 +892,7 @@ export function createBimSceneProvider(options = {}) {
     setPages,
     applyView,
     applyHighlight,
+    setVisible,
     // PickProvider（与 scene provider 同 id，宿主分开登记）
     pickables,
     resolve,

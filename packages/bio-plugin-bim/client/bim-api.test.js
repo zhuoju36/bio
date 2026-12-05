@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createIfcClient } from './bim-api.js'
+import { createBimProjectClient, createIfcClient } from './bim-api.js'
 import {
   GEOMETRY_HEADER_BYTES,
   GEOMETRY_MAGIC,
@@ -108,4 +108,83 @@ test('geometry：显式关掉 merge / 打开 normals 时参数同步变化', asy
   await client.geometry(0, 64, { merge: false, normals: true })
   assert.doesNotMatch(calls[0], /merge=1/)
   assert.doesNotMatch(calls[0], /normals=0/)
+})
+
+test('多链接：绑定 link 后读接口带 ?link=，几何 URL 也带', async () => {
+  const calls = []
+  const client = createIfcClient({ fetchImpl: fakeFetch(v2Body(), calls) }).withLink('lnk-7')
+  assert.equal(client.link, 'lnk-7')
+  await client.geometry(0, 512)
+  assert.match(calls[0], /\?offset=0&limit=512&merge=1&normals=0&link=lnk-7$/)
+  const treeCalls = []
+  const treeClient = createIfcClient({
+    link: 'lnk-7',
+    fetchImpl: async (url) => {
+      treeCalls.push(url)
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, tree: { id: '1' } }) }
+    },
+  })
+  const payload = await treeClient.tree()
+  assert.deepEqual(payload.tree, { id: '1' })
+  assert.equal(treeCalls[0], '/api/ifc/tree?link=lnk-7')
+})
+
+test('链接管理：列表 GET、导入 POST、移除 DELETE 的 URL/方法', async () => {
+  const calls = []
+  const client = createIfcClient({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, method: init?.method ?? 'GET', body: init?.body })
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true, links: [], link: { id: 'lnk-1' }, removed: true }),
+      }
+    },
+  })
+  await client.listLinks()
+  await client.addLink('/tmp/a.ifc', { discipline: 'arch', displayName: '建筑' })
+  await client.removeLink('lnk-1')
+  assert.deepEqual(calls.map((call) => call.method), ['GET', 'POST', 'DELETE'])
+  assert.equal(calls[0].url, '/api/ifc/links')
+  assert.equal(calls[1].url, '/api/ifc/links')
+  assert.deepEqual(JSON.parse(calls[1].body), { path: '/tmp/a.ifc', discipline: 'arch', displayName: '建筑' })
+  assert.equal(calls[2].url, '/api/ifc/links/lnk-1')
+})
+
+test('项目客户端：save/open/probe 的端点与 body', async () => {
+  const calls = []
+  const client = createBimProjectClient({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, method: init?.method ?? 'GET', body: JSON.parse(init?.body ?? '{}') })
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }
+    },
+  })
+  await client.saveProject('/tmp/p.json', { kind: 'bim-project' })
+  await client.openProject('/tmp/p.json')
+  await client.probeLinks([{ path: '/tmp/a.ifc' }])
+  assert.deepEqual(calls.map((call) => call.url), [
+    '/api/bim/project/save',
+    '/api/bim/project/open',
+    '/api/bim/project/probe',
+  ])
+  assert.deepEqual(calls[0].body, { path: '/tmp/p.json', doc: { kind: 'bim-project' } })
+  assert.deepEqual(calls[1].body, { path: '/tmp/p.json' })
+  assert.deepEqual(calls[2].body, { links: [{ path: '/tmp/a.ifc' }] })
+})
+
+test('业务错误：服务端 error.code 透出到 BimApiError', async () => {
+  const client = createIfcClient({
+    link: 'lnk-1',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ ok: false, error: { code: 'ifc-link-ambiguous', message: '多链接' } }),
+    }),
+  })
+  await assert.rejects(client.tree(), (error) => {
+    assert.equal(error.code, 'ifc-link-ambiguous')
+    assert.equal(error.status, 409)
+    assert.match(error.message, /多链接/)
+    return true
+  })
 })

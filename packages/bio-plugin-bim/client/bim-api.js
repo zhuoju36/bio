@@ -1,23 +1,38 @@
 /**
- * `/api/ifc/*` 的**浏览器侧客户端**。
+ * `/api/ifc/*` 与 `/api/bim/project/*` 的**浏览器侧客户端**。
  *
- * 只做三件事：拼 URL、解析 JSON 错误、把几何 ArrayBuffer 交给解码器。
- * 不 import three，也不认识面板；store 用注入的 client 就能在 Node 里单测
- * （见 `client/bim-store.test.js`）。
+ * 只做三件事：拼 URL（含多链接的 `?link=`）、解析 JSON 错误、把几何
+ * ArrayBuffer 交给解码器。不 import three，也不认识面板；store 用注入的
+ * client 就能在 Node 里单测（见 `client/*.test.js`）。
+ *
+ * ## 多链接（M1）
+ *
+ * 宿主把所有读接口扩展成接受 `?link=<id>`：不传时"1 条链接就用它 / 多条
+ * 回 409 `ifc-link-ambiguous`"。客户端**总是**按链接取：每个链接一个
+ * `createIfcClient({ link })`，URL 自带 `?link=`，所以不会踩到 409，也不会
+ * 出现"两个链接读同一个会话"的串台。
+ *
+ * 链接管理走 `/api/ifc/links`（GET 列表 / POST 导入 / DELETE 移除）；项目
+ * 文档走 `/api/bim/project/{save,open,probe}`。项目文档只存链接与视图状态，
+ * 绝不经过 IFC 几何接口。
  */
 
 import { decodeGeometryPage } from './geometry-codec.js'
 
 /** IFC HTTP 端点（与 `bio-plugin-ifc/src/http.ts` 的路由一一对应）。 */
 export const IFC_ENDPOINTS = Object.freeze({
-  open: '/api/ifc/open',
-  summary: '/api/ifc/summary',
+  links: '/api/ifc/links',
+  link: (id) => `/api/ifc/links/${encodeURIComponent(id)}`,
   tree: '/api/ifc/tree',
-  elements: '/api/ifc/elements',
-  element: (id) => `/api/ifc/element/${encodeURIComponent(id)}`,
   properties: (id) => `/api/ifc/properties/${encodeURIComponent(id)}`,
   geometry: '/api/ifc/geometry',
-  close: '/api/ifc/close',
+})
+
+/** 项目文档端点（与 `bio-plugin-ifc/src/project.ts` 的路由一一对应）。 */
+export const BIM_PROJECT_ENDPOINTS = Object.freeze({
+  save: '/api/bim/project/save',
+  open: '/api/bim/project/open',
+  probe: '/api/bim/project/probe',
 })
 
 /** 服务端返回的业务错误（保留 code/status，UI 不解析 message 判断类型）。 */
@@ -31,15 +46,31 @@ export class BimApiError extends Error {
 }
 
 /**
- * 创建 IFC 客户端。
+ * 拼查询串：`?a=1&b=2`；空参数返回空串。
  *
- * `fetchImpl` 可注入：测试用一个返回固定 JSON/ArrayBuffer 的假 fetch，
- * 不必起 HTTP 服务；浏览器缺省用全局 fetch。
+ * 用 `URLSearchParams` 而不是手拼，保证链接 id/路径里的特殊字符被转义；
+ * 参数顺序固定（调用方给数组），验收脚本/测试可以按字符串断言。
  */
-export function createIfcClient(options = {}) {
+function queryString(params) {
+  const search = new URLSearchParams()
+  for (const [key, value] of params) {
+    if (value === undefined || value === null || value === '') continue
+    search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text === '' ? '' : `?${text}`
+}
+
+/**
+ * 共享的 JSON 请求器：注入 `fetchImpl` 以便 Node 单测。
+ *
+ * 失败统一抛 {@link BimApiError}：网络错误 `network-error`、非 JSON
+ * `invalid-json`、业务错误带服务端 `code`。调用方只按 code 分支。
+ */
+function createJsonRequester(options = {}) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch?.bind(globalThis)
   if (typeof fetchImpl !== 'function') {
-    throw new Error('bio-plugin-bim: 当前环境没有 fetch，无法访问 /api/ifc。')
+    throw new Error('bio-plugin-bim: 当前环境没有 fetch，无法访问 /api/ifc 与 /api/bim/project。')
   }
 
   async function fetchOrThrow(url, init) {
@@ -72,7 +103,7 @@ export function createIfcClient(options = {}) {
       throw new BimApiError(
         typeof error?.message === 'string' && error.message !== ''
           ? error.message
-          : `IFC 请求失败（HTTP ${response.status}）`,
+          : `请求失败（HTTP ${response.status}）`,
         typeof error?.code === 'string' ? error.code : 'http-error',
         response.status,
       )
@@ -93,65 +124,97 @@ export function createIfcClient(options = {}) {
     })
   }
 
+  function deleteJson(url) {
+    return requestJson(url, { method: 'DELETE' })
+  }
+
+  return { fetchOrThrow, readJson, requestJson, postJson, deleteJson }
+}
+
+/**
+ * 创建 IFC 客户端。
+ *
+ * `fetchImpl` 可注入：测试用一个返回固定 JSON/ArrayBuffer 的假 fetch，
+ * 不必起 HTTP 服务；浏览器缺省用全局 fetch。`link` 是链接 id（`lnk-N`）；
+ * 指定后所有**读接口**都带 `?link=`，几何 URL 也一样。
+ */
+export function createIfcClient(options = {}) {
+  const link = typeof options.link === 'string' && options.link !== '' ? options.link : null
+  const requester = createJsonRequester(options)
+  const linkParam = link === null ? [] : [['link', link]]
+
+  const withLink = (url) => `${url}${queryString(linkParam)}`
+
+  async function geometry(offset = 0, limit = 512, geometryOptions = {}) {
+    const merge = geometryOptions.merge !== false
+    const normals = geometryOptions.normals === true
+    const url = `${IFC_ENDPOINTS.geometry}${queryString([
+      ['offset', offset],
+      ['limit', limit],
+      ['merge', merge ? 1 : ''],
+      ['normals', normals ? '' : 0],
+      ...linkParam,
+    ])}`
+    const response = await requester.fetchOrThrow(url)
+    if (response.ok === false) {
+      // 错误响应仍然是 JSON：用同一份响应解析 code/message，不再发第二次请求。
+      return requester.readJson(response)
+    }
+    const arrayBuffer = await response.arrayBuffer()
+    const decoded = decodeGeometryPage(arrayBuffer)
+    return { ...decoded, headers: response.headers }
+  }
+
   return {
-    /** 按路径打开。 */
-    openPath(path) {
-      return postJson(IFC_ENDPOINTS.open, { path })
+    /** 当前绑定的链接 id；未绑定为 null。 */
+    link,
+    /** 同参数但绑定另一个链接（项目文档加载时按链接创建）。 */
+    withLink(nextLink) {
+      return createIfcClient({ ...options, link: nextLink })
     },
-    /** 按 base64 字节打开（浏览器拖拽）。 */
-    openBase64(bytesBase64, name) {
-      const payload = name === undefined || name === '' ? { bytesBase64 } : { bytesBase64, name }
-      return postJson(IFC_ENDPOINTS.open, payload)
+    /** 链接列表（项目打开时按路径复用已有记录）。 */
+    listLinks() {
+      return requester.requestJson(IFC_ENDPOINTS.links)
     },
-    summary() {
-      return requestJson(IFC_ENDPOINTS.summary)
+    /** 导入链接：同路径去重由宿主保证。 */
+    addLink(path, meta = {}) {
+      return requester.postJson(IFC_ENDPOINTS.links, {
+        path,
+        ...(meta.discipline === undefined ? {} : { discipline: meta.discipline }),
+        ...(meta.displayName === undefined ? {} : { displayName: meta.displayName }),
+      })
+    },
+    /** 移除链接：宿主同时关闭该链接的 IFC 会话。 */
+    removeLink(id) {
+      return requester.deleteJson(IFC_ENDPOINTS.link(id))
     },
     tree() {
-      return requestJson(IFC_ENDPOINTS.tree)
-    },
-    elements(offset = 0, limit = 200) {
-      return requestJson(`${IFC_ENDPOINTS.elements}?offset=${offset}&limit=${limit}`)
-    },
-    element(id) {
-      return requestJson(IFC_ENDPOINTS.element(id))
+      return requester.requestJson(withLink(IFC_ENDPOINTS.tree))
     },
     properties(id) {
-      return requestJson(IFC_ENDPOINTS.properties(id))
+      return requester.requestJson(withLink(IFC_ENDPOINTS.properties(id)))
     },
-    /**
-     * 几何分页。
-     *
-     * ## M2-A v2 参数
-     *
-     * 默认带 `merge=1&normals=0`：新服务端返回 BIFC2（整页合并、不带法线），
-     * 旧服务端不认识这两个参数会忽略它们并返回 BIFC1——客户端按魔数自动
-     * 分流（见 `geometry-codec.js`），所以可以先发版客户端、后升级服务端。
-     *
-     * 返回值里的 `meta` 来自服务端 JSON 前缀（与响应头同值，但以 body 为准：
-     * 响应头只是为了日志/代理可读，不参与客户端判断）。
-     *
-     * @param {number} offset chunk 偏移
-     * @param {number} limit 页大小（服务端 v2 上限 512）
-     * @param {{ merge?: boolean, normals?: boolean }} [options]
-     */
-    async geometry(offset = 0, limit = 512, options = {}) {
-      const merge = options.merge !== false
-      const normals = options.normals === true
-      const query = `offset=${offset}&limit=${limit}` +
-        (merge ? '&merge=1' : '') +
-        (normals ? '' : '&normals=0')
-      const url = `${IFC_ENDPOINTS.geometry}?${query}`
-      const response = await fetchOrThrow(url)
-      if (response.ok === false) {
-        // 错误响应仍然是 JSON：用同一份响应解析 code/message，不再发第二次请求。
-        return readJson(response)
-      }
-      const arrayBuffer = await response.arrayBuffer()
-      const decoded = decodeGeometryPage(arrayBuffer)
-      return { ...decoded, headers: response.headers }
+    geometry,
+  }
+}
+
+/**
+ * 项目文档客户端（保存 / 打开 / 探测）。
+ *
+ * 与 IFC 客户端分开：项目文档路由不碰 IFC 会话，失败时返回
+ * `bim-project-*` 错误码；项目 store 用同一套错误展示（toast + 对话框内联）。
+ */
+export function createBimProjectClient(options = {}) {
+  const requester = createJsonRequester(options)
+  return {
+    saveProject(path, doc) {
+      return requester.postJson(BIM_PROJECT_ENDPOINTS.save, { path, doc })
     },
-    close() {
-      return postJson(IFC_ENDPOINTS.close, {})
+    openProject(path) {
+      return requester.postJson(BIM_PROJECT_ENDPOINTS.open, { path })
+    },
+    probeLinks(links) {
+      return requester.postJson(BIM_PROJECT_ENDPOINTS.probe, { links })
     },
   }
 }

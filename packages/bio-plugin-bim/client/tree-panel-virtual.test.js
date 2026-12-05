@@ -1,31 +1,51 @@
 /**
  * 模型树虚拟化的 DOM 级测试（假 DOM）：24k 级行数据只渲染一个窗口。
  *
- * 纯窗口计算在 `tree-window.test.js`；这里验证面板真的把 DOM 行数压到
- * 常量级、滚动后首行正确、搜索后行数与窗口一致。
+ * 纯窗口计算在 `tree-window.test.js`；这里验证**多链接树**也真的把 DOM 行数
+ * 压到常量级、滚动后首行正确、搜索后行数与窗口一致。
  */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createBimStore } from './bim-store.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
-import { buildSpatialIndex, flattenTree } from './logic.js'
+import { flattenLinkTrees } from './logic.js'
+import { createProjectStore } from './project-store.js'
 import { createModelTreePanel } from './tree-panel.js'
 import { TREE_OVERSCAN, TREE_ROW_HEIGHT, computeTreeWindow } from './tree-window.js'
-import { createFakeClient, largeTree, waitFor } from './test-support.js'
+import { createFakeBimHost, largeTree, waitFor } from './test-support.js'
+
+const LARGE_PATH = '/tmp/large.ifc'
+const LARGE_ID = 'lnk-1'
 
 async function openLargeStore(storeys = 20, perStorey = 50) {
   const tree = largeTree(storeys, perStorey)
-  const client = createFakeClient({
-    async tree() {
-      return { tree }
+  const host = createFakeBimHost()
+  host.preset(
+    LARGE_PATH,
+    { displayName: '大型项目', discipline: 'arch' },
+    {
+      summary: {
+        schema: 'IFC4',
+        projectName: 'Large IFC',
+        units: { length: 'm' },
+        storeys: [],
+        elementCount: storeys * perStorey,
+      },
+      tree,
+      properties: () => [],
+      // 虚拟化测试只需要树；不拉几何，避免给 1000+ 构件造三角化数据。
+      chunks: [],
     },
+  )
+  const store = createProjectStore({
+    ifcClient: host.ifcClient,
+    projectClient: host.projectClient,
   })
-  const store = createBimStore({ client })
-  await store.openPath('/tmp/large.ifc')
-  assert.ok(await waitFor(() => store.getState().tree !== null))
-  return { store, tree }
+  await store.importLink(LARGE_PATH, { displayName: '大型项目', discipline: 'arch' })
+  assert.ok(await waitFor(() => store.getState().links[0]?.tree !== null))
+  assert.ok(await waitFor(() => store.getState().links[0]?.geometry.loading === false))
+  return { store, tree, host }
 }
 
 function mountTree(store) {
@@ -44,20 +64,44 @@ function renderedRowIds(container) {
     .map((element) => element.dataset.bimRow)
 }
 
-/** 默认折叠下只显示楼层；需要大量行滚动时先由测试显式展开。 */
-function expandAllStoreys(store) {
-  for (const storey of store.getState().index?.storeys ?? []) store.setCollapsed(storey.id, false)
+/** 默认折叠到楼层；需要大量行滚动时先展开全部楼层。 */
+function expandAllStoreys(store, linkId) {
+  const link = store.getState().links.find((item) => item.id === linkId)
+  for (const storey of link?.index?.storeys ?? []) store.setCollapsed(linkId, storey.id, false)
 }
 
-test('虚拟化：默认折叠到楼层，首屏总行数从 1000+ 降到 23；DOM 仍只画一个窗口', async () => {
+/** 当前树的期望行（与面板同一口径：链接根 + flattenTree）。 */
+function expectedRows(store, tree, options = {}) {
+  const link = store.getState().links[0]
+  return flattenLinkTrees(
+    [
+      {
+        id: link.id,
+        displayName: link.displayName,
+        path: link.path,
+        discipline: link.discipline,
+        visible: true,
+        tree,
+        index: link.index,
+        collapsed: link.collapsed,
+        hiddenStoreys: link.hiddenStoreys,
+        hiddenElements: link.hiddenElements,
+        soloStoreyId: null,
+        isolatedId: null,
+      },
+    ],
+    options,
+  )
+}
+
+test('虚拟化：默认折叠到楼层，首屏总行数从 1000+ 降到 24；DOM 仍只画一个窗口', async () => {
   const { store, tree } = await openLargeStore(20, 50)
   const { container, unmount } = mountTree(store)
   const rows = rowsHost(container)
   const ids = renderedRowIds(container)
-  const collapsed = store.getState().collapsed
-  const expectedRows = flattenTree(tree, buildSpatialIndex(tree), { collapsed }).length
-  assert.equal(expectedRows, 23, '项目/场地/建筑 + 20 个楼层')
-  assert.equal(rows.dataset.bimTotalRows, String(expectedRows))
+  const total = expectedRows(store, tree).length
+  assert.equal(total, 24, '链接根 + 项目/场地/建筑 + 20 个楼层')
+  assert.equal(rows.dataset.bimTotalRows, String(total))
   assert.ok(ids.length > 0)
   assert.ok(ids.length <= 60, `假 DOM 320px 视口 + overscan 应只渲染约 30 行，实际 ${ids.length}`)
 
@@ -72,10 +116,9 @@ test('虚拟化：默认折叠到楼层，首屏总行数从 1000+ 降到 23；D
 test('虚拟化：滚动后窗口跟随 scrollTop，首行/末行按内容坐标定位', async () => {
   const { store, tree } = await openLargeStore(10, 50)
   // 滚动测试需要足够多的行：显式展开全部楼层（默认是折叠到楼层的）。
-  expandAllStoreys(store)
-  const index = store.getState().index
-  const flat = flattenTree(tree, index, { collapsed: store.getState().collapsed })
-  assert.ok(flat.length > 500, '展开后应回到 500+ 行')
+  expandAllStoreys(store, LARGE_ID)
+  const flatRows = expectedRows(store, tree)
+  assert.ok(flatRows.length > 500, '展开后应回到 500+ 行')
   const { container, unmount } = mountTree(store)
   const rows = rowsHost(container)
 
@@ -87,13 +130,13 @@ test('虚拟化：滚动后窗口跟随 scrollTop，首行/末行按内容坐标
     scrollTop: targetScroll,
     viewportHeight: 320,
     rowHeight: TREE_ROW_HEIGHT,
-    totalRows: flat.length,
+    totalRows: flatRows.length,
     overscan: TREE_OVERSCAN,
   })
   const ids = renderedRowIds(container)
   assert.equal(ids.length, expected.end - expected.start)
-  assert.equal(ids[0], flat[expected.start].id, '窗口首行应等于 start 行')
-  assert.equal(ids.at(-1), flat[expected.end - 1].id, '窗口末行应等于 end - 1 行')
+  assert.equal(ids[0], flatRows[expected.start].id, '窗口首行应等于 start 行')
+  assert.equal(ids.at(-1), flatRows[expected.end - 1].id, '窗口末行应等于 end - 1 行')
 
   const firstRow = collectElements(container, (element) => element.dataset.bimRow === ids[0])[0]
   assert.equal(firstRow.style.top, `${expected.start * TREE_ROW_HEIGHT}px`)
@@ -109,7 +152,7 @@ test('虚拟化：搜索后行数收窄，DOM 只画命中路径且祖先保留'
   search.dispatch('input')
 
   const rows = rowsHost(container)
-  assert.ok(Number(rows.dataset.bimTotalRows) < 10, '唯一命中 + 祖先路径行数应很小')
+  assert.ok(Number(rows.dataset.bimTotalRows) < 12, '唯一命中 + 祖先路径行数应很小')
   const ids = renderedRowIds(container)
   assert.equal(ids.length, Number(rows.dataset.bimTotalRows), '小结果集全部渲染')
   assert.ok(container.textContent.includes('构件 151'))

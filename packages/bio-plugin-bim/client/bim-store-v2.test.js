@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { createBimStore } from './bim-store.js'
-import { COLUMN_ID, WALL_ID, createFakeClient, waitFor } from './test-support.js'
+import { COLUMN_ID, WALL_ID, createFakeClient, waitFor, linkRecord } from './test-support.js'
 
 function v2Page({ offset, pending, total, elementId, x }) {
   return {
@@ -60,7 +60,7 @@ async function openV2Store() {
   store.subscribe((state) => {
     pageCounts.push({ pages: state.pages.length, pending: state.geometry.pending })
   })
-  const opened = await store.openPath('/tmp/minimal-IFC4.ifc')
+  const opened = await store.attach(linkRecord())
   assert.ok(opened !== null)
   assert.ok(await waitFor(() => store.getState().geometry.loading === false), '几何应加载完成')
   return { store, geometryCalls, pageCounts }
@@ -90,9 +90,9 @@ test('v2：按 limit=512 + merge/normals 参数分页，每页推进 state，直
   store.dispose()
 })
 
-test('v2：关闭会话清空 pages 与格式', async () => {
+test('v2：detach 清空 pages 与格式', async () => {
   const { store } = await openV2Store()
-  await store.close()
+  store.detach()
   const state = store.getState()
   assert.equal(state.pages.length, 0)
   assert.equal(state.chunks.length, 0)

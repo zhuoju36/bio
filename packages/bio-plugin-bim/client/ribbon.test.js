@@ -1,16 +1,21 @@
 /**
- * Ribbon 命令描述符与注册测试。
+ * Ribbon 命令描述符与注册测试（多链接项目版）。
  *
  * 只验证"描述符的形状/可用性/动作"，不渲染真实功能区（那是 bio-ui 的测试）。
+ * 对话框同样是假 DOM：`api.openDialog` 返回 stub 句柄，测试按 data/class 找
+ * 输入框与按钮，和真实浏览器走同一份 `bim-dialogs.js` 代码。
  */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createBimStore } from './bim-store.js'
+import { collectElements, createStubDocument } from './dom-stub.js'
+import { createProjectStore } from './project-store.js'
 import {
+  BIM_FILE_GROUP,
   BIM_FILE_TAB_ID,
   BIM_RIBBON_TAB,
+  BIM_RIBBON_TAB_ID,
   HOST_FILE_COMMAND_IDS,
   createBimRibbonCommands,
   hostFileCommandHideStyles,
@@ -22,20 +27,42 @@ import {
   LEVEL1_ID,
   LEVEL2_ID,
   WALL_ID,
-  createFakeClient,
+  createFakeBimHostWithTwoLinks,
   waitFor,
 } from './test-support.js'
 
-async function openStore(options = {}) {
-  const client = createFakeClient()
+const ARCH_PATH = '/tmp/建筑.ifc'
+const STRUCT_PATH = '/tmp/结构.ifc'
+const ARCH_ID = 'lnk-1'
+const STRUCT_ID = 'lnk-2'
+
+function createStore() {
+  const host = createFakeBimHostWithTwoLinks()
   const notifications = []
-  const store = createBimStore({
-    client,
+  const store = createProjectStore({
+    ifcClient: host.ifcClient,
+    projectClient: host.projectClient,
     notify: (message, kind) => notifications.push({ message, kind }),
   })
-  await store.openPath('/tmp/minimal-IFC4.ifc')
-  assert.ok(await waitFor(() => store.getState().chunks.length > 0))
-  return { store, client, notifications, ...options }
+  return { host, store, notifications }
+}
+
+async function openOne() {
+  const { host, store, notifications } = createStore()
+  await store.importLink(ARCH_PATH, { displayName: '建筑', discipline: 'arch' })
+  assert.ok(await waitFor(() => store.getState().links[0]?.index !== null))
+  return { host, store, notifications }
+}
+
+async function openTwo() {
+  const { host, store, notifications } = createStore()
+  await store.importLink(ARCH_PATH, { displayName: '建筑', discipline: 'arch' })
+  await store.importLink(STRUCT_PATH, { displayName: '结构', discipline: 'struct' })
+  assert.ok(await waitFor(() => store.getState().links.length === 2))
+  assert.ok(await waitFor(() =>
+    store.getState().links.every((link) => link.index !== null && link.geometry.loading === false),
+  ))
+  return { host, store, notifications }
 }
 
 function commandById(commands, id) {
@@ -44,263 +71,486 @@ function commandById(commands, id) {
   return command
 }
 
-test('页签与命令清单：十一个查看/选择动作，没有建模/荷载/分析命令', () => {
-  return (async () => {
-    const { store } = await openStore()
-    const commands = createBimRibbonCommands({ store, api: {} })
-    assert.equal(BIM_RIBBON_TAB.id, 'bim')
-    assert.equal(BIM_RIBBON_TAB.title, 'BIM 查看')
-    assert.deepEqual(
-      commands.map((command) => command.id),
-      [
-        'bim.open',
-        'bim.close',
-        'bim.storey-filter',
-        'bim.isolate',
-        'bim.select-all',
-        'bim.invert-selection',
-        'bim.clear-selection',
-        'bim.hide-selected',
-        'bim.show-all',
-        'bim.zoom-selection',
-        'bim.zoom-all',
-      ],
-    )
-    // 文件动作住「开始」页签，显示动作住「BIM 查看」：页签语义不混。
-    for (const id of ['bim.open', 'bim.close']) {
-      assert.equal(commandById(commands, id).tab, BIM_FILE_TAB_ID)
-      assert.equal(commandById(commands, id).group, 'file')
-    }
-    for (const command of commands) {
-      assert.ok(typeof command.title === 'string' && command.title.length > 0)
-    }
-    // 只读边界：命令 id 里不允许出现 model/load/analysis/solve 这些词。
-    for (const command of commands) {
-      assert.doesNotMatch(command.id, /model|load|analys|solve|design/)
-    }
-    store.dispose()
-  })()
+/**
+ * 假对话框 API：每个 `openDialog` 返回 stub 句柄；返回的 `opened` 让测试
+ * 找到最近一次打开的正文与页脚。`openDialogShell` 不提供（走旧宿主路径）。
+ */
+function createDialogApi(notifications = []) {
+  const opened = []
+  const api = {
+    openDialog(options) {
+      const doc = createStubDocument()
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('div')
+      root.append(body, footer)
+      const handle = {
+        root,
+        body,
+        footer,
+        closed: false,
+        error: null,
+        close() {
+          handle.closed = true
+        },
+        setError(message) {
+          handle.error = message
+        },
+      }
+      opened.push({ options, handle, doc })
+      return handle
+    },
+    notify(message, kind) {
+      notifications.push({ message, kind })
+    },
+  }
+  return { api, opened }
+}
+
+function inputsOf(handle) {
+  return collectElements(handle.body, (element) => element.tagName === 'INPUT')
+}
+
+function buttonsOf(handle) {
+  return collectElements(handle.footer, (element) => element.tagName === 'BUTTON')
+}
+
+function linkRowsOf(handle) {
+  return collectElements(handle.body, (element) =>
+    String(element.className).split(/\s+/).filter(Boolean).includes('bio-bim-dialog-link'),
+  )
+}
+
+function textOf(node) {
+  return String(node.textContent ?? '')
+}
+
+test('页签与命令清单：文件组 6 个 + 显示/选择 8 个，没有建模/荷载/分析命令', async () => {
+  const { store } = await openOne()
+  const commands = createBimRibbonCommands({ store, api: {} })
+  assert.equal(BIM_RIBBON_TAB.id, 'bim')
+  assert.equal(BIM_RIBBON_TAB.title, 'BIM 查看')
+  assert.deepEqual(
+    commands.map((command) => command.id),
+    [
+      'bim.project-new',
+      'bim.project-open',
+      'bim.project-save',
+      'bim.project-save-as',
+      'bim.import',
+      'bim.unload',
+      'bim.storey-filter',
+      'bim.isolate',
+      'bim.select-all',
+      'bim.invert-selection',
+      'bim.clear-selection',
+      'bim.hide-selected',
+      'bim.show-all',
+      'bim.zoom-selection',
+      'bim.zoom-all',
+    ],
+  )
+  const fileGroup = commands.filter(
+    (command) => command.tab === BIM_RIBBON_TAB_ID && command.group === BIM_FILE_GROUP.id,
+  )
+  assert.deepEqual(
+    fileGroup.map((command) => command.title),
+    ['新建', '打开', '保存', '另存为', '导入 IFC', '卸载 IFC'],
+  )
+  assert.deepEqual(fileGroup.map((command) => command.order), [1, 2, 3, 4, 5, 6])
+  assert.equal(fileGroup[0].groupLabel, '文件')
+  // 文件组排在最左（显示组 order 10）。
+  assert.ok(Math.max(...fileGroup.map((command) => command.order)) < 10)
+  for (const command of commands) {
+    assert.ok(typeof command.title === 'string' && command.title.length > 0)
+  }
+  // 只读边界：命令 id 里不允许出现 model/analysis/solve 这些"建模/分析"词；
+  // `unload`（卸载链接）是文件组动作，不是"加载模型"命令，单独放行。
+  for (const command of commands) {
+    assert.doesNotMatch(command.id, /model|analys|solve|design/)
+    assert.doesNotMatch(command.id, /(^|\.)load/)
+  }
+  store.dispose()
 })
 
-test('「开始」文件组：只有 BIM 的打开/关闭，宿主文件命令按 id 隐藏', () => {
-  const store = createBimStore({ client: createFakeClient() })
-  const commands = createBimRibbonCommands({ store, api: {} })
-  const fileGroup = commands.filter((command) => command.tab === BIM_FILE_TAB_ID && command.group === 'file')
-  assert.deepEqual(fileGroup.map((command) => command.id), ['bim.open', 'bim.close'])
-  assert.deepEqual(fileGroup.map((command) => command.title), ['打开 IFC', '关闭'])
-
-  // 宿主的新建/保存/另存为/导入/导出都必须在「开始」页签里隐藏。
+test('宿主文件命令按 id 在「开始」页签隐藏；BIM 自己的命令不被隐藏', () => {
   for (const id of ['bio.file.new-project', 'bio.file.save', 'bio.file.save-as', 'bio.file.import', 'bio.file.export']) {
     assert.ok(HOST_FILE_COMMAND_IDS.includes(id), `隐藏清单应含 ${id}`)
   }
   const css = hostFileCommandHideStyles()
-  assert.match(css, /\.bio-shell-ribbon-panel\[data-tab="file"\]/)
+  assert.match(css, new RegExp(`\\.bio-shell-ribbon-panel\\[data-tab="${BIM_FILE_TAB_ID}"\\]`))
   assert.match(css, /data-command="bio\.file\.new-project"\]\{display:none/)
   assert.match(css, /data-command="bio\.file\.save"\]/)
-  assert.doesNotMatch(css, /bim\.open/, 'BIM 自己的命令不能被隐藏')
+  assert.doesNotMatch(css, /bim\.project-new/, 'BIM 自己的命令不能被隐藏')
   assert.doesNotMatch(css, /bio\.file\.settings/, '设置是系统命令，不能一起隐藏')
+})
+
+test('文件组启用条件：新建/打开/导入恒可用；保存/另存为需链接或已打开项目；卸载需链接', async () => {
+  const { host, store } = createStore()
+  let commands = createBimRibbonCommands({ store, api: {} })
+  assert.equal(commandById(commands, 'bim.project-new').enabled(), true)
+  assert.equal(commandById(commands, 'bim.project-open').enabled(), true)
+  assert.equal(commandById(commands, 'bim.import').enabled(), true)
+  assert.equal(commandById(commands, 'bim.project-save').enabled(), false)
+  assert.equal(commandById(commands, 'bim.project-save-as').enabled(), false)
+  assert.match(commandById(commands, 'bim.project-save').disabledReason(), /导入 IFC 或打开项目/)
+  assert.equal(commandById(commands, 'bim.unload').enabled(), false)
+  assert.match(commandById(commands, 'bim.unload').disabledReason(), /没有 IFC 链接/)
+
+  await store.importLink(ARCH_PATH, { displayName: '建筑', discipline: 'arch' })
+  commands = createBimRibbonCommands({ store, api: {} })
+  assert.equal(commandById(commands, 'bim.project-save').enabled(), true)
+  assert.equal(commandById(commands, 'bim.project-save-as').enabled(), true)
+  assert.equal(commandById(commands, 'bim.unload').enabled(), true)
+
+  // "已打开项目"也满足保存条件：打开一份 0 链接的项目文档。
+  host.presetProject('/tmp/空项目.biobim.json', {
+    kind: 'bim-project',
+    version: 1,
+    name: '空项目',
+    links: [],
+    view: { hiddenElements: [], hiddenLinks: [], isolatedElement: null, storeyFilters: {}, camera: null },
+  })
+  store.newProject()
+  commands = createBimRibbonCommands({ store, api: {} })
+  assert.equal(store.getState().links.length, 0)
+  assert.equal(commandById(commands, 'bim.project-save').enabled(), false)
+  assert.equal(await store.openProject('/tmp/空项目.biobim.json'), true)
+  commands = createBimRibbonCommands({ store, api: {} })
+  assert.equal(store.getState().links.length, 0)
+  assert.equal(store.getState().projectPath, '/tmp/空项目.biobim.json')
+  assert.equal(commandById(commands, 'bim.project-save').enabled(), true)
+  assert.equal(commandById(commands, 'bim.project-save-as').enabled(), true)
+  assert.equal(commandById(commands, 'bim.unload').enabled(), false)
   store.dispose()
 })
 
-test('可用性：关闭/过滤/缩放只在打开后可用；隔离还要求有选中构件', () => {
-  return (async () => {
-    const store = createBimStore({ client: createFakeClient() })
-    let commands = createBimRibbonCommands({ store, api: {} })
-    assert.equal(commandById(commands, 'bim.open').enabled(), true, '没打开也能选文件')
-    assert.equal(commandById(commands, 'bim.close').enabled(), false)
-    assert.equal(commandById(commands, 'bim.storey-filter').enabled(), false)
-    assert.equal(commandById(commands, 'bim.isolate').enabled(), false)
-    assert.equal(commandById(commands, 'bim.hide-selected').enabled(), false)
-    assert.equal(commandById(commands, 'bim.zoom-selection').enabled(), false)
+test('导入 IFC：对话框填路径/显示名/专业 → 追加链接；同路径再导入不重复', async () => {
+  const { store, notifications: storeNotifications } = createStore()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+  const importCommand = commandById(commands, 'bim.import')
 
-    await store.openPath('/tmp/minimal-IFC4.ifc')
-    assert.ok(await waitFor(() => store.getState().chunks.length > 0))
-    commands = createBimRibbonCommands({ store, api: {} })
-    assert.equal(commandById(commands, 'bim.close').enabled(), true)
-    assert.equal(commandById(commands, 'bim.zoom-all').enabled(), true)
-    assert.equal(commandById(commands, 'bim.isolate').enabled(), false)
-    assert.equal(commandById(commands, 'bim.hide-selected').enabled(), false)
-    assert.equal(commandById(commands, 'bim.zoom-selection').enabled(), false)
+  const running = importCommand.run()
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '导入 IFC')
+  const inputs = inputsOf(dialog.handle)
+  assert.equal(inputs.length, 2, '路径 + 显示名（专业是 select）')
+  inputs[0].value = ARCH_PATH
+  inputs[1].value = '建筑'
+  const selects = collectElements(dialog.handle.body, (element) => element.tagName === 'SELECT')
+  assert.equal(selects.length, 1)
+  selects[0].value = 'arch'
+  const [, confirm] = buttonsOf(dialog.handle)
+  confirm.dispatch('click')
+  await running
+  assert.equal(dialog.handle.closed, true)
+  assert.ok(await waitFor(() => store.getState().links.length === 1))
+  const link = store.getState().links[0]
+  assert.equal(link.path, ARCH_PATH)
+  assert.equal(link.displayName, '建筑')
+  assert.equal(link.discipline, 'arch')
+  assert.equal(store.getState().dirty, true)
 
-    await store.selectElement(WALL_ID)
-    assert.equal(commandById(commands, 'bim.isolate').enabled(), true)
-    assert.equal(commandById(commands, 'bim.hide-selected').enabled(), true)
-    assert.equal(commandById(commands, 'bim.zoom-selection').enabled(), true)
-
-    // 已隐藏的构件不能再点「隐藏选中」；恢复入口是「显示全部」。
-    store.hideSelected()
-    assert.equal(commandById(commands, 'bim.hide-selected').enabled(), false)
-    assert.match(commandById(commands, 'bim.hide-selected').disabledReason(), /显示全部/)
-    store.dispose()
-  })()
+  // 第二次导入同一路径：命中"已在项目中"，不重复。
+  const second = importCommand.run()
+  const dialog2 = opened.at(-1)
+  inputsOf(dialog2.handle)[0].value = ARCH_PATH
+  buttonsOf(dialog2.handle)[1].dispatch('click')
+  await second
+  assert.equal(store.getState().links.length, 1)
+  assert.ok(storeNotifications.some((item) => /已经在项目里/.test(item.message)))
+  store.dispose()
 })
 
-test('楼层过滤下拉：选项含全部楼层 + 两层；选择后写入 soloStoreyId', () => {
-  return (async () => {
-    const { store } = await openStore()
-    const dropdown = commandById(createBimRibbonCommands({ store, api: {} }), 'bim.storey-filter')
-    assert.equal(dropdown.kind, 'dropdown')
-    assert.deepEqual(
-      dropdown.options().map((option) => option.value),
-      ['all', LEVEL1_ID, LEVEL2_ID],
-    )
-    assert.equal(dropdown.options()[1].label, 'Level 1（1 构件）')
-    assert.equal(dropdown.selected(), 'all')
-    dropdown.select(LEVEL2_ID)
-    assert.equal(store.getState().soloStoreyId, LEVEL2_ID)
-    assert.equal(dropdown.selected(), LEVEL2_ID)
-    dropdown.select('all')
-    assert.equal(store.getState().soloStoreyId, null)
-    assert.match(ribbonStatusText(store), /显示全部楼层/)
-    store.dispose()
-  })()
+test('卸载 IFC：对话框列出链接（显示名/专业/路径）；选中后 DELETE 并移除', async () => {
+  const { host, store } = await openTwo()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+
+  const running = commandById(commands, 'bim.unload').run()
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '卸载 IFC')
+  const rows = linkRowsOf(dialog.handle)
+  assert.equal(rows.length, 2)
+  assert.ok(textOf(rows[0]).includes('建筑'), '显示名')
+  assert.ok(textOf(rows[0]).includes(ARCH_PATH), '路径')
+  const confirm = buttonsOf(dialog.handle).at(-1)
+  assert.equal(confirm.disabled, true, '未选中时不能卸载')
+
+  rows[0].dispatch('click')
+  assert.equal(confirm.disabled, false)
+  confirm.dispatch('click')
+  await running
+  assert.deepEqual(host.calls.removeLink, [ARCH_ID])
+  assert.equal(store.getState().links.length, 1)
+  assert.equal(store.getState().links[0].id, STRUCT_ID)
+  assert.equal(dialog.handle.closed, true)
+  store.dispose()
 })
 
-test('隔离 / 显示全部 / 缩放到全部：动作落到 store 与已注册视口', () => {
-  return (async () => {
-    const { store, notifications } = await openStore()
-    const commands = createBimRibbonCommands({ store, api: {} })
-    let fitCalls = 0
-    store.registerViewport({ fitAll: () => { fitCalls += 1; return true } })
+test('卸载失败：对话框保留列表并在错误条显示原因', async () => {
+  const { host, store } = await openTwo()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+  const original = host.ifcClient.removeLink
+  host.ifcClient.removeLink = async () => {
+    const error = new Error('会话仍被占用')
+    error.code = 'ifc-link-busy'
+    throw error
+  }
 
-    commandById(commands, 'bim.isolate').run()
-    assert.match(notifications.at(-1).message, /选择一个构件/, '没有选中时隔离要提示')
+  const running = commandById(commands, 'bim.unload').run()
+  const dialog = opened.at(-1)
+  linkRowsOf(dialog.handle)[0].dispatch('click')
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await waitFor(() => dialog.handle.error !== null)
+  assert.match(String(dialog.handle.error), /卸载失败/)
+  // 列表还在，对话框没关。
+  assert.equal(linkRowsOf(dialog.handle).length, 2)
+  assert.equal(dialog.handle.closed, false)
+  assert.equal(store.getState().links.length, 2)
 
-    await store.selectElement(WALL_ID)
-    commandById(commands, 'bim.isolate').run()
-    assert.equal(store.getState().isolatedId, WALL_ID)
-    assert.match(ribbonStatusText(store), /隔离/)
-
-    commandById(commands, 'bim.show-all').run()
-    assert.equal(store.getState().isolatedId, null)
-
-    commandById(commands, 'bim.zoom-all').run()
-    assert.equal(fitCalls, 1)
-    store.dispose()
-  })()
+  // 修好宿主后重试同一选择：成功关闭。
+  host.ifcClient.removeLink = original
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await running
+  assert.equal(dialog.handle.closed, true)
+  store.dispose()
 })
 
-test('隐藏选中 / 缩放到选择：落到 store 的 hiddenElements 与已注册视口', () => {
-  return (async () => {
-    const { store, notifications } = await openStore()
-    const commands = createBimRibbonCommands({ store, api: {} })
-    let fitElementId = null
-    store.registerViewport({
-      fitAll: () => true,
-      fitElement: (id) => { fitElementId = id; return true },
-    })
+test('保存/另存为：有路径直接保存，没有路径走「另存为」对话框并记住路径', async () => {
+  const { host, store, notifications } = await openOne()
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
 
-    commandById(commands, 'bim.hide-selected').run()
-    assert.match(notifications.at(-1).message, /选择一个构件/, '没有选中时隐藏要提示')
-    commandById(commands, 'bim.zoom-selection').run()
-    assert.match(notifications.at(-1).message, /选择一个构件/, '没有选中时缩放到选择要提示')
+  // 没有项目路径 → 保存转另存为。
+  const saving = commandById(commands, 'bim.project-save').run()
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '另存为 BIM 项目')
+  const input = inputsOf(dialog.handle)[0]
+  input.value = '/tmp/示例.biobim.json'
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await saving
+  assert.equal(store.getState().projectPath, '/tmp/示例.biobim.json')
+  assert.equal(store.getState().dirty, false)
+  assert.ok(host.projectFiles.has('/tmp/示例.biobim.json'))
 
-    await store.selectElement(WALL_ID)
-    commandById(commands, 'bim.hide-selected').run()
-    assert.equal(store.getState().hiddenElements.has(WALL_ID), true)
-    assert.match(ribbonStatusText(store), /已隐藏 1 个构件/)
-
-    commandById(commands, 'bim.zoom-selection').run()
-    assert.equal(fitElementId, WALL_ID)
-
-    commandById(commands, 'bim.show-all').run()
-    assert.equal(store.getState().hiddenElements.size, 0, '显示全部恢复被隐藏的构件')
-    store.dispose()
-  })()
+  // 已有路径 → 直接保存，不再弹对话框。
+  const before = opened.length
+  store.setLinkVisible(STRUCT_ID, false)
+  await commandById(commands, 'bim.project-save').run()
+  assert.equal(opened.length, before, '有路径时保存不应弹对话框')
+  assert.ok(notifications.some((item) => /已保存项目/.test(item.message)))
+  store.dispose()
 })
 
-test('打开命令：有宿主 prompt 时走输入路径，没有时提示去左栏', () => {
-  return (async () => {
-    const { store, client, notifications } = await openStore()
-    const commands = createBimRibbonCommands({
-      store,
-      api: {
-        ui: { prompt: async () => '/tmp/another.ifc' },
-        notify: (message, kind) => notifications.push({ message, kind }),
+test('打开项目：对话框输入路径后载入链接与视图', async () => {
+  const { host, store } = await openOne()
+  await store.saveProject('/tmp/项目.biobim.json')
+  store.newProject()
+  assert.equal(store.getState().links.length, 0)
+
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+  const running = commandById(commands, 'bim.project-open').run()
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '打开 BIM 项目')
+  inputsOf(dialog.handle)[0].value = '/tmp/项目.biobim.json'
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await running
+  assert.ok(await waitFor(() => store.getState().links.length === 1))
+  assert.equal(store.getState().projectPath, '/tmp/项目.biobim.json')
+  assert.ok(host.calls.open.some((call) => call.path === '/tmp/项目.biobim.json'))
+  store.dispose()
+})
+
+test('新建：dirty 时先确认；确认后清空链接/选择/视图，dirty=false', async () => {
+  const { store } = await openOne()
+  await store.selectElement(ARCH_ID, WALL_ID)
+  store.hideSelected()
+  assert.equal(store.getState().dirty, true)
+
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+  const running = commandById(commands, 'bim.project-new').run()
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '新建 BIM 项目')
+  buttonsOf(dialog.handle).at(-1).dispatch('click') // 确认新建
+  await running
+  assert.equal(store.getState().links.length, 0)
+  assert.equal(store.getState().dirty, false)
+  assert.equal(store.getState().selection.entries.length, 0)
+  store.dispose()
+})
+
+test('楼层过滤下拉：跨链接选项（链接名 / 楼层），选择只影响对应链接', async () => {
+  const { store } = await openTwo()
+  const dropdown = commandById(createBimRibbonCommands({ store, api: {} }), 'bim.storey-filter')
+  assert.equal(dropdown.kind, 'dropdown')
+  assert.deepEqual(
+    dropdown.options().map((option) => option.value),
+    ['all', `${ARCH_ID}::${LEVEL1_ID}`, `${ARCH_ID}::${LEVEL2_ID}`, `${STRUCT_ID}::${LEVEL1_ID}`, `${STRUCT_ID}::${LEVEL2_ID}`],
+  )
+  assert.equal(dropdown.options()[1].label, '建筑 / Level 1（1 构件）')
+  assert.equal(dropdown.selected(), 'all')
+  dropdown.select(`${STRUCT_ID}::${LEVEL2_ID}`)
+  const arch = store.getState().links.find((link) => link.id === ARCH_ID)
+  const struct = store.getState().links.find((link) => link.id === STRUCT_ID)
+  assert.equal(struct.soloStoreyId, LEVEL2_ID)
+  assert.equal(arch.soloStoreyId, null)
+  assert.equal(dropdown.selected(), `${STRUCT_ID}::${LEVEL2_ID}`)
+  dropdown.select('all')
+  assert.equal(store.getState().links.every((link) => link.soloStoreyId === null), true)
+  assert.match(ribbonStatusText(store), /显示全部楼层/)
+  store.dispose()
+})
+
+test('隔离 / 显示全部 / 缩放到全部：动作落到项目 store 与已注册视口', async () => {
+  const { store, notifications } = await openOne()
+  const commands = createBimRibbonCommands({ store, api: {} })
+  let fitCalls = 0
+  store.registerViewport({
+    fitAll: () => { fitCalls += 1; return true },
+    getCamera: () => null,
+    applyCamera: () => true,
+  })
+
+  commandById(commands, 'bim.isolate').run()
+  assert.match(notifications.at(-1).message, /选择一个构件/, '没有选中时隔离要提示')
+
+  await store.selectElement(ARCH_ID, WALL_ID)
+  commandById(commands, 'bim.isolate').run()
+  assert.equal(store.getState().links.find((link) => link.id === ARCH_ID).isolatedId, WALL_ID)
+  assert.match(ribbonStatusText(store), /隔离/)
+
+  commandById(commands, 'bim.show-all').run()
+  assert.equal(store.getState().links.find((link) => link.id === ARCH_ID).isolatedId, null)
+
+  commandById(commands, 'bim.zoom-all').run()
+  assert.equal(fitCalls, 1)
+  store.dispose()
+})
+
+test('隐藏选中 / 缩放到选择：落到所属链接与已注册视口', async () => {
+  const { store, notifications } = await openTwo()
+  const commands = createBimRibbonCommands({ store, api: {} })
+  let fitTarget = null
+  store.registerViewport({
+    fitAll: () => true,
+    fitElement: (linkId, elementId) => {
+      fitTarget = { linkId, elementId }
+      return true
+    },
+  })
+
+  commandById(commands, 'bim.hide-selected').run()
+  assert.match(notifications.at(-1).message, /选择构件/, '没有选中时隐藏要提示')
+  commandById(commands, 'bim.zoom-selection').run()
+  assert.match(notifications.at(-1).message, /选择一个构件/, '没有选中时缩放到选择要提示')
+
+  await store.selectElement(STRUCT_ID, WALL_ID)
+  commandById(commands, 'bim.hide-selected').run()
+  assert.equal(
+    store.getState().links.find((link) => link.id === STRUCT_ID).hiddenElements.has(WALL_ID),
+    true,
+  )
+  assert.equal(
+    store.getState().links.find((link) => link.id === ARCH_ID).hiddenElements.size,
+    0,
+    '隐藏只影响所属链接',
+  )
+  commandById(commands, 'bim.zoom-selection').run()
+  assert.deepEqual(fitTarget, { linkId: STRUCT_ID, elementId: WALL_ID })
+
+  commandById(commands, 'bim.show-all').run()
+  assert.equal(
+    store.getState().links.reduce((sum, link) => sum + link.hiddenElements.size, 0),
+    0,
+    '显示全部恢复所有链接',
+  )
+  store.dispose()
+})
+
+test('「选择」组：全选/反选跨链接，可用性读可见/选中状态', async () => {
+  const { store, notifications } = await openTwo()
+  const commands = createBimRibbonCommands({
+    store,
+    api: { notify: (message, kind) => notifications.push({ message, kind }) },
+  })
+  const groupIds = commands.filter((command) => command.group === 'selection').map((command) => command.id)
+  assert.deepEqual(groupIds, ['bim.select-all', 'bim.invert-selection', 'bim.clear-selection'])
+  assert.equal(commandById(commands, 'bim.select-all').groupLabel, '选择')
+  assert.ok(commandById(commands, 'bim.select-all').order < commandById(commands, 'bim.hide-selected').order)
+
+  assert.equal(commandById(commands, 'bim.clear-selection').enabled(), false)
+  assert.match(commandById(commands, 'bim.clear-selection').disabledReason(), /没有选中/)
+  assert.equal(commandById(commands, 'bim.select-all').enabled(), true)
+
+  commandById(commands, 'bim.select-all').run()
+  assert.equal(store.getState().selection.entries.length, 4, '两个链接各 2 个构件')
+  assert.match(notifications.at(-1).message, /4 个可见构件/)
+  assert.equal(commandById(commands, 'bim.clear-selection').enabled(), true)
+
+  commandById(commands, 'bim.invert-selection').run()
+  assert.equal(store.getState().selection.entries.length, 0)
+
+  await store.selectElement(ARCH_ID, WALL_ID)
+  commandById(commands, 'bim.invert-selection').run()
+  assert.deepEqual(
+    store.getState().selection.entries.map((entry) => `${entry.linkId}:${entry.elementId}`),
+    [`${ARCH_ID}:${COLUMN_ID}`, `${STRUCT_ID}:${WALL_ID}`, `${STRUCT_ID}:${COLUMN_ID}`],
+    '反选在当前可见集合里做（两个链接都参与）',
+  )
+
+  commandById(commands, 'bim.clear-selection').run()
+  assert.equal(store.getState().selection.entries.length, 0)
+
+  // 所有楼层隐藏：没有可见构件 → 全选/反选禁用并给原因。
+  store.setStoreyHidden(ARCH_ID, LEVEL1_ID, true)
+  store.setStoreyHidden(ARCH_ID, LEVEL2_ID, true)
+  store.setStoreyHidden(STRUCT_ID, LEVEL1_ID, true)
+  store.setStoreyHidden(STRUCT_ID, LEVEL2_ID, true)
+  assert.equal(commandById(commands, 'bim.select-all').enabled(), false)
+  assert.equal(commandById(commands, 'bim.invert-selection').enabled(), false)
+  assert.match(commandById(commands, 'bim.select-all').disabledReason(), /没有可见构件/)
+  store.dispose()
+})
+
+test('registerBimRibbon：注册一个页签 + 十五个命令，注销时全部释放', async () => {
+  const { store } = await openOne()
+  const registered = { tabs: [], commands: [], disposed: 0 }
+  const api = {
+    shell: {
+      registerRibbonTab(tab) {
+        registered.tabs.push(tab)
+        return () => { registered.disposed += 1 }
       },
-    })
-    await commandById(commands, 'bim.open').run()
-    assert.deepEqual(client.calls.openPath, ['/tmp/minimal-IFC4.ifc', '/tmp/another.ifc'])
-
-    const noPrompt = createBimRibbonCommands({ store, api: { notify: (message, kind) => notifications.push({ message, kind }) } })
-    await commandById(noPrompt, 'bim.open').run()
-    assert.match(notifications.at(-1).message, /左栏/)
-    store.dispose()
-  })()
-})
-
-test('registerBimRibbon：注册一个页签 + 十一个命令，注销时全部释放', () => {
-  return (async () => {
-    const { store } = await openStore()
-    const registered = { tabs: [], commands: [], disposed: 0 }
-    const api = {
-      shell: {
-        registerRibbonTab(tab) {
-          registered.tabs.push(tab)
-          return () => { registered.disposed += 1 }
-        },
-        registerRibbonCommand(command) {
-          registered.commands.push(command)
-          return () => { registered.disposed += 1 }
-        },
+      registerRibbonCommand(command) {
+        registered.commands.push(command)
+        return () => { registered.disposed += 1 }
       },
-    }
-    const off = registerBimRibbon(api, store)
-    assert.equal(registered.tabs.length, 1)
-    assert.equal(registered.tabs[0].id, 'bim')
-    assert.equal(registered.commands.length, 11)
-    off()
-    assert.equal(registered.disposed, 12)
-    store.dispose()
-  })()
+    },
+  }
+  const off = registerBimRibbon(api, store)
+  assert.equal(registered.tabs.length, 1)
+  assert.equal(registered.tabs[0].id, 'bim')
+  assert.equal(registered.commands.length, 15)
+  off()
+  assert.equal(registered.disposed, 16)
+  store.dispose()
 })
 
 test('registerBimRibbon：老宿主没有功能区 API 时提示而不是抛错', () => {
-  const store = createBimStore({ client: createFakeClient() })
+  const { store } = createStore()
   const notifications = []
   const off = registerBimRibbon({ notify: (message, kind) => notifications.push({ message, kind }) }, store)
   assert.equal(typeof off, 'function')
   assert.match(notifications[0].message, /功能区/)
   store.dispose()
-})
-
-test('「选择」组：全选/反选/取消选择落在 store，可用性读可见/选中状态', () => {
-  return (async () => {
-    const { store, notifications } = await openStore()
-    const commands = createBimRibbonCommands({ store, api: { notify: (message, kind) => notifications.push({ message, kind }) } })
-    const groupIds = commands.filter((command) => command.group === 'selection').map((command) => command.id)
-    assert.deepEqual(groupIds, ['bim.select-all', 'bim.invert-selection', 'bim.clear-selection'])
-    assert.equal(commandById(commands, 'bim.select-all').groupLabel, '选择')
-    assert.ok(commandById(commands, 'bim.select-all').order < commandById(commands, 'bim.hide-selected').order)
-
-    // 空选择时取消选择禁用；有可见构件时全选/反选可用。
-    assert.equal(commandById(commands, 'bim.clear-selection').enabled(), false)
-    assert.match(commandById(commands, 'bim.clear-selection').disabledReason(), /没有选中/)
-    assert.equal(commandById(commands, 'bim.select-all').enabled(), true)
-
-    commandById(commands, 'bim.select-all').run()
-    assert.deepEqual(store.getState().selectedIds.sort(), [WALL_ID, COLUMN_ID].sort())
-    assert.match(notifications.at(-1).message, /2 个可见构件/)
-    assert.equal(commandById(commands, 'bim.clear-selection').enabled(), true)
-
-    // 全选后反选为空。
-    commandById(commands, 'bim.invert-selection').run()
-    assert.deepEqual(store.getState().selectedIds, [])
-
-    // 选中一半后反选为另一半。
-    await store.selectElement(WALL_ID)
-    commandById(commands, 'bim.invert-selection').run()
-    assert.deepEqual(store.getState().selectedIds, [COLUMN_ID])
-
-    commandById(commands, 'bim.clear-selection').run()
-    assert.deepEqual(store.getState().selectedIds, [])
-
-    // 全部楼层隐藏：没有可见构件 → 全选/反选禁用并给原因。
-    store.setStoreyHidden(LEVEL1_ID, true)
-    store.setStoreyHidden(LEVEL2_ID, true)
-    assert.equal(commandById(commands, 'bim.select-all').enabled(), false)
-    assert.equal(commandById(commands, 'bim.invert-selection').enabled(), false)
-    assert.match(commandById(commands, 'bim.select-all').disabledReason(), /没有可见构件/)
-    store.dispose()
-  })()
 })
