@@ -39,6 +39,7 @@ import { createAssignCommands } from './assign-commands.js'
 import { SECTION_GROUP_ORDER } from './object-tab-order.js'
 import { createResultTabGate } from './result-tabs.js'
 import { createReleaseDisplayCommand } from './release-display.js'
+import { createSectionAnalysisCommand } from './section-analysis-command.js'
 import { createCaseCommands } from './case-commands.js'
 import { openCaseDialog } from './case-dialog.js'
 import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
@@ -1020,6 +1021,12 @@ export const workbenchClient = {
     // ── 「分析」/「荷载」/「定义库」/「文件」页真命令 ───────────────
     const analysis = createAnalysisCommands({ api, source, store })
     registerRibbonCommands(api, analysis.commands, { label: '分析', disposers })
+
+    // 截面分析（P3-A）：挂在**框架页「截面」组**（跟在「框架截面…」后面），
+    // 不进求解器、不改文档——纯浏览器侧的纤维截面 M-φ / PM 计算。
+    // 引擎按需动态加载（服务端下发的 bio-struct-analysis 构建产物）。
+    const sectionAnalysis = createSectionAnalysisCommand({ api, store })
+    registerRibbonCommands(api, [sectionAnalysis.command], { label: '截面分析', disposers })
 
     // ── 状态栏常驻状态项（P7.14）：求解状态 + 模型锁 + 单位（P161） ──
     //

@@ -1822,12 +1822,33 @@ export type StructMaterialKind = (typeof STRUCT_MATERIAL_KINDS)[number]
 /**
  * 材料本构模型（ADR-0059 §1）。
  *
- * Phase 1 只实现 `elastic`，但字段先落位：以后加约束混凝土、损伤、徐变时只改
- * 材料对象与求解器，截面几何 / 模板不动。
+ * **文档里只存"用哪种本构 + 参数"，公式在 `constitutive.ts`**。两者用不同的
+ * 名字，映射表写在 `constitutive.ts` 文件头：
+ *
+ * | 文档 `kind` | 本构模块 kind | `params` 可写字段 |
+ * |---|---|---|
+ * | `elastic` | `elastic` | 无（用 `elastic.E`） |
+ * | `plastic` | `steel-plastic` | `hardeningRatio`、`epsU`、`fu`、`fy`（缺省取 `design.fy`） |
+ * | `confined-concrete` | `concrete-confined` | `fc`、`eps0`、`ecu`、`residualRatio`、`ft`、`epsTu`（`fc` 缺省取 `design.fc`） |
+ * | `damage` | —（**未实现**） | 截面分析遇到时显式拒绝，不按弹性算 |
+ *
+ * `params` 的值一律是**数值**（不是字符串），单位与 `StructMaterial` 一致
+ * （应力 kPa、应变无量纲）。缺省值见 `constitutive.ts` 的工厂函数：钢材
+ * `hardeningRatio=0.01`、`epsU=0.05`；混凝土 `eps0=0.002`、`ecu=0.0035`、
+ * `residualRatio=0.2`、`ft=0.1·fc`、`epsTu=5·ft/Ec`。
+ *
+ * Phase 1（v8 建立）只实现过 `elastic`；P3-A 补上钢材双线性与约束混凝土单轴
+ * 本构，供**截面分析**（`fiber-section.ts` / `moment-curvature.ts`）使用。
+ * 整体求解器仍不读本构（非线性求解不在本期）。
  */
 export interface MaterialConstitutive {
   readonly kind: 'elastic' | 'plastic' | 'damage' | 'confined-concrete'
-  /** 与 kind 对应的参数；Phase 1 只写 elastic 的空对象。 */
+  /**
+   * 与 kind 对应的参数（数值，应力 kPa / 应变无量纲）。
+   *
+   * 字段清单见上方映射表；未列出的键会被忽略（不报错），这样插件可以先带
+   * 自己的参数而不阻塞文档校验。
+   */
   readonly params?: Readonly<Record<string, number>>
 }
 
@@ -1891,16 +1912,32 @@ export interface SectionPartBase {
   readonly id: string
   readonly role: SectionRole
   readonly materialId: string
-  /** 截面局部坐标下的位置（y 横向、z 竖向；形心在原点）。单位：米。 */
+  /**
+   * 截面局部坐标下的位置 `[Δb, Δh]`（宽、高），单位米；缺省 `[0, 0]`。
+   *
+   * 语义是"**该 part 自身形心的位置**"（part 几何在自己的坐标系里以自身形心
+   * 为原点，见 `fiber-section.ts` 的带分解）。注意方向顺序：`offset[0]` 是
+   * **宽（b / z）**、`offset[1]` 是**高（h / y）**——与纤维的 `{y, z}` 顺序相反，
+   * 适配时写反会让组合截面整体平移错方向。
+   */
   readonly offset?: readonly [number, number]
-  /** Phase 3 纤维离散预留字段；Phase 1 不读。 */
+  /** 纤维离散密度覆盖；缺省按 `fiber-section.ts` 的 40 层 × 2 格。 */
   readonly fiber?: FiberDiscretization
 }
 
-/** 纤维离散预留（ADR-0059 §5；Phase 3 才实现）。 */
+/**
+ * 纤维离散密度（ADR-0059 §5；P3-A 已实现，见 `fiber-section.ts`）。
+ *
+ * - `nY`：沿**高度**方向的层数（每条子带再取 2 个 Gauss 点，实际 2·nY 个应变水平）；
+ * - `nZ`：沿**宽度**方向的格子数（每格 2 个 Gauss 点）。
+ *
+ * 两者都必须给定为正整数；缺省 40 / 2。它们只影响**非线性应力**的分辨率与
+ * 纤维数量，**不改变** `A / Iu / Iv`（保矩离散，见 `fiber-section.ts` 文件头）。
+ */
 export interface FiberDiscretization {
-  /** rect / tube 方向离散数。 */
+  /** 沿高度方向的层数（正整数）；缺省 40。 */
   readonly nY?: number
+  /** 沿宽度方向的格子数（正整数）；缺省 2。 */
   readonly nZ?: number
 }
 

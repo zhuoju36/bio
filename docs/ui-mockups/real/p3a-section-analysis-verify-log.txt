@@ -1,0 +1,48 @@
+v8 P3-A 真机验收：「截面分析…」对话框（M-φ + PM）
+端口 5162；Chromium /home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome
+
+演示服务 PID=3782973（端口 5162，数据 /tmp/p3a-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5162
+演示服务已启动：http://127.0.0.1:5162/
+PASS 下发 /vendor/bio-struct-analysis/moment-curvature.js：200
+PASS 框架页出现「截面分析…」命令
+PASS 命令在 SRC 文档上可点
+PASS 截面下拉包含 SRC 600×600 截面：SRC 600×600 + H400×300×10×16 + 8Φ25
+PASS 参数区列出 C40 混凝土：C40
+约束混凝土（Mander 简化）
+抗压强度 fc
+MPa
+峰值应变 ε0
+极限压应变 εcu
+残余强度比 r
+Q355
+钢材双线性
+屈服强度 fy
+MP
+PASS 参数区列出 Q355 型钢
+PASS 参数区列出 HRB400 纵筋
+PASS M-φ 曲线画出散点（含屈服/极限标记）：13
+PASS PM 表格有 ≥5 行：7
+PASS 摘要含纤维数：纤维 656 根 · 峰值 M 1346 kN·m（φ 0.0194） · 屈服 M 1054 kN·m · 极限曲率 0.0194 1/m · 轴压上界 13170 kN / 轴拉上界 7983 kN · A 0.3772 m² · Iu 0.0114 m⁴ · Iv 0.01108 m⁴
+PASS 摘要含峰值弯矩
+PASS SRC 计算无错误行
+SRC 轴力输入=sec-1 参数值=19.1,0.002,0.0035,0.2,355,470,0.01,400,,0.01
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p3a-src-section-analysis.png
+PASS 受压轴力下重算无错误
+PASS 受压后 PM 仍有 ≥5 行
+受压摘要：纤维 656 根 · 峰值 M 1537 kN·m（φ 0.0111） · 屈服 M 1324 kN·m · 极限曲率 0.0111 1/m · 轴压上界 13170 kN / 轴拉上界 7983 kN · A 0.3772 m² · Iu 0.0114 m⁴ · Iv 0.01108 m⁴
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p3a-src-section-analysis-compressed.png
+PASS 框架页出现「截面分析…」命令
+PASS 命令在 SRC 文档上可点
+PASS CFST 算例下拉包含 CFST 截面：CFST Φ400×10 + C40
+PASS CFST 的 M-φ 曲线画出散点：12
+PASS CFST 的 PM 表格有 ≥5 行：7
+PASS CFST 计算无错误行
+CFST 摘要：纤维 640 根 · 峰值 M 589.3 kN·m（φ 0.0232） · 屈服 M 424.9 kN·m · 极限曲率 0.0232 1/m · 轴压上界 6523 kN / 轴拉上界 5568 kN · A 0.1257 m² · Iu 0.001257 m⁴ · Iv 0.001257 m⁴
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p3a-cfst-section-analysis.png
+PASS 截面分析相关控制台 0 error
+控制台 error 总数=0（本任务相关 0）
+
+结果：21/21 PASS
+
+ALL PASS

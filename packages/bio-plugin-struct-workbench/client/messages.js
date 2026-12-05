@@ -391,6 +391,75 @@ export const workbenchMessages = {
     'workbench.analysis.modelCheck': '模型检查',
     'workbench.analysis.balanceCheck': '平衡校核',
 
+    // ── 截面分析（框架页「截面」组；纯浏览器侧 M-φ / PM，不做规范验算） ──
+    'workbench.section-analysis.command': '截面分析…',
+    'workbench.section-analysis.hint': '按材料本构算弯矩-曲率与 PM 相关曲线（参数化，不是规范验算）',
+    'workbench.section-analysis.title': '截面分析',
+    'workbench.section-analysis.description':
+      '选择框架截面、轴力与本构参数，计算弯矩-曲率（M-φ）与 PM 相关曲线。' +
+      '结果为材料本构参数下的截面响应，不含规范承载力判定。',
+    'workbench.section-analysis.section': '截面',
+    'workbench.section-analysis.axial': '轴力 N',
+    'workbench.section-analysis.axial-hint': '轴力单位 kN，拉正压负（受压工况填负值）。',
+    'workbench.section-analysis.compute': '计算',
+    'workbench.section-analysis.close': '关闭',
+    'workbench.section-analysis.pending': '点「计算」生成 M-φ 曲线与 PM 相关曲线。',
+    'workbench.section-analysis.computing': '正在计算…',
+    'workbench.section-analysis.done': '计算完成。',
+    'workbench.section-analysis.partial': '部分结果失败，见下方错误。',
+    'workbench.section-analysis.failed': '计算失败。',
+    'workbench.section-analysis.no-sections': '当前文档还没有框架截面，无法做截面分析。',
+    'workbench.section-analysis.no-dialog': '当前宿主没有对话框能力，无法打开截面分析窗口。',
+    'workbench.section-analysis.no-section': '请先选择一个框架截面。',
+    'workbench.section-analysis.unknown-section': '截面 {id} 不在当前文档中。',
+    'workbench.section-analysis.invalid-axial': '轴力必须是有限数（kN，拉正压负）。',
+    'workbench.section-analysis.invalid-param': '材料 {material} 的本构参数里有非数值输入。',
+    'workbench.section-analysis.missing-material': '缺少材料 {id}',
+    'workbench.section-analysis.no-materials': '该截面没有引用任何材料。',
+    'workbench.section-analysis.elastic-note': '线弹性本构没有强度参数：M-φ 可用，PM 相关曲线无定义。',
+    'workbench.section-analysis.model.steel-plastic': '钢材双线性',
+    'workbench.section-analysis.model.concrete-confined': '约束混凝土（Mander 简化）',
+    'workbench.section-analysis.model.elastic': '线弹性',
+    'workbench.section-analysis.param.fy': '屈服强度 fy',
+    'workbench.section-analysis.param.fu': '抗拉极限 fu',
+    'workbench.section-analysis.param.eta': '硬化比 η',
+    'workbench.section-analysis.param.fc': '抗压强度 fc',
+    'workbench.section-analysis.param.eps0': '峰值应变 ε0',
+    'workbench.section-analysis.param.ecu': '极限压应变 εcu',
+    'workbench.section-analysis.param.residual': '残余强度比 r',
+    'workbench.section-analysis.unit-mpa': 'MPa',
+    'workbench.section-analysis.curve-title': '弯矩-曲率（M-φ）',
+    'workbench.section-analysis.pm-title': 'PM 相关曲线',
+    'workbench.section-analysis.chart-x-curvature': '曲率 φ (1/m)',
+    'workbench.section-analysis.chart-y-moment': '弯矩 M (kN·m)',
+    'workbench.section-analysis.legend-yield': '屈服点',
+    'workbench.section-analysis.legend-ultimate': '极限点',
+    'workbench.section-analysis.chart-x-axial': '轴力 N (kN)',
+    'workbench.section-analysis.chart-empty': '没有可画的点：请重新计算或检查截面。',
+    'workbench.section-analysis.chart-degenerate': '点的取值范围退化（全部曲率或弯矩相同），无法成图。',
+    'workbench.section-analysis.chart-summary': 'M-φ 曲线：峰值弯矩 {peak} kN·m，最大曲率 {curvature} 1/m',
+    'workbench.section-analysis.pm-summary': 'PM 相关曲线：{count} 个点',
+    'workbench.section-analysis.column-angle': '方向角',
+    'workbench.section-analysis.column-axial': '轴力 N (kN)',
+    'workbench.section-analysis.column-moment': '弯矩 M (kN·m)',
+    'workbench.section-analysis.column-curvature': '曲率 φ (1/m)',
+    'workbench.section-analysis.column-state': '状态',
+    'workbench.section-analysis.state.elastic': '弹性',
+    'workbench.section-analysis.state.cracked': '开裂',
+    'workbench.section-analysis.state.yielding': '屈服',
+    'workbench.section-analysis.state.ultimate': '极限',
+    'workbench.section-analysis.summary-fibers': '纤维 {count} 根',
+    'workbench.section-analysis.summary-peak': '峰值 M {moment} kN·m（φ {curvature}）',
+    'workbench.section-analysis.summary-yield': '屈服 M {moment} kN·m',
+    'workbench.section-analysis.summary-ultimate': '极限曲率 {curvature} 1/m',
+    'workbench.section-analysis.summary-axial-range': '轴压上界 {compression} kN / 轴拉上界 {tension} kN',
+    'workbench.section-analysis.geometry': 'A {area} m² · Iu {iu} m⁴ · Iv {iv} m⁴',
+    'workbench.section-analysis.engine-missing':
+      '截面分析引擎不可用：请先 pnpm run build 生成 bio-struct-analysis 构建产物并重启演示服务。',
+    'workbench.section-analysis.curve-failed': 'M-φ 计算失败：{message}',
+    'workbench.section-analysis.pm-failed': 'PM 相关曲线计算失败：{message}',
+    'workbench.section-analysis.open-failed': '截面分析窗口打不开：{message}',
+
     // ── 定义页库入口 ──────────────────────────────────────────────────
     'workbench.library.material': '材料库',
 
@@ -3312,6 +3381,73 @@ export const workbenchMessages = {
     'workbench.analysis.settings': 'Solve settings…', // needs-review
     'workbench.analysis.modelCheck': 'Model check', // needs-review
     'workbench.analysis.balanceCheck': 'Balance check', // needs-review
+
+    'workbench.section-analysis.command': 'Section analysis…', // needs-review
+    'workbench.section-analysis.hint': 'Moment-curvature and PM interaction from material constitutive laws (parametric, not a code check)', // needs-review
+    'workbench.section-analysis.title': 'Section analysis', // needs-review
+    'workbench.section-analysis.description':
+      'Pick a frame section, axial force and constitutive parameters to compute the moment-curvature (M-φ) and PM interaction curves. Results are section responses under the given constitutive parameters, without code-based capacity checks.', // needs-review
+    'workbench.section-analysis.section': 'Section', // needs-review
+    'workbench.section-analysis.axial': 'Axial force N', // needs-review
+    'workbench.section-analysis.axial-hint': 'Axial force in kN, tension positive (enter a negative value for compression).', // needs-review
+    'workbench.section-analysis.compute': 'Compute', // needs-review
+    'workbench.section-analysis.close': 'Close', // needs-review
+    'workbench.section-analysis.pending': 'Press Compute to generate the M-φ and PM curves.', // needs-review
+    'workbench.section-analysis.computing': 'Computing…', // needs-review
+    'workbench.section-analysis.done': 'Done.', // needs-review
+    'workbench.section-analysis.partial': 'Some results failed; see the error below.', // needs-review
+    'workbench.section-analysis.failed': 'Computation failed.', // needs-review
+    'workbench.section-analysis.no-sections': 'The current document has no frame sections; section analysis needs at least one.', // needs-review
+    'workbench.section-analysis.no-dialog': 'The host provides no dialog capability, so the section analysis window cannot open.', // needs-review
+    'workbench.section-analysis.no-section': 'Select a frame section first.', // needs-review
+    'workbench.section-analysis.unknown-section': 'Section {id} is not in the current document.', // needs-review
+    'workbench.section-analysis.invalid-axial': 'Axial force must be a finite number (kN, tension positive).', // needs-review
+    'workbench.section-analysis.invalid-param': 'Material {material} has a non-numeric constitutive parameter.', // needs-review
+    'workbench.section-analysis.missing-material': 'Missing material {id}', // needs-review
+    'workbench.section-analysis.no-materials': 'This section references no material.', // needs-review
+    'workbench.section-analysis.elastic-note': 'The elastic law has no strength parameters: M-φ works, the PM interaction is undefined.', // needs-review
+    'workbench.section-analysis.model.steel-plastic': 'Bilinear steel', // needs-review
+    'workbench.section-analysis.model.concrete-confined': 'Confined concrete (Mander simplified)', // needs-review
+    'workbench.section-analysis.model.elastic': 'Linear elastic', // needs-review
+    'workbench.section-analysis.param.fy': 'Yield strength fy', // needs-review
+    'workbench.section-analysis.param.fu': 'Ultimate strength fu', // needs-review
+    'workbench.section-analysis.param.eta': 'Hardening ratio η', // needs-review
+    'workbench.section-analysis.param.fc': 'Compressive strength fc', // needs-review
+    'workbench.section-analysis.param.eps0': 'Peak strain ε0', // needs-review
+    'workbench.section-analysis.param.ecu': 'Ultimate compressive strain εcu', // needs-review
+    'workbench.section-analysis.param.residual': 'Residual strength ratio r', // needs-review
+    'workbench.section-analysis.unit-mpa': 'MPa', // needs-review
+    'workbench.section-analysis.curve-title': 'Moment-curvature (M-φ)', // needs-review
+    'workbench.section-analysis.pm-title': 'PM interaction', // needs-review
+    'workbench.section-analysis.chart-x-curvature': 'Curvature φ (1/m)', // needs-review
+    'workbench.section-analysis.chart-y-moment': 'Moment M (kN·m)', // needs-review
+    'workbench.section-analysis.legend-yield': 'Yield point', // needs-review
+    'workbench.section-analysis.legend-ultimate': 'Ultimate point', // needs-review
+    'workbench.section-analysis.chart-x-axial': 'Axial force N (kN)', // needs-review
+    'workbench.section-analysis.chart-empty': 'Nothing to plot: compute again or check the section.', // needs-review
+    'workbench.section-analysis.chart-degenerate': 'The point range is degenerate (all curvatures or moments equal); cannot plot.', // needs-review
+    'workbench.section-analysis.chart-summary': 'M-φ curve: peak moment {peak} kN·m, max curvature {curvature} 1/m', // needs-review
+    'workbench.section-analysis.pm-summary': 'PM interaction: {count} points', // needs-review
+    'workbench.section-analysis.column-angle': 'Direction', // needs-review
+    'workbench.section-analysis.column-axial': 'N (kN)', // needs-review
+    'workbench.section-analysis.column-moment': 'M (kN·m)', // needs-review
+    'workbench.section-analysis.column-curvature': 'φ (1/m)', // needs-review
+    'workbench.section-analysis.column-state': 'State', // needs-review
+    'workbench.section-analysis.state.elastic': 'Elastic', // needs-review
+    'workbench.section-analysis.state.cracked': 'Cracked', // needs-review
+    'workbench.section-analysis.state.yielding': 'Yielding', // needs-review
+    'workbench.section-analysis.state.ultimate': 'Ultimate', // needs-review
+    'workbench.section-analysis.summary-fibers': '{count} fibers', // needs-review
+    'workbench.section-analysis.summary-peak': 'peak M {moment} kN·m (φ {curvature})', // needs-review
+    'workbench.section-analysis.summary-yield': 'yield M {moment} kN·m', // needs-review
+    'workbench.section-analysis.summary-ultimate': 'ultimate curvature {curvature} 1/m', // needs-review
+    'workbench.section-analysis.summary-axial-range': 'compression upper bound {compression} kN / tension upper bound {tension} kN', // needs-review
+    'workbench.section-analysis.geometry': 'A {area} m² · Iu {iu} m⁴ · Iv {iv} m⁴', // needs-review
+    'workbench.section-analysis.engine-missing':
+      'Section analysis engine unavailable: run pnpm run build to build bio-struct-analysis and restart the demo server.', // needs-review
+    'workbench.section-analysis.curve-failed': 'M-φ computation failed: {message}', // needs-review
+    'workbench.section-analysis.pm-failed': 'PM interaction computation failed: {message}', // needs-review
+    'workbench.section-analysis.open-failed': 'Cannot open the section analysis window: {message}', // needs-review
 
     'workbench.library.material': 'Material library', // needs-review
 
