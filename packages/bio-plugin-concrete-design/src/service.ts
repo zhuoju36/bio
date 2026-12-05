@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runConcreteDesign, ConcreteDesignError } from './design.ts'
 import type { ConcreteAnalysisPort, RunDesignOptions } from './design.ts'
@@ -42,7 +42,7 @@ import type { ReportFormat, ReportFile } from './report.ts'
 import { readSidecar, writeSidecar } from './sidecar.ts'
 import {
   defaultPreferences,
-  rectSpecOfDocumentParams,
+  rectSpecOfSection,
   resolveMemberDesign,
   validateDesignFields,
   validateGroup,
@@ -85,7 +85,7 @@ interface CachedResult {
 }
 
 /** 设计输入指纹：sidecar 三层参数 + 文档里影响验算的牌号/截面/构件定义。 */
-function designKeyOf(document: ProjectDocumentV7, state: ConcreteSidecar): string {
+function designKeyOf(document: ProjectDocumentV8, state: ConcreteSidecar): string {
   return createHash('sha256')
     .update(
       canonicalizeIr({
@@ -135,7 +135,7 @@ export class ConcreteDesignService {
     return this.#document().guid
   }
 
-  #document(): ProjectDocumentV7 {
+  #document(): ProjectDocumentV8 {
     try {
       return this.#analysis.document()
     } catch (error) {
@@ -164,11 +164,11 @@ export class ConcreteDesignService {
   }
 
   /** 文档里的矩形截面（给 resolveMember 用）。 */
-  #documentRect(document: ProjectDocumentV7, memberId: number) {
+  #documentRect(document: ProjectDocumentV8, memberId: number) {
     const member = document.members.find((candidate) => candidate.id === memberId)
     if (member === undefined) return null
     const section = findFrameSection(document, member)
-    return rectSpecOfDocumentParams(section?.shape, section?.params)
+    return rectSpecOfSection(section)
   }
 
   /** `GET /api/concrete/state` 的载荷。 */

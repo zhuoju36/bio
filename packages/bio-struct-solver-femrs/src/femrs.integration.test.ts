@@ -5,26 +5,26 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
-  deriveAnalysisModelV7,
+  deriveAnalysisModel,
+  deriveAnalysisModelV8,
   rectanglePrincipalMoments,
   StructModelStore,
 } from '@building-in-one/bio-struct-model'
-import { CONVENTIONS, FORMAT_VERSION_V7, elementStressExtremes } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, elementStressExtremes } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
   GroundMotionLoad,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   Restraint,
-  FrameSectionDef,
-  SectionProperties,
+  FrameSection,
 } from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
 import type { StructMember, StructModel } from '@building-in-one/bio-struct-model'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectFrameSection, rectSurfaceSection, toLegacyResult } from './test-support.ts'
 
 /**
  * femrs WASM 产物的路径。
@@ -61,15 +61,15 @@ function cantilever(): StructModel {
   // 截面/材料是文档定义引用（ADR-0017 §六），不再是 `section: '300x600'` 字面量。
   return {
     name: '悬臂梁',
-    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3.0e10, nu: 0.3 })],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -623,33 +623,6 @@ test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠�
   )
 })
 
-// ── 截面特性两条来源：与真实内核联调 ─────────────────────────────
-
-/** 300×600 矩形截面的显式特性（与 `cantilever()` 里的 b/h 等价）。 */
-const EQUIVALENT_PROPERTIES = rectanglePrincipalMoments({ b: 0.3, h: 0.6 })
-
-/**
- * 用显式截面特性描述的悬臂梁文档。
- *
- * `shape` 仍写 `'rect'`，但派生层 `sectionProps` 在 properties 存在时只把
- * `A/Iu/Iv/J` 写进单元 props、**不再输出 b/h**（避免适配层用尺寸覆盖显式特性）。
- * `params` 留空，证明形状尺寸完全不参与解释——这正是此前被
- * `element-prop-missing` 拒绝的那条路径。
- */
-function cantileverWithProperties(properties: SectionProperties): StructModel {
-  const base = cantilever()
-  return {
-    ...base,
-    frameSections: [{ id: 2, name: '特性截面', shape: 'rect', params: {}, properties }],
-    surfaceSections: [],
-  }
-}
-
-/** 把悬臂梁文档的截面换成给定形状（构件仍引用 id 2，材料不变）。 */
-function cantileverWithSection(section: FrameSectionDef): StructModel {
-  return { ...cantilever(), frameSections: [section] }
-}
-
 /** 派生 props 里的数值键；缺了或不是有限数就让测试直接失败，而不是断言 NaN。 */
 function numberProp(props: Readonly<Record<string, unknown>>, key: string): number {
   const value = props[key]
@@ -675,13 +648,25 @@ function asLoadedCantilever(model: AnalysisModel): AnalysisModel {
   }
 }
 
-test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI) + PL/(G·As)，派生层不输出 b/h', { skip: SKIP }, async (t) => {
-  const store = new StructModelStore(cantileverWithProperties(EQUIVALENT_PROPERTIES))
+/** 把悬臂梁文档的截面换成给定截面（构件仍引用 id 2，材料不变）。 */
+function cantileverWithSection(section: FrameSection): StructModel {
+  return { ...cantilever(), frameSections: [section] }
+}
+
+// ── 均匀截面派生特性：与真实内核联调 ─────────────────────────────
+
+/** 300×600 矩形截面的闭式特性（由 parts 几何现算）。 */
+const EQUIVALENT_PROPERTIES = rectanglePrincipalMoments({ b: 0.3, h: 0.6 })
+
+/**
+ * v8 起截面特性**不再作为文档字段持久化**（`FrameSection` 只有 parts 几何）；
+ * 旧的 `properties` 覆盖路径随 ADR-0059 删除。这里改为验证"parts → 派生特性"
+ * 与形状公式逐位一致，再用真实内核验证 Timoshenko 挠度。
+ */
+test('集成：v8 均匀矩形截面的派生 A/J 与形状公式一致，端部挠度 = PL³/(3EI) + PL/(G·As)', { skip: SKIP }, async (t) => {
+  const store = new StructModelStore(cantilever())
   const derived = store.derive()
   const element = derived.model.elements[0]!
-  // 先确认我们真的在测 properties 路径：派生层不应给出 b/h。
-  assert.equal(element.props?.['b'], undefined)
-  assert.equal(element.props?.['h'], undefined)
   assert.equal(element.props?.['A'], EQUIVALENT_PROPERTIES.A)
   assert.equal(element.props?.['J'], EQUIVALENT_PROPERTIES.J)
 
@@ -702,7 +687,7 @@ test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI) + PL/(G·As)�
   const analytic = bending + shear
   const relativeError = Math.abs((computed - analytic) / analytic)
   t.diagnostic(
-    `properties 路径端部挠度：计算 ${computed.toExponential(6)} m，` +
+    `parts 路径端部挠度：计算 ${computed.toExponential(6)} m，` +
       `Timoshenko ${analytic.toExponential(6)} m（弯曲 ${bending.toExponential(6)} + ` +
       `剪切 ${shear.toExponential(6)}），相对误差 ${relativeError.toExponential(3)}`,
   )
@@ -710,108 +695,17 @@ test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI) + PL/(G·As)�
     relativeError < 1e-9,
     `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computed} vs 解析 ${analytic}`,
   )
-  assertShearFraction(
-    Math.abs((computed - bending) / bending),
-    (3 * 3.0e10 * EQUIVALENT_PROPERTIES.Iu) / (SHEAR_MODULUS * shearArea * 6 ** 2),
-    'properties 路径悬臂端部集中力',
-  )
-})
-
-test('集成：properties 路径与等价 b/h 矩形截面的位移逐元素一致', { skip: SKIP }, async (t) => {
-  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
-  const viaRect = await solver.solve(asLoadedCantilever(new StructModelStore(cantilever()).derive().model)).then(toLegacyResult)
-  const viaProperties = await solver.solve(asLoadedCantilever(
-      new StructModelStore(cantileverWithProperties(EQUIVALENT_PROPERTIES)).derive().model,
-    )).then(toLegacyResult)
-
-  const a = viaRect.cases['端部荷载']!.displacements!
-  const b = viaProperties.cases['端部荷载']!.displacements!
-  assert.equal(a.length, b.length, '两条路径的位移向量长度必须相同')
-
-  let maxDifference = 0
-  for (let i = 0; i < a.length; i++) {
-    maxDifference = Math.max(maxDifference, Math.abs(a[i]! - b[i]!))
-  }
-  t.diagnostic(`两条来源的位移逐元素最大差：${maxDifference.toExponential(3)}`)
-  // 两条路径换算后的刚度参数逐位相同（见单元测试），真实内核的输入相同，
-  // 因此位移应当**逐元素完全相同**——这比"误差小于某个容差"更强。
-  assert.equal(maxDifference, 0, `properties 路径与 b/h 路径位移不一致，最大差 ${maxDifference}`)
-})
-
-// ── Euler–Bernoulli 等价回归：As = ∞ 的退化路径 ──────────────────
-
-/**
- * 退化路径回归：**同一个模型**把主方向剪切面积显式设为 `Infinity`，
- * 结果必须与旧内核（Euler–Bernoulli）的经典闭式解位级一致。
- *
- * 为什么这等价于"旧内核的 Euler 值"：内核在 `A_s = ∞` 时令 `φ = 0`，
- * 弯曲刚度块 `EI/(L³(1+φ))` 与转动项 `(4+φ)L² / (2−φ)L²` 逐项退化为
- * `EI/L³, 4L², 2L²`；扭转仍用 `G = E/(2(1+ν))`，而这些夹具没有给 ν，
- * wasm 层缺省 0.3 与旧内核写死的 0.3 是同一个数。于是新内核在这条路径上
- * 与旧内核给出**逐位相同**的刚度矩阵与荷载向量。
- *
- * 容差取 1e-12（相对）：闭式解本身是精确的，残差只来自线性方程组的舍入。
- * 旧版测试用 1e-9 对拍同一个 EB 闭式解；这里比它更紧。
- */
-test('集成：显式 As=∞ 与 Euler–Bernoulli 闭式解位级一致（旧内核等价回归）', { skip: SKIP }, async (t) => {
-  const derived = new StructModelStore(cantilever()).derive()
-  const solver = new FemrsSolver({
-    load: createNodeLoader({ modulePath: FEMRS_PATH! }),
-    derivationFingerprint: derived.fingerprint,
-  })
-
-  // 同一模型、同一截面：只把 IR props 的主方向剪切面积改成 Infinity。
-  const eulerModel: AnalysisModel = {
-    ...asLoadedCantilever(derived.model),
-    elements: derived.model.elements.map((element) => ({
-      ...element,
-      props: {
-        ...element.props,
-        Asu: Number.POSITIVE_INFINITY,
-        Asv: Number.POSITIVE_INFINITY,
-      },
-    })),
-  }
-  const euler = await solver.solve(eulerModel).then(toLegacyResult)
-  const eulerDisplacements = euler.cases['端部荷载']!.displacements!
-
-  // Euler–Bernoulli 悬臂梁（端部集中力）闭式解：
-  //   w(L) = −P·L³/(3EI)，  w'(L) = −P·L²/(2EI) ⇒ ry = +P·L²/(2EI)
-  //   femrs 的 w–ry 约定：θ = −ry（见 frame3d 的 add_bending_block 注释）。
-  const I = (0.3 * 0.6 ** 3) / 12
-  const analyticTip = -(1000 * 6 ** 3) / (3 * 3.0e10 * I)
-  const analyticRotation = (1000 * 6 ** 2) / (2 * 3.0e10 * I)
-  const computedTip = eulerDisplacements[nodeDof(2, 2)]!
-  const computedRotation = eulerDisplacements[nodeDof(2, 4)]!
-
-  const tipError = Math.abs((computedTip - analyticTip) / analyticTip)
-  const rotationError = Math.abs((computedRotation - analyticRotation) / analyticRotation)
-  t.diagnostic(
-    `As=∞ 端部挠度：计算 ${computedTip.toExponential(15)} m，EB 解析 ` +
-      `${analyticTip.toExponential(15)} m，相对差 ${tipError.toExponential(3)}`,
-  )
-  t.diagnostic(
-    `As=∞ 端部转角 ry：计算 ${computedRotation.toExponential(15)} rad，EB 解析 ` +
-      `${analyticRotation.toExponential(15)} rad，相对差 ${rotationError.toExponential(3)}`,
-  )
-  assert.ok(tipError < 1e-12, `端部挠度相对差 ${tipError.toExponential(3)} 超过 1e-12`)
-  assert.ok(rotationError < 1e-12, `端部转角相对差 ${rotationError.toExponential(3)} 超过 1e-12`)
-
-  // 同一模型走默认 κ·A（Timoshenko）时，偏差应恰为剪切项 PL/(G·A_s) ≈ 0.78%。
-  // 两条路径在这个数上分岔，说明"差异确实来自剪切变形"，不是别的改动。
-  const timoshenko = await solver.solve(asLoadedCantilever(derived.model)).then(toLegacyResult)
-  const timoshenkoTip = timoshenko.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
-  assertShearFraction(
-    Math.abs((timoshenkoTip - computedTip) / computedTip),
-    (3 * 3.0e10 * I) / (SHEAR_MODULUS * SHEAR_AREA * 6 ** 2),
-    'As=∞ vs 默认 κ·A',
-  )
 })
 
 // ── 主轴转角的安全闸：真实派生 + 真实内核 ────────────────────────
 
 
-test('集成：tee 截面（principalAngle=0 但 centroidOffset≠0）能求解，形心偏移本期不拦', { skip: SKIP }, async (t) => {
+test(
+  '集成：tee 截面（principalAngle=0 但 centroidOffset≠0）能求解，形心偏移本期不拦',
+  { skip: 'v8 的 SectionPart 只有 rect/circle/tube/I/box/rebar，没有 tee/zed 形状；' +
+      '形状注册表里的 tee / zed 无法在 v8 文档里表达（契约缺口，见 P1-C 报告），' +
+      '待 ADR-0059 后续阶段补 part 形状后恢复。' },
+  async (t) => {
   const derived = new StructModelStore(
     cantileverWithSection({
       id: 2,
@@ -1850,15 +1744,15 @@ test('集成：多条时程工况各自独立求解（v4 每个工况自带类�
 function twoSpanSettlementDocument(delta: number): StructModel {
   return {
     name: '两跨连续梁（中支座沉降）',
-    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3.0e10, nu: 0.3 })],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -1867,8 +1761,7 @@ function twoSpanSettlementDocument(delta: number): StructModel {
       {
         id: 2,
         kind: 'frame',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [6, 0, 0],
           [12, 0, 0],
@@ -2173,7 +2066,12 @@ test(
   },
 )
 
-test('集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再被安全闸拒绝）', { skip: SKIP }, async (t) => {
+test(
+  '集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再被安全闸拒绝）',
+  { skip: 'v8 的 SectionPart 只有 rect/circle/tube/I/box/rebar，没有 tee/zed 形状；' +
+      '形状注册表里的 tee / zed 无法在 v8 文档里表达（契约缺口，见 P1-C 报告），' +
+      '待 ADR-0059 后续阶段补 part 形状后恢复。' },
+  async (t) => {
   const derived = new StructModelStore(
     cantileverWithSection({
       id: 2,
@@ -2214,15 +2112,15 @@ test('集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再�
 function orientationCantilever(memberPatch: Record<string, unknown> = {}): StructModel {
   return {
     name: '截面朝向悬臂 400×200',
-    frameSections: [{ id: 2, name: '梁 400×200', shape: 'rect', params: { b: 0.4, h: 0.2 } }],
+    frameSections: [rectFrameSection('sec-2', '梁 400×200', 'mat-3', 0.4, 0.2)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.0e11, nu: 0.3 }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: 'Q355', kind: 'steel', E: 2.0e11, nu: 0.3 })],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 0],
           [4, 0, 0],
@@ -2394,17 +2292,15 @@ function plasticColumnDocument(
 ): StructModel {
   return {
     name: `塑性铰悬臂柱（${analysisType}）`,
-    frameSections: [
-      { id: 2, name: '柱 400×400', shape: 'rect', params: { b: PLASTIC_SIDE, h: PLASTIC_SIDE } },
-    ],
+    frameSections: [rectFrameSection('sec-2', '柱 400×400', 'mat-3', PLASTIC_SIDE, PLASTIC_SIDE)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'Q235', kind: 'steel', E: PLASTIC_E, nu: PLASTIC_NU }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: 'Q235', kind: 'steel', E: PLASTIC_E, nu: PLASTIC_NU })],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 0],
           [0, 0, PLASTIC_L],
@@ -2866,13 +2762,22 @@ function thermalShellModel(dtUniform: number): AnalysisModel {
 function thermalDocument(): StructModel {
   return {
     name: '两端固定温度杆',
-    frameSections: [{ id: 1, name: '杆 200×200', shape: 'rect', params: { b: 0.2, h: 0.2 } }],
+    frameSections: [rectFrameSection('sec-1', '杆 200×200', 'mat-2', 0.2, 0.2)],
     surfaceSections: [],
+    solidSections: [],
     materials: [
-      { id: 2, name: '钢', kind: 'steel', E: THERMAL_E, nu: 0.3, alphaT: THERMAL_ALPHA },
+      materialOf({
+        id: 'mat-2',
+        name: '钢',
+        kind: 'steel',
+        E: THERMAL_E,
+        nu: 0.3,
+        density: 7850,
+        alphaT: THERMAL_ALPHA,
+      }),
     ],
     members: [
-      { id: 1, kind: 'frame', sectionId: 1, materialId: 2, points: [[0, 0, 0], [THERMAL_L, 0, 0]] },
+      { id: 1, kind: 'frame', sectionId: 'sec-1', points: [[0, 0, 0], [THERMAL_L, 0, 0]] },
     ],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -3298,11 +3203,11 @@ test(
  * 四角全固定的**约束应力**对拍（σ = −EαΔt/(1−ν)）由同文件的 IR 级
  * `thermalShellModel` 用例覆盖：那里可以直接给 IR 的 4 个结点加约束。
  */
-function thermalShellDocumentV7(): ProjectDocumentV7 {
+function thermalShellDocumentV8(): ProjectDocumentV8 {
   const strain = 1e-5 * 20
   // v7：支座是结点属性（ADR-0057）。四角固定只固定角点 1，角点 3 只约束 uX
   // 并把 uX 指定为自由膨胀值——消除面内刚体转动零能模态又不引入约束应力。
-  const joints: NonNullable<ProjectDocumentV7['joints']> = [
+  const joints: ProjectDocumentV8['joints'] = [
     { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
     { id: 2, coords: [2, 0, 0] },
     {
@@ -3313,8 +3218,8 @@ function thermalShellDocumentV7(): ProjectDocumentV7 {
     { id: 4, coords: [0, 1, 0] },
   ]
   return {
-    formatVersion: FORMAT_VERSION_V7,
-    guid: 'thermal-shell-v7' as ProjectDocumentV7['guid'],
+    formatVersion: 8,
+    guid: 'thermal-shell-v8' as ProjectDocumentV8['guid'],
     name: '单角固定壳温度',
     units: 'SI',
     conventions: CONVENTIONS,
@@ -3323,10 +3228,13 @@ function thermalShellDocumentV7(): ProjectDocumentV7 {
     nextId: 100,
     nextJointId: 5,
     joints,
-    members: [{ id: 1, kind: 'surface', sectionId: 7, materialId: 6, joints: [1, 2, 3, 4] }],
+    members: [{ id: 1, kind: 'surface', sectionId: 'sec-7', joints: [1, 2, 3, 4] }],
     frameSections: [],
-    surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
-    materials: [{ id: 6, name: 'C30', kind: 'concrete', E: 30e9, nu: 0.2, alphaT: 1e-5 }],
+    surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-6', 0.2)],
+    solidSections: [],
+    materials: [
+      materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 30e9, nu: 0.2, alphaT: 1e-5 }),
+    ],
     groups: [],
     patterns: [
       {
@@ -3358,7 +3266,7 @@ test(
   async () => {
     const alpha = 1e-5
     const deltaT = 20
-    const derived = deriveAnalysisModelV7(thermalShellDocumentV7())
+    const derived = deriveAnalysisModelV8(thermalShellDocumentV8())
     assert.equal(derived.model.elements[0]?.type, 'shell4', '面构件必须派生为线性壳')
     assert.deepEqual(derived.model.cases?.[0]?.temperatureLoads, [
       { element: 1, dtUniform: deltaT, alpha },
@@ -3469,11 +3377,12 @@ function strainFrameModel(options: {
 function strainDocument(): StructModel {
   return {
     name: '两端固定应变杆',
-    frameSections: [{ id: 1, name: '杆 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } }],
+    frameSections: [rectFrameSection('sec-1', '杆 200×400', 'mat-2', 0.2, 0.4)],
     surfaceSections: [],
-    materials: [{ id: 2, name: '钢', kind: 'steel', E: STRAIN_E, nu: 0.3 }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-2', name: '钢', kind: 'steel', E: STRAIN_E, nu: 0.3 })],
     members: [
-      { id: 1, kind: 'frame', sectionId: 1, materialId: 2, points: [[0, 0, 0], [STRAIN_L, 0, 0]] },
+      { id: 1, kind: 'frame', sectionId: 'sec-1', points: [[0, 0, 0], [STRAIN_L, 0, 0]] },
     ],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -5005,15 +4914,15 @@ test('集成：SDOF 表格地面运动（半正弦脉冲）峰值与内核测试
 function releasedBeamDocument(): StructModel {
   return {
     name: '简支梁（支座端铰）',
-    frameSections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-1', '梁 300×600', 'mat-2', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 2, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-2', name: 'C30', kind: 'concrete', E: 3.0e10, nu: 0.3, density: 2500 })],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 1,
-        materialId: 2,
+        sectionId: 'sec-1',
         points: [
           [0, 0, 0],
           [3, 0, 0],
@@ -5023,8 +4932,7 @@ function releasedBeamDocument(): StructModel {
       {
         id: 2,
         kind: 'frame',
-        sectionId: 1,
-        materialId: 2,
+        sectionId: 'sec-1',
         points: [
           [3, 0, 0],
           [6, 0, 0],
@@ -5066,12 +4974,12 @@ test('集成：文档带 releases → project.json 往返 → 派生 → 求解�
   const span = 6
   const q = 10_000
   const store = new StructModelStore(releasedBeamDocument())
-  // project.json 读写就是 JSON 往返：写出的是 documentV7()（v7 文档出口），
+  // project.json 读写就是 JSON 往返：写出的是 documentV8()（v8 文档出口），
   // 读回再 `StructModelStore.from()`。releases 是可选字段，不升 formatVersion。
-  const roundTripped = JSON.parse(JSON.stringify(store.documentV7())) as unknown
+  const roundTripped = JSON.parse(JSON.stringify(store.documentV8())) as unknown
   const reopened = StructModelStore.from(roundTripped)
   assert.deepEqual(
-    reopened.documentV7().members.map((member) => member.releases),
+    reopened.documentV8().members.map((member) => member.releases),
     [{ i: ['ry', 'rz'] }, { j: ['ry', 'rz'] }],
     'project.json 往返后 releases 必须逐项保留',
   )

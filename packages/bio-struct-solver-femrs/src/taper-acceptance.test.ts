@@ -31,13 +31,13 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
-import type { CaseResult, Load, LoadPattern, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import type { CaseResult, Load, LoadPattern } from '@building-in-one/bio-struct-analysis'
 import { DEFAULT_RULES, deriveAnalysisModel } from '@building-in-one/bio-struct-model'
 import type { DerivationResult, DerivationRules, StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectFrameSection, toLegacyResult } from './test-support.ts'
 import type { LegacySolveResult } from './test-support.ts'
 
 /* ───────────────────────── 内核产物探测（与 solver.test.ts 同口径）─────────── */
@@ -79,19 +79,16 @@ const DENSITY = 2500
 /** 重力加速度（m/s²）：与适配层缺省一致。 */
 const GRAVITY = 9.80665
 
-const SECTION_ROOT: FrameSectionDef = {
-  id: 1,
-  name: '变截面根部 300×600',
-  shape: 'rect',
-  params: { b: WIDTH, h: ROOT_HEIGHT },
-}
-const SECTION_TIP: FrameSectionDef = {
-  id: 2,
-  name: '变截面端部 300×300',
-  shape: 'rect',
-  params: { b: WIDTH, h: TIP_HEIGHT },
-}
-const MATERIAL = { id: 3, name: 'C40', kind: 'concrete' as const, E: MODULUS, nu: 0.2, density: DENSITY }
+const SECTION_ROOT = rectFrameSection('sec-1', '变截面根部 300×600', 'mat-3', WIDTH, ROOT_HEIGHT)
+const SECTION_TIP = rectFrameSection('sec-2', '变截面端部 300×300', 'mat-3', WIDTH, TIP_HEIGHT)
+const MATERIAL = materialOf({
+  id: 'mat-3',
+  name: 'C40',
+  kind: 'concrete',
+  E: MODULUS,
+  nu: 0.2,
+  density: DENSITY,
+})
 
 /** 沿杆长高度 h(x)：两端桩号之间线性变化。 */
 function heightAt(x: number): number {
@@ -182,12 +179,12 @@ function taperedCantilever(options: {
     name: '变截面悬臂',
     frameSections: [SECTION_ROOT, SECTION_TIP],
     surfaceSections: [],
+    solidSections: [],
     materials: [MATERIAL],
     members: [
       {
         id: 1,
         kind: 'frame',
-        materialId: 3,
         points: [
           [0, 0, 0],
           [LENGTH, 0, 0],
@@ -195,8 +192,8 @@ function taperedCantilever(options: {
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0, sectionId: 1 },
-            { at: 1, sectionId: 2 },
+            { at: 0, sectionId: 'sec-1' },
+            { at: 1, sectionId: 'sec-2' },
           ],
         },
         ...(options.taperSegments === undefined ? {} : { taperSegments: options.taperSegments }),
@@ -217,15 +214,15 @@ function taperedCantilever(options: {
 function constantSectionCantilever(): StructModel {
   return {
     name: '常截面回归基准',
-    frameSections: [{ id: 31, name: '回归截面 300×450', shape: 'rect', params: { b: 0.3, h: 0.45 } }],
+    frameSections: [rectFrameSection('sec-31', '回归截面 300×450', 'mat-3', 0.3, 0.45)],
     surfaceSections: [],
+    solidSections: [],
     materials: [MATERIAL],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 31,
-        materialId: 3,
+        sectionId: 'sec-31',
         points: [
           [0, 0, 0],
           [LENGTH, 0, 0],
@@ -507,12 +504,12 @@ test(
     // 因此哈希不再等于 ee22405，但位移/反力仍必须逐位相同——只改 props 里
     // 求解器不读的键，不该改变任何求解结果。
     //
-    // 旧值 e023f023 → 新值 4a3651e0；原因：IR 形状从 analysisType/loadCases 变为
-    // cases:{type,spec,payload}（ADR-0024 §1），而 inputHash 覆盖整个 IR——形状变，
+    // 旧值 e023f023 → 4a3651e0（ADR-0024 IR 形状变更）→ 15524e8c（ADR-0059 v8：
+    // 构件引用字符串截面 id / 材料对象进 props），而 inputHash 覆盖整个 IR——形状变，
     // 哈希就该变。这是**有意的契约变更**，不是放宽容差：可解内容未变，位移/反力
     // 仍逐位等于 ee22405 基准（见下两条断言）。
     const BASELINE = {
-      inputHash: '4a3651e0',
+      inputHash: '15524e8c',
       tipW: -0.019527962013295347,
       sumRz: 20_000,
     } as const

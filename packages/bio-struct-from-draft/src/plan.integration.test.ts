@@ -75,15 +75,38 @@ test('端到端：提取出的构件可被结构模型接受', { skip: SKIP }, a
     name: '来自图纸',
     members: members.map((member) => ({
       ...member,
-      sectionId: isVertical(member) ? 101 : 100,
-      materialId: 102,
+      sectionId: isVertical(member) ? 'sec-101' : 'sec-100',
     })),
     frameSections: [
-      { id: 100, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-      { id: 101, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } },
+      {
+        id: 'sec-100',
+        name: '梁 300×600',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          { id: 'part-1', role: 'concrete', materialId: 'mat-102', shape: 'rect', width: 0.3, height: 0.6 },
+        ],
+      },
+      {
+        id: 'sec-101',
+        name: '柱 400×400',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          { id: 'part-1', role: 'concrete', materialId: 'mat-102', shape: 'rect', width: 0.4, height: 0.4 },
+        ],
+      },
     ],
     surfaceSections: [],
-    materials: [{ id: 102, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+    materials: [
+      {
+        id: 'mat-102',
+        name: 'C30',
+        kind: 'concrete',
+        grade: 'C30',
+        elastic: { E: 3.0e7, nu: 0.2, density: 2500 / 9.80665 },
+      },
+    ],
   })
   const derived = store.derive()
 

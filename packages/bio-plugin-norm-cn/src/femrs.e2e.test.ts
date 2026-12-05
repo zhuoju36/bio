@@ -7,19 +7,20 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
-  MaterialDef,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  StructMaterial,
+  ProjectDocumentV8,
+  FrameSection,
 } from '@building-in-one/bio-struct-analysis'
 import { MultistoryPlugin } from '@building-in-one/bio-plugin-struct-multistory'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import { FRAME_DRIFT_RATIO_CHECK_ID, FRAME_DRIFT_RATIO_LIMIT, NormCnPlugin } from './index.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * **真机端到端**：门式刚架 → `ctx.structAnalysis.run()` → `runChecks()` →
@@ -42,6 +43,8 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
 
 const CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  // 从包内 src 上溯 4 层 = software-automation（仓库与 fem-rs 同级）
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
@@ -55,21 +58,21 @@ const SKIP =
 
 /* ─────────────────────────── 门式刚架文档 ─────────────────────────── */
 
-const COLUMN_SECTION: FrameSectionDef = {
+const COLUMN_SECTION: FrameSection = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: FrameSectionDef = {
+const BEAM_SECTION: FrameSection = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
 }
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
+const C30: StructMaterial = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
 
 /**
  * 门式刚架：两根柱 + 一根梁，柱脚固接，一个 0–4 m 的楼层分组。
@@ -78,7 +81,7 @@ const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, dens
  * 明显超过 1/550，使真机输出里同时出现 pass 与 fail 两种判据
  * （恒载对称、水平位移约为 0 → pass；风载与基本组合 → fail）。
  */
-function portalFrameDocument(): ProjectDocumentV7 {
+function portalFrameDocument(): ProjectDocumentV8 {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -98,7 +101,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
     { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
-  return documentV7FromV6Shape({
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '门式刚架（规范验算真机端到端）',
@@ -163,7 +166,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }).document
+  })
 }
 
 test('真机：门式刚架 run() → runChecks() 得到逐工况判据', { skip: SKIP }, async (t) => {

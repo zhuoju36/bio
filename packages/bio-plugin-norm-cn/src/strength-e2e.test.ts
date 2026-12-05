@@ -7,13 +7,13 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
-  MaterialDef,
+  StructMaterial,
   ProjectDocument,
-  FrameSectionDef,
+  FrameSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
@@ -25,6 +25,7 @@ import {
   NormCnPlugin,
   plasticMomentCapacity,
 } from './index.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * **真机端到端**：规范强度 → 承载力 → 塑性单元。
@@ -55,6 +56,8 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
 
 const CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  // 从包内 src 上溯 4 层 = software-automation（仓库与 fem-rs 同级）
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
@@ -79,7 +82,7 @@ const L = 3
  * 矩形截面的 `Asu = Asv = 5/6·A`，正好满足该单元的既有能力边界。
  * 规范表按 100 mm 厚取 >80~100 档（fy=315、f=270 MPa）。
  */
-const SECTION: FrameSectionDef = {
+const SECTION: FrameSection = {
   id: 11,
   name: '钢板 100×300',
   shape: 'rect',
@@ -87,7 +90,7 @@ const SECTION: FrameSectionDef = {
 }
 
 /** Q355：材料名就是牌号（强度属规范，材料只给 E/nu/density）。 */
-const Q355: MaterialDef = {
+const Q355: StructMaterial = {
   id: 2,
   name: 'Q355',
   kind: 'steel',
@@ -207,7 +210,7 @@ test(
     try {
       /* ── 1. 线性：规范抗弯判据超限 ─────────────────────────── */
 
-      ctx.structAnalysis.open(documentV7FromV6Shape(document).document)
+      ctx.structAnalysis.open(v8Fixture(document))
       const linearCheck = ctx.structAnalysis.check()
       assert.equal(linearCheck.ok, true, `文档不应有 error：${JSON.stringify(linearCheck.issues)}`)
 
@@ -269,7 +272,7 @@ test(
         ),
       }
 
-      ctx.structAnalysis.open(documentV7FromV6Shape(nonlinearDocument).document)
+      ctx.structAnalysis.open(v8Fixture(nonlinearDocument))
       const nonlinearCheck = ctx.structAnalysis.check()
       assert.equal(nonlinearCheck.ok, true, `非线性文档不应有 error：${JSON.stringify(nonlinearCheck.issues)}`)
 

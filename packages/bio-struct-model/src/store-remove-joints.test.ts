@@ -17,18 +17,18 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
-  DocumentMember,
+  CoordinateMemberV8,
   DocumentTimeSeriesTarget,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { rectFrameSection, materialOf } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 /** 一份可派生的空文档骨架（v6 坐标形状；材料 E + 矩形框架截面齐全）。 */
-function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -41,6 +41,7 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     members: [],
     frameSections: [rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)],
     surfaceSections: [],
+    solidSections: [],
     materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })],
     groups: [],
     supports: [],
@@ -55,7 +56,7 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
   }
 }
 
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
+function baseDocument(overrides: Partial<TestDocument> = {}): ProjectDocumentV8 {
   return documentV8FromCoordinates(baseDocumentV6(overrides)).document
 }
 
@@ -225,7 +226,7 @@ test('removeJoint：缺省自动修正；cascade:false 维持旧口径拒绝并�
 })
 
 test('removeJoints：构件端点 / 内部连接点命中时整批拒绝（构件不能没有结点）', () => {
-  const member: DocumentMember = {
+  const member: CoordinateMemberV8 = {
     id: 1,
     kind: 'frame',
     sectionId: 'sec-1',

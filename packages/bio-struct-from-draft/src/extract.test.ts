@@ -22,8 +22,7 @@ const ENTITIES: DraftEntity[] = [
  */
 interface ExtractedMemberShape {
   readonly name?: string
-  readonly sectionId?: number
-  readonly materialId?: number
+  readonly sectionId?: string
   readonly points: readonly (readonly [number, number, number])[]
 }
 
@@ -50,29 +49,27 @@ test('提取：梁图层上的线 → 梁构件，且抬到指定标高', async 
   ])
   // 图纸不携带截面定义：默认规则留空，由调用方在文档里指派引用。
   assert.equal(beams[0]!.sectionId, undefined)
-  assert.equal(beams[0]!.materialId, undefined)
 })
 
 test('提取：未配置截面/材料时在 notes 里如实说明，不编尺寸', async () => {
   const { notes } = extractMembers(await document())
 
   assert.equal(notes.length, 1)
-  assert.match(notes[0]!, /图纸不携带梁截面 \/ 梁材料 \/ 柱截面 \/ 柱材料定义/)
-  assert.match(notes[0]!, /FrameSectionDef \/ MaterialDef/)
+  assert.match(notes[0]!, /图纸不携带梁截面 \/ 柱截面定义/)
+  assert.match(notes[0]!, /FrameSection/)
 })
 
-test('提取：规则给出引用时构件带 sectionId/materialId，notes 不再报缺', async () => {
+test('提取：规则给出引用时构件带 sectionId，notes 不再报缺', async () => {
   const result = extractMembers(await document(), {
-    beams: { layer: /梁/, z: 4, sectionId: 21, materialId: 22 },
-    columns: { layer: /柱/, baseZ: 0, height: 4, sectionId: 23, materialId: 22 },
+    beams: { layer: /梁/, z: 4, sectionId: 'sec-21' },
+    columns: { layer: /柱/, baseZ: 0, height: 4, sectionId: 'sec-23' },
   })
 
   for (const member of result.members) {
     assert.ok(member.sectionId, '每个构件都应有截面引用')
-    assert.equal(member.materialId, 22)
   }
-  assert.equal(membersOfRole(result.members, 'beam')[0]?.sectionId, 21)
-  assert.equal(membersOfRole(result.members, 'column')[0]?.sectionId, 23)
+  assert.equal(membersOfRole(result.members, 'beam')[0]?.sectionId, 'sec-21')
+  assert.equal(membersOfRole(result.members, 'column')[0]?.sectionId, 'sec-23')
   assert.deepEqual(result.notes, [])
 })
 
@@ -174,19 +171,17 @@ test('提取：零长度的线不构成构件', async () => {
 test('提取：规则可替换（专业自己决定图层与截面引用）', async () => {
   const doc = await document()
   const result = extractMembers(doc, {
-    beams: { layer: '轴网', z: 3, sectionId: 31, materialId: 32 },
-    columns: { layer: '柱', baseZ: -1, height: 5, sectionId: 33, materialId: 34 },
+    beams: { layer: '轴网', z: 3, sectionId: 'sec-31' },
+    columns: { layer: '柱', baseZ: -1, height: 5, sectionId: 'sec-33' },
   })
 
   const beams = membersOfRole(result.members, 'beam')
   assert.equal(beams.length, 1, '轴网图层上只有一条线')
-  assert.equal(beams[0]!.sectionId, 31)
-  assert.equal(beams[0]!.materialId, 32)
+  assert.equal(beams[0]!.sectionId, 'sec-31')
   assert.equal(beams[0]!.points[0]![2], 3)
 
   const column = membersOfRole(result.members, 'column')[0]
-  assert.equal(column!.sectionId, 33)
-  assert.equal(column!.materialId, 34)
+  assert.equal(column!.sectionId, 'sec-33')
   assert.deepEqual(column!.points, [
     [0, 0, -1],
     [0, 0, 4],

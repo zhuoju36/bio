@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runSteelDesign, SteelDesignError } from './design.ts'
 import { buildSteelVerificationFlow } from './flow.ts'
@@ -88,7 +88,7 @@ interface CachedResult {
 }
 
 /** 设计输入指纹：sidecar 三层参数 + 文档里影响验算的牌号/截面/构件定义。 */
-function designKeyOf(document: ProjectDocumentV7, state: SteelSidecar): string {
+function designKeyOf(document: ProjectDocumentV8, state: SteelSidecar): string {
   return createHash('sha256')
     .update(
       canonicalizeIr({
@@ -138,7 +138,7 @@ export class SteelDesignService {
     return this.#document().guid
   }
 
-  #document(): ProjectDocumentV7 {
+  #document(): ProjectDocumentV8 {
     try {
       return this.#analysis.document()
     } catch (error) {

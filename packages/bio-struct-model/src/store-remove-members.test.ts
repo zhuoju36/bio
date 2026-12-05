@@ -25,19 +25,19 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
-  DocumentMember,
+  CoordinateMemberV8,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { rectFrameSection, rectSurfaceSection, materialOf } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const EMPTY_SUMMARY = { patternLoads: [], timeSeriesLoads: [] } as const
 
 /** 一份可派生的空文档骨架（v6 坐标形状；材料 E + 矩形框架截面齐全）。 */
-function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -50,6 +50,7 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     members: [],
     frameSections: [rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)],
     surfaceSections: [],
+    solidSections: [],
     materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })],
     groups: [],
     supports: [],
@@ -65,12 +66,12 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
 }
 
 /** v7 文档（坐标形状由构造核心落成 joints）。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
+function baseDocument(overrides: Partial<TestDocument> = {}): ProjectDocumentV8 {
   return documentV8FromCoordinates(baseDocumentV6(overrides)).document
 }
 
 /** `count` 根互不重合、端点唯一的平行框架梁：id 1..count。 */
-function frameMembers(count: number): DocumentMember[] {
+function frameMembers(count: number): CoordinateMemberV8[] {
   return Array.from({ length: count }, (_, index) => ({
     id: index + 1,
     kind: 'frame' as const,
@@ -413,6 +414,7 @@ test('批量删除：混合框架 + 面构件一批删除，一次命令、撤�
       },
     ],
     surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-1', 0.2)],
+    solidSections: [],
   })
   const store = createStore(document)
   assert.ok(store.derived, '夹具必须可派生（否则测不出"混合构件"的真实路径）')

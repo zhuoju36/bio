@@ -34,7 +34,7 @@ import type {
 } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver, gravityElementFilterOf } from './solver.ts'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectSurfaceSection, toLegacyResult } from './test-support.ts'
 import type { LegacySolveResult } from './test-support.ts'
 
 /** 容差比较向量（避免 -0 与 0 的深比较差异）。 */
@@ -3726,8 +3726,7 @@ function surfacePlateDocument(options: PlateOptions): StructModel {
       members.push({
         id,
         kind: 'surface',
-        sectionId: 1,
-        materialId: 2,
+        sectionId: 'sec-1',
         points: [corners[0], corners[2]],
         corners,
       })
@@ -3737,8 +3736,8 @@ function surfacePlateDocument(options: PlateOptions): StructModel {
   return {
     name: '方板（文档层）',
     frameSections: [],
-    surfaceSections: [{ id: 1, name: `板 t=${thickness}`, params: { thickness } }],
-    materials: [{ id: 2, name: '钢', kind: 'steel', E, nu }],
+    surfaceSections: [rectSurfaceSection('sec-1', `板 t=${thickness}`, 'mat-2', thickness)],
+    materials: [materialOf({ id: 'mat-2', name: '钢', kind: 'steel', E, nu })],
     members,
     patterns: [{ id: 10, name: '均布压力', kind: 'live', loads }],
     loadCases: [{ name: '均布压力', type: 'linear-static', loads: [{ pattern: '均布压力' }], spec: { type: 'linear-static' } }],
@@ -4118,14 +4117,13 @@ function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-x', q: numb
   return {
     name: '方板',
     frameSections: [],
-    surfaceSections: [{ id: 1, name: '板 t=100', params: { thickness: 0.1 } }],
-    materials: [{ id: 2, name: '钢', kind: 'steel', E: 2.0e11, nu: 0.3 }],
+    surfaceSections: [rectSurfaceSection('sec-1', '板 t=100', 'mat-2', 0.1)],
+    materials: [materialOf({ id: 'mat-2', name: '钢', kind: 'steel', E: 2.0e11, nu: 0.3 })],
     members: [
       {
         id: 1,
         kind: 'surface',
-        sectionId: 1,
-        materialId: 2,
+        sectionId: 'sec-1',
         points: [corners[0], corners[2]],
         corners,
       },
@@ -4280,14 +4278,13 @@ function wallDocumentWithSurfaceLoad(
   return {
     name: '竖墙',
     frameSections: [],
-    surfaceSections: [{ id: 1, name: '墙 t=200', params: { thickness: 0.2 } }],
-    materials: [{ id: 2, name: '混凝土', kind: 'concrete', E: 3.0e10, nu: 0.2 }],
+    surfaceSections: [rectSurfaceSection('sec-1', '墙 t=200', 'mat-2', 0.2)],
+    materials: [materialOf({ id: 'mat-2', name: '混凝土', kind: 'concrete', E: 3.0e10, nu: 0.2 })],
     members: [
       {
         id: 1,
         kind: 'surface',
-        sectionId: 1,
-        materialId: 2,
+        sectionId: 'sec-1',
         points: [corners[0], corners[2]],
         corners,
       },

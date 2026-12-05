@@ -84,3 +84,115 @@ export function toLegacyResult(result: SolveResult): LegacySolveResult {
     provenance: result.provenance,
   }
 }
+
+/* ─────────────────── v8 夹具构造器（ADR-0059） ───────────────────
+ *
+ * solver 的集成测试也走"文档 → 派生 → 求解"全链路，因此夹具必须是 v8：
+ * 材料是独立对象（E kPa、density kN/m³），截面是 parts 组合，构件只有
+ * `sectionId`（字符串）。下面的构造器把工程习惯单位（Pa / kg/m³）换算到 v8
+ * 单位，换算只发生在这里；数值断言仍按 SI 写。
+ */
+
+import type {
+  FrameSection,
+  SectionRole,
+  SolidSection,
+  StructMaterial,
+  StructMaterialKind,
+  SurfaceSection,
+} from '@building-in-one/bio-struct-analysis'
+
+/** Pa → kPa（v8 材料 E 的单位）。 */
+export function paToKPa(pascal: number): number {
+  return pascal / 1000
+}
+
+/** kg/m³ → kN/m³（v8 材料 density 的单位）。 */
+export function kgPerM3ToKnPerM3(kilogramPerCubicMetre: number): number {
+  return (kilogramPerCubicMetre * 9.80665) / 1000
+}
+
+/** 一条 v8 材料（输入 Pa / kg/m³）。 */
+export function materialOf(options: {
+  readonly id: string
+  readonly name: string
+  readonly kind?: StructMaterialKind
+  readonly E: number
+  readonly nu?: number
+  readonly density?: number
+  readonly grade?: string
+  readonly fy?: number
+  readonly alphaT?: number
+}): StructMaterial {
+  return {
+    id: options.id,
+    name: options.name,
+    kind: options.kind ?? 'concrete',
+    ...(options.grade === undefined ? {} : { grade: options.grade }),
+    elastic: {
+      E: paToKPa(options.E),
+      nu: options.nu ?? 0.2,
+      density: kgPerM3ToKnPerM3(options.density ?? 2500),
+      ...(options.alphaT === undefined ? {} : { alpha: options.alphaT }),
+    },
+    ...(options.fy === undefined ? {} : { design: { fy: paToKPa(options.fy) } }),
+  }
+}
+
+/** 矩形框架截面（uniform 单 part）。 */
+export function rectFrameSection(
+  id: string,
+  name: string,
+  materialId: string,
+  width: number,
+  height: number,
+  role: SectionRole = 'concrete',
+): FrameSection {
+  return {
+    id,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role, materialId, shape: 'rect', width, height }],
+  }
+}
+
+/** 圆形框架截面（uniform 单 part）。 */
+export function circleFrameSection(
+  id: string,
+  name: string,
+  materialId: string,
+  diameter: number,
+  role: SectionRole = 'concrete',
+): FrameSection {
+  return {
+    id,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role, materialId, shape: 'circle', diameter }],
+  }
+}
+
+/** 矩形面截面（单 rect part，厚度 = 边长）。 */
+export function rectSurfaceSection(
+  id: string,
+  name: string,
+  materialId: string,
+  thickness: number,
+  role: SectionRole = 'concrete',
+): SurfaceSection {
+  return {
+    id,
+    name,
+    family: 'surface',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role, materialId, shape: 'rect', width: thickness, height: thickness }],
+    thickness,
+  }
+}
+
+/** 体块截面（只有 materialId）。 */
+export function solidSection(id: string, name: string, materialId: string): SolidSection {
+  return { id, name, family: 'solid', materialId }
+}

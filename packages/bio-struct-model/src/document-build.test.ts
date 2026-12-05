@@ -26,7 +26,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
-  DocumentMember,
+  CoordinateMemberV8,
   DocumentRigidLink,
   FrameSection,
   Group,
@@ -41,8 +41,8 @@ import { rectFrameSection, materialOf } from './test-support.ts'
 const SECTION: FrameSection = rectFrameSection('sec-3', '300×600', 'mat-4', 0.3, 0.6)
 const C30: StructMaterial = materialOf({ id: 'mat-4', name: 'C30', kind: 'concrete', E: 3e10 })
 
-function frame(id: number, points: readonly (readonly [number, number, number])[]): DocumentMember {
-  return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
+function frame(id: number, points: readonly (readonly [number, number, number])[]): CoordinateMemberV8 {
+  return { id, kind: 'frame', sectionId: SECTION.id, points }
 }
 
 const SUPPORT: Support = {

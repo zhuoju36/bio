@@ -45,6 +45,7 @@ function baseModel(overrides: Partial<StructModel> = {}): StructModel {
     ],
     frameSections: [rectFrameSection('sec-10', 'S1', 'mat-20', 0.3, 0.6)],
     surfaceSections: [],
+    solidSections: [],
     materials: [materialOf({ id: 'mat-20', name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 })],
     patterns: [nodalPattern],
     timeFunctions: [{ id: 60, name: '正弦', kind: 'trig', a: 1, b: 0.5, c: 0.1 }],

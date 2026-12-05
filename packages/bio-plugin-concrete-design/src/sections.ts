@@ -6,7 +6,7 @@
  * 这里只暴露一个 `h0` 计算函数，其它模块不自己写 `/1000`。
  */
 
-import type { DocumentMemberV7, FrameSectionDef, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMemberV8, FrameSection, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import type { DesignFields } from './types.ts'
 
@@ -36,9 +36,9 @@ export type SectionOutcome = SectionSuccess | SectionFailure
 
 /** 从文档里找构件引用的框架截面。 */
 export function findFrameSection(
-  document: ProjectDocumentV7,
-  member: DocumentMemberV7,
-): FrameSectionDef | undefined {
+  document: ProjectDocumentV8,
+  member: DocumentMemberV8,
+): FrameSection | undefined {
   if (member.sectionId === undefined) return undefined
   return document.frameSections.find((candidate) => candidate.id === member.sectionId)
 }
@@ -55,7 +55,7 @@ function isPositiveFinite(value: unknown): value is number {
  * **不按矩形近似**（按矩形近似会把圆管的承载力算大或算小，且外观正常）。
  */
 export function resolveRectSection(
-  documentSection: FrameSectionDef | undefined,
+  documentSection: FrameSection | undefined,
   fields: DesignFields | undefined,
 ): SectionOutcome {
   const overrideB = fields?.b
@@ -82,16 +82,26 @@ export function resolveRectSection(
         '请先指定矩形截面，或在混凝土设计覆盖项里给出 b/h（米）。',
     }
   }
-  if (documentSection.shape !== 'rect') {
+  if (documentSection.kind === 'composite' || documentSection.parts.length > 1) {
     return {
       ok: false,
       reason:
-        `截面「${documentSection.name}」的形状是 ${JSON.stringify(documentSection.shape)}，不是矩形（rect）；` +
-        '首版混凝土设计只做矩形梁/矩形柱，圆形/型钢混凝土/箱形等显式拒绝。',
+        `截面「${documentSection.name}」是组合截面（${documentSection.composite?.type ?? 'SRC'}，` +
+        `${documentSection.parts.length} 个 part）：首版混凝土设计只做**单一混凝土矩形**梁/柱；` +
+        'SRC / CFST 的正截面与套箍验算尚未实现，显式拒绝，不会按主材或矩形近似算。',
     }
   }
-  const b = documentSection.params['b']
-  const h = documentSection.params['h']
+  const part = documentSection.parts[0]
+  if (part === undefined || part.shape !== 'rect') {
+    return {
+      ok: false,
+      reason:
+        `截面「${documentSection.name}」的 part 形状是 ${JSON.stringify(part?.shape)}，不是矩形（rect）；` +
+        '首版混凝土设计只做矩形梁/矩形柱，圆形/箱形/钢筋层等显式拒绝。',
+    }
+  }
+  const b = part.width
+  const h = part.height
   if (!isPositiveFinite(b) || !isPositiveFinite(h)) {
     return {
       ok: false,
@@ -126,6 +136,6 @@ export function withEffectiveDepth(section: RectSection, asMm: number): SectionO
 /**
  * 由文档截面名与材料名给构件摘要（不解析 b/h，允许非矩形显示出来）。
  */
-export function sectionLabelOf(section: FrameSectionDef | undefined): string | null {
+export function sectionLabelOf(section: FrameSection | undefined): string | null {
   return section === undefined ? null : section.name
 }

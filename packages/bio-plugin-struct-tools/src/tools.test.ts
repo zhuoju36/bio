@@ -3,16 +3,7 @@ import { test } from 'node:test'
 
 import { newGuid, runTool, validateValue } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@building-in-one/bio-sdk'
-import {
-  CheckRegistry,
-  CONVENTIONS,
-  FORMAT_VERSION,
-  LibraryRegistryImpl,
-  MetricRegistry,
-  StructSpecializationRegistry,
-  StructSolverRegistryImpl,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
+import { CheckRegistry, CONVENTIONS, FORMAT_VERSION, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   ArcLengthOutcome,
@@ -34,7 +25,7 @@ import type {
   SpectrumOutcome,
   StructSolverService,
   TimeHistoryOutcome,
-  ProjectDocumentV7,} from '@building-in-one/bio-struct-analysis'
+  ProjectDocumentV8,} from '@building-in-one/bio-struct-analysis'
 import {
   PlasticHingeCapacityRegistryImpl,
   StructWorkbench,
@@ -49,6 +40,7 @@ import type {
 } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { structTools } from './tools.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * 工具层测试：**真实的编排实现 + 替身求解器**，不加载 wasm。
@@ -151,8 +143,8 @@ function beamDocumentV6(groups: readonly Group[] = []): ProjectDocument {
 }
 
 /** v7 文档（构造核心把坐标落成 joints）。 */
-function beamDocument(groups: readonly Group[] = []): ProjectDocumentV7 {
-  return documentV7FromV6Shape(beamDocumentV6(groups)).document
+function beamDocument(groups: readonly Group[] = []): ProjectDocumentV8 {
+  return v8Fixture(beamDocumentV6(groups))
 }
 
 /**
@@ -2057,7 +2049,7 @@ test('struct.check：结果已过期时显式失败，要求重新 struct.run', 
 
   // 改材料 E：派生出的 IR 变了，inputHash 不再匹配，旧结果必须失效（ADR-0017 §一）。
   harness.analysis.edit((store) => {
-    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: 3.1e10 })
+    store.updateMaterial('mat-3', { name: 'C30', kind: 'concrete', elastic: { E: 3.1e7, nu: 0.2, density: 2500 / 9.80665 } })
   })
 
   const outcome = await call(harness.tools, 'struct.check', {})
@@ -2202,7 +2194,7 @@ test('struct.query_result：结果过期时 stale=true，且不给旧数值', as
   harness.analysis.open(beamDocument())
   assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
   harness.analysis.edit((store) => {
-    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: 3.1e10 })
+    store.updateMaterial('mat-3', { name: 'C30', kind: 'concrete', elastic: { E: 3.1e7, nu: 0.2, density: 2500 / 9.80665 } })
   })
 
   const value = asQuery(
@@ -2364,7 +2356,7 @@ function deferred(): Deferred {
 /* ────────────────────── 模态 / 屈曲摘要（T-modal） ────────────────────── */
 
 /** 分析类型不同的同一份梁文档（v4：分析类型按**工况**声明）。 */
-function documentWithAnalysisType(type: string): ProjectDocumentV7 {
+function documentWithAnalysisType(type: string): ProjectDocumentV8 {
   const base = beamDocument()
   const firstCaseName = base.loadCases[0]?.name ?? '恒载'
   const baseConfig = {
@@ -2503,9 +2495,9 @@ function documentWithAnalysisType(type: string): ProjectDocumentV7 {
  * 明确拒绝单元均布荷载（内核共旋单元没有 udl 入口）；另有两条工况也会被
  * "一次只跑一条工况"拦下。这里换成一份满足非线性前提的最小文档。
  */
-function nonlinearDocument(): ProjectDocumentV7 {
+function nonlinearDocument(): ProjectDocumentV8 {
   const base = beamDocumentV6()
-  return documentV7FromV6Shape({
+  return v8Fixture({
     ...base,
     patterns: [
       {
@@ -2534,7 +2526,7 @@ function nonlinearDocument(): ProjectDocumentV7 {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }).document
+  })
 }
 
 test('struct.run：modal 只给频率/模态数/收敛，不吐振型数组', async () => {
@@ -3201,8 +3193,8 @@ const CAPACITY_SECTION: FrameSectionDef = {
 const CAPACITY_STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E: 2.06e11 }
 
 /** 两根钢梁：容量提案的工具输出形状与排序都靠它。 */
-function steelDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
+function steelDocument(): ProjectDocumentV8 {
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '容量提案工具测试',
@@ -3227,7 +3219,7 @@ function steelDocument(): ProjectDocumentV7 {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }).document
+  })
 }
 function capacityProposal(
   memberId: number,
@@ -3530,7 +3522,7 @@ test('struct.run_staged：装配没有阶段化能力时显式失败（不用一
 /* ────────────────────────── struct.validate ────────────────────────── */
 
 /** 把单跨梁文档里所有构件改成引用不存在的截面/材料，制造内容层 error。 */
-function brokenDocument(count = 1): ProjectDocumentV7 {
+function brokenDocument(count = 1): ProjectDocumentV8 {
   const base = beamDocumentV6()
   const members = Array.from({ length: count }, (_, index) => ({
     id: 100 + index,
@@ -3544,14 +3536,14 @@ function brokenDocument(count = 1): ProjectDocumentV7 {
       [index + 1, 0, 0],
     ] satisfies [Point3, Point3],
   }))
-  return documentV7FromV6Shape({
+  return v8Fixture({
     ...base,
     members,
     frameSections: [],
     materials: [],
     // 所有实体 id 都小于水位，校验只报"引用不存在"，不额外报 nextId 问题。
     nextId: 100 + count,
-  }).document
+  })
 }
 
 test('struct.validate：文档自洽时返回 ok、0 条 error，且不改文档/不需要确认', async () => {
@@ -3615,8 +3607,8 @@ test('struct.validate：坏文档列出 error、code 与 subject，且能定位�
   assert.equal(sectionIssue['severity'], 'error')
   assert.equal(typeof sectionIssue['message'], 'string')
   assert.match(String(sectionIssue['subject']), /^#\d+$/u, '实体 id 以 #id 形式给出，便于定位构件')
-  const materialIssue = issues.find((issue) => issue['code'] === 'material-missing')
-  assert.equal(materialIssue?.['severity'], 'error', '引用不存在的材料是 error')
+  // v8：材料挂在截面 parts 上；截面不存在时**没有**可解析的材料引用，
+  // 因此校验器只报 member-section-missing（不再有构件级 material-missing）。
   assert.match(String(value['note']), /先按 issues/)
   assert.match(String(value['note']), /重新 struct\.open/)
 
@@ -3626,7 +3618,8 @@ test('struct.validate：坏文档列出 error、code 与 subject，且能定位�
 
 test('struct.validate：issues 超过 200 条时截断，但计数仍是全量', async () => {
   const harness = createHarness()
-  // 每个构件 1 条 error（截面）+ 1 条 warning（材料），205 个构件 → 410 条。
+  // v8：每个构件 1 条 error（截面不存在）；外加荷载样式引用旧构件 id 的 error。
+  // 205 个构件 → 至少 205 条，超过 200 的展示上限。
   harness.analysis.open(brokenDocument(205), { mode: 'editable' })
 
   const outcome = await call(harness.tools, 'struct.validate', {})
@@ -3636,7 +3629,7 @@ test('struct.validate：issues 超过 200 条时截断，但计数仍是全量',
   assert.equal(value['truncated'], true)
   assert.equal((value['issues'] as unknown[]).length, 200)
   const total = Number(value['total'])
-  assert.ok(total >= 410, `全量应至少 410 条，实际 ${total}`)
+  assert.ok(total >= 205, `全量应至少 205 条，实际 ${total}`)
   assert.equal(Number(value['warningCount']), 0, '这些引用失效都是 error')
   assert.equal(
     Number(value['errorCount']) + Number(value['warningCount']),

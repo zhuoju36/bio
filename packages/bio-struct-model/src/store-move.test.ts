@@ -26,13 +26,18 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, Point3, ProjectDocument, FrameSection,
+import type {
+  DocumentLink,
+  DocumentRigidLink,
+  Point3,
+  FrameSection,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
 import { StructModelStore } from './store.ts'
 import { pointsOf, rectFrameSection, materialOf, solidSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
 const C30 = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
@@ -62,7 +67,7 @@ const RIGID_LINK: DocumentRigidLink = {
  * 同坐标的孤立锚点迁移后并入端点 joint（v7 同一坐标只有一个身份），
  * 所以 (0,0,4) 上仍然是同一个 joint，`(9,9,9)` 是唯一无引用结点。
  */
-function baseDocumentV6(): ProjectDocument {
+function baseDocumentV6(): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -247,7 +252,7 @@ test('moveJoint：节点不存在 → 可操作错误（列出可用节点并指
 })
 
 test('moveJoint：移动后产生零长度构件 → 整条拒绝并回滚（文档与撤销栈不变）', () => {
-  const light: ProjectDocument = {
+  const light: TestDocument = {
     ...baseDocumentV6(),
     members: [
       {
@@ -374,7 +379,7 @@ test('translateMembers：子集平移让刚性连接锚点悬空 → 整条拒�
 })
 
 test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 points 字段', () => {
-  const solidDocument: ProjectDocument = {
+  const solidDocument: TestDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '体块平移',
@@ -416,7 +421,7 @@ test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 p
     },
   }
   const store = StructModelStore.from(
-    documentV8FromCoordinates(solidDocument as unknown as ProjectDocument).document,
+    documentV8FromCoordinates(solidDocument as unknown as TestDocument).document,
   )
   const counts = store.translateMembers({ delta: [0, 0, 1] })
   assert.deepEqual(counts, { members: 1, points: 8, links: 0, rigidLinks: 0, isolatedNodes: 0 })

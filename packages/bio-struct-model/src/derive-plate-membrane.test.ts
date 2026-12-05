@@ -82,6 +82,7 @@ function surfaceModel(
     name: '板',
     frameSections: [],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [C30],
     members: [
       {
@@ -468,6 +469,7 @@ test('派生：板 + 框架混合模型不产生任何人工约束 / 不改结�
     name: '板 + 框架',
     frameSections: [rectFrameSection('sec-8', '梁 300×600', 'mat-6', 0.3, 0.6)],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [C30],
     members: [
       {

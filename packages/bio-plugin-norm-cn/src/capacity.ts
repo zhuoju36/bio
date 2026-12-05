@@ -30,17 +30,14 @@
  * 重算 `Wu/Wv/Asu/Asv`，只在 `properties` 里缺 `WplU/WplV` 时明确说"给不出"。
  */
 
-import { isRecord } from '@building-in-one/bio-sdk'
 import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
-import type {
-  ComputedSection,
-  MaterialDef,
-  FrameSectionDef,
-  SectionProperties,
-} from '@building-in-one/bio-struct-analysis'
+import type { FrameSection, StructMaterial } from '@building-in-one/bio-struct-analysis'
 
+import { normSectionOf } from './section-view.ts'
+import type { NormSection } from './section-view.ts'
 import {
   listSteelGrades,
+  normalizeSteelGrade,
   STEEL_STRENGTH_TABLE_SOURCE,
   steelStrength,
   steelStrengthConservative,
@@ -84,6 +81,13 @@ export interface CapacitySuccess<T> {
 export interface CapacityFailure {
   readonly available: false
   readonly reason: string
+  /**
+   * 稳定错误码（给工具 / 计算书按类别处理，不依赖中文字案）。
+   *
+   * 组合截面是 `composite-section-unsupported`、钢筋层是
+   * `rebar-section-unsupported`；其余缺数据路径暂不设码。
+   */
+  readonly code?: string
 }
 
 /** 判别联合：有值或说明原因，不存在"有值但原因为空"的非法状态。 */
@@ -95,10 +99,11 @@ export type CapacityOutcome<T> = CapacitySuccess<T> | CapacityFailure
 const SECTION_SHAPES = createBuiltinSectionShapeRegistry()
 
 /**
- * 从 `FrameSectionDef` 解析出的几何量。
+ * 从 v8 截面视图解析出的几何量。
  *
- * 字段全部可选：`shape: 'composite'` 不给 `Wpl`，显式 `properties` 可能只给
- * `A/Iu/Iv/J`。具体某个承载力需要哪几个字段，由对应函数自己检查并解释。
+ * 字段全部可选：形状公式可能给不出某个模量（例如圆管的 Wpl），由具体承载力
+ * 函数自己检查并解释。v8 起**没有**"显式 properties"覆盖路径（ADR-0059 把
+ * 截面特性改为由 parts 现算），几何只有一个来源：形状公式。
  */
 interface SectionGeometry {
   readonly Wu?: number
@@ -107,14 +112,12 @@ interface SectionGeometry {
   readonly WplV?: number
   readonly Asu?: number
   readonly Asv?: number
-  /** 主轴转角（rad）；判据用它判断"主轴是否与单元局部轴重合"。 */
+  /** 主轴转角（rad）；v8 的 parts 都是轴对齐几何，通常为 0。 */
   readonly principalAngle: number
   /** 可推出的计算点厚度（mm）；推不出为 undefined。 */
   readonly thicknessMm?: number
   /** 厚度取值的依据（人读，进计算书）。 */
   readonly thicknessBasis?: string
-  /** 几何来源：显式 properties 还是形状公式。 */
-  readonly source: 'properties' | 'shape'
   readonly shape: string
 }
 
@@ -123,104 +126,51 @@ type SectionResolution =
   | { readonly ok: false; readonly reason: string }
 
 /**
+ * 验算入参：文档里的 v8 截面，或变截面插值出的内部几何视图。
+ *
+ * 插值段**不是**文档里的某条截面，把它强行构造成 parts 会伪造一个不存在的
+ * 材料引用；所以内部视图直接带 `shape/params`（米），由同一套形状公式算 W。
+ */
+type SectionInput = FrameSection | NormSection
+
+function normalizeSectionInput(
+  section: SectionInput,
+): { readonly ok: true; readonly section: NormSection } | { readonly ok: false; readonly reason: string; readonly code?: string } {
+  return 'parts' in section ? normSectionOf(section) : { ok: true, section }
+}
+
+/**
  * 解析截面几何；**不抛异常**（畸形文档也是合法输入，见文件头）。
  *
- * 显式 `properties` 路径：只读文档里实际写下的键，缺的键保持 `undefined`，
- * 不回退到形状公式（properties 是权威值，混用两套几何会静默改变承载力来源）。
- * 形状路径：走与派生层同一个注册表；`compute()` 的参数错误消息原样带出。
+ * 走与派生层同一个形状注册表；`compute()` 的参数错误消息原样带出。
  */
-function resolveSectionGeometry(section: FrameSectionDef, material: MaterialDef): SectionResolution {
-  const shape = typeof section.shape === 'string' ? section.shape : '<非字符串>'
-  const explicitAngle = explicitPrincipalAngle(section)
-
-  if (section.properties !== undefined) {
-    // 类型上是 SectionProperties，但外部文档运行时不可信：先按对象校验再读键。
-    const properties = section.properties as unknown
-    if (!isRecord(properties)) {
-      return {
-        ok: false,
-        reason:
-          `截面 ${describeSection(section)} 的 properties 不是对象：` +
-          '显式特性必须是 `{ A, Iu, Iv, J }`（m²、m⁴）的普通对象。请改正，或删除 properties 让形状公式计算。',
-      }
-    }
-    const A = positiveNumber(properties['A'])
-    const Iu = positiveNumber(properties['Iu'])
-    const Iv = positiveNumber(properties['Iv'])
-    const J = positiveNumber(properties['J'])
-    if (A === undefined || Iu === undefined || Iv === undefined || J === undefined) {
-      return {
-        ok: false,
-        reason:
-          `截面 ${describeSection(section)} 的 properties 缺 A/Iu/Iv/J 或不是正的有限数：` +
-          '显式特性路径要求四项齐全（m²、m⁴）。请补齐，或删除 properties 让形状公式计算。',
-      }
-    }
-    const thickness = sectionThicknessMm(section)
-    const Wu = positiveNumber(properties['Wu'])
-    const Wv = positiveNumber(properties['Wv'])
-    // ⚠️ `SectionProperties` 目前没有声明 WplU/WplV；但文档契约允许
-    // properties 带额外键（JSON 普通对象），且塑性模量是几何量，显式给出
-    // 是合理覆盖。这里按"未知键 + typeof 校验"读取，不把类型放宽到 any。
-    const WplU = extraPositiveNumber(properties as unknown as SectionProperties, 'WplU')
-    const WplV = extraPositiveNumber(properties as unknown as SectionProperties, 'WplV')
-    const Asu = positiveNumber(properties['Asu'])
-    const Asv = positiveNumber(properties['Asv'])
-    return {
-      ok: true,
-      geometry: {
-        ...(Wu === undefined ? {} : { Wu }),
-        ...(Wv === undefined ? {} : { Wv }),
-        ...(WplU === undefined ? {} : { WplU }),
-        ...(WplV === undefined ? {} : { WplV }),
-        ...(Asu === undefined ? {} : { Asu }),
-        ...(Asv === undefined ? {} : { Asv }),
-        principalAngle: explicitAngle ?? 0,
-        ...(thickness === undefined ? {} : { thicknessMm: thickness.mm, thicknessBasis: thickness.basis }),
-        source: 'properties',
-        shape,
-      },
-    }
-  }
-
-  const spec = SECTION_SHAPES.get(shape)
+function resolveSectionGeometry(section: NormSection): SectionResolution {
+  const spec = SECTION_SHAPES.get(section.shape)
   if (spec === undefined) {
     return {
       ok: false,
       reason:
-        `截面 ${describeSection(section)} 的形状 ${JSON.stringify(shape)} 没有内置计算公式：` +
+        `截面 ${describeSection(section)} 的形状 ${JSON.stringify(section.shape)} 没有内置计算公式：` +
         `可用形状：${SECTION_SHAPES.list()
           .map((candidate) => candidate.kind)
-          .join(' / ')}。请改正 shape，或直接给出 properties（A/Iu/Iv/J）。`,
+          .join(' / ')}。`,
     }
   }
-
-  const paramsResult = finiteParams(section)
-  if (!paramsResult.ok) return paramsResult
-  const materials =
-    typeof material.id === 'number' && isRecord(material) ? new Map([[material.id, material]]) : new Map()
-
-  let computed: ComputedSection
+  let computed
   try {
-    computed = spec.compute(paramsResult.params, {
-      materials,
-      ...(section.outline === undefined ? {} : { outline: section.outline }),
-      ...(section.parts === undefined ? {} : { parts: section.parts }),
-    })
+    computed = spec.compute(section.params)
   } catch (error) {
     return {
       ok: false,
       reason:
-        `截面 ${describeSection(section)} 按形状 ${shape} 算不出特性：` +
+        `截面 ${describeSection(section)} 按形状 ${section.shape} 算不出特性：` +
         `${error instanceof Error ? error.message : String(error)}`,
     }
   }
-
   const computedAngle =
     typeof computed.principalAngle === 'number' && Number.isFinite(computed.principalAngle)
       ? computed.principalAngle
       : 0
-  const thickness = sectionThicknessMm(section)
   const Wu = positiveNumber(computed.Wu)
   const Wv = positiveNumber(computed.Wv)
   const WplU = positiveNumber(computed.WplU)
@@ -236,109 +186,38 @@ function resolveSectionGeometry(section: FrameSectionDef, material: MaterialDef)
       ...(WplV === undefined ? {} : { WplV }),
       ...(Asu === undefined ? {} : { Asu }),
       ...(Asv === undefined ? {} : { Asv }),
-      principalAngle: explicitAngle ?? computedAngle,
-      ...(thickness === undefined ? {} : { thicknessMm: thickness.mm, thicknessBasis: thickness.basis }),
-      source: 'shape',
-      shape,
+      principalAngle: section.principalAngle ?? computedAngle,
+      ...(section.thicknessMm === undefined
+        ? {}
+        : { thicknessMm: section.thicknessMm, thicknessBasis: section.thicknessBasis ?? '截面几何' }),
+      shape: section.shape,
     },
   }
 }
 
-/** 文档显式给出的截面主轴转角；缺省或非有限数返回 undefined（由形状公式补）。 */
-function explicitPrincipalAngle(section: FrameSectionDef): number | undefined {
-  const value = section.principalAngle
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
 /**
- * 从截面参数表推**计算点厚度**（mm），用于 GB 50017-2017 表 4.4.1 的分组。
+ * 从 v8 截面（parts）推**计算点厚度**（mm），用于 GB 50017-2017 表 4.4.1 的分组。
  *
  * 口径按表注 1："厚度系指计算点的钢材或钢管壁厚度，对轴心受拉和轴心受压
- * 构件系指截面中较厚板件的厚度"。弯曲验算的计算点在**最外纤维**，所以：
+ * 构件系指截面中较厚板件的厚度"。具体口径在 `section-view.ts#partThickness`
+ * 一处定义（H 型钢 max(tf, tw)、矩形 min(b,h)、管壁 t、圆棒直径 d）。
  *
- *  - `h`：`max(tf, tb)`（上下翼缘都可能是最外纤维；取厚者 → 强度档更低，保守）；
- *  - `tee`：`max(tf, tw)`（上翼缘与腹板端部是最外纤维）；
- *  - `channel` / `zed`：翼缘厚 `tf`；
- *  - `box`：壁厚 `t`；`ring`：管壁厚 `t`；`circle`：直径 `d`（表注"直径指实芯棒材"）；
- *  - `rect`：`min(b, h)`（板/矩形棒的厚度是较小边）；
- *  - `angle`：肢厚 `t`；`polygon`：可选壁厚 `t`；
- *  - `composite`：多材料截面，强度设计值取决于各分区材料，不能用一个厚度代表 → undefined。
- *
- * 推不出 → undefined（调用方走保守档），**不猜**。
+ * 组合截面 / 钢筋层截面不参与钢构件验算，返回 undefined（调用方走显式不支持）。
  */
-export function sectionThicknessMm(section: FrameSectionDef): { readonly mm: number; readonly basis: string } | undefined {
-  const params = isRecord(section.params) ? section.params : undefined
-  if (params === undefined) return undefined
-  const param = (key: string): number | undefined => positiveNumber(params[key])
-  const mm = (meters: number): { mm: number; basis: string } | undefined => {
-    const value = meters * 1000
-    return Number.isFinite(value) && value > 0 ? { mm: value, basis: '' } : undefined
+export function sectionThicknessMm(
+  section: SectionInput,
+): { readonly mm: number; readonly basis: string } | undefined {
+  if ('parts' in section) {
+    const view = normSectionOf(section)
+    if (!view.ok) return undefined
+    const candidate = view.section
+    return candidate.thicknessMm === undefined
+      ? undefined
+      : { mm: candidate.thicknessMm, basis: candidate.thicknessBasis ?? '截面几何' }
   }
-
-  const shape = typeof section.shape === 'string' ? section.shape : ''
-  switch (shape) {
-    case 'rect': {
-      const b = param('b')
-      const h = param('h')
-      if (b === undefined || h === undefined) return undefined
-      const result = mm(Math.min(b, h))
-      return result === undefined ? undefined : { mm: result.mm, basis: '矩形截面较小边 min(b, h)' }
-    }
-    case 'circle': {
-      const d = param('d')
-      if (d === undefined) return undefined
-      const result = mm(d)
-      return result === undefined ? undefined : { mm: result.mm, basis: '实心圆直径 d' }
-    }
-    case 'ring': {
-      const t = param('t')
-      if (t === undefined) return undefined
-      const result = mm(t)
-      return result === undefined ? undefined : { mm: result.mm, basis: '圆管壁厚 t' }
-    }
-    case 'h': {
-      const tf = param('tf')
-      if (tf === undefined) return undefined
-      const tb = param('tb') ?? tf
-      const result = mm(Math.max(tf, tb))
-      return result === undefined ? undefined : { mm: result.mm, basis: 'H 型钢较厚翼缘 max(tf, tb)' }
-    }
-    case 'box': {
-      const t = param('t')
-      if (t === undefined) return undefined
-      const result = mm(t)
-      return result === undefined ? undefined : { mm: result.mm, basis: '箱形壁厚 t' }
-    }
-    case 'tee': {
-      const tf = param('tf')
-      const tw = param('tw')
-      if (tf === undefined || tw === undefined) return undefined
-      const result = mm(Math.max(tf, tw))
-      return result === undefined ? undefined : { mm: result.mm, basis: 'T 形较厚板件 max(tf, tw)' }
-    }
-    case 'channel':
-    case 'zed': {
-      const tf = param('tf')
-      if (tf === undefined) return undefined
-      const result = mm(tf)
-      return result === undefined ? undefined : { mm: result.mm, basis: '翼缘厚 tf' }
-    }
-    case 'angle': {
-      const t = param('t')
-      if (t === undefined) return undefined
-      const result = mm(t)
-      return result === undefined ? undefined : { mm: result.mm, basis: '角钢肢厚 t' }
-    }
-    case 'polygon': {
-      const t = param('t')
-      if (t === undefined) return undefined
-      const result = mm(t)
-      return result === undefined ? undefined : { mm: result.mm, basis: '多边形壁厚 t（显式给出）' }
-    }
-    default:
-      // 复合截面不给 Wpl，且强度按分区材料；用单一厚度代表会误导，直接不给。
-      return undefined
-  }
+  return section.thicknessMm === undefined
+    ? undefined
+    : { mm: section.thicknessMm, basis: section.thicknessBasis ?? '截面几何' }
 }
 
 /* ─────────────────────────── 强度解析 ─────────────────────────── */
@@ -362,9 +241,9 @@ type StrengthResult =
  * 复合材料更不是单一强度。这两种情况在这里显式拒绝，而不是拿 `fc` 凑一个数。
  */
 function resolveSteelStrength(
-  section: FrameSectionDef,
-  material: MaterialDef,
-  grade: string,
+  section: NormSection,
+  material: StructMaterial,
+  grade: string | undefined,
   options: CapacityOptions | undefined,
 ): StrengthResult {
   if (material.kind !== 'steel') {
@@ -378,7 +257,10 @@ function resolveSteelStrength(
     }
   }
 
-  const fromSection = sectionThicknessMm(section)
+  const fromSection =
+    section.thicknessMm === undefined
+      ? undefined
+      : { mm: section.thicknessMm, basis: section.thicknessBasis ?? '截面几何' }
   const explicitThickness = options?.thicknessMm
 
   if (explicitThickness !== undefined && (!Number.isFinite(explicitThickness) || explicitThickness <= 0)) {
@@ -395,18 +277,28 @@ function resolveSteelStrength(
     ? '调用方显式给出'
     : fromSection?.basis ?? '截面给不出厚度'
 
+  const resolvedGrade = resolveGrade(material, grade)
+  if (resolvedGrade === undefined) {
+    return {
+      ok: false,
+      reason:
+        `材料 ${describeMaterial(material)} 没有规范牌号（grade）：` +
+        'v8 材料对象用 `grade` 标注规范牌号（Q355 / Q235…），规范强度表只认它；' +
+        '不从材料名猜牌号（改文案不应改变承载力）。请给材料补 grade，或显式传入 grade。',
+    }
+  }
   if (thicknessMm !== undefined) {
-    const strength = steelStrength(grade, thicknessMm)
+    const strength = steelStrength(resolvedGrade, thicknessMm)
     if (strength === undefined) {
       // 分清两种原因：牌号不在表里 vs 厚度超范围。两者的修法完全不同。
-      const base = steelStrength(grade)
+      const base = steelStrength(resolvedGrade)
       if (base === undefined) {
-        return { ok: false, reason: unknownSteelGradeReason(grade) }
+        return { ok: false, reason: unknownSteelGradeReason(resolvedGrade) }
       }
       return {
         ok: false,
         reason:
-          `牌号 ${grade} 有表值，但厚度 ${formatNumber(thicknessMm)} mm 超出 GB 50017-2017 表 4.4.1 的` +
+          `牌号 ${resolvedGrade} 有表值，但厚度 ${formatNumber(thicknessMm)} mm 超出 GB 50017-2017 表 4.4.1 的` +
           '覆盖范围（≤100 mm）：表外厚度不能内插/外推强度设计值。' +
           '请核对截面尺寸，或在验算中显式给出合适的强度分组依据。',
       }
@@ -423,9 +315,9 @@ function resolveSteelStrength(
   }
 
   // 截面推不出厚度 → 取最厚一档（强度最低，保守），而不是默认的 ≤16 mm 档。
-  const conservative = steelStrengthConservative(grade)
+  const conservative = steelStrengthConservative(resolvedGrade)
   if (conservative === undefined) {
-    return { ok: false, reason: unknownSteelGradeReason(grade) }
+    return { ok: false, reason: unknownSteelGradeReason(resolvedGrade) }
   }
   return {
     ok: true,
@@ -441,18 +333,43 @@ function unknownSteelGradeReason(grade: string): string {
   return (
     `牌号 ${JSON.stringify(grade)} 不在 GB 50017-2017 表 4.4.1 的强度设计值表里：` +
     '查不到就返回 undefined，不按"最接近的牌号"猜。' +
-    '请把材料名改成表内牌号（' + listSteelGrades().join(' / ') + '，可带 A–E 质量等级），' +
+    '请把材料的 grade 改成表内牌号（' + listSteelGrades().join(' / ') + '，可带 A–E 质量等级），' +
     '或扩展 strengths.ts 的表并注明表号。'
   )
 }
 
+/** 规范牌号：显式参数优先，其次 v8 材料的 `grade`；都没有返回 undefined。 */
+function resolveGrade(material: StructMaterial, explicit: string | undefined): string | undefined {
+  const raw = explicit ?? material.grade
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+  return normalizeSteelGrade(raw) ?? raw.trim()
+}
+
+/**
+ * 有效屈服强度：v8 材料对象的 `design.fy`（kPa → Pa）优先，缺省回落到规范表。
+ *
+ * ADR-0059 把"规范强度"放进材料对象；材料显式给了 `design.fy` 时它就是设计
+ * 强度来源（计算书输入快照记录 `fySource: 'material'`）。表值仍是默认来源，
+ * 因为同一牌号在不同厚度分组下强度不同，而 `design.fy` 只有一个数。
+ */
+function effectiveYield(material: StructMaterial, strength: SteelStrength): {
+  readonly fy: number
+  readonly source: 'material' | 'table'
+} {
+  const design = material.design?.fy
+  return typeof design === 'number' && Number.isFinite(design) && design > 0
+    ? { fy: design * 1000, source: 'material' }
+    : { fy: strength.fy, source: 'table' }
+}
+
 function strengthInputs(
-  section: FrameSectionDef,
-  material: MaterialDef,
+  section: NormSection,
+  material: StructMaterial,
   resolved: StrengthResolution,
   extra: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
   const strength = resolved.strength
+  const yieldStrength = effectiveYield(material, strength)
   return {
     code: 'GB 50017-2017',
     strengthTable: STEEL_STRENGTH_TABLE_SOURCE,
@@ -461,13 +378,14 @@ function strengthInputs(
     materialName: material.name,
     sectionId: section.id,
     sectionName: section.name,
-    sectionShape: String(section.shape),
+    sectionShape: section.shape,
     thicknessGroup: strength.thicknessRange,
     thicknessAssumed: strength.thicknessAssumed,
     thicknessChoice: resolved.thicknessChoice,
     thicknessBasis: resolved.thicknessBasis,
     ...(resolved.thicknessMm === undefined ? {} : { thicknessMm: resolved.thicknessMm }),
-    fy: strength.fy,
+    fy: yieldStrength.fy,
+    fySource: yieldStrength.source,
     f: strength.f,
     fv: strength.fv,
     ...extra,
@@ -478,9 +396,9 @@ function strengthInputs(
 
 /** 塑性弯矩容量（N·m），缺失时 `undefined`（不猜）。 */
 export function plasticMomentCapacity(
-  section: FrameSectionDef,
-  material: MaterialDef,
-  grade: string,
+  section: SectionInput,
+  material: StructMaterial,
+  grade?: string,
   options?: CapacityOptions,
 ): MomentCapacity | undefined {
   const outcome = plasticMomentCapacityOutcome(section, material, grade, options)
@@ -495,54 +413,61 @@ export function plasticMomentCapacity(
  * 约定的容量口径（见 `document.ts` 的 `DocumentPlasticHinge`）。
  */
 export function plasticMomentCapacityOutcome(
-  section: FrameSectionDef,
-  material: MaterialDef,
-  grade: string,
+  section: SectionInput,
+  material: StructMaterial,
+  grade?: string,
   options?: CapacityOptions,
 ): CapacityOutcome<MomentCapacity> {
-  const strength = resolveSteelStrength(section, material, grade, options)
+  const view = normalizeSectionInput(section)
+  if (!view.ok) return {
+    available: false,
+    reason: view.reason,
+    ...(view.code === undefined ? {} : { code: view.code }),
+  }
+  const strength = resolveSteelStrength(view.section, material, grade, options)
   if (!strength.ok) return { available: false, reason: strength.reason }
-  const geometry = resolveSectionGeometry(section, material)
+  const geometry = resolveSectionGeometry(view.section)
   if (!geometry.ok) return { available: false, reason: geometry.reason }
 
   const { WplU, WplV } = geometry.geometry
   if (WplU === undefined || WplV === undefined) {
     return {
       available: false,
-      reason: missingPlasticModulusReason(section, geometry.geometry),
+      reason: missingPlasticModulusReason(view.section, geometry.geometry),
     }
   }
 
-  const my = WplU * strength.resolved.strength.fy
-  const mz = WplV * strength.resolved.strength.fy
+  const yieldStrength = effectiveYield(material, strength.resolved.strength)
+  const my = WplU * yieldStrength.fy
+  const mz = WplV * yieldStrength.fy
   if (!isPositiveFinite(my) || !isPositiveFinite(mz)) {
     return {
       available: false,
       reason:
-        `截面 ${describeSection(section)} 的塑性弯矩算出非正/非有限值（my=${formatNumber(my)}、` +
+        `截面 ${describeSection(view.section)} 的塑性弯矩算出非正/非有限值（my=${formatNumber(my)}、` +
         `mz=${formatNumber(mz)} N·m）：Wpl 或 fy 数据异常，不能返回一个"看起来算过"的数。`,
     }
   }
   return {
     available: true,
     value: { my, mz },
-    inputs: strengthInputs(section, material, strength.resolved, {
+    inputs: strengthInputs(view.section, material, strength.resolved, {
       WplU,
       WplV,
       principalAngle: geometry.geometry.principalAngle,
       my,
       mz,
       formula: 'M_pl,u = WplU·fy；M_pl,v = WplV·fy',
-      ...(geometry.geometry.source === 'properties' ? { geometrySource: 'properties' } : { geometrySource: 'shape' }),
+      geometrySource: 'shape',
     }),
   }
 }
 
 /** 弹性抗弯承载力（N·m），缺失时 `undefined`（不猜）。 */
 export function elasticMomentCapacity(
-  section: FrameSectionDef,
-  material: MaterialDef,
-  grade: string,
+  section: SectionInput,
+  material: StructMaterial,
+  grade?: string,
   options?: CapacityOptions,
 ): MomentCapacity | undefined {
   const outcome = elasticMomentCapacityOutcome(section, material, grade, options)
@@ -557,14 +482,20 @@ export function elasticMomentCapacity(
  * （后者有塑性发展系数 γx、净截面、稳定等；判据在 `checks.ts` 里显式取 γx = 1.0）。
  */
 export function elasticMomentCapacityOutcome(
-  section: FrameSectionDef,
-  material: MaterialDef,
-  grade: string,
+  section: SectionInput,
+  material: StructMaterial,
+  grade?: string,
   options?: CapacityOptions,
 ): CapacityOutcome<MomentCapacity> {
-  const strength = resolveSteelStrength(section, material, grade, options)
+  const view = normalizeSectionInput(section)
+  if (!view.ok) return {
+    available: false,
+    reason: view.reason,
+    ...(view.code === undefined ? {} : { code: view.code }),
+  }
+  const strength = resolveSteelStrength(view.section, material, grade, options)
   if (!strength.ok) return { available: false, reason: strength.reason }
-  const geometry = resolveSectionGeometry(section, material)
+  const geometry = resolveSectionGeometry(view.section)
   if (!geometry.ok) return { available: false, reason: geometry.reason }
 
   const { Wu, Wv } = geometry.geometry
@@ -572,10 +503,10 @@ export function elasticMomentCapacityOutcome(
     return {
       available: false,
       reason:
-        `截面 ${describeSection(section)} 给不出弹性截面模量 ${Wu === undefined ? 'Wu' : 'Wv'}` +
-        `（来源：${geometry.geometry.source === 'properties' ? '显式 properties' : `形状 ${geometry.geometry.shape}`}）：` +
-        '弹性抗弯承载力需要 W；显式 properties 路径请在 properties 里补 Wu/Wv，' +
-        '形状路径请核对 shape/params 是否能算出截面模量。不会用 Iu/(h/2) 之类隐含假定替它补一个值。',
+        `截面 ${describeSection(view.section)} 给不出弹性截面模量 ${Wu === undefined ? 'Wu' : 'Wv'}` +
+        `（形状 ${geometry.geometry.shape}）：` +
+        '弹性抗弯承载力需要 W；请核对 v8 parts 的几何是否完整。' +
+        '不会用 Iu/(h/2) 之类隐含假定替它补一个值。',
     }
   }
 
@@ -586,21 +517,21 @@ export function elasticMomentCapacityOutcome(
     return {
       available: false,
       reason:
-        `截面 ${describeSection(section)} 的弹性弯矩算出非正/非有限值（my=${formatNumber(my)}、` +
+        `截面 ${describeSection(view.section)} 的弹性弯矩算出非正/非有限值（my=${formatNumber(my)}、` +
         `mz=${formatNumber(mz)} N·m）：W 或 f 数据异常。`,
     }
   }
   return {
     available: true,
     value: { my, mz },
-    inputs: strengthInputs(section, material, strength.resolved, {
+    inputs: strengthInputs(view.section, material, strength.resolved, {
       Wu,
       Wv,
       principalAngle: geometry.geometry.principalAngle,
       my,
       mz,
       formula: 'M_e,u = Wu·f；M_e,v = Wv·f',
-      ...(geometry.geometry.source === 'properties' ? { geometrySource: 'properties' } : { geometrySource: 'shape' }),
+      geometrySource: 'shape',
     }),
   }
 }
@@ -611,9 +542,9 @@ export function elasticMomentCapacityOutcome(
  * 需要某个方向的容量时用 {@link shearCapacityOutcome} 取 `{ vu, vv }`。
  */
 export function shearCapacity(
-  section: FrameSectionDef,
-  material: MaterialDef,
-  grade: string,
+  section: SectionInput,
+  material: StructMaterial,
+  grade?: string,
   options?: CapacityOptions,
 ): number | undefined {
   const outcome = shearCapacityOutcome(section, material, grade, options)
@@ -629,14 +560,20 @@ export function shearCapacity(
  * 截面悄悄换成另一套假设（与派生层的显式特性语义一致）。
  */
 export function shearCapacityOutcome(
-  section: FrameSectionDef,
-  material: MaterialDef,
-  grade: string,
+  section: SectionInput,
+  material: StructMaterial,
+  grade?: string,
   options?: CapacityOptions,
 ): CapacityOutcome<ShearCapacity> {
-  const strength = resolveSteelStrength(section, material, grade, options)
+  const view = normalizeSectionInput(section)
+  if (!view.ok) return {
+    available: false,
+    reason: view.reason,
+    ...(view.code === undefined ? {} : { code: view.code }),
+  }
+  const strength = resolveSteelStrength(view.section, material, grade, options)
   if (!strength.ok) return { available: false, reason: strength.reason }
-  const geometry = resolveSectionGeometry(section, material)
+  const geometry = resolveSectionGeometry(view.section)
   if (!geometry.ok) return { available: false, reason: geometry.reason }
 
   const { Asu, Asv } = geometry.geometry
@@ -644,10 +581,9 @@ export function shearCapacityOutcome(
     return {
       available: false,
       reason:
-        `截面 ${describeSection(section)} 给不出剪切面积 ${Asu === undefined ? 'Asu' : 'Asv'}` +
-        `（来源：${geometry.geometry.source === 'properties' ? '显式 properties' : `形状 ${geometry.geometry.shape}`}）：` +
-        '抗剪承载力需要腹板/剪切面积；显式 properties 路径请补 Asu/Asv，' +
-        '形状路径请核对 shape/params。不会按 5/6·A 兜底——那是另一套截面假定。',
+        `截面 ${describeSection(view.section)} 给不出剪切面积 ${Asu === undefined ? 'Asu' : 'Asv'}` +
+        `（形状 ${geometry.geometry.shape}）：抗剪承载力需要腹板/剪切面积；` +
+        '请核对 v8 parts 的几何是否完整。不会按 5/6·A 兜底——那是另一套截面假定。',
     }
   }
 
@@ -658,35 +594,32 @@ export function shearCapacityOutcome(
     return {
       available: false,
       reason:
-        `截面 ${describeSection(section)} 的抗剪承载力算出非正/非有限值（vu=${formatNumber(vu)}、` +
+        `截面 ${describeSection(view.section)} 的抗剪承载力算出非正/非有限值（vu=${formatNumber(vu)}、` +
         `vv=${formatNumber(vv)} N）：As 或 fv 数据异常。`,
     }
   }
   return {
     available: true,
     value: { vu, vv },
-    inputs: strengthInputs(section, material, strength.resolved, {
+    inputs: strengthInputs(view.section, material, strength.resolved, {
       Asu,
       Asv,
       principalAngle: geometry.geometry.principalAngle,
       vu,
       vv,
       formula: 'V_u = fv·Asu；V_v = fv·Asv',
-      ...(geometry.geometry.source === 'properties' ? { geometrySource: 'properties' } : { geometrySource: 'shape' }),
+      geometrySource: 'shape',
     }),
   }
 }
 
-function missingPlasticModulusReason(section: FrameSectionDef, geometry: SectionGeometry): string {
+function missingPlasticModulusReason(section: NormSection, geometry: SectionGeometry): string {
   const missing = geometry.WplU === undefined && geometry.WplV === undefined
     ? 'WplU/WplV'
     : geometry.WplU === undefined
       ? 'WplU'
       : 'WplV'
-  const source =
-    geometry.source === 'properties'
-      ? '显式 properties 里没有给出 ' + missing + '（properties 是权威值，不会退回形状公式重算）'
-      : `形状 ${geometry.shape} 不提供 ${missing}（复合截面因塑性中性轴取决于各分区材料而显式不给）`
+  const source = `形状 ${geometry.shape} 不提供 ${missing}（组合截面因塑性中性轴取决于各分区材料而显式不给）`
   return (
     `截面 ${describeSection(section)} 给不出塑性截面模量 ${missing}：${source}。` +
     '塑性弯矩容量 M_pl = Wpl·fy 需要两个主方向的 Wpl；' +
@@ -704,60 +637,16 @@ function isPositiveFinite(value: number): boolean {
   return Number.isFinite(value) && value > 0
 }
 
-/**
- * 从普通对象里读一个**未在类型里声明**的正数键（目前是 properties.WplU/WplV）。
- *
- * 用 `Object.entries` 而不是 `as Record<string, unknown>` 断言：遍历得到的值
- * 仍是 `unknown`/`any`，经 `typeof` 收窄后才使用；不给类型系统留一个
- * "这个对象有任意键"的假承诺。
- */
-function extraPositiveNumber(source: SectionProperties, key: string): number | undefined {
-  for (const [name, value] of Object.entries(source)) {
-    if (name === key) return positiveNumber(value)
-  }
-  return undefined
-}
-
-function finiteParams(section: FrameSectionDef): { readonly ok: true; readonly params: Record<string, number> } | { readonly ok: false; readonly reason: string } {
-  const raw: unknown = section.params
-  if (!isRecord(raw)) {
-    return {
-      ok: false,
-      reason: `截面 ${describeSection(section)} 的 params 不是对象：形状公式需要参数表（键名见 section-shapes.ts）。`,
-    }
-  }
-  const params: Record<string, number> = {}
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-      return {
-        ok: false,
-        reason:
-          `截面 ${describeSection(section)} 的 params.${key}=${describeValue(value)} 不是有限数值（米）：` +
-          'NaN / Infinity 会让截面特性失去物理意义，不能进入承载力计算。',
-      }
-    }
-    params[key] = value
-  }
-  return { ok: true, params }
-}
-
-function describeSection(section: FrameSectionDef): string {
+function describeSection(section: NormSection): string {
   const name = typeof section.name === 'string' ? section.name : '<无名>'
-  const id = typeof section.id === 'number' ? String(section.id) : '<无 id>'
+  const id = typeof section.id === 'string' ? section.id : '<无 id>'
   return `${name}（id ${id}）`
 }
 
-function describeMaterial(material: MaterialDef): string {
+function describeMaterial(material: StructMaterial): string {
   const name = typeof material.name === 'string' ? material.name : '<无名>'
-  const id = typeof material.id === 'number' ? String(material.id) : '<无 id>'
+  const id = typeof material.id === 'string' ? material.id : '<无 id>'
   return `${name}（id ${id}）`
-}
-
-function describeValue(value: unknown): string {
-  if (typeof value === 'string') return JSON.stringify(value)
-  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return String(value)
-  if (value === undefined) return 'undefined'
-  return `<${typeof value}>`
 }
 
 function formatNumber(value: number): string {

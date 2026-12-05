@@ -16,16 +16,16 @@ import type {
   FrameSection,
   LoadPattern,
   StructMaterial,
-  ProjectDocument,
 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import { materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const BEAM_SECTION: FrameSection = rectFrameSection('sec-5', '梁 300×600', 'mat-6', 0.3, 0.6)
 const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
-function beamDocument(loads: readonly unknown[]): ProjectDocument {
+function beamDocument(loads: readonly unknown[]): TestDocument {
   const patterns: readonly LoadPattern[] = [
     { id: 10, name: '恒载', kind: 'dead', loads: loads as LoadPattern['loads'] },
   ]
@@ -51,6 +51,7 @@ function beamDocument(loads: readonly unknown[]): ProjectDocument {
     ],
     frameSections: [BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -129,7 +130,7 @@ test('线荷载：分段构件（taper）每段都带同样的两端集度', () 
   const document = beamDocument([
     { kind: 'line', member: 1, direction: 'local-z', q: -10_000, q2: -20_000 },
   ])
-  const tapered: ProjectDocument = {
+  const tapered: TestDocument = {
     ...document,
     members: document.members.map((member) => ({
       ...member,

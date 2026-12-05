@@ -11,6 +11,7 @@ import type { LoadDirection } from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import { materialOf, rectFrameSection } from './test-support.ts'
 
 /**
  * `local-x`（轴向分布荷载）的两层守卫对拍（[ADR-0021](../../../docs/adr/0021-sign-conventions.md) §5.6）。
@@ -65,10 +66,11 @@ function beamWithLineLoad(direction?: LoadDirection): StructModel {
       : [{ kind: 'line' as const, member: 1, direction, q: -8000 }]
   return {
     name: '局部轴守卫',
-    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
-    members: [{ id: 1, kind: 'frame', sectionId: 2, materialId: 3, points: [[0, 0, 0], [6, 0, 0]] }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3.0e10 })],
+    members: [{ id: 1, kind: 'frame', sectionId: 'sec-2', points: [[0, 0, 0], [6, 0, 0]] }],
     patterns:
       direction === undefined
         ? []

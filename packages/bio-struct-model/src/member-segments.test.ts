@@ -1,5 +1,5 @@
 /**
- * 构件级细分（`DocumentMember.segments`）的派生契约。
+ * 构件级细分（`CoordinateMemberV8.segments`）的派生契约。
  *
  * 本期实现的是"一根常截面 frame 沿杆长等分 N 段、每段一个 frame3d"：
  *
@@ -24,27 +24,27 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
-  DocumentMember,
+  CoordinateMemberV8,
   DocumentLoadCase,
   LoadPattern,
-  ProjectDocument,
   FrameSection,
 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import { StructModelStore } from './store.ts'
 import { rectFrameSection, materialOf } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION: FrameSection = rectFrameSection('sec-1', '梁 300×600', 'mat-2', 0.3, 0.6)
 
 /** 一根框架构件的最小文档；额外字段按构件覆盖。 */
 function documentOf(
-  members: readonly DocumentMember[],
+  members: readonly CoordinateMemberV8[],
   options: {
     readonly patterns?: readonly LoadPattern[]
     readonly loadCases?: readonly DocumentLoadCase[]
   } = {},
-): ProjectDocument {
+): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -57,6 +57,7 @@ function documentOf(
     members,
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [
       materialOf({ id: 'mat-2', name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 }),
     ],
@@ -72,7 +73,7 @@ function documentOf(
   }
 }
 
-function frame(overrides: Partial<DocumentMember> = {}): DocumentMember {
+function frame(overrides: Partial<CoordinateMemberV8> = {}): CoordinateMemberV8 {
   return {
     id: 1,
     kind: 'frame',
@@ -175,7 +176,7 @@ test('非法 segments（小数 / 0 / 65）→ segments-invalid，不静默按 1 
 })
 
 test('面 / 体块带 segments → member-segments-not-applicable', () => {
-  const surface: DocumentMember = {
+  const surface: CoordinateMemberV8 = {
     id: 1,
     kind: 'surface',
     points: [
@@ -318,7 +319,7 @@ test('结点荷载落在细分点上：复用跨中结点而不是新造一个�
 })
 
 test('单向板（b/a >= 2）虚面导荷不切分：同一根边梁 segments=2 仍按等分派生', () => {
-  const face: DocumentMember = {
+  const face: CoordinateMemberV8 = {
     id: 20,
     kind: 'surface',
     surface: { behavior: 'none' },
@@ -334,7 +335,7 @@ test('单向板（b/a >= 2）虚面导荷不切分：同一根边梁 segments=2 
     ],
     sectionId: 'sec-1',
   }
-  const edges: DocumentMember[] = [
+  const edges: CoordinateMemberV8[] = [
     frame({ id: 10, segments: 2, points: [[0, 0, 0], [8, 0, 0]] }),
     frame({ id: 11, points: [[8, 0, 0], [8, 2, 0]] }),
     frame({ id: 12, points: [[8, 2, 0], [0, 2, 0]] }),
@@ -377,7 +378,7 @@ test('segments 与变截面同时出现 → segments-taper-conflict（fail-close
 
 test('segments 与双向板虚面导荷切分同时出现 → segments-load-only-split-conflict', () => {
   // 4×4 正方形虚面（b/a = 1 < 2 → 双向板），四条边各一根梁；梁 10 参与切分。
-  const face: DocumentMember = {
+  const face: CoordinateMemberV8 = {
     id: 20,
     kind: 'surface',
     surface: { behavior: 'none' },
@@ -393,7 +394,7 @@ test('segments 与双向板虚面导荷切分同时出现 → segments-load-only
     ],
     sectionId: 'sec-1',
   }
-  const edges: DocumentMember[] = [
+  const edges: CoordinateMemberV8[] = [
     frame({ id: 10, segments: 2, points: [[0, 0, 0], [4, 0, 0]] }),
     frame({ id: 11, points: [[4, 0, 0], [4, 4, 0]] }),
     frame({ id: 12, points: [[4, 4, 0], [0, 4, 0]] }),
@@ -444,6 +445,7 @@ test('store：segments:1 写入时规范化删除；segments:4 保留', () => {
     members: [frame()],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [materialOf({ id: 'mat-2', name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 })],
   })
   // P21 删除了 v6 编辑视图：写入走 v7 的 `updateMemberV8`，读回 `memberV8`。
@@ -507,7 +509,7 @@ async function loadAdapter(): Promise<E2EModule> {
 }
 
 /** 悬臂梁 (0,0,0)→(8,0,0)，i 端全约束，j 端沿全局 Z 施加 1000 N。 */
-function cantileverDocument(segments?: number): ProjectDocument {
+function cantileverDocument(segments?: number): TestDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,

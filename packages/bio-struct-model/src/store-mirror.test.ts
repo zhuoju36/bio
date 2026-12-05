@@ -35,7 +35,6 @@ import type {
   Group,
   LoadPattern,
   LocalAxes,
-  ProjectDocument,
   ProjectDocumentV8,
   Support,
 } from '@building-in-one/bio-struct-analysis'
@@ -48,6 +47,7 @@ import {
 } from './store.ts'
 import type { MirrorCommand, MirrorCounts, MirrorPlane } from './store.ts'
 import { jointIdAtMemberEnd, pointsOf, rectSurfaceSection, rectFrameSection, materialOf } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const RECT: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
 /** v8 只能用 parts 表达截面：带 offset 的 part = 单轴不对称（镜像后形状不同）。 */
@@ -108,12 +108,12 @@ function frame(
   id: number,
   points: readonly (readonly [number, number, number])[],
   sectionId = RECT.id,
-): ProjectDocument['members'][number] {
-  return { id, kind: 'frame', sectionId, materialId: C30.id, points }
+): TestDocument['members'][number] {
+  return { id, kind: 'frame', sectionId, points }
 }
 
 /** v6 坐标形状夹具（构造输入；产品路径不产生它）。 */
-function baseDocumentV6(): ProjectDocument {
+function baseDocumentV6(): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -139,6 +139,7 @@ function baseDocumentV6(): ProjectDocument {
     ],
     frameSections: [RECT],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -242,7 +243,7 @@ function withCsys(document: ProjectDocumentV8, csys: LocalAxes): ProjectDocument
 }
 
 /** 面构件文档：四角面（可镜像并保持两个对角锚点）。 */
-function surfaceDocumentV6(): ProjectDocument {
+function surfaceDocumentV6(): TestDocument {
   return {
     ...baseDocumentV6(),
     nextId: 30,
@@ -264,6 +265,7 @@ function surfaceDocumentV6(): ProjectDocument {
       },
     ],
     surfaceSections: [SLAB],
+    solidSections: [],
   }
 }
 
@@ -803,7 +805,7 @@ test('mirror：预览能报出"写入会被拒绝"的新引入 error', () => {
     members: [frame(2, [
       [0, 0, 4],
       [6, 0, 4],
-    ], 999)],
+    ], 'sec-999')],
     frameSections: [RECT],
   }).document
   const opened = StructModelStore.open(document, { mode: 'editable' })

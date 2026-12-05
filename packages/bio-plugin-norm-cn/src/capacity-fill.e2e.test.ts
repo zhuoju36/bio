@@ -7,14 +7,14 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisType,
   DocumentLoadCase,
   LoadPattern,
-  MaterialDef,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  StructMaterial,
+  ProjectDocumentV8,
+  FrameSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
@@ -27,6 +27,7 @@ import {
   PLASTIC_HINGE_CHECK_ID,
   plasticMomentCapacity,
 } from './index.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * **真机端到端**：提案 → 回填 → 派生塑性单元 → 屈服。
@@ -55,6 +56,8 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
 
 const CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  // 从包内 src 上溯 4 层 = software-automation（仓库与 fem-rs 同级）
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
@@ -77,7 +80,7 @@ const L = 3
  * 矩形近似取 `κ·A`；H 型钢的 `Asu/Asv` 与 `5/6·A` 不等，适配层会显式拒绝。
  * 100 mm 厚落在 GB 50017-2017 表 4.4.1 的 >80~100 档（fy=315 MPa）。
  */
-const SECTION: FrameSectionDef = {
+const SECTION: FrameSection = {
   id: 11,
   name: '钢板 100×300',
   shape: 'rect',
@@ -89,7 +92,7 @@ const SECTION: FrameSectionDef = {
  * 是旧设计，按材料名取牌号。本任务的提案 API **不读这个名字**——牌号只来自
  * `gradeByMaterial`（见 `capacity-proposals.test.ts` 的"改文案数字不变"断言）。
  */
-const STEEL: MaterialDef = {
+const STEEL: StructMaterial = {
   id: 2,
   name: 'Q355',
   kind: 'steel',
@@ -109,7 +112,7 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
   return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
 }
 
-function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDocumentV7 {
+function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDocumentV8 {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -143,7 +146,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
           },
         ]
 
-  return documentV7FromV6Shape({
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '悬臂钢梁（容量提案 → 回填 → 屈服）',
@@ -187,7 +190,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }).document
+  })
 }
 
 /** IR 结点按构件端点顺序创建：梁 i 端是结点 1、j 端是结点 2。 */

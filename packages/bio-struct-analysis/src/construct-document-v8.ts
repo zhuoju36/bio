@@ -34,6 +34,7 @@ import {
 } from './document.ts'
 import type {
   DocumentLink,
+  DocumentRigidLink,
   DocumentMember,
   DocumentMemberV8,
   DocumentRigidLinkV7,
@@ -74,7 +75,7 @@ export type CoordinateMemberV8 = Omit<DocumentMemberV8, 'joints'> & {
 export interface DocumentV8CoordinateSource
   extends Omit<
     ProjectDocumentV8,
-    'formatVersion' | 'joints' | 'nextJointId' | 'members' | 'groups' | 'patterns'
+    'formatVersion' | 'joints' | 'nextJointId' | 'members' | 'groups' | 'patterns' | 'rigidLinks'
   > {
   readonly formatVersion?: typeof FORMAT_VERSION_V8 | typeof FORMAT_VERSION
   readonly members: readonly CoordinateMemberV8[]
@@ -82,6 +83,14 @@ export interface DocumentV8CoordinateSource
   readonly supports?: readonly Support[]
   /** v6 形状的两结点连接（构造时并入 `members` 的 `kind: 'link'`）。 */
   readonly links?: readonly DocumentLink[]
+  /**
+   * v6 形状的刚性连接（`positions`，构造时按坐标落成 v7 的 `master/slave`）。
+   *
+   * 类型必须写成 v6：构造输入按坐标描述几何，`master/slave`（joint id）在构造
+   * 之前还不存在；实现（`documentV8FromCoordinates` §3）也正是读 `positions`。
+   * 从 `ProjectDocumentV8` 继承 v7 形状会让**合法输入**类型报错。
+   */
+  readonly rigidLinks?: readonly DocumentRigidLink[]
   /** v6 的孤立结点坐标（构造后由未被引用的 joint 表达）。 */
   readonly isolatedNodes?: readonly Point3[]
   /** v6 形状的编组（nodeRefs 坐标 → jointIds）。 */

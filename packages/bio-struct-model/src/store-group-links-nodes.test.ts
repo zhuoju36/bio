@@ -27,21 +27,21 @@ import {
   nodeKey,
 } from '@building-in-one/bio-struct-analysis'
 import type {
-  DocumentMember,
+  CoordinateMemberV8,
   DocumentMemberV8,
   GroupV7,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { changeGroupMembersFromNodeRefs as changeGroupMembers, materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
 const MATERIAL = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
 
-function frame(id: number, x: number): DocumentMember {
+function frame(id: number, x: number): CoordinateMemberV8 {
   return {
     id,
     kind: 'frame',
@@ -54,7 +54,7 @@ function frame(id: number, x: number): DocumentMember {
   }
 }
 
-function baseDocumentV6(): ProjectDocument {
+function baseDocumentV6(): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -67,6 +67,7 @@ function baseDocumentV6(): ProjectDocument {
     members: [frame(1, 0), frame(2, 2)],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [MATERIAL],
     groups: [],
     links: [

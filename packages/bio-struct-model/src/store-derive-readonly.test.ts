@@ -22,15 +22,15 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
-  DocumentMember,
+  CoordinateMemberV8,
   FrameSection,
   StructMaterial,
-  ProjectDocument,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION: FrameSection = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
 
@@ -47,12 +47,12 @@ function frame(
     readonly [number, number, number],
     readonly [number, number, number],
   ],
-): DocumentMember {
-  return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
+): CoordinateMemberV8 {
+  return { id, kind: 'frame', sectionId: SECTION.id, points }
 }
 
 /** 两根首尾相接的梁（3 个物理结点，v6 坐标形状）——能派生。 */
-function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -65,6 +65,7 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     members: [frame(1, [[0, 0, 0], [3, 0, 0]]), frame(2, [[3, 0, 0], [6, 0, 0]])],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -77,7 +78,7 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
 }
 
 /** v7 文档（构造核心把坐标落成 joints）。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
+function baseDocument(overrides: Partial<TestDocument> = {}): ProjectDocumentV8 {
   return documentV8FromCoordinates(baseDocumentV6(overrides)).document
 }
 

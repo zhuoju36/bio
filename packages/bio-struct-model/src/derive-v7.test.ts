@@ -24,7 +24,7 @@ import {
 import type {
   AnalysisConfig,
   DocumentLoadCase,
-  DocumentMember,
+  CoordinateMemberV8,
   DocumentMemberV8,
   FrameSection,
   Joint,
@@ -32,7 +32,6 @@ import type {
   LocalAxes,
   StructMaterial,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -44,6 +43,7 @@ import {
 import type { DerivationResult } from './derive.ts'
 import { StructModelStore } from './store.ts'
 import { materialOf, rectFrameSection, rectSurfaceSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const FRAME_SECTION: FrameSection = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
 
@@ -56,10 +56,10 @@ const ANALYSIS_CONFIG: AnalysisConfig = {
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
 }
 
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocument(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
-    guid: 'vvvvvvvvvvvvvvvvvvvvvvv' as ProjectDocument['guid'],
+    guid: 'vvvvvvvvvvvvvvvvvvvvvvv' as TestDocument['guid'],
     name: 'v7 派生',
     units: 'SI',
     conventions: CONVENTIONS,
@@ -69,6 +69,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     members: [],
     frameSections: [FRAME_SECTION],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [MATERIAL],
     groups: [],
     supports: [],
@@ -83,12 +84,12 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
 function frameMember(
   id: number,
   points: readonly [Point3, Point3],
-  extra: Partial<DocumentMember> = {},
-): DocumentMember {
+  extra: Partial<CoordinateMemberV8> = {},
+): CoordinateMemberV8 {
   return { id, kind: 'frame', sectionId: FRAME_SECTION.id, points, ...extra }
 }
 
-function surfaceMember(id: number, corners: readonly [Point3, Point3, Point3, Point3]): DocumentMember {
+function surfaceMember(id: number, corners: readonly [Point3, Point3, Point3, Point3]): CoordinateMemberV8 {
   const [first, , third] = corners
   return {
     id,
@@ -126,8 +127,8 @@ function entriesOf(map: ReadonlyMap<number, readonly number[]>): [number, number
  * 构造按"构件遍历顺序 + 控制点顺序"发 joint id：主梁两端 1 / 2，第 i 根短柱的
  * 两个端点 3+2(i−1) / 4+2(i−1)；短柱下端就是主梁的内部连接点。
  */
-function tBeamModel(k: number): ProjectDocument {
-  const members: DocumentMember[] = [
+function tBeamModel(k: number): TestDocument {
+  const members: CoordinateMemberV8[] = [
     frameMember(1, [
       [0, 0, 0],
       [6, 0, 0],
@@ -465,8 +466,8 @@ test('v7 质量源：面荷载按角点均分质量时，角点坐标能解析�
 /* ───────────────────── 5. 性能：10 万构件 v7 不慢于 v6 ───────────────────── */
 
 /** 10 万根首尾相接的梁（每根 0.1 m，共 10 km）。 */
-function longChain(count: number): ProjectDocument {
-  const members: DocumentMember[] = []
+function longChain(count: number): TestDocument {
+  const members: CoordinateMemberV8[] = []
   for (let index = 0; index < count; index += 1) {
     members.push(
       frameMember(index + 1, [
@@ -529,7 +530,6 @@ test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并
       `v7 校验单独耗时 ${validateMs.toFixed(0)} ms`,
   )
 })
-
 
 /* ═════════════ 结点局部坐标系（ADR-0057）：旋转 / nodeAxes / 守卫 ═════════════ */
 

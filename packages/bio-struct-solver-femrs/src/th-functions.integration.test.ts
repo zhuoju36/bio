@@ -29,7 +29,7 @@ import type { StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectFrameSection, toLegacyResult } from './test-support.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENV_MODULE = process.env['FEMRS_MODULE']
@@ -71,14 +71,14 @@ function columnDocument(options: {
   const segment = LENGTH / SEGMENTS
   return {
     name: '时程函数对拍',
-    frameSections: [{ id: 2, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+    frameSections: [rectFrameSection('sec-2', '柱 400×400', 'mat-3', 0.4, 0.4)],
     surfaceSections: [],
-    materials: [{ id: 3, name: '钢 Q355', kind: 'steel', E: 2.1e11, nu: 0.3, density: 7850 }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: '钢 Q355', kind: 'steel', E: 2.1e11, nu: 0.3, density: 7850 })],
     members: Array.from({ length: SEGMENTS }, (_, index) => ({
       id: index + 1,
       kind: 'frame' as const,
-      sectionId: 2,
-      materialId: 3,
+      sectionId: 'sec-2',
       points: [
         [0, 0, index * segment],
         [0, 0, (index + 1) * segment],

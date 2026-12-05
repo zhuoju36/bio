@@ -16,17 +16,29 @@ import type {
   DocumentLink,
   DocumentMemberV8,
   DocumentRigidLink,
+  DocumentV8CoordinateSource,
   Group,
   MemberEnd,
   Point3,
   Support,
 } from '@building-in-one/bio-struct-analysis'
+import type { StructModel } from './model.ts'
 import type {
   MemberV8Definition,
   MemberV8Patch,
   MemberV8Update,
   StructModelStore,
 } from './store.ts'
+
+/**
+ * 测试夹具的文档类型：**坐标构造输入**（可直接交给 `documentV8FromCoordinates`）
+ * 同时满足 `deriveAnalysisModel` 的 `StructModel` 入参。
+ *
+ * 两者的差别只在 `groups` 的成员口径（v8 `GroupV7.jointIds` vs 构造输入
+ * `Group.nodeRefs`）；夹具里按坐标给 `groups: []` 时两者都成立。几何仍用坐标
+ * （`points / corners / vertices`），落成 v8 由构造核心负责。
+ */
+export type TestDocument = DocumentV8CoordinateSource & StructModel
 
 /** 构件定义里的几何来源坐标（surface 用 corners、solid 用 vertices、其余 points）。 */
 function geometryPoints(definition: Record<string, unknown>): readonly Point3[] | undefined {
@@ -618,6 +630,8 @@ export function materialOf(options: {
   readonly density?: number
   readonly grade?: string
   readonly fy?: number
+  /** 线膨胀系数（1/℃）；v8 存在 `elastic.alpha`。 */
+  readonly alphaT?: number
 }): StructMaterial {
   return {
     id: options.id,
@@ -628,6 +642,7 @@ export function materialOf(options: {
       E: paToKPa(options.E),
       ...(options.nu === undefined ? { nu: 0.2 } : { nu: options.nu }),
       density: kgPerM3ToKnPerM3(options.density ?? 2500),
+      ...(options.alphaT === undefined ? {} : { alpha: options.alphaT }),
     },
     ...(options.fy === undefined
       ? {}

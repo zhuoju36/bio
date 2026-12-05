@@ -22,15 +22,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   FrameSectionDef,
   GroupV7,
   Joint,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SixDof,
 } from '@building-in-one/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
 
 import {
   documentToDraftJson,
@@ -118,8 +118,8 @@ function fixtureJoints(): readonly Joint[] {
  * 一个混合模型（v7）：框架 ×3、面 ×1、hex8 / tet4 各 1、连接 ×2、支座 ×2、
  * 未被引用（孤立）的 joint ×1。连接是 `members[kind:'link']`，与框架共享 joint。
  */
-function fixtureDocument(): ProjectDocumentV7 {
-  const members: DocumentMemberV7[] = [
+function fixtureDocument(): ProjectDocumentV8 {
+  const members: DocumentMemberV8[] = [
     {
       id: 1,
       kind: 'frame',
@@ -184,8 +184,8 @@ function fixtureDocument(): ProjectDocumentV7 {
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION_V7,
-    guid: '0123456789012345678901' as ProjectDocumentV7['guid'],
+    formatVersion: FORMAT_VERSION_V8,
+    guid: '0123456789012345678901' as ProjectDocumentV8['guid'],
     name: 'P6.4 混合模型',
     units: 'SI',
     conventions: CONVENTIONS,
@@ -376,14 +376,14 @@ test('P322 units：未知值显式抛错，不静默按 m 回落', () => {
 test('precision：默认 6 位；显式给 2 位时按 mm 取整', () => {
   const doc = fixtureDocument()
   // 1/3 m 的框架用来观察取整（几何不在夹具里，单独造一份 joint + 构件）
-  const oneThird: DocumentMemberV7 = {
+  const oneThird: DocumentMemberV8 = {
     id: 99,
     kind: 'frame',
     joints: [1, 100],
     sectionId: FRAME_SECTION.id,
     materialId: C30.id,
   }
-  const withThird: ProjectDocumentV7 = {
+  const withThird: ProjectDocumentV8 = {
     ...doc,
     joints: [
       { id: 1, coords: [0, 0, 0] },
@@ -416,7 +416,7 @@ test('selection 范围：只导所选构件 + 两端 joint 都在所选结点上
 /* ───────────────────────────── 空 / 不可表达 / 畸形 ───────────────────────────── */
 
 test('空模型：0 图元、无图层、bbox=null、skipped=[]', () => {
-  const empty: ProjectDocumentV7 = {
+  const empty: ProjectDocumentV8 = {
     ...fixtureDocument(),
     joints: [],
     members: [],
@@ -432,7 +432,7 @@ test('空模型：0 图元、无图层、bbox=null、skipped=[]', () => {
 test('3 角点面：按 3 点闭合多段线导出（v7 允许 3 / 4 个 joint）', () => {
   const doc = fixtureDocument()
   const surface = doc.members.find((member) => member.id === 3)!
-  const three: DocumentMemberV7 = { ...surface, joints: [6, 7, 8] }
+  const three: DocumentMemberV8 = { ...surface, joints: [6, 7, 8] }
   const result = documentToDraftJson({ ...doc, members: [three] }, {})
   const polyline = result.entities.find((entity) => entity.kind === 'polyline')!
   assert.deepEqual(polyline.points, [0, 0, 4, 0, 4, 3, 0, 0])
@@ -441,7 +441,7 @@ test('3 角点面：按 3 点闭合多段线导出（v7 允许 3 / 4 个 joint�
 
 test('不可表达项进 skipped：坏 joints / 未知种类，不静默丢', () => {
   const doc = fixtureDocument()
-  const broken: ProjectDocumentV7 = {
+  const broken: ProjectDocumentV8 = {
     ...doc,
     // 两条非法 joint 条目：一条 id 非正整数，一条 id 重复。
     joints: [
@@ -457,7 +457,7 @@ test('不可表达项进 skipped：坏 joints / 未知种类，不静默丢', ()
       // joints 5 个（既不是 3/4，也不是 4/8）
       { id: 22, kind: 'surface', joints: [6, 7, 8, 9, 1], sectionId: 11, materialId: 1 },
       { id: 23, kind: 'solid', joints: [10, 11, 12, 13, 14], materialId: 1 },
-      { id: 24, kind: 'beam' as DocumentMemberV7['kind'], joints: [1, 2], materialId: 1 },
+      { id: 24, kind: 'beam' as DocumentMemberV8['kind'], joints: [1, 2], materialId: 1 },
       { id: 31, kind: 'link', joints: [1], stiffness: [1, 0, 0, 0, 0, 0] as SixDof },
     ],
   }
@@ -482,10 +482,10 @@ test('体块面进 skipped（线框已导出，面按面数计）', () => {
 })
 
 test('畸形文档（null / 缺数组）不抛异常，按空模型返回', () => {
-  const nullDoc = documentToDraftJson(null as unknown as ProjectDocumentV7, ALL_OPTIONS)
+  const nullDoc = documentToDraftJson(null as unknown as ProjectDocumentV8, ALL_OPTIONS)
   assert.deepEqual(nullDoc.entities, [])
   const malformed = documentToDraftJson(
-    { members: null, joints: 'bad' } as unknown as ProjectDocumentV7,
+    { members: null, joints: 'bad' } as unknown as ProjectDocumentV8,
     ALL_OPTIONS,
   )
   assert.deepEqual(malformed.entities, [])

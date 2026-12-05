@@ -4,8 +4,8 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CheckRegistry, CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { MaterialDef, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import { CheckRegistry, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { StructMaterial, ProjectDocument, FrameSection } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 import type {
   FillPlasticHingesOptions,
@@ -15,6 +15,7 @@ import type {
 } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { NormCnPlugin, PLASTIC_HINGE_CAPACITY_PROVIDER_ID } from './index.ts'
+import { v8Fixture } from './test-support.ts'
 
 /*
  * 容量提案三个方法在服务接口上是**可选能力**（早期测试替身不必实现）。
@@ -59,7 +60,7 @@ function capacityFill(
  * 这里不碰 femrs：只验证装配，不发求解。
  */
 
-const SECTION: FrameSectionDef = {
+const SECTION: FrameSection = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
@@ -67,7 +68,7 @@ const SECTION: FrameSectionDef = {
 }
 
 /** 材料名故意写成一个"看起来像牌号"的字符串：装配测试顺带钉住"不解析名字"。 */
-const STEEL: MaterialDef = { id: 2, name: 'Q355B', kind: 'steel', E: 2.06e11, nu: 0.3 }
+const STEEL: StructMaterial = { id: 2, name: 'Q355B', kind: 'steel', E: 2.06e11, nu: 0.3 }
 
 function document(): ProjectDocument {
   return {
@@ -112,7 +113,7 @@ test('只装 workbench：提案为空 + 说明缺 provider；回填显式失败'
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
   try {
-    ctx.structAnalysis.open(documentV7FromV6Shape(document()).document)
+    ctx.structAnalysis.open(v8Fixture(document()))
     assert.deepEqual(capacityProviders(ctx.structAnalysis), [])
 
     const proposals = capacityProposals(ctx.structAnalysis)
@@ -134,7 +135,7 @@ test('装 norm-cn：provider 登记进活表；回填写入一次编辑；注销
   const workbench = await ctx.plugin(structWorkbenchPlugin)
   const norm = await ctx.plugin(NormCnPlugin)
   try {
-    ctx.structAnalysis.open(documentV7FromV6Shape(document()).document)
+    ctx.structAnalysis.open(v8Fixture(document()))
     assert.deepEqual(
       capacityProviders(ctx.structAnalysis).map((provider) => provider.id),
       [PLASTIC_HINGE_CAPACITY_PROVIDER_ID],
@@ -145,7 +146,7 @@ test('装 norm-cn：provider 登记进活表；回填写入一次编辑；注销
     const withoutGrade = capacityProposals(ctx.structAnalysis)
     assert.deepEqual(withoutGrade.proposals, [])
     assert.match(withoutGrade.notes.join('\n'), /没有显式钢牌号/)
-    assert.match(withoutGrade.notes.join('\n'), /gradeByMaterial\[2\]/)
+    assert.match(withoutGrade.notes.join('\n'), /gradeByMaterial\["mat-2"\]/)
 
     const withGrade = capacityProposals(ctx.structAnalysis, {
       gradeByMaterial: { 2: 'Q355' },

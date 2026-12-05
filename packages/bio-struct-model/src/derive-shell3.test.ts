@@ -41,6 +41,7 @@ function triangleModel(patch: Partial<StructModel> = {}): StructModel {
     name: '三角面',
     frameSections: [],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [C30],
     members: [
       {
@@ -60,6 +61,7 @@ function quadModel(patch: Partial<StructModel> = {}): StructModel {
     name: '四角面',
     frameSections: [],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [C30],
     members: [
       {

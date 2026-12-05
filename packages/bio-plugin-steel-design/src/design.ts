@@ -29,11 +29,11 @@ import {
 import type {
   AnalysisModel,
   CaseResult,
-  DocumentMemberV7,
-  FrameSectionDef,
-  MaterialDef,
+  DocumentMemberV8,
+  FrameSection as DocumentFrameSection,
+  StructMaterial,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -88,7 +88,7 @@ export interface SteelDerivedModel {
  * workbench 包，基础结构包就不可能反向 import 本插件（解耦硬约束）。
  */
 export interface SteelAnalysisPort {
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
   result(): SteelAnalysisRun | undefined
   derivedModel(): SteelDerivedModel | undefined
 }
@@ -108,7 +108,7 @@ export class SteelDesignError extends Error {
 
 /** 单构件上下文（与组合无关）。 */
 interface MemberContext {
-  readonly member: DocumentMemberV7
+  readonly member: DocumentMemberV8
   /** 两端点（米）；由 v7 的 `member.joints` + `joints[].coords` 解析一次。 */
   readonly points: readonly [Point3, Point3]
   readonly name: string
@@ -168,7 +168,7 @@ function defaultCurves(
  */
 type JointCoordinates = ReadonlyMap<number, Point3>
 
-function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
+function jointCoordinatesOf(document: ProjectDocumentV8): JointCoordinates {
   const coords = new Map<number, Point3>()
   // 运行时文档可能来自手改 JSON：`joints` 不是数组时退化成"没有几何"，
   // 由 `memberEndPointsOf` 返回 undefined 并由调用方报可操作原因，不抛 TypeError。
@@ -180,7 +180,7 @@ function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
 /** 构件两端点坐标；拓扑不是恰好两个 joint 或引用悬空时返回 `undefined`。 */
 function memberEndPointsOf(
   coords: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
 ): readonly [Point3, Point3] | undefined {
   if (!Array.isArray(member.joints) || member.joints.length !== 2) return undefined
   const startJoint = member.joints[0]
@@ -199,30 +199,34 @@ function memberEndPointsOf(
  * 重复 id 时保留**第一个**，与 `Array.prototype.find` 的语义逐位一致。
  */
 interface DocumentIndex {
-  readonly sectionById: ReadonlyMap<number, FrameSectionDef>
-  readonly materialById: ReadonlyMap<number, MaterialDef>
+  readonly sectionById: ReadonlyMap<string, DocumentFrameSection>
+  readonly materialById: ReadonlyMap<string, StructMaterial>
 }
 
-function indexDocument(document: ProjectDocumentV7): DocumentIndex {
-  const sectionById = new Map<number, FrameSectionDef>()
+function indexDocument(document: ProjectDocumentV8): DocumentIndex {
+  const sectionById = new Map<string, DocumentFrameSection>()
   for (const section of document.frameSections) {
     if (!sectionById.has(section.id)) sectionById.set(section.id, section)
   }
-  const materialById = new Map<number, MaterialDef>()
+  const materialById = new Map<string, StructMaterial>()
   for (const material of document.materials) {
     if (!materialById.has(material.id)) materialById.set(material.id, material)
   }
   return { sectionById, materialById }
 }
 
-function findFrameSection(index: DocumentIndex, member: DocumentMemberV7): FrameSectionDef | undefined {
+function findFrameSection(index: DocumentIndex, member: DocumentMemberV8): DocumentFrameSection | undefined {
   if (member.sectionId === undefined) return undefined
   return index.sectionById.get(member.sectionId)
 }
 
-function findMaterial(index: DocumentIndex, member: DocumentMemberV7): MaterialDef | undefined {
-  if (member.materialId === undefined) return undefined
-  return index.materialById.get(member.materialId)
+/** v8：材料由截面 parts 承载（构件没有 materialId）；取参考材料。 */
+function findMaterial(index: DocumentIndex, member: DocumentMemberV8): StructMaterial | undefined {
+  const section = findFrameSection(index, member)
+  if (section === undefined || section.parts.length === 0) return undefined
+  const referenceId =
+    section.composite?.referenceMaterialId ?? section.parts[0]!.materialId
+  return index.materialById.get(referenceId)
 }
 
 function lengthOfPoints(points: readonly [Point3, Point3] | undefined): number | undefined {
@@ -232,11 +236,11 @@ function lengthOfPoints(points: readonly [Point3, Point3] | undefined): number |
   return Number.isFinite(length) && length > 0 ? length : undefined
 }
 
-function lengthOf(coords: JointCoordinates, member: DocumentMemberV7): number | undefined {
+function lengthOf(coords: JointCoordinates, member: DocumentMemberV8): number | undefined {
   return lengthOfPoints(memberEndPointsOf(coords, member))
 }
 
-function roleOf(coords: JointCoordinates, member: DocumentMemberV7): 'column' | 'beam' {
+function roleOf(coords: JointCoordinates, member: DocumentMemberV8): 'column' | 'beam' {
   const points = memberEndPointsOf(coords, member)
   if (points === undefined) return 'beam'
   const [a, b] = points
@@ -270,7 +274,7 @@ function sectionSpecKey(spec: { readonly shape: string; readonly params: Readonl
 
 /** 由文档截面 / 覆盖截面解析设计截面（带缓存）。 */
 function resolveSection(
-  documentSection: FrameSectionDef | undefined,
+  documentSection: DocumentFrameSection | undefined,
   override: { readonly shape: 'h' | 'box' | 'ring'; readonly params: Readonly<Record<string, number>> } | null,
   cache: SectionCache,
 ): SectionResolution {
@@ -297,12 +301,12 @@ function resolveSection(
 
 /** 解析材料 → 牌号、fy/f、E。 */
 function resolveSteel(
-  material: MaterialDef | undefined,
+  material: StructMaterial | undefined,
 ): { readonly ok: true; readonly strength: SteelStrength; readonly grade: string; readonly E: number; readonly warnings: readonly string[] } | { readonly ok: false; readonly reason: string } {
   if (material === undefined) {
     return {
       ok: false,
-      reason: '构件没有引用材料（materialId 缺失或指向不存在的材料）；请先指定钢结构材料。',
+      reason: '构件引用的截面不存在或其 parts 没有可解析的材料；v8 的材料由截面 parts 承载（构件没有 materialId）。请先给截面指定钢结构材料。',
     }
   }
   if (material.kind !== 'steel') {
@@ -313,14 +317,16 @@ function resolveSteel(
         'GB 50017-2017 压弯/拉弯验算只适用于钢结构构件。混凝土构件请用混凝土规范插件。',
     }
   }
-  const grade = normalizeSteelGrade(material.name)
+  // v8 材料对象有独立的 grade（ADR-0059 §1）；不从材料名解析牌号。
+  const grade = typeof material.grade === 'string' ? normalizeSteelGrade(material.grade) : undefined
   if (grade === undefined) {
     return {
       ok: false,
       reason:
-        `材料「${material.name}」不是首版支持的钢材牌号；` +
+        `材料「${material.name}」没有首版支持的钢材牌号（grade）：` +
         '首版只收录 Q235 / Q355 / Q390 / Q420（可写 Q355B 这类质量等级后缀）。' +
-        'Q345 旧牌号请改为 Q355（GB/T 1591-2018 已取代；fy 差 10 MPa 不能猜）。',
+        'v8 材料请把牌号写进 `grade` 字段；Q345 旧牌号请改为 Q355' +
+        '（GB/T 1591-2018 已取代；fy 差 10 MPa 不能猜）。',
     }
   }
   const warnings: string[] = []
@@ -330,10 +336,12 @@ function resolveSteel(
   if (first === undefined) {
     return { ok: false, reason: `牌号 ${grade} 在表 4.4.1 里查不到` }
   }
+  // v8 的 elastic.E 是 kPa；设计内部一律 Pa。
+  const rawE = typeof material.elastic?.E === 'number' ? material.elastic.E * 1000 : Number.NaN
   const E =
-    typeof material.E === 'number' && Number.isFinite(material.E) && material.E > 0
-      ? material.E
-      : (warnings.push(`材料「${material.name}」缺有效 E，按 GB 50017-2017 表 4.4.2 取 2.06e11 Pa`),
+    Number.isFinite(rawE) && rawE > 0
+      ? rawE
+      : (warnings.push(`材料「${material.name}」缺有效 elastic.E，按 GB 50017-2017 表 4.4.2 取 2.06e11 Pa`),
         STEEL_ELASTIC_MODULUS)
   return { ok: true, strength: first, grade, E, warnings }
 }
@@ -495,7 +503,7 @@ function checkMemberAt(
 function prepareMember(
   index: DocumentIndex,
   coords: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   state: SteelSidecar,
   warnings: string[],
   highRise: boolean,
@@ -687,7 +695,7 @@ export function runSteelDesign(
   state: SteelSidecar,
   options: RunDesignOptions = {},
 ): SteelDesignResult {
-  let document: ProjectDocumentV7
+  let document: ProjectDocumentV8
   try {
     document = analysis.document()
   } catch (error) {
@@ -1127,7 +1135,7 @@ export function runSteelDesign(
 
 /** 构件摘要（`GET /api/steel/state` 用；不依赖求解结果）。 */
 export function memberSummaries(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   state: SteelSidecar,
 ): readonly import('./types.ts').SteelMemberSummary[] {
   const result: import('./types.ts').SteelMemberSummary[] = []

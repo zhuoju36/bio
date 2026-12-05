@@ -108,16 +108,18 @@ import type {
   CheckResult,
   CheckSpec,
   DocumentLoadCombination,
-  DocumentMemberV7,
+  DocumentMemberV8,
   ElementLocalEndForces,
-  FrameSectionDef,
-  MaterialDef,
+  FrameSection,
+  StructMaterial,
   MetricTarget,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { elasticMomentCapacityOutcome, plasticMomentCapacityOutcome } from './capacity.ts'
+import { normSectionOf, normThicknessOf } from './section-view.ts'
+import type { NormSection } from './section-view.ts'
 import type { MomentCapacity } from './capacity.ts'
 import {
   listSteelGrades,
@@ -134,7 +136,7 @@ import {
  */
 type JointCoordinates = ReadonlyMap<number, Point3>
 
-export function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
+export function jointCoordinatesOf(document: ProjectDocumentV8): JointCoordinates {
   const coords = new Map<number, Point3>()
   // 运行时文档可能来自手改 JSON：`joints` 不是数组时退化成"没有几何"，
   // 由 `memberEndPointsOf` / 判据返回 skipped 原因，不抛 TypeError。
@@ -146,7 +148,7 @@ export function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinate
 /** 构件两端点坐标；拓扑不是恰好两个 joint 或引用悬空时返回 `undefined`。 */
 function memberEndPointsOf(
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
 ): readonly [Point3, Point3] | undefined {
   if (!Array.isArray(member.joints) || member.joints.length !== 2) return undefined
   const startJoint = member.joints[0]
@@ -593,7 +595,7 @@ type ElementMatch = ElementMatchSuccess | { readonly ok: false; readonly reason:
  */
 function elementOfMember(
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   model: AnalysisModel,
   coords: ReadonlyMap<number, readonly [number, number, number]>,
 ): ElementMatch {
@@ -606,8 +608,8 @@ function elementOfMember(
   }
   const [p0, p1] = points
   const sectionId = member.sectionId
-  if (typeof sectionId !== 'number') {
-    return { ok: false, reason: `构件 ${member.id} 没有 sectionId，无法在分析模型里按 sectionId 定位对应单元。` }
+  if (typeof sectionId !== 'string' || sectionId.trim() === '') {
+    return { ok: false, reason: `构件 ${member.id} 没有 sectionId（v8 是字符串 id），无法在分析模型里按 sectionId 定位对应单元。` }
   }
 
   const matches: number[] = []
@@ -618,7 +620,7 @@ function elementOfMember(
     const elementSectionId = isRecord(props) ? props['sectionId'] : undefined
     // sectionId 是"当存在时"的额外约束：自定义 DerivationRules 不一定写它，
     // 而端点几何已经足够定位常截面构件。写错 sectionId 的单元则必须排除。
-    if (elementSectionId !== undefined && elementSectionId !== sectionId) continue
+    if (elementSectionId !== undefined && String(elementSectionId) !== sectionId) continue
     const nodeI = element.nodes[0]
     const nodeJ = element.nodes[1]
     if (typeof nodeI !== 'number' || typeof nodeJ !== 'number') continue
@@ -665,7 +667,7 @@ interface BendingSegment {
   readonly endAt: number
   /** 单元两结点间距（m）：跨内弯矩重建的跨度。 */
   readonly elementLength: number
-  readonly section: FrameSectionDef
+  readonly section: FrameSection | NormSection
   readonly sectionSource: SegmentSectionSource
   readonly capacity: MomentCapacity
   readonly capacityInputs: Readonly<Record<string, unknown>>
@@ -686,9 +688,9 @@ type BendingSegmentPlan =
 function bendingSegments(
   ctx: CheckContext,
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   coords: ReadonlyMap<number, readonly [number, number, number]>,
-  material: MaterialDef,
+  material: StructMaterial,
   grade: string,
 ): BendingSegmentPlan {
   const map = ctx.memberElements
@@ -727,9 +729,9 @@ function bendingSegments(
 function fallbackSingleSegment(
   ctx: CheckContext,
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   coords: ReadonlyMap<number, readonly [number, number, number]>,
-  material: MaterialDef,
+  material: StructMaterial,
   grade: string,
 ): BendingSegmentPlan {
   const missingMappingNote =
@@ -801,10 +803,10 @@ function fallbackSingleSegment(
 function constantSectionSegments(
   ctx: CheckContext,
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   ids: readonly number[],
   coords: ReadonlyMap<number, readonly [number, number, number]>,
-  material: MaterialDef,
+  material: StructMaterial,
   grade: string,
 ): BendingSegmentPlan {
   const section = sectionOf(ctx.document, member)
@@ -848,10 +850,10 @@ function constantSectionSegments(
 function taperedSegments(
   ctx: CheckContext,
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   ids: readonly number[],
   coords: ReadonlyMap<number, readonly [number, number, number]>,
-  material: MaterialDef,
+  material: StructMaterial,
   grade: string,
 ): BendingSegmentPlan {
   const plan = taperPlanOf(member, ctx.document)
@@ -918,13 +920,13 @@ function taperedSegments(
 
 interface TaperPlanStation {
   readonly at: number
-  readonly section: FrameSectionDef
+  readonly section: FrameSection
 }
 
 interface TaperPlanSegment {
   readonly startAt: number
   readonly endAt: number
-  readonly section: FrameSectionDef
+  readonly section: FrameSection | NormSection
 }
 
 type TaperPlanResult =
@@ -946,8 +948,8 @@ type TaperPlanResult =
  * 可操作的 `reason` 让判据产出 `skipped`（ADR-0018 §八：不许静默）。
  */
 function taperPlanOf(
-  member: DocumentMemberV7,
-  document: ProjectDocumentV7,
+  member: DocumentMemberV8,
+  document: ProjectDocumentV8,
 ): TaperPlanResult {
   const rawTaper: unknown = member.taper
   if (!isRecord(rawTaper)) {
@@ -998,7 +1000,7 @@ function taperPlanOf(
       }
     }
     const sectionId = rawStation['sectionId']
-    if (typeof sectionId !== 'number' || !Number.isInteger(sectionId) || sectionId <= 0) {
+    if (typeof sectionId !== 'string' || sectionId.trim() === '') {
       return {
         ok: false,
         reason: `构件 ${member.id} 的 taper.stations[${index}].sectionId=${describeValue(sectionId)} 不是正整数截面 id。`,
@@ -1102,59 +1104,52 @@ function taperPlanOf(
  * 文档侧唯一重建，因此这里显式失败并给出改法——不猜一个等效截面。
  */
 function interpolateTaperSection(
-  a: FrameSectionDef,
-  b: FrameSectionDef,
+  a: FrameSection,
+  b: FrameSection,
   localT: number,
   label: string,
-): { readonly ok: true; readonly section: FrameSectionDef } | { readonly ok: false; readonly reason: string } {
+): { readonly ok: true; readonly section: NormSection } | { readonly ok: false; readonly reason: string } {
   const aName = sectionNameOf(a)
   const bName = sectionNameOf(b)
-  if (a.shape !== b.shape) {
+  const aView = normSectionOf(a)
+  const bView = normSectionOf(b)
+  if (!aView.ok || !bView.ok) {
     return {
       ok: false,
       reason:
-        `${label}：两端截面形状不同（${String(a.shape)} / ${String(b.shape)}），派生会改为` +
+        `${label}：桩号截面无法转换为规范几何视图（` +
+        `${aView.ok ? 'i 端可解析' : aView.reason}；${bView.ok ? 'j 端可解析' : bView.reason}）。` +
+        '组合截面 / 钢筋层截面不支持变截面插值。',
+    }
+  }
+  const aSection = aView.section
+  const bSection = bView.section
+  if (aSection.shape !== bSection.shape) {
+    return {
+      ok: false,
+      reason:
+        `${label}：两端截面形状不同（${aSection.shape} / ${bSection.shape}），派生会改为` +
         '线性插值截面特性（A/Iu/Iv/J）的近似路径；该段 W 不是文档里任何截面的 W，' +
         '判据无法唯一重建。请改用 stepped，或让两端同形状并补齐相同的尺寸参数。',
     }
   }
-  if (a.shape === 'composite' || a.shape === 'polygon') {
-    return {
-      ok: false,
-      reason:
-        `${label}：截面形状是 ${String(a.shape)}，派生对这类截面走"线性插值截面特性"近似；` +
-        '判据无法从文档侧唯一重建该段 W（不猜），请改用 stepped 或显式常截面构件。',
-    }
-  }
-  if (a.properties !== undefined || b.properties !== undefined) {
-    return {
-      ok: false,
-      reason:
-        `${label}：桩号截面「${aName}」/「${bName}」给出了显式 properties，派生会改为` +
-        '线性插值截面特性的近似路径；判据无法从文档侧唯一重建该段 W（不猜）。' +
-        '请改用 stepped，或让两端都不写 properties 以走尺寸插值路径。',
-    }
-  }
-  const aParams = sectionParamsOf(a)
-  const bParams = sectionParamsOf(b)
-  if (aParams === undefined || bParams === undefined) {
-    return { ok: false, reason: `${label}：桩号截面的 params 不是对象，无法插值尺寸。` }
-  }
+  const aParams = aSection.params
+  const bParams = bSection.params
   const keysA = Object.keys(aParams).sort()
   const keysB = Object.keys(bParams).sort()
   if (keysA.length !== keysB.length || keysA.some((key, index) => key !== keysB[index])) {
     return {
       ok: false,
       reason:
-        `${label}：两端截面同为 ${String(a.shape)}，但 params 的键不同` +
+        `${label}：两端截面同为 ${aSection.shape}，但尺寸参数的键不同` +
         `（${keysA.join(' / ') || '空'} vs ${keysB.join(' / ') || '空'}）；` +
         '同形状尺寸插值要求两端给出同一组尺寸键。请补齐缺失的尺寸，或改用 stepped。',
     }
   }
   const params: Record<string, number> = {}
   for (const key of keysA) {
-    const start: unknown = aParams[key]
-    const end: unknown = bParams[key]
+    const start = aParams[key]
+    const end = bParams[key]
     if (
       typeof start !== 'number' ||
       !Number.isFinite(start) ||
@@ -1164,42 +1159,27 @@ function interpolateTaperSection(
       return {
         ok: false,
         reason:
-          `${label}：params.${key} 不是有限数值（${describeValue(start)} / ${describeValue(end)}）；` +
+          `${label}：尺寸参数 ${key} 不是有限数值（${describeValue(start)} / ${describeValue(end)}）；` +
           '尺寸是米制有限数，无法插值。',
       }
     }
     params[key] = start + (end - start) * localT
   }
 
-  // 主轴转角不做沿杆长插值（派生 `sharedPrincipalAngle` 同口径）：两端都不写
-  // 时由形状公式算；只写一端或两端不同则没有唯一含义，显式失败。
-  const aAngle = a.principalAngle
-  const bAngle = b.principalAngle
-  let principalAngle: number | undefined
-  if (aAngle === undefined && bAngle === undefined) {
-    principalAngle = undefined
-  } else if (aAngle === undefined || bAngle === undefined || aAngle !== bAngle) {
-    return {
-      ok: false,
-      reason:
-        `${label}：两端截面的 principalAngle 不一致` +
-        `（${describeValue(aAngle)} / ${describeValue(bAngle)}）；变截面不支持主轴转角沿杆长插值。` +
-        '请两端都写同一个角，或两端都省略。',
-    }
-  } else {
-    principalAngle = aAngle
-  }
-
+  const thickness = normThicknessOf(aSection.shape, params)
   return {
     ok: true,
     section: {
-      id: a.id,
+      id: aSection.id,
       // 名字写明是插值得到的截面（与派生 `taperSectionAtMidpoint` 同名），
       // 计算书里能一眼看出"这一段不是文档里的某个截面"。
       name: `${aName} → ${bName}`,
-      shape: a.shape,
+      shape: aSection.shape,
       params,
-      ...(principalAngle === undefined ? {} : { principalAngle }),
+      principalAngle: 0,
+      ...(thickness === undefined
+        ? {}
+        : { thicknessMm: thickness.mm, thicknessBasis: thickness.basis }),
     },
   }
 }
@@ -1247,7 +1227,7 @@ function locateFrameElement(
   joints: JointCoordinates,
   model: AnalysisModel,
   coords: ReadonlyMap<number, readonly [number, number, number]>,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   elementId: number,
 ): FrameElementLocationResult {
   const element = findModelElement(model, elementId)
@@ -1338,7 +1318,7 @@ function locateFrameElement(
 /** 构件轴线（`points[0] → points[1]`）；端点重合时无法投影。 */
 function memberAxis(
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
 ): { readonly ok: true; readonly origin: readonly [number, number, number]; readonly direction: readonly [number, number, number]; readonly lengthSquared: number } | { readonly ok: false; readonly reason: string } {
   const points = memberEndPointsOf(joints, member)
   if (points === undefined) {
@@ -2476,7 +2456,7 @@ function combinationFactors(combination: DocumentLoadCombination): FactorsResult
 }
 
 /** 斜主轴截面跳过的统一原因（单轴 |M|/(W·f) 会漏掉 Iyz 耦合）。 */
-function obliquePrincipalAngleReason(section: FrameSectionDef, principalAngle: number): string {
+function obliquePrincipalAngleReason(section: FrameSection | NormSection, principalAngle: number): string {
   return (
     `截面 ${sectionNameOf(section)} 的主轴相对轮廓轴转 ${(principalAngle * 180 / Math.PI).toFixed(3)}°：` +
     '本判据是单轴 |M|/(W·f)，会漏掉 Iyz 耦合（斜交弯曲），不能当设计值。' +
@@ -2605,7 +2585,7 @@ type AxisAlignment = { readonly ok: true } | { readonly ok: false; readonly reas
  * 斜杆的局部 z 与"全局竖直的截面 v 轴"不重合；`beta ≠ 0` 时 u/v 相对
  * 局部 y/z 转过一个角。两种情况都需要投影/耦合矩阵，本判据不猜。
  */
-export function hingeAxesAlignment(joints: JointCoordinates, member: DocumentMemberV7): AxisAlignment {
+export function hingeAxesAlignment(joints: JointCoordinates, member: DocumentMemberV8): AxisAlignment {
   const beta = member.beta
   if (typeof beta === 'number' && Number.isFinite(beta) && beta !== 0) {
     return {
@@ -2653,7 +2633,7 @@ export function hingeAxesAlignment(joints: JointCoordinates, member: DocumentMem
  * "支撑 / 桁架"这种角色，"什么时候只受轴力"由端的释放表达。释放写法畸形时
  * 返回 `false`（由文档校验 / 派生显式失败，检查插件不替它猜）。
  */
-function isAxialOnlyFrame(member: DocumentMemberV7): boolean {
+function isAxialOnlyFrame(member: DocumentMemberV8): boolean {
   const releases: unknown = member.releases
   if (!isRecord(releases)) return false
   for (const end of ['i', 'j'] as const) {
@@ -2665,7 +2645,7 @@ function isAxialOnlyFrame(member: DocumentMemberV7): boolean {
 }
 
 /** 不在本插件验算范围的构件（面 / 体块）计数。 */
-function outOfScopeMembers(document: ProjectDocumentV7): {
+function outOfScopeMembers(document: ProjectDocumentV8): {
   readonly surface: number
   readonly solid: number
   readonly total: number
@@ -2694,78 +2674,85 @@ function outOfScopeNote(counts: { readonly surface: number; readonly solid: numb
   )
 }
 
-function membersOfKind(document: ProjectDocumentV7, kind: string): readonly DocumentMemberV7[] {
+function membersOfKind(document: ProjectDocumentV8, kind: string): readonly DocumentMemberV8[] {
   const members = document.members
   if (!Array.isArray(members)) return []
-  return members.filter((member): member is DocumentMemberV7 => isRecord(member) && member['kind'] === kind)
+  return members.filter((member): member is DocumentMemberV8 => isRecord(member) && member['kind'] === kind)
 }
 
-function membersWithPlasticHinge(document: ProjectDocumentV7): readonly DocumentMemberV7[] {
+function membersWithPlasticHinge(document: ProjectDocumentV8): readonly DocumentMemberV8[] {
   const members = document.members
   if (!Array.isArray(members)) return []
-  return members.filter((member): member is DocumentMemberV7 => isRecord(member) && member['plasticHinge'] !== undefined)
+  return members.filter((member): member is DocumentMemberV8 => isRecord(member) && member['plasticHinge'] !== undefined)
 }
 
-function sectionOf(document: ProjectDocumentV7, member: DocumentMemberV7): FrameSectionDef | undefined {
+function sectionOf(document: ProjectDocumentV8, member: DocumentMemberV8): FrameSection | undefined {
   const id = member.sectionId
-  if (typeof id !== 'number') return undefined
-  return sectionById(document, id)
+  if (typeof id === 'string') return sectionById(document, id)
+  // 变截面构件的 sectionId 可以省略（截面来自桩号）；材料解析与"缺截面"提示
+  // 需要一条参考截面，取第一个桩号的截面。
+  const station = member.taper?.stations[0]
+  return station === undefined ? undefined : sectionById(document, station.sectionId)
 }
 
-function sectionById(document: ProjectDocumentV7, id: number): FrameSectionDef | undefined {
-  // 强度验算只针对框架构件：截面只在 frameSections 里查（ADR-0045）。
-  // 面截面没有 A/Iu/Iv/J，即使有同号 id 也不该出现在这里。
+function sectionById(document: ProjectDocumentV8, id: string): FrameSection | undefined {
+  // 强度验算只针对框架构件：截面只在 frameSections 里查（ADR-0059 三族分开）。
   if (!Array.isArray(document.frameSections)) return undefined
   return document.frameSections.find((section) => isRecord(section) && section['id'] === id)
 }
 
 /** 截面显示名：畸形 name 也要能写出可读的追溯文本。 */
-function sectionNameOf(section: FrameSectionDef): string {
+function sectionNameOf(section: { readonly id: string; readonly name: string }): string {
   return typeof section.name === 'string' && section.name.trim() !== ''
     ? section.name
-    : `截面 #${String(section.id)}`
-}
-
-function sectionParamsOf(section: FrameSectionDef): Readonly<Record<string, unknown>> | undefined {
-  const params: unknown = section.params
-  return isRecord(params) ? params : undefined
-}
-
-function materialOf(document: ProjectDocumentV7, member: DocumentMemberV7): MaterialDef | undefined {
-  const id = member.materialId
-  if (typeof id !== 'number' || !Array.isArray(document.materials)) return undefined
-  return document.materials.find((material) => isRecord(material) && material['id'] === id)
+    : `截面 ${section.id}`
 }
 
 /**
- * 材料名 → 规范化基牌号（` q355b ` → `Q355`）。
+ * 构件材料的解析：v8 材料由截面 parts 承载（构件没有 `materialId`）。
  *
- * 本判据的牌号来源是**材料名**（`MaterialDef` 没有独立的牌号字段）：材料名在这里
- * 就是牌号，`name` 为空才是"没有牌号"。
- *
- * 解析规则与 `capacity-proposals.ts` 的显式 `gradeByMaterial` **共用**
- * `strengths.ts#normalizeSteelGrade`：`Q235/Q345/Q355/Q390/Q420/Q460`，可带
- * A–E 质量等级、大小写与空格不敏感。认不出的名字**原样返回**，由 `capacity.ts`
- * 的规范表查不到时给出"不在表里 + 可用牌号"的可操作原因——不在这一层做近似匹配
- * （`Q356` 不能猜成 `Q355`）。
+ * - 均匀截面：取唯一 part 的 `materialId`；
+ * - 组合截面：取 `composite.referenceMaterialId ?? parts[0].materialId` 作为
+ *   **参考材料**（只用于写原因 / 识别钢/混），承载力函数会显式拒绝组合截面；
+ * - 体块（solid）不走本判据（`frames` 只含 `kind:'frame'`）。
  */
-function gradeOf(material: MaterialDef): string {
-  const name = typeof material.name === 'string' ? material.name.trim() : ''
-  if (name === '') return ''
-  return normalizeSteelGrade(name) ?? name
+function materialOf(document: ProjectDocumentV8, member: DocumentMemberV8): StructMaterial | undefined {
+  const section = sectionOf(document, member)
+  if (section === undefined || !Array.isArray(document.materials)) return undefined
+  const referenceId =
+    section.composite?.referenceMaterialId ??
+    (section.parts.length > 0 ? section.parts[0]!.materialId : undefined)
+  if (typeof referenceId !== 'string') return undefined
+  return document.materials.find((material) => isRecord(material) && material['id'] === referenceId)
 }
 
-function missingSectionReason(member: DocumentMemberV7): string {
+/**
+ * 材料 → 规范化基牌号（` q355b ` → `Q355`）。
+ *
+ * v8 材料对象有独立的 `grade` 字段（ADR-0059 §1），**只认它**：材料名是给人看的
+ * 文案，从名字里挖牌号会让"改个名字"改变承载力。解析规则与
+ * `capacity-proposals.ts` 的显式 `gradeByMaterial` 共用
+ * `strengths.ts#normalizeSteelGrade`；认不出的牌号原样返回，由规范表给出
+ * "不在表里 + 可用牌号"的可操作原因。
+ */
+function gradeOf(material: StructMaterial): string {
+  const grade = typeof material.grade === 'string' ? material.grade.trim() : ''
+  if (grade === '') return ''
+  return normalizeSteelGrade(grade) ?? grade
+}
+
+function missingSectionReason(member: DocumentMemberV8): string {
   return (
     `构件 ${member.id} 的 sectionId=${describeNumber(member.sectionId)} 在文档里找不到对应截面：` +
-    '没有截面就没有 Wpl/W，无法验算。请补上 FrameSectionDef 或把构件改引用到已有截面。'
+    '没有截面就没有 Wpl/W，无法验算。请补上 FrameSection 或把构件改引用到已有截面。'
   )
 }
 
-function missingMaterialReason(member: DocumentMemberV7): string {
+function missingMaterialReason(member: DocumentMemberV8): string {
   return (
-    `构件 ${member.id} 的 materialId=${describeNumber(member.materialId)} 在文档里找不到对应材料：` +
-    '没有材料就没有钢牌号，也就没有 fy / f。请在材料表里补上定义。'
+    `构件 ${member.id} 引用截面的 parts（或组合截面的参考材料）在 materials[] 里找不到对应材料：` +
+    '没有材料就没有钢牌号，也就没有 fy / f。请补上材料定义或修正 part.materialId。' +
+    '（v8 的构件没有 materialId，材料由截面 parts 承载。）'
   )
 }
 

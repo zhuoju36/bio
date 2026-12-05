@@ -66,7 +66,7 @@ import type {
   DocumentLoadCombination,
   LoadCaseKind,
   LoadPatternV7,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 // 空类型导入：`ctx.structCombinationGenerators` 的类型由 workbench 的
 // `declare module 'cordis'` 提供。`import type` 在运行时被擦除，所以本插件
@@ -225,7 +225,7 @@ function describeMissing(missing: readonly LoadPatternV7[]): string {
  * 顺序稳定：基本组合按**文档里可变样式的顺序**逐条，然后标准组合，最后准永久组合。
  * 同样输入给同样顺序，生成结果才能 diff。
  */
-function generate(doc: ProjectDocumentV7): CombinationGeneration {
+function generate(doc: ProjectDocumentV8): CombinationGeneration {
   const notes: string[] = [COEFFICIENT_NOTE]
   const problems: string[] = []
 

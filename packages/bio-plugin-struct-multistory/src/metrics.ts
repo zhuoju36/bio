@@ -53,7 +53,7 @@ import type {
   MetricSkip,
   MetricSpec,
   MetricTarget,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -66,7 +66,7 @@ export const STOREY_MEMBER_COUNT_METRIC_ID = 'storey.member-count'
 export const STOREY_DRIFT_RATIO_METRIC_ID = 'storey.drift-ratio'
 
 /** 文档里的楼层分组（保持文档顺序；`order` 由模型树负责排序）。 */
-export function storeyGroups(doc: ProjectDocumentV7): readonly GroupV7[] {
+export function storeyGroups(doc: ProjectDocumentV8): readonly GroupV7[] {
   return doc.groups.filter((group) => group.kind === storeyKind.kind)
 }
 
@@ -149,7 +149,7 @@ export const storeyDriftRatioMetric: MetricSpec = {
  * 验算插件拿不到求解器的原文，只能按这个名字 join。
  */
 export function storeyDriftRatios(
-  doc: ProjectDocumentV7,
+  doc: ProjectDocumentV8,
   model: AnalysisModel,
   result: SolveResult,
 ): readonly MetricResult[] {

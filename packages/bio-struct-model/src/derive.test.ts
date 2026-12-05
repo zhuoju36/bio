@@ -13,7 +13,6 @@ import {
   FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
   SHELL4_ELEMENT_TYPE,
-  StructSpecializationRegistry,
   frameAxes,
   hashAnalysisModel,
   hashStagedAnalysis,
@@ -25,6 +24,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   CaseType,
+  CoordinateMemberV8,
   NonlinearStaticCaseSpec,
   AnalysisModel,
   DocumentLoadCase,
@@ -33,11 +33,9 @@ import type {
   LoadPattern,
   StructMaterial,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
   FrameSection,
   SurfaceSection,
-  SectionProperties,
   Support,
   LocalAxes,
   SurfaceLoad,
@@ -49,7 +47,6 @@ import {
   materialOf,
   rectFrameSection,
   rectSurfaceSection,
-  solidSection,
 } from './test-support.ts'
 import {
   DEFAULT_RULES,
@@ -80,10 +77,12 @@ function specOf(
 }
 import { dot, projectPrincipalMoments } from './section.ts'
 import type { Vector3 } from './section.ts'
+import { resolveStructMaterial } from './section-props.ts'
 import { StructModelStore } from './store.ts'
+import type { TestDocument } from './test-support.ts'
 
 /**
- * 派生：`ProjectDocument` 形状的工程模型 → `AnalysisModel`（只有 nodes + elements）。
+ * 派生：`TestDocument` 形状的工程模型 → `AnalysisModel`（只有 nodes + elements）。
  *
  * 截面/材料一律走定义引用（ADR-0017 §六）：这里每个夹具都带 `sections`/`materials`，
  * 构件只给 `sectionId`/`materialId`。缺引用、缺属性一律显式失败，不猜值。
@@ -117,6 +116,7 @@ function portalFrame(): StructModel {
     name: '门式刚架',
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     members: [
       {
@@ -200,6 +200,7 @@ test('派生：容差内的坐标视为同一点', () => {
     name: '容差',
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 'sec-4', points: [[0, 0, 0], [0, 0, 4]] },
@@ -364,6 +365,7 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
     name: '逐位基准',
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 'sec-5', points: [[0, 0, 4], [6, 0, 4]] }],
   }
@@ -385,6 +387,7 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
     name: '逐位基准',
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 'sec-4', points: [[0, 0, 0], [0, 0, 4]] }],
   }
@@ -1661,7 +1664,7 @@ test('导荷（双向板 + 变截面梁）：桩号与导荷折点取并集，�
             },
           }
         : member,
-    ),
+    ) as readonly CoordinateMemberV8[],
   }
   const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
   const tapered = result.memberToElements.get(2)
@@ -2415,7 +2418,6 @@ test(
     )
   },
 )
-
 
 // ── 分析类型进 IR（v10） ──────────────────────────────────────────
 
@@ -4093,7 +4095,6 @@ test('派生：确定性随机右手正交基逐一透传，JSON 往返后不漂
   }
 })
 
-
 /* ─────────── 文档层时程输入（timeSeries）→ IR（v15）─────────── */
 
 /**
@@ -4618,7 +4619,7 @@ test('派生：linear 下同一块板带温度荷载 → 正常派生到线性 s
 function strainDocument(
   loads: readonly unknown[],
   options: { readonly factor?: number; readonly analysis?: 'linear-static' | 'nonlinear-static' } = {},
-): ProjectDocument {
+): TestDocument {
   const base = fullDocumentWithPatternKind('temperature')
   const analysis = options.analysis ?? 'linear-static'
   const loadsForCase = [{ pattern: firstPattern(base).name, factor: options.factor ?? 1 }]
@@ -4699,7 +4700,7 @@ test('派生：nonlinear-static 下梁柱是共旋单元 → 应变显式失败�
 
 test('派生：非 frame 构件带应变 → 显式拒绝（strain-element-unsupported）', () => {
   const base = fullDocumentWithPatternKind('temperature')
-  const surfaceDoc: ProjectDocument = {
+  const surfaceDoc: TestDocument = {
     ...base,
     members: [
       ...base.members,
@@ -4767,8 +4768,6 @@ test('变截面：单构件总段数 > 256 → 派生显式失败（桩号与份
   )
   assert.equal(result.model.elements.length, 256, '5 桩号 × 64 份 = 256 段，允许')
 })
-
-
 
 function orientedCantilever(member: Record<string, unknown> = {}): StructModel {
   return {
@@ -5018,12 +5017,7 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
   )
 
   // 板 / 墙：beta 与 offsets 都没有对应的自由度；派生入口再拦一次。
-  const shellSection: FrameSection = {
-    id: 34,
-    name: '板厚 200',
-    shape: 'rect',
-    params: { thickness: 0.2 },
-  }
+  const shellSection = rectSurfaceSection('sec-34', '板厚 200', ORIENT_MATERIAL.id, 0.2)
   for (const patch of [{ beta: 0.2 }, { offsets: { i: [0.1, 0, 0] } }]) {
     assert.throws(
       () =>
@@ -5039,7 +5033,7 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
           } as unknown as StructMember,
           {
             section: shellSection,
-            material: ORIENT_MATERIAL,
+            material: resolveStructMaterial(ORIENT_MATERIAL),
             materials: new Map(),
             analysisType: 'linear',
             nonlinearity: 'geometric',
@@ -5296,7 +5290,7 @@ test('派生：非法 alpha / 容量 / 非对象 plasticHinge → 显式失败�
 /* ──────────────── 锁死修复：能打开、不能算（两级分层的验收） ──────────────── */
 
 /**
- * 一份**完整、自洽**的 `ProjectDocument`：门式刚架 + 一条被工况 11（再被组合 12）
+ * 一份**完整、自洽**的 `TestDocument`：门式刚架 + 一条被工况 11（再被组合 12）
  * 引用的荷载样式 10，样式种类由参数决定。
  *
  * 与 `portalFrame()` 的区别：这是 `StructModelStore.from()` 打开的真实文档形状
@@ -5304,7 +5298,7 @@ test('派生：非法 alpha / 容量 / 非对象 plasticHinge → 显式失败�
  * 本次缺陷正是"文档校验"与"派生"两层混用造成的：同一份文档，打开应当成功，
  * 求解应当失败——所以两个断言必须用同一个夹具。
  */
-function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
+function fullDocumentWithPatternKind(kind: LoadCaseKind): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -5348,6 +5342,7 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
     ],
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -5375,14 +5370,9 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
   }
 }
 
-/** 与 `StructModelStore.from()` 使用同一份注册表（内置特化一个都没装）。 */
-function lockoutRegistries(): { specializations: StructSpecializationRegistry } {
-  return { specializations: new StructSpecializationRegistry() }
-}
-
 /** 取夹具里的首个样式；为空说明测试夹具有问题，直接失败。 */
-function firstPattern(doc: ProjectDocument): LoadPattern {
-  const [pattern] = doc.patterns
+function firstPattern(doc: TestDocument): LoadPattern {
+  const [pattern] = doc.patterns ?? []
   if (pattern === undefined) throw new Error('测试夹具有误：patterns 为空')
   return pattern
 }
@@ -5400,7 +5390,7 @@ function errorMessage(run: () => void): string {
 /**
  * v6 坐标形状 → v7 文档（仓库打开只认 v7；校验仍用 v6 形状夹具）。
  */
-function openableV7(document: ProjectDocument): ProjectDocumentV8 {
+function openableV7(document: TestDocument): ProjectDocumentV8 {
   // 夹具是"v8 定义 + 坐标几何"的构造输入；solidSections 缺省补空数组
   // （v8 文档要求三族截面字段齐全）。
   return documentV8FromCoordinates({
@@ -5440,7 +5430,7 @@ test('temperature 样式被工况引用：文档能打开、能派生，温度�
 
 test('温度梯度：frame3d 从形状参数取截面高度并写进 sectionDepth', () => {
   const doc = fullDocumentWithPatternKind('temperature')
-  const withGradient: ProjectDocument = {
+  const withGradient: TestDocument = {
     ...doc,
     patterns: [
       {
@@ -5464,7 +5454,7 @@ test('温度梯度：frame3d 从形状参数取截面高度并写进 sectionDept
 
 test('温度荷载：α 缺省取材料 alphaT（材料有 α 时不必在荷载里重复）', () => {
   const doc = fullDocumentWithPatternKind('temperature')
-  const withMaterialAlpha: ProjectDocument = {
+  const withMaterialAlpha: TestDocument = {
     ...doc,
     materials: [{ ...C30, elastic: { ...C30.elastic, alpha: 1e-5 } }],
     patterns: [
@@ -5479,7 +5469,7 @@ test('温度荷载：α 缺省取材料 alphaT（材料有 α 时不必在荷载
 
 test('温度荷载：荷载与材料都没有 alpha → 派生显式失败（不猜 α）', () => {
   const doc = fullDocumentWithPatternKind('temperature')
-  const withoutAlpha: ProjectDocument = {
+  const withoutAlpha: TestDocument = {
     ...doc,
     patterns: [
       { ...firstPattern(doc), loads: [{ kind: 'temperature', member: 3, dtUniform: 20 }] },
@@ -5491,7 +5481,7 @@ test('温度荷载：荷载与材料都没有 alpha → 派生显式失败（不
 test('温度梯度：普通矩形截面的 alpha 非法（0 / 负）→ 显式失败', () => {
   const doc = fullDocumentWithPatternKind('temperature')
   for (const alpha of [0, -1e-5]) {
-    const invalid: ProjectDocument = {
+    const invalid: TestDocument = {
       ...doc,
       patterns: [
         {
@@ -5530,7 +5520,7 @@ test('温度梯度：截面高度取不到 → 显式失败（不按矩形等效
       },
     ],
   }
-  const withoutHeight: ProjectDocument = {
+  const withoutHeight: TestDocument = {
     ...doc,
     frameSections: [COLUMN_SECTION, noHeightSection],
     surfaceSections: [],
@@ -5549,7 +5539,7 @@ test('温度梯度：截面高度取不到 → 显式失败（不按矩形等效
 
 test('温度梯度：截面转过角（beta ≠ 0）→ 显式失败（名义高度不再是局部 z 的深度）', () => {
   const doc = fullDocumentWithPatternKind('temperature')
-  const rotated: ProjectDocument = {
+  const rotated: TestDocument = {
     ...doc,
     members: doc.members.map((member) =>
       member.id === 3 ? { ...member, beta: 0.2 } : member,
@@ -5570,7 +5560,7 @@ test('温度梯度：截面转过角（beta ≠ 0）→ 显式失败（名义高
 test('温度荷载：同一工况同一单元多条 → 显式失败（内核是覆盖语义）', () => {
   const doc = fullDocumentWithPatternKind('temperature')
   const mainPattern = firstPattern(doc)
-  const duplicated: ProjectDocument = {
+  const duplicated: TestDocument = {
     ...doc,
     nextId: 14,
     patterns: [
@@ -5602,7 +5592,7 @@ test('温度荷载：同一工况同一单元多条 → 显式失败（内核是
 
 test('温度荷载：参与系数乘到温差上（负系数反向），α 不缩放', () => {
   const doc = fullDocumentWithPatternKind('temperature')
-  const scaled: ProjectDocument = {
+  const scaled: TestDocument = {
     ...doc,
     loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '温度样式', factor: -2  }], spec: { type: 'linear-static' } }],
   }
@@ -5614,7 +5604,7 @@ test('温度荷载：参与系数乘到温差上（负系数反向），α 不�
 
 test('温度与外力在同一样式：两者各自展开，温度不进 elementLoads', () => {
   const doc = fullDocumentWithPatternKind('temperature')
-  const mixed: ProjectDocument = {
+  const mixed: TestDocument = {
     ...doc,
     patterns: [
       {
@@ -5680,7 +5670,7 @@ test('派生拒绝：moving 的消息说明需要影响线，不按某个静力�
 
 test('派生拒绝：多个工况引用同一条未实现样式时一次点名全部引用工况', () => {
   const base = fullDocumentWithPatternKind('prestress')
-  const doc: ProjectDocument = {
+  const doc: TestDocument = {
     ...base,
     nextId: 14,
     loadCases: [
@@ -5710,11 +5700,11 @@ test('修复路径：把 kind 改成 dead 后，from 与 derive 都成功（改�
 test('未被工况引用的 temperature 样式不阻止打开，也不阻止派生（先建样式、后接工况）', () => {
   const base = fullDocumentWithPatternKind('temperature')
   // 工况 11 改引一个新的 dead 样式 13；温度样式 10 保持"未被引用"。
-  const doc: ProjectDocument = {
+  const doc: TestDocument = {
     ...base,
     nextId: 14,
     patterns: [
-      ...base.patterns,
+      ...(base.patterns ?? []),
       {
         id: 13,
         name: '恒载样式',
@@ -6596,7 +6586,7 @@ function displacementDocument(
     readonly factor?: number
     readonly analysis?: 'linear-static' | 'p-delta' | 'nonlinear-static'
   } = {},
-): ProjectDocument {
+): TestDocument {
   const base = fullDocumentWithPatternKind('temperature')
   const analysis = options.analysis ?? 'linear-static'
   const loadsForCase = [{ pattern: firstPattern(base).name, factor: options.factor ?? 1 }]

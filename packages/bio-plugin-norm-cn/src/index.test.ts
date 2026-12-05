@@ -4,20 +4,15 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
-  runChecks,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, runChecks } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
   LoadPattern,
-  MaterialDef,
+  StructMaterial,
   ProjectDocument,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  ProjectDocumentV8,
+  FrameSection,
   SolveResult,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
@@ -34,6 +29,7 @@ import {
   STOREY_DRIFT_RATIO_METRIC_ID,
   storeyDriftRatioLimitCheck,
 } from './index.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * 装配与**确定性端到端**：cordis 槽位 + 真实编排 + 真实多高层指标，
@@ -48,21 +44,21 @@ import {
 
 /* ─────────────────────────── 门式刚架夹具 ─────────────────────────── */
 
-const COLUMN_SECTION: FrameSectionDef = {
+const COLUMN_SECTION: FrameSection = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: FrameSectionDef = {
+const BEAM_SECTION: FrameSection = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
 }
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
+const C30: StructMaterial = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
 
 /**
  * 门式刚架：两根柱 + 一根梁，柱脚固接，一个 0–4 m 的楼层分组。
@@ -70,7 +66,7 @@ const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, dens
  * 楼层分组是判据的必要输入：没有它，层间位移角指标给不出任何结果，
  * 判据会（正确地）整体跳过。
  */
-function portalFrameDocument(): ProjectDocumentV7 {
+function portalFrameDocument(): ProjectDocumentV8 {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -83,7 +79,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
     { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
-  // 夹具仍用 v6 坐标 / 支座写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
+  // 夹具仍用 v6 坐标 / 支座写法（可读性最好），进产品前由构造核心 `v8Fixture` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -148,7 +144,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
-  return documentV7FromV6Shape(document).document
+  return v8Fixture(document)
 }
 
 /**

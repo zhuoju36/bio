@@ -35,19 +35,14 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { frameAxes } from '@building-in-one/bio-struct-analysis'
-import type {
-  CaseResult,
-  ElementLoad,
-  MaterialDef,
-  FrameSectionDef,
-} from '@building-in-one/bio-struct-analysis'
+import type { CaseResult, ElementLoad } from '@building-in-one/bio-struct-analysis'
 import { DEFAULT_RULES, deriveAnalysisModel } from '@building-in-one/bio-struct-model'
 import type { DerivationResult, DerivationRules, StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
 import type { AnalysisModel } from '@building-in-one/bio-struct-analysis'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectFrameSection, rectSurfaceSection, toLegacyResult } from './test-support.ts'
 
 
 /* ───────────────────── 内核产物探测（与 taper-acceptance 同口径）───────────────── */
@@ -89,14 +84,11 @@ const PEAK = (PRESSURE * SIDE) / 2
 /** 旧口径的等效均布集度（N/m）：q̄ = p·a/4。 */
 const EQUIVALENT = (PRESSURE * SIDE) / 4
 
-const SECTION: FrameSectionDef = {
-  id: 5,
-  name: '梁 400×400',
-  shape: 'rect',
-  params: { b: SECTION_SIZE, h: SECTION_SIZE },
-}
-const VIRTUAL_SECTION: FrameSectionDef = { id: 8, name: '虚面（不参刚）', shape: 'rect', params: {} }
-const MATERIAL: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: MODULUS, nu: 0.2 }
+const MATERIAL_ID = 'mat-6'
+const SECTION = rectFrameSection('sec-5', '梁 400×400', MATERIAL_ID, SECTION_SIZE, SECTION_SIZE)
+/** 只导荷虚面：仍然要有面截面（v8 面截面只有厚度，不参刚）。 */
+const VIRTUAL_SECTION = rectSurfaceSection('sec-8', '虚面（不参刚）', MATERIAL_ID, 0.2)
+const MATERIAL = materialOf({ id: MATERIAL_ID, name: 'C30', kind: 'concrete', E: MODULUS, nu: 0.2 })
 
 /**
  * 把剪切面积设为 ∞ 的派生规则（Euler–Bernoulli）。
@@ -130,23 +122,23 @@ function squareFloor(): StructModel {
   ]
   return {
     name: '正方形楼面',
-    frameSections: [SECTION, VIRTUAL_SECTION],
-    surfaceSections: [],
+    frameSections: [SECTION],
+    surfaceSections: [VIRTUAL_SECTION],
+    solidSections: [],
     materials: [MATERIAL],
     members: [
       {
         id: 1,
         kind: 'surface',
         surface: { behavior: 'none' },
-        sectionId: 8,
-        materialId: 6,
+        sectionId: 'sec-8',
         points: [corners[0], corners[2]],
         corners,
       },
-      { id: 2, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
-      { id: 3, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
-      { id: 4, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
-      { id: 5, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
+      { id: 2, kind: 'frame', sectionId: 'sec-5', points: [corners[0], corners[1]] },
+      { id: 3, kind: 'frame', sectionId: 'sec-5', points: [corners[1], corners[2]] },
+      { id: 4, kind: 'frame', sectionId: 'sec-5', points: [corners[2], corners[3]] },
+      { id: 5, kind: 'frame', sectionId: 'sec-5', points: [corners[3], corners[0]] },
     ],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' },

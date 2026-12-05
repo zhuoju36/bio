@@ -7,13 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  caseResultOf,
-  documentV7FromV6Shape,
-  runChecks,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf, runChecks } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisModel,
@@ -24,10 +18,10 @@ import type {
   DocumentLoadCombination,
   ElementLocalEndForces,
   LoadPattern,
-  MaterialDef,
+  StructMaterial,
   ProjectDocument,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  ProjectDocumentV8,
+  FrameSection,
   SolveResult,
   StructSolverService,
   Support,
@@ -40,6 +34,7 @@ import {
   NormCnPlugin,
   steelBendingStrengthCheck,
 } from './index.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * **沿杆长（跨内）弯矩极值**：`segments=1` 的框架也必须抓到跨中/集中荷载处
@@ -61,6 +56,8 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
 }
 const CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  // 从包内 src 上溯 4 层 = software-automation（仓库与 fem-rs 同级）
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
@@ -71,11 +68,11 @@ const SKIP =
     ? '未找到 femrs 的 WASM 产物（先在其仓库执行 wasm-pack build --target nodejs，或设 FEMRS_MODULE）'
     : false
 
-const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3, density: 7850 }
+const Q355: StructMaterial = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3, density: 7850 }
 
 /** 6 m 简支梁截面：W = 0.09×0.21²/6 = 6.615e-4 m³，厚 90 mm → f=270 MPa，M_e≈178.6 kN·m。 */
-const BEAM_SECTION: FrameSectionDef = { id: 11, name: '梁 90×210', shape: 'rect', params: { b: 0.09, h: 0.21 } }
-const COLUMN_SECTION: FrameSectionDef = { id: 12, name: '柱 90×200', shape: 'rect', params: { b: 0.09, h: 0.2 } }
+const BEAM_SECTION: FrameSection = { id: 11, name: '梁 90×210', shape: 'rect', params: { b: 0.09, h: 0.21 } }
+const COLUMN_SECTION: FrameSection = { id: 12, name: '柱 90×200', shape: 'rect', params: { b: 0.09, h: 0.2 } }
 
 const SPAN = 6
 const UDL = 50_000
@@ -104,7 +101,7 @@ function baseDocument(
   patterns: readonly LoadPattern[],
   loadCases: readonly DocumentLoadCase[],
   loadCombinations: readonly DocumentLoadCombination[] = [],
-  frameSections: readonly FrameSectionDef[] = [BEAM_SECTION],
+  frameSections: readonly FrameSection[] = [BEAM_SECTION],
 ): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -161,22 +158,22 @@ function simplySupportedDocument(options: {
   readonly patterns: readonly LoadPattern[]
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations?: readonly DocumentLoadCombination[]
-}): ProjectDocumentV7 {
-  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）：
+}): ProjectDocumentV8 {
+  // 夹具仍用 v6 的坐标写法（可读性最好），进产品前由构造核心 `v8Fixture` 落成 v7（不经过打开迁移入口）：
   // 被测路径必须是 v7 文档（ADR-0056），而不是测试里再投影回 v6。
-  return documentV7FromV6Shape(baseDocument(
+  return v8Fixture(baseDocument(
     [beamMember(options.segments ?? 1)],
     [FIXED_LEFT, FIXED_RIGHT],
     options.patterns,
     options.loadCases,
     options.loadCombinations ?? [],
-  )).document
+  ))
 }
 
 /** 跑一次真机求解 + 抗弯验算；调用方负责释放插件。 */
 async function solveAndCheck(
   ctx: Context,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
 ): Promise<readonly import('@building-in-one/bio-struct-analysis').CheckResult[]> {
   ctx.structAnalysis.open(document)
   const check = ctx.structAnalysis.check()
@@ -246,7 +243,7 @@ test('真机：6 m 悬臂端部 100 kN、segments=1 → 根部 |M|=600 kN·m（�
   const norm = await ctx.plugin(NormCnPlugin)
   try {
     const tipLoad = 100_000
-    const document = documentV7FromV6Shape(baseDocument(
+    const document = v8Fixture(baseDocument(
       [
         {
           id: 1,
@@ -260,7 +257,7 @@ test('真机：6 m 悬臂端部 100 kN、segments=1 → 根部 |M|=600 kN·m（�
       [FIXED_LEFT],
       [{ id: 10, name: '端部荷载', kind: 'live', loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -tipLoad } }] }],
       [staticCase('端部荷载', '端部荷载')],
-    )).document
+    ))
     const results = await solveAndCheck(ctx, document)
     assert.equal(results.length, 1)
     const [result] = results
@@ -283,7 +280,7 @@ test('真机：6 m 悬臂端部 100 kN、segments=1 → 根部 |M|=600 kN·m（�
 
 /* ─────────────────────────── 真机：门式刚架 ─────────────────────────── */
 
-function portalFrameDocument(segments: number): ProjectDocumentV7 {
+function portalFrameDocument(segments: number): ProjectDocumentV8 {
   const members: ProjectDocument['members'] = [
     { id: 1, kind: 'frame', name: 'C1', sectionId: COLUMN_SECTION.id, materialId: Q355.id, points: [[0, 0, 0], [0, 0, 4]] },
     { id: 2, kind: 'frame', name: 'C2', sectionId: COLUMN_SECTION.id, materialId: Q355.id, points: [[SPAN, 0, 0], [SPAN, 0, 4]] },
@@ -297,7 +294,7 @@ function portalFrameDocument(segments: number): ProjectDocumentV7 {
       ...(segments > 1 ? { segments } : {}),
     },
   ]
-  return documentV7FromV6Shape(baseDocument(
+  return v8Fixture(baseDocument(
     members,
     [
       { id: 7, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -307,7 +304,7 @@ function portalFrameDocument(segments: number): ProjectDocumentV7 {
     [staticCase('恒载', '恒载')],
     [],
     [BEAM_SECTION, COLUMN_SECTION],
-  )).document
+  ))
 }
 
 test('真机：门式刚架梁跨中极值（segments=1 与 4 一致），柱无跨内荷载仍按端弯矩', { skip: SKIP }, async (t) => {
@@ -455,13 +452,13 @@ const UNIT_MODEL: AnalysisModel = {
     { id: 2, coords: [SPAN, 0, 0] },
   ],
   elements: [
-    { id: 1, type: 'frame3d', nodes: [1, 2], material: 'Q355', props: { sectionId: BEAM_SECTION.id } },
+    { id: 1, type: 'frame3d', nodes: [1, 2], material: 'Q355', props: { sectionId: `sec-${BEAM_SECTION.id}` } },
   ],
 }
 
-const UNIT_DOCUMENT: ProjectDocumentV7 = documentV7FromV6Shape(
+const UNIT_DOCUMENT: ProjectDocumentV8 = v8Fixture(
   baseDocument([beamMember()], [FIXED_LEFT, FIXED_RIGHT], [], []),
-).document
+)
 
 function unitResult(cases: Record<string, CaseResult>): SolveResult {
   const solved: Record<string, CaseOutcome> = {}
@@ -526,7 +523,7 @@ test('判据：模型没有工况表 → skipped（不假设荷载为零）', ()
   const [sourceMember] = UNIT_DOCUMENT.members
   assert.ok(sourceMember !== undefined)
   const { releases: _releases, ...withoutReleases } = sourceMember
-  const document: ProjectDocumentV7 = { ...UNIT_DOCUMENT, members: [withoutReleases] }
+  const document: ProjectDocumentV8 = { ...UNIT_DOCUMENT, members: [withoutReleases] }
   const result = unitResult({ 恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], {
     document,
@@ -649,7 +646,7 @@ test('判据：二阶（p-delta）结果没有跨内荷载也不能按端弯矩�
   const [sourceMember] = UNIT_DOCUMENT.members
   assert.ok(sourceMember !== undefined)
   const { releases: _releases, ...withoutReleases } = sourceMember
-  const document: ProjectDocumentV7 = { ...UNIT_DOCUMENT, members: [withoutReleases] }
+  const document: ProjectDocumentV8 = { ...UNIT_DOCUMENT, members: [withoutReleases] }
   const model: AnalysisModel = { ...UNIT_MODEL, cases: [pDeltaCase as AnalysisCase] }
   const result = unitResult({ 二阶: { localEndForces: unitEndForces({ myI: 1_000, myJ: 2_000, vzI: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], { document, model, result, metric: () => [] })
@@ -666,7 +663,7 @@ test('判据：跨内有分布荷载 + 端部刚臂 → skipped（按结点距�
         type: 'frame3d',
         nodes: [1, 2],
         material: 'Q355',
-        props: { sectionId: BEAM_SECTION.id, offI: [0.1, 0, 0] },
+        props: { sectionId: `sec-${BEAM_SECTION.id}`, offI: [0.1, 0, 0] },
       },
     ],
     cases: [spanCase('恒载')],

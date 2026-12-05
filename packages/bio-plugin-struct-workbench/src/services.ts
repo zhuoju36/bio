@@ -12,7 +12,7 @@ import type {
   LibraryRegistry,
   MetricRegistry,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
   StructSolverRegistry,
   StructSpecializationRegistry,
@@ -366,7 +366,7 @@ export interface PlasticHingeCapacityProvider {
   readonly codeVersion: string
   /** 纯函数：文档 + 显式牌号 → 提案。 */
   propose(
-    doc: ProjectDocumentV7,
+    doc: ProjectDocumentV8,
     options?: PlasticHingeProposalOptions,
   ): PlasticHingeCapacityReport
 }
@@ -839,7 +839,7 @@ export interface StructAnalysisService {
    * 展示校验结果，`analysisBlocked` 是打开时的分析禁令——订阅方用后者决定
    * 是否禁用"求解 / 验算"，不必自己数 error。
    */
-  open(document: ProjectDocument | ProjectDocumentV7, options?: OpenDocumentOptions): void
+  open(document: ProjectDocument | ProjectDocumentV8, options?: OpenDocumentOptions): void
 
   /**
    * 当前文档是否**只能编辑、不能分析**。
@@ -891,7 +891,7 @@ export interface StructAnalysisService {
    *
    * @throws 从未 `open` 过时抛出。
    */
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
 
   /**
    * 当前文档的单调修订号（`StructModelStore.revision`），未打开文档时 `undefined`。

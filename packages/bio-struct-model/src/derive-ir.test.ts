@@ -53,7 +53,13 @@ const BEAM_SECTION: FrameSection = rectFrameSection('sec-5', '梁 300×600', 'ma
 const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 /** 带质量密度的同一材料：自重要求 density（kg/m³）。 */
-const C30_DENSE: StructMaterial = { ...C30, density: 2500 }
+const C30_DENSE: StructMaterial = materialOf({
+  id: 'mat-6',
+  name: 'C30',
+  kind: 'concrete',
+  E: 3.0e10,
+  density: 2500,
+})
 
 /**
  * 门式刚架：两根柱（id 1/2）+ 一根梁（id 3）。
@@ -66,6 +72,7 @@ function frame(extra: Partial<StructModel> = {}): StructModel {
     name: '门式刚架',
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     members: [
       {
@@ -715,6 +722,7 @@ function plateModel(
     name: '板',
     frameSections: [],
     surfaceSections: [SURFACE_SLAB_SECTION],
+    solidSections: [],
     materials: [C30],
     members: [
       {
@@ -1143,6 +1151,7 @@ function singleBeam(section: FrameSection): StructModel {
     name: '单梁',
     frameSections: [section],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: section.id, points: [[0, 0, 4], [6, 0, 4]] },
@@ -1157,7 +1166,10 @@ test('材料：ν 进入单元 props；材料没给就不写这个键（缺省�
   assert.equal(withNu.model.elements[0]?.props?.['nu'], 0.2)
 
   // 没给 ν 时**不能写一个派生猜的值**：不写键，wasm 才会用它的兼容缺省 0.3。
-  const noNuMaterial = { ...C30, elastic: { E: C30.elastic.E, density: C30.elastic.density } }
+  const noNuMaterial = {
+    ...C30,
+    elastic: { E: C30.elastic.E, density: C30.elastic.density },
+  } as unknown as StructMaterial
   const withoutNu = deriveAnalysisModel(frame({ materials: [noNuMaterial] }))
   assert.equal(withoutNu.model.elements[0]?.props?.['nu'], undefined)
 })
@@ -1398,6 +1410,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
     name: '门式刚架（端到端）',
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     // 自重工况要求材料有质量密度；C30_DENSE = 2500 kg/m³。
     materials: [C30_DENSE],
     members: [
@@ -1690,6 +1703,7 @@ test('端部释放：板 / 壳等非 frame 构件带释放 → 派生层显式�
     name: '单板',
     frameSections: [],
     surfaceSections: [rectSurfaceSection('sec-1', '板 t=200', 'mat-6', 0.2)],
+    solidSections: [],
     materials: [C30],
     members: [
       {

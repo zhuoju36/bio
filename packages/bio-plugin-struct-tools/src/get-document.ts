@@ -11,7 +11,7 @@
  *
  * 文档模型是 v7（ADR-0056）：`joints[]` 是唯一几何来源，构件只存 `joints`
  * （joint id 的有序数组），支座锚 `joint`，编组节点成员是 `jointIds`。本工具
- * 的摘要因此直接消费 `ProjectDocumentV7`，不再经过 `document()` 的 v6 投影：
+ * 的摘要因此直接消费 `ProjectDocumentV8`，不再经过 `document()` 的 v6 投影：
  * 构件摘要给 **joint id**，坐标只在 `struct.list_joints` / `query_document` 的
  * `joints` 集合里出现。
  *
@@ -30,11 +30,11 @@
 
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
-import { FORMAT_VERSION_V7, MEMBER_KINDS_V7 } from '@building-in-one/bio-struct-analysis'
+import { FORMAT_VERSION_V8, MEMBER_KINDS_V7 } from '@building-in-one/bio-struct-analysis'
 import type {
   Joint,
   MemberKindV7,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { StructToolDeps } from './tools.ts'
@@ -75,7 +75,7 @@ function asArray<T>(value: readonly T[] | undefined | null): readonly T[] {
 }
 
 /** 算文档规模；畸形集合按 0 计（不抛异常）。 */
-export function documentScale(document: ProjectDocumentV7): DocumentScale {
+export function documentScale(document: ProjectDocumentV8): DocumentScale {
   const members = asArray(document.members).length
   const loads = asArray(document.patterns).reduce(
     (sum, pattern) => sum + asArray(pattern?.loads).length,
@@ -107,7 +107,7 @@ export interface DocumentCounts {
 }
 
 /** 各类计数（`get_document` / sample / stats 共用同一份口径）。 */
-export function documentCounts(document: ProjectDocumentV7): DocumentCounts {
+export function documentCounts(document: ProjectDocumentV8): DocumentCounts {
   const membersByKind: Record<MemberKindV7, number> = { frame: 0, surface: 0, solid: 0, link: 0 }
   const members = asArray(document.members)
   for (const member of members) {
@@ -147,8 +147,8 @@ export interface MemberSummary {
   readonly id: number
   readonly kind: MemberKindV7
   readonly name?: string
-  readonly sectionId?: number
-  readonly materialId?: number
+  /** v8 截面 id（字符串；frame → frameSections，surface → surfaceSections）。 */
+  readonly sectionId?: string
   /** 构件节点的有序引用（joint id）；顺序即 v6 的 points / corners / vertices 顺序。 */
   readonly joints: readonly number[]
   /** frame 的内部连接点（T 形 / 中段交点），按沿杆顺序。 */
@@ -189,7 +189,7 @@ export interface DocumentSummaryOptions {
 export interface DocumentSummary {
   readonly guid: string
   readonly name: string
-  readonly formatVersion: typeof FORMAT_VERSION_V7
+  readonly formatVersion: typeof FORMAT_VERSION_V8
   readonly units: string
   readonly conventions: string
   readonly counts: DocumentCounts
@@ -269,20 +269,19 @@ function pointOf(point: readonly [number, number, number]): readonly [number, nu
 }
 
 /** joint id 数组归一：非整数 / 非正数跳过（坏文档不能把 id 列表变成 NaN）。 */
-function jointIdsOf(member: ProjectDocumentV7['members'][number]): readonly number[] {
+function jointIdsOf(member: ProjectDocumentV8['members'][number]): readonly number[] {
   return asArray(member?.joints).filter(
     (id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0,
   )
 }
 
 /** 构件 → 摘要（只带模型定位所需的字段，不带派生/结果）。 */
-export function memberSummary(member: ProjectDocumentV7['members'][number]): MemberSummary {
+export function memberSummary(member: ProjectDocumentV8['members'][number]): MemberSummary {
   return {
     id: member.id,
     kind: member.kind,
     ...(member.name === undefined ? {} : { name: member.name }),
     ...(member.sectionId === undefined ? {} : { sectionId: member.sectionId }),
-    ...(member.materialId === undefined ? {} : { materialId: member.materialId }),
     joints: jointIdsOf(member),
     ...(Array.isArray(member.interiorJoints)
       ? { interiorJoints: member.interiorJoints.filter((id) => typeof id === 'number') }
@@ -316,7 +315,7 @@ export function jointSummary(joint: Joint): JointSummary | undefined {
 
 /** 把一个 v7 文档整理成模型能直接读的摘要。 */
 export function summarizeDocument(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   options: DocumentSummaryOptions = {},
 ): DocumentSummary {
   const limit = pageNumber(options.limit, MEMBER_PAGE_DEFAULT, 1, MEMBER_PAGE_MAX)
@@ -335,7 +334,7 @@ export function summarizeDocument(
   const summary: DocumentSummary = {
     guid: document.guid,
     name: document.name,
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     units: document.units,
     conventions: document.conventions,
     counts: documentCounts(document),
@@ -377,7 +376,7 @@ export function summarizeDocument(
 }
 
 /** joint 摘要（硬上限 {@link SHORT_LIST_CAP}）。 */
-function summarizeJoints(document: ProjectDocumentV7): NonNullable<DocumentSummary['joints']> {
+function summarizeJoints(document: ProjectDocumentV8): NonNullable<DocumentSummary['joints']> {
   const joints = asArray(document.joints)
   const items = joints
     .slice(0, SHORT_LIST_CAP)
@@ -397,7 +396,7 @@ function summarizeJoints(document: ProjectDocumentV7): NonNullable<DocumentSumma
  * 没有 `supports[]` 实体，也没有支座 id：一行 = 一个带支座的结点。顺序按
  * `joints[]` 文档顺序（稳定、可复现），不另加排序口径。
  */
-function summarizeSupports(document: ProjectDocumentV7): NonNullable<DocumentSummary['supports']> {
+function summarizeSupports(document: ProjectDocumentV8): NonNullable<DocumentSummary['supports']> {
   const supported = asArray(document.joints).filter(
     (joint) => joint !== null && typeof joint === 'object' && joint.support !== undefined,
   )
@@ -418,7 +417,7 @@ function summarizeSupports(document: ProjectDocumentV7): NonNullable<DocumentSum
 }
 
 /** 荷载摘要：按 kind 与按 pattern 两种口径（不展开单条荷载）。 */
-function summarizeLoads(document: ProjectDocumentV7): NonNullable<DocumentSummary['loads']> {
+function summarizeLoads(document: ProjectDocumentV8): NonNullable<DocumentSummary['loads']> {
   const patterns = asArray(document.patterns)
   const byKind: Record<string, number> = {}
   for (const pattern of patterns) {

@@ -56,6 +56,7 @@ function surfaceModel(
     name: '面质量',
     frameSections: [],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [C30],
     members: [
       {

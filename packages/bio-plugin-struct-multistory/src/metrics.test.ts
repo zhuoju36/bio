@@ -13,7 +13,7 @@ import type {
   MetricValue,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   Provenance,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -45,7 +45,7 @@ const PROVENANCE: Provenance = {
   timestamp: '2026-11-20T00:00:00+08:00',
 }
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
   // 夹具仍用 v6 的坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
@@ -120,7 +120,7 @@ const EMPTY_MODEL: AnalysisModel = { dofs: 6, nodes: [], elements: [] }
 const EMPTY_RESULT: SolveResult = solveResult({})
 
 /** 6 自由度、两层（0–4 / 4–8）的最小模型与文档。 */
-function twoStoreyDoc(members: readonly DocumentMember[], groups: readonly GroupV7[] = [storey(11, 0, 4), storey(12, 4, 4)]): ProjectDocumentV7 {
+function twoStoreyDoc(members: readonly DocumentMember[], groups: readonly GroupV7[] = [storey(11, 0, 4), storey(12, 4, 4)]): ProjectDocumentV8 {
   return blankDocument({ members, groups })
 }
 

@@ -11,7 +11,6 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
-  ProjectDocument,
   ResponseSpectrumCaseSpec,
   ResponseSpectrumDef,
   ProjectDocumentV8,
@@ -20,6 +19,7 @@ import type {
 import { deriveAnalysisModelV8 } from './derive.ts'
 import { StructModelStore } from './store.ts'
 import { rectFrameSection, materialOf } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 /**
  * 命名反应谱库在 **store 写入口 / 派生层** 的契约（P315）。
@@ -31,7 +31,7 @@ import { rectFrameSection, materialOf } from './test-support.ts'
  *  - 缺失的 `spectrumId` 在打开 / 派生时**显式失败**，不静默空谱。
  */
 
-function baseDocumentV6(): ProjectDocument {
+function baseDocumentV6(): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -55,6 +55,7 @@ function baseDocumentV6(): ProjectDocument {
     ],
     frameSections: [rectFrameSection('sec-2', '柱 400×400', 'mat-3', 0.4, 0.4)],
     surfaceSections: [],
+    solidSections: [],
     materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 })],
     groups: [],
     supports: [{ id: 4, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
