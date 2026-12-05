@@ -5,9 +5,13 @@
  *
  * | 页签 | 分组 | 命令 |
  * |---|---|---|
- * | BIM 查看 | 文件 | 新建、打开、保存、另存为、导入 IFC、卸载 IFC |
+ * | BIM 查看 | 文件 | 新建、打开、保存、另存为、导入 IFC、卸载 IFC、对齐… |
  * | BIM 查看 | 显示 | 楼层过滤、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
  * | BIM 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
+ *
+ * 「对齐…」是 M2 的每链接坐标对齐：同一个对话框里选链接 + 填平移/旋转/缩放，
+ * 变换只写入项目文档（不改 IFC 文件）。它属于文件组而不是显示组：改的是
+ * 项目里"这条链接放在哪"的事实，不是临时显示状态。
  *
  * 文件组是**项目文档**（`bim-project`）的操作，不是宿主的"新建/保存文档"：
  * 项目文档只存链接与视图状态，所以它属于 BIM 查看器自己的页签；放最左
@@ -39,7 +43,7 @@
  * 也比拦截 `registerRibbonCommand` 干净（那会把宿主注册顺序变成隐式契约）。
  */
 
-import { confirmAction, promptFields, promptPath, unloadLinkDialog } from './bim-dialogs.js'
+import { confirmAction, linkTransformDialog, promptFields, promptPath, unloadLinkDialog } from './bim-dialogs.js'
 import { BIM_DISCIPLINES, DEFAULT_PROJECT_NAME } from './project-store.js'
 import { disciplineLabel, projectFilterText } from './logic.js'
 import { selectionText } from './selection-messages.js'
@@ -112,6 +116,12 @@ const ICON_UNLOAD =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>'
+// 坐标对齐：十字靶心 + 四角定位线，语义是"把这份模型摆到统一坐标"。
+const ICON_ALIGN =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="3"/><path d="M12 3v5M12 16v5M3 12h5M16 12h5"/>' +
+  '<path d="M5 5l2 2M19 5l-2 2M5 19l2-2M19 19l-2-2"/></svg>'
 const ICON_FLOOR =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -416,6 +426,43 @@ export function createBimRibbonCommands({ store, api }) {
             return ok ? { ok: true } : { ok: false, message: '卸载失败，链接与视口保持不变。' }
           },
         })
+      },
+    },
+    {
+      id: 'bim.link-align',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_FILE_GROUP.id,
+      groupLabel: BIM_FILE_GROUP.label,
+      title: '对齐…',
+      order: 7,
+      size: 'small',
+      icon: ICON_ALIGN,
+      hint: '设置链接的平移/绕 Z 旋转/缩放，把不同专业 IFC 对齐到统一项目坐标',
+      enabled: hasLinks,
+      disabledReason: disabledOpen,
+      run: async () => {
+        const current = state()
+        const links = store.getLinks()
+        const primaryLinkId = current.selection?.primaryLinkId ?? null
+        const result = await linkTransformDialog(api, {
+          links,
+          selectedId: primaryLinkId ?? links[0]?.id,
+          transformOf: (linkId) => store.getLinkTransform(linkId),
+        })
+        if (result === null) return
+        const name = links.find((link) => link.id === result.linkId)?.displayName ?? result.linkId
+        if (result.action === 'reset') {
+          if (store.resetLinkTransform(result.linkId)) {
+            api?.notify?.(`已重置「${name}」的坐标对齐。`, 'info')
+          }
+          return
+        }
+        if (!store.setLinkTransform(result.linkId, result.transform)) return
+        const { translate, rotateZ, scale } = result.transform
+        api?.notify?.(
+          `已对齐「${name}」：平移 (${translate.join(', ')}) m · 旋转 ${rotateZ}° · 缩放 ${scale}。`,
+          'info',
+        )
       },
     },
     // ── 显示组 ───────────────────────────────────────────────

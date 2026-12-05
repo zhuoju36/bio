@@ -125,7 +125,7 @@ function textOf(node) {
   return String(node.textContent ?? '')
 }
 
-test('页签与命令清单：文件组 6 个 + 显示/选择 8 个，没有建模/荷载/分析命令', async () => {
+test('页签与命令清单：文件组 7 个 + 显示/选择 8 个，没有建模/荷载/分析命令', async () => {
   const { store } = await openOne()
   const commands = createBimRibbonCommands({ store, api: {} })
   assert.equal(BIM_RIBBON_TAB.id, 'bim')
@@ -139,6 +139,7 @@ test('页签与命令清单：文件组 6 个 + 显示/选择 8 个，没有建�
       'bim.project-save-as',
       'bim.import',
       'bim.unload',
+      'bim.link-align',
       'bim.storey-filter',
       'bim.isolate',
       'bim.select-all',
@@ -155,9 +156,9 @@ test('页签与命令清单：文件组 6 个 + 显示/选择 8 个，没有建�
   )
   assert.deepEqual(
     fileGroup.map((command) => command.title),
-    ['新建', '打开', '保存', '另存为', '导入 IFC', '卸载 IFC'],
+    ['新建', '打开', '保存', '另存为', '导入 IFC', '卸载 IFC', '对齐…'],
   )
-  assert.deepEqual(fileGroup.map((command) => command.order), [1, 2, 3, 4, 5, 6])
+  assert.deepEqual(fileGroup.map((command) => command.order), [1, 2, 3, 4, 5, 6, 7])
   assert.equal(fileGroup[0].groupLabel, '文件')
   // 文件组排在最左（显示组 order 10）。
   assert.ok(Math.max(...fileGroup.map((command) => command.order)) < 10)
@@ -185,7 +186,7 @@ test('宿主文件命令按 id 在「开始」页签隐藏；BIM 自己的命令
   assert.doesNotMatch(css, /bio\.file\.settings/, '设置是系统命令，不能一起隐藏')
 })
 
-test('文件组启用条件：新建/打开/导入恒可用；保存/另存为需链接或已打开项目；卸载需链接', async () => {
+test('文件组启用条件：新建/打开/导入恒可用；保存/另存为需链接或已打开项目；卸载/对齐需链接', async () => {
   const { host, store } = createStore()
   let commands = createBimRibbonCommands({ store, api: {} })
   assert.equal(commandById(commands, 'bim.project-new').enabled(), true)
@@ -196,12 +197,15 @@ test('文件组启用条件：新建/打开/导入恒可用；保存/另存为�
   assert.match(commandById(commands, 'bim.project-save').disabledReason(), /导入 IFC 或打开项目/)
   assert.equal(commandById(commands, 'bim.unload').enabled(), false)
   assert.match(commandById(commands, 'bim.unload').disabledReason(), /没有 IFC 链接/)
+  assert.equal(commandById(commands, 'bim.link-align').enabled(), false)
+  assert.match(commandById(commands, 'bim.link-align').disabledReason(), /没有可用的项目或链接/)
 
   await store.importLink(ARCH_PATH, { displayName: '建筑', discipline: 'arch' })
   commands = createBimRibbonCommands({ store, api: {} })
   assert.equal(commandById(commands, 'bim.project-save').enabled(), true)
   assert.equal(commandById(commands, 'bim.project-save-as').enabled(), true)
   assert.equal(commandById(commands, 'bim.unload').enabled(), true)
+  assert.equal(commandById(commands, 'bim.link-align').enabled(), true)
 
   // "已打开项目"也满足保存条件：打开一份 0 链接的项目文档。
   host.presetProject('/tmp/空项目.biobim.json', {
@@ -319,6 +323,80 @@ test('卸载失败：对话框保留列表并在错误条显示原因', async ()
   buttonsOf(dialog.handle).at(-1).dispatch('click')
   await running
   assert.equal(dialog.handle.closed, true)
+  store.dispose()
+})
+
+test('坐标对齐：对话框回填/校验，应用写入项目 store 并置脏，重置回单位变换', async () => {
+  const { store } = await openTwo()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+  const align = commandById(commands, 'bim.link-align')
+  assert.equal(align.title, '对齐…')
+  assert.equal(align.group, BIM_FILE_GROUP.id)
+
+  const running = align.run()
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '坐标对齐')
+  // 3 个平移 + 旋转 + 缩放；链接是 SELECT。
+  const inputs = inputsOf(dialog.handle)
+  assert.equal(inputs.length, 5)
+  const selects = collectElements(dialog.handle.body, (element) => element.tagName === 'SELECT')
+  assert.equal(selects.length, 1)
+  assert.equal(selects[0].value, ARCH_ID, '没有选中时默认第一条链接')
+
+  // 切到结构链接并填 (6,0,0) / 30° / 1。
+  selects[0].value = STRUCT_ID
+  selects[0].dispatch('change')
+  inputs[0].value = '6'
+  inputs[1].value = '0'
+  inputs[2].value = '0'
+  inputs[3].value = '30'
+  inputs[4].value = '1'
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await running
+  assert.equal(dialog.handle.closed, true)
+  assert.deepEqual(store.getLinkTransform(STRUCT_ID), {
+    translate: [6, 0, 0],
+    rotateZ: 30,
+    scale: 1,
+    unitScale: 1,
+  })
+  assert.equal(store.getLinkTransform(ARCH_ID).rotateZ, 0, '其它链接不受影响')
+  assert.equal(store.getState().dirty, true)
+  assert.ok(notifications.some((item) => /已对齐「结构」/.test(item.message)))
+
+  // 再打开：字段回填当前变换；缩放 0 留在对话框里报错，不关窗。
+  const rerun = align.run()
+  const dialog2 = opened.at(-1)
+  const inputs2 = inputsOf(dialog2.handle)
+  const selects2 = collectElements(dialog2.handle.body, (element) => element.tagName === 'SELECT')
+  selects2[0].value = STRUCT_ID
+  selects2[0].dispatch('change')
+  assert.equal(inputs2[0].value, '6', '平移回填')
+  assert.equal(inputs2[3].value, '30', '旋转回填')
+  inputs2[4].value = '0'
+  buttonsOf(dialog2.handle).at(-1).dispatch('click')
+  assert.equal(dialog2.handle.closed, false)
+  assert.match(String(dialog2.handle.error), /缩放必须是大于 0/)
+  buttonsOf(dialog2.handle)[0].dispatch('click') // 取消
+  await rerun
+
+  // 重置：同一对话框的「重置」按钮直接回单位变换。
+  const resetting = align.run()
+  const dialog3 = opened.at(-1)
+  const selects3 = collectElements(dialog3.handle.body, (element) => element.tagName === 'SELECT')
+  selects3[0].value = STRUCT_ID
+  selects3[0].dispatch('change')
+  buttonsOf(dialog3.handle).at(-2).dispatch('click')
+  await resetting
+  assert.deepEqual(store.getLinkTransform(STRUCT_ID), {
+    translate: [0, 0, 0],
+    rotateZ: 0,
+    scale: 1,
+    unitScale: 1,
+  })
+  assert.ok(notifications.some((item) => /已重置「结构」/.test(item.message)))
   store.dispose()
 })
 
@@ -522,7 +600,7 @@ test('「选择」组：全选/反选跨链接，可用性读可见/选中状态
   store.dispose()
 })
 
-test('registerBimRibbon：注册一个页签 + 十五个命令，注销时全部释放', async () => {
+test('registerBimRibbon：注册一个页签 + 十六个命令，注销时全部释放', async () => {
   const { store } = await openOne()
   const registered = { tabs: [], commands: [], disposed: 0 }
   const api = {
@@ -540,9 +618,9 @@ test('registerBimRibbon：注册一个页签 + 十五个命令，注销时全部
   const off = registerBimRibbon(api, store)
   assert.equal(registered.tabs.length, 1)
   assert.equal(registered.tabs[0].id, 'bim')
-  assert.equal(registered.commands.length, 15)
+  assert.equal(registered.commands.length, 16)
   off()
-  assert.equal(registered.disposed, 16)
+  assert.equal(registered.disposed, 17)
   store.dispose()
 })
 

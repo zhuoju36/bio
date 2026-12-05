@@ -94,6 +94,10 @@ const plugin = {
       getProjectDoc: () => store.toDoc(),
       getLinks: () => store.getLinks(),
       setLinkVisible: (linkId, visible) => store.setLinkVisible(linkId, visible),
+      // 坐标对齐：真机验收/控制台可以绕过对话框直接设置平移/旋转/缩放。
+      setLinkTransform: (linkId, transform) => store.setLinkTransform(linkId, transform),
+      getLinkTransform: (linkId) => store.getLinkTransform(linkId),
+      resetLinkTransform: (linkId) => store.resetLinkTransform(linkId),
       selectElement: (linkId, elementId) => store.selectElement(linkId, elementId),
       selectElements: (items, options) => store.selectElements(items, options),
       clearSelection: () => store.clearSelection(),

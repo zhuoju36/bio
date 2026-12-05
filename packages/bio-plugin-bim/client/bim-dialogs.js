@@ -1,5 +1,5 @@
 /**
- * BIM 文件组的小对话框（新建/打开/保存/另存为/导入/卸载/重链）。
+ * BIM 文件组的小对话框（新建/打开/保存/另存为/导入/卸载/重链/坐标对齐）。
  *
  * ## 为什么不用原生 `prompt`/`confirm`
  *
@@ -17,7 +17,7 @@
  * ## 测试
  *
  * 纯 DOM 构造 + Promise；`api.openDialog*` 可以用假 DOM 替身注入（见
- * `bim-dialogs.test.js`），不需要真实浏览器。
+ * `ribbon.test.js` 的对话框用例），不需要真实浏览器。
  */
 
 import { createEl } from './dom.js'
@@ -425,5 +425,162 @@ export async function unloadLinkDialog(api, options = {}) {
       sync()
     })
     sync()
+  })
+}
+
+/**
+ * 数值输入（坐标对齐：平移/旋转/缩放）。
+ *
+ * 用 `type=number` 让浏览器给出步进与移动端数字键盘；解析仍走 `Number()`
+ * 且在提交时显式校验，因为空串/半截输入在 number 输入里也是合法状态。
+ */
+function numberInput(doc, value, step) {
+  const input = textInput(doc, value)
+  input.type = 'number'
+  input.step = step ?? 'any'
+  return input
+}
+
+/**
+ * 每链接「坐标对齐」对话框（M2）。
+ *
+ * 字段与文档字段一一对应：平移 X/Y/Z（米）、绕 Z 旋转（度）、缩放（默认 1）。
+ * 变换只进项目文档（`links[i].transform` + view 镜像），**不**改 IFC 文件；
+ * 关闭对话框前不会应用任何修改（「应用」/「重置」才落盘）。
+ *
+ * 对话框本身只做输入与校验，返回纯数据；写 store 由调用方（功能区）执行，
+ * 这样「应用」失败的提示可以留在对话框里，而不是先关窗再报错。
+ *
+ * @returns {Promise<{linkId:string, action:'apply', transform:{translate:number[],
+ *   rotateZ:number, scale:number, unitScale:number}}|{linkId:string, action:'reset'}|null>}
+ */
+export async function linkTransformDialog(api, options = {}) {
+  const links = Array.isArray(options.links) ? options.links : []
+  if (links.length === 0) {
+    api?.notify?.('当前项目没有 IFC 链接，无法设置坐标对齐。', 'warn')
+    return null
+  }
+  const transformOf = typeof options.transformOf === 'function' ? options.transformOf : () => null
+  const handle = openBimDialog(api, {
+    id: options.id ?? 'bio-bim-link-transform',
+    title: options.title ?? '坐标对齐',
+    description:
+      options.description ??
+      '把这条链接的模型平移/旋转/缩放到统一的项目坐标；变换只写入项目文档，不改 IFC 文件。',
+    size: 'compact',
+  })
+  if (handle === null) {
+    api?.notify?.('当前宿主没有对话框能力（openDialog），无法设置坐标对齐。', 'error')
+    return null
+  }
+  const doc = docOf(handle)
+  const form = createEl(doc, 'form', 'bio-bim-dialog-form')
+  form.setAttribute('novalidate', '')
+  handle.body.append(form)
+  form.append(
+    createEl(
+      doc,
+      'p',
+      'bio-bim-dialog-hint',
+      '平移单位：米；旋转绕 Z 轴，单位：度；缩放默认 1。缺省（0 / 0 / 1）就是不做任何变换。',
+    ),
+  )
+
+  const initialId = links.some((link) => link.id === options.selectedId)
+    ? options.selectedId
+    : links[0].id
+  const linkSelect = selectInput(
+    doc,
+    initialId,
+    links.map((link) => ({
+      value: link.id,
+      label: `${link.displayName ?? link.id}（${disciplineLabel(link.discipline)}）`,
+    })),
+  )
+  form.append(fieldRow(doc, '链接', linkSelect))
+
+  const translateInputs = [
+    numberInput(doc, '0'),
+    numberInput(doc, '0'),
+    numberInput(doc, '0'),
+  ]
+  const labels = ['平移 X（m）', '平移 Y（m）', '平移 Z（m）']
+  for (let index = 0; index < translateInputs.length; index += 1) {
+    form.append(fieldRow(doc, labels[index], translateInputs[index]))
+  }
+  const rotateInput = numberInput(doc, '0')
+  form.append(fieldRow(doc, '绕 Z 旋转（°）', rotateInput))
+  const scaleInput = numberInput(doc, '1', '0.001')
+  form.append(fieldRow(doc, '缩放', scaleInput))
+
+  const errorEl = createEl(doc, 'p', 'bio-bim-dialog-error')
+  errorEl.hidden = true
+  form.append(errorEl)
+  const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
+  handle.footer.append(footer)
+  const cancel = button(doc, options.cancelLabel ?? '取消', false)
+  const reset = button(doc, options.resetLabel ?? '重置', false)
+  const confirm = button(doc, options.confirmLabel ?? '应用', true)
+  footer.append(cancel, reset, confirm)
+
+  /** 当前链接的 unitScale（对话框不暴露，但应用时不能悄悄改成 1）。 */
+  let unitScale = 1
+  const fillFields = (linkId) => {
+    const transform = transformOf(linkId) ?? {
+      translate: [0, 0, 0],
+      rotateZ: 0,
+      scale: 1,
+      unitScale: 1,
+    }
+    unitScale = Number.isFinite(transform.unitScale) && transform.unitScale > 0
+      ? transform.unitScale
+      : 1
+    for (let index = 0; index < 3; index += 1) {
+      translateInputs[index].value = String(transform.translate?.[index] ?? 0)
+    }
+    rotateInput.value = String(transform.rotateZ ?? 0)
+    scaleInput.value = String(transform.scale ?? 1)
+    showError(handle, errorEl, '')
+  }
+  linkSelect.addEventListener('change', () => fillFields(linkSelect.value))
+  fillFields(initialId)
+
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      closeHandle(handle)
+      resolve(value)
+    }
+    const readNumber = (input) => {
+      const text = String(input.value ?? '').trim()
+      if (text === '') return 0
+      const value = Number(text)
+      return Number.isFinite(value) ? value : null
+    }
+    const submit = () => {
+      const translate = translateInputs.map(readNumber)
+      const rotateZ = readNumber(rotateInput)
+      const scaleText = String(scaleInput.value ?? '').trim()
+      const scale = scaleText === '' ? 1 : Number(scaleText)
+      if (translate.some((value) => value === null) || rotateZ === null) {
+        showError(handle, errorEl, '平移与旋转必须是有限数（可以留空表示 0）。')
+        return
+      }
+      if (!Number.isFinite(scale) || scale <= 0) {
+        showError(handle, errorEl, '缩放必须是大于 0 的有限数。')
+        return
+      }
+      finish({
+        linkId: linkSelect.value,
+        action: 'apply',
+        transform: { translate, rotateZ, scale, unitScale },
+      })
+    }
+    cancel.addEventListener('click', () => finish(null))
+    reset.addEventListener('click', () => finish({ linkId: linkSelect.value, action: 'reset' }))
+    confirm.addEventListener('click', submit)
+    if (typeof handle.setOnSubmit === 'function') handle.setOnSubmit(submit)
   })
 }
