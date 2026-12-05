@@ -4,6 +4,19 @@
 编辑、网格与高级运算**；高级算子先由 OCCT sidecar 提供，逐步净室替换；
 主仓保持 MIT OR Apache-2.0，`geom-rs` 同许可，OCCT 仅进程隔离。
 
+## 0. 实施状态（2026-12-06）
+
+已完成 **M0–M4**（geom-rs 本地提交；详见 `geom-rs/docs/m4-summary.md`）：
+
+- M0 数据模型/序列化/3dm 映射；M1 3dm 导入零重建/写回（206 MiB 30,552 Brep 14.6s）；
+- M2 NURBS 求值/三角化；M3 LOD/磁盘缓存/bbox 合批；M3.5 水密（geom 自检 20/20）；
+- M4.0 C-S + 曲线编辑；M4.1 trim/untrim/孔；M4.2 extrude/revolve/loft；
+  M4.3 解析 S-S + 平面体布尔；M4.4 sweep/rail/圆角/倒角/抽壳；
+- 20 例对拍：geom 自检 20/20、对 OCCT 17/20（3 例 OCCT 自身失败），
+  闭合体体积 1e-6~2e-5，解析体积回归 1e-12；
+- **bio 产品尚未接线**（仍用 OCCT 做实体），下一步 `GeomKernel` API + 命令接入；
+  M5 包括 NURBS S-S/布尔、变半径圆角、一般抽壳。
+
 ## 1. 定位
 
 | 项 | 内容 |
