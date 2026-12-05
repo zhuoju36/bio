@@ -43,7 +43,7 @@ export const PLATFORM_MESSAGES = {
     'ribbon.tab.define': '定义',
     // P349：按对象拆出的五个页签（旧「指定」页的命令迁入）。
     'ribbon.tab.nodes': '节点',
-    'ribbon.tab.frames': '框架',
+    'ribbon.tab.frames': '框架与索',
     'ribbon.tab.surfaces': '面',
     'ribbon.tab.solids': '体块',
     'ribbon.tab.links': '连接',
@@ -134,7 +134,7 @@ export const PLATFORM_MESSAGES = {
     'ribbon.tab.define': 'Define', // needs-review
     // P349：按对象拆出的五个页签。
     'ribbon.tab.nodes': 'Nodes', // needs-review
-    'ribbon.tab.frames': 'Frames', // needs-review
+    'ribbon.tab.frames': 'Frames & Cables', // needs-review
     'ribbon.tab.surfaces': 'Surfaces', // needs-review
     'ribbon.tab.solids': 'Solids', // needs-review
     'ribbon.tab.links': 'Links', // needs-review
