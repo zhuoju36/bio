@@ -68,4 +68,4 @@
 | [0057](0057-joint-support-and-node-local-axes.md) | 支座改为结点属性（删结点即删支座）+ 结点局部坐标系（支座 / 节点荷载 / 强制位移共用）+ 节点荷载去位置；IR 用模型级 `nodeAxes` 对齐内核口径 | 实施中 | 2026-12-04 |
 | [0058](0058-bim-viewer-suite.md) | 新增 BIM/IFC 查看套件（独立专业，三栏工作台；IFC 只读交换层） | 实施中 | 2026-12-04 |
 | [0059](0059-section-material-composition-v8.md) | 结构文档 v8：材料独立对象 + 截面 parts 组合（SRC/CFST/纤维预留），删除 `member.materialId`；不向后兼容 | 已接受 | 2026-12-05 |
-| [0060](0060-brep-kernel-openNURBS-storage.md) | B-Rep 存储改用 OpenNURBS 兼容中性结构；高级编辑先借 OCCT、逐步净室自研 `brep-rs`；主仓保持 MIT/Apache | 已接受 | 2026-12-05 |
+| [0060](0060-brep-kernel-openNURBS-storage.md) | 几何内核：NURBS/B-Rep/网格存储用 OpenNURBS 兼容中性结构；高级编辑先借 OCCT、逐步净室自研 `geom-rs`；主仓保持 MIT/Apache | 已接受 | 2026-12-05 |
