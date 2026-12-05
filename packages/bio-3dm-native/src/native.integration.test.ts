@@ -13,12 +13,13 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { decodeMeshDef } from '@building-in-one/bio-geo'
+import { import3dm } from '@building-in-one/bio-3dm'
+import { decodeMeshDef, evaluateNurbsCurve } from '@building-in-one/bio-geo'
 
 import { import3dmFromPath } from './import.ts'
 import { resolveNative3dmBinary } from './sidecar.ts'
@@ -163,6 +164,20 @@ function assertSameGeometry(
         assert.equal(leftMesh.normals !== undefined, rightMesh.normals !== undefined)
         break
       }
+      case 'nurbs-curve': {
+        if (right.kind !== 'nurbs-curve') assert.fail('kind 不一致')
+        assert.equal(left.primitive?.kind, right.primitive?.kind)
+        assert.equal(left.periodic, right.periodic)
+        // 曲线按归一化参数逐点对拍：几何相同则参数化也相同（Stage 1 构造器规范形）。
+        for (let step = 0; step <= 32; step += 1) {
+          const parameter = step / 32
+          const leftPoint = evaluateNurbsCurve(left, parameter)
+          const rightPoint = evaluateNurbsCurve(right, parameter)
+          if (leftPoint === undefined || rightPoint === undefined) assert.fail('曲线求值失败')
+          assertClose(leftPoint, rightPoint, 1e-7)
+        }
+        break
+      }
       default:
         break
     }
@@ -198,6 +213,30 @@ test(
       assert.equal(native.stats.sourceUnits, python.stats.sourceUnits)
       assert.equal(native.stats.metersPerUnit, python.stats.metersPerUnit)
       assertSameGeometry(native, python)
+
+      // wasm 路径与 sidecar 路径对拍：同一份小 3dm 的对象数/primitive/采样点一致。
+      // （wasm 有 64 MiB 上限，206 MiB 夹具只能在 sidecar 路径上比计数。）
+      const wasm = import3dm(readFileSync(file))
+      assert.equal(wasm.document.objects.length, native.document.objects.length)
+      assert.deepEqual(
+        countKinds(wasm.document.objects),
+        countKinds(native.document.objects),
+      )
+      for (let index = 0; index < wasm.document.objects.length; index += 1) {
+        const left = wasm.document.objects[index]
+        const right = native.document.objects[index]
+        if (left === undefined || right === undefined) assert.fail(`第 ${index} 个对象缺失`)
+        assert.equal(left.kind, right.kind)
+        if (left.kind !== 'nurbs-curve' || right.kind !== 'nurbs-curve') continue
+        assert.equal(left.primitive?.kind, right.primitive?.kind)
+        for (let step = 0; step <= 32; step += 1) {
+          const leftPoint = evaluateNurbsCurve(left, step / 32)
+          const rightPoint = evaluateNurbsCurve(right, step / 32)
+          if (leftPoint === undefined || rightPoint === undefined) assert.fail('曲线求值失败')
+          assertClose(leftPoint, rightPoint, 1e-7)
+        }
+      }
+
       // 两种后端都应报告自己进程的峰值 RSS。
       assert.ok(native.stats.sidecarRssBytes > 0)
       assert.ok(python.stats.sidecarRssBytes > 0)

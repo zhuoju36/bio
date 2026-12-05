@@ -26,7 +26,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { GeoStore } from '@building-in-one/bio-geo-model'
-import { emptyArchDocument } from '@building-in-one/bio-geo'
+import { curvePrimitive, emptyArchDocument } from '@building-in-one/bio-geo'
 import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import {
@@ -235,21 +235,35 @@ test('round-trip：line/polyline/circle/arc/spline、Z、单位、一条 undo', 
   assert.ok(Array.isArray(ids) && ids.length === 5)
   const document = target.store.document
   assert.equal(document.objects.length, 5)
+  // 曲线统一 Stage 2：存储一律 nurbs-curve；初等参数由 `curvePrimitive` 按几何重算
+  //（createObjects 的创建输入还没有 primitive 字段，Stage 3 迁移 bio-geo-model）。
   const line = document.objects[0]
-  assert.ok(line !== undefined && line.kind === 'line')
-  assert.deepEqual(line.start, [0, 0, 1.5])
-  assert.deepEqual(line.end, [2, 0, 1.5])
+  assert.ok(line !== undefined && line.kind === 'nurbs-curve')
+  const linePrimitive = curvePrimitive(line)
+  assert.equal(linePrimitive?.kind, 'line')
+  if (linePrimitive?.kind !== 'line') assert.fail('LINE 应能反推出 line 提示')
+  assert.deepEqual(linePrimitive.start, [0, 0, 1.5])
+  assert.deepEqual(linePrimitive.end, [2, 0, 1.5])
   const polyline = document.objects[1]
-  assert.ok(polyline !== undefined && polyline.kind === 'polyline')
-  assert.equal(polyline.closed, true)
-  assert.deepEqual(polyline.points[0], [0, 0, 0.25])
+  assert.ok(polyline !== undefined && polyline.kind === 'nurbs-curve')
+  const polylinePrimitive = curvePrimitive(polyline)
+  assert.equal(polylinePrimitive?.kind, 'polyline')
+  if (polylinePrimitive?.kind !== 'polyline') assert.fail('折线应能反推出 polyline 提示')
+  assert.equal(polylinePrimitive.closed, true)
+  assert.deepEqual(polylinePrimitive.vertices[0], [0, 0, 0.25])
   const circle = document.objects[2]
-  assert.ok(circle !== undefined && circle.kind === 'circle')
-  assert.deepEqual(circle.center, [3, 3, 2])
-  // spline 被折线近似：导入侧是 polyline（note 已说明），Z 仍保留。
+  assert.ok(circle !== undefined && circle.kind === 'nurbs-curve')
+  const circlePrimitive = curvePrimitive(circle)
+  assert.equal(circlePrimitive?.kind, 'circle')
+  if (circlePrimitive?.kind !== 'circle') assert.fail('圆应能反推出 circle 提示')
+  assert.deepEqual(circlePrimitive.center, [3, 3, 2])
+  // spline 被折线近似（note 已说明）：导入侧是按采样点重建的折线 NURBS，Z 仍保留。
   const splineAsPolyline = document.objects[4]
-  assert.ok(splineAsPolyline !== undefined && splineAsPolyline.kind === 'polyline')
-  assert.ok(splineAsPolyline.points.some((point) => Math.abs(point[2] - 2) < 1e-9))
+  assert.ok(splineAsPolyline !== undefined && splineAsPolyline.kind === 'nurbs-curve')
+  const splinePolylinePrimitive = curvePrimitive(splineAsPolyline)
+  assert.equal(splinePolylinePrimitive?.kind, 'polyline')
+  if (splinePolylinePrimitive?.kind !== 'polyline') assert.fail('spline 折线近似应带 polyline 提示')
+  assert.ok(splinePolylinePrimitive.vertices.some((point) => Math.abs(point[2] - 2) < 1e-9))
 
   assert.equal(target.store.history.depth, 1)
   assert.equal(target.store.history.canUndo, true)

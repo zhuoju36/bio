@@ -25,9 +25,15 @@ import { resolve as resolvePath } from 'node:path'
 
 import {
   ARCH_DOCUMENT_VERSION,
+  arcToNurbs,
+  circleToNurbs,
   encodeMesh,
   hasGeoErrors,
+  lineToNurbs,
   nextGeoObjectId,
+  planeBasis,
+  polylineToNurbs,
+  splineToNurbs,
   validateArchDocument,
   withCounterBumped,
 } from '@building-in-one/bio-geo'
@@ -35,6 +41,7 @@ import type {
   ArchDocument,
   GeoCounters,
   GeoLayerId,
+  GeoNurbsCurveShape,
   GeoObjectDef,
   GeoObjectId,
   GeoStyle,
@@ -358,7 +365,7 @@ function dedupeConsecutive(points: readonly Vec3[], tolerance: number): Vec3[] {
   return result
 }
 
-/** 去掉任意位置重复的坐标（保留首次出现）；验证器不允许样条重复引用点。 */
+/** 去掉任意位置重复的坐标（保留首次出现）；极点/拟合点不允许重复。 */
 function dedupeAll(
   points: readonly Vec3[],
   tolerance: number,
@@ -375,6 +382,35 @@ function dedupeAll(
   return { points: result, removed }
 }
 
+/**
+ * 一条曲线几何 → 文档 `nurbs-curve` 对象（曲线统一 Stage 2）。
+ *
+ * sidecar 路径与 wasm 路径同口径：初等参数降级为派生提示，几何真值统一是
+ * 有理 B 样条；旧 kind 不再写入文档。
+ */
+function pushNurbsCurve(
+  context: MapContext,
+  shape: GeoNurbsCurveShape | undefined,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  if (shape === undefined) {
+    context.warnings.push(`${description} 的曲线参数退化（半径/法向/点数非法），已跳过`)
+    return false
+  }
+  const id = nextObjectId(context, 'nurbs-curve')
+  const base = {
+    ...shape,
+    kind: 'nurbs-curve' as const,
+    id,
+    layerId,
+  }
+  context.objects.push(style === undefined ? base : { ...base, style })
+  return true
+}
+
+/** 折线 → 一次 NURBS（连续重复点合并、首尾重合改成 closed，与 wasm 路径同口径）。 */
 function pushPolyline(
   context: MapContext,
   coordinates: readonly Vec3[],
@@ -393,21 +429,143 @@ function pushPolyline(
       isClosed = true
     }
   }
-  // 闭合折线至少 3 点：2 点“闭合”等于原路折返，没有面积语义（见 bio-geo 契约）。
   if (isClosed && cleaned.length < 3) isClosed = false
   if (cleaned.length < 2) {
     context.warnings.push(`${description} 的有效点不足 2 个，已跳过`)
     return false
   }
-  const id = nextObjectId(context, 'polyline')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'polyline', id, layerId, points: cleaned, closed: isClosed }
-      : { kind: 'polyline', id, layerId, points: cleaned, closed: isClosed, style },
+  return pushNurbsCurve(
+    context,
+    polylineToNurbs(cleaned, isClosed),
+    layerId,
+    style,
+    description,
   )
-  return true
 }
 
+/** 圆 → 周期有理二次 NURBS。 */
+function pushCircle(
+  context: MapContext,
+  center: Vec3,
+  normal: Vec3,
+  radius: number,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  const unitNormal = normalizeVec(normal)
+  if (unitNormal === undefined) {
+    context.warnings.push('圆的法向为零向量，已跳过该圆')
+    return false
+  }
+  if (!(radius > context.tolerance)) {
+    context.warnings.push(`圆的半径 ${radius} 不大于文档容差，已跳过该圆`)
+    return false
+  }
+  return pushNurbsCurve(
+    context,
+    circleToNurbs(center, unitNormal, radius),
+    layerId,
+    style,
+    description,
+  )
+}
+
+/**
+ * 三点弧（NDJSON 给 start/through/end）→ 精确有理二次 NURBS。
+ *
+ * sidecar 协议不传圆心/法向/扫角，这里用外心 + 叉积法向反解（与 bio-geo
+ * `arcGeometry` 同口径）：起止角相对 `planeBasis(normal)` 计算，保证与 wasm
+ * 路径导入的 `arc` 提示同一套角度约定。三点重合/共线返回 undefined。
+ */
+function arcShapeFromPoints(
+  context: MapContext,
+  start: Vec3,
+  through: Vec3,
+  end: Vec3,
+): GeoNurbsCurveShape | undefined {
+  if (
+    samePoint(start, through, context.tolerance) ||
+    samePoint(through, end, context.tolerance) ||
+    samePoint(start, end, context.tolerance)
+  ) {
+    return undefined
+  }
+  const ab: Vec3 = [through[0] - start[0], through[1] - start[1], through[2] - start[2]]
+  const ac: Vec3 = [end[0] - start[0], end[1] - start[1], end[2] - start[2]]
+  const rawNormal: Vec3 = [
+    ab[1] * ac[2] - ab[2] * ac[1],
+    ab[2] * ac[0] - ab[0] * ac[2],
+    ab[0] * ac[1] - ab[1] * ac[0],
+  ]
+  const normalLength = Math.hypot(rawNormal[0], rawNormal[1], rawNormal[2])
+  if (!(normalLength > context.tolerance)) return undefined
+  const abLengthSq = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]
+  const acLengthSq = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2]
+  // 外心：解 d·ab = |ab|²/2、d·ac = |ac|²/2（d = center − start）。
+  const denominator = 2 * normalLength * normalLength
+  const left: Vec3 = [
+    rawNormal[1] * ab[2] - rawNormal[2] * ab[1],
+    rawNormal[2] * ab[0] - rawNormal[0] * ab[2],
+    rawNormal[0] * ab[1] - rawNormal[1] * ab[0],
+  ]
+  const right: Vec3 = [
+    ac[1] * rawNormal[2] - ac[2] * rawNormal[1],
+    ac[2] * rawNormal[0] - ac[0] * rawNormal[2],
+    ac[0] * rawNormal[1] - ac[1] * rawNormal[0],
+  ]
+  const offset: Vec3 = [
+    (left[0] * acLengthSq + right[0] * abLengthSq) / denominator,
+    (left[1] * acLengthSq + right[1] * abLengthSq) / denominator,
+    (left[2] * acLengthSq + right[2] * abLengthSq) / denominator,
+  ]
+  const center: Vec3 = [start[0] + offset[0], start[1] + offset[1], start[2] + offset[2]]
+  const radius = Math.hypot(offset[0], offset[1], offset[2])
+  if (!(radius > context.tolerance)) return undefined
+  const normal: Vec3 = [
+    rawNormal[0] / normalLength,
+    rawNormal[1] / normalLength,
+    rawNormal[2] / normalLength,
+  ]
+  const basis = planeBasis(normal)
+  const startVector: Vec3 = [start[0] - center[0], start[1] - center[1], start[2] - center[2]]
+  const endVector: Vec3 = [end[0] - center[0], end[1] - center[1], end[2] - center[2]]
+  const startAngle = Math.atan2(
+    startVector[0] * basis.v[0] + startVector[1] * basis.v[1] + startVector[2] * basis.v[2],
+    startVector[0] * basis.u[0] + startVector[1] * basis.u[1] + startVector[2] * basis.u[2],
+  )
+  const endAngle = Math.atan2(
+    endVector[0] * basis.v[0] + endVector[1] * basis.v[1] + endVector[2] * basis.v[2],
+    endVector[0] * basis.u[0] + endVector[1] * basis.u[1] + endVector[2] * basis.u[2],
+  )
+  return arcToNurbs(center, normal, radius, startAngle, endAngle)
+}
+
+/** 三点弧 → 文档曲线；三点退化时告警跳过。 */
+function pushArc(
+  context: MapContext,
+  start: Vec3,
+  through: Vec3,
+  end: Vec3,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  const shape = arcShapeFromPoints(context, start, through, end)
+  if (shape === undefined) {
+    context.warnings.push(`${description} 的弧三点重合/共线，已跳过`)
+    return false
+  }
+  return pushNurbsCurve(context, shape, layerId, style, description)
+}
+
+/**
+ * NDJSON `spline` 记录 → 向心 Catmull-Rom NURBS。
+ *
+ * sidecar 只传 NURBS 的**控制点**（协议没有节点/权），所以这里按任务约定把它们
+ * 当作拟合点重建样条；这不是原 NURBS 的精确形状，`splineApproximations` 统一
+ * 聚合成 warning。真正精确的 NURBS 需要 sidecar 协议扩展（Stage 2 遗留）。
+ */
 function pushSpline(
   context: MapContext,
   coordinates: readonly Vec3[],
@@ -419,7 +577,7 @@ function pushSpline(
   const deduped = dedupeAll(coordinates, context.tolerance)
   if (deduped.removed > 0) {
     context.warnings.push(
-      `${description} 有 ${deduped.removed} 个重复控制点，已去重（ArchDocument 的拟合点不允许重复坐标）`,
+      `${description} 有 ${deduped.removed} 个重复控制点，已去重（NURBS 极点不允许重复）`,
     )
   }
   const cleaned = dedupeConsecutive(deduped.points, context.tolerance)
@@ -437,64 +595,13 @@ function pushSpline(
     context.warnings.push(`${description} 的有效控制点不足 2 个，已跳过`)
     return false
   }
-  const id = nextObjectId(context, 'spline')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'spline', id, layerId, fitPoints: cleaned, closed: isClosed }
-      : { kind: 'spline', id, layerId, fitPoints: cleaned, closed: isClosed, style },
+  return pushNurbsCurve(
+    context,
+    splineToNurbs(cleaned, isClosed),
+    layerId,
+    style,
+    description,
   )
-  return true
-}
-
-function pushCircle(
-  context: MapContext,
-  center: Vec3,
-  normal: Vec3,
-  radius: number,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-): boolean {
-  const unitNormal = normalizeVec(normal)
-  if (unitNormal === undefined) {
-    context.warnings.push('圆的法向为零向量，已跳过该圆')
-    return false
-  }
-  if (!(radius > context.tolerance)) {
-    context.warnings.push(`圆的半径 ${radius} 不大于文档容差，已跳过该圆`)
-    return false
-  }
-  const id = nextObjectId(context, 'circle')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'circle', id, layerId, center, normal: unitNormal, radius }
-      : { kind: 'circle', id, layerId, center, normal: unitNormal, radius, style },
-  )
-  return true
-}
-
-function pushArc(
-  context: MapContext,
-  start: Vec3,
-  through: Vec3,
-  end: Vec3,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-): boolean {
-  if (
-    samePoint(start, through, context.tolerance) ||
-    samePoint(through, end, context.tolerance) ||
-    samePoint(start, end, context.tolerance)
-  ) {
-    context.warnings.push('弧的起点/经过点/终点有重合，已跳过该弧')
-    return false
-  }
-  const id = nextObjectId(context, 'arc')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'arc', id, layerId, start, through, end }
-      : { kind: 'arc', id, layerId, start, through, end, style },
-  )
-  return true
 }
 
 /**
@@ -637,12 +744,7 @@ function mapObject(context: MapContext, record: Record<string, unknown>): void {
         context.warnings.push(`${description} 的直线两端点重合，已跳过`)
         return
       }
-      const id = nextObjectId(context, 'line')
-      context.objects.push(
-        style === undefined
-          ? { kind: 'line', id, layerId, start, end }
-          : { kind: 'line', id, layerId, start, end, style },
-      )
+      pushNurbsCurve(context, lineToNurbs(start, end), layerId, style, description)
       return
     }
     case 'polyline': {
@@ -662,7 +764,7 @@ function mapObject(context: MapContext, record: Record<string, unknown>): void {
         context.warnings.push(`${description} 的弧参数不是有限数，已跳过`)
         return
       }
-      pushArc(context, start, through, end, layerId, style)
+      pushArc(context, start, through, end, layerId, style, description)
       return
     }
     case 'circle': {
@@ -674,7 +776,7 @@ function mapObject(context: MapContext, record: Record<string, unknown>): void {
         return
       }
       const metersRadius = radius * context.metersPerUnit
-      pushCircle(context, center, normal, metersRadius, layerId, style)
+      pushCircle(context, center, normal, metersRadius, layerId, style, description)
       return
     }
     case 'spline': {

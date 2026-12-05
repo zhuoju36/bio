@@ -167,6 +167,10 @@ importers:
       '@building-in-one/bio-geo':
         specifier: workspace:*
         version: link:../bio-geo
+    devDependencies:
+      '@building-in-one/bio-3dm':
+        specifier: workspace:*
+        version: link:../bio-3dm
 
   packages/bio-bundle:
     dependencies:

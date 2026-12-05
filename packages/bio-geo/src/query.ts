@@ -60,6 +60,7 @@ import {
   isSurfaceKind,
 } from './types.ts'
 import { decodeBase64, encodeBase64 } from './base64.ts'
+import { evaluateNurbsCurve } from './curve-access.ts'
 
 const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   point: 'point',
@@ -136,6 +137,52 @@ const MIN_ARC_SEGMENTS = 8
 
 /** 样条每两个拟合点之间至少 8 段细分（9 个采样点，含两端）。 */
 const SPLINE_SUBDIVISIONS = 8
+
+/**
+ * NURBS 每个节点区间的缺省采样段数（次 ≥ 2）。
+ *
+ * 用“按节点细分”而不是全曲线均匀取 64 点：节点区间是曲线的自然分段，圆/椭圆
+ * 的 4 段各取 16 段正好回到旧 circle/ellipse 的 64 段显示密度；长样条也不会因为
+ * 节点数多而丢掉中间拐点。次数为 1 时区间内就是直线段，只取端点即可。
+ */
+const NURBS_SEGMENTS_PER_SPAN = 16
+
+/**
+ * NURBS 采样段数上限。防御手改/敌意文档里成百上千个节点：显示与长度近似不需要
+ * 更密，超过上限后退回均匀参数采样。
+ */
+const NURBS_MAX_SEGMENTS = 4096
+
+/**
+ * 5 点 Gauss–Legendre 数值积分节点/权（区间 [-1, 1]）。
+ *
+ * NURBS 长度没有解析式（圆锥曲线除外），用每节点区间 5 点 Gauss 积分
+ * `∫|C'(t)|dt`：被积函数光滑时误差远低于 1e-10 相对量级，比按折线累加稳定
+ * （折线长度是**下界**，加密到 1e-9 需要上万段）。
+ */
+const GAUSS_NODES: readonly number[] = [
+  0,
+  -0.5384693101056831,
+  0.5384693101056831,
+  -0.906179845938664,
+  0.906179845938664,
+]
+const GAUSS_WEIGHTS: readonly number[] = [
+  0.5688888888888889,
+  0.47862867049936647,
+  0.47862867049936647,
+  0.23692688505618908,
+  0.23692688505618908,
+]
+
+/**
+ * NURBS 长度积分对每个节点区间的再分段数。
+ *
+ * 单个 5 点 Gauss 在 90° 圆弧的二次有理参数化上只有 ~1.5e-7 相对误差（参数化
+ * 的复奇点离实区间较近）；再分 4 段后误差 ~3e-12，圆周长 12.57 m 的绝对误差
+ * 约 3e-11 m。
+ */
+const NURBS_GAUSS_SUBDIVISIONS = 4
 
 /**
  * 来源链递归深度上限。合法文档的 trimmed/offset 链是有限森林（校验器查环），
@@ -522,15 +569,139 @@ export function arcGeometry(
 }
 
 /**
+ * nurbs-curve 采样：按节点区间细分后调用 `evaluateNurbsCurve`（精确求值），
+ * 不再拿控制多边形当折线。
+ *
+ * `maxSegments` 显式给出时与旧 `sampleCurve` 同口径：整条曲线均匀参数采样
+ * `maxSegments` 段；未给出时每个不同节点区间取 `NURBS_SEGMENTS_PER_SPAN` 段
+ * （次数 1 的区间内就是直线段，只取端点），总段数封顶 `NURBS_MAX_SEGMENTS`。
+ * 曲线字段坏掉时返回空数组——调用方用 `length === 0` 判断不可用。
+ */
+function sampleNurbsCurve(def: GeoNurbsCurveDef, maxSegments: number | undefined): Vec3[] {
+  const knots = def.knots
+  const first = knots[0]
+  const last = knots[knots.length - 1]
+  if (first === undefined || last === undefined || !(last > first)) return []
+  const domain = last - first
+  const parameters: number[] = []
+
+  if (maxSegments !== undefined && Number.isFinite(maxSegments)) {
+    const segments = Math.min(
+      Math.max(segmentCount(maxSegments, DEFAULT_CURVE_SEGMENTS), 2),
+      NURBS_MAX_SEGMENTS,
+    )
+    for (let index = 0; index <= segments; index += 1) parameters.push(index / segments)
+  } else {
+    const spanCount = Math.max(1, knots.length - 1)
+    const requested = def.degree === 1 ? 1 : NURBS_SEGMENTS_PER_SPAN
+    // 节点很多时按比例降密，但仍保证每个节点都被采到（区间端点总在 parameters 里）。
+    const density =
+      spanCount * requested > NURBS_MAX_SEGMENTS
+        ? Math.max(1, Math.floor(NURBS_MAX_SEGMENTS / spanCount))
+        : requested
+    parameters.push(0)
+    for (let span = 1; span < knots.length; span += 1) {
+      const from = knots[span - 1]
+      const to = knots[span]
+      if (from === undefined || to === undefined) return []
+      const start = (from - first) / domain
+      const end = (to - first) / domain
+      for (let step = 1; step <= density; step += 1) {
+        const parameter = start + ((end - start) * step) / density
+        const previous = parameters[parameters.length - 1]
+        // 相邻区间共享节点：同一参数不要采两次（否则折线里出现零长段）。
+        if (previous !== undefined && Math.abs(parameter - previous) <= 1e-12) continue
+        parameters.push(parameter)
+      }
+    }
+  }
+
+  const points: Vec3[] = []
+  for (const parameter of parameters) {
+    const point = evaluateNurbsCurve(def, parameter)
+    if (point === undefined) return []
+    points.push(point)
+  }
+  return points
+}
+
+/**
+ * NURBS 曲线长度：按节点区间做 5 点 Gauss 积分 `∫|C'(t)|dt`，导数用 5 点中心
+ * 差分（误差 O(h⁴)）。求值只走 `evaluateNurbsCurve`，控制多边形不参与。
+ *
+ * 为什么不用折线累加：折线长度是曲线长度的下界，要收敛到 1e-9 m 需要上万段；
+ * Gauss 积分把每个节点区间再分 4 段后误差约 3e-11 m（圆周长实测）。
+ */
+function nurbsCurveLength(def: GeoNurbsCurveDef): number | undefined {
+  const knots = def.knots
+  const first = knots[0]
+  const last = knots[knots.length - 1]
+  if (first === undefined || last === undefined || !(last > first)) return undefined
+  const domain = last - first
+  let length = 0
+  for (let span = 1; span < knots.length; span += 1) {
+    const from = knots[span - 1]
+    const to = knots[span]
+    if (from === undefined || to === undefined) return undefined
+    const start = (from - first) / domain
+    const end = (to - first) / domain
+    const subdivision = (end - start) / NURBS_GAUSS_SUBDIVISIONS
+    if (!(subdivision > 0)) continue
+    // 差分步长取子区间的 0.5%：既让 O(h⁴) 截断误差可忽略，又保证 2h 不越过
+    // 子区间端点（Gauss 最外节点距端点约 4.7% 子区间长），不会把端点钳位值
+    // 混进导数。
+    const step = subdivision * 0.005
+    let pieceLength = 0
+    for (let piece = 0; piece < NURBS_GAUSS_SUBDIVISIONS; piece += 1) {
+      const middle = start + (piece + 0.5) * subdivision
+      const half = subdivision / 2
+      let integral = 0
+      for (let node = 0; node < GAUSS_NODES.length; node += 1) {
+        const gauss = GAUSS_NODES[node]
+        const weight = GAUSS_WEIGHTS[node]
+        if (gauss === undefined || weight === undefined) return undefined
+        const speed = nurbsSpeed(def, middle + half * gauss, step)
+        if (speed === undefined) return undefined
+        integral += weight * speed
+      }
+      pieceLength += half * integral
+    }
+    length += pieceLength
+  }
+  return Number.isFinite(length) ? length : undefined
+}
+
+/** `|C'(t)|`：5 点中心差分（比两点差分少两个数量级的截断误差）。 */
+function nurbsSpeed(def: GeoNurbsCurveDef, parameter: number, step: number): number | undefined {
+  const minusTwo = evaluateNurbsCurve(def, parameter - 2 * step)
+  const minusOne = evaluateNurbsCurve(def, parameter - step)
+  const plusOne = evaluateNurbsCurve(def, parameter + step)
+  const plusTwo = evaluateNurbsCurve(def, parameter + 2 * step)
+  if (
+    minusTwo === undefined ||
+    minusOne === undefined ||
+    plusOne === undefined ||
+    plusTwo === undefined
+  ) {
+    return undefined
+  }
+  const derivative: Vec3 = [
+    (minusTwo[0] - 8 * minusOne[0] + 8 * plusOne[0] - plusTwo[0]) / (12 * step),
+    (minusTwo[1] - 8 * minusOne[1] + 8 * plusOne[1] - plusTwo[1]) / (12 * step),
+    (minusTwo[2] - 8 * minusOne[2] + 8 * plusOne[2] - plusTwo[2]) / (12 * step),
+  ]
+  return Math.hypot(derivative[0], derivative[1], derivative[2])
+}
+
+/**
  * 曲线采样：返回折线顶点，供包围盒、长度近似与（M2b 之前的）显示使用。
  *
  * - line/polyline：直接返回端点/顶点（闭合语义由 `closed` 字段单独表达）；
  * - circle/ellipse：缺省 64 段，闭合曲线首尾重复第一个点；
  * - arc：按 sweep 分配段数，至少 8 段；
  * - spline：Catmull-Rom（centripetal 参数化）过拟合点，每段 8 段细分；
- * - nurbs-curve：直接返回**控制多边形**（极点坐标）。精确 NURBS 求值要么上
- *   de Boor（还要展开周期节点向量），要么走内核 `createGeoNurbsCurve` +
- *   `tessellateGeoCurve`；文档层只承诺“能取景/能画控制网”，不做第二套求值器。
+ * - nurbs-curve：按节点区间细分后调用 `evaluateNurbsCurve` 精确求值（见
+ *   `sampleNurbsCurve`），**不再返回控制多边形**；
  * - trimmed/offset：先递归采样 source，再按归一化参数切段 / 沿曲线平面法向平移。
  *
  * `maxSegments` 只影响圆弧/椭圆/圆的段数（样条固定细分，避免长样条采样爆炸）。
@@ -623,8 +794,7 @@ function sampleCurveAt(
     case 'spline':
       return sampleSpline(document, def)
     case 'nurbs-curve':
-      // 控制多边形近似（不是曲线上的点）：见 `sampleCurve` 注释里的取舍。
-      return nurbsControlPoints(document, def) ?? []
+      return sampleNurbsCurve(def, maxSegments)
     case 'point':
     case 'nurbs-surface':
     case 'planar-surface':
@@ -654,8 +824,9 @@ function sampleCurveAt(
  * 曲线长度（m）。line/polyline 是精确折线长度；circle/arc 有解析式；
  * ellipse 用 Ramanujan 近似（误差 < 1e-6 相对量级，M2 验收可接受）；
  * spline 按 `sampleCurve` 的折线长度（显示近似，M2b 由内核替换）；
- * trimmed/offset 同样按源链采样的折线长度，NURBS 按控制多边形长度（曲线在凸包内，
- * 多边形是上界）；精确值以内核 B-Rep 结果为准。
+ * nurbs-curve 用节点区间上的 5 点 Gauss 积分（见 `nurbsCurveLength`，精度约
+ * 1e-10 相对量级）；trimmed/offset 仍按源链采样的折线长度，精确值以内核
+ * B-Rep 结果为准。
  */
 export function curveLength(document: ArchDocument, def: GeoObjectDef): number | undefined {
   switch (def.kind) {
@@ -694,16 +865,16 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
       return total
     }
     case 'trimmed-curve':
-    case 'offset-curve':
-    case 'nurbs-curve': {
+    case 'offset-curve': {
       /*
        * 链式曲线的长度按 `sampleCurve` 的折线长度近似：trimmed 是“源采样里切一段”，
-       * offset 是“源采样沿法向平移”，NURBS 是“控制多边形长度”（曲线落在凸包内，
-       * 多边形长于曲线，这里只用于显示数量级）。精确长度以内核 B-Rep 结果为准
+       * offset 是“源采样沿法向平移”。精确长度以内核 B-Rep 结果为准
        * （`createGeoCurve` / `createGeoNurbsCurve` 返回的 length）。
        */
       return sampledPolylineLength(sampleCurve(document, def))
     }
+    case 'nurbs-curve':
+      return nurbsCurveLength(def)
     case 'point':
     case 'nurbs-surface':
     case 'planar-surface':

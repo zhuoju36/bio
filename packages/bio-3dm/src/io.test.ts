@@ -12,16 +12,28 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  arcToNurbs,
   blockInstanceBounds,
+  circleToNurbs,
   decodeMeshDef,
+  ellipseToNurbs,
   emptyArchDocument,
   encodeMesh,
+  evaluateNurbsCurve,
   findGeoObject,
   hasGeoErrors,
+  lineToNurbs,
   meshVolume,
+  polylineToNurbs,
+  splineToNurbs,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
-import type { ArchDocument, GeoCounters, GeoObjectDef } from '@building-in-one/bio-geo'
+import type {
+  ArchDocument,
+  GeoCounters,
+  GeoCurvePrimitive,
+  GeoObjectDef,
+} from '@building-in-one/bio-geo'
 import type { File3dm, Layer, NurbsCurve, ObjectAttributes } from 'rhino3dm'
 
 import { BIO_3DM_MAX_IMPORT_BYTES, Bio3dmError, export3dm, import3dm } from './index.ts'
@@ -48,6 +60,19 @@ function requireKind<K extends GeoObjectDef['kind']>(
   )
   assert.ok(found !== undefined, `文档里应存在 ${kind} 对象`)
   return found
+}
+
+/** 取指定 primitive 的 nurbs-curve 对象（曲线统一 Stage 2 后导入只产出这种对象）。 */
+function requireNurbsPrimitive<K extends GeoCurvePrimitive['kind']>(
+  document: ArchDocument,
+  kind: K,
+): Extract<GeoCurvePrimitive, { kind: K }> {
+  const found = document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
+      object.kind === 'nurbs-curve' && object.primitive?.kind === kind,
+  )
+  assert.ok(found !== undefined, `文档里应存在 primitive.kind=${kind} 的 nurbs-curve`)
+  return found.primitive as Extract<GeoCurvePrimitive, { kind: K }>
 }
 
 /** 3dm 往返的坐标会带 1e-15 量级浮点噪声：按 1e-9 比较。 */
@@ -242,15 +267,23 @@ test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () =>
   )
   assert.deepEqual(standalonePoint.kind === 'point' ? standalonePoint.point : undefined, [1, 2, 3])
 
+  // 曲线统一 Stage 2 起全部落成 nurbs-curve，初等参数在派生提示里。
+  assert.equal(document.objects.filter((object) => object.kind === 'nurbs-curve').length, 3)
+
   // 圆：半径/圆心/法向
-  const circle = requireKind(document, 'circle')
+  const circleObject = document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
+      object.kind === 'nurbs-curve' && object.primitive?.kind === 'circle',
+  )
+  assert.ok(circleObject !== undefined)
+  const circle = requireNurbsPrimitive(document, 'circle')
   assert.equal(circle.radius, 5)
   assert.deepEqual(circle.center, [0, 0, 0])
   assert.deepEqual(circle.normal, [0, 0, 1])
-  assert.equal(circle.layerId, 'ly-1')
+  assert.equal(circleObject.layerId, 'ly-1')
 
   // 椭圆：长/短半轴、法向、rotation
-  const ellipse = requireKind(document, 'ellipse')
+  const ellipse = requireNurbsPrimitive(document, 'ellipse')
   assert.equal(ellipse.majorRadius, 3)
   assert.equal(ellipse.minorRadius, 2)
   assert.deepEqual(ellipse.center, [1, 2, 0])
@@ -258,12 +291,17 @@ test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () =>
   assert.ok(Math.abs(ellipse.rotation) < 1e-9, '椭圆的 rotation 应为 0')
 
   // 线：端点坐标 + style（颜色/锁定）
-  const line = requireKind(document, 'line')
-  assert.equal(line.layerId, 'ly-2')
+  const lineObject = document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
+      object.kind === 'nurbs-curve' && object.primitive?.kind === 'line',
+  )
+  assert.ok(lineObject !== undefined)
+  const line = requireNurbsPrimitive(document, 'line')
+  assert.equal(lineObject.layerId, 'ly-2')
   assert.deepEqual(line.start, [0, 0, 0])
   assert.deepEqual(line.end, [1, 0, 0])
-  assert.equal(line.style?.color, '#0A141E')
-  assert.equal(line.style?.locked, true)
+  assert.equal(lineObject.style?.color, '#0A141E')
+  assert.equal(lineObject.style?.locked, true)
 
   // 没有可预料的告警（几何都能识别）
   assert.deepEqual(result.warnings, [])
@@ -291,6 +329,14 @@ test('export3dm(import3dm(x)) 再导入：层数/对象数/关键坐标/单位�
     second.document.objects.map((object) => object.kind).sort(),
     first.document.objects.map((object) => object.kind).sort(),
   )
+  assert.deepEqual(
+    second.document.objects.map((object) =>
+      object.kind === 'nurbs-curve' ? object.primitive?.kind ?? 'nurbs' : object.kind,
+    ),
+    first.document.objects.map((object) =>
+      object.kind === 'nurbs-curve' ? object.primitive?.kind ?? 'nurbs' : object.kind,
+    ),
+  )
 
   // 关键坐标：独立点仍在
   const point = second.document.objects.find(
@@ -298,11 +344,11 @@ test('export3dm(import3dm(x)) 再导入：层数/对象数/关键坐标/单位�
   )
   assert.deepEqual(point?.kind === 'point' ? point.point : undefined, [1, 2, 3])
 
-  // 圆/椭圆参数不丢
-  const circle = requireKind(second.document, 'circle')
+  // 圆/椭圆参数不丢（从派生提示读，几何真值仍是 NURBS）
+  const circle = requireNurbsPrimitive(second.document, 'circle')
   assert.equal(circle.radius, 5)
   assert.deepEqual(circle.center, [0, 0, 0])
-  const ellipse = requireKind(second.document, 'ellipse')
+  const ellipse = requireNurbsPrimitive(second.document, 'ellipse')
   assert.equal(ellipse.majorRadius, 3)
   assert.equal(ellipse.minorRadius, 2)
   assert.deepEqual(ellipse.normal, [0, 0, 1])
@@ -409,7 +455,7 @@ test('单位换算：mm 的 3dm 导入为米并告警；导出再导入不重复
   )
   const point = requireKind(imported.document, 'point')
   assert.deepEqual(point.point, [1, 0, 0])
-  const line = requireKind(imported.document, 'line')
+  const line = requireNurbsPrimitive(imported.document, 'line')
   assert.deepEqual(line.end, [0, 2, 0])
 
   // 文档已是米；再导出/导入不应再出现单位换算告警
@@ -480,15 +526,22 @@ test('闭合折线/弧/样条/倾斜平面的圆与旋转椭圆都能往返', ()
   const imported = import3dm(exported.bytes)
   assertValidDocument(imported.document)
 
-  const polyline = requireKind(imported.document, 'polyline')
+  const polyline = requireNurbsPrimitive(imported.document, 'polyline')
   assert.equal(polyline.closed, true)
-  assert.equal(polyline.points.length, 4)
+  assert.equal(polyline.vertices.length, 4)
 
-  const arc = requireKind(imported.document, 'arc')
-  assertPointClose(arc.start, [0, 0, 0])
-  assertPointClose(arc.end, [2, 0, 0])
+  const arcObject = imported.document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
+      object.kind === 'nurbs-curve' && object.primitive?.kind === 'arc',
+  )
+  assert.ok(arcObject !== undefined)
+  const arcStart = evaluateNurbsCurve(arcObject, 0)
+  const arcEnd = evaluateNurbsCurve(arcObject, 1)
+  assert.ok(arcStart !== undefined && arcEnd !== undefined)
+  assertPointClose(arcStart, [0, 0, 0])
+  assertPointClose(arcEnd, [2, 0, 0])
 
-  const circle = requireKind(imported.document, 'circle')
+  const circle = requireNurbsPrimitive(imported.document, 'circle')
   assert.equal(circle.radius, 2)
   assert.ok(Math.abs(circle.normal[0]) < 1e-9, '倾斜圆的法向 x 分量应为 0')
   assert.ok(
@@ -496,7 +549,7 @@ test('闭合折线/弧/样条/倾斜平面的圆与旋转椭圆都能往返', ()
     '倾斜圆的法向应指向 ±Y',
   )
 
-  const ellipse = requireKind(imported.document, 'ellipse')
+  const ellipse = requireNurbsPrimitive(imported.document, 'ellipse')
   assert.equal(ellipse.majorRadius, 3)
   assert.equal(ellipse.minorRadius, 1)
   assert.ok(
@@ -504,9 +557,14 @@ test('闭合折线/弧/样条/倾斜平面的圆与旋转椭圆都能往返', ()
     `旋转角应保持 π/4，实际 ${ellipse.rotation}`,
   )
 
-  const spline = requireKind(imported.document, 'spline')
-  assert.equal(spline.closed, true)
-  assert.equal(spline.fitPoints.length, 4)
+  // 旧 kind 的闭合样条导出成 3dm 的控制点闭合 B 样条；重新导入是**自由 NURBS**
+  // （它只是“以拟合点为极点”的样条，不是向心 Catmull-Rom，不能硬贴 spline 提示）。
+  const splineObject = imported.document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
+      object.kind === 'nurbs-curve' && object.primitive === undefined,
+  )
+  assert.ok(splineObject !== undefined)
+  assert.equal(splineObject.periodic, true)
 
   assert.equal(imported.document.objects.length, document.objects.length)
 })
@@ -555,9 +613,13 @@ test('不支持的类型：导入/导出都告警且不伪造对象', () => {
 
 test('findGeoObject 能按 id 取回导入对象（公开查询面可用）', () => {
   const imported = import3dm(buildMainFixture().toByteArray())
-  const line = requireKind(imported.document, 'line')
+  const line = imported.document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'nurbs-curve' }> =>
+      object.kind === 'nurbs-curve' && object.primitive?.kind === 'line',
+  )
+  assert.ok(line !== undefined)
   const found = findGeoObject(imported.document, line.id)
-  assert.equal(found?.kind, 'line')
+  assert.equal(found?.kind, 'nurbs-curve')
 })
 
 /* ─────────────────── 块定义/实例 ↔ 3dm 实例定义（P251/B3） ─────────────────── */
@@ -640,9 +702,11 @@ test('块对象导出：块定义 → InstanceDefinition、实例 → InstanceRe
   assert.equal(definition.name, '窗')
   assert.equal(definition.objects.length, 1)
   const inner = definition.objects[0]
-  assert.ok(inner?.kind === 'line')
-  assertPointClose(inner.start, [0, 0, 0])
-  assertPointClose(inner.end, [2, 0, 0])
+  assert.ok(inner?.kind === 'nurbs-curve')
+  assert.equal(inner.primitive?.kind, 'line')
+  if (inner.primitive?.kind !== 'line') assert.fail('块内曲线应带 line 提示')
+  assertPointClose(inner.primitive.start, [0, 0, 0])
+  assertPointClose(inner.primitive.end, [2, 0, 0])
 
   const instance = requireKind(imported.document, 'block-instance')
   assert.equal(instance.definitionId, definition.id)
@@ -730,9 +794,11 @@ test('导入外部 3dm：毫米单位 + 实例定义/引用映射成块，变换
   assertValidDocument(imported.document)
   const importedDefinition = requireKind(imported.document, 'block-definition')
   const inner = importedDefinition.objects[0]
-  assert.ok(inner?.kind === 'line')
+  assert.ok(inner?.kind === 'nurbs-curve')
+  assert.equal(inner.primitive?.kind, 'line')
+  if (inner.primitive?.kind !== 'line') assert.fail('块内曲线应带 line 提示')
   // 1000 mm → 1 m（定义内几何是局部坐标，同样换算）。
-  assertPointClose(inner.end, [1, 0, 0])
+  assertPointClose(inner.primitive.end, [1, 0, 0])
   const instance = requireKind(imported.document, 'block-instance')
   assert.equal(instance.definitionId, importedDefinition.id)
   assertPointClose(instance.insert, [1, 2, 0])
@@ -1011,5 +1077,85 @@ test('Embind 生命周期：导入/导出显式 delete 容器与几何，重复�
     for (const [prototype, original] of originals) {
       ;(prototype as { delete?: DeleteHook }).delete = original
     }
+  }
+})
+
+
+test('nurbs-curve 往返：line/polyline/arc/circle/ellipse/spline 采样误差 <1e-9', () => {
+  const shapes = [
+    { name: 'line', shape: lineToNurbs([0, 0, 0], [3, 4, 0]), primitive: 'line' },
+    {
+      name: 'polyline',
+      shape: polylineToNurbs([[0, 0, 0], [3, 0, 0], [3, 4, 0]], false),
+      primitive: 'polyline',
+    },
+    { name: 'circle', shape: circleToNurbs([1, 2, 0], [0, 0, 1], 2), primitive: 'circle' },
+    {
+      name: 'ellipse',
+      shape: ellipseToNurbs([0, 0, 0], [0, 0, 1], 3, 2, 0.3),
+      primitive: 'ellipse',
+    },
+    { name: 'arc', shape: arcToNurbs([0, 0, 0], [0, 1, 0], 2, 0.2, 2.6), primitive: 'arc' },
+    {
+      name: 'spline',
+      shape: splineToNurbs([[0, 0, 0], [1, 2, 0], [2, -1, 0], [3, 0, 0]], false),
+      primitive: 'spline',
+    },
+    {
+      name: 'closed-polyline',
+      shape: polylineToNurbs([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]], true),
+      primitive: 'polyline',
+    },
+    {
+      name: 'closed-spline',
+      shape: splineToNurbs([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]], true),
+      primitive: 'spline',
+    },
+  ] as const
+  for (const entry of shapes) assert.ok(entry.shape !== undefined, `${entry.name} 构造失败`)
+
+  const objects: GeoObjectDef[] = shapes.map((entry, index) => ({
+    ...(entry.shape as NonNullable<typeof entry.shape>),
+    id: `cv-${index + 1}`,
+    layerId: 'ly-1',
+  }))
+  const document = documentWith(objects, { curve: objects.length })
+  assertValidDocument(document)
+  const exported = export3dm(document)
+  assert.deepEqual(exported.warnings, [])
+  const reimported = import3dm(exported.bytes)
+  assertValidDocument(reimported.document)
+  assert.deepEqual(reimported.warnings, [])
+  assert.equal(reimported.document.objects.length, objects.length)
+
+  for (let index = 0; index < objects.length; index += 1) {
+    const before = objects[index]
+    const after = reimported.document.objects[index]
+    if (before?.kind !== 'nurbs-curve' || after?.kind !== 'nurbs-curve') {
+      assert.fail('往返对象都应是 nurbs-curve')
+    }
+    assert.equal(after.kind, 'nurbs-curve')
+    assert.equal(
+      after.kind === 'nurbs-curve' ? after.primitive?.kind : undefined,
+      shapes[index]?.primitive,
+      `${shapes[index]?.name} 的派生提示应保持`,
+    )
+    // 每个表示都按 65 个归一化参数逐点比较：几何相同则误差只来自浮点搬运。
+    let maxError = 0
+    for (let step = 0; step <= 64; step += 1) {
+      const parameter = step / 64
+      const expected = evaluateNurbsCurve(before, parameter)
+      const actual = evaluateNurbsCurve(after, parameter)
+      assert.ok(expected !== undefined && actual !== undefined)
+      maxError = Math.max(
+        maxError,
+        Math.hypot(
+          expected[0] - actual[0],
+          expected[1] - actual[1],
+          expected[2] - actual[2],
+        ),
+      )
+    }
+    assert.ok(maxError < 1e-9, `${shapes[index]?.name} 往返误差 ${maxError} 应 < 1e-9`)
   }
 })

@@ -16,6 +16,7 @@ import {
   cloneArchDocument,
   curveLength,
   documentBounds,
+  evaluateNurbsCurve,
   findGeoObject,
   nurbsControlPoints,
   parseArchDocument,
@@ -405,23 +406,36 @@ test('trimmed-curve 接受 nurbs 作 source；offset-curve 拒绝（含 trim 包
   )
 })
 
-test('采样/长度/包围盒：控制多边形近似且把极点纳入取景', () => {
+test('采样/长度/包围盒：按 evaluateNurbsCurve 精确采样，不再用控制多边形', () => {
   const document = documentWith([...points(), QUADRATIC])
   const def = findGeoObject(document, 'cv-1')
   assert.ok(def !== undefined && def.kind === 'nurbs-curve')
-  assert.deepEqual(sampleCurve(document, def), [
-    [0, 0, 0],
-    [1, 1, 0],
-    [2, 0, 0],
-  ])
+  // 节点区间只有一段，次数 2 → 16 段；t=0/0.25/.../1 的精确求值点都在采样里。
+  const samples = sampleCurve(document, def)
+  assert.equal(samples.length, 17)
+  assert.deepEqual(samples[0], [0, 0, 0])
+  assert.deepEqual(samples[8], [1, 0.5, 0])
+  assert.deepEqual(samples[16], [2, 0, 0])
+  for (let index = 0; index < samples.length; index += 1) {
+    const expected = evaluateNurbsCurve(def, index / 16)
+    assert.ok(expected !== undefined)
+    const actual = samples[index]
+    assert.ok(actual !== undefined)
+    for (let axis = 0; axis < 3; axis += 1) {
+      assert.ok(Math.abs((actual[axis] ?? 0) - (expected[axis] ?? 0)) < 1e-15)
+    }
+  }
+  // 控制点仍通过 nurbsControlPoints 可取（画控制网用），但不再冒充曲线上的点。
   assert.deepEqual(nurbsControlPoints(document, def), [
     [0, 0, 0],
     [1, 1, 0],
     [2, 0, 0],
   ])
-  // 控制多边形长度 = 两段 √2（曲线本身落在凸包内，长度以内核为准）。
-  assert.ok(Math.abs((curveLength(document, def) ?? 0) - 2 * Math.SQRT2) < 1e-12)
-  // 点对象仍在文档里，包围盒取点与极点的并集。
+  // 抛物线弧长约 2.2955871494（控制多边形 2√2 是上界，不是曲线长度）。
+  const length = curveLength(document, def)
+  assert.ok(length !== undefined)
+  assert.ok(Math.abs(length - 2.2955871493690805) < 1e-9, `实际长度 ${length}`)
+  // 点对象仍在文档里，包围盒取点与曲线采样点的并集。
   assert.deepEqual(documentBounds(document), {
     min: [0, 0, 0],
     max: [7, 1, 0],

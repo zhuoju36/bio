@@ -17,7 +17,15 @@ import { test } from 'node:test'
 
 import { createDocumentFromJson, createMemoryBackend } from '@building-in-one/bio-draft'
 import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
-import { emptyArchDocument } from '@building-in-one/bio-geo'
+import {
+  arcToNurbs,
+  circleToNurbs,
+  emptyArchDocument,
+  evaluateNurbsCurve,
+  lineToNurbs,
+  polylineToNurbs,
+  validateArchDocument,
+} from '@building-in-one/bio-geo'
 import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import {
@@ -253,21 +261,38 @@ test('导入：LINE/LWPOLYLINE/CIRCLE/ARC，单位 mm 换算、Z 与 OCS 圆心�
   if (!converted.ok) return
   assert.equal(converted.unitFactor, 0.001)
   assert.equal(converted.objects.length, 4)
+  // 曲线统一 Stage 2：导入输入统一是 nurbs-curve（初等参数在 primitive 提示里）。
+  assert.ok(converted.objects.every((object) => object.kind === 'nurbs-curve'))
   const [line, polyline, circle, arc] = converted.objects
-  assert.ok(line?.kind === 'line')
-  assert.deepEqual(line.start, [0, 0, 0.5])
-  assert.deepEqual(line.end, [1, 0, 0.5])
-  assert.ok(polyline?.kind === 'polyline')
-  assert.equal(polyline.closed, true)
-  assert.deepEqual(polyline.points[0], [0, 0, 0.01])
-  assert.ok(circle?.kind === 'circle')
-  assert.deepEqual(circle.center, [2, 0, 0.02])
-  assert.equal(circle.radius, 0.5)
-  assert.ok(arc?.kind === 'arc')
+  assert.equal(line?.primitive?.kind, 'line')
+  if (line?.primitive?.kind !== 'line') assert.fail('LINE 应带 line 提示')
+  assert.deepEqual(line.primitive.start, [0, 0, 0.5])
+  assert.deepEqual(line.primitive.end, [1, 0, 0.5])
+  assert.equal(polyline?.primitive?.kind, 'polyline')
+  if (polyline?.primitive?.kind !== 'polyline') assert.fail('LWPOLYLINE 应带 polyline 提示')
+  assert.equal(polyline.primitive.closed, true)
+  assert.deepEqual(polyline.primitive.vertices[0], [0, 0, 0.01])
+  assert.equal(circle?.primitive?.kind, 'circle')
+  if (circle?.primitive?.kind !== 'circle') assert.fail('CIRCLE 应带 circle 提示')
+  assert.deepEqual(circle.primitive.center, [2, 0, 0.02])
+  assert.equal(circle.primitive.radius, 0.5)
+  assert.equal(arc?.primitive?.kind, 'arc')
   // 半圆弧：起点 (1,0,0) → 经过 (0,1,0) → 终点 (-1,0,0)，半径 1m。
-  assert.ok(Math.abs(arc.start[0] - 1) < 1e-9 && Math.abs(arc.start[1]) < 1e-9)
-  assert.ok(Math.abs(arc.through[0]) < 1e-9 && Math.abs(arc.through[1] - 1) < 1e-9)
-  assert.ok(Math.abs(arc.end[0] + 1) < 1e-9 && Math.abs(arc.end[1]) < 1e-9)
+  assert.ok(arc !== undefined)
+  const arcStart = evaluateNurbsCurve(arc, 0)
+  const arcEnd = evaluateNurbsCurve(arc, 1)
+  assert.ok(arcStart !== undefined && arcEnd !== undefined)
+  assert.ok(Math.abs(arcStart[0] - 1) < 1e-9 && Math.abs(arcStart[1]) < 1e-9)
+  assert.ok(Math.abs(arcEnd[0] + 1) < 1e-9 && Math.abs(arcEnd[1]) < 1e-9)
+  // 转成文档对象后能通过完整校验（提示与 NURBS 反推一致）。
+  const document = docWith(
+    converted.objects.map((object, index): GeoObjectDef => ({
+      ...object,
+      id: `cv-${index + 1}`,
+      layerId: 'ly-1',
+    })),
+  )
+  assert.deepEqual(validateArchDocument(document), [])
   assert.ok(converted.notes.some((note) => note.includes('图层')))
 })
 
@@ -322,12 +347,14 @@ test('导入：SPLINE 无控制点但有拟合点 → 文档样条（过拟合�
   if (!converted.ok) return
   assert.equal(converted.objects.length, 1)
   const spline = converted.objects[0]
-  assert.ok(spline?.kind === 'spline')
-  assert.deepEqual(spline.fitPoints, [
+  assert.equal(spline?.primitive?.kind, 'spline')
+  if (spline?.primitive?.kind !== 'spline') assert.fail('SPLINE 应带 spline 提示')
+  assert.deepEqual(spline.primitive.fitPoints, [
     [0, 0, 0],
     [1, 1, 2],
     [2, 0, 4],
   ])
+  assert.equal(spline.primitive.closed, false)
   assert.equal(converted.stats.splines, 1)
 })
 
@@ -366,6 +393,8 @@ test('导入：SPLINE 控制点 + 节点向量 → 精确 NURBS（含 Z 与周�
   assert.deepEqual(nurbs.knots, [0, 1])
   assert.deepEqual(nurbs.multiplicities, [4, 4])
   assert.equal(nurbs.periodic, false)
+  // 控制点 + 节点向量是精确 NURBS，但一般不是 Catmull-Rom，不能硬贴 spline 提示。
+  assert.equal(nurbs.primitive, undefined)
 })
 
 test('导入：坏单位/坏节点向量/重复点都给出明确失败或 skipped', () => {
@@ -394,9 +423,10 @@ test('导入：坏单位/坏节点向量/重复点都给出明确失败或 skipp
   if (!converted.ok) return
   assert.equal(converted.objects.length, 1)
   const polyline = converted.objects[0]
-  assert.ok(polyline?.kind === 'polyline')
-  // 连续重复点被清理，只剩两个不同顶点。
-  assert.equal(polyline.points.length, 2)
+  // 连续重复点被清理，只剩两个不同顶点；2 点开放折线几何上就是直线，Stage 1
+  // 构造器规范化为 line 提示（与分类口径一致）。
+  assert.equal(polyline?.primitive?.kind, 'line')
+  if (polyline?.primitive?.kind !== 'line') assert.fail('两点折线应规范化为 line 提示')
 })
 
 test('导入：文件里的 INSERT 块引用与图层名如实报告', () => {
@@ -460,19 +490,22 @@ test('纯 round-trip：导出实体 → 内存 DraftDocument → 导入，坐标
   if (!imported.ok) return
   assert.equal(imported.objects.length, 3)
   const [line, polyline, circle] = imported.objects
-  assert.ok(line?.kind === 'line')
-  assert.deepEqual(line.start, [0, 0, 1.5])
-  assert.deepEqual(line.end, [2, 0, 1.5])
-  assert.ok(polyline?.kind === 'polyline')
-  assert.equal(polyline.closed, true)
-  assert.deepEqual(polyline.points, [
+  assert.equal(line?.primitive?.kind, 'line')
+  if (line?.primitive?.kind !== 'line') assert.fail('LINE 应带 line 提示')
+  assert.deepEqual(line.primitive.start, [0, 0, 1.5])
+  assert.deepEqual(line.primitive.end, [2, 0, 1.5])
+  assert.equal(polyline?.primitive?.kind, 'polyline')
+  if (polyline?.primitive?.kind !== 'polyline') assert.fail('折线应带 polyline 提示')
+  assert.equal(polyline.primitive.closed, true)
+  assert.deepEqual(polyline.primitive.vertices, [
     [0, 0, 0],
     [1, 0, 0],
     [1, 1, 0],
   ])
-  assert.ok(circle?.kind === 'circle')
-  assert.deepEqual(circle.center, [3, 3, 2])
-  assert.equal(circle.radius, 1)
+  assert.equal(circle?.primitive?.kind, 'circle')
+  if (circle?.primitive?.kind !== 'circle') assert.fail('圆应带 circle 提示')
+  assert.deepEqual(circle.primitive.center, [3, 3, 2])
+  assert.equal(circle.primitive.radius, 1)
 })
 
 test('三点弧几何：逆时针半圆与斜平面弧都能求出圆心/扫掠', () => {
@@ -485,4 +518,114 @@ test('三点弧几何：逆时针半圆与斜平面弧都能求出圆心/扫掠'
   const plane = arcGeometryOf([2, 0, 5], [1, 1, 5], [0, 0, 5])
   assert.ok(plane !== undefined)
   assert.ok(Math.abs(plane.normal[2]) === 1)
+})
+
+
+/* ─────────────── 曲线统一 Stage 2：nurbs-curve ↔ DXF ─────────────── */
+
+test('导出：nurbs-curve 按 primitive 写回 LINE/LWPOLYLINE/CIRCLE/ARC', () => {
+  const shapes = [
+    lineToNurbs([0, 0, 1.5], [2, 0, 1.5]),
+    polylineToNurbs([[0, 0, 0], [1, 0, 0], [1, 1, 0]], true),
+    circleToNurbs([3, 3, 2], [0, 0, 1], 1),
+    arcToNurbs([4, 0, 0.5], [0, 0, 1], 1, 0, Math.PI),
+  ]
+  for (const shape of shapes) assert.ok(shape !== undefined)
+  const document = docWith(
+    shapes.map((shape, index): GeoObjectDef => ({
+      ...(shape as NonNullable<typeof shape>),
+      id: `cv-${index + 1}`,
+      layerId: 'ly-1',
+    })),
+  )
+  assert.deepEqual(validateArchDocument(document), [])
+  const exported = documentToDxf(document)
+  assert.equal(exported.entities.length, 4)
+  assert.equal(exported.stats.sampled, 0)
+  const [line, polyline, circle, arc] = exported.entities
+  assert.equal(line?.kind, 'line')
+  assert.deepEqual(line?.points3d, [0, 0, 1.5, 2, 0, 1.5])
+  assert.equal(polyline?.kind, 'polyline')
+  assert.equal(polyline?.closed, true)
+  assert.equal(circle?.kind, 'circle')
+  assert.deepEqual(circle?.points, [3, 3, 1])
+  assert.equal(arc?.kind, 'arc')
+  assert.ok(Math.abs((arc?.points[2] ?? 0) - 1) < 1e-9)
+})
+
+test('导入：ELLIPSE → 周期有理二次 NURBS + ellipse 提示', () => {
+  const dxf = [
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'ELLIPSE', '8', 'CURVE',
+    '10', '1', '20', '2', '30', '0',
+    '11', '3', '21', '2', '31', '0',
+    '40', '0.5',
+    '41', '0', '42', String(Math.PI * 2),
+    '0', 'ENDSEC', '0', 'EOF',
+  ].join('\n')
+  const bytes = new TextEncoder().encode(dxf)
+  const draft = fakeDraft(
+    [{ kind: 'other', rawType: 'ELLIPSE', layer: 'CURVE', points: [] }],
+    6,
+  )
+  const converted = draftToImportInputs(draft, { bytes })
+  assert.equal(converted.ok, true)
+  if (!converted.ok) return
+  assert.equal(converted.objects.length, 1)
+  const ellipse = converted.objects[0]
+  assert.equal(ellipse?.primitive?.kind, 'ellipse')
+  if (ellipse?.primitive?.kind !== 'ellipse') assert.fail('ELLIPSE 应带 ellipse 提示')
+  assert.deepEqual(ellipse.primitive.center, [1, 2, 0])
+  assert.deepEqual(ellipse.primitive.normal, [0, 0, 1])
+  assert.ok(Math.abs(ellipse.primitive.majorRadius - 2) < 1e-9)
+  assert.ok(Math.abs(ellipse.primitive.minorRadius - 1) < 1e-9)
+  assert.ok(Math.abs(ellipse.primitive.rotation) < 1e-9)
+})
+
+test('DXF 往返：line/polyline/circle/arc 的 NURBS 采样误差 <1e-9', () => {
+  const shapes = [
+    lineToNurbs([0.5, 0, 1.5], [2.5, 1, 1.5]),
+    polylineToNurbs([[0, 0, 0], [1, 0, 0], [1, 1, 0.5]], true),
+    circleToNurbs([3, 3, 2], [0, 0, 1], 1),
+    arcToNurbs([4, 0, 0.5], [0, 0, 1], 1, 0.3, 2.4),
+  ]
+  const source = docWith(
+    shapes.map((shape, index): GeoObjectDef => ({
+      ...(shape as NonNullable<typeof shape>),
+      id: `cv-${index + 1}`,
+      layerId: 'ly-1',
+    })),
+  )
+  assert.deepEqual(validateArchDocument(source), [])
+  const exported = documentToDxf(source)
+  const draft = fakeDraft([...exported.entities], exported.insunits)
+  const imported = draftToImportInputs(draft)
+  assert.equal(imported.ok, true)
+  if (!imported.ok) return
+  const roundTripped = docWith(
+    imported.objects.map((object, index): GeoObjectDef => ({
+      ...object,
+      id: `cv-${index + 1}`,
+      layerId: 'ly-1',
+    })),
+  )
+  assert.deepEqual(validateArchDocument(roundTripped), [])
+  for (let index = 0; index < source.objects.length; index += 1) {
+    const before = source.objects[index]
+    const after = roundTripped.objects[index]
+    if (before?.kind !== 'nurbs-curve' || after?.kind !== 'nurbs-curve') {
+      assert.fail('往返对象都应是 nurbs-curve')
+    }
+    let maxError = 0
+    for (let step = 0; step <= 32; step += 1) {
+      const expected = evaluateNurbsCurve(before, step / 32)
+      const actual = evaluateNurbsCurve(after, step / 32)
+      assert.ok(expected !== undefined && actual !== undefined)
+      maxError = Math.max(
+        maxError,
+        Math.hypot(expected[0] - actual[0], expected[1] - actual[1], expected[2] - actual[2]),
+      )
+    }
+    assert.ok(maxError < 1e-9, `第 ${index + 1} 条曲线往返误差 ${maxError} 应 < 1e-9`)
+  }
 })

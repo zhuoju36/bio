@@ -34,8 +34,25 @@
  * **不猜**（猜错会让整张图缩放错误，比报错更难发现）。
  */
 
-import { sampleCurve } from '@building-in-one/bio-geo'
-import type { ArchDocument, GeoObjectDef, Vec3 } from '@building-in-one/bio-geo'
+import {
+  arcToNurbs,
+  circleToNurbs,
+  classifyNurbsCurve,
+  curvePrimitive,
+  ellipseToNurbs,
+  lineToNurbs,
+  planeBasis,
+  polylineToNurbs,
+  sampleCurve,
+  splineToNurbs as fitPointsToNurbs,
+} from '@building-in-one/bio-geo'
+import type {
+  ArchDocument,
+  GeoCurvePrimitive,
+  GeoNurbsCurveShape,
+  GeoObjectDef,
+  Vec3,
+} from '@building-in-one/bio-geo'
 import type { DraftEntity, DraftDocument } from '@building-in-one/bio-draft'
 
 /* ───────────────────────────── 单位 ───────────────────────────── */
@@ -180,7 +197,6 @@ const EXPORT_CURVE_KINDS: ReadonlySet<string> = new Set([
 const SAMPLED_KINDS: ReadonlySet<string> = new Set([
   'spline',
   'ellipse',
-  'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
 ])
@@ -342,16 +358,23 @@ function sampledPolylineEntity(
 }
 
 /** 直线导出：两端点 + `points3d`（保留 Z）。 */
-function lineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
-  if (def.kind !== 'line' || !isVec3(def.start) || !isVec3(def.end)) {
-    return { reason: '直线端点坐标不完整' }
-  }
-  if (samePoint(def.start, def.end)) return { reason: '直线两端点重合（文档校验本应拒绝）' }
+function lineEntityFromPoints(
+  start: Vec3,
+  end: Vec3,
+  layer: string,
+): DraftEntity | { reason: string } {
+  if (!isVec3(start) || !isVec3(end)) return { reason: '直线端点坐标不完整' }
+  if (samePoint(start, end)) return { reason: '直线两端点重合（文档校验本应拒绝）' }
   return {
     ...entityBase('line', layer),
-    points: [def.start[0], def.start[1], def.end[0], def.end[1]],
-    points3d: [def.start[0], def.start[1], def.start[2], def.end[0], def.end[1], def.end[2]],
+    points: [start[0], start[1], end[0], end[1]],
+    points3d: [start[0], start[1], start[2], end[0], end[1], end[2]],
   }
+}
+
+function lineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
+  if (def.kind !== 'line') return { reason: '不是直线对象' }
+  return lineEntityFromPoints(def.start, def.end, layer)
 }
 
 /**
@@ -360,12 +383,17 @@ function lineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: s
  * 所有顶点 Z 相同时写二维 `polyline`（LWPOLYLINE + elevation，和原软件一致）；
  * Z 有变化时写 `polyline3d`（逐点 Z 不能丢）。
  */
-function polylineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
-  if (def.kind !== 'polyline' || !Array.isArray(def.points) || def.points.length < 2) {
+function polylineEntityFromVertices(
+  vertices: readonly Vec3[],
+  closedInput: boolean,
+  layer: string,
+): DraftEntity | { reason: string } {
+  if (!Array.isArray(vertices) || vertices.length < 2) {
     return { reason: '折线点数不足两个' }
   }
-  const points = def.points.filter((point): point is Vec3 => isVec3(point))
-  if (points.length !== def.points.length) return { reason: '折线含非法坐标' }
+  const points = vertices.filter((point): point is Vec3 => isVec3(point))
+  if (points.length !== vertices.length) return { reason: '折线含非法坐标' }
+  const closed = closedInput === true
   const z = points[0]?.[2] ?? 0
   const flat = points.every((point) => Math.abs(point[2] - z) <= EPS)
   if (flat) {
@@ -374,45 +402,63 @@ function polylineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reaso
       points: points.flatMap((point) => [point[0], point[1]]),
       points3d: flatPoints3d(points),
       elevation: z,
-      closed: def.closed === true,
+      closed,
     }
   }
   return {
     ...entityBase('polyline3d', layer),
     points: [],
     points3d: flatPoints3d(points),
-    closed: def.closed === true,
+    closed,
   }
 }
 
+function polylineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
+  if (def.kind !== 'polyline') return { reason: '不是折线对象' }
+  return polylineEntityFromVertices(def.points, def.closed, layer)
+}
+
 /** 圆导出：OCS 圆心 + elevation + 法向，Z 与平面朝向都不丢。 */
-function circleEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
-  if (def.kind !== 'circle' || !isVec3(def.center) || !isVec3(def.normal)) {
-    return { reason: '圆心/法向不完整' }
-  }
-  const normal = normalize(def.normal)
+function circleEntityFromParams(
+  centerPoint: Vec3,
+  normalInput: Vec3,
+  radius: number,
+  layer: string,
+): DraftEntity | { reason: string } {
+  if (!isVec3(centerPoint) || !isVec3(normalInput)) return { reason: '圆心/法向不完整' }
+  const normal = normalize(normalInput)
   if (normal === undefined) return { reason: '圆法向为零向量' }
-  if (!(isFiniteNumber(def.radius) && def.radius > 0)) return { reason: '圆半径无效' }
+  if (!(isFiniteNumber(radius) && radius > 0)) return { reason: '圆半径无效' }
   const basis = ocsBasis(normal)
-  const center = wcsToOcs(def.center, basis)
+  const center = wcsToOcs(centerPoint, basis)
   return {
     ...entityBase('circle', layer),
-    points: [center[0], center[1], def.radius],
+    points: [center[0], center[1], radius],
     elevation: center[2],
     normal,
   }
 }
 
+function circleEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
+  if (def.kind !== 'circle') return { reason: '不是圆对象' }
+  return circleEntityFromParams(def.center, def.normal, def.radius, layer)
+}
+
 /** 三点弧 → DXF ARC（圆心/半径/OCS 起止角 + 法向）。 */
-function arcEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
-  if (def.kind !== 'arc' || !isVec3(def.start) || !isVec3(def.through) || !isVec3(def.end)) {
+function arcEntityFromPoints(
+  start: Vec3,
+  through: Vec3,
+  end: Vec3,
+  layer: string,
+): DraftEntity | { reason: string } {
+  if (!isVec3(start) || !isVec3(through) || !isVec3(end)) {
     return { reason: '弧的三点坐标不完整' }
   }
-  const geometry = arcGeometryOf(def.start, def.through, def.end)
+  const geometry = arcGeometryOf(start, through, end)
   if (geometry === undefined) return { reason: '三点共线/重合，无法确定圆弧' }
   const basis = ocsBasis(geometry.normal)
   const centerOcs = wcsToOcs(geometry.center, basis)
-  const startVector = subtract(def.start, geometry.center)
+  const startVector = subtract(start, geometry.center)
   const startAngle = Math.atan2(dot(startVector, basis.ay), dot(startVector, basis.ax))
   // DXF ARC 的角是 OCS 内绕法向逆时针；geometry.normal 已按 start→through→end
   // 的逆时针方向选过，所以 end = start + sweep。
@@ -423,6 +469,34 @@ function arcEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: st
     elevation: centerOcs[2],
     normal: geometry.normal,
   }
+}
+
+function arcEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
+  if (def.kind !== 'arc') return { reason: '不是圆弧对象' }
+  return arcEntityFromPoints(def.start, def.through, def.end, layer)
+}
+
+/** 圆参数弧（圆心/法向/半径/起止角）→ 三点后再走 DXF ARC 的 OCS 角。 */
+function arcEntityFromParams(
+  center: Vec3,
+  normal: Vec3,
+  radius: number,
+  startAngle: number,
+  endAngle: number,
+  layer: string,
+): DraftEntity | { reason: string } {
+  const unitNormal = normalize(normal)
+  if (unitNormal === undefined) return { reason: '弧法向为零向量' }
+  if (!(radius > 0)) return { reason: '弧半径无效' }
+  const basis = planeBasis(unitNormal)
+  const pointAt = (angle: number): Vec3 => [
+    center[0] + basis.u[0] * radius * Math.cos(angle) + basis.v[0] * radius * Math.sin(angle),
+    center[1] + basis.u[1] * radius * Math.cos(angle) + basis.v[1] * radius * Math.sin(angle),
+    center[2] + basis.u[2] * radius * Math.cos(angle) + basis.v[2] * radius * Math.sin(angle),
+  ]
+  const rawSweep = (endAngle - startAngle) % (Math.PI * 2)
+  const sweep = rawSweep <= 0 ? rawSweep + Math.PI * 2 : rawSweep
+  return arcEntityFromPoints(pointAt(startAngle), pointAt(startAngle + sweep / 2), pointAt(startAngle + sweep), layer)
 }
 
 /**
@@ -548,6 +622,41 @@ function skipReasonOf(def: GeoObjectDef): string {
 }
 
 /**
+ * nurbs-curve 的派生提示 → 精确 DXF 原语。
+ *
+ * 只处理 draft-rs 写得出的四种：LINE / LWPOLYLINE / CIRCLE / ARC。ellipse 提
+ * 示写成采样折线（写出端没有 ELLIPSE），spline/自由 NURBS 同理；返回失败时
+ * 调用方退回采样，不丢对象。
+ */
+function nurbsPrimitiveEntity(
+  primitive: GeoCurvePrimitive | undefined,
+  layer: string,
+): DraftEntity | { reason: string } {
+  if (primitive === undefined) return { reason: '自由 NURBS 没有初等提示' }
+  switch (primitive.kind) {
+    case 'line':
+      return lineEntityFromPoints(primitive.start, primitive.end, layer)
+    case 'polyline':
+      return polylineEntityFromVertices(primitive.vertices, primitive.closed, layer)
+    case 'circle':
+      return circleEntityFromParams(primitive.center, primitive.normal, primitive.radius, layer)
+    case 'arc':
+      return arcEntityFromParams(
+        primitive.center,
+        primitive.normal,
+        primitive.radius,
+        primitive.startAngle,
+        primitive.endAngle,
+        layer,
+      )
+    case 'ellipse':
+      return { reason: 'draft-rs 的 write_dxf 没有 ELLIPSE，椭圆按折线近似导出' }
+    case 'spline':
+      return { reason: 'draft-rs 的 write_dxf 没有 SPLINE，样条按折线近似导出' }
+  }
+}
+
+/**
  * 文档 → DXF 扁平图元（纯函数）。
  *
  * @param document 当前几何文档（不修改）
@@ -571,6 +680,7 @@ export function documentToDxf(
     }
     curves += 1
     let converted: DraftEntity | { reason: string }
+    let usedSampled = false
     if (def.kind === 'line') {
       converted = lineEntity(def, layer)
     } else if (def.kind === 'polyline') {
@@ -579,14 +689,24 @@ export function documentToDxf(
       converted = circleEntity(def, layer)
     } else if (def.kind === 'arc') {
       converted = arcEntity(def, layer)
+    } else if (def.kind === 'nurbs-curve') {
+      // 曲线统一 Stage 2：有初等提示就写回对应 DXF 原语（精确），否则采样。
+      // draft-rs 的 write_dxf 没有 SPLINE / ELLIPSE，这两类仍只能折线近似。
+      const primitive = curvePrimitive(def)
+      converted = nurbsPrimitiveEntity(primitive, layer)
+      if ('reason' in converted) {
+        converted = sampledPolylineEntity(document, def, layer)
+        usedSampled = true
+      }
     } else {
       converted = sampledPolylineEntity(document, def, layer)
+      usedSampled = true
     }
     if ('reason' in converted) {
       skipped.push({ id: def.id, kind: def.kind, layer, reason: converted.reason })
       continue
     }
-    if (SAMPLED_KINDS.has(def.kind)) {
+    if (usedSampled || SAMPLED_KINDS.has(def.kind)) {
       sampled += 1
     }
     entities.push(converted)
@@ -638,31 +758,24 @@ export function toDraftWriteJson(exported: GeoDxfExport): string {
 
 /* ───────────────────────────── DXF → 文档对象 ───────────────────────────── */
 
-/** 导入侧只产生曲线（与"DXF 交换只走曲线"一致）。 */
-export type GeoDxfCreateInput =
-  | { readonly kind: 'line'; readonly start: Vec3; readonly end: Vec3 }
-  | { readonly kind: 'polyline'; readonly points: readonly Vec3[]; readonly closed: boolean }
-  | {
-      readonly kind: 'circle'
-      readonly center: Vec3
-      readonly normal: Vec3
-      readonly radius: number
-    }
-  | { readonly kind: 'arc'; readonly start: Vec3; readonly through: Vec3; readonly end: Vec3 }
-  | {
-      readonly kind: 'spline'
-      readonly fitPoints: readonly Vec3[]
-      readonly closed: boolean
-    }
-  | {
-      readonly kind: 'nurbs-curve'
-      readonly degree: number
-      readonly controlPoints: readonly Vec3[]
-      readonly weights?: readonly number[]
-      readonly knots: readonly number[]
-      readonly multiplicities: readonly number[]
-      readonly periodic: boolean
-    }
+/**
+ * 导入侧只产生曲线，且统一是 `nurbs-curve`（曲线统一 Stage 2）。
+ *
+ * `primitive` 是 Stage 1 的派生提示：转换层会带上，读到文档后用
+ * `curvePrimitive` 可直接分类；当前 `GeoStore.createObjects` 的创建输入还没有
+ * `primitive` 字段（Stage 3 迁移 bio-geo-model），写入时提示会被丢弃，读取端按
+ * 几何重算——因此它**不是**第二份真值。
+ */
+export type GeoDxfCreateInput = {
+  readonly kind: 'nurbs-curve'
+  readonly degree: number
+  readonly controlPoints: readonly Vec3[]
+  readonly weights?: readonly number[]
+  readonly knots: readonly number[]
+  readonly multiplicities: readonly number[]
+  readonly periodic: boolean
+  readonly primitive?: GeoCurvePrimitive
+}
 
 /** 原始 DXF 扫描到的 SPLINE（draft-rs 只报 `other`，几何要自己补）。 */
 interface RawSpline {
@@ -675,8 +788,22 @@ interface RawSpline {
   readonly closed: boolean
 }
 
+/** 原始 DXF 扫描到的 ELLIPSE（draft-rs 也归为 `other`，几何要自己补）。 */
+interface RawEllipse {
+  readonly center: Vec3
+  readonly normal: Vec3
+  /** 长轴端点相对圆心的向量（WCS，长度 = 长半轴）。 */
+  readonly majorVector: Vec3
+  /** 短轴 / 长轴（0,1)）。 */
+  readonly ratio: number
+  /** 参数域（0..2π 的整椭圆；子区间表示椭圆弧）。 */
+  readonly startParam: number
+  readonly endParam: number
+}
+
 interface RawDxfScan {
   readonly splines: readonly RawSpline[]
+  readonly ellipses: readonly RawEllipse[]
   readonly inserts: readonly string[]
   readonly binary: boolean
 }
@@ -724,7 +851,7 @@ function parsePointGroups(
 export function scanDxfEntities(bytes: Uint8Array): RawDxfScan {
   const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
   if (text.startsWith('AutoCAD Binary DXF')) {
-    return { splines: [], inserts: [], binary: true }
+    return { splines: [], ellipses: [], inserts: [], binary: true }
   }
   const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/)
   const pairs: [number, string][] = []
@@ -772,11 +899,17 @@ export function scanDxfEntities(bytes: Uint8Array): RawDxfScan {
   }
 
   const splines: RawSpline[] = []
+  const ellipses: RawEllipse[] = []
   const inserts: string[] = []
   for (const entity of entities) {
     if (entity.type === 'INSERT') {
       const name = entity.codes.find(([code]) => code === 2)?.[1]?.trim()
       inserts.push(name !== undefined && name !== '' ? name : '(未命名块)')
+      continue
+    }
+    if (entity.type === 'ELLIPSE') {
+      const ellipse = readRawEllipse(entity.codes)
+      if (ellipse !== undefined) ellipses.push(ellipse)
       continue
     }
     if (entity.type !== 'SPLINE') continue
@@ -804,7 +937,47 @@ export function scanDxfEntities(bytes: Uint8Array): RawDxfScan {
       closed: (flags & 1) !== 0,
     })
   }
-  return { splines, inserts, binary: false }
+  return { splines, ellipses, inserts, binary: false }
+}
+
+/**
+ * ELLIPSE 组码 → 原始几何：圆心 10/20/30、长轴端点 11/21/31、轴比 40、
+ * 起止参数 41/42、法向 210/220/230。
+ *
+ * 与 CIRCLE/ARC 不同，ELLIPSE 的圆心/长轴按 DXF 规范就是 WCS，不用 OCS。
+ */
+function readRawEllipse(codes: readonly (readonly [number, string])[]): RawEllipse | undefined {
+  const point = (xCode: number, yCode: number, zCode: number): Vec3 | undefined => {
+    const x = codes.find(([code]) => code === xCode)
+    const y = codes.find(([code]) => code === yCode)
+    const z = codes.find(([code]) => code === zCode)
+    if (x === undefined || y === undefined) return undefined
+    const parsedX = parseNumber(x[1])
+    const parsedY = parseNumber(y[1])
+    const parsedZ = z === undefined ? 0 : parseNumber(z[1])
+    if (parsedX === undefined || parsedY === undefined || parsedZ === undefined) return undefined
+    return [parsedX, parsedY, parsedZ]
+  }
+  const center = point(10, 20, 30)
+  const axis = point(11, 21, 31)
+  if (center === undefined || axis === undefined) return undefined
+  const ratioCode = codes.find(([code]) => code === 40)?.[1]
+  const ratio = ratioCode === undefined ? 1 : parseNumber(ratioCode)
+  if (ratio === undefined || !(ratio > 0 && ratio <= 1)) return undefined
+  const startCode = codes.find(([code]) => code === 41)?.[1]
+  const endCode = codes.find(([code]) => code === 42)?.[1]
+  const startParam = startCode === undefined ? 0 : parseNumber(startCode)
+  const endParam = endCode === undefined ? Math.PI * 2 : parseNumber(endCode)
+  if (startParam === undefined || endParam === undefined) return undefined
+  const normal = point(210, 220, 230) ?? vec(0, 0, 1)
+  return {
+    center,
+    normal,
+    majorVector: subtract(axis, center),
+    ratio,
+    startParam,
+    endParam,
+  }
 }
 
 /** 节点值列表 → {knots, multiplicities}（重复值合并）。 */
@@ -831,8 +1004,32 @@ export function knotsToMultiplicities(
   return { knots, multiplicities }
 }
 
-/** 一个 SPLINE（有控制点+节点）能否落成精确的 `nurbs-curve`。 */
-function splineToNurbs(
+function scalePoint(point: Vec3, factor: number): [number, number, number] {
+  return [point[0] * factor, point[1] * factor, point[2] * factor]
+}
+
+/** 一条曲线几何 → 导入创建输入（统一 nurbs-curve）；失败给可读原因。 */
+function nurbsInput(shape: GeoNurbsCurveShape | undefined, reason: string): GeoDxfCreateInput | { reason: string } {
+  if (shape === undefined) return { reason }
+  return {
+    kind: 'nurbs-curve',
+    degree: shape.degree,
+    controlPoints: [...shape.controlPoints],
+    ...(shape.weights === undefined ? {} : { weights: [...shape.weights] }),
+    knots: [...shape.knots],
+    multiplicities: [...shape.multiplicities],
+    periodic: shape.periodic,
+    ...(shape.primitive === undefined ? {} : { primitive: shape.primitive }),
+  }
+}
+
+/**
+ * 一个 SPLINE（有控制点 + 节点）→ 精确 `nurbs-curve`。
+ *
+ * 控制点/节点/权就是 DXF 里的几何真值，直接落文档；能分类出初等曲线时附
+ * 派生提示（DXF SPLINE 一般不会恰好是 Catmull-Rom，所以多数没有提示）。
+ */
+function rawSplineToNurbs(
   spline: RawSpline,
   unitFactor: number,
 ): GeoDxfCreateInput | { reason: string } {
@@ -871,7 +1068,7 @@ function splineToNurbs(
       }
     }
   }
-  const result: GeoDxfCreateInput = {
+  const shape: GeoNurbsCurveShape = {
     kind: 'nurbs-curve',
     degree: spline.degree,
     controlPoints: scaled,
@@ -880,14 +1077,15 @@ function splineToNurbs(
     periodic: spline.periodic,
     ...(weights === undefined ? {} : { weights: [...weights] }),
   }
-  return result
+  const primitive = classifyNurbsCurve(shape)
+  return nurbsInput(
+    primitive === undefined ? shape : { ...shape, primitive },
+    'SPLINE 无法构造 NURBS',
+  )
 }
 
-function scalePoint(point: Vec3, factor: number): [number, number, number] {
-  return [point[0] * factor, point[1] * factor, point[2] * factor]
-}
-
-function splineToFitSpline(
+/** 只有拟合点的 SPLINE → 向心 Catmull-Rom NURBS（Stage 1 构造器，提示 spline）。 */
+function fitSplineToNurbs(
   spline: RawSpline,
   unitFactor: number,
 ): GeoDxfCreateInput | { reason: string } {
@@ -905,7 +1103,38 @@ function splineToFitSpline(
       }
     }
   }
-  return { kind: 'spline', fitPoints, closed }
+  return nurbsInput(
+    fitPointsToNurbs(fitPoints, closed),
+    'SPLINE 的拟合点无法构造向心样条（相邻点重合）',
+  )
+}
+
+/** ELLIPSE（整椭圆）→ 周期有理二次 NURBS，`rotation` 按 planeBasis(normal) 解释。 */
+function rawEllipseToNurbs(
+  ellipse: RawEllipse,
+  unitFactor: number,
+): GeoDxfCreateInput | { reason: string } {
+  const normal = normalize(ellipse.normal)
+  if (normal === undefined) return { reason: 'ELLIPSE 法向为零向量' }
+  const majorLength = lengthOf(ellipse.majorVector)
+  const majorRadius = majorLength * unitFactor
+  const minorRadius = majorRadius * ellipse.ratio
+  if (!(majorRadius > EPS) || !(minorRadius > EPS)) return { reason: 'ELLIPSE 长/短半轴无效' }
+  // 只有整椭圆能落成 ellipse 提示（ellipse 提示表示整条椭圆）；参数域子区间是
+  // 椭圆弧，文档没有对应的初等提示，明确跳过而不是伪造。
+  const sweep = ellipse.endParam - ellipse.startParam
+  if (Math.abs(sweep - Math.PI * 2) > 1e-9) {
+    return { reason: 'ELLIPSE 是椭圆弧（参数域不是整圈），当前只导入整椭圆' }
+  }
+  const basis = planeBasis(normal)
+  const majorDirection = normalize(ellipse.majorVector)
+  if (majorDirection === undefined) return { reason: 'ELLIPSE 长轴向量为零' }
+  const rotation = Math.atan2(dot(majorDirection, basis.v), dot(majorDirection, basis.u))
+  const center = vec(...scalePoint(ellipse.center, unitFactor))
+  return nurbsInput(
+    ellipseToNurbs(center, normal, majorRadius, minorRadius, rotation),
+    'ELLIPSE 参数退化（长短轴/法向非法）',
+  )
 }
 
 /** 去掉连续重复点（DXF 里常见），并给出闭合标志。 */
@@ -950,7 +1179,7 @@ function polylineImport(
       }
     }
   }
-  return { kind: 'polyline', points: scaled, closed }
+  return nurbsInput(polylineToNurbs(scaled, closed), '折线顶点无法构造一次 NURBS')
 }
 
 function points3dOf(entity: DraftEntity): Vec3[] {
@@ -984,9 +1213,10 @@ export function draftToImportInputs(
   const unitFactor = units.factor
   const raw =
     options.bytes === undefined
-      ? ({ splines: [], inserts: [], binary: false } as RawDxfScan)
+      ? ({ splines: [], ellipses: [], inserts: [], binary: false } as RawDxfScan)
       : scanDxfEntities(options.bytes)
   const splineQueue = [...raw.splines]
+  const ellipseQueue = [...raw.ellipses]
   const entities = draft.entities()
 
   const objects: GeoDxfCreateInput[] = []
@@ -1028,7 +1258,12 @@ export function draftToImportInputs(
         skip('LINE 两端点重合')
         continue
       }
-      objects.push({ kind: 'line', start: scaledStart, end: scaledEnd })
+      const line = nurbsInput(lineToNurbs(scaledStart, scaledEnd), 'LINE 端点无法构造一次 NURBS')
+      if ('reason' in line) {
+        skip(line.reason)
+        continue
+      }
+      objects.push(line)
       continue
     }
 
@@ -1095,12 +1330,15 @@ export function draftToImportInputs(
       const scaledCenter = vec(...scalePoint(center, unitFactor))
       const scaledRadius = radius * unitFactor
       if (entity.kind === 'circle') {
-        objects.push({
-          kind: 'circle',
-          center: scaledCenter,
-          normal,
-          radius: scaledRadius,
-        })
+        const circle = nurbsInput(
+          circleToNurbs(scaledCenter, normal, scaledRadius),
+          'CIRCLE 半径/法向无法构造周期有理二次 NURBS',
+        )
+        if ('reason' in circle) {
+          skip(circle.reason)
+          continue
+        }
+        objects.push(circle)
         continue
       }
       const startAngle = entity.points[3] ?? 0
@@ -1120,15 +1358,29 @@ export function draftToImportInputs(
           center[2] + basis.ax[2] * offsetX + basis.ay[2] * offsetY,
         ]
       }
-      const start = pointAt(startAngle)
-      const through = pointAt(startAngle + sweep / 2)
-      const end = pointAt(startAngle + sweep)
-      objects.push({
-        kind: 'arc',
-        start: vec(...scalePoint(start, unitFactor)),
-        through: vec(...scalePoint(through, unitFactor)),
-        end: vec(...scalePoint(end, unitFactor)),
-      })
+      const arcNormal = planeBasis(normal)
+      const startPoint = pointAt(startAngle)
+      const endPoint = pointAt(startAngle + sweep)
+      const startVector = subtract(startPoint, center)
+      const endVector = subtract(endPoint, center)
+      // DXF 的起止角相对 OCS 基；`arcToNurbs` 的角相对 `planeBasis(normal)`。
+      const nurbsStartAngle = Math.atan2(dot(startVector, arcNormal.v), dot(startVector, arcNormal.u))
+      const nurbsEndAngle = Math.atan2(dot(endVector, arcNormal.v), dot(endVector, arcNormal.u))
+      const arc = nurbsInput(
+        arcToNurbs(
+          vec(...scalePoint(center, unitFactor)),
+          normal,
+          scaledRadius,
+          nurbsStartAngle,
+          nurbsEndAngle,
+        ),
+        'ARC 圆心/半径无法构造有理二次 NURBS',
+      )
+      if ('reason' in arc) {
+        skip(arc.reason)
+        continue
+      }
+      objects.push(arc)
       continue
     }
 
@@ -1138,13 +1390,13 @@ export function draftToImportInputs(
         skip('SPLINE 几何不可得：draft-rs 只给出原始类型名，且原始扫描未找到对应实体')
         continue
       }
-      const fit = splineToFitSpline(rawSpline, unitFactor)
+      const fit = fitSplineToNurbs(rawSpline, unitFactor)
       if (!('reason' in fit)) {
         objects.push(fit)
         splines += 1
         continue
       }
-      const nurbs = splineToNurbs(rawSpline, unitFactor)
+      const nurbs = rawSplineToNurbs(rawSpline, unitFactor)
       if ('reason' in nurbs) {
         skip(`${fit.reason}；${nurbs.reason}`)
         continue
@@ -1152,6 +1404,21 @@ export function draftToImportInputs(
       objects.push(nurbs)
       splines += 1
       notes.push('SPLINE 无拟合点，已按控制点 + 节点向量落成精确 NURBS 曲线。')
+      continue
+    }
+
+    if (entity.kind === 'other' && entity.rawType === 'ELLIPSE') {
+      const rawEllipse = ellipseQueue.shift()
+      if (rawEllipse === undefined) {
+        skip('ELLIPSE 几何不可得：draft-rs 只给出原始类型名，且原始扫描未找到对应实体')
+        continue
+      }
+      const converted = rawEllipseToNurbs(rawEllipse, unitFactor)
+      if ('reason' in converted) {
+        skip(converted.reason)
+        continue
+      }
+      objects.push(converted)
       continue
     }
 
