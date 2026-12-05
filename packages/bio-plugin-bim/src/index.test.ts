@@ -32,10 +32,11 @@ test('宿主侧组件：id/provides/capabilities 与 profile 清单一致，appl
   assert.equal(BIM_CLIENT_ENTRY, './client/index.js')
 })
 
-test('三个面板 id 都带插件命名空间（外壳要求 <plugin-id>.<name>）', () => {
+test('四个面板 id 都带插件命名空间（外壳要求 <plugin-id>.<name>）', () => {
   assert.equal(BIM_PANEL_IDS.tree, 'bio-plugin-bim.model-tree')
   assert.equal(BIM_PANEL_IDS.properties, 'bio-plugin-bim.properties')
   assert.equal(BIM_PANEL_IDS.viewport, 'bio-plugin-bim.viewport')
+  assert.equal(BIM_PANEL_IDS.clash, 'bio-plugin-bim.clash')
   for (const id of Object.values(BIM_PANEL_IDS)) {
     assert.match(id, /^bio-plugin-bim\.[a-z-]+$/)
   }
