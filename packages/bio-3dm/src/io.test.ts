@@ -1159,3 +1159,68 @@ test('nurbs-curve 往返：line/polyline/arc/circle/ellipse/spline 采样误差 
     assert.ok(maxError < 1e-9, `${shapes[index]?.name} 往返误差 ${maxError} 应 < 1e-9`)
   }
 })
+
+test('Extrusion：闭合轮廓 → extrude-surface（封盖告警），开放轮廓跳过', () => {
+  const file = makeFile('Meters')
+  addLayer(file, '挤出')
+  // 闭合矩形轮廓（首点重复）；cap=true 时 OpenNURBS 记录顶/底封盖。
+  const closedProfile = new rhino.PolylineCurve([
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 1, 0],
+    [0, 1, 0],
+    [0, 0, 0],
+  ])
+  const closedExtrusion = rhino.Extrusion.create(closedProfile, 3, true)
+  assert.ok(closedExtrusion !== null)
+  // 开放折线轮廓：文档 extrude-surface 拒绝开放 profile，必须整条跳过。
+  const openProfile = new rhino.PolylineCurve([
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 1, 0],
+  ])
+  const openExtrusion = rhino.Extrusion.create(openProfile, 3, false)
+  assert.ok(openExtrusion !== null)
+  file.objects().add(closedExtrusion, attributes(0))
+  file.objects().add(openExtrusion, attributes(0))
+
+  const result = import3dm(file.toByteArray())
+  assertValidDocument(result.document)
+
+  // 闭合轮廓：先落轮廓曲线，再落 extrude-surface（与 sidecar 路径同一口径）。
+  assert.equal(result.document.objects.length, 2)
+  const profile = requireDefined(result.document.objects[0], '轮廓曲线')
+  assert.equal(profile.kind, 'nurbs-curve')
+  if (profile.kind !== 'nurbs-curve') assert.fail('轮廓应为 nurbs-curve')
+  assert.equal(profile.primitive?.kind, 'polyline')
+  assert.equal(profile.primitive?.closed, true)
+
+  const surface = requireDefined(result.document.objects[1], '拉伸曲面')
+  assert.equal(surface.kind, 'extrude-surface')
+  if (surface.kind !== 'extrude-surface') assert.fail('应为 extrude-surface')
+  assert.equal(surface.profile, profile.id)
+  assertPointClose(surface.vector, [0, 0, 3])
+  assert.equal(surface.layerId, 'ly-1')
+
+  assert.deepEqual(result.document.counters, {
+    point: 0,
+    curve: 1,
+    surface: 1,
+    mesh: 0,
+    annotation: 0,
+    block: 0,
+    layer: 1,
+  })
+
+  // 封盖不静默丢：明确告警“未导入”；开放轮廓单独计数。
+  assert.ok(
+    result.warnings.some(
+      (warning) => warning.includes('1 个 Extrusion 的封盖未导入') && warning.includes('Brep'),
+    ),
+    `应告警封盖未导入，实际：${result.warnings.join(' / ')}`,
+  )
+  assert.ok(
+    result.warnings.some((warning) => warning.includes('1 个 Extrusion 的轮廓不闭合')),
+    `应告警开放轮廓，实际：${result.warnings.join(' / ')}`,
+  )
+})

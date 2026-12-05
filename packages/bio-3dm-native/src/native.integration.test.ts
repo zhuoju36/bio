@@ -82,6 +82,19 @@ model.Objects.AddPolyline(r.Polyline([
 ]))
 model.Objects.AddArc(r.Arc(r.Point3d(0, 0, 0), r.Point3d(1000, 1000, 0), r.Point3d(2000, 0, 0)))
 model.Objects.AddCircle(r.Circle(r.Point3d(0, 0, 0), 1000))
+
+# Extrusion：闭合轮廓 + 顶/底封盖 → 轮廓曲线 + extrude-surface；另有开放轮廓
+# 用来验证“跳过 + 告警”在两个后端与 wasm 路径上一致。
+ext_profile = r.PolylineCurve([
+    r.Point3d(0, 0, 0), r.Point3d(1000, 0, 0), r.Point3d(1000, 1000, 0),
+    r.Point3d(0, 1000, 0), r.Point3d(0, 0, 0),
+])
+model.Objects.AddExtrusion(r.Extrusion.Create(ext_profile, 3000, True))
+open_profile = r.PolylineCurve([
+    r.Point3d(0, 0, 0), r.Point3d(1000, 0, 0), r.Point3d(1000, 1000, 0),
+])
+model.Objects.AddExtrusion(r.Extrusion.Create(open_profile, 1000, False))
+
 mesh = r.Mesh()
 mesh.Vertices.Add(0, 0, 0)
 mesh.Vertices.Add(1000, 0, 0)
@@ -129,30 +142,6 @@ function assertSameGeometry(
         if (right.kind !== 'point') assert.fail('kind 不一致')
         assertClose(left.point, right.point)
         break
-      case 'line':
-        if (right.kind !== 'line') assert.fail('kind 不一致')
-        assertClose(left.start, right.start)
-        assertClose(left.end, right.end)
-        break
-      case 'polyline':
-        if (right.kind !== 'polyline') assert.fail('kind 不一致')
-        assert.equal(left.closed, right.closed)
-        assert.equal(left.points.length, right.points.length)
-        for (let i = 0; i < left.points.length; i += 1) {
-          assertClose(left.points[i] ?? [], right.points[i] ?? [])
-        }
-        break
-      case 'arc':
-        if (right.kind !== 'arc') assert.fail('kind 不一致')
-        assertClose(left.start, right.start)
-        assertClose(left.through, right.through)
-        assertClose(left.end, right.end)
-        break
-      case 'circle':
-        if (right.kind !== 'circle') assert.fail('kind 不一致')
-        assertClose(left.center, right.center)
-        assert.ok(Math.abs(left.radius - right.radius) < 1e-9)
-        break
       case 'mesh': {
         if (right.kind !== 'mesh') assert.fail('kind 不一致')
         assert.equal(left.vertexCount, right.vertexCount)
@@ -162,6 +151,12 @@ function assertSameGeometry(
         assertClose(Array.from(leftMesh.positions), Array.from(rightMesh.positions), 1e-6)
         assert.deepEqual(Array.from(leftMesh.indices), Array.from(rightMesh.indices))
         assert.equal(leftMesh.normals !== undefined, rightMesh.normals !== undefined)
+        break
+      }
+      case 'extrude-surface': {
+        if (right.kind !== 'extrude-surface') assert.fail('kind 不一致')
+        assert.equal(left.profile, right.profile)
+        assertClose(left.vector, right.vector)
         break
       }
       case 'nurbs-curve': {

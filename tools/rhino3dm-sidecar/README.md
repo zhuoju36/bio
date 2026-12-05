@@ -62,15 +62,17 @@ export BIO_3DM_NATIVE_PYTHON=/opt/bio-3dm-native/bin/python
    ```
 
    支持的 `kind`：`point` / `line` / `polyline` / `arc` / `spline` / `circle` /
-   `mesh`。`mesh` 用扁平数组（`positions` x,y,z 连续、`indices` 每 3 个一三角、
-   `normals` 可选）。
+   `mesh` / `extrusion`。`mesh` 用扁平数组（`positions` x,y,z 连续、`indices`
+   每 3 个一三角、`normals` 可选）。`extrusion` 行带
+   `profile`（与曲线行同构的嵌套对象）、`vector`、`cappedTop` / `cappedBottom`
+   与 `profileCount`；外层轮廓取 index 0，PolyCurve 轮廓先转 NURBS 再分类。
 
 3. **末行 done**
 
    ```json
    {"type":"done","warnings":[],
-    "stats":{"objectCount":113988,"importedObjects":4908,"failedObjects":0,
-             "skippedByKind":{"Brep":107440,"Extrusion":929},
+    "stats":{"objectCount":113988,"importedObjects":5837,"failedObjects":0,
+             "skippedByKind":{"Brep":107440,"PolyCurve":45},
              "layerCount":311,"unitSystem":"m","elapsedMs":82215,
              "maxRssBytes":3504635904}}
    ```
@@ -89,14 +91,16 @@ export BIO_3DM_NATIVE_PYTHON=/opt/bio-3dm-native/bin/python
 | `NurbsCurve` degree 1 | `TryGetPolyline` → 精确折线 |
 | `NurbsCurve` 整圆/弧 | `TryGetCircle` / `TryGetArc` → 精确圆/三点弧 |
 | 其余 `NurbsCurve` | 控制点当样条拟合点（**近似**，Node 侧聚合 warning） |
-| `Brep` / `Extrusion` | **跳过**：原生 rhino3dm 没有 `Mesh.CreateFromBrep`，无法三角化 |
+| `Brep` | **跳过**：原生 rhino3dm 没有 `Mesh.CreateFromBrep`，无法三角化 |
+| `Extrusion` | 输出 `kind:'extrusion'`（外层轮廓 + 向量 + 封盖标志），Node 侧落成“轮廓曲线 + `extrude-surface`”；封盖/洞只告警 |
 | `PolyCurve` / `Surface` / `TextDot` / `DimLinear` / `InstanceReference` | 跳过并计数 |
 | 块定义内部对象（`IsInstanceDefinitionObject`） | 跳过并计数（3dm 块暂不支持） |
 
 ## 已知限制
 
 - **没有 Brep 三角化**：这是原生 `rhino3dm` 的能力缺口，不是本脚本的 TODO。
-  需要 Brep 的用户必须先在 Rhino 里转成 Mesh 再保存。
+  需要 Brep 的用户必须先在 Rhino 里转成 Mesh 再保存。Extrusion 不受此限制：
+  它的轮廓 + 向量足以表达 `extrude-surface`，封盖/内层洞明确告警。
 - **需要带网格/曲线**：文件里没有 Mesh、只有 Brep 时，原生路径能读但导入结果
   为空（会有聚合 warning 说明跳过了多少个 Brep）。
 - **Python 部署**：服务端必须能找到安装了 `rhino3dm` 的解释器；找不到时

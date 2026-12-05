@@ -46,6 +46,8 @@ import type {
 import type {
   Arc,
   Circle,
+  Curve,
+  Extrusion,
   File3dm,
   File3dmLayerTable,
   GeometryBase,
@@ -92,6 +94,18 @@ interface ImportContext {
   readonly defaultLayerId: GeoLayerId
   counters: GeoCounters
   readonly objects: GeoObjectDef[]
+  /** Extrusion 特有的聚合计数（封盖/内层洞/开放轮廓都在结尾统一告警）。 */
+  readonly extrusionStats: ExtrusionStats
+}
+
+/** Extrusion 导入时没有文档语义、只能告警的信息。 */
+interface ExtrusionStats {
+  /** 轮廓不闭合、整条跳过的数量（文档 extrude-surface 要求闭合轮廓）。 */
+  open: number
+  /** 带封盖的数量（文档 extrude-surface 不表达封盖）。 */
+  capped: number
+  /** 有内层轮廓（洞）的数量（只导入外层）。 */
+  holes: number
 }
 
 interface LayerRecord {
@@ -583,6 +597,116 @@ function importNurbsCurve(
   pushApproximateNurbs(context, curve, layerId, style, description)
 }
 
+/**
+ * 导入一条曲线并返回新对象 id；没落成 `nurbs-curve` 时返回 undefined。
+ *
+ * `importGeometry` 对曲线只 push 一个对象，这里用前后长度差取回它——避免把
+ * `importNurbsCurve`/`pushNurbsCurve` 的返回值一路改成 id（现有调用方都只关心
+ * “是否导入成功”）。新增对象若不是曲线，说明 profile 走了别的分支（不该发生），
+ * 返回 undefined 让调用方跳过而不是伪造引用。
+ */
+function importCurveObject(
+  context: ImportContext,
+  geometry: GeometryBase,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+  disposer: EmbindDisposer,
+): GeoObjectId | undefined {
+  const before = context.objects.length
+  importGeometry(context, geometry, layerId, style, description, disposer)
+  const created = context.objects[before]
+  return created?.kind === 'nurbs-curve' ? created.id : undefined
+}
+
+/**
+ * 3dm `Extrusion` → 轮廓曲线对象 + 文档 `extrude-surface`。
+ *
+ * 映射口径（与 sidecar 路径一致）：
+ *  - profile 取外层 index 0，转成 NURBS 后走**同一条曲线导入链**
+ *    （`importNurbsCurve` 的圆/弧/折线/自由 NURBS 分类），不另写一套；
+ *  - `vector = pathEnd - pathStart`，两端点先换算成米；
+ *  - 轮廓不闭合：文档 `extrude-surface` 拒绝开放 profile，整条跳过并计数——
+ *    不先落一条孤立轮廓曲线再丢掉；
+ *  - 封盖（`isCappedAtTop/Bottom`）与内层洞没有文档语义：曲面照建，计数后
+ *    在文件结尾聚合告警，不静默丢信息。
+ */
+function importExtrusion(
+  context: ImportContext,
+  extrusion: Extrusion,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+  disposer: EmbindDisposer,
+): void {
+  const profileCount = extrusion.profileCount
+  if (!Number.isInteger(profileCount) || profileCount < 1) {
+    context.warnings.push(`${description} 是 Extrusion 但没有轮廓曲线，已跳过`)
+    return
+  }
+  let rawProfile: Curve | null = null
+  try {
+    rawProfile = disposer.track(extrusion.profile3d(0, 0))
+  } catch (error) {
+    context.warnings.push(`${description} 的轮廓读取失败（${messageOf(error)}），已跳过`)
+    return
+  }
+  if (rawProfile === null || rawProfile === undefined) {
+    context.warnings.push(`${description} 的轮廓曲线为空，已跳过`)
+    return
+  }
+  // isClosed 是 OpenNURBS 对闭合曲线的权威判据（首尾重合/周期都算）；
+  // 不用“首尾点距离”猜——wasm 的容差口径与 OpenNURBS 不完全相同。
+  if (rawProfile.isClosed !== true) {
+    context.extrusionStats.open += 1
+    return
+  }
+
+  let profileCurve: GeometryBase = rawProfile
+  try {
+    const nurbs = disposer.track(rawProfile.toNurbsCurve())
+    if (nurbs !== null && nurbs !== undefined) profileCurve = nurbs
+  } catch {
+    // 转 NURBS 失败时退回原曲线：importGeometry 仍能处理 Polyline/Arc/Nurbs。
+  }
+
+  const start = scaledPoint(context, extrusion.pathStart)
+  const end = scaledPoint(context, extrusion.pathEnd)
+  if (start === undefined || end === undefined) {
+    context.warnings.push(`${description} 的拉伸路径端点不是有限数，已跳过`)
+    return
+  }
+  const vector = subtractVec(end, start)
+  if (!(Math.hypot(vector[0], vector[1], vector[2]) > context.tolerance)) {
+    context.warnings.push(`${description} 的拉伸向量长度不大于文档容差，已跳过`)
+    return
+  }
+
+  const profileId = importCurveObject(
+    context,
+    profileCurve,
+    layerId,
+    undefined,
+    `${description} 的轮廓曲线`,
+    disposer,
+  )
+  if (profileId === undefined) return
+
+  const id = nextObjectId(context, 'extrude-surface')
+  const base = {
+    kind: 'extrude-surface' as const,
+    id,
+    layerId,
+    profile: profileId,
+    vector,
+  }
+  context.objects.push(style === undefined ? base : { ...base, style })
+  if (extrusion.isCappedAtTop === true || extrusion.isCappedAtBottom === true) {
+    context.extrusionStats.capped += 1
+  }
+  if (profileCount > 1) context.extrusionStats.holes += 1
+}
+
 function readMeshNormals(
   mesh: Mesh,
   vertexCount: number,
@@ -760,6 +884,10 @@ function importGeometry(
     importMesh(context, geometry, layerId, style, description, disposer)
     return
   }
+  if (geometry instanceof rhino.Extrusion) {
+    importExtrusion(context, geometry, layerId, style, description, disposer)
+    return
+  }
   const typeName = geometry.constructor.name
   context.warnings.push(`${description} 的类型 ${typeName} 暂不支持导入 3dm，已跳过`)
 }
@@ -933,6 +1061,8 @@ function childImportContext(parent: ImportContext): ImportContext {
       layer: parent.counters.layer,
     },
     objects: [],
+    // 块定义内的 Extrusion 与顶层共用一份统计：告警按整份文件汇总。
+    extrusionStats: parent.extrusionStats,
   }
 }
 
@@ -1223,6 +1353,7 @@ function importBytes(bytes: Uint8Array, disposer: EmbindDisposer): Import3dmResu
       layer: importedLayers.layers.length,
     },
     objects: [],
+    extrusionStats: { open: 0, capped: 0, holes: 0 },
   }
 
   // 块定义先导入：顶层实例要引用它们，嵌套定义也要按 3dm 里的 guid 建映射。
@@ -1295,6 +1426,25 @@ function importBytes(bytes: Uint8Array, disposer: EmbindDisposer): Import3dmResu
       continue
     }
     importGeometry(context, record.geometry, layerId, style, record.description, disposer)
+  }
+
+  if (context.extrusionStats.open > 0) {
+    warnings.push(
+      `${context.extrusionStats.open} 个 Extrusion 的轮廓不闭合：文档 extrude-surface ` +
+        '要求闭合轮廓，已跳过（不伪造拉伸面）',
+    )
+  }
+  if (context.extrusionStats.capped > 0) {
+    warnings.push(
+      `${context.extrusionStats.capped} 个 Extrusion 的封盖未导入（文档 extrude-surface ` +
+        '没有封盖语义；Brep 转换后支持）',
+    )
+  }
+  if (context.extrusionStats.holes > 0) {
+    warnings.push(
+      `${context.extrusionStats.holes} 个 Extrusion 有内层轮廓（洞）：extrude-surface ` +
+        '只有一个 profile，只导入了外层轮廓',
+    )
   }
 
   const document: ArchDocument = {

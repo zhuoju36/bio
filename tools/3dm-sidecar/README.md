@@ -114,8 +114,8 @@ tools/3dm-sidecar/
     "points":[[0,0,0],[1,0,0]],"closed":false}
    ```
 
-   `kind` 取 `point` / `line` / `polyline` / `arc` / `spline` / `circle` / `mesh`。
-   字段与 Python 版逐字段一致：
+   `kind` 取 `point` / `line` / `polyline` / `arc` / `spline` / `circle` /
+   `mesh` / `extrusion`。字段与 Python 版逐字段一致：
 
    | kind | 字段（文件单位） |
    |---|---|
@@ -126,6 +126,11 @@ tools/3dm-sidecar/
    | `spline` | `points`（控制点）, `closed` |
    | `circle` | `center`, `normal`（单位向量）, `radius` |
    | `mesh` | `positions`（扁平 x,y,z）, `indices`（每 3 个一三角）, `normals`（可 `null`） |
+   | `extrusion` | `profile`（与曲线行同构的嵌套对象：`kind` + 上表对应字段）, `vector`（`pathEnd - pathStart`）, `cappedTop`, `cappedBottom`, `profileCount` |
+
+   Extrusion 取外层轮廓（index 0）；`profile` 的曲线分类与普通曲线行**同一套**
+   （PolyCurve 先转 NURBS）。Node 侧落成“轮廓曲线 + `extrude-surface`”两个
+   文档对象，封盖/内层洞只告警、不伪造。
 
    NurbsCurve 的降级顺序与 Python 版相同：精确折线（`IsPolyline`）→ 精确圆
    （`IsArc` + `IsCircle`）→ 精确弧 → 控制点近似样条（Node 侧追加聚合告警）。
@@ -134,8 +139,8 @@ tools/3dm-sidecar/
 
    ```json
    {"type":"done","warnings":[],
-    "stats":{"objectCount":32158,"importedObjects":1270,"failedObjects":0,
-             "skippedByKind":{"Brep":30552,"Extrusion":332,"PolyCurve":4},
+    "stats":{"objectCount":32158,"importedObjects":1602,"failedObjects":0,
+             "skippedByKind":{"Brep":30552,"PolyCurve":4},
              "layerCount":67,"unitSystem":"m","elapsedMs":4352,
              "maxRssBytes":439529472}}
    ```
@@ -148,12 +153,15 @@ tools/3dm-sidecar/
 
    `code`：`usage`（参数不对）、`read-failed`（不是 3dm/版本过新/损坏）。
 
-### 为什么不逐行输出 Brep/Extrusion
+### 为什么不逐行输出 Brep
 
 1.73 GiB 文件有 10 万+ 个 Brep；逐行输出会把“跳过”变成几十 MB 噪声。sidecar
-只在 `done.stats.skippedByKind` 里按 Rhino 类型名聚合（`Brep` / `Extrusion` /
-`PolyCurve` / `InstanceReference` / `InstanceDefinitionObject` / …），Node 侧
-生成一条聚合 warning。这是本 sidecar 最重要的性能决定。
+只在 `done.stats.skippedByKind` 里按 Rhino 类型名聚合（`Brep` / `PolyCurve` /
+`InstanceReference` / `InstanceDefinitionObject` / …），Node 侧生成一条聚合
+warning。这是本 sidecar 最重要的性能决定。
+
+Extrusion 是**例外**：它能给出轮廓 + 向量，因此逐行输出 `kind:'extrusion'`
+（929 个对象只占几十 KB），由 Node 侧落成 `extrude-surface`。
 
 ### 流式与内存
 
@@ -226,17 +234,17 @@ tools/3dm-sidecar/build/cmake/3dm-sidecar "/path/to/model.3dm" > /tmp/out.ndjson
 
 | 文件 | 后端 | 墙钟 | `elapsedMs` | 峰值 RSS | 对象数 | 可导入 | skippedByKind |
 |---|---|---|---|---|---|---|---|
-| 206 MiB | C++ | 4.56 s | 4352 | 439,529,472 B（429 MB） | 32,158 | 1,270 | Brep 30,552 / Extrusion 332 / PolyCurve 4 |
-| 206 MiB | Python | 11.49 s | 11338 | 487,763,968 B（476 MB） | 32,158 | 1,270 | 同上 |
-| 1.73 GiB | C++ | 37.85 s | 35201 | 3,374,661,632 B（3.37 GB） | 113,988 | 4,908 | Brep 107,440 / Extrusion 929 / InstanceDefinitionObject 515 / InstanceReference 141 / PolyCurve 45 / Surface 8 / DimLinear 1 / TextDot 1 |
-| 1.73 GiB | Python | 68.50 s | 66168 | 3,504,320,512 B（3.50 GB） | 113,988 | 4,908 | 同上（逐键一致） |
+| 206 MiB | C++ | 4.5 s | 4504 | 439,517,184 B（429 MB） | 32,158 | 1,602（含 332 条 extrusion 行） | Brep 30,552 / PolyCurve 4 |
+| 206 MiB | Python | 10.2 s | 10230 | 487,792,640 B（476 MB） | 32,158 | 1,602 | 同上（逐键一致） |
+| 1.73 GiB | C++ | 36.4 s | 33718 | 3,374,739,456 B（3.37 GB） | 113,988 | 5,837（含 929 条 extrusion 行） | Brep 107,440 / InstanceDefinitionObject 515 / InstanceReference 141 / PolyCurve 45 / Surface 8 / DimLinear 1 / TextDot 1 |
+| 1.73 GiB | Python | 74.3 s | 71054 | 3,505,029,120 B（3.50 GB） | 113,988 | 5,837 | 同上（逐键一致） |
 
 对拍结论：
 
-- 206 MiB：header **逐字节相同**；1,270 个对象逐字段对拍（坐标容差 1e-7）
+- 206 MiB：header **逐字节相同**；1,602 个对象行逐字段对拍（坐标容差 1e-7）
   **0 差异**；`skippedByKind` 完全一致；
 - 1.73 GiB：`objectCount` / sidecar 级 `importedObjects` / `layerCount` /
-  `skippedByKind` / kinds 计数完全一致（4,908 = 4,908；两侧 skipped 键值逐项
+  `skippedByKind` / kinds 计数完全一致（5,837 = 5,837；两侧 skipped 键值逐项
   相等）；
 - 历史记录里的 Python “76.7 s / 4,901 对象”是 **Node 映射后**的数字：本次 HTTP
   端到端同样是 4,901——sidecar 输出 4,908 条对象行，其中 7 条直线两端点重合，
@@ -248,12 +256,11 @@ tools/3dm-sidecar/build/cmake/3dm-sidecar "/path/to/model.3dm" > /tmp/out.ndjson
 
 | 文件 | HTTP | 总耗时 | sidecar `elapsedMs` | Node `elapsedMs` | `stats.backend` | `sidecarBinaryPath` | 写入文档对象 |
 |---|---|---|---|---|---|---|---|
-| 206 MiB | 200 | 4.93 s | 4,385 | 5,648 | `native-cpp` | `tools/3dm-sidecar/build/cmake/3dm-sidecar` | 1,270 |
-| 1.73 GiB | 200 | 36.36 s | 34,249 | 37,070 | `native-cpp` | 同上 | 4,901（+7 rejected） |
+| 206 MiB | 200 | 7.36 s | 5,345 | 6,174 | `native-cpp` | `tools/3dm-sidecar/build/cmake/3dm-sidecar` | 1,934（332 个 extrude-surface） |
+| 1.73 GiB | 200 | 45.17 s | 41,567 | 45,886 | `native-cpp` | 同上 | 6,700（900 个 extrude-surface；29 个开放轮廓跳过） |
 
-两条请求都没有设置 `BIO_3DM_NATIVE_BIN`：二进制是靠“仓库构建产物”自动发现
-的，说明默认发现链生效；响应里 `stats.backend='native-cpp'` 与
-`sidecarBinaryPath` 明确标出了实际进程。
+两次验收都显式设置了 `BIO_3DM_NATIVE_BIN`（指向上面构建出的二进制）；响应里
+`stats.backend='native-cpp'` 与 `sidecarBinaryPath` 明确标出了实际进程。
 
 ## 许可
 
@@ -275,8 +282,10 @@ OpenNURBS 固定 tag：`v8.35.26251.13001`（与 Python 版 rhino3dm 8.35 同一
 
 ## 已知限制
 
-- **Brep/Extrusion/Surface 不三角化，直接跳过**：OpenNURBS 没有
+- **Brep/Surface 不三角化，直接跳过**：OpenNURBS 没有
   `Mesh.CreateFromBrep`；要导入需先在 Rhino 里“转为网格（Mesh）”；
+- **Extrusion 落成 `extrude-surface`**：外层轮廓 + 向量；封盖、内层洞只告警，
+  轮廓开放时整条跳过（文档只接受闭合轮廓）；
 - **3dm 块（InstanceDefinition / InstanceReference）不支持**，整块跳过并聚合告警；
 - **Windows 构建待补**：当前 CMake 链接逻辑针对 GNU/Clang + Linux（静态库
   `--start-group`）；Windows 需要 MSVC 下重复链接 opennurbsStatic/zlib 目标并

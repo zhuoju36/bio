@@ -9,9 +9,11 @@
  *  2. 每个可导入对象一行 object，坐标是**文件单位**；
  *  3. 末行 done（warnings + stats）；
  *  4. 硬失败写一行 error 后以非零码退出；
- *  5. 不支持的几何（Brep/Extrusion/块实例…）不逐行输出，只在
+ *  5. 不支持的几何（Brep/块实例…）不逐行输出，只在
  *     done.stats.skippedByKind 里按 Rhino 类型名聚合——1.73 GiB 文件有
  *     10 万+ 个 Brep，逐行会把“跳过”变成几十 MB 噪声。
+ *  6. Extrusion **不是**跳过项：输出 `kind:'extrusion'` 行（profile 与曲线行
+ *     同构 + vector + 封盖标志），Node 侧落成 extrude-surface。
  *
  * 为什么先 `ONX_Model::Read()` 完整读入再输出：header 里的 `objectCount` 是
  * 文件的对象表总数，3dm 的对象表没有“先写总数”的区块，必须读完才知道。这
@@ -19,9 +21,11 @@
  * 边算边写、逐行 flush 的。
  *
  * 已知能力边界（与 Python 版同口径）：
- *  - Brep/Extrusion/Surface 没有三角化，跳过；
+ *  - Brep/Surface 没有三角化，跳过；
+ *  - Extrusion 只取外层轮廓（内层洞随 profileCount 告警）、不表达封盖；
  *  - 块（InstanceDefinition/InstanceReference）不支持，跳过；
- *  - NurbsCurve 优先还原精确折线/圆/弧，否则用控制点近似为样条。
+ *  - NurbsCurve 优先还原精确折线/圆/弧，否则用控制点近似为样条；
+ *    Extrusion 的 PolyCurve 轮廓先转 NURBS 再走同一分类。
  */
 
 #include "import.h"
@@ -500,6 +504,45 @@ bool ClassifyGeometry(const ON_Geometry* geometry, Payload& payload) {
   return false;
 }
 
+/**
+ * ON_Extrusion → 外层 3D 轮廓 + 拉伸向量 + 封盖标志。
+ *
+ * 轮廓取 index 0（外层）并复用 {@link ClassifyGeometry}，保证 extrusion 的
+ * `profile` 与普通曲线行**同构**，Node 侧只有一套曲线映射逻辑。内层洞
+ * （ProfileCount > 1）不展开：文档 `extrude-surface` 只有一个 profile，
+ * `profileCount` 随行回传，Node 侧按它告警而不是静默丢洞。
+ *
+ * `Profile3d()` 返回**堆上**曲线，所有权在调用方；这里分类完立即 delete，
+ * 不让 profile 曲线跟着整份文件驻留内存。
+ */
+bool ClassifyExtrusion(const ON_Extrusion& extrusion, Payload& profile,
+                       ON_3dVector& vector, bool& capped_top, bool& capped_bottom,
+                       int& profile_count) {
+  profile_count = extrusion.ProfileCount();
+  if (profile_count < 1) return false;
+  ON_Curve* curve = extrusion.Profile3d(0, 0.0);
+  if (curve == nullptr) return false;
+  bool classified = ClassifyGeometry(curve, profile);
+  // PolyCurve 等没有专用分支的曲线：退到 OpenNURBS 的 NURBS 形式再分类。
+  // 这样 profile 仍与曲线行同构；Node 侧对 spline 的既有近似口径（控制点当
+  // 拟合点）会附带聚合告警，不会静默改形。
+  if (!classified && curve->HasNurbForm()) {
+    ON_NurbsCurve nurb_form;
+    if (curve->GetNurbForm(nurb_form) >= 1) {
+      classified = ClassifyNurbsCurve(nurb_form, profile);
+    }
+  }
+  delete curve;
+  if (!classified) return false;
+
+  vector = extrusion.PathEnd() - extrusion.PathStart();
+  // ON_Extrusion::IsCapped(): bit0 = 底封盖，bit1 = 顶封盖（见 opennurbs_beam.h）。
+  const int caps = extrusion.IsCapped();
+  capped_bottom = (caps & 1) != 0;
+  capped_top = (caps & 2) != 0;
+  return true;
+}
+
 /** 把解析好的几何写成 object 行的几何字段。 */
 void AppendPayload(std::string& line, const Payload& payload) {
   switch (payload.kind) {
@@ -724,34 +767,16 @@ void EmitDone(const std::vector<std::string>& warnings, const SkippedCounts& ski
 /* ─────────────────────────── 对象行 ─────────────────────────── */
 
 /**
- * 一条 object 记录 → 一行 NDJSON。
+ * 写 object 行共有的字段（type/kind/id/index/layerId/layerIndex + 样式）。
  *
- * 返回 false 表示对象被跳过（类型不支持/几何不可用），由调用方按类型名计数；
- * 抛异常（bad_alloc 等）由调用方计 failedObjects，不中断整份文件——单个坏
- * 对象不该让 1.73 GiB 的导入整体失败。
+ * 普通几何与 extrusion 的差别只在几何字段，公共头单独抽出来，避免两处
+ * 各自漂移（例如以后给样式加字段时只改这里）。
  */
-bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
-                const std::vector<LayerRecord>& layers, SkippedCounts& skipped,
-                std::string& line) {
-  const ON_3dmObjectAttributes* attributes = component.Attributes(nullptr);
-  // 块定义内部对象会在顶层对象表里再出现一次；不跳过会和块实例重复，
-  // 且 3dm 块本身不支持（Python 版同样处理）。
-  if (attributes != nullptr && attributes->IsInstanceDefinitionObject()) {
-    skipped.Add("InstanceDefinitionObject");
-    return false;
-  }
-  const ON_Geometry* geometry = component.Geometry(nullptr);
-  if (geometry == nullptr) return false;
-
-  Payload payload;
-  if (!ClassifyGeometry(geometry, payload)) {
-    skipped.Add(RhinoKindName(geometry));
-    return false;
-  }
-
-  line = "{";
+void AppendObjectFields(std::string& line, const char* kind, long long index,
+                        const ON_3dmObjectAttributes* attributes,
+                        const std::vector<LayerRecord>& layers) {
   AppendStringField(line, "type", "object");
-  AppendStringField(line, "kind", PayloadKindName(payload.kind));
+  AppendStringField(line, "kind", kind);
   AppendStringField(line, "id",
                     attributes == nullptr ? std::string() : UuidString(attributes->m_uuid));
   AppendIntegerField(line, "index", index);
@@ -774,7 +799,76 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
     if (!attributes->IsVisible()) AppendBoolField(line, "visible", false);
     if (attributes->Mode() == ON::locked_object) AppendBoolField(line, "locked", true);
   }
+}
 
+/**
+ * 一条 object 记录 → 一行 NDJSON。
+ *
+ * 返回 false 表示对象被跳过（类型不支持/几何不可用），由调用方按类型名计数；
+ * 抛异常（bad_alloc 等）由调用方计 failedObjects，不中断整份文件——单个坏
+ * 对象不该让 1.73 GiB 的导入整体失败。
+ */
+bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
+                const std::vector<LayerRecord>& layers, SkippedCounts& skipped,
+                std::string& line) {
+  const ON_3dmObjectAttributes* attributes = component.Attributes(nullptr);
+  // 块定义内部对象会在顶层对象表里再出现一次；不跳过会和块实例重复，
+  // 且 3dm 块本身不支持（Python 版同样处理）。
+  if (attributes != nullptr && attributes->IsInstanceDefinitionObject()) {
+    skipped.Add("InstanceDefinitionObject");
+    return false;
+  }
+  const ON_Geometry* geometry = component.Geometry(nullptr);
+  if (geometry == nullptr) return false;
+
+  /*
+   * Extrusion 并非“不支持的几何”：它能给出外层轮廓 + 向量，Node 侧可以
+   * 落成 `extrude-surface`。这里单独发 `kind:'extrusion'` 行，profile 与曲线
+   * 行同构；封盖标志随行带回，由 Node 侧写“封盖未导入”的 warning（文档
+   * extrude-surface 没有封盖语义，不在这里伪造封盖）。
+   */
+  if (const ON_Extrusion* extrusion = ON_Extrusion::Cast(geometry)) {
+    Payload profile;
+    ON_3dVector vector;
+    bool capped_top = false;
+    bool capped_bottom = false;
+    int profile_count = 0;
+    if (!ClassifyExtrusion(*extrusion, profile, vector, capped_top, capped_bottom,
+                           profile_count)) {
+      skipped.Add("Extrusion");
+      return false;
+    }
+    line = "{";
+    AppendObjectFields(line, "extrusion", index, attributes, layers);
+    AppendKey(line, "profile");
+    line += '{';
+    AppendStringField(line, "kind", PayloadKindName(profile.kind));
+    AppendPayload(line, profile);
+    line += '}';
+    AppendKey(line, "vector");
+    line += '[';
+    AppendNumber(line, vector.x);
+    line += ',';
+    AppendNumber(line, vector.y);
+    line += ',';
+    AppendNumber(line, vector.z);
+    line += ']';
+    AppendBoolField(line, "cappedTop", capped_top);
+    AppendBoolField(line, "cappedBottom", capped_bottom);
+    AppendIntegerField(line, "profileCount", profile_count);
+    line += '}';
+    WriteLine(line);
+    return true;
+  }
+
+  Payload payload;
+  if (!ClassifyGeometry(geometry, payload)) {
+    skipped.Add(RhinoKindName(geometry));
+    return false;
+  }
+
+  line = "{";
+  AppendObjectFields(line, PayloadKindName(payload.kind), index, attributes, layers);
   AppendPayload(line, payload);
   line += '}';
   WriteLine(line);

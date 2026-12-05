@@ -242,6 +242,69 @@ test('映射：point/line/polyline/arc/spline/circle/mesh + 单位换算 + 样�
   assert.ok(stats.elapsedMs >= 0)
 })
 
+test('映射：Extrusion → 轮廓曲线 + extrude-surface；开放轮廓跳过 + 封盖/洞告警', async () => {
+  const { document, warnings, stats } = await runFake('extrusion')
+
+  // 两条闭合轮廓各落成一个 nurbs-curve + 一个 extrude-surface；开放轮廓整条跳过。
+  assert.deepEqual(
+    document.objects.map((object) => object.kind),
+    ['nurbs-curve', 'extrude-surface', 'nurbs-curve', 'extrude-surface'],
+  )
+  assert.deepEqual(document.counters, {
+    point: 0,
+    curve: 2,
+    surface: 2,
+    mesh: 0,
+    annotation: 0,
+    block: 0,
+    layer: 2,
+  })
+
+  const firstProfile = findGeoObject(document, 'cv-1')
+  if (firstProfile?.kind !== 'nurbs-curve' || firstProfile.primitive?.kind !== 'polyline') {
+    assert.fail(`期望轮廓是 nurbs-curve + polyline，实际 ${firstProfile?.kind}`)
+  }
+  assert.equal(firstProfile.primitive.closed, true)
+
+  const firstSurface = findGeoObject(document, 'sf-1')
+  if (firstSurface?.kind !== 'extrude-surface') {
+    assert.fail(`期望 extrude-surface，实际 ${firstSurface?.kind}`)
+  }
+  assert.equal(firstSurface.profile, 'cv-1')
+  // 文件单位 mm → 文档米：3000 mm = 3 m。
+  assert.deepEqual(firstSurface.vector, [0, 0, 3])
+  assert.equal(firstSurface.style?.name, '挤出体')
+  assert.equal(firstSurface.layerId, 'ly-1')
+
+  const secondSurface = findGeoObject(document, 'sf-2')
+  if (secondSurface?.kind !== 'extrude-surface') {
+    assert.fail(`期望 extrude-surface，实际 ${secondSurface?.kind}`)
+  }
+  assert.equal(secondSurface.profile, 'cv-2')
+  assert.deepEqual(secondSurface.vector, [0, 0, 1])
+
+  // 开放轮廓不产生任何对象（不伪造拉伸面），并按条数聚合告警。
+  assert.ok(
+    warnings.some((warning) => warning.includes('1 个 Extrusion 的轮廓不闭合')),
+    `应告警开放轮廓，实际：${warnings.join(' / ')}`,
+  )
+  assert.ok(
+    warnings.some(
+      (warning) => warning.includes('1 个 Extrusion 的封盖未导入') && warning.includes('Brep'),
+    ),
+    `应告警封盖未导入，实际：${warnings.join(' / ')}`,
+  )
+  assert.ok(
+    warnings.some((warning) => warning.includes('1 个 Extrusion 有内层轮廓')),
+    `应告警内层轮廓，实际：${warnings.join(' / ')}`,
+  )
+
+  // sidecar 的 skippedByKind 不再包含 Extrusion（改由逐行输出导入）。
+  assert.equal(stats.skippedByKind['Extrusion'], undefined)
+  assert.equal(stats.importedObjects, 4)
+  assert.equal(stats.objectCount, 3)
+})
+
 test('映射：每 500 个对象回调一次进度', async () => {
   const progresses: number[] = []
   const result = await runFake('many', {
