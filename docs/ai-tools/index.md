@@ -21,11 +21,11 @@
 | [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 73 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
-| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 63 |
+| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 64 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [混凝土设计：首选项、设计组、构件覆盖项与查结果](concrete-design.md) | 混凝土设计插件（`bio-plugin-concrete-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「混凝土 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（269 个）
+## 工具 → 主题（270 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -262,7 +262,8 @@
 | `cad.update_viewport` | reversible | 改视口矩形/比例（图纸单位）：x/y/width/height/scale（如 "1:100" 或 0.01） | [cad-2d](cad-2d.md) |
 | `cad.delete_viewport` | reversible | 删除视口；id 省略时删选中视口 | [cad-2d](cad-2d.md) |
 | `cad.set_space` | reversible | 切换模型空间 / 布局空间 | [cad-2d](cad-2d.md) |
-| `cad.blocks` | read | 读块定义（DXF BLOCKS）：名称、图元数、说明 | [cad-2d](cad-2d.md) |
+| `cad.blocks` | read | 读块定义（DXF BLOCKS）：名称、图元数、顶层插入次数、嵌套引用、是否被引用、匿名标记 | [cad-2d](cad-2d.md) |
+| `cad.block_manage` | reversible | 块管理动作（一次调用 = 一个撤销步）：rename 重命名并同步全部引用；delete 删除（仅未引用，被引用时给出可读拒绝）；redefine 用当前选中图元重建定义并替… | [cad-2d](cad-2d.md) |
 | `cad.block_create` | reversible | 把选中图元定义成块（DXF BLOCK），并用一个真实 INSERT 替换选中集 | [cad-2d](cad-2d.md) |
 | `cad.block_insert` | reversible | 在 (x, y) 插入一个块定义（真实 DXF INSERT，带块名/比例/旋转） | [cad-2d](cad-2d.md) |
 | `cad.block_explode` | reversible | 炸开选中的块插入：按插入变换展开块定义里的图元，INSERT 被替换成普通图元 | [cad-2d](cad-2d.md) |

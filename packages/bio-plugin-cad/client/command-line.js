@@ -157,6 +157,19 @@ export const COMMAND_ALIASES = Object.freeze({
   clipcopy: 'cmd:clipboardCopy',
   clippaste: 'cmd:clipboardPaste',
   clipcut: 'cmd:clipboardCut',
+  // 块
+  blockmanager: 'cmd:blockManager',
+  bmanager: 'cmd:blockManager',
+  块管理器: 'cmd:blockManager',
+  blockedit: 'cmd:blockEdit',
+  bedit: 'cmd:blockEdit',
+  编辑块: 'cmd:blockEdit',
+  blocksave: 'cmd:blockEditSave',
+  bsave: 'cmd:blockEditSave',
+  保存块: 'cmd:blockEditSave',
+  blockcancel: 'cmd:blockEditCancel',
+  bcancel: 'cmd:blockEditCancel',
+  取消块编辑: 'cmd:blockEditCancel',
 })
 
 /**

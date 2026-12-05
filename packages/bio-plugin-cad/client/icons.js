@@ -147,6 +147,18 @@ export const ICONS = {
   /** 块：立方体 */
   blockCreate: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/>'),
   blockInsert: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/><path d="M18 17l2 2 4-4"/>'),
+  /** 块管理器：立方体 + 列表线（定义与实例分开看） */
+  blockManager: svg('<path d="M11 3l6 3.4v6.8L11 16.6 5 13.2V6.4z"/><path d="M11 10l6-3.4M11 10 5 6.6M11 10v6.6"/>' +
+    '<path d="M13 17h8M13 20h8"/>'),
+  /** 编辑块：立方体 + 铅笔 */
+  blockEdit: svg('<path d="M10 3l6 3.4v6.8L10 16.6 4 13.2V6.4z"/><path d="M10 10l6-3.4M10 10 4 6.6M10 10v6.6"/>' +
+    '<path d="M14 21l5-5 2 2-5 5-3 1z"/>'),
+  /** 保存块编辑：立方体 + 勾 */
+  blockEditSave: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/>' +
+    '<path d="M14 17l2 2 4-4"/>'),
+  /** 取消块编辑：立方体 + 叉 */
+  blockEditCancel: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/>' +
+    '<path d="M14 15l5 5M19 15l-5 5"/>'),
   /** 组：两个方框 + 括线 */
   groupCreate: svg('<rect x="4" y="4" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/><path d="M4 14v6h6M20 10V4h-6"/>'),
   groupSelect: svg('<rect x="3" y="3" width="18" height="18" rx="1"/><rect x="7" y="7" width="10" height="10"/>'),

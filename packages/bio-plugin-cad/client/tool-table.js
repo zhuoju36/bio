@@ -29,6 +29,8 @@
 
 import { defineTool } from '@building-in-one/bio-core'
 
+import { filterBlockRows } from './block-manager.js'
+
 import {
   ANNOTATION_LAYER,
   buildAngularDimension,
@@ -1726,9 +1728,13 @@ export function cadClientTools(api) {
       name: 'cad.blocks',
       impact: 'read',
       description:
-        '读块定义（DXF BLOCKS）：名称、图元数、说明。匿名块（*D1 等标注/填充产物）不列出。',
+        '读块定义（DXF BLOCKS）：名称、图元数、顶层插入次数、嵌套引用、是否被引用、匿名标记。' +
+        '默认不列匿名块（*D1 等标注/填充产物），可 includeAnonymous=true 查看；query 按名称/说明过滤。',
       execution: 'client',
-      parameters: {},
+      parameters: {
+        includeAnonymous: { type: 'boolean', description: '是否包含匿名块；缺省 false' },
+        query: { type: 'string', description: '按名称/说明子串过滤（不区分大小写）' },
+      },
       output: {
         schema: {
           type: 'object',
@@ -1741,6 +1747,10 @@ export function cadClientTools(api) {
                 properties: {
                   name: { type: 'string', required: true },
                   entityCount: { type: 'number', integer: true, required: true },
+                  insertCount: { type: 'number', integer: true, required: true },
+                  nestedCount: { type: 'number', integer: true, required: true },
+                  referenced: { type: 'boolean', required: true },
+                  anonymous: { type: 'boolean', required: true },
                   description: { type: 'string' },
                 },
               },
@@ -1752,14 +1762,134 @@ export function cadClientTools(api) {
             type: 'text',
             text:
               value.blocks.length === 0
-                ? '还没有块定义'
+                ? '还没有匹配的块定义'
                 : `块定义 ${value.blocks.length} 个：` +
-                  value.blocks.map((block) => `${block.name}（${block.entityCount} 图元）`).join('、'),
+                  value.blocks
+                    .map(
+                      (block) =>
+                        `${block.name}（${block.entityCount} 图元 · ${block.insertCount} 次插入 · ` +
+                        `${block.referenced ? '已引用' : '未引用'}${block.anonymous ? ' · 匿名' : ''}）`,
+                    )
+                    .join('、'),
           },
         ],
       },
-      execute() {
-        return { blocks: api.blocks?.() ?? [] }
+      execute(args) {
+        const rows = api.blockRows?.()
+        if (Array.isArray(rows)) {
+          return {
+            blocks: filterBlockRows(rows, {
+              includeAnonymous: args.includeAnonymous === true,
+              query: args.query,
+            }),
+          }
+        }
+        return {
+          blocks: (api.blocks?.() ?? []).map((block) => ({
+            ...block,
+            insertCount: 0,
+            nestedCount: 0,
+            referenced: false,
+            anonymous: false,
+          })),
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.block_manage',
+      impact: 'reversible',
+      description:
+        '块管理动作（一次调用 = 一个撤销步）：rename 重命名并同步全部引用；delete 删除（仅未引用，' +
+        '被引用时给出可读拒绝）；redefine 用当前选中图元重建定义并替换成一个插入；purge_anonymous ' +
+        '清理未引用的匿名块；select_inserts 选中某块全部插入；edit 隔离编辑块定义（只支持一层）；' +
+        'save_edit 保存定义并联动刷新全部插入；cancel_edit 取消；set_attribute 写回 INSERT 的属性值。',
+      execution: 'client',
+      parameters: {
+        action: {
+          type: 'string',
+          required: true,
+          enum: [
+            'rename',
+            'delete',
+            'redefine',
+            'purge_anonymous',
+            'select_inserts',
+            'edit',
+            'save_edit',
+            'cancel_edit',
+            'set_attribute',
+          ],
+          description: '要执行的块管理动作',
+        },
+        name: { type: 'string', description: '块名（rename/delete/redefine/select_inserts/edit 用）' },
+        nextName: { type: 'string', description: '新块名（rename 用）' },
+        insertId: {
+          type: 'number',
+          integer: true,
+          description: '块插入图元 id（set_attribute 用；省略则要求当前只选中一个插入）',
+        },
+        tag: { type: 'string', description: '属性 tag（set_attribute 用）' },
+        value: { type: 'string', description: '属性新值（set_attribute 用；空串表示清空值）' },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        const need = (field, label) => {
+          if (typeof args[field] !== 'string' || args[field] === '') {
+            throw new Error(`${args.action} 需要 ${field}（${label}）`)
+          }
+          return args[field]
+        }
+        let result
+        switch (args.action) {
+          case 'rename':
+            result = api.renameBlock?.(need('name', '块名'), need('nextName', '新块名'))
+            break
+          case 'delete':
+            result = api.deleteBlock?.(need('name', '块名'))
+            break
+          case 'redefine':
+            result = api.redefineBlock?.(need('name', '块名'))
+            break
+          case 'purge_anonymous':
+            result = api.purgeAnonymousBlocks?.()
+            break
+          case 'select_inserts':
+            result = api.selectBlockInserts?.(need('name', '块名'))
+            break
+          case 'edit':
+            result =
+              typeof args.name === 'string' && args.name !== ''
+                ? api.enterBlockEdit?.(args.name)
+                : api.editSelectedBlock?.()
+            break
+          case 'save_edit':
+            result = api.saveBlockEdit?.()
+            break
+          case 'cancel_edit':
+            result = api.cancelBlockEdit?.()
+            break
+          case 'set_attribute': {
+            let insertId = args.insertId
+            if (!Number.isInteger(insertId)) {
+              const selected = api.editor?.selectedEntities?.() ?? []
+              if (selected.length !== 1 || selected[0]?.kind !== 'insert') {
+                throw new Error('set_attribute 需要 insertId，或当前只选中一个块插入')
+              }
+              insertId = selected[0].id
+            }
+            result = api.setInsertAttributeValue?.(
+              insertId,
+              need('tag', '属性 tag'),
+              typeof args.value === 'string' ? args.value : '',
+            )
+            break
+          }
+          default:
+            throw new Error(`未知块管理动作：${String(args.action)}`)
+        }
+        api.refresh?.()
+        return actionValue(result)
       },
     }),
 

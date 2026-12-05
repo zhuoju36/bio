@@ -160,7 +160,18 @@ export function strokeEntity(context, toScreen, scale, entity, color, dashed) {
     context.font = '11px system-ui, sans-serif'
     context.textAlign = 'center'
     context.textBaseline = 'middle'
-    context.fillText(entity.text ?? '', x, y)
+    const rotation = Number.isFinite(entity.rotation) ? entity.rotation : 0
+    if (rotation === 0) {
+      context.fillText(entity.text ?? '', x, y)
+    } else {
+      // 块属性按插入旋转：世界逆时针 → 画布顺时针，所以取负角。
+      // 只影响文字的朝向，不改变字形大小（字号仍是屏幕像素口径）。
+      context.save()
+      context.translate(x, y)
+      context.rotate(-rotation)
+      context.fillText(entity.text ?? '', 0, 0)
+      context.restore()
+    }
   } else if (entity.kind === 'dimension') {
     // DXF DIMENSION 的显示几何由 dimensions.js 现算（与命中/框选同一份）。
     for (const piece of dimensionPieces(entity)) {

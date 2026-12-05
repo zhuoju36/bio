@@ -17,6 +17,7 @@ import {
   openDialogHint,
   parseLayerList,
 } from './draft-file.js'
+import { filterBlockRows } from './block-manager.js'
 
 /** 对话框样式（只使用 token）。 */
 export const CAD_DIALOG_STYLES = `
@@ -963,6 +964,232 @@ export function openGroupManagerDialog(api, viewport) {
       'cad-group-create',
     ),
   )
+  shell.button('关闭', false, () => handle.close())
+  render()
+  return undefined
+}
+
+/** 选中下拉（排序/筛选共用；`bio-cad-dialog-input` 的样式对 select 同样有效）。 */
+function selectInput(doc, options, value, role) {
+  const select = doc.createElement('select')
+  select.className = 'bio-cad-dialog-input'
+  if (role !== undefined) select.dataset.role = role
+  for (const option of options) {
+    const element = doc.createElement('option')
+    element.value = option.value
+    element.textContent = option.label
+    if (option.value === value) element.selected = true
+    select.append(element)
+  }
+  return select
+}
+
+/**
+ * 「块管理器」：列出块定义、引用次数与匿名标记，并提供插入/编辑/重命名/
+ * 删除/重建/定位/清理匿名块。
+ *
+ * 所有操作都走视口 API（`blockRows` / `renameBlock` / …），对话框只负责显示，
+ * 与命令栏/AI 工具共用同一条执行路径；撤销与保存往返由视口保证。
+ */
+export function openBlockManagerDialog(api, viewport) {
+  const shell = scaffold(api, {
+    id: 'bio-plugin-cad.block-manager',
+    title: '块管理器',
+    description:
+      '块定义与插入实例：插入、编辑、重命名、删除、从当前选择重建定义、清理匿名块。',
+    hint:
+      '删除只允许未被引用（含嵌套引用）的块；「清理匿名块」只删未引用的匿名块。' +
+      '所有修改可一次撤销；编辑块会隔离显示该定义，保存后全部插入联动更新。',
+    role: 'cad-block-manager',
+    size: 'wide',
+  })
+  if (shell === null) return
+  const { doc, form, showError, handle } = shell
+
+  const toolbar = doc.createElement('div')
+  toolbar.className = 'bio-cad-dialog-inline'
+  const search = textInput(doc, '', '搜索块名/说明', 'cad-block-search')
+  const sort = selectInput(
+    doc,
+    [
+      { value: 'name', label: '按名称' },
+      { value: 'entityCount', label: '按图元数' },
+      { value: 'insertCount', label: '按插入次数' },
+    ],
+    'name',
+    'cad-block-sort',
+  )
+  const anonymousLabel = doc.createElement('label')
+  anonymousLabel.className = 'bio-cad-dialog-field'
+  const anonymous = doc.createElement('input')
+  anonymous.type = 'checkbox'
+  anonymous.dataset.role = 'cad-block-show-anonymous'
+  const anonymousText = doc.createElement('span')
+  anonymousText.className = 'bio-cad-dialog-label'
+  anonymousText.textContent = '显示匿名块'
+  anonymousLabel.append(anonymous, anonymousText)
+  toolbar.append(search, sort, anonymousLabel)
+
+  const summary = doc.createElement('p')
+  summary.className = 'bio-cad-dialog-hint'
+  summary.dataset.role = 'cad-block-summary'
+
+  const list = doc.createElement('div')
+  list.className = 'bio-cad-dialog-list'
+  list.dataset.role = 'cad-block-list'
+
+  const actions = doc.createElement('div')
+  actions.className = 'bio-cad-dialog-inline'
+
+  form.append(toolbar, summary, actions, list, shell.error)
+
+  /** 行内元信息：图元数 · 顶层插入 · 嵌套引用 · 是否被引用。 */
+  function rowMeta(row) {
+    const parts = [`${row.entityCount} 个图元`, `${row.insertCount} 次插入`]
+    if (row.nestedCount > 0) parts.push(`${row.nestedCount} 处嵌套引用`)
+    parts.push(row.referenced ? '已引用' : '未引用')
+    return parts.join(' · ')
+  }
+
+  /** 执行一个管理器动作，把可读结果写进错误条或刷新列表。 */
+  function run(operation) {
+    const result = operation()
+    if (result?.ok !== true) {
+      showError(result?.message ?? '操作失败')
+      render()
+      return
+    }
+    showError(null)
+    if (typeof api?.notify === 'function') api.notify(result.message)
+    render()
+  }
+
+  /** 重命名：平台输入框；没有输入能力时给出可读原因。 */
+  async function rename(name) {
+    if (typeof api?.ui?.prompt !== 'function') {
+      showError('当前宿主没有输入对话框（api.ui.prompt），无法重命名块')
+      return
+    }
+    const value = await api.ui.prompt({ title: '重命名块', label: '块名', value: name })
+    if (value === null) return
+    run(() => viewport?.renameBlock?.(name, value))
+  }
+
+  const render = () => {
+    list.textContent = ''
+    const allRows = viewport?.blockRows?.() ?? []
+    const includeAnonymous = anonymous.checked === true
+    const sortKey = sort.value
+    const rows = filterBlockRows(allRows, {
+      query: search.value,
+      includeAnonymous,
+      sortKey,
+      // 名称升序；数量/引用默认降序（先看"用得最多"的）。
+      sortDir: sortKey === 'name' ? 'asc' : 'desc',
+    })
+    const hiddenAnonymous = allRows.filter(
+      (row) => row.anonymous && !includeAnonymous,
+    ).length
+    summary.textContent =
+      allRows.length === 0
+        ? '还没有块定义。先在画布上选中图元，用「创建块」定义第一个块。'
+        : `共 ${allRows.length} 个块定义，显示 ${rows.length} 个` +
+          (hiddenAnonymous > 0 ? `（${hiddenAnonymous} 个匿名块已隐藏）` : '')
+
+    if (rows.length === 0) {
+      const empty = doc.createElement('p')
+      empty.className = 'bio-cad-dialog-empty'
+      empty.textContent =
+        allRows.length === 0
+          ? '这张图纸还没有块定义。选中图元后点「创建块」即可。'
+          : includeAnonymous
+            ? '没有匹配的块：换个关键词试试。'
+            : '没有匹配的普通块；可勾选「显示匿名块」查看匿名块。'
+      list.append(empty)
+      return
+    }
+
+    for (const row of rows) {
+      const name = row.name
+      const item = doc.createElement('div')
+      item.className = 'bio-cad-dialog-row'
+      item.dataset.block = name
+      item.dataset.anonymous = row.anonymous ? 'true' : 'false'
+      const main = doc.createElement('span')
+      main.className = 'bio-cad-dialog-row-main'
+      main.textContent = row.anonymous ? `${name}（匿名）` : name
+      main.title = name
+      const meta = doc.createElement('span')
+      meta.className = 'bio-cad-dialog-row-meta'
+      meta.textContent = rowMeta(row)
+      const rowActions = doc.createElement('span')
+      rowActions.className = 'bio-cad-dialog-row-actions'
+      rowActions.append(
+        actionButton(
+          doc,
+          '插入',
+          () => run(() => viewport?.insertBlockAtViewCenter?.(name)),
+          'cad-block-insert',
+        ),
+        actionButton(
+          doc,
+          '编辑',
+          () => {
+            const result = viewport?.enterBlockEdit?.(name)
+            if (result?.ok !== true) {
+              showError(result?.message ?? '进入块编辑失败')
+              return
+            }
+            showError(null)
+            handle.close()
+            api?.notify?.(result.message)
+          },
+          'cad-block-edit',
+        ),
+        actionButton(doc, '重命名', () => void rename(name), 'cad-block-rename'),
+        actionButton(
+          doc,
+          '重建',
+          () => run(() => viewport?.redefineBlock?.(name)),
+          'cad-block-redefine',
+        ),
+        actionButton(
+          doc,
+          '删除',
+          () => run(() => viewport?.deleteBlock?.(name)),
+          'cad-block-delete',
+        ),
+        actionButton(
+          doc,
+          '定位',
+          () => {
+            const result = viewport?.selectBlockInserts?.(name)
+            if (result?.ok !== true) {
+              showError(result?.message ?? '定位插入失败')
+              return
+            }
+            handle.close()
+            api?.notify?.(result.message)
+          },
+          'cad-block-locate',
+        ),
+      )
+      item.append(main, meta, rowActions)
+      list.append(item)
+    }
+  }
+
+  actions.append(
+    actionButton(
+      doc,
+      '清理匿名块',
+      () => run(() => viewport?.purgeAnonymousBlocks?.()),
+      'cad-block-purge',
+    ),
+  )
+  search.addEventListener('input', render)
+  sort.addEventListener('change', render)
+  anonymous.addEventListener('change', render)
   shell.button('关闭', false, () => handle.close())
   render()
   return undefined
