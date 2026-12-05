@@ -134,7 +134,9 @@ const DEFINITIONS_LAYOUT_STYLES = `
 .defs-form-columns {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  /* 右栏「特性」是高度基准：主栏（参数）矮时也拉伸到同一高度，参数卡再
+     在里面 flex:1 撑满，而不是在主栏底部留一段灰底。 */
+  align-items: stretch;
   gap: var(--bio-space-2) var(--bio-space-3);
   min-width: 0;
 }
@@ -145,8 +147,21 @@ const DEFINITIONS_LAYOUT_STYLES = `
   flex-direction: column;
   gap: var(--bio-space-1);
 }
-.defs-form-main { flex: 1 1 320px; }
+.defs-form-main { flex: 1 1 320px; min-height: 0; }
 .defs-form-aside { flex: 1 1 240px; max-width: 320px; }
+/* 参数卡撑满主栏剩余高度；内容超长时卡体自己滚动，不顶高对话框。 */
+.defs-params-card {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.defs-params-card > .bio-ui-card-body,
+.defs-params-card > .bio-ui-card-body:only-child {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
 `
 
 /** 懒注入两栏样式；旧宿主没有 `injectStylesOnce` 时只失去布局，行为不变。 */
@@ -1237,7 +1252,7 @@ export function openSectionDialog(api, options = {}) {
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
   })
-  const paramsCard = kit.card({ title: '参数', className: 'defs-group' })
+  const paramsCard = kit.card({ title: '参数', className: 'defs-group defs-params-card' })
   // 输入按米、预览里的 b/h 标注按毫米：两者都不改，但必须把口径说清楚，
   // 否则用户会把 400（mm）填进 0.4（m）的框里。
   paramsCard.body.append(

@@ -1991,7 +1991,9 @@ export const DIALOG_FORM_STYLES = `
 .defs-icon-btn.is-danger { color: var(--bio-error-text); }
 .defs-icon-btn.is-danger:hover:not(:disabled) { color: var(--bio-error-text); }
 .defs-list {
-  flex: 1 1 auto;
+  /* basis 0：列表条目多少**不能**决定对话框高度。对话框高度由右栏「特性」
+    决定，列表在这个高度里滚动；否则截面上百条时窗口会被列表顶到 88vh。 */
+  flex: 1 1 0;
   min-height: 0;
   overflow: auto;
   border: 1px solid var(--bio-line);
